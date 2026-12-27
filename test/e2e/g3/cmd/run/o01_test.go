@@ -1,0 +1,128 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package main
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/thc1006/dra-voip/test/e2e/g3"
+	"github.com/thc1006/dra-voip/test/e2e/g3/labfake"
+)
+
+// o01Kubectl answers for a cluster where relay-w gets worker-a once it is
+// uncordoned.
+const o01Kubectl = `did() { grep -q "$1" "$LAB_STATE/calls"; }
+pod() { echo '{"metadata": {"name": "relay-w"}, "spec": {'$1'}, "status": {"conditions": [{"type": "PodScheduled", "reason": "Unschedulable"}]}}'; }
+case "$*" in
+*"create -f -"*) cat >/dev/null ;;
+*--watch*) echo '{"type": "ADDED", "object": '"$(pod)"'}'
+  until did "kubectl uncordon"; do sleep 0.1; done
+  echo '{"type": "MODIFIED", "object": '"$(pod '"nodeName": "worker-a"')"'}'; exec sleep 60 ;;
+*"pod relay-w -o json") if did "kubectl uncordon"; then pod '"nodeName": "worker-a"'; else pod; fi ;;
+*"-o jsonpath={.status.resourceClaimStatuses"*) echo claim ;;
+*"resourceclaim -o json claim") echo '{"metadata": {"uid": "u1"}}' ;;
+*"get setauthorities -o json") echo '{"items": [{"spec": {"claimUID": "u1", "candidate": true, "revision": 1}, "status": {"revision": 1, "readBack": "Matched"}}]}' ;;
+*"logs -n voip-ns1 relay-1"*) [ ! -e "$LAB_STATE/answered" ] || yes "Confirmed peer address" | head -4 ;;
+*"get endpointownerships -o json") echo '{"items": [{"metadata": {"name": "rec-a"}, "spec": {"owners": [{"nodeName": "worker-a"}]}}]}' ;;
+*unschedulable*) echo true ;;
+*"get relayepochs -o json") echo '{"items": [{"metadata": {"name": "re-1"}, "spec": {"node": "worker-a", "claimUID": "u1", "setID": 1}, "status": {"node": {"phase": "Ended"}}}]}' ;;
+*resourceslices*) echo '{"items": [{"spec": {"driver": "dra.voip", "devices": [{"name": "b1"}, {"name": "b2"}]}}]}' ;;
+*relaydrains*) echo '{"items": [{"metadata": {"name": "rd-1"}, "spec": {"target": {"node": "worker-a"}}}]}' ;;
+*"-o wide"*) echo "dra-voip-node-x 1/1 Running 0 1m" ;;
+*"get pod -n dra-voip-system"*) echo pod/node-a ;;
+*) echo '{"kind": "List", "items": []}' ;;
+esac
+`
+
+// o01Call is a g0run whose call-1 ends after the drain was asked for.
+const o01Call = `#!/bin/bash
+echo "g0run $*" >>"$LAB_STATE/calls"
+while (($#)); do [[ $1 != -out ]] || o=$2; shift; done
+mkdir -p "$o"; answer=$(date -u +%FT%T.%NZ); touch "$LAB_STATE/answered"
+until grep -q "dra-voip-plan drain" "$LAB_STATE/calls"; do sleep 0.1; done
+sleep 1
+echo '{"Sets": {"ua-a": 1}}' >"$o/topology.json"
+echo '{"start": "'$answer'", "smoke": [{"name": "tone", "ok": true}],
+  "captureHealth": [{"capture": "bridge", "ready": {"ok": true}, "stop": {"ok": true}, "drops": {"ok": true}}],
+  "ngRequests": [{"command": "answer", "at": "'$answer'"}, {"command": "delete", "at": "'$(date -u +%FT%T.%NZ)'"}],
+  "directions": [{"loss": {"endToEnd": {"denominator": 10, "lost": 0}}}, {"loss": {"endToEnd": {"denominator": 10, "lost": 0}}}]}' >"$o/run.json"
+`
+
+// o01Lab runs o01lab.sh as variant against the fake cluster kubectl. It
+// returns the run's directory, the file of the calls and what it printed.
+func o01Lab(t *testing.T, variant, kubectl string, more ...string) (out, calls string, printed []byte, err error) {
+	t.Helper()
+	env, calls := labfake.Lab(t, kubectl)
+	state, stage := strings.TrimPrefix(env[1], "LAB_STATE="), strings.TrimPrefix(env[2], "STAGE=")
+	labfake.WriteFiles(t, map[string]string{
+		filepath.Join(state, "builds", "b1", "needs-revert"): `{"schema": 1, "runID": "g3-o01"}`,
+		filepath.Join(stage, "bin", "g0run"):                 o01Call,
+		filepath.Join(stage, "bin", "dra-voip-plan"):         "#!/bin/sh\necho \"dra-voip-plan $*\" >>" + calls + "\n",
+	})
+	out = filepath.Join(t.TempDir(), variant)
+	if err := os.Mkdir(out, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(filepath.Join("..", "..", "..", "..", "..", "test", "e2e", "g3", "o01lab.sh"), out)
+	cmd.Env = append(append(append(os.Environ(), env...), "O01_VARIANT="+variant, "O01_POLL=1"), more...)
+	cmd.WaitDelay = 5 * time.Second
+	printed, err = cmd.CombinedOutput()
+	return out, calls, printed, err
+}
+
+// o01lab.sh runs the guide's commands in the guide's order, each as the guide
+// has it, and leaves a run that the judge holds.
+func TestO01LabDriver(t *testing.T) {
+	for _, variant := range []string{"maintenance"} {
+		t.Run(variant, func(t *testing.T) {
+			t.Parallel()
+			out, calls, b, err := o01Lab(t, variant, o01Kubectl)
+			if err != nil {
+				t.Fatalf("o01lab.sh: %v\n%s", err, b)
+			}
+			b, _ = os.ReadFile(calls)
+			want := []string{"-duration 120s\n", "kubectl cordon worker-a", "dra-voip-plan drain -node worker-a", "get relayepochs", "kubectl drain worker-a --ignore-daemonsets",
+				"delete relaydrain rd-1", "kubectl uncordon worker-a", "-duration 20s\n"}
+			if !labfake.InOrder(string(b), want) {
+				t.Errorf("o01lab.sh's steps are not in the order %q:\n%s", want, b)
+			}
+			obs, err := g3.O01(out)
+			if err != nil || len(obs) != 7 {
+				t.Fatalf("O01() = %+v, %v; want 7 observations", obs, err)
+			}
+			for _, o := range obs {
+				if o.Result != "holds" {
+					t.Errorf("%s is %s: %q", o.Kind, o.Result, o.Reasons)
+				}
+			}
+		})
+	}
+}
+
+func TestO01LabDriverUsage(t *testing.T) {
+	env, _ := labfake.Lab(t, "")
+	cmd := exec.Command(filepath.Join("..", "..", "..", "..", "..", "test", "e2e", "g3", "o01lab.sh"), t.TempDir())
+	cmd.Env = append(append(os.Environ(), env...), "O01_VARIANT=x")
+	if err := cmd.Run(); err == nil || cmd.ProcessState.ExitCode() != 2 {
+		t.Errorf("o01lab.sh with O01_VARIANT=x ended with %v, want status 2", err)
+	}
+}

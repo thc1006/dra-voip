@@ -57,3 +57,106 @@ expect() {
     sleep "${O01_POLL:-3}"
   done
 }
+
+list_blocks=$(cat <<'EOF'
+kubectl get resourceslices --field-selector spec.nodeName=<node> -o json |
+  jq -r '.items[] | select(.spec.driver == "dra.voip") | .spec.devices[]? |
+    [.name, ([.taints[]? | select(.key == "dra.voip/state") | .value][0] // "Available")] | @tsv'
+EOF
+)
+list_quarantines=$(cat <<'EOF'
+kubectl get blockquarantines -o json |
+  jq -r '.items[] | select(.spec.node == "<node>") | [.spec.block, .spec.reason, .spec.blockState, .spec.observedAt] | @tsv'
+EOF
+)
+list_relays=$(cat <<'EOF'
+kubectl get pods -A --field-selector spec.nodeName=<node> -o json |
+  jq -r '.items[] | select(any(.spec.resourceClaims[]?; .resourceClaimTemplateName == "relay-endpoint")) |
+    "\(.metadata.namespace)/\(.metadata.name)"'
+EOF
+)
+list_epochs=$(cat <<'EOF'
+kubectl get relayepochs -o json |
+  jq -r '.items[] | select(.spec.node == "<node>") | [.metadata.name, .status.node.phase] | @tsv'
+EOF
+)
+list_drains=$(cat <<'EOF'
+kubectl get relaydrains -o json |
+  jq -r '.items[] | select(.spec.target.node == "<node>") | .metadata.name'
+EOF
+)
+
+# all_in LIST STATE... : the second field of each line that the command LIST
+# prints is one of STATE, and there is a line.
+all_in() {
+  local got s
+  got=$(guide "$1") && [[ -n $got ]] || return 1
+  while IFS=$'\t' read -r _ s; do
+    [[ " ${*:2} " == *" $s "* ]] || return 1
+  done <<<"$got"
+}
+cordoned() { [[ $(guide "kubectl get node <node> -o jsonpath='{.spec.unschedulable}'") == true ]]; }
+no_relays() { local got; got=$(guide "$list_relays") && [[ -z $got ]]; }
+node_runs() {
+  guide 'kubectl get pods -n dra-voip-system -o wide --field-selector spec.nodeName=<node>' |
+    awk '$1 ~ /^dra-voip-node-/ && $2 == "1/1" && $3 == "Running" {n++} END {exit n != 1}'
+}
+# waits: relay-w has no node, as the scheduler can place it on none.
+waits() {
+  kubectl get -n voip-ns2 pod relay-w -o json | jq -e '.spec.nodeName == null and
+    any(.status.conditions[]?; .type == "PodScheduled" and .reason == "Unschedulable")'
+}
+
+# maintain follows "Maintenance of a node with relays" while a call goes
+# through the node's relay: ask_waiting asks for relay-w, which only this
+# node may run, call_end waits for the call, and maintenance, if the
+# driver has one, does what the node was drained for.
+maintain() {
+  local r
+  step "step 1, the cordon"
+  mark cordon
+  guide 'kubectl cordon <node>'
+  expect 30 "unschedulable node" cordoned
+  # Not a pipe: $! must be kubectl's PID.
+  kubectl get pods -n voip-ns2 --watch --output-watch-events -o json > >(jq -c --unbuffered '{at: now, event: .}' >"$out/pods-watch.jsonl" 3>&-) 3>&- &
+  watcher=$!
+  ask_waiting
+  expect 60 "relay-w that waits for the node" waits
+
+  step "step 2, the drain of the relays"
+  mark drain
+  guide 'dra-voip-plan drain -node <node>'
+  expect 400 "end of each relay on the node" all_in "$list_epochs" Ended Quarantined
+  call_end
+
+  step "step 3, the blocks"
+  expect 90 "node without a relay Pod" no_relays
+  expect 300 "node whose blocks are Cooling, Available or Retired" all_in "$list_blocks" Cooling Available Retired
+
+  step "step 4, the maintenance"
+  guide 'kubectl drain <node> --ignore-daemonsets'
+  if declare -F maintenance >/dev/null; then maintenance; fi
+
+  step "step 5, the uncordon"
+  expect 120 "running dra-voip-node on the node" node_runs
+  expect 180 "node whose blocks are Available" all_in "$list_blocks" Available
+  guide "$list_quarantines"
+  kubectl get blockquarantines -o json >"$out/blockquarantines.json"
+  for r in $(guide "$list_drains"); do
+    words[request]=$r
+    guide 'kubectl delete relaydrain <request>'
+  done
+  mark uncordon
+  guide 'kubectl uncordon <node>'
+}
+
+# watched: the watch has seen relay-w get a node.
+watched() { jq -es 'any(.[]; .event.object | .metadata.name == "relay-w" and .spec.nodeName != null)' "$out/pods-watch.jsonl"; }
+
+# unwatch ends the watch of relay-w; pods-whole says that it ran until then.
+unwatch() {
+  [[ -n ${watcher:-} ]] || return 0
+  if kill -0 "$watcher" 2>/dev/null; then touch "$out/pods-whole"; fi
+  kill "$watcher" 2>/dev/null || true
+  watcher=
+}
