@@ -1,0 +1,150 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g3
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/thc1006/dra-voip/test/e2e/g3/labfake"
+)
+
+// runB02Lab runs b02lab.sh on a fake lab whose relay-3 is Ready if ready
+// and then a candidate if candidate.
+// The fake sipcase makes what the driver waits for, and ends the call
+// that runs once its trigger is there, or on TERM.
+func runB02Lab(t *testing.T, ready, candidate bool) (out, calls string, err error) {
+	t.Helper()
+	wait := "exit 0"
+	if !ready {
+		wait = "exit 1"
+	}
+	// relay-3's claim is gone once the probes have ended.
+	env, log := labfake.Lab(t, `case "$*" in
+*"get resourceclaims "*"--watch --output-watch-events"*) echo '{"type": "ADDED", "object": {"metadata": {"name": "relay-1-c", "ownerReferences": [{"name": "relay-1"}]},
+    "status": {"allocation": {"devices": {"results": [{"device": "b1"}]}}}}}'
+  echo '{"type": "ADDED", "object": {"metadata": {"name": "relay-3-c", "ownerReferences": [{"name": "relay-3"}]}}}'
+  echo '{"type": "MODIFIED", "object": {"metadata": {"name": "relay-3-c", "ownerReferences": [{"name": "relay-3"}]},
+    "status": {"allocation": {"devices": {"results": [{"device": "b3"}]}}}}}'
+  echo '{"type": "DELETED", "object": {"metadata": {"name": "relay-3-c", "ownerReferences": [{"name": "relay-3"}]}}}'
+  exec sleep 60 ;;
+*"--watch --output-watch-events"*) echo '{"type": "ADDED", "object": {"metadata": {"name": "relay-1"}}}'; exec sleep 60 ;;
+*"create -f -") cat >/dev/null ;;
+*"wait -n voip-ns1 --for=condition=Ready pod/relay-3"*) `+wait+` ;;
+*"pod relay-3 -o json") echo '{"status": {"conditions": [{"type": "Ready", "status": "`+map[bool]string{true: "True", false: "False"}[ready]+`"}]}}' ;;
+*resourceClaimStatuses*) echo claim-3 ;;
+*"resourceclaim -o json claim-3") echo '{"metadata": {"uid": "u3"}}' ;;
+*setauthorities*) echo '{"items": [{"spec": {"claimUID": "u3", "candidate": `+strconv.FormatBool(candidate)+`, "revision": 1}, "status": {"revision": 1, "readBack": "Matched"}}]}' ;;
+*"get endpointownerships -o json") echo '{"items": [{"spec": {"blocks": [{"name": "b1", "advertisedIP": "10.77.0.11", "mediaFirst": 20000, "mediaLast": 20255},
+  {"name": "b3", "advertisedIP": "10.77.0.11", "mediaFirst": 20256, "mediaLast": 20511}]}}]}' ;;
+*) echo '{"items": []}' ;;
+esac
+`)
+	bin := strings.TrimPrefix(strings.SplitN(env[0], string(os.PathListSeparator), 2)[0], "PATH=")
+	stage := strings.TrimPrefix(env[2], "STAGE=")
+	labfake.WriteFiles(t, map[string]string{
+		filepath.Join(bin, "go"): "#!/bin/sh\necho \"go $*\" >>" + log + "\necho '{}'\n",
+		filepath.Join(stage, "bin", "sipcase"): "#!/bin/bash\necho \"sipcase $*\" >>" + log + `
+while [ $# -gt 0 ]; do [ "$1" != -out ] || d=$2; shift; done
+[ "${d##*/}" = call ] || exit 0
+trap 'echo "sipcase stopped" >>` + log + `; exit 1' TERM
+mkdir -p "$d/triggers" "$d/live/ua-a"
+echo run-1 >"$d/run-id"
+echo '{"id": "call", "result": "SIP/2.0 200 OK"}' >"$d/live/ua-a/steps.jsonl"
+until [ -e "$d/triggers/bye" ]; do sleep 0.1; done
+[ ! -s "$d/until" ] || echo "sipcase ended the call" >>` + log + "\n",
+	})
+	out = t.TempDir()
+	cmd := exec.Command(filepath.Join("..", "..", "..", "test", "e2e", "g3", "b02lab.sh"), out)
+	cmd.Env = append(os.Environ(), append(env, "B02_BEFORE=2", "B02_PERIOD=1", "B02_AFTER=2", "candidate_s=2")...)
+	b, err := cmd.CombinedOutput()
+	t.Logf("b02lab.sh:\n%s", b)
+	c, _ := os.ReadFile(log)
+	return out, string(c), err
+}
+
+// b02lab.sh places the call and then the probes beside it, adds relay-3
+// on worker-a, probes on, and ends the call before it reads the times.
+func TestB02Lab(t *testing.T) {
+	out, calls, err := runB02Lab(t, true, true)
+	if err != nil {
+		t.Fatalf("b02lab.sh: %v", err)
+	}
+	probe := "sipcase lab -ssh "
+	want := []string{"-out " + out + "/call -limit 30m\n", probe, "-a-ua ua-c -b-ua ua-d", " -beside run-1 -limit 45s\n", "create -f -\n",
+		"wait -n voip-ns1 --for=condition=Ready pod/relay-3", probe, "-a-ua ua-c", "sipcase ended the call\n",
+		"go run ./test/e2e/g3/cmd/expansion -call call -media 10.77.0.11:20256-20511 " + out + " relay-3\n"}
+	if !labfake.InOrder(calls, want) {
+		t.Errorf("b02lab.sh's calls are not %q in order:\n%s", want, calls)
+	}
+	list, err := os.ReadFile(filepath.Join(out, "probes.tsv"))
+	if n := strings.Count(calls, "-a-ua ua-c"); err != nil || n < 3 || strings.Count(string(list), "\n") != n {
+		t.Errorf("probes.tsv is %q, %v, for %d probe calls, want a line for each and at least 3", list, err, n)
+	}
+	until, err := os.ReadFile(filepath.Join(out, "call", "until"))
+	if _, perr := time.Parse(time.RFC3339Nano+"\n", string(until)); err != nil || perr != nil {
+		t.Errorf("call/until is %q, %v, want a time", until, err)
+	}
+	for f, want := range map[string]string{"added-media": "10.77.0.11:20256-20511\n", "call.exit": "0\n", "expansion.json": "{}\n", "watch-whole": ""} {
+		if b, err := os.ReadFile(filepath.Join(out, f)); err != nil || string(b) != want {
+			t.Errorf("%s is %q, %v; want %q", f, b, err, want)
+		}
+	}
+}
+
+// A relay-3 that got a block and did not come still leaves the evidence
+// for the judge, with the time at which the driver gave up.
+func TestB02LabNotReady(t *testing.T) {
+	out, calls, err := runB02Lab(t, false, false)
+	if err != nil {
+		t.Fatalf("b02lab.sh: %v", err)
+	}
+	if want := "cmd/expansion -call call -media 10.77.0.11:20256-20511 " + out + " relay-3\n"; !labfake.InOrder(calls, []string{"sipcase ended the call\n", want}) {
+		t.Errorf("b02lab.sh did not end with %q:\n%s", want, calls)
+	}
+	if b, err := os.ReadFile(filepath.Join(out, "added-media")); err != nil || string(b) != "10.77.0.11:20256-20511\n" {
+		t.Errorf("added-media is %q, %v", b, err)
+	}
+	b, err := os.ReadFile(filepath.Join(out, "gave-up"))
+	if _, perr := time.Parse(time.RFC3339Nano+"\n", string(b)); err != nil || perr != nil {
+		t.Errorf("gave-up is %q, %v, want a time", b, err)
+	}
+	if _, err := os.Stat(filepath.Join(out, "watch-whole")); err != nil {
+		t.Error(err)
+	}
+}
+
+// The probes go on for B02_AFTER once relay-3 is Ready, though it is no
+// candidate, and the judge gets where it takes media.
+func TestB02LabNoCandidate(t *testing.T) {
+	out, calls, err := runB02Lab(t, true, false)
+	if err != nil {
+		t.Fatalf("b02lab.sh: %v", err)
+	}
+	probe := "-a-ua ua-c -b-ua ua-d"
+	if want := []string{"get -n voip-ns1 pod relay-3 -o json\n", probe, "sipcase ended the call\n", " -media 10.77.0.11:20256-20511 "}; !labfake.InOrder(calls, want) {
+		t.Errorf("b02lab.sh's calls are not %q in order:\n%s", want, calls)
+	}
+	if _, err := os.Stat(filepath.Join(out, "gave-up")); !os.IsNotExist(err) {
+		t.Errorf("gave-up: %v, want no such file", err)
+	}
+}
