@@ -411,6 +411,7 @@ g2_relay() {
 # What kubectl prints stays out of steps.txt, whose lines X04's judges read.
 take_block() {
   local n=$1 p=$2 new=$3 writer=system:serviceaccount:default:e2e-allocation-writer uid
+  (($# == 3)) || [[ -s $4 && -s $5 ]] || { echo "take_block: $4 or $5 is missing or empty" >&2; return 1; }
   k apply -f - <<'EOF' || return
 apiVersion: v1
 kind: ServiceAccount

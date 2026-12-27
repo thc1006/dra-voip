@@ -189,8 +189,14 @@ take_block ns relay-1 relay-new "$T/pod.json" "$T/claim.json" || fail "take_bloc
 diff <(calls files) "$T/calls" >&2 || fail "take_block's kubectl calls with the files differ"
 [[ $(jq -r '.spec.nodeName' "$T/out/relay-new.json") == worker-b && $(jq -r '.status.allocation' "$T/out/relay-new-patch.json") == saved ]] ||
   fail "take_block did not take the Pod and claim of the files"
-take_block ns relay-1 relay-new "$T/none" "$T/claim.json" 2>/dev/null && fail "take_block returned 0 without the Pod's file"
-take_block ns relay-1 relay-new "$T/pod.json" "$T/none" 2>/dev/null && fail "take_block returned 0 without the claim's file"
+# A file that is missing or empty stops it before its first call.
+: >"$T/empty"
+: >"$T/calls"
+for f in none empty; do
+  take_block ns relay-1 relay-new "$T/$f" "$T/claim.json" 2>/dev/null && fail "take_block returned 0 with the Pod's file $f"
+  take_block ns relay-1 relay-new "$T/pod.json" "$T/$f" 2>/dev/null && fail "take_block returned 0 with the claim's file $f"
+done
+[[ ! -s $T/calls ]] || fail "take_block called kubectl without its files: $(cat "$T/calls")"
 # A step that fails ends take_block. Its waits try only once here.
 while read -r step; do
   echo "$step" >"$T/failon"
