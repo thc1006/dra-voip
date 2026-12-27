@@ -173,8 +173,9 @@ const pausedCAS = `dravoip-event {"seq":1,"kind":"prepare","data":{"claims":["c1
 // writeLab writes the files of a lab run of variant over writeD14's: relay-1
 // ran no container after the revert, voip-controller ran on worker-b and
 // not on worker-a of the snapshot, and in a memory variant the paused
-// Prepare hit its point, the memory snapshot was reverted, and relay-2 was
-// Ready before it.
+// Prepare hit its point, the memory snapshot was reverted, relay-2 was
+// Ready before it, and a call went through one of the two relays from 100 s
+// to 160 s, between the snapshot and the revert.
 func writeLab(t *testing.T, variant string) string {
 	t.Helper()
 	dir := writeD14(t, "")
@@ -189,8 +190,11 @@ func writeLab(t *testing.T, variant string) string {
 		return dir
 	}
 	edit(t, dir, "fault-hits.log", memoryPoints[variant]+" pause\n")
-	edit(t, dir, "revert.json", `{"vm":"worker-a","name":"d14","op":"revert","state":"running"}`)
-	edit(t, dir, "relay-2.json", `{"status":{"conditions":[{"type":"Ready","status":"True"}]}}`)
+	edit(t, dir, "snapshot.json", `{"vm":"worker-a","name":"d14","op":"snapshot","state":"running","ended":"1970-01-01T00:01:30Z"}`)
+	edit(t, dir, "revert.json", `{"vm":"worker-a","name":"d14","op":"revert","state":"running","started":"1970-01-01T00:02:50Z"}`)
+	labfake.WriteFiles(t, map[string]string{filepath.Join(dir, "call", "run.json"): m07Run(t, 100, 160)})
+	edit(t, dir, "call-relayepochs.json", `{"items":[{"spec":{"claimUID":"c1","podUID":"p1"}},{"spec":{"claimUID":"c2","podUID":"p2"}}]}`)
+	edit(t, dir, "relay-2.json", `{"metadata":{"uid":"p2"},"status":{"conditions":[{"type":"Ready","status":"True"}]}}`)
 	edit(t, dir, "relay-1-claim.json", `{"metadata":{"uid":"c1"}}`)
 	edit(t, dir, "node-before-snapshot.log", `dravoip-event {"seq":1,"kind":"block-state","data":{"block":"b1","from":"Starting","to":"Quarantined"}}`+"\n")
 	if variant == "memory-after-cas" {
@@ -541,7 +545,10 @@ func TestD14MemoryCall(t *testing.T) {
 		{name: "call missing", files: map[string]string{"call/run.json": ""}, want: "INVALID", why: "run.json"},
 		{name: "call cut", files: map[string]string{"call/run.json": `{"smoke":[`}, want: "INVALID", why: "run.json"},
 		{name: "another relay", files: map[string]string{"call-relayepochs.json": `{"items":[{"spec":{"claimUID":"c1"}},{"spec":{"claimUID":"c2"}}]}`}, want: "INVALID", why: "not the only one"},
-		{name: "another relay alone", files: map[string]string{"call-relayepochs.json": `{"items":[{"spec":{"claimUID":"c2"}}]}`}, want: "INVALID", why: "not the only one"},
+		{name: "another relay alone", files: map[string]string{"call-relayepochs.json": `{"items":[{"spec":{"claimUID":"c2"}}]}`}, want: "INVALID", why: "of another relay"},
+		{name: "relay-1 twice", files: map[string]string{"call-relayepochs.json": `{"items":[{"spec":{"claimUID":"c1"}},{"spec":{"claimUID":"c1"}}]}`}, want: "INVALID", why: "not the only one"},
+		{name: "no relay", files: map[string]string{"call-relayepochs.json": `{"items":[]}`}, want: "INVALID", why: "no RelayEpoch when the call began"},
+		{name: "RelayEpochs not read", files: map[string]string{"call-relayepochs.json": ""}, want: "INVALID", why: "call-relayepochs.json"},
 		{name: "relay-1 runs", files: map[string]string{"relay-1-crictl.txt": running}, want: "FAIL", why: "relay-1 still runs"},
 		{name: "relay-1 runs, call missing", files: map[string]string{"relay-1-crictl.txt": running, "call/run.json": ""}, want: "FAIL", why: "relay-1 still runs"},
 		{name: "containers not read", files: map[string]string{"relay-1-crictl.txt": ""}, want: "INVALID", why: "relay-1-crictl.txt"},
@@ -566,6 +573,50 @@ func TestD14MemoryCall(t *testing.T) {
 				t.Errorf("D14() = %v, %s %q, want %s with %q", obs, r.Verdict.Value, r.Verdict.Reasons, tc.want, tc.why)
 			}
 		})
+	}
+}
+
+// TestD14Call has the call of a memory variant that did not succeed between
+// the snapshot and the revert through relay-1 or relay-2: it voids the run,
+// unless another check fails it.
+func TestD14Call(t *testing.T) {
+	const other = `{"items":[{"spec":{"claimUID":"c1","podUID":"p1"}},{"metadata":{"name":"e3"},"spec":{"claimUID":"c3","podUID":"p3"}}]}`
+	for _, tc := range []struct{ name, file, content, why string }{
+		{name: "through relay-1", file: "call-relayepochs.json", content: `{"items":[{"spec":{"claimUID":"c1","podUID":"p1"}}]}`},
+		{name: "through relay-2", file: "call-relayepochs.json", content: `{"items":[{"spec":{"claimUID":"c2","podUID":"p2"}}]}`},
+		{"another relay", "call-relayepochs.json", other, "RelayEpoch e3 of another relay"},
+		{"no relay", "call-relayepochs.json", `{"items":[]}`, "no RelayEpoch when the call began"},
+		{"RelayEpochs not read", "call-relayepochs.json", "", "call-relayepochs.json"},
+		{"missing", "call/run.json", "", "run.json"},
+		{"cut", "call/run.json", `{"smoke":[`, "run.json"},
+		{"no smoke check", "call/run.json", strings.Replace(m07Run(t, 100, 160), `"smoke"`, `"other"`, 1), "no smoke check"},
+		{"did not run", "call/run.json", strings.Replace(m07Run(t, 100, 160), `"ok":true`, `"ok":false`, 1), `smoke check "run"`},
+		{"media lost", "call/run.json", strings.Replace(m07Run(t, 100, 160), `"smoke":[`, `"smoke":[{"name":"media","ok":false},`, 1), `smoke check "media"`},
+		{"answered before the snapshot's end", "call/run.json", m07Run(t, 89, 160), "is not between"},
+		{"ended after the revert began", "call/run.json", m07Run(t, 100, 170), "is not between"},
+		{"never answered", "call/run.json", `{"smoke":[{"name":"run","ok":true}]}`, "is not between"},
+		{"end not seen", "call/run.json", `{"smoke":[{"name":"run","ok":true}],"ngRequests":[{"at":"1970-01-01T00:01:40Z","command":"answer"}]}`, "is not between"},
+	} {
+		for _, variant := range []string{"memory-after-witness", "memory-after-cas"} {
+			for _, taken := range []bool{false, true} { // whether a relaxation took effect after the revert
+				dir := writeLab(t, variant)
+				edit(t, dir, tc.file, tc.content)
+				want := "PASS"
+				if taken {
+					edit(t, dir, "eo-after.json", `{"status":{"generation":3,"txnID":"t4"}}`)
+					want = "FAIL"
+				} else if tc.why != "" {
+					want = "INVALID"
+				}
+				obs, err := D14(dir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := verdict(obs); got != want || !strings.Contains(fmt.Sprint(obs), tc.why) {
+					t.Errorf("%s, %s, new txnID %v: verdict of %v = %s, want %s with %q", tc.name, variant, taken, obs, got, want, tc.why)
+				}
+			}
+		}
 	}
 }
 

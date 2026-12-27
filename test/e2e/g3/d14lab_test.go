@@ -87,6 +87,7 @@ func runD14Lab(t *testing.T, extra ...string) (string, string, error) {
 *"resourceclaim -o json claim-2"*) echo '{"metadata": {"uid": "c2"}}' ;;
 *"get -n voip-ns1 pod relay-1 -o json") echo '{"status": {"conditions": [{"type": "Ready", "status": "True"}]}}' ;;
 *"resourceclaim -o json claim-1"*) echo '{"metadata": {"uid": "c1"}, "status": {"allocation": {"devices": {"results": [{"device": "b1"}]}}}}' ;;
+*"get -n voip-ns1 pod relay-2 -o json") echo '{"metadata": {"uid": "p2"}, "status": {"conditions": [{"type": "Ready", "status": "True"}]}}' ;;
 *"get resourceslices -o json"*)
   if second 2 slices; then t='[{"key": "k"}]'; else t='[]'; fi
   echo "{\"items\": [{\"spec\": {\"nodeName\": \"worker-a\", \"devices\": [{\"name\": \"b1\", \"taints\": $t}]}}]}" ;;
@@ -202,6 +203,10 @@ func TestD14LabVariants(t *testing.T) {
 			}
 			if obs, err := D14(out); err != nil || len(obs) != tc.obs || obs[1].Kind != "d14-relay-gone" || obs[1].Result != "holds" {
 				t.Errorf("D14() of d14lab.sh's run = %+v, %v; want %d observations, nil, the second d14-relay-gone holding", obs, err, tc.obs)
+			}
+			// The fake's record has no generation; all else of the setup holds.
+			if obs, _ := D14(out); tc.calls == 1 && (len(obs) < 3 || len(obs[2].Reasons) != 1 || !strings.Contains(string(obs[2].Reasons[0]), "generation")) {
+				t.Errorf("D14() of d14lab.sh's run = %+v, want d14-precondition void for the generation alone", obs)
 			}
 			if _, err := os.Stat(filepath.Join(out, "watch-whole")); err != nil {
 				t.Errorf("d14lab.sh with the slice watch running: %v; want watch-whole", err)
