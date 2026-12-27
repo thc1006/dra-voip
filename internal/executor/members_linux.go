@@ -43,9 +43,10 @@ type retry struct {
 // Reenable enables again the member of each set of list that the record
 // makes available and that Kamailio disabled for a while because it did
 // not answer a command: with ping_interval 0 nothing else enables it for
-// the calls it already carries. It first writes the rows of the set
-// database. While the record is lost it does only that, with no set
-// available.
+// the calls it already carries. It disables for good an enabled member when
+// neither the record nor a spec that Apply would take makes its set
+// available. It first writes the rows of the set database. While the record
+// is lost it does only that, with no set available.
 func (e *Executor) Reenable(ctx context.Context, list []v1alpha1.SetAuthority) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -61,18 +62,24 @@ func (e *Executor) Reenable(ctx context.Context, list []v1alpha1.SetAuthority) e
 	if err != nil {
 		return errors.Join(rowsErr, err)
 	}
-	inactive, sets := map[string]bool{}, map[string]int{}
+	enabled, inactive, sets := map[Row]bool{}, map[Row]bool{}, map[string]int{}
 	for _, n := range nodes {
 		sets[n.URL]++
-		if !n.Disabled && !n.Active {
-			inactive[n.URL] = true
-		}
+		k := Row{SetID: n.SetID, URL: n.URL}
+		enabled[k], inactive[k] = !n.Disabled, !n.Disabled && !n.Active
 	}
 	errs := []error{rowsErr}
 	for _, sa := range list {
 		url := sa.Spec.Member
-		if !available(rec, sa.Spec.SetID, url) || sa.Spec.Disabled || !inactive[url] {
-			delete(e.retries, url)
+		k := Row{SetID: sa.Spec.SetID, URL: url}
+		on, wanted := available(rec, sa.Spec.SetID, url), sa.Spec.Available && !sa.Spec.Disabled
+		// Without a record of the set, as after Recover, the spec counts.
+		if a, ok := rec.Sets[sa.Spec.SetID]; ok && (rec.TermBehind || sa.Spec.Term != rec.Term || sa.Spec.Revision <= a.Revision) {
+			wanted = false
+		}
+		off := enabled[k] && !on && !wanted
+		if !off && (!on || sa.Spec.Disabled || !inactive[k]) {
+			delete(e.retries, k)
 			continue
 		}
 		// rtpengine.enable changes every node of the URL.
@@ -80,7 +87,12 @@ func (e *Executor) Reenable(ctx context.Context, list []v1alpha1.SetAuthority) e
 			errs = append(errs, fmt.Errorf("member %s of set %d is in another set too", url, sa.Spec.SetID))
 			continue
 		}
-		r := e.retries[url]
+		if off {
+			delete(e.retries, k)
+			errs = append(errs, e.disableUnavailable(ctx, rec, sa))
+			continue
+		}
+		r := e.retries[k]
 		if time.Now().Before(r.at) {
 			continue
 		}
@@ -89,7 +101,23 @@ func (e *Executor) Reenable(ctx context.Context, list []v1alpha1.SetAuthority) e
 		// The wait starts once the ping has ended.
 		r.wait = min(max(2*r.wait, firstRetry), maxRetry)
 		r.at = time.Now().Add(r.wait)
-		e.retries[url] = r
+		e.retries[k] = r
 	}
 	return errors.Join(errs...)
+}
+
+// disableUnavailable disables for good the member of listed, unless the spec
+// changed since the list: Apply may have enabled the member for the new
+// one. While the record is closed there is no Event: Reopen applies every
+// set.
+func (e *Executor) disableUnavailable(ctx context.Context, rec Record, listed v1alpha1.SetAuthority) error {
+	sa, err := e.kube.SetAuthorities.Get(ctx, listed.Name)
+	if err != nil || sa.Spec != listed.Spec {
+		return err
+	}
+	if _, err := e.ctl.Call(ctx, "rtpengine.enable", sa.Spec.Member, 0); err != nil || rec.Closed {
+		return err
+	}
+	return e.kube.Warn(ctx, "MemberEnabled", fmt.Sprintf("member %s of set %d was enabled in Kamailio while the set is not available; "+
+		"the executor disabled it", sa.Spec.Member, sa.Spec.SetID))
 }
