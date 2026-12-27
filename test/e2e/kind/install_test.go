@@ -75,23 +75,30 @@ func TestInstallArgs(t *testing.T) {
 	}
 }
 
-// TestMetrics scrapes a cluster whose fake kubectl lists a dra-voip-node
-// and a voip-controller Pod and answers each proxy request with its path.
+// TestMetrics scrapes a cluster whose fake kubectl lists two dra-voip-node
+// Pods and a voip-controller Pod and answers each proxy request with its
+// path. For the second dra-voip-node it breaks off and exits 1, so Metrics
+// must leave out what it wrote, as it does a third one's that is being
+// deleted. The fake container runtime answers with its arguments.
 func TestMetrics(t *testing.T) {
 	bin := t.TempDir()
 	pods := `{"items":[{"metadata":{"name":"dra-voip-node-x","labels":{"app.kubernetes.io/name":"dra-voip-node"}},"spec":{"nodeName":"w1"}},` +
-		`{"metadata":{"name":"voip-controller-y","labels":{"app.kubernetes.io/name":"voip-controller"}},"spec":{"nodeName":"w2"}}]}`
+		`{"metadata":{"name":"dra-voip-node-cut","labels":{"app.kubernetes.io/name":"dra-voip-node"}},"spec":{"nodeName":"w3"}},` +
+		`{"metadata":{"name":"dra-voip-node-old","deletionTimestamp":"2026-12-19T10:00:00Z","labels":{"app.kubernetes.io/name":"dra-voip-node"}},"spec":{"nodeName":"w3"}},` +
+		`{"metadata":{"name":"voip-controller-y","labels":{"app.kubernetes.io/name":"voip-controller"}},"spec":{"nodeName":"w2"},"status":{"podIP":"10.244.2.3"}}]}`
 	// The arguments after --kubeconfig FILE.
 	writeFiles(t, map[string]string{filepath.Join(bin, "kubectl"): "#!/bin/sh\nshift 2\n" +
-		"if [ \"$2\" = --raw ]; then printf %s \"$3\"; else printf %s '" + pods + "'; fi\n"})
+		"if [ \"$2\" = --raw ]; then printf %s \"$3\"; else printf %s '" + pods + "'; fi\n" +
+		"case $3 in *node-cut*) exit 1 ;; esac\n",
+		filepath.Join(bin, "podman"): "#!/bin/sh\nprintf %s \"$*\"\n"})
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	got, err := (&Cluster{Root: t.TempDir(), Dir: t.TempDir()}).Metrics()
+	got, err := (&Cluster{Root: t.TempDir(), Dir: t.TempDir(), Runtime: "podman"}).Metrics()
 	want := map[string]string{
 		"dra-voip-node-w1":   "/api/v1/namespaces/dra-voip-system/pods/dra-voip-node-x:29400/proxy/metrics",
-		"voip-controller-w2": "/api/v1/namespaces/dra-voip-system/pods/voip-controller-y:9400/proxy/metrics",
+		"voip-controller-w2": "exec w2 curl -fsS --max-time 20 http://10.244.2.3:9400/metrics",
 	}
-	if err != nil || len(got) != len(want) {
-		t.Fatalf("Metrics() = %q, %v, want %q", got, err, want)
+	if err == nil || !strings.Contains(err.Error(), "metrics of dra-voip-node-cut") || len(got) != len(want) {
+		t.Fatalf("Metrics() = %q, %v, want %q and an error for dra-voip-node-cut", got, err, want)
 	}
 	for k, v := range want {
 		if string(got[k]) != v {
