@@ -17,7 +17,9 @@ limitations under the License.
 package g3
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -30,6 +32,7 @@ import (
 
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g3/labfake"
+	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/oracle"
 	"github.com/thc1006/dra-voip/test/media/runjson"
@@ -319,17 +322,64 @@ func TestM07MarksCut(t *testing.T) {
 	}
 }
 
+// stubCall has analyzeCall return checks for the call after the restart,
+// and returns that call's topology.json.
+func stubCall(t *testing.T, checks ...g0a.Check) string {
+	t.Helper()
+	old := analyzeCall
+	analyzeCall = func(_ string, _ topology.Topology, c g0a.Call) []g0a.Check {
+		if c != (g0a.Call{Caller: "ua-a", Callee: "ua-b", Duration: 20 * time.Second}) {
+			t.Errorf("the call analyzed is %+v", c)
+		}
+		return checks
+	}
+	t.Cleanup(func() { analyzeCall = old })
+	b, err := json.Marshal(topology.G0b())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// m07Judged is run, the run.json of okCall, as a run of the item M01 that
+// g0run judge gave one judgment, of result.
+func m07Judged(t *testing.T, run []byte, result runjson.JudgmentResult) string {
+	t.Helper()
+	r, err := runjson.Decode(bytes.NewReader(run))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Purpose, r.Smoke, r.OracleSHA256 = "baseline", nil, runjson.SHA256(strings.Repeat("a", 64))
+	j := runjson.Judgment{ID: "packets-ua-a", Kind: "packets", Result: result, EvidenceFrom: &r.Start, EvidenceTo: &r.End}
+	if result != "holds" {
+		j.Reasons = []runjson.Reason{"observation-requirement/coverage: x"}
+	}
+	r.Judgments, r.Outcome = []runjson.Judgment{j}, &runjson.Outcome{Declared: "pass", Holds: result == "holds", Reasons: j.Reasons}
+	var out bytes.Buffer
+	if err := r.Encode(&out); err != nil {
+		t.Fatal(err)
+	}
+	return out.String()
+}
+
 // A new-* run fails without a completed call, unless SIPp placed none.
 func TestM07NewCall(t *testing.T) {
 	last, verdict := okCall(t)
-	for _, tc := range []struct{ name, ready, call, lost, want string }{
-		{"completed", "True", `{"placed": 9, "firstCompleted": 1700000003.5}`, "", "holds holds holds holds"},
-		{"none completed", "True", `{"placed": 9, "firstCompleted": null}`, "", "holds holds fail holds"},
-		{"none placed", "True", `{"placed": 0, "firstCompleted": null}`, "", "holds holds void holds"},
-		{"never Ready again", "False", `{"placed": 9, "firstCompleted": null}`, "", "holds fail fail void"},
-		{"new-call.json cut", "True", `{"placed": 9`, "", "holds holds void holds"},
-		{"oracle call without run.json", "True", `{"placed": 9, "firstCompleted": 1700000003.5}`, "run.json", "holds holds holds void"},
-		{"oracle call without its verdict", "True", `{"placed": 9, "firstCompleted": 1700000003.5}`, "lab/verdict.json", "holds holds holds void"},
+	top := stubCall(t, g0a.Check{Name: "ng delete"})
+	holds, failed := m07Judged(t, last, "holds"), m07Judged(t, last, "fail")
+	for _, tc := range []struct{ name, ready, call, lost, run, want string }{
+		{"completed", "True", `{"placed": 9, "firstCompleted": 1700000003.5}`, "", holds, "holds holds holds holds"},
+		{"none completed", "True", `{"placed": 9, "firstCompleted": null}`, "", holds, "holds holds fail holds"},
+		{"none placed", "True", `{"placed": 0, "firstCompleted": null}`, "", holds, "holds holds void holds"},
+		{"never Ready again", "False", `{"placed": 9, "firstCompleted": null}`, "", holds, "holds fail fail void"},
+		{"new-call.json cut", "True", `{"placed": 9`, "", holds, "holds holds void holds"},
+		{"oracle call that the oracle failed", "True", `{"placed": 9, "firstCompleted": 1700000003.5}`, "", failed, "holds holds holds fail"},
+		{"oracle call that the oracle failed, without its verdict", "True", `{"placed": 9, "firstCompleted": 1700000003.5}`, "lab/verdict.json", failed, "holds holds holds fail"},
+		{"oracle call that does not hold", "True", `{"placed": 9, "firstCompleted": 1700000003.5}`, "", m07Judged(t, last, "void"), "holds holds holds void"},
+		{"oracle call that was not judged", "True", `{"placed": 9, "firstCompleted": 1700000003.5}`, "", string(last), "holds holds holds void"},
+		{"oracle call whose run.json is refused", "True", `{"placed": 9, "firstCompleted": 1700000003.5}`, "", `{"judgments": [{"result": "fail"}], "outcome": {"holds": false}}`, "holds holds holds void"},
+		{"oracle call without run.json", "True", `{"placed": 9, "firstCompleted": 1700000003.5}`, "run.json", holds, "holds holds holds void"},
+		{"oracle call without its verdict", "True", `{"placed": 9, "firstCompleted": 1700000003.5}`, "lab/verdict.json", holds, "holds holds holds void"},
 	} {
 		dir := filepath.Join(t.TempDir(), "new-sigterm")
 		files := map[string]string{filepath.Join(dir, "kamailio-before.json"): m07Pods("p1", "True", 0),
@@ -337,11 +387,60 @@ func TestM07NewCall(t *testing.T) {
 			filepath.Join(dir, "marks.tsv"): "kill\t1010\nsigterm\t1010\n"}
 		if tc.ready == "True" {
 			files[filepath.Join(dir, "marks.tsv")] = "kill\t1010\nsigterm\t1010\nready\t1030\nlisted\t1031\n"
-			files[filepath.Join(dir, "call", "run.json")], files[filepath.Join(dir, "call", "lab", "verdict.json")] = string(last), string(verdict)
+			files[filepath.Join(dir, "call", "run.json")], files[filepath.Join(dir, "call", "lab", "verdict.json")] = tc.run, string(verdict)
+			files[filepath.Join(dir, "call", "topology.json")] = top
 		}
 		delete(files, filepath.Join(dir, "call", tc.lost))
 		labfake.WriteFiles(t, files)
 		t.Run(tc.name, func(t *testing.T) { wantM07(t, dir, tc.want) })
+	}
+}
+
+// An oracle call whose lab verdict's smoke part is not ok fails, judged or
+// not.
+func TestM07OracleCallNotOK(t *testing.T) {
+	run, verdict := okCall(t)
+	bad := strings.Replace(string(verdict), `"ok": true`, `"ok": false`, 1)
+	bad = strings.Replace(bad, `"name": "smoke",
+      "ok": true`, `"name": "smoke", "reasons": ["ua-a call confirmed: no"], "ok": false`, 1)
+	for name, run := range map[string]string{"judged": m07Judged(t, run, "holds"), "not judged": string(run)} {
+		dir := t.TempDir()
+		labfake.WriteFiles(t, map[string]string{filepath.Join(dir, "call", "run.json"): run,
+			filepath.Join(dir, "call", "lab", "verdict.json"): bad})
+		if o := m07OracleAfter(dir, map[string]time.Time{"ready": time.Unix(1030, 0)}); o.Result != "fail" || !strings.Contains(fmt.Sprint(o.Reasons), "not ok: smoke") {
+			t.Errorf("%s: %+v, want fail by smoke", name, o)
+		}
+	}
+}
+
+// The oracle call after the restart fails by a smoke check of its own, and
+// is void when the checks have nothing to go by.
+func TestM07OracleCallSmoke(t *testing.T) {
+	run, verdict := okCall(t)
+	silent, noFile := errors.New("1031 Hz magnitude 0"), errors.New("open rec.wav: no such file or directory")
+	noDelete, unread := g0a.Check{Name: "ng delete", Err: errors.New("no delete to relay-1")}, errors.New("capture not read")
+	for _, tc := range []struct {
+		name, lost string
+		checks     []g0a.Check
+		want       runjson.JudgmentResult
+	}{
+		{"checks pass", "", []g0a.Check{{Name: "capture read"}, {Name: "ng delete"}}, "holds"},
+		{"no delete", "", []g0a.Check{{Name: "capture read"}, noDelete}, "fail"},
+		{"capture not read", "", []g0a.Check{{Name: "capture read", Err: unread}, {Name: "ng delete", Err: unread}}, "void"},
+		{"silence", "", []g0a.Check{{Name: "ua-a recording"}, {Name: "ua-a tone", Err: silent}}, "fail"},
+		{"no recording", "", []g0a.Check{{Name: "ua-a recording", Err: noFile}, {Name: "ua-a tone", Err: noFile}, {Name: "ua-b tone"}}, "void"},
+		{"no recording and no delete", "", []g0a.Check{{Name: "ua-a recording", Err: noFile}, {Name: "ua-a tone", Err: noFile}, noDelete}, "fail"},
+		{"no topology.json", "topology.json", []g0a.Check{noDelete}, "void"},
+	} {
+		dir := t.TempDir()
+		files := map[string]string{filepath.Join(dir, "call", "topology.json"): stubCall(t, tc.checks...),
+			filepath.Join(dir, "call", "run.json"):            m07Judged(t, run, "holds"),
+			filepath.Join(dir, "call", "lab", "verdict.json"): string(verdict)}
+		delete(files, filepath.Join(dir, "call", tc.lost))
+		labfake.WriteFiles(t, files)
+		if o := m07OracleAfter(dir, map[string]time.Time{"ready": time.Unix(1030, 0)}); o.Result != tc.want {
+			t.Errorf("%s: %+v, want %s", tc.name, o, tc.want)
+		}
 	}
 }
 
@@ -494,7 +593,8 @@ func TestM07Lab(t *testing.T) {
 	first, last := t.TempDir(), t.TempDir()
 	run, verdict := okCall(t)
 	labfake.WriteFiles(t, map[string]string{filepath.Join(first, "lab", "second-call.json"): `{"toTag": "t"}`,
-		filepath.Join(last, "run.json"): string(run), filepath.Join(last, "lab", "verdict.json"): string(verdict)})
+		filepath.Join(last, "run.json"): m07Judged(t, run, "holds"), filepath.Join(last, "lab", "verdict.json"): string(verdict),
+		filepath.Join(last, "topology.json"): stubCall(t, g0a.Check{Name: "ng delete"})})
 	writeTwoCalls(t, first, 0, [2]int64{4e9, 4e9}, nil)
 	for _, tc := range []struct{ name, variant, call, ready, run, want string }{
 		{"sigterm", "sigterm", "", "True", first, "holds holds holds holds holds holds holds"},
@@ -617,16 +717,16 @@ while :; do sleep 0.05; done
 			}
 			switch {
 			case held && tc.ready == "True":
-				want = append(want, "released", "get controlterm", "logs -n voip-ns1 relay-1 -c relay", "g0run lab m01")
+				want = append(want, "released", "get controlterm", "logs -n voip-ns1 relay-1 -c relay", "g0run lab variant -case M01 ")
 			case tc.call != "" && !held && !stays:
 				want = append(want, "podman kill --signal USR1")
 			}
-			if tc.call == "" {
+			if tc.call == "" || tc.ready == "True" {
 				want = append(want, "g0run judge -dir "+out+"/call -oracle ")
 			}
 			how, length := "g0run lab variant -case crosstalk -variant different-relay -purpose check", "-duration 120s"
 			if tc.call != "" {
-				how, length = "g0run lab m01", "-duration 20s"
+				how, length = "g0run lab variant -case M01 -purpose check", "-duration 20s"
 			}
 			if tc.call == "api" {
 				_, down, _ := strings.Cut(string(c), "g0run apiserver stop -state "+state+" -lock-fd 3\n")

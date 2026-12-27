@@ -33,7 +33,9 @@ import (
 
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g2/sip"
+	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/runjson"
+	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
 // M07 judges Kamailio's restart while a call runs on the lab.
@@ -56,7 +58,8 @@ import (
 //
 // The new-* variants kill it with no call running. m07-new-call holds
 // when one of SIPp's calls then completed, whose time the driver
-// recorded, and m07-oracle-call when the oracle call after that is ok.
+// recorded, and m07-oracle-call when the oracle call after that is ok
+// and passes the oracle.
 // api-sigkill does that with the API server stopped until SIPp's calls got
 // 503, and m07-refused fails when one completed before.
 //
@@ -87,7 +90,7 @@ func M07(dir string) ([]g1.Observation, error) {
 	if call.CaseID != "crosstalk" {
 		return append(obs, keptCall(dir, at, call, "", m07Call)...), unmarked
 	}
-	obs = append(obs, byOracle(call))
+	obs = append(obs, byOracle("m07-oracle", call))
 	calls, err := twoCalls(filepath.Join(dir, "call"), call, m07Call+m07Redial)
 	if err != nil {
 		return obs, errors.Join(unmarked, err)
@@ -102,18 +105,17 @@ func M07(dir string) ([]g1.Observation, error) {
 	return append(obs, both...), unmarked
 }
 
-// byOracle judges m07-oracle from what g0run judge wrote to run, that of
-// the calls that ran at the kill.
-func byOracle(run runjson.Run) g1.Observation {
+// byOracle is an observation of kind by what g0run judge wrote to run.
+func byOracle(kind string, run runjson.Run) g1.Observation {
 	switch o := run.Outcome; {
 	case judgmentFailed(run):
-		return g1.NewObservation("m07-oracle", []string{fmt.Sprintf("the oracle failed the calls: %q", o.Reasons)}, nil)
+		return g1.NewObservation(kind, []string{fmt.Sprintf("the oracle failed the run: %q", o.Reasons)}, nil)
 	case o == nil:
-		return g1.NewObservation("m07-oracle", nil, []string{"g0run judge did not judge the calls"})
+		return g1.NewObservation(kind, nil, []string{"g0run judge did not judge the run"})
 	case !o.Holds:
-		return g1.NewObservation("m07-oracle", nil, []string{fmt.Sprintf("the oracle's judgment of the calls does not hold, but none that counts failed: %q", o.Reasons)})
+		return g1.NewObservation(kind, nil, []string{fmt.Sprintf("the oracle's judgment of the run does not hold, but none that counts failed: %q", o.Reasons)})
 	}
-	return g1.NewObservation("m07-oracle", nil, nil)
+	return g1.NewObservation(kind, nil, nil)
 }
 
 // keptCall judges the call that ran at the kill for length: m07-call-kept,
@@ -156,11 +158,13 @@ func keptCall(dir string, at map[string]time.Time, call runjson.Run, id string, 
 	return append(obs, media, deleteAfter(call, bye, append(early, lost...)))
 }
 
-// m07Call is the length that m07lab.sh gives the oracle calls. g0run makes
-// two calls that go through a relay each m07Redial longer.
+// m07Call is the length that m07lab.sh gives the oracle calls at the kill,
+// and m07OracleCall that of the one after it. g0run makes two calls that go
+// through a relay each m07Redial longer.
 const (
-	m07Call   = 120 * time.Second
-	m07Redial = 60 * time.Second
+	m07Call       = 120 * time.Second
+	m07Redial     = 60 * time.Second
+	m07OracleCall = 20 * time.Second
 )
 
 // m07CallKept judges m07-call-kept: the call that ran at the kill lasted its
@@ -283,13 +287,45 @@ func newCall(dir string, at map[string]time.Time) (first, oracle g1.Observation)
 	return g1.NewObservation("m07-new-call", fails, voids), m07OracleAfter(dir, at)
 }
 
-// m07OracleAfter judges m07-oracle-call. The driver places it only once
-// Kamailio's Pod is Ready again.
+// m07OracleAfter judges m07-oracle-call: the call's run is ok, the oracle's
+// judgment of it holds, and none of its smoke checks failed. The driver
+// places it only once Kamailio's Pod is Ready again.
 func m07OracleAfter(dir string, at map[string]time.Time) g1.Observation {
 	if _, ok := at["ready"]; !ok {
 		return g1.NewObservation("m07-oracle-call", nil, []string{"no oracle call without a Ready Kamailio"})
 	}
-	return callOK("m07-oracle-call", filepath.Join(dir, "call"))
+	o := callOK("m07-oracle-call", filepath.Join(dir, "call"))
+	// callOK has the error of a run.json that cannot be used.
+	run, _ := decodeCall(filepath.Join(dir, "call", "run.json"))
+	all := []g1.Observation{o, byOracle("m07-oracle-call", run), smokeOK("m07-oracle-call", filepath.Join(dir, "call"))}
+	for _, worst := range []runjson.JudgmentResult{"fail", "void"} {
+		if i := slices.IndexFunc(all, func(o g1.Observation) bool { return o.Result == worst }); i >= 0 {
+			return all[i]
+		}
+	}
+	return o
+}
+
+// analyzeCall is the analysis of a call; tests replace it.
+var analyzeCall = g0a.Analyze
+
+// smokeOK is an observation of kind that holds when no smoke check of the
+// call in dir, a run of g0run's item M01, failed. g0run makes these only
+// for a run without an item. The tone of a UA without a good recording is
+// not looked at.
+func smokeOK(kind, dir string) g1.Observation {
+	var t topology.Topology
+	if err := readJSON(filepath.Join(dir, "topology.json"), &t); err != nil {
+		return g1.NewObservation(kind, nil, []string{err.Error()})
+	}
+	checks := analyzeCall(dir, t, g0a.Call{Caller: "ua-a", Callee: "ua-b", Duration: m07OracleCall})
+	smoke := g0a.SmokeChecks(checks)
+	heard := slices.DeleteFunc(slices.Clone(smoke), func(c runjson.SmokeCheck) bool {
+		ua, ok := strings.CutSuffix(c.Name, " tone")
+		return ok && slices.ContainsFunc(smoke, func(r runjson.SmokeCheck) bool { return r.Name == ua+" recording" && !r.OK })
+	})
+	fails, voids := judgeSmoke(runjson.Run{Smoke: heard})
+	return g1.NewObservation(kind, fails, voids)
 }
 
 // heldCall judges the call whose callee held its 200 to the INVITE, or

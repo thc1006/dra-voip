@@ -92,6 +92,14 @@ refused() {
 # api_server stops or starts the API server on cp.
 api_server() { "$stage/bin/g0run" apiserver "$1" -state "$state" -lock-fd 3 >"$out/api-$1.json"; }
 
+# by_oracle judges the run in call/ by the oracle, in its run.json.
+by_oracle() { "$stage/bin/g0run" judge -dir "$out/call" -oracle "$oracle" >"$out/call.judge" 2>&1 || log "g0run judge exited $?"; }
+# oracle_call places the call after the restart and judges it.
+oracle_call() {
+  g2_call call 20s -case M01 -purpose check -oracle "$oracle"
+  by_oracle
+}
+
 # held_call places the call whose 200 to the INVITE, or with bye to the BYE,
 # ua-b holds until the trigger file 200 is there.
 # shellcheck disable=SC2016 # wait_for evaluates it
@@ -215,11 +223,11 @@ if [[ -n $held ]]; then
   fi
   held_stop
   k logs -n voip-ns1 relay-1 -c relay >"$out/relay-1-after.log" && echo '# end' >>"$out/relay-1-after.log"
-  [[ -z $back ]] || g2_call call 20s
+  [[ -z $back ]] || oracle_call
 elif with_sipp && [[ -z $gone ]]; then
   # The old process could have completed SIPp's calls, so it placed none.
   echo '{"placed": 0, "firstCompleted": null}' >"$out/new-call.json"
-  [[ -z $back ]] || g2_call call 20s
+  [[ -z $back ]] || oracle_call
 elif with_sipp; then
   [[ -z $back ]] || wait_for 120 'new_csv && completed' || true
   sipp_answers
@@ -230,11 +238,10 @@ elif with_sipp; then
   jq -Rn --argjson first "$first" --argjson placed "$(placed)" '[inputs / "\t" | {(.[0]): (.[1] | tonumber)}] | add |
     {placed: $placed, firstCompleted: $first} + if $first and .ready then {secondsFromKill: ($first - .kill), secondsFromReady: ($first - .ready)} else {} end' \
     "$out/marks.tsv" >"$out/new-call.json"
-  [[ -z $back ]] || g2_call call 20s
+  [[ -z $back ]] || oracle_call
 else
   wait "$call"
   call=
-  # The judge reads what this writes to run.json.
-  "$stage/bin/g0run" judge -dir "$out/call" -oracle "$oracle" >"$out/call.judge" 2>&1 || log "g0run judge exited $?"
+  by_oracle
 fi
 log "done"
