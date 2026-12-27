@@ -176,6 +176,36 @@ func TestReopenWithdrawsEachSet(t *testing.T) {
 	}
 }
 
+// Reopen withdraws a set that was applied before the term rose. The new
+// term's revision makes it a candidate again.
+func TestReopenOlderTerm(t *testing.T) {
+	e, ctl, api := restarted(t)
+	if err := errors.Join(e.Fence(t.Context()), e.Apply(t.Context(), 7)); err != nil {
+		t.Fatal(err)
+	}
+	if c := ctl.tables["cand"]["sets"]; c != "7" || ctl.shv["auth_ready"] != 0 {
+		t.Fatalf("cand sets %q, auth_ready %d; want set 7 applied and Kamailio closed", c, ctl.shv["auth_ready"])
+	}
+	api.term.Spec.Term++
+	if err := e.Fence(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	ctl.fail["htable.sets"] = errors.New("ctl: i/o timeout")
+	err := e.Reopen(t.Context())
+	if r, lerr := e.Load(); err == nil || ctl.shv["auth_ready"] != 0 || lerr != nil || !r.Sets[7].Pending {
+		t.Errorf("Reopen: %v, auth_ready %d, record %+v, %v; want an error, Kamailio closed and set 7 pending", err, ctl.shv["auth_ready"], r, lerr)
+	}
+	delete(ctl.fail, "htable.sets")
+	checkReopened(t, ctl, e.Reopen(t.Context()))
+	api.set.Spec.Term, api.set.Spec.Revision = 4, 5
+	if err := e.Apply(t.Context(), 7); err != nil {
+		t.Fatal(err)
+	}
+	if c, want := ctl.tables["cand"], "5:1:claim-1:"+epoch; c["sets"] != "7" || c["7"] != want {
+		t.Errorf("cand %q, want set 7 at %q", c, want)
+	}
+}
+
 // A revision that is pending when Reopen opens Kamailio is applied in full
 // later, with the end of its calls.
 func TestReopenKeepsPending(t *testing.T) {
