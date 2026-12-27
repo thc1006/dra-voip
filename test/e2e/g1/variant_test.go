@@ -24,11 +24,14 @@ import (
 	"io"
 	"maps"
 	"os"
+	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
@@ -241,6 +244,56 @@ func TestFilesReplaced(t *testing.T) {
 		_ = old.Close()
 		if err != nil || !strings.Contains(string(b), "first") {
 			t.Errorf("the old %s reads %q, %v after the next was written; want first", name, b, err)
+		}
+	}
+}
+
+// A write of run.json, plan.json or the summary that stops halfway leaves
+// no file. The size limit holds for the whole process, so for go test's
+// own log too: the writes run in another one.
+func TestFilesWhole(t *testing.T) {
+	cmd := exec.Command(os.Args[0], "-test.run=^TestFilesWholeChild$", "-test.count=1")
+	cmd.Env = append(os.Environ(), "DRAVOIP_FILES_WHOLE_CHILD="+t.TempDir())
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+}
+
+func TestFilesWholeChild(t *testing.T) {
+	root := os.Getenv("DRAVOIP_FILES_WHOLE_CHILD")
+	if root == "" {
+		t.Skip("run by TestFilesWhole")
+	}
+	signal.Ignore(syscall.SIGXFSZ)
+	var old syscall.Rlimit
+	if err := syscall.Getrlimit(syscall.RLIMIT_FSIZE, &old); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &syscall.Rlimit{Cur: 10, Max: old.Max}); err != nil {
+		t.Fatal(err)
+	}
+	// With -cover the process writes files at its end.
+	defer func() { _ = syscall.Setrlimit(syscall.RLIMIT_FSIZE, &old) }()
+	for name, write := range map[string]func(dir string) error{
+		"run.json": func(dir string) error { return new(VariantRun).Write(dir) },
+		"plan.json": func(dir string) error {
+			_, _, err := WritePlan(dir, testAttempt, 7)
+			return err
+		},
+		"series-1-attempt-2.json": func(dir string) error {
+			_, err := WriteSummary(dir, testAttempt, nil)
+			return err
+		},
+	} {
+		dir := filepath.Join(root, name)
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := write(dir); !errors.Is(err, syscall.EFBIG) {
+			t.Errorf("%s: %v, want the size limit's error", name, err)
+		}
+		if left, err := os.ReadDir(dir); len(left) != 0 || err != nil {
+			t.Errorf("%s: %q, %v left after a write that stopped, want no file", name, left, err)
 		}
 	}
 }
