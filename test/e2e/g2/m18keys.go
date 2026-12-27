@@ -37,22 +37,25 @@ import (
 var keyOffers = []string{"missing", "repeated", "proto", "forged", "stale"}
 
 // Keys is what M18's keys variant left: the entries of each offer by its
-// name, the gate's reply to it, none if no reply came, Unsent why the
-// sender's record of them is not whole, if it is not, Records relay-1's
-// gate journal after them, and NoJournal why that is not whole, if it is not.
+// name, the gate's reply to each one sent, nil if none came, Last the
+// last one the sender has a record of, Unsent why the sender's record is
+// not whole, if it is not, Records relay-1's gate journal after them, and
+// NoJournal why that is not whole, if it is not.
 type Keys struct {
 	Entries   map[string][][2]any
 	Replies   map[string][]byte
+	Last      string
 	Unsent    string
 	Records   []journal.Record
 	NoJournal string
 }
 
 // KeysRefused judges m18-keys: the gate refused each offer for the key
-// it breaks and journaled none of them, so none reached RTPengine.
-// Offers that were not sent, or got no reply, and a journal that is not
-// whole void it, unless the gate journaled an offer or answered one with
-// anything but that refusal.
+// it breaks and journaled none of them, so none reached RTPengine. It
+// fails when an offer was journaled, got another answer, or got no
+// reply, unless that is the last one of a sender that failed. A sender
+// that failed, an offer it has no record of, and a journal that is not
+// whole void it.
 func KeysRefused(k Keys) g1.Observation {
 	var fails, voids []string
 	if k.Unsent != "" {
@@ -63,10 +66,14 @@ func KeysRefused(k Keys) g1.Observation {
 	}
 	for _, name := range keyOffers {
 		want := refusal(name, k.Entries[name])
-		switch r := k.Replies[name]; {
-		case r == nil && k.Unsent != "": // void already
+		switch r, sent := k.Replies[name]; {
+		case !sent:
+			voids = append(voids, fmt.Sprintf("the sender has no record of the offer with %s keys", name))
+		// The sender goes on only after a reply, or none to three tries:
+		// just its last offer may not have got them all.
+		case r == nil && k.Unsent != "" && name == k.Last: // void already
 		case r == nil:
-			voids = append(voids, fmt.Sprintf("the offer with %s keys got no reply", name))
+			fails = append(fails, fmt.Sprintf("the offer with %s keys got no reply", name))
 		case ErrorReason(r) != want:
 			fails = append(fails, fmt.Sprintf("the offer with %s keys got %q, not the error %q", name, r, want))
 		}
@@ -148,7 +155,7 @@ func readKeys(dir string) (Keys, error) {
 		k.Entries[r.Name] = r.Entries
 	}
 	k.Records, k.NoJournal = wholeJournal(filepath.Join(dir, "ng.journal"))
-	k.Replies, _ = readReplies(dir, &k.Unsent)
+	k.Replies, k.Last = readReplies(dir, &k.Unsent)
 	return k, nil
 }
 
