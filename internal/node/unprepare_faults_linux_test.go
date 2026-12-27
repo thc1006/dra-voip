@@ -38,7 +38,7 @@ func TestUnprepareFailureKeepsHolder(t *testing.T) {
 		tn := newTestNode(t)
 		tn.prepared(t)
 		old := fault.Dir
-		fault.Dir = t.TempDir()
+		setVar(t, &fault.Dir, t.TempDir())
 		err := os.WriteFile(filepath.Join(fault.Dir, "faults.json"), []byte(`[{"point":"`+point+`","action":"error","count":1,"errno":5}]`), 0o600)
 		if err != nil {
 			t.Fatal(err)
@@ -65,9 +65,7 @@ func TestUnprepareAbandonsAuthorizeIntent(t *testing.T) {
 	tn := newTestNode(t)
 	tn.mustPrepare(t)
 	tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: gateDump("10.77.0.11:25001", ownSocket(t))}
-	old := fault.Dir
-	fault.Dir = t.TempDir()
-	defer func() { fault.Dir = old }()
+	setVar(t, &fault.Dir, t.TempDir())
 	err := os.WriteFile(filepath.Join(fault.Dir, "faults.json"), []byte(`[{"point":"`+fault.UnprepareAfterRevoke+`","action":"error","count":1,"errno":5}]`), 0o600)
 	if err != nil {
 		t.Fatal(err)
@@ -89,9 +87,7 @@ func TestUnprepareAbandonsAuthorizeIntent(t *testing.T) {
 // failOnce makes fault point fail once in the rest of the test.
 func failOnce(t *testing.T, point string) {
 	t.Helper()
-	old := fault.Dir
-	fault.Dir = t.TempDir()
-	t.Cleanup(func() { fault.Dir = old })
+	setVar(t, &fault.Dir, t.TempDir())
 	err := os.WriteFile(filepath.Join(fault.Dir, "faults.json"), []byte(`[{"point":"`+point+`","action":"error","count":1,"errno":5}]`), 0o600)
 	if err != nil {
 		t.Fatal(err)
