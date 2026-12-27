@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package g711 implements G.711 mu-law from the algorithm.
+// Package g711 implements G.711 mu-law and A-law from the algorithms.
 package g711
 
 const (
