@@ -122,24 +122,54 @@ func misfired(hits, want []string) []string {
 }
 
 // hitFirst is o, gatefault-hits, of a fault that must hit the first offer
-// of call. When R, whose journal is records, had answered that offer, ok
-// or not, and a later one is Unknown, the fault hit the later one.
+// of call. It is void when the fault hit a later one.
 func hitFirst(o g1.Observation, records []journal.Record, call string) g1.Observation {
-	i := slices.IndexFunc(records, func(r journal.Record) bool { return r.Kind == journal.Request && r.CallID == call })
-	if o.Result != "holds" || i < 0 {
-		return o
+	if why := answeredFirst(records, call); o.Result == "holds" && why != "" {
+		return g1.NewObservation(o.Kind, nil, []string{why})
 	}
-	// The journal has the order; its records have no time.
-	first := records[i].ID
-	i = slices.IndexFunc(records, func(r journal.Record) bool {
+	return o
+}
+
+// answeredFirst says that R, whose journal is records, had answered the
+// first offer of call, ok or not, before a later offer was Unknown, or
+// returns "". The journal has the order; its records have no time.
+func answeredFirst(records []journal.Record, call string) string {
+	first := firstOfferID(records, call)
+	i := slices.IndexFunc(records, func(r journal.Record) bool {
 		return (r.Kind == journal.Reply || r.Kind == journal.Unknown) && r.ID == first
 	})
-	if i < 0 || records[i].Kind == journal.Unknown || !slices.ContainsFunc(records[i:], func(r journal.Record) bool {
+	if first == "" || i < 0 || records[i].Kind == journal.Unknown || !slices.ContainsFunc(records[i:], func(r journal.Record) bool {
 		return r.Kind == journal.Unknown && r.ID != first && strings.HasSuffix(r.ID, "-o")
 	}) {
-		return o
+		return ""
 	}
-	return g1.NewObservation(o.Kind, nil, []string{fmt.Sprintf("the fault did not hit the first offer of call %s, which R had answered with %q", call, records[i].Result)})
+	return fmt.Sprintf("the fault did not hit the first offer of call %s, which R had answered with %q", call, records[i].Result)
+}
+
+// firstOfferID returns the ID of the first request of call in records, or "".
+func firstOfferID(records []journal.Record, call string) string {
+	i := slices.IndexFunc(records, func(r journal.Record) bool { return r.Kind == journal.Request && r.CallID == call })
+	if i < 0 {
+		return ""
+	}
+	return records[i].ID
+}
+
+// unanswered returns the IDs of the requests in records, whole if cut is
+// nil, with an unknown outcome and no reply. The gate ends after one,
+// unless the reply was over 64 KiB. A reply that only came after the gate's
+// deadline is recorded after the Unknown, and the gate goes on.
+func unanswered(records []journal.Record, cut error) []string {
+	if !g2.ReadToEnd(records, cut) {
+		return nil
+	}
+	var ids []string
+	for _, u := range records {
+		if u.Kind == journal.Unknown && !slices.ContainsFunc(records, func(r journal.Record) bool { return r.Kind == journal.Reply && r.ID == u.ID }) {
+			ids = append(ids, u.ID)
+		}
+	}
+	return ids
 }
 
 // hasKind reports whether records has one of kind.

@@ -226,6 +226,27 @@ func TestM16(t *testing.T) {
 			l.Hit, l.Relay.State = noHit(), corev1.ContainerState{}
 			l.given()
 		}},
+		{"no hit, gate did not end", "FAIL", "the gate did not end", func(l *Lost) { l.Hit, l.Journal = noHit(), l.Journal[:3] }},
+		{"no hit, container not ended", "FAIL", "R's relay container did not end", func(l *Lost) { l.Hit, l.Relay.State.Terminated = noHit(), nil }},
+		{"no hit, ended late", "FAIL", "more than 6s after", func(l *Lost) {
+			l.Hit, l.Relay.State.Terminated.FinishedAt = noHit(), metav1.NewTime(t0.Add(7*time.Second))
+		}},
+		{"no hit, container not ended, journal cut", "INVALID", "nothing shows the fault", func(l *Lost) {
+			l.Hit, l.Journal, l.JournalCut, l.Relay.State.Terminated = noHit(), l.Journal[:3], errJournalCut, nil
+		}},
+		{"no hit, no Unknown", "FAIL", "Unknown for x1: false", func(l *Lost) { l.Hit, l.Journal[1].Kind = noHit(), journal.NotSent }},
+		{"no hit, no tombstone", "FAIL", "TombstoneSet for x1: false", func(l *Lost) { l.Hit, l.Journal[2].Kind = noHit(), journal.NotSent }},
+		{"no hit, a later reply", "FAIL", "Reply for x1: true", func(l *Lost) {
+			l.Hit, l.Journal[2] = noHit(), journal.Record{Seq: 3, Kind: journal.Reply, ID: "h-3-11-o", CallID: "x1", Result: "ok"}
+		}},
+		{"no hit, a later reply, journal cut", "INVALID", "nothing shows the fault", func(l *Lost) {
+			l.Hit, l.Journal, l.JournalCut = noHit(), l.Journal[:3], errJournalCut
+			l.Journal[2] = journal.Record{Seq: 3, Kind: journal.Reply, ID: "h-3-11-o", CallID: "x1", Result: "ok"}
+		}},
+		{"no hit, tombstone cleared, journal cut after its end", "FAIL", "TombstoneClear for x1: true", func(l *Lost) {
+			l.Hit, l.JournalCut, l.Journal[2].Kind = noHit(), errJournalCut, journal.TombstoneClear
+		}},
+		{"no hit, tombstone cleared", "FAIL", "TombstoneClear for x1: true", func(l *Lost) { l.Hit, l.Journal[2].Kind = noHit(), journal.TombstoneClear }},
 		// R answered X, and the fault hit a later offer.
 		{"answered, block given out", "FAIL", "claim relay-4-claim got b1", func(l *Lost) {
 			l.Journal = append([]journal.Record{l.Journal[0], {Kind: journal.Reply, ID: "h-2-11-o", CallID: "x1", Result: "ok"}},

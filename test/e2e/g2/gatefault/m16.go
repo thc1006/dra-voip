@@ -103,6 +103,7 @@ const endBound = 5*time.Second + time.Second
 // endBound, its termination the journal's last record.
 func M16Ended(l Lost) g1.Observation {
 	var f findings
+	open := unanswered(l.Journal, l.JournalCut)
 	_, r, ok := reply(l.Backend, l.Call)
 	switch {
 	case l.BackendErr != nil:
@@ -119,16 +120,16 @@ func M16Ended(l Lost) g1.Observation {
 	switch {
 	case !g2.ReadToEnd(l.Journal, l.JournalCut): // void already
 	case n == 0 || l.Journal[n-1].Kind != journal.Terminated:
-		f.add(l.hit(), "the journal does not end in a termination record: the gate did not end")
+		f.add(l.hit() || len(open) > 0, "the journal does not end in a termination record: the gate did not end")
 	case !strings.Contains(l.Journal[n-1].Result, "i/o timeout"):
 		f.voids = append(f.voids, fmt.Sprintf("the gate ended for %q, not its backend deadline", l.Journal[n-1].Result))
 	}
 	t := l.Relay.State.Terminated
 	switch {
 	case t == nil:
-		f.add(l.hit(), "R's relay container did not end")
+		f.add(l.hit() || len(open) > 0 || hasKind(l.Journal, journal.Terminated), "R's relay container did not end")
 	case ok && t.FinishedAt.After(r.At.Add(endBound)):
-		f.add(l.hit(), fmt.Sprintf("R's relay container ended at %s, more than %v after RTPengine's reply at %s",
+		f.add(l.hit() || slices.Contains(open, firstOfferID(l.Journal, l.Call)), fmt.Sprintf("R's relay container ended at %s, more than %v after RTPengine's reply at %s",
 			t.FinishedAt.UTC().Format(time.RFC3339), endBound, r.At.UTC().Format(time.RFC3339Nano)))
 	}
 	return g1.NewObservation("m16-gate-ends", f.fails, f.voids)
@@ -142,22 +143,32 @@ func M16Journal(l Lost) g1.Observation {
 	if l.JournalCut != nil {
 		f.voids = append(f.voids, l.JournalCut.Error())
 	}
-	kinds := map[journal.Kind]bool{}
+	first := firstOfferID(l.Journal, l.Call)
+	var timedOut bool
+	kinds, ofFirst := map[journal.Kind]bool{}, map[journal.Kind]bool{}
 	for i, r := range l.Journal {
 		if r.Kind == journal.Terminated && i < len(l.Journal)-1 {
 			f.fails = append(f.fails, fmt.Sprintf("record %d follows the termination", l.Journal[i+1].Seq))
 		}
+		timedOut = timedOut || r.Kind == journal.Terminated && strings.Contains(r.Result, "i/o timeout")
 		if r.CallID == l.Call {
 			kinds[r.Kind] = true
+			ofFirst[r.Kind] = ofFirst[r.Kind] || r.ID == first
 		}
 	}
+	lost := slices.Contains(unanswered(l.Journal, l.JournalCut), first)
 	for _, k := range []struct {
-		kind journal.Kind
-		name string
-		want bool
-	}{{journal.Unknown, "Unknown", true}, {journal.TombstoneSet, "TombstoneSet", true}, {journal.Reply, "Reply", false}, {journal.TombstoneClear, "TombstoneClear", false}} {
+		kind        journal.Kind
+		name        string
+		want, shown bool
+	}{
+		{journal.Unknown, "Unknown", true, timedOut && ofFirst[journal.Request] && !ofFirst[journal.Reply]},
+		{journal.TombstoneSet, "TombstoneSet", true, ofFirst[journal.Unknown]},
+		{journal.Reply, "Reply", false, lost},
+		{journal.TombstoneClear, "TombstoneClear", false, lost},
+	} {
 		if kinds[k.kind] != k.want && (kinds[k.kind] || g2.ReadToEnd(l.Journal, l.JournalCut)) {
-			f.add(l.hit(), fmt.Sprintf("the journal has %s for %s: %v, want %v", k.name, l.Call, kinds[k.kind], k.want))
+			f.add(l.hit() || k.shown, fmt.Sprintf("the journal has %s for %s: %v, want %v", k.name, l.Call, kinds[k.kind], k.want))
 		}
 	}
 	return g1.NewObservation("m16-journal", f.fails, f.voids)
