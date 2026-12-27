@@ -190,6 +190,7 @@ func TestLabFormalCallStopped(t *testing.T) {
 		{"M16", "x_start 1", slow, "kill -- -$$; sleep 10"},
 		{"M16", "x_start 1", slow, `(sleep 1; kill $$) & fail "an early way out"`},
 		{"M16", "x_start 1", never, `group_limit=1; fail "an early way out"`},
+		{"M10", "g2_relay() { :; }; echo 'Confirmed peer address' >\"$out/relay-R.log\"; a_start", slow, `fail "an early way out"`},
 	} {
 		out := filepath.Join(t.TempDir(), "run")
 		if err := os.Mkdir(out, 0o755); err != nil {
@@ -202,7 +203,7 @@ lab_logs() { :; }
 trap drv_exit EXIT
 `+tc.start+`
 await 10 "g0run" test -s "$out/g0run.pid"
-`+tc.end, "GATEFAULT_CASE="+tc.name, "G0RUN_TRAP="+tc.trap, "G3_PURPOSE=formal", "G3_SERIES=2", "G3_ATTEMPT=3", "G3_SEED=5")
+`+tc.end, "GATEFAULT_CASE="+tc.name, "GATEFAULT_VARIANT=planned", "G0RUN_TRAP="+tc.trap, "G3_PURPOSE=formal", "G3_SERIES=2", "G3_ATTEMPT=3", "G3_SEED=5")
 		if err == nil {
 			t.Errorf("%s, %s: the driver passed:\n%s", tc.name, tc.end, b)
 		}
@@ -354,6 +355,72 @@ GATEFAULT_VARIANT=sigterm m10_drain`
 	for _, want := range []string{`"kind": "RelayDrain"`, `"namespace": "voip-ns1"`, `"name": "relay-1"`, `"uid": "u1"`, `"requester": "alice"`} {
 		if !strings.Contains(string(created), want) {
 			t.Errorf("created %s, want %s in the RelayDrain of voip-ns1/relay-1", created, want)
+		}
+	}
+}
+
+// In a formal run one run of g0run has both calls of M10: relay-2 is there
+// before it starts, and X waits for x-ready.
+func TestLabM10Formal(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "run")
+	if err := os.Mkdir(out, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	b, _, err := labRun(t, out, `echo '{"runID": "g3-run"}' >"$build/needs-revert"
+g2_relay() { echo "g2_relay $*" >>"$out/calls"; }
+cat >"$STAGE/bin/g0run" <<'EOF'
+#!/bin/sh
+echo g0run "$@" | tee -a "$OUT_CALLS"
+echo 'Confirmed peer address' >"$(dirname "$OUT_CALLS")/relay-R.log"
+EOF
+chmod +x "$STAGE/bin/g0run"
+export OUT_CALLS=$out/calls
+: >"$out/relay-R.log"
+a_start
+r2_add
+[[ ! -e $out/x-ready ]] || echo "X started with A"
+x_start 1
+[[ -e $out/x-ready && ${placing[0]} == "$placing_a" && $x_tries == 1 ]] || echo "X is not in A's run"
+wait "$placing_a"`, "GATEFAULT_CASE=M10", "GATEFAULT_VARIANT=sigterm", "G3_PURPOSE=formal", "G3_SERIES=2", "G3_ATTEMPT=3", "G3_SEED=5")
+	if err != nil || strings.Contains(b, "X ") {
+		t.Fatalf("M10's calls = %v:\n%s", err, b)
+	}
+	calls, err := os.ReadFile(filepath.Join(out, "calls"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	relay, run, ok := strings.Cut(string(calls), "\n")
+	if !ok || relay != "g2_relay voip-ns2 relay-2 worker-b" || strings.Count(run, "\n") != 1 {
+		t.Errorf("calls %q, want relay-2 once and then one g0run", calls)
+	}
+	for _, want := range []string{"-case M10 -purpose formal", "-variant sigterm -ready " + out + "/x-ready", "-out " + out + "/call-a ", "-duration 60s"} {
+		if !strings.Contains(run, want) {
+			t.Errorf("g0run %q, want %q", run, want)
+		}
+	}
+}
+
+// The driver of a formal run of M10 waits for call A's media until hit_limit,
+// and no longer than g0run runs.
+func TestLabM10FormalNoMedia(t *testing.T) {
+	for _, tc := range []struct{ g0run, limit, want string }{
+		{"exit 1", "15", "g0run ended without relay-1's media of call A"},
+		{"exec sleep 30", "1", "no relay-1's media of call A within 1 s"},
+	} {
+		out := filepath.Join(t.TempDir(), "run")
+		if err := os.Mkdir(out, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		b, _, err := labRun(t, out, `echo '{"runID": "g3-run"}' >"$build/needs-revert"
+g2_relay() { :; }
+printf '#!/bin/sh\n%s\n' "$G0RUN" >"$STAGE/bin/g0run"
+chmod +x "$STAGE/bin/g0run"
+: >"$out/relay-R.log"
+trap calls_stop EXIT
+hit_limit=$LIMIT
+a_start`, "GATEFAULT_CASE=M10", "GATEFAULT_VARIANT=planned", "G3_PURPOSE=formal", "G3_SERIES=2", "G3_ATTEMPT=3", "G3_SEED=5", "G0RUN="+tc.g0run, "LIMIT="+tc.limit)
+		if err == nil || !strings.Contains(b, tc.want) {
+			t.Errorf("%s: a_start = %v, want %q:\n%s", tc.g0run, err, tc.want, b)
 		}
 	}
 }

@@ -146,8 +146,8 @@ var cases = []g3.Case{
 	}},
 	// M10's driver starts the relays itself.
 	{ID: "M10", LabDriver: "test/e2e/g2/gatefault-lab.sh", G2: true, RelayFaults: true, Blocks: 2, Variants: []g3.Variant{
-		{Name: "sigterm", Env: []string{"GATEFAULT_CASE=M10", "GATEFAULT_VARIANT=sigterm"}, Also: []string{"NG09"}},
-		{Name: "planned", Env: []string{"GATEFAULT_CASE=M10", "GATEFAULT_VARIANT=planned"}, Also: []string{"NG09"}},
+		{Name: "sigterm", Env: []string{"GATEFAULT_CASE=M10", "GATEFAULT_VARIANT=sigterm"}, Also: []string{"NG09"}, OracleCall: "call-a"},
+		{Name: "planned", Env: []string{"GATEFAULT_CASE=M10", "GATEFAULT_VARIANT=planned"}, Also: []string{"NG09"}, OracleCall: "call-a"},
 	}},
 	{ID: "M11", LabDriver: "test/e2e/g2/gatefault-lab.sh", G2: true, Relays: true, RelayFaults: true, Blocks: 2,
 		Variants: []g3.Variant{{Name: "run", Env: []string{"GATEFAULT_CASE=M11"}}}},

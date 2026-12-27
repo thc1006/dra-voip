@@ -103,18 +103,20 @@ func TestCases(t *testing.T) {
 	}
 }
 
-// G0's oracle judges X of the rows whose driver places it with g0run.
+// G0's oracle judges the calls of the rows whose driver places them with
+// g0run.
 func TestOracleCalls(t *testing.T) {
 	var got []string
 	for _, c := range cases {
 		for _, v := range c.OnLab().Variants {
-			if v.OracleCall == "x-1" {
-				got = append(got, c.ID+" "+v.Name)
+			if v.OracleCall == "x-1" || v.OracleCall == "call-a" {
+				got = append(got, c.ID+" "+v.Name+" "+v.OracleCall)
 			}
 		}
 	}
-	if want := []string{"M16 run", "M17 replaced", "NG05 run"}; !slices.Equal(slices.Sorted(slices.Values(got)), want) {
-		t.Errorf("the oracle judges x-1 of %q, want %q", got, want)
+	want := []string{"M10 planned call-a", "M10 sigterm call-a", "M16 run x-1", "M17 replaced x-1", "NG05 run x-1"}
+	if !slices.Equal(slices.Sorted(slices.Values(got)), want) {
+		t.Errorf("the oracle judges %q, want %q", got, want)
 	}
 }
 

@@ -26,6 +26,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/thc1006/dra-voip/internal/journal"
@@ -402,6 +403,11 @@ func TestM10KindRun(t *testing.T) {
 	}{
 		{"heard", heard, "m10-held holds", "m10-refused holds", "m10-barrier holds"},
 		{"no recording of ua-b", func(dir string) { record(t, dir, "ua-a", "ua-b", 120) }, "m10-held void", "m10-refused holds", "m10-barrier holds"},
+		{"no recording, for G0's oracle to hear", func(dir string) {
+			if err := os.CopyFS(filepath.Join(dir, "call-a"), fstest.MapFS{"run.json": {}}); err != nil {
+				t.Fatal(err)
+			}
+		}, "m10-held holds", "m10-refused holds", "m10-barrier holds"},
 		{"short recording", func(dir string) { record(t, dir, "ua-a", "ua-b", 120); record(t, dir, "ua-b", "ua-a", 30) }, "m10-held void", "m10-refused holds", "m10-barrier holds"},
 		{"exact close after the release", func(dir string) {
 			heard(dir)
