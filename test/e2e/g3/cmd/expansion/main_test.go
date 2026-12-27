@@ -68,7 +68,7 @@ func writeWatches(t *testing.T, files map[string]string) string {
 
 func TestUsage(t *testing.T) {
 	for _, args := range [][]string{nil, {t.TempDir()}, {t.TempDir(), "relay-3", "relay-4"},
-		{"-kubevoip", "x", t.TempDir(), "relay"}, {"-kubevoip", "-1", t.TempDir(), "relay"},
+		{"-kubevoip", "x", t.TempDir(), "relay"}, {"-kubevoip", "-1", t.TempDir(), "relay"}, {"-baseline", "-kubevoip", "1", t.TempDir(), "relay"},
 		{"-media", "10.77.0.11", t.TempDir(), "relay-3"}} {
 		if got := run(args, io.Discard, io.Discard); got != 2 {
 			t.Errorf("run(%q) = %d, want 2", args, got)

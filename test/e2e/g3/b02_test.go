@@ -57,6 +57,54 @@ func b02Run() map[string]string {
 	return files
 }
 
+// B01 judges each arm as B02 does its own: the baseline's block is the one
+// its Pod names, and no claim is needed.
+func TestB01(t *testing.T) {
+	plan := func(arm string) func(map[string]string) {
+		return func(f map[string]string) { f["plan.json"] = `{"arm": "` + arm + `"}` }
+	}
+	named := func(f map[string]string) {
+		plan("baseline")(f)
+		delete(f, "claims-watch.json")
+		f["pods-watch.json"] = strings.ReplaceAll(f["pods-watch.json"], `"uid":"p3",`, `"uid":"p3","annotations":{"dra.voip/block":"b3"},`)
+	}
+	for _, tc := range []struct {
+		name string
+		edit func(map[string]string)
+		want string // the row that does not hold
+		err  bool
+	}{
+		{"dra", plan("dra"), "", false},
+		{"dra, no claims", func(f map[string]string) { plan("dra")(f); delete(f, "claims-watch.json") }, "b01-added void", false},
+		{"baseline", named, "", false},
+		{"baseline, no block named", func(f map[string]string) {
+			named(f)
+			f["pods-watch.json"] = strings.ReplaceAll(f["pods-watch.json"], "dra.voip/block", "x")
+		}, "b01-added fail", false},
+		{"baseline, no Pods", func(f map[string]string) { named(f); f["pods-watch.json"] = "" }, "b01-added void b01-first-call void", false},
+		{"another arm", plan("kubevoip"), "", true},
+		{"no plan", func(map[string]string) {}, "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, files := t.TempDir(), b02Run()
+			tc.edit(files)
+			for f, s := range files {
+				writeFile(t, filepath.Join(dir, f), s)
+			}
+			obs, err := B01(dir)
+			var got []string
+			for _, o := range obs {
+				if o.Result != "holds" {
+					got = append(got, o.Kind+" "+string(o.Result))
+				}
+			}
+			if strings.Join(got, " ") != tc.want || (err != nil) != tc.err || err == nil && len(obs) != 3 {
+				t.Errorf("B01 = %+v, %v; want only %q not to hold, an error %v", obs, err, tc.want, tc.err)
+			}
+		})
+	}
+}
+
 func TestB02(t *testing.T) {
 	const added, first, kept = "b02-added", "b02-first-call", "b02-call-kept"
 	set := func(name, s string) func(map[string]string) { return func(f map[string]string) { f[name] = s } }
@@ -115,6 +163,9 @@ func TestB02(t *testing.T) {
 		{"no request seen, the call ended early", []func(map[string]string){set("relays-watch.json", ""), set("call/ua-a/out/exit-status", "1\n")},
 			map[string]string{added: "void", first: "void", kept: "void"}},
 		{"no probe through relay-3", []func(map[string]string){throughOld}, map[string]string{first: "fail"}},
+		{"one way through relay-3", []func(map[string]string){func(f map[string]string) {
+			f["probes/2/ua-d/out/rtp-out.tsv"] = strings.ReplaceAll(f["probes/2/ua-d/out/rtp-out.tsv"], "10.77.0.11:20512", "10.77.0.12:20600")
+		}}, map[string]string{first: "fail"}},
 		{"none after the request, one before", []func(map[string]string){throughOld, func(f map[string]string) {
 			for _, ua := range []string{"ua-c", "ua-d"} {
 				f["probes/1/"+ua+"/out/rtp-out.tsv"] = strings.ReplaceAll(f["probes/1/"+ua+"/out/rtp-out.tsv"], "10.77.0.12:20600", "10.77.0.11:20512")
