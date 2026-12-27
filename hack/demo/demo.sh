@@ -251,6 +251,26 @@ freed_first() {
     fail "$2's claim was not prepared after $1 moved from Cooling to Available; see $out/summary/node-$worker-events.jsonl"
 }
 
+# nodes_watch IMAGE [NODE] records whether a node could have kept a
+# component from starting, for NODE or for all nodes: OUT_DIR/image-nodes.txt
+# lists those that have IMAGE, and nodes-watch.json watches NODE or all nodes.
+nodes_watch() {
+  local n
+  for n in ${2:-$("${kubectl[@]}" get nodes -o jsonpath='{.items[*].metadata.name}')}; do
+    if "$runtime" exec "$n" crictl inspecti -q "$1" >/dev/null 2>&1; then echo "$n"; fi
+  done >"$out/image-nodes.txt"
+  "${kubectl[@]}" get nodes ${2:+"$2"} --watch --output-watch-events -o json >"$out/nodes-watch.json" &
+  nodes_pid=$!
+  wait_for 30 "watch of the Nodes" test -s "$out/nodes-watch.json"
+}
+
+# nodes_unwatch ends the watch; nodes-whole says that it ran until then.
+nodes_unwatch() {
+  if kill -0 "$nodes_pid" 2>/dev/null; then touch "$out/nodes-whole"; fi
+  kill "$nodes_pid" 2>/dev/null || true
+  nodes_pid=
+}
+
 modules() {
   lsmod | awk 'NR > 1 {print $1}' | sort
 }
@@ -259,6 +279,7 @@ finish() {
   local rc=$?
   if ((rc != 0)); then echo "demo: stopped at: $current" >>"$out/steps.txt"; fi
   if [[ -n ${watcher:-} ]]; then kill "${watcher[@]}" 2>/dev/null || true; fi
+  if [[ -n ${nodes_pid:-} ]]; then kill "$nodes_pid" 2>/dev/null || true; fi
   # A script that sources this file may take a last look at the cluster.
   if declare -F last_look >/dev/null; then last_look || true; fi
   if [[ -n ${created:-} && ${DEMO_KEEP:-} != 1 ]]; then

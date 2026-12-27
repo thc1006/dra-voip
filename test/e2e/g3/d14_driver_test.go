@@ -1,0 +1,111 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g3
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/thc1006/dra-voip/test/e2e/g3/labfake"
+)
+
+// d14Demo stands in for hack/demo/demo.sh: a cluster that is there, waits
+// of 2 s, and node_logs with its one call of kubectl logs.
+const d14Demo = `out=$1 runtime=true worker=w ns=n kubectl=(kubectl)
+step() { echo "$1" >>"$out/steps.txt"; }
+fail() { echo "$*" >&2; exit 1; }
+sleep() { :; }
+wait_for() { local i; for i in {1..20}; do if "${@:3}" >/dev/null; then return; fi; command sleep .1; done; fail "no $2"; }
+up() { :; }
+blocks() { :; }
+add_relay() { :; }
+epoch() { :; }
+snapshot() { :; }
+nodes_watch() { :; }
+nodes_unwatch() { :; }
+slice() { echo '{"spec":{"devices":[{"name":"b1","taints":[{}]}]}}'; }
+claim() { echo '{"status":{"allocation":{"devices":{"results":[{"device":"b1"}]}}}}'; }
+node_logs() { kubectl logs all >/dev/null; }
+`
+
+// d14Kubectl has dra-voip-node on w unless it was patched off. With
+// FAKE_NOT_BACK its container waits from the second time it is let back
+// on. The calls of logs that FAKE_LOG_FAIL numbers fail after a line.
+const d14Kubectl = `#!/bin/bash
+nth() { echo >>"$FAKE/$1"; wc -l <"$FAKE/$1"; }
+case "$*" in
+*NotIn*) touch "$FAKE/off" ;;
+*'"affinity":null'*) rm "$FAKE/off"; nth back >/dev/null ;;
+*"get pods"*)
+  state=running
+  [[ -z ${FAKE_NOT_BACK:-} || $(cat "$FAKE/back" 2>/dev/null | wc -l) != 2 ]] || state=waiting
+  if [[ -e $FAKE/off ]]; then echo '{"items":[]}'; else
+    echo '{"items":[{"metadata":{"name":"node-a"},"spec":{"containers":[{"image":"i"}]},"status":{"containerStatuses":[{"state":{"'$state'":{}}}]}}]}'
+  fi ;;
+*--watch*) echo '{}'; exec sleep 30 ;;
+*"get endpointownerships"*) echo '{"items":[{"spec":{"owners":[{"nodeName":"w"}],"blocks":[{"name":"b1"}]}}]}' ;;
+*"pod relay-1 -o json"*) echo '{"status":{"phase":"Failed"}}' ;;
+logs*) echo line; [[ " ${FAKE_LOG_FAIL:-} " != *" $(nth logs) "* ]] ;;
+*) echo '{"items":[{}]}' ;;
+esac
+`
+
+// d14.sh stops at a log of dra-voip-node that it could not read, unless
+// dra-voip-node did not come back.
+func TestD14Driver(t *testing.T) {
+	driver, err := os.ReadFile("d14.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name     string
+		env      []string
+		back, ok bool
+	}{
+		{name: "back", back: true, ok: true},
+		{name: "back, its log cut", env: []string{"FAKE_LOG_FAIL=1"}, back: true},
+		{name: "back, the nodes' logs cut", env: []string{"FAKE_LOG_FAIL=2"}, back: true},
+		{name: "not back", env: []string{"FAKE_NOT_BACK=1", "FAKE_LOG_FAIL=1 2"}, ok: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, out, fake := t.TempDir(), t.TempDir(), t.TempDir()
+			for _, d := range []string{"bin", "hack/demo", "test/e2e/g3"} {
+				if err := os.MkdirAll(filepath.Join(root, d), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			d14 := filepath.Join(root, "test/e2e/g3/d14.sh")
+			labfake.WriteFiles(t, map[string]string{d14: string(driver), filepath.Join(root, "hack/demo/demo.sh"): d14Demo, filepath.Join(root, "bin/kubectl"): d14Kubectl})
+			cmd := exec.Command(d14, out)
+			cmd.Env = append(append(os.Environ(), "FAKE="+fake, "PATH="+filepath.Join(root, "bin")+string(os.PathListSeparator)+os.Getenv("PATH")), tc.env...)
+			b, err := cmd.CombinedOutput()
+			steps, _ := os.ReadFile(filepath.Join(out, "steps.txt"))
+			if done := strings.HasSuffix(string(steps), "done\n"); (err == nil) != tc.ok || done != tc.ok {
+				t.Errorf("d14.sh: %v, done %t; want it to end well %t\n%s", err, done, tc.ok, b)
+			}
+			if _, err := os.Stat(filepath.Join(out, "node-back")); (err == nil) != tc.back {
+				t.Errorf("node-back: %v, want it there %t", err, tc.back)
+			}
+			if _, err := os.Stat(filepath.Join(out, "eo-after.json")); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+}

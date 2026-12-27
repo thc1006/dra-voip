@@ -149,6 +149,27 @@ node_ip() {
   echo "$ip"
 }
 
+# nodes_watch IMAGE [NODE] records whether a node could have kept a
+# component from starting, for NODE or for all nodes: $out/image-nodes.txt
+# lists those that have IMAGE, and nodes-watch.json watches NODE or all nodes.
+nodes_watch() {
+  local n
+  for n in ${2:-$(k get nodes -o jsonpath='{.items[*].metadata.name}')}; do
+    if on "$(node_ip "$n")" "sudo crictl inspecti -q '$1'" >/dev/null </dev/null; then echo "$n"; fi
+  done >"$out/image-nodes.txt"
+  kubectl --kubeconfig "$kc" get nodes ${2:+"$2"} --watch --output-watch-events -o json >"$out/nodes-watch.json" 3>&- &
+  nodes_pid=$!
+  # shellcheck disable=SC2016 # wait_for evaluates it
+  wait_for 30 'test -s "$out/nodes-watch.json"'
+}
+
+# nodes_unwatch ends the watch; nodes-whole says that it ran until then.
+nodes_unwatch() {
+  if kill -0 "$nodes_pid" 2>/dev/null; then touch "$out/nodes-whole"; fi
+  kill "$nodes_pid" 2>/dev/null || true
+  nodes_pid=
+}
+
 # node_pod prints the name of dra-voip-node's Pod on node $1.
 node_pod() { k get pod -n dra-voip-system -l app.kubernetes.io/name=dra-voip-node --field-selector "spec.nodeName=$1" -o name; }
 

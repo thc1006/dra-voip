@@ -41,6 +41,8 @@ import (
 // FAKE_SSH_FAIL from match FAKE_SSH_FAIL_FROM on, 1 by default, and else
 // logs what it reads. It returns the output directory, the lab's calls and
 // the driver's error.
+// FAKE_NOT_BACK keeps dra-voip-node from registering after the revert, and
+// FAKE_NOT_READY worker-a from being Ready then.
 func runD14Lab(t *testing.T, extra ...string) (string, string, error) {
 	t.Helper()
 	fake := t.TempDir()
@@ -51,6 +53,7 @@ func runD14Lab(t *testing.T, extra ...string) (string, string, error) {
 	kubectl := `boot=$(cat ` + boot + ` 2>/dev/null || echo 0)
 ` + second + `case "$*" in
 *"name=voip-controller"*) echo "${FAKE_CONTROLLER_NODE:-worker-b}" ;;
+*"get nodes worker-a --watch"*) echo '{"type": "ADDED", "object": {"metadata": {"name": "worker-a"}}}'; exec sleep 30 ;;
 *"--watch"*)
   sleep 1 && kubectl slice-event >/dev/null
   echo '{"type": "ADDED", "object": {}}'
@@ -58,9 +61,15 @@ func runD14Lab(t *testing.T, extra ...string) (string, string, error) {
 *"get endpointownerships"*) echo '{"items": [{"spec": {"owners": [{"nodeName": "worker-a"}], "blocks": [{"name": "b1"}]}}]}' ;;
 *"get relayepochs"*) if [ -e ` + filepath.Join(fake, "relay") + ` ]; then echo '{"items": [{}]}'; else echo '{"items": []}'; fi ;;
 *"get blockquarantines"*) if [ "$boot" = 2 ] && second 2 bq; then echo '{"items": [{}]}'; else echo '{"items": []}'; fi ;;
+*"get node worker-a -o json")
+  ready=True; [ "$boot${FAKE_NOT_READY:-}" != 21 ] || ready=False
+  echo '{"status": {"nodeInfo": {"bootID": "boot-'$boot'"}, "conditions": [{"type": "Ready", "status": "'$ready'"}]}}' ;;
+*"get node worker-a -o jsonpath={.status.addresses"*) echo 10.78.0.11 ;;
 *"get node worker-a"*) echo "boot-$boot" ;;
+*"get -n dra-voip-system pod/node-a -o jsonpath"*) echo dra-voip-node:t ;;
 *"get pod -n dra-voip-system"*) echo pod/node-a ;;
-*"logs -n dra-voip-system"*) echo "dravoip-event {\"kind\": \"register-result\", \"bootID\": \"boot-$boot\", \"data\": {}}" ;;
+*"get pods -n dra-voip-system -l app.kubernetes.io/name=dra-voip-node"*) echo '{"items": [{"spec": {"nodeName": "worker-a"}}]}' ;;
+*"logs -n dra-voip-system"*) [ "$boot${FAKE_NOT_BACK:-}" != 21 ] || exit 0; echo "dravoip-event {\"kind\": \"register-result\", \"bootID\": \"boot-$boot\", \"data\": {}}" ;;
 *"create -f"*) [ -z "${FAKE_CREATE_FAIL:-}" ] || exit 1; touch ` + filepath.Join(fake, "relay") + ` ;;
 *"pod relay-1 -o jsonpath"*) echo claim-1 ;;
 *"resourceclaim -o json claim-1"*) echo '{"status": {"allocation": {"devices": {"results": [{"device": "b1"}]}}}}' ;;
@@ -123,7 +132,7 @@ func TestD14LabVariants(t *testing.T) {
 	}{
 		{variant: "disk", want: []string{"get relayepochs", "name=voip-controller", "labctl worker-snapshot -state", "-vm worker-a -name d14 -lock-fd 3\n",
 			"logs -n dra-voip-system", nft, "create -f", slices, slices, "kubectl slice-event\n", "get blockquarantines",
-			"labctl worker-revert", "logs -n dra-voip-system", nft, bq, bq,
+			"ssh dravoip@10.78.0.11 sudo crictl inspecti -q 'dra-voip-node:t'", "get nodes worker-a --watch", "labctl worker-revert", "get node worker-a -o json\n", "logs -n dra-voip-system", nft, bq, bq,
 			"ssh dravoip@10.78.0.11 sudo crictl ps -q --label io.kubernetes.pod.namespace=voip-ns1 --label io.kubernetes.pod.name=relay-1", "labctl worker-snapshot-delete"}, nfts: 2, obs: 4},
 		{variant: "memory-after-witness", want: []string{"ssh dravoip@10.78.0.11 sudo tee /var/lib/dra-voip/faults.json", "create -f", "fault-hits.log", "get relayepochs",
 			"name=voip-controller", "labctl worker-snapshot -state", "-lock-fd 3 -memory", "ssh dravoip@10.78.0.11 sudo touch /var/lib/dra-voip/d14-release", slices, slices, "create -f",
@@ -151,6 +160,50 @@ func TestD14LabVariants(t *testing.T) {
 			var after struct{ Items []any }
 			if err := readJSON(filepath.Join(out, "blockquarantines-after.json"), &after); err != nil || len(after.Items) != 1 {
 				t.Errorf("blockquarantines-after.json has %d items, %v; want the one the fake gives late", len(after.Items), err)
+			}
+		})
+	}
+}
+
+// A disk run records worker-a from before the revert until the wait for
+// dra-voip-node ends, and goes on when it did not come back.
+func TestD14LabNode(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		env   []string
+		back  bool
+		read  bool // relay-1's containers
+		marks []string
+	}{
+		{"back", nil, true, true, []string{"revert\t", "node-ready\t", "wait-end\t"}},
+		{"not back", []string{"FAKE_NOT_BACK=1", "D14_BACK=3"}, false, true, []string{"revert\t", "node-ready\t", "wait-end\t"}},
+		{"worker-a not Ready", []string{"FAKE_NOT_READY=1", "D14_BACK=3"}, false, true, []string{"revert\t", "wait-end\t"}},
+		{"not back, crictl fails", []string{"FAKE_NOT_BACK=1", "D14_BACK=3", "FAKE_SSH_FAIL=sudo crictl ps *"}, false, false, []string{"revert\t", "node-ready\t", "wait-end\t"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, calls, err := runD14Lab(t, append(tc.env, "D14_VARIANT=disk")...)
+			if err != nil {
+				t.Fatalf("d14lab.sh: %v\ncalls:\n%s", err, calls)
+			}
+			if _, err := os.Stat(filepath.Join(out, "node-back")); (err == nil) != tc.back {
+				t.Errorf("node-back: %v, want it there %t", err, tc.back)
+			}
+			if _, err := os.Stat(filepath.Join(out, "relay-1-crictl.txt")); (err == nil) != tc.read {
+				t.Errorf("relay-1-crictl.txt: %v, want it there %t", err, tc.read)
+			}
+			for f, want := range map[string]string{"boot-before.txt": "boot-1\n", "image-nodes.txt": "worker-a\n", "nodes-whole": ""} {
+				if b, err := os.ReadFile(filepath.Join(out, f)); err != nil || string(b) != want {
+					t.Errorf("%s is %q, %v; want %q", f, b, err, want)
+				}
+			}
+			m, _ := os.ReadFile(filepath.Join(out, "marks.tsv"))
+			if !labfake.InOrder(string(m), tc.marks) || strings.Count(string(m), "\n") != len(tc.marks) {
+				t.Errorf("marks.tsv is %q, want %q alone", m, tc.marks)
+			}
+			for _, f := range []string{"node-pods.json", "nodes-watch.json", "blockquarantines-after.json", "eo-after.json", "node-after.log"} {
+				if _, err := os.Stat(filepath.Join(out, f)); err != nil {
+					t.Error(err)
+				}
 			}
 		})
 	}
