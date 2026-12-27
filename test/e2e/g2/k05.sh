@@ -79,7 +79,8 @@ rules='(.spec.containers[] | select(.name == "relay")) |= . + {restartPolicy: "N
   restartPolicyRules: [{action: $action, exitCodes: {operator: "In", values: [1]}}]}'
 
 ng08() {
-  local name edit action free='.metadata.namespace = "ng08-free"'
+  # Outside the relay namespaces the relays' user may not be on the host network.
+  local name edit action free='.metadata.namespace = "ng08-free" | del(.spec.hostNetwork)'
   jq -n '{apiVersion: "v1", kind: "Namespace", metadata: {name: "ng08-free",
     labels: {"pod-security.kubernetes.io/enforce": "privileged"}}}' | kc apply -o json -f - >"$out/namespace-ng08-free.json"
   kc get --raw /metrics | grep -E '^kubernetes_feature_enabled\{name="(ContainerRestartRules|RestartAllContainersOnContainerExits)"' \

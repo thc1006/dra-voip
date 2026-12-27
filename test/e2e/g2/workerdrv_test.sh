@@ -194,7 +194,7 @@ esac
 SH
 cat >"$T/relay-1.json" <<'JSON'
 {"apiVersion": "v1", "kind": "Pod", "metadata": {"name": "relay-1", "namespace": "voip-ns1", "uid": "u1"},
-  "spec": {"nodeName": "worker-a", "priority": 0,
+  "spec": {"nodeName": "worker-a", "priority": 0, "hostNetwork": true,
     "initContainers": [{"name": "install", "image": "relay@sha256:1", "command": ["voip-relay", "install", "/opt/voip-relay/voip-relay"]}],
     "containers": [{"name": "relay", "image": "rtpengine@sha256:2", "resources": {"claims": [{"name": "endpoint"}]}}],
     "resourceClaims": [{"name": "endpoint", "resourceClaimTemplateName": "relay-endpoint"}]},
@@ -417,7 +417,9 @@ for check in "restart-rules .spec.containers[0] | .restartPolicy == \"Never\" an
 done
 for n in control-restart-rules control-restart-all control-pod-on-failure; do
   grep -q -e "-f $r/$n.json$" "$T/calls" || fail "ng08: $n not as the administrator: $(cat "$T/calls")"
-  jq -e '.metadata.namespace == "ng08-free"' "$r/$n.json" >/dev/null || fail "ng08: $n not in ng08-free: $(cat "$r/$n.json")"
+  jq -e '.metadata.namespace == "ng08-free" and .spec.hostNetwork == null' "$r/$n.json" >/dev/null ||
+    fail "ng08: $n not in ng08-free off the host network: $(cat "$r/$n.json")"
+  jq -e '.spec.hostNetwork' "$r/${n#control-}.json" >/dev/null || fail "ng08: ${n#control-} off the host network: $(cat "$r/${n#control-}.json")"
 done
 for n in restart-rules restart-all pod-on-failure replay-relay-1 replay-relay-2; do
   grep -q -e "-f $r/$n.json --as system:serviceaccount:dra-voip-system:voip-controller$" "$T/calls" ||
