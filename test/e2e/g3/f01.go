@@ -256,8 +256,12 @@ func BlockEnd(k Killed) g1.Observation {
 	return g1.NewObservation("f01-block-end", fails, voids)
 }
 
-// F01 judges the run of test/e2e/g3/f01.sh in dir.
+// F01 judges the run of test/e2e/g3/f01.sh in dir, or of f01lab.sh, which
+// alone writes held.json.
 func F01(dir string) ([]g1.Observation, error) {
+	if _, err := os.Stat(filepath.Join(dir, "held.json")); err == nil {
+		return f01Lab(dir)
+	}
 	var k Killed
 	var a, b resourceapi.ResourceClaim
 	var epochs v1alpha1.RelayEpochList
