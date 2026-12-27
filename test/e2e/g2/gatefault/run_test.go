@@ -177,7 +177,7 @@ func TestAnsweredByRKindRun(t *testing.T) {
 			journal.Record{Kind: journal.Reply, ID: "h-2-1-o", CallID: x, Result: "ok"}, journal.Record{Kind: journal.Unknown, ID: "h-3-1-o", CallID: x})
 		obs, err := judge(dir)
 		if err != nil || obs[0].Result != "void" || !strings.Contains(fmt.Sprint(obs[0].Reasons), "the fault did not hit the first offer of call "+x) {
-			t.Errorf("%s: %+v, %v; want the first observation void, as the fault did not hit the first offer of %s", run, obs, err, x)
+			t.Errorf("%s: %+v, %v; want gatefault-hits void, as the fault did not hit the first offer of %s", run, obs, err, x)
 		}
 	}
 }
@@ -480,7 +480,7 @@ func TestHits(t *testing.T) {
 }
 
 // kindJudges are the judges of the kind runs in testdata.
-var kindJudges = map[string]func(string) ([]g1.Observation, error){"m16": M16}
+var kindJudges = map[string]func(string) ([]g1.Observation, error){"m16": M16, "ng05": NG05, "m17": M17}
 
 // R ended with a termination record. Without a quarantine the run fails,
 // also when neither fault-hits.log, hold.log nor ss shows the fault.

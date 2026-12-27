@@ -39,7 +39,6 @@ import (
 func killed() Killed {
 	gate, rtp := netip.MustParseAddrPort("127.0.0.1:40000"), netip.MustParseAddrPort("127.0.0.1:2223")
 	return Killed{
-		Hits:  []string{"gate/offer-admitted pause"},
 		Point: "gate/offer-admitted",
 		Call:  "x1",
 		Segments: []capture.TCP{
@@ -52,8 +51,8 @@ func killed() Killed {
 		Port: 2223,
 		Hold: []HoldEvent{{t0, "hit gate/offer-admitted"}, {ms(1000), "killed 4242"}, {ms(1100), "gone 4242"},
 			{ms(1199), "released gate/offer-admitted"}},
-		Journal: []journal.Record{{Seq: 1, Kind: journal.Request, CallID: "x1"}, {Seq: 2, Kind: journal.Unknown, CallID: "x1"},
-			{Seq: 3, Kind: journal.TombstoneSet, CallID: "x1"}, {Seq: 4, Kind: journal.Terminated, Result: "gate: NG backend: EOF"}},
+		Journal: []journal.Record{{Seq: 1, Kind: journal.Request, ID: "h-2-11-o", CallID: "x1"}, {Seq: 2, Kind: journal.Unknown, ID: "h-2-11-o", CallID: "x1"},
+			{Seq: 3, Kind: journal.TombstoneSet, ID: "h-2-11-o", CallID: "x1"}, {Seq: 4, Kind: journal.Terminated, Result: "gate: NG backend: EOF"}},
 		Started: 1,
 		Kept:    lost().Kept,
 	}
@@ -73,8 +72,15 @@ func pastHalf(k *Killed) {
 	}
 }
 
+// control makes k a control run: R answered X, then the helper killed
+// RTPengine without a hit and released nothing.
+func (k *Killed) control() {
+	k.Hit, k.Hold, k.Journal[1].Kind = noHit(), k.Hold[1:len(k.Hold)-1], journal.Reply
+}
+
 func ng05(k Killed) []g1.Observation {
-	return []g1.Observation{hitFirst(Precondition(k.Hits, "gate/offer-admitted pause"), k.Journal, k.Call), held("ng05-held", k), written("ng05-written", k), noStale("ng05-no-stale-command", k), NG05Ended(k), quarantined("ng05-quarantined", k.Kept, true)}
+	k.Hit = hitFirst(k.Hit, k.Journal, k.Call)
+	return k.rows()
 }
 
 func TestNG05(t *testing.T) {
@@ -121,7 +127,22 @@ func TestNG05(t *testing.T) {
 		{"R's log cut", "INVALID", "relay-R.log: the log ends", func(k *Killed) { k.Cut = g1.LogCut([]byte("time=x")) }},
 		{"second RTPengine in a log cut", "FAIL", "2 rtpengine started", func(k *Killed) { k.Started, k.Cut = 2, g1.LogCut([]byte("time=x")) }},
 		{"no quarantine", "FAIL", "no BlockQuarantine", func(k *Killed) { k.Quarantines = nil }},
-		{"no hit", "INVALID", "fault-hits.log has []", func(k *Killed) { k.Hits, k.Started = nil, 2 }},
+		{"no hit", "INVALID", "fault-hits.log has []", (*Killed).control},
+		{"no hit, block given out", "FAIL", "claim relay-4-claim got b1", func(k *Killed) { k.control(); k.given() }},
+		{"no hits file, block given out", "FAIL", "claim relay-4-claim got b1", func(k *Killed) { k.Hit = noHit(); k.given() }},
+		{"no hits file, reply journaled", "FAIL", "Reply for x1", func(k *Killed) { k.Hit, k.Journal[1].Kind = noHit(), journal.Reply }},
+		{"no hits file, reply journaled, journal cut", "INVALID", "nothing shows the fault", func(k *Killed) {
+			k.Hit, k.Journal[1].Kind, k.Journal, k.JournalCut = noHit(), journal.Reply, k.Journal[:2], errJournalCut
+		}},
+		{"no hits file, journal cut, block given out", "FAIL", "claim relay-4-claim got b1", func(k *Killed) {
+			k.Hit, k.Journal, k.JournalCut = noHit(), k.Journal[:2], errJournalCut
+			k.given()
+		}},
+		{"no hits file, no hit in hold.log, a later reply", "FAIL", "Reply for x1", func(k *Killed) {
+			k.Hit, k.Hold = noHit(), k.Hold[1:]
+			k.Journal[2] = journal.Record{Seq: 3, Kind: journal.Reply, ID: "h-3-11-o", CallID: "x1", Result: "ok"}
+		}},
+		{"no hit, second RTPengine", "FAIL", "2 rtpengine started", func(k *Killed) { k.Hit, k.Started = noHit(), 2 }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			k := killed()
@@ -132,9 +153,6 @@ func TestNG05(t *testing.T) {
 			}
 			if got := fmt.Sprint(NG05Ended(k).Reasons); k.Cut != nil && !strings.Contains(got, "relay-R.log: the log ends") {
 				t.Errorf("NG05Ended() = %s, want why the log is not whole", got)
-			}
-			if tc.name == "no hit" && len(reasons) != 1 {
-				t.Errorf("reasons %q, want the precondition's alone", reasons)
 			}
 		})
 	}
@@ -175,7 +193,7 @@ func TestNG05KindRun(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := []string{"gatefault-precondition holds", "ng05-held holds", "ng05-written holds", "ng05-no-stale-command holds",
+		want := []string{"gatefault-hits holds", "ng05-held holds", "ng05-written holds", "ng05-no-stale-command holds",
 			"ng05-ended " + ended, "ng05-quarantined holds", "gatefault-image void", "gatefault-leak holds"}
 		if got := kinds(obs); !slices.Equal(got, want) {
 			t.Errorf("observations %q, want %q", got, want)
