@@ -157,6 +157,10 @@ func judgeServing(raw labRaw, device string) []Observation {
 		raw.t.Fatal(err)
 	}
 	quarantines, err := blockQuarantines(raw.read("snapshot-after", "api-snapshot", "after/snapshot.json"))
+	// When d11.sh stops, it may take the snapshot before the block is quarantined.
+	if steps := raw.read("timeline", "timeline", "steps.txt"); len(steps) > 0 && !bytes.Contains(steps, []byte(" dra-voip-node registered\n")) {
+		quarantines, err = nil, errors.New("d11.sh stopped before dra-voip-node registered")
+	}
 	if err != nil {
 		raw.t.Logf("after/snapshot.json: %v", err)
 	}
@@ -255,6 +259,7 @@ func TestJudgeServing(t *testing.T) {
 		{"another reason", "after/snapshot.json", `{"kind":"List","items":[` + strings.Replace(quarantined, "BootChange", "UnplannedEnd", 1) + `]}`, "d11-boot-change", "fail"},
 		{"no quarantine", "after/snapshot.json", `{"kind":"List","items":[` + pod + `]}`, "d11-boot-change", "fail"},
 		{"no snapshot", "after/snapshot.json", "", "d11-boot-change", "void"},
+		{"stopped before dra-voip-node registered", "steps.txt", "2026-12-27T04:10:31.201Z new boot new\n", "d11-boot-change", "void"},
 		{"not a list", "after/snapshot.json", `{"kind":"Status","status":"Failure"}`, "d11-boot-change", "void"},
 		{"relay-1 ran again", "after/relay-1-containers.txt", "1\n", "d11-relay-not-restarted", "fail"},
 		{"relay-1 ran again later", "record/relay-1-containers.txt", "1\n", "d11-relay-not-restarted", "fail"},
