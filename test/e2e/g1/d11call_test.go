@@ -192,6 +192,13 @@ func TestFirstCallNotJudged(t *testing.T) {
 	}
 }
 
+func TestPlacedCallNames(t *testing.T) {
+	o := PlacedCall("g3-oracle", t.TempDir(), "x-1", nil, nil)
+	if o.Kind != "g3-oracle" || o.Result != "void" || !strings.Contains(string(o.Reasons[0]), "x-1 was not judged") {
+		t.Errorf("PlacedCall() of no call = %+v, want g3-oracle void, for x-1", o)
+	}
+}
+
 // A check's outcome declares pass even when its call failed.
 func TestFirstCallCheck(t *testing.T) {
 	restore(t, &analyzeCall)
