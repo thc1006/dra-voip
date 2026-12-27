@@ -38,13 +38,16 @@ import (
 )
 
 const usage = `usage: sipua -ua NAME -addr IP:PORT -proxy IP:PORT -tone N -out DIR [-rtp 4000] [-script FILE]
+             [-realm REALM -password PASSWORD]
 
 sipua runs one UA of a call as SIP user NAME on the SIP address and the
-RTP port, and sends each request through the proxy. It sends a play file
-of tone N of tone.Frequencies with NAME's markers, in PCMU or PCMA as the
-peer's last SDP says, and records the RTP that comes in either. With a
-script it runs the script's steps, a JSON
-list of {"id", "action", "to", "callid", "dir", "code", "delay",
+RTP port, and sends each request through the proxy. With a realm and a
+password it registers there first as NAME@REALM, and answers the
+challenge of its INVITE. It sends a play file of tone N of
+tone.Frequencies with NAME's markers, in PCMU or PCMA as the peer's last
+SDP says, and records the RTP that comes in either. With a script it runs
+the script's steps, a JSON list of
+{"id", "action", "to", "callid", "dir", "code", "delay",
 "payload", "video", "file", "timeout"}; it answers the first INVITE it
 gets in any case, with the 200 held until an answer step if the script
 starts with one. It stops when the call ends; on SIGTERM or SIGINT it
@@ -78,12 +81,16 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 	n := f.Int("tone", -1, "")
 	out := f.String("out", "", "")
 	script := f.String("script", "", "")
+	realm := f.String("realm", "", "")
+	password := f.String("password", "", "")
 	err := f.Parse(args)
-	c := sipua.Call{User: *ua, RTP: uint16(*rtp)}
+	c := sipua.Call{User: *ua, RTP: uint16(*rtp), Login: sipua.Login{Realm: *realm, Password: *password}}
 	switch {
 	case err != nil:
 	case *ua == "" || *out == "":
 		err = errors.New("no -ua or no -out")
+	case (*realm == "") != (*password == ""):
+		err = errors.New("-realm and -password go together")
 	case *rtp > 65535:
 		err = fmt.Errorf("RTP port %d", *rtp)
 	case *n < 0 || *n >= len(tone.Frequencies):
