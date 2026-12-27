@@ -35,6 +35,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/nat"
+	"github.com/thc1006/dra-voip/test/media/offline"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
@@ -199,5 +200,21 @@ func TestEvidenceNAT(t *testing.T) {
 		if !slices.ContainsFunc(r.Files, func(f runjson.File) bool { return f.ID == id }) {
 			t.Errorf("run.json has no file %s", id)
 		}
+	}
+}
+
+// N01 is judged at the lab's taps, with ua-a at its address inside the NAT
+// and the capture inside to undo the NAT by.
+func TestAnalysisInputNAT(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, g0a.CallFile), `{"caller": "ua-a", "callee": "ua-b", "duration": "20s"}`)
+	in := analysisInput(t, dir, n01.Item)
+	ua, err := in.Topology.UA("ua-a")
+	if err != nil || ua.IP != netip.MustParseAddr("10.77.1.21") || in.NAT == nil || in.HostPoints["ua-a"] != "tap-lm-ua-1" ||
+		in.Points[0].ID != "tap-lm-cp" || in.Points[len(in.Points)-1] != offline.NATPoints[1] {
+		t.Errorf("N01: ua-a %+v, %v, NAT %+v, points %+v, hosts %v; want ua-a inside, seen at ua-1's tap", ua, err, in.NAT, in.Points, in.HostPoints)
+	}
+	if in := analysisInput(t, dir, baseline.Item{CaseID: "M01"}); in.NAT != nil || len(in.Points) != 5 {
+		t.Errorf("M01: NAT %+v, points %+v; want the taps alone", in.NAT, in.Points)
 	}
 }

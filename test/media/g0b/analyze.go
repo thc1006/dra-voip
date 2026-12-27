@@ -30,6 +30,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/judge"
 	"github.com/thc1006/dra-voip/test/media/lab"
+	"github.com/thc1006/dra-voip/test/media/nat"
 	"github.com/thc1006/dra-voip/test/media/offline"
 	"github.com/thc1006/dra-voip/test/media/oracle"
 	"github.com/thc1006/dra-voip/test/media/runjson"
@@ -138,7 +139,8 @@ func readTopology(path string, v any) (bool, error) {
 // topology its VM's tap. The bridge is for M01's smoke check only. In
 // the items whose relay-1 advertises a wrong address, that address is
 // relay-1's, as G0a's analysis has it. In X01, Fork is the UA that only
-// rang.
+// rang. In N01 the taps are read through the NAT: ua-a is at its address
+// inside, and still seen at its VM's tap, on the lab host's clock.
 func AnalysisInput(dir string, it baseline.Item, o oracle.Params) (offline.Input, error) {
 	l := lab.G0b()
 	item := &Item{Item: it}
@@ -169,12 +171,22 @@ func AnalysisInput(dir string, it baseline.Item, o oracle.Params) (offline.Input
 	}
 	if cerr == nil {
 		_, in.Fork = item.judged(c)
+		if item.behindNAT() {
+			inner, n, err := g0a.NATTopology(t, c.Caller, nat.Preserve)
+			if err != nil {
+				return offline.Input{}, err
+			}
+			in.Topology, in.NAT = inner, &n
+		}
 	}
 	cp, _ := l.HostOf("kamailio")
 	vms := slices.DeleteFunc(l.Names(), func(vm string) bool { return vm == cp.Name })
 	for _, vm := range append([]string{cp.Name}, vms...) {
 		pcap, _, _, _ := captureFiles("", lab.MediaTap(vm))
 		in.Points = append(in.Points, offline.Point{ID: tapID(vm), Path: pcap})
+	}
+	if in.NAT != nil {
+		in.Points = append(in.Points, offline.NATPoints[1])
 	}
 	var hosts []string
 	for _, ua := range t.UAs {
