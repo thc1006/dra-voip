@@ -27,8 +27,11 @@ import (
 
 	resourceapi "k8s.io/api/resource/v1"
 
+	"github.com/thc1006/dra-voip/internal/authority"
+	"github.com/thc1006/dra-voip/internal/ids"
 	"github.com/thc1006/dra-voip/internal/publish"
 	"github.com/thc1006/dra-voip/internal/reconcile"
+	"github.com/thc1006/dra-voip/internal/sockdiag"
 	"github.com/thc1006/dra-voip/internal/state"
 	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
@@ -102,6 +105,44 @@ func TestOtherAuthorityRefused(t *testing.T) {
 	tn.Addresses = func() ([]netip.Addr, error) { return nil, nil }
 	if _, err := tn.prepareClaim(t, c); err == nil || errors.Is(err, reconcile.ErrRetry) || !strings.Contains(err.Error(), BlockOtherAuthority) {
 		t.Errorf("Prepare of %s with its localIP absent = %v, want %s", other, err, BlockOtherAuthority)
+	}
+}
+
+// AuthorizeStart starts a Prepared block of the build's authority, and
+// refuses one of the other authority without an intent or an epoch.
+func TestAuthorizeOtherAuthority(t *testing.T) {
+	for _, c := range []struct {
+		authority endpoint.Authority
+		want      string
+	}{{endpoint.BuildAuthority, authority.OK}, {otherAuthority, authority.NotPrepared}} {
+		tn := newTestNode(t)
+		block := addBlockOf(t, tn, c.authority, 2)
+		if err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+			if _, err := tx.AddClaim(state.Granted, testUID, state.ClaimEntry{Record: testRecord, Block: block, Source: state.SourcePrepare}); err != nil {
+				return err
+			}
+			return tx.ChangeBlock(testRecord, block, func(b *state.BlockRecord) error {
+				b.State, b.ClaimUID, b.PodUID = "Prepared", testUID, testPod
+				return nil
+			})
+		}); err != nil {
+			t.Fatal(err)
+		}
+		tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: gateDump("10.77.0.11:25002", ownSocket(t))}
+		r := tn.authorize(t)
+		if r.Result != c.want || r.Result != authority.OK && !strings.Contains(r.Detail, BlockOtherAuthority) {
+			t.Errorf("start of a block of %s: reply %+v, want %s", c.authority, r, c.want)
+		}
+		if err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+			b, _, err := tx.Block(testRecord, block)
+			open, ierr := tx.Intents(testRecord)
+			if refused := b.State == "Prepared" && b.Epoch == (ids.EpochID{}); refused != (c.want != authority.OK) || len(open) != 0 {
+				t.Errorf("block of %s is %s with epoch %v and intents %+v", c.authority, b.State, b.Epoch, open)
+			}
+			return errors.Join(err, ierr)
+		}); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
