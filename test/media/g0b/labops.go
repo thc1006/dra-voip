@@ -637,7 +637,7 @@ func (o labOps) call(ctx context.Context, rc RunContext, c g0a.Call, ended <-cha
 		if ended, err = o.placeByPick(ctx, rc, c, uas, start, redo, ended); err != nil {
 			return time.Time{}, err
 		}
-		if rc.Item.stops() {
+		if rc.Item.apart() {
 			counted = rc.Item.calls(c)[1]
 		}
 	} else {
