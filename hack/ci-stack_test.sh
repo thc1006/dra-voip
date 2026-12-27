@@ -110,6 +110,11 @@ answers "$top"
 GITHUB_RUN_ATTEMPT=2 check "a rerun after the stack changed" "3 3 abc" 1
 answers fail
 GITHUB_RUN_ATTEMPT=2 check "a rerun when gh fails" "" 3
+event "$lower"
+answers "$top"
+CI_STACK_NOW=1 check "the stack as it is now" "3 3 abc" 1
+answers null
+CI_STACK_NOW=1 check "no stack now, asked once" "" 1
 event null
 answers "$lower"
 check "the stack from the pull request" "1 3 " 1

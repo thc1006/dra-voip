@@ -21,7 +21,8 @@
 # pull request is in no stack or the script cannot tell. The stack comes
 # from the event, else from the pull request: a layer opened before its
 # stack was linked has none in its event. A rerun gets the event of the
-# first run, so it always asks GitHub. A pull request on another
+# first run, so it always asks GitHub. With CI_STACK_NOW=1 the script asks
+# GitHub once for the stack as it is now. A pull request on another
 # branch than DEFAULT_BRANCH is asked about CI_STACK_TRIES times (default
 # 12), CI_STACK_INTERVAL seconds apart (default 10), as its stack may be
 # linked a few seconds after it opened. So is one on DEFAULT_BRANCH that
@@ -40,7 +41,7 @@ if [[ ${GITHUB_EVENT_NAME:-} != pull_request ]]; then
 fi
 stack='.stack // empty | "\(.position) \(.size) \(.base.sha // "")"'
 s=$(jq -r ".pull_request | $stack" "$GITHUB_EVENT_PATH")
-if [[ -n $s && ${GITHUB_RUN_ATTEMPT:-1} == 1 ]]; then
+if [[ -n $s && ${GITHUB_RUN_ATTEMPT:-1} == 1 && ${CI_STACK_NOW:-} != 1 ]]; then
   echo "$s"
   exit 0
 fi
@@ -49,11 +50,14 @@ if [[ -z ${GH_TOKEN:-} ]]; then
   exit 0
 fi
 n=$(jq -r .pull_request.number "$GITHUB_EVENT_PATH")
-tries=1
-if [[ $GITHUB_BASE_REF != "$DEFAULT_BRANCH" ]]; then
+if [[ ${CI_STACK_NOW:-} == 1 ]]; then
+  tries=1
+elif [[ $GITHUB_BASE_REF != "$DEFAULT_BRANCH" ]]; then
   tries=${CI_STACK_TRIES:-12}
 elif [[ $(jq -r .action "$GITHUB_EVENT_PATH") == opened ]]; then
   tries=${CI_STACK_TRIES:-7}
+else
+  tries=1
 fi
 end=$((SECONDS + ${CI_STACK_WAIT:-150}))
 answered=false
