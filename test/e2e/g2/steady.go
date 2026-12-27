@@ -81,6 +81,33 @@ func steady(out string, t topology.Topology, peer string, d time.Time) error {
 		return fmt.Errorf("the drain at %s is not %v inside the recording from %s to %s",
 			d.Format(time.TimeOnly), around, w0.Format(time.TimeOnly), end.Format(time.TimeOnly))
 	}
+	return unbroken(s, rate, tone.Frequencies[p.Tone], w0)
+}
+
+// Throughout returns an error unless each UA of call c, laid out in dir as
+// Heard reads it, recorded the other's tone as Heard wants it and in every
+// whole second as Steady does. The times in its error count from the
+// recording's start.
+func Throughout(dir string, t topology.Topology, c g0a.Call) error {
+	errs := []error{Heard(dir, t, c)}
+	for _, p := range [][2]string{{c.Caller, c.Callee}, {c.Callee, c.Caller}} {
+		peer, err := t.UA(p[1])
+		info, s, rerr := wav.Read(filepath.Join(dir, p[0], "out", filepath.Base(g0a.RecFile)))
+		if err = errors.Join(err, rerr); err == nil {
+			err = unbroken(s, int(info.SampleRate), tone.Frequencies[peer.Tone], time.Time{})
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s does not hear %s throughout: %w", p[0], p[1], err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// unbroken returns an error unless s, a recording at rate that started at
+// w0, has the tone hz in every whole second but the first and the last,
+// with no silence of more than maxQuiet frames there.
+func unbroken(s []int16, rate int, hz float64, w0 time.Time) error {
+	n := len(s) / max(rate, 1)
 	// G0a's CheckTone floor alone: its bound on the own tone fails on a
 	// frame the jitter buffer conceals, which is no gap.
 	floor := float64(g0a.ToneAmplitude) * float64(rate) / 2 / 10
@@ -89,9 +116,9 @@ func steady(out string, t topology.Topology, peer string, d time.Time) error {
 		for k, v := range s[i*rate : (i+1)*rate] {
 			x[k] = float64(v)
 		}
-		if m := tone.Magnitude(x, tone.Frequencies[p.Tone], float64(rate), tone.Rect); !(m >= floor) {
+		if m := tone.Magnitude(x, hz, float64(rate), tone.Rect); !(m >= floor) {
 			return fmt.Errorf("second %d of the recording, %s: %g Hz magnitude %.3g, under %.3g",
-				i, w0.Add(time.Duration(i)*time.Second).Format(time.TimeOnly), tone.Frequencies[p.Tone], m, floor)
+				i, w0.Add(time.Duration(i)*time.Second).Format(time.TimeOnly), hz, m, floor)
 		}
 	}
 	// A silence across two seconds can pass both: no more than maxQuiet
