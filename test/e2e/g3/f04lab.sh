@@ -22,7 +22,8 @@
 # the lab lock its caller holds on fd 3, and is then deleted. Once the
 # slice shows its block Cooling, the stage's injector sends RTP for 2 s
 # from the injection point to the port of relay-1 that ua-a's media went
-# to. OUT_DIR gets what go run ./test/e2e/g3/cmd/judge F04 OUT_DIR reads.
+# to. media_config checks the variant's install. OUT_DIR gets what
+# go run ./test/e2e/g3/cmd/judge F04 OUT_DIR reads.
 
 # wait_for evaluates its commands.
 # shellcheck disable=SC2016
@@ -47,6 +48,7 @@ log "relay-1 and its call"
 g2_relay voip-ns1 relay-1 worker-a || fail "relay-1 is not a Ready candidate"
 claim voip-ns1 relay-1 >"$out/claim-1.json"
 device=$(jq -er '.status.allocation.devices.results[0].device' "$out/claim-1.json")
+media_config
 g2_call call 20s
 (($(<"$out/call.exit") == 0)) || fail "the call through relay-1 ended with status $(<"$out/call.exit")"
 port=$(jq -er 'first(.resolved.relayPorts[] | select(.ua == "ua-a" and .component == "rtp") | .port)' "$out/call/run.json")

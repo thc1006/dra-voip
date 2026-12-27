@@ -65,6 +65,7 @@ func runF04Lab(t *testing.T, callRC, end string) (out, calls string, err error) 
   *) echo '{"items": [{"spec": {"node": "worker-a", "block": "b1", "reason": "CoolingInbound"}}]}' ;;
   esac ;;
 *"get pod -n dra-voip-system"*) echo pod/node-a ;;
+*"get deployment -n kamailio kamailio -o json") echo '{"spec": {"template": {"spec": {"containers": [{"args": ["-A", "WITH_STRICT_SOURCE"]}]}}}}' ;;
 *"logs -n dra-voip-system pod/node-a --all-containers") echo "log of pod/node-a at $(date +%s%N)" ;;
 *) echo '{"items": []}' ;;
 esac

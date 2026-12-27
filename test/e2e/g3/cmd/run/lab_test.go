@@ -2249,10 +2249,21 @@ func TestLabDryRunF04(t *testing.T) {
 	if got := run(t.Context(), args, &out, os.Stderr); got != 0 {
 		t.Fatalf("run(%q) = %d, want 0", args, got)
 	}
-	dir := filepath.Join(ev, "F04", "cooling")
-	for _, want := range []string{"hack/lab/g3.sh install /stage " + dir + " g2 blocks=1 seed=7\n", "\ntest/e2e/g3/f04lab.sh " + dir + "\n"} {
-		if !strings.Contains(out.String(), want) {
-			t.Errorf("dry run printed\n%s\nwithout %q", out.String(), want)
+	// A late variant has four media ports to a block, so that the second call
+	// gets the first one's.
+	for _, v := range []struct{ name, install, driver string }{
+		{"cooling", "", "\ntest/e2e/g3/f04lab.sh "},
+		{"cooling-heuristic", " no-strict-source", "\nF04_MEDIA=heuristic test/e2e/g3/f04lab.sh "},
+		{"cooling-delayed", " no-strict-source learning-delayed", "\nF04_MEDIA=delayed test/e2e/g3/f04lab.sh "},
+		{"late", " media-ports=4", "\ntest/e2e/g3/f04late.sh "},
+		{"late-heuristic", " media-ports=4 no-strict-source", "\nF04_MEDIA=heuristic test/e2e/g3/f04late.sh "},
+		{"late-delayed", " media-ports=4 no-strict-source learning-delayed", "\nF04_MEDIA=delayed test/e2e/g3/f04late.sh "},
+	} {
+		dir := filepath.Join(ev, "F04", v.name)
+		for _, want := range []string{"hack/lab/g3.sh install /stage " + dir + " g2 blocks=1" + v.install + " seed=7\n", v.driver + dir + "\n"} {
+			if !strings.Contains(out.String(), want) {
+				t.Errorf("dry run printed\n%s\nwithout %q", out.String(), want)
+			}
 		}
 	}
 }

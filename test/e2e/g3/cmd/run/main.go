@@ -96,7 +96,15 @@ var cases = []g3.Case{
 		{Name: "claim", Env: []string{"F02_VARIANT=claim"}},
 	}},
 	{ID: "F04", Driver: "test/e2e/g3/f04.sh", LabDriver: "test/e2e/g3/f04lab.sh", Variants: []g3.Variant{{Name: "cooling"}},
-		Lab: &g3.Case{G2: true, Variants: []g3.Variant{{Name: "cooling"}}}},
+		Lab: &g3.Case{G2: true, Variants: []g3.Variant{
+			{Name: "cooling"},
+			{Name: "cooling-heuristic", Env: []string{"F04_MEDIA=heuristic"}, Install: []string{"no-strict-source"}},
+			{Name: "cooling-delayed", Env: []string{"F04_MEDIA=delayed"}, Install: []string{"no-strict-source", "learning-delayed"}},
+			// One call takes a block's four ports, so the next has the same.
+			{Name: "late", Driver: "test/e2e/g3/f04late.sh", Install: []string{"media-ports=4"}},
+			{Name: "late-heuristic", Driver: "test/e2e/g3/f04late.sh", Env: []string{"F04_MEDIA=heuristic"}, Install: []string{"media-ports=4", "no-strict-source"}},
+			{Name: "late-delayed", Driver: "test/e2e/g3/f04late.sh", Env: []string{"F04_MEDIA=delayed"}, Install: []string{"media-ports=4", "no-strict-source", "learning-delayed"}},
+		}}},
 	{ID: "F06", Driver: "test/e2e/g2/f06.sh", LabDriver: "test/e2e/g2/f06.sh", G2: true, Relays: true, Blocks: 2, Variants: []g3.Variant{
 		{Name: "exec"},
 		{Name: "second-start", Driver: "test/e2e/g2/k06.sh"},
