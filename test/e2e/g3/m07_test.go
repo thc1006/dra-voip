@@ -277,12 +277,54 @@ func TestM07NewCall(t *testing.T) {
 	}
 }
 
+// An api-* run fails when a call completed before the API server's start,
+// and shows a refusal only by SIPp's errors.
+func TestM07Refused(t *testing.T) {
+	const marked = "api-down\t1005\nkill\t1010\nsigkill\t1010\napi-up\t1040\n"
+	refusal := func(at, status string) string {
+		return "2026-12-27\t10:00:00.5\t" + at + ": Aborting call on unexpected message for Call-Id 'm07-new-1@10.77.0.21': while expecting '100' (index 1), received 'SIP/2.0 " + status + "\nVia: x\n\n'\n"
+	}
+	ready := refusal("1020.5", "503 Not Ready")
+	for _, tc := range []struct {
+		name, marks, errs string
+		completed         string
+		want              string
+	}{
+		{"refused", marked, ready, "1050", "holds"},
+		{"refused and none completed", marked, ready, "null", "holds"},
+		{"a call completed", marked, ready, "1039.5", "fail"},
+		{"a call completed and no errors", marked, "", "1030", "fail"},
+		{"no errors", marked, "", "1050", "void"},
+		{"refused before the kill", marked, refusal("1009.5", "503 Not Ready"), "1050", "void"},
+		{"refused by the relays", marked, refusal("1020.5", "503 No Relay"), "1050", "void"},
+		{"new-call.json cut", marked, ready, "", "void"},
+		{"killed before the stop", "kill\t1010\napi-down\t1015\napi-up\t1040\n", ready, "1050", "void"},
+		{"no start", "api-down\t1005\nkill\t1010\n", ready, "1050", "void"},
+		{"no stop", "kill\t1010\napi-up\t1040\n", ready, "1050", "void"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			labfake.WriteFiles(t, map[string]string{filepath.Join(dir, "marks.tsv"): tc.marks,
+				filepath.Join(dir, "new-call.json"): `{"placed": 9, "firstCompleted": ` + tc.completed + "}"})
+			if tc.errs != "" {
+				labfake.WriteFiles(t, map[string]string{filepath.Join(dir, "uac-new.err"): tc.errs})
+			}
+			at, err := marks(filepath.Join(dir, "marks.tsv"))
+			if o := refusedUntil(dir, at); err != nil || string(o.Result) != tc.want {
+				t.Errorf("refusedUntil() = %+v, %v; want %s", o, err, tc.want)
+			}
+		})
+	}
+}
+
 // m07lab.sh kills Kamailio's oldest process on the VM of its node with
 // the variant's signal once relay-1 carries the call and relay-2 is
 // listed, and lists the dialogs before the kill and after the Pod is
 // Ready again. On the fake lab, Kamailio runs on cp, and its Pod has
 // restarted once after the kill, or is not Ready again. The new-* variant
-// times SIPp's first completed call and places the oracle call last.
+// times SIPp's first completed call and places the oracle call last. The
+// api-* variant stops the API server before the kill and starts it once
+// SIPp's calls were refused, without a read of it in between.
 func TestM07Lab(t *testing.T) {
 	first, last := t.TempDir(), t.TempDir()
 	run, verdict := okCall(t)
@@ -296,6 +338,8 @@ func TestM07Lab(t *testing.T) {
 		{"new-sigkill", "sigkill", "new", "True", last, "holds holds holds holds"},
 		{"new-still-there", "sigterm", "new", "True", last, "holds holds void holds"},
 		{"new-never-ready", "sigkill", "new", "False", last, "holds fail holds void"},
+		{"api-sigkill", "sigkill", "api", "True", last, "holds holds holds holds holds"},
+		{"api-still-there", "sigkill", "api", "True", last, "holds holds void void holds"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fake := t.TempDir()
@@ -334,16 +378,17 @@ case "$1" in
 *"sudo sh -s"*) cat >/dev/null; touch ` + fake + `/killed; exit ` + status + ` ;;
 *"podman load"*) echo aa11 ;;
 *State.Running*) echo true ;;
+*uac-new.err*) for i in $(seq 50); do printf "d\tt\t%s.5: Aborting call on unexpected message for Call-Id 'x': while expecting '100' (index 1), received 'SIP/2.0 503 Not Ready\n" "$(($(date +%s) + 1))"; done ;;
 *new.csv*) printf 'CurrentTime;TotalCallCreated;SuccessfulCall(C)\nd\tt\t%s;1;0\nd\tt\t%s;5;2\nd\tt\t9;9;3\n' "$(date +%s)" "$(($(date +%s) + 100))" ;;
 esac
 `,
-				filepath.Join(stage, "bin", "g0run"):                 "#!/bin/sh\necho \"g0run $*\" >>" + calls + "\ncp -r " + tc.run + " \"$6\"\n",
+				filepath.Join(stage, "bin", "g0run"):                 "#!/bin/sh\necho \"g0run $*\" >>" + calls + "\n[ \"$1\" = apiserver ] || cp -r " + tc.run + " \"$6\"\n",
 				filepath.Join(stage, "sipp", "sipp.json"):            `{"image": "localhost/dra-voip/sipp:v1", "imageID": "aa11"}`,
 				filepath.Join(state, "builds", "b1", "needs-revert"): `{"runID": "g3-m07"}`,
 			})
 			out := filepath.Join(t.TempDir(), tc.variant)
-			if tc.call == "new" {
-				out = filepath.Join(t.TempDir(), "new-"+tc.variant)
+			if tc.call != "" {
+				out = filepath.Join(t.TempDir(), tc.call+"-"+tc.variant)
 			}
 			if err := os.Mkdir(out, 0o755); err != nil {
 				t.Fatal(err)
@@ -367,8 +412,15 @@ esac
 				want = append(want, "podman kill --signal USR1")
 			}
 			length := "-duration 120s"
-			if tc.call == "new" {
+			if tc.call != "" {
 				length = "-duration 20s"
+			}
+			if tc.call == "api" {
+				_, down, _ := strings.Cut(string(c), "g0run apiserver stop -state "+state+" -lock-fd 3\n")
+				down, _, started := strings.Cut(down, "g0run apiserver start -state "+state+" -lock-fd 3\n")
+				if !started || !strings.Contains(down, "sudo sh -s KILL") || strings.Contains(down, "uac-new") == stays || strings.Contains(down, "kubectl") {
+					t.Errorf("between the API server's stop and start (%t):\n%s\nwant the kill and SIPp's calls, without kubectl", started, down)
+				}
 			}
 			placed := strings.Contains(string(c), "g0run lab m01") && strings.Contains(string(c), length)
 			if err != nil || !labfake.InOrder(string(c), want) || placed != (tc.name != "new-never-ready") || stays && strings.Contains(string(c), "uac-new") {
