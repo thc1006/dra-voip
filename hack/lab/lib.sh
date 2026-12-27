@@ -52,11 +52,12 @@ wait_for() {
   done
 }
 
-# images imports the archives into the containerd of the VM at $1 and
+# images imports the archives, and those of the stage's directory
+# more_images when it is set, into the containerd of the VM at $1 and
 # names each by its digest too, as the chart takes images.
 images() {
   local f
-  for f in "$stage"/images/*.oci.tar; do put "$1" "$f" /tmp/; done
+  for f in "$stage"/images/*.oci.tar ${more_images:+"$stage/$more_images"/*.oci.tar}; do put "$1" "$f" /tmp/; done
   on "$1" 'set -e; for f in /tmp/*.oci.tar; do sudo ctr -n k8s.io images import --platform linux/amd64 "$f" >/dev/null; rm "$f"; done
     sudo ctr -n k8s.io images ls | awk '\''$1 ~ /^localhost\/dra-voip\// && $1 !~ /@/ {print $1, $3}'\'' |
     while read -r n d; do sudo ctr -n k8s.io images tag --force "$n" "${n%:*}@$d" >/dev/null; echo "$n $d"; done'
@@ -302,7 +303,8 @@ g2_manifests() {
 
 # g2_chart installs the chart with Kamailio, its executor, relays of
 # protocol 2 and dra-voip-node image $1, passing helm the rest. The relays
-# run relay_image when it is set, else images.env's RELAY.
+# run relay_image when it is set, else images.env's RELAY, and
+# rtpengine_image, else the lab's RTPengine.
 g2_chart() {
   local ns
   g2_inventory -sets >"$out/sets.yaml"
@@ -315,7 +317,7 @@ g2_chart() {
     --set "images.executor=$(digest "$EXECUTOR" "$out/images-cp.txt")" \
     --set "images.postgres=$(digest "$POSTGRES" "$out/images-cp.txt")" \
     --set "relay.image=$(digest "${relay_image:-$RELAY}" "$out/images-worker-a.txt")" \
-    --set "relay.rtpengineImage=$(digest localhost/dra-voip/rtpengine:mr26.0.1.33 "$out/images-worker-a.txt")" \
+    --set "relay.rtpengineImage=$(digest "${rtpengine_image:-localhost/dra-voip/rtpengine:mr26.0.1.33}" "$out/images-worker-a.txt")" \
     --set kamailio.listen=10.77.0.10:5060 --set-file "kamailio.uaList=$out/ua.list" "${@:2}" >"$out/helm.txt"
 }
 
