@@ -27,6 +27,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g2/gatefault"
 	"github.com/thc1006/dra-voip/test/media/runjson"
@@ -61,6 +62,7 @@ func runDir(t *testing.T, gone time.Duration, state string) string {
 	}
 	must(err)
 	must(os.CopyFS(dir, os.DirFS(m10)))
+	must(os.Truncate(filepath.Join(dir, "ng.journal"), journal.Size))
 	must(os.Mkdir(filepath.Join(dir, "image"), 0o755))
 	must(os.Symlink(bin, filepath.Join(dir, "image", "voip-relay")))
 	relayLog, err := os.ReadFile(filepath.Join(dir, "relay-R.log"))
@@ -333,12 +335,33 @@ func TestTombstoneHits(t *testing.T) {
 	}
 }
 
-// Without the driver's releases or the journal, ng11-faults is void.
+// cutLast cuts file, a journal, before its last record.
+func cutLast(file string) error {
+	all, err := journal.Records(file)
+	b, rerr := os.ReadFile(file)
+	if err := errors.Join(err, rerr); err != nil {
+		return err
+	}
+	for size := len(bytes.TrimRight(b, "\x00")) - 1; size > 0; size-- {
+		if err := os.Truncate(file, int64(size)); err != nil {
+			return err
+		}
+		if rs, err := journal.Records(file); err == nil && len(rs) == len(all)-1 {
+			return nil
+		}
+	}
+	return errors.New("no cut leaves one record less")
+}
+
+// Without the driver's releases or the whole journal, ng11-faults is void.
 func TestTombstoneMissingFile(t *testing.T) {
-	for _, file := range []string{"hold.log", "ng.journal"} {
-		dir := runDir(t, -30*time.Second, "3")
+	for _, tc := range []struct {
+		file string
+		mod  func(file string) error
+	}{{"hold.log", os.Remove}, {"ng.journal", os.Remove}, {"ng.journal", cutLast}} {
+		file, dir := tc.file, runDir(t, -30*time.Second, "3")
 		hits := []byte("gate/offer-reply-held delay\ngate/own-delete-held hold\ngate/request-read pause\n")
-		if err := errors.Join(os.WriteFile(filepath.Join(dir, "fault-hits.log"), hits, 0o600), os.Remove(filepath.Join(dir, file))); err != nil {
+		if err := errors.Join(os.WriteFile(filepath.Join(dir, "fault-hits.log"), hits, 0o600), tc.mod(filepath.Join(dir, file))); err != nil {
 			t.Fatal(err)
 		}
 		obs, err := Tombstone(dir)
@@ -346,7 +369,7 @@ func TestTombstoneMissingFile(t *testing.T) {
 			t.Fatal(err)
 		}
 		if o := obs[3]; o.Kind != "ng11-faults" || o.Result != "void" || !strings.Contains(fmt.Sprint(o.Reasons), file) {
-			t.Errorf("without %s: %s %s %q, want ng11-faults void for it", file, o.Kind, o.Result, o.Reasons)
+			t.Errorf("without %s, or part of it: %s %s %q, want ng11-faults void for it", file, o.Kind, o.Result, o.Reasons)
 		}
 	}
 }
