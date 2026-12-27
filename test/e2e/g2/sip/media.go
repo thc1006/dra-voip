@@ -364,6 +364,8 @@ func (w Way) relayGaps(in []Packet, from, to time.Time) (fails, voids []string) 
 		switch {
 		case w.Lost != "":
 			voids = append(voids, why+", but "+w.Lost)
+		case !slices.ContainsFunc(w.Bridge, func(u capture.UDP) bool { return u.At.After(g.from.Add(MaxGap)) }):
+			voids = append(voids, why+", but the capture ends there")
 		case missed:
 			voids = append(voids, why+", but the UA logged packets there that the capture lacks")
 		case pause != nil:

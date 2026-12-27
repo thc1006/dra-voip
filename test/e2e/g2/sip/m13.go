@@ -323,7 +323,8 @@ func M13(r Run, queries []Query) (obs []g1.Observation, notes []string) {
 	switch {
 	case c.Lost != "":
 		ngVoids = slices.Concat(ngVoids, missing, []string{c.Lost})
-	case err != nil:
+	// Without the BYE, the capture may have ended before what is missing.
+	case err != nil || !ok:
 		ngVoids = append(ngVoids, missing...)
 	default:
 		ng = append(ng, missing...)
