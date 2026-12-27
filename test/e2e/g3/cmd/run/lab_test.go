@@ -1979,6 +1979,7 @@ func TestLabDryRunL5Rows(t *testing.T) {
 		"NG07": {"g2 relays blocks=2", [][2]string{{"run", "test/e2e/g2/ng07.sh"}}},
 		"M18": {"g2 relays blocks=2", [][2]string{{"worker", "M18_PART=worker test/e2e/g2/m18.sh"}, {"keys", "M18_PART=keys test/e2e/g2/m18.sh"},
 			{"bridge", "M18_PART=bridge test/e2e/g2/m18.sh"}}},
+		"NG02": {"g2 relays blocks=2", [][2]string{{"run", "M18_PART=ng02 test/e2e/g2/m18.sh"}}},
 		"NG03": {"g2 relays blocks=2", [][2]string{{"run", "M18_PART=ng03 test/e2e/g2/m18.sh"}}},
 		// M03 starts both relays itself, on worker-a.
 		"M03": {"g2 blocks-on=worker-a blocks=2", [][2]string{{"run", "test/e2e/g2/m03.sh"}}},
