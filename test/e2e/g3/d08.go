@@ -52,6 +52,7 @@ type Replacement struct {
 	Stopped, Failed string
 	Next            *corev1.Pod
 	Return          *g1.Return
+	Act             *NodeAct // nil if the script recorded none
 }
 
 // identityKinds are the first words of handover.sh's identity lines.
@@ -87,15 +88,20 @@ func smokeFailed(c runjson.SmokeCheck) string {
 	return fmt.Sprintf("smoke check %q of the call failed: %s", c.Name, c.Detail+c.Error)
 }
 
-// D08Precondition judges d08-precondition: dra-voip-node's Pod was deleted
-// and its next one was Ready between the call's NG answer and NG delete.
+// D08Precondition judges d08-precondition: dra-voip-node's Pod was deleted,
+// or what else its variant does took place, and dra-voip-node was Ready
+// again between the call's NG answer and NG delete.
 // One that never was Ready is NodeReady's to judge.
 func D08Precondition(r Replacement) g1.Observation {
 	marks := []string{"node-delete", "node-ready"}
 	if r.neverReady() {
 		marks = marks[:1]
 	}
-	return g1.NewObservation("d08-precondition", nil, duringCall(r.Call, r.Marks, marks...))
+	voids := duringCall(r.Call, r.Marks, marks...)
+	if r.Act != nil {
+		voids = append(voids, r.Act.notDone()...)
+	}
+	return g1.NewObservation("d08-precondition", nil, voids)
 }
 
 // neverReady reports whether the script's wait for the next dra-voip-node
@@ -357,6 +363,7 @@ func D08(dir string) ([]g1.Observation, error) {
 		}
 		last = l
 	}
+	r.Act = readAct(dir, unread)
 	// None of these depends on when the replacement came.
 	rest := []g1.Observation{MediaUnaffected(r), NodeReady(r), StateRetained(r), BlockKept(r)}
 	obs := unread.Judge(d08Files, append([]g1.Observation{D08Precondition(r)}, rest...)...)

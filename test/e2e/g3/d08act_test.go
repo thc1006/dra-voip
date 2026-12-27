@@ -1,0 +1,152 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g3
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/thc1006/dra-voip/test/e2e/g1"
+)
+
+const actEpoch = "b180b7b0fd58b69c054765981ccce51a"
+
+// nodePods is a kubectl list of one dra-voip-node Pod; last is the exit
+// code of its container's last end, 0 for none.
+func nodePods(uid, image string, restarts, last int) string {
+	ended := ""
+	if last != 0 {
+		ended = fmt.Sprintf(`,"lastState":{"terminated":{"exitCode":%d,"reason":"Error"}}`, last)
+	}
+	return fmt.Sprintf(`{"items":[{"metadata":{"name":"node-%s","uid":%q},"spec":{"containers":[{"name":"node","image":%q}]},`+
+		`"status":{"containerStatuses":[{"name":"node","restartCount":%d%s}]}}]}`, uid, uid, image, restarts, ended)
+}
+
+// actRun writes a good run of variant, whose act was at 1020 s.
+func actRun(t *testing.T, variant string) string {
+	t.Helper()
+	r := replacement()
+	r.Before = append([]string{"epoch re-1 " + actEpoch}, identity[1:]...)
+	r.After = r.Before
+	dir := writeD08(t, r, "")
+	files := map[string]string{"variant": variant + "\n", "node-before.json": nodePods("u1", "node:old", 0, 0), "node-after.json": nodePods("u2", "node:old", 0, 0)}
+	switch variant {
+	case "node-sigkill":
+		files["node-after.json"] = nodePods("u1", "node:old", 1, 137)
+	case "node-upgraded":
+		files["node-after.json"] = nodePods("u2", "node:new", 0, 0)
+		files["node-image"] = "node:new\n"
+	case "kubelet-restarted", "containerd-restarted":
+		files["node-after.json"] = files["node-before.json"]
+		files["unit-before.txt"], files["unit-after.txt"] = "aa\n", "bb\n"
+	}
+	for name, s := range files {
+		writeFile(t, filepath.Join(dir, name), s)
+	}
+	return dir
+}
+
+// judged is D08's observation of kind of the run in dir, and its verdict.
+func judged(t *testing.T, dir, kind string) (g1.Observation, string) {
+	t.Helper()
+	obs, err := D08(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, o := range obs {
+		if string(o.Kind) == kind {
+			return o, verdict(obs)
+		}
+	}
+	return g1.Observation{}, verdict(obs)
+}
+
+var actVariants = []string{"node-pod-deleted", "node-sigkill", "node-upgraded", "kubelet-restarted", "containerd-restarted"}
+
+func TestD08Act(t *testing.T) {
+	for _, tc := range []struct {
+		name, variant string
+		files         map[string]string
+		kind, want    string // the observation and the run's verdict
+	}{
+		{"not replaced", "node-pod-deleted", map[string]string{"node-after.json": nodePods("u1", "node:old", 0, 0)}, "d08-precondition", "INVALID"},
+		{"not restarted", "node-sigkill", map[string]string{"node-after.json": nodePods("u1", "node:old", 0, 0)}, "d08-precondition", "INVALID"},
+		{"ended by itself", "node-sigkill", map[string]string{"node-after.json": nodePods("u1", "node:old", 1, 1)}, "d08-precondition", "INVALID"},
+		{"killed before", "node-sigkill", map[string]string{"node-before.json": nodePods("u1", "node:old", 1, 137)}, "d08-precondition", "INVALID"},
+		{"out of memory", "node-sigkill", map[string]string{"node-after.json": strings.Replace(nodePods("u1", "node:old", 1, 137), "Error", "OOMKilled", 1)}, "d08-precondition", "INVALID"},
+		{"another Pod", "node-sigkill", map[string]string{"node-after.json": nodePods("u2", "node:old", 1, 137)}, "d08-precondition", "INVALID"},
+		{"the image it had", "node-upgraded", map[string]string{"node-image": "node:old\n"}, "d08-precondition", "INVALID"},
+		{"the unit ran on", "kubelet-restarted", map[string]string{"unit-after.txt": "aa\n"}, "d08-precondition", "INVALID"},
+		{"another variant", "rebooted", nil, "d08-precondition", "INVALID"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := actRun(t, tc.variant)
+			for name, s := range tc.files {
+				writeFile(t, filepath.Join(dir, name), s)
+			}
+			o, got := judged(t, dir, tc.kind)
+			if got != tc.want || o.Result == "holds" {
+				t.Errorf("%s with %+v, want %s by %s", got, o, tc.want, tc.kind)
+			}
+		})
+	}
+}
+
+// Each file missing, empty or cut voids a good run of each variant.
+func TestD08ActUnread(t *testing.T) {
+	for _, variant := range actVariants {
+		dir := actRun(t, variant)
+		if o, got := judged(t, dir, ""); got != "PASS" {
+			t.Fatalf("%s: %s, %+v", variant, got, o)
+		}
+		files := []string{"variant"}
+		if !strings.HasSuffix(variant, "-restarted") {
+			files = append(files, "node-before.json", "node-after.json")
+		}
+		switch variant {
+		case "kubelet-restarted", "containerd-restarted":
+			files = append(files, "unit-before.txt", "unit-after.txt")
+		case "node-upgraded":
+			files = append(files, "node-image")
+		}
+		for _, name := range files {
+			file := filepath.Join(dir, name)
+			whole, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for how, cut := range map[string]func(){
+				"missing": func() { _ = os.Remove(file) },
+				"empty":   func() { writeFile(t, file, "") },
+				"cut":     func() { writeFile(t, file, string(whole[:len(whole)/2])) },
+			} {
+				// Half a word of these is another word, not a cut file.
+				if how == "cut" && !strings.HasSuffix(name, ".json") {
+					continue
+				}
+				cut()
+				if o, got := judged(t, dir, "d08-precondition"); got != "INVALID" {
+					t.Errorf("%s, %s %s: %s, %+v; want INVALID", variant, name, how, got, o)
+				}
+				writeFile(t, file, string(whole))
+			}
+		}
+	}
+}
