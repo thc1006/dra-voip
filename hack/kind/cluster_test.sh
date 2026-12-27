@@ -153,7 +153,14 @@ case "$1 $2" in
       journalctl | sh)
         if [[ $3 == journalctl || $5 == tail* ]]; then
           echo "$2" >>"$FAKE_LOG/node-logs"
-          [[ $FAKE_FAIL != logs-hang || $3 == sh ]] || { echo $$ >"$FAKE_LOG/exec.pid" && trap '' TERM && exec /bin/sleep 30; }
+          # Of the journals that hang, containerd's ends 1 s after TERM.
+          if [[ "$FAKE_FAIL ${*: -1}" == 'logs-hang containerd' ]]; then
+            trap '/bin/sleep 1; echo ended >"$FAKE_LOG/slow-exec"; exit 1' TERM
+            touch "$FAKE_LOG/slow-exec-runs"
+            /bin/sleep 30 &
+            wait
+          fi
+          [[ $FAKE_FAIL != logs-hang || $3 == sh ]] || { trap '' TERM && echo $$ >"$FAKE_LOG/exec.pid" && exec /bin/sleep 30; }
           cat "$FAKE_STATE/node-log" && exit
         fi
         ;;&
@@ -182,7 +189,10 @@ case "$1 $2" in
       kubectl)
         case $6 in
           version) echo '{"serverVersion": {"gitVersion": "v1.38.0"}}' ;;
-          wait) [[ $FAKE_FAIL != ready ]] ;;
+          wait)
+            [[ $FAKE_FAIL != ready-hang ]] || { trap '' TERM && echo $$ >"$FAKE_LOG/exec.pid" && /bin/sleep 30 && touch "$FAKE_LOG/outlived"; }
+            [[ $FAKE_FAIL != ready ]]
+            ;;
           *) c="{\"type\": \"Ready\", \"status\": \"True\", \"lastTransitionTime\": \"t-$8\"}"
             if [[ $FAKE_FAIL == noready && $8 == *worker2 ]]; then c='{"type": "MemoryPressure"}'; fi
             echo "{\"status\": {\"nodeInfo\": {\"kubeletVersion\": \"v1.38.0 on $8\"}, \"conditions\": [$c]}}" ;;
@@ -516,6 +526,32 @@ check "TERM during create exits 143" test "$rc" -eq 143
 check "TERM during create stops kind" not_alive "$(cat "$tmp/log/kind.pid")"
 check "TERM during create deletes the cluster" calls kind "^delete cluster --name $name " 1
 check "TERM during create deletes without the locks" test ! -e "$tmp/log/lock"
+# stopped FAIL FILE...: create gets a TERM once its fakes wrote each FILE.
+stopped() {
+  fresh
+  echo ok >"$tmp/state/node-log"
+  rm -rf "$tmp/log" "$tmp/out"
+  mkdir "$tmp/log" "$tmp/out"
+  (cd / && FAKE_FAIL=$1 PATH=$tmp/bin:$PATH exec "$hack/cluster.sh" create "$name" "$tmp/out") >/dev/null 2>"$tmp/err" &
+  pid=$!
+  for _ in {1..100}; do ls "${@:2}" >/dev/null 2>&1 && break; sleep 0.1; done
+  kill -TERM "$pid"
+  rc=0
+  wait "$pid" || rc=$?
+  err=$(<"$tmp/err")
+}
+# TERM while the logs of a failed create hang ends what ignores TERM too,
+# but not before others had time to end.
+stopped logs-hang "$tmp/log/exec.pid" "$tmp/log/slow-exec-runs"
+check "TERM during the logs exits 143" test "$rc" -eq 143
+check "TERM during the logs leaves no exec that ignores TERM" not_alive "$(cat "$tmp/log/exec.pid")"
+check "TERM during the logs lets a slow exec end" test -e "$tmp/log/slow-exec"
+check "TERM during the logs deletes the cluster" calls kind "^delete cluster --name $name " 1
+# The step itself is an exec that ignores TERM.
+stopped ready-hang "$tmp/log/exec.pid"
+check "TERM during a hung wait exits 143" test "$rc" -eq 143
+check "TERM during a hung wait does not wait for it" test ! -e "$tmp/log/outlived"
+check "TERM during a hung wait deletes the cluster" calls kind "^delete cluster --name $name " 1
 
 # A second create of the name while one runs stops at the lock.
 fresh
