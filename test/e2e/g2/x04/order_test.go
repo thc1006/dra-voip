@@ -180,6 +180,8 @@ func TestOrder(t *testing.T) {
 		{"no event at all", nil, "void"},
 		{"the block never quarantined", record(unquarantined...), "void"},
 		{"the block quarantined before its Cleaning only", record(first...), "void"},
+		{"a next process after the wait", record(append(quarantined[:len(quarantined):len(quarantined)], ev{"p1", 56, "stop", nil}, ev{"p3", 60, "start", nil})...), "holds"},
+		{"a next process before the end of the wait", record(append(slices.Clone(quarantined[:len(window)+1]), ev{"p1", 40, "stop", nil}, ev{"p3", 60, "start", nil})...), "void"},
 		{"the record ended before the wait", record(quarantined[:len(quarantined)-1]...), "void"},
 	} {
 		if o := Order(Handover{Record: tc.record, Block: "b-1", New: "c", Waits: true, Until: time.Unix(0, 50)}); string(o.Result) != tc.want {

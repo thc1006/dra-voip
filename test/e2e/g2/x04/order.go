@@ -41,22 +41,18 @@ type Handover struct {
 	Holes  []string       `json:"-"`
 }
 
-// sinceCleaning reports whether the process that wrote block's first
-// Cleaning in record still wrote an event at boottime at or later. The
-// node runs one process at a time, so no other can have logged an event
-// in between.
-func sinceCleaning(record []events.Event, block string, at int64) bool {
-	process := ""
+// lastOfCleaner returns the last event of the process that logged block's
+// first Cleaning in record. The node runs one process at a time, so up to
+// then no other can have logged an event.
+func lastOfCleaner(record []events.Event, block string) (last events.Event) {
 	for _, e := range record {
 		var d struct{ Block, To string }
-		if process == "" && e.Kind == "block-state" && e.Boottime <= at && json.Unmarshal(e.Data, &d) == nil && d.Block == block && d.To == "Cleaning" {
-			process = e.Process
-		}
-		if process != "" && e.Process == process && e.Boottime >= at {
-			return true
+		if e.Process == last.Process ||
+			last.Process == "" && e.Kind == "block-state" && json.Unmarshal(e.Data, &d) == nil && d.Block == block && d.To == "Cleaning" {
+			last = e
 		}
 	}
-	return false
+	return last
 }
 
 // afterCleaning returns block's first state after its first Cleaning in
@@ -98,8 +94,8 @@ func endedBefore(record []events.Event, at time.Time) bool {
 // and so does one that may lack a process. A step too early fails it if
 // tooEarly finds proof, and voids it otherwise. When New must still wait,
 // any step that succeeded after one process logged Block go straight from
-// Cleaning to Quarantined fails it. It is void if no process did, or if the
-// record lost an event or has none later than Until.
+// Cleaning to Quarantined fails it. It is void if no process did, if that
+// one has no event later than Until, or if the record lost an event.
 func Order(h Handover) g1.Observation {
 	fails, voids := badGrants(h.Record, h.Block), []string(nil)
 	if h.Unread != "" {
@@ -124,7 +120,8 @@ func Order(h Handover) g1.Observation {
 	}
 	complete, lost := g1.Whole(h.Record)
 	next, nextAt, available := afterCleaning(h.Record, h.Block)
-	quarantined := h.Waits && next == "Quarantined" && nextAt <= complete && sinceCleaning(h.Record, h.Block, nextAt)
+	last := lastOfCleaner(h.Record, h.Block)
+	quarantined := h.Waits && next == "Quarantined" && nextAt <= complete && last.Boottime >= nextAt
 	if h.Waits {
 		voids = append(voids, h.Holes...)
 		if !quarantined {
@@ -134,8 +131,8 @@ func Order(h Handover) g1.Observation {
 			}
 			voids = append(voids, why)
 		}
-		if endedBefore(h.Record, h.Until) {
-			voids = append(voids, fmt.Sprintf("the record has no event later than %s, when the wait of claim %s ended", h.Until.Format(time.RFC3339Nano), h.New))
+		if !time.Unix(0, last.Realtime).After(h.Until) {
+			voids = append(voids, fmt.Sprintf("the process that logged Cleaning has no event later than %s, when the wait of claim %s ended", h.Until.Format(time.RFC3339Nano), h.New))
 		}
 	}
 	early := func(at int64, what string) {
