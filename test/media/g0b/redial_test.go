@@ -138,6 +138,7 @@ func TestPlaceFirst(t *testing.T) {
 		name   string
 		picks  []string
 		noACK  bool  // the call never connects
+		over   bool  // relay-1 does not answer, and relay-2 takes the call
 		redo   error // of new captures
 		ended  int   // tries ended
 		redone int   // captures set aside
@@ -146,6 +147,7 @@ func TestPlaceFirst(t *testing.T) {
 	}{
 		{name: "at once", picks: []string{"relay-1"}},
 		{name: "third try", picks: []string{"relay-2", "relay-2", "relay-1"}, ended: 2, redone: 2},
+		{name: "fails over on the second try", picks: []string{"relay-2", "relay-1"}, over: true, ended: 1, redone: 1},
 		{name: "never", picks: slices.Repeat([]string{"relay-2"}, redials), ended: 8, redone: 7,
 			want: errOtherRelay, say: "relay-1: Kamailio picked relay-2 in each of 8"},
 		{name: "no new captures", picks: []string{"relay-2"}, redo: errRedo, ended: 1, redone: 1, want: errRedo, say: "after try 1"},
@@ -153,6 +155,9 @@ func TestPlaceFirst(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rc := RunContext{RunID: testRunID, Dir: t.TempDir(), Item: &Item{Item: baseline.Item{CaseID: "M20", Variant: "port-block"}}}
+			if tc.over {
+				rc.Item = &Item{Item: baseline.Item{CaseID: "M16"}}
+			}
 			pcap := filepath.Join(rc.Dir, "capture", "bridge.pcap")
 			if err := errors.Join(os.Mkdir(filepath.Join(rc.Dir, "capture"), 0o755), os.Mkdir(filepath.Join(rc.Dir, "lab"), 0o755)); err != nil {
 				t.Fatal(err)
@@ -168,7 +173,11 @@ func TestPlaceFirst(t *testing.T) {
 				}
 				n++
 				i := slices.IndexFunc(gt.Relays, func(r topology.Relay) bool { return r.Name == tc.picks[n-1] })
-				udps = append(udps, offered(t, gt, "ua-a", id(), gt.Relays[i])...)
+				offer := offered(t, gt, "ua-a", id(), gt.Relays[i])
+				if tc.over && tc.picks[n-1] == "relay-1" {
+					offer = append(offer[:2], offered(t, gt, "ua-a", id(), gt.Relays[1-i])[1:]...)
+				}
+				udps = append(udps, offer...)
 				udps = append(udps, request(kam, ua("ua-b"), "INVITE", id(), 1), response(t, gt, "ua-a", id(), "200 OK", "b"))
 				if !tc.noACK {
 					udps = append(udps, request(ua("ua-a"), kam, "ACK", id(), 1), request(kam, ua("ua-b"), "ACK", id(), 1))
@@ -215,9 +224,9 @@ func TestPlaceFirst(t *testing.T) {
 				udps = nil
 				return last, errors.Join(tc.redo, os.Remove(pcap))
 			}
-			got, ended, err := (labOps{d}).placeFirst(t.Context(), rc, m01, uas[0], uas[1], start, redo, first)
+			ended, err := (labOps{d}).placeByPick(t.Context(), rc, m01, uas, start, redo, first)
 			if (err == nil) != (tc.say == "") || tc.want != nil && !errors.Is(err, tc.want) || err != nil && !strings.Contains(err.Error(), tc.say) {
-				t.Fatalf("placeFirst: %v, want %v with %q", err, tc.want, tc.say)
+				t.Fatalf("placeByPick: %v, want %v with %q", err, tc.want, tc.say)
 			}
 			var want []string
 			for i := range tc.picks {
@@ -256,8 +265,8 @@ func TestPlaceFirst(t *testing.T) {
 			if tc.redone > 0 {
 				end = last
 			}
-			if p := kept[len(kept)-1]; got.CallID != p.CallID || ended != end {
-				t.Errorf("placed %+v, want the last of %+v and its capture's end", got, kept)
+			if ended != end {
+				t.Errorf("after %+v the run waits for another capture's end than the last one's", kept)
 			}
 		})
 	}
@@ -471,17 +480,18 @@ func TestPlaceDifferentRelay(t *testing.T) {
 
 // On the G2 path call places different-relay's calls by Kamailio's pick,
 // which starts both UAs of ua-a's call first. same-relay starts all UAs in
-// turn and stops at the first that fails, as each does here.
+// turn and stops at the first that fails, as each does here. A call that
+// fails over is placed by the pick too.
 func TestCallPlacesByPick(t *testing.T) {
 	errUA := errors.New("the UA does not start")
-	for variant, want := range map[string]int{"different-relay": 2, "same-relay": 1} {
+	for it, want := range map[[2]string]int{{"crosstalk", "different-relay"}: 2, {"crosstalk", "same-relay"}: 1, {"M16"}: 2} {
 		d := testDeps(t, newLabFake(t))
 		d.Topology, d.G2 = g2Topology(), true
 		starts := 0
 		d.Sleep = func(context.Context, time.Duration) error { starts++; return errUA }
-		rc := RunContext{RunID: testRunID, Dir: t.TempDir(), Item: &Item{Item: baseline.Item{CaseID: "crosstalk", Variant: variant}}}
+		rc := RunContext{RunID: testRunID, Dir: t.TempDir(), Item: &Item{Item: baseline.Item{CaseID: it[0], Variant: it[1]}}}
 		if _, err := (labOps{d}).call(t.Context(), rc, m01, nil, nil); !errors.Is(err, errUA) || starts != want {
-			t.Errorf("%s: %d UAs started, %v; want %d and %v", variant, starts, err, want, errUA)
+			t.Errorf("%q: %d UAs started, %v; want %d and %v", it, starts, err, want, errUA)
 		}
 	}
 }

@@ -640,7 +640,7 @@ func (o labOps) call(ctx context.Context, rc RunContext, c g0a.Call, ended <-cha
 	}
 	pcap := filepath.Join(rc.Dir, "capture", "bridge.pcap")
 	counted := c // the timed steps count from its connect
-	if o.d.G2 && (rc.Item.cut() || rc.Item.apart()) {
+	if o.d.G2 && (rc.Item.cut() || rc.Item.failsOver() || rc.Item.apart()) {
 		if ended, err = o.placeByPick(ctx, rc, c, uas, start, redo, ended); err != nil {
 			return time.Time{}, err
 		}
