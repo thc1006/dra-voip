@@ -93,9 +93,10 @@ until [ -e "$d/triggers/bye" ]; do sleep 0.1; done
 }
 
 // b02lab.sh places the call and then the probes beside it, adds relay-3
-// on worker-a, probes on, and ends the call before it reads the times.
+// on worker-a, probes on until one went through it, here once eight are
+// listed, and ends the call before it reads the times.
 func TestB02Lab(t *testing.T) {
-	out, calls, err := runB02Lab(t, true, true)
+	out, calls, err := runB02Lab(t, true, true, "B02_FIRST=8")
 	if err != nil {
 		t.Fatalf("b02lab.sh: %v", err)
 	}
@@ -107,8 +108,11 @@ func TestB02Lab(t *testing.T) {
 		t.Errorf("b02lab.sh's calls are not %q in order:\n%s", want, calls)
 	}
 	list, err := os.ReadFile(filepath.Join(out, "probes.tsv"))
-	if n := strings.Count(calls, "-a-ua ua-c"); err != nil || n < 3 || strings.Count(string(list), "\n") != n {
-		t.Errorf("probes.tsv is %q, %v, for %d probe calls, want a line for each and at least 3", list, err, n)
+	if n := strings.Count(calls, "-a-ua ua-c"); err != nil || n < 8 || strings.Count(string(list), "\n") != n {
+		t.Errorf("probes.tsv is %q, %v, for %d probe calls, want a line for each and at least 8", list, err, n)
+	}
+	if b, err := os.ReadFile(filepath.Join(out, "steps.txt")); err != nil || strings.Contains(string(b), "no probe call has passed") {
+		t.Errorf("steps.txt is %q, %v, though a probe call went through relay-3", b, err)
 	}
 	until, err := os.ReadFile(filepath.Join(out, "call", "until"))
 	if _, perr := time.Parse(time.RFC3339Nano+"\n", string(until)); err != nil || perr != nil {
