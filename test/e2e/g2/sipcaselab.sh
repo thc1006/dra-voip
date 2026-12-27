@@ -56,6 +56,16 @@ lab=
 # sip_stop ends sipcase lab, which stops its UAs first.
 sip_stop() { [[ -z $lab ]] || { kill "$lab" && wait "$lab"; } || true; }
 
+probes=()
+# probes_stop ends the clock probes and waits until their records are whole.
+probes_stop() {
+  local p
+  ((${#probes[@]})) || return 0
+  kill "${probes[@]}" || true
+  for p in "${probes[@]}"; do wait "$p" || step "a clock probe failed"; done
+  probes=()
+}
+
 drv_up
 step "relay-1"
 g2_relay voip-ns1 relay-1 worker-a || fail "relay-1 is not Ready with a candidate set"
@@ -63,6 +73,15 @@ keep_objects endpointownerships
 relay_block
 [[ $kase != m13 ]] || node_put cp "$bin/ngquery" /tmp/ngquery
 sip_scripts
+
+# The judges allow for the UA VMs' clocks as far as these find them apart.
+# They must not hold the lab lock, the runner's fd 3, after a killed driver.
+mkdir -p "$out/clock"
+at_exit probes_stop
+for vm in ua-1 ua-2; do
+  "$bin/probe" "$(node_ip "$vm")" 9500 2000 "$out/clock/probe-$vm.txt" 2>"$out/clock/probe-$vm.stderr" 3<&- &
+  probes+=("$!")
+done
 
 step "the call"
 at_exit sip_stop
@@ -77,6 +96,7 @@ wait "$lab" || rc=$?
 lab=
 step "sipcase lab exited with $rc; see $out/lab.log"
 deleted
+probes_stop
 labcap_stop
 # The judges read the bridge capture's stderr by the kind driver's name.
 cp "$out/capture/tcpdump.stderr" "$out/capture/bridge.stderr" || step "no stderr of the bridge capture"

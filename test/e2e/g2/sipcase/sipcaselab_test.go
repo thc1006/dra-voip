@@ -90,6 +90,13 @@ echo "0 packets captured" >"$OUT/capture/tcpdump.stderr"
 trap 'echo "labcap stopped" >>"$CALLS"; exit $LABCAP_EXIT' TERM
 for _ in {1..400}; do /bin/sleep 0.05; done
 `,
+		filepath.Join(state, "stage", "bin", "probe"): `#!/bin/bash
+echo "probe $*" >>"$CALLS"
+[[ ! -e /dev/fd/3 ]] || echo "probe has the lock" >>"$CALLS"
+[[ $1 != "$PROBE_DIES" ]] || exit 1
+trap 'echo "final" >"$4"; exit 0' TERM
+for _ in {1..400}; do /bin/sleep 0.05; done
+`,
 		filepath.Join(state, "stage", "bin", "sipcase"): `#!/bin/bash
 echo "sipcase $*" >>"$CALLS"
 [[ $1 == lab ]] || exit "$QUERY_EXIT"
@@ -111,7 +118,13 @@ done
 	}
 	cmd := exec.CommandContext(t.Context(), filepath.Join("..", "sipcaselab.sh"), out)
 	cmd.Env = slices.Concat(os.Environ(), lenv, []string{"CALLS=" + log, "OUT=" + out, "SIPCASE_VARIANT=" + variant,
-		"END=2026-12-25T00:00:00Z", "NOW=2026-12-25T00:00:00Z", "JOURNAL=journal-1", "LABCAP_EXIT=0", "LABCAP_DIES=", "LAB_EXIT=0", "QUERY_EXIT=0"}, env)
+		"END=2026-12-25T00:00:00Z", "NOW=2026-12-25T00:00:00Z", "JOURNAL=journal-1", "LABCAP_EXIT=0", "LABCAP_DIES=", "PROBE_DIES=", "LAB_EXIT=0", "QUERY_EXIT=0"}, env)
+	lock, err := os.Create(filepath.Join(t.TempDir(), "lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lock.Close() }()
+	cmd.ExtraFiles = []*os.File{lock} // fd 3, as the runner's lab lock
 	msg, err := cmd.CombinedOutput()
 	if werr := os.WriteFile(filepath.Join(out, "driver.log"), msg, 0o644); werr != nil {
 		t.Fatal(werr)
@@ -166,6 +179,16 @@ func TestSipcaseLab(t *testing.T) {
 			if !labfake.InOrder(calls, want) {
 				t.Errorf("calls\n%s\nwant in order %q", calls, want)
 			}
+			if strings.Contains(calls, "probe has the lock\n") {
+				t.Errorf("calls\n%s\nwant no probe with the lab lock", calls)
+			}
+			for vm, ip := range map[string]string{"ua-1": "10.78.0.21", "ua-2": "10.78.0.22"} {
+				file := "clock/probe-" + vm + ".txt"
+				b, err := os.ReadFile(filepath.Join(out, file))
+				if !strings.Contains(calls, "probe "+ip+" 9500 2000 OUT/"+file+"\n") || string(b) != "final\n" {
+					t.Errorf("%s = %q, %v; calls\n%s\nwant the clock of %s probed until the call's end", file, b, err, calls, vm)
+				}
+			}
 			query := "sipcase query -capture OUT/capture/bridge.pcap -relay 10.77.0.11:25101 -claim claim-relay-1 -epoch e1 -call call-1 -out OUT ssh "
 			put := "scp STATE/stage/bin/ngquery dravoip@10.78.0.10:/tmp/ngquery\n"
 			if strings.Contains(calls, query) != c.queried || strings.Contains(calls, " dravoip@10.78.0.10 /tmp/ngquery\n") != c.queried || strings.Contains(calls, put) != c.queried {
@@ -212,7 +235,7 @@ func TestSipcaseLab(t *testing.T) {
 
 func TestSipcaseLabFails(t *testing.T) {
 	// The judges read these from what the run kept.
-	for env, want := range map[string]string{"LAB_EXIT=1": "sipcase lab exited with 1; see ", "QUERY_EXIT=1": "the relay did not answer the query", "JOURNAL=": "no journal of relay-1"} {
+	for env, want := range map[string]string{"LAB_EXIT=1": "sipcase lab exited with 1; see ", "QUERY_EXIT=1": "the relay did not answer the query", "JOURNAL=": "no journal of relay-1", "PROBE_DIES=10.78.0.21": "a clock probe failed"} {
 		out, _, err := sipcaseLab(t, "m13-refuse", env)
 		steps, _ := os.ReadFile(filepath.Join(out, "steps.txt"))
 		if err != nil || !strings.Contains(string(steps), want) {
