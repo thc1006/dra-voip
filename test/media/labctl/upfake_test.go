@@ -512,6 +512,16 @@ func (t *tools) vmRun(vm string, a []string) ([]byte, []byte, error) {
 		return nil, nil, nil
 	case cmd == "cloud-init status --wait --long":
 		return []byte("status: done\nextended_status: done\n"), nil, nil
+	case cmd == "uname -r":
+		return []byte(bootVersion + "\n"), nil, nil
+	case cmd == "cat /proc/cmdline":
+		return []byte(testCmdline + "\n"), nil, nil
+	case cmd == "sha256sum "+installDoneFile:
+		return []byte(doneSum + "  " + installDoneFile + "\n"), nil, nil
+	case cmd == "lsmod":
+		return []byte("Module Size Used by\noverlay 1 0\n"), nil, nil
+	case a[0] == "sh" && a[len(a)-1] == clocksourcePath:
+		return []byte("kvm-clock\n"), nil, nil
 	case cmd == "sudo kubectl --kubeconfig /etc/kubernetes/admin.conf get daemonset kube-flannel-ds -n kube-flannel -o json":
 		return []byte(flannelDS(versions().FlannelImage, versions().FlannelCNIImage)), nil, nil
 	case len(a) == 7 && strings.Join(a[:6], " ") == "sudo ctr -n k8s.io images import", len(a) == 5 && strings.Join(a[:4], " ") == "sudo podman load -i":
