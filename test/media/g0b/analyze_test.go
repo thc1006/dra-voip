@@ -71,8 +71,11 @@ func TestAnalysisInput(t *testing.T) {
 	if in.NoHost != nil {
 		t.Errorf("points without a host %q, want none", in.NoHost)
 	}
-	if in.Dir != "run" || in.Item.CaseID != "selftest" {
-		t.Errorf("dir %q, item %+v", in.Dir, in.Item)
+	if in.Dir != "run" || in.Item.CaseID != "selftest" || in.SRTP {
+		t.Errorf("dir %q, item %+v, SRTP %t", in.Dir, in.Item, in.SRTP)
+	}
+	if in = analysisInput(t, "run", baseline.Item{CaseID: "F05", Variant: g0a.ReplayID}); !in.SRTP {
+		t.Error("F05: the captures would not be decrypted")
 	}
 }
 

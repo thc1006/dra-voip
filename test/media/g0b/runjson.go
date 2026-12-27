@@ -1342,7 +1342,7 @@ func evidenceFiles(rc RunContext, c g0a.Call, g2 bool) []fileEntry {
 	for _, b := range rc.Item.calls(c) {
 		list = append(list, fileEntry{b.Caller + "-ng-query", "ng-query", g0a.QueryFile(b.Caller)})
 	}
-	for _, id := range []string{g0a.PreBlockID, g0a.BlockID, g0a.UnblockID, g0a.StopID, g0a.StopID + "-polls", foreignID} {
+	for _, id := range []string{g0a.PreBlockID, g0a.BlockID, g0a.UnblockID, g0a.StopID, g0a.StopID + "-polls", foreignID, g0a.ReplayID, g0a.WrongKeyID} {
 		list = append(list, fileEntry{id + "-readings", "observer-readings", "injections/" + id + ".readings.txt"})
 	}
 	for _, m := range append([]string{lab.HostRole}, rc.Sets.Boot...) {

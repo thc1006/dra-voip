@@ -37,6 +37,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/proc"
 	"github.com/thc1006/dra-voip/test/media/baseline"
 	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/capture/pcaptest"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/runjson"
@@ -323,6 +324,105 @@ func TestSelfTest4b(t *testing.T) {
 	in, err = sendForeign(t.Context(), d, rc, sipmsg.Message{}, errors.New("no INVITE"), 13*time.Second)
 	if err != nil || in.Observed || in.NotObservedReason != "no INVITE" || len(calls) != 1 {
 		t.Errorf("without the offer: %+v, %v, commands %q; want it recorded as not sent", in, err, calls)
+	}
+}
+
+// F05's UAs require SRTP, and its run injects at 5 s and asks the relay
+// after that; it runs only on the G2 path.
+func TestSetupF05(t *testing.T) {
+	for _, v := range []string{g0a.ReplayID, g0a.WrongKeyID} {
+		it := &Item{Item: baseline.Item{CaseID: "F05", Variant: v}}
+		su, err := setupOf(it, topology.G0b(), m01)
+		if err != nil || len(su.timed) != 2 || su.timed[0].ID != v || su.timed[1].ID != queryID || su.timed[1].After < su.timed[0].After+time.Second {
+			t.Fatalf("%s: steps %+v, %v; want the injection and then the query", v, su.timed, err)
+		}
+		uas, err := uaRuns(topology.G0b(), RunContext{RunID: testRunID, Item: it}, m01)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, ua := range uas {
+			if !slices.Contains(ua.spec.Args, "--use-srtp=2") {
+				t.Errorf("%s, %s: arguments %q ask for no SRTP", v, ua.name, ua.spec.Args)
+			}
+		}
+		if _, err := runM01(t.Context(), &fakeOps{t: t}, testDeps(t, newLabFake(t)), RunContext{RunID: testRunID, Dir: t.TempDir(), Item: it}, m01); err == nil || !strings.Contains(err.Error(), "only on the G2 path") {
+			t.Errorf("%s off the G2 path: %v, want it refused", v, err)
+		}
+	}
+}
+
+// TestInjectSRTP runs the injector as an F05 run does, along the caller's
+// last RTP to the relay that Kamailio picked.
+func TestInjectSRTP(t *testing.T) {
+	from, to := netip.MustParseAddrPort("10.77.0.21:4000"), netip.MustParseAddrPort("10.77.0.12:2880")
+	pcap := filepath.Join(t.TempDir(), "bridge.pcap")
+	pcaptest.WriteUDP(t, pcap, []capture.UDP{{At: time.Unix(1, 0), Src: from, Dst: to, Payload: []byte{0x80, 0, 0, 9, 0, 0, 0, 160, 0, 0, 0, 7, 0xff}}})
+	top := g2Topology()
+	bin, _ := lab.Tool("injector")
+	for variant, want := range map[string]string{
+		g0a.ReplayID:   " replay -pcap " + pcap + " -from 10.77.0.21:4000 -to 10.77.0.12:2880 -first 150 -count 50",
+		g0a.WrongKeyID: " forge -wrong-key -from 10.77.0.21:4000 -to 10.77.0.12:2880 -ssrc 7 -seq 9 -ts 160 -duration 1s -freq ",
+	} {
+		var calls []string
+		d := Deps{Exec: func(_ context.Context, argv []string, _ []byte) ([]byte, []byte, error) {
+			calls = append(calls, strings.Join(argv, " "))
+			return []byte("sent 9 160 1000000000\nsent 10 320 1020000000\n"), nil, nil
+		}, Lab: lab.G0b(), Topology: top}
+		rc := RunContext{RunID: "r1", Dir: t.TempDir()}
+		args, err := g0a.SRTPInjectArgs(t.Context(), pcap, pcap, top, m01, variant, nil)
+		in, ierr := inject(t.Context(), d, rc, variant, "forged-rtp", args, err)
+		if err != nil || ierr != nil || !in.Observed || in.Kind != "forged-rtp" || in.Host != lab.HostRole {
+			t.Errorf("%s: injection %+v, %v, %v; want observed on %s", variant, in, err, ierr, lab.HostRole)
+		}
+		if len(calls) != 1 || !strings.HasPrefix(calls[0], "sudo -n -- ip netns exec dravoip-lab-injector "+bin+want) {
+			t.Errorf("%s: commands %q, want the injector with%s", variant, calls, want)
+		}
+		if _, err := os.Stat(filepath.Join(rc.Dir, "injections", variant+".readings.txt")); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+// TestCallInjectsSRTP drives F05's call up to its injector.
+func TestCallInjectsSRTP(t *testing.T) {
+	push := pushTool
+	t.Cleanup(func() { pushTool = push })
+	pushTool = func(context.Context, Deps, string, lab.VM, string, string) error { return nil }
+	udps, _, err := capture.ReadUDP(g2SIPNG)
+	if err != nil {
+		t.Fatal(err)
+	}
+	from, to := netip.MustParseAddrPort("10.77.0.21:4000"), netip.MustParseAddrPort("10.77.0.11:1940")
+	udps = append(udps, capture.UDP{At: udps[len(udps)-1].At, Src: from, Dst: to, Payload: []byte{0x80, 0, 0, 9, 0, 0, 0, 160, 0, 0, 0, 7, 0xff}})
+	for _, variant := range []string{g0a.ReplayID, g0a.WrongKeyID} {
+		rc := RunContext{RunID: testRunID, Dir: t.TempDir(), Item: &Item{Item: baseline.Item{CaseID: "F05", Variant: variant}}}
+		pcap := filepath.Join(rc.Dir, "capture", "bridge.pcap")
+		if err := os.MkdirAll(filepath.Dir(pcap), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		pcaptest.WriteUDP(t, pcap, udps)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var injected string
+		d := testDeps(t, newLabFake(t))
+		d.G2, d.Topology = true, g2Topology()
+		d.Build.Images = []lab.ImageRef{{Ref: g0a.PjsuaImage, ConfigDigest: cfgOld}}
+		d.Exec = func(_ context.Context, argv []string, _ []byte) ([]byte, []byte, error) {
+			switch cmd := strings.Join(argv, " "); {
+			case strings.Contains(cmd, "/injector "):
+				injected = cmd
+				cancel() // the rest of the call is not under test
+			case strings.Contains(cmd, "inspect"):
+				return []byte(cfgOld + "\n"), nil, nil
+			case strings.Contains(cmd, "/stat"):
+				return []byte(statLine(1, "pjsua", 20, 1)), nil, nil
+			}
+			return nil, nil, nil
+		}
+		_, err := labOps{d}.call(ctx, rc, m01, nil, nil)
+		if !strings.Contains(injected, "-from 10.77.0.21:4000 -to 10.77.0.11:1940") {
+			t.Errorf("%s: the injector ran as %q, want it on the caller's leg; call: %v", variant, injected, err)
+		}
 	}
 }
 

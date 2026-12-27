@@ -717,6 +717,11 @@ func (o labOps) call(ctx context.Context, rc RunContext, c g0a.Call, ended <-cha
 				in, err := sendForeign(ctx, o.d, rc, inv, err, c.Duration-g0a.QueryAfter-2*time.Second)
 				sent = append(sent, in)
 				return err
+			case tm.Kind == "forged-rtp":
+				args, err := g0a.SRTPInjectArgs(ctx, pcap, pcap, t, c, tm.ID, ended)
+				in, err := inject(ctx, o.d, rc, tm.ID, tm.Kind, args, err)
+				sent = append(sent, in)
+				return err
 			case tm.ID == queryID:
 				for _, b := range rc.Item.calls(c) {
 					inv, err := g0a.CallerInvite(ctx, pcap, t, b, ended)

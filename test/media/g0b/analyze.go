@@ -181,6 +181,7 @@ func AnalysisInput(dir string, it baseline.Item, o oracle.Params) (offline.Input
 	if g2 {
 		in.NoPick = noPick
 	}
+	in.SRTP = item.overSRTP()
 	if cerr == nil {
 		_, in.Fork = item.judged(c)
 		if item.behindNAT() {
