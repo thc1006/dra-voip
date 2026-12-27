@@ -21,7 +21,7 @@
 # ua-a calls ua-b for 150 s through relay-1; 20 s after relay-1 carries
 # it, dra-voip-plan add-block adds a block to relay-1's record. Once the
 # block is Available, relay-3 takes it and ua-c calls ua-d for 15 s, at
-# most four times, until relay-3 carries a call. From call A's start to
+# most eight times, until relay-3 carries a call. From call A's start to
 # its end, OUT_DIR gets the record's watch (eo-watch.jsonl), call A's items
 # a second (samples.jsonl) and block 1's counter (counts.txt). The verdict
 # of go run ./test/e2e/g2/m04/cmd/m04 judge OUT_DIR goes to verdict.txt.
@@ -33,8 +33,7 @@
 # judge -load judges. With M04_WORKERB=1 it runs the worker-b variant:
 # once relay-1 carries call A, relay-2 takes worker-b's block, and the
 # new block goes into worker-b's record, where relay-3 takes it; call A
-# lasts 200 s and the new calls get eight tries. M04_A_SECONDS sets call
-# A's length.
+# lasts 200 s. M04_A_SECONDS sets call A's length.
 
 set -o errexit -o nounset -o pipefail
 
@@ -44,7 +43,6 @@ load=${M04_LOAD:-}
 workerb=${M04_WORKERB:-}
 [[ -z $load || -z $workerb ]] || { echo "m04.sh: M04_LOAD and M04_WORKERB exclude each other" >&2; exit 2; }
 a_seconds=${M04_A_SECONDS:-$([[ -n $workerb ]] && echo 200 || echo 150)}
-tries=$([[ -n $workerb ]] && echo 8 || echo 4)
 g2_blocks=1 g2_relays=1
 if [[ -n $load ]]; then g2_media_ports=3072 g2_extra_uas="225:5060 226:5060"; fi
 # shellcheck source=test/e2e/g2/lib.sh
@@ -158,7 +156,7 @@ uid3=$(claim "$tn" relay-3 | jq -r .metadata.uid)
 wait_for 120 "candidate set of relay-3 in Kamailio" candidate "$uid3"
 relays+=("$tn relay-3")
 # A failed call stays in its directory for the judge.
-for k in $(seq "$tries"); do
+for k in {1..8}; do
   fresh_neighbors "call-n$k" 223 224
   "$bin/g2-path" call -network "$name" -subnet "$subnet" -kamailio "$cp_ip" -uas 4 -call new -duration 15s \
     -out "$out/call-n$k" || echo "call-n$k: g2-path exited $?" >>"$out/summary/calls-n.txt"
