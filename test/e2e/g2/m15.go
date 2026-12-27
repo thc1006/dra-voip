@@ -23,6 +23,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/media/capture"
@@ -35,11 +36,13 @@ import (
 )
 
 // sipHop is the SIP of one hop of a call in a capture: the messages
-// between ua and Kamailio, in the order captured, each with its sender.
+// between ua and Kamailio, in the order captured, each with its sender and
+// its time.
 type sipHop struct {
 	ua   netip.AddrPort
 	msgs []sipua.Msg
 	from []netip.AddrPort
+	at   []time.Time
 }
 
 // timers returns why m asks for session timers (RFC 4028): a
@@ -67,6 +70,18 @@ func isInvite2xx(m sipua.Msg) bool {
 	return strings.HasPrefix(m.Start, "SIP/2.0 2") && len(f) == 2 && f[1] == "INVITE"
 }
 
+// lost returns why a capture read with st may lack datagrams.
+func lost(st capture.Stats) []string {
+	var why []string
+	if st.Truncated > 0 || st.FragmentsDropped > 0 {
+		why = append(why, fmt.Sprintf("the capture lost datagrams: %d frames cut short, %d fragments not put together", st.Truncated, st.FragmentsDropped))
+	}
+	if st.IncompleteTail {
+		why = append(why, "the capture ends inside a record")
+	}
+	return why
+}
+
 // sessionTimers judges M15-MVP's m15-session-timers on the hops of a
 // call, the caller's first and the callee's second, read with st: it is
 // void for voids, when the capture may have missed a message or a hop has
@@ -74,12 +89,7 @@ func isInvite2xx(m sipua.Msg) bool {
 // timers, on either side of Kamailio.
 func sessionTimers(hops [2]sipHop, st capture.Stats, voids []string) g1.Observation {
 	var fails []string
-	if st.Truncated > 0 || st.FragmentsDropped > 0 {
-		voids = append(voids, fmt.Sprintf("the capture lost datagrams: %d frames cut short, %d fragments not put together", st.Truncated, st.FragmentsDropped))
-	}
-	if st.IncompleteTail {
-		voids = append(voids, "the capture ends inside a record")
-	}
+	voids = append(voids, lost(st)...)
 	for i, h := range hops {
 		if !slices.ContainsFunc(h.msgs, func(m sipua.Msg) bool { return strings.HasPrefix(m.Start, "INVITE ") }) ||
 			!slices.ContainsFunc(h.msgs, isInvite2xx) {
@@ -121,7 +131,7 @@ func hopsOf(udps []capture.UDP, t topology.Topology, k netip.AddrPort) ([2]sipHo
 				errs = append(errs, fmt.Errorf("SIP from %s at %s: %w", u.Src, u.At, err))
 				continue
 			}
-			h.msgs, h.from = append(h.msgs, m), append(h.from, u.Src)
+			h.msgs, h.from, h.at = append(h.msgs, m), append(h.from, u.Src), append(h.at, u.At)
 		}
 	}
 	return hops, errors.Join(errs...)
@@ -149,20 +159,29 @@ func bridgeWhole(r runjson.Run, frames int) error {
 // formal M01 run in call, whose UAs run pjsua with --use-timer=0. A
 // capture that cannot be read, or not in full, voids it.
 func callTimers(call string, r runjson.Run) g1.Observation {
+	hops, st, voids, err := bridgeHops(call, r)
+	if err != nil {
+		return g1.NewObservation("m15-session-timers", nil, []string{err.Error()})
+	}
+	return sessionTimers(hops, st, voids)
+}
+
+// bridgeHops reads the hops of r's call from its bridge capture in call,
+// how the capture read, and why it may lack part of the call.
+func bridgeHops(call string, r runjson.Run) (hops [2]sipHop, st capture.Stats, voids []string, err error) {
 	var t topology.Topology
-	err := ReadJSON(call, "topology.json", &t)
+	err = ReadJSON(call, "topology.json", &t)
 	udps, st, rerr := capture.ReadUDP(filepath.Join(call, "capture", "bridge.pcap"))
 	if err = errors.Join(err, rerr); err != nil {
-		return g1.NewObservation("m15-session-timers", nil, []string{g0a.MaskText(call, err.Error())})
+		return hops, st, nil, errors.New(g0a.MaskText(call, err.Error()))
 	}
-	hops, err := hopsOf(udps, t, netip.AddrPortFrom(t.Kamailio.IP, t.SIPPort))
-	var voids []string
+	hops, err = hopsOf(udps, t, netip.AddrPortFrom(t.Kamailio.IP, t.SIPPort))
 	for _, err := range []error{err, bridgeWhole(r, st.Frames)} {
 		if err != nil {
 			voids = append(voids, err.Error())
 		}
 	}
-	return sessionTimers(hops, st, voids)
+	return hops, st, voids, nil
 }
 
 // M15 returns M15-MVP's run of the call that r, a judged formal run of
