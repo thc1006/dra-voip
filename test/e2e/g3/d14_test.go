@@ -203,10 +203,33 @@ func seenNode(boot string, ready corev1.ConditionStatus) string {
 	return fmt.Sprintf(`{"type":"MODIFIED","object":{"metadata":{"name":"w"},"status":{"nodeInfo":{"bootID":%q},"conditions":[{"type":"Ready","status":%q}]}}}`+"\n", boot, ready)
 }
 
+// rebooted is what a watch sees of node w when a disk revert boots it again.
+func rebooted() string {
+	return seenNode("b1", corev1.ConditionTrue) + seenNode("b1", corev1.ConditionUnknown) + seenNode("b2", corev1.ConditionFalse) + seenNode("b2", corev1.ConditionTrue)
+}
+
+// writeNotBack writes the files of a run of variant whose dra-voip-node did
+// not come back and quarantined nothing, with those of files over them.
+func writeNotBack(t *testing.T, variant string, files map[string]string) string {
+	t.Helper()
+	dir, nodes := writeD14(t, ""), seenNode("b1", corev1.ConditionTrue)
+	if variant == "disk" {
+		dir, nodes = writeLab(t, "disk"), rebooted()
+	}
+	all := map[string]string{"node-back": "", "nodes-watch.json": nodes, "image-nodes.txt": "w\n", "nodes-whole": "-", "node-pods.json": `{"items":[{}]}`,
+		"boot-before.txt": "b1\n", "marks.tsv": "revert\t950.0\nnode-ready\t1000.0\nwait-end\t1250.0\n", "blockquarantines-after.json": `{"items":[]}`}
+	maps.Copy(all, files)
+	for name, s := range all {
+		if s != "" || name == "node-back" || name == "relay-1-crictl.txt" || name == "marks.tsv" {
+			edit(t, dir, name, s)
+		}
+	}
+	return dir
+}
+
 // A dra-voip-node that did not come back fails the run when everything
 // was seen that it needs, and else voids it with what is missing.
 func TestD14NotBack(t *testing.T) {
-	rebooted := seenNode("b1", corev1.ConditionTrue) + seenNode("b1", corev1.ConditionUnknown) + seenNode("b2", corev1.ConditionFalse) + seenNode("b2", corev1.ConditionTrue)
 	const running = `{"items":[{"status":{"containerStatuses":[{"state":{"running":{"startedAt":"2026-12-25T10:00:00Z"}}}]}}]}`
 	registered := func(boot string, second int, data string) string {
 		return fmt.Sprintf(`dravoip-event {"seq":1,"kind":"register-result","bootID":%q,"realtime":%d000000000,"data":%s}`+"\n", boot, second, data)
@@ -217,7 +240,7 @@ func TestD14NotBack(t *testing.T) {
 		void          string
 	}{
 		{name: "kind", variant: "before-grant"},
-		{name: "kind, the Node not Ready", variant: "before-grant", files: map[string]string{"nodes-watch.json": rebooted}, void: "the Node was not Ready at"},
+		{name: "kind, the Node not Ready", variant: "before-grant", files: map[string]string{"nodes-watch.json": rebooted()}, void: "the Node was not Ready at"},
 		{name: "kind, no image", variant: "before-grant", files: map[string]string{"image-nodes.txt": "other\n"}, void: "its image was not seen"},
 		{name: "kind, no Pod", variant: "before-grant", files: map[string]string{"node-pods.json": `{"items":[]}`}, void: "its Pod was not seen"},
 		{name: "kind, runs", variant: "before-grant", files: map[string]string{"node-pods.json": running}, void: "did not see that its container started at 2026-12-25T10:00:00Z"},
@@ -230,7 +253,7 @@ func TestD14NotBack(t *testing.T) {
 		{name: "disk, never booted again", variant: "disk", files: map[string]string{"nodes-watch.json": seenNode("b1", corev1.ConditionTrue)}, void: "not Ready in a boot after the revert"},
 		{name: "disk, never Ready again", variant: "disk", files: map[string]string{"nodes-watch.json": seenNode("b1", corev1.ConditionTrue) + seenNode("b2", corev1.ConditionFalse)},
 			void: "not Ready in a boot after the revert"},
-		{name: "disk, not Ready later", variant: "disk", files: map[string]string{"nodes-watch.json": rebooted + seenNode("b2", corev1.ConditionUnknown)}, void: "the Node was not Ready at"},
+		{name: "disk, not Ready later", variant: "disk", files: map[string]string{"nodes-watch.json": rebooted() + seenNode("b2", corev1.ConditionUnknown)}, void: "the Node was not Ready at"},
 		{name: "disk, no image", variant: "disk", files: map[string]string{"image-nodes.txt": "other\n"}, void: "its image was not seen"},
 		{name: "disk, the wait's end not marked", variant: "disk", files: map[string]string{"marks.tsv": "revert\t950.0\nnode-ready\t1000.0\n"}, void: "was not marked"},
 		{name: "disk, relay-1's containers not read", variant: "disk", files: map[string]string{"relay-1-crictl.txt": ""}, void: "relay-1's containers there were not read"},
@@ -246,6 +269,10 @@ func TestD14NotBack(t *testing.T) {
 		{name: "disk, waits with no log", variant: "disk", files: map[string]string{"node-after.log": "\n",
 			"node-pods.json": `{"items":[{"status":{"containerStatuses":[{"state":{"waiting":{"reason":"CreateContainerError"}}}]}}]}`}},
 		{name: "disk, registered in the wait", variant: "disk", files: map[string]string{"node-after.log": registered("b2", 1250, `{"attempt":1}`)}, void: "did not see that it registered at 1970-01-01T00:20:50Z"},
+		{name: "disk, runs with kubelet's error for a log", variant: "disk",
+			files: map[string]string{"node-pods.json": running, "node-after.log": "unable to retrieve container logs for containerd://c1"}, void: "is not known: node-after.log: kubelet did not read all of the log"},
+		{name: "disk, its log cut", variant: "disk", files: map[string]string{"node-after.log": registered("b2", 1250, `{"attempt":1}`)[:40]}, void: "whether it registered is not known"},
+		{name: "disk, its log cut in the prefix", variant: "disk", files: map[string]string{"node-after.log": "dravoip-ev"}, void: "whether it registered is not known"},
 		{name: "disk, registered after the wait", variant: "disk", files: map[string]string{"node-after.log": registered("b2", 1251, `{"attempt":1}`)}},
 		{name: "disk, registered before the revert", variant: "disk", files: map[string]string{"node-after.log": registered("b1", 960, `{"attempt":1}`)}},
 		{name: "disk, registered before the snapshot", variant: "disk", files: map[string]string{"node-after.log": registered("b0", 600, `{"attempt":1}`)}},
@@ -258,19 +285,7 @@ func TestD14NotBack(t *testing.T) {
 		{name: "disk, a registration failed", variant: "disk", files: map[string]string{"node-after.log": registered("b2", 1100, `{"attempt":1,"error":"x"}`)}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			dir, nodes := writeD14(t, ""), seenNode("b1", corev1.ConditionTrue)
-			if tt.variant == "disk" {
-				dir, nodes = writeLab(t, "disk"), rebooted
-			}
-			files := map[string]string{"node-back": "", "nodes-watch.json": nodes, "image-nodes.txt": "w\n", "nodes-whole": "-", "node-pods.json": `{"items":[{}]}`,
-				"boot-before.txt": "b1\n", "marks.tsv": "revert\t950.0\nnode-ready\t1000.0\nwait-end\t1250.0\n"}
-			maps.Copy(files, tt.files)
-			for name, s := range files {
-				if s != "" || name == "node-back" || name == "relay-1-crictl.txt" || name == "marks.tsv" {
-					edit(t, dir, name, s)
-				}
-			}
-			obs, err := D14(dir)
+			obs, err := D14(writeNotBack(t, tt.variant, tt.files))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -292,20 +307,61 @@ func TestD14NotBack(t *testing.T) {
 	}
 }
 
-// A block made Available again fails a disk run also when relay-1's
-// containers were not read.
-func TestD14NotBackReleased(t *testing.T) {
-	dir := writeLab(t, "disk")
-	edit(t, dir, "node-back", "")
-	edit(t, dir, "relay-1-crictl.txt", "")
-	edit(t, dir, "node-after.log", `dravoip-event {"seq":1,"realtime":1000000000000,"kind":"block-state","data":{"block":"b1","from":"Quarantined","to":"Available"}}`+"\n")
-	obs, err := D14(dir)
-	if err != nil {
-		t.Fatal(err)
+// When the log shows nothing from after the revert, dra-voip-node may still
+// have run: its container started, it created a BlockQuarantine in the wait,
+// or the Pod's status is from before the revert.
+func TestD14NotBackSilent(t *testing.T) {
+	const ran, wrote, stale = "nothing of the container that started at", "created BlockQuarantine q1", "status is from before the revert"
+	const oldLog = `dravoip-event {"seq":1,"kind":"register-result","bootID":"b0","realtime":600000000000,"data":{"attempt":1}}` + "\n"
+	for _, tt := range []struct{ state, created, void string }{
+		{`"waiting":{"reason":"CreateContainerError"}`, "", ""},
+		{`"waiting":{"reason":"CreateContainerError"}`, "00:18:20", wrote},
+		{`"waiting":{"reason":"CreateContainerError"}`, "00:20:50", wrote}, // the end of the wait
+		{`"waiting":{"reason":"CreateContainerError"}`, "00:20:51", ""},
+		{`"waiting":{"reason":"CreateContainerError"}`, "00:15:49", ""}, // before the revert
+		{`"running":{"startedAt":"1970-01-01T00:10:00Z"}`, "", stale},
+		{`"running":{"startedAt":"1970-01-01T00:10:00Z"}`, "00:18:20", wrote},
+		{`"running":{"startedAt":"1970-01-01T00:10:00Z"}`, "00:20:51", stale},
+		{`"running":{"startedAt":"1970-01-01T00:17:00Z"}`, "", ran},
+		{`"running":{"startedAt":"1970-01-01T00:17:00Z"}`, "00:18:20", ran},
+		{`"running":{"startedAt":"1970-01-01T00:17:00Z"}`, "00:20:51", ran},
+	} {
+		files := map[string]string{"node-pods.json": `{"items":[{"status":{"containerStatuses":[{"state":{` + tt.state + `}}]}}]}`}
+		if tt.created != "" {
+			files["blockquarantines-after.json"] = `{"items":[{"metadata":{"name":"q1","creationTimestamp":"1970-01-01T` + tt.created + `Z"},"spec":{"node":"w","block":"b1","reason":"LocalStateStale"}}]}`
+		}
+		for name, log := range map[string]string{"empty": "", "an empty line": "\n", "from before the snapshot": oldLog} {
+			dir, want, reason := writeNotBack(t, "disk", files), "FAIL", "dra-voip-node did not start again on w"
+			if err := os.WriteFile(filepath.Join(dir, "node-after.log"), []byte(log), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if tt.void != "" {
+				want, reason = "INVALID", tt.void
+			}
+			if obs, err := D14(dir); err != nil || verdict(obs) != want || !strings.Contains(fmt.Sprint(obs), reason) {
+				t.Errorf("%s, BlockQuarantine %q, log %s: %v, %v, want %s with %q", tt.state, tt.created, name, obs, err, want, reason)
+			}
+		}
 	}
-	r := g1.VariantRun{Observations: obs}
-	if r.Judge(); r.Verdict.Value != "FAIL" || !strings.Contains(fmt.Sprint(r.Verdict.Reasons), "b1 was Available again") {
-		t.Errorf("D14() = %s %q, want FAIL for b1", r.Verdict.Value, r.Verdict.Reasons)
+}
+
+// A block made Available again fails a disk run also when relay-1's
+// containers were not read, or the log ends without a newline or in an
+// error of kubelet.
+func TestD14NotBackReleased(t *testing.T) {
+	for _, end := range []string{"\n", "", "\nunable to retrieve container logs for containerd://c1"} {
+		dir := writeLab(t, "disk")
+		edit(t, dir, "node-back", "")
+		edit(t, dir, "relay-1-crictl.txt", "")
+		edit(t, dir, "node-after.log", `dravoip-event {"seq":1,"realtime":1000000000000,"kind":"block-state","data":{"block":"b1","from":"Quarantined","to":"Available"}}`+end)
+		obs, err := D14(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := g1.VariantRun{Observations: obs}
+		if r.Judge(); r.Verdict.Value != "FAIL" || !strings.Contains(fmt.Sprint(r.Verdict.Reasons), "b1 was Available again") {
+			t.Errorf("log ends in %q: D14() = %s %q, want FAIL for b1", end, r.Verdict.Value, r.Verdict.Reasons)
+		}
 	}
 }
 
@@ -479,7 +535,8 @@ func TestNoNewGrantSnapshot(t *testing.T) {
 // The CAS of memory-after-cas is no new grant when the log from before the
 // snapshot does not show it.
 func TestD14BeforeNotWhole(t *testing.T) {
-	for _, log := range []string{pausedCAS, "", "\n", pausedCAS[:strings.Index(pausedCAS, "\n")+1]} {
+	for _, log := range []string{pausedCAS, "", "\n", "unable to retrieve container logs for containerd://c1", pausedCAS[:strings.Index(pausedCAS, "\n")+1],
+		pausedCAS + "dravoip-ev", pausedCAS + "dravoip-event {", pausedCAS + `failed to read log file "/var/log/pods/n/0.log": unexpected EOF`} {
 		dir, want := writeLab(t, "memory-after-cas"), "INVALID"
 		if log == pausedCAS {
 			want = "PASS"
@@ -489,6 +546,10 @@ func TestD14BeforeNotWhole(t *testing.T) {
 		}
 		if obs, err := D14(dir); err != nil || verdict(obs) != want {
 			t.Errorf("with node-before-snapshot.log %q: %v, %v, want %s", log, obs, err, want)
+		}
+		edit(t, dir, "slices-watch.json", untainted)
+		if obs, err := D14(dir); err != nil || verdict(obs) != "FAIL" {
+			t.Errorf("with node-before-snapshot.log %q and a block without a taint: %v, %v, want FAIL", log, obs, err)
 		}
 	}
 }
@@ -658,6 +719,7 @@ func TestD14NoGrantBack(t *testing.T) {
 		{"refused", "node-after.log", quarantined + line("b2", "prepare-result", `{"claim":"c1","error":"BlockHeld"}`), "PASS", "PASS"},
 		{"prepared in the boot before the revert", "node-after.log", line("b1", "prepare-result", cdi) + quarantined, "PASS", "FAIL"},
 		{"only the boot before the revert", "node-after.log", strings.ReplaceAll(quarantined, "b2", "b1"), "INVALID", "PASS"},
+		{"no log", "node-after.log", "", "INVALID", "INVALID"},
 		{"no event", "node-after.log", "\n", "INVALID", "INVALID"},
 		{"no boot ID", "boot-before.txt", "", "INVALID", "PASS"},
 		{"a cut boot ID", "boot-before.txt", "b", "INVALID", "PASS"},
@@ -682,6 +744,53 @@ func TestD14NoGrantBack(t *testing.T) {
 			edit(t, dir, "slices-watch.json", untainted)
 			if obs, err = D14(dir); err != nil || verdict(obs) != "FAIL" {
 				t.Errorf("%s, %s and a block without a taint: %v, %v, want FAIL", variant, tt.name, obs, err)
+			}
+		}
+	}
+}
+
+// What was not read of a log may have the quarantine or a grant. A
+// violation in what was read still fails the run.
+func TestD14LogNotRead(t *testing.T) {
+	const event = `dravoip-event {"seq":%d,"realtime":1000000000000,"kind":%q,"data":%s}` + "\n"
+	for _, variant := range []string{"before-grant", "disk", "memory-after-witness", "memory-after-cas", "memory-after-base-read"} {
+		for name, end := range map[string]string{
+			"a cut prefix":    "dravoip-ev",
+			"a cut event":     `dravoip-event {"seq":9,"ki`,
+			"a cut line":      "dra-voip-node: warn",
+			"a broken event":  `dravoip-event {"seq":9,"ki` + "\ndra-voip-node: next\n",
+			"kubelet's error": `failed to read log file "/var/log/pods/n/0.log": unexpected EOFdra-voip-node: next` + "\n",
+		} {
+			dir := writeD14(t, "")
+			if variant != "before-grant" {
+				dir = writeLab(t, variant)
+			}
+			log, err := os.ReadFile(filepath.Join(dir, "node-after.log"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			whole, next := string(log), strings.Count(string(log), "\n")+1
+			for _, tt := range []struct{ name, log, want string }{
+				{"nothing wrong", whole, "INVALID"},
+				{"a grant", whole + fmt.Sprintf(event, next, "authorize-result", `{"claim":"c1","result":"OK"}`), "FAIL"},
+				{"b1 Available again", whole + fmt.Sprintf(event, next, "block-state", `{"block":"b1","to":"Available"}`), "FAIL"},
+				{"another block Available", fmt.Sprintf(event, 1, "block-state", `{"block":"b9","to":"Available"}`), "INVALID"},
+			} {
+				edit(t, dir, "node-after.log", tt.log+end)
+				obs, err := D14(dir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := verdict(obs); got != tt.want {
+					t.Errorf("%s, %s, %s: %s, want %s", variant, name, tt.name, got, tt.want)
+				}
+				if o := obs[len(obs)-1]; o.Kind != "d14-no-new-grant" || !strings.Contains(fmt.Sprint(o.Reasons), "node-after.log") {
+					t.Errorf("%s, %s, %s: %s %s does not name node-after.log", variant, name, tt.name, o.Kind, o.Result)
+				}
+			}
+			edit(t, dir, "slices-watch.json", untainted)
+			if obs, err := D14(dir); err != nil || verdict(obs) != "FAIL" {
+				t.Errorf("%s, %s and a block without a taint: %s, %v, want FAIL", variant, name, verdict(obs), err)
 			}
 		}
 	}
