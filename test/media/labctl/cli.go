@@ -33,6 +33,8 @@ import (
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/lab"
+	"github.com/thc1006/dra-voip/test/media/nat"
+	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
 // dirty and describe are set by make lab-tools with -ldflags -X, as
@@ -332,7 +334,11 @@ func run(ctx context.Context, cmd string, e Env, f flags, lock *os.File, stdout 
 	case cmd == "remove-worker-c":
 		return RemoveWorkerC(ctx, e, s.Current.StateFile.BuildID)
 	case cmd == "ua-nat-up":
-		return UANatUp(ctx, e)
+		n, ua, err := nat.Behind(topology.G0b(), "ua-a", nat.Preserve)
+		if err != nil {
+			return err
+		}
+		return UANatUp(ctx, e, n, ua.IP)
 	case cmd == "ua-nat-down":
 		return UANatDown(ctx, e)
 	case cmd == "suite":

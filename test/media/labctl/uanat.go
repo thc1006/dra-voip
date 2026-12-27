@@ -20,23 +20,19 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/nat"
-	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
-// UANatUp puts ua-a behind a NAT that keeps its port, on its lab VM. It
-// first removes one that is there; if it fails, it removes its own.
-func UANatUp(ctx context.Context, e Env) error {
-	n, ua, err := nat.Behind(topology.G0b(), "ua-a", nat.Preserve)
-	if err != nil {
-		return err
-	}
-	cmds, err := lab.UANatUp(n, ua.IP)
+// UANatUp puts ua-a at inner behind n on its lab VM. It first removes a
+// NAT that is there; if it fails, it removes its own.
+func UANatUp(ctx context.Context, e Env, n nat.NAT, inner netip.Addr) error {
+	cmds, err := lab.UANatUp(n, inner)
 	if err != nil {
 		return err
 	}

@@ -80,7 +80,13 @@ func (it *Item) relayMedia() bool {
 
 // behindNAT reports whether the caller in a run of it is behind the lab's
 // NAT.
-func (it *Item) behindNAT() bool { return it != nil && it.CaseID == "N01" }
+func (it *Item) behindNAT() bool { return it != nil && g0a.NATModes[it.CaseID] != "" }
+
+// behind returns the NAT that UA caller of t is behind in a run of it, and
+// the UA at its address inside.
+func (it *Item) behind(t topology.Topology, caller string) (nat.NAT, topology.UA, error) {
+	return nat.Behind(t, caller, g0a.NATModes[it.CaseID])
+}
 
 // setup is how an item's run differs from M01's: its Kamailio config, a
 // tone mixed into the callee's play file, the environment of the callee's
@@ -195,8 +201,8 @@ func itemSetup(it *Item, t topology.Topology, c g0a.Call) (setup, error) {
 	case it.CaseID == "X01" && (it.Variant == "first" || it.Variant == "second"):
 		// fork adds the further branch's UA.
 		return setup{}, nil
-	case it.CaseID == "N01" && it.Variant == string(nat.Preserve):
-		n, inner, err := nat.Behind(t, c.Caller, nat.Preserve)
+	case it.behindNAT() && it.Variant == string(g0a.NATModes[it.CaseID]):
+		n, inner, err := it.behind(t, c.Caller)
 		return setup{nat: &n, inner: inner}, err
 	case it.CaseID == "M15-P2" && it.Variant == "update":
 		return setup{timers: true, duration: timerCall}, nil

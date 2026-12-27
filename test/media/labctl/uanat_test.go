@@ -127,7 +127,11 @@ func TestUANatUpFails(t *testing.T) {
 	i := slices.IndexFunc(up, func(k string) bool { return strings.Contains(k, " nft ") })
 	h.hook[up[i]] = cancel
 	h.vmFail[up[i]] = &lab.ExitError{Code: 1}
-	if err := UANatUp(ctx, e); err == nil {
+	n, ua, err := nat.Behind(topology.G0b(), "ua-a", nat.Preserve)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := UANatUp(ctx, e, n, ua.IP); err == nil {
 		t.Fatal("UANatUp succeeded without its table")
 	}
 	if got, want := h.changes(), slices.Concat(up[:i+1], down[:2]); !slices.Equal(got, want) {
