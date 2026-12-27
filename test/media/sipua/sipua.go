@@ -149,9 +149,17 @@ func Is(method string, response bool) func(Msg) bool {
 	}
 }
 
+// Conn is what a UA needs of its UDP socket.
+type Conn interface {
+	ReadFromUDP(b []byte) (int, *net.UDPAddr, error)
+	WriteToUDP(b []byte, to *net.UDPAddr) (int, error)
+	SetReadDeadline(t time.Time) error
+	LocalAddr() net.Addr
+}
+
 // UA sends and receives messages on Conn and logs each to Log.
 type UA struct {
-	Conn *net.UDPConn
+	Conn Conn
 	Log  io.Writer
 }
 
