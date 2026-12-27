@@ -19,7 +19,9 @@ package g3
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -29,7 +31,11 @@ import (
 	resourceapi "k8s.io/api/resource/v1"
 
 	"github.com/thc1006/dra-voip/internal/events"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
+	"github.com/thc1006/dra-voip/test/e2e/g2"
+	"github.com/thc1006/dra-voip/test/media/runjson"
+	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
 // Refused is what D12's run saw: relay-x's Pod and claim once the Pod was
@@ -167,7 +173,119 @@ func Replaced(r Refused) []g1.Observation {
 	return []g1.Observation{g1.NewObservation("d12-bounded-abort", abort, voids), g1.NewObservation("d12-alternative", alt, voids)}
 }
 
-// D12 judges the run of test/e2e/g3/d12.sh in dir.
+// newClaim names the claim of the last Pod other than relay-x that the
+// watch saw Ready.
+func (r Refused) newClaim() string {
+	name := ""
+	for _, p := range r.Pods {
+		if p.UID == r.Pod.UID || podReady(p) != corev1.ConditionTrue {
+			continue
+		}
+		for _, s := range p.Status.ResourceClaimStatuses {
+			if s.ResourceClaimName != nil {
+				name = *s.ResourceClaimName
+			}
+		}
+	}
+	return name
+}
+
+// servedSet returns the set that call-setauthorities.json in dir has under
+// the UID of the claim called name, and says why there is none or why it was
+// not the only candidate. A set of the refused claim is a fail.
+func servedSet(dir, name, refused string) (set int, fails, voids []string) {
+	var claims resourceapi.ResourceClaimList
+	var sets v1alpha1.SetAuthorityList
+	for f, v := range map[string]any{"claims-after.json": &claims, "call-setauthorities.json": &sets} {
+		if err := readJSON(filepath.Join(dir, f), v); err != nil {
+			voids = append(voids, err.Error())
+		}
+	}
+	uid := ""
+	for _, c := range claims.Items {
+		if c.Name == name {
+			uid = string(c.UID)
+		}
+	}
+	candidates := 0
+	for _, s := range sets.Items {
+		if s.Spec.ClaimUID == refused {
+			fails = append(fails, fmt.Sprintf("set %d has the refused claim", s.Spec.SetID))
+		}
+		if s.Spec.Candidate {
+			candidates++
+		}
+		if uid != "" && s.Spec.ClaimUID == uid && s.Spec.Candidate {
+			set = int(s.Spec.SetID)
+		}
+	}
+	if set == 0 {
+		voids = append(voids, fmt.Sprintf("no candidate set has claim %q, UID %q, of the new relay", name, uid))
+	}
+	if candidates != 1 {
+		voids = append(voids, fmt.Sprintf("%d sets were candidates after the call, not 1", candidates))
+	}
+	return set, fails, voids
+}
+
+// NewRelayCall judges what d12lab.sh left in dir of the call after the
+// window: d12-served, the call went to the set of the relay that took
+// relay-x's place, and d12-call, the call lost nothing. voids are why
+// install.txt cannot be read.
+func NewRelayCall(r Refused, dir string, voids []string) []g1.Observation {
+	if _, err := os.Stat(filepath.Join(dir, "relay.exit")); err == nil {
+		return []g1.Observation{g1.NewObservation("d12-served", []string{"no relay with a new claim became a candidate"}, voids)}
+	}
+	set, fails, why := servedSet(dir, r.newClaim(), string(r.Claim.UID))
+	voids = append(voids, why...)
+	var top topology.Topology
+	if err := readJSON(filepath.Join(dir, "call", "topology.json"), &top); err != nil {
+		voids = append(voids, err.Error())
+	} else if to := top.Sets[g2.PathCall.Caller]; to == 0 {
+		voids = append(voids, "topology.json has no set of the call")
+	} else if set != 0 && to != set {
+		fails = append(fails, fmt.Sprintf("the call went to set %d, not to set %d of the new relay", to, set))
+	}
+	at, merr := marks(filepath.Join(dir, "marks.tsv"))
+	var call runjson.Run
+	cerr := readJSON(filepath.Join(dir, "call", "run.json"), &call)
+	end, ok := at["window-end"]
+	switch {
+	case merr != nil:
+		voids = append(voids, merr.Error())
+	case !ok:
+		voids = append(voids, "marks.tsv has no end of the window")
+	case cerr == nil && call.Start.Before(end):
+		voids = append(voids, fmt.Sprintf("the call of run.json began at %s, before the window's end at %s", call.Start, end))
+	}
+	served := g1.NewObservation("d12-served", fails, voids)
+	if cerr != nil {
+		return []g1.Observation{served, g1.NewObservation("d12-call", nil, []string{cerr.Error()})}
+	}
+	return []g1.Observation{served, lossless("d12-call", call)}
+}
+
+// callDue reports whether the run in dir had to call: hack/lab/g3.sh
+// installed the G2 path for it, or it left a file of the call. voids says
+// why its install.txt cannot be read; a kind run has none.
+func callDue(dir string) (due bool, voids []string) {
+	b, err := os.ReadFile(filepath.Join(dir, "install.txt"))
+	switch {
+	case err == nil && !bytes.HasSuffix(b, []byte("\n")):
+		voids = []string{"install.txt is empty or cut"}
+	case err != nil && !errors.Is(err, fs.ErrNotExist):
+		voids = []string{err.Error()}
+	}
+	due = slices.Contains(strings.Fields(string(b)), "g2")
+	for _, name := range []string{"relay.exit", "call.exit", "call-setauthorities.json", "call"} {
+		_, err := os.Stat(filepath.Join(dir, name))
+		due = due || err == nil
+	}
+	return due || len(voids) > 0, voids
+}
+
+// D12 judges the run of test/e2e/g3/d12.sh or d12lab.sh in dir; that of
+// d12lab.sh also by its call.
 func D12(dir string) ([]g1.Observation, error) {
 	var r Refused
 	if err := readJSON(filepath.Join(dir, "pod-before.json"), &r.Pod); err != nil {
@@ -188,5 +306,9 @@ func D12(dir string) ([]g1.Observation, error) {
 	}
 	_, err = os.Stat(filepath.Join(dir, "watch-whole"))
 	r.Whole = err == nil
-	return append([]g1.Observation{D12Precondition(r), SafeRefusal(r)}, Replaced(r)...), nil
+	obs := append([]g1.Observation{D12Precondition(r), SafeRefusal(r)}, Replaced(r)...)
+	if due, voids := callDue(dir); due {
+		obs = append(obs, NewRelayCall(r, dir, voids)...)
+	}
+	return obs, nil
 }

@@ -900,33 +900,63 @@ func readRun(t *testing.T, file string) g1.VariantRun {
 	return r
 }
 
+// d12lab.sh revokes relay-x's claim before its first Prepare and, after the
+// window, calls through relay-x.2 once its set is a candidate. Without a
+// Ready relay-x.2, or while its set is no candidate, it places no call and
+// says so in relay.exit.
 func TestD12LabDriver(t *testing.T) {
-	kubectl := `case "$*" in
+	for _, tc := range [][2]string{{"True", "true"}, {"False", "true"}, {"True", "false"}} {
+		ready, candidate := tc[0], tc[1]
+		kubectl := `case "$*" in
 *"pod relay-x -o jsonpath"*) echo claim-x ;;
-*"pod relay-x -o json"*) echo '{"metadata": {"name": "relay-x"}, "spec": {"nodeName": "worker-a"}}' ;;
+*"pod relay-x -o json"*) echo '{"metadata": {"name": "relay-x", "uid": "p1"}, "spec": {"nodeName": "worker-a"}}' ;;
 *"resourceclaim -o json claim-x"*) echo '{"metadata": {"name": "claim-x", "uid": "u1"}, "status": {"allocation": {}}}' ;;
+*"get -n voip-ns1 pods -o json") echo '{"items": [{"metadata": {"name": "relay-x", "uid": "p1"}, "status": {"conditions": [{"type": "Ready", "status": "True"}]}},
+  {"metadata": {"name": "relay-x.2", "uid": "p2"}, "status": {"conditions": [{"type": "Ready", "status": "` + ready + `"}], "resourceClaimStatuses": [{"resourceClaimName": "claim-2"}]}}]}' ;;
+*"resourceclaim claim-2 -o jsonpath"*) echo u2 ;;
+*"get setauthorities -o json") echo '{"items": [{"spec": {"claimUID": "u2", "candidate": ` + candidate + `, "revision": 1}, "status": {"revision": 1, "readBack": "Matched"}}]}' ;;
 *"--watch"*) echo '{"type": "ADDED", "object": {}}'; exec sleep 30 ;;
 *"get pod -n dra-voip-system"*) echo pod/node-a ;;
 *) echo '{}' ;;
 esac
 `
-	env, calls := labfake.Lab(t, kubectl)
-	out := t.TempDir()
-	cmd := exec.Command(filepath.Join("..", "..", "..", "..", "..", "test", "e2e", "g3", "d12lab.sh"), out)
-	cmd.Env = append(append(os.Environ(), env...), "D12_WINDOW=0")
-	// A watch left running holds the output open past the driver's end.
-	cmd.WaitDelay = 5 * time.Second
-	if b, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("d12lab.sh: %v\n%s", err, b)
-	}
-	b, _ := os.ReadFile(calls)
-	for _, f := range []string{"pod-before.json", "claim-before.json", "unprepare.json", "pods-watch.json", "window", "events-after.json", "claims-after.json", "relayepochs-after.json", "node-after.log"} {
-		if _, err := os.Stat(filepath.Join(out, f)); err != nil {
-			t.Errorf("d12lab.sh left no %s: %v", f, err)
+		env, calls := labfake.Lab(t, kubectl)
+		state, stage := strings.TrimPrefix(env[1], "LAB_STATE="), strings.TrimPrefix(env[2], "STAGE=")
+		labfake.WriteFiles(t, map[string]string{
+			filepath.Join(state, "builds", "b1", "needs-revert"): `{"schema": 1, "runID": "g3-d12"}`,
+			filepath.Join(stage, "bin", "g0run"):                 "#!/bin/sh\necho \"g0run $*\" >>" + calls + "\n",
+		})
+		out := t.TempDir()
+		cmd := exec.Command(filepath.Join("..", "..", "..", "..", "..", "test", "e2e", "g3", "d12lab.sh"), out)
+		cmd.Env = append(append(os.Environ(), env...), "D12_WINDOW=0", "D12_CANDIDATE=1")
+		// A watch left running holds the output open past the driver's end.
+		cmd.WaitDelay = 5 * time.Second
+		if b, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("d12lab.sh: %v\n%s", err, b)
 		}
-	}
-	if want := []string{"kubectl --kubeconfig", "cordon worker-b", "STOP", "create -f", "unprepare -namespace voip-ns1 -name claim-x -uid u1", "CONT", "uncordon worker-b"}; !labfake.InOrder(string(b), want) {
-		t.Errorf("d12lab.sh's steps are not in the order %q:\n%s", want, b)
+		b, _ := os.ReadFile(calls)
+		files := []string{"pod-before.json", "claim-before.json", "unprepare.json", "pods-watch.json", "window", "events-after.json", "claims-after.json", "relayepochs-after.json", "node-after.log"}
+		want := []string{"kubectl --kubeconfig", "cordon worker-b", "STOP", "create -f", "unprepare -namespace voip-ns1 -name claim-x -uid u1", "CONT", "uncordon worker-b"}
+		if ready == "True" && candidate == "true" {
+			files = append(files, "call.exit", "call-setauthorities.json")
+			want = append(want, "logs -n dra-voip-system", "g0run lab m01 ", " -out "+out+"/call ", "-duration 20s\n")
+		} else {
+			files = append(files, "relay.exit")
+			if strings.Contains(string(b), "g0run") {
+				t.Errorf("d12lab.sh with relay-x.2 Ready %s and candidate %s placed a call:\n%s", ready, candidate, b)
+			}
+		}
+		if m, _ := os.ReadFile(filepath.Join(out, "marks.tsv")); !strings.HasPrefix(string(m), "window-end\t") {
+			t.Errorf("marks.tsv is %q, want the window's end", m)
+		}
+		for _, f := range files {
+			if _, err := os.Stat(filepath.Join(out, f)); err != nil {
+				t.Errorf("d12lab.sh with relay-x.2 Ready %s left no %s: %v", ready, f, err)
+			}
+		}
+		if !labfake.InOrder(string(b), want) {
+			t.Errorf("d12lab.sh's steps are not in the order %q:\n%s", want, b)
+		}
 	}
 }
 
@@ -934,9 +964,9 @@ esac
 // build of dra-voip-node; T01 runs on the G2 path with two blocks. Each
 // names its blocks.
 func TestNewLabRun(t *testing.T) {
-	for id, want := range map[string][]string{"D03": {"hold-relay", "faults", "blocks=1"}, "T01": {"g2", "blocks=2"}, "D12": {"blocks=1"}} {
+	for id, want := range map[string][]string{"D03": {"hold-relay", "faults", "blocks=1"}, "T01": {"g2", "blocks=2"}, "D12": {"g2", "blocks=1"}} {
 		i := slices.IndexFunc(cases, func(c g3.Case) bool { return c.ID == id })
-		if got := newLabRun("/r", "/s", "/st", cases[i]).install; !slices.Equal(got, want) {
+		if got := newLabRun("/r", "/s", "/st", cases[i].OnLab()).install; !slices.Equal(got, want) {
 			t.Errorf("%s installs with %q, want %q", id, got, want)
 		}
 	}
