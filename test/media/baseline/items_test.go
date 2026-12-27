@@ -117,6 +117,8 @@ func TestFind(t *testing.T) {
 		{"g0b", "NG11", "delete-delay", true, "pass"},
 		{"g0b", "NG11", "tombstone", true, "pass"},
 		{"g0b", "NG11", "early", false, ""},
+		{"g0b", "F05", "replay", true, "pass"},
+		{"g0b", "F05", "wrong-key", true, "pass"},
 		{"g0a-podman", "N01", "rewrite", false, ""},
 		{"g0a-docker", "M20", "port-block", true, "negative"},
 		{"g0b", "T9", "", false, ""},
@@ -135,7 +137,7 @@ func TestFind(t *testing.T) {
 	// The G0 baseline does not run them.
 	for _, env := range g0Envs {
 		if slices.ContainsFunc(Items(env), func(it Item) bool {
-			return slices.Contains([]string{"N01", "N02", "X01", "M15-P2", "M04", "M10", "M11", "M16", "M17", "NG05", "NG11"}, it.CaseID)
+			return slices.Contains([]string{"N01", "N02", "X01", "M15-P2", "M04", "M10", "M11", "M16", "M17", "NG05", "NG11", "F05"}, it.CaseID)
 		}) {
 			t.Errorf("Items(%s) has an item of G2 or G4", env)
 		}

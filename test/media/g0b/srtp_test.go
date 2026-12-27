@@ -19,6 +19,7 @@ package g0b
 import (
 	"bytes"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"net/netip"
 	"os"
@@ -33,6 +34,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/capture/pcaptest"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/lab"
+	"github.com/thc1006/dra-voip/test/media/oracle"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/sipmsg"
 	"github.com/thc1006/dra-voip/test/media/srtp"
@@ -242,4 +244,63 @@ func TestSRTPJudgment(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A formal run of F05 passes only with its path-srtp judgment.
+func TestJudgeFormalF05(t *testing.T) {
+	files := []runjson.File{
+		{ID: "g2-relayepoch", Kind: "api-snapshot", Path: "g2/relayepoch.json", SHA256: "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a", Bytes: 2},
+		{ID: "g2-relay-1-log", Kind: "component-log", Path: "g2/relay-1.log", SHA256: runjson.SHA256(strings.Repeat("a", 64)), Bytes: 1},
+	}
+	offered := runjson.Judgment{ID: "path-offered", Kind: "path", Result: "holds", Evidence: []runjson.ID{"g2-relayepoch"}}
+	for _, variant := range []string{g0a.ReplayID, g0a.WrongKeyID} {
+		dir := formalDir(t, "", "{}", 0)
+		s := newSRTPRun(t, dir, variant)
+		s.pcap(t, "relay-1", s.relay)
+		s.pcap(t, "ua-b", s.callee)
+		srtpRunJSON(t, dir, variant)
+		for _, want := range []struct {
+			verdict runjson.VerdictValue
+			result  runjson.JudgmentResult
+		}{{"PASS", "holds"}, {"INVALID", "void"}} {
+			r, err := JudgeFormal(dir, oracle.Params{}, []runjson.Judgment{offered}, files, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			i := slices.IndexFunc(r.Judgments, func(j runjson.Judgment) bool { return j.ID == "path-srtp" })
+			if i < 0 || r.Judgments[i].Result != want.result || r.Verdict.Value != want.verdict {
+				t.Errorf("%s: verdict %+v, judgments %+v; want %s with path-srtp %s", variant, r.Verdict, r.Judgments, want.verdict, want.result)
+			}
+			// Without the readings nothing shows what was injected.
+			writeFile(t, filepath.Join(dir, "injections", variant+".readings.txt"), "")
+		}
+	}
+}
+
+// srtpRunJSON makes the run.json of formalDir in dir one of F05 variant,
+// with the whole captures that path-srtp reads.
+func srtpRunJSON(t *testing.T, dir, variant string) {
+	t.Helper()
+	f, err := os.Open(filepath.Join(dir, "run.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := runjson.Decode(f)
+	if err := errors.Join(err, f.Close()); err != nil {
+		t.Fatal(err)
+	}
+	r.CaseID, r.Variant = "F05", runjson.Variant(variant)
+	for _, vm := range []string{"cp", "worker-a", "ua-2"} {
+		c, h := r.Captures[0], r.CaptureHealth[0]
+		c.ID = runjson.ID("tap-lm-" + vm)
+		last := h.Stop.IntervalEnd.Add(250 * time.Millisecond)
+		c.LastPacketAt = &last
+		h.Capture, h.Expect, h.Stop.OK = c.ID, "", true
+		r.Captures, r.CaptureHealth = append(r.Captures, c), append(r.CaptureHealth, h)
+	}
+	var b bytes.Buffer
+	if err := r.Encode(&b); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(dir, "run.json"), b.String())
 }

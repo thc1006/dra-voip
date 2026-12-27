@@ -334,7 +334,7 @@ func TestLabVariantM15P2(t *testing.T) {
 
 // These items run in the lab only formally, on the G2 path.
 func TestLabVariantFormalOnly(t *testing.T) {
-	for id, variant := range map[string]string{"N01": "preserve", "N02": "return-dropped", "M04": "main", "M10": "sigterm", "M11": "", "M16": "", "M17": "replaced", "NG05": "", "NG11": "tombstone"} {
+	for id, variant := range map[string]string{"N01": "preserve", "N02": "return-dropped", "M04": "main", "M10": "sigterm", "M11": "", "M16": "", "M17": "replaced", "NG05": "", "NG11": "tombstone", "F05": "replay"} {
 		testFormalOnly(t, id, variant)
 	}
 }
