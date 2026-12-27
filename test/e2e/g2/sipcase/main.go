@@ -19,7 +19,7 @@ limitations under the License.
 //
 // kind places one variant's two UAs on the kind path cluster's network:
 // the callee -b-ua with script -b, then the caller -a-ua with script -a,
-// two of ua-a to ua-f, ua-b and ua-a unless set, each running the sipua
+// two of ua-a to ua-h, ua-b and ua-a unless set, each running the sipua
 // binary -sipua in G0a's pjsua container. A script's invite step calls
 // the callee at its address on NAME, whatever the script names. A
 // UA without a script only answers. OUT gets each UA's in and out
@@ -129,7 +129,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stderr, usage)
 		return 2
 	}
-	t, err := g2.CallTopology(*network, p, k, 6)
+	t, err := g2.CallTopology(*network, p, k, 8)
 	dir, derr := filepath.Abs(*out)
 	rt, rerr := containers.New()
 	if err == nil && derr == nil && rerr == nil {
