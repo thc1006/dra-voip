@@ -45,6 +45,15 @@ func accessRun() Access {
 		KamailioIP: "10.77.0.10", KamailioSockets: []string{"10.77.0.10:5060", "0.0.0.0:41000"}, RouteSources: map[string]string{"10.77.0.11": "10.77.0.10"}}
 }
 
+// rulesLost makes a's table on worker-a new and without the access rules
+// by the time the requests ended.
+func rulesLost(a *Access) {
+	ts := a.Tables["worker-a"]
+	ts[tested] = ts[beforeAccess]
+	ts[tested].Handle, ts[removed].Handle = 2, 2
+	a.Tables["worker-a"] = ts
+}
+
 func TestAccess(t *testing.T) {
 	table := func(a *Access, w string, at int, f func(*NftTable)) {
 		ts := a.Tables[w]
@@ -185,6 +194,16 @@ func accessFiles(a Access) map[string]any {
 	return files
 }
 
+// The rules row says which listing lacks the rules.
+func TestRulesHeld(t *testing.T) {
+	a := accessRun()
+	rulesLost(&a)
+	const want = "worker-a: once installed, the access rules were there, in table 1; after the requests, they were not there: table 2 with chains [prerouting]"
+	if o := RulesHeld(a); o.Result != "void" || len(o.Reasons) != 1 || !strings.HasSuffix(string(o.Reasons[0]), want) {
+		t.Errorf("RulesHeld() = %+v, want void, %s", o, want)
+	}
+}
+
 func TestM18(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -220,17 +239,29 @@ func TestM18(t *testing.T) {
 			ts := a.Tables["worker-a"]
 			ts[installed].Chains = ts[beforeAccess].Chains
 			a.Tables["worker-a"], a.Pings["foreign"] = ts, "c2 d6:result4:ponge"
-		}, []runjson.JudgmentResult{"void", "void", "fail", "holds", "holds"}, "INVALID"},
+		}, []runjson.JudgmentResult{"void", "void", "void", "holds", "holds"}, "INVALID"},
 		{"reply to another address, table of relay-1's worker made again", func(a *Access) {
 			ts := a.Tables["worker-a"]
 			ts[tested].Handle, ts[removed].Handle = 2, 2
 			a.Tables["worker-a"], a.Pings["foreign"] = ts, "c2 d6:result4:ponge"
-		}, []runjson.JudgmentResult{"void", "void", "fail", "holds", "holds"}, "INVALID"},
-		{"connected as nobody, rules of relay-1's worker gone", func(a *Access) {
+		}, []runjson.JudgmentResult{"void", "void", "void", "holds", "holds"}, "INVALID"},
+		{"connected as nobody, chains of relay-1's worker gone", func(a *Access) {
 			ts := a.Tables["worker-a"]
 			ts[tested].Chains = ts[beforeAccess].Chains
 			a.Tables["worker-a"], a.Connects["nobody"] = ts, "connected c1 d6:result4:ponge"
-		}, []runjson.JudgmentResult{"void", "holds", "holds", "fail", "holds"}, "INVALID"},
+		}, []runjson.JudgmentResult{"void", "holds", "holds", "void", "holds"}, "INVALID"},
+		{"connected as nobody, rules of relay-1's worker gone", func(a *Access) {
+			rulesLost(a)
+			a.Connects["nobody"] = "connected c1 d6:result4:ponge"
+		}, []runjson.JudgmentResult{"void", "void", "void", "void", "void"}, "INVALID"},
+		{"echo came back, rules of relay-1's worker gone", func(a *Access) {
+			rulesLost(a)
+			a.Echo = "connected c1 d7:command4:pinge"
+		}, []runjson.JudgmentResult{"void", "void", "void", "void", "void"}, "INVALID"},
+		{"no pong to Kamailio's address, rules of relay-1's worker gone", func(a *Access) {
+			rulesLost(a)
+			a.Pings["control"] = "timeout"
+		}, []runjson.JudgmentResult{"void", "void", "fail", "void", "void"}, "FAIL"},
 		{"reply to another address, table of worker-b made again", func(a *Access) {
 			ts := a.Tables["worker-b"]
 			ts[tested].Handle, ts[removed].Handle = 2, 2

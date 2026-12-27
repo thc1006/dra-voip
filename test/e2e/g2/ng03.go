@@ -48,7 +48,8 @@ type Through struct {
 // ok reply, and the relays' user reached RTPengine's backend, as
 // backend-relay counted. A sender that failed voids it, but what came of
 // a request that got a reply, or was sent three times in vain, still
-// counts. A journal that is not whole voids it too.
+// counts. A journal that is not whole voids it too, and so do counters of
+// rules that were not there all the time.
 func ThroughGate(t Through) g1.Observation {
 	var fails, voids []string
 	if t.Unsent != "" {
@@ -87,7 +88,9 @@ func ThroughGate(t Through) g1.Observation {
 			fails = append(fails, fmt.Sprintf("the journal has no ok reply to request %s", q.id))
 		}
 	}
-	if d := t.delta(nftcount.BackendRelay); judged && d < 1 {
+	if why := t.rulesGone(); why != "" {
+		voids = append(voids, why)
+	} else if d := t.delta(nftcount.BackendRelay); judged && d < 1 {
 		fails = append(fails, fmt.Sprintf("counter %s counted %d packets of the relays' user to the backend", nftcount.BackendRelay, d))
 	}
 	return g1.NewObservation("ng03-through-gate", fails, voids)
