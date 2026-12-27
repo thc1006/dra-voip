@@ -71,8 +71,8 @@ cp "$src/hack/lab/previous-logs.sh" "$r/hack/lab/"
 cp "$src/hack/keep.sh" "$r/hack/"
 cp -r "$src/deployments" "$r/"
 sed -e "s/^metallb_sha256=.*/metallb_sha256=$(sum "$manifest")/" -e "s/^kv_sha256=.*/kv_sha256=$(sum chart)/" \
-  "$src/test/baselines/kubevoip.sh" >"$r/test/baselines/kubevoip.sh"
-chmod +x "$r/test/baselines/kubevoip.sh"
+  "$src/deployments/baselines/pins.sh" >"$r/deployments/baselines/pins.sh"
+cp "$src/test/baselines/kubevoip.sh" "$r/test/baselines/"
 fake "$r" hack/kind/cluster.sh '[[ $1 != create ]] || { mkdir -p "$3" && : >"$3/kubeconfig"; }'
 fake "$r" hack/kind/build-node-image.sh 'mkdir -p "$1" && echo "{}" >"$1/node-image.json"'
 fake "$r" hack/build-images.sh 'mkdir -p "${0%/hack/*}/_output/images"

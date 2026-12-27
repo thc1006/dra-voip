@@ -37,17 +37,8 @@ source "$root/hack/demo/demo.sh"
 deploy=$root/deployments/baselines
 kv_ns=kubevoip
 kv_relay=$deploy/kubevoip/relay.yaml
-# KubeVoIP's release v0.6.8 is commit 6fc8ec239ed9b7b62e91687c699baf2ece430c61;
-# the sha256 is that of the chart's layer on ghcr.io.
-kv_chart=oci://ghcr.io/kubevoip/charts/kubevoip
-kv_version=0.6.8
-kv_sha256=615652b9f97e5f65db354c911de9881f44e9e69147778116fea8c4c1bab741e1
-metallb_url=https://raw.githubusercontent.com/metallb/metallb/v0.16.2/config/manifests/metallb-native.yaml
-metallb_sha256=e5f7c268f114c446dc60aaad71b7cabf861f637743e033e354d7d48592807c6d
-metallb_images=(
-  quay.io/metallb/controller:v0.16.2@sha256:34a6f107f29c4fc6e9d084a7f3bdb781aae7b5ee2b534195a2775ab68c09c503
-  quay.io/metallb/speaker:v0.16.2@sha256:01666518b091a6651d68891c802db84b2219495d7e0e41c2e61c46f9976be231
-)
+# shellcheck source=deployments/baselines/pins.sh
+source "$deploy/pins.sh"
 
 # checked FILE SHA256 fails unless FILE has that sha256.
 checked() {
