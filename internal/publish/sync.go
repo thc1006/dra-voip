@@ -61,7 +61,7 @@ const (
 // ctx ends. Once a slice is deleted, as the kubelet deletes them when it
 // starts, and while they are out of sync, republish asks for the next
 // Publish. Each list and each watch event, bookmarks included, is noted
-// for Readyz.
+// for Unready.
 func (p *Publisher) Watch(ctx context.Context, kube kubernetes.Interface, events *NodeEvents) {
 	rs := kube.ResourceV1().ResourceSlices()
 	selector := fields.Set{"spec.nodeName": p.node, "spec.driver": endpoint.DriverName}.String()

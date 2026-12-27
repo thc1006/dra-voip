@@ -30,7 +30,6 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"net/netip"
 	"net/url"
 	"os"
@@ -2990,26 +2989,20 @@ func TestRunSelfCheckBeforeLock(t *testing.T) {
 	}
 }
 
-// The /readyz of a build without a publisher: 503 until a round
-// concluded, then 200 until ctx ends.
-func TestStartedReadyz(t *testing.T) {
+// The reason of /readyz in a build without a publisher: none from a
+// concluded round until ctx ends.
+func TestNotStarted(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	var concluded atomic.Bool
-	h := started(ctx, &concluded)
-	code := func() int {
-		w := httptest.NewRecorder()
-		h(w, httptest.NewRequest(http.MethodGet, "/readyz", nil))
-		return w.Code
-	}
-	if c := code(); c != http.StatusServiceUnavailable {
-		t.Errorf("before a round concluded: %d, want %d", c, http.StatusServiceUnavailable)
+	if got := notStarted(ctx, &concluded); got != "no round concluded yet" {
+		t.Errorf("before a round concluded: %q", got)
 	}
 	concluded.Store(true)
-	if c := code(); c != http.StatusOK {
-		t.Errorf("after a round concluded: %d, want %d", c, http.StatusOK)
+	if got := notStarted(ctx, &concluded); got != "" {
+		t.Errorf("after a round concluded: %q, want none", got)
 	}
 	cancel()
-	if c := code(); c != http.StatusServiceUnavailable {
-		t.Errorf("after ctx ended: %d, want %d", c, http.StatusServiceUnavailable)
+	if got := notStarted(ctx, &concluded); got != "node stopped" {
+		t.Errorf("after ctx ended: %q", got)
 	}
 }

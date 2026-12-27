@@ -343,12 +343,16 @@ func Run(ctx context.Context, n *Node, cfg Config) (err error) {
 	if !found {
 		watching.Go(func() { watchOwned(actx, cfg.Store, n.NodeName, wake) })
 	}
-	mux := http.NewServeMux()
+	unready := func() string { return notStarted(ctx, &concluded) }
 	if dra {
-		mux.HandleFunc("/readyz", pb.p.Readyz)
-	} else {
-		mux.HandleFunc("/readyz", started(ctx, &concluded))
+		unready = pb.p.Unready
 	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/readyz", func(w http.ResponseWriter, _ *http.Request) {
+		if why := unready(); why != "" {
+			http.Error(w, why, http.StatusServiceUnavailable)
+		}
+	})
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: readyzTimeout, ReadTimeout: readyzTimeout,
 		WriteTimeout: readyzTimeout, IdleTimeout: readyzTimeout, MaxHeaderBytes: 4 << 10}
 	go func() { _ = srv.Serve(netutil.LimitListener(readyz, readyzConns)) }()
@@ -415,18 +419,17 @@ func Run(ctx context.Context, n *Node, cfg Config) (err error) {
 	return nil
 }
 
-// started answers /readyz in a build without a publisher: 200 once a
-// round found no record of the node's own or served its record, 503
-// before and once ctx ends.
-func started(ctx context.Context, concluded *atomic.Bool) http.HandlerFunc {
-	return func(w http.ResponseWriter, _ *http.Request) {
-		switch {
-		case ctx.Err() != nil:
-			http.Error(w, "node stopped", http.StatusServiceUnavailable)
-		case !concluded.Load():
-			http.Error(w, "no round concluded yet", http.StatusServiceUnavailable)
-		}
+// notStarted is the reason /readyz gives in a build without a publisher:
+// "" once a round found no record of the node's own or served its record,
+// until ctx ends.
+func notStarted(ctx context.Context, concluded *atomic.Bool) string {
+	switch {
+	case ctx.Err() != nil:
+		return "node stopped"
+	case !concluded.Load():
+		return "no round concluded yet"
 	}
+	return ""
 }
 
 // selfCheck runs n.SelfCheck and records its outcome; a failed check

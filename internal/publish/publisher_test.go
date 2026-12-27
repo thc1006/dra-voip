@@ -23,7 +23,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"net/netip"
 	"slices"
 	"strings"
@@ -261,8 +260,10 @@ func recorded(t *testing.T, log, kind string) []string {
 	return out
 }
 
+// readyz is the status dra-voip-node's /readyz has with p.
 func readyz(p *Publisher) int {
-	w := httptest.NewRecorder()
-	p.Readyz(w, httptest.NewRequest("GET", "/readyz", nil))
-	return w.Code
+	if p.Unready() != "" {
+		return http.StatusServiceUnavailable
+	}
+	return http.StatusOK
 }

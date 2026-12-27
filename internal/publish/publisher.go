@@ -18,7 +18,6 @@ package publish
 
 import (
 	"context"
-	"net/http"
 	"net/netip"
 	"sync"
 	"sync/atomic"
@@ -130,33 +129,25 @@ func (p *Publisher) record(pool resourceslice.Pool) {
 	_ = p.rec.Record("publish-resources", map[string]any{"devices": devices})
 }
 
-// Readyz answers /readyz: 200 once Watch found the slices of the running
-// plugin as published, 503 before, while they are out of sync or Watch
-// got no list or watch event for over silentAfter, when Watch has not
-// compared them for over staleAfter, and once the node process's ctx
+// Unready returns "" once Watch found the slices of the running plugin as
+// published. Before, it says why not, as it does while they are out of sync
+// or Watch got no list or watch event for over silentAfter, when Watch has
+// not compared them for over staleAfter, and once the node process's ctx
 // ends, which stops the plugin.
-func (p *Publisher) Readyz(w http.ResponseWriter, _ *http.Request) {
-	if p.ctx.Err() != nil {
-		http.Error(w, "plugin stopped", http.StatusServiceUnavailable)
-		return
+func (p *Publisher) Unready() string {
+	switch {
+	case p.ctx.Err() != nil:
+		return "plugin stopped"
+	case !p.published.Load():
+		return "nothing published yet"
+	case !p.seen.Load():
+		return "ResourceSlices not seen yet"
+	case time.Since(time.Unix(0, p.checked.Load())) > staleAfter:
+		return "ResourceSlices not compared for over " + staleAfter.String()
+	case p.silent.Load():
+		return "no ResourceSlice list or watch event for over " + silentAfter.String()
+	case p.outOfSync.Load():
+		return "ResourceSlices out of sync"
 	}
-	if !p.published.Load() {
-		http.Error(w, "nothing published yet", http.StatusServiceUnavailable)
-		return
-	}
-	if !p.seen.Load() {
-		http.Error(w, "ResourceSlices not seen yet", http.StatusServiceUnavailable)
-		return
-	}
-	if time.Since(time.Unix(0, p.checked.Load())) > staleAfter {
-		http.Error(w, "ResourceSlices not compared for over "+staleAfter.String(), http.StatusServiceUnavailable)
-		return
-	}
-	if p.silent.Load() {
-		http.Error(w, "no ResourceSlice list or watch event for over "+silentAfter.String(), http.StatusServiceUnavailable)
-		return
-	}
-	if p.outOfSync.Load() {
-		http.Error(w, "ResourceSlices out of sync", http.StatusServiceUnavailable)
-	}
+	return ""
 }

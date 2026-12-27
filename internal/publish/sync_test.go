@@ -23,7 +23,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -494,10 +493,8 @@ func TestNotReadyWhileWatchSilent(t *testing.T) {
 		}
 		time.Sleep(2 * time.Second)
 		synctest.Wait()
-		w := httptest.NewRecorder()
-		p.Readyz(w, httptest.NewRequest("GET", "/readyz", nil))
-		if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), "no ResourceSlice list or watch event") {
-			t.Errorf("no watch event for %s: /readyz %d %q, want 503 with the reason", silentAfter+time.Second, w.Code, w.Body)
+		if why := p.Unready(); !strings.Contains(why, "no ResourceSlice list or watch event") {
+			t.Errorf("no watch event for %s: unready %q, want that reason", silentAfter+time.Second, why)
 		}
 		(<-watchers).Error(&apierrors.NewResourceExpired("too old resource version").ErrStatus)
 		time.Sleep(5 * time.Second)
