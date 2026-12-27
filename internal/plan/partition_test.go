@@ -19,6 +19,7 @@ package plan
 import (
 	"context"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -114,6 +115,68 @@ func sharedCluster(t *testing.T) (*Output, *fakeClient) {
 
 func rangeOf(e v1alpha1.BlockEntry, record string) v1alpha1.AddressRange {
 	return v1alpha1.AddressRange{First: e.MediaFirst, Last: e.MediaLast, Record: record}
+}
+
+func TestAddBlockClaimsRanges(t *testing.T) {
+	out, f := sharedCluster(t)
+	parts := newPartitions()
+	claims := &Claimer{Partitions: parts}
+	if _, err := AddBlock(t.Context(), f, nil, claims, out, recA); err != nil {
+		t.Fatal(err)
+	}
+	var want []v1alpha1.AddressRange
+	for _, e := range out.Records[0].Blocks {
+		want = append(want, rangeOf(e, recA))
+	}
+	ap := parts.items["lab."+sharedIP]
+	if !reflect.DeepEqual(ap.Spec.Ranges, want) || !reflect.DeepEqual(ap.Finalizers, []string{PartitionFinalizer}) {
+		t.Errorf("AddressPartition %+v, want the ranges %+v and its finalizer", ap, want)
+	}
+	if _, err := AddBlock(t.Context(), f, nil, claims, out, recA); err != nil || parts.writes != 1 {
+		t.Errorf("run again: %v, %d writes, want 1", err, parts.writes)
+	}
+	// A record that has blocks already gets the ranges they lack.
+	for _, n := range []int{len(want), 1} {
+		f.records[recA].Blocks = slices.Clone(out.Records[0].Blocks[:n])
+		parts = newPartitions()
+		if added, err := AddBlock(t.Context(), f, nil, &Claimer{Partitions: parts}, out, recA); len(added) != len(want)-n || err != nil ||
+			!reflect.DeepEqual(parts.items["lab."+sharedIP].Spec.Ranges, want) {
+			t.Errorf("record with %d blocks: added %v, %v, %+v; want the ranges %+v", n, added, err, parts.items, want)
+		}
+	}
+}
+
+// recA gains a block on the ports after recB's add-block read the records
+// and before it writes its range.
+func TestAddBlockChecksAfterClaim(t *testing.T) {
+	out, f := sharedCluster(t)
+	parts := newPartitions()
+	parts.meddle = func(*fakePartitions) { f.records[recA].Blocks = slices.Clone(out.Records[0].Blocks[:1]) }
+	added, err := AddBlock(t.Context(), f, nil, &Claimer{Partitions: parts}, out, recB)
+	if added != nil || err == nil || !strings.Contains(err.Error(), "publicTuple") || parts.writes != 1 || f.updates != 0 {
+		t.Errorf("added %d blocks, %v, %d claims, %d record updates; want recA's block found after the claim", len(added), err, parts.writes, f.updates)
+	}
+}
+
+// TestAddBlockRace has recB's block added after recA's add-block read the
+// records and before it writes its own: only the claim can see it.
+func TestAddBlockRace(t *testing.T) {
+	out, f := sharedCluster(t)
+	block := out.Records[1].Blocks[0]
+	first := func(f *fakePartitions) {
+		ap := newPartitions(rangeOf(block, recB)).items["lab."+sharedIP]
+		f.put(ap)
+	}
+	for name, parts := range map[string]*fakePartitions{
+		"create": newPartitions(),
+		"update": newPartitions(v1alpha1.AddressRange{First: 40000, Last: 40003, Record: recB}),
+	} {
+		parts.meddle = first
+		added, err := AddBlock(t.Context(), f, nil, &Claimer{Partitions: parts}, out, recA)
+		if added != nil || err == nil || !strings.Contains(err.Error(), "of "+recB) || f.updates != 0 {
+			t.Errorf("%s: added %d blocks, %v, %d record updates; want recB's range named and nothing written", name, len(added), err, f.updates)
+		}
+	}
 }
 
 func TestClaimAfterAnotherRecord(t *testing.T) {

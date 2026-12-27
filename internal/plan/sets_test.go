@@ -122,7 +122,7 @@ func TestAddBlockWaitsForSets(t *testing.T) {
 			ack(sa)
 		}
 		planned := out.Records[0].Blocks
-		added, err := AddBlock(t.Context(), f, sets, out, recA)
+		added, err := AddBlock(t.Context(), f, sets, nil, out, recA)
 		if err != nil || len(added) != len(planned) {
 			t.Fatalf("AddBlock = %d blocks, %v; want the plan's %d", len(added), err, len(planned))
 		}
@@ -137,7 +137,7 @@ func TestAddBlockWaitsForSets(t *testing.T) {
 
 		// Run again, it finds every set and writes nothing.
 		updates := f.updates
-		if added, err := AddBlock(t.Context(), f, sets, out, recA); added != nil || err != nil ||
+		if added, err := AddBlock(t.Context(), f, sets, nil, out, recA); added != nil || err != nil ||
 			sets.creates != len(planned) || f.updates != updates {
 			t.Errorf("again: added %v, %v, %d creates, %d updates; want nothing written", added, err, sets.creates, f.updates)
 		}
@@ -149,11 +149,11 @@ func TestAddBlockWaitsForSets(t *testing.T) {
 func TestAddBlockAddsMissingSets(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		out, f := labCluster(t)
-		if _, err := AddBlock(t.Context(), f, nil, out, recA); err != nil {
+		if _, err := AddBlock(t.Context(), f, nil, nil, out, recA); err != nil {
 			t.Fatal(err)
 		}
 		sets := &fakeSets{items: map[string]*v1alpha1.SetAuthority{}, read: ackOnRead()}
-		if added, err := AddBlock(t.Context(), f, sets, out, recA); added != nil || err != nil {
+		if added, err := AddBlock(t.Context(), f, sets, nil, out, recA); added != nil || err != nil {
 			t.Fatalf("AddBlock = %v, %v; want nothing added", added, err)
 		}
 		if n := len(out.Records[0].Blocks); len(sets.items) != n {
@@ -180,7 +180,7 @@ func TestAddBlockRefusesSet(t *testing.T) {
 			n := fmt.Sprintf("set-%d", e.KamailioSetID)
 			sets := &fakeSets{items: map[string]*v1alpha1.SetAuthority{n: {Spec: tc.have(e)}}, read: ackOnRead()}
 			sets.items[n].Name = n
-			added, err := AddBlock(t.Context(), f, sets, out, recA)
+			added, err := AddBlock(t.Context(), f, sets, nil, out, recA)
 			if err == nil || !strings.Contains(err.Error(), tc.want) || added != nil || f.updates != 0 {
 				t.Errorf("%s: added %d, %d updates, %v; want nothing written and an error with %q", name, len(added), f.updates, err, tc.want)
 			}
@@ -200,7 +200,7 @@ func TestAddBlockRefusesMemberOfOtherSet(t *testing.T) {
 		e := out.Records[0].Blocks[0]
 		sets := &fakeSets{items: map[string]*v1alpha1.SetAuthority{"set-1": {ObjectMeta: metav1.ObjectMeta{Name: "set-1"},
 			Spec: v1alpha1.SetAuthoritySpec{SetID: 1, Member: member(e), Revision: 1}}}, read: ackOnRead()}
-		added, err := AddBlock(t.Context(), f, sets, out, recA)
+		added, err := AddBlock(t.Context(), f, sets, nil, out, recA)
 		want := "block " + e.Name + "'s member " + member(e) + " is in set-1 already"
 		if err == nil || !strings.Contains(err.Error(), want) || added != nil || f.updates != 0 || sets.creates != 0 {
 			t.Errorf("added %d, %d updates, %d sets created, %v; want nothing written and an error with %q",
@@ -227,7 +227,7 @@ func TestAddBlockWithoutAck(t *testing.T) {
 					}
 				}
 				start := time.Now()
-				added, err := AddBlock(t.Context(), f, sets, out, recA)
+				added, err := AddBlock(t.Context(), f, sets, nil, out, recA)
 				want := `set-1: no acknowledgement of revision 1 from the Kamailio executor, which wrote revision 0 read back "Mismatched"`
 				if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), want) || added != nil || f.updates != 0 {
 					t.Errorf("added %d, %d updates, %v; want nothing written and %q", len(added), f.updates, err, want)
@@ -263,7 +263,7 @@ func TestAddBlockAckAfterFailedRead(t *testing.T) {
 					sets.read = func(sa *v1alpha1.SetAuthority) { delete(sets.items, sa.Name) }
 				}
 				start := time.Now()
-				added, err := AddBlock(t.Context(), f, sets, out, recA)
+				added, err := AddBlock(t.Context(), f, sets, nil, out, recA)
 				waited := time.Since(start)
 				if c.want == "" && (err != nil || len(added) != len(out.Records[0].Blocks)) {
 					t.Errorf("added %d, %v; want the plan's %d blocks", len(added), err, len(out.Records[0].Blocks))
@@ -294,7 +294,7 @@ func TestAddBlockCollisionDuringAck(t *testing.T) {
 			}
 			ack(sa)
 		}
-		added, err := AddBlock(t.Context(), f, sets, out, recA)
+		added, err := AddBlock(t.Context(), f, sets, nil, out, recA)
 		want := "bindTuple: relayBackend: " + labA1
 		if err == nil || !strings.Contains(err.Error(), want) || added != nil || f.updates != 0 {
 			t.Errorf("added %d, %d updates, %v; want no record written and an error with %q", len(added), f.updates, err, want)
@@ -310,7 +310,7 @@ func TestAddBlockAppendsWithMissingSet(t *testing.T) {
 		planned := out.Records[0].Blocks
 		f.records[recA].Blocks = planned[:1]
 		sets := &fakeSets{items: map[string]*v1alpha1.SetAuthority{}, read: ackOnRead()}
-		if added, err := AddBlock(t.Context(), f, sets, out, recA); len(added) != len(planned)-1 || err != nil {
+		if added, err := AddBlock(t.Context(), f, sets, nil, out, recA); len(added) != len(planned)-1 || err != nil {
 			t.Fatalf("AddBlock = %d blocks, %v; want %d", len(added), err, len(planned)-1)
 		}
 		if n := setName(planned[0].KamailioSetID); sets.items[n] == nil {
@@ -340,7 +340,7 @@ func TestAddBlockSkipsAcknowledgedSets(t *testing.T) {
 				ack(sa)
 			}
 		}
-		if added, err := AddBlock(t.Context(), f, sets, out, recA); len(added) != 2 || err != nil {
+		if added, err := AddBlock(t.Context(), f, sets, nil, out, recA); len(added) != 2 || err != nil {
 			t.Errorf("AddBlock = %d blocks, %v; want 2 without waiting for revision 2 of %s", len(added), err, first)
 		}
 	})
@@ -352,7 +352,7 @@ func TestAddBlockAfterRetire(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		out, f := labCluster(t)
 		sets := &fakeSets{items: map[string]*v1alpha1.SetAuthority{}, read: ackOnRead()}
-		if _, err := AddBlock(t.Context(), f, sets, out, recA); err != nil {
+		if _, err := AddBlock(t.Context(), f, sets, nil, out, recA); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := Retire(t.Context(), f, recA, labA1); err != nil {
@@ -363,7 +363,7 @@ func TestAddBlockAfterRetire(t *testing.T) {
 			t.Fatal(err)
 		}
 		out.Records[0].Blocks[0].Retired = true
-		if added, err := AddBlock(t.Context(), f, sets, out, recA); added != nil || err != nil {
+		if added, err := AddBlock(t.Context(), f, sets, nil, out, recA); added != nil || err != nil {
 			t.Errorf("AddBlock = %v, %v; want nothing added and no error", added, err)
 		}
 	})
@@ -375,7 +375,7 @@ func TestAddBlockDisablesRetiredSet(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		out, f := labCluster(t)
 		sets := &fakeSets{items: map[string]*v1alpha1.SetAuthority{}, read: ackOnRead()}
-		if _, err := AddBlock(t.Context(), f, sets, out, recA); err != nil {
+		if _, err := AddBlock(t.Context(), f, sets, nil, out, recA); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := Retire(t.Context(), f, recA, labA1); err != nil {
@@ -387,7 +387,7 @@ func TestAddBlockDisablesRetiredSet(t *testing.T) {
 			if retired {
 				f.records[recA].RetiredClean = map[string]bool{labA1: true}
 			}
-			if added, err := AddBlock(t.Context(), f, sets, out, recA); added != nil || err != nil {
+			if added, err := AddBlock(t.Context(), f, sets, nil, out, recA); added != nil || err != nil {
 				t.Fatalf("AddBlock = %v, %v; want nothing added and no error", added, err)
 			}
 			sa := sets.items[name]
@@ -401,7 +401,7 @@ func TestAddBlockDisablesRetiredSet(t *testing.T) {
 // Without sets, add-block run again with the retired block writes nothing.
 func TestAddBlockRetiredWithoutSets(t *testing.T) {
 	out, f := labCluster(t)
-	if _, err := AddBlock(t.Context(), f, nil, out, recA); err != nil {
+	if _, err := AddBlock(t.Context(), f, nil, nil, out, recA); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := Retire(t.Context(), f, recA, labA1); err != nil {
@@ -410,7 +410,7 @@ func TestAddBlockRetiredWithoutSets(t *testing.T) {
 	out.Records[0].Blocks[0].Retired = true
 	f.records[recA].RetiredClean = map[string]bool{labA1: true}
 	updates := f.updates
-	if added, err := AddBlock(t.Context(), f, nil, out, recA); added != nil || err != nil || f.updates != updates {
+	if added, err := AddBlock(t.Context(), f, nil, nil, out, recA); added != nil || err != nil || f.updates != updates {
 		t.Errorf("AddBlock = %v, %v, %d more updates; want nothing", added, err, f.updates-updates)
 	}
 }
@@ -420,7 +420,7 @@ func TestAddBlockRetiredSetWithoutAck(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		out, f := labCluster(t)
 		sets := &fakeSets{items: map[string]*v1alpha1.SetAuthority{}, read: ackOnRead()}
-		if _, err := AddBlock(t.Context(), f, sets, out, recA); err != nil {
+		if _, err := AddBlock(t.Context(), f, sets, nil, out, recA); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := Retire(t.Context(), f, recA, labA1); err != nil {
@@ -430,7 +430,7 @@ func TestAddBlockRetiredSetWithoutAck(t *testing.T) {
 		f.records[recA].RetiredClean = map[string]bool{labA1: true}
 		sets.read = func(*v1alpha1.SetAuthority) {}
 		name := setName(out.Records[0].Blocks[0].KamailioSetID)
-		added, err := AddBlock(t.Context(), f, sets, out, recA)
+		added, err := AddBlock(t.Context(), f, sets, nil, out, recA)
 		if added != nil || err == nil || !strings.Contains(err.Error(), "no acknowledgement") {
 			t.Errorf("AddBlock = %v, %v; want an error that names the missing acknowledgement", added, err)
 		}

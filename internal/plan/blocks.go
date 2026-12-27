@@ -33,7 +33,8 @@ import (
 // executor to load them, so that Kamailio has a block's set before a node
 // offers the block. Once the record has every planned block, it disables
 // the sets of the retired blocks that the record's status lists retired.
-func AddBlock(ctx context.Context, c Client, sets Sets, out *Output, name string) ([]v1alpha1.BlockEntry, error) {
+// It claims the ports of every planned block before it writes one.
+func AddBlock(ctx context.Context, c Client, sets Sets, claims *Claimer, out *Output, name string) ([]v1alpha1.BlockEntry, error) {
 	i := slices.IndexFunc(out.Records, func(r OutputRecord) bool { return r.Name == name })
 	if i < 0 {
 		return nil, fmt.Errorf("the plan has no record %s", name)
@@ -51,6 +52,9 @@ func AddBlock(ctx context.Context, c Client, sets Sets, out *Output, name string
 		case ownerNode(r) != planned.NodeName:
 			return nil, fmt.Errorf("%s is %s, not on node %s as planned", name, describe(r.Owners), planned.NodeName)
 		case n == len(planned.Blocks):
+			if err := claims.claim(ctx, c, r, planned.Blocks); err != nil {
+				return nil, err
+			}
 			if err := addSets(ctx, sets, planned.Blocks); err != nil {
 				return nil, err
 			}
@@ -60,11 +64,15 @@ func AddBlock(ctx context.Context, c Client, sets Sets, out *Output, name string
 		if err := checkNew(ctx, c, r, add); err != nil {
 			return nil, err
 		}
+		if err := claims.claim(ctx, c, r, planned.Blocks); err != nil {
+			return nil, err
+		}
 		if err := addSets(ctx, sets, planned.Blocks); err != nil {
 			return nil, err
 		}
-		// The wait for the sets can be long: check again for blocks
-		// that other records gained meanwhile.
+		// The wait for the sets can be long: check again for blocks that
+		// other records gained meanwhile. After the claim, a record that
+		// released these ports can gain none that its node publishes.
 		if err := checkNew(ctx, c, r, add); err != nil {
 			return nil, err
 		}
