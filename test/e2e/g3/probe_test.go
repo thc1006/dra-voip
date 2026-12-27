@@ -88,6 +88,13 @@ func TestReadProbes(t *testing.T) {
 				writeFile(t, filepath.Join(dir, f), "")
 			}
 		}, want: []Probe{{Name: "1", Start: at(1)}}},
+		{name: "one sends to another relay", edit: func(dir string) {
+			b, err := os.ReadFile(filepath.Join(dir, "ua-d/out/rtp-out.tsv"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeFile(t, filepath.Join(dir, "ua-d/out/rtp-out.tsv"), strings.ReplaceAll(string(b), relay, "10.77.0.12:20600"))
+		}, want: []Probe{{Name: "1", Start: at(1), Passed: at(3), To: [2]netip.AddrPort{to[0], netip.MustParseAddrPort("10.77.0.12:20600")}}}},
 		{name: "a cut log", edit: func(dir string) {
 			writeFile(t, filepath.Join(dir, "ua-d/out/rtp-in.tsv"), strings.TrimSuffix(packets(at(3), 100, "10.77.0.24:4000", "c"), "\n"))
 		}, want: unread, err: "probe 1: "},
@@ -156,7 +163,7 @@ func TestCallGaps(t *testing.T) {
 	}{
 		{"a gap", lines(in, 0, 50) + lines(in, 70, 100), ms(500), ms(980), ms(1400)},
 		{"a gap before the request", lines(in, 0, 10) + lines(in, 40, 100), ms(1000), ms(1000), ms(1020)},
-		{"a gap over the request", lines(in, 0, 10) + lines(in, 40, 100), ms(500), ms(500), ms(800)},
+		{"a gap over the request", lines(in, 0, 20) + lines(in, 40, 100), ms(500), ms(500), ms(800)},
 		{"no more media", lines(in, 0, 50), ms(500), ms(980), ms(1980)},
 		{"another call's media in the gap", lines(in, 0, 50) + lines(packets(at(0), 100, b, "x"), 50, 70) + lines(in, 70, 100), ms(500), ms(980), ms(1400)},
 		{"media after the end", lines(in, 0, 50) + packets(ms(3000), 100, b, "a"), ms(500), ms(980), ms(1980)},
@@ -190,6 +197,10 @@ func TestCallGaps(t *testing.T) {
 		{"a log cut in a line", map[string]string{"ua-b/out/rtp-in.tsv": strings.TrimSuffix(in, "\n")}, "ua-b 20", "the media from ua-a: "},
 		{"a log that lacks lines", map[string]string{"ua-b/out/rtp-in.tsv": lines(in, 0, 40), "ua-b/out/exit-status": "3\n"}, "", "the logs may lack lines"},
 		{"one UA silent at the request", map[string]string{"ua-a/out/rtp-out.tsv": lines(outA, 60, 100)}, "ua-b 20", "the media from ua-a: none had arrived"},
+		{"ended before the request", map[string]string{"ua-a/out/rtp-out.tsv": lines(outA, 0, 10), "ua-b/out/rtp-in.tsv": lines(in, 0, 10),
+			"ua-b/out/rtp-out.tsv": lines(outB, 0, 10), "ua-a/out/rtp-in.tsv": lines(inA, 0, 10), "ua-a/out/exit-status": "1\n"}, "", "had stopped at"},
+		{"stopped before the request, and a gap after", map[string]string{"ua-b/out/rtp-in.tsv": lines(in, 0, 9) + lines(in, 40, 50) + lines(in, 70, 100)},
+			"ua-a 420 ua-b 20", "the media from ua-a had stopped at"},
 		{"nothing sent", map[string]string{"ua-a/out/rtp-out.tsv": ""}, "ua-b 20", "the media from ua-a: none had arrived"},
 		{"nothing arrived until after the request", map[string]string{"ua-b/out/rtp-in.tsv": lines(in, 60, 100)}, "ua-b 20", "the media from ua-a: none had arrived"},
 		{"no end, ua-a ended first", map[string]string{"until": "", "ua-a/out/rtp-out.tsv": lines(outA, 0, 55), "ua-b/out/rtp-in.tsv": lines(in, 0, 55),
@@ -241,6 +252,7 @@ func TestAddProbes(t *testing.T) {
 			probe(6, 7, added, end), probe(8, 9, added, added)}, at(5), at(7)},
 		{"past the range", at(2), []Probe{probe(3, 4, over, over)}, at(4), time.Time{}},
 		{"one side on another relay", at(2), []Probe{probe(3, 4, added, old)}, at(4), time.Time{}},
+		{"the other side on another relay", at(2), []Probe{probe(3, 4, old, added)}, at(4), time.Time{}},
 		{"on another node", at(2), []Probe{probe(3, 4, "10.77.0.12:20512", "10.77.0.12:20512")}, at(4), time.Time{}},
 		{"one unread before the first to pass", at(2), []Probe{unread(3), probe(4, 5, added, added)}, time.Time{}, time.Time{}},
 		{"one unread before the first through the new relay", at(2), []Probe{probe(3, 4, old, old), unread(5), probe(6, 7, added, added)}, at(4), time.Time{}},

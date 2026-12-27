@@ -17,6 +17,7 @@ limitations under the License.
 package g3
 
 import (
+	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -47,21 +48,23 @@ type Expansion struct {
 }
 
 // ReadExpansion returns the Expansion of Relay name from the watch files
-// relays-watch.json, pods-watch.json and claims-watch.json in dir.
+// relays-watch.json, pods-watch.json and claims-watch.json in dir. With an
+// error for a file that is cut or empty, it has the steps that the rest
+// shows.
 func ReadExpansion(dir, name string) (Expansion, error) {
-	relays, err := seen[v1alpha1.Relay](filepath.Join(dir, "relays-watch.json"))
-	if err != nil {
-		return Expansion{}, err
+	relays, rerr := watched[v1alpha1.Relay](dir, "relays-watch.json")
+	pods, perr := watched[corev1.Pod](dir, "pods-watch.json")
+	claims, cerr := watched[resourceapi.ResourceClaim](dir, "claims-watch.json")
+	return expansion(relays, pods, claims, name), errors.Join(rerr, perr, cerr)
+}
+
+// watched returns what the watch file in dir saw, which is not nothing.
+func watched[T any](dir, file string) ([]Seen[T], error) {
+	s, err := seen[T](filepath.Join(dir, file))
+	if err == nil && len(s) == 0 {
+		err = fmt.Errorf("%s is empty", file)
 	}
-	pods, err := seen[corev1.Pod](filepath.Join(dir, "pods-watch.json"))
-	if err != nil {
-		return Expansion{}, err
-	}
-	claims, err := seen[resourceapi.ResourceClaim](filepath.Join(dir, "claims-watch.json"))
-	if err != nil {
-		return Expansion{}, err
-	}
-	return expansion(relays, pods, claims, name), nil
+	return s, err
 }
 
 // expansion returns the Expansion of Relay name under DRA, whose first
