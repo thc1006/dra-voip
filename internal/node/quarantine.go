@@ -23,7 +23,9 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
+	"path/filepath"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -32,7 +34,9 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/internal/ids"
+	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/internal/locks"
 	"github.com/thc1006/dra-voip/internal/proc"
 	"github.com/thc1006/dra-voip/internal/reconcile"
@@ -167,6 +171,7 @@ func (n *Node) killRelay(epoch ids.EpochID) error {
 func (n *Node) blockQuarantine(ctx context.Context, event ids.EventID) error {
 	var e state.Event
 	var b state.BlockRecord
+	var relay state.Epoch
 	err := n.Ledger.view(func(tx *ledgerTx) error {
 		var ok bool
 		var err error
@@ -175,6 +180,9 @@ func (n *Node) blockQuarantine(ctx context.Context, event ids.EventID) error {
 		}
 		if err == nil {
 			b, _, err = tx.tx.Block(n.Record, e.Block)
+		}
+		if err == nil && e.Epoch != (ids.EpochID{}) {
+			relay, _, err = tx.tx.Epoch(n.Record, e.Epoch)
 		}
 		return err
 	})
@@ -199,8 +207,9 @@ func (n *Node) blockQuarantine(ctx context.Context, event ids.EventID) error {
 	}
 	locks.NoAPI(ctx)
 	if e.Synced {
-		return n.restoreBlockQuarantine(ctx, e.BlockQuarantine, spec)
+		return n.restoreBlockQuarantine(ctx, e.BlockQuarantine, spec, relay.ClaimUID)
 	}
+	spec.OpenCallIDs = n.openCalls(relay.ClaimUID)
 	for _, long := range []bool{false, true} {
 		name := v1alpha1.BlockQuarantineName(spec.Node, spec.Block, spec.EventID, long)
 		_, err := n.BlockQuarantines.Create(ctx, &v1alpha1.BlockQuarantine{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: spec})
@@ -228,12 +237,35 @@ func (n *Node) blockQuarantine(ctx context.Context, event ids.EventID) error {
 	return nil
 }
 
+// maxOpenCalls is the most open call-ids the BlockQuarantine CRD takes.
+const maxOpenCalls = 256
+
+// openCalls returns the call-ids that the journal of claim uid's relay
+// leaves open, the first maxOpenCalls of them. A relay that ended before
+// its RTPengine started, or none, has no journal.
+func (n *Node) openCalls(uid string) []string {
+	if uid == "" {
+		return nil
+	}
+	calls, err := journal.OpenCalls(filepath.Join(n.Journal, uid, files.JournalName))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		slog.Warn("the relay's open calls may be incomplete", "claim", uid, "open", len(calls), "err", err)
+	}
+	if len(calls) > maxOpenCalls {
+		slog.Warn("more open calls than a BlockQuarantine holds", "claim", uid, "open", len(calls))
+		calls = calls[:maxOpenCalls]
+	}
+	return calls
+}
+
 // restoreBlockQuarantine creates the BlockQuarantine name again with spec
 // once it went away, as to an etcd restore (design L567, L571). An object
-// of that name with another spec stays and is reported.
-func (n *Node) restoreBlockQuarantine(ctx context.Context, name string, spec v1alpha1.BlockQuarantineSpec) error {
+// of that name with another spec stays and is reported; its open calls may
+// differ, since the relay of claim uid may have run on.
+func (n *Node) restoreBlockQuarantine(ctx context.Context, name string, spec v1alpha1.BlockQuarantineSpec, uid string) error {
 	got, err := n.BlockQuarantines.Get(ctx, name)
 	if err == nil {
+		spec.OpenCallIDs = got.Spec.OpenCallIDs
 		if !equality.Semantic.DeepEqual(got.Spec, spec) {
 			slog.Warn("recorded BlockQuarantine name holds another spec", "name", name, "event", spec.EventID, "other", got.Spec.EventID)
 		}
@@ -242,6 +274,7 @@ func (n *Node) restoreBlockQuarantine(ctx context.Context, name string, spec v1a
 	if !apierrors.IsNotFound(err) {
 		return err
 	}
+	spec.OpenCallIDs = n.openCalls(uid)
 	if _, err := n.BlockQuarantines.Create(ctx, &v1alpha1.BlockQuarantine{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: spec}); err != nil {
 		return err
 	}

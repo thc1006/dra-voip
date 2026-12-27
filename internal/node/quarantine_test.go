@@ -21,8 +21,11 @@ package node
 import (
 	"context"
 	"errors"
+	"fmt"
+	"maps"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -35,7 +38,9 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/thc1006/dra-voip/internal/authority"
+	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/internal/ids"
+	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/internal/proc"
 	"github.com/thc1006/dra-voip/internal/sockdiag"
 	"github.com/thc1006/dra-voip/internal/state"
@@ -327,6 +332,63 @@ func TestBlockQuarantineLost(t *testing.T) {
 		case !c.want && c.there == "" && got != nil:
 			t.Errorf("%s: %s created again", c.name, name)
 		}
+	}
+}
+
+// A BlockQuarantine names the calls that the relay's journal leaves open,
+// at most 256 of them, also when it is created again. An object with other
+// open calls holds no other spec.
+func TestBlockQuarantineOpenCalls(t *testing.T) {
+	logged := captureLog(t)
+	for _, c := range []struct{ calls, want int }{{0, 0}, {3, 3}, {257, 256}} {
+		tn := newTestNode(t)
+		alive := true
+		tn.serving(t, &alive)
+		dir := filepath.Join(tn.Journal, testUID)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		j, err := journal.Create(filepath.Join(dir, files.JournalName), 1<<20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = j.Close() }()
+		if err := j.Reserve(c.calls); err != nil {
+			t.Fatal(err)
+		}
+		var want []string
+		for i := range c.calls {
+			call := fmt.Sprintf("call-%d", i)
+			if err := j.Append(journal.Record{Kind: journal.Request, Result: "offer", CallID: call}); err != nil {
+				t.Fatal(err)
+			}
+			if i < c.want {
+				want = append(want, call)
+			}
+		}
+		alive = false
+		if err := tn.WatchEpochs(t.Context()); err != nil || len(tn.bqs.objs) != 1 {
+			t.Fatalf("%d calls: %v, %d BlockQuarantines, want 1", c.calls, err, len(tn.bqs.objs))
+		}
+		name := slices.Collect(maps.Keys(tn.bqs.objs))[0]
+		check := func(when string, want []string) {
+			t.Helper()
+			if bq := tn.bqs.objs[name]; bq == nil || !slices.Equal(bq.Spec.OpenCallIDs, want) {
+				t.Errorf("%d calls, %s: %+v, want open calls %q", c.calls, when, bq, want)
+			}
+		}
+		check("created", want)
+		tn.bqs.objs[name].Spec.OpenCallIDs = []string{"other"}
+		logged.Reset()
+		if err := tn.SyncBlockQuarantines(t.Context()); err != nil || strings.Contains(logged.String(), "holds another spec") {
+			t.Errorf("%d calls: %v, log %s; want no other spec", c.calls, err, logged)
+		}
+		check("other calls", []string{"other"})
+		delete(tn.bqs.objs, name)
+		if err := tn.SyncBlockQuarantines(t.Context()); err != nil {
+			t.Error(err)
+		}
+		check("created again", want)
 	}
 }
 
