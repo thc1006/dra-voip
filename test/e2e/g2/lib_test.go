@@ -296,6 +296,36 @@ if journal bad u2 ng-relay-2.journal; then echo "the failed read succeeded"; fi`
 	}
 }
 
+// freed looks at the last drain of a block, not at an earlier relay's.
+func TestFreed(t *testing.T) {
+	repo, err := filepath.Abs(filepath.Join("..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := `set -o pipefail
+source "$1/test/e2e/g2/lib.sh" "$2"
+fake() {
+  [[ $1 != get ]] || { echo pod/node; return; }
+  for m in $moves; do
+    echo "dravoip-event {\"kind\":\"block-state\",\"data\":{\"block\":\"b0\",\"from\":\"${m%-*}\",\"to\":\"${m#*-}\"}}"
+  done
+}
+kubectl=(fake) moves=$3
+freed node-1 b0 >/dev/null`
+	const once = "Serving-Draining Draining-Cleaning Cleaning-Cooling Cooling-Available"
+	for moves, want := range map[string]bool{
+		"Serving-Draining":         false,
+		once:                       true,
+		once + " Serving-Draining": false,
+		once + " " + once:          true,
+	} {
+		b, err := exec.Command("bash", "-c", script, "freed", repo, t.TempDir(), moves).CombinedOutput()
+		if (err == nil) != want {
+			t.Errorf("freed after %q: %v, want %v; output %s", moves, err, want, b)
+		}
+	}
+}
+
 // diskSpace is the space file name takes on its file system.
 func diskSpace(t *testing.T, name string) int64 {
 	t.Helper()

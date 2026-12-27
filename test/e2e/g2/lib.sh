@@ -96,15 +96,15 @@ plan() {
   "$bin/dra-voip-plan" "$@" -kubeconfig "$out/cluster/kubeconfig" | tee -a "$out/plan.txt"
 }
 
-# freed NODE BLOCK: dra-voip-node on NODE moved BLOCK to Draining and,
-# after that, from Cooling to Available.
+# freed NODE BLOCK: after dra-voip-node on NODE last moved BLOCK to
+# Draining, it moved it from Cooling to Available.
 freed() {
   local pod
   pod=$("${kubectl[@]}" get pods -n dra-voip-system -l app.kubernetes.io/name=dra-voip-node \
     --field-selector "spec.nodeName=$1" -o name)
   "${kubectl[@]}" logs -n dra-voip-system "$pod" --all-containers | sed -n 's/^dravoip-event //p' |
     jq -e -s --arg b "$2" '[.[] | select(.kind == "block-state" and .data.block == $b) | .data] |
-      (map(.to) | index("Draining")) as $d | $d != null and any(.[$d:][]; .from == "Cooling" and .to == "Available")'
+      (map(.to) | rindex("Draining")) as $d | $d != null and any(.[$d:][]; .from == "Cooling" and .to == "Available")'
 }
 
 # journal NODE UID FILE copies the gate journal of Claim UID UID on NODE to
