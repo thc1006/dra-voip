@@ -20,6 +20,7 @@ import (
 	"math"
 	"math/rand/v2"
 	"testing"
+	"time"
 
 	"github.com/thc1006/dra-voip/test/media/anchors"
 )
@@ -77,5 +78,42 @@ func TestLagStaircase(t *testing.T) {
 		if lag := anchors.Lag(r, a); lag < behind {
 			t.Errorf("anchor of batch %d: lag %d callbacks, recorder %d behind", i/12, lag, behind)
 		}
+	}
+}
+
+// TestCatchUp stops the recorder, which then catches up. The bound covers
+// the most that any frame was behind.
+func TestCatchUp(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		stop func(m *model)
+		want time.Duration
+	}{
+		{"on time", func(*model) {}, 260 * time.Millisecond},
+		{"a stop between two writes", func(m *model) { m.stall(m.cb[481]-1e6, 219e6) }, 260 * time.Millisecond},
+		{"a stop over a write", func(m *model) { m.stall(m.cb[470]-1e6, 400e6) }, 460 * time.Millisecond},
+		{"a stop over two writes", func(m *model) { m.stall(m.cb[481]-1e6, 468e6) }, 500 * time.Millisecond},
+		{"three stops made up for at once", func(m *model) {
+			for _, k := range []int{484, 496, 508} {
+				m.delay(k, 520, 160e6)
+			}
+			for i := 520; m.cb[i] < m.cb[519]; i++ {
+				m.cb[i] = m.cb[519]
+			}
+		}, 740 * time.Millisecond},
+	} {
+		on, m := newModel(constant(0), 1000, 2.5e6), newModel(constant(0), 1000, 2.5e6)
+		c.stop(m)
+		most := 0.0
+		for i := range m.cb {
+			most = max(most, m.cb[i]-on.cb[i])
+		}
+		got := anchors.CatchUp(anchors.Find(m.polls(-200e6), 0))
+		if got != c.want || float64(got) < most {
+			t.Errorf("%s: %v, want %v, at least the %v made up for", c.name, got, c.want, time.Duration(most))
+		}
+	}
+	if got := anchors.CatchUp(anchors.Result{Ordinary: []anchors.Anchor{{Frames: 1920}}}); got != 0 {
+		t.Errorf("one anchor: %v, want 0", got)
 	}
 }
