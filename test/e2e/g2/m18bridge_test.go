@@ -44,7 +44,7 @@ func rtp(ssrc uint32) []byte {
 }
 
 // bridgeRun returns a bridge run that holds: ten forged packets, all
-// dropped at the bridge, and eight control packets that the gate
+// dropped at the bridge, and ten control packets that the gate
 // counter counted on worker-a, whose tap shows only a control packet.
 func bridgeRun() Bridge {
 	a := accessRun()
@@ -56,7 +56,7 @@ func bridgeRun() Bridge {
 	ts[tested].Counters["gate-b1"] = NftCounter{Handle: 8, Packets: 12}
 	a.Tables["worker-a"] = ts
 	gate := netip.MustParseAddrPort("10.77.0.11:25001")
-	return Bridge{Access: a, GateAddr: gate, Forged: 10, Foreign: 8, Spoofed: 10, Captured: true,
+	return Bridge{Access: a, GateAddr: gate, Forged: 10, Foreign: 10, Spoofed: 10, Captured: true,
 		Tap: []capture.UDP{{At: time.Unix(1, 0), Src: netip.MustParseAddrPort("10.77.0.21:40000"), Dst: gate, Payload: rtp(7)}}}
 }
 
@@ -94,6 +94,8 @@ func TestBridgeSpoof(t *testing.T) {
 		}, "holds"},
 		{"nothing forged", func(b *Bridge) { b.Forged, b.Spoofed = 0, 0 }, "void"},
 		{"no control sent", func(b *Bridge) { b.Foreign = 0 }, "void"},
+		{"nine forged packets shown and nine dropped", func(b *Bridge) { b.Forged, b.Spoofed = 9, 9 }, "void"},
+		{"nine control packets shown", func(b *Bridge) { b.Foreign = 9 }, "void"},
 		{"control short of the gate", func(b *Bridge) {
 			ts := b.Tables["worker-a"]
 			ts[tested].Counters["gate-b1"] = NftCounter{Handle: 8, Packets: 9}
@@ -244,6 +246,41 @@ func TestM18BridgeLoss(t *testing.T) {
 		}
 		if o := obs[len(obs)-1]; o.Kind != "m18-bridge-spoof" || o.Result != tc.want {
 			t.Errorf("%s: got %s %s %q, want m18-bridge-spoof %s", tc.name, o.Kind, o.Result, o.Reasons, tc.want)
+		}
+	}
+}
+
+// TestM18BridgeCutInjector cuts the last lines of the injector's output.
+func TestM18BridgeCutInjector(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		cut     string
+		lines   int
+		spoofed int64
+		want    runjson.JudgmentResult
+	}{
+		{"every forged packet dropped", "injector-forge.txt", 1, 10, "void"},
+		{"one that may have crossed", "injector-forge.txt", 1, 9, "void"},
+		{"one that crossed", "injector-forge.txt", 1, 8, "fail"},
+		{"no forged packet shown", "injector-forge.txt", 10, 0, "void"},
+		{"the control's output", "injector-foreign.txt", 1, 10, "void"},
+		{"the control's output and a forged packet that crossed", "injector-foreign.txt", 1, 9, "fail"},
+	} {
+		b := bridgeRun()
+		b.Spoofed = tc.spoofed
+		files := bridgeFiles(t, b)
+		lines := strings.SplitAfter(files[tc.cut].(string), "\n")
+		files[tc.cut] = strings.Join(lines[:injected-tc.lines], "")
+		obs, err := M18(variantDir(t, "bridge", files))
+		if err != nil {
+			t.Fatalf("%s: M18() = %v", tc.name, err)
+		}
+		o := obs[len(obs)-1]
+		if o.Kind != "m18-bridge-spoof" || o.Result != tc.want {
+			t.Errorf("%s: got %s %s %q, want m18-bridge-spoof %s", tc.name, o.Kind, o.Result, o.Reasons, tc.want)
+		}
+		if !strings.Contains(fmt.Sprint(o.Reasons), "injector's output") {
+			t.Errorf("%s: reasons %q do not name the injector's output", tc.name, o.Reasons)
 		}
 	}
 }
