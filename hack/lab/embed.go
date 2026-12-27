@@ -22,7 +22,7 @@ import "embed"
 
 // Files are the embedded files, by their path under hack/lab.
 //
-//go:embed libvirt-network-empty.nft vm/install.sh vm/containerd.service
+//go:embed libvirt-network-empty.nft vm/install.sh vm/containerd.service vm/etcd.sh
 var Files embed.FS
 
 // VMFiles are the files that cloud-init writes into a lab VM.

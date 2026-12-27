@@ -68,6 +68,10 @@ subcommands:
             runs
   worker-revert  revert worker -vm V to its snapshot -name N
   worker-snapshot-delete  delete snapshot -name N of worker -vm V
+  etcd-snapshot  save cp's etcd as snapshot -name N
+  etcd-restore  restore cp's etcd from snapshot -name N. Both take -lock-fd
+            N and print the step as JSON: name, op, the times around it and
+            what etcdutl says of the snapshot
   create-worker-c  make worker-c of the current build from the base image
             [-base-image FILE] and wait for its first boot
   join-worker-c  join worker-c to the cluster as node -node NAME
@@ -124,6 +128,8 @@ func parseFlags(name string, args []string) (flags, error) {
 	}
 	if strings.HasPrefix(name, "worker-") {
 		fs.StringVar(&f.vm, "vm", "", "")
+	}
+	if strings.HasPrefix(name, "worker-") || strings.HasPrefix(name, "etcd-") {
 		fs.StringVar(&f.name, "name", "", "")
 		fs.IntVar(&f.lockFD, "lock-fd", -1, "")
 	}
@@ -152,6 +158,8 @@ func parseFlags(name string, args []string) (flags, error) {
 		return f, errors.New("suite needs -dir and -oracle")
 	case strings.HasPrefix(name, "worker-") && (f.vm == "" || f.name == ""):
 		return f, fmt.Errorf("%s needs -vm and -name", name)
+	case strings.HasPrefix(name, "etcd-") && f.name == "":
+		return f, fmt.Errorf("%s needs -name", name)
 	case name == "join-worker-c" && f.node == "":
 		return f, errors.New("join-worker-c needs -node")
 	}
@@ -211,7 +219,7 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	case "job":
 		return jobMain(args, stdout, stderr)
 	case "up", "down", "check", "snapshot", "revert", "rebuild", "suite", "worker-snapshot", "worker-revert", "worker-snapshot-delete",
-		"create-worker-c", "join-worker-c", "remove-worker-c", "ua-nat-up", "ua-nat-down":
+		"etcd-snapshot", "etcd-restore", "create-worker-c", "join-worker-c", "remove-worker-c", "ua-nat-up", "ua-nat-down":
 	default:
 		return fail(2, fmt.Errorf("unknown subcommand %q", cmd))
 	}
@@ -305,6 +313,13 @@ func run(ctx context.Context, cmd string, e Env, f flags, lock *os.File, stdout 
 			st, err = DeleteWorkerSnapshot(ctx, e, s.Current.StateFile.BuildID, f.vm, f.name)
 		}
 		// A failed step prints its times too, when it got to virsh.
+		if !st.Started.IsZero() {
+			b, _ := json.Marshal(st)
+			_, _ = fmt.Fprintf(stdout, "%s\n", b)
+		}
+		return err
+	case strings.HasPrefix(cmd, "etcd-"):
+		st, err := Etcd(ctx, e, s.Current.StateFile.BuildID, strings.TrimPrefix(cmd, "etcd-"), f.name)
 		if !st.Started.IsZero() {
 			b, _ := json.Marshal(st)
 			_, _ = fmt.Fprintf(stdout, "%s\n", b)
