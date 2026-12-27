@@ -53,9 +53,18 @@ claim() { echo "{\"metadata\": {\"uid\": \"claim-$2\"}}"; }
 relay_epoch() {
   jq -n --arg c "$1" '{spec: {claimUID: $c, epoch: "e-\($c)", node: "node-\($c)", block: "b1"}}'
 }
-evidence() { echo evidence >>"$T/calls"; }
+kubectl=(kubectl)
+# Without errexit it would go on after the log that fails.
+evidence() {
+  echo evidence >>"$T/calls"
+  : >"$out/relayepochs.json"
+  [[ -z ${NO_LOG:-} ]]
+  echo '{"items": []}' >"$out/relayepochs.json"
+  echo '{"items": []}' >"$out/blockquarantines.json"
+}
 finish() {
   local rc=$?
+  [[ -n ${collected:-} ]] || echo "evidence again" >>"$T/calls"
   echo "finish $rc" >>"$T/calls"
   exit "$rc"
 }
@@ -105,6 +114,11 @@ judge)
   exit "${JUDGE_EXIT:-0}"
   ;;
 esac
+SH
+cat >"$T/bin/kubectl" <<'SH'
+#!/bin/bash
+echo "kubectl $*" >>"$T/calls"
+echo "{\"kind\": \"$2\"}"
 SH
 cat >"$T/bin/podman" <<'SH'
 #!/bin/bash
@@ -286,6 +300,14 @@ if ((rc != 0)) || [[ ! -e $T/out/verdict.txt ]]; then fail "m13-slow-refusal, a 
 drive m13-refuse JOURNAL_EXIT=1
 if ((rc != 0)) || [[ -e $T/out/journals/relay-1.journal ]] || ! grep -qx "no journal of relay-1" "$T/out/steps.txt"; then
   fail "no journal: exit $rc, $(ls "$T/out/journals")"
+fi
+
+# A log that cannot be read fails the run, which is judged all the same.
+drive m13-refuse NO_LOG=1
+if ((rc != 1)) || [[ $(cat "$T/out/verdict.txt") != "m13-sip: holds" ]] || [[ $(grep -c '^evidence' "$T/calls") != 1 ]] ||
+  [[ $(jq -r .kind "$T/out/"{relayepochs,blockquarantines}.json | paste -s) != relayepochs$'\t'blockquarantines ]] ||
+  ! grep -q "the cluster's objects and logs were not all kept" "$T/out/steps.txt"; then
+  fail "a log not kept: exit $rc, $(cat "$T/out/steps.txt")"
 fi
 
 drive m13-refuse QUERY_EXIT=1
