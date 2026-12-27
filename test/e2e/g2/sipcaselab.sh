@@ -16,15 +16,17 @@
 
 # Usage: SIPCASE_VARIANT=VARIANT LAB_STATE=DIR STAGE=DIR KUBECONFIG=FILE test/e2e/g2/sipcaselab.sh OUT_DIR
 #
-# One variant of the G2 cases M13 and NG13 on the lab, as sipcase.sh runs
+# One variant of the G2 cases M08, M13 and NG13 on the lab, as sipcase.sh runs
 # it on kind, after hack/lab/g3.sh installed the G2 path without relays.
 # The G3 runner starts it and holds the lab lock. The driver starts
 # relay-1 alone, on worker-a, since the approved oracle bounds the transit
 # of ua-a's call only there. sipcase lab places the variant's scripted UAs
-# on the UA VMs, labcap captures the media bridge, and M13's query goes
-# out from cp. OUT_DIR gets what the runner's judges of M13 and NG13 read.
+# on the UA VMs, labcap captures the media bridge, and the queries go out
+# from cp. M08's calls beside ua-a's run in calls/NAME, and tcpdump on
+# worker-a records the gate's connection to RTPengine for that case. OUT_DIR
+# gets what the runner's judges read.
 # In a formal run, or a check with SIPCASE_NETEM=1, labcap puts the formal
-# runs' netem on both UAs' RTP ports for the whole call.
+# runs' netem on the RTP ports of ua-a and ua-b for the whole call.
 # The driver fails at once if relay-1, the start of the captures or the
 # start of the call did, and if a capture failed later, once everything else
 # is kept. The rest it notes in steps.txt, such as sipcase lab's exit status
@@ -54,9 +56,25 @@ keep_objects() {
   done
 }
 
-lab=
-# sip_stop ends sipcase lab, which stops its UAs first.
-sip_stop() { [[ -z $lab ]] || { kill "$lab" && wait "$lab"; } || true; }
+lab='' beside_pid=''
+# sip_stop ends each sipcase lab, which stops its UAs first.
+sip_stop() {
+  local p
+  for p in $beside_pid $lab; do { kill "$p" && wait "$p"; } || true; done
+}
+
+# beside and beside_end are as siplib.sh wants, for one call at a time.
+beside() {
+  "$bin/sipcase" lab -ssh "$build/ssh" -sipua "$bin/sipua" -out "$out/$1" -a-ua ua-c -b-ua ua-d -beside "$(<"$out/run-id")" \
+    "${@:2}" >"$out/lab-${1##*/}.log" 2>&1 3<&- &
+  beside_pid=$!
+}
+beside_end() {
+  local rc=0
+  wait "$beside_pid" || rc=$?
+  beside_pid=
+  step "sipcase lab of ${1##*/} exited with $rc; see $out/lab-${1##*/}.log"
+}
 
 probes=()
 # probes_stop ends the clock probes and waits until their records are whole.
@@ -75,7 +93,7 @@ step "relay-1"
 g2_relay voip-ns1 relay-1 worker-a || fail "relay-1 is not Ready with a candidate set"
 keep_objects endpointownerships
 relay_block
-[[ $kase != m13 ]] || node_put cp "$bin/ngquery" /tmp/ngquery
+[[ $kase == ng13 ]] || node_put cp "$bin/ngquery" /tmp/ngquery
 sip_scripts
 
 # The judges allow for the clocks of the UAs' and the relay's VMs as far as
@@ -88,9 +106,19 @@ for vm in worker-a ua-1 ua-2; do
   probes+=("$!")
 done
 
+captures=()
+if [[ $kase == m08 ]]; then
+  # shellcheck disable=SC2034 # capture's
+  worker=$(jq -r .node "$out/relay.json")
+  backend=$(kc get resourceslices -o json | jq -r --arg b "$(jq -r .block.name "$out/relay.json")" \
+    'first(.items[].spec.devices[] | select(.name == $b)) | .attributes.relayBackendPort.int')
+  capture capture/backend.pcap lo -w - tcp port "$backend"
+  captures+=(capture/backend.pcap)
+fi
+
 step "the call"
 at_exit sip_stop
-"$bin/sipcase" lab -ssh "$build/ssh" -sipua "$bin/sipua" -out "$out" "${scripts[@]}" >"$out/lab.log" 2>&1 &
+"$bin/sipcase" lab -ssh "$build/ssh" -sipua "$bin/sipua" -out "$out" -limit "$limit" "${scripts[@]}" >"$out/lab.log" 2>&1 &
 lab=$!
 await 180 "end of ua-a's call step" called
 # By the host's clock, as at reads that, and ua-a's may be apart.
@@ -102,6 +130,9 @@ lab=
 step "sipcase lab exited with $rc; see $out/lab.log"
 deleted
 probes_stop
+# fail ends only the subshell: a judge misses the counts of a capture that
+# did not stop.
+for f in "${captures[@]}"; do (capture_stop "$f") || true; done
 labcap_stop
 # The judges read the bridge capture's stderr by the kind driver's name.
 cp "$out/capture/tcpdump.stderr" "$out/capture/bridge.stderr" || step "no stderr of the bridge capture"

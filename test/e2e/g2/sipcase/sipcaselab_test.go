@@ -43,6 +43,8 @@ case "$*" in
   *"get setauthorities -o json") echo '{"items": [{"spec": {"claimUID": "claim-relay-1", "candidate": true, "revision": 1}, "status": {"revision": 1, "readBack": "Matched"}}]}' ;;
   *"get relayepochs -o json") echo '{"items": [{"spec": {"claimUID": "claim-relay-1", "epoch": "e1", "node": "worker-a", "block": "b1"}}]}' ;;
   *"get blockquarantines -o json") echo '{"items": []}' ;;
+  *"get resourceslices -o json") echo '{"items": [{"spec": {"devices": [
+    {"name": "b2", "attributes": {"relayBackendPort": {"int": 25212}}}, {"name": "b1", "attributes": {"relayBackendPort": {"int": 25111}}}]}}]}' ;;
   *"get endpointownerships -o json") echo '{"items": [
     {"spec": {"blocks": [{"name": "b2", "advertisedIP": "10.77.0.12", "gateIngress": {"port": 25202}, "mediaFirst": 31000, "mediaLast": 31099, "kamailioSetID": 8}]}},
     {"spec": {"blocks": [{"name": "b1", "advertisedIP": "10.77.0.11", "gateIngress": {"port": 25101}, "mediaFirst": 30000, "mediaLast": 30099, "kamailioSetID": 7}]}}]}' ;;
@@ -50,8 +52,10 @@ esac`
 
 // sipcaseLab runs sipcaselab.sh for variant on a fake lab. END is the end
 // of ua-a's call step by its clock, NOW the host's time, LABCAP_EXIT
-// labcap's exit status, and JOURNAL the relay's journal on worker-a. The
-// fakes end by themselves after a while, so that a driver that leaves one
+// labcap's exit status, and JOURNAL the relay's journal on worker-a.
+// BESIDE_EXIT is the exit status of a call beside ua-a's, whose Call-ID is its
+// directory's name, and NO_COUNTS a tcpdump on worker-a that ends without
+// its counts. The fakes end by themselves after a while, so that a driver that leaves one
 // running does not hang the test.
 func sipcaseLab(t *testing.T, variant string, env ...string) (out, calls string, err error) {
 	t.Helper()
@@ -62,6 +66,20 @@ func sipcaseLab(t *testing.T, variant string, env ...string) (out, calls string,
 		filepath.Join(bin, "ssh"): `#!/bin/bash
 read -r cmd
 echo "ssh ${*: -3:1} $cmd" >>"$CALLS"
+if [[ $cmd == *"exec tcpdump"* ]]; then
+  echo "listening on it" >&2
+  counted=
+  for _ in {1..400}; do
+    [[ ! -e $OUT/interrupted ]] || break
+    [[ -n $counted || ! -e $OUT/asked ]] || { echo "tcpdump: 0 packets captured, 0 packets received by filter, 0 packets dropped by kernel" >&2; counted=1; }
+    /bin/sleep 0.05
+  done
+  echo "tcpdump stopped" >>"$CALLS"
+  [[ -n $NO_COUNTS ]] || echo "5 packets captured" >&2
+  exit
+fi
+[[ $cmd != *"kill -USR1"* ]] || touch "$OUT/asked"
+[[ $cmd != *"kill -INT"* ]] || touch "$OUT/interrupted"
 [[ ${*: -3:1} == dravoip@10.78.0.11 && -n $JOURNAL ]] && echo "$JOURNAL"
 `,
 		filepath.Join(bin, "scp"): `#!/bin/bash
@@ -100,9 +118,18 @@ for _ in {1..400}; do /bin/sleep 0.05; done
 		filepath.Join(state, "stage", "bin", "sipcase"): `#!/bin/bash
 echo "sipcase $*" >>"$CALLS"
 [[ $1 == lab ]] || exit "$QUERY_EXIT"
+while [[ $1 != -out ]]; do shift; done
+if [[ $2 != "$OUT" ]]; then
+  trap 'echo "call beside stopped" >>"$CALLS"; exit 1' TERM
+  mkdir -p "$2/ua-c/out"
+  echo "{\"id\": \"call\", \"callID\": \"${2##*/}\"}" >"$2/ua-c/out/steps.jsonl"
+  [[ $BESIDE_EXIT != stuck ]] || while :; do /bin/sleep 0.05; done
+  exit "$BESIDE_EXIT"
+fi
 trap 'echo "sipcase lab stopped" >>"$CALLS"; exit 1' TERM
 mkdir -p "$OUT/live/ua-a"
 mkdir "$OUT/triggers" || exit 1
+echo run-1 >"$OUT/run-id"
 echo '{"Network": "dravoip-g0b", "Relays": null}' >"$OUT/topology.json"
 echo "{\"id\": \"call\", \"end\": \"$END\", \"callID\": \"call-1\"}" >"$OUT/live/ua-a/steps.jsonl"
 for _ in {1..200}; do
@@ -118,7 +145,7 @@ done
 	}
 	cmd := exec.CommandContext(t.Context(), filepath.Join("..", "sipcaselab.sh"), out)
 	cmd.Env = slices.Concat(os.Environ(), lenv, []string{"CALLS=" + log, "OUT=" + out, "SIPCASE_VARIANT=" + variant,
-		"END=2026-12-25T00:00:00Z", "NOW=2026-12-25T00:00:00Z", "JOURNAL=journal-1", "LABCAP_EXIT=0", "LABCAP_DIES=", "PROBE_DIES=", "LAB_EXIT=0", "QUERY_EXIT=0"}, env)
+		"END=2026-12-25T00:00:00Z", "NOW=2026-12-25T00:00:00Z", "JOURNAL=journal-1", "LABCAP_EXIT=0", "LABCAP_DIES=", "PROBE_DIES=", "LAB_EXIT=0", "QUERY_EXIT=0", "BESIDE_EXIT=0", "NO_COUNTS="}, env)
 	lock, err := os.Create(filepath.Join(t.TempDir(), "lock"))
 	if err != nil {
 		t.Fatal(err)
@@ -174,7 +201,7 @@ func TestSipcaseLab(t *testing.T) {
 			state, _, _ = strings.Cut(state, " ")
 			calls = strings.ReplaceAll(calls, state, "STATE")
 			want := []string{"labcap -state STATE -out OUT -relays OUT/endpointownerships.json -ssh STATE/builds/b1/ssh\n", "relay voip-ns1/relay-1 on [\"worker-a\"]\n",
-				"sipcase lab -ssh STATE/builds/b1/ssh -sipua STATE/stage/bin/sipua -out OUT" + c.scripts + "\n",
+				"sipcase lab -ssh STATE/builds/b1/ssh -sipua STATE/stage/bin/sipua -out OUT -limit 3m" + c.scripts + "\n",
 				"labcap stopped\n", "ssh dravoip@10.78.0.11 cat /var/lib/dra-voip/journal/claim-relay-1/ng.journal\n"}
 			if !labfake.InOrder(calls, want) {
 				t.Errorf("calls\n%s\nwant in order %q", calls, want)
@@ -246,6 +273,36 @@ func TestSipcaseLabNetem(t *testing.T) {
 		_, calls, err := sipcaseLab(t, "ng13-refused", tc.env...)
 		if err != nil || !strings.Contains(calls, "labcap -state ") || strings.Contains(calls, "/ssh -netem ua-a,ua-b\n") != tc.want || strings.Contains(calls, "-netem") != tc.want {
 			t.Errorf("%q: %v, calls\n%s\nwant netem from labcap: %v", tc.env, err, calls, tc.want)
+		}
+	}
+}
+
+// The calls beside ua-a's follow each other, and the relay is asked about all
+// after the last.
+func TestSipcaseLabM08(t *testing.T) {
+	out, calls, err := sipcaseLab(t, "m08")
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls = regexp.MustCompile(` -ssh \S+ -sipua \S+`).ReplaceAllString(strings.ReplaceAll(calls, out, "OUT"), "")
+	query := "sipcase query -capture OUT/capture/bridge.pcap -relay 10.77.0.11:25101 -claim claim-relay-1 -epoch e1 -call "
+	want := []string{"ssh dravoip@10.78.0.11 echo $$ >/run/capture-backend.pcap.pid; exec tcpdump -i lo -l -U --immediate-mode -B 16384 -s 0 -w - tcp port 25111\n",
+		"sipcase lab -out OUT -limit 6m -a OUT/scripts/ua-a.json\n"}
+	for _, c := range [][2]string{{"ringing", "ring"}, {"busy", "busy"}, {"early", "ring"}, {"timeout", "timeout"}} {
+		want = append(want, fmt.Sprintf("sipcase lab -out OUT/calls/%s -a-ua ua-c -b-ua ua-d -beside run-1 -a OUT/scripts/m08-%[1]s-ua-a.json -b OUT/scripts/m08-%s-ua-b.json\n", c[0], c[1]))
+	}
+	want = append(want, "sleep 45\n", query+"ringing ", query+"busy ", query+"early ", query+"timeout ", query+"call-1 ", "sleep 125.000\n", "tcpdump stopped\n")
+	if !labfake.InOrder(calls, want) {
+		t.Errorf("calls\n%s\nwant in order %q", calls, want)
+	}
+	if b, err := os.ReadFile(filepath.Join(out, "capture", "backend.pcap.stderr")); err != nil || !strings.Contains(string(b), "packets captured") {
+		t.Errorf("the backend capture's stderr is %q, %v; want its counts", b, err)
+	}
+	for env, want := range map[string]string{"BESIDE_EXIT=1": "sipcase lab of busy exited with 1; see ", "NO_COUNTS=1": "no the end of capture capture/backend.pcap within 10 s"} {
+		out, _, err := sipcaseLab(t, "m08", env)
+		steps, _ := os.ReadFile(filepath.Join(out, "steps.txt"))
+		if err != nil || !strings.Contains(string(steps), want) || !strings.Contains(string(steps), "done") {
+			t.Errorf("%s: %v, steps\n%s\nwant %q in them and no error", env, err, steps, want)
 		}
 	}
 }
