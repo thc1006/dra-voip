@@ -329,6 +329,75 @@ func TestRunnerDriverEnv(t *testing.T) {
 	}
 }
 
+// G0's oracle judges the call that a variant names: in a formal run always,
+// in a check when its driver placed it with g0run. Its verdict counts for
+// the cases in Also too, and when the run is judged again.
+func TestRunnerOracleCall(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		purpose runjson.Purpose
+		placed  bool
+		result  runjson.JudgmentResult
+		want    string
+	}{
+		{"formal", "formal", true, "holds", "PASS"},
+		{"formal, the call failed", "formal", true, "fail", "FAIL"},
+		{"formal, no call", "formal", false, "void", "INVALID"},
+		{"check with the call", "check", true, "fail", "FAIL"},
+		{"check without it", "check", false, "fail", "PASS"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, dir := t.TempDir(), filepath.Join(t.TempDir(), "T00")
+			c := fakeCase(t, root)
+			driver := "#!/bin/sh\nprintf %s \"$SEEN\" >\"$1/seen\"\n" +
+				"[ -z \"$PLACE\" ] || { mkdir \"$1/x-1\" && echo '{}' >\"$1/x-1/run.json\"; }\n"
+			if err := os.WriteFile(filepath.Join(root, "driver.sh"), []byte(driver), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			c.Variants = []Variant{{Name: "one", Env: []string{"SEEN=one"}, Also: []string{"T98"}, OracleCall: "x-1"}}
+			if tc.placed {
+				c.Variants[0].Env = append(c.Variants[0].Env, "PLACE=1")
+			}
+			Judges["T98"] = Judges["T00"]
+			g2 := &runjson.G2{GuardLines: map[string]int64{}, Replies403: new(int64)}
+			for _, k := range runjson.G2Guards {
+				g2.GuardLines[k] = 0
+			}
+			old := placedCall
+			t.Cleanup(func() { placedCall = old; delete(Judges, "T98") })
+			placedCall = func(kind, raw, name string, rec *runjson.G2, _ error) g1.Observation {
+				if raw != filepath.Join(dir, "one") || name != "x-1" || rec != g2 {
+					t.Errorf("judged %s in %s with %+v, want x-1 of the run with its G2 record", name, raw, rec)
+				}
+				o := g1.Observation{Kind: kind, Result: tc.result}
+				if tc.result != "holds" {
+					o.Reasons = []runjson.Reason{"observation-requirement/g3-oracle: x-1"}
+				}
+				return o
+			}
+			rn := &Runner{Root: root, Head: "c0ffee", Look: func(ctx context.Context, r *g1.VariantRun, dir string) error {
+				r.G2 = g2
+				return recordAll(ctx, r, dir)
+			}}
+			a := g1.Attempt{CaseID: "T00", Series: 2, Attempt: 3, Variants: []string{"one"}, Purpose: tc.purpose, Environment: "lab"}
+			if tc.purpose == "formal" {
+				a.Role = "formal"
+			}
+			if _, err := rn.Run(t.Context(), c, a, 5, dir); err != nil {
+				t.Fatal(err)
+			}
+			for _, d := range []string{"one", filepath.Join("also", "T98", "one")} {
+				if r := readRun(t, filepath.Join(dir, d, "run.json")); string(r.Verdict.Value) != tc.want {
+					t.Errorf("%s: verdict %s %q, want %s", d, r.Verdict.Value, r.Verdict.Reasons, tc.want)
+				}
+			}
+			if r, err := Rejudge("T00", filepath.Join(dir, "one")); err != nil || string(r.Verdict.Value) != tc.want {
+				t.Errorf("judged again: %+v, %v; want %s", r.Verdict, err, tc.want)
+			}
+		})
+	}
+}
+
 // A run that cannot be written for a case in Also is an error, and the
 // variant's own run still counts in its case's summary.
 func TestRunnerAlsoFails(t *testing.T) {
