@@ -136,6 +136,7 @@ func run(args []string, stderr io.Writer) int {
 	f.StringVar(&relay.Rules, "relay-rules", "", "the chart's hash of the relay Pods' admission rules (required with --managed-namespaces)")
 	f.IntVar(&relay.Protocol, "relay-protocol", 1, "the version of the relays' messages to dra-voip-node, 1 or 2")
 	f.StringVar(&relay.AcceptRTPengine, "relay-accept-rtpengine-version", "", "an RTPengine version the relays run without the check for CVE-2025-53399")
+	f.Int64Var(&relay.Grace, "relay-termination-grace-period", 600, "the grace period, in seconds, of a relay Pod of protocol 2, 60 at least")
 	metricsAddr := f.String("metrics-address", "", "IP:port of the metrics listener, one of the Pod's addresses; none if empty")
 	healthPort := f.Int("health-port", 0, "port of the /readyz and /livez listener on the Pod's address POD_IP; none if 0")
 	startDeadline := f.Duration("relay-start-deadline", 0, "how long a bound relay Pod may run no container before it is aborted and started again; 0 never")
@@ -194,6 +195,11 @@ func run(args []string, stderr io.Writer) int {
 	// A Relay's status holds at most 64 aborted Pods.
 	if *maxStarts < 1 || *maxStarts > 64 {
 		warn(fmt.Errorf("--relay-max-starts %d: 1 to 64", *maxStarts))
+		return 2
+	}
+	// The relay keeps 30 s of it to stop.
+	if relay.Grace < 60 {
+		warn(fmt.Errorf("--relay-termination-grace-period %d: 60 at least", relay.Grace))
 		return 2
 	}
 	// g2.cfg keeps what it has of a call for 16200 s.

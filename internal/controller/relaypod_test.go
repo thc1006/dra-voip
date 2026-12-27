@@ -40,8 +40,8 @@ var images = RelayPod{RelayImage: "relay@sha256:01", RTPengineImage: "rtpengine@
 func TestRelayPod(t *testing.T) {
 	demo, p2, accept := images, images, images
 	demo.DemoMedia = true
-	p2.Protocol = 2
-	accept.Protocol, accept.AcceptRTPengine = 2, "12.5.1.31-1+deb13u1"
+	p2.Protocol, p2.Grace = 2, 600
+	accept.Protocol, accept.AcceptRTPengine, accept.Grace = 2, "12.5.1.31-1+deb13u1", 90
 	for _, tc := range []struct {
 		p     RelayPod
 		nodes []string
@@ -51,12 +51,12 @@ func TestRelayPod(t *testing.T) {
 		{images, []string{}, []string{relayBin, "run"}},
 		{demo, []string{"worker", "worker2"}, []string{relayBin, "run", "--demo-media"}},
 		{p2, nil, []string{relayBin, "run", "--protocol=2", "--termination-grace-period=600"}},
-		{accept, nil, []string{relayBin, "run", "--protocol=2", "--termination-grace-period=600", "--accept-rtpengine-version=12.5.1.31-1+deb13u1"}},
+		{accept, nil, []string{relayBin, "run", "--protocol=2", "--termination-grace-period=90", "--accept-rtpengine-version=12.5.1.31-1+deb13u1"}},
 	} {
 		pod := tc.p.pod("voip-ns1", "relay-1", tc.nodes, "u1/7")
 		s := pod.Spec
 		// A relay of protocol 2 drains on SIGTERM within its grace period.
-		if g := s.TerminationGracePeriodSeconds; (g != nil) != (tc.p.Protocol == 2) || g != nil && *g != 600 {
+		if g := s.TerminationGracePeriodSeconds; (g != nil) != (tc.p.Protocol == 2) || g != nil && *g != tc.p.Grace {
 			t.Errorf("%v: grace period %v", tc.run, g)
 		}
 		relay, install := s.Containers[0], s.InitContainers[0]

@@ -139,6 +139,18 @@ false
 {{- end -}}
 {{- end -}}
 
+{{/* helm upgrade --reuse-values from a release before relay.terminationGracePeriodSeconds has no key. */}}
+{{- define "dra-voip.relayGrace" -}}
+{{- $v := .Values.relay.terminationGracePeriodSeconds -}}
+{{- if kindIs "invalid" $v -}}
+{{- $v = 600 -}}
+{{- end -}}
+{{- if or (not (regexMatch "^[1-9][0-9]{1,5}$" (toString $v))) (lt (int $v) 60) -}}
+{{- fail (printf "relay.terminationGracePeriodSeconds must be a number of seconds from 60 to 999999, not %q" (toString $v)) -}}
+{{- end -}}
+{{- int $v -}}
+{{- end -}}
+
 {{/* kamailio.callLimitSeconds, or nothing for g2.cfg's own limit. */}}
 {{- define "dra-voip.callLimit" -}}
 {{- $v := .Values.kamailio.callLimitSeconds -}}
@@ -170,7 +182,7 @@ literal whose values have two types.
 {{- end -}}
 {{- if eq (include "dra-voip.relayProtocol" $) "2" -}}
 {{- $run = append $run "--protocol=2" -}}
-{{- $run = append $run "--termination-grace-period=600" -}}
+{{- $run = append $run (print "--termination-grace-period=" (include "dra-voip.relayGrace" $)) -}}
 {{- end -}}
 {{- with $.Values.relay.acceptRTPengineVersion -}}
 {{- $run = append $run (printf "--accept-rtpengine-version=%s" .) -}}

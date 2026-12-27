@@ -54,6 +54,7 @@ spec:
             {{- end }}
             {{- if eq $protocol "2" }}
             - --relay-protocol=2
+            - --relay-termination-grace-period={{ include "dra-voip.relayGrace" $ }}
             {{- end }}
             {{- with $.Values.relay.acceptRTPengineVersion }}
             - {{ printf "--relay-accept-rtpengine-version=%s" . | quote }}

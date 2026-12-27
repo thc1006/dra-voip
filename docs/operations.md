@@ -321,9 +321,9 @@ Cooling.
 
    The first command also lists relays that ended: the set's present one has the phase
    `Registrable` or `Draining`. Mark its block retired as in step 1, then delete its Pod. A
-   relay of protocol 2 drains for up to 570 seconds, then ends the calls that are left.
-   Once its phase is another, voip-controller clears both fields, and this prints `false`
-   or `null` for each:
+   relay of protocol 2 drains for up to 570 seconds by default, then ends the calls that
+   are left. Once its phase is another, voip-controller clears both fields, and this prints
+   `false` or `null` for each:
 
    ```
    kubectl get setauthority set-<id> -o json | jq '.spec | {available, candidate}'
@@ -397,9 +397,9 @@ claim is gone or no longer names that Pod, if the block is still held.
    ```
 
    Delete what they print, the Pod first. Deleting the Pod of a relay that still runs ends
-   its calls, with `relay.protocol` 2 after a drain of up to 570 seconds. kubelet must have
-   its checkpoint file again: a restart of kubelet writes one. *Not yet run from this
-   guide.*
+   its calls, with `relay.protocol` 2 after a drain of up to 570 seconds by default.
+   kubelet must have its checkpoint file again: a restart of kubelet writes one. *Not yet
+   run from this guide.*
 
 2. Ask for the claim to be cleared, and run the same command again while it prints
    `no result yet`.
@@ -582,9 +582,9 @@ Kamailio ends a call. With `kamailio.callLimitSeconds` set, Kamailio ends a call
 that many seconds, and the deadline is 334 seconds more than that. When a relay has not
 drained by the deadline, voip-controller records the Event `DrainDeadlineReached` in its
 own namespace, also for a drain without a request, such as a retired block's. It does
-not stop the relay. A relay Pod of protocol 2 has a grace period of 600 seconds, and the
-relay keeps the last 30 of them to stop, which leaves the 570 seconds below. No Helm
-value changes the grace period or these 30 seconds in this release.
+not stop the relay. A relay Pod of protocol 2 has a grace period of
+`relay.terminationGracePeriodSeconds`, 600 seconds by default, and the relay keeps the
+last 30 of them to stop. The 570 seconds in the steps below are what the default leaves.
 
 The steps below drain the relays with a RelayDrain request, or, where there can be none,
 end them by deleting their Pods. With `relay.protocol` 1, a relay ends its calls at once,

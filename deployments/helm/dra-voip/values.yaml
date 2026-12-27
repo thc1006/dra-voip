@@ -55,6 +55,10 @@ relay:
   # How many Pods a relay is started in, 1 to 64: once the last of them is
   # deleted so, the relay is stopped with reason StartAborted.
   maxStarts: 3
+  # The grace period of a relay Pod of protocol 2, 60 at least: when its Pod
+  # is deleted, the relay drains for up to 30 s less than this, then ends
+  # the calls that are left. A change is for relay Pods created after it.
+  terminationGracePeriodSeconds: 600
 
 # What a relay Pod's containers, init containers included, may run: each
 # container's image, by digest, command, args and readiness probe command
