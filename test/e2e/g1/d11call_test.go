@@ -213,3 +213,13 @@ func TestFirstCallCheck(t *testing.T) {
 		}
 	}
 }
+
+// A 403 fails a serving run whose call 2 ended before the reset.
+func TestGuardFailsVoidRun(t *testing.T) {
+	rec, replies := countedG2(), int64(1)
+	rec.Replies403 = &replies
+	v := VariantRun{Observations: []Observation{KamailioGuards("d11-kamailio-guards", rec), CallCarried(false, 100, 150)}}
+	if v.JudgeD11(); v.Verdict.Value != "FAIL" {
+		t.Errorf("the run is %+v, want FAIL", v.Verdict)
+	}
+}
