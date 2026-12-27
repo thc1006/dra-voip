@@ -509,16 +509,35 @@ func TestJudgeFormalNoACK(t *testing.T) {
 	}
 }
 
-// Only M01 fails for a leg without RTCP.
+// Only M01 fails for a leg without RTCP. It is INVALID when a tap's packet
+// check is void, and still fails on a wrong packet at another tap.
 func TestJudgeFormalM01RTCP(t *testing.T) {
-	dir := formalDir(t, "", "{}", 0)
-	analyzeRun = func(in offline.Input) (offline.Result, error) {
-		s := seen(judge.RTCP)
-		s.Judgments[0].Result, s.Judgments[0].Reasons = judge.Fail, []string{judge.ContentRTCPMissing.Reason("no RTCP from ua-a")}
-		return offline.Result{Seen: s}, analysis.Write(in.Dir, analysis.Analysis{RunID: "r"})
+	one := func(id string, k judge.Kind, res judge.Result, why string) judge.Judgment {
+		j := seen(k).Judgments[0]
+		j.ID, j.Result, j.Reasons = id, res, []string{why}
+		return j
 	}
-	if r, err := JudgeFormal(dir, oracle.Params{}, nil, nil, nil); err != nil || r.Verdict.Value != "FAIL" {
-		t.Errorf("M01 without RTCP on a leg: %+v, %v; want FAIL", r.Verdict, err)
+	missing := one("rtcp-missing", judge.RTCP, judge.Fail, judge.ContentRTCPMissing.Reason("no RTCP from ua-a"))
+	drops := one("packets-drops", judge.Packets, judge.Void, judge.ObservationCaptureDrops.Reason("tap-lm-ua-1: not ok in run.json"))
+	wrong := one("packets-wrong", judge.Packets, judge.Fail, judge.Content(judge.Packets).Reason("1 direct between the UAs"))
+	for _, tc := range []struct {
+		name string
+		js   []judge.Judgment
+		want runjson.VerdictValue
+	}{
+		{"no RTCP on a leg", []judge.Judgment{missing}, "FAIL"},
+		{"a tap with drops", []judge.Judgment{drops}, "INVALID"},
+		{"a tap with drops and a wrong packet at another", []judge.Judgment{drops, wrong}, "FAIL"},
+	} {
+		dir := formalDir(t, "", "{}", 0)
+		analyzeRun = func(in offline.Input) (offline.Result, error) {
+			s := seen(m01Kinds...)
+			s.Judgments = append(s.Judgments, tc.js...)
+			return offline.Result{Seen: s}, analysis.Write(in.Dir, analysis.Analysis{RunID: "r"})
+		}
+		if r, err := JudgeFormal(dir, oracle.Params{}, nil, nil, nil); err != nil || r.Verdict.Value != tc.want {
+			t.Errorf("M01, %s: %+v, %v; want %s", tc.name, r.Verdict, err, tc.want)
+		}
 	}
 }
 

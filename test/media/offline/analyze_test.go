@@ -466,7 +466,9 @@ func TestAnalyzeRTCPLegs(t *testing.T) {
 	none := []string{missing + "10.77.0.21 to 10.77.0.11", missing + "10.77.0.11 to 10.77.0.21",
 		missing + "10.77.0.22 to 10.77.0.11", missing + "10.77.0.11 to 10.77.0.22"}
 	const drops = "observation-requirement/capture-drops: not ok in run.json"
+	const tapDrops = "observation-requirement/capture-drops: tap-worker-a: not ok in run.json"
 	const gaps = "observation-requirement/capture-continuity: the start of the call is not known, so gaps were not looked for"
+	const tapGaps = "observation-requirement/capture-continuity: tap-worker-a: the start of the call is not known, so gaps were not looked for"
 	for _, tc := range []struct {
 		name, caseID string
 		legs         [][2]string // with RTCP at relay-1's tap
@@ -480,8 +482,8 @@ func TestAnalyzeRTCPLegs(t *testing.T) {
 		{"no RTCP", "M01", nil, 0, 0, false, none},
 		{"RTCP before the ACK only", "M01", legs, 1050 * time.Millisecond, 0, false, none},
 		{"RTCP after the BYE only", "M01", legs, 31 * time.Second, 0, false, none},
-		{"no RTCP from the relay to ua-b, and no ACK", "M01", legs[:3], 25 * time.Second, 0, true, []string{"rtcp void " + gaps, "capture-completeness void " + gaps}},
-		{"no RTCP in a capture with a drop", "M01", nil, 0, 1, false, []string{"rtcp void " + drops, "capture-completeness void " + drops}},
+		{"no RTCP from the relay to ua-b, and no ACK", "M01", legs[:3], 25 * time.Second, 0, true, []string{"packets void " + tapGaps, "rtcp void " + gaps, "capture-completeness void " + gaps}},
+		{"no RTCP in a capture with a drop", "M01", nil, 0, 1, false, []string{"packets void " + tapDrops, "rtcp void " + tapDrops, "rtcp void " + drops, "capture-completeness void " + drops}},
 		{"no RTCP in crosstalk", "crosstalk", nil, 0, 0, false, nil},
 	} {
 		run, pcaps, udps := portBlockG0b(t)
