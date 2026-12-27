@@ -124,7 +124,8 @@ case $* in
     {"spec": {"nodeName": "worker-b", "devices": [{"name": "b3", "attributes": {"localIP": {"string": "10.77.0.12"}}}]}}]}' ;;
 *"get pod -n kamailio -l app.kubernetes.io/name=kamailio -o json"*) echo '{"items": [{"spec": {"nodeName": "cp"}}]}' ;;
 *port-forward*)
-  echo "Forwarding from 127.0.0.1:${*: -1}"
+  [[ ${FAKE_FORWARD:-} != none ]] || { echo "error: unable to forward port because pod is not running. Current status=Failed" >&2; exit 1; }
+  echo "Forwarding from ${FAKE_FORWARD:-127.0.0.1}:${*: -1}"
   exec sleep 300 ;;
 *"get resourceclaims -A -o json"*)
   echo '{"items": [{"status": {"allocation": {"devices": {"results": [{"device": "b1"}'"${FAKE_ALL_TAKEN:+, {\"device\": \"b2\"\}}"']}}}}]}' ;;
@@ -1013,6 +1014,17 @@ for sender in yes ""; do
     .[0].entries[5][1] == "uid-1" and .[0].entries[6][1] == "e1" and .[1].entries[0] == ["command", "delete"] and .[1].entries[1][1] == $c' \
     "$T/out/ng03-requests.json" >/dev/null || fail "ng03: requests: $(cat "$T/out/ng03-requests.json")"
   grep -q "cat /var/lib/dra-voip/journal/uid-1/ng.journal" "$T/scripts" || fail "ng03: the journal of uid-1 was not read"
+done
+# When relay-1 has ended, kubectl forwards no port, and from [::1] alone
+# when another program has the port on 127.0.0.1. Nothing connects to that
+# port, and the offer and its delete are sent all the same.
+printf '#!/bin/sh\n' >"$T/stage/bin/ngsend" && chmod +x "$T/stage/bin/ngsend"
+for forward in none "[::1]"; do
+  rm -rf "$T/out" "$T/calls" "$T/scripts" && mkdir "$T/out"
+  env T="$T" PATH="$T/bin:$PATH" STAGE="$T/stage" FAKE_RELAY2_NODE=worker-b FAKE_FORWARD="$forward" M18_PART=ng03 "$T/root/test/e2e/g2/m18.sh" "$T/out" >/dev/null 2>&1 ||
+    fail "ng03, port-forward $forward: exit $?"
+  [[ $(cat "$T/out/connect-port-forward.txt") == "error no port-forward" ]] || fail "ng03, port-forward $forward: $(cat "$T/out/connect-port-forward.txt")"
+  grep -q "^/tmp/ngsend " "$T/scripts" || fail "ng03, port-forward $forward: nothing sent"
 done
 
 # M18's keys variant: relay-s on relay-1's node, drained until its epoch
