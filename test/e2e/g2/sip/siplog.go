@@ -19,7 +19,6 @@ package sip
 import (
 	"errors"
 	"fmt"
-	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -37,14 +36,12 @@ type SIPLine struct {
 }
 
 // ReadSIPLog reads the sip.log at path. Each line holds a time in RFC
-// 3339, send or recv, the start line and the CSeq in parentheses.
+// 3339, send or recv, the start line and the CSeq in parentheses. With an
+// error it returns the lines that have that form.
 func ReadSIPLog(path string) ([]SIPLine, error) {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
+	lines, bad := wholeLines(path)
 	var ls []SIPLine
-	for i, line := range strings.Split(strings.TrimSuffix(string(b), "\n"), "\n") {
+	for i, line := range lines {
 		if line == "" {
 			continue
 		}
@@ -52,7 +49,8 @@ func ReadSIPLog(path string) ([]SIPLine, error) {
 		dir, rest, _ := strings.Cut(rest, " ")
 		j := strings.LastIndex(rest, " (")
 		if j < 0 || !strings.HasSuffix(rest, ")") || (dir != "send" && dir != "recv") {
-			return nil, fmt.Errorf("%s line %d: no send or recv, start line and CSeq", path, i+1)
+			bad = append(bad, fmt.Errorf("%s line %d: no send or recv, start line and CSeq", path, i+1))
+			continue
 		}
 		l := SIPLine{Sent: dir == "send", Start: rest[:j]}
 		var errs [3]error
@@ -68,9 +66,10 @@ func ReadSIPLog(path string) ([]SIPLine, error) {
 			l.Status, errs[2] = strconv.Atoi(code[:min(3, len(code))])
 		}
 		if err := errors.Join(errs[:]...); err != nil {
-			return nil, fmt.Errorf("%s line %d: %w", path, i+1, err)
+			bad = append(bad, fmt.Errorf("%s line %d: %w", path, i+1, err))
+			continue
 		}
 		ls = append(ls, l)
 	}
-	return ls, nil
+	return ls, errors.Join(bad...)
 }

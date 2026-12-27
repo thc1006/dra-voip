@@ -45,20 +45,34 @@ type Packet struct {
 	Sum      string // the payload's SHA-256, in hex
 }
 
-// ReadPackets reads the rtp-out.tsv or rtp-in.tsv at path.
-func ReadPackets(path string) ([]Packet, error) {
+// wholeLines returns the lines of the log at path, without a last one
+// that has no newline. That one and a failed read are its errors.
+func wholeLines(path string) ([]string, []error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return nil, err
+		return nil, []error{err}
 	}
+	lines := strings.Split(string(b), "\n")
+	last := len(lines) - 1
+	if lines[last] != "" {
+		return lines[:last], []error{fmt.Errorf("%s line %d is cut short", path, last+1)}
+	}
+	return lines[:last], nil
+}
+
+// ReadPackets reads the rtp-out.tsv or rtp-in.tsv at path. With an error
+// it returns the packets of the lines it could read.
+func ReadPackets(path string) ([]Packet, error) {
+	lines, bad := wholeLines(path)
 	var ps []Packet
-	for i, line := range strings.Split(strings.TrimSuffix(string(b), "\n"), "\n") {
+	for i, line := range lines {
 		if line == "" {
 			continue
 		}
 		f := strings.Split(line, "\t")
 		if len(f) != 9 {
-			return nil, fmt.Errorf("%s line %d: %d fields, want 9", path, i+1, len(f))
+			bad = append(bad, fmt.Errorf("%s line %d: %d fields, want 9", path, i+1, len(f)))
+			continue
 		}
 		var p Packet
 		var ssrc, seq, ts, pt uint64
@@ -72,12 +86,13 @@ func ReadPackets(path string) ([]Packet, error) {
 		pt, errs[6] = strconv.ParseUint(f[6], 10, 7)
 		p.Marker, errs[7] = strconv.ParseBool(f[7])
 		if err := errors.Join(errs[:]...); err != nil {
-			return nil, fmt.Errorf("%s line %d: %w", path, i+1, err)
+			bad = append(bad, fmt.Errorf("%s line %d: %w", path, i+1, err))
+			continue
 		}
 		p.SSRC, p.Seq, p.TS, p.PT, p.Sum = uint32(ssrc), uint16(seq), uint32(ts), uint8(pt), f[8]
 		ps = append(ps, p)
 	}
-	return ps, nil
+	return ps, errors.Join(bad...)
 }
 
 // ArrivalGap returns an error if from to to holds a time of more than
