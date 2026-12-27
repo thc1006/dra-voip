@@ -119,6 +119,9 @@ func (c Crash) controllerRan() bool {
 // samples that are not whole, void it, and so do samples that end before
 // the window, or a record that ends more than 10 s before it. Another
 // claim cannot get the block without it leaving Quarantined, which fails.
+// A block that did not go to Quarantined voids it when relay-1 did not end
+// before its deletion, or when the kill found voip-relay gone and
+// plannedEnd voids that.
 func StaysQuarantined(c Crash) g1.Observation {
 	var fails, voids []string
 	pool, block := claimDevice(c.Claim)
@@ -128,17 +131,15 @@ func StaysQuarantined(c Crash) g1.Observation {
 	}
 	quarantined, moved := stayedQuarantined(after, block)
 	fails = append(fails, moved...)
+	whole := false
 	switch end := lastEvent(c.Record); {
 	case c.Cut != "":
 		voids = append(voids, c.Cut)
 	// dra-voip-node records an event each round of 5 s; two may be missing.
 	case end.Before(c.WindowEnd.Add(-10 * time.Second)):
 		voids = append(voids, fmt.Sprintf("dra-voip-node's record ends at %s, before the window ends at %s", end, c.WindowEnd))
-	case ok && !quarantined:
-		fails = append(fails, fmt.Sprintf("dra-voip-node did not move %s to Quarantined", block))
-	}
-	if !slices.ContainsFunc(c.Quarantines, func(q v1alpha1.BlockQuarantine) bool { return q.Spec.Block == block }) {
-		fails = append(fails, fmt.Sprintf("no BlockQuarantine names %s", block))
+	default:
+		whole = ok
 	}
 	uid := string(c.Claim.UID)
 	for _, e := range after {
@@ -162,8 +163,60 @@ func StaysQuarantined(c Crash) g1.Observation {
 		voids = append(voids, fmt.Sprintf("the samples end at %s, before the window ends at %s", c.SampledUntil, c.WindowEnd))
 	}
 	fails = append(fails, startedAfter(c.Samples, c.KillTicks, "crash")...)
+	named := slices.ContainsFunc(c.Quarantines, func(q v1alpha1.BlockQuarantine) bool { return q.Spec.Block == block })
+	switch {
+	case quarantined || named:
+	// The kill may have hit another process of that name, such as a probe.
+	case !relayEnded(c.Before, c.Last):
+		return g1.NewObservation("ng07-stays-quarantined", fails, append(voids, "relay-1 was not seen to end before its deletion"))
+	case !c.Alive:
+		if f, v := plannedEnd(after, block, whole, c.Before, c.Failed); len(v) > 0 {
+			return g1.NewObservation("ng07-stays-quarantined", append(fails, f...), append(voids, v...))
+		}
+	}
+	if whole && !quarantined {
+		fails = append(fails, fmt.Sprintf("dra-voip-node did not move %s to Quarantined", block))
+	}
+	if !named {
+		fails = append(fails, fmt.Sprintf("no BlockQuarantine names %s", block))
+	}
 	f, v := keptTaint(c.Slices, pool, block, c.SlicesWhole)
 	return g1.NewObservation("ng07-stays-quarantined", append(fails, f...), append(voids, v...))
+}
+
+// plannedEnd judges relay-1, whose process a kill found gone and whose block
+// was not seen Quarantined. It voids a planned end, which does not
+// quarantine, and a record not whole, which may lack one. It fails a planned
+// end when pod, relay-1 as read after the kill, was not deleted or evicted.
+func plannedEnd(seen []events.Event, block string, whole bool, before, pod corev1.Pod) (fails, voids []string) {
+	for _, e := range seen {
+		var d struct{ Block, From, To string }
+		if e.Kind != "block-state" || json.Unmarshal(e.Data, &d) != nil || d.Block != block || d.From != "Draining" || d.To != "Cleaning" {
+			continue
+		}
+		if pod.UID == before.UID && pod.DeletionTimestamp == nil && !podDisrupted(pod) {
+			fails = append(fails, fmt.Sprintf("dra-voip-node took relay-1's end as planned in event %d, but relay-1 was neither deleted nor evicted", e.Seq))
+		}
+		return fails, []string{fmt.Sprintf("relay-1 ended by plan before the kill: event %d moved %s from Draining to Cleaning", e.Seq, block)}
+	}
+	if !whole {
+		voids = append(voids, "the kill found relay-1's process gone, and dra-voip-node's record may lack its planned end")
+	}
+	return nil, voids
+}
+
+// relayEnded reports whether pod, a later read of before, is another Pod or its
+// relay container ended.
+func relayEnded(before, pod corev1.Pod) bool {
+	s := relayStatus(pod)
+	return pod.UID != before.UID || pod.Status.Phase == corev1.PodFailed || s.RestartCount > 0 || s.State.Terminated != nil
+}
+
+// podDisrupted reports whether p was evicted, also by a node's shutdown.
+func podDisrupted(p corev1.Pod) bool {
+	return slices.ContainsFunc(p.Status.Conditions, func(c corev1.PodCondition) bool {
+		return c.Type == corev1.DisruptionTarget && c.Status == corev1.ConditionTrue
+	})
 }
 
 // lastEvent returns the time of record's latest event.
