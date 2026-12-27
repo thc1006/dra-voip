@@ -21,6 +21,8 @@ root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
 # shellcheck source=hack/demo/demo.sh
 source "$root/hack/demo/demo.sh"
 
+bin=$root/_output/bin
+
 path() {
   (cd "$root" && go run ./test/e2e/g2/cmd/path "$@")
 }
@@ -64,6 +66,11 @@ relay_ended() {
   relay_epoch "$1" | jq -e '.status.node.phase == "Ended"'
 }
 
+# draining UID: the relay of Claim UID UID drains.
+draining() {
+  relay_epoch "$1" | jq -e '.status.node.phase == "Draining"'
+}
+
 # drain NS POD creates the RelayDrain of relay POD.
 drain() {
   jq -n --arg ns "$1" --arg name "$2" \
@@ -72,6 +79,12 @@ drain() {
     '{apiVersion: "dra.voip/v1alpha1", kind: "RelayDrain", metadata: {name: "path"},
       spec: {target: {relay: {namespace: $ns, name: $name, uid: $uid}}, requester: $user}}' |
     "${kubectl[@]}" create -f -
+}
+
+# plan COMMAND [ARG...] runs dra-voip-plan, which the caller has built in
+# bin, and adds what it prints to OUT_DIR/plan.txt.
+plan() {
+  "$bin/dra-voip-plan" "$@" -kubeconfig "$out/cluster/kubeconfig" | tee -a "$out/plan.txt"
 }
 
 # freed NODE BLOCK: dra-voip-node on NODE moved BLOCK to Draining and,
