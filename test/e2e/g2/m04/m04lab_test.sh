@@ -104,7 +104,7 @@ echo '{"items": [{"metadata": {"name": "r1"}, "spec": {"claimUID": "uid-relay-1"
 cat >>"$T/stage/lib.sh" <<SH
 # The fakes of m04lab_test.sh: a lab that installs nothing.
 k() { case \$* in *logs*dra-voip-node-1*) echo cut; [[ ! -e $T/no-log ]] ;; *"get pods -n voip-ns1"*) if [[ -e $T/no-pods ]]; then rm "$T/no-pods"; return 1; fi; cat "$T/k.json" ;; *"get nodes -o json") echo read >>"$T/evidence"; cat "$T/k.json" ;; *jsonpath*) [[ -e $T/g0run.stopped ]] && echo stopped >"$T/at-evidence" || echo running >"$T/at-evidence"; echo dra-voip-node-1 worker-a ;; *"endpointownership r1 "*) jq '.items[0]' "$T/k.json" ;; *) cat "$T/k.json" ;; esac; }
-on() { :; }
+on() { case \$2 in *journal/uid-relay-3/*) echo cut; return 1 ;; *journal/*) echo "\$2" ;; esac; }
 g2_images() { NODE=n; }
 g2_manifests() { :; }
 g2_chart() { [[ ! -e $T/no-chart ]]; }
@@ -180,7 +180,9 @@ for c in "b2|block b2 did not become Available||b2" "relay-3|relay-3 did not com
   ((rc == 1)) || fail "no $step: exit $rc"
   judged "$step" "$why" "$relay" "$block"
   [[ -s $T/$step/summary/node-worker-a.log ]] || fail "no $step: the node's log is missing"
+  grep -q journal/uid-relay-1/ng.journal "$T/$step/ng-relay-1.journal" || fail "no $step: relay-1's journal is missing"
 done
+[[ ! -e $T/relay-3/ng-relay-3.journal ]] || fail "a journal that was not read whole was kept"
 [[ $(jq -r .claim "$T/relay-3/stopped.json") == uid-relay-3 ]] || fail "stopped.json lacks relay-3's claim"
 [[ $(cat "$T/candidate_s") == 600 ]] || fail "relay-3's set gets $(cat "$T/candidate_s") s"
 

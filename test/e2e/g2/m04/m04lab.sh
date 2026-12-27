@@ -107,8 +107,8 @@ sample() {
     setClaimUID: $sa.spec.claimUID, setEpoch: $sa.spec.epoch, setMember: $sa.spec.member}'
 }
 
-# evidence writes the logs and objects that explain the run to OUT, as
-# g2path.sh's does, and last worker-a's state.db.
+# evidence writes the logs, journals and objects that explain the run to
+# OUT, as g2path.sh's does, and last worker-a's state.db.
 evidence() {
   local pod node p c log
   k get pods -n dra-voip-system -l app.kubernetes.io/name=dra-voip-node \
@@ -121,6 +121,9 @@ evidence() {
       sed -n 's/^dravoip-event //p' "$log" >"$out/summary/node-$node-events.jsonl"
     done
   for p in relay-1 relay-3; do relay_log voip-ns1 "$p" || true; done
+  for p in "${!uids[@]}"; do
+    on "$a" "sudo cat /var/lib/dra-voip/journal/${uids[$p]}/ng.journal" >"$out/ng-$p.journal" || rm "$out/ng-$p.journal"
+  done
   for c in kamailio executor postgres; do
     k logs -n kamailio deploy/kamailio -c "$c" >"$out/summary/kamailio-$c.log" || true
   done
@@ -288,10 +291,6 @@ for i in {1..8}; do
 done
 called=1
 relay_epoch "$uid3" >"$out/relayepoch-3.json"
-for j in "$uid ng-relay-1" "$uid3 ng-relay-3"; do
-  on "$a" "sudo cat /var/lib/dra-voip/journal/${j% *}/ng.journal" >"$out/journal.part"
-  mv "$out/journal.part" "$out/${j#* }.journal"
-done
 
 log "the verdict"
 evidence
