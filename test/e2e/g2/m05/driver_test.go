@@ -432,3 +432,33 @@ echo "$late" >"$out/late"`)
 		})
 	}
 }
+
+// A run whose c3 does not land on R in four tries skips the rest of the
+// schedule, and late says why.
+func TestDriverC3NotOnR(t *testing.T) {
+	out := t.TempDir()
+	driver(t, out, `GATEFAULT_VARIANT=sigterm late=
+step() { :; }
+place() { echo "place $*" >>"$out/calls"; command sleep 30 & placed[$1-$2]=$!; }
+true & placed[c5-1]=$!
+place c3 1 ua-g ua-h
+await() { :; }
+fire() { mkdir -p "$out/$1/ua-e/out" "$out/$1/ua-g/out"; echo '{}' | tee "$out/$1/ua-e/out/steps.jsonl" >"$out/$1/ua-g/out/steps.jsonl"; }
+call_id() { echo x; }
+on_r() { false; }
+r_drains() { echo r_drains >>"$out/calls"; }
+calls_after() { echo calls_after >>"$out/calls"; }
+r_ends() { echo r_ends >>"$out/calls"; }
+steps_5_on
+echo "$late" >"$out/late"`)
+	want := "place c3 1 ua-g ua-h\nplace c3 2 ua-e ua-f\nplace c3 3 ua-g ua-h\nplace c3 4 ua-e ua-f\n"
+	if b, err := os.ReadFile(filepath.Join(out, "calls")); err != nil || string(b) != want {
+		t.Errorf("driver calls = %q, %v; want %q", b, err, want)
+	}
+	if b, err := os.ReadFile(filepath.Join(out, "late")); err != nil || string(b) != "c3 did not land on R in 4 tries\n" {
+		t.Errorf("late = %q, %v", b, err)
+	}
+	if _, err := os.Stat(filepath.Join(out, "c3-call-id")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("c3-call-id is there, %v", err)
+	}
+}

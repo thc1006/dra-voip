@@ -137,7 +137,7 @@ to_round() {
 # since step 1, and later ones start as soon as a pair is free, the
 # second's once c5 ended. A try that the UA saw end elsewhere is stopped.
 # A planned drain needs to_round once the caller is up, which is when
-# sipua makes its steps.jsonl.
+# sipua makes its steps.jsonl. If no try lands, late says so.
 c3_lands() {
   local i caller id='' round=''
   [[ $GATEFAULT_VARIANT == sigterm ]] || round=$(round_at)
@@ -164,7 +164,10 @@ c3_lands() {
     2) place c3 4 ua-e ua-f ;;
     esac
   done
-  on_r "$id" || fail "c3 did not land on R in 4 tries"
+  if ! on_r "$id"; then
+    late="c3 did not land on R in 4 tries"
+    return
+  fi
   echo "$id" >"$out/c3-call-id"
 }
 
@@ -230,7 +233,19 @@ r_ends() {
   mark action 8
 }
 
-# verdict judges the run. verdict.txt starts with late, from r_ends or
+# steps_5_on runs the schedule from step 5. Without c3 on R it ends there,
+# and the judge voids the run, whose trigger log lacks steps.
+steps_5_on() {
+  step "M05 steps 5 to 7: c3 on R, R's drain and td"
+  c3_lands
+  [[ -z $late ]] || return 0
+  r_drains
+  step "M05: the calls after td and the end of R's epoch"
+  calls_after
+  r_ends
+}
+
+# verdict judges the run. verdict.txt starts with late, from steps_5_on or
 # m05_files, which fails the run also when the judge passes it.
 verdict() {
   # A control run must be INVALID.
@@ -317,13 +332,8 @@ if [[ -s $out/faults.json ]]; then
 else
   : >"$out/hold.log"
 fi
-step "M05 steps 5 to 7: c3 on R, R's drain and td"
-c3_lands
-r_drains
-step "M05: the calls after td and the end of R's epoch"
-calls_after
 late=
-r_ends
+steps_5_on
 r_left
 m05_files
 verdict
