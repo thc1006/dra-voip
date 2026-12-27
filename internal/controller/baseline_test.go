@@ -19,11 +19,17 @@ limitations under the License.
 package controller
 
 import (
+	"context"
+	"path"
+	"reflect"
+	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/tools/cache"
 
+	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
@@ -59,6 +65,65 @@ func TestBaselineFreeBlock(t *testing.T) {
 	} {
 		if got, ok := freeBlock(records, tc.pods, tc.nodes); got != tc.want || ok != (tc.want != nodeBlock{}) {
 			t.Errorf("%s: freeBlock = %v, %v, want %v", tc.name, got, ok, tc.want)
+		}
+	}
+}
+
+// inventory is an Ownerships of fixed records.
+type inventory []v1alpha1.EndpointOwnership
+
+func (i inventory) List(context.Context, metav1.ListOptions) (*v1alpha1.EndpointOwnershipList, error) {
+	return &v1alpha1.EndpointOwnershipList{Items: i}, nil
+}
+
+// The baseline controller gives each relay a block of its own, across the
+// managed namespaces, and admits none without a block.
+func TestBaselineRelays(t *testing.T) {
+	block := func(name string) v1alpha1.BlockEntry { return v1alpha1.BlockEntry{Name: name, Authority: "baseline"} }
+	other := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "relay-9", Namespace: "voip-ns2", Annotations: map[string]string{blockAnnotation: "a1"}}}
+	c := cluster(ledger(nil), other)
+	r := NewRelays(c, relaysOf(map[string]string{"relay-1": "worker-a", "relay-2": "worker-a,worker-b", "relay-3": "worker-a"}), images, new(events).warn, quiet)
+	r.Records = inventory{record("worker-a", block("a1"), block("a2")), record("worker-b", block("b1"))}
+	r.pods = map[string]cache.Store{"voip-ns2": nil} // the other managed namespace
+	err := r.sync(t.Context(), "voip-ns1")
+	if err == nil || !strings.Contains(err.Error(), "relay relay-3: no block is free") {
+		t.Errorf("sync = %v, want no block for relay-3", err)
+	}
+	if l := ledgerData(t, c); len(l) != 3 {
+		t.Errorf("ledger %q, want the marker, relay-1 and relay-2", l)
+	}
+	grants := map[string]bool{}
+	for name, want := range map[string]nodeBlock{"relay-1": {"worker-a", "a2"}, "relay-2": {"worker-b", "b1"}} {
+		p, err := c.CoreV1().Pods("voip-ns1").Get(t.Context(), name, metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		grant := p.Annotations[grantAnnotation]
+		if got := (nodeBlock{p.Labels[nodeLabel], p.Annotations[blockAnnotation]}); got != want || files.ValidUID(grant) != nil || grants[grant] {
+			t.Errorf("%s has %v and grant %q, want %v and a UUID of its own", name, got, grant, want)
+		}
+		grants[grant] = true
+		if got := nodesOf(t, p); !reflect.DeepEqual(got, []string{want.node}) {
+			t.Errorf("%s may run on %q, want %s", name, got, want.node)
+		}
+		relay := p.Spec.Containers[0]
+		if g := p.Spec.SchedulingGates; len(g) != 1 || g[0].Name != grantGate || p.Spec.ResourceClaims != nil || relay.Resources.Claims != nil {
+			t.Errorf("%s has gates %v and claims %v, %v, want one gate and no claim", name, g, p.Spec.ResourceClaims, relay.Resources.Claims)
+		}
+		// The relay gets the two directories that a claim's CDI spec mounts.
+		got := map[string]string{}
+		for _, m := range relay.VolumeMounts {
+			for _, v := range p.Spec.Volumes {
+				if v.Name == m.Name && v.HostPath != nil && *v.HostPath.Type == corev1.HostPathDirectory {
+					got[v.HostPath.Path] = m.MountPath
+					if m.ReadOnly != (m.MountPath == files.MountDir) {
+						t.Errorf("%s mounts %s read-only: %v", name, m.MountPath, m.ReadOnly)
+					}
+				}
+			}
+		}
+		if want := map[string]string{path.Join(files.ClaimsDir, grant): files.MountDir, path.Join(files.JournalDir, grant): files.JournalDir}; !reflect.DeepEqual(got, want) {
+			t.Errorf("%s mounts %v, want %v", name, got, want)
 		}
 	}
 }

@@ -60,6 +60,8 @@ type RelayObjects interface {
 type Relays struct {
 	// StartDeadline, if not 0, is how long a bound relay Pod may stay unprepared (D12).
 	StartDeadline time.Duration
+	// Records lists the blocks that the baseline build chooses from.
+	Records Ownerships
 	// MaxStarts, if not 0, is how many Pods a Relay gets before an abort stops it.
 	MaxStarts int
 
@@ -367,6 +369,11 @@ func (r *Relays) admit(ctx context.Context, l *corev1.ConfigMap, hasTemplate boo
 		if v, ok := l.Data[name]; ok && v != createRefused {
 			continue
 		}
+		place, err := r.place(ctx, l.Namespace, relays[name])
+		if err != nil {
+			failed = append(failed, fmt.Errorf("relay %s: %w", name, err))
+			continue
+		}
 		// After an upgrade that changes these rules, the ledger refuses a
 		// name from the old controller, whose Create they would refuse.
 		next := l
@@ -388,7 +395,9 @@ func (r *Relays) admit(ctx context.Context, l *corev1.ConfigMap, hasTemplate boo
 		}
 		l = written
 		key := l.Namespace + "/" + name
-		r.admitted[key] = r.pod.pod(l.Namespace, name, relays[name], string(l.UID)+"/"+l.ResourceVersion)
+		pod := r.pod.pod(l.Namespace, name, relays[name], string(l.UID)+"/"+l.ResourceVersion)
+		place(pod)
+		r.admitted[key] = pod
 		failed = append(failed, r.create(actx, key))
 	}
 	return l, errors.Join(failed...)

@@ -244,7 +244,7 @@ func run(args []string, stderr io.Writer) int {
 	}
 	if managed != nil {
 		relays := controller.NewRelays(cl.kc, cl.relays, relay, cl.c.Warn, log)
-		relays.StartDeadline, relays.MaxStarts = *startDeadline, *maxStarts
+		relays.StartDeadline, relays.MaxStarts, relays.Records = *startDeadline, *maxStarts, cl.owners
 		wait, err := relays.Start(ctx, managed)
 		if err != nil {
 			warn(err)
