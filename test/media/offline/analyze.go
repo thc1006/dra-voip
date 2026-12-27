@@ -132,7 +132,7 @@ func Analyze(in Input) (Result, error) {
 			h.play, h.own, err = playFiles(in.Topology, in.Item, d.From, d.To, c, r.Seed.Value, g0a.OracleTone(in.Oracle))
 			// A run with an injection has no PASS over the whole call.
 			if err == nil && len(r.Injections) == 0 && (in.Item.Declared == "pass" || in.Item.Declared == "fail") {
-				am, ajs, x := audio(d, h, in.Oracle, bd, connects[d.CallID].UnixNano(), byes[d.CallID].UnixNano(), to.Tone, from.Tone, in.Item.Declared == "pass")
+				am, ajs, x := audio(d, h, in.Oracle, bd, spans[d.CallID], open[d.CallID], to.Tone, from.Tone, in.Item.Declared == "pass")
 				m.Frames, m.Coverage, m.Mix = am.Frames, am.Coverage, am.Mix
 				mix = cmp.Or(mix, x)
 				js = append(js, ajs...)

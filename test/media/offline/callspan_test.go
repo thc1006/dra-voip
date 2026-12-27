@@ -39,29 +39,55 @@ import (
 
 // TestAnalyzeOpenCall judges ua-a's media toward ua-b in a call of 6 s
 // whose capture may lack the ACK. What needs the start of the call is void;
-// RTP at a wrong address's UA still fails.
+// RTP at a wrong address's UA and a tone that should not be there still
+// fail.
 func TestAnalyzeOpenCall(t *testing.T) {
 	p, _, err := oracle.Load("../oracle/testdata/oracle-v1.json")
 	if err != nil {
 		t.Fatal(err)
 	}
+	m01 := baseline.Item{CaseID: "M01", Declared: "pass"}
 	wrongIP := baseline.Item{CaseID: "M20", Variant: "wrong-advertised-ip", Declared: "negative"}
 	const input = " void observation-requirement/input"
 	const gaps = "capture-completeness void observation-requirement/capture-continuity"
+	const short = "pass fail acceptance-limit/p-percent"
+	void := []string{gaps, "pass" + input, "own-frequency" + input, "crosstalk" + input}
+	echo := []string{gaps, short, "own-frequency fail content/own-frequency", "crosstalk" + input}
 	leak := []string{"negative-arrival fail acceptance-limit/d-dir", "negative-audio fail content/negative-audio"}
 	for _, tc := range []struct {
 		name  string
 		item  baseline.Item
 		hears string // whose tone ua-b gets
 		lacks string
-		want  []string
+		// The recording is silent from and to these seconds.
+		silent [2]int
+		want   []string
 	}{
-		{"wrong address", wrongIP, "", "", []string{"negative-arrival holds", "negative-audio" + input, "sender-evidence holds"}},
-		{"wrong address, no ACK", wrongIP, "", "ACK", []string{"negative-audio" + input, "sender-evidence" + input, gaps}},
-		{"leak", wrongIP, "ua-a", "", append(slices.Clone(leak), "sender-evidence holds")},
-		{"leak, no ACK", wrongIP, "ua-a", "ACK", append(slices.Clone(leak), "sender-evidence"+input, gaps)},
+		{"M01", m01, "ua-a", "", [2]int{}, []string{"pass holds", "own-frequency holds", "crosstalk holds"}},
+		{"M01, no ACK", m01, "ua-a", "ACK", [2]int{}, void},
+		{"silent from 3 s", m01, "ua-a", "", [2]int{3, 7}, []string{short, "own-frequency holds", "crosstalk holds"}},
+		{"silent from 3 s, no ACK", m01, "ua-a", "ACK", [2]int{3, 7}, []string{gaps, short, "own-frequency" + input, "crosstalk" + input}},
+		{"silent up to 3 s", m01, "ua-a", "", [2]int{0, 3}, []string{short, "own-frequency holds", "crosstalk holds"}},
+		{"silent up to 3 s, no ACK", m01, "ua-a", "ACK", [2]int{0, 3}, void},
+		{"echo", m01, "ua-b", "", [2]int{}, []string{short, "own-frequency fail content/own-frequency", "crosstalk holds"}},
+		{"echo, no ACK", m01, "ua-b", "ACK", [2]int{}, echo},
+		{"wrong address", wrongIP, "", "", [2]int{}, []string{"negative-arrival holds", "negative-audio" + input, "sender-evidence holds"}},
+		{"wrong address, no ACK", wrongIP, "", "ACK", [2]int{}, []string{"negative-audio" + input, "sender-evidence" + input, gaps}},
+		{"leak", wrongIP, "ua-a", "", [2]int{}, append(slices.Clone(leak), "sender-evidence holds")},
+		{"leak, no ACK", wrongIP, "ua-a", "ACK", [2]int{}, append(slices.Clone(leak), "sender-evidence"+input, gaps)},
 	} {
 		in := openCall(t, p, tc.hears, tc.lacks)
+		if tc.silent != [2]int{} {
+			name := filepath.Join(in.Dir, "ua-b", "out", "rec.wav")
+			_, s, err := wav.Read(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			clear(s[tc.silent[0]*8000 : min(tc.silent[1]*8000, len(s))])
+			if err := wav.Write(name, 8000, s); err != nil {
+				t.Fatal(err)
+			}
+		}
 		in.Oracle, in.Item = p, tc.item
 		res, err := Analyze(in)
 		if err != nil {

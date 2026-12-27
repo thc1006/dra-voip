@@ -79,13 +79,15 @@ func (h heard) cite(j judge.Judgment) judge.Judgment {
 }
 
 // audio places h's packets in its recording and judges PASS, the
-// receiver's own tone (own) and the crosstalk over the PASS window of a
-// call that connected at connect and saw its first BYE at bye, ns on the
-// main time line; peer indexes the sender's tone. A clean call must
-// also match frame for frame. Without a play file the stream maps to, or
-// without anchors, nothing is placed and the three are void. A play file
-// with a mix also gives where its third tone came in, if found.
-func audio(d judge.Direction, h heard, p oracle.Params, b oracle.Batch, connect, bye int64, own, peer int, clean bool) (analysis.Direction, []judge.Judgment, *judge.Mix) {
+// receiver's own tone (own) and the crosstalk over the PASS window of
+// call, on the main time line; peer indexes the sender's tone. If open
+// says why the start of the call is not known, nothing holds: a tone that
+// should not be there still fails, and so does PASS if the peer's tone
+// falls short from every start. A clean call must also match frame for
+// frame. Without a play file the stream maps to, or without anchors,
+// nothing is placed and the three are void. A play file with a mix also
+// gives where its third tone came in, if found.
+func audio(d judge.Direction, h heard, p oracle.Params, b oracle.Batch, call judge.Interval, open []string, own, peer int, clean bool) (analysis.Direction, []judge.Judgment, *judge.Mix) {
 	m := analysis.Direction{Direction: d}
 	void := func(reasons ...string) []judge.Judgment {
 		var out []judge.Judgment
@@ -105,7 +107,7 @@ func audio(d judge.Direction, h heard, p oracle.Params, b oracle.Batch, connect,
 		return m, void(judge.ObservationMarkers.Reason("the stream maps to no play file: " + err.Error())), nil
 	}
 	n := int64(len(h.wav))
-	w, ok := judge.PassWindow(h.r, connect, bye, h.clk.EpsilonRel, n)
+	w, ok := judge.PassWindow(h.r, call.From.UnixNano(), call.To.UnixNano(), h.clk.EpsilonRel, n)
 	if !ok {
 		return m, void(anchorVoids[h.r.Void].Reason(h.r.Void)), nil
 	}
@@ -117,8 +119,12 @@ func audio(d judge.Direction, h heard, p oracle.Params, b oracle.Batch, connect,
 	res := grid.Pass(grid.Span{From: w.From, To: w.To}, cells, levels, Roles(p, peer), th,
 		grid.Coverage{MinCells: p.Counts.MinCells, CMin: p.Coverage.CMin, GMax: int64(p.Coverage.GMaxMs * 8)}, b.P)
 	m.Coverage = analysis.CoverageOf(res)
-	js := judge.Audio(d, d.To+"-wav", judge.CallInterval(time.Unix(0, connect), time.Unix(0, bye)), res, own, nil)
+	js := judge.Audio(d, d.To+"-wav", call, res, own, nil)
+	reached := reaches(cells, levels, peer, th.CellDb, b.P)
 	for i := range js {
+		if open != nil && (js[i].Result == judge.Holds || js[i].Kind == judge.Pass && reached) {
+			js[i].Result, js[i].Reasons = judge.Void, slices.Clone(open)
+		}
 		js[i] = h.cite(js[i])
 	}
 	if clean {
@@ -145,6 +151,26 @@ func audio(d judge.Direction, h heard, p oracle.Params, b oracle.Batch, connect,
 		}
 	}
 	return m, js, mix
+}
+
+// reaches reports whether the peer's tone is in at least the fraction p of
+// the participating cells from one of them to the last. As in grid.Pass, a
+// smaller fraction falls short however few the cells are.
+func reaches(cells []grid.Cell, l grid.Levels, peer int, cellDb, p float64) bool {
+	var n, with float64
+	for i, c := range slices.Backward(cells) {
+		if !c.Participates {
+			continue
+		}
+		n++
+		if l.Cells[i][peer] >= cellDb {
+			with++
+		}
+		if with >= p*n {
+			return true
+		}
+	}
+	return false
 }
 
 // cleanMismatch returns the packets of a clean call that h's recording

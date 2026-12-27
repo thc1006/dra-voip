@@ -24,6 +24,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -475,6 +476,36 @@ func TestJudgeFormalNoKamailio(t *testing.T) {
 	r, err = JudgeFormal(dir, oracle.Params{}, []runjson.Judgment{drained}, files, nil)
 	if err != nil || r.Verdict.Value != "FAIL" {
 		t.Errorf("without the record, not drained: verdict %+v, %v; want FAIL", r.Verdict, err)
+	}
+}
+
+// A run of M01 is INVALID when the analyzer voids the checks of its
+// recording, and still fails on a tone that should not be there.
+func TestJudgeFormalNoACK(t *testing.T) {
+	for _, want := range []runjson.VerdictValue{"INVALID", "FAIL"} {
+		dir := formalDir(t, "", "{}", 0)
+		name := filepath.Join(dir, "run.json")
+		b, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, name, regexp.MustCompile(`"connectAt": "[^"]*"`).ReplaceAllString(string(b), `"connectAt": null`))
+		analyzeRun = func(in offline.Input) (offline.Result, error) {
+			s := seen(m01Kinds...)
+			for i := range s.Judgments {
+				j := &s.Judgments[i]
+				if slices.Contains([]judge.Kind{judge.Pass, judge.OwnFrequency, judge.Crosstalk}, j.Kind) {
+					j.Result, j.Reasons = judge.Void, []string{judge.ObservationInput.Reason("no ACK")}
+				}
+				if want == "FAIL" && j.Kind == judge.OwnFrequency {
+					j.Result, j.Reasons = judge.Fail, []string{judge.Content(j.Kind).Reason("own tone")}
+				}
+			}
+			return offline.Result{Seen: s}, analysis.Write(in.Dir, analysis.Analysis{RunID: "r"})
+		}
+		if r, err := JudgeFormal(dir, oracle.Params{}, nil, nil, nil); err != nil || r.Verdict.Value != want {
+			t.Errorf("no ACK: %+v, %v; want %s", r.Verdict, err, want)
+		}
 	}
 }
 
