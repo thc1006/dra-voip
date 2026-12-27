@@ -66,19 +66,17 @@ func Analyze(in Input) (Result, error) {
 		a.Judgments = append(a.Judgments, forked(r, in, c, pts, sight)...)
 	}
 	connects, byes := map[string]time.Time{}, map[string]time.Time{}
+	spans, open := map[string]judge.Interval{}, map[string][]string{}
 	for _, c := range cs {
 		if len(pts) > 0 {
 			var start time.Time
 			start, connects[c.CallID], byes[c.CallID], _ = g0a.CallTimes(pts[0].udps, in.Topology, g0a.Call{Caller: c.From, Callee: c.To, Duration: call.Duration})
+			spans[c.CallID], open[c.CallID] = callSpan(start, connects[c.CallID], byes[c.CallID])
 			relay, _ := in.Topology.Relay(in.Topology.Sets[c.From])
 			p := sight.point(relay.Name)
 			a.Judgments = append(a.Judgments, in.byPick(c.From, queried(in.Dir, []judge.Direction{c}, legs, sight.legs[p], p, in.Item.Query))...)
 			if l, ok := legs[c.CallID]; ok && in.Item.CaseID == "M01" {
-				span := judge.CallInterval(connects[c.CallID], byes[c.CallID])
-				if span.From.IsZero() { // the capture has no ACK
-					span.From = start
-				}
-				a.Judgments = append(a.Judgments, in.byPick(c.From, everyLeg(c, l.Legs, pts, judge.Point{ID: p, Health: pointHealth(r.CaptureHealth, p), Need: span}))...)
+				a.Judgments = append(a.Judgments, in.byPick(c.From, everyLeg(c, l.Legs, pts, judge.Point{ID: p, Health: pointHealth(r.CaptureHealth, p), Need: spans[c.CallID]}))...)
 			}
 		}
 	}
@@ -96,7 +94,7 @@ func Analyze(in Input) (Result, error) {
 			evs = in.eventsByPick(r.Injections, c.From, events(r.Injections, c, l.Legs, relay.Name, sight, bc, rules, call))
 			evs = append(evs, in.byPick(c.From, negative(r.Injections, r.CaptureHealth, c, l.Legs, relay.Name, sight, bc, call.To))...)
 			if wrong {
-				evs = append(evs, wrongIP(in.Dir, c, l.Legs, r.CaptureHealth, sight, bc, call)...)
+				evs = append(evs, wrongIP(in.Dir, c, l.Legs, r.CaptureHealth, sight, bc, spans[c.CallID], open[c.CallID])...)
 			}
 		}
 	}
@@ -168,7 +166,7 @@ func Analyze(in Input) (Result, error) {
 				js = append(js, in.byPick(c.Caller, negativeAudio(d, h, in.Oracle, bd, span, inj.Kind, dDir, byes[d.CallID], from.Tone))...)
 			}
 			if wrong && d.CallID == cs[0].CallID {
-				js = append(js, negativeWhole(d, h, in.Oracle, bd, judge.Interval{From: connects[d.CallID], To: byes[d.CallID]}, from.Tone)...)
+				js = append(js, negativeWhole(d, h, in.Oracle, bd, spans[d.CallID], from.Tone)...)
 			}
 			if in.Item.Declared == "condition" {
 				var jb *runjson.JBDelay
@@ -204,6 +202,15 @@ func Analyze(in Input) (Result, error) {
 	s := baseline.Seen{Judgments: a.Judgments, Premises: ps, Missed: missed, Mix: mix}
 	o, why := baseline.Outcome(in.Item, s)
 	return Result{a, s, o, why}, nil
+}
+
+// callSpan returns a call's span, from connect to bye. Without a connect
+// it starts at the call's INVITE, at start, and open says why.
+func callSpan(start, connect, bye time.Time) (span judge.Interval, open []string) {
+	if connect.IsZero() {
+		open = append(open, judge.ObservationInput.Reason("the capture has no ACK, so the start of the call is not known"))
+	}
+	return judge.CallInterval(cmp.Or(connect, start), bye), open
 }
 
 // netemBatch returns b with the delay in.Netem gives the receiver of each

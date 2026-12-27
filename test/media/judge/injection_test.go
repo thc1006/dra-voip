@@ -107,10 +107,21 @@ func TestInjectionFinishedAt(t *testing.T) {
 	if j := judge.InjectionEvent(dir, f, injRules, callSpan); !slices.Equal(keys(j), []string{"observation-requirement/finished-at"}) {
 		t.Errorf("no FinishedAt: %q, want finished-at", j.Reasons)
 	}
+	noStart := judge.Interval{To: callSpan.To}
+	if j := judge.InjectionEvent(dir, stopFacts, injRules, noStart); j.Result != judge.Void || !slices.Equal(keys(j), []string{"observation-requirement/input"}) {
+		t.Errorf("no known start of the call: %s %q, want void for input", j.Result, j.Reasons)
+	}
 	g0b := injRules
 	g0b.FinishedAt = false
 	if j := judge.InjectionEvent(dir, f, g0b, callSpan); j.Result != judge.Holds {
 		t.Errorf("no FinishedAt in G0b: %s %q, want holds", j.Result, j.Reasons)
+	}
+	if j := judge.InjectionEvent(dir, stopFacts, g0b, noStart); j.Result != judge.Holds {
+		t.Errorf("no known start of the call in G0b: %s %q, want holds", j.Result, j.Reasons)
+	}
+	f.Finished = &judge.Finished{At: msAt(8005), StartedAt: sec(0.5), ExitCode: -1}
+	if j := judge.InjectionEvent(dir, f, injRules, noStart); j.Result != judge.InjectionInvalid {
+		t.Errorf("exit code -1, no known start of the call: %s %q, want injection-invalid", j.Result, j.Reasons)
 	}
 }
 
