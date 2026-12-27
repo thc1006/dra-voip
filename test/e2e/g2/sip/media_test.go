@@ -416,3 +416,84 @@ func TestReadLost(t *testing.T) {
 		}
 	}
 }
+
+func TestHolds(t *testing.T) {
+	t0 := time.Date(2026, 12, 19, 4, 0, 0, 0, time.UTC)
+	a, b, proxy := netip.MustParseAddrPort("10.89.0.221:5060"), netip.MustParseAddrPort("10.89.0.223:5060"), netip.MustParseAddrPort("10.89.0.222:5060")
+	// msg is a message that src sent ms after t0, with the direction sent,
+	// and that reached dst with got.
+	msg := func(ms int, src, dst netip.AddrPort, start string, cseq int, sent, got string) []capture.UDP {
+		at := t0.Add(time.Duration(ms) * time.Millisecond)
+		text := func(dir string) []byte {
+			return fmt.Appendf(nil, "%s\r\nCall-ID: c\r\nCSeq: %d INVITE\r\nContent-Type: application/sdp\r\n\r\nv=0\r\nc=IN IP4 10.89.0.1\r\nm=audio 4000 RTP/AVP 0\r\na=%s\r\n", start, cseq, dir)
+		}
+		return []capture.UDP{{At: at, Src: src, Dst: proxy, Payload: text(sent)}, {At: at, Src: proxy, Dst: dst, Payload: text(got)}}
+	}
+	const invite, ok = "INVITE sip:ua SIP/2.0", "SIP/2.0 200 OK"
+	ask := func(ms, cseq int, dir string) []capture.UDP { return msg(ms, a, b, invite, cseq, dir, dir) }
+	answer := func(ms, cseq int, dir string) []capture.UDP { return msg(ms, b, a, ok, cseq, dir, dir) }
+	// late has the message b arrive d ms after it was sent.
+	late := func(b []capture.UDP, d int) []capture.UDP {
+		b[1].At = b[1].At.Add(time.Duration(d) * time.Millisecond)
+		return b
+	}
+	hold, held := ask(100, 2, "inactive"), answer(110, 2, "inactive")
+	resume, resumed := ask(900, 3, "sendrecv"), answer(910, 3, "sendrecv")
+	bad := ask(900, 3, "sendrecv")
+	bad[1].Payload = bytes.Replace(bad[1].Payload, []byte("IN IP4"), []byte("IN IP6"), 1)
+	badSent := capture.UDP{At: bad[0].At, Src: a, Dst: proxy, Payload: bad[1].Payload}
+	other := msg(905, a, b, invite, 3, "sendrecv", "inactive")[1:]
+	other[0].Payload = bytes.Replace(other[0].Payload, []byte("Call-ID: c"), []byte("Call-ID: d"), 1)
+	for _, c := range []struct {
+		name   string
+		bridge [][]capture.UDP
+		a, b   string // the holds of each UA
+	}{
+		{"a hold", [][]capture.UDP{hold, held, resume, resumed}, "110-910", "100-900"},
+		{"its messages came again", [][]capture.UDP{hold, held, ask(600, 2, "inactive"), answer(610, 2, "inactive"), resume, resumed}, "110-910", "100-900"},
+		{"they came again after the resume", [][]capture.UDP{hold, held, resume, resumed, ask(950, 2, "inactive"), answer(960, 2, "inactive"), ask(1900, 4, "sendrecv"), answer(1910, 4, "sendrecv")},
+			"110-910", "100-900"},
+		{"two messages asked for the hold", [][]capture.UDP{hold, held, ask(500, 5, "inactive"), answer(510, 5, "inactive"), resume, resumed}, "110-910", "100-900"},
+		{"a hold that is not planned", [][]capture.UDP{ask(100, 7, "inactive"), answer(110, 7, "inactive"), resume, resumed}, "", ""},
+		{"no resume", [][]capture.UDP{hold, held}, "", ""},
+		{"a resume after the judged time", [][]capture.UDP{hold, held, ask(5000, 3, "sendrecv"), answer(5010, 3, "sendrecv")}, "", ""},
+		{"the planned INVITE asked for no hold", [][]capture.UDP{ask(100, 2, "sendrecv"), answer(110, 2, "sendrecv"), resume, resumed}, "", ""},
+		{"the offer changed on its way", [][]capture.UDP{msg(100, a, b, invite, 2, "sendonly", "inactive"), held, resume, resumed}, "", ""},
+		{"the answer changed on its way", [][]capture.UDP{hold, msg(110, b, a, ok, 2, "recvonly", "inactive"), resume, resumed}, "", "100-900"},
+		{"the hold took 200 ms to arrive", [][]capture.UDP{late(ask(100, 2, "inactive"), 200), answer(310, 2, "inactive"), resume, resumed}, "310-910", "300-900"},
+		{"the capture lacks the hold as it was sent", [][]capture.UDP{hold[1:], held, resume, resumed}, "", ""},
+		{"the capture lacks the offer", [][]capture.UDP{held, resume, resumed}, "", ""},
+		{"ua-b's own hold with that number", [][]capture.UDP{msg(100, b, a, invite, 2, "inactive", "inactive"), msg(110, a, b, ok, 2, "inactive", "inactive"),
+			msg(900, b, a, invite, 3, "sendrecv", "sendrecv"), msg(910, a, b, ok, 3, "sendrecv", "sendrecv")}, "", ""},
+		{"a resume that took 300 ms", [][]capture.UDP{hold, held, late(ask(900, 3, "sendrecv"), 300), answer(1210, 3, "sendrecv")}, "110-1210", "100-900"},
+		{"a resume that took 301 ms", [][]capture.UDP{hold, held, late(ask(900, 3, "sendrecv"), 301), answer(1210, 3, "sendrecv")}, "110-1210", "100-900"},
+		{"a resume that did not arrive", [][]capture.UDP{hold, held, resume[:1]}, "", "100-900"},
+		{"a resume that did not arrive, and one that did", [][]capture.UDP{hold, held, ask(500, 3, "sendrecv")[:1], ask(900, 4, "sendrecv"), answer(910, 4, "sendrecv")},
+			"110-910", "100-500"},
+		{"a resume that changed on its way, and one that did not", [][]capture.UDP{hold, held, msg(500, a, b, invite, 3, "sendrecv", "inactive"), answer(510, 3, "inactive"),
+			ask(900, 4, "sendrecv"), answer(910, 4, "sendrecv")}, "", "100-500"},
+		{"a resume that arrived unreadable", [][]capture.UDP{hold, held, bad, resumed}, "110-910", "100-900"},
+		{"an SDP in the hold that cannot be read", [][]capture.UDP{hold, held, {{At: bad[1].At, Dst: b, Payload: bad[1].Payload}}, ask(950, 4, "sendrecv"), answer(960, 4, "sendrecv")}, "110-960", ""},
+		{"a refresh of the hold that arrived as a resume", [][]capture.UDP{hold, held, msg(500, a, b, invite, 3, "inactive", "sendrecv"), ask(900, 4, "sendrecv"), answer(910, 4, "sendrecv")}, "110-910", ""},
+		{"a resume that was sent before the hold arrived", [][]capture.UDP{late(ask(100, 2, "inactive"), 200), late(ask(200, 3, "sendrecv"), 200)}, "", ""},
+		{"a resume of another call with that number", [][]capture.UDP{hold, held, other, resume, resumed}, "110-910", "100-900"},
+		{"a resume that was sent unreadable", [][]capture.UDP{hold, held, {badSent, resume[1]}, resumed}, "110-910", ""},
+		{"the capture lacks the resume as it was sent", [][]capture.UDP{hold, held, resume[1:], resumed}, "110-910", ""},
+	} {
+		for _, w := range []Way{{Sender: "ua-a", Peer: "ua-b", SIP: a, PeerSIP: b}, {Sender: "ua-b", Peer: "ua-a", SIP: b, PeerSIP: a}} {
+			w.Call, w.Holds, w.Bridge = "c", []uint32{2, 5}, slices.Concat(c.bridge...)
+			slices.SortStableFunc(w.Bridge, func(x, y capture.UDP) int { return x.At.Compare(y.At) })
+			var got []string
+			for _, h := range w.holds(t0.Add(3 * time.Second)) {
+				got = append(got, fmt.Sprintf("%d-%d", h.from.Sub(t0).Milliseconds(), h.to.Sub(t0).Milliseconds()))
+			}
+			want := c.a
+			if w.Sender == "ua-b" {
+				want = c.b
+			}
+			if strings.Join(got, " ") != want {
+				t.Errorf("%s: %s has the holds %q, want %q", c.name, w.Sender, got, want)
+			}
+		}
+	}
+}

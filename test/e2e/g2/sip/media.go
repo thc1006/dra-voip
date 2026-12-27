@@ -143,28 +143,104 @@ type Way struct {
 	Sender, Peer string
 	SIP, PeerSIP netip.AddrPort // of Sender and Peer
 	Call         string         // the Call-ID
+	Holds        []uint32       // CSeqs of ua-a's INVITEs that plan a hold
 	Up, Down     netip.AddrPort
 	Bridge       []capture.UDP
 	Lost         string        // why the capture is not whole, or ""
 	Bound        time.Duration // the most the relay may take, or 0 if unknown
+	held         []gap         // the planned holds, which Gaps sets
 }
 
 // Gaps judges the gaps of more than MaxGap in what the relay sent from
 // from to to, and in in, the receiving UA's log, from from to end, where
 // the log ends. Each counts: a late read can shorten the relay's gap in
-// the log.
+// the log. The time of a planned hold is not judged.
 func (w Way) Gaps(in []Packet, from, end, to time.Time) (fails, voids []string) {
-	fails, voids = w.relayGaps(in, from, to)
-	logFails, logVoids := w.logGaps(in, from, end)
-	return append(fails, logFails...), append(voids, logVoids...)
+	w.held = w.holds(to)
+	known := w.Up.IsValid() && w.Down.IsValid()
+	if !known {
+		voids = append(voids, "the relay's address is not known")
+	}
+	for _, h := range append(slices.Clone(w.held), gap{to, to}) {
+		if from.Before(h.from) {
+			if known {
+				f, v := w.relayGaps(in, from, h.from)
+				fails, voids = append(fails, f...), append(voids, v...)
+			}
+			if end.Before(h.from) {
+				h.from = end
+			}
+			f, v := w.logGaps(in, from, h.from)
+			fails, voids = append(fails, f...), append(voids, v...)
+		}
+		if h.to.After(from) {
+			from = h.to
+		}
+	}
+	return fails, voids
+}
+
+// sdpID tells a message with an SDP from another of the same call.
+func sdpID(m sipmsg.Message) string { return fmt.Sprint(m.Status, m.CSeqNum, m.CSeqMethod) }
+
+// holds returns the planned holds of the sender before to: from when it
+// got the SDP that asked for one to when the peer first sent one that did
+// not, the resume. A hold with an SDP that the capture does not show
+// whole, or that changed on its way, is left out. A message that came
+// again does not count.
+func (w Way) holds(to time.Time) (hs []gap) {
+	var from time.Time
+	came := map[bool]map[string]bool{true: {}, false: {}}
+	for _, u := range w.Bridge {
+		peer := u.Src == w.PeerSIP
+		if !peer && u.Dst != w.SIP || !u.At.Before(to) {
+			continue
+		}
+		m, err := sipmsg.Parse(u.Payload)
+		if err != nil || m.CallID != w.Call || !hasSDP(m) || w.refused(m) {
+			continue
+		}
+		k := sdpID(m)
+		if came[peer][k] {
+			continue
+		}
+		came[peer][k] = true
+		got, stop, err := media(m)
+		switch {
+		case from.IsZero():
+			if !peer && stop && w.planned(m) && w.unchanged(m, got, u.At) {
+				from = u.At
+			}
+		case peer && err == nil && !stop:
+			hs, from = append(hs, gap{from, u.At}), time.Time{}
+		case !peer && !stop || !w.unchanged(m, got, u.At):
+			from = time.Time{}
+		}
+	}
+	return hs
+}
+
+// planned reports whether m, which the sender got, is a planned INVITE of
+// ua-a or the answer to one.
+func (w Way) planned(m sipmsg.Message) bool {
+	return m.CSeqMethod == "INVITE" && slices.Contains(w.Holds, m.CSeqNum) && m.IsRequest == (w.Sender != "ua-a")
+}
+
+// unchanged reports whether the peer had sent m with the direction got
+// and, if m is an answer, the offer reached the peer as it was sent.
+func (w Way) unchanged(m sipmsg.Message, got string, at time.Time) bool {
+	p, ok := w.seen(m, m.Status, at, func(u capture.UDP) bool { return u.Src == w.PeerSIP })
+	sent, _, _ := media(p)
+	if !ok || sent != got {
+		return false
+	}
+	offer, reached := w.offer(m, at)
+	return m.IsRequest || offer != "" && offer == reached
 }
 
 // relayGaps fails each gap in what the relay sent, unless the sender sent
 // nothing either, untold, or the capture is not whole; the gap is then void.
 func (w Way) relayGaps(in []Packet, from, to time.Time) (fails, voids []string) {
-	if !w.Up.IsValid() || !w.Down.IsValid() {
-		return nil, []string{"the relay's address is not known"}
-	}
 	up, down := w.packets(w.Up), w.packets(w.Down)
 	relayed := sent(down)
 	for _, g := range gaps(down, from, to) {
@@ -288,6 +364,9 @@ func (w Way) told(p gap) (told, note string) {
 		}
 		if !u.At.After(p.from) {
 			told, note = "", ""
+		}
+		if slices.ContainsFunc(w.held, func(h gap) bool { return h.from.Equal(u.At) }) {
+			continue
 		}
 		name := cmp.Or(m.Method, fmt.Sprintf("%d to %s", m.Status, m.CSeqMethod))
 		got, stop, err := media(m)
