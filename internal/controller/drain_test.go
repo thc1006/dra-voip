@@ -214,7 +214,7 @@ func TestDrainWritesSet(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			d, _, epochs, sets := newDrainer(c.phase, func(s *v1alpha1.SetAuthoritySpec) { *s = c.set })
 			kc := fake.NewClientset(readyPod(), workerA(corev1.ConditionTrue)).CoreV1()
-			r := &Registrar{Epochs: epochs, Sets: sets, Pods: kc, Nodes: kc, Namespaces: []string{"voip-ns1"}, Log: d.Log}
+			r := &Registrar{Owners: ownedBy("worker-a"), Epochs: epochs, Sets: sets, Pods: kc, Nodes: kc, Namespaces: []string{"voip-ns1"}, Log: d.Log}
 			want := registered(5, c.revision)
 			want.Drained = true
 			for range 2 {
@@ -353,7 +353,7 @@ func TestDrainRequestDeleted(t *testing.T) {
 			sa := sets.sets["set-7"]
 			sa.Status = v1alpha1.SetAuthorityStatus{Term: sa.Spec.Term, Revision: sa.Spec.Revision, ReadBack: "Matched"}
 			kc := fake.NewClientset(readyPod(), workerA(corev1.ConditionTrue)).CoreV1()
-			r := &Registrar{Epochs: epochs, Sets: sets, Pods: kc, Nodes: kc, Namespaces: []string{"voip-ns1"}, Log: d.Log}
+			r := &Registrar{Owners: ownedBy("worker-a"), Epochs: epochs, Sets: sets, Pods: kc, Nodes: kc, Namespaces: []string{"voip-ns1"}, Log: d.Log}
 			for range 2 {
 				d.sync(t.Context(), 5)
 				r.sync(t.Context(), 5)
@@ -1161,7 +1161,7 @@ func TestDrainEndCallsNextEpoch(t *testing.T) {
 	})
 	reqs.items[0].Spec.EndCalls = 1
 	kc := fake.NewClientset(readyPod(), workerA(corev1.ConditionTrue)).CoreV1()
-	r := &Registrar{Epochs: epochs, Sets: sets, Pods: kc, Nodes: kc, Namespaces: []string{"voip-ns1"}, Log: d.Log}
+	r := &Registrar{Owners: ownedBy("worker-a"), Epochs: epochs, Sets: sets, Pods: kc, Nodes: kc, Namespaces: []string{"voip-ns1"}, Log: d.Log}
 	for range 5 {
 		r.sync(t.Context(), 5)
 		d.sync(t.Context(), 5)
@@ -1268,7 +1268,7 @@ func TestDrainForceExecutorDown(t *testing.T) {
 					t.Errorf("conditions %q, want %q", got, want)
 				}
 				kc := fake.NewClientset(readyPod(), workerA(corev1.ConditionTrue)).CoreV1()
-				r := &Registrar{Epochs: epochs, Sets: sets, Pods: kc, Nodes: kc, Namespaces: []string{"voip-ns1"}, Log: d.Log}
+				r := &Registrar{Owners: ownedBy("worker-a"), Epochs: epochs, Sets: sets, Pods: kc, Nodes: kc, Namespaces: []string{"voip-ns1"}, Log: d.Log}
 				for range 3 {
 					r.sync(t.Context(), 5)
 					d.sync(t.Context(), 5)
