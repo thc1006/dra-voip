@@ -28,6 +28,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"golang.org/x/sys/unix"
 )
 
 func TestJournal(t *testing.T) {
@@ -61,6 +63,34 @@ func TestJournal(t *testing.T) {
 	}
 	if _, err := Create(path, 4096); !errors.Is(err, fs.ErrExist) {
 		t.Errorf("second Create: %v", err)
+	}
+}
+
+// A signal that interrupts fallocate or fdatasync is no failure.
+func TestInterrupted(t *testing.T) {
+	allocates, syncs := 0, 0
+	fallocate = func(fd int, mode uint32, off, size int64) error {
+		if allocates++; allocates == 1 {
+			return unix.EINTR
+		}
+		return unix.Fallocate(fd, mode, off, size)
+	}
+	fdatasync = func(fd int) error {
+		if syncs++; syncs == 1 {
+			return unix.EINTR
+		}
+		return unix.Fdatasync(fd)
+	}
+	t.Cleanup(func() { fallocate, fdatasync = unix.Fallocate, unix.Fdatasync })
+	j, err := Create(filepath.Join(t.TempDir(), "j"), 4096)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(j.Sync(), j.Close()); err != nil {
+		t.Error(err)
+	}
+	if allocates != 2 || syncs != 2 {
+		t.Errorf("%d fallocate and %d fdatasync calls, want 2 of each", allocates, syncs)
 	}
 }
 
