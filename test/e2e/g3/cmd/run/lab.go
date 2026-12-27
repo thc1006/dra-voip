@@ -89,12 +89,17 @@ func newLabRun(root, state, stage string, c g3.Case) *labRun {
 		l.install = append(l.install, fmt.Sprintf("media-ports=%d", c.MediaPorts))
 	}
 	l.install = append(l.install, fmt.Sprintf("blocks=%d", max(c.Blocks, 1)))
+	// labcap captures on the workers that have a block.
+	captures := []string{"relay-worker-a", "relay-worker-b", "bridge"}
+	if c.BlocksOn != "" {
+		captures = []string{"relay-" + c.BlocksOn, "bridge"}
+	}
 	l.variantInstall, l.captures = make(map[string][]string), make(map[string][]string)
 	for _, v := range c.Variants {
 		l.variantInstall[v.Name] = v.Install
 		// These drivers share workerdrv.sh, which runs labcap.
 		if strings.HasPrefix(cmp.Or(v.Driver, c.LabDriver), "test/e2e/g2/") {
-			l.captures[v.Name] = []string{"relay-worker-a", "relay-worker-b", "bridge"}
+			l.captures[v.Name] = captures
 		}
 	}
 	return l

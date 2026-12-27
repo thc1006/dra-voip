@@ -443,8 +443,8 @@ echo '{"images": [{"id": "sha256:` + postgresID + `", "repoTags": ["localhost/dr
 }
 
 // labcap's captures are listed in the run, and one that is missing, was
-// not ended or lost packets voids the record. A driver outside
-// test/e2e/g2 needs none.
+// not ended or lost packets voids the record. A worker without a block has
+// none, and a driver outside test/e2e/g2 needs none.
 func TestLabLookCaptures(t *testing.T) {
 	const whole = `{"Stop": {"Signaled": true, "DropsKnown": true}}`
 	names := []string{"relay-worker-a", "relay-worker-b", "bridge"}
@@ -457,9 +457,13 @@ func TestLabLookCaptures(t *testing.T) {
 	for _, tc := range []struct {
 		name, file, content string
 		noINVITE            bool
+		blocksOn            string
 		want                string
 	}{
 		{name: "whole"},
+		{name: "no capture on worker-b, both blocks on worker-a", file: "capture/relay-worker-b.pcap", blocksOn: "worker-a"},
+		{name: "no capture on worker-a, both blocks on worker-a", file: "capture/relay-worker-a.pcap", blocksOn: "worker-a",
+			want: "relay-worker-a.pcap: no such file"},
 		{name: "no bridge", file: "capture/bridge.pcap", want: "bridge.pcap: no such file"},
 		{name: "no call on the bridge", noINVITE: true},
 		{name: "no capture on worker-b", file: "capture/relay-worker-b.pcap", want: "relay-worker-b.pcap: no such file"},
@@ -502,6 +506,7 @@ func TestLabLookCaptures(t *testing.T) {
 					}
 				}
 				t.Setenv("HOME", t.TempDir())
+				c.BlocksOn = tc.blocksOn
 				l := newLabRun(root, state, stage, c)
 				var err error
 				if l.lock, err = labctl.Lock("g3run", state); err != nil {
@@ -526,7 +531,8 @@ func TestLabLookCaptures(t *testing.T) {
 				}
 				for _, n := range names {
 					listed := slices.ContainsFunc(r.Files, func(f runjson.File) bool { return f.Path == runjson.RelPath("capture/"+n+".pcap") })
-					if err == nil && listed != (v.Driver == "") {
+					noBlock := tc.blocksOn != "" && strings.HasPrefix(n, "relay-") && n != "relay-"+tc.blocksOn
+					if err == nil && listed != (v.Driver == "" && !noBlock) {
 						t.Errorf("run.json lists %s.pcap: %t", n, listed)
 					}
 				}
