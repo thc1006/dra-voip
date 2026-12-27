@@ -15,11 +15,11 @@
 # limitations under the License.
 
 # callslib.sh has the calls of B01 and B02 on the lab, for a driver that
-# has sourced hack/lab/lib.sh and set out and stage. Scripted UAs place
+# has sourced hack/lab/lib.sh and set root, out and stage. Scripted UAs place
 # them in both arms: one call between ua-a and ua-b that runs on, and
 # probe calls between ua-c and ua-d.
 
-# shellcheck disable=SC2154 # the driver sets out and stage, lib.sh build
+# shellcheck disable=SC2154 # the driver sets root, out and stage, lib.sh build
 held='' probing=''
 
 sipcase() { "$stage/bin/sipcase" lab -ssh "$build/ssh" -sipua "$stage/bin/sipua" "$@"; }
@@ -63,6 +63,27 @@ probes_start() {
     done
   ) &
   probing=$!
+}
+
+# probes_through AFTER ARGS... returns once the probes have gone on for
+# AFTER seconds and one of them has passed through the added relay, as
+# cmd/expansion with ARGS finds it. Kamailio picks a call's relay by its
+# Call-ID, so the probes may miss that relay for a while. It gives up after
+# B02_PROBES further probes, 30 by default, or B02_LIMIT seconds, 720 by
+# default. The judge needs 30 probes, or 600 s of them, to fail a run.
+# expansion exits with 1 while a probe is under way.
+probes_through() {
+  local most end=$((SECONDS + ${B02_LIMIT:-720})) after=$1
+  shift
+  most=$(($(wc -l <"$out/probes.tsv") + ${B02_PROBES:-30}))
+  sleep "$after"
+  until (cd "$root" && go run ./test/e2e/g3/cmd/expansion "$@" 2>/dev/null || true) | jq -e .first >/dev/null; do
+    if (($(wc -l <"$out/probes.tsv") >= most || SECONDS >= end)); then
+      log "no probe call has passed through the added relay"
+      return 0
+    fi
+    sleep 5
+  done
 }
 
 # probes_end returns once the last probe has ended.

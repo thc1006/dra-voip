@@ -23,7 +23,8 @@
 # on worker-a while a call runs and probe calls are placed. The probes start B02_BEFORE seconds,
 # 30 by default, before the request, one every B02_PERIOD seconds, 5 by
 # default, and go on for B02_AFTER seconds, 120 by default, once relay-3
-# is a candidate, or was Ready and no candidate within 120 s. When it was
+# is a candidate, or was Ready and no candidate within 120 s, and then
+# until one went through it, as probes_through in callslib.sh. When it was
 # not Ready, OUT_DIR/gave-up has the time at which the driver stopped
 # waiting. OUT_DIR/plan.json has the planned times, and OUT_DIR/expansion.json
 # when the watches saw each step, the probes and the call's media gaps.
@@ -41,7 +42,7 @@ out=$(realpath -e "$1") stage=${STAGE:?}
 # shellcheck source=test/e2e/g3/callslib.sh
 . "$root/test/e2e/g3/callslib.sh"
 before=${B02_BEFORE:-30} period=${B02_PERIOD:-5} after=${B02_AFTER:-120} ns=voip-ns1 arm=${B01_ARM:-dra}
-watches=(relays pods) flags=(-call call)
+watches=(relays pods) flags=()
 case $arm in
 dra) watches+=(claims) ;;
 # lib.sh reads baseline.
@@ -93,18 +94,17 @@ sleep "$before"
 log "relay-3"
 # A relay-3 that is Ready but no candidate gets the probes too, and the
 # judge finds none through it.
-if g2_relay "$ns" relay-3 worker-a || relay_ready; then
-  sleep "$after"
-else
-  date -u +%FT%T.%NZ >"$out/gave-up"
-fi
+ready=1
+g2_relay "$ns" relay-3 worker-a || relay_ready || ready=''
+[[ -n $ready ]] || date -u +%FT%T.%NZ >"$out/gave-up"
 if m=$(media relay-3); then
   echo "$m" >"$out/added-media"
   flags+=(-media "$m")
 fi
+[[ -z $ready ]] || probes_through "$after" "${flags[@]}" "$out" relay-3
 probes_end
 call_end
 f02_unwatch
-(cd "$root" && go run ./test/e2e/g3/cmd/expansion "${flags[@]}" "$out" relay-3) >"$out/expansion.json" ||
+(cd "$root" && go run ./test/e2e/g3/cmd/expansion "${flags[@]}" -call call "$out" relay-3) >"$out/expansion.json" ||
   log "expansion.json lacks what could not be read"
 log "done"

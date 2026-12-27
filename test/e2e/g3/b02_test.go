@@ -154,6 +154,28 @@ func TestB02(t *testing.T) {
 			f["probes/2/"+ua+"/out/rtp-out.tsv"] = strings.ReplaceAll(f["probes/2/"+ua+"/out/rtp-out.tsv"], "10.77.0.11:20512", "10.77.0.12:20600")
 		}
 	}
+	// probed has n probes after relay-3 was Ready, those past the first two
+	// as probe 3, through relay-2.
+	probed := func(n int) func(map[string]string) {
+		return func(f map[string]string) {
+			for i := 4; i < n+2; i++ {
+				f["probes.tsv"] += fmt.Sprintf("%d\t%s\n", i, at(63).Format(time.RFC3339Nano))
+				for _, l := range []string{"ua-c/out/rtp-in.tsv", "ua-c/out/rtp-out.tsv", "ua-c/out/exit-status", "ua-d/out/rtp-in.tsv", "ua-d/out/rtp-out.tsv", "ua-d/out/exit-status"} {
+					f[fmt.Sprintf("probes/%d/%s", i, l)] = f["probes/3/"+l]
+				}
+			}
+		}
+	}
+	// lastAt has no answer to probe 3, placed s seconds after relay-3 was
+	// Ready.
+	lastAt := func(s float64) func(map[string]string) {
+		return func(f map[string]string) {
+			f["probes.tsv"] = strings.Replace(f["probes.tsv"], at(63).Format(time.RFC3339Nano), at(3+s).Format(time.RFC3339Nano), 1)
+			for _, l := range []string{"ua-c/out/rtp-in.tsv", "ua-c/out/rtp-out.tsv", "ua-d/out/rtp-in.tsv", "ua-d/out/rtp-out.tsv"} {
+				f["probes/3/"+l] = ""
+			}
+		}
+	}
 	silent := func(f map[string]string) {
 		l := strings.SplitAfter(f["call/ua-b/out/rtp-in.tsv"], "\n")
 		f["call/ua-b/out/rtp-in.tsv"] = strings.Join(append(l[:100:100], l[120:]...), "")
@@ -179,11 +201,15 @@ func TestB02(t *testing.T) {
 		{"no request seen", []func(map[string]string){set("relays-watch.json", "")}, map[string]string{added: "void", first: "void", kept: "void"}},
 		{"no request seen, the call ended early", []func(map[string]string){set("relays-watch.json", ""), set("call/ua-a/out/exit-status", "1\n")},
 			map[string]string{added: "void", first: "void", kept: "void"}},
-		{"no probe through relay-3", []func(map[string]string){throughOld}, map[string]string{first: "fail"}},
-		{"one way through relay-3", []func(map[string]string){func(f map[string]string) {
+		{"30 probes, none through relay-3", []func(map[string]string){throughOld, probed(30)}, map[string]string{first: "fail"}},
+		{"29 probes, none through relay-3", []func(map[string]string){throughOld, probed(29)}, map[string]string{first: "void"}},
+		{"few probes in 10 minutes, none through relay-3", []func(map[string]string){throughOld, lastAt(600)}, map[string]string{first: "fail"}},
+		{"few probes in less, none through relay-3", []func(map[string]string){throughOld, lastAt(599)}, map[string]string{first: "void"}},
+		{"30 probes, one through relay-3", []func(map[string]string){probed(30)}, nil},
+		{"one way through relay-3", []func(map[string]string){probed(30), func(f map[string]string) {
 			f["probes/2/ua-d/out/rtp-out.tsv"] = strings.ReplaceAll(f["probes/2/ua-d/out/rtp-out.tsv"], "10.77.0.11:20512", "10.77.0.12:20600")
 		}}, map[string]string{first: "fail"}},
-		{"none after the request, one before", []func(map[string]string){throughOld, func(f map[string]string) {
+		{"none after the request, one before", []func(map[string]string){throughOld, probed(30), func(f map[string]string) {
 			for _, ua := range []string{"ua-c", "ua-d"} {
 				f["probes/1/"+ua+"/out/rtp-out.tsv"] = strings.ReplaceAll(f["probes/1/"+ua+"/out/rtp-out.tsv"], "10.77.0.12:20600", "10.77.0.11:20512")
 			}
@@ -191,10 +217,10 @@ func TestB02(t *testing.T) {
 		{"none through relay-3, but for a short time", []func(map[string]string){throughOld, func(f map[string]string) {
 			f["probes.tsv"] = strings.Join(strings.SplitAfter(f["probes.tsv"], "\n")[:2], "")
 		}}, map[string]string{first: "void"}},
-		{"no probe through relay-3, one not whole", []func(map[string]string){throughOld, cut("probes/2/ua-c/out/rtp-in.tsv")}, map[string]string{first: "void"}},
-		{"no probe through relay-3, one before the request not whole", []func(map[string]string){throughOld, cut("probes/1/ua-c/out/rtp-in.tsv")},
+		{"no probe through relay-3, one not whole", []func(map[string]string){throughOld, probed(30), cut("probes/2/ua-c/out/rtp-in.tsv")}, map[string]string{first: "void"}},
+		{"no probe through relay-3, one before the request not whole", []func(map[string]string){throughOld, probed(30), cut("probes/1/ua-c/out/rtp-in.tsv")},
 			map[string]string{first: "fail"}},
-		{"no probe through relay-3, a list with a cut line", []func(map[string]string){throughOld, func(f map[string]string) { f["probes.tsv"] += "4" }},
+		{"no probe through relay-3, a list with a cut line", []func(map[string]string){throughOld, probed(30), func(f map[string]string) { f["probes.tsv"] += "4" }},
 			map[string]string{first: "void"}},
 		{"a probe through relay-3, one not whole", []func(map[string]string){cut("probes/3/ua-c/out/rtp-in.tsv")}, nil},
 		{"no probe after Ready", []func(map[string]string){set("probes.tsv", "1\t"+at(0).Format(time.RFC3339Nano)+"\n")}, map[string]string{first: "void"}},
