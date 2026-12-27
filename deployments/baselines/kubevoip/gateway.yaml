@@ -1,0 +1,167 @@
+# KubeVoIP's SIP gateway on the lab, with its PostgreSQL, for the relays of
+# relay.yaml. The lab's UAs are its SIP users: ua-a to ua-d are called at
+# 101 to 104. The gateway's name is the realm in which they log in.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: postgres
+stringData:
+  host: postgres
+  port: "5432"
+  dbname: kubevoip
+  user: kubevoip
+  password: lab-test
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: sip
+stringData:
+  password: lab-test
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+spec:
+  selector:
+    app: postgres
+  ports:
+  - port: 5432
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: postgres
+spec:
+  selector:
+    matchLabels:
+      app: postgres
+  template:
+    metadata:
+      labels:
+        app: postgres
+    spec:
+      containers:
+      - name: postgres
+        image: localhost/dra-voip/postgres:17.12-alpine
+        env:
+        - {name: POSTGRES_DB, value: kubevoip}
+        - {name: POSTGRES_USER, value: kubevoip}
+        - name: POSTGRES_PASSWORD
+          valueFrom:
+            secretKeyRef: {name: postgres, key: password}
+        readinessProbe:
+          exec:
+            command: [pg_isready, -h, 127.0.0.1, -U, kubevoip]
+---
+apiVersion: kubevoip.com/v1alpha1
+kind: SIPGateway
+metadata:
+  name: home
+spec:
+  databaseSecretRef: {name: postgres}
+  networkProfileRef: {name: relay}
+  mediaRelayRef: {name: relay}
+  service:
+    type: LoadBalancer
+---
+apiVersion: kubevoip.com/v1alpha1
+kind: CallScope
+metadata:
+  name: all
+spec:
+  gatewayRef: {name: home}
+---
+apiVersion: kubevoip.com/v1alpha1
+kind: DialPolicy
+metadata:
+  name: all
+spec:
+  gatewayRef: {name: home}
+  scopes:
+  - {name: all}
+---
+apiVersion: kubevoip.com/v1alpha1
+kind: SIPUser
+metadata:
+  name: ua-a
+spec:
+  gatewayRef: {name: home}
+  dialPolicyRef: {name: all}
+  extension: "101"
+  authUsername: ua-a
+  passwordSecretRef: {name: sip, key: password}
+---
+apiVersion: kubevoip.com/v1alpha1
+kind: CallRoute
+metadata:
+  name: ua-a
+spec:
+  gatewayRef: {name: home}
+  scopeRef: {name: all}
+  match: {calledNumber: "101"}
+  target: {sipUserRef: ua-a}
+---
+apiVersion: kubevoip.com/v1alpha1
+kind: SIPUser
+metadata:
+  name: ua-b
+spec:
+  gatewayRef: {name: home}
+  dialPolicyRef: {name: all}
+  extension: "102"
+  authUsername: ua-b
+  passwordSecretRef: {name: sip, key: password}
+---
+apiVersion: kubevoip.com/v1alpha1
+kind: CallRoute
+metadata:
+  name: ua-b
+spec:
+  gatewayRef: {name: home}
+  scopeRef: {name: all}
+  match: {calledNumber: "102"}
+  target: {sipUserRef: ua-b}
+---
+apiVersion: kubevoip.com/v1alpha1
+kind: SIPUser
+metadata:
+  name: ua-c
+spec:
+  gatewayRef: {name: home}
+  dialPolicyRef: {name: all}
+  extension: "103"
+  authUsername: ua-c
+  passwordSecretRef: {name: sip, key: password}
+---
+apiVersion: kubevoip.com/v1alpha1
+kind: CallRoute
+metadata:
+  name: ua-c
+spec:
+  gatewayRef: {name: home}
+  scopeRef: {name: all}
+  match: {calledNumber: "103"}
+  target: {sipUserRef: ua-c}
+---
+apiVersion: kubevoip.com/v1alpha1
+kind: SIPUser
+metadata:
+  name: ua-d
+spec:
+  gatewayRef: {name: home}
+  dialPolicyRef: {name: all}
+  extension: "104"
+  authUsername: ua-d
+  passwordSecretRef: {name: sip, key: password}
+---
+apiVersion: kubevoip.com/v1alpha1
+kind: CallRoute
+metadata:
+  name: ua-d
+spec:
+  gatewayRef: {name: home}
+  scopeRef: {name: all}
+  match: {calledNumber: "104"}
+  target: {sipUserRef: ua-d}
