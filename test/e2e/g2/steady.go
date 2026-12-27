@@ -61,9 +61,10 @@ func Steady(dir string, t topology.Topology, c g0a.Call, d time.Time) error {
 }
 
 // steadyUntil returns an error unless each UA of call c, laid out in dir as
-// Heard reads it, recorded the other's tone as Steady asks in the whole
-// seconds before end, its recording and its log go on past end, and the
-// drain at d, before end, came at least around after the recording's start.
+// Heard reads it, recorded the other's tone as Steady asks in every whole
+// second back from end but the earliest, its recording and its log go on
+// past end, and the drain at d, before end, came at least around after the
+// recording's start.
 func steadyUntil(dir string, t topology.Topology, c g0a.Call, d, end time.Time) error {
 	var errs []error
 	for _, p := range [][2]string{{c.Caller, c.Callee}, {c.Callee, c.Caller}} {
@@ -87,10 +88,17 @@ func trackUntil(out string, t topology.Topology, peer string, d, end time.Time) 
 	case last.Before(end):
 		return fmt.Errorf("the recording ends at %s", last.Format(time.TimeOnly))
 	}
-	// unbroken leaves out the last second it gets, so a silent one ends s.
-	n := int(end.Sub(r.w0) / time.Second)
-	s := append(slices.Clip(r.s[:n*r.rate]), make([]int16, r.rate)...)
-	return unbroken(s, r.rate, r.hz, r.w0)
+	// The seconds count back from end. unbroken leaves out the last one it
+	// gets, so a silent one ends s.
+	part := end.Sub(r.w0) % time.Second
+	from, to := samples(part, r.rate), samples(end.Sub(r.w0), r.rate)
+	s := append(slices.Clip(r.s[from:to]), make([]int16, r.rate)...)
+	return unbroken(s, r.rate, r.hz, r.w0.Add(part))
+}
+
+// samples is how many samples at rate d has.
+func samples(d time.Duration, rate int) int {
+	return int(d * time.Duration(rate) / time.Second)
 }
 
 // track is a UA's recording of its peer's tone hz, from w0, and the time of
