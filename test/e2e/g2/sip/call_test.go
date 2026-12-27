@@ -195,13 +195,13 @@ func stopB(r *Run, c *call) {
 	}
 }
 
-// sdpToB is a re-INVITE of c to ua-b at at, with old in its SDP replaced.
+// sdpToB is a re-INVITE of c to ua-b at at, with old in it replaced.
 func sdpToB(r *Run, c *call, at time.Time, old, repl string) capture.UDP {
 	b, _ := r.Topology.UA("ua-b")
 	sdp := "v=0\r\no=- 1 2 IN IP4 10.89.0.1\r\ns=-\r\nc=IN IP4 10.89.0.1\r\nt=0 0\r\nm=audio 4000 RTP/AVP 0\r\na=sendrecv\r\n"
 	msg := "INVITE sip:ua-b SIP/2.0\r\nFrom: <sip:ua-a>;tag=a\r\nTo: <sip:ua-b>;tag=b\r\nCall-ID: " + c.ID +
-		"\r\nCSeq: 2 INVITE\r\nContent-Type: application/sdp\r\n\r\n" + strings.Replace(sdp, old, repl, 1)
-	return capture.UDP{At: at, Dst: netip.AddrPortFrom(b.IP, r.Topology.SIPPort), Payload: []byte(msg)}
+		"\r\nCSeq: 2 INVITE\r\nContent-Type: application/sdp\r\n\r\n" + sdp
+	return capture.UDP{At: at, Dst: netip.AddrPortFrom(b.IP, r.Topology.SIPPort), Payload: []byte(strings.Replace(msg, old, repl, 1))}
 }
 
 // answerOf is the answer status, without a body, of the UA that got u, a
@@ -218,15 +218,63 @@ func TestMedia(t *testing.T) {
 	t0 := time.Date(2026, 12, 19, 4, 0, 0, 0, time.UTC)
 	const ownStop = "ua-b/relay-1/ua-a: in the bridge capture, no packet for 340ms from 04:00:02.361, but ua-b sent the relay no packet for 340ms from 04:00:02.360; " +
 		"ua-b/relay-1/ua-a: no packet for 340ms from 04:00:02.365, but ua-b sent the relay no packet for 340ms from 04:00:02.360"
+	const (
+		answered = ", as ua-a asked: its 200 to INVITE that ua-b got at 04:00:02.350 has a=sendonly"
+		changed  = ", as ua-b's INVITE with a=sendrecv reached ua-a with a=recvonly, and the 200 to it at 04:00:02.350 has a=sendonly"
+	)
+	noted := func(note string) string {
+		return strings.ReplaceAll(ownStop, "from 04:00:02.360", "from 04:00:02.360"+note)
+	}
 	asked := func(at, ask string) string {
-		why := ", as the INVITE at " + at + " asked ua-b to send nothing: " + ask
+		why := ", as the INVITE at " + at + " asked ua-b to send nothing: ua-b got " + ask + ", ua-a sent a=sendrecv"
 		return "ua-b/relay-1/ua-a: in the bridge capture, no packet for 340ms from 04:00:02.361" + why + "; ua-b/relay-1/ua-a: no packet for 340ms from 04:00:02.365" + why
 	}
-	// toldB is stopB with a re-INVITE to ua-b ms after t0.
+	// fromA is u, a message to ua-b, as ua-a sent it, with old replaced.
+	fromA := func(r *Run, u capture.UDP, old, repl string) capture.UDP {
+		a, _ := r.Topology.UA("ua-a")
+		u.Src, u.Dst = netip.AddrPortFrom(a.IP, r.Topology.SIPPort), netip.AddrPortFrom(r.Topology.Kamailio.IP, r.Topology.SIPPort)
+		u.Payload = []byte(strings.Replace(string(u.Payload), old, repl, 1))
+		return u
+	}
+	// answerB is stopB with a 200 to a re-INVITE of ua-b, which ua-a sent
+	// with the body sent and ua-b got with none.
+	answerB := func(sent string) func(*Run, *call) {
+		return func(r *Run, c *call) {
+			stopB(r, c)
+			u := sdpToB(r, c, t0.Add(2350*time.Millisecond), "", "")
+			u.Payload = answerOf(u, "200 OK", "2 INVITE").Payload
+			r.Bridge = append(r.Bridge, fromA(r, u, "\r\n\r\n", sent+"\r\n\r\n"), u)
+		}
+	}
+	// offerB is stopB with a re-INVITE of ua-b with a=sendrecv, which
+	// reached ua-a with got, and ua-a's 200 with a=sendonly. ua-b sent it
+	// with own instead of a=sendrecv. The capture lacks the side that is "".
+	offerB := func(own, got string) func(*Run, *call) {
+		return func(r *Run, c *call) {
+			stopB(r, c)
+			at := t0.Add(2349 * time.Millisecond)
+			ok := sdpToB(r, c, at.Add(time.Millisecond), "INVITE sip:ua-b SIP/2.0", "SIP/2.0 200 OK")
+			ok.Payload = []byte(strings.Replace(string(ok.Payload), "a=sendrecv", "a=sendonly", 1))
+			fromPeer := fromA(r, ok, "", "")
+			sent, reached := sdpToB(r, c, at, "a=sendrecv", own), sdpToB(r, c, at, "a=sendrecv", got)
+			sent.Src, sent.Dst = ok.Dst, fromPeer.Dst
+			reached.Src, reached.Dst = fromPeer.Dst, fromPeer.Src
+			if own != "" {
+				r.Bridge = append(r.Bridge, sent)
+			}
+			if got != "" {
+				r.Bridge = append(r.Bridge, reached)
+			}
+			r.Bridge = append(r.Bridge, fromPeer, ok)
+		}
+	}
+	// toldB is stopB with a re-INVITE to ua-b ms after t0, in which old
+	// was replaced after ua-a sent it.
 	toldB := func(ms int, old, repl string) func(*Run, *call) {
 		return func(r *Run, c *call) {
 			stopB(r, c)
-			r.Bridge = append(r.Bridge, sdpToB(r, c, t0.Add(time.Duration(ms)*time.Millisecond), old, repl))
+			at := t0.Add(time.Duration(ms) * time.Millisecond)
+			r.Bridge = append(r.Bridge, fromA(r, sdpToB(r, c, at, "", ""), "", ""), sdpToB(r, c, at, old, repl))
 		}
 	}
 	for _, tc := range []struct {
@@ -367,8 +415,8 @@ func TestMedia(t *testing.T) {
 		{"ua-b stops sending", stopB, "", ownStop, ""},
 		{"ua-b told to send nothing", toldB(2350, "a=sendrecv", "a=inactive"), asked("04:00:02.350", "a=inactive"), "", ""},
 		{"ua-b told to only receive", toldB(2350, "a=sendrecv", "a=sendonly"), asked("04:00:02.350", "a=sendonly"), "", ""},
-		{"ua-b told port 0", toldB(2350, "m=audio 4000 ", "m=audio 0 "), asked("04:00:02.350", "port 0"), "", ""},
-		{"ua-b told to send to 0.0.0.0", toldB(2350, "c=IN IP4 10.89.0.1", "c=IN IP4 0.0.0.0"), asked("04:00:02.350", "c=0.0.0.0"), "", ""},
+		{"ua-b told port 0", toldB(2350, "m=audio 4000 ", "m=audio 0 "), asked("04:00:02.350", "a=sendrecv, port 0"), "", ""},
+		{"ua-b told to send to 0.0.0.0", toldB(2350, "c=IN IP4 10.89.0.1", "c=IN IP4 0.0.0.0"), asked("04:00:02.350", "a=sendrecv, c=0.0.0.0"), "", ""},
 		{"ua-b told of no audio", toldB(2350, "m=audio ", "m=video "), asked("04:00:02.350", "no audio stream"), "", ""},
 		{"ua-b told to send nothing, then a keepalive and a stray packet", func(r *Run, c *call) {
 			toldB(2350, "a=sendrecv", "a=inactive")(r, c)
@@ -412,18 +460,82 @@ func TestMedia(t *testing.T) {
 		}, asked("04:00:02.350", "a=sendonly"), "", ""},
 		{"a 200 to ua-b that asks it to send nothing, and ua-b's refusal of an INVITE", func(r *Run, c *call) {
 			toldB(2350, "a=sendrecv", "a=inactive")(r, c)
-			u := &r.Bridge[len(r.Bridge)-1]
-			r.Bridge = append(r.Bridge, answerOf(*u, "488 Not Acceptable Here", "2 INVITE"))
-			u.Payload = []byte(strings.Replace(string(u.Payload), "INVITE sip:ua-b SIP/2.0", "SIP/2.0 200 OK", 1))
+			last := r.Bridge[len(r.Bridge)-2:]
+			r.Bridge = append(r.Bridge, answerOf(last[1], "488 Not Acceptable Here", "2 INVITE"))
+			for i := range last {
+				last[i].Payload = []byte(strings.Replace(string(last[i].Payload), "INVITE sip:ua-b SIP/2.0", "SIP/2.0 200 OK", 1))
+			}
 		}, strings.ReplaceAll(asked("04:00:02.350", "a=inactive"), "the INVITE", "the 200 to INVITE"), "", ""},
+		{"ua-a asked ua-b to send nothing", func(r *Run, c *call) {
+			toldB(2350, "a=sendrecv", "a=inactive")(r, c)
+			i := len(r.Bridge) - 2
+			r.Bridge[i] = fromA(r, r.Bridge[i], "a=sendrecv", "a=inactive")
+		}, "", noted(", as ua-a asked: its INVITE that ua-b got at 04:00:02.350 has a=inactive"), ""},
+		{"ua-b's offer changed on its way, and ua-a answered that", offerB("a=sendrecv", "a=recvonly"),
+			"ua-b/relay-1/ua-a: in the bridge capture, no packet for 340ms from 04:00:02.361" + changed + "; ua-b/relay-1/ua-a: no packet for 340ms from 04:00:02.365" + changed, "", ""},
+		{"ua-a answered ua-b's own offer with a stop", offerB("a=sendrecv", "a=sendrecv"), "", noted(answered), ""},
+		{"the capture lacks ua-b's offer", offerB("", "a=recvonly"), "", noted(answered), ""},
+		{"the capture lacks ua-b's offer as ua-a got it", offerB("a=recvonly", ""), "", noted(answered), ""},
+		{"ua-b's offer was unreadable when it was sent", offerB("a=recvonly\r\nc=IN IP6 ::1", "a=sendrecv"), "", noted(answered), ""},
+		{"ua-a asked, after an INVITE of ua-b with the same number that changed", func(r *Run, c *call) {
+			offerB("a=sendrecv", "a=recvonly")(r, c)
+			hold := sdpToB(r, c, t0.Add(2350*time.Millisecond), "a=sendrecv", "a=inactive")
+			r.Bridge = append(r.Bridge[:len(r.Bridge)-2], fromA(r, hold, "", ""), hold)
+		}, "", noted(", as ua-a asked: its INVITE that ua-b got at 04:00:02.350 has a=inactive"), ""},
+		{"ua-b's offer reached ua-a unreadable", offerB("a=sendrecv", "a=recvonly\r\nc=IN IP6 ::1"), "", noted(answered), ""},
+		{"the same among other messages of ua-a", func(r *Run, c *call) {
+			toldB(2350, "a=sendrecv", "a=inactive")(r, c)
+			i := len(r.Bridge) - 2
+			offer := r.Bridge[i]
+			r.Bridge[i] = fromA(r, offer, "a=sendrecv", "a=inactive")
+			later := fromA(r, offer, "", "")
+			later.At = later.At.Add(time.Millisecond)
+			r.Bridge = append(r.Bridge, later, fromA(r, offer, "Call-ID: ", "Call-ID: other-"), fromA(r, offer, "CSeq: 2 INVITE", "CSeq: 2 UPDATE"),
+				fromA(r, offer, "INVITE sip:ua-b SIP/2.0", "SIP/2.0 200 OK"))
+		}, "", noted(", as ua-a asked: its INVITE that ua-b got at 04:00:02.350 has a=inactive"), ""},
+		{"the capture lacks the INVITE as ua-a sent it", func(r *Run, c *call) {
+			toldB(2350, "a=sendrecv", "a=inactive")(r, c)
+			r.Bridge = slices.Delete(r.Bridge, len(r.Bridge)-2, len(r.Bridge)-1)
+		}, "", noted(", as the INVITE at 04:00:02.350 asked with a=inactive, and the capture lacks it as ua-a sent it"), ""},
+		{"ua-a's INVITE cannot be read", func(r *Run, c *call) {
+			toldB(2350, "a=sendrecv", "a=inactive")(r, c)
+			i := len(r.Bridge) - 2
+			r.Bridge[i] = fromA(r, r.Bridge[i], "c=IN IP4 ", "c=IN IP6 ")
+		}, "", noted(`, as the INVITE at 04:00:02.350 asked with a=inactive, and as ua-a sent it, it cannot be read: sdp: unsupported address type "IP6", IPv4 only`), ""},
+		{"a 200 to ua-b that lost its SDP", answerB("\r\nContent-Type: application/sdp\r\n\r\nv=0\r\nc=IN IP4 10.89.0.1\r\nm=audio 4000 RTP/AVP 0\r\n"),
+			strings.ReplaceAll(asked("04:00:02.350", "no SDP"), "the INVITE", "the 200 to INVITE"), "", ""},
+		{"ua-a sent a 200 without an SDP", answerB(""), "", noted(", as ua-a asked: its 200 to INVITE that ua-b got at 04:00:02.350 has no SDP"), ""},
+		{"ua-b told to send nothing, then an ACK", func(r *Run, c *call) {
+			toldB(2350, "a=sendrecv", "a=inactive")(r, c)
+			u := sdpToB(r, c, t0.Add(2352*time.Millisecond), "INVITE sip", "ACK sip")
+			head, _, _ := strings.Cut(string(u.Payload), "Content-Type")
+			u.Payload = []byte(head + "\r\n")
+			r.Bridge = append(r.Bridge, u)
+		}, asked("04:00:02.350", "a=inactive"), "", ""},
+		{"an INFO to ua-b without an SDP", func(r *Run, c *call) {
+			toldB(2350, "Content-Type: application/sdp", "Content-Type: text/plain")(r, c)
+			u := &r.Bridge[len(r.Bridge)-1]
+			head, _, _ := strings.Cut(string(u.Payload), "v=0")
+			u.Payload = []byte(head + "hello")
+		}, "", ownStop, ""},
+		{"a 200 to OPTIONS of ua-b", func(r *Run, c *call) {
+			answerB("")(r, c)
+			for i := len(r.Bridge) - 2; i < len(r.Bridge); i++ {
+				r.Bridge[i].Payload = []byte(strings.Replace(string(r.Bridge[i].Payload), "2 INVITE", "2 OPTIONS", 1))
+			}
+		}, "", ownStop, ""},
+		{"a 488 to ua-b with port 0", func(r *Run, c *call) {
+			toldB(2350, "INVITE sip:ua-b SIP/2.0", "SIP/2.0 488 Not Acceptable Here")(r, c)
+			u := &r.Bridge[len(r.Bridge)-1]
+			u.Payload = []byte(strings.Replace(string(u.Payload), "m=audio 4000", "m=audio 0", 1))
+		}, "", ownStop, ""},
 		{"another call to ua-b that asks for nothing", func(r *Run, c *call) {
 			stopB(r, c)
 			other := *c
 			other.ID = "other"
 			r.Bridge = append(r.Bridge, sdpToB(r, &other, t0.Add(2350*time.Millisecond), "a=sendrecv", "a=inactive"))
 		}, "", ownStop, ""},
-		{"an SDP to ua-b that cannot be read", toldB(2350, "c=IN IP4 ", "c=IN IP6 "), "", strings.ReplaceAll(ownStop, "from 04:00:02.360",
-			`from 04:00:02.360, and the INVITE it got at 04:00:02.350 cannot be read: sdp: unsupported address type "IP6", IPv4 only`), ""},
+		{"an SDP to ua-b that cannot be read", toldB(2350, "c=IN IP4 ", "c=IN IP6 "), "", noted(`, and the INVITE it got at 04:00:02.350 cannot be read: sdp: unsupported address type "IP6", IPv4 only`), ""},
 		{"packets read late, then the relay stops", func(r *Run, c *call) {
 			at := r.A.In[115].At.Add(50 * time.Millisecond)
 			for i := 100; i < 116; i++ {

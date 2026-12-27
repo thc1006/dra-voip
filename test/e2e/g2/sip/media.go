@@ -22,6 +22,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"mime"
 	"net/netip"
 	"os"
 	"slices"
@@ -139,13 +140,13 @@ func gaps(in []Packet, from, to time.Time) []gap {
 // A Way is one direction of a call's media in the bridge capture: from the
 // UA Sender to the relay at Up, and from the relay to the other UA at Down.
 type Way struct {
-	Sender   string
-	SIP      netip.AddrPort // where Sender gets its SIP
-	Call     string         // the Call-ID
-	Up, Down netip.AddrPort
-	Bridge   []capture.UDP
-	Lost     string        // why the capture is not whole, or ""
-	Bound    time.Duration // the most the relay may take, or 0 if unknown
+	Sender, Peer string
+	SIP, PeerSIP netip.AddrPort // of Sender and Peer
+	Call         string         // the Call-ID
+	Up, Down     netip.AddrPort
+	Bridge       []capture.UDP
+	Lost         string        // why the capture is not whole, or ""
+	Bound        time.Duration // the most the relay may take, or 0 if unknown
 }
 
 // Gaps judges the gaps of more than MaxGap in what the relay sent from
@@ -264,9 +265,10 @@ func (w Way) paused(up []Packet, a, b Packet) *gap {
 	return &gap{up[i].At, up[j].At}
 }
 
-// told returns which message asked the sender by its SDP to send nothing
-// in p, its pause, or "", and a note of one that cannot be read. Only the
-// last SDP before p and those in it count, less the offers it refused.
+// told returns which message asked the sender to send nothing in p, its
+// pause, though the peer had sent it otherwise, or "", and a note of one
+// that the peer sent so or that cannot be told. Only the last SDP before p
+// and those in it count, less the offers it refused.
 func (w Way) told(p gap) (told, note string) {
 	for _, u := range w.Bridge {
 		if u.Dst != w.SIP || !u.At.Before(p.to) {
@@ -281,21 +283,79 @@ func (w Way) told(p gap) (told, note string) {
 			note = fmt.Sprintf(", and the message it got at %s cannot be read: %v", at, err)
 			continue
 		}
-		if m.CallID != w.Call || len(m.Body) == 0 || w.refused(m) {
+		if m.CallID != w.Call || !hasSDP(m) && !accepts(m) || w.refused(m) {
 			continue
 		}
 		if !u.At.After(p.from) {
 			told, note = "", ""
 		}
 		name := cmp.Or(m.Method, fmt.Sprintf("%d to %s", m.Status, m.CSeqMethod))
-		s, err := sipmsg.ParseSDP(m.Body)
+		got, stop, err := media(m)
 		if err != nil {
 			note = fmt.Sprintf(", and the %s it got at %s cannot be read: %v", name, at, err)
-		} else if ask := stops(s); ask != "" {
-			told = fmt.Sprintf("the %s at %s asked %s to send nothing: %s", name, at, w.Sender, ask)
+		}
+		if !stop {
+			continue
+		}
+		asked := fmt.Sprintf(", as the %s at %s asked with %s, and ", name, at, got)
+		peers, ok := w.seen(m, m.Status, u.At, func(u capture.UDP) bool { return u.Src == w.PeerSIP })
+		sent, stop, err := media(peers)
+		switch {
+		case !ok:
+			note = asked + "the capture lacks it as " + w.Peer + " sent it"
+		case err != nil:
+			note = fmt.Sprintf("%sas %s sent it, it cannot be read: %v", asked, w.Peer, err)
+		case stop:
+			if sent, reached := w.offer(m, u.At); sent != reached {
+				told = fmt.Sprintf("%s's %s with %s reached %s with %s, and the %d to it at %s has %s", w.Sender, m.CSeqMethod, sent, w.Peer, reached, m.Status, at, got)
+				continue
+			}
+			note = fmt.Sprintf(", as %s asked: its %s that %s got at %s has %s", w.Peer, name, w.Sender, at, sent)
+		default:
+			told = fmt.Sprintf("the %s at %s asked %s to send nothing: %s got %s, %s sent %s", name, at, w.Sender, w.Sender, got, w.Peer, sent)
 		}
 	}
 	return told, note
+}
+
+// hasSDP reports whether m is a request or a 2xx with an SDP.
+func hasSDP(m sipmsg.Message) bool {
+	t, _, _ := mime.ParseMediaType(m.ContentType)
+	return (m.IsRequest || m.Status/100 == 2) && t == "application/sdp" && len(m.Body) > 0
+}
+
+// accepts reports whether m is a 2xx to an INVITE.
+func accepts(m sipmsg.Message) bool { return m.Status/100 == 2 && m.CSeqMethod == "INVITE" }
+
+// seen returns the last message with m's IDs and this status, 0 for a
+// request, that the capture has until at and side holds for.
+func (w Way) seen(m sipmsg.Message, status int, at time.Time, side func(capture.UDP) bool) (last sipmsg.Message, ok bool) {
+	for _, u := range w.Bridge {
+		if u.At.After(at) || !side(u) {
+			continue
+		}
+		s, err := sipmsg.Parse(u.Payload)
+		if err == nil && s.CallID == m.CallID && s.Status == status && s.CSeqNum == m.CSeqNum && s.CSeqMethod == m.CSeqMethod {
+			last, ok = s, true
+		}
+	}
+	return last, ok
+}
+
+// offer returns what the sender's offer that m answers said as it was
+// sent and as it reached the peer, or "" twice if that is not known.
+func (w Way) offer(m sipmsg.Message, at time.Time) (sent, reached string) {
+	o, ok := w.seen(m, 0, at, func(u capture.UDP) bool { return u.Src == w.SIP })
+	p, got := w.seen(m, 0, at, func(u capture.UDP) bool { return u.Dst == w.PeerSIP })
+	if m.IsRequest || !ok || !got {
+		return "", ""
+	}
+	sent, _, err := media(o)
+	reached, _, perr := media(p)
+	if err != nil || perr != nil {
+		return "", ""
+	}
+	return sent, reached
 }
 
 // refused reports whether the sender refused request m.
@@ -309,19 +369,28 @@ func (w Way) refused(m sipmsg.Message) bool {
 	})
 }
 
-// stops returns what in s asks the UA that gets it to send nothing, or "".
-func stops(s sipmsg.SDP) string {
-	switch {
-	case s.Audio == nil:
-		return "no audio stream"
-	case s.Audio.Port == 0:
-		return "port 0"
-	case s.ConnAddr.IsUnspecified():
-		return "c=" + s.ConnAddr.String()
-	case s.Audio.Dir == "inactive" || s.Audio.Dir == "sendonly":
-		return "a=" + s.Audio.Dir
+// media returns what m says of the direction of its sender's audio, and
+// whether that asks the UA that gets it to send nothing.
+func media(m sipmsg.Message) (what string, stop bool, err error) {
+	if !hasSDP(m) {
+		return "no SDP", accepts(m), nil
 	}
-	return ""
+	s, err := sipmsg.ParseSDP(m.Body)
+	if err != nil {
+		return "", false, err
+	}
+	if s.Audio == nil {
+		return "no audio stream", true, nil
+	}
+	what = "a=" + s.Audio.Dir
+	stop = s.Audio.Dir == "inactive" || s.Audio.Dir == "sendonly"
+	if s.Audio.Port == 0 {
+		what, stop = what+", port 0", true
+	}
+	if s.ConnAddr.IsUnspecified() {
+		what, stop = what+", c=0.0.0.0", true
+	}
+	return what, stop, nil
 }
 
 // around returns seen from the last packet of in before g to the first

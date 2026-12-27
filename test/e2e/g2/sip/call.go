@@ -320,7 +320,8 @@ func (r Run) media(c call, from, to time.Time) (fails, voids, notes []string) {
 			end = from
 		}
 		ua, _ := r.Topology.UA(s.Name)
-		way := Way{Sender: s.Name, SIP: netip.AddrPortFrom(ua.IP, r.Topology.SIPPort), Call: c.ID, Up: d.up, Down: d.down, Bridge: r.Bridge, Lost: lost, Bound: bound}
+		peer, _ := r.Topology.UA(h.Name)
+		way := Way{Sender: s.Name, SIP: netip.AddrPortFrom(ua.IP, r.Topology.SIPPort), Peer: h.Name, PeerSIP: netip.AddrPortFrom(peer.IP, r.Topology.SIPPort), Call: c.ID, Up: d.up, Down: d.down, Bridge: r.Bridge, Lost: lost, Bound: bound}
 		gapFails, gapVoids := way.Gaps(h.In, from, end, to)
 		for _, why := range gapFails {
 			fails = append(fails, key+": "+why)
