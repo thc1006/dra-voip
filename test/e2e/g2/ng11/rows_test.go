@@ -222,7 +222,7 @@ func TestReleasedKindRun(t *testing.T) {
 	if l.Closed, err = gatefault.ReadClosed(b, epoch); err != nil {
 		t.Fatal(err)
 	}
-	if l.Backend, err = gatefault.ReadBackend(dir); err != nil {
+	if l.Backend, err = gatefault.CountedBackend(dir); err != nil {
 		t.Fatal(err)
 	}
 	after := []sample{{at: l.Drained.Add(time.Second)}}

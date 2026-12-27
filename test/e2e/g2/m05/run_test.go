@@ -62,7 +62,8 @@ func unarmed(t *testing.T) string {
 	files := map[string][]byte{"topology.json": topo, "gates.json": gates, "relayepoch.json": []byte("{}"), "blockquarantines.json": []byte("{}"),
 		"relay-pod.json": []byte("{}"), "relay-R.log": nil, "kamailio.log": nil, "relayepochs-watch.json": nil, "fault-hits.log": nil,
 		"hold.log": nil, "trigger.log": nil, "r-epoch": []byte("e1\n"), "node-events.jsonl": nil, "bridge.pcap": pcap,
-		"backend.pcap": pcap, "image/sbom.txt": nil, "image/digest": []byte("sha256:4c2c\n"),
+		"backend.pcap": pcap, "bridge.pcap.stderr": captured(0), "backend.pcap.stderr": captured(0),
+		"image/sbom.txt": nil, "image/digest": []byte("sha256:4c2c\n"),
 		"commit": []byte("c0ffee\n"), "leaked-faults": nil}
 	for name, b := range files {
 		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755); err != nil {
@@ -87,6 +88,11 @@ func unarmed(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return dir
+}
+
+// captured is the stderr of a tcpdump that wrote frames.
+func captured(frames int) []byte {
+	return fmt.Appendf(nil, "tcpdump: listening on br\n%d packets captured\n%d packets received by filter\n0 packets dropped by kernel\n", frames, frames)
 }
 
 // pcapOf returns a capture of udps, each in an Ethernet frame.
@@ -299,6 +305,7 @@ func (p passing) write(t *testing.T) string {
 		bridge = slices.DeleteFunc(bridge, func(u capture.UDP) bool { return u.At.After(sec(p.stopped)) })
 	}
 	for name, b := range map[string][]byte{"bridge.pcap": pcapOf(t, bridge), "backend.pcap": backendPcapOf(t, p.backend), "trigger.log": []byte(trigger.String()),
+		"bridge.pcap.stderr": captured(len(bridge)), "backend.pcap.stderr": captured(len(p.backend)),
 		"hold.log": []byte(p.hold), "fault-hits.log": []byte("gate/request-read pause\n"), "kamailio.log": []byte(p.kamailio), "relay-R.log": []byte(relayLog.String()),
 		"node-events.jsonl": []byte(record.String()), "relayepoch.json": epoch, "relayepochs-watch.json": watch, "blockquarantines.json": []byte(p.bqs),
 		"relay-pod.json": []byte(`{"status":{"initContainerStatuses":[{"name":"install","imageID":"sha256:4c2c"}]}}`)} {
@@ -481,6 +488,39 @@ func TestM05JudgeStopped(t *testing.T) {
 	}
 }
 
+// Packets that tcpdump dropped void a run, but hide no violation.
+func TestM05JudgeDropped(t *testing.T) {
+	for _, file := range []string{"bridge.pcap.stderr", "backend.pcap.stderr"} {
+		for _, tc := range []struct {
+			name    string
+			change  func(*passing)
+			verdict runjson.VerdictValue
+			kind    string
+		}{
+			{"no violation", func(*passing) {}, "INVALID", "m05-captures"},
+			{"n1 in the journal", func(p *passing) {
+				p.records = append(p.records, journal.Record{Kind: journal.Request, ID: "r10", CallID: "m05n1-a"})
+			}, "FAIL", "m05-n1"},
+			{"c3 answered", func(p *passing) { p.c3Reply = dict("result", "ok") }, "FAIL", "m05-c3-refused"},
+			{"block cleaned early", func(p *passing) { p.cleaning = 111 }, "FAIL", "m05-drain"},
+			{"c3 at RTPengine", func(p *passing) {
+				p.backend = append(p.backend, fmt.Sprintf("%032x-9 %s", 1, dict("call-id", "m05c3-b", "command", "offer")))
+			}, "FAIL", "m05-c3-refused"},
+		} {
+			p := passingRun()
+			tc.change(&p)
+			dir := p.write(t)
+			changeFile(t, filepath.Join(dir, file), func(b []byte) []byte {
+				return bytes.Replace(b, []byte("\n0 packets dropped"), []byte("\n2 packets dropped"), 1)
+			})
+			v, kinds := verdictOf(t, dir)
+			if v.Value != tc.verdict || !slices.Contains(kinds, tc.kind) {
+				t.Errorf("%s, %s: verdict %s by %q: %s; want %s by %s", file, tc.name, v.Value, kinds, v.Reasons, tc.verdict, tc.kind)
+			}
+		}
+	}
+}
+
 // changeFile writes what change makes of file's content.
 func changeFile(t *testing.T, file string, change func([]byte) []byte) {
 	t.Helper()
@@ -497,6 +537,7 @@ func changeFile(t *testing.T, file string, change func([]byte) []byte) {
 func TestM05JudgeCaptures(t *testing.T) {
 	cut := func(b []byte) []byte { return b[:len(b)-5] }
 	garbage := func([]byte) []byte { return []byte("x") }
+	more := func([]byte) []byte { return captured(99) }
 	for _, tc := range []struct {
 		file   string
 		change func([]byte) []byte
@@ -507,6 +548,8 @@ func TestM05JudgeCaptures(t *testing.T) {
 		{"bridge.pcap", garbage, "captures: "},
 		{"backend.pcap", cut, "backend.pcap ends inside a record"},
 		{"backend.pcap", garbage, "captures: "},
+		{"bridge.pcap.stderr", more, "tcpdump captured 99 frames, bridge.pcap holds "},
+		{"backend.pcap.stderr", more, "tcpdump captured 99 frames, backend.pcap holds "},
 	} {
 		dir := passingRun().write(t)
 		changeFile(t, filepath.Join(dir, tc.file), tc.change)

@@ -40,16 +40,22 @@ func ReadCapture(dir, pcap, stderr string, counts func(string) (int, error)) ([]
 	case st.Truncated > 0:
 		return udps, fmt.Errorf("%s has %d frames cut short", pcap, st.Truncated)
 	}
+	return udps, AllFrames(dir, pcap, stderr, st.Frames, counts)
+}
+
+// AllFrames returns an error when counts refuses what tcpdump printed, in
+// dir's file stderr, or when tcpdump captured other than frames frames.
+func AllFrames(dir, pcap, stderr string, frames int, counts func(string) (int, error)) error {
 	b, err := os.ReadFile(filepath.Join(dir, stderr))
 	if err != nil {
-		return udps, err
+		return err
 	}
-	frames, err := counts(string(b))
+	captured, err := counts(string(b))
 	if err != nil {
-		return udps, fmt.Errorf("%s: %w", pcap, err)
+		return fmt.Errorf("%s: %w", pcap, err)
 	}
-	if frames != st.Frames {
-		return udps, fmt.Errorf("tcpdump captured %d frames, %s holds %d", frames, pcap, st.Frames)
+	if captured != frames {
+		return fmt.Errorf("tcpdump captured %d frames, %s holds %d", captured, pcap, frames)
 	}
-	return udps, nil
+	return nil
 }

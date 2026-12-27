@@ -60,24 +60,9 @@ func readPort(dir string) (uint16, error) {
 	return uint16(p), nil
 }
 
-// ReadBackend returns the NG messages of the gate's connection to
-// RTPengine in dir's backend.pcap. A cut capture is an error with no
-// messages. Missed bytes are an error beside the messages the capture
-// has: what else the backend received is unknown. It does not look at
-// tcpdump's counts.
-func ReadBackend(dir string) ([]ngstream.Direction, error) {
-	segs, incomplete, err := capture.ReadTCP(filepath.Join(dir, "backend.pcap"))
-	if err == nil && incomplete {
-		err = errors.New("backend.pcap ends inside a record")
-	}
-	if err != nil {
-		return nil, err
-	}
-	return ngstream.Split(segs, ngstream.GateCookie)
-}
-
-// CountedBackend is ReadBackend, but a capture cut or that lost packets
-// is an error beside the messages it does have.
+// CountedBackend returns the NG messages of the gate's connection to
+// RTPengine in dir's backend.pcap. A capture cut or that lost packets is
+// an error beside the messages it does have.
 func CountedBackend(dir string) ([]ngstream.Direction, error) {
 	segs, err := readSegments(dir)
 	dirs, serr := ngstream.Split(segs, ngstream.GateCookie)
