@@ -1547,6 +1547,39 @@ func TestByeDelay(t *testing.T) {
 	}
 }
 
+// An answerbye step holds the 200 to the caller's BYE until its file
+// exists. Without the file in time the step is not met, but the BYE gets
+// its 200.
+func TestAnswerByeStep(t *testing.T) {
+	for _, tc := range []struct {
+		timeout time.Duration
+		met     bool
+	}{{time.Minute, true}, {300 * time.Millisecond, false}} {
+		file := filepath.Join(t.TempDir(), "bye")
+		c := startCall(t, []Step{{ID: "call", Action: "invite", To: "sip:ua-b@127.0.0.1"}, {ID: "end", Action: "bye"}},
+			[]Step{{ID: "bye", Action: "answerbye", File: file, Timeout: tc.timeout}}, func(Msg) string { return "" })
+		var at time.Time
+		if tc.met {
+			// A copy of the BYE comes too, 500 ms after the first.
+			waitFor(t, "second BYE", func() bool {
+				return len(slices.DeleteFunc(c.proxy.seen(), func(m Msg) bool { return !strings.HasPrefix(m.Start, "BYE ") })) > 1
+			})
+			at = time.Now()
+			if err := os.WriteFile(file, nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		errA, errB := c.wait(t)
+		a, b := steps(t, c.outA), steps(t, c.outB)
+		if errA != nil || len(a) != 2 || a[1].Result != "SIP/2.0 200 OK" || a[1].End.Before(at) {
+			t.Errorf("timeout %v: caller %v, steps %+v; want the 200 to its BYE after the file at %v", tc.timeout, errA, a, at)
+		}
+		if (errB == nil) != tc.met || len(b) != 1 || (b[0].Result == "200 OK") != tc.met {
+			t.Errorf("timeout %v: callee %v, steps %+v; want its step met %t", tc.timeout, errB, b, tc.met)
+		}
+	}
+}
+
 func TestOfferCodecAndVideo(t *testing.T) {
 	c := startCall(t, []Step{
 		{ID: "call", Action: "invite", To: "sip:ua-b@127.0.0.1"},
