@@ -798,6 +798,19 @@ func TestJudgeUpgradeUnreadBesideFail(t *testing.T) {
 		t.Errorf("JudgeUpgrade() of relay-2 with another Pod after the rollback, without relayobjects-upgrade.json = %s %+v, %v, want FAIL", verdict(obs), obs, err)
 	}
 
+	// The Relays after the upgrade show that the run got to it.
+	u = upgraded(baseImages, headImages)
+	for _, c := range append(slices.Collect(maps.Values(u.After)), u.Before) {
+		c.Objects[0].Status.AbortedPodUIDs = nil
+	}
+	dir = writeUpgrade(t, u)
+	if err := os.Remove(filepath.Join(dir, "marks.tsv")); err != nil {
+		t.Fatal(err)
+	}
+	if obs, err := JudgeUpgrade(dir); err != nil || verdict(obs) != "FAIL" {
+		t.Errorf("JudgeUpgrade() of a relay-2 that was never aborted, without marks.tsv = %s %+v, %v, want FAIL", verdict(obs), obs, err)
+	}
+
 	succeeded := func(u *Upgrade) { u.Failed["rollback"] = "" }
 	publishing := func(u *Upgrade) {
 		c := u.After["rollback"]
@@ -1008,8 +1021,24 @@ func TestJudgeStopped(t *testing.T) {
 	for _, content := range []string{gone, "", `{"items":[`, `{"items":[]}`} {
 		judgeStop(t, nil, files{"relays-before.json": content}, "", "relays-before.json")
 	}
-	// Without stopped.txt it is judged as a run with steps, which has none.
-	if obs, err := JudgeUpgrade(writeStop(t, []corev1.Pod{refused}, files{"stopped.txt": gone})); err != nil || len(obs) == 1 || verdict(obs) != "INVALID" {
-		t.Errorf("JudgeUpgrade() without stopped.txt = %s %+v, %v, want INVALID", verdict(obs), obs, err)
+	// Without stopped.txt it is judged as a run with steps, which has none
+	// unless marks.tsv has the first.
+	relay := func(name string) string {
+		return list(v1alpha1.Relay{ObjectMeta: metav1.ObjectMeta{Namespace: "voip-ns2", Name: name}})
+	}
+	for _, tc := range []struct {
+		name  string
+		files files
+		want  string
+	}{
+		{"aborted", files{}, "INVALID"},
+		{"not aborted", files{"relayobjects-before.json": relay("relay-2")}, "INVALID"},
+		{"no relay-2", files{"relayobjects-before.json": relay("relay-1"), "marks.tsv": ""}, "INVALID"},
+		{"not aborted by the first step", files{"relayobjects-before.json": relay("relay-2"), "marks.tsv": "upgrade\t1000.0\n"}, "FAIL"},
+	} {
+		tc.files["stopped.txt"] = gone
+		if obs, err := JudgeUpgrade(writeStop(t, []corev1.Pod{refused}, tc.files)); err != nil || len(obs) == 1 || verdict(obs) != tc.want {
+			t.Errorf("JudgeUpgrade() without stopped.txt, %s = %s %+v, %v, want %s", tc.name, verdict(obs), obs, err, tc.want)
+		}
 	}
 }
