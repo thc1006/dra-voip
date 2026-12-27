@@ -130,8 +130,8 @@ func DrainSigterm(dir string) error {
 // LongCall is a call that ends only when something else ends it.
 var LongCall = g0a.Call{Caller: "ua-a", Callee: "ua-b", Duration: 5 * time.Minute}
 
-// EndCalls judges end-calls: the call went on through its relay's drain,
-// until at end-calls.txt dra-voip-plan end-calls was asked to end it; after
+// EndCalls judges end-calls: the call kept its media through its relay's
+// drain, until at end-calls.txt dra-voip-plan end-calls was asked to end it; after
 // that both sides got a BYE that neither had sent, and the relay ended in
 // a planned drain.
 func EndCalls(dir string) error {
@@ -144,10 +144,10 @@ func EndCalls(dir string) error {
 	call := filepath.Join(dir, name, "call")
 	caller, callee, _, err := c.carried(call, LongCall)
 	errs := []error{err, c.drained(dir, name)}
-	if d, ok := wentTo(c.record, c.epoch, "Draining"); !ok || !d.Before(at) {
-		errs = append(errs, fmt.Errorf("setup: block %s went to Draining at %s, not before end-calls at %s", c.block.Name, d.Format(time.TimeOnly), at.Format(time.TimeOnly)))
+	if d, ok := wentTo(c.record, c.epoch, "Draining"); !ok || at.Sub(d) < around {
+		errs = append(errs, fmt.Errorf("setup: block %s went to Draining at %s, not %v before end-calls at %s", c.block.Name, d.Format(time.TimeOnly), around, at.Format(time.TimeOnly)))
 	} else {
-		errs = append(errs, Steady(call, topology.G0a(), LongCall, d))
+		errs = append(errs, steadyUntil(call, topology.G0a(), LongCall, d, at))
 	}
 	for ua, log := range map[string][]byte{LongCall.Caller: caller, LongCall.Callee: callee} {
 		if sent, err := SentAt(log, at, "BYE"); err == nil {
@@ -164,8 +164,9 @@ func EndCalls(dir string) error {
 var ForcedCall = g0a.Call{Caller: "ua-a", Callee: "ua-b", Duration: 60 * time.Second}
 
 // ForceStop judges force-stop: the relay that drained with its call up had
-// its block quarantined for ForcedStop before its container ended, and
-// until then each UA heard the other and none had ended the call.
+// its block quarantined for ForcedStop, its container did not end in an
+// earlier second, and until then each UA heard the other and none had ended
+// the call.
 func ForceStop(dir string) error {
 	const name = "force-stop"
 	c, err := readCarrier(dir, name)
@@ -193,7 +194,7 @@ func ForceStop(dir string) error {
 	} else if t.FinishedAt.Time.Before(q.Truncate(time.Second)) {
 		errs = append(errs, fmt.Errorf("%s ended at %s, before its block was quarantined at %s", pod.Name, t.FinishedAt.UTC().Format(time.TimeOnly), q.Format(time.TimeOnly)))
 	}
-	if err := steadyUntil(call, topology.G0a(), ForcedCall, q); err != nil {
+	if err := steadyUntil(call, topology.G0a(), ForcedCall, d, q); err != nil {
 		errs = append(errs, fmt.Errorf("setup: %w", err))
 	}
 	for ua, log := range map[string][]byte{ForcedCall.Caller: caller, ForcedCall.Callee: callee} {

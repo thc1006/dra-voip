@@ -54,6 +54,7 @@ type placedCall struct {
 	id, ip         string
 	port           int
 	seconds, gap   int    // of the callee's recording; gap -1 for none
+	cut            int    // ms that both recordings end before seconds
 	invite         string // the time
 	caller, callee string // more SIP in their logs
 }
@@ -146,8 +147,9 @@ func (r controlRun) write(t *testing.T) string {
 		callee := started + logged("RX", in, c.id, "5 INVITE", c.ip, c.port+2) + c.callee
 		file(name+"/"+c.Caller+"/out/pjsua.log", []byte(caller))
 		file(name+"/"+c.Callee+"/out/pjsua.log", []byte(callee))
-		must(wav.Write(filepath.Join(dir, name, c.Caller, "out/rec.wav"), 8000, recording(t, topology.G0a(), c.Callee, c.seconds, -1)))
-		must(wav.Write(filepath.Join(dir, name, c.Callee, "out/rec.wav"), 8000, recording(t, topology.G0a(), c.Caller, c.seconds, c.gap)))
+		n := c.seconds*8000 - c.cut*8
+		must(wav.Write(filepath.Join(dir, name, c.Caller, "out/rec.wav"), 8000, recording(t, topology.G0a(), c.Callee, c.seconds, -1)[:n]))
+		must(wav.Write(filepath.Join(dir, name, c.Callee, "out/rec.wav"), 8000, recording(t, topology.G0a(), c.Caller, c.seconds, c.gap)[:n]))
 	}
 	for name, v := range r.files {
 		file(name, v)
@@ -233,18 +235,32 @@ func TestEndCalls(t *testing.T) {
 		})
 		return r
 	}
+	// late asks end-calls 20.6 s into recordings of 21 s less cut ms.
+	late := func(cut, gap int) func(*controlRun) {
+		return func(r *controlRun) {
+			r.files["end-calls/end-calls.txt"] = fmt.Append(nil, drainAt.Add(10600*time.Millisecond).UnixNano())
+			r.change("end-calls/call", func(c *placedCall) { c.seconds, c.cut, c.gap = 21, cut, gap })
+		}
+	}
 	judgeRuns(t, EndCalls, passing, []controlCase{
 		{"passes", func(*controlRun) {}, nil},
+		{"recordings that end 0.1 s after end-calls", late(300, -1), nil},
+		{"recordings that end 0.1 s before end-calls", late(500, -1), []string{"ua-a does not hear ua-b until 12:00:20: the recording ends at 12:00:20", "ua-b does not hear ua-a"}},
+		{"silence in the last whole second before end-calls", late(300, 19), []string{"ua-b does not hear ua-a until 12:00:20: second 19"}},
 		{"the drain ended the call", func(r *controlRun) {
 			r.change("end-calls/call", func(c *placedCall) { c.caller, c.seconds = request("RX", "BYE", "c1", "12:00:12"), 12 })
-		}, []string{"ua-a got its BYE at 12:00:12", "is not 5s inside the recording"}},
+		}, []string{"ua-a got its BYE at 12:00:12", "ua-b does not hear ua-a until 12:00:20: the recording ends at 12:00:12"}},
+		{"a recording that ends before end-calls", func(r *controlRun) { r.change("end-calls/call", func(c *placedCall) { c.seconds = 17 }) },
+			[]string{"ua-b does not hear ua-a until 12:00:20: the recording ends at 12:00:17"}},
+		{"a call placed during the drain", func(r *controlRun) { r.record[1] = at(moved("b0", "Serving", "Draining"), -20*time.Second) },
+			[]string{"ua-b does not hear ua-a until 12:00:20: the recording starts at 12:00:00, not 5s before the drain at 11:59:50"}},
 		{"ua-a hung up", func(r *controlRun) {
 			r.change("end-calls/call", func(c *placedCall) { c.caller = request("TX", "BYE", "c1", "12:00:21") })
 		}, []string{"ua-a sent a BYE at 12:00:21", "ua-a got its BYE"}},
 		{"ua-b got none", func(r *controlRun) { r.change("end-calls/call", func(c *placedCall) { c.callee = "" }) }, []string{"ua-b got its BYE", "no BYE got"}},
-		{"asked before the drain", func(r *controlRun) {
-			r.files["end-calls/end-calls.txt"] = fmt.Append(nil, drainAt.Add(-time.Second).UnixNano())
-		}, []string{"setup: ", "not before end-calls"}},
+		{"asked right after the drain began", func(r *controlRun) {
+			r.files["end-calls/end-calls.txt"] = fmt.Append(nil, drainAt.Add(4*time.Second).UnixNano())
+		}, []string{"setup: ", "not 5s before end-calls"}},
 		{"no time", func(r *controlRun) { r.files["end-calls/end-calls.txt"] = []byte{} }, []string{"setup: "}},
 		{"quarantined", func(r *controlRun) {
 			r.record = append(r.record[:2], at(moved("b0", "Draining", "Quarantined"), 20*time.Second))
@@ -303,6 +319,8 @@ func TestForceStop(t *testing.T) {
 		{"no recording", func(r *controlRun) { r.files["force-stop/call/ua-b/out/rec.wav"] = []byte{} }, []string{"setup: ua-b does not hear ua-a"}},
 		{"silence before the stop", func(r *controlRun) { r.change("force-stop/call", func(c *placedCall) { c.gap = 9 }) },
 			[]string{"setup: ua-b does not hear ua-a until 12:00:12: second 9"}},
+		{"silence in the last second before the stop", func(r *controlRun) { r.change("force-stop/call", func(c *placedCall) { c.gap = 11 }) },
+			[]string{"setup: ua-b does not hear ua-a until 12:00:12: second 11"}},
 		{"silence after the stop", func(r *controlRun) { r.change("force-stop/call", func(c *placedCall) { c.gap = 14 }) }, nil},
 		{"call over before", func(r *controlRun) {
 			r.change("force-stop/call", func(c *placedCall) { c.callee = request("RX", "BYE", "c1", "12:00:11") })
