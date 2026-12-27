@@ -56,6 +56,58 @@ place() {
     "${scripts[@]}" -a-ua "$3" -b-ua "$4" -limit 10m >"$d.log" 2>&1
 }
 
+# fire DIR NAME creates the trigger file m05-NAME that the scripts placed
+# in OUT_DIR/DIR wait for. The directory is sipcase's, which refuses one
+# that is there before it.
+fire() {
+  local i
+  for i in {1..100}; do
+    [[ ! -d $out/$1/triggers ]] || break
+    sleep 0.1
+  done
+  touch "$out/$1/triggers/m05-$2" || fail "sipcase made no triggers directory in $1 within 10 s"
+}
+
+# got DIR UA RESPONSE: UA of DIR got RESPONSE, such as "180", to its
+# INVITE.
+got() { grep -q "recv SIP/2.0 $3 .*INVITE)" "$out/$1/$2/out/sip.log"; }
+
+# call_id DIR prints the Call-ID of the invite step placed in DIR.
+call_id() { jq -r '.[0].callid' "$out/$1/scripts/ua-a.json"; }
+
+# r2_bound is how long relay-2 may take to become a candidate while c2
+# rings: the judge voids a run whose c2 got its answer 100 s or more after
+# its INVITE.
+r2_bound=60
+
+# calls_up runs steps 1 to 4: c1 placed on R, the only candidate; on its
+# media c2's INVITE and c5's call; on c2's 180 and c5's 200 relay-2
+# added; once it is a candidate, c5's BYE.
+calls_up() {
+  local t
+  mark trigger 1
+  place c1 1 ua-a ua-b
+  place c2 1 ua-c ua-d
+  place c5 1 ua-e ua-f
+  place c3 1 ua-g ua-h
+  mark action 1
+  await 60 "$r_pod's media of c1" carried "$ns" "$r_pod"
+  mark trigger 2
+  fire c2-1 c2-invite
+  fire c5-1 c5-invite
+  mark action 2
+  await 30 "c2's 180 and c5's 200" eval 'got c2-1 ua-c 180 && got c5-1 ua-e 200'
+  mark trigger 3
+  t=$SECONDS
+  mark action 3
+  r2_add
+  relays+=("$ns2 relay-2")
+  ((SECONDS - t <= r2_bound)) || fail "relay-2 became a candidate after $((SECONDS - t)) s, over $r2_bound s"
+  mark trigger 4
+  fire c5-1 c5-bye
+  mark action 4
+}
+
 # A test that sources this file gets the functions and no run.
 [[ ${BASH_SOURCE[0]} == "$0" ]] || return 0
 
@@ -63,3 +115,8 @@ place() {
 drv_up
 mkdir -p "$out/image"
 kind_r
+r_files
+[[ $arm == 0 ]] || r_arm
+step "M05 steps 1 to 4: c1, c2 and c5 on R, then relay-2"
+calls_up
+step "done"
