@@ -164,6 +164,8 @@ ControlTerm. *Not yet run from this guide.* If the upgrade fails at the end of i
 `--wait`, the ControlTerm may be there all the same: check with
 `kubectl get controlterms`. If Kamailio stays closed, see
 [Reopening Kamailio after its executor closed it](#reopening-kamailio-after-its-executor-closed-it).
+If the upgrade failed, run it again: at once when the ControlTerm is missing, otherwise once
+Kamailio is open.
 
 ## Prepare retries with a stale witness
 
@@ -321,8 +323,8 @@ kubectl get relayepochs -o json |
 ```
 
 A claim whose relay never started is not in this list. dra-voip-node logs a `pod-gone`
-event with the block and the claim's UID two to three minutes after the claim is gone or
-no longer names its Pod, if the block is still held.
+event with the block and the UIDs of the claim and its Pod two to three minutes after the
+claim is gone or no longer names that Pod, if the block is still held.
 
 1. Check that the claim and its relay Pod are gone from the API: these print the namespace
    and the name of each that is still there.
