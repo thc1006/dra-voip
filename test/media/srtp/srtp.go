@@ -14,9 +14,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package srtp protects and checks RTP packets with AES_CM_128_HMAC_SHA1_80,
-// the SDES crypto suite of the media tests (RFC 3711, RFC 4568), at key
-// derivation rate 0.
+// Package srtp protects RTP packets, and checks SRTP and SRTCP packets, with
+// AES_CM_128_HMAC_SHA1_80, the SDES crypto suite of the media tests
+// (RFC 3711, RFC 4568), at key derivation rate 0.
 package srtp
 
 import (
@@ -41,11 +41,14 @@ const (
 	saltLen = 14
 )
 
-// errAuth is returned by Unprotect when the authentication tag is wrong.
+// errAuth is returned when the authentication tag is wrong.
 var errAuth = errors.New("SRTP authentication failed")
 
 // Context holds the session keys derived from one master key.
-type Context struct {
+type Context struct{ rtp, rtcp session }
+
+// session is the keys of a stream's SRTP or SRTCP.
+type session struct {
 	block cipher.Block
 	salt  []byte
 	auth  []byte
@@ -69,11 +72,14 @@ func New(master []byte) (*Context, error) {
 		cipher.NewCTR(mb, iv).XORKeyStream(out, out)
 		return out
 	}
-	block, err := aes.NewCipher(derive(0, 16))
-	if err != nil {
-		return nil, err
+	var c Context
+	for label, s := range map[byte]*session{0: &c.rtp, 3: &c.rtcp} {
+		if s.block, err = aes.NewCipher(derive(label, 16)); err != nil {
+			return nil, err
+		}
+		s.auth, s.salt = derive(label+1, 20), derive(label+2, saltLen)
 	}
-	return &Context{block: block, auth: derive(1, 20), salt: derive(2, saltLen)}, nil
+	return &c, nil
 }
 
 // Protect returns pkt, an RTP packet, encrypted and with its tag, for
@@ -84,8 +90,8 @@ func (c *Context) Protect(pkt []byte, roc uint32) ([]byte, error) {
 		return nil, err
 	}
 	out := slices.Clone(pkt)
-	c.crypt(out, n, roc)
-	return append(out, c.tag(out, roc)...), nil
+	c.rtp.crypt(out, n, out[8:12], rtpIndex(out, roc))
+	return append(out, c.rtp.tag(out, binary.BigEndian.AppendUint32(nil, roc))...), nil
 }
 
 // Unprotect checks the tag of pkt, an SRTP packet, for rollover counter
@@ -99,36 +105,59 @@ func (c *Context) Unprotect(pkt []byte, roc uint32) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !hmac.Equal(c.tag(body, roc), pkt[len(body):]) {
+	if !hmac.Equal(c.rtp.tag(body, binary.BigEndian.AppendUint32(nil, roc)), pkt[len(body):]) {
 		return nil, errAuth
 	}
 	out := slices.Clone(body)
-	c.crypt(out, n, roc)
+	c.rtp.crypt(out, n, out[8:12], rtpIndex(out, roc))
 	return out, nil
 }
 
-// crypt encrypts or decrypts pkt after its header of n bytes in place
-// (RFC 3711 section 4.1.1).
-func (c *Context) crypt(pkt []byte, n int, roc uint32) {
-	iv := make([]byte, aes.BlockSize)
-	copy(iv, c.salt)
-	for i, b := range pkt[8:12] { // SSRC
-		iv[4+i] ^= b
+// unprotectRTCP checks the tag of pkt, an SRTCP packet, and returns the RTCP
+// compound in it and its index (RFC 3711 section 3.4).
+func (c *Context) unprotectRTCP(pkt []byte) ([]byte, uint64, error) {
+	const header, trailer = 8, 4 + TagLen // the E flag and index, and the tag
+	if len(pkt) < header+trailer {
+		return nil, 0, fmt.Errorf("SRTCP packet of %d bytes", len(pkt))
 	}
-	var index [6]byte
-	binary.BigEndian.PutUint32(index[:], roc)
-	copy(index[4:], pkt[2:4])
-	for i, b := range index {
-		iv[8+i] ^= b
+	body := pkt[:len(pkt)-TagLen]
+	if !hmac.Equal(c.rtcp.tag(body, nil), pkt[len(body):]) {
+		return nil, 0, errAuth
 	}
-	cipher.NewCTR(c.block, iv).XORKeyStream(pkt[n:], pkt[n:])
+	out := slices.Clone(pkt[:len(pkt)-trailer])
+	e := binary.BigEndian.Uint32(pkt[len(out):])
+	index := uint64(e &^ (1 << 31))
+	if e>>31 == 1 {
+		c.rtcp.crypt(out, header, out[4:8], index)
+	}
+	return out, index, nil
 }
 
-// tag is the authentication tag of body with roc (RFC 3711 section 4.2).
-func (c *Context) tag(body []byte, roc uint32) []byte {
-	m := hmac.New(sha1.New, c.auth)
+// rtpIndex is the packet index of pkt, an RTP packet, with roc.
+func rtpIndex(pkt []byte, roc uint32) uint64 {
+	return uint64(roc)<<16 | uint64(binary.BigEndian.Uint16(pkt[2:]))
+}
+
+// crypt encrypts or decrypts pkt, of ssrc and packet index index, after
+// its header of n bytes in place (RFC 3711 section 4.1.1).
+func (s *session) crypt(pkt []byte, n int, ssrc []byte, index uint64) {
+	iv := make([]byte, aes.BlockSize)
+	copy(iv, s.salt)
+	for i, b := range ssrc {
+		iv[4+i] ^= b
+	}
+	for i, b := range binary.BigEndian.AppendUint64(nil, index)[2:] {
+		iv[8+i] ^= b
+	}
+	cipher.NewCTR(s.block, iv).XORKeyStream(pkt[n:], pkt[n:])
+}
+
+// tag is the authentication tag of body and then more, SRTP's rollover
+// counter (RFC 3711 section 4.2).
+func (s *session) tag(body, more []byte) []byte {
+	m := hmac.New(sha1.New, s.auth)
 	m.Write(body)
-	_ = binary.Write(m, binary.BigEndian, roc)
+	m.Write(more)
 	return m.Sum(nil)[:TagLen]
 }
 
