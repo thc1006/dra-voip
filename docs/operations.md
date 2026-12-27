@@ -784,6 +784,14 @@ restarts, as after a crash, and in each new Pod: after a delete or an eviction o
 an upgrade or a rollback of one of its images, or any other change to its template. A
 restart of the executor's container alone does not restart Kamailio.
 
+Kamailio's container has no liveness probe, so the kubelet restarts it only when
+Kamailio exits. A probe that failed by mistake would cost the blocks above, and one on
+the ctl socket could: a call there can wait 5 seconds for each relay that does not
+answer. Whether to restart a Kamailio that hangs is the administrator's decision. The
+container turns not Ready about a minute after the last call of the executor on the ctl
+socket that succeeded. When only the SIP workers hang, the ctl socket may still answer,
+and then nothing in this release shows it.
+
 1. Before a planned restart, end the relays whose blocks you want to keep, as steps 1 to 3
    of [Maintenance of a node with relays](#maintenance-of-a-node-with-relays) say. A block
    that is in Cooling or Available when Kamailio stops is not affected. While the

@@ -222,8 +222,9 @@ spec:
           resources:
             {{- toYaml .Values.kamailio.resources.kamailio | nindent 12 }}
           # Ready while the executor's ctl calls succeed, by the mark it writes,
-          # so it stays the socket's only user. No liveness probe: a restart
-          # ends every call, and the ctl handler may wait 5 s per relay.
+          # so it stays the socket's only user. No liveness probe: a restart ends
+          # the ringing calls and costs the block of each registered relay, and
+          # the ctl handler may wait 5 s per relay.
           readinessProbe:
             exec:
               command: [sh, -c, 'now=$(date +%s) && m=$(stat -c %Y /run/dra-voip-ready/ctl) && [ $((now - m)) -lt 30 ]']
