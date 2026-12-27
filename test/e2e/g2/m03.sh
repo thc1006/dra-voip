@@ -112,7 +112,7 @@ step "an offer through each relay's gate"
 for p in relay-1 relay-2; do
   keys "$p"
   request "$p" offer
-  send "offer-$p.json"
+  send "offer-$p.json" "" "ngsend-offer-$p"
   unsent_of[$p]=$unsent
 done
 for p in relay-1 relay-2; do
@@ -127,7 +127,7 @@ step "the deletes and the journals"
 for p in relay-1 relay-2; do
   keys "$p"
   request "$p" delete
-  send "delete-$p.json" "m03-$p"
+  send "delete-$p.json" "m03-$p" "ngsend-delete-$p"
   [[ -z $unsent ]] || step "$p's delete was not sent: $unsent"
   journal "$node" "$uid" "ng-$p.journal" || step "$p's journal was not read"
 done
