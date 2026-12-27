@@ -89,21 +89,7 @@ func TestUpgradeRollback(t *testing.T) {
 		}
 	})
 	k.inventory()
-	for i, name := range []string{"relay-1", "relay-2"} {
-		k.add("voip-ns1", name, c.Workers[i])
-		if _, ok := kind.WaitFor(300*time.Second, func() bool { r, _ := k.relay("voip-ns1", name); return ready(r.Pod) }); !ok {
-			t.Fatalf("%s was not Ready in 300 s", name)
-		}
-	}
-	// Decision 11 gives a new taint 10 s to reach the slice, which shows a
-	// relay's block untainted, then Prepared, before Starting.
-	var want served
-	if _, ok := kind.WaitFor(15*time.Second, func() bool {
-		want = k.serving()
-		return allStarting(want.relays, want.blocks, 2, len(c.Workers))
-	}); !ok {
-		t.Fatalf("relays %v and blocks %v after 15 s, want relay-1 and relay-2 and a Starting block on each worker", want.relays, want.blocks)
-	}
+	want := k.relayOnEach()
 	t.Logf("before the upgrade: relays %v, blocks %v", want.relays, want.blocks)
 
 	d, err := kind.LoadImages(t.Context(), root, c.Runtime, c.Name, head)
@@ -138,6 +124,27 @@ func TestUpgradeRollback(t *testing.T) {
 		}
 		k.podsRan(s.name, s.images)
 	}
+}
+
+// relayOnEach runs relay-1 and relay-2 in voip-ns1, one on each worker, and
+// returns what the cluster then serves.
+func (k *caseRun) relayOnEach() served {
+	for i, name := range []string{"relay-1", "relay-2"} {
+		k.add("voip-ns1", name, k.c.Workers[i])
+		if _, ok := kind.WaitFor(300*time.Second, func() bool { r, _ := k.relay("voip-ns1", name); return ready(r.Pod) }); !ok {
+			k.t.Fatalf("%s was not Ready in 300 s", name)
+		}
+	}
+	// Decision 11 gives a new taint 10 s to reach the slice, which shows a
+	// relay's block untainted, then Prepared, before Starting.
+	var want served
+	if _, ok := kind.WaitFor(15*time.Second, func() bool {
+		want = k.serving()
+		return allStarting(want.relays, want.blocks, 2, len(k.c.Workers))
+	}); !ok {
+		k.t.Fatalf("relays %v and blocks %v after 15 s, want relay-1 and relay-2 and a Starting block on each worker", want.relays, want.blocks)
+	}
+	return want
 }
 
 // keepFailed saves the helm history, an API snapshot and the logs of a
