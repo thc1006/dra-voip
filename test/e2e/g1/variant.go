@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -125,6 +126,27 @@ type Histogram struct {
 	Count   uint64            `json:"count"`
 	Sum     float64           `json:"sum"`
 	Buckets map[string]uint64 `json:"buckets"`
+}
+
+// JudgeCooling notes the Cooling histogram of each dra-voip-node in scrapes,
+// by app name and node, and adds cooling-read-to-cas to r: it fails when a
+// scrape has none. Without a scrape of a dra-voip-node it adds nothing.
+func (r *VariantRun) JudgeCooling(scrapes map[string][]byte) {
+	var fails []string
+	seen := false
+	for _, name := range slices.Sorted(maps.Keys(scrapes)) {
+		node, ok := strings.CutPrefix(name, "dra-voip-node-")
+		if !ok {
+			continue
+		}
+		seen = true
+		if err := r.NoteCooling(node, scrapes[name]); err != nil {
+			fails = append(fails, err.Error())
+		}
+	}
+	if seen {
+		r.Observations = append(r.Observations, NewObservation(coolingRead, fails, nil))
+	}
 }
 
 // NoteCooling adds to r the histogram
@@ -346,17 +368,22 @@ func (r *VariantRun) SaveWaitError(dir string, id runjson.ID, err error) error {
 	return r.Save(dir, id, "harness-log", string(id)+".txt", []byte(err.Error()+"\n"))
 }
 
-// nodeLogs is the kind of the observation that every kind run of a G1 case
-// has of the logs of dra-voip-node.
-const nodeLogs = "dra-voip-node-logs"
+// The kinds of the observations that every kind run of a G1 case can have,
+// whatever its case observes.
+const (
+	nodeLogs    = "dra-voip-node-logs"
+	coolingRead = "cooling-read-to-cas"
+)
+
+var everyRun = []string{nodeLogs, coolingRead}
 
 // Judge sets the verdict from the observations. A case's precondition,
 // the observation whose kind ends in -precondition, decides it when it is
 // a fail or void; otherwise a fail makes it FAIL and a void INVALID, but
 // for an unreached one. A result that is not a known one counts as a void,
 // and a fail or void without a reason counts too. A run in which nothing
-// holds, or only nodeLogs, does not pass. The cause of a FAIL or an INVALID
-// is unknown until looked into.
+// holds, or only what everyRun names, does not pass. The cause of a FAIL
+// or an INVALID is unknown until looked into.
 func (r *VariantRun) Judge() {
 	obs := r.Observations
 	if i := slices.IndexFunc(obs, func(o Observation) bool {
@@ -373,7 +400,7 @@ func (r *VariantRun) Judge() {
 		}
 		switch o.Result {
 		case "holds":
-			held = held || o.Kind != nodeLogs
+			held = held || !slices.Contains(everyRun, o.Kind)
 		case "fail":
 			fails = append(fails, why...)
 		case "void":
