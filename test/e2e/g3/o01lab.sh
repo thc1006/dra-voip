@@ -14,7 +14,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Usage: O01_VARIANT=maintenance|reboot KUBECONFIG=FILE LAB_STATE=DIR STAGE=DIR test/e2e/g3/o01lab.sh OUT_DIR 3<LAB_LOCK
+# Usage: O01_VARIANT=maintenance|reboot|retire KUBECONFIG=FILE LAB_STATE=DIR STAGE=DIR test/e2e/g3/o01lab.sh OUT_DIR 3<LAB_LOCK
 #
 # O01 on the lab: "Maintenance of a node with relays" of docs/operations.md
 # for worker-a, by the guide's own commands, on the G2 path that
@@ -24,6 +24,9 @@
 # after the cordon.
 # The variant reboot also reboots worker-a after kubectl drain and loads its
 # counters again. After the uncordon a call of 20 s goes through relay-w.
+# The variant retire, with one block on each worker, follows "Retiring a
+# block" for relay-1's block, which a forced stop quarantined, and calls
+# through relay-w on the block added in its place.
 # OUT_DIR gets what go run ./test/e2e/g3/cmd/judge O01 OUT_DIR reads;
 # commands.jsonl there has each command, its times, status and output.
 
@@ -34,8 +37,8 @@ set -o errexit -o nounset -o pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
 out=$(realpath -e "$1") stage=${STAGE:?} variant=${O01_VARIANT:?} node=worker-a
 case $variant in
-maintenance | reboot) ;;
-*) echo "o01lab.sh: O01_VARIANT is $variant, not maintenance or reboot" >&2 && exit 2 ;;
+maintenance | reboot | retire) ;;
+*) echo "o01lab.sh: O01_VARIANT is $variant, not maintenance, reboot or retire" >&2 && exit 2 ;;
 esac
 # shellcheck source=hack/lab/lib.sh
 . "$root/hack/lab/lib.sh"
@@ -66,9 +69,18 @@ if [[ $variant == reboot ]]; then
     # Not expect: a VM that does not come back says nothing of the guide.
     wait_for "${O01_SETUP:-300}" 'rebooted "$boot"'
     guide 'kubectl get endpointownership <record> -o json | nftrules -node <node> >counters.nft'
-    on "$a" 'sudo nft -f -' <"$out/guide/counters.nft"
+    load_counters
   }
 fi
+load_counters() { on "$a" 'sudo nft -f -' <"$out/guide/counters.nft"; }
+new_plan() {
+  k get endpointownerships -o json >"$out/records.json"
+  m04 plan "$out/records.json" "${words[record]}" | jq '.records[0].blocks[-1].retired = false' >"${words[plan]}"
+  jq -r '.records[0].blocks[-1].name' "${words[plan]}"
+}
+quarantined() {
+  k get blockquarantines -o json | jq -e --arg b "${words[block]}" 'any(.items[]; .spec.block == $b and .spec.reason == "ForcedStop")'
+}
 
 call='' watcher=''
 # shellcheck disable=SC2329 # the trap calls it
@@ -80,26 +92,44 @@ finish() {
 trap finish EXIT
 
 echo "$variant" >"$out/variant"
-step "relay-1 and its call"
+step "relay-1"
 g2_relay voip-ns1 relay-1 "$node"
 claim voip-ns1 relay-1 >"$out/claim-1.json"
-words=([node]=$node [record]=$(k get endpointownerships -o json |
+words=([node]=$node [source]=kamailio [record]=$(k get endpointownerships -o json |
   jq -er --arg n "$node" '.items[] | select(.spec.owners[-1].nodeName == $n) | .metadata.name'))
-g2_call call 120s &
-call=$!
-wait_for 90 'relay_media voip-ns1 relay-1'
-maintain
+if [[ $variant == retire ]]; then
+  words+=([block]=$(claim voip-ns1 relay-1 | jq -er '.status.allocation.devices.results[0].device')
+    [plan]=$out/plan.json [namespace]=voip-ns1 [pod]=relay-1)
+  echo "${words[block]}" >"$out/block"
+  watch resourceslices --field-selector "spec.nodeName=$node"
+  step "the forced stop of relay-1"
+  dra-voip-plan drain -relay voip-ns1/relay-1
+  dra-voip-plan force-stop -relay voip-ns1/relay-1
+  # A set-up of the test, not a state that the guide waits for.
+  wait_for "${O01_SETUP:-120}" quarantined
+  k get blockquarantines -o json >"$out/blockquarantines.json"
+  guide 'kubectl delete pod -n <namespace> <pod>'
+  retire
+  ask_waiting
+else
+  step "the call through relay-1"
+  g2_call call 120s &
+  call=$!
+  wait_for 90 'relay_media voip-ns1 relay-1'
+  maintain
+fi
 
-step "step 6, a relay on the node again"
+step "a relay on the node again"
 if wait_for 180 'k get -n voip-ns2 pod relay-w -o json | jq -e ".spec.nodeName != null"' &&
   k wait -n voip-ns2 --for=condition=Ready pod/relay-w --timeout=120s &&
   uid=$(claim voip-ns2 relay-w | jq -r .metadata.uid) && wait_for 120 'candidate "$uid"'; then
-  wait_for 30 watched || true
-  unwatch
+  [[ $variant == retire ]] || wait_for 30 watched || true
   claim voip-ns2 relay-w >"$out/claim-w.json"
   g2_call call-after 20s
 else
-  echo "no candidate relay-w after the uncordon" >>"$out/unmet.txt"
+  echo "relay-w did not become a candidate" >>"$out/unmet.txt"
 fi
+unwatch
+k get endpointownership "${words[record]}" -o json >"$out/record-after.json"
 node_log "$node" --all-containers >"$out/node-$node.log"
 step "done"
