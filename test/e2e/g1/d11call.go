@@ -1,0 +1,121 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g1
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+
+	"github.com/thc1006/dra-voip/test/media/g0b"
+	"github.com/thc1006/dra-voip/test/media/g2"
+	"github.com/thc1006/dra-voip/test/media/oracle"
+	"github.com/thc1006/dra-voip/test/media/runjson"
+)
+
+// judgeFormal and analyzeCall are g0b's judges; tests replace them, since
+// they analyze a run's captures.
+var judgeFormal, analyzeCall = g0b.JudgeFormal, g0b.Analyze
+
+// FirstCall judges d11-call-1, in D11's serving: the media of call 1,
+// which ended before the reset, by the approved oracle that its run.json
+// in raw/call-1 names. rec is the run's G2 record, which a formal call's
+// run.json gets with the snapshots of raw taken after the call; recErr is
+// why the record does not hold, which voids a call that did not fail. No
+// void is environment-assumption: JudgeD11 would then make the run INVALID
+// whatever the reset showed.
+func FirstCall(raw string, rec *runjson.G2, recErr error) Observation {
+	c := check{kind: "d11-call-1"}
+	r, err := judgeCall(raw, rec)
+	switch {
+	case err != nil:
+		c.voidf("observation-requirement", "call 1 was not judged: %v", err)
+	case len(r.NotStarted) > 0:
+		c.voidf("observation-requirement", "call 1 did not start: %q", r.NotStarted)
+	case r.Verdict.Value == "FAIL":
+		c.fail("call 1 failed: %q", r.Verdict.Reasons)
+	case r.Verdict.Value != "PASS":
+		c.voidf("observation-requirement", "call 1 is %s: %q", r.Verdict.Value, r.Verdict.Reasons)
+	}
+	if recErr != nil {
+		c.voidf("observation-requirement", "the G2 record does not hold: %v", recErr)
+	}
+	return c.done()
+}
+
+// judgeCall judges the run in raw/call-1, a formal one or a check, and
+// returns its run.json. A check's outcome names what its item declares and
+// whether that holds, so its verdict comes from its judgments, as a formal
+// run's does.
+func judgeCall(raw string, rec *runjson.G2) (runjson.Run, error) {
+	dir := filepath.Join(raw, "call-1")
+	r, err := readRun(dir)
+	if err != nil || len(r.NotStarted) > 0 {
+		return r, err
+	}
+	o, err := oracle.LoadByHash(string(r.OracleSHA256))
+	if err != nil {
+		return r, err
+	}
+	if r.Purpose != "formal" {
+		if _, err := analyzeCall(dir, o); err != nil {
+			return r, err
+		}
+		// Decode refuses a check without an outcome.
+		if r, err = readRun(dir); err != nil {
+			return r, err
+		}
+		if r.Verdict = g2.Verdict(r, r.Outcome.Reasons, "judgment"); r.Verdict.Value == "PASS" && !r.Outcome.Holds {
+			r.Verdict = &runjson.Verdict{Value: "INVALID", Cause: "environment", Reasons: r.Outcome.Reasons}
+		}
+		return r, nil
+	}
+	if rec == nil {
+		return r, errors.New("the run has no G2 record")
+	}
+	g, kept := *rec, VariantRun{}
+	for _, s := range []struct {
+		id   runjson.ID
+		name string
+		at   *runjson.ID
+	}{{"g2-setauthorities", "setauthorities", &g.SetAuthority}, {"g2-controlterms", "controlterms", &g.ControlTerm}} {
+		b, err := os.ReadFile(filepath.Join(raw, "call-1-"+s.name+".json"))
+		if err == nil {
+			err = kept.Save(dir, s.id, "api-snapshot", "g2/"+s.name+"-at-call.json", b)
+		}
+		if err != nil {
+			return r, err
+		}
+		*s.at = s.id
+	}
+	var path []runjson.Judgment
+	if g.GuardLines == nil {
+		path = []runjson.Judgment{{ID: "path-kamailio-guards", Kind: "path", Result: "void", EvidenceFrom: &r.Start, EvidenceTo: &r.End,
+			Reasons: []runjson.Reason{"observation-requirement/path-kamailio-guards: Kamailio's log could not be counted"}}}
+	}
+	return judgeFormal(dir, o, path, kept.Files, &g)
+}
+
+// readRun reads the run.json in dir.
+func readRun(dir string) (runjson.Run, error) {
+	f, err := os.Open(filepath.Join(dir, "run.json"))
+	if err != nil {
+		return runjson.Run{}, err
+	}
+	r, err := runjson.Decode(f)
+	return r, errors.Join(err, f.Close())
+}
