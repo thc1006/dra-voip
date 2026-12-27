@@ -460,43 +460,62 @@ func TestStatsStopWaits(t *testing.T) {
 
 // A request whose outcome is unknown because RTPengine failed ends the
 // relay; the node still gets it, in a report before Serve returns. The
-// gate's socket is closed by then.
+// gate's socket is closed by then. A ReadyToRegister that still waits for
+// its reply is canceled, and the report then comes over a new connection.
 func TestServeReportsStatsAtEnd(t *testing.T) {
 	old := statsEvery
 	t.Cleanup(func() { statsEvery = old })
 	statsEvery = time.Hour
 	t.Setenv("RELAY_FAKE_HANGUP", "1")
-	c, l := rawNode(t, 2)
-	authorized := call(c, authority.Request{Op: authority.OpAuthorizeStart})
-	conn, r := acceptRaw(t, l)
-	answer(t, conn, r, authority.OK)
-	if err := <-authorized; err != nil {
-		t.Fatal(err)
-	}
-	g := udp(t)
-	_, done := serveGate(t, t.Context(), c, demoEndpoint(t), g, newJournal(t, filepath.Join(t.TempDir(), "journal"), 1<<20), io.Discard)
-	if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
-		t.Fatal(err)
-	}
-	answer(t, conn, r, authority.OK)
-	answer(t, conn, r, authority.OK)
-	// A Call holds c.mu until it has its reply. One still waiting when the
-	// gate ends is canceled, and the report then comes over a new connection.
-	c.mu.Lock()
-	send(t, g, withKey(testOffer, "dra-relay-epoch", epoch))
-	c.mu.Unlock()
-	line, err := r.ReadString('\n')
-	if !strings.Contains(line, `"op":"ReportStats"`) || !strings.Contains(line, `"unknown":1`) {
-		t.Errorf("request %q, %v; want ReportStats with 1 unknown outcome", line, err)
-	}
-	if err := g.SetDeadline(time.Time{}); !errors.Is(err, net.ErrClosed) {
-		t.Errorf("the gate's socket during the last report: %v, want %v", err, net.ErrClosed)
-	}
-	if _, err := conn.Write(authority.EncodeReply(authority.Reply{V: 2, Op: authority.OpReportStats, Result: authority.OK})); err != nil {
-		t.Fatal(err)
-	}
-	if err := receive(t, done); err == nil {
-		t.Error("Serve: no error after RTPengine hung up")
+	for _, state := range []string{"Serving", "ReadyToRegister unanswered"} {
+		t.Run(state, func(t *testing.T) {
+			c, l := rawNode(t, 2)
+			authorized := call(c, authority.Request{Op: authority.OpAuthorizeStart})
+			conn, r := acceptRaw(t, l)
+			answer(t, conn, r, authority.OK)
+			if err := <-authorized; err != nil {
+				t.Fatal(err)
+			}
+			g := udp(t)
+			_, done := serveGate(t, t.Context(), c, demoEndpoint(t), g, newJournal(t, filepath.Join(t.TempDir(), "journal"), 1<<20), io.Discard)
+			end := time.Now().Add(10 * time.Second)
+			if err := errors.Join(conn.SetReadDeadline(end), l.SetDeadline(end)); err != nil {
+				t.Fatal(err)
+			}
+			answer(t, conn, r, authority.OK)
+			offer := withKey(testOffer, "dra-relay-epoch", epoch)
+			if state == "Serving" {
+				answer(t, conn, r, authority.OK)
+				func() {
+					// A Call holds c.mu until it has its reply.
+					c.mu.Lock()
+					defer c.mu.Unlock()
+					send(t, g, offer)
+				}()
+			} else {
+				if line, err := r.ReadString('\n'); line != readyLine {
+					t.Fatalf("request %q, %v; want ReadyToRegister", line, err)
+				}
+				send(t, g, offer)
+				conn, r = acceptRaw(t, l)
+				if err := conn.SetReadDeadline(end); err != nil {
+					t.Fatal(err)
+				}
+			}
+			line, err := r.ReadString('\n')
+			if !strings.Contains(line, `"op":"ReportStats"`) || !strings.Contains(line, `"unknown":1`) {
+				t.Errorf("request %q, %v; want ReportStats with 1 unknown outcome", line, err)
+			}
+			if err := g.SetDeadline(time.Time{}); !errors.Is(err, net.ErrClosed) {
+				t.Errorf("the gate's socket during the last report: %v, want %v", err, net.ErrClosed)
+			}
+			if _, err := conn.Write(authority.EncodeReply(authority.Reply{V: 2, Op: authority.OpReportStats, Result: authority.OK})); err != nil {
+				t.Fatal(err)
+			}
+			if err := receive(t, done); err == nil {
+				t.Error("Serve: no error after RTPengine hung up")
+			}
+		})
 	}
 }
 
