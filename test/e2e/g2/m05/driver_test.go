@@ -203,6 +203,31 @@ fire c1-1 c1-bye
 	}
 }
 
+// A run whose R ended late fails and says so in verdict.txt, also when the
+// judge passes it. A run that the judge does not pass fails unless it is a
+// control.
+func TestDriverVerdict(t *testing.T) {
+	for _, tc := range []struct{ name, vars, want string }{
+		{"passes", "arm=1 late= judge=0", "rc 0\njudged\n"},
+		{"R ended late", "arm=1 late=slow judge=0", "rc 1\nthe driver failed: slow\njudged\n"},
+		{"not passed", "arm=1 late= judge=1", "rc 1\njudged\n"},
+		{"a control not passed", "arm=0 late= judge=1", "rc 0\njudged\n"},
+	} {
+		out := t.TempDir()
+		// "(verdict) || rc=$?" would turn errexit off in verdict.
+		driver(t, out, tc.vars+`
+go() { echo judged; return "$judge"; }
+set +o errexit
+(set -o errexit; verdict)
+echo "rc $?" >"$out/rc"`)
+		rc, rerr := os.ReadFile(filepath.Join(out, "rc"))
+		v, verr := os.ReadFile(filepath.Join(out, "verdict.txt"))
+		if err := errors.Join(rerr, verr); err != nil || string(rc)+string(v) != tc.want {
+			t.Errorf("%s: %q, %v; want %q", tc.name, string(rc)+string(v), err, tc.want)
+		}
+	}
+}
+
 // gates and m05_files leave the files the judge reads in the forms it
 // reads them.
 func TestDriverFiles(t *testing.T) {
@@ -297,6 +322,39 @@ to_round 10000000000`)
 		if got := strings.TrimSpace(string(b)); got != tc.sleep || tc.sleep != "" && err != nil {
 			t.Errorf("at %s: slept %q, %v; want %q", tc.now, got, err, tc.sleep)
 		}
+	}
+}
+
+// An end of R that does not come still gets step 8 its two lines, and late
+// names it.
+func TestDriverREnds(t *testing.T) {
+	for _, tc := range []struct{ name, stubs, late string }{
+		{"both came", "relay_ended() { :; }; freed() { :; }", ""},
+		{"no Ended", "relay_ended() { false; }; freed() { :; }", "no Ended RelayEpoch of relay-3 within 300 s"},
+		{"neither came", "relay_ended() { false; }; freed() { false; }", "no Ended RelayEpoch of relay-3 within 300 s"},
+		{"no Available", "relay_ended() { :; }; freed() { false; }", "no Available block of relay-3 again within 120 s"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out := t.TempDir()
+			driver(t, out, tc.stubs+`
+try_await() { echo "$1 $2 $3" >>"$out/calls"; "${@:2}"; }
+uid=u1 r_pod=relay-3 worker=w1 late=
+echo b1 >"$out/r-block"
+r_ends
+echo "$late" >"$out/late"`)
+			late, err := os.ReadFile(filepath.Join(out, "late"))
+			if err != nil || strings.TrimSpace(string(late)) != tc.late {
+				t.Errorf("late = %q, %v; want %q", late, err, tc.late)
+			}
+			b, err := os.ReadFile(filepath.Join(out, "trigger.log"))
+			if f := strings.Fields(string(b)); err != nil || len(f) != 6 || f[1]+f[2] != "trigger8" || f[4]+f[5] != "action8" {
+				t.Errorf("trigger.log = %q, %v; want trigger 8 and action 8", b, err)
+			}
+			want := "300 relay_ended u1\n120 freed w1\n"
+			if b, err := os.ReadFile(filepath.Join(out, "calls")); err != nil || string(b) != want {
+				t.Errorf("waits = %q, %v; want %q", b, err, want)
+			}
+		})
 	}
 }
 
