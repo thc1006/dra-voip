@@ -36,8 +36,10 @@ import (
 // from Ready, and FAKE_NOT_CANDIDATE leaves its set out. In refuse
 // relay-new's claim is prepared once the allocation is written, unless
 // FAKE_NO_PREPARE; FAKE_NOT_WRITTEN refuses the write, and FAKE_NEW keeps
-// relay-new's Pod from Ready.
-const runKubectl = `case "$*" in` + restartKubectl + `
+// relay-new's Pod from Ready. In stale-sender the block is Cleaning once
+// injector runs, or before with FAKE_EARLY, and then Quarantined, or not
+// with FAKE_CLEANING; with FAKE_C_GETS relay-c then gets FAKE_C.
+var runKubectl = `case "$*" in` + restartKubectl + `
   *"--watch"*) exec /bin/sleep 60 ;;
   *"logs -f "*)
     if [ "$X04_VARIANT" = refuse ] && [ -z "${FAKE_NO_PREPARE:-}" ]; then
@@ -45,7 +47,13 @@ const runKubectl = `case "$*" in` + restartKubectl + `
       echo 'dravoip-event {"kind": "prepare-result", "boottime": 0, "data": {"claim": "u-relay-new", "error": "BlockHeld: x"}}'
     fi
     until [ -e "$LAB_STATE/drained" ] && [ -z "${FAKE_NO_CLEANING:-}" ]; do /bin/sleep 0.02; done
-    for s in 1:Cleaning 2:Cooling 3:Available; do
+    states="1:Cleaning 2:Cooling 3:Available"
+    if [ "$X04_VARIANT" = stale-sender ]; then
+      until [ -e "$LAB_STATE/forged" ] || [ -n "${FAKE_EARLY:-}" ]; do /bin/sleep 0.02; done
+      states=1:Cleaning
+      [ -n "${FAKE_CLEANING:-}" ] || states="1:Cleaning 2:Quarantined"
+    fi
+    for s in $states; do
       echo "dravoip-event {\"kind\": \"block-state\", \"boottime\": ${s%:*}, \"data\": {\"block\": \"b-relay-a\", \"to\": \"${s#*:}\"}}"
     done
     while /bin/sleep 0.2; do echo "dravoip-event {\"kind\": \"external-lock\", \"realtime\": $(date +%s%N)}"; done ;;
@@ -57,9 +65,10 @@ const runKubectl = `case "$*" in` + restartKubectl + `
     \"status\": {\"node\": {\"phase\": \"${FAKE_PHASE:-Draining}\"}}}"; done | jq -s '{items: .}' ;;
   *"get setauthorities -o json") for c in a b ${FAKE_NOT_CANDIDATE:-c new}; do echo "{\"spec\": {\"claimUID\": \"u-relay-$c\", \"candidate\": true, \"revision\": 1},
     \"status\": {\"revision\": 1, \"readBack\": \"Matched\"}}"; done | jq -s '{items: .}' ;;
-  *"get endpointownerships -o json") echo '{"items": [{"spec": {"blocks": [{"name": "b-relay-a", "gateIngress": {"bindIP": "10.77.0.11", "port": 2000}}]}}]}' ;;
+  *"get endpointownerships -o json") echo '` + ownerships + `' ;;
   *"-o jsonpath={.status.resourceClaimStatuses"*) for w; do case $w in relay-*) echo "$w" ;; esac; done ;;
-  *" resourceclaim -o json relay-c") [ -e "$LAB_STATE/deleted" ] && d=${FAKE_C:-b-relay-a} || d=
+  *" resourceclaim -o json relay-c") d=
+    if [ -e "$LAB_STATE/deleted" ] || { [ -n "${FAKE_C_GETS:-}" ] && [ -e "$LAB_STATE/forge-stop" ]; }; then d=${FAKE_C:-b-relay-a}; fi
     echo "{\"metadata\": {\"uid\": \"u-relay-c\"}, \"status\": {\"allocation\": {\"devices\": {\"results\": [{\"device\": \"$d\"}]}}}}" |
       jq 'if .status.allocation.devices.results[0].device == "" then del(.status) else . end' ;;
   *"create -f "*"/relay-new.json") for w; do :; done; cat "$w" >>"$LAB_STATE/calls" ;;
@@ -80,7 +89,8 @@ esac`
 
 // runSSH answers on the VMs: the capture on cp listens unless FAKE_DEAF,
 // ngsend exits with FAKE_NGSEND, and a gate journal and a relay's
-// identity are one line.
+// identity are one line. injector sends one packet, unless FAKE_NO_FORGE,
+// ends by itself with FAKE_FORGE_ENDS, and ignores TERM with FAKE_NO_STOP.
 const runSSH = `#!/bin/bash
 script=$(cat)
 case $script in
@@ -88,6 +98,10 @@ case $script in
 *"x04-ngsend -ng"*) echo "$script" >>"$LAB_STATE/calls"; echo '{"name": "1"}'; exit "${FAKE_NGSEND:-0}" ;;
 *ng.journal) echo "$script" ;;
 *$'\n'relay_ident*) echo "relay 10 500" ;;
+*"x04-injector forge"*) echo "$script" >>"$LAB_STATE/calls"; echo "# pid 7 77"; [[ -n ${FAKE_NO_FORGE:-} ]] || echo "sent 100 16000 1"
+  /bin/sleep 0.5; touch "$LAB_STATE/forged"; [[ -z ${FAKE_FORGE_ENDS:-} ]] || exit 1
+  until [[ -e $LAB_STATE/forge-stop ]]; do /bin/sleep 0.02; done ;;
+*"/proc/7/stat"*) echo "forge stopped" >>"$LAB_STATE/calls"; [[ -n ${FAKE_NO_STOP:-} ]] || touch "$LAB_STATE/forge-stop" ;;
 *dra.voip-claim-u-relay-new.json*) printf 'false\nfalse\n12.34\n' ;;
 *uptime*) echo 12.30 ;;
 esac
@@ -301,3 +315,78 @@ func TestX04LabRefuseFails(t *testing.T) {
 		t.Errorf("without a Prepare: ok %t, missed.txt %v, steps\n%s\nwant it noted and the run to its end", ok, err, steps)
 	}
 }
+
+// TestX04LabStale runs all the rows of stale-sender, whether the block
+// was quarantined or not: that is the judges' to weigh.
+func TestX04LabStale(t *testing.T) {
+	for _, env := range []string{"FAKE_CLEANING=", "FAKE_CLEANING=1"} {
+		t.Run(env, func(t *testing.T) {
+			t.Parallel()
+			calls, out, steps, ok := runLab(t, "stale-sender", "5", env)
+			rows, _ := Steps("stale-sender")
+			for i := range rows {
+				rows[i] = " row " + rows[i] + "\n"
+			}
+			order := []string{"sipcase a bye\n", "x04-injector forge -from 10.77.0.22:4000 -to 10.77.0.11:20002 -ssrc 7 -seq 99 -ts 15840 -duration 15m\n", "forge stopped\n", "sipcase b bye\n"}
+			if !ok || !labfake.InOrder(steps, append(rows, " done\n")) || !labfake.InOrder(calls, order) || strings.Contains(calls, "sipcase stopped") ||
+				strings.Contains(steps, "did not leave Cleaning") != strings.HasSuffix(env, "1") || strings.Contains(steps, "logged no event") {
+				t.Fatalf("ok %t, steps\n%s\ncalls\n%s\nwant in order %q and %q", ok, steps, calls, rows, order)
+			}
+			for f, want := range map[string]string{
+				"handover.json": `{"block":"b-relay-a","new":"u-relay-c","old":"u-relay-a","oldEpoch":"ea"}`,
+				"claims.json":   `{"a":"u-relay-a","b":"u-relay-b"}`,
+			} {
+				b, err := os.ReadFile(filepath.Join(out, f))
+				if err != nil || compact(t, b) != want {
+					t.Errorf("%s = %s, %v; want %s", f, b, err, want)
+				}
+			}
+			if b, err := os.ReadFile(filepath.Join(out, "forge.txt")); err != nil || string(b) != "# pid 7 77\nsent 100 16000 1\n" {
+				t.Errorf("forge.txt = %q, %v", b, err)
+			}
+			for _, f := range []string{"journal-worker-a-u-relay-a.ng.journal", "journal-worker-a-u-relay-b.ng.journal", "watch-setauthorities.whole"} {
+				if _, err := os.Stat(filepath.Join(out, f)); err != nil {
+					t.Error(err)
+				}
+			}
+			if _, err := os.Stat(filepath.Join(out, "journal-worker-a-u-relay-c.ng.journal")); !os.IsNotExist(err) {
+				t.Errorf("a gate journal of relay-c, which has no gate: %v", err)
+			}
+		})
+	}
+}
+
+// TestX04LabStaleFails has row forge fail, before and after injector
+// started, and a later row, where the exit must stop injector.
+func TestX04LabStaleFails(t *testing.T) {
+	for _, tc := range []struct {
+		env, why, missed string
+		stopped          bool
+	}{
+		{"FAKE_NO_RTP=1", "ua-b sent no RTP in call a", "", false},
+		{"FAKE_TO=10.77.0.11:20004", "ua-b sent to 10.77.0.11:20004, not to b-relay-a at 10.77.0.11, ports 20000 to 20003", "", false},
+		{"FAKE_TO=10.77.0.11:19999", "ua-b sent to 10.77.0.11:19999, not to b-relay-a", "", false},
+		{"FAKE_TO=10.77.0.12:20002", "ua-b sent to 10.77.0.12:20002, not to b-relay-a", "", false},
+		{"FAKE_SEQ=9;x", "ua-b's last packet has SSRC, sequence number and timestamp 7 9;x 15840", "", false},
+		{"FAKE_NO_FORGE=1", "injector sent nothing", "", true},
+		{"FAKE_EARLY=1", "b-relay-a went to Cleaning before injector sent", "", true},
+		{"FAKE_FORGE_ENDS=1", "injector ended before it was stopped", "", true},
+		{"FAKE_NO_STOP=1", "injector was not stopped", "", true},
+		{"FAKE_C_GETS=1", "relay-c got b-relay-a while b-relay-a was Quarantined", "cluster", true},
+		{"FAKE_NO_CLEANING=1", "b-relay-a did not go to Cleaning", "cluster", true},
+	} {
+		t.Run(tc.env, func(t *testing.T) {
+			t.Parallel()
+			calls := wantEnd(t, "stale-sender", tc.env, tc.why, "b", tc.missed)
+			if strings.Contains(calls, "forge stopped\n") != tc.stopped {
+				t.Errorf("calls\n%s\nwant injector stopped: %t", calls, tc.stopped)
+			}
+		})
+	}
+	// A block of C's with block 1 not Quarantined is the judges' to weigh.
+	if _, out, steps, ok := runLab(t, "stale-sender", "5", "FAKE_C_GETS=1", "FAKE_CLEANING=1"); !ok || read(filepath.Join(out, "missed.txt")) != "" || strings.Count(steps, "relay-c got b-relay-a\n") != 1 {
+		t.Errorf("ok %t with C given a block that is not Quarantined, steps\n%s\nwant it noted once and the run to its end", ok, steps)
+	}
+}
+
+func read(f string) string { b, _ := os.ReadFile(f); return string(b) }
