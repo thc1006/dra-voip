@@ -29,14 +29,15 @@
 # the second time, worker-a's TCP connections to port 443, which came back
 # with its memory, are closed, so that dra-voip-node opens a new one.
 # controller-node.txt lists the nodes of voip-controller's Pods just
-# before the snapshot. The run then waits D14_SETTLE seconds, 20 by
-# default, for the slices, and deletes the snapshot. OUT_DIR gets what go
-# run ./test/e2e/g3/cmd/judge D14 OUT_DIR reads. In the disk variant that
-# has what nodes_watch records of worker-a from before the revert, its
-# boot ID then, dra-voip-node's Pods there once the wait for the return
-# ends, and in marks.tsv when the revert began, worker-a was first Ready
-# in its new boot, and that wait ended. D14_BACK is the seconds that wait
-# may take, 300 by default.
+# before the snapshot, and relay-1-crictl.txt relay-1's containers on
+# worker-a after the revert; a last line, listed, says that each is whole.
+# The run then waits D14_SETTLE seconds, 20 by default, for the slices, and
+# deletes the snapshot. OUT_DIR gets what go run ./test/e2e/g3/cmd/judge
+# D14 OUT_DIR reads. In the disk variant that has what nodes_watch records
+# of worker-a from before the revert, its boot ID then, dra-voip-node's
+# Pods there once the wait for the return ends, and in marks.tsv when the
+# revert began, worker-a was first Ready in its new boot, and that wait
+# ended. D14_BACK is the seconds that wait may take, 300 by default.
 # relay-1-crictl.txt is missing when dra-voip-node did not come back and
 # worker-a could not be asked for relay-1's containers.
 
@@ -119,6 +120,7 @@ k get relayepochs -o json >"$out/relayepochs-copy.json"
 # The judge voids a run whose voip-controller ran on worker-a.
 k get pods -n dra-voip-system -l app.kubernetes.io/name=voip-controller \
   -o 'jsonpath={range .items[*]}{.spec.nodeName}{"\n"}{end}' >"$out/controller-node.txt"
+echo listed >>"$out/controller-node.txt"
 # A memory revert takes the guest clock back to the snapshot.
 b=$(boot) since=$(date +%s)
 snapshot=1
@@ -182,7 +184,7 @@ for _ in {1..60}; do
   (($(jq '.items | length' "$out/blockquarantines-after.json") >= want)) && break
   sleep 2
 done
-if ! on "$a" "sudo crictl ps -q --label io.kubernetes.pod.namespace=$ns --label io.kubernetes.pod.name=relay-1" >"$out/relay-1-crictl.txt"; then
+if ! on "$a" "sudo crictl ps -q --label io.kubernetes.pod.namespace=$ns --label io.kubernetes.pod.name=relay-1 && echo listed" >"$out/relay-1-crictl.txt"; then
   # worker-a may not have booted again. The judge takes a missing file as
   # not read.
   [[ $variant == disk && ! -e $out/node-back ]]

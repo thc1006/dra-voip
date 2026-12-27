@@ -106,6 +106,9 @@ func TestD14Driver(t *testing.T) {
 			if _, err := os.Stat(filepath.Join(out, "eo-after.json")); err != nil {
 				t.Error(err)
 			}
+			if b, err := os.ReadFile(filepath.Join(out, "variant")); err != nil || string(b) != "before-grant\n" {
+				t.Errorf("variant holds %q, %v; want before-grant", b, err)
+			}
 		})
 	}
 }

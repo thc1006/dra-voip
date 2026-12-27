@@ -89,6 +89,7 @@ echo "ssh $h $1" >>` + calls + `
 ` + second + `case "$1" in
 ${FAKE_SSH_FAIL:-""}) second "${FAKE_SSH_FAIL_FROM:-1}" sshfail && exit 1 ;;
 *"tee /var/lib/dra-voip/faults.json"*) cat >` + filepath.Join(fake, "faults.json") + `; exit ;;
+*"crictl ps -q"*"relay-1 && echo listed") echo listed ;;
 *"cat /var/lib/dra-voip/fault-hits.log"*) echo "$(jq -r '.[0].point' ` + filepath.Join(fake, "faults.json") + `) pause" ;;
 esac
 in=$(cat)
@@ -151,8 +152,8 @@ func TestD14LabVariants(t *testing.T) {
 			if n := strings.Count(calls, "nft -f"); n != tc.nfts {
 				t.Errorf("d14lab.sh ran nft -f %d times, want %d:\n%s", n, tc.nfts, calls)
 			}
-			if obs, err := D14(out); err != nil || len(obs) != tc.obs {
-				t.Errorf("D14() of d14lab.sh's run = %d observations, %v; want %d, nil", len(obs), err, tc.obs)
+			if obs, err := D14(out); err != nil || len(obs) != tc.obs || obs[1].Kind != "d14-relay-gone" || obs[1].Result != "holds" {
+				t.Errorf("D14() of d14lab.sh's run = %+v, %v; want %d observations, nil, the second d14-relay-gone holding", obs, err, tc.obs)
 			}
 			if _, err := os.Stat(filepath.Join(out, "watch-whole")); err != nil {
 				t.Errorf("d14lab.sh with the slice watch running: %v; want watch-whole", err)

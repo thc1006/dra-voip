@@ -22,7 +22,7 @@
 # off the first worker and no block is granted, its state.db is copied.
 # relay-1 then gets the worker's block and is Ready. dra-voip-node leaves
 # again, the copy replaces state.db, and it comes back. OUT_DIR gets what
-# go run ./test/e2e/g3/cmd/judge D14 OUT_DIR reads: the worker's
+# go run ./test/e2e/g3/cmd/judge D14 OUT_DIR reads: the variant, the worker's
 # EndpointOwnership at the copy, after the grant and at the end, the
 # RelayEpochs at the copy, the BlockQuarantines before the return and at
 # the end, a watch of the worker's slices from before the return, relay-1
@@ -75,6 +75,7 @@ started() {
 }
 
 up 1
+echo before-grant >"$out/variant"
 step "the blocks"
 blocks
 

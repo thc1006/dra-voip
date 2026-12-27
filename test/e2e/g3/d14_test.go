@@ -84,7 +84,7 @@ func writeD14(t *testing.T, epochs string) string {
 		"node-after.log":               `dravoip-event {"seq":1,"kind":"block-state","data":{"block":"b1","from":"Starting","to":"Quarantined"}}` + "\n",
 		"slices-watch.json": `{"type":"ADDED","object":{"metadata":{"name":"s"},"spec":{"devices":[{"name":"b1","taints":[{"key":"dra.voip/state","value":"Starting","effect":"NoSchedule"}]}]}}}` + "\n" +
 			`{"type":"MODIFIED","object":{"metadata":{"name":"s"},"spec":{"devices":[{"name":"b1","taints":[{"key":"dra.voip/state","value":"Quarantined","effect":"NoSchedule"}]}]}}}`,
-		"node-back": "", "watch-whole": "",
+		"node-back": "", "watch-whole": "", "variant": "before-grant\n",
 	}
 	for name, s := range files {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(s), 0o644); err != nil {
@@ -160,6 +160,9 @@ func TestD14MissingFile(t *testing.T) {
 	}
 }
 
+// untainted is a slice event with block b1 published without a taint.
+const untainted = `{"type":"ADDED","object":{"spec":{"devices":[{"name":"b1"}]}}}` + "\n"
+
 // writeLab writes the files of a lab run of variant over writeD14's: relay-1
 // ran no container after the revert, voip-controller ran on worker-b and
 // not on worker-a of the snapshot, and in a memory variant the paused
@@ -170,10 +173,8 @@ func writeLab(t *testing.T, variant string) string {
 	dir := writeD14(t, "")
 	edit(t, dir, "variant", variant+"\n")
 	edit(t, dir, "relay-1-after.json", `{"status":{"phase":"Running"}}`)
-	if err := os.WriteFile(filepath.Join(dir, "relay-1-crictl.txt"), nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	edit(t, dir, "controller-node.txt", "worker-b\n")
+	edit(t, dir, "relay-1-crictl.txt", "listed\n")
+	edit(t, dir, "controller-node.txt", "worker-b\nlisted\n")
 	edit(t, dir, "snapshot.json", `{"vm":"worker-a","name":"d14","op":"snapshot","state":"running"}`)
 	if variant == "disk" {
 		return dir
@@ -222,8 +223,9 @@ func TestD14NotBack(t *testing.T) {
 		{name: "disk, no image", variant: "disk", files: map[string]string{"image-nodes.txt": "other\n"}, void: "its image was not seen"},
 		{name: "disk, the wait's end not marked", variant: "disk", files: map[string]string{"marks.tsv": "revert\t950.0\nnode-ready\t1000.0\n"}, void: "was not marked"},
 		{name: "disk, relay-1's containers not read", variant: "disk", files: map[string]string{"relay-1-crictl.txt": ""}, void: "relay-1's containers there were not read"},
-		{name: "disk, relay-1 runs there", variant: "disk", files: map[string]string{"relay-1-crictl.txt": "3f2a\n"}},
-		{name: "disk, relay-1 runs there, no image", variant: "disk", files: map[string]string{"relay-1-crictl.txt": "3f2a\n", "image-nodes.txt": "other\n"}, void: "its image was not seen"},
+		{name: "disk, relay-1 runs there", variant: "disk", files: map[string]string{"relay-1-crictl.txt": "3f2a\nlisted\n"}},
+		{name: "disk, relay-1 runs there, no image", variant: "disk", files: map[string]string{"relay-1-crictl.txt": "3f2a\nlisted\n", "image-nodes.txt": "other\n"}, void: "its image was not seen"},
+		{name: "disk, relay-1's containers cut", variant: "disk", files: map[string]string{"relay-1-crictl.txt": "3f2a\n"}, void: "relay-1's containers there were not read"},
 		{name: "disk, the revert not marked", variant: "disk", files: map[string]string{"marks.tsv": "node-ready\t1000.0\nwait-end\t1250.0\n"}, void: "was not marked"},
 		{name: "disk, nothing marked", variant: "disk", files: map[string]string{"marks.tsv": ""}, void: "was not marked"},
 		{name: "disk, runs without registering", variant: "disk", files: map[string]string{"node-pods.json": running, "node-after.log": registered("b2", 1100, `{"attempt":1,"error":"x"}`)}},
@@ -272,7 +274,7 @@ func TestD14NotBack(t *testing.T) {
 				t.Errorf("D14() = %s %q, want %s with %q", r.Verdict.Value, r.Verdict.Reasons, want, reason)
 			}
 			gone := slices.ContainsFunc(obs, func(o g1.Observation) bool { return o.Kind == "d14-relay-gone" && o.Result == "void" })
-			if want := tt.files["relay-1-crictl.txt"] != ""; gone != want {
+			if _, want := tt.files["relay-1-crictl.txt"]; gone != want {
 				t.Errorf("d14-relay-gone of %v is void: %t, want %t", obs, gone, want)
 			}
 		})
@@ -305,10 +307,10 @@ func TestD14Variants(t *testing.T) {
 	}{
 		{name: "disk, relay-1 not killed", variant: "disk", want: []runjson.JudgmentResult{"holds", "holds", "holds", "holds", "holds"}},
 		{name: "disk, relay-1 runs after the revert", variant: "disk", edit: func(t *testing.T, dir string) {
-			edit(t, dir, "relay-1-crictl.txt", "3f2a\n")
+			edit(t, dir, "relay-1-crictl.txt", "3f2a\nlisted\n")
 		}, want: []runjson.JudgmentResult{"holds", "void", "holds", "holds", "holds"}},
 		{name: "disk, controller on the snapshot's VM", variant: "disk", edit: func(t *testing.T, dir string) {
-			edit(t, dir, "controller-node.txt", "worker-a\n")
+			edit(t, dir, "controller-node.txt", "worker-a\nlisted\n")
 		}, want: []runjson.JudgmentResult{"void"}},
 		{name: "memory", variant: "memory-after-cas", want: []runjson.JudgmentResult{"holds", "holds", "holds", "holds", "holds", "holds"}},
 		{name: "memory, copy with RelayEpochs", variant: "memory-after-witness", edit: func(t *testing.T, dir string) {
@@ -328,12 +330,12 @@ func TestD14Variants(t *testing.T) {
 		}, want: []runjson.JudgmentResult{"holds", "holds", "void", "holds", "holds", "holds"}},
 		// The driver stopped waiting for relay-1, before the files of the grant.
 		{name: "memory, controller on the snapshot's VM", variant: "memory-after-witness", edit: func(t *testing.T, dir string) {
-			edit(t, dir, "controller-node.txt", "worker-b\nworker-a\n")
+			edit(t, dir, "controller-node.txt", "worker-b\nworker-a\nlisted\n")
 			edit(t, dir, "eo-granted.json", "")
 			edit(t, dir, "relay-2.json", "")
 		}, want: []runjson.JudgmentResult{"void"}},
 		{name: "memory, no controller recorded", variant: "memory-after-witness", edit: func(t *testing.T, dir string) {
-			edit(t, dir, "controller-node.txt", "\n")
+			edit(t, dir, "controller-node.txt", "listed\n")
 		}, want: []runjson.JudgmentResult{"void"}},
 	}
 	for _, tt := range tests {
@@ -473,17 +475,16 @@ func TestD14BaseReadVerdict(t *testing.T) {
 func TestD14RelayGoneVerdict(t *testing.T) {
 	snapshot := `dravoip-event {"seq":1,"kind":"block-state","data":{"block":"b1","from":"Starting","to":"Quarantined"}}` + "\n"
 	const granted = `dravoip-event {"seq":2,"kind":"authorize-result","data":{"claim":"c1","result":"OK"}}` + "\n"
-	free := `{"type":"ADDED","object":{"spec":{"devices":[{"name":"b1"}]}}}` + "\n"
 	for _, tt := range []struct {
 		variant, file, content, want string
 	}{
 		{"memory-after-witness", "node-after.log", snapshot, "INVALID"},
 		{"memory-after-witness", "node-after.log", snapshot + granted, "FAIL"},
 		{"disk", "node-after.log", snapshot, "INVALID"},
-		{"disk", "slices-watch.json", free, "FAIL"},
+		{"disk", "slices-watch.json", untainted, "FAIL"},
 	} {
 		dir := writeLab(t, tt.variant)
-		edit(t, dir, "relay-1-crictl.txt", "3f2a\n")
+		edit(t, dir, "relay-1-crictl.txt", "3f2a\nlisted\n")
 		edit(t, dir, tt.file, tt.content)
 		obs, err := D14(dir)
 		if err != nil {
@@ -491,6 +492,75 @@ func TestD14RelayGoneVerdict(t *testing.T) {
 		}
 		if got := verdict(obs); got != tt.want {
 			t.Errorf("%s with %s %q: verdict of %v = %s, want %s", tt.variant, tt.file, tt.content, obs, got, tt.want)
+		}
+	}
+}
+
+// A list that is missing, empty or cut, or an empty slice watch, gives no
+// PASS. A relay-1-crictl.txt like that voids d14-relay-gone alone, so a run
+// in which another row fails is FAIL.
+func TestD14FileNotWhole(t *testing.T) {
+	for _, variant := range []string{"disk", "memory-after-witness", "memory-after-base-read", "memory-after-cas"} {
+		for _, tt := range []struct {
+			file, content, row string
+			sizes              []int64 // -1 for no file
+		}{
+			{"relay-1-crictl.txt", "3f2a\nlisted\n", "d14-relay-gone", []int64{-1, 0, 3, 5, 11}},
+			{"controller-node.txt", "worker-b\nworker-a\nlisted\n", "d14-placement", []int64{-1, 0, 3, 9, 18, 24}},
+			{"slices-watch.json", "", "d07-fail-closed", []int64{0}},
+		} {
+			for _, size := range tt.sizes {
+				dir := writeLab(t, variant)
+				if err := os.WriteFile(filepath.Join(dir, tt.file), []byte(tt.content), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if size < 0 {
+					edit(t, dir, tt.file, "")
+				} else if err := os.Truncate(filepath.Join(dir, tt.file), size); err != nil {
+					t.Fatal(err)
+				}
+				obs, err := D14(dir)
+				if err != nil {
+					t.Fatalf("%s, %d bytes of %s: %v", variant, size, tt.file, err)
+				}
+				void := slices.ContainsFunc(obs, func(o g1.Observation) bool { return o.Kind == tt.row && o.Result == "void" })
+				if got := verdict(obs); got != "INVALID" || !void {
+					t.Errorf("%s, %d bytes of %s: verdict of %v = %s, want INVALID with %s void", variant, size, tt.file, obs, got, tt.row)
+				}
+				if tt.row != "d14-relay-gone" {
+					continue
+				}
+				edit(t, dir, "slices-watch.json", untainted)
+				if obs, err = D14(dir); err != nil || verdict(obs) != "FAIL" {
+					t.Errorf("%s, %d bytes of %s and a block without a taint: %v, %v, want FAIL", variant, size, tt.file, obs, err)
+				}
+			}
+		}
+	}
+}
+
+// A BlockQuarantine with another reason fails the run, also when the list
+// of relay-1's containers is cut.
+func TestD14StaleReasonVerdict(t *testing.T) {
+	for _, variant := range []string{"disk", "memory-after-witness"} {
+		for _, containers := range []string{"listed\n", "3f2a\n"} {
+			dir := writeLab(t, variant)
+			edit(t, dir, "relay-1-crictl.txt", containers)
+			edit(t, dir, "blockquarantines-after.json", `{"items":[{"metadata":{"name":"q1"},"spec":{"node":"w","block":"b1","reason":"LocalStateUntrusted"}}]}`)
+			if obs, err := D14(dir); err != nil || verdict(obs) != "FAIL" {
+				t.Errorf("%s with relay-1-crictl.txt %q: %v, %v, want FAIL", variant, containers, obs, err)
+			}
+		}
+	}
+}
+
+// A run whose file variant is missing, empty or cut gives an error.
+func TestD14VariantFile(t *testing.T) {
+	for _, content := range []string{"", "\n", "dis"} {
+		dir := writeLab(t, "disk")
+		edit(t, dir, "variant", content)
+		if obs, err := D14(dir); err == nil {
+			t.Errorf("D14() with variant %q = %v, want an error", content, obs)
 		}
 	}
 }
