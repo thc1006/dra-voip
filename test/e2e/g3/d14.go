@@ -510,7 +510,7 @@ func d14Return(dir, variant string, log []byte, r *g1.Recovery) error {
 					continue
 				}
 				later[boot] = true
-				if again < 0 && isReady(n) {
+				if again < 0 && g1.NodeReady(n) {
 					again = i
 				}
 			}

@@ -215,7 +215,7 @@ func (c Crashed) workerGaps(p corev1.Pod) []string {
 		if n.Name != node || rv(n.ResourceVersion) > c.ended() {
 			continue
 		}
-		if !isReady(n) {
+		if !g1.NodeReady(n) {
 			gaps = append(gaps, fmt.Sprintf("node %s was not Ready at resourceVersion %s", node, n.ResourceVersion))
 		}
 		if rv(n.ResourceVersion) <= rv(p.ResourceVersion) {

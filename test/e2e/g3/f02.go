@@ -172,13 +172,6 @@ func span(ins []runjson.Injection) (start, release time.Time, voids []string) {
 	return start, release, voids
 }
 
-// isReady reports whether n's Ready condition is True.
-func isReady(n corev1.Node) bool {
-	return slices.ContainsFunc(n.Status.Conditions, func(c corev1.NodeCondition) bool {
-		return c.Type == corev1.NodeReady && c.Status == corev1.ConditionTrue
-	})
-}
-
 // notReady returns since when node was not Ready, by its condition, in
 // the first version of it received from from on that was not Ready, or a
 // zero time if there is none, or if a version received after it and
@@ -188,13 +181,13 @@ func notReady(nodes []Seen[corev1.Node], node string, from, to time.Time) time.T
 	for _, n := range nodes {
 		switch {
 		case n.Object.Name != node || n.Type == "DELETED" || n.At.Before(from) || !n.At.Before(to):
-		case !isReady(n.Object) && since.IsZero():
+		case !g1.NodeReady(n.Object) && since.IsZero():
 			for _, c := range n.Object.Status.Conditions {
 				if c.Type == corev1.NodeReady {
 					since = c.LastTransitionTime.UTC()
 				}
 			}
-		case isReady(n.Object) && !since.IsZero():
+		case g1.NodeReady(n.Object) && !since.IsZero():
 			return time.Time{}
 		}
 	}
@@ -209,8 +202,8 @@ func readyThrough(nodes []Seen[corev1.Node], node string, from, to time.Time) bo
 		switch {
 		case n.Object.Name != node || n.At.After(to):
 		case !n.At.After(from):
-			ok = isReady(n.Object)
-		case !isReady(n.Object):
+			ok = g1.NodeReady(n.Object)
+		case !g1.NodeReady(n.Object):
 			return false
 		}
 	}
@@ -344,7 +337,7 @@ func (c Cut) missing(voids []string, saw bool, why string) []string {
 // was Ready, or not Ready if ready is false.
 func (c Cut) sawReady(node string, ready bool, from, to time.Time) bool {
 	return slices.ContainsFunc(c.Nodes, func(n Seen[corev1.Node]) bool {
-		return n.Object.Name == node && n.Type != "DELETED" && within(n.At, from, to) && isReady(n.Object) == ready
+		return n.Object.Name == node && n.Type != "DELETED" && within(n.At, from, to) && g1.NodeReady(n.Object) == ready
 	})
 }
 
