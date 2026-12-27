@@ -307,6 +307,9 @@ func SameCDI(r Reset, prepared bool) Observation {
 	case r.Checkpoint[1] != want:
 		c.fail("kubelet's DRA checkpoint holds %q for claim %s after the reset, not %s", r.Checkpoint[1], r.UID, want)
 	}
+	if len(r.Files) != 2 {
+		c.voidf("observation-requirement", "the hashes of %d files, not of the CDI spec and endpoint.json", len(r.Files))
+	}
 	node := inBoot(r.Node, r.Boots[1])
 	for _, p := range slices.Sorted(maps.Keys(r.Files)) {
 		switch got := readBack(node, p); got {
@@ -333,9 +336,7 @@ func SameCDI(r Reset, prepared bool) Observation {
 	switch {
 	case r.Container == "":
 		c.voidf("observation-requirement", "the relay's container did not read %s", files.EndpointName)
-	case r.Files[endpoint] == "":
-		c.voidf("observation-requirement", "%s was not read before the reset", endpoint)
-	case r.Container != r.Files[endpoint]:
+	case r.Files[endpoint] != "" && r.Container != r.Files[endpoint]:
 		c.fail("the relay's container read an %s of SHA-256 %s, not %s as before the reset", files.EndpointName, r.Container, r.Files[endpoint])
 	}
 	return c.done()
@@ -410,10 +411,10 @@ func RevokedReplayRejected(r Replay) Observation {
 	case !strings.Contains(got.Error, "ClaimRevoked"):
 		c.fail("the Prepare of the revoked claim %s was refused for another reason: %q", r.UID, got.Error)
 	}
-	switch {
-	case !r.Checked:
-		c.voidf("observation-requirement", "worker-a's state.db, CDI spec and config directory were not read after the Prepare of claim %s", r.UID)
-	case r.Holder || r.Spec || r.Config:
+	if !r.Checked {
+		c.voidf("observation-requirement", "worker-a's state.db, CDI spec and config directory were not all read after the Prepare of claim %s", r.UID)
+	}
+	if r.Holder || r.Spec || r.Config {
 		c.fail("after the Prepare, claim %s holds a block %v, has a CDI spec %v and a config directory %v", r.UID, r.Holder, r.Spec, r.Config)
 	}
 	return c.done()
@@ -457,10 +458,9 @@ func QuarantinedRejected(f Forcing) Observation {
 		}
 	}
 	if !f.Checked {
-		c.voidf("observation-requirement", "worker-a's state.db, CDI spec and config directory were not read after the Prepares of claim %s", f.UID)
-		return c.done()
+		c.voidf("observation-requirement", "worker-a's state.db, CDI spec and config directory were not all read after the Prepares of claim %s", f.UID)
 	}
-	if f.State != "Quarantined" {
+	if f.State != "Quarantined" && (f.Checked || f.State != "") {
 		c.fail("block %s is %q after the boot, not Quarantined", f.Block, f.State)
 	}
 	if f.Holder || f.Spec || f.Config {
