@@ -19,6 +19,7 @@ package g2
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/netip"
@@ -140,6 +141,13 @@ func TestForwarded(t *testing.T) {
 		{"the delete not forwarded", func(_, sent *[]ngstream.Message) { *sent = (*sent)[:2] }, "holds holds fail", 0},
 		{"the delete forwarded twice", func(_, sent *[]ngstream.Message) { *sent = append(*sent, (*sent)[2]) }, "holds holds fail", 0},
 		{"no delete from Kamailio", func(reqs, sent *[]ngstream.Message) { *reqs, *sent = (*reqs)[:2], (*sent)[:2] }, "holds holds void", 0},
+		{"missed, the delete not seen", func(_, sent *[]ngstream.Message) { *sent = (*sent)[:2] }, "void void void", 0},
+		{"missed, the delete sent again by TCP", func(_, sent *[]ngstream.Message) { *sent = append(*sent, (*sent)[2]) }, "void void void", 0},
+		{"missed, the delete forwarded twice", func(_, sent *[]ngstream.Message) {
+			again := (*sent)[2]
+			again.Cookie = "bd84b48c13d892e0dfbd4010cffde4df-9"
+			*sent = append(*sent, again)
+		}, "void void both", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			reqs, err := KamailioRequests(lab5aUDP(t), lab5aKamailio, lab5aGate, lab5aCall)
@@ -148,7 +156,11 @@ func TestForwarded(t *testing.T) {
 			}
 			sent := gateSent(reqs)
 			tc.change(&reqs, &sent)
-			checks, notes := forwarded(reqs, sent)
+			var missed error
+			if strings.HasPrefix(tc.name, "missed") {
+				missed = errors.New("the capture is not whole")
+			}
+			checks, notes := forwarded(reqs, sent, missed)
 			var got []string
 			for i, c := range checks {
 				r := "holds"
@@ -291,7 +303,15 @@ func TestNG01Checks(t *testing.T) {
 		{"the delete not forwarded", func(_ *runjson.Run, a, _ *[]segment) { *a = append((*a)[:5], (*a)[7:]...) }, "holds holds fail holds", 1, nil},
 		{"a message cut at the end", func(_ *runjson.Run, a, _ *[]segment) {
 			*a = append(*a, segment{out: true, data: "bd84b48c13d892e0dfbd4010cffde4df-100 d7:command4:pi"})
-		}, "void void void void", 0, nil},
+		}, "void void void void", 1, nil},
+		{"the delete forwarded twice and drops on the pick's", func(r *runjson.Run, a, _ *[]segment) {
+			r.CaptureHealth[0].Drops.OK = false
+			*a = append(*a, segment{out: true, data: strings.Replace((*a)[5].data, "-16 ", "-17 ", 1)})
+		}, "void void fail void", 1, nil},
+		{"a key on the other node and drops there", func(r *runjson.Run, _, b *[]segment) {
+			r.CaptureHealth[1].Drops.OK = false
+			*b = append(*b, segment{out: true, data: "bd84b48c13d892e0dfbd4010cffde4df-1 d7:command4:ping9:dra-proto1:2e"})
+		}, "holds holds holds fail", 1, nil},
 		{"no pcap file listed", func(r *runjson.Run, _, _ *[]segment) { r.Files = r.Files[1:] }, "void void void void", 0, nil},
 		{"the pick's file cut inside a record", func(*runjson.Run, *[]segment, *[]segment) {}, "void void void void", 0, func(dir string) {
 			name := filepath.Join(dir, "capture/relay-worker-a.pcap")
@@ -329,7 +349,10 @@ func TestNG01Checks(t *testing.T) {
 			}
 		}},
 		{"no topology", func(*runjson.Run, *[]segment, *[]segment) {}, "void void void void", 0, nil},
-		{"a gap in the capture", func(_ *runjson.Run, a, _ *[]segment) { (*a)[3].lost = true }, "void void void void", 0, nil},
+		{"a gap in the capture", func(_ *runjson.Run, a, _ *[]segment) { (*a)[3].lost = true }, "void void void void", 1, nil},
+		{"a key after a gap on the other node", func(_ *runjson.Run, _, b *[]segment) {
+			*b = append(*b, segment{data: "y", lost: true}, segment{data: "bd84b48c13d892e0dfbd4010cffde4df-1 d15:dra-relay-epoch1:e6:result4:ponge"})
+		}, "holds holds holds fail", 1, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r, eos := ng01Run()
@@ -342,7 +365,7 @@ func TestNG01Checks(t *testing.T) {
 			checks, read, notes := ng01Checks(dir, r, eos)
 			var got []string
 			for _, c := range checks {
-				got = append(got, map[bool]string{true: "void", false: map[bool]string{true: "fail", false: "holds"}[c.err != nil]}[c.void != nil])
+				got = append(got, map[bool]string{true: "fail", false: map[bool]string{true: "void", false: "holds"}[c.void != nil]}[c.err != nil])
 			}
 			if strings.Join(got, " ") != tc.want || len(notes) != tc.notes || tc.name == "holds" && len(read) != 2 {
 				t.Errorf("results %v, notes %q, read %v; want %s and %d notes", got, notes, read, tc.want, tc.notes)
@@ -410,15 +433,15 @@ func TestNG01(t *testing.T) {
 		name    string
 		b       []segment
 		verdict runjson.VerdictValue
-		unread  string // the capture that cannot be judged
 	}{
-		{"holds", []segment{{data: "x"}}, "PASS", ""},
-		{"M01 INVALID for its netem", []segment{{data: "x"}}, "INVALID", ""},
-		{"a key on the other node", []segment{{out: true, data: "bd84b48c13d892e0dfbd4010cffde4df-1 d7:command4:ping9:dra-proto1:2e"}}, "FAIL", ""},
-		{"a gap on the other node", []segment{{out: true, data: "x"}, {out: true, data: "y", lost: true}, {out: true, data: "z"}}, "INVALID", "relay-worker-b"},
-		{"drops on the bridge", []segment{{data: "x"}}, "INVALID", ""},
-		{"the delete not forwarded and drops on the bridge", []segment{{data: "x"}}, "FAIL", ""},
-		{"a key on the other node and drops on the pick's", []segment{{out: true, data: "bd84b48c13d892e0dfbd4010cffde4df-1 d7:command4:ping9:dra-proto1:2e"}}, "FAIL", "relay-worker-a"},
+		{"holds", []segment{{data: "x"}}, "PASS"},
+		{"no frame on the other node", nil, "PASS"},
+		{"M01 INVALID for its netem", []segment{{data: "x"}}, "INVALID"},
+		{"a key on the other node", []segment{{out: true, data: "bd84b48c13d892e0dfbd4010cffde4df-1 d7:command4:ping9:dra-proto1:2e"}}, "FAIL"},
+		{"a gap on the other node", []segment{{out: true, data: "x"}, {out: true, data: "y", lost: true}, {out: true, data: "z"}}, "INVALID"},
+		{"drops on the bridge", []segment{{data: "x"}}, "INVALID"},
+		{"the delete not forwarded and drops on the bridge", []segment{{data: "x"}}, "FAIL"},
+		{"a key on the other node and drops on the pick's", []segment{{out: true, data: "bd84b48c13d892e0dfbd4010cffde4df-1 d7:command4:ping9:dra-proto1:2e"}}, "FAIL"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a := forwardedSegments(t)
@@ -433,7 +456,7 @@ func TestNG01(t *testing.T) {
 			r.CaseID, r.Variant, r.Purpose, r.Verdict = "M01", "x", "formal", &runjson.Verdict{Value: "PASS"}
 			r.Judgments = []runjson.Judgment{{ID: "pass-ua-a", Kind: "pass", Result: "holds"}}
 			r.G2 = &runjson.G2{WitnessSource: "kamailio"}
-			if tc.unread == "relay-worker-a" {
+			if strings.HasSuffix(tc.name, "drops on the pick's") {
 				r.CaptureHealth[0].Drops.OK = false
 			}
 			if tc.name == "M01 INVALID for its netem" {
@@ -454,16 +477,7 @@ func TestNG01(t *testing.T) {
 			}
 			want := []string{"ng01-offer ng-forward [bridge-pcap relay-worker-a relay-worker-b]", "ng01-answer ng-forward [bridge-pcap relay-worker-a relay-worker-b]",
 				"ng01-delete ng-forward [bridge-pcap relay-worker-a relay-worker-b]", "ng01-no-dra-keys ng-forward [relay-worker-a relay-worker-b]"}
-			wantNotes := 1
-			if tc.unread != "" {
-				for i := range want {
-					want[i] = strings.Replace(strings.Replace(want[i], " "+tc.unread, "", 1), "["+tc.unread+" ", "[", 1)
-				}
-			}
-			if tc.unread == "relay-worker-a" {
-				wantNotes = 0
-			}
-			if err != nil || m.CaseID != "NG01" || m.Variant != "" || m.G2 != nil || m.Verdict.Value != tc.verdict || !slices.Equal(got, want) || len(notes) != wantNotes {
+			if err != nil || m.CaseID != "NG01" || m.Variant != "" || m.G2 != nil || m.Verdict.Value != tc.verdict || !slices.Equal(got, want) || len(notes) != 1 {
 				t.Errorf("NG01 = case %s, variant %q, g2 %+v, verdict %+v, judgments %q, notes %q, error %v; want NG01 without g2, %s, %q, one note",
 					m.CaseID, m.Variant, m.G2, m.Verdict, got, notes, err, tc.verdict, want)
 			}
