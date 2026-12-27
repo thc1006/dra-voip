@@ -40,6 +40,10 @@ repeated once. Until then the case is PENDING. A case with a run that maintenanc
 twice is BLOCKED and gets an issue. If the lab's bridge netfilter changed or a kernel
 taint was added during such a run, the run is INVALID, not BLOCKED.
 
+A run that the netem check or a failed step stopped before its call is BLOCKED too. It is run
+again once, and the rerun counts in its place. A run gets one rerun for this or for being void,
+not both.
+
 A case is judged from its three runs. If one of them is INVALID, the case is INVALID.
 Otherwise, if one is BLOCKED, the case is BLOCKED. Otherwise the case is PASS when all
 three pass, FAIL when all three fail, and FLAKY when they disagree.
