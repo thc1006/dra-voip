@@ -564,6 +564,35 @@ g2_kept() {
   cp "$kept/$1" "$2"
 }
 
+# rtpengine_argv prints the arguments of the RTPengine in relay container $1.
+rtpengine_argv() {
+  local pid c kids
+  pid=$(crictl inspect -o go-template --template "{{.info.pid}}" "$1") || return
+  kids=$(cat /proc/"$pid"/task/*/children) || return
+  for c in $kids; do
+    [[ $(<"/proc/$c/comm") != rtpengine ]] || { tr '\0' ' ' <"/proc/$c/cmdline"; echo; return; }
+  done
+  return 1
+}
+
+# media_flags WHEN writes to OUT/media-WHEN what the media path runs with at
+# a step of an upgrade: in argv.txt each relay's Pod, UID, image and its
+# RTPengine's arguments, and in offer-flags.txt Kamailio's Pod and its
+# $shv(ngf), the flags g2.cfg puts in every offer and answer.
+media_flags() {
+  local d=$out/media-$1 rc=0 pods node n p uid image id argv
+  mkdir -p "$d"
+  pods=$(k get pods -A -o json) || return
+  while read -r node n p uid image id; do
+    argv=$(on "$(node_ip "$node")" 'sudo bash -s' <<<"$(declare -f rtpengine_argv)"$'\n'"rtpengine_argv ${id#containerd://}") || { log "no RTPengine arguments of $n/$p"; rc=1; continue; }
+    echo "$n/$p $uid $image $argv"
+  done < <(jq -r '.items[] | . as $p | .status.containerStatuses[]? | select(.name == "relay" and .state.running) |
+    "\($p.spec.nodeName) \($p.metadata.namespace) \($p.metadata.name) \($p.metadata.uid) \(.imageID) \(.containerID)"' <<<"$pods") >"$d/argv.txt"
+  [[ -s $d/argv.txt ]] || rc=1
+  { kamailio_restarts && k exec -n kamailio deploy/kamailio -c kamailio -- kamcmd pv.shvGet ngf; } >"$d/offer-flags.txt" || rc=1
+  return "$rc"
+}
+
 # g2_record writes the record of the G2 path into $1, its log lines
 # too: Kamailio's g2.cfg, UA list, kamailio -c log, cfg.get answers,
 # logs and restart counts, the stage's g2.cfg hash, the executor's log
