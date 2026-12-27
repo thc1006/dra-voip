@@ -40,7 +40,7 @@ func TestReadSamples(t *testing.T) {
 	}{
 		{"one", whole, "ep-1", []sample{both}, ""},
 		{"no dialog", whole + "at 2000000000\nend\n", "ep-1", []sample{both, {at: time.Unix(2, 0)}}, ""},
-		{"another epoch", whole, "ep-2", []sample{{at: time.Unix(1, 0)}}, ""},
+		{"another epoch", whole, "ep-2", []sample{{at: time.Unix(1, 0), elsewhere: []string{"answered-1"}}}, ""},
 		{"ended dialogs", strings.NewReplacer("state: 2", "state: 5", "state: 3", "state: 5").Replace(whole), "ep-1", []sample{{at: time.Unix(1, 0)}}, ""},
 		{"no reply yet", strings.Replace(whole, "state: 2", "state: 1", 1), "ep-1", []sample{both}, ""},
 		{"confirmed", strings.Replace(whole, "state: 3", "state: 4", 1), "ep-1", []sample{both}, ""},

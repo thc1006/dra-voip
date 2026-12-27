@@ -30,6 +30,7 @@ import (
 type sample struct {
 	at                 time.Time
 	early, established []string // Call-IDs
+	elsewhere          []string // those established on other relays
 }
 
 // readSamples returns the samples in b of the relay with claim and epoch.
@@ -92,6 +93,9 @@ func readSample(b []byte, relay string) (sample, error) {
 			state = v
 		case "epoch:": // the profile, after both
 			if v != relay {
+				if state == "3" || state == "4" {
+					s.elsewhere = append(s.elsewhere, call)
+				}
 				continue
 			}
 			switch state {

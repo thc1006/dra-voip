@@ -22,7 +22,8 @@ limitations under the License.
 // Usage: gatefault faults CASE | gatefault judge CASE DIR
 //
 // CASE is a case ID, or case/variant for a variant with its own faults
-// and judge: M17/before-child, NG11/delete-delay and NG11/early.
+// and judge: M17/before-child, and NG11/delete-delay, NG11/early and
+// NG11/tombstone.
 package main
 
 import (
@@ -41,6 +42,7 @@ func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 var judges = map[string]func(dir string) ([]g1.Observation, error){
 	"NG11/delete-delay": ng11.DeleteDelay,
 	"NG11/early":        ng11.Early,
+	"NG11/tombstone":    ng11.Tombstone,
 }
 
 func judgeOf(id string) func(dir string) ([]g1.Observation, error) {

@@ -18,12 +18,16 @@ package ng11
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/thc1006/dra-voip/internal/fault"
+	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g2"
 	"github.com/thc1006/dra-voip/test/e2e/g2/gatefault"
@@ -35,6 +39,10 @@ func DeleteDelay(dir string) ([]g1.Observation, error) { return judge("delete-de
 
 // Early judges a run of NG11 whose call rang when the drain began.
 func Early(dir string) ([]g1.Observation, error) { return judge("early", dir) }
+
+// Tombstone judges a run of NG11 whose first offer had an unknown outcome:
+// the gate's own delete and Kamailio's were held until admission closed.
+func Tombstone(dir string) ([]g1.Observation, error) { return judge("tombstone", dir) }
 
 // judge judges a run of variant from the files its driver left in dir,
 // named as in a gate fault run, and dialogs.log.
@@ -50,10 +58,33 @@ func judge(variant, dir string) ([]g1.Observation, error) {
 	l.Backend, l.BackendErr = gatefault.ReadBackend(dir)
 	samples, derr := dialogs(dir, epoch)
 	obs := []g1.Observation{read("ng11-dialogs", dir, derr), held(variant, call, samples, l), released(call, samples, l)}
+	if variant == "tombstone" {
+		obs = append(obs, tombstone(dir, call, l)...)
+	}
 	var pod corev1.Pod
 	perr := g2.ReadJSON(dir, "relay-pod.json", &pod)
 	common, err := gatefault.Common(dir, gatefault.Installed(pod))
 	return append(append(obs, common...), read("ng11-image-files", dir, errors.Join(perr, err))), nil
+}
+
+// tombstone returns ng11-faults, void when the case's faults did not fire
+// as faults.json says, and ng11-tombstone.
+func tombstone(dir, call string, l gatefault.Late) []g1.Observation {
+	const own, kamailio = fault.GateOwnDeleteHeld + " hold", fault.GateRequestRead + " pause"
+	hits, herr := gatefault.ReadHits(filepath.Join(dir, "fault-hits.log"))
+	sorted := slices.Clone(hits)
+	if len(sorted) > 1 {
+		slices.Sort(sorted[1:]) // the two deletes come in either order
+	}
+	var err error
+	if want := []string{fault.GateOfferReplyHeld + " delay", own, kamailio}; herr == nil && !slices.Equal(sorted, want) {
+		err = fmt.Errorf("fault-hits.log has %q, want %q", hits, want)
+	}
+	var oerr, jerr error
+	l.Hold, oerr = gatefault.ReadHold(filepath.Join(dir, "hold.log"))
+	l.Journal, jerr = journal.Records(filepath.Join(dir, "ng.journal"))
+	held := slices.Contains(hits, own) && slices.Contains(hits, kamailio)
+	return []g1.Observation{read("ng11-faults", dir, errors.Join(herr, err, oerr, jerr)), tombstoned(call, l, held)}
 }
 
 // dialogs returns the samples of R's calls in dir's dialogs.log.

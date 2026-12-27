@@ -18,6 +18,7 @@ package ng11
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -172,20 +173,7 @@ func TestJudgeMissingFile(t *testing.T) {
 			dir := runDir(t, -30*time.Second, "3")
 			closeAt(t, dir, 28*time.Second)
 			if listed {
-				// RTPengine listed the call until the drain's real end.
-				name := filepath.Join(dir, "relay-R.log")
-				b, err := os.ReadFile(name)
-				if err != nil {
-					t.Fatal(err)
-				}
-				at := gatefault.DrainedAt(b, m10Epoch)
-				old, early := "time="+at.Format(stamp)+" level=INFO msg=drained", "time="+at.Add(-5*time.Second).Format(stamp)+" level=INFO msg=drained"
-				if !bytes.Contains(b, []byte(old)) {
-					t.Fatalf("relay-R.log has no %q", old)
-				}
-				if err := os.WriteFile(name, bytes.Replace(b, []byte(old), []byte(early), 1), 0o600); err != nil {
-					t.Fatal(err)
-				}
+				drainEarly(t, dir, 5*time.Second)
 			}
 			if err := os.Remove(filepath.Join(dir, tc.file)); err != nil {
 				t.Fatal(err)
@@ -207,6 +195,25 @@ func TestJudgeMissingFile(t *testing.T) {
 	}
 }
 
+// drainEarly moves the end of the drain in dir's relay-R.log to d before.
+// RTPengine still listed the call 5 s before it.
+func drainEarly(t *testing.T, dir string, d time.Duration) {
+	t.Helper()
+	name := filepath.Join(dir, "relay-R.log")
+	b, err := os.ReadFile(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := gatefault.DrainedAt(b, m10Epoch)
+	old, early := "time="+at.Format(stamp)+" level=INFO msg=drained", "time="+at.Add(-d).Format(stamp)+" level=INFO msg=drained"
+	if !bytes.Contains(b, []byte(old)) {
+		t.Fatalf("relay-R.log has no %q", old)
+	}
+	if err := os.WriteFile(name, bytes.Replace(b, []byte(old), []byte(early), 1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // A claim without a UID voids ng11-dialogs: no dialog would be R's.
 func TestJudgeClaimUID(t *testing.T) {
 	dir := runDir(t, -30*time.Second, "3")
@@ -219,5 +226,91 @@ func TestJudgeClaimUID(t *testing.T) {
 	}
 	if o := obs[0]; o.Kind != "ng11-dialogs" || o.Result != "void" || !strings.Contains(fmt.Sprint(o.Reasons), "has no UID") {
 		t.Errorf("%s %s %q, want ng11-dialogs void for the UID", o.Kind, o.Result, o.Reasons)
+	}
+}
+
+// A drain that ended before the release fails only when both deletes were
+// held: the other one may have ended it.
+func TestTombstoneDrainedEarly(t *testing.T) {
+	const reply, own, kamailio = "gate/offer-reply-held delay\n", "gate/own-delete-held hold\n", "gate/request-read pause\n"
+	for _, tc := range []struct{ hits, want string }{{reply + own + kamailio, "fail"}, {reply + own, "void"}, {reply + kamailio, "void"}} {
+		dir := runDir(t, -30*time.Second, "3")
+		log, err := os.ReadFile(filepath.Join(dir, "relay-R.log"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Closed, drained, released, then the call's delete.
+		freed := gatefault.DrainedAt(log, m10Epoch).Add(-33 * time.Second)
+		closeAt(t, dir, 40*time.Second)
+		drainEarly(t, dir, 35*time.Second)
+		err = errors.Join(os.WriteFile(filepath.Join(dir, "fault-hits.log"), []byte(tc.hits), 0o600),
+			os.WriteFile(filepath.Join(dir, "hold.log"), fmt.Appendf(nil, "%d released deletes\n", freed.UnixNano()), 0o600))
+		if err != nil {
+			t.Fatal(err)
+		}
+		obs, err := Tombstone(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if o := obs[4]; o.Kind != "ng11-tombstone" || string(o.Result) != tc.want {
+			t.Errorf("hits %q: %s %s %q, want ng11-tombstone %s", tc.hits, o.Kind, o.Result, o.Reasons, tc.want)
+		}
+	}
+}
+
+// The two deletes may be held in either order. Without one hit, or the
+// file, a run whose drain ended early still fails.
+func TestTombstoneHits(t *testing.T) {
+	const reply, own, kamailio = "gate/offer-reply-held delay\n", "gate/own-delete-held hold\n", "gate/request-read pause\n"
+	for _, tc := range []struct{ hits, want string }{
+		{reply + own + kamailio, "holds"}, {reply + kamailio + own, "holds"},
+		{own + reply + kamailio, "void"}, {reply + kamailio, "void"}, {reply + own + own + kamailio, "void"}, {"", "void"},
+	} {
+		for _, early := range []bool{false, true} {
+			dir := runDir(t, -30*time.Second, "3")
+			closeAt(t, dir, 28*time.Second)
+			if early {
+				drainEarly(t, dir, 5*time.Second)
+			}
+			name := filepath.Join(dir, "fault-hits.log")
+			err := os.Remove(name)
+			if tc.hits != "" {
+				err = os.WriteFile(name, []byte(tc.hits), 0o600)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			obs, err := Tombstone(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if o := obs[3]; o.Kind != "ng11-faults" || string(o.Result) != tc.want {
+				t.Errorf("hits %q: %s %s %q, want ng11-faults %s", tc.hits, o.Kind, o.Result, o.Reasons, tc.want)
+			}
+			// M10's kind run has no tombstone, so it never passes.
+			r := g1.VariantRun{Observations: obs}
+			r.Judge()
+			if want := map[bool]runjson.VerdictValue{false: "INVALID", true: "FAIL"}[early]; r.Verdict.Value != want {
+				t.Errorf("hits %q, drained early %v: %s %q, want %s", tc.hits, early, r.Verdict.Value, r.Verdict.Reasons, want)
+			}
+		}
+	}
+}
+
+// Without the driver's releases or the journal, ng11-faults is void.
+func TestTombstoneMissingFile(t *testing.T) {
+	for _, file := range []string{"hold.log", "ng.journal"} {
+		dir := runDir(t, -30*time.Second, "3")
+		hits := []byte("gate/offer-reply-held delay\ngate/own-delete-held hold\ngate/request-read pause\n")
+		if err := errors.Join(os.WriteFile(filepath.Join(dir, "fault-hits.log"), hits, 0o600), os.Remove(filepath.Join(dir, file))); err != nil {
+			t.Fatal(err)
+		}
+		obs, err := Tombstone(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if o := obs[3]; o.Kind != "ng11-faults" || o.Result != "void" || !strings.Contains(fmt.Sprint(o.Reasons), file) {
+			t.Errorf("without %s: %s %s %q, want ng11-faults void for it", file, o.Kind, o.Result, o.Reasons)
+		}
 	}
 }
