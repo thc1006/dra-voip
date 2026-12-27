@@ -316,6 +316,13 @@ func TestNG01Checks(t *testing.T) {
 		{"a frame lost at the end on the other node", func(r *runjson.Run, _, _ *[]segment) {
 			r.Captures[1].Stderr = m15Run(runjson.Verdict{}, 2).Captures[0].Stderr
 		}, "holds holds holds void", 1, nil},
+		{"no EndpointOwnership of the pick's gate", func(*runjson.Run, *[]segment, *[]segment) {}, "void void void void", 0, nil},
+		{"a key on the other node and no EndpointOwnership of the pick's gate", func(_ *runjson.Run, _, b *[]segment) {
+			*b = append(*b, segment{data: "bd84b48c13d892e0dfbd4010cffde4df-1 d15:dra-relay-epoch1:e6:result4:ponge"})
+		}, "void void void fail", 0, nil},
+		{"no EndpointOwnership of the other gate", func(_ *runjson.Run, _, b *[]segment) {
+			*b = append(*b, segment{data: "bd84b48c13d892e0dfbd4010cffde4df-1 d15:dra-relay-epoch1:e6:result4:ponge"})
+		}, "holds holds holds void", 1, nil},
 		{"no pcap file listed", func(r *runjson.Run, _, _ *[]segment) { r.Files = r.Files[1:] }, "void void void void", 0, nil},
 		{"the pick's file cut inside a record", func(*runjson.Run, *[]segment, *[]segment) {}, "void void void void", 0, func(dir string) {
 			name := filepath.Join(dir, "capture/relay-worker-a.pcap")
@@ -366,6 +373,11 @@ func TestNG01Checks(t *testing.T) {
 			countFrames(t, &r, dir)
 			if tc.files != nil {
 				tc.files(dir)
+			}
+			if strings.HasSuffix(tc.name, "no EndpointOwnership of the pick's gate") {
+				eos = eos[1:]
+			} else if tc.name == "no EndpointOwnership of the other gate" {
+				eos = eos[:1]
 			}
 			checks, read, notes := ng01Checks(dir, r, eos)
 			var got []string
