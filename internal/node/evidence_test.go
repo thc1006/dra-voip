@@ -170,7 +170,7 @@ func TestCleaningRegistrationUnread(t *testing.T) {
 		{name: "registered without a token", phase: "Ended", k: v1alpha1.RelayKamailioStatus{Registered: true}, want: "Quarantined"},
 		{name: "a candidate, not registered", phase: "Ended", k: v1alpha1.RelayKamailioStatus{Candidate: true}, want: "Quarantined", why: "KamailioDistrusted"},
 		{name: "a candidate, read before the end", phase: "Registrable", k: v1alpha1.RelayKamailioStatus{Candidate: true}, want: "Quarantined", why: "KamailioDistrusted"},
-		{name: "a candidate, registered", phase: "Ended", k: v1alpha1.RelayKamailioStatus{Registered: true, Candidate: true}, want: "Quarantined"},
+		{name: "a candidate, registered", phase: "Ended", k: v1alpha1.RelayKamailioStatus{Registered: true, Token: "t1", Candidate: true}, want: "Quarantined", why: "KamailioDistrusted"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			tn := newTestNode(t)
