@@ -32,14 +32,15 @@ import (
 )
 
 // fakeSSH exits with $LAB_EXIT_STATUS for d11.sh, the first ssh of d11,
-// and sends the files of $LAB_EXIT_RAW for the second.
+// and sends the files of $LAB_EXIT_RAW for the second, which exits with
+// $LAB_EXIT_COPY.
 const fakeSSH = `#!/bin/sh
 while [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done
 [ "$#" -gt 0 ] || exit 2
 shift
 case $1 in
 env) exit "$LAB_EXIT_STATUS" ;;
-tar) exec tar -C "$LAB_EXIT_RAW" -cf - . ;;
+tar) tar -C "$LAB_EXIT_RAW" -cf - . && exit "$LAB_EXIT_COPY" ;;
 *) exit 2 ;;
 esac
 `
@@ -69,9 +70,10 @@ func collected(t *testing.T) string {
 // TestLabCaseExit runs labCase in a child test with a fake ssh and wants
 // the child to fail unless the attempt is PASS, after it wrote the summary
 // and the variant's run.json. An empty file of the lab's or cluster's
-// record, or a d11.sh that stopped, makes a PASS INVALID and leaves a FAIL.
+// record, or a d11.sh or a copy of its files that failed, makes a PASS
+// INVALID and leaves a FAIL.
 func TestLabCaseExit(t *testing.T) {
-	const stopped = "d11.sh stopped"
+	const stopped, copyFailed = "d11.sh stopped", "the copy failed"
 	for _, tc := range []struct {
 		mode  string
 		empty string
@@ -83,13 +85,18 @@ func TestLabCaseExit(t *testing.T) {
 		{"pass", "lab/before/lab-commit.txt", "INVALID"}, {"pass", "cluster.json", "INVALID"},
 		{"control", "lab/before/lab-commit.txt", "INVALID"},
 		{"pass", stopped, "INVALID"}, {"fail", stopped, "FAIL"}, {"control", stopped, "INVALID"},
+		{"pass", copyFailed, "INVALID"}, {"fail", copyFailed, "FAIL"},
 	} {
 		t.Run(tc.mode+" "+tc.empty, func(t *testing.T) {
 			dir := t.TempDir()
 			raw := collected(t)
-			status, want, data := "0", "execution/lab-record: ", ""
+			status, copied, want, data := "0", "0", "execution/lab-record: ", ""
 			name := tc.empty
-			if name == stopped {
+			switch name {
+			case copyFailed:
+				copied, want = "2", `execution/lab-driver: d11.sh: ok, the copy of its files: exit status 2, the last step: "none"`
+				name = ""
+			case stopped:
 				status, want = "1", `execution/lab-driver: d11.sh: exit status 1, the copy of its files: ok, the last step: "relay-r's Prepare again"`
 				name, data = "steps.txt", "2026-12-25T04:10:31.201Z relay-r's Prepare again\nDomain 'worker-a' was reset\n\n"
 			}
@@ -105,7 +112,7 @@ func TestLabCaseExit(t *testing.T) {
 			evidence := filepath.Join(dir, "evidence")
 			cmd := exec.Command(os.Args[0], "-test.run=^TestLabCaseExitChild$", "-test.count=1", "-test.timeout=30s",
 				"-env=lab", "-purpose=check", "-stage=stage", "-seed=1", "-evidence="+evidence)
-			cmd.Env = append(os.Environ(), "DRAVOIP_LAB_EXIT_CHILD="+tc.mode, "LAB_EXIT_RAW="+raw, "LAB_EXIT_STATUS="+status, "LAB_HOST=lab.invalid",
+			cmd.Env = append(os.Environ(), "DRAVOIP_LAB_EXIT_CHILD="+tc.mode, "LAB_EXIT_RAW="+raw, "LAB_EXIT_STATUS="+status, "LAB_EXIT_COPY="+copied, "LAB_HOST=lab.invalid",
 				"PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 			out, err := cmd.CombinedOutput()
 			if _, ok := errors.AsType[*exec.ExitError](err); err != nil && !ok {

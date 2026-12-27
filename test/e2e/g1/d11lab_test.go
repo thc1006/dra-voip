@@ -177,8 +177,8 @@ func d11(t *testing.T, host, dir string, r0 runjson.Run, c labSpec) VariantRun {
 	if err := errors.Join(os.MkdirAll(filepath.Join(dir, "raw"), 0o755), os.WriteFile(filepath.Join(dir, "d11.log"), log, 0o644)); err != nil {
 		t.Fatal(err)
 	}
-	pull := append([]string{"-c", `ssh "$@" | tar -x -C "$0"`, filepath.Join(dir, "raw")}, append(ssh, "--", "tar", "-C", out, "-cf", "-", ".")...)
-	_, pullErr := kind.Command(".", "sh", pull...)
+	pull := append([]string{"-o", "pipefail", "-c", `ssh "$@" | tar -x -C "$0"`, filepath.Join(dir, "raw")}, append(ssh, "--", "tar", "-C", out, "-cf", "-", ".")...)
+	_, pullErr := kind.Command(".", "bash", pull...)
 	r.Observations = c.judge(t, &r, dir)
 	if err := errors.Join(stopErr, pullErr); err != nil {
 		t.Log(err)
