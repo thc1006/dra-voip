@@ -75,12 +75,35 @@ const fakeKubectl = `case "$*" in
   *" -o json") echo '{"items": []}' ;;
 esac`
 
+// fakeSipcase does the steps of -a's script as sipcase lab's UAs do: each
+// waits for its trigger, then has a 200 in the caller's live steps.jsonl,
+// which goes to both UAs' out at the end. FAKE_CALL is call c's Call-ID,
+// FAKE_STUCK a step it never ends, as CALL-STEP, FAKE_LINGER keeps it
+// running after the last, and FAKE_EXIT is its exit status.
+const fakeSipcase = `#!/bin/bash
+echo "sipcase $*" >>"$LAB_STATE/calls"
+trap 'echo "sipcase stopped $name" >>"$LAB_STATE/calls"; exit 1' TERM
+declare -A f=()
+while (($# > 1)); do [[ $1 != -* ]] || f[$1]=$2; shift; done
+out=${f[-out]} name=${f[-out]##*/} ua=${f[-a-ua]}
+call=call-$name
+[[ $name != c ]] || call=${FAKE_CALL-call-c}
+mkdir -p "$out/triggers" "$out/live/$ua" "$out/$ua/out" "$out/${f[-b-ua]}/out"
+while read -r id file; do
+  until [[ $name-$id != "${FAKE_STUCK:-}" && ( -z $file || $file == /triggers/* && -e $out$file ) ]]; do sleep 0.02; done
+  jq -nc --arg id "$id" --arg call "$call" '{id: $id, result: "SIP/2.0 200 OK"} | if .id == "invite" then .callID = $call else . end' >>"$out/live/$ua/steps.jsonl"
+  echo "sipcase $name $id" >>"$LAB_STATE/calls"
+done < <(jq -r '.[] | "\(.id) \(.file // "")"' "${f[-a]}")
+while [[ -n ${FAKE_LINGER:-} ]]; do sleep 0.02; done
+for u in "$ua" "${f[-b-ua]}"; do cp "$out/live/$ua/steps.jsonl" "$out/$u/out"; done
+exit "${FAKE_EXIT:-0}"
+`
+
 // driver runs script in bash on the fake lab after sourcing workerdrv.sh
-// and x04lib.sh, with stubs of g2_relay, claim (FAKE_C is relay-c's
-// block) and the UA functions (FAKE_CALL is call c's Call-ID, and the
-// step FAKE_NOT_DONE never ends), and a stage whose x04 prints the steps
-// FAKE_STEPS. It returns the fake lab's log of calls, OUT_DIR and whether
-// the script succeeded.
+// and x04lib.sh, with stubs of g2_relay and claim (FAKE_C is relay-c's
+// block), a short sleep, and a stage whose x04 prints the steps
+// FAKE_STEPS and whose sipcase is fakeSipcase. It returns the fake lab's
+// log of calls, OUT_DIR and whether the script succeeded.
 func driver(t *testing.T, script string, env ...string) (calls, out string, ok bool) {
 	t.Helper()
 	lab, calls := labfake.Lab(t, fakeKubectl)
@@ -91,8 +114,8 @@ case $1 in steps) [ "$2" = main ] || exit 2; printf '%s\n' $FAKE_STEPS ;; guard)
 `, filepath.Join(stage, "bin", "labcap"): "#!/bin/bash\ntrap 'echo \"labcap stopped\" >>" + calls + `; kill $!; exit 1' TERM
 echo "labcap $*" >>` + calls + `
 [ -n "${FAKE_NO_READY:-}" ] || { mkdir -p "$4/capture" && : >"$4/capture/ready"; }
-sleep 60 & wait
-`})
+/bin/sleep 60 & wait
+`, filepath.Join(stage, "bin", "sipcase"): fakeSipcase})
 		}
 	}
 	out = t.TempDir()
@@ -111,16 +134,8 @@ claim() {
   fi
   echo "{\"metadata\": {\"uid\": \"u-$2\"}, \"status\": {\"allocation\": {\"devices\": {\"results\": [{\"device\": \"$d\"}]}}}}"
 }
-ua_start() { printf 'ua_start %s %s %s\nua_args %s\n' "$1" "$2" "$3" "${*:4}" >>"$calls"; }
-ua_done() { echo "ua_done $*" >>"$calls"; [[ $* != "${FAKE_NOT_DONE:-}" ]]; }
-ua_file() { echo "ua_file $*" >>"$calls"; }
-ua_get() {
-  mkdir -p "$1/c-caller"
-  printf '%s\n' '{"id": "invite", "callID": "'"${FAKE_CALL-call-c}"'"}' '{"id": "bye"}' >"$1/c-caller/steps.jsonl"
-}
-sleep() { command sleep 0.1; }
+sleep() { command sleep 0.05; }
 drv_up
-unset -f sleep
 `+script, "x04", out)
 	cmd.Dir = "../../../.."
 	cmd.Env = slices.Concat(os.Environ(), lab, []string{"FAKE_STEPS=0"}, env)
@@ -193,11 +208,12 @@ func TestX04Rows(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			calls, out, ok := driver(t, `steps=(`+tc.steps+`); row_1; row_2; row_3; row_4; echo "row 1 $a_claim $a_epoch $block1" >>"$calls"`)
 			guard, _ := os.ReadFile(filepath.Join(out, "guard-a.txt"))
-			want := []string{"g2_relay voip-ns1 relay-a \n", "x04 guard u-relay-a ea", "ua_start a-callee ua-2 \n",
-				"ua_args -ua ua-b -addr 10.77.0.22:5060 -proxy 10.77.0.10:5060 -rtp 4000 -tone 1\n", "ua_start a-caller ua-1 [", `"file": "bye-a"`,
-				"ua_args -ua ua-a -addr 10.77.0.21:5060 -proxy 10.77.0.10:5060 -rtp 4000 -tone 0\n", "ua_done a-caller invite", "g2_relay voip-ns2 relay-b \n", "g2_relay voip-ns2 relay-c  nowait",
+			want := []string{"g2_relay voip-ns1 relay-a \n", "x04 guard u-relay-a ea",
+				"sipcase lab -ssh /", "/builds/b1/ssh -sipua /", "/bin/sipua -out " + out + "/calls/a -a " + out + "/calls/a/script.json -a-ua ua-a -b-ua ua-b -run 2",
+				"Z-000a -limit 30m\n", "sipcase a invite\n", "g2_relay voip-ns2 relay-b \n", "g2_relay voip-ns2 relay-c  nowait",
 				"get -n voip-ns2 pod relay-c -o json", "row 1 u-relay-a ea b-relay-a"}
-			if !ok || !labfake.InOrder(calls, want) || strings.Contains(calls, `"file": "hold"`) != tc.hold || string(guard) != "held\n" {
+			script, _ := os.ReadFile(filepath.Join(out, "calls", "a", "script.json"))
+			if !ok || !labfake.InOrder(calls, want) || strings.Contains(string(script), `"file": "/triggers/hold"`) != tc.hold || string(guard) != "held\n" {
 				t.Errorf("rows 1 to 4: ok %t, guard-a.txt %q, calls\n%s\nwant in order %q, a hold %t", ok, guard, calls, want, tc.hold)
 			}
 		})
@@ -215,9 +231,9 @@ func TestX04RowsFail(t *testing.T) {
 			}
 		})
 	}
-	calls, out, ok := driver(t, "steps=(); row_1; row_2", "FAKE_GUARD=1", "X04_CAP=0")
+	calls, out, ok := driver(t, "steps=(); row_1; row_2", "FAKE_GUARD=1", "X04_CAP=5")
 	guard, _ := os.ReadFile(filepath.Join(out, "guard-a.txt"))
-	if !ok || !strings.HasSuffix(string(guard), "timeout\n") || !strings.Contains(calls, "ua_start a-caller") {
+	if !ok || !strings.HasSuffix(string(guard), "timeout\n") || !strings.Contains(calls, "sipcase a invite") {
 		t.Errorf("row 2 with a guard that does not hold: ok %t, guard-a.txt %q, calls\n%s\nwant the call placed and timeout", ok, guard, calls)
 	}
 }
@@ -253,11 +269,44 @@ const identSh = `node_sh() {
 }
 `
 
+// TestX04Calls places calls a and b as rows 2 and 6 do, and ends them.
+func TestX04Calls(t *testing.T) {
+	const script = `[{"id": "invite"}, {"id": "bye", "file": "/triggers/bye"}]`
+	two := "call_start a ua-a ua-b '" + script + "'; try_await 0 call_done a bye && exit 1; try_await 5 call_done a invite || exit 1; " +
+		"call_start b ua-c ua-d '" + script + "'; try_await 5 call_done b invite || exit 1; call_file a bye; call_end a; "
+	calls, out, ok := driver(t, two+`echo "a over" >>"$calls"`, "FAKE_EXIT=3")
+	if want := []string{"sipcase a invite\n", "sipcase b invite\n", "sipcase a bye\n", "a over\n", "sipcase stopped b\n"}; !ok || !labfake.InOrder(calls, want) || strings.Contains(calls, "sipcase stopped a") {
+		t.Errorf("calls a and b: ok %t, calls\n%s\nwant in order %q", ok, calls, want)
+	}
+	if exit, _ := os.ReadFile(filepath.Join(out, "calls", "a", "exit")); string(exit) != "3\n" {
+		t.Errorf("calls/a/exit is %q, want 3", exit)
+	}
+	for _, d := range []string{"a-caller", "a-callee"} {
+		if _, err := os.Stat(filepath.Join(out, "ua", d, "steps.jsonl")); err != nil {
+			t.Error(err)
+		}
+	}
+	calls, _, ok = driver(t, "cap=0; "+two+`echo "a over" >>"$calls"`, "FAKE_LINGER=1")
+	if ok || strings.Contains(calls, "a over") || !strings.Contains(calls, "sipcase stopped a") || !strings.Contains(calls, "sipcase stopped b") {
+		t.Errorf("call a's UAs do not end: ok %t, calls\n%s\nwant a failure and both calls stopped", ok, calls)
+	}
+}
+
+// A step that got no 2xx is not done.
+func TestCallDone(t *testing.T) {
+	for result, want := range map[string]bool{"SIP/2.0 200 OK": true, "SIP/2.0 202 Accepted": true, "SIP/2.0 486 Busy Here": false, "canceled": false} {
+		script := fmt.Sprintf(`mkdir -p "$out/calls/a/live/ua-a"; echo '{"id": "invite", "result": %q}' >"$out/calls/a/live/ua-a/steps.jsonl"; call_done a invite`, result)
+		if _, _, ok := driver(t, script); ok != want {
+			t.Errorf("call_done of a step that ended with %q: %t, want %t", result, ok, want)
+		}
+	}
+}
+
 func TestX04RowsRestart(t *testing.T) {
-	calls, out, ok := driver(t, identSh+"row_7; row_8; row_9")
-	want := []string{"ua_file a-caller hold", "ua_done a-caller hold", "node_sh worker-a: relay_ident ca\n", "node_sh worker-a: relay_ident cb\n",
+	calls, out, ok := driver(t, identSh+"steps=(7); row_1; row_2; row_7; row_8; row_9")
+	want := []string{"sipcase a hold\n", "node_sh worker-a: relay_ident ca\n", "node_sh worker-a: relay_ident cb\n",
 		"delete -n dra-voip-system pod/node-a", "logs -n dra-voip-system pod/node-b\n", "node_sh worker-a: relay_ident ca\n", "node_sh worker-a: relay_ident cb\n",
-		"ua_file a-caller resume", "ua_done a-caller resume"}
+		"sipcase a resume\n", "sipcase stopped a\n"}
 	if !ok || !labfake.InOrder(calls, want) || !strings.Contains(calls, "logs -f -n dra-voip-system pod/node-b\n") {
 		t.Errorf("rows 7 to 9: ok %t, calls\n%s\nwant in order %q and the new Pod's log streamed", ok, calls, want)
 	}
@@ -475,13 +524,11 @@ const journalSh = `node_sh() {
 `
 
 func TestX04RowsEnd(t *testing.T) {
-	calls, out, ok := driver(t, journalSh+"steps=(); row_1; row_3; row_5; row_6; row_10; row_11; "+nodeLog("Available", "Cleaning", "Cooling", "Available")+
+	calls, out, ok := driver(t, journalSh+"steps=(); row_1; row_2; row_3; row_5; row_6; row_10; row_11; "+nodeLog("Available", "Cleaning", "Cooling", "Available")+
 		"row_12; row_13; row_14")
 	j, _ := os.ReadFile(filepath.Join(out, "journal-worker-a-u-relay-a.ng.journal"))
-	want := []string{"create -f -", `"uid": "pa"`, `"requester": "admin"`, "x04 guard u-relay-b eb", "ua_start b-callee ua-2 \n",
-		"ua_args -ua ua-d -addr 10.77.0.24:5060 -proxy 10.77.0.10:5060 -rtp 4000 -tone 3\n", "ua_start b-caller ua-1 [",
-		"ua_args -ua ua-c -addr 10.77.0.23:5060 -proxy 10.77.0.10:5060 -rtp 4000 -tone 2\n", "ua_done b-caller invite",
-		"ua_file a-caller bye-a", "ua_done a-caller bye", "node_sh worker-a: cat /var/lib/dra-voip/journal/u-relay-a/ng.journal\n",
+	want := []string{"create -f -", `"uid": "pa"`, `"requester": "admin"`, "x04 guard u-relay-b eb", "/calls/b/script.json -a-ua ua-c -b-ua ua-d -run 2",
+		"Z-000b -limit 30m -beside 2", "Z-000a\n", "sipcase b invite\n", "sipcase a bye\n", "node_sh worker-a: cat /var/lib/dra-voip/journal/u-relay-a/ng.journal\n",
 		"delete -n voip-ns1 pod relay-a --wait=false", "get -n voip-ns1 pod relay-a -o name"}
 	if !ok || !labfake.InOrder(calls, want) || string(j) != "journal cat /var/lib/dra-voip/journal/u-relay-a/ng.journal\n" {
 		t.Errorf("rows 5, 6 and 10 to 14: ok %t, A's journal %q, calls\n%s\nwant in order %q and A's journal", ok, j, calls, want)
@@ -502,7 +549,7 @@ func TestX04RowsEnd(t *testing.T) {
 func TestX04RowsMissed(t *testing.T) {
 	for _, tc := range []struct{ name, script, env, want string }{
 		{"A not Draining", "row_1; row_5", "FAKE_PHASE=Serving", "cluster: relay-a is not Draining within 0 s\n"},
-		{"call a not resumed", "row_9", "FAKE_NOT_DONE=a-caller resume", "call a-caller resume: call a was not resumed within 0 s\n"},
+		{"call a not resumed", "steps=(7); cap=60; row_1; row_2; row_7; cap=0; row_9", "FAKE_STUCK=a-resume", "call a-caller resume: call a was not resumed within 0 s\n"},
 		{"no Cleaning", "row_1; " + nodeLog("Available") + "row_12", "", "cluster: b-relay-a did not go to Cleaning within 0 s\n"},
 		{"Available only before Cleaning", "row_1; " + nodeLog("Available", "Cleaning", "Cooling") + "row_13", "", "cluster: b-relay-a was not Available again within 0 s\n"},
 		{"A not ended", "row_1; row_14", "FAKE_POD_PHASE=Running", "cluster: relay-a did not end within 0 s\n"},
@@ -571,17 +618,15 @@ func TestX04RowsHandover(t *testing.T) {
 			handover, _ := os.ReadFile(filepath.Join(out, "handover.json"))
 			claims, _ := os.ReadFile(filepath.Join(out, "claims.json"))
 			want := []string{"wait -n voip-ns2 --for=condition=Ready pod/relay-c", `"name": "relay-b"`, "x04 guard u-relay-c ec",
-				"ua_start c-callee ua-2 \n",
-				"ua_args -ua ua-b -addr 10.77.0.22:5060 -proxy 10.77.0.10:5060 -rtp 4100 -tone 1\n", "ua_start c-caller ua-1 [",
-				"ua_args -ua ua-a -addr 10.77.0.21:5060 -proxy 10.77.0.10:5060 -rtp 4100 -tone 0\n", "ua_done c-caller invite", "ua_file c-caller bye-c", "ua_done c-caller bye"}
+				"/calls/c/script.json -a-ua ua-a -b-ua ua-b -run 2", " -rtp 4100\n", "sipcase c invite\n", "sipcase c bye\n"}
 			if tc.b {
-				want = append(want, "ua_file b-caller bye-b", "ua_done b-caller bye")
+				want = append(want, "sipcase b bye\n")
 			}
 			want = append(want, "node_sh worker-a: cat /var/lib/dra-voip/journal/u-relay-b/ng.journal\n",
 				"node_sh worker-a: cat /var/lib/dra-voip/journal/u-relay-c/ng.journal\n")
 			wantHandover := `{"block":"b-relay-a","new":"u-relay-c","call":"call-c","old":"u-relay-a","oldEpoch":"ea"}`
 			wantClaims := `{"a":"u-relay-a","b":"u-relay-b","c":"u-relay-c"}`
-			if !ok || !labfake.InOrder(calls, want) || strings.Contains(calls, "ua_file b-caller") != tc.b || compact(t, handover) != wantHandover ||
+			if !ok || !labfake.InOrder(calls, want) || strings.Contains(calls, "sipcase b bye") != tc.b || compact(t, handover) != wantHandover ||
 				compact(t, claims) != wantClaims {
 				t.Errorf("rows 15 to 20: ok %t, handover.json %s, claims.json %s, calls\n%s\nwant in order %q, %s and %s", ok, handover, claims, calls, want, wantHandover, wantClaims)
 			}
@@ -605,7 +650,7 @@ func TestX04RowsHandover(t *testing.T) {
 			t.Errorf("row 20 with %q and a node that runs %q: ok %t, steps.txt\n%s\nwant a line of no event: %t", tc.env, tc.node, ok, steps, tc.want)
 		}
 	}
-	if calls, out, ok := driver(t, "steps=(); row_1; row_3; row_15; row_16; row_17; row_19; row_20", "FAKE_CALL=", "X04_CAP=0"); ok {
+	if calls, out, ok := driver(t, "steps=(); row_1; row_3; row_15; row_16; row_17; row_19; row_20", "FAKE_CALL="); ok {
 		h, _ := os.ReadFile(filepath.Join(out, "handover.json"))
 		t.Errorf("rows 15 to 20 without a Call-ID succeeded, handover.json %s, calls\n%s", h, calls)
 	}
@@ -614,8 +659,8 @@ func TestX04RowsHandover(t *testing.T) {
 // TestX04Left stops the driver in a row and wants the files that the
 // judges need of what it saw.
 func TestX04Left(t *testing.T) {
-	const cutSteps = `eval "whole_$(declare -f ua_get)"; ua_get() { whole_ua_get "$1"; printf '{"id": "by' >>"$1/c-caller/steps.jsonl"; }; `
-	calls, out, ok := driver(t, journalSh+"steps=(7); row_0; row_1; row_3; row_4; "+nodeLog("Cleaning", "Quarantined")+"cap=0; row_13", "FAKE_WATCH=1")
+	const cutSteps = `eval "whole_$(declare -f call_keep)"; call_keep() { whole_call_keep "$@"; printf '{"id": "by' >>"$out/ua/c-caller/steps.jsonl"; }; `
+	calls, out, ok := driver(t, journalSh+"steps=(7); row_0; row_1; row_2; row_3; row_4; "+nodeLog("Cleaning", "Quarantined")+"cap=0; row_13", "FAKE_WATCH=1")
 	if missed, _ := os.ReadFile(filepath.Join(out, "missed.txt")); !ok || string(missed) != "cluster: b-relay-a was not Available again within 0 s\n" {
 		t.Fatalf("row 13 with block 1 Quarantined: ok %t, missed.txt %q, calls\n%s", ok, missed, calls)
 	}
@@ -625,7 +670,7 @@ func TestX04Left(t *testing.T) {
 			t.Errorf("%s is %s, want %s", f, b, want)
 		}
 	}
-	for _, f := range []string{"journal-worker-a-u-relay-a.ng.journal", "journal-worker-a-u-relay-b.ng.journal", "ua/c-caller/steps.jsonl", "watch-blockquarantines.whole"} {
+	for _, f := range []string{"journal-worker-a-u-relay-a.ng.journal", "journal-worker-a-u-relay-b.ng.journal", "ua/a-caller/steps.jsonl", "watch-blockquarantines.whole"} {
 		if _, err := os.Stat(filepath.Join(out, f)); err != nil {
 			t.Error(err)
 		}
@@ -635,7 +680,7 @@ func TestX04Left(t *testing.T) {
 	}
 	// Call c is known also when it does not end in row 20, and with a last
 	// line of its steps cut short.
-	calls, out, ok = driver(t, journalSh+cutSteps+"steps=(); row_0; row_1; row_3; row_15; row_16; row_17; row_19; cap=0; row_20", "FAKE_WATCH=1", "FAKE_NOT_DONE=c-caller bye")
+	calls, out, ok = driver(t, journalSh+cutSteps+"steps=(); row_0; row_1; row_3; row_15; row_16; row_17; row_19; cap=0; row_20", "FAKE_WATCH=1", "FAKE_STUCK=c-bye")
 	b, _ := os.ReadFile(filepath.Join(out, "handover.json"))
 	missed, _ := os.ReadFile(filepath.Join(out, "missed.txt"))
 	if want := `{"block":"b-relay-a","new":"u-relay-c","call":"call-c","old":"u-relay-a","oldEpoch":"ea"}`; !ok || compact(t, b) != want ||
@@ -676,7 +721,7 @@ samples_stop() { echo "samples_stop $*" >>"$calls"; }
 			exit, _ := os.ReadFile(filepath.Join(out, "replay.exit"))
 			want := []string{"get endpointownerships -o json",
 				"exec tcpdump -i any --immediate-mode -B 16384 -U -Z root -w /var/tmp/x04-ng.pcap \"udp and dst host 10.77.0.11 and (dst port 2000 or ip[6:2] & 0x1fff != 0)\"\n",
-				"x04 guard u-relay-a ea", "ua_start a-caller", "sleep 5\n", "samples_stop cp ng-capture.txt", "node_put cp ", "/bin/ngsend /var/tmp/x04-ngsend\n",
+				"x04 guard u-relay-a ea", "sipcase a invite\n", "sleep 5\n", "samples_stop cp ng-capture.txt", "node_put cp ", "/bin/ngsend /var/tmp/x04-ngsend\n",
 				"node_sh cp: /var/tmp/x04-ngsend -ng 10.77.0.11:2000 -replay /var/tmp/x04-ng.pcap -claim u-relay-a -epoch ea\n", "sleep 10\n"}
 			said, _ := os.ReadFile(filepath.Join(out, "replay.stderr"))
 			if !ok || !labfake.InOrder(calls, want) || string(exit) != tc.exit || string(said) != "ngsend: said\n" {
