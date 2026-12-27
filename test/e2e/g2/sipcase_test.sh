@@ -101,6 +101,7 @@ case $1 in
 kind)
   mkdir -p "$out/ua-a/out"
   if [[ -n ${CGROUP_GONE:-} ]]; then mv "$T/cg/node/kubelet.slice" "$T/cg/gone"; fi
+  if [[ -n ${STALL:-} ]]; then /bin/sleep 1; fi
   echo '{"Network": "n", "Relays": null}' >"$out/topology.json"
   ns=$(($(date +%s%N) - T0_AGO * 1000000000))
   jq -cn --arg end "$(date -u -d "@${ns:0:-9}.${ns: -9}" +%FT%T.%NZ)" '{id: "call", end: $end, callID: "call-1"}' >"$out/ua-a/out/steps.jsonl"
@@ -196,6 +197,10 @@ PY
 # for the samplers' 1 s and 0.1 s, which it sleeps.
 cat >"$T/bin/sleep" <<'SH'
 #!/bin/bash
+if [[ $1 == 0.1 && -n ${STALL:-} && ! -e $T/stalled ]]; then
+  : >"$T/stalled"
+  exec /bin/sleep 0.7
+fi
 if [[ $1 == 1 || $1 == 0.1 ]]; then exec /bin/sleep "$1"; fi
 now=$(date +%s.%N)
 end=$(date -d "$(jq -r .end "$T/out/ua-a/out/steps.jsonl")" +%s.%N)
@@ -363,6 +368,15 @@ if ((rc != 1)) || [[ $(cat "$T/out/verdict.txt") != "m13-sip: holds" ]] || [[ $(
   fail "a log not kept: exit $rc, $(cat "$T/out/steps.txt")"
 fi
 
+# A sampler that stood still for 0.7 s is in steps.txt.
+rm -f "$T/stalled"
+drive m13-refuse STALL=1
+read -r most from < <(sed -n 's/^the longest time between two rows of capture\/cgroup.tsv: \([0-9]*\) ms, want 100, from \([0-9T:.-]*Z\)$/\1 \2/p' "$T/out/steps.txt") || true
+if ((rc != 0)) || [[ ! $most =~ ^[0-9]+$ ]] || ((most < 700 || most > 2000)) ||
+  ! cut -f1 "$T/out/capture/cgroup.tsv" | grep -q "^$(date -d "${from%.*}Z" +%s)\.${from: -4:3}"; then
+  fail "a sampler that stood still: exit $rc, $(cat "$T/out/steps.txt")"
+fi
+
 drive m13-refuse QUERY_EXIT=1
 if ((rc != 0)) || ! grep -qx "the relay did not answer the query of the call; see $T/out/queries" "$T/out/steps.txt"; then
   fail "a failed query: exit $rc, $(cat "$T/out/steps.txt")"
@@ -396,7 +410,7 @@ if grep -q '^sipcase kind' "$T/calls"; then fail "a pjsua container left: kind r
 # cgroup.tsv and no row that lacks a column.
 drive m13-refuse CGROUP_GONE=1
 mv "$T/cg/gone" "$T/cg/node/kubelet.slice"
-if ((rc != 0)) || [[ -e $T/out/capture/cgroup.tsv ]] || [[ $(awk -F'\t' '{print NF}' "$T/out/capture/cgroup.tsv.part" | sort -u) != 15 ]]; then
+if ((rc != 0)) || [[ -e $T/out/capture/cgroup.tsv ]] || grep -q 'cgroup.tsv:' "$T/out/steps.txt" || [[ $(awk -F'\t' '{print NF}' "$T/out/capture/cgroup.tsv.part" | sort -u) != 15 ]]; then
   fail "a cgroup gone: exit $rc, $(ls "$T/out/capture"), $(awk -F'\t' '{print NF}' "$T/out/capture/cgroup.tsv.part" | sort | uniq -c)"
 fi
 
