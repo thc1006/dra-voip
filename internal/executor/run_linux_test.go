@@ -311,16 +311,17 @@ func TestReconcileRecovers(t *testing.T) {
 }
 
 // A tick with nothing to do reads the ControlTerm once, lists the
-// SetAuthorities once, and calls Kamailio at most nine times.
+// SetAuthorities and the RelayEpochs once each, and calls Kamailio at
+// most nine times.
 func TestReconcileIdle(t *testing.T) {
 	e, ctl, api := applier(t)
 	if err := e.reconcile(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	api.termGets, api.setLists, ctl.calls = 0, 0, nil
-	if err := e.reconcile(t.Context()); err != nil || api.termGets != 1 || api.setLists != 1 || len(ctl.calls) > 9 {
-		t.Errorf("idle reconcile: %v, %d gets of the ControlTerm, %d lists of SetAuthorities, calls %q; want 1, 1 and at most 9 calls",
-			err, api.termGets, api.setLists, ctl.calls)
+	api.termGets, api.setLists, api.lists, ctl.calls = 0, 0, 0, nil
+	if err := e.reconcile(t.Context()); err != nil || api.termGets != 1 || api.setLists != 1 || api.lists != 1 || len(ctl.calls) > 9 {
+		t.Errorf("idle reconcile: %v, %d gets of the ControlTerm, %d lists of SetAuthorities, %d of RelayEpochs, calls %q; want 1, 1, 1 and at most 9 calls",
+			err, api.termGets, api.setLists, api.lists, ctl.calls)
 	}
 }
 
