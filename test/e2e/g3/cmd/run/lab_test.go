@@ -621,6 +621,7 @@ func TestLabRecordG2(t *testing.T) {
 		{"failed read of the Events", once, "get events -n kamailio", 0, "", false, false},
 		{"failed read of the Pods", once, "third get pods -A", 0, "", false, false},
 		{"failed read of a relay's log", once, "logs -n voip-ns1 relay-1 -c relay", 0, "", false, false},
+		{"failed read of Kamailio's settings", once, "-- sh -c", 0, "", false, false},
 		{"failed probe", once, "", 1, "", false, false},
 		{"failed journal read", once, "", 0, "ng.journal", false, false},
 		{"failed state.db copy", once, "", 0, "cat /var/lib/dra-voip/state.db", false, false},
@@ -654,7 +655,8 @@ func TestLabRecordG2(t *testing.T) {
 *"get nodes -o jsonpath"*) printf 'cp 10.78.0.10\nworker-a 10.78.0.13\nworker-b 10.78.0.12\n' ;;
 *kube-apiserver*) echo '{"items": [{"spec": {"containers": [{"command": ["kube-apiserver"]}]}}]}' ;;
 *"get node "*) echo '{"metadata": {"labels": {}}, "status": {}}' ;;
-*"-- cat /cfg/g2.cfg") echo cfg ;;
+*"-- cat /cfg/g2.cfg") echo debug=2 ;;
+*"-- sh -c"*" _ core.debug") printf 'core.debug\t2 \n' ;;
 *"-- cat /etc/kamailio/dra-voip/ua.list") echo ua ;;
 *"-- kamailio -c -f /cfg/g2.cfg") echo 'config file ok' >&2 ;;
 *"-c kamailio --previous") echo previous ;;
@@ -723,7 +725,7 @@ esac
 			}
 			g2 := filepath.Join(out, "record", "g2")
 			want := map[string]string{
-				"kamailio/g2.cfg": "cfg\n", "kamailio/ua.list": "ua\n", "logs/kamailio-check.log": "config file ok\n",
+				"kamailio/g2.cfg": "debug=2\n", "kamailio/cfg-get.txt": "core.debug\t2 \n", "kamailio/ua.list": "ua\n", "logs/kamailio-check.log": "config file ok\n",
 				"stage-g2.cfg.sha256": fmt.Sprintf("%x\n", sha256.Sum256([]byte("cfg"))), "logs/kamailio.log": "kamailio\n",
 				"logs/executor.log": "executor\n", "logs/kamailio-restarts.txt": tc.kamailio.counts, "setauthorities.json": "sets\n", "relayepochs.json": "",
 				"journal-worker-a-" + uid + ".ng.journal": "journal -F none",
@@ -733,6 +735,8 @@ esac
 				"events.json": "events\n", "logs/relay-voip-ns1-relay-1.log": "relay-1\n",
 			}
 			switch tc.fail {
+			case "-- sh -c":
+				delete(want, "kamailio/cfg-get.txt")
 			case "get events -n kamailio":
 				delete(want, "events.json")
 			case "third get pods -A", "logs -n voip-ns1 relay-1 -c relay":

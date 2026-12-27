@@ -353,12 +353,18 @@ g2_kamailio() {
 }
 
 # g2_config writes Kamailio's g2.cfg and the log of kamailio -c, which
-# says whether Kamailio accepted it, into $1.
+# says whether Kamailio accepted it, into $1, and into kamailio/cfg-get.txt
+# there what cfg.get answers for each setting of g2.cfg: a line with the
+# setting as GROUP.NAME, a tab and the answer.
 g2_config() {
-  local kam=(k exec -n kamailio deploy/kamailio -c kamailio --)
+  local kam=(k exec -n kamailio deploy/kamailio -c kamailio --) settings
   mkdir -p "$1/kamailio" "$1/logs"
   "${kam[@]}" kamailio -c -f /cfg/g2.cfg >"$1/logs/kamailio-check.log" 2>&1 || true
-  "${kam[@]}" cat /cfg/g2.cfg >"$1/kamailio/g2.cfg"
+  "${kam[@]}" cat /cfg/g2.cfg >"$1/kamailio/g2.cfg" || return
+  mapfile -t settings < <(sed -nE 's/^([a-z_]+)[ \t]*=.*/core.\1/p; s/^modparam\("([a-z_]+)",[ \t]*"([a-z_0-9]+)".*/\1.\2/p' "$1/kamailio/g2.cfg" | sort -u)
+  # shellcheck disable=SC2016 # the container's sh expands it
+  "${kam[@]}" sh -c 'for s; do printf "%s\t%s\n" "$s" "$(kamcmd cfg.get "${s%%.*}" "${s#*.}" 2>&1 | tr "\n" " ")"; done' \
+    _ "${settings[@]}" >"$1/kamailio/cfg-get.txt"
 }
 
 # g2_blocks loads each worker's table inet dravoip and publishes the blocks.
@@ -500,12 +506,12 @@ clock_probes() {
 }
 
 # g2_record writes the record of the G2 path into $1, its log lines
-# too: Kamailio's g2.cfg, UA list, kamailio -c log, logs and restart
-# counts, the stage's g2.cfg hash, the executor's log and Events, the log
-# of each relay whose container ran, the SetAuthorities, ControlTerms and
-# RelayEpochs, each epoch's NG journal, 10 s of clock probes to each VM,
-# and last each worker's state.db. It reads no VM that OUT/skipped.txt
-# names, and no journal of a claim UID that is not a UID.
+# too: Kamailio's g2.cfg, UA list, kamailio -c log, cfg.get answers,
+# logs and restart counts, the stage's g2.cfg hash, the executor's log
+# and Events, the log of each relay whose container ran, the
+# SetAuthorities, ControlTerms and RelayEpochs, each epoch's NG journal,
+# 10 s of clock probes to each VM, and last each worker's state.db. It
+# reads no VM that OUT/skipped.txt names, and no journal of a claim UID that is not a UID.
 # A failed step does not stop the others; then it returns 1.
 g2_record() {
   local skipped=$out/skipped.txt out=$1 rc=0 n m c node uid w pods
