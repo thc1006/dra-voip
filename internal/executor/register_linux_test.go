@@ -196,6 +196,26 @@ func TestMarkRetried(t *testing.T) {
 	}
 }
 
+// Mark waits while the record is lost or the ControlTerm is behind it.
+func TestMarkWaits(t *testing.T) {
+	for name, r := range map[string]Record{
+		"lost":   {Lost: true, LostTerm: 3, TermUID: "uid-1"},
+		"behind": {Term: 3, TermUID: "uid-1", Incarnation: "tok-1", TermBehind: true, BehindTerm: 2},
+	} {
+		e, _, api := applier(t)
+		api.set.Status.Term, api.epochs[0].Status.Node.Phase = 3, "Draining"
+		sets := []v1alpha1.SetAuthority{*api.set}
+		store(t, e, r)
+		if err := e.Mark(t.Context(), sets); err != nil || api.lists != 0 {
+			t.Errorf("%s: %v, %d lists of RelayEpochs, want none", name, err, api.lists)
+		}
+		store(t, e, Record{Term: 3, TermUID: "uid-1", Incarnation: "tok-1"})
+		if err := e.Mark(t.Context(), sets); err != nil || !api.epochs[0].Status.Kamailio.Candidate {
+			t.Errorf("%s: then %v, status.kamailio %+v; want it marked", name, err, api.epochs[0].Status.Kamailio)
+		}
+	}
+}
+
 // Another node's RelayEpoch of the same tuple does not keep the owner's
 // from its registration.
 func TestRegisterOwnedEpoch(t *testing.T) {
