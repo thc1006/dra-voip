@@ -484,6 +484,20 @@ func TestCaptureEarlyExit(t *testing.T) {
 	}
 }
 
+// A capture that listened and then exited has started. The rounds are there
+// because select picks at random among the ready cases.
+func TestCaptureExitAfterListening(t *testing.T) {
+	c := &Capture{done: make(chan struct{})}
+	close(c.done)
+	started := make(chan error, 1)
+	for range 100 {
+		started <- nil
+		if err := c.waitListening(t.Context(), started); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestCaptureInterfaceGone(t *testing.T) {
 	// Ignores SIGINT, so it is still up when Stop is called but exits on its own.
 	td := fakeTcpdump(`trap '' INT; echo "pid $$" >&2;` + listening + `sleep 0.2
