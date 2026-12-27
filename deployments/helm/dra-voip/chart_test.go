@@ -216,7 +216,7 @@ func TestCRDsOnlyInCrdsDir(t *testing.T) {
 		plural, _ := strings.CutSuffix(filepath.Base(f), ".yaml")
 		plurals = append(plurals, plural)
 	}
-	if want := []string{"blockquarantines", "controlterms", "endpointownerships", "holderreleases", "relaydrains", "relayepochs", "relays", "setauthorities"}; !slices.Equal(plurals, want) {
+	if want := []string{"addresspartitions", "blockquarantines", "controlterms", "endpointownerships", "holderreleases", "relaydrains", "relayepochs", "relays", "setauthorities"}; !slices.Equal(plurals, want) {
 		t.Fatalf("crds/ holds %q, want %q", plurals, want)
 	}
 	for i, f := range files {
