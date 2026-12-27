@@ -18,12 +18,14 @@ package offline
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -37,6 +39,8 @@ import (
 	"github.com/thc1006/dra-voip/test/media/oracle"
 	"github.com/thc1006/dra-voip/test/media/rtp"
 	"github.com/thc1006/dra-voip/test/media/runjson"
+	"github.com/thc1006/dra-voip/test/media/sipmsg"
+	"github.com/thc1006/dra-voip/test/media/srtp"
 	"github.com/thc1006/dra-voip/test/media/tone"
 	"github.com/thc1006/dra-voip/test/media/topology"
 	"github.com/thc1006/dra-voip/test/media/wav"
@@ -567,6 +571,99 @@ func TestAnalyzeNoHost(t *testing.T) {
 			t.Errorf("%s: %s %q, want %s", tc.name, j.Result, j.Reasons, tc.want)
 		}
 	}
+}
+
+// TestAnalyzeSRTP judges a call over SRTP, with SRTP that a receiver
+// refuses beside it, as the same call over RTP.
+func TestAnalyzeSRTP(t *testing.T) {
+	p, _, err := oracle.Load("../oracle/testdata/oracle-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	judged := func(in Input) []string {
+		in.Oracle, in.Item = p, baseline.Item{CaseID: "F05", Declared: "pass"}
+		res, err := Analyze(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var js []string
+		for _, j := range res.Analysis.Judgments {
+			js = append(js, fmt.Sprint(j.Kind, j.Direction, j.Result, j.Reasons))
+		}
+		return js
+	}
+	want := judged(openCall(t, p, "ua-a", ""))
+	in := openCall(t, p, "ua-a", "")
+	in.SRTP = true
+	master := func(at netip.AddrPort) []byte {
+		return bytes.Repeat([]byte{byte(at.Port()), at.Addr().As4()[3]}, srtp.KeyLen/2)
+	}
+	port := regexp.MustCompile(`m=audio (\d+) RTP/AVP 0\r\n`)
+	for _, pt := range in.Points {
+		udps, _, err := capture.ReadUDP(filepath.Join(in.Dir, pt.Path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, u := range udps {
+			if m := port.FindSubmatch(u.Payload); m != nil {
+				sdp, err := sipmsg.ParseSDP(u.Payload)
+				if err != nil {
+					t.Fatal(err)
+				}
+				key := base64.StdEncoding.EncodeToString(master(netip.AddrPortFrom(sdp.ConnAddr, sdp.Audio.Port)))
+				line := fmt.Sprintf("m=audio %s RTP/SAVP 0\r\na=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:%s\r\n", m[1], key)
+				msg := bytes.Replace(u.Payload, m[0], []byte(line), 1)
+				old := len(u.Payload) - bytes.Index(u.Payload, []byte("\r\n\r\n")) - 4
+				udps[i].Payload = bytes.Replace(msg, fmt.Appendf(nil, "Content-Length: %d", old), fmt.Appendf(nil, "Content-Length: %d", old+len(line)-len(m[0])), 1)
+			} else if _, _, err := rtp.Parse(u.Payload); err == nil {
+				udps[i].Payload = protect(t, master(u.Src), u.Payload)
+			}
+		}
+		// The relay passes a replay on; one under another key ends there.
+		switch last := udps[len(udps)-1]; pt.ID {
+		case "tap-ua-2":
+			udps = append(udps, udps[len(udps)-9:]...)
+		case "tap-ua-1":
+			last.Payload = protect(t, make([]byte, srtp.KeyLen), append([]byte{0x80, 0, 0, 9, 0, 0, 0, 0, 0, 0, 0, 7}, make([]byte, 160)...))
+			writePcap(t, in.Dir, "capture/worker-a.pcap", []capture.UDP{last})
+		case "tap-worker-a":
+			continue
+		}
+		writePcap(t, in.Dir, pt.Path, udps)
+	}
+	if got := judged(in); !slices.Equal(got, want) {
+		t.Errorf("over SRTP:\n%s\nwant, as over RTP:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	r, _, _, _, err := load(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := r.CaptureHealth[0].Ready.CallStartAt.Add(3 * time.Second)
+	r.Injections = []runjson.Injection{{ID: "replay", Kind: "forged-rtp", Observer: "injector", Host: "lab-host", Clock: "CLOCK_REALTIME@lab-host",
+		Observed: true, EMin: &at, EMax: &at, EMinMain: &at, EMaxMain: &at, WidthMs: new(0.0), Readings: "replay-readings"}}
+	f := r.Files[0]
+	f.ID, f.Kind, f.Path = "replay-readings", "observer-readings", "injections/replay.readings.txt"
+	r.Files = append(r.Files, f)
+	r.Events.FaultInjections = 1
+	if err := g0a.WriteRunJSON(in.Dir, r); err != nil {
+		t.Fatal(err)
+	}
+	if got := judged(in); !slices.Equal(got, want) {
+		t.Errorf("over SRTP with an injection:\n%s\nwant, as over RTP:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// protect is pkt as SRTP under master.
+func protect(t *testing.T, master, pkt []byte) []byte {
+	t.Helper()
+	c, err := srtp.New(master)
+	if err == nil {
+		pkt, err = c.Protect(pkt, 0)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pkt
 }
 
 // openCall writes the run directory of a G0b call without the SIP request
