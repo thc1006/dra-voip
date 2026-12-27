@@ -30,7 +30,9 @@ import (
 
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g3/labfake"
+	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/runjson"
+	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
 // m07Pods is Kamailio's Pod with uid on cp, whose containers restarted n
@@ -187,6 +189,47 @@ func TestM07(t *testing.T) {
 	}
 }
 
+// Of a run with a call through each relay, either call can fail it.
+func TestM07TwoCalls(t *testing.T) {
+	both := m07Dialog("c1", "1001:claim-1:e1:") + m07Dialog("c2", "1002:claim-2:e2:")
+	c1, c2 := m07Dialog("c1", "1001:claim-1:e1:"), m07Dialog("c2", "1002:claim-2:e2:")
+	undeleted := func(r *runjson.Run) {
+		r.NGRequests = slices.DeleteFunc(r.NGRequests, func(n runjson.NGRequest) bool { return n.Relay == "relay-2" && n.Command == "delete" })
+	}
+	for _, tc := range []struct {
+		name, before, after string
+		byes                [2]int64
+		edit                func(*runjson.Run)
+		want                string
+	}{
+		{"kept", both, both, [2]int64{1180, 1190}, nil, "holds holds holds holds holds holds"},
+		{"the first dialog lost", both, c2, [2]int64{1180, 1190}, nil, "holds holds holds fail holds holds"},
+		{"the second dialog lost", both, c1, [2]int64{1180, 1190}, nil, "holds holds holds fail holds holds"},
+		{"the second dialog not listed before", c1, both, [2]int64{1180, 1190}, nil, "holds holds holds void holds holds"},
+		{"the first call ended early", both, both, [2]int64{1150, 1190}, nil, "holds holds fail holds holds holds"},
+		{"the second call ended early", both, both, [2]int64{1180, 1150}, nil, "holds holds fail holds holds holds"},
+		{"the second call ended before Ready", both, both, [2]int64{1180, 1020}, nil, "holds holds fail void void void"},
+		{"the second call lost media", both, both, [2]int64{1180, 1190},
+			func(r *runjson.Run) { r.Directions[3].Loss.EndToEnd.Lost = 1 }, "holds holds holds holds fail holds"},
+		{"relay-2 got no delete", both, both, [2]int64{1180, 1190}, undeleted, "holds holds holds holds holds fail"},
+		{"relay-2 got no delete, the first call ended before Ready", both, both, [2]int64{1020, 1190}, undeleted, "holds holds fail void void fail"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "sigterm")
+			labfake.WriteFiles(t, map[string]string{filepath.Join(dir, "kamailio-before.json"): m07Pods("p1", "True", 0),
+				filepath.Join(dir, "kamailio-after.json"): m07Pods("p1", "True", 1), filepath.Join(dir, "dialogs-before.txt"): tc.before + "# end\n",
+				filepath.Join(dir, "dialogs-after.txt"): tc.after + "# end\n",
+				filepath.Join(dir, "marks.tsv"):         "kill\t1010\nsigterm\t1010\nready\t1030\nlisted\t1031\n"})
+			writeTwoCalls(t, filepath.Join(dir, "call"), 1000, tc.byes, func(r *runjson.Run, _ *lab.FinalVerdict, _ *topology.Topology) {
+				if tc.edit != nil {
+					tc.edit(r)
+				}
+			})
+			wantM07(t, dir, tc.want)
+		})
+	}
+}
+
 // wantM07 checks the results of what M07 finds in dir, in its order.
 func wantM07(t *testing.T, dir, want string) {
 	t.Helper()
@@ -208,7 +251,7 @@ func TestM07ListingCut(t *testing.T) {
 			dir := t.TempDir()
 			labfake.WriteFiles(t, map[string]string{filepath.Join(dir, "dialogs-before.txt"): two + "# end\n", filepath.Join(dir, "dialogs-after.txt"): two + "# end\n"})
 			labfake.WriteFiles(t, map[string]string{filepath.Join(dir, file): left})
-			if o := dialogsKept(dir, nil); o.Result != "void" {
+			if o := dialogsKept(dir, "", nil); o.Result != "void" {
 				t.Errorf("m07-dialogs-kept with %d bytes of %s = %+v, want void", len(left), file, o)
 			}
 		}
