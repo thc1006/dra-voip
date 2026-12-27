@@ -346,8 +346,8 @@ func TestD12Unread(t *testing.T) {
 	}
 }
 
-// A log that kubelet did not read to its end can still show that the claim
-// was given a device.
+// A log that was not read to its end can still show that the claim was
+// given a device.
 func TestD12CutLog(t *testing.T) {
 	granted := refused(t)
 	granted.Record = append(granted.Record, result(t, "u1", "dra.voip/block=b1", ""))
@@ -360,9 +360,11 @@ func TestD12CutLog(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		edit(t, dir, "node-after.log", string(log)+`failed to open log file "0.log"`)
-		if obs, err := D12(dir); err != nil || verdict(obs) != tc.want {
-			t.Errorf("%s: D12() = %+v, %v, want %s", name, obs, err, tc.want)
+		for _, tail := range []string{`failed to open log file "0.log"`, events.Prefix + "{\n"} {
+			edit(t, dir, "node-after.log", string(log)+tail)
+			if obs, err := D12(dir); err != nil || verdict(obs) != tc.want {
+				t.Errorf("%s, then %q: D12() = %+v, %v, want %s", name, tail, obs, err, tc.want)
+			}
 		}
 	}
 }
