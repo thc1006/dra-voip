@@ -130,6 +130,8 @@ done
 [[ $(cat "$S/commit") == $(git -C "$C" rev-parse HEAD) ]] || fail "commit $(cat "$S/commit")"
 if ! { grep -qx 'POSTGRES=localhost/dra-voip/postgres:17.12-alpine' "$S/images.env" && grep -qx 'RELAY=localhost/dra-voip/voip-relay:abc' "$S/images.env"; }; then fail "images.env: $(cat "$S/images.env")"; fi
 [[ $(cat "$S/images/postgres.oci.tar") == localhost/dra-voip/postgres:17.12-alpine ]] || fail "postgres archive of $(cat "$S/images/postgres.oci.tar")"
+# Without -rollback RTPengine 26.3 is not built.
+if [[ -e $C/_output/images/rtpengine-26.3.json || -e $S/images-rollback ]] || grep -q ROLLBACK "$S/images.env"; then fail "RTPengine 26.3 in a stage without -rollback: $(cat "$S/images.env")"; fi
 # The fault build of dra-voip-node, as d11.sh and g3.sh's faults take it.
 grep -qx 'NODE_FAULTS=localhost/dra-voip/dra-voip-node:faults' "$S/images.env" || fail "images.env: $(cat "$S/images.env")"
 [[ $(cat "$S/images/dra-voip-node-faults.oci.tar") == localhost/dra-voip/dra-voip-node:faults ]] ||
@@ -167,6 +169,16 @@ for f in hack/lab/g2path.sh hack/lab/new.go; do
   git -C "$C" checkout -q .
   rm -f "$C/hack/lab/new.go"
 done
+
+# With it the stage holds the image outside images/, whose archives every
+# install loads.
+S=$T/rollback
+stage -check -rollback "$S"
+((rc == 0)) || fail "-rollback: exit $rc, $(cat "$T/out")"
+grep -qx 'RTPENGINE_ROLLBACK=localhost/dra-voip/rtpengine-26.3:abc' "$S/images.env" || fail "-rollback: images.env: $(cat "$S/images.env")"
+[[ $(cat "$S/images-rollback/rtpengine-26.3.oci.tar" 2>/dev/null) == localhost/dra-voip/rtpengine-26.3:abc ]] || fail "-rollback: no archive of RTPengine 26.3"
+grep -q 'images-rollback/rtpengine-26.3.oci.tar$' "$S/SHA256SUMS" || fail "-rollback: SHA256SUMS lacks RTPengine 26.3"
+if ls "$S"/images/rtpengine* >/dev/null 2>&1; then fail "-rollback: images/ holds RTPengine: $(ls "$S/images")"; fi
 
 ((fails == 0)) || exit 1
 echo "g2stage_test: ok"

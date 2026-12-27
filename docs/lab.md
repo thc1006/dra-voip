@@ -557,8 +557,9 @@ clone with no changes at the commit under test: the images, a dra-voip-node imag
 with its `dravoip_faults` build for the gate fault cases, `RELAY_FAULTS` in `images.env`,
 whose binary and `sbom.txt` stay in `relay-faults/` for their judge, and the tools d11.sh
 runs. A formal run takes a stage from a clone whose `.git` is a directory; `-check` also
-takes a `git worktree`, where Go writes the commit into a binary too. Copy the stage to the
-lab host.
+takes a `git worktree`, where Go writes the commit into a binary too. `-rollback` also
+builds RTPengine mr26.3.1.8 for the rollback cases, into `images-rollback/` and as
+`RTPENGINE_ROLLBACK` in `images.env`. Copy the stage to the lab host.
 *d11.sh has not yet run from this stage.*
 
 ```

@@ -18,7 +18,7 @@
 # runner's g3.sh take, from HEAD of the clone it is run in, which must
 # have no changes and keep its HEAD until the stage is made.
 #
-#   g2stage.sh [-check] STAGE
+#   g2stage.sh [-check] [-rollback] STAGE
 #
 # STAGE, which must not exist, gets images/*.oci.tar of dra-voip-node,
 # its dravoip_faults build, voip-controller, voip-relay, its
@@ -33,17 +33,20 @@
 # make lab-tools: g0run and the tools it runs from its own directory.
 # SHA256SUMS, written last, lists every other file. A formal stage comes
 # from a clone whose .git is a directory; -check also takes a git
-# worktree, where Go records the commit in a binary too. A STAGE
-# inside the clone must be in a directory that git ignores.
+# worktree, where Go records the commit in a binary too. -rollback also
+# builds RTPengine 26.3 for g3.sh's option rollback, into images-rollback/
+# with its name in images.env. A STAGE inside the clone must be in a
+# directory that git ignores.
 # Exit status: 0 when the stage is made, 2 for a usage error or a tree it
 # does not take, and that of the failed step when one fails, which is 2
 # too for make.
 set -o errexit -o nounset -o pipefail
 
-check=
+check="" rollback=""
 [[ ${1:-} == -check ]] && check=1 && shift
+[[ ${1:-} == -rollback ]] && rollback=1 && shift
 (($# == 1)) || {
-  echo "usage: g2stage.sh [-check] STAGE" >&2
+  echo "usage: g2stage.sh [-check] [-rollback] STAGE" >&2
   exit 2
 }
 S=$(realpath -m "$1")
@@ -65,7 +68,7 @@ fi
 mkdir -p "$S/bin" "$S/images"
 
 go=(dra-voip-node voip-controller voip-relay voip-kamailio-executor)
-hack/build-images.sh "${go[@]}"
+hack/build-images.sh "${go[@]}" ${rollback:+rtpengine-26.3}
 img() { jq -re .image "_output/images/$1.json"; }
 pg=$(sed -n 's/^  postgres: //p' deployments/helm/dra-voip/values.yaml)
 pgl=localhost/dra-voip/postgres:17.12-alpine
@@ -90,6 +93,11 @@ for n in "${go[@]}"; do
 done
 podman save --format oci-archive -o "$S/images/postgres.oci.tar" "$pgl"
 podman untag "$pgl" "$pgl"
+if [[ -n $rollback ]]; then
+  echo "RTPENGINE_ROLLBACK=$(img rtpengine-26.3)" >>"$S/images.env"
+  mkdir "$S/images-rollback"
+  podman save --format oci-archive -o "$S/images-rollback/rtpengine-26.3.oci.tar" "$(img rtpengine-26.3)"
+fi
 
 make lab-tools
 cp _output/lab/bin/* "$S/bin/"
