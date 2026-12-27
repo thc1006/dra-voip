@@ -24,7 +24,9 @@ import (
 	"time"
 
 	"github.com/thc1006/dra-voip/test/e2e/g1"
+	"github.com/thc1006/dra-voip/test/media/ngstream"
 	"github.com/thc1006/dra-voip/test/media/sipmsg"
+	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
 // m08Status is the final response that the caller of each of M08's calls
@@ -51,7 +53,20 @@ type BesideCall struct {
 type BesideRun struct {
 	Run
 	Calls []BesideCall
+	// Backend are the messages between the bystander's relay's gate and
+	// its RTPengine, and BackendErr why they are not all there.
+	Backend    []ngstream.Direction
+	BackendErr error
 }
+
+const (
+	// deleteWithin is how soon after a call's final response Kamailio must
+	// have sent the relay its delete.
+	deleteWithin = 5 * time.Second
+	// goneAfter is how long after its delete's ok a call is queried:
+	// RTPengine keeps a deleted session for about 30 s.
+	goneAfter = 40 * time.Second
+)
 
 // verdict is why a check fails, and why it is void.
 type verdict struct{ fails, voids []string }
@@ -288,9 +303,10 @@ func (r Run) besideLost(c call) string {
 }
 
 // M08 judges a run of M08: beside a bystander's call, four calls on its
-// relay end before an answer, each with its final response. A call that is
-// not the one of its name is void.
-func M08(r BesideRun) []g1.Observation {
+// relay end before an answer, each with its final response, and the
+// pending delete clears each from RTPengine. A call that is not the one of
+// its name is void. notes say when each call was queried.
+func M08(r BesideRun) (obs []g1.Observation, notes []string) {
 	t0, _, c := r.setUp(m08Length)
 	lost := r.besideLost(c)
 	var missing []string
@@ -300,20 +316,191 @@ func M08(r BesideRun) []g1.Observation {
 		}
 	}
 	slices.Sort(missing)
-	sip := verdict{voids: missing}
+	sip, deletes, gone := verdict{voids: slices.Clone(missing)}, verdict{voids: slices.Clone(missing)}, verdict{voids: slices.Clone(missing)}
 	whole := lost == ""
 	if !whole {
 		sip.void("%s", lost)
+		deletes.void("%s", lost)
 	}
 	for _, e := range r.Calls {
 		if why := r.m08Scene(e, c, t0, whole); why != "" {
-			sip.void("%s: %s", e.Name, why)
+			for _, v := range []*verdict{&sip, &deletes, &gone} {
+				v.void("%s: %s", e.Name, why)
+			}
+			// What is wrong with the delete is so however the call ended.
+			if got := r.callerGot(e, 1); got >= 300 {
+				if _, onIt := r.offered(e.ID, c, whole); onIt {
+					deletes.add(e.Name, verdict{fails: r.endedDelete(e, c.Relay, got, whole).fails})
+					v, _ := r.gone(e.ID)
+					gone.add(e.Name, verdict{fails: v.fails})
+				}
+			}
 			continue
 		}
 		sip.add(e.Name, r.endedWith(e, m08Status[e.Name], whole))
 		if e.Name == "ringing" || e.Name == "early" {
 			sip.add(e.Name, r.cancelReached(e, 1, whole))
 		}
+		v, onIt := r.offered(e.ID, c, whole)
+		deletes.add(e.Name, v)
+		if !onIt {
+			gone.void("%s: it is not known to have been on the bystander's relay", e.Name)
+			continue
+		}
+		deletes.add(e.Name, r.endedDelete(e, c.Relay, m08Status[e.Name], whole))
+		v, note := r.gone(e.ID)
+		gone.add(e.Name, v)
+		notes = append(notes, e.Name+": "+note)
 	}
-	return []g1.Observation{sip.row("m08-sip")}
+	return []g1.Observation{sip.row("m08-sip"), deletes.row("m08-delete"), gone.row("m08-gone")}, notes
+}
+
+// exchange is a request the gate sent RTPengine, and the reply, if any.
+type exchange struct{ req, reply ngstream.Message }
+
+// exchanges returns the exchanges of cmd for call callID in backend.
+func exchanges(backend []ngstream.Direction, callID, cmd string) []exchange {
+	var all []ngstream.Message
+	for _, d := range backend {
+		all = append(all, d.Messages...)
+	}
+	var out []exchange
+	for _, m := range all {
+		if ngString(m, "command") != cmd || ngString(m, "call-id") != callID {
+			continue
+		}
+		e := exchange{req: m}
+		if i := slices.IndexFunc(all, func(r ngstream.Message) bool { return r.Cookie == m.Cookie && ngString(r, "result") != "" }); i >= 0 {
+			e.reply = all[i]
+		}
+		out = append(out, e)
+	}
+	return out
+}
+
+// offered judges that Kamailio offered call callID to the relay of the
+// bystander's call c and to no other. onIt is whether that relay got it.
+func (r Run) offered(callID string, c call, whole bool) (v verdict, onIt bool) {
+	if c.Lacks != "" {
+		v.void("the bystander's relay is not known: %s", c.Lacks)
+		return v, false
+	}
+	var to []string
+	for _, relay := range r.Topology.Relays {
+		reqs, err := requests(r.Bridge, r.Topology.Kamailio.IP, netip.AddrPortFrom(relay.IP, relay.NGPort), callID)
+		if err != nil {
+			v.void("the bridge capture: %v", err)
+			whole = false
+		}
+		if slices.ContainsFunc(reqs, func(m ngstream.Message) bool { return ngString(m, "command") == "offer" }) {
+			to = append(to, relay.Name)
+		}
+	}
+	onIt = slices.Contains(to, c.Relay.Name)
+	if len(to) == 0 {
+		v.lack(whole, "no relay got an offer")
+	} else if !onIt || len(to) > 1 {
+		v.void("its offer went to %v, the bystander's to %s", to, c.Relay.Name)
+	}
+	return v, onIt
+}
+
+// endedDelete judges that Kamailio sent relay, which got its offer, the
+// delete of call e, soon after its final response, status, and that the
+// gate and RTPengine accepted it: one of the whole call, under the request
+// ID of g2.cfg's route[KEEP_DELETE] and the offer's from-tag, Claim UID and
+// epoch. A delete sent again has the same ID.
+func (r BesideRun) endedDelete(e BesideCall, relay topology.Relay, status int, whole bool) (v verdict) {
+	kam, a := r.kamailio(e.A.Name)
+	reqs, err := requests(r.Bridge, kam.Addr(), netip.AddrPortFrom(relay.IP, relay.NGPort), e.ID)
+	first := func(cmd string) int {
+		return slices.IndexFunc(reqs, func(m ngstream.Message) bool { return ngString(m, "command") == cmd })
+	}
+	id := requestPrefix(e.ID, 1) + fmt.Sprintf("%d-d", relay.SetID)
+	if i := first("delete"); i < 0 {
+		v.lack(whole && err == nil, "Kamailio sent no delete")
+	} else {
+		offer, del := reqs[first("offer")], reqs[i]
+		for _, d := range reqs[i:] {
+			if got := ngString(d, "dra-request-id"); ngString(d, "command") == "delete" && got != id {
+				v.fail("a delete has request ID %q, want %q", got, id)
+			}
+		}
+		for _, k := range []string{"from-tag", "dra-claim-uid", "dra-relay-epoch"} {
+			if got, want := ngString(del, k), ngString(offer, k); got != want {
+				v.fail("the delete has %s %q, the offer %q", k, got, want)
+			}
+		}
+		for _, k := range []string{"via-branch", "to-tag"} {
+			if got, ok := del.Value[k]; ok {
+				v.fail("the delete has %s %q, so it may leave the call's other branches", k, got)
+			}
+		}
+		end, ok := firstSIP(r.Bridge, kam, a, e.ID, responseOf(status))
+		if d := del.At.Sub(end.At); !ok {
+			v.void("the bridge capture has no %d to count the delete from", status)
+		} else if d > deleteWithin {
+			v.fail("the delete came %v after the final response, want at most %v", d, deleteWithin)
+		}
+	}
+	if records, kept := r.Journals[relay.Name]; !kept {
+		v.voids = append(v.voids, r.unread("journals/"+relay.Name+".journal")...)
+		v.void("no journal of %s", relay.Name)
+	} else if !replied(records, id) {
+		v.fail("the relay's journal has no ok reply to the delete")
+	}
+	if r.deletedAt(e.ID).IsZero() {
+		v.lack(r.BackendErr == nil, "RTPengine did not accept the delete")
+	}
+	r.backendLost(&v)
+	return v
+}
+
+// backendLost voids v if the backend capture is not whole.
+func (r BesideRun) backendLost(v *verdict) {
+	if r.BackendErr != nil {
+		v.void("the capture of the gate's connection to RTPengine: %v", r.BackendErr)
+	}
+}
+
+// deletedAt returns when RTPengine first accepted a delete of call callID,
+// or the zero time.
+func (r BesideRun) deletedAt(callID string) time.Time {
+	for _, x := range exchanges(r.Backend, callID, "delete") {
+		if ngString(x.reply, "result") == "ok" {
+			return x.reply.At
+		}
+	}
+	return time.Time{}
+}
+
+// unknownCall is RTPengine's error-reason for a call it does not have.
+const unknownCall = "Unknown call-id"
+
+// gone judges that RTPengine no longer had call callID at the last query
+// for it. note says how long after the delete's ok the gate sent that
+// query, by the backend capture's clock.
+func (r BesideRun) gone(callID string) (v verdict, note string) {
+	r.backendLost(&v)
+	at, qs := r.deletedAt(callID), exchanges(r.Backend, callID, "query")
+	if at.IsZero() {
+		v.void("no delete that RTPengine accepted to count from")
+		return v, "no delete accepted"
+	}
+	if len(qs) == 0 {
+		v.void("no query reached RTPengine")
+		return v, "not queried"
+	}
+	q := qs[len(qs)-1]
+	after := q.req.At.Sub(at)
+	note = fmt.Sprintf("queried %v after the delete's ok", after)
+	switch result, reason := ngString(q.reply, "result"), ngString(q.reply, "error-reason"); {
+	case after < goneAfter:
+		v.void("%s, want at least %v", note, goneAfter)
+	case result == "ok":
+		v.fail("%s, RTPengine still had the session", note)
+	case reason != unknownCall:
+		v.void("%s, RTPengine replied %q %q", note, result, reason)
+	}
+	return v, note
 }

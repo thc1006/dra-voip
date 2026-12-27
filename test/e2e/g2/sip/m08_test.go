@@ -18,6 +18,7 @@ package sip
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"net/netip"
 	"slices"
@@ -29,6 +30,7 @@ import (
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/ngstream"
 	"github.com/thc1006/dra-voip/test/media/sipua"
 )
 
@@ -82,7 +84,16 @@ func bystander(t *testing.T) (BesideRun, call) {
 	x.Clock = time.Millisecond
 	scripted(&x, t0, 90)
 	bridged(&x, c.Legs)
-	return BesideRun{Run: x}, c
+	return BesideRun{Run: x, Backend: make([]ngstream.Direction, 2)}, c
+}
+
+// backend adds NG request cmd of call id at at, and RTPengine's reply 1 ms
+// later, to r's backend capture.
+func (r *BesideRun) backend(at time.Time, cmd, id, result, reason string) {
+	sent, got := &r.Backend[0].Messages, &r.Backend[1].Messages
+	cookie := fmt.Sprint("e-", len(*sent))
+	*sent = append(*sent, ngstream.Message{At: at, Cookie: cookie, Value: map[string]any{"command": cmd, "call-id": id}})
+	*got = append(*got, ngstream.Message{At: at.Add(time.Millisecond), Cookie: cookie, Value: map[string]any{"result": result, "error-reason": reason}})
 }
 
 // add puts u into r's bridge capture.
@@ -103,7 +114,8 @@ func (r *Run) sip(at time.Time, src, dst netip.AddrPort, start, id, cseq, via st
 // m08Run returns a run of M08 that holds, and its bystander's call: M08's
 // four calls from ua-c to ua-d, 10 s apart after its answer, each with its
 // offer and its delete at the bystander's relay, its INVITE at both UAs'
-// side and what its name needs.
+// side and what its name needs. A query for each reaches RTPengine 41 s
+// after the last delete.
 func m08Run(t *testing.T) (BesideRun, call) {
 	t.Helper()
 	r, c := bystander(t)
@@ -131,6 +143,7 @@ func m08Run(t *testing.T) (BesideRun, call) {
 		del := requestPrefix(id, 1) + fmt.Sprintf("%d-d", c.Relay.SetID)
 		ng(600, "delete", "dra-request-id", del)
 		js = append(js, journal.Record{Kind: journal.Reply, ID: del, Result: "ok"})
+		r.backend(at.Add(601*time.Millisecond), "delete", id, "ok", "")
 		if name == "early" {
 			sip(1, a, kam, "CANCEL sip:ua-b@10.77.0.24 SIP/2.0", "CANCEL", up)
 		}
@@ -153,6 +166,10 @@ func m08Run(t *testing.T) (BesideRun, call) {
 		e.A.SIP, e.B.SIP = m08Lines(at, name, m08Status[name])
 		r.Calls = append(r.Calls, e)
 	}
+	for _, e := range r.Calls {
+		r.backend(t0.Add(82*time.Second), "query", e.ID, "error", "Unknown call-id")
+	}
+	r.backend(t0.Add(83*time.Second), "query", c.ID, "ok", "")
 	r.Journals = map[string][]journal.Record{c.Relay.Name: js}
 	return r, c
 }
@@ -285,6 +302,11 @@ func TestM08SIP(t *testing.T) {
 		}, `m08-sip void: timeout: ua-d answered 180`},
 		{"timeout's callee got no INVITE", func(r *BesideRun) { r.edit(drop, "INVITE ", "m08-timeout", "z9hG4bK2") },
 			"m08-sip fail: timeout: no INVITE reached ua-d"},
+		{"busy on the other relay", func(r *BesideRun) {
+			r.edit(func(u *capture.UDP) {
+				u.Dst = netip.AddrPortFrom(r.Topology.Relays[1].IP, r.Topology.Relays[1].NGPort)
+			}, "command", "m08-busy")
+		}, "m08-delete void: busy: its offer went to [relay-2], the bystander's to relay-1"},
 		{"ringing began before the bystander's answer", func(r *BesideRun) {
 			r.edit(func(u *capture.UDP) { u.At = u.At.Add(-11 * time.Second) }, "INVITE ", "m08-ringing", "z9hG4bK1")
 		}, "m08-sip void: ringing: its INVITE came before the bystander's call stood"},
@@ -301,8 +323,120 @@ func TestM08SIP(t *testing.T) {
 	} {
 		r, _ := m08Run(t)
 		tc.edit(&r)
-		if got := said(M08(r)); !slices.ContainsFunc(got, func(s string) bool { return strings.HasPrefix(s, tc.want) }) {
+		obs, _ := M08(r)
+		if got := said(obs); !slices.ContainsFunc(got, func(s string) bool { return strings.HasPrefix(s, tc.want) }) {
 			t.Errorf("%s: got %q, want %q in it", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestM08Deletes(t *testing.T) {
+	replace := func(from, to string) func(*capture.UDP) {
+		return func(u *capture.UDP) { u.Payload = []byte(strings.Replace(string(u.Payload), from, to, 1)) }
+	}
+	// Backend holds a delete and its reply for each call, then a query and
+	// its reply for each.
+	reply := func(r *BesideRun, i int) *ngstream.Message { return &r.Backend[1].Messages[i] }
+	for _, tc := range []struct {
+		name         string
+		edit         func(r *BesideRun)
+		delete, gone string // the result of each, or its start
+	}{
+		{"as it should", func(*BesideRun) {}, "m08-delete holds", "m08-gone holds"},
+		{"no delete", func(r *BesideRun) { r.edit(func(u *capture.UDP) { u.Dst = kamNG }, "6:delete", "m08-busy") },
+			"m08-delete fail: busy: Kamailio sent no delete", "m08-gone holds"},
+		{"the same, a frame cut short", func(r *BesideRun) { r.edit(func(u *capture.UDP) { u.Dst = kamNG }, "6:delete", "m08-busy"); cut(r) },
+			"m08-delete void: the bridge capture has 1 frames cut short; busy: Kamailio sent no delete", "m08-gone holds"},
+		{"a delete of one branch, a frame cut short", func(r *BesideRun) {
+			r.edit(replace("d7:command", "d10:via-branch1:b7:command"), "6:delete", "m08-early")
+			cut(r)
+		}, `m08-delete fail: early: the delete has via-branch "b", so it may leave the call's other branches; the bridge capture has`, "m08-gone holds"},
+		{"no offer", func(r *BesideRun) { r.edit(func(u *capture.UDP) { u.Dst = kamNG }, "5:offer", "m08-busy") },
+			"m08-delete fail: busy: no relay got an offer", "m08-gone void: busy: it is not known to have been on"},
+		{"no journal", func(r *BesideRun) { r.Journals = nil }, "m08-delete void: ringing: no journal of relay-1", "m08-gone holds"},
+		{"a delete of another set", func(r *BesideRun) {
+			r.edit(replace(fmt.Sprintf("%d-d", r.Topology.Relays[0].SetID), "9-d"), "6:delete", "m08-busy")
+		}, "m08-delete fail: busy: a delete has request ID", "m08-gone holds"},
+		{"a delete of another from-tag", func(r *BesideRun) { r.edit(replace("tbusy", "tbusx"), "6:delete", "m08-busy") },
+			`m08-delete fail: busy: the delete has from-tag "tbusx", the offer "tbusy"`, "m08-gone holds"},
+		{"a delete of another epoch", func(r *BesideRun) { r.edit(replace("ep-1", "ep-2"), "6:delete", "m08-busy") },
+			`m08-delete fail: busy: the delete has dra-relay-epoch "ep-2"`, "m08-gone holds"},
+		{"a delete of one branch", func(r *BesideRun) {
+			r.edit(replace("d7:command", "d10:via-branch1:b7:command"), "6:delete", "m08-early")
+		},
+			`m08-delete fail: early: the delete has via-branch "b"`, "m08-gone holds"},
+		{"a delete with a to-tag", func(r *BesideRun) {
+			r.edit(replace("d7:command", "d6:to-tag1:b7:command"), "6:delete", "m08-early")
+		},
+			`m08-delete fail: early: the delete has to-tag "b"`, "m08-gone holds"},
+		{"no final response captured", func(r *BesideRun) {
+			r.edit(func(u *capture.UDP) { u.Dst = kamNG }, "SIP/2.0 486", "m08-busy", "z9hG4bK1")
+		}, "m08-delete void: busy: the bridge capture has no 486 to count the delete from", "m08-gone holds"},
+		{"a late delete", func(r *BesideRun) {
+			r.edit(func(u *capture.UDP) { u.At = u.At.Add(5 * time.Second) }, "6:delete", "m08-timeout")
+		}, "m08-delete fail: timeout: the delete came 5.5s after the final response, want at most 5s", "m08-gone holds"},
+		{"a delete of another epoch, a callee that sent no 486", func(r *BesideRun) {
+			r.edit(replace("ep-1", "ep-2"), "6:delete", "m08-busy")
+			r.edit(func(u *capture.UDP) { u.Payload = nil }, "SIP/2.0 486", "m08-busy", "z9hG4bK2")
+			r.Calls[1].A.SIP[1].Status = 408
+			r.edit(replace("486", "408"), "SIP/2.0 486", "m08-busy", "z9hG4bK1")
+		}, `m08-delete fail: busy: the delete has dra-relay-epoch "ep-2", the offer "ep-1"; busy: ua-d sent no 486`, "m08-gone void: busy: ua-d sent no 486"},
+		{"no delete, a callee that sent no 486, a frame cut short", func(r *BesideRun) {
+			r.edit(func(u *capture.UDP) { u.Dst = kamNG }, "6:delete", "m08-busy")
+			r.edit(func(u *capture.UDP) { u.Payload = nil }, "SIP/2.0 486", "m08-busy", "z9hG4bK2")
+			r.Calls[1].A.SIP[1].Status = 408
+			cut(r)
+		}, "m08-delete void: the bridge capture has 1 frames cut short; busy: ua-d sent no 486", "m08-gone void: busy: ua-d sent no 486"},
+		{"a session left, a callee that sent no 486", func(r *BesideRun) {
+			reply(r, 5).Value["result"] = "ok"
+			r.edit(func(u *capture.UDP) { u.Payload = nil }, "SIP/2.0 486", "m08-busy", "z9hG4bK2")
+			r.Calls[1].A.SIP[1].Status = 408
+		}, "m08-delete void: busy: ua-d sent no 486", "m08-gone fail: busy: queried 1m1.398s after the delete's ok, RTPengine still had the session; busy: ua-d sent no 486"},
+		{"no reply in the journal", func(r *BesideRun) {
+			for _, js := range r.Journals {
+				js[0].Result = "error"
+			}
+		}, "m08-delete fail: ringing: the relay's journal has no ok reply to the delete", "m08-gone holds"},
+		{"RTPengine refused the delete", func(r *BesideRun) { reply(r, 0).Value["result"] = "error" },
+			"m08-delete fail: ringing: RTPengine did not accept the delete", "m08-gone void: ringing: no delete that RTPengine accepted to count from"},
+		{"an offer to the other relay too", func(r *BesideRun) {
+			u := ngDatagram(99, kamNG, netip.AddrPortFrom(r.Topology.Relays[1].IP, r.Topology.Relays[1].NGPort), "command", "offer", "call-id", "m08-busy")
+			u.At = r.Bridge[len(r.Bridge)-1].At
+			r.add(u)
+		}, "m08-delete void: busy: its offer went to [relay-1 relay-2]", "m08-gone holds"},
+		{"no backend capture", func(r *BesideRun) { r.Backend, r.BackendErr = nil, errors.New("cut") },
+			"m08-delete void: ringing: RTPengine did not accept the delete; ringing: the capture of the gate's connection to RTPengine: cut", "m08-gone void: ringing: the capture of the gate's"},
+		{"a session left", func(r *BesideRun) { reply(r, 5).Value["result"] = "ok" }, "m08-delete holds",
+			"m08-gone fail: busy: queried 1m1.398s after the delete's ok, RTPengine still had the session"},
+		{"the same, a backend capture cut later", func(r *BesideRun) { reply(r, 5).Value["result"] = "ok"; r.BackendErr = errors.New("cut") },
+			"m08-delete void: ringing: the capture of", "m08-gone fail: busy: queried 1m1.398s after the delete's ok, RTPengine still had the session; ringing: the capture of"},
+		{"queried too soon", func(r *BesideRun) {
+			r.Backend[0].Messages[7].At = r.Backend[1].Messages[3].At.Add(goneAfter - time.Millisecond)
+		}, "m08-delete holds", "m08-gone void: early: queried 39.999s after the delete's ok, want at least 40s"},
+		{"found too soon", func(r *BesideRun) {
+			r.Backend[0].Messages[7].At = r.Backend[1].Messages[3].At.Add(goneAfter - time.Millisecond)
+			reply(r, 7).Value["result"] = "ok"
+		}, "m08-delete holds", "m08-gone void: early: queried 39.999s after"},
+		{"found too soon, gone later", func(r *BesideRun) {
+			at := r.Backend[1].Messages[3].At.Add(time.Second)
+			r.backend(at, "query", "m08-early", "ok", "")
+			for i, d := range r.Backend {
+				last := len(d.Messages) - 1
+				r.Backend[i].Messages = slices.Insert(d.Messages[:last:last], 4, d.Messages[last])
+			}
+		}, "m08-delete holds", "m08-gone holds"},
+		{"no query", func(r *BesideRun) { r.Backend[0].Messages = slices.Delete(r.Backend[0].Messages, 7, 8) }, "m08-delete holds", "m08-gone void: early: no query reached RTPengine"},
+		{"no reply to a query", func(r *BesideRun) { r.Backend[1].Messages = slices.Delete(r.Backend[1].Messages, 7, 8) }, "m08-delete holds", "m08-gone void: early: queried"},
+		{"another error", func(r *BesideRun) { reply(r, 7).Value["error-reason"] = "x" }, "m08-delete holds", "m08-gone void: early: queried"},
+	} {
+		r, _ := m08Run(t)
+		tc.edit(&r)
+		obs, notes := M08(r)
+		if got := said(obs); len(got) != 3 || !strings.HasPrefix(got[1], tc.delete) || !strings.HasPrefix(got[2], tc.gone) {
+			t.Errorf("%s: got %q, want %q and %q", tc.name, got, tc.delete, tc.gone)
+		}
+		if tc.name == "as it should" && (len(notes) < 4 || notes[3] != "early: queried 41.398s after the delete's ok") {
+			t.Errorf("notes %q, want when each of the four calls was queried", notes)
 		}
 	}
 }
