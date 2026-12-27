@@ -326,10 +326,11 @@ g2_inventory() {
   "$stage/bin/manifests" -seed "$seed" -blocks "${blocks:-2}" -node "$n" -ip "$ip" -machine-uuid "$u" ${media_ports:+-media-ports "$media_ports"} "$@"
 }
 
-# g2_manifests writes the UA list and the seed's EndpointOwnerships.
+# g2_manifests writes the UA list, with SIPp's UAs when load_uas is set,
+# and the seed's EndpointOwnerships.
 g2_manifests() {
   log "the chart, seed $seed"
-  "$stage/bin/path" lab-ualist >"$out/ua.list"
+  "$stage/bin/path" lab-ualist ${load_uas:+-load} >"$out/ua.list"
   uuids=$(k get node worker-a -o 'jsonpath={.status.nodeInfo.systemUUID}'),$(k get node worker-b -o 'jsonpath={.status.nodeInfo.systemUUID}')
   g2_inventory >"$out/manifests.yaml"
 }

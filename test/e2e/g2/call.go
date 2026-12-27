@@ -67,6 +67,10 @@ func UAList(t topology.Topology) string {
 	return b.String()
 }
 
+// LabLoadUAs is the lines of the chart's kamailio.uaList for SIPp's UAC
+// and UAS on the lab's ua-1 and ua-2, beside ua-a and ua-b there.
+const LabLoadUAs = "1 10.77.0.21 32 5070\n1 10.77.0.22 32 5070\n"
+
 // ExtraUAs is the lines of the chart's kamailio.uaList for UAs beside
 // those of t, such as a load generator: one for each of specs,
 // LAST_OCTET:PORT in t's subnet, at none of the addresses of G0a's UAs or

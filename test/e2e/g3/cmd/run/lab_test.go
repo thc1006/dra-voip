@@ -822,7 +822,7 @@ func TestLabScriptUsage(t *testing.T) {
 		{"install", "/s", "/o", "g2"}, {"install", "/s", "/o", "g2", "seed=0"}, {"install", "/s", "/o", "seed=7"}, {"install", "/s", "/o", "relays"},
 		{"install", "/s", "/o", "blocks-on=worker-a"}, {"install", "/s", "/o", "media-ports=4"}, {"install", "/s", "/o", "g2", "seed=7", "blocks-on=worker-c"},
 		{"install", "/s", "/o", "g2", "seed=7", "media-ports=6"}, {"install", "/s", "/o", "g2", "seed=7", "relays", "blocks-on=worker-a"},
-		{"install", "/s", "/o", "g2", "seed=7", "media-ports=516"}, {"install", "/s", "/o", "hash-table-tout=300"}, {"install", "/s", "/o", "rollback"},
+		{"install", "/s", "/o", "g2", "seed=7", "media-ports=516"}, {"install", "/s", "/o", "hash-table-tout=300"}, {"install", "/s", "/o", "rollback"}, {"install", "/s", "/o", "load-uas"},
 		{"install", "/s", "/o", "g2", "seed=7", "hash-table-tout=0"}, {"install", "/s", "/o", "g2", "seed=7", "hash-table-tout=3x"},
 		{"record", "/s", "/o", "x"}, {"remove", "/s", "/o"},
 		{"install", "/s"}, {"preflight", "/s", "/o"}} {
@@ -1007,8 +1007,8 @@ const kamailioPods = `*"get pods -n kamailio"*) echo '{"items": [{"metadata": {"
 // worker N blocks with blocks=N; with g2 it installs the G2 path of
 // g2path.sh for the seed and records Kamailio's Pod, with blocks-on and
 // media-ports only on worker-a and of that width, with hash-table-tout
-// the chart's value, and with rollback RTPengine 26.3, which no other
-// install loads.
+// the chart's value, with load-uas SIPp's UAs, and with rollback
+// RTPengine 26.3, which no other install loads.
 func TestLabInstall(t *testing.T) {
 	for _, tc := range []struct {
 		opts    []string
@@ -1037,7 +1037,8 @@ func TestLabInstall(t *testing.T) {
 		{[]string{"g2", "seed=7", "blocks=2", "blocks-on=worker-a", "media-ports=4"}, "{}, {}",
 			[]string{"manifests -seed 7 -blocks 2 -node worker-a -ip 10.77.0.11 -machine-uuid uuid-a -media-ports 4\n", "-media-ports 4 -sets",
 				"nftrules -node worker-a"}, []string{"nftrules -node worker-b"}},
-		{[]string{"g2", "seed=7", "hash-table-tout=300"}, "{}", []string{"--set relay.protocol=2", "--set kamailio.hashTableTout=300"}, nil},
+		{[]string{"g2", "seed=7", "hash-table-tout=300"}, "{}", []string{"path lab-ualist\n", "--set relay.protocol=2", "--set kamailio.hashTableTout=300"}, nil},
+		{[]string{"g2", "seed=7", "load-uas"}, "{}", []string{"path lab-ualist -load\n", "--set-file kamailio.uaList="}, nil},
 		{[]string{"g2", "seed=7", "relay-faults"}, "{}", []string{"images.node=localhost/dra-voip/dra-voip-node@sha256:aa",
 			"relay.image=localhost/dra-voip/voip-relay-faults@sha256:rf"}, nil},
 	} {
@@ -1080,7 +1081,7 @@ esac
 			filepath.Join(stage, "commit"):                                    "abc\n",
 			filepath.Join(stage, "bin", "manifests"):                          "#!/bin/sh\necho \"manifests $*\" >>" + calls + "\necho manifests\n",
 			filepath.Join(stage, "bin", "nftrules"):                           "#!/bin/sh\necho \"nftrules $*\" >>" + calls + "\necho batch\n",
-			filepath.Join(stage, "bin", "path"):                               "#!/bin/sh\necho \"1 10.77.0.21 32 5060\"\n",
+			filepath.Join(stage, "bin", "path"):                               "#!/bin/sh\necho \"path $*\" >>" + calls + "\necho \"1 10.77.0.21 32 5060\"\n",
 		})
 		bin := strings.SplitN(strings.TrimPrefix(env[0], "PATH="), string(os.PathListSeparator), 2)[0]
 		labfake.WriteFiles(t, map[string]string{

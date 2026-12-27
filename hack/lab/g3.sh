@@ -17,7 +17,7 @@
 # g3.sh runs the lab steps of a G3 run for test/e2e/g3/cmd/run -env=lab, on
 # the lab host, with the lab lock held by the caller:
 #
-#   g3.sh install STAGE OUT [g2 seed=N [relays | blocks-on=worker-a] [media-ports=N] [hash-table-tout=N] [rollback]] [hold-relay] [faults] [relay-faults] [blocks=N]
+#   g3.sh install STAGE OUT [g2 seed=N [relays | blocks-on=worker-a] [media-ports=N] [hash-table-tout=N] [rollback] [load-uas]] [hold-relay] [faults] [relay-faults] [blocks=N]
 #   g3.sh record STAGE OUT
 #   g3.sh preflight STAGE
 #
@@ -33,8 +33,9 @@
 # stops at once when images.env has none. With g2 it installs the G2 path
 # as g2path.sh does, from g2stage.sh's stage, with seed N's blocks and
 # sets, and with relays also g2path.sh's relay-1 and relay-2; blocks-on=worker-a puts
-# the blocks on worker-a only, media-ports=N gives each N media ports, and
-# hash-table-tout=N sets the chart's kamailio.hashTableTout to N s;
+# the blocks on worker-a only, media-ports=N gives each N media ports,
+# hash-table-tout=N sets the chart's kamailio.hashTableTout to N s, and
+# load-uas lists SIPp's UAs on ua-1 and ua-2 in Kamailio's UA list;
 # rollback sets kamailio.rollback and gives the relays images.env's
 # RTPENGINE_ROLLBACK, which g2stage.sh -rollback puts into a stage, and
 # stops at once when images.env has none.
@@ -55,7 +56,7 @@
 set -o errexit -o nounset -o pipefail
 
 usage() {
-  echo "usage: g3.sh install STAGE OUT [g2 seed=N [relays | blocks-on=worker-a] [media-ports=N] [hash-table-tout=N] [rollback]] [hold-relay] [faults] [relay-faults] [blocks=N]" \
+  echo "usage: g3.sh install STAGE OUT [g2 seed=N [relays | blocks-on=worker-a] [media-ports=N] [hash-table-tout=N] [rollback] [load-uas]] [hold-relay] [faults] [relay-faults] [blocks=N]" \
     "| g3.sh record STAGE OUT | g3.sh preflight STAGE" >&2
   exit 2
 }
@@ -66,6 +67,7 @@ install)
   for opt in "${@:4}"; do
     case $opt in
     g2 | relays | rollback | hold-relay | faults | relay-faults | blocks=[1-8]) ;;
+    load-uas) load_uas=1 ;;
     seed=*) seed=${opt#seed=} ;;
     blocks-on=worker-a) blocks_on=worker-a ;;
     media-ports=*) media_ports=${opt#media-ports=} ;;
@@ -81,7 +83,7 @@ install)
     [[ $m =~ ^[1-9][0-9]*$ ]] || usage
     ((m % 4 == 0 && m <= 512)) || usage
     [[ ${hash_table_tout:-1} =~ ^[1-9][0-9]*$ ]] || usage
-  elif [[ -n ${seed:-}${blocks_on:-}${media_ports:-}${hash_table_tout:-} || " $* " == *" relays "* || " $* " == *" rollback "* ]]; then
+  elif [[ -n ${seed:-}${blocks_on:-}${media_ports:-}${hash_table_tout:-}${load_uas:-} || " $* " == *" relays "* || " $* " == *" rollback "* ]]; then
     usage
   fi
   ;;
