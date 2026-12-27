@@ -22,6 +22,9 @@ import (
 
 	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
+	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/ngstream"
 )
 
 // badOffers are the offers of ngsend's ng02 template, by their numbers.
@@ -30,9 +33,12 @@ import (
 var badOffers = []string{"1", "2", "3", "4", "5", "6", "7", "8", "9", "11"}
 
 // Bad is what NG02's run left: the bad offers between a right one,
-// "offer", and its call's delete, "delete", as Keys has them.
+// "offer", and its call's delete, "delete", as Keys has them; the requests
+// that RTPengine got by the capture; and why the capture may lack some.
 type Bad struct {
 	Keys
+	Backend   []ngstream.Message
+	NoBackend []string
 }
 
 // of returns which of badOffers has call as a call-id, or "".
@@ -104,4 +110,57 @@ func badRefusal(name string, entries [][2]any) string {
 		return fmt.Sprintf("request ID %q reused with other content", key(entries, "dra-request-id"))
 	}
 	return refusal("stale", entries)
+}
+
+// BadNotForwarded judges ng02-not-forwarded: RTPengine got no bad offer.
+// Only a whole capture with the right offer and the delete shows that.
+// Another SDP on the right call is the reused offer, if the gate took the
+// right one.
+func BadNotForwarded(b Bad) g1.Observation {
+	var fails []string
+	voids := slices.Clone(b.NoBackend)
+	call, sdp := key(b.Entries["offer"], "call-id"), key(b.Entries["offer"], "sdp")
+	seen := map[any]bool{}
+	for _, m := range b.Backend {
+		id, cmd := m.Value["call-id"], m.Value["command"]
+		switch name := b.of(id); {
+		case name != "":
+			fails = append(fails, fmt.Sprintf("RTPengine got offer %s, call %v", name, id))
+		case id != call:
+		case cmd == "offer" && m.Value["sdp"] != sdp:
+			if seen["offer"] || b.taken() {
+				fails = append(fails, "RTPengine got offer reused, the right offer's call with another SDP")
+			}
+		default:
+			seen[cmd] = true
+		}
+	}
+	for _, cmd := range []string{"offer", "delete"} {
+		if !seen[cmd] {
+			voids = append(voids, fmt.Sprintf("the capture has no %s of call %v to RTPengine", cmd, call))
+		}
+	}
+	return g1.NewObservation("ng02-not-forwarded", fails, voids)
+}
+
+// NG02 judges the run of NG02 in dir, which test/e2e/g2/m18.sh drives
+// with M18_PART=ng02 on the lab.
+func NG02(dir string) ([]g1.Observation, error) {
+	k, err := readKeys(dir, "ng02")
+	if err != nil {
+		return nil, err
+	}
+	b := Bad{Keys: k}
+	var relay struct{ Device string }
+	var errs []error
+	if err := ReadJSON(dir, "relay-1-block.json", &relay); err != nil {
+		errs = []error{err}
+	} else {
+		b.Backend, errs = BackendRequests(dir, relay.Device)
+	}
+	_, b.NoBackend = CaptureHoles(dir, "relay-worker-a", capture.Stats{})
+	for _, err := range errs {
+		b.NoBackend = append(b.NoBackend, "the capture of the backend: "+g0a.MaskText(dir, err.Error()))
+	}
+	return []g1.Observation{BadRefused(b), BadNotForwarded(b)}, nil
 }
