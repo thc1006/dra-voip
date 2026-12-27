@@ -44,6 +44,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/judge"
 	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
 	"github.com/thc1006/dra-voip/test/media/lab"
+	"github.com/thc1006/dra-voip/test/media/nat"
 	"github.com/thc1006/dra-voip/test/media/offline"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/sipmsg"
@@ -164,11 +165,17 @@ func Evidence(s Session, d Deps, rc RunContext, c g0a.Call) (runjson.Run, error)
 		}
 		// A run without the capture has none of its calls.
 		jc, _ := s.Item.judged(c)
-		_ = recordBridgeCalls(&r, rc.Dir, t, s.Item.calls(jc), markers, nil)
-		if err := tapCaptures(&r, rc.Dir, d.Lab, t, jc, markers); err != nil {
+		var n *nat.NAT
+		if s.Item.behindNAT() {
+			if t, n, err = natCapture(&r, rc.Dir, d.Lab, t, jc); err != nil {
+				return r, err
+			}
+		}
+		_ = recordBridgeCalls(&r, rc.Dir, t, s.Item.calls(jc), markers, n)
+		if err := tapCaptures(&r, rc.Dir, d.Lab, t, jc, markers, n); err != nil {
 			return r, err
 		}
-		if err := relayCaptures(&r, rc.Dir, d.Lab, t, jc); err != nil {
+		if err := relayCaptures(&r, rc.Dir, d.Lab, t, jc, n); err != nil {
 			return r, err
 		}
 	}
@@ -356,16 +363,67 @@ func captureRecord(file string) (cr g0a.CaptureRecord, ok bool, err error) {
 	return cr, err == nil, err
 }
 
+// natCapture adds to r the capture inside the NAT, if the run in dir has
+// one, and returns t with c's caller at its address inside, and the NAT.
+func natCapture(r *runjson.Run, dir string, l lab.Lab, t topology.Topology, c g0a.Call) (topology.Topology, *nat.NAT, error) {
+	vm, err := l.HostOf(c.Caller)
+	if err != nil {
+		return t, nil, err
+	}
+	in, n, err := g0a.NATTopology(t, c.Caller, nat.Preserve)
+	if err != nil {
+		return t, nil, err
+	}
+	pcap, stderr, exit, record := natFiles(dir)
+	cr, ok, err := captureRecord(record)
+	if ok {
+		if cp := vmCapture(cr, vm.Name, g0a.CaptureFiles{ID: g0a.NATInsideID, PCAPID: "nat-inside-pcap", StderrID: "nat-inside-stderr", PCAP: pcap, Stderr: stderr, Exit: exit}); cp != nil {
+			r.Captures = append(r.Captures, *cp)
+		}
+	}
+	return in, &n, err
+}
+
+// vmCapture is the capture cr with files f on lab VM vm, nil if it left
+// none.
+func vmCapture(cr g0a.CaptureRecord, vm string, f g0a.CaptureFiles) *runjson.Capture {
+	cp := g0a.CaptureOf(cr, f)
+	if cp == nil {
+		return nil
+	}
+	cp.Host, cp.Netns, cp.Interface = runjson.Name(vm), "host", cr.Interface
+	// The pcap's times are the VM's; the last packet is dated by when
+	// it reached the lab host, which is on the run's clock and before
+	// the capture's end.
+	if cp.LastPacketAt != nil {
+		cp.LastPacketAt = &cr.LastWriteAt
+	}
+	return cp
+}
+
+// readTap returns the datagrams of pcap, a capture of the run in dir
+// outside n, as c's caller sent and got them inside, if n is not nil.
+func readTap(dir, pcap string, n *nat.NAT) []capture.UDP {
+	udps, _, _ := capture.ReadUDP(pcap)
+	if n == nil {
+		return udps
+	}
+	in, _, _, _ := natFiles(dir)
+	inside, _, _ := capture.ReadUDP(in)
+	return nat.Unmap(udps, n.Align(inside, udps))
+}
+
 // relayCaptures adds to r the capture on lo of each relay VM that the run
 // in dir captured, by the VM's tcpdump, and its health by call c on t,
-// timed as cp's tap saw it; not ready when the tap shows no call.
-func relayCaptures(r *runjson.Run, dir string, l lab.Lab, t topology.Topology, c g0a.Call) error {
+// with its caller behind n if not nil, timed as cp's tap saw it; not ready
+// when the tap shows no call.
+func relayCaptures(r *runjson.Run, dir string, l lab.Lab, t topology.Topology, c g0a.Call, n *nat.NAT) error {
 	kam, err := l.HostOf("kamailio")
 	if err != nil {
 		return err
 	}
 	pcap, _, _, _ := captureFiles(dir, lab.MediaTap(kam.Name))
-	udps, _, _ := capture.ReadUDP(pcap)
+	udps := readTap(dir, pcap, n)
 	var p g0a.Point
 	p.Start, p.Connect, p.End, _ = g0a.CallTimes(udps, t, c)
 	// Without a call at the tap the call is taken to start with the run,
@@ -383,18 +441,11 @@ func relayCaptures(r *runjson.Run, dir string, l lab.Lab, t topology.Topology, c
 			continue
 		}
 		id := runjson.ID(relayID(vm))
-		cp := g0a.CaptureOf(cr, g0a.CaptureFiles{ID: id, PCAPID: id + "-pcap", StderrID: id + "-stderr", PCAP: pcap, Stderr: stderr, Exit: exit})
+		cp := vmCapture(cr, vm, g0a.CaptureFiles{ID: id, PCAPID: id + "-pcap", StderrID: id + "-stderr", PCAP: pcap, Stderr: stderr, Exit: exit})
 		if cp == nil {
 			continue
 		}
-		cp.Host, cp.Netns, cp.Interface = runjson.Name(vm), "host", cr.Interface
 		cp.Filter, cp.FilterSHA256, cp.FilterValidation = cr.Filter, runjson.SHA256(fmt.Sprintf("%x", sha256.Sum256([]byte(cr.Filter)))), id+"-filter-validation"
-		// The pcap's times are the VM's; the last packet is dated by when
-		// it reached the lab host, which is on the run's clock and before
-		// the capture's end.
-		if cp.LastPacketAt != nil {
-			cp.LastPacketAt = &cr.LastWriteAt
-		}
 		r.Captures = append(r.Captures, *cp)
 		h := relayHealth(*cp, p)
 		r.CaptureHealth = append(r.CaptureHealth, h)
@@ -418,9 +469,9 @@ func relayHealth(cp runjson.Capture, p g0a.Point) runjson.CaptureHealth {
 }
 
 // tapCaptures adds to r each VM tap's capture of the run in dir and its
-// health by call c on t, as tapHealth gives it. Each loss count lists the
-// taps not whole.
-func tapCaptures(r *runjson.Run, dir string, l lab.Lab, t topology.Topology, c g0a.Call, markers []runjson.Marker) error {
+// health by call c on t, with its caller behind n if not nil, as tapHealth
+// gives it. Each loss count lists the taps not whole.
+func tapCaptures(r *runjson.Run, dir string, l lab.Lab, t topology.Topology, c g0a.Call, markers []runjson.Marker, n *nat.NAT) error {
 	var taps []runjson.Capture
 	udps := map[string][]capture.UDP{}
 	for _, vm := range l.Names() {
@@ -430,7 +481,7 @@ func tapCaptures(r *runjson.Run, dir string, l lab.Lab, t topology.Topology, c g
 		}
 		taps = append(taps, *cp)
 		pcap, _, _, _ := captureFiles(dir, lab.MediaTap(vm))
-		udps[vm], _, _ = capture.ReadUDP(pcap)
+		udps[vm] = readTap(dir, pcap, n)
 	}
 	r.Captures = append(r.Captures, taps...)
 	pause := wrapperPause(wrapperLog(filepath.Join(dir, c.Callee, "out", "wrapper.log")))
@@ -1183,6 +1234,14 @@ func evidenceFiles(rc RunContext, c g0a.Call, g2 bool) []fileEntry {
 	for _, vm := range lab.G0b().Names() {
 		pcap, stderr, _, _ := captureFiles("", lab.MediaTap(vm))
 		list = append(list, fileEntry{tapID(vm) + "-pcap", "pcap", pcap}, fileEntry{tapID(vm) + "-stderr", "tcpdump-stderr", stderr})
+	}
+	if rc.Item.behindNAT() {
+		pcap, stderr, _, _ := natFiles("")
+		list = append(list, fileEntry{"nat-inside-pcap", "pcap", pcap}, fileEntry{"nat-inside-stderr", "tcpdump-stderr", stderr})
+		for _, when := range []string{"setup", "call"} {
+			list = append(list, fileEntry{"nat-ruleset-" + when, "nft-ruleset", "nat/ruleset-" + when + ".txt"},
+				fileEntry{"nat-conntrack-" + when, "lab-record", "nat/conntrack-" + when + ".txt"})
+		}
 	}
 	if g2 {
 		for _, vm := range lab.G0b().Names() {
