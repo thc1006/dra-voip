@@ -108,6 +108,12 @@ node_seen() {
   seen "$@"
 }
 
+# relay_stream NS NAME keeps relay NAME's log in log-NAME.log, and
+# connects NAME prints how often that log says the relay connected to
+# dra-voip-node.
+relay_stream() { bg kc_watch logs -f -n "$1" "$2" -c relay >"$out/log-$2.log"; }
+connects() { grep -c 'msg="connected to dra-voip-node"' "$out/log-$1.log" || true; }
+
 # guard CALL CLAIM EPOCH waits until x04 guard holds for CLAIM and EPOCH,
 # at most cap seconds, and keeps in guard-CALL.txt its last reasons and
 # then held or timeout. A guard that timed out is the judges' to weigh.
@@ -246,6 +252,7 @@ row_0() {
 # Row 1: relay A in voip-ns1, which takes block 1.
 row_1() {
   g2_relay voip-ns1 relay-a "" || fail "relay-a did not start"
+  relay_stream voip-ns1 relay-a
   a_claim=${uids[relay-a]}
   a_epoch=$(epoch_of "$a_claim") || fail "relay-a has no RelayEpoch"
   block1=$(device_of voip-ns1 relay-a) || fail "relay-a has no block"
@@ -275,6 +282,7 @@ row_2() {
 row_3() {
   g2_relay voip-ns2 relay-b "" || fail "relay-b did not start"
   x04_ids
+  relay_stream voip-ns2 relay-b
   block2=$(device_of voip-ns2 relay-b) || fail "relay-b has no block"
   [[ $block2 != "$block1" ]] || miss cluster "relay-b took block 1, $block1, which relay-a holds"
 }
@@ -329,12 +337,35 @@ row_7() {
 
 # Row 8: dra-voip-node on worker-a restarts in the same boot; the new
 # Pod's log is kept as the old one's was, and A's and B's identity is
-# kept before and after.
+# kept before and after. Once both are back at the new Pod, or cap ran
+# out, which the judges weigh, worker-a's state.db goes to
+# state-restarted.db.
 row_8() {
+  local r log
+  local -A n=()
   identity before
+  for r in relay-a relay-b; do
+    try_await "$cap" connected_more "$r" 0 || fail "$r's log shows no connection to dra-voip-node"
+    n[$r]=$(connects "$r")
+  done
   node_restart worker-a "$cap" || fail "dra-voip-node on worker-a did not restart within $cap s"
   node_stream
+  log=$(node_pod worker-a) log=$out/node-worker-a-${log#pod/}.log
+  for r in relay-a relay-b; do
+    try_await "$cap" back "$r" "${n[$r]}" "$log" || step "$r was not back at the new node within $cap s"
+  done
+  state_db "$a" "$out/state-restarted" || step "worker-a's state.db was not copied"
   identity after
+}
+
+connected_more() { (($(connects "$1") > $2)); }
+
+# back NAME N LOG: relay NAME's log says it connected more than N times,
+# which the relay writes without waiting for the node to accept, and the
+# node's LOG has that connection.
+back() {
+  connected_more "$1" "$2" &&
+    sed -n 's/^dravoip-event //p' "$3" | jq -s -e --arg c "${uids[$1]}" 'any(.[]; .kind == "relay-connected" and .data.claim == $c)' >/dev/null
 }
 
 # identity WHEN keeps what relay_ident prints on worker-a of relay A and
