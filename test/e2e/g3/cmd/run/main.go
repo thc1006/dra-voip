@@ -56,7 +56,7 @@ import (
 // trial case T01 and the quiet window's checks Q01 on the lab, the G2
 // cases of L5's drivers, which run on kind and on the lab, and on the lab
 // NG02, M12, the gate fault cases M10, M11, M16, NG05 and NG11, M07's
-// restart of Kamailio and the SIP cases M13 and NG13.
+// restart of Kamailio and the SIP cases M13, M14 and NG13.
 var cases = []g3.Case{
 	{ID: "B01", LabDriver: "test/e2e/g3/b02lab.sh", G2: true, Relays: true, Blocks: 2, MediaPorts: 256, Variants: []g3.Variant{
 		{Name: "dra", Env: []string{"B01_ARM=dra"}},
@@ -137,6 +137,14 @@ var cases = []g3.Case{
 		Variants: []g3.Variant{{Name: "replay", Env: []string{"X04_VARIANT=replay"}}}},
 	{ID: "M13", LabDriver: "test/e2e/g2/sipcaselab.sh", G2: true, Blocks: 2,
 		Variants: []g3.Variant{{Name: "refuse", Env: []string{"SIPCASE_VARIANT=m13-refuse"}}}},
+	// The gate's test build holds the offer of the first two.
+	{ID: "M14", LabDriver: "test/e2e/g2/sipcaselab.sh", G2: true, Blocks: 2, Variants: []g3.Variant{
+		{Name: "retransmit", Env: []string{"SIPCASE_VARIANT=m14-retransmit"}, Install: []string{"relay-faults"}},
+		{Name: "cancel-in-offer", Env: []string{"SIPCASE_VARIANT=m14-cancel-in-offer"}, Install: []string{"relay-faults"}},
+		{Name: "crossing-cancel-first", Env: []string{"SIPCASE_VARIANT=m14-crossing-cancel-first"}},
+		{Name: "crossing-200-first", Env: []string{"SIPCASE_VARIANT=m14-crossing-200-first"}},
+		{Name: "reinvite-cancel", Env: []string{"SIPCASE_VARIANT=m14-reinvite-cancel"}},
+	}},
 	{ID: "M16", LabDriver: "test/e2e/g2/gatefault-lab.sh", G2: true, Relays: true, RelayFaults: true, Blocks: 2,
 		Variants: []g3.Variant{{Name: "run", Env: []string{"GATEFAULT_CASE=M16"}, Also: []string{"NG10"}}}},
 	{ID: "M17", Driver: "test/e2e/g2/m17.sh", LabDriver: "test/e2e/g2/m17.sh", G2: true, Relays: true, HoldsRelay: true, Blocks: 2,

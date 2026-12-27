@@ -2182,21 +2182,29 @@ func TestX03LabFilesWhole(t *testing.T) {
 	}
 }
 
-// M13 and NG13 run sipcaselab.sh on the G2 path without relays, as the
-// driver starts relay-1 alone.
+// The SIP cases run sipcaselab.sh on the G2 path without relays, as the
+// driver starts relay-1 alone. Two of M14's variants need its faults build.
 func TestLabDryRunSIP(t *testing.T) {
-	for id, variant := range map[string]string{"M13": "m13-refuse", "NG13": "ng13-refused"} {
+	for _, tc := range []struct{ id, variant, install string }{
+		{"M13", "m13-refuse", "blocks=2"},
+		{"M14", "m14-retransmit", "blocks=2 relay-faults"},
+		{"M14", "m14-cancel-in-offer", "blocks=2 relay-faults"},
+		{"M14", "m14-crossing-cancel-first", "blocks=2"},
+		{"M14", "m14-crossing-200-first", "blocks=2"},
+		{"M14", "m14-reinvite-cancel", "blocks=2"},
+		{"NG13", "ng13-refused", "blocks=2"},
+	} {
+		_, name, _ := strings.Cut(tc.variant, "-")
 		ev := t.TempDir()
 		var out bytes.Buffer
-		args := []string{"-env=lab", "-evidence=" + ev, "-stage=/stage", "-lab-state=" + t.TempDir(), "-dry-run", "-seed=7", id}
+		args := []string{"-env=lab", "-evidence=" + ev, "-stage=/stage", "-lab-state=" + t.TempDir(), "-dry-run", "-seed=7", tc.id, name}
 		if got := run(t.Context(), args, &out, os.Stderr); got != 0 {
 			t.Fatalf("run(%q) = %d, want 0", args, got)
 		}
-		_, name, _ := strings.Cut(variant, "-")
-		dir := filepath.Join(ev, id, name)
-		for _, want := range []string{"hack/lab/g3.sh install /stage " + dir + " g2 blocks=2 seed=7\n", "\nSIPCASE_VARIANT=" + variant + " test/e2e/g2/sipcaselab.sh " + dir + "\n"} {
+		dir := filepath.Join(ev, tc.id, name)
+		for _, want := range []string{"hack/lab/g3.sh install /stage " + dir + " g2 " + tc.install + " seed=7\n", "\nSIPCASE_VARIANT=" + tc.variant + " test/e2e/g2/sipcaselab.sh " + dir + "\n"} {
 			if !strings.Contains(out.String(), want) {
-				t.Errorf("%s: dry run printed\n%s\nwithout %q", id, out.String(), want)
+				t.Errorf("%s: dry run printed\n%s\nwithout %q", tc.variant, out.String(), want)
 			}
 		}
 	}
