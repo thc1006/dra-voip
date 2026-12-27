@@ -46,6 +46,9 @@ func B01(dir string) ([]g1.Observation, error) {
 	if err != nil {
 		return nil, err
 	}
+	if !strings.HasSuffix(string(install), "\n") {
+		return nil, fmt.Errorf("install.txt is empty or cut: %q", install)
+	}
 	baseline := slices.Contains(strings.Fields(string(install)), "baseline")
 	if plan.Arm != filepath.Base(dir) || baseline != (plan.Arm == "baseline") {
 		return nil, fmt.Errorf("plan.json has arm %q in %s, installed with %q", plan.Arm, dir, install)
