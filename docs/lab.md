@@ -97,6 +97,16 @@ hold; its message names the item.
   allow 10.78.0.0/24
   ```
 
+  Use NTP servers that answer the lab host quickly: `sudo chronyc ntpdata` prints each
+  one's `Peer delay`. On one lab host, servers from the pool that Debian's chrony uses by
+  default answered in 180 to 370 ms and disagreed by up to 48 ms, and the VMs' clocks had not
+  converged when `up` was stopped after 19 minutes. Why they were slow from there is not
+  known. The clocks did converge in a build with four other servers that answered in about
+  2 ms, polled with `minpoll 8 maxpoll 10` and started once the host's clock had settled. To
+  name your own servers, comment out the `pool` line of `/etc/chrony/chrony.conf`, write a
+  line `server <name> iburst` for each into `/etc/chrony/sources.d/dra-voip-lab.sources` and
+  restart chrony. *Not yet run from this guide.*
+
   The source is an NTP server or, when the lab host is itself a VM, its hypervisor's clock
   through the KVM PTP device: `ptp_kvm` in a file in `/etc/modules-load.d/`, and in a file
   in `/etc/chrony/conf.d/`
@@ -140,7 +150,8 @@ every lab host needs, except the rule for `sudo -n`. When one of them fails, the
 it do not run: fix the cause and run the block again. If `/etc/libvirt/network.conf` has a
 `firewall_backend` line without a `#`, set that line to `"nftables"` and leave the `echo`
 line out of the block, as libvirt takes the first. Log in again afterwards, so that the
-groups apply. A reboot sets `ip_forward` back.
+groups apply. A reboot sets `ip_forward` back. The block keeps Debian's NTP pool: when its
+servers answer slowly, name others as the list above says.
 
 ```
 sudo apt-get update &&
@@ -667,6 +678,7 @@ below. *Not yet run from this guide.*
 - Kernel modules loaded for a suite: `sudo modprobe -r` each, and compare `lsmod` with its
   list from before. `up` also loads `cls_u32` and `sch_htb`, so a list saved after `up` has
   them: after `down`, remove them too, unless the host had them before the lab.
-- The host settings made for the lab, in reverse: the chrony files and a restart,
+- The host settings made for the lab, in reverse: the chrony files, the `pool` line of
+  `/etc/chrony/chrony.conf` if you commented it out, and a restart,
   `ptp_kvm`, `net.ipv4.ip_forward`, `firewall_backend` and the libvirtd restart, the bridge
   netfilter settings, the sudo rule, the group memberships and `apt-mark unhold`.
