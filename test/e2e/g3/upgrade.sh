@@ -40,6 +40,8 @@ root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
 DRAVOIP_DEMO_CLUSTER=${DRAVOIP_DEMO_CLUSTER:-dravoip-g1-g3-upgrade}
 # shellcheck source=hack/demo/demo.sh
 source "$root/hack/demo/demo.sh"
+# shellcheck source=hack/state-schemas.sh
+source "$root/hack/state-schemas.sh"
 
 # confirmations prints how many peer addresses RTPengine in relay-1 has
 # confirmed, four for each call.
@@ -52,16 +54,6 @@ confirmations() {
 starting() {
   "${kubectl[@]}" get resourceslices -o json | jq -e '[.items[] | select(.spec.driver == "dra.voip") | .spec.devices[]? |
     [.taints[]? | select(.key == "dra.voip/state") | .value][0]] | length > 0 and all(. == "Starting")'
-}
-
-# reads TREE prints the highest state schema that TREE's dra-voip-node
-# reads, and writes TREE the one it writes.
-reads() {
-  sed -n 's/^var SupportedSchemas = \[\]uint32{\(.*\)}$/\1/p' "$1/internal/state/schema.go" | tr -s ', ' '\n' | sort -n | tail -n 1
-}
-
-writes() {
-  sed -n 's/^const TargetSchema = \([0-9]*\)$/\1/p' "$1/internal/state/schema.go"
 }
 
 media_after() {
