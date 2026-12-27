@@ -878,7 +878,8 @@ add new ones. `<chart>` is the chart's directory in the new release's source tre
    `voip-controller-metrics` made by hand must be deleted right before the command; see
    [Access](metrics.md#access). *Not yet run from this guide.*
 
-   With `witness.source` kamailio, start no drain from here on until the upgrade is done.
+   With `witness.source` kamailio, start no drain and delete no relay Pod from here on until
+   the upgrade is done.
 
    Then apply the CRDs and upgrade:
 
