@@ -41,7 +41,7 @@ func TestNetemAdd(t *testing.T) {
 func TestNetemAddAnySource(t *testing.T) {
 	dst := netip.MustParseAddr("10.77.0.22")
 	got := strings.Join(NetemAdd("lm-ua-2", netip.Addr{}, dst, 4000, Netem{DelayMs: 150, JitterMs: 70})[3], " ")
-	want := "tc filter add dev lm-ua-2 parent 1: protocol ip prio 1 u32 match ip dst 10.77.0.22/32 match ip dport 4000 0xfffe flowid 1:2"
+	want := "tc filter add dev lm-ua-2 parent 1: protocol ip prio 1 u32 match ip dst 10.77.0.22/32 match ip protocol 17 0xff match ip dport 4000 0xfffe flowid 1:2"
 	if got != want {
 		t.Errorf("filter %q, want %q", got, want)
 	}
