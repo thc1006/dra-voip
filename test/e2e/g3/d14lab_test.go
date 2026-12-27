@@ -61,7 +61,7 @@ func runD14Lab(t *testing.T, extra ...string) (string, string, error) {
 	kubectl := `boot=$(cat ` + boot + ` 2>/dev/null || echo 0)
 ` + second + `case "$*" in
 *"name=voip-controller"*) echo "${FAKE_CONTROLLER_NODE:-worker-b}" ;;
-*"get nodes worker-a --watch"*) echo '{"type": "ADDED", "object": {"metadata": {"name": "worker-a"}}}'; exec sleep 30 ;;
+*"get nodes worker-a --watch"*) echo '{"type": "ADDED", "object": {"metadata": {"name": "worker-a", "uid": "u", "resourceVersion": "7"}}}'; exec sleep 30 ;;
 *"--watch"*)
   sleep 1 && kubectl slice-event >/dev/null
   echo '{"type": "ADDED", "object": {"metadata": {"uid": "u", "resourceVersion": "7"}}}'
@@ -509,6 +509,17 @@ func TestD14LabWatchBehind(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestD14LabNodeWatchBehind(t *testing.T) {
+	t.Parallel()
+	out, calls, err := runD14Lab(t, "D14_VARIANT=disk", "FAKE_NEWER=nodes", "WATCH_LOOKS=1")
+	if err != nil {
+		t.Fatalf("d14lab.sh: %v\ncalls:\n%s", err, calls)
+	}
+	if _, err := os.Stat(filepath.Join(out, "nodes-whole")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("d14lab.sh: stat nodes-whole = %v, want it missing", err)
 	}
 }
 

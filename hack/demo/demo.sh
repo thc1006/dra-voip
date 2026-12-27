@@ -256,13 +256,15 @@ nodes_watch() {
     if "$runtime" exec "$n" crictl inspecti -q "$1" >/dev/null 2>&1; then echo "$n"; fi
   done >"$out/image-nodes.txt"
   "${kubectl[@]}" get nodes ${2:+"$2"} --watch --output-watch-events -o json >"$out/nodes-watch.json" &
-  nodes_pid=$!
+  nodes_pid=$! nodes_name=${2:-}
   wait_for 30 "watch of the Nodes" test -s "$out/nodes-watch.json"
 }
 
-# nodes_unwatch ends the watch; nodes-whole says that it ran until then.
+# nodes_unwatch ends the watch; nodes-whole says that it ran until then and
+# has the last version. The caller sources test/e2e/g3/watchlib.sh.
 nodes_unwatch() {
-  if kill -0 "$nodes_pid" 2>/dev/null; then touch "$out/nodes-whole"; fi
+  if kill -0 "$nodes_pid" 2>/dev/null &&
+    watch_current "$out/nodes-watch.json" "${kubectl[@]}" get nodes ${nodes_name:+"$nodes_name"} -o json --request-timeout=10s; then touch "$out/nodes-whole"; fi
   kill "$nodes_pid" 2>/dev/null || true
   nodes_pid=
 }

@@ -47,6 +47,8 @@ root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 DRAVOIP_DEMO_CLUSTER=${DRAVOIP_DEMO_CLUSTER:-dravoip-g1-handover}
 # shellcheck source=hack/demo/demo.sh
 source "$root/hack/demo/demo.sh"
+# shellcheck source=test/e2e/g3/watchlib.sh
+source "$root/test/e2e/g3/watchlib.sh"
 # shellcheck source=hack/lab/relayident.sh
 source "$root/hack/lab/relayident.sh"
 

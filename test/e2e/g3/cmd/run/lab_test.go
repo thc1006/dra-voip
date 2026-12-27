@@ -1588,7 +1588,8 @@ case "$*" in
 *"logs -n voip-ns1 relay-1 -c relay"*) printf 'Confirmed peer address\n%.0s' $(seq "$(($(count media) > 1 ? 4 : 3))") ;;
 *"get node worker-b -o"*) echo 10.78.0.12 ;;
 *"get nodes -o jsonpath"*) echo worker-b ;;
-*"get nodes --watch"*) echo '{"type": "ADDED", "object": {"metadata": {"name": "worker-b"}}}'; exec sleep 60 ;;
+*"get nodes --watch"*) echo '{"type": "ADDED", "object": {"metadata": {"name": "worker-b", "uid": "b", "resourceVersion": "7"}}}'; exec sleep 60 ;;
+*"get nodes -o json --request-timeout=10s") echo '{"items": [{"metadata": {"uid": "b", "resourceVersion": "7"}}]}' ;;
 *"pod relay-3 -o json"*)
   why="2 cannot allocate all claims"
   [ "$(count pending)" -gt 1 ] || why="3 Insufficient cpu"
@@ -1799,7 +1800,8 @@ case "$*" in
 *"get nodes worker-a --watch"*)
   trap 'kill $!; touch "$LAB_STATE/unwatched"; exit' TERM
   sleep 60 &
-  echo '{"type": "ADDED", "object": {"metadata": {"name": "worker-a"}}}'; wait ;;
+  echo '{"type": "ADDED", "object": {"metadata": {"name": "worker-a", "uid": "a", "resourceVersion": "7"}}}'; wait ;;
+*"get nodes worker-a -o json --request-timeout=10s") echo '{"metadata": {"uid": "a", "resourceVersion": "7"}}' ;;
 *"pod/old -o jsonpath={.spec.containers[0].image}"*) echo dra-voip-node:t ;;
 *"--field-selector spec.nodeName=worker-a -o name"*) if [ -e "$LAB_STATE/deleted" ]; then echo pod/new; else echo pod/old; fi ;;
 *"delete -n dra-voip-system pod/old"*) touch "$LAB_STATE/deleted" ;;

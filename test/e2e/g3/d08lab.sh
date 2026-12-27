@@ -41,6 +41,8 @@ out=$(realpath -e "$1") stage=${STAGE:?} settle=${D08_SETTLE:-30}
 . "$(dirname "${BASH_SOURCE[0]}")/../../../hack/lab/lib.sh"
 # shellcheck source=hack/keep.sh
 . "$(dirname "${BASH_SOURCE[0]}")/../../../hack/keep.sh"
+# shellcheck source=test/e2e/g3/watchlib.sh
+. "$(dirname "${BASH_SOURCE[0]}")/watchlib.sh"
 
 variant=${D08_VARIANT:-node-pod-deleted}
 case $variant in
