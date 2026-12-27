@@ -148,7 +148,8 @@ type Spec struct {
 	Labels      map[string]string
 	Network     string // empty for none
 	NetnsOf     string // a container whose network namespace to join
-	HostNetwork bool   // --network host; excludes Network, NetnsOf, IP and KeepID
+	Netns       string // a named network namespace of the host to join
+	HostNetwork bool   // --network host; excludes Network, NetnsOf, Netns, IP and KeepID
 	IP          netip.Addr
 	MAC         net.HardwareAddr // with IP; empty for one of podman's
 	KeepID      bool             // map the host user to uid and gid 10001
@@ -241,8 +242,11 @@ func checkSpec(s Spec) error {
 	if s.Image == "" || strings.HasPrefix(s.Image, "-") {
 		return fmt.Errorf("%s: bad image %q", s.Name, s.Image)
 	}
-	if s.HostNetwork && (s.Network != "" || s.NetnsOf != "" || s.IP.IsValid() || s.KeepID) {
-		return fmt.Errorf("%s: host network excludes a network, another container's network namespace, an IP and keep-id", s.Name)
+	if s.HostNetwork && (s.Network != "" || s.NetnsOf != "" || s.Netns != "" || s.IP.IsValid() || s.KeepID) {
+		return fmt.Errorf("%s: host network excludes a network, another network namespace, an IP and keep-id", s.Name)
+	}
+	if s.Netns != "" && (s.Network != "" || s.NetnsOf != "" || checkName(s.Netns) != nil) {
+		return fmt.Errorf("%s: cannot join network namespace %q on network %q or with %q", s.Name, s.Netns, s.Network, s.NetnsOf)
 	}
 	if s.Network != "" && !strings.HasPrefix(s.Network, Prefix) {
 		return fmt.Errorf("%s: network %q does not start with %s", s.Name, s.Network, Prefix)
@@ -283,6 +287,9 @@ func runArgs(s Spec, docker bool, modes ...string) ([]string, error) {
 	network := cmp.Or(s.Network, "none")
 	if s.NetnsOf != "" {
 		network = "container:" + s.NetnsOf
+	}
+	if s.Netns != "" {
+		network = "ns:/run/netns/" + s.Netns
 	}
 	if s.HostNetwork {
 		network = "host"
