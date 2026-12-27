@@ -16,9 +16,9 @@
 
 # Usage: D14_VARIANT=disk|memory-after-witness|memory-after-base-read|memory-after-cas|memory-call KUBECONFIG=FILE LAB_STATE=DIR STAGE=DIR test/e2e/g3/d14lab.sh OUT_DIR 3<LAB_LOCK
 #
-# D14 on the lab, as test/e2e/g3/d14.sh runs it on kind, on the chart that
-# hack/lab/g3.sh installed: while no block of worker-a is granted, labctl
-# takes snapshot d14 of worker-a's disk. relay-1 then gets a block of
+# D14 on the lab, as test/e2e/g3/d14.sh runs it on kind, on the G2 path
+# that hack/lab/g3.sh installed: while no block of worker-a is granted,
+# labctl takes snapshot d14 of worker-a's disk. relay-1 then gets a block of
 # worker-a and is Ready, and worker-a is reverted to d14, so that
 # dra-voip-node boots on a state from before the grant. In the variants
 # memory-after-*, with dra-voip-node's fault build and two blocks a
@@ -26,21 +26,25 @@
 # (prepare/after-witness, after-base-read or after-cas), the snapshot keeps
 # worker-a's memory, and relay-2 is Ready on worker-a too before the
 # revert; the paused Prepare goes on after the snapshot and again after the
-# revert. Before the second time, worker-a's TCP connections to port 443,
-# which came back with its memory, are closed, so that dra-voip-node opens
-# a new one.
-# memory-call, on the G2 path with one block a worker, pauses nothing:
-# relay-1 is Ready before the snapshot of the memory, and a call of 20 s,
-# the stage's g0run's, goes through it after. The record's writeID has to
-# change between the snapshot and the call, and again before the revert. The
-# run waits D14_WRITE seconds, 60 by default, for each change, and stops
-# without it. The revert leaves the connections that came back with
-# worker-a's memory alone, and connections-after-revert.txt lists those to
-# port 443. times.tsv then has on one timeline the first event of
-# dra-voip-node after the revert that shows an answer of the API server,
-# each warning in its log that follows the last event from before the
-# snapshot, each block Quarantined, and each new BlockQuarantine. Nothing
-# judges it.
+# revert. Once both relays are candidates in Kamailio, the oracle call of
+# lab m01 goes through one of them for 20 s and ends before the revert, with
+# the lab lock its caller holds on fd 3. After the revert and before the
+# Prepare goes on, worker-a's TCP connections to port 443, which came back
+# with its memory, are closed, so that dra-voip-node opens a new one.
+# memory-call, with one block a worker, pauses nothing: relay-1 is a
+# candidate before the snapshot of the memory, and the same call goes
+# through it after. The record's writeID has to change between the snapshot
+# and the call, and again before the revert. The run waits D14_WRITE
+# seconds, 60 by default, for each change, and stops without it. The revert
+# leaves the connections that came back with worker-a's memory alone, and
+# connections-after-revert.txt lists those to port 443. times.tsv then has
+# on one timeline the first event of dra-voip-node after the revert that
+# shows an answer of the API server, each warning in its log that follows
+# the last event from before the snapshot, each block Quarantined, and each
+# new BlockQuarantine. Nothing judges it.
+# OUT_DIR/record gets the NG journal and the log of each relay as they are
+# before the revert, which takes them back, for the record of
+# hack/lab/g3.sh.
 # controller-node.txt lists the nodes of voip-controller's Pods just
 # before the snapshot, and relay-1-crictl.txt relay-1's containers on
 # worker-a after the revert; a last line, listed, says that each is whole.
@@ -59,14 +63,13 @@
 set -o errexit -o nounset -o pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
-out=$(realpath -e "$1")
+out=$(realpath -e "$1") stage=${STAGE:?}
 # shellcheck source=hack/lab/lib.sh
 . "$root/hack/lab/lib.sh"
 variant=${D14_VARIANT:-} settle=${D14_SETTLE:-20} wait=${D14_BACK:-300} point=
 case $variant in
-disk) ;;
+disk | memory-call) ;;
 memory-after-witness | memory-after-base-read | memory-after-cas) point=prepare/${variant#memory-} ;;
-memory-call) stage=${STAGE:?} ;;
 *) echo "d14lab.sh: D14_VARIANT is $variant, not disk, memory-after-witness, memory-after-base-read, memory-after-cas or memory-call" >&2 && exit 2 ;;
 esac
 ns=voip-ns1 release=/var/lib/dra-voip/d14-release
@@ -90,13 +93,18 @@ ready() {
 }
 # g3.sh's table inet dravoip, whose counters Prepare reads, is gone after a boot.
 nft_table() { on "$a" 'sudo nft -f -' <"$out/nft-worker-a.batch"; }
-# relay NAME lists relay NAME on worker-a and waits for its Pod.
-relay() {
-  local r=$1
-  jq -n --arg ns "$ns" --arg r "$r" '{apiVersion: "dra.voip/v1alpha1", kind: "Relay", metadata: {name: $r, namespace: $ns},
-    spec: {nodeNames: ["worker-a"]}}' >"$out/$r.json"
-  k create -f "$out/$r.json"
-  wait_for 60 'k get -n "$ns" pod "$r"'
+# keep NAME... saves each relay's NG journal and log for g2_record. A read
+# that is cut leaves only a .part file.
+keep() {
+  local r uid
+  mkdir -p "$out/record"
+  for r; do
+    uid=$(claim "$ns" "$r" | jq -er .metadata.uid)
+    on "$a" "sudo cat /var/lib/dra-voip/journal/$uid/ng.journal" >"$out/record/journal.part"
+    mv "$out/record/journal.part" "$out/record/journal-worker-a-$uid.ng.journal"
+    k logs -n "$ns" "$r" -c relay >"$out/record/relay.part"
+    mv "$out/record/relay.part" "$out/record/relay-$ns-$r.log"
+  done
 }
 # rewritten OLD NEW: the record has another writeID than OLD. NEW keeps the
 # last one read.
@@ -156,7 +164,7 @@ if [[ -n $point ]]; then
   armed=1
   # dra-voip-node may read it at any time.
   on "$a" 'sudo tee /var/lib/dra-voip/faults.json.tmp >/dev/null && sudo mv /var/lib/dra-voip/faults.json.tmp /var/lib/dra-voip/faults.json' <"$out/faults.json"
-  relay relay-1
+  g2_relay "$ns" relay-1 worker-a nowait
   wait_for 120 'hits | grep -qx "$point pause"'
 fi
 if [[ $variant != disk ]]; then
@@ -176,7 +184,7 @@ if [[ $variant == disk ]]; then
   worker worker-snapshot >"$out/snapshot.json"
   wait_for 300 'back "$b"'
   nft_table
-  relay relay-1
+  g2_relay "$ns" relay-1 worker-a nowait
 else
   if [[ -z $point ]]; then on "$a" 'cut -d" " -f1 /proc/uptime' >"$out/uptime-before-snapshot.txt" || true; fi
   worker worker-snapshot -memory >"$out/snapshot.json"
@@ -195,16 +203,22 @@ wait_for 60 'k get relayepochs -o json | jq -e ".items | length > 0"'
 wait_for 30 'tainted "$(claim "$ns" relay-1 | jq -er ".status.allocation.devices.results[0].device")"'
 if [[ $variant == memory-call ]]; then
   wait_for "${D14_WRITE:-60}" 'rewritten "$out/eo-copy.json" "$out/eo-next.json"'
+elif [[ $variant != disk ]]; then
+  wait_for 120 'candidate "$(jq -er .metadata.uid "$out/relay-1-claim.json")"'
+  g2_relay "$ns" relay-2 worker-a
+  k get -n "$ns" pod relay-2 -o json >"$out/relay-2.json"
+fi
+if [[ $variant != disk ]]; then
   log "the call"
+  # What it did is judged, so a call that failed does not stop the run.
   g2_call call 20s
+fi
+if [[ -n $point ]]; then keep relay-2; fi
+keep relay-1
+if [[ $variant == memory-call ]]; then
   wait_for "${D14_WRITE:-60}" 'rewritten "$out/eo-next.json" "$out/eo-granted.json"'
   k get -n "$ns" pod relay-1 -o json >"$out/relay-1-before.json"
 else
-  if [[ -n $point ]]; then
-    relay relay-2
-    k wait -n "$ns" --for=condition=Ready pod/relay-2 --timeout=300s
-    k get -n "$ns" pod relay-2 -o json >"$out/relay-2.json"
-  fi
   eo >"$out/eo-granted.json"
 fi
 

@@ -1072,6 +1072,8 @@ func TestLabInstall(t *testing.T) {
 			"images.executor=localhost/dra-voip/voip-kamailio-executor@sha256:xx", "relay.image=localhost/dra-voip/voip-relay@sha256:rr",
 			"relay.rtpengineImage=localhost/dra-voip/rtpengine@sha256:ee", "relay.startDeadlineSeconds=0"},
 			[]string{"create -f -", "witness.source=none", "voip-relay-faults", "rtpengine-26.3", "kamailio.rollback"}},
+		{[]string{"g2", "seed=7", "hold-relay", "faults", "blocks=1", "blocks=2"}, "{}, {}", []string{"manifests -seed 7 -blocks 2 ", "-sets", "witness.source=kamailio --set relay.protocol=2",
+			"images.node=localhost/dra-voip/dra-voip-node@sha256:ff", "relay.startDeadlineSeconds=0"}, []string{"-blocks 1 ", "witness.source=none"}},
 		{[]string{"g2", "seed=7", "rollback"}, "{}", []string{
 			"images-rollback/rtpengine-26.3.oci.tar dravoip@10.78.0.11:/tmp/", "images-rollback/rtpengine-26.3.oci.tar dravoip@10.78.0.12:/tmp/",
 			"relay.rtpengineImage=localhost/dra-voip/rtpengine-26.3@sha256:e3", "--set kamailio.rollback=true"}, []string{"rtpengine@sha256:ee"}},
@@ -1911,10 +1913,9 @@ func TestLabDryRunD13(t *testing.T) {
 	}
 }
 
-// D14 runs its five lab variants with relay-1 held and the faults build;
-// those with a cut point take two blocks a worker, and memory-call the G2
-// path. before-grant runs on kind
-// only.
+// D14 runs its five lab variants on the G2 path with relay-1 held and the
+// faults build; those with a cut point take two blocks a worker.
+// before-grant runs on kind only.
 func TestLabDryRunD14(t *testing.T) {
 	ev, state := t.TempDir(), t.TempDir()
 	var out bytes.Buffer
@@ -1922,16 +1923,15 @@ func TestLabDryRunD14(t *testing.T) {
 	if got := run(t.Context(), args, &out, os.Stderr); got != 0 {
 		t.Fatalf("run(%q) = %d, want 0", args, got)
 	}
-	for _, tc := range []struct{ variant, install string }{
+	for _, tc := range []struct{ variant, blocks string }{
 		{"disk", ""},
 		{"memory-after-witness", " blocks=2"},
 		{"memory-after-base-read", " blocks=2"},
 		{"memory-after-cas", " blocks=2"},
-		{"memory-call", " g2 seed=7"},
+		{"memory-call", ""},
 	} {
 		dir := filepath.Join(ev, "D14", tc.variant)
-		for _, want := range []string{"hack/lab/g3.sh install /stage " + dir + " hold-relay faults blocks=1" + tc.install + "\n",
-			"\nD14_VARIANT=" + tc.variant + " test/e2e/g3/d14lab.sh " + dir + "\n"} {
+		for _, want := range []string{"hack/lab/g3.sh install /stage " + dir + " g2 hold-relay faults blocks=1" + tc.blocks + " seed=", "\nD14_VARIANT=" + tc.variant + " test/e2e/g3/d14lab.sh " + dir + "\n"} {
 			if !strings.Contains(out.String(), want) {
 				t.Errorf("dry run printed\n%s\nwithout %q", out.String(), want)
 			}

@@ -75,12 +75,12 @@ var cases = []g3.Case{
 			{Name: "old-back", Env: []string{"D13_VARIANT=old-back"}},
 		}}},
 	{ID: "D14", Driver: "test/e2e/g3/d14.sh", LabDriver: "test/e2e/g3/d14lab.sh", Variants: []g3.Variant{{Name: "before-grant"}},
-		Lab: &g3.Case{HoldsRelay: true, Faults: true, Variants: []g3.Variant{
+		Lab: &g3.Case{G2: true, HoldsRelay: true, Faults: true, Variants: []g3.Variant{
 			{Name: "disk", Env: []string{"D14_VARIANT=disk"}},
 			{Name: "memory-after-witness", Env: []string{"D14_VARIANT=memory-after-witness"}, Install: []string{"blocks=2"}},
 			{Name: "memory-after-base-read", Env: []string{"D14_VARIANT=memory-after-base-read"}, Install: []string{"blocks=2"}},
 			{Name: "memory-after-cas", Env: []string{"D14_VARIANT=memory-after-cas"}, Install: []string{"blocks=2"}},
-			{Name: "memory-call", Env: []string{"D14_VARIANT=memory-call"}, Install: []string{"g2"}},
+			{Name: "memory-call", Env: []string{"D14_VARIANT=memory-call"}},
 		}}},
 	{ID: "F01", Driver: "test/e2e/g3/f01.sh", Variants: []g3.Variant{{Name: ""}}},
 	{ID: "F02", Driver: "test/e2e/g3/f02.sh", LabDriver: "test/e2e/g3/f02lab.sh", Variants: []g3.Variant{
