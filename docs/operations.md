@@ -151,6 +151,10 @@ open.
 In six restarts on kind, the Pod was Ready 0.6 to 1.6 s before the admission was back at
 `Open`. It can take longer.
 
+With `relay.protocol` 2 a relay waits up to 30 seconds for its registration with Kamailio
+before its Pod is Ready. A Ready relay is therefore not always registered. If it is,
+`status.kamailio.registered` of its RelayEpoch is `true`.
+
 dra-voip-node logs each change of a block's state as a line of JSON after
 `dravoip-event `, with the block, the state it left and the state it entered:
 

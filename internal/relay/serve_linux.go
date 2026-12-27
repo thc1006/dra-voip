@@ -53,6 +53,12 @@ const barrierPoll = time.Second
 // report and RTPengine's stop, a guess until the lab measures it.
 const rStop = 30 * time.Second
 
+// registerWait is how long a relay waits for Registered before it is ready
+// without it, a guess. The executor registers no epoch while Kamailio is
+// down, and none whose set was last applied by an executor with another
+// record.
+var registerWait = 30 * time.Second
+
 // errSIGTERM ends a relay whose grace period leaves no time to drain;
 // errDrainIncomplete one whose drain the reserve point cut short.
 var (
@@ -72,17 +78,18 @@ var (
 // OK ends Serve with nil. After SIGTERM the drain has until grace less
 // rStop, and ends with errDrainIncomplete there; a grace with no time for
 // a drain has SIGTERM end Serve at once with nil. The relay is ready, on
-// the socket readyPath, once RTPengine passed its checks. The gate's
-// totals go to the node with ReportStats every statsEvery, before each
-// ReportDraining, before ReportDrainComplete and when RTPengine or the gate
-// fails.
+// the socket readyPath, once RTPengine passed its checks and the node says
+// that Kamailio has the epoch registered, or registerWait after
+// ReadyToRegister's OK. The gate's totals go to the node with ReportStats
+// every statsEvery, before each ReportDraining, before ReportDrainComplete
+// and when RTPengine or the gate fails.
 func Serve(ctx context.Context, e files.Endpoint, gate *net.UDPConn, j *journal.Journal, c *Client, epoch string, grace time.Duration, readyPath string, log *slog.Logger) error {
 	defer func() { _ = gate.Close() }()
 	id, err := ids.ParseEpochID(epoch)
 	if err != nil {
 		return err
 	}
-	if ctx.Err() != nil || drainPushed(c, epoch) {
+	if drain, _ := pushed(c, epoch); drain || ctx.Err() != nil {
 		log.Info("drained before ConfirmStart", "epoch", epoch)
 		return nil
 	}
@@ -188,14 +195,15 @@ func Serve(ctx context.Context, e files.Endpoint, gate *net.UDPConn, j *journal.
 		}
 		return err
 	}
-	l, err := ServeReady(readyPath)
-	if err != nil {
-		return withRecord(fmt.Errorf("ready socket: %w", err), g.terminate)
-	}
-	defer func() { _ = l.Close() }()
 	// A drain asked for in Starting skips ReadyToRegister (design L1148).
+	// Registered can come before its OK, when an earlier OK was lost.
+	registered := false
 	ready := authority.Request{Op: authority.OpReadyToRegister, Epoch: epoch}
-	drain, err := untilOK(sctx, c, ready, func() bool { return drainPushed(c, epoch) || sigterm != nil && ctx.Err() != nil }, log)
+	drain, err := untilOK(sctx, c, ready, func() bool {
+		drain, reg := pushed(c, epoch)
+		registered = registered || reg
+		return drain || sigterm != nil && ctx.Err() != nil
+	}, log)
 	switch {
 	case sctx.Err() != nil:
 		return end()
@@ -205,7 +213,19 @@ func Serve(ctx context.Context, e files.Endpoint, gate *net.UDPConn, j *journal.
 	if !drain {
 		st.start(sctx)
 	}
+	var l net.Listener
+	defer func() {
+		if l != nil {
+			_ = l.Close()
+		}
+	}()
+	unregistered := time.After(registerWait)
 	for !drain {
+		if registered && l == nil {
+			if l, err = ServeReady(readyPath); err != nil {
+				return withRecord(fmt.Errorf("ready socket: %w", err), g.terminate)
+			}
+		}
 		select {
 		case <-sctx.Done():
 			return end()
@@ -217,6 +237,12 @@ func Serve(ctx context.Context, e files.Endpoint, gate *net.UDPConn, j *journal.
 			drain = true
 		case p := <-c.Pushes():
 			drain = p.Push == authority.PushDrainRequest && p.Epoch == epoch
+			registered = registered || p.Push == authority.PushRegistered && p.Epoch == epoch
+		case <-unregistered:
+			if !registered {
+				log.Warn("ready without a registration", "epoch", epoch, "waited", registerWait)
+			}
+			registered = true
 		}
 	}
 	if err := fault.Point(fault.DrainBeforeClose); err != nil {
@@ -352,16 +378,16 @@ func untilOK(ctx context.Context, c *Client, r authority.Request, stop func() bo
 // while the node had answered Unavailable.
 var errUnconfirmed = errors.New("drained before the node confirmed the epoch")
 
-// drainPushed reads the pushes that wait and reports whether one asks to
-// drain epoch.
-func drainPushed(c *Client, epoch string) bool {
-	drain := false
+// pushed reads the pushes that wait and reports whether one asks to
+// drain epoch, and whether one says that epoch is registered.
+func pushed(c *Client, epoch string) (drain, registered bool) {
 	for {
 		select {
 		case p := <-c.Pushes():
 			drain = drain || p.Push == authority.PushDrainRequest && p.Epoch == epoch
+			registered = registered || p.Push == authority.PushRegistered && p.Epoch == epoch
 		default:
-			return drain
+			return drain, registered
 		}
 	}
 }

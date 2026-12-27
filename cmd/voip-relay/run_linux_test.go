@@ -413,9 +413,9 @@ func TestDemoModeInTerminationMessage(t *testing.T) {
 	}
 }
 
-// A relay of protocol 2 is ready before ReadyToRegister but not before
-// ConfirmStart, goes through the whole drain against the node socket, and
-// its last report's OK ends it with 0.
+// A relay of protocol 2 is ready once it is registered, goes through the
+// whole drain against the node socket, and its last report's OK ends it
+// with 0.
 func TestProtocol2Drains(t *testing.T) {
 	b := hostBlock(t)
 	// The fake RTPengine takes the listener held on the port, which
@@ -441,13 +441,16 @@ func TestProtocol2Drains(t *testing.T) {
 		case <-time.After(10 * time.Second):
 			t.Fatalf("no %s; stderr: %s", want, stderr.String())
 		}
-		switch err := relay.Probe(readySocket); {
-		case want == authority.OpConfirmStart && err == nil:
-			t.Error("ready before ConfirmStart")
-		case want == authority.OpReadyToRegister && err != nil:
-			t.Errorf("not ready at ReadyToRegister: %v", err)
-		}
 		if want == authority.OpReadyToRegister {
+			if relay.Probe(readySocket) == nil {
+				t.Error("ready before Registered")
+			}
+			s.Push(os.Getpid(), authority.Push{V: 2, Push: authority.PushRegistered, Epoch: epoch})
+			for end := time.Now().Add(10 * time.Second); relay.Probe(readySocket) != nil; time.Sleep(20 * time.Millisecond) {
+				if time.Now().After(end) {
+					t.Fatalf("not ready once registered; stderr: %s", stderr.String())
+				}
+			}
 			s.Push(os.Getpid(), authority.Push{V: 2, Push: authority.PushDrainRequest, Epoch: epoch, DeadlineMs: 30000})
 		}
 	}
