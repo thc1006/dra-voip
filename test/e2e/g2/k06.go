@@ -183,10 +183,12 @@ func answers(s SecondStart, after []events.Event) (fails, voids []string) {
 }
 
 // startSeen reports whether s shows that a start of its claim was
-// authorized: AuthorizeStart answered OK, or the claim has a RelayEpoch.
+// authorized: AuthorizeStart answered OK, the claim has a RelayEpoch, or
+// the kill named an RTPengine, which the relay starts only after
+// ConfirmStart's OK.
 func startSeen(s SecondStart) bool {
 	uid := string(s.Claim.UID)
-	return slices.ContainsFunc(s.Record, func(e events.Event) bool { return answerFor(e, uid) == "OK" }) ||
+	return s.Killed.Comm == "rtpengine" || slices.ContainsFunc(s.Record, func(e events.Event) bool { return answerFor(e, uid) == "OK" }) ||
 		slices.ContainsFunc(s.Epochs, func(e v1alpha1.RelayEpoch) bool { return e.Spec.ClaimUID == uid })
 }
 

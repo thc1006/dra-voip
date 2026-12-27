@@ -98,11 +98,19 @@ func TestSecondStartAs(t *testing.T) {
 		{"another refusal, first start seen by its OK", func(s *SecondStart) {
 			s.Epochs, s.Record[3].Data = nil, json.RawMessage(`{"claim":"c1","result":"NotPrepared"}`)
 		}, "fail"},
+		{"another refusal, first start seen by its rtpengine", func(s *SecondStart) {
+			s.Epochs, s.Record[0].Data, s.Record[3].Data = nil, json.RawMessage(`{"claim":"c2"}`), json.RawMessage(`{"claim":"c1","result":"NotPrepared"}`)
+		}, "fail"},
 		{"another refusal, no first start seen", func(s *SecondStart) {
+			s.Killed.Comm = "voip-relay"
 			s.Epochs, s.Record[0].Data, s.Record[3].Data = nil, json.RawMessage(`{"claim":"c2"}`), json.RawMessage(`{"claim":"c1","result":"NotPrepared"}`)
 		}, "void"},
 		{"no RelayEpoch", func(s *SecondStart) { s.Epochs = s.Epochs[1:] }, "fail"},
+		{"no RelayEpoch, first start seen by its rtpengine", func(s *SecondStart) {
+			s.Epochs, s.Record[0].Data = s.Epochs[1:], json.RawMessage(`{"claim":"c2"}`)
+		}, "fail"},
 		{"no RelayEpoch, no first start seen", func(s *SecondStart) {
+			s.Killed.Comm = "voip-relay"
 			s.Epochs, s.Record[0].Data = s.Epochs[1:], json.RawMessage(`{"claim":"c2"}`)
 		}, "void"},
 		{"refused, then Unavailable and CallerRejected", func(s *SecondStart) {
