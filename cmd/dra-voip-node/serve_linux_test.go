@@ -30,6 +30,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -62,6 +63,35 @@ func TestMain(m *testing.M) {
 func restoreHost(t *testing.T) {
 	host, log := newHost, terminationLog
 	t.Cleanup(func() { newHost, terminationLog = host, log })
+}
+
+// Only a yield starts the program anew, and not once it has to stop.
+func TestAgain(t *testing.T) {
+	stopped, cancel := context.WithCancel(t.Context())
+	cancel()
+	failed := errors.New("failed")
+	for _, c := range []struct {
+		name      string
+		ctx       context.Context
+		err, want error
+		execs     int
+	}{
+		{"yielded", t.Context(), node.ErrYielded, nil, 1},
+		{"yielded while stopping", stopped, node.ErrYielded, nil, 0},
+		{"failed", t.Context(), failed, failed, 0},
+		{"stopped", stopped, nil, nil, 0},
+	} {
+		execs := 0
+		err := again(c.ctx, c.err, func(path string, args, env []string) error {
+			if execs++; path != "/proc/self/exe" || !slices.Equal(args, os.Args) || len(env) != len(os.Environ()) {
+				t.Errorf("%s: exec of %s %q with %d variables", c.name, path, args, len(env))
+			}
+			return nil
+		})
+		if !errors.Is(err, c.want) || execs != c.execs {
+			t.Errorf("%s: again = %v after %d execs; want %v after %d", c.name, err, execs, c.want, c.execs)
+		}
+	}
 }
 
 // passed is a self check that finds nothing wrong.

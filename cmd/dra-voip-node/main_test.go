@@ -29,6 +29,7 @@ import (
 
 func TestUsage(t *testing.T) {
 	t.Setenv("NODE_NAME", "worker-a")
+	t.Setenv("POD_UID", "")
 	ok := []string{"--witness-source=none", "--managed-namespaces=voip-demo"}
 	// Past the flags, a start stops on this kubeconfig with exit 1.
 	kc := "--kubeconfig=" + filepath.Join(t.TempDir(), "none")
@@ -50,6 +51,8 @@ func TestUsage(t *testing.T) {
 		{"metrics on a zoned address", append(ok, "--metrics-address=[::%lo]:9400"), "not one address and port"},
 		{"metrics without a port", append(ok, "--metrics-address=10.78.0.11:0"), "not one address and port"},
 		{"metrics without an address", append(ok, "--metrics-address=:9400"), "--metrics-address"},
+		{"handover without a Pod", append(ok, "--handover-dir=/x", kc), "--pod-uid"},
+		{"handover with metrics", append(ok, "--handover-dir=/x", "--pod-uid=7c0e", "--metrics-address=10.78.0.11:9400", kc), "cannot share"},
 	} {
 		var stderr bytes.Buffer
 		if code := run(c.args, &bytes.Buffer{}, &stderr); code != 2 || !strings.Contains(stderr.String(), c.want) {

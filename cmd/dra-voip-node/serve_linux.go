@@ -83,9 +83,28 @@ func serve(ctx context.Context, o options, stdout io.Writer) error {
 		return err
 	}
 	cfg.WitnessSource = o.source
+	if o.handoverDir != "" {
+		cfg.Handover = &node.Handover{PodUID: o.podUID, Dir: o.handoverDir, Socket: node.HandoverSocket}
+	}
 	n.Events = events.New(stdout, n.BootID, start, func() (int64, int64) { return n.Boottime(), time.Now().UnixNano() })
-	return node.Run(ctx, n, cfg)
+	return again(ctx, node.Run(ctx, n, cfg), unix.Exec)
 }
+
+// again starts this program anew with exec if err says that it yielded the
+// node, and returns err otherwise. Its container must not end: the Pod would
+// not be ready, and a DaemonSet with maxSurge would delete it.
+func again(ctx context.Context, err error, exec func(string, []string, []string) error) error {
+	switch {
+	case !errors.Is(err, node.ErrYielded):
+		return err
+	case ctx.Err() != nil:
+		return nil
+	}
+	return exec("/proc/self/exe", os.Args, os.Environ())
+}
+
+// standsBy is node.StandsBy.
+func standsBy(dir string) bool { return node.StandsBy(dir) }
 
 // newHost connects to the cluster and the host; a seam for tests. It
 // fills n's host probes and directories and returns the rest of Run's

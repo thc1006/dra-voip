@@ -25,3 +25,5 @@ import (
 )
 
 func serve(context.Context, options, io.Writer) error { return errors.New("dra-voip-node needs Linux") }
+
+func standsBy(string) bool { return false }
