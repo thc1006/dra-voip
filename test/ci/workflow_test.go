@@ -919,7 +919,7 @@ func TestSkippedTestsRunInCI(t *testing.T) {
 		}
 	}
 	for name := range strings.SplitSeq(string(m[1]), "|") {
-		if name == "TestD11" || name == "TestCoolingBootLab" {
+		if name == "TestD11" || name == "TestD11G2" || name == "TestCoolingBootLab" {
 			continue
 		}
 		named := func(r string) bool {

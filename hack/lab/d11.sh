@@ -16,7 +16,8 @@
 
 # d11.sh runs one variant of D11-G1, D11's serving, or one of COOLING's
 # boot variants, on the lab host and collects what the check needs into
-# OUT; go test -tags e2e -run TestD11, or -run TestCoolingBootLab, judges it.
+# OUT; go test -tags e2e -run 'TestD11$', 'TestD11G2$' or TestCoolingBootLab
+# judges it.
 #
 #   d11.sh starting|prepared|register-early|serving|boot-quiet|boot-inbound|boot-table-late STAGE OUT
 #
