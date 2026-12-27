@@ -778,7 +778,7 @@ func TestLabScriptUsage(t *testing.T) {
 		{"install", "/s", "/o", "g2"}, {"install", "/s", "/o", "g2", "seed=0"}, {"install", "/s", "/o", "seed=7"}, {"install", "/s", "/o", "relays"},
 		{"install", "/s", "/o", "blocks-on=worker-a"}, {"install", "/s", "/o", "media-ports=4"}, {"install", "/s", "/o", "g2", "seed=7", "blocks-on=worker-c"},
 		{"install", "/s", "/o", "g2", "seed=7", "media-ports=6"}, {"install", "/s", "/o", "g2", "seed=7", "relays", "blocks-on=worker-a"},
-		{"install", "/s", "/o", "g2", "seed=7", "media-ports=516"}, {"install", "/s", "/o", "hash-table-tout=300"},
+		{"install", "/s", "/o", "g2", "seed=7", "media-ports=516"}, {"install", "/s", "/o", "hash-table-tout=300"}, {"install", "/s", "/o", "rollback"},
 		{"install", "/s", "/o", "g2", "seed=7", "hash-table-tout=0"}, {"install", "/s", "/o", "g2", "seed=7", "hash-table-tout=3x"},
 		{"record", "/s", "/o", "x"}, {"remove", "/s", "/o"},
 		{"install", "/s"}, {"preflight", "/s", "/o"}} {
@@ -960,8 +960,9 @@ const kamailioPods = `*"get pods -n kamailio"*) echo '{"items": [{"metadata": {"
 // dra-voip-node with faults, of voip-relay with relay-faults, and each
 // worker N blocks with blocks=N; with g2 it installs the G2 path of
 // g2path.sh for the seed and records Kamailio's Pod, with blocks-on and
-// media-ports only on worker-a and of that width, and with
-// hash-table-tout the chart's value.
+// media-ports only on worker-a and of that width, with hash-table-tout
+// the chart's value, and with rollback RTPengine 26.3, which no other
+// install loads.
 func TestLabInstall(t *testing.T) {
 	for _, tc := range []struct {
 		opts    []string
@@ -971,14 +972,18 @@ func TestLabInstall(t *testing.T) {
 	}{
 		{[]string{"hold-relay", "faults"}, "{}", []string{"managedNamespaces={voip-ns1,voip-ns2}",
 			"images.node=localhost/dra-voip/dra-voip-node@sha256:ff", "relay.image=localhost/dra-voip/voip-relay@sha256:rr", "relay.protocol=1", "relay.startDeadlineSeconds=0",
-			"manifests -blocks 1 "}, []string{"witness.source=kamailio", "voip-relay-faults"}},
+			"manifests -blocks 1 "}, []string{"witness.source=kamailio", "voip-relay-faults", "rtpengine-26.3"}},
 		{[]string{"blocks=2"}, "{}, {}", []string{"images.node=localhost/dra-voip/dra-voip-node@sha256:aa", "relay.image=localhost/dra-voip/voip-relay@sha256:rr",
 			"manifests -blocks 2 "}, nil},
 		{[]string{"relay-faults"}, "{}", []string{"relay.image=localhost/dra-voip/voip-relay-faults@sha256:rf"}, nil},
 		{[]string{"g2", "seed=7", "hold-relay", "faults"}, "{}", []string{"manifests -seed 7 -blocks 1 -node worker-a,worker-b -ip 10.77.0.11,10.77.0.12 -machine-uuid uuid-a,uuid-b ",
 			"-sets", "witness.source=kamailio --set relay.protocol=2", "images.node=localhost/dra-voip/dra-voip-node@sha256:ff",
 			"images.executor=localhost/dra-voip/voip-kamailio-executor@sha256:xx", "relay.image=localhost/dra-voip/voip-relay@sha256:rr",
-			"relay.startDeadlineSeconds=0"}, []string{"create -f -", "witness.source=none", "voip-relay-faults"}},
+			"relay.rtpengineImage=localhost/dra-voip/rtpengine@sha256:ee", "relay.startDeadlineSeconds=0"},
+			[]string{"create -f -", "witness.source=none", "voip-relay-faults", "rtpengine-26.3", "kamailio.rollback"}},
+		{[]string{"g2", "seed=7", "rollback"}, "{}", []string{
+			"images-rollback/rtpengine-26.3.oci.tar dravoip@10.78.0.11:/tmp/", "images-rollback/rtpengine-26.3.oci.tar dravoip@10.78.0.12:/tmp/",
+			"relay.rtpengineImage=localhost/dra-voip/rtpengine-26.3@sha256:e3", "--set kamailio.rollback=true"}, []string{"rtpengine@sha256:ee"}},
 		{[]string{"g2", "seed=7", "relays", "blocks=2"}, "{}, {}", []string{"manifests -seed 7 -blocks 2 ", "-sets",
 			"images.node=localhost/dra-voip/dra-voip-node@sha256:aa", "relay.image=localhost/dra-voip/voip-relay@sha256:rr", "create -f -", "create -f -", "get endpointownerships"}, []string{"witness.source=none"}},
 		// A variant's blocks replace the case's.
@@ -995,7 +1000,7 @@ func TestLabInstall(t *testing.T) {
   printf 'localhost/dra-voip/voip-controller:dev sha256:cc\nlocalhost/dra-voip/voip-relay:dev sha256:rr\n'
   printf 'localhost/dra-voip/voip-relay-faults:abc sha256:rf\n'
   printf 'localhost/dra-voip/voip-kamailio-executor:dev sha256:xx\nlocalhost/dra-voip/postgres:dev sha256:pp\n'
-  printf 'localhost/dra-voip/rtpengine:mr26.0.1.33 sha256:ee\n' ;;
+  printf 'localhost/dra-voip/rtpengine:mr26.0.1.33 sha256:ee\nlocalhost/dra-voip/rtpengine-26.3:mr26.3.1.8 sha256:e3\n' ;;
 esac
 `
 		// With blocks-on, worker-b publishes no device.
@@ -1023,15 +1028,18 @@ esac
 			filepath.Join(stage, "images.env"): "NODE=localhost/dra-voip/dra-voip-node:dev\nNODE_FAULTS=localhost/dra-voip/dra-voip-node:faults\n" +
 				"CONTROLLER=localhost/dra-voip/voip-controller:dev\nRELAY=localhost/dra-voip/voip-relay:dev\n" +
 				"RELAY_FAULTS=localhost/dra-voip/voip-relay-faults:abc\n" +
-				"EXECUTOR=localhost/dra-voip/voip-kamailio-executor:dev\nPOSTGRES=localhost/dra-voip/postgres:dev\n",
-			filepath.Join(stage, "commit"):           "abc\n",
-			filepath.Join(stage, "bin", "manifests"): "#!/bin/sh\necho \"manifests $*\" >>" + calls + "\necho manifests\n",
-			filepath.Join(stage, "bin", "nftrules"):  "#!/bin/sh\necho \"nftrules $*\" >>" + calls + "\necho batch\n",
-			filepath.Join(stage, "bin", "path"):      "#!/bin/sh\necho \"1 10.77.0.21 32 5060\"\n",
+				"EXECUTOR=localhost/dra-voip/voip-kamailio-executor:dev\nPOSTGRES=localhost/dra-voip/postgres:dev\n" +
+				"RTPENGINE_ROLLBACK=localhost/dra-voip/rtpengine-26.3:mr26.3.1.8\n",
+			filepath.Join(stage, "images-rollback", "rtpengine-26.3.oci.tar"): "tar",
+			filepath.Join(stage, "commit"):                                    "abc\n",
+			filepath.Join(stage, "bin", "manifests"):                          "#!/bin/sh\necho \"manifests $*\" >>" + calls + "\necho manifests\n",
+			filepath.Join(stage, "bin", "nftrules"):                           "#!/bin/sh\necho \"nftrules $*\" >>" + calls + "\necho batch\n",
+			filepath.Join(stage, "bin", "path"):                               "#!/bin/sh\necho \"1 10.77.0.21 32 5060\"\n",
 		})
 		bin := strings.SplitN(strings.TrimPrefix(env[0], "PATH="), string(os.PathListSeparator), 2)[0]
 		labfake.WriteFiles(t, map[string]string{
 			filepath.Join(bin, "ssh"):  "#!/bin/sh\nshift $(($# - 1))\necho \"ssh $1\" >>" + calls + "\ncat >/dev/null\n" + ssh,
+			filepath.Join(bin, "scp"):  "#!/bin/sh\necho \"scp $*\" >>" + calls + "\n",
 			filepath.Join(bin, "helm"): "#!/bin/sh\necho \"helm $*\" >>" + calls + "\n",
 		})
 		out := t.TempDir()
@@ -1067,22 +1075,25 @@ esac
 	}
 }
 
-// g3.sh install relay-faults stops before it touches the lab when the
-// stage's images.env has no RELAY_FAULTS, here an empty one.
-func TestLabInstallNoRelayFaults(t *testing.T) {
-	env, calls := labfake.Lab(t, "")
-	stage := strings.TrimPrefix(env[2], "STAGE=")
-	labfake.WriteFiles(t, map[string]string{
-		filepath.Join(stage, "images.env"): "NODE=localhost/dra-voip/dra-voip-node:dev\nRELAY=localhost/dra-voip/voip-relay:dev\nRELAY_FAULTS=\n",
-	})
-	cmd := exec.Command(filepath.Join("..", "..", "..", "..", "..", "hack", "lab", "g3.sh"), "install", stage, t.TempDir(), "g2", "seed=7", "relay-faults")
-	cmd.Env = append(os.Environ(), env...)
-	b, err := cmd.CombinedOutput()
-	if err == nil || !strings.Contains(string(b), "no RELAY_FAULTS") {
-		t.Errorf("g3.sh install relay-faults without RELAY_FAULTS: %v, want it to stop for want of RELAY_FAULTS:\n%s", err, b)
-	}
-	if c, _ := os.ReadFile(calls); len(c) != 0 {
-		t.Errorf("g3.sh install relay-faults without RELAY_FAULTS ran:\n%s", c)
+// g3.sh install stops before it touches the lab when the stage's
+// images.env does not name the image that an option wants.
+func TestLabInstallNoImage(t *testing.T) {
+	for opt, want := range map[string]string{"relay-faults": "RELAY_FAULTS", "rollback": "RTPENGINE_ROLLBACK"} {
+		env, calls := labfake.Lab(t, "")
+		stage := strings.TrimPrefix(env[2], "STAGE=")
+		labfake.WriteFiles(t, map[string]string{
+			filepath.Join(stage, "images.env"): "NODE=localhost/dra-voip/dra-voip-node:dev\nRELAY=localhost/dra-voip/voip-relay:dev\n" + want + "=\n",
+			filepath.Join(stage, "commit"):     "abc\n",
+		})
+		cmd := exec.Command(filepath.Join("..", "..", "..", "..", "..", "hack", "lab", "g3.sh"), "install", stage, t.TempDir(), "g2", "seed=7", opt)
+		cmd.Env = append(os.Environ(), env...)
+		b, err := cmd.CombinedOutput()
+		if err == nil || !strings.Contains(string(b), "no "+want) {
+			t.Errorf("g3.sh install %s without %s: %v, want it to stop for want of it:\n%s", opt, want, err, b)
+		}
+		if c, _ := os.ReadFile(calls); len(c) != 0 {
+			t.Errorf("g3.sh install %s without %s ran:\n%s", opt, want, c)
+		}
 	}
 }
 

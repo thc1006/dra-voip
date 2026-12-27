@@ -17,7 +17,7 @@
 # g3.sh runs the lab steps of a G3 run for test/e2e/g3/cmd/run -env=lab, on
 # the lab host, with the lab lock held by the caller:
 #
-#   g3.sh install STAGE OUT [g2 seed=N [relays | blocks-on=worker-a] [media-ports=N] [hash-table-tout=N]] [hold-relay] [faults] [relay-faults] [blocks=N]
+#   g3.sh install STAGE OUT [g2 seed=N [relays | blocks-on=worker-a] [media-ports=N] [hash-table-tout=N] [rollback]] [hold-relay] [faults] [relay-faults] [blocks=N]
 #   g3.sh record STAGE OUT
 #   g3.sh preflight STAGE
 #
@@ -34,7 +34,10 @@
 # as g2path.sh does, from g2stage.sh's stage, with seed N's blocks and
 # sets, and with relays also g2path.sh's relay-1 and relay-2; blocks-on=worker-a puts
 # the blocks on worker-a only, media-ports=N gives each N media ports, and
-# hash-table-tout=N sets the chart's kamailio.hashTableTout to N s.
+# hash-table-tout=N sets the chart's kamailio.hashTableTout to N s;
+# rollback sets kamailio.rollback and gives the relays images.env's
+# RTPENGINE_ROLLBACK, which g2stage.sh -rollback puts into a stage, and
+# stops at once when images.env has none.
 # install keeps its words in OUT/install.txt.
 # record writes what the run ran on to OUT/record: the lab host's kernel
 # and platform, the cluster, the Pods, the logs of containers that ended
@@ -52,7 +55,7 @@
 set -o errexit -o nounset -o pipefail
 
 usage() {
-  echo "usage: g3.sh install STAGE OUT [g2 seed=N [relays | blocks-on=worker-a] [media-ports=N] [hash-table-tout=N]] [hold-relay] [faults] [relay-faults] [blocks=N]" \
+  echo "usage: g3.sh install STAGE OUT [g2 seed=N [relays | blocks-on=worker-a] [media-ports=N] [hash-table-tout=N] [rollback]] [hold-relay] [faults] [relay-faults] [blocks=N]" \
     "| g3.sh record STAGE OUT | g3.sh preflight STAGE" >&2
   exit 2
 }
@@ -62,7 +65,7 @@ install)
   (($# >= 3)) || usage
   for opt in "${@:4}"; do
     case $opt in
-    g2 | relays | hold-relay | faults | relay-faults | blocks=[1-8]) ;;
+    g2 | relays | rollback | hold-relay | faults | relay-faults | blocks=[1-8]) ;;
     seed=*) seed=${opt#seed=} ;;
     blocks-on=worker-a) blocks_on=worker-a ;;
     media-ports=*) media_ports=${opt#media-ports=} ;;
@@ -78,7 +81,7 @@ install)
     [[ $m =~ ^[1-9][0-9]*$ ]] || usage
     ((m % 4 == 0 && m <= 512)) || usage
     [[ ${hash_table_tout:-1} =~ ^[1-9][0-9]*$ ]] || usage
-  elif [[ -n ${seed:-}${blocks_on:-}${media_ports:-}${hash_table_tout:-} || " $* " == *" relays "* ]]; then
+  elif [[ -n ${seed:-}${blocks_on:-}${media_ports:-}${hash_table_tout:-} || " $* " == *" relays "* || " $* " == *" rollback "* ]]; then
     usage
   fi
   ;;
@@ -95,7 +98,7 @@ fi
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 install() {
-  local hold="" blocks=1 node w ip opt relay_image=
+  local hold="" blocks=1 node w ip opt relay_image="" rtpengine_image="" more_images=""
   [[ " $* " != *" hold-relay "* ]] || hold=1
   for opt in "$@"; do [[ $opt != blocks=* ]] || blocks=${opt#blocks=}; done
   log "install"
@@ -109,10 +112,15 @@ install() {
     [[ -n ${RELAY_FAULTS:-} ]] || { echo "g3.sh: $stage/images.env has no RELAY_FAULTS" >&2; exit 1; }
     relay_image=$RELAY_FAULTS
   fi
+  if [[ " $* " == *" rollback "* ]]; then
+    [[ -n ${RTPENGINE_ROLLBACK:-} ]] || { echo "g3.sh: $stage/images.env has no RTPENGINE_ROLLBACK; g2stage.sh -rollback makes a stage with it" >&2; exit 1; }
+    rtpengine_image=$RTPENGINE_ROLLBACK more_images=images-rollback
+  fi
   if [[ " $* " == *" g2 "* ]]; then
     g2_images
     g2_manifests
-    g2_chart "$node" ${hold:+--set relay.startDeadlineSeconds=0} ${hash_table_tout:+--set kamailio.hashTableTout=$hash_table_tout}
+    g2_chart "$node" ${hold:+--set relay.startDeadlineSeconds=0} ${hash_table_tout:+--set kamailio.hashTableTout=$hash_table_tout} \
+      ${rtpengine_image:+--set kamailio.rollback=true}
     g2_kamailio
     # record reads both again at the end.
     g2_config "$out/record/g2-start"
