@@ -70,6 +70,8 @@ type Node struct {
 	RelayEpochs      RelayEpochs
 	BlockQuarantines BlockQuarantines
 	HolderReleases   HolderReleases
+	// AddressPartitions, if set, says which media ports the record may publish.
+	AddressPartitions AddressPartitions
 	// KubeletCheckpoint is kubelet.CheckpointPath outside tests.
 	KubeletCheckpoint string
 	// Alive tells whether a relay still runs: proc.Identity.Alive.
@@ -101,6 +103,8 @@ type Node struct {
 	old     map[ids.EventID]bool          // old events reported; the round's own
 	frozen  atomic.Bool                   // Available blocks publish Frozen; the start and judge set it
 	notMine atomic.Bool                   // another machine owned the record at the last reconcile (row 3); as frozen
+
+	ranges atomic.Pointer[map[string]v1alpha1.AddressPartitionSpec] // by advertised address, as last read
 
 	drains map[ids.EpochID]v1alpha1.Drain // as each RelayEpoch asked when last read
 	asks   map[ids.EpochID]evidenceAsk    // for Kamailio's cleaning evidence, by epoch
