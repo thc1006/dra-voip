@@ -206,6 +206,9 @@ unwatch() {
 }
 trap finish EXIT
 
+# d14etcdlab.sh sources this file for what is above.
+[[ ${BASH_SOURCE[0]} == "$0" ]] || return 0
+
 case $variant in
 disk | memory-call) ;;
 memory-after-witness | memory-after-base-read | memory-after-cas) point=prepare/${variant#memory-} ;;
