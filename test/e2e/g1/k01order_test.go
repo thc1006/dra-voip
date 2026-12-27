@@ -84,6 +84,10 @@ func TestDelOrder(t *testing.T) {
 			"void", `observation-requirement/k01-del-order: claim c3 was refused in event 2 by none of items 3 and 4: "claim c3 is not reserved for one Pod"`},
 		{"never Available again", record("block-state", leave, "prepare-result", held),
 			"void", "observation-requirement/k01-del-order: b0 left Available in event 1 and was not Available again"},
+		{"prepared before Available, then a missing event", slices.Delete(record("block-state", leave, "prepare-result", prepared, "prepare-result", held, "block-state", cooled), 2, 3),
+			"fail", "acceptance-limit/k01-del-order: claim c3 was prepared in event 2, before b0 was Available again"},
+		{"Available again in a missing event, then prepared", slices.Delete(record("block-state", leave, "prepare-result", held, "block-state", cooled, "prepare-result", prepared), 2, 3),
+			"void", "observation-requirement/k01-del-order: event 3 is missing from the record"},
 		{"missing event", slices.Delete(record("block-state", leave, "prepare-result", held, "block-state", cooled), 1, 2),
 			"void", "observation-requirement/k01-del-order: event 2 is missing from the record"},
 	} {

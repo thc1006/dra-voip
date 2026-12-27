@@ -330,6 +330,19 @@ func TestRejectUntilAvailable(t *testing.T) {
 		{"kubelet names neither reason", func(f *Forced) { f.Kubelet = []string{"claim not allocated"} }, "void"},
 		{"no sample before Available", func(f *Forced) { f.Samples = nil }, "void"},
 		{"an event lost", func(f *Forced) { f.Record[2].Seq = 9 }, "void"},
+		{"prepared while Cooling, then an event lost", func(f *Forced) {
+			f.Record[3].Data = []byte(`{"claim":"n","cdiID":"dra.voip/endpoint=claim-n"}`)
+			f.Record = append(f.Record[:4], f.Record[5:]...)
+		}, "fail"},
+		{"a spec left by a refusal, then an event lost", func(f *Forced) {
+			f.Record[3].Realtime = int64(20 * time.Second)
+			f.Samples[0].Files["/var/run/cdi/dra.voip-claim-n.json"] = "s"
+			f.Record = append(f.Record[:4], f.Record[5:]...)
+		}, "fail"},
+		{"Available again in a lost event, a spec after it", func(f *Forced) {
+			f.Record = append(f.Record[:4], f.Record[5:]...)
+			f.Samples[1].Files["/var/run/cdi/dra.voip-claim-n.json"] = "s"
+		}, "void"},
 	} {
 		f := forced()
 		tc.change(&f)

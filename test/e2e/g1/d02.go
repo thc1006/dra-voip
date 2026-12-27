@@ -159,10 +159,8 @@ func RejectUntilAvailable(f Forced) Observation {
 	var released, tried, prepared bool
 	var answered, available int64
 	var failed string
-	if !c.noGap(f.Record) {
-		return c.done()
-	}
-	for _, e := range f.Record {
+	record, _ := c.untilGap(f.Record)
+	for _, e := range record {
 		var d struct{ Block, To, Claim, CDIID, Error string }
 		if json.Unmarshal(e.Data, &d) != nil {
 			continue
@@ -199,14 +197,14 @@ func RejectUntilAvailable(f Forced) Observation {
 		last = time.Unix(0, f.Samples[n-1].At)
 	}
 	until := available
-	if n := len(f.Record); n > 0 && available == 0 {
-		until = f.Record[n-1].Realtime + 1
+	if n := len(record); n > 0 && available == 0 {
+		until = record[n-1].Realtime + 1
 	}
 	switch since := last.Sub(time.Unix(0, answered)); {
 	case available != 0:
 	case answered == 0:
-		c.unanswered(f.Record, f.Old, last)
-	case !c.covers(f.Record, last): // void already
+		c.unanswered(record, f.Old, last)
+	case !c.covers(record, last): // void already
 	case since < returnTime:
 		c.voidf("observation-requirement", "claim %s was unprepared %s before the last sample, and %s has %s to be Available again", f.Old, since, f.Block, returnTime)
 	case released:
