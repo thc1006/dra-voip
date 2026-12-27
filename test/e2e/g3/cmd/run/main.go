@@ -83,6 +83,10 @@ var cases = []g3.Case{
 			{Name: "memory-after-base-read", Env: []string{"D14_VARIANT=memory-after-base-read"}, Install: []string{"blocks=2"}},
 			{Name: "memory-after-cas", Env: []string{"D14_VARIANT=memory-after-cas"}, Install: []string{"blocks=2"}},
 			{Name: "memory-call", Env: []string{"D14_VARIANT=memory-call"}},
+			{Name: "etcd-disk", Driver: "test/e2e/g3/d14etcdlab.sh", Env: []string{"D14_VARIANT=etcd-disk"}},
+			{Name: "etcd-memory-after-witness", Driver: "test/e2e/g3/d14etcdlab.sh", Env: []string{"D14_VARIANT=etcd-memory-after-witness"}},
+			{Name: "etcd-memory-after-base-read", Driver: "test/e2e/g3/d14etcdlab.sh", Env: []string{"D14_VARIANT=etcd-memory-after-base-read"}},
+			{Name: "etcd-memory-after-cas", Driver: "test/e2e/g3/d14etcdlab.sh", Env: []string{"D14_VARIANT=etcd-memory-after-cas"}},
 		}}},
 	{ID: "F01", Driver: "test/e2e/g3/f01.sh", Variants: []g3.Variant{{Name: ""}}},
 	{ID: "F02", Driver: "test/e2e/g3/f02.sh", LabDriver: "test/e2e/g3/f02lab.sh", Variants: []g3.Variant{
