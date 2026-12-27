@@ -529,7 +529,12 @@ func (o labOps) runPods(ctx context.Context) ([]runPod, []string) {
 		} else if m.Namespace != "kamailio" || m.Labels["app.kubernetes.io/name"] != "kamailio" {
 			continue
 		}
-		pods = append(pods, runPod{m.Namespace + "/" + m.Name, p.Spec.NodeName, item})
+		vm, err := o.d.Lab.NodeVM(p.Spec.NodeName)
+		if err != nil {
+			bad = append(bad, fmt.Sprintf("%s/%s: %v", m.Namespace, m.Name, err))
+			continue
+		}
+		pods = append(pods, runPod{m.Namespace + "/" + m.Name, vm.Name, item})
 	}
 	for _, r := range o.d.Topology.Relays {
 		if !relays[r.Name] {

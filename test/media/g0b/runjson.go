@@ -1226,12 +1226,12 @@ func evidenceFiles(rc RunContext, c g0a.Call, g2 bool) []fileEntry {
 			fileEntry{ua + "-stdout", "pjsua-stdout", ua + "/out/stdout.log"}, fileEntry{ua + "-wav-poll", "wav-poll", ua + "/out/wavpoll.txt"},
 			fileEntry{ua + "-wrapper-log", "wrapper-log", ua + "/out/wrapper.log"})
 	}
-	for _, m := range lab.G0b().StealHosts() {
+	for _, m := range append([]string{lab.HostRole}, lab.VMNames()...) {
 		list = append(list, fileEntry{"steal-" + m, "steal-time", "lab/steal-" + m + ".txt"})
 	}
 	list = append(list, fileEntry{"bridge-pcap", "pcap", "capture/bridge.pcap"}, fileEntry{"bridge-stderr", "tcpdump-stderr", "capture/tcpdump.stderr"})
 	// The taps' captures, which the analyzer's judgments name.
-	for _, vm := range lab.G0b().Names() {
+	for _, vm := range lab.VMNames() {
 		pcap, stderr, _, _ := captureFiles("", lab.MediaTap(vm))
 		list = append(list, fileEntry{tapID(vm) + "-pcap", "pcap", pcap}, fileEntry{tapID(vm) + "-stderr", "tcpdump-stderr", stderr})
 		// Those that recapture set aside, which netemChecks reads.
@@ -1248,7 +1248,7 @@ func evidenceFiles(rc RunContext, c g0a.Call, g2 bool) []fileEntry {
 		}
 	}
 	if g2 {
-		for _, vm := range lab.G0b().Names() {
+		for _, vm := range lab.VMNames() {
 			pcap, stderr, _, _ := relayFiles("", vm)
 			list = append(list, fileEntry{relayID(vm) + "-pcap", "pcap", pcap}, fileEntry{relayID(vm) + "-stderr", "tcpdump-stderr", stderr},
 				fileEntry{relayID(vm) + "-filter-validation", "filter-validation", relayFilterFile("", vm)})

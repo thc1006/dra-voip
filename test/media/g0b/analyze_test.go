@@ -73,6 +73,23 @@ func TestAnalysisInput(t *testing.T) {
 	}
 }
 
+// A run with worker-c's tap has worker-c in worker-a's place.
+func TestAnalysisInputWorkerC(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "capture", "tap-lm-worker-c.pcap"), "")
+	in := analysisInput(t, dir, baseline.Item{CaseID: "selftest", Variant: "1"})
+	var points []string
+	for _, p := range in.Points {
+		points = append(points, p.ID)
+	}
+	if want := []string{"tap-lm-cp", "tap-lm-worker-c", "tap-lm-worker-b", "tap-lm-ua-1", "tap-lm-ua-2"}; !slices.Equal(points, want) {
+		t.Errorf("points %q, want %q", points, want)
+	}
+	if got := in.HostPoints["relay-1"]; got != "tap-lm-worker-c" {
+		t.Errorf("relay-1 at %q, want tap-lm-worker-c", got)
+	}
+}
+
 // TestAnalysisInputFork names the UA that only rang in X01, by the run's
 // call, and none in other items.
 func TestAnalysisInputFork(t *testing.T) {
