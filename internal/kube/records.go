@@ -34,6 +34,7 @@ const (
 	ctResource = "controlterms"
 	saResource = "setauthorities"
 	rlResource = "relays"
+	apResource = "addresspartitions"
 )
 
 // RelayEpochs has the verbs the node is granted on RelayEpoch: no update
@@ -252,4 +253,34 @@ func (r *Relays) Watch(ctx context.Context, ns string, opts metav1.ListOptions) 
 // UpdateStatus puts the status of rl, conditional on its resourceVersion.
 func (r *Relays) UpdateStatus(ctx context.Context, rl *v1alpha1.Relay) (*v1alpha1.Relay, error) {
 	return do(ctx, r.c.Put().Namespace(rl.Namespace).Resource(rlResource).Name(rl.Name).SubResource("status").Body(rl), &v1alpha1.Relay{})
+}
+
+// AddressPartitions has the verbs dra-voip-plan and dra-voip-node use on
+// AddressPartition: dra-voip-plan writes one, the node reads it.
+type AddressPartitions struct {
+	c rest.Interface
+}
+
+// NewAddressPartitions returns a client of AddressPartition objects.
+func NewAddressPartitions(cfg *rest.Config) (*AddressPartitions, error) {
+	c, _, err := newClient(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return &AddressPartitions{c}, nil
+}
+
+// Create creates ap.
+func (a *AddressPartitions) Create(ctx context.Context, ap *v1alpha1.AddressPartition) (*v1alpha1.AddressPartition, error) {
+	return do(ctx, a.c.Post().Resource(apResource).Body(ap), &v1alpha1.AddressPartition{})
+}
+
+// Get reads the AddressPartition name.
+func (a *AddressPartitions) Get(ctx context.Context, name string) (*v1alpha1.AddressPartition, error) {
+	return do(ctx, a.c.Get().Resource(apResource).Name(name), &v1alpha1.AddressPartition{})
+}
+
+// Update puts the spec of ap, conditional on its resourceVersion.
+func (a *AddressPartitions) Update(ctx context.Context, ap *v1alpha1.AddressPartition) (*v1alpha1.AddressPartition, error) {
+	return do(ctx, a.c.Put().Resource(apResource).Name(ap.Name).Body(ap), &v1alpha1.AddressPartition{})
 }
