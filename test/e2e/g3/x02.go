@@ -142,13 +142,18 @@ func oracleFailed(dir string, n int) (bool, error) {
 	if err := readJSON(filepath.Join(dir, fmt.Sprintf("step-%d", n), "run.json"), &run); err != nil {
 		return false, err
 	}
+	return judgmentFailed(run), nil
+}
+
+// judgmentFailed reports whether a judgment of run failed that counts.
+func judgmentFailed(run runjson.Run) bool {
 	failed := slices.ContainsFunc(run.Judgments, func(j runjson.Judgment) bool {
 		// The oracle fails a run for this reason too, whose judgment is void.
 		return j.Result == "fail" || slices.ContainsFunc(j.Reasons, func(r runjson.Reason) bool {
 			return judge.KeyOf(string(r)) == judge.DerivationCleanMatch
 		})
 	})
-	return failed && run.Outcome != nil && len(run.Outcome.NotCounted) == 0, nil
+	return failed && run.Outcome != nil && len(run.Outcome.NotCounted) == 0
 }
 
 // echoed counts the calls in SIPp's RTT file name, and those whose probes

@@ -31,6 +31,7 @@ import (
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g3/labfake"
 	"github.com/thc1006/dra-voip/test/media/lab"
+	"github.com/thc1006/dra-voip/test/media/oracle"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
@@ -196,23 +197,33 @@ func TestM07TwoCalls(t *testing.T) {
 	undeleted := func(r *runjson.Run) {
 		r.NGRequests = slices.DeleteFunc(r.NGRequests, func(n runjson.NGRequest) bool { return n.Relay == "relay-2" && n.Command == "delete" })
 	}
+	judged := func(o runjson.Outcome, result runjson.JudgmentResult) func(*runjson.Run) {
+		return func(r *runjson.Run) {
+			r.Outcome, r.Judgments = &o, []runjson.Judgment{{Kind: "crosstalk", Result: result}}
+		}
+	}
 	for _, tc := range []struct {
 		name, before, after string
 		byes                [2]int64
 		edit                func(*runjson.Run)
 		want                string
 	}{
-		{"kept", both, both, [2]int64{1180, 1190}, nil, "holds holds holds holds holds holds"},
-		{"the first dialog lost", both, c2, [2]int64{1180, 1190}, nil, "holds holds holds fail holds holds"},
-		{"the second dialog lost", both, c1, [2]int64{1180, 1190}, nil, "holds holds holds fail holds holds"},
-		{"the second dialog not listed before", c1, both, [2]int64{1180, 1190}, nil, "holds holds holds void holds holds"},
-		{"the first call ended early", both, both, [2]int64{1150, 1190}, nil, "holds holds fail holds holds holds"},
-		{"the second call ended early", both, both, [2]int64{1180, 1150}, nil, "holds holds fail holds holds holds"},
-		{"the second call ended before Ready", both, both, [2]int64{1180, 1020}, nil, "holds holds fail void void void"},
+		{"kept", both, both, [2]int64{1180, 1190}, nil, "holds holds holds holds holds holds holds"},
+		{"the first dialog lost", both, c2, [2]int64{1180, 1190}, nil, "holds holds holds holds fail holds holds"},
+		{"the second dialog lost", both, c1, [2]int64{1180, 1190}, nil, "holds holds holds holds fail holds holds"},
+		{"the second dialog not listed before", c1, both, [2]int64{1180, 1190}, nil, "holds holds holds holds void holds holds"},
+		{"the first call ended early", both, both, [2]int64{1150, 1190}, nil, "holds holds holds fail holds holds holds"},
+		{"the second call ended early", both, both, [2]int64{1180, 1150}, nil, "holds holds holds fail holds holds holds"},
+		{"the second call ended before Ready", both, both, [2]int64{1180, 1020}, nil, "holds holds holds fail void void void"},
 		{"the second call lost media", both, both, [2]int64{1180, 1190},
-			func(r *runjson.Run) { r.Directions[3].Loss.EndToEnd.Lost = 1 }, "holds holds holds holds fail holds"},
-		{"relay-2 got no delete", both, both, [2]int64{1180, 1190}, undeleted, "holds holds holds holds holds fail"},
-		{"relay-2 got no delete, the first call ended before Ready", both, both, [2]int64{1020, 1190}, undeleted, "holds holds fail void void fail"},
+			func(r *runjson.Run) { r.Directions[3].Loss.EndToEnd.Lost = 1 }, "holds holds holds holds holds fail holds"},
+		{"relay-2 got no delete", both, both, [2]int64{1180, 1190}, undeleted, "holds holds holds holds holds holds fail"},
+		{"relay-2 got no delete, the first call ended before Ready", both, both, [2]int64{1020, 1190}, undeleted, "holds holds holds fail void void fail"},
+		{"the oracle failed them", both, both, [2]int64{1180, 1190}, judged(runjson.Outcome{}, "fail"), "holds holds fail holds holds holds holds"},
+		{"the oracle failed them in a run that does not count", both, both, [2]int64{1180, 1190},
+			judged(runjson.Outcome{NotCounted: []runjson.Reason{"x"}}, "fail"), "holds holds void holds holds holds holds"},
+		{"the oracle could not judge them", both, both, [2]int64{1180, 1190}, judged(runjson.Outcome{}, "void"), "holds holds void holds holds holds holds"},
+		{"g0run judge did not run", both, both, [2]int64{1180, 1190}, func(r *runjson.Run) { r.Outcome = nil }, "holds holds void holds holds holds holds"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), "sigterm")
@@ -227,6 +238,19 @@ func TestM07TwoCalls(t *testing.T) {
 			})
 			wantM07(t, dir, tc.want)
 		})
+	}
+}
+
+// A run that cannot be split by call still shows what the oracle failed.
+func TestM07OracleUnsplit(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "sigterm")
+	writeTwoCalls(t, filepath.Join(dir, "call"), 1000, [2]int64{1180, 1190}, func(r *runjson.Run, _ *lab.FinalVerdict, top *topology.Topology) {
+		r.Outcome, r.Judgments = &runjson.Outcome{}, []runjson.Judgment{{Kind: "crosstalk", Result: "fail"}}
+		top.Sets["ua-c"] = 1
+	})
+	obs, err := M07(dir)
+	if err == nil || len(obs) != 3 || obs[2].Kind != "m07-oracle" || obs[2].Result != "fail" {
+		t.Errorf("M07() = %+v, %v; want m07-oracle's fail last, and an error", obs, err)
 	}
 }
 
@@ -473,10 +497,10 @@ func TestM07Lab(t *testing.T) {
 		filepath.Join(last, "run.json"): string(run), filepath.Join(last, "lab", "verdict.json"): string(verdict)})
 	writeTwoCalls(t, first, 0, [2]int64{4e9, 4e9}, nil)
 	for _, tc := range []struct{ name, variant, call, ready, run, want string }{
-		{"sigterm", "sigterm", "", "True", first, "holds holds holds holds holds holds"},
-		{"sigkill", "sigkill", "", "True", first, "holds holds holds holds holds holds"},
-		{"never-ready", "sigkill", "", "False", first, "holds fail holds void void void"},
-		{"still-there", "sigterm", "", "False", first, "holds fail holds void void void"},
+		{"sigterm", "sigterm", "", "True", first, "holds holds holds holds holds holds holds"},
+		{"sigkill", "sigkill", "", "True", first, "holds holds holds holds holds holds holds"},
+		{"never-ready", "sigkill", "", "False", first, "holds fail holds holds void void void"},
+		{"still-there", "sigterm", "", "False", first, "holds fail holds holds void void void"},
 		{"new-sigkill", "sigkill", "new", "True", last, "holds holds holds holds"},
 		{"new-still-there", "sigterm", "new", "True", last, "holds holds void holds"},
 		{"new-never-ready", "sigkill", "new", "False", last, "holds fail holds void"},
@@ -535,7 +559,8 @@ case "$1" in
 *new.csv*) printf 'CurrentTime;TotalCallCreated;SuccessfulCall(C)\nd\tt\t%s;1;0\nd\tt\t%s;5;2\nd\tt\t9;9;3\n' "$(date +%s)" "$(($(date +%s) + 100))" ;;
 esac
 `,
-				filepath.Join(stage, "bin", "g0run"): "#!/bin/sh\necho \"g0run $*\" >>" + calls + "\n[ \"$1\" = lab ] || exit 0\n" +
+				filepath.Join(stage, "bin", "g0run"): "#!/bin/sh\necho \"g0run $*\" >>" + calls + "\n" +
+					"for x; do [ \"$last\" != -oracle ] || echo \"oracle $(sha256sum \"$x\")\" >>" + calls + "; last=$x; done\n[ \"$1\" = lab ] || exit 0\n" +
 					"while [ $# -gt 1 ]; do [ \"$1\" = -out ] && o=$2; shift; done\ncp -r " + tc.run + " \"$o\"\n",
 				// The UAs log what they do at each trigger, and sipcase copies that once stopped.
 				filepath.Join(stage, "bin", "sipcase"): `#!/bin/sh
@@ -596,6 +621,9 @@ while :; do sleep 0.05; done
 			case tc.call != "" && !held && !stays:
 				want = append(want, "podman kill --signal USR1")
 			}
+			if tc.call == "" {
+				want = append(want, "g0run judge -dir "+out+"/call -oracle ")
+			}
 			how, length := "g0run lab variant -case crosstalk -variant different-relay -purpose check", "-duration 120s"
 			if tc.call != "" {
 				how, length = "g0run lab m01", "-duration 20s"
@@ -605,6 +633,12 @@ while :; do sleep 0.05; done
 				down, _, started := strings.Cut(down, "g0run apiserver start -state "+state+" -lock-fd 3\n")
 				if !started || !strings.Contains(down, "sudo sh -s KILL") || strings.Contains(down, "uac-new") == stays || strings.Contains(down, "kubectl") {
 					t.Errorf("between the API server's stop and start (%t):\n%s\nwant the kill and SIPp's calls, without kubectl", started, down)
+				}
+			}
+			for l := range strings.Lines(string(c)) {
+				h, ok := strings.CutPrefix(l, "oracle ")
+				if sum, _, _ := strings.Cut(h, " "); ok && oracle.Approved[sum] == "" {
+					t.Errorf("g0run got an oracle that is not approved: %q", h)
 				}
 			}
 			placed := strings.Contains(string(c), how) && strings.Contains(string(c), length)
