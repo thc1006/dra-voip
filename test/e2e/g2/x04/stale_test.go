@@ -60,6 +60,20 @@ func TestStaleQuarantine(t *testing.T) {
 	past := func(r []events.Event) []events.Event {
 		return append(slices.Clone(r), event(r[len(r)-1].Seq+1, 260, "external-lock", "{}"))
 	}
+	left := func(sec float64, to string) events.Event {
+		return event(0, sec, "block-state", fmt.Sprintf(`{"block": "b-1", "from": "Cleaning", "to": %q}`, to))
+	}
+	number := func(r ...events.Event) []events.Event {
+		r = slices.Clone(r)
+		for i := range r {
+			r[i].Seq = uint64(i + 1)
+		}
+		return r
+	}
+	// again is r after an earlier cycle of the block.
+	again := func(r []events.Event) []events.Event {
+		return number(append([]events.Event{state(0, 50, "Cleaning"), state(0, 60, "Cooling"), state(0, 90, "Available"), state(0, 95, "Prepared")}, r...)...)
+	}
 	for _, tc := range []struct {
 		name   string
 		record []events.Event
@@ -87,6 +101,16 @@ func TestStaleQuarantine(t *testing.T) {
 		{"an event lost, then Cooling", append(slices.Clone(moves), state(5, 140, "Cooling")), packet, nil, "fail after 1 forged packets"},
 		{"Cooling lost, a packet before Available", append(slices.Clone(window), state(4, 170, "Available")), []capture.UDP{forgedAt(142, from, to, 7)}, nil, "void the record may lack an event"},
 		{"no moved counter", append(slices.Clone(window), state(3, 115, "Quarantined")), packet, nil, "void b-1 was quarantined, but not because"},
+		{"an earlier cycle in the log", again(run), packet, nil, "holds"},
+		{"an earlier cycle in the log, then Cooling", again(append(slices.Clone(moves), state(4, 140, "Cooling"))), packet, nil, "fail after 1 forged packets"},
+		{"no Cleaning", number(moves[1], moves[2], left(115.1, "Quarantined")), packet, nil, "holds"},
+		{"no Cleaning, then Cooling", number(moves[1], moves[2], left(140, "Cooling")), packet, nil, "fail after 1 forged packets"},
+		{"no Cleaning and no window", number(moves[2], left(115.1, "Quarantined")), packet, nil, "void the record has no quiet window"},
+		{"no Cleaning and no window, then Cooling", number(moves[2], left(140, "Cooling")), packet, nil, "fail after 0 forged packets"},
+		{"no window, still Cleaning", number(moves[2]), packet, nil, "void the record has no quiet window"},
+		{"no window, cleaned again after the next relay", number(window[0], moves[2], left(140, "Cooling"), state(0, 170, "Available"), state(0, 175, "Prepared"), state(0, 180, "Cleaning")), nil, nil, "fail after 0 forged packets"},
+		{"the counter of another epoch moved, C allocated", append(slices.Clone(window), event(3, 115, "quiet-moved", `{"block": "b-1", "epoch": "e0"}`), state(4, 140, "Cooling")), nil,
+			map[string]string{"watch-resourceclaims.json": pending + claimEvent("c", "b-1")}, "void no forged packet"},
 		{"no window", []events.Event{cleaningAt(1, 100), state(2, 115, "Quarantined")}, packet, nil, "void the record has no quiet window"},
 		{"an event lost", append(slices.Clone(moves), state(5, 115.1, "Quarantined")), packet, nil, "void the record may lack an event"},
 		{"C prepared", append(slices.Clone(run), event(5, 150, "prepare-result", `{"claim": "c", "error": "BlockNotAvailable: x"}`)), packet, nil, "fail worker-a had a Prepare of claim c"},
