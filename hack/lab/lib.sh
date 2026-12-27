@@ -395,14 +395,15 @@ g2_manifests() {
 # g2_chart installs the chart with Kamailio, its executor, relays of
 # protocol 2 and dra-voip-node image $1, passing helm the rest. The relays
 # run relay_image when it is set, else images.env's RELAY, and
-# rtpengine_image, else the lab's RTPengine. chart is a chart of the stage
-# other than chart/, and images_env the file that names its images.
+# rtpengine_image, else the lab's RTPengine. chart is the chart's
+# directory, the stage's unless set, for g2_record too, and images_env the
+# file that names its images.
 g2_chart() {
   local ns
   g2_inventory -sets >"$out/sets.yaml"
   for ns in kamailio voip-ns1 voip-ns2; do k create namespace "$ns"; done
   # shellcheck disable=SC2153 # images.env sets them
-  helm install dra-voip "$stage/${chart:-chart}" --kubeconfig "$kc" --namespace dra-voip-system --create-namespace --wait --timeout 5m \
+  helm install dra-voip "${chart:-$stage/chart}" --kubeconfig "$kc" --namespace dra-voip-system --create-namespace --wait --timeout 5m \
     --set witness.source=kamailio --set relay.protocol=2 --set 'managedNamespaces={voip-ns1,voip-ns2}' \
     --set "images.node=$(digest "$1" "$out/images-worker-a.txt")" \
     --set "images.controller=$(digest "$CONTROLLER" "$out/images-cp.txt")" "${on_cp[@]}" \
@@ -672,7 +673,7 @@ g2_record() {
   local kept=$out skipped=$out/skipped.txt out=$1 rc=0 n m c node uid w pods f
   g2_config "$out" || rc=1
   k exec -n kamailio deploy/kamailio -c kamailio -- cat /etc/kamailio/dra-voip/ua.list >"$out/kamailio/ua.list" || rc=1
-  g2cfg_sha256 "$stage/chart/files/g2.cfg" >"$out/stage-g2.cfg.sha256" || rc=1
+  g2cfg_sha256 "${chart:-$stage/chart}/files/g2.cfg" >"$out/stage-g2.cfg.sha256" || rc=1
   n=$(kamailio_restarts) || rc=1
   k logs -n kamailio deploy/kamailio -c kamailio >"$out/logs/kamailio.log" || rc=1
   if [[ $n =~ ^[^\ ]+\ [1-9] ]]; then k logs -n kamailio deploy/kamailio -c kamailio --previous >"$out/logs/kamailio-previous.log" || rc=1; fi

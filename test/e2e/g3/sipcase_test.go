@@ -46,6 +46,7 @@ func TestSIPCaseJudges(t *testing.T) {
 		"NG12":        "m14-precondition",
 		"NG13":        "ng13-sip ng13-ng ng13-media ng13-block",
 		"NG14/cancel": "ng14-sip ng14-ng ng14-media ng14-query ng14-block",
+		"NG15":        "ng15-sip ng15-ng ng15-media ng15-query ng15-block ng15-gate ng15-image",
 		"NG14/refuse": "m13-sip m13-ng m13-media m13-query m13-block",
 	} {
 		kase, variant, _ := strings.Cut(id, "/")
