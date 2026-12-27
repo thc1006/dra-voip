@@ -19,7 +19,6 @@ limitations under the License.
 package g1
 
 import (
-	"bytes"
 	"cmp"
 	"encoding/json"
 	"fmt"
@@ -95,7 +94,7 @@ func (k *caseRun) d09(variant string) []Observation {
 		if p.Upgrade.Pods, err = kind.Objects[corev1.Pod](pods); err != nil {
 			k.t.Fatal(err)
 		}
-		p.Upgrade.Registers, p.Upgrade.Records = k.podEvents(p.Upgrade.Pods, p.Upgrade.Old)
+		k.podEvents(p.Upgrade)
 	case "other-sa":
 		before, _ := k.publishers(worker)
 		refused = WritesRefused(k.otherWrites(worker))
@@ -145,14 +144,15 @@ func (k *caseRun) nodeSlices(node string) []resourceapi.ResourceSlice {
 	return list.Items
 }
 
-// podEvents returns, by the UID of each Pod in pods but old that is
-// still there and had at most one container before its current one, the
+// podEvents sets, by the UID of each Pod in u.Pods but the old one, the
 // times of the register events in the logs of its containers and those
-// logs' events, oldest first.
-func (k *caseRun) podEvents(pods []corev1.Pod, old string) (registers map[string][]time.Time, records map[string][]events.Event) {
-	registers, records = map[string][]time.Time{}, map[string][]events.Event{}
-	tried := map[string]bool{old: true}
-	for _, p := range pods {
+// logs' events, oldest first. A Pod is in u.Unread when a log was not read
+// to its end, when it had more than one container before its current one,
+// or when it is gone.
+func (k *caseRun) podEvents(u *Upgrade) {
+	u.Registers, u.Records, u.Unread = map[string][]time.Time{}, map[string][]events.Event{}, map[string]bool{}
+	tried := map[string]bool{u.Old: true}
+	for _, p := range u.Pods {
 		if tried[string(p.UID)] {
 			continue
 		}
@@ -160,11 +160,11 @@ func (k *caseRun) podEvents(pods []corev1.Pod, old string) (registers map[string
 		var now corev1.Pod
 		if k.get(&now, "-n", "dra-voip-system", "pod", p.Name) != nil || now.UID != p.UID ||
 			len(now.Status.ContainerStatuses) != 1 || now.Status.ContainerStatuses[0].RestartCount > 1 {
+			u.Unread[string(p.UID)] = true
 			continue
 		}
 		var times []time.Time
 		var all []events.Event
-		read := true
 		n := now.Status.ContainerStatuses[0].RestartCount
 		for i := range n + 1 {
 			previous := i < n
@@ -172,8 +172,10 @@ func (k *caseRun) podEvents(pods []corev1.Pod, old string) (registers map[string
 			if previous {
 				k.save(runjson.ID("previous-"+p.Name), "component-log", "logs/previous-"+p.Name+".log", b)
 			}
-			record, rerr := ReadEvents(bytes.NewReader(b))
-			read = read && err == nil && rerr == nil
+			record, whole := nodeRecord(b)
+			if err != nil || !whole {
+				u.Unread[string(p.UID)] = true
+			}
 			for _, e := range record {
 				if e.Kind == "register" {
 					times = append(times, time.Unix(0, e.Realtime))
@@ -181,11 +183,8 @@ func (k *caseRun) podEvents(pods []corev1.Pod, old string) (registers map[string
 			}
 			all = append(all, record...)
 		}
-		if read {
-			registers[string(p.UID)], records[string(p.UID)] = times, all
-		}
+		u.Registers[string(p.UID)], u.Records[string(p.UID)] = times, all
 	}
-	return registers, records
 }
 
 // publishers returns the UIDs of the Pods of the chart's dra-voip-node

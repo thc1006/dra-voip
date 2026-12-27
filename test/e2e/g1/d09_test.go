@@ -131,6 +131,35 @@ func TestOnePublisherFirstPublication(t *testing.T) {
 		if got := OnePublisher(p); class(got) != c.want {
 			t.Errorf("%s: %s %q, want %s", c.name, got.Result, got.Reasons, c.want)
 		}
+		// A publication without the taint counts also when a log was not read.
+		p.Upgrade.Unread = map[string]bool{"new": true}
+		want := c.want
+		if want == "holds" {
+			want = "observation-requirement"
+		}
+		if got := OnePublisher(p); class(got) != want {
+			t.Errorf("%s, a log not read: %s %q, want %s", c.name, got.Result, got.Reasons, want)
+		}
+	}
+}
+
+func TestNodeRecord(t *testing.T) {
+	const event = `dravoip-event {"seq":1,"kind":"register","data":{"node":"w"}}` + "\n"
+	const unread = "unable to retrieve container logs for containerd://c2179e18"
+	for _, c := range []struct {
+		name, log string
+		events    int
+		whole     bool
+	}{
+		{"whole", "starting\n" + event, 1, true},
+		{"cut after an event", event + unread, 1, false},
+		{"only kubelet's error", unread, 0, false},
+		{"kubelet's error with a newline", unread + "\n", 0, false},
+		{"empty", "", 0, false},
+	} {
+		if got, whole := nodeRecord([]byte(c.log)); len(got) != c.events || whole != c.whole {
+			t.Errorf("%s: %d events, whole %t, want %d, %t", c.name, len(got), whole, c.events, c.whole)
+		}
 	}
 }
 
@@ -176,6 +205,14 @@ func TestOnePublisherUpgrade(t *testing.T) {
 			Upgrade: &Upgrade{Pods: c.pods, Whole: c.whole, Old: "old", Registers: c.registers}}
 		if got := OnePublisher(p); got.Result != c.want {
 			t.Errorf("%s: %s %q, want %s", c.name, got.Result, got.Reasons, c.want)
+		}
+		if len(c.registers["new"]) == 0 {
+			continue
+		}
+		// A register event counts also when a later log was not read.
+		p.Upgrade.Unread = map[string]bool{"new": true}
+		if got := OnePublisher(p); (got.Result == "fail") != (c.want == "fail") || got.Result == "holds" {
+			t.Errorf("%s, a log not read: %s %q", c.name, got.Result, got.Reasons)
 		}
 	}
 }
