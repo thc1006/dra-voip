@@ -1344,7 +1344,7 @@ func TestRecordBuildG2(t *testing.T) {
 		switch cmd := strings.Join(argv, " "); {
 		case where == "" && cmd == "sudo -n -- tcpdump --version":
 			return "tcpdump version 4.99.5\n", nil, true
-		case where == "cp" && strings.HasSuffix(cmd, "exec -n kamailio deploy/kamailio -c kamailio -- kamailio -c -f /cfg/g2.cfg"):
+		case where == "cp" && strings.HasSuffix(cmd, "exec -n kamailio deploy/kamailio -c kamailio -- kamailio -c -f /cfg/g2.cfg -M 16"):
 			return "config file ok, exiting...\n", nil, true
 		case where == "cp" && strings.HasSuffix(cmd, "exec -n kamailio deploy/kamailio -c kamailio -- cat /cfg/g2.cfg"):
 			return "#!KAMAILIO g2\n", cfgErr, true
