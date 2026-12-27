@@ -115,20 +115,32 @@ func Judge(dir string) (Result, []string) {
 		return err
 	}
 	checks := []Check{
+		{"m04-purpose", r.known()},
 		{"m04-journal", cut},
 		{"m04-witness", given(placed, Witness(watch, target.KamailioSetID, block2.KamailioSetID, r.Holder.Spec.ClaimUID, r.Holder.Spec.Epoch, r.Variant != WorkerB && up == nil))},
 		{"m04-not-held", given(placed, NotHeld(holderLog, r.Add, av, target.Name, block2.Name, target.KamailioSetID, bqs.Items))},
 		{"m04-available", given(placed, errors.Join(available, Gained(before.Items, now.Items, block2.Name, kept...)))},
-		{"m04-new-call", given(placed, NewCall(calls, relay3, Served{j3, j3Cut, block2}, served...))},
+		{"m04-new-call", given(placed, NewCall(calls, r.hears, relay3, Served{j3, j3Cut, block2}, served...))},
 		{"m04-carried", r.Carried(up == nil)},
 		{"m04-dropped", g2.Dropped(callerA, calleeA, r.Add)},
 		{"m04-kept", given(placed, cmp.Or(Kept(samples, r.Add, av, block1.Name, r.Relay.Spec.ClaimUID), callA))},
 		{"m04-sdp", given(placed, cmp.Or(Unmoved(callerA, calleeA, r.Add, up == nil), callA))},
-		{"m04-media", given(pre, cmp.Or(Media(filepath.Join(dir, "call-a"), counts, r.Add, av), callA))},
+		{"m04-media", given(pre, cmp.Or(r.Media(counts, av), callA))},
 	}
 	if r.Variant == WorkerB {
 		checks = append(checks, Check{"m04-other-record", given(placed, errors.Join(Untouched(watch, recordOf(r.Inventory, block1.Name), block2.KamailioSetID),
 			Quarantined(bqs.Items, block1.Name)))})
+	}
+	if r.Oracle {
+		rec, err := g2.KamailioRecord(dir)
+		if err != nil {
+			err = fmt.Errorf("%w: %w", err, ErrVoid)
+		}
+		checks = append(checks, Check{"m04-g2-record", err}, Check{"m04-oracle call-a", given(r.outside(callerA, av), r.Judged("call-a", rec))})
+		for _, c := range calls {
+			name := filepath.Base(c)
+			checks = append(checks, Check{"m04-oracle " + name, given(placed, r.Judged(name, rec))})
+		}
 	}
 	return Verdict(pre, checks)
 }

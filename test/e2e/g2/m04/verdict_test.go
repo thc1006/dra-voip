@@ -185,7 +185,7 @@ func TestNewCall(t *testing.T) {
 		{name: "first call on relay-2's block", calls: []string{n2, n1}, relay3: relay3, j1: offer("x"), j2: offer("n2"), j3: offer("n1"),
 			want: "not in block w"},
 	} {
-		err := NewCall(tc.calls, tc.relay3, Served{tc.j3, tc.cut3, block2}, Served{tc.j1, tc.cut1, block1}, Served{tc.j2, nil, blockW})
+		err := NewCall(tc.calls, Run{}.hears, tc.relay3, Served{tc.j3, tc.cut3, block2}, Served{tc.j1, tc.cut1, block1}, Served{tc.j2, nil, blockW})
 		if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) || errors.Is(err, ErrVoid) != tc.void {
 			t.Errorf("%s: NewCall() = %v, want %q, void %v", tc.name, err, tc.want, tc.void)
 		}
@@ -200,7 +200,7 @@ func TestNewCall(t *testing.T) {
 		{Served{offer("n1"), nil, narrow}, "ua-d got audio at 10.89.0.3 port 1102"},
 		{Served{nil, cut, narrow}, "no relay's journal has the offer"},
 	} {
-		err := NewCall([]string{n1}, relay3, Served{nil, nil, block2}, tc.on1)
+		err := NewCall([]string{n1}, Run{}.hears, relay3, Served{nil, nil, block2}, tc.on1)
 		if err == nil || errors.Is(err, ErrVoid) || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("NewCall() with block 1 up to port 1101 and its journal cut %v = %v, want %q", tc.on1.Cut, err, tc.want)
 		}
@@ -298,7 +298,7 @@ func TestMedia(t *testing.T) {
 		if tc.before != nil {
 			tc.before(t)
 		}
-		if err := Media(filepath.Join(dir, "call-a"), tc.counts, r.Add, av); tc.want == "" && err != nil ||
+		if err := r.Media(tc.counts, av); tc.want == "" && err != nil ||
 			tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
 			t.Errorf("%s: Media() = %v, want %q", tc.name, err, tc.want)
 		}
