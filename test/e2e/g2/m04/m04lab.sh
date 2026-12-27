@@ -16,7 +16,7 @@
 
 # m04lab.sh runs M04 of docs/cases/g2.md on the lab host, as m04.sh does on
 # kind, and judges it with m04 judge: the main variant, or with
-# M04_WORKERB=1 the worker-b variant.
+# M04_WORKERB=1 the worker-b variant, or with M04_LOAD=1 the load variant.
 #
 #   m04lab.sh STAGE OUT
 #
@@ -28,13 +28,17 @@
 # block to relay-1's record, and once it is Available relay-3 takes it.
 # With M04_WORKERB=1 call A lasts 200 s, relay-2 starts on worker-b once
 # relay-1 carries it, and the block goes to relay-2's record on worker-b.
-# After call A, ua-a calls ua-b for 15 s, at most eight times, until
+# With M04_LOAD=1 each block has 3072 media ports, and from the first
+# records to 5 s after the block is Available the stage's SIPp on ua-1, at
+# ua-c's address, places 30 calls a second through Kamailio to one on ua-2,
+# at ua-d's. After call A, ua-a calls ua-b for 15 s, at most eight times, until
 # relay-3 carries a call. OUT gets what m04 judge reads, verdict.txt and
 # run.json, which has M04_PURPOSE, check unless set to formal, as its
-# purpose. STAGE is g2stage.sh's. A run that stops early waits
-# M04_STOP_SECONDS, 150 unless set, for call A to stop, then kills it,
-# writes stopped.json with the reason and is judged on what OUT has, unless
-# the lab was locked, not marked for its revert or not drained.
+# purpose. STAGE is g2stage.sh's. Each SIPp gets M04_STOP_SECONDS, 150
+# unless set, to end, and is then removed. A run that stops early waits
+# as long for call A to stop, then kills it, writes stopped.json with the
+# reason and is judged on what OUT has, unless the lab was locked, not
+# marked for its revert or not drained.
 # The times of OUT's samples are this host's and the events' the VMs'.
 # Exit status: 0 when the run passed, 1 when it did not, 2 for a usage
 # error or an OUT that holds a run, 75 when the lab is locked or remote
@@ -51,7 +55,13 @@ set -o errexit -o nounset -o pipefail
 }
 seed=${DEMO_SEED:-$(date +%s)} stop=${M04_STOP_SECONDS:-150} purpose=${M04_PURPOSE:-check}
 workerb=${M04_WORKERB:-} variant=main a_seconds=150
+load=${M04_LOAD:-}
+[[ -z $load || -z $workerb ]] || {
+  echo "m04lab.sh: M04_LOAD and M04_WORKERB exclude each other" >&2
+  exit 2
+}
 [[ -z $workerb ]] || variant=worker-b a_seconds=200
+[[ -z $load ]] || variant=load
 [[ $seed =~ ^[1-9][0-9]*$ ]] || {
   echo "m04lab.sh: DEMO_SEED $seed is not a positive integer" >&2
   exit 2
@@ -71,6 +81,10 @@ for b in m04 dra-voip-plan g0run nftrules; do
     exit 2
   }
 done
+[[ -z $load || -s $stage/load/uac.xml ]] || {
+  echo "m04lab.sh: $stage has no load/ with SIPp's scenarios" >&2
+  exit 2
+}
 [[ ! -e $out/run.json ]] || {
   echo "m04lab.sh: $out holds a run already" >&2
   exit 2
@@ -94,6 +108,67 @@ records() {
   mkdir -p "$out/$1"
   k get endpointownerships -o json >"$out/$1/endpointownerships.json"
   k get resourceslices -o json >"$out/$1/resourceslices.json"
+}
+
+# The ua VMs on lab-mgmt.
+ua1=10.78.0.21 ua2=10.78.0.22
+# load_put puts the stage's SIPp and its scenarios on the ua VMs, and sets
+# sipp to the image's name.
+load_put() {
+  local vm f
+  mkdir "$out/load"
+  for vm in "$ua1" "$ua2"; do
+    on "$vm" 'mkdir -m 0777 /tmp/load'
+    for f in uac.xml uas.xml; do put "$vm" "$stage/load/$f" /tmp/load/; done
+    sipp=$(sipp_load "$vm")
+  done
+}
+
+# sipp_ua NAME VM IP ARG... runs SIPp with ARGs on VM at IP in the
+# background, for 10 minutes at most, its output in OUT/load/NAME.out.
+sipp_ua() {
+  local name=$1
+  on "$2" "sudo podman run --rm --name load-$name --network host --cpus 1 -v /tmp/load:/load -w /load $sipp \
+    sipp -i $3 -p 5060 -nostdin -timeout 600 -trace_err -error_file $name.err -sf $name.xml ${*:4}" </dev/null >"$out/load/$name.out" 2>&1 9>&- &
+  loading+=("$!")
+}
+
+# sipp_stop NAME VM SIGNAL PID ends the SIPp that sipp_ua started as PID and
+# returns its exit status. SIGNAL is sent until its container, which may
+# still be starting, has had it once: a second USR1 cuts the calls. After
+# $stop s the container is removed.
+sipp_stop() {
+  local end=$((SECONDS + stop))
+  while kill -0 "$4" 2>/dev/null; do
+    if ((SECONDS >= end)); then
+      log "load-$1 did not stop in $stop s; removed"
+      on "$2" "sudo timeout -k 5 20 podman rm -f -t 0 load-$1" >/dev/null || true
+      # The ssh, and the shell that waits for it.
+      pkill -P "$4" || true
+      kill "$4" 2>/dev/null || true
+      break
+    fi
+    on "$2" "[ -e /tmp/load/$1.told ] || { sudo timeout -k 5 10 podman kill --signal $3 load-$1 && touch /tmp/load/$1.told; }" >/dev/null || true
+    sleep 1
+  done
+  wait "$4"
+}
+
+# load_start starts the calls. load_stop ends the new ones, waits for the
+# UAC to end the rest, then ends the UAS.
+load_start() {
+  echo "$seed-m04load-" >"$out/load/prefix.txt"
+  sipp_ua uas "$ua2" 10.77.0.24
+  sipp_ua uac "$ua1" 10.77.0.23 "10.77.0.10:5060 -key callee 10.77.0.24:5060 -set media 0 -cid_str $seed-m04load-%u@%s \
+    -r 30 -rp 1000 -d 2000 -trace_stat -stf stat.csv -fd 1"
+}
+load_stop() {
+  local uac=0 uas=0
+  sipp_stop uac "$ua1" USR1 "${loading[1]:-}" || uac=$?
+  sipp_stop uas "$ua2" TERM "${loading[0]:-}" || uas=$?
+  loading=()
+  echo "uac $uac uas $uas" >"$out/load/rc.txt"
+  on "$ua1" 'cat /tmp/load/stat.csv' >"$out/load/stat.csv" || log "no statistics of the load"
 }
 
 # sample prints call A's items now as a line of samples.jsonl, as m04.sh's
@@ -171,7 +246,7 @@ stopped() {
 # judge's exit status.
 verdict() {
   rc=0
-  "$stage/bin/m04" judge "$out" >"$out/verdict.txt" || rc=$?
+  "$stage/bin/m04" judge ${load:+-load} "$out" >"$out/verdict.txt" || rc=$?
   jq --arg verdict "$(head -1 "$out/verdict.txt")" --arg callA "$(cat "$out/call-a.exit" 2>/dev/null)" \
     --arg g2cfg "$(g2cfg_sha256 "$stage/chart/files/g2.cfg")" \
     '. + {g2cfgSHA256: $g2cfg, callAExit: ($callA | tonumber? // null), verdict: $verdict}' "$out/run.json" >"$out/run.json.new"
@@ -190,13 +265,14 @@ stop_samplers() {
   samplers=()
 }
 
-# finish stops the samplers and a call A still placed, removes QUIET if
-# this run set it, then keeps a run that stops early its logs and has it
+# finish stops the load, the samplers and a call A still placed, removes
+# QUIET if this run set it, then keeps a run that stops early its logs and has it
 # judged. Once the calls have ended, only evidence can be missing, which
 # the judge sees by itself.
 finish() {
   local status=$? last
   last=$(tail -n 1 "$out/steps.txt")
+  [[ -z ${loading[*]:-} ]] || load_stop
   stop_samplers
   if [[ -n ${call_a:-} ]]; then
     kill -- -"$call_a" 2>/dev/null || true
@@ -242,7 +318,7 @@ lock_fd=9
 printf 'pid %d\ncommand m04lab\nstate %s\n' $$ "$state" >"$HOME/.dra-voip-lab.lock"
 printf '{"schema": 1, "runID": "m04lab-%s", "reason": "m04lab.sh installs the chart", "at": "%s"}\n' \
   "$seed" "$(date -u +%FT%TZ)" >"$build/needs-revert"
-samplers=()
+samplers=() loading=()
 trap finish EXIT
 mkdir -p ~/dra-voip-remote
 [[ -e ~/dra-voip-remote/QUIET ]] || quiet=1
@@ -253,6 +329,8 @@ drained
 # shellcheck disable=SC2034 # g2_relay's
 candidate_s=600
 blocks=1
+# shellcheck disable=SC2034 # g2_manifests'
+[[ -z $load ]] || media_ports=3072
 g2_images
 g2_manifests
 # shellcheck disable=SC2153 # images.env sets NODE
@@ -272,6 +350,10 @@ block1=$(relay_epoch "$uid" | jq -r .spec.block)
 record=$(record_of "$block1")
 set1=$(k get endpointownership "$record" -o json | jq -r --arg b "$block1" '.spec.blocks[] | select(.name == $b) | .kamailioSetID')
 
+if [[ -n $load ]]; then
+  log "SIPp"
+  load_put
+fi
 log "the samplers and call A"
 # The samplers do not hold the lab's lock, so none can keep it after the run.
 # k's request timeout would end the watch.
@@ -298,6 +380,7 @@ if [[ -n $workerb ]]; then
 fi
 sleep 10
 records before
+[[ -z $load ]] || load_start
 relay_epoch "$uid" >"$out/before/relayepoch-1.json"
 claim voip-ns1 relay-1 >"$out/before/claim-1.json"
 if [[ -n $workerb ]]; then
@@ -318,6 +401,7 @@ k get endpointownership "$trecord" -o json >"$out/record-added.json"
 on "$tip" 'sudo nft -c -f -' <"$out/nft-$tw-added.batch"
 on "$tip" 'sudo nft -f -' <"$out/nft-$tw-added.batch"
 sleep 5
+[[ -z $load ]] || load_stop
 records after
 
 log "relay-3"
