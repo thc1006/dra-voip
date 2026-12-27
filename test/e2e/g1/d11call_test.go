@@ -144,6 +144,27 @@ func TestFirstCallUncounted(t *testing.T) {
 	}
 }
 
+// A case's other calls are judged in their own directories, each with the
+// snapshots taken after it.
+func TestJudgeCallName(t *testing.T) {
+	restore(t, &judgeFormal)
+	raw := callRun(t, "lab-formal.json", func(*runjson.Run) {})
+	for from, to := range map[string]string{"call-1": "call-n2", "call-1-setauthorities.json": "call-n2-setauthorities.json",
+		"call-1-controlterms.json": "call-n2-controlterms.json"} {
+		if err := os.Rename(filepath.Join(raw, from), filepath.Join(raw, to)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var got string
+	judgeFormal = func(dir string, _ oracle.Params, _ []runjson.Judgment, _ []runjson.File, _ *runjson.G2) (runjson.Run, error) {
+		got = dir
+		return runjson.Run{}, nil
+	}
+	if _, err := JudgeCall(raw, "call-n2", countedG2()); err != nil || got != filepath.Join(raw, "call-n2") {
+		t.Errorf("JudgeCall(call-n2) judged %q, %v", got, err)
+	}
+}
+
 func TestFirstCallNotJudged(t *testing.T) {
 	restore(t, &judgeFormal)
 	judgeFormal = func(string, oracle.Params, []runjson.Judgment, []runjson.File, *runjson.G2) (runjson.Run, error) {
