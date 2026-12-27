@@ -26,7 +26,8 @@
 # voip-kamailio-executor and the chart's PostgreSQL under the names
 # images.env lists, each Go image's build record, the fault build's
 # buildinfo, the relay fault build's voip-relay and sbom.txt in
-# relay-faults/, chart/, g2path.sh, lib.sh, previous-logs.sh,
+# relay-faults/, SIPp's image and its record in sipp/, which only the load
+# case takes to its UA VMs, chart/, g2path.sh, lib.sh, previous-logs.sh,
 # relayident.sh, d11.sh, gatefault-hold.sh, m04lab.sh, commit, and bin/
 # with manifests, nftrules, path, prepare, observer and its unit, ngsend, m04,
 # dra-voip-plan, gatefault, x04, sipua, sipcase, and the lab tools of
@@ -65,10 +66,10 @@ if [[ -e $S ]]; then
   echo "g2stage.sh: $S exists" >&2
   exit 2
 fi
-mkdir -p "$S/bin" "$S/images"
+mkdir -p "$S/bin" "$S/images" "$S/sipp"
 
 go=(dra-voip-node voip-controller voip-relay voip-kamailio-executor)
-hack/build-images.sh "${go[@]}" ${rollback:+rtpengine-26.3}
+hack/build-images.sh "${go[@]}" sipp ${rollback:+rtpengine-26.3}
 img() { jq -re .image "_output/images/$1.json"; }
 pg=$(sed -n 's/^  postgres: //p' deployments/helm/dra-voip/values.yaml)
 pgl=localhost/dra-voip/postgres:17.12-alpine
@@ -92,6 +93,8 @@ for n in "${go[@]}"; do
   cp "_output/images/$n.json" "$S/"
 done
 podman save --format oci-archive -o "$S/images/postgres.oci.tar" "$pgl"
+podman save --format oci-archive -o "$S/sipp/sipp.oci.tar" "$(img sipp)"
+cp _output/images/sipp.json "$S/sipp/"
 podman untag "$pgl" "$pgl"
 if [[ -n $rollback ]]; then
   echo "RTPENGINE_ROLLBACK=$(img rtpengine-26.3)" >>"$S/images.env"

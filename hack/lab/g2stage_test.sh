@@ -152,6 +152,9 @@ grep -q "podman build -q -t $relayf -f - .*" "$T/podman.log" || fail "no relay f
 if ! { [[ $(cat "$S/relay-faults/voip-relay" 2>/dev/null) == ./cmd/voip-relay ]] && grep -q vcs.revision "$S/relay-faults/sbom.txt"; }; then
   fail "the stage has not the relay fault build's voip-relay and sbom.txt"
 fi
+# SIPp's image, not among those that every node imports.
+[[ $(cat "$S/sipp/sipp.oci.tar" 2>/dev/null) == localhost/dra-voip/sipp:abc && -s $S/sipp/sipp.json && ! -e $S/images/sipp.oci.tar ]] ||
+  fail "the stage has no SIPp image of its own: $(ls "$S/sipp" "$S/images" 2>&1)"
 grep -q 'podman untag localhost/dra-voip/postgres:17.12-alpine' "$T/podman.log" || fail "the postgres tag stays: $(cat "$T/podman.log")"
 # SHA256SUMS lists every file but itself, and holds.
 (cd "$S" && sha256sum --quiet -c SHA256SUMS) || fail "SHA256SUMS does not hold"
