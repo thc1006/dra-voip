@@ -60,6 +60,7 @@ test-faults:
 # The packages that differ in the baseline build of B01.
 test-baseline:
 	hack/fresh-tmp.sh $(TESTGO) test -race -tags dravoip_baseline ./pkg/endpoint/... ./internal/relay/...
+	hack/fresh-tmp.sh $(TESTGO) test -race -tags dravoip_baseline -run '^TestBaseline' ./internal/controller/
 
 # Five node tests of that build, each of which must report it passed. Many
 # of the others prepare claims, which that build does not do.
@@ -121,7 +122,7 @@ lint:
 	GO=$(GO) GOLANGCI_LINT_VERSION=$(GOLANGCI_LINT_VERSION) hack/golangci-lint.sh run --build-tags $(GO_BUILD_TAGS_BASE) $(GOLANGCI_LINT_FLAGS) ./...
 	GOLANGCI_LINT_GOOS=darwin GO=$(GO) GOLANGCI_LINT_VERSION=$(GOLANGCI_LINT_VERSION) hack/golangci-lint.sh run $(GOLANGCI_LINT_FLAGS) ./...
 	GO=$(GO) GOLANGCI_LINT_VERSION=$(GOLANGCI_LINT_VERSION) hack/golangci-lint.sh run --build-tags dravoip_baseline $(GOLANGCI_LINT_FLAGS) \
-		./pkg/endpoint/... ./internal/relay/... ./internal/node/...
+		./pkg/endpoint/... ./internal/relay/... ./internal/node/... ./internal/controller/...
 
 verify: verify-boilerplate verify-gofmt verify-govet verify-gomod verify-shellcheck verify-hack verify-endpoint-vectors verify-ci-deps verify-codegen verify-diagrams
 
