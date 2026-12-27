@@ -254,6 +254,15 @@ func TestM09(t *testing.T) {
 		r.A.SIP[0].At, r.A.SIP[0].Missing = r.A.SIP[0].At.Add(500*time.Millisecond), 6
 		r.A.SIP[1].At = r.A.SIP[1].At.Add(500 * time.Millisecond)
 	}
+	// ua-b's sip.log is from another run, d later.
+	stray := func(d time.Duration) func(*Run) {
+		return func(r *Run) {
+			r.B.SIP = slices.Clone(r.B.SIP)
+			for i := range r.B.SIP {
+				r.B.SIP[i].At = r.B.SIP[i].At.Add(d)
+			}
+		}
+	}
 	noJournal := func(r *Run) { r.Journals = nil; lacks("journals/" + c.Relay.Name + ".journal")(r) }
 	noCapture := func(r *Run) { *r = unread(*r) }
 	for _, tc := range []struct {
@@ -302,6 +311,15 @@ func TestM09(t *testing.T) {
 			r.A.SIP = slices.Insert(r.A.SIP, 9, SIPLine{At: codec, Start: "BYE", CSeq: 1, Method: "BYE"})
 		}}, "fail holds holds holds holds"},
 		{"ua-a ended the call early", []func(*Run){func(r *Run) { r.A.SIP[13].At = t0.Add(49 * time.Second) }}, "fail holds holds holds holds"},
+		{"ua-b got the BYE early", []func(*Run){func(r *Run) { r.B.SIP = endAt(r.B.SIP, t0.Add(40*time.Second)) }}, "fail holds holds holds holds"},
+		{"ua-b's sip.log an hour old, ua-b sends on hold", []func(*Run){stray(-time.Hour), onHold}, "void holds holds void holds"},
+		{"the same, an hour late", []func(*Run){stray(time.Hour), onHold}, "void holds holds void holds"},
+		{"ua-b's sip.log an hour old, with an early BYE", []func(*Run){func(r *Run) { r.B.SIP = endAt(r.B.SIP, t0.Add(40*time.Second)) }, stray(-time.Hour)},
+			"void holds holds void holds"},
+		{"ua-b's sip.log an hour old, without the resume", []func(*Run){func(r *Run) { r.B.SIP = slices.Delete(slices.Clone(r.B.SIP), 6, 7) }, stray(-time.Hour)},
+			"void holds holds void holds"},
+		{"ua-b's sip.log 2 s old, none of ua-a", []func(*Run){noA, stray(-2 * time.Second)}, "void void holds void holds"},
+		{"ua-b's sip.log an hour old, none of ua-a", []func(*Run){noA, stray(-time.Hour)}, "void void holds void holds"},
 		// A file that is missing voids what reads it, and hides no failure.
 		{"no sip.log of ua-a, an early BYE", []func(*Run){noA, func(r *Run) { *r = byeAfter(*r, 48*time.Second) }}, "fail void holds holds holds"},
 		{"no sip.log of ua-a, the codec change answered", []func(*Run){noA, answered}, "void fail holds holds holds"},

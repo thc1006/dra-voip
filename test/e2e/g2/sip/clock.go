@@ -190,17 +190,26 @@ func (r Run) ownWindows(c call, length time.Duration) windows {
 // ownBYE returns that ua-b got the BYE too early for a call of length by
 // its own clock, if r is unclocked, and why it is.
 func (r Run) ownBYE(length time.Duration) (fails, voids []string) {
-	voids = r.unclocked()
+	if voids = r.unclocked(); voids != nil {
+		fails = r.shortAtB(length)
+	}
+	return fails, voids
+}
+
+// shortAtB returns that ua-b got the BYE too early for a call of length by
+// its own clock, or nil.
+func (r Run) shortAtB(length time.Duration) []string {
 	// ua-b sent the 200 before ua-a got it. The second is for clocks that do
 	// not run alike. A clock set back during the call is not told apart.
 	t0, _, ok := established(peerOf(r.B.SIP))
-	if voids == nil || !ok || r.Unread["ua-b/out/sip.log"] != "" || byeFirst(r.B.SIP, false, time.Time{}) != nil {
-		return nil, voids
+	// Without the call's first INVITE, t0 may be that of a re-INVITE.
+	if !ok || !reached(r.B.SIP, 1) || r.Unread["ua-b/out/sip.log"] != "" || byeFirst(r.B.SIP, false, time.Time{}) != nil {
+		return nil
 	}
 	if err := byeFirst(r.B.SIP, false, t0.Add(length-time.Second)); err != nil {
-		fails = append(fails, "ua-b, by its own clock: "+err.Error())
+		return []string{"ua-b, by its own clock: " + err.Error()}
 	}
-	return fails, voids
+	return nil
 }
 
 // untilEnd returns in without the packets that go on from the last of out,

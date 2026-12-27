@@ -142,22 +142,43 @@ func aroundHold(w window, a []SIPLine, known bool, early time.Duration) (until, 
 	return until, after, why
 }
 
+// strayLog returns why ua-b's sip.log is not of r's call callID, or "": with
+// a bound for the clocks, its 200 to the hold is from between ua-a's
+// re-INVITE and ua-a's 200 in the bridge capture.
+func (r Run) strayLog(callID string) string {
+	seen, at := r.onBridge(callID), final(r.B.SIP, true, m09Moved[0]).At
+	if r.unclocked() != nil || at.IsZero() {
+		return ""
+	}
+	i := slices.IndexFunc(seen, func(l SIPLine) bool { return l.Sent && l.Status == 0 && l.Method == "INVITE" && l.CSeq == m09Moved[0] })
+	got := final(seen, false, m09Moved[0])
+	if i >= 0 && at.Before(seen[i].At.Add(-r.Clock)) || got.Status != 0 && at.After(got.At.Add(r.Clock)) {
+		return fmt.Sprintf("ua-b's sip.log answers the hold at %s, which the bridge capture does not", at.Format(time.DateTime))
+	}
+	return ""
+}
+
 // heldMedia returns why the media of r's call c, for length from t0 on,
 // did not follow the hold and the resume: ua-b hears ua-a throughout, and
 // ua-a hears ua-b but for the hold.
 func (r Run) heldMedia(c call, t0 time.Time, length time.Duration) (fails, voids, notes []string) {
-	fails, voids = quiet(r.B.SIP, r.B.Out)
+	b, bLog := r.B.SIP, r.Unread[r.B.Name+"/out/sip.log"] == ""
+	if why := r.strayLog(c.ID); why != "" {
+		voids, b, bLog = append(voids, why), nil, false
+	} else {
+		fails, voids = quiet(r.B.SIP, r.B.Out)
+	}
 	w, unsure := r.span(c, t0, length)
 	voids = append(voids, unsure...)
 	var until, after windows
-	bridge, aLog, bLog := r.bridgeLost() == "", r.Unread[r.A.Name+"/out/sip.log"] == "", r.Unread[r.B.Name+"/out/sip.log"] == ""
+	bridge, aLog := r.bridgeLost() == "", r.Unread[r.A.Name+"/out/sip.log"] == ""
 	if r.own() == nil {
 		a, known := r.A.SIP, true
 		if r.cut(r.A) != nil {
 			// Its first copy of a message may be a later one.
-			a = slices.Concat(a, r.onBridge(c.ID), peerOf(r.B.SIP))
+			a = slices.Concat(a, r.onBridge(c.ID), peerOf(b))
 			slices.SortStableFunc(a, func(x, y SIPLine) int { return x.At.Compare(y.At) })
-			known = bridge || bLog && reached(r.B.SIP, m09Moved[0])
+			known = bridge || bLog && reached(b, m09Moved[0])
 		}
 		u, f, why := aroundHold(w.a, a, known, r.Clock)
 		until, after, voids = windows{u, u, u}, windows{f, f, f}, append(voids, why...)
@@ -171,7 +192,7 @@ func (r Run) heldMedia(c call, t0 time.Time, length time.Duration) (fails, voids
 			behind *window
 		}{
 			{"ua-a's sip.log", w.a, r.A.SIP, aLog, &until.a, &after.a},
-			{"ua-b's sip.log", w.b, peerOf(r.B.SIP), bLog, &until.b, &after.b},
+			{"ua-b's sip.log", w.b, peerOf(b), bLog, &until.b, &after.b},
 			{"the bridge capture", w.bridge, r.onBridge(c.ID), bridge, &until.bridge, &after.bridge},
 		} {
 			var why []string
@@ -218,11 +239,18 @@ func (r Run) dueMoves(c call, reqs []ngstream.Message) []string {
 // bridge capture may lack a message, or is "".
 func (r Run) moved(c call, t0 time.Time, length time.Duration, lost string) (fails, voids []string) {
 	fails, lacksA, lacksB := redirected(r.answers(c.ID, m09Moved), r.B.SIP, m09Moved)
+	stray := r.strayLog(c.ID)
+	if stray != "" {
+		lacksB = nil
+	}
 	fails, voids = r.logged(fails, lacksA, lacksB)
 	reqs, err := requests(r.Bridge, r.Topology.Kamailio.IP, netip.AddrPortFrom(c.Relay.IP, c.Relay.NGPort), c.ID)
 	records, kept := r.Journals[c.Relay.Name]
 	more, missing := exchanged(reqs, records, kept, c.ID, m09Moved)
-	early, unclocked := r.ownBYE(length)
+	early, unclocked := r.shortAtB(length), r.unclocked()
+	if stray != "" {
+		early, unclocked = nil, append(unclocked, stray)
+	}
 	fails, voids = slices.Concat(fails, r.wrongEnd(c, t0, length), early, more, r.byeKept(c)), append(voids, unclocked...)
 	if !kept {
 		voids = append(voids, "no journal of "+cmp.Or(c.Relay.Name, "the call's relay"))

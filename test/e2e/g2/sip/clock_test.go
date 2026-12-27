@@ -183,8 +183,6 @@ func TestUntilEnd(t *testing.T) {
 	}
 }
 
-// Without the clocks each place is judged by its own, with the same result
-// however far they are apart, and the SIP and media rows are void too.
 // dated gives the SIP of r's capture, m01's of a week before, the times of the
 // call that began at t0, and drops m01's media.
 func dated(r *Run, t0 time.Time) {
@@ -204,6 +202,8 @@ func dated(r *Run, t0 time.Time) {
 	}
 }
 
+// Without the clocks each place is judged by its own, with the same result
+// however far they are apart, and the SIP and media rows are void too.
 func TestUnclocked(t *testing.T) {
 	r, c := ng13Run(t)
 	t0 := r.A.SIP[3].At
