@@ -38,9 +38,9 @@
 # build's. With bin/g0run in STAGE, g0run lab m01 -g2 places the call, as
 # a G0b smoke run, in place of path lab-call, or with G0RUN_VARIANT lab
 # variant with its words and -seed with the blocks' seed, as that item's
-# run; for X01 Kamailio forks the call to ua-b also to ua-d, for N01 ua-a
-# is behind a NAT on ua-1 and Kamailio adds its alias, and for M15-P2
-# Kamailio relays UPDATEs without SDP. OUT gets what
+# run; for X01 Kamailio forks the call to ua-b also to ua-d, for N01 and
+# N02 ua-a is behind a NAT on ua-1 and Kamailio adds its alias, and for
+# M15-P2 Kamailio relays UPDATEs without SDP. OUT gets what
 # path judge reads, the other relay's journal as ng-RELAY.journal,
 # Kamailio's Pod after the call, verdict.txt and run.json, whose purpose
 # is G0RUN_VARIANT's, or check, and which for M20 has the relay of each try
@@ -52,11 +52,12 @@
 # replaces both limits.
 # Exit status: 0 when the run passed (after M20's stop-relay: the call
 # went through the block of the relay Kamailio chose, and the stop ended
-# that relay and quarantined its block; after its port-block: as M01 but
-# for what the UAs hear; G0's oracle judges the call itself), 1 when it or
-# its call failed, it stopped or Kamailio's label matches no Pod or more
-# than one, 2 for a usage error, 75 when the lab is locked or remote jobs
-# did not drain, and the status of any other command that fails.
+# that relay and quarantined its block; after its port-block and N02's
+# return-dropped: as M01 but for what the UAs hear; G0's oracle judges the
+# call itself), 1 when it or its call failed, it stopped or Kamailio's
+# label matches no Pod or more than one, 2 for a usage error, 75 when the
+# lab is locked or remote jobs did not drain, and the status of any other
+# command that fails.
 
 # Commands for the VMs and for wait_for expand there, not here, and
 # wait_for calls the waits' functions.
@@ -177,7 +178,7 @@ jq -n --arg seed "$seed" --arg commit "$(cat "$stage/commit")" --arg purpose "$p
 fork=()
 [[ " ${G0RUN_VARIANT:-} " != *" -case X01 "* ]] || fork=(--set kamailio.fork=true)
 nat=()
-[[ " ${G0RUN_VARIANT:-} " != *" -case N01 "* ]] || nat=(--set kamailio.natAlias=true)
+[[ ! " ${G0RUN_VARIANT:-} " =~ " -case N0"[12]" " ]] || nat=(--set kamailio.natAlias=true)
 # M15-P2's UAs refresh the session by UPDATE.
 refresh=()
 [[ " ${G0RUN_VARIANT:-} " != *" -case M15-P2 "* ]] || refresh=(--set kamailio.updateRefresh=true)
@@ -300,6 +301,8 @@ judge=(judge)
 [[ -z $stopped ]] || judge=(judge -stopped)
 # M20's port-block drops ua-a's media, so ua-b does not hear it.
 [[ " ${G0RUN_VARIANT:-} " != *" -case M20 "* || " ${G0RUN_VARIANT:-} " != *" -variant port-block "* ]] || judge=(judge -blocked)
+# In N02's return-dropped ua-a's NAT drops ua-b's.
+[[ " ${G0RUN_VARIANT:-} " != *" -case N02 "* || " ${G0RUN_VARIANT:-} " != *" -variant return-dropped "* ]] || judge=(judge -blocked)
 ((${#refresh[@]} == 0)) || judge=(judge -refreshed)
 # In X01's variant second ua-d answers the forked call; ua-b only rings.
 [[ " ${G0RUN_VARIANT:-} " != *" -case X01 "* || " ${G0RUN_VARIANT:-} " != *" -variant second "* ]] || judge=(judge -callee ua-d)

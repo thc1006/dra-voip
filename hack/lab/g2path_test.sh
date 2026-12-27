@@ -448,7 +448,7 @@ for f in refused lost; do
   if ((rc != 1)) || ! grep -q 'no fork entry for ua-b' "$T/x01-$f/steps.txt"; then fail "X01, fork entry $f: exit $rc"; fi
   grep -q g0run "$T/fork.args" && fail "X01, fork entry $f: the call was placed"
 done
-# Only N01 runs Kamailio with WITH_NAT_ALIAS.
+# Only N01 and N02 run Kamailio with WITH_NAT_ALIAS.
 grep -q natAlias "$T/helm.args" && fail "X01 set kamailio.natAlias: $(grep natAlias "$T/helm.args")"
 : >"$T/helm.args"
 DEMO_SEED=21 G0RUN_VARIANT='-case N01 -variant preserve -purpose formal' g2path "$T/stage" "$T/n01"
@@ -462,6 +462,15 @@ DEMO_SEED=30 G0RUN_VARIANT='-case M15-P2 -variant update -purpose check' g2path 
 ((rc == 0)) || fail "M15-P2: exit $rc, $(tail -5 "$T/out")"
 [[ $(cat "$T/helm.args") == *" --set kamailio.updateRefresh=true" ]] || fail "M15-P2: helm $(cat "$T/helm.args")"
 [[ $(cat "$T/judge.args") == "judge -refreshed $T/m15p2" ]] || fail "M15-P2: path $(cat "$T/judge.args")"
+# N02's rewrite is judged as N01, and its return-dropped without what ua-a hears.
+for w in "rewrite judge" "return-dropped judge -blocked"; do
+  read -r v want <<<"$w"
+  : >"$T/helm.args"
+  DEMO_SEED=31 G0RUN_VARIANT="-case N02 -variant $v -purpose formal" g2path "$T/stage" "$T/n02-$v"
+  ((rc == 0)) || fail "N02 $v: exit $rc, $(tail -5 "$T/out")"
+  [[ $(cat "$T/helm.args") == *" --set kamailio.natAlias=true" ]] || fail "N02 $v: helm $(cat "$T/helm.args")"
+  [[ $(cat "$T/judge.args") == "$want $T/n02-$v" ]] || fail "N02 $v: path $(cat "$T/judge.args")"
+done
 rm "$T/stage/bin/g0run"
 for w in "m01 -state $T/state -out $T/m01/m01 -lock-fd 9 -g2 $T/m01 -g2-mark g2path-11" \
   "variant -case M01 -purpose formal -seed 12 -state $T/state -out $T/variant/m01 -lock-fd 9 -g2 $T/variant -g2-mark g2path-12"; do

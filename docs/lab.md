@@ -499,8 +499,9 @@ labctl ua-nat-down
 
 `ua-nat-up` makes ua-1 the NAT of case N01, which keeps the port. It makes the network
 namespace `dravoip-lab-uanat` on ua-1 with ua-a's inside address, 10.77.1.21, and translates
-the UDP sent from it to 10.77.0.21. A run of N01 through `hack/lab/g2path.sh` makes and
-removes this NAT by itself, and starts ua-a in the namespace. `ua-nat-down` removes the
+the UDP sent from it to 10.77.0.21. A run of N01 or N02 through `hack/lab/g2path.sh` makes and
+removes its NAT by itself, N02's one that rewrites the port, and starts ua-a in the
+namespace. `ua-nat-down` removes the
 namespace, its veth and the nft table. It leaves IP forwarding on and conntrack's UDP timeouts
 set in ua-1; `revert` undoes them.
 
