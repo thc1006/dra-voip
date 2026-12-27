@@ -283,6 +283,7 @@ func relayed(udps []capture.UDP, kam, b netip.AddrPort, callID string, cs []uint
 // queries are the driver's queries that a relay answered. notes are what
 // the case records and does not judge.
 func M13(r Run, queries []Query) (obs []g1.Observation, notes []string) {
+	r = r.untilStop(m13Length)
 	t0, cs, c := r.setUp(m13Length)
 	t := r.Topology
 	a, _ := t.UA(r.A.Name)
