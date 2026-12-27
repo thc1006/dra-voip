@@ -74,6 +74,7 @@ type handoverRecord struct {
 	Phase     string   `json:"phase"`
 	YieldedTo []string `json:"yieldedTo,omitempty"` // Pod UIDs, each only once
 	Asked     bool     `json:"asked,omitempty"`     // it asked for the lock, and was never ready
+	Standby   bool     `json:"standby,omitempty"`   // ready before it yielded, and not again since
 }
 
 // handover is a Pod's side of handovers.
@@ -106,10 +107,24 @@ func openHandover(c Handover) (*handover, error) {
 
 func (h *handover) path() string { return filepath.Join(h.Dir, "handover.json") }
 
+// StandsBy reports whether the Pod whose own directory is dir yielded after
+// it had become ready, and waits for the lock or got it back at most
+// handoverTimes.ready ago. Such a Pod must count as ready: with maxSurge, a
+// DaemonSet deletes an old Pod that is not ready once there is a new one.
+func StandsBy(dir string) bool {
+	h, err := openHandover(Handover{Dir: dir})
+	if err != nil || !h.rec.Standby {
+		return false
+	}
+	fi, err := os.Stat(h.path())
+	return err == nil && (h.rec.Phase == phaseYielded || time.Since(fi.ModTime()) < handoverTimes.ready)
+}
+
 // set writes the record with phase and one more yieldedTo, if any, and
 // then takes it over.
 func (h *handover) set(phase string, yieldedTo ...string) error {
-	rec := handoverRecord{phase, slices.Concat(h.rec.YieldedTo, yieldedTo), phase != phaseReady && h.rec.Asked}
+	rec := handoverRecord{phase, slices.Concat(h.rec.YieldedTo, yieldedTo), phase != phaseReady && h.rec.Asked,
+		phase != phaseReady && (h.rec.Standby || h.rec.Phase == phaseReady)}
 	b, err := json.Marshal(rec)
 	if err != nil {
 		return err
@@ -149,7 +164,8 @@ func (h *handover) lock(ctx context.Context, take func() (*state.Lock, error)) (
 		l, err := take()
 		if err == nil {
 			h.asked = h.rec.Asked
-			if h.rec.Phase != phaseReady {
+			// A second start with the lock does not begin StandsBy's time again.
+			if h.rec.Phase != phaseReady && h.rec.Phase != phaseHolding {
 				err = h.set(phaseHolding)
 			}
 			if err != nil {
@@ -161,7 +177,7 @@ func (h *handover) lock(ctx context.Context, take func() (*state.Lock, error)) (
 			return nil, err
 		}
 		if !said {
-			slog.Info("waiting for the lock", "phase", h.rec.Phase, "err", err)
+			slog.Info("waiting for the lock", "phase", h.rec.Phase, "standby", h.rec.Standby, "err", err)
 			said = true
 		}
 		if h.rec.Phase == "" && answer == "" {
@@ -246,6 +262,9 @@ func (h *handover) answer(c net.Conn) (pod string, ok bool) {
 		_, _ = fmt.Fprintln(c, "refused")
 		return pod, false
 	}
+	if h.rec.Phase == phaseHolding {
+		h.rec.Standby = StandsBy(h.Dir) // its time may be over
+	}
 	if err := h.set(phaseYielded, pod); err != nil {
 		slog.Warn("handover refused", "pod", pod, "err", err)
 		_, _ = fmt.Fprintln(c, "refused")
@@ -292,7 +311,7 @@ func (h *handover) watch(ctx context.Context, unready func() string, giveUp func
 			h.mu.Lock()
 			defer h.mu.Unlock()
 			if h.rec.Phase == phaseHolding {
-				slog.Info("serving the node")
+				slog.Info("serving the node", "standby", h.rec.Standby)
 				if err := h.set(phaseReady); err != nil {
 					slog.Warn("handover", "err", err)
 				}

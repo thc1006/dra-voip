@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -182,6 +183,98 @@ func TestHandoverAskedKept(t *testing.T) {
 	}
 }
 
+// A Pod stands by from a yield while it was ready until it is ready again,
+// but not longer than 5 minutes after it got the lock back.
+func TestStandsBy(t *testing.T) {
+	for _, c := range []struct {
+		record string
+		age    time.Duration
+		want   bool
+	}{
+		{"", 0, false},
+		{`{"phase":"holding"}`, 0, false},
+		{`{"phase":"ready"}`, 0, false},
+		{`{"phase":"yielded"}`, 0, false},
+		{`{"phase":"yielded","standby":true}`, time.Hour, true},
+		{`{"phase":"holding","standby":true}`, 4 * time.Minute, true},
+		{`{"phase":"holding","standby":true}`, 6 * time.Minute, false},
+		{`{"phase":"yielded","stand`, 0, false},
+	} {
+		hc := testHandover(t, "pod", "")
+		if c.record != "" {
+			path, at := filepath.Join(hc.Dir, "handover.json"), time.Now().Add(-c.age)
+			if err := errors.Join(os.WriteFile(path, []byte(c.record), 0o600), os.Chtimes(path, at, at)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := StandsBy(hc.Dir); got != c.want {
+			t.Errorf("StandsBy with %q, %s old = %v, want %v", c.record, c.age, got, c.want)
+		}
+	}
+}
+
+// Only a yield while ready makes a Pod stand by, and only ready ends that.
+func TestStandbyRecord(t *testing.T) {
+	for _, c := range []struct {
+		phases []string
+		want   bool
+	}{
+		{[]string{phaseHolding, phaseYielded}, false},
+		{[]string{phaseHolding, phaseReady, phaseYielded}, true},
+		{[]string{phaseReady, phaseYielded, phaseHolding}, true},
+		{[]string{phaseReady, phaseYielded, phaseHolding, phaseReady}, false},
+	} {
+		h := opened(t, testHandover(t, "pod", ""))
+		for _, p := range c.phases {
+			if err := h.set(p); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := StandsBy(h.Dir); got != c.want {
+			t.Errorf("after %q: StandsBy %v, want %v", c.phases, got, c.want)
+		}
+	}
+}
+
+// A Pod that took the lock back stands by after another yield only if it
+// still did before it.
+func TestStandbyAfterSecondYield(t *testing.T) {
+	for _, c := range []struct {
+		age  time.Duration
+		want bool
+	}{{time.Minute, true}, {time.Hour, false}} {
+		hc := testHandover(t, "pod", "")
+		path, at := filepath.Join(hc.Dir, "handover.json"), time.Now().Add(-c.age)
+		if err := errors.Join(os.WriteFile(path, []byte(`{"phase":"holding","standby":true}`), 0o600), os.Chtimes(path, at, at)); err != nil {
+			t.Fatal(err)
+		}
+		asker, holder := net.Pipe()
+		go func() { _, _ = fmt.Fprintln(asker, "newer"); _, _ = io.Copy(io.Discard, asker) }()
+		if _, ok := opened(t, hc).answer(holder); !ok {
+			t.Error("no yield")
+		}
+		_ = holder.Close()
+		if got := StandsBy(hc.Dir); got != c.want {
+			t.Errorf("%s after the lock came back: StandsBy %v, want %v", c.age, got, c.want)
+		}
+	}
+}
+
+// A Pod that got the lock back and starts again gets no new 5 minutes.
+func TestStandbyNotRenewed(t *testing.T) {
+	hc := testHandover(t, "pod", "")
+	path, at := filepath.Join(hc.Dir, "handover.json"), time.Now().Add(-time.Hour)
+	if err := errors.Join(os.WriteFile(path, []byte(`{"phase":"holding","standby":true}`), 0o600), os.Chtimes(path, at, at)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := opened(t, hc).lock(t.Context(), func() (*state.Lock, error) { return &state.Lock{}, nil }); err != nil {
+		t.Fatal(err)
+	}
+	if StandsBy(hc.Dir) {
+		t.Error("the Pod stands by again after another start")
+	}
+}
+
 // Another error than a held lock ends the wait, as does ctx.
 func TestHandoverLockEnds(t *testing.T) {
 	h := opened(t, testHandover(t, "pod", handoverSocket(t)))
@@ -329,7 +422,8 @@ func TestRunHandoverToBadRelease(t *testing.T) {
 			t.Parallel()
 			tn, dir, socket := newTestNode(t), t.TempDir(), handoverSocket(t)
 			tn.api.eo = testEO()
-			oldPod, newPod := with(testHandover(t, "old", socket), &tn.api), with(testHandover(t, "new", socket), &tn.api)
+			badPod := testHandover(t, "new", socket)
+			oldPod, newPod := with(testHandover(t, "old", socket), &tn.api), with(badPod, &tn.api)
 			old := startRunIn(t, tn, dir, oldPod)
 			old.waitReadyz(t, http.StatusOK, publishWait)
 
@@ -343,6 +437,9 @@ func TestRunHandoverToBadRelease(t *testing.T) {
 			}
 			again := startRunNow(t, newTestNode(t), dir, newPod, c.bad)
 			back.waitReadyz(t, http.StatusOK, publishWait)
+			if StandsBy(badPod.Dir) {
+				t.Error("the bad Pod, never ready, stands by")
+			}
 			time.Sleep(handoverTimes.failed + 10*handoverTimes.poll)
 			if got := readyz(back.readyz); got != http.StatusOK || again.listens.Load() != 0 {
 				t.Errorf("with the bad release back: /readyz %d, want 200", got)
