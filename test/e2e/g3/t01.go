@@ -56,8 +56,10 @@ func T01(dir string) ([]g1.Observation, error) {
 }
 
 // callOK is an observation of kind that holds when the lab m01 run in dir
-// is ok in its lab/verdict.json, a whole verdict of that run. It is void
-// when either file cannot be read or used.
+// is ok in its lab/verdict.json, a whole verdict of that run. Its smoke
+// part, which has the call's own errors too, fails it. It is void when only
+// the lab's other parts are not ok, or when either file cannot be read or
+// used.
 func callOK(kind, dir string) g1.Observation {
 	c := g1.Observation{Kind: kind, Result: "holds"}
 	run, err := decodeCall(filepath.Join(dir, "run.json"))
@@ -79,7 +81,11 @@ func callOK(kind, dir string) g1.Observation {
 				failed = append(failed, part.Name)
 			}
 		}
-		c.Result, c.Reasons = "fail", []runjson.Reason{runjson.Reason("acceptance-limit/" + kind + ": the call's run is not ok: " + strings.Join(failed, ", "))}
+		why := []string{"the call's run is not ok: " + strings.Join(failed, ", ")}
+		if slices.Contains(failed, "smoke") {
+			return g1.NewObservation(kind, why, nil)
+		}
+		return g1.NewObservation(kind, nil, why)
 	}
 	return c
 }

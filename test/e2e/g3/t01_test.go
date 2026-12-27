@@ -76,6 +76,13 @@ func TestT01(t *testing.T) {
 		{"call fails", ready, verdict(func(v *lab.FinalVerdict) {
 			v.OK, v.Parts[1].OK, v.Parts[1].Reasons = false, false, []string{"ua-a call confirmed: no"}
 		}), "holds", "fail"},
+		{"clock fails", ready, verdict(func(v *lab.FinalVerdict) {
+			v.OK, v.Parts[2].OK, v.Parts[2].Reasons = false, false, []string{"environment-assumption/clock-step: chronyd stepped the clock of ua-1"}
+		}), "holds", "void"},
+		{"call and clock fail", ready, verdict(func(v *lab.FinalVerdict) {
+			v.OK, v.Parts[1].OK, v.Parts[1].Reasons = false, false, []string{"ua-a call confirmed: no"}
+			v.Parts[2].OK, v.Parts[2].Reasons = false, []string{"environment-assumption/clock-step: chronyd stepped the clock of ua-1"}
+		}), "holds", "fail"},
 		{"another run's verdict", ready, verdict(func(v *lab.FinalVerdict) { v.RunID = "20261217T000000Z-0000" }), "holds", "void"},
 		{"schema 0", ready, verdict(func(v *lab.FinalVerdict) { v.Schema = 0 }), "holds", "void"},
 		{"a part missing", ready, verdict(func(v *lab.FinalVerdict) { v.Parts = v.Parts[1:] }), "holds", "void"},
@@ -94,7 +101,7 @@ func TestT01(t *testing.T) {
 			if err != nil || len(obs) != 2 || obs[0].Kind != "t01-ready" || obs[0].Result != tc.ready || obs[1].Kind != "t01-call" || obs[1].Result != tc.called {
 				t.Errorf("T01() = %+v, %v, want t01-ready %s and t01-call %s", obs, err, tc.ready, tc.called)
 			}
-			if tc.called == "fail" && (len(obs) != 2 || len(obs[1].Reasons) != 1 || !strings.HasSuffix(string(obs[1].Reasons[0]), ": smoke")) {
+			if tc.called == "fail" && (len(obs) != 2 || len(obs[1].Reasons) != 1 || !strings.Contains(string(obs[1].Reasons[0]), ": smoke")) {
 				t.Errorf("t01-call reasons %+v, want the failed part, smoke", obs)
 			}
 		})
