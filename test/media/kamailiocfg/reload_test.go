@@ -37,7 +37,7 @@ func TestG2ReloadUnavailable(t *testing.T) {
 			b := newNGBackend(t, false)
 			k := startG2(t, b.sock(7))
 			sas := authorities{drawSet(rand.New(rand.NewPCG(1, 0)), 7, b.addr)}
-			e := k.executor(executor.Kube{SetAuthorities: sas, RelayEpochs: registrable(sas...), Warn: event, Note: event})
+			e := k.executor(executor.Kube{SetAuthorities: sas, RelayEpochs: registrable(sas...), EndpointOwnerships: owned("127.0.0.1", sas), Warn: event, Note: event})
 			u := newUA(t, "callee", answerSDP)
 			u.re.Store(200)
 			old := k.dial("old", offer, u)
