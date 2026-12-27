@@ -92,12 +92,15 @@ drive_call() {
   at 30 trigger "$kase-bye"
 }
 
-# deleted waits up to 10 s for Kamailio's delete of the call on its relay,
-# which M13's judge needs in the captures: 0.55 s after the BYE in one kind
-# run.
+# deleted waits up to 10 s for Kamailio's delete of ua-a's call on its relay,
+# which the judges need in the captures, and 1 s more for the reply: 0.55 s
+# after the BYE in one kind run. The calls beside have their own deletes.
 deleted() {
   for _ in {1..20}; do
-    [[ $(tcpdump -nn -A -r - <"$ng" 2>/dev/null | grep -ac 'command6:delete') -gt 0 ]] && break
+    if [[ $(tcpdump -nn -A -r - <"$ng" 2>/dev/null | grep -ac "call-id[0-9]*:$call.*command6:delete") -gt 0 ]]; then
+      sleep 1
+      break
+    fi
     sleep 0.5
   done
 }
