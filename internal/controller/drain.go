@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"time"
 
@@ -88,6 +89,8 @@ type Drainer struct {
 
 	// The error of each request and RelayEpoch in the last pass.
 	failed map[string]string
+	// The Pods of ended epochs that are deleted or gone.
+	cleared map[nodePod]bool
 }
 
 // Run carries out the requests with term until ctx ends.
@@ -156,7 +159,56 @@ func (d *Drainer) sync(ctx context.Context, term int64) {
 		_, err := d.drainEpoch(ctx, term, nil, re, noCondition)
 		d.note(failed, "relayEpoch", re.Name, err)
 	}
+	d.note(failed, "relayPods", "ended", d.deleteEnded(ctx, epochs.Items))
 	d.failed = failed
+}
+
+// nodePod is a Pod's node and UID.
+type nodePod struct{ node, uid string }
+
+// deleteEnded deletes the relay Pods whose epochs ended as planned, each
+// only on its epoch's node. After any other end the Pod stays, with its
+// log and exit status.
+func (d *Drainer) deleteEnded(ctx context.Context, epochs []v1alpha1.RelayEpoch) error {
+	ended := map[nodePod]bool{}
+	for _, re := range epochs {
+		k := nodePod{re.Spec.Node, re.Spec.PodUID}
+		if n := re.Status.Node; n.Phase == "Ended" && n.EndReason == "PlannedEnd" && !d.cleared[k] {
+			ended[k] = true
+		}
+	}
+	if len(ended) == 0 {
+		return nil
+	}
+	var errs []error
+	for _, ns := range d.Namespaces {
+		l, err := d.Pods.Pods(ns).List(ctx, metav1.ListOptions{})
+		if err != nil {
+			return errors.Join(append(errs, err)...)
+		}
+		for _, p := range l.Items {
+			k := nodePod{p.Spec.NodeName, string(p.UID)}
+			if !ended[k] || p.DeletionTimestamp != nil {
+				continue
+			}
+			err := d.Pods.Pods(ns).Delete(ctx, p.Name, metav1.DeleteOptions{Preconditions: metav1.NewUIDPreconditions(string(p.UID))})
+			if apierrors.IsNotFound(err) || apierrors.IsConflict(err) {
+				continue
+			}
+			if err != nil {
+				// The next pass tries it again.
+				delete(ended, k)
+				errs = append(errs, fmt.Errorf("relay Pod %s/%s: %w", ns, p.Name, err))
+				continue
+			}
+			d.Log.Info("relay Pod of an ended epoch deleted", "namespace", ns, "pod", p.Name, "uid", p.UID)
+		}
+	}
+	if d.cleared == nil {
+		d.cleared = map[nodePod]bool{}
+	}
+	maps.Copy(d.cleared, ended)
+	return errors.Join(errs...)
 }
 
 // note logs the error of the named object once, and again only when it
