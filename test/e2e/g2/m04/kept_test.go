@@ -190,6 +190,8 @@ func TestUnmoved(t *testing.T) {
 		{name: "cut, empty callee log", caller: caller, cut: true},
 		{name: "cut, empty callee log, re-INVITE", caller: caller + reinvite, cut: true, want: "ua-a's log has 2 INVITEs and 2 answers"},
 		{name: "cut, empty caller log", callee: callee, cut: true},
+		{name: "cut, unreadable callee log", caller: caller, callee: "no time\n", cut: true},
+		{name: "cut, unreadable callee log, re-INVITE", caller: caller + reinvite, callee: "no time\n", cut: true, want: "ua-a's log has 2 INVITEs and 2 answers"},
 		{name: "re-INVITE to 10.89.0.99:9999", caller: caller + reinvite, callee: callee, want: "ua-a's log has 2 INVITEs and 2 answers"},
 		{name: "UPDATE", caller: caller, callee: callee + update, want: "ua-b's log has an UPDATE of call A"},
 		{name: "empty callee log", caller: caller, want: "callee: callee got no INVITE of the call"},

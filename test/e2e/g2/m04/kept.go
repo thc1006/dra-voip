@@ -149,7 +149,7 @@ func Unmoved(caller, callee []byte, ref time.Time, whole bool) error {
 	}{{CallA.Caller, caller}, {CallA.Callee, callee}} {
 		lines, err := pjlog.Parse(bytes.NewReader(side.log), ref)
 		if err != nil {
-			return err
+			continue // not whole
 		}
 		offers, answers := map[uint32]bool{}, map[uint32]bool{}
 		for _, l := range pjlog.SIPMessages(lines) {

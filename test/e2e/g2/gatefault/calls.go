@@ -24,12 +24,14 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g2"
 	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/pjlog"
 	"github.com/thc1006/dra-voip/test/media/sipmsg"
 )
 
@@ -46,7 +48,7 @@ type placing struct {
 type heard struct {
 	side string
 	sdp  sipmsg.SDP
-	cut  bool // its log is cut or missing
+	cut  bool // its log is cut, missing or does not parse
 }
 
 // Calls judges gatefault-calls, for each call X of the lab run in dir: a
@@ -164,11 +166,17 @@ func readWholeLine(file string) (string, error) {
 	return ReadLine(file)
 }
 
-// readUALog reads a pjsua.log, with an error when pjsua did not end it.
+// readUALog reads a pjsua.log, with an error when pjsua did not end it or
+// it does not parse.
 func readUALog(file string) ([]byte, error) {
 	b, err := os.ReadFile(file)
 	if err == nil && !bytes.HasSuffix(b, []byte("PJSUA destroyed...\n")) {
 		err = fmt.Errorf("%s is cut: it does not end with PJSUA destroyed", file)
+	}
+	if err == nil {
+		if _, perr := pjlog.Parse(bytes.NewReader(b), time.Now()); perr != nil {
+			err = fmt.Errorf("%s: %w", file, perr)
+		}
 	}
 	return b, err
 }

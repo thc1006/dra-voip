@@ -528,6 +528,50 @@ func TestStopped(t *testing.T) {
 	}
 }
 
+// A UA's log that does not show the call voids the judgments that read it,
+// and hides no fault that the other log shows.
+func TestJudgmentsUnseen(t *testing.T) {
+	invite := "INVITE sip:ua-b@10.89.0.222 SIP/2.0"
+	outside := func(r *run) {
+		r.caller = logged("TX", invite, "c1", "2 INVITE", "10.89.0.221", 4000) + logged("RX", "SIP/2.0 200 OK", "c1", "2 INVITE", "10.89.0.9", 1100)
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(*run)
+		want   string // of path-in-block-ua-a, path-in-block-ua-b and path-offered
+	}{
+		{"ua-a's log empty", func(r *run) { r.caller = "" }, "void holds holds"},
+		{"ua-b's log empty", func(r *run) { r.callee = "" }, "holds void holds"},
+		{"both empty", func(r *run) { r.caller, r.callee = "", "" }, "void void void"},
+		{"no 200 in ua-a's log", func(r *run) { r.caller = logged("TX", invite, "c1", "2 INVITE", "10.89.0.221", 4000) }, "void holds holds"},
+		{"two calls in ua-b's log, ua-a's empty", func(r *run) {
+			r.caller, r.callee = "", r.callee+logged("RX", invite, "c2", "5 INVITE", "10.89.0.3", 1102)
+		}, "void void void"},
+		{"ua-a outside the block, ua-b's log empty", func(r *run) { outside(r); r.callee = "" }, "fail void holds"},
+		{"ua-b outside the block, ua-a's log empty", func(r *run) { r.caller, r.callee = "", logged("RX", invite, "c1", "5 INVITE", "10.89.0.9", 1102) }, "void fail holds"},
+		{"no request in the journal, ua-b's log empty", func(r *run) { r.journal[0].CallID, r.journal[1].CallID, r.callee = "c2", "c2", "" }, "holds void fail"},
+	} {
+		r := passing()
+		tc.change(&r)
+		dir := r.write(t)
+		js, _, err := Judgments(dir, filepath.Join(dir, "call"), time.Time{}, time.Time{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, id := range []runjson.ID{"path-in-block-ua-a", "path-in-block-ua-b", "path-offered"} {
+			i := slices.IndexFunc(js, func(j runjson.Judgment) bool { return j.ID == id })
+			got = append(got, string(js[i].Result))
+			if c := map[runjson.JudgmentResult]string{"void": "observation-requirement/", "fail": "content/"}[js[i].Result]; c != "" && !strings.HasPrefix(string(js[i].Reasons[0]), c+string(id)) {
+				t.Errorf("%s: %s is %s for %q, want %s", tc.name, id, js[i].Result, js[i].Reasons, c)
+			}
+		}
+		if s := strings.Join(got, " "); s != tc.want {
+			t.Errorf("%s: %s, want %s", tc.name, s, tc.want)
+		}
+	}
+}
+
 // StoppedJudgments judge a stopped run by StoppedChecks: its journal has
 // no seal and its block is quarantined, which Judgments fail.
 func TestStoppedJudgments(t *testing.T) {
