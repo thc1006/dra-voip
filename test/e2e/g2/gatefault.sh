@@ -329,13 +329,14 @@ r_drain() {
 # r_log prints the path of R's container log on its node.
 r_log() { echo "/var/log/pods/${ns}_${r_pod}_$(kc get -n "$ns" pod "$r_pod" -o jsonpath='{.metadata.uid}')/relay/0.log"; }
 
-# m11_drain keeps R's Pod and RTPengine's argv, then deletes the Pod.
+# m11_drain keeps R's Pod and RTPengine's argv, then deletes the Pod. It
+# fails when procs lists no rtpengine.
 m11_drain() {
   local sandbox
   kc get -n "$ns" pod "$r_pod" -o json >"$out/relay-pod.json"
   sandbox=$(node_sh "$worker" "crictl pods --name $r_pod --namespace $ns --state ready -q")
   node_sh "$worker" "$procs
-p=\$(procs $sandbox | awk '\$3 == \"rtpengine\" {print \$1; exit}') && tr '\\0' ' ' </proc/\$p/cmdline" >"$out/rtpengine-argv"
+p=\$(procs $sandbox | awk '\$3 == \"rtpengine\" {print \$1; exit}') && [[ -n \$p ]] && tr '\\0' ' ' </proc/\$p/cmdline" >"$out/rtpengine-argv"
   kc delete -n "$ns" pod "$r_pod" --wait=false >/dev/null
 }
 

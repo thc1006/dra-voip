@@ -122,7 +122,8 @@ var okCommands = []any{"offer", "answer", "delete", "query", "list", "ping"}
 // is no failure. Without a whole backend.pcap, a later offer can look like a
 // call's first. The close is then compared only with the offers, and the
 // reply, up to the first command that is missing: the gate numbers its
-// commands from 1. m11-held voids such runs.
+// commands from 1. m11-held voids such runs. Argv is RTPengine's when
+// its first argument is rtpengine.
 func M11OnePoint(r Raced) g1.Observation {
 	var fails, voids []string
 	// Without the close, its cookie and time are unknown.
@@ -165,6 +166,9 @@ func M11OnePoint(r Raced) g1.Observation {
 		case r.Closed.At.Before(rep.At) && r.Closed.requested.Add(r.Closed.waited).Before(rep.At):
 			voids = append(voids, "admission closed in the millisecond of RTPengine's reply, order undecided")
 		}
+	}
+	if len(r.Argv) == 0 || r.Argv[0] != "rtpengine" {
+		voids = append(voids, "rtpengine-argv is not RTPengine's command line")
 	}
 	for _, a := range r.Argv {
 		if strings.HasPrefix(a, "--max-sessions") || strings.HasPrefix(a, "--listen-cli") {
