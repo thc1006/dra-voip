@@ -17,11 +17,17 @@ limitations under the License.
 package g2
 
 import (
+	"fmt"
+	"net/netip"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/thc1006/dra-voip/internal/journal"
+	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/capture/pcaptest"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
@@ -133,6 +139,51 @@ func TestRelayLog(t *testing.T) {
 				t.Errorf("evidence %v, want %v", j.Evidence, tc.evidence)
 			}
 		})
+	}
+}
+
+// A caller behind a NAT is confirmed at the address its NAT gives it.
+func TestRelayLogNAT(t *testing.T) {
+	const why = "observation-requirement/path-relay-log: the capture inside the NAT shows no flow of 10.77.1.21:4001 to relay-1"
+	for _, tc := range []struct {
+		name      string
+		confirmed string // the caller's RTP address in relay-1's log
+		inside    int    // of the caller's RTP and RTCP, how many the inside capture has
+		result    runjson.JudgmentResult
+		reason    string
+	}{
+		{"mapped", "10.77.0.21:40100", 2, "holds", ""},
+		{"its own port", "10.77.0.21:4000", 2, "fail", "content/path-relay-log: the log of relay-1 confirms no peer 10.77.0.21:40100"},
+		{"no RTCP inside", "10.77.0.21:40100", 1, "void", why},
+	} {
+		r, tp := lab5a(t)
+		log := strings.Replace(r.relayLogs["relay-1"], "as 10.77.0.21:4000\n", "as "+tc.confirmed+"\n", 1)
+		r.relayLogs["relay-1"] = strings.Replace(log, "as 10.77.0.21:4001\n", "as 10.77.0.21:40101\n", 1)
+		dir, call := writeFormal(t, r, tp, true)
+		bridge := filepath.Join(call, "capture", "bridge.pcap")
+		out, _, err := capture.ReadUDP(bridge)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var in []capture.UDP
+		for i := range uint16(2) {
+			u := out[len(out)-1]
+			u.Dst, u.Payload = netip.AddrPortFrom(netip.MustParseAddr("10.77.0.11"), 30000+i), []byte{byte(i)}
+			u.Src = netip.AddrPortFrom(netip.MustParseAddr("10.77.1.21"), 4000+i)
+			in = append(in, u)
+			u.Src = netip.AddrPortFrom(netip.MustParseAddr("10.77.0.21"), 40100+i)
+			out = append(out, u)
+		}
+		pcaptest.WriteUDP(t, bridge, out)
+		pcaptest.WriteUDP(t, filepath.Join(call, "capture", "nat-inside.pcap"), in[:tc.inside])
+		js, _, err := Judgments(dir, call, time.Time{}, time.Time{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		j := js[slices.IndexFunc(js, func(j runjson.Judgment) bool { return j.ID == "path-relay-log" })]
+		if j.Result != tc.result || !strings.HasPrefix(fmt.Sprint(j.Reasons), "["+tc.reason) || !slices.Contains(j.Evidence, "nat-inside") {
+			t.Errorf("%s: %+v; want %s with %q", tc.name, j, tc.result, tc.reason)
+		}
 	}
 }
 

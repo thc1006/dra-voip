@@ -30,6 +30,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/nat"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
@@ -103,21 +104,50 @@ func callLines(log, callID string) []string {
 	return lines
 }
 
+// callerPeers returns the addresses at which relay pick gets the RTP and
+// RTCP of caller: its own, or its NAT's if the formal run in call has a
+// capture inside one, which then joins j's evidence. Its error names those
+// that capture shows no flow of.
+func callerPeers(j *runjson.Judgment, call string, t topology.Topology, caller topology.UA, pick string) ([]netip.AddrPort, error) {
+	own := []netip.AddrPort{netip.AddrPortFrom(caller.IP, caller.RTPPort), netip.AddrPortFrom(caller.IP, caller.RTPPort+1)}
+	seen, err := g0a.ReadNATCall(call, t, caller.Name)
+	if err != nil || !seen.Inner.IP.IsValid() {
+		return own, err
+	}
+	j.Evidence = append(j.Evidence, g0a.NATInsideID)
+	i := slices.IndexFunc(t.Relays, func(r topology.Relay) bool { return r.Name == pick })
+	var peers []netip.AddrPort
+	var errs []error
+	for _, p := range own {
+		inner := netip.AddrPortFrom(seen.Inner.IP, p.Port())
+		k := slices.IndexFunc(seen.Flows, func(f nat.Flow) bool { return f.Inner == inner && f.Remote.Addr() == t.Relays[i].IP })
+		if k < 0 {
+			errs = append(errs, fmt.Errorf("the capture inside the NAT shows no flow of %s to %s", inner, pick))
+			continue
+		}
+		peers = append(peers, seen.Flows[k].Outer)
+	}
+	return peers, errors.Join(errs...)
+}
+
 // judgeRelayLog judges j by RelayLog on the logs of t's relays in the path
-// run of c in dir, with the RTP and RTCP ports of c's UAs as peers, and
-// returns the logs it copied to call/g2. Another relay whose log names
-// the call is tried if its journal, ng-RELAY.journal, shows a
-// TombstonedTry; that journal joins the evidence. Unless RelayLog fails,
-// unseen, why pick is not known, or a relay without a whole log voids j.
+// run of c in dir, with the RTP and RTCP ports of c's UAs as peers, the
+// caller's as its NAT maps them, and returns the logs it copied to call/g2.
+// Another relay whose log names the call is tried if its journal,
+// ng-RELAY.journal, shows a TombstonedTry; that journal joins the evidence.
+// Unless RelayLog fails, unseen, why pick is not known, or a relay without
+// a whole log voids j.
 // What pick's log lacks when it is not whole is no failure.
 func judgeRelayLog(j *runjson.Judgment, dir, call string, c g0a.Call, t topology.Topology, pick, callID string, unseen error) ([]runjson.File, error) {
 	var peers []netip.AddrPort
-	for _, name := range []string{c.Caller, c.Callee} {
-		ua, err := t.UA(name)
-		if err != nil && pick != "" {
+	if pick != "" {
+		caller, err1 := t.UA(c.Caller)
+		callee, err2 := t.UA(c.Callee)
+		if err := errors.Join(err1, err2); err != nil {
 			return nil, err
 		}
-		peers = append(peers, netip.AddrPortFrom(ua.IP, ua.RTPPort), netip.AddrPortFrom(ua.IP, ua.RTPPort+1))
+		peers, unseen = callerPeers(j, call, t, caller, pick)
+		peers = append(peers, netip.AddrPortFrom(callee.IP, callee.RTPPort), netip.AddrPortFrom(callee.IP, callee.RTPPort+1))
 	}
 	logs := map[string]string{}
 	var files []runjson.File

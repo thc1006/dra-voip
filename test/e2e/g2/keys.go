@@ -19,10 +19,8 @@ package g2
 import (
 	"errors"
 	"fmt"
-	"path/filepath"
 
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
-	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
@@ -50,13 +48,13 @@ func OfferedKeys(relay topology.Relay, offer map[string]string, re v1alpha1.Rela
 func chosenOffer(call string) (topology.Topology, topology.Relay, map[string]string, error) {
 	var t topology.Topology
 	err := ReadJSON(call, "topology.json", &t)
-	var udps []capture.UDP
+	var seen g0a.NATCall
 	if err == nil {
-		udps, _, err = capture.ReadUDP(filepath.Join(call, "capture", "bridge.pcap"))
+		seen, err = g0a.ReadNATCall(call, t, PathCall.Caller)
 	}
 	if err != nil {
 		return t, topology.Relay{}, nil, errors.New(g0a.MaskText(call, err.Error()))
 	}
-	r, offer, err := g0a.ChosenRelay(udps, t, PathCall)
+	r, offer, err := g0a.ChosenRelay(seen.UDPs, seen.Topology, PathCall)
 	return t, r, offer, err
 }
