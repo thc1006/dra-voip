@@ -113,6 +113,8 @@ func TestRun(t *testing.T) {
 		{name: "judge of an M20 stop-relay run", args: []string{"judge", "testdata/stopped"}, code: 1, stdout: "path: FAIL\n"},
 		{name: "judge -stopped of an empty directory", args: []string{"judge", "-stopped", t.TempDir()}, code: 1,
 			stdout: "path-stopped: FAIL\nsetup: open "},
+		{name: "judge -transfer of an empty directory", args: []string{"judge", "-transfer", t.TempDir()}, code: 1,
+			stdout: "transfer: FAIL\nsetup: open "},
 		{name: "judge -blocked of an empty directory", args: []string{"judge", "-blocked", t.TempDir()}, code: 1,
 			stdout: "path-blocked: FAIL\nsetup: open "},
 		{name: "formal judge without a run", args: []string{"judge", "-formal", t.TempDir()}, code: 1, stderr: "call/run.json"},
