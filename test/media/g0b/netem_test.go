@@ -401,6 +401,7 @@ func TestNetemChecks(t *testing.T) {
 		{"other UA", strings.Replace(cal, `"ua-b"`, `"ua-a"`, 1), reads(1250, 0), `netem delayed the media to ["ua-a"], but the run's injections cut the directions to ["ua-b"]`},
 		{"both UAs", strings.Replace(cal, `}]`, `},{"tap":"lm-ua-1","ua":"ua-a"}]`, 1), reads(1250, 0), `netem delayed the media to ["ua-a" "ua-b"]`},
 		{"no reads", cal, "[]", "lm-ua-2: no calibrated read"},
+		{"no record", cal, "", "execution/netem: open ./lab/netem/tc-qdisc.json: no such file"},
 		{"two tries set aside", cal, reads(1410, 0), ""},
 		{"two tries set aside, one more", cal, reads(1411, 0), "netem sent 1161 datagrams after the calibration, dropped 0 and held 0, and the run's captures of the tap have 1160"},
 	} {
@@ -411,7 +412,9 @@ func TestNetemChecks(t *testing.T) {
 		}
 		writeFile(t, filepath.Join(dir, "call.json"), `{"caller":"ua-a","callee":"ua-b","duration":"20s"}`)
 		writeFile(t, filepath.Join(dir, netemCalibrationFile), tc.cal)
-		writeFile(t, filepath.Join(dir, tcQdiscFile), tc.reads)
+		if tc.reads != "" {
+			writeFile(t, filepath.Join(dir, tcQdiscFile), tc.reads)
+		}
 		got := fmt.Sprint(netemChecks(dir, r))
 		if tc.why == "" && got != "[]" || tc.why != "" && !strings.Contains(got, "execution/netem: ") || !strings.Contains(got, tc.why) {
 			t.Errorf("%s: %s, want %q", tc.name, got, tc.why)
