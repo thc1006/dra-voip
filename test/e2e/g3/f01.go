@@ -40,8 +40,8 @@ import (
 // Killed is what F01's run saw: the calls of ua-a through relay-1, which
 // is relay-a, and of ua-c through relay-2, which is relay-b, with their
 // capture; the marks before and after the kill of relay-a's RTPengine;
-// the RTPengine PIDs found in relay-a; the event record of their node;
-// the blocks of relay-a and relay-b; each version of relay-a's
+// the RTPengine PIDs found in relay-a; the event record of their node, and
+// in Unread why it may lack events; the blocks of relay-a and relay-b; each version of relay-a's
 // namespace's Pods from before the calls (Whole when the watch ran
 // throughout); and at the end, the end reason of relay-a's RelayEpoch
 // and the BlockQuarantines.
@@ -51,6 +51,7 @@ type Killed struct {
 	Marks          map[string]time.Time
 	RTPengines     int
 	Record         []events.Event
+	Unread         error
 	BlockA, BlockB string
 	Pods           []corev1.Pod
 	Whole          bool
@@ -181,6 +182,9 @@ func OtherCall(k Killed) g1.Observation {
 			fails = append(fails, fmt.Sprintf("relay-b's block %s went from %s to %s after the kill", d.Block, d.From, d.To))
 		}
 	}
+	if k.Unread != nil {
+		voids = append(voids, "the node's log was not read whole: "+k.Unread.Error())
+	}
 	return g1.NewObservation("f01-other-call", fails, voids)
 }
 
@@ -224,7 +228,8 @@ var endOf = map[string][2]string{"Starting": {"Cleaning", "RelayEnded"}, "Servin
 
 // BlockEnd judges f01-block-end: relay-a's block left the state it had at
 // the kill for the state endOf gives, its RelayEpoch ended with that
-// reason, and a Serving block got a BlockQuarantine of that reason.
+// reason, and a Serving block got a BlockQuarantine of that reason. It is
+// void when the part of the log that was not read may have the move.
 func BlockEnd(k Killed) g1.Observation {
 	var fails, voids []string
 	var state, from, to string
@@ -240,6 +245,8 @@ func BlockEnd(k Killed) g1.Observation {
 	}
 	want, ok := endOf[state]
 	switch {
+	case k.Unread != nil && from != state:
+		return g1.NewObservation("f01-block-end", nil, []string{fmt.Sprintf("the record does not show how relay-a's block %s left %q after the kill: %v", k.BlockA, state, k.Unread)})
 	case !ok:
 		voids = append(voids, fmt.Sprintf("relay-a's block %s was %q at the kill, not Starting or Serving", k.BlockA, state))
 	case from != state || to != want[0]:
@@ -296,9 +303,7 @@ func F01(dir string) ([]g1.Observation, error) {
 	if err != nil {
 		return nil, err
 	}
-	if k.Record, err = g1.ReadEvents(bytes.NewReader(log)); err != nil {
-		return nil, err
-	}
+	k.Record, k.Unread = g1.ReadEvents(bytes.NewReader(log))
 	if k.Pods, err = g1.Watched[corev1.Pod](filepath.Join(dir, "pods-watch.json")); err != nil {
 		return nil, err
 	}
