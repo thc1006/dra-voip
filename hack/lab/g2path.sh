@@ -38,8 +38,9 @@
 # build's. With bin/g0run in STAGE, g0run lab m01 -g2 places the call, as
 # a G0b smoke run, in place of path lab-call, or with G0RUN_VARIANT lab
 # variant with its words and -seed with the blocks' seed, as that item's
-# run; for X01 Kamailio forks the call to ua-b also to ua-d, and for N01
-# ua-a is behind a NAT on ua-1 and Kamailio adds its alias. OUT gets what
+# run; for X01 Kamailio forks the call to ua-b also to ua-d, for N01 ua-a
+# is behind a NAT on ua-1 and Kamailio adds its alias, and for M15-P2
+# Kamailio relays UPDATEs without SDP. OUT gets what
 # path judge reads, the other relay's journal as ng-RELAY.journal,
 # Kamailio's Pod after the call, verdict.txt and run.json, whose purpose
 # is G0RUN_VARIANT's, or check, and which for M20 has the relay of each try
@@ -177,8 +178,11 @@ fork=()
 [[ " ${G0RUN_VARIANT:-} " != *" -case X01 "* ]] || fork=(--set kamailio.fork=true)
 nat=()
 [[ " ${G0RUN_VARIANT:-} " != *" -case N01 "* ]] || nat=(--set kamailio.natAlias=true)
+# M15-P2's UAs refresh the session by UPDATE.
+refresh=()
+[[ " ${G0RUN_VARIANT:-} " != *" -case M15-P2 "* ]] || refresh=(--set kamailio.updateRefresh=true)
 # shellcheck disable=SC2153 # images.env sets NODE
-g2_chart "$NODE" "${fork[@]}" "${nat[@]}"
+g2_chart "$NODE" "${fork[@]}" "${nat[@]}" "${refresh[@]}"
 g2_kamailio
 if ((${#fork[@]})); then
   kam=(k exec -n kamailio deploy/kamailio -c kamailio -- kamcmd)
@@ -296,6 +300,7 @@ judge=(judge)
 [[ -z $stopped ]] || judge=(judge -stopped)
 # M20's port-block drops ua-a's media, so ua-b does not hear it.
 [[ " ${G0RUN_VARIANT:-} " != *" -case M20 "* || " ${G0RUN_VARIANT:-} " != *" -variant port-block "* ]] || judge=(judge -blocked)
+((${#refresh[@]} == 0)) || judge=(judge -refreshed)
 # In X01's variant second ua-d answers the forked call; ua-b only rings.
 [[ " ${G0RUN_VARIANT:-} " != *" -case X01 "* || " ${G0RUN_VARIANT:-} " != *" -variant second "* ]] || judge=(judge -callee ua-d)
 "$stage/bin/path" "${judge[@]}" "$out" >"$out/verdict.txt" || rc=$?
