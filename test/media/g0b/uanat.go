@@ -34,7 +34,11 @@ import (
 // startNAT puts ua-a's namespace behind a NAT on its VM and keeps the
 // NAT's state before any datagram.
 func (o labOps) startNAT(ctx context.Context, rc RunContext) error {
-	if err := labctl.UANatUp(ctx, o.d.env()); err != nil {
+	n, inner, err := rc.Item.behind(o.d.Topology, "ua-a")
+	if err != nil {
+		return err
+	}
+	if err := labctl.UANatUp(ctx, o.d.env(), n, inner.IP); err != nil {
 		return err
 	}
 	return o.saveNAT(ctx, rc, "setup")
@@ -74,16 +78,17 @@ func (o labOps) saveNAT(ctx context.Context, rc RunContext, when string) error {
 	return errors.Join(errs...)
 }
 
-// natChecks says why the N01 run r in dir did not run behind the NAT it
-// names: no datagram of ua-a crossed it, or it did not keep a port.
+// natChecks says why the run r in dir did not run behind its item's NAT:
+// no datagram of ua-a crossed it, or it mapped a port as its mode does not.
 func natChecks(dir string, r runjson.Run) []runjson.Reason {
-	if !itemOf(r).behindNAT() {
+	it := itemOf(r)
+	if !it.behindNAT() {
 		return nil
 	}
 	why := func(format string, a ...any) runjson.Reason {
 		return runjson.Reason("execution/nat: " + fmt.Sprintf(format, a...))
 	}
-	n, _, err := nat.Behind(topology.G0b(), "ua-a", nat.Preserve)
+	n, _, err := it.behind(topology.G0b(), "ua-a")
 	inPCAP, _, _, _ := natFiles(dir)
 	inside, _, ierr := capture.ReadUDP(inPCAP)
 	bridge, _, _, _ := captureFiles(dir, lab.MediaBridge)

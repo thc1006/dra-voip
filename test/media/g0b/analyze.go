@@ -30,7 +30,6 @@ import (
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/judge"
 	"github.com/thc1006/dra-voip/test/media/lab"
-	"github.com/thc1006/dra-voip/test/media/nat"
 	"github.com/thc1006/dra-voip/test/media/offline"
 	"github.com/thc1006/dra-voip/test/media/oracle"
 	"github.com/thc1006/dra-voip/test/media/runjson"
@@ -139,8 +138,8 @@ func readTopology(path string, v any) (bool, error) {
 // topology its VM's tap. The bridge is for M01's smoke check only. In
 // the items whose relay-1 advertises a wrong address, that address is
 // relay-1's, as G0a's analysis has it. In X01, Fork is the UA that only
-// rang. In N01 the taps are read through the NAT: ua-a is at its address
-// inside, and still seen at its VM's tap, on the lab host's clock.
+// rang. In N01 and N02 the taps are read through the NAT: ua-a is at its
+// address inside, and still seen at its VM's tap, on the lab host's clock.
 func AnalysisInput(dir string, it baseline.Item, o oracle.Params) (offline.Input, error) {
 	l := lab.G0b()
 	item := &Item{Item: it}
@@ -172,11 +171,11 @@ func AnalysisInput(dir string, it baseline.Item, o oracle.Params) (offline.Input
 	if cerr == nil {
 		_, in.Fork = item.judged(c)
 		if item.behindNAT() {
-			inner, n, err := g0a.NATTopology(t, c.Caller, nat.Preserve)
+			n, inner, err := item.behind(t, c.Caller)
 			if err != nil {
 				return offline.Input{}, err
 			}
-			in.Topology, in.NAT = inner, &n
+			in.Topology, in.NAT = g0a.WithUA(t, inner), &n
 		}
 	}
 	cp, _ := l.HostOf("kamailio")

@@ -167,7 +167,7 @@ func Evidence(s Session, d Deps, rc RunContext, c g0a.Call) (runjson.Run, error)
 		jc, _ := s.Item.judged(c)
 		var n *nat.NAT
 		if s.Item.behindNAT() {
-			if t, n, err = natCapture(&r, rc.Dir, d.Lab, t, jc); err != nil {
+			if t, n, err = natCapture(&r, rc.Dir, d.Lab, s.Item, t, jc); err != nil {
 				return r, err
 			}
 		}
@@ -363,14 +363,14 @@ func captureRecord(file string) (cr g0a.CaptureRecord, ok bool, err error) {
 	return cr, err == nil, err
 }
 
-// natCapture adds to r the capture inside the NAT, if the run in dir has
-// one, and returns t with c's caller at its address inside, and the NAT.
-func natCapture(r *runjson.Run, dir string, l lab.Lab, t topology.Topology, c g0a.Call) (topology.Topology, *nat.NAT, error) {
+// natCapture adds to r the capture inside the NAT of it, if the run in dir
+// has one, and returns t with c's caller at its address inside, and the NAT.
+func natCapture(r *runjson.Run, dir string, l lab.Lab, it *Item, t topology.Topology, c g0a.Call) (topology.Topology, *nat.NAT, error) {
 	vm, err := l.HostOf(c.Caller)
 	if err != nil {
 		return t, nil, err
 	}
-	in, n, err := g0a.NATTopology(t, c.Caller, nat.Preserve)
+	n, inner, err := it.behind(t, c.Caller)
 	if err != nil {
 		return t, nil, err
 	}
@@ -381,7 +381,7 @@ func natCapture(r *runjson.Run, dir string, l lab.Lab, t topology.Topology, c g0
 			r.Captures = append(r.Captures, *cp)
 		}
 	}
-	return in, &n, err
+	return g0a.WithUA(t, inner), &n, err
 }
 
 // vmCapture is the capture cr with files f on lab VM vm, nil if it left

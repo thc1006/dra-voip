@@ -42,7 +42,10 @@ import (
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
-var n01 = &Item{Item: baseline.Item{CaseID: "N01", Variant: "preserve"}}
+var (
+	n01 = &Item{Item: baseline.Item{CaseID: "N01", Variant: "preserve"}}
+	n02 = &Item{Item: baseline.Item{CaseID: "N02", Variant: "rewrite"}}
+)
 
 // The NAT is up before the captures start and its state is kept once the
 // call has ended; a NAT that does not start stops the run.
@@ -98,6 +101,10 @@ func TestStartNAT(t *testing.T) {
 	rc := RunContext{RunID: testRunID, Dir: t.TempDir(), Item: n01}
 	if err := (labOps{d}).startNAT(t.Context(), rc); err != nil || !up {
 		t.Fatalf("startNAT: %v, namespace %v", err, up)
+	}
+	if err := (labOps{d}).startNAT(t.Context(), RunContext{Dir: t.TempDir(), Item: n02}); err != nil ||
+		!strings.Contains(strings.Join(f.calls, "\n"), "snat to 10.77.0.21:40000-40999") {
+		t.Errorf("startNAT of N02: %v, commands %q; want a NAT that rewrites the port", err, f.calls)
 	}
 	for name, want := range map[string]string{"ruleset-setup.txt": "table ip dravoip_nat {\n}\n", "conntrack-setup.txt": flow} {
 		if b, err := os.ReadFile(filepath.Join(rc.Dir, "nat", name)); err != nil || string(b) != want {
@@ -161,7 +168,7 @@ func natRunDir(t *testing.T) string {
 func TestNATCapture(t *testing.T) {
 	dir := natRunDir(t)
 	var r runjson.Run
-	in, n, err := natCapture(&r, dir, lab.G0b(), g2Topology(), m01)
+	in, n, err := natCapture(&r, dir, lab.G0b(), n01, g2Topology(), m01)
 	if err != nil || len(r.Captures) != 1 {
 		t.Fatalf("natCapture: %v, captures %+v", err, r.Captures)
 	}
