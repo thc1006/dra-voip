@@ -27,13 +27,15 @@
 # capture/bridge.pcap, the NG alone in capture/ng.pcap, and the UAs'
 # packets on the relay's interface, in the network namespace its Pod
 # shares with its node, in capture/relay.pcap. Meanwhile host.tsv gets
-# the host's CPU pressure (some avg10) and load1 every second. Evidence
-# has the name .part until the command that wrote it succeeded. For M13
-# the driver queries the call's relay at 25 s through sipcase query.
-# Then it keeps the relay's journal, the cluster's objects and logs, and
-# sipcase judge's observations in verdict.txt, and exits 1 unless the
-# UAs met every step and all hold, or for m13-slow-refusal unless the
-# run could be judged. The capture runs through podman unshare, so
+# the host's CPU pressure (some avg10) and load1 every second, and
+# capture/cgroup.tsv the CPU pressure totals of the host, the relay's
+# container and its node, and their cpu.stat, every 100 ms. Evidence has
+# the name .part until the command that wrote it succeeded. For M13 the
+# driver queries the call's relay at 25 s through sipcase query. Then it
+# keeps the relay's journal, the cluster's objects and logs, and sipcase
+# judge's observations in verdict.txt, and exits 1 unless the UAs met
+# every step and all hold, or for m13-slow-refusal unless the run could
+# be judged. The capture runs through podman unshare, so
 # CONTAINER_RUNTIME must be podman.
 
 set -o errexit -o nounset -o pipefail
@@ -47,6 +49,9 @@ ng13-refused) kase=ng13 a=ng13-refused-ua-a.json b= ;;
   ;;
 esac
 DRAVOIP_DEMO_CLUSTER=${DRAVOIP_DEMO_CLUSTER:-dravoip-g1-g2-sipcase}
+# The cgroup mount; set before lib.sh, so that sipcase_test.sh's fake one
+# can move it.
+cgroupfs=/sys/fs/cgroup
 # shellcheck source=test/e2e/g2/lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 [[ ! -e $out/scripts ]] || fail "$out holds an earlier run"
@@ -112,6 +117,43 @@ sample() {
     read -r load _ </proc/loadavg
     printf '%s\t%s\t%s\n' "$(date +%s.%N)" "${psi#avg10=}" "$load"
     sleep 1
+  done
+}
+
+# pressure FILE prints the some and full totals of the PSI file FILE.
+pressure() {
+  local _ total
+  while read -r _ _ _ _ total; do
+    printf '\t%s' "${total#total=}"
+  done <"$1"
+}
+
+# sample_cgroups writes the time, the host's CPU pressure totals and, for
+# the cgroups relay_cg and node_cg, their CPU pressure totals and cpu.stat
+# counters every 100 ms.
+sample_cgroups() {
+  local cg k v row
+  local -A stat
+  printf 'time\thost_some\thost_full'
+  for cg in relay node; do
+    printf '\t%s' "${cg}_some" "${cg}_full" "${cg}_usage_usec" "${cg}_nr_periods" "${cg}_nr_throttled" "${cg}_throttled_usec"
+  done
+  echo
+  while :; do
+    # One write, so that stop_samplers cannot cut a row.
+    row=$(
+      set -o errexit
+      printf '%s' "$EPOCHREALTIME"
+      pressure /proc/pressure/cpu
+      for cg in "$relay_cg" "$node_cg"; do
+        pressure "$cg/cpu.pressure"
+        stat=()
+        while read -r k v; do stat[$k]=$v; done <"$cg/cpu.stat"
+        printf '\t%s' "${stat[usage_usec]:--}" "${stat[nr_periods]:--}" "${stat[nr_throttled]:--}" "${stat[throttled_usec]:--}"
+      done
+    )
+    printf '%s\n' "$row"
+    sleep 0.1
   done
 }
 
@@ -208,7 +250,13 @@ capture ng "udp and host $cp_ip and ($gates)"
 # A relay Pod uses its node's network.
 node=$(jq -r .node "$out/relay.json")
 capture relay "udp and (host $ua_a or host $ua_b)" "$("$runtime" inspect --format '{{.State.Pid}}' "$node")"
+node_cg=$cgroupfs$("$runtime" inspect --format '{{.State.CgroupPath}}' "$node")
+read -r relay_ns relay_pod <<<"${relays[0]}"
+ctr=$("${kubectl[@]}" get -n "$relay_ns" pod "$relay_pod" -o jsonpath='{.status.containerStatuses[?(@.name=="relay")].containerID}')
+relay_cg=$(find "$node_cg" -type d -name "*${ctr#*://}*" -print -quit 2>/dev/null) || true
+[[ -n ${ctr#*://} && -n $relay_cg ]] || fail "the relay's container ($ctr) has no cgroup under $node_cg"
 start_sampler "$out/host.tsv" sample
+start_sampler "$out/capture/cgroup.tsv" sample_cgroups
 
 step "the call"
 # A pjsua container left on the network would take the UAs' addresses.
