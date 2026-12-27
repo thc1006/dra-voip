@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -34,16 +35,19 @@ import (
 
 // SharedRelay is one of M03's two relays on one worker: its Pod and
 // claim, its block and the block's local address, the processes of its
-// container listed before and after the scans, RTPengine's argv, and why
-// its gate's journal has no ok reply to its offer, if it has none.
+// container listed before and after the scans, the listings that are not
+// whole, RTPengine's argv, and its offer: why nothing shows whether the
+// gate replied ok, or that it did not.
 type SharedRelay struct {
 	Pod           corev1.Pod
 	Claim         resourceapi.ResourceClaim
 	Block         v1alpha1.BlockEntry
 	LocalIP       string
 	Before, After []Process
+	Unlisted      []string
 	Argv          []string
-	NoOffer       string
+	Unknown       string
+	Refused       string
 }
 
 // Scan is a listing of a worker's sockets and the exit status of ss.
@@ -61,6 +65,9 @@ type Shared struct {
 
 // m03Scans are the scans M03 judges.
 var m03Scans = []string{"idle", "offers"}
+
+// listingEnd is the last line of a listing that m03.sh took in full.
+var listingEnd = regexp.MustCompile(`(^|\n)# at \d+ rc 0\n$`)
 
 // procs returns the processes of r listed both before and after the
 // scans, by PID: a readiness probe comes and goes in between.
@@ -147,21 +154,28 @@ func SharedPlacement(s Shared) g1.Observation {
 	return g1.NewObservation("m03-precondition", nil, voids)
 }
 
-// SharedScans judges m03-scan: each scan ran, saw each relay's
-// RTPengine, and with the offers open its media sockets; each relay ran
-// one voip-relay and one RTPengine throughout.
+// SharedScans judges m03-scan: each relay ran one voip-relay and one
+// RTPengine throughout and replied ok to its offer, and each scan shows
+// its RTPengine's sockets, with the offers open those of media too. It is
+// void when an offer was not sent, a scan failed or names no holder of a
+// socket, or a listing, a journal or an argv was not read.
 func SharedScans(s Shared) g1.Observation {
-	var voids []string
+	var fails, voids []string
 	for _, r := range s.Relays {
 		var comms []string
 		for _, c := range r.procs() {
 			comms = append(comms, c)
 		}
-		if slices.Sort(comms); !slices.Equal(comms, []string{"rtpengine", "voip-relay"}) {
-			voids = append(voids, fmt.Sprintf("%s ran %q before and after the scans, not one rtpengine and one voip-relay", r.Pod.Name, comms))
+		if len(r.Unlisted) > 0 {
+			voids = append(voids, r.Unlisted...)
+		} else if slices.Sort(comms); !slices.Equal(comms, []string{"rtpengine", "voip-relay"}) {
+			fails = append(fails, fmt.Sprintf("%s ran %q before and after the scans, not one rtpengine and one voip-relay", r.Pod.Name, comms))
 		}
-		if r.NoOffer != "" {
-			voids = append(voids, fmt.Sprintf("%s's offer: %s", r.Pod.Name, r.NoOffer))
+		if r.Unknown != "" {
+			voids = append(voids, fmt.Sprintf("%s's offer: %s", r.Pod.Name, r.Unknown))
+		}
+		if r.Refused != "" {
+			fails = append(fails, fmt.Sprintf("%s's offer: %s", r.Pod.Name, r.Refused))
 		}
 		if len(r.Argv) < 2 {
 			voids = append(voids, fmt.Sprintf("no argv of %s's rtpengine", r.Pod.Name))
@@ -173,27 +187,38 @@ func SharedScans(s Shared) g1.Observation {
 			voids = append(voids, fmt.Sprintf("scan %s did not run or ss exited %d", name, sc.RC))
 			continue
 		}
+		if !slices.ContainsFunc(sc.Sockets, func(k Socket) bool { return len(k.Holders) > 0 }) {
+			voids = append(voids, fmt.Sprintf("scan %s names no holder of a socket", name))
+			continue
+		}
 		for _, r := range s.Relays {
 			held := r.held(sc, "rtpengine")
-			if len(held) == 0 {
-				voids = append(voids, fmt.Sprintf("scan %s shows no socket of %s's rtpengine", name, r.Pod.Name))
+			if len(held) == 0 && len(r.Unlisted) == 0 {
+				fails = append(fails, fmt.Sprintf("scan %s shows no socket of %s's rtpengine", name, r.Pod.Name))
 			}
-			if name == "offers" && !slices.ContainsFunc(held, r.inMedia) {
-				voids = append(voids, fmt.Sprintf("scan offers shows no media socket of %s", r.Pod.Name))
+			if name == "offers" && r.Unknown == "" && len(r.Unlisted) == 0 && !slices.ContainsFunc(held, r.inMedia) {
+				fails = append(fails, fmt.Sprintf("scan offers shows no media socket of %s", r.Pod.Name))
 			}
 		}
 	}
-	return g1.NewObservation("m03-scan", nil, voids)
+	return g1.NewObservation("m03-scan", fails, voids)
 }
 
 // SharedConfig judges m03-config: the blocks' gates, backends and media
-// ports do not overlap, and each RTPengine runs with the argv of its
-// block, which names no config file and no listener but its backend.
+// ports do not overlap, and each RTPengine runs with exactly the argv of
+// its block, which names no config file and no listener but its backend.
 func SharedConfig(s Shared) g1.Observation {
 	var fails []string
 	a, b := s.Relays[0].Block, s.Relays[1].Block
-	if a.GateIngress == b.GateIngress || a.RelayBackend.Port == b.RelayBackend.Port ||
-		s.Relays[0].LocalIP == s.Relays[1].LocalIP && a.MediaFirst <= b.MediaLast && b.MediaFirst <= a.MediaLast {
+	overlap := a.GateIngress == b.GateIngress || a.RelayBackend.Port == b.RelayBackend.Port ||
+		s.Relays[0].LocalIP == s.Relays[1].LocalIP && a.MediaFirst <= b.MediaLast && b.MediaFirst <= a.MediaLast
+	for i, r := range s.Relays {
+		g, o := r.Block.GateIngress, s.Relays[1-i]
+		if g.BindIP == o.LocalIP && int64(g.Port) >= o.Block.MediaFirst && int64(g.Port) <= o.Block.MediaLast {
+			overlap = true
+		}
+	}
+	if overlap {
 		fails = append(fails, fmt.Sprintf("blocks %s and %s overlap: %+v, %+v", a.Name, b.Name, a, b))
 	}
 	for _, r := range s.Relays {
@@ -201,18 +226,12 @@ func SharedConfig(s Shared) g1.Observation {
 		if len(r.Argv) < 2 {
 			continue
 		}
-		want := []string{"--config-file=none", "--interface=" + r.LocalIP + "!" + r.Block.AdvertisedIP,
+		want := []string{"--config-file=none", "--foreground", "--log-stderr", "--table=-1",
+			"--interface=" + r.LocalIP + "!" + r.Block.AdvertisedIP,
 			fmt.Sprintf("--port-min=%d", r.Block.MediaFirst), fmt.Sprintf("--port-max=%d", r.Block.MediaLast),
 			fmt.Sprintf("--listen-tcp-ng=127.0.0.1:%d", r.Block.RelayBackend.Port)}
-		for _, w := range want {
-			if !slices.Contains(r.Argv, w) {
-				fails = append(fails, fmt.Sprintf("%s's rtpengine runs %q, without %s", r.Pod.Name, r.Argv, w))
-			}
-		}
-		for _, arg := range r.Argv {
-			if strings.HasPrefix(arg, "--listen-") && arg != want[4] || strings.HasPrefix(arg, "--config-file") && arg != want[0] {
-				fails = append(fails, fmt.Sprintf("%s's rtpengine runs with %s", r.Pod.Name, arg))
-			}
+		if !slices.Equal(r.Argv[1:], want) {
+			fails = append(fails, fmt.Sprintf("%s's rtpengine runs %q, want %q", r.Pod.Name, r.Argv[1:], want))
 		}
 	}
 	return g1.NewObservation("m03-config", fails, nil)
@@ -294,19 +313,27 @@ func readShared(dir string) (Shared, error) {
 				}
 			}
 		}
-		var err error
-		if r.Before, _, err = readSamples(filepath.Join(dir, "procs-"+name+"-before.txt")); err != nil {
-			return s, err
-		}
-		if r.After, _, err = readSamples(filepath.Join(dir, "procs-"+name+"-after.txt")); err != nil {
-			return s, err
+		for i, when := range []string{"before", "after"} {
+			ps := []*[]Process{&r.Before, &r.After}[i]
+			file := "procs-" + name + "-" + when + ".txt"
+			b, err := os.ReadFile(filepath.Join(dir, file))
+			if err != nil {
+				return s, err
+			}
+			if !listingEnd.Match(b) {
+				r.Unlisted = append(r.Unlisted, file+" does not end with an exit status of 0")
+				continue
+			}
+			if *ps, _, err = readSamples(filepath.Join(dir, file)); err != nil {
+				return s, err
+			}
 		}
 		b, err := os.ReadFile(filepath.Join(dir, "cmdline-"+name))
 		if err != nil {
 			return s, err
 		}
 		r.Argv = strings.Split(strings.TrimSuffix(string(b), "\x00"), "\x00")
-		r.NoOffer = offered(filepath.Join(dir, "ng-"+name+".journal"), offers[name].OfferID, offers[name].Unsent)
+		r.Unknown, r.Refused = offered(filepath.Join(dir, "ng-"+name+".journal"), offers[name].OfferID, offers[name].Unsent)
 	}
 	for _, name := range m03Scans {
 		b, err := os.ReadFile(filepath.Join(dir, "sockets-"+name+".txt"))
@@ -326,18 +353,19 @@ func readShared(dir string) (Shared, error) {
 	return s, nil
 }
 
-// offered returns why the journal at file does not show an ok reply to
-// request id, or unsent when the driver could not send it.
-func offered(file, id, unsent string) string {
+// offered returns why nothing shows whether the gate replied ok to request
+// id, unsent when the driver could not send it, or that the journal at
+// file has no such reply.
+func offered(file, id, unsent string) (unknown, refused string) {
 	if unsent != "" {
-		return "not sent: " + unsent
+		return "not sent: " + unsent, ""
 	}
 	recs, why := wholeJournal(file)
 	if why != "" {
-		return why
+		return why, ""
 	}
 	if !slices.ContainsFunc(recs, func(r journal.Record) bool { return r.Kind == journal.Reply && r.ID == id && r.Result == "ok" }) {
-		return fmt.Sprintf("the journal has no ok reply to %s", id)
+		return "", fmt.Sprintf("sent, but the journal has no ok reply to %s", id)
 	}
-	return ""
+	return "", ""
 }
