@@ -1,0 +1,182 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g2
+
+import (
+	"fmt"
+	"net/netip"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/thc1006/dra-voip/test/e2e/g1"
+	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/sipua"
+)
+
+// refreshFor is how long M15-P2's call lasts at least.
+const refreshFor = 10 * time.Minute
+
+// refresh is the kind of M15-P2's observation.
+const refresh = "m15-session-refresh"
+
+// sessionRefresh judges M15-P2's m15-session-refresh on the hops of a call,
+// the caller's first, read with st. Each INVITE and UPDATE of a UA reaches
+// the other UA and gets a 2xx, both with the session timers as they were
+// sent, and a UA ends the call, not Kamailio. It is void for voids, when
+// the capture may have missed a message, and when the UAs agreed on no
+// interval, did not refresh by UPDATE within each one, or ended the call
+// before refreshFor.
+func sessionRefresh(hops [2]sipHop, st capture.Stats, voids []string) g1.Observation {
+	voids = append(voids, lost(st)...)
+	var fails []string
+	// What is not in the capture is a failure only if the capture is whole.
+	whole := len(voids) == 0
+	absent := func(format string, args ...any) {
+		if whole {
+			fails = append(fails, fmt.Sprintf(format, args...))
+		}
+	}
+	void := func(format string, args ...any) { voids = append(voids, fmt.Sprintf(format, args...)) }
+
+	var sent []txn
+	txns := [2][]txn{transactions(hops[0]), transactions(hops[1])}
+	var bye txn
+	for _, ts := range txns {
+		for _, t := range ts {
+			switch {
+			case t.method() == "BYE" && (bye.at.IsZero() || t.at.Before(bye.at)):
+				bye = t
+			case t.method() != "BYE" && t.fromUA:
+				sent = append(sent, t)
+			}
+		}
+	}
+	slices.SortStableFunc(sent, func(a, b txn) int { return a.at.Compare(b.at) })
+
+	var first, last time.Time
+	var interval time.Duration
+	for _, t := range sent {
+		p := relayed(t, hops, txns)
+		switch code := t.code(); {
+		case code == "":
+			absent("%s got no final response", t)
+			continue
+		case code[0] != '2':
+			fails = append(fails, fmt.Sprintf("%s got %q", t, t.resp.Start))
+			continue
+		case p.code() == "":
+			absent("%s got %q, but the other UA did not answer it", t, t.resp.Start)
+			continue
+		}
+		for _, m := range [][2]sipua.Msg{{t.req, p.req}, {p.resp, t.resp}} {
+			if in, out := timers(m[0]), timers(m[1]); !slices.Equal(in, out) {
+				fails = append(fails, fmt.Sprintf("Kamailio got %q of %s with %v and sent it with %v", m[0].Start, t, in, out))
+			}
+		}
+		if first.IsZero() {
+			first, last, interval = t.answered, t.answered, expires(t.resp)
+			continue
+		}
+		if t.method() != "UPDATE" {
+			void("%s is not a refresh by UPDATE", t)
+		}
+		if gap := t.answered.Sub(last); interval > 0 && gap > interval {
+			void("%s came %v after the refresh before it, over the interval of %v", t, gap, interval)
+		}
+		last = t.answered
+	}
+	switch {
+	case first.IsZero():
+		void("no INVITE got a 2xx")
+	case interval == 0:
+		void("the UAs agreed on no session interval")
+	case bye.at.IsZero():
+		void("the capture has no BYE")
+	case !bye.fromUA:
+		absent("Kamailio ended the call %v after its 2xx", bye.at.Sub(first))
+	case bye.at.Sub(first) < refreshFor:
+		void("%s ended the call after %v, under %v: %q", bye.ua, bye.at.Sub(first), refreshFor, bye.req.All("reason"))
+	case bye.at.Sub(last) > interval:
+		void("no refresh in the last %v of the call, over the interval of %v", bye.at.Sub(last), interval)
+	}
+	return g1.NewObservation(refresh, fails, voids)
+}
+
+// txn is an INVITE, UPDATE or BYE on a hop with its final response, if any.
+type txn struct {
+	ua           netip.AddrPort // the hop's
+	fromUA       bool           // not from Kamailio
+	req, resp    sipua.Msg
+	at, answered time.Time
+}
+
+func (t txn) String() string {
+	return fmt.Sprintf("%s (CSeq %s) from %s at %s", t.method(), t.req.Get("cseq"), t.ua, t.at.UTC().Format(time.TimeOnly))
+}
+
+func (t txn) method() string {
+	m, _, _ := strings.Cut(t.req.Start, " ")
+	return m
+}
+
+// code is the status code of t's final response, or "".
+func (t txn) code() string {
+	if f := strings.Fields(t.resp.Start); len(f) > 1 {
+		return f[1]
+	}
+	return ""
+}
+
+// transactions returns the INVITEs, UPDATEs and BYEs of h, each once, with
+// the first final response to each.
+func transactions(h sipHop) []txn {
+	var out []txn
+	for i, m := range h.msgs {
+		fromUA, isResp := h.from[i] == h.ua, strings.HasPrefix(m.Start, "SIP/2.0 ")
+		j := slices.IndexFunc(out, func(t txn) bool { return t.req.Get("cseq") == m.Get("cseq") && t.fromUA == (fromUA != isResp) })
+		t := txn{ua: h.ua, fromUA: fromUA, req: m, at: h.at[i]}
+		switch {
+		case !isResp && j < 0 && slices.Contains([]string{"INVITE", "UPDATE", "BYE"}, t.method()):
+			out = append(out, t)
+		case isResp && j >= 0 && out[j].code() == "" && !strings.HasPrefix(m.Start, "SIP/2.0 1"):
+			out[j].resp, out[j].answered = m, h.at[i]
+		}
+	}
+	return out
+}
+
+// relayed returns t, a UA's, as Kamailio sent it to the other UA, or none.
+func relayed(t txn, hops [2]sipHop, txns [2][]txn) txn {
+	other := txns[0]
+	if t.ua == hops[0].ua {
+		other = txns[1]
+	}
+	i := slices.IndexFunc(other, func(p txn) bool { return !p.fromUA && p.req.Get("cseq") == t.req.Get("cseq") })
+	if i < 0 {
+		return txn{}
+	}
+	return other[i]
+}
+
+// expires is the session interval that m, a 2xx, agrees on, or 0.
+func expires(m sipua.Msg) time.Duration {
+	v, _, _ := strings.Cut(m.Get("session-expires"), ";")
+	n, _ := strconv.Atoi(strings.TrimSpace(v))
+	return time.Duration(n) * time.Second
+}
