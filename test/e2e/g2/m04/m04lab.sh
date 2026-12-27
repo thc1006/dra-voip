@@ -34,7 +34,11 @@
 # at ua-d's. After call A, ua-a calls ua-b for 15 s, at most eight times, until
 # relay-3 carries a call. OUT gets what m04 judge reads, verdict.txt and
 # run.json, which has M04_PURPOSE, check unless set to formal, as its
-# purpose. STAGE is g2stage.sh's. Each SIPp gets M04_STOP_SECONDS, 150
+# purpose. A formal run places its calls as attempt M04_ATTEMPT of series
+# M04_SERIES, each 1 unless set, of the plan M04_PLAN, with a netem delay of
+# 150 ms and a jitter of 70 ms, and has them judged by the oracle M04_ORACLE.
+# A check with M04_ORACLE has it judge the calls, too, without netem.
+# STAGE is g2stage.sh's. Each SIPp gets M04_STOP_SECONDS, 150
 # unless set, to end, and is then removed. A run that stops early waits
 # as long for call A to stop, then kills it, writes stopped.json with the
 # reason and is judged on what OUT has, unless the lab was locked, not
@@ -70,10 +74,23 @@ load=${M04_LOAD:-}
   echo "m04lab.sh: M04_STOP_SECONDS $stop is not a positive integer" >&2
   exit 2
 }
-[[ $purpose == check || $purpose == formal ]] || {
+oracle=${M04_ORACLE:-} call=()
+[[ -z $oracle ]] || call=(-case M01 -purpose check -oracle "$oracle" -seed "$seed")
+case $purpose in
+check) ;;
+formal)
+  [[ -s $oracle && -s ${M04_PLAN:-} ]] || {
+    echo "m04lab.sh: a formal run needs the files M04_ORACLE and M04_PLAN" >&2
+    exit 2
+  }
+  call=(-case M04 -variant "$variant" -purpose formal -oracle "$oracle" -seed "$seed" -plan "$M04_PLAN"
+    -series "${M04_SERIES:-1}" -attempt "${M04_ATTEMPT:-1}" -netem-delay-ms 150 -netem-jitter-ms 70)
+  ;;
+*)
   echo "m04lab.sh: M04_PURPOSE $purpose is not check or formal" >&2
   exit 2
-}
+  ;;
+esac
 stage=$(realpath -e "$1") out=$2
 for b in m04 dra-voip-plan g0run nftrules; do
   [[ -x $stage/bin/$b ]] || {
@@ -221,6 +238,7 @@ evidence() {
     k get "$c" -o json >"$out/$c.json"
   done
   k get pods -A -o wide >"$out/summary/pods.txt"
+  k get pods -n kamailio -l app.kubernetes.io/name=kamailio -o json | jq '.items[0]' >"$out/kamailio-pod-at-call.json"
   k get nodes -o json >"$out/nodes.json"
   k get relays -n voip-ns1 -o json >"$out/relays.json"
   k get pods -n voip-ns1 -o json >"$out/pods.json"
@@ -298,8 +316,8 @@ finish() {
 }
 
 echo "$variant" >"$out/variant.txt"
-jq -n --arg seed "$seed" --arg commit "$(cat "$stage/commit")" --arg purpose "$purpose" --arg variant "$variant" \
-  '{case: "M04", $variant, purpose: $purpose, judge: "m04 judge", seed: ($seed | tonumber), commit: $commit}' >"$out/run.json"
+jq -n --arg seed "$seed" --arg commit "$(cat "$stage/commit")" --arg purpose "$purpose" --arg variant "$variant" --arg oracle "$oracle" \
+  '{case: "M04", $variant, purpose: $purpose, oracle: ($oracle != ""), judge: "m04 judge", seed: ($seed | tonumber), commit: $commit}' >"$out/run.json"
 labctl=$state/bin/current/labctl
 # The relay whose record gets the block, its namespace, its node and that
 # node's address.
@@ -368,7 +386,7 @@ samplers+=("$!")
 # Call A's g2_call and g0run get a process group of their own, which
 # finish stops.
 set -m
-g2_call call-a "${a_seconds}s" </dev/null &
+g2_call call-a "${a_seconds}s" "${call[@]}" </dev/null &
 call_a=$!
 set +m
 wait_for 180 'carried voip-ns1 relay-1' || { log "relay-1 carried no media of call A"; exit 1; }
@@ -418,7 +436,7 @@ stop_samplers
 # other pair beside a call, so they come after call A.
 log "the new calls"
 for i in {1..8}; do
-  g2_call "call-n$i" 15s
+  g2_call "call-n$i" 15s "${call[@]}"
   if carried "$tn" relay-3; then break; fi
 done
 called=1
