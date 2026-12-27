@@ -39,10 +39,10 @@ import (
 // before the kill, and KilledAt on its clock. Before and After are
 // relay-1 before the faults and at the end, Claim its claim, Samples
 // every process of the container's PID namespace but an rtpengine
-// --version until SampledUntil, ListedAt what lastListed gives for them,
-// Record dra-voip-node's record from Mark, its last event before the
-// faults, and Quarantines the BlockQuarantines at the end. Cut says why
-// Record is not whole, and NoSamples why Samples is not.
+// --version until SampledUntil, ListedAt and LastPass what lastListed
+// gives for them, Record dra-voip-node's record from Mark, its last event
+// before the faults, and Quarantines the BlockQuarantines at the end. Cut
+// says why Record is not whole, and NoSamples why Samples is not.
 type Exec struct {
 	Before, After corev1.Pod
 	Claim         resourceapi.ResourceClaim
@@ -56,6 +56,7 @@ type Exec struct {
 	Samples       []Process
 	SampledUntil  time.Time
 	ListedAt      time.Time
+	LastPass      time.Time
 	Record        []events.Event
 	Mark          events.Event
 	Quarantines   []v1alpha1.BlockQuarantine
@@ -170,7 +171,7 @@ func NoChildRestart(e Exec) g1.Observation {
 	var f, v []string
 	if !e.Alive && !quarantined && !named {
 		// The samples run until f06.sh ends, just after it read the record.
-		whole := ok && e.Cut == "" && !lastEvent(e.Record).Before(e.SampledUntil.Add(-10*time.Second))
+		whole := ok && e.Cut == "" && e.LastPass.After(e.KilledAt) && !lastEvent(e.Record).Before(e.LastPass.Add(-10*time.Second))
 		f, v = plannedEnd(after, block, whole, e.Before, e.After)
 	}
 	if t := relayStatus(e.After).State.Terminated; t == nil {
@@ -209,15 +210,19 @@ func NoChildRestart(e Exec) g1.Observation {
 }
 
 // lastListed returns the time of the last process in file, as samples
-// wrote it, or the Unix epoch if a good pass after it lists none.
-func lastListed(file string) (time.Time, error) {
-	b, err := os.ReadFile(file)
-	var at int64
+// wrote it, or the Unix epoch if a good pass after it lists none, and the
+// time of the last pass, good or not.
+func lastListed(file string) (listed, last time.Time) {
+	b, _ := os.ReadFile(file) // readSamples reports the error.
+	var at, pass int64
 	for l := range strings.Lines(string(b)) {
-		var pass int64
+		var t int64
 		var rc int
-		if _, err := fmt.Sscanf(l, "# at %d rc %d", &pass, &rc); err == nil && rc == 0 && pass > at {
-			at = 0
+		if _, err := fmt.Sscanf(l, "# at %d rc %d", &t, &rc); err == nil {
+			pass = t
+			if rc == 0 && pass > at {
+				at = 0
+			}
 		}
 		if !strings.HasPrefix(l, "#") {
 			// readSamples reports a bad line.
@@ -228,7 +233,7 @@ func lastListed(file string) (time.Time, error) {
 			}
 		}
 	}
-	return time.Unix(0, at), err
+	return time.Unix(0, at), time.Unix(0, pass)
 }
 
 // startedAfter returns a failure for each RTPengine in samples that
@@ -291,7 +296,7 @@ func readExec(dir string) (Exec, error) {
 	if e.Samples, e.SampledUntil, err = readSamples(samples); err != nil {
 		e.NoSamples = strings.ReplaceAll(err.Error(), dir+"/", "")
 	}
-	e.ListedAt, _ = lastListed(samples)
+	e.ListedAt, e.LastPass = lastListed(samples)
 	if e.Record, err = readRecord(dir, "node-end.log"); err != nil {
 		e.Cut = "dra-voip-node's record: " + strings.ReplaceAll(err.Error(), dir+"/", "")
 	}
