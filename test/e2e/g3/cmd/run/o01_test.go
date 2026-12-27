@@ -90,7 +90,7 @@ func o01Lab(t *testing.T, variant, kubectl string, more ...string) (out, calls s
 		filepath.Join(state, "builds", "b1", "needs-revert"): `{"schema": 1, "runID": "g3-o01"}`,
 		filepath.Join(stage, "bin", "g0run"):                 o01Call,
 		filepath.Join(stage, "bin", "dra-voip-plan"):         "#!/bin/sh\necho \"dra-voip-plan $*\" >>" + calls + "\n",
-		filepath.Join(stage, "bin", "m04"):                   "#!/bin/sh\necho \"m04 $*\" >>" + calls + "\necho '{\"records\": [{\"blocks\": [{\"name\": \"b3\"}]}]}'\n",
+		filepath.Join(stage, "bin", "m04"):                   "#!/bin/sh\necho \"m04 $*\" >>" + calls + "\n[ -z \"$NO_PLAN\" ] || exit 1\necho '{\"records\": [{\"blocks\": [{\"name\": \"b3\"}]}]}'\n",
 		filepath.Join(stage, "bin", "nftrules"):              "#!/bin/sh\ncat >/dev/null\necho \"nftrules $*\" >>" + calls + "\n",
 	})
 	out = filepath.Join(t.TempDir(), variant)
@@ -146,14 +146,22 @@ func TestO01LabDriver(t *testing.T) {
 	}
 }
 
-// A set-up that does not come, a worker-a that stays down after its reboot
-// or a block that the forced stop does not quarantine, ends the run, which is
-// then void and not a fail of the guide.
+// A set-up that does not come, a worker-a that stays down after its reboot,
+// a block that the forced stop does not quarantine or a plan that m04 does
+// not write, ends the run, which is then void and not a fail of the guide.
 func TestO01LabSetup(t *testing.T) {
-	for variant, never := range map[string]string{"reboot": `did "systemctl reboot"`, "retire": `did "force-stop"`} {
-		t.Run(variant, func(t *testing.T) {
+	for _, tt := range []struct{ name, variant, never, env string }{
+		{"no reboot", "reboot", `did "systemctl reboot"`, "O01_SETUP=1"},
+		{"no quarantine", "retire", `did "force-stop"`, "O01_SETUP=1"},
+		{"no plan", "retire", "", "NO_PLAN=1"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			out, _, b, err := o01Lab(t, variant, strings.Replace(o01Kubectl, never, "false", 1), "O01_SETUP=1")
+			kubectl := o01Kubectl
+			if tt.never != "" {
+				kubectl = strings.Replace(kubectl, tt.never, "false", 1)
+			}
+			out, _, b, err := o01Lab(t, tt.variant, kubectl, tt.env)
 			if err == nil {
 				t.Fatalf("o01lab.sh ended well without its set-up:\n%s", b)
 			}
