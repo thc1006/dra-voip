@@ -100,6 +100,7 @@ out=$(sed -n 's/.* -out \([^ ]*\).*/\1/p' <<<"$*")
 case $1 in
 kind)
   mkdir -p "$out/ua-a/out"
+  echo "$PPID" >"$T/placer"
   if [[ -n ${CGROUP_GONE:-} ]]; then mv "$T/cg/node/kubelet.slice" "$T/cg/gone"; fi
   if [[ -n ${STALL:-} ]]; then /bin/sleep 1; fi
   echo '{"Network": "n", "Relays": null}' >"$out/topology.json"
@@ -160,11 +161,11 @@ cat >"$T/bin/nsenter" <<'SH'
 echo "nsenter ${*:1:3}" >>"$T/calls"
 exec "${@:4}"
 SH
-# The fake tcpdump reads Kamailio's delete from a capture, unless
-# NO_DELETE. It sets its own SIGINT handler, as tcpdump does: bash cannot
-# trap a signal that a background job ignores from its start. The NG
-# capture ignores SIGINT with TCPDUMP_STUCK, and the bridge's exits with
-# TCPDUMP_EXIT.
+# The fake tcpdump reads Kamailio's delete of ua-a's call from a capture, or
+# with NO_DELETE only that of another call. It sets its own SIGINT handler,
+# as tcpdump does: bash cannot trap a signal that a background job ignores
+# from its start. The NG capture ignores SIGINT with TCPDUMP_STUCK, and the
+# bridge's exits with TCPDUMP_EXIT.
 cat >"$T/bin/tcpdump" <<'PY'
 #!/usr/bin/env python3
 import os, signal, sys, time
@@ -176,8 +177,7 @@ def stop(*_):
     sys.stderr.write("0 packets captured\n")
     sys.exit(0 if ng or relay else int(os.environ.get("TCPDUMP_EXIT", "0")))
 if "-r" in sys.argv:
-    if not os.environ.get("NO_DELETE"):
-        print("....d7:command6:delete7:call-id")
+    print("....d7:call-id6:%s8:from-tag1:a7:command6:deletee" % ("call-2" if os.environ.get("NO_DELETE") else "call-1"))
     sys.exit(0)
 ng, relay = "10.89.0.221" not in sys.argv[-1], sys.argv[2] == "eth0"
 log("tcpdump " + " ".join(sys.argv[1:]))
@@ -194,13 +194,15 @@ while True:
 PY
 # The fake sleep keeps how long it was asked to sleep, the triggers there
 # were, and when the sleep would end, in seconds after the call step, but
-# for the samplers' 1 s and 0.1 s, which it sleeps.
+# for the samplers' 1 s and 0.1 s, which it sleeps. The driver's own 1 s is
+# in $T/calls.
 cat >"$T/bin/sleep" <<'SH'
 #!/bin/bash
 if [[ $1 == 0.1 && -n ${STALL:-} && ! -e $T/stalled ]]; then
   : >"$T/stalled"
   exec /bin/sleep 0.7
 fi
+if [[ $1 == 1 && $PPID == "$(cat "$T/placer" 2>/dev/null)" ]]; then echo "the driver slept 1" >>"$T/calls"; fi
 if [[ $1 == 1 || $1 == 0.1 ]]; then exec /bin/sleep "$1"; fi
 now=$(date +%s.%N)
 end=$(date -d "$(jq -r .end "$T/out/ua-a/out/steps.jsonl")" +%s.%N)
@@ -243,6 +245,7 @@ for v in m13-refuse m13-slow-refusal; do
   grep -qx "sipcase $kind -a $T/out/scripts/ua-a.json -b $T/out/scripts/ua-b.json" "$T/calls" || fail "$v: kind: $(cat "$T/calls")"
   cmp -s "$T/scripts/$v-ua-b.json" "$T/out/scripts/ua-b.json" || fail "$v: ua-b's script: $(cat "$T/out/scripts/ua-b.json")"
   cmp -s "$T/scripts/m13-ua-a.json" "$T/out/scripts/ua-a.json" || fail "$v: ua-a's script: $(cat "$T/out/scripts/ua-a.json")"
+  grep -A1 '^the driver slept 1' "$T/calls" | grep -q '^tcpdump stopped' || fail "$v: no second for the delete's reply before the captures stop: $(cat "$T/calls")"
   sleeps 10 20 25 30 || fail "$v: slept $(paste -s "$T/sleeps"), want ends at 10 20 25 30"
   triggers "" m13-reinvite-1 m13-reinvite-1,m13-reinvite-2 m13-reinvite-1,m13-reinvite-2 || fail "$v: triggers before each sleep: $(paste -s "$T/sleeps")"
   [[ $(grep '^sipcase query' "$T/calls") == "sipcase query -capture $T/out/capture/ng.pcap.part -relay 10.89.0.2:25101 -claim claim-relay-1 -epoch e-claim-relay-1 -call call-1 -out $T/out podman exec dravoip-g1-g2-sipcase-control-plane /usr/local/bin/ngquery" ]] ||
@@ -429,8 +432,8 @@ if [[ $(grep -c -e '^tcpdump stopped' "$T/calls") != 1 ]] || ! grep -qx 'finish 
 fi
 if grep -q '^sipcase kind' "$T/calls"; then fail "a deaf capture: kind ran"; fi
 
-# Without Kamailio's delete in the NG capture the captures run 10 s more,
-# then the run goes on.
+# Without Kamailio's delete of ua-a's call in the NG capture the captures
+# run 10 s more, then the run goes on.
 drive m13-refuse NO_DELETE=1
 if ((rc != 0)) || [[ $(grep -c '^0.5 ' "$T/sleeps") != 20 ]]; then
   fail "no delete: exit $rc, slept $(paste -s "$T/sleeps")"

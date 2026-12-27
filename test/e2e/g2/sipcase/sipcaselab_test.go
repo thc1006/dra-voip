@@ -79,7 +79,7 @@ echo "sleep $1" >>"$CALLS"
 exec /bin/date "$@"
 `,
 		filepath.Join(bin, "tcpdump"): `#!/bin/bash
-echo "7:command6:delete"
+echo "d7:call-id6:call-17:command6:deletee"
 `,
 		filepath.Join(state, "stage", "bin", "labcap"): `#!/bin/bash
 echo "labcap $*" >>"$CALLS"
