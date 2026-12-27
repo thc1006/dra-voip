@@ -17,7 +17,7 @@
 # g3.sh runs the lab steps of a G3 run for test/e2e/g3/cmd/run -env=lab, on
 # the lab host, with the lab lock held by the caller:
 #
-#   g3.sh install STAGE OUT [g2 seed=N [relays | blocks-on=worker-a] [media-ports=N] [hash-table-tout=N] [rollback | baseline | learning-delayed] [no-strict-source] [codec-change] [load-uas]] [hold-relay] [faults] [relay-faults] [blocks=N]
+#   g3.sh install STAGE OUT [g2 seed=N [relays | blocks-on=worker-a] [media-ports=N] [hash-table-tout=N] [rollback | baseline | learning-delayed] [no-strict-source] [codec-change] [base | base-node] [load-uas]] [hold-relay] [faults] [relay-faults] [blocks=N]
 #   g3.sh record STAGE OUT
 #   g3.sh preflight STAGE
 #
@@ -43,7 +43,11 @@
 # authority, in the same way; learning-delayed gives the relays
 # RTPENGINE_DELAYED of g2stage.sh -delayed the same way;
 # no-strict-source unsets kamailio.strictSource and codec-change sets
-# kamailio.codecChange.
+# kamailio.codecChange. base installs the chart and the images of the
+# commit that g2stage.sh -base put into the stage, and base-node its
+# dra-voip-node alone, for a run that upgrades to the stage's own; both
+# also load the stage's images, and neither goes with rollback, baseline,
+# learning-delayed, faults or relay-faults.
 # install keeps its words in OUT/install.txt.
 # record writes what the run ran on to OUT/record: the lab host's kernel
 # and platform, the cluster, the Pods, the logs of containers that ended
@@ -61,7 +65,7 @@
 set -o errexit -o nounset -o pipefail
 
 usage() {
-  echo "usage: g3.sh install STAGE OUT [g2 seed=N [relays | blocks-on=worker-a] [media-ports=N] [hash-table-tout=N] [rollback | baseline | learning-delayed] [no-strict-source] [codec-change] [load-uas]] [hold-relay] [faults] [relay-faults] [blocks=N]" \
+  echo "usage: g3.sh install STAGE OUT [g2 seed=N [relays | blocks-on=worker-a] [media-ports=N] [hash-table-tout=N] [rollback | baseline | learning-delayed] [no-strict-source] [codec-change] [base | base-node] [load-uas]] [hold-relay] [faults] [relay-faults] [blocks=N]" \
     "| g3.sh record STAGE OUT | g3.sh preflight STAGE" >&2
   exit 2
 }
@@ -72,7 +76,7 @@ install)
   for opt in "${@:4}"; do
     case $opt in
     baseline) baseline=1 ;;
-    g2 | relays | rollback | learning-delayed | no-strict-source | codec-change | hold-relay | faults | relay-faults | blocks=[1-8]) ;;
+    g2 | relays | rollback | learning-delayed | no-strict-source | codec-change | base | base-node | hold-relay | faults | relay-faults | blocks=[1-8]) ;;
     load-uas) load_uas=1 ;;
     seed=*) seed=${opt#seed=} ;;
     blocks-on=worker-a) blocks_on=worker-a ;;
@@ -92,7 +96,11 @@ install)
     # Each of these brings images of its own.
     [[ -z ${baseline:-} || ! " $* " =~ " "(rollback|learning-delayed|faults|relay-faults)" " ]] || usage
     [[ " $* " != *" rollback "* || " $* " != *" learning-delayed "* ]] || usage
-  elif [[ -n ${baseline:-}${seed:-}${blocks_on:-}${media_ports:-}${hash_table_tout:-}${load_uas:-} ]] || grep -qE ' (relays|rollback|learning-delayed|no-strict-source|codec-change) ' <<<" $* "; then
+    if [[ " $* " == *" base "* || " $* " == *" base-node "* ]]; then
+      for opt in rollback baseline learning-delayed faults relay-faults; do [[ " $* " != *" $opt "* ]] || usage; done
+      [[ " $* " != *" base "* || " $* " != *" base-node "* ]] || usage
+    fi
+  elif [[ -n ${baseline:-}${seed:-}${blocks_on:-}${media_ports:-}${hash_table_tout:-}${load_uas:-} ]] || grep -qE ' (relays|rollback|learning-delayed|no-strict-source|codec-change|base|base-node) ' <<<" $* "; then
     usage
   fi
   ;;
@@ -109,7 +117,7 @@ fi
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 install() {
-  local hold="" blocks=1 node w ip opt relay_image="" rtpengine_image="" more_images="" sets=()
+  local hold="" blocks=1 node w ip opt relay_image="" rtpengine_image="" more_images="" chart="" images_env="" sets=()
   [[ " $* " != *" hold-relay "* ]] || hold=1
   for opt in "$@"; do [[ $opt != blocks=* ]] || blocks=${opt#blocks=}; done
   log "install"
@@ -139,6 +147,14 @@ install() {
   fi
   [[ " $* " != *" no-strict-source "* ]] || sets+=(--set kamailio.strictSource=false)
   [[ " $* " != *" codec-change "* ]] || sets+=(--set kamailio.codecChange=true)
+  if [[ " $* " == *" base "* || " $* " == *" base-node "* ]]; then
+    [[ -f $stage/images-base.env ]] || { echo "g3.sh: $stage has no images-base.env; g2stage.sh -base makes a stage with it" >&2; exit 1; }
+    more_images=images-base
+    # shellcheck source=/dev/null
+    node=$(. "$stage/images-base.env" && echo "$NODE")
+    cp "$stage/images-base.env" "$stage/commit-base" "$out/"
+    [[ " $* " != *" base "* ]] || chart=chart-base images_env=images-base.env
+  fi
   if [[ " $* " == *" g2 "* ]]; then
     g2_images
     # g2_images has read images.env again.

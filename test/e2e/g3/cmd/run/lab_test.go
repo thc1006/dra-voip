@@ -858,6 +858,8 @@ func TestLabScriptUsage(t *testing.T) {
 		{"install", "/s", "/o", "g2", "seed=7", "media-ports=516"}, {"install", "/s", "/o", "hash-table-tout=300"}, {"install", "/s", "/o", "rollback"}, {"install", "/s", "/o", "baseline"}, {"install", "/s", "/o", "g2", "seed=7", "baseline", "faults"}, {"install", "/s", "/o", "codec-change"},
 		{"install", "/s", "/o", "load-uas"},
 		{"install", "/s", "/o", "learning-delayed"}, {"install", "/s", "/o", "no-strict-source"}, {"install", "/s", "/o", "g2", "seed=7", "rollback", "learning-delayed"}, {"install", "/s", "/o", "g2", "seed=7", "baseline", "learning-delayed"},
+		{"install", "/s", "/o", "base"}, {"install", "/s", "/o", "g2", "seed=7", "base", "base-node"}, {"install", "/s", "/o", "g2", "seed=7", "base", "rollback"}, {"install", "/s", "/o", "g2", "seed=7", "base", "baseline"}, {"install", "/s", "/o", "g2", "seed=7", "base", "learning-delayed"},
+		{"install", "/s", "/o", "g2", "seed=7", "base-node", "faults"},
 		{"install", "/s", "/o", "g2", "seed=7", "hash-table-tout=0"}, {"install", "/s", "/o", "g2", "seed=7", "hash-table-tout=3x"},
 		{"record", "/s", "/o", "x"}, {"remove", "/s", "/o"},
 		{"install", "/s"}, {"preflight", "/s", "/o"}} {
@@ -1110,6 +1112,13 @@ func TestLabInstall(t *testing.T) {
 			"images.node=localhost/dra-voip/dra-voip-node@sha256:ba", "images.controller=localhost/dra-voip/voip-controller@sha256:bc",
 			"relay.image=localhost/dra-voip/voip-relay@sha256:be", "--set baseline=true", "create -f -", "create -f -", "get endpointownerships"},
 			[]string{"resourceslices", "resourceclaim", "kamailio.rollback"}},
+		{[]string{"g2", "seed=7", "base"}, "{}", []string{
+			"images-base/base-dra-voip-node.oci.tar dravoip@10.78.0.10:/tmp/", "images-base/base-dra-voip-node.oci.tar dravoip@10.78.0.11:/tmp/",
+			"/chart-base --kubeconfig", "images.node=localhost/dra-voip/dra-voip-node@sha256:b0", "images.controller=localhost/dra-voip/voip-controller@sha256:b1",
+			"images.executor=localhost/dra-voip/voip-kamailio-executor@sha256:bx", "relay.image=localhost/dra-voip/voip-relay@sha256:br"}, nil},
+		{[]string{"g2", "seed=7", "base-node"}, "{}", []string{"images-base/base-dra-voip-node.oci.tar dravoip@10.78.0.11:/tmp/",
+			"/chart --kubeconfig", "images.node=localhost/dra-voip/dra-voip-node@sha256:b0", "images.controller=localhost/dra-voip/voip-controller@sha256:cc",
+			"relay.image=localhost/dra-voip/voip-relay@sha256:rr"}, nil},
 		{[]string{"g2", "seed=7", "relays", "blocks=2"}, "{}, {}", []string{"manifests -seed 7 -blocks 2 ", "-sets",
 			"images.node=localhost/dra-voip/dra-voip-node@sha256:aa", "relay.image=localhost/dra-voip/voip-relay@sha256:rr", "create -f -", "create -f -", "get endpointownerships"}, []string{"witness.source=none"}},
 		// A variant's blocks replace the case's.
@@ -1130,7 +1139,9 @@ func TestLabInstall(t *testing.T) {
   printf 'localhost/dra-voip/voip-relay:baseline sha256:be\n'
   printf 'localhost/dra-voip/voip-kamailio-executor:dev sha256:xx\nlocalhost/dra-voip/postgres:dev sha256:pp\n'
   printf 'localhost/dra-voip/rtpengine:mr26.0.1.33 sha256:ee\nlocalhost/dra-voip/rtpengine-26.3:mr26.3.1.8 sha256:e3\n'
-  printf 'localhost/dra-voip/rtpengine-delayed:mr26.0.1.33 sha256:de\n' ;;
+  printf 'localhost/dra-voip/rtpengine-delayed:mr26.0.1.33 sha256:de\n'
+  printf 'localhost/dra-voip/dra-voip-node:base sha256:b0\nlocalhost/dra-voip/voip-controller:base sha256:b1\n'
+  printf 'localhost/dra-voip/voip-relay:base sha256:br\nlocalhost/dra-voip/voip-kamailio-executor:base sha256:bx\n' ;;
 esac
 `
 		// With blocks-on, worker-b publishes no device.
@@ -1170,6 +1181,10 @@ esac
 			filepath.Join(stage, "bin", "manifests"):                            "#!/bin/sh\necho \"manifests $*\" >>" + calls + "\necho manifests\n",
 			filepath.Join(stage, "bin", "nftrules"):                             "#!/bin/sh\necho \"nftrules $*\" >>" + calls + "\necho batch\n",
 			filepath.Join(stage, "bin", "path"):                                 "#!/bin/sh\necho \"path $*\" >>" + calls + "\necho \"1 10.77.0.21 32 5060\"\n",
+			filepath.Join(stage, "images-base.env"): "NODE=localhost/dra-voip/dra-voip-node:base\nCONTROLLER=localhost/dra-voip/voip-controller:base\n" +
+				"RELAY=localhost/dra-voip/voip-relay:base\nEXECUTOR=localhost/dra-voip/voip-kamailio-executor:base\nPOSTGRES=localhost/dra-voip/postgres:dev\n",
+			filepath.Join(stage, "images-base", "base-dra-voip-node.oci.tar"): "tar",
+			filepath.Join(stage, "commit-base"):                               "def\n",
 		})
 		bin := strings.SplitN(strings.TrimPrefix(env[0], "PATH="), string(os.PathListSeparator), 2)[0]
 		labfake.WriteFiles(t, map[string]string{
