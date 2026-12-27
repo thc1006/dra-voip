@@ -148,6 +148,11 @@ func missing(it Item, js []judge.Judgment) (judge.Kind, bool) {
 	if it.Query {
 		need = append(need, judge.NoTranscoding)
 	}
+	// N02's cut direction leaves the other one to pass, and must reach the
+	// NAT that cuts it.
+	if it.CaseID == "N02" && it.Declared == "negative" {
+		need = slices.Concat(need, passKinds, []judge.Kind{judge.Path})
+	}
 	// X01 also judges the branch that only rang.
 	if it.CaseID == "X01" {
 		need = append(need, judge.Fork)

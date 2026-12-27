@@ -344,6 +344,7 @@ func TestLabVariantN01(t *testing.T) {
 		{args("formal", "-plan", "p"), "-purpose formal needs -g2 and -plan"},
 		{args("check", "-g2", "g"), "-case N01 runs only with -purpose formal"},
 		{args("baseline", "-g2", "g"), "-case N01 runs only with -purpose formal"},
+		{args("check", "-g2", "g", "-case", "N02", "-variant", "return-dropped"), "-case N02 runs only with -purpose formal"},
 	} {
 		a, err := parseLab(tc.args)
 		if tc.why == "" && (err != nil || a.item == nil || a.item.CaseID != "N01") || tc.why != "" && (err == nil || !strings.Contains(err.Error(), tc.why)) {
