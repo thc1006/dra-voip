@@ -377,6 +377,7 @@ func TestCleaningToCooling(t *testing.T) {
 // Cleaning block from Cooling.
 func TestCleaningIgnoresOtherAddress(t *testing.T) {
 	requireDiag(t)
+	lockScanPorts(t)
 	tn := newTestNode(t)
 	tn.unprepared(t)
 	tn.DumpPorts = sockdiag.ReadPorts
