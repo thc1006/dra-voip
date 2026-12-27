@@ -1,0 +1,142 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g3
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/thc1006/dra-voip/test/e2e/g3/labfake"
+)
+
+// runD13Call runs d13call.sh on a fake lab where the step stop does not
+// succeed, and returns the output directory and the lab's calls. The clock
+// of the driver's shell moves only when it sleeps.
+func runD13Call(t *testing.T, stop string) (string, string) {
+	t.Helper()
+	fake, out := t.TempDir(), filepath.Join(t.TempDir(), "first-call")
+	joined, moved, again := filepath.Join(fake, "joined"), filepath.Join(fake, "moved"), filepath.Join(fake, "again")
+	kubectl := `case "$*" in
+*"create -f -"*) if grep -q relay-2; then touch ` + again + `; fi ;;
+*"get node worker-a -o json")
+  r=Unknown && [ ! -e ` + joined + ` ] || r=True
+  echo "{\"status\": {\"nodeInfo\": {\"systemUUID\": \"c\"}, \"conditions\": [{\"type\": \"Ready\", \"status\": \"$r\"}]}}" ;;
+*"pod relay-1 -o name --ignore-not-found"*) ;;
+*setauthorities*)
+  c=true && [ "` + stop + `" != relay ] || [ ! -e ` + again + ` ] || c=false
+  echo "{\"items\": [{\"spec\": {\"claimUID\": \"u1\", \"candidate\": $c, \"revision\": 1}, \"status\": {\"revision\": 1, \"readBack\": \"Matched\"}}]}" ;;
+*resourceClaimStatuses*) echo claim ;;
+*"resourceclaim -o json claim"*) echo '{"metadata": {"uid": "u1"}}' ;;
+*blockquarantines*)
+  if [ "` + stop + `" = takeover ]; then echo '{"items": []}'; else echo '{"items": [{"spec": {"node": "worker-a", "block": "b0", "reason": "TransferInit"}}]}'; fi ;;
+*resourceslices*)
+  b=b1 && [ "` + stop + `" != slice ] || b=b0
+  echo "{\"items\": [{\"spec\": {\"nodeName\": \"worker-a\", \"devices\": [{\"name\": \"$b\"}]}}]}" ;;
+*endpointownership*)
+  eo='{"metadata": {"name": "demo.ip"}, "spec": {"realm": "demo", "localIP": "10.77.0.11", "blocks": [{"name": "b0"}], "owners": [{"incarnation": 1, "machineUUID": "a"}'
+  if [ -e ` + moved + ` ]; then
+    eo="$eo"', {"incarnation": 2, "machineUUID": "c"}]}, "status": {"writerIncarnation": 2, "retiredBlocks": [{"name": "b0"}]}}'
+  else
+    eo="$eo"']}, "status": {"writerIncarnation": 1}}'
+  fi
+  case "$*" in *endpointownerships*) echo "{\"items\": [$eo]}" ;; *) echo "$eo" ;; esac ;;
+*) echo '{}' ;;
+esac
+`
+	env, calls := labfake.Lab(t, kubectl)
+	state, stage := strings.TrimPrefix(env[1], "LAB_STATE="), strings.TrimPrefix(env[2], "STAGE=")
+	clock := filepath.Join(fake, "clock.sh")
+	labfake.WriteFiles(t, map[string]string{
+		clock:                   "unset SECONDS\nSECONDS=0\nsleep() { SECONDS=$((SECONDS + $1)); }\n",
+		filepath.Join(out, "x"): "",
+		filepath.Join(state, "builds", "b1", "needs-revert"): `{"schema": 1, "runID": "g3-first-call"}`,
+		filepath.Join(state, "bin", "current", "labctl"): "#!/bin/sh\necho \"labctl $*\" >>" + calls + `
+case $1 in
+create-worker-c) mkdir -p "$3/lab-build/b1" && echo '[{"name": "worker-c", "uuid": "C"}]' >"$3/lab-build/b1/worker-c.json" ;;
+join-worker-c) touch ` + joined + ` ;;
+esac
+`,
+		filepath.Join(stage, "bin", "g0run"): "#!/bin/sh\necho \"g0run $*\" >>" + calls + `
+[ "$1" != fence ] || echo '{"stopped": "2026-12-27T10:00:00Z"}' >` + out + `/fence.json
+`,
+		filepath.Join(stage, "bin", "dra-voip-plan"): "#!/bin/sh\necho \"plan $*\" >>" + calls + `
+[ "$1" != "` + stop + `" ] || { echo "refused"; exit 1; }
+[ "$1" != transfer ] || { touch ` + moved + ` && echo "transferred demo.ip to worker-a"; }
+`,
+		filepath.Join(stage, "bin", "m04"):      "#!/bin/sh\necho '{\"records\": [{\"blocks\": [{\"name\": \"b0\"}, {\"name\": \"b1\"}]}]}'\n",
+		filepath.Join(stage, "bin", "nftrules"): "#!/bin/sh\ncat >/dev/null\necho \"nftrules $*\" >>" + calls + "\n",
+	})
+	cmd := exec.Command("./d13call.sh", out)
+	cmd.Env = append(append(os.Environ(), env...), "BASH_ENV="+clock)
+	if b, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("d13call.sh with %q: %v\n%s", stop, err, b)
+	}
+	b, err := os.ReadFile(calls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out, string(b)
+}
+
+func TestD13CallDriver(t *testing.T) {
+	out, calls := runD13Call(t, "")
+	steps := []string{"labctl create-worker-c -evidence ", "g0run fence -vm worker-a -witness cp ", "delete -n voip-ns1 pod relay-1 ",
+		"labctl join-worker-c -node worker-a ", "ssh sudo ip addr add 10.77.0.11/24 dev media0\n",
+		"plan transfer -realm demo -ip 10.77.0.11 -node worker-a -machine-uuid C ", "plan retire -record demo.ip -block b0 ",
+		"plan retire -record demo.ip -block b0 ", "plan add-block ", "nftrules -node worker-a\n", "ssh sudo nft -f -\n",
+		"wait -n voip-ns1 --for=condition=Ready pod/relay-2 ", "g0run lab variant "}
+	if !labfake.InOrder(calls, steps) {
+		t.Errorf("the steps are not in the order %q:\n%s", steps, calls)
+	}
+	if n := strings.Count(calls, "ip neigh flush to 10.77.0.11\n"); n != 4 {
+		t.Errorf("%d VMs dropped their neighbor entry, want 4:\n%s", n, calls)
+	}
+	call := calls[strings.Index(calls, "g0run lab "):]
+	for _, w := range []string{" -g2 " + out + " ", " -case M01 -purpose check -oracle ", " -worker-c " + out + "/worker-c.json"} {
+		if !strings.Contains(call, w) {
+			t.Errorf("the call lacks %q: %s", w, call)
+		}
+	}
+	obs, err := D13Call(out)
+	if err != nil || len(obs) != 2 || obs[0].Result != "holds" || obs[1].Result != "void" {
+		t.Errorf("judged %+v, %v; want a transfer that holds, and no run.json of the call", obs, err)
+	}
+}
+
+// A step that does not succeed ends the run with its name, no call and the
+// evidence for a verdict of FAIL.
+func TestD13CallDriverStops(t *testing.T) {
+	for _, stop := range []string{"transfer", "takeover", "retire", "add-block", "slice", "relay"} {
+		out, calls := runD13Call(t, stop)
+		if b, err := os.ReadFile(filepath.Join(out, "stopped-at")); string(b) != stop+"\n" {
+			t.Errorf("%s: stopped-at has %q, %v", stop, b, err)
+		}
+		if strings.Contains(calls, "g0run lab") {
+			t.Errorf("%s: a call was placed:\n%s", stop, calls)
+		}
+		row := 0
+		if stop == "relay" {
+			row = 1
+		}
+		if obs, err := D13Call(out); err != nil || len(obs) != 2 || obs[row].Result != "fail" {
+			t.Errorf("%s: judged %+v, %v; want row %d to fail", stop, obs, err, row)
+		}
+	}
+}
