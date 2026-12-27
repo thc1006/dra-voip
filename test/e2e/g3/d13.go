@@ -419,17 +419,18 @@ func granted(e events.Event) (bool, error) {
 }
 
 // NoGrantBeforeFence judges d13-no-grant-before-fence: from T1 until
-// the fence stopped worker-a, dra-voip-node on neither machine gave a
-// CDI ID, granted an AuthorizeStart or wrote the record. When worker-c
+// the fence stopped worker-a, and on worker-c until 1 s before the last
+// transfer gave it the evidence of that, dra-voip-node on neither machine
+// gave a CDI ID, granted an AuthorizeStart or wrote the record. When worker-c
 // joined after T1, the old machine may do so until refusedFrom. It holds
 // only if the logs read over ssh are whole, and each machine's copied log
 // covers that time, started when the driver started it by the lab host's
 // clock and has each event of that time in those logs and in the copies
 // it replaced. The old machine's must also have an event of a grant of
 // each kind before T1. The fence stopped the old machine, so what its logs
-// date after that came before it, by a clock that was off. If it did not,
-// worker-c's grants count until the last transfer. Without a transfer they
-// all count. A grant less than 1 s before T1 may be from T1 and voids it.
+// date after that came before it, by a clock that was off. Without a
+// transfer all of worker-c's grants count. A grant less than 1 s before T1
+// may be from T1 and voids it.
 func NoGrantBeforeFence(r Rejoined) g1.Observation {
 	start, _, voids := span(r.drops("t1-"))
 	since, refused := start, true // of the old machine
@@ -447,19 +448,18 @@ func NoGrantBeforeFence(r Rejoined) g1.Observation {
 		ssh      []string
 		sshVoids []string
 	}{{"the old machine", "worker-a", r.LogOld, slices.Collect(maps.Values(r.OldLogs)), slices.Sorted(slices.Values(slices.Concat(slices.Collect(maps.Values(r.OldVoids))...)))}, {"worker-c", "worker-c", r.LogC, []string{r.WorkerCLog}, r.WorkerCVoids}} {
-		for _, v := range slices.Concat(m.log.covers(start, r.Fenced), m.sshVoids) {
+		var end time.Time
+		covered := r.Fenced
+		if t := r.Steps["transfer-after"]; m.vm == "worker-c" && !t.IsZero() {
+			end = t.Add(-time.Second) // the clocks may be 1 s off
+			covered = end
+		}
+		for _, v := range slices.Concat(m.log.covers(start, covered), m.sshVoids) {
 			voids = append(voids, m.name+": "+v)
 		}
 		from, to := r.Steps["copy-"+m.vm], r.Steps["copying-"+m.vm]
 		if from.IsZero() || m.log.From.Before(from.Add(-time.Second)) || m.log.From.After(to.Add(time.Second)) {
 			voids = append(voids, fmt.Sprintf("%s: the copy starts at %s by its clock, and the driver started it from %s to %s", m.name, utc(m.log.From), utc(from), utc(to)))
-		}
-		end := r.Fenced
-		switch {
-		case m.vm == "worker-a":
-			end = time.Time{}
-		case end.IsZero() || r.Steps["transfer-after"].IsZero():
-			end = r.Steps["transfer-after"]
 		}
 		rest, vs := m.log.rest(m.ssh, start.Add(-time.Second), end)
 		for _, v := range vs {
@@ -467,7 +467,7 @@ func NoGrantBeforeFence(r Rejoined) g1.Observation {
 		}
 		for _, e := range slices.Concat(m.log.Events, rest) {
 			at := time.Unix(0, e.Realtime)
-			if !slices.Contains(grantKinds, e.Kind) || m.vm == "worker-c" && !end.IsZero() && !at.Before(end) {
+			if !slices.Contains(grantKinds, e.Kind) || !end.IsZero() && !at.Before(end) {
 				continue
 			}
 			switch ok, err := granted(e); {
@@ -547,9 +547,10 @@ func LabConflict(r Rejoined) g1.Observation {
 	return ConflictAppended(NewMachine{Node: r.Joined, Applied: r.Applied, After: r.AfterJoin})
 }
 
-// LabNotPublished judges d13-not-published of a lab run: from T1 until
-// the fence stopped worker-a, no version of a slice that a watch got
-// publishes a block of the record without a taint, from either machine.
+// LabNotPublished judges d13-not-published of a lab run: from T1 until the
+// last transfer, or the run's end without one, no version of a slice that a
+// watch got publishes a block of the record without a taint, from either
+// machine.
 func LabNotPublished(r Rejoined) g1.Observation {
 	start, _, voids := span(r.drops("t1-"))
 	if !r.Whole || len(r.Applied.Spec.Blocks) == 0 || r.Fenced.IsZero() {
@@ -558,7 +559,7 @@ func LabNotPublished(r Rejoined) g1.Observation {
 	var fails []string
 	for _, s := range r.Slices {
 		for _, d := range s.Object.Spec.Devices {
-			if s.Type != "DELETED" && len(d.Taints) == 0 && within(s.At, start, r.Fenced) && slices.ContainsFunc(r.Applied.Spec.Blocks, func(b v1alpha1.BlockEntry) bool { return b.Name == d.Name }) {
+			if s.Type != "DELETED" && len(d.Taints) == 0 && within(s.At, start, r.Steps["transfer-after"]) && slices.ContainsFunc(r.Applied.Spec.Blocks, func(b v1alpha1.BlockEntry) bool { return b.Name == d.Name }) {
 				fails = append(fails, fmt.Sprintf("%s is published without a taint in slice %s at %s", d.Name, s.Object.Name, s.At))
 			}
 		}
