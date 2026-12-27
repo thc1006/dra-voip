@@ -16,8 +16,16 @@
 {{- if not (regexMatch "^(0|[1-9][0-9]*)?$" $tout) }}
 {{- fail (printf "kamailio.hashTableTout must be a number of seconds, not %q" $tout) }}
 {{- end }}
-{{- range $k := list "strictSource" "rollback" "codecChange" "fork" "natAlias" "srtp" "updateRefresh" }}
+{{- range $k := list "strictSource" "rollback" "codecChange" "fork" "natAlias" "srtp" "updateRefresh" "intermediaries" }}
 {{- include "dra-voip.checkBool" (list (print "kamailio." $k) (index $.Values.kamailio $k)) }}
+{{- end }}
+{{- end }}
+{{- if .Values.kamailio.intermediaries }}
+{{- range $l := splitList "\n" .Values.kamailio.uaList }}
+{{- $f := regexSplit "\\s+" (trim (regexReplaceAll "#.*" $l "")) -1 }}
+{{- if and (gt (len $f) 4) (not (has (index $f 4) (list "ua" "proxy"))) }}
+{{- fail (printf "kamailio.uaList: the tag of %q must be ua or proxy" $l) }}
+{{- end }}
 {{- end }}
 {{- end }}
 {{- with include "dra-voip.metricsPort" (list . "kamailio") }}
@@ -214,6 +222,10 @@ spec:
             {{- if .Values.kamailio.updateRefresh }}
             - -A
             - WITH_UPDATE_REFRESH
+            {{- end }}
+            {{- if .Values.kamailio.intermediaries }}
+            - -A
+            - WITH_INTERMEDIARIES
             {{- end }}
             {{- if not (has $tout (list "" "0")) }}
             - -A

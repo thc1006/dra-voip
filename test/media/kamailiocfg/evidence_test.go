@@ -1204,7 +1204,12 @@ type rawMsg struct {
 
 func newRawUA(t *testing.T) *rawUA {
 	t.Helper()
-	c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	return newRawUAOn(t, net.IPv4(127, 0, 0, 1))
+}
+
+func newRawUAOn(t *testing.T, ip net.IP) *rawUA {
+	t.Helper()
+	c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: ip})
 	if err != nil {
 		t.Fatal(err)
 	}

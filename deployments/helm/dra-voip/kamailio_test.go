@@ -327,12 +327,13 @@ func TestKamailioStrictSourceOff(t *testing.T) {
 // a boolean, and every define of g2.cfg has a value.
 func TestKamailioDefines(t *testing.T) {
 	defines := map[string]string{
-		"rollback":      "WITH_ROLLBACK",
-		"codecChange":   "WITH_CODEC_CHANGE",
-		"fork":          "WITH_FORK",
-		"natAlias":      "WITH_NAT_ALIAS",
-		"srtp":          "WITH_SRTP",
-		"updateRefresh": "WITH_UPDATE_REFRESH",
+		"rollback":       "WITH_ROLLBACK",
+		"codecChange":    "WITH_CODEC_CHANGE",
+		"fork":           "WITH_FORK",
+		"natAlias":       "WITH_NAT_ALIAS",
+		"srtp":           "WITH_SRTP",
+		"updateRefresh":  "WITH_UPDATE_REFRESH",
+		"intermediaries": "WITH_INTERMEDIARIES",
 	}
 	have := map[string]bool{"WITH_STRICT_SOURCE": true}
 	for value, define := range defines {
@@ -405,6 +406,8 @@ func TestKamailioValues(t *testing.T) {
 	}{
 		{[]string{"--set", "kamailio.listen=192.0.2.1"}, `kamailio.listen must be IPv4:port, not "192.0.2.1"`},
 		{[]string{"--set", "kamailio.uaList="}, "kamailio.uaList: list the UAs' addresses"},
+		{[]string{"--set", "kamailio.intermediaries=true", "--set", "kamailio.uaList=1 192.0.2.9 32 0 Proxy"},
+			`kamailio.uaList: the tag of "1 192.0.2.9 32 0 Proxy" must be ua or proxy`},
 		{[]string{"--set", "images.executor="}, `images.executor must be NAME@sha256:<64 hex>, not ""`},
 		{[]string{"--set", "kamailio.hashTableTout=x"}, `kamailio.hashTableTout must be a number of seconds, not "x"`},
 		{[]string{"--set", "kamailio.hashTableTout=-1"}, `kamailio.hashTableTout must be a number of seconds, not "-1"`},
