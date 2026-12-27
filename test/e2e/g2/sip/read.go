@@ -77,14 +77,7 @@ func ReadRun(dir, sha, env string) (Run, error) {
 	if r.Batch, err = p.Batch(env); err != nil {
 		return Run{}, err
 	}
-	read := func(name string, f func(path string) error) {
-		path := filepath.Join(dir, name)
-		if !kept(path) {
-			r.Unread[name] = "missing or empty"
-		} else if err := f(path); err != nil {
-			r.Unread[name] = g0a.MaskText(dir, err.Error())
-		}
-	}
+	read := evidence{dir, r.Unread}.read
 	parse := func(v any) func(string) error {
 		return func(path string) error {
 			b, err := os.ReadFile(path)
@@ -141,28 +134,9 @@ func ReadRun(dir, sha, env string) (Run, error) {
 	}
 	for name, ua := range map[string]*UA{"ua-a": &r.A, "ua-b": &r.B} {
 		u, _ := r.Topology.UA(name)
-		*ua = UA{Name: name, Play: playfile.Spec{UA: name, Freq: tone.Frequencies[u.Tone], Amplitude: g0a.ToneAmplitude, Seconds: playSeconds}}
+		*ua = evidence{dir, r.Unread}.ua(name)
+		ua.Play = playfile.Spec{UA: name, Freq: tone.Frequencies[u.Tone], Amplitude: g0a.ToneAmplitude, Seconds: playSeconds}
 		out := name + "/out/"
-		read(out+"exit-status", func(path string) error {
-			b, err := os.ReadFile(path)
-			ua.Exit = strings.TrimSpace(string(b))
-			return err
-		})
-		// Only a UA that the driver stopped has it.
-		stopped := name + "/stopped"
-		if _, err := os.Stat(filepath.Join(dir, stopped)); !errors.Is(err, os.ErrNotExist) {
-			read(stopped, func(path string) error {
-				b, err := os.ReadFile(path)
-				if err == nil {
-					ua.Stopped, err = time.Parse(time.RFC3339Nano, strings.TrimSpace(string(b)))
-				}
-				return err
-			})
-		}
-		read(out+"sip.log", func(path string) (err error) {
-			ua.SIP, err = ReadSIPLog(path)
-			return err
-		})
 		read(out+"recv.wav", func(path string) (err error) {
 			_, ua.WAV, err = wav.Read(path)
 			return err
@@ -187,6 +161,51 @@ func ReadRun(dir, sha, env string) (Run, error) {
 		r.Clock += off
 	}
 	return r, nil
+}
+
+// evidence is a directory of evidence, and why files of it could not be
+// read.
+type evidence struct {
+	dir    string
+	unread map[string]string
+}
+
+// read gives f the path of the file name, or notes why it could not read
+// the file.
+func (e evidence) read(name string, f func(path string) error) {
+	path := filepath.Join(e.dir, name)
+	if !kept(path) {
+		e.unread[name] = "missing or empty"
+	} else if err := f(path); err != nil {
+		e.unread[name] = g0a.MaskText(e.dir, err.Error())
+	}
+}
+
+// ua reads the exit status and the sip.log of UA name, and when the driver
+// stopped it.
+func (e evidence) ua(name string) UA {
+	u := UA{Name: name}
+	e.read(name+"/out/exit-status", func(path string) error {
+		b, err := os.ReadFile(path)
+		u.Exit = strings.TrimSpace(string(b))
+		return err
+	})
+	// Only a UA that the driver stopped has it.
+	stopped := name + "/stopped"
+	if _, err := os.Stat(filepath.Join(e.dir, stopped)); !errors.Is(err, os.ErrNotExist) {
+		e.read(stopped, func(path string) error {
+			b, err := os.ReadFile(path)
+			if err == nil {
+				u.Stopped, err = time.Parse(time.RFC3339Nano, strings.TrimSpace(string(b)))
+			}
+			return err
+		})
+	}
+	e.read(name+"/out/sip.log", func(path string) (err error) {
+		u.SIP, err = ReadSIPLog(path)
+		return err
+	})
+	return u
 }
 
 // kept reports whether the file at path has anything in it.
