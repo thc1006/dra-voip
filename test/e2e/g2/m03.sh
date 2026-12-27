@@ -101,8 +101,8 @@ for r in voip-ns1/relay-1 voip-ns2/relay-2; do
   p=${r#*/}
   await 60 "$p's rtpengine" started "$p" "${r%/*}"
   read -r pid ticks <<<"$(awk '$4 == "rtpengine" {print $2, $3; exit}' "$out/procs-$p-before.txt")"
-  # Only while the PID is still the rtpengine listed; else the file is empty.
-  node_sh "$node" "read -r st </proc/$pid/stat && f=(\${st##*) }) && [[ \${f[19]} == $ticks ]] && cat /proc/$pid/cmdline" >"$out/cmdline-$p" || true
+  # Only while the PID is still the rtpengine listed; the end shows that the argv is whole.
+  node_sh "$node" "read -r st </proc/$pid/stat && f=(\${st##*) }) && [[ \${f[19]} == $ticks ]] && cat /proc/$pid/cmdline && echo end" >"$out/cmdline-$p" || true
 done
 
 step "the sockets of $node, idle"
