@@ -219,6 +219,9 @@ jobs:
             (cd "$dir" && find "$c" -path "$c/cluster" -prune -o -type f \( -name '*.json' -o -name '*.jsonl' -o -name '*.log' -o -name '*.txt' \) \
               -exec cp --parents {} "$dir/evidence" \;)
           done
+          # dra-voip-plan add-block prints the plan file's path, which is
+          # below RUNNER_TEMP and thus /home/.
+          find "$dir/evidence" -type f -exec sed -i "s|$dir/||g" {} +
           hack/verify-evidence-mask.sh "$dir/evidence"
       - name: Upload the evidence of a failed run
         if: ${{ failure() && steps.mask.outcome == 'success' }}
