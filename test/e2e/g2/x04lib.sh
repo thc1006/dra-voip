@@ -34,6 +34,19 @@ x04_watch() {
   bg x04_lists
 }
 
+# keep FILE COMMAND... writes COMMAND's output to FILE, which is not made
+# unless COMMAND succeeds.
+keep() {
+  local f=$1
+  shift
+  if "$@" >"$f.part"; then
+    mv "$f.part" "$f"
+  else
+    rm -f "$f.part"
+    return 1
+  fi
+}
+
 # x04_list appends one list of the claims and sets to lists.jsonl, and
 # after it the host's CLOCK_REALTIME in ns to heartbeat.txt, which
 # x04.Stalls reads; a list that fails gives no beat.
@@ -182,11 +195,9 @@ pending() {
 # of each claim named, so C's is there once C has block 1.
 x04_ids() {
   local known='$ARGS.named | with_entries(select(.value != ""))'
-  jq -n --arg a "${a_claim:-}" --arg b "${uids[relay-b]:-}" --arg c "${c_claim:-}" "$known" >"$out/claims.json.part"
-  mv "$out/claims.json.part" "$out/claims.json"
-  jq -n --arg block "${block1:-}" --arg new "${c_claim:-${c_waits:-}}" --arg call "${c_call:-}" --arg old "${a_claim:-}" --arg oldEpoch "${a_epoch:-}" \
-    "$known" >"$out/handover.json.part"
-  mv "$out/handover.json.part" "$out/handover.json"
+  keep "$out/claims.json" jq -n --arg a "${a_claim:-}" --arg b "${uids[relay-b]:-}" --arg c "${c_claim:-}" "$known"
+  keep "$out/handover.json" jq -n --arg block "${block1:-}" --arg new "${c_claim:-${c_waits:-}}" --arg call "${c_call:-}" \
+    --arg old "${a_claim:-}" --arg oldEpoch "${a_epoch:-}" "$known"
 }
 
 # x04_left keeps, when a step ended the driver before the end of row 20,
@@ -228,8 +239,8 @@ row_0() {
   clocks
   x04_watch
   node_stream
-  kc get resourceslices -o json >"$out/slices.json"
-  kc get endpointownerships -o json >"$out/endpointownerships.json"
+  keep "$out/slices.json" kc get resourceslices -o json
+  keep "$out/endpointownerships.json" kc get endpointownerships -o json
 }
 
 # Row 1: relay A in voip-ns1, which takes block 1.
@@ -330,13 +341,10 @@ row_8() {
 # of relay B in identity-WHEN-relay-a.txt and identity-WHEN-relay-b.txt,
 # or no file when it cannot be read.
 identity() {
-  local r f id
+  local r id
   for r in voip-ns1/relay-a voip-ns2/relay-b; do
-    f=$out/identity-$1-${r#*/}.txt
-    if ! id=$(kc get -n "${r%/*}" pod "${r#*/}" -o jsonpath='{.status.containerStatuses[?(@.name=="relay")].containerID}') ||
-      ! node_sh worker-a "$(declare -f relay_ident)"$'\n'"relay_ident ${id#containerd://}" >"$f"; then
-      rm -f "$f"
-    fi
+    id=$(kc get -n "${r%/*}" pod "${r#*/}" -o jsonpath='{.status.containerStatuses[?(@.name=="relay")].containerID}') || continue
+    keep "$out/identity-$1-${r#*/}.txt" node_sh worker-a "$(declare -f relay_ident)"$'\n'"relay_ident ${id#containerd://}" || true
   done
 }
 
@@ -450,8 +458,7 @@ row_20() {
 # journal UID keeps the gate journal of claim UID on worker-a in
 # journal-worker-a-UID.ng.journal, or no file if it cannot be read.
 journal() {
-  local f=$out/journal-worker-a-$1.ng.journal
-  node_sh worker-a "cat /var/lib/dra-voip/journal/$1/ng.journal" >"$f" || rm -f "$f"
+  keep "$out/journal-worker-a-$1.ng.journal" node_sh worker-a "cat /var/lib/dra-voip/journal/$1/ng.journal" || true
 }
 
 # ng_capture IP:PORT captures on cp the UDP to IP:PORT in
