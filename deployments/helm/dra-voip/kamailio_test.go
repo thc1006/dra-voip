@@ -332,6 +332,7 @@ func TestKamailioDefines(t *testing.T) {
 		"fork":           "WITH_FORK",
 		"natAlias":       "WITH_NAT_ALIAS",
 		"srtp":           "WITH_SRTP",
+		"dtls":           "WITH_DTLS",
 		"updateRefresh":  "WITH_UPDATE_REFRESH",
 		"intermediaries": "WITH_INTERMEDIARIES",
 	}
@@ -408,6 +409,7 @@ func TestKamailioValues(t *testing.T) {
 		{[]string{"--set", "kamailio.uaList="}, "kamailio.uaList: list the UAs' addresses"},
 		{[]string{"--set", "kamailio.intermediaries=true", "--set", "kamailio.uaList=1 192.0.2.9 32 0 Proxy"},
 			`kamailio.uaList: the tag of "1 192.0.2.9 32 0 Proxy" must be ua or proxy`},
+		{[]string{"--set", "kamailio.srtp=true", "--set", "kamailio.dtls=true"}, "kamailio.srtp and kamailio.dtls: set one, not both"},
 		{[]string{"--set", "images.executor="}, `images.executor must be NAME@sha256:<64 hex>, not ""`},
 		{[]string{"--set", "kamailio.hashTableTout=x"}, `kamailio.hashTableTout must be a number of seconds, not "x"`},
 		{[]string{"--set", "kamailio.hashTableTout=-1"}, `kamailio.hashTableTout must be a number of seconds, not "-1"`},

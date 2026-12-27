@@ -81,7 +81,9 @@ takes an RTP/SAVP offer with one or more SDES keys, all of AES_CM_128_HMAC_SHA1_
 no session parameter, and no DTLS fingerprint, and the relay checks the authentication of
 every SRTP packet ([g2.cfg](../config/kamailio/g2.cfg), `WITH_SRTP`).
 Kamailio takes SIP only over UDP, so the keys cross the network in clear: whoever can
-read the SIP traffic and capture the media can decrypt it.
+read the SIP traffic and capture the media can decrypt it. With `kamailio.dtls` in place of
+`kamailio.srtp` it takes DTLS-SRTP offers over UDP/TLS/RTP/SAVP, whose fingerprints cross
+the network the same way: whoever can change the SIP traffic can put themselves in between.
 
 ## Limited NAT traversal
 

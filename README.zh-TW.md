@@ -80,6 +80,8 @@ DRA VoIP 在節點上已有的 IPv4 位址上分配 UDP 埠區塊。inventory �
 
 開啟 chart 的 `kamailio.srtp` 後，Kamailio 也接受走 RTP/SAVP、沒有 DTLS fingerprint、SDES key 全是 AES_CM_128_HMAC_SHA1_80 且不帶 session parameter 的 offer，relay 會檢查每個 SRTP 封包的 authentication。它替每通電話（RTP/AVP 的也算）加上的 NG flag 會多佔 gate 1117 bytes 中的 48 bytes，所以 701、692、700、704 這四個上限分別變成 653、644、652、656。`kamailio.fork` 會從兩種 offer 的上限和 forked call 的 704 再各扣 63 bytes，`kamailio.rollback` 則從 re-INVITE 的 692 扣 5 bytes。
 
+改開 `kamailio.dtls` 時，Kamailio 也接受 DTLS-SRTP 的 offer（[RFC 5763](https://www.rfc-editor.org/rfc/rfc5763)）：走 UDP/TLS/RTP/SAVP，只有一個 SHA-256 fingerprint 和一個 `a=setup`，沒有 SDES key。它的 2xx 也要符合同樣條件，setup 是 active 或 passive。relay 用自己的憑證在兩側各自終結 DTLS，拿每個 user agent 的憑證核對它的 fingerprint，也不向被叫提供 SDES key。上面的上限在這時各少 13 bytes。開啟之前，每個 relay 都要先升級到 gate 會收 `SDES-off` 的版本：較舊的 gate 會拒絕所有通話，RTP/AVP 的也一樣。目前還沒有 lab case 跑過 DTLS-SRTP 通話。
+
 relay Pod 和 dra-voip-node 使用 `hostNetwork: true`。NetworkPolicy 對這種 Pod 有沒有作用，[要看叢集用的 network plugin](https://kubernetes.io/docs/concepts/services-networking/network-policies/#networkpolicy-and-hostnetwork-pods)，所以本專案不依賴它。
 
 chart 假設叢集的 Pod Security 預設層級是 `baseline` 或更嚴格，設定在 API server 的 admission 設定裡，Helm chart 無法更改這個設定。`kube-system`、network plugin 的 namespace、release 的 namespace、Kamailio 的 namespace 和 relay namespace 要豁免或標成 `privileged`。其他元件可能也需要，例如 NVIDIA 的 GPU Operator；這些元件的 namespace 由叢集管理者逐一決定。kind 叢集的設定是 [hack/kind/pod-security.yaml](hack/kind/pod-security.yaml)。在 relay namespace 以外，新建的 host network Pod 若在 spec 裡讓任何一個 container 以使用者 10001（relay 的使用者）執行，chart 的 policy 會拒絕它。
