@@ -1193,8 +1193,9 @@ func TestUnitSavesBeforeTests(t *testing.T) {
 	}
 }
 
-// A job deletes the build cache files older than 90 minutes right before it
-// saves a new entry, so the entry leaves out the builds of an older go.sum.
+// A job deletes the build cache files that it did not use right before it saves
+// a new entry, so the entry leaves out the builds of an older go.sum. A file
+// that it used is up to 60 minutes older than the job.
 func TestNewEntriesPruned(t *testing.T) {
 	for name, j := range ciJobs(t) {
 		for i, s := range j.Steps {
@@ -1209,13 +1210,9 @@ func TestNewEntriesPruned(t *testing.T) {
 				t.Errorf("job %s, step %q: id %q, want go-cache for the prune's condition", name, s.Name, s.ID)
 			}
 			p := j.Steps[max(at, 0)]
-			want := "find " + strings.Join(buildCaches(s.With["path"]), " ") + " -type f -name '*-[ad]' -mmin +90 -delete"
+			want := fmt.Sprintf("find %s -type f -name '*-[ad]' -mmin +%d -delete", strings.Join(buildCaches(s.With["path"]), " "), max(90, 60+j.Timeout))
 			if at < 0 || p.Name != "Prune the build caches" || p.If != pushMiss || p.Run != want {
 				t.Errorf("job %s: the step before the save of %q is %q if %q, run %q; want the prune if %q, run %q", name, s.Name, p.Name, p.If, p.Run, pushMiss, want)
-			}
-			// A file that the job used is up to 60 minutes older than the job.
-			if 60+j.Timeout > 90 {
-				t.Errorf("job %s: timeout-minutes %d; want at most 30, or the prune may delete files that the job used", name, j.Timeout)
 			}
 		}
 	}
