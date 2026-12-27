@@ -146,3 +146,43 @@ func (c *Claimer) add(s *v1alpha1.AddressPartitionSpec, record string, e v1alpha
 	s.Ranges = append(s.Ranges, a)
 	return nil
 }
+
+// ReleaseRange retires the range in effect of record name that starts at
+// port first of the advertised address ip, so that another record can
+// claim its ports. It fails while the record has a block on them that is
+// not retired clean, and reports whether the range was in effect before.
+func ReleaseRange(ctx context.Context, c Client, parts Partitions, name, ip string, first int64) (bool, error) {
+	for {
+		r, err := c.Get(ctx, name)
+		if err != nil {
+			return false, fmt.Errorf("%s: %w", name, err)
+		}
+		ap, err := parts.Get(ctx, v1alpha1.AddressPartitionName(r.Realm, ip))
+		if err != nil {
+			return false, fmt.Errorf("AddressPartition of %s: %w", ip, err)
+		}
+		mine := func(retired bool) int {
+			return slices.IndexFunc(ap.Spec.Ranges, func(a v1alpha1.AddressRange) bool {
+				return a.Record == name && a.First == first && a.Retired == retired
+			})
+		}
+		i := mine(false)
+		if i < 0 {
+			if mine(true) < 0 {
+				return false, fmt.Errorf("AddressPartition %s has no range of %s that starts at port %d", ap.Name, name, first)
+			}
+			return false, nil
+		}
+		a := &ap.Spec.Ranges[i]
+		for _, e := range r.Blocks {
+			if e.AdvertisedIP == ip && a.Overlaps(e.MediaFirst, e.MediaLast) && (!e.Retired || !r.RetiredClean[e.Name]) {
+				return false, fmt.Errorf("%s still has block %s on ports %d to %d; retire it, and wait until its node reports it retired clean",
+					name, e.Name, e.MediaFirst, e.MediaLast)
+			}
+		}
+		a.Retired = true
+		if _, err = parts.Update(ctx, ap); !errors.Is(kubeError(err), ErrConflict) {
+			return err == nil, err
+		}
+	}
+}

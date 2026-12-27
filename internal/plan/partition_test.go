@@ -250,3 +250,43 @@ func TestClaimAfterAnotherBlock(t *testing.T) {
 		t.Errorf("ranges %+v, want %+v", got, want)
 	}
 }
+
+func TestReleaseRange(t *testing.T) {
+	out, f := sharedCluster(t)
+	e := out.Records[0].Blocks[0]
+	rec := f.records[recA]
+	elsewhere := e
+	elsewhere.Name, elsewhere.AdvertisedIP = "elsewhere", "192.0.2.11"
+	rec.Blocks = []v1alpha1.BlockEntry{e, out.Records[0].Blocks[1], elsewhere}
+	parts := newPartitions(rangeOf(e, recA))
+	release := func() (bool, error) { return ReleaseRange(t.Context(), f, parts, recA, sharedIP, e.MediaFirst) }
+	for _, c := range []struct {
+		name    string
+		retired bool
+		clean   map[string]bool
+	}{
+		{"block in use", false, nil},
+		{"retirement not reported", true, nil},
+		{"not clean", true, map[string]bool{e.Name: false}},
+	} {
+		rec.Blocks[0].Retired, rec.RetiredClean = c.retired, c.clean
+		if ok, err := release(); ok || err == nil || !strings.Contains(err.Error(), e.Name) || parts.writes != 0 {
+			t.Errorf("%s: released %v, %v; want an error that names the block", c.name, ok, err)
+		}
+	}
+	rec.RetiredClean = map[string]bool{e.Name: true}
+	parts.meddle = func(f *fakePartitions) { f.put(f.items["lab."+sharedIP]) }
+	if ok, err := release(); !ok || err != nil || parts.writes != 2 || !parts.items["lab."+sharedIP].Spec.Ranges[0].Retired {
+		t.Errorf("clean: released %v, %v, %d writes; want it retired by the second", ok, err, parts.writes)
+	}
+	if ok, err := release(); ok || err != nil || parts.writes != 2 {
+		t.Errorf("run again: released %v, %v, %d writes; want nothing written", ok, err, parts.writes)
+	}
+	if _, err := ReleaseRange(t.Context(), f, parts, recA, sharedIP, 1002); err == nil || !strings.Contains(err.Error(), "no range of "+recA) {
+		t.Errorf("unknown port: %v", err)
+	}
+	parts = newPartitions(rangeOf(e, recB))
+	if ok, err := release(); ok || err == nil || !strings.Contains(err.Error(), "no range of "+recA) || parts.writes != 0 {
+		t.Errorf("recB's range: released %v, %v, %d writes; want an error", ok, err, parts.writes)
+	}
+}
