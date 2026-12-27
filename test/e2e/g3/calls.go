@@ -53,7 +53,8 @@ func twoCalls(dir string, run runjson.Run, length time.Duration) ([]runjson.Run,
 	}
 	var runs []runjson.Run
 	var relays []string
-	for _, c := range []g0a.Call{{Caller: "ua-a", Callee: "ua-b", Duration: length}, {Caller: "ua-c", Callee: "ua-d", Duration: length}} {
+	calls := []g0a.Call{{Caller: "ua-a", Callee: "ua-b", Duration: length}, {Caller: "ua-c", Callee: "ua-d", Duration: length}}
+	for i, c := range calls {
 		relay, err := t.Relay(t.Sets[c.Caller])
 		if err != nil {
 			return nil, err
@@ -67,7 +68,7 @@ func twoCalls(dir string, run runjson.Run, length time.Duration) ([]runjson.Run,
 			return nil, err
 		}
 		r := run
-		r.Smoke = append(runChecks(v, netip.AddrPortFrom(caller.IP, t.SIPPort)), g0a.SmokeChecks(analyzeCall(dir, t, c))...)
+		r.Smoke = append(runChecks(v, netip.AddrPortFrom(caller.IP, t.SIPPort)), g0a.SmokeChecks(callChecks(dir, t, c, calls[1-i]))...)
 		r.NGRequests = slices.DeleteFunc(slices.Clone(run.NGRequests), func(n runjson.NGRequest) bool { return n.Relay != relay.Name })
 		r.Directions = slices.DeleteFunc(slices.Clone(run.Directions), func(d runjson.Direction) bool {
 			return string(d.From) != c.Caller && string(d.To) != c.Caller
@@ -83,8 +84,17 @@ func twoCalls(dir string, run runjson.Run, length time.Duration) ([]runjson.Run,
 	return runs, nil
 }
 
-// analyzeCall is twoCalls' analysis of a call; tests replace it.
-var analyzeCall = g0a.Analyze
+// analyzeCalls is the analysis of a call and the one beside it; tests
+// replace it.
+var analyzeCalls = g0a.AnalyzeBeside
+
+// callChecks are the checks of call c, with those of its UAs' recordings
+// for the tones of other, the call beside it.
+func callChecks(dir string, t topology.Topology, c, other g0a.Call) []g0a.Check {
+	return slices.DeleteFunc(analyzeCalls(dir, t, c, other), func(ch g0a.Check) bool {
+		return strings.HasPrefix(ch.Name, other.Caller) || strings.HasPrefix(ch.Name, other.Callee)
+	})
+}
 
 // runChecks are the smoke checks of what v says failed in the run, for the
 // call of the UA at caller: "run" for its steps, without the other call's
