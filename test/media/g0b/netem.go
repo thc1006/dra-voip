@@ -88,6 +88,28 @@ func (tp netemTap) delays(u capture.UDP) bool {
 	return src && u.Dst.Addr() == tp.Dst && u.Dst.Port()&tp.mask() == tp.Port&tp.mask()
 }
 
+// tapNames are the taps of taps, each once: two UAs of a VM share one.
+func tapNames(taps []netemTap) []string {
+	var names []string
+	for _, tp := range taps {
+		if !slices.Contains(names, tp.Tap) {
+			names = append(names, tp.Tap)
+		}
+	}
+	return names
+}
+
+// delayed returns how many of udps, captured on tap, the filters of taps
+// match there.
+func delayed(udps []capture.UDP, taps []netemTap, tap string) (n int64) {
+	for _, u := range udps {
+		if slices.ContainsFunc(taps, func(tp netemTap) bool { return tp.Tap == tap && tp.delays(u) }) {
+			n++
+		}
+	}
+	return n
+}
+
 // netemTaps are the taps a robustness run of call c with setup su puts
 // netem on: at the receiver of each direction its injection cuts, the
 // callee for a port block and both UAs for a relay stop, for the media of
@@ -204,7 +226,11 @@ func startNetem(ctx context.Context, d Deps, dir string, taps []netemTap, nm lab
 	}
 	n.read(ctx, "before", taps)
 	for _, tp := range taps {
-		for i, cmd := range slices.Concat(lab.NetemAdd(tp.Tap, tp.Src, tp.Dst, tp.Port, nm)[:3], tp.filters()) {
+		cmds := tp.filters()
+		if !n.on(tp.Tap) { // a further UA of the tap needs its filters alone
+			cmds = slices.Concat(lab.NetemAdd(tp.Tap, tp.Src, tp.Dst, tp.Port, nm)[:3], cmds)
+		}
+		for i, cmd := range cmds {
 			if _, err := d.sudo(ctx, cmd...); err != nil {
 				return n, nil, err
 			}
@@ -215,6 +241,11 @@ func startNetem(ctx context.Context, d Deps, dir string, taps []netemTap, nm lab
 	}
 	n.read(ctx, "attached", n.taps)
 	return n, nil, nil
+}
+
+// on reports whether n has netem on tap.
+func (n *hostNetem) on(tap string) bool {
+	return slices.ContainsFunc(n.taps, func(tp netemTap) bool { return tp.Tap == tap })
 }
 
 // rootQdisc returns the kind of the root qdisc among the qdiscs of tc -j
@@ -255,8 +286,8 @@ func (n *hostNetem) read(ctx context.Context, stage string, taps []netemTap) {
 func (n *hostNetem) Stop(ctx context.Context) error {
 	n.read(ctx, "after-run", n.taps)
 	var errs []error
-	for _, tp := range n.taps {
-		if _, err := n.d.sudo(ctx, lab.NetemDel(tp.Tap)...); err != nil {
+	for _, tap := range tapNames(n.taps) {
+		if _, err := n.d.sudo(ctx, lab.NetemDel(tap)...); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -343,9 +374,7 @@ func (n *hostNetem) calibrate(ctx context.Context, runID string) (why []string, 
 		}
 		return errors.Join(errs...)
 	}
-	for _, tp := range n.taps {
-		ifaces = append(ifaces, tp.Tap)
-	}
+	ifaces = append(ifaces, tapNames(n.taps)...)
 	for _, iface := range ifaces {
 		cp, err := HostTcpdump(n.d.StateDir).StartFiles(ctx, iface, filepath.Join(dir, iface+".pcap"), filepath.Join(dir, iface+".stderr"))
 		if err != nil {
@@ -543,12 +572,7 @@ func tapChecks(dir string, reads []tcRead, taps []netemTap, why func(string, ...
 			out = append(out, why("%s: %v", tp.Tap, err))
 			continue
 		}
-		var n int64
-		for _, u := range udps {
-			if tp.delays(u) {
-				n++
-			}
-		}
+		n := delayed(udps, taps, tp.Tap)
 		if sent := end.Packets - cal.Packets; sent != n || end.Drops > 0 || end.Qlen > 0 {
 			out = append(out, why("%s: netem sent %d datagrams after the calibration, dropped %d and held %d, and the run's captures of the tap have %d",
 				tp.Tap, sent, end.Drops, end.Qlen, n))

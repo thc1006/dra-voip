@@ -165,6 +165,45 @@ func TestNetemStartStop(t *testing.T) {
 	}
 }
 
+// Two UAs of one VM share its tap's netem, each by a filter of its own, and
+// Stop removes it once.
+func TestNetemSharedTap(t *testing.T) {
+	l, f := newTCLab(t)
+	taps, err := receiverTaps(topology.G0b(), testCall, []string{"ua-b", "ua-d"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, why, err := startNetem(t.Context(), testDeps(t, f), t.TempDir(), taps, lab.DefaultNetem)
+	if err != nil || len(why) > 0 {
+		t.Fatalf("startNetem = %q, %v", why, err)
+	}
+	if err := n.Stop(t.Context()); err != nil || l.attached["lm-ua-2"] {
+		t.Errorf("Stop = %v, attached %v", err, l.attached)
+	}
+	var want []string
+	for _, c := range append(lab.NetemAdd("lm-ua-2", netip.Addr{}, taps[0].Dst, 4000, lab.DefaultNetem),
+		lab.NetemAdd("lm-ua-2", netip.Addr{}, taps[1].Dst, 4000, lab.DefaultNetem)[3], lab.NetemDel("lm-ua-2")) {
+		want = append(want, ": sudo -n -- "+strings.Join(c, " "))
+	}
+	got := slices.DeleteFunc(f.called("sudo -n -- tc "), func(c string) bool { return strings.Contains(c, " show ") })
+	if !slices.Equal(got, want) {
+		t.Errorf("tc changes\n%q\nwant\n%q", got, want)
+	}
+	if got := tapNames(taps); !slices.Equal(got, []string{"lm-ua-2"}) {
+		t.Errorf("tapNames = %q, want lm-ua-2 once", got)
+	}
+	var udps []capture.UDP
+	for _, dst := range []string{"10.77.0.22:4000", "10.77.0.24:4001", "10.77.0.24:5060", "10.77.0.21:4000"} {
+		udps = append(udps, capture.UDP{Src: netip.MustParseAddrPort("10.77.0.12:20000"), Dst: netip.MustParseAddrPort(dst)})
+	}
+	if got := delayed(udps, taps, "lm-ua-2"); got != 2 {
+		t.Errorf("delayed = %d, want the RTP to ua-b and the RTCP to ua-d", got)
+	}
+	if got := delayed(udps, taps, "lm-ua-1"); got != 0 {
+		t.Errorf("delayed = %d on a tap without netem, want 0", got)
+	}
+}
+
 // A ua tap with an htb root left over keeps every run from starting.
 func TestNetemLeftover(t *testing.T) {
 	l, f := newTCLab(t)
