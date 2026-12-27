@@ -353,9 +353,10 @@ fail "an early way out"`
 	}
 }
 
-// held_r arms the journal directory that Prepare makes once R is added,
-// fails when it was another claim's or could not be written, and disarms
-// what it armed on its way out.
+// held_r arms the journal directory that Prepare makes for R, but not
+// while it is still root's. It fails when the directory was another
+// claim's or could not be written, and disarms what it armed on its way
+// out.
 func TestHeldR(t *testing.T) {
 	repo, err := filepath.Abs(filepath.Join("..", "..", "..", ".."))
 	if err != nil {
@@ -367,6 +368,8 @@ func TestHeldR(t *testing.T) {
 		want                 string // held_r's failure, "" for none
 	}{
 		{name: "R's claim", claim: "u9", prepare: `mkdir "$j/u9"`},
+		{name: "R's directory is root's at first", claim: "u9",
+			prepare: `touch "$out/root"; mkdir "$j/u9"; sleep 0.3; [[ ! -e $j/u9/faults.json ]] || fail "armed too early"; rm "$out/root"`},
 		{name: "another claim", claim: "u8", prepare: `mkdir "$j/u9"`, want: "claim u9 was armed, not R's"},
 		{name: "faults.json not written", claim: "u9", prepare: `mkdir -p "$out/new/faults.json.tmp"; mv "$out/new" "$j/u9"`,
 			want: "R's journal directory was not armed"},
@@ -379,7 +382,8 @@ func TestHeldR(t *testing.T) {
 trap drv_exit EXIT
 j=$out/journal worker=w ns=ns
 mkdir -p "$j/u1"
-node_sh() { bash -c "${2//\/var\/lib\/dra-voip\/journal/$j}"; }
+# The directories are root's while $out/root is there.
+node_sh() { bash -c "stat() { [[ -e $out/root ]] && echo 0 || echo 10001; }; ${2//\/var\/lib\/dra-voip\/journal/$j}"; }
 leaks() { :; }
 gatefault() { echo '` + faults + `'; }
 add_relay() { ` + tc.prepare + `; }

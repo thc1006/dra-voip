@@ -160,7 +160,9 @@ leaks() {
 # arm_new OLD writes OUT_DIR/faults.json into the first journal directory
 # on R's node that is not in the list OLD, within 300 s, and prints its
 # PID line and then, before it writes, the directory's name, the claim's
-# UID. It fails when it cannot write the file.
+# UID. It fails when it cannot write the file. A directory that is still
+# root's is not taken yet: faults.json gets the directory's owner, and the
+# relay could not read root's.
 arm_new() {
   node_sh "$worker" 'read -r st <"/proc/$$/stat"
 read -ra s <<<"${st##*) }"
@@ -168,7 +170,7 @@ echo "# pid $$ ${s[19]}"
 j=/var/lib/dra-voip/journal end=$((SECONDS + 300)) old=" '"$1"' "
 until ((SECONDS >= end)); do
   for n in $(cd $j && echo *); do
-    [[ -d $j/$n && $old != *" $n "* ]] || continue
+    [[ -d $j/$n && $old != *" $n "* && $(stat -c %u $j/$n) != 0 ]] || continue
     echo $n
     f=$j/$n/faults.json
     printf %s '"$(printf %q "$(<"$out/faults.json")")"' >$f.tmp && chown --reference=$j/$n $f.tmp && chmod 0600 $f.tmp && mv $f.tmp $f
