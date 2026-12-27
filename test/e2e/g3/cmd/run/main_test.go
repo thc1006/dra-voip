@@ -216,6 +216,21 @@ func TestCasesAsDocumented(t *testing.T) {
 	if len(want) != 0 {
 		t.Errorf("docs/cases/g3.md's D03 groups %q are not in the table", want)
 	}
+	// The lab runs the groups, then each point the section lists as run alone.
+	_, alone, _ := strings.Cut(doc, "also run alone")
+	alone, _, _ = strings.Cut(alone, ". ")
+	var points []string
+	for _, m := range regexp.MustCompile("`([a-z0-9-]+/[a-z0-9-]+)`").FindAllStringSubmatch(alone, -1) {
+		points = append(points, "D03_POINTS="+m[1])
+	}
+	lab := cases[slices.IndexFunc(cases, func(c g3.Case) bool { return c.ID == "D03" })].OnLab()
+	var got []string
+	for _, v := range lab.Variants[len(d03Groups):] {
+		got = append(got, v.Env...)
+	}
+	if !lab.HoldsRelay || !lab.Faults || !reflect.DeepEqual(lab.Variants[:len(d03Groups)], d03Groups) || len(points) == 0 || !slices.Equal(got, points) {
+		t.Errorf("D03 on the lab holds a relay %v, runs the faults build %v and runs %q after the groups, want true, true and %q", lab.HoldsRelay, lab.Faults, got, points)
+	}
 }
 
 // F02 and F03 run each variant that test/e2e/g3/f02.sh takes, F03 the
