@@ -17,8 +17,9 @@
 # The hold helper of gatefault.sh, which runs it on R's node after
 # workerdrv.sh's procs. ARGs are R's journal directory, its pod sandbox,
 # the point and the release file, both empty in a control run,
-# RTPengine's port if a squatter takes it, MODE, LOG, and with MODE race
-# a second point and its release file. It writes hold.log's lines, the
+# RTPengine's port if a squatter takes it, MODE, LOG, with MODE race a
+# second point and its release file, and how many seconds it waits for the
+# hit, 300 unless given. It writes hold.log's lines, the
 # node's time in ns and the event. It waits for the point's hit, or in a
 # control run for the file kill in the directory, then kills R's
 # RTPengine and waits until its PID is gone from /proc. With a squatter
@@ -44,7 +45,7 @@ echo "# pid $$ ${f[19]}" >&2
 ev() { echo "$(date +%s%N) $*"; }
 # The gate may write before date returns: the release time comes first.
 release() { r=$(date +%s%N) && touch "$d/$1" && echo "$r released $2"; }
-d=$1 sandbox=$2 point=$3 file=$4 port=$5 mode=$6 log=$7 point2=${8:-} file2=${9:-} end=$((SECONDS + 300))
+d=$1 sandbox=$2 point=$3 file=$4 port=$5 mode=$6 log=$7 point2=${8:-} file2=${9:-} end=$((SECONDS + ${10:-300}))
 until if [[ -n $point ]]; then grep -qx "$point pause" "$d/fault-hits.log"; else [[ -e $d/kill ]]; fi 2>/dev/null; do
   ((SECONDS < end)) || {
     ev timeout hit

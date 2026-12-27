@@ -26,6 +26,12 @@
 # the digest from worker-a's containerd, under the name the chart took.
 # X is path lab-call's call, and in NG11's early variant sipcase lab's.
 #
+# With G3_PURPOSE=formal, as the G3 runner sets it with the rest of G3_*,
+# M16, NG05 and M17's replaced variant place X in one formal run of g0run,
+# x-1, which calls until the first offer goes to R, with a netem delay of
+# 150 ms and a jitter of 70 ms. G0's oracle then judges it. A check with
+# GATEFAULT_NETEM=1 does the same.
+#
 # M10 needs R as the only candidate while call A lands, so its install
 # has no relays: the driver starts R, places A with lab-call -call
 # active, and adds relay-2 once R carries A. X is then -call new, 10 s.
@@ -46,14 +52,37 @@ set -o errexit -o nounset -o pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/gatefault.sh"
 ns=voip-ns1 ns2=voip-ns2 worker=worker-a worker2=worker-b r_pod=relay-1 cp_ip=10.77.0.10
 helper=$(<"$STAGE/gatefault-hold.sh")
+x_formal=()
+if [[ $case_id == @(M16|NG05|M17) && -z $bc && (${G3_PURPOSE:-} == formal || -n ${GATEFAULT_NETEM:-}) ]]; then
+  x_formal=(-case "$case_id" -purpose formal -oracle "$here/../../media/oracle-v1.json" -plan "$(dirname "$out")/plan.json"
+    -seed "${G3_SEED:?}" -series "${G3_SERIES:?}" -attempt "${G3_ATTEMPT:?}" -netem-delay-ms 150 -netem-jitter-ms 70)
+  [[ $case_id != M17 ]] || x_formal+=(-variant replaced)
+  # g0run calls up to 8 times itself, after it set up its captures and netem.
+  x_tries=1 hit_limit=900
+fi
 [[ -z $bc ]] || r_pod="relay-3"
 gatefault() { "$STAGE/bin/gatefault" "$@"; }
+
+# formal_call NAME DURATION places g0run's call NAME in the background, in a
+# process group of its own, which calls_stop ends.
+formal_call() {
+  # shellcheck disable=SC2034 # g2_call reads it
+  stage=$STAGE
+  set -m
+  g2_call "$1" "$2" "${x_formal[@]}" </dev/null &
+  set +m
+}
 
 x_start() {
   local call=() scripts=$here/../../media/sipua/testdata
   if [[ $judged == NG11/early ]]; then
     "$STAGE/bin/sipcase" lab -ssh "$build/ssh" -sipua "$STAGE/bin/sipua" -limit 25s \
       -a "$scripts/ng11-early-ua-a.json" -b "$scripts/ng11-early-ua-b.json" -out "$out/x-$1" >"$out/x-$1.log" 2>&1 &
+    placing=("$!")
+    return
+  fi
+  if ((${#x_formal[@]})); then
+    formal_call "x-$1" 20s
     placing=("$!")
     return
   fi

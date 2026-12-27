@@ -76,6 +76,7 @@ func labRun(t *testing.T, out, script string, env ...string) (string, string, er
 	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "STAGE="+stage, "LAB_STATE="+state, "GATEFAULT_CASE=M16",
 		"CTR_IMAGE=localhost/dra-voip/voip-relay-faults:c", "OUT_ARGS="+filepath.Join(out, "args"))
 	cmd.Env = append(cmd.Env, env...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} // as the runner does
 	b, err := cmd.CombinedOutput()
 	return string(b), stage, err
 }
@@ -127,6 +128,126 @@ echo "$build"`, "GATEFAULT_CASE=NG11", "GATEFAULT_VARIANT="+variant)
 		if got, err := os.ReadFile(filepath.Join(out, "x-1.log")); err != nil || string(got) != want {
 			t.Errorf("%s placed\n%s%v; want\n%s", variant, got, err, want)
 		}
+	}
+}
+
+// In a formal run, and in a check that asks for it, X of M16, NG05 and
+// M17's replaced variant is one formal run of g0run under netem, for which
+// the hold helper waits longer.
+func TestLabFormalCall(t *testing.T) {
+	formal := []string{"G3_PURPOSE=formal", "G3_SERIES=2", "G3_ATTEMPT=3", "G3_SEED=5"}
+	const path, kind = "path lab-call -ssh", " 8 300"
+	for _, tc := range []struct {
+		name, want, waits string
+		env               []string
+	}{
+		{"M16", "-case M16 -purpose formal", " 1 900", formal},
+		{"NG05", "-case NG05 -purpose formal", " 1 900", formal},
+		{"M17", "-variant replaced -state", " 1 900", formal},
+		{"M16", "-case M16 -purpose formal", " 1 900", append([]string{"GATEFAULT_NETEM=1", "G3_PURPOSE=check"}, formal[1:]...)},
+		{"M16", path, kind, append([]string{"G3_PURPOSE=check"}, formal[1:]...)},
+		{"M11", path, kind, formal},
+	} {
+		out := filepath.Join(t.TempDir(), "run")
+		if err := os.Mkdir(out, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		b, _, err := labRun(t, out, `echo '{"runID": "g3-run"}' >"$build/needs-revert"
+for c in path g0run; do
+  printf '#!/bin/sh\necho %s "$@"\n' "$c" >"$STAGE/bin/$c"
+  chmod +x "$STAGE/bin/$c"
+done
+x_start 1
+wait "${placing[0]}"
+echo "$x_tries $hit_limit"`, append(tc.env, "GATEFAULT_CASE="+tc.name)...)
+		if err != nil || !strings.HasSuffix(" "+strings.TrimSpace(b), tc.waits) {
+			t.Errorf("%s %q: x_start = %v, want the waits%s:\n%s", tc.name, tc.env, err, tc.waits, b)
+		}
+		got, err := os.ReadFile(filepath.Join(out, "x-1.log"))
+		want := []string{tc.want}
+		if tc.waits != kind {
+			want = append(want, "g0run lab variant ", "/media/oracle-v1.json -plan "+filepath.Dir(out)+"/plan.json -seed 5 -series 2 -attempt 3 -netem-delay-ms 150 -netem-jitter-ms 70",
+				"-out "+out+"/x-1 -lock-fd 3 -g2 "+out+" -g2-mark g3-run -duration 20s")
+		}
+		for _, w := range want {
+			if err != nil || !strings.Contains(string(got), w) {
+				t.Errorf("%s %q placed\n%s%v; want %q", tc.name, tc.env, got, err, w)
+			}
+		}
+	}
+	if b, _, err := labRun(t, t.TempDir(), "echo sourced", "G3_PURPOSE=formal"); err == nil || !strings.Contains(b, "G3_SEED") {
+		t.Errorf("a formal run without the runner's G3_SEED = %v, want an error:\n%s", err, b)
+	}
+}
+
+// A driver that ends early, by itself or when the runner stops its process
+// group, waits until g0run took down its run, or kills it when that takes
+// too long.
+func TestLabFormalCallStopped(t *testing.T) {
+	const slow, never = "trap 'sleep 2; touch g0run.stopped; exit' TERM", "trap '' TERM"
+	for _, tc := range []struct{ name, start, trap, end string }{
+		{"M16", "x_start 1", slow, `fail "an early way out"`},
+		{"M16", "x_start 1", slow, "kill -- -$$; sleep 10"},
+		{"M16", "x_start 1", slow, `(sleep 1; kill $$) & fail "an early way out"`},
+		{"M16", "x_start 1", never, `group_limit=1; fail "an early way out"`},
+	} {
+		out := filepath.Join(t.TempDir(), "run")
+		if err := os.Mkdir(out, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		b, _, err := labRun(t, out, `echo '{"runID": "g3-run"}' >"$build/needs-revert"
+printf '#!/bin/bash\ncd %q\n%s\necho $$ >g0run.pid\nfor _ in {1..600}; do sleep 0.1; done\n' "$out" "$G0RUN_TRAP" >"$STAGE/bin/g0run"
+chmod +x "$STAGE/bin/g0run"
+lab_logs() { :; }
+trap drv_exit EXIT
+`+tc.start+`
+await 10 "g0run" test -s "$out/g0run.pid"
+`+tc.end, "GATEFAULT_CASE="+tc.name, "G0RUN_TRAP="+tc.trap, "G3_PURPOSE=formal", "G3_SERIES=2", "G3_ATTEMPT=3", "G3_SEED=5")
+		if err == nil {
+			t.Errorf("%s, %s: the driver passed:\n%s", tc.name, tc.end, b)
+		}
+		p, err := os.ReadFile(filepath.Join(out, "g0run.pid"))
+		if err != nil {
+			t.Fatalf("%s, %s: %v:\n%s", tc.name, tc.end, err, b)
+		}
+		pid, err := strconv.Atoi(strings.TrimSpace(string(p)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		// SIGKILL ends it a little after the driver.
+		if !exited(pid) && (tc.trap == slow || !exitsWithin(pid, 5*time.Second)) {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+			t.Errorf("%s, %s: g0run runs after the driver:\n%s", tc.name, tc.end, b)
+		}
+		if _, err := os.Stat(filepath.Join(out, "g0run.stopped")); (err == nil) != (tc.trap == slow) {
+			t.Errorf("%s, %s: g0run's own end: %v:\n%s", tc.name, tc.end, err, b)
+		}
+	}
+}
+
+// The driver ends a call that has no process group of its own by its PID.
+func TestLabCheckCallStopped(t *testing.T) {
+	out := t.TempDir()
+	start := time.Now()
+	b, _, err := labRun(t, out, `lab_logs() { :; }
+trap drv_exit EXIT
+x_start 1
+echo "${placing[0]}" >"$out/x.pid"
+await 10 "path" test -s "$OUT_ARGS"
+fail "an early way out"`, "PATH_SLEEP=60")
+	if err == nil || time.Since(start) > 30*time.Second {
+		t.Errorf("driver = %v after %s, want its fail at once:\n%s", err, time.Since(start), b)
+	}
+	p, err := os.ReadFile(filepath.Join(out, "x.pid"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(p)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !exited(pid) {
+		t.Errorf("path lab-call runs after the driver:\n%s", b)
 	}
 }
 
