@@ -160,7 +160,7 @@ func TestM13SIP(t *testing.T) {
 		}, `ua-a: "SIP/2.0 481 Call/Transaction Does Not Exist" (4 BYE) came first`},
 	} {
 		ca, cb := c.edit(slices.Clone(a), slices.Clone(b))
-		fails, lacksA, lacksB := m13SIP(ca, cb, t0, reinvites(ca, first), time.Millisecond)
+		fails, lacksA, lacksB := m13SIP(ca, cb, t0, reinvites(ca, first), m13Codes, time.Millisecond)
 		if got := strings.Join(slices.Concat(fails, lacksA, lacksB), "; "); got != c.want {
 			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
 		}
