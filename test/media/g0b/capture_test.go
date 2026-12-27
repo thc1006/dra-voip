@@ -407,6 +407,21 @@ echo "0 packets captured" >&2; echo "0 packets dropped by kernel" >&2
 	if check := wa + ": tcpdump -r - -w - " + filter; !slices.Contains(vms.argvs(), check) {
 		t.Errorf("ssh commands %q; want %q", vms.argvs(), check)
 	}
+	// N01 also captures ua-1's end of ua-a's veth, whole.
+	dir = captureDir(t)
+	if cs, err := (labOps{d}).startCaptures(t.Context(), RunContext{Dir: dir, Item: n01}); err != nil {
+		t.Fatal(err)
+	} else if _, err := cs.Stop(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	var in g0a.CaptureRecord
+	if err := readJSON(filepath.Join(dir, "capture", "nat-inside.json"), &in); err != nil || in.Tcpdump != "4.99.5" || in.Interface != "uanat0" ||
+		in.Filter != "" || !slices.Equal(in.Argv, relayTcpdump("uanat0")) || in.LastWriteAt.IsZero() {
+		t.Errorf("the record inside the NAT %+v, %v; want uanat0 without a filter", in, err)
+	}
+	if v := mgmtOf(t, "ua-1") + ": tcpdump --version"; !slices.Contains(vms.argvs(), v) {
+		t.Errorf("ssh commands %q; want %q", vms.argvs(), v)
+	}
 	// A driver captures one relay's VM alone, with no bridge to read, by
 	// the relays it is given.
 	rs := slices.Clone(d.Topology.Relays[1:])
