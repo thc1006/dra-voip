@@ -143,9 +143,9 @@ func TestD11G2Inputs(t *testing.T) {
 }
 
 // judgeServing judges what only D11's serving has: relay-1's device, whose
-// block is Serving at the reset, relay-1 after it, and the two calls. It
-// adds the G2 record to raw's run. Call 2 only shows that the relay
-// carries a call at the reset; its media is not judged.
+// block is Serving at the reset, relay-1 after it, the two calls, and
+// Kamailio's log. It adds the G2 record to raw's run. Call 2 only shows
+// that the relay carries a call at the reset; its media is not judged.
 func judgeServing(raw labRaw, device string) []Observation {
 	_, block, _ := strings.Cut(device, "/")
 	var built struct{ Images []lab.ImageRef }
@@ -173,6 +173,7 @@ func judgeServing(raw labRaw, device string) []Observation {
 		RelayNotRestarted(int(raw.count("before/relay-1-containers.txt")), int(raw.count("after/relay-1-containers.txt")), int(raw.count("record/relay-1-containers.txt"))),
 		FirstCall(filepath.Join(raw.dir, "raw"), raw.r.G2, recErr),
 		CallCarried(running, packets("before/packets-first.txt"), packets("before/packets.txt")),
+		KamailioGuards("d11-kamailio-guards", raw.r.G2),
 	}
 	// FirstCall writes call 1's judgments to it when it judges the call.
 	raw.read("call-1-run", "lab-record", "call-1/run.json")
@@ -211,13 +212,16 @@ func blockQuarantines(snapshot []byte) ([]v1alpha1.BlockQuarantine, error) {
 }
 
 // TestJudgeServing changes one record of a serving run at a time and
-// wants, of the four observations only serving has, just the one that
-// reads it to change.
+// wants, of the five observations only serving has, just those that
+// read it to change. A check that fails makes the run FAIL.
 func TestJudgeServing(t *testing.T) {
 	restore(t, &judgeFormal)
-	judgeFormal = func(_ string, _ oracle.Params, _ []runjson.Judgment, _ []runjson.File, g *runjson.G2) (runjson.Run, error) {
-		if g.ExecutorImage.Ref == "" || g.GuardLines == nil {
-			t.Errorf("call 1 judged with G2 record %+v, want the run's", g)
+	judgeFormal = func(_ string, _ oracle.Params, path []runjson.Judgment, _ []runjson.File, g *runjson.G2) (runjson.Run, error) {
+		if g.ExecutorImage.Ref == "" || (g.GuardLines == nil) != (len(path) == 1) {
+			t.Errorf("call 1 judged with G2 record %+v and %+v, want the run's record, and a void without its counts", g, path)
+		}
+		if len(path) > 0 {
+			return runjson.Run{Purpose: "formal", Verdict: &runjson.Verdict{Value: "INVALID"}}, nil
 		}
 		return runjson.Run{Purpose: "formal", Verdict: &runjson.Verdict{Value: "PASS"}}, nil
 	}
@@ -231,6 +235,11 @@ func TestJudgeServing(t *testing.T) {
 		quarantined = `{"kind":"BlockQuarantine","spec":{"block":"b0","reason":"BootChange"}}`
 		// Only the kind tells it from a BlockQuarantine.
 		pod = `{"kind":"Pod","spec":{"block":"b0","reason":"BootChange"}}`
+
+		kamailioLog = "record/g2/logs/kamailio.log"
+		ready       = " 1(8) NOTICE: <script>: G2-READY\n"
+		reply403    = " 9(16) WARNING: <script>: G2-FORBIDDEN src=udp:10.77.0.23:5060 ci=c3\n"
+		shared      = " 9(16) WARNING: <script>: G2-SHARED-ADDRESS ea=10.77.0.12 ci=c1\n"
 	)
 	images, err := json.Marshal(map[string]any{"images": labImages})
 	if err != nil {
@@ -238,7 +247,7 @@ func TestJudgeServing(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name, file, data string
-		kind             string
+		kinds            string // that read file
 		want             runjson.JudgmentResult
 	}{
 		{name: "as designed"},
@@ -253,13 +262,17 @@ func TestJudgeServing(t *testing.T) {
 		{"relay-1 not found before the reset", "before/relay-1-containers.txt", "0\n", "d11-relay-not-restarted", "void"},
 		{"containers not counted", "after/relay-1-containers.txt", "", "d11-relay-not-restarted", "void"},
 		{"relay-1 not allocated", "before/claims.json", `{"kind":"List","items":[]}`, "d11-boot-change", "void"},
-		{"no G2 record", "lab-images.json", "", "d11-call-1", "void"},
-		{"check run, no G2 record", "lab-images.json", "", "d11-call-1", "void"},
-		{"no Pods with the G2 record", "record/pods.json", "", "d11-call-1", "void"},
+		{"no G2 record", "lab-images.json", "", "d11-call-1 d11-kamailio-guards", "void"},
+		{"check run, no G2 record", "lab-images.json", "", "d11-call-1 d11-kamailio-guards", "void"},
+		{"no Pods with the G2 record", "record/pods.json", "", "d11-call-1 d11-kamailio-guards", "void"},
 		{"call 2 ended", "before/call-2.txt", "ended\n", "d11-call-carried", "void"},
 		{"no media of call 2", "before/packets.txt", "100 2\n", "d11-call-carried", "void"},
 		{"only the time of the packets", "before/packets.txt", "1798319309468025432\n", "d11-call-carried", "void"},
 		{"first packets not read", "before/packets-first.txt", "", "d11-call-carried", "void"},
+		{"a 403", kamailioLog, ready + reply403, "d11-kamailio-guards", "fail"},
+		{"a guard line", kamailioLog, ready + shared, "d11-kamailio-guards", "fail"},
+		{"a 403 in a log without its start", kamailioLog, reply403, "d11-kamailio-guards", "fail"},
+		{"an empty Kamailio log", kamailioLog, "", "d11-call-1 d11-kamailio-guards", "void"},
 	} {
 		dir := t.TempDir()
 		raw := filepath.Join(dir, "raw")
@@ -287,15 +300,18 @@ func TestJudgeServing(t *testing.T) {
 		r := VariantRun{Run: runjson.Run{Variant: "serving", Purpose: "formal"}}
 		judgeD11(t, &r, dir)
 		obs := r.Observations
-		for _, kind := range []string{"d11-boot-change", "d11-relay-not-restarted", "d11-call-1", "d11-call-carried"} {
+		for _, kind := range []string{"d11-boot-change", "d11-relay-not-restarted", "d11-call-1", "d11-call-carried", "d11-kamailio-guards"} {
 			want := runjson.JudgmentResult("holds")
-			if kind == tc.kind {
+			if slices.Contains(strings.Fields(tc.kinds), kind) {
 				want = tc.want
 			}
 			i := slices.IndexFunc(obs, func(o Observation) bool { return o.Kind == kind })
 			if i < 0 || obs[i].Result != want {
 				t.Errorf("%s: %s is not %s in %+v", tc.name, kind, want, obs)
 			}
+		}
+		if tc.want == "fail" && r.Verdict.Value != "FAIL" {
+			t.Errorf("%s: verdict %+v, want FAIL", tc.name, r.Verdict)
 		}
 		// relay-1 has its containers before the reset, and kubelet does not
 		// prepare its claim again.
