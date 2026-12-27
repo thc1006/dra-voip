@@ -17,7 +17,6 @@ limitations under the License.
 package g3
 
 import (
-	"bufio"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -280,22 +279,21 @@ func D08(dir string) ([]g1.Observation, error) {
 }
 
 // marks reads handover.sh's marks.tsv: a name and seconds since the
-// epoch on each line.
+// epoch on each line. A line without its newline was cut.
 func marks(file string) (map[string]time.Time, error) {
-	f, err := os.Open(file)
+	b, err := os.ReadFile(file)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = f.Close() }()
 	out := map[string]time.Time{}
-	s := bufio.NewScanner(f)
-	for s.Scan() {
-		name, at, ok := strings.Cut(s.Text(), "\t")
+	for l := range strings.Lines(string(b)) {
+		line, whole := strings.CutSuffix(l, "\n")
+		name, at, ok := strings.Cut(line, "\t")
 		sec, err := strconv.ParseFloat(at, 64)
-		if !ok || err != nil {
-			return nil, fmt.Errorf("%s: bad line %q", file, s.Text())
+		if !whole || !ok || err != nil {
+			return nil, fmt.Errorf("%s: bad line %q", file, line)
 		}
 		out[name] = time.Unix(0, int64(sec*1e9)).UTC()
 	}
-	return out, s.Err()
+	return out, nil
 }
