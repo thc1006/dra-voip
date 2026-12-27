@@ -62,20 +62,9 @@ func (e *Executor) Recover(ctx context.Context) error {
 		return fmt.Errorf("recovery %s waits for a term above the committed %d", q.Nonce, r.Term)
 	}
 
-	// The list goes first, then every key. The counters stay: calls already
-	// admitted count in them.
-	if err := e.writeKey(ctx, "cand", "sets", ""); err != nil {
+	// The counters stay: calls already admitted count in them.
+	if err := e.clearCandidates(ctx); err != nil {
 		return err
-	}
-	if _, err := e.ctl.Call(ctx, "htable.flush", "cand"); err != nil {
-		return err
-	}
-	_, ok, err := e.get(ctx, "cand", "sets")
-	if err != nil {
-		return err
-	}
-	if ok {
-		return fmt.Errorf("cand sets: %w after htable.flush", errMismatch)
 	}
 	inc, err := e.incarnation(ctx)
 	if err != nil {
@@ -90,4 +79,20 @@ func (e *Executor) Recover(ctx context.Context) error {
 	}
 	e.lost, e.behind = nil, nil
 	return nil
+}
+
+// clearCandidates removes every key of cand, the list of the candidates
+// first.
+func (e *Executor) clearCandidates(ctx context.Context) error {
+	if err := e.writeKey(ctx, "cand", "sets", ""); err != nil {
+		return err
+	}
+	if _, err := e.ctl.Call(ctx, "htable.flush", "cand"); err != nil {
+		return err
+	}
+	_, ok, err := e.get(ctx, "cand", "sets")
+	if err == nil && ok {
+		err = fmt.Errorf("cand sets: %w after htable.flush", errMismatch)
+	}
+	return err
 }
