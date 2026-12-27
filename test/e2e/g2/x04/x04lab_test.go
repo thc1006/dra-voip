@@ -99,6 +99,23 @@ for u in "$ua" "${f[-b-ua]}"; do cp "$out/live/$ua/steps.jsonl" "$out/$u/out"; d
 exit "${FAKE_EXIT:-0}"
 `
 
+// writeStage writes the stage's x04, labcap and sipcase, which log to
+// calls.
+func writeStage(t *testing.T, lab []string, calls string) {
+	t.Helper()
+	for _, e := range lab {
+		if stage, ok := strings.CutPrefix(e, "STAGE="); ok {
+			labfake.WriteFiles(t, map[string]string{filepath.Join(stage, "bin", "x04"): "#!/bin/sh\necho \"x04 $*\" >>" + calls + `
+case $1 in steps) [ "$2" != hold ] || exit 2; printf '%s\n' $FAKE_STEPS ;; guard) cat >/dev/null; exit ${FAKE_GUARD:-0} ;; esac
+`, filepath.Join(stage, "bin", "labcap"): "#!/bin/bash\ntrap 'echo \"labcap stopped\" >>" + calls + `; kill $!; exit 1' TERM
+echo "labcap $*" >>` + calls + `
+[ -n "${FAKE_NO_READY:-}" ] || { mkdir -p "$4/capture" && : >"$4/capture/ready"; }
+/bin/sleep 60 & wait
+`, filepath.Join(stage, "bin", "sipcase"): fakeSipcase})
+		}
+	}
+}
+
 // driver runs script in bash on the fake lab after sourcing workerdrv.sh
 // and x04lib.sh, with stubs of g2_relay and claim (FAKE_C is relay-c's
 // block), a short sleep, and a stage whose x04 prints the steps
@@ -107,17 +124,7 @@ exit "${FAKE_EXIT:-0}"
 func driver(t *testing.T, script string, env ...string) (calls, out string, ok bool) {
 	t.Helper()
 	lab, calls := labfake.Lab(t, fakeKubectl)
-	for _, e := range lab {
-		if stage, ok := strings.CutPrefix(e, "STAGE="); ok {
-			labfake.WriteFiles(t, map[string]string{filepath.Join(stage, "bin", "x04"): "#!/bin/sh\necho \"x04 $*\" >>" + calls + `
-case $1 in steps) [ "$2" = main ] || exit 2; printf '%s\n' $FAKE_STEPS ;; guard) cat >/dev/null; exit ${FAKE_GUARD:-0} ;; esac
-`, filepath.Join(stage, "bin", "labcap"): "#!/bin/bash\ntrap 'echo \"labcap stopped\" >>" + calls + `; kill $!; exit 1' TERM
-echo "labcap $*" >>` + calls + `
-[ -n "${FAKE_NO_READY:-}" ] || { mkdir -p "$4/capture" && : >"$4/capture/ready"; }
-/bin/sleep 60 & wait
-`, filepath.Join(stage, "bin", "sipcase"): fakeSipcase})
-		}
-	}
+	writeStage(t, lab, calls)
 	out = t.TempDir()
 	cmd := exec.Command("bash", "-c", `set -o errexit -o nounset -o pipefail
 . test/e2e/g2/workerdrv.sh "$1"
