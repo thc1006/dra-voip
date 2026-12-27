@@ -29,6 +29,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/thc1006/dra-voip/test/media/analysis"
 	"github.com/thc1006/dra-voip/test/media/baseline"
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/capture/pcaptest"
@@ -36,6 +37,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/nat"
 	"github.com/thc1006/dra-voip/test/media/offline"
+	"github.com/thc1006/dra-voip/test/media/oracle"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
@@ -216,5 +218,80 @@ func TestAnalysisInputNAT(t *testing.T) {
 	}
 	if in := analysisInput(t, dir, baseline.Item{CaseID: "M01"}); in.NAT != nil || len(in.Points) != 5 {
 		t.Errorf("M01: NAT %+v, points %+v; want the taps alone", in.NAT, in.Points)
+	}
+}
+
+// A formal run of N01 passes only when its captures show ua-a's datagrams
+// cross the NAT at their own ports; a run that fails otherwise stays FAIL.
+func TestJudgeFormalN01(t *testing.T) {
+	offered := runjson.Judgment{ID: "path-offered", Kind: "path", Result: "holds", Evidence: []runjson.ID{"g2-relayepoch"}}
+	files := []runjson.File{{ID: "g2-relayepoch", Kind: "api-snapshot", Path: "g2/relayepoch.json",
+		SHA256: "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a", Bytes: 2}}
+	bridge, inside := "capture/bridge.pcap", "capture/nat-inside.pcap"
+	for _, tc := range []struct {
+		name   string
+		change func(in, out []capture.UDP) ([]capture.UDP, []capture.UDP) // of the captures inside and outside the NAT
+		failed bool
+		want   runjson.VerdictValue
+		reason string
+	}{
+		{"kept ports", nil, false, "PASS", ""},
+		{"another SIP port", func(in, out []capture.UDP) ([]capture.UDP, []capture.UDP) {
+			for i, u := range out {
+				if u.Src == netip.MustParseAddrPort("10.77.0.21:5060") {
+					out[i].Src = netip.MustParseAddrPort("10.77.0.21:1024")
+				}
+			}
+			return in, out
+		}, false, "INVALID", "execution/nat: 10.77.1.21:5060 is mapped to port 1024"},
+		{"another RTP port", func(in, out []capture.UDP) ([]capture.UDP, []capture.UDP) {
+			u := in[len(in)-1]
+			u.Src, u.Dst, u.Payload = netip.MustParseAddrPort("10.77.1.21:4000"), netip.MustParseAddrPort("10.77.0.11:30000"), []byte("rtp")
+			in = append(in, u)
+			u.Src = netip.MustParseAddrPort("10.77.0.21:1025")
+			return in, append(out, u)
+		}, false, "INVALID", "execution/nat: 10.77.1.21:4000 is mapped to port 1025"},
+		{"nothing inside", func(_, out []capture.UDP) ([]capture.UDP, []capture.UDP) { return nil, out }, false, "INVALID", "execution/nat: no datagram of ua-a crossed the NAT"},
+		{"nothing inside, a failure", func(_, out []capture.UDP) ([]capture.UDP, []capture.UDP) { return nil, out }, true, "FAIL", "content/packets"},
+	} {
+		dir := formalDir(t, "", "{}", 0)
+		nd := natRunDir(t)
+		if tc.change != nil {
+			in, _, ierr := capture.ReadUDP(filepath.Join(nd, inside))
+			out, _, oerr := capture.ReadUDP(filepath.Join(nd, bridge))
+			if err := errors.Join(ierr, oerr); err != nil {
+				t.Fatal(err)
+			}
+			in, out = tc.change(in, out)
+			pcaptest.WriteUDP(t, filepath.Join(nd, inside), in)
+			pcaptest.WriteUDP(t, filepath.Join(nd, bridge), out)
+		}
+		for _, f := range []string{bridge, inside, "run.json"} {
+			from := nd
+			if f == "run.json" {
+				from = dir
+			}
+			b, err := os.ReadFile(filepath.Join(from, f))
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeFile(t, filepath.Join(dir, f), strings.Replace(string(b), `"caseID": "M01",`, `"caseID": "N01", "variant": "preserve",`, 1))
+		}
+		analyzeRun = func(in offline.Input) (offline.Result, error) {
+			s := seen(m01Kinds...)
+			for i := range s.Judgments {
+				if j := &s.Judgments[i]; tc.failed && j.Kind == "packets" {
+					j.Result, j.Reasons = "fail", []string{"content/packets: x"}
+				}
+			}
+			return offline.Result{Seen: s}, analysis.Write(in.Dir, analysis.Analysis{RunID: "r"})
+		}
+		r, err := JudgeFormal(dir, oracle.Params{}, []runjson.Judgment{offered}, files, nil)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if v := r.Verdict; v.Value != tc.want || !strings.Contains(fmt.Sprint(v.Reasons), tc.reason) {
+			t.Errorf("%s: verdict %+v, want %s with %q", tc.name, *v, tc.want, tc.reason)
+		}
 	}
 }

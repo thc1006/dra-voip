@@ -23,8 +23,12 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/labctl"
 	"github.com/thc1006/dra-voip/test/media/nat"
+	"github.com/thc1006/dra-voip/test/media/runjson"
+	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
 // startNAT puts ua-a's namespace behind a NAT on its VM and keeps the
@@ -68,4 +72,34 @@ func (o labOps) saveNAT(ctx context.Context, rc RunContext, when string) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// natChecks says why the N01 run r in dir did not run behind the NAT it
+// names: no datagram of ua-a crossed it, or it did not keep a port.
+func natChecks(dir string, r runjson.Run) []runjson.Reason {
+	if !itemOf(r).behindNAT() {
+		return nil
+	}
+	why := func(format string, a ...any) runjson.Reason {
+		return runjson.Reason("execution/nat: " + fmt.Sprintf(format, a...))
+	}
+	n, _, err := nat.Behind(topology.G0b(), "ua-a", nat.Preserve)
+	inPCAP, _, _, _ := natFiles(dir)
+	inside, _, ierr := capture.ReadUDP(inPCAP)
+	bridge, _, _, _ := captureFiles(dir, lab.MediaBridge)
+	outside, _, oerr := capture.ReadUDP(bridge)
+	if err := errors.Join(err, ierr, oerr); err != nil {
+		return []runjson.Reason{why("%v", err)}
+	}
+	flows := n.Align(inside, outside)
+	if len(flows) == 0 {
+		return []runjson.Reason{why("no datagram of ua-a crossed the NAT")}
+	}
+	var out []runjson.Reason
+	for _, f := range flows {
+		if err := n.Check(f.Inner, f.Outer); err != nil {
+			out = append(out, why("%v", err))
+		}
+	}
+	return out
 }
