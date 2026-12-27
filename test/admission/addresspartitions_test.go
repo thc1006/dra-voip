@@ -52,9 +52,19 @@ func TestAddressPartitionWriters(t *testing.T) {
 	// still does.
 	const appended = "ranges can only be appended, and a range can only become retired"
 	dropCRDRule(t, e, "addresspartitions.dra.voip", appended)
-	taken := getObject(t, admin, path)
-	taken["spec"].(map[string]any)["ranges"] = []any{addressRange(20000, 20255, "demo.10.0.0.2")}
-	untilDenied(t, admin, http.MethodPut, path, taken, "denied request: "+appended)
+	with := func(r map[string]any) map[string]any {
+		o := getObject(t, admin, path)
+		o["spec"].(map[string]any)["ranges"] = []any{r}
+		return o
+	}
+	untilDenied(t, admin, http.MethodPut, path, with(addressRange(20000, 20255, "demo.10.0.0.2")), "denied request: "+appended)
+	for _, r := range [][2]int{{20000, 20251}, {20004, 20255}} {
+		denied(t, admin, http.MethodPut, path, with(addressRange(r[0], r[1], "demo.10.0.0.1")), "denied request: "+appended)
+	}
+	retired := addressRange(20000, 20255, "demo.10.0.0.1")
+	retired["retired"] = true
+	allowed(t, admin, http.MethodPut, path, with(retired))
+	denied(t, admin, http.MethodPut, path, with(addressRange(20000, 20255, "demo.10.0.0.1")), "denied request: "+appended)
 
 	for _, c := range []*client{admin, masters} {
 		denied(t, c, http.MethodDelete, path, nil, "no one deletes an AddressPartition")
