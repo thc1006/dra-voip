@@ -14,10 +14,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Sourced: keep, for a file that counts only when it is whole.
+# Sourced: keep, for a file that is there only when its command succeeded.
 
-# keep FILE COMMAND... writes COMMAND's output to FILE once it succeeds, so
-# that a file with that name is whole.
+# keep FILE COMMAND... gives COMMAND's output the name FILE once COMMAND
+# exits with 0.
 keep() {
   "${@:2}" >"$1.tmp" && mv "$1.tmp" "$1"
 }
