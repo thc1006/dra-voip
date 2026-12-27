@@ -267,7 +267,8 @@ const (
 
 // fullRun copies testdata/run to a new directory and adds what is too
 // large to keep there: the relays' journals with the offers of call A
-// and call N1 answered ok, and the calls' recordings.
+// and call N1 answered ok, and the calls' recordings. It also adds the
+// settings of g2.cfg, which only a lab run reads back.
 func fullRun(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -278,6 +279,14 @@ func fullRun(t *testing.T) string {
 	offers(t, filepath.Join(dir, "ng-relay-3.journal"), runN1)
 	record(t, filepath.Join(dir, "call-a"), CallA)
 	record(t, filepath.Join(dir, "call-n1"), CallN)
+	for _, at := range []string{"g2-start", "g2"} {
+		if err := os.CopyFS(filepath.Join(dir, "record", at, "kamailio"), os.DirFS("../../g1/testdata/g2record/record/g2/kamailio")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := g2.WriteCfgReads(dir); err != nil {
+		t.Fatal(err)
+	}
 	return dir
 }
 
