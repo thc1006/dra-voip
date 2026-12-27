@@ -127,6 +127,10 @@ func TestNoInherit(t *testing.T) {
 		}, "void"},
 		{"only the new UID's Unprepare failed", func(r *Renamed) { r.Record[2].Data = []byte(`{"claim":"n","error":"busy"}`) }, "void"},
 		{"no Unprepare of the old UID", func(r *Renamed) { r.Record[2].Kind = "unprepare" }, "void"},
+		{"no Unprepare of the old UID, the old CDI ID", func(r *Renamed) {
+			r.Record[2].Kind = "unprepare"
+			r.Record[4].Data = []byte(`{"claim":"n","cdiID":"dra.voip/endpoint=claim-o"}`)
+		}, "fail"},
 		{"the old spec still there, every Unprepare failed", func(r *Renamed) {
 			unprepareOldFails(r)
 			r.New, r.Left = "", "/var/run/cdi/dra.voip-claim-o.json"
@@ -145,6 +149,36 @@ func TestNoInherit(t *testing.T) {
 		{"the old claim still there, no Unprepare", func(r *Renamed) { r.New, r.Left, r.Record = "", "the claim", r.Record[:2] }, "void"},
 		{"no epoch of the new UID", func(r *Renamed) { r.Record[5].Data = []byte(`{"claim":"n","result":"Revoked"}`) }, "void"},
 		{"an event lost", func(r *Renamed) { r.Record = append(r.Record[:1], r.Record[2:]...) }, "void"},
+		{"an event lost, the old CDI ID", func(r *Renamed) {
+			r.Record[4].Data = []byte(`{"claim":"n","cdiID":"dra.voip/endpoint=claim-o"}`)
+			r.Record = r.Record[1:]
+		}, "fail"},
+		{"an event lost, the old epoch", func(r *Renamed) {
+			r.Record[5].Data = []byte(`{"claim":"n","result":"OK","epoch":"e1"}`)
+			r.Record = append(r.Record[:2], r.Record[3:]...)
+		}, "fail"},
+		{"an event lost, the old UID not revoked", func(r *Renamed) {
+			r.Record = append(r.Record[:3], r.Record[4:]...)
+			r.After.Revoked = nil
+		}, "fail"},
+		{"no epoch of either UID", func(r *Renamed) { r.Record[1].Kind, r.Record[5].Kind = "register", "register" }, "void"},
+		{"no epoch of the new UID, the old spec left", func(r *Renamed) {
+			r.Record = r.Record[:5]
+			r.After.Files["/var/run/cdi/dra.voip-claim-o.json"] = "s"
+		}, "fail"},
+		{"the Unprepare lost, the old UID not revoked", func(r *Renamed) {
+			r.Record = append(r.Record[:2], r.Record[3:]...)
+			r.After.Revoked = nil
+			r.After.Files["/var/run/cdi/dra.voip-claim-o.json"] = "s"
+		}, "void"},
+		{"the new Prepare lost, no new spec", func(r *Renamed) {
+			r.Record = append(r.Record[:4], r.Record[5:]...)
+			delete(r.After.Files, "/var/run/cdi/dra.voip-claim-n.json")
+		}, "void"},
+		{"an event lost, the one Unprepare seen failed", func(r *Renamed) {
+			unprepareOldFails(r)
+			r.Record = append(r.Record[:3], r.Record[4:]...)
+		}, "void"},
 		{"old claim not seen gone", func(r *Renamed) { r.Unseen = errors.New("connection refused") }, "void"},
 	} {
 		r := renamed()
