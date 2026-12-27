@@ -45,6 +45,19 @@ type Analysis struct {
 	// Parse counts what the captures read held that could not be read.
 	Parse     []judge.Parse    `json:"parse"`
 	Judgments []judge.Judgment `json:"judgments"`
+	// RelayErrors has no entry for a call without both counts, or whose
+	// relay is not known.
+	RelayErrors []RelayErrors `json:"relayErrors,omitempty"`
+}
+
+// RelayErrors is how many errors Relay had counted on a call's RTP and
+// RTCP when the run queried it. Packets that fail SRTP authentication are
+// among them: RTPengine has no separate count of those.
+type RelayErrors struct {
+	CallID string `json:"callID"`
+	Relay  string `json:"relay"`
+	RTP    int64  `json:"rtp"`
+	RTCP   int64  `json:"rtcp"`
 }
 
 // Event is an injection with its bounds, E_min and E_max, and where they

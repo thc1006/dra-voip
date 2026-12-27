@@ -28,6 +28,7 @@ import (
 	"slices"
 	"strconv"
 
+	"github.com/thc1006/dra-voip/test/media/analysis"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/judge"
 	"github.com/thc1006/dra-voip/test/media/rtp"
@@ -184,4 +185,24 @@ func queried(dir string, cs []judge.Direction, legs map[string]callLegs, groups 
 		}
 	}
 	return out
+}
+
+// relayErrors returns the error counts in the totals of relay's reply to
+// the query of c's call, and whether the reply has both.
+func relayErrors(dir string, c judge.Direction, relay string) (analysis.RelayErrors, bool) {
+	b, err := os.ReadFile(filepath.Join(dir, g0a.QueryFile(c.From)))
+	if err != nil {
+		return analysis.RelayErrors{}, false
+	}
+	v, n, err := DecodeBencode(b, 0)
+	if err != nil || n != len(b) {
+		return analysis.RelayErrors{}, false
+	}
+	reply, _ := v.(map[string]any)
+	totals, _ := reply["totals"].(map[string]any)
+	rtp, _ := totals["RTP"].(map[string]any)
+	rtcp, _ := totals["RTCP"].(map[string]any)
+	onRTP, ok := rtp["errors"].(int64)
+	onRTCP, ok2 := rtcp["errors"].(int64)
+	return analysis.RelayErrors{CallID: c.CallID, Relay: relay, RTP: onRTP, RTCP: onRTCP}, ok && ok2
 }

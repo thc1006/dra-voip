@@ -79,6 +79,9 @@ func Analyze(in Input) (Result, error) {
 			relay, _ := in.Topology.Relay(in.Topology.Sets[c.From])
 			p := sight.point(relay.Name)
 			a.Judgments = append(a.Judgments, in.byPick(c.From, queried(in.Dir, []judge.Direction{c}, legs, sight.legs[p], p, in.Item.Query))...)
+			if e, ok := relayErrors(in.Dir, c, relay.Name); ok && !slices.Contains(in.NoPick, c.From) {
+				a.RelayErrors = append(a.RelayErrors, e)
+			}
 			if l, ok := legs[c.CallID]; ok && in.Item.CaseID == "M01" {
 				a.Judgments = append(a.Judgments, in.byPick(c.From, everyLeg(c, l.Legs, pts, judge.Point{ID: p, Health: pointHealth(r.CaptureHealth, p), Need: spans[c.CallID]}))...)
 			}
