@@ -31,6 +31,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -334,12 +335,15 @@ func startSerial(t *testing.T, cfg []byte, list, extra string) *g2 {
 		FollowLogs: true,
 		// The second is where the executor's volume holds the ctl socket.
 		Mounts: []containers.Mount{{Host: dir, Container: "/cfg", ReadOnly: true}, {Host: k.ctl, Container: "/run/kamailio"}, listMount(t, list)},
-		Args:   []string{"-f", "/cfg/g2.cfg", "-l", "udp:" + k.sip.String()},
+		Args:   append(slices.Clone(g2Args), "-l", "udp:"+k.sip.String()),
 		Env:    pgEnv(port),
 	}
 	k.start()
 	return k
 }
+
+// g2Args are the first arguments of the chart's Kamailio.
+var g2Args = []string{"-f", "/cfg/g2.cfg", "-M", "16"}
 
 // listMount mounts list where g2.cfg reads the UA address list.
 func listMount(t *testing.T, list string) containers.Mount {

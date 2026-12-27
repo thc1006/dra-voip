@@ -158,7 +158,7 @@ func TestG2CheckDefines(t *testing.T) {
 				sets[set] = append(sets[set], d)
 			}
 		}
-		fmt.Fprintf(&script, "echo %s; kamailio -c -f /cfg/g2.cfg", defcheckMark)
+		fmt.Fprintf(&script, "echo %s; kamailio -c %s", defcheckMark, strings.Join(g2Args, " "))
 		for _, d := range sets[set] {
 			script.WriteString(" -A " + d)
 		}
