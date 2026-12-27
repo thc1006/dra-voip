@@ -1590,9 +1590,9 @@ esac
 // d08Kubectl, where relay-a's media show from the second read of its log.
 // Its g0run's calls lose no packet, and call-a lasts until relay-a's
 // identity is read after the restart; ssh reads that identity on worker-a.
-// The files lost-call-a, lost-call-b, nogate and changed of the state make
-// that call lose a packet, the identity lack its gate, and the identity
-// after the restart differ.
+// The files lost-call-a, lost-call-b, nogate, changed and unread of the
+// state make that call lose a packet, the identity lack its gate, and the
+// identity after the restart differ or not be read.
 // It returns the driver's environment, the calls file and OUT.
 func d08Lab(t *testing.T, first string, files ...string) (env []string, calls, out string) {
 	t.Helper()
@@ -1611,7 +1611,7 @@ func d08Lab(t *testing.T, first string, files ...string) (env []string, calls, o
 			callUntil(`[ -e "$LAB_STATE/identity-after" ]`),
 		filepath.Join(out, "x"): "",
 		filepath.Join(bin, "ssh"): "#!/bin/bash\nfor a; do case $a in dravoip@*) h=$a ;; esac; done\necho \"ssh $h ${@: -1}\" >>" + calls + "\nin=$(cat)\n" +
-			"if [[ ${@: -1} == 'sudo bash -s' && $in == 'relay_ident ()'*$'\\n''relay_ident cid' ]]; then\n  pid=100\n  [ ! -e \"$LAB_STATE/deleted\" ] || [ ! -e \"$LAB_STATE/changed\" ] || pid=200\n" +
+			"if [[ ${@: -1} == 'sudo bash -s' && $in == 'relay_ident ()'*$'\\n''relay_ident cid' ]]; then\n  pid=100\n  [ ! -e \"$LAB_STATE/deleted\" ] || [ ! -e \"$LAB_STATE/unread\" ] || exit 1\n  [ ! -e \"$LAB_STATE/deleted\" ] || [ ! -e \"$LAB_STATE/changed\" ] || pid=200\n" +
 			"  printf 'relay %s 5\\nrtpengine 101 6\\n' $pid\n  [ -e \"$LAB_STATE/nogate\" ] || echo 'gate 777'\n  [ ! -e \"$LAB_STATE/deleted\" ] || touch \"$LAB_STATE/identity-after\"\nfi\n",
 	})
 	return append(env, "D08_SETTLE=2"), calls, out
@@ -1684,6 +1684,23 @@ func TestD08LabDriver(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(filepath.Join(out, "summary", "4-relay-b.json")); !bytes.Contains(b, []byte("EndpointOwnership")) {
 		t.Errorf("summary/4-relay-b.json is %q, want the records once relay-b holds the block", b)
+	}
+}
+
+// The watch of worker-a is whole also when relay-a cannot be read after the
+// wait for the new Pod: d08-node-ready is judged from it.
+func TestD08LabDriverWatch(t *testing.T) {
+	t.Parallel()
+	env, _, out := d08Lab(t, "", "unread")
+	if b, err := runD08(t, env, out); err == nil {
+		t.Fatalf("d08lab.sh succeeded without relay-a's identity:\n%s", b)
+	}
+	m, _ := os.ReadFile(filepath.Join(out, "marks.tsv"))
+	if !strings.Contains(string(m), "node-ready\t") || strings.Contains(string(m), "identity-after\t") {
+		t.Errorf("marks.tsv is %q, want node-ready and no identity-after", m)
+	}
+	if _, err := os.Stat(filepath.Join(out, "nodes-whole")); err != nil {
+		t.Error(err)
 	}
 }
 

@@ -119,12 +119,12 @@ if node_restart worker-a 300 && mark node-wait && k wait -n dra-voip-system --fo
 else
   mark node-not-ready
 fi
+nodes_unwatch
 new=$(node_pod worker-a)
 [[ -n $new && $new != "$old" ]] || fail "dra-voip-node's Pod on worker-a was not replaced"
 k get -n dra-voip-system "$new" -o json >"$out/node-pod-after.json" || true
 identity voip-ns1 relay-a >"$out/identity-after.txt"
 mark identity-after
-nodes_unwatch
 wait "$call"
 call=
 grep -q ^node-ready "$out/marks.tsv" || fail "dra-voip-node's new Pod on worker-a is not Ready"
