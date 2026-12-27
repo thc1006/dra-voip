@@ -93,6 +93,7 @@ func TestBlockEnd(t *testing.T) {
 		{"available, and a bad line after each event", strings.ReplaceAll(blockLog(1020, "Cleaning", "Available", "Quarantined"), "\n", "\ndravoip-event {\n"), marked, deadline, nil, "fail"},
 		{"quarantined, and a bad line", quarantined + "dravoip-event {\n", marked, deadline, nil, "void"},
 		{"quarantined, then the log is cut", quarantined + "dravoip-event {", marked, deadline, nil, "void"},
+		{"quarantined, and kubelet's error", quarantined + `failed to read log file "/var/log/pods/x/0.log": input/output error` + "\n", marked, deadline, nil, "void"},
 		{"available, and the driver did not delete", blockLog(1020, "Cleaning", "Available"), "", deadline, nil, "void"},
 		{"the node restarted", blockLog(1035, "Cleaning", "Quarantined"), marked, deadline, nil, "void"},
 		{"no log", "", marked, deadline, nil, "void"},
