@@ -227,9 +227,9 @@ func applied(r Record, id int32) v1alpha1.SetAuthoritySpec {
 	return s
 }
 
-// forget takes set id, whose SetAuthority is gone, out of the candidates,
-// and unless it stays removes what the record has of it, which the set's
-// next SetAuthority must not take over.
+// forget takes set id out of the candidates, and unless it stays removes
+// its state and its end of calls from the record, which the set's next
+// SetAuthority must not take over. The record keeps the relay in Past.
 func (e *Executor) forget(ctx context.Context, r *Record, id int32, stays bool) error {
 	old, prev := r.Sets[id], applied(*r, id)
 	if old.Candidate || old.Pending {
@@ -240,6 +240,7 @@ func (e *Executor) forget(ctx context.Context, r *Record, id int32, stays bool) 
 	if stays {
 		return nil
 	}
+	r.retire(id)
 	delete(r.Sets, id)
 	delete(r.Ends, id)
 	return e.save(*r)

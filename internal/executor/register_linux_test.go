@@ -117,6 +117,7 @@ func TestMark(t *testing.T) {
 		phase string
 		epoch string // the RelayEpoch's, if not the set's
 		token string
+		past  string // the record's Past of the set
 		want  bool
 	}{
 		{name: "maybe a candidate, Registrable", set: maybe, acked: 4, phase: "Registrable", want: true},
@@ -127,6 +128,8 @@ func TestMark(t *testing.T) {
 		{name: "never a candidate", set: never, acked: 4, phase: "Draining"},
 		{name: "the record of the set's last relay", set: Applied{Term: 3, Revision: 4, Content: `{"setID":7,"claimUID":"claim-0"}`}, acked: 4, phase: "Draining"},
 		{name: "never acknowledged", phase: "Draining"},
+		{name: "never acknowledged, the relay of a removed set", phase: "Draining", past: "claim-1:" + epoch, want: true},
+		{name: "never acknowledged, another relay of a removed set", phase: "Draining", past: "claim-0:" + epoch},
 		{name: "registered", set: maybe, acked: 4, phase: "Draining", token: "tok-1"},
 		{name: "another epoch", set: maybe, acked: 4, phase: "Draining", epoch: "f" + epoch[1:]},
 		{name: "Serving", set: maybe, acked: 4, phase: "Serving"},
@@ -136,6 +139,9 @@ func TestMark(t *testing.T) {
 		r := Record{Term: 3, TermUID: "uid-1", Incarnation: "tok-1"}
 		if c.set.Content != "" {
 			r.Sets = map[int32]Applied{7: c.set}
+		}
+		if c.past != "" {
+			r.Past = map[int32]string{7: c.past}
 		}
 		store(t, e, r)
 		if c.acked != 0 {

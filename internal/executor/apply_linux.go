@@ -78,7 +78,7 @@ func (e *Executor) apply(ctx context.Context, id int32) error {
 	old := r.Sets[id]
 	var prev v1alpha1.SetAuthoritySpec
 	_ = json.Unmarshal([]byte(old.Content), &prev)
-	want.Unregistered = neverCandidate(sa, old)
+	want.Unregistered = neverCandidate(sa, r)
 	unregistered := want.Unregistered
 	if s.Candidate {
 		want.Unregistered = false
@@ -188,18 +188,24 @@ func (e *Executor) apply(ctx context.Context, id int32) error {
 	return errors.Join(err, e.ack(ctx, sa, r, "Matched"))
 }
 
-// neverCandidate reports whether a, the record of sa's set, shows that the
-// tuple of sa was never a candidate. The record knows each candidate of a
-// set that was never acknowledged with a term, or not since the record's
-// revision: Kamailio may have run on another node, with a record of its
-// own. The relay of any other set can be a candidate without a token, and
-// its node then asks for no evidence.
-func neverCandidate(sa *v1alpha1.SetAuthority, a Applied) bool {
+// neverCandidate reports whether r shows that the tuple of sa was never a
+// candidate. The record knows each candidate of a set that was never
+// acknowledged with a term, or not since the record's revision: Kamailio
+// may have run on another node, with a record of its own. The relay of any
+// other set can be a candidate without a token, and its node then asks for
+// no evidence. So can the relay that Past has of the set.
+func neverCandidate(sa *v1alpha1.SetAuthority, r Record) bool {
+	s := sa.Spec
+	a := r.Sets[s.SetID]
 	var prev v1alpha1.SetAuthoritySpec
 	_ = json.Unmarshal([]byte(a.Content), &prev)
 	known := sa.Status.Term == 0 || a.Content != "" && sa.Status.Revision <= a.Revision
-	same := prev.ClaimUID == sa.Spec.ClaimUID && prev.Epoch == sa.Spec.Epoch
-	return sa.Spec.ClaimUID != "" && known && (!same || a.Unregistered)
+	if prev.ClaimUID == s.ClaimUID && prev.Epoch == s.Epoch {
+		known = known && a.Unregistered
+	} else {
+		known = known && r.Past[s.SetID] != relayOf(s)
+	}
+	return s.ClaimUID != "" && known
 }
 
 // inventory reports whether s has the inventory's fields alone.

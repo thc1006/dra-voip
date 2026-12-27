@@ -53,7 +53,7 @@ func (e *Executor) Mark(ctx context.Context, sets []v1alpha1.SetAuthority) error
 		}
 		if !slices.ContainsFunc(sets, func(sa v1alpha1.SetAuthority) bool {
 			s := sa.Spec
-			return s.SetID == re.Spec.SetID && s.ClaimUID == re.Spec.ClaimUID && s.Epoch == re.Spec.Epoch && !neverCandidate(&sa, r.Sets[s.SetID])
+			return s.SetID == re.Spec.SetID && s.ClaimUID == re.Spec.ClaimUID && s.Epoch == re.Spec.Epoch && !neverCandidate(&sa, r)
 		}) {
 			continue
 		}
