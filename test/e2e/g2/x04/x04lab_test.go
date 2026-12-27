@@ -155,7 +155,10 @@ func TestX04Watch(t *testing.T) {
 }
 
 func TestX04Lab(t *testing.T) {
-	calls, out, ok := driver(t, `X04_VARIANT=main test/e2e/g2/x04lab.sh "$out"`)
+	// $out has capture/ready from driver's drv_up. In a directory of its
+	// own, x04lab.sh waits for its own labcap.
+	calls, out, ok := driver(t, `mkdir "$out/lab"; X04_VARIANT=main test/e2e/g2/x04lab.sh "$out/lab"`)
+	out = filepath.Join(out, "lab")
 	log, _ := os.ReadFile(filepath.Join(out, "steps.txt"))
 	want := []string{"x04 steps main", "get endpointownerships -o json", "labcap -state /", " -out " + out + " -relays " + out + "/endpointownerships.json -ssh /",
 		"/builds/b1/ssh\n", "get resourceslices -o json", "labcap stopped"}
