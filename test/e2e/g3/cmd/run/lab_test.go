@@ -1865,24 +1865,26 @@ func TestLabDryRunD13(t *testing.T) {
 	}
 }
 
-// D14 runs its four lab variants with relay-1 held and the faults build;
-// the memory variants take two blocks a worker. before-grant runs on kind
+// D14 runs its five lab variants with relay-1 held and the faults build;
+// those with a cut point take two blocks a worker, and memory-call the G2
+// path. before-grant runs on kind
 // only.
 func TestLabDryRunD14(t *testing.T) {
 	ev, state := t.TempDir(), t.TempDir()
 	var out bytes.Buffer
-	args := []string{"-env=lab", "-evidence=" + ev, "-stage=/stage", "-lab-state=" + state, "-dry-run", "D14"}
+	args := []string{"-env=lab", "-evidence=" + ev, "-stage=/stage", "-lab-state=" + state, "-dry-run", "-seed=7", "D14"}
 	if got := run(t.Context(), args, &out, os.Stderr); got != 0 {
 		t.Fatalf("run(%q) = %d, want 0", args, got)
 	}
-	for _, tc := range []struct{ variant, blocks string }{
+	for _, tc := range []struct{ variant, install string }{
 		{"disk", ""},
 		{"memory-after-witness", " blocks=2"},
 		{"memory-after-base-read", " blocks=2"},
 		{"memory-after-cas", " blocks=2"},
+		{"memory-call", " g2 seed=7"},
 	} {
 		dir := filepath.Join(ev, "D14", tc.variant)
-		for _, want := range []string{"hack/lab/g3.sh install /stage " + dir + " hold-relay faults blocks=1" + tc.blocks + "\n",
+		for _, want := range []string{"hack/lab/g3.sh install /stage " + dir + " hold-relay faults blocks=1" + tc.install + "\n",
 			"\nD14_VARIANT=" + tc.variant + " test/e2e/g3/d14lab.sh " + dir + "\n"} {
 			if !strings.Contains(out.String(), want) {
 				t.Errorf("dry run printed\n%s\nwithout %q", out.String(), want)
