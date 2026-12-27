@@ -116,13 +116,13 @@ func TestM19Gate(t *testing.T) {
 		{"rotated", good[len(m19Log("m13")):], "", "", "does not begin with the call's epoch ep-1"},
 		{"another epoch", strings.Replace(good, "ep-1", "ep-2", 1), "", "", "does not begin with the call's epoch ep-1"},
 	} {
-		fails, missing, voids, _ := RelayLog{Log: tc.log}.rollbacks("m13", "ep-1", []uint32{2, 3})
+		fails, missing, voids, _ := RelayLog{Log: tc.log}.rollbacks("m13", "ep-1", []uint32{2, 3}, "1")
 		got := strings.Join(voids, "; ")
 		if strings.Join(fails, "; ") != tc.fails || strings.Join(missing, "; ") != tc.missing || !strings.Contains(got, tc.voids) || (got == "") != (tc.voids == "") {
 			t.Errorf("%s: fails %q, missing %q, voids %q; want %q, %q, %q", tc.name, fails, missing, voids, tc.fails, tc.missing, tc.voids)
 		}
 	}
-	_, _, _, notes := RelayLog{Log: m19Log("m13", "1", "0")}.rollbacks("m13", "ep-1", []uint32{2, 3})
+	_, _, _, notes := RelayLog{Log: m19Log("m13", "1", "0")}.rollbacks("m13", "ep-1", []uint32{2, 3}, "1")
 	if want := []string{"re-INVITE 2: rolled-back 1 in 310.5µs", "re-INVITE 3: rolled-back 0 in 310.5µs", "the relay's rollbacks: 1 with rolled-back 1, 1 with 0"}; !slices.Equal(notes, want) {
 		t.Errorf("notes %q, want %q", notes, want)
 	}
