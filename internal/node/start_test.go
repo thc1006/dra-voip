@@ -1441,7 +1441,7 @@ func row3KillsHolder(t *testing.T, unread bool) {
 	if _, ok := errors.AsType[*RowError](tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy())); !ok {
 		t.Fatal("row 3 start: not refused")
 	}
-	err := relay.Wait()
+	err := waitKilled(relay)
 	if st, ok := relay.ProcessState.Sys().(syscall.WaitStatus); !ok || st.Signal() != syscall.SIGKILL {
 		t.Errorf("unread %t: relay ended with %v, want SIGKILL", unread, err)
 	}
@@ -1465,7 +1465,7 @@ func TestRow9ProcUnlisted(t *testing.T) {
 	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil || len(tn.api.eo.Status.Conflicts) != 1 {
 		t.Errorf("second start: %v, conflicts %+v; want one", err, tn.api.eo.Status.Conflicts)
 	}
-	err := relay.Wait()
+	err := waitKilled(relay)
 	if st, ok := relay.ProcessState.Sys().(syscall.WaitStatus); !ok || st.Signal() != syscall.SIGKILL {
 		t.Errorf("relay ended with %v, want SIGKILL", err)
 	}

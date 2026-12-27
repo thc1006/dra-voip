@@ -759,10 +759,8 @@ func TestRunIsolatesRecordOfAnotherNode(t *testing.T) {
 		case <-time.After(publishWait):
 			t.Errorf("%s: Run did not end", tc.name)
 			_ = r.stop()
-			// The relay may still run, so do not wait for it.
-			continue
 		}
-		err := relay.Wait()
+		err := waitKilled(relay)
 		if st, ok := relay.ProcessState.Sys().(syscall.WaitStatus); !ok || st.Signal() != syscall.SIGKILL {
 			t.Errorf("%s: relay ended with %v, want SIGKILL", tc.name, err)
 		}
@@ -856,7 +854,7 @@ func TestRunRefusalAfterAck(t *testing.T) {
 			}
 			_ = relay.Process.Kill()
 		}
-		err := relay.Wait()
+		err := waitKilled(relay)
 		if st, ok := relay.ProcessState.Sys().(syscall.WaitStatus); !step.incomplete && (!ok || st.Signal() != syscall.SIGKILL) {
 			t.Errorf("%s: relay ended with %v, want SIGKILL", step.name, err)
 		}
@@ -1163,7 +1161,7 @@ func isolateBesideOwn(t *testing.T, fail func(tn *testNode, runDir string)) {
 		t.Errorf("%d BlockQuarantines at the publish, want 1", n)
 	}
 	tn.bqs.mu.Unlock()
-	err := relay.Wait()
+	err := waitKilled(relay)
 	if st, ok := relay.ProcessState.Sys().(syscall.WaitStatus); !ok || st.Signal() != syscall.SIGKILL {
 		t.Errorf("relay ended with %v, want SIGKILL", err)
 	}

@@ -344,6 +344,13 @@ func sleeper(t *testing.T, extra ...*os.File) *exec.Cmd {
 	return cmd
 }
 
+// waitKilled waits for a relay that must have been killed. The SIGTERM
+// ends one that was not, which then shows no SIGKILL.
+func waitKilled(relay *exec.Cmd) error {
+	_ = relay.Process.Signal(syscall.SIGTERM)
+	return relay.Wait()
+}
+
 // A move to Quarantined kills the block's relay through a pidfd.
 func TestQuarantineKillsRelay(t *testing.T) {
 	tn := newTestNode(t)
@@ -356,7 +363,7 @@ func TestQuarantineKillsRelay(t *testing.T) {
 	if err := tn.quarantine(context.Background(), testBlock, "Starting", "ForeignSocket"); err != nil {
 		t.Fatal(err)
 	}
-	err := relay.Wait()
+	err := waitKilled(relay)
 	if st, ok := relay.ProcessState.Sys().(syscall.WaitStatus); !ok || st.Signal() != syscall.SIGKILL {
 		t.Errorf("relay ended with %v, want SIGKILL", err)
 	}
@@ -456,7 +463,7 @@ func TestForcedStop(t *testing.T) {
 				t.Errorf("%s: reason %s from %s, want %s from %s", c.from, s.Reason, s.BlockState, c.reason, c.state)
 			}
 		}
-		err := relay.Wait()
+		err := waitKilled(relay)
 		if st, ok := relay.ProcessState.Sys().(syscall.WaitStatus); !ok || st.Signal() != syscall.SIGKILL {
 			t.Errorf("%s: relay ended with %v, want SIGKILL", c.from, err)
 		}
@@ -499,7 +506,7 @@ func TestForcedStopKeepsBlock(t *testing.T) {
 	if err := tn.SyncEpochStatus(t.Context()); err != nil || !slices.Equal(killed, []string{"Quarantined"}) {
 		t.Fatalf("%v, block at the kill %q; want Quarantined once", err, killed)
 	}
-	_ = relay.Wait()
+	_ = waitKilled(relay)
 	tn.Alive = func(proc.Identity) (bool, error) { return false, nil }
 	tn.dumps, tn.Media = nil, media(5)
 	boot := int64(42)

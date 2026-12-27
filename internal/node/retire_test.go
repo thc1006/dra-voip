@@ -223,7 +223,7 @@ func TestRetireQuarantinedAfterRelay(t *testing.T) {
 	if err := tn.quarantine(t.Context(), testBlock, "Starting", "ForeignSocket"); err != nil {
 		t.Fatal(err)
 	}
-	_ = relay.Wait()
+	_ = waitKilled(relay)
 	tn.retireSpec()
 	if err := tn.RetireBlocks(t.Context()); err != nil || tn.block(t).State != "Quarantined" {
 		t.Fatalf("relay running: %v, block %s; want Quarantined", err, tn.block(t).State)
