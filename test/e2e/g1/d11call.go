@@ -17,6 +17,7 @@ limitations under the License.
 package g1
 
 import (
+	"cmp"
 	"errors"
 	"os"
 	"path/filepath"
@@ -48,12 +49,15 @@ func PlacedCall(kind, raw, name string, rec *runjson.G2, recErr error) Observati
 	c := check{kind: kind}
 	r, err := JudgeCall(raw, name, rec)
 	switch {
+	case r.Verdict != nil && r.Verdict.Value == "FAIL":
+		c.fail("%s failed: %q", name, r.Verdict.Reasons)
+		if err != nil {
+			c.voidf("observation-requirement", "the record of %s is not whole: %v", name, err)
+		}
 	case err != nil:
 		c.voidf("observation-requirement", "%s was not judged: %v", name, err)
 	case len(r.NotStarted) > 0:
 		c.voidf("observation-requirement", "%s did not start: %q", name, r.NotStarted)
-	case r.Verdict.Value == "FAIL":
-		c.fail("%s failed: %q", name, r.Verdict.Reasons)
 	case r.Verdict.Value != "PASS":
 		c.voidf("observation-requirement", "%s is %s: %q", name, r.Verdict.Value, r.Verdict.Reasons)
 	}
@@ -91,7 +95,9 @@ func JudgeCheck(dir string) (runjson.Run, error) {
 
 // JudgeCall judges the run in raw/name that lib.sh's g2_call placed, a
 // formal one or a check, and returns its run.json. A formal one's gets rec,
-// the case's G2 record, with the snapshots of raw taken after the call.
+// the case's G2 record, with the snapshots of raw taken after the call. One
+// without rec or a snapshot is judged too, and returned with the error: its
+// failure counts.
 func JudgeCall(raw, name string, rec *runjson.G2) (runjson.Run, error) {
 	dir := filepath.Join(raw, name)
 	r, err := readRun(dir)
@@ -101,14 +107,18 @@ func JudgeCall(raw, name string, rec *runjson.G2) (runjson.Run, error) {
 	if r.Purpose != "formal" {
 		return JudgeCheck(dir)
 	}
+	r.Verdict = nil // of an earlier judge
 	o, err := oracle.LoadByHash(string(r.OracleSHA256))
 	if err != nil {
 		return r, err
 	}
-	if rec == nil {
-		return r, errors.New("the run has no G2 record")
+	var missing error
+	g, kept := runjson.G2{}, VariantRun{}
+	if rec != nil {
+		g = *rec
+	} else {
+		missing = errors.New("the run has no G2 record")
 	}
-	g, kept := *rec, VariantRun{}
 	for _, s := range []struct {
 		id   runjson.ID
 		name string
@@ -119,7 +129,8 @@ func JudgeCall(raw, name string, rec *runjson.G2) (runjson.Run, error) {
 			err = kept.Save(dir, s.id, "api-snapshot", "g2/"+s.name+"-at-call.json", b)
 		}
 		if err != nil {
-			return r, err
+			missing = cmp.Or(missing, err)
+			continue
 		}
 		*s.at = s.id
 	}
@@ -128,7 +139,9 @@ func JudgeCall(raw, name string, rec *runjson.G2) (runjson.Run, error) {
 		path = []runjson.Judgment{{ID: "path-kamailio-guards", Kind: "path", Result: "void", EvidenceFrom: &r.Start, EvidenceTo: &r.End,
 			Reasons: []runjson.Reason{"observation-requirement/path-kamailio-guards: Kamailio's log could not be counted"}}}
 	}
-	return judgeFormal(dir, o, path, kept.Files, &g)
+	// Without what is missing, run.json is not written, which is an error too.
+	r, err = judgeFormal(dir, o, path, kept.Files, &g)
+	return r, cmp.Or(missing, err)
 }
 
 // readRun reads the run.json in dir.
@@ -138,5 +151,8 @@ func readRun(dir string) (runjson.Run, error) {
 		return runjson.Run{}, err
 	}
 	r, err := runjson.Decode(f)
-	return r, errors.Join(err, f.Close())
+	if err = errors.Join(err, f.Close()); err != nil {
+		return runjson.Run{}, err
+	}
+	return r, nil
 }

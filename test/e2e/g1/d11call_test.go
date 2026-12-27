@@ -192,6 +192,53 @@ func TestFirstCallNotJudged(t *testing.T) {
 	}
 }
 
+// A formal call that failed fails without its G2 record or a snapshot too,
+// which is then named beside the failure.
+func TestFirstCallFailedIncomplete(t *testing.T) {
+	restore(t, &judgeFormal)
+	judgeFormal = func(string, oracle.Params, []runjson.Judgment, []runjson.File, *runjson.G2) (runjson.Run, error) {
+		return runjson.Run{Purpose: "formal", Verdict: &runjson.Verdict{Value: "FAIL", Reasons: []runjson.Reason{"content/tone: silence"}}}, errors.New("not written")
+	}
+	for _, tc := range []struct {
+		name, lost string
+		rec        *runjson.G2
+		want       string
+	}{
+		{"no G2 record", "", nil, "the record of call-1 is not whole: the run has no G2 record"},
+		{"no ControlTerms", "call-1-controlterms.json", countedG2(), "controlterms"},
+		{"no SetAuthorities", "call-1-setauthorities.json", countedG2(), "setauthorities"},
+	} {
+		raw := callRun(t, "lab-formal.json", func(*runjson.Run) {})
+		if tc.lost != "" {
+			if err := os.Remove(filepath.Join(raw, tc.lost)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		o := FirstCall(raw, tc.rec, nil)
+		if o.Result != "fail" || !strings.Contains(string(o.Reasons[0]), "silence") || !strings.Contains(string(o.Reasons[len(o.Reasons)-1]), tc.want) {
+			t.Errorf("%s: %+v, want fail for its silence, then %q", tc.name, o, tc.want)
+		}
+	}
+	// A verdict from before does not count for a call that is not judged.
+	raw := callRun(t, "lab-formal.json", func(r *runjson.Run) {
+		r.OracleSHA256 = runjson.SHA256(strings.Repeat("a", 64))
+		why := []runjson.Reason{"content/tone: silence"}
+		r.Judgments[0].Result, r.Judgments[0].Reasons = "fail", why
+		r.Verdict = &runjson.Verdict{Value: "FAIL", Cause: "unknown", Reasons: why}
+	})
+	if o := FirstCall(raw, countedG2(), nil); o.Result != "void" {
+		t.Errorf("with an earlier verdict and an oracle not approved: %+v, want void", o)
+	}
+	file := filepath.Join(raw, "call-1", "run.json")
+	b, err := os.ReadFile(file)
+	if err := errors.Join(err, os.WriteFile(file, []byte(strings.Replace(string(b), "content/tone", "tone", 1)), 0o644)); err != nil {
+		t.Fatal(err)
+	}
+	if o := FirstCall(raw, countedG2(), nil); o.Result != "void" {
+		t.Errorf("with a run.json that does not validate: %+v, want void", o)
+	}
+}
+
 func TestPlacedCallNames(t *testing.T) {
 	o := PlacedCall("g3-oracle", t.TempDir(), "x-1", nil, nil)
 	if o.Kind != "g3-oracle" || o.Result != "void" || !strings.Contains(string(o.Reasons[0]), "x-1 was not judged") {
