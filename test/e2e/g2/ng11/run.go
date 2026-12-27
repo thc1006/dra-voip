@@ -27,7 +27,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/thc1006/dra-voip/internal/fault"
-	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g2"
 	"github.com/thc1006/dra-voip/test/e2e/g2/gatefault"
@@ -68,7 +67,7 @@ func judge(variant, dir string) ([]g1.Observation, error) {
 }
 
 // tombstone returns ng11-faults, void when the case's faults did not fire
-// as faults.json says, and ng11-tombstone.
+// as faults.json says or the journal is not whole, and ng11-tombstone.
 func tombstone(dir, call string, l gatefault.Late) []g1.Observation {
 	const own, kamailio = fault.GateOwnDeleteHeld + " hold", fault.GateRequestRead + " pause"
 	hits, herr := gatefault.ReadHits(filepath.Join(dir, "fault-hits.log"))
@@ -82,7 +81,7 @@ func tombstone(dir, call string, l gatefault.Late) []g1.Observation {
 	}
 	var oerr, jerr error
 	l.Hold, oerr = gatefault.ReadHold(filepath.Join(dir, "hold.log"))
-	l.Journal, jerr = journal.Records(filepath.Join(dir, "ng.journal"))
+	l.Journal, jerr = g2.WholeJournal(filepath.Join(dir, "ng.journal"))
 	held := slices.Contains(hits, own) && slices.Contains(hits, kamailio)
 	return []g1.Observation{read("ng11-faults", dir, errors.Join(herr, err, oerr, jerr)), tombstoned(call, l, held)}
 }
