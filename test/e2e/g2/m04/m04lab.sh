@@ -116,6 +116,8 @@ evidence() {
     while read -r pod node; do
       log=$out/summary/node-$node.log
       k logs -n dra-voip-system "$pod" --all-containers >"$log" || { rm "$log"; continue; }
+      # Its restart count shows whether an earlier container's log is missing.
+      k get pod -n dra-voip-system "$pod" -o json >"$out/summary/node-$node-pod.json"
       sed -n 's/^dravoip-event //p' "$log" >"$out/summary/node-$node-events.jsonl"
     done
   for p in relay-1 relay-3; do relay_log voip-ns1 "$p" || true; done
