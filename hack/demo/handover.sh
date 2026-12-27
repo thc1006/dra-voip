@@ -35,7 +35,8 @@
 # D08_VARIANT, node-pod-deleted by default, is what happens to dra-voip-node
 # instead of its Pod's deletion: node-sigkill kills its process,
 # node-upgraded upgrades the chart to the same build in another image during
-# a call of 180 s, and kubelet-restarted and containerd-restarted restart
+# a call of 180 s, node-rolled-back upgrades it so, rolls it back and
+# upgrades it again during one of 300 s, and kubelet-restarted and containerd-restarted restart
 # that service of the worker, which leaves dra-voip-node's process alone, so
 # they write no timeline.tsv; nor does node-sigkill, as a killed process logs
 # no stop.
@@ -53,6 +54,7 @@ variant=${D08_VARIANT:-node-pod-deleted} length=60s
 case $variant in
   node-pod-deleted | node-sigkill | kubelet-restarted | containerd-restarted) ;;
   node-upgraded) length=180s ;;
+  node-rolled-back) length=300s ;;
   *)
     echo "$0: D08_VARIANT=$variant is no variant of D08" >&2
     exit 2
@@ -86,6 +88,22 @@ confirmed() {
   (($("${kubectl[@]}" logs -n "$ns" relay-a -c relay | grep -c 'Confirmed peer address') >= 4))
 }
 
+# upgrades: helm changes dra-voip-node's image in the variant.
+upgrades() { [[ $variant == node-upgraded || $variant == node-rolled-back ]]; }
+
+# helm_node ARG... runs helm ARG... on the release and adds its exit code
+# to helm-rc.txt, which the judge reads.
+helm_node() {
+  local rc=0
+  "$helm" "$@" --kubeconfig "$out/cluster/kubeconfig" --namespace dra-voip-system --wait --timeout 150s >>"$out/helm.log" 2>&1 || rc=$?
+  echo "$rc" >>"$out/helm-rc.txt"
+}
+
+# upgrade_node upgrades the chart to the image of node-image.
+upgrade_node() {
+  helm_node upgrade dra-voip "$root/deployments/helm/dra-voip" --reuse-values --set "images.node=$(<"$out/node-image")"
+}
+
 # replaces: the variant ends dra-voip-node's process.
 replaces() { [[ $variant != *-restarted ]]; }
 
@@ -109,7 +127,6 @@ restarted() {
 # act OLD does what the variant does to dra-voip-node, whose Pod is OLD,
 # and waits up to 120 s until it shows.
 act() {
-  local rc=0
   case $variant in
     node-pod-deleted)
       "${kubectl[@]}" delete -n dra-voip-system pod "$1" --wait=false
@@ -119,10 +136,13 @@ act() {
       "$runtime" exec "$worker" pkill -KILL -x dra-voip-node
       wait_for 120 "restart of dra-voip-node in $1" restarted "$1"
       ;;
-    node-upgraded)
-      "$helm" upgrade dra-voip "$root/deployments/helm/dra-voip" --kubeconfig "$out/cluster/kubeconfig" --namespace dra-voip-system \
-        --reuse-values --wait --timeout 150s --set "images.node=$(<"$out/node-image")" >"$out/helm.log" 2>&1 || rc=$?
-      echo "$rc" >"$out/helm-rc.txt"
+    node-upgraded) upgrade_node ;;
+    node-rolled-back)
+      upgrade_node
+      nodes_of step-1
+      helm_node rollback dra-voip
+      nodes_of step-2
+      upgrade_node
       ;;
     *)
       unit before
@@ -197,7 +217,7 @@ placed() {
 up
 echo "$variant" >"$out/variant"
 echo 1 >"$out/relay-protocol" # install_chart sets it
-if [[ $variant == node-upgraded ]]; then
+if upgrades; then
   step "the image to upgrade to"
   next=localhost/dra-voip-node:$name-next
   "$runtime" build -t "$next" --label dra.voip/d08=next - <<<"FROM $(jq -r .image "$root/_output/images/dra-voip-node.json")"
@@ -245,7 +265,7 @@ wait "${watcher[-1]}" || rc=$?
 nodes_unwatch # also when the restart failed after the wait for the new Pod
 ((rc == 0)) || fail "the restart of dra-voip-node during the call failed"
 grep -q ^node-ready "$out/marks.tsv" || fail "dra-voip-node's Pod on $worker is not Ready"
-[[ $variant != node-upgraded || $(<"$out/helm-rc.txt") == 0 ]] || fail "helm upgrade failed; see $out/helm.log"
+if upgrades && grep -qvx 0 "$out/helm-rc.txt"; then fail "helm failed; see $out/helm.log"; fi
 if replaces; then wait "${watcher[0]}" || fail "the log of $old did not end with its container"; fi
 watcher=()
 heard "$out/call-a/run.json" || fail "packets of the call through relay-a were lost; see $out/call-a/run.json"

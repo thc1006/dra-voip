@@ -66,6 +66,10 @@ func actRun(t *testing.T, variant string) string {
 	case "node-upgraded":
 		files["node-after.json"] = nodePods("u2", "node:new", 0, 0)
 		files["node-image"], files["helm-rc.txt"] = "node:new\n", "0\n"
+	case "node-rolled-back":
+		files["node-step-1.json"], files["node-step-2.json"] = nodePods("u2", "node:new", 0, 0), nodePods("u3", "node:old", 0, 0)
+		files["node-after.json"] = nodePods("u4", "node:new", 0, 0)
+		files["node-image"], files["helm-rc.txt"] = "node:new\n", "0\n0\n0\n"
 	case "kubelet-restarted", "containerd-restarted":
 		files["node-after.json"] = files["node-before.json"]
 		files["unit-before.txt"], files["unit-after.txt"] = "aa\n", "bb\n"
@@ -91,7 +95,7 @@ func judged(t *testing.T, dir, kind string) (g1.Observation, string) {
 	return g1.Observation{}, verdict(obs)
 }
 
-var actVariants = []string{"node-pod-deleted", "node-sigkill", "node-upgraded", "kubelet-restarted", "containerd-restarted"}
+var actVariants = []string{"node-pod-deleted", "node-sigkill", "node-upgraded", "node-rolled-back", "kubelet-restarted", "containerd-restarted"}
 
 func TestD08Act(t *testing.T) {
 	quarantine := `{"items":[{"metadata":{"name":"q1"},"spec":{"block":"block-1"}}]}`
@@ -112,6 +116,11 @@ func TestD08Act(t *testing.T) {
 		{"helm failed", "node-upgraded", map[string]string{"helm-rc.txt": "1\n"}, "d08-node-upgraded", "FAIL"},
 		{"the old image", "node-upgraded", map[string]string{"node-after.json": nodePods("u2", "node:old", 0, 0)}, "d08-node-upgraded", "FAIL"},
 		{"the old Pod", "node-upgraded", map[string]string{"node-after.json": nodePods("u1", "node:old", 0, 0)}, "d08-node-upgraded", "FAIL"},
+		{"rollback failed", "node-rolled-back", map[string]string{"helm-rc.txt": "0\n1\n0\n"}, "d08-node-upgraded", "FAIL"},
+		{"a helm not run", "node-rolled-back", map[string]string{"helm-rc.txt": "0\n0\n"}, "d08-node-upgraded", "INVALID"},
+		{"not upgraded first", "node-rolled-back", map[string]string{"node-step-1.json": nodePods("u2", "node:old", 0, 0)}, "d08-node-upgraded", "FAIL"},
+		{"not rolled back", "node-rolled-back", map[string]string{"node-step-2.json": nodePods("u3", "node:new", 0, 0)}, "d08-node-upgraded", "FAIL"},
+		{"the rollback's Pod", "node-rolled-back", map[string]string{"node-after.json": nodePods("u3", "node:new", 0, 0)}, "d08-node-upgraded", "FAIL"},
 		{"a quarantine", "containerd-restarted", map[string]string{"blockquarantines-after.json": quarantine}, "d08-blocks-unchanged", "FAIL"},
 		{"another epoch", "kubelet-restarted", map[string]string{"relayepochs-after.json": `{"items":[{"metadata":{"name":"re-1"},"spec":{"epoch":"e2"}}]}`}, "d08-blocks-unchanged", "FAIL"},
 		{"a device gone", "node-sigkill", map[string]string{"resourceslices-after.json": `{"items":[]}`}, "d08-blocks-unchanged", "FAIL"},
@@ -173,6 +182,8 @@ func TestD08ActUnread(t *testing.T) {
 			files = append(files, "unit-before.txt", "unit-after.txt")
 		case "node-upgraded":
 			files = append(files, "node-image", "helm-rc.txt", "node-after.log", "relay-protocol")
+		case "node-rolled-back":
+			files = append(files, "node-image", "helm-rc.txt", "node-after.log", "relay-protocol", "node-step-1.json", "node-step-2.json")
 		default:
 			files = append(files, "node-after.log", "relay-protocol")
 		}

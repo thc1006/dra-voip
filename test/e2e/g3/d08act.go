@@ -43,12 +43,15 @@ const connectWait = 60 * time.Second
 // there and the InvocationID of the systemd unit it restarted, before and
 // after, the blocks of the cluster, and the log of dra-voip-node after.
 // Image is the one the upgrade asks for and HelmRC helm's exit code.
+// node-rolled-back upgrades, rolls back and upgrades again: HelmRC has the
+// three exit codes, and Steps the Pods after the first and the second.
 type NodeAct struct {
 	Variant         string
 	Before, After   []corev1.Pod
 	UnitBefore      string
 	UnitAfter       string
 	Image, HelmRC   string
+	Steps           [2][]corev1.Pod
 	Blocks          [2]Cluster
 	Events          []events.Event
 	RelayProtocol   string
@@ -58,6 +61,11 @@ type NodeAct struct {
 // replaces reports whether the act ends dra-voip-node's process.
 func (a NodeAct) replaces() bool {
 	return a.Variant != "kubelet-restarted" && a.Variant != "containerd-restarted"
+}
+
+// upgrades reports whether helm changes dra-voip-node's image in the act.
+func (a NodeAct) upgrades() bool {
+	return a.Variant == "node-upgraded" || a.Variant == "node-rolled-back"
 }
 
 // notDone says why a does not show that its variant took place.
@@ -82,7 +90,7 @@ func (a NodeAct) notDone() []string {
 			return []string{fmt.Sprintf("dra-voip-node's Pod %s with %d restarts, after %s with %d, does not show a container ended by SIGKILL",
 				n.UID, restarts(n), b.UID, restarts(b))}
 		}
-	case "node-upgraded":
+	case "node-upgraded", "node-rolled-back":
 		if a.Image == "" || runsImage(b, a.Image) {
 			return []string{fmt.Sprintf("dra-voip-node ran the upgrade's image %q before it", a.Image)}
 		}
@@ -105,21 +113,45 @@ func runsImage(p corev1.Pod, image string) bool {
 	return len(p.Spec.Containers) == 1 && p.Spec.Containers[0].Image == image
 }
 
-// NodeUpgraded judges d08-node-upgraded: helm succeeded, and a new Pod of
-// dra-voip-node runs the image it was given.
+// NodeUpgraded judges d08-node-upgraded: each helm succeeded, and after it
+// a new Pod of dra-voip-node runs the image asked for, which after the
+// rollback is the first one.
 func NodeUpgraded(a NodeAct) g1.Observation {
+	const kind = "d08-node-upgraded"
 	var fails, voids []string
-	if a.HelmRC != "" && a.HelmRC != "0" {
-		fails = append(fails, "helm upgrade exited with "+a.HelmRC)
+	type step struct {
+		name, image string
+		pods        []corev1.Pod
 	}
-	if len(a.Before) != 1 || len(a.After) != 1 {
-		voids = append(voids, fmt.Sprintf("%d dra-voip-node Pods on relay-a's node before, %d after, not one each", len(a.Before), len(a.After)))
-	} else if runsImage(a.Before[0], a.Image) {
+	first := ""
+	if len(a.Before) == 1 && len(a.Before[0].Spec.Containers) == 1 {
+		first = a.Before[0].Spec.Containers[0].Image
+	}
+	same := first != "" && first == a.Image
+	if same {
 		voids = append(voids, "the upgrade's image is the one dra-voip-node ran before it")
-	} else if n := a.After[0]; n.UID == a.Before[0].UID || a.Image != "" && !runsImage(n, a.Image) {
-		fails = append(fails, fmt.Sprintf("after the upgrade to %s dra-voip-node's Pod is %s, before %s", a.Image, n.UID, a.Before[0].UID))
 	}
-	return g1.NewObservation("d08-node-upgraded", fails, voids)
+	steps := []step{{"upgrade", a.Image, a.After}}
+	if a.Variant == "node-rolled-back" {
+		steps = []step{{"upgrade", a.Image, a.Steps[0]}, {"rollback", first, a.Steps[1]}, {"second upgrade", a.Image, a.After}}
+	}
+	codes := strings.Fields(a.HelmRC)
+	if len(codes) != len(steps) {
+		voids = append(voids, fmt.Sprintf("helm's exit codes are %q, not %d", codes, len(steps)))
+	}
+	last := a.Before
+	for i, s := range steps {
+		if i < len(codes) && codes[i] != "0" {
+			fails = append(fails, fmt.Sprintf("helm of the %s exited with %s", s.name, codes[i]))
+		}
+		if len(last) != 1 || len(s.pods) != 1 {
+			voids = append(voids, fmt.Sprintf("%d dra-voip-node Pods on relay-a's node before the %s, %d after, not one each", len(last), s.name, len(s.pods)))
+		} else if n := s.pods[0]; !same && (n.UID == last[0].UID || s.image != "" && !runsImage(n, s.image)) {
+			fails = append(fails, fmt.Sprintf("after the %s to %s dra-voip-node's Pod is %s, before %s", s.name, s.image, n.UID, last[0].UID))
+		}
+		last = s.pods
+	}
+	return g1.NewObservation(kind, fails, voids)
 }
 
 // BlocksUnchanged judges d08-blocks-unchanged: dra-voip-node publishes the
@@ -155,7 +187,7 @@ func RelayAnswered(a NodeAct, epoch string, act time.Time) g1.Observation {
 // and the script's marks.
 func (a NodeAct) observations(before []string, at map[string]time.Time) []g1.Observation {
 	obs := []g1.Observation{BlocksUnchanged(a)}
-	if a.Variant == "node-upgraded" {
+	if a.upgrades() {
 		obs = append(obs, NodeUpgraded(a))
 	}
 	// Under protocol 1 dra-voip-node records no connection.
@@ -210,8 +242,15 @@ func readAct(dir string, at map[string]time.Time, unread g1.Unread) *NodeAct {
 		a.UnitBefore, a.UnitAfter = text("unit-before.txt"), text("unit-after.txt")
 		return a
 	}
-	if a.Variant == "node-upgraded" {
+	if a.upgrades() {
 		a.Image, a.HelmRC = text("node-image"), text("helm-rc.txt")
+	}
+	if a.Variant == "node-rolled-back" {
+		for i, name := range []string{"node-step-1.json", "node-step-2.json"} {
+			var pods corev1.PodList
+			unread.Note(name, readJSON(filepath.Join(dir, name), &pods))
+			a.Steps[i] = pods.Items
+		}
 	}
 	if a.RelayProtocol = text("relay-protocol"); a.RelayProtocol == "1" {
 		return a
