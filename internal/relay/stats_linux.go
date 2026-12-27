@@ -26,7 +26,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/authority"
 )
 
-// statsEvery is how often a Serving relay reports (other values in tests).
+// statsEvery is the time between a relay's reports (other values in tests).
 var statsEvery = 5 * time.Second
 
 // statsTimeout bounds a report's wait for the node (shorter in some tests).

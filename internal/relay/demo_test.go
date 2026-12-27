@@ -125,8 +125,8 @@ func fakeRTPengine(starts string) {
 	os.Exit(0)
 }
 
-// pong answers each NG request on c with pong, and a list with no call,
-// until c fails.
+// pong answers each NG request on c with pong, a list with no call and a
+// delete with ok, until c fails.
 func pong(c net.Conn) error {
 	r := bufio.NewReader(c)
 	for {
@@ -135,8 +135,11 @@ func pong(c net.Conn) error {
 			return err
 		}
 		reply := " d6:result4:ponge"
-		if d, _ := v.(dict); value(d, "command") == "list" {
+		switch d, _ := v.(dict); value(d, "command") {
+		case "list":
 			reply = " d5:callsle6:result2:oke"
+		case "delete":
+			reply = " d6:result2:oke"
 		}
 		if _, err := io.WriteString(c, cookie+reply); err != nil {
 			return err

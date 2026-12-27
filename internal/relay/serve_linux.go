@@ -72,8 +72,8 @@ var (
 // OK ends Serve with nil. After SIGTERM the drain has until grace less
 // rStop, and ends with errDrainIncomplete there; a grace with no time for
 // a drain has SIGTERM end Serve at once with nil. The gate's totals go to
-// the node with ReportStats every statsEvery until the drain, before each
-// ReportDraining and when RTPengine or the gate fails.
+// the node with ReportStats every statsEvery, before each ReportDraining,
+// before ReportDrainComplete and when RTPengine or the gate fails.
 func Serve(ctx context.Context, e files.Endpoint, gate *net.UDPConn, j *journal.Journal, c *Client, epoch string, grace time.Duration, log *slog.Logger) error {
 	defer func() { _ = gate.Close() }()
 	id, err := ids.ParseEpochID(epoch)
@@ -228,6 +228,8 @@ func Serve(ctx context.Context, e files.Endpoint, gate *net.UDPConn, j *journal.
 	case err != nil:
 		return err
 	}
+	// The last totals, with the deletes answered during the drain.
+	st.report(sctx)
 	// Every attempt carries the same values (design L545).
 	report := authority.Request{Op: authority.OpReportDrainComplete, Epoch: epoch, Seq: seal.Seq,
 		Digest: hex.EncodeToString(seal.Digest[:]), Answer: answer}
@@ -262,16 +264,19 @@ func closeLogged(g *epochGate, epoch string, log *slog.Logger) {
 
 // awaitSeal sends ReportDraining, after st's report, until its OK and
 // checks the barrier of st's gate, every barrierPoll, until it holds and
-// the journal is sealed; it returns the seal and RTPengine's answer. Once
-// the barrier holds, ReportDraining is not sent again: ReportDrainComplete
-// records Draining too (design L514). A barrier that fails ends the gate,
-// through fail.
+// the journal is sealed; it returns the seal and RTPengine's answer. It
+// also reports every statsEvery. Once the barrier holds, ReportDraining is
+// not sent again: ReportDrainComplete records Draining too (design L514).
+// A barrier that fails ends the gate, through fail.
 func awaitSeal(ctx context.Context, st *statsReporter, limit int64, fail context.CancelCauseFunc, log *slog.Logger) (journal.Record, string, error) {
 	c, g, epoch := st.c, st.g, st.epoch
-	reported := false
+	reported, next := false, time.Time{}
 	for {
-		if !reported {
+		if now := time.Now(); !reported || !now.Before(next) {
 			st.report(ctx)
+			next = now.Add(statsEvery)
+		}
+		if !reported {
 			r, err := c.Call(ctx, authority.Request{Op: authority.OpReportDraining, Epoch: epoch})
 			switch {
 			case err == nil && r.Result == authority.OK:
