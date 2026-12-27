@@ -567,7 +567,7 @@ func TestWaitTaintWakes(t *testing.T) {
 }
 
 // TestWaitTaintReadsAPI has the store show the block Prepared and the API
-// Available: WaitTaint gives up after 2*TAPI.
+// Available: WaitTaint lists once and gives up after 2*TAPI.
 func TestWaitTaintReadsAPI(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		a := entry(t, 0, "Prepared")
@@ -588,10 +588,14 @@ func TestWaitTaintReadsAPI(t *testing.T) {
 		if _, err := client.ResourceV1().ResourceSlices().Update(t.Context(), s, metav1.UpdateOptions{}); err != nil {
 			t.Fatal(err)
 		}
+		client.ClearActions()
 		start := time.Now()
 		err := p.WaitTaint(t.Context(), a.Name, "Prepared")
 		if d := time.Since(start); !errors.Is(err, context.DeadlineExceeded) || d != 2*reconcile.TAPI {
 			t.Errorf("WaitTaint(Prepared) = %v after %v, want %v after %v", err, d, context.DeadlineExceeded, 2*reconcile.TAPI)
+		}
+		if got := client.Actions(); len(got) != 1 || !got[0].Matches("list", "resourceslices") {
+			t.Errorf("WaitTaint asked the API %v, want one List of the slices", got)
 		}
 	})
 }
