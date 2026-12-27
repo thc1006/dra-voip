@@ -28,6 +28,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -332,8 +333,8 @@ func TestJudgeD11StateDB(t *testing.T) {
 		dir := t.TempDir()
 		raw := map[string][]byte{"relay-r.txt": []byte("relay-r-claim " + uid + "\n"),
 			"after/relay-r-files.txt": []byte("checked\n"), "after/c6-files.txt": []byte("checked\n"),
-			"relay-1.txt": []byte("relay-1-claim c1\n"), "before/claims.json": []byte(`{"items":[` + fmt.Sprintf(claim, "c1") + `]}`),
-			"after/claims.json":   []byte(`{"items":[` + fmt.Sprintf(claim, "c1") + `,` + fmt.Sprintf(claim, "c2") + `]}`),
+			"relay-1.txt": []byte("relay-1-claim c1\n"), "before/claims.json": []byte(`{"kind":"List","items":[` + fmt.Sprintf(claim, "c1") + `]}`),
+			"after/claims.json":   []byte(`{"kind":"List","items":[` + fmt.Sprintf(claim, "c1") + `,` + fmt.Sprintf(claim, "c2") + `]}`),
 			"after/c6-claim.json": fmt.Appendf(nil, claim, "n1")}
 		for _, c := range copies {
 			raw[c+".db"], raw[c+"-again.db"] = b, b
@@ -464,12 +465,12 @@ func containerSum(sum string) string {
 	return sum
 }
 
-// allocated returns each claim's UID in the ResourceClaimList b with the
-// pool and device it is allocated, "" for none.
+// allocated returns each claim's UID in kubectl's list b with the pool and
+// device it is allocated, "" for none, or nil if b is not a list.
 func allocated(t *testing.T, b []byte) map[string]string {
 	var list resourceapi.ResourceClaimList
-	if err := json.Unmarshal(b, &list); err != nil {
-		t.Logf("claims: %v", err)
+	if err := json.Unmarshal(b, &list); err != nil || list.Kind != "List" {
+		t.Logf("claims: %v, kind %q, want List", err, list.Kind)
 		return nil
 	}
 	out := map[string]string{}
@@ -477,6 +478,25 @@ func allocated(t *testing.T, b []byte) map[string]string {
 		out[string(c.UID)] = device(c)
 	}
 	return out
+}
+
+func TestAllocated(t *testing.T) {
+	for _, tc := range []struct {
+		name, claims string
+		want         map[string]string
+	}{
+		{"no claims", `{"apiVersion": "v1", "items": [], "kind": "List"}`, map[string]string{}},
+		{"two claims", `{"kind": "List", "items": [{"metadata": {"uid": "c1"}},
+{"metadata": {"uid": "c2"}, "status": {"allocation": {"devices": {"results": [{"pool": "p", "device": "b0"}]}}}}]}`, map[string]string{"c1": "", "c2": "p/b0"}},
+		{"an empty object", `{}`, nil},
+		{"null", `null`, nil},
+		{"an error", `{"kind": "Status", "status": "Failure"}`, nil},
+		{"not read", ``, nil},
+	} {
+		if got := allocated(t, []byte(tc.claims)); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
+		}
+	}
 }
 
 // nodeFiles reads d11.sh's lines "spec" and "config": a claim's CDI spec
