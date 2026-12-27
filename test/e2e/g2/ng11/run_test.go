@@ -34,9 +34,9 @@ import (
 )
 
 const (
-	m10Claim = "d317bf1a-a67b-48dd-82a0-94a6f6ef819f"
-	m10Epoch = "a5e34bc64d8e4e2f9a263691a88d329e"
-	m10CallA = "fBrYDWY7sJJiusXjbKO0fag8Yzp-1CCd"
+	m10Claim = "a89770ce-d7f1-40b4-867e-d262093e392c"
+	m10Epoch = "2b6bc197e7b27b383c9df26735c805e2"
+	m10CallA = "0Z8OL5CzSsCTwx5nDHaBnJorfhGbU-HP"
 
 	stamp = "2006-01-02T15:04:05.000Z" // the relay's log
 )
@@ -99,7 +99,8 @@ func closeAt(t *testing.T, dir string, d time.Duration) {
 		t.Fatal("relay-R.log has no admission closed")
 	}
 	_, rest, _ := strings.Cut(lines[i], " ")
-	lines[i] = "time=" + at + " " + rest
+	rest, _, _ = strings.Cut(rest, " at=")
+	lines[i] = "time=" + at + " " + rest + " at=" + at + "\n"
 	if err := os.WriteFile(name, []byte(strings.Join(lines, "")), 0o600); err != nil {
 		t.Fatal(err)
 	}

@@ -25,20 +25,17 @@ import (
 )
 
 // ReadCapture returns the datagrams of dir's capture pcap. It also returns
-// an error when the file ends inside a record, has a frame cut short or
-// not as many frames as tcpdump captured, or when counts, which is
-// g0a.TcpdumpStats or, on lo and any, g0a.TcpdumpLoopbackStats, refuses
-// what tcpdump printed, in dir's file stderr. Fragments that were not
-// put together are no error, though such a message is not returned.
+// an error when the capture may have lost a datagram, as capture.Stats.Lost
+// says, or has not as many frames as tcpdump captured, or when counts,
+// which is g0a.TcpdumpStats or, on lo and any, g0a.TcpdumpLoopbackStats,
+// refuses what tcpdump printed, in dir's file stderr.
 func ReadCapture(dir, pcap, stderr string, counts func(string) (int, error)) ([]capture.UDP, error) {
 	udps, st, err := capture.ReadUDP(filepath.Join(dir, pcap))
-	switch {
-	case err != nil:
+	if err != nil {
 		return udps, err
-	case st.IncompleteTail:
-		return udps, fmt.Errorf("%s ends inside a record", pcap)
-	case st.Truncated > 0:
-		return udps, fmt.Errorf("%s has %d frames cut short", pcap, st.Truncated)
+	}
+	if lost := st.Lost(); lost != nil {
+		return udps, fmt.Errorf("%s %w", pcap, lost)
 	}
 	return udps, AllFrames(dir, pcap, stderr, st.Frames, counts)
 }
