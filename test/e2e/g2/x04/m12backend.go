@@ -47,7 +47,7 @@ var backendCookie = regexp.MustCompile(`^(ping|[0-9a-f]{32}-[0-9]+)$`)
 // a request of rs or of a second call of C still fails it.
 func backendClean(dir, block, call, oldEpoch string, rs []replay) g1.Observation {
 	reqs, errs := backendRequests(dir, block)
-	_, voids := captureHoles(dir, "relay-worker-a", capture.Stats{})
+	_, voids := g2.CaptureHoles(dir, "relay-worker-a", capture.Stats{})
 	for _, err := range errs {
 		voids = append(voids, fmt.Sprintf("the backend is not judged whole: %v", g0a.MaskText(dir, err.Error())))
 	}

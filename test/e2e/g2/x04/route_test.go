@@ -181,12 +181,6 @@ func TestRouteCapture(t *testing.T) {
 			}
 		})
 	}
-	for _, st := range []capture.Stats{{Truncated: 1}, {FragmentsDropped: 1}, {IncompleteTail: true}} {
-		dir := routeRun(t, nil, nil)
-		if _, why := captureHoles(dir, "bridge", st); len(why) != 1 {
-			t.Errorf("captureHoles(%+v) = %q; want one reason", st, why)
-		}
-	}
 }
 
 // cutLast cuts the last record of the pcap file to n bytes, as a snaplen
