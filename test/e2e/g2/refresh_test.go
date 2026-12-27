@@ -107,6 +107,18 @@ func TestSessionRefresh(t *testing.T) {
 			edit(us[23:24], "Session-Expires: 90;refresher=uac\r\n", "")
 			return us
 		}, capture.Stats{}, "fail", "sent it with [supported"},
+		{"the relay's port moves", func(us []capture.UDP) []capture.UDP {
+			edit(us[23:24], "\r\n\r\n", "\r\n\r\nc=IN IP4 10.77.0.31\r\nm=audio 30004 RTP/AVP 0 101\r\n")
+			return us
+		}, capture.Stats{}, "fail", "30004"},
+		{"the relay's address moves", func(us []capture.UDP) []capture.UDP {
+			edit(us[23:24], "\r\n\r\n", "\r\n\r\nc=IN IP4 10.77.0.32\r\nm=audio 30000 RTP/AVP 0 101\r\n")
+			return us
+		}, capture.Stats{}, "fail", "10.77.0.32"},
+		{"fewer formats", func(us []capture.UDP) []capture.UDP {
+			edit(us[23:24], "\r\n\r\n", "\r\n\r\nc=IN IP4 10.77.0.31\r\nm=audio 30000 RTP/AVP 0\r\n")
+			return us
+		}, capture.Stats{}, "holds", ""},
 		{"Kamailio ends the call", func(us []capture.UDP) []capture.UDP { return slices.Delete(us, 60, 61) }, capture.Stats{}, "fail", "Kamailio ended the call"},
 		{"Kamailio ends the call, in a cut capture", func(us []capture.UDP) []capture.UDP { return slices.Delete(us, 60, 61) }, cut, "void", ""},
 		{"a refresh by re-INVITE", func(us []capture.UDP) []capture.UDP {
