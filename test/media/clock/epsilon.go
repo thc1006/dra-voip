@@ -20,6 +20,8 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
+	"sort"
 )
 
 // ErrEmptyIntersection means the probes bound theta at a reading to an empty
@@ -83,6 +85,25 @@ func Epsilon(probes []Probe, v int64, r float64) (lo, hi, eps float64, err error
 		return lo, hi, 0, ErrEmptyIntersection
 	}
 	return lo, hi, max(math.Abs(lo), math.Abs(hi)), nil
+}
+
+// Nearby returns a function that gives, for a reading v of the VM's clock, the
+// probes with which Epsilon's result is that of all probes. With many
+// readings of a long record it saves Epsilon reading every probe for each.
+func Nearby(probes []Probe) func(v int64) []Probe {
+	answered := slices.DeleteFunc(slices.Clone(probes), func(p Probe) bool { return p.Lost })
+	for i, p := range answered {
+		// The VM's clock went back, so its readings cannot be searched.
+		if p.T3 < p.T2 || i > 0 && (p.T2 <= answered[i-1].T2 || p.T3 <= answered[i-1].T3) {
+			return func(int64) []Probe { return answered }
+		}
+	}
+	return func(v int64) []Probe {
+		from := sort.Search(len(answered), func(i int) bool { return answered[i].T3 >= v-near })
+		to := sort.Search(len(answered), func(i int) bool { return answered[i].T2 > v+near })
+		// With the nearest probe on each side.
+		return answered[max(from-1, 0):min(to+1, len(answered))]
+	}
 }
 
 // PreRun returns the largest Epsilon over the probes sent from from to to,

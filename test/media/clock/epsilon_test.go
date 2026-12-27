@@ -18,6 +18,7 @@ package clock_test
 
 import (
 	"errors"
+	"fmt"
 	"math"
 	"math/rand/v2"
 	"testing"
@@ -144,6 +145,52 @@ func TestEpsilonEmptyIntersection(t *testing.T) {
 	lo, hi, _, err := clock.Epsilon(probes, 2.5e6, r)
 	if !errors.Is(err, clock.ErrEmptyIntersection) || lo != 0.375e6 || hi != 0.125e6 {
 		t.Errorf("got [%.0f, %.0f], %v; want [375000, 125000] and an empty intersection", lo, hi, err)
+	}
+}
+
+// TestNearby compares Epsilon on Nearby's probes with Epsilon on all, with
+// probes 2 ms and 90 ms apart, some lost, and a VM's clock that went back.
+func TestNearby(t *testing.T) {
+	rng := rand.New(rand.NewPCG(51, 52))
+	record := func(apart float64) []clock.Probe {
+		s := sim{theta: 0.3e6, rate: 1, out: 0.2e6, back: 0.3e6, proc: 50e3}
+		var probes []clock.Probe
+		for i := range 1000 {
+			p, _, _ := s.probe(int64(i), float64(i)*apart)
+			p.Lost = rng.IntN(20) == 0
+			probes = append(probes, p)
+		}
+		return probes
+	}
+	back := record(2e6)
+	for i := range back[500:] {
+		back[500+i].T2 -= 300e6
+		back[500+i].T3 -= 300e6
+	}
+	for name, probes := range map[string][]clock.Probe{"2 ms": record(2e6), "90 ms": record(90e6), "back": back, "one": record(2e6)[:1], "none": nil} {
+		near, end := clock.Nearby(probes), int64(100e6)
+		if len(probes) > 0 {
+			end += probes[len(probes)-1].T4
+		}
+		readings := []int64{}
+		for range 2000 {
+			readings = append(readings, rng.Int64N(end+100e6)-100e6)
+		}
+		// The edges of Epsilon's reach.
+		for _, p := range probes[:min(len(probes), 100)] {
+			readings = append(readings, p.T2, p.T3, p.T2-50e6, p.T2-50e6-1, p.T3+50e6, p.T3+50e6+1)
+		}
+		for _, v := range readings {
+			lo, hi, eps, err := clock.Epsilon(probes, v, r)
+			nlo, nhi, neps, nerr := clock.Epsilon(near(v), v, r)
+			if lo != nlo || hi != nhi || eps != neps || fmt.Sprint(err) != fmt.Sprint(nerr) {
+				t.Fatalf("%s, at %d: got [%.0f, %.0f] eps %.0f, %v; want [%.0f, %.0f] eps %.0f, %v", name, v, nlo, nhi, neps, nerr, lo, hi, eps, err)
+			}
+		}
+	}
+	probes := record(2e6)
+	if n := len(clock.Nearby(probes)(probes[500].T2)); n > 60 {
+		t.Errorf("%d probes near a reading, want at most 60 of 1000", n)
 	}
 }
 
