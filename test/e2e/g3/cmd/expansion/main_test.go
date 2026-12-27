@@ -197,6 +197,15 @@ func TestProbes(t *testing.T) {
 	if rc := run([]string{"-call", "call", dir, "relay-4"}, &got, io.Discard); rc != 1 || got.String() != "{}\n" {
 		t.Errorf("run(-call) without the request = %d and wrote %s, want 1 and {}", rc, got.String())
 	}
+	got.Reset()
+	if rc := run([]string{"-since", "2026-12-22T01:00:00.1Z", "-call", "call", dir}, &got, io.Discard); rc != 0 || got.String() != `{"since":"2026-12-22T01:00:00.1Z"`+wantGaps {
+		t.Errorf("run(-since) = %d and wrote %s, want 0 and %s", rc, got.String(), wantGaps)
+	}
+	for _, args := range [][]string{{"-since", "x", "-call", "call", dir}, {"-since", "2026-12-22T01:00:00.1Z", dir}, {"-since", "2026-12-22T01:00:00.1Z", "-call", "call", dir, "relay-3"}} {
+		if rc := run(args, io.Discard, io.Discard); rc != 2 {
+			t.Errorf("run(%q) = %d, want 2", args, rc)
+		}
+	}
 	if err := os.Remove(filepath.Join(dir, "probes", "1", "ua-d", "out", "exit-status")); err != nil {
 		t.Fatal(err)
 	}
