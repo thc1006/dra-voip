@@ -857,6 +857,7 @@ func TestLabScriptUsage(t *testing.T) {
 		{"install", "/s", "/o", "g2", "seed=7", "media-ports=6"}, {"install", "/s", "/o", "g2", "seed=7", "relays", "blocks-on=worker-a"},
 		{"install", "/s", "/o", "g2", "seed=7", "media-ports=516"}, {"install", "/s", "/o", "hash-table-tout=300"}, {"install", "/s", "/o", "rollback"}, {"install", "/s", "/o", "baseline"}, {"install", "/s", "/o", "g2", "seed=7", "baseline", "faults"}, {"install", "/s", "/o", "codec-change"},
 		{"install", "/s", "/o", "load-uas"},
+		{"install", "/s", "/o", "learning-delayed"}, {"install", "/s", "/o", "no-strict-source"}, {"install", "/s", "/o", "g2", "seed=7", "rollback", "learning-delayed"}, {"install", "/s", "/o", "g2", "seed=7", "baseline", "learning-delayed"},
 		{"install", "/s", "/o", "g2", "seed=7", "hash-table-tout=0"}, {"install", "/s", "/o", "g2", "seed=7", "hash-table-tout=3x"},
 		{"record", "/s", "/o", "x"}, {"remove", "/s", "/o"},
 		{"install", "/s"}, {"preflight", "/s", "/o"}} {
@@ -1072,7 +1073,8 @@ const kamailioPods = `*"get pods -n kamailio"*) echo '{"items": [{"metadata": {"
 // g2path.sh for the seed and records Kamailio's Pod, with blocks-on and
 // media-ports only on worker-a and of that width, with hash-table-tout
 // the chart's value, with load-uas SIPp's UAs, with codec-change
-// Kamailio's switch for codec changes, and with rollback RTPengine 26.3,
+// Kamailio's switch for codec changes, and with rollback RTPengine 26.3
+// or with learning-delayed the one with delayed learning,
 // which no other install loads.
 func TestLabInstall(t *testing.T) {
 	for _, tc := range []struct {
@@ -1096,7 +1098,10 @@ func TestLabInstall(t *testing.T) {
 			"images.node=localhost/dra-voip/dra-voip-node@sha256:ff", "relay.startDeadlineSeconds=0"}, []string{"-blocks 1 ", "witness.source=none"}},
 		{[]string{"g2", "seed=7", "rollback"}, "{}", []string{
 			"images-rollback/rtpengine-26.3.oci.tar dravoip@10.78.0.11:/tmp/", "images-rollback/rtpengine-26.3.oci.tar dravoip@10.78.0.12:/tmp/",
-			"relay.rtpengineImage=localhost/dra-voip/rtpengine-26.3@sha256:e3", "--set kamailio.rollback=true"}, []string{"rtpengine@sha256:ee"}},
+			"relay.rtpengineImage=localhost/dra-voip/rtpengine-26.3@sha256:e3", "--set kamailio.rollback=true"}, []string{"rtpengine@sha256:ee", "strictSource"}},
+		{[]string{"g2", "seed=7", "learning-delayed", "no-strict-source"}, "{}", []string{
+			"images-delayed/rtpengine-delayed.oci.tar dravoip@10.78.0.11:/tmp/", "images-delayed/rtpengine-delayed.oci.tar dravoip@10.78.0.12:/tmp/",
+			"relay.rtpengineImage=localhost/dra-voip/rtpengine-delayed@sha256:de", "--set kamailio.strictSource=false"}, []string{"rtpengine@sha256:ee", "kamailio.rollback"}},
 		{[]string{"g2", "seed=7", "codec-change"}, "{}", []string{"--set relay.protocol=2", "--set kamailio.codecChange=true"}, []string{"kamailio.rollback"}},
 		{[]string{"g2", "seed=7", "relays", "baseline"}, "", []string{
 			"images-baseline/dra-voip-node.oci.tar dravoip@10.78.0.10:/tmp/", "images-baseline/dra-voip-node.oci.tar dravoip@10.78.0.11:/tmp/",
@@ -1123,7 +1128,8 @@ func TestLabInstall(t *testing.T) {
   printf 'localhost/dra-voip/dra-voip-node:baseline sha256:ba\nlocalhost/dra-voip/voip-controller:baseline sha256:bc\n'
   printf 'localhost/dra-voip/voip-relay:baseline sha256:be\n'
   printf 'localhost/dra-voip/voip-kamailio-executor:dev sha256:xx\nlocalhost/dra-voip/postgres:dev sha256:pp\n'
-  printf 'localhost/dra-voip/rtpengine:mr26.0.1.33 sha256:ee\nlocalhost/dra-voip/rtpengine-26.3:mr26.3.1.8 sha256:e3\n' ;;
+  printf 'localhost/dra-voip/rtpengine:mr26.0.1.33 sha256:ee\nlocalhost/dra-voip/rtpengine-26.3:mr26.3.1.8 sha256:e3\n'
+  printf 'localhost/dra-voip/rtpengine-delayed:mr26.0.1.33 sha256:de\n' ;;
 esac
 `
 		// With blocks-on, worker-b publishes no device.
@@ -1153,15 +1159,16 @@ esac
 				"CONTROLLER=localhost/dra-voip/voip-controller:dev\nRELAY=localhost/dra-voip/voip-relay:dev\n" +
 				"RELAY_FAULTS=localhost/dra-voip/voip-relay-faults:abc\n" +
 				"EXECUTOR=localhost/dra-voip/voip-kamailio-executor:dev\nPOSTGRES=localhost/dra-voip/postgres:dev\n" +
-				"RTPENGINE_ROLLBACK=localhost/dra-voip/rtpengine-26.3:mr26.3.1.8\n" +
+				"RTPENGINE_ROLLBACK=localhost/dra-voip/rtpengine-26.3:mr26.3.1.8\nRTPENGINE_DELAYED=localhost/dra-voip/rtpengine-delayed:mr26.0.1.33\n" +
 				"NODE_BASELINE=localhost/dra-voip/dra-voip-node:baseline\nCONTROLLER_BASELINE=localhost/dra-voip/voip-controller:baseline\n" +
 				"RELAY_BASELINE=localhost/dra-voip/voip-relay:baseline\n",
-			filepath.Join(stage, "images-baseline", "dra-voip-node.oci.tar"):  "tar",
-			filepath.Join(stage, "images-rollback", "rtpengine-26.3.oci.tar"): "tar",
-			filepath.Join(stage, "commit"):                                    "abc\n",
-			filepath.Join(stage, "bin", "manifests"):                          "#!/bin/sh\necho \"manifests $*\" >>" + calls + "\necho manifests\n",
-			filepath.Join(stage, "bin", "nftrules"):                           "#!/bin/sh\necho \"nftrules $*\" >>" + calls + "\necho batch\n",
-			filepath.Join(stage, "bin", "path"):                               "#!/bin/sh\necho \"path $*\" >>" + calls + "\necho \"1 10.77.0.21 32 5060\"\n",
+			filepath.Join(stage, "images-baseline", "dra-voip-node.oci.tar"):    "tar",
+			filepath.Join(stage, "images-delayed", "rtpengine-delayed.oci.tar"): "tar",
+			filepath.Join(stage, "images-rollback", "rtpengine-26.3.oci.tar"):   "tar",
+			filepath.Join(stage, "commit"):                                      "abc\n",
+			filepath.Join(stage, "bin", "manifests"):                            "#!/bin/sh\necho \"manifests $*\" >>" + calls + "\necho manifests\n",
+			filepath.Join(stage, "bin", "nftrules"):                             "#!/bin/sh\necho \"nftrules $*\" >>" + calls + "\necho batch\n",
+			filepath.Join(stage, "bin", "path"):                                 "#!/bin/sh\necho \"path $*\" >>" + calls + "\necho \"1 10.77.0.21 32 5060\"\n",
 		})
 		bin := strings.SplitN(strings.TrimPrefix(env[0], "PATH="), string(os.PathListSeparator), 2)[0]
 		labfake.WriteFiles(t, map[string]string{
@@ -1205,7 +1212,7 @@ esac
 // g3.sh install stops before it touches the lab when the stage's
 // images.env does not name the image that an option wants.
 func TestLabInstallNoImage(t *testing.T) {
-	for opt, want := range map[string]string{"relay-faults": "RELAY_FAULTS", "rollback": "RTPENGINE_ROLLBACK", "baseline": "NODE_BASELINE"} {
+	for opt, want := range map[string]string{"relay-faults": "RELAY_FAULTS", "rollback": "RTPENGINE_ROLLBACK", "baseline": "NODE_BASELINE", "learning-delayed": "RTPENGINE_DELAYED"} {
 		env, calls := labfake.Lab(t, "")
 		stage := strings.TrimPrefix(env[2], "STAGE=")
 		labfake.WriteFiles(t, map[string]string{
