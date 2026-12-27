@@ -744,6 +744,12 @@ func TestM08Others(t *testing.T) {
 			r.backend(t0.Add(70*time.Second), "delete", c.ID, "ok", "")
 			r.relayAhead(time.Hour)
 		}, "m08-others void: no query after the other calls' last request found the bystander's call; clock/probe-worker-a.txt: "},
+		{"the same, the clock an hour behind", func(r *BesideRun, c call) {
+			q := slices.IndexFunc(r.Backend[0].Messages, func(m ngstream.Message) bool { return ngString(m, "call-id") == c.ID })
+			r.Backend[1].Messages[q].Value = map[string]any{"result": "error", "error-reason": "Unknown call-id"}
+			r.backend(t0.Add(70*time.Second), "delete", c.ID, "ok", "")
+			r.relayAhead(-time.Hour)
+		}, "m08-others void: no query after the other calls' last request found the bystander's call; clock/probe-worker-a.txt: "},
 		{"the same after a delete, and the clock known", func(r *BesideRun, c call) {
 			q := slices.IndexFunc(r.Backend[0].Messages, func(m ngstream.Message) bool { return ngString(m, "call-id") == c.ID })
 			r.Backend[1].Messages[q].Value = map[string]any{"result": "error", "error-reason": "Unknown call-id"}
