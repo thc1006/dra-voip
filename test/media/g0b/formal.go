@@ -43,7 +43,7 @@ import (
 // verdict comes from them; the lab's facts, its verdict's failed parts, a
 // netem that did not hold and a missing Kamailio record make a run without
 // failures INVALID, as does a judgment that the item needs and the analyzer
-// did not make. M20's stop-relay is also judged on its second call's
+// did not make. An item that is apart is also judged on its second call's
 // preparation. In a run of M20, premises voids two kinds of failures. RTCP
 // missing on a leg counts for M01 alone, as in baseline.Outcome. A run that
 // did not start keeps its verdict.

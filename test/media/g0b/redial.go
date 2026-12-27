@@ -38,7 +38,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
-// On the G2 path the second call of M20's stop-relay is placed again, up to
+// On the G2 path the second call of an item that is apart is placed again, up to
 // redials times and until redialFor after the first, until Kamailio picks
 // another relay for it than for the first. Both calls are redialExtra
 // longer, which leaves 10 s for the last try's answer.
@@ -97,9 +97,8 @@ func (s secondCall) failed() error {
 	return nil
 }
 
-// Unprepared is the verdict of r, the run of M20's stop-relay in dir, when
-// it ended before its second call was answered, so that no relay was
-// stopped, or nil.
+// Unprepared is the verdict of r, the run in dir of an item that is apart,
+// when it ended before its second call was answered, or nil.
 func Unprepared(dir string, r runjson.Run) *runjson.Verdict {
 	if !itemOf(r).apart() {
 		return nil
@@ -146,6 +145,24 @@ func placeApart(dir string, first pick, place func(last string) (pick, error), d
 		}
 		last = p.CallID
 	}
+}
+
+// placeByPick places the calls of a run of an item that is cut or apart on
+// the G2 path, with uas, their callees and then their callers, as
+// placeFirst and startApart do. It returns the end of the bridge capture.
+func (o labOps) placeByPick(ctx context.Context, rc RunContext, c g0a.Call, uas []uaRun, start func(uaRun) error, redo again, ended <-chan struct{}) (<-chan struct{}, error) {
+	calls, pcap := rc.Item.calls(c), filepath.Join(rc.Dir, "capture", "bridge.pcap")
+	var first pick
+	var err error
+	if rc.Item.cut() {
+		first, ended, err = o.placeFirst(ctx, rc, c, uas[0], uas[len(calls)], start, redo, ended)
+	} else if err = errors.Join(start(uas[0]), start(uas[len(calls)])); err == nil {
+		first, err = o.waitPick(ctx, pcap, o.d.Topology, c, "")
+	}
+	if err != nil || !rc.Item.apart() {
+		return ended, err
+	}
+	return ended, o.startApart(ctx, rc, calls, first, uas[1], uas[3], pcap, start)
 }
 
 // placeFirst places call c, of callee to answer and caller, with start
@@ -356,11 +373,14 @@ func checkSecondCall(dir string, r runjson.Run) error {
 	if err != nil {
 		return err
 	}
-	i := slices.IndexFunc(r.Injections, func(in runjson.Injection) bool { return in.ID == g0a.StopID })
-	if i < 0 || r.Injections[i].EMinMain == nil {
-		return errors.New("the relay's stop has no time")
+	stop := r.End
+	if itemOf(r).stops() {
+		i := slices.IndexFunc(r.Injections, func(in runjson.Injection) bool { return in.ID == g0a.StopID })
+		if i < 0 || r.Injections[i].EMinMain == nil {
+			return errors.New("the relay's stop has no time")
+		}
+		stop = *r.Injections[i].EMinMain
 	}
-	stop := *r.Injections[i].EMinMain
 	invites, err := g0a.CallerInvites(udps, t, calls[1])
 	if err != nil {
 		return err

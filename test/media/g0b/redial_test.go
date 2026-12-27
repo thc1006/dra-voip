@@ -262,18 +262,23 @@ func TestPlaceFirst(t *testing.T) {
 	}
 }
 
-// Only M20's cuts on the G2 path need the relay of their call.
-func TestCut(t *testing.T) {
+// On the G2 path only M20's cuts need the relay of their call, and only
+// stop-relay and different-relay a second relay.
+func TestCutAndApart(t *testing.T) {
 	for _, tc := range []struct {
 		id, variant string
-		want        bool
-	}{{"M20", "port-block", true}, {"M20", "stop-relay", true}, {"M20", "wrong-advertised-ip", false}, {"M01", "", false}, {"X01", "first", false}} {
-		if got := (&Item{Item: baseline.Item{CaseID: tc.id, Variant: tc.variant}}).cut(); got != tc.want {
-			t.Errorf("cut of %s %s = %t, want %t", tc.id, tc.variant, got, tc.want)
+		cut, apart  bool
+	}{
+		{"M20", "port-block", true, false}, {"M20", "stop-relay", true, true}, {"M20", "wrong-advertised-ip", false, false},
+		{"crosstalk", "different-relay", false, true}, {"crosstalk", "same-relay", false, false}, {"M01", "", false, false}, {"X01", "first", false, false},
+	} {
+		it := &Item{Item: baseline.Item{CaseID: tc.id, Variant: tc.variant}}
+		if it.cut() != tc.cut || it.apart() != tc.apart {
+			t.Errorf("%s %s: cut %t, apart %t, want %t, %t", tc.id, tc.variant, it.cut(), it.apart(), tc.cut, tc.apart)
 		}
 	}
-	if (*Item)(nil).cut() {
-		t.Error("the smoke M01 cuts its call")
+	if it := (*Item)(nil); it.cut() || it.apart() {
+		t.Error("the smoke M01 cuts its call or needs two relays")
 	}
 }
 
@@ -414,19 +419,87 @@ func TestStartApart(t *testing.T) {
 	}
 }
 
-// Only on the G2 path is the callee of M20's second call told to ring.
-func TestRingingCallee(t *testing.T) {
-	it := &Item{Item: baseline.Item{CaseID: "M20", Variant: "stop-relay"}}
-	for _, g2 := range []bool{false, true} {
-		gt := topology.G0b()
-		gt.G2 = g2
-		args, err := callArgs(gt, it, m01, setup{})
+// crosstalk different-relay takes the relay that Kamailio picks for ua-a's
+// call, whichever it is, and has ua-d answer once ua-c's call has another.
+func TestPlaceDifferentRelay(t *testing.T) {
+	gt := g2Topology()
+	for i, first := range gt.Relays {
+		rc := RunContext{RunID: testRunID, Dir: t.TempDir(), Item: &Item{Item: baseline.Item{CaseID: "crosstalk", Variant: "different-relay"}}}
+		if err := errors.Join(os.Mkdir(filepath.Join(rc.Dir, "capture"), 0o755), os.Mkdir(filepath.Join(rc.Dir, "lab"), 0o755)); err != nil {
+			t.Fatal(err)
+		}
+		pcap := filepath.Join(rc.Dir, "capture", "bridge.pcap")
+		var udps []capture.UDP
+		var did []string
+		f := newLabFake(t)
+		f.answer = func(_ string, argv []string) (string, error, bool) {
+			cmd := strings.Join(argv, " ")
+			if strings.Contains(cmd, "dravoip-g0b-ua-d") && strings.Contains(cmd, `a\n200\n`) {
+				did = append(did, "answer ua-d")
+				udps = append(udps, response(t, gt, "ua-c", "ua-c", "200 OK", "d1"))
+			}
+			return "", nil, strings.Contains(cmd, "podman")
+		}
+		d := testDeps(t, f)
+		d.Topology, d.G2 = gt, true
+		d.Sleep = func(context.Context, time.Duration) error { pcaptest.WriteUDP(t, pcap, udps); return nil }
+		relay := map[string]topology.Relay{"ua-a": first, "ua-c": gt.Relays[1-i]}
+		start := func(ua uaRun) error {
+			did = append(did, "start "+ua.name)
+			if r, ok := relay[ua.name]; ok {
+				udps = append(udps, offered(t, gt, ua.name, ua.name, r)...)
+			}
+			pcaptest.WriteUDP(t, pcap, udps)
+			return nil
+		}
+		uas, err := uaRuns(gt, rc, m01)
 		if err != nil {
 			t.Fatal(err)
 		}
-		for ua, want := range map[string]bool{"ua-b": true, "ua-d": !g2} {
-			if slices.Contains(args[ua], "--auto-answer=200") != want || slices.Contains(args[ua], "--auto-answer=180") == want {
-				t.Errorf("G2 %t: %s gets %q", g2, ua, args[ua])
+		if _, err := (labOps{d}).placeByPick(t.Context(), rc, m01, uas, start, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		if want := []string{"start ua-b", "start ua-a", "start ua-d", "start ua-c", "answer ua-d"}; !slices.Equal(did, want) {
+			t.Errorf("first by %s: the UAs did %q, want %q", first.Name, did, want)
+		}
+		if s, err := readSecondCall(rc.Dir); err != nil || s.First.Relay != first.Name || len(s.Tries) != 1 || s.Tries[0].Relay != relay["ua-c"].Name || s.ToTag != "d1" {
+			t.Errorf("first by %s: recorded %+v, %v", first.Name, s, err)
+		}
+	}
+}
+
+// On the G2 path call places different-relay's calls by Kamailio's pick,
+// which starts both UAs of ua-a's call first. same-relay starts all UAs in
+// turn and stops at the first that fails, as each does here.
+func TestCallPlacesByPick(t *testing.T) {
+	errUA := errors.New("the UA does not start")
+	for variant, want := range map[string]int{"different-relay": 2, "same-relay": 1} {
+		d := testDeps(t, newLabFake(t))
+		d.Topology, d.G2 = g2Topology(), true
+		starts := 0
+		d.Sleep = func(context.Context, time.Duration) error { starts++; return errUA }
+		rc := RunContext{RunID: testRunID, Dir: t.TempDir(), Item: &Item{Item: baseline.Item{CaseID: "crosstalk", Variant: variant}}}
+		if _, err := (labOps{d}).call(t.Context(), rc, m01, nil, nil); !errors.Is(err, errUA) || starts != want {
+			t.Errorf("%s: %d UAs started, %v; want %d and %v", variant, starts, err, want, errUA)
+		}
+	}
+}
+
+// Only on the G2 path is the callee of a second call that needs its own
+// relay told to ring.
+func TestRingingCallee(t *testing.T) {
+	for _, it := range []baseline.Item{{CaseID: "M20", Variant: "stop-relay"}, {CaseID: "crosstalk", Variant: "different-relay"}} {
+		for _, g2 := range []bool{false, true} {
+			gt := topology.G0b()
+			gt.G2 = g2
+			args, err := callArgs(gt, &Item{Item: it}, m01, setup{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for ua, want := range map[string]bool{"ua-b": true, "ua-d": !g2} {
+				if slices.Contains(args[ua], "--auto-answer=200") != want || slices.Contains(args[ua], "--auto-answer=180") == want {
+					t.Errorf("%s %s, G2 %t: %s gets %q", it.CaseID, it.Variant, g2, ua, args[ua])
+				}
 			}
 		}
 	}
@@ -447,19 +520,21 @@ func TestSecondCallJudgment(t *testing.T) {
 		ends  []string // of c1 and c2 at ua-c
 		tag   string   // added to the recorded To tag there
 		want  string   // in the reason of a void
+		item  string   // stop-relay when empty
 	}{
-		{"holds", set2, 12 * time.Second, []string{"c1", "c2"}, &stop, ended, "", ""},
-		{"same relay", set1, 12 * time.Second, []string{"c1", "c2"}, &stop, ended, "", "both calls went through relay-1"},
-		{"placed after the stop", set2, 21 * time.Second, []string{"c1", "c2"}, &stop, ended, "", "not before the stop"},
-		{"a try not recorded", set2, 12 * time.Second, []string{"c2"}, &stop, ended, "", "the bridge saw"},
-		{"a try not captured", set2, 12 * time.Second, []string{"c1", "c0", "c2"}, &stop, ended, "", "the bridge saw"},
-		{"a given-up try answered", set2, 12 * time.Second, []string{"c1", "c2"}, &stop, []string{"200 OK", "200 OK"}, "", "try 1, c1, was given up but not refused"},
-		{"a given-up try left open", set2, 12 * time.Second, []string{"c1", "c2"}, &stop, []string{"180 Ringing", "200 OK"}, "", "try 1, c1, was given up but not refused"},
-		{"not answered", set2, 12 * time.Second, []string{"c1", "c2"}, &stop, []string{"487 Request Terminated", "180 Ringing"}, "", "was not answered under the To tag"},
-		{"refused", set2, 12 * time.Second, []string{"c1", "c2"}, &stop, []string{"487 Request Terminated", "486 Busy Here"}, "", "was not answered under the To tag"},
-		{"another answer", set2, 12 * time.Second, []string{"c1", "c2"}, &stop, ended, "2", "was not answered under the To tag"},
-		{"no record", set2, 12 * time.Second, nil, &stop, ended, "", "the tries of the second call"},
-		{"no stop", set2, 12 * time.Second, []string{"c1", "c2"}, nil, ended, "", "no time"},
+		{"holds", set2, 12 * time.Second, []string{"c1", "c2"}, &stop, ended, "", "", ""},
+		{"same relay", set1, 12 * time.Second, []string{"c1", "c2"}, &stop, ended, "", "both calls went through relay-1", ""},
+		{"placed after the stop", set2, 21 * time.Second, []string{"c1", "c2"}, &stop, ended, "", "not before the stop", ""},
+		{"a try not recorded", set2, 12 * time.Second, []string{"c2"}, &stop, ended, "", "the bridge saw", ""},
+		{"a try not captured", set2, 12 * time.Second, []string{"c1", "c0", "c2"}, &stop, ended, "", "the bridge saw", ""},
+		{"a given-up try answered", set2, 12 * time.Second, []string{"c1", "c2"}, &stop, []string{"200 OK", "200 OK"}, "", "try 1, c1, was given up but not refused", ""},
+		{"a given-up try left open", set2, 12 * time.Second, []string{"c1", "c2"}, &stop, []string{"180 Ringing", "200 OK"}, "", "try 1, c1, was given up but not refused", ""},
+		{"not answered", set2, 12 * time.Second, []string{"c1", "c2"}, &stop, []string{"487 Request Terminated", "180 Ringing"}, "", "was not answered under the To tag", ""},
+		{"refused", set2, 12 * time.Second, []string{"c1", "c2"}, &stop, []string{"487 Request Terminated", "486 Busy Here"}, "", "was not answered under the To tag", ""},
+		{"another answer", set2, 12 * time.Second, []string{"c1", "c2"}, &stop, ended, "2", "was not answered under the To tag", ""},
+		{"no record", set2, 12 * time.Second, nil, &stop, ended, "", "the tries of the second call", ""},
+		{"no stop", set2, 12 * time.Second, []string{"c1", "c2"}, nil, ended, "", "no time", ""},
+		{"no stop, different-relay", set2, 12 * time.Second, []string{"c1", "c2"}, nil, ended, "", "", "different-relay"},
 	} {
 		dir := t.TempDir()
 		var udps []capture.UDP
@@ -496,6 +571,9 @@ func TestSecondCallJudgment(t *testing.T) {
 			writeFile(t, filepath.Join(dir, secondCallFile), string(b))
 		}
 		r := runjson.Run{CaseID: "M20", Variant: "stop-relay", Injections: []runjson.Injection{{ID: g0a.StopID, EMinMain: tc.stop}}}
+		if tc.item != "" {
+			r = runjson.Run{CaseID: "crosstalk", Variant: runjson.Variant(tc.item), End: t0.Add(time.Minute)}
+		}
 		j := secondCallJudgment(dir, r)
 		if tc.want == "" && j.Result != "holds" || tc.want != "" && (j.Result != "void" || !strings.Contains(string(j.Reasons[0]), tc.want)) {
 			t.Errorf("%s: %+v, want %q", tc.name, j, tc.want)
