@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -54,7 +55,7 @@ func g2Record(t *testing.T, edits map[string]func(string) string) (string, []byt
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(name, []byte(f(string(b))), 0o644); err != nil {
+		if err := errors.Join(os.MkdirAll(filepath.Dir(name), 0o755), os.WriteFile(name, []byte(f(string(b))), 0o644)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -321,7 +322,18 @@ func TestNoteG2GuardLines(t *testing.T) {
 		return s[:i] + strings.Replace(s[i:], "\"restartCount\": 0", "\"restartCount\": 1", 1)
 	}
 	appendLine := func(l string) func(string) string { return func(s string) string { return s + l } }
+	is := func(l string) func(string) string { return func(string) string { return l } }
 	shared := " 9(16) WARNING: <script>: G2-SHARED-ADDRESS ea=10.77.0.12 ci=c1\n"
+	// upgraded is a run whose driver replaced the Pod of the install, u0, by u1
+	// and that by the Pod in pods.json, with edits.
+	upgraded := func(edits map[string]func(string) string) map[string]func(string) string {
+		run := map[string]func(string) string{"record/g2-start/logs/kamailio-restarts.txt": is("u0 0 c0 -\n"),
+			"kamailio-pods.txt": is("u0 u1 whole\nu1 " + uid + " whole\n"), "kamailio-pods/u0.log": is(ready), "kamailio-pods/u1.log": is(ready + shared)}
+		maps.Copy(run, edits)
+		// These files are not in the testdata: a nil edit leaves one out.
+		maps.DeleteFunc(run, func(_ string, f func(string) string) bool { return f == nil })
+		return run
+	}
 	for _, tc := range []struct {
 		name  string
 		edits map[string]func(string) string
@@ -385,6 +397,28 @@ func TestNoteG2GuardLines(t *testing.T) {
 			"record/g2-start/logs/kamailio-restarts.txt": func(string) string { return "u0 0 c0 -\n" }}, lines: []int64{0, 1, 0, 0}},
 		{name: "a 403 and no Pod read at the install", edits: map[string]func(string) string{log: appendLine(reply403),
 			"record/g2-start/logs/kamailio-restarts.txt": nil}, lines: []int64{0, 0, 0, 1}},
+		{name: "Pods that the driver replaced", edits: upgraded(nil), lines: []int64{0, 1, 0, 0}},
+		{name: "a 403 in each Pod", edits: upgraded(map[string]func(string) string{log: appendLine(reply403), "kamailio-pods/u0.log": is(ready + reply403)}),
+			lines: []int64{0, 1, 0, 2}},
+		{name: "a replaced Pod's log cut", edits: upgraded(map[string]func(string) string{"kamailio-pods.txt": is("u0 u1 cut\nu1 " + uid + " whole\n"),
+			"kamailio-pods/u1.log": is(ready)})},
+		{name: "a guard line and a replaced Pod's log cut", edits: upgraded(map[string]func(string) string{"kamailio-pods.txt": is("u0 u1 cut\nu1 " + uid + " whole\n")}),
+			lines: []int64{0, 1, 0, 0}},
+		{name: "a Pod between that has no log", edits: upgraded(map[string]func(string) string{"kamailio-pods.txt": is("u0 u1 whole\nu2 " + uid + " whole\n"),
+			"kamailio-pods/u1.log": nil, "kamailio-pods/u2.log": is(ready)})},
+		{name: "a replaced Pod without its log", edits: upgraded(map[string]func(string) string{"kamailio-pods/u1.log": nil})},
+		{name: "a new Pod after the last one that the driver saw", edits: upgraded(map[string]func(string) string{"kamailio-pods.txt": is("u0 u1 whole\n"),
+			"kamailio-pods/u1.log": is(ready)})},
+		{name: "a line of the Pods cut", edits: upgraded(map[string]func(string) string{"kamailio-pods.txt": is("u0 u1 whole\nu1 "), "kamailio-pods/u1.log": is(ready)})},
+		{name: "a guard line of a replaced Pod and none read of the last", edits: upgraded(map[string]func(string) string{counts: restarts("", "")}),
+			lines: []int64{0, 1, 0, 0}},
+		{name: "a 403 in a Pod that no line names", edits: upgraded(map[string]func(string) string{"kamailio-pods.txt": nil,
+			"kamailio-pods/u0.log": is(ready + reply403), "kamailio-pods/u1.log": nil}), lines: []int64{0, 0, 0, 1}},
+		{name: "a 403 in a Pod after a cut line", edits: upgraded(map[string]func(string) string{"kamailio-pods.txt": is("u0 u1 whole\nu1"),
+			"kamailio-pods/u1.log": is(ready + reply403)}), lines: []int64{0, 0, 0, 1}},
+		{name: "a Pod that no line names", edits: map[string]func(string) string{"kamailio-pods/u0.log": is(ready)}},
+		{name: "the last Pod's own log", edits: map[string]func(string) string{"kamailio-pods/" + uid + ".log": is(ready + reply403), log: appendLine(reply403)},
+			lines: []int64{0, 0, 0, 1}},
 		{name: "a 403 of a new Pod", edits: map[string]func(string) string{counts: restarts("u2 0 c1 -", "u2 0 c1 -"), log: appendLine(reply403)}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

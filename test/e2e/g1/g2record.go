@@ -273,32 +273,34 @@ func witnessSource(snapshot []byte) (runjson.WitnessSource, error) {
 // guardLines counts g2.cfg's guard lines and 403 replies in the logs of
 // p's kamailio container in rec: its current one and, after a restart, the
 // one before. Both are absent when kamailio-restarts.txt does not show that
-// the logs are p's, or when CountGuards refuses them. When the logs are not
-// of all p's containers, or may be of the same one, or when the install's
-// file does not show that p is the Pod of the install, the counts are those
-// of the first log with a line to count, and absent without one.
+// the logs are p's, or when CountGuards refuses them. The logs of the Pods
+// that a driver replaced count too. When the logs are not of all p's
+// containers, or may be of the same one, or when the install's file and
+// replacedPods do not lead from the Pod of the install to p, the counts are
+// those of the first log with a line to count, and absent without one.
 func guardLines(rec string, p corev1.Pod) (map[string]int64, *int64) {
 	// kamailio_restarts before the logs and after. A missing file reads as
 	// empty.
 	b, _ := os.ReadFile(filepath.Join(rec, "logs", "kamailio-restarts.txt"))
 	before, after, _ := strings.Cut(strings.TrimSpace(string(b)), "\n")
 	f, g := strings.Fields(before), strings.Fields(after)
-	if len(f) != 4 || f[0] != string(p.UID) || len(g) == 0 || g[0] != f[0] {
-		return nil, nil
-	}
 	start, _ := os.ReadFile(filepath.Join(rec+"-start", "logs", "kamailio-restarts.txt"))
+	installed, _, _ := strings.Cut(string(start), " ")
+	logs, whole := replacedPods(filepath.Dir(filepath.Dir(rec)), installed, string(p.UID))
+	if len(f) != 4 || f[0] != string(p.UID) || len(g) == 0 || g[0] != f[0] {
+		return firstCounted(logs)
+	}
 	restarts, err := strconv.Atoi(f[1])
 	names := []string{"kamailio.log"}
 	if restarts > 0 {
 		names = append(names, "kamailio-previous.log")
 	}
-	var logs [][]byte
 	for _, name := range names {
 		b, _ := os.ReadFile(filepath.Join(rec, "logs", name)) // a missing log is not whole either
 		logs = append(logs, b)
 	}
 	// p is from before the first read, so its count is not greater.
-	if err == nil && before == after && f[2] != f[3] && restarts <= 1 && bytes.HasPrefix(start, []byte(p.UID+" ")) &&
+	if err == nil && before == after && f[2] != f[3] && restarts <= 1 && whole &&
 		!slices.ContainsFunc(p.Status.ContainerStatuses, func(s corev1.ContainerStatus) bool {
 			return s.Name == "kamailio" && int(s.RestartCount) > restarts
 		}) {
@@ -307,6 +309,11 @@ func guardLines(rec string, p corev1.Pod) (map[string]int64, *int64) {
 		}
 		return nil, nil
 	}
+	return firstCounted(logs)
+}
+
+// firstCounted counts the first of logs that has a line to count.
+func firstCounted(logs [][]byte) (map[string]int64, *int64) {
 	for _, log := range logs {
 		// With nil, a log not read whole, only a log with a line to count passes.
 		if lines, forbidden, err := CountGuards(log, nil); err == nil {
@@ -314,6 +321,38 @@ func guardLines(rec string, p corev1.Pod) (map[string]int64, *int64) {
 		}
 	}
 	return nil, nil
+}
+
+// replacedPods returns the logs of the Kamailio Pods that a driver replaced,
+// and whether they lead from the installed Pod to uid without a gap. Each
+// line of dir's kamailio-pods.txt has a Pod's UID, that of the next one, and
+// "whole" when its log was read to the Pod's end and it never restarted. A
+// driver that stopped early can leave a log that no line names.
+func replacedPods(dir, installed, uid string) (logs [][]byte, whole bool) {
+	b, _ := os.ReadFile(filepath.Join(dir, "kamailio-pods.txt"))
+	next, whole := installed, installed != ""
+	named := []string{uid} // uid's own log is among the record's
+	for line := range strings.Lines(string(b)) {
+		f := strings.Fields(line)
+		if len(f) != 3 {
+			whole = false
+			break
+		}
+		named = append(named, f[0])
+		log, _ := os.ReadFile(filepath.Join(dir, "kamailio-pods", filepath.Base(f[0])+".log"))
+		logs = append(logs, log)
+		whole = whole && f[0] == next && f[2] == "whole"
+		next = f[1]
+	}
+	files, _ := filepath.Glob(filepath.Join(dir, "kamailio-pods", "*.log")) // the pattern is well formed
+	for _, file := range files {
+		if slices.Contains(named, strings.TrimSuffix(filepath.Base(file), ".log")) {
+			continue
+		}
+		log, _ := os.ReadFile(file)
+		logs, whole = append(logs, log), false
+	}
+	return logs, whole && next == uid
 }
 
 // CountGuards counts g2.cfg's guard lines and 403 replies in Kamailio's
