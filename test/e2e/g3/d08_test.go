@@ -200,6 +200,10 @@ func TestD08Precondition(t *testing.T) {
 	undeleted := byeOnly(replacement())
 	undeletedLate := byeOnly(replacement())
 	undeletedLate.Marks["node-ready"] = time.Unix(1063, 0)
+	// Another capture, listed first, saw only a later BYE.
+	between, later := byeOnly(replacement()), time.Unix(1070, 0)
+	between.Marks["node-ready"] = time.Unix(1063, 0)
+	between.Call.CaptureHealth = append([]runjson.CaptureHealth{{Stop: runjson.StopHealth{IntervalEnd: &later}}}, between.Call.CaptureHealth...)
 	unended := replacement()
 	unended.Call.NGRequests = unended.Call.NGRequests[:1]
 	unseen := failed(runjson.SmokeCheck{Name: "capture drops"})
@@ -222,6 +226,7 @@ func TestD08Precondition(t *testing.T) {
 		{name: "no delete", r: missing, want: "void"},
 		{name: "no NG delete, ready before the BYE", r: undeleted, want: "holds"},
 		{name: "no NG delete, ready after the BYE", r: undeletedLate, want: "void"},
+		{name: "no NG delete, ready between two captures' BYEs", r: between, want: "void"},
 		{name: "no NG delete and no BYE", r: unended, want: "void"},
 		{name: "the callee heard no tone", r: failed(noTone), want: "holds"},
 		{name: "kamailio log not read", r: failed(unreadLog), want: "holds"},

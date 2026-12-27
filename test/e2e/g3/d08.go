@@ -198,10 +198,8 @@ func callTimes(call runjson.Run) (answer, bye time.Time) {
 	}
 	// A call cut short may send no delete, which fails its media; its
 	// first BYE ends it then.
-	for _, h := range call.CaptureHealth {
-		if e := h.Stop.IntervalEnd; bye.IsZero() && e != nil {
-			bye = *e
-		}
+	if bye.IsZero() {
+		bye = firstBYE(call)
 	}
 	return answer, bye
 }
