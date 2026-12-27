@@ -129,10 +129,13 @@ var forkTable = []Item{
 	{CaseID: "X01", Variant: "second", Envs: []runjson.Environment{"g0b"}, Declared: "pass"},
 }
 
-// labTable holds N01's lab item, a call through the lab's NAT. It runs
-// only formally, in environment lab, so runjson has no G0 item of it.
+// labTable holds the lab items of the NAT cases, calls through the lab's
+// NAT; in return-dropped it drops the RTP to the caller. They run only
+// formally, in environment lab, so runjson has no G0 item of them.
 var labTable = []Item{
 	{CaseID: "N01", Variant: "preserve", Envs: []runjson.Environment{"g0b"}, Declared: "pass"},
+	{CaseID: "N02", Variant: "rewrite", Envs: []runjson.Environment{"g0b"}, Declared: "pass"},
+	{CaseID: "N02", Variant: "return-dropped", Envs: []runjson.Environment{"g0b"}, Declared: "negative"},
 }
 
 // timerTable holds G4's session timer item M15-P2: a long call in the lab
@@ -143,8 +146,8 @@ var timerTable = []Item{
 }
 
 // Find returns the item of caseID and variant that runs in env: one of
-// Items(env), a NAT item, a fork item, N01's lab item or a session timer
-// item.
+// Items(env), a NAT item, a fork item, a NAT case's lab item or a session
+// timer item.
 func Find(env runjson.Environment, caseID, variant string) (Item, bool) {
 	items := slices.Concat(Items(env), natTable, forkTable, labTable, timerTable)
 	i := slices.IndexFunc(items, func(it Item) bool {

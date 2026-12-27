@@ -283,6 +283,19 @@ func TestMissingKind(t *testing.T) {
 	if o, why := Outcome(x01, Seen{Judgments: judged(jd(judge.Fork, judge.Holds))}); !o.Holds {
 		t.Errorf("X01 with fork: %+v (%s), want it to hold", o, why)
 	}
+	// N02's return-dropped also needs the PASS of the direction left alone
+	// and the relay's RTP at the NAT.
+	n02, _ := Find("g0b", "N02", "return-dropped")
+	oneWay := []judge.Judgment{jd(judge.NegativeArrival, judge.Holds), jd(judge.NegativeAudio, judge.Holds), jd(judge.SenderEvidence, judge.Holds), jd(judge.Path, judge.Holds)}
+	if o, why := Outcome(n02, Seen{Judgments: judged(oneWay...)}); !o.Holds {
+		t.Errorf("N02 return-dropped: %+v (%s), want it to hold", o, why)
+	}
+	for _, k := range []judge.Kind{judge.Pass, judge.Path} {
+		js := slices.DeleteFunc(judged(oneWay...), func(j judge.Judgment) bool { return j.Kind == k })
+		if o, why := Outcome(n02, Seen{Judgments: js}); o.Holds || why != "no "+string(k)+" judgment" {
+			t.Errorf("N02 return-dropped without %s: %+v (%s), want it not to hold", k, o, why)
+		}
+	}
 	// A self-test needs only its declared checks.
 	if o, why := Outcome(item(t, "selftest", "2"), Seen{Judgments: []judge.Judgment{sdpFail}}); !o.Holds {
 		t.Errorf("self-test 2 with only sdp: %+v (%s), want it to hold", o, why)
