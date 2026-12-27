@@ -25,21 +25,22 @@ import (
 	"github.com/thc1006/dra-voip/test/e2e/g2/sip"
 )
 
+// judges are the judges of the cases, by the case's name on the command line.
+var judges = map[string]func(dir, sha, env string) ([]g1.Observation, []string, error){
+	"m08": sip.ReadM08, "m13": sip.ReadM13, "m14": sip.ReadM14, "ng13": sip.ReadNG13,
+}
+
 // judge is the judge subcommand of the package comment.
 func judge(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("judge", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	sha := fs.String("oracle", "", "")
 	env := fs.String("env", "", "")
-	if fs.Parse(args) != nil || fs.NArg() != 2 || *sha == "" || *env == "" || fs.Arg(0) != "m13" && fs.Arg(0) != "ng13" {
+	if fs.Parse(args) != nil || fs.NArg() != 2 || *sha == "" || *env == "" || judges[fs.Arg(0)] == nil {
 		_, _ = fmt.Fprintln(stderr, usage)
 		return 2
 	}
-	read := sip.ReadM13
-	if fs.Arg(0) == "ng13" {
-		read = sip.ReadNG13
-	}
-	obs, notes, err := read(fs.Arg(1), *sha, *env)
+	obs, notes, err := judges[fs.Arg(0)](fs.Arg(1), *sha, *env)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "sipcase: judge: %v\n", err)
 		return 1
