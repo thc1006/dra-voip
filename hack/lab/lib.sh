@@ -544,6 +544,14 @@ clock_probes() {
   return "$rc"
 }
 
+# g2_kept copies FILE $1, which a driver kept in OUT for g2_record, to $2.
+# It returns 1 when there is none or it is empty.
+g2_kept() {
+  [[ -s $kept/$1 ]] || return
+  log "$1 is the copy that the driver kept"
+  cp "$kept/$1" "$2"
+}
+
 # g2_record writes the record of the G2 path into $1, its log lines
 # too: Kamailio's g2.cfg, UA list, kamailio -c log, cfg.get answers,
 # logs and restart counts, the stage's g2.cfg hash, the executor's log
@@ -551,9 +559,11 @@ clock_probes() {
 # SetAuthorities, ControlTerms and RelayEpochs, each epoch's NG journal,
 # 10 s of clock probes to each VM, and last each worker's state.db. It
 # reads no VM that OUT/skipped.txt names, and no journal of a claim UID that is not a UID.
+# It takes a journal that a driver kept as OUT/journal-NODE-UID.ng.journal
+# and a relay's log as OUT/relay-NAMESPACE-NAME.log from there.
 # A failed step does not stop the others; then it returns 1.
 g2_record() {
-  local skipped=$out/skipped.txt out=$1 rc=0 n m c node uid w pods
+  local kept=$out skipped=$out/skipped.txt out=$1 rc=0 n m c node uid w pods f
   g2_config "$out" || rc=1
   k exec -n kamailio deploy/kamailio -c kamailio -- cat /etc/kamailio/dra-voip/ua.list >"$out/kamailio/ua.list" || rc=1
   g2cfg_sha256 "$stage/chart/files/g2.cfg" >"$out/stage-g2.cfg.sha256" || rc=1
@@ -570,7 +580,8 @@ g2_record() {
   pods=$(k get pods -A -o json) || rc=1
   while read -r node n c; do
     grep -q "^$node " "$skipped" 2>/dev/null && continue
-    k logs -n "$n" "$c" -c relay >"$out/logs/relay-$n-$c.log" || rc=1
+    f=relay-$n-$c.log
+    g2_kept "$f" "$out/logs/$f" || k logs -n "$n" "$c" -c relay >"$out/logs/$f" || rc=1
   done < <(jq -r '.items[] | select(any(.status.containerStatuses[]?; .name == "relay" and .containerID)) |
     "\(.spec.nodeName) \(.metadata.namespace) \(.metadata.name)"' <<<"$pods")
   for c in setauthorities controlterms relayepochs; do k get "$c" -o json >"$out/$c.json" || rc=1; done
@@ -578,7 +589,9 @@ g2_record() {
     grep -q "^$node " "$skipped" 2>/dev/null && continue
     # The UID goes into a shell command on the VM.
     [[ $uid =~ ^[0-9a-f-]{36}$ ]] || { log "claim UID ${uid@Q} of a RelayEpoch on $node is not a UID"; rc=1; continue; }
-    on "$(node_ip "$node")" "sudo cat /var/lib/dra-voip/journal/$uid/ng.journal" </dev/null >"$out/journal-$node-$uid.ng.journal" || rc=1
+    f=journal-$node-$uid.ng.journal
+    g2_kept "$f" "$out/$f" ||
+      on "$(node_ip "$node")" "sudo cat /var/lib/dra-voip/journal/$uid/ng.journal" </dev/null >"$out/$f" || rc=1
   done < <(jq -r '.items[].spec | "\(.node) \(.claimUID)"' "$out/relayepochs.json" 2>/dev/null)
   clock_probes "$out" "$skipped" || rc=1
   for w in worker-a worker-b; do

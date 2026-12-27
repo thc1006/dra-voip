@@ -594,7 +594,9 @@ esac
 // claim UID is not a UID, whose journal it does not read. So does a read
 // of Kamailio's Pod that finds none with a status, or two. It keeps the
 // Pod's UID and the restart count and container IDs of its kamailio
-// container, not the executor's, from before and after its logs.
+// container, not the executor's, from before and after its logs. It takes
+// the journal and the relay's log that a driver kept, and reads those whose
+// copy is empty.
 func TestLabRecordG2(t *testing.T) {
 	const pending = `{"metadata": {"uid": "u0"}, "status": {}}`
 	// Container cN runs after N-1 restarts.
@@ -641,18 +643,21 @@ func TestLabRecordG2(t *testing.T) {
 		{"empty address of cp", once, "", 0, "", false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			const uid = "0f6c2a1e-8b3d-4c5e-9a7f-1d2e3f405162"
-			epochs := `{"spec": {"node": "worker-a", "claimUID": "` + uid + `"}}, {"spec": {"node": "worker-b", "claimUID": "u2"}}`
+			const uid, kept, empty = "0f6c2a1e-8b3d-4c5e-9a7f-1d2e3f405162", "1f6c2a1e-8b3d-4c5e-9a7f-1d2e3f405162", "2f6c2a1e-8b3d-4c5e-9a7f-1d2e3f405162"
+			epochs := `{"spec": {"node": "worker-b", "claimUID": "u2"}}`
+			for _, u := range []string{uid, kept, empty} {
+				epochs += `, {"spec": {"node": "worker-a", "claimUID": "` + u + `"}}`
+			}
 			if tc.badUID {
 				epochs += `, {"spec": {"node": "worker-a", "claimUID": "` + uid + `;id"}}, {"spec": {"node": "worker-a", "claimUID": "id;` + uid + `"}}`
 				// As long as a UID.
 				epochs += `, {"spec": {"node": "worker-a", "claimUID": "` + uid[:31] + `;id$("}}`
 			}
 			// relay-1's container ran, relay-2's never did, and relay-3's is
-			// on the VM that does not answer.
+			// on the VM that does not answer. A driver kept relay-4's log.
 			relay := `{"metadata": {"namespace": "voip-ns1", "name": "relay-%d"}, "spec": {"nodeName": "worker-%s"},
 "status": {"containerStatuses": [{"name": "relay"%s}]}}`
-			relays := fmt.Sprintf(relay+","+relay+","+relay, 1, "a", `, "containerID": "c1"`, 2, "a", "", 3, "b", `, "containerID": "c3"`)
+			relays := fmt.Sprintf(relay+","+relay+","+relay+","+relay, 1, "a", `, "containerID": "c1"`, 2, "a", "", 3, "b", `, "containerID": "c3"`, 4, "a", `, "containerID": "c4"`)
 			kubectl := "case \"$*\" in\n"
 			if tc.fail != "" {
 				kubectl += `*"` + tc.fail + `"*) exit 1 ;;` + "\n"
@@ -718,7 +723,10 @@ esac
 					"*\"sha256sum /var/lib/dra-voip/state.db\") echo \"" + sum + "  /var/lib/dra-voip/state.db\" ;; esac\ncat >/dev/null\n",
 			})
 			out := t.TempDir()
-			labfake.WriteFiles(t, map[string]string{filepath.Join(out, "install.txt"): "g2 seed=7 blocks=1\n"})
+			labfake.WriteFiles(t, map[string]string{filepath.Join(out, "install.txt"): "g2 seed=7 blocks=1\n",
+				filepath.Join(out, "record", "journal-worker-a-"+kept+".ng.journal"):  "kept",
+				filepath.Join(out, "record", "journal-worker-a-"+empty+".ng.journal"): "",
+				filepath.Join(out, "record", "relay-voip-ns1-relay-4.log"):            "kept", filepath.Join(out, "record", "relay-voip-ns1-relay-1.log"): ""})
 			if tc.kamailio.counts == "" {
 				if err := os.MkdirAll(filepath.Join(out, "record", "g2", "logs", "kamailio-restarts.txt"), 0o755); err != nil {
 					t.Fatal(err)
@@ -739,18 +747,21 @@ esac
 				"kamailio/g2.cfg": "debug=2\n", "kamailio/cfg-get.txt": "core.debug\t2 \n", "kamailio/ua.list": "ua\n", "logs/kamailio-check.log": "config file ok\n",
 				"stage-g2.cfg.sha256": fmt.Sprintf("%x\n", sha256.Sum256([]byte("cfg"))), "logs/kamailio.log": "kamailio\n",
 				"logs/executor.log": "executor\n", "logs/kamailio-restarts.txt": tc.kamailio.counts, "setauthorities.json": "sets\n", "relayepochs.json": "",
-				"journal-worker-a-" + uid + ".ng.journal": "journal -F none",
-				"state-worker-a.db":                       "db", "state-worker-a.db.sha256": sum + "\n",
+				"journal-worker-a-" + uid + ".ng.journal": "journal -F none", "journal-worker-a-" + empty + ".ng.journal": "journal -F none",
+				"journal-worker-a-" + kept + ".ng.journal": "kept", "state-worker-a.db": "db", "state-worker-a.db.sha256": sum + "\n",
 				"clock/probe-cp.txt": "host\nfinal\n", "clock/probe-worker-a.txt": "host\nfinal\n",
 				"clock/probe-ua-1.txt": "host\nfinal\n", "clock/probe-ua-2.txt": "host\nfinal\n",
-				"events.json": "events\n", "logs/relay-voip-ns1-relay-1.log": "relay-1\n",
+				"events.json": "events\n", "logs/relay-voip-ns1-relay-1.log": "relay-1\n", "logs/relay-voip-ns1-relay-4.log": "kept",
 			}
 			switch tc.fail {
 			case "-- sh -c":
 				delete(want, "kamailio/cfg-get.txt")
 			case "get events -n kamailio":
 				delete(want, "events.json")
-			case "third get pods -A", "logs -n voip-ns1 relay-1 -c relay":
+			case "third get pods -A":
+				delete(want, "logs/relay-voip-ns1-relay-1.log")
+				delete(want, "logs/relay-voip-ns1-relay-4.log")
+			case "logs -n voip-ns1 relay-1 -c relay":
 				delete(want, "logs/relay-voip-ns1-relay-1.log")
 			}
 			if strings.HasPrefix(tc.kamailio.counts, "u1 1") {
@@ -763,6 +774,7 @@ esac
 			switch tc.sshFail {
 			case "ng.journal":
 				delete(want, "journal-worker-a-"+uid+".ng.journal")
+				delete(want, "journal-worker-a-"+empty+".ng.journal")
 			case "cat /var/lib/dra-voip/state.db":
 				delete(want, "state-worker-a.db")
 				delete(want, "state-worker-a.db.sha256")
@@ -790,6 +802,9 @@ esac
 			c, _ := os.ReadFile(calls)
 			if !strings.Contains(string(c), "dravoip@10.78.0.13 -- sudo cat /var/lib/dra-voip/journal/"+uid+"/ng.journal") {
 				t.Errorf("g3.sh record did not read the claim's journal on worker-a's VM at 10.78.0.13:\n%s", c)
+			}
+			if strings.Contains(string(c), kept) || strings.Contains(string(c), "relay-4 -c relay") {
+				t.Errorf("g3.sh record read the journal or the log that the driver kept:\n%s", c)
 			}
 			if strings.Contains(string(c), ";id") || strings.Contains(string(c), "id;") {
 				t.Errorf("g3.sh record read the journal of a claim UID with ;id:\n%s", c)
