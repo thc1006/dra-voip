@@ -32,6 +32,8 @@ set -o errexit -o nounset -o pipefail
 out=$(realpath -e "$1") stage=${STAGE:?}
 # shellcheck source=hack/lab/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/../../../hack/lab/lib.sh"
+# shellcheck source=hack/keep.sh
+. "$(dirname "${BASH_SOURCE[0]}")/../../../hack/keep.sh"
 variant=${X03_VARIANT:-} settle=${X03_SETTLE:-20}
 case $variant in
 sigterm | sigkill) ;;
@@ -45,24 +47,27 @@ unschedulable() {
     .type == "PodScheduled" and .reason == "Unschedulable" and (.message | contains("cannot allocate all claims")))'
 }
 
+# kamailio_lists prints Kamailio's sets and candidates.
+kamailio_lists() {
+  k exec -n kamailio deploy/kamailio -c kamailio -- kamcmd rtpengine.show all || return
+  k exec -n kamailio deploy/kamailio -c kamailio -- kamcmd htable.dump cand
+}
+
 # cluster_state WHEN writes what the X03 judge compares, as demo.sh does
 # on kind, and what the lab adds: the ControlTerms and SetAuthorities, the
 # executor's log, and Kamailio's sets and candidates as it lists them.
 cluster_state() {
   local r
-  controller >"$out/controller-$1.json"
-  k get controlterms -o json >"$out/controlterms-$1.json"
-  k get setauthorities -o json >"$out/setauthorities-$1.json"
-  k logs -n kamailio deploy/kamailio -c executor >"$out/executor-$1.log"
-  for r in "rtpengine.show all" "htable.dump cand"; do
-    # shellcheck disable=SC2086 # the RPC and its argument
-    k exec -n kamailio deploy/kamailio -c kamailio -- kamcmd $r
-  done >"$out/kamailio-$1.txt"
-  k get leases -n dra-voip-system -o json >"$out/leases-$1.json"
-  k get pods -A -o json >"$out/relays-$1.json"
-  k get configmaps -A --field-selector metadata.name=voip-relays-ledger -o json >"$out/ledgers-$1.json"
-  for r in relayepochs resourceslices blockquarantines; do k get "$r" -o json >"$out/$r-$1.json"; done
-  k get resourceclaims -A -o json >"$out/resourceclaims-$1.json"
+  keep "$out/controller-$1.json" controller
+  keep "$out/controlterms-$1.json" k get controlterms -o json
+  keep "$out/setauthorities-$1.json" k get setauthorities -o json
+  keep "$out/executor-$1.log" k logs -n kamailio deploy/kamailio -c executor
+  keep "$out/kamailio-$1.txt" kamailio_lists
+  keep "$out/leases-$1.json" k get leases -n dra-voip-system -o json
+  keep "$out/relays-$1.json" k get pods -A -o json
+  keep "$out/ledgers-$1.json" k get configmaps -A --field-selector metadata.name=voip-relays-ledger -o json
+  for r in relayepochs resourceslices blockquarantines; do keep "$out/$r-$1.json" k get "$r" -o json; done
+  keep "$out/resourceclaims-$1.json" k get resourceclaims -A -o json
 }
 
 # restarted OLD: one voip-controller Pod is Ready, and it is not OLD, the
@@ -72,6 +77,9 @@ restarted() {
     "\(.metadata.uid) \([.status.containerStatuses[].restartCount] | add)" != $old and
     any(.status.conditions[]; .type == "Ready" and .status == "True"))'
 }
+
+# A test that sources this file gets the functions above and no run.
+[[ ${BASH_SOURCE[0]} == "$0" ]] || return 0
 
 call=
 # g2_call runs in a subshell; its g0run holds the lab lock on fd 3.

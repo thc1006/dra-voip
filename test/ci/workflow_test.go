@@ -1452,7 +1452,7 @@ var kindFiles = []string{
 	".github/workflows/ci.yml", ".github/workflows/e2e-kind.yml", "Makefile", "go.mod", "go.sum",
 	// Read by "Pull the Kamailio image", and run by the images' build.
 	"test/media/kamailiocfg/kamailiocfg.go", "hack/build-inputs_test.sh",
-	"hack/build-images.sh", "hack/ci-stack.sh", "hack/ci-superseded.sh", "hack/fetch-helm.sh", "hack/go-mod-download.sh", "hack/pull-image.sh",
+	"hack/build-images.sh", "hack/ci-stack.sh", "hack/ci-superseded.sh", "hack/fetch-helm.sh", "hack/go-mod-download.sh", "hack/keep.sh", "hack/pull-image.sh",
 	"hack/demo/demo.sh", "hack/demo/failures.sh", "hack/demo/inventory/inventory.go", "hack/demo/manifests/main.go", "hack/demo/prepare/main.go",
 	"hack/kind/build-node-image.sh", "hack/kind/cluster.sh", "hack/kind/cluster.yaml", "hack/kind/kept-images.sh",
 	"hack/kind/nft.sh", "hack/kind/nftrules/main.go", "hack/kind/pod-security.yaml",
