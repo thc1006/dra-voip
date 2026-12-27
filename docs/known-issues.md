@@ -48,9 +48,9 @@ formats must be the one in that side's last SDP or in the answer to it. Kamailio
 ## A full journal drains the relay
 
 A relay records the requests of its calls in a journal of 64 MiB, allocated when the relay
-starts. An answered call takes 1,824 bytes of it, and each re-INVITE that is answered 856
-more, when the Call-ID and the tags have 32 characters each. That is room for about 36,800
-answered calls in the relay's life, or about 25,000 with one re-INVITE each. A call that is
+starts. An answered call takes 1,832 bytes of it, and each re-INVITE that is answered 864
+more, when the Call-ID and the tags have 32 characters each. That is room for about 36,600
+answered calls in the relay's life, or about 24,900 with one re-INVITE each. A call that is
 not answered takes less. Longer Call-IDs or tags, and failed re-INVITEs, take more. These
 sizes come from a test of the gate, not from real traffic.
 

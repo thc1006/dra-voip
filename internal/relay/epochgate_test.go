@@ -1186,7 +1186,7 @@ func TestEpochGateJournal(t *testing.T) {
 		}
 	}
 	want := []journal.Record{
-		{Seq: 1, Kind: journal.Request, ID: "r1", CallID: "c1", FromTag: "f1", Digest: sha256.Sum256(encodeNG(testEpoch+"-1", testOffer[:4]))},
+		{Seq: 1, Kind: journal.Request, ID: "r1", CallID: "c1", FromTag: "f1", Result: "offer", Digest: sha256.Sum256(encodeNG(testEpoch+"-1", testOffer[:4]))},
 		{Seq: 2, Kind: journal.Reply, ID: "r1", CallID: "c1", FromTag: "f1", Result: "ok", Digest: sha256.Sum256([]byte("d6:result2:oke"))},
 	}
 	if rs, err := journal.Records(path); err != nil || !slices.Equal(rs, want) {
@@ -1591,11 +1591,11 @@ func TestEpochGateJournalFull(t *testing.T) {
 }
 
 // docs/known-issues.md gives the journal room that an answered call takes,
-// 1824 bytes, and each of its answered re-INVITEs, 856. The Call-ID and
+// 1832 bytes, and each of its answered re-INVITEs, 864. The Call-ID and
 // tags have 32 characters, the request IDs the form of g2.cfg.
 func TestEpochGateJournalPerCall(t *testing.T) {
 	const size, calls = 1 << 20, 100
-	for reinvites, perCall := range []int{1824, 1824 + 856} {
+	for reinvites, perCall := range []int{1832, 1832 + 864} {
 		g, k := udp(t), udp(t)
 		gateSide, backend := net.Pipe()
 		pipeBackend(t, backend, make(chan string, calls*(3+2*reinvites)))

@@ -119,6 +119,53 @@ func TestStatsFailed(t *testing.T) {
 	}
 }
 
+func TestOpenCalls(t *testing.T) {
+	request := func(command, call string) Record { return Record{Kind: Request, Result: command, CallID: call} }
+	reply := func(result, call string) Record { return Record{Kind: Reply, Result: result, CallID: call} }
+	offer := []Record{request("offer", "c2"), reply("ok", "c2"), request("offer", "c1"), reply("ok", "c1")}
+	warned := reply("ok", "c2")
+	warned.Warning = true
+	for _, c := range []struct {
+		name string
+		then []Record
+		want []string
+	}{
+		{"offers", nil, []string{"c2", "c1"}},
+		{"later offer", []Record{request("offer", "c2"), reply("ok", "c2")}, []string{"c2", "c1"}},
+		{"offer refused", []Record{request("offer", "c3"), reply("error", "c3")}, []string{"c2", "c1", "c3"}},
+		{"offer without a reply", []Record{request("offer", "c3"), {Kind: Unknown, CallID: "c3"}}, []string{"c2", "c1", "c3"}},
+		{"delete accepted", []Record{request("delete", "c2"), reply("ok", "c2")}, []string{"c1"}},
+		{"delete accepted late", []Record{request("delete", "c2"), {Kind: Unknown, CallID: "c2"}, reply("ok", "c2")}, []string{"c1"}},
+		{"delete without a reply", []Record{request("delete", "c2"), {Kind: Unknown, CallID: "c2"}}, []string{"c2", "c1"}},
+		{"delete with a warning", []Record{request("delete", "c2"), warned}, []string{"c2", "c1"}},
+		{"delete refused", []Record{request("delete", "c2"), reply("error", "c2")}, []string{"c2", "c1"}},
+		{"branch delete", []Record{request("branch delete", "c2"), reply("ok", "c2")}, []string{"c2", "c1"}},
+		{"gone and dropped", []Record{{Kind: Gone, CallID: "c2"}, {Kind: Dropped, CallID: "c1"}}, nil},
+		{"requests without a command", []Record{request("", "c3"), reply("ok", "c3")}, []string{"c2", "c1"}},
+	} {
+		path := filepath.Join(t.TempDir(), "j")
+		j, err := Create(path, 1<<16)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rs := slices.Concat(offer, c.then)
+		if err := j.Reserve(len(rs)); err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range rs {
+			if err := j.Append(r); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := j.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := OpenCalls(path); err != nil || !slices.Equal(got, c.want) {
+			t.Errorf("%s: %q, %v; want %q", c.name, got, err, c.want)
+		}
+	}
+}
+
 // Calls reserve room for their records, but never the room kept for the
 // epoch's termination and seal records.
 func TestJournalReservations(t *testing.T) {
