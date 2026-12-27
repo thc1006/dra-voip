@@ -17,13 +17,18 @@
 # Usage: KUBECONFIG=FILE LAB_STATE=DIR STAGE=DIR test/e2e/g3/d08lab.sh OUT_DIR 3<LAB_LOCK
 #
 # D08_VARIANT of D08 on the lab, node-pod-deleted by default, as
-# hack/demo/handover.sh runs it on kind, on the G2 path that hack/lab/g3.sh installed with one block on
-# each worker. relay-a on worker-a is the only candidate, and relay-b,
+# hack/demo/handover.sh runs it on kind, on the G2 path that
+# hack/lab/g3.sh installed with one block on each worker. relay-a on worker-a is the only candidate, and relay-b,
 # which only worker-a may run, waits Pending for its block. During
 # relay-a's call of 60 s, once both sides' media reach it,
 # dra-voip-node's Pod on worker-a is replaced, or with node-sigkill its
 # process killed, or with kubelet-restarted or containerd-restarted that
-# service restarted. dra-voip-node is Ready again, and relay-a's identity
+# service restarted. node-upgraded, in a call of 180 s, upgrades the
+# base's dra-voip-node, which g3.sh installed with base-node, to the
+# stage's; node-rolled-back, in one of 300 s, also goes back to the base's
+# and upgrades it again. helm rollback cannot go back to the install, whose
+# revision has the ControlTerm (docs/operations.md), so helm upgrade does.
+# dra-voip-node is Ready again, and relay-a's identity
 # and the blocks are read before and after. Then relay-a's Pod is
 # deleted, relay-b gets its block on worker-a, and a call of 20 s goes
 # through relay-b; voip-controller must not make relay-a again for
@@ -42,9 +47,11 @@ out=$(realpath -e "$1") stage=${STAGE:?} settle=${D08_SETTLE:-30}
 # shellcheck source=hack/keep.sh
 . "$(dirname "${BASH_SOURCE[0]}")/../../../hack/keep.sh"
 
-variant=${D08_VARIANT:-node-pod-deleted}
+variant=${D08_VARIANT:-node-pod-deleted} length=60s
 case $variant in
   node-pod-deleted | node-sigkill | kubelet-restarted | containerd-restarted) ;;
+  node-upgraded) length=180s ;;
+  node-rolled-back) length=300s ;;
   *)
     log "D08_VARIANT=$variant is no variant of D08 on the lab"
     exit 2
@@ -85,16 +92,33 @@ identity() {
   on "$a" 'sudo bash -s' <<<"$(declare -f relay_ident)"$'\n'"relay_ident ${id#containerd://}"
 }
 
-# cluster WHEN writes dra-voip-node's Pods on worker-a and the blocks.
+# nodes_of WHEN writes dra-voip-node's Pods on worker-a.
+nodes_of() { keep "$out/node-$1.json" k get pods -n dra-voip-system -l app.kubernetes.io/name=dra-voip-node --field-selector spec.nodeName=worker-a -o json; }
+
+# cluster WHEN writes them and the blocks.
 cluster() {
   local r
-  keep "$out/node-$1.json" k get pods -n dra-voip-system -l app.kubernetes.io/name=dra-voip-node --field-selector spec.nodeName=worker-a -o json
+  nodes_of "$1"
   for r in relayepochs resourceslices blockquarantines; do keep "$out/$r-$1.json" k get "$r" -o json; done
 }
 
 # unit WHEN writes the InvocationID of the variant's service, which a
 # restart changes.
 unit() { keep "$out/unit-$1.txt" on "$a" "systemctl show -P InvocationID ${variant%-restarted}"; }
+
+# upgrades: helm changes dra-voip-node's image in the variant.
+upgrades() { [[ $variant == node-upgraded || $variant == node-rolled-back ]]; }
+
+# helm_node ARG... runs helm ARG... on the release and adds its exit code
+# to helm-rc.txt, which the judge reads.
+helm_node() {
+  local rc=0
+  helm "$@" --kubeconfig "$kc" --namespace dra-voip-system --wait --timeout 150s >>"$out/helm.log" 2>&1 || rc=$?
+  echo "$rc" >>"$out/helm-rc.txt"
+}
+
+# upgrade_node IMAGE upgrades the release to dra-voip-node's IMAGE.
+upgrade_node() { helm_node upgrade dra-voip "$stage/chart" --reuse-values --set "images.node=$1"; }
 
 restarts() { k get -n dra-voip-system "$old" -o json | jq '.status.containerStatuses[0].restartCount'; }
 
@@ -107,6 +131,14 @@ act() {
     node-sigkill)
       n=$(restarts)
       on "$a" 'sudo pkill -KILL -x dra-voip-node' && wait_for 300 "(( \$(restarts) > $n ))"
+      ;;
+    node-upgraded) upgrade_node "$new_image" ;;
+    node-rolled-back)
+      upgrade_node "$new_image"
+      nodes_of step-1
+      upgrade_node "$old_image"
+      nodes_of step-2
+      upgrade_node "$new_image"
       ;;
     *)
       unit before && on "$a" "sudo systemctl restart ${variant%-restarted}" && unit after
@@ -123,14 +155,14 @@ connected() {
     'any(.[]; .kind == "relay-connected" and .data.epoch == $e)'
 }
 
-call=
-# g2_call runs in a subshell; its g0run holds the lab lock on fd 3.
 # placed: relay-b's claim has a device and its Pod a node.
 placed() {
   claim voip-ns2 relay-b | jq -e '.status.allocation.devices.results[0].device != null' &&
     [[ -n $(k get -n voip-ns2 pod relay-b -o jsonpath='{.spec.nodeName}') ]]
 }
 
+# g2_call runs in a subshell; its g0run holds the lab lock on fd 3.
+call=
 # shellcheck disable=SC2329 # the trap calls it
 finish() {
   local rc=$?
@@ -142,6 +174,16 @@ trap finish EXIT
 : >"$out/marks.tsv"
 echo "$variant" >"$out/variant"
 echo 2 >"$out/relay-protocol" # g3.sh installs the G2 path with it
+
+if upgrades; then
+  step "the image to upgrade to"
+  # shellcheck source=/dev/null disable=SC2153 # images.env sets NODE
+  (. "$stage/images.env" && digest "$NODE" "$out/images-worker-a.txt") >"$out/node-image"
+  [[ -s $out/node-image ]] || fail "worker-a has no image of the stage's dra-voip-node"
+  new_image=$(<"$out/node-image")
+  old_image=$(k get -n dra-voip-system "$(node_pod worker-a)" -o jsonpath='{.spec.containers[0].image}')
+  [[ $new_image != "$old_image" ]] || fail "the image to upgrade to is the installed one"
+fi
 
 step "relay-a"
 g2_relay voip-ns1 relay-a worker-a
@@ -159,7 +201,7 @@ k get resourceslices -o json | jq -e 'all(.items[] | select(.spec.nodeName == "w
 step "the call through relay-a and the restart of dra-voip-node"
 old=$(node_pod worker-a)
 nodes_watch "$(k get -n dra-voip-system "$old" -o jsonpath='{.spec.containers[0].image}')" worker-a || fail "the watch of worker-a gave nothing"
-g2_call call-a 60s &
+g2_call call-a "$length" &
 call=$!
 wait_for 120 media || fail "the media of both sides did not reach relay-a"
 identity voip-ns1 relay-a >"$out/identity-before.txt"
@@ -186,6 +228,7 @@ keep "$out/node-after.log" k logs -n dra-voip-system "$new" || true
 wait "$call"
 call=
 grep -q ^node-ready "$out/marks.tsv" || fail "dra-voip-node's Pod on worker-a is not Ready"
+if upgrades && grep -qvx 0 "$out/helm-rc.txt"; then fail "helm failed; see $out/helm.log"; fi
 ! grep -q ^connect-wait "$out/marks.tsv" || fail "relay-a did not connect to dra-voip-node again"
 heard "$out/call-a/run.json" || fail "packets of the call through relay-a were lost; see $out/call-a/run.json"
 for f in epoch taints relay rtpengine gate; do
