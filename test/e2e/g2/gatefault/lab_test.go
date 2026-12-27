@@ -244,7 +244,7 @@ func TestLabCaptureStoppedOnExit(t *testing.T) {
 	script := `trap drv_exit EXIT
 pid_dir=$out
 capture c.txt lo -A "udp port 1 or (udp and ip[6:2] & 0x1fff != 0)"
-cp "$out/gatefault-c.txt.pid" "$out/tcpdump.pid"
+cp "$out/capture-c.txt.pid" "$out/tcpdump.pid"
 fail "an early way out"`
 	if b, _, err := labRun(t, out, script); err == nil || !strings.Contains(b, "an early way out") {
 		t.Fatalf("driver = %v, want the fail:\n%s", err, b)
@@ -270,7 +270,7 @@ fail "an early way out"`
 		case <-tick.C:
 		}
 	}
-	if _, err := os.Stat(filepath.Join(out, "gatefault-c.txt.pid")); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(filepath.Join(out, "capture-c.txt.pid")); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the PID file on R's VM: %v, want it removed", err)
 	}
 }

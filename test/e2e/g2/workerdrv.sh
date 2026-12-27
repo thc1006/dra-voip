@@ -107,6 +107,18 @@ if [[ -n ${STAGE:-} ]]; then
     labcap=
     echo "$rc" >"$out/labcap.exit"
   }
+  # capture, capture_signal and capture_kill are as on kind, with tcpdump's
+  # PID file in pid_dir on the node: relays run in the host's network.
+  pid_dir=/run
+  capture() {
+    bg node_sh "$worker" "echo \$\$ >$pid_dir/capture-${1##*/}.pid; exec tcpdump -i $2 -l -U --immediate-mode -B 16384 -s 0$(printf ' %q' "${@:3}")" \
+      >"$out/$1" 2>"$out/$1.stderr"
+    capture_started "$1"
+  }
+  capture_signal() { node_sh "$worker" "kill -$2 \$(<$pid_dir/capture-${1##*/}.pid)"; }
+  capture_kill() {
+    node_sh "$worker" "f=$pid_dir/capture-${1##*/}.pid; [[ ! -s \$f ]] || kill -INT \$(<\$f); rm -f \$f" || true
+  }
 else
   DRAVOIP_DEMO_CLUSTER=${DRAVOIP_DEMO_CLUSTER:-dravoip-g1-g2-$(basename "$0" .sh)}
   # shellcheck source=test/e2e/g2/lib.sh
@@ -128,6 +140,30 @@ else
   node_log() {
     kc logs -n dra-voip-system "$(kc get pod -n dra-voip-system -l app.kubernetes.io/name=dra-voip-node \
       --field-selector "spec.nodeName=$1" -o name)" "${@:2}"
+  }
+  # capture NAME IFACE FILTER... runs tcpdump in node $worker's network
+  # namespace, writing OUT_DIR/NAME, and waits until it listens. With -A in
+  # FILTER it writes the packets as text, a line each. tcpdump runs below
+  # podman unshare's own process, which the exit's stop does not reach, so
+  # the exit stops it by its PID file. -B is in KiB: tcpdump's default of
+  # 2 MiB has room for only eight packets on any.
+  capture() {
+    # shellcheck disable=SC2016 # expanded by sh
+    bg podman unshare sh -c 'echo $$ >"$1"; p=$2 i=$3; shift 3; exec nsenter -t "$p" -n tcpdump -i "$i" -l -U --immediate-mode -B 16384 -s 0 "$@"' _ \
+      "$out/$1.pid" "$("$runtime" inspect --format '{{.State.Pid}}' "$worker")" "$2" "${@:3}" >"$out/$1" 2>"$out/$1.stderr"
+    capture_started "$1"
+  }
+
+  # capture_signal NAME SIGNAL signals capture NAME's tcpdump.
+  capture_signal() { kill "-$2" "$(<"$out/$1.pid")"; }
+
+  # capture_kill NAME sends capture NAME's tcpdump SIGINT, which it answers
+  # with its counts, and forgets its PID; podman unshare's own kill would be
+  # refused.
+  capture_kill() {
+    [[ -s $out/$1.pid ]] || return 0
+    kill -INT "$(<"$out/$1.pid")" 2>/dev/null || true
+    rm "$out/$1.pid"
   }
   # The chart gets the driver's drv_chart values too.
   # drv_uas UAs go on Kamailio's address list, 2 unless set.
@@ -173,6 +209,22 @@ drv_exit() {
   stop "${drv_pids[@]}"
   [[ -z ${STAGE:-} ]] || lab_logs || true
   return "$rc"
+}
+
+# capture_started NAME has the exit stop capture NAME, waits until its
+# tcpdump listens, and has it print its counts: the packets that it
+# received before its filter was set.
+capture_started() {
+  at_exit "capture_kill $1"
+  await 10 "capture $1" grep -q "listening on" "$out/$1.stderr"
+  capture_signal "$1" USR1
+  await 10 "the first counts of capture $1" grep -q "^tcpdump: .* captured, " "$out/$1.stderr"
+}
+
+# capture_stop NAME stops capture NAME and waits for its counts.
+capture_stop() {
+  capture_kill "$1"
+  await 10 "the end of capture $1" grep -Eq "^[0-9]+ packets? captured" "$out/$1.stderr"
 }
 
 # watch_to FILE ARG... keeps in FILE the watch events of kubectl get ARGs.
