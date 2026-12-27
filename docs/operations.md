@@ -746,7 +746,9 @@ of Kamailio is a new incarnation. After a registered relay ends, dra-voip-node p
 block back in service only with evidence from the same incarnation that the relay's calls
 have ended. So a relay registered before a restart of Kamailio stays in service, but once
 it ends, after a drain or a delete of its Pod, its block goes to Quarantined with the
-reason `KamailioDistrusted`.
+reason `KamailioDistrusted`. So does the block of a relay whose RelayEpoch has
+`status.kamailio.candidate` but not `status.kamailio.registered`: its set may have had
+calls that the executor's record does not have, so there is no evidence that they ended.
 
 Kamailio and its executor share one Pod. Kamailio starts again when its container
 restarts, as after a crash, and in each new Pod: after a delete or an eviction of the Pod,

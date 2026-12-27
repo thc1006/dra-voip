@@ -19,6 +19,7 @@ limitations under the License.
 package node
 
 import (
+	"cmp"
 	"os"
 	"strings"
 	"testing"
@@ -154,12 +155,16 @@ func TestCleaningRegistrationUnread(t *testing.T) {
 		phase string // of the RelayEpoch as the node last read it; "" if never
 		k     v1alpha1.RelayKamailioStatus
 		want  string
+		why   string // of a quarantine; "" for CleaningDeadline
 	}{
 		{name: "not read", want: "Quarantined"},
 		{name: "read before the end", phase: "Registrable", want: "Quarantined"},
 		{name: "read after the end", phase: "Ended", want: "Cooling"},
 		{name: "registered, no answer", phase: "Ended", k: v1alpha1.RelayKamailioStatus{Registered: true, Token: "t1"}, want: "Quarantined"},
 		{name: "registered without a token", phase: "Ended", k: v1alpha1.RelayKamailioStatus{Registered: true}, want: "Quarantined"},
+		{name: "a candidate, not registered", phase: "Ended", k: v1alpha1.RelayKamailioStatus{Candidate: true}, want: "Quarantined", why: "KamailioDistrusted"},
+		{name: "a candidate, read before the end", phase: "Registrable", k: v1alpha1.RelayKamailioStatus{Candidate: true}, want: "Quarantined", why: "KamailioDistrusted"},
+		{name: "a candidate, registered", phase: "Ended", k: v1alpha1.RelayKamailioStatus{Registered: true, Candidate: true}, want: "Quarantined"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			tn := newTestNode(t)
@@ -181,8 +186,8 @@ func TestCleaningRegistrationUnread(t *testing.T) {
 			for _, now = range []int64{42, 42 + int64(QuietWindow), 43 + int64(CleaningDeadline)} {
 				tn.cleaned(t)
 			}
-			if got := tn.block(t).State; got != c.want || got == "Quarantined" && tn.reason(t) != "CleaningDeadline" {
-				t.Errorf("block %s, want %s", got, c.want)
+			if got := tn.block(t).State; got != c.want || got == "Quarantined" && tn.reason(t) != cmp.Or(c.why, "CleaningDeadline") {
+				t.Errorf("block %s, want %s for %q", got, c.want, c.why)
 			}
 		})
 	}

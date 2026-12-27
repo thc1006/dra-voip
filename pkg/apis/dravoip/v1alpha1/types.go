@@ -198,9 +198,10 @@ type RelayEpochStatus struct {
 }
 
 // RelayKamailioStatus is the executor's view of the epoch: whether its set
-// is registered and a candidate, Kamailio's lifecycle token, the number of
-// the epoch's dialogs at Kamailio's SnapshotTime, and the answer to the
-// node's evidence request.
+// is registered, Kamailio's lifecycle token, the number of the epoch's
+// dialogs at Kamailio's SnapshotTime, and the answer to the node's evidence
+// request. Candidate says that the set was made a candidate without a
+// registration, so that calls may exist.
 type RelayKamailioStatus struct {
 	Registered   bool             `json:"registered,omitzero"`
 	Candidate    bool             `json:"candidate,omitzero"`
