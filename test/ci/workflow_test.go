@@ -911,7 +911,7 @@ func TestSkippedTestsRunInCI(t *testing.T) {
 		t.Fatal("no -skip list of the e2e tests in the Makefile")
 	}
 	var runs []string
-	for _, f := range []string{"ci.yml", "e2e-kind.yml", "release-upgrade.yml"} {
+	for _, f := range []string{"ci.yml", "e2e-kind.yml", "nightly-kind.yml", "release-upgrade.yml"} {
 		for _, j := range load(t, f).Jobs {
 			for _, s := range j.Steps {
 				runs = append(runs, s.Run)
