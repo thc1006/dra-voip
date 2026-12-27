@@ -30,6 +30,11 @@ import (
 // t0 is when the replacement starts in the runs of these tests.
 var t0 = time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
 
+// stamp is s seconds after t0, as a sip.log has it.
+func stamp(s float64) string {
+	return t0.Add(time.Duration(s * float64(time.Second))).Format(time.RFC3339Nano)
+}
+
 func write(t *testing.T, dir, name, text string) {
 	t.Helper()
 	path := filepath.Join(dir, name)
@@ -54,9 +59,16 @@ func good(t *testing.T) string {
 	write(t, dir, "times.txt", times.String())
 	write(t, dir, "dialogs-before.txt", answered+"\n")
 	write(t, dir, "dialogs-after.txt", "a-new-call\n")
+	newCall(t, dir, "new-1", 6)
 	write(t, dir, "pods.txt", "upgrade: Kamailio Pod old, then new\n")
 	write(t, dir, "notes.txt", "a note\n")
 	return dir
+}
+
+// newCall writes a call of ua-e, sent and answered s seconds after t0.
+func newCall(t *testing.T, dir, name string, s float64) {
+	write(t, dir, name+"/ua-e/out/sip.log",
+		stamp(s-0.1)+" send INVITE sip:ua-f SIP/2.0 (1 INVITE)\n"+stamp(s)+" recv SIP/2.0 200 OK (1 INVITE)\n")
 }
 
 // check judges dir and wants the result, with why in its fails or voids.
@@ -75,17 +87,19 @@ func TestGood(t *testing.T) {
 		"upgrade: Kamailio Pod old, then new",
 		"a note",
 		"the ControlTerm said Open 4s after the old Pod was gone",
+		"first new call answered 5s after the old Pod was gone, of 1 calls tried",
 	}
 	if r.result() != "PASS" || !slices.Equal(r.report, want) {
 		t.Errorf("got %s %q %q, want PASS %q", r.result(), r.voids, r.report, want)
 	}
 }
 
-// A file that is missing, empty or cut voids a good run.
+// A file that is missing, empty or cut voids a good run, and hides no
+// violation that the other files show.
 func TestIncomplete(t *testing.T) {
 	src := good(t)
 	for _, f := range []string{
-		"times.txt", "pods.txt", "dialogs-before.txt", "dialogs-after.txt",
+		"times.txt", "pods.txt", "dialogs-before.txt", "dialogs-after.txt", "new-1/ua-e/out/sip.log",
 	} {
 		for _, how := range []string{"missing", "empty", "cut"} {
 			// No dialog is what a new Pod has.
@@ -111,6 +125,11 @@ func TestIncomplete(t *testing.T) {
 					t.Fatal(err)
 				}
 				check(t, dir, "void", "")
+				if f == "times.txt" { // says when Kamailio was not open yet
+					return
+				}
+				newCall(t, dir, "new-2", 2.5)
+				check(t, dir, "FAIL", "a new call was answered before Open")
 			})
 		}
 	}
@@ -142,6 +161,42 @@ func TestJudge(t *testing.T) {
 			}
 			write(t, dir, tc.file, strings.ReplaceAll(string(b), tc.old, tc.new))
 			check(t, dir, tc.result, tc.why)
+		})
+	}
+}
+
+func TestNewCalls(t *testing.T) {
+	for name, tc := range map[string]struct {
+		answered    []float64 // when each call got its 200, in seconds after t0
+		tried       float64   // when a call got a 503
+		cut         bool      // the log of another call is cut
+		result, why string
+	}{
+		"after Open":               {[]float64{-5, 6, 40}, 3, false, "PASS", ""},
+		"before the mark":          {[]float64{3.5}, 3, false, "PASS", ""},
+		"before Open":              {[]float64{2.5, 6}, 3, false, "FAIL", "a new call was answered before Open"},
+		"late":                     {[]float64{66}, 3, false, "FAIL", "no new call was answered within a minute of Open"},
+		"only while the old lived": {[]float64{-5}, 66, false, "FAIL", "no new call was answered within a minute of Open"},
+		"tried too short a time":   {nil, 60, false, "void", "not every try is known"},
+		"late, a log is cut":       {[]float64{66}, 3, true, "void", "not every try is known"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			write(t, dir, "times.txt", fmt.Sprintf("gone %d\nclosed %d\nopen %d\n", t0.UnixNano()+1e9, t0.UnixNano()+4e9, t0.UnixNano()+5e9))
+			for i, s := range tc.answered {
+				newCall(t, dir, fmt.Sprintf("new-%d", i), s)
+			}
+			write(t, dir, "new-refused/ua-e/out/sip.log",
+				stamp(tc.tried)+" send INVITE sip:ua-f SIP/2.0 (1 INVITE)\n"+stamp(tc.tried)+" recv SIP/2.0 503 Service Unavailable (1 INVITE)\n")
+			if tc.cut {
+				write(t, dir, "new-cut/ua-e/out/sip.log", stamp(7))
+			}
+			r := &run{dir: dir}
+			r.times()
+			r.newCalls()
+			if got, _, _ := strings.Cut(r.result(), "\n"); got != tc.result || !strings.Contains(strings.Join(append(r.fails, r.voids...), "\n"), tc.why) {
+				t.Errorf("got %q %q, want %s with %q", r.fails, r.voids, tc.result, tc.why)
+			}
 		})
 	}
 }
