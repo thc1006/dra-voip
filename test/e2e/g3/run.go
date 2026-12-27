@@ -31,7 +31,6 @@ import (
 	"time"
 
 	"github.com/thc1006/dra-voip/test/e2e/g1"
-	"github.com/thc1006/dra-voip/test/e2e/g2"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
@@ -215,7 +214,7 @@ func (rn *Runner) variant(ctx context.Context, c Case, v Variant, r g1.VariantRu
 		r.Observations = append(r.Observations, held("g3-record", "", rn.Look(ctx, &r, dir)))
 	}
 	if r.G2 != nil {
-		r.Observations = append(r.Observations, guards(r.G2))
+		r.Observations = append(r.Observations, g1.KamailioGuards(guardsKind, r.G2))
 	}
 	base := r
 	if err := r.JudgeFiles(c.ID, dir, dir, judgeOf(c.ID, r)); err != nil {
@@ -228,19 +227,6 @@ func (rn *Runner) variant(ctx context.Context, c Case, v Variant, r g1.VariantRu
 
 // guardsKind is the observation of g2.cfg's guards over a run.
 const guardsKind = "g3-kamailio-guards"
-
-// guards judges the guard lines and 403 replies that g counts in
-// Kamailio's log of a run: each is to be 0, and without a count the run is
-// void.
-func guards(g *runjson.G2) g1.Observation {
-	if g.GuardLines == nil || g.Replies403 == nil {
-		return g1.NewObservation(guardsKind, nil, []string{"the guard lines and 403 replies in Kamailio's log were not counted"})
-	}
-	if err := g2.Guards(g.GuardLines, *g.Replies403); err != nil {
-		return g1.NewObservation(guardsKind, strings.Split(err.Error(), "\n"), nil)
-	}
-	return g1.NewObservation(guardsKind, nil, nil)
-}
 
 // judgeOf returns the judge of case id for r. A precondition that does not
 // hold decides a run alone, so beside a guard that fails r it is named

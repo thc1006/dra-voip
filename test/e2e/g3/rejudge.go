@@ -17,7 +17,6 @@ limitations under the License.
 package g3
 
 import (
-	"cmp"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -78,7 +77,7 @@ func Rejudge(id, dir string) (g1.VariantRun, error) {
 		r.Observations = append(r.Observations, held("g3-record", "", err))
 	}
 	if g2 {
-		r.Observations = append(r.Observations, guards(cmp.Or(run.G2, &runjson.G2{})))
+		r.Observations = append(r.Observations, g1.KamailioGuards(guardsKind, run.G2))
 	}
 	err = r.JudgeFiles(id, dir, dir, judgeOf(id, r))
 	return r, err

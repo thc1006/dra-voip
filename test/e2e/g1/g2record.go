@@ -355,6 +355,35 @@ func CountGuards(logs ...[]byte) (map[string]int64, int64, error) {
 	return lines, forbidden, nil
 }
 
+// Guards returns an error unless lines, the lines of each of g2.cfg's
+// guards, and forbidden, its 403 replies, are none: a guard refuses only
+// what a correct path does not send.
+func Guards(lines map[string]int64, forbidden int64) error {
+	var errs []error
+	for _, k := range runjson.G2Guards {
+		if lines[k] > 0 {
+			errs = append(errs, fmt.Errorf("the log has %d %s lines", lines[k], k))
+		}
+	}
+	if forbidden > 0 {
+		errs = append(errs, fmt.Errorf("the log has %d G2-FORBIDDEN lines", forbidden))
+	}
+	return errors.Join(errs...)
+}
+
+// KamailioGuards judges, as the observation of kind, the guard lines and
+// 403 replies that g counts in Kamailio's log of a run: each is to be 0,
+// and without a count, or a record g, the run is void.
+func KamailioGuards(kind string, g *runjson.G2) Observation {
+	if g == nil || g.GuardLines == nil || g.Replies403 == nil {
+		return NewObservation(kind, nil, []string{"the guard lines and 403 replies in Kamailio's log were not counted"})
+	}
+	if err := Guards(g.GuardLines, *g.Replies403); err != nil {
+		return NewObservation(kind, strings.Split(err.Error(), "\n"), nil)
+	}
+	return NewObservation(kind, nil, nil)
+}
+
 // kamailioPod returns the one Kamailio Pod in snapshot, whose items may
 // be of other kinds too.
 func kamailioPod(snapshot []byte) (corev1.Pod, error) {

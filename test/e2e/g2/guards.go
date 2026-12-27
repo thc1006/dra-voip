@@ -18,7 +18,6 @@ package g2
 
 import (
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 
@@ -27,23 +26,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
-// Guards returns an error unless lines, the lines of each of g2.cfg's
-// guards, and forbidden, its 403 replies, are none: a guard refuses only
-// what a correct path does not send.
-func Guards(lines map[string]int64, forbidden int64) error {
-	var errs []error
-	for _, k := range runjson.G2Guards {
-		if lines[k] > 0 {
-			errs = append(errs, fmt.Errorf("the log has %d %s lines", lines[k], k))
-		}
-	}
-	if forbidden > 0 {
-		errs = append(errs, fmt.Errorf("the log has %d G2-FORBIDDEN lines", forbidden))
-	}
-	return errors.Join(errs...)
-}
-
-// judgeGuards judges j by Guards on Kamailio's log in the path run in dir
+// judgeGuards judges j by g1.Guards on Kamailio's log in the path run in dir
 // and returns the log it copied to call/g2. A log it cannot read or count
 // voids j.
 func judgeGuards(j *runjson.Judgment, dir, call string) ([]runjson.File, error) {
@@ -60,7 +43,7 @@ func judgeGuards(j *runjson.Judgment, dir, call string) ([]runjson.File, error) 
 	j.Evidence = []runjson.ID{f.ID}
 	if lines, forbidden, err := g1.CountGuards(b); err != nil {
 		j.Result, j.Reasons = "void", []runjson.Reason{reason("observation-requirement/path-kamailio-guards", err)}
-	} else if err := Guards(lines, forbidden); err != nil {
+	} else if err := g1.Guards(lines, forbidden); err != nil {
 		j.Result, j.Reasons = "fail", []runjson.Reason{reason("content/path-kamailio-guards", err)}
 	}
 	return []runjson.File{f}, nil
