@@ -58,6 +58,7 @@ func TestRelayDrainRoundTrip(t *testing.T) {
 	d.Spec.EndCalls, d.Spec.Force = 1, true
 	allowed(t, e.Admin(), http.MethodPut, path, &d)
 	fromObject(t, getObject(t, e.Admin(), path), &d)
+	d.Status.RelayNode = "worker-a"
 	d.Status.Conditions = []metav1.Condition{{Type: "Accepted", Status: metav1.ConditionTrue,
 		LastTransitionTime: metav1.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC), Reason: "Managed"}}
 	allowed(t, e.Admin(), http.MethodPut, path+"/status", &d)
