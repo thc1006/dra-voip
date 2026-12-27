@@ -400,7 +400,11 @@ func TestItemJudged(t *testing.T) {
 }
 
 func TestSetupOfEveryItem(t *testing.T) {
-	for _, it := range baseline.Items("g0b") {
+	m04, ok := baseline.Find("g0b", "M04", "main")
+	if !ok {
+		t.Fatal("no lab item M04 main")
+	}
+	for _, it := range append(baseline.Items("g0b"), m04) {
 		item := &Item{Item: it}
 		if _, err := setupOf(item, item.Topology(topology.G0b()), m01); err != nil {
 			t.Errorf("%s %s: %v", it.CaseID, it.Variant, err)

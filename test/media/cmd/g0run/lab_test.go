@@ -332,10 +332,16 @@ func TestLabVariantM15P2(t *testing.T) {
 	}
 }
 
-// N01 runs in the lab only formally, on the G2 path.
-func TestLabVariantN01(t *testing.T) {
+// N01, N02 and M04 run in the lab only formally, on the G2 path.
+func TestLabVariantFormalOnly(t *testing.T) {
+	for id, variant := range map[string]string{"N01": "preserve", "N02": "return-dropped", "M04": "main"} {
+		testFormalOnly(t, id, variant)
+	}
+}
+
+func testFormalOnly(t *testing.T, id, variant string) {
 	args := func(purpose string, more ...string) []string {
-		return append([]string{"variant", "-case", "N01", "-variant", "preserve", "-purpose", purpose, "-oracle", "f", "-state", "s", "-out", "o"}, more...)
+		return append([]string{"variant", "-case", id, "-variant", variant, "-purpose", purpose, "-oracle", "f", "-state", "s", "-out", "o"}, more...)
 	}
 	for _, tc := range []struct {
 		args []string
@@ -343,12 +349,11 @@ func TestLabVariantN01(t *testing.T) {
 	}{
 		{args("formal", "-g2", "g", "-plan", "p", "-netem-delay-ms", "150", "-netem-jitter-ms", "70"), ""},
 		{args("formal", "-plan", "p"), "-purpose formal needs -g2 and -plan"},
-		{args("check", "-g2", "g"), "-case N01 runs only with -purpose formal"},
-		{args("baseline", "-g2", "g"), "-case N01 runs only with -purpose formal"},
-		{args("check", "-g2", "g", "-case", "N02", "-variant", "return-dropped"), "-case N02 runs only with -purpose formal"},
+		{args("check", "-g2", "g"), "-case " + id + " runs only with -purpose formal"},
+		{args("baseline", "-g2", "g"), "-case " + id + " runs only with -purpose formal"},
 	} {
 		a, err := parseLab(tc.args)
-		if tc.why == "" && (err != nil || a.item == nil || a.item.CaseID != "N01") || tc.why != "" && (err == nil || !strings.Contains(err.Error(), tc.why)) {
+		if tc.why == "" && (err != nil || a.item == nil || a.item.CaseID != id) || tc.why != "" && (err == nil || !strings.Contains(err.Error(), tc.why)) {
 			t.Errorf("parseLab(%q) = %+v, %v; want %q", tc.args, a.item, err, tc.why)
 		}
 	}
