@@ -29,14 +29,17 @@ import (
 )
 
 // The SIP cases each have their own judge, which voids every row of a run
-// without its evidence.
+// without its evidence. NG14 judges its refusals as M13 does.
 func TestSIPCaseJudges(t *testing.T) {
 	for id, want := range map[string]string{
-		"M13":  "m13-sip m13-ng m13-media m13-query m13-block",
-		"M14":  "m14-precondition",
-		"NG13": "ng13-sip ng13-ng ng13-media ng13-block",
+		"M13":         "m13-sip m13-ng m13-media m13-query m13-block",
+		"M14":         "m14-precondition",
+		"NG13":        "ng13-sip ng13-ng ng13-media ng13-block",
+		"NG14/cancel": "ng14-sip ng14-ng ng14-media ng14-query ng14-block",
+		"NG14/refuse": "m13-sip m13-ng m13-media m13-query m13-block",
 	} {
-		obs, err := Judges[id](t.TempDir())
+		kase, variant, _ := strings.Cut(id, "/")
+		obs, err := Judges[kase](filepath.Join(t.TempDir(), variant))
 		var got []string
 		for _, o := range obs {
 			got = append(got, o.Kind)

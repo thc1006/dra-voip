@@ -43,6 +43,16 @@ const playSeconds = 1800
 // ReadM13 judges M13 by the run in dir, with the batch of environment env
 // of the approved oracle sha.
 func ReadM13(dir, sha, env string) ([]g1.Observation, []string, error) {
+	return readQueried(dir, sha, env, M13)
+}
+
+// ReadNG14 judges NG14's variant cancel as ReadM13 does M13.
+func ReadNG14(dir, sha, env string) ([]g1.Observation, []string, error) {
+	return readQueried(dir, sha, env, NG14)
+}
+
+// readQueried judges, by judge, the run in dir with its queries.
+func readQueried(dir, sha, env string, judge func(Run, []Query) ([]g1.Observation, []string)) ([]g1.Observation, []string, error) {
 	r, err := ReadRun(dir, sha, env)
 	if err != nil {
 		return nil, nil, err
@@ -51,7 +61,7 @@ func ReadM13(dir, sha, env string) ([]g1.Observation, []string, error) {
 	if err != nil {
 		r.Unread["queries/queries.jsonl"] = g0a.MaskText(dir, err.Error())
 	}
-	obs, notes := M13(r, queries)
+	obs, notes := judge(r, queries)
 	return obs, notes, nil
 }
 

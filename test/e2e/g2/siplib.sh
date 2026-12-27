@@ -14,7 +14,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# The steps that the drivers of the G2 cases M13 and NG13 share. A driver
+# The steps that the drivers of the cases M13, NG13 and NG14 share. A driver
 # sources this file first, which sets kase and the UAs' scripts, script_a
 # and script_b, for SIPCASE_VARIANT. The driver then sets out and root;
 # relays, with the relay's namespace and name; bin, where sipcase is;
@@ -34,6 +34,7 @@ script_b='' uas=2 limit=3m held=''
 case ${SIPCASE_VARIANT:-} in
 m13-refuse | m13-slow-refusal) kase=m13 script_a=m13-ua-a.json script_b=${SIPCASE_VARIANT}-ua-b.json ;;
 ng13-refused) kase=ng13 script_a=ng13-refused-ua-a.json ;;
+ng14-cancel) kase=ng14 script_a=ng14-cancel-ua-a.json script_b=ng14-cancel-ua-b.json ;;
 m08) kase=m08 script_a=bystander-ua-a.json uas=4 limit=6m ;;
 m14-retransmit) kase=m14 script_d=m14-answer-ua-b.json held=1 ;;
 m14-cancel-in-offer) kase=m14 script_d=m08-ring-ua-b.json held=1 ;;
@@ -41,7 +42,7 @@ m14-crossing-cancel-first) kase=m14 script_d=m14-cross-ua-b.json ;;
 m14-crossing-200-first) kase=m14 script_d=m14-answer-ua-b.json ;;
 m14-reinvite-cancel) kase=m14 script_d=m14-reinvite-cancel-ua-b.json ;;
 *)
-  echo "${0##*/}: SIPCASE_VARIANT is m13-refuse, m13-slow-refusal, ng13-refused, m08 or m14- and a variant of M14" >&2
+  echo "${0##*/}: SIPCASE_VARIANT is m13-refuse, m13-slow-refusal, ng13-refused, ng14-cancel, m08 or m14- and a variant of M14" >&2
   exit 2
   ;;
 esac
@@ -168,7 +169,7 @@ m14_triggers() {
 
 # drive_call COMMAND... reads the Call-ID, creates the triggers of the
 # re-INVITEs 10 s and 20 s after t0, which the driver sets, and of the BYE
-# at 30 s, and for M13 queries through COMMAND at 25 s. For M08 it runs
+# at 30 s, and for M13 and NG14 queries through COMMAND at 25 s. For M08 it runs
 # m08_calls and creates the trigger of the BYE after that, at 125 s or later:
 # the judge wants ua-a's call to last two minutes. For M14 it does so with
 # m14_call and at 45 s, as that judge wants 40 s.
@@ -186,7 +187,7 @@ drive_call() {
   fi
   at 10 trigger "$kase-reinvite-1"
   at 20 trigger "$kase-reinvite-2"
-  [[ $kase != m13 ]] || at 25 query "$call" "$@"
+  [[ $kase == ng13 ]] || at 25 query "$call" "$@"
   at 30 trigger "$kase-bye"
 }
 

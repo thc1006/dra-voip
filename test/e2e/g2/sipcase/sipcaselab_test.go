@@ -194,6 +194,7 @@ func TestSipcaseLab(t *testing.T) {
 		queried          bool
 	}{
 		{"m13-refuse", " -a OUT/scripts/ua-a.json -b OUT/scripts/ua-b.json", []string{"m13-bye", "m13-reinvite-1", "m13-reinvite-2"}, true},
+		{"ng14-cancel", " -a OUT/scripts/ua-a.json -b OUT/scripts/ua-b.json", []string{"ng14-bye", "ng14-reinvite-1", "ng14-reinvite-2"}, true},
 		{"ng13-refused", " -a OUT/scripts/ua-a.json", []string{"ng13-bye", "ng13-reinvite-1", "ng13-reinvite-2"}, false},
 	} {
 		t.Run(c.variant, func(t *testing.T) {

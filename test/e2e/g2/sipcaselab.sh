@@ -16,7 +16,7 @@
 
 # Usage: SIPCASE_VARIANT=VARIANT LAB_STATE=DIR STAGE=DIR KUBECONFIG=FILE test/e2e/g2/sipcaselab.sh OUT_DIR
 #
-# One variant of the G2 cases M08, M13, M14 and NG13 on the lab, as sipcase.sh runs
+# One variant of the cases M08, M13, M14, NG13 and NG14 on the lab, as sipcase.sh runs
 # it on kind, after hack/lab/g3.sh installed the G2 path without relays.
 # The G3 runner starts it and holds the lab lock. The driver starts
 # relay-1 alone, on worker-a, since the approved oracle bounds the transit
