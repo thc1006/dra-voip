@@ -42,14 +42,17 @@ func TestReadSamples(t *testing.T) {
 		{"no dialog", whole + "at 2000000000\nend\n", "ep-1", []sample{both, {at: time.Unix(2, 0)}}, ""},
 		{"another epoch", whole, "ep-2", []sample{{at: time.Unix(1, 0)}}, ""},
 		{"ended dialogs", strings.NewReplacer("state: 2", "state: 5", "state: 3", "state: 5").Replace(whole), "ep-1", []sample{{at: time.Unix(1, 0)}}, ""},
+		{"no reply yet", strings.Replace(whole, "state: 2", "state: 1", 1), "ep-1", []sample{both}, ""},
 		{"confirmed", strings.Replace(whole, "state: 3", "state: 4", 1), "ep-1", []sample{both}, ""},
-		{"cut", whole + whole[:200], "ep-1", []sample{both}, "ends inside a sample"},
-		{"no end", whole[:len(whole)-4] + whole, "ep-1", nil, "has no end"},
+		{"cut", whole + whole[:200], "ep-1", []sample{both}, "has no end"},
+		{"no end", whole[:len(whole)-4] + whole, "ep-1", []sample{both}, "has no end"},
 		// As kamcmd 6.1.6 prints it, with exit status 0.
-		{"Kamailio's error", whole + "at 2000000000\nerror: 500 - command dlg.list not found\nend\n", "ep-1", []sample{both}, "error: 500"},
-		{"a dialog cut before its epoch", whole + "at 2000000000\n" + string(list[:strings.Index(string(list), "epoch:")]) + "end\n", "ep-1", []sample{both}, "cuts one"},
+		{"Kamailio's error", "at 2000000000\nerror: 500 - command dlg.list not found\nend\n" + whole, "ep-1", []sample{both}, "error: 500"},
+		{"two bad ones", "at 2000000000\nerror: 500\nend\nat 3000000000\n" + whole, "ep-1", []sample{both}, "error: 500"},
+		{"no time", "at now\nend\n" + whole, "ep-1", []sample{both}, `"at now" starts no sample`},
+		{"a dialog cut before its epoch", whole + "at 2000000000\n" + string(list[:strings.Index(string(list), "epoch:")]) + "end\n", "ep-1", []sample{both}, "cuts a dialog"},
 		{"no state", strings.Replace(whole, "state: 3\n", "", 1), "ep-1", nil, `answered-1 has state ""`},
-		{"no start", string(list), "ep-1", nil, "is in no sample"},
+		{"no start", string(list), "ep-1", nil, "starts no sample"},
 		{"empty", "", "ep-1", nil, ""},
 	} {
 		got, err := readSamples([]byte(tc.log), "claim-1", tc.epoch)
