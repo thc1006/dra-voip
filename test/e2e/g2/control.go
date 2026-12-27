@@ -47,6 +47,7 @@ var ControlCases = []struct {
 	{"end-calls", EndCalls},
 	{"kamailio-restart", KamailioRestart},
 	{"force-stop", ForceStop},
+	{"all-draining", AllDraining},
 }
 
 // carrier is a relay as a case of control.sh left it: its RelayEpoch, its
