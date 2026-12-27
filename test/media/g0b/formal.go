@@ -126,6 +126,12 @@ func itemOf(r runjson.Run) *Item {
 	return &Item{Item: baseline.Item{CaseID: r.CaseID, Variant: string(r.Variant)}}
 }
 
+// Answered returns call c of r with the UA that answered it as its callee.
+func Answered(r runjson.Run, c g0a.Call) g0a.Call {
+	c, _ = itemOf(r).judged(c)
+	return c
+}
+
 // premises are js with each failure as a void of its premise.
 func premises(js []runjson.Judgment) []runjson.Judgment {
 	js = slices.Clone(js)
@@ -150,7 +156,7 @@ func idleJudgments(dir string, r runjson.Run) ([]runjson.Judgment, error) {
 	if err != nil {
 		return nil, err
 	}
-	call, _ = itemOf(r).judged(call)
+	call = Answered(r, call)
 	uas := []string{call.Caller, call.Callee}
 	var out []runjson.Judgment
 	for _, h := range r.CaptureHealth {

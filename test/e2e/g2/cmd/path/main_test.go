@@ -448,6 +448,29 @@ func TestFormalStopped(t *testing.T) {
 	}
 }
 
+// X01's variant second is judged on ua-d, which answers it, and variant
+// first on ua-b.
+func TestFormalAnswered(t *testing.T) {
+	for variant, callee := range map[string]string{"first": "ua-b", "second": "ua-d"} {
+		dir, call := recordRun(t, "sha256:"+strings.Repeat("7", 64), "1(7) NOTICE: <script>: G2-READY\n")
+		if err := os.CopyFS(filepath.Join(call, "ua-d"), os.DirFS(filepath.Join(call, "ua-b"))); err != nil {
+			t.Fatal(err)
+		}
+		r := readRun(t, call)
+		r.CaseID, r.Variant = "X01", runjson.Variant(variant)
+		if err := g0a.WriteRunJSON(call, r); err != nil {
+			t.Fatal(err)
+		}
+		js, _, _ := judged(t)
+		if _, err := formal(dir, call); err != nil {
+			t.Fatal(err)
+		}
+		if want := runjson.ID("path-in-block-" + callee); !slices.ContainsFunc(*js, func(j runjson.Judgment) bool { return j.ID == want }) {
+			t.Errorf("X01 %s: judgments %+v, want %s", variant, *js, want)
+		}
+	}
+}
+
 // With an empty Kamailio log, as g2path.sh keeps when kubectl logs fails,
 // or none, the run is judged with the record but its guard counts, and
 // path-kamailio-guards is void, so the attempt ends INVALID, not

@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
@@ -37,15 +38,18 @@ import (
 // run.json, its kind and its path in the run's directory.
 type pathFile struct{ id, kind, path string }
 
-// evidence are the IDs of the files each check reads; ua-a-log and
-// ua-b-log are the formal run's own.
-var evidence = map[string][]runjson.ID{
-	"drawn":         {"g2-endpointownerships"},
-	"in-block-ua-a": {"g2-endpointownerships", "g2-relayepoch", "ua-a-log"},
-	"in-block-ua-b": {"g2-endpointownerships", "g2-relayepoch", "ua-b-log"},
-	"offered":       {"g2-relayepoch", "g2-ng-journal", "ua-a-log", "ua-b-log"},
-	"drained":       {"g2-relayepoch", "g2-node-events", "g2-blockquarantines"},
-	"quarantined":   {"g2-relayepoch", "g2-blockquarantines"},
+// evidence are the IDs of the files each check of a run of c reads; the
+// UAs' logs are the formal run's own.
+func evidence(c g0a.Call) map[string][]runjson.ID {
+	caller, callee := runjson.ID(c.Caller+"-log"), runjson.ID(c.Callee+"-log")
+	return map[string][]runjson.ID{
+		"drawn":                {"g2-endpointownerships"},
+		"in-block-" + c.Caller: {"g2-endpointownerships", "g2-relayepoch", caller},
+		"in-block-" + c.Callee: {"g2-endpointownerships", "g2-relayepoch", callee},
+		"offered":              {"g2-relayepoch", "g2-ng-journal", caller, callee},
+		"drained":              {"g2-relayepoch", "g2-node-events", "g2-blockquarantines"},
+		"quarantined":          {"g2-relayepoch", "g2-blockquarantines"},
+	}
 }
 
 // Judgments are the checks of the path run in dir but heard, which G0's
@@ -54,17 +58,25 @@ var evidence = map[string][]runjson.ID{
 // files they rest on, which it copies to call/g2, call being the
 // directory of the formal run of the call.
 func Judgments(dir, call string, from, to time.Time) ([]runjson.Judgment, []runjson.File, error) {
-	return judgments(dir, call, from, to, false)
+	return judgments(dir, call, PathCall, from, to, false)
+}
+
+// AnsweredJudgments are Judgments of a run whose call callee answered in
+// ua-b's place, as ua-d does when Kamailio forks X01's call.
+func AnsweredJudgments(dir, call, callee string, from, to time.Time) ([]runjson.Judgment, []runjson.File, error) {
+	c := PathCall
+	c.Callee = callee
+	return judgments(dir, call, c, from, to, false)
 }
 
 // StoppedJudgments are Judgments of a path run whose relay the run stopped
 // during the call, as M20's stop-relay does, from its StoppedChecks.
 func StoppedJudgments(dir, call string, from, to time.Time) ([]runjson.Judgment, []runjson.File, error) {
-	return judgments(dir, call, from, to, true)
+	return judgments(dir, call, PathCall, from, to, true)
 }
 
-func judgments(dir, call string, from, to time.Time, stopped bool) ([]runjson.Judgment, []runjson.File, error) {
-	checks, err := checks(dir, PathCall, stopped)
+func judgments(dir, call string, pc g0a.Call, from, to time.Time, stopped bool) ([]runjson.Judgment, []runjson.File, error) {
+	checks, err := checks(dir, pc, stopped)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -105,12 +117,13 @@ func judgments(dir, call string, from, to time.Time, stopped bool) ([]runjson.Ju
 	judgment := func(id string, evidence ...runjson.ID) runjson.Judgment {
 		return runjson.Judgment{ID: runjson.ID(id), Kind: "path", Result: "holds", Evidence: evidence, EvidenceFrom: &from, EvidenceTo: &to}
 	}
+	reads := evidence(pc)
 	var js []runjson.Judgment
 	for _, c := range checks {
 		if c.Name == "heard" {
 			continue
 		}
-		j := judgment("path-"+c.Name, evidence[c.Name]...)
+		j := judgment("path-"+c.Name, reads[c.Name]...)
 		if c.Err != nil {
 			j.Result, j.Reasons = "fail", []runjson.Reason{reason("content/path-"+c.Name, c.Err)}
 		}
@@ -121,11 +134,11 @@ func judgments(dir, call string, from, to time.Time, stopped bool) ([]runjson.Ju
 	callID := offer["call-id"]
 	if unseen != nil {
 		keys.Result, keys.Reasons = "void", []runjson.Reason{reason("observation-requirement/path-offered-keys", unseen)}
-		callID = pathCallID(dir)
+		callID = pathCallID(dir, pc)
 	} else if err := OfferedKeys(relay, offer, re); err != nil {
 		keys.Result, keys.Reasons = "fail", []runjson.Reason{reason("content/path-offered-keys", err)}
 	}
-	kept, err := judgeRelayLog(&logs, dir, call, t, relay.Name, callID, unseen)
+	kept, err := judgeRelayLog(&logs, dir, call, pc, t, relay.Name, callID, unseen)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -159,10 +172,10 @@ func keep(call string, p pathFile, b []byte) (runjson.File, error) {
 }
 
 // pathCallID is the Call-ID of the caller's first INVITE in the path run
-// in dir, or "" if its pjsua log has none.
-func pathCallID(dir string) string {
-	caller, err := os.ReadFile(filepath.Join(dir, "call", PathCall.Caller, "out/pjsua.log"))
-	callee, cerr := os.ReadFile(filepath.Join(dir, "call", PathCall.Callee, "out/pjsua.log"))
+// of c in dir, or "" if its pjsua log has none.
+func pathCallID(dir string, c g0a.Call) string {
+	caller, err := os.ReadFile(filepath.Join(dir, "call", c.Caller, "out/pjsua.log"))
+	callee, cerr := os.ReadFile(filepath.Join(dir, "call", c.Callee, "out/pjsua.log"))
 	if err != nil || cerr != nil {
 		return ""
 	}

@@ -205,6 +205,38 @@ func TestAnswered(t *testing.T) {
 	}
 }
 
+// AnsweredJudgments read ua-d's log and want the relay to confirm ua-d's
+// address, where Judgments want ua-b's.
+func TestAnsweredJudgments(t *testing.T) {
+	r, tp := lab5a(t)
+	r.relayLogs["relay-1"] = strings.ReplaceAll(r.relayLogs["relay-1"], "10.77.0.22:", "10.77.0.24:")
+	dir, call := writeFormal(t, r, tp, true)
+	if err := os.Rename(filepath.Join(call, "ua-b"), filepath.Join(call, "ua-d")); err != nil {
+		t.Fatal(err)
+	}
+	js, _, err := AnsweredJudgments(dir, call, "ua-d", time.Time{}, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[runjson.ID]string{}
+	for _, j := range js {
+		got[j.ID] = fmt.Sprintf("%s %v", j.Result, j.Evidence)
+	}
+	for id, want := range map[runjson.ID]string{
+		"path-in-block-ua-a": "holds [g2-endpointownerships g2-relayepoch ua-a-log]",
+		"path-in-block-ua-d": "holds [g2-endpointownerships g2-relayepoch ua-d-log]",
+		"path-in-block-ua-b": "",
+		"path-relay-log":     "holds [bridge-pcap g2-relay-2-log g2-relay-1-log]",
+	} {
+		if got[id] != want {
+			t.Errorf("%s: %q, want %q", id, got[id], want)
+		}
+	}
+	if !strings.HasSuffix(got["path-offered"], "[g2-relayepoch g2-ng-journal ua-a-log ua-d-log]") {
+		t.Errorf("path-offered: %q, want ua-d's log in its evidence", got["path-offered"])
+	}
+}
+
 // A run that blocked the caller's media passes only without heard, and its
 // other checks stay.
 func TestBlocked(t *testing.T) {

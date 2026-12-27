@@ -29,6 +29,7 @@ import (
 
 	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
+	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
@@ -103,15 +104,15 @@ func callLines(log, callID string) []string {
 }
 
 // judgeRelayLog judges j by RelayLog on the logs of t's relays in the path
-// run in dir, with the RTP and RTCP ports of PathCall's UAs as peers, and
+// run of c in dir, with the RTP and RTCP ports of c's UAs as peers, and
 // returns the logs it copied to call/g2. Another relay whose log names
 // the call is tried if its journal, ng-RELAY.journal, shows a
 // TombstonedTry; that journal joins the evidence. Unless RelayLog fails,
 // unseen, why pick is not known, or a relay without a whole log voids j.
 // What pick's log lacks when it is not whole is no failure.
-func judgeRelayLog(j *runjson.Judgment, dir, call string, t topology.Topology, pick, callID string, unseen error) ([]runjson.File, error) {
+func judgeRelayLog(j *runjson.Judgment, dir, call string, c g0a.Call, t topology.Topology, pick, callID string, unseen error) ([]runjson.File, error) {
 	var peers []netip.AddrPort
-	for _, name := range []string{PathCall.Caller, PathCall.Callee} {
+	for _, name := range []string{c.Caller, c.Callee} {
 		ua, err := t.UA(name)
 		if err != nil && pick != "" {
 			return nil, err
