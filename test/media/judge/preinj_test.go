@@ -108,6 +108,17 @@ func TestPreInjectionOneOver(t *testing.T) {
 	}
 }
 
+// TestPreInjectionBracketed refuses cells before the injection with one
+// among them that a marker's bracket hides.
+func TestPreInjectionBracketed(t *testing.T) {
+	cells, l := preCells([]int{13}, nil, nil)
+	cells[13].Why = "bracket"
+	j := judge.PreInjection(dir, "ua-b/out/rec.wav", cells, l, 12000, preRules)
+	if want := []string{"observation-requirement/pre-injection-cells"}; j.Result != judge.InjectionInvalid || !slices.Equal(keys(j), want) {
+		t.Errorf("%s %q, want injection-invalid %q", j.Result, j.Reasons, want)
+	}
+}
+
 // TestUnaffected wants the direction the injection leaves alone to pass.
 func TestUnaffected(t *testing.T) {
 	ok := judge.Unaffected(dir, "ua-a/out/rec.wav", grid.PassResult{Result: "pass"})

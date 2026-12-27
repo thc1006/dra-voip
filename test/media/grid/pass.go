@@ -55,8 +55,10 @@ type PassResult struct {
 	Reasons       []string
 	Hits          []Hit
 	Participating int
-	Nominal       int
-	WithPeer      int
+	// Bracketed is the cells left out because a marker may lie in them.
+	Bracketed int
+	Nominal   int
+	WithPeer  int
 	// SubOnly is the samples checked only in subwindows; Unchecked and
 	// LongestUnchecked are those no check covers.
 	SubOnly, Unchecked, LongestUnchecked int64
@@ -66,8 +68,9 @@ type PassResult struct {
 // absent, at least the fraction p of the participating cells must hold
 // the peer's tone, and the coverage must be met. Either violation, once
 // seen, fails the direction whatever the coverage; a direction without
-// one is void short of coverage, as is one with no participating cell.
-// The reasons say which.
+// one is void short of coverage, as is one with no participating cell, or
+// one whose bracketed cells, if none held the peer's tone, would take it
+// under p. The reasons say which.
 func Pass(window Span, cells []Cell, l Levels, r Roles, t Thresholds, c Coverage, p float64) PassResult {
 	var res PassResult
 	if len(cells) > 0 {
@@ -83,6 +86,9 @@ func Pass(window Span, cells []Cell, l Levels, r Roles, t Thresholds, c Coverage
 			}
 			res.Hits = append(res.Hits, hits(i, -1, l.Cells[i], r, t.CellDb)...)
 		}
+		if cell.Why == "bracket" {
+			res.Bracketed++
+		}
 		for j, s := range cell.Subs {
 			checked = append(checked, s)
 			res.SubOnly += s.To - s.From
@@ -90,7 +96,8 @@ func Pass(window Span, cells []Cell, l Levels, r Roles, t Thresholds, c Coverage
 		}
 	}
 	res.Unchecked, res.LongestUnchecked = gaps(window, checked)
-	if res.Participating < c.MinCells || float64(res.Participating) < c.CMin*float64(res.Nominal) {
+	hidden := res.Bracketed > 0 && float64(res.WithPeer) < p*float64(res.Participating+res.Bracketed)
+	if hidden || res.Participating < c.MinCells || float64(res.Participating) < c.CMin*float64(res.Nominal) {
 		res.Reasons = append(res.Reasons, "observation-requirement/coverage")
 	}
 	if res.LongestUnchecked > c.GMax {

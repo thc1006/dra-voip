@@ -136,6 +136,37 @@ func TestPassCoverageVoid(t *testing.T) {
 	}
 }
 
+// TestPassBracketed voids a direction whose bracketed cells and cells
+// without the peer's tone are together more than the fraction 1-p.
+func TestPassBracketed(t *testing.T) {
+	for _, c := range []struct {
+		name               string
+		bracketed, without int
+		want               string
+		reasons            []string
+	}{
+		{"5 of 100 bracketed", 5, 0, "pass", nil},
+		{"6 of 100 bracketed", 6, 0, "void", []string{"observation-requirement/coverage"}},
+		{"3 bracketed and 2 others without the tone", 3, 2, "pass", nil},
+		{"3 bracketed and 3 others without the tone", 3, 3, "void", []string{"observation-requirement/coverage"}},
+		{"none bracketed and 5 without the tone", 0, 5, "pass", nil},
+		{"6 bracketed and 6 others without the tone", 6, 6, "fail", []string{"observation-requirement/coverage", "acceptance-limit/p-percent"}},
+		{"none bracketed and 6 without the tone", 0, 6, "fail", []string{"acceptance-limit/p-percent"}},
+	} {
+		cells, l := synthetic(100, 100)
+		for i := range c.bracketed {
+			cells[10*i].Participates, cells[10*i].Why = false, "bracket"
+		}
+		for i := range c.without {
+			l.Cells[10*i+5][roleA.Peer] = -60
+		}
+		r := Pass(Span{0, 100 * 800}, cells, l, roleA, thr, cov, 0.95)
+		if r.Result != c.want || !slices.Equal(r.Reasons, c.reasons) || r.Bracketed != c.bracketed {
+			t.Errorf("%s: %s %q, %d bracketed; want %s %q", c.name, r.Result, r.Reasons, r.Bracketed, c.want, c.reasons)
+		}
+	}
+}
+
 // TestPassVoidKeepsHits fails what was seen whatever the coverage.
 func TestPassVoidKeepsHits(t *testing.T) {
 	cells, l := synthetic(19, 19)
