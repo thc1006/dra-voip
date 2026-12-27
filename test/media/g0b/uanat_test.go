@@ -163,6 +163,50 @@ func natRunDir(t *testing.T) string {
 	return dir
 }
 
+// rewritePorts puts a port of mode Rewrite in place of ua-a's own in dir's
+// bridge capture.
+func rewritePorts(t *testing.T, dir string) {
+	t.Helper()
+	pcap, outer := filepath.Join(dir, "capture", "bridge.pcap"), netip.MustParseAddr("10.77.0.21")
+	out, _, err := capture.ReadUDP(pcap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, u := range out {
+		if u.Src.Addr() == outer {
+			out[i].Src = netip.AddrPortFrom(outer, 40000+u.Src.Port()%1000)
+		}
+		if u.Dst.Addr() == outer {
+			out[i].Dst = netip.AddrPortFrom(outer, 40000+u.Dst.Port()%1000)
+		}
+	}
+	pcaptest.WriteUDP(t, pcap, out)
+}
+
+// A caller whose NAT rewrites its SIP port is found at the port the NAT
+// gave it: for the end of its call and for Kamailio's pick.
+func TestCallAtMappedPort(t *testing.T) {
+	top, dir := g2Topology(), natRunDir(t)
+	rewritePorts(t, dir)
+	n, _, err := n02.behind(top, "ua-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ended := make(chan struct{})
+	close(ended)
+	if end, err := (labOps{Deps{Topology: top}}).waitEnd(t.Context(), filepath.Join(dir, "capture", "bridge.pcap"), &n, m01, ended); err != nil || end.IsZero() {
+		t.Errorf("waitEnd() = %v, %v; want the end of the call", end, err)
+	}
+	got, err := chosenTopology(dir, top, m01)
+	if ua, _ := got.UA("ua-a"); err != nil || got.Sets["ua-a"] != 390960 || ua.IP != netip.MustParseAddr("10.77.0.21") {
+		t.Errorf("chosenTopology() sets %v, ua-a at %s, %v; want ua-a outside in relay-1's set 390960", got.Sets, ua.IP, err)
+	}
+	writeFile(t, filepath.Join(dir, "capture", "nat-inside.pcap"), "")
+	if _, err := chosenTopology(dir, top, m01); err == nil {
+		t.Error("chosenTopology() without the datagrams inside: no error")
+	}
+}
+
 // run.json has the capture inside the NAT, and the captures outside are
 // read as ua-a sent and got their datagrams at its address inside.
 func TestNATCapture(t *testing.T) {

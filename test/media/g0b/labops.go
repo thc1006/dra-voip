@@ -37,6 +37,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
 	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/labctl"
+	"github.com/thc1006/dra-voip/test/media/nat"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
@@ -232,15 +233,16 @@ const (
 
 // chosenTopology is t with the caller of each of calls in the set of the
 // relay that Kamailio sent the call's offer to, as the bridge capture in
-// dir shows; it writes it to dir's topologyFile.
+// dir shows; it writes it to dir's topologyFile. A caller behind the lab's
+// NAT is looked for at its address inside, and stays outside in t.
 func chosenTopology(dir string, t topology.Topology, calls ...g0a.Call) (topology.Topology, error) {
-	udps, _, err := capture.ReadUDP(filepath.Join(dir, "capture/bridge.pcap"))
+	seen, err := g0a.ReadNATCall(dir, t, calls[0].Caller)
 	if err != nil {
 		return t, err
 	}
 	t.Sets = maps.Clone(t.Sets)
 	for _, c := range calls {
-		r, _, err := g0a.ChosenRelay(udps, t, c)
+		r, _, err := g0a.ChosenRelay(seen.UDPs, seen.Topology, c)
 		if err != nil {
 			return t, err
 		}
@@ -697,12 +699,10 @@ func (o labOps) call(ctx context.Context, rc RunContext, c g0a.Call, ended <-cha
 			return h.load(tm)
 		})
 	}
-	caller, _ := t.UA(c.Caller)
-	end, err = g0a.WaitCallEnd(ctx, pcap, netip.AddrPortFrom(caller.IP, t.SIPPort), ended, c.Duration+30*time.Second)
+	end, err = o.waitEnd(ctx, pcap, su.nat, c, ended)
 	errs := []error{ierr}
 	for _, b := range rc.Item.calls(c)[1:] {
-		caller, _ := t.UA(b.Caller)
-		_, werr := g0a.WaitCallEnd(ctx, pcap, netip.AddrPortFrom(caller.IP, t.SIPPort), ended, b.Duration+30*time.Second)
+		_, werr := o.waitEnd(ctx, pcap, nil, b, ended)
 		errs = append(errs, werr)
 	}
 	for _, ua := range slices.Backward(uas) {
@@ -722,6 +722,22 @@ func (o labOps) call(ctx context.Context, rc RunContext, c g0a.Call, ended <-cha
 		errs = append(errs, o.mark(ctx, rc, side("after")))
 	}
 	return end, errors.Join(append([]error{err}, errs...)...)
+}
+
+// waitEnd waits for the end of call c, whose caller is behind n if it is
+// not nil: Kamailio then answers it at the port n gave it.
+func (o labOps) waitEnd(ctx context.Context, pcap string, n *nat.NAT, c g0a.Call, ended <-chan struct{}) (time.Time, error) {
+	t := o.d.Topology
+	caller, _ := t.UA(c.Caller)
+	at := netip.AddrPortFrom(caller.IP, t.SIPPort)
+	if n != nil {
+		kamailio := netip.AddrPortFrom(t.Kamailio.IP, t.SIPPort)
+		var err error
+		if at, err = g0a.WaitMapped(ctx, pcap, *n, ended, func(u capture.UDP) bool { return u.Dst == kamailio }); err != nil {
+			return time.Time{}, err
+		}
+	}
+	return g0a.WaitCallEnd(ctx, pcap, at, ended, c.Duration+30*time.Second)
 }
 
 // giveConnect waits for the connect and writes its time to the connect
