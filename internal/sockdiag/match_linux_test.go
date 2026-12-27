@@ -17,6 +17,7 @@ limitations under the License.
 package sockdiag
 
 import (
+	"context"
 	"encoding/binary"
 	"net"
 	"net/netip"
@@ -225,5 +226,54 @@ func TestNetlinkErrorIsUnknown(t *testing.T) {
 				t.Fatalf("scan of a failed dump: %+v", s)
 			}
 		})
+	}
+}
+
+// An answer that is too long is completed for one port, and for a range
+// one live socket in it is enough.
+func TestReaderOccupied(t *testing.T) {
+	bind := netip.MustParseAddr("10.77.0.11")
+	for _, tc := range []struct {
+		name          string
+		sockets, port int // port 0: one socket a port
+		complete      bool
+		live          int
+	}{
+		{"fits", 8, 0, true, 8},
+		{"does not fit", 9, 0, false, 8},
+		{"one port does not fit", 9, 20005, true, 9},
+	} {
+		var all Dump
+		for i := range tc.sockets {
+			port := uint16(20000 + i)
+			if tc.port != 0 {
+				port = uint16(tc.port)
+			}
+			all.Sockets = append(all.Sockets, Socket{Proto: UDP, Local: netip.AddrPortFrom(bind, port), Inode: uint64(i + 1)})
+		}
+		all.Complete = true
+		r := Reader{
+			All: func(context.Context, Proto) (Dump, error) { return all, nil },
+			Ports: func(_ context.Context, _ Proto, _ netip.Addr, first, last uint16) (Dump, error) {
+				d := Dump{Complete: true}
+				for _, s := range all.Sockets {
+					if p := s.Local.Port(); p < first || p > last {
+						continue
+					}
+					if len(d.Sockets) == 8 {
+						d.Complete = false
+						break
+					}
+					d.Sockets = append(d.Sockets, s)
+				}
+				return d, nil
+			}}
+		first, last := uint16(20000), uint16(20255)
+		if tc.port != 0 {
+			first, last = uint16(tc.port), uint16(tc.port)
+		}
+		if s, err := r.Occupied(t.Context(), bind, UDP, first, last); err != nil || s.Complete != tc.complete || len(s.Live) != tc.live {
+			t.Errorf("%s: %d live, complete %t, %v; want %d, %t", tc.name, len(s.Live), s.Complete, err, tc.live, tc.complete)
+		}
 	}
 }

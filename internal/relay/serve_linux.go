@@ -422,15 +422,17 @@ func (c *child) runs() error {
 	return nil
 }
 
+// sockets reads the sockets of the host; a seam for tests.
+var sockets = sockdiag.Reader{All: sockdiag.Read, Ports: sockdiag.ReadPorts}
+
 // holdsBackend checks that process pid holds every live socket on
 // relayBackend's port, one of them listening: loopback is shared under
 // host networking.
 func holdsBackend(ctx context.Context, pid int, port uint16) error {
-	d, err := sockdiag.Read(ctx, sockdiag.TCP)
+	s, err := sockets.Occupied(ctx, netip.AddrFrom4([4]byte{127, 0, 0, 1}), sockdiag.TCP, port, port)
 	if err != nil {
 		return err
 	}
-	s := sockdiag.Occupied(d, netip.AddrFrom4([4]byte{127, 0, 0, 1}), sockdiag.TCP, port, port)
 	if !s.Complete {
 		return errors.New("relayBackend: socket scan incomplete")
 	}
