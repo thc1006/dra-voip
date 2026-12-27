@@ -28,15 +28,21 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/test/e2e/g1"
 )
 
 // Transfer judges a run of the transfer case from dir, which transfer.sh
 // filled: the path case's checks of relay-2 and its call on the new owner,
 // and what became of relay-1, whose RelayEpoch the old owner left behind.
-// A file it cannot read makes the error one of the setup.
+// rolledBack judges a run with a rollback instead. A file it cannot read
+// makes the error one of the setup.
 func Transfer(dir string) error {
+	if _, err := os.Stat(filepath.Join(dir, "rollback.txt")); !errors.Is(err, os.ErrNotExist) {
+		return rolledBack(dir)
+	}
 	var before v1alpha1.EndpointOwnership
 	var eos v1alpha1.EndpointOwnershipList
 	var old, left, re v1alpha1.RelayEpoch
@@ -166,4 +172,46 @@ func refusedOnce(evs []corev1.Event, old v1alpha1.RelayEpoch, at float64) error 
 		return fmt.Errorf("%d Events NotBlockOwner of RelayEpoch %s, want 1", n, old.Name)
 	}
 	return nil
+}
+
+// ranOn is how long the older dra-voip-node must go on writing events: it
+// writes some every 5 s, and transfer.sh reads its log after 30 s.
+const ranOn = 20 * time.Second
+
+// rolledBack returns an error unless the older dra-voip-node read the
+// record with the conflict that relay-1's node had added: it froze the
+// record, wrote nothing to it and ran on for ranOn.
+func rolledBack(dir string) error {
+	var with, after v1alpha1.EndpointOwnership
+	var old v1alpha1.RelayEpoch
+	var pod corev1.Pod
+	log, lerr := os.ReadFile(filepath.Join(dir, "rolled.log"))
+	if err := errors.Join(ReadJSON(dir, "record-conflict.json", &with), ReadJSON(dir, "record-rolled.json", &after), ReadJSON(dir, "rolled-pod.json", &pod),
+		ReadJSON(dir, "relayepoch-old.json", &old), lerr); err != nil {
+		return fmt.Errorf("setup: %w", err)
+	}
+	record, rerr := g1.ReadEvents(bytes.NewReader(log))
+	if err := errors.Join(g1.LogCut(log), rerr); err != nil {
+		return fmt.Errorf("setup: rolled.log: %w", err)
+	}
+	var errs []error
+	cs := with.Status.Conflicts
+	if n := len(cs); int64(n) <= with.Spec.ConflictAck || cs[n-1].Reason != "ForeignMachine" || cs[n-1].NodeName != old.Spec.Node {
+		errs = append(errs, fmt.Errorf("conflicts %+v with %d acknowledged, want a new ForeignMachine of %s", cs, with.Spec.ConflictAck, old.Spec.Node))
+	}
+	if !equality.Semantic.DeepEqual(with.Spec, after.Spec) || !equality.Semantic.DeepEqual(with.Status, after.Status) {
+		errs = append(errs, fmt.Errorf("the old build changed the record from %+v to %+v", with.Status, after.Status))
+	}
+	if st := pod.Status.ContainerStatuses; len(st) != 1 || st[0].RestartCount != 0 || st[0].State.Running == nil {
+		errs = append(errs, fmt.Errorf("the old build's container did not run on: %+v", st))
+	} else if end := st[0].State.Running.StartedAt.Add(ranOn); len(record) == 0 || time.Unix(0, record[len(record)-1].Realtime).Before(end) {
+		errs = append(errs, fmt.Errorf("the old build wrote no event from %s on, %s after its start", end.UTC().Format(time.TimeOnly), ranOn))
+	}
+	if !bytes.Contains(log, []byte("record frozen by unacked conflicts")) {
+		errs = append(errs, errors.New("the old build did not log that the conflict freezes the record"))
+	}
+	if bytes.Contains(log, []byte("periodic round failed")) {
+		errs = append(errs, errors.New("a round of the old build failed"))
+	}
+	return errors.Join(errs...)
 }
