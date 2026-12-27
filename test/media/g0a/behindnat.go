@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -94,6 +95,37 @@ func WithUA(t topology.Topology, ua topology.UA) topology.Topology {
 	t.UAs = slices.Clone(t.UAs)
 	t.UAs[slices.IndexFunc(t.UAs, func(u topology.UA) bool { return u.Name == ua.Name })] = ua
 	return t
+}
+
+// NATCall is what the bridge capture of a run shows of its calls: UDPs
+// and Topology with the caller at its address inside the NAT, if the run
+// also captured inside one, whose flows are Flows, and as they are if not.
+type NATCall struct {
+	UDPs     []capture.UDP
+	Topology topology.Topology
+	Inner    topology.UA
+	Flows    []nat.Flow
+}
+
+// ReadNATCall reads NATCall of the run in dir, of a call on t from caller.
+// A flow the capture inside lacks, as any if it cannot be read, counts as
+// one that kept its port.
+func ReadNATCall(dir string, t topology.Topology, caller string) (NATCall, error) {
+	udps, _, err := capture.ReadUDP(filepath.Join(dir, "capture/bridge.pcap"))
+	if err != nil {
+		return NATCall{}, err
+	}
+	inside, _, err := capture.ReadUDP(filepath.Join(dir, natInsidePcap))
+	if errors.Is(err, fs.ErrNotExist) {
+		return NATCall{UDPs: udps, Topology: t}, nil
+	}
+	n, inner, err := nat.Behind(t, caller, nat.Preserve) // the mode changes no address
+	if err != nil {
+		return NATCall{}, err
+	}
+	flows := n.Align(inside, udps)
+	all := slices.Concat(flows, n.Unpaired(inner.IP, udps, flows))
+	return NATCall{UDPs: nat.Unmap(udps, all), Topology: WithUA(t, inner), Inner: inner, Flows: flows}, nil
 }
 
 // AnalyzeNAT is Analyze of a run of RunNAT in mode m. Its checks read
@@ -305,14 +337,13 @@ func (r *runner) saveNAT(ctx context.Context, when string) error {
 	return err
 }
 
-// natMapping follows the capture on t's network, for up to natWait, to a
-// datagram from the NAT that match accepts, records the NAT under when,
-// and checks that the NAT mapped the caller's port from to that
-// datagram's source as the mode does. It returns that source.
-func (r *runner) natMapping(ctx context.Context, from uint16, match func(capture.UDP) bool, when string) (netip.AddrPort, error) {
+// WaitMapped follows pcap, a capture beyond n that ends when ended closes,
+// for up to natWait, to a datagram from n that match accepts, and returns
+// its source.
+func WaitMapped(ctx context.Context, pcap string, n nat.NAT, ended <-chan struct{}, match func(capture.UDP) bool) (netip.AddrPort, error) {
 	var at netip.AddrPort
-	err := follow(ctx, filepath.Join(r.dir, "capture/bridge.pcap"), r.captureEnded, natWait, func(udps []capture.UDP) bool {
-		i := slices.IndexFunc(udps, func(u capture.UDP) bool { return u.Src.Addr() == r.d.nat.Outside && match(u) })
+	err := follow(ctx, pcap, ended, natWait, func(udps []capture.UDP) bool {
+		i := slices.IndexFunc(udps, func(u capture.UDP) bool { return u.Src.Addr() == n.Outside && match(u) })
 		if i >= 0 {
 			at = udps[i].Src
 		}
@@ -320,6 +351,17 @@ func (r *runner) natMapping(ctx context.Context, from uint16, match func(capture
 	})
 	if err != nil {
 		return at, fmt.Errorf("no datagram from the NAT in the capture: %w", err)
+	}
+	return at, nil
+}
+
+// natMapping waits for a datagram from the NAT on t's network that match
+// accepts, records the NAT under when, and checks that the NAT mapped the caller's port from to that
+// datagram's source as the mode does. It returns that source.
+func (r *runner) natMapping(ctx context.Context, from uint16, match func(capture.UDP) bool, when string) (netip.AddrPort, error) {
+	at, err := WaitMapped(ctx, filepath.Join(r.dir, "capture/bridge.pcap"), *r.d.nat, r.captureEnded, match)
+	if err != nil {
+		return at, err
 	}
 	inner := netip.AddrPortFrom(r.d.natUA.IP, from)
 	r.logf("NAT maps %v to %v", inner, at)
