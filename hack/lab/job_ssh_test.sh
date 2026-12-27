@@ -19,11 +19,13 @@
 # state is unknown; then, and after SIGINT or SIGTERM to ssh or the death
 # of lab.sh, the job goes on, and status, cancel and a killed supervisor
 # are told apart over new connections. The job is labctl down, whose fake virsh hangs
-# and writes a heartbeat while the file hang exists.
+# and writes a heartbeat while the file hang exists. The test refuses a host
+# with a lab.
 
 set -o errexit -o nounset -o pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+"$root/hack/lab/no-lab.sh"
 sshd=/usr/sbin/sshd
 [[ -x $sshd ]] || { echo "job_ssh_test: no $sshd" >&2; exit 1; }
 T=$(mktemp -d)
@@ -97,7 +99,8 @@ done
 
 export LAB_HOST=lab LAB_SSH_CONFIG=$T/ssh_config
 # labctl runs in a mount namespace of its own in which the libvirt image
-# directory is empty, so that a lab on this host stays out of the test.
+# directory is empty: it would refuse even an empty lab directory there,
+# which no-lab.sh lets pass.
 # shellcheck disable=SC2016 # sh -c expands it
 isolated='d=/var/lib/libvirt/images; if [ -d "$d" ]; then mount -t tmpfs tmpfs "$d" || exit 1; fi; exec "$@"'
 export LAB_REMOTE_PREFIX="cd '$R' && HOME='$R' FAKE='$R' PATH='$R/fake':\$PATH unshare -rm sh -c '$isolated' sh "
