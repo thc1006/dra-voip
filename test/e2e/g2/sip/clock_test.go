@@ -18,6 +18,8 @@ package sip
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -28,6 +30,56 @@ import (
 	"github.com/thc1006/dra-voip/test/media/rtp"
 	"github.com/thc1006/dra-voip/test/media/sipmsg"
 )
+
+// probes are the record's lines of probes 1 ms before and after each time
+// of at on a VM's clock that is theta ahead of the host's, each 100 us on
+// the way.
+func probes(theta time.Duration, at ...time.Time) string {
+	s := ""
+	for _, v := range at {
+		for _, d := range []time.Duration{-time.Millisecond, time.Millisecond} {
+			t2 := v.Add(d).UnixNano()
+			t1 := t2 - int64(theta) - 50_000
+			s += fmt.Sprintf("%d %d %d %d %d 0 0 boot-v 1 1\n", t2, t1, t2, t2, t1+100_000)
+		}
+	}
+	return s
+}
+
+func TestClockOff(t *testing.T) {
+	t0 := time.Date(2026, 12, 19, 4, 0, 0, 0, time.UTC)
+	mid, bye := t0.Add(15*time.Second), t0.Add(30*time.Second)
+	sip := UA{Name: "ua-a", SIP: []SIPLine{{At: t0}, {At: bye}}}
+	media := []Packet{{At: t0}, {At: mid}, {At: bye}}
+	jump := probes(0, t0) + probes(2*time.Millisecond, mid) + probes(0, bye)
+	for _, tc := range []struct {
+		name, record string
+		ua           UA
+		want         time.Duration
+		err          string
+	}{
+		// Each side adds 50 us of the way and 1 ms at the rate bound 0.25.
+		{"exact", probes(0, t0, bye), sip, 300 * time.Microsecond, ""},
+		{"behind", probes(-3*time.Millisecond, t0, bye), sip, 3300 * time.Microsecond, ""},
+		{"ahead", probes(2*time.Millisecond, t0, bye), sip, 2300 * time.Microsecond, ""},
+		{"behind at first", probes(-2*time.Millisecond, t0) + probes(0, bye), sip, 2300 * time.Microsecond, ""},
+		{"no sip.log, ahead at a sent packet", jump, UA{Out: media}, 2300 * time.Microsecond, ""},
+		{"no sip.log, ahead at a received packet", jump, UA{In: media}, 2300 * time.Microsecond, ""},
+		{"over the limit", probes(20*time.Millisecond, t0, bye), sip, 20300 * time.Microsecond, "the clock may be off by 20.3ms, want at most 20ms"},
+		{"a broken record", "x\n", sip, anyClock, "line 2: "},
+		{"the probes end before the BYE", probes(0, t0), sip, anyClock, "at 04:00:30.000: "},
+		{"no logs", probes(0, t0, bye), UA{Name: "ua-a"}, anyClock, "no time in the logs of ua-a"},
+	} {
+		path := filepath.Join(t.TempDir(), "probe.txt")
+		if err := os.WriteFile(path, []byte("host boot-h 1 1\n"+tc.record), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		got, err := clockOff(path, tc.ua)
+		if got != tc.want || (err == nil) != (tc.err == "") || err != nil && !strings.HasPrefix(err.Error(), tc.err) {
+			t.Errorf("%s: clockOff() = %v, %v; want %v, %q", tc.name, got, err, tc.want, tc.err)
+		}
+	}
+}
 
 // ua-b's own clock shows a BYE that came too early.
 func TestOwnBYE(t *testing.T) {

@@ -19,11 +19,13 @@ package main
 import (
 	"cmp"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
@@ -68,6 +70,13 @@ func writeRun(t *testing.T) string {
 		files[ua+"/out/rtp-out.tsv"] = read("..", "sip", "testdata", "media", "rtp-out.tsv")
 		files[ua+"/out/rtp-in.tsv"] = read("..", "sip", "testdata", "media", "rtp-in.tsv")
 	}
+	probes := []byte("host boot-h 1 1\n") // every 10 ms over the fixture's call
+	start := time.Date(2026, 12, 19, 3, 59, 59, 0, time.UTC).UnixNano()
+	for i := range int64(4000) {
+		at := start + i*10_000_000
+		probes = fmt.Appendf(probes, "%d %d %d %d %d 0 0 boot-v 1 1\n", i, at, at+50_000, at+50_000, at+100_000)
+	}
+	files["clock/probe-ua-1.txt"], files["clock/probe-ua-2.txt"] = probes, probes
 	for name, b := range files {
 		if err := os.MkdirAll(filepath.Join(dir, filepath.Dir(name)), 0o755); err != nil {
 			t.Fatal(err)
@@ -127,12 +136,23 @@ func TestReadRun(t *testing.T) {
 	if r.A.Exit != "0" || r.B.Exit != "1" {
 		t.Errorf("ReadRun() exit statuses %q and %q, want 0 and 1", r.A.Exit, r.B.Exit)
 	}
-
+	if r.Clock <= 0 || r.Clock > 5*time.Millisecond || len(r.Unread) > 0 {
+		t.Errorf("ReadRun() on the lab: clocks apart by %v, unread %q; want under 5 ms and none", r.Clock, r.Unread)
+	}
+	if err := os.RemoveAll(filepath.Join(dir, "clock")); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := sip.ReadRun(dir, approved, "g0a-podman"); err != nil || r.Clock != 0 || len(r.Unread) > 0 {
+		t.Errorf("ReadRun() on kind without clock records: %v, unread %q, %v; want 0 and none", r.Clock, r.Unread, err)
+	}
+	if r, err := sip.ReadRun(dir, approved, "g0b"); err != nil || r.Clock < time.Hour || len(r.Unread) != 2 {
+		t.Errorf("ReadRun() on the lab without clock records: %v, unread %q, %v; want no bound and both", r.Clock, r.Unread, err)
+	}
 }
 
 // TestReadRunUnread takes each file from a run, empties it and breaks it.
 func TestReadRunUnread(t *testing.T) {
-	names := []string{"topology.json", "relayepochs.json", "blockquarantines.json", "capture/bridge.pcap", "capture/bridge.stderr", "capture/relay.pcap", "journals/relay-1.journal"}
+	names := []string{"topology.json", "relayepochs.json", "blockquarantines.json", "capture/bridge.pcap", "capture/bridge.stderr", "capture/relay.pcap", "journals/relay-1.journal", "clock/probe-ua-1.txt", "clock/probe-ua-2.txt"}
 	for _, ua := range []string{"ua-a", "ua-b"} {
 		for _, f := range []string{"exit-status", "sip.log", "recv.wav", "rtp-out.tsv", "rtp-in.tsv"} {
 			names = append(names, ua+"/out/"+f)
