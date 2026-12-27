@@ -193,12 +193,13 @@ var cases = []g3.Case{
 		Variants: []g3.Variant{{Name: "replay", Env: []string{"X04_VARIANT=replay"}}}},
 	{ID: "M13", LabDriver: "test/e2e/g2/sipcaselab.sh", G2: true, Blocks: 2,
 		Variants: []g3.Variant{{Name: "refuse", Env: []string{"SIPCASE_VARIANT=m13-refuse"}}}},
-	// The gate's test build holds the offer of the first two.
+	// The gate's test build holds the offer of the first two. NG12 is
+	// judged by the variants that cancel no re-INVITE.
 	{ID: "M14", LabDriver: "test/e2e/g2/sipcaselab.sh", G2: true, Blocks: 2, Variants: []g3.Variant{
-		{Name: "retransmit", Env: []string{"SIPCASE_VARIANT=m14-retransmit"}, Install: []string{"relay-faults"}},
-		{Name: "cancel-in-offer", Env: []string{"SIPCASE_VARIANT=m14-cancel-in-offer"}, Install: []string{"relay-faults"}},
-		{Name: "crossing-cancel-first", Env: []string{"SIPCASE_VARIANT=m14-crossing-cancel-first"}},
-		{Name: "crossing-200-first", Env: []string{"SIPCASE_VARIANT=m14-crossing-200-first"}},
+		{Name: "retransmit", Env: []string{"SIPCASE_VARIANT=m14-retransmit"}, Install: []string{"relay-faults"}, Also: []string{"NG12"}},
+		{Name: "cancel-in-offer", Env: []string{"SIPCASE_VARIANT=m14-cancel-in-offer"}, Install: []string{"relay-faults"}, Also: []string{"NG12"}},
+		{Name: "crossing-cancel-first", Env: []string{"SIPCASE_VARIANT=m14-crossing-cancel-first"}, Also: []string{"NG12"}},
+		{Name: "crossing-200-first", Env: []string{"SIPCASE_VARIANT=m14-crossing-200-first"}, Also: []string{"NG12"}},
 		{Name: "reinvite-cancel", Env: []string{"SIPCASE_VARIANT=m14-reinvite-cancel"}},
 	}},
 	{ID: "M16", LabDriver: "test/e2e/g2/gatefault-lab.sh", G2: true, Relays: true, RelayFaults: true, Blocks: 2,
