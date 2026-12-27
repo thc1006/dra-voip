@@ -19,7 +19,9 @@ limitations under the License.
 //
 // Usage: newpod DIR
 //
-// It fails when Kamailio did not open within 5 minutes.
+// It fails when Kamailio did not open within 5 minutes, or when no new
+// call was answered within a minute of the ControlTerm's Open, or one was
+// before.
 //
 // A run without a failure is void when its Pod kept its dialogs or when
 // evidence is missing.
@@ -34,6 +36,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/thc1006/dra-voip/test/e2e/g2/sip"
 )
 
 // The Call-IDs that newpod.sh gives its two calls.
@@ -96,6 +100,7 @@ func judge(dir string) *run {
 	r.notes()
 	r.dialogs()
 	r.opened()
+	r.newCalls()
 	return r
 }
 
@@ -170,5 +175,69 @@ func (r *run) opened() {
 	}
 	if r.has("gone", "closed", "open") {
 		r.say("the ControlTerm said Open %v after the old Pod was gone", r.at["open"].Sub(r.at["gone"]).Round(time.Millisecond))
+	}
+}
+
+// sipLog returns the lines of the sip.log of ua in dir that can be read,
+// and whether these are all.
+func (r *run) sipLog(dir, ua string) ([]sip.SIPLine, bool) {
+	path := filepath.Join(dir, ua, "out/sip.log")
+	lines, err := sip.ReadSIPLog(filepath.Join(r.dir, path))
+	if err == nil && len(lines) == 0 {
+		err = fmt.Errorf("%s is empty", path)
+	}
+	if err != nil {
+		r.void("%v", err)
+	}
+	return lines, err == nil
+}
+
+// find returns the first of lines that a UA sent or got with status, 0 for
+// a request, of method.
+func find(lines []sip.SIPLine, sent bool, status int, method string) (sip.SIPLine, bool) {
+	i := slices.IndexFunc(lines, func(l sip.SIPLine) bool { return l.Sent == sent && l.Status == status && l.Method == method })
+	if i < 0 {
+		return sip.SIPLine{}, false
+	}
+	return lines[i], true
+}
+
+// newCalls judges when the first new call after the old Pod was answered.
+func (r *run) newCalls() {
+	logs, err := filepath.Glob(filepath.Join(r.dir, "new-*"))
+	if err != nil {
+		r.void("%v", err)
+	}
+	var first, last time.Time // the first answer, the last INVITE
+	whole := true
+	for _, log := range logs {
+		lines, ok := r.sipLog(filepath.Base(log), "ua-e")
+		whole = whole && ok
+		if l, ok := find(lines, true, 0, "INVITE"); ok && l.At.After(last) {
+			last = l.At
+		}
+		if l, ok := find(lines, false, 200, "INVITE"); ok && l.At.After(r.at["gone"]) && (first.IsZero() || l.At.Before(first)) {
+			first = l.At
+		}
+	}
+	if !r.has("gone", "closed") {
+		return
+	}
+	// The executor opens Kamailio just before the ControlTerm says so.
+	if !first.IsZero() && first.Before(r.at["closed"].Add(-time.Second)) {
+		r.fail("a new call was answered before Open")
+	}
+	if !r.has("open") {
+		return
+	}
+	bound := r.at["open"].Add(time.Minute)
+	switch late := first.IsZero() || first.After(bound); {
+	case late && (!whole || first.IsZero() && last.Before(bound)):
+		r.void("no answer to a new call within a minute of Open, but not every try is known")
+	case late:
+		r.fail("no new call was answered within a minute of Open")
+	}
+	if !first.IsZero() {
+		r.say("first new call answered %v after the old Pod was gone, of %d calls tried", first.Sub(r.at["gone"]).Round(time.Millisecond), len(logs))
 	}
 }
