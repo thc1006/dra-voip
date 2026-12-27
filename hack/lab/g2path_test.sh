@@ -495,6 +495,13 @@ for w in "rewrite judge" "return-dropped judge -blocked"; do
   [[ $(cat "$T/judge.args") == "$want $T/n02-$v" ]] || fail "N02 $v: path $(cat "$T/judge.args")"
   [[ $(cat "$T/n02-$v/ua.list") == "1 10.77.0.21 32 5060"$'\n'"1 10.77.0.21 32 0" ]] || fail "N02 $v: UA list $(cat "$T/n02-$v/ua.list")"
 done
+# Only F05 runs Kamailio with WITH_SRTP.
+grep -q srtp "$T/helm.args" && fail "N02 set kamailio.srtp: $(grep srtp "$T/helm.args")"
+: >"$T/helm.args"
+DEMO_SEED=41 G0RUN_VARIANT='-case F05 -variant replay -purpose formal' g2path "$T/stage" "$T/f05"
+((rc == 0)) || fail "F05: exit $rc, $(tail -5 "$T/out")"
+[[ $(cat "$T/helm.args") == *" --set kamailio.srtp=true" ]] || fail "F05: helm $(cat "$T/helm.args")"
+[[ $(cat "$T/judge.args") == "judge $T/f05" ]] || fail "F05: path $(cat "$T/judge.args")"
 rm "$T/stage/bin/g0run"
 # Every case's run has the settings of both reads.
 for d in ok m01 variant stop block x01 n01 m15p2; do
