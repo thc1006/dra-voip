@@ -55,8 +55,10 @@ The lab host needs what this list names. `labctl up` checks each item that names
 `precondition/<item>` before it changes anything, and refuses to build while one does not
 hold; its message names the item.
 
-- Debian 13 on amd64 with kernel 6.12, and KVM: `/dev/kvm`, from nested virtualization
-  when the lab host is itself a VM. The G0b baseline ran on kernel 6.12.88.
+- Debian 13 on amd64, and KVM: `/dev/kvm`, from nested virtualization when the lab host is
+  itself a VM. The G0b baseline ran on kernel 6.12.88. Runs on a host whose kernel is not from
+  the 6.12 series count as formal only once a G0b check suite has passed on that host with that
+  kernel, as [Qualifying a lab host](#qualifying-a-lab-host) says.
   A lab host VM whose CPU reports an invariant TSC, as one defined with
   `<cpu mode='host-passthrough' migratable='off'/>` can, needs `clocksource=kvm-clock` on
   its kernel command line: its kernel otherwise switches to `tsc`, and the build checks of
@@ -540,6 +542,33 @@ each run's directory as `G0/<run>/`, and `suite.json` and `SHA256SUMS` as
 `G0/index/g0b/<suite>.json` and `<suite>.SHA256SUMS`. It refuses a suite with a run not
 yet captured or analyzed, a file that `SHA256SUMS` does not list or lists with another
 hash, and a path it would overwrite.
+
+### Qualifying a lab host
+
+A lab host whose kernel is not from the 6.12 series is qualified for that kernel by a G0b
+check suite of all 78 runs, planned with `g0run suite new -env g0b -purpose check` without
+`-only` and run as above. The suite passes when `labctl suite` exits 0 and each of the 26
+items held in all three attempts. It may run before or after the formal runs that need it.
+
+An item holds when its runs come out as the item declares, which for some is a fail or a
+void. The exit status alone does not say that the items held. On the lab host, this lists
+every run that did not hold, with its failed judgments:
+
+```
+jq -r 'select(.outcome.holds | not) | [.runID, .caseID, .variant // "", (.judgments[]? | select(.result == "fail").id)] | join(" ")' dra-voip-suites/<suite>/*/run.json
+```
+
+The suite can repeat a run that was void or whose fault injection had no effect, and the
+attempt then holds if the new run does. The new run's `reruns` in `suite.json` names the run
+it replaced, which the command still lists. An attempt in which a run failed a check its item
+needs does not hold, even if the suite repeated it for maintenance of the lab host.
+
+When a suite ends with an item that did not hold, or exits 1 because two of T1's runs differ
+by more than their limit, no formal run made on that host with that kernel before the suite
+ended counts, and a later suite that passes does not change that. Formal runs made after it
+count only once a later suite has passed. A suite that was stopped after an attempt that did
+not hold, and was not finished, is treated the same. The record of the formal runs names the
+kernel and every such suite started with it on that host, and says how each ended.
 
 ## The G1 lab run
 
