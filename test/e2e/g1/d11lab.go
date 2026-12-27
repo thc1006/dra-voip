@@ -180,11 +180,11 @@ func RecordLab(r *VariantRun, dir string) error {
 	return nil
 }
 
-// NotRecorded adds the void observation lab-record for err, which left
-// the record of the lab or of what the run ran on incomplete. A PASS
-// becomes INVALID; any other verdict stays, with the reason beside it.
-func (r *VariantRun) NotRecorded(err error) {
-	c := check{kind: "lab-record"}
+// NotRecorded adds a void observation of kind for err, which left the
+// run's evidence incomplete. A PASS becomes INVALID; any other verdict
+// stays, with the reason beside it.
+func (r *VariantRun) NotRecorded(kind string, err error) {
+	c := check{kind: kind}
 	c.voidf("execution", "%s", strings.ReplaceAll(err.Error(), "\n", "; "))
 	o := c.done()
 	r.Observations = append(r.Observations, o)

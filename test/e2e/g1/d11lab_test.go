@@ -27,6 +27,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"reflect"
@@ -172,23 +173,49 @@ func d11(t *testing.T, host, dir string, r0 runjson.Run, c labSpec) VariantRun {
 		vars = append(vars, c.inputs(t, host, filepath.Dir(dir), &r.Run)...)
 	}
 	cmd := slices.Concat(ssh, []string{"--", "env"}, vars, []string{path.Join(*stage, "d11.sh"), string(r.Variant), *stage, out})
-	log, err := kind.Command(".", "ssh", cmd...)
-	if err := errors.Join(err, os.MkdirAll(filepath.Join(dir, "raw"), 0o755), os.WriteFile(filepath.Join(dir, "d11.log"), log, 0o644)); err != nil {
+	log, stopErr := kind.Command(".", "ssh", cmd...)
+	if err := errors.Join(os.MkdirAll(filepath.Join(dir, "raw"), 0o755), os.WriteFile(filepath.Join(dir, "d11.log"), log, 0o644)); err != nil {
 		t.Fatal(err)
 	}
 	pull := append([]string{"-c", `ssh "$@" | tar -x -C "$0"`, filepath.Join(dir, "raw")}, append(ssh, "--", "tar", "-C", out, "-cf", "-", ".")...)
-	if _, err := kind.Command(".", "sh", pull...); err != nil {
-		t.Fatal(err)
-	}
+	_, pullErr := kind.Command(".", "sh", pull...)
 	r.Observations = c.judge(t, &r, dir)
+	if err := errors.Join(stopErr, pullErr); err != nil {
+		t.Log(err)
+		r.NotRecorded("lab-driver", stopped(dir, stopErr, pullErr))
+	}
 	if err := errors.Join(RecordLab(&r, dir), RecordRanOn(&r, dir)); err != nil {
-		r.NotRecorded(err)
+		r.NotRecorded("lab-record", err)
 	}
 	r.End = time.Now().UTC()
 	if err := r.Write(dir); err != nil {
 		t.Fatal(err)
 	}
 	return r
+}
+
+// stopped says how d11.sh, or the copy of what it collected, ended, and
+// the last step in dir/raw/steps.txt.
+func stopped(dir string, stopErr, pullErr error) error {
+	steps, _ := os.ReadFile(filepath.Join(dir, "raw", "steps.txt"))
+	last := "none"
+	for l := range strings.Lines(string(steps)) {
+		if at, step, _ := strings.Cut(strings.TrimSpace(l), " "); step != "" {
+			if _, err := time.Parse(time.RFC3339, at); err == nil {
+				last = step
+			}
+		}
+	}
+	exit := func(err error) string {
+		if err == nil {
+			return "ok"
+		}
+		if e, ok := errors.AsType[*exec.ExitError](err); ok {
+			return e.Error()
+		}
+		return fmt.Sprintf("%+q", err.Error())
+	}
+	return fmt.Errorf("d11.sh: %s, the copy of its files: %s, the last step: %+q", exit(stopErr), exit(pullErr), last)
 }
 
 // judgeD11 reads what d11.sh collected in dir/raw, lists it in r's files,
