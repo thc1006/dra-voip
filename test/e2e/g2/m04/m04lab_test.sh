@@ -16,8 +16,9 @@
 
 # m04lab_test.sh checks m04lab.sh's refusals, which come before it
 # touches the lab, that a locked lab exits 75, that a run stopped during
-# call A stops call A's g0run, that a run stopped early is judged, and
-# that evidence is read again when it fails after the calls.
+# call A stops call A's g0run and the samplers, which never hold the lab's
+# lock, that a run stopped early is judged, and that evidence is read
+# again when it fails after the calls.
 
 set -o errexit -o nounset -o pipefail
 
@@ -94,7 +95,10 @@ holder=
 # finish stops call A's g0run, which takes a second to stop, before the
 # evidence.
 mkdir -p "$T/bin"
-printf '#!/bin/sh\n' >"$T/bin/kubectl"
+# The watch goes on until it is stopped, and so do the counts, for which the
+# fake on runs this too.
+# shellcheck disable=SC2016 # the fake's own expansion
+printf '#!/bin/sh\ncase "$*" in *watch* | counts) ;; *) exit ;; esac\necho $$ >>"%s/samplers.pid"\n[ ! -e /proc/$$/fd/9 ] || echo "$*" >>"%s/locked"\nexec sleep 60\n' "$T" "$T" >"$T/bin/kubectl"
 # shellcheck disable=SC2016 # the fake's own expansion
 printf '#!/bin/sh\necho $$ >"%s/g0run.pid"\ntrap "sleep 1; touch %s/g0run.stopped; exit 0" TERM\nfor _ in $(seq 600); do sleep 0.1; done\n' "$T" "$T" >"$T/stage/bin/g0run"
 chmod +x "$T/bin/kubectl" "$T/stage/bin/g0run"
@@ -104,7 +108,7 @@ echo '{"items": [{"metadata": {"name": "r1"}, "spec": {"claimUID": "uid-relay-1"
 cat >>"$T/stage/lib.sh" <<SH
 # The fakes of m04lab_test.sh: a lab that installs nothing.
 k() { case \$* in *logs*dra-voip-node-1*) echo cut; [[ ! -e $T/no-log ]] ;; *"get pods -n voip-ns1"*) if [[ -e $T/no-pods ]]; then rm "$T/no-pods"; return 1; fi; cat "$T/k.json" ;; *"get nodes -o json") echo read >>"$T/evidence"; cat "$T/k.json" ;; *jsonpath*) [[ -e $T/g0run.stopped ]] && echo stopped >"$T/at-evidence" || echo running >"$T/at-evidence"; echo dra-voip-node-1 worker-a ;; *"endpointownership r1 "*) jq '.items[0]' "$T/k.json" ;; *) cat "$T/k.json" ;; esac; }
-on() { case \$2 in *journal/uid-relay-3/*) echo cut; return 1 ;; *journal/*) echo "\$2" ;; esac; }
+on() { case \$2 in *"nft list counter"*) kubectl counts ;; *endpoint.json*) [[ ! -e /proc/\$BASHPID/fd/9 ]] || echo sample >>"$T/locked" ;; *journal/uid-relay-3/*) echo cut; return 1 ;; *journal/*) echo "\$2" ;; esac; }
 g2_images() { NODE=n; }
 g2_manifests() { :; }
 g2_chart() { [[ ! -e $T/no-chart ]]; }
@@ -135,6 +139,20 @@ judged() {
   fi
 }
 judged stopped "stopped after: relay-1 carried no media of call A" "" ""
+[[ ! -e $T/locked ]] || fail "samplers with the lab's lock: $(sort -u "$T/locked")"
+# sampled NAME: run NAME had started its samplers and has stopped them.
+sampled() {
+  local pids
+  mapfile -t pids <"$T/samplers.pid"
+  rm "$T/samplers.pid"
+  for _ in $(seq 50); do
+    kill -0 "${pids[@]}" 2>/dev/null || return 0
+    sleep 0.1
+  done
+  kill "${pids[@]}" 2>/dev/null || true
+  fail "$1: a sampler still ran after the run"
+}
+sampled stopped
 steps=$(wc -l <"$T/stopped/steps.txt")
 PATH=$T/bin:$PATH m04lab "$T/stage" "$T/stopped"
 if ((rc != 2)) || ! grep -q 'holds a run already' "$T/out" || [[ $(wc -l <"$T/stopped/steps.txt") != "$steps" ]]; then
@@ -197,6 +215,7 @@ fi
 # A run that ends well reads its evidence once.
 rm "$T/evidence"
 PATH=$T/bin:$PATH m04lab "$T/stage" "$T/whole"
+sampled whole
 [[ $(jq -r .purpose "$T/whole/run.json") == check ]] || fail "a whole run without M04_PURPOSE: run.json $(cat "$T/whole/run.json")"
 [[ $(cat "$T/evidence") == read ]] || fail "a whole run read its evidence $(wc -l <"$T/evidence") times"
 mv "$T/lib.sh" "$T/stage/lib.sh"

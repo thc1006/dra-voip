@@ -163,6 +163,17 @@ verdict() {
   log "done: $(head -1 "$out/verdict.txt")"
 }
 
+# stop_samplers stops each sampler's subshell and the ssh, kubectl or jq
+# that it waits on, which would go on writing to OUT.
+stop_samplers() {
+  local p
+  for p in "${samplers[@]}"; do
+    pkill -P "$p" 2>/dev/null || true
+    kill "$p" 2>/dev/null || true
+  done
+  samplers=()
+}
+
 # finish stops the samplers and a call A still placed, removes QUIET if
 # this run set it, then keeps a run that stops early its logs and has it
 # judged. Once the calls have ended, only evidence can be missing, which
@@ -170,7 +181,7 @@ verdict() {
 finish() {
   local status=$? last
   last=$(tail -n 1 "$out/steps.txt")
-  [[ -z ${samplers[*]:-} ]] || kill "${samplers[@]}" 2>/dev/null || true
+  stop_samplers
   if [[ -n ${call_a:-} ]]; then
     kill -- -"$call_a" 2>/dev/null || true
     wait "$call_a" || true
@@ -235,14 +246,15 @@ record=$(k get endpointownerships -o json | jq -r --arg b "$block1" '.items[] | 
 set1=$(k get endpointownership "$record" -o json | jq -r --arg b "$block1" '.spec.blocks[] | select(.name == $b) | .kamailioSetID')
 
 log "the samplers and call A"
+# The samplers do not hold the lab's lock, so none can keep it after the run.
 # k's request timeout would end the watch.
-kubectl --kubeconfig "$kc" get endpointownerships --watch --output-watch-events -o json |
-  jq -c --unbuffered '{at: now, event: .}' >"$out/eo-watch.jsonl" &
+(kubectl --kubeconfig "$kc" get endpointownerships --watch --output-watch-events -o json |
+  jq -c --unbuffered '{at: now, event: .}') >"$out/eo-watch.jsonl" 9>&- &
 samplers+=("$!")
-(while :; do sample >>"$out/samples.jsonl" || true; sleep 0.5; done) &
+(while :; do sample >>"$out/samples.jsonl" || true; sleep 0.5; done) 9>&- &
 samplers+=("$!")
 on "$a" "for _ in \$(seq 400); do echo \"\$(date +%s%N) \$(sudo nft list counter inet dravoip media-$block1 | grep -o 'packets [0-9]*')\"; sleep 1; done" \
-  >"$out/counts.txt" &
+  >"$out/counts.txt" 9>&- &
 samplers+=("$!")
 # Call A's g2_call and g0run get a process group of their own, which
 # finish stops.
@@ -279,8 +291,7 @@ log "the end of call A"
 wait "$call_a" || true
 call_a=
 [[ $(cat "$out/call-a.exit") == 0 ]] || log "call A: g0run exited $(cat "$out/call-a.exit")"
-kill "${samplers[@]}" 2>/dev/null || true
-samplers=()
+stop_samplers
 
 # ua-a and ua-b place the new calls: the lab's g0run lab m01 places no
 # other pair beside a call, so they come after call A.
