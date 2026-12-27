@@ -35,6 +35,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/locks"
 	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/state"
+	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
 // UnprepareResourceClaims releases each claim on its own: a claim that
@@ -226,7 +227,11 @@ type podGone struct {
 // that stays held for PodGoneTime after its ResourceClaim is gone or no
 // longer reserved for the block's Pod: kubelet has not called Unprepare.
 // The node cannot read Pods; the claims of its namespaces name their Pods.
+// The baseline build has no claims and releases such a block itself.
 func (n *Node) reportPodsGone(ctx context.Context, kube kubernetes.Interface) error {
+	if endpoint.BuildAuthority != endpoint.AuthorityDRA {
+		return nil
+	}
 	now := n.Boottime()
 	if n.listed != 0 && time.Duration(now-n.listed) < podsGoneEvery {
 		return nil

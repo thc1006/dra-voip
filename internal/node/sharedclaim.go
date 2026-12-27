@@ -22,47 +22,14 @@ import (
 	"context"
 	"log/slog"
 	"slices"
-	"sync"
 
 	resourceapi "k8s.io/api/resource/v1"
-	resourceinformers "k8s.io/client-go/informers/resource/v1"
-	"k8s.io/client-go/kubernetes"
-	"k8s.io/client-go/tools/cache"
 
 	"github.com/thc1006/dra-voip/internal/state"
 )
 
 // sharable are the states a second consumer of a held claim quarantines (design L709).
 var sharable = []string{"Prepared", "Starting", "Serving", "Draining", "Cleaning", "Cooling"}
-
-// watchClaims watches the ResourceClaims of n's namespaces until ctx ends,
-// checking each claim on every change and every period. It returns a
-// wait for the watches to stop.
-func (n *Node) watchClaims(ctx context.Context, kube kubernetes.Interface) (func(), error) {
-	check := func(obj any) {
-		c, ok := obj.(*resourceapi.ResourceClaim)
-		if !ok {
-			return
-		}
-		if err := n.quarantineShared(ctx, c); err != nil {
-			slog.Warn("shared claim not quarantined", "claim", c.UID, "err", err)
-		}
-	}
-	h := cache.ResourceEventHandlerFuncs{AddFunc: check, UpdateFunc: func(_, obj any) { check(obj) }}
-	var informers []cache.SharedIndexInformer
-	for _, ns := range n.Namespaces {
-		inf := resourceinformers.NewResourceClaimInformer(kube, ns, period, cache.Indexers{})
-		if _, err := inf.AddEventHandler(h); err != nil {
-			return nil, err
-		}
-		informers = append(informers, inf)
-	}
-	var wg sync.WaitGroup
-	for _, inf := range informers {
-		wg.Go(func() { inf.RunWithContext(ctx) })
-	}
-	return wg.Wait, nil
-}
 
 // quarantineShared quarantines the block c holds once c is reserved for
 // more than one consumer. The kubelet prepares a claim once per node, so

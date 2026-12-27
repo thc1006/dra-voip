@@ -404,11 +404,11 @@ func Run(ctx context.Context, n *Node, cfg Config) (err error) {
 		case <-w:
 		}
 	}
-	stopped, err := n.watchClaims(ctx, cfg.Kube)
+	stopped, err := n.watchGrants(ctx, cfg.Kube)
 	if err != nil {
 		return err
 	}
-	// A claim's check writes to state.db.
+	// What it does for a claim or a Pod writes to state.db.
 	defer stopped()
 	// Periodic ends only when ctx does.
 	_ = n.Reconcile.Periodic(ctx, period, round)
