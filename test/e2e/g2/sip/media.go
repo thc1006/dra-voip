@@ -154,9 +154,10 @@ type Way struct {
 // Gaps judges the gaps of more than MaxGap in what the relay sent from
 // from to to, and in in, the receiving UA's log, from from to end, where
 // the log ends. Each counts: a late read can shorten the relay's gap in
-// the log. The time of a planned hold is not judged.
+// the log. The time of a planned hold is not judged, only the way of the
+// SDP that ends it.
 func (w Way) Gaps(in []Packet, from, end, to time.Time) (fails, voids []string) {
-	w.held = w.holds(to)
+	w.held, fails, voids = w.holds(to)
 	known := w.Up.IsValid() && w.Down.IsValid()
 	if !known {
 		voids = append(voids, "the relay's address is not known")
@@ -184,12 +185,14 @@ func (w Way) Gaps(in []Packet, from, end, to time.Time) (fails, voids []string) 
 func sdpID(m sipmsg.Message) string { return fmt.Sprint(m.Status, m.CSeqNum, m.CSeqMethod) }
 
 // holds returns the planned holds of the sender before to: from when it
-// got the SDP that asked for one to when the peer first sent one that did
-// not, the resume. A hold with an SDP that the capture does not show
-// whole, or that changed on its way, is left out. A message that came
-// again does not count.
-func (w Way) holds(to time.Time) (hs []gap) {
-	var from time.Time
+// got the SDP that asked for one to its resume, the first SDP of the peer
+// that did not. A resume that the sender did not accept does not end one,
+// which then lasts until the sender sends again or accepts the next, or to
+// to. fails and voids are of the way of each resume to the sender. A hold
+// with an SDP that the capture does not show whole, or that changed on its
+// way, is left out. A message that came again does not count.
+func (w Way) holds(to time.Time) (hs []gap, fails, voids []string) {
+	var from, asked time.Time // asked: when the peer sent a resume that the sender did not accept
 	came := map[bool]map[string]bool{true: {}, false: {}}
 	for _, u := range w.Bridge {
 		peer := u.Src == w.PeerSIP
@@ -197,7 +200,7 @@ func (w Way) holds(to time.Time) (hs []gap) {
 			continue
 		}
 		m, err := sipmsg.Parse(u.Payload)
-		if err != nil || m.CallID != w.Call || !hasSDP(m) || w.refused(m) {
+		if err != nil || m.CallID != w.Call || !hasSDP(m) || w.final(m) >= 300 {
 			continue
 		}
 		k := sdpID(m)
@@ -205,19 +208,120 @@ func (w Way) holds(to time.Time) (hs []gap) {
 			continue
 		}
 		came[peer][k] = true
+		if again := w.sends(asked, u.At); !asked.IsZero() && again.Before(u.At) {
+			hs, from, asked = append(hs, gap{from, again}), time.Time{}, time.Time{}
+		}
 		got, stop, err := media(m)
 		switch {
 		case from.IsZero():
-			if !peer && stop && w.planned(m) && w.unchanged(m, got, u.At) {
+			if !peer && stop && w.took(m) && w.planned(m) && w.unchanged(m, got, u.At) {
 				from = u.At
 			}
 		case peer && err == nil && !stop:
-			hs, from = append(hs, gap{from, u.At}), time.Time{}
-		case !peer && !stop || !w.unchanged(m, got, u.At):
-			from = time.Time{}
+			end, fail, void := w.resumed(m, got, u.At)
+			fails, voids = append(fails, fail...), append(voids, void...)
+			if asked = u.At; !end.IsZero() {
+				hs, from, asked = append(hs, gap{from, end}), time.Time{}, time.Time{}
+			}
+		case !peer && err == nil && !stop:
+			fail, void := w.unsent(m, got, u.At)
+			fails, voids = append(fails, fail...), append(voids, void...)
+			if w.took(m) {
+				from, asked = time.Time{}, time.Time{}
+			}
+		case w.took(m) && !w.unchanged(m, got, u.At):
+			from, asked = time.Time{}, time.Time{}
 		}
 	}
-	return hs
+	if !asked.IsZero() {
+		hs = append(hs, gap{from, w.sends(asked, to)})
+	}
+	return hs, fails, voids
+}
+
+// sends returns when the sender first sent media between from and to, or
+// to if it did not.
+func (w Way) sends(from, to time.Time) time.Time {
+	for _, p := range w.packets(w.Up) {
+		if p.At.After(from) && p.At.Before(to) {
+			return p.At
+		}
+	}
+	return to
+}
+
+// unsent judges m, which let the sender send again in a hold with the
+// direction got, though the peer sent no such SDP in that time.
+func (w Way) unsent(m sipmsg.Message, got string, at time.Time) (fails, voids []string) {
+	why := fmt.Sprintf("%s got a resume with %s at %s, and ", w.Sender, got, at.Format("15:04:05.000"))
+	p, ok := w.seen(m, m.Status, at, func(u capture.UDP) bool { return u.Src == w.PeerSIP })
+	sent, _, err := media(p)
+	switch {
+	case !ok:
+		return nil, []string{why + "the capture lacks it as " + w.Peer + " sent it"}
+	case err != nil:
+		return nil, []string{why + "it cannot be read as " + w.Peer + " sent it"}
+	case sent == got: // before the hold
+		return nil, nil
+	}
+	return []string{why + w.Peer + " sent it with " + sent}, nil
+}
+
+// resumed judges the way of the resume m to the sender. The peer sent it
+// at at with the direction sent, and it must arrive so within MaxGap. end
+// is when the hold ended: at, when m arrived if that took longer, or zero
+// if the sender did not accept m.
+func (w Way) resumed(m sipmsg.Message, sent string, at time.Time) (end time.Time, fails, voids []string) {
+	if w.took(m) {
+		end = at
+	}
+	const clock = "15:04:05.000"
+	why := fmt.Sprintf("%s sent %s a resume with %s at %s", w.Peer, w.Sender, sent, at.Format(clock))
+	for _, u := range w.Bridge {
+		if u.Dst != w.SIP {
+			continue
+		}
+		g, err := sipmsg.Parse(u.Payload)
+		if err != nil || g.CallID != w.Call || sdpID(g) != sdpID(m) {
+			continue
+		}
+		got, _, err := media(g)
+		switch late := u.At.Sub(at); {
+		case err != nil:
+			return end, nil, []string{fmt.Sprintf("%s, and what %s got at %s cannot be read: %v", why, w.Sender, u.At.Format(clock), err)}
+		case got != sent:
+			return end, []string{fmt.Sprintf("%s, and %s got it with %s", why, w.Sender, got)}, nil
+		case end.IsZero():
+			return end, nil, []string{fmt.Sprintf("%s, and %s got it at %s but the capture has no answer to it", why, w.Sender, u.At.Format(clock))}
+		case late > MaxGap:
+			return u.At, nil, []string{fmt.Sprintf("%s, and %s got it at %s, %v later", why, w.Sender, u.At.Format(clock), late)}
+		}
+		return end, nil, nil
+	}
+	if m.IsRequest && !end.IsZero() {
+		return end, nil, []string{why + ", which " + w.Sender + " answered, but the capture lacks it as " + w.Sender + " got it"}
+	}
+	if u := w.unread(func(u capture.UDP) bool { return u.Dst == w.SIP && !u.At.Before(at) }); u != "" {
+		return end, nil, []string{why + ", and " + w.Sender + " got " + u}
+	}
+	if w.Lost != "" {
+		return end, nil, []string{why + ", which did not reach it, but " + w.Lost}
+	}
+	return end, []string{why + ", which did not reach it"}, nil
+}
+
+// unread names the first message that side holds for and that cannot be
+// read, or returns "".
+func (w Way) unread(side func(capture.UDP) bool) string {
+	for _, u := range w.Bridge {
+		if !side(u) {
+			continue
+		}
+		if _, err := sipmsg.Parse(u.Payload); err != nil && !errors.Is(err, sipmsg.ErrKeepAlive) {
+			return fmt.Sprintf("a message at %s that cannot be read: %v", u.At.Format("15:04:05.000"), err)
+		}
+	}
+	return ""
 }
 
 // planned reports whether m, which the sender got, is a planned INVITE of
@@ -359,7 +463,7 @@ func (w Way) told(p gap) (told, note string) {
 			note = fmt.Sprintf(", and the message it got at %s cannot be read: %v", at, err)
 			continue
 		}
-		if m.CallID != w.Call || !hasSDP(m) && !accepts(m) || w.refused(m) {
+		if m.CallID != w.Call || !hasSDP(m) && !accepts(m) || w.final(m) >= 300 {
 			continue
 		}
 		if !u.At.After(p.from) {
@@ -437,16 +541,24 @@ func (w Way) offer(m sipmsg.Message, at time.Time) (sent, reached string) {
 	return sent, reached
 }
 
-// refused reports whether the sender refused request m.
-func (w Way) refused(m sipmsg.Message) bool {
-	return m.IsRequest && slices.ContainsFunc(w.Bridge, func(u capture.UDP) bool {
-		if u.Src != w.SIP {
-			return false
+// final returns the status of the sender's final response to request m, or
+// 0 if m is no request or the capture has no such response.
+func (w Way) final(m sipmsg.Message) int {
+	for _, u := range w.Bridge {
+		if !m.IsRequest || u.Src != w.SIP {
+			continue
 		}
 		a, err := sipmsg.Parse(u.Payload)
-		return err == nil && a.CallID == w.Call && a.Status >= 300 && a.CSeqNum == m.CSeqNum && a.CSeqMethod == m.CSeqMethod
-	})
+		if err == nil && a.CallID == w.Call && a.Status >= 200 && a.CSeqNum == m.CSeqNum && a.CSeqMethod == m.CSeqMethod {
+			return a.Status
+		}
+	}
+	return 0
 }
+
+// took reports whether the sender follows m: a response, or a request that
+// it accepted.
+func (w Way) took(m sipmsg.Message) bool { return !m.IsRequest || w.final(m)/100 == 2 }
 
 // media returns what m says of the direction of its sender's audio, and
 // whether that asks the UA that gets it to send nothing.

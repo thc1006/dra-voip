@@ -223,6 +223,14 @@ func TestMedia(t *testing.T) {
 		changed  = ", as ua-b's INVITE with a=sendrecv reached ua-a with a=recvonly, and the 200 to it at 04:00:02.350 has a=sendonly"
 	)
 	const asks = ", as ua-a asked: its INVITE that ua-b got at 04:00:02.350 has a=inactive"
+	const (
+		noWAV        = "ua-b/relay-1/ua-a: ua-a/out/recv.wav: missing"
+		resumeAt     = "ua-b/relay-1/ua-a: ua-a sent ua-b a resume with a=sendrecv at 04:00:02.690"
+		lostFragment = "the bridge capture has 1 fragments not put together"
+		relayStops   = "ua-b/relay-1/ua-a: in the bridge capture, no packet for 420ms from 04:00:02.701; ua-b/relay-1/ua-a: no packet for 420ms from 04:00:02.705"
+		unanswered   = resumeAt + ", and ua-b got it at 04:00:02.690 but the capture has no answer to it"
+		tookLong     = "ua-b/relay-1/ua-a: ua-a sent ua-b a resume with a=sendrecv at 04:00:02.370, and ua-b got it at 04:00:02.690, 320ms later"
+	)
 	noted := func(note string) string {
 		return strings.ReplaceAll(ownStop, "from 04:00:02.360", "from 04:00:02.360"+note)
 	}
@@ -248,15 +256,16 @@ func TestMedia(t *testing.T) {
 		}
 	}
 	// heldB is stopB with a planned hold of ua-a with a=inactive that ua-b
-	// got with got from ms after t0, and its resume from resume.
+	// got with got from ms after t0, and its resume from resume. ua-b's 200
+	// to the resume and to the hold come before them.
 	heldB := func(ms, resume int, got string) func(*Run, *call) {
 		return func(r *Run, c *call) {
 			stopB(r, c)
 			c.Holds = []uint32{2}
 			hold := sdpToB(r, c, t0.Add(time.Duration(ms)*time.Millisecond), "a=sendrecv", "a=inactive")
-			r.Bridge = append(r.Bridge, fromA(r, hold, "", ""), hold)
-			r.Bridge[len(r.Bridge)-1].Payload = []byte(strings.Replace(string(hold.Payload), "a=inactive", got, 1))
 			next := sdpToB(r, c, t0.Add(time.Duration(resume)*time.Millisecond), "CSeq: 2 ", "CSeq: 4 ")
+			r.Bridge = append(r.Bridge, answerOf(next, "200 OK", "2 INVITE"), answerOf(hold, "200 OK", "2 INVITE"), fromA(r, hold, "", ""), hold)
+			r.Bridge[len(r.Bridge)-1].Payload = []byte(strings.Replace(string(hold.Payload), "a=inactive", got, 1))
 			r.Bridge = append(r.Bridge, fromA(r, next, "", ""), next)
 		}
 	}
@@ -266,6 +275,30 @@ func TestMedia(t *testing.T) {
 		r.Bridge = slices.DeleteFunc(r.Bridge, func(u capture.UDP) bool { return u.Dst == c.Legs.Caller.RTP && in(u.At) })
 		r.A.In = slices.DeleteFunc(r.A.In, func(p Packet) bool { return in(p.At) })
 		r.A.WAV, r.Unread = nil, map[string]string{"ua-a/out/recv.wav": "missing"}
+	}
+	// lateB is heldB with a resume that took 320 ms.
+	lateB := func(r *Run, c *call) {
+		heldB(2350, 2690, "a=inactive")(r, c)
+		r.Bridge[len(r.Bridge)-2].At = t0.Add(2370 * time.Millisecond)
+	}
+	// quietB has ua-b, and so the relay, send nothing from from to to.
+	quietB := func(r *Run, c *call, from, to time.Time) {
+		drop(r, c, from, to)
+		in := func(at time.Time) bool { return at.After(from) && at.Before(to) }
+		r.Bridge = slices.DeleteFunc(r.Bridge, func(u capture.UDP) bool { return u.Dst == c.Legs.RelayForCallee.RTP && in(u.At) })
+		r.B.Out = slices.DeleteFunc(r.B.Out, func(p Packet) bool { return in(p.At) })
+	}
+	// neverB is heldB, but ua-b sends nothing after the resume either.
+	neverB := func(r *Run, c *call) {
+		heldB(2350, 2690, "a=inactive")(r, c)
+		quietB(r, c, t0.Add(2690*time.Millisecond), t0.Add(time.Hour))
+	}
+	// noAnswer is heldB without ua-b's 200 to the resume, and the relay
+	// stops after ua-b sent again.
+	noAnswer := func(r *Run, c *call) {
+		heldB(2350, 2690, "a=inactive")(r, c)
+		r.Bridge = slices.Delete(r.Bridge, len(r.Bridge)-6, len(r.Bridge)-5)
+		drop(r, c, t0.Add(2710*time.Millisecond), t0.Add(3110*time.Millisecond))
 	}
 	// offerB is stopB with a re-INVITE of ua-b with a=sendrecv, which
 	// reached ua-a with got, and ua-a's 200 with a=sendonly. ua-b sent it
@@ -514,14 +547,52 @@ func TestMedia(t *testing.T) {
 		{"a planned hold whose resume took 330 ms to ua-b", func(r *Run, c *call) {
 			heldB(2350, 2690, "a=inactive")(r, c)
 			r.Bridge[len(r.Bridge)-2].At = t0.Add(2360 * time.Millisecond)
-		}, "", ownStop, ""},
+		}, "", "ua-b/relay-1/ua-a: ua-a sent ua-b a resume with a=sendrecv at 04:00:02.360, and ua-b got it at 04:00:02.690, 330ms later", ""},
+		{"the same, and the relay did not send ua-b's last packet before the hold", func(r *Run, c *call) {
+			lateB(r, c)
+			drop(r, c, t0.Add(2360*time.Millisecond), t0.Add(2370*time.Millisecond))
+		}, "", noWAV + "; " + tookLong, ""},
+		{"the relay stops after a resume that took 320 ms", func(r *Run, c *call) {
+			lateB(r, c)
+			drop(r, c, t0.Add(2690*time.Millisecond), t0.Add(3010*time.Millisecond))
+		}, "ua-b/relay-1/ua-a: in the bridge capture, no packet for 331ms from 04:00:02.690; ua-b/relay-1/ua-a: no packet for 335ms from 04:00:02.690", noWAV + "; " + tookLong, ""},
+		{"ua-b did not answer the resume and sent nothing again", func(r *Run, c *call) {
+			neverB(r, c)
+			r.Bridge = slices.Delete(r.Bridge, len(r.Bridge)-6, len(r.Bridge)-5)
+		}, "", noWAV + "; " + unanswered, ""},
+		{"the capture has no answer to the resume, and the relay stops", noAnswer, relayStops, noWAV + "; " + unanswered, ""},
+		{"the same in a capture with a lost frame", func(r *Run, c *call) {
+			noAnswer(r, c)
+			r.BridgeStats.FragmentsDropped = 1
+		}, "ua-b/relay-1/ua-a: no packet for 420ms from 04:00:02.705", "ua-a/relay-1/ua-b: " + lostFragment + "; " + noWAV + "; " + unanswered + "; ua-b/relay-1/ua-a: in the bridge capture, no packet for 420ms from 04:00:02.701, but " + lostFragment + "; ua-b/relay-1/ua-a: " + lostFragment, ""},
+		{"the same, and a second resume that ua-b accepted", func(r *Run, c *call) {
+			noAnswer(r, c)
+			next := sdpToB(r, c, t0.Add(3500*time.Millisecond), "CSeq: 2 ", "CSeq: 5 ")
+			r.Bridge = append(r.Bridge, answerOf(next, "200 OK", "2 INVITE"), fromA(r, next, "", ""), next)
+		}, relayStops, noWAV + "; " + unanswered, ""},
+		{"the same, and a second planned hold", func(r *Run, c *call) {
+			noAnswer(r, c)
+			c.Holds = []uint32{2, 6}
+			from, to := t0.Add(3500*time.Millisecond), t0.Add(4100*time.Millisecond)
+			quietB(r, c, from, to)
+			hold, next := sdpToB(r, c, from, "a=sendrecv", "a=inactive"), sdpToB(r, c, to, "CSeq: 2 ", "CSeq: 7 ")
+			hold.Payload = bytes.Replace(hold.Payload, []byte("CSeq: 2 "), []byte("CSeq: 6 "), 1)
+			r.Bridge = append(r.Bridge, answerOf(hold, "200 OK", "6 INVITE"), answerOf(next, "200 OK", "7 INVITE"), fromA(r, hold, "", ""), hold, fromA(r, next, "", ""), next)
+		}, relayStops, noWAV + "; " + unanswered, ""},
+		{"ua-b got a resume that is no SIP and sent nothing again", func(r *Run, c *call) {
+			neverB(r, c)
+			r.Bridge = slices.Delete(r.Bridge, len(r.Bridge)-6, len(r.Bridge)-5)
+			got := &r.Bridge[len(r.Bridge)-1]
+			got.Payload = bytes.Replace(got.Payload, []byte("Call-ID: "), []byte("Call-ID: x\r\nCall-ID: "), 1)
+		}, "", noWAV + "; " + resumeAt + ", and ua-b got a message at 04:00:02.690 that cannot be read: sip: repeated Call-ID header", ""},
+		{"ua-b accepted the resume and sent nothing again", neverB, "ua-b/relay-1/ua-a: in the bridge capture, no packet for 2.31s from 04:00:02.690; ua-b/relay-1/ua-a: no packet for 2.31s from 04:00:02.690", noWAV, ""},
 		{"a planned hold whose first resume changed on its way", func(r *Run, c *call) {
 			heldB(2350, 2690, "a=inactive")(r, c)
 			first := sdpToB(r, c, t0.Add(2356*time.Millisecond), "CSeq: 2 ", "CSeq: 3 ")
 			got := first
 			got.Payload = bytes.Replace(first.Payload, []byte("a=sendrecv"), []byte("a=inactive"), 1)
-			r.Bridge = slices.Insert(r.Bridge, len(r.Bridge)-2, fromA(r, first, "", ""), got)
-		}, asked("04:00:02.356", "a=inactive"), "", ""},
+			r.Bridge = slices.Insert(r.Bridge, len(r.Bridge)-2, answerOf(first, "200 OK", "2 INVITE"), fromA(r, first, "", ""), got)
+		}, "ua-b/relay-1/ua-a: ua-a sent ua-b a resume with a=sendrecv at 04:00:02.356, and ua-b got it with a=inactive; " + asked("04:00:02.356", "a=inactive"), "", ""},
 		{"a planned hold that changed on its way", heldB(2350, 2690, "a=sendonly"), "", noted(asks), ""},
 		{"a planned hold among other messages to ua-b", func(r *Run, c *call) {
 			heldB(2350, 2690, "a=inactive")(r, c)
@@ -536,11 +607,12 @@ func TestMedia(t *testing.T) {
 		{"a planned hold before the judged time", heldB(-9000, -8000, "a=inactive"), "", ownStop, ""},
 		{"a planned hold that ua-b refused", func(r *Run, c *call) {
 			heldB(2350, 2690, "a=inactive")(r, c)
+			r.Bridge = slices.Delete(r.Bridge, len(r.Bridge)-5, len(r.Bridge)-4)
 			r.Bridge = append(r.Bridge, answerOf(r.Bridge[len(r.Bridge)-3], "488 Not Acceptable Here", "2 INVITE"))
 		}, "", ownStop, ""},
 		{"a hold by an UPDATE with the planned number", func(r *Run, c *call) {
 			heldB(2350, 2690, "a=inactive")(r, c)
-			for i := len(r.Bridge) - 4; i < len(r.Bridge)-2; i++ {
+			for i := len(r.Bridge) - 5; i < len(r.Bridge)-2; i++ {
 				r.Bridge[i].Payload = []byte(strings.ReplaceAll(string(r.Bridge[i].Payload), "INVITE", "UPDATE"))
 			}
 		}, "", noted(strings.ReplaceAll(asks, "INVITE", "UPDATE")), ""},

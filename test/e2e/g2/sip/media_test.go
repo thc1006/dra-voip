@@ -429,7 +429,7 @@ func TestHolds(t *testing.T) {
 		}
 		return []capture.UDP{{At: at, Src: src, Dst: proxy, Payload: text(sent)}, {At: at, Src: proxy, Dst: dst, Payload: text(got)}}
 	}
-	const invite, ok = "INVITE sip:ua SIP/2.0", "SIP/2.0 200 OK"
+	const invite, ok, busy = "INVITE sip:ua SIP/2.0", "SIP/2.0 200 OK", "SIP/2.0 491 Request Pending"
 	ask := func(ms, cseq int, dir string) []capture.UDP { return msg(ms, a, b, invite, cseq, dir, dir) }
 	answer := func(ms, cseq int, dir string) []capture.UDP { return msg(ms, b, a, ok, cseq, dir, dir) }
 	// late has the message b arrive d ms after it was sent.
@@ -442,49 +442,85 @@ func TestHolds(t *testing.T) {
 	bad := ask(900, 3, "sendrecv")
 	bad[1].Payload = bytes.Replace(bad[1].Payload, []byte("IN IP4"), []byte("IN IP6"), 1)
 	badSent := capture.UDP{At: bad[0].At, Src: a, Dst: proxy, Payload: bad[1].Payload}
-	other := msg(905, a, b, invite, 3, "sendrecv", "inactive")[1:]
+	plain := answer(905, 3, "sendrecv")[0]
+	plain.Payload = bytes.Replace(plain.Payload, []byte("application/sdp"), []byte("text/plain"), 1)
+	other := msg(895, a, b, invite, 3, "sendrecv", "inactive")[1:]
 	other[0].Payload = bytes.Replace(other[0].Payload, []byte("Call-ID: c"), []byte("Call-ID: d"), 1)
+	garbled := bytes.Replace(resume[1].Payload, []byte("Call-ID: c"), []byte("Call-ID: c\r\nCall-ID: c"), 1)
+	altered := msg(500, a, b, invite, 3, "inactive", "sendrecv")
+	keepalive := capture.UDP{At: resume[1].At, Src: proxy, Dst: b, Payload: []byte("\r\n\r\n")}
+	const sent = "ua-a sent ua-b a resume with a=sendrecv at 04:00:00."
+	const wrong = "ua-b got a resume with a=sendrecv at 04:00:00.500, and ua-a sent it with a=inactive"
+	const unread = "a message at 04:00:00.900 that cannot be read: sip: repeated Call-ID header"
 	for _, c := range []struct {
-		name   string
-		bridge [][]capture.UDP
-		a, b   string // the holds of each UA
+		name        string
+		bridge      [][]capture.UDP
+		a, b        string // the holds of each UA
+		fails, void string // of both UAs
 	}{
-		{"a hold", [][]capture.UDP{hold, held, resume, resumed}, "110-910", "100-900"},
-		{"its messages came again", [][]capture.UDP{hold, held, ask(600, 2, "inactive"), answer(610, 2, "inactive"), resume, resumed}, "110-910", "100-900"},
+		{"a hold", [][]capture.UDP{hold, held, resume, resumed}, "110-910", "100-900", "", ""},
+		{"its messages came again", [][]capture.UDP{hold, held, ask(600, 2, "inactive"), answer(610, 2, "inactive"), resume, resumed}, "110-910", "100-900", "", ""},
 		{"they came again after the resume", [][]capture.UDP{hold, held, resume, resumed, ask(950, 2, "inactive"), answer(960, 2, "inactive"), ask(1900, 4, "sendrecv"), answer(1910, 4, "sendrecv")},
-			"110-910", "100-900"},
-		{"two messages asked for the hold", [][]capture.UDP{hold, held, ask(500, 5, "inactive"), answer(510, 5, "inactive"), resume, resumed}, "110-910", "100-900"},
-		{"a hold that is not planned", [][]capture.UDP{ask(100, 7, "inactive"), answer(110, 7, "inactive"), resume, resumed}, "", ""},
-		{"no resume", [][]capture.UDP{hold, held}, "", ""},
-		{"a resume after the judged time", [][]capture.UDP{hold, held, ask(5000, 3, "sendrecv"), answer(5010, 3, "sendrecv")}, "", ""},
-		{"the planned INVITE asked for no hold", [][]capture.UDP{ask(100, 2, "sendrecv"), answer(110, 2, "sendrecv"), resume, resumed}, "", ""},
-		{"the offer changed on its way", [][]capture.UDP{msg(100, a, b, invite, 2, "sendonly", "inactive"), held, resume, resumed}, "", ""},
-		{"the answer changed on its way", [][]capture.UDP{hold, msg(110, b, a, ok, 2, "recvonly", "inactive"), resume, resumed}, "", "100-900"},
-		{"the hold took 200 ms to arrive", [][]capture.UDP{late(ask(100, 2, "inactive"), 200), answer(310, 2, "inactive"), resume, resumed}, "310-910", "300-900"},
-		{"the capture lacks the hold as it was sent", [][]capture.UDP{hold[1:], held, resume, resumed}, "", ""},
-		{"the capture lacks the offer", [][]capture.UDP{held, resume, resumed}, "", ""},
+			"110-910", "100-900", "", ""},
+		{"two messages asked for the hold", [][]capture.UDP{hold, held, ask(500, 5, "inactive"), answer(510, 5, "inactive"), resume, resumed}, "110-910", "100-900", "", ""},
+		{"ua-a refused an INVITE of ua-b with that number", [][]capture.UDP{msg(50, a, b, busy, 2, "inactive", "inactive"), hold, held, resume, resumed}, "110-910", "100-900", "", ""},
+		{"a hold that ua-b did not answer", [][]capture.UDP{hold, resume, resumed}, "", "", "", ""},
+		{"ua-b refused the first resume", [][]capture.UDP{hold, held, ask(500, 3, "sendrecv"), msg(510, b, a, busy, 3, "sendrecv", "sendrecv"), ask(900, 4, "sendrecv"), answer(910, 4, "sendrecv")},
+			"110-910", "100-900", "", ""},
+		{"ua-b did not answer the resume", [][]capture.UDP{hold, held, resume}, "", "100-3000", "", sent + "900, and ua-b got it at 04:00:00.900 but the capture has no answer to it"},
+		{"ua-b answered only the second resume, and a second hold has none", [][]capture.UDP{hold, held, ask(500, 3, "sendrecv"), ask(900, 4, "sendrecv"), answer(910, 4, "sendrecv"), ask(1000, 5, "inactive"), answer(1010, 5, "inactive")},
+			"110-910", "100-900", "", sent + "500, and ua-b got it at 04:00:00.500 but the capture has no answer to it"},
+		{"a hold that is not planned", [][]capture.UDP{ask(100, 7, "inactive"), answer(110, 7, "inactive"), resume, resumed}, "", "", "", ""},
+		{"no resume", [][]capture.UDP{hold, held}, "", "", "", ""},
+		{"a resume after the judged time", [][]capture.UDP{hold, held, ask(5000, 3, "sendrecv"), answer(5010, 3, "sendrecv")}, "", "", "", ""},
+		{"the planned INVITE asked for no hold", [][]capture.UDP{ask(100, 2, "sendrecv"), answer(110, 2, "sendrecv"), resume, resumed}, "", "", "", ""},
+		{"the offer changed on its way", [][]capture.UDP{msg(100, a, b, invite, 2, "sendonly", "inactive"), held, resume, resumed}, "", "", "", ""},
+		{"the answer changed on its way", [][]capture.UDP{hold, msg(110, b, a, ok, 2, "recvonly", "inactive"), resume, resumed}, "", "100-900", "", ""},
+		{"the hold took 200 ms to arrive", [][]capture.UDP{late(ask(100, 2, "inactive"), 200), answer(310, 2, "inactive"), resume, resumed}, "310-910", "300-900", "", ""},
+		{"the capture lacks the hold as it was sent", [][]capture.UDP{hold[1:], held, resume, resumed}, "", "", "", ""},
+		{"the capture lacks the offer", [][]capture.UDP{held, resume, resumed}, "", "", "", ""},
 		{"ua-b's own hold with that number", [][]capture.UDP{msg(100, b, a, invite, 2, "inactive", "inactive"), msg(110, a, b, ok, 2, "inactive", "inactive"),
-			msg(900, b, a, invite, 3, "sendrecv", "sendrecv"), msg(910, a, b, ok, 3, "sendrecv", "sendrecv")}, "", ""},
-		{"a resume that took 300 ms", [][]capture.UDP{hold, held, late(ask(900, 3, "sendrecv"), 300), answer(1210, 3, "sendrecv")}, "110-1210", "100-900"},
-		{"a resume that took 301 ms", [][]capture.UDP{hold, held, late(ask(900, 3, "sendrecv"), 301), answer(1210, 3, "sendrecv")}, "110-1210", "100-900"},
-		{"a resume that did not arrive", [][]capture.UDP{hold, held, resume[:1]}, "", "100-900"},
+			msg(900, b, a, invite, 3, "sendrecv", "sendrecv"), msg(910, a, b, ok, 3, "sendrecv", "sendrecv")}, "", "", "", ""},
+		{"a resume that took 300 ms", [][]capture.UDP{hold, held, late(ask(900, 3, "sendrecv"), 300), answer(1210, 3, "sendrecv")}, "110-1210", "100-900", "", ""},
+		{"a resume that took 301 ms", [][]capture.UDP{hold, held, late(ask(900, 3, "sendrecv"), 301), answer(1210, 3, "sendrecv")}, "110-1210", "100-1201", "",
+			sent + "900, and ua-b got it at 04:00:01.201, 301ms later"},
+		{"a resume that did not arrive", [][]capture.UDP{hold, held, resume[:1]}, "", "100-3000", sent + "900, which did not reach it", ""},
+		{"a resume that ua-b answered, but the capture lacks as it arrived", [][]capture.UDP{hold, held, resume[:1], resumed, ask(950, 4, "sendrecv"), answer(960, 4, "sendrecv")}, "110-910", "100-900", "",
+			sent + "900, which ua-b answered, but the capture lacks it as ua-b got it"},
+		{"ua-b did not answer the resume, then the hold is not whole", [][]capture.UDP{hold, held, ask(500, 7, "sendrecv"), {{At: bad[1].At, Dst: b, Payload: bad[1].Payload}, plain}}, "", "", "",
+			sent + "500, and ua-b got it at 04:00:00.500 but the capture has no answer to it"},
+		{"the same, and a second hold without a resume", [][]capture.UDP{hold, held, ask(500, 7, "sendrecv"), {{At: bad[1].At, Dst: b, Payload: bad[1].Payload}, plain}, ask(1000, 5, "inactive"), answer(1010, 5, "inactive")}, "", "", "",
+			sent + "500, and ua-b got it at 04:00:00.500 but the capture has no answer to it"},
+		{"a resume that arrived as no SIP", [][]capture.UDP{hold, held, resume[:1], {{At: resume[1].At, Src: proxy, Dst: b, Payload: garbled}}}, "", "100-3000", "", sent + "900, and ua-b got " + unread},
+		{"a resume that did not arrive, and others that do not count", [][]capture.UDP{{{At: hold[0].At, Dst: b, Payload: garbled}}, hold, held, resume[:1], {keepalive, {At: keepalive.At, Dst: a, Payload: garbled}}},
+			"", "100-3000", sent + "900, which did not reach it", ""},
+		{"ua-b's 200 to the resume did not arrive", [][]capture.UDP{hold, held, resume, resumed[:1]}, "110-910", "100-900", "ua-b sent ua-a a resume with a=sendrecv at 04:00:00.910, which did not reach it", ""},
 		{"a resume that did not arrive, and one that did", [][]capture.UDP{hold, held, ask(500, 3, "sendrecv")[:1], ask(900, 4, "sendrecv"), answer(910, 4, "sendrecv")},
-			"110-910", "100-500"},
+			"110-910", "100-900", sent + "500, which did not reach it", ""},
 		{"a resume that changed on its way, and one that did not", [][]capture.UDP{hold, held, msg(500, a, b, invite, 3, "sendrecv", "inactive"), answer(510, 3, "inactive"),
-			ask(900, 4, "sendrecv"), answer(910, 4, "sendrecv")}, "", "100-500"},
-		{"a resume that arrived unreadable", [][]capture.UDP{hold, held, bad, resumed}, "110-910", "100-900"},
-		{"an SDP in the hold that cannot be read", [][]capture.UDP{hold, held, {{At: bad[1].At, Dst: b, Payload: bad[1].Payload}}, ask(950, 4, "sendrecv"), answer(960, 4, "sendrecv")}, "110-960", ""},
-		{"a refresh of the hold that arrived as a resume", [][]capture.UDP{hold, held, msg(500, a, b, invite, 3, "inactive", "sendrecv"), ask(900, 4, "sendrecv"), answer(910, 4, "sendrecv")}, "110-910", ""},
-		{"a resume that was sent before the hold arrived", [][]capture.UDP{late(ask(100, 2, "inactive"), 200), late(ask(200, 3, "sendrecv"), 200)}, "", ""},
-		{"a resume of another call with that number", [][]capture.UDP{hold, held, other, resume, resumed}, "110-910", "100-900"},
-		{"a resume that was sent unreadable", [][]capture.UDP{hold, held, {badSent, resume[1]}, resumed}, "110-910", ""},
-		{"the capture lacks the resume as it was sent", [][]capture.UDP{hold, held, resume[1:], resumed}, "110-910", ""},
+			ask(900, 4, "sendrecv"), answer(910, 4, "sendrecv")}, "", "100-500", sent + "500, and ua-b got it with a=inactive", ""},
+		{"a resume that arrived unreadable", [][]capture.UDP{hold, held, bad, resumed}, "110-910", "100-900", "",
+			sent + `900, and what ua-b got at 04:00:00.900 cannot be read: sdp: unsupported address type "IP6", IPv4 only`},
+		{"an SDP in the hold that cannot be read", [][]capture.UDP{hold, held, {{At: bad[1].At, Dst: b, Payload: bad[1].Payload}, plain}, ask(950, 4, "sendrecv"), answer(960, 4, "sendrecv")}, "110-960", "", "", ""},
+		{"an SDP in the hold that cannot be read and that ua-b did not answer", [][]capture.UDP{hold, held, {{At: bad[1].At, Dst: b, Payload: bad[1].Payload}}, ask(950, 4, "sendrecv"), answer(960, 4, "sendrecv")}, "110-960", "100-950", "", ""},
+		{"a refresh of the hold that arrived as a resume and that ua-b did not answer", [][]capture.UDP{hold, held, altered, ask(900, 4, "sendrecv"), answer(910, 4, "sendrecv")}, "110-910", "100-900", wrong, ""},
+		{"a refresh of the hold that arrived as a resume", [][]capture.UDP{hold, held, altered, answer(510, 3, "inactive"), ask(900, 4, "sendrecv"), answer(910, 4, "sendrecv")}, "", "",
+			wrong, ""},
+		{"a resume that was sent before the hold arrived", [][]capture.UDP{late(ask(100, 2, "inactive"), 200), answer(310, 2, "inactive"), late(ask(200, 3, "sendrecv"), 200), answer(410, 3, "sendrecv")}, "310-410", "", "", ""},
+		{"a resume of another call with that number", [][]capture.UDP{hold, held, other, resume, resumed}, "110-910", "100-900", "", ""},
+		{"a resume that was sent unreadable", [][]capture.UDP{hold, held, {badSent, resume[1]}, resumed}, "110-910", "", "",
+			"ua-b got a resume with a=sendrecv at 04:00:00.900, and it cannot be read as ua-a sent it"},
+		{"the capture lacks the resume as it was sent", [][]capture.UDP{hold, held, resume[1:], resumed}, "110-910", "", "",
+			"ua-b got a resume with a=sendrecv at 04:00:00.900, and the capture lacks it as ua-a sent it"},
 	} {
+		var fails, voids []string
 		for _, w := range []Way{{Sender: "ua-a", Peer: "ua-b", SIP: a, PeerSIP: b}, {Sender: "ua-b", Peer: "ua-a", SIP: b, PeerSIP: a}} {
 			w.Call, w.Holds, w.Bridge = "c", []uint32{2, 5}, slices.Concat(c.bridge...)
 			slices.SortStableFunc(w.Bridge, func(x, y capture.UDP) int { return x.At.Compare(y.At) })
 			var got []string
-			for _, h := range w.holds(t0.Add(3 * time.Second)) {
+			hs, f, v := w.holds(t0.Add(3 * time.Second))
+			fails, voids = append(fails, f...), append(voids, v...)
+			for _, h := range hs {
 				got = append(got, fmt.Sprintf("%d-%d", h.from.Sub(t0).Milliseconds(), h.to.Sub(t0).Milliseconds()))
 			}
 			want := c.a
@@ -495,5 +531,16 @@ func TestHolds(t *testing.T) {
 				t.Errorf("%s: %s has the holds %q, want %q", c.name, w.Sender, got, want)
 			}
 		}
+		if got, void := strings.Join(fails, "; "), strings.Join(voids, "; "); got != c.fails || void != c.void {
+			t.Errorf("%s: got %q, void %q; want %q, void %q", c.name, got, void, c.fails, c.void)
+		}
+	}
+	lossy := Way{Sender: "ua-b", Peer: "ua-a", SIP: b, PeerSIP: a, Call: "c", Holds: []uint32{2}, Bridge: slices.Concat(hold, held, altered), Lost: "a frame is lost"}
+	if _, fails, voids := lossy.holds(t0.Add(3 * time.Second)); strings.Join(fails, "; ") != wrong || voids != nil {
+		t.Errorf("a refresh that arrived as a resume, in a capture with a lost frame: got %q, void %q; want %q", fails, voids, wrong)
+	}
+	lossy.Bridge = slices.Concat(hold, held, resume[:1])
+	if _, fails, voids := lossy.holds(t0.Add(3 * time.Second)); fails != nil || strings.Join(voids, "; ") != sent+"900, which did not reach it, but a frame is lost" {
+		t.Errorf("a resume that a capture with a lost frame lacks: got %q, void %q; want it void", fails, voids)
 	}
 }
