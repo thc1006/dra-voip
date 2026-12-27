@@ -62,10 +62,11 @@ test-baseline:
 	hack/fresh-tmp.sh $(TESTGO) test -race -tags dravoip_baseline ./pkg/endpoint/... ./internal/relay/...
 	hack/fresh-tmp.sh $(TESTGO) test -race -tags dravoip_baseline -run '^TestBaseline' ./internal/controller/
 
-# Five node tests of that build, each of which must report it passed. Many
-# of the others prepare claims, which that build does not do.
+# The node tests of that build, of which the five named below must report
+# that they passed. Many of the others prepare claims, which that build
+# does not do.
 test-baseline-node:
-	out=$$(hack/fresh-tmp.sh $(TESTGO) test -race -v -tags dravoip_baseline -run '^(TestOtherAuthorityRefused|TestAuthorizeOtherAuthority|TestBaselineRunReadyWhenStarted|TestBaselineRunNotReadyBeforeRound|TestOverlapAcrossAuthorities)$$' ./internal/node/ 2>&1) || \
+	out=$$(hack/fresh-tmp.sh $(TESTGO) test -race -v -tags dravoip_baseline -run '^(TestOtherAuthorityRefused|TestAuthorizeOtherAuthority|TestOverlapAcrossAuthorities|TestBaseline.*)$$' ./internal/node/ 2>&1) || \
 	  { printf '%s\n' "$$out"; exit 1; }; \
 	printf '%s\n' "$$out"; \
 	grep -q '^--- PASS: TestOtherAuthorityRefused ' <<<"$$out" && grep -q '^--- PASS: TestAuthorizeOtherAuthority ' <<<"$$out" && \
