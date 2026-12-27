@@ -273,19 +273,29 @@ func TestCleaningUnregisteredOther(t *testing.T) {
 	}
 }
 
-// A mark that comes after the relay's end counts while its block is
-// Cleaning.
+// A mark that comes after the relay's end quarantines its block in
+// Cleaning and in Cooling.
 func TestCleaningUnregisteredLate(t *testing.T) {
-	tn := newTestNode(t)
-	epoch := tn.drained(t, "")
-	tn.evidenceRound(t, epoch, nil)
-	if got := tn.cleaned(t); got != "Cleaning" {
-		t.Fatalf("block %s before the mark, want Cleaning", got)
-	}
-	tn.res.objs[tn.recorded(t, epoch)].Status.Kamailio.Candidate = true
-	tn.evidenceRound(t, epoch, nil)
-	if got := tn.block(t).State; got != "Quarantined" {
-		t.Errorf("block %s after the mark, want Quarantined", got)
+	for _, from := range []string{"Cleaning", "Cooling"} {
+		tn := newTestNode(t)
+		now := int64(42)
+		tn.Boottime = func() int64 { return now }
+		tn.Monotonic = tn.Boottime
+		epoch := tn.drained(t, "")
+		tn.evidenceRound(t, epoch, nil)
+		tn.cleaned(t)
+		if from == "Cooling" {
+			now += int64(QuietWindow)
+			tn.cleaned(t)
+		}
+		if got := tn.block(t).State; got != from {
+			t.Fatalf("block %s before the mark, want %s", got, from)
+		}
+		tn.res.objs[tn.recorded(t, epoch)].Status.Kamailio.Candidate = true
+		tn.evidenceRound(t, epoch, nil)
+		if got := tn.block(t).State; got != "Quarantined" || tn.reason(t) != "KamailioDistrusted" {
+			t.Errorf("block %s for %q, marked in %s; want Quarantined for KamailioDistrusted", got, tn.reason(t), from)
+		}
 	}
 }
 
