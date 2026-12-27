@@ -107,6 +107,12 @@ func (n *Node) relayEnded(ctx context.Context, epoch ids.EpochID) error {
 			planned, contradicted = false, true
 		}
 	}
+	// The journal's last sequence number is archived with the end (design
+	// L288); a relay of protocol 1 keeps no journal.
+	var seq uint64
+	if e.Proto >= 2 {
+		seq = n.journalSeq(e.ClaimUID)
+	}
 	end := "UnplannedEnd"
 	switch {
 	case forced:
@@ -135,7 +141,7 @@ func (n *Node) relayEnded(ctx context.Context, epoch ids.EpochID) error {
 	err = n.commitBlockState(uctx, e.Block, func(tx *ledgerTx, b state.BlockRecord) (string, error) {
 		held = b.ClaimUID == e.ClaimUID
 		err := tx.tx.ChangeEpoch(n.Record, epoch, func(e *state.Epoch) error {
-			e.End = end
+			e.End, e.JournalSeq = end, seq
 			return nil
 		})
 		if err == nil && !held {
@@ -178,6 +184,19 @@ func (n *Node) relayEnded(ctx context.Context, epoch ids.EpochID) error {
 		return fmt.Errorf("%w: %w", reconcile.ErrRetry, err)
 	}
 	return nil
+}
+
+// journalSeq returns the last sequence number of the journal of claim
+// uid's relay, of the records that read in order; 0 when none does.
+func (n *Node) journalSeq(uid string) uint64 {
+	rs, err := journal.Records(filepath.Join(n.Journal, uid, files.JournalName))
+	if err != nil {
+		slog.Warn("the relay's journal is not read to its end", "claim", uid, "records", len(rs), "err", err)
+	}
+	if len(rs) == 0 {
+		return 0
+	}
+	return rs[len(rs)-1].Seq
 }
 
 // checkSeal checks that the journal of epoch e, whose relay has ended,
