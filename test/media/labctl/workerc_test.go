@@ -42,6 +42,7 @@ func workerCLab(t *testing.T) (*fakeHost, Env, UpOptions) {
 func workerCLabCache(t *testing.T, cache string) (*fakeHost, Env, UpOptions) {
 	t.Helper()
 	needKeygen(t)
+	resp(t)
 	h := newFakeHost(t)
 	o := UpOptions{BaseImage: baseImage(t), VMUser: "dravoip", DiskCache: cache}
 	e, _, err := upWith(t, h, o, throughDomains...)
@@ -97,6 +98,11 @@ func TestCreateWorkerC(t *testing.T) {
 		booted := slices.ContainsFunc(h.calls, func(c []string) bool {
 			return c[0] == "ssh" && slices.Contains(c, "dravoip@10.78.0.13") && strings.Contains(c[len(c)-1], "cloud-init")
 		})
+		if !slices.ContainsFunc(h.calls, func(c []string) bool {
+			return c[0] == "ssh" && slices.Contains(c, "dravoip@10.78.0.13") && strings.Contains(c[len(c)-1], "dravoip-resp.service") && strings.Contains(c[len(c)-1], "enable")
+		}) {
+			t.Errorf("round %d: no probe responder on worker-c", round)
+		}
 		if _, err := os.Stat(filepath.Join(e.EvidenceDir, "lab-build", testBuild, "serial", "first-boot", "worker-c.log")); !booted || err != nil {
 			t.Errorf("round %d: first boot waited for %t, its serial log %v", round, booted, err)
 		}
