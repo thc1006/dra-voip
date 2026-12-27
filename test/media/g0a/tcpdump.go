@@ -259,22 +259,33 @@ func (td Tcpdump) StartFiles(ctx context.Context, iface, pcapPath, stderrPath st
 		close(c.done)
 	}()
 
+	if err := c.waitListening(ctx, started); err != nil {
+		return nil, errors.Join(err, c.abort())
+	}
+	return c, nil
+}
+
+// waitListening returns nil once tcpdump is listening, even if it has exited
+// since. readErr reports on started.
+func (c *Capture) waitListening(ctx context.Context, started <-chan error) error {
 	timer := time.NewTimer(captureWait)
 	defer timer.Stop()
-	var fail error
 	select {
-	case fail = <-started:
-		if fail == nil {
-			return c, nil
-		}
+	case err := <-started:
+		return err
 	case <-c.done:
-		fail = fmt.Errorf("tcpdump exited before listening:\n%s", c.stderrText())
+		// readErr has ended, so started has its report, if there is one.
+		select {
+		case err := <-started:
+			return err
+		default:
+			return fmt.Errorf("tcpdump exited before listening:\n%s", c.stderrText())
+		}
 	case <-timer.C:
-		fail = fmt.Errorf("tcpdump not listening after %v:\n%s", captureWait, c.stderrText())
+		return fmt.Errorf("tcpdump not listening after %v:\n%s", captureWait, c.stderrText())
 	case <-ctx.Done():
-		fail = fmt.Errorf("tcpdump not listening: %w", ctx.Err())
+		return fmt.Errorf("tcpdump not listening: %w", ctx.Err())
 	}
-	return nil, errors.Join(fail, c.abort())
 }
 
 // abort ends a capture that did not start. Under ReadyWrapperPID it signals
