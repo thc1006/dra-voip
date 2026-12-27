@@ -334,7 +334,7 @@ func TestCutJournal(t *testing.T) {
 		t.Fatal(err)
 	}
 	obs, err := JudgeM12(dir)
-	if err != nil || len(obs) != 7 || obs[2].Result != "void" || obs[4].Kind != "m12-refused" || obs[4].Result != "fail" {
+	if err != nil || len(obs) != 8 || obs[2].Result != "void" || obs[4].Kind != "m12-refused" || obs[4].Result != "fail" {
 		t.Errorf("JudgeM12() = %+v, %v; want m12-journal-clean void and m12-refused fail", obs, err)
 	}
 }

@@ -47,7 +47,8 @@ const noCall = "handover.json names no call"
 // endpointownerships.json and labcap's capture of worker-a,
 // capture/relay-worker-a.pcap, give what the block's gates sent RTPengine.
 // callUnaffected reads the bridge capture, steps.txt,
-// watch-relayepochs.json and watch-pods-voip-ns2.json.
+// watch-relayepochs.json and watch-pods-voip-ns2.json. m12-c-audio is void,
+// as nothing here judges call c's audio.
 // With missed.txt, x04-missed says what the driver missed, also when
 // handover.json lacks a name that the other rows need.
 func JudgeM12(dir string) ([]g1.Observation, error) {
@@ -97,9 +98,10 @@ func JudgeM12(dir string) ([]g1.Observation, error) {
 	if old.Old == "" || old.OldEpoch == "" {
 		return unnamed(errors.New("handover.json names no claim or epoch of A"))
 	}
+	audio := g1.NewObservation("m12-c-audio", nil, []string{"no judge checks call c's audio over the replay"})
 	return append([]g1.Observation{topology, Order(h), g1.NewObservation("m12-journal-clean", jf, jv),
 		replaySent(replayed, cut), replayRefused(replayed, cut, old.Old, old.OldEpoch), backendClean(dir, h.Block, call, old.OldEpoch, replayed),
-		callUnaffected(dir, h, call, replayed, cut)}, missed...), nil
+		callUnaffected(dir, h, call, replayed, cut), audio}, missed...), nil
 }
 
 // replay is a request of relay A that ngsend sent again, and the reply it

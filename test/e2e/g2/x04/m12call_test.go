@@ -122,7 +122,7 @@ func TestJudgeM12Call(t *testing.T) {
 			slices.SortStableFunc(tc.udps, func(a, b capture.UDP) int { return a.At.Compare(b.At) })
 			pcaptest.WriteUDP(t, filepath.Join(dir, "capture", "bridge.pcap"), tc.udps)
 			obs, err := JudgeM12(dir)
-			if err != nil || len(obs) != 7 || obs[6].Kind != "m12-c-unaffected" || string(obs[6].Result) != tc.want ||
+			if err != nil || len(obs) != 8 || obs[6].Kind != "m12-c-unaffected" || string(obs[6].Result) != tc.want ||
 				!strings.Contains(fmt.Sprint(obs[6].Reasons), tc.reason) {
 				t.Errorf("JudgeM12() = %+v, %v; want m12-c-unaffected %s with %q", obs, err, tc.want, tc.reason)
 			}
