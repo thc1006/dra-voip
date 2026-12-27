@@ -85,22 +85,49 @@ func steady(out string, t topology.Topology, peer string, d time.Time) error {
 }
 
 // Throughout returns an error unless each UA of call c, laid out in dir as
-// Heard reads it, recorded the other's tone as Heard wants it and in every
-// whole second as Steady does. The times in its error count from the
-// recording's start.
+// Heard reads it, recorded the other's tone in every whole second as Steady
+// wants it, no echo of its own as echoed finds it, and the call's duration
+// less recordSlack. The times in its error count from the recording's start.
 func Throughout(dir string, t topology.Topology, c g0a.Call) error {
-	errs := []error{Heard(dir, t, c)}
+	var errs []error
 	for _, p := range [][2]string{{c.Caller, c.Callee}, {c.Callee, c.Caller}} {
-		peer, err := t.UA(p[1])
+		own, err := t.UA(p[0])
+		peer, perr := t.UA(p[1])
 		info, s, rerr := wav.Read(filepath.Join(dir, p[0], "out", filepath.Base(g0a.RecFile)))
-		if err = errors.Join(err, rerr); err == nil {
-			err = unbroken(s, int(info.SampleRate), tone.Frequencies[peer.Tone], time.Time{})
+		if err = errors.Join(err, perr, rerr); err == nil {
+			err = wav.CheckPJMedia(info)
+		}
+		if err == nil {
+			rate, hz := int(info.SampleRate), tone.Frequencies[peer.Tone]
+			err = errors.Join(g0a.CheckToneFloor(s, hz, g0a.ToneAmplitude), unbroken(s, rate, hz, time.Time{}), echoed(s, rate, hz, tone.Frequencies[own.Tone]))
+			if d := time.Duration(len(s)) * time.Second / time.Duration(rate); d < c.Duration-recordSlack {
+				err = errors.Join(err, fmt.Errorf("recorded %v of a %v call", d, c.Duration))
+			}
 		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s does not hear %s throughout: %w", p[0], p[1], err))
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// echoed returns an error if the recorder's own tone is over a hundredth of
+// the peer's in three whole seconds of s in a row, or over a tenth in one,
+// but for the first and the last. A frame that the jitter buffer conceals
+// can take it over a hundredth, and touches two seconds at most.
+func echoed(s []int16, rate int, peer, own float64) error {
+	run := 0
+	for i := 1; i < len(s)/rate-1; i++ {
+		leak := g0a.Leak(s[i*rate:(i+1)*rate], peer, own)
+		// Written so that NaN counts too.
+		if run++; leak <= 0.01 {
+			run = 0
+		}
+		if run == 3 || !(leak <= 0.1) {
+			return fmt.Errorf("second %d of the recording: its own %g Hz is at %.3g of %g Hz, second %d in a row over 0.01", i, own, leak, peer, run)
+		}
+	}
+	return nil
 }
 
 // unbroken returns an error unless s, a recording at rate that started at

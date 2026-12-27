@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/playfile"
 	"github.com/thc1006/dra-voip/test/media/tone"
 	"github.com/thc1006/dra-voip/test/media/topology"
 	"github.com/thc1006/dra-voip/test/media/wav"
@@ -129,25 +130,42 @@ func TestSteady(t *testing.T) {
 	}
 }
 
-// A call that goes silent after its middle second fails Throughout, not
-// Heard, and path judge -refreshed wants Throughout.
+// Throughout looks at each second and Heard at the middle one, which is
+// from 14.5 s to 15.5 s here. path judge -refreshed wants Throughout alone.
 func TestThroughout(t *testing.T) {
 	top := topology.G0a()
 	c := g0a.Call{Caller: "ua-a", Callee: "ua-b", Duration: 30 * time.Second}
 	for _, tc := range []struct {
 		name          string
-		seconds, from int // ua-a's recording, silent from second from
+		seconds, from int    // ua-a's recording, silent from second from
+		echo          [3]int // from sample, to sample, ua-a's own tone at 1/n
 		heard         bool
 		want          string // in the error; "" for none
 	}{
-		{"whole", 30, 30, true, ""},
-		{"silent from second 17", 30, 17, true, "ua-a does not hear ua-b throughout: second 17 of the recording, 00:00:17"},
-		{"short", 20, 20, false, "recorded 20s of a 30s call"},
+		{"whole", 30, 30, [3]int{}, true, ""},
+		{"silent from second 17", 30, 17, [3]int{}, true, "ua-a does not hear ua-b throughout: second 17 of the recording, 00:00:17"},
+		{"short", 20, 20, [3]int{}, false, "recorded 20s of a 30s call"},
+		{"a frame in the middle second", 30, 30, [3]int{118000, 118160, 1}, false, ""},
+		{"echo throughout", 30, 30, [3]int{0, 240000, 50}, false, "second 3 of the recording: its own 643 Hz"},
+		{"echo of 200 ms", 30, 30, [3]int{42000, 43600, 1}, true, "second 5 of the recording: its own 643 Hz"},
+		{"echo of 80 ms", 30, 30, [3]int{42000, 42640, 1}, true, ""},
+		{"echo for two seconds", 30, 30, [3]int{64000, 80000, 50}, true, ""},
+		{"echo for three seconds", 30, 30, [3]int{64000, 88000, 50}, true, "second 10 of the recording: its own 643 Hz"},
+		{"echo in the first second", 30, 30, [3]int{0, 8000, 1}, true, ""},
+		{"echo in the last second", 30, 30, [3]int{232000, 240000, 1}, true, ""},
 	} {
-		dir := t.TempDir()
+		dir := passing().write(t)
 		call := filepath.Join(dir, "call")
-		rec := recording(t, top, "ua-b", tc.seconds, -1)
+		peer, err := top.UA("ua-b")
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec := playfile.Build(playfile.Spec{UA: "ua-b", Freq: tone.Frequencies[peer.Tone], Amplitude: g0a.ToneAmplitude, Seconds: tc.seconds})
 		clear(rec[tc.from*8000:])
+		own := recording(t, top, "ua-a", tc.seconds, -1)
+		for k := tc.echo[0]; k < tc.echo[1]; k++ {
+			rec[k] += own[k] / int16(tc.echo[2])
+		}
 		for ua, s := range map[string][]int16{"ua-a": rec, "ua-b": recording(t, top, "ua-a", 30, -1)} {
 			out := filepath.Join(call, ua, "out")
 			if err := errors.Join(os.MkdirAll(out, 0o755), wav.Write(filepath.Join(out, "rec.wav"), 8000, s)); err != nil {
@@ -160,11 +178,11 @@ func TestThroughout(t *testing.T) {
 		if err := Heard(call, top, c); (err == nil) != tc.heard {
 			t.Errorf("%s: Heard() = %v, want none %t", tc.name, err, tc.heard)
 		}
-		err := Throughout(call, top, c)
+		err = Throughout(call, top, c)
 		if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
 			t.Errorf("%s: Throughout() = %v, want %q in it", tc.name, err, tc.want)
 		}
-		if err := Refreshed(dir); err == nil || !strings.Contains(err.Error(), tc.want) {
+		if err := Refreshed(dir); err == nil || !strings.Contains(err.Error(), tc.want) || tc.want == "" && strings.Contains(err.Error(), "does not hear") {
 			t.Errorf("%s: Refreshed() = %v, want %q in it", tc.name, err, tc.want)
 		}
 	}

@@ -41,12 +41,13 @@ const refreshFor = 10 * time.Minute
 // refresh is the kind of M15-P2's observation.
 const refresh = "m15-session-refresh"
 
-// Refreshed judges, as Path does, a run of the path case whose UAs refresh
-// the session, whether each UA hears the other throughout the call, and
-// sessionRefresh on its bridge capture.
+// Refreshed judges, as Path does but for heard, a run of the path case whose
+// UAs refresh the session, whether each UA hears the other throughout the
+// call, and sessionRefresh on its bridge capture.
 func Refreshed(dir string) error {
 	call := filepath.Join(dir, "call")
-	err := Path(dir)
+	// Blocked is Path but for heard.
+	err := Blocked(dir)
 	c, cerr := g0a.ReadCall(call)
 	if cerr == nil {
 		// Throughout takes only the UAs' tones from the topology.

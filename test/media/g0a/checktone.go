@@ -51,6 +51,13 @@ func CheckToneFloor(samples []int16, want float64, amplitude int) error {
 	return err
 }
 
+// Leak returns the magnitude of the tone other over that of want in s, a
+// second of a recording, without the marker, as CheckTone compares the two.
+func Leak(s []int16, want, other float64) float64 {
+	x := withoutMarker(s, want)
+	return tone.Magnitude(x, other, sampleRate, tone.Rect) / tone.Magnitude(x, want, sampleRate, tone.Rect)
+}
+
 // middle returns the second that CheckTone looks at and want's magnitude
 // there, or an error if that is under the floor or the recording is under
 // a second.
