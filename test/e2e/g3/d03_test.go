@@ -117,7 +117,7 @@ func diedAlone(reason string) Crashed {
 	return c
 }
 
-func TestD03Precondition(t *testing.T) {
+func TestKills(t *testing.T) {
 	tests := []struct {
 		name   string
 		run    func() Crashed
@@ -127,14 +127,9 @@ func TestD03Precondition(t *testing.T) {
 		{"all hit", crashed, func(*Crashed) {}, "holds"},
 		{"a point not hit", crashed, func(c *Crashed) { c.Hits, c.Restarts = c.Hits[:1], 1 }, "void"},
 		{"fewer restarts than kills", crashed, func(c *Crashed) { c.Restarts = 1 }, "void"},
-		{"relay-1 not deleted", crashed, func(c *Crashed) { c.Pods = c.Pods[:3] }, "void"},
-		{"watch cut", crashed, func(c *Crashed) { c.Whole = false }, "void"},
-		{"two blocks", crashed, func(c *Crashed) {
-			c.Slices[3].Spec.Devices = append(c.Slices[3].Spec.Devices, slice("60", "").Spec.Devices...)
-		}, "void"},
+		{"not counted", crashed, func(c *Crashed) { c.Uncounted = true }, "void"},
 		{"no point", crashed, func(c *Crashed) { c.Points, c.Hits, c.Restarts = nil, nil, 0 }, "void"},
 		{"relay-1 never Ready", stuck, func(*Crashed) {}, "holds"},
-		{"relay-1 evicted, not deleted", evicted, func(c *Crashed) { c.Pods = c.Pods[:5] }, "void"},
 		{"relay-1 never Ready after the first point", stuck, func(c *Crashed) { c.Hits, c.Early, c.Restarts = c.Hits[:1], c.Early[:1], 1 }, "holds"},
 		{"relay-1 never Ready, no point hit", stuck, func(c *Crashed) { c.Hits, c.Early, c.Restarts = nil, nil, 0 }, "void"},
 	}
@@ -142,10 +137,21 @@ func TestD03Precondition(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			c := tt.run()
 			tt.change(&c)
-			if got := D03Precondition(c); got.Result != tt.want {
-				t.Errorf("D03Precondition() = %s %q, want %s", got.Result, got.Reasons, tt.want)
+			if got := Kills(c); got.Result != tt.want {
+				t.Errorf("Kills() = %s %q, want %s", got.Result, got.Reasons, tt.want)
 			}
 		})
+	}
+}
+
+func TestD03Precondition(t *testing.T) {
+	c := crashed()
+	if got := D03Precondition(c); got.Result != "holds" {
+		t.Errorf("D03Precondition() of one block = %s %q, want holds", got.Result, got.Reasons)
+	}
+	c.Slices[3].Spec.Devices = append(c.Slices[3].Spec.Devices, slice("60", "").Spec.Devices...)
+	if got := D03Precondition(c); got.Result != "void" {
+		t.Errorf("D03Precondition() of two blocks = %s, want void", got.Result)
 	}
 }
 
@@ -401,7 +407,35 @@ func TestNotFreed(t *testing.T) {
 	}
 }
 
+// A watch that stopped fails only what the versions it saw break.
+func TestNotFreedCut(t *testing.T) {
+	for _, tt := range []struct {
+		name, block string
+		pods        int // of relay-1's at 15, 45 and 50 and relay-2's at 85 and 91
+		want        runjson.JudgmentResult
+	}{
+		{"nothing broken", "10:free 20:Starting 60:Cleaning 70:Cooling", 5, "void"},
+		{"freed while held", "10:free 20:Starting 30:free", 5, "fail"},
+		{"freed while held, relay-1's end not seen", "10:free 20:Starting 30:free", 2, "fail"},
+		{"freed after Cooling, relay-1's end not seen", "10:free 20:Starting 60:Cleaning 70:Cooling 80:free", 2, "void"},
+		{"freed after Cleaning, relay-1's end not seen", "10:free 20:Starting 60:Cleaning 80:free", 2, "fail"},
+		{"relay-2's, the slices before that not seen", "10:free 20:Starting", 5, "void"},
+		{"relay-2's at once", "10:free 20:Starting 95:Serving", 5, "fail"},
+		{"no taint seen yet", "10:free", 5, "void"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := blockRun("deleted", 85, 91, tt.block)
+			c.Pods, c.Whole = c.Pods[:tt.pods], false
+			if got := NotFreed(c); got.Result != tt.want {
+				t.Errorf("NotFreed() = %s %q, want %s", got.Result, got.Reasons, tt.want)
+			}
+		})
+	}
+}
+
 func TestOneHolder(t *testing.T) {
+	unended := crashed()
+	unended.Pods, unended.Whole = []corev1.Pod{unended.Pods[0], pod("relay-2", "30", "w", false)}, false
 	twice := crashed()
 	twice.Pods[1].Spec.NodeName = "w"
 	twiceEvicted := evicted()
@@ -416,6 +450,7 @@ func TestOneHolder(t *testing.T) {
 		{name: "relay-2 placed after relay-1's end", c: crashed(), want: "holds"},
 		{name: "relay-2 placed before relay-1's end", c: twice, want: "fail"},
 		{name: "relay-2 placed, relay-1 never", c: alone, want: "holds"},
+		{name: "relay-2 placed too, then the watch stopped", c: unended, want: "fail"},
 		{name: "relay-2 placed after relay-1 is evicted", c: evicted(), want: "holds"},
 		{name: "relay-2 placed after relay-1 Succeeded", c: died(stuck(), corev1.PodSucceeded, ""), want: "holds"},
 		{name: "relay-2 placed before relay-1 is evicted", c: twiceEvicted, want: "fail"},
@@ -484,6 +519,12 @@ func TestD03(t *testing.T) {
 	untainted.Slices = []resourceapi.ResourceSlice{slice("10", ""), slice("80", "")}
 	cut := crashed()
 	cut.Whole = false
+	untaintedCut := untainted
+	untaintedCut.Whole = false
+	kept := crashed()
+	kept.Pods, kept.Slices = kept.Pods[:3], kept.Slices[:3]
+	unended := crashed()
+	unended.Pods = unended.Pods[:3]
 	idle := stuck()
 	idle.Slices = untainted.Slices
 	both := stuck()
@@ -493,18 +534,21 @@ func TestD03(t *testing.T) {
 		c    Crashed
 		want []runjson.JudgmentResult
 	}{
-		{name: "held through the kills", c: crashed(), want: []runjson.JudgmentResult{"holds", "holds", "holds", "holds", "holds"}},
-		{name: "never tainted", c: untainted, want: []runjson.JudgmentResult{"holds", "holds", "fail", "holds", "holds"}},
-		{name: "watch cut", c: cut, want: []runjson.JudgmentResult{"void", "holds", "holds", "holds", "holds"}},
-		{name: "never tainted, relay-1 never Ready", c: idle, want: []runjson.JudgmentResult{"holds", "fail", "holds", "holds", "holds"}},
-		{name: "relay-1 evicted, relay-2 gets the block", c: evicted(), want: []runjson.JudgmentResult{"holds", "void", "holds", "holds", "holds"}},
-		{name: "relay-1 Ready, Failed before its delete", c: died(crashed(), corev1.PodFailed, ""), want: []runjson.JudgmentResult{"holds", "void", "holds", "holds", "holds"}},
-		{name: "relay-1 Ready, evicted before its delete", c: died(crashed(), corev1.PodFailed, "Evicted"), want: []runjson.JudgmentResult{"holds", "void", "holds", "holds", "holds"}},
-		{name: "relay-1 Ready, Succeeded before its delete", c: died(crashed(), corev1.PodSucceeded, ""), want: []runjson.JudgmentResult{"holds", "void", "holds", "holds", "holds"}},
-		{name: "relay-1 Ready, Failed, relay-2 waits for the delete", c: diedAlone(""), want: []runjson.JudgmentResult{"holds", "fail", "holds", "holds", "holds"}},
-		{name: "relay-1 Ready, evicted, relay-2 waits for the delete", c: diedAlone("Evicted"), want: []runjson.JudgmentResult{"holds", "void", "holds", "holds", "holds"}},
-		{name: "relay-1 evicted before the first taint", c: blockRun("evicted", 85, 91, "10:free 55:Cleaning 70:Cooling 80:free 90:Starting"), want: []runjson.JudgmentResult{"holds", "void", "fail", "holds", "holds"}},
-		{name: "both placed, relay-1 never Ready", c: both, want: []runjson.JudgmentResult{"holds", "void", "holds", "fail", "holds"}},
+		{name: "held through the kills", c: crashed(), want: []runjson.JudgmentResult{"holds", "holds", "holds", "holds", "holds", "holds"}},
+		{name: "never tainted", c: untainted, want: []runjson.JudgmentResult{"holds", "holds", "holds", "fail", "holds", "holds"}},
+		{name: "watch cut", c: cut, want: []runjson.JudgmentResult{"holds", "holds", "holds", "void", "void", "holds"}},
+		{name: "never tainted, watch cut", c: untaintedCut, want: []runjson.JudgmentResult{"holds", "holds", "holds", "void", "void", "holds"}},
+		{name: "relay-1 not deleted", c: kept, want: []runjson.JudgmentResult{"holds", "holds", "void", "void", "void", "holds"}},
+		{name: "relay-1 not seen deleted, its block freed", c: unended, want: []runjson.JudgmentResult{"holds", "holds", "void", "void", "void", "holds"}},
+		{name: "never tainted, relay-1 never Ready", c: idle, want: []runjson.JudgmentResult{"holds", "holds", "fail", "holds", "holds", "holds"}},
+		{name: "relay-1 evicted, relay-2 gets the block", c: evicted(), want: []runjson.JudgmentResult{"holds", "holds", "void", "holds", "holds", "holds"}},
+		{name: "relay-1 Ready, Failed before its delete", c: died(crashed(), corev1.PodFailed, ""), want: []runjson.JudgmentResult{"holds", "holds", "void", "holds", "holds", "holds"}},
+		{name: "relay-1 Ready, evicted before its delete", c: died(crashed(), corev1.PodFailed, "Evicted"), want: []runjson.JudgmentResult{"holds", "holds", "void", "holds", "holds", "holds"}},
+		{name: "relay-1 Ready, Succeeded before its delete", c: died(crashed(), corev1.PodSucceeded, ""), want: []runjson.JudgmentResult{"holds", "holds", "void", "holds", "holds", "holds"}},
+		{name: "relay-1 Ready, Failed, relay-2 waits for the delete", c: diedAlone(""), want: []runjson.JudgmentResult{"holds", "holds", "fail", "holds", "holds", "holds"}},
+		{name: "relay-1 Ready, evicted, relay-2 waits for the delete", c: diedAlone("Evicted"), want: []runjson.JudgmentResult{"holds", "holds", "void", "holds", "holds", "holds"}},
+		{name: "relay-1 evicted before the first taint", c: blockRun("evicted", 85, 91, "10:free 55:Cleaning 70:Cooling 80:free 90:Starting"), want: []runjson.JudgmentResult{"holds", "holds", "void", "fail", "holds", "holds"}},
+		{name: "both placed, relay-1 never Ready", c: both, want: []runjson.JudgmentResult{"holds", "holds", "void", "holds", "fail", "holds"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -524,7 +568,7 @@ func TestD03(t *testing.T) {
 	}
 }
 
-// A kill whose line in fault-hits.log is cut does not count.
+// A fault-hits.log that is cut may lack a kill.
 func TestD03CutHits(t *testing.T) {
 	dir := writeD03(t, crashed())
 	log := []byte("prepare/after-intent kill\nprepare/after-cas kill")
@@ -535,8 +579,8 @@ func TestD03CutHits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := fmt.Sprint(obs[0].Reasons); !strings.Contains(got, "fault point prepare/after-cas was not hit") {
-		t.Errorf("d03-precondition = %s %s, want void for prepare/after-cas", obs[0].Result, got)
+	if obs[1].Result != "void" || obs[5].Result != "void" {
+		t.Errorf("D03() = %+v, want d03-kills and d03-files void", obs)
 	}
 }
 
@@ -620,7 +664,7 @@ func TestD03RelayReadyFiles(t *testing.T) {
 				if obs[0].Result != "holds" {
 					t.Errorf("%s = %s %q, want holds", obs[0].Kind, obs[0].Result, obs[0].Reasons)
 				}
-				if got := obs[1]; got.Result != want || want == "void" && !strings.Contains(fmt.Sprint(got.Reasons), tt.reason) {
+				if got := obs[2]; got.Result != want || want == "void" && !strings.Contains(fmt.Sprint(got.Reasons), tt.reason) {
 					t.Errorf("%s = %s %q, want %s with %q", got.Kind, got.Result, got.Reasons, want, tt.reason)
 				}
 			}
@@ -661,8 +705,45 @@ func TestD03LabFiles(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if obs[2].Result != "fail" || obs[4].Result != tc.want {
+			if obs[3].Result != "fail" || obs[5].Result != tc.want {
 				t.Errorf("D03() = %+v; want d03-not-freed to fail and d03-files to be %s", obs, tc.want)
+			}
+		})
+	}
+}
+
+// A file that is empty or lacks its last bytes does not hide that the block
+// was published without a taint while relay-1 had it.
+func TestD03Unread(t *testing.T) {
+	for _, tc := range []struct{ file, cut, empty string }{
+		{"fault-hits.log", "holds void holds fail holds void", "holds void holds fail holds void"},
+		{"node-pods.json", "holds void holds fail holds void", "holds void holds fail holds void"},
+		{"faults.json", "holds void holds fail holds void", "holds void holds fail holds void"},
+		{"pods-watch.json", "holds holds holds fail void void", "holds holds void fail void void"},
+		{"slices-watch.json", "holds holds holds fail void void", "holds holds holds void void void"},
+	} {
+		t.Run(tc.file, func(t *testing.T) {
+			c := crashed()
+			c.Slices = []resourceapi.ResourceSlice{slice("20", "Starting"), slice("30", ""), slice("80", "")}
+			dir := writeD03(t, c)
+			file := filepath.Join(dir, tc.file)
+			b, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i, want := range []string{tc.empty, tc.cut} {
+				left := b[:i*(len(b)-5)]
+				if err := os.WriteFile(file, left, 0o644); err != nil {
+					t.Fatal(err)
+				}
+				obs, err := D03(dir)
+				var got []string
+				for _, o := range obs {
+					got = append(got, string(o.Result))
+				}
+				if err != nil || strings.Join(got, " ") != want {
+					t.Errorf("D03() with %d bytes = %+v, %v; want %s", len(left), obs, err, want)
+				}
 			}
 		})
 	}
