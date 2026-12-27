@@ -176,8 +176,9 @@ func premises(js []runjson.Judgment) []runjson.Judgment {
 // other relay. A capture that may have missed datagrams is void. Without
 // Kamailio's pick, a tap that carried the call fails when the call's SDPs
 // name a relay behind another tap: that relay was not chosen, or this one
-// was to stay idle. The tap of the relay that the SDPs name is not judged,
-// and any other is void.
+// was to stay idle. If they name none, taps that carried the call fail when
+// more than one did: one relay takes a call. The tap of the relay that the
+// SDPs name is not judged, and any other is void.
 func idleJudgments(dir string, r runjson.Run) ([]runjson.Judgment, error) {
 	call, err := g0a.ReadCall(dir)
 	if err != nil {
@@ -194,6 +195,7 @@ func idleJudgments(dir string, r runjson.Run) ([]runjson.Judgment, error) {
 		}
 	}
 	var out []runjson.Judgment
+	saw := map[int]runjson.Reason{} // by index in out, the taps that carried the call
 	for _, h := range r.CaptureHealth {
 		if h.Expect != "idle" && !slices.Contains(taps, h.Capture) {
 			continue
@@ -219,13 +221,16 @@ func idleJudgments(dir string, r runjson.Run) ([]runjson.Judgment, error) {
 		}
 		j := runjson.Judgment{ID: runjson.ID("path-idle-" + strings.TrimPrefix(string(h.Capture), "tap-lm-")), Kind: "path", Result: "holds",
 			Evidence: []runjson.ID{h.Capture}, EvidenceFrom: &c.Start, EvidenceTo: &c.End}
+		carried := fmt.Sprintf("content/path-idle: %s saw %d datagrams of the call's UAs", h.Capture, n)
+		if n > 0 {
+			saw[len(out)] = runjson.Reason(carried)
+		}
 		if n > 0 && (picked || named != "") {
 			j.Result = "fail"
-			why := fmt.Sprintf("content/path-idle: %s saw %d datagrams of the call's UAs", h.Capture, n)
 			if !picked {
-				why += ", whose SDPs name " + named
+				carried += ", whose SDPs name " + named
 			}
-			j.Reasons = []runjson.Reason{runjson.Reason(why)}
+			j.Reasons = []runjson.Reason{runjson.Reason(carried)}
 			out = append(out, j)
 			continue
 		}
@@ -240,6 +245,11 @@ func idleJudgments(dir string, r runjson.Run) ([]runjson.Judgment, error) {
 			j.Evidence = append(j.Evidence, "bridge")
 		}
 		out = append(out, j)
+	}
+	if !picked && named == "" && len(saw) > 1 {
+		for i, why := range saw {
+			out[i].Result, out[i].Reasons = "fail", []runjson.Reason{why}
+		}
 	}
 	return out, nil
 }

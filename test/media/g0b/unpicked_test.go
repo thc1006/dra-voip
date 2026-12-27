@@ -88,6 +88,7 @@ func nameRelay(t *testing.T, dir, ip string, to netip.Addr) {
 func TestUnpickedIdle(t *testing.T) {
 	uas := topology.G0b().UAs
 	void := []string{"path-idle-worker-a void", "path-idle-worker-b void"}
+	both := []string{"path-idle-worker-a fail", "path-idle-worker-b fail"}
 	at := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
 		name string
@@ -105,19 +106,26 @@ func TestUnpickedIdle(t *testing.T) {
 			}
 		}, []string{"path-idle-worker-c fail"}},
 		{"another call on the other relay", func(dir string) { stray(t, dir, "worker-b", "ua-c") }, void[1:]},
+		{"no SIP, the other tap saw nothing", func(dir string) {
+			editTap(t, dir, "cp", func([]capture.UDP) []capture.UDP { return nil })
+		}, void},
+		{"no SIP, another call on the other relay", func(dir string) {
+			editTap(t, dir, "cp", func([]capture.UDP) []capture.UDP { return nil })
+			stray(t, dir, "worker-b", "ua-c")
+		}, void},
 		{"no SIP", func(dir string) {
 			editTap(t, dir, "cp", func([]capture.UDP) []capture.UDP { return nil })
 			stray(t, dir, "worker-b", "ua-a")
-		}, void},
+		}, both},
 		{"SDPs of two relays", func(dir string) {
 			nameRelay(t, dir, "10.77.0.12", uas[0].IP)
 			stray(t, dir, "worker-b", "ua-a")
-		}, void},
+		}, both},
 		{"SDPs of no relay", func(dir string) {
 			nameRelay(t, dir, "10.77.0.13", uas[0].IP)
 			nameRelay(t, dir, "10.77.0.13", uas[1].IP)
 			stray(t, dir, "worker-b", "ua-a")
-		}, void},
+		}, both},
 		{"picked", func(dir string) {
 			stray(t, dir, "worker-b", "ua-a")
 			if err := os.Rename(filepath.Join(dir, ownTopologyFile), filepath.Join(dir, topologyFile)); err != nil {
@@ -156,23 +164,28 @@ func TestUnpickedIdle(t *testing.T) {
 }
 
 // A formal run without Kamailio's pick fails when ua-a's media reached a
-// relay that the SDPs do not name, and is INVALID otherwise. M20 is INVALID
-// for either.
+// relay that the SDPs do not name, or both relays with no SDP to name one,
+// and is INVALID otherwise. M20 is INVALID for each.
 func TestJudgeFormalStray(t *testing.T) {
 	for _, tc := range []struct {
-		name             string
-		m20, swap, stray bool
-		want             runjson.VerdictValue
-		reason           string
+		name                    string
+		m20, swap, noSIP, stray bool
+		want                    runjson.VerdictValue
+		reason                  string
 	}{
-		{"SDPs of relay-1", false, false, true, "FAIL", "content/path-idle: tap-lm-worker-b saw 1 datagrams of the call's UAs, whose SDPs name relay-1"},
-		{"SDPs of relay-2", false, true, false, "FAIL", "whose SDPs name relay-2"},
-		{"no stray media", false, false, false, "INVALID", "the relay that Kamailio chose is not known"},
-		{"M20", true, false, true, "INVALID", "execution/premise: content/path-idle: tap-lm-worker-b"},
+		{"SDPs of relay-1", false, false, false, true, "FAIL", "content/path-idle: tap-lm-worker-b saw 1 datagrams of the call's UAs, whose SDPs name relay-1"},
+		{"SDPs of relay-2", false, true, false, false, "FAIL", "whose SDPs name relay-2"},
+		{"no SIP", false, false, true, true, "FAIL", "content/path-idle: tap-lm-worker-a saw"},
+		{"no stray media", false, false, false, false, "INVALID", "the relay that Kamailio chose is not known"},
+		{"no SIP, no stray media", false, false, true, false, "INVALID", "the relay that Kamailio chose is not known"},
+		{"M20", true, false, false, true, "INVALID", "execution/premise: content/path-idle: tap-lm-worker-b"},
 	} {
 		_, rc := recordedG2(t, baseline.Item{CaseID: "M01"})
 		if tc.stray {
 			stray(t, rc.Dir, "worker-b", "ua-a")
+		}
+		if tc.noSIP {
+			editTap(t, rc.Dir, "cp", func([]capture.UDP) []capture.UDP { return nil })
 		}
 		dir := formalDir(t, "", "{}", 0)
 		if err := os.Rename(filepath.Join(dir, topologyFile), filepath.Join(dir, ownTopologyFile)); err != nil {
