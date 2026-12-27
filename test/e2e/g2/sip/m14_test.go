@@ -469,6 +469,35 @@ func TestM14(t *testing.T) {
 		{"the same, a delete before the BYE", "reinvite-cancel", func(r *BesideRun) { at(r, 5502, drop); at(r, 15001, later(-5*time.Second)) },
 			"m14-placed void, m14-sip void, m14-ng fail"},
 		{"the same, no restore", "reinvite-cancel", func(r *BesideRun) { at(r, 5502, drop); at(r, 5503, func(u *capture.UDP) { u.Dst = kamNG }) }, void},
+		{"the driver stopped the caller, whose BYE is its own", "retransmit", func(r *BesideRun) { r.Calls[0].A.Stopped = start.Add(14900 * time.Millisecond) }, void},
+		{"the same before the callee got the INVITE", "retransmit", func(r *BesideRun) { r.Calls[0].A.Stopped = start.Add(500 * time.Millisecond) }, void},
+		{"the CANCEL on another transaction before a stop", "crossing-cancel-first", func(r *BesideRun) {
+			r.edit(replace("branch=", "branch=x"), "CANCEL ", m14Down)
+			r.Calls[0].B.Stopped = start.Add(10 * time.Second)
+		}, "m14-placed void, m14-sip fail, m14-ng void"},
+		{"a delete before a BYE, then a stop", "retransmit", func(r *BesideRun) {
+			at(r, 15001, later(-10*time.Second))
+			r.Calls[0].A.Stopped, r.Calls[0].A.Exit = start.Add(10*time.Second), "1"
+		}, "m14-placed void, m14-sip void, m14-ng fail"},
+		{"the same, a frame cut short", "retransmit", func(r *BesideRun) {
+			at(r, 15001, later(-10*time.Second))
+			r.Calls[0].A.Stopped, r.Calls[0].A.Exit = start.Add(10*time.Second), "1"
+			cut(r)
+		}, void},
+		{"a wrong restore, then a stop", "reinvite-cancel", func(r *BesideRun) {
+			at(r, 5503, otherTag)
+			r.Calls[0].A.Stopped = start.Add(10 * time.Second)
+		}, "m14-placed void, m14-sip void, m14-ng fail"},
+		{"no restore before a stop", "reinvite-cancel", func(r *BesideRun) {
+			at(r, 5503, func(u *capture.UDP) { u.Dst = kamNG })
+			r.Calls[0].A.Stopped = start.Add(10 * time.Second)
+		}, void},
+		{"the caller stopped 3 minutes after the INVITE", "retransmit", func(r *BesideRun) {
+			at(r, 15001, later(3*time.Minute))
+			at(r, 15000, later(3*time.Minute))
+			r.Calls[0].A.Stopped = start.Add(3 * time.Minute)
+		}, "m14-placed holds, m14-sip void, m14-ng void"},
+		{"a stop after the call's end", "retransmit", func(r *BesideRun) { r.Calls[0].B.Stopped = start.Add(3 * time.Minute) }, "m14-placed holds, m14-sip void, m14-ng holds"},
 		{"no 200 to the first INVITE", "reinvite-cancel", func(r *BesideRun) { at(r, 1000, drop) }, void},
 	} {
 		r := m14Run(t, tc.variant)
@@ -510,6 +539,12 @@ func TestM14Others(t *testing.T) {
 			t0, _, _ := established(r.A.SIP)
 			r.A.SIP[len(r.A.SIP)-1].At = t0.Add(m14Length - time.Second)
 		}, "m14-others fail: ua-a: the BYE at"},
+		{"the bystander stopped", "retransmit", func(r *BesideRun) {
+			_, c := bystander(t)
+			at := r.A.SIP[3].At.Add(30 * time.Second)
+			r.Run = stops(r.Run, c.ID, "ua-b", "BYE sip:ua@10.77.0.21 SIP/2.0", 30*time.Second)
+			r.B.Stopped = at
+		}, "m14-others void: the driver stopped ua-b at "},
 		{"a delete of another call", "retransmit", func(r *BesideRun) {
 			r.edit(func(u *capture.UDP) { u.Payload = []byte(strings.Replace(string(u.Payload), "3:m14", "3:x14", 1)) }, "6:delete", "3:m14")
 		}, "m14-others fail: a delete of call x14 at"},
