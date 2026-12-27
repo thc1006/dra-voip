@@ -34,6 +34,7 @@ cleanup() {
 trap cleanup EXIT
 # shellcheck source=hack/lib/selftest.sh
 source "$root/hack/lib/selftest.sh"
+needs "user namespace" unshare -rm true
 
 (cd "$root" && go build -o "$T/labctl" ./test/media/cmd/labctl)
 mkdir -p "$T/bin" "$T/home"
@@ -59,7 +60,7 @@ for t in virsh sudo nft ssh scp ls find; do ln -s fake "$T/bin/$t"; done
 # shellcheck disable=SC2016 # sh -c expands it
 isolated='d=/var/lib/libvirt/images; if [ -d "$d" ]; then mount -t tmpfs tmpfs "$d" || exit 1; fi; exec "$@"'
 labctl() {
-  FAKE="$T" HOME="$T/home" PATH="$T/bin:/usr/bin:/bin" unshare -rm sh -c "$isolated" sh "$T/labctl" "$@"
+  FAKE="$T" HOME="$T/home" PATH="$T/bin:/usr/bin:/bin" timeout -k 5 60 unshare -rm sh -c "$isolated" sh "$T/labctl" "$@"
 }
 
 if ! labctl down -state "$T/home/state" >"$T/out" 2>&1; then
@@ -78,20 +79,25 @@ if grep -qE '^(ssh|scp) ' "$T/log"; then
   fail "down reached a VM: $(grep -E '^(ssh|scp) ' "$T/log")"
 fi
 
-# The first labctl holds the lock while its virsh hangs.
+# The first labctl holds the lock while its virsh hangs. The lock file still
+# has the text of the down above, which the wait below would take for its.
+lock=$T/home/.dra-voip-lab.lock
+rm -f "$lock"
 touch "$T/hang"
 labctl down -state "$T/home/a" >"$T/a.out" 2>&1 &
 pid=$!
-for _ in $(seq 200); do
-  grep -q '^command down' "$T/home/.dra-voip-lab.lock" 2>/dev/null && break
+holder=
+for _ in $(seq 600); do
+  holder=$(sed -n 's/^pid //p' "$lock" 2>/dev/null || true)
+  [[ -z $holder ]] || break
   sleep 0.05
 done
-if labctl down -state "$T/home/b" >"$T/b.out" 2>&1; then
+if [[ -z $holder ]]; then
+  fail "the first down took no lock in 30 s: $(cat "$T/a.out")"
+elif labctl down -state "$T/home/b" >"$T/b.out" 2>&1; then
   fail "a second down with another -state ran while the lab was locked"
-fi
-holder=$(sed -n 's/^pid //p' "$T/home/.dra-voip-lab.lock")
-if ! kill -0 "${holder:-0}" 2>/dev/null || ! grep -q "locked.*pid $holder command down" "$T/b.out"; then
-  fail "refusal names no running holder pid ${holder:-none} and command: $(cat "$T/b.out")"
+elif ! kill -0 "$holder" 2>/dev/null || ! grep -q "locked.*pid $holder command down" "$T/b.out"; then
+  fail "refusal names no running holder pid $holder and command: $(cat "$T/b.out")"
 fi
 
 if ((fails > 0)); then

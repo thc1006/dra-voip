@@ -159,6 +159,11 @@ verify-codegen:
 fetch-codegen:
 	GO=$(GO) hack/verify-codegen.sh -fetch
 
+# These run the real labctl, so verify-hack leaves them out on a host with a
+# lab. GitHub's own runners have none: there they always run, and fail if
+# no-lab.sh does.
+LABCTL_TESTS := hack/lab/down_fake_test.sh hack/lab/job_ssh_test.sh
+
 # Self-tests of the hack scripts, run at once, the slowest first.
 # install_test.sh checks that the working directory, the tree, stays as it
 # was, so it runs after the others.
@@ -183,6 +188,8 @@ verify-hack: fetch-codegen
 		hack/endpoint-vectors_test.sh \
 		hack/diagrams_test.sh \
 		hack/verify-codegen_test.sh \
+		$$(if hack/lab/no-lab.sh || [[ $${RUNNER_ENVIRONMENT:-} == github-hosted ]]; then echo $(LABCTL_TESTS); \
+			else echo "left out: $(LABCTL_TESTS)" >&2; fi) \
 		hack/fetch-control-plane_test.sh \
 		hack/fetch-helm_test.sh \
 		hack/fetch-cloud-init_test.sh \

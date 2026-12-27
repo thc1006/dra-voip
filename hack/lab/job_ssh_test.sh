@@ -27,7 +27,6 @@ set -o errexit -o nounset -o pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 "$root/hack/lab/no-lab.sh"
 sshd=/usr/sbin/sshd
-[[ -x $sshd ]] || { echo "job_ssh_test: no $sshd" >&2; exit 1; }
 T=$(mktemp -d)
 R=$T/remote
 sshd_pid=
@@ -39,6 +38,11 @@ cleanup() {
 trap cleanup EXIT
 # shellcheck source=hack/lib/selftest.sh
 source "$root/hack/lib/selftest.sh"
+# sshd runs each command with this shell; a CI user's may be nologin.
+login_shell() { "$(getent passwd "$(id -u)" | cut -d: -f7)" -c true; }
+needs "$sshd" test -x "$sshd"
+needs "login shell that runs commands" login_shell
+needs "user namespace" unshare -rm true
 
 mkdir -p "$R/fake" "$R/dra-voip-lab/bin/current"
 chmod 0700 "$R/dra-voip-lab"
@@ -86,16 +90,18 @@ Host lab
   UserKnownHostsFile $T/known_hosts
   StrictHostKeyChecking yes
   BatchMode yes
+  ConnectTimeout 10
+  ServerAliveInterval 5
+  ServerAliveCountMax 6
 EOF
 echo "[127.0.0.1]:$port $(cat "$T/host_key.pub")" >"$T/known_hosts"
 "$sshd" -D -e -f "$T/sshd_config" 2>"$T/sshd.log" &
 sshd_pid=$!
-up=
-for _ in $(seq 100); do
-  ssh -F "$T/ssh_config" lab true 2>/dev/null && up=1 && break
+end=$((SECONDS + 30))
+until ssh -F "$T/ssh_config" lab true 2>/dev/null; do
+  ((SECONDS < end)) || { echo "job_ssh_test: sshd on port $port does not answer: $(cat "$T/sshd.log")" >&2; exit 1; }
   sleep 0.1
 done
-[[ -n $up ]] || { echo "job_ssh_test: sshd on port $port does not answer: $(cat "$T/sshd.log")" >&2; exit 1; }
 
 export LAB_HOST=lab LAB_SSH_CONFIG=$T/ssh_config
 # labctl runs in a mount namespace of its own in which the libvirt image
@@ -121,20 +127,24 @@ supervisor() { sed -n 's/^ *"pid": \([0-9]*\),$/\1/p' "$R/dra-voip-lab/jobs/$1/j
 drop() {
   touch "$R/hang"
   rm -f "$R/heartbeat"
+  : >"$T/out"
   # A background job starts with SIGINT ignored; ssh must see it.
   env --default-signal=INT "$labsh" run down >"$T/out" 2>&1 &
   local pid=$! ssh_pid=
-  for _ in $(seq 100); do
-    # After "job ID" the only ssh of lab.sh is the one of job wait.
-    (($(beats) > 0)) && grep -q '^job ' "$T/out" && ssh_pid=$(pgrep -P "$pid" -x ssh || true)
-    [[ -n $ssh_pid ]] && break
+  for _ in $(seq 300); do
+    # Until job wait runs, sshd may still fork, and a kill would miss
+    # the new process.
+    id=$(sed -n 's/^job //p' "$T/out")
+    if [[ -n $id ]] && (($(beats) > 0)) && pgrep -f "job wait -state dra-voip-lab $id" >/dev/null; then
+      ssh_pid=$(pgrep -P "$pid" -x ssh || true)
+      break
+    fi
     sleep 0.1
   done
-  id=$(sed -n 's/^job //p' "$T/out")
   rc=0
   if [[ -z $ssh_pid || -z $id ]]; then
-    kill -KILL "$pid"
-    fail "$1: the job never reached virsh: $(cat "$T/out")"
+    kill -KILL "$pid" 2>/dev/null || true
+    fail "$1: the job did not reach virsh, or labctl job wait did not run: $(cat "$T/out")"
     return
   fi
   case $1 in
@@ -143,7 +153,7 @@ drop() {
     # process outlives a kill of the first.
     local sid own
     own=$(ps -o sid= -p $$ | tr -d " ")
-    sid=$(ps -o sid= -p "$(pgrep -P "$sshd_pid" | head -1)" | tr -d " ")
+    sid=$(ps -o sid= -p "$(pgrep -n -P "$sshd_pid")" | tr -d " ")
     if [[ -z $sid || $sid == "$own" ]]; then
       fail "lost: no session of sshd's own to kill"
       kill -TERM "$ssh_pid"
@@ -158,6 +168,14 @@ drop() {
     kill -TERM "$ssh_pid"
     ;;
   esac
+  for _ in $(seq 300); do
+    kill -0 "$pid" || break
+    sleep 0.1
+  done 2>/dev/null
+  if kill -KILL "$pid" 2>/dev/null; then
+    fail "$1: lab.sh still runs 30 s after the drop"
+    kill -TERM "$ssh_pid" || true
+  fi
   { wait "$pid"; } 2>/dev/null || rc=$?
   ! grep -qiE 'stopped|canceled|^done' "$T/out" || fail "$1: lab.sh says the job ended: $(cat "$T/out")"
   grows || fail "$1: the job stopped with the connection"
@@ -188,7 +206,7 @@ fi
 drop int
 ((rc != 0)) || fail "int: lab.sh exited 0"
 rm -f "$R/hang"
-for _ in $(seq 100); do
+for _ in $(seq 300); do
   [[ -e $R/dra-voip-lab/jobs/$id/done.json ]] && break
   sleep 0.1
 done
