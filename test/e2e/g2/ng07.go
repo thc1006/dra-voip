@@ -73,11 +73,12 @@ type Crash struct {
 	SlicesWhole             bool
 }
 
-// CrashSetup judges ng07-precondition: relay-1 was Ready, the kill hit
-// its live voip-relay, relay-1 was Failed after it, kubelet came back as
-// a new invocation, crictl's answer was kept, and a new voip-controller Pod
-// ran. It only voids, and not for a relay container that restarted or a new
-// relay-1 instead, which NotRecreated fails.
+// CrashSetup judges ng07-steps: relay-1 was Ready, the kill hit its live
+// voip-relay, relay-1 was Failed after it, kubelet came back as a new
+// invocation, crictl's answer was kept, and a new voip-controller Pod ran.
+// It only voids, and not for a relay container that restarted or a new
+// relay-1 instead, which NotRecreated fails. It is no precondition: what
+// the other two judges see wrong also fails without one of these steps.
 func CrashSetup(c Crash) g1.Observation {
 	var voids []string
 	if !podReady(c.Before) {
@@ -89,7 +90,7 @@ func CrashSetup(c Crash) g1.Observation {
 	if c.Failed.UID == c.Before.UID && c.Failed.Status.Phase != corev1.PodFailed && relayStatus(c.Failed).RestartCount == 0 {
 		voids = append(voids, fmt.Sprintf("relay-1 was %s after the crash, not Failed", c.Failed.Status.Phase))
 	}
-	if c.Kubelet[0] == "" || c.Kubelet[0] == c.Kubelet[1] {
+	if slices.Contains(c.Kubelet[:], "") || c.Kubelet[0] == c.Kubelet[1] {
 		voids = append(voids, fmt.Sprintf("kubelet's invocation went from %q to %q", c.Kubelet[0], c.Kubelet[1]))
 	}
 	if c.CrictlStart == "" {
@@ -99,7 +100,7 @@ func CrashSetup(c Crash) g1.Observation {
 		voids = append(voids, fmt.Sprintf("voip-controller went from Pod %s to %s and the term from %d to %d",
 			c.Controllers[0].UID, c.Controllers[1].UID, c.Terms[0], c.Terms[1]))
 	}
-	return g1.NewObservation("ng07-precondition", nil, voids)
+	return g1.NewObservation("ng07-steps", nil, voids)
 }
 
 // controllerRan reports whether voip-controller's last Pod is a new one whose
@@ -294,14 +295,10 @@ func readCrash(dir string) (Crash, error) {
 	for i := range 2 {
 		c.Controllers[i], c.Terms[i] = newest(controllers[i].Items), terms[i].Spec.Term
 	}
-	b, err := os.ReadFile(filepath.Join(dir, "kubelet-invocation.txt"))
-	if err != nil {
-		return c, err
-	}
+	// CrashSetup voids what these two do not hold.
+	b, _ := os.ReadFile(filepath.Join(dir, "kubelet-invocation.txt"))
 	copy(c.Kubelet[:], strings.Fields(string(b)))
-	if b, err = os.ReadFile(filepath.Join(dir, "crictl-start.txt")); err != nil {
-		return c, err
-	}
+	b, _ = os.ReadFile(filepath.Join(dir, "crictl-start.txt"))
 	c.CrictlStart = string(b)
 	watched, perr := g1.Watched[corev1.Pod](filepath.Join(dir, "watch-pods-voip-ns1.json"))
 	for _, p := range watched {
@@ -312,13 +309,13 @@ func readCrash(dir string) (Crash, error) {
 	}
 	// ng07.sh deletes relay-1 120 s before the window's end.
 	deleted := slices.ContainsFunc(watched, func(p corev1.Pod) bool { return p.UID == c.Before.UID && p.DeletionTimestamp != nil })
+	var err, serr error
 	if c.Samples, c.SampledUntil, err = readSamples(filepath.Join(dir, "samples-relay-1.tsv")); err != nil {
 		c.NoSamples = strings.ReplaceAll(err.Error(), dir+"/", "")
 	}
 	if c.Record, err = readRecord(dir, "node-end.log"); err != nil {
 		c.Cut = "dra-voip-node's record: " + strings.ReplaceAll(err.Error(), dir+"/", "")
 	}
-	var serr error
 	c.Slices, serr = g1.Watched[resourceapi.ResourceSlice](filepath.Join(dir, "watch-slices.json"))
 	c.PodsWhole, c.SlicesWhole = perr == nil && deleted && Whole(dir, "watch-pods-voip-ns1"), serr == nil && Whole(dir, "watch-slices")
 	return c, nil
