@@ -18,6 +18,7 @@ package g3
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -331,6 +332,27 @@ var d12Files = map[string]g1.Files{
 	"d12-call":          {},
 }
 
+// beforeMark says why log may end before the window did, or "": it must have
+// the lines of the file mark, the last ones of dra-voip-node's log after the
+// window, read before log was.
+func beforeMark(mark string, log []byte) string {
+	b, err := os.ReadFile(mark)
+	if err != nil {
+		return err.Error()
+	}
+	last := strings.TrimSpace(string(b))
+	if last == "" {
+		return "node-mark.txt is empty"
+	}
+	lines := strings.Split(string(log), "\n")
+	for l := range strings.Lines(last) {
+		if l = strings.TrimSuffix(l, "\n"); !slices.Contains(lines, l) {
+			return fmt.Sprintf("node-after.log does not have the line %q of node-mark.txt", l)
+		}
+	}
+	return ""
+}
+
 // D12 judges the run of test/e2e/g3/d12.sh or d12lab.sh in dir; that of
 // d12lab.sh also by its call.
 func D12(dir string) ([]g1.Observation, error) {
@@ -342,6 +364,7 @@ func D12(dir string) ([]g1.Observation, error) {
 	if err == nil {
 		r.Record, err = g1.ReadEvents(bytes.NewReader(log))
 		_, r.Lost = g1.Whole(r.Record)
+		r.Lost = cmp.Or(r.Lost, beforeMark(filepath.Join(dir, "node-mark.txt"), log))
 	}
 	unread.Note("node-after.log", err)
 	r.Pods, err = g1.Watched[corev1.Pod](filepath.Join(dir, "pods-watch.json"))

@@ -94,8 +94,10 @@ watcher=()
 "${kubectl[@]}" get -n "$ns" events -o json >"$out/events-after.json"
 "${kubectl[@]}" get -n "$ns" resourceclaims -o json >"$out/claims-after.json"
 "${kubectl[@]}" get relayepochs -o json >"$out/relayepochs-after.json"
-"${kubectl[@]}" logs -n dra-voip-system --all-containers "$("${kubectl[@]}" get pods -n dra-voip-system \
-  -l app.kubernetes.io/name=dra-voip-node --field-selector "spec.nodeName=$worker" -o name)" >"$out/node-after.log"
+node=$("${kubectl[@]}" get pods -n dra-voip-system -l app.kubernetes.io/name=dra-voip-node --field-selector "spec.nodeName=$worker" -o name)
+# The log must reach this line, or it ends before the window did.
+"${kubectl[@]}" logs -n dra-voip-system --all-containers --tail=1 "$node" >"$out/node-mark.txt"
+"${kubectl[@]}" logs -n dra-voip-system --all-containers "$node" >"$out/node-after.log"
 snapshot 2-window "the window after relay-x's refusal"
 node_logs
 step "done"

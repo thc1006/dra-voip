@@ -254,6 +254,8 @@ func writeD12(t *testing.T, r Refused) string {
 		t.Fatal(err)
 	}
 	files := map[string]string{"pod-before.json": string(pod), "claim-before.json": string(claim), "node-after.log": log.String()}
+	lines := strings.Split(strings.TrimSpace(log.String()), "\n")
+	files["node-mark.txt"] = lines[len(lines)-1] + "\n"
 	if r.Whole {
 		files["watch-whole"] = ""
 	}
@@ -361,6 +363,47 @@ func TestD12CutLog(t *testing.T) {
 		edit(t, dir, "node-after.log", string(log)+`failed to open log file "0.log"`)
 		if obs, err := D12(dir); err != nil || verdict(obs) != tc.want {
 			t.Errorf("%s: D12() = %+v, %v, want %s", name, obs, err, tc.want)
+		}
+	}
+}
+
+// The log must have every line of node-mark.txt. One that ends before them
+// hides what came last, and what it does show still fails.
+func TestD12LogEndsBeforeMark(t *testing.T) {
+	granted := refused(t)
+	granted.Record = append(granted.Record, result(t, "u1", "dra.voip/block=b1", ""))
+	for _, tc := range []struct {
+		name string
+		r    Refused
+		cut  int                              // the lines that the log lost at its end
+		mark func(last string) (string, bool) // node-mark.txt, if there
+		want runjson.JudgmentResult
+	}{
+		{"whole", refused(t), 0, func(last string) (string, bool) { return last, true }, "holds"},
+		{"last line gone", granted, 1, func(last string) (string, bool) { return last, true }, "void"},
+		{"granted, a later line gone", granted, 0, func(last string) (string, bool) { return last + "later\n", true }, "fail"},
+		{"one container's line gone", refused(t), 0, func(last string) (string, bool) { return last + "later\n", true }, "void"},
+		{"empty mark", refused(t), 0, func(string) (string, bool) { return "\n", true }, "void"},
+		{"no mark", refused(t), 0, func(string) (string, bool) { return "", false }, "void"},
+	} {
+		dir := writeD12(t, tc.r)
+		b, err := os.ReadFile(filepath.Join(dir, "node-after.log"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines := slices.Collect(strings.Lines(string(b)))
+		edit(t, dir, "node-after.log", strings.Join(lines[:len(lines)-tc.cut], ""))
+		if mark, there := tc.mark(lines[len(lines)-1]); there {
+			edit(t, dir, "node-mark.txt", mark)
+		} else if err := os.Remove(filepath.Join(dir, "node-mark.txt")); err != nil {
+			t.Fatal(err)
+		}
+		obs, err := D12(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if o := obs[1]; o.Kind != "d12-safe-refusal" || o.Result != tc.want {
+			t.Errorf("%s: %s = %s %q, want %s", tc.name, o.Kind, o.Result, o.Reasons, tc.want)
 		}
 	}
 }
