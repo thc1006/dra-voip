@@ -101,6 +101,8 @@ type Drainer struct {
 	records []v1alpha1.EndpointOwnership
 	// When this process wrote the spec.drain of each RelayEpoch, by name.
 	asked map[string]time.Time
+	// The RelayEpochs, by name, seen past their drain deadline.
+	late map[string]bool
 }
 
 // Run carries out the requests with term until ctx ends.
@@ -130,6 +132,9 @@ func (d *Drainer) sync(ctx context.Context, term int64) {
 		return
 	}
 	d.observeDrains(epochs.Items)
+	maps.DeleteFunc(d.late, func(name string, _ bool) bool {
+		return !slices.ContainsFunc(epochs.Items, func(re v1alpha1.RelayEpoch) bool { return re.Name == name })
+	})
 	// Read after the epochs: a node writes its record before it creates a
 	// RelayEpoch.
 	records, err := d.Owners.List(ctx, metav1.ListOptions{})
@@ -401,20 +406,25 @@ func (d *Drainer) callsEnded(ctx context.Context, rd *v1alpha1.RelayDrain, re *v
 }
 
 // deadlineReached records with set that re did not drain by its
-// deadline, and records an Event unless the condition said so already.
+// deadline, and records an Event unless the condition said so already or,
+// without a request, this process saw the deadline pass before.
 func (d *Drainer) deadlineReached(ctx context.Context, rd *v1alpha1.RelayDrain, re *v1alpha1.RelayEpoch, set conditionFunc) bool {
 	msg := fmt.Sprintf("RelayEpoch %s did not drain by %s", re.Name, re.Spec.Drain.Deadline)
-	again := false
+	again := d.late[re.Name]
 	if rd != nil {
 		prev := meta.FindStatusCondition(rd.Status.Conditions, condDeadlineReached)
 		again = prev != nil && prev.Status == metav1.ConditionTrue && prev.Reason == "DeadlinePassed" && prev.Message == msg
 	}
 	changed := set(condDeadlineReached, metav1.ConditionTrue, "DeadlinePassed", "%s", msg)
-	if changed && !again {
+	if (changed || rd == nil) && !again {
 		if err := d.Note(ctx, "DrainDeadlineReached", msg); err != nil {
 			d.Log.Warn("event not recorded", "reason", "DrainDeadlineReached", "err", err)
 		}
 	}
+	if d.late == nil {
+		d.late = map[string]bool{}
+	}
+	d.late[re.Name] = true
 	return changed
 }
 

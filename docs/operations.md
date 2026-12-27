@@ -578,9 +578,11 @@ does not own its block, voip-controller changes no set and asks once the set is 
 candidate for that relay.
 
 The deadline of 14,734 seconds is longer than the 14,400 seconds after its ACK at which
-Kamailio ends a call. A relay Pod of protocol 2 has a grace period of 600 seconds, and
-the relay keeps the last 30 of them to stop, which leaves the 570 seconds below. No Helm
-value changes these three bounds in this release.
+Kamailio ends a call. When a relay passes it, voip-controller records the Event
+`DrainDeadlineReached` in its own namespace, also for a drain without a request, such as
+a retired block's. It does not stop the relay. A relay Pod of protocol 2 has a grace
+period of 600 seconds, and the relay keeps the last 30 of them to stop, which leaves the
+570 seconds below. No Helm value changes these three bounds in this release.
 
 The steps below drain the relays with a RelayDrain request, or, where there can be none,
 end them by deleting their Pods. With `relay.protocol` 1, a relay ends its calls at once,
