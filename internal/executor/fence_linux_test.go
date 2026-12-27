@@ -288,8 +288,8 @@ func TestFenceBehindUnsaved(t *testing.T) {
 	}
 }
 
-// TestFenceBehindRestart checks that a restarted executor does not open
-// Kamailio either, and that Kamailio opens once it is restarted too.
+// TestFenceBehindRestart checks the admission after a restart of the
+// executor, and then of Kamailio.
 func TestFenceBehindRestart(t *testing.T) {
 	e, ctl, api := applier(t)
 	if err := e.reconcile(t.Context()); err != nil {
@@ -307,8 +307,8 @@ func TestFenceBehindRestart(t *testing.T) {
 	for _, term := range []int64{3, 4, 4} {
 		api.term.Spec.Term = term
 		_ = e.reconcile(t.Context())
-		if ctl.shv["auth_ready"] != 0 || api.term.Status.Admission != "Closed" {
-			t.Errorf("term %d: auth_ready %d, status %+v; want 0, Closed", term, ctl.shv["auth_ready"], api.term.Status)
+		if st := api.term.Status; ctl.shv["auth_ready"] != 0 || st.Admission != "Closed" || !strings.HasSuffix(st.AdmissionReason, "restart Kamailio's container") {
+			t.Errorf("term %d: auth_ready %d, status %+v; want 0, Closed, with what to do", term, ctl.shv["auth_ready"], st)
 		}
 	}
 	restart(ctl)
@@ -320,8 +320,9 @@ func TestFenceBehindRestart(t *testing.T) {
 	}
 }
 
-// TestFenceBehindLost loses the record while the ControlTerm is behind: a
-// new record, at the same term, opens Kamailio.
+// TestFenceBehindLost loses the record while the ControlTerm is behind, and
+// checks that a restart of Kamailio or a recovery, with a higher term, opens
+// Kamailio.
 func TestFenceBehindLost(t *testing.T) {
 	for _, c := range []struct{ unsaved, restarted bool }{{false, false}, {false, true}, {true, false}, {true, true}} {
 		e, ctl, api := applier(t)
