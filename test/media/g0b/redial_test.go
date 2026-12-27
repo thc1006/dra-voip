@@ -307,7 +307,7 @@ func TestPinnedAndApart(t *testing.T) {
 	}{
 		{"M20", "port-block", true, false}, {"M20", "stop-relay", true, true}, {"M20", "wrong-advertised-ip", false, false},
 		{"crosstalk", "different-relay", false, true}, {"crosstalk", "same-relay", false, false}, {"M01", "", false, false}, {"X01", "first", false, false},
-		{"M16", "", true, false}, {"M10", "planned", true, true},
+		{"M16", "", true, false}, {"M10", "planned", true, true}, {"M11", "", true, false},
 	} {
 		it := &Item{Item: baseline.Item{CaseID: tc.id, Variant: tc.variant}}
 		if it.pinned() != tc.pinned || it.apart() != tc.apart {
@@ -495,13 +495,26 @@ func testStartApart(t *testing.T, id, variant string, picks []string) {
 	}
 }
 
-// A driver that never gets ready ends the run before its second call.
-func TestStartApartNotReady(t *testing.T) {
-	d := testDeps(t, newLabFake(t))
-	rc := RunContext{RunID: testRunID, Dir: t.TempDir(), Item: &Item{Item: baseline.Item{CaseID: "M10", Variant: "planned"}, Ready: filepath.Join(t.TempDir(), "ready")}}
-	err := (labOps{d}).startApart(t.Context(), rc, rc.Item.calls(m01), pick{}, uaRun{}, uaRun{}, "", func(uaRun) error { t.Error("a UA started"); return nil })
-	if err == nil || !strings.Contains(err.Error(), "within 1m0s of the first call") {
-		t.Errorf("startApart = %v", err)
+// A driver that never gets ready ends the run before the call that waits for
+// it.
+func TestDriverNotReady(t *testing.T) {
+	o := labOps{testDeps(t, newLabFake(t))}
+	o.d.Topology = g2Topology()
+	start := func(uaRun) error { t.Error("a UA started"); return nil }
+	for _, it := range []baseline.Item{{CaseID: "M10", Variant: "planned"}, {CaseID: "M11"}} {
+		rc := RunContext{RunID: testRunID, Dir: t.TempDir(), Item: &Item{Item: it, Ready: filepath.Join(t.TempDir(), "ready")}}
+		var err error
+		if it.CaseID == "M10" {
+			err = o.startApart(t.Context(), rc, rc.Item.calls(m01), pick{}, uaRun{}, uaRun{}, "", start)
+		} else {
+			_, _, err = o.placeFirst(t.Context(), rc, m01, uaRun{}, uaRun{}, start, nil, nil)
+		}
+		if err == nil || !strings.Contains(err.Error(), "within 2m0s") {
+			t.Errorf("%s: %v", it.CaseID, err)
+		}
+		if _, err := os.Stat(rc.Item.Ready + ".wait"); err != nil {
+			t.Errorf("%s did not tell its driver that it waits: %v", it.CaseID, err)
+		}
 	}
 }
 

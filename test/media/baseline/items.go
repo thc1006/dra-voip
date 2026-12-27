@@ -133,14 +133,16 @@ var forkTable = []Item{
 // so runjson has no G0 item of them: M04, the calls that a relay's added
 // block must not disturb, M16, M17 and NG05, a call whose first relay ends
 // before it answers the offer, M10, a call through a relay and a second one
-// that it refuses as it drains, and the NAT cases, calls through the lab's
-// NAT; in return-dropped it drops the RTP to the caller.
+// that it refuses as it drains, M11, a call offered to a relay as it closes
+// its admission, and the NAT cases, calls through the lab's NAT; in
+// return-dropped it drops the RTP to the caller.
 var labTable = []Item{
 	{CaseID: "M04", Variant: "load", Envs: []runjson.Environment{"g0b"}, Declared: "pass"},
 	{CaseID: "M04", Variant: "main", Envs: []runjson.Environment{"g0b"}, Declared: "pass"},
 	{CaseID: "M04", Variant: "worker-b", Envs: []runjson.Environment{"g0b"}, Declared: "pass"},
 	{CaseID: "M10", Variant: "planned", Envs: []runjson.Environment{"g0b"}, Declared: "pass"},
 	{CaseID: "M10", Variant: "sigterm", Envs: []runjson.Environment{"g0b"}, Declared: "pass"},
+	{CaseID: "M11", Envs: []runjson.Environment{"g0b"}, Declared: "pass"},
 	{CaseID: "M16", Envs: []runjson.Environment{"g0b"}, Declared: "pass"},
 	{CaseID: "M17", Variant: "replaced", Envs: []runjson.Environment{"g0b"}, Declared: "pass"},
 	{CaseID: "N01", Variant: "preserve", Envs: []runjson.Environment{"g0b"}, Declared: "pass"},

@@ -55,8 +55,8 @@ run's record to DIR/run.json, which the evidence part holds to valid.
 It is a smoke check with the lab's gates, not a design 8.1 verdict. It
 takes the lab lock, or with -lock-fd the one its parent holds on fd N.
 lab variant runs the call as item C, variant V, of the G0b baseline, X01,
-M15-P2, N01, N02, M04, M10, M16, M17 or NG05, with FILE's sha256 and the
-seed N, random by default. X01 needs -g2 and -purpose check or formal,
+M15-P2, N01, N02, M04, M10, M11, M16, M17 or NG05, with FILE's sha256 and
+the seed N, random by default. X01 needs -g2 and -purpose check or formal,
 M15-P2 -g2 and -purpose check, and the others run only with -purpose
 formal. It writes checks.txt in place of smoke.txt. g0run suite analyze
 judges the run; until then its outcome says it is not judged. A check
@@ -68,9 +68,9 @@ or stop-relay under netem jitter, of a delay of 150 ms and a jitter of
 suite. A formal run is attempt N, 1 by default, of series N of a case on
 the G2 path: it needs -g2 and -plan, whose file's sha256 run.json
 records, and runs under the netem flags, which must not give a stress
-run's jitter. path judge -formal judges it. M10 needs -ready: ua-c calls
-ua-d beside the call once the file READY is there, which the driver writes
-when the relay of the call will hold the offer.
+run's jitter. path judge -formal judges it. M10 and M11 need
+-ready: the run creates READY.wait and places M10's second call, ua-c's to
+ua-d beside the first, or M11's call once the driver wrote the file READY.
 With -g2 the call goes through the chart's Kamailio and relays, which
 G2DIR's endpointownerships.json and relayepochs.json describe, in place
 of G0b's own, on the images its images-*.txt list; with -g2-mark it
@@ -150,10 +150,10 @@ func parseLab(args []string) (labArgs, error) {
 			return a, fmt.Errorf("lab variant needs -purpose baseline, check, calibration, robustness or formal, not %q", purpose)
 		case caseID == "X01" && purpose != "check" && purpose != "formal":
 			return a, fmt.Errorf("lab variant -case X01 runs only with -purpose check or formal, not %q: X01 is in no G0b baseline", purpose)
-		case slices.Contains([]string{"N01", "N02", "M04", "M10", "M16", "M17", "NG05"}, caseID) && purpose != "formal":
+		case slices.Contains([]string{"N01", "N02", "M04", "M10", "M11", "M16", "M17", "NG05"}, caseID) && purpose != "formal":
 			return a, fmt.Errorf("lab variant -case %[1]s runs only with -purpose formal, not %[2]q: %[1]s is no G0b item of run.json", caseID, purpose)
-		case (caseID == "M10") != (ready != ""):
-			return a, errors.New("lab variant -case M10 needs -ready, which is for M10 alone")
+		case (caseID == "M10" || caseID == "M11") != (ready != ""):
+			return a, errors.New("lab variant needs -ready for M10 and M11, and for them alone")
 		case purpose == "robustness" && !robust(it):
 			return a, fmt.Errorf("lab variant -purpose robustness runs M20 port-block or stop-relay, not %s %q", caseID, variant)
 		case purpose != "robustness" && purpose != "formal" && nm != lab.DefaultNetem:

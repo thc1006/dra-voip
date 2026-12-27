@@ -176,7 +176,8 @@ func (o labOps) placeByPick(ctx context.Context, rc RunContext, c g0a.Call, uas 
 
 // placeFirst places call c, of callee to answer and caller, with start
 // until Kamailio picks the relay that c has in G0b, up to redials times. In
-// an item that fails over the pick is the relay it offers the call first.
+// an item that fails over the pick is the relay it offers the call first,
+// and in M11 the driver first has that relay hold its drain.
 // The caller ends each other try with a BYE, the run keeps its outputs in
 // out-N, and redo takes it out of the run's captures, so that they hold only
 // the last. It returns that try and the end of the bridge capture, which is
@@ -193,6 +194,11 @@ func (o labOps) placeFirst(ctx context.Context, rc RunContext, c g0a.Call, calle
 	relayOf := g0a.ChosenRelay
 	if rc.Item.failsOver() {
 		relayOf = g0a.OfferedRelay
+	}
+	if rc.Item.CaseID == "M11" {
+		if err := o.waitReady(ctx, rc.Item.Ready); err != nil {
+			return pick{}, ended, err
+		}
 	}
 	var tries []pick
 	for n := 1; ; n++ {
@@ -280,16 +286,20 @@ func (o labOps) startApart(ctx context.Context, rc RunContext, calls []g0a.Call,
 }
 
 // readyWait is how long a run waits for the file Ready of its item.
-const readyWait = time.Minute
+const readyWait = 2 * time.Minute
 
-// waitReady waits until file exists.
+// waitReady tells the driver by file.wait that the run waits, and waits until
+// file exists.
 func (o labOps) waitReady(ctx context.Context, file string) error {
+	if err := os.WriteFile(file+".wait", nil, 0o644); err != nil {
+		return err
+	}
 	for end := o.d.Now().Add(readyWait); ; {
 		if _, err := os.Stat(file); err == nil {
 			return nil
 		}
 		if o.d.Now().After(end) {
-			return fmt.Errorf("the driver did not write %s within %v of the first call", file, readyWait)
+			return fmt.Errorf("the driver did not write %s within %v", file, readyWait)
 		}
 		if err := o.d.Sleep(ctx, 200*time.Millisecond); err != nil {
 			return err

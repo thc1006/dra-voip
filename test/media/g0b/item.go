@@ -53,8 +53,8 @@ type Item struct {
 	// plan.
 	Series, Attempt int
 	PlanSHA256      string
-	// Ready is the file that the driver of an item that drains writes once
-	// the relay of the first call is ready for the second.
+	// Ready is the file that the driver of M10 or M11 writes once relay-1 is
+	// ready for X, which a run of theirs waits for.
 	Ready string
 }
 
@@ -340,9 +340,10 @@ func (it *Item) cut() bool {
 }
 
 // failsOver reports whether the relay that the call of a run of it is first
-// offered to ends before it answers: Kamailio then tries the other relay.
+// offered to may not take it: it ends before it answers, or in M11 it drains.
+// Kamailio then tries the other relay.
 func (it *Item) failsOver() bool {
-	return it != nil && (it.CaseID == "M16" || it.CaseID == "NG05" || it.CaseID == "M17" && it.Variant == "replaced")
+	return it != nil && (it.CaseID == "M11" || it.CaseID == "M16" || it.CaseID == "NG05" || it.CaseID == "M17" && it.Variant == "replaced")
 }
 
 // drainedCall is how long the second call of an item that drains lasts,
