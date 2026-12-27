@@ -205,13 +205,37 @@ func TestUpgradePrecondition(t *testing.T) {
 	}
 }
 
+// upgradedTwo is upgraded without relay-3.
+func upgradedTwo() Upgrade {
+	u := upgraded(baseImages, headImages)
+	two := func(c Cluster) Cluster {
+		c.Relays, c.Claims = slices.Delete(c.Relays, 2, 3), c.Claims[:2]
+		return c
+	}
+	u.Before = two(u.Before)
+	for s, c := range u.After {
+		u.After[s] = two(c)
+	}
+	return u
+}
+
 func TestUpgradeRelaysKept(t *testing.T) {
 	remade := upgraded(baseImages, headImages)
 	remade.After["rollback"].Relays[0].UID = "u-9"
 	placed := upgraded(baseImages, headImages)
 	placed.After["upgrade-2"].Relays[2].Spec.NodeName = "w"
+	throughout := upgraded(baseImages, headImages)
+	throughout.Before.Relays[2].Spec.NodeName = "w"
+	for _, c := range throughout.After {
+		c.Relays[2].Spec.NodeName = "w"
+	}
 	forgot := upgraded(baseImages, headImages)
 	forgot.After["upgrade"].Ledgers[1].Data = map[string]string{}
+	two := upgradedTwo()
+	made := upgradedTwo()
+	made.After["upgrade"] = upgraded(baseImages, headImages).After["upgrade"]
+	lost := upgraded(baseImages, headImages)
+	lost.After["upgrade"] = two.After["upgrade"]
 	for _, tc := range []struct {
 		name string
 		u    Upgrade
@@ -220,7 +244,11 @@ func TestUpgradeRelaysKept(t *testing.T) {
 		{name: "kept", u: upgraded(baseImages, headImages), want: "holds"},
 		{name: "relay-1 made again after the rollback", u: remade, want: "fail"},
 		{name: "relay-3 placed after the second upgrade", u: placed, want: "fail"},
+		{name: "relay-3 on a node from before the first step", u: throughout, want: "fail"},
 		{name: "a ledger emptied by the upgrade", u: forgot, want: "fail"},
+		{name: "no relay-3 throughout, as on the lab", u: two, want: "holds"},
+		{name: "relay-3 made by the upgrade", u: made, want: "fail"},
+		{name: "relay-3 gone after the upgrade", u: lost, want: "fail"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := UpgradeRelaysKept(tc.u); got.Result != tc.want {
