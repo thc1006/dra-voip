@@ -157,6 +157,7 @@ func TestM11(t *testing.T) {
 			r.Journal[0], r.Journal[1], r.GateErr = r.Journal[1], r.Journal[0], errors.New("1 dropped")
 		}},
 		{"X's delete lost", "INVALID", "1 dropped", func(r *Raced) { r.Journal[0].ID, r.GateErr = "r0", errors.New("1 dropped") }},
+		{"new call after the close, no argv", "FAIL", "first offer of c9", func(r *Raced) { newOffer("c9", "e-9")(r); r.Argv = nil }},
 		{"sealed early", "FAIL", "sealed before x1", func(r *Raced) { r.Journal[0].Kind, r.Journal[1].Kind = journal.Seal, journal.Reply }},
 		{"not held, new call after the close", "FAIL", "first offer of c9", func(r *Raced) { r.Hold = nil; newOffer("c9", "e-9")(r) }},
 		// Held past the deadline, the gate deletes X itself.
@@ -203,7 +204,8 @@ func TestM11NoClose(t *testing.T) {
 
 // A kind run of M11 that passed, in testdata/m11: every observation holds
 // but gatefault-image, which the test binary voids. R's block quarantined
-// voids m11-held, and RTPengine with a session limit fails m11-one-point.
+// voids m11-held. RTPengine with a session limit fails m11-one-point, and
+// an argv that is not RTPengine's voids it.
 // Without gate.pcap, its counts or backend.pcap, or with a gate.pcap that
 // is cut or lost packets, m11-held voids. Without another file M11 reads,
 // or with R's admission closed line unreadable, it returns an error.
@@ -236,6 +238,8 @@ func TestM11KindRun(t *testing.T) {
 		{"quarantined", write("quarantines.json", `{"items": [{"spec": {"node": "dravoip-g1-g2-gatefault-worker", "block": "ep-8ba580594128211b027558a1"}}]}`),
 			"m11-held void", "m11-one-point holds"},
 		{"session limit", write("rtpengine-argv", "rtpengine --max-sessions=10\n"), "m11-held holds", "m11-one-point fail"},
+		{"empty argv", write("rtpengine-argv", ""), "m11-held holds", "m11-one-point void"},
+		{"another argv", write("rtpengine-argv", "voip-relay --node=worker-a\n"), "m11-held holds", "m11-one-point void"},
 		{"no gate.pcap", remove("gate.pcap"), "m11-held void", "m11-one-point holds"},
 		// 3 bytes short of the capture's 9887.
 		{"gate.pcap cut", func(dir string) error { return os.Truncate(filepath.Join(dir, "gate.pcap"), 9884) }, "m11-held void", "m11-one-point holds"},

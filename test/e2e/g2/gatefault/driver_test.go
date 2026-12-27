@@ -646,6 +646,38 @@ disarm`
 	}
 }
 
+// m11_drain keeps the argv of the rtpengine that procs lists. Without
+// one, it fails and deletes no Pod.
+func TestM11Drain(t *testing.T) {
+	repo, err := filepath.Abs(filepath.Join("..", "..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := `source "$1/test/e2e/g2/gatefault.sh" "$2"
+worker=w comm=$3
+kc() { [[ $1 != delete ]] || echo deleted >"$out/deleted"; }
+node_sh() { [[ $2 != "crictl pods"* ]] || { echo sb1; return; }; bash -o pipefail -c "$2"; }
+procs="procs() { echo \"$$ 7 $comm\"; }"
+m11_drain`
+	for _, tc := range []struct {
+		comm string
+		ok   bool
+	}{{"rtpengine", true}, {"voip-relay", false}} {
+		out := t.TempDir()
+		b, err := exec.Command("bash", "-c", script, "m11drain", repo, out, tc.comm).CombinedOutput()
+		if (err == nil) != tc.ok {
+			t.Errorf("%s: m11_drain: %v\n%s", tc.comm, err, b)
+		}
+		if _, err := os.Stat(filepath.Join(out, "deleted")); (err == nil) != tc.ok {
+			t.Errorf("%s: the Pod's delete: %v", tc.comm, err)
+		}
+		argv, err := os.ReadFile(filepath.Join(out, "rtpengine-argv"))
+		if err != nil || strings.HasPrefix(string(argv), "bash -c ") != tc.ok || !tc.ok && len(argv) != 0 {
+			t.Errorf("%s: rtpengine-argv %q, %v", tc.comm, argv, err)
+		}
+	}
+}
+
 // dialogs ends a kamcmd that hangs and leaves no end after it, and
 // dialogs_stop waits for the sample in progress.
 func TestDialogs(t *testing.T) {
