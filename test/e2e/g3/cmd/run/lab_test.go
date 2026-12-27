@@ -843,7 +843,7 @@ func TestLabScriptUsage(t *testing.T) {
 		{"install", "/s", "/o", "g2"}, {"install", "/s", "/o", "g2", "seed=0"}, {"install", "/s", "/o", "seed=7"}, {"install", "/s", "/o", "relays"},
 		{"install", "/s", "/o", "blocks-on=worker-a"}, {"install", "/s", "/o", "media-ports=4"}, {"install", "/s", "/o", "g2", "seed=7", "blocks-on=worker-c"},
 		{"install", "/s", "/o", "g2", "seed=7", "media-ports=6"}, {"install", "/s", "/o", "g2", "seed=7", "relays", "blocks-on=worker-a"},
-		{"install", "/s", "/o", "g2", "seed=7", "media-ports=516"}, {"install", "/s", "/o", "hash-table-tout=300"}, {"install", "/s", "/o", "rollback"}, {"install", "/s", "/o", "codec-change"},
+		{"install", "/s", "/o", "g2", "seed=7", "media-ports=516"}, {"install", "/s", "/o", "hash-table-tout=300"}, {"install", "/s", "/o", "rollback"}, {"install", "/s", "/o", "baseline"}, {"install", "/s", "/o", "g2", "seed=7", "baseline", "faults"}, {"install", "/s", "/o", "codec-change"},
 		{"install", "/s", "/o", "load-uas"},
 		{"install", "/s", "/o", "g2", "seed=7", "hash-table-tout=0"}, {"install", "/s", "/o", "g2", "seed=7", "hash-table-tout=3x"},
 		{"record", "/s", "/o", "x"}, {"remove", "/s", "/o"},
@@ -1086,6 +1086,12 @@ func TestLabInstall(t *testing.T) {
 			"images-rollback/rtpengine-26.3.oci.tar dravoip@10.78.0.11:/tmp/", "images-rollback/rtpengine-26.3.oci.tar dravoip@10.78.0.12:/tmp/",
 			"relay.rtpengineImage=localhost/dra-voip/rtpengine-26.3@sha256:e3", "--set kamailio.rollback=true"}, []string{"rtpengine@sha256:ee"}},
 		{[]string{"g2", "seed=7", "codec-change"}, "{}", []string{"--set relay.protocol=2", "--set kamailio.codecChange=true"}, []string{"kamailio.rollback"}},
+		{[]string{"g2", "seed=7", "relays", "baseline"}, "", []string{
+			"images-baseline/dra-voip-node.oci.tar dravoip@10.78.0.10:/tmp/", "images-baseline/dra-voip-node.oci.tar dravoip@10.78.0.11:/tmp/",
+			"manifests -seed 7 -blocks 1 -node worker-a,worker-b -ip 10.77.0.11,10.77.0.12 -machine-uuid uuid-a,uuid-b -baseline\n", "-baseline -sets",
+			"images.node=localhost/dra-voip/dra-voip-node@sha256:ba", "images.controller=localhost/dra-voip/voip-controller@sha256:bc",
+			"relay.image=localhost/dra-voip/voip-relay@sha256:be", "--set baseline=true", "create -f -", "create -f -", "get endpointownerships"},
+			[]string{"resourceslices", "resourceclaim", "kamailio.rollback"}},
 		{[]string{"g2", "seed=7", "relays", "blocks=2"}, "{}, {}", []string{"manifests -seed 7 -blocks 2 ", "-sets",
 			"images.node=localhost/dra-voip/dra-voip-node@sha256:aa", "relay.image=localhost/dra-voip/voip-relay@sha256:rr", "create -f -", "create -f -", "get endpointownerships"}, []string{"witness.source=none"}},
 		// A variant's blocks replace the case's.
@@ -1102,6 +1108,8 @@ func TestLabInstall(t *testing.T) {
 *"images ls"*) printf 'localhost/dra-voip/dra-voip-node:dev sha256:aa\nlocalhost/dra-voip/dra-voip-node:faults sha256:ff\n'
   printf 'localhost/dra-voip/voip-controller:dev sha256:cc\nlocalhost/dra-voip/voip-relay:dev sha256:rr\n'
   printf 'localhost/dra-voip/voip-relay-faults:abc sha256:rf\n'
+  printf 'localhost/dra-voip/dra-voip-node:baseline sha256:ba\nlocalhost/dra-voip/voip-controller:baseline sha256:bc\n'
+  printf 'localhost/dra-voip/voip-relay:baseline sha256:be\n'
   printf 'localhost/dra-voip/voip-kamailio-executor:dev sha256:xx\nlocalhost/dra-voip/postgres:dev sha256:pp\n'
   printf 'localhost/dra-voip/rtpengine:mr26.0.1.33 sha256:ee\nlocalhost/dra-voip/rtpengine-26.3:mr26.3.1.8 sha256:e3\n' ;;
 esac
@@ -1120,6 +1128,7 @@ esac
 *setauthorities*) echo '{"items": [{"spec": {"claimUID": "u1", "candidate": true, "revision": 1}, "status": {"revision": 1, "readBack": "Matched"}}]}' ;;
 *resourceClaimStatuses*) echo claim ;;
 *"resourceclaim -o json claim"*) echo '{"metadata": {"uid": "u1"}}' ;;
+*annotations.dra*voip/grant*) echo u1 ;;
 *"create -f -"*) cat >/dev/null ;;
 ` + kamailioPods + `*"cat /cfg/g2.cfg") echo "a g2.cfg" ;;
 *) echo '{}' ;;
@@ -1132,7 +1141,10 @@ esac
 				"CONTROLLER=localhost/dra-voip/voip-controller:dev\nRELAY=localhost/dra-voip/voip-relay:dev\n" +
 				"RELAY_FAULTS=localhost/dra-voip/voip-relay-faults:abc\n" +
 				"EXECUTOR=localhost/dra-voip/voip-kamailio-executor:dev\nPOSTGRES=localhost/dra-voip/postgres:dev\n" +
-				"RTPENGINE_ROLLBACK=localhost/dra-voip/rtpengine-26.3:mr26.3.1.8\n",
+				"RTPENGINE_ROLLBACK=localhost/dra-voip/rtpengine-26.3:mr26.3.1.8\n" +
+				"NODE_BASELINE=localhost/dra-voip/dra-voip-node:baseline\nCONTROLLER_BASELINE=localhost/dra-voip/voip-controller:baseline\n" +
+				"RELAY_BASELINE=localhost/dra-voip/voip-relay:baseline\n",
+			filepath.Join(stage, "images-baseline", "dra-voip-node.oci.tar"):  "tar",
 			filepath.Join(stage, "images-rollback", "rtpengine-26.3.oci.tar"): "tar",
 			filepath.Join(stage, "commit"):                                    "abc\n",
 			filepath.Join(stage, "bin", "manifests"):                          "#!/bin/sh\necho \"manifests $*\" >>" + calls + "\necho manifests\n",
@@ -1181,7 +1193,7 @@ esac
 // g3.sh install stops before it touches the lab when the stage's
 // images.env does not name the image that an option wants.
 func TestLabInstallNoImage(t *testing.T) {
-	for opt, want := range map[string]string{"relay-faults": "RELAY_FAULTS", "rollback": "RTPENGINE_ROLLBACK"} {
+	for opt, want := range map[string]string{"relay-faults": "RELAY_FAULTS", "rollback": "RTPENGINE_ROLLBACK", "baseline": "NODE_BASELINE"} {
 		env, calls := labfake.Lab(t, "")
 		stage := strings.TrimPrefix(env[2], "STAGE=")
 		labfake.WriteFiles(t, map[string]string{
