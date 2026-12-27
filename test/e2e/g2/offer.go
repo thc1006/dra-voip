@@ -36,11 +36,14 @@ func Offered(records []journal.Record, epoch, callID string) error {
 	return OfferedUnsealed(records, callID)
 }
 
+// noRecordError is why a journal lacks a record that Offered looks for.
+type noRecordError struct{ error }
+
 // OfferedUnsealed is Offered for a journal that is not sealed yet.
 func OfferedUnsealed(records []journal.Record, callID string) error {
 	i := slices.IndexFunc(records, func(r journal.Record) bool { return r.Kind == journal.Request && r.CallID == callID })
 	if i < 0 {
-		return fmt.Errorf("the journal has no request of call %s", callID)
+		return noRecordError{fmt.Errorf("the journal has no request of call %s", callID)}
 	}
 	offer := records[i]
 	// An offer after the answer, as in a re-INVITE, has the to-tag.
@@ -58,5 +61,5 @@ func OfferedUnsealed(records []journal.Record, callID string) error {
 			return nil
 		}
 	}
-	return fmt.Errorf("the journal has no reply to the offer of call %s", callID)
+	return noRecordError{fmt.Errorf("the journal has no reply to the offer of call %s", callID)}
 }

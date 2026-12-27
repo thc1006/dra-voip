@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/thc1006/dra-voip/internal/events"
+	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/topology"
@@ -117,12 +118,19 @@ func checks(dir string, c g0a.Call, stopped bool) ([]Check, error) {
 	records, jerr := WholeJournal(filepath.Join(dir, "ng.journal"))
 	caller, aerr := os.ReadFile(filepath.Join(dir, "call", c.Caller, "out/pjsua.log"))
 	callee, berr := os.ReadFile(filepath.Join(dir, "call", c.Callee, "out/pjsua.log"))
+	torn := errors.Is(jerr, journal.ErrTorn)
+	if torn {
+		jerr = nil
+	}
 	if err := errors.Join(err, jerr, aerr, berr); err != nil {
 		return nil, fmt.Errorf("setup: %w", err)
 	}
 	sides, aerr, berr := readSides(bytes.NewReader(caller), bytes.NewReader(callee))
 	a, b, o := InBlock(c.Caller, sides.Caller, block), InBlock(c.Callee, sides.Callee, block), OfferedUnsealed(records, sides.CallID)
-	if !stopped {
+	switch {
+	case torn && (o == nil && !stopped || errors.As(o, new(noRecordError))):
+		o = unseenError{journal.ErrTorn}
+	case !torn && !stopped:
 		o = Offered(records, re.Spec.Epoch, sides.CallID)
 	}
 	if aerr != nil {

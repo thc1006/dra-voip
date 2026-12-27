@@ -29,14 +29,20 @@ import (
 
 // WholeJournal returns the records read of file, the copy of a gate's
 // journal, and an error if they are not the whole journal. A missing file
-// gives fs.ErrNotExist.
+// gives fs.ErrNotExist, a full one that ends in a torn record
+// journal.ErrTorn. A journal has its full size from the start, so a shorter
+// file is a read that was cut, even where it reads well.
 func WholeJournal(file string) ([]journal.Record, error) {
-	if _, err := os.Stat(file); errors.Is(err, fs.ErrNotExist) {
-		return nil, fmt.Errorf("%s: %w", filepath.Base(file), fs.ErrNotExist)
+	fi, err := os.Stat(file)
+	if err != nil {
+		return nil, noPath(file, err)
 	}
-	records, why := wholeJournal(file)
-	if why != "" {
-		return records, errors.New(why)
+	records, err := journal.Records(file)
+	switch {
+	case fi.Size() != journal.Size:
+		return records, fmt.Errorf("%s has %d of the journal's %d bytes", fi.Name(), fi.Size(), journal.Size)
+	case err != nil:
+		return records, noPath(file, err)
 	}
 	return records, nil
 }
@@ -48,32 +54,22 @@ func ReadToEnd(records []journal.Record, cut error) bool {
 	return cut == nil || slices.ContainsFunc(records, func(r journal.Record) bool { return r.Kind == journal.Seal || r.Kind == journal.Terminated })
 }
 
-// wholeJournal returns the records of file, the copy of a gate's journal,
-// and why it cannot show what the gate did not journal, or "". A journal
-// has its full size from the start, so a shorter file is a read that was
-// cut, even where it reads well.
+// wholeJournal is WholeJournal with its error as text, or "".
 func wholeJournal(file string) ([]journal.Record, string) {
-	fi, err := os.Stat(file)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, "the journal was not read"
-	}
-	if err != nil {
-		return nil, noPath(file, err)
-	}
-	records, err := journal.Records(file)
+	records, err := WholeJournal(file)
 	switch {
-	case fi.Size() != journal.Size:
-		return records, fmt.Sprintf("%s has %d of the journal's %d bytes", fi.Name(), fi.Size(), journal.Size)
+	case errors.Is(err, fs.ErrNotExist):
+		return nil, "the journal was not read"
 	case err != nil:
-		return records, noPath(file, err)
+		return records, err.Error()
 	}
 	return records, ""
 }
 
 // noPath is err of file, without the directory that a PathError names.
-func noPath(file string, err error) string {
+func noPath(file string, err error) error {
 	if pe, ok := errors.AsType[*fs.PathError](err); ok {
 		err = pe.Err
 	}
-	return fmt.Sprintf("%s: %v", filepath.Base(file), err)
+	return fmt.Errorf("%s: %w", filepath.Base(file), err)
 }
