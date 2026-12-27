@@ -159,3 +159,75 @@ func TestTransferEvidence(t *testing.T) {
 		}
 	}
 }
+
+func TestTransferRolledBack(t *testing.T) {
+	const frozen = "level=WARN msg=\"record frozen by unacked conflicts\"\n"
+	event := func(realtime string) string {
+		return `dravoip-event {"seq":1,"process":"p","realtime":` + realtime + `,"kind":"external-lock"}` + "\n"
+	}
+	for _, c := range []struct {
+		name string
+		edit func(with, after *v1alpha1.EndpointOwnership, pod *corev1.Pod, log *string)
+		want string
+	}{
+		{"passes", func(_, _ *v1alpha1.EndpointOwnership, _ *corev1.Pod, _ *string) {}, ""},
+		{"acknowledged", func(w, a *v1alpha1.EndpointOwnership, _ *corev1.Pod, _ *string) {
+			w.Spec.ConflictAck, a.Spec.ConflictAck = 1, 1
+		}, "1 acknowledged"},
+		{"another conflict", func(w, a *v1alpha1.EndpointOwnership, _ *corev1.Pod, _ *string) {
+			w.Status.Conflicts[0].Reason, a.Status.Conflicts[0].Reason = "DuplicateIdentity", "DuplicateIdentity"
+		}, "want a new ForeignMachine of w0"},
+		{"record written", func(_, a *v1alpha1.EndpointOwnership, _ *corev1.Pod, _ *string) { a.Status.Generation++ }, "changed the record"},
+		{"restarted", func(_, _ *v1alpha1.EndpointOwnership, p *corev1.Pod, _ *string) {
+			p.Status.ContainerStatuses[0].RestartCount = 1
+		}, "did not run on"},
+		{"not frozen", func(_, _ *v1alpha1.EndpointOwnership, _ *corev1.Pod, l *string) { *l = event("220000000000") }, "did not log"},
+		{"stuck at once", func(_, _ *v1alpha1.EndpointOwnership, _ *corev1.Pod, l *string) { *l = frozen }, "wrote no event"},
+		{"stuck later", func(_, _ *v1alpha1.EndpointOwnership, _ *corev1.Pod, l *string) { *l = frozen + event("219000000000") }, "wrote no event"},
+		{"log cut", func(_, _ *v1alpha1.EndpointOwnership, _ *corev1.Pod, l *string) { *l = (*l)[:len(*l)-4] }, "setup: rolled.log"},
+		{"kubelet's error", func(_, _ *v1alpha1.EndpointOwnership, _ *corev1.Pod, l *string) {
+			*l += "unable to retrieve container logs for containerd://1\n"
+		}, "setup: rolled.log"},
+		{"round failed", func(_, _ *v1alpha1.EndpointOwnership, _ *corev1.Pod, l *string) {
+			*l += "msg=\"periodic round failed\"\n"
+		}, "a round of the old build failed"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			record := func() *v1alpha1.EndpointOwnership {
+				return &v1alpha1.EndpointOwnership{Status: v1alpha1.EndpointOwnershipStatus{Conflicts: []v1alpha1.Conflict{{NodeName: "w0", Reason: "ForeignMachine"}}}}
+			}
+			with, after := record(), record()
+			running := &corev1.ContainerStateRunning{StartedAt: metav1.Unix(200, 0)}
+			pod := &corev1.Pod{Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{State: corev1.ContainerState{Running: running}}}}}
+			log := frozen + event("220000000000")
+			c.edit(with, after, pod, &log)
+			dir := passingTransfer().write(t)
+			for name, v := range map[string]any{"record-conflict.json": with, "record-rolled.json": after, "rolled-pod.json": pod} {
+				b, err := json.Marshal(v)
+				if err == nil {
+					err = os.WriteFile(filepath.Join(dir, name), b, 0o644)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			for name, s := range map[string]string{"rollback.txt": "base\n", "rolled.log": log} {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(s), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			switch err := Transfer(dir); {
+			case c.want == "" && err != nil:
+				t.Errorf("Transfer: %v", err)
+			case c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)):
+				t.Errorf("Transfer: %v, want %q", err, c.want)
+			}
+			if err := os.Remove(filepath.Join(dir, "rolled.log")); err != nil {
+				t.Fatal(err)
+			}
+			if err := Transfer(dir); err == nil || !strings.Contains(err.Error(), "setup: ") {
+				t.Errorf("without the log: %v", err)
+			}
+		})
+	}
+}

@@ -26,7 +26,11 @@
 # before the stop and after the call, the time of the transfer, the Events,
 # and the SetAuthorities' watch (sets-watch.jsonl). DRAVOIP_DEMO_CLUSTER names the cluster,
 # dravoip-g1-g2-transfer by default, and DEMO_SEED is the inventory's
-# seed, the current time by default.
+# seed, the current time by default. With TRANSFER_ROLLBACK=IMAGE,
+# a dra-voip-node of an older commit that hack/build-images.sh built, no
+# relay runs on the second worker: the first one comes back and adds its
+# conflict to the record, and IMAGE then runs on the second one, which
+# judge -transfer checks instead.
 
 set -o errexit -o nounset -o pipefail
 
@@ -35,6 +39,8 @@ DEMO_SEED=${DEMO_SEED:-$(date +%s)}
 g2_relays=1
 # shellcheck source=test/e2e/g2/lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+# A run before in OUT_DIR may have left it.
+rm -f "$out/rollback.txt"
 
 record() { "${kubectl[@]}" get endpointownership "demo.$ip" -o json; }
 
@@ -63,6 +69,22 @@ taken() {
 }
 
 retired() { record | jq -e --arg b "$1" 'any(.status.retiredBlocks[]?; .name == $b)'; }
+
+# conflicted: the first worker added its conflict to the record.
+conflicted() {
+  record | jq -e --arg u "${uuids[0]}" 'any(.status.conflicts[]?; .machineUUID == $u and .reason == "ForeignMachine")'
+}
+
+# rolled_log saves the log of the Pod of the old build.
+rolled_log() {
+  "${kubectl[@]}" logs -n dra-voip-system "$(jq -r .metadata.name "$out/rolled-pod.json")" -c node >"$out/rolled.log" 2>&1
+}
+
+rolled() {
+  "${kubectl[@]}" get pods -n dra-voip-system -l app.kubernetes.io/name=dra-voip-node --field-selector "spec.nodeName=$worker2" -o json |
+    jq -e --arg i "$old_image" '.items[0] | select(.spec.containers[0].image == $i and .status.containerStatuses[0].state.running != null)' \
+      >"$out/rolled-pod.json"
+}
 
 # voip-controller runs on the control plane node, so that it outlives the
 # first worker.
@@ -110,6 +132,39 @@ plan add-block -plan "$out/plan-add.json" -record "demo.$ip" -witness-source kam
 record >"$out/record-added.json"
 "$root/hack/kind/nft.sh" "$worker2" "$out/record-added.json"
 wait_for 120 "ResourceSlice of $worker2" slice "$worker2"
+
+if [[ -n ${TRANSFER_ROLLBACK:-} ]]; then
+  step "the first worker comes back"
+  # It makes judge -transfer judge the rollback.
+  echo "$TRANSFER_ROLLBACK" >"$out/rollback.txt"
+  # Its address is its own again.
+  "$runtime" exec "$worker2" ip addr del "$ip/${subnet#*/}" dev eth0
+  for n in "$name-control-plane" "$worker2"; do "$runtime" exec "$n" ip neigh flush to "$ip"; done
+  "$runtime" start "$worker"
+  wait_for 180 "conflict of $worker in the record" conflicted
+  record >"$out/record-conflict.json"
+
+  step "$TRANSFER_ROLLBACK on the second worker"
+  old_image=$("$root/hack/kind/cluster.sh" load "$name" "$TRANSFER_ROLLBACK")
+  "${kubectl[@]}" set image -n dra-voip-system daemonset/dra-voip-node "node=$old_image"
+  # The rollout waits for the first worker's Pod, which stops by itself.
+  "${kubectl[@]}" delete pod -n dra-voip-system -l app.kubernetes.io/name=dra-voip-node --field-selector "spec.nodeName=$worker2"
+  wait_for 120 "dra-voip-node of the old build on $worker2" rolled
+  sleep 30
+  # Also of a Pod that did not run on.
+  "${kubectl[@]}" get pod -n dra-voip-system "$(jq -r .metadata.name "$out/rolled-pod.json")" -o json >"$out/rolled-pod-end.json"
+  mv "$out/rolled-pod-end.json" "$out/rolled-pod.json"
+  rolled_log
+  record >"$out/record-rolled.json"
+
+  step "the verdict"
+  kill "${watcher[@]}" 2>/dev/null || true
+  watcher=()
+  evidence
+  path judge -transfer "$out" | tee "$out/verdict.txt"
+  step "done"
+  exit
+fi
 
 step "relay-2 and the call"
 add_relay "$ns" relay-2 "$worker2"
