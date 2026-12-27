@@ -43,6 +43,10 @@
 # X. The run ends with R's epoch. Its control deletes the Pod after X
 # landed.
 #
+# NG11 with GATEFAULT_VARIANT delete-delay: no fault. R is drained 2 s
+# after Kamailio deleted X, whose session RTPengine then keeps for 30 s.
+# dialogs.log samples Kamailio's dialogs from before X to R's end.
+#
 # M17 with GATEFAULT_VARIANT before-child: faults.json goes into R's
 # journal directory as soon as Prepare made it, so R waits at
 # relay/before-child before it starts RTPengine. A socket that does not
@@ -72,6 +76,17 @@ fi
 judged=$case_id bc=''
 if [[ $case_id == M17 && ${GATEFAULT_VARIANT:-} == before-child ]]; then
   judged=M17/before-child bc=1
+fi
+if [[ $case_id == NG11 ]]; then
+  [[ ${GATEFAULT_VARIANT:-} == delete-delay ]] || {
+    echo "gatefault.sh: NG11 needs GATEFAULT_VARIANT delete-delay" >&2
+    exit 2
+  }
+  [[ $arm != 0 ]] || {
+    echo "gatefault.sh: NG11 has no unarmed control" >&2
+    exit 2
+  }
+  judged=NG11/$GATEFAULT_VARIANT
 fi
 
 gatefault() { (cd "$root" && go run ./test/e2e/g2/gatefault/cmd/gatefault "$@"); }
@@ -315,6 +330,41 @@ p=\$(procs $sandbox | awk '\$3 == \"rtpengine\" {print \$1; exit}') && tr '\\0' 
   kc delete -n "$ns" pod "$r_pod" --wait=false >/dev/null
 }
 
+# dialogs samples Kamailio's dialogs into dialogs.log each second: "at"
+# with the time, dlg.list, and "end" once kamcmd exited 0 within 5 s. It
+# runs on Kamailio's node, as the image's date has no nanoseconds. A TERM
+# ends it after the sample in progress.
+dialogs() {
+  knode=$(kc get pods -n kamailio -l app.kubernetes.io/name=kamailio -o jsonpath='{.items[0].spec.nodeName}')
+  bg node_sh "$knode" 'end=$((SECONDS + 900)); trap "end=0" TERM
+read -r st <"/proc/$$/stat"
+read -ra f <<<"${st##*) }"
+echo "# pid $$ ${f[19]}" >&2
+c=$(crictl ps --name "^kamailio$" --state running -q | head -n 1)
+while ((SECONDS < end)); do
+  echo "at $(date +%s%N)" || exit
+  timeout 5 crictl exec "$c" kamcmd dlg.list </dev/null && echo end
+  sleep 1
+done' >"$out/dialogs.log" 2>"$out/dialogs.stderr"
+  dialogs_pid=$!
+  at_exit "samples_stop $knode dialogs.stderr"
+  await 10 "a sample of Kamailio's dialogs" grep -qx end "$out/dialogs.log"
+}
+
+# dialogs_stop ends the samples and waits for the last one.
+dialogs_stop() {
+  samples_stop "$knode" dialogs.stderr
+  wait "$dialogs_pid" || true
+}
+
+# ng11_drain drains R 2 s after the delete of X reached its gate.
+ng11_drain() {
+  kc get -n "$ns" pod "$r_pod" -o json >"$out/relay-pod.json"
+  await 60 "the delete of call X at R's gate" grep -q '7:command6:delete' "$out/gate-live.txt"
+  sleep 2
+  r_drain
+}
+
 # kind_r builds the faults image, sets relay.image to it, drains relay-1
 # and starts R as relay-3 on the first worker.
 kind_r() {
@@ -427,7 +477,7 @@ r_left() {
 run_case() {
   r_files
   [[ $case_id != M10 ]] || m10_a
-  [[ -z $case_id || $arm == 0 || -n $bc ]] || r_arm
+  [[ -z $case_id || $case_id == NG11 || $arm == 0 || -n $bc ]] || r_arm
 
   case $case_id in
   M10)
@@ -447,6 +497,10 @@ run_case() {
     fi
     ;;
   NG05) start_helper ;;
+  NG11)
+    watch_to relayepochs-watch.json relayepochs
+    dialogs
+    ;;
   M17)
     if [[ -n $bc ]]; then
       # Nothing delays the helper's 1.5 s here: the squatter waits first.
@@ -477,6 +531,7 @@ run_case() {
       await 30 "the fault's hit" r_sh "grep -q '$(jq -r '.[-1].point' "$out/faults.json")' \$d/fault-hits.log"
     fi
     [[ $case_id != M10 ]] || m10_drain
+    [[ $case_id != NG11 ]] || ng11_drain
     # Kamailio stops offering a draining R, so M11's control drains it after X.
     [[ $case_id != M11 || -s $out/faults.json ]] || m11_drain
     wait "${placing[0]}" || true
@@ -492,6 +547,13 @@ run_case() {
   M11)
     step "M11: the end of R's epoch"
     await 300 "Ended RelayEpoch of $r_pod" relay_ended "$uid"
+    ;;
+  NG11)
+    step "NG11: the end of R's epoch"
+    await 300 "Ended RelayEpoch of $r_pod" relay_ended "$uid"
+    dialogs_stop
+    end_watches
+    relay_epoch "$uid" >"$out/relayepoch.json"
     ;;
   M16)
     step "M16: R's end, its quarantine and the reuse check"
