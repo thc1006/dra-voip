@@ -109,8 +109,8 @@ func (e *Executor) startIncarnation(ctx context.Context, r *Record) error {
 
 // Reopen opens Kamailio to new calls when its record is closed, once the
 // executor is fenced in this incarnation: it applies each SetAuthority
-// again, takes each set that is still pending out of the candidates, writes
-// the token and sets auth_ready to 1 last.
+// again, takes each set that is still pending or of an older term out of the
+// candidates, writes the token and sets auth_ready to 1 last.
 func (e *Executor) Reopen(ctx context.Context) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -142,18 +142,25 @@ func (e *Executor) Reopen(ctx context.Context) error {
 	if r.Incarnation != inc {
 		return restarted
 	}
-	// No pending set is a candidate when Kamailio opens. It stays pending,
-	// so that Apply applies all of its revision.
+	// No set that is pending or of an older term is a candidate when Kamailio
+	// opens. It stays pending, so that Apply applies all of its revision.
 	for _, id := range slices.Sorted(maps.Keys(r.Sets)) {
 		a := r.Sets[id]
-		if !a.Pending {
+		if !a.Pending && (!a.Candidate || a.Term == r.Term) {
 			continue
 		}
 		var s v1alpha1.SetAuthoritySpec
 		_ = json.Unmarshal([]byte(a.Content), &s)
-		s.Candidate, s.Revision, a.Candidate = false, a.Revision, false
+		s.Candidate, s.Revision = false, a.Revision
+		a.Candidate, a.Pending = false, true
 		r.Sets[id] = a
-		if err := e.put(ctx, &r, id, s); err != nil {
+		// Saved first, so that Apply checks the relay again even if Reopen
+		// ends here.
+		err := e.save(r)
+		if err == nil {
+			err = e.put(ctx, &r, id, s)
+		}
+		if err != nil {
 			return fmt.Errorf("set %d: not withdrawn: %w", id, err)
 		}
 	}
