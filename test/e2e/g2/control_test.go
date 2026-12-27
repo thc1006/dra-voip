@@ -1,0 +1,224 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g2
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/thc1006/dra-voip/internal/events"
+	"github.com/thc1006/dra-voip/internal/journal"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/topology"
+	"github.com/thc1006/dra-voip/test/media/wav"
+)
+
+// controlRun is what a case of control.sh left in its directory.
+type controlRun struct {
+	files    map[string]any // bytes, or an object to write as JSON
+	record   []events.Event // of node w1
+	journals map[string][]journal.Record
+	drained  map[string]string // when the relay logged its drain complete, by case
+	calls    map[string]placedCall
+}
+
+// placedCall is a call that started at 12:00:00, unless its caller's
+// invite says otherwise, through the relay at ip.
+type placedCall struct {
+	g0a.Call
+	id, ip         string
+	port           int
+	seconds, gap   int    // of the callee's recording; gap -1 for none
+	invite         string // the time
+	caller, callee string // more SIP in their logs
+}
+
+func request(dir, method, id, hms string) string {
+	return sipAt(hms, logged(dir, method+" sip:ua-b@10.89.0.222 SIP/2.0", id, "3 "+method, "", 0))
+}
+
+// offers is the journal of a relay that answered an offer for each call.
+func offers(ids ...string) []journal.Record {
+	var rs []journal.Record
+	for _, id := range ids {
+		rs = append(rs, journal.Record{Kind: journal.Request, ID: "k" + id, CallID: id}, journal.Record{Kind: journal.Reply, ID: "k" + id, CallID: id, Result: "ok"})
+	}
+	return rs
+}
+
+// controlled is the run of case name whose relay re-1, on block b0 of node
+// w1, carried the call of c for seconds and went to Draining at drainAt.
+func controlled(name string, c g0a.Call, seconds int) controlRun {
+	block := func(name, ip string, first int64) v1alpha1.BlockEntry {
+		return v1alpha1.BlockEntry{Name: name, AdvertisedIP: ip, MediaFirst: first, MediaLast: first + 255}
+	}
+	eo := func(ip string, b v1alpha1.BlockEntry) v1alpha1.EndpointOwnership {
+		return v1alpha1.EndpointOwnership{ObjectMeta: metav1.ObjectMeta{Name: "demo." + ip}, Spec: v1alpha1.EndpointOwnershipSpec{Blocks: []v1alpha1.BlockEntry{b}}}
+	}
+	re := epochOf("re-1", "u1", "e1", "Ended")
+	re.Spec.Node, re.Status.Node.EndReason = "w1", "PlannedEnd"
+	return controlRun{
+		files: map[string]any{
+			"endpointownerships.json":      v1alpha1.EndpointOwnershipList{Items: []v1alpha1.EndpointOwnership{eo("10.89.0.3", block("b0", "10.89.0.3", 1024)), eo("10.89.0.4", block("b2", "10.89.0.4", 2000))}},
+			"blockquarantines.json":        v1alpha1.BlockQuarantineList{},
+			"relayepochs-watch.json":       watchOf("Registrable", "Draining", "DrainComplete", "Ended"),
+			name + "/relayepoch.json":      re,
+			"summary/node-w2-events.jsonl": []byte(`{"kind": "epoch-ready"}` + "\n"),
+		},
+		record: []events.Event{readyOf("u1", "e1", "b0"), at(moved("b0", "Serving", "Draining"), 0), at(moved("b0", "Draining", "Cleaning"), 60*time.Second),
+			at(moved("b0", "Cleaning", "Cooling"), 61*time.Second), at(moved("b0", "Cooling", "Available"), 91*time.Second)},
+		journals: map[string][]journal.Record{name: offers("c1")},
+		drained:  map[string]string{name: "12:01:05"},
+		calls:    map[string]placedCall{name + "/call": {Call: c, id: "c1", ip: "10.89.0.3", port: 1100, seconds: seconds, gap: -1, invite: "12:00:00"}},
+	}
+}
+
+// write lays r out in a new directory as control.sh does.
+func (r controlRun) write(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	file := func(name string, v any) {
+		t.Helper()
+		b, ok := v.([]byte)
+		if !ok {
+			var err error
+			b, err = json.Marshal(v)
+			must(err)
+		}
+		must(os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755))
+		must(os.WriteFile(filepath.Join(dir, name), b, 0o644))
+	}
+	var lines bytes.Buffer
+	for _, e := range r.record {
+		must(json.NewEncoder(&lines).Encode(e))
+	}
+	file("summary/node-w1-events.jsonl", lines.Bytes())
+	for name, rs := range r.journals {
+		must(os.MkdirAll(filepath.Join(dir, name), 0o755))
+		j, err := journal.Create(filepath.Join(dir, name, "ng.journal"), 1<<16)
+		must(err)
+		must(j.Reserve(len(rs)))
+		for _, rec := range rs {
+			must(j.Append(rec))
+		}
+		if at := r.drained[name]; at != "" {
+			seal, err := j.Seal("e1")
+			must(err)
+			file(name+"/relay.log", fmt.Appendf(nil, "time=2026-12-17T%s.000Z level=INFO msg=drained epoch=e1 seq=%d\n", at, seal.Seq))
+		}
+		must(j.Close())
+		must(os.Truncate(filepath.Join(dir, name, "ng.journal"), journal.Size))
+	}
+	for name, c := range r.calls {
+		in := "INVITE sip:ua-b@10.89.0.222 SIP/2.0"
+		caller := started + sipAt(c.invite, logged("TX", in, c.id, "2 INVITE", "10.89.0.221", 4000)) + logged("RX", "SIP/2.0 200 OK", c.id, "2 INVITE", c.ip, c.port) + c.caller
+		callee := started + logged("RX", in, c.id, "5 INVITE", c.ip, c.port+2) + c.callee
+		file(name+"/"+c.Caller+"/out/pjsua.log", []byte(caller))
+		file(name+"/"+c.Callee+"/out/pjsua.log", []byte(callee))
+		must(wav.Write(filepath.Join(dir, name, c.Caller, "out/rec.wav"), 8000, recording(t, topology.G0a(), c.Callee, c.seconds, -1)))
+		must(wav.Write(filepath.Join(dir, name, c.Callee, "out/rec.wav"), 8000, recording(t, topology.G0a(), c.Caller, c.seconds, c.gap)))
+	}
+	for name, v := range r.files {
+		file(name, v)
+	}
+	return dir
+}
+
+// controlCase is a run that a change made of a passing one; each of want
+// is in the error, and there is none for a run that passes.
+type controlCase struct {
+	name   string
+	change func(*controlRun)
+	want   []string
+}
+
+func judgeRuns(t *testing.T, judge func(string) error, passing func() controlRun, cases []controlCase) {
+	t.Helper()
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := passing()
+			r.files = maps.Clone(r.files)
+			tc.change(&r)
+			err := judge(r.write(t))
+			if len(tc.want) == 0 && err != nil {
+				t.Fatalf("error %v; want none", err)
+			}
+			for _, w := range tc.want {
+				if err == nil || !strings.Contains(err.Error(), w) {
+					t.Errorf("error %v; want it to say %q", err, w)
+				}
+			}
+		})
+	}
+}
+
+// change changes the call name of r.
+func (r *controlRun) change(name string, f func(*placedCall)) {
+	c := r.calls[name]
+	f(&c)
+	r.calls[name] = c
+}
+
+func TestDrainSigterm(t *testing.T) {
+	passing := func() controlRun {
+		r := controlled("drain-sigterm", SigtermCall, 60)
+		r.change("drain-sigterm/call", func(c *placedCall) { c.caller = request("TX", "BYE", "c1", "12:01:00") })
+		other := epochOf("re-2", "u2", "e2", "Registrable")
+		other.Spec.Node, other.Spec.Block = "w2", "b2"
+		r.files["drain-sigterm/other/relayepoch.json"] = other
+		r.journals["drain-sigterm/other"] = offers("c2")
+		r.calls["drain-sigterm/call-b"] = placedCall{Call: NewCall, id: "c2", ip: "10.89.0.4", port: 2100, seconds: 10, gap: -1, invite: "12:00:20"}
+		return r
+	}
+	judgeRuns(t, DrainSigterm, passing, []controlCase{
+		{"passes", func(*controlRun) {}, nil},
+		{"a gap in the call's media", func(r *controlRun) { r.change("drain-sigterm/call", func(c *placedCall) { c.gap = 30 }) }, []string{"ua-b does not hear ua-a"}},
+		{"the call ended early", func(r *controlRun) { r.change("drain-sigterm/call", func(c *placedCall) { c.seconds = 20 }) }, []string{"recorded 20s of a 1m0s call"}},
+		{"the new call on the draining relay", func(r *controlRun) {
+			r.journals["drain-sigterm"], r.journals["drain-sigterm/other"] = offers("c1", "c2"), nil
+		}, []string{`the journal has calls ["c2"] besides c1`, "no request of call c2"}},
+		{"the callee's SDP outside the block", func(r *controlRun) {
+			r.change("drain-sigterm/call", func(c *placedCall) { c.port = 1278 })
+		}, []string{"ua-b"}},
+		{"never Draining", func(r *controlRun) { r.record = r.record[:1] }, []string{"never went to Draining"}},
+		{"killed", func(r *controlRun) {
+			re := r.files["drain-sigterm/relayepoch.json"].(v1alpha1.RelayEpoch)
+			re.Status.Node.EndReason = "UnplannedEnd"
+			r.files["drain-sigterm/relayepoch.json"] = re
+		}, []string{"UnplannedEnd"}},
+		{"journal not sealed", func(r *controlRun) { r.drained = nil; r.files["drain-sigterm/relay.log"] = []byte("x\n") }, []string{"seal"}},
+		{"cleaned before the drain complete", func(r *controlRun) { r.drained["drain-sigterm"] = "12:01:15" }, []string{"not after the drain complete"}},
+		{"no journal", func(r *controlRun) { delete(r.journals, "drain-sigterm") }, []string{"setup: "}},
+		{"no log of the caller", func(r *controlRun) { r.files["drain-sigterm/call/ua-a/out/pjsua.log"] = []byte{} }, []string{"INVITE"}},
+	})
+}

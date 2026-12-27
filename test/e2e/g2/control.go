@@ -1,0 +1,112 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g2
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/thc1006/dra-voip/internal/events"
+	"github.com/thc1006/dra-voip/internal/journal"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/topology"
+)
+
+// carrier is a relay as a case of control.sh left it: its RelayEpoch, its
+// block, the record of its node and its gate's journal.
+type carrier struct {
+	epoch   v1alpha1.RelayEpoch
+	block   v1alpha1.BlockEntry
+	record  []events.Event
+	journal []journal.Record
+}
+
+// readCarrier reads the relay whose files are in dir's directory name.
+func readCarrier(dir, name string) (carrier, error) {
+	var c carrier
+	var eos v1alpha1.EndpointOwnershipList
+	err := errors.Join(ReadJSON(dir, "endpointownerships.json", &eos), ReadJSON(dir, filepath.Join(name, "relayepoch.json"), &c.epoch))
+	if err != nil {
+		return c, err
+	}
+	var berr, rerr error
+	c.block, berr = BlockOf(eos.Items, c.epoch)
+	c.record, rerr = NodeRecord(filepath.Join(dir, "summary", "node-"+c.epoch.Spec.Node+"-events.jsonl"))
+	c.journal, err = WholeJournal(filepath.Join(dir, name, "ng.journal"))
+	return c, errors.Join(berr, rerr, err)
+}
+
+// carried returns the pjsua logs and the Call-ID of the call between
+// caller and callee in dir, and an error unless c's relay carried it: its
+// journal has the offer, and each side got an SDP in its block.
+func (c carrier) carried(dir string, call g0a.Call) (caller, callee []byte, id string, err error) {
+	caller, err = os.ReadFile(filepath.Join(dir, call.Caller, "out/pjsua.log"))
+	callee, cerr := os.ReadFile(filepath.Join(dir, call.Callee, "out/pjsua.log"))
+	if err := errors.Join(err, cerr); err != nil {
+		return nil, nil, "", fmt.Errorf("setup: %w", err)
+	}
+	s, err := ReadSides(bytes.NewReader(caller), bytes.NewReader(callee))
+	if err == nil {
+		err = errors.Join(InBlock(call.Caller, s.Caller, c.block), InBlock(call.Callee, s.Callee, c.block), OfferedUnsealed(c.journal, s.CallID))
+	}
+	return caller, callee, s.CallID, err
+}
+
+// drained returns an error unless c's relay, whose files are in dir's
+// directory name, ended in a planned drain, in order.
+func (c carrier) drained(dir, name string) error {
+	var bqs v1alpha1.BlockQuarantineList
+	err := ReadJSON(dir, "blockquarantines.json", &bqs)
+	log, lerr := os.ReadFile(filepath.Join(dir, name, "relay.log"))
+	watch, werr := os.ReadFile(filepath.Join(dir, "relayepochs-watch.json"))
+	if err := errors.Join(err, lerr, werr); err != nil {
+		return fmt.Errorf("setup: %w", err)
+	}
+	seal, err := journal.Sealed(filepath.Join(dir, name, "ng.journal"))
+	return errors.Join(err, Ordered(c.epoch, seal, log, c.record, watch), Drained(c.epoch, c.record, bqs.Items))
+}
+
+// SigtermCall is the call of drain-sigterm, during which its relay's Pod is
+// deleted.
+var SigtermCall = g0a.Call{Caller: "ua-a", Callee: "ua-b", Duration: 60 * time.Second}
+
+// DrainSigterm judges drain-sigterm: the call kept its media through the
+// drain that its relay's SIGTERM began, until ua-a hung up, a call placed
+// meanwhile went to the other relay, and the relay ended in a planned drain.
+func DrainSigterm(dir string) error {
+	const name = "drain-sigterm"
+	c, err := readCarrier(dir, name)
+	other, oerr := readCarrier(dir, name+"/other")
+	if err := errors.Join(err, oerr); err != nil {
+		return fmt.Errorf("setup: %w", err)
+	}
+	call := filepath.Join(dir, name, "call")
+	caller, _, id, err := c.carried(call, SigtermCall)
+	errs := []error{err, Heard(call, topology.G0a(), SigtermCall), c.drained(dir, name)}
+	d, ok := wentTo(c.record, c.epoch, "Draining")
+	if !ok {
+		return errors.Join(append(errs, fmt.Errorf("block %s of epoch %s never went to Draining", c.block.Name, c.epoch.Spec.Epoch))...)
+	}
+	bye, berr := SentAt(caller, d, "BYE")
+	return errors.Join(append(errs, berr, Only(c.journal, id), Steady(call, topology.G0a(), SigtermCall, d),
+		placed(filepath.Join(dir, name, "call-b"), d, bye, other.block, other.journal))...)
+}
