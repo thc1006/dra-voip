@@ -116,17 +116,35 @@ func (r Run) callID() string {
 	return ""
 }
 
-// setUp returns t0 and the CSeq of ua-a's INVITE from its sip.log, and
-// r's call, planned to last length; voids says why the run is void.
-func (r Run) setUp(length time.Duration) (t0 time.Time, first uint32, c call, voids []string) {
+// setUp returns t0 and the CSeqs of ua-a's re-INVITEs from its sip.log,
+// and r's call, planned to last length; voids says why the run is void.
+// What ua-a's sip.log lacks when it is not whole comes from the bridge
+// capture, less r.Clock for t0, which is zero if that lacks it too.
+func (r Run) setUp(length time.Duration) (t0 time.Time, cs []uint32, c call, voids []string) {
 	if len(r.Voids) > 0 {
-		return t0, first, c, r.Voids
-	}
-	t0, first, ok := established(r.A.SIP)
-	if !ok {
-		return t0, first, c, []string{"ua-a got no 200 to its INVITE"}
+		return t0, nil, c, r.Voids
 	}
 	c, err := r.open(length)
+	t0, first, ok := established(r.A.SIP)
+	whole := cut(r.A) == nil
+	if !ok && whole {
+		return t0, nil, c, []string{"ua-a got no 200 to its INVITE"}
+	}
+	if ok {
+		cs = reinvites(r.A.SIP, first)
+	}
+	if !whole {
+		seen := r.onBridge(c.ID)
+		at, first, found := established(seen)
+		if found {
+			cs = append(cs, reinvites(seen, first)...)
+			if !ok {
+				t0 = at.Add(-r.Clock)
+			}
+		}
+		slices.Sort(cs)
+		cs = slices.Compact(cs)
+	}
 	c.Lost = r.bridgeLost()
 	switch {
 	case err == nil:
@@ -138,7 +156,25 @@ func (r Run) setUp(length time.Duration) (t0 time.Time, first uint32, c call, vo
 	if c.ID == "" {
 		c.Lost = c.Lacks
 	}
-	return t0, first, c, nil
+	return t0, cs, c, nil
+}
+
+// onBridge returns the messages of call callID between ua-a and Kamailio
+// in the bridge capture, as ua-a's sip.log would have them.
+func (r Run) onBridge(callID string) []SIPLine {
+	a, _ := r.Topology.UA(r.A.Name)
+	ua, kam := netip.AddrPortFrom(a.IP, r.Topology.SIPPort), netip.AddrPortFrom(r.Topology.Kamailio.IP, r.Topology.SIPPort)
+	var ls []SIPLine
+	for _, u := range r.Bridge {
+		sent := u.Src == ua && u.Dst == kam
+		if !sent && (u.Src != kam || u.Dst != ua) {
+			continue
+		}
+		if m, err := sipmsg.Parse(u.Payload); err == nil && m.CallID == callID {
+			ls = append(ls, SIPLine{At: u.At, Sent: sent, Status: m.Status, CSeq: m.CSeqNum, Method: m.CSeqMethod})
+		}
+	}
+	return ls
 }
 
 // bridgeLost returns why r's bridge capture may have lost a packet, or ""
@@ -155,6 +191,15 @@ func (r Run) bridgeLost() string {
 		return fmt.Sprintf("the bridge capture holds %d frames, tcpdump captured %d", st.Frames, captured)
 	}
 	return ""
+}
+
+// callMedia is media from a second after t0 to a second before the end
+// of a call of length.
+func (r Run) callMedia(c call, t0 time.Time, length time.Duration) (fails, voids, notes []string) {
+	if t0.IsZero() {
+		return nil, []string{"neither ua-a's sip.log nor the bridge capture has a 200 to its INVITE"}, nil
+	}
+	return r.media(c, t0.Add(time.Second), t0.Add(length-time.Second))
 }
 
 // media returns why the UAs of r did not hear each other from from to
@@ -262,19 +307,33 @@ func (r Run) kept(c call) (fails, voids []string) {
 	return fails, nil
 }
 
-// cut returns why the sip.log of one of uas may lack messages: its sipua
-// did not exit with 0, or the log lacks the call's INVITE or BYE.
-func cut(uas ...UA) []string {
+// cut returns why u's sip.log may lack messages: sipua did not exit with
+// 0, or the log lacks the call's INVITE or BYE.
+func cut(u UA) []string {
 	var voids []string
-	for _, u := range uas {
-		if u.Exit != "0" {
-			voids = append(voids, fmt.Sprintf("%s's sipua exited with %q, want 0", u.Name, u.Exit))
-		}
-		for _, m := range []string{"INVITE", "BYE"} {
-			if !slices.ContainsFunc(u.SIP, func(l SIPLine) bool { return l.Status == 0 && l.Method == m }) {
-				voids = append(voids, fmt.Sprintf("%s's sip.log has no %s", u.Name, m))
-			}
+	if u.Exit != "0" {
+		voids = append(voids, fmt.Sprintf("%s's sipua exited with %q, want 0", u.Name, u.Exit))
+	}
+	for _, m := range []string{"INVITE", "BYE"} {
+		if !slices.ContainsFunc(u.SIP, func(l SIPLine) bool { return l.Status == 0 && l.Method == m }) {
+			voids = append(voids, fmt.Sprintf("%s's sip.log has no %s", u.Name, m))
 		}
 	}
 	return voids
+}
+
+// logged adds to fails what the sip.log of ua-a, a, and of ua-b, b,
+// lack. A log that is not whole may have lost it, and voids says why.
+func (r Run) logged(fails, a, b []string) (all, voids []string) {
+	for _, l := range []struct {
+		ua    UA
+		lacks []string
+	}{{r.A, a}, {r.B, b}} {
+		if why := cut(l.ua); why != nil {
+			voids = append(voids, why...)
+		} else {
+			fails = append(fails, l.lacks...)
+		}
+	}
+	return fails, voids
 }

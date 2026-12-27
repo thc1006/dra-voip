@@ -42,14 +42,15 @@ var m13Codes = []int{488, 491}
 const m13Length = 30 * time.Second
 
 // established returns t0, when ua-a got the 200 to its first INVITE, and
-// that INVITE's CSeq, from a, ua-a's sip.log; ok is false without both.
+// that INVITE's CSeq, from a, ua-a's sip.log; ok is false without both in
+// this order.
 func established(a []SIPLine) (t0 time.Time, cseq uint32, ok bool) {
 	i := slices.IndexFunc(a, func(l SIPLine) bool { return l.Sent && l.Status == 0 && l.Method == "INVITE" })
 	if i < 0 {
 		return time.Time{}, 0, false
 	}
 	j := slices.IndexFunc(a, func(l SIPLine) bool { return !l.Sent && l.Status == 200 && l.Method == "INVITE" })
-	if j < 0 {
+	if j < i {
 		return time.Time{}, 0, false
 	}
 	return a[j].At, a[i].CSeq, true
@@ -106,30 +107,46 @@ func byeFirst(lines []SIPLine, sent bool, end time.Time) error {
 // from t0 with re-INVITEs cs: each reached ua-b, which refused it with
 // its code of m13Codes, and ua-a got that code; then the call ended with
 // ua-a's BYE at t0 plus m13Length, and no CANCEL, 408 or 481 before it.
-// eps is how far the UAs' clocks may be apart.
-func m13SIP(a, b []SIPLine, t0 time.Time, cs []uint32, eps time.Duration) []string {
-	var fails []string
-	if len(cs) != len(m13Codes) {
-		fails = append(fails, fmt.Sprintf("ua-a sent re-INVITEs %v, want %d", cs, len(m13Codes)))
+// eps is how far the UAs' clocks may be apart. lacksA and lacksB say what
+// is not in a and b.
+func m13SIP(a, b []SIPLine, t0 time.Time, cs []uint32, eps time.Duration) (fails, lacksA, lacksB []string) {
+	switch why := fmt.Sprintf("ua-a sent re-INVITEs %v, want %d", cs, len(m13Codes)); {
+	case len(cs) < len(m13Codes):
+		lacksA = append(lacksA, why)
+	case len(cs) > len(m13Codes):
+		fails = append(fails, why)
 	}
 	for i, c := range cs[:min(len(cs), len(m13Codes))] {
-		sent, got := final(b, true, c), final(a, false, c)
-		switch {
+		if !reached(b, c) {
+			lacksB = append(lacksB, fmt.Sprintf("re-INVITE %d did not reach ua-b", c))
+		}
+		// Without all re-INVITEs it is not known which code is this one's.
+		if len(cs) < len(m13Codes) {
+			continue
+		}
+		switch sent := final(b, true, c); {
 		case !reached(b, c):
-			fails = append(fails, fmt.Sprintf("re-INVITE %d did not reach ua-b", c))
+		case sent.Status == 0:
+			lacksB = append(lacksB, fmt.Sprintf("ua-b sent no final response to re-INVITE %d", c))
 		case sent.Status != m13Codes[i]:
 			fails = append(fails, fmt.Sprintf("ua-b answered re-INVITE %d with %d, want %d", c, sent.Status, m13Codes[i]))
-		case got.Status != sent.Status:
-			fails = append(fails, fmt.Sprintf("ua-a got %d to re-INVITE %d, ua-b sent %d", got.Status, c, sent.Status))
+		}
+		switch got := final(a, false, c); got.Status {
+		case m13Codes[i]:
+		case 0:
+			lacksA = append(lacksA, fmt.Sprintf("ua-a got no final response to re-INVITE %d", c))
+		default:
+			fails = append(fails, fmt.Sprintf("ua-a got %d to re-INVITE %d, want %d", got.Status, c, m13Codes[i]))
 		}
 	}
-	if err := byeFirst(a, true, t0.Add(m13Length)); err != nil {
+	// A log without a BYE may be cut short, which cut voids.
+	if err := byeFirst(a, true, t0.Add(m13Length)); err != nil && !errors.Is(err, errNoBYE) {
 		fails = append(fails, "ua-a: "+err.Error())
 	}
-	if err := byeFirst(b, false, t0.Add(m13Length-eps)); err != nil {
+	if err := byeFirst(b, false, t0.Add(m13Length-eps)); err != nil && !errors.Is(err, errNoBYE) {
 		fails = append(fails, "ua-b: "+err.Error())
 	}
-	return fails
+	return fails, lacksA, lacksB
 }
 
 // requestPrefix is how g2.cfg starts the dra-request-id of each NG
@@ -249,11 +266,10 @@ func relayed(udps []capture.UDP, kam, b netip.AddrPort, callID string, cs []uint
 // queries are the driver's queries that a relay answered. notes are what
 // the case records and does not judge.
 func M13(r Run, queries []Query) (obs []g1.Observation, notes []string) {
-	t0, first, c, voids := r.setUp(m13Length)
+	t0, cs, c, voids := r.setUp(m13Length)
 	if len(voids) > 0 {
 		return []g1.Observation{g1.NewObservation("m13-precondition", nil, voids)}, nil
 	}
-	cs := reinvites(r.A.SIP, first)
 	t := r.Topology
 	a, _ := t.UA(r.A.Name)
 	b, _ := t.UA(r.B.Name)
@@ -305,9 +321,9 @@ func M13(r Run, queries []Query) (obs []g1.Observation, notes []string) {
 	i := slices.IndexFunc(queries, func(q Query) bool { return q.CallID == c.ID && q.Relay == relay.String() })
 	switch {
 	case c.Lacks != "":
-		queryVoids = []string{c.Lacks}
+		queryVoids = append(queryVoids, c.Lacks)
 	case i < 0:
-		queryVoids = []string{"no reply to a query of the call at " + relay.String()}
+		queryVoids = append(queryVoids, "no reply to a query of the call at "+relay.String())
 	default:
 		q, queryFails = queried(queries[i].Reply, answer.FromTag, answer.ToTag, c.Legs)
 	}
@@ -317,10 +333,12 @@ func M13(r Run, queries []Query) (obs []g1.Observation, notes []string) {
 			judge.Transcoding(judge.Direction{CallID: c.ID, From: r.A.Name, To: r.B.Name}, groups, "bridge", c.Legs.RelayForCaller.RTP, c.Legs.Callee.RTP, q, "bridge", "query"),
 			judge.Transcoding(judge.Direction{CallID: c.ID, From: r.B.Name, To: r.A.Name}, groups, "bridge", c.Legs.RelayForCallee.RTP, c.Legs.Caller.RTP, q, "bridge", "query"))
 	}
-	media, mediaVoids, mediaNotes := r.media(c, t0.Add(time.Second), t0.Add(m13Length-time.Second))
+	media, mediaVoids, mediaNotes := r.callMedia(c, t0, m13Length)
+	sip, lacksA, lacksB := m13SIP(r.A.SIP, r.B.SIP, t0, cs, r.Clock)
+	sip, sipVoids := r.logged(sip, lacksA, lacksB)
 	block, blockVoids := r.kept(c)
 	return []g1.Observation{
-		g1.NewObservation("m13-sip", m13SIP(r.A.SIP, r.B.SIP, t0, cs, r.Clock), cut(r.A, r.B)),
+		g1.NewObservation("m13-sip", sip, sipVoids),
 		g1.NewObservation("m13-ng", ng, ngVoids),
 		g1.NewObservation("m13-media", media, mediaVoids),
 		g1.NewObservation("m13-query", queryFails, queryVoids),
