@@ -1086,6 +1086,38 @@ grep -q "cat /var/lib/dra-voip/journal/uid-1/ng.journal" "$T/scripts" || fail "k
 grep -qx "/tmp/ngsend -ng 10.77.0.11:25001 -requests /tmp/keys-requests.json -claim uid-1 -epoch e1" "$T/scripts" || fail "keys: ngsend: $(grep ngsend "$T/scripts")"
 [[ -s $T/out/keys-unsent.txt && -z $(cat "$T/out/keys-unsent.txt") ]] || fail "keys: unsent $(cat "$T/out/keys-unsent.txt")"
 
+# NG02: with relay-s drained as above, an offer, the template's offers as
+# written, the first offer again with another SDP and the delete, in one
+# ngsend run. On kind it stops before the cluster.
+rm -rf "$T/out" "$T/calls" "$T/scripts" "$T/Relay-relay-s.json" "$T/RelayDrain-m18-keys.json" && mkdir "$T/out"
+cat >"$T/stage/bin/ngsend" <<SH
+#!/bin/sh
+echo "\$*" >"$T/template"
+echo '{"name": "1", "at": "0s", "entries": [["command", "offer"], ["call-id", "x"]]}'
+echo '{"name": "7", "at": "200ms", "entries": [["call-id", "y"], ["call-id", "again"]]}'
+SH
+env T="$T" PATH="$T/bin:$PATH" STAGE="$T/stage" FAKE_RELAY2_NODE=worker-b M18_PART=ng02 "$T/root/test/e2e/g2/m18.sh" "$T/out" >/dev/null 2>&1 ||
+  fail "ng02: exit $?"
+for f in ping-control.txt connect-root.txt listener.log keys-requests.json; do [[ ! -e $T/out/$f ]] || fail "ng02: $f"; done
+[[ -e $T/RelayDrain-m18-keys.json ]] || fail "ng02: relay-s was not drained"
+[[ $(cat "$T/template") == "-template ng02 -claim uid-1 -epoch e1 -other-claim uid-s -other-epoch es" ]] || fail "ng02: template: $(cat "$T/template")"
+jq -se 'def get($k): first(.entries[] | select(.[0] == $k))[1]; def but($k): .entries | map(select(.[0] != $k));
+  map(.name) == ["offer", "1", "7", "reused", "delete"] and all(.[]; has("at") | not) and
+  .[2].entries == [["call-id", "y"], ["call-id", "again"]] and
+  (.[0] | get("command") == "offer" and get("dra-proto") == "2" and get("dra-claim-uid") == "uid-1" and get("dra-relay-epoch") == "e1") and
+  (.[0] | but("sdp")) == (.[3] | but("sdp")) and (.[0] | get("sdp")) != (.[3] | get("sdp")) and
+  (.[4] | get("command")) == "delete" and (.[4] | get("call-id")) == (.[0] | get("call-id")) and
+  (.[4] | get("dra-request-id")) != (.[0] | get("dra-request-id"))' "$T/out/ng02-requests.json" >/dev/null ||
+  fail "ng02: requests: $(cat "$T/out/ng02-requests.json")"
+call=$(jq -r 'select(.name == "offer").entries[1][1]' "$T/out/ng02-requests.json")
+grep -qx "/tmp/ngsend -ng 10.77.0.11:25001 -requests /tmp/ng02-requests.json -claim uid-1 -epoch e1 -known $call" "$T/scripts" ||
+  fail "ng02: ngsend: $(grep ngsend "$T/scripts")"
+[[ -s $T/out/ng02-unsent.txt && -z $(cat "$T/out/ng02-unsent.txt") ]] || fail "ng02: unsent $(cat "$T/out/ng02-unsent.txt")"
+grep -q "cat /var/lib/dra-voip/journal/uid-1/ng.journal" "$T/scripts" || fail "ng02: the journal of uid-1 was not read"
+rm "$T/calls"
+if env T="$T" PATH="$T/bin:$PATH" STAGE= M18_PART=ng02 "$T/root/test/e2e/g2/m18.sh" "$T/out" >/dev/null 2>&1; then fail "ng02 ran on kind"; fi
+if grep -q g2_up "$T/calls"; then fail "ng02 on kind: $(cat "$T/calls")"; fi
+
 # M03's scans read this, not the host's sockets.
 cat >"$T/bin/ss" <<'SH'
 #!/bin/sh
