@@ -34,8 +34,9 @@ defaults:
 # a public repository, so storing the GPL binaries there distributes them.
 # On a push to main and a pull request from this repository the changes, dco
 # and ci-ok jobs run on the runner that the repository variable CI_RUNNER_LIGHT
-# names, verify, lint, vuln, workflow-lint and state-compat on the one
-# CI_RUNNER_GO names, unit on the one CI_RUNNER_UNIT names, media and
+# names, verify and lint on the one CI_RUNNER_GO names, vuln, workflow-lint
+# and state-compat, which take half a minute each, on the one
+# CI_RUNNER_SHORT names, unit on the one CI_RUNNER_UNIT names, media and
 # rollback on the one CI_RUNNER_CONTAINER names and images on the one
 # CI_RUNNER_IMAGES names. On such a pull request alone, the g1-kind legs of
 # e2e-kind.yml that its runs-on lists run on the one CI_RUNNER_KIND names, so
@@ -368,7 +369,7 @@ jobs:
   vuln:
     needs: changes
     if: needs.changes.outputs.code == 'true' && needs.changes.outputs.superseded != 'true'
-    runs-on: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && vars.CI_RUNNER_GO || 'ubuntu-24.04' }}
+    runs-on: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && vars.CI_RUNNER_SHORT || 'ubuntu-24.04' }}
     timeout-minutes: 10
     permissions:
       contents: read
@@ -689,7 +690,7 @@ jobs:
   workflow-lint:
     needs: changes
     if: needs.changes.outputs.workflows == 'true' && needs.changes.outputs.superseded != 'true'
-    runs-on: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && vars.CI_RUNNER_GO || 'ubuntu-24.04' }}
+    runs-on: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && vars.CI_RUNNER_SHORT || 'ubuntu-24.04' }}
     timeout-minutes: 10
     permissions:
       contents: read
@@ -1050,7 +1051,7 @@ jobs:
   state-compat:
     needs: changes
     if: needs.changes.outputs.code == 'true' && needs.changes.outputs.superseded != 'true'
-    runs-on: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && vars.CI_RUNNER_GO || 'ubuntu-24.04' }}
+    runs-on: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && vars.CI_RUNNER_SHORT || 'ubuntu-24.04' }}
     timeout-minutes: 15
     permissions:
       contents: read
