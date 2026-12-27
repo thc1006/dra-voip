@@ -332,6 +332,7 @@ echo '{"kind": "Pod"}' | dry good system:serviceaccount:x:y
 echo '{}' | dry bad ""
 dry_patch image "" voip-ns1 relay-1 '[{"op": "test"}]'
 await 10 "a pod" kc get pod "relay 1"
+[[ -z ${STAGE:-} ]] || { labcap_stop && mv "$out/labcap.exit" "$out/labcap.early"; }
 SH
 
 cat >"$T/bin/journalctl" <<'SH'
@@ -358,11 +359,12 @@ grep -qx "kubectl 4: --kubeconfig $T/out/cluster/kubeconfig get pods" "$T/calls"
 grep -qx 'wait_for 10 a pod kc get pod relay 1' "$T/calls" || fail "kind: await: $(cat "$T/calls")"
 
 drive "$T/driver.sh" STAGE="$T/stage"
-# labcap runs from before the driver's first step to its exit.
+# labcap runs from before the driver's first step until the driver stops
+# it, and the exit does not stop it again.
 want="labcap -state $T/state -out $T/out -relays $T/out/endpointownerships.json -ssh $T/state/builds/b1/ssh
 kubectl 4: --kubeconfig lab get pods
 labcap stopped"
-[[ $(grep -e '^labcap ' -e ' get pods$' "$T/calls") == "$want" && $(cat "$T/out/labcap.exit") == 0 ]] || fail "lab: labcap: $(cat "$T/calls")"
+[[ $(grep -e '^labcap ' -e ' get pods$' "$T/calls") == "$want" && $(cat "$T/out/labcap.early") == 0 && ! -e $T/out/labcap.exit ]] || fail "lab: labcap: $(cat "$T/calls")"
 if grep 'has the lock' "$T/calls"; then fail "lab: labcap keeps the lab lock"; fi
 if grep -q g2_up "$T/calls"; then fail "lab: drv_up made a cluster"; fi
 for n in worker-{a,b}:rtpengine 'ua-1:sipua|pjsua' 'ua-2:sipua|pjsua'; do
