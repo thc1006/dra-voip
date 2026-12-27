@@ -102,6 +102,14 @@ kubectl get pods -A --field-selector spec.nodeName=<node> -o json |
     "\(.metadata.namespace)/\(.metadata.name)"'
 ```
 
+`.spec.openCallIDs` of a BlockQuarantine has the call-ids that the relay's journal left
+open when the object was written, at most 256: RTPengine got an offer for them and
+neither accepted their delete nor was found without them.
+An empty list does not prove that no call was open. A relay of protocol 1 keeps no
+journal, the journal of a relay from before this field was filled does not tell offers
+from deletes, and dra-voip-node only logs a journal that it cannot read. A call-id of more
+than 127 bytes is listed as `sha256:` and its hash.
+
 Whether Kamailio admits new calls, from the executor's ControlTerm: `Open`, `Closed`,
 `ClosedUnconfirmed` when the executor could not confirm that it closed Kamailio, or
 `Unknown` when the last read of Kamailio's incarnation in a tick failed, three ticks in a
