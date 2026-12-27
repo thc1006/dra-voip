@@ -35,14 +35,18 @@ import (
 
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/capture/pcaptest"
 	"github.com/thc1006/dra-voip/test/media/ngstream"
 	"github.com/thc1006/dra-voip/test/media/offline"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
-// The call of the bridge capture fixture, a lab check run's, and where
-// Kamailio sent its requests.
-const lab5aCall = "PZODb5GaK8rBClTtsWhQaAj8GMOc.xyi"
+// The call and the number of datagrams of the bridge capture fixture, a
+// lab check run's, and where Kamailio sent its requests.
+const (
+	lab5aCall   = "PZODb5GaK8rBClTtsWhQaAj8GMOc.xyi"
+	lab5aFrames = 17
+)
 
 var (
 	lab5aKamailio = netip.MustParseAddr("10.77.0.10")
@@ -309,6 +313,21 @@ func TestNG01Checks(t *testing.T) {
 				t.Fatal(err)
 			}
 		}},
+		{"the bridge's capture with drops", func(r *runjson.Run, _, _ *[]segment) { r.CaptureHealth[2].Drops.OK = false }, "void void void holds", 1, nil},
+		{"the bridge's capture without tcpdump's counts", func(r *runjson.Run, _, _ *[]segment) { r.Captures[2].Stderr = "" }, "void void void holds", 1, nil},
+		// The cut takes Kamailio's delete, so the gate's own is a note too.
+		{"the bridge's file cut inside a record", func(r *runjson.Run, _, _ *[]segment) {
+			r.Captures[2] = m15Run(runjson.Verdict{}, lab5aFrames-1).Captures[0]
+		}, "void void void holds", 2, func(dir string) {
+			name := filepath.Join(dir, "capture/bridge.pcap")
+			b, err := os.ReadFile(name)
+			if err == nil {
+				err = os.WriteFile(name, b[:len(b)-3], 0o644)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+		}},
 		{"no topology", func(*runjson.Run, *[]segment, *[]segment) {}, "void void void void", 0, nil},
 		{"a gap in the capture", func(_ *runjson.Run, a, _ *[]segment) { (*a)[3].lost = true }, "void void void void", 0, nil},
 	} {
@@ -333,8 +352,9 @@ func TestNG01Checks(t *testing.T) {
 }
 
 // ng01Run is a formal run with a capture of the connection to RTPengine
-// on each worker, and the EndpointOwnerships of the bridge capture
-// fixture's relays: relay-1 on worker-a, relay-2 on worker-b.
+// on each worker and then one of the bridge, and the EndpointOwnerships of
+// the bridge capture fixture's relays: relay-1 on worker-a, relay-2 on
+// worker-b.
 func ng01Run() (runjson.Run, []v1alpha1.EndpointOwnership) {
 	var r runjson.Run
 	var eos []v1alpha1.EndpointOwnership
@@ -352,6 +372,8 @@ func ng01Run() (runjson.Run, []v1alpha1.EndpointOwnership) {
 			Blocks: []v1alpha1.BlockEntry{{GateIngress: v1alpha1.ListenerSpec{BindIP: w.ip, Port: w.gate}, RelayBackend: v1alpha1.ListenerSpec{BindIP: "127.0.0.1", Port: w.backend}}},
 		}})
 	}
+	bridge := m15Run(runjson.Verdict{}, lab5aFrames)
+	r.Captures, r.CaptureHealth = append(r.Captures, bridge.Captures...), append(r.CaptureHealth, bridge.CaptureHealth...)
 	return r, eos
 }
 
@@ -367,9 +389,6 @@ func ng01Dir(t *testing.T, a, b []segment, topo bool) string {
 		data = nil
 	}
 	files := map[string][]byte{"topology.json": data, "capture/relay-worker-a.pcap": backendPCAP(t, 27805, a), "capture/relay-worker-b.pcap": backendPCAP(t, 27990, b)}
-	if err == nil {
-		files["capture/bridge.pcap"], err = os.ReadFile("../../media/g0b/testdata/g2-sip-ng.pcap")
-	}
 	for name, data := range files {
 		if err == nil {
 			err = os.MkdirAll(filepath.Join(dir, filepath.Dir(name)), 0o755)
@@ -381,6 +400,8 @@ func ng01Dir(t *testing.T, a, b []segment, topo bool) string {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The fixture has the first fragment alone of RTPengine's last reply.
+	pcaptest.WriteUDP(t, filepath.Join(dir, "capture/bridge.pcap"), lab5aUDP(t))
 	return dir
 }
 
@@ -395,11 +416,20 @@ func TestNG01(t *testing.T) {
 		{"M01 INVALID for its netem", []segment{{data: "x"}}, "INVALID", ""},
 		{"a key on the other node", []segment{{out: true, data: "bd84b48c13d892e0dfbd4010cffde4df-1 d7:command4:ping9:dra-proto1:2e"}}, "FAIL", ""},
 		{"a gap on the other node", []segment{{out: true, data: "x"}, {out: true, data: "y", lost: true}, {out: true, data: "z"}}, "INVALID", "relay-worker-b"},
+		{"drops on the bridge", []segment{{data: "x"}}, "INVALID", ""},
+		{"the delete not forwarded and drops on the bridge", []segment{{data: "x"}}, "FAIL", ""},
 		{"a key on the other node and drops on the pick's", []segment{{out: true, data: "bd84b48c13d892e0dfbd4010cffde4df-1 d7:command4:ping9:dra-proto1:2e"}}, "FAIL", "relay-worker-a"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			call := ng01Dir(t, forwardedSegments(t), tc.b, true)
+			a := forwardedSegments(t)
+			if strings.HasPrefix(tc.name, "the delete not forwarded") {
+				a = slices.Delete(a, 5, 7)
+			}
+			call := ng01Dir(t, a, tc.b, true)
 			r, eos := ng01Run()
+			if strings.HasSuffix(tc.name, "drops on the bridge") {
+				r.CaptureHealth[2].Drops.OK = false
+			}
 			r.CaseID, r.Variant, r.Purpose, r.Verdict = "M01", "x", "formal", &runjson.Verdict{Value: "PASS"}
 			r.Judgments = []runjson.Judgment{{ID: "pass-ua-a", Kind: "pass", Result: "holds"}}
 			r.G2 = &runjson.G2{WitnessSource: "kamailio"}
