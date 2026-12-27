@@ -58,6 +58,7 @@ type fakeOps struct {
 	callLen      time.Duration // the duration of the call it ran
 	workload     bool          // what recordBuild was told
 	g2           bool          // run on the G2 path
+	redos        int           // tries of the call that it gives up
 	sleptMu      sync.Mutex
 	slept        []time.Duration // each sleep of the run's Deps
 }
@@ -120,8 +121,13 @@ func (o *fakeOps) checkImages(context.Context, RunContext, g0a.Call) []string {
 	return o.why["checkImages"]
 }
 
-func (o *fakeOps) call(_ context.Context, rc RunContext, c g0a.Call, _ <-chan struct{}) (time.Time, error) {
+func (o *fakeOps) call(ctx context.Context, rc RunContext, c g0a.Call, _ <-chan struct{}, redo again) (time.Time, error) {
 	o.callLen = c.Duration
+	for n := range o.redos {
+		if _, err := redo(ctx, n+1); err != nil {
+			return time.Time{}, err
+		}
+	}
 	if o.ctx != nil {
 		o.ctx()
 	}
@@ -807,14 +813,14 @@ func (o *stopOps) startProbes(ctx context.Context, rc RunContext) (probeSet, err
 	return realStop{fakeProbes{o.fakeOps}, p}, o.step("startProbes")
 }
 
-func (o *stopOps) call(ctx context.Context, rc RunContext, c g0a.Call, ended <-chan struct{}) (time.Time, error) {
+func (o *stopOps) call(ctx context.Context, rc RunContext, c g0a.Call, ended <-chan struct{}, redo again) (time.Time, error) {
 	at := time.Unix(0, 10050*int64(time.Millisecond))
 	b, err := json.Marshal([]runjson.Injection{{Kind: "stop-relay", Observer: "pidwatch", Host: "worker-b", EMin: &at, EMax: &at}})
 	if err != nil {
 		o.t.Fatal(err)
 	}
 	writeFile(o.t, filepath.Join(rc.Dir, injectionsFile), string(b))
-	return o.fakeOps.call(ctx, rc, c, ended)
+	return o.fakeOps.call(ctx, rc, c, ended, redo)
 }
 
 func (o *stopOps) writeRunJSON(rc RunContext, s Session, c g0a.Call) error {

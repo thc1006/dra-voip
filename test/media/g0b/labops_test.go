@@ -170,7 +170,7 @@ func TestLabOpsCallRemovesTools(t *testing.T) {
 	rc := RunContext{RunID: "r1", Dir: t.TempDir(), Item: &Item{Item: baseline.Item{CaseID: "selftest", Variant: "5"}}}
 	abort := make(chan struct{})
 	close(abort)
-	_, err := (labOps{d}).call(WithAbort(t.Context(), abort), rc, m01, nil)
+	_, err := (labOps{d}).call(WithAbort(t.Context(), abort), rc, m01, nil, nil)
 	if !removed || !errors.Is(err, errUA) || !errors.Is(err, errRM) {
 		t.Errorf("call: removed %v, %v; want the tools removed and both errors", removed, err)
 	}

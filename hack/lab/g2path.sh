@@ -40,9 +40,10 @@
 # run; for X01 Kamailio forks the call to ua-b also to ua-d. OUT gets what
 # path judge reads, the other relay's journal as ng-RELAY.journal,
 # Kamailio's Pod after the call, verdict.txt and run.json, whose purpose
-# is G0RUN_VARIANT's, or check. Once it holds the lock the lab is marked
-# to revert, as it will hold the chart; at its end QUIET goes if this run
-# set it. DEMO_SEED must be a positive integer.
+# is G0RUN_VARIANT's, or check, and which for M20 has the relay of each try
+# of ua-a's call. Once it holds the lock the lab is marked to revert, as it
+# will hold the chart; at its end QUIET goes if this run set it. DEMO_SEED
+# must be a positive integer.
 # Exit status: 0 when the run passed (after M20's stop-relay: the call
 # went through the block of the relay Kamailio chose, and the stop ended
 # that relay and quarantined its block; after its port-block: as M01 but
@@ -207,10 +208,17 @@ n=$(jq '.items | length' <<<"$pods")
 ((n == 1)) || { log "app.kubernetes.io/name=kamailio matches $n Pods in kamailio"; exit 1; }
 jq '.items[0]' <<<"$pods" >"$out/kamailio-pod-at-call.json"
 
+# M20 gives up each try of ua-a's call that did not get relay-1, but its
+# media shows in the other relay's log.
+tries=null
+[[ ! -s $out/m01/lab/first-call.json ]] || tries=$(jq -c . "$out/m01/lab/first-call.json")
+last=$(jq -r 'last.relay // empty' <<<"$tries")
 # M20's stop-relay ends the relay during the call: its block goes to
 # quarantine, which v1 does not release in place, so there is no drain.
+# When no try got relay-1, it stopped none.
 stopped=
 [[ " ${G0RUN_VARIANT:-} " != *" -case M20 "* || " ${G0RUN_VARIANT:-} " != *" -variant stop-relay "* ]] || stopped=1
+[[ -z $last || $last == relay-1 ]] || stopped=
 if [[ -n $stopped ]]; then
   log "the end of the relay that carried the call, stopped in the call"
 else
@@ -219,6 +227,7 @@ fi
 relay=
 for r in "voip-ns1 relay-1" "voip-ns2 relay-2"; do
   read -r n p <<<"$r"
+  [[ -z $last || $p == "$last" ]] || continue
   if carried "$n" "$p"; then
     [[ -z $relay ]] || { log "both relays carried media of the one call"; exit 1; }
     relay=$r
@@ -270,10 +279,11 @@ judge=(judge)
 jq -n --arg seed "$seed" --arg commit "$(cat "$stage/commit")" --arg relay "$p" --arg uid "$uid" \
   --arg g2cfg "$(g2cfg_sha256 "$stage/chart/files/g2.cfg")" --arg verdict "$(head -1 "$out/verdict.txt")" \
   --argjson callRC "$call_rc" --slurpfile re "$out/relayepoch.json" --slurpfile sa "$out/setauthorities-at-call.json" --slurpfile ct "$out/controlterms-at-call.json" \
-  --arg judge "path ${judge[*]}" --arg purpose "$purpose" \
+  --arg judge "path ${judge[*]}" --arg purpose "$purpose" --argjson tries "$tries" \
   '{case: "M01", purpose: $purpose, judge: $judge, seed: ($seed | tonumber), commit: $commit, g2cfgSHA256: $g2cfg,
     allocation: {relay: $relay, claimUID: $uid, node: $re[0].spec.node, block: $re[0].spec.block, epoch: $re[0].spec.epoch},
-    setAuthorities: $sa[0].items, controlTerms: $ct[0].items, callExit: $callRC, verdict: $verdict}' >"$out/run.json"
+    setAuthorities: $sa[0].items, controlTerms: $ct[0].items, callExit: $callRC, verdict: $verdict} +
+    if $tries then {firstCallTries: $tries} else {} end' >"$out/run.json"
 log "done: $(head -1 "$out/verdict.txt")"
 # A call whose UAs failed fails the run, whatever path judge read.
 ((call_rc == 0)) || rc=1

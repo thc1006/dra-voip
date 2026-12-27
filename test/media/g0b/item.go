@@ -288,6 +288,13 @@ func (it *Item) apart() bool {
 	return it != nil && it.CaseID == "M20" && it.Variant == "stop-relay"
 }
 
+// cut reports whether a run of it on the G2 path cuts its first call: the
+// oracle bounds the transit time that such a cut needs only for the relay
+// that the call has in G0b.
+func (it *Item) cut() bool {
+	return it.apart() || it != nil && it.CaseID == "M20" && it.Variant == "port-block"
+}
+
 // uaNames are the UAs of calls, each caller before its callee.
 func uaNames(calls []g0a.Call) []string {
 	var names []string
