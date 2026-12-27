@@ -143,8 +143,9 @@ func negative(ins []runjson.Injection, hs []runjson.CaptureHealth, c judge.Direc
 // whole call, from the connect to the BYE: no RTP of c reaches
 // either UA at its capture point in s, and each sender's evidence, its
 // packets or the Error sending RTP lines in its out directory under dir,
-// covers the call. hs is the run's capture health.
-func wrongIP(dir string, c judge.Direction, l judge.Legs, hs []runjson.CaptureHealth, s sights, b oracle.Batch, call judge.Interval) []judge.Judgment {
+// covers the call. hs is the run's capture health. If open says why the
+// start of the call is not known, only RTP seen at a UA is judged.
+func wrongIP(dir string, c judge.Direction, l judge.Legs, hs []runjson.CaptureHealth, s sights, b oracle.Batch, call judge.Interval, open []string) []judge.Judgment {
 	var out []judge.Judgment
 	for _, d := range []judge.Direction{c, {CallID: c.CallID, From: c.To, To: c.From}} {
 		_, ua := legTo(l, c, d.To)
@@ -153,6 +154,10 @@ func wrongIP(dir string, c judge.Direction, l judge.Legs, hs []runjson.CaptureHe
 		arrival := judge.Column{Verdicts: judge.Arrival(s.legs[at], judge.Sight{Point: at, Dst: ua}, judge.Interval{From: call.From, To: call.From}, 0),
 			Points: []judge.Point{{ID: at, Health: pointHealth(hs, at), Need: call}}}
 		out = append(out, judge.NegativeNetwork(d, arrival, nil, call, 0)...)
+		if open != nil {
+			out = append(out, judge.Judgment{Direction: d, Kind: judge.SenderEvidence, Result: judge.Void, Reasons: slices.Clone(open)})
+			continue
+		}
 		var sent []rtp.Packet
 		for _, g := range s.legs[from] {
 			if g.Key.Src == src && g.Key.Dst == up {

@@ -445,6 +445,14 @@ func TestNetemBatch(t *testing.T) {
 	}
 }
 
+// inDialog is a request of the call of portBlockG0b's sip, as Kamailio
+// sends it to ua-b at after the INVITE.
+func inDialog(sip []capture.UDP, method, cseq string, at time.Duration) capture.UDP {
+	head, _, _ := strings.Cut(string(g0bSIP(method+" sip:ua-b@10.77.0.22 SIP/2.0", "10.77.0.21:4000")), "Content-Type")
+	head = strings.Replace(head, "1 INVITE", cseq, 1)
+	return capture.UDP{At: sip[0].At.Add(at), Src: sip[1].Src, Dst: sip[1].Dst, Payload: []byte(head + "Content-Length: 0\r\n\r\n")}
+}
+
 // TestAnalyzeRTCPLegs judges a run directory of a G0b call by its RTCP at
 // relay-1's tap: M01 needs it on each of the four legs.
 func TestAnalyzeRTCPLegs(t *testing.T) {
@@ -495,15 +503,10 @@ func TestAnalyzeRTCPLegs(t *testing.T) {
 		}
 
 		sip := udps["tap-cp"]
-		msg := func(start, cseq string, at time.Duration) {
-			head, _, _ := strings.Cut(string(g0bSIP(start+" sip:ua-b@10.77.0.22 SIP/2.0", "10.77.0.21:4000")), "Content-Type")
-			head = strings.Replace(head, "1 INVITE", cseq, 1)
-			sip = append(sip, capture.UDP{At: sip[0].At.Add(at), Src: sip[1].Src, Dst: sip[1].Dst, Payload: []byte(head + "Content-Length: 0\r\n\r\n")})
-		}
 		if !tc.noACK {
-			msg("ACK", "1 ACK", 1100*time.Millisecond)
+			sip = append(sip, inDialog(sip, "ACK", "1 ACK", 1100*time.Millisecond))
 		}
-		msg("BYE", "2 BYE", 30*time.Second)
+		sip = append(sip, inDialog(sip, "BYE", "2 BYE", 30*time.Second))
 		udps["tap-cp"] = sip
 		for _, l := range tc.legs {
 			udps["tap-worker-a"] = append(udps["tap-worker-a"], capture.UDP{At: sip[0].At.Add(tc.at),
@@ -519,7 +522,7 @@ func TestAnalyzeRTCPLegs(t *testing.T) {
 		for _, j := range res.Analysis.Judgments {
 			for _, r := range j.Reasons {
 				k := judge.KeyOf(r)
-				if k == judge.ContentRTCPMissing && j.EvidenceFrom.IsZero() {
+				if (k == judge.ContentRTCPMissing || j.Kind == judge.CaptureCompleteness) && j.EvidenceFrom.IsZero() {
 					t.Errorf("%s: %s has no start of its evidence", tc.name, j.ID)
 				}
 				if k == judge.ContentRTCPMissing || k == judge.ObservationCaptureDrops || k == judge.ObservationCaptureContinuity {

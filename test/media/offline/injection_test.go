@@ -326,7 +326,7 @@ func TestWrongIP(t *testing.T) {
 	payload := append([]byte{0x80, 0, 0, 1, 0, 0, 0, 160, 0, 0, 0, 7}, make([]byte, 160)...)
 	bridge := onePoint("bridge", []capture.UDP{{At: t0.Add(time.Second), Src: netip.MustParseAddrPort("10.77.10.11:20002"), Dst: l.Callee.RTP, Payload: payload}})
 	var got []string
-	for _, j := range wrongIP(dir, c, l, health(func(*runjson.CaptureHealth) {}), bridge, oracle.Batch{SendErrorTolMs: 20}, call) {
+	for _, j := range wrongIP(dir, c, l, health(func(*runjson.CaptureHealth) {}), bridge, oracle.Batch{SendErrorTolMs: 20}, call, nil) {
 		got = append(got, fmt.Sprintf("%s %s %s", j.Kind, j.Direction.To, j.Result))
 	}
 	want := []string{"negative-arrival ua-b fail", "sender-evidence ua-b holds", "negative-arrival ua-a holds", "sender-evidence ua-a injection-invalid"}

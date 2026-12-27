@@ -62,8 +62,9 @@ type InjectionRules struct {
 // that the event itself sets: it was observed; the relay's last packet
 // to the affected UA came within PreCutTol of E_max; a port block's rule
 // counted hits and was loaded within WidthMax; a relay stop's FinishedAt,
-// if the rules need one, is valid and within call. Each miss makes the injection invalid; see
-// unobserved for one that was not observed.
+// if the rules need one, is valid and within call. Each miss makes the
+// injection invalid; see unobserved for one that was not observed. Short
+// of a miss, a FinishedAt voids it if call has no known start.
 func InjectionEvent(d Direction, f InjectionFacts, r InjectionRules, call Interval) Judgment {
 	j := Judgment{Direction: d, Kind: InjectionPreconditions, Result: Holds, Evidence: []string{f.ID},
 		EvidenceFrom: f.At.From, EvidenceTo: f.At.To}
@@ -90,6 +91,8 @@ func InjectionEvent(d Direction, f InjectionFacts, r InjectionRules, call Interv
 	case !exited(*fin, call):
 		why = append(why, ObservationFinishedAt.Reason(fmt.Sprintf("FinishedAt %s, exit code %d, error %q, started %s",
 			fin.At.Format(time.RFC3339Nano), fin.ExitCode, fin.Error, fin.StartedAt.Format(time.RFC3339Nano))))
+	case call.From.IsZero():
+		j.Result, j.Reasons = Void, []string{ObservationInput.Reason("FinishedAt may be before the call, whose start is not known")}
 	}
 	if why != nil {
 		j.Result, j.Reasons = InjectionInvalid, why
