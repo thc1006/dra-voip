@@ -43,12 +43,14 @@ func set(name string, term int64, at string) v1alpha1.SetAuthority {
 	return v1alpha1.SetAuthority{ObjectMeta: metav1.ObjectMeta{Name: name}, Status: v1alpha1.SetAuthorityStatus{Term: term, Time: at}}
 }
 
-// kamailio is what kamcmd lists: rtpengine.show all, then htable.dump
-// cand with set 1001's value at revision rev, a candidate of claim-1.
-func kamailio(rev int, sets string) string {
-	return fmt.Sprintf("{\n\turl: udp:10.77.0.11:16400\n\tset: 1001\n\tdisabled: 0\n}\n"+
-		"{\n\tentry: 3\n\tsize: 2\n\tslot: {\n\t\titem: {\n\t\t\tname: 1001\n\t\t\tvalue: %d:1:claim-1:e1\n\t\t}\n"+
-		"\t\titem: {\n\t\t\tname: sets\n\t\t\tvalue: %s\n\t\t}\n\t}\n}\n", rev, sets)
+// sets is Kamailio's list of set 1001 as x03lab.sh writes it.
+const sets = "{\n\turl: udp:10.77.0.11:16400\n\tset: 1001\n\tdisabled: 0\n}\nlisted\n"
+
+// cands is Kamailio's list of candidates as x03lab.sh writes it, with set
+// 1001's value at revision rev, a candidate of claim-1.
+func cands(rev int, ids string) string {
+	return fmt.Sprintf("{\n\tentry: 3\n\tsize: 2\n\tslot: {\n\t\titem: {\n\t\t\tname: 1001\n\t\t\tvalue: %d:1:claim-1:e1\n\t\t}\n"+
+		"\t\titem: {\n\t\t\tname: sets\n\t\t\tvalue: %s\n\t\t}\n\t}\n}\nlisted\n", rev, ids)
 }
 
 // labRestart is a restart that raised the term from 1 to 2, fenced at
@@ -56,8 +58,8 @@ func kamailio(rev int, sets string) string {
 // The new term raised set 1001's revision in Kamailio's cand htable.
 func labRestart() LabRestart {
 	return LabRestart{TermsBefore: term(1, 1, "2026-12-19T10:00:00Z"), TermsAfter: term(2, 2, "2026-12-19T10:00:05Z"),
-		Sets:           []v1alpha1.SetAuthority{set("set-1", 2, "2026-12-19T10:00:06Z"), set("set-2", 1, "2026-12-19T10:00:00Z")},
-		KamailioBefore: kamailio(4, "1001"), KamailioAfter: kamailio(5, "1001")}
+		Sets:         []v1alpha1.SetAuthority{set("set-1", 2, "2026-12-19T10:00:06Z"), set("set-2", 1, "2026-12-19T10:00:00Z")},
+		KamailioSets: KamailioList{sets, sets}, KamailioCandidates: KamailioList{cands(4, "1001"), cands(5, "1001")}}
 }
 
 func TestX03LabObservations(t *testing.T) {
@@ -78,18 +80,19 @@ func TestX03LabObservations(t *testing.T) {
 		{"fence time unread", func(l *LabRestart) { l.TermsAfter = term(2, 2, "") }, "x03-fence-first", "void"},
 		{"no set applied at the fenced term", func(l *LabRestart) { l.Sets = l.Sets[1:] }, "x03-fence-first", "void"},
 		{"Kamailio kept", func(*LabRestart) {}, "x03-kamailio-kept", "holds"},
-		{"Kamailio's sets list changed", func(l *LabRestart) { l.KamailioAfter = kamailio(5, "1001:1002") }, "x03-kamailio-kept", "fail"},
-		{"set 1001's claim changed", func(l *LabRestart) { l.KamailioAfter = strings.Replace(l.KamailioAfter, "claim-1", "claim-2", 1) },
-			"x03-kamailio-kept", "fail"},
-		{"set 1001's flag changed", func(l *LabRestart) { l.KamailioAfter = strings.Replace(l.KamailioAfter, "5:1:", "5:0:", 1) },
-			"x03-kamailio-kept", "fail"},
-		{"set 1001's epoch changed", func(l *LabRestart) { l.KamailioAfter = strings.Replace(l.KamailioAfter, ":e1", ":e2", 1) },
-			"x03-kamailio-kept", "fail"},
+		{"Kamailio's sets list changed", func(l *LabRestart) { l.KamailioCandidates.After = cands(5, "1001:1002") }, "x03-kamailio-kept", "fail"},
+		{"set 1001's claim changed", func(l *LabRestart) {
+			l.KamailioCandidates.After = strings.Replace(cands(5, "1001"), "claim-1", "claim-2", 1)
+		}, "x03-kamailio-kept", "fail"},
+		{"set 1001's flag changed", func(l *LabRestart) {
+			l.KamailioCandidates.After = strings.Replace(cands(5, "1001"), "5:1:", "5:0:", 1)
+		}, "x03-kamailio-kept", "fail"},
+		{"set 1001's epoch changed", func(l *LabRestart) {
+			l.KamailioCandidates.After = strings.Replace(cands(5, "1001"), ":e1", ":e2", 1)
+		}, "x03-kamailio-kept", "fail"},
 		{"rtpengine.show changed", func(l *LabRestart) {
-			l.KamailioAfter = strings.Replace(l.KamailioAfter, "disabled: 0", "disabled: 1", 1)
-		},
-			"x03-kamailio-kept", "fail"},
-		{"Kamailio unread", func(l *LabRestart) { l.KamailioBefore, l.KamailioAfter = "", "" }, "x03-kamailio-kept", "void"},
+			l.KamailioSets.After = strings.Replace(sets, "disabled: 0", "disabled: 1", 1)
+		}, "x03-kamailio-kept", "fail"},
 	} {
 		l := labRestart()
 		tc.change(&l)
@@ -104,12 +107,94 @@ func TestX03LabObservations(t *testing.T) {
 	}
 }
 
+// KamailioKept judges the sets and the candidates by the same rules, and
+// each whatever the other list is.
+func TestKamailioKept(t *testing.T) {
+	const kamcmdError = "error: 500 - Initializing - try later\nlisted\n"
+	blocks := func(list string) string { return strings.TrimSuffix(list, "listed\n") }
+	type kind struct {
+		what                 string
+		before, after, other string // after is before, kept; other is not
+		of                   func(*LabRestart) *KamailioList
+	}
+	kinds := [2]kind{
+		{"sets", sets, sets, strings.Replace(sets, "disabled: 0", "disabled: 1", 1), func(l *LabRestart) *KamailioList { return &l.KamailioSets }},
+		{"candidates", cands(4, "1001"), cands(5, "1001"), cands(5, "1001:1002"), func(l *LabRestart) *KamailioList { return &l.KamailioCandidates }},
+	}
+	for i, k := range kinds {
+		rest := kinds[1-i]
+		judge := func(name, before, after, want string) {
+			t.Helper()
+			l := labRestart()
+			*k.of(&l) = KamailioList{before, after}
+			if got := KamailioKept(l); string(got.Result) != want {
+				t.Errorf("%s, %s: %+v, want %s", k.what, name, got, want)
+			}
+			// The other list has gone, whatever this one is.
+			rest.of(&l).After = "listed\n"
+			if got := KamailioKept(l); got.Result != "fail" {
+				t.Errorf("%s, %s, and no %s after: %+v, want fail", k.what, name, rest.what, got)
+			}
+			// The other list has no file: its half alone is void.
+			if want == "holds" {
+				want = "void"
+			}
+			rest.of(&l).After = ""
+			if got := KamailioKept(l); string(got.Result) != want {
+				t.Errorf("%s, %s, and no file of the %s after: %+v, want %s", k.what, name, rest.what, got, want)
+			}
+		}
+		two := blocks(k.before) + k.other
+		for _, tc := range []struct{ name, before, after, want string }{
+			{"kept", k.before, k.after, "holds"},
+			{"changed", k.before, k.other, "fail"},
+			{"one more after", k.before, blocks(k.after) + k.other, "fail"},
+			{"one less after", two, k.after, "fail"},
+			{"none after", k.before, "listed\n", "fail"},
+			{"none before", "listed\n", k.after, "void"},
+			{"none before, cut after", "listed\n", blocks(k.after), "void"},
+			{"no file before", "", k.after, "void"},
+			{"no file after", k.before, "", "void"},
+			{"an error before", kamcmdError, k.after, "void"},
+			{"an error after", k.before, kamcmdError, "void"},
+			{"an error before and after", kamcmdError, kamcmdError, "void"},
+			{"another line first", k.before, "a warning\n" + k.after, "void"},
+			{"another line last", k.before, blocks(k.after) + "a warning\nlisted\n", "void"},
+			{"CRLF", k.before, strings.ReplaceAll(k.after, "\n", "\r\n"), "void"},
+			{"another in a list cut after", k.before, blocks(k.other), "fail"},
+			{"another in a list cut before", blocks(k.other), k.after, "fail"},
+			{"the same twice in a list cut after", k.before, blocks(k.after) + blocks(k.after), "fail"},
+			{"the same twice in a list cut before", blocks(k.before) + blocks(k.before), k.after, "fail"},
+			{"another beside another line after", k.before, "a warning\n" + k.other, "fail"},
+			{"another beside another line before", blocks(k.other) + "a warning\nlisted\n", k.after, "fail"},
+			{"another in one of two cut lists", blocks(k.before), blocks(k.other), "void"},
+		} {
+			judge(tc.name, tc.before, tc.after, tc.want)
+		}
+		after := blocks(k.after) + k.other
+		for n := range after {
+			judge(fmt.Sprintf("cut after %d bytes after", n), two, after[:n], "void")
+		}
+		for n := range two {
+			judge(fmt.Sprintf("cut after %d bytes before", n), two[:n], after, "void")
+		}
+	}
+	l := labRestart()
+	l.KamailioSets.After = blocks(kinds[0].other)
+	o := KamailioKept(l)
+	if len(o.Reasons) != 2 || !strings.Contains(string(o.Reasons[0]), "Kamailio listed the sets") ||
+		!strings.Contains(string(o.Reasons[1]), "kamailio-sets-after.txt is not a whole list") {
+		t.Errorf("KamailioKept() = %+v, want the change and then the list that is not whole", o)
+	}
+}
+
 // writeLabRestart writes the files that x03lab.sh adds for l in dir.
 func writeLabRestart(t *testing.T, dir string, l LabRestart) {
 	t.Helper()
 	for name, v := range map[string]any{"controlterms-before.json": v1alpha1.ControlTermList{Items: l.TermsBefore},
 		"controlterms-after.json": v1alpha1.ControlTermList{Items: l.TermsAfter}, "setauthorities-after.json": v1alpha1.SetAuthorityList{Items: l.Sets},
-		"kamailio-before.txt": l.KamailioBefore, "kamailio-after.txt": l.KamailioAfter} {
+		"kamailio-sets-before.txt": l.KamailioSets.Before, "kamailio-sets-after.txt": l.KamailioSets.After,
+		"kamailio-candidates-before.txt": l.KamailioCandidates.Before, "kamailio-candidates-after.txt": l.KamailioCandidates.After} {
 		b, err := json.Marshal(v)
 		if s, ok := v.(string); ok {
 			b = []byte(s)
@@ -138,7 +223,7 @@ func TestX03Lab(t *testing.T) {
 		{"g0b", "g0b", func(*LabRestart) {}, "PASS"},
 		{"lab", "lab", func(*LabRestart) {}, "PASS"},
 		{"a set applied before the fence", "lab", func(l *LabRestart) { l.Sets[0] = set("set-1", 2, "2026-12-19T10:00:04Z") }, "FAIL"},
-		{"Kamailio's sets changed", "lab", func(l *LabRestart) { l.KamailioAfter = kamailio(5, "") }, "FAIL"},
+		{"Kamailio's sets changed", "lab", func(l *LabRestart) { l.KamailioCandidates.After = cands(5, "") }, "FAIL"},
 	} {
 		r.Call.Environment = tc.env
 		l := labRestart()
@@ -152,6 +237,12 @@ func TestX03Lab(t *testing.T) {
 	}
 	dir := writeX03(t, r)
 	writeLabRestart(t, dir, labRestart())
+	if err := os.Remove(filepath.Join(dir, "kamailio-sets-after.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if obs, err := X03(dir); err != nil || len(obs) != 7 || obs[6].Result != "void" {
+		t.Errorf("X03() of a lab run without kamailio-sets-after.txt = %+v, %v; want x03-kamailio-kept void", obs, err)
+	}
 	if err := os.Remove(filepath.Join(dir, "controlterms-after.json")); err != nil {
 		t.Fatal(err)
 	}

@@ -17,9 +17,13 @@ limitations under the License.
 package g3
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -32,10 +36,14 @@ import (
 // ControlTerms before and after, the SetAuthorities after, and Kamailio's
 // sets and candidates as kamcmd listed them before and after.
 type LabRestart struct {
-	TermsBefore, TermsAfter       []v1alpha1.ControlTerm
-	Sets                          []v1alpha1.SetAuthority
-	KamailioBefore, KamailioAfter string
+	TermsBefore, TermsAfter          []v1alpha1.ControlTerm
+	Sets                             []v1alpha1.SetAuthority
+	KamailioSets, KamailioCandidates KamailioList
 }
+
+// KamailioList is one of Kamailio's lists before and after the restart, as
+// x03lab.sh wrote it.
+type KamailioList struct{ Before, After string }
 
 // TermRaised judges x03-term-raised: the restart raised the ControlTerm's
 // term, and the executor acknowledged the new term.
@@ -96,16 +104,63 @@ func FenceFirst(l LabRestart) g1.Observation {
 
 // KamailioKept judges x03-kamailio-kept: Kamailio lists the same sets and
 // candidates after the restart as before. The new term raises each set's
-// revision, so a set's cand value is compared without it.
+// revision, so a set's cand value is compared without it. When one of two
+// lists is not whole, a block that it has more often is a change too.
 func KamailioKept(l LabRestart) g1.Observation {
-	before, after := withoutRevisions(l.KamailioBefore), withoutRevisions(l.KamailioAfter)
-	switch {
-	case strings.TrimSpace(before) == "":
-		return g1.NewObservation("x03-kamailio-kept", nil, []string{"Kamailio listed nothing before the restart"})
-	case after != before:
-		return g1.NewObservation("x03-kamailio-kept", []string{fmt.Sprintf("Kamailio listed %q before the restart, %q after", before, after)}, nil)
+	var fails, voids []string
+	for _, c := range []struct {
+		what string
+		KamailioList
+	}{{"sets", l.KamailioSets}, {"candidates", l.KamailioCandidates}} {
+		before, wholeBefore := kamailioBlocks(c.Before)
+		after, wholeAfter := kamailioBlocks(c.After)
+		if !wholeBefore {
+			voids = append(voids, "kamailio-"+c.what+"-before.txt is not a whole list")
+		}
+		if !wholeAfter {
+			voids = append(voids, "kamailio-"+c.what+"-after.txt is not a whole list")
+		}
+		changed := false
+		switch {
+		case wholeBefore && len(before) == 0:
+			voids = append(voids, "Kamailio listed no "+c.what+" before the restart")
+		case wholeBefore && wholeAfter:
+			changed = !slices.Equal(before, after)
+		case wholeBefore:
+			changed = hasMore(after, before)
+		case wholeAfter:
+			changed = hasMore(before, after)
+		}
+		if changed {
+			fails = append(fails, fmt.Sprintf("Kamailio listed the %s %q before the restart, %q after", c.what, before, after))
+		}
 	}
-	return g1.NewObservation("x03-kamailio-kept", nil, nil)
+	return g1.NewObservation("x03-kamailio-kept", fails, voids)
+}
+
+// hasMore reports whether part has a block more often than whole.
+func hasMore(part, whole []string) bool {
+	left := slices.Clone(whole)
+	for _, b := range part {
+		i := slices.Index(left, b)
+		if i < 0 {
+			return true
+		}
+		left = slices.Delete(left, i, i+1)
+	}
+	return false
+}
+
+// kamailioBlock is a set or an entry of the cand htable as kamcmd prints it.
+var kamailioBlock = regexp.MustCompile(`(?m)^\{\n(?:\t.*\n)*\}\n`)
+
+// kamailioBlocks returns the blocks of a list, without the revisions, and
+// whether the list is whole: nothing but blocks and x03lab.sh's last line.
+// kamcmd exits 0 for an error too, and prints it instead of the list.
+func kamailioBlocks(list string) (blocks []string, whole bool) {
+	list, whole = strings.CutSuffix(withoutRevisions(list), "listed\n")
+	blocks = kamailioBlock.FindAllString(list, -1)
+	return blocks, whole && strings.Join(blocks, "") == list
 }
 
 // withoutRevisions drops the revision, the first field, from the value of
@@ -140,9 +195,11 @@ func readLabRestart(dir string) (LabRestart, error) {
 		}
 	}
 	l.TermsBefore, l.TermsAfter, l.Sets = before.Items, after.Items, sets.Items
-	for name, s := range map[string]*string{"kamailio-before.txt": &l.KamailioBefore, "kamailio-after.txt": &l.KamailioAfter} {
-		b, err := os.ReadFile(filepath.Join(dir, name))
-		if err != nil {
+	for name, s := range map[string]*string{"sets-before": &l.KamailioSets.Before, "sets-after": &l.KamailioSets.After,
+		"candidates-before": &l.KamailioCandidates.Before, "candidates-after": &l.KamailioCandidates.After} {
+		// KamailioKept voids a list that is not there.
+		b, err := os.ReadFile(filepath.Join(dir, "kamailio-"+name+".txt"))
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return l, err
 		}
 		*s = string(b)

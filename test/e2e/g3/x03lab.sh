@@ -47,11 +47,9 @@ unschedulable() {
     .type == "PodScheduled" and .reason == "Unschedulable" and (.message | contains("cannot allocate all claims")))'
 }
 
-# kamailio_lists prints Kamailio's sets and candidates.
-kamailio_lists() {
-  k exec -n kamailio deploy/kamailio -c kamailio -- kamcmd rtpengine.show all || return
-  k exec -n kamailio deploy/kamailio -c kamailio -- kamcmd htable.dump cand
-}
+# kamailio_list RPC prints what Kamailio answers to RPC, and then a line
+# that shows the judge that the answer was not cut.
+kamailio_list() { k exec -n kamailio deploy/kamailio -c kamailio -- sh -c "kamcmd $1 && echo listed"; }
 
 # cluster_state WHEN writes what the X03 judge compares, as demo.sh does
 # on kind, and what the lab adds: the ControlTerms and SetAuthorities, the
@@ -62,7 +60,8 @@ cluster_state() {
   keep "$out/controlterms-$1.json" k get controlterms -o json
   keep "$out/setauthorities-$1.json" k get setauthorities -o json
   keep "$out/executor-$1.log" k logs -n kamailio deploy/kamailio -c executor
-  keep "$out/kamailio-$1.txt" kamailio_lists
+  keep "$out/kamailio-sets-$1.txt" kamailio_list "rtpengine.show all"
+  keep "$out/kamailio-candidates-$1.txt" kamailio_list "htable.dump cand"
   keep "$out/leases-$1.json" k get leases -n dra-voip-system -o json
   keep "$out/relays-$1.json" k get pods -A -o json
   keep "$out/ledgers-$1.json" k get configmaps -A --field-selector metadata.name=voip-relays-ledger -o json
