@@ -1,7 +1,8 @@
 name: g2-path-check
 
 # The G2 kind cases of docs/cases/g2.md, on a hosted runner, by hand or from
-# ci.yml. Their verdicts are checks, not counted lab results.
+# ci.yml and nightly-kind.yml. Their verdicts are checks, not counted lab
+# results.
 # The artifact holds no capture, recording or kubeconfig.
 on:
   workflow_dispatch:

@@ -1,17 +1,18 @@
 name: nightly-kind
 
 # The handover demo with judge D08 and the shared address demo, one after
-# the other, and the tests that need a disk: every night on main's newest
-# commit and by hand on any ref. Each job has a GitHub-hosted runner and
-# takes none of the maintainers' from a pull request. GitHub mails a failed
-# scheduled run to whoever last changed the cron line.
+# the other, the G2 kind cases that pull requests do not run, and the tests
+# that need a disk: every night on main's newest commit and by hand on any
+# ref. Each job has a GitHub-hosted runner and takes none of the
+# maintainers' from a pull request. GitHub mails a failed scheduled run to
+# whoever last changed the cron line.
 on:
   schedule:
     - cron: '43 20 * * *' # 04:43 in Taiwan
   workflow_dispatch:
     inputs:
       seed:
-        description: DEMO_SEED, a positive number; empty takes the date in Taiwan
+        description: DEMO_SEED, a positive number; empty takes the date in Taiwan for the demos and 20261216 for the G2 cases
         type: string
         required: false
 
@@ -124,6 +125,17 @@ jobs:
             ${{ runner.temp }}/run/call*/smoke.txt
           if-no-files-found: warn
           retention-days: 14
+
+  # control runs five cases on one cluster. transfer retires a worker's
+  # blocks and adds one, and m04 adds one during a call, both with
+  # witness.source=kamailio.
+  g2:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/g2-path-check.yml # zizmor: ignore[self-repository]
+    with:
+      seed: ${{ inputs.seed || '20261216' }}
+      cases: control activedrain transfer m04/m04
 
   # The unit job's runners may keep TMPDIR in memory, where fsync does
   # nothing. These packages sync files, or test how state is opened on a disk.
