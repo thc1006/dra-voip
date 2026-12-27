@@ -340,13 +340,14 @@ func scan(path string, add func(Record)) (sum [sha256.Size]byte, err error) {
 	}
 }
 
-// onlyZeros reads r to its end or to the first byte that is not zero.
+// onlyZeros reports whether r has only zeros up to its end. It compares
+// whole blocks: a journal is 64 MiB, nearly all of them zeros.
 func onlyZeros(r io.Reader) (bool, error) {
-	b := make([]byte, 32<<10)
+	b, zeros := make([]byte, 32<<10), make([]byte, 32<<10)
 	for {
 		n, err := r.Read(b)
 		switch {
-		case len(bytes.TrimLeft(b[:n], "\x00")) != 0:
+		case !bytes.Equal(b[:n], zeros[:n]):
 			return false, nil
 		case errors.Is(err, io.EOF):
 			return true, nil
