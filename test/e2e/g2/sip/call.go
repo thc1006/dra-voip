@@ -319,7 +319,8 @@ func (r Run) media(c call, from, to time.Time) (fails, voids, notes []string) {
 		if r.Unread[inFile] != "" {
 			end = from
 		}
-		way := Way{Sender: s.Name, Up: d.up, Down: d.down, Bridge: r.Bridge, Lost: lost, Bound: bound}
+		ua, _ := r.Topology.UA(s.Name)
+		way := Way{Sender: s.Name, SIP: netip.AddrPortFrom(ua.IP, r.Topology.SIPPort), Call: c.ID, Up: d.up, Down: d.down, Bridge: r.Bridge, Lost: lost, Bound: bound}
 		gapFails, gapVoids := way.Gaps(h.In, from, end, to)
 		for _, why := range gapFails {
 			fails = append(fails, key+": "+why)
