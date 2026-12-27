@@ -31,6 +31,7 @@ import (
 	"time"
 
 	"github.com/thc1006/dra-voip/config/kamailio"
+	"github.com/thc1006/dra-voip/test/media/containers/containertest"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/sipmsg"
 )
@@ -641,9 +642,7 @@ func TestG2DatabaseLockedRestart(t *testing.T) {
 		}
 		final = !bytes.HasPrefix(m, []byte("SIP/2.0 1"))
 	}
-	if err := k.rt.Remove(t.Context(), k.name); err != nil {
-		t.Fatal(err)
-	}
+	containertest.RemoveEarly(t, k.rt, k.name)
 	if !k.dbLocked() {
 		t.Fatal("the dialog tables were unlocked before Kamailio stopped")
 	}

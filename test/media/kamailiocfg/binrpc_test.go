@@ -19,7 +19,6 @@ limitations under the License.
 package kamailiocfg_test
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -31,6 +30,7 @@ import (
 
 	"github.com/thc1006/dra-voip/internal/binrpc"
 	"github.com/thc1006/dra-voip/test/media/containers"
+	"github.com/thc1006/dra-voip/test/media/containers/containertest"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
 )
@@ -95,7 +95,7 @@ func TestBinrpc(t *testing.T) {
 	err = rt.Start(t.Context(), containers.Spec{Name: name, Image: kamailiocfg.Image,
 		Labels: map[string]string{"io.dravoip.tool": "binrpc-test"}, AsCaller: true, FollowLogs: true,
 		Mounts: []containers.Mount{{Host: dir, Container: "/cfg"}}, Args: []string{"-f", "/cfg/binrpc.cfg"}})
-	t.Cleanup(func() { _ = rt.Remove(context.Background(), name) })
+	t.Cleanup(func() { containertest.Remove(t, rt, name) })
 	if err != nil {
 		t.Fatal(err)
 	}

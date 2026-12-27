@@ -22,15 +22,15 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/thc1006/dra-voip/test/media/containers/containertest"
 )
 
 // newPod starts Kamailio again on a new database that holds rows alone, as
 // a new Pod does: the old database went with its emptyDir.
 func (k *g2) newPod(rows string) {
 	k.t.Helper()
-	if err := k.rt.Remove(k.t.Context(), k.db); err != nil {
-		k.t.Fatal(err)
-	}
+	containertest.RemoveEarly(k.t, k.rt, k.db)
 	k.spec.Env = pgEnv(k.startDB(rows))
 	k.restart()
 }

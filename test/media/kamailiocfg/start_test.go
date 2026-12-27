@@ -41,6 +41,7 @@ import (
 	"github.com/thc1006/dra-voip/config/kamailio"
 	"github.com/thc1006/dra-voip/internal/binrpc"
 	"github.com/thc1006/dra-voip/test/media/containers"
+	"github.com/thc1006/dra-voip/test/media/containers/containertest"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
 )
@@ -229,11 +230,7 @@ func (k *g2) startDB(rows string) string {
 	}
 	port := strconv.Itoa(int(freePort(t)))
 	k.db = k.name + "-db"
-	t.Cleanup(func() {
-		if err := k.rt.Remove(context.Background(), k.db); err != nil {
-			t.Error(err)
-		}
-	})
+	t.Cleanup(func() { containertest.Remove(t, k.rt, k.db) })
 	err = k.rt.Start(t.Context(), containers.Spec{
 		Name:        k.db,
 		Image:       kamailiocfg.PostgresImage,
@@ -321,9 +318,7 @@ func startSerial(t *testing.T, cfg []byte, list, extra string) *g2 {
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(k.ctl) })
 	t.Cleanup(func() {
-		if err := rt.Remove(context.Background(), k.name); err != nil {
-			t.Error(err)
-		}
+		containertest.Remove(t, rt, k.name)
 		if k.rpc != nil {
 			_ = k.rpc.Close()
 		}
@@ -381,9 +376,7 @@ func (k *g2) start() {
 // restart kills Kamailio and starts it again, on the same database.
 func (k *g2) restart() {
 	k.t.Helper()
-	if err := k.rt.Remove(k.t.Context(), k.name); err != nil {
-		k.t.Fatal(err)
-	}
+	containertest.RemoveEarly(k.t, k.rt, k.name)
 	if k.rpc != nil {
 		_ = k.rpc.Close()
 		k.rpc = nil

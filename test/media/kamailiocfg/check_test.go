@@ -33,6 +33,7 @@ import (
 
 	"github.com/thc1006/dra-voip/config/kamailio"
 	"github.com/thc1006/dra-voip/test/media/containers"
+	"github.com/thc1006/dra-voip/test/media/containers/containertest"
 	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
@@ -171,7 +172,7 @@ func TestG2CheckDefines(t *testing.T) {
 		Labels: map[string]string{"io.dravoip.tool": "g0run-test"},
 		Mounts: []containers.Mount{{Host: dir, Container: "/cfg", ReadOnly: true}}, Workdir: "/cfg",
 		Args: []string{"-f", "/cfg/idle.cfg"}})
-	t.Cleanup(func() { _ = rt.Remove(context.Background(), name) })
+	t.Cleanup(func() { containertest.Remove(t, rt, name) })
 	if err != nil {
 		t.Fatal(err)
 	}
