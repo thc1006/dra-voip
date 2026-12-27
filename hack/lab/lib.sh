@@ -202,12 +202,13 @@ node_log() {
 
 # state_db copies the state.db of the VM at $1 to $2.db and $2-again.db,
 # one right after the other, until the two agree, at most five times: a
-# write of dra-voip-node during a copy makes them differ.
+# write of dra-voip-node during a copy makes them differ. A copy that fails
+# ends it and leaves $2.db as it was.
 state_db() {
-  on "$1" 'sudo cat /var/lib/dra-voip/state.db' >"$2-again.db"
+  on "$1" 'sudo cat /var/lib/dra-voip/state.db' >"$2-again.db" || return
   for _ in 1 2 3 4; do
     mv "$2-again.db" "$2.db"
-    on "$1" 'sudo cat /var/lib/dra-voip/state.db' >"$2-again.db"
+    on "$1" 'sudo cat /var/lib/dra-voip/state.db' >"$2-again.db" || return
     cmp -s "$2.db" "$2-again.db" && return
   done
   log "${2#"$out/"}.db: no two of five copies in a row agree"

@@ -42,6 +42,8 @@
 # resets worker-a while the block cools and, in the new boot, loads table
 # inet dravoip again: at once, or in boot-table-late 45 s after
 # dra-voip-node registered; boot-inbound then sends the block a packet.
+# A run that stops after the new boot still collects the records of it,
+# and its last step names the one it stopped after.
 # Exit status: 0 when OUT is complete, 75 when the lab is locked or remote
 # jobs did not drain, 1 otherwise.
 
@@ -68,8 +70,9 @@ out=$(realpath -e "$out")
 exec 2> >(tee -a "$out/stderr.txt" >&2)
 # shellcheck source=hack/lab/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
-# worker-a's boot ID after the reset; call 2's g2_call; g0run's lock fd.
-boot='' call2='' lock_fd=9
+# worker-a's boot ID after the reset; call 2's g2_call; g0run's lock fd;
+# 1 from the new boot until its records are collected.
+boot='' call2='' lock_fd=9 collect=''
 
 # inspect_images saves the ID and labels of each image on worker-a, one
 # JSON object an image.
@@ -158,28 +161,40 @@ relay() {
   echo "$claim $(k get resourceclaim -n voip-ns1 "$claim" -o jsonpath='{.metadata.uid}')"
 }
 
+# save writes what the command $2... prints to the file $1. A file that was
+# read whole is not read again, and a read that fails replaces nothing.
+declare -A saved
+save() {
+  local f=$1 rc=0
+  [[ -z ${saved[$f]:-} ]] || return 0
+  "${@:2}" >"$f.part" || rc=$?
+  ((rc != 0)) || saved[$f]=1
+  if ((rc == 0)) || [[ ! -s $f ]]; then mv "$f.part" "$f"; else rm "$f.part"; fi
+  return "$rc"
+}
+
 # capture records worker-a and the cluster into $out/$1.
 capture() {
   local d=$out/$1
-  on "$a" "sudo sha256sum /var/run/cdi/dra.voip-claim-$uid.json /var/lib/dra-voip/claims/$uid/endpoint.json" >"$d/files.txt" || true
-  on "$a" 'sudo cat /var/lib/kubelet/dra_manager_state' >"$d/checkpoint.json" || true
+  save "$d/files.txt" on "$a" "sudo sha256sum /var/run/cdi/dra.voip-claim-$uid.json /var/lib/dra-voip/claims/$uid/endpoint.json" || true
+  save "$d/checkpoint.json" on "$a" 'sudo cat /var/lib/kubelet/dra_manager_state' || true
   # A spec that an Unprepare removes meanwhile is skipped; a failed ssh
   # or sudo stops the run.
-  on "$a" 'sudo sh -s' >"$d/cdi-specs.json" <<'EOF'
+  save "$d/cdi-specs.json" on "$a" 'sudo sh -s' <<'EOF'
 for f in /var/run/cdi/dra.voip-claim-*.json; do cat "$f" 2>/dev/null; done
 true
 EOF
-  on "$a" 'cat /proc/sys/kernel/random/boot_id' >"$d/boot-id.txt"
-  k get node worker-a -o 'jsonpath={.status.nodeInfo.bootID}' >"$d/node-boot-id.txt"
-  k get resourceclaims -A -o json >"$d/claims.json"
-  k get pods,resourceslices,endpointownerships,blockquarantines -A -o json >"$d/snapshot.json"
-  on "$a" 'sudo stat -c "%i %W %n" /var/lib/kubelet/plugins_registry/*; sudo ls -la /var/run/cdi /var/lib/dra-voip/claims' >"$d/stat.txt" 2>&1 || true
+  save "$d/boot-id.txt" on "$a" 'cat /proc/sys/kernel/random/boot_id'
+  save "$d/node-boot-id.txt" k get node worker-a -o 'jsonpath={.status.nodeInfo.bootID}'
+  save "$d/claims.json" k get resourceclaims -A -o json
+  save "$d/snapshot.json" k get pods,resourceslices,endpointownerships,blockquarantines -A -o json
+  save "$d/stat.txt" on "$a" 'exec 2>&1; sudo stat -c "%i %W %n" /var/lib/kubelet/plugins_registry/*; sudo ls -la /var/run/cdi /var/lib/dra-voip/claims' || true
   state_db "$a" "$d/state"
   # relay-1's containers made in this boot; empty, not 0, when crictl
   # fails. crictl also lists those of the boot before, exited.
-  on "$a" 'b=$(awk "/^btime /{print \$2}" /proc/stat) && p=$(sudo crictl pods --name "^relay-1$" -q) &&
+  save "$d/relay-1-containers.txt" on "$a" 'b=$(awk "/^btime /{print \$2}" /proc/stat) && p=$(sudo crictl pods --name "^relay-1$" -q) &&
     c=$(for i in $p; do sudo crictl ps -a --pod "$i" -o json || exit 1; done) &&
-    echo "$c" | sed -n "s/.*\"createdAt\": *\"\([0-9]*\)\".*/\1/p" | awk -v b="$b" "\$1 >= b * 1e9 {n++} END {print n + 0}"' >"$d/relay-1-containers.txt" || true
+    echo "$c" | sed -n "s/.*\"createdAt\": *\"\([0-9]*\)\".*/\1/p" | awk -v b="$b" "\$1 >= b * 1e9 {n++} END {print n + 0}"' || true
 }
 
 # probe prints "spec" and "config" if claim $1's CDI spec and config
@@ -253,6 +268,7 @@ reset() {
   virsh -c qemu:///system reset dravoip-lab-worker-a >>"$out/steps.txt"
   wait_for 300 'boot=$(on "$a" "cat /proc/sys/kernel/random/boot_id") && [[ -n $boot && $boot != "$old" ]]'
   log "new boot $boot"
+  collect=1
   wait_for 300 'events register'
   log "dra-voip-node registered"
 }
@@ -260,6 +276,22 @@ reset() {
 # events greps dra-voip-node's events of kind $1 in the boot $boot for $2:
 # kubectl logs may still show the container of the boot before.
 events() { node_log worker-a | grep -F "\"bootID\":\"$boot\"" | grep -F "\"kind\":\"$1\"" | grep -q -F "${2:-}"; }
+
+# records collects the logs of the new boot.
+records() {
+  # The container before the current one may have started in the new boot
+  # too.
+  save "$out/after/dra-voip-node-previous.log" node_log worker-a --previous || log "kubectl logs --previous: exit $?"
+  save "$out/after/dra-voip-node.log" node_log worker-a
+  save "$out/after/dra-voip-node-worker-b.log" node_log worker-b
+  save "$out/after/observer.txt" on "$a" 'sudo cat /var/lib/dra-voip-observer/record; systemctl show -p ActiveState -p MainPID -p NRestarts dra-voip-observer'
+  if [[ $variant == register-early ]]; then
+    save "$out/after/fault-hits.log" on "$a" 'sudo cat /var/lib/dra-voip/fault-hits.log' || true
+  fi
+  save "$out/after/events.json" k get events -A -o json
+  save "$out/after/journal.txt" on "$a" 'sudo journalctl -b -u kubelet -u containerd -u dra-voip-observer --no-pager -o short-iso-precise' || true
+  collect=
+}
 
 labctl=$state/bin/current/labctl
 log "revert"
@@ -277,7 +309,17 @@ printf '{"schema": 1, "runID": "d11-%s", "reason": "d11.sh installs dra-voip", "
   "$variant" "$(date -u +%FT%TZ)" >"$build/needs-revert"
 # shellcheck disable=SC2329 # the trap calls it
 finish() {
+  local rc=$? last
   [[ -z $call2 ]] || { pkill -TERM -P "$call2"; wait "$call2"; } 2>/dev/null || true
+  if ((rc != 0)); then
+    last=$(sed -n 's/^20[0-9T:.-]*Z //p' "$out/steps.txt" | tail -1) || true
+    if [[ -n $collect ]]; then
+      # What the new boot shows and was not read; capture's last file says it ran.
+      [[ -e $out/after/relay-1-containers.txt ]] || capture after || true
+      records || true
+    fi
+    log "stopped, exit $rc, after: $last"
+  fi
   [[ -z ${own_quiet:-} ]] || rm -f ~/dra-voip-remote/QUIET
 }
 trap finish EXIT
@@ -422,17 +464,7 @@ if [[ $variant == starting || $variant == serving ]]; then
   probe "$nuid" >"$out/after/c6-files.txt"
   state_db "$a" "$out/after/state-c6"
 fi
-# The container before the current one may have started in the new boot
-# too.
-node_log worker-a --previous >"$out/after/dra-voip-node-previous.log" || log "kubectl logs --previous: exit $?"
-node_log worker-a >"$out/after/dra-voip-node.log"
-node_log worker-b >"$out/after/dra-voip-node-worker-b.log"
-on "$a" 'sudo cat /var/lib/dra-voip-observer/record; systemctl show -p ActiveState -p MainPID -p NRestarts dra-voip-observer' >"$out/after/observer.txt"
-if [[ $variant == register-early ]]; then
-  on "$a" 'sudo cat /var/lib/dra-voip/fault-hits.log' >"$out/after/fault-hits.log" || true
-fi
-k get events -A -o json >"$out/after/events.json"
-on "$a" 'sudo journalctl -b -u kubelet -u containerd -u dra-voip-observer --no-pager -o short-iso-precise' >"$out/after/journal.txt" || true
+records
 if [[ $variant == serving ]]; then
   wait "$call2" || true
   call2=
