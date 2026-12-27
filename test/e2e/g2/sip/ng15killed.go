@@ -18,6 +18,7 @@ package sip
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/netip"
 	"os"
@@ -73,6 +74,9 @@ func ReadNG15Killed(dir, sha, env string) ([]g1.Observation, []string, error) {
 		var from, to float64
 		_, err := fmt.Sscan(string(b), &from, &to)
 		k.From, k.To = time.UnixMicro(int64(from*1e6)), time.UnixMicro(int64(to*1e6))
+		if err == nil && (!strings.HasSuffix(string(b), "\n") || k.To.Before(k.From)) {
+			err = errors.New("not two times in order and a newline")
+		}
 		return err
 	})
 	var log string
