@@ -249,6 +249,9 @@ fail "an early way out"`
 	if b, _, err := labRun(t, out, script); err == nil || !strings.Contains(b, "an early way out") {
 		t.Fatalf("driver = %v, want the fail:\n%s", err, b)
 	}
+	if b, err := os.ReadFile(filepath.Join(out, "c.txt.stderr")); !strings.Contains(string(b), "\ntcpdump: 0 packets captured, 2 packets received") {
+		t.Errorf("tcpdump printed %q, %v; want its first counts", b, err)
+	}
 	b, err := os.ReadFile(filepath.Join(out, "tcpdump.pid"))
 	if err != nil {
 		t.Fatal(err)
