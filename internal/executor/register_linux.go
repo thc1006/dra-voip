@@ -29,6 +29,43 @@ import (
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
+// Mark marks, once after the executor's start, the RelayEpoch of each of
+// sets that is registrable, drains or has ended and is not registered,
+// unless the record shows that its tuple was never a candidate.
+func (e *Executor) Mark(ctx context.Context, sets []v1alpha1.SetAuthority) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	// The first steps report a record that does not load or is lost.
+	r, err := e.load()
+	if e.marked || err != nil || r.Lost || r.TermBehind {
+		return nil
+	}
+	l, err := e.kube.RelayEpochs.List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, re := range l.Items {
+		// A set can be a candidate from Registrable on. A Quarantined
+		// block stays so.
+		if k := re.Status.Kamailio; k.Registered || k.Candidate || !slices.Contains([]string{"Registrable", "Draining", "DrainComplete", "Ended"}, re.Status.Node.Phase) {
+			continue
+		}
+		if !slices.ContainsFunc(sets, func(sa v1alpha1.SetAuthority) bool {
+			s := sa.Spec
+			return s.SetID == re.Spec.SetID && s.ClaimUID == re.Spec.ClaimUID && s.Epoch == re.Spec.Epoch && !neverCandidate(&sa, r.Sets[s.SetID])
+		}) {
+			continue
+		}
+		re.Status.Kamailio.Candidate = true
+		if _, err := e.kube.RelayEpochs.UpdateStatus(ctx, &re); err != nil {
+			errs = append(errs, fmt.Errorf("mark of RelayEpoch %s: %w", re.Name, err))
+		}
+	}
+	e.marked = len(errs) == 0
+	return errors.Join(errs...)
+}
+
 // Register registers the RelayEpoch of each of sets whose tuple Kamailio
 // holds and never had as a candidate. Without such a set it reads nothing
 // but the record.

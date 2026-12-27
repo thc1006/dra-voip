@@ -273,6 +273,22 @@ func TestCleaningUnregisteredOther(t *testing.T) {
 	}
 }
 
+// A mark that comes after the relay's end counts while its block is
+// Cleaning.
+func TestCleaningUnregisteredLate(t *testing.T) {
+	tn := newTestNode(t)
+	epoch := tn.drained(t, "")
+	tn.evidenceRound(t, epoch, nil)
+	if got := tn.cleaned(t); got != "Cleaning" {
+		t.Fatalf("block %s before the mark, want Cleaning", got)
+	}
+	tn.res.objs[tn.recorded(t, epoch)].Status.Kamailio.Candidate = true
+	tn.evidenceRound(t, epoch, nil)
+	if got := tn.block(t).State; got != "Quarantined" {
+		t.Errorf("block %s after the mark, want Quarantined", got)
+	}
+}
+
 // The quiet window starts when the node takes in the answer that holds: a
 // packet after it quarantines the block at the next round, and also after
 // a restart of the node, which asks again (design L742).
