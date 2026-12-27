@@ -18,6 +18,7 @@ package sip
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"net/netip"
 	"slices"
@@ -92,6 +93,10 @@ type call struct {
 	Holds []uint32
 	// Refused says how ua-a's INVITE was refused, or is "".
 	Refused string
+	// Early says how the capture shows the call ending too early or
+	// otherwise than with ua-a's BYE, if ua-a's sip.log is not whole, or
+	// is "".
+	Early string
 	// Slack is how much later than t0 ua-a may have got its 200. It is 0
 	// if ua-a's sip.log or the capture has that, and the length of the
 	// call if ua-b's sip.log has no ACK either.
@@ -149,6 +154,7 @@ func (r Run) setUp(length time.Duration) (t0 time.Time, cs []uint32, c call) {
 				t0 = at.Add(-r.Clock)
 			}
 		}
+		c.Early = r.early(seen, length)
 		c.Refused = cmp.Or(c.Refused, refused(seen))
 		if got := final(r.B.SIP, true, 1); got.Status >= 300 {
 			c.Refused = cmp.Or(c.Refused, fmt.Sprintf("ua-b sent %d to ua-a's INVITE", got.Status))
@@ -181,6 +187,22 @@ func (r Run) setUp(length time.Duration) (t0 time.Time, cs []uint32, c call) {
 	return t0, cs, c
 }
 
+// early returns how seen, the call's lines of onBridge, shows that the call
+// ended otherwise than with ua-a's BYE or more than a second before length,
+// or "". ua-a counts the length by another clock.
+func (r Run) early(seen []SIPLine, length time.Duration) string {
+	start, _, ok := established(seen)
+	if (!ok || r.bridgeLost() != "") && len(seen) > 0 {
+		// The 200 or the BYE may be lost. ua-a got no 200 before its INVITE.
+		start = seen[0].At
+		seen = slices.DeleteFunc(slices.Clone(seen), func(l SIPLine) bool { return l.Method == "BYE" && l.Status >= 400 })
+	}
+	if err := byeFirst(seen, true, start.Add(length-time.Second)); err != nil && !errors.Is(err, errNoBYE) {
+		return "in the bridge capture, " + err.Error()
+	}
+	return ""
+}
+
 // onBridge returns the messages of call callID between ua-a and Kamailio
 // in the bridge capture, as ua-a's sip.log would have them.
 func (r Run) onBridge(callID string) []SIPLine {
@@ -193,7 +215,8 @@ func (r Run) onBridge(callID string) []SIPLine {
 			continue
 		}
 		if m, err := sipmsg.Parse(u.Payload); err == nil && m.CallID == callID {
-			ls = append(ls, SIPLine{At: u.At, Sent: sent, Status: m.Status, CSeq: m.CSeqNum, Method: m.CSeqMethod})
+			start, _, _ := strings.Cut(string(u.Payload), "\r\n")
+			ls = append(ls, SIPLine{At: u.At, Sent: sent, Start: start, Status: m.Status, CSeq: m.CSeqNum, Method: m.CSeqMethod})
 		}
 	}
 	return ls

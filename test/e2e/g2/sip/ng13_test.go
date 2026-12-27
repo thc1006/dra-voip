@@ -347,14 +347,28 @@ func TestNG13Unread(t *testing.T) {
 	ok := slices.IndexFunc(r.Bridge, func(u capture.UDP) bool {
 		return u.Dst == uaASIP && bytes.HasPrefix(u.Payload, []byte("SIP/2.0 200 OK"))
 	})
-	nolog.Bridge = slices.Clone(r.Bridge)
-	nolog.Bridge[ok].At = r.A.SIP[2].At
+	nolog = byeAfter(answeredAt(nolog, r.A.SIP[2].At), ng13Length)
 	// ua-a's clock is 20 ms behind the capture's.
 	behind := nolog
 	behind.A.Exit, behind.Clock = "1", 20*time.Millisecond
 	behind.A.SIP = []SIPLine{{At: r.A.SIP[2].At.Add(ng13Length - 20*time.Millisecond), Sent: true, CSeq: 4, Method: "BYE"}}
 	early := r
 	early.A.SIP = r.A.SIP[:4]
+	lose := func(r *Run) { r.BridgeStats.FragmentsDropped = 1 }
+	// only481 replaces the BYE and its answers between ua-a and Kamailio by a
+	// 481 to ua-a.
+	only481 := func(r *Run) {
+		i := slices.IndexFunc(r.Bridge, func(u capture.UDP) bool { return u.Dst == kamSIP && bytes.HasPrefix(u.Payload, []byte("BYE ")) })
+		m := sipua.Msg{Start: "SIP/2.0 481 Call/Transaction Does Not Exist", Hdrs: [][2]string{{"call-id", c.ID}, {"cseq", "4 BYE"}}}
+		gone := capture.UDP{At: r.Bridge[i].At, Src: kamSIP, Dst: uaASIP, Payload: m.Bytes()}
+		r.Bridge = slices.DeleteFunc(slices.Clone(r.Bridge), func(u capture.UDP) bool {
+			m, err := sipua.Parse(u.Payload)
+			return err == nil && strings.HasSuffix(m.Get("cseq"), " BYE")
+		})
+		r.Bridge = append(r.Bridge, gone)
+	}
+	nologs := nolog
+	nologs.B.SIP, nologs.Unread = nil, map[string]string{"ua-a/out/sip.log": "missing", "ua-b/out/sip.log": "missing"}
 	skewed := unread(nolog)
 	skewed.Clock = 20 * time.Millisecond
 	timer := func(r *Run) {
@@ -508,6 +522,23 @@ func TestNG13Unread(t *testing.T) {
 		{"that, but only the relay's packets to ua-b end", r, until(c.Legs.Callee.RTP), "holds holds fail holds"},
 		{"no BYE captured", without(r, "BYE "), nil, "void void holds holds"},
 		{"no BYE captured, a query", without(r, "BYE "), query, "void fail holds holds"},
+		{"no sip.log, a BYE captured after 28.9 s", byeAfter(nologs, 28900*time.Millisecond), nil, "fail holds holds holds"},
+		{"no sip.log, a BYE captured after 29.1 s", byeAfter(nologs, 29100*time.Millisecond), nil, "void holds holds holds"},
+		{"no sip.log, a BYE captured after 28 s, a fragment lost", byeAfter(nologs, 28*time.Second), lose, "fail void void holds"},
+		{"no sip.log, a BYE captured after 28 s, no bridge.stderr", byeAfter(nologs, 28*time.Second), func(r *Run) {
+			r.Unread = maps.Clone(r.Unread)
+			r.Unread["capture/bridge.stderr"] = "missing"
+		}, "fail void void holds"},
+		{"no sip.log, a BYE captured after 28 s, no 200", without(byeAfter(nologs, 28*time.Second), "SIP/2.0 200 OK"), nil, "fail holds void holds"},
+		{"no sip.log, a whole call captured, a fragment lost", nologs, lose, "void void void holds"},
+		{"no sip.log, a BYE after 30 s and a late copy of the 200 captured, a fragment lost", nologs, func(r *Run) {
+			lose(r)
+			r.Bridge = slices.Clone(r.Bridge)
+			r.Bridge[ok].At = r.Bridge[ok].At.Add(1500 * time.Millisecond)
+		}, "void void void holds"},
+		{"no sip.log, no BYE captured", nologs, func(r *Run) { only481(r); r.Bridge = r.Bridge[:len(r.Bridge)-1] }, "void void holds holds"},
+		{"no sip.log, only a 481 to the BYE captured", nologs, only481, "fail void holds holds"},
+		{"the same, a fragment lost", nologs, func(r *Run) { only481(r); lose(r) }, "void void void holds"},
 		{"a capture that starts at re-INVITE 2", started, nil, "void void void void"},
 		{"no INVITE captured", without(r, "INVITE"), nil, "void void void void"},
 		{"no topology.json", noTopology(r), nil, "void void void void"},
