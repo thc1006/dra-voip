@@ -56,6 +56,12 @@ func workerDomain(ctx context.Context, e Env, buildID, vm, name string) (string,
 	case name == lab.SnapshotName || !workerSnapshotName.MatchString(name):
 		return "", fmt.Errorf("snapshot name %q is %s or not %s", name, lab.SnapshotName, workerSnapshotName)
 	}
+	return buildDomain(ctx, e, buildID, vm)
+}
+
+// buildDomain returns the domain of lab VM vm and refuses one that is not
+// of build buildID.
+func buildDomain(ctx context.Context, e Env, buildID, vm string) (string, error) {
 	d := lab.DomainName(vm)
 	x, err := e.virsh(ctx, "dumpxml", d)
 	var m lab.LabMeta
@@ -71,16 +77,16 @@ func workerDomain(ctx context.Context, e Env, buildID, vm, name string) (string,
 	return d, nil
 }
 
-// markWorkerChange marks build buildID for a revert before a step takes
-// worker vm off its base state, unless a mark is there already: G0b's
+// markChange marks build buildID for a revert, for reason, before a step
+// takes VM vm off its base state, unless a mark is there already: G0b's
 // runs start only on a lab at base.
-func markWorkerChange(e Env, buildID, vm, name string) error {
+func markChange(e Env, buildID, reason, vm, name string) error {
 	n, err := ReadNeedsRevert(e.StateDir, buildID)
 	if err != nil || n != nil {
 		return err
 	}
-	return MarkNeedsRevert(e.StateDir, buildID, NeedsRevert{Schema: schema, RunID: "worker-snapshot " + vm + " " + name,
-		Reason: "worker-snapshot", At: e.Now().UTC()})
+	return MarkNeedsRevert(e.StateDir, buildID, NeedsRevert{Schema: schema, RunID: reason + " " + vm + " " + name,
+		Reason: reason, At: e.Now().UTC()})
 }
 
 // WorkerSnapshot takes snapshot name of lab worker vm of build buildID:
@@ -92,7 +98,7 @@ func WorkerSnapshot(ctx context.Context, e Env, buildID, vm, name string, memory
 		return WorkerStep{}, err
 	}
 	if !memory {
-		if err := markWorkerChange(e, buildID, vm, name); err != nil {
+		if err := markChange(e, buildID, "worker-snapshot", vm, name); err != nil {
 			return WorkerStep{}, err
 		}
 		if err := stopDomain(ctx, e, buildID, vm, "shutdown", "worker-snapshot/"+name); err != nil {
@@ -148,7 +154,7 @@ func WorkerRevert(ctx context.Context, e Env, buildID, vm, name string) (WorkerS
 		err = fmt.Errorf("%s has snapshot %s taken %s; only one taken shutoff or running is reverted", d, name, state)
 	}
 	if err == nil {
-		err = markWorkerChange(e, buildID, vm, name)
+		err = markChange(e, buildID, "worker-snapshot", vm, name)
 	}
 	if err == nil {
 		err = saveSerial(ctx, e, buildID, vm, "worker-revert/"+name)

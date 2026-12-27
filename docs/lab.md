@@ -441,7 +441,7 @@ dra-voip-lab/bin/current/labctl worker-revert -vm worker-a -name d14 [-lock-fd N
 dra-voip-lab/bin/current/labctl worker-snapshot-delete -vm worker-a -name d14 [-lock-fd N]
 ```
 
-D14 restores one worker, never cp, which holds etcd. These commands run on the lab host
+These commands restore one worker, never cp, which holds etcd. They run on the lab host
 against the current build, refuse cp and the UAs, and print the step as one line of JSON:
 `vm`, `name`, `op`, the snapshot's `state` (`shutoff` or `running`) and the `started` and
 `ended` times around the virsh call. A runner that holds the lab lock passes it with
@@ -453,6 +453,26 @@ state but shut off or running. `worker-revert` saves the
 worker's serial log, reverts it, boots a disk snapshot and checks that the worker runs on
 the snapshot. A run deletes its snapshots with `worker-snapshot-delete`; the base revert
 leaves them in place, and `labctl check` fails `snapshots/<vm>` for each one left.
+
+### etcd's snapshot
+
+*Not yet run from this guide.*
+
+```
+dra-voip-lab/bin/current/labctl etcd-snapshot -name d14 [-lock-fd N]
+dra-voip-lab/bin/current/labctl etcd-restore -name d14 [-lock-fd N]
+```
+
+These run [hack/lab/vm/etcd.sh](../hack/lab/vm/etcd.sh) on cp: the first saves etcd to
+`/var/lib/dravoip/etcd/d14.db` there, and the second puts that back in place of etcd's data.
+cp keeps running, and so does Kamailio on it; kubelet, etcd and the API server stop for the
+restore, which returns once the API server is ready. The restore raises etcd's revision by a
+billion and marks the older ones compacted, as etcd's guide recommends for Kubernetes, so that
+every client lists again; an object has the UID and `resourceVersion` that it had in the
+snapshot. `etcd-restore` takes only a snapshot saved since the last restore, as the revision
+would otherwise go back, and `etcd-snapshot` refuses a name that is there. Each prints the step
+as one line of JSON: `name`, `op`, the `started` and `ended` times and etcdutl's status of the
+snapshot. The base revert takes back both the data and the file.
 
 ### worker-c
 
