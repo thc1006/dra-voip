@@ -195,6 +195,42 @@ func TestJudgeMissingFile(t *testing.T) {
 	}
 }
 
+// A backend.pcap that lost packets voids ng11-released, also when its last
+// list has the call, since a later list may be lost. A list after the
+// drain's end still fails it.
+func TestJudgeCaptureDrops(t *testing.T) {
+	for _, tc := range []struct {
+		early         time.Duration
+		whole, losing string
+	}{{0, "holds", "void"}, {500 * time.Millisecond, "fail", "void"}, {5 * time.Second, "fail", "fail"}} {
+		dir := runDir(t, -30*time.Second, "3")
+		closeAt(t, dir, 28*time.Second)
+		if tc.early > 0 {
+			drainEarly(t, dir, tc.early)
+		}
+		released := func(want string) {
+			t.Helper()
+			obs, err := DeleteDelay(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if o := obs[2]; o.Kind != "ng11-released" || string(o.Result) != want {
+				t.Errorf("drained %v early: %s %s %q, want ng11-released %s", tc.early, o.Kind, o.Result, o.Reasons, want)
+			}
+		}
+		released(tc.whole)
+		name := filepath.Join(dir, "backend.pcap.stderr")
+		b, err := os.ReadFile(name)
+		if err == nil {
+			err = os.WriteFile(name, bytes.Replace(b, []byte("\n0 packets dropped"), []byte("\n2 packets dropped"), 1), 0o600)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		released(tc.losing)
+	}
+}
+
 // drainEarly moves the end of the drain in dir's relay-R.log to d before.
 // RTPengine still listed the call 5 s before it.
 func drainEarly(t *testing.T, dir string, d time.Duration) {
