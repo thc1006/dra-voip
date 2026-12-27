@@ -118,13 +118,13 @@ func stopContext(ctx context.Context) (context.Context, context.CancelFunc) {
 
 func runM01(ctx context.Context, o ops, d Deps, rc RunContext, c g0a.Call) (Session, error) {
 	s := Session{RunID: rc.RunID, Dir: rc.Dir, BuildID: d.Build.BuildID, Item: rc.Item}
-	// G0's Kamailio does not fork.
-	if rc.Item.fork() != nil && !d.G2 {
-		return s, fmt.Errorf("%s runs only on the G2 path", rc.Item.CaseID)
-	}
 	su, err := setupOf(rc.Item, d.Topology, c)
 	if err != nil {
 		return s, err
+	}
+	// G0's Kamailio does not fork and takes no caller behind a NAT.
+	if (rc.Item.fork() != nil || su.nat != nil) && !d.G2 {
+		return s, fmt.Errorf("%s runs only on the G2 path", rc.Item.CaseID)
 	}
 	if su.duration > 0 {
 		c.Duration = su.duration

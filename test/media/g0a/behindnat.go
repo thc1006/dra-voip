@@ -72,7 +72,7 @@ func runNAT(ctx context.Context, d deps, dir, runID string, c Call, m nat.Mode, 
 		n.DropReturn = netip.AddrPortFrom(inner.IP, inner.RTPPort)
 	}
 	rules, _ := n.Ruleset()                          // Behind checked the mode
-	callerArgs, _ := CallerArgs(withUA(t, inner), c) // same checks as CalleeArgs
+	callerArgs, _ := CallerArgs(WithUA(t, inner), c) // same checks as CalleeArgs
 	d.nat, d.natUA, d.nft, d.extra, d.rules = &n, inner, true, 1, []string{rules}
 	return runWith(ctx, d, t, dir, runID, c, func(ctx context.Context, r *runner) error {
 		return r.call(ctx, c, callerArgs, calleeArgs, nil)
@@ -86,11 +86,11 @@ func NATTopology(t topology.Topology, caller string, m nat.Mode) (topology.Topol
 	if err != nil {
 		return t, n, err
 	}
-	return withUA(t, inner), n, nil
+	return WithUA(t, inner), n, nil
 }
 
-// withUA returns t with its UA of ua's name replaced by ua.
-func withUA(t topology.Topology, ua topology.UA) topology.Topology {
+// WithUA returns t with its UA of ua's name replaced by ua.
+func WithUA(t topology.Topology, ua topology.UA) topology.Topology {
 	t.UAs = slices.Clone(t.UAs)
 	t.UAs[slices.IndexFunc(t.UAs, func(u topology.UA) bool { return u.Name == ua.Name })] = ua
 	return t
@@ -122,7 +122,7 @@ func AnalyzeNAT(dir string, t topology.Topology, c Call, m nat.Mode) []Check {
 	if len(flows) == 0 {
 		mapping.Err = errors.New("no datagram crossed the NAT")
 	}
-	behind, unmapped := withUA(t, inner), nat.Unmap(udps, flows)
+	behind, unmapped := WithUA(t, inner), nat.Unmap(udps, flows)
 	checks := append(captureChecks(dir, st, readErr), callChecks(dir, behind, c, unmapped, st, readErr)...)
 	// Unmap leaves the outside address on datagrams of no flow, which
 	// CheckRTP, at the inside address, does not see.
