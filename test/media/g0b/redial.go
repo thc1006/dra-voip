@@ -168,9 +168,10 @@ func (o labOps) placeByPick(ctx context.Context, rc RunContext, c g0a.Call, uas 
 // placeFirst places call c, of callee to answer and caller, with start
 // until Kamailio picks the relay that c has in G0b, up to redials times. In
 // an item that fails over the pick is the relay it offers the call first.
-// The caller ends each other try with a BYE, and redo takes it out of the
-// run's captures, so that they hold only the last. It returns that try and
-// the end of the bridge capture, which is ended until the first redo.
+// The caller ends each other try with a BYE, the run keeps its outputs in
+// out-N, and redo takes it out of the run's captures, so that they hold only
+// the last. It returns that try and the end of the bridge capture, which is
+// ended until the first redo.
 func (o labOps) placeFirst(ctx context.Context, rc RunContext, c g0a.Call, callee, caller uaRun, start func(uaRun) error, redo again, ended <-chan struct{}) (pick, <-chan struct{}, error) {
 	t, pcap := o.d.Topology, filepath.Join(rc.Dir, "capture", "bridge.pcap")
 	g0 := topology.G0b()
@@ -207,6 +208,9 @@ func (o labOps) placeFirst(ctx context.Context, rc RunContext, c g0a.Call, calle
 		}
 		if err == nil {
 			err = o.dropUA(ctx, rc, callee, n)
+		}
+		if err == nil {
+			err = o.pullTry(ctx, rc, n, caller.name, callee.name)
 		}
 		switch {
 		case err != nil:
@@ -334,6 +338,26 @@ func (o labOps) dropUA(ctx context.Context, rc RunContext, ua uaRun, n int) erro
 	out := path.Join(RunsDir, rc.RunID, ua.name, "out")
 	_, err = o.d.vm(ctx, vm.Name, "sh", "-c", `mv -- "$1" "$1-$2" && install -d -m 0777 -- "$1"`, "sh", out, fmt.Sprint(n))
 	return err
+}
+
+// pullTry copies the outputs of try n, which dropUA set aside, of the UAs
+// uas to rc's directory.
+func (o labOps) pullTry(ctx context.Context, rc RunContext, n int, uas ...string) error {
+	for _, ua := range uas {
+		vm, err := o.d.Lab.HostOf(ua)
+		if err != nil {
+			return err
+		}
+		out := path.Join(ua, fmt.Sprintf("out-%d", n))
+		to := filepath.Join(rc.Dir, out)
+		if err := os.MkdirAll(to, 0o700); err != nil {
+			return err
+		}
+		if _, err := lab.PullFiles(ctx, o.d.Exec, o.d.SSH, vm.Mgmt, path.Join(RunsDir, rc.RunID, out), to); err != nil {
+			return fmt.Errorf("the outputs of %s: %w", ua, err)
+		}
+	}
+	return nil
 }
 
 // secondCallJudgment checks, in a judged run r in dir of an item that is
