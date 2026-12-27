@@ -50,7 +50,8 @@ type evidenceAsk struct {
 // token of its first registration, and judges the answer to the request
 // (design L736 to L739). Only an answer to the request counts, and only
 // with that token; one that does not hold is asked for again, and one that
-// says it must not be used quarantines the block.
+// says it must not be used quarantines the block. So does a candidate that
+// was not registered: the executor has no evidence of its calls' end.
 func (n *Node) cleaningEvidence(ctx context.Context, re *v1alpha1.RelayEpoch, epoch ids.EpochID) error {
 	var e state.Epoch
 	var b state.BlockRecord
@@ -68,14 +69,19 @@ func (n *Node) cleaningEvidence(ctx context.Context, re *v1alpha1.RelayEpoch, ep
 	if !cleaning || e.RegisteredToken == "" {
 		delete(n.asks, epoch)
 		delete(n.never, epoch)
-		// The executor registers only a Registrable epoch.
-		if cleaning && re.Status.Node.Phase == "Ended" && !re.Status.Kamailio.Registered {
+		k := re.Status.Kamailio
+		marked := cleaning && k.Candidate && !k.Registered
+		// The executor registers or marks only a Registrable epoch.
+		if cleaning && re.Status.Node.Phase == "Ended" && !k.Registered && !marked {
 			if n.never == nil {
 				n.never = map[ids.EpochID]bool{}
 			}
 			n.never[epoch] = true
 		}
 		n.mu.Unlock()
+		if marked {
+			return n.quarantine(ctx, e.Block, "Cleaning", "KamailioDistrusted")
+		}
 		return nil
 	}
 	ask, ok := n.asks[epoch]

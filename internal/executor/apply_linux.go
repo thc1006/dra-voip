@@ -138,6 +138,12 @@ func (e *Executor) apply(ctx context.Context, id int32) error {
 		if err == nil && unregistered {
 			err = e.register(ctx, r.Incarnation, re, s)
 		}
+		// Without a token there is no evidence of its calls' end, so the
+		// node quarantines the block of a relay with this mark.
+		if err == nil && !re.Status.Kamailio.Registered && !re.Status.Kamailio.Candidate {
+			re.Status.Kamailio.Candidate = true
+			_, err = e.kube.RelayEpochs.UpdateStatus(ctx, re)
+		}
 		// Without a token, the status has this revision first, so that no
 		// older record on another node takes the relay for one without calls.
 		if err == nil && !re.Status.Kamailio.Registered && sa.Status.Revision != s.Revision {

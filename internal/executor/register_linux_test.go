@@ -187,7 +187,8 @@ func TestRegisterEpochBack(t *testing.T) {
 
 // A candidate whose set may have had calls before the record began stays
 // a candidate, but is not registered. Its status says so before Kamailio
-// gives it a call, for the executor of another node.
+// gives it a call, for the executor of another node, and its RelayEpoch, for
+// the relay's node.
 func TestRegisterNotCandidate(t *testing.T) {
 	e, ctl, api := applier(t)
 	api.set.Status.Term, api.set.Spec.Candidate = 2, true
@@ -196,9 +197,14 @@ func TestRegisterNotCandidate(t *testing.T) {
 		t.Fatalf("no status write: reconcile = %v, cand sets %q; want a refusal and no candidate", err, ctl.tables["cand"]["sets"])
 	}
 	api.ackErr = nil
+	api.epochs[0].Status.Kamailio, api.epochErr = v1alpha1.RelayKamailioStatus{}, errors.New("etcdserver: request timed out")
+	if err := e.reconcile(t.Context()); !errors.Is(err, errRefused) || ctl.tables["cand"]["sets"] != "" {
+		t.Fatalf("no RelayEpoch write: reconcile = %v, cand sets %q; want a refusal and no candidate", err, ctl.tables["cand"]["sets"])
+	}
+	api.epochErr = nil
 	onCall(ctl, "htable.sets cand 7", func() {
-		if api.set.Status.Revision != 4 {
-			t.Errorf("a candidate before its status: %+v", api.set.Status)
+		if k := api.epochs[0].Status.Kamailio; api.set.Status.Revision != 4 || !k.Candidate {
+			t.Errorf("a candidate before its status: %+v, status.kamailio %+v", api.set.Status, k)
 		}
 	})
 	if err := e.reconcile(t.Context()); err != nil || ctl.tables["cand"]["sets"] != "7" {
@@ -234,8 +240,8 @@ func TestRegisterOldRecord(t *testing.T) {
 		if err := e.reconcile(t.Context()); err != nil || ctl.tables["cand"]["sets"] != "7" {
 			t.Fatalf("%s: reconcile = %v, cand sets %q; want set 7 a candidate", c.name, err, ctl.tables["cand"]["sets"])
 		}
-		if k := api.epochs[0].Status.Kamailio; k.Registered != c.want {
-			t.Errorf("%s: status.kamailio %+v, want registered: %t", c.name, k, c.want)
+		if k := api.epochs[0].Status.Kamailio; k.Registered != c.want || k.Candidate == c.want {
+			t.Errorf("%s: status.kamailio %+v, want registered: %t, or else marked", c.name, k, c.want)
 		}
 	}
 }
