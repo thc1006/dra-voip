@@ -188,7 +188,8 @@ pods*) echo p1 ;;
 esac
 SH
 chmod +x "$T/vm/sudo" "$T/vm/crictl"
-# After the reset relay-1's Pod cannot be read and the claims have b1.
+# After the reset relay-1's Pod cannot be read. Pod P's claim is claim-P,
+# with the device claim-P-b0 before the reset and claim-P-b1 after it.
 # With $T/dies, the API server is gone from the first call after the reset
 # that has its words: that call prints a part and fails, and so do the
 # others without a part, but kubectl logs prints an error and exits 0.
@@ -209,9 +210,9 @@ case \$* in
 *"get pod -n voip-ns1 relay-1 -o json")
   [[ ! -e $T/reset ]] && echo '{"apiVersion": "v1", "kind": "Pod", "metadata": {"namespace": "voip-ns1", "name": "relay-1"}, "spec": {"nodeName": "worker-a"}}' ;;
 *"cat /cfg/g2.cfg") echo "record/g2, call 2 \$([[ -e $T/\$(cat "$T/run")/call-2.exit ]] && echo ended || echo running)" >>"$T/calls" ;;
-*"resourceclaim -n voip-ns1 claim -o json") echo '{"metadata": {"uid": "uid"}}' ;;
-*"resourceclaim -o json claim") [[ -e $T/reset ]] && b=b1 || b=b0
-  echo '{"metadata": {"name": "claim", "uid": "uid"}, "status": {"allocation": {"devices": {"results": [{"device": "'\$b'"}]}}}}' ;;
+*"resourceclaim -n voip-ns1 claim-"*" -o json") echo '{"metadata": {"uid": "uid"}}' ;;
+*"resourceclaim -o json claim-"*) [[ -e $T/reset ]] && b=1 || b=0
+  echo '{"metadata": {"name": "'\${*: -1}'", "uid": "uid"}, "status": {"allocation": {"devices": {"results": [{"device": "'\${*: -1}-b\$b'"}]}}}}' ;;
 *"create -f -")
   grep -q relay-r || exit 0
   echo "create relay-r" >>"$T/calls"
@@ -226,7 +227,7 @@ case \$* in
     'dravoip-event {"bootID":"b2","kind":"block-state","data":{"block":"allocated","from":"Cooling","to":"Available"}}' \
     'dravoip-event {"bootID":"b2","kind":"prepare-result","data":{"claim":"uid"}}' ;;
 *"-o name") echo pod/node ;;
-*resourceClaimStatuses*) echo claim ;;
+*resourceClaimStatuses*) [[ \$* =~ relay-[a-z0-9]+ ]] && echo "claim-\${BASH_REMATCH[0]}" ;;
 *allocation*) echo allocated ;;
 *metadata.uid*) echo uid ;;
 *Ready*) echo True ;;
@@ -276,7 +277,7 @@ inspected() {
 inspected starting
 # C6's Pod and its claim's allocation are relay-1's from before the reset.
 got=$(jq -c '[.kind, .metadata.name, .spec]' "$T/starting/relay-new.json"; jq -c '.status | [.allocation.devices.results[0].device, .reservedFor[0].uid]' "$T/starting/relay-new-patch.json")
-[[ $got == $'["Pod","relay-new",{"nodeName":"worker-a"}]\n["b0","uid"]' ]] ||
+[[ $got == $'["Pod","relay-new",{"nodeName":"worker-a"}]\n["claim-relay-1-b0","uid"]' ]] ||
   { echo "FAIL: starting: C6's Pod and patch are $got" >&2; fails=$((fails + 1)); }
 if grep 'state.db' "$T/calls" | grep -v -q 'dravoip@10.78.0.11 '; then
   echo "FAIL: a state.db read not on worker-a: $(grep 'state.db' "$T/calls" | grep -v 'dravoip@10.78.0.11 ')" >&2
