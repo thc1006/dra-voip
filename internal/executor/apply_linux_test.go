@@ -376,10 +376,10 @@ func TestApplyCandidate(t *testing.T) {
 		candidate bool
 		writes    []string
 	}{
-		// The member is enabled, the counters come next, then the key, then
-		// the list.
-		{true, []string{enable7, "htable.seti admb 7 0", "htable.seti adme 7 0", "htable.seti evt 7:claim-1:" + epoch + ":b 0",
-			"htable.seti evt 7:claim-1:" + epoch + ":r 0", "htable.seti evo 7:claim-1:" + epoch + " 0", key(5, "1"), "htable.sets cand sets 7"}},
+		// The member is enabled, the counters come next, those the
+		// registration needs first, then the key, then the list.
+		{true, []string{enable7, "htable.seti evt 7:claim-1:" + epoch + ":b 0", "htable.seti evt 7:claim-1:" + epoch + ":r 0",
+			"htable.seti evo 7:claim-1:" + epoch + " 0", "htable.seti admb 7 0", "htable.seti adme 7 0", key(5, "1"), "htable.sets cand sets 7"}},
 		// The list goes first, then the key.
 		{false, []string{"htable.sets cand sets", key(6, "0")}},
 		// Counters are created once in an incarnation.
@@ -453,7 +453,7 @@ func TestApplyKeepsCounters(t *testing.T) {
 
 func TestApplyCountersFail(t *testing.T) {
 	e, ctl, api := applier(t)
-	api.set.Spec.Candidate = true
+	api.set.Spec.Candidate, api.epochs[0].Status.Kamailio.Registered = true, true
 	ctl.fail["htable.seti"] = errors.New("ctl: i/o timeout")
 	if err := e.Apply(t.Context(), 7); err == nil {
 		t.Fatal("a set without counters became a candidate")
@@ -751,7 +751,7 @@ func TestApplyEvidenceFails(t *testing.T) {
 		"reads 1":     {func(c *fakeCtl) { c.reply["htable.get"] = one }, "Mismatched"},
 	} {
 		e, ctl, api := applier(t)
-		api.set.Spec.Candidate = true
+		api.set.Spec.Candidate, api.epochs[0].Status.Kamailio.Registered = true, true
 		onCall(ctl, "htable.seti evo", func() { c.hook(ctl) })
 		if err := e.Apply(t.Context(), 7); err == nil || ctl.tables["cand"]["7"] != "" {
 			t.Errorf("%s: Apply: %v, cand 7 %q; want an error and no key", name, err, ctl.tables["cand"]["7"])

@@ -249,6 +249,7 @@ type fakeAPI struct {
 	warnErr  error
 	notes    []string
 	epochErr error
+	ackErr   error // of a status write of sets
 }
 
 func (f *fakeAPI) note(_ context.Context, reason, _ string) error {
@@ -297,11 +298,14 @@ func (f fakeSets) List(context.Context, metav1.ListOptions) (*v1alpha1.SetAuthor
 }
 
 func (f fakeSets) UpdateStatus(_ context.Context, sa *v1alpha1.SetAuthority) (*v1alpha1.SetAuthority, error) {
-	cur, ok := f.sets[sa.Name]
-	if !ok || sa.Spec != cur.Spec {
-		return nil, fmt.Errorf("conflict: the spec of %s changed", sa.Name)
+	if f.ackErr != nil {
+		return nil, f.ackErr
 	}
-	cur.Status = sa.Status
+	cur, ok := f.sets[sa.Name]
+	if !ok || sa.Spec != cur.Spec || sa.ResourceVersion != cur.ResourceVersion {
+		return nil, fmt.Errorf("conflict: %s changed", sa.Name)
+	}
+	cur.Status, cur.ResourceVersion = sa.Status, cur.ResourceVersion+"+"
 	return cur.DeepCopy(), nil
 }
 

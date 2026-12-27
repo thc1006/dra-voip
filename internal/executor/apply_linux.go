@@ -76,6 +76,25 @@ func (e *Executor) apply(ctx context.Context, id int32) error {
 	}
 	want := Applied{Term: s.Term, Revision: s.Revision, Content: string(content), Candidate: s.Candidate}
 	old := r.Sets[id]
+	var prev v1alpha1.SetAuthoritySpec
+	_ = json.Unmarshal([]byte(old.Content), &prev)
+	// The record knows each candidate of a set that was never acknowledged
+	// with a term, or not since the record's revision: Kamailio may have run
+	// on another node, with a record of its own. The relay of any other set
+	// can be a candidate without a token, and its node then asks for no
+	// evidence.
+	known := sa.Status.Term == 0 || old.Content != "" && sa.Status.Revision <= old.Revision
+	switch {
+	case s.ClaimUID == "":
+	case prev.ClaimUID == s.ClaimUID && prev.Epoch == s.Epoch:
+		want.Unregistered = known && old.Unregistered
+	default:
+		want.Unregistered = known
+	}
+	unregistered := want.Unregistered
+	if s.Candidate {
+		want.Unregistered = false
+	}
 	switch {
 	case s.Revision < old.Revision:
 		return fmt.Errorf("set %d: %w revision %d, older than the applied %d", id, errRefused, s.Revision, old.Revision)
@@ -110,12 +129,19 @@ func (e *Executor) apply(ctx context.Context, id int32) error {
 	}
 
 	// After a withdrawal prev is still a candidate and old is not.
-	var prev v1alpha1.SetAuthoritySpec
-	_ = json.Unmarshal([]byte(old.Content), &prev)
 	if s.Candidate && (old.Pending || !old.Candidate || prev.ClaimUID != s.ClaimUID || prev.Epoch != s.Epoch) {
-		err := e.registrable(ctx, s)
+		re, err := e.registrable(ctx, s)
 		if err == nil {
 			err = e.enable(ctx, s, r.Incarnation)
+		}
+		// Before its first call, so that the token is older than each.
+		if err == nil && unregistered {
+			err = e.register(ctx, r.Incarnation, re, s)
+		}
+		// Without a token, the status has this revision first, so that no
+		// older record on another node takes the relay for one without calls.
+		if err == nil && !re.Status.Kamailio.Registered && sa.Status.Revision != s.Revision {
+			err = e.ack(ctx, sa, r, "Unknown")
 		}
 		if err != nil {
 			err = fmt.Errorf("set %d: %w candidate: %w", id, errRefused, err)
@@ -192,18 +218,18 @@ func (e *Executor) withdraw(ctx context.Context, r *Record, id int32, old Applie
 	return e.save(*r)
 }
 
-// registrable checks, in a consistent read, that the RelayEpoch of s, one
-// of a block its node owns, is still Registrable and has no evidence
+// registrable returns, from a consistent read, the RelayEpoch of s, one of
+// a block its node owns, if it is still Registrable and has no evidence
 // request: a candidate written late from an older read must not reopen an
 // epoch that is being cleaned.
-func (e *Executor) registrable(ctx context.Context, s v1alpha1.SetAuthoritySpec) error {
+func (e *Executor) registrable(ctx context.Context, s v1alpha1.SetAuthoritySpec) (*v1alpha1.RelayEpoch, error) {
 	l, err := e.kube.RelayEpochs.List(ctx, metav1.ListOptions{})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	eos, err := e.kube.EndpointOwnerships.List(ctx, metav1.ListOptions{})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var found []v1alpha1.RelayEpoch
 	for _, re := range l.Items {
@@ -212,12 +238,12 @@ func (e *Executor) registrable(ctx context.Context, s v1alpha1.SetAuthoritySpec)
 		}
 	}
 	if len(found) != 1 {
-		return fmt.Errorf("%d RelayEpochs of Claim UID %q and epoch %q on the node that owns the block", len(found), s.ClaimUID, s.Epoch)
+		return nil, fmt.Errorf("%d RelayEpochs of Claim UID %q and epoch %q on the node that owns the block", len(found), s.ClaimUID, s.Epoch)
 	}
 	if n := found[0].Status.Node; n.Phase != "Registrable" || n.EvidenceRequest != "" {
-		return fmt.Errorf("RelayEpoch %s is %q with evidence request %q", found[0].Name, n.Phase, n.EvidenceRequest)
+		return nil, fmt.Errorf("RelayEpoch %s is %q with evidence request %q", found[0].Name, n.Phase, n.EvidenceRequest)
 	}
-	return nil
+	return &found[0], nil
 }
 
 // enable enables the member of set s in Kamailio, which pings it first,
@@ -423,8 +449,13 @@ func (e *Executor) get(ctx context.Context, table, key string) (binrpc.Value, bo
 func (e *Executor) ack(ctx context.Context, sa *v1alpha1.SetAuthority, r Record, readBack string) error {
 	sa.Status = v1alpha1.SetAuthorityStatus{Term: sa.Spec.Term, Revision: sa.Spec.Revision, Incarnation: r.Incarnation,
 		ReadBack: readBack, Time: time.Now().UTC().Format(time.RFC3339), EndCalls: r.Ends[sa.Spec.SetID].Status}
-	_, err := e.kube.SetAuthorities.UpdateStatus(ctx, sa)
-	return err
+	got, err := e.kube.SetAuthorities.UpdateStatus(ctx, sa)
+	if err != nil {
+		return err
+	}
+	// A later acknowledgement needs its resource version.
+	*sa = *got
+	return nil
 }
 
 // member returns the member name of struct v, or a zero Value.
