@@ -128,6 +128,8 @@ func TestSecondStartAs(t *testing.T) {
 		{"taint lost", func(s *SecondStart) { s.Slices = append(s.Slices, slicePool("w1", "4", "")) }, "fail"},
 		{"never tainted", func(s *SecondStart) { s.Slices = s.Slices[:1] }, "fail"},
 		{"another pool's device", func(s *SecondStart) { s.Slices = append(s.Slices, slicePool("w2", "4", "")) }, "holds"},
+		{"no slice seen", func(s *SecondStart) { s.Slices = nil }, "void"},
+		{"only another pool's slice seen", func(s *SecondStart) { s.Slices = []resourceapi.ResourceSlice{slicePool("w2", "1", "")} }, "void"},
 		{"watch broke untainted", func(s *SecondStart) { s.Slices, s.Whole = s.Slices[:1], false }, "void"},
 		{"watch broke after the taint", func(s *SecondStart) { s.Whole = false }, "void"},
 		{"samples ended before the window", func(s *SecondStart) { s.SampledUntil = time.Unix(150, 0) }, "void"},

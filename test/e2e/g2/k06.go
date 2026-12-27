@@ -351,13 +351,17 @@ func stayedQuarantined(seen []events.Event, block string) (bool, []string) {
 
 // keptTaint returns why the slice versions a watch saw, without a break
 // if whole, do not keep pool's device block tainted Quarantined once one
-// taints it: the fails and the voids.
+// taints it: the fails and the voids. Versions without the device say
+// nothing of it.
 func keptTaint(versions []resourceapi.ResourceSlice, pool, block string, whole bool) (fails, voids []string) {
-	tainted := false
+	seen, tainted := false, false
 	for _, sl := range versions {
 		i := slices.IndexFunc(sl.Spec.Devices, func(d resourceapi.Device) bool { return d.Name == block })
+		if sl.Spec.Pool.Name != pool || i < 0 {
+			continue
+		}
+		seen = true
 		switch {
-		case sl.Spec.Pool.Name != pool || i < 0:
 		case g1.DeviceState(sl.Spec.Devices[i]) == "Quarantined":
 			tainted = true
 		case tainted:
@@ -367,6 +371,8 @@ func keptTaint(versions []resourceapi.ResourceSlice, pool, block string, whole b
 	switch {
 	case !whole:
 		voids = append(voids, "the watch of the slices broke before the end")
+	case !seen:
+		voids = append(voids, fmt.Sprintf("the watch of the slices shows no device %q in pool %q", block, pool))
 	case !tainted:
 		fails = append(fails, fmt.Sprintf("no slice version taints %s Quarantined", block))
 	}
