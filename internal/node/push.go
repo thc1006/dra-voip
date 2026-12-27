@@ -92,7 +92,7 @@ func (n *Node) pushes(epoch ids.EpochID) (state.Epoch, []authority.Push, error) 
 	if d.Requested && b.Epoch == epoch && (b.State == "Starting" || b.State == "Serving") {
 		ps = append(ps, authority.Push{V: 2, Push: authority.PushDrainRequest, Epoch: epoch.String(), DeadlineMs: n.deadlineMs(d)})
 	}
-	if e.RegisteredToken != "" {
+	if e.RegisteredToken != "" && e.RegisteredToken != state.Unregistered {
 		ps = append(ps, authority.Push{V: 2, Push: authority.PushRegistered, Epoch: epoch.String()})
 	}
 	return e, ps, nil
@@ -137,9 +137,13 @@ func (n *Node) drainAsked(epoch ids.EpochID, d v1alpha1.Drain) error {
 }
 
 // registered records Kamailio's token at the first registration of epoch
-// that k reports, before the relay gets Registered (design L505).
+// that k reports, before the relay gets Registered (design L505), or that
+// its set was a candidate without one.
 func (n *Node) registered(ctx context.Context, epoch ids.EpochID, k v1alpha1.RelayKamailioStatus) error {
-	if !k.Registered || k.Token == "" {
+	token := k.Token
+	if !k.Registered && k.Candidate {
+		token = state.Unregistered
+	} else if !k.Registered || token == "" {
 		return nil
 	}
 	var e state.Epoch
@@ -152,7 +156,7 @@ func (n *Node) registered(ctx context.Context, epoch ids.EpochID, k v1alpha1.Rel
 	}
 	err = n.Ledger.update(ctx, func(tx *ledgerTx) error {
 		return tx.tx.ChangeEpoch(n.Record, epoch, func(e *state.Epoch) error {
-			e.RegisteredToken = k.Token
+			e.RegisteredToken = token
 			return nil
 		})
 	})

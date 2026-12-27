@@ -998,6 +998,10 @@ field. Upgrade again here too. Do not run `dra-voip-node state archive-unreadabl
 out that the message names: the node would lose its record of its blocks and relays. *Not yet
 run from this guide.*
 
+After a rollback, the block of a relay that the newer dra-voip-node recorded as a candidate
+without a registration still goes to Quarantined once the relay ends. *Not yet run from
+this guide.*
+
 From this release on, a voip-controller that stops after the API server refused a relay's
 Create writes `create-refused` for that relay into the ledger, and creates the relay
 again when it runs next. An older voip-controller, after a rollback, reads that value as

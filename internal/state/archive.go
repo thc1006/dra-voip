@@ -35,6 +35,12 @@ var (
 	blockQuarantineName = regexp.MustCompile(`^bq-[0-9a-f]{40}([0-9a-f]{24})?$`)
 )
 
+// Unregistered, as an epoch's RegisteredToken, says that the epoch's set was
+// a candidate without a registration, so calls may exist that there is no
+// evidence of. It is no token of Kamailio, whose tokens are upper case, so
+// no evidence holds for it.
+const Unregistered = "unregistered"
+
 // Epoch is an authorized relay epoch, kept for good: the Claim UID and
 // caller it was authorized for, the RelayEpoch created for it once there
 // is one, what its relay did that the node recorded, and how it ended
@@ -54,7 +60,7 @@ type Epoch struct {
 	// earlier boot.
 	ConfirmedBoottime int64       `json:"confirmedBoottime" added:"true"`
 	ReadyToRegister   bool        `json:"readyToRegister" added:"true"`
-	RegisteredToken   string      `json:"registeredToken" max:"32" added:"true"` // Kamailio's at the first registration
+	RegisteredToken   string      `json:"registeredToken" max:"32" added:"true"` // Kamailio's at the first registration, or Unregistered
 	Draining          Draining    `json:"draining" added:"true"`
 	DrainReport       DrainReport `json:"drainReport" added:"true"`   // written once
 	DrainConflict     DrainReport `json:"drainConflict" added:"true"` // the first report of other values
