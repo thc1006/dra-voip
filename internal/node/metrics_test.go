@@ -151,6 +151,20 @@ func TestPrepareSeconds(t *testing.T) {
 	}
 }
 
+// A Prepare that took all of reconcile.R is under the last bound.
+func TestPrepareSecondsBuckets(t *testing.T) {
+	metrics.PrepareSeconds.Reset()
+	observePrepare(time.Now().Add(-reconcile.R), nil)
+	var m dto.Metric
+	if err := metrics.PrepareSeconds.WithLabelValues("ok").(prometheus.Metric).Write(&m); err != nil {
+		t.Fatal(err)
+	}
+	b := m.GetHistogram().GetBucket()
+	if last := b[len(b)-1]; last.GetCumulativeCount() != 1 {
+		t.Errorf("Prepares of %v up to the last bound, %v s: %d, want 1", reconcile.R, last.GetUpperBound(), last.GetCumulativeCount())
+	}
+}
+
 // A block's time in a state is observed when it moves on, by CLOCK_BOOTTIME,
 // unless it entered the state in another boot.
 func TestBlockStateSeconds(t *testing.T) {
