@@ -113,3 +113,31 @@ func TestAddressPartitionFull(t *testing.T) {
 		t.Errorf("257 ranges: %v, want too many", errs)
 	}
 }
+
+func TestAddressPartitionHas(t *testing.T) {
+	s := AddressPartitionSpec{Ranges: []AddressRange{
+		{First: 20000, Last: 20255, Record: partRecordA},
+		{First: 20256, Last: 20511, Record: partRecordA},
+		{First: 20512, Last: 20767, Record: partRecordA, Retired: true},
+	}}
+	for _, c := range []struct {
+		name        string
+		record      string
+		first, last int64
+		want        bool
+	}{
+		{"whole range", partRecordA, 20000, 20255, true},
+		{"part of a range", partRecordA, 20004, 20007, true},
+		{"another record's", partRecordB, 20000, 20255, false},
+		{"one port past the end", partRecordA, 20256, 20512, false},
+		{"over two ranges", partRecordA, 20000, 20511, false},
+		{"retired", partRecordA, 20512, 20767, false},
+	} {
+		if got := s.Has(c.record, c.first, c.last); got != c.want {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
+	if got := AddressPartitionName("lab", "192.0.2.10"); got != partition().Name {
+		t.Errorf("name %s, want %s", got, partition().Name)
+	}
+}

@@ -175,6 +175,41 @@ func TestHolderReleasePaths(t *testing.T) {
 	}
 }
 
+func TestAddressPartitionPaths(t *testing.T) {
+	ap := &v1alpha1.AddressPartition{ObjectMeta: metav1.ObjectMeta{Name: "lab.192.0.2.10", ResourceVersion: "42"}}
+	for _, c := range []struct {
+		name, method, path string
+		call               func(*AddressPartitions) (*v1alpha1.AddressPartition, error)
+	}{
+		{"create", "POST", base + "addresspartitions", func(a *AddressPartitions) (*v1alpha1.AddressPartition, error) {
+			return a.Create(t.Context(), ap)
+		}},
+		{"get", "GET", base + "addresspartitions/lab.192.0.2.10", func(a *AddressPartitions) (*v1alpha1.AddressPartition, error) {
+			return a.Get(t.Context(), ap.Name)
+		}},
+		{"update", "PUT", base + "addresspartitions/lab.192.0.2.10", func(a *AddressPartitions) (*v1alpha1.AddressPartition, error) {
+			return a.Update(t.Context(), ap)
+		}},
+	} {
+		cfg, got := server(t, http.StatusOK, map[string]any{"apiVersion": "dra.voip/v1alpha1", "kind": "AddressPartition",
+			"spec": map[string]any{"realm": "lab"}})
+		a, err := NewAddressPartitions(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out, err := c.call(a); err != nil || out.Spec.Realm != "lab" {
+			t.Errorf("%s: %+v, %v; want the answer's spec", c.name, out, err)
+		}
+		// No resourceVersion in the query: the read is a consistent one.
+		if got.method != c.method || got.path != c.path || got.query != "" {
+			t.Errorf("%s: request %s %s?%s, want %s %s", c.name, got.method, got.path, got.query, c.method, c.path)
+		}
+		if meta, _ := got.body["metadata"].(map[string]any); c.name == "update" && meta["resourceVersion"] != "42" {
+			t.Errorf("update: body %v, want resourceVersion 42", got.body)
+		}
+	}
+}
+
 func TestExecutorPaths(t *testing.T) {
 	ct := &v1alpha1.ControlTerm{ObjectMeta: metav1.ObjectMeta{Name: "kamailio-0", ResourceVersion: "42"}}
 	sa := &v1alpha1.SetAuthority{ObjectMeta: metav1.ObjectMeta{Name: "set-7", ResourceVersion: "42"}}
