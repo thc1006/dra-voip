@@ -17,16 +17,22 @@ limitations under the License.
 package sip
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/ngstream"
+	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
 // Kill is the driver's record of the kill of a process of the call's relay,
@@ -44,13 +50,51 @@ const (
 	kamailioLog   = "kamailio.log"
 )
 
+// ReadNG15Killed judges NG15's variants rtpengine and gate in dir, with the
+// kill and Kamailio's log.
+func ReadNG15Killed(dir, sha, env string) ([]g1.Observation, []string, error) {
+	r, err := ReadRun(dir, sha, env)
+	if err != nil {
+		return nil, nil, err
+	}
+	read := func(name string, parse func([]byte) error) {
+		b, err := os.ReadFile(filepath.Join(dir, name))
+		if err == nil {
+			err = parse(b)
+		}
+		if err != nil {
+			r.Unread[name] = g0a.MaskText(dir, err.Error())
+		}
+	}
+	var k Kill
+	read(killFile, func(b []byte) error { return json.Unmarshal(b, &k) })
+	read(killTimesFile, func(b []byte) error {
+		var from, to float64
+		_, err := fmt.Sscan(string(b), &from, &to)
+		k.From, k.To = time.UnixMicro(int64(from*1e6)), time.UnixMicro(int64(to*1e6))
+		return err
+	})
+	var log string
+	read(kamailioLog, func(b []byte) error {
+		log = string(b)
+		_, _, err := runjson.GuardLines(log)
+		if err == nil {
+			err = g1.LogCut(b)
+		}
+		return err
+	})
+	obs, notes := NG15Killed(r, k, log)
+	return obs, notes, nil
+}
+
 // restoreLine is what g2.cfg logs of a rollback or restore that failed.
 var restoreLine = regexp.MustCompile(`(?m)<script>: ((?:G2-RESTORE-|G2-PENDING-OFFER-FAILED|G4-ROLLBACK-REFUSED).*) ci=(\S+)$`)
 
 // NG15Killed judges a call whose relay's RTPengine or gate is killed after
 // the offer of its re-INVITE and before ua-b refuses it. The relay ends with
 // either, so the rollback gets no reply: Kamailio must send it with the
-// call's claim and epoch, log its outcome as unknown and send no restore.
+// call's claim and epoch, log its outcome as unknown and send no restore,
+// ua-b's refusal must reach ua-a, and the relay's block must be quarantined.
 // log is Kamailio's.
 func NG15Killed(r Run, k Kill, log string) (obs []g1.Observation, notes []string) {
 	const kase = "ng15"
@@ -132,7 +176,30 @@ func NG15Killed(r Run, k Kill, log string) (obs []g1.Observation, notes []string
 	}
 	obs = append(obs, r.judged(kase+"-unknown", fails, missing, r.unread(kamailioLog)))
 
-	return append(obs, g1.NewObservation(kase+"-precondition", nil, killed)), notes
+	fails, missing = nil, nil
+	for _, ua := range []struct {
+		UA
+		sent bool // it sent the refusal
+	}{{r.A, false}, {r.B, true}} {
+		switch got := final(ua.SIP, ua.sent, cs[0]).Status; {
+		case got == 0:
+			missing = append(missing, fmt.Sprintf("%s's sip.log has no final response to the re-INVITE", ua.Name))
+		case got != 488:
+			fails = append(fails, fmt.Sprintf("the re-INVITE ended with %d at %s, want 488", got, ua.Name))
+		}
+	}
+	obs = append(obs, r.judged(kase+"-sip", fails, missing, slices.Concat(r.cut(r.A), r.cut(r.B))))
+
+	missing = nil
+	epoch := c.Keys["dra-relay-epoch"]
+	if !slices.ContainsFunc(r.Quarantines, func(q v1alpha1.BlockQuarantine) bool { return slices.Contains(q.Spec.Epochs, epoch) }) {
+		missing = append(missing, "no BlockQuarantine has the call's epoch "+epoch)
+	}
+	voids = r.unread("blockquarantines.json")
+	if epoch == "" {
+		voids = append(voids, "the epoch of the call's relay is not known")
+	}
+	return append(obs, r.judged(kase+"-block", nil, missing, voids), g1.NewObservation(kase+"-precondition", nil, killed)), notes
 }
 
 // judged is the observation of kind for fails and missing, which only voids

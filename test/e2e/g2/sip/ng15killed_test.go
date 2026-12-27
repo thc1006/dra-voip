@@ -18,12 +18,16 @@ package sip
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/media/capture"
 )
 
@@ -47,6 +51,7 @@ func ng15KilledRun(t *testing.T) (r Run, k Kill, log, id string) {
 	for _, ua := range []*UA{&r.A, &r.B} {
 		ua.SIP = slices.DeleteFunc(slices.Clone(ua.SIP), func(l SIPLine) bool { return l.CSeq == 3 && l.Method != "BYE" })
 	}
+	r.Quarantines = []v1alpha1.BlockQuarantine{{Spec: v1alpha1.BlockQuarantineSpec{Epochs: []string{"ep-1"}}}}
 	_, _, c := r.setUp(m13Length)
 	log = "0(1) INFO: <script>: G2-READY\n" + unknownLine(c.Relay.SetID, id)
 	return r, k, log, id
@@ -59,40 +64,50 @@ func unknownLine(set int, id string) string {
 func TestNG15Killed(t *testing.T) {
 	good, kill, log, id := ng15KilledRun(t)
 	_, _, c := good.setUp(m13Length)
+	refusal := func(status int) func(*Run, *Kill, *string) {
+		return func(r *Run, _ *Kill, _ *string) {
+			r.A.SIP = slices.Clone(r.A.SIP)
+			for i, l := range r.A.SIP {
+				if l.Status == 488 {
+					r.A.SIP[i].Status = status
+				}
+			}
+		}
+	}
 	for _, tc := range []struct {
 		name string
 		edit func(*Run, *Kill, *string)
-		want string // ng, unknown and precondition
+		want string // ng, unknown, sip, block and precondition
 	}{
-		{"no reply", func(*Run, *Kill, *string) {}, "holds holds holds"},
+		{"no reply", func(*Run, *Kill, *string) {}, "holds holds holds holds holds"},
 		{"no rollback", func(r *Run, _ *Kill, _ *string) {
 			drop(r, func(u capture.UDP) bool { return bytes.Contains(u.Payload, []byte(rollbackCall)) })
-		}, "fail holds holds"},
+		}, "fail holds holds holds holds"},
 		{"no rollback in a cut capture", func(r *Run, _ *Kill, _ *string) {
 			drop(r, func(u capture.UDP) bool { return bytes.Contains(u.Payload, []byte(rollbackCall)) })
 			r.BridgeStderr = ""
-		}, "void holds holds"},
+		}, "void holds holds holds holds"},
 		{"no rollback due", func(r *Run, _ *Kill, _ *string) {
 			drop(r, func(u capture.UDP) bool { return bytes.Contains(u.Payload, []byte(rollbackCall)) })
 			r.B.SIP = slices.DeleteFunc(slices.Clone(r.B.SIP), func(l SIPLine) bool { return l.Status == 488 })
-		}, "fail holds void"},
+		}, "fail holds fail holds void"},
 		{"another epoch", func(r *Run, _ *Kill, _ *string) {
 			for i, u := range r.Bridge {
 				if bytes.Contains(u.Payload, []byte(rollbackCall)) {
 					r.Bridge[i].Payload = bytes.Replace(u.Payload, []byte("4:ep-1"), []byte("4:ep-2"), 1)
 				}
 			}
-		}, "fail holds holds"},
+		}, "fail holds holds holds holds"},
 		{"another claim", func(r *Run, _ *Kill, _ *string) {
 			for i, u := range r.Bridge {
 				r.Bridge[i].Payload = bytes.Replace(u.Payload, []byte("15:dra-relay-epoch4:ep-114:dra-request-id"), []byte("13:dra-claim-uid7:claim-215:dra-relay-epoch4:ep-114:dra-request-id"), 1)
 			}
-		}, "fail holds holds"},
+		}, "fail holds holds holds holds"},
 		{"an answer", func(r *Run, k *Kill, _ *string) {
 			i := slices.IndexFunc(r.Bridge, func(u capture.UDP) bool { return bytes.Contains(u.Payload, []byte(rollbackCall)) })
 			q := r.Bridge[i]
 			r.Bridge = append(r.Bridge, capture.UDP{At: k.To.Add(time.Second), Src: q.Dst, Dst: q.Src, Payload: []byte("0 d6:result2:oke")})
-		}, "fail holds holds"},
+		}, "fail holds holds holds holds"},
 		{"a restore", func(r *Run, _ *Kill, _ *string) {
 			for i, u := range r.Bridge {
 				if bytes.Contains(u.Payload, []byte("-2-c-ro")) {
@@ -101,23 +116,28 @@ func TestNG15Killed(t *testing.T) {
 					return
 				}
 			}
-		}, "fail holds holds"},
-		{"no line", func(_ *Run, _ *Kill, log *string) { *log = "<script>: G2-READY\n" }, "holds fail holds"},
+		}, "fail holds holds holds holds"},
+		{"no line", func(_ *Run, _ *Kill, log *string) { *log = "<script>: G2-READY\n" }, "holds fail holds holds holds"},
 		{"a refusal", func(_ *Run, _ *Kill, log *string) {
 			*log = "<script>: G4-ROLLBACK-REFUSED set=1 ci=" + id + "\n" + *log
-		}, "holds fail holds"},
-		{"two lines", func(_ *Run, _ *Kill, log *string) { *log += unknownLine(c.Relay.SetID, id) }, "holds fail holds"},
-		{"another call's line", func(_ *Run, _ *Kill, log *string) { *log += unknownLine(c.Relay.SetID, "other") }, "holds holds holds"},
+		}, "holds fail holds holds holds"},
+		{"two lines", func(_ *Run, _ *Kill, log *string) { *log += unknownLine(c.Relay.SetID, id) }, "holds fail holds holds holds"},
+		{"another call's line", func(_ *Run, _ *Kill, log *string) { *log += unknownLine(c.Relay.SetID, "other") }, "holds holds holds holds holds"},
 		{"another set", func(_ *Run, _ *Kill, log *string) {
 			*log = strings.Replace(*log, fmt.Sprintf("set=%d ", c.Relay.SetID), "set=99 ", 1)
-		}, "holds fail holds"},
+		}, "holds fail holds holds holds"},
 		{"no line in a cut log", func(r *Run, _ *Kill, log *string) {
 			*log, r.Unread = "", map[string]string{kamailioLog: "the log is empty"}
-		}, "holds void holds"},
-		{"gone before", func(_ *Run, k *Kill, _ *string) { k.Alive = false }, "holds holds void"},
-		{"killed before the offer", func(_ *Run, k *Kill, _ *string) { k.From = k.From.Add(-time.Second) }, "holds holds void"},
-		{"killed after the rollback", func(_ *Run, k *Kill, _ *string) { k.To = k.To.Add(time.Second) }, "holds holds void"},
-		{"no record of the kill", func(r *Run, _ *Kill, _ *string) { r.Unread = map[string]string{killFile: "missing"} }, "holds holds void"},
+		}, "holds void holds holds holds"},
+		{"500 to ua-a", refusal(500), "holds holds fail holds holds"},
+		{"no quarantine", func(r *Run, _ *Kill, _ *string) { r.Quarantines = nil }, "holds holds holds fail holds"},
+		{"another epoch's quarantine", func(r *Run, _ *Kill, _ *string) {
+			r.Quarantines = []v1alpha1.BlockQuarantine{{Spec: v1alpha1.BlockQuarantineSpec{Epochs: []string{"ep-2"}}}}
+		}, "holds holds holds fail holds"},
+		{"gone before", func(_ *Run, k *Kill, _ *string) { k.Alive = false }, "holds holds holds holds void"},
+		{"killed before the offer", func(_ *Run, k *Kill, _ *string) { k.From = k.From.Add(-time.Second) }, "holds holds holds holds void"},
+		{"killed after the rollback", func(_ *Run, k *Kill, _ *string) { k.To = k.To.Add(time.Second) }, "holds holds holds holds void"},
+		{"no record of the kill", func(r *Run, _ *Kill, _ *string) { r.Unread = map[string]string{killFile: "missing"} }, "holds holds holds holds void"},
 	} {
 		r, k, l := good, kill, log
 		r.Bridge = slices.Clone(good.Bridge)
@@ -130,5 +150,31 @@ func TestNG15Killed(t *testing.T) {
 		if strings.Join(got, " ") != tc.want {
 			t.Errorf("%s: %q, want %s: %q", tc.name, got, tc.want, obs)
 		}
+	}
+}
+
+// Every row of an empty directory is void, and the record of the kill and
+// its times are read.
+func TestReadNG15Killed(t *testing.T) {
+	const sha = "d2de695de4a5453244f0b9bd6043477b045462daa900ecf7db15f9327bb42fae"
+	obs, _, err := ReadNG15Killed(t.TempDir(), sha, "g0b")
+	if err != nil || len(obs) != 5 {
+		t.Fatalf("ReadNG15Killed: %s, %v; want 5 rows", kinds(obs), err)
+	}
+	for _, o := range obs {
+		if o.Result != "void" {
+			t.Errorf("%s of an empty directory: %s %q, want it void", o.Kind, o.Result, o.Reasons)
+		}
+	}
+	dir := t.TempDir()
+	b, _ := json.Marshal(map[string]any{"comm": "voip-relay", "alive": false})
+	for f, s := range map[string]string{killFile: string(b), killTimesFile: "1798300800.25 1798300800.5\n"} {
+		if err := os.WriteFile(filepath.Join(dir, f), []byte(s), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	obs, _, err = ReadNG15Killed(dir, sha, "g0b")
+	if last := obs[len(obs)-1]; err != nil || !strings.Contains(fmt.Sprint(last.Reasons), "voip-relay was gone before the kill") {
+		t.Errorf("a kill that found no process: %+v, %v", last, err)
 	}
 }
