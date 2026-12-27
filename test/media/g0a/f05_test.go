@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/containers"
+	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
@@ -62,7 +63,7 @@ func TestF05(t *testing.T) {
 	} {
 		t.Run(tc.variant, func(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), "run")
-			s, err := RunItem(t.Context(), rt, TcpdumpFor(rt), dir, NewRunID(), c, bins, "F05", tc.variant, 1, "", DefaultTone)
+			s, err := RunItem(t.Context(), rt, TcpdumpFor(rt), dir, lab.NewRunID(), c, bins, "F05", tc.variant, 1, "", DefaultTone)
 			if err != nil {
 				t.Error(err)
 			}

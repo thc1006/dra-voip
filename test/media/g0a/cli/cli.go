@@ -291,7 +291,7 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		warn(err)
 		return 1
 	}
-	runID := g0a.NewRunID()
+	runID := lab.NewRunID()
 	if o.root != "" {
 		dir = filepath.Join(o.root, runID)
 		if _, err := fmt.Fprintln(stdout, dir); err != nil {

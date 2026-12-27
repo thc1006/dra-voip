@@ -32,6 +32,7 @@ import (
 
 	"github.com/thc1006/dra-voip/test/media/containers"
 	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/nat"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
@@ -82,7 +83,7 @@ func TestCallThroughNAT(t *testing.T) {
 		mode nat.Mode
 		drop bool
 	}{{"preserve", nat.Preserve, false}, {"rewrite", nat.Rewrite, false}, {"rewrite, return dropped", nat.Rewrite, true}} {
-		runID := g0a.NewRunID()
+		runID := lab.NewRunID()
 		dir := filepath.Join(root, "_output/g0a-nat", runID)
 		t.Logf("%s: run directory %s", tc.name, dir)
 		_, err := g0a.RunNAT(ctx, rt, g0a.TcpdumpFor(rt), dir, runID, c, tc.mode, tc.drop, ctevents)

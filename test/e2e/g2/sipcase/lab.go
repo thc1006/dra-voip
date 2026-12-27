@@ -54,7 +54,7 @@ func labMain(ctx context.Context, args []string, stderr io.Writer) int {
 	caller := fs.String("a-ua", "ua-a", "")
 	callee := fs.String("b-ua", "ua-b", "")
 	rtp := fs.Uint("rtp", 0, "")
-	runID := fs.String("run", g0a.NewRunID(), "")
+	runID := fs.String("run", lab.NewRunID(), "")
 	var beside []string
 	fs.Func("beside", "", func(id string) error {
 		beside = append(beside, id)

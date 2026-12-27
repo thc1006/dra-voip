@@ -33,6 +33,7 @@ import (
 
 	"github.com/thc1006/dra-voip/test/media/containers"
 	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
+	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
@@ -118,7 +119,7 @@ func TestRegistrarCall(t *testing.T) {
 	d := defaultDeps(rt, TcpdumpFor(rt))
 	d.extra = 1
 	dir := filepath.Join(t.TempDir(), "run")
-	s, runErr := runWith(t.Context(), d, topo, dir, NewRunID(), c, func(ctx context.Context, r *runner) error {
+	s, runErr := runWith(t.Context(), d, topo, dir, lab.NewRunID(), c, func(ctx context.Context, r *runner) error {
 		reg := containers.Spec{Name: containerName(topo, "registrar"), Image: kamailiocfg.Image, Labels: r.labels, Network: topo.Network,
 			IP: topo.Registrar, Args: []string{"-f", "/cfg/registrar.cfg"}, Mounts: []containers.Mount{{Host: cfg, Container: "/cfg", ReadOnly: true}}}
 		if err := r.start(ctx, reg, nil); err != nil {
