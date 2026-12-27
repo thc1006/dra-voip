@@ -86,6 +86,7 @@ func Analyze(in Input) (Result, error) {
 	var evs []judge.Judgment
 	if len(cs) > 0 {
 		c := cs[0]
+		voidUnseen(r.CaptureHealth, a.Judgments, in.Topology, sight, c.CallID, spans, legs)
 		if l, ok := legs[c.CallID]; ok {
 			call := judge.Interval{From: connects[c.CallID], To: byes[c.CallID]}
 			rules := injectionRules(r, ms(widthMax))

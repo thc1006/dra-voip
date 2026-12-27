@@ -20,6 +20,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -32,6 +33,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/judge"
 	"github.com/thc1006/dra-voip/test/media/oracle"
+	"github.com/thc1006/dra-voip/test/media/rtp"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/topology"
 	"github.com/thc1006/dra-voip/test/media/wav"
@@ -113,6 +115,178 @@ func TestAnalyzeOpenCall(t *testing.T) {
 		}
 		if tc.lacks != "" && res.Outcome.Holds {
 			t.Errorf("%s: the item holds", tc.name)
+		}
+	}
+}
+
+// TestAnalyzeUnwhole judges a call in which one tap, tap, may have
+// missed packets. That tap's packet and RTCP checks are void, naming it;
+// the other taps' hold, or fail on a packet sent past the relay.
+func TestAnalyzeUnwhole(t *testing.T) {
+	p, _, err := oracle.Load("../oracle/testdata/oracle-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	drop := func(c *runjson.Capture, h *runjson.CaptureHealth) { c.KernelDrops, h.Drops.OK = new(1), false }
+	stop := func(c *runjson.Capture, h *runjson.CaptureHealth) { c.Stop.ExitCode, h.Stop.OK = 1, false }
+	late := func(c *runjson.Capture, h *runjson.CaptureHealth) {
+		c.Start = h.Ready.CallStartAt.Add(time.Millisecond)
+		h.Ready.ListeningAt, h.Ready.OK = &c.Start, false
+	}
+	gap := func(c *runjson.Capture, h *runjson.CaptureHealth) {
+		h.Continuity = runjson.Continuity{Control: "ua-b rtp", Gaps: []runjson.Gap{{From: c.Start, To: c.End}}}
+	}
+	empty := func(c *runjson.Capture, h *runjson.CaptureHealth) {
+		c.LastPacketAt, h.Stop.OK = nil, false
+		h.Ready.InviteAndOK, h.Ready.RTPBothWays, h.Ready.OK = false, false, false
+	}
+	asIs := func(*runjson.Capture, *runjson.CaptureHealth) {}
+	const notOK = ": not ok in run.json"
+	for _, tc := range []struct {
+		tap    string
+		edit   func(*runjson.Capture, *runjson.CaptureHealth)
+		direct bool   // relay-1's tap has a packet from UA to UA
+		why    string // of the void at tap; none if empty
+	}{
+		{"tap-ua-1", asIs, false, ""},
+		{"tap-ua-1", drop, false, "observation-requirement/capture-drops: tap-ua-1" + notOK},
+		{"tap-ua-1", late, false, "observation-requirement/capture-ready: tap-ua-1" + notOK},
+		{"tap-ua-1", stop, false, "observation-requirement/capture-stop: tap-ua-1" + notOK},
+		{"tap-ua-1", gap, false, "observation-requirement/capture-continuity: tap-ua-1: no control packet from "},
+		{"tap-ua-1", empty, false, "observation-requirement/capture-ready: tap-ua-1" + notOK},
+		{"tap-cp", empty, false, "observation-requirement/input: the capture has no message with the offer"},
+		{"tap-cp", drop, false, "observation-requirement/capture-drops: tap-cp" + notOK},
+		{"tap-cp", stop, false, "observation-requirement/capture-stop: tap-cp" + notOK},
+		{"tap-ua-1", asIs, true, ""},
+		{"tap-ua-1", drop, true, "observation-requirement/capture-drops: tap-ua-1" + notOK},
+		{"tap-worker-b", asIs, false, ""},
+		{"tap-worker-b", drop, false, "observation-requirement/capture-ready: tap-worker-b" + notOK +
+			"; observation-requirement/capture-stop: tap-worker-b" + notOK + "; observation-requirement/capture-drops: tap-worker-b" + notOK},
+		{"tap-worker-a", drop, false, "observation-requirement/capture-drops: tap-worker-a" + notOK},
+		{"tap-worker-a", drop, true, "observation-requirement/capture-drops: tap-worker-a" + notOK},
+		{"tap-worker-a", late, false, "observation-requirement/capture-ready: tap-worker-a" + notOK},
+		{"tap-worker-a", stop, false, "observation-requirement/capture-stop: tap-worker-a" + notOK},
+		{"tap-worker-a", empty, false, "observation-requirement/capture-ready: tap-worker-a" + notOK},
+	} {
+		in := openCall(t, p, "ua-a", "")
+		in.Oracle, in.Item = p, baseline.Item{CaseID: "crosstalk"}
+		in.Points = append(slices.Clone(in.Points), Point{ID: "tap-worker-b", Path: "capture/worker-b.pcap"})
+		in.HostPoints["relay-2"] = "tap-worker-b"
+		r, _, _, _, err := load(Input{Dir: in.Dir, Topology: in.Topology})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Kamailio's tap is whole; a relay's has RTP and no SIP.
+		c, h := r.Captures[0], r.CaptureHealth[0]
+		c.ID, h.Capture = "tap-cp", "tap-cp"
+		r.Captures, r.CaptureHealth = append(r.Captures, c), append(r.CaptureHealth, h)
+		a := &r.CaptureHealth[slices.IndexFunc(r.CaptureHealth, func(h runjson.CaptureHealth) bool { return h.Capture == "tap-worker-a" })].Ready
+		a.CarriesSIP, a.InviteAndOK, a.RTPBothWays = false, false, true
+		// relay-2's tap is idle: one packet, and none of the call.
+		c.ID, h.Capture = "tap-worker-b", "tap-worker-b"
+		h.Ready.CarriesSIP, h.Ready.InviteAndOK, h.Ready.RTPBothWays, h.Ready.OK = false, false, false, false
+		c.LastPacketAt, h.Stop.OK = &h.Ready.CallStartAt, false
+		r.Captures, r.CaptureHealth = append(r.Captures, c), append(r.CaptureHealth, h)
+		writePcap(t, in.Dir, "capture/worker-b.pcap", []capture.UDP{{At: r.Start, Src: netip.MustParseAddrPort("10.77.0.10:5060"), Dst: netip.MustParseAddrPort("10.77.0.12:5060")}})
+		if tc.direct {
+			writePcap(t, in.Dir, "capture/worker-a.pcap", []capture.UDP{{At: r.Start, Src: netip.MustParseAddrPort("10.77.0.21:4000"), Dst: netip.MustParseAddrPort("10.77.0.22:4000")}})
+		}
+		i := slices.IndexFunc(r.Captures, func(c runjson.Capture) bool { return string(c.ID) == tc.tap })
+		tc.edit(&r.Captures[i], &r.CaptureHealth[i])
+		if r.Captures[i].LastPacketAt == nil {
+			pt := slices.IndexFunc(in.Points, func(p Point) bool { return p.ID == tc.tap })
+			writePcap(t, in.Dir, in.Points[pt].Path, nil)
+		}
+		for _, h := range r.CaptureHealth {
+			if !h.Whole() {
+				g0a.AddIncomplete(&r, h.Capture)
+			}
+		}
+		if err := g0a.WriteRunJSON(in.Dir, r); err != nil {
+			t.Fatal(err)
+		}
+		res, err := Analyze(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		for _, j := range res.Analysis.Judgments {
+			// The call's SDPs have no a=rtcp.
+			if j.Kind != judge.Packets && j.Kind != judge.RTCP || len(j.Reasons) > 0 && judge.KeyOf(j.Reasons[0]) == judge.ObservationRTCPAttr {
+				continue
+			}
+			n++
+			want, why := judge.Holds, ""
+			// Without an SDP a check has no tap.
+			if tc.why != "" && (j.Evidence == nil || j.Evidence[0] == tc.tap) {
+				want, why = judge.Void, tc.why
+			}
+			if tc.direct && j.Kind == judge.Packets && j.Evidence[0] == "tap-worker-a" {
+				want, why = judge.Fail, "content/packets: 1 direct between the UAs"
+			}
+			if j.Result != want || !strings.HasPrefix(strings.Join(j.Reasons, "; "), why) || why == "" && j.Reasons != nil {
+				t.Errorf("%s, want %q: %s at %s is %s %q", tc.tap, tc.why, j.Kind, j.Evidence[0], j.Result, j.Reasons)
+			}
+		}
+		if n < 2 {
+			t.Errorf("%s: %d packets and rtcp judgments", tc.tap, n)
+		}
+	}
+}
+
+// But for the gaps row, relay-2's tap was not ready. A check there then holds
+// only if the first call's SDPs name relay-1, or each relay there has the
+// wrong address, and a second call by relay-2 has RTP there to both its ports.
+func TestVoidUnseen(t *testing.T) {
+	type relays = []topology.Relay
+	r1, r2 := topology.G0b().Relays[0], topology.G0b().Relays[1]
+	off, set := r2, r2
+	off.IP, set.Name, set.MediaMin, set.MediaMax = g0a.WrongAdvertisedIP, "relay-2-set-3", 30000, 30255
+	by := func(caller, callee string) callLegs {
+		at := func(s string) judge.Endpoint { return judge.Endpoint{RTP: netip.MustParseAddrPort(s)} }
+		return callLegs{Legs: judge.Legs{RelayForCaller: at(caller), RelayForCallee: at(callee)}}
+	}
+	by1, by2 := by("10.77.0.11:20000", "10.77.0.11:20002"), by("10.77.0.12:20000", "10.77.0.12:20002")
+	wrong, bySet := by("192.0.2.1:20000", "192.0.2.1:20002"), by("10.77.0.12:30000", "10.77.0.12:30002")
+	at := func(min int) time.Time { return t0.Add(time.Duration(min) * time.Minute) }
+	notReady := []runjson.CaptureHealth{{Capture: "tap-worker-b", Drops: runjson.Drops{OK: true}}}
+	gaps := []runjson.CaptureHealth{{Capture: "tap-worker-b", Ready: runjson.Ready{OK: true}, Stop: runjson.StopHealth{OK: true}, Drops: runjson.Drops{OK: true},
+		Continuity: runjson.Continuity{Gaps: []runjson.Gap{{From: at(0), To: at(1)}, {From: at(2), To: at(3)}}}}}
+	for _, tc := range []struct {
+		name        string
+		hs          []runjson.CaptureHealth
+		here        relays // at the tap
+		first, call callLegs
+		to          []judge.Endpoint // where the tap's RTP went
+		want        judge.Result
+	}{
+		{"idle", notReady, relays{r2}, by1, by1, nil, judge.Holds},
+		{"no health", nil, relays{r2}, by1, by1, nil, judge.Void},
+		{"no SDP", notReady, relays{r2}, callLegs{}, callLegs{}, nil, judge.Void},
+		{"caller by relay-2", notReady, relays{r2}, by("10.77.0.12:20000", "10.77.0.11:20002"), by1, nil, judge.Void},
+		{"callee by relay-2", notReady, relays{r2}, by("10.77.0.11:20000", "10.77.0.12:20002"), by1, nil, judge.Void},
+		{"wrong address", notReady, relays{off}, wrong, wrong, nil, judge.Holds},
+		{"wrong address in the SDPs only", notReady, relays{r2}, wrong, wrong, nil, judge.Void},
+		{"two relays, idle", notReady, relays{r2, set}, by1, by1, nil, judge.Holds},
+		{"two relays, call by the second", notReady, relays{r2, set}, bySet, bySet, nil, judge.Void},
+		{"two relays, one with the wrong address", notReady, relays{off, set}, wrong, wrong, nil, judge.Void},
+		{"second call, gaps before and after it", gaps, relays{r2}, by2, by2, nil, judge.Holds},
+		{"second call, no RTP", notReady, relays{r2}, by1, by2, nil, judge.Void},
+		{"second call, the caller's RTP", notReady, relays{r2}, by1, by2, []judge.Endpoint{by2.RelayForCaller}, judge.Void},
+		{"second call, the callee's RTP", notReady, relays{r2}, by1, by2, []judge.Endpoint{by2.RelayForCallee}, judge.Void},
+		{"second call", notReady, relays{r2}, by1, by2, []judge.Endpoint{by2.RelayForCaller, by2.RelayForCallee}, judge.Holds},
+	} {
+		// relay-2 always sends to both UAs.
+		seen := []rtp.Leg{{Key: rtp.Key{Src: by2.RelayForCaller.RTP}}, {Key: rtp.Key{Src: by2.RelayForCallee.RTP}}}
+		for _, to := range tc.to {
+			seen = append(seen, rtp.Leg{Key: rtp.Key{Dst: to.RTP}})
+		}
+		s := sights{legs: map[string][]rtp.Leg{"tap-worker-b": seen}, hosts: map[string]string{"relay-2": "tap-worker-b", "relay-2-set-3": "tap-worker-b"}}
+		top := topology.Topology{Relays: append(relays{r1}, tc.here...)}
+		js := []judge.Judgment{{Direction: judge.Direction{CallID: "2"}, Kind: judge.Packets, Result: judge.Holds, Evidence: []string{"tap-worker-b"}}}
+		voidUnseen(tc.hs, js, top, s, "1", map[string]judge.Interval{"1": {From: at(0), To: at(1)}, "2": {From: at(1), To: at(2)}}, map[string]callLegs{"1": tc.first, "2": tc.call})
+		if j := js[0]; j.Result != tc.want || (j.Reasons == nil) != (tc.want == judge.Holds) {
+			t.Errorf("%s: %s %q, want %s", tc.name, j.Result, j.Reasons, tc.want)
 		}
 	}
 }
