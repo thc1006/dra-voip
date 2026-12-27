@@ -24,7 +24,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"path"
-	"regexp"
 	"slices"
 
 	"github.com/thc1006/dra-voip/test/media/g0a"
@@ -43,12 +42,10 @@ const KamailioDir = "/var/lib/dravoip/kamailio"
 // runUser is the user of the pjsua and rtpengine images.
 const runUser = 10001
 
-var runIDPattern = regexp.MustCompile(`^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{4}$`)
-
-// checkRunID refuses a run ID that is not g0a.NewRunID's form; it goes into
+// checkRunID refuses a run ID that is not of lab.RunIDForm; it goes into
 // paths and names on the VMs.
 func checkRunID(id string) error {
-	if !runIDPattern.MatchString(id) {
+	if !lab.RunIDForm.MatchString(id) {
 		return fmt.Errorf("run ID %q is not of the form 20060102T150405Z-abcd", id)
 	}
 	return nil
