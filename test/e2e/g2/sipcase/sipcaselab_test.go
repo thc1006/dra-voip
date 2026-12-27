@@ -54,9 +54,10 @@ esac`
 // of ua-a's call step by its clock, NOW the host's time, LABCAP_EXIT
 // labcap's exit status, and JOURNAL the relay's journal on worker-a.
 // BESIDE_EXIT is the exit status of a call beside ua-a's, whose Call-ID is its
-// directory's name, and NO_COUNTS a tcpdump on worker-a that ends without
-// its counts. The fakes end by themselves after a while, so that a driver that leaves one
-// running does not hang the test.
+// directory's name, or stuck for one that stops the driver, and NO_COUNTS a
+// tcpdump on worker-a that ends without its counts. The fakes end by
+// themselves after a while, so that a driver that leaves one running does
+// not hang the test.
 func sipcaseLab(t *testing.T, variant string, env ...string) (out, calls string, err error) {
 	t.Helper()
 	lenv, log := labfake.Lab(t, labKubectl)
@@ -127,7 +128,7 @@ if [[ $2 != "$OUT" ]]; then
   mkdir -p "$2/ua-c/out" "$2/live/ua-c" "$2/triggers"
   echo "{\"id\": \"call\", \"callID\": \"${2##*/}\"}" | tee "$2/live/ua-c/steps.jsonl" >"$2/ua-c/out/steps.jsonl"
   [[ $SIPCASE_VARIANT != m14-* || $2 == */cancel-in-offer ]] || until [[ -e $2/triggers/m14-bye ]]; do /bin/sleep 0.05; done
-  [[ $BESIDE_EXIT != stuck ]] || while :; do /bin/sleep 0.05; done
+  [[ $BESIDE_EXIT != stuck ]] || { kill "$PPID"; for _ in {1..200}; do /bin/sleep 0.05; done; }
   exit "$BESIDE_EXIT"
 fi
 trap 'echo "sipcase lab stopped" >>"$CALLS"; exit 1' TERM
@@ -353,6 +354,14 @@ func TestSipcaseLabM14(t *testing.T) {
 				t.Errorf("steps\n%s\nwant %q in them", steps, want)
 			}
 		})
+	}
+}
+
+// A driver that is stopped ends the call beside ua-a's too.
+func TestSipcaseLabStopped(t *testing.T) {
+	_, calls, err := sipcaseLab(t, "m14-retransmit", "BESIDE_EXIT=stuck")
+	if want := []string{"call beside stopped\n", "sipcase lab stopped\n"}; err == nil || !labfake.InOrder(calls, want) {
+		t.Errorf("stopped in the call beside: %v, calls\n%s\nwant an error and %q in order", err, calls, want)
 	}
 }
 
