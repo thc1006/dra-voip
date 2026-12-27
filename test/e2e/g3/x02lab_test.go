@@ -24,6 +24,7 @@ import (
 	"testing"
 
 	"github.com/thc1006/dra-voip/test/e2e/g3/labfake"
+	"github.com/thc1006/dra-voip/test/media/oracle"
 )
 
 // runX02Lab runs x02lab.sh against a fake lab with fakeFiles in FAKE.
@@ -103,6 +104,26 @@ func TestX02Lab(t *testing.T) {
 		"dravoip-load-uac-50 ", "-m 48 -l 48 ", "g0run lab variant -case crosstalk", "g0run judge -dir " + out + "/step-50 "}
 	if err != nil || !labfake.InOrder(calls, want) {
 		t.Fatalf("x02lab.sh: %v\ncalls:\n%s\nwant %q in order", err, calls, want)
+	}
+	// Each oracle call runs and is judged with the approved oracle of the lab.
+	args := strings.Fields(calls)
+	var files []string
+	for i, a := range args {
+		if a == "-oracle" {
+			files = append(files, args[i+1])
+		}
+	}
+	if len(files) != 6 {
+		t.Fatalf("g0run got oracles %q, want 6", files)
+	}
+	for _, f := range files {
+		p, _, err := oracle.LoadApproved(f)
+		if err == nil {
+			_, err = p.Batch("g0b")
+		}
+		if err != nil {
+			t.Errorf("x02lab.sh's oracle: %v", err)
+		}
 	}
 	obs, err := X02(out)
 	if err != nil || len(obs) != 4 {

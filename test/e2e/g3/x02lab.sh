@@ -34,7 +34,7 @@ set -o errexit -o nounset -o pipefail
 out=$(realpath -e "$1") stage=${STAGE:?} root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
 # shellcheck source=hack/lab/lib.sh
 . "$root/hack/lab/lib.sh"
-oracle=$root/test/media/oracle-v1.json
+oracle=$root/test/media/oracle/approved/d2de695de4a5453244f0b9bd6043477b045462daa900ecf7db15f9327bb42fae.json
 
 # sipp_stat COLUMN prints COLUMN of the last row of the step's SIPp statistics.
 sipp_stat() {
