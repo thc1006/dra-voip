@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"crypto/x509"
 	"encoding/pem"
+	"fmt"
 	"maps"
 	"net/http"
 	"os"
@@ -164,7 +165,7 @@ func TestRestrictedAdminPlan(t *testing.T) {
 	if out, err := exec.CommandContext(t.Context(), bin, "plan", "-inventory", "../../internal/plan/testdata/base-lab.json", "-o", planFile).CombinedOutput(); err != nil {
 		t.Fatalf("dra-voip-plan plan: %v\n%s", err, out)
 	}
-	run(0, "add-block", "-plan", planFile, "-record", name, "-witness-source", "kamailio")
+	run(0, "add-block", "-plan", planFile, "-record", name, "-witness-source", "kamailio", "-address-partitions")
 
 	path := collection("dra.voip/v1alpha1", "EndpointOwnership", "") + "/" + name
 	var eo v1alpha1.EndpointOwnership
@@ -182,6 +183,7 @@ func TestRestrictedAdminPlan(t *testing.T) {
 		"retiredBlocks": []any{map[string]any{"name": block, "clean": true}}}
 	allowed(t, nodeAs(e, "worker-a"), http.MethodPut, path+"/status", obj)
 	run(0, "retire", "-record", name, "-block", block, "-witness-source", "kamailio")
+	run(0, "release-range", "-record", name, "-advertised-ip", eo.Spec.Blocks[0].AdvertisedIP, "-first", fmt.Sprint(eo.Spec.Blocks[0].MediaFirst))
 
 	obj = getObject(t, e.Admin(), path)
 	obj["status"].(map[string]any)["conflicts"] = []any{map[string]any{"nodeName": "worker-b", "machineUUID": uuidB,

@@ -192,6 +192,71 @@ func TestMainAddBlock(t *testing.T) {
 	}
 }
 
+// TestMainAddressPartitions gives a record its ranges and releases one.
+func TestMainAddressPartitions(t *testing.T) {
+	d := t.TempDir()
+	out := filepath.Join(d, "plan.json")
+	var stdout, stderr bytes.Buffer
+	if rc := Main([]string{"plan", "-inventory", inventory(t, d), "-o", out}, &stdout, &stderr); rc != 0 {
+		t.Fatalf("plan: exit %d, stderr %s", rc, stderr.String())
+	}
+	const rec = "lab.10.77.0.11"
+	c := &fakeClient{created: []*plan.Record{{Name: rec, Realm: "lab", LocalIP: "10.77.0.11", IPFamily: "IPv4",
+		Owners: []plan.Owner{{MachineUUID: machine, NodeName: "worker-a", Incarnation: 1, Reason: "enroll"}}}}}
+	connect(t, c)
+	parts := fakePartitions{}
+	old := newPartitions
+	t.Cleanup(func() { newPartitions = old })
+	newPartitions = func(string) (plan.Partitions, error) { return parts, nil }
+
+	add := []string{"add-block", "-plan", out, "-record", rec, "-witness-source", "none"}
+	if rc := Main(append(add, "-revocation-ref", "ingress-1"), &stdout, &stderr); rc != 2 {
+		t.Errorf("-revocation-ref alone: exit %d, want 2", rc)
+	}
+	// Another record had the ports of the first block.
+	parts[rec] = &v1alpha1.AddressPartition{ObjectMeta: metav1.ObjectMeta{Name: rec}, Spec: v1alpha1.AddressPartitionSpec{
+		Ranges: []v1alpha1.AddressRange{{First: 20000, Last: 20255, Record: "lab.10.77.0.12", Retired: true}}}}
+	add = append(add, "-address-partitions")
+	if rc := Main(add, &stdout, &stderr); rc != 1 || !strings.Contains(stderr.String(), "-revocation-ref") {
+		t.Errorf("without -revocation-ref: exit %d, stderr %s", rc, stderr.String())
+	}
+	if rc := Main(append(add, "-revocation-ref", "ingress-1"), &stdout, &stderr); rc != 0 {
+		t.Fatalf("add-block: exit %d, stderr %s", rc, stderr.String())
+	}
+	got := parts[rec].Spec.Ranges
+	if len(got) != 5 || got[1].Record != rec || got[1].RevocationRef != "ingress-1" || got[2].RevocationRef != "" {
+		t.Errorf("ranges %+v, want one for each of the 4 blocks, the first with the reference", got)
+	}
+
+	c.created[0].Blocks = c.updated[0].Blocks
+	release := []string{"release-range", "-record", rec, "-advertised-ip", "10.77.0.11", "-first", "20000"}
+	if rc := Main(release, &stdout, &stderr); rc != 1 || !strings.Contains(stderr.String(), "still has block") {
+		t.Errorf("release-range of a block in use: exit %d, stderr %s", rc, stderr.String())
+	}
+	if rc := Main(release[:5], &stdout, &stderr); rc != 2 {
+		t.Errorf("no -first: exit %d, want 2", rc)
+	}
+}
+
+// fakePartitions holds AddressPartitions by name.
+type fakePartitions map[string]*v1alpha1.AddressPartition
+
+func (f fakePartitions) Get(_ context.Context, name string) (*v1alpha1.AddressPartition, error) {
+	if f[name] == nil {
+		return nil, apierrors.NewNotFound(schema.GroupResource{Group: "dra.voip", Resource: "addresspartitions"}, name)
+	}
+	return f[name].DeepCopy(), nil
+}
+
+func (f fakePartitions) Create(_ context.Context, ap *v1alpha1.AddressPartition) (*v1alpha1.AddressPartition, error) {
+	f[ap.Name] = ap.DeepCopy()
+	return ap, nil
+}
+
+func (f fakePartitions) Update(ctx context.Context, ap *v1alpha1.AddressPartition) (*v1alpha1.AddressPartition, error) {
+	return f.Create(ctx, ap)
+}
+
 // ackedSets makes a store of SetAuthorities the cluster's, in which the
 // Kamailio executor acknowledges each set as it is created.
 func ackedSets(t *testing.T) fakeSets {
