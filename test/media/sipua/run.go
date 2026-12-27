@@ -185,11 +185,22 @@ func (r *runner) loop(ctx context.Context) {
 	for !r.done {
 		if r.arm {
 			r.arm = false
-			switch s := r.Steps[r.step]; {
+			s := r.Steps[r.step]
+			var delay time.Duration
+			if s.Action == "bye" || s.Action == "invite" && s.Cancel == "" {
+				delay = s.Delay
+			}
+			switch {
 			case s.File != "":
-				go func() { fired <- waitFile(inner, s.File, s.Timeout) }()
-			case s.Action == "bye" && s.Delay > 0:
-				time.AfterFunc(s.Delay, func() { fired <- nil })
+				go func() {
+					err := waitFile(inner, s.File, s.Timeout)
+					if err != nil {
+						delay = 0
+					}
+					time.AfterFunc(delay, func() { fired <- err })
+				}()
+			case delay > 0:
+				time.AfterFunc(delay, func() { fired <- nil })
 			default:
 				r.begin()
 			}

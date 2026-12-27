@@ -30,7 +30,9 @@ import (
 // Delay counts from the message the step sends or answers. Action is one
 // of
 //
-//   - invite: calls the Request-URI To, with Call-ID CallID if set.
+//   - invite: calls the Request-URI To, with Call-ID CallID if set. Without
+//     Cancel, it starts Delay after the UA or, if File is set, after File
+//     was seen.
 //   - reinvite: offers audio in the direction Dir with payload type
 //     Payload, and video on port Video if set. Each UA sends the codec
 //     of the last SDP it got.
@@ -130,7 +132,7 @@ func check(steps []Step) error {
 		return fmt.Errorf("refusal %d", s.Code)
 	case s.Code != 0 && s.Action != "refuse" && s.Action != "reject" && (s.Action != "invite" && s.Action != "reinvite" || s.Code < 300 || s.Code > 699):
 		return fmt.Errorf("code %d of action %q", s.Code, s.Action)
-	case s.Delay > 0 && (s.Action == "refuse" && s.Code == 487 || s.Action == "reinvite" && s.Cancel == "" || s.Action == "invite" && s.Cancel != "early"):
+	case s.Delay > 0 && (s.Action == "refuse" && s.Code == 487 || s.Action == "reinvite" && s.Cancel == "" || s.Action == "invite" && s.Cancel != "" && s.Cancel != "early"):
 		return fmt.Errorf("delay %v of a %s with code %d and cancel %q", s.Delay, s.Action, s.Code, s.Cancel)
 	case s.Delay < 0 || s.Delay > 0 && !slices.Contains([]string{"refuse", "reject", "silent", "answer", "invite", "reinvite", "bye"}, s.Action) || s.Delay == 0 && s.Action == "silent" || s.Delay > 0 && s.File != "" && (s.Action == "answer" || s.Action == "bye"):
 		return fmt.Errorf("delay %v of action %q", s.Delay, s.Action)

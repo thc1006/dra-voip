@@ -61,7 +61,8 @@ func TestReadScript(t *testing.T) {
 		`[{"id": "a", "action": "reinvite", "dir": "sendonly", "code": 487, "cancel": "pending", "delay": "1s"}]`,
 		`[{"id": "a", "action": "invite", "to": "sip:b@x", "cancel": "ringing"}]`, `[{"id": "a", "action": "invite", "to": "sip:b@x", "cancel": "answered"}]`, `[{"id": "none", "action": "silent", "delay": "45s"}]`,
 		`[{"id": "a", "action": "bye", "delay": "2s"}]`,
-		`[{"id": "a", "action": "answerbye", "file": "/f", "timeout": "1s"}]`} {
+		`[{"id": "a", "action": "answerbye", "file": "/f", "timeout": "1s"}]`,
+		`[{"id": "a", "action": "invite", "to": "sip:b@x", "delay": "7s", "file": "/f", "timeout": "1m"}]`} {
 		if got, err := ReadScript(strings.NewReader(s)); err != nil || len(got) != 1 {
 			t.Errorf("ReadScript(%s) = %+v, %v; want one step", s, got, err)
 		}
