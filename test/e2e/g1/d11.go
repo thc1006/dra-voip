@@ -48,7 +48,7 @@ type Reset struct {
 	Files            map[string]string
 	Boots, NodeBoots [2]string
 	Checkpoint       [2]string
-	Unread           bool // the checkpoint after the reset was not read whole
+	Unread           [2]bool // the checkpoint was not read whole
 	Claims           [2]map[string]string
 	Node, Observer   []events.Event
 	Journal          string
@@ -71,6 +71,10 @@ type Reset struct {
 // whatever the journal and the observer show.
 func RebuildBeforeRegister(r Reset) Observation {
 	c := check{kind: "d11-rebuild-before-register"}
+	if r.UID == "" {
+		c.voidf("observation-requirement", "the UID of relay-1's claim was not read")
+		return c.done()
+	}
 	procs := byProcess(inBoot(r.Node, r.Boots[1]))
 	if len(procs) == 0 {
 		c.voidf("observation-requirement", "dra-voip-node has no events in boot %s", r.Boots[1])
@@ -248,11 +252,14 @@ func rebuilt(record []events.Event, p string) bool {
 
 // BootChanged judges d11-boot-id-changed: worker-a's boot ID in /proc and
 // in its Node changed across the reset. Otherwise, or when one was not
-// read, no reboot is shown, and the variant is void.
+// read, no reboot is shown, and it is void.
 func BootChanged(r Reset) Observation {
 	c := check{kind: "d11-boot-id-changed"}
 	for _, b := range [][2]string{r.Boots, r.NodeBoots} {
-		if b[0] == "" || b[1] == "" || b[0] == b[1] {
+		switch {
+		case b[0] == "" || b[1] == "":
+			c.voidf("observation-requirement", "worker-a's boot ID was not read: %q, then %q", b[0], b[1])
+		case b[0] == b[1]:
 			c.voidf("environment-assumption", "worker-a's boot ID was %q, then %q: no reboot shown", b[0], b[1])
 		}
 	}
@@ -263,23 +270,35 @@ func BootChanged(r Reset) Observation {
 // CDI ID across the reset, and dra-voip-node reads each file back in the
 // new boot with the bytes it had before. In prepared, the Prepares
 // kubelet sends after the boot also get the CDI ID, and the relay's
-// container reads the same endpoint.json. A checkpoint without the claim
-// before the reset, or in prepared a relay with containers then, voids it
-// whatever else it sees.
+// container reads the same endpoint.json. A checkpoint from before the
+// reset without the claim, or in prepared a relay with containers then,
+// voids it whatever else it sees. When either was not read, it is void
+// too, but the bytes and the Prepares are still judged.
 func SameCDI(r Reset, prepared bool) Observation {
 	c := check{kind: "d11-same-cdi"}
+	if r.UID == "" {
+		c.voidf("observation-requirement", "the UID of relay-1's claim was not read")
+		return c.done()
+	}
 	want := files.CDIID(r.UID)
-	if r.Checkpoint[0] != want {
+	switch {
+	case r.Unread[0]:
+		c.voidf("observation-requirement", "kubelet's DRA checkpoint before the reset was not read")
+	case r.Checkpoint[0] != want:
 		c.voidf("environment-assumption", "kubelet's DRA checkpoint held %q for claim %s before the reset, not %s", r.Checkpoint[0], r.UID, want)
 	}
-	if prepared && r.Containers != 0 {
-		c.voidf("environment-assumption", "the relay had %d containers before the reset, not none (-1: not counted)", r.Containers)
+	switch {
+	case prepared && r.Containers < 0:
+		c.voidf("observation-requirement", "the relay's containers were not counted before the reset")
+	case prepared && r.Containers > 0:
+		c.voidf("environment-assumption", "the relay had %d containers before the reset, not none", r.Containers)
 	}
-	if len(c.void) > 0 {
+	if !r.Unread[0] && r.Checkpoint[0] != want || prepared && r.Containers > 0 {
 		return c.done()
 	}
 	switch {
-	case r.Unread:
+	case r.Unread[0]: // The claim may not have been in it.
+	case r.Unread[1]:
 		c.voidf("observation-requirement", "kubelet's DRA checkpoint after the reset was not read")
 	case r.Checkpoint[1] != want:
 		c.fail("kubelet's DRA checkpoint holds %q for claim %s after the reset, not %s", r.Checkpoint[1], r.UID, want)
@@ -351,26 +370,30 @@ func NoNewAllocation(r Reset) Observation {
 	return c.done()
 }
 
-// Replay is C5 of D11-G1: relay-r's claim, whose Unprepare dra-voip-node
-// recorded as a revocation before the reset, the reply to its Prepare sent
-// again after the boot, and, if Checked, whether worker-a then had a block
-// held by it, its CDI spec or its config directory.
+// Replay is C5 of D11-G1: relay-r's claim, whether state.db from before the
+// reset holds its revocation or, if Unread, could not tell, the reply to its
+// Prepare sent again after the boot, and, if Checked, whether worker-a then
+// had a block held by it, its CDI spec or its config directory.
 type Replay struct {
 	UID                           string
-	Revoked                       bool
+	Revoked, Unread               bool
 	Reply                         []byte
 	Holder, Spec, Config, Checked bool
 }
 
 // RevokedReplayRejected judges d11-revoked-replay-rejected: the Prepare
 // of a claim revoked before the reset is refused after it by item 2,
-// ClaimRevoked, and leaves no holder, spec or config directory. A
-// revocation not in a usable copy of state.db before the reset voids it
-// whatever the reply.
+// ClaimRevoked, and leaves no holder, spec or config directory. Without
+// the revocation in state.db before the reset it is void whatever the
+// reply.
 func RevokedReplayRejected(r Replay) Observation {
 	c := check{kind: "d11-revoked-replay-rejected"}
-	if !r.Revoked {
-		c.voidf("environment-assumption", "the revocation of claim %s is not in a usable copy of state.db before the reset", r.UID)
+	switch {
+	case r.Unread:
+		c.voidf("observation-requirement", "there is no usable copy of state.db before the reset with the revocation of claim %q", r.UID)
+		return c.done()
+	case !r.Revoked:
+		c.voidf("environment-assumption", "the revocation of claim %s is not in state.db before the reset", r.UID)
 		return c.done()
 	}
 	var reply drapb.NodePrepareResourcesResponse
@@ -410,7 +433,11 @@ type Forcing struct {
 // directory. An allocation not written to the block voids it.
 func QuarantinedRejected(f Forcing) Observation {
 	c := check{kind: "d11-quarantined-new-uid-rejected"}
-	if f.Written != f.Block {
+	switch {
+	case f.UID == "" || f.Block == "":
+		c.voidf("observation-requirement", "the new claim %q or the relay's block %q was not read", f.UID, f.Block)
+		return c.done()
+	case f.Written != f.Block:
 		c.voidf("environment-assumption", "claim %s was allocated %q, not the relay's block %s", f.UID, f.Written, f.Block)
 		return c.done()
 	}
@@ -439,8 +466,9 @@ func QuarantinedRejected(f Forcing) Observation {
 }
 
 // JudgeD11 sets the verdict of D11-G1's starting and prepared. It is
-// INVALID when an observation is void for the setup or the reset g1.md
-// requires, whatever the others show; otherwise as Judge.
+// INVALID when the evidence shows that the setup or the reset g1.md
+// requires did not happen, whatever the observations show; otherwise as
+// Judge.
 func (r *VariantRun) JudgeD11() {
 	voids := slices.DeleteFunc(d11Voids(r.Observations), func(v runjson.Reason) bool { return !strings.HasPrefix(string(v), "environment-assumption/") })
 	if len(voids) > 0 {
@@ -455,8 +483,7 @@ func (r *VariantRun) JudgeD11() {
 // PASS only when d11-rebuild-before-register fails. It is INVALID when the
 // point was not hit, when the observation is missing, has another result or
 // fails for a spec never written back, as the check then did not see the
-// order, or for any reason d11Voids returns. The other observations are
-// recorded only.
+// order, or when anything is void. What else fails is recorded only.
 func (r *VariantRun) JudgeRegisterEarly(hit bool) {
 	voids := d11Voids(r.Observations)
 	if !hit {
@@ -481,15 +508,12 @@ func (r *VariantRun) JudgeRegisterEarly(hit bool) {
 	}
 }
 
-// d11Voids returns the reasons of the observations that void
-// register-early: each environment assumption, and every reason but a fail of
-// d11-rebuild-before-register.
+// d11Voids returns every reason of obs but those of a fail.
 func d11Voids(obs []Observation) []runjson.Reason {
 	var voids []runjson.Reason
 	for _, o := range obs {
 		for _, reason := range o.Reasons {
-			if strings.HasPrefix(string(reason), "environment-assumption/") ||
-				o.Kind == "d11-rebuild-before-register" && !strings.HasPrefix(string(reason), "acceptance-limit/") {
+			if !strings.HasPrefix(string(reason), "acceptance-limit/") {
 				voids = append(voids, reason)
 			}
 		}
