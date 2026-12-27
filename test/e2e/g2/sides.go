@@ -135,11 +135,24 @@ func messages(log io.Reader, ref time.Time) ([]message, error) {
 // SentAt returns when the pjsua log, written around ref, shows its first
 // request of method sent.
 func SentAt(log []byte, ref time.Time, method string) (time.Time, error) {
+	return requestAt(log, ref, method, true)
+}
+
+// GotAt is SentAt for the first request of method that the UA got.
+func GotAt(log []byte, ref time.Time, method string) (time.Time, error) {
+	return requestAt(log, ref, method, false)
+}
+
+func requestAt(log []byte, ref time.Time, method string, sent bool) (time.Time, error) {
 	ms, err := messages(bytes.NewReader(log), ref)
 	if err != nil {
 		return time.Time{}, err
 	}
-	m, err := first(ms, "no "+method+" sent", func(m message) bool { return m.sent && m.IsRequest && m.Method == method })
+	how := "got"
+	if sent {
+		how = "sent"
+	}
+	m, err := first(ms, "no "+method+" "+how, func(m message) bool { return m.sent == sent && m.IsRequest && m.Method == method })
 	return m.at, err
 }
 
