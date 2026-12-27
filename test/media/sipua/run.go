@@ -173,10 +173,13 @@ func (r *runner) loop(ctx context.Context) {
 	for !r.done {
 		if r.arm {
 			r.arm = false
-			if s := r.Steps[r.step]; s.File == "" {
-				r.begin()
-			} else {
+			switch s := r.Steps[r.step]; {
+			case s.File != "":
 				go func() { fired <- waitFile(inner, s.File, s.Timeout) }()
+			case s.Action == "bye" && s.Delay > 0:
+				time.AfterFunc(s.Delay, func() { fired <- nil })
+			default:
+				r.begin()
 			}
 			continue
 		}
