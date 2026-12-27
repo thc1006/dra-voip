@@ -243,24 +243,30 @@ func TestUpstreamTables(t *testing.T) {
 	}
 	src := string(saved)
 
-	enc := table(t, src, "pjmedia_linear2ulaw_tab", 16384)
-	bad := 0
-	for i := -32768; i <= 32767; i++ {
-		s := int16(i)
-		if got, want := g711.EncodeULaw(s), byte(enc[(s>>2)&0x3FFF]); got != want {
-			if bad++; bad <= 10 {
-				t.Errorf("EncodeULaw(%d) = %#x, table has %#x", s, got, want)
+	for _, law := range []struct {
+		name   string
+		encode func(int16) byte
+		decode func(byte) int16
+	}{{"ulaw", g711.EncodeULaw, g711.DecodeULaw}, {"alaw", g711.EncodeALaw, g711.DecodeALaw}} {
+		enc := table(t, src, "pjmedia_linear2"+law.name+"_tab", 16384)
+		bad := 0
+		for i := -32768; i <= 32767; i++ {
+			s := int16(i)
+			if got, want := law.encode(s), byte(enc[(s>>2)&0x3FFF]); got != want {
+				if bad++; bad <= 10 {
+					t.Errorf("%s: %d encodes to %#x, table has %#x", law.name, s, got, want)
+				}
 			}
 		}
-	}
-	if bad > 0 {
-		t.Errorf("%d encode mismatches", bad)
-	}
+		if bad > 0 {
+			t.Errorf("%s: %d encode mismatches", law.name, bad)
+		}
 
-	dec := table(t, src, "pjmedia_ulaw2linear_tab", 256)
-	for c := range 256 {
-		if got := g711.DecodeULaw(byte(c)); int64(got) != dec[c] {
-			t.Errorf("DecodeULaw(%#x) = %d, table has %d", c, got, dec[c])
+		dec := table(t, src, "pjmedia_"+law.name+"2linear_tab", 256)
+		for c := range 256 {
+			if got := law.decode(byte(c)); int64(got) != dec[c] {
+				t.Errorf("%s: %#x decodes to %d, table has %d", law.name, c, got, dec[c])
+			}
 		}
 	}
 }
