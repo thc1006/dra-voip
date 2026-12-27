@@ -1432,7 +1432,7 @@ case "$*" in
   uid=c1 n=0 ready=True
   [ ! -e "$LAB_STATE/deleted" ] || uid=c2
   [ ! -e "$LAB_STATE/killed" ] || n=1
-  if [ -e "$LAB_STATE/deleted" ] || [ -e "$LAB_STATE/killed" ]; then [ "$(count reads)" -gt 2 ] || ready=False; fi
+  if [ -e "$LAB_STATE/deleted" ] || [ -e "$LAB_STATE/killed" ]; then [ "$(count reads)" -gt 2 ] && [ ! -e "$LAB_STATE/unready" ] || ready=False; fi
   echo '{"items": [{"metadata": {"uid": "'$uid'"}, "spec": {"nodeName": "worker-b", "containers": [{"image": "voip-controller:t"}]}, "status": {"containerStatuses": [{"restartCount": '$n'}],
     "conditions": [{"type": "Ready", "status": "'$ready'"}]}}]}' ;;
 *"delete pods -n dra-voip-system -l app.kubernetes.io/name=voip-controller"*) touch "$LAB_STATE/deleted" ;;
@@ -1456,17 +1456,28 @@ case "$*" in
 esac
 `
 	for _, tc := range []struct {
-		variant, fail string // fail: the ssh or kubectl command that fails
+		variant, fail string // fail: the ssh or kubectl command that fails, or "Ready", which voip-controller is never again
+		after         bool   // it fails only from the restart on
 		rc            int
+		lost          string // the file that is then missing
+		steps         string // the steps that steps.txt says failed
 	}{
-		{"sigterm", "", 0},
-		{"sigkill", "", 0},
-		{"sigkill", "pkill", 1},
-		{"sigterm", "get controlterms", 1},
-		{"sigstop", "", 2},
+		{"sigterm", "", false, 0, "", ""},
+		{"sigkill", "", false, 0, "", ""},
+		{"sigterm", "get controlterms", false, 1, "", ""},
+		// The call's end reads the ControlTerms too, but not the Leases.
+		{"sigterm", "get controlterms", true, 1, "controlterms-after.json", "a read of the API around the call, a read of the cluster"},
+		{"sigterm", "get leases", true, 1, "leases-after.json", "a read of the cluster"},
+		{"sigterm", "--tail=-1", true, 1, "controller-after.log", "the read of voip-controller's log"},
+		{"sigterm", "Ready", true, 0, "", ""},
+		{"sigkill", "pkill", true, 1, "", "the command that restarts voip-controller"}, // ssh fails once it killed the process
+		{"sigstop", "", false, 2, "", ""},
 	} {
-		name := tc.variant + " " + tc.fail
-		env, calls := labfake.Lab(t, "case \"$*\" in *\""+cmp.Or(tc.fail, "never")+"\"*) exit 1 ;; esac\n"+kubectl)
+		name, when, ready := fmt.Sprintf("%s %s %t", tc.variant, tc.fail, tc.after), "true", "120"
+		if tc.after {
+			when = `[ -e "$LAB_STATE/deleted" ]`
+		}
+		env, calls := labfake.Lab(t, "case \"$*\" in *\""+cmp.Or(tc.fail, "never")+"\"*) "+when+" && exit 1 ;; esac\n"+kubectl)
 		state, stage := strings.TrimPrefix(env[1], "LAB_STATE="), strings.TrimPrefix(env[2], "STAGE=")
 		bin := strings.SplitN(strings.TrimPrefix(env[0], "PATH="), string(os.PathListSeparator), 2)[0]
 		out := filepath.Join(t.TempDir(), tc.variant)
@@ -1480,8 +1491,13 @@ esac
 			filepath.Join(out, "x"):                              "",
 			filepath.Join(bin, "ssh"): "#!/bin/bash\nfor a; do case $a in dravoip@*) h=${a#dravoip@} ;; esac; done\n" +
 				"echo \"ssh $h ${@: -1}\" >>" + calls + "\ncat >/dev/null\n" +
-				"case \"${@: -1}\" in *" + cmp.Or(tc.fail, "never") + "*) exit 1 ;; *pkill*) touch " + state + "/killed ;; esac\n",
+				"case \"${@: -1}\" in *pkill*) touch " + state + "/killed ;; esac\n" +
+				"case \"${@: -1}\" in *" + cmp.Or(tc.fail, "never") + "*) exit 1 ;; esac\n",
 		})
+		if tc.fail == "Ready" {
+			ready = "5"
+			labfake.WriteFiles(t, map[string]string{filepath.Join(state, "unready"): ""})
+		}
 		// A file, not a pipe: an orphan left holding the driver's output
 		// would keep CombinedOutput waiting until it ends.
 		log, err := os.Create(filepath.Join(state, "driver.log"))
@@ -1489,7 +1505,7 @@ esac
 			t.Fatal(err)
 		}
 		cmd := exec.Command(filepath.Join("..", "..", "..", "..", "..", "test", "e2e", "g3", "x03lab.sh"), out)
-		cmd.Env = append(os.Environ(), append(env, "X03_VARIANT="+tc.variant, "X03_SETTLE=0")...)
+		cmd.Env = append(os.Environ(), append(env, "X03_VARIANT="+tc.variant, "X03_SETTLE=0", "X03_READY="+ready)...)
 		cmd.Stdout, cmd.Stderr = log, log
 		err = errors.Join(cmd.Run(), log.Close())
 		if rc := cmd.ProcessState.ExitCode(); rc != tc.rc {
@@ -1505,18 +1521,45 @@ esac
 				t.Errorf("%s: g0run %d still runs after x03lab.sh exited", name, n)
 			}
 		}
-		if tc.fail != "" {
+		if tc.fail != "" && !tc.after {
 			if b, _ := os.ReadFile(filepath.Join(out, "call.exit")); string(b) != "143\n" {
 				t.Errorf("%s: call.exit is %q, want 143, the call stopped by TERM", name, b)
 			}
-		}
-		if tc.fail == "get controlterms" {
 			_, err := os.Stat(filepath.Join(out, "controlterms-before.json"))
-			if b, _ := os.ReadFile(calls); !errors.Is(err, fs.ErrNotExist) || strings.Contains(string(b), "delete pods") {
-				t.Errorf("%s: controlterms-before.json: %v, want none, and no restart after it:\n%s", name, err, b)
+			if b, _ := os.ReadFile(calls); !errors.Is(err, fs.ErrNotExist) || strings.Contains(string(b), "kamcmd") || strings.Contains(string(b), "delete pods") {
+				t.Errorf("%s: controlterms-before.json: %v, want none, and no read or restart after it:\n%s", name, err, b)
 			}
 		}
-		if tc.rc != 0 {
+		if tc.after {
+			var lost []string
+			for _, f := range []string{"blockquarantines-after.json", "controller-after.json", "controller-after.log", "controlterms-after.json",
+				"executor-after.log", "kamailio-candidates-after.txt", "kamailio-sets-after.txt", "leases-after.json", "ledgers-after.json",
+				"relayepochs-after.json", "relays-after.json", "resourceclaims-after.json", "resourceslices-after.json", "setauthorities-after.json"} {
+				if _, err := os.Stat(filepath.Join(out, f)); err != nil {
+					lost = append(lost, f)
+				}
+			}
+			if got := strings.Join(lost, " "); got != tc.lost {
+				t.Errorf("%s: x03lab.sh left no %q, want none but %q", name, got, tc.lost)
+			}
+			if b, _ := os.ReadFile(filepath.Join(out, "call.exit")); string(b) != "0\n" {
+				t.Errorf("%s: call.exit is %q, want g0run's 0: the driver waits for the call", name, b)
+			}
+			b, _ := os.ReadFile(filepath.Join(out, "steps.txt"))
+			var failed []string
+			for l := range strings.Lines(string(b)) {
+				if _, step, ok := strings.Cut(l, "after the restart: "); ok {
+					failed = append(failed, strings.TrimSuffix(step, " failed\n"))
+				}
+			}
+			if got := strings.Join(failed, ", "); got != tc.steps {
+				t.Errorf("%s: steps.txt says that %q failed, want %q", name, got, tc.steps)
+			}
+			if b, _ := os.ReadFile(filepath.Join(out, "marks.tsv")); strings.Contains(string(b), "controller-ready") == (tc.fail == "Ready") {
+				t.Errorf("%s: marks.tsv is wrong on controller-ready:\n%s", name, b)
+			}
+		}
+		if tc.rc != 0 || tc.after {
 			continue
 		}
 		b, _ := os.ReadFile(calls)
