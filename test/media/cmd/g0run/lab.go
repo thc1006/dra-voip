@@ -55,10 +55,11 @@ run's record to DIR/run.json, which the evidence part holds to valid.
 It is a smoke check with the lab's gates, not a design 8.1 verdict. It
 takes the lab lock, or with -lock-fd the one its parent holds on fd N.
 lab variant runs the call as item C, variant V, of the G0b baseline or
-X01, which needs -g2 and -purpose check, with FILE's sha256 and the seed
-N, random by default, and writes checks.txt in place of smoke.txt. g0run
-suite analyze judges the run; until then its outcome says it is not
-judged. A check run's outcome also says it counts toward no baseline.
+X01, which needs -g2 and -purpose check or formal, with FILE's sha256
+and the seed N, random by default, and writes checks.txt in place of
+smoke.txt. g0run suite analyze judges the run; until then its outcome
+says it is not judged. A check run's outcome also says it counts toward
+no baseline.
 A calibration run records, in place of the outcome and FILE's sha256,
 that g0run suite analyze measures it. A robustness run is M20 port-block
 or stop-relay under netem jitter, of a delay of 150 ms and a jitter of
@@ -139,8 +140,8 @@ func parseLab(args []string) (labArgs, error) {
 			return a, errors.New("lab variant needs -oracle")
 		case !slices.Contains([]string{"baseline", "check", "calibration", "robustness", "formal"}, purpose):
 			return a, fmt.Errorf("lab variant needs -purpose baseline, check, calibration, robustness or formal, not %q", purpose)
-		case caseID == "X01" && purpose != "check":
-			return a, fmt.Errorf("lab variant -case X01 runs only with -purpose check, not %q: X01 is in no G0b baseline", purpose)
+		case caseID == "X01" && purpose != "check" && purpose != "formal":
+			return a, fmt.Errorf("lab variant -case X01 runs only with -purpose check or formal, not %q: X01 is in no G0b baseline", purpose)
 		case purpose == "robustness" && !robust(it):
 			return a, fmt.Errorf("lab variant -purpose robustness runs M20 port-block or stop-relay, not %s %q", caseID, variant)
 		case purpose != "robustness" && purpose != "formal" && nm != lab.DefaultNetem:
