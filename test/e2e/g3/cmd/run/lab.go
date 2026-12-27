@@ -100,6 +100,12 @@ func newLabRun(root, state, stage string, c g3.Case) *labRun {
 	return l
 }
 
+// onG2 reports whether variant's install, or every one of the case, is of
+// the G2 path.
+func (l *labRun) onG2(variant string) bool {
+	return slices.Contains(l.install, "g2") || slices.Contains(l.variantInstall[variant], "g2")
+}
+
 // workers are the lab's workers, which the drivers run relays on.
 var workers = []string{"worker-a", "worker-b"}
 
@@ -187,7 +193,7 @@ func (l *labRun) setup(ctx context.Context, r *g1.VariantRun, dir string) error 
 		}
 	}
 	args := slices.Concat([]string{"install", l.stage, dir}, l.install, l.variantInstall[string(r.Variant)])
-	if slices.Contains(l.install, "g2") {
+	if l.onG2(string(r.Variant)) {
 		args = append(args, fmt.Sprintf("seed=%d", r.Seed.Value))
 		r.Seed.Controls = append(r.Seed.Controls, "inventory")
 	}
@@ -196,14 +202,15 @@ func (l *labRun) setup(ctx context.Context, r *g1.VariantRun, dir string) error 
 
 // preflight refuses a formal attempt of c unless the checkout has no
 // changes, the stage's records are of images built from its HEAD, the
-// executor's too on the G2 path, and hack/lab/g3.sh preflight passes.
+// executor's too when c or a variant of it is on the G2 path, and
+// hack/lab/g3.sh preflight passes.
 func (l *labRun) preflight(ctx context.Context, c g3.Case) error {
 	head, err := g1.CleanHead(l.root)
 	if err != nil {
 		return err
 	}
 	names := g1.StageImages
-	if c.G2 {
+	if c.G2 || slices.ContainsFunc(c.Variants, func(v g3.Variant) bool { return slices.Contains(v.Install, "g2") }) {
 		names = append(slices.Clone(names), "voip-kamailio-executor.json")
 	}
 	records := map[string][]byte{}
@@ -329,7 +336,7 @@ func (l *labRun) readRecord(r *g1.VariantRun, dir string) error {
 		}
 		errs = append(errs, err)
 	}
-	if slices.Contains(l.install, "g2") {
+	if l.onG2(string(r.Variant)) {
 		errs = append(errs, r.NoteG2(dir, pods, built))
 	}
 	errs = append(errs, noteCaptures(r, dir, l.captures[string(r.Variant)]))
