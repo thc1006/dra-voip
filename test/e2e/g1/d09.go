@@ -90,6 +90,9 @@ func OnePublisher(p Publishers) Observation {
 	if len(p.Polls) == 0 || !p.Whole || (p.Same && len(p.Before) == 0) {
 		c.voidf("observation-requirement", "%d polls, slice watch whole %t, %d slices before", len(p.Polls), p.Whole, len(p.Before))
 	}
+	if len(p.Polls) > 0 && !slices.ContainsFunc(p.Polls, func(pods []string) bool { return len(pods) > 0 }) {
+		c.voidf("observation-requirement", "no poll found a dra-voip-node Pod on the node")
+	}
 	for i, pods := range p.Polls {
 		if len(pods) > 1 {
 			c.fail("poll %d found %d dra-voip-node Pods on the node: %v", i, len(pods), pods)
@@ -232,17 +235,22 @@ func content(ss []resourceapi.ResourceSlice) [][2]any {
 }
 
 // Second is what D09-MVP measured of a second dra-voip-node DaemonSet's
-// Pod: whether it was scheduled on the first worker, how often its
-// container ended, its log and the message its container ended with.
+// Pod: whether it was scheduled on the first worker, how many of its
+// containers ended, the IDs of those seen ended, the ID of one that still
+// ran at the end of the watch and whether it had for 30 s, and by
+// ID the logs read.
 type Second struct {
-	Scheduled    bool
-	Exits        int
-	Log, Message string
+	Scheduled bool
+	Exits     int
+	Ended     []string
+	Running   string
+	RanOn     bool
+	Logs      map[string]string
 }
 
-// SecondRefused judges d09-second-refused of a second DaemonSet: its
-// dra-voip-node never registers, says in its log that the
-// single-instance socket is held, and ends. A /readyz port held first
+// SecondRefused judges d09-second-refused of a second DaemonSet: two
+// containers of its Pod ended, none registered, and each says in its log
+// that the single-instance socket is held. A /readyz port held first
 // leaves the socket untried.
 func SecondRefused(s Second) Observation {
 	c := check{kind: "d09-second-refused"}
@@ -250,23 +258,41 @@ func SecondRefused(s Second) Observation {
 		c.voidf("precondition", "the second dra-voip-node Pod did not run on the node")
 		return c.done()
 	}
-	// A register event counts in a log that was read only in part too.
-	record, _ := ReadEvents(strings.NewReader(s.Log))
-	if slices.ContainsFunc(record, func(e events.Event) bool { return e.Kind == "register" }) {
-		c.fail("the second dra-voip-node registered with kubelet")
+	if s.Exits < 2 && s.RanOn {
+		c.fail("container %d of the second dra-voip-node ran on", s.Exits+1)
+	} else if s.Exits < 2 {
+		c.voidf("observation-requirement", "%d containers of the second dra-voip-node ended, and no other one ran on", s.Exits)
 	}
-	if s.Exits == 0 {
-		c.fail("the second dra-voip-node did not end")
+	if len(s.Ended) < s.Exits {
+		c.voidf("observation-requirement", "%d containers of the second dra-voip-node ended, but only %q were seen", s.Exits, s.Ended)
 	}
-	said := s.Log + "\n" + s.Message
-	switch {
-	case strings.Contains(said, "another dra-voip-node holds @dra-voip-node"):
-	case strings.Contains(said, "for /readyz is held by"):
-		c.voidf("observation-requirement", "the second dra-voip-node ended on the /readyz port before it reached the single-instance socket")
-	case strings.TrimSpace(said) == "":
-		c.voidf("observation-requirement", "neither the log nor the end of the second dra-voip-node was read")
-	default:
-		c.fail("the second dra-voip-node does not say that the single-instance socket is held")
+	for _, id := range append(slices.Clone(s.Ended), s.Running) {
+		if id == "" {
+			continue
+		}
+		log, ok := s.Logs[id]
+		if !ok {
+			c.voidf("observation-requirement", "the log of the second dra-voip-node's container %s was not read", id)
+			continue
+		}
+		record, err := ReadEvents(strings.NewReader(log))
+		if err != nil {
+			c.voidf("observation-requirement", "the log of the second dra-voip-node's container %s: %v", id, err)
+		}
+		if slices.ContainsFunc(record, func(e events.Event) bool { return e.Kind == "register" }) {
+			c.fail("the second dra-voip-node registered with kubelet")
+		}
+		switch {
+		case id == s.Running:
+		case strings.Contains(log, "another dra-voip-node holds @dra-voip-node"):
+		case strings.Contains(log, "for /readyz is held by"):
+			c.voidf("observation-requirement", "the second dra-voip-node ended on the /readyz port before it reached the single-instance socket")
+		case strings.TrimSpace(log) == "":
+			c.voidf("observation-requirement", "the log of the second dra-voip-node's container %s is empty", id)
+		case err != nil: // The rest of the log may say it.
+		default:
+			c.fail("the second dra-voip-node does not say that the single-instance socket is held")
+		}
 	}
 	return c.done()
 }
@@ -275,14 +301,17 @@ func SecondRefused(s Second) Observation {
 // "" if it went through, and the policy's message for it, "" for any.
 type Write struct{ Err, Message string }
 
+// triedWrites is how many writes the variant other-sa tries.
+const triedWrites = 3
+
 // WritesRefused judges d09-second-refused of writes of a dra.voip slice
 // by another identity, and of another driver's slice by dra-voip-node:
 // the slices' admission policy denies each, with its message. A write
 // that RBAC or the schema refused never reached it.
 func WritesRefused(writes []Write) Observation {
 	c := check{kind: "d09-second-refused"}
-	if len(writes) == 0 {
-		c.voidf("observation-requirement", "no write was tried")
+	if len(writes) != triedWrites {
+		c.voidf("observation-requirement", "%d writes were tried, not %d", len(writes), triedWrites)
 	}
 	for i, w := range writes {
 		switch {
