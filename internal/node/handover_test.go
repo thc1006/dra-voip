@@ -21,11 +21,20 @@ package node
 import (
 	"context"
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
+
+	"github.com/thc1006/dra-voip/internal/state"
 )
+
+func init() {
+	handoverTimes.ask, handoverTimes.poll = 10*time.Millisecond, 20*time.Millisecond
+	handoverTimes.yielded, handoverTimes.failed = 200*time.Millisecond, time.Second
+}
 
 // testHandover returns the Handover of a Pod whose requests go to socket.
 func testHandover(t *testing.T, pod, socket string) Handover {
@@ -90,5 +99,90 @@ func TestHandoverAnswers(t *testing.T) {
 		if _, err := os.Stat(socket); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("after serve: socket %v, want none", err)
 		}
+	}
+}
+
+// How long a Pod waits before its first try, and whether it asks.
+func TestHandoverLock(t *testing.T) {
+	for _, c := range []struct {
+		record string
+		first  time.Duration
+		asks   bool
+		phase  string // with the lock
+	}{
+		{"", 0, true, phaseHolding},
+		{`{"phase":"ready"}`, 0, false, phaseReady},
+		{`{"phase":"yielded","yieldedTo":["new"]}`, handoverTimes.yielded, false, phaseHolding},
+		{`{"phase":"holding"}`, handoverTimes.failed, false, phaseHolding},
+		{`{"pha`, handoverTimes.failed, false, phaseHolding},
+	} {
+		t.Run(c.record, func(t *testing.T) {
+			socket := handoverSocket(t)
+			l, err := net.Listen("unix", socket)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = l.Close() }()
+			asked := make(chan struct{}, 1)
+			go func() {
+				if c, err := l.Accept(); err == nil {
+					asked <- struct{}{}
+					_ = c.Close()
+				}
+			}()
+			hc := testHandover(t, "pod", socket)
+			if c.record != "" {
+				if err := os.WriteFile(filepath.Join(hc.Dir, "handover.json"), []byte(c.record), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			h := opened(t, hc)
+			start, tries := time.Now(), 0
+			var first time.Duration
+			_, err = h.lock(t.Context(), func() (*state.Lock, error) {
+				if tries++; tries == 1 {
+					first = time.Since(start)
+				}
+				if tries < 5 {
+					return nil, syscall.EADDRINUSE
+				}
+				return &state.Lock{}, nil
+			})
+			if err != nil || first < c.first || tries != 5 || (len(asked) == 1) != c.asks {
+				t.Errorf("lock: %v after %d tries, the first after %s, asked %d; want 5, %s, %v", err, tries, first, len(asked), c.first, c.asks)
+			}
+			if got := opened(t, hc).rec; got.Phase != c.phase || got.Asked != c.asks || h.asked != c.asks {
+				t.Errorf("on disk %+v, asked %v; want phase %q, asked %v", got, h.asked, c.phase, c.asks)
+			}
+		})
+	}
+}
+
+// That a Pod asked outlives its container, until it is ready.
+func TestHandoverAskedKept(t *testing.T) {
+	hc := testHandover(t, "pod", handoverSocket(t))
+	ctx, cancel := context.WithCancel(t.Context())
+	if _, err := opened(t, hc).lock(ctx, func() (*state.Lock, error) { cancel(); return nil, syscall.EADDRINUSE }); !errors.Is(err, errStoppedWaiting) {
+		t.Fatal(err)
+	}
+	h := opened(t, hc)
+	if _, err := h.lock(t.Context(), func() (*state.Lock, error) { return &state.Lock{}, nil }); err != nil || !h.asked {
+		t.Errorf("in the next container: lock %v, asked %v; want true", err, h.asked)
+	}
+	if err := h.set(phaseReady); err != nil || opened(t, hc).rec.Asked {
+		t.Errorf("once ready: %v, asked %v; want false", err, h.rec.Asked)
+	}
+}
+
+// Another error than a held lock ends the wait, as does ctx.
+func TestHandoverLockEnds(t *testing.T) {
+	h := opened(t, testHandover(t, "pod", handoverSocket(t)))
+	if _, err := h.lock(t.Context(), func() (*state.Lock, error) { return nil, syscall.EACCES }); !errors.Is(err, syscall.EACCES) {
+		t.Errorf("lock = %v, want EACCES", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	_, err := h.lock(ctx, func() (*state.Lock, error) { cancel(); return nil, syscall.EWOULDBLOCK })
+	if !errors.Is(err, errStoppedWaiting) || h.rec.Phase != "" {
+		t.Errorf("lock = %v with phase %q, want it stopped and no phase", err, h.rec.Phase)
 	}
 }
