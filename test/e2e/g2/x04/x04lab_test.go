@@ -685,7 +685,7 @@ func TestX04RowsHandover(t *testing.T) {
 			handover, _ := os.ReadFile(filepath.Join(out, "handover.json"))
 			claims, _ := os.ReadFile(filepath.Join(out, "claims.json"))
 			want := []string{"wait -n voip-ns2 --for=condition=Ready pod/relay-c", `"name": "relay-b"`, "x04 guard u-relay-c ec",
-				"/calls/c/script.json -a-ua ua-a -b-ua ua-b -run 2", " -rtp 4100\n", "sipcase c invite\n", "sleep 10\n", "sipcase c bye\n"}
+				"/calls/c/script.json -a-ua ua-a -b-ua ua-b -run 2", " -rtp 4100\n", "sipcase c invite\n", "sleep 20\n", "sipcase c bye\n"}
 			if tc.b {
 				want = append(want, "sipcase b bye\n")
 			}

@@ -318,7 +318,8 @@ relay_drain() {
 # Row 5: drain A.
 row_5() { relay_drain voip-ns1 relay-a "$a_claim"; }
 
-# Row 6: call b from ua-c to ua-d through B, until file bye-b.
+# Row 6: call b from ua-c to ua-d through B, until file bye-b. Calls a
+# and b then talk for 10 s.
 row_6() {
   local e
   e=$(epoch_of "${uids[relay-b]}") || fail "relay-b has no RelayEpoch"
@@ -327,6 +328,7 @@ row_6() {
     {"id": "bye", "action": "bye", "file": "/triggers/bye-b", "timeout": "30m"}]'
   try_await "$cap" call_done b invite || miss "call b-caller invite" "call b was not set up within $cap s"
   up=(b "${up[@]}")
+  sleep 10
 }
 
 # Row 7: ua-a holds call a.
@@ -379,10 +381,11 @@ identity() {
   done
 }
 
-# Row 9: ua-a resumes call a.
+# Row 9: ua-a resumes call a, which then talks for 10 s.
 row_9() {
   call_file a resume
   try_await "$cap" call_done a resume || miss "call a-caller resume" "call a was not resumed within $cap s"
+  sleep 10
 }
 
 # Row 10: ua-a ends call a.
@@ -454,7 +457,7 @@ row_18() {
 }
 
 # Row 19: call c from ua-a to ua-b through C on RTP port 4100, until file
-# bye-c. It lasts at least 10 s, as its audio is judged only while both
+# bye-c. It lasts at least 20 s, as its audio is judged only while both
 # UAs send for 5 s or more.
 row_19() {
   guard c "$c_claim" "$c_epoch"
@@ -462,7 +465,7 @@ row_19() {
     {"id": "bye", "action": "bye", "file": "/triggers/bye-c", "timeout": "30m"}]' -rtp 4100
   try_await "$cap" call_done c invite || miss "call c-caller invite" "call c was not set up within $cap s"
   up=(c "${up[@]}")
-  sleep 10
+  sleep 20
 }
 
 # Row 20: the calls still up end, c's then b's, the UAs' files and B's
