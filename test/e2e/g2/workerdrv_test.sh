@@ -216,6 +216,14 @@ fail() {
   echo "fail $*" >>"$T/calls"
   exit 1
 }
+if [[ -n ${FAKE_NO_CANDIDATE:-} ]]; then
+  worker=worker-a
+  step() { :; }
+  add_relay() { :; }
+  claim() { echo '{}'; }
+  candidate() { return 1; }
+  sleep() { SECONDS=$((SECONDS + 60)); }
+fi
 SH
 cat >"$T/root/hack/lab/lib.sh" <<'SH'
 a=10.0.0.11 b=10.0.0.12 kc=lab state=$T/state build=$T/state/builds/b1
@@ -310,7 +318,7 @@ node_log() {
 }
 k() { FAKE_VIA_K=1 kubectl --kubeconfig lab "$@"; }
 log() { echo "log $*" >>"$T/calls"; }
-g2_relay() { echo "g2_relay $*" >>"$T/calls"; }
+g2_relay() { echo "g2_relay $*" >>"$T/calls"; [[ $2 != "${FAKE_UNREADY:-}" ]]; }
 put() { echo "put $*" >>"$T/calls"; }
 wait_for() {
   for _ in 1 2 3 4 5 6 7 8 9 10; do
@@ -1175,6 +1183,16 @@ m03 FAKE_NGSEND_FAIL=offer-relay-2 || fail "m03 with a failed offer: exit $?"
 [[ $(jq -r .name "$T/out/ngsend-offer-relay-2.jsonl") == offer-relay-2 ]] || fail "m03 with a failed offer: ngsend's output not kept"
 jq -e '.["relay-1"].unsent == "" and .["relay-2"].unsent == "ngsend exited 1: no route"' "$T/out/offers.json" >/dev/null ||
   fail "m03 with a failed offer: $(cat "$T/out/offers.json")"
+# Without relay-2 Ready, or on kind without its candidate set, m03.sh
+# leaves only the objects of what it writes itself.
+for unready in FAKE_UNREADY=relay-2 "STAGE= FAKE_NO_CANDIDATE=1"; do
+  # shellcheck disable=SC2086 # two variables
+  if m03 $unready; then fail "m03 $unready: went on without relay-2"; fi
+  grep -qE 'relay-2 is not Ready|no candidate set of relay-2' "$T/calls" || fail "m03 $unready: $(cat "$T/calls")"
+  kept=$(cd "$T/out" && find . -name '*.json' -o -name 'ng*' -o -name 'procs-*' -o -name 'sockets-*' -o -name 'cmdline-*' | sort)
+  [[ $kept == $'./claim-relay-1.json\n./claim-relay-2.json\n./endpointownerships.json\n./relay-1.json\n./relay-2.json\n./relayepochs.json' ]] ||
+    fail "m03 $unready kept: $kept"
+done
 if m03 FAKE_NO_EPOCH2=1; then fail "m03: went on without relay-2's epoch"; fi
 grep -qx "log no block of relay-2 in the RelayEpochs" "$T/calls" || fail "m03 without relay-2's epoch: $(grep '^log' "$T/calls")"
 m03 || fail "m03: exit $?"
