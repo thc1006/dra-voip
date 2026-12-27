@@ -70,6 +70,14 @@ func TestExitStatus(t *testing.T) {
 	if code := run(t.Context(), args(failed, "-script", script), &strings.Builder{}); code != 1 {
 		t.Errorf("sipua with a step not met: exit status %d, want 1", code)
 	}
+	// steps.jsonl cannot take the line of the step that was not met.
+	full := t.TempDir()
+	if err := os.Symlink("/dev/full", filepath.Join(full, "steps.jsonl")); err != nil {
+		t.Fatal(err)
+	}
+	if code := run(t.Context(), args(full, "-script", script), &strings.Builder{}); code != 3 {
+		t.Errorf("sipua with a log that lacks a line: exit status %d, want 3", code)
+	}
 	// A UA without a script waits for a call until it is stopped.
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan int, 1)
@@ -87,7 +95,7 @@ func TestExitStatus(t *testing.T) {
 	if code := <-done; code != 0 {
 		t.Errorf("sipua stopped while it waits: exit status %d, want 0", code)
 	}
-	for dir, want := range map[string]string{failed: "1\n", stopped: "0\n"} {
+	for dir, want := range map[string]string{failed: "1\n", full: "3\n", stopped: "0\n"} {
 		for _, name := range []string{"sip.log", "steps.jsonl", "rtp-out.tsv", "rtp-in.tsv", "recv.wav"} {
 			if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
 				t.Error(err)

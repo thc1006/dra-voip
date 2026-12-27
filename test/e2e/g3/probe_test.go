@@ -95,6 +95,15 @@ func TestReadProbes(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, err: "probe 1: "},
+		{name: "a UA whose log lacks a line", edit: func(dir string) {
+			writeFile(t, filepath.Join(dir, "ua-d/out/exit-status"), "3\n")
+		}, err: "probe 1: "},
+		{name: "a UA with an empty exit-status", edit: func(dir string) {
+			writeFile(t, filepath.Join(dir, "ua-d/out/exit-status"), "")
+		}, err: "probe 1: "},
+		{name: "a UA with a step not met", edit: func(dir string) {
+			writeFile(t, filepath.Join(dir, "ua-d/out/exit-status"), "1\n")
+		}, want: []Probe{{Name: "1", Start: at(1), Passed: at(3), To: to}}},
 		{name: "a cut list", list: "1\t" + at(1).Format(time.RFC3339Nano) + "\n2\t" + at(2).Format(time.RFC3339Nano), err: "is not a name and a time",
 			want: []Probe{{Name: "1", Start: at(1), Passed: at(3), To: to}}},
 	} {
