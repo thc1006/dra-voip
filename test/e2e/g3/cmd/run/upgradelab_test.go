@@ -31,7 +31,7 @@ import (
 )
 
 // Kamailio's Pod is kN after N helms that succeeded, and kubectl logs -f of
-// it ends with it.
+// it ends with it. relay-4 takes the third of the last calls.
 const upgradeKubectl = `n() { echo >>"$LAB_STATE/$1"; wc -l <"$LAB_STATE/$1"; }
 k() { echo "k$(cat "$LAB_STATE/helms" 2>/dev/null | wc -l)"; }
 case "$*" in
@@ -39,6 +39,7 @@ case "$*" in
 *"get pods -n kamailio"*jsonpath*) echo kamailio-pod ;;
 *"get pods -n kamailio"*) echo '{"items": [{"metadata": {"uid": "'$(k)'"}, "status": {"containerStatuses": [{"name": "kamailio", "restartCount": 0, "containerID": "c1"}]}}]}' ;;
 *"get pod -n kamailio kamailio-pod"*) ;;
+*"logs -n voip-ns1 relay-4 -c relay"*) [ "$(n last)" -lt 3 ] || printf 'Confirmed peer address\n%.0s' 1 2 3 4 ;;
 *"logs -n voip-ns2 relay-2.2 -c relay"*) ;;
 *"logs -n voip-ns1 relay-1 -c relay"*) printf 'Confirmed peer address\n%.0s' $(seq $((4 * $(n media)))) ;;
 *"get controlterm kamailio-0 -o jsonpath"*) echo i1 ;;
@@ -46,6 +47,7 @@ case "$*" in
 *"name=dra-voip-node --field-selector spec.nodeName=worker-b -o name"*) echo pod/node-b ;;
 *"logs -n dra-voip-system pod/node-b --all-containers"*) echo "log at $(k)" ;;
 *setauthorities*) echo '{"items": [{"spec": {"claimUID": "u1", "candidate": true, "revision": 1}, "status": {"revision": 1, "readBack": "Matched", "incarnation": "i1"}}]}' ;;
+*"pod relay-4 -o json") echo '{"status": {"conditions": [{"type": "Ready", "status": "True"}]}}' ;;
 *resourceClaimStatuses*) echo claim ;;
 *"resourceclaim -o json claim"*) echo '{"metadata": {"name": "claim", "uid": "u1"}, "status": {"allocation": {}}}' ;;
 *"get -n voip-ns2 pod relay-2 -o json"*) echo '{"spec": {"nodeName": "worker-b"}}' ;;
@@ -128,7 +130,7 @@ func runUpgradeLab(t *testing.T, kubectl, fails string) upgradeRun {
 // upgradelab.sh upgrades the base's release to the stage's, upgrades it
 // back to the older chart and to the stage's again, each during a call whose
 // cluster and media flags it keeps, with the log of each Kamailio Pod that a
-// step replaced.
+// step replaced, and then calls until one goes through a relay of the new build.
 func TestUpgradeLabDriver(t *testing.T) {
 	t.Parallel()
 	for _, fails := range []string{"", "chart-base"} {
@@ -142,7 +144,7 @@ func TestUpgradeLabDriver(t *testing.T) {
 				" --set relay.image=localhost/dra-voip/voip-relay@sha256:new --set images.executor=localhost/dra-voip/voip-kamailio-executor@sha256:new"
 			want := []string{`"name":"relay-1"`, "kill --signal STOP kubelet", `"name":"relay-2"`, "/tmp/prepare -unprepare", "kill --signal CONT kubelet",
 				"dra-voip-crds -f " + r.stage + "/chart/crds/", "helm upgrade dra-voip " + r.stage + "/chart", upgrade, "helm upgrade dra-voip " + r.stage + "/chart-base --reset-values -f " + r.out + "/base-values.yaml", "dra-voip-crds -f " + r.stage + "/chart/crds/",
-				"helm upgrade dra-voip " + r.stage + "/chart ", upgrade}
+				"helm upgrade dra-voip " + r.stage + "/chart ", upgrade, `"name":"relay-4"`, "-out " + r.out + "/call-last-1 ", "-out " + r.out + "/call-last-3 "}
 			if !labfake.InOrder(r.calls, want) {
 				t.Errorf("the steps are not %q in order:\n%s", want, r.calls)
 			}
@@ -159,9 +161,11 @@ func TestUpgradeLabDriver(t *testing.T) {
 				"media-before/argv.txt":         "voip-ns1/relay-1 p1 e1 rtpengine --foreground\n",
 				"media-rollback/argv.txt":       "voip-ns1/relay-1 p1 e1 rtpengine --foreground\n",
 				"media-upgrade-2/argv.txt":      "voip-ns1/relay-1 p1 e1 rtpengine --foreground\n",
+				"media-relay-4/argv.txt":        "voip-ns1/relay-1 p1 e1 rtpengine --foreground\n",
 				"media-upgrade/offer-flags.txt": "k1 0 c1 -\nvalue: strict-source\n",
 				"node-before.log":               "log at k0\n",
 				"helm-upgrade-rc.txt":           "0\n",
+				"last-call":                     "last-3\n",
 				"kamailio-pods.txt":             pods,
 				"kamailio-pods/k0.log":          "log of k0\n",
 				"kamailio-pods/k1.log":          "log of k1\n",
@@ -186,8 +190,13 @@ func TestUpgradeLabDriver(t *testing.T) {
 func TestUpgradeLabDriverLate(t *testing.T) {
 	t.Parallel()
 	const (
-		setAgain = `*"get controlterm kamailio-0 -o jsonpath"*) echo i1 ;;`
-		sets     = `*setauthorities*) `
+		setAgain  = `*"get controlterm kamailio-0 -o jsonpath"*) echo i1 ;;`
+		ready     = `*"pod relay-4 -o json") echo '{"status": {"conditions": [{"type": "Ready", "status": "True"}]}}' ;;`
+		claim     = `*resourceClaimStatuses*) echo claim ;;`
+		called    = `[ "$(n last)" -lt 3 ]`
+		sets      = `*setauthorities*) `
+		noRelay4  = `*"pod relay-4 -o json") : >"$LAB_STATE/late"; echo '{}' ;;`
+		newClaim4 = `*"pod relay-4"*resourceClaimStatuses*) echo none ;;` + "\n"
 	)
 	for _, tc := range []struct {
 		name  string
@@ -196,8 +205,10 @@ func TestUpgradeLabDriverLate(t *testing.T) {
 		says  string
 	}{
 		{"set", []string{setAgain, `*"get controlterm kamailio-0 -o jsonpath"*) [ "$(k)" = k0 ] && echo i1 || echo i2 ;;`}, "set-upgrade\n", "did not set every relay again"},
-		{"no API server", []string{setAgain, `*"get controlterm kamailio-0 -o jsonpath"*) [ "$(k)" = k0 ] && echo i1 || { : >"$LAB_STATE/late"; echo i2; } ;;`,
-			sets, sets + `[ ! -e "$LAB_STATE/late" ] || exit 1; `}, "", "the API server does not answer"},
+		{"Ready", []string{ready, noRelay4}, "relay-4-ready\n", "relay-4 is not Ready"},
+		{"candidate", []string{claim, newClaim4 + claim}, "relay-4-candidate\n", "relay-4 is no candidate"},
+		{"calls", []string{called, `[ "$(n last)" -lt 99 ]`}, "relay-4-calls\n", "none of 20 calls went through relay-4"},
+		{"no API server", []string{ready, noRelay4, sets, sets + `[ ! -e "$LAB_STATE/late" ] || exit 1; `}, "", "the API server does not answer"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -209,6 +220,9 @@ func TestUpgradeLabDriverLate(t *testing.T) {
 			r := runUpgradeLab(t, strings.NewReplacer(tc.edits...).Replace(upgradeKubectl), "")
 			if got := r.file("late.txt"); r.err == nil || got != tc.late || !bytes.Contains(r.printed, []byte(tc.says)) {
 				t.Errorf("late.txt is %q, want %q; upgradelab.sh: %v, want %q\n%s", got, tc.late, r.err, tc.says, r.printed)
+			}
+			if got := r.file("last-call"); got != "" {
+				t.Errorf("last-call is %q, want none", got)
 			}
 			if got := r.file("kamailio-pods/k0.log"); got != "log of k0\n" {
 				t.Errorf("kamailio-pods/k0.log is %q", got)
@@ -322,4 +336,15 @@ func TestUpgradeLabDriverCanceled(t *testing.T) {
 	}
 	defer func() { _ = again.Close() }()
 	within("the lab lock", func() bool { return syscall.Flock(int(again.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) == nil })
+}
+
+// The first of the last calls that fails is the last one.
+func TestUpgradeLabDriverLastCallFails(t *testing.T) {
+	t.Parallel()
+	r, cmd, _ := upgradeLab(t, upgradeKubectl, "")
+	g0run := filepath.Join(r.stage, "bin", "g0run")
+	labfake.WriteFiles(t, map[string]string{g0run: "#!/bin/sh\ncase \"$*\" in *call-last-*) exit 1 ;; esac\n"})
+	if b, err := cmd.CombinedOutput(); err != nil || r.file("last-call") != "last-1\n" {
+		t.Errorf("last-call is %q, want last-1; upgradelab.sh: %v\n%s", r.file("last-call"), err, b)
+	}
 }
