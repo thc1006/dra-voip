@@ -49,7 +49,8 @@ func AddPlan(eos []v1alpha1.EndpointOwnership, name string) (plan.Output, error)
 
 // Judge judges the run in dir: its precondition and every check, as
 // Verdict combines them. A file it cannot read makes the run INVALID, but
-// a relay's journal only voids m04-journal and what needs its records.
+// a relay's journal only voids m04-journal and what needs its records. The
+// guard lines and 403 replies in Kamailio's log fail any run.
 func Judge(dir string) (Result, []string) {
 	r, err := Read(dir)
 	var after v1alpha1.EndpointOwnershipList
@@ -82,14 +83,18 @@ func Judge(dir string) (Result, []string) {
 		}
 	}
 	slices.Sort(calls)
+	guarded := Check{"m04-guards", guards(dir)}
+	setup := func(err error) (Result, []string) {
+		return Verdict(nil, []Check{guarded, {"setup", fmt.Errorf("%w: %w", err, ErrVoid)}})
+	}
 	if err := errors.Join(err, werr, serr, cerr, berr); err != nil {
-		return Invalid, []string{"setup: " + err.Error()}
+		return setup(err)
 	}
 	// The target is the block whose record gets block 2: block 1, or
 	// relay-2's in WorkerB.
 	target, terr := g2.BlockOf(r.Inventory, r.Holder)
 	if terr != nil {
-		return Invalid, []string{"setup: " + terr.Error()}
+		return setup(terr)
 	}
 	block2 := nextOf(after.Items, target.Name)
 	av, ok := r.Available(block2.Name)
@@ -115,6 +120,7 @@ func Judge(dir string) (Result, []string) {
 		return err
 	}
 	checks := []Check{
+		guarded,
 		{"m04-purpose", r.known()},
 		{"m04-journal", cut},
 		{"m04-witness", given(placed, Witness(watch, target.KamailioSetID, block2.KamailioSetID, r.Holder.Spec.ClaimUID, r.Holder.Spec.Epoch, r.Variant != WorkerB && up == nil))},
