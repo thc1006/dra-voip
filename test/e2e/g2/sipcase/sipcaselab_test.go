@@ -182,7 +182,7 @@ func TestSipcaseLab(t *testing.T) {
 			if strings.Contains(calls, "probe has the lock\n") {
 				t.Errorf("calls\n%s\nwant no probe with the lab lock", calls)
 			}
-			for vm, ip := range map[string]string{"ua-1": "10.78.0.21", "ua-2": "10.78.0.22"} {
+			for vm, ip := range map[string]string{"worker-a": "10.78.0.11", "ua-1": "10.78.0.21", "ua-2": "10.78.0.22"} {
 				file := "clock/probe-" + vm + ".txt"
 				b, err := os.ReadFile(filepath.Join(out, file))
 				if !strings.Contains(calls, "probe "+ip+" 9500 2000 OUT/"+file+"\n") || string(b) != "final\n" {

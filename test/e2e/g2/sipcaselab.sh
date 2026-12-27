@@ -78,11 +78,12 @@ relay_block
 [[ $kase != m13 ]] || node_put cp "$bin/ngquery" /tmp/ngquery
 sip_scripts
 
-# The judges allow for the UA VMs' clocks as far as these find them apart.
-# They must not hold the lab lock, the runner's fd 3, after a killed driver.
+# The judges allow for the clocks of the UAs' and the relay's VMs as far as
+# these find them apart. They must not hold the lab lock, the runner's fd 3,
+# after a killed driver.
 mkdir -p "$out/clock"
 at_exit probes_stop
-for vm in ua-1 ua-2; do
+for vm in worker-a ua-1 ua-2; do
   "$bin/probe" "$(node_ip "$vm")" 9500 2000 "$out/clock/probe-$vm.txt" 2>"$out/clock/probe-$vm.stderr" 3<&- &
   probes+=("$!")
 done
