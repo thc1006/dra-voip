@@ -38,7 +38,8 @@
 # build's. With bin/g0run in STAGE, g0run lab m01 -g2 places the call, as
 # a G0b smoke run, in place of path lab-call, or with G0RUN_VARIANT lab
 # variant with its words and -seed with the blocks' seed, as that item's
-# run; for X01 Kamailio forks the call to ua-b also to ua-d. OUT gets what
+# run; for X01 Kamailio forks the call to ua-b also to ua-d, and for N01
+# ua-a is behind a NAT on ua-1 and Kamailio adds its alias. OUT gets what
 # path judge reads, the other relay's journal as ng-RELAY.journal,
 # Kamailio's Pod after the call, verdict.txt and run.json, whose purpose
 # is G0RUN_VARIANT's, or check, and which for M20 has the relay of each try
@@ -171,8 +172,10 @@ jq -n --arg seed "$seed" --arg commit "$(cat "$stage/commit")" --arg purpose "$p
 # and the call's R-URI gets an entry in its htable fork, read back here.
 fork=()
 [[ " ${G0RUN_VARIANT:-} " != *" -case X01 "* ]] || fork=(--set kamailio.fork=true)
+nat=()
+[[ " ${G0RUN_VARIANT:-} " != *" -case N01 "* ]] || nat=(--set kamailio.natAlias=true)
 # shellcheck disable=SC2153 # images.env sets NODE
-g2_chart "$NODE" "${fork[@]}"
+g2_chart "$NODE" "${fork[@]}" "${nat[@]}"
 g2_kamailio
 if ((${#fork[@]})); then
   kam=(k exec -n kamailio deploy/kamailio -c kamailio -- kamcmd)
