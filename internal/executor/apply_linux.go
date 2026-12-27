@@ -115,7 +115,7 @@ func (e *Executor) apply(ctx context.Context, id int32) error {
 	if s.Candidate && (old.Pending || !old.Candidate || prev.ClaimUID != s.ClaimUID || prev.Epoch != s.Epoch) {
 		err := e.registrable(ctx, s)
 		if err == nil {
-			err = e.enable(ctx, s)
+			err = e.enable(ctx, s, r.Incarnation)
 		}
 		if err != nil {
 			err = fmt.Errorf("set %d: %w candidate: %w", id, errRefused, err)
@@ -222,22 +222,37 @@ func (e *Executor) registrable(ctx context.Context, s v1alpha1.SetAuthoritySpec)
 
 // enable enables the member of set s in Kamailio, which pings it first,
 // and checks that rtpengine.show lists it active, in no set but the one
-// Apply found it in. A retired set stays disabled.
-func (e *Executor) enable(ctx context.Context, s v1alpha1.SetAuthoritySpec) error {
+// Apply found it in. A member that did not become active, and still is
+// not, waits for its next try as in Reenable. A retired set stays disabled.
+func (e *Executor) enable(ctx context.Context, s v1alpha1.SetAuthoritySpec, incarnation string) error {
 	if s.Disabled || !s.Available {
 		return errors.New("the set is retired or not available")
 	}
-	if _, err := e.ctl.Call(ctx, "rtpengine.enable", s.Member, 1); err != nil {
-		return err
+	if time.Now().Before(e.retryOf(s, incarnation).at) {
+		if err := e.active(ctx, s); err != nil {
+			return fmt.Errorf("not tried again yet: %w", err)
+		}
 	}
-	nodes, err := e.ctl.Call(ctx, "rtpengine.show", s.Member)
+	_, err := e.ctl.Call(ctx, "rtpengine.enable", s.Member, 1)
+	e.putOff(s, incarnation)
 	if err != nil {
 		return err
 	}
-	if len(nodes) != 1 || member(nodes[0], "active").Int != 1 {
-		return fmt.Errorf("rtpengine.show %s lists %+v, want it active in set %d alone", s.Member, nodes, s.SetID)
+	if err := e.active(ctx, s); err != nil {
+		return err
 	}
+	delete(e.retries, Row{SetID: s.SetID, URL: s.Member})
 	return nil
+}
+
+// active checks that rtpengine.show lists the member of s active, in one
+// set alone.
+func (e *Executor) active(ctx context.Context, s v1alpha1.SetAuthoritySpec) error {
+	nodes, err := e.ctl.Call(ctx, "rtpengine.show", s.Member)
+	if err == nil && (len(nodes) != 1 || member(nodes[0], "active").Int != 1) {
+		err = fmt.Errorf("rtpengine.show %s lists %+v, want it active in set %d alone", s.Member, nodes, s.SetID)
+	}
+	return err
 }
 
 var (

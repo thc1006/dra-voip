@@ -306,3 +306,151 @@ func TestReenableDisablesClosed(t *testing.T) {
 		t.Errorf("Reenable while closed: %v, writes %q, Events %q; want %q alone", err, ctl.writes(), api.warnings, disable7)
 	}
 }
+
+// keepInactive keeps the member of set 7 inactive. It returns a function
+// that runs a tick each second up to end and gives the seconds at which the
+// member was tried.
+func keepInactive(t *testing.T, e *Executor, ctl *fakeCtl) (tries func(end time.Duration) []int) {
+	const url = "udp:10.0.0.1:2223"
+	ctl.down = map[string]bool{url: true}
+	start := time.Now()
+	var at []int
+	onCall(ctl, enable7, func() {
+		at = append(at, int(time.Since(start)/time.Second))
+		if ctl.down[url] {
+			time.Sleep(time.Second)
+		}
+	})
+	return func(end time.Duration) []int {
+		at = nil
+		for time.Since(start) < end {
+			_ = e.reconcile(t.Context())
+			time.Sleep(time.Second)
+		}
+		return at
+	}
+}
+
+// The wait before a candidate's member is enabled again doubles up to
+// 60 s, with or without an earlier applied revision and when the RPC
+// itself fails, and the set becomes a candidate at the first try that
+// makes the member active.
+func TestApplyEnableWaits(t *testing.T) {
+	const url = "udp:10.0.0.1:2223"
+	for _, c := range []struct{ applied, rpcFails bool }{{}, {applied: true}, {rpcFails: true}} {
+		synctest.Test(t, func(t *testing.T) {
+			e, ctl, api := applier(t)
+			if c.applied {
+				if err := e.reconcile(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			api.set.Spec.Revision, api.set.Spec.Candidate = 5, true
+			tries := keepInactive(t, e, ctl)
+			if c.rpcFails {
+				ctl.idle[url], ctl.fail["rtpengine.enable"] = true, errors.New("ctl: i/o timeout")
+			}
+			if at, want := tries(100*time.Second), []int{0, 6, 17, 38, 79}; !slices.Equal(at, want) {
+				t.Errorf("%+v: tried at %v s, want %v", c, at, want)
+			}
+			delete(ctl.down, url)
+			delete(ctl.fail, "rtpengine.enable")
+			if at, want := tries(200*time.Second), []int{140}; !slices.Equal(at, want) || ctl.tables["cand"]["sets"] != "7" {
+				t.Errorf("%+v: an active member was tried at %v s, want %v, and cand sets is %q", c, at, want, ctl.tables["cand"]["sets"])
+			}
+		})
+	}
+}
+
+// Apply does not wait for a member that Reenable has made active.
+func TestApplyActiveDoesNotWait(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e, ctl, api := applier(t)
+		api.set.Spec.Candidate = true
+		// The write of the key fails and Kamailio disables the member for a while.
+		onCall(ctl, "htable.sets cand 7", func() {
+			ctl.idle["udp:10.0.0.1:2223"], ctl.fail["htable.sets"] = true, errors.New("ctl: i/o timeout")
+		})
+		_ = e.reconcile(t.Context())
+		ctl.hook = nil
+		delete(ctl.fail, "htable.sets")
+		if ctl.idle["udp:10.0.0.1:2223"] {
+			t.Fatal("Reenable did not enable the member")
+		}
+		if err := e.Apply(t.Context(), 7); err != nil || ctl.tables["cand"]["sets"] != "7" {
+			t.Errorf("Apply: %v, cand sets %q; want set 7 a candidate", err, ctl.tables["cand"]["sets"])
+		}
+	})
+}
+
+// Another revision of the set and another incarnation of Kamailio end the
+// wait. A restarted Kamailio loads the member disabled, so Apply enables it
+// first for the set and then for the candidate, and the wait starts at 5 s.
+func TestApplyEnableWaitEnds(t *testing.T) {
+	const url = "udp:10.0.0.1:2223"
+	for name, c := range map[string]struct {
+		change func(*fakeCtl, *fakeAPI)
+		want   []int
+	}{
+		"SetAuthority": {func(ctl *fakeCtl, api *fakeAPI) {
+			delete(ctl.down, url)
+			api.set.Spec.Revision++
+		}, []int{56}},
+		"relay": {func(ctl *fakeCtl, api *fakeAPI) {
+			delete(ctl.down, url)
+			api.set.Spec.Revision, api.set.Spec.ClaimUID, api.epochs[0].Spec.ClaimUID = 6, "claim-2", "claim-2"
+		}, []int{56}},
+		"Kamailio": {func(ctl *fakeCtl, _ *fakeAPI) {
+			hook, down := ctl.hook, ctl.down
+			restart(ctl)
+			ctl.hook, ctl.down = hook, down
+		}, []int{56, 57, 63}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				e, ctl, api := applier(t)
+				api.set.Spec.Revision, api.set.Spec.Candidate = 5, true
+				tries := keepInactive(t, e, ctl)
+				tries(56 * time.Second)
+				c.change(ctl, api)
+				at := tries(58 * time.Second)
+				delete(ctl.down, url)
+				if at = append(at, tries(70*time.Second)...); !slices.Equal(at, c.want) || ctl.tables["cand"]["sets"] != "7" {
+					t.Errorf("tried at %v s, cand sets %q; want tries at %v s and the set a candidate", at, ctl.tables["cand"]["sets"], c.want)
+				}
+			})
+		})
+	}
+}
+
+// The wait delays neither the end of the set's availability nor the close
+// of Kamailio to new calls.
+func TestApplyEnableWaitDelaysNoStop(t *testing.T) {
+	for name, stop := range map[string]func(*testing.T, *Executor, *fakeAPI){
+		"not available": func(_ *testing.T, _ *Executor, api *fakeAPI) {
+			api.set.Spec.Revision, api.set.Spec.Available, api.set.Spec.Candidate = 6, false, false
+		},
+		"record lost": func(t *testing.T, e *Executor, _ *fakeAPI) { lose(t, e) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				e, ctl, api := applier(t)
+				api.set.Spec.Revision, api.set.Spec.Candidate = 5, true
+				tries := keepInactive(t, e, ctl)
+				tries(56 * time.Second)
+				stop(t, e, api)
+				now := time.Now()
+				_ = e.reconcile(t.Context())
+				if d := time.Since(now); d != 0 {
+					t.Errorf("the tick took %v", d)
+				}
+				if name == "not available" && !slices.Contains(ctl.writes(), disable7) {
+					t.Errorf("writes %q, want %q", ctl.writes(), disable7)
+				}
+				if name == "record lost" && ctl.shv["auth_ready"] != 0 {
+					t.Error("Kamailio is still open to new calls")
+				}
+			})
+		})
+	}
+}
