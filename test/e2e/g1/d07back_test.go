@@ -37,6 +37,7 @@ case "$*" in
   echo '{"type":"ADDED","object":{"kind":"Node","metadata":{"name":"w"},"status":{"conditions":[{"type":"Ready","status":"True"}]}}}'
   exec sleep 1000 ;;
 *patch*) date +%s >patched ;;
+*rollout*) touch settled ;;
 *daemonset*) echo '{"spec":{"template":{"spec":{"containers":[{"image":"i"}]}}}}' ;;
 *pods*)
   at=$(cat patched)
@@ -65,7 +66,10 @@ func TestNodeBackLate(t *testing.T) {
 			if d := time.Since(start); d > time.Minute {
 				t.Errorf("nodeBack took %s to see a container that had started", d)
 			}
-			v := VariantRun{Observations: JudgeRecovery(r)}
+			if _, err := os.Stat(filepath.Join(dir, "settled")); err != nil {
+				t.Error("nodeBack did not wait for the roll-out")
+			}
+			v := VariantRun{Observations: JudgeRecovery(r, Exit{})}
 			if v.Judge(); v.Verdict.Value != "FAIL" {
 				t.Errorf("started %s after it was let back: %s %q, want FAIL", r.Return.Started.Sub(r.Return.Back), v.Verdict.Value, v.Verdict.Reasons)
 			}

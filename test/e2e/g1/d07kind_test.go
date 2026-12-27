@@ -116,15 +116,6 @@ func (k *caseRun) d07(variant string) []Observation {
 	back := time.Now()
 	r.Return = k.nodeBack(worker)
 	kind.WaitFor(120*time.Second, func() bool { r.Quarantines = k.quarantines(); return len(r.Quarantines) >= len(r.Blocks) })
-	exitFile := filepath.Join(k.dir, "watches", "slices-exit.json")
-	xw, err := k.c.Watch(exitFile, "resourceslices", "--field-selector", "spec.nodeName="+worker)
-	if err != nil {
-		k.t.Fatal(err)
-	}
-	r.Whole = sw.Stop()
-	if r.Slices, err = kind.Objects[resourceapi.ResourceSlice](file); err != nil {
-		k.t.Fatal(err)
-	}
 	r.Conflicts[1] = len(k.record(worker).Status.Conflicts)
 	// kubelet reports the kill after dra-voip-node made the BlockQuarantine.
 	wait := time.Duration(0)
@@ -141,9 +132,18 @@ func (k *caseRun) d07(variant string) []Observation {
 	})
 	k.snapshot("3-back")
 	r.Record = k.logsAs("back-")[worker]
-	obs := JudgeRecovery(r)
+	var obs []Observation
 	if variant == "corrupt" {
 		obs = append(obs, RecoveryEvidence(k.archived(worker, corrupted, string(rl.Claim.UID))))
+	}
+	exitFile := filepath.Join(k.dir, "watches", "slices-exit.json")
+	xw, err := k.c.Watch(exitFile, "resourceslices", "--field-selector", "spec.nodeName="+worker)
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	r.Whole = sw.Stop()
+	if r.Slices, err = kind.Objects[resourceapi.ResourceSlice](file); err != nil {
+		k.t.Fatal(err)
 	}
 	if _, err := k.c.Kubectl("delete", "-n", "voip-ns1", "pod/relay-1", "--wait=false"); err != nil {
 		k.t.Fatal(err)
@@ -172,7 +172,7 @@ func (k *caseRun) d07(variant string) []Observation {
 		o.Journal = k.kubeletJournal(worker, o.End)
 		obs = append(obs, UnprepareAfterCorrupt(o))
 	}
-	return append(obs, TransferExit(x))
+	return append(JudgeRecovery(r, x), append(obs, TransferExit(x))...)
 }
 
 // verify runs dra-voip-node state verify, built from this tree, on the
@@ -496,7 +496,17 @@ func (k *caseRun) nodeAway(node string, away bool) bool {
 		return true
 	}
 	_, gone := kind.WaitFor(120*time.Second, func() bool { return len(k.nodePods(node)) == 0 })
+	k.settle()
 	return gone
+}
+
+// settle waits for the roll-out, as a change of the DaemonSet replaces the
+// other worker's Pod too: one read before its first line has an empty log,
+// which reads as lost.
+func (k *caseRun) settle() {
+	if err := k.rolledOut(); err != nil {
+		k.t.Log(err)
+	}
 }
 
 // nodeBack lets dra-voip-node back on node and returns what was seen of
@@ -531,6 +541,7 @@ func (k *caseRun) nodeBack(node string) *Return {
 		k.t.Fatal(err)
 	}
 	k.save("node-back", "harness-log", "node-back.json", b)
+	k.settle()
 	return r
 }
 
