@@ -48,7 +48,8 @@ node_logs() { kubectl logs all >/dev/null; }
 // d14Kubectl has dra-voip-node on w unless it was patched off. With
 // FAKE_NOT_BACK its container waits from the second time it is let back
 // on. The calls of logs that FAKE_LOG_FAIL numbers fail after a line, or
-// after nothing with FAKE_LOG_NONE.
+// after nothing with FAKE_LOG_NONE. A get of the slices returns version
+// FAKE_VERSION, 1 by default.
 const d14Kubectl = `#!/bin/bash
 nth() { echo >>"$FAKE/$1"; wc -l <"$FAKE/$1"; }
 case "$*" in
@@ -60,7 +61,8 @@ case "$*" in
   if [[ -e $FAKE/off ]]; then echo '{"items":[]}'; else
     echo '{"items":[{"metadata":{"name":"node-a"},"spec":{"containers":[{"image":"i"}]},"status":{"containerStatuses":[{"state":{"'$state'":{}}}]}}]}'
   fi ;;
-*--watch*) echo '{}'; exec sleep 30 ;;
+*--watch*) echo '{"type":"ADDED","object":{"metadata":{"uid":"u","resourceVersion":"1"}}}'; exec sleep 30 ;;
+*"get resourceslices --field-selector spec.nodeName=w -o json --request-timeout=10s"*) echo '{"items":[{"metadata":{"uid":"u","resourceVersion":"'"${FAKE_VERSION:-1}"'"}}]}' ;;
 *"get endpointownerships"*) echo '{"items":[{"spec":{"owners":[{"nodeName":"w"}],"blocks":[{"name":"b1"}]}}]}' ;;
 *"pod relay-1 -o json"*) echo '{"status":{"phase":"Failed"}}' ;;
 logs*) [[ -n ${FAKE_LOG_NONE:-} ]] || echo line; [[ " ${FAKE_LOG_FAIL:-} " != *" $(nth logs) "* ]] ;;
@@ -75,13 +77,19 @@ func TestD14Driver(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	watchlib, err := os.ReadFile("watchlib.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		name     string
 		env      []string
 		log      string // which of node-after.log and its part there is
 		back, ok bool
+		behind   bool // the watch lacks the slice's last version
 	}{
 		{name: "back", log: "node-after.log", back: true, ok: true},
+		{name: "back, the watch behind", env: []string{"FAKE_VERSION=2"}, log: "node-after.log", back: true, ok: true, behind: true},
 		{name: "back, its log cut", env: []string{"FAKE_LOG_FAIL=1"}, log: "node-after.log.part", back: true},
 		{name: "back, no log", env: []string{"FAKE_LOG_FAIL=1", "FAKE_LOG_NONE=1"}, log: "node-after.log.part", back: true},
 		{name: "back, the nodes' logs cut", env: []string{"FAKE_LOG_FAIL=2"}, log: "node-after.log", back: true},
@@ -97,7 +105,7 @@ func TestD14Driver(t *testing.T) {
 				}
 			}
 			d14 := filepath.Join(root, "test/e2e/g3/d14.sh")
-			labfake.WriteFiles(t, map[string]string{d14: string(driver), filepath.Join(root, "hack/demo/demo.sh"): d14Demo, filepath.Join(root, "bin/kubectl"): d14Kubectl})
+			labfake.WriteFiles(t, map[string]string{d14: string(driver), filepath.Join(root, "hack/demo/demo.sh"): d14Demo, filepath.Join(root, "bin/kubectl"): d14Kubectl, filepath.Join(root, "test/e2e/g3/watchlib.sh"): string(watchlib)})
 			cmd := exec.Command(d14, out)
 			cmd.Env = append(append(os.Environ(), "FAKE="+fake, "PATH="+filepath.Join(root, "bin")+string(os.PathListSeparator)+os.Getenv("PATH")), tc.env...)
 			b, err := cmd.CombinedOutput()
@@ -118,6 +126,9 @@ func TestD14Driver(t *testing.T) {
 			}
 			if _, err := os.Stat(filepath.Join(out, "eo-after.json")); err != nil {
 				t.Error(err)
+			}
+			if _, err := os.Stat(filepath.Join(out, "watch-whole")); (err == nil) == tc.behind {
+				t.Errorf("watch-whole: %v, want it there %t", err, !tc.behind)
 			}
 			if b, err := os.ReadFile(filepath.Join(out, "variant")); err != nil || string(b) != "before-grant\n" {
 				t.Errorf("variant holds %q, %v; want before-grant", b, err)
