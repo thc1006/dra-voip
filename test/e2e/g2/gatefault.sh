@@ -46,8 +46,11 @@
 # NG11 with GATEFAULT_VARIANT delete-delay: no fault. R is drained 2 s
 # after Kamailio deleted X, whose session RTPengine then keeps for 30 s.
 # With early, X is a call of sipcase that ua-b never answers and ua-a
-# cancels after 25 s, and R is drained 5 s after X's offer. dialogs.log
-# samples Kamailio's dialogs from before X to R's end.
+# cancels after 25 s, and R is drained 5 s after X's offer. With
+# tombstone, the reply to X's offer comes too late, X moves to relay-2,
+# and the gate's own delete of X and Kamailio's are held until 1 s after
+# R's admission closed. dialogs.log samples Kamailio's dialogs from before
+# X to R's end.
 #
 # M17 with GATEFAULT_VARIANT before-child: faults.json goes into R's
 # journal directory as soon as Prepare made it, so R waits at
@@ -80,8 +83,8 @@ if [[ $case_id == M17 && ${GATEFAULT_VARIANT:-} == before-child ]]; then
   judged=M17/before-child bc=1
 fi
 if [[ $case_id == NG11 ]]; then
-  [[ ${GATEFAULT_VARIANT:-} == @(delete-delay|early) ]] || {
-    echo "gatefault.sh: NG11 needs GATEFAULT_VARIANT delete-delay or early" >&2
+  [[ ${GATEFAULT_VARIANT:-} == @(delete-delay|early|tombstone) ]] || {
+    echo "gatefault.sh: NG11 needs GATEFAULT_VARIANT delete-delay, early or tombstone" >&2
     exit 2
   }
   [[ $arm != 0 ]] || {
@@ -359,17 +362,27 @@ dialogs_stop() {
   wait "$dialogs_pid" || true
 }
 
-# ng11_drain drains R 5 s after X's offer in the early variant, else 2 s
-# after the delete of X reached its gate.
+# ng11_drain drains R 5 s after X's offer in the early variant, 3 s after
+# Kamailio's delete of X was held in the tombstone variant, else 2 s after
+# that delete reached R's gate. In the tombstone variant it releases both
+# deletes 1 s after admission closed: Kamailio answers no dlg.list while it
+# pings a held gate.
 ng11_drain() {
   kc get -n "$ns" pod "$r_pod" -o json >"$out/relay-pod.json"
-  if [[ $GATEFAULT_VARIANT == early ]]; then
-    sleep 5
-  else
+  case $GATEFAULT_VARIANT in
+  early) sleep 5 ;;
+  tombstone) sleep 3 ;;
+  *)
     await 60 "the delete of call X at R's gate" grep -q '7:command6:delete' "$out/gate-live.txt"
     sleep 2
-  fi
+    ;;
+  esac
   r_drain
+  [[ $GATEFAULT_VARIANT == tombstone ]] || return 0
+  await 30 "the close of R's admission" grep -q 'msg="admission closed"' "$out/relay-R.log"
+  sleep 1
+  # The gate may act before date returns, so the time comes first.
+  r_sh 'r=$(date +%s%N) && touch $d/release-gate-own-delete-held $d/release-gate-request-read && echo "$r released deletes"' >"$out/hold.log"
 }
 
 # kind_r builds the faults image, sets relay.image to it, drains relay-1
@@ -491,7 +504,7 @@ r_left() {
 run_case() {
   r_files
   [[ $case_id != M10 ]] || m10_a
-  [[ -z $case_id || $case_id == NG11 || $arm == 0 || -n $bc ]] || r_arm
+  [[ -z $case_id || $judged == NG11/@(delete-delay|early) || $arm == 0 || -n $bc ]] || r_arm
 
   case $case_id in
   M10)
