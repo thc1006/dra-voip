@@ -92,8 +92,9 @@ func (it *Item) behindNAT() bool { return it != nil && it.CaseID == "N01" }
 // VM on the G2 path, the injector in the injection point, the address
 // relay-1 advertises if not its own, and whether
 // the injector marks the bridge capture before and after the call, the
-// taps of a robustness run's netem, and the NAT the caller is behind, with
-// the caller at its address inside.
+// taps of a robustness run's netem, the NAT the caller is behind, with the
+// caller at its address inside, and whether both UAs require session
+// timers.
 type setup struct {
 	kamailio  kamailiocfg.Variant
 	mix       *playfile.Mix
@@ -110,6 +111,7 @@ type setup struct {
 	netem     []netemTap
 	nat       *nat.NAT
 	inner     topology.UA
+	timers    bool
 }
 
 // relayArgs is relay r's command line on t in a run of su: relay-1 puts
@@ -194,6 +196,8 @@ func itemSetup(it *Item, t topology.Topology, c g0a.Call) (setup, error) {
 	case it.CaseID == "N01" && it.Variant == string(nat.Preserve):
 		n, inner, err := nat.Behind(t, c.Caller, nat.Preserve)
 		return setup{nat: &n, inner: inner}, err
+	case it.CaseID == "M15-P2" && it.Variant == "update":
+		return setup{timers: true, duration: timerCall}, nil
 	case it.CaseID == "M20" && it.Variant == "wrong-advertised-ip":
 		// No RTP reaches the bridge: the marks show the capture ran.
 		return setup{advertise: g0a.WrongAdvertisedIP, marks: true, tool: "injector"}, nil
@@ -382,6 +386,10 @@ func callArgs(t topology.Topology, it *Item, c g0a.Call, su setup) (map[string][
 // start and after an empty buffer, and never discard a frame.
 var jbArgs = []string{"--jb-init=40", "--jb-min-pre=40", "--jb-discard=0"}
 
+// timerCall is how long M15-P2's call lasts, more than the 10 minutes it
+// needs. pjsua refreshes every 45 s, so it ends between two refreshes.
+const timerCall = 11 * time.Minute
+
 // uaArgs returns pjsua's argv of the caller and the callee of call c on t
 // with setup su.
 func uaArgs(t topology.Topology, c g0a.Call, su setup) (caller, callee []string, err error) {
@@ -397,6 +405,9 @@ func uaArgs(t topology.Topology, c g0a.Call, su setup) (caller, callee []string,
 	callee = append(callee, jbArgs...)
 	if su.noAutoRec {
 		callee = slices.DeleteFunc(callee, func(a string) bool { return a == "--auto-rec" })
+	}
+	if su.timers {
+		caller, callee = g0a.TimerArgs(caller), g0a.TimerArgs(callee)
 	}
 	return caller, callee, nil
 }

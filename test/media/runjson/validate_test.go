@@ -492,6 +492,7 @@ func TestG0Items(t *testing.T) {
 		{"T2 in g0b", func(r *Run) { r.CaseID, r.Variant, r.Outcome.Declared = "T2", "", "condition" }, "environment", "g0b"},
 		{"T9 in g0b", func(r *Run) { r.CaseID, r.Variant, r.Outcome.Declared = "T9", "", "fail" }, "environment", "g0b"},
 		{"N01 in g0b", func(r *Run) { r.CaseID, r.Variant, r.Outcome.Declared = "N01", "preserve", "pass" }, "environment", "N01 does not run in g0b"},
+		{"M15-P2 without variant", func(r *Run) { r.CaseID, r.Variant, r.Outcome.Declared = "M15-P2", "", "pass" }, "variant", "update"},
 		{"X01 without variant", func(r *Run) { r.CaseID, r.Variant, r.Outcome.Declared = "X01", "", "pass" }, "variant", "first, second"},
 	})
 	r := fixture(t, "g0a-baseline")

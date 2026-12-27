@@ -135,10 +135,18 @@ var labTable = []Item{
 	{CaseID: "N01", Variant: "preserve", Envs: []runjson.Environment{"g0b"}, Declared: "pass"},
 }
 
+// timerTable holds G4's session timer item M15-P2: a long call in the lab
+// whose UAs refresh the session, in variant update by UPDATE. It is no
+// part of the G0 baseline.
+var timerTable = []Item{
+	{CaseID: "M15-P2", Variant: "update", Envs: []runjson.Environment{"g0b"}, Declared: "pass"},
+}
+
 // Find returns the item of caseID and variant that runs in env: one of
-// Items(env), a NAT item, a fork item or N01's lab item.
+// Items(env), a NAT item, a fork item, N01's lab item or a session timer
+// item.
 func Find(env runjson.Environment, caseID, variant string) (Item, bool) {
-	items := slices.Concat(Items(env), natTable, forkTable, labTable)
+	items := slices.Concat(Items(env), natTable, forkTable, labTable, timerTable)
 	i := slices.IndexFunc(items, func(it Item) bool {
 		return it.CaseID == caseID && it.Variant == variant && (it.Envs == nil || slices.Contains(it.Envs, env))
 	})
