@@ -43,6 +43,22 @@ func readJSON(file string, v any) error {
 	return nil
 }
 
+// readList decodes the list that kubectl get -o json left in the file into
+// v. Without a list and its items, as in {} or a Status, it is an error.
+func readList(file string, v any) error {
+	var l struct {
+		Kind  string
+		Items []json.RawMessage
+	}
+	if err := readJSON(file, &l); err != nil {
+		return err
+	}
+	if !strings.HasSuffix(l.Kind, "List") || l.Items == nil {
+		return fmt.Errorf("%s has no list, but kind %q", file, l.Kind)
+	}
+	return readJSON(file, v)
+}
+
 // readReturn reads what nodes_watch and nodes_unwatch left in dir of node,
 // or nil if they did not run. pod says whether the component that was to
 // come back has a Pod there. A watch that cannot be read did not run
