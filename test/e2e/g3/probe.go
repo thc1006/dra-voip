@@ -36,20 +36,25 @@ const probeCaller, probeCallee = "ua-c", "ua-d"
 // for the call to pass: one second of 20 ms frames.
 const probeFrames = 50
 
+// maxSkew is how far the clocks of two hosts may be apart.
+const maxSkew = 100 * time.Millisecond
+
 // Probe is a short call that a run placed while a relay was added. Passed
 // is when both UAs had begun to hear each other, zero for a call that did
 // not pass, and To is where the caller and the callee sent their media.
+// Unread is a call that could not be judged, with only its Name and Start.
 type Probe struct {
 	Name   string            `json:"name"`
 	Start  time.Time         `json:"start"`
 	Passed time.Time         `json:"passed,omitzero"`
-	To     [2]netip.AddrPort `json:"to"`
+	To     [2]netip.AddrPort `json:"to,omitzero"`
+	Unread bool              `json:"unread,omitempty"`
 }
 
 // ReadProbes returns the calls that dir/probes.tsv lists by name and
 // start, in its order, each judged from what its UAs wrote in
-// dir/probes/NAME. The error names each call whose evidence is not whole;
-// those are left out.
+// dir/probes/NAME. The error names each call that could not be judged. A
+// list without a call is an error too.
 func ReadProbes(dir string) ([]Probe, error) {
 	file := filepath.Join(dir, "probes.tsv")
 	b, err := os.ReadFile(file)
@@ -67,12 +72,18 @@ func ReadProbes(dir string) ([]Probe, error) {
 			continue
 		}
 		p, err := readProbe(filepath.Join(dir, "probes", name))
+		if err == nil && !p.Passed.IsZero() && p.Passed.Before(at.Add(-maxSkew)) {
+			err = fmt.Errorf("it passed at %s, before it was placed", p.Passed.Format(time.RFC3339Nano))
+		}
 		if err != nil {
+			p = Probe{Unread: true}
 			errs = append(errs, fmt.Errorf("probe %s: %w", name, err))
-			continue
 		}
 		p.Name, p.Start = name, at
 		ps = append(ps, p)
+	}
+	if len(ps) == 0 {
+		errs = append(errs, fmt.Errorf("%s lists no call", file))
 	}
 	return ps, errors.Join(errs...)
 }
@@ -107,6 +118,9 @@ func readProbe(dir string) (Probe, error) {
 			return Probe{}, err
 		}
 	}
+	if err := errors.Join(clocks(out[0], in[1]), clocks(out[1], in[0])); err != nil {
+		return Probe{}, err
+	}
 	var p Probe
 	atCallee, atCaller := matched(out[0], in[1]), matched(out[1], in[0])
 	if len(atCallee) >= probeFrames && len(atCaller) >= probeFrames {
@@ -121,6 +135,14 @@ func readProbe(dir string) (Probe, error) {
 		}
 	}
 	return p, nil
+}
+
+// clocks fails when a packet of out arrived before it was sent.
+func clocks(out, in []sip.Packet) error {
+	if err := sip.Transit(out, in, time.Hour, maxSkew); err != nil && !errors.Is(err, sip.ErrUnpaired) {
+		return fmt.Errorf("the UAs' clocks do not agree: %w", err)
+	}
+	return nil
 }
 
 // matched returns the packets of in that are of out, each once.
@@ -169,7 +191,18 @@ func CallGaps(dir string, since time.Time) ([]Gap, error) {
 	}
 	errs := []error{err}
 	var gs []Gap
-	for _, way := range [][2]string{{"ua-a", "ua-b"}, {"ua-b", "ua-a"}} {
+	ways := [][2]string{{"ua-a", "ua-b"}, {"ua-b", "ua-a"}}
+	for _, way := range ways {
+		sent, serr := readUA(dir, way[0], "rtp-out.tsv")
+		got, gerr := readUA(dir, way[1], "rtp-in.tsv")
+		if errors.Join(serr, gerr) != nil {
+			continue // named below
+		}
+		if err := clocks(sent, got); err != nil {
+			return nil, fmt.Errorf("%s: %w", dir, err)
+		}
+	}
+	for _, way := range ways {
 		sent, serr := readUA(dir, way[0], "rtp-out.tsv")
 		got, gerr := readUA(dir, way[1], "rtp-in.tsv")
 		err := errors.Join(serr, gerr)
@@ -228,6 +261,9 @@ func ParseMedia(s string) (Media, error) {
 	if err := errors.Join(err, eerr); err != nil {
 		return Media{}, fmt.Errorf("%q is not IP:START-END: %w", s, err)
 	}
+	if uint64(from.Port()) > end {
+		return Media{}, fmt.Errorf("%q: the range ends before it starts", s)
+	}
 	return Media{IP: from.Addr(), Start: from.Port(), End: uint16(end)}, nil
 }
 
@@ -238,10 +274,17 @@ func (m Media) has(a netip.AddrPort) bool {
 
 // AddProbes sets e's Probe, the first of ps to pass that began after the
 // request, and e's First, the first of those whose media went both ways
-// through m, the added relay's.
+// through m, the added relay's. A call that could not be judged may have
+// been the first, so what was not found before it stays zero.
 func (e *Expansion) AddProbes(ps []Probe, m Media) {
 	for _, p := range ps {
-		if e.Accepted.IsZero() || p.Start.Before(e.Accepted) || p.Passed.IsZero() {
+		if e.Accepted.IsZero() || p.Start.Before(e.Accepted) {
+			continue
+		}
+		if p.Unread {
+			return
+		}
+		if p.Passed.IsZero() {
 			continue
 		}
 		if e.Probe.IsZero() {
