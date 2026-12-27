@@ -18,10 +18,15 @@ package x04
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"time"
+
+	resourceapi "k8s.io/api/resource/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/media/g0a"
@@ -49,6 +54,10 @@ func JudgeX04(dir, variant string) ([]g1.Observation, error) {
 	}
 	add("x04-order", func() (g1.Observation, error) {
 		h, _, err := readHandover(dir)
+		if variant == "stale-sender" {
+			h.Waits = true
+			h.Until, h.Holes = waits(dir, h.New)
+		}
 		return Order(h), err
 	})
 	add("x04-records", func() (g1.Observation, error) { return Records(dir, variant) })
@@ -70,6 +79,28 @@ func JudgeX04(dir, variant string) ([]g1.Observation, error) {
 		add("x04-missed", func() (g1.Observation, error) { return o, err })
 	}
 	return obs, nil
+}
+
+// waits returns when row 20 ended the wait of claim, relay C's, and why
+// that is not known or claim may not be relay C's.
+func waits(dir, claim string) (until time.Time, holes []string) {
+	steps, at, err := stepTimes(dir)
+	if i := slices.Index(steps, "row 20"); i >= 0 {
+		until = at[i]
+	} else {
+		holes = append(holes, "steps.txt has no row 20")
+	}
+	claims, errC := g1.Watched[resourceapi.ResourceClaim](filepath.Join(dir, "watch-resourceclaims.json"))
+	if err := errors.Join(err, errC); err != nil {
+		holes = append(holes, g0a.MaskText(dir, err.Error()))
+	}
+	if !slices.ContainsFunc(claims, func(c resourceapi.ResourceClaim) bool {
+		return string(c.UID) == claim && c.Namespace == "voip-ns2" &&
+			slices.ContainsFunc(c.OwnerReferences, func(o metav1.OwnerReference) bool { return o.Kind == "Pod" && o.Name == "relay-c" })
+	}) {
+		holes = append(holes, fmt.Sprintf("the watch of the claims does not show %s as relay-c's", claim))
+	}
+	return until, holes
 }
 
 // readHandover reads the handover that dir's handover.json names, with

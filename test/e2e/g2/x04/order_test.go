@@ -22,6 +22,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/thc1006/dra-voip/internal/events"
 )
@@ -34,7 +35,8 @@ type ev struct {
 	data     map[string]string
 }
 
-// record numbers evs from 1 in each process, as a node writes them.
+// record numbers evs from 1 in each process, as a node writes them, with
+// a realtime clock that began at the boot.
 func record(evs ...ev) []events.Event {
 	seq := map[string]uint64{}
 	var out []events.Event
@@ -117,6 +119,39 @@ func TestOrder(t *testing.T) {
 			}
 		})
 	}
+	// C still waits at the end, as in stale-sender.
+	quarantined := append(slices.Clone(before), state("p2", 30, "b-1", "Quarantined"), state("p2", 40, "b-2", "Cleaning"), state("p2", 55, "b-2", "Cooling"))
+	unquarantined := slices.Clone(quarantined)
+	unquarantined[len(before)] = state("p2", 30, "b-2", "Quarantined")
+	first := slices.Clone(quarantined)
+	first[0] = state("p1", 5, "b-1", "Quarantined")
+	first[len(before)] = state("p2", 30, "b-1", "Cooling")
+	for _, tc := range []struct {
+		name   string
+		record []events.Event
+		want   string
+	}{
+		{"never prepared", record(quarantined...), "holds"},
+		{"prepared", record(append(quarantined, prepare("p2", 60, "c"))...), "fail"},
+		{"authorized", record(append(quarantined, authorize("p2", 60, "c", "OK"))...), "fail"},
+		{"Available and prepared after the quarantine", record(append(quarantined, state("p2", 58, "b-1", "Available"), prepare("p2", 60, "c"))...), "fail"},
+		{"prepared after a lost event", lose(record(append(quarantined, prepare("p2", 60, "c"))...), len(before)+1), "fail"},
+		// The block came back, C had it, and it was quarantined after C.
+		{"quarantined after C", record(slices.Concat(before, []ev{state("p2", 20, "b-1", "Available"), prepare("p2", 25, "c"), state("p2", 28, "b-1", "Cleaning")}, quarantined[len(before):])...), "void"},
+		{"what came after Cleaning lost", lose(record(slices.Concat(before, []ev{state("p2", 20, "b-1", "Available")}, quarantined[len(before):])...), len(before)), "void"},
+		{"an event lost", lose(record(quarantined...), len(before)+1), "void"},
+		{"no event at all", nil, "void"},
+		{"the block never quarantined", record(unquarantined...), "void"},
+		{"the block quarantined before its Cleaning only", record(first...), "void"},
+		{"the record ended before the wait", record(quarantined[:len(quarantined)-1]...), "void"},
+	} {
+		if o := Order(Handover{Record: tc.record, Block: "b-1", New: "c", Waits: true, Until: time.Unix(0, 50)}); string(o.Result) != tc.want {
+			t.Errorf("Order() with C waiting, %s = %s %q, want %s", tc.name, o.Result, o.Reasons, tc.want)
+		}
+	}
+	if o := Order(Handover{Record: record(quarantined...), Block: "b-1", New: "c", Waits: true, Until: time.Unix(0, 50), Holes: []string{"no C"}}); o.Result != "void" {
+		t.Errorf("Order() with C waiting and a hole = %s %q, want void", o.Result, o.Reasons)
+	}
 }
 
 // TestOrderUnread has a record that may lack a process. A step is too
@@ -141,6 +176,24 @@ func TestOrderUnread(t *testing.T) {
 		o := Order(Handover{Record: record(tc.record...), Unread: "a log has no event", Block: "b-1", New: "c"})
 		if string(o.Result) != tc.want || !strings.Contains(fmt.Sprint(o.Reasons), "a log has no event") {
 			t.Errorf("Order() of a step %s = %+v; want %s beside the unread log", tc.name, o, tc.want)
+		}
+	}
+	// A missing process may have made the block Available before a quarantine
+	// too. If one process logged the Cleaning and the quarantine, C fails if it
+	// takes the block after that Cleaning, whatever came between.
+	quarantined := func(p string) ev {
+		return ev{p, 12, "block-state", map[string]string{"block": "b-1", "to": "Quarantined"}}
+	}
+	for _, tc := range []struct {
+		name, want string
+		record     []ev
+	}{
+		{"after the quarantine", "fail", append([]ev{cleaning, quarantined("p1"), available}, taken("p1", 25)...)},
+		{"after another process's quarantine", "void", append([]ev{cleaning, {"p1", 11, "stop", nil}, quarantined("p2")}, taken("p2", 25)...)},
+		{"before the Cleaning", "void", append(taken("p1", 5), cleaning, quarantined("p1"))},
+	} {
+		if o := Order(Handover{Record: record(tc.record...), Unread: "a log has no event", Block: "b-1", New: "c", Waits: true, Until: time.Unix(0, 10)}); string(o.Result) != tc.want {
+			t.Errorf("Order() with C waiting, of a step %s = %+v; want %s", tc.name, o, tc.want)
 		}
 	}
 }

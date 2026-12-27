@@ -23,6 +23,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
@@ -87,6 +88,49 @@ func TestJudgeX04(t *testing.T) {
 	}
 	if obs, err := JudgeX04(dir, "main"); err != nil || len(obs) != 10 || obs[2].Result != "void" {
 		t.Errorf("JudgeX04() without row 20 = %+v, %v; want x04-records void", obs, err)
+	}
+	// stale-sender places no call c, and C still waits at its end.
+	quarantined := ev{"p1", 30, "block-state", map[string]string{"block": "b-1", "to": "Quarantined"}}
+	stale := writeRun(t, record(cleaning, quarantined, ev{"p1", 90, "external-lock", nil}), nil)
+	claimOf := func(uid, pod string) string {
+		return `{"type": "ADDED", "object": {"metadata": {"uid": "` + uid + `", "namespace": "voip-ns2", "ownerReferences": [{"kind": "Pod", "name": "` + pod + `"}]}}}` + "\n"
+	}
+	labfake.WriteFiles(t, map[string]string{filepath.Join(stale, "handover.json"): `{"block": "b-1", "new": "c", "old": "` + claimA + `", "oldEpoch": "` + epochA + `"}`,
+		filepath.Join(stale, "watch-resourceclaims.json"): claimOf("u-b", "relay-b") + claimOf("c", "relay-c"),
+		filepath.Join(stale, "steps.txt"):                 time.Unix(0, 80).UTC().Format(time.RFC3339Nano) + " row 20\n"})
+	if obs, err := JudgeX04(stale, "stale-sender"); err != nil || len(obs) != 10 || obs[1].Result != "holds" {
+		t.Errorf("JudgeX04() of stale-sender without call c = %+v, %v; want 10 observations, x04-order holds", obs, err)
+	}
+	for name, files := range map[string]map[string]string{
+		"no event after row 20":         {"steps.txt": stepsLog("20")},
+		"no row 20":                     {"steps.txt": "1970-01-01T00:00:00Z row 0\n"},
+		"no claim of C":                 {"watch-resourceclaims.json": claimOf("u-b", "relay-b")},
+		"a claim that is not relay-c's": {"watch-resourceclaims.json": claimOf("c", "relay-b")},
+		"another claim of relay-c":      {"watch-resourceclaims.json": claimOf("u-c", "relay-c")},
+		"no claim in handover.json":     {"handover.json": `{"block": "b-1"}`},
+		"an empty node log":             {"node-worker-a-node-1.log": ""},
+	} {
+		dir := t.TempDir()
+		if err := os.CopyFS(dir, os.DirFS(stale)); err != nil {
+			t.Fatal(err)
+		}
+		for f, b := range files {
+			if err := os.WriteFile(filepath.Join(dir, f), []byte(b), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if obs, err := JudgeX04(dir, "stale-sender"); err != nil || len(obs) != 10 || obs[1].Result != "void" {
+			t.Errorf("JudgeX04() of stale-sender with %s = %+v, %v; want x04-order void", name, obs, err)
+		} else if name == "no claim in handover.json" && !first(obs[1], "x04-order", "void handover.json names no block or claim") {
+			t.Errorf("x04-order with %s = %+v", name, obs[1])
+		}
+	}
+	// In main C must not wait.
+	if obs, err := JudgeX04(stale, "main"); err != nil || obs[1].Result != "void" {
+		t.Errorf("JudgeX04() of main without a Prepare of C = %+v, %v; want x04-order void", obs, err)
+	}
+	if obs, err := JudgeX04(dir, "refuse"); err != nil || len(obs) != 10 {
+		t.Errorf("JudgeX04() of the refuse variant = %+v, %v; want 10 observations", obs, err)
 	}
 	// The replay variant does not restart the node.
 	if obs, err := JudgeX04(dir, "replay"); err != nil || len(obs) != 7 {

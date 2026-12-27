@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
@@ -27,12 +28,17 @@ import (
 
 // Handover is what worker-a's dra-voip-node recorded of a handover of
 // Block to the relay of claim New, in each of its processes of one boot.
-// Unread says why Record may lack a process.
+// Unread says why Record may lack a process. When Waits is set, New must
+// still wait for the quarantined Block at Until, and Holes says why New
+// may not be the relay that waits.
 type Handover struct {
 	Record []events.Event `json:"-"`
 	Unread string         `json:"-"`
 	Block  string         `json:"block"`
 	New    string         `json:"new"`
+	Waits  bool           `json:"-"`
+	Until  time.Time      `json:"-"`
+	Holes  []string       `json:"-"`
 }
 
 // sinceCleaning reports whether the process that wrote block's first
@@ -62,13 +68,18 @@ func sinceCleaning(record []events.Event, block string, at int64) bool {
 // next; a step after that part, or not in the record, voids it. A record
 // of two boots voids it, and so does one that may lack a process; a step
 // too early then fails only if one process wrote all since the Cleaning.
+// When New must still wait, any step that succeeded fails it if the record
+// shows Block go straight from Cleaning to Quarantined, but only one since
+// that Cleaning if the record may lack a process. It is void if the record
+// does not show that, lost an event or has none later than Until.
 func Order(h Handover) g1.Observation {
 	var fails, voids []string
 	if h.Unread != "" {
 		voids = append(voids, h.Unread)
 	}
 	var cleanings, availables []int64
-	var prepared, authorized int64
+	var next string // Block's first state after its first Cleaning
+	var nextAt, prepared, authorized int64
 	for _, e := range h.Record {
 		if e.BootID != h.Record[0].BootID {
 			voids = append(voids, fmt.Sprintf("event %d of process %s is of boot %s, not %s", e.Seq, e.Process, e.BootID, h.Record[0].BootID))
@@ -77,6 +88,9 @@ func Order(h Handover) g1.Observation {
 		var d struct{ Block, To, Claim, CDIID, Result string }
 		if json.Unmarshal(e.Data, &d) != nil {
 			continue
+		}
+		if e.Kind == "block-state" && d.Block == h.Block && len(cleanings) > 0 && next == "" {
+			next, nextAt = d.To, e.Boottime
 		}
 		switch {
 		case e.Kind == "block-state" && d.Block == h.Block && d.To == "Cleaning":
@@ -96,13 +110,29 @@ func Order(h Handover) g1.Observation {
 			available = availables[i]
 		}
 	}
+	quarantined := h.Waits && next == "Quarantined" && nextAt <= complete && (h.Unread == "" || sinceCleaning(h.Record, h.Block, nextAt))
+	if h.Waits {
+		voids = append(voids, h.Holes...)
+		if !quarantined {
+			voids = append(voids, fmt.Sprintf("the record does not show %s go straight from Cleaning to Quarantined", h.Block))
+		}
+		// A stop would not do: the log of a process after it may be missing.
+		if n := len(h.Record); n == 0 || !time.Unix(0, h.Record[n-1].Realtime).After(h.Until) {
+			voids = append(voids, fmt.Sprintf("the record has no event later than %s, when the wait of claim %s ended", h.Until.Format(time.RFC3339Nano), h.New))
+		}
+	}
 	for _, step := range []struct {
 		name string
 		at   int64
 	}{{"Prepare", prepared}, {"AuthorizeStart", authorized}} {
 		switch {
+		case step.at == 0 && h.Waits && lost == "":
+		case step.at == 0 && h.Waits:
+			voids = append(voids, fmt.Sprintf("the record may lack a %s of claim %s: %s", step.name, h.New, lost))
 		case step.at == 0:
 			voids = append(voids, fmt.Sprintf("the record has no %s of claim %s that succeeded", step.name, h.New))
+		case quarantined && step.at > nextAt: // the cases below judge an earlier one
+			fails = append(fails, fmt.Sprintf("%s of claim %s succeeded, and %s was Quarantined", step.name, h.New, h.Block))
 		case step.at > complete:
 			voids = append(voids, fmt.Sprintf("%s of claim %s came after %s", step.name, h.New, lost))
 		case h.Unread != "" && !sinceCleaning(h.Record, h.Block, step.at): // void above
