@@ -38,10 +38,10 @@ const refresh = "m15-session-refresh"
 // sessionRefresh judges M15-P2's m15-session-refresh on the hops of a call,
 // the caller's first, read with st. Each INVITE and UPDATE of a UA reaches
 // the other UA and gets a 2xx, both with the session timers as they were
-// sent, and a UA ends the call, not Kamailio. It is void for voids, when
-// the capture may have missed a message, and when the UAs agreed on no
-// interval, did not refresh by UPDATE within each one, or ended the call
-// before refreshFor.
+// sent; Kamailio's SDP to a UA keeps the relay's address and port; and a UA
+// ends the call, not Kamailio. It is void for voids, when the capture may
+// have missed a message, and when the UAs agreed on no interval, did not
+// refresh by UPDATE within each one, or ended the call before refreshFor.
 func sessionRefresh(hops [2]sipHop, st capture.Stats, voids []string) g1.Observation {
 	voids = append(voids, lost(st)...)
 	var fails []string
@@ -57,8 +57,9 @@ func sessionRefresh(hops [2]sipHop, st capture.Stats, voids []string) g1.Observa
 	var sent []txn
 	txns := [2][]txn{transactions(hops[0]), transactions(hops[1])}
 	var bye txn
-	for _, ts := range txns {
-		for _, t := range ts {
+	for i, h := range hops {
+		fails = append(fails, relayMoved(h)...)
+		for _, t := range txns[i] {
 			switch {
 			case t.method() == "BYE" && (bye.at.IsZero() || t.at.Before(bye.at)):
 				bye = t
@@ -179,4 +180,32 @@ func expires(m sipua.Msg) time.Duration {
 	v, _, _ := strings.Cut(m.Get("session-expires"), ";")
 	n, _ := strconv.Atoi(strings.TrimSpace(v))
 	return time.Duration(n) * time.Second
+}
+
+// relayMoved returns each SDP from Kamailio on h that gives the UA another
+// address or port than the first one did. The formats may differ: a refresh
+// by re-INVITE may offer only those of the last answer.
+func relayMoved(h sipHop) []string {
+	var first string
+	var why []string
+	for i, m := range h.msgs {
+		if h.from[i] == h.ua || m.Body == "" {
+			continue
+		}
+		var media []string
+		for l := range strings.Lines(m.Body) {
+			if l = strings.TrimSpace(l); strings.HasPrefix(l, "c=") {
+				media = append(media, l)
+			} else if f := strings.Fields(l); strings.HasPrefix(l, "m=") {
+				media = append(media, strings.Join(f[:min(3, len(f))], " "))
+			}
+		}
+		switch got := strings.Join(media, ", "); {
+		case first == "":
+			first = got
+		case got != first:
+			why = append(why, fmt.Sprintf("Kamailio's SDP in %q (CSeq %s) to %s has %q, not %q as at first", m.Start, m.Get("cseq"), h.ua, got, first))
+		}
+	}
+	return why
 }
