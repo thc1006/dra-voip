@@ -27,7 +27,8 @@
 # block to relay-1's record, and once it is Available relay-3 takes it.
 # After call A, ua-a calls ua-b for 15 s, at most eight times, until
 # relay-3 carries a call. OUT gets what m04 judge reads, verdict.txt and
-# run.json. STAGE is g2stage.sh's. A run that stops early waits
+# run.json, which has M04_PURPOSE, check unless set to formal, as its
+# purpose. STAGE is g2stage.sh's. A run that stops early waits
 # M04_STOP_SECONDS, 150 unless set, for call A to stop, then kills it,
 # writes stopped.json with the reason and is judged on what OUT has, unless
 # the lab was locked, not marked for its revert or not drained.
@@ -45,13 +46,17 @@ set -o errexit -o nounset -o pipefail
   echo "usage: m04lab.sh STAGE OUT" >&2
   exit 2
 }
-seed=${DEMO_SEED:-$(date +%s)} stop=${M04_STOP_SECONDS:-150}
+seed=${DEMO_SEED:-$(date +%s)} stop=${M04_STOP_SECONDS:-150} purpose=${M04_PURPOSE:-check}
 [[ $seed =~ ^[1-9][0-9]*$ ]] || {
   echo "m04lab.sh: DEMO_SEED $seed is not a positive integer" >&2
   exit 2
 }
 [[ $stop =~ ^[1-9][0-9]*$ ]] || {
   echo "m04lab.sh: M04_STOP_SECONDS $stop is not a positive integer" >&2
+  exit 2
+}
+[[ $purpose == check || $purpose == formal ]] || {
+  echo "m04lab.sh: M04_PURPOSE $purpose is not check or formal" >&2
   exit 2
 }
 stage=$(realpath -e "$1") out=$2
@@ -183,8 +188,8 @@ finish() {
   fi
 }
 
-jq -n --arg seed "$seed" --arg commit "$(cat "$stage/commit")" \
-  '{case: "M04", variant: "main", purpose: "check", judge: "m04 judge", seed: ($seed | tonumber), commit: $commit}' >"$out/run.json"
+jq -n --arg seed "$seed" --arg commit "$(cat "$stage/commit")" --arg purpose "$purpose" \
+  '{case: "M04", variant: "main", purpose: $purpose, judge: "m04 judge", seed: ($seed | tonumber), commit: $commit}' >"$out/run.json"
 labctl=$state/bin/current/labctl
 log "revert"
 "$labctl" revert -state "$state" >"$out/revert.txt" 2>&1 || {
