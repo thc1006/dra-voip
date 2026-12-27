@@ -81,9 +81,14 @@ type Bins struct{ Nftclock, Pidwatch, Ngquery, Injector string }
 func RunItem(ctx context.Context, rt *containers.Runtime, td Tcpdump, dir, runID string, c Call, bins Bins, caseID, variant string, seed uint64, purpose runjson.Purpose, tn Tone) (Session, error) {
 	d := defaultDeps(rt, td)
 	d.tone = tn
-	// Validate holds these runs to a netns without ct rules or a nat chain.
-	d.cleanNetns = rt.Name != "docker" && (purpose == "baseline" || purpose == "calibration")
+	d.cleanNetns = cleanNetnsFor(rt.Name, purpose)
 	return runItem(ctx, d, dir, runID, c, bins, caseID, variant, seed)
+}
+
+// cleanNetnsFor says whether a run of purpose on runtime must start in a
+// netns without ct rules or a nat chain, as Validate holds it to.
+func cleanNetnsFor(runtime string, purpose runjson.Purpose) bool {
+	return runtime != "docker" && (purpose == "baseline" || purpose == "calibration")
 }
 
 func runItem(ctx context.Context, d deps, dir, runID string, c Call, bins Bins, caseID, variant string, seed uint64) (Session, error) {
