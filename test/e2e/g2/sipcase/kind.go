@@ -21,10 +21,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"time"
 
@@ -86,7 +88,7 @@ func kind(ctx context.Context, rt *containers.Runtime, t topology.Topology, dir,
 			os.WriteFile(filepath.Join(in, "sipua"), bin, 0o755))
 		if s := scripts[name]; s != "" && err == nil {
 			var b []byte
-			if b, err = readScript(s, to); err == nil {
+			if b, err = readScript(s, uri(to)); err == nil {
 				err = os.WriteFile(filepath.Join(in, "script.json"), b, 0o644)
 			}
 		}
@@ -144,18 +146,30 @@ func noteStop(dir, ua string) error {
 // sipuaArgs is the command line of sipua in ua's container on t's
 // network, given the script /in/script.json if script.
 func sipuaArgs(t topology.Topology, ua topology.UA, script bool) []string {
+	proxy := t.Kamailio.IP
+	if t.Registrar.IsValid() {
+		proxy = t.Registrar
+	}
 	args := []string{"/in/sipua", "-ua", ua.Name, "-addr", netip.AddrPortFrom(ua.IP, 5060).String(),
-		"-proxy", netip.AddrPortFrom(t.Kamailio.IP, 5060).String(), "-rtp", strconv.Itoa(int(ua.RTPPort)),
+		"-proxy", netip.AddrPortFrom(proxy, 5060).String(), "-rtp", strconv.Itoa(int(ua.RTPPort)),
 		"-tone", strconv.Itoa(ua.Tone), "-out", "/out"}
 	if script {
 		args = append(args, "-script", "/in/script.json")
 	}
+	if t.Registrar.IsValid() {
+		args = append(args, "-realm", t.Realm)
+		// The masked password, as the container's Spec has it.
+		args = slices.AppendSeq(args, maps.Keys(g0a.Secrets(ua)))
+	}
 	return args
 }
 
-// readScript reads the script at path with each invite step calling
-// callee at its address on this network, keeping the other fields.
-func readScript(path string, callee topology.UA) ([]byte, error) {
+// uri is ua at its address on this network.
+func uri(ua topology.UA) string { return "sip:" + ua.Name + "@" + ua.IP.String() }
+
+// readScript reads the script at path with each invite step calling to,
+// keeping the other fields.
+func readScript(path, to string) ([]byte, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
@@ -166,7 +180,7 @@ func readScript(path string, callee topology.UA) ([]byte, error) {
 	}
 	for _, s := range steps {
 		if s["action"] == "invite" {
-			s["to"] = "sip:" + callee.Name + "@" + callee.IP.String()
+			s["to"] = to
 		}
 	}
 	return json.Marshal(steps)
