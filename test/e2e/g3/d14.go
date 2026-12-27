@@ -91,8 +91,9 @@ const memoryCall = "memory-call"
 // point the paused Prepare waits at and the lines of fault-hits.log after
 // the revert, the snapshot and revert steps, the record's generation at
 // the snapshot and before the revert, relay-2's Pod before the revert,
-// the UID of relay-1's claim, which is the paused one, and dra-voip-node's
-// event record just before the snapshot and at the end.
+// the UID of relay-1's claim, which is the paused one, the call before the
+// revert, and dra-voip-node's event record just before the snapshot and at
+// the end.
 type Reverted struct {
 	Variant, Point   string
 	Hits             []string
@@ -100,15 +101,57 @@ type Reverted struct {
 	Generations      [2]int64
 	Relay2           corev1.Pod
 	Paused           string
+	Call             RelayCall
 	Before, Record   []events.Event
 	BeforeErr        error // why Before may not be all
 	RecordErr        error // why Record may not be all
 }
 
+// RelayCall is the call of a memory variant: its run and the RelayEpochs
+// when it began. Err says why these may not be known.
+type RelayCall struct {
+	Run    runjson.Run
+	Epochs []v1alpha1.RelayEpoch
+	Err    error
+}
+
+// readRelayCall reads what g2_call left in dir of its call named call.
+func readRelayCall(dir string) RelayCall {
+	var c RelayCall
+	var epochs v1alpha1.RelayEpochList
+	c.Err = errors.Join(readJSON(filepath.Join(dir, "call", "run.json"), &c.Run), readJSON(filepath.Join(dir, "call-relayepochs.json"), &epochs))
+	c.Epochs = epochs.Items
+	return c
+}
+
+// notBetween says why c is not shown to have run between the snapshot's end
+// and the revert's start, with no RelayEpoch but those that ours reports.
+func (m Reverted) notBetween(c RelayCall, ours func(v1alpha1.RelayEpochSpec) bool) []string {
+	if c.Err != nil {
+		return []string{c.Err.Error()}
+	}
+	voids := lostEvidence(c.Run)
+	answer, bye := callTimes(c.Run)
+	// An answer that was not seen is before the snapshot too.
+	if bye.IsZero() || answer.Before(m.Snapshot.Ended) || bye.After(m.Revert.Started) {
+		voids = append(voids, fmt.Sprintf("the call from %s to %s is not between the snapshot's end at %s and the revert at %s", answer, bye, m.Snapshot.Ended, m.Revert.Started))
+	}
+	if len(c.Epochs) == 0 {
+		voids = append(voids, "no RelayEpoch when the call began")
+	}
+	for _, e := range c.Epochs {
+		if !ours(e.Spec) {
+			voids = append(voids, "RelayEpoch "+e.Name+" of another relay when the call began")
+		}
+	}
+	return voids
+}
+
 // D14Precondition judges d14-precondition: the paused Prepare hit its
 // point before the memory snapshot, the revert went back to that
-// snapshot, the record's generation moved on between them, and relay-2
-// was Ready before the revert.
+// snapshot, the record's generation moved on between them, relay-2 was
+// Ready before the revert, and a call through relay-1 or relay-2 succeeded
+// between the two.
 func D14Precondition(m Reverted) g1.Observation {
 	var voids []string
 	if !m.paused() {
@@ -125,6 +168,14 @@ func D14Precondition(m Reverted) g1.Observation {
 	}) {
 		voids = append(voids, "relay-2 was not Ready before the revert")
 	}
+	voids = append(voids, m.notBetween(m.Call, func(e v1alpha1.RelayEpochSpec) bool {
+		return e.ClaimUID == m.Paused || e.PodUID == string(m.Relay2.UID)
+	})...)
+	for _, c := range m.Call.Run.Smoke {
+		if !c.OK && !unusable(c) {
+			voids = append(voids, smokeFailed(c))
+		}
+	}
 	return g1.NewObservation("d14-precondition", nil, voids)
 }
 
@@ -138,13 +189,10 @@ func (m Reverted) toSnapshot() bool {
 
 // CallAfter is what memory-call saw between the snapshot and the revert:
 // the record's writeID after the one, before the call and before the other,
-// relay-1's Pod before the revert, the call's run and the RelayEpochs at its
-// start. Err says why these may not be known.
+// and relay-1's Pod before the revert. Err says why these may not be known.
 type CallAfter struct {
 	WriteIDs [3]string
 	Relay1   corev1.Pod
-	Call     runjson.Run
-	Epochs   []v1alpha1.RelayEpoch
 	Err      error
 }
 
@@ -170,15 +218,10 @@ func CallPrecondition(m Reverted, c CallAfter) g1.Observation {
 		voids = append(voids, "relay-1 was not Ready before the revert")
 	}
 	if c.Err != nil {
-		return g1.NewObservation("d14-precondition", nil, append(voids, c.Err.Error()))
+		voids = append(voids, c.Err.Error())
 	}
-	voids = append(voids, lostEvidence(c.Call)...)
-	answer, bye := callTimes(c.Call)
-	// An answer that was not seen is before the snapshot too.
-	if bye.IsZero() || answer.Before(m.Snapshot.Ended) || bye.After(m.Revert.Started) {
-		voids = append(voids, fmt.Sprintf("the call from %s to %s is not between the snapshot's end at %s and the revert at %s", answer, bye, m.Snapshot.Ended, m.Revert.Started))
-	}
-	if len(c.Epochs) != 1 || c.Epochs[0].Spec.ClaimUID != m.Paused {
+	voids = append(voids, m.notBetween(m.Call, func(e v1alpha1.RelayEpochSpec) bool { return e.ClaimUID == m.Paused })...)
+	if len(m.Call.Epochs) > 1 {
 		voids = append(voids, "relay-1's RelayEpoch was not the only one when the call began")
 	}
 	return g1.NewObservation("d14-precondition", nil, voids)
@@ -424,6 +467,7 @@ func reverted(dir string, m *Reverted) error {
 		}
 	}
 	m.Paused = string(paused.UID)
+	m.Call = readRelayCall(dir)
 	_, m.Before, m.BeforeErr = nodeLog(dir, "node-before-snapshot.log")
 	if m.Variant == memoryCall {
 		return nil
@@ -438,15 +482,13 @@ func reverted(dir string, m *Reverted) error {
 	return nil
 }
 
-// callAfter reads what memory-call left in dir of the call and of the
-// record before it. A file that is missing or cut leaves these not known.
+// callAfter reads what memory-call left in dir of the record before the
+// call and of relay-1. A file that is missing or cut leaves these not known.
 func callAfter(dir string) CallAfter {
 	var c CallAfter
 	var next v1alpha1.EndpointOwnership
-	var epochs v1alpha1.RelayEpochList
-	c.Err = errors.Join(readJSON(filepath.Join(dir, "eo-next.json"), &next), readJSON(filepath.Join(dir, "relay-1-before.json"), &c.Relay1),
-		readJSON(filepath.Join(dir, "call", "run.json"), &c.Call), readJSON(filepath.Join(dir, "call-relayepochs.json"), &epochs))
-	c.WriteIDs[1], c.Epochs = next.Status.WriteID, epochs.Items
+	c.Err = errors.Join(readJSON(filepath.Join(dir, "eo-next.json"), &next), readJSON(filepath.Join(dir, "relay-1-before.json"), &c.Relay1))
+	c.WriteIDs[1] = next.Status.WriteID
 	return c
 }
 
