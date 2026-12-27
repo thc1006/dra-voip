@@ -142,7 +142,7 @@ func registered(term, revision int64) v1alpha1.SetAuthoritySpec {
 // The leader of term 5 registers set 7 for its Registrable RelayEpoch
 // only while the relay Pod of the epoch's Pod UID runs and is not being
 // deleted, and only if a consistent read still finds the epoch
-// Registrable. When that read finds the drain forced, the set becomes no
+// Registrable. When that read finds a drain asked, the set becomes no
 // candidate.
 func TestRegister(t *testing.T) {
 	terminated := runningPod()
@@ -153,8 +153,10 @@ func TestRegister(t *testing.T) {
 		name   string
 		listed string // the phase in the list, when it differs from the read
 		phase  string
-		forced bool // the read finds the drain forced, the list does not
+		asked  bool // the read finds a drain asked, the list does not
+		forced bool // the drain asked is forced
 		pod    *corev1.Pod
+		drain  bool
 		set    func(*v1alpha1.SetAuthoritySpec)
 		writes []v1alpha1.SetAuthoritySpec
 		log    string
@@ -200,13 +202,20 @@ func TestRegister(t *testing.T) {
 			*s = registered(5, 3)
 			s.Drained = true
 		}},
+		{name: "asked to drain", phase: "Registrable", pod: readyPod(), drain: true, set: func(s *v1alpha1.SetAuthoritySpec) { *s = registered(5, 3) }},
 		{name: "Ready, ended since the list", listed: "Registrable", phase: "Ended", pod: readyPod(),
 			set: func(s *v1alpha1.SetAuthoritySpec) { *s = registered(5, 3) }, log: `RelayEpoch re-1 is \"Ended\" now`},
-		{name: "Ready, drain forced", phase: "Registrable", forced: true, pod: readyPod(),
+		{name: "Ready, asked to drain since the list", phase: "Registrable", asked: true, pod: readyPod(),
 			set: func(s *v1alpha1.SetAuthoritySpec) { *s = registered(5, 3) }},
-		{name: "older term, drain forced", phase: "Registrable", forced: true, pod: readyPod(),
+		{name: "older term, asked to drain since the list", phase: "Registrable", asked: true, pod: readyPod(),
 			set: func(s *v1alpha1.SetAuthoritySpec) { *s = registered(4, 3) }, writes: []v1alpha1.SetAuthoritySpec{registered(5, 4)}},
-		{name: "older term, candidate, drain forced", phase: "Registrable", forced: true, pod: readyPod(),
+		// The Drainer takes this one out, marked drained.
+		{name: "older term, candidate, asked to drain", phase: "Registrable", drain: true, pod: readyPod(),
+			set: func(s *v1alpha1.SetAuthoritySpec) {
+				*s = registered(4, 3)
+				s.Candidate = true
+			}, writes: []v1alpha1.SetAuthoritySpec{candidate}},
+		{name: "older term, candidate, drain forced", phase: "Registrable", asked: true, forced: true, pod: readyPod(),
 			set: func(s *v1alpha1.SetAuthoritySpec) {
 				*s = registered(4, 3)
 				s.Candidate = true
@@ -218,12 +227,13 @@ func TestRegister(t *testing.T) {
 		{name: "ended since the list", listed: "Registrable", phase: "Ended", pod: runningPod(), log: `RelayEpoch re-1 is \"Ended\" now`},
 	} {
 		epochs := &fakeEpochs{items: []v1alpha1.RelayEpoch{relayEpoch(c.phase)}}
+		epochs.items[0].Spec.Drain.Requested = c.drain
 		if c.listed != "" {
 			epochs.listed = []v1alpha1.RelayEpoch{relayEpoch(c.listed)}
 		}
-		if c.forced {
+		if c.asked {
 			epochs.listed = slices.Clone(epochs.items)
-			epochs.items[0].Spec.Drain.Force = true
+			epochs.items[0].Spec.Drain = v1alpha1.Drain{Requested: true, Force: c.forced}
 		}
 		sets := &fakeSets{sets: map[string]*v1alpha1.SetAuthority{"set-7": set7(c.set)}}
 		kc := fake.NewClientset(workerA(corev1.ConditionTrue))
