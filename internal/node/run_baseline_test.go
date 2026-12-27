@@ -56,6 +56,15 @@ func TestBaselineRunReadyWhenStarted(t *testing.T) {
 	}
 }
 
+// notRefused returns eo as another machine's record, which the node cannot
+// refuse, as its block does not parse.
+func notRefused(eo *v1alpha1.EndpointOwnership) *v1alpha1.EndpointOwnership {
+	moved := eo.DeepCopy()
+	moved.Spec.Owners = append(moved.Spec.Owners, v1alpha1.Owner{MachineUUID: testUID, NodeName: "worker-b", Incarnation: 2})
+	moved.Spec.Blocks[0].Name = "ep-000000000000000000000000"
+	return moved
+}
+
 // The baseline build's /readyz answers 503 until a round concludes. The
 // errors of the last two cases would stop Run in the first round, so the
 // first list after the restart fails in each case.
@@ -70,17 +79,20 @@ func TestBaselineRunNotReadyBeforeRound(t *testing.T) {
 		{"own record not written", 1, func(tn *testNode) {
 			tn.BootID, tn.api.statusErrs = otherUID, 1<<30
 		}},
+		{"other record not refused", 1, func(tn *testNode) {
+			tn.api.others = []*v1alpha1.EndpointOwnership{notRefused(&tn.api.eo)}
+			tn.api.eo = testEO()
+			tn.api.eo.Name = "lab.10.77.0.12"
+			tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+		}},
 		{"two records", 1, func(tn *testNode) {
 			second := testEO()
 			second.Name = "lab.10.77.0.12"
 			tn.api.others = []*v1alpha1.EndpointOwnership{&second}
 		}},
-		// Another machine now owns the record, and its block does not parse.
-		{"record not refused", 1, func(tn *testNode) {
-			moved := tn.api.eo.DeepCopy()
-			moved.Spec.Owners = append(moved.Spec.Owners, v1alpha1.Owner{MachineUUID: testUID, NodeName: "worker-b", Incarnation: 2})
-			moved.Spec.Blocks[0].Name = "ep-000000000000000000000000"
-			tn.api.eo, tn.api.others = v1alpha1.EndpointOwnership{}, []*v1alpha1.EndpointOwnership{moved}
+		{"other record not refused, none of its own", 1, func(tn *testNode) {
+			tn.api.others = []*v1alpha1.EndpointOwnership{notRefused(&tn.api.eo)}
+			tn.api.eo = v1alpha1.EndpointOwnership{}
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
