@@ -598,8 +598,8 @@ func TestStackLookup(t *testing.T) {
 }
 
 // A topOnly job that waited may start below the top of a stack. Each job of
-// lateStop asks hack/ci-superseded.sh, and then runs no step without its
-// answer.
+// lateStop asks hack/ci-superseded.sh, and every later step has an if on the
+// answer, or on the result of a step that has one.
 func TestLateStop(t *testing.T) {
 	jobs := ciJobs(t)
 	for _, name := range lateStop {
@@ -609,22 +609,27 @@ func TestLateStop(t *testing.T) {
 				t.Errorf("job %s: permission %s: %q, want read for hack/ci-superseded.sh", name, scope, j.Permissions[scope])
 			}
 		}
-		at := -1
-		for i, s := range j.Steps {
+		var gated []string // the results a later step may test
+		for _, s := range j.Steps {
 			switch {
 			case s.ID == "superseded":
-				at = i
+				gated = []string{"steps.superseded.outputs.superseded != 'true'"}
+				// The maintainers' check before a merge finds a stopped job by this name.
+				if want := "Check whether this run still has to test"; s.Name != want {
+					t.Errorf("job %s: the superseded step is named %q, want %q", name, s.Name, want)
+				}
 				if want := "hack/ci-superseded.sh " + name + ` | tee -a "$GITHUB_OUTPUT"`; s.Run != want || s.Env["GH_TOKEN"] != "${{ github.token }}" {
 					t.Errorf("job %s: the superseded step runs %q with GH_TOKEN %q, want %q with the job's token", name, s.Run, s.Env["GH_TOKEN"], want)
 				}
-			// A step may also test the outcome of one that did not run.
-			case at >= 0 && !strings.Contains(s.If, "steps."):
+			case gated != nil && !slices.ContainsFunc(gated, func(r string) bool { return strings.Contains(s.If, r) }):
 				t.Errorf("job %s, step %q: if %q, want steps.superseded.outputs.superseded != 'true'", name, s.Name, s.If)
-			case at < 0 && s.Name == "Run make test":
+			case gated == nil && s.Name == "Run make test":
 				t.Errorf("job %s: step %q comes before the superseded step", name, s.Name)
+			case gated != nil && s.ID != "":
+				gated = append(gated, "steps."+s.ID+".")
 			}
 		}
-		if at < 0 {
+		if gated == nil {
 			t.Errorf("job %s: no step with id superseded", name)
 		}
 	}
