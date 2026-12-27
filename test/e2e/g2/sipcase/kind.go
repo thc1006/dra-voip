@@ -45,8 +45,8 @@ const stopWait = 40 * time.Second
 // dir, absolute: each UA's in and out, triggers, where the driver creates
 // the files the scripts wait for, and t in topology.json. It fails if dir
 // has triggers already or the callee has not bound within limit, stops a UA
-// that has not exited within limit of the wait for it, and removes both
-// containers.
+// that has not exited within limit of the wait for it, after noteStop, and
+// removes both containers.
 func kind(ctx context.Context, rt *containers.Runtime, t topology.Topology, dir, sipua, caller, callee string, scripts map[string]string, limit time.Duration) (err error) {
 	bin, err := os.ReadFile(sipua)
 	if err != nil {
@@ -126,13 +126,19 @@ func kind(ctx context.Context, rt *containers.Runtime, t topology.Topology, dir,
 		cancel()
 		switch {
 		case err != nil:
-			errs = append(errs, fmt.Errorf("%s did not exit within %v: %w", name, limit, err),
+			errs = append(errs, fmt.Errorf("%s did not exit within %v: %w", name, limit, err), noteStop(dir, name),
 				rt.Stop(context.WithoutCancel(ctx), started[name], stopWait))
 		case code != 0:
 			errs = append(errs, fmt.Errorf("%s exited with %d", name, code))
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// noteStop writes the time to dir's UA/stopped, before the driver stops ua:
+// the UA then ends its call itself, with a BYE, a CANCEL or a 480.
+func noteStop(dir, ua string) error {
+	return os.WriteFile(filepath.Join(dir, ua, "stopped"), []byte(time.Now().UTC().Format(time.RFC3339Nano)+"\n"), 0o644)
 }
 
 // sipuaArgs is the command line of sipua in ua's container on t's

@@ -294,6 +294,22 @@ func TestLabRun(t *testing.T) {
 			f := &tc.f
 			f.runs = map[string]string{}
 			dir := t.TempDir()
+			for _, ua := range []string{"ua-a", "ua-b", "ua-c", "ua-d"} {
+				if err := os.Mkdir(filepath.Join(dir, ua), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			exec := func(ctx context.Context, argv []string, in []byte) ([]byte, []byte, error) {
+				n := len(f.ran)
+				defer func() {
+					for _, call := range f.ran[n:] {
+						if _, ua, ok := strings.Cut(call, " stop "); ok {
+							wantStopped(t, dir, ua, true)
+						}
+					}
+				}()
+				return f.exec(ctx, argv, in)
+			}
 			pull := pullOutputs
 			t.Cleanup(func() { pullOutputs = pull })
 			pullOutputs = func(ctx context.Context, _ lab.Exec, _ lab.SSH, _ lab.Lab, d, runID string, calls ...g0a.Call) (map[string]lab.Manifest, error) {
@@ -309,7 +325,7 @@ func TestLabRun(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			f.cancel = cancel
-			err := labRun(ctx, f.exec, s, lab.G0b(), topology.G0b(), dir, "r1", labCalls, []string{"ua-a", "ua-d"}, tc.beside, 100*time.Millisecond)
+			err := labRun(ctx, exec, s, lab.G0b(), topology.G0b(), dir, "r1", labCalls, []string{"ua-a", "ua-d"}, tc.beside, 100*time.Millisecond)
 			if (err == nil) != (tc.err == "") || err != nil && !strings.Contains(err.Error(), tc.err) {
 				t.Errorf("labRun() = %v, want %q", err, tc.err)
 			}
@@ -322,6 +338,9 @@ func TestLabRun(t *testing.T) {
 			// labBound reads sip.log as often as the time allows.
 			if got := slices.Compact(f.ran); !slices.Equal(got, tc.want) {
 				t.Errorf("labRun() ran\n%q\nwant\n%q", got, tc.want)
+			}
+			for _, ua := range []string{"ua-a", "ua-b", "ua-c", "ua-d"} {
+				wantStopped(t, dir, ua, strings.Contains(strings.Join(tc.want, "\n")+"\n", " stop "+ua+"\n"))
 			}
 			if a, b := f.runs["ua-a"], f.runs["ua-b"]; a != "" && !strings.HasSuffix(a, " -script /in/script.json") || strings.Contains(b, "-script") {
 				t.Errorf("ua-a ran %q and ua-b %q, want a script only for ua-a", a, b)

@@ -71,6 +71,23 @@ func fakeRuntime(calls *[]string, runs map[string]string, hang, exit1, bound str
 	return rt
 }
 
+// wantStopped checks that dir has the time of a stop for ua, or, if not
+// stopped, none.
+func wantStopped(t *testing.T, dir, ua string, stopped bool) {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(dir, ua, "stopped"))
+	if !stopped {
+		if !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%s/stopped is %q (%v), want none", ua, b, err)
+		}
+		return
+	}
+	at, perr := time.Parse(time.RFC3339Nano, strings.TrimSpace(string(b)))
+	if since := time.Since(at); err != nil || perr != nil || since < 0 || since > time.Minute {
+		t.Errorf("%s/stopped is %q (%v, %v), want the time of the stop", ua, b, err, perr)
+	}
+}
+
 func TestKindPlacesBoth(t *testing.T) {
 	top, err := g2.CallTopology("dravoip-sipcase", netip.MustParsePrefix("10.89.0.0/24"), netip.MustParseAddr("10.89.0.4"), 2)
 	if err != nil {
@@ -99,7 +116,15 @@ func TestKindPlacesBoth(t *testing.T) {
 		runs := map[string]string{}
 		dir := t.TempDir()
 		bound := filepath.Join(dir, "ua-b", "out", "sip.log")
-		err := kind(t.Context(), fakeRuntime(&calls, runs, c.hang, c.exit1, bound), top, dir, bin, "ua-a", "ua-b", map[string]string{"ua-a": script}, time.Second)
+		rt := fakeRuntime(&calls, runs, c.hang, c.exit1, bound)
+		cmd := rt.Cmd
+		rt.Cmd = func(ctx context.Context, args ...string) ([]byte, []byte, error) {
+			if args[0] == "stop" {
+				wantStopped(t, dir, strings.TrimPrefix(args[len(args)-1], "dravoip-sipcase-"), true)
+			}
+			return cmd(ctx, args...)
+		}
+		err := kind(t.Context(), rt, top, dir, bin, "ua-a", "ua-b", map[string]string{"ua-a": script}, time.Second)
 		if c.err == "" && err != nil || c.err != "" && (err == nil || !strings.Contains(err.Error(), c.err)) {
 			t.Errorf("%s: got %v, want an error with %q", c.name, err, c.err)
 		}
@@ -110,6 +135,9 @@ func TestKindPlacesBoth(t *testing.T) {
 		slices.Sort(rm)
 		if got := calls[:len(calls)-2]; !slices.Equal(got, c.calls) || !slices.Equal(rm, []string{"rm dravoip-sipcase-ua-a", "rm dravoip-sipcase-ua-b"}) {
 			t.Errorf("%s: podman calls %q, want %q then both removed", c.name, calls, c.calls)
+		}
+		for _, ua := range []string{"ua-a", "ua-b"} {
+			wantStopped(t, dir, ua, "dravoip-sipcase-"+ua == c.hang)
 		}
 		a, b := runs["dravoip-sipcase-ua-a"], runs["dravoip-sipcase-ua-b"]
 		for _, want := range []string{"/in/sipua -ua ua-a -addr 10.89.0.", ":5060 -proxy 10.89.0.4:5060 -rtp 4000 -tone ", " -out /out -script /in/script.json", "/triggers:ro"} {
