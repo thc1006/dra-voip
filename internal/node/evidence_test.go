@@ -20,6 +20,7 @@ package node
 
 import (
 	"cmp"
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -228,6 +229,45 @@ func TestCleaningUnregisteredKept(t *testing.T) {
 			tn.evidenceRound(t, epoch, nil)
 			if got := tn.cleaned(t); got != "Quarantined" || tn.reason(t) != "KamailioDistrusted" {
 				t.Errorf("block %s for %q, want Quarantined for KamailioDistrusted", got, tn.reason(t))
+			}
+		})
+	}
+}
+
+// Unregistered of an epoch before the block's quarantines nothing. A mark
+// that state.db did not take keeps the block from Cooling.
+func TestCleaningUnregisteredOther(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		older bool // the mark is of an epoch before the block's
+		want  string
+	}{{"an older epoch", true, "Cooling"}, {"not recorded", false, "Quarantined"}} {
+		t.Run(c.name, func(t *testing.T) {
+			tn := newTestNode(t)
+			now := int64(42)
+			tn.Boottime = func() int64 { return now }
+			tn.Monotonic = tn.Boottime
+			epoch, marked := tn.drained(t, ""), ids.EpochID{1}
+			err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+				return errors.Join(tx.ChangeEpoch(testRecord, epoch, func(e *state.Epoch) error { e.ReadyToRegister = true; return nil }),
+					tx.AddEpoch(testRecord, marked, state.Epoch{Block: testBlock, ClaimUID: testUID, BootID: testUID, End: "exited", RegisteredToken: state.Unregistered}))
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			re := v1alpha1.RelayEpoch{Status: v1alpha1.RelayEpochStatus{Node: v1alpha1.RelayNodeStatus{Phase: "Ended"}}}
+			if c.older {
+				err = tn.cleaningEvidence(t.Context(), &re, marked)
+			}
+			re.Status.Kamailio.Candidate = !c.older
+			if err = errors.Join(err, tn.cleaningEvidence(t.Context(), &re, epoch)); err != nil {
+				t.Fatal(err)
+			}
+			for _, now = range []int64{42, 42 + int64(QuietWindow), 43 + int64(CleaningDeadline)} {
+				tn.cleaned(t)
+			}
+			if got := tn.block(t).State; got != c.want {
+				t.Errorf("block %s, want %s", got, c.want)
 			}
 		})
 	}
