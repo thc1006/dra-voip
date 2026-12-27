@@ -41,6 +41,8 @@ type ops interface {
 	markNeedsRevert(runID string) error
 	bumpRunCount() error
 	push(ctx context.Context, rc RunContext, c g0a.Call) error
+	startNAT(ctx context.Context, rc RunContext) error
+	saveNAT(ctx context.Context, rc RunContext, when string) error
 	startNetem(ctx context.Context, rc RunContext, taps []netemTap) (netemSet, []string, error)
 	startCaptures(ctx context.Context, rc RunContext) (captureSet, error)
 	startWorkload(ctx context.Context, rc RunContext, c g0a.Call) error
@@ -298,6 +300,12 @@ func (r *run) steps(ctx context.Context) {
 		r.stop("push-inputs", err)
 		return
 	}
+	if r.su.nat != nil {
+		if err := o.startNAT(ctx, rc); err != nil {
+			r.stop("nat", err)
+			return
+		}
+	}
 	if r.caps, err = o.startCaptures(ctx, rc); err != nil {
 		r.stop("capture", err)
 		return
@@ -321,6 +329,11 @@ func (r *run) steps(ctx context.Context) {
 		return
 	case err != nil:
 		r.exec("call", err)
+	}
+	if r.su.nat != nil {
+		if err := o.saveNAT(ctx, rc, "call"); err != nil {
+			r.exec("nat", err)
+		}
 	}
 	if err := o.pull(ctx, rc, r.c); err != nil {
 		r.exec("pull-outputs", err)

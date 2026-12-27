@@ -1,0 +1,71 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g0b
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+
+	"github.com/thc1006/dra-voip/test/media/labctl"
+	"github.com/thc1006/dra-voip/test/media/nat"
+)
+
+// startNAT puts ua-a's namespace behind a NAT on its VM and keeps the
+// NAT's state before any datagram.
+func (o labOps) startNAT(ctx context.Context, rc RunContext) error {
+	if err := labctl.UANatUp(ctx, o.d.env()); err != nil {
+		return err
+	}
+	return o.saveNAT(ctx, rc, "setup")
+}
+
+// saveNAT writes the ruleset and the conntrack table of the VM that is
+// the NAT to nat/ under when. A table nat.ParseConntrack does not read is
+// an error, after it is written.
+func (o labOps) saveNAT(ctx context.Context, rc RunContext, when string) error {
+	vm, err := o.d.Lab.HostOf("ua-a")
+	if err != nil {
+		return err
+	}
+	dir := filepath.Join(rc.Dir, "nat")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	var errs []error
+	for _, f := range []struct {
+		name string
+		argv []string
+	}{
+		{"ruleset", []string{"nft", "list", "table", "ip", nat.Table}},
+		{"conntrack", []string{"cat", "/proc/net/nf_conntrack"}},
+	} {
+		out, err := o.d.vm(ctx, vm.Name, append([]string{"sudo", "-n"}, f.argv...)...)
+		if err == nil {
+			err = os.WriteFile(filepath.Join(dir, f.name+"-"+when+".txt"), out, 0o600)
+		}
+		if err == nil && f.name == "conntrack" {
+			_, err = nat.ParseConntrack(string(out))
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("the NAT's %s: %w", f.name, err))
+		}
+	}
+	return errors.Join(errs...)
+}

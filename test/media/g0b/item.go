@@ -78,6 +78,10 @@ func (it *Item) relayMedia() bool {
 	return it != nil && (it.CaseID == "X04" || it.CaseID == "M12")
 }
 
+// behindNAT reports whether the caller in a run of it is behind the lab's
+// NAT.
+func (it *Item) behindNAT() bool { return it != nil && it.CaseID == "N01" }
+
 // setup is how an item's run differs from M01's: its Kamailio config, a
 // tone mixed into the callee's play file, the environment of the callee's
 // wrapper, whether the callee records, whether its wrapper kills it, the
