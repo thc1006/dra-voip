@@ -37,7 +37,7 @@ touch "$T/state/builds/b1/kubeconfig"
 # exit status in rc.
 g2path() {
   rc=0
-  rm -f "$T/called"
+  rm -f "$T/called" "$T/reads"
   PATH=$T/bin:$PATH timeout -k 5 120 "$root/hack/lab/g2path.sh" "$@" >"$T/out" 2>&1 </dev/null || rc=$?
 }
 
@@ -152,9 +152,17 @@ kubectl)
   *"logs -n kamailio deploy/kamailio -c executor"*) echo 'dravoip-event {"kind": "fence-ack"}' ;;
   *"jsonpath={.metadata.uid}"*) echo "pod-uid" ;;
   *"auth whoami"*) echo "admin" ;;
+  # FAKE_SERVING=N: the first N reads after the call have no ended epoch,
+  # unless there is a RelayDrain.
   *"get relayepochs -o json"*)
-    echo '{"items": [{"spec": {"claimUID": "uid-relay-1", "node": "worker-a", "block": "b0", "epoch": "e1"}, "status": {"node": {"phase": "Ended"}}},
-      {"spec": {"claimUID": "uid-relay-2", "node": "worker-b", "block": "b0", "epoch": "e2"}, "status": {"node": {"phase": "Ended"}}}]}' ;;
+    p=Ended
+    if [[ -n ${FAKE_SERVING:-} && -e $T/called ]] && ! grep -q RelayDrain "$T/created"; then
+      echo >>"$T/reads"
+      (($(wc -l <"$T/reads") > FAKE_SERVING)) || p=Serving
+    fi
+    echo '{"items": [{"spec": {"claimUID": "uid-relay-1", "node": "worker-a", "block": "b0", "epoch": "e1"}},
+      {"spec": {"claimUID": "uid-relay-2", "node": "worker-b", "block": "b0", "epoch": "e2"}}]}' |
+      jq --arg p "$p" '.items[].status.node.phase = $p' ;;
   *"get resourceclaims -A -o json"*) echo '{"items": [{"metadata": {"uid": "uid-relay-1"}}]}' ;;
   *"--field-selector spec.nodeName="*) echo "pod/node-a" ;;
   *"logs -n dra-voip-system pod/node-a"*)
@@ -306,10 +314,12 @@ grep -q 'both relays carried media of the one call' "$T/out" || fail "a call by 
 # the item its words name.
 # shellcheck disable=SC2016 # the fake's own expansion
 printf '#!/bin/sh\necho "$@" >>"%s/g0run.args"\necho g0run >>"%s/fork.args"\ntouch "%s/called"\n' "$T" "$T" "$T" >"$T/stage/bin/g0run"
-# FAKE_TRIES: the tries of ua-a's call that the run keeps.
+# FAKE_TRIES: the tries of ua-a's call that the run keeps. FAKE_STOP: its
+# record of the stop of a relay.
 cat >>"$T/stage/bin/g0run" <<'SH'
 while [ "$1" != -out ]; do shift; done
 [ -z "${FAKE_TRIES:-}" ] || { mkdir -p "$2/lab" && echo "$FAKE_TRIES" >"$2/lab/first-call.json"; }
+[ -z "${FAKE_STOP:-}" ] || { mkdir -p "$2/injections" && echo "$FAKE_STOP" >"$2/injections/injections.json"; }
 SH
 chmod +x "$T/stage/bin/g0run"
 DEMO_SEED=11 g2path "$T/stage" "$T/m01"
@@ -330,6 +340,21 @@ fi
 jq -e '.spec.reason == "UnplannedEnd"' "$T/stop/blockquarantine.json" >/dev/null || fail "stop-relay: no quarantine record"
 [[ -s $T/stop/relay-pod.json ]] || fail "stop-relay: no Pod record"
 [[ -s $T/stop/ng-relay-2.journal ]] || fail "stop-relay: no journal of relay-2"
+# The run recorded the stop, but the epoch ends after the script looks.
+: >"$T/created"
+DEMO_SEED=28 FAKE_SERVING=2 FAKE_STOP='[{"id": "stop", "kind": "stop-relay", "observed": true}]' \
+  G0RUN_VARIANT='-case M20 -variant stop-relay -purpose formal' g2path "$T/stage" "$T/stop-late"
+((rc == 0)) || fail "stop-relay, a late end: exit $rc, $(tail -5 "$T/out")"
+if grep -q RelayDrain "$T/created"; then fail "stop-relay, a late end: drained"; fi
+# The run stopped no relay, as when its second call never connects:
+# relay-1 drains.
+: >"$T/created"
+DEMO_SEED=29 FAKE_SERVING=999 FAKE_TRIES='[{"callId": "a1", "relay": "relay-1"}]' \
+  G0RUN_VARIANT='-case M20 -variant stop-relay -purpose formal' g2path "$T/stage" "$T/no-stop"
+((rc == 0)) || fail "stop-relay, no stop: exit $rc, $(tail -5 "$T/out")"
+grep -q '"name": "relay-1"' "$T/created" || fail "stop-relay, no stop: no RelayDrain of relay-1"
+jq -e '.judge == "path judge" and .allocation.relay == "relay-1" and (.firstCallTries | length) == 1' "$T/no-stop/run.json" >/dev/null ||
+  fail "stop-relay, no stop: run.json $(cat "$T/no-stop/run.json")"
 # M20's port-block leaves the relay running: it drains as after M01.
 : >"$T/created"
 DEMO_SEED=14 G0RUN_VARIANT='-case M20 -variant port-block -purpose formal' g2path "$T/stage" "$T/block"
@@ -346,7 +371,7 @@ jq -e '.allocation.claimUID == "uid-relay-1" and [.firstCallTries[].relay] == ["
 [[ -s $T/tries/summary/relay-relay-2.log ]] || fail "port-block, second try: no log of relay-2"
 # With no try by relay-1 the run stopped no relay: relay-2 drains.
 : >"$T/created"
-DEMO_SEED=27 FAKE_PEER2=10.77.0.21 FAKE_TRIES='[{"callId": "a1", "relay": "relay-2"}]' \
+DEMO_SEED=27 FAKE_SERVING=999 FAKE_PEER2=10.77.0.21 FAKE_TRIES='[{"callId": "a1", "relay": "relay-2"}]' \
   G0RUN_VARIANT='-case M20 -variant stop-relay -purpose formal' g2path "$T/stage" "$T/other-relay"
 ((rc == 0)) || fail "stop-relay, no try by relay-1: exit $rc, $(tail -5 "$T/out")"
 grep -q '"name": "relay-2"' "$T/created" || fail "stop-relay, no try by relay-1: no RelayDrain of relay-2"

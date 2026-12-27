@@ -30,7 +30,8 @@
 # 20 s, then a RelayDrain drains the relay that carried the call; after
 # M20's stop-relay, which ends the relay in the call, OUT keeps its Pod
 # and its block's BlockQuarantine instead, with no drain, and path judge
-# -stopped judges the run. STAGE
+# -stopped judges the run. A stop-relay run that stopped no relay is
+# drained and judged as after M01. STAGE
 # holds chart/, images/*.oci.tar, images.env (NODE, CONTROLLER, RELAY,
 # EXECUTOR, POSTGRES: each image's localhost/dra-voip name), commit and
 # bin/ with manifests, nftrules and path. Kamailio's image is the lab
@@ -213,17 +214,6 @@ jq '.items[0]' <<<"$pods" >"$out/kamailio-pod-at-call.json"
 tries=null
 [[ ! -s $out/m01/lab/first-call.json ]] || tries=$(jq -c . "$out/m01/lab/first-call.json")
 last=$(jq -r 'last.relay // empty' <<<"$tries")
-# M20's stop-relay ends the relay during the call: its block goes to
-# quarantine, which v1 does not release in place, so there is no drain.
-# When no try got relay-1, it stopped none.
-stopped=
-[[ " ${G0RUN_VARIANT:-} " != *" -case M20 "* || " ${G0RUN_VARIANT:-} " != *" -variant stop-relay "* ]] || stopped=1
-[[ -z $last || $last == relay-1 ]] || stopped=
-if [[ -n $stopped ]]; then
-  log "the end of the relay that carried the call, stopped in the call"
-else
-  log "the drain of the relay that carried the call"
-fi
 relay=
 for r in "voip-ns1 relay-1" "voip-ns2 relay-2"; do
   read -r n p <<<"$r"
@@ -236,10 +226,20 @@ done
 [[ -n $relay ]] || { log "no relay carried the call's media"; exit 1; }
 read -r n p <<<"$relay"
 uid=${uids[$p]}
+# M20's stop-relay ends the relay during the call: its block goes to
+# quarantine, which v1 does not release in place, so there is no drain. A
+# run whose second call did not connect stopped no relay.
+stopped=
+if [[ " ${G0RUN_VARIANT:-} " == *" -case M20 "* && " ${G0RUN_VARIANT:-} " == *" -variant stop-relay "* ]] &&
+  { jq -e 'any(.[]; .kind == "stop-relay" and .observed)' "$out/m01/injections/injections.json" || relay_ended "$uid"; } >/dev/null 2>&1; then
+  stopped=1
+fi
 if [[ -n $stopped ]]; then
+  log "the end of $p, stopped in the call"
   # Taken after the call: the run stopped rtpengine, not the Pod.
   k get -n "$n" pod "$p" -o json >"$out/relay-pod.json"
 else
+  log "the drain of $p, which carried the call"
   jq -n --arg ns "$n" --arg name "$p" --arg uid "$(k get -n "$n" pod "$p" -o jsonpath='{.metadata.uid}')" \
     --arg user "$(k auth whoami -o jsonpath='{.status.userInfo.username}')" \
     '{apiVersion: "dra.voip/v1alpha1", kind: "RelayDrain", metadata: {name: "path"},
