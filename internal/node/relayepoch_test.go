@@ -196,7 +196,7 @@ func TestRelayEpochNeedsHolder(t *testing.T) {
 	for name, re := range tn.res.objs {
 		t.Errorf("RelayEpoch %s created: %+v", name, re.Spec)
 	}
-	tn.watch(epoch, proc.Identity{PID: 1})
+	tn.watch(testBlock, epoch, proc.Identity{PID: 1})
 	tn.Alive = func(proc.Identity) (bool, error) { return false, nil }
 	if err := tn.WatchEpochs(t.Context()); err != nil || tn.block(t).State != "Cleaning" {
 		t.Errorf("relay ended: %v, block %s, want Cleaning", err, tn.block(t).State)
@@ -219,7 +219,7 @@ func TestEpochStatusWithoutName(t *testing.T) {
 		own, other := object(epoch.String(), long), object(epoch.String(), !long)
 		other.Spec.Epoch = "0123456789abcdef0123456789abcdef"
 		tn.res.objs = map[string]*v1alpha1.RelayEpoch{own.Name: own, other.Name: other}
-		tn.watch(epoch, proc.Identity{PID: 1})
+		tn.watch(testBlock, epoch, proc.Identity{PID: 1})
 		tn.Alive = func(proc.Identity) (bool, error) { return false, nil }
 		if err := errors.Join(tn.WatchEpochs(t.Context()), tn.SyncEpochStatus(t.Context())); err != nil {
 			t.Fatal(err)

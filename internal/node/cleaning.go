@@ -42,14 +42,15 @@ import (
 	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
-// watch keeps the relay of epoch for WatchEpochs.
-func (n *Node) watch(epoch ids.EpochID, id proc.Identity) {
+// watch keeps the relay of epoch, block's last, for WatchEpochs.
+func (n *Node) watch(block string, epoch ids.EpochID, id proc.Identity) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if n.relays == nil {
 		n.relays = map[ids.EpochID]proc.Identity{}
 	}
 	n.relays[epoch] = id
+	n.newRTP(block, epoch)
 }
 
 // WatchEpochs retires the epoch of each relay that has ended (design
@@ -174,6 +175,7 @@ func (n *Node) relayEnded(ctx context.Context, epoch ids.EpochID) error {
 	delete(n.relays, epoch)
 	delete(n.drains, epoch)
 	delete(n.stats, epoch)
+	n.dropRTP(e.Block, epoch)
 	n.mu.Unlock()
 	if event == (ids.EventID{}) {
 		return nil

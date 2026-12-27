@@ -106,6 +106,7 @@ type Node struct {
 	asks   map[ids.EpochID]evidenceAsk    // for Kamailio's cleaning evidence, by epoch
 
 	stats map[ids.EpochID]authority.Stats // the largest totals each relay reported
+	rtp   map[string]blockRTP             // by block, of its last relay
 }
 
 // uidLock returns uid's per-UID lock.
