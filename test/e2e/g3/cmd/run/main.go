@@ -62,7 +62,11 @@ var cases = []g3.Case{
 		{Name: "dra", Env: []string{"B01_ARM=dra"}},
 		{Name: "baseline", Env: []string{"B01_ARM=baseline"}, Install: []string{"baseline"}},
 	}},
-	{ID: "B02", LabDriver: "test/e2e/g3/b02lab.sh", G2: true, Relays: true, Blocks: 2, MediaPorts: 256, Variants: []g3.Variant{{Name: "dra"}}},
+	{ID: "B02", LabDriver: "test/e2e/g3/b02lab.sh", G2: true, Blocks: 2, MediaPorts: 256, Variants: []g3.Variant{
+		{Name: "dra", Install: []string{"relays"}},
+		{Name: "kubevoip-widen", Driver: "test/e2e/g3/b02kvlab.sh", Env: []string{"B02_ARM=kubevoip-widen"}, Install: []string{"kubevoip"}},
+		{Name: "kubevoip-replicas", Driver: "test/e2e/g3/b02kvlab.sh", Env: []string{"B02_ARM=kubevoip-replicas"}, Install: []string{"kubevoip"}},
+	}},
 	{ID: "D03", Driver: "test/e2e/g3/d03.sh", LabDriver: "test/e2e/g3/d03lab.sh", HoldsRelay: true, Faults: true, Variants: d03Groups,
 		Lab: &g3.Case{HoldsRelay: true, Faults: true, Variants: slices.Concat(d03Groups, []g3.Variant{
 			d03Point("prepare/config-write"), d03Point("prepare/cdi-write"), d03Point("prepare/readback"), d03Point("prepare/before-commit"),

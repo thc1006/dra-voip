@@ -29,70 +29,116 @@ import (
 	"github.com/thc1006/dra-voip/test/e2e/g2/sip"
 )
 
-// b02Given is how long relay-3 had to come up before the lack of it fails
-// a run: a little less than the 60 s that g2_relay gives a relay's Pod,
-// the shortest of its waits.
+// b02Given is how long the added relay had to come up before the lack of
+// it fails a run: a little less than the 60 s that g2_relay gives a
+// relay's Pod, the shortest of its waits.
 const b02Given = 55 * time.Second
 
 // Kamailio picks a call's relay by its Call-ID, so a run fails for want of
-// a probe call through relay-3 only after b02Probes of them, or after
-// b02Probing when they are slow. By chance, 30 calls all miss one relay of
-// three once in 190000 runs.
+// a probe call through the added relay only after b02Probes of them, or
+// after b02Probing when they are slow. By chance, 30 calls all miss one
+// relay of three once in 190000 runs.
 const (
 	b02Probes  = 30
 	b02Probing = 10 * time.Minute
 )
 
 // B01 judges a run of B01 on the lab as B02 does one of its DRA arm, with
-// observations named b01-*. Its arm is in plan.json; the directory's name
-// and the options of the install must say the same.
+// observations named b01-*.
 func B01(dir string) ([]g1.Observation, error) {
-	var plan struct{ Arm string }
-	if err := readJSON(filepath.Join(dir, "plan.json"), &plan); err != nil {
-		return nil, err
-	}
-	install, err := os.ReadFile(filepath.Join(dir, "install.txt"))
+	arm, err := readArm(dir, "baseline")
 	if err != nil {
 		return nil, err
 	}
-	if !strings.HasSuffix(string(install), "\n") {
-		return nil, fmt.Errorf("install.txt is empty or cut: %q", install)
-	}
-	baseline := slices.Contains(strings.Fields(string(install)), "baseline")
-	if plan.Arm != filepath.Base(dir) || baseline != (plan.Arm == "baseline") {
-		return nil, fmt.Errorf("plan.json has arm %q in %s, installed with %q", plan.Arm, dir, install)
-	}
-	switch plan.Arm {
+	switch arm {
 	case "dra":
-		return relayAdded(dir, "b01", ReadExpansion), nil
+		return relayAdded(dir, addition{"b01", "relay-3", ReadExpansion, false}), nil
 	case "baseline":
-		return relayAdded(dir, "b01", ReadBaselineExpansion), nil
+		return relayAdded(dir, addition{"b01", "relay-3", ReadBaselineExpansion, false}), nil
 	}
-	return nil, fmt.Errorf("plan.json: B01 has no arm %q", plan.Arm)
+	return nil, fmt.Errorf("plan.json: B01 has no arm %q", arm)
 }
 
-// B02 judges the DRA arm of B02 on the lab, which adds relay-3 while a
-// call runs. b02-added holds when relay-3 got a block and was Ready,
-// b02-first-call when a probe call then went through it, and
+// B02 judges a run of B02 on the lab, which adds a relay while a call
+// runs. In the DRA arm b02-added holds when relay-3 got a block and was
+// Ready, b02-first-call when a probe call then went through it, and
 // b02-call-kept when the call that ran had no gap over sip.MaxGap from
-// the request on. The times themselves are not judged.
-func B02(dir string) ([]g1.Observation, error) { return relayAdded(dir, "b02", ReadExpansion), nil }
+// the request on. The times themselves are not judged. The arms with
+// KubeVoIP measure it: there each of the three holds once the run shows
+// what came of it, and its reasons say what KubeVoIP did not do.
+func B02(dir string) ([]g1.Observation, error) {
+	arm, err := readArm(dir, "kubevoip")
+	if err != nil {
+		return nil, err
+	}
+	switch arm {
+	case "dra":
+		return relayAdded(dir, addition{"b02", "relay-3", ReadExpansion, false}), nil
+	case "kubevoip-widen", "kubevoip-replicas":
+		read := func(dir, _ string) (Expansion, error) { return ReadKubeVoIPExpansion(dir, "relay", 2) }
+		return relayAdded(dir, addition{"b02", "replica 2", read, true}), nil
+	}
+	return nil, fmt.Errorf("plan.json: B02 has no arm %q", arm)
+}
 
-// relayAdded judges for case id a run that adds relay-3, whose steps read
-// gives.
-func relayAdded(dir, id string, read func(dir, name string) (Expansion, error)) []g1.Observation {
-	e, err := read(dir, "relay-3")
+// readArm returns the arm that plan.json in dir names. The directory's
+// name must be the arm's, and the install must have had option when the
+// arm is not dra, and only then.
+func readArm(dir, option string) (string, error) {
+	var plan struct{ Arm string }
+	if err := readJSON(filepath.Join(dir, "plan.json"), &plan); err != nil {
+		return "", err
+	}
+	install, err := os.ReadFile(filepath.Join(dir, "install.txt"))
+	if err != nil {
+		return "", err
+	}
+	if !strings.HasSuffix(string(install), "\n") {
+		return "", fmt.Errorf("install.txt is empty or cut: %q", install)
+	}
+	had := slices.Contains(strings.Fields(string(install)), option)
+	if plan.Arm != filepath.Base(dir) || had != (plan.Arm != "dra") {
+		return "", fmt.Errorf("plan.json has arm %q in %s, installed with %q", plan.Arm, dir, install)
+	}
+	return plan.Arm, nil
+}
+
+// addition is how a run of case id adds relay, whose steps read gives.
+// With measures, what was not done fails no observation.
+type addition struct {
+	id, relay string
+	read      func(dir, name string) (Expansion, error)
+	measures  bool
+}
+
+// observe is g1.NewObservation, or with a.measures an observation that has
+// voids and fails as its reasons, and is void if there are any voids.
+func (a addition) observe(kind string, fails, voids []string) g1.Observation {
+	if !a.measures {
+		return g1.NewObservation(kind, fails, voids)
+	}
+	if len(voids) > 0 {
+		return g1.NewObservation(kind, nil, append(voids, fails...))
+	}
+	o := g1.NewObservation(kind, fails, nil)
+	o.Result = "holds"
+	return o
+}
+
+// relayAdded judges a run that adds a relay as a says.
+func relayAdded(dir string, a addition) []g1.Observation {
+	e, err := a.read(dir, a.relay)
 	_, werr := os.Stat(filepath.Join(dir, "watch-whole"))
 	var fails, voids []string
 	switch err := errors.Join(err, werr); {
 	case err != nil && (e.Allocated.IsZero() || e.Ready.IsZero()):
-		voids = append(voids, fmt.Sprintf("the watches do not show all that came of relay-3: %v", err))
+		voids = append(voids, fmt.Sprintf("the watches do not show all that came of %s: %v", a.relay, err))
 	case e.Accepted.IsZero():
-		voids = append(voids, "the watches do not show the request for relay-3")
+		voids = append(voids, "the watches do not show the request for "+a.relay)
 	case e.Allocated.IsZero() || e.Ready.IsZero():
-		what := "relay-3 was not Ready"
+		what := a.relay + " was not Ready"
 		if e.Allocated.IsZero() {
-			what = "relay-3 got no block"
+			what = a.relay + " got no media ports"
 		}
 		if err := gaveUp(dir, e); err != nil {
 			voids = append(voids, fmt.Sprintf("%s: %v", what, err))
@@ -100,10 +146,14 @@ func relayAdded(dir, id string, read func(dir, name string) (Expansion, error)) 
 			fails = append(fails, what)
 		}
 	}
-	return []g1.Observation{g1.NewObservation(id+"-added", fails, voids), firstCall(dir, id+"-first-call", e), callKept(dir, id+"-call-kept", e.Accepted)}
+	first := a.firstCall(dir, e)
+	if a.measures && len(fails) > 0 && e.Ready.IsZero() {
+		first = a.observe(first.Kind, []string{a.relay + " was not Ready, so no call went through it"}, nil)
+	}
+	return []g1.Observation{a.observe(a.id+"-added", fails, voids), first, a.callKept(dir, e.Accepted)}
 }
 
-// gaveUp fails unless relay-3 was Ready or had b02Given to become so, by
+// gaveUp fails unless the relay was Ready or had b02Given to become so, by
 // the time in dir/gave-up at which the driver stopped waiting for it.
 func gaveUp(dir string, e Expansion) error {
 	if !e.Ready.IsZero() {
@@ -120,10 +170,11 @@ func gaveUp(dir string, e Expansion) error {
 	return err
 }
 
-// firstCall judges whether a probe call went through relay-3.
-func firstCall(dir, kind string, e Expansion) g1.Observation {
+// firstCall judges whether a probe call went through the relay.
+func (a addition) firstCall(dir string, e Expansion) g1.Observation {
+	kind := a.id + "-first-call"
 	if e.Accepted.IsZero() || e.Ready.IsZero() {
-		return g1.NewObservation(kind, nil, []string{"the request for relay-3 or relay-3 Ready was not seen, so no call can be expected through it"})
+		return a.observe(kind, nil, []string{fmt.Sprintf("the request for %[1]s or %[1]s Ready was not seen, so no call can be expected through it", a.relay)})
 	}
 	b, err := os.ReadFile(filepath.Join(dir, "added-media"))
 	var m Media
@@ -131,35 +182,39 @@ func firstCall(dir, kind string, e Expansion) g1.Observation {
 		m, err = ParseMedia(strings.TrimSpace(string(b)))
 	}
 	if err != nil {
-		return g1.NewObservation(kind, nil, []string{fmt.Sprintf("where relay-3 takes media: %v", err)})
+		return a.observe(kind, nil, []string{fmt.Sprintf("where %s takes media: %v", a.relay, err)})
 	}
 	ps, err := ReadProbes(dir)
-	after, last, unread := 0, e.Ready, errors.Is(err, errList)
+	after, last, unread, passed := 0, e.Ready, errors.Is(err, errList), false
 	for _, p := range ps {
+		passed = passed || !p.Passed.IsZero()
 		if p.Start.After(e.Accepted) && !p.Passed.IsZero() && m.has(p.To[0]) && m.has(p.To[1]) {
-			return g1.NewObservation(kind, nil, nil)
+			return a.observe(kind, nil, nil)
 		}
 		if p.Start.After(e.Ready) {
 			after, last = after+1, p.Start
 		}
-		// One placed before the request did not go through relay-3.
+		// One placed before the request did not go through the relay.
 		unread = unread || p.Unread && p.Start.After(e.Accepted)
 	}
 	switch {
 	case unread:
-		return g1.NewObservation(kind, nil, []string{fmt.Sprintf("no probe call that could be read went through relay-3: %v", err)})
+		return a.observe(kind, nil, []string{fmt.Sprintf("no probe call that could be read went through %s: %v", a.relay, err)})
 	case after < b02Probes && last.Sub(e.Ready) < b02Probing:
-		return g1.NewObservation(kind, nil, []string{fmt.Sprintf("the %d probe calls after relay-3 was Ready ended after %v", after, last.Sub(e.Ready))})
+		return a.observe(kind, nil, []string{fmt.Sprintf("the %d probe calls after %s was Ready ended after %v", after, a.relay, last.Sub(e.Ready))})
+	case a.measures && !passed:
+		return a.observe(kind, nil, []string{"no probe call of the run passed, through any relay, so this says nothing of " + a.relay})
 	}
-	return g1.NewObservation(kind, []string{fmt.Sprintf("none of %d probe calls after relay-3 was Ready went through it", after)}, nil)
+	return a.observe(kind, []string{fmt.Sprintf("none of %d probe calls after %s was Ready went through it", after, a.relay)}, nil)
 }
 
-// callKept judges the call that ran while relay-3 was added. Its UA ends
+// callKept judges the call that ran while the relay was added. Its UA ends
 // with 1 when the call ended before its BYE, and also when the driver
 // stopped it.
-func callKept(dir, kind string, since time.Time) g1.Observation {
+func (a addition) callKept(dir string, since time.Time) g1.Observation {
+	kind := a.id + "-call-kept"
 	if since.IsZero() {
-		return g1.NewObservation(kind, nil, []string{"the request is not known, from which the call's gaps count"})
+		return a.observe(kind, nil, []string{"the request is not known, from which the call's gaps count"})
 	}
 	ways, err := callGaps(filepath.Join(dir, "call"), since)
 	_, uerr := os.Stat(filepath.Join(dir, "call", "until"))
@@ -190,5 +245,5 @@ func callKept(dir, kind string, since time.Time) g1.Observation {
 	if err != nil {
 		voids = append(voids, err.Error())
 	}
-	return g1.NewObservation(kind, fails, voids)
+	return a.observe(kind, fails, voids)
 }

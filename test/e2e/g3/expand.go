@@ -129,25 +129,14 @@ type mediaRelay struct {
 // ReadKubeVoIPExpansion returns the Expansion of replica i of KubeVoIP's
 // MediaRelay name from the watch files mediarelays-watch.json,
 // deployments-watch.json, endpointslices-watch.json and pods-watch.json
-// in dir.
+// in dir. With an error for a file that is cut or empty, it has the steps
+// that the rest shows.
 func ReadKubeVoIPExpansion(dir, name string, i int) (Expansion, error) {
-	relays, err := seen[mediaRelay](filepath.Join(dir, "mediarelays-watch.json"))
-	if err != nil {
-		return Expansion{}, err
-	}
-	deployments, err := seen[appsv1.Deployment](filepath.Join(dir, "deployments-watch.json"))
-	if err != nil {
-		return Expansion{}, err
-	}
-	endpoints, err := seen[discoveryv1.EndpointSlice](filepath.Join(dir, "endpointslices-watch.json"))
-	if err != nil {
-		return Expansion{}, err
-	}
-	pods, err := seen[corev1.Pod](filepath.Join(dir, "pods-watch.json"))
-	if err != nil {
-		return Expansion{}, err
-	}
-	return kubevoipExpansion(relays, deployments, endpoints, pods, name, i), nil
+	relays, rerr := watched[mediaRelay](dir, "mediarelays-watch.json")
+	deployments, derr := watched[appsv1.Deployment](dir, "deployments-watch.json")
+	endpoints, eerr := watched[discoveryv1.EndpointSlice](dir, "endpointslices-watch.json")
+	pods, perr := watched[corev1.Pod](dir, "pods-watch.json")
+	return kubevoipExpansion(relays, deployments, endpoints, pods, name, i), errors.Join(rerr, derr, eerr, perr)
 }
 
 // kubevoipExpansion returns the Expansion of replica i of MediaRelay name:
