@@ -83,7 +83,7 @@ func TestM19RolledBack(t *testing.T) {
 			}
 			return cmp.Compare(at(x), at(y))
 		})
-		fails, missing, _ := rolledBack(reqs, "m13", []uint32{2, 3})
+		fails, missing, _ := rolledBack(reqs, "m13", []uint32{2, 3}, nil)
 		if got, lacks := strings.Join(fails, "; "), strings.Join(missing, "; "); got != tc.want || lacks != tc.missing {
 			t.Errorf("%s: got %q and missing %q, want %q and %q", tc.name, got, lacks, tc.want, tc.missing)
 		}
