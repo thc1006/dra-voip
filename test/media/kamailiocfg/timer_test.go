@@ -203,9 +203,10 @@ func TestG2UpdateRefreshRestart(t *testing.T) {
 	if len(b.got) != 0 {
 		t.Errorf("the relay got\n%s", <-b.got)
 	}
-	refused := func() int { return strings.Count(k.logLines("G2-UPDATE-REFUSED ci=update-off"), "\n") }
-	if !eventually(func() bool { return refused() == 2 }) {
-		t.Errorf("%d G2-UPDATE-REFUSED lines of the call, want one for each refused UPDATE", refused())
+	const line = "G2-UPDATE-REFUSED ci=update-off"
+	eventually(func() bool { return strings.Count(k.logLines(line), "\n") >= 2 })
+	if n := strings.Count(k.settledLog(line), "\n"); n != 2 {
+		t.Errorf("%d G2-UPDATE-REFUSED lines of the call, want one for each refused UPDATE", n)
 	}
 	u.send(k, strings.NewReplacer("INVITE sip:", "BYE sip:", "4 INVITE", "4 BYE").Replace(off.fromCalleeAt(caller, 4, "")))
 	caller.next(t, "BYE")

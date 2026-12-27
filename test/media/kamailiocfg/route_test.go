@@ -1317,7 +1317,7 @@ func (k *g2) settledLog(want ...string) string {
 	k.t.Helper()
 	mark := fmt.Sprintf("end of log %d\n", time.Now().UnixNano())
 	if err := k.rt.Exec(k.t.Context(), k.name, "sh", "-c", `printf %s "$1" >/proc/1/fd/2`, "sh", mark); err != nil {
-		k.t.Fatal(err)
+		k.t.Fatalf("%v\nKamailio logged:\n%s", err, k.logLines(want...))
 	}
 	if err := g0a.WaitLog(k.t.Context(), k.rt, k.name, mark, time.Minute); err != nil {
 		k.t.Fatal(err)

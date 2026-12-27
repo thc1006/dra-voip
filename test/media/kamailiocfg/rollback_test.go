@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/thc1006/dra-voip/config/kamailio"
+	"github.com/thc1006/dra-voip/test/media/g0a"
 )
 
 // rollbackCfg is g2.cfg with WITH_ROLLBACK defined.
@@ -91,13 +92,12 @@ func TestG2Rollback(t *testing.T) {
 			t.Errorf("%s of set 1: %s, want %s", table, n, want)
 		}
 	}
-	// The container's log may not have the last line yet.
-	var log string
-	if !eventually(func() bool {
-		log = k.logLines("G4-ROLLBACK", "G2-RESTORE", "G2-PENDING")
-		return strings.Count(log, "\n") >= 2
-	}) || !strings.Contains(log, "G4-ROLLBACK-REFUSED set=1 ci=rollback\n") ||
-		!strings.Contains(log, "G2-RESTORE-UNKNOWN rc=-6 set=1 ci=rollback\n") || strings.Count(log, "\n") != 2 {
+	for _, want := range []string{"G4-ROLLBACK-REFUSED set=1 ci=rollback\n", "G2-RESTORE-UNKNOWN rc=-6 set=1 ci=rollback\n"} {
+		if err := g0a.WaitLog(t.Context(), k.rt, k.name, want, 10*time.Second); err != nil {
+			t.Error(err)
+		}
+	}
+	if log := k.settledLog("G4-ROLLBACK", "G2-RESTORE", "G2-PENDING"); strings.Count(log, "\n") != 2 {
 		t.Errorf("log:\n%s\nwant one refused rollback and one without a reply", log)
 	}
 }
