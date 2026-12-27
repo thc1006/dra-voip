@@ -35,6 +35,8 @@ mkdir -p "$C/test/e2e/g2/m04"
 echo m04lab >"$C/test/e2e/g2/m04/m04lab.sh"
 mkdir -p "$C/test/e2e/g2/load"
 for f in uac uas; do echo "$f" >"$C/test/e2e/g2/load/$f.xml"; done
+mkdir -p "$C/images/rtpengine"
+cp "$root/images/rtpengine/Containerfile" "$C/images/rtpengine/"
 for f in g2path lib previous-logs relayident d11; do echo "echo $f" >"$C/hack/lab/$f.sh"; done
 mkdir -p "$C/test/e2e/g1/cmd/observer"
 echo '[Unit]' >"$C/test/e2e/g1/cmd/observer/dra-voip-observer.service"
@@ -46,14 +48,15 @@ mkdir -p _output/images
 for n in "$@"; do printf '{"image": "localhost/dra-voip/%s:abc"}\n' "$n" >"_output/images/$n.json"; done
 SH
 chmod +x "$C/hack/build-images.sh"
-# podman save writes the image's name, and build keeps the Containerfile;
-# the others log their arguments.
+# podman save writes the image's name, build keeps the Containerfile, and
+# run prints RTPengine's version; the others log their arguments.
 cat >"$T/bin/podman" <<'SH'
 #!/bin/bash
 echo "podman $*" >>"$PODMAN_LOG"
 [[ $1 == save ]] && echo "$6" >"$5"
 [[ $1 == build && " $* " == *" -f - "* ]] && cat >"${PODMAN_LOG%/*}/stdin-containerfile"
 [[ $1 == build && -f ${!#}/Containerfile ]] && cat "${!#}/Containerfile" >>"${PODMAN_LOG%/*}/containerfiles"
+[[ $1 != run ]] || echo "${VERSION:-Version: mr26.0.1.33 git-157a endpoint-learning=delayed}"
 exit 0
 SH
 cat >"$T/bin/make" <<'SH'
@@ -134,8 +137,9 @@ done
 [[ $(cat "$S/commit") == $(git -C "$C" rev-parse HEAD) ]] || fail "commit $(cat "$S/commit")"
 if ! { grep -qx 'POSTGRES=localhost/dra-voip/postgres:17.12-alpine' "$S/images.env" && grep -qx 'RELAY=localhost/dra-voip/voip-relay:abc' "$S/images.env"; }; then fail "images.env: $(cat "$S/images.env")"; fi
 [[ $(cat "$S/images/postgres.oci.tar") == localhost/dra-voip/postgres:17.12-alpine ]] || fail "postgres archive of $(cat "$S/images/postgres.oci.tar")"
-# Without -rollback RTPengine 26.3 is not built.
+# Without -rollback and -delayed no RTPengine is built.
 if [[ -e $C/_output/images/rtpengine-26.3.json || -e $S/images-rollback ]] || grep -q ROLLBACK "$S/images.env"; then fail "RTPengine 26.3 in a stage without -rollback: $(cat "$S/images.env")"; fi
+if [[ -e $C/_output/images/rtpengine.json || -e $S/images-delayed ]] || grep -q DELAYED "$S/images.env"; then fail "RTPengine in a stage without -delayed: $(cat "$S/images.env")"; fi
 # The fault build of dra-voip-node, as d11.sh and g3.sh's faults take it.
 grep -qx 'NODE_FAULTS=localhost/dra-voip/dra-voip-node:faults' "$S/images.env" || fail "images.env: $(cat "$S/images.env")"
 [[ $(cat "$S/images/dra-voip-node-faults.oci.tar") == localhost/dra-voip/dra-voip-node:faults ]] ||
@@ -201,6 +205,21 @@ for v in NODE=dra-voip-node CONTROLLER=voip-controller RELAY=voip-relay; do
   grep -qx "FROM localhost/dra-voip/$n:abc" "$T/containerfiles" || fail "-baseline: $n is not on its release image: $(cat "$T/containerfiles")"
 done
 if ls "$S"/images/*baseline* >/dev/null 2>&1; then fail "-baseline: images/ holds a baseline build: $(ls "$S/images")"; fi
+
+# With -delayed it holds an RTPengine from the image's Containerfile that
+# differs only in the default compiled in.
+S=$T/delayed
+stage -check -delayed "$S"
+((rc == 0)) || fail "-delayed: exit $rc, $(cat "$T/out")"
+grep -qx 'RTPENGINE_DELAYED=localhost/dra-voip/rtpengine-delayed:mr26.0.1.33' "$S/images.env" || fail "-delayed: images.env: $(cat "$S/images.env")"
+[[ $(cat "$S/images-delayed/rtpengine-delayed.oci.tar" 2>/dev/null) == localhost/dra-voip/rtpengine-delayed:mr26.0.1.33 ]] || fail "-delayed: no archive of the image"
+F=$C/_output/g2stage-delayed/Containerfile
+if [[ $(diff "$C/images/rtpengine/Containerfile" "$F" | grep -c '^>') != 3 ]] || diff "$C/images/rtpengine/Containerfile" "$F" | grep '^<' ||
+  ! grep -A 1 '^RUN cd daemon ' "$F" | grep -q 'EL_DELAYED;/. main.c '; then
+  fail "-delayed: Containerfile: $(diff "$C/images/rtpengine/Containerfile" "$F")"
+fi
+VERSION='Version: mr26.0.1.33 git-157a' stage -check -delayed "$T/heuristic"
+if ! { ((rc != 0)) && grep -q 'not with delayed learning' "$T/out"; }; then fail "-delayed, an image without it: exit $rc, $(cat "$T/out")"; fi
 
 ((fails == 0)) || exit 1
 echo "g2stage_test: ok"

@@ -18,7 +18,7 @@
 # runner's g3.sh take, from HEAD of the clone it is run in, which must
 # have no changes and keep its HEAD until the stage is made.
 #
-#   g2stage.sh [-check] [-rollback] [-baseline] STAGE
+#   g2stage.sh [-check] [-rollback] [-baseline] [-delayed] STAGE
 #
 # STAGE, which must not exist, gets images/*.oci.tar of dra-voip-node,
 # its dravoip_faults build, voip-controller, voip-relay, its
@@ -40,19 +40,22 @@
 # with its name in images.env. -baseline also puts the dravoip_baseline
 # builds of dra-voip-node, voip-controller and voip-relay, for B01, into
 # images-baseline/ with each one's buildinfo, and their names in
-# images.env. A STAGE inside the clone must be in a directory that git
-# ignores.
+# images.env. -delayed does as -rollback with RTPengine mr26.0.1.33
+# compiled with delayed endpoint learning as its default, for
+# learning-delayed, into images-delayed/. A STAGE inside the clone must be
+# in a directory that git ignores.
 # Exit status: 0 when the stage is made, 2 for a usage error or a tree it
 # does not take, and that of the failed step when one fails, which is 2
 # too for make.
 set -o errexit -o nounset -o pipefail
 
-check="" rollback="" baseline=""
+check="" rollback="" baseline="" delayed=""
 [[ ${1:-} == -check ]] && check=1 && shift
 [[ ${1:-} == -rollback ]] && rollback=1 && shift
 [[ ${1:-} == -baseline ]] && baseline=1 && shift
+[[ ${1:-} == -delayed ]] && delayed=1 && shift
 (($# == 1)) || {
-  echo "usage: g2stage.sh [-check] [-rollback] [-baseline] STAGE" >&2
+  echo "usage: g2stage.sh [-check] [-rollback] [-baseline] [-delayed] STAGE" >&2
   exit 2
 }
 S=$(realpath -m "$1")
@@ -119,6 +122,26 @@ if [[ -n $baseline ]]; then
     podman save --format oci-archive -o "$S/images-baseline/$n.oci.tar" "$name"
   done
   printf '%s_BASELINE=localhost/dra-voip/%s:baseline\n' NODE dra-voip-node CONTROLLER voip-controller RELAY voip-relay >>"$S/images.env"
+fi
+if [[ -n $delayed ]]; then
+  F=_output/g2stage-delayed d=localhost/dra-voip/rtpengine-delayed:mr26.0.1.33
+  mkdir -p "$F"
+  # voip-relay runs RTPengine with fixed arguments only, so its default
+  # changes, and its version says so.
+  sed '/^RUN cd daemon \\$/r /dev/stdin' images/rtpengine/Containerfile >"$F/Containerfile" <<'EOF'
+ && sed -i 's/endpoint_learning el_config = EL_HEURISTIC;/endpoint_learning el_config = EL_DELAYED;/' main.c \
+ && grep -q 'endpoint_learning el_config = EL_DELAYED;' main.c \
+ && RTPENGINE_COMMIT="${RTPENGINE_COMMIT} endpoint-learning=delayed" \
+EOF
+  podman build -t "$d" "$F" >&2
+  v=$(podman run --rm --network none "$d" rtpengine --version 2>&1) || true
+  if [[ $v != *" endpoint-learning=delayed" ]]; then
+    echo "g2stage.sh: $d is $v, not with delayed learning" >&2
+    exit 1
+  fi
+  echo "RTPENGINE_DELAYED=$d" >>"$S/images.env"
+  mkdir "$S/images-delayed"
+  podman save --format oci-archive -o "$S/images-delayed/rtpengine-delayed.oci.tar" "$d"
 fi
 
 make lab-tools
