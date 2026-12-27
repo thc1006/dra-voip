@@ -27,7 +27,7 @@ import (
 
 func TestRun(t *testing.T) {
 	var out, errOut bytes.Buffer
-	for _, args := range [][]string{nil, {"judge", "M14", t.TempDir()}, {"faults"}, {"faults", "M14"}} {
+	for _, args := range [][]string{nil, {"judge", "M14", t.TempDir()}, {"faults"}, {"faults", "M13"}} {
 		if code := run(args, &out, &errOut); code != 2 {
 			t.Errorf("run(%q) = %d, want 2", args, code)
 		}

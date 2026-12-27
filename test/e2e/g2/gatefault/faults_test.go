@@ -28,6 +28,7 @@ func TestFaultsJSON(t *testing.T) {
 		{"M10", `[{"point":"gate/request-read","command":"offer","action":"pause","file":"/var/lib/dra-voip/journal/release-gate-request-read","count":1}]`},
 		{"M11", `[{"point":"drain/before-close","action":"pause","file":"/var/lib/dra-voip/journal/release-drain-before-close","count":1},` +
 			`{"point":"gate/offer-admitted","action":"pause","file":"/var/lib/dra-voip/journal/release-gate-offer-admitted","count":1}]`},
+		{"M14", `[{"point":"gate/request-read","command":"offer","call":"m14h-","action":"delay","delay":"750ms","count":1}]`},
 		{"M16", `[{"point":"gate/offer-reply-lost","action":"drop","count":1}]`},
 		{"M17", `[{"point":"gate/offer-before-exchange","action":"pause","file":"/var/lib/dra-voip/journal/release-gate-offer-before-exchange","count":1}]`},
 		{"M17/before-child", `[{"point":"relay/before-child","action":"pause","file":"/var/lib/dra-voip/journal/release-relay-before-child","count":1}]`},
@@ -41,10 +42,10 @@ func TestFaultsJSON(t *testing.T) {
 			t.Errorf("Faults(%s) = %s, %v\nwant %s", tc.caseID, got, err, tc.want)
 		}
 	}
-	if got, err := Faults("M14"); err == nil {
-		t.Errorf("Faults(M14) = %s, want an error", got)
+	if got, err := Faults("M13"); err == nil {
+		t.Errorf("Faults(M13) = %s, want an error", got)
 	}
-	if keys := slices.Sorted(maps.Keys(faults)); !slices.Equal(keys, []string{"M05", "M10", "M11", "M16", "M17", "M17/before-child", "NG05", "NG11/tombstone"}) {
+	if keys := slices.Sorted(maps.Keys(faults)); !slices.Equal(keys, []string{"M05", "M10", "M11", "M14", "M16", "M17", "M17/before-child", "NG05", "NG11/tombstone"}) {
 		t.Errorf("cases %q", keys)
 	}
 }
