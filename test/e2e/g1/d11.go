@@ -482,12 +482,14 @@ func RevokedReplayRejected(r Replay) Observation {
 // Forcing is C6 of D11-G1, in starting and in D11's serving: the relay's
 // block and its state after the boot, the new claim that was allocated the
 // device Written, what dra-voip-node's Prepares of it gave (see
-// PreparedAgain), and, if Checked, whether worker-a then had a block held
-// by it, its CDI spec or its config directory.
+// PreparedAgain), whether worker-a's state.db was read after them (Stored)
+// and, if Checked, whether a block there was held by the claim and worker-a
+// had its CDI spec or its config directory.
 type Forcing struct {
-	Block, State, UID, Written    string
-	Results                       []string
-	Holder, Spec, Config, Checked bool
+	Block, State, UID, Written string
+	Results                    []string
+	Stored, Checked            bool
+	Holder, Spec, Config       bool
 }
 
 // QuarantinedRejected judges d11-quarantined-new-uid-rejected: the block
@@ -519,7 +521,7 @@ func QuarantinedRejected(f Forcing) Observation {
 	if !f.Checked {
 		c.voidf("observation-requirement", "worker-a's state.db, CDI spec and config directory were not all read after the Prepares of claim %s", f.UID)
 	}
-	if f.State != "Quarantined" && (f.Checked || f.State != "") {
+	if f.Stored && f.State != "Quarantined" {
 		c.fail("block %s is %q after the boot, not Quarantined", f.Block, f.State)
 	}
 	if f.Holder || f.Spec || f.Config {

@@ -273,7 +273,7 @@ func judgeD11(t *testing.T, r *VariantRun, dir string) []Observation {
 		f.Spec, f.Config, checked = nodeFiles(read("c6-files", "harness-log", "after/c6-files.txt"))
 		db := stateDB("after/state-c6")
 		held, ok := holder(t, db, f.UID)
-		f.Holder, f.Checked = held != "", checked && ok
+		f.Holder, f.Stored, f.Checked = held != "", ok, checked && ok
 		f.State = storedBlock(t, db, path.Base(f.Block)).State
 		o := QuarantinedRejected(f)
 		raw.void(&o, nodeLogs...)

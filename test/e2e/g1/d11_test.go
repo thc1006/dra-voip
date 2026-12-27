@@ -475,7 +475,7 @@ func TestRevokedReplayRejected(t *testing.T) {
 }
 
 func d11Forcing() Forcing {
-	return Forcing{Block: "ep-1", State: "Quarantined", UID: "n1", Written: "ep-1", Checked: true,
+	return Forcing{Block: "ep-1", State: "Quarantined", UID: "n1", Written: "ep-1", Stored: true, Checked: true,
 		Results: []string{"error: retry: BlockHeld: block ep-1 is held by claim c1", "error: BlockNotAvailable: block ep-1 is Quarantined"}}
 }
 
@@ -492,9 +492,10 @@ func TestQuarantinedRejected(t *testing.T) {
 		{"a holder left", func(f *Forcing) { f.Holder = true }, "fail"},
 		{"no Prepare", func(f *Forcing) { f.Results = nil }, "void"},
 		{"another device", func(f *Forcing) { f.Written = "ep-2" }, "void"},
-		{"state.db not read", func(f *Forcing) { f.State, f.Checked = "", false }, "void"},
-		{"a spec left, state.db not read", func(f *Forcing) { f.State, f.Spec, f.Checked = "", true, false }, "fail"},
+		{"state.db not read", func(f *Forcing) { f.State, f.Stored, f.Checked = "", false, false }, "void"},
+		{"a spec left, state.db not read", func(f *Forcing) { f.State, f.Spec, f.Stored, f.Checked = "", true, false, false }, "fail"},
 		{"not quarantined, the files not checked", func(f *Forcing) { f.State, f.Checked = "Starting", false }, "fail"},
+		{"not in state.db, the files not checked", func(f *Forcing) { f.State, f.Checked = "", false }, "fail"},
 	} {
 		f := d11Forcing()
 		tc.change(&f)
