@@ -92,7 +92,9 @@ type HostFacts struct {
 	// The sysctls of the host's port ranges, as read.
 	PortRange, ReservedPorts, UnprivilegedPortStart string
 	Addresses                                       []netip.Addr
-	UDP, TCP                                        sockdiag.Dump
+	// UDP and TCP are the sockets on the ports node-facts was asked for and,
+	// in TCP, on dra-voip-node's readyz port.
+	UDP, TCP sockdiag.Dump
 	// Owners maps a socket's inode to a process holding it.
 	Owners map[uint64]Process
 	// OurSpecs are CDI specs of our kind in Containerd's directories other
@@ -112,7 +114,7 @@ type Process struct{ Comm, Parent string }
 const probeScript = `f=$(mktemp) && trap 'rm -f "$f"' EXIT && cat >"$f" && chmod 0700 "$f" && "$f" "$@"`
 
 // readHost runs probe, a dra-voip-plan binary for the node, as node-facts
-// on node with the nft counters of the node's blocks.
+// on node with the nft counters and the ports of the node's blocks.
 func readHost(ctx context.Context, ex Exec, node string, probe []byte, blocks []namedBlock, installed bool) (HostFacts, error) {
 	var f HostFacts
 	argv := []string{"sh", "-c", probeScript, "sh", "node-facts"}
@@ -120,11 +122,14 @@ func readHost(ctx context.Context, ex Exec, node string, probe []byte, blocks []
 		argv = append(argv, "-installed")
 	}
 	if len(blocks) > 0 {
-		var cs []string
+		var cs, ps []string
 		for _, b := range blocks {
 			cs = append(cs, nftcount.MediaCounter(b.name))
+			for _, p := range blockPorts(b.block) {
+				ps = append(ps, p.String())
+			}
 		}
-		argv = append(argv, "-counters", strings.Join(cs, ","))
+		argv = append(argv, "-counters", strings.Join(cs, ","), "-ports", strings.Join(ps, ","))
 	}
 	out, err := ex(ctx, node, bytes.NewReader(probe), argv...)
 	if err != nil {

@@ -229,19 +229,22 @@ func TestNetlinkErrorIsUnknown(t *testing.T) {
 	}
 }
 
-// An answer that is too long is completed for one port, and for a range
-// one live socket in it is enough.
+// When the answer for a range is too long, Every finds each socket, and
+// without it one live socket is enough. One port is completed by the full
+// dump.
 func TestReaderOccupied(t *testing.T) {
 	bind := netip.MustParseAddr("10.77.0.11")
 	for _, tc := range []struct {
 		name          string
+		every         bool
 		sockets, port int // port 0: one socket a port
 		complete      bool
 		live          int
 	}{
-		{"fits", 8, 0, true, 8},
-		{"does not fit", 9, 0, false, 8},
-		{"one port does not fit", 9, 20005, true, 9},
+		{"fits", false, 8, 0, true, 8},
+		{"does not fit", true, 9, 0, true, 9},
+		{"does not fit, one is enough", false, 9, 0, false, 8},
+		{"one port does not fit", false, 9, 20005, true, 9},
 	} {
 		var all Dump
 		for i := range tc.sockets {
@@ -252,7 +255,7 @@ func TestReaderOccupied(t *testing.T) {
 			all.Sockets = append(all.Sockets, Socket{Proto: UDP, Local: netip.AddrPortFrom(bind, port), Inode: uint64(i + 1)})
 		}
 		all.Complete = true
-		r := Reader{
+		r := Reader{Every: tc.every,
 			All: func(context.Context, Proto) (Dump, error) { return all, nil },
 			Ports: func(_ context.Context, _ Proto, _ netip.Addr, first, last uint16) (Dump, error) {
 				d := Dump{Complete: true}

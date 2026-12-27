@@ -43,6 +43,51 @@ type namedBlock struct {
 	block endpoint.Block
 }
 
+// readyzIP is the address of dra-voip-node's readyz listener.
+var readyzIP = netip.AddrFrom4([4]byte{127, 0, 0, 1})
+
+// Ports is a port range on which node-facts reads the sockets that a
+// listener on Bind collides with.
+type Ports struct {
+	Proto       sockdiag.Proto
+	Bind        netip.Addr
+	First, Last uint16
+}
+
+// String is what ParsePorts reads: udp/10.77.0.11:20000-20255.
+func (p Ports) String() string {
+	proto := "udp"
+	if p.Proto == sockdiag.TCP {
+		proto = "tcp"
+	}
+	return fmt.Sprintf("%s/%v:%d-%d", proto, p.Bind, p.First, p.Last)
+}
+
+// ParsePorts parses a String of Ports.
+func ParsePorts(s string) (Ports, error) {
+	proto, rest, _ := strings.Cut(s, "/")
+	bind, ports, _ := strings.Cut(rest, ":")
+	p := Ports{Proto: map[string]sockdiag.Proto{"udp": sockdiag.UDP, "tcp": sockdiag.TCP}[proto]}
+	r, err := parseRange(ports)
+	if err == nil {
+		p.Bind, err = netip.ParseAddr(bind)
+	}
+	p.First, p.Last = r.First, r.Last
+	if err != nil || p.String() != s {
+		return Ports{}, fmt.Errorf("bad ports %q", s)
+	}
+	return p, nil
+}
+
+// blockPorts are the port ranges of a block's listeners.
+func blockPorts(b endpoint.Block) []Ports {
+	return []Ports{
+		{sockdiag.UDP, b.LocalIP, b.MediaFirst, b.MediaLast},
+		{sockdiag.UDP, b.GateIngress.BindIP, b.GateIngress.Port, b.GateIngress.Port},
+		{sockdiag.TCP, b.RelayBackend.BindIP, b.RelayBackend.Port, b.RelayBackend.Port},
+	}
+}
+
 // nodeBlocks returns the blocks that are not retired by the node of their
 // record's last owner. Before the CRDs are installed there are none.
 func nodeBlocks(ctx context.Context, rs Records) (map[string][]namedBlock, error) {
@@ -176,9 +221,8 @@ func checkPorts(r *Report, node string, f HostFacts, nodePort *endpoint.PortRang
 		err = errors.Join(errs...)
 	}
 	r.add("host-ports", node, err)
-	readyz := netip.AddrFrom4([4]byte{127, 0, 0, 1})
-	err = held(f, f.TCP, readyz, sockdiag.TCP, endpoint.NodeReadyzPort, endpoint.NodeReadyzPort, Process{Comm: "dra-voip-node"})
-	if s := sockdiag.Occupied(f.TCP, readyz, sockdiag.TCP, endpoint.NodeReadyzPort, endpoint.NodeReadyzPort); err == nil && installed && len(s.Live) == 0 {
+	err = held(f, f.TCP, readyzIP, sockdiag.TCP, endpoint.NodeReadyzPort, endpoint.NodeReadyzPort, Process{Comm: "dra-voip-node"})
+	if s := sockdiag.Occupied(f.TCP, readyzIP, sockdiag.TCP, endpoint.NodeReadyzPort, endpoint.NodeReadyzPort); err == nil && installed && len(s.Live) == 0 {
 		err = errors.New("dra-voip-node does not listen on TCP 127.0.0.1:9440")
 	}
 	r.add("readyz-port", node, err)

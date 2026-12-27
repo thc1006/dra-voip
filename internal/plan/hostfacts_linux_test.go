@@ -20,9 +20,12 @@ import (
 	"context"
 	"errors"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 
@@ -119,11 +122,14 @@ func TestCollectPorts(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	oldDir, oldRead := sysctlDir, readSocket
-	t.Cleanup(func() { sysctlDir, readSocket = oldDir, oldRead })
+	oldDir, oldSockets := sysctlDir, sockets
+	t.Cleanup(func() { sysctlDir, sockets = oldDir, oldSockets })
 	sysctlDir = dir
-	readSocket = func(_ context.Context, p sockdiag.Proto) (sockdiag.Dump, error) {
-		return sockdiag.Dump{Complete: p == sockdiag.UDP}, nil
+	sockets = sockdiag.Reader{
+		All: func(context.Context, sockdiag.Proto) (sockdiag.Dump, error) { return sockdiag.Dump{}, nil },
+		Ports: func(_ context.Context, p sockdiag.Proto, _ netip.Addr, first, _ uint16) (sockdiag.Dump, error) {
+			return sockdiag.Dump{Complete: p == sockdiag.UDP && first != 20000}, nil
+		},
 	}
 	c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
@@ -139,7 +145,7 @@ func TestCollectPorts(t *testing.T) {
 		t.Fatal(err)
 	}
 	var f HostFacts
-	if err := collectPorts(t.Context(), &f); err != nil {
+	if err := collectPorts(t.Context(), &f, nil); err != nil {
 		t.Fatal(err)
 	}
 	comm, _ := os.ReadFile("/proc/self/comm")
@@ -147,11 +153,67 @@ func TestCollectPorts(t *testing.T) {
 		f.Owners[st.Ino].Comm != strings.TrimSpace(string(comm)) || f.Owners[st.Ino].Parent == "" {
 		t.Errorf("%+v; socket %d owner %q", f, st.Ino, f.Owners[st.Ino])
 	}
+	// One incomplete range makes the dump incomplete.
+	ip := netip.MustParseAddr("10.77.0.11")
+	f = HostFacts{}
+	if err := collectPorts(t.Context(), &f, []Ports{{sockdiag.UDP, ip, 20000, 20000}, {sockdiag.UDP, ip, 25001, 25001}}); err != nil || f.UDP.Complete {
+		t.Errorf("port 20000 incomplete: UDP dump complete %t, %v", f.UDP.Complete, err)
+	}
 	if err := os.Remove(filepath.Join(dir, "ip_unprivileged_port_start")); err != nil {
 		t.Fatal(err)
 	}
-	if err := collectPorts(t.Context(), &HostFacts{}); err == nil {
+	if err := collectPorts(t.Context(), &HostFacts{}, nil); err == nil {
 		t.Error("missing sysctl ignored")
+	}
+}
+
+// A socket on a block's port whose process is not ours is reported as held.
+func TestCollectPortsReportsHolder(t *testing.T) {
+	if os.Getenv("CI") != "true" {
+		for _, m := range []string{"inet_diag", "udp_diag", "tcp_diag"} {
+			if _, err := os.Stat("/sys/module/" + m); err != nil {
+				t.Skipf("kernel module %s is not loaded: %v", m, err)
+			}
+		}
+	}
+	oldProc := procDir
+	t.Cleanup(func() { procDir = oldProc })
+	procDir = t.TempDir() // no process is known, so none is ours
+	ip := netip.MustParseAddr("127.77.0.4")
+	c, err := net.ListenUDP("udp4", net.UDPAddrFromAddrPort(netip.AddrPortFrom(ip, 0)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	port := c.LocalAddr().(*net.UDPAddr).AddrPort().Port()
+	var stop atomic.Bool
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	defer stop.Store(true)
+	for i := range 2 {
+		wg.Go(func() {
+			for !stop.Load() {
+				var cs []*net.UDPConn
+				for j := range 250 {
+					if c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 78, byte(i), byte(j)), Port: int(port)}); err == nil {
+						cs = append(cs, c)
+					}
+				}
+				for _, c := range cs {
+					_ = c.Close()
+				}
+			}
+		})
+	}
+	for i := range 100 {
+		var f HostFacts
+		if err := collectPorts(t.Context(), &f, []Ports{{sockdiag.UDP, ip, port, port}}); err != nil {
+			t.Fatal(err)
+		}
+		err := held(f, f.UDP, ip, sockdiag.UDP, port, port, Process{Comm: "voip-relay"})
+		if err == nil || !strings.Contains(err.Error(), "is held by") {
+			t.Fatalf("read %d: %v, want the holder of port %d", i+1, err, port)
+		}
 	}
 }
 
