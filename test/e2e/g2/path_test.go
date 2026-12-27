@@ -106,6 +106,11 @@ func (r run) write(t *testing.T) string {
 		must(json.NewEncoder(&lines).Encode(e))
 	}
 	file("summary/node-w1-events.jsonl", lines.Bytes())
+	var log bytes.Buffer
+	for line := range bytes.Lines(lines.Bytes()) {
+		log.WriteString(events.Prefix + string(line))
+	}
+	file("summary/node-w1.log", log.Bytes())
 	for relay, log := range r.relayLogs {
 		file("summary/relay-"+relay+".log", []byte(log))
 	}
@@ -316,7 +321,7 @@ func TestJudgments(t *testing.T) {
 		}
 	}
 	want := []string{"path-drawn path holds 1", "path-in-block-ua-a path holds 3", "path-in-block-ua-b path holds 3",
-		"path-offered path fail 4", "path-drained path holds 3", "path-offered-keys path void 2", "path-relay-log path void 1", "path-kamailio-guards path void 0", "path-evidence path void 0"}
+		"path-offered path fail 4", "path-drained path holds 4", "path-offered-keys path void 2", "path-relay-log path void 1", "path-kamailio-guards path void 0", "path-evidence path void 0"}
 	if !slices.Equal(got, want) {
 		t.Errorf("judgments\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
@@ -327,11 +332,12 @@ func TestJudgments(t *testing.T) {
 		}
 	}
 	var kept []string
-	for _, f := range files[min(5, len(files)):] {
+	for _, f := range files[min(4, len(files)):] {
 		kept = append(kept, fmt.Sprintf("%s %s %s", f.ID, f.Kind, f.Path))
 	}
-	if want := []string{"g2-kamailio-pod api-snapshot g2/kamailio-pod-at-call.json", "g2-relay-2-ng-journal state-db g2/ng-relay-2.journal"}; len(files) != 7 || !slices.Equal(kept, want) {
-		t.Errorf("%d files, the last %q; want 7, the last %q", len(files), kept, want)
+	if want := []string{"g2-kamailio-pod api-snapshot g2/kamailio-pod-at-call.json", "g2-node-events component-log g2/node-w1-events.jsonl",
+		"g2-node-log component-log g2/node-w1.log", "g2-relay-2-ng-journal state-db g2/ng-relay-2.journal"}; len(files) != 8 || !slices.Equal(kept, want) {
+		t.Errorf("%d files, the last %q; want 8, the last %q", len(files), kept, want)
 	}
 	// A journal's zeros stay holes beside the call.
 	if n := diskSpace(t, filepath.Join(call, "g2/ng-relay-2.journal")); n >= 1<<20 {
@@ -403,7 +409,7 @@ func TestJudgmentsEvidence(t *testing.T) {
 	wantKinds := []string{"g2-executor-log component-log", "g2-executor-events component-log", "g2-relay-1-end-log component-log",
 		"g2-relay-2-end-log component-log", "g2-node-worker-a-events component-log", "g2-worker-a-state state-db",
 		"g2-node-worker-b-events component-log", "g2-worker-b-state state-db"}
-	if j.ID != "path-evidence" || j.Result != "holds" || !slices.Equal(j.Evidence, want) || len(files) != 5+len(want) || !slices.Equal(kinds, wantKinds) {
+	if j.ID != "path-evidence" || j.Result != "holds" || !slices.Equal(j.Evidence, want) || len(files) != 6+len(want) || !slices.Equal(kinds, wantKinds) {
 		t.Errorf("%s %s on %v, files %q; want path-evidence holding on %v, files %q", j.ID, j.Result, j.Evidence, kinds, want, wantKinds)
 	}
 	// fault judges a copy of dir after change; the judgment rests on the
@@ -568,6 +574,94 @@ func TestJudgmentsUnseen(t *testing.T) {
 		}
 		if s := strings.Join(got, " "); s != tc.want {
 			t.Errorf("%s: %s, want %s", tc.name, s, tc.want)
+		}
+	}
+}
+
+// A node's log that is not whole voids path-drained alone, and hides no
+// fault that the rest of the run shows.
+func TestJudgmentsNodeLog(t *testing.T) {
+	const log, record = "summary/node-w1.log", "summary/node-w1-events.jsonl"
+	edit := func(f func([]byte) []byte, names ...string) func(string) error {
+		return func(dir string) error {
+			for _, name := range names {
+				b, err := os.ReadFile(filepath.Join(dir, name))
+				if err == nil {
+					err = os.WriteFile(filepath.Join(dir, name), f(b), 0o644)
+				}
+				if err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}
+	without := func(line int) func([]byte) []byte {
+		return func(b []byte) []byte {
+			return bytes.Join(slices.Delete(bytes.SplitAfter(b, []byte("\n")), line, line+1), nil)
+		}
+	}
+	whole := func(string) error { return nil }
+	cut := edit(func(b []byte) []byte { return b[:len(b)-1] }, log)
+	quarantined := func(r *run) {
+		r.bqs.Items = []v1alpha1.BlockQuarantine{{Spec: v1alpha1.BlockQuarantineSpec{Node: "w1", Block: "b0", Reason: "CleaningDeadline"}}}
+	}
+	for _, tc := range []struct {
+		name string
+		lose func(dir string) error
+		run  func(*run)
+		want runjson.JudgmentResult
+	}{
+		{"empty", edit(func([]byte) []byte { return nil }, log, record), nil, "void"},
+		{"without the epoch-ready", edit(without(0), log, record), nil, "void"},
+		{"cut", cut, nil, "void"},
+		{"with an error of kubelet", edit(func(b []byte) []byte { return append(b, "unable to retrieve container logs for x\n"...) }, log), nil, "void"},
+		{"no log", func(dir string) error { return os.Remove(filepath.Join(dir, log)) }, nil, "void"},
+		{"no events", func(dir string) error { return os.Remove(filepath.Join(dir, record)) }, nil, "void"},
+		{"cut, still cooling", cut, func(r *run) { r.record = r.record[:4] }, "void"},
+		{"cut, a move lost", cut, func(r *run) { r.record = slices.Delete(r.record, 3, 4) }, "void"},
+		{"cut, retired", cut, func(r *run) { r.record[4] = moved("b0", "Cooling", "Retired") }, "fail"},
+		{"empty, quarantined", edit(func([]byte) []byte { return nil }, log, record), quarantined, "fail"},
+		{"without the epoch-ready, quarantined", edit(without(0), log, record), quarantined, "fail"},
+		{"cut, quarantined", cut, quarantined, "fail"},
+		{"empty, unplanned end", edit(func([]byte) []byte { return nil }, log, record), func(r *run) { r.re.Status.Node.EndReason = "UnplannedEnd" }, "fail"},
+		{"whole, still cooling", whole, func(r *run) { r.record = r.record[:4] }, "fail"},
+		{"whole, never draining", whole, func(r *run) { r.record = r.record[:1] }, "fail"},
+	} {
+		r := passing()
+		if tc.run != nil {
+			tc.run(&r)
+		}
+		dir := r.write(t)
+		if err := tc.lose(dir); err != nil {
+			t.Fatal(err)
+		}
+		js, files, err := Judgments(dir, filepath.Join(dir, "call"), time.Time{}, time.Time{})
+		if err != nil {
+			t.Errorf("%s: %v", tc.name, err)
+			continue
+		}
+		for _, j := range js {
+			want := runjson.JudgmentResult("holds")
+			switch j.ID {
+			case "path-drained":
+				want = tc.want
+			case "path-drawn", "path-in-block-ua-a", "path-in-block-ua-b", "path-offered":
+			default:
+				continue // reads what passing has none of
+			}
+			if j.Result != want {
+				t.Errorf("%s: %s %s for %q, want %s", tc.name, j.ID, j.Result, j.Reasons, want)
+			}
+			why := fmt.Sprint(j.Reasons)
+			if missing := strings.HasPrefix(tc.name, "no "); j.ID == "path-drained" && missing != strings.Contains(why, "no such file") || strings.Contains(why, dir) {
+				t.Errorf("%s: %s is %s for %s", tc.name, j.ID, j.Result, why)
+			}
+			for _, id := range j.Evidence {
+				if strings.HasPrefix(string(id), "g2-") && !slices.ContainsFunc(files, func(f runjson.File) bool { return f.ID == id }) {
+					t.Errorf("%s: %s rests on %s, which the run lacks", tc.name, j.ID, id)
+				}
+			}
 		}
 	}
 }
