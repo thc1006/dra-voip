@@ -121,8 +121,8 @@ func relayOff(log, line string) bool {
 // ua-b's refusal must reach ua-a, and the relay's block must be quarantined.
 // If the executor disabled the relay before the refusal, no rollback can go
 // out, and the run does not show one. A run in which Kamailio went wrong
-// whatever the kill did has no void precondition row, which would hide that.
-// log is Kamailio's.
+// whatever the kill did, or the killed relay's block is not quarantined, has
+// no void precondition row, which would hide that. log is Kamailio's.
 func NG15Killed(r Run, k Kill, log string) (obs []g1.Observation, notes []string) {
 	const kase = "ng15"
 	_, cs, c := r.setUp(m13Length)
@@ -134,6 +134,9 @@ func NG15Killed(r Run, k Kill, log string) (obs []g1.Observation, notes []string
 	}
 	if lost := r.bridgeLost(); lost != "" {
 		voids = append(voids, lost)
+	}
+	if c.Relay.Name == "" {
+		voids = append(voids, "the call's relay is not known: "+c.Lacks)
 	}
 	if len(cs) != 1 {
 		voids = append(voids, fmt.Sprintf("%d re-INVITEs of ua-a are known, want 1", len(cs)))
@@ -160,10 +163,13 @@ func NG15Killed(r Run, k Kill, log string) (obs []g1.Observation, notes []string
 
 	// The kill is the driver's to place.
 	killed := r.unread(killFile, killTimesFile)
-	if len(killed) == 0 {
+	recorded := len(killed) == 0
+	if recorded {
 		switch {
 		case !k.Alive:
 			killed = append(killed, "the relay's "+k.Comm+" was gone before the kill")
+		case c.Relay.Name == "":
+			killed = append(killed, "the call's relay is not known, so neither is where the kill fell")
 		case len(offers) == 0 || !offers[0].At.Before(k.From) || len(rollbacks) > 0 && !k.To.Before(rollbacks[0].At):
 			killed = append(killed, "the kill did not fall between the re-INVITE's offer and its rollback")
 		case len(rollbacks) == 0 && !refused && final(r.B.SIP, true, cs[0]).Status < 300:
@@ -174,7 +180,7 @@ func NG15Killed(r Run, k Kill, log string) (obs []g1.Observation, notes []string
 	}
 
 	// What Kamailio did wrong whatever the kill did.
-	if len(voids) == 0 && len(offers) == 0 && k.Alive && invited && invite.At.Before(k.From) {
+	if len(voids) == 0 && len(offers) == 0 && recorded && k.Alive && invited && invite.At.Before(k.From) {
 		wrong = append(wrong, "Kamailio sent no offer for the re-INVITE")
 	}
 	if len(voids) == 0 && len(rollbacks) > 0 && refused && rollbacks[0].At.Before(refusal.At) {
@@ -239,7 +245,7 @@ func NG15Killed(r Run, k Kill, log string) (obs []g1.Observation, notes []string
 	}
 	obs = append(obs, judged(kase+"-sip", fails, missing, slices.Concat(r.cut(r.A), r.cut(r.B))))
 
-	missing = nil
+	fails, missing = nil, nil
 	epoch := c.Keys["dra-relay-epoch"]
 	if !slices.ContainsFunc(r.Quarantines, func(q v1alpha1.BlockQuarantine) bool { return slices.Contains(q.Spec.Epochs, epoch) }) {
 		missing = append(missing, "no BlockQuarantine has the call's epoch "+epoch)
@@ -248,7 +254,12 @@ func NG15Killed(r Run, k Kill, log string) (obs []g1.Observation, notes []string
 	if epoch == "" {
 		voids = append(voids, "the epoch of the call's relay is not known")
 	}
-	obs = append(obs, judged(kase+"-block", nil, missing, voids))
+	// The quarantine is due wherever in the call the kill fell.
+	if len(missing) > 0 && len(voids) == 0 && k.Alive && len(r.unread(killFile)) == 0 {
+		wrong = append(wrong, missing...)
+		fails, missing, voids = missing, nil, killed
+	}
+	obs = append(obs, judged(kase+"-block", fails, missing, voids))
 	if len(wrong) == 0 || len(killed) == 0 {
 		obs = append(obs, g1.NewObservation(kase+"-precondition", nil, killed))
 	}
