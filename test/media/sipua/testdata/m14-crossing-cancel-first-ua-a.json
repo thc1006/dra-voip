@@ -1,0 +1,4 @@
+[
+  {"id": "call", "action": "invite", "to": "sip:ua-b@10.77.0.22", "cancel": "ringing"},
+  {"id": "end", "file": "/triggers/m14-bye", "timeout": "2m", "action": "bye"}
+]
