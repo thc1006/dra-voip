@@ -447,8 +447,8 @@ if [[ $variant == boot-* ]]; then
     send
     wait_for 30 'packets >"$out/after/packets-after.txt" && (($(head -1 "$out/after/packets-after.txt") > 0))'
   fi
-  wait_for 120 'moved Cooling'
-  log "$dev left Cooling"
+  # A block that stays is for the judge: the run goes on to its records.
+  if wait_for 120 'moved Cooling'; then log "$dev left Cooling"; else log "$dev is still in Cooling"; fi
   k get blockquarantines -A -o json >"$out/after/quarantines.json"
 fi
 if [[ $variant == starting || $variant == prepared || $variant == serving ]]; then

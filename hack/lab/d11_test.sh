@@ -235,8 +235,9 @@ case \$* in
   echo 'dravoip-event {"bootID":"b1","kind":"block-state","data":{"block":"allocated","from":"Cleaning","to":"Cooling"}}'
   echo 'dravoip-event {"bootID":"b1","kind":"unprepare-result","data":{"claim":"uid"}}'
   [[ ! -e $T/reset ]] || printf '%s\n' 'dravoip-event {"bootID":"b2","kind":"register"}' \
-    'dravoip-event {"bootID":"b2","kind":"block-state","data":{"block":"allocated","from":"Cooling","to":"Available"}}' \
-    'dravoip-event {"bootID":"b2","kind":"prepare-result","data":{"claim":"uid"}}' ;;
+    'dravoip-event {"bootID":"b2","kind":"prepare-result","data":{"claim":"uid"}}'
+  [[ ! -e $T/reset || -e $T/stuck ]] ||
+    echo 'dravoip-event {"bootID":"b2","kind":"block-state","data":{"block":"allocated","from":"Cooling","to":"Available"}}' ;;
 # kubelet tries relay-1 again after call 2 is over, and the Pod fails.
 *status.phase*)
   if [[ -e $T/tried ]]; then echo Failed; else echo Running; fi
@@ -354,6 +355,22 @@ if ((rc == 0)) || [[ ! -s $T/c6stopped/after/claims.json || ! -s $T/c6stopped/af
   fails=$((fails + 1))
 fi
 rm "$T/c6"
+# boot-quiet with a block that stays in Cooling goes on to its end. Each
+# wait takes 1 s at most here.
+mkdir "$T/quick"
+cp "$root/hack/lab/d11.sh" "$root/hack/lab/relayident.sh" "$T/quick/"
+# shellcheck disable=SC2016 # sed reads it
+sed 's/SECONDS + \$1/SECONDS + 1/' "$root/hack/lab/lib.sh" >"$T/quick/lib.sh"
+rm -f "$T/reset"
+touch "$T/stuck"
+rc=0
+HOME=$T/h2 LAB_STATE=$T/s2 PATH=$F:$PATH "$T/quick/d11.sh" boot-quiet "$T/stage2" "$T/cooling" >"$T/out" 2>&1 </dev/null || rc=$?
+rm "$T/stuck"
+if ((rc != 0)) || [[ ! -s $T/cooling/after/quarantines.json || ! -s $T/cooling/after/dra-voip-node.log ]] ||
+  ! grep -q 'Z allocated is still in Cooling$' "$T/cooling/steps.txt"; then
+  echo "FAIL: a block that stays in Cooling: exit $rc, $(tail -2 "$T/cooling/steps.txt")" >&2
+  fails=$((fails + 1))
+fi
 # A remote job of this home holds the run back, and QUIET removed
 # meanwhile comes back, twice; once the job ends, the run goes on.
 mkdir -p "$T/h2/dra-voip-remote/jobs/j"
