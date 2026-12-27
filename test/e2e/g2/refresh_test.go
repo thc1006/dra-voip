@@ -17,8 +17,11 @@ limitations under the License.
 package g2
 
 import (
+	"errors"
 	"fmt"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -148,6 +151,30 @@ func TestSessionRefresh(t *testing.T) {
 		}
 		if o := sessionRefresh(hops, tc.st, nil); o.Result != tc.want || !strings.Contains(fmt.Sprint(o.Reasons), tc.in) {
 			t.Errorf("%s: %s, want %s with %q: %v", tc.name, o.Result, tc.want, tc.in, o.Reasons)
+		}
+	}
+}
+
+// A lab call without session timers shows nothing of refreshes, nor does a
+// run whose capture is missing or lost packets.
+func TestCallRefresh(t *testing.T) {
+	pcap := filepath.Join("..", "..", "media", "g0b", "testdata", "m01-20261212T125517Z-5ade", "capture", "bridge.pcap")
+	b, err := os.ReadFile(pcap)
+	_, st, rerr := capture.ReadUDP(pcap)
+	if err := errors.Join(err, rerr); err != nil {
+		t.Fatal(err)
+	}
+	call := writeFiles(t, map[string]any{"topology.json": topology.G0b(), "capture/bridge.pcap": string(b)})
+	for _, tc := range []struct {
+		name, dir, in string
+		frames        int
+	}{
+		{"M01's call", call, "no session interval", st.Frames},
+		{"M01's call with a frame lost", call, "frames", st.Frames + 1},
+		{"no capture", t.TempDir(), "bridge.pcap", 0},
+	} {
+		if o := callRefresh(tc.dir, m15Run(runjson.Verdict{}, tc.frames)); o.Result != "void" || !strings.Contains(fmt.Sprint(o.Reasons), tc.in) {
+			t.Errorf("%s: %s, want void with %q: %v", tc.name, o.Result, tc.in, o.Reasons)
 		}
 	}
 }
