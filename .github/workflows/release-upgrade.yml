@@ -5,15 +5,17 @@ name: release-upgrade
 # with helm rollback and upgrades again, checking after each step. The job
 # upgrade-g3 takes the same steps from the same base with
 # test/e2e/g3/upgrade.sh, during calls, and the G3 judge.
-# ci-kind.yml calls it for a push to main with main before the push as the
-# base.
-# The nightly run and a manual one take the newest release vX.Y.Z before
-# this commit, or main's previous commit while there is none.
+# ci-kind.yml calls it for a push to main. In each job hack/upgrade-base.sh
+# chooses the base: the newest commit before this one at which ci-kind.yml
+# passed, so that a run also covers the pushes whose runs a newer push
+# replaced. The nightly run and a manual one take the newest release vX.Y.Z
+# before this commit, and the same rule while there is none. actions: read is
+# for that script, which lists the runs of ci-kind.yml.
 on:
   workflow_call:
     inputs:
-      base:
-        description: the commit to install first
+      before:
+        description: main before the push
         type: string
         required: true
   schedule:
@@ -34,6 +36,7 @@ jobs:
     # build ends by minute 30, which leaves the evidence and cleanup 10.
     timeout-minutes: 90
     permissions:
+      actions: read
       contents: read
     env:
       CONTAINER_RUNTIME: docker
@@ -41,11 +44,17 @@ jobs:
       # hack/kind/build-node-image.sh ends its tries by then.
       - name: Set the node image's deadline
         run: echo "KIND_NODE_DEADLINE=$(($(date +%s) + 30 * 60))" >>"$GITHUB_ENV"
-      # The base commit, the tags and their history.
+      # With the base, which can be many commits back, and the tags.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Choose the base
+        id: base
+        env:
+          BEFORE: ${{ inputs.before }}
+          GH_TOKEN: ${{ github.token }}
+        run: hack/upgrade-base.sh | tee -a "$GITHUB_OUTPUT"
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
@@ -68,17 +77,14 @@ jobs:
       - name: Run the upgrade, the rollback and the second upgrade
         id: upgrade
         env:
-          BASE: ${{ inputs.base }}
+          BASE: ${{ steps.base.outputs.base }}
         run: |
-          base=$BASE
-          if [[ -z $base ]]; then
-            tags=$(git tag --merged HEAD --no-contains HEAD --list 'v*' --sort=-v:refname)
-            base=$(grep -m 1 -E '^v[0-9]+\.[0-9]+\.[0-9]+$' <<<"$tags" || git rev-parse HEAD^1)
-          fi
-          echo "Upgrade and rollback from base $base ($(git rev-parse "$base^{commit}"))" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "Upgrade and rollback from base $BASE" | tee -a "$GITHUB_STEP_SUMMARY"
+          mkdir -p "$RUNNER_TEMP/upgrade"
+          echo "$BASE" >"$RUNNER_TEMP/upgrade/base.txt"
           rc=0
           go test ./test/e2e/g1 -tags e2e -count=1 -timeout 50m -v -run '^TestUpgradeRollback$' \
-            -args -env=kind -upgrade-base="$base" -evidence="$RUNNER_TEMP/upgrade" 2>&1 | tee "$RUNNER_TEMP/upgrade.log" || rc=$?
+            -args -env=kind -upgrade-base="$BASE" -evidence="$RUNNER_TEMP/upgrade" 2>&1 | tee "$RUNNER_TEMP/upgrade.log" || rc=$?
           ((rc == 0)) && grep -q '^--- PASS: TestUpgradeRollback ' "$RUNNER_TEMP/upgrade.log"
       # Artifacts are public, so the evidence is uploaded only when the mask
       # finds no host detail in it. The test's output stays in the log.
@@ -110,6 +116,7 @@ jobs:
     # upgrade.sh, which builds the base's images.
     timeout-minutes: 85
     permissions:
+      actions: read
       contents: read
     env:
       CONTAINER_RUNTIME: docker
@@ -117,11 +124,17 @@ jobs:
       # hack/kind/build-node-image.sh ends its tries by then.
       - name: Set the node image's deadline
         run: echo "KIND_NODE_DEADLINE=$(($(date +%s) + 20 * 60))" >>"$GITHUB_ENV"
-      # The base commit, the tags and their history.
+      # With the base, which can be many commits back, and the tags.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Choose the base
+        id: base
+        env:
+          BEFORE: ${{ inputs.before }}
+          GH_TOKEN: ${{ github.token }}
+        run: hack/upgrade-base.sh | tee -a "$GITHUB_OUTPUT"
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
@@ -152,17 +165,10 @@ jobs:
       - name: Run upgrade.sh
         id: upgrade
         env:
-          BASE: ${{ inputs.base }}
+          BASE: ${{ steps.base.outputs.base }}
         run: |
-          base=$BASE
-          # As in upgrade-kind.
-          if [[ -z $base ]]; then
-            tags=$(git tag --merged HEAD --no-contains HEAD --list 'v*' --sort=-v:refname)
-            base=$(grep -m 1 -E '^v[0-9]+\.[0-9]+\.[0-9]+$' <<<"$tags" || git rev-parse HEAD^1)
-          fi
-          commit=$(git rev-parse "$base^{commit}")
-          echo "upgrade.sh from base $base ($commit)" | tee -a "$GITHUB_STEP_SUMMARY"
-          UPGRADE_BASE=$commit test/e2e/g3/upgrade.sh "$RUNNER_TEMP/upgrade-g3"
+          echo "upgrade.sh from base $BASE" | tee -a "$GITHUB_STEP_SUMMARY"
+          UPGRADE_BASE=$BASE test/e2e/g3/upgrade.sh "$RUNNER_TEMP/upgrade-g3"
       # The judge reads the files of a run that failed too.
       - name: Judge the run
         id: judge

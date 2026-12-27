@@ -570,8 +570,72 @@ func TestKindOnPush(t *testing.T) {
 	if pr.Uses != push.Uses || !reflect.DeepEqual(pr.With, push.With) || !maps.Equal(pr.Permissions, push.Permissions) || pr.Secrets != nil {
 		t.Errorf("%s, job e2e-kind: uses %q, with %v, permissions %v; want ci.yml's %q, %v, %v and no secrets (ci.yml: %v)", name, push.Uses, push.With, push.Permissions, pr.Uses, pr.With, pr.Permissions, pr.Secrets)
 	}
-	if got, want := wf.Jobs["upgrade-kind"].With["base"], "${{ github.event.before }}"; got != want {
-		t.Errorf("%s, job upgrade-kind: base %v, want %q", name, got, want)
+	up := wf.Jobs["upgrade-kind"]
+	if got, want := up.With["before"], "${{ github.event.before }}"; got != want {
+		t.Errorf("%s, job upgrade-kind: before %v, want %q", name, got, want)
+	}
+	if want := map[string]string{"actions": "read", "contents": "read"}; !maps.Equal(up.Permissions, want) {
+		t.Errorf("%s, job upgrade-kind: permissions %v, want %v for hack/upgrade-base.sh", name, up.Permissions, want)
+	}
+}
+
+// Each upgrade job chooses its base right after a checkout of all of main's
+// history, before what takes time, and its test takes that base. Only the step
+// that chooses has GH_TOKEN. A run whose upgrade was skipped or failed must not
+// pass: the next base would be past it.
+func TestUpgradeBase(t *testing.T) {
+	for name, j := range load(t, "release-upgrade.yml").Jobs {
+		if want := map[string]string{"actions": "read", "contents": "read"}; !maps.Equal(j.Permissions, want) || j.Needs != nil {
+			t.Errorf("%s: permissions %v, needs %s; want %v and to wait for no job", name, j.Permissions, j.Needs, want)
+		}
+		if j.If != "" || j.ContinueOnError {
+			t.Errorf("%s: if %q, continue-on-error %v; want neither", name, j.If, j.ContinueOnError)
+		}
+		i := 0
+		for k, s := range j.Steps {
+			if s.ID == "base" {
+				i = k
+			}
+		}
+		if i == 0 {
+			t.Fatalf("%s: no step with id base after the checkout", name)
+		}
+		checkout, base := j.Steps[i-1], j.Steps[i]
+		if !strings.HasPrefix(checkout.Uses, "actions/checkout@") || fmt.Sprint(checkout.With["fetch-depth"]) != "0" || checkout.With["persist-credentials"] != false {
+			t.Errorf("%s: %q with %v before the base; want a checkout with fetch-depth 0 and no credentials kept", name, checkout.Uses, checkout.With)
+		}
+		if want := map[string]string{"BEFORE": "${{ inputs.before }}", "GH_TOKEN": "${{ github.token }}"}; !maps.Equal(base.Env, want) ||
+			strings.TrimSpace(base.Run) != `hack/upgrade-base.sh | tee -a "$GITHUB_OUTPUT"` || base.If != "" || base.ContinueOnError {
+			t.Errorf("%s: base %+v; want hack/upgrade-base.sh with %v, whose failure ends the job", name, base, want)
+		}
+		uses := 0
+		for _, s := range j.Steps {
+			if b, ok := s.Env["BASE"]; ok {
+				uses++
+				if b != "${{ steps.base.outputs.base }}" || s.If != "" {
+					t.Errorf("%s, step %q: BASE %q, if %q; want the base chosen, always", name, s.Name, b, s.If)
+				}
+			}
+			if s.ID != "" && s.ContinueOnError {
+				t.Errorf("%s, step %s: its failure has to fail the job", name, s.ID)
+			}
+		}
+		if uses != 1 {
+			t.Errorf("%s: %d steps take the base, want 1", name, uses)
+		}
+	}
+	b, err := os.ReadFile("../../.github/workflows/release-upgrade.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(string(b), "github.token"); n != 2 || strings.Contains(string(b), "secrets.") {
+		t.Errorf("release-upgrade.yml names github.token %d times, or a secret; want it for the two base steps alone", n)
+	}
+	run := step(t, load(t, "release-upgrade.yml").Jobs["upgrade-kind"], "Run the upgrade, the rollback and the second upgrade")
+	for _, want := range []string{`-upgrade-base="$BASE"`, `from base $BASE" | tee -a "$GITHUB_STEP_SUMMARY"`, `echo "$BASE" >"$RUNNER_TEMP/upgrade/base.txt"`} {
+		if !strings.Contains(run, want) {
+			t.Errorf("upgrade-kind: run %q, want %s", run, want)
+		}
 	}
 }
 
@@ -835,21 +899,14 @@ func TestUpgradeEvidence(t *testing.T) {
 	}
 }
 
-// upgrade-g3 runs upgrade.sh from the base that upgrade-kind takes, names
-// the base in the step summary and judges the run; the mask passes
-// before the run's files are uploaded.
+// upgrade-g3 runs upgrade.sh from the base chosen, names it in the step
+// summary and judges the run; the mask passes before the run's files are
+// uploaded.
 func TestUpgradeG3(t *testing.T) {
 	jobs := load(t, "release-upgrade.yml").Jobs
-	baseRule := func(run string) string {
-		_, rest, _ := strings.Cut(run, "if [[ -z $base ]]; then")
-		rule, _, _ := strings.Cut(rest, "fi\n")
-		return rule
-	}
 	run := step(t, jobs["upgrade-g3"], "Run upgrade.sh")
-	want := baseRule(step(t, jobs["upgrade-kind"], "Run the upgrade, the rollback and the second upgrade"))
-	if got := baseRule(run); want == "" || got != want || !strings.Contains(run, `UPGRADE_BASE=$commit test/e2e/g3/upgrade.sh "$RUNNER_TEMP/upgrade-g3"`) ||
-		!strings.Contains(run, `($commit)" | tee -a "$GITHUB_STEP_SUMMARY"`) {
-		t.Errorf("upgrade-g3: run %q; want upgrade-kind's base rule %q, the base commit in the step summary and upgrade.sh from it", run, want)
+	if !strings.Contains(run, `UPGRADE_BASE=$BASE test/e2e/g3/upgrade.sh "$RUNNER_TEMP/upgrade-g3"`) || !strings.Contains(run, `$BASE" | tee -a "$GITHUB_STEP_SUMMARY"`) {
+		t.Errorf("upgrade-g3: run %q; want the base commit in the step summary and upgrade.sh from it", run)
 	}
 	judge := step(t, jobs["upgrade-g3"], "Judge the run")
 	if !strings.Contains(judge, `go run ./test/e2e/g3/cmd/judge UPGRADE "$RUNNER_TEMP/upgrade-g3"`) {
