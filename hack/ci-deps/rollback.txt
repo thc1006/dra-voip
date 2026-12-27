@@ -13,6 +13,8 @@ internal/journal
 internal/kube
 internal/locks
 internal/metrics
+internal/nftcount
+internal/plan
 internal/proc
 internal/relay
 internal/relay/relaytest
