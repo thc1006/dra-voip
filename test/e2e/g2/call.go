@@ -74,10 +74,10 @@ const LabLoadUAs = "1 10.77.0.21 32 5070\n1 10.77.0.22 32 5070\n"
 // ExtraUAs is the lines of the chart's kamailio.uaList for UAs beside
 // those of t, such as a load generator: one for each of specs,
 // LAST_OCTET:PORT in t's subnet, at none of the addresses of G0a's UAs or
-// t's and none twice.
+// t's and none twice. Two of them may share an address.
 func ExtraUAs(t topology.Topology, specs []string) (string, error) {
 	var b strings.Builder
-	seen := map[string]bool{}
+	seen := map[[2]int]bool{}
 	for _, spec := range specs {
 		o, p, ok := strings.Cut(spec, ":")
 		octet, oerr := strconv.Atoi(o)
@@ -87,10 +87,10 @@ func ExtraUAs(t topology.Topology, specs []string) (string, error) {
 			return "", fmt.Errorf("extra UA %q is not LAST_OCTET:PORT", spec)
 		case octet >= 221 && octet < 221+max(len(topology.G0a().UAs), len(t.UAs)):
 			return "", fmt.Errorf("extra UA %q is at the address of a UA", spec)
-		case seen[o]:
-			return "", fmt.Errorf("extra UA %q repeats address .%s", spec, o)
+		case seen[[2]int{octet, port}]:
+			return "", fmt.Errorf("extra UA %q is given twice", spec)
 		}
-		seen[o] = true
+		seen[[2]int{octet, port}] = true
 		a := t.Subnet.Addr().As4()
 		a[3] = byte(octet)
 		fmt.Fprintf(&b, "1 %v 32 %d\n", netip.AddrFrom4(a), port)
