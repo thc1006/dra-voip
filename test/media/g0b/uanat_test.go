@@ -221,6 +221,31 @@ func TestAnalysisInputNAT(t *testing.T) {
 	}
 }
 
+// Without Kamailio's pick a G2 run of N01 is still read through the NAT,
+// on the run's relays; a caller the run's topology lacks is an error.
+func TestAnalysisInputNATNoPick(t *testing.T) {
+	dir, top := t.TempDir(), topology.G0b()
+	top.Relays = slices.Clone(top.Relays)
+	top.Relays[0].NGPort = 16401
+	writeCall(t, dir)
+	writeFile(t, filepath.Join(dir, g0a.G2Cfg), "")
+	if err := lab.WriteRecord(filepath.Join(dir, ownTopologyFile), top); err != nil {
+		t.Fatal(err)
+	}
+	in := analysisInput(t, dir, n01.Item)
+	ua, err := in.Topology.UA("ua-a")
+	if err != nil || ua.IP != netip.MustParseAddr("10.77.1.21") || in.NAT == nil || !slices.Equal(in.NoPick, []string{"ua-a"}) || !slices.Equal(in.Topology.Relays, top.Relays) {
+		t.Errorf("ua-a %+v, %v, NAT %+v, no pick %q, relays %+v; want ua-a inside on the run's relays, without a pick", ua, err, in.NAT, in.NoPick, in.Topology.Relays)
+	}
+	top.UAs = top.UAs[1:]
+	if err := lab.WriteRecord(filepath.Join(dir, topologyFile), top); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := AnalysisInput(dir, n01.Item, oracle.Params{}); err == nil || !strings.Contains(err.Error(), "ua-a") {
+		t.Errorf("AnalysisInput() without ua-a in the topology: error %v, want one that names it", err)
+	}
+}
+
 // A formal run of N01 passes only when its captures show ua-a's datagrams
 // cross the NAT at their own ports; a run that fails otherwise stays FAIL.
 func TestJudgeFormalN01(t *testing.T) {
