@@ -45,7 +45,9 @@
 #
 # NG11 with GATEFAULT_VARIANT delete-delay: no fault. R is drained 2 s
 # after Kamailio deleted X, whose session RTPengine then keeps for 30 s.
-# dialogs.log samples Kamailio's dialogs from before X to R's end.
+# With early, X is a call of sipcase that ua-b never answers and ua-a
+# cancels after 25 s, and R is drained 5 s after X's offer. dialogs.log
+# samples Kamailio's dialogs from before X to R's end.
 #
 # M17 with GATEFAULT_VARIANT before-child: faults.json goes into R's
 # journal directory as soon as Prepare made it, so R waits at
@@ -78,8 +80,8 @@ if [[ $case_id == M17 && ${GATEFAULT_VARIANT:-} == before-child ]]; then
   judged=M17/before-child bc=1
 fi
 if [[ $case_id == NG11 ]]; then
-  [[ ${GATEFAULT_VARIANT:-} == delete-delay ]] || {
-    echo "gatefault.sh: NG11 needs GATEFAULT_VARIANT delete-delay" >&2
+  [[ ${GATEFAULT_VARIANT:-} == @(delete-delay|early) ]] || {
+    echo "gatefault.sh: NG11 needs GATEFAULT_VARIANT delete-delay or early" >&2
     exit 2
   }
   [[ $arm != 0 ]] || {
@@ -357,11 +359,16 @@ dialogs_stop() {
   wait "$dialogs_pid" || true
 }
 
-# ng11_drain drains R 2 s after the delete of X reached its gate.
+# ng11_drain drains R 5 s after X's offer in the early variant, else 2 s
+# after the delete of X reached its gate.
 ng11_drain() {
   kc get -n "$ns" pod "$r_pod" -o json >"$out/relay-pod.json"
-  await 60 "the delete of call X at R's gate" grep -q '7:command6:delete' "$out/gate-live.txt"
-  sleep 2
+  if [[ $GATEFAULT_VARIANT == early ]]; then
+    sleep 5
+  else
+    await 60 "the delete of call X at R's gate" grep -q '7:command6:delete' "$out/gate-live.txt"
+    sleep 2
+  fi
   r_drain
 }
 
@@ -418,6 +425,13 @@ held_r() {
 # writing OUT_DIR/x-I and x-I.log.
 x_start() {
   fresh_neighbors "x-$1" "${x_hosts[@]}"
+  if [[ $judged == NG11/early ]]; then
+    "$out/bin/sipcase" kind -network "$name" -subnet "$subnet" -kamailio "$cp_ip" -sipua "$out/bin/sipua" -limit 25s \
+      -a "$root/test/media/sipua/testdata/ng11-early-ua-a.json" -b "$root/test/media/sipua/testdata/ng11-early-ua-b.json" \
+      -out "$out/x-$1" >"$out/x-$1.log" 2>&1 &
+    placing=("$!")
+    return
+  fi
   path call -network "$name" -subnet "$subnet" -kamailio "$cp_ip" "${x_call[@]}" -duration 10s -out "$out/x-$1" >"$out/x-$1.log" 2>&1 &
   placing=("$!")
 }
@@ -590,6 +604,7 @@ run_case() {
 # A test that sources this file gets the functions and no run.
 [[ ${BASH_SOURCE[0]} == "$0" ]] || return 0
 
+[[ $judged != NG11/early ]] || (cd "$root" && CGO_ENABLED=0 go build -trimpath -o "$out/bin/" ./test/e2e/g2/sipcase ./test/media/cmd/sipua)
 drv_up
 mkdir -p "$out/image"
 kind_r
