@@ -550,6 +550,10 @@ func TestJudgmentsUnseen(t *testing.T) {
 		{"ua-b's log empty", func(r *run) { r.callee = "" }, "holds void holds"},
 		{"both empty", func(r *run) { r.caller, r.callee = "", "" }, "void void void"},
 		{"no 200 in ua-a's log", func(r *run) { r.caller = logged("TX", invite, "c1", "2 INVITE", "10.89.0.221", 4000) }, "void holds holds"},
+		{"a broken SDP in ua-a's 200", func(r *run) {
+			r.caller = logged("TX", invite, "c1", "2 INVITE", "10.89.0.221", 4000) + logged("RX", "SIP/2.0 200 OK", "c1", "2 INVITE", "none", 1100)
+		}, "fail holds holds"},
+		{"a broken SDP in ua-b's INVITE", func(r *run) { r.callee = logged("RX", invite, "c1", "5 INVITE", "none", 1102) }, "holds fail holds"},
 		{"two calls in ua-b's log, ua-a's empty", func(r *run) {
 			r.caller, r.callee = "", r.callee+logged("RX", invite, "c2", "5 INVITE", "10.89.0.3", 1102)
 		}, "void void void"},

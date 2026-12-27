@@ -47,8 +47,9 @@ func ReadSides(caller, callee io.Reader) (Sides, error) {
 }
 
 // readSides is ReadSides with why the caller's log and the callee's do not
-// show their part. Without an INVITE in the caller's, the callee's shows the
-// call if it has INVITEs of one Call-ID alone.
+// show their part: an unseenError, unless an SDP there does not parse.
+// Without an INVITE in the caller's, the callee's shows the call if it has
+// INVITEs of one Call-ID alone.
 func readSides(caller, callee io.Reader) (s Sides, rerr, eerr error) {
 	// No date is needed here.
 	er, rerr := messages(caller, time.Now())
@@ -58,7 +59,9 @@ func readSides(caller, callee io.Reader) (s Sides, rerr, eerr error) {
 		invite, rerr = first(er, "caller sent no INVITE", func(m message) bool { return m.sent && m.IsRequest && m.Method == "INVITE" })
 		s.CallID = invite.CallID
 	}
-	if rerr == nil {
+	if rerr != nil {
+		rerr = unseenError{rerr}
+	} else {
 		s.Caller, rerr = sdpOf(er, "caller got no 200 to its INVITE", func(m message) bool {
 			return !m.sent && m.CallID == s.CallID && m.Status == 200 && m.CSeqMethod == "INVITE"
 		})
@@ -67,7 +70,9 @@ func readSides(caller, callee io.Reader) (s Sides, rerr, eerr error) {
 	if s.CallID == "" {
 		s.CallID = onlyCall(ee, got)
 	}
-	if eerr == nil {
+	if eerr != nil {
+		eerr = unseenError{eerr}
+	} else {
 		s.Callee, eerr = sdpOf(ee, "callee got no INVITE of the call", func(m message) bool { return got(m) && m.CallID == s.CallID })
 	}
 	if rerr != nil {
@@ -79,11 +84,11 @@ func readSides(caller, callee io.Reader) (s Sides, rerr, eerr error) {
 	return s, rerr, eerr
 }
 
-// sdpOf is the SDP of the first of ms that is one, or an error of why.
+// sdpOf is the SDP of the first of ms that is one, or an unseenError of why.
 func sdpOf(ms []message, why string, is func(message) bool) (sipmsg.SDP, error) {
 	m, err := first(ms, why, is)
 	if err != nil {
-		return sipmsg.SDP{}, err
+		return sipmsg.SDP{}, unseenError{err}
 	}
 	return sipmsg.ParseSDP(m.Body)
 }
