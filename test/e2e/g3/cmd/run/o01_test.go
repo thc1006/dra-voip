@@ -29,7 +29,7 @@ import (
 )
 
 // o01Kubectl answers for a cluster where relay-w gets worker-a once it is
-// uncordoned.
+// uncordoned, and worker-a boots again once it is asked to.
 const o01Kubectl = `did() { grep -q "$1" "$LAB_STATE/calls"; }
 pod() { echo '{"metadata": {"name": "relay-w"}, "spec": {'$1'}, "status": {"conditions": [{"type": "PodScheduled", "reason": "Unschedulable"}]}}'; }
 case "$*" in
@@ -44,6 +44,8 @@ case "$*" in
 *"logs -n voip-ns1 relay-1"*) [ ! -e "$LAB_STATE/answered" ] || yes "Confirmed peer address" | head -4 ;;
 *"get endpointownerships -o json") echo '{"items": [{"metadata": {"name": "rec-a"}, "spec": {"owners": [{"nodeName": "worker-a"}]}}]}' ;;
 *unschedulable*) echo true ;;
+*bootID*) echo boot-1 ;;
+*"get node worker-a -o json") did "systemctl reboot" && echo '{"status": {"nodeInfo": {"bootID": "boot-2"}, "conditions": [{"type": "Ready", "status": "True"}]}}' ;;
 *"get relayepochs -o json") echo '{"items": [{"metadata": {"name": "re-1"}, "spec": {"node": "worker-a", "claimUID": "u1", "setID": 1}, "status": {"node": {"phase": "Ended"}}}]}' ;;
 *resourceslices*) echo '{"items": [{"spec": {"driver": "dra.voip", "devices": [{"name": "b1"}, {"name": "b2"}]}}]}' ;;
 *relaydrains*) echo '{"items": [{"metadata": {"name": "rd-1"}, "spec": {"target": {"node": "worker-a"}}}]}' ;;
@@ -77,6 +79,7 @@ func o01Lab(t *testing.T, variant, kubectl string, more ...string) (out, calls s
 		filepath.Join(state, "builds", "b1", "needs-revert"): `{"schema": 1, "runID": "g3-o01"}`,
 		filepath.Join(stage, "bin", "g0run"):                 o01Call,
 		filepath.Join(stage, "bin", "dra-voip-plan"):         "#!/bin/sh\necho \"dra-voip-plan $*\" >>" + calls + "\n",
+		filepath.Join(stage, "bin", "nftrules"):              "#!/bin/sh\ncat >/dev/null\necho \"nftrules $*\" >>" + calls + "\n",
 	})
 	out = filepath.Join(t.TempDir(), variant)
 	if err := os.Mkdir(out, 0o755); err != nil {
@@ -90,9 +93,10 @@ func o01Lab(t *testing.T, variant, kubectl string, more ...string) (out, calls s
 }
 
 // o01lab.sh runs the guide's commands in the guide's order, each as the guide
-// has it, and leaves a run that the judge holds.
+// has it, and leaves a run that the judge holds. Only reboot reboots
+// worker-a and loads its counters.
 func TestO01LabDriver(t *testing.T) {
-	for _, variant := range []string{"maintenance"} {
+	for _, variant := range []string{"maintenance", "reboot"} {
 		t.Run(variant, func(t *testing.T) {
 			t.Parallel()
 			out, calls, b, err := o01Lab(t, variant, o01Kubectl)
@@ -100,8 +104,14 @@ func TestO01LabDriver(t *testing.T) {
 				t.Fatalf("o01lab.sh: %v\n%s", err, b)
 			}
 			b, _ = os.ReadFile(calls)
-			want := []string{"-duration 120s\n", "kubectl cordon worker-a", "dra-voip-plan drain -node worker-a", "get relayepochs", "kubectl drain worker-a --ignore-daemonsets",
-				"delete relaydrain rd-1", "kubectl uncordon worker-a", "-duration 20s\n"}
+			want := []string{"-duration 120s\n", "kubectl cordon worker-a", "dra-voip-plan drain -node worker-a", "get relayepochs", "kubectl drain worker-a --ignore-daemonsets"}
+			reboot := []string{"sudo systemctl reboot", "get endpointownership rec-a", "nftrules -node worker-a", "sudo nft -f -"}
+			if variant == "reboot" {
+				want = append(want, reboot...)
+			} else if strings.Contains(string(b), "systemctl reboot") {
+				t.Errorf("o01lab.sh rebooted worker-a in %s", variant)
+			}
+			want = append(want, "delete relaydrain rd-1", "kubectl uncordon worker-a", "-duration 20s\n")
 			if !labfake.InOrder(string(b), want) {
 				t.Errorf("o01lab.sh's steps are not in the order %q:\n%s", want, b)
 			}
@@ -111,6 +121,29 @@ func TestO01LabDriver(t *testing.T) {
 			}
 			for _, o := range obs {
 				if o.Result != "holds" {
+					t.Errorf("%s is %s: %q", o.Kind, o.Result, o.Reasons)
+				}
+			}
+		})
+	}
+}
+
+// A set-up that does not come, as a worker-a that stays down after its
+// reboot, ends the run, which is then void and not a fail of the guide.
+func TestO01LabSetup(t *testing.T) {
+	for variant, never := range map[string]string{"reboot": `did "systemctl reboot"`} {
+		t.Run(variant, func(t *testing.T) {
+			t.Parallel()
+			out, _, b, err := o01Lab(t, variant, strings.Replace(o01Kubectl, never, "false", 1), "O01_SETUP=1")
+			if err == nil {
+				t.Fatalf("o01lab.sh ended well without its set-up:\n%s", b)
+			}
+			obs, err := g3.O01(out)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, o := range obs {
+				if o.Result == "fail" || o.Kind == "o01-guide" && o.Result != "void" {
 					t.Errorf("%s is %s: %q", o.Kind, o.Result, o.Reasons)
 				}
 			}

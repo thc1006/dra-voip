@@ -14,7 +14,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Usage: O01_VARIANT=maintenance KUBECONFIG=FILE LAB_STATE=DIR STAGE=DIR test/e2e/g3/o01lab.sh OUT_DIR 3<LAB_LOCK
+# Usage: O01_VARIANT=maintenance|reboot KUBECONFIG=FILE LAB_STATE=DIR STAGE=DIR test/e2e/g3/o01lab.sh OUT_DIR 3<LAB_LOCK
 #
 # O01 on the lab: "Maintenance of a node with relays" of docs/operations.md
 # for worker-a, by the guide's own commands, on the G2 path that
@@ -22,7 +22,8 @@
 # worker-a carries a call of 120 s while worker-a is cordoned and its relays
 # are asked to drain, and relay-w, which only worker-a may run, is asked for
 # after the cordon.
-# After the uncordon a call of 20 s goes through relay-w.
+# The variant reboot also reboots worker-a after kubectl drain and loads its
+# counters again. After the uncordon a call of 20 s goes through relay-w.
 # OUT_DIR gets what go run ./test/e2e/g3/cmd/judge O01 OUT_DIR reads;
 # commands.jsonl there has each command, its times, status and output.
 
@@ -32,10 +33,10 @@ set -o errexit -o nounset -o pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
 out=$(realpath -e "$1") stage=${STAGE:?} variant=${O01_VARIANT:?} node=worker-a
-[[ $variant == maintenance ]] || {
-  echo "o01lab.sh: O01_VARIANT is $variant, not maintenance" >&2
-  exit 2
-}
+case $variant in
+maintenance | reboot) ;;
+*) echo "o01lab.sh: O01_VARIANT is $variant, not maintenance or reboot" >&2 && exit 2 ;;
+esac
 # shellcheck source=hack/lab/lib.sh
 . "$root/hack/lab/lib.sh"
 export PATH=$stage/bin:$PATH KUBECONFIG=$kc
@@ -52,6 +53,22 @@ call_end() {
   wait "$call" || true
   call=
 }
+rebooted() {
+  k get node "$node" -o json | jq -e --arg b "$1" '.status.nodeInfo.bootID != $b and
+    any(.status.conditions[]; .type == "Ready" and .status == "True")'
+}
+if [[ $variant == reboot ]]; then
+  maintenance() {
+    local boot
+    boot=$(k get node "$node" -o 'jsonpath={.status.nodeInfo.bootID}')
+    # The connection ends with the reboot.
+    on "$a" 'sudo systemctl reboot' || true
+    # Not expect: a VM that does not come back says nothing of the guide.
+    wait_for "${O01_SETUP:-300}" 'rebooted "$boot"'
+    guide 'kubectl get endpointownership <record> -o json | nftrules -node <node> >counters.nft'
+    on "$a" 'sudo nft -f -' <"$out/guide/counters.nft"
+  }
+fi
 
 call='' watcher=''
 # shellcheck disable=SC2329 # the trap calls it

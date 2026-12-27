@@ -264,6 +264,7 @@ var cases = []g3.Case{
 		}},
 	{ID: "O01", LabDriver: "test/e2e/g3/o01lab.sh", G2: true, Blocks: 2, Variants: []g3.Variant{
 		{Name: "maintenance", Env: []string{"O01_VARIANT=maintenance"}},
+		{Name: "reboot", Env: []string{"O01_VARIANT=reboot"}},
 	}},
 	{ID: "PROXY", LabDriver: "test/e2e/g3/proxylab.sh", G2: true, BlocksOn: "worker-a", Variants: []g3.Variant{
 		{Name: "declared", Install: []string{"declare-proxy"}},
