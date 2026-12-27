@@ -104,6 +104,7 @@ printf '#!/bin/sh\necho $$ >"%s/g0run.pid"\ntrap "sleep 1; touch %s/g0run.stoppe
 chmod +x "$T/bin/kubectl" "$T/stage/bin/g0run"
 echo c0ffee >"$T/stage/commit"
 echo '{"items": [{"metadata": {"name": "r1"}, "spec": {"claimUID": "uid-relay-1", "block": "b1", "blocks": [{"name": "b1", "kamailioSetID": 1}]}},
+  {"metadata": {"name": "r2"}, "spec": {"claimUID": "uid-relay-2", "block": "b3", "blocks": [{"name": "b3", "kamailioSetID": 3}]}},
   {"metadata": {"name": "r3"}, "spec": {"claimUID": "uid-relay-3", "block": "b2", "blocks": []}}]}' >"$T/k.json"
 cat >>"$T/stage/lib.sh" <<SH
 # The fakes of m04lab_test.sh: a lab that installs nothing.
@@ -114,7 +115,7 @@ g2_manifests() { :; }
 g2_chart() { [[ ! -e $T/no-chart ]]; }
 g2_kamailio() { :; }
 g2_blocks() { :; }
-g2_relay() { echo "\$candidate_s" >"$T/candidate_s"; declare -gA uids; uids[\$2]=uid-\$2; [[ ! -e $T/no-\$2 ]]; }
+g2_relay() { echo "\$candidate_s" >"$T/candidate_s"; echo "\$*" >>"$T/relays"; declare -gA uids; uids[\$2]=uid-\$2; [[ ! -e $T/no-\$2 ]]; }
 drained() { [[ ! -e $T/no-drain ]] || exit 75; log "remote jobs drained"; }
 wait_for() { until [[ -s $T/g0run.pid ]]; do sleep 0.1; done; log "not within \$1 s: \$2"; return 1; }
 SH
@@ -218,6 +219,29 @@ PATH=$T/bin:$PATH m04lab "$T/stage" "$T/whole"
 sampled whole
 [[ $(jq -r .purpose "$T/whole/run.json") == check ]] || fail "a whole run without M04_PURPOSE: run.json $(cat "$T/whole/run.json")"
 [[ $(cat "$T/evidence") == read ]] || fail "a whole run read its evidence $(wc -l <"$T/evidence") times"
+[[ $(jq -r .variant "$T/whole/run.json") == main && ! -e $T/whole/ng-relay-2.journal ]] || fail "a whole run: run.json $(cat "$T/whole/run.json"), $(ls "$T/whole")"
+
+# In the worker-b variant the block goes to relay-2's record on worker-b.
+for b in g0run dra-voip-plan; do printf '#!/bin/sh\necho "$@"\n' >"$T/stage/bin/$b"; done
+# shellcheck disable=SC2016 # the fake's own expansion
+printf 'on() { echo "$1 $2"; }\n' >>"$T/stage/lib.sh"
+rm "$T/relays"
+PATH=$T/bin:$PATH M04_WORKERB=1 m04lab "$T/stage" "$T/worker-b"
+w=$T/worker-b
+[[ $(jq -r .variant "$w/run.json") == worker-b && $(cat "$w/variant.txt") == worker-b ]] || fail "worker-b: exit $rc, run.json $(cat "$w/run.json"), $(cat "$T/out")"
+[[ $(paste -sd, "$T/relays") == "voip-ns1 relay-1 worker-a,voip-ns2 relay-2 worker-b,voip-ns2 relay-3 worker-b" ]] || fail "worker-b: the relays: $(cat "$T/relays")"
+grep -q -- '-duration 200s' "$w/call-a.log" || fail "worker-b: call A: $(cat "$w/call-a.log")"
+[[ $(jq -r .spec.claimUID "$w/before/relayepoch-2.json") == uid-relay-2 && -s $w/before/claim-2.json ]] || fail "worker-b: $(ls "$w/before")"
+grep -q -- '-record r2 ' "$w/add-block.txt" || fail "worker-b: add-block: $(cat "$w/add-block.txt")"
+[[ -e $w/nft-worker-b-added.batch && ! -e $w/nft-worker-a-added.batch && -s $w/pods-voip-ns2.json ]] || fail "worker-b: $(ls "$w")"
+[[ $(cat "$w"/ng-relay-{1,2,3}.journal) == "10.78.0.11 sudo cat /var/lib/dra-voip/journal/uid-relay-1/ng.journal
+10.78.0.12 sudo cat /var/lib/dra-voip/journal/uid-relay-2/ng.journal
+10.78.0.12 sudo cat /var/lib/dra-voip/journal/uid-relay-3/ng.journal" ]] || fail "worker-b: the journals: $(cat "$w"/ng-relay-*.journal)"
+touch "$T/no-relay-2"
+PATH=$T/bin:$PATH M04_WORKERB=1 m04lab "$T/stage" "$T/relay-2"
+rm "$T/no-relay-2"
+jq -e '.why == "relay-2 did not come up" and .relay == "relay-2" and .claim == "uid-relay-2"' "$T/relay-2/stopped.json" >/dev/null ||
+  fail "worker-b, no relay-2: exit $rc, $(cat "$T/relay-2/stopped.json" "$T/out")"
 mv "$T/lib.sh" "$T/stage/lib.sh"
 
 # A g0run that ignores SIGTERM: after M04_STOP_SECONDS, finish kills it.

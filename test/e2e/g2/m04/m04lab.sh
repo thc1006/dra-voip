@@ -14,8 +14,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# m04lab.sh runs M04 of docs/cases/g2.md, main variant, on the lab host,
-# as m04.sh does on kind, and judges it with m04 judge.
+# m04lab.sh runs M04 of docs/cases/g2.md on the lab host, as m04.sh does on
+# kind, and judges it with m04 judge: the main variant, or with
+# M04_WORKERB=1 the worker-b variant.
 #
 #   m04lab.sh STAGE OUT
 #
@@ -25,6 +26,8 @@
 # worker-a. ua-a on ua-1 calls ua-b on ua-2 for 150 s with the stage's
 # g0run; 20 s after relay-1 carries it, dra-voip-plan add-block adds a
 # block to relay-1's record, and once it is Available relay-3 takes it.
+# With M04_WORKERB=1 call A lasts 200 s, relay-2 starts on worker-b once
+# relay-1 carries it, and the block goes to relay-2's record on worker-b.
 # After call A, ua-a calls ua-b for 15 s, at most eight times, until
 # relay-3 carries a call. OUT gets what m04 judge reads, verdict.txt and
 # run.json, which has M04_PURPOSE, check unless set to formal, as its
@@ -47,6 +50,8 @@ set -o errexit -o nounset -o pipefail
   exit 2
 }
 seed=${DEMO_SEED:-$(date +%s)} stop=${M04_STOP_SECONDS:-150} purpose=${M04_PURPOSE:-check}
+workerb=${M04_WORKERB:-} variant=main a_seconds=150
+[[ -z $workerb ]] || variant=worker-b a_seconds=200
 [[ $seed =~ ^[1-9][0-9]*$ ]] || {
   echo "m04lab.sh: DEMO_SEED $seed is not a positive integer" >&2
   exit 2
@@ -78,10 +83,10 @@ exec 2> >(tee -a "$out/stderr.txt" >&2)
 
 relay_log() { k logs -n "$1" "$2" -c relay >"$out/summary/relay-$2.log"; }
 carried() { relay_log "$1" "$2" && grep -q 'Confirmed peer address' "$out/summary/relay-$2.log"; }
-# available BLOCK: dra-voip-node on worker-a added BLOCK as Available.
+# available NODE BLOCK: dra-voip-node on NODE added BLOCK as Available.
 available() {
-  k logs -n dra-voip-system "$(node_pod worker-a)" --all-containers | sed -n 's/^dravoip-event //p' |
-    jq -e -s --arg b "$1" 'any(.[]; .kind == "block-state" and .data.block == $b and .data.from == "" and .data.to == "Available")'
+  k logs -n dra-voip-system "$(node_pod "$1")" --all-containers | sed -n 's/^dravoip-event //p' |
+    jq -e -s --arg b "$2" 'any(.[]; .kind == "block-state" and .data.block == $b and .data.from == "" and .data.to == "Available")'
 }
 
 # records DIR writes the records and slices to OUT/DIR.
@@ -108,9 +113,9 @@ sample() {
 }
 
 # evidence writes the logs, journals and objects that explain the run to
-# OUT, as g2path.sh's does, and last worker-a's state.db.
+# OUT, as g2path.sh's does, and last the workers' state.db.
 evidence() {
-  local pod node p c log
+  local pod node p c log ip
   k get pods -n dra-voip-system -l app.kubernetes.io/name=dra-voip-node \
     -o jsonpath='{range .items[*]}{.metadata.name} {.spec.nodeName}{"\n"}{end}' |
     while read -r pod node; do
@@ -120,9 +125,18 @@ evidence() {
       k get pod -n dra-voip-system "$pod" -o json >"$out/summary/node-$node-pod.json"
       sed -n 's/^dravoip-event //p' "$log" >"$out/summary/node-$node-events.jsonl"
     done
-  for p in relay-1 relay-3; do relay_log voip-ns1 "$p" || true; done
+  relay_log voip-ns1 relay-1 || true
+  relay_log "$tn" relay-3 || true
+  [[ -z $workerb ]] || relay_log "$tn" relay-2 || true
+  # relay-1 is on worker-a, the others on the node of the added block.
   for p in "${!uids[@]}"; do
-    on "$a" "sudo cat /var/lib/dra-voip/journal/${uids[$p]}/ng.journal" >"$out/ng-$p.journal" || rm "$out/ng-$p.journal"
+    ip=$a
+    [[ $p == relay-1 ]] || ip=$tip
+    if on "$ip" "sudo cat /var/lib/dra-voip/journal/${uids[$p]}/ng.journal" >"$out/journal.part"; then
+      mv "$out/journal.part" "$out/ng-$p.journal"
+    else
+      rm "$out/journal.part"
+    fi
   done
   for c in kamailio executor postgres; do
     k logs -n kamailio deploy/kamailio -c "$c" >"$out/summary/kamailio-$c.log" || true
@@ -135,8 +149,10 @@ evidence() {
   k get nodes -o json >"$out/nodes.json"
   k get relays -n voip-ns1 -o json >"$out/relays.json"
   k get pods -n voip-ns1 -o json >"$out/pods.json"
+  [[ -z $workerb ]] || k get pods -n "$tn" -o json >"$out/pods-$tn.json"
   previous_logs || log "the logs before a restart were not saved"
   node_state "$a" worker-a || log "worker-a's state.db was not copied"
+  [[ -z $workerb ]] || node_state "$b" worker-b || log "worker-b's state.db was not copied"
   collected=1
 }
 
@@ -205,9 +221,14 @@ finish() {
   fi
 }
 
-jq -n --arg seed "$seed" --arg commit "$(cat "$stage/commit")" --arg purpose "$purpose" \
-  '{case: "M04", variant: "main", purpose: $purpose, judge: "m04 judge", seed: ($seed | tonumber), commit: $commit}' >"$out/run.json"
+echo "$variant" >"$out/variant.txt"
+jq -n --arg seed "$seed" --arg commit "$(cat "$stage/commit")" --arg purpose "$purpose" --arg variant "$variant" \
+  '{case: "M04", $variant, purpose: $purpose, judge: "m04 judge", seed: ($seed | tonumber), commit: $commit}' >"$out/run.json"
 labctl=$state/bin/current/labctl
+# The relay whose record gets the block, its namespace, its node and that
+# node's address.
+tn=voip-ns1 tw=worker-a tip=$a
+[[ -z $workerb ]] || tn=voip-ns2 tw=worker-b tip=$b
 log "revert"
 "$labctl" revert -state "$state" >"$out/revert.txt" 2>&1 || {
   grep -q 'the lab is locked' "$out/revert.txt" && { log "the lab is locked"; exit 75; }
@@ -238,11 +259,17 @@ g2_manifests
 g2_chart "$NODE"
 g2_kamailio
 g2_blocks
+
+# record_of BLOCK prints the name of the record that has BLOCK.
+record_of() {
+  k get endpointownerships -o json | jq -r --arg b "$1" '.items[] | select(any(.spec.blocks[]; .name == $b)) | .metadata.name'
+}
+
 log "relay-1"
 g2_relay voip-ns1 relay-1 worker-a || { stopped "relay-1 did not come up" relay-1; exit 1; }
 uid=${uids[relay-1]}
 block1=$(relay_epoch "$uid" | jq -r .spec.block)
-record=$(k get endpointownerships -o json | jq -r --arg b "$block1" '.items[] | select(any(.spec.blocks[]; .name == $b)) | .metadata.name')
+record=$(record_of "$block1")
 set1=$(k get endpointownership "$record" -o json | jq -r --arg b "$block1" '.spec.blocks[] | select(.name == $b) | .kamailioSetID')
 
 log "the samplers and call A"
@@ -259,32 +286,42 @@ samplers+=("$!")
 # Call A's g2_call and g0run get a process group of their own, which
 # finish stops.
 set -m
-g2_call call-a 150s </dev/null &
+g2_call call-a "${a_seconds}s" </dev/null &
 call_a=$!
 set +m
 wait_for 180 'carried voip-ns1 relay-1' || { log "relay-1 carried no media of call A"; exit 1; }
+trecord=$record
+if [[ -n $workerb ]]; then
+  log "relay-2"
+  g2_relay "$tn" relay-2 "$tw" || { stopped "relay-2 did not come up" relay-2; exit 1; }
+  trecord=$(record_of "$(relay_epoch "${uids[relay-2]}" | jq -r .spec.block)")
+fi
 sleep 10
 records before
 relay_epoch "$uid" >"$out/before/relayepoch-1.json"
 claim voip-ns1 relay-1 >"$out/before/claim-1.json"
+if [[ -n $workerb ]]; then
+  relay_epoch "${uids[relay-2]}" >"$out/before/relayepoch-2.json"
+  claim "$tn" relay-2 >"$out/before/claim-2.json"
+fi
 sleep 10
 
 log "the added block"
-"$stage/bin/m04" plan "$out/before/endpointownerships.json" "$record" >"$out/plan-add.json"
+"$stage/bin/m04" plan "$out/before/endpointownerships.json" "$trecord" >"$out/plan-add.json"
 block2=$(jq -r '.records[0].blocks[-1].name' "$out/plan-add.json")
 date +%s%N >"$out/add-time.txt"
-"$stage/bin/dra-voip-plan" add-block -plan "$out/plan-add.json" -record "$record" -witness-source kamailio \
+"$stage/bin/dra-voip-plan" add-block -plan "$out/plan-add.json" -record "$trecord" -witness-source kamailio \
   -kubeconfig "$kc" >"$out/add-block.txt" 2>&1 || { log "add-block failed; see $out/add-block.txt"; exit 1; }
-wait_for 60 'available "$block2"' || { stopped "block $block2 did not become Available" "" "$block2"; exit 1; }
-k get endpointownership "$record" -o json >"$out/record-added.json"
-"$stage/bin/nftrules" -node worker-a <"$out/record-added.json" >"$out/nft-worker-a-added.batch"
-on "$a" 'sudo nft -c -f -' <"$out/nft-worker-a-added.batch"
-on "$a" 'sudo nft -f -' <"$out/nft-worker-a-added.batch"
+wait_for 60 'available "$tw" "$block2"' || { stopped "block $block2 did not become Available" "" "$block2"; exit 1; }
+k get endpointownership "$trecord" -o json >"$out/record-added.json"
+"$stage/bin/nftrules" -node "$tw" <"$out/record-added.json" >"$out/nft-$tw-added.batch"
+on "$tip" 'sudo nft -c -f -' <"$out/nft-$tw-added.batch"
+on "$tip" 'sudo nft -f -' <"$out/nft-$tw-added.batch"
 sleep 5
 records after
 
 log "relay-3"
-g2_relay voip-ns1 relay-3 worker-a || { stopped "relay-3 did not come up" relay-3; exit 1; }
+g2_relay "$tn" relay-3 "$tw" || { stopped "relay-3 did not come up" relay-3; exit 1; }
 uid3=${uids[relay-3]}
 
 log "the end of call A"
@@ -298,7 +335,7 @@ stop_samplers
 log "the new calls"
 for i in {1..8}; do
   g2_call "call-n$i" 15s
-  if carried voip-ns1 relay-3; then break; fi
+  if carried "$tn" relay-3; then break; fi
 done
 called=1
 relay_epoch "$uid3" >"$out/relayepoch-3.json"
