@@ -30,6 +30,7 @@ import (
 
 	"github.com/thc1006/dra-voip/test/media/baseline"
 	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/oracle"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/topology"
@@ -216,6 +217,28 @@ func TestUARunsTwoCalls(t *testing.T) {
 				t.Errorf("%s, %s: no play file: %v", v, ua, err)
 			}
 		}
+	}
+}
+
+// N01's caller runs in the namespace behind the NAT, at its address there,
+// and calls the callee's URI as M01's does.
+func TestUARunsNAT(t *testing.T) {
+	it := &Item{Item: baseline.Item{CaseID: "N01", Variant: "preserve"}}
+	uas, err := uaRuns(topology.G0b(), RunContext{RunID: testRunID, Item: it}, m01)
+	if err != nil {
+		t.Fatal(err)
+	}
+	callee, caller := uas[0].spec, uas[1].spec
+	if uas[1].name != "ua-a" || caller.HostNetwork || caller.Netns != lab.UANatNetns || !callee.HostNetwork || callee.Netns != "" {
+		t.Errorf("UAs %+v, want ua-a alone in %s", uas, lab.UANatNetns)
+	}
+	for _, a := range []string{"--bound-addr=10.77.1.21", "--ip-addr=10.77.1.21", "sip:ua-b@10.77.0.22"} {
+		if !slices.Contains(caller.Args, a) {
+			t.Errorf("ua-a's arguments %q lack %s", caller.Args, a)
+		}
+	}
+	if _, err := runM01(t.Context(), &fakeOps{t: t}, testDeps(t, newLabFake(t)), RunContext{RunID: testRunID, Dir: t.TempDir(), Item: it}, m01); err == nil || !strings.Contains(err.Error(), "only on the G2 path") {
+		t.Errorf("a run off the G2 path: %v, want it refused", err)
 	}
 }
 

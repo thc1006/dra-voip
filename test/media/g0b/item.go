@@ -29,6 +29,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
 	"github.com/thc1006/dra-voip/test/media/lab"
+	"github.com/thc1006/dra-voip/test/media/nat"
 	"github.com/thc1006/dra-voip/test/media/oracle"
 	"github.com/thc1006/dra-voip/test/media/playfile"
 	"github.com/thc1006/dra-voip/test/media/runjson"
@@ -86,8 +87,9 @@ func (it *Item) relayMedia() bool {
 // lab tool it runs: ngquery on each call's relay's VM, or on every relay's
 // VM on the G2 path, the injector in the injection point, the address
 // relay-1 advertises if not its own, and whether
-// the injector marks the bridge capture before and after the call, and
-// the taps of a robustness run's netem.
+// the injector marks the bridge capture before and after the call, the
+// taps of a robustness run's netem, and the NAT the caller is behind, with
+// the caller at its address inside.
 type setup struct {
 	kamailio  kamailiocfg.Variant
 	mix       *playfile.Mix
@@ -102,6 +104,8 @@ type setup struct {
 	advertise netip.Addr
 	marks     bool
 	netem     []netemTap
+	nat       *nat.NAT
+	inner     topology.UA
 }
 
 // relayArgs is relay r's command line on t in a run of su: relay-1 puts
@@ -183,6 +187,9 @@ func itemSetup(it *Item, t topology.Topology, c g0a.Call) (setup, error) {
 	case it.CaseID == "X01" && (it.Variant == "first" || it.Variant == "second"):
 		// fork adds the further branch's UA.
 		return setup{}, nil
+	case it.CaseID == "N01" && it.Variant == string(nat.Preserve):
+		n, inner, err := nat.Behind(t, c.Caller, nat.Preserve)
+		return setup{nat: &n, inner: inner}, err
 	case it.CaseID == "M20" && it.Variant == "wrong-advertised-ip":
 		// No RTP reaches the bridge: the marks show the capture ran.
 		return setup{advertise: g0a.WrongAdvertisedIP, marks: true, tool: "injector"}, nil
@@ -376,6 +383,9 @@ var jbArgs = []string{"--jb-init=40", "--jb-min-pre=40", "--jb-discard=0"}
 func uaArgs(t topology.Topology, c g0a.Call, su setup) (caller, callee []string, err error) {
 	if callee, err = g0a.CalleeArgs(t, c); err != nil {
 		return nil, nil, err
+	}
+	if su.nat != nil {
+		t = g0a.WithUA(t, su.inner)
 	}
 	caller, _ = g0a.CallerArgs(t, c)
 	// The caller's last argument is the URI it calls.

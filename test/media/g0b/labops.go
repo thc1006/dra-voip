@@ -858,6 +858,10 @@ func uaRuns(t topology.Topology, rc RunContext, c g0a.Call) ([]uaRun, error) {
 	if len(callers) > 1 {
 		callers[1].after = time.Duration(rc.Item.Seed%501) * time.Millisecond
 	}
+	if su.nat != nil {
+		s := &callers[0].spec
+		s.HostNetwork, s.Netns = false, lab.UANatNetns
+	}
 	uas := append(callees, callers...)
 	uas[0].spec.Env = su.wrapperEnv()
 	if su.killed {
