@@ -21,6 +21,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"maps"
@@ -1586,6 +1587,54 @@ func TestEpochGateJournalFull(t *testing.T) {
 	receive(t, got)
 	if len(got) != 0 {
 		t.Errorf("backend got %q", <-got)
+	}
+}
+
+// docs/known-issues.md gives the journal room that an answered call takes,
+// 1824 bytes, and each of its answered re-INVITEs, 856. The Call-ID and
+// tags have 32 characters, the request IDs the form of g2.cfg.
+func TestEpochGateJournalPerCall(t *testing.T) {
+	const size, calls = 1 << 20, 100
+	for reinvites, perCall := range []int{1824, 1824 + 856} {
+		g, k := udp(t), udp(t)
+		gateSide, backend := net.Pipe()
+		pipeBackend(t, backend, make(chan string, calls*(3+2*reinvites)))
+		eg := testEpochGate(t, gateSide)
+		j := eg.journal.(*journal.Journal)
+		done := make(chan error, 1)
+		go func() { done <- serveNG(g, eg.backend.log, eg.deadline, eg.handle) }()
+		from, to := strings.Repeat("f", 32), strings.Repeat("t", 32)
+		sdp, toTag := dict{{"sdp", "v=0\r\n"}}, dict{{"to-tag", to}}
+		for call := range calls {
+			callID := fmt.Sprintf("%032d", call)
+			send := func(cmd, id string, more ...entry) {
+				req := slices.Concat(dict{{"command", cmd}, {"call-id", callID}, {"from-tag", from}}, more,
+					dict{{"dra-proto", "2"}, {"dra-claim-uid", claimUID}, {"dra-relay-epoch", testEpoch}, {"dra-request-id", callID + "-" + id}})
+				if reply := ask(t, k, g, string(encodeNG("k1", req))); !strings.HasPrefix(reply, "k1 d6:result2:ok") {
+					t.Fatalf("call %d: %s %s: reply %q", call, cmd, id, reply)
+				}
+			}
+			send("offer", "10001-1-o", sdp...)
+			send("answer", "10001-"+to+"-a", slices.Concat(sdp, toTag)...)
+			for i := range reinvites {
+				cseq := strconv.Itoa(10002 + i)
+				send("offer", cseq+"-1-o", slices.Concat(sdp, toTag)...)
+				send("answer", cseq+"-"+to+"-a", slices.Concat(sdp, toTag)...)
+			}
+			send("delete", "10001-1-d")
+		}
+		_ = g.Close()
+		if err := receive(t, done); !errors.Is(err, net.ErrClosed) {
+			t.Fatalf("the gate ended with %v, want %v", err, net.ErrClosed)
+		}
+		left := 0
+		for j.Reserve(1) == nil {
+			left++
+		}
+		// 16 bytes of magic, and the epoch's two records.
+		if want := (size-16-calls*perCall)/journal.MaxRecord - 2; left != want {
+			t.Errorf("%d calls with %d re-INVITEs each left room for %d records, want %d", calls, reinvites, left, want)
+		}
 	}
 }
 
