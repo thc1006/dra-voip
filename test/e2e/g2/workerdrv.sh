@@ -468,6 +468,30 @@ dialogs_stop() {
   wait "$dialogs_pid" || true
 }
 
+probe_pids=()
+# probes_start [VM...] probes the clocks of the UAs' VMs, and of VMs, into
+# OUT_DIR/clock until probes_stop or the exit. The judges allow for these
+# clocks as far as the probes find them apart.
+probes_start() {
+  local vm
+  mkdir -p "$out/clock"
+  at_exit probes_stop
+  for vm in "$@" ua-1 ua-2; do
+    # They must not hold the lab lock, the runner's fd 3, after a killed driver.
+    "$STAGE/bin/probe" "$(node_ip "$vm")" 9500 2000 "$out/clock/probe-$vm.txt" 2>"$out/clock/probe-$vm.stderr" 3<&- &
+    probe_pids+=("$!")
+  done
+}
+
+# probes_stop ends them and waits until their records are whole.
+probes_stop() {
+  local p
+  ((${#probe_pids[@]})) || return 0
+  kill "${probe_pids[@]}" || true
+  for p in "${probe_pids[@]}"; do wait "$p" || step "a clock probe failed"; done
+  probe_pids=()
+}
+
 # The node's shell function connect PORT [USER] connects as USER, or as
 # root, to 127.0.0.1:PORT, sends an NG ping and prints how it ended:
 # "connected" and the reply, if one came within 2 s; "refused";

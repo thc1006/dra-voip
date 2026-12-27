@@ -78,16 +78,6 @@ beside_end() {
   step "sipcase lab of ${1##*/} exited with $rc; see $out/lab-${1##*/}.log"
 }
 
-probes=()
-# probes_stop ends the clock probes and waits until their records are whole.
-probes_stop() {
-  local p
-  ((${#probes[@]})) || return 0
-  kill "${probes[@]}" || true
-  for p in "${probes[@]}"; do wait "$p" || step "a clock probe failed"; done
-  probes=()
-}
-
 # shellcheck disable=SC2034 # drv_up reads it
 [[ ${G3_PURPOSE:-} != formal && -z ${SIPCASE_NETEM:-} ]] || drv_labcap=(-netem "ua-a,ua-b")
 drv_up
@@ -99,15 +89,7 @@ relay_block
 sip_scripts
 [[ -z $held ]] || arm
 
-# The judges allow for the clocks of the UAs' and the relay's VMs as far as
-# these find them apart. They must not hold the lab lock, the runner's fd 3,
-# after a killed driver.
-mkdir -p "$out/clock"
-at_exit probes_stop
-for vm in worker-a ua-1 ua-2; do
-  "$bin/probe" "$(node_ip "$vm")" 9500 2000 "$out/clock/probe-$vm.txt" 2>"$out/clock/probe-$vm.stderr" 3<&- &
-  probes+=("$!")
-done
+probes_start worker-a
 
 captures=()
 if [[ $kase == m08 || $kase == m14 ]]; then
