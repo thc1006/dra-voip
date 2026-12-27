@@ -259,41 +259,14 @@ lab; another fails with `the lab is locked`.
 ### Image archives
 
 `labctl up` loads RTPengine into the workers and pjsua into the UA VMs, from archives in
-`dra-voip-lab/images` listed in `images.json` there. No script writes `images.json` yet. On
-the development host, build and save the two images, then read their IDs, the archives'
-SHA-256 and the commit. The archives and `images.json` go into a directory outside the
-clone, here `~/lab-images`: `lab.sh push` refuses a clone with an untracked `images.json`.
-*Not yet run from this guide*; the `images.json` below, filled in, was read without error
-by labctl's `ReadImages`.
+`dra-voip-lab/images` listed in `images.json` there.
+[hack/lab/images.sh](../hack/lab/images.sh) builds and saves the two images on the
+development host and writes `images.json`, with each image's ID, its archive's SHA-256 and the
+commit. Like `lab.sh push` it wants a work tree with no changes, so its new directory is
+outside the clone, here `~/lab-images`. *Not yet run from this guide.*
 
 ```
-mkdir -p ~/lab-images
-hack/build-images.sh rtpengine pjsua
-podman save --format docker-archive -o ~/lab-images/rtpengine.tar localhost/dra-voip/rtpengine:mr26.0.1.33
-podman save --format docker-archive -o ~/lab-images/pjsua.tar localhost/dra-voip/pjsua:2.18-35-g24abb067
-podman image inspect --format '{{.Id}}' localhost/dra-voip/rtpengine:mr26.0.1.33 localhost/dra-voip/pjsua:2.18-35-g24abb067
-sha256sum ~/lab-images/rtpengine.tar ~/lab-images/pjsua.tar
-git rev-parse HEAD
-```
-
-Write them into `~/lab-images/images.json`, each image ID with `sha256:` before it:
-
-```json
-{
-  "schema": 2,
-  "commit": "<commit>",
-  "images": [
-    {"name": "rtpengine", "ref": "localhost/dra-voip/rtpengine:mr26.0.1.33", "kind": "archive",
-     "configDigest": "sha256:<rtpengine image ID>", "archive": "rtpengine.tar",
-     "archiveSHA256": "<rtpengine.tar SHA-256>", "target": "worker"},
-    {"name": "pjsua", "ref": "localhost/dra-voip/pjsua:2.18-35-g24abb067", "kind": "archive",
-     "configDigest": "sha256:<pjsua image ID>", "archive": "pjsua.tar",
-     "archiveSHA256": "<pjsua.tar SHA-256>", "target": "ua"}
-  ]
-}
-```
-
-```
+hack/lab/images.sh ~/lab-images
 scp ~/lab-images/rtpengine.tar ~/lab-images/pjsua.tar ~/lab-images/images.json <lab-host>:dra-voip-lab/images/
 ```
 
@@ -384,7 +357,7 @@ labctl prints `labctl: ` and the error, and exits 1. A step that failed can be r
 | `precondition/not-clean: the host holds lab resources` | A domain, network, file or nftables table of a lab that this state directory does not hold. `virsh list --all`, `virsh net-list --all`, `ls /var/lib/libvirt/images/dravoip-lab` and `sudo nft list tables` show it. |
 | `precondition/<item>: ...` for another item | Set the item as [the lab host](#the-lab-host) describes; every failed item has its own line. |
 | `base image ... has SHA-512 ..., not the pinned ...` | The file given with `-base-image` is not the pinned image. Give the right one, or leave the flag out: labctl then uses its cached copy, or downloads the image. |
-| `<archive> has SHA-256 ..., not the pinned ...` | An archive in `dra-voip-lab/images` does not have the SHA-256 that `images.json` gives for it. On the development host, compare `archiveSHA256` with `sha256sum` of the archive and correct it if they differ. Then copy the archives and `images.json` to the lab host again, as in [Image archives](#image-archives). |
+| `<archive> has SHA-256 ..., not the pinned ...` | An archive in `dra-voip-lab/images` does not have the SHA-256 that `images.json` gives for it. Copy the archives and `images.json` to the lab host again, as in [Image archives](#image-archives). |
 | `downloading <URL>: it has ..., not the pinned ...` | The URL sent another file than the pinned one, and labctl did not cache it. Try again later. For the base image, `-base-image` also takes a copy already on the lab host. |
 | `labctl was built without a full commit ID` | Build labctl with `make lab-tools`, as `lab.sh push` does. |
 | `the lab is locked (...)` | Another labctl or g0run holds the lab; the message names it. `lab.sh status` tells when a job ends. |
