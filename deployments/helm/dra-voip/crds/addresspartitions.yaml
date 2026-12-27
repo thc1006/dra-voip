@@ -1,0 +1,68 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: addresspartitions.dra.voip
+spec:
+  group: dra.voip
+  names:
+    kind: AddressPartition
+    listKind: AddressPartitionList
+    plural: addresspartitions
+    singular: addresspartition
+  scope: Cluster
+  versions:
+  - name: v1alpha1
+    served: true
+    storage: true
+    schema:
+      openAPIV3Schema:
+        type: object
+        required: [spec]
+        x-kubernetes-validations:
+        - rule: self.metadata.name == self.spec.realm + '.' + self.spec.advertisedIP
+          message: metadata.name must be <realm>.<advertisedIP>
+        properties:
+          spec:
+            type: object
+            required: [realm, advertisedIP, ranges]
+            x-kubernetes-validations:
+            - rule: >-
+                isIP(self.advertisedIP) && ip(self.advertisedIP).family() == 4 && ip.isCanonical(self.advertisedIP) &&
+                !ip(self.advertisedIP).isUnspecified()
+              message: advertisedIP must be a canonical IPv4 address other than 0.0.0.0
+            - rule: self.realm == oldSelf.realm && self.advertisedIP == oldSelf.advertisedIP
+              message: realm and advertisedIP cannot change
+            - rule: >-
+                self.ranges.size() >= oldSelf.ranges.size() && oldSelf.ranges.all(i, o,
+                self.ranges[i].first == o.first && self.ranges[i].last == o.last && self.ranges[i].record == o.record &&
+                has(self.ranges[i].revocationRef) == has(o.revocationRef) &&
+                (!has(o.revocationRef) || self.ranges[i].revocationRef == o.revocationRef) &&
+                (!o.retired || self.ranges[i].retired))
+              message: ranges can only be appended, and a range can only become retired
+            - rule: >-
+                self.ranges.all(i, a, a.retired || self.ranges.all(j, b,
+                j <= i || b.retired || b.last < a.first || a.last < b.first))
+              message: two ranges in effect cannot overlap
+            - rule: >-
+                self.ranges.all(a, a.retired || has(a.revocationRef) || !self.ranges.exists(b,
+                b.retired && b.record != a.record && b.first <= a.last && a.first <= b.last))
+              message: a range that another record had needs a revocationRef
+            properties:
+              realm: {type: string, maxLength: 63, pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'}
+              advertisedIP: {type: string, maxLength: 15, pattern: '^[ !#-%''-;=?-\[\]-~]*$'}
+              ranges:
+                type: array
+                maxItems: 256
+                x-kubernetes-list-type: atomic
+                items:
+                  type: object
+                  required: [first, last, record]
+                  x-kubernetes-validations:
+                  - rule: self.last > self.first && (self.last - self.first + 1) % 4 == 0
+                    message: the range must end above its start and hold a multiple of 4 ports
+                  properties:
+                    first: {type: integer, minimum: 1, maximum: 65535, multipleOf: 2}
+                    last: {type: integer, minimum: 1, maximum: 65535}
+                    record: {type: string, minLength: 1, maxLength: 79, pattern: '^[ !#-%''-;=?-\[\]-~]*$'}
+                    revocationRef: {type: string, minLength: 1, maxLength: 512, pattern: '^[ !#-%''-;=?-\[\]-~]*$'}
+                    retired: {type: boolean, default: false}

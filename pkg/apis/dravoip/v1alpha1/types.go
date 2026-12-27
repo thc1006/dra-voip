@@ -159,6 +159,46 @@ type EndpointOwnershipList struct {
 	Items []EndpointOwnership `json:"items"`
 }
 
+// AddressPartition says which record's blocks may use which media ports of
+// one (realm, advertisedIP). Its name is <realm>.<advertisedIP>.
+//
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+type AddressPartition struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata"`
+
+	Spec AddressPartitionSpec `json:"spec"`
+}
+
+// AddressPartitionSpec is written by the administrator. Ranges only grows,
+// and no two ranges in effect, those not retired, overlap.
+type AddressPartitionSpec struct {
+	Realm        string         `json:"realm"`
+	AdvertisedIP string         `json:"advertisedIP"`
+	Ranges       []AddressRange `json:"ranges"`
+}
+
+// AddressRange gives the media ports First to Last to the blocks of the
+// EndpointOwnership Record. RevocationRef names the evidence that the
+// ingress no longer forwards the ports to a record that had them before.
+type AddressRange struct {
+	First         int64  `json:"first"`
+	Last          int64  `json:"last"`
+	Record        string `json:"record"`
+	RevocationRef string `json:"revocationRef,omitempty"`
+	Retired       bool   `json:"retired,omitzero"`
+}
+
+// AddressPartitionList is a list of AddressPartition.
+//
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+type AddressPartitionList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata"`
+
+	Items []AddressPartition `json:"items"`
+}
+
 // RelayEpoch is one start of a relay on a block, created by the node when
 // it grants the epoch. Its name comes from RelayEpochName.
 //
