@@ -605,6 +605,7 @@ func TestJudgmentsNodeLog(t *testing.T) {
 			return bytes.Join(slices.Delete(bytes.SplitAfter(b, []byte("\n")), line, line+1), nil)
 		}
 	}
+	broken := func(b []byte) []byte { return append(b, "{\n"...) }
 	whole := func(string) error { return nil }
 	cut := edit(func(b []byte) []byte { return b[:len(b)-1] }, log)
 	quarantined := func(r *run) {
@@ -629,6 +630,8 @@ func TestJudgmentsNodeLog(t *testing.T) {
 		{"without the epoch-ready, quarantined", edit(without(0), log, record), quarantined, "fail"},
 		{"cut, quarantined", cut, quarantined, "fail"},
 		{"empty, unplanned end", edit(func([]byte) []byte { return nil }, log, record), func(r *run) { r.re.Status.Node.EndReason = "UnplannedEnd" }, "fail"},
+		{"a broken line", edit(broken, record), nil, "void"},
+		{"a broken line, retired", edit(broken, record), func(r *run) { r.record[4] = moved("b0", "Cooling", "Retired") }, "fail"},
 		{"whole, still cooling", whole, func(r *run) { r.record = r.record[:4] }, "fail"},
 		{"whole, never draining", whole, func(r *run) { r.record = r.record[:1] }, "fail"},
 	} {

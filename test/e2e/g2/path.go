@@ -167,19 +167,22 @@ func BlockOf(eos []v1alpha1.EndpointOwnership, re v1alpha1.RelayEpoch) (v1alpha1
 	return v1alpha1.BlockEntry{}, fmt.Errorf("no EndpointOwnership has block %q of RelayEpoch %s", re.Spec.Block, re.Name)
 }
 
-// NodeRecord reads the events of a dra-voip-node from file, one a line.
+// NodeRecord reads the events of a dra-voip-node from file, one a line. With
+// an error it returns the events of the lines that parse.
 func NodeRecord(file string) ([]events.Event, error) {
 	b, err := os.ReadFile(file)
 	if err != nil {
 		return nil, err
 	}
 	var out []events.Event
+	var bad error
 	for line := range bytes.Lines(b) {
 		var e events.Event
 		if err := json.Unmarshal(line, &e); err != nil {
-			return nil, fmt.Errorf("%s: %w", file, err)
+			bad = cmp.Or(bad, fmt.Errorf("%s: %w", file, err))
+			continue
 		}
 		out = append(out, e)
 	}
-	return out, nil
+	return out, bad
 }
