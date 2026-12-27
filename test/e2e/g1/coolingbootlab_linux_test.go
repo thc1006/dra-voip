@@ -58,9 +58,9 @@ func judgeCoolingBoot(t *testing.T, r *VariantRun, dir string) []Observation {
 		Boots: [2]string{raw.field("kernel-state", "before/boot-id.txt", 0), raw.field("kernel-state", "after/boot-id.txt", 0)},
 		Record: joined(raw.record("dra-voip-node-cooling", "component-log", logs[0]),
 			raw.record("dra-voip-node-previous", "component-log", logs[1]),
-			raw.record("dra-voip-node-after", "component-log", logs[2])),
-		Before: storedBlock(t, raw.stateDB("cooling/state"), block),
-		After:  storedBlock(t, raw.stateDB("after/state-boot"), block)}
+			raw.record("dra-voip-node-after", "component-log", logs[2]))}
+	c.Before, _ = storedBlock(t, raw.stateDB("cooling/state"), block)
+	c.After, _ = storedBlock(t, raw.stateDB("after/state-boot"), block)
 	// The first line of table.txt is /proc/uptime's CLOCK_BOOTTIME.
 	if s, err := strconv.ParseFloat(raw.field("harness-log", "after/table.txt", 0), 64); err == nil {
 		c.Table = int64(s * float64(time.Second))
