@@ -25,6 +25,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
@@ -149,11 +150,12 @@ func NGDict(reply []byte) map[string]any {
 // and relay-1's journal from dir.
 func readKeys(dir, part string) (Keys, error) {
 	k := Keys{Entries: map[string][][2]any{}}
-	text, err := readTexts(dir, part+"-unsent")
+	// The driver writes it once the sender ended.
+	unsent, err := os.ReadFile(filepath.Join(dir, part+"-unsent.txt"))
+	k.Unsent = strings.TrimSpace(string(unsent))
 	if err != nil {
-		return k, err
+		k.Unsent = part + "-unsent.txt was not read"
 	}
-	k.Unsent = text[part+"-unsent"]
 	b, err := os.ReadFile(filepath.Join(dir, part+"-requests.json"))
 	if err != nil {
 		return k, err
