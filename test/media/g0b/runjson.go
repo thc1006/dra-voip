@@ -1234,6 +1234,10 @@ func evidenceFiles(rc RunContext, c g0a.Call, g2 bool) []fileEntry {
 	for _, vm := range lab.G0b().Names() {
 		pcap, stderr, _, _ := captureFiles("", lab.MediaTap(vm))
 		list = append(list, fileEntry{tapID(vm) + "-pcap", "pcap", pcap}, fileEntry{tapID(vm) + "-stderr", "tcpdump-stderr", stderr})
+		// Those that recapture set aside, which netemChecks reads.
+		for n := 1; n < redials; n++ {
+			list = append(list, fileEntry{fmt.Sprintf("%s-pcap-%d", tapID(vm), n), "pcap", fmt.Sprintf("capture-%d/%s", n, filepath.Base(pcap))})
+		}
 	}
 	if rc.Item.behindNAT() {
 		pcap, stderr, _, _ := natFiles("")

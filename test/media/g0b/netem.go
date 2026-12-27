@@ -435,7 +435,7 @@ func netemDelays(dir string) (map[string]time.Duration, error) {
 // netem it planned: the calibration did not hold, the netem delayed the
 // media to other UAs than the receivers of the directions r's injections
 // cut, as the analyzer has them, or a tap's netem did not send, after the
-// calibration, exactly the datagrams the run's capture of that tap holds
+// calibration, exactly the datagrams the run's captures of that tap hold
 // from the relay to the UA, or it dropped or kept one.
 func netemChecks(dir string, r runjson.Run) []runjson.Reason {
 	why := func(format string, a ...any) runjson.Reason {
@@ -486,8 +486,7 @@ func netemChecks(dir string, r runjson.Run) []runjson.Reason {
 		}
 		cal, cerr := at("calibrated")
 		end, eerr := at("after-run")
-		pcap, _, _, _ := captureFiles(dir, tp.Tap)
-		udps, _, rerr := readCapture(pcap)
+		udps, rerr := allCaptured(dir, tp.Tap)
 		if err := errors.Join(cerr, eerr, rerr); err != nil {
 			out = append(out, why("%s: %v", tp.Tap, err))
 			continue
@@ -499,11 +498,30 @@ func netemChecks(dir string, r runjson.Run) []runjson.Reason {
 			}
 		}
 		if sent := end.Packets - cal.Packets; sent != n || end.Drops > 0 || end.Qlen > 0 {
-			out = append(out, why("%s: netem sent %d datagrams after the calibration, dropped %d and held %d, and the run's capture of the tap has %d",
+			out = append(out, why("%s: netem sent %d datagrams after the calibration, dropped %d and held %d, and the run's captures of the tap have %d",
 				tp.Tap, sent, end.Drops, end.Qlen, n))
 		}
 	}
 	return out
+}
+
+// allCaptured returns the datagrams of the captures of tap in dir: the
+// run's and those that recapture set aside.
+func allCaptured(dir, tap string) ([]capture.UDP, error) {
+	pcap, _, _, _ := captureFiles(dir, tap)
+	aside, err := filepath.Glob(filepath.Join(dir, "capture-*", filepath.Base(pcap)))
+	if err != nil {
+		return nil, err
+	}
+	var all []capture.UDP
+	for _, p := range append(aside, pcap) {
+		udps, _, err := readCapture(p)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, udps...)
+	}
+	return all, nil
 }
 
 // readJSON decodes the JSON file path into v.
