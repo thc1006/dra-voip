@@ -33,6 +33,7 @@ import (
 var Judges = map[string]func(dir string) ([]g1.Observation, error){
 	"B01":     B01,
 	"B02":     B02,
+	"B03":     B03,
 	"D03":     D03,
 	"D08":     D08,
 	"D12":     D12,

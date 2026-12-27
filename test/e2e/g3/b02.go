@@ -89,18 +89,23 @@ func readArm(dir, option string) (string, error) {
 	if err := readJSON(filepath.Join(dir, "plan.json"), &plan); err != nil {
 		return "", err
 	}
-	install, err := os.ReadFile(filepath.Join(dir, "install.txt"))
+	install, err := installed(dir)
 	if err != nil {
 		return "", err
 	}
-	if !strings.HasSuffix(string(install), "\n") {
-		return "", fmt.Errorf("install.txt is empty or cut: %q", install)
-	}
-	had := slices.Contains(strings.Fields(string(install)), option)
-	if plan.Arm != filepath.Base(dir) || had != (plan.Arm != "dra") {
+	if plan.Arm != filepath.Base(dir) || slices.Contains(install, option) != (plan.Arm != "dra") {
 		return "", fmt.Errorf("plan.json has arm %q in %s, installed with %q", plan.Arm, dir, install)
 	}
 	return plan.Arm, nil
+}
+
+// installed returns the options of dir's install, as install.txt has them.
+func installed(dir string) ([]string, error) {
+	b, err := os.ReadFile(filepath.Join(dir, "install.txt"))
+	if err == nil && !strings.HasSuffix(string(b), "\n") {
+		err = fmt.Errorf("install.txt is empty or cut: %q", b)
+	}
+	return strings.Fields(string(b)), err
 }
 
 // addition is how a run of case id adds relay, whose steps read gives.
@@ -150,7 +155,7 @@ func relayAdded(dir string, a addition) []g1.Observation {
 	if a.measures && len(fails) > 0 && e.Ready.IsZero() {
 		first = a.observe(first.Kind, []string{a.relay + " was not Ready, so no call went through it"}, nil)
 	}
-	return []g1.Observation{a.observe(a.id+"-added", fails, voids), first, a.callKept(dir, e.Accepted)}
+	return []g1.Observation{a.observe(a.id+"-added", fails, voids), first, a.callKept(dir, a.id+"-call-kept", e.Accepted)}
 }
 
 // gaveUp fails unless the relay was Ready or had b02Given to become so, by
@@ -210,15 +215,15 @@ func (a addition) firstCall(dir string, e Expansion) g1.Observation {
 
 // callKept judges the call that ran while the relay was added. Its UA ends
 // with 1 when the call ended before its BYE, and also when the driver
-// stopped it.
-func (a addition) callKept(dir string, since time.Time) g1.Observation {
-	kind := a.id + "-call-kept"
+// stopped it. voids are what else is missing: they void it unless the
+// evidence shows that the call was not kept.
+func (a addition) callKept(dir, kind string, since time.Time, voids ...string) g1.Observation {
 	if since.IsZero() {
 		return a.observe(kind, nil, []string{"the request is not known, from which the call's gaps count"})
 	}
 	ways, err := callGaps(filepath.Join(dir, "call"), since)
 	_, uerr := os.Stat(filepath.Join(dir, "call", "until"))
-	var fails, voids []string
+	var fails []string
 	for _, ua := range []string{"ua-a", "ua-b"} {
 		b, err := os.ReadFile(filepath.Join(dir, "call", ua, "out", "exit-status"))
 		switch s := string(b); {
