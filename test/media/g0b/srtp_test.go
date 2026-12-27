@@ -96,11 +96,18 @@ func newSRTPRun(t *testing.T, dir, variant string) *srtpRun {
 		s.callee = append(s.callee, s.pkt(t, legs.RelayForCallee, legs.Callee, seq))
 	}
 	writeFile(t, filepath.Join(s.dir, "injections", variant+".readings.txt"), "sent 0 0 1\nsent 1 160 2\n")
+	errs := 0
 	switch variant {
 	case g0a.ReplayID:
 		s.relay, s.callee = append(s.relay, s.relay[:2]...), append(s.callee, s.callee[:2]...)
 		writeFile(t, filepath.Join(s.dir, "ua-b", "out", "pjsua.log"), strings.Repeat("strm "+replayLine+"\n", 2)+uaEnd)
+	case g0a.WrongKeyID:
+		errs = 2
+		s.relay = append(s.relay, s.forged(t, legs.Caller, legs.RelayForCaller, 3), s.forged(t, legs.Caller, legs.RelayForCaller, 4))
 	}
+	s.query(t, legs.RelayForCaller.Port(), errs)
+	writeFile(t, filepath.Join(s.dir, "g2", "relay-1.log"), "[c1]: [srtp] "+badTagLine+"\n")
+	s.files = []runjson.File{{ID: "g2-relay-1-log", Path: "g2/relay-1.log"}}
 	for _, vm := range []string{"cp", "worker-a", "ua-2"} {
 		h := runjson.CaptureHealth{Capture: runjson.ID("tap-lm-" + vm)}
 		h.Ready.CarriesSIP, h.Ready.InviteAndOK, h.Ready.OK, h.Stop.OK, h.Drops.OK = true, true, true, true, true
@@ -123,6 +130,13 @@ func (s *srtpRun) pkt(t *testing.T, from, to netip.AddrPort, seq byte) capture.U
 	return capture.UDP{At: time.Unix(1797482077, int64(seq)), Src: from, Dst: to, Payload: b}
 }
 
+// forged is pkt under a key that no SDP has.
+func (s *srtpRun) forged(t *testing.T, from, to netip.AddrPort, seq byte) capture.UDP {
+	t.Helper()
+	other := &srtpRun{keys: srtp.Keys{from: make([]byte, srtp.KeyLen)}}
+	return other.pkt(t, from, to, seq)
+}
+
 func (s *srtpRun) pcap(t *testing.T, host string, udps []capture.UDP) {
 	t.Helper()
 	vm, err := lab.G0b().HostOf(host)
@@ -134,6 +148,11 @@ func (s *srtpRun) pcap(t *testing.T, host string, udps []capture.UDP) {
 	pcaptest.WriteUDP(t, pcap, udps)
 }
 
+func (s *srtpRun) query(t *testing.T, port uint16, errs int) {
+	t.Helper()
+	writeFile(t, filepath.Join(s.dir, g0a.QueryFile("ua-a")), fmt.Sprintf("d4:tagsd1:ad6:mediasld7:streamsld10:local porti%de5:statsd6:errorsi%deeeeeeeee", port, errs))
+}
+
 func TestSRTPJudgment(t *testing.T) {
 	health := func(vm string) func(*testing.T, *srtpRun) {
 		return func(_ *testing.T, s *srtpRun) {
@@ -141,6 +160,7 @@ func TestSRTPJudgment(t *testing.T) {
 			s.r.CaptureHealth[i].Drops.OK = false
 		}
 	}
+	crossed := func(t *testing.T, s *srtpRun) { s.callee = append(s.callee, s.callee[2]) }
 	for _, tc := range []struct {
 		name, variant string
 		change        func(*testing.T, *srtpRun)
@@ -148,6 +168,7 @@ func TestSRTPJudgment(t *testing.T) {
 		reason        string
 	}{
 		{"refused", g0a.ReplayID, nil, "holds", ""},
+		{"refused", g0a.WrongKeyID, nil, "holds", ""},
 		{"the relay kept the replay", g0a.ReplayID, func(_ *testing.T, s *srtpRun) { s.callee = s.callee[:3] }, "holds", ""},
 		{"ua-b took one", g0a.ReplayID, func(t *testing.T, s *srtpRun) {
 			writeFile(t, filepath.Join(s.dir, "ua-b", "out", "pjsua.log"), replayLine+"\n"+uaEnd)
@@ -179,8 +200,24 @@ func TestSRTPJudgment(t *testing.T) {
 			sip := slices.DeleteFunc(s.sip, func(u capture.UDP) bool { return bytes.HasPrefix(u.Payload, []byte("SIP/2.0 200")) })
 			s.pcap(t, "kamailio", sip)
 		}, "void", "lacks an SDP of the call"},
-		{"a cut tap", g0a.ReplayID, health("ua-2"), "void", "tap-lm-ua-2 may lack packets"},
 		{"an unknown variant", "other", nil, "void", "no rule for variant"},
+		{"one crossed", g0a.WrongKeyID, crossed, "fail", "relay-1 sent ua-b 1 packets beside the caller's"},
+		{"one crossed under the wrong key", g0a.WrongKeyID, func(t *testing.T, s *srtpRun) {
+			s.callee = append(s.callee, s.forged(t, s.callee[0].Src, s.callee[0].Dst, 3))
+		}, "fail", "relay-1 sent ua-b 1 packets with a wrong tag"},
+		{"one more to another port", g0a.WrongKeyID, func(t *testing.T, s *srtpRun) {
+			to := s.relay[0].Dst
+			s.relay = append(s.relay, s.forged(t, s.relay[0].Src, netip.AddrPortFrom(to.Addr(), to.Port()+2), 5))
+		}, "holds", ""},
+		{"one crossed at a cut tap", g0a.WrongKeyID, func(t *testing.T, s *srtpRun) { crossed(t, s); health("ua-2")(t, s) }, "fail", "relay-1 sent ua-b 1 packets beside the caller's"},
+		{"a cut tap", g0a.WrongKeyID, health("ua-2"), "void", "tap-lm-ua-2 may lack packets"},
+		{"no errors counted", g0a.WrongKeyID, func(t *testing.T, s *srtpRun) { s.query(t, s.relay[0].Dst.Port(), 0) }, "fail", "relay-1 counted 0 errors for 2 packets"},
+		{"no count", g0a.WrongKeyID, func(t *testing.T, s *srtpRun) { s.query(t, 1, 2) }, "void", "no error count of port"},
+		{"no line in the relay's log", g0a.WrongKeyID, func(t *testing.T, s *srtpRun) {
+			writeFile(t, filepath.Join(s.dir, "g2", "relay-1.log"), "x\n")
+		}, "void", "the log of relay-1 has no"},
+		{"no log of the relay", g0a.WrongKeyID, func(_ *testing.T, s *srtpRun) { s.files = nil }, "void", "no log of relay-1"},
+		{"one did not arrive", g0a.WrongKeyID, func(_ *testing.T, s *srtpRun) { s.relay = s.relay[:4] }, "void", "1 of the 2 injected packets reached relay-1"},
 		{"none arrived", g0a.ReplayID, func(_ *testing.T, s *srtpRun) { s.relay, s.callee = s.relay[:3], s.callee[:3] }, "void", "0 of the 2 injected packets"},
 		{"a leg without a key", g0a.ReplayID, func(t *testing.T, s *srtpRun) {
 			sip, _, err := capture.ReadUDP(g2SIPNG)

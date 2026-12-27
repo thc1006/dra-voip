@@ -32,12 +32,17 @@ import (
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/judge"
 	"github.com/thc1006/dra-voip/test/media/lab"
+	"github.com/thc1006/dra-voip/test/media/offline"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/srtp"
 )
 
-// replayLine is in the line that pjsua logs of a replayed packet.
-const replayLine = "err=replay check failed"
+// What the relay and pjsua log of a packet they refuse. RTPengine
+// rate-limits its log, so one line stands for all of a call's.
+const (
+	badTagLine = "Discarded invalid SRTP packet: authentication failed"
+	replayLine = "err=replay check failed"
+)
 
 // srtpJudgment judges, in the run r of F05 in dir, that every leg had an
 // SDES key and that the relay or the callee refused the injected SRTP.
@@ -192,6 +197,12 @@ func (s *srtpCheck) check() {
 	case g0a.ReplayID:
 		arrived(in.replays)
 		s.replaysRefused(c.Callee, on.replays)
+	case g0a.WrongKeyID:
+		arrived(in.badTag)
+		if on.replays > 0 {
+			s.fail("%s sent %s %d packets beside the caller's", relay.Name, c.Callee, on.replays)
+		}
+		s.badTagsCounted(c.Caller, relay.Name, legs.RelayForCaller.Port(), in.badTag)
 	default:
 		s.void(fmt.Errorf("no rule for variant %q", s.r.Variant))
 	}
@@ -212,4 +223,60 @@ func (s *srtpCheck) replaysRefused(callee string, n int) {
 	if got := bytes.Count(log, []byte(replayLine)); got < n {
 		s.fail("%s logged %d of the %d replayed packets it got as refused", callee, got, n)
 	}
+}
+
+// badTagsCounted checks that relay counted the n packets under a wrong key
+// that reached its port in caller's call as errors, and logged them.
+func (s *srtpCheck) badTagsCounted(caller, relay string, port uint16, n int) {
+	s.use(runjson.ID(caller + "-ng-query"))
+	errs, err := relayErrors(filepath.Join(s.dir, g0a.QueryFile(caller)), port)
+	s.void(err)
+	if err == nil && errs < int64(n) {
+		s.fail("%s counted %d errors for %d packets under a wrong key", relay, errs, n)
+	}
+	id := runjson.ID("g2-" + relay + "-log")
+	i := slices.IndexFunc(s.files, func(f runjson.File) bool { return f.ID == id })
+	if i < 0 {
+		s.void(fmt.Errorf("no log of %s", relay))
+		return
+	}
+	s.use(id)
+	log, err := os.ReadFile(filepath.Join(s.dir, string(s.files[i].Path)))
+	if err == nil && !bytes.Contains(log, []byte(badTagLine)) {
+		// It may have been cut; the error count above decides.
+		err = fmt.Errorf("the log of %s has no %q", relay, badTagLine)
+	}
+	s.void(err)
+}
+
+// relayErrors returns how many errors the relay's reply to a query in file
+// counts for the stream on its port.
+func relayErrors(file string, port uint16) (int64, error) {
+	b, err := os.ReadFile(file)
+	if err != nil {
+		return 0, err
+	}
+	v, _, err := offline.DecodeBencode(b, 0)
+	if err != nil {
+		return 0, err
+	}
+	reply, _ := v.(map[string]any)
+	tags, _ := reply["tags"].(map[string]any)
+	for _, tag := range tags {
+		tg, _ := tag.(map[string]any)
+		medias, _ := tg["medias"].([]any)
+		for _, m := range medias {
+			md, _ := m.(map[string]any)
+			streams, _ := md["streams"].([]any)
+			for _, s := range streams {
+				st, _ := s.(map[string]any)
+				stats, _ := st["stats"].(map[string]any)
+				n, ok := stats["errors"].(int64)
+				if ok && st["local port"] == int64(port) {
+					return n, nil
+				}
+			}
+		}
+	}
+	return 0, fmt.Errorf("the relay's reply has no error count of port %d", port)
 }
