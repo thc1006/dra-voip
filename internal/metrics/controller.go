@@ -20,9 +20,9 @@ import "github.com/prometheus/client_golang/prometheus"
 
 // AllocationToReadySeconds is the time from a relay Pod's PodScheduled
 // condition, set once the scheduler allocated its claim, to its Ready
-// condition, observed when its set becomes a candidate.
+// condition, observed when the Pod first turns Ready.
 var AllocationToReadySeconds = prometheus.NewHistogram(prometheus.HistogramOpts{Namespace: namespace, Subsystem: "controller", Name: "allocation_to_ready_seconds",
-	Help:    "Time from a relay Pod's PodScheduled condition to its Ready condition, when its set becomes a candidate.",
+	Help:    "Time from a relay Pod's PodScheduled condition to its Ready condition, when the Pod first turns Ready.",
 	Buckets: []float64{1, 2, 5, 10, 15, 20, 30, 45, 60, 90, 120, 300}})
 
 // RelayStartsTimedOut counts the aborts of relay Pods not prepared within
