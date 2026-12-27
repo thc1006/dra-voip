@@ -25,6 +25,19 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 )
 
+// An Event about an object without a namespace is in default.
+func TestEventsDefaultNamespace(t *testing.T) {
+	kc := fake.NewClientset()
+	node := corev1.ObjectReference{APIVersion: "v1", Kind: "Node", Name: "worker-a"}
+	if err := (Events{Client: kc.CoreV1(), Object: node}).Warn(t.Context(), "R", "m"); err != nil {
+		t.Fatal(err)
+	}
+	l, err := kc.CoreV1().Events(metav1.NamespaceDefault).List(t.Context(), metav1.ListOptions{})
+	if err != nil || len(l.Items) != 1 || l.Items[0].InvolvedObject != node {
+		t.Errorf("events in default %+v, %v; want one about the Node", l, err)
+	}
+}
+
 // Warn creates a Warning Event and Note a Normal one, each about the
 // object, from the component. The fake clientset does not fill in
 // generateName, so each Event gets a clientset of its own.

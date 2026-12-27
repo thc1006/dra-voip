@@ -17,6 +17,7 @@ limitations under the License.
 package kube
 
 import (
+	"cmp"
 	"context"
 
 	corev1 "k8s.io/api/core/v1"
@@ -24,7 +25,8 @@ import (
 	typedcorev1 "k8s.io/client-go/kubernetes/typed/core/v1"
 )
 
-// Events creates Events about Object, from Component.
+// Events creates Events about Object, from Component: in Object's
+// namespace, or in default if it has none.
 type Events struct {
 	Client    typedcorev1.EventsGetter
 	Object    corev1.ObjectReference
@@ -42,12 +44,12 @@ func (e Events) Note(ctx context.Context, reason, message string) error {
 }
 
 func (e Events) create(ctx context.Context, typ, reason, message string) error {
-	now := metav1.Now()
+	now, ns := metav1.Now(), cmp.Or(e.Object.Namespace, metav1.NamespaceDefault)
 	ev := &corev1.Event{
-		ObjectMeta:     metav1.ObjectMeta{GenerateName: e.Object.Name + ".", Namespace: e.Object.Namespace},
+		ObjectMeta:     metav1.ObjectMeta{GenerateName: e.Object.Name + ".", Namespace: ns},
 		InvolvedObject: e.Object, Reason: reason, Message: message, Type: typ,
 		Source: corev1.EventSource{Component: e.Component}, FirstTimestamp: now, LastTimestamp: now, Count: 1,
 	}
-	_, err := e.Client.Events(e.Object.Namespace).Create(ctx, ev, metav1.CreateOptions{})
+	_, err := e.Client.Events(ns).Create(ctx, ev, metav1.CreateOptions{})
 	return err
 }
