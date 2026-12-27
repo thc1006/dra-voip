@@ -97,10 +97,10 @@ func (k *caseRun) availableBlocks(node string) Observation {
 	var o Observation
 	var err error
 	if _, ok := kind.WaitFor(30*time.Second, func() bool {
-		var m map[string][]byte
-		m, err = k.c.Metrics()
+		var s Scrapes
+		s, err = k.scrapes()
 		devices, list := k.devices(node, false)
-		o = CoolingAvailable(node, m["dra-voip-node-"+node], list, len(devices))
+		o = CoolingAvailable(node, s, list, len(devices))
 		return o.Result == "holds"
 	}); !ok {
 		k.t.Logf("%s after 30 s: %q, scrapes: %v", node, o.Reasons, err)

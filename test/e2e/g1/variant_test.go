@@ -111,7 +111,8 @@ func TestJudgeNoneHolds(t *testing.T) {
 	second := Observation{Kind: "d10-second-layer", Result: "void", Reasons: []runjson.Reason{notReached}}
 	logs := Observation{Kind: nodeLogs, Result: "holds"}
 	cooling := Observation{Kind: coolingRead, Result: "holds"}
-	for _, obs := range [][]Observation{nil, {second}, {logs}, {cooling}, {second, logs, cooling}} {
+	served := Observation{Kind: metricsServed, Result: "holds"}
+	for _, obs := range [][]Observation{nil, {second}, {logs}, {cooling}, {served}, {second, logs, cooling, served}} {
 		r := VariantRun{Observations: obs}
 		want := []runjson.Reason{"observation-requirement/verdict: no observation holds"}
 		if r.Judge(); r.Verdict.Value != "INVALID" || !slices.Equal(r.Verdict.Reasons, want) {

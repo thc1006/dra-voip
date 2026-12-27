@@ -67,22 +67,27 @@ func TestCoolingInbound(t *testing.T) {
 }
 
 func TestCoolingAvailable(t *testing.T) {
-	scrape, list := []byte(`dra_voip_node_blocks{state="Available"} 0`+"\n"), []byte(`{"items":[]}`)
+	list := []byte(`{"items":[]}`)
+	counted, uncounted, silent, unlisted := answered(), answered(), answered(), Scrapes{}
+	counted.Texts["dra-voip-node-w"] = []byte(`dra_voip_node_blocks{state="Available"} 0` + "\n")
+	delete(silent.Texts, "dra-voip-node-w")
 	for _, tc := range []struct {
-		name         string
-		scrape, list []byte
-		n            int
-		want         runjson.JudgmentResult
-		verdict      runjson.VerdictValue
+		name    string
+		s       Scrapes
+		list    []byte
+		n       int
+		want    runjson.JudgmentResult
+		verdict runjson.VerdictValue
 	}{
-		{"counted as published", scrape, list, 0, "holds", "PASS"},
-		{"one more published", scrape, list, 1, "fail", "FAIL"},
-		{"no count in the scrape", []byte("up 1\n"), list, 0, "fail", "FAIL"},
-		{"no scrape", nil, list, 0, "void", "INVALID"},
-		{"the slices were not read", scrape, nil, 0, "void", "INVALID"},
-		{"the slices were cut", scrape, []byte(`{"items":[`), 0, "void", "INVALID"},
+		{"counted as published", counted, list, 0, "holds", "PASS"},
+		{"one more published", counted, list, 1, "fail", "FAIL"},
+		{"no count in the scrape", uncounted, list, 0, "fail", "FAIL"},
+		{"a running Pod did not answer", silent, list, 0, "fail", "FAIL"},
+		{"no Pod was listed", unlisted, list, 0, "void", "INVALID"},
+		{"the slices were not read", counted, nil, 0, "void", "INVALID"},
+		{"the slices were cut", counted, []byte(`{"items":[`), 0, "void", "INVALID"},
 	} {
-		o := CoolingAvailable("w", tc.scrape, tc.list, tc.n)
+		o := CoolingAvailable("w", tc.s, tc.list, tc.n)
 		r := VariantRun{Observations: []Observation{NewObservation("cooling-inbound", nil, nil), o}}
 		r.Judge()
 		if o.Result != tc.want || r.Verdict.Value != tc.verdict {
