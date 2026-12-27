@@ -17,6 +17,7 @@ limitations under the License.
 package g2
 
 import (
+	"errors"
 	"fmt"
 	"net/netip"
 	"os"
@@ -125,6 +126,52 @@ func TestSteady(t *testing.T) {
 				t.Errorf("Steady() = %v, want %q in it", err, tc.want)
 			}
 		})
+	}
+}
+
+// A call that goes silent after its middle second fails Throughout, not
+// Heard, and path judge -refreshed wants Throughout.
+func TestThroughout(t *testing.T) {
+	top := topology.G0a()
+	c := g0a.Call{Caller: "ua-a", Callee: "ua-b", Duration: 30 * time.Second}
+	for _, tc := range []struct {
+		name          string
+		seconds, from int // ua-a's recording, silent from second from
+		heard         bool
+		want          string // in the error; "" for none
+	}{
+		{"whole", 30, 30, true, ""},
+		{"silent from second 17", 30, 17, true, "ua-a does not hear ua-b throughout: second 17 of the recording, 00:00:17"},
+		{"short", 20, 20, false, "recorded 20s of a 30s call"},
+	} {
+		dir := t.TempDir()
+		call := filepath.Join(dir, "call")
+		rec := recording(t, top, "ua-b", tc.seconds, -1)
+		clear(rec[tc.from*8000:])
+		for ua, s := range map[string][]int16{"ua-a": rec, "ua-b": recording(t, top, "ua-a", 30, -1)} {
+			out := filepath.Join(call, ua, "out")
+			if err := errors.Join(os.MkdirAll(out, 0o755), wav.Write(filepath.Join(out, "rec.wav"), 8000, s)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(call, "call.json"), []byte(`{"caller": "ua-a", "callee": "ua-b", "duration": "30s"}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := Heard(call, top, c); (err == nil) != tc.heard {
+			t.Errorf("%s: Heard() = %v, want none %t", tc.name, err, tc.heard)
+		}
+		err := Throughout(call, top, c)
+		if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+			t.Errorf("%s: Throughout() = %v, want %q in it", tc.name, err, tc.want)
+		}
+		if err := Refreshed(dir); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: Refreshed() = %v, want %q in it", tc.name, err, tc.want)
+		}
+	}
+	// The recordings of a lab call have a marker in each second.
+	lab := filepath.Join("..", "..", "media", "g0b", "testdata", "m01-20261212T125517Z-5ade")
+	if err := Throughout(lab, top, PathCall); err != nil {
+		t.Errorf("a recorded lab call: %v", err)
 	}
 }
 

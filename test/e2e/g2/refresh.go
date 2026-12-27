@@ -29,8 +29,10 @@ import (
 
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/sipua"
+	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
 // refreshFor is how long M15-P2's call lasts at least.
@@ -40,18 +42,25 @@ const refreshFor = 10 * time.Minute
 const refresh = "m15-session-refresh"
 
 // Refreshed judges, as Path does, a run of the path case whose UAs refresh
-// the session, and sessionRefresh on its bridge capture.
+// the session, whether each UA hears the other throughout the call, and
+// sessionRefresh on its bridge capture.
 func Refreshed(dir string) error {
 	call := filepath.Join(dir, "call")
-	f, err := os.Open(filepath.Join(call, "run.json"))
-	if err != nil {
-		return errors.Join(Path(dir), err)
+	err := Path(dir)
+	c, cerr := g0a.ReadCall(call)
+	if cerr == nil {
+		// Throughout takes only the UAs' tones from the topology.
+		cerr = Throughout(call, topology.G0a(), c)
 	}
-	r, err := runjson.Decode(f)
-	if err = errors.Join(err, f.Close()); err != nil {
-		return errors.Join(Path(dir), err)
+	err = errors.Join(err, cerr)
+	f, ferr := os.Open(filepath.Join(call, "run.json"))
+	if ferr != nil {
+		return errors.Join(err, ferr)
 	}
-	err = Path(dir)
+	r, rerr := runjson.Decode(f)
+	if rerr = errors.Join(rerr, f.Close()); rerr != nil {
+		return errors.Join(err, rerr)
+	}
 	if o := callRefresh(call, r); o.Result != "holds" {
 		err = errors.Join(err, fmt.Errorf("%s %s: %q", o.Kind, o.Result, o.Reasons))
 	}
