@@ -25,6 +25,7 @@ import (
 	"math"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -80,8 +81,12 @@ func TestCountBlocks(t *testing.T) {
 	if err := testutil.CollectAndCompare(metrics.Blocks, strings.NewReader(blocksWant("Quarantined"))); err != nil {
 		t.Error(err)
 	}
-	if got := testutil.ToFloat64(metrics.QuarantinedBlocks.WithLabelValues("CleaningDeadline")); got != 1 {
-		t.Errorf("Quarantined for CleaningDeadline = %v, want 1", got)
+	quarantined := `# HELP dra_voip_node_quarantined_blocks Quarantined blocks of the node's record by the reason of their last quarantine event.
+# TYPE dra_voip_node_quarantined_blocks gauge
+dra_voip_node_quarantined_blocks{reason="CleaningDeadline"} 1
+`
+	if err := testutil.CollectAndCompare(metrics.QuarantinedBlocks, strings.NewReader(quarantined)); err != nil {
+		t.Error(err)
 	}
 
 	tn.retireSpec()
@@ -606,4 +611,36 @@ func TestRTPRewatchAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantRTP(t, "watched again", map[string][4]float64{testBlock: {1000}})
+}
+
+// A scrape while the blocks are counted again finds the reason of the
+// block that stays Quarantined.
+func TestQuarantinedBlocksScrape(t *testing.T) {
+	tn := newTestNode(t)
+	tn.quarantineLate(t)
+	if err := tn.countBlocks(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for {
+			select {
+			case <-done:
+				return
+			default:
+			}
+			if err := tn.countBlocks(); err != nil {
+				t.Error(err)
+				return
+			}
+		}
+	})
+	defer wg.Wait()
+	defer close(done)
+	for i := range 2000 {
+		if n := testutil.CollectAndCount(metrics.QuarantinedBlocks); n != 1 {
+			t.Fatalf("scrape %d: %d quarantine reasons, want 1", i, n)
+		}
+	}
 }
