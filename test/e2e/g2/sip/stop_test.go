@@ -300,6 +300,39 @@ func TestStopped(t *testing.T) {
 			t.Errorf("an unknown stop of %s: NG13 %s, want %s and the file named: %q", tc.name, got, tc.want, obs)
 		}
 	}
+	// The capture lacks what M13 wants of a re-INVITE. refused has ua-b refuse
+	// re-INVITE 2.
+	refused := cut
+	no := sipua.Msg{Start: "SIP/2.0 488 Not Acceptable Here", Hdrs: [][2]string{{"call-id", c.ID}, {"cseq", "2 INVITE"}}}
+	refused.Bridge = append(slices.Clone(cut.Bridge), capture.UDP{At: t0.Add(10 * time.Second), Src: uaBSIP, Dst: kamSIP, Payload: no.Bytes()})
+	lossy, garbled := refused, refused
+	lossy.BridgeStats.FragmentsDropped = 1
+	garbled.Bridge = append(slices.Clone(refused.Bridge), capture.UDP{At: t0, Src: kamNG, Dst: relayNG, Payload: []byte("c9 d7:command")})
+	for _, tc := range []struct {
+		name string
+		run  Run
+		want string
+	}{
+		{"no refusal", cut, "void"},
+		{"a refusal", refused, "fail"},
+		{"a refusal, a fragment lost", lossy, "void"},
+		{"a refusal, a garbled NG datagram", garbled, "void"},
+	} {
+		tc.run.A.Stopped = t0.Add(15 * time.Second)
+		obs, _ := M13(tc.run, nil)
+		has := map[string]bool{}
+		for _, why := range obs[1].Reasons {
+			for _, lack := range []string{"re-INVITE 2: no offer", "no re-INVITE 2 to"} {
+				if strings.Contains(string(why), lack) {
+					has[strings.Split(string(why), "-")[0]+" "+lack] = true
+				}
+			}
+		}
+		kind := map[string]string{"fail": "acceptance", "void": "observation"}[tc.want]
+		if string(obs[1].Result) != tc.want || !has[kind+" re-INVITE 2: no offer"] || !has[kind+" no re-INVITE 2 to"] || len(has) != 2 {
+			t.Errorf("%s of re-INVITE 2, ua-a stopped after 15 s: m13-ng %s %q, want %s for what re-INVITE 2 lacks", tc.name, obs[1].Result, obs[1].Reasons, tc.want)
+		}
+	}
 	// The first stop counts, and M13 is judged the same way.
 	cut.A.Stopped, cut.B.Stopped = t0.Add(15*time.Second), t0.Add(16*time.Second)
 	b.A.Stopped, b.B.Stopped = cut.B.Stopped, cut.A.Stopped
@@ -316,5 +349,50 @@ func TestStopped(t *testing.T) {
 	cut.Bridge = append(cut.Bridge, del)
 	if m, _ := M13(cut, nil); m[1].Result != "fail" {
 		t.Errorf("a delete 3 s before the stop: m13-ng %s, want fail: %q", m[1].Result, m[1].Reasons)
+	}
+}
+
+// TestM13Due stops a UA after ua-b's refusal of re-INVITE 2 at 20.01 s.
+func TestM13Due(t *testing.T) {
+	udps, h := m13NG()
+	first, ro, xo := udps[:2], udps[2], udps[3]
+	refusal := func(start string) capture.UDP { return sipDatagram(20010, uaBSIP, kamSIP, start, "2 INVITE", "") }
+	in, no := sipDatagram(20005, kamSIP, uaBSIP, "INVITE sip:ua-b@10.77.0.22 SIP/2.0", "2 INVITE", ""), refusal("SIP/2.0 488 Not Acceptable Here")
+	replyTo := func(q capture.UDP) capture.UDP {
+		cookie, _, _ := bytes.Cut(q.Payload, []byte(" "))
+		return capture.UDP{At: q.At.Add(10 * time.Millisecond), Src: relayNG, Dst: kamNG, Payload: fmt.Appendf(nil, "%s d6:result2:oke", cookie)}
+	}
+	reply := replyTo(xo)
+	noRO, noXO, noXA := "re-INVITE 2: no offer "+h+"-2-...-ro", "re-INVITE 2: no offer "+h+"-2-...-v1-xo", "re-INVITE 2: no answer "+h+"-2-...-v1-xa"
+	const noIn = "no re-INVITE 2 to 10.77.0.22:5060"
+	for _, tc := range []struct {
+		name  string
+		udps  []capture.UDP
+		stop  int
+		lacks string
+		want  []string
+	}{
+		{"no refusal", nil, 30000, "", nil},
+		{"only a refusal", []capture.UDP{no}, 20011, "", []string{noRO, noIn}},
+		{"only a refusal, legs unknown", []capture.UDP{no}, 20011, "no legs", []string{noRO}},
+		{"no restore 1 s after the refusal", []capture.UDP{ro, in, no}, 21010, "", nil},
+		{"no restore 1.001 s after the refusal", []capture.UDP{ro, in, no}, 21011, "", []string{noXO}},
+		{"no restore after a 408", []capture.UDP{ro, in, refusal("SIP/2.0 408 Request Timeout")}, 30000, "", nil},
+		{"no restore after a 481", []capture.UDP{ro, in, refusal("SIP/2.0 481 Call/Transaction Does Not Exist")}, 30000, "", nil},
+		{"no reply to the restore's offer", []capture.UDP{ro, in, no, xo}, 30000, "", nil},
+		{"a reply only to the refused offer", []capture.UDP{ro, replyTo(ro), in, no, xo}, 30000, "", nil},
+		{"a reply only to the restore of re-INVITE 3", []capture.UDP{ro, in, no, xo, udps[6], replyTo(udps[6])}, 40000, "", nil},
+		{"no answer 1 s after the reply", []capture.UDP{ro, in, no, xo, reply}, 21030, "", nil},
+		{"no answer 1.001 s after the reply", []capture.UDP{ro, in, no, xo, reply}, 21031, "", []string{noXA}},
+		{"the whole restore", []capture.UDP{ro, in, no, xo, reply, udps[4]}, 30000, "", nil},
+	} {
+		r := Run{Bridge: slices.Concat(first, tc.udps), Stop: testTime.Add(time.Duration(tc.stop) * time.Millisecond)}
+		reqs, err := requests(r.Bridge, kamNG.Addr(), relayNG, "m13")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := r.due(call{ID: "m13", Lacks: tc.lacks}, reqs, []uint32{2}, kamSIP, uaBSIP, relayNG); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: due %q, want %q", tc.name, got, tc.want)
+		}
 	}
 }

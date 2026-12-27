@@ -17,6 +17,7 @@ limitations under the License.
 package sip
 
 import (
+	"bytes"
 	"cmp"
 	"crypto/md5"
 	"errors"
@@ -278,6 +279,42 @@ func relayed(udps []capture.UDP, kam, b netip.AddrPort, callID string, cs []uint
 	return fails, missing
 }
 
+// due returns what restored and relayed miss of each re-INVITE cs that ua-b,
+// b, refused, and that Kamailio, kam, had to send before the Stop: the offer
+// and the re-INVITE before the refusal, the restore's offer within a second
+// of it, and the restore's answer within a second of relay's reply to that.
+func (r Run) due(c call, reqs []ngstream.Message, cs []uint32, kam, b, relay netip.AddrPort) []string {
+	early := func(at time.Time) bool { return at.Before(r.Stop.Add(-time.Second)) }
+	var due []string
+	for _, cseq := range cs {
+		got, ok := firstSIP(r.Bridge, b, kam, c.ID, func(m sipmsg.Message) bool {
+			return m.Status >= 300 && m.CSeqMethod == "INVITE" && m.CSeqNum == cseq
+		})
+		if !ok {
+			continue
+		}
+		_, lacks, _ := restored(reqs, c.ID, []uint32{cseq})
+		if c.Lacks == "" {
+			_, more := relayed(r.Bridge, kam, b, c.ID, []uint32{cseq}, c.Legs.RelayForCallee.RTP)
+			lacks = append(lacks, more...)
+		}
+		restore := early(got.At) && got.Status != 408 && got.Status != 481 // RFC 3261 14.1
+		replied := slices.ContainsFunc(reqs, func(q ngstream.Message) bool {
+			id := ngString(q, "dra-request-id")
+			return strings.HasPrefix(id, requestPrefix(c.ID, cseq)) && strings.HasSuffix(id, "-v1-xo") &&
+				slices.ContainsFunc(r.Bridge, func(u capture.UDP) bool {
+					return u.Src == relay && early(u.At) && bytes.HasPrefix(u.Payload, []byte(q.Cookie+" "))
+				})
+		})
+		for _, why := range lacks {
+			if (restore || !strings.HasSuffix(why, "-v1-xo")) && (replied || !strings.HasSuffix(why, "-v1-xa")) {
+				due = append(due, why)
+			}
+		}
+	}
+	return due
+}
+
 // M13 judges a run of M13's variant refuse: ua-b refuses ua-a's two
 // re-INVITEs, with 488 and then 491, and the call and its media stay.
 // queries are the driver's queries that a relay answered. notes are what
@@ -328,6 +365,11 @@ func M13(r Run, queries []Query) (obs []g1.Observation, notes []string) {
 		fails, lacks := relayed(r.Bridge, kam, bSIP, c.ID, cs, c.Legs.RelayForCallee.RTP)
 		ng = append(ng, fails...)
 		missing = append(missing, lacks...)
+	}
+	if r.Stopped != "" && c.Lost == "" && err == nil {
+		due := r.due(c, reqs, cs, kam, bSIP, relay)
+		ng = append(ng, due...)
+		missing = slices.DeleteFunc(missing, func(why string) bool { return slices.Contains(due, why) })
 	}
 	// A lost datagram may be a delete before the BYE.
 	switch {
