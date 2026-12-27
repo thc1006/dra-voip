@@ -128,8 +128,25 @@ func (r SharedRelay) onPorts(k Socket) bool {
 	return false
 }
 
+// SharedOwners judges m03-owners: the relays do not have the same block or
+// device of their node.
+func SharedOwners(s Shared) g1.Observation {
+	var fails []string
+	a, b := s.Relays[0], s.Relays[1]
+	if a.Pod.Spec.NodeName == b.Pod.Spec.NodeName {
+		if a.Block.Name != "" && a.Block.Name == b.Block.Name {
+			fails = append(fails, fmt.Sprintf("both relays have block %s", a.Block.Name))
+		}
+		_, da := claimDevice(a.Claim)
+		if _, db := claimDevice(b.Claim); da != "" && da == db {
+			fails = append(fails, fmt.Sprintf("both claims have device %s", da))
+		}
+	}
+	return g1.NewObservation("m03-owners", fails, nil)
+}
+
 // SharedPlacement judges m03-precondition: both relays are Ready on one
-// node, each with one device of its own and its block.
+// node, each with one device and its block.
 func SharedPlacement(s Shared) g1.Observation {
 	var voids []string
 	a, b := s.Relays[0], s.Relays[1]
@@ -146,13 +163,6 @@ func SharedPlacement(s Shared) g1.Observation {
 	}
 	if a.Pod.Spec.NodeName == "" || a.Pod.Spec.NodeName != b.Pod.Spec.NodeName {
 		voids = append(voids, fmt.Sprintf("the relays run on nodes %q and %q, not on one", a.Pod.Spec.NodeName, b.Pod.Spec.NodeName))
-	}
-	if a.Block.Name != "" && a.Block.Name == b.Block.Name {
-		voids = append(voids, fmt.Sprintf("both relays have block %s", a.Block.Name))
-	}
-	_, da := claimDevice(a.Claim)
-	if _, db := claimDevice(b.Claim); da != "" && da == db {
-		voids = append(voids, fmt.Sprintf("both claims have device %s", da))
 	}
 	return g1.NewObservation("m03-precondition", nil, voids)
 }
@@ -298,7 +308,13 @@ func M03(dir string) ([]g1.Observation, error) {
 	if err != nil {
 		return nil, err
 	}
-	return append([]g1.Observation{SharedPlacement(s), SharedScans(s), SharedConfig(s)}, SharedSockets(s)...), nil
+	place, owners := SharedPlacement(s), SharedOwners(s)
+	if owners.Result == "fail" {
+		// A relay without a block of its own need not become Ready, so the
+		// placement does not decide the run alone.
+		place.Kind = "m03-placement"
+	}
+	return append([]g1.Observation{place, SharedScans(s), SharedConfig(s), owners}, SharedSockets(s)...), nil
 }
 
 // readShared reads the run of M03 in dir.
