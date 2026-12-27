@@ -238,7 +238,7 @@ func (r Run) setUp(length time.Duration) (t0 time.Time, cs []uint32, c call) {
 		c.Early = r.early(seen, length)
 		c.Refused = cmp.Or(c.Refused, refused(seen))
 		if got := final(r.B.SIP, true, 1); got.Status >= 300 {
-			c.Refused = cmp.Or(c.Refused, fmt.Sprintf("ua-b sent %d to ua-a's INVITE", got.Status))
+			c.Refused = cmp.Or(c.Refused, fmt.Sprintf("%s sent %d to %s's INVITE", r.B.Name, got.Status, r.A.Name))
 		}
 		peer := peerOf(r.B.SIP)
 		// The line of the first INVITE, whose CSeq is 1, may be broken.
@@ -246,7 +246,7 @@ func (r Run) setUp(length time.Duration) (t0 time.Time, cs []uint32, c call) {
 		// A broken log may have only a later copy of the 200. A t0 from the
 		// capture is r.Clock before its 200, and ua-b's clock may be ahead
 		// by as much.
-		if at, _, ok := established(peer); ok && (t0.IsZero() || unsure && at.Add(repeat-2*r.Clock).Before(t0)) && r.Unread["ua-b/out/sip.log"] == "" {
+		if at, _, ok := established(peer); ok && (t0.IsZero() || unsure && at.Add(repeat-2*r.Clock).Before(t0)) && r.Unread[r.B.Name+"/out/sip.log"] == "" {
 			t0, c.Slack = at.Add(-r.Clock), length
 			// ua-a had the 200 before it sent the ACK.
 			if i := slices.IndexFunc(peer, func(l SIPLine) bool { return l.Sent && l.Method == "ACK" }); i >= 0 {

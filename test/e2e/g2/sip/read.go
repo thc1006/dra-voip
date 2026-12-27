@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -33,6 +34,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/oracle"
 	"github.com/thc1006/dra-voip/test/media/playfile"
+	"github.com/thc1006/dra-voip/test/media/sipmsg"
 	"github.com/thc1006/dra-voip/test/media/tone"
 	"github.com/thc1006/dra-voip/test/media/wav"
 )
@@ -69,6 +71,53 @@ func ReadNG13(dir, sha, env string) ([]g1.Observation, []string, error) {
 // batch of environment env of the approved oracle sha. The Run's Unread
 // names each file that it cannot read.
 func ReadRun(dir, sha, env string) (Run, error) {
+	return readRun(dir, dir, "ua-a", "ua-b", sha, env)
+}
+
+// ReadCall reads, as ReadRun does, one call of a run whose UAs had several at
+// a time: call is the directory of the call's UAs in dir, and the run's
+// Bridge has the SIP of no other call. Unread names the UAs' files by their
+// path in call.
+func ReadCall(dir, call, caller, callee, sha, env string) (Run, error) {
+	r, err := readRun(dir, filepath.Join(dir, call), caller, callee, sha, env)
+	if err != nil {
+		return Run{}, err
+	}
+	// sipua marks each call's play file with the call's name too.
+	for _, ua := range []*UA{&r.A, &r.B} {
+		ua.Play.UA += "/" + filepath.Base(call)
+	}
+	id, err := placed(filepath.Join(dir, call, caller, "out", "steps.jsonl"))
+	if err != nil {
+		r.Bridge, r.Unread["capture/bridge.pcap"] = nil, "which call to read: "+g0a.MaskText(dir, err.Error())
+		return r, nil
+	}
+	r.Bridge = slices.DeleteFunc(r.Bridge, func(u capture.UDP) bool {
+		m, err := sipmsg.Parse(u.Payload)
+		return err == nil && m.CallID != id
+	})
+	return r, nil
+}
+
+// placed returns the Call-ID of the call that the UA that wrote the
+// steps.jsonl at path placed.
+func placed(path string) (string, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	for line := range strings.Lines(string(b)) {
+		var s struct{ Action, CallID string }
+		if json.Unmarshal([]byte(line), &s) == nil && s.Action == "invite" && s.CallID != "" {
+			return s.CallID, nil
+		}
+	}
+	return "", fmt.Errorf("%s: no invite step with a Call-ID", path)
+}
+
+// readRun reads the run in dir of the call from caller to callee, whose
+// files are in uas.
+func readRun(dir, uas, caller, callee, sha, env string) (Run, error) {
 	p, err := oracle.LoadByHash(sha)
 	if err != nil {
 		return Run{}, err
@@ -89,8 +138,8 @@ func ReadRun(dir, sha, env string) (Run, error) {
 	}
 	read("topology.json", func(path string) error {
 		err := parse(&r.Topology)(path)
-		_, aerr := r.Topology.UA("ua-a")
-		_, berr := r.Topology.UA("ua-b")
+		_, aerr := r.Topology.UA(caller)
+		_, berr := r.Topology.UA(callee)
 		return cmp.Or(err, aerr, berr)
 	})
 	var epochs v1alpha1.RelayEpochList
@@ -132,18 +181,19 @@ func ReadRun(dir, sha, env string) (Run, error) {
 			return err
 		})
 	}
-	for name, ua := range map[string]*UA{"ua-a": &r.A, "ua-b": &r.B} {
+	ofUAs := evidence{uas, r.Unread}
+	for name, ua := range map[string]*UA{caller: &r.A, callee: &r.B} {
 		u, _ := r.Topology.UA(name)
-		*ua = evidence{dir, r.Unread}.ua(name)
+		*ua = ofUAs.ua(name)
 		ua.Play = playfile.Spec{UA: name, Freq: tone.Frequencies[u.Tone], Amplitude: g0a.ToneAmplitude, Seconds: playSeconds}
 		out := name + "/out/"
-		read(out+"recv.wav", func(path string) (err error) {
+		ofUAs.read(out+"recv.wav", func(path string) (err error) {
 			_, ua.WAV, err = wav.Read(path)
 			return err
 		})
 		// A UA that sent or got no RTP has an empty rtp-out.tsv or rtp-in.tsv.
 		for f, ps := range map[string]*[]Packet{"rtp-out.tsv": &ua.Out, "rtp-in.tsv": &ua.In} {
-			if *ps, err = ReadPackets(filepath.Join(dir, out+f)); err != nil {
+			if *ps, err = ReadPackets(filepath.Join(uas, out+f)); err != nil {
 				r.Unread[out+f] = g0a.MaskText(dir, err.Error())
 			}
 		}

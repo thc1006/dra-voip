@@ -30,6 +30,8 @@ import (
 	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g2/sip"
+	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/sipmsg"
 	"github.com/thc1006/dra-voip/test/media/topology"
 	"github.com/thc1006/dra-voip/test/media/wav"
 )
@@ -369,4 +371,77 @@ func TestReport(t *testing.T) {
 			t.Errorf("%s: report() = %d, %q; want %d, %q", c.name, code, out.String(), c.code, c.out)
 		}
 	}
+}
+
+// TestReadCall reads the call of a run whose UAs had others beside it.
+func TestReadCall(t *testing.T) {
+	dir := writeRun(t)
+	whole, err := sip.ReadRun(dir, approved, "g0b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := ""
+	for _, u := range whole.Bridge {
+		if m, err := sipmsg.Parse(u.Payload); err == nil {
+			id = m.CallID
+		}
+	}
+	// sipua -calls writes the files of a call into out/call, and splitCalls
+	// moves them.
+	call := filepath.Join("other", "calls", "call")
+	for _, ua := range []string{"ua-a", "ua-b"} {
+		out := filepath.Join(dir, "other", ua, "out")
+		if err := os.MkdirAll(out, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(out, "exit-status"), []byte("1\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(filepath.Join(dir, ua, "out"), filepath.Join(out, "call")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := splitCalls(filepath.Join(dir, "other"), "ua-a", "ua-b"); err != nil {
+		t.Fatal(err)
+	}
+	steps := filepath.Join(dir, call, "ua-a", "out", "steps.jsonl")
+	for _, tc := range []struct {
+		steps  string
+		bridge int
+		unread string
+	}{
+		{steps: `{"id": "call", "action": "invite", "callID": "` + id + `"}`, bridge: len(whole.Bridge)},
+		{steps: `{"id": "call", "action": "invite", "callID": "another"}`, bridge: len(whole.Bridge) - sipOf(whole.Bridge)},
+		{steps: `{"id": "bye", "action": "bye"}`, unread: "no invite step with a Call-ID"},
+	} {
+		if err := os.WriteFile(steps, []byte(tc.steps+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		r, err := sip.ReadCall(dir, call, "ua-a", "ua-b", approved, "g0b")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(r.Bridge) != tc.bridge || !strings.Contains(r.Unread["capture/bridge.pcap"], tc.unread) || tc.unread == "" && len(r.Unread) != 0 {
+			t.Errorf("ReadCall() with steps %s: %d datagrams, unread %q; want %d and %q", tc.steps, len(r.Bridge), r.Unread, tc.bridge, tc.unread)
+		}
+		if r.A.Play.UA != "ua-a/call" || r.B.Play.UA != "ua-b/call" {
+			t.Errorf("ReadCall() has the play files of %s and %s, want ua-a/call and ua-b/call", r.A.Play.UA, r.B.Play.UA)
+		}
+		if r.A.Exit != "0" || r.B.Exit != "0" {
+			t.Errorf("ReadCall() has the exit statuses %q and %q, want 0 of the call's own", r.A.Exit, r.B.Exit)
+		}
+		if len(r.A.SIP) == 0 || len(r.B.In) == 0 || r.Clock != whole.Clock {
+			t.Errorf("ReadCall() has %d lines of ua-a's sip.log, %d packets to ua-b and clock %v, want those of the call", len(r.A.SIP), len(r.B.In), r.Clock)
+		}
+	}
+}
+
+// sipOf counts the SIP messages in udps.
+func sipOf(udps []capture.UDP) (n int) {
+	for _, u := range udps {
+		if _, err := sipmsg.Parse(u.Payload); err == nil {
+			n++
+		}
+	}
+	return n
 }

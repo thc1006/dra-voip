@@ -33,7 +33,8 @@ import (
 const anyClock = 24 * time.Hour
 
 // clockRecords are the lab driver's probes of the clock of each UA's VM.
-var clockRecords = map[string]string{"ua-a": "clock/probe-ua-1.txt", "ua-b": "clock/probe-ua-2.txt"}
+var clockRecords = map[string]string{"ua-a": "clock/probe-ua-1.txt", "ua-b": "clock/probe-ua-2.txt",
+	"ua-c": "clock/probe-ua-1.txt", "ua-d": "clock/probe-ua-2.txt"}
 
 // relayClock is the lab driver's probe of the clock of the relay's VM.
 const relayClock = "clock/probe-worker-a.txt"
@@ -41,7 +42,7 @@ const relayClock = "clock/probe-worker-a.txt"
 // unclocked returns why the times of r's UAs and of its bridge capture
 // cannot be compared, or nil.
 func (r Run) unclocked() []string {
-	return r.unread(clockRecords["ua-a"], clockRecords["ua-b"])
+	return r.unread(clockRecords[r.A.Name], clockRecords[r.B.Name])
 }
 
 // clockOff returns how far the clock of a VM may be off the lab host's at
@@ -177,10 +178,10 @@ func (r Run) ownWindows(c call, length time.Duration) windows {
 		length = min(length, r.Stop.Sub(t0))
 	}
 	w.bridge = ownWindow(r.onBridge(c.ID), length, w.bridge)
-	if r.Unread["ua-a/out/sip.log"] == "" {
+	if r.Unread[r.A.Name+"/out/sip.log"] == "" {
 		w.a = ownWindow(r.A.SIP, length, w.a)
 	}
-	if r.Unread["ua-b/out/sip.log"] == "" {
+	if r.Unread[r.B.Name+"/out/sip.log"] == "" {
 		w.b = ownWindow(peerOf(r.B.SIP), length, w.b)
 	}
 	return w
