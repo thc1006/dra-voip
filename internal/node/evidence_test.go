@@ -44,14 +44,20 @@ func (tn *testNode) drained(t *testing.T, token string) ids.EpochID {
 	if err != nil {
 		t.Fatal(err)
 	}
+	tn.endDrained(t, epoch, &alive)
+	return epoch
+}
+
+// endDrained ends the relay of epoch after its drain report.
+func (tn *testNode) endDrained(t *testing.T, epoch ids.EpochID, alive *bool) {
+	t.Helper()
 	if r := tn.reportDrainComplete(os.Getpid(), epoch, tn.sealed(t, testUID, epoch)); r.Result != authority.OK {
 		t.Fatalf("drain report: %+v", r)
 	}
-	alive, tn.dumps = false, nil
+	*alive, tn.dumps = false, nil
 	if err := tn.WatchEpochs(t.Context()); err != nil || tn.block(t).State != "Cleaning" {
 		t.Fatalf("relay ended: %v, block %s", err, tn.block(t).State)
 	}
-	return epoch
 }
 
 // evidenceRound runs SyncEpochStatus with the executor's answer ev, unless
@@ -188,6 +194,40 @@ func TestCleaningRegistrationUnread(t *testing.T) {
 			}
 			if got := tn.block(t).State; got != c.want || got == "Quarantined" && tn.reason(t) != cmp.Or(c.why, "CleaningDeadline") {
 				t.Errorf("block %s, want %s for %q", got, c.want, c.why)
+			}
+		})
+	}
+}
+
+// A candidate without a registration stays one for the node when its
+// RelayEpoch is created again or goes back to an older version. The relay
+// is not told that it is registered.
+func TestCleaningUnregisteredKept(t *testing.T) {
+	for name, lose := range map[string]func(*testNode, string){
+		"created again":    func(tn *testNode, re string) { delete(tn.res.objs, re) },
+		"an older version": func(tn *testNode, re string) { tn.res.objs[re].Status = v1alpha1.RelayEpochStatus{} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			tn := newTestNode(t)
+			alive := true
+			epoch := tn.serving(t, &alive)
+			re := tn.recorded(t, epoch)
+			// A later registration gives no evidence of the calls before it.
+			for _, k := range []v1alpha1.RelayKamailioStatus{{Candidate: true}, {Candidate: true, Registered: true, Token: "t1"}} {
+				tn.res.objs[re].Status.Kamailio = k
+				tn.evidenceRound(t, epoch, nil)
+			}
+			if _, ps := tn.connect(t); len(ps) != 0 || tn.epochOf(t, epoch).RegisteredToken != state.Unregistered {
+				t.Errorf("pushes %+v, token %q; want none, %s", ps, tn.epochOf(t, epoch).RegisteredToken, state.Unregistered)
+			}
+			lose(tn, re)
+			tn.endDrained(t, epoch, &alive)
+			if err := tn.SyncRelayEpochs(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			tn.evidenceRound(t, epoch, nil)
+			if got := tn.cleaned(t); got != "Quarantined" || tn.reason(t) != "KamailioDistrusted" {
+				t.Errorf("block %s for %q, want Quarantined for KamailioDistrusted", got, tn.reason(t))
 			}
 		})
 	}
