@@ -120,7 +120,7 @@ func WrapperTime(s string) (time.Time, error) {
 
 // captures returns the capture premise hs reach, if every capture point
 // was ready, stopped cleanly and dropped nothing: complete when the
-// control traffic has no gap after the connect, or complete by markers
+// control traffic has no gap after a known connect, or complete by markers
 // when there is none and a marker was seen on each side.
 func captures(hs []runjson.CaptureHealth) (baseline.Premise, bool) {
 	if len(hs) == 0 {
@@ -128,7 +128,7 @@ func captures(hs []runjson.CaptureHealth) (baseline.Premise, bool) {
 	}
 	p := baseline.PremiseCapture
 	for _, h := range hs {
-		if !h.Ready.OK || !h.Stop.OK || !h.Drops.OK {
+		if !h.Ready.OK || !h.Stop.OK || !h.Drops.OK || gapsUnknown(h) {
 			return "", false
 		}
 		c := h.Continuity

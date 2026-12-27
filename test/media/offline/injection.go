@@ -245,6 +245,12 @@ func legTo(l judge.Legs, c judge.Direction, name string) (relay, ua netip.AddrPo
 	return l.RelayForCallee.RTP, l.Callee.RTP
 }
 
+// gapsUnknown reports whether h cannot say if its control traffic has a
+// gap: gaps count from the connect, and h has none.
+func gapsUnknown(h runjson.CaptureHealth) bool {
+	return h.Continuity.Control != "" && h.Ready.ConnectAt == nil
+}
+
 // pointHealth is what hs say of capture point id, as the judge checks it.
 func pointHealth(hs []runjson.CaptureHealth, id string) evidence.Health {
 	i := slices.IndexFunc(hs, func(h runjson.CaptureHealth) bool { return string(h.Capture) == id })
@@ -260,6 +266,10 @@ func pointHealth(hs []runjson.CaptureHealth, id string) evidence.Health {
 		if !c.ok {
 			e.Reasons = append(e.Reasons, c.key.Reason("not ok in run.json"))
 		}
+	}
+	if gapsUnknown(h) {
+		e.ReadyOK = false
+		e.Reasons = append(e.Reasons, judge.ObservationCaptureContinuity.Reason("the start of the call is not known, so gaps were not looked for"))
 	}
 	for _, g := range h.Continuity.Gaps {
 		e.Gaps = append(e.Gaps, evidence.Gap{From: g.From, To: g.To})
