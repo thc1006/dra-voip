@@ -203,7 +203,9 @@ func (r *VariantRun) NotRecorded(kind string, err error) {
 // ones d11.sh listed on worker-a, by the digest references the chart was
 // given; images.env's NODE_FAULTS is a test build. Their IDs, and their
 // upstreams from the labels hack/build-images.sh checks, come from
-// worker-a's crictl. A built image without the labels is an error.
+// worker-a's crictl. A built image without the labels is an error. So is,
+// in a formal run, one built from this repository's code whose commit
+// label is not r's test commit.
 // worker-a's boot IDs come from its boot-id.txt files, which the case's
 // judge lists; one that is not there leaves its boot ID empty.
 func RecordRanOn(r *VariantRun, dir string) error {
@@ -313,6 +315,10 @@ func RecordRanOn(r *VariantRun, dir string) error {
 		// images.env's POSTGRES is pulled, not built, and has no labels.
 		if im.Ref != pulled && (im.Upstream.Version == "" || im.Upstream.Commit == "") {
 			return fmt.Errorf("%s has no upstream version or commit label", im.Ref)
+		}
+		// RTPengine's commit is its own project's.
+		if own := im.Ref != pulled && im.Name != "rtpengine"; own && r.Purpose == "formal" && string(im.Upstream.Commit) != string(r.Commits.Test) {
+			return fmt.Errorf("%s is of commit %q, not %s, in a formal run", im.Ref, im.Upstream.Commit, r.Commits.Test)
 		}
 	}
 	// worker-a's logs after the reset keep the IDs judgeD11 lists them by.

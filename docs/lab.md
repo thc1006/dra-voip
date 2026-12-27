@@ -593,9 +593,11 @@ scp -r _output/d11-stage <lab-host>:d11-stage
 
 A formal run checks that the three image records name HEAD's commit and that
 `dra-voip-node-faults.buildinfo` shows `-tags=dravoip_faults`, `vcs.revision=<HEAD>` and
-`vcs.modified=false`. d11.sh in a formal run creates `dra-voip-remote/QUIET`, which keeps
-the project's remote jobs off the lab host, and makes `dra-voip-remote` when it is
-missing; a run with `-purpose=check` does neither.
+`vcs.modified=false`. After each variant it also compares the commit label of each dra-voip
+image that the Pods used with HEAD, and a run that would pass is INVALID when one differs.
+d11.sh in a formal run creates `dra-voip-remote/QUIET`, which keeps the project's remote jobs
+off the lab host, and makes `dra-voip-remote` when it is missing; a run with `-purpose=check`
+does neither.
 
 ### The chart on the lab
 
