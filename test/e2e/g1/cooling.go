@@ -95,14 +95,14 @@ func CoolingInbound(c Cooled) Observation {
 	return o.done()
 }
 
-// CoolingAvailable judges cooling-available: scrape, the metrics of node's
-// dra-voip-node, counts the n blocks Available that the node publishes as
-// untainted devices in list, its slices. It is void when either is
-// missing.
-func CoolingAvailable(node string, scrape, list []byte, n int) Observation {
+// CoolingAvailable judges cooling-available: the metrics of node's
+// dra-voip-node in s count the n blocks Available that the node publishes
+// as untainted devices in list, its slices. Without the metrics it is
+// judged as metrics-served is, and without the slices it is void.
+func CoolingAvailable(node string, s Scrapes, list []byte, n int) Observation {
 	o := check{kind: "cooling-available"}
-	if len(scrape) == 0 {
-		o.voidf("observation-requirement", "no scrape of %s's dra-voip-node", node)
+	if scrape := s.Texts["dra-voip-node-"+node]; len(scrape) == 0 {
+		s.served(&o, "dra-voip-node", node)
 	} else if !json.Valid(list) {
 		o.voidf("observation-requirement", "the slices of %s were not read", node)
 	} else if err := AvailableBlocks(scrape, n); err != nil {

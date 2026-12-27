@@ -642,17 +642,39 @@ func (k *caseRun) del(first string) []Observation {
 }
 
 // metrics keeps a scrape of each dra-voip-node and voip-controller in
-// metrics/, and judges cooling-read-to-cas. A failed scrape is only
-// logged.
+// metrics/, and judges metrics-served and cooling-read-to-cas. It asks for
+// up to 60 s, and keeps the last try's error when metrics-served does not
+// hold.
 func (k *caseRun) metrics() {
-	m, err := k.c.Metrics()
-	if err != nil {
-		k.t.Log(err)
+	var s Scrapes
+	var err error
+	var o Observation
+	if _, ok := kind.WaitFor(60*time.Second, func() bool {
+		s, err = k.scrapes()
+		o = MetricsServed(s, k.c.Workers)
+		return o.Result == "holds"
+	}); !ok {
+		k.saveWaitError("wait-metrics", err)
 	}
-	for _, name := range slices.Sorted(maps.Keys(m)) {
-		k.save(runjson.ID("metrics-"+name), "component-log", "metrics/"+name+".txt", m[name])
+	for _, name := range slices.Sorted(maps.Keys(s.Texts)) {
+		k.save(runjson.ID("metrics-"+name), "component-log", "metrics/"+name+".txt", s.Texts[name])
 	}
-	k.r.JudgeCooling(m)
+	k.r.Observations = append(k.r.Observations, o)
+	k.r.JudgeCooling(s.Texts)
+}
+
+// scrapes takes the metrics of each dra-voip-node and voip-controller, then
+// lists the chart's Pods and the nodes. What it could not read is missing
+// from it and in the error.
+func (k *caseRun) scrapes() (Scrapes, error) {
+	s := Scrapes{Loaded: append(slices.Clone(k.c.Images), k.c.Tests...)}
+	var err error
+	s.Texts, err = k.c.Metrics()
+	var pods corev1.PodList
+	var nodes corev1.NodeList
+	err = errors.Join(err, k.get(&pods, "-n", "dra-voip-system", "pods"), k.get(&nodes, "nodes"))
+	s.Pods, s.Nodes = pods.Items, nodes.Items
+	return s, err
 }
 
 // endedLogs saves what previous-logs.sh writes about the containers that

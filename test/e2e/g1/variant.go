@@ -371,11 +371,12 @@ func (r *VariantRun) SaveWaitError(dir string, id runjson.ID, err error) error {
 // The kinds of the observations that every kind run of a G1 case can have,
 // whatever its case observes.
 const (
-	nodeLogs    = "dra-voip-node-logs"
-	coolingRead = "cooling-read-to-cas"
+	nodeLogs      = "dra-voip-node-logs"
+	coolingRead   = "cooling-read-to-cas"
+	metricsServed = "metrics-served"
 )
 
-var everyRun = []string{nodeLogs, coolingRead}
+var everyRun = []string{nodeLogs, coolingRead, metricsServed}
 
 // Judge sets the verdict from the observations. A case's precondition,
 // the observation whose kind ends in -precondition, decides it when it is
