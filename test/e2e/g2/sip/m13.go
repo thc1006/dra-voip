@@ -302,6 +302,14 @@ func M13(r Run, queries []Query) (obs []g1.Observation, notes []string) {
 			bye.At = r.A.SIP[i].At.Add(-r.Clock)
 		}
 	}
+	// If neither ua-a's sip.log nor a whole capture has its BYE, a delete
+	// before ua-b's BYE, or any if ua-b sent none, came too early.
+	if _, _, answered := established(r.onBridge(c.ID)); bye.At.IsZero() && answered && c.Lost == "" {
+		bye.At = slices.MaxFunc(r.Bridge, func(x, y capture.UDP) int { return x.At.Compare(y.At) }).At.Add(1)
+		if m, ok := firstSIP(r.Bridge, bSIP, kam, c.ID, func(m sipmsg.Message) bool { return m.IsRequest && m.Method == "BYE" }); ok {
+			bye = m
+		}
+	}
 	if !bye.At.IsZero() {
 		records, kept := r.Journals[c.Relay.Name]
 		var del, lacks []string

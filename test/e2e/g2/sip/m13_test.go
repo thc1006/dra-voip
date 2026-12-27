@@ -283,6 +283,49 @@ func TestM13Deleted(t *testing.T) {
 	}
 }
 
+// TestM13DeletedWithoutBYE deletes a call 12 s after its 200 that has no BYE
+// of ua-a's.
+func TestM13DeletedWithoutBYE(t *testing.T) {
+	r, c := ng13Run(t)
+	t0 := r.A.SIP[3].At
+	r = byeLost(byeLost(byeAfter(answeredAt(r, t0), m13Length), "ua-a"), "ua-b")
+	// The capture ends before the BYE and the delete after it.
+	drop(&r, func(u capture.UDP) bool { return u.At.After(t0.Add(25 * time.Second)) })
+	at := t0.Add(12 * time.Second)
+	del := ngDatagram(0, kamNG, relayNG, "command", "delete", "call-id", c.ID, "from-tag", "fa", "dra-request-id", "d1")
+	del.At = at
+	deletes := func(r Run) Run {
+		r.Bridge = append(slices.Clone(r.Bridge), del)
+		return r
+	}
+	lossy := deletes(r)
+	lossy.BridgeStats.FragmentsDropped = 1
+	unanswered := without(deletes(r), "SIP/2.0 200 ")
+	unanswered.A.SIP, unanswered.B.SIP = r.A.SIP[:2], nil
+	ended := deletes(r)
+	bye := sipua.Msg{Start: "BYE sip:ua-a@10.77.0.21 SIP/2.0", Hdrs: [][2]string{{"call-id", c.ID}, {"cseq", "1 BYE"}}}
+	ended.Bridge = append(ended.Bridge, capture.UDP{At: at.Add(-time.Second), Src: uaBSIP, Dst: kamSIP, Payload: bye.Bytes()})
+	refused := ended
+	refused.Journals = map[string][]journal.Record{c.Relay.Name: {{Kind: journal.Reply, ID: "d1", CallID: c.ID, Result: "error"}}}
+	for _, tc := range []struct {
+		name string
+		run  Run
+		want string
+	}{
+		{"no delete", r, ""},
+		{"a delete", deletes(r), "before the BYE"},
+		{"a delete, a fragment lost", lossy, ""},
+		{"a delete, no answer", unanswered, ""},
+		{"a delete after ua-b's BYE", ended, ""},
+		{"the same, not accepted", refused, "did not accept the delete"},
+	} {
+		obs, _ := M13(tc.run, nil)
+		if ng := obs[1]; (ng.Result == "fail") != (tc.want != "") || !strings.Contains(fmt.Sprint(ng.Reasons), tc.want) {
+			t.Errorf("%s: m13-ng %s, want a failure %q: %q", tc.name, ng.Result, tc.want, ng.Reasons)
+		}
+	}
+}
+
 func TestM13Relayed(t *testing.T) {
 	relay := netip.MustParseAddrPort("10.77.0.11:20096")
 	sdp := func(ip string, port int) string {
