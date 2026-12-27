@@ -33,14 +33,15 @@ import (
 // NodeAct is what D08's driver did to dra-voip-node on relay-a's node at
 // the mark node-delete, by Variant, and what it saw: dra-voip-node's Pods
 // there and the InvocationID of the systemd unit it restarted, before and
-// after.
-// Image is the one the upgrade asks for.
+// after, and the blocks of the cluster.
+// Image is the one the upgrade asks for and HelmRC helm's exit code.
 type NodeAct struct {
 	Variant       string
 	Before, After []corev1.Pod
 	UnitBefore    string
 	UnitAfter     string
-	Image         string
+	Image, HelmRC string
+	Blocks        [2]Cluster
 }
 
 // replaces reports whether the act ends dra-voip-node's process.
@@ -93,6 +94,40 @@ func runsImage(p corev1.Pod, image string) bool {
 	return len(p.Spec.Containers) == 1 && p.Spec.Containers[0].Image == image
 }
 
+// NodeUpgraded judges d08-node-upgraded: helm succeeded, and a new Pod of
+// dra-voip-node runs the image it was given.
+func NodeUpgraded(a NodeAct) g1.Observation {
+	var fails, voids []string
+	if a.HelmRC != "" && a.HelmRC != "0" {
+		fails = append(fails, "helm upgrade exited with "+a.HelmRC)
+	}
+	if len(a.Before) != 1 || len(a.After) != 1 {
+		voids = append(voids, fmt.Sprintf("%d dra-voip-node Pods on relay-a's node before, %d after, not one each", len(a.Before), len(a.After)))
+	} else if runsImage(a.Before[0], a.Image) {
+		voids = append(voids, "the upgrade's image is the one dra-voip-node ran before it")
+	} else if n := a.After[0]; n.UID == a.Before[0].UID || a.Image != "" && !runsImage(n, a.Image) {
+		fails = append(fails, fmt.Sprintf("after the upgrade to %s dra-voip-node's Pod is %s, before %s", a.Image, n.UID, a.Before[0].UID))
+	}
+	return g1.NewObservation("d08-node-upgraded", fails, voids)
+}
+
+// BlocksUnchanged judges d08-blocks-unchanged: dra-voip-node publishes the
+// same devices in the same states, with the same RelayEpochs, and no
+// BlockQuarantine appeared.
+func BlocksUnchanged(a NodeAct) g1.Observation {
+	fails, voids := blocksKept(a.Blocks[0], a.Blocks[1], a.Variant)
+	return g1.NewObservation("d08-blocks-unchanged", fails, voids)
+}
+
+// observations are the act's own.
+func (a NodeAct) observations() []g1.Observation {
+	obs := []g1.Observation{BlocksUnchanged(a)}
+	if a.Variant == "node-upgraded" {
+		obs = append(obs, NodeUpgraded(a))
+	}
+	return obs
+}
+
 // readAct reads the act of the run in dir and notes in unread what it
 // cannot read. It is nil for a run whose driver recorded none.
 func readAct(dir string, unread g1.Unread) *NodeAct {
@@ -113,8 +148,15 @@ func readAct(dir string, unread g1.Unread) *NodeAct {
 	a := &NodeAct{Variant: text("variant")}
 	var pods [2]corev1.PodList
 	for i, when := range []string{"before", "after"} {
-		file := "node-" + when + ".json"
-		unread.Note(file, readJSON(filepath.Join(dir, file), &pods[i]))
+		c := &a.Blocks[i]
+		c.Unread = map[string]bool{}
+		for name, v := range map[string]any{"node": &pods[i], "relayepochs": &listOf{&c.Epochs}, "resourceslices": &listOf{&c.Slices},
+			"blockquarantines": &listOf{&c.Quarantines}} {
+			file := name + "-" + when + ".json"
+			err := readJSON(filepath.Join(dir, file), v)
+			unread.Note(file, err)
+			c.Unread[name] = err != nil
+		}
 	}
 	a.Before, a.After = pods[0].Items, pods[1].Items
 	if !a.replaces() {
@@ -122,7 +164,10 @@ func readAct(dir string, unread g1.Unread) *NodeAct {
 		return a
 	}
 	if a.Variant == "node-upgraded" {
-		a.Image = text("node-image")
+		a.Image, a.HelmRC = text("node-image"), text("helm-rc.txt")
 	}
 	return a
 }
+
+// listOf decodes the items of a kubectl list into Items.
+type listOf struct{ Items any }

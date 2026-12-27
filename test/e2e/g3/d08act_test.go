@@ -46,13 +46,19 @@ func actRun(t *testing.T, variant string) string {
 	r.Before = append([]string{"epoch re-1 " + actEpoch}, identity[1:]...)
 	r.After = r.Before
 	dir := writeD08(t, r, "")
+	slices := `{"items":[{"spec":{"devices":[{"name":"block-1","taints":[{"key":"dra.voip/state","value":"Starting"}]}]}}]}`
 	files := map[string]string{"variant": variant + "\n", "node-before.json": nodePods("u1", "node:old", 0, 0), "node-after.json": nodePods("u2", "node:old", 0, 0)}
+	for _, when := range []string{"before", "after"} {
+		files["resourceslices-"+when+".json"] = slices
+		files["relayepochs-"+when+".json"] = `{"items":[{"metadata":{"name":"re-1"},"spec":{"epoch":"` + actEpoch + `"}}]}`
+		files["blockquarantines-"+when+".json"] = `{"items":[]}`
+	}
 	switch variant {
 	case "node-sigkill":
 		files["node-after.json"] = nodePods("u1", "node:old", 1, 137)
 	case "node-upgraded":
 		files["node-after.json"] = nodePods("u2", "node:new", 0, 0)
-		files["node-image"] = "node:new\n"
+		files["node-image"], files["helm-rc.txt"] = "node:new\n", "0\n"
 	case "kubelet-restarted", "containerd-restarted":
 		files["node-after.json"] = files["node-before.json"]
 		files["unit-before.txt"], files["unit-after.txt"] = "aa\n", "bb\n"
@@ -81,6 +87,7 @@ func judged(t *testing.T, dir, kind string) (g1.Observation, string) {
 var actVariants = []string{"node-pod-deleted", "node-sigkill", "node-upgraded", "kubelet-restarted", "containerd-restarted"}
 
 func TestD08Act(t *testing.T) {
+	quarantine := `{"items":[{"metadata":{"name":"q1"},"spec":{"block":"block-1"}}]}`
 	for _, tc := range []struct {
 		name, variant string
 		files         map[string]string
@@ -95,6 +102,12 @@ func TestD08Act(t *testing.T) {
 		{"the image it had", "node-upgraded", map[string]string{"node-image": "node:old\n"}, "d08-precondition", "INVALID"},
 		{"the unit ran on", "kubelet-restarted", map[string]string{"unit-after.txt": "aa\n"}, "d08-precondition", "INVALID"},
 		{"another variant", "rebooted", nil, "d08-precondition", "INVALID"},
+		{"helm failed", "node-upgraded", map[string]string{"helm-rc.txt": "1\n"}, "d08-node-upgraded", "FAIL"},
+		{"the old image", "node-upgraded", map[string]string{"node-after.json": nodePods("u2", "node:old", 0, 0)}, "d08-node-upgraded", "FAIL"},
+		{"the old Pod", "node-upgraded", map[string]string{"node-after.json": nodePods("u1", "node:old", 0, 0)}, "d08-node-upgraded", "FAIL"},
+		{"a quarantine", "containerd-restarted", map[string]string{"blockquarantines-after.json": quarantine}, "d08-blocks-unchanged", "FAIL"},
+		{"another epoch", "kubelet-restarted", map[string]string{"relayepochs-after.json": `{"items":[{"metadata":{"name":"re-1"},"spec":{"epoch":"e2"}}]}`}, "d08-blocks-unchanged", "FAIL"},
+		{"a device gone", "node-sigkill", map[string]string{"resourceslices-after.json": `{"items":[]}`}, "d08-blocks-unchanged", "FAIL"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := actRun(t, tc.variant)
@@ -109,14 +122,16 @@ func TestD08Act(t *testing.T) {
 	}
 }
 
-// Each file missing, empty or cut voids a good run of each variant.
+// Each file missing, empty or cut voids a good run of each variant, and
+// leaves the violation that other files show a FAIL.
 func TestD08ActUnread(t *testing.T) {
 	for _, variant := range actVariants {
 		dir := actRun(t, variant)
 		if o, got := judged(t, dir, ""); got != "PASS" {
 			t.Fatalf("%s: %s, %+v", variant, got, o)
 		}
-		files := []string{"variant"}
+		files := []string{"variant", "resourceslices-before.json", "resourceslices-after.json",
+			"relayepochs-before.json", "relayepochs-after.json", "blockquarantines-before.json", "blockquarantines-after.json"}
 		if !strings.HasSuffix(variant, "-restarted") {
 			files = append(files, "node-before.json", "node-after.json")
 		}
@@ -124,7 +139,7 @@ func TestD08ActUnread(t *testing.T) {
 		case "kubelet-restarted", "containerd-restarted":
 			files = append(files, "unit-before.txt", "unit-after.txt")
 		case "node-upgraded":
-			files = append(files, "node-image")
+			files = append(files, "node-image", "helm-rc.txt")
 		}
 		for _, name := range files {
 			file := filepath.Join(dir, name)
@@ -144,6 +159,13 @@ func TestD08ActUnread(t *testing.T) {
 				cut()
 				if o, got := judged(t, dir, "d08-precondition"); got != "INVALID" {
 					t.Errorf("%s, %s %s: %s, %+v; want INVALID", variant, name, how, got, o)
+				}
+				if !strings.HasPrefix(name, "blockquarantines") {
+					writeFile(t, filepath.Join(dir, "blockquarantines-after.json"), `{"items":[{"metadata":{"name":"q1"},"spec":{"block":"b"}}]}`)
+					if o, got := judged(t, dir, "d08-blocks-unchanged"); got != "FAIL" {
+						t.Errorf("%s, %s %s, a quarantine: %s, %+v; want FAIL", variant, name, how, got, o)
+					}
+					writeFile(t, filepath.Join(dir, "blockquarantines-after.json"), `{"items":[]}`)
 				}
 				writeFile(t, file, string(whole))
 			}
