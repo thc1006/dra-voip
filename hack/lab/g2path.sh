@@ -45,7 +45,10 @@
 # is G0RUN_VARIANT's, or check, and which for M20 has the relay of each try
 # of ua-a's call. Once it holds the lock the lab is marked to revert, as it
 # will hold the chart; at its end QUIET goes if this run set it. DEMO_SEED
-# must be a positive integer.
+# must be a positive integer. When the relay does not end within 180 s, or
+# its block is not free or in quarantine 180 s later, the run goes on, and
+# path judge fails it if OUT does not show them either. G2PATH_WAIT
+# replaces both limits.
 # Exit status: 0 when the run passed (after M20's stop-relay: the call
 # went through the block of the relay Kamailio chose, and the stop ended
 # that relay and quarantined its block; after its port-block: as M01 but
@@ -254,7 +257,8 @@ else
     '{apiVersion: "dra.voip/v1alpha1", kind: "RelayDrain", metadata: {name: "path"},
       spec: {target: {relay: {namespace: $ns, name: $name, uid: $uid}}, requester: $user}}' | k create -f -
 fi
-wait_for 180 'relay_ended "$uid"'
+# An end that does not come in time is for path judge to fail.
+wait_for "${G2PATH_WAIT:-180}" 'relay_ended "$uid"' || true
 relay_epoch "$uid" >"$out/relayepoch.json"
 if [[ -z $stopped ]]; then
   # Read to its end, the log has the relay's last line. A cut log is put
@@ -267,11 +271,12 @@ if [[ -z $stopped ]]; then
 fi
 node=$(jq -r .spec.node "$out/relayepoch.json")
 block=$(jq -r .spec.block "$out/relayepoch.json")
+# dra-voip-node gives a block 120 s to clean and then 30 s to cool.
 if [[ -n $stopped ]]; then
-  wait_for 120 'quarantine "$node" "$block"'
-  quarantine "$node" "$block" >"$out/blockquarantine.json"
+  wait_for "${G2PATH_WAIT:-180}" 'quarantine "$node" "$block"' || true
+  quarantine "$node" "$block" >"$out/blockquarantine.json" || rm "$out/blockquarantine.json"
 else
-  wait_for 120 'freed "$node" "$block"'
+  wait_for "${G2PATH_WAIT:-180}" 'freed "$node" "$block"' || true
 fi
 ip=$a
 [[ $node == worker-b ]] && ip=$b

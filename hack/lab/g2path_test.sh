@@ -176,20 +176,21 @@ kubectl)
       echo >>"$T/reads"
       (($(wc -l <"$T/reads") > FAKE_SERVING)) || p=Serving
     fi
+    [[ -z ${FAKE_STUCK:-} ]] || p=Draining
     echo '{"items": [{"spec": {"claimUID": "uid-relay-1", "node": "worker-a", "block": "b0", "epoch": "e1"}},
       {"spec": {"claimUID": "uid-relay-2", "node": "worker-b", "block": "b0", "epoch": "e2"}}]}' |
       jq --arg p "$p" '.items[].status.node.phase = $p' ;;
   *"get resourceclaims -A -o json"*) echo '{"items": [{"metadata": {"uid": "uid-relay-1"}}]}' ;;
   *"--field-selector spec.nodeName="*) echo "pod/node-a" ;;
   *"logs -n dra-voip-system pod/node-a"*)
-    for m in Serving:Draining Draining:Cleaning Cleaning:Cooling Cooling:Available; do
+    for m in Serving:Draining Draining:Cleaning Cleaning:Cooling ${FAKE_COOLING:-Cooling:Available}; do
       echo "dravoip-event {\"kind\": \"block-state\", \"data\": {\"block\": \"b0\", \"from\": \"${m%:*}\", \"to\": \"${m#*:}\"}}"
     done ;;
   *"range .items"*) echo "node-a worker-a" ;;
   *"get pod -n dra-voip-system node-a -o json"*) echo '{"metadata": {"name": "node-a"}}' ;;
   *"get pods -n kamailio -l app.kubernetes.io/name=kamailio -o json"*)
     jq -n --argjson n "${FAKE_KAMAILIO_PODS:-1}" '{items: [range($n) | {metadata: {name: "kamailio-\(.)"}}]}' ;;
-  *"get blockquarantines -o json"*) echo '{"items": [{"spec": {"node": "worker-a", "block": "b0", "reason": "UnplannedEnd"}}]}' ;;
+  *"get blockquarantines -o json"*) [[ -z ${FAKE_NO_QUARANTINE:-} ]] || { echo '{"items": []}'; exit 0; }; echo '{"items": [{"spec": {"node": "worker-a", "block": "b0", "reason": "UnplannedEnd"}}]}' ;;
   *"-o json"*) echo '{"items": []}' ;;
   esac
   ;;
@@ -336,6 +337,21 @@ DEMO_SEED=10 FAKE_PEER2=10.77.0.21 g2path "$T/stage" "$T/both"
 ((rc == 1)) || fail "a call by both relays: exit $rc"
 grep -q 'both relays carried media of the one call' "$T/out" || fail "a call by both relays: $(tail -5 "$T/out")"
 
+# A relay that does not end or a block that does not get free is for path
+# judge to fail: the run keeps the journals and run.json.
+for f in FAKE_STUCK=1 FAKE_COOLING=Cooling:Cooling; do
+  d=$T/${f%=*}
+  export G2PATH_WAIT=1 DEMO_SEED=30 "${f?}"
+  g2path "$T/stage" "$d"
+  unset G2PATH_WAIT DEMO_SEED "${f%=*}"
+  ((rc == 0)) || fail "$f: exit $rc, $(tail -5 "$T/out")"
+  grep -q 'not within 1 s: ' "$d/steps.txt" || fail "$f: no step says which wait ended"
+  for j in ng.journal ng-relay-2.journal relayepoch.json; do
+    [[ -s $d/$j ]] || fail "$f: no $j"
+  done
+  jq -e '.judge == "path judge" and .allocation.relay == "relay-1"' "$d/run.json" >/dev/null || fail "$f: run.json $(cat "$d/run.json")"
+done
+
 # With bin/g0run, g0run places the call as M01, or with G0RUN_VARIANT as
 # the item its words name.
 # shellcheck disable=SC2016 # the fake's own expansion
@@ -366,6 +382,11 @@ fi
 jq -e '.spec.reason == "UnplannedEnd"' "$T/stop/blockquarantine.json" >/dev/null || fail "stop-relay: no quarantine record"
 [[ -s $T/stop/relay-pod.json ]] || fail "stop-relay: no Pod record"
 [[ -s $T/stop/ng-relay-2.journal ]] || fail "stop-relay: no journal of relay-2"
+# No quarantine of the stopped relay's block is for path judge to fail too.
+DEMO_SEED=31 G2PATH_WAIT=1 FAKE_NO_QUARANTINE=1 G0RUN_VARIANT='-case M20 -variant stop-relay -purpose formal' g2path "$T/stage" "$T/no-quarantine"
+((rc == 0)) || fail "stop-relay, no quarantine: exit $rc, $(tail -5 "$T/out")"
+[[ -s $T/no-quarantine/ng.journal && ! -e $T/no-quarantine/blockquarantine.json ]] || fail "stop-relay, no quarantine: $(ls "$T/no-quarantine")"
+jq -e '.judge == "path judge -stopped"' "$T/no-quarantine/run.json" >/dev/null || fail "stop-relay, no quarantine: run.json $(cat "$T/no-quarantine/run.json")"
 # The run recorded the stop, but the epoch ends after the script looks.
 : >"$T/created"
 DEMO_SEED=28 FAKE_SERVING=2 FAKE_STOP='[{"id": "stop", "kind": "stop-relay", "observed": true}]' \
