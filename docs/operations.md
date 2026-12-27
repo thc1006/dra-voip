@@ -609,8 +609,10 @@ names.
 If the API server goes away halfway, the relays keep running, and dra-voip-node logs
 `periodic round failed` each round. A relay that is ending then can lose its block: when
 the relay was registered with Kamailio, its block in Cleaning needs the executor's
-evidence, which comes through the API server, and without it for 120 seconds the block
-goes to Quarantined with the reason `CleaningDeadline`. A block that cools stays in
+evidence, which comes through the API server. When the relay was ready to register but
+never was registered, dra-voip-node has to read that in its RelayEpoch, through the API
+server too. Without the one or the other for 120 seconds, the block goes to Quarantined
+with the reason `CleaningDeadline`. A block that cools stays in
 Cooling, since its return to Available is written to the record first. `kubectl` steps
 fail and are run again once the API server answers. Wait for it before the reboot of step
 4: after a boot, dra-voip-node registers with the kubelet only once it has read the

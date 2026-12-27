@@ -145,6 +145,49 @@ func TestCleaningWithoutRegistration(t *testing.T) {
 	}
 }
 
+// A relay that was ready to register may have calls through Kamailio until
+// the node reads that its ended RelayEpoch is not registered. Without that
+// its block goes to Quarantined at the Cleaning deadline.
+func TestCleaningRegistrationUnread(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		phase string // of the RelayEpoch as the node last read it; "" if never
+		k     v1alpha1.RelayKamailioStatus
+		want  string
+	}{
+		{name: "not read", want: "Quarantined"},
+		{name: "read before the end", phase: "Registrable", want: "Quarantined"},
+		{name: "read after the end", phase: "Ended", want: "Cooling"},
+		{name: "registered, no answer", phase: "Ended", k: v1alpha1.RelayKamailioStatus{Registered: true, Token: "t1"}, want: "Quarantined"},
+		{name: "registered without a token", phase: "Ended", k: v1alpha1.RelayKamailioStatus{Registered: true}, want: "Quarantined"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			tn := newTestNode(t)
+			now := int64(42)
+			tn.Boottime = func() int64 { return now }
+			tn.Monotonic = tn.Boottime
+			epoch := tn.drained(t, "")
+			err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+				return tx.ChangeEpoch(testRecord, epoch, func(e *state.Epoch) error { e.ReadyToRegister = true; return nil })
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.phase != "" {
+				re := tn.res.objs[tn.recorded(t, epoch)]
+				re.Status.Node.Phase, re.Status.Kamailio = c.phase, c.k
+				tn.evidenceRound(t, epoch, nil)
+			}
+			for _, now = range []int64{42, 42 + int64(QuietWindow), 43 + int64(CleaningDeadline)} {
+				tn.cleaned(t)
+			}
+			if got := tn.block(t).State; got != c.want || got == "Quarantined" && tn.reason(t) != "CleaningDeadline" {
+				t.Errorf("block %s, want %s", got, c.want)
+			}
+		})
+	}
+}
+
 // The quiet window starts when the node takes in the answer that holds: a
 // packet after it quarantines the block at the next round, and also after
 // a restart of the node, which asks again (design L742).
