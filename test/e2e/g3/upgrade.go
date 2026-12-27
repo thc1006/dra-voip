@@ -34,6 +34,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	resourceapi "k8s.io/api/resource/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	statedb "github.com/thc1006/dra-voip/internal/state"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
@@ -511,13 +512,13 @@ func abortedRelay(relays []v1alpha1.Relay) v1alpha1.Relay {
 }
 
 // UpgradeSchemaRefusal judges upgrade-schema-refusal of a rollback past
-// HEAD's schema, as docs/operations.md says it ends: helm rollback failed,
+// HEAD's schema, as docs/operations.md says it ends: the step's helm failed,
 // a dra-voip-node of the base exited on the state database, and no
 // slice of its node publishes a device. It judges what was read.
 func UpgradeSchemaRefusal(u Upgrade) g1.Observation {
 	var fails []string
 	if u.Failed["rollback"] == "" && u.Unread["helm-rollback-rc.txt"] == nil {
-		fails = append(fails, fmt.Sprintf("helm rollback from schema %d to a base that reads up to %d succeeded", u.Schemas[1], u.Schemas[0]))
+		fails = append(fails, fmt.Sprintf("the step back from schema %d to a base that reads up to %d succeeded", u.Schemas[1], u.Schemas[0]))
 	}
 	c := u.After["rollback"]
 	refused := 0
@@ -561,6 +562,60 @@ func besideFail(pre g1.Observation, kind string, obs []g1.Observation) g1.Observ
 	return pre
 }
 
+// kamailioReplaced reports whether step i of upgradeSteps left another
+// Kamailio Pod than there was before it. known is false when the Pods of
+// either side could not be read.
+func (u Upgrade) kamailioReplaced(i int) (replaced, known bool) {
+	before, after := u.Before, u.After[upgradeSteps[i].name]
+	if i > 0 {
+		before = u.After[upgradeSteps[i-1].name]
+	}
+	uid := func(c Cluster) types.UID {
+		for _, p := range c.Relays {
+			if p.Labels["app.kubernetes.io/name"] == "kamailio" {
+				return p.UID
+			}
+		}
+		return ""
+	}
+	b, a := uid(before), uid(after)
+	return b != "" && a != "" && b != a, bothRead(before, after, "relays")
+}
+
+// upgradeMedia judges upgrade-media-STEP of step i of upgradeSteps. A new
+// Kamailio Pod has none of the dialogs of the one before, so after a step
+// that replaced it the NG delete and Kamailio's log of the call do not
+// decide; ended says what these two checks gave.
+func upgradeMedia(u Upgrade, i int) (o g1.Observation, ended []string) {
+	step := upgradeSteps[i].name
+	call, kind := u.Calls[step], "upgrade-media-"+step
+	o = lossless(kind, call)
+	replaced, known := u.kamailioReplaced(i)
+	if known && !replaced {
+		return o, nil
+	}
+	media := call
+	media.Smoke = nil
+	for _, c := range call.Smoke {
+		switch {
+		case !named(c, "ng delete", "kamailio log"):
+			media.Smoke = append(media.Smoke, c)
+		case c.OK:
+			ended = append(ended, fmt.Sprintf("after the %s replaced Kamailio's Pod, smoke check %q of the call passed", step, c.Name))
+		default:
+			ended = append(ended, fmt.Sprintf("after the %s replaced Kamailio's Pod, %s", step, smokeFailed(c)))
+		}
+	}
+	m := lossless(kind, media)
+	if known {
+		return m, ended
+	}
+	if o.Result == "fail" && m.Result != "fail" {
+		o = g1.NewObservation(kind, nil, []string{fmt.Sprintf("not known whether the %s replaced Kamailio's Pod: %q", step, o.Reasons)})
+	}
+	return o, nil
+}
+
 // upgradeFiles are the files that each observation of the upgrade check is
 // judged from. Those of the clusters after the steps are not here: the
 // observations judge what was read of each step, and are void for the
@@ -571,6 +626,7 @@ var upgradeFiles = map[string]g1.Files{
 	"upgrade-media-upgrade":   {},
 	"upgrade-media-rollback":  {},
 	"upgrade-media-upgrade-2": {},
+	upgradeEnded:              {},
 	"upgrade-relays-kept":     {Reads: []string{"relays-before.json", "ledgers-before.json"}},
 	"upgrade-blocks-kept": {Reads: []string{"schemas.txt", "relayepochs-before.json", "resourceslices-before.json",
 		"blockquarantines-before.json", "resourceclaims-before.json"}},
@@ -580,7 +636,12 @@ var upgradeFiles = map[string]g1.Files{
 	"upgrade-schema-refusal": {Reads: []string{"digests-base.txt", "helm-rollback-rc.txt", "relays-rollback.json", "resourceslices-rollback.json"}},
 }
 
-// JudgeUpgrade judges the run of test/e2e/g3/upgrade.sh in dir.
+// upgradeEnded holds in a run in which a step replaced Kamailio's Pod, and
+// has as its reasons how the calls of those steps ended, which #5944 tests.
+const upgradeEnded = "upgrade-kamailio-replaced"
+
+// JudgeUpgrade judges the run of test/e2e/g3/upgrade.sh, or of
+// upgradelab.sh, in dir.
 func JudgeUpgrade(dir string) ([]g1.Observation, error) {
 	stopped, err := os.ReadFile(filepath.Join(dir, "stopped.txt"))
 	if err == nil {
@@ -610,13 +671,20 @@ func JudgeUpgrade(dir string) ([]g1.Observation, error) {
 	u.Unread.Note("marks.tsv", err)
 	u.Before = readStep(dir, "before", u.Unread)
 	var kept []g1.Observation
-	for _, s := range upgradeSteps {
-		call := callRun(filepath.Join(dir, "call-"+s.name, "run.json"))
-		u.Calls[s.name] = call
+	ended := g1.Observation{Kind: upgradeEnded, Result: "holds"}
+	for i, s := range upgradeSteps {
+		u.Calls[s.name] = callRun(filepath.Join(dir, "call-"+s.name, "run.json"))
 		u.Failed[s.name], err = helmFailed(dir, s.name)
 		u.Unread.Note("helm-"+s.name+"-rc.txt", err)
 		u.After[s.name] = readStep(dir, s.name, u.Unread)
-		kept = append(kept, lossless("upgrade-media-"+s.name, call))
+		media, why := upgradeMedia(u, i)
+		kept = append(kept, media)
+		for _, w := range why {
+			ended.Reasons = append(ended.Reasons, runjson.Reason("declared-limit/"+upgradeEnded+": "+w+" (#5944)"))
+		}
+	}
+	if len(ended.Reasons) > 0 {
+		kept = append(kept, ended)
 	}
 	// None of these depends on when the steps ran.
 	kept = append(kept, UpgradeRelaysKept(u), UpgradeBlocksKept(u), UpgradePodsRunning(u), UpgradeAbortedKept(u))

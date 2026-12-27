@@ -1146,3 +1146,79 @@ func TestJudgeStopped(t *testing.T) {
 		}
 	}
 }
+
+// A step that replaced Kamailio's Pod does not fail for the NG delete and
+// Kamailio's log of its call, which have an observation of their own; any
+// other step does.
+func TestJudgeUpgradeKamailioReplaced(t *testing.T) {
+	const upgrade, second = "upgrade-media-upgrade", "upgrade-media-upgrade-2"
+	ends := []runjson.SmokeCheck{{Name: "ng delete", Error: "no delete"}, {Name: "kamailio log", Error: "G2-NO-DELETE"}}
+	for _, tc := range []struct {
+		name   string
+		pods   [4]string // Kamailio's before the steps and after each
+		step   string    // whose call has smoke and lost packets
+		smoke  []runjson.SmokeCheck
+		lost   int
+		unread string
+		want   string
+		by     string // the observation that decides
+		ended  int    // the reasons of upgrade-kamailio-replaced
+	}{
+		{name: "replaced by each step", pods: [4]string{"k0", "k1", "k2", "k3"}, step: "upgrade", smoke: ends, want: "PASS", ended: 2},
+		{name: "replaced, and both checks passed", pods: [4]string{"k0", "k1", "k1", "k1"}, step: "upgrade",
+			smoke: []runjson.SmokeCheck{{Name: "ng delete", OK: true}, {Name: "kamailio log", OK: true}}, want: "PASS", ended: 2},
+		{name: "kept", pods: [4]string{"k0", "k0", "k0", "k0"}, step: "upgrade", smoke: ends, want: "FAIL", by: upgrade},
+		{name: "kept by the last step alone", pods: [4]string{"k0", "k1", "k2", "k2"}, step: "upgrade-2", smoke: ends, want: "FAIL", by: second},
+		{name: "no Kamailio, as on kind", step: "upgrade", smoke: ends[:1], want: "FAIL", by: upgrade},
+		{name: "no Kamailio after the step", pods: [4]string{"k0", "", "k1", "k1"}, step: "upgrade", smoke: ends, want: "FAIL", by: upgrade},
+		{name: "replaced, and packets lost", pods: [4]string{"k0", "k1", "k1", "k1"}, step: "upgrade", smoke: ends, lost: 3, want: "FAIL", by: upgrade, ended: 2},
+		{name: "replaced, and no tone", pods: [4]string{"k0", "k1", "k1", "k1"}, step: "upgrade", smoke: append(ends[:2:2], runjson.SmokeCheck{Name: "tone"}),
+			want: "FAIL", by: upgrade, ended: 2},
+		{name: "Pods not read", pods: [4]string{"k0", "k1", "k1", "k1"}, step: "upgrade", smoke: ends, unread: "relays-upgrade.json", want: "INVALID", by: upgrade},
+		{name: "Pods not read, and packets lost", pods: [4]string{"k0", "k1", "k1", "k1"}, step: "upgrade", smoke: ends, lost: 3, unread: "relays-upgrade.json",
+			want: "FAIL", by: upgrade},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			u := upgraded(baseImages, headImages)
+			kamailio := func(c Cluster, uid string) Cluster {
+				if uid != "" {
+					p := systemPod("kamailio", "kamailio-"+uid, "kamailio")
+					p.Namespace, p.UID = "kamailio", types.UID(uid)
+					c.Relays = append(slices.Clone(c.Relays), p)
+				}
+				return c
+			}
+			u.Before = kamailio(u.Before, tc.pods[0])
+			for i, s := range upgradeSteps {
+				u.After[s.name] = kamailio(u.After[s.name], tc.pods[i+1])
+			}
+			c := u.Calls[tc.step]
+			c.Smoke = append(c.Smoke, tc.smoke...)
+			c.Directions[0].Loss.EndToEnd.Lost = tc.lost
+			u.Calls[tc.step] = c
+			dir := writeUpgrade(t, u)
+			if tc.unread != "" {
+				writeFile(t, filepath.Join(dir, tc.unread), "")
+			}
+			obs, err := JudgeUpgrade(dir)
+			if err != nil || verdict(obs) != tc.want {
+				t.Errorf("JudgeUpgrade() = %s %+v, %v, want %s", verdict(obs), obs, err, tc.want)
+			}
+			ended := 0
+			for _, o := range obs {
+				if o.Kind == upgradeEnded {
+					ended = len(o.Reasons)
+					if o.Result != "holds" || !strings.Contains(string(o.Reasons[0]), `"ng delete"`) || !strings.HasSuffix(string(o.Reasons[0]), "(#5944)") {
+						t.Errorf("%s = %s %q", o.Kind, o.Result, o.Reasons)
+					}
+				}
+				if o.Kind == tc.by && o.Result == "holds" {
+					t.Errorf("%s holds, want it to decide", tc.by)
+				}
+			}
+			if ended != tc.ended {
+				t.Errorf("%s has %d reasons, want %d", upgradeEnded, ended, tc.ended)
+			}
+		})
+	}
+}
