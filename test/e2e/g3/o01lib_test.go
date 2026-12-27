@@ -64,3 +64,28 @@ O01_POLL=0 expect 0 "node" false`, "_", root, out)
 		}
 	}
 }
+
+// gone needs a list without the block: a kubectl that fails does not say
+// that the block left.
+func TestGone(t *testing.T) {
+	for _, tt := range []struct {
+		name, slices string
+		want         int
+	}{
+		{"the block is there", `echo '{"items": [{"spec": {"driver": "dra.voip", "devices": [{"name": "b1"}]}}]}'`, 1},
+		{"the block left", `echo '{"items": [{"spec": {"driver": "dra.voip", "devices": [{"name": "b2"}]}}]}'`, 0},
+		{"no list", "return 1", 1},
+	} {
+		cmd := exec.Command("bash", "-c", `set -o nounset -o pipefail
+root=$1 out=$2
+fail() { exit 3; }
+kubectl() { case $2 in resourceslices) `+tt.slices+` ;; *) echo '{"status": {"retiredBlocks": [{"name": "b1"}]}}' ;; esac; }
+export -f kubectl
+. "$root/test/e2e/g3/o01lib.sh"
+words=([node]=worker-a [record]=r [block]=b1)
+gone`, "_", filepath.Join("..", "..", ".."), t.TempDir())
+		if b, err := cmd.Output(); cmd.ProcessState.ExitCode() != tt.want {
+			t.Errorf("%s: gone ended with %v and %q, want status %d", tt.name, err, b, tt.want)
+		}
+	}
+}

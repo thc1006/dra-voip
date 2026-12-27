@@ -34,10 +34,11 @@ import (
 const o01Kubectl = `did() { grep -q "$1" "$LAB_STATE/calls"; }
 pod() { echo '{"metadata": {"name": "relay-w"}, "spec": {'$1'}, "status": {"conditions": [{"type": "PodScheduled", "reason": "Unschedulable"}]}}'; }
 retired() { grep -q "dra-voip-plan retire" "$LAB_STATE/calls"; }
-record='{"metadata": {"name": "rec-a"}, "spec": {"owners": [{"nodeName": "worker-a"}], "blocks": [{"name": "b1", "retired": true, "kamailioSetID": 1}]}, "status": {"retiredBlocks": [{"name": "b1"}]}}'
+record='{"metadata": {"name": "rec-a"}, "spec": {"owners": [{"nodeName": "worker-a"}], "blocks": [{"name": "b1", "retired": true, "kamailioSetID": 1}, {"name": "b3", "kamailioSetID": 2}]}, "status": {"retiredBlocks": [{"name": "b1"}]}}'
 case "$*" in
 *resourceslices*--watch*) echo '{"type": "ADDED", "object": {"spec": {"devices": [{"name": "b1"}]}}}'
   until retired; do sleep 0.1; done
+  sleep 1 # later than the list
   echo '{"type": "MODIFIED", "object": {"spec": {"devices": []}}}'; exec sleep 60 ;;
 *"create -f -"*) cat >/dev/null ;;
 *--watch*) echo '{"type": "ADDED", "object": '"$(pod)"'}'
@@ -45,7 +46,8 @@ case "$*" in
   echo '{"type": "MODIFIED", "object": '"$(pod '"nodeName": "worker-a"')"'}'; exec sleep 60 ;;
 *"pod relay-w -o json") if did "kubectl uncordon\|add-block"; then pod '"nodeName": "worker-a"'; else pod; fi ;;
 *"-o jsonpath={.status.resourceClaimStatuses"*) echo claim ;;
-*"resourceclaim -o json claim") echo '{"metadata": {"uid": "u1"}, "status": {"allocation": {"devices": {"results": [{"device": "b1"}]}}}}' ;;
+*"resourceclaim -o json claim") b=b1; if did "add-block"; then b=b3; fi
+  echo '{"metadata": {"uid": "u1"}, "status": {"allocation": {"devices": {"results": [{"device": "'$b'"}]}}}}' ;;
 *"get setauthorities -o json") echo '{"items": [{"spec": {"claimUID": "u1", "candidate": true, "revision": 1}, "status": {"revision": 1, "readBack": "Matched"}}, {"spec": {"setID": 1, "disabled": true}}]}' ;;
 *"logs -n voip-ns1 relay-1"*) [ ! -e "$LAB_STATE/answered" ] || yes "Confirmed peer address" | head -4 ;;
 *"get endpointownerships -o json") echo '{"items": ['"$record"']}' ;;
@@ -123,9 +125,7 @@ func TestO01LabDriver(t *testing.T) {
 				t.Errorf("o01lab.sh rebooted worker-a in %s", variant)
 			}
 			want = append(want, "delete relaydrain rd-1", "kubectl uncordon worker-a", "-duration 20s\n")
-			observations := 7
 			if variant == "retire" {
-				observations = 6
 				want = []string{"dra-voip-plan drain -relay voip-ns1/relay-1", "dra-voip-plan force-stop -relay voip-ns1/relay-1", "delete pod -n voip-ns1 relay-1",
 					"dra-voip-plan retire -record rec-a -block b1 -witness-source kamailio", "dra-voip-plan retire -record rec-a -block b1 -witness-source kamailio",
 					"m04 plan", "dra-voip-plan add-block -plan " + out + "/plan.json -record rec-a -witness-source kamailio", "nftrules -node worker-a", "sudo nft -f -", "-duration 20s\n"}
@@ -134,8 +134,8 @@ func TestO01LabDriver(t *testing.T) {
 				t.Errorf("o01lab.sh's steps are not in the order %q:\n%s", want, b)
 			}
 			obs, err := g3.O01(out)
-			if err != nil || len(obs) != observations {
-				t.Fatalf("O01() = %+v, %v; want %d observations", obs, err, observations)
+			if err != nil || len(obs) != 7 {
+				t.Fatalf("O01() = %+v, %v; want 7 observations", obs, err)
 			}
 			for _, o := range obs {
 				if o.Result != "holds" {
