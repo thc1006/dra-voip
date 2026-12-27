@@ -18,8 +18,11 @@ package labctl
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -90,6 +93,82 @@ func TestReadImages(t *testing.T) {
 				t.Errorf("read %+v", refs)
 			}
 		})
+	}
+}
+
+// hack/lab/images.sh writes archives and an images.json that ReadImages
+// takes. It refuses changes in the work tree, and leaves no images.json when
+// an image is not saved.
+func TestImagesScript(t *testing.T) {
+	script, err := os.ReadFile(filepath.Join("..", "..", "..", "hack", "lab", "images.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, bin := t.TempDir(), t.TempDir()
+	for p, text := range map[string]string{
+		filepath.Join(root, "hack", "lab", "images.sh"): string(script),
+		filepath.Join(root, ".gitignore"):               "_output/\n",
+		filepath.Join(root, "hack", "build-images.sh"): `#!/bin/sh
+[ "$CONTAINER_RUNTIME" = podman ] || exit 1
+mkdir -p "$(dirname "$0")/../_output/images"
+for n; do echo "{\"image\": \"localhost/dra-voip/$n:v1\"}" >"$(dirname "$0")/../_output/images/$n.json"; done
+`,
+		filepath.Join(bin, "podman"): `#!/bin/sh
+case "$*" in
+"save --format docker-archive -o "*"/$UNSAVED.tar "*) exit 125 ;;
+"save --format docker-archive -o "*) printf 'archive %s' "$(basename "$5")" >"$5" ;;
+"image inspect --format {{.Id}} localhost/dra-voip/rtpengine:v1") echo ` + strings.TrimPrefix(rtpengineID, "sha256:") + ` ;;
+"image inspect --format {{.Id}} localhost/dra-voip/pjsua:v1") echo ` + strings.TrimPrefix(pjsuaID, "sha256:") + ` ;;
+*) exit 1 ;;
+esac
+`,
+	} {
+		if err := errors.Join(os.MkdirAll(filepath.Dir(p), 0o755), os.WriteFile(p, []byte(text), 0o755)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, args := range [][]string{{"init", "-q", "--object-format=sha256"}, {"add", "-A"}, {"commit", "-q", "-m", "t"}} {
+		cmd := exec.Command("git", append([]string{"-C", root, "-c", "user.name=t", "-c", "user.email=t@t"}, args...)...)
+		if b, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %q: %v\n%s", args, err, b)
+		}
+	}
+	run := func(out, unsaved string) ([]byte, error) {
+		cmd := exec.Command(filepath.Join(root, "hack", "lab", "images.sh"), out)
+		cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "UNSAVED="+unsaved, "CONTAINER_RUNTIME=docker")
+		return cmd.CombinedOutput()
+	}
+	out := filepath.Join(t.TempDir(), "images")
+	if b, err := run(out, "none"); err != nil {
+		t.Fatalf("images.sh: %v\n%s", err, b)
+	}
+	got, err := ReadImages(filepath.Join(out, "images.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []lab.ImageRef{
+		{Name: "rtpengine", Ref: "localhost/dra-voip/rtpengine:v1", Kind: "archive", ConfigDigest: rtpengineID,
+			Archive: "rtpengine.tar", ArchiveSHA256: sha256Hex("archive rtpengine.tar"), Target: lab.RoleWorker},
+		{Name: "pjsua", Ref: "localhost/dra-voip/pjsua:v1", Kind: "archive", ConfigDigest: pjsuaID,
+			Archive: "pjsua.tar", ArchiveSHA256: sha256Hex("archive pjsua.tar"), Target: lab.RoleUA},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("images.sh wrote %+v, want %+v", got, want)
+	}
+	for _, unsaved := range []string{"rtpengine", "pjsua"} {
+		out := filepath.Join(t.TempDir(), "images")
+		if b, err := run(out, unsaved); err == nil {
+			t.Errorf("images.sh passed without %s.tar:\n%s", unsaved, b)
+		}
+		if _, err := os.Stat(filepath.Join(out, "images.json")); !os.IsNotExist(err) {
+			t.Errorf("without %s.tar images.json: %v, want none", unsaved, err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(root, "new"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := run(filepath.Join(t.TempDir(), "images"), "none"); err == nil || !strings.Contains(string(b), "has changes") {
+		t.Errorf("images.sh in a tree with changes: %v\n%s", err, b)
 	}
 }
 
