@@ -72,6 +72,17 @@ voip-controller creates no relays, and relay.protocol stays empty.
 {{- $ns -}}
 {{- end -}}
 
+{{/* "true" with node.handover, "" without. */}}
+{{- define "dra-voip.handover" -}}
+{{- $v := .Values.node.handover | default false -}}
+{{- if not (kindIs "bool" $v) -}}
+{{- fail (printf "node.handover must be true or false, not %q" (toString $v)) -}}
+{{- end -}}
+{{- if $v -}}
+true
+{{- end -}}
+{{- end -}}
+
 {{/* A metrics port, "" for none: include "dra-voip.metricsPort" (list $ "node"). */}}
 {{- define "dra-voip.metricsPort" -}}
 {{- $name := index . 1 -}}

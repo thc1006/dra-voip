@@ -880,6 +880,23 @@ first. `<chart>` is the chart's directory in the new release's source tree.
    Pull the new node image on every node first, for example with `crictl pull <image>`.
    *Not yet run from this guide.*
 
+   With `node.handover=true`, `node.updateStrategy.maxSurge=1` and
+   `node.updateStrategy.maxUnavailable=0` the new Pod starts beside the old one and asks it
+   to yield the node. The old Pod then stands by, still Ready, and is deleted once the new
+   one is ready. If the new one fails first, or is not ready within 5 minutes, the old one
+   takes the node back, and the rollout stops at that node. So a Ready Pod there serves its
+   node or stands by for it. A Pod that took the node back and does not serve it within 5
+   minutes is not Ready. The log of the Pod that stands by ends with `waiting for the lock`
+   and `standby=true`, and the `Dra-Voip-Pod` header of `/readyz` names the one that serves.
+   The old Pod yields to each new Pod only once. After a new Pod failed, also for a cause
+   that is gone since, delete it, and the next one asks again. When the new release has
+   changed the schema of `state.db`, the old one may not start again, and that node has no
+   plugin until a release that reads it runs there. A Pod without `node.handover` never
+   yields, and the rollout then waits at the first node. So set `node.handover=true` in one
+   upgrade with `maxSurge` 0, and
+   `maxSurge` 1 in a later one. Set `maxSurge` back to 0 before a downgrade to a release
+   without `node.handover`. It needs `node.metricsPort` 0. *Not yet run from this guide.*
+
    Outside the relay namespaces the chart's policies refuse a new Pod on the host network
    whose spec sets user 10001, the relays' user, for a container. Pods that already run
    stay, but their workload gets no new ones. This lists them; put the namespaces of

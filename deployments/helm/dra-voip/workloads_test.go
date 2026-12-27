@@ -22,6 +22,7 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -33,6 +34,51 @@ import (
 	"github.com/thc1006/dra-voip/internal/hostcheck"
 	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
+
+// With node.handover dra-voip-node knows its Pod, keeps its record in a
+// volume of the Pod and is probed by the Pod's name. A later change of
+// maxSurge leaves the Pods alone.
+func TestDaemonSetHandover(t *testing.T) {
+	const dir = "/run/dra-voip-pod"
+	var before corev1.PodTemplateSpec // with node.handover and maxSurge 0
+	for _, c := range []struct {
+		on                 bool
+		surge, unavailable string
+	}{{false, "0", "1"}, {true, "0", "1"}, {true, "1", "0"}, {true, "10%", "0"}} {
+		on, surge := c.on, c.surge
+		args := []string{"--set", "witness.source=none", "--set", "node.handover=" + strconv.FormatBool(on),
+			"--set", "node.updateStrategy.maxSurge=" + surge, "--set", "node.updateStrategy.maxUnavailable=" + c.unavailable}
+		var ds appsv1.DaemonSet
+		get(t, mustRender(t, args...), "DaemonSet", "dra-voip-node", &ds)
+		if r := ds.Spec.UpdateStrategy.RollingUpdate; r == nil || r.MaxSurge == nil || *r.MaxSurge != intstr.Parse(surge) {
+			t.Errorf("handover %v, maxSurge %s: rolling update %+v", on, surge, r)
+		}
+		if on && surge == "0" {
+			before = ds.Spec.Template
+		} else if on && !reflect.DeepEqual(ds.Spec.Template, before) {
+			t.Errorf("maxSurge %s changes the Pod template", surge)
+		}
+		p := ds.Spec.Template.Spec
+		c := p.Containers[0]
+		if got := slices.Contains(c.Args, "--handover-dir="+dir); got != on {
+			t.Errorf("handover %v, maxSurge %s: args %q", on, surge, c.Args)
+		}
+		if got := slices.ContainsFunc(c.Env, func(e corev1.EnvVar) bool {
+			return e.Name == "POD_UID" && e.ValueFrom.FieldRef.FieldPath == "metadata.uid"
+		}); got != on {
+			t.Errorf("handover %v, maxSurge %s: env %+v", on, surge, c.Env)
+		}
+		probe := c.ReadinessProbe
+		if on && (probe.Exec == nil || !slices.Equal(probe.Exec.Command, []string{"/usr/local/bin/dra-voip-node", "probe", "--handover-dir=" + dir})) || !on && probe.HTTPGet == nil {
+			t.Errorf("handover %v, maxSurge %s: readiness probe %+v", on, surge, probe)
+		}
+		mounted := slices.ContainsFunc(c.VolumeMounts, func(m corev1.VolumeMount) bool { return m.Name == "handover" && m.MountPath == dir })
+		volume := slices.ContainsFunc(p.Volumes, func(v corev1.Volume) bool { return v.Name == "handover" && v.EmptyDir != nil })
+		if mounted != on || volume != on {
+			t.Errorf("handover %v, maxSurge %s: handover mounted %v, an emptyDir %v; want %v", on, surge, mounted, volume, on)
+		}
+	}
+}
 
 func TestDaemonSet(t *testing.T) {
 	var ds appsv1.DaemonSet

@@ -12,19 +12,25 @@ spec:
       app.kubernetes.io/name: dra-voip-node
   # A new Pod that exits within 15 s of becoming ready stops the rollout.
   minReadySeconds: 15
-  # The old Pod stops before the new one starts.
+  # With maxSurge 0 the old Pod stops before the new one starts; above 0 it
+  # stops once the new one has its lock and is ready.
   updateStrategy:
     type: RollingUpdate
     rollingUpdate:
       {{- with .Values.node.updateStrategy }}
-      {{- if not (has (toString (.maxSurge | default 0)) (list "0" "0%")) }}
-      {{- fail (printf "node.updateStrategy.maxSurge must be 0, not %q: dra-voip-node has no lock handover; set node.updateStrategy.maxSurge=0 and node.updateStrategy.maxUnavailable=1" (toString .maxSurge)) }}
-      {{- end }}
-      {{- /* As a release that ran the handover leaves it with --reuse-values. */}}
-      {{- if has (toString .maxUnavailable) (list "0" "0%") }}
+      {{- $none := list "0" "0%" }}
+      {{- $surge := .maxSurge | default 0 }}
+      {{- if has (toString $surge) $none }}
+      {{- if has (toString .maxUnavailable) $none }}
       {{- fail "node.updateStrategy.maxUnavailable must be above 0 with maxSurge 0: set node.updateStrategy.maxSurge=0 and node.updateStrategy.maxUnavailable=1" }}
       {{- end }}
-      maxSurge: 0
+      {{- $surge = 0 }}
+      {{- else if not (include "dra-voip.handover" $) }}
+      {{- fail (printf "node.updateStrategy.maxSurge must be 0, not %q, without node.handover" (toString $surge)) }}
+      {{- else if not (has (toString .maxUnavailable) $none) }}
+      {{- fail (printf "node.updateStrategy.maxUnavailable must be 0 with maxSurge %s" (toString $surge)) }}
+      {{- end }}
+      maxSurge: {{ $surge }}
       maxUnavailable: {{ .maxUnavailable }}
       {{- end }}
   template:
@@ -58,11 +64,23 @@ spec:
             {{- with include "dra-voip.metricsPort" (list . "node") }}
             - --metrics-address=$(HOST_IP):{{ . }}
             {{- end }}
+            {{- if include "dra-voip.handover" . }}
+            {{- if include "dra-voip.metricsPort" (list . "node") }}
+            {{- fail "node.metricsPort must be 0 with node.handover: two Pods of a node cannot both listen on it" }}
+            {{- end }}
+            - --handover-dir=/run/dra-voip-pod
+            {{- end }}
           env:
             - name: NODE_NAME
               valueFrom:
                 fieldRef:
                   fieldPath: spec.nodeName
+            {{- if include "dra-voip.handover" . }}
+            - name: POD_UID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.uid
+            {{- end }}
             {{- if include "dra-voip.metricsPort" (list . "node") }}
             - name: HOST_IP
               valueFrom:
@@ -92,10 +110,17 @@ spec:
           # No liveness or startup probe: a restart would cut a long start-up
           # check short or kill the node's authority during a partition.
           readinessProbe:
+            {{- if include "dra-voip.handover" . }}
+            # Two Pods share /readyz in a handover; it passes for this one's,
+            # and for a Pod that stands by after a yield.
+            exec:
+              command: [/usr/local/bin/dra-voip-node, probe, --handover-dir=/run/dra-voip-pod]
+            {{- else }}
             httpGet:
               host: 127.0.0.1
               port: 9440
               path: /readyz
+            {{- end }}
             periodSeconds: 5
             timeoutSeconds: 2
             failureThreshold: 3
@@ -110,6 +135,10 @@ spec:
               mountPath: /var/lib/kubelet/plugins/dra.voip
             - name: registry
               mountPath: /var/lib/kubelet/plugins_registry
+            {{- if include "dra-voip.handover" . }}
+            - name: handover
+              mountPath: /run/dra-voip-pod
+            {{- end }}
       volumes:
         - name: state
           hostPath:
@@ -131,3 +160,7 @@ spec:
           hostPath:
             path: /var/lib/kubelet/plugins_registry
             type: Directory
+        {{- if include "dra-voip.handover" . }}
+        - name: handover
+          emptyDir: {}
+        {{- end }}
