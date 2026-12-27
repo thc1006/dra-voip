@@ -18,6 +18,7 @@ package sip
 
 import (
 	"errors"
+	"fmt"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -25,6 +26,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/thc1006/dra-voip/test/media/capture"
 )
 
 // ua-a's rtp-out.tsv and ua-b's rtp-in.tsv of six packets whose sequence
@@ -82,6 +85,117 @@ func TestReadCut(t *testing.T) {
 		}
 		if want := len(lines) - 2; n != want || err == nil || !strings.Contains(err.Error(), "line 2: ") || !strings.Contains(err.Error(), "is cut short") {
 			t.Errorf("%s: read %d lines, error %v; want %d, and lines 2 and %d named", name, n, err, want, len(lines))
+		}
+	}
+}
+
+// TestLogGaps has packets of a kind run of M13 to ua-a: ua-b sent none for
+// 220 ms, and ua-a then read the next one 84 ms late.
+func TestLogGaps(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("testdata", "media", "late-read.tsv"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dst := netip.MustParseAddrPort("10.89.0.221:4000")
+	var in []Packet
+	var bridge []capture.UDP
+	for l := range strings.Lines(string(b)) {
+		var at, read string
+		var p Packet
+		if _, err := fmt.Sscan(l, &at, &read, &p.SSRC, &p.Seq, &p.TS); err != nil {
+			t.Fatal(err)
+		}
+		sent, err := time.Parse(time.RFC3339Nano, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.At, err = time.Parse(time.RFC3339Nano, read); err != nil {
+			t.Fatal(err)
+		}
+		in = append(in, p)
+		bridge = append(bridge, capture.UDP{At: sent, Dst: dst, Payload: rtpHeader(p)})
+	}
+	first := slices.IndexFunc(in, func(p Packet) bool { return p.Seq == 35827 })
+	// waited has the relay send the packets after the stall d after those before.
+	waited := func(d time.Duration) []capture.UDP {
+		c := slices.Clone(bridge)
+		late := c[first-1].At.Add(d).Sub(c[first].At)
+		for i := first; i < len(c); i++ {
+			c[i].At = c[i].At.Add(late)
+		}
+		return c
+	}
+	// stopped has the relay stop for 320 ms after the packet read late. That
+	// is under 300 ms in the UA's log, which has the packet 84 ms late.
+	stopped, inStopped := slices.Clone(bridge), slices.Clone(in)
+	for i := first + 1; i < len(in); i++ {
+		stopped[i].At = bridge[i].At.Add(320 * time.Millisecond)
+		inStopped[i].At = stopped[i].At.Add(100 * time.Microsecond)
+	}
+	// resent has the relay send the packets of order, the last of them 400 ms
+	// after the one before, between those before the first and the later ones.
+	resent := func(order ...int) (in2 []Packet, sent2 []capture.UDP) {
+		at := bridge[order[0]].At
+		add := func(i int, at time.Time) {
+			p, u := in[i], bridge[i]
+			p.At, u.At = at.Add(100*time.Microsecond), at
+			in2, sent2 = append(in2, p), append(sent2, u)
+		}
+		for i := range order[0] {
+			add(i, bridge[i].At)
+		}
+		for k, i := range order {
+			if k == len(order)-1 {
+				at = at.Add(400 * time.Millisecond)
+			}
+			add(i, at)
+			at = at.Add(time.Millisecond)
+		}
+		for i := first; i < len(in); i++ {
+			add(i, at.Add(bridge[i].At.Sub(bridge[first].At)))
+		}
+		return in2, sent2
+	}
+	inLast, sentLast := resent(first-1, first-1)
+	inTwo, sentTwo := resent(first-2, first-1, first-2, first-1)
+	prompt := slices.Clone(in)
+	for i := range prompt {
+		prompt[i].At = bridge[i].At
+	}
+	without := func(i int) []capture.UDP { return slices.Delete(slices.Clone(bridge), i, i+1) }
+	extra := in[first]
+	extra.Seq--
+	extra.TS++
+	const gap = "no packet for 303.955431ms from 10:24:19.270"
+	for _, c := range []struct {
+		name        string
+		in          []Packet
+		bridge      []capture.UDP
+		lost        string
+		dst         netip.AddrPort
+		fails, void string
+	}{
+		{"read late", in, bridge, "", dst, "", gap + ", but at most 219.855ms without one in the bridge capture, 84.100431ms less: the UA read them late"},
+		{"300 ms in the capture too", in, waited(MaxGap), "", dst, "", gap + ", but at most 300ms without one in the bridge capture, 3.955431ms less: the UA read them late"},
+		{"more than 300 ms in the capture too", in, waited(MaxGap + time.Microsecond), "", dst, gap, ""},
+		{"304 ms in the capture too", in, waited(304 * time.Millisecond), "", dst, gap, ""},
+		{"the relay stops after the late packet", inStopped, stopped, "", dst, gap + ", and in the bridge capture no packet for 320.037ms from 10:24:19.490", ""},
+		{"the relay stops, then sends the last packet again", inLast, sentLast, "", dst, "no packet for 401ms from 10:24:19.271", ""},
+		{"the relay stops, then sends one of two resent packets", inTwo, sentTwo, "", dst, "no packet for 401ms from 10:24:19.258", ""},
+		{"a capture that lost a frame", in, bridge, "dropped", dst, gap, ""},
+		{"a packet that the UA did not log", in, slices.Insert(slices.Clone(bridge), first, capture.UDP{At: bridge[first].At, Dst: dst, Payload: rtpHeader(extra)}), "", dst,
+			gap + ", and packets of the bridge capture there that its log lacks: 1", ""},
+		{"no packet before the gap captured", in, without(first - 1), "", dst, gap, ""},
+		{"no packet after the gap captured", in, without(first), "", dst, gap, ""},
+		{"none logged before the gap", in[first:], bridge, "", dst, "no packet for 663.791433ms from 10:24:18.911", ""},
+		{"none logged after the gap", in[:first], bridge, "", dst, "no packet for 719.595757ms from 10:24:19.270", ""},
+		{"no capture", in, nil, "", dst, gap, ""},
+		{"packets to another UA", in, bridge, "", netip.MustParseAddrPort("10.89.0.222:4000"), gap, ""},
+		{"no gap", prompt, bridge, "lost", dst, "", ""},
+	} {
+		fails, voids := LogGaps(c.in, c.bridge, c.lost, c.dst, in[0].At, in[len(in)-1].At)
+		if got, void := strings.Join(fails, "; "), strings.Join(voids, "; "); got != c.fails || void != c.void {
+			t.Errorf("%s: got %q, void %q; want %q, void %q", c.name, got, void, c.fails, c.void)
 		}
 	}
 }

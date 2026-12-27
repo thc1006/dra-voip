@@ -314,8 +314,14 @@ func (r Run) media(c call, from, to time.Time) (fails, voids, notes []string) {
 			voids, outCut = append(voids, key+": "+outFile+" "+why), true
 		}
 		// A gap before the end of a cut log is one.
-		if err := ArrivalGap(h.In, from, end); err != nil && end.After(from) && r.Unread[inFile] == "" {
-			fails = append(fails, key+": "+err.Error())
+		if end.After(from) && r.Unread[inFile] == "" {
+			gapFails, gapVoids := LogGaps(h.In, r.Bridge, lost, d.down, from, end)
+			for _, why := range gapFails {
+				fails = append(fails, key+": "+why)
+			}
+			for _, why := range gapVoids {
+				voids = append(voids, key+": "+why)
+			}
 		}
 		ms, ok := r.Batch.DDirMs[key]
 		bound := time.Duration(ms * float64(time.Millisecond))
