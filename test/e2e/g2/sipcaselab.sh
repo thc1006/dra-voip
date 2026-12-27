@@ -16,15 +16,17 @@
 
 # Usage: SIPCASE_VARIANT=VARIANT LAB_STATE=DIR STAGE=DIR KUBECONFIG=FILE test/e2e/g2/sipcaselab.sh OUT_DIR
 #
-# One variant of the G2 cases M08, M13 and NG13 on the lab, as sipcase.sh runs
+# One variant of the G2 cases M08, M13, M14 and NG13 on the lab, as sipcase.sh runs
 # it on kind, after hack/lab/g3.sh installed the G2 path without relays.
 # The G3 runner starts it and holds the lab lock. The driver starts
 # relay-1 alone, on worker-a, since the approved oracle bounds the transit
 # of ua-a's call only there. sipcase lab places the variant's scripted UAs
 # on the UA VMs, labcap captures the media bridge, and the queries go out
 # from cp. M08's calls beside ua-a's run in calls/NAME, and tcpdump on
-# worker-a records the gate's connection to RTPengine for that case. OUT_DIR
-# gets what the runner's judges read.
+# worker-a records the gate's connection to RTPengine for that case. For M14
+# one call runs there, and tcpdump records the gate's NG too; in retransmit
+# and cancel-in-offer the gate, whose test build the runner installs then,
+# holds the call's offer. OUT_DIR gets what the runner's judges read.
 # In a formal run, or a check with SIPCASE_NETEM=1, labcap puts the formal
 # runs' netem on the RTP ports of ua-a and ua-b for the whole call.
 # The driver fails at once if relay-1, the start of the captures or the
@@ -43,7 +45,7 @@ source "$here/workerdrv.sh"
 [[ ! -e $out/scripts ]] || fail "$out holds an earlier run"
 # siplib.sh and workerdrv.sh read these.
 # shellcheck disable=SC2034
-root=$(cd "$here/../../.." && pwd) bin=$STAGE/bin steps=$out/live/ua-a/steps.jsonl ng=$out/capture/bridge.pcap
+root=$(cd "$here/../../.." && pwd) bin=$STAGE/bin steps=$out/live/ua-a/steps.jsonl beside_steps=live/ua-c/steps.jsonl ng=$out/capture/bridge.pcap
 relays=("voip-ns1 relay-1")
 
 node_cat() { node_sh "$1" "cat $2"; }
@@ -95,6 +97,7 @@ keep_objects endpointownerships
 relay_block
 [[ $kase == ng13 ]] || node_put cp "$bin/ngquery" /tmp/ngquery
 sip_scripts
+[[ -z $held ]] || arm
 
 # The judges allow for the clocks of the UAs' and the relay's VMs as far as
 # these find them apart. They must not hold the lab lock, the runner's fd 3,
@@ -107,13 +110,18 @@ for vm in worker-a ua-1 ua-2; do
 done
 
 captures=()
-if [[ $kase == m08 ]]; then
+if [[ $kase == m08 || $kase == m14 ]]; then
   # shellcheck disable=SC2034 # capture's
   worker=$(jq -r .node "$out/relay.json")
   backend=$(kc get resourceslices -o json | jq -r --arg b "$(jq -r .block.name "$out/relay.json")" \
     'first(.items[].spec.devices[] | select(.name == $b)) | .attributes.relayBackendPort.int')
   capture capture/backend.pcap lo -w - tcp port "$backend"
   captures+=(capture/backend.pcap)
+  if [[ $kase == m14 ]]; then
+    filter=$(gate_filter)
+    capture capture/gate.pcap any -w - "$filter"
+    captures+=(capture/gate.pcap)
+  fi
 fi
 
 step "the call"
