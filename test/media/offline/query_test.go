@@ -27,7 +27,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/thc1006/dra-voip/test/media/analysis"
+	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/judge"
+	"github.com/thc1006/dra-voip/test/media/oracle"
 	"github.com/thc1006/dra-voip/test/media/rtp"
 )
 
@@ -201,5 +204,55 @@ func TestQueriedNoMedia(t *testing.T) {
 	}
 	if js := queried(dir, []judge.Direction{c}, legs, nil, "bridge", false); js != nil {
 		t.Errorf("not needed: %+v, want none", js)
+	}
+}
+
+// TestAnalyzeRelayErrors keeps the errors a call's relay counted, and none
+// where the reply has no count or the relay is not known.
+func TestAnalyzeRelayErrors(t *testing.T) {
+	p, _, err := oracle.Load("../oracle/testdata/oracle-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := openCall(t, p, "ua-a", "")
+	in.Oracle = p
+	const counted = "d6:totalsd3:RTPd7:packetsi9e6:errorsi50ee4:RTCPd7:packetsi4e6:errorsi3eeee"
+	for _, tc := range []struct {
+		name, reply string
+		noPick      []string
+		want        bool
+	}{
+		{"counted", counted, nil, true},
+		{"no reply", "", nil, false},
+		{"cut", counted[:len(counted)-1], nil, false},
+		{"data after it", counted + "x", nil, false},
+		{"no totals", reply, nil, false},
+		{"no count of RTP", strings.Replace(counted, "6:errorsi50e", "", 1), nil, false},
+		{"no count of RTCP", strings.Replace(counted, "6:errorsi3e", "", 1), nil, false},
+		{"another relay may have it", counted, []string{"ua-a"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			file := filepath.Join(in.Dir, g0a.QueryFile("ua-a"))
+			if err := errors.Join(os.MkdirAll(filepath.Dir(file), 0o755), os.RemoveAll(file)); err != nil {
+				t.Fatal(err)
+			}
+			if tc.reply != "" {
+				if err := os.WriteFile(file, []byte(tc.reply), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			in.NoPick = tc.noPick
+			res, err := Analyze(in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var want []analysis.RelayErrors
+			if tc.want {
+				want = []analysis.RelayErrors{{CallID: res.Analysis.Directions[0].Direction.CallID, Relay: "relay-1", RTP: 50, RTCP: 3}}
+			}
+			if got := res.Analysis.RelayErrors; !slices.Equal(got, want) {
+				t.Errorf("%+v, want %+v", got, want)
+			}
+		})
 	}
 }

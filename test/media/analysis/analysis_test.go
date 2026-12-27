@@ -50,6 +50,7 @@ func sample() analysis.Analysis {
 			Reasons: []string{judge.AcceptanceDDir.Reason("1 packet late")}, Evidence: []string{"capture/bridge.pcap"},
 			EvidenceFrom: at, EvidenceTo: at.Add(time.Second), Notes: []string{"n"},
 			Parse: []judge.Parse{{Path: "capture/bridge.pcap", UnparsedSIP: 1}}}},
+		RelayErrors: []analysis.RelayErrors{{CallID: "c1", Relay: "relay-1", RTP: 50, RTCP: 3}},
 	}
 }
 
