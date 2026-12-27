@@ -244,15 +244,6 @@ func nodeLog(dir, name string) (log []byte, record []events.Event, err error) {
 	return log, record, err
 }
 
-// availableAgain returns the events of record that made one of blocks
-// Available.
-func availableAgain(record []events.Event, blocks []string) []events.Event {
-	return slices.DeleteFunc(slices.Clone(record), func(e events.Event) bool {
-		var d struct{ Block, To string }
-		return e.Kind != "block-state" || json.Unmarshal(e.Data, &d) != nil || d.To != "Available" || !slices.Contains(blocks, d.Block)
-	})
-}
-
 // beforeRevert returns the boot ID from before the revert of a disk run in
 // dir. err says why the events from before the revert cannot be told.
 func beforeRevert(dir string) (string, error) {
@@ -390,26 +381,49 @@ func maybeRan(r *g1.Recovery, pods []corev1.Pod, revert, end time.Time) string {
 // (r.Record) are read after the wait and have to agree with what it saw.
 // After a disk revert kubelet may give the log of a container from before
 // the snapshot, so the events and starts before the revert are left out.
+// When the time of the revert is not known, only the events of the new boot
+// are kept.
 func d14Return(dir, variant string, log []byte, r *g1.Recovery) error {
 	var pods corev1.PodList
 	if err := readJSON(filepath.Join(dir, "node-pods.json"), &pods); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
+	ret, err := readReturn(dir, r.Node, len(pods.Items) > 0)
+	if err != nil {
+		return err
+	}
 	var m map[string]time.Time
-	var err error
+	again := -1
 	if variant == "disk" {
 		if m, err = marks(filepath.Join(dir, "marks.tsv")); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
+		revert, boot := m["revert"], ""
+		if ret != nil {
+			b, err := os.ReadFile(filepath.Join(dir, "boot-before.txt"))
+			if err != nil {
+				return err
+			}
+			before, whole := strings.CutSuffix(string(b), "\n")
+			again = slices.IndexFunc(ret.Nodes, func(n corev1.Node) bool { return n.Status.NodeInfo.BootID != before && isReady(n) })
+			if whole && again >= 0 {
+				boot = ret.Nodes[again].Status.NodeInfo.BootID
+			}
+		}
+		old := func(e events.Event) bool { return time.Unix(0, e.Realtime).Before(revert) }
+		if revert.IsZero() {
+			r.Unread = "marks.tsv does not have the time of the revert"
+			// A boot that is not boot-before.txt's may be from before the snapshot.
+			old = func(e events.Event) bool { return boot == "" || e.BootID != boot }
+		}
 		n := len(r.Record)
-		r.Record = slices.DeleteFunc(r.Record, func(e events.Event) bool { return time.Unix(0, e.Realtime).Before(m["revert"]) })
+		r.Record = slices.DeleteFunc(r.Record, old)
 		if len(r.Record) < n {
-			log = nil // of a container from before the snapshot
+			log = nil // may be of a container from before the snapshot
 		}
 	}
-	ret, err := readReturn(dir, r.Node, len(pods.Items) > 0)
-	if err != nil || ret == nil {
-		return err
+	if ret == nil {
+		return nil
 	}
 	r.Return = ret
 	if variant != "disk" {
@@ -426,17 +440,11 @@ func d14Return(dir, variant string, log []byte, r *g1.Recovery) error {
 			ret.Lacks = append(ret.Lacks, why)
 		}
 	}
-	b, err := os.ReadFile(filepath.Join(dir, "boot-before.txt"))
-	if err != nil {
-		return err
-	}
-	before := strings.TrimSpace(string(b))
-	i := slices.IndexFunc(ret.Nodes, func(n corev1.Node) bool { return n.Status.NodeInfo.BootID != before && isReady(n) })
-	if i < 0 {
+	if again < 0 {
 		ret.Lacks = append(ret.Lacks, "the Node was not Ready in a boot after the revert")
 		return nil
 	}
-	ret.Nodes = ret.Nodes[i:]
+	ret.Nodes = ret.Nodes[again:]
 	ready, end := m["node-ready"], m["wait-end"]
 	if m["revert"].IsZero() || ready.IsZero() || end.IsZero() {
 		ret.Lacks = append(ret.Lacks, "when the revert began, the Node was Ready again or the wait ended was not marked")
@@ -540,10 +548,8 @@ func d14State(dir, variant string) ([]g1.Observation, error) {
 			r.Return.Lacks = append(r.Return.Lacks, "whether it registered is not known: "+logErr.Error())
 		}
 	}
-	record := r.Record
 	if logErr != nil {
-		// The quarantine may be in what was not read. A release that was read stays one.
-		r.Record = availableAgain(record, r.Blocks)
+		r.Unread = logErr.Error()
 	}
 	if r.Slices, err = g1.Watched[resourceapi.ResourceSlice](filepath.Join(dir, "slices-watch.json")); err != nil {
 		return nil, err
@@ -553,7 +559,7 @@ func d14State(dir, variant string) ([]g1.Observation, error) {
 	r.Killed, r.Relay = g1.Killed(relay)
 	stale := StaleReason(node, r.Blocks, before.Items, quarantines.Items)
 	if !memory {
-		boot := ""
+		record, boot := r.Record, ""
 		var unknown error
 		if variant == "disk" {
 			if boot, unknown = beforeRevert(dir); unknown != nil {
@@ -569,7 +575,7 @@ func d14State(dir, variant string) ([]g1.Observation, error) {
 		return append(append(obs, rows...), stale, grant), nil
 	}
 	m := Reverted{Variant: variant, Point: point, Generations: [2]int64{copied.Status.Generation, granted.Status.Generation},
-		Record: record, RecordErr: logErr}
+		Record: r.Record, RecordErr: logErr}
 	if err := reverted(dir, &m); err != nil {
 		return nil, err
 	}

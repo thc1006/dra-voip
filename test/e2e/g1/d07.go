@@ -48,13 +48,14 @@ import (
 // when it started again in a run whose Return has no times. Untainted is
 // relay-1's block, if it was not published with its taint 15 s after
 // relay-1 was Ready, and Served whether a dra-voip-node had started there
-// by then.
+// by then. Unread says why Record may lack events, if it may.
 type Recovery struct {
 	Node, Setup    string
 	Blocks         []string
 	Slices         []resourceapi.ResourceSlice
 	Whole          bool
 	Record         []events.Event
+	Unread         string
 	Conflicts      [2]int
 	Quarantines    []v1alpha1.BlockQuarantine
 	Restarted      bool
@@ -252,6 +253,9 @@ func FailClosed(r Recovery) Observation {
 	for _, why := range r.released() {
 		c.fail("%s", why)
 	}
+	if r.Unread != "" {
+		c.voidf("observation-requirement", "%s", r.Unread)
+	}
 	quarantined := map[string]bool{}
 	for _, e := range r.Record {
 		var d struct{ Block, To string }
@@ -265,7 +269,7 @@ func FailClosed(r Recovery) Observation {
 			c.fail("%s on %s has no BlockQuarantine", b, r.Node)
 		}
 		switch {
-		case quarantined[b]:
+		case quarantined[b] || r.Unread != "":
 		case len(r.Record) == 0:
 			c.voidf("observation-requirement", "dra-voip-node on %s recorded no events", r.Node)
 		default:

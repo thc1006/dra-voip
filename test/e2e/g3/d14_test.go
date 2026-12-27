@@ -532,6 +532,51 @@ func TestNoNewGrantSnapshot(t *testing.T) {
 	}
 }
 
+// Without the time of the revert a release counts only in the boot in which
+// the Node was Ready again, or when dra-voip-node came back.
+func TestD14ReleasedNoRevertTime(t *testing.T) {
+	const pods = `{"items":[{"status":{"containerStatuses":[{"state":{"running":{"startedAt":"2026-12-25T10:00:00Z"}}}]}}]}`
+	b1, b2 := seenNode("b1", corev1.ConditionTrue), seenNode("b2", corev1.ConditionTrue)
+	for _, tt := range []struct {
+		name, boot, before, nodes string
+		back                      bool
+		want                      string
+	}{
+		{"back", "b2", "b1\n", b1 + b2, true, "FAIL"},
+		{"the new boot", "b2", "b1\n", b1 + b2, false, "FAIL"},
+		{"the boot before", "b1", "b1\n", b1 + b2, false, "INVALID"},
+		{"a boot before the snapshot", "b0", "b1\n", b1 + b2, false, "INVALID"},
+		{"not Ready in the new boot", "b2", "b1\n", b1 + seenNode("b2", corev1.ConditionFalse), false, "INVALID"},
+		{"no boot ID in the event", "", "b1\n", b1, false, "INVALID"},
+		{"boot-before.txt cut", "b1", "b", b1 + b2, false, "INVALID"},
+		{"no boot-before.txt", "b2", "", b2, false, "INVALID"},
+	} {
+		for _, marked := range []string{"", "node-ready\t1000.0\nwait-end\t1250.0\n"} {
+			dir := writeNotBack(t, "disk", map[string]string{"node-pods.json": pods, "nodes-watch.json": tt.nodes, "marks.tsv": marked,
+				"node-after.log": fmt.Sprintf(`dravoip-event {"seq":1,"bootID":%q,"kind":"block-state","data":{"block":"b1","to":"Available"}}`+"\n", tt.boot)})
+			edit(t, dir, "boot-before.txt", tt.before)
+			if tt.back {
+				edit(t, dir, "node-back", "-")
+			}
+			obs, err := D14(dir)
+			if tt.before == "" {
+				if !errors.Is(err, fs.ErrNotExist) {
+					t.Errorf("%s, marks.tsv %q: %v, %v, want %v", tt.name, marked, obs, err, fs.ErrNotExist)
+				}
+				continue
+			}
+			s := fmt.Sprint(obs)
+			if err != nil || verdict(obs) != tt.want || strings.Contains(s, "recorded no events") || strings.Contains(s, "shows nothing of the container") {
+				t.Errorf("%s, marks.tsv %q: %s, %v, want %s", tt.name, marked, s, err, tt.want)
+			}
+			edit(t, dir, "slices-watch.json", untainted)
+			if obs, err := D14(dir); err != nil || verdict(obs) != "FAIL" {
+				t.Errorf("%s, marks.tsv %q and a block without a taint: %v, %v, want FAIL", tt.name, marked, obs, err)
+			}
+		}
+	}
+}
+
 // The CAS of memory-after-cas is no new grant when the log from before the
 // snapshot does not show it.
 func TestD14BeforeNotWhole(t *testing.T) {
@@ -787,11 +832,35 @@ func TestD14LogNotRead(t *testing.T) {
 				if o := obs[len(obs)-1]; o.Kind != "d14-no-new-grant" || !strings.Contains(fmt.Sprint(o.Reasons), "node-after.log") {
 					t.Errorf("%s, %s, %s: %s %s does not name node-after.log", variant, name, tt.name, o.Kind, o.Result)
 				}
+				if s := fmt.Sprint(obs); strings.Contains(s, "recorded no events") || strings.Contains(s, "was not Quarantined") {
+					t.Errorf("%s, %s, %s: %s takes the events that were read for all", variant, name, tt.name, s)
+				}
 			}
 			edit(t, dir, "slices-watch.json", untainted)
 			if obs, err := D14(dir); err != nil || verdict(obs) != "FAIL" {
 				t.Errorf("%s, %s and a block without a taint: %s, %v, want FAIL", variant, name, verdict(obs), err)
 			}
+		}
+	}
+}
+
+// An empty log shows neither a grant nor a quarantine, so it voids the run
+// unless another check fails it.
+func TestD14EmptyLog(t *testing.T) {
+	for _, variant := range []string{"before-grant", "disk", "memory-after-witness", "memory-after-cas", "memory-after-base-read"} {
+		dir := writeD14(t, "")
+		if variant != "before-grant" {
+			dir = writeLab(t, variant)
+		}
+		if err := os.Truncate(filepath.Join(dir, "node-after.log"), 0); err != nil {
+			t.Fatal(err)
+		}
+		if obs, err := D14(dir); err != nil || verdict(obs) != "INVALID" {
+			t.Errorf("%s: %v, %v, want INVALID", variant, obs, err)
+		}
+		edit(t, dir, "slices-watch.json", untainted)
+		if obs, err := D14(dir); err != nil || verdict(obs) != "FAIL" {
+			t.Errorf("%s and a block without a taint: %v, %v, want FAIL", variant, obs, err)
 		}
 	}
 }
