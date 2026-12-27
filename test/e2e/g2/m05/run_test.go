@@ -191,6 +191,7 @@ type passing struct {
 	drained  float64 // when R's relay logged drained
 	cooled   string  // R's block's state after Cooling, at 144
 	bqs      string  // blockquarantines.json
+	stopped  float64 // when the bridge's capture ended, if early
 }
 
 func passingRun() passing {
@@ -201,7 +202,8 @@ func passingRun() passing {
 	p := passing{
 		bridge: []capture.UDP{sipDatagram(1, "INVITE", "m05c1-a", 0), ng(1, "1_1", "offer", "m05c1-a", "r1"),
 			sipDatagram(7, "INVITE", "m05c2-a", 0), ng(7, "2_1", "offer", "m05c2-a", "r3"), sipDatagram(7, "INVITE", "m05c5-a", 0),
-			sipDatagram(8, "INVITE", "m05c2-a", 180), sipDatagram(26, "BYE", "m05c5-a", 0), sipDatagram(29, "INVITE", "m05c3-a", 0),
+			ng(7, "5_1", "offer", "m05c5-a", "r2"), sipDatagram(8, "INVITE", "m05c2-a", 180), sipDatagram(26, "BYE", "m05c5-a", 0),
+			ng(26, "5_2", "delete", "m05c5-a", "r4"), sipDatagram(29, "INVITE", "m05c3-a", 0),
 			ngDatagram(29, "R2", "3_1", "offer", "m05c3-a"), sipDatagram(30, "INVITE", "m05c3-b", 0), ngDatagram(30, "R", "3_2", "offer", "m05c3-b"),
 			sipDatagram(43, "INVITE", "m05n1-a", 0), sipDatagram(45, "INVITE", "m05c2-a", 200), ng(45, "2_2", "answer", "m05c2-a", "r5"),
 			ng(45, "1_2", "offer", "m05c1-a", "r6"), ng(46, "1_3", "answer", "m05c1-a", "r7"), ng(55, "2_3", "delete", "m05c2-a", "r8"),
@@ -293,6 +295,9 @@ func (p passing) write(t *testing.T) string {
 	}
 	bridge := append(slices.Clone(p.bridge), datagram(42, testGates["R"], netip.AddrPortFrom(testTopology.Kamailio.IP, 40000), "3_2 "+p.c3Reply))
 	slices.SortStableFunc(bridge, func(a, b capture.UDP) int { return a.At.Compare(b.At) })
+	if p.stopped > 0 {
+		bridge = slices.DeleteFunc(bridge, func(u capture.UDP) bool { return u.At.After(sec(p.stopped)) })
+	}
 	for name, b := range map[string][]byte{"bridge.pcap": pcapOf(t, bridge), "backend.pcap": backendPcapOf(t, p.backend), "trigger.log": []byte(trigger.String()),
 		"hold.log": []byte(p.hold), "fault-hits.log": []byte("gate/request-read pause\n"), "kamailio.log": []byte(p.kamailio), "relay-R.log": []byte(relayLog.String()),
 		"node-events.jsonl": []byte(record.String()), "relayepoch.json": epoch, "relayepochs-watch.json": watch, "blockquarantines.json": []byte(p.bqs),
@@ -337,6 +342,10 @@ func TestM05JudgeRun(t *testing.T) {
 		i := slices.IndexFunc(p.bridge, func(u capture.UDP) bool { return strings.HasPrefix(string(u.Payload), "SIP/2.0 200") })
 		p.bridge[i] = sipDatagram(at, "INVITE", "m05c2-a", status)
 	}
+	noAnswer := func(p *passing) { // of c2 to R
+		p.bridge = slices.DeleteFunc(p.bridge, func(u capture.UDP) bool { return strings.HasPrefix(string(u.Payload), "2_2 ") })
+		p.records = slices.DeleteFunc(p.records, func(r journal.Record) bool { return r.ID == "r5" })
+	}
 	for _, tc := range []struct {
 		name    string
 		change  func(p *passing)
@@ -345,6 +354,9 @@ func TestM05JudgeRun(t *testing.T) {
 		reason  string
 	}{
 		{"passing", func(*passing) {}, "INVALID", []string{"gatefault-image"}, ""},
+		{"a delete of the gate's own", func(p *passing) {
+			p.records = append(p.records, journal.Record{Kind: journal.Request, CallID: "m05c2-a"})
+		}, "INVALID", []string{"gatefault-image"}, ""},
 		{"Kamailio gave up on R", func(p *passing) {
 			p.kamailio = `ERROR: rtpengine: send_rtpp_command(): timeout waiting reply for command "offer" from RTPEngine <udp:10.77.0.11:16450>` + "\n"
 		}, "INVALID", []string{"m05-stall-precondition"}, ""},
@@ -374,7 +386,7 @@ func TestM05JudgeRun(t *testing.T) {
 		}, "FAIL", []string{"m05-n1"}, ""},
 		{"c2 ended by the INVITE timer", func(p *passing) {
 			c2Final(p, 128, 408)
-			p.bridge = slices.DeleteFunc(p.bridge, func(u capture.UDP) bool { return strings.HasPrefix(string(u.Payload), "2_2 ") })
+			noAnswer(p)
 		}, "INVALID", []string{"gatefault-image", "m05-c2-answer"}, ""},
 		{"c2 answered at its bound, the answer refused", func(p *passing) {
 			c2Final(p, 107, 200)
@@ -382,7 +394,7 @@ func TestM05JudgeRun(t *testing.T) {
 		}, "FAIL", []string{"m05-c2-answer"}, "no accepted reply to the answer"},
 		{"c2 refused", func(p *passing) {
 			c2Final(p, 45, 503)
-			p.bridge = slices.DeleteFunc(p.bridge, func(u capture.UDP) bool { return strings.HasPrefix(string(u.Payload), "2_2 ") })
+			noAnswer(p)
 		}, "FAIL", []string{"m05-c2-answer"}, "no answer of Call-IDs"},
 		{"c5's BYE 26 s before the cutoff", func(p *passing) { p.bridge[4] = sipDatagram(14, "BYE", "m05c5-a", 0) },
 			"INVALID", []string{"gatefault-image", "m05-c5-dropped"}, ""},
@@ -430,6 +442,42 @@ func TestM05JudgeRun(t *testing.T) {
 				t.Errorf("last frame cut short: verdict %s by %q, want %s by %q", v.Value, kinds, tc.verdict, tc.kinds[0])
 			}
 		})
+	}
+}
+
+// A bridge capture that ended before c3 landed on R and n1 was placed
+// voids the run by the requests of R's journal that it lacks. c3 or n1 in
+// the journal or at RTPengine fails the run all the same.
+func TestM05JudgeStopped(t *testing.T) {
+	journaled := func(id string) func(*passing) {
+		return func(p *passing) {
+			p.records = append(p.records, journal.Record{Kind: journal.Request, ID: "r10", CallID: id})
+		}
+	}
+	for _, tc := range []struct {
+		name    string
+		change  func(*passing)
+		verdict runjson.VerdictValue
+		kind    string
+		reason  string
+	}{
+		{"no violation", func(*passing) {}, "INVALID", "m05-captures", "bridge.pcap lacks 5 requests that R's journal has: r5 of m05c2-a"},
+		{"n1 in the journal", journaled("m05n1-a"), "FAIL", "m05-n1", "R's journal has a record of n1"},
+		{"c3 in the journal", journaled("m05c3-b"), "FAIL", "m05-c3-refused", "the journal has a record of m05c3-b"},
+		{"n1 at RTPengine", func(p *passing) {
+			p.backend = append(p.backend, fmt.Sprintf("%032x-9 %s", 1, dict("call-id", "m05n1-a", "command", "offer")))
+		}, "FAIL", "m05-n1", "carries n1"},
+		{"c3 in RTPengine's list", func(p *passing) {
+			p.backend = append(p.backend, fmt.Sprintf("%032x-9 d5:callsl7:m05c3-be6:result2:oke", 1))
+		}, "FAIL", "m05-c3-refused", "RTPengine's connection carries m05c3-b"},
+	} {
+		p := passingRun()
+		p.stopped = 29.5
+		tc.change(&p)
+		v, kinds := verdictOf(t, p.write(t))
+		if v.Value != tc.verdict || !slices.Contains(kinds, tc.kind) || !strings.Contains(fmt.Sprint(v.Reasons), tc.reason) {
+			t.Errorf("%s: verdict %s by %q: %s; want %s by %q with %q", tc.name, v.Value, kinds, v.Reasons, tc.verdict, tc.kind, tc.reason)
+		}
 	}
 }
 
