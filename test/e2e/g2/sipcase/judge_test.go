@@ -136,6 +136,9 @@ func TestReadRun(t *testing.T) {
 	if r.A.Exit != "0" || r.B.Exit != "1" {
 		t.Errorf("ReadRun() exit statuses %q and %q, want 0 and 1", r.A.Exit, r.B.Exit)
 	}
+	if !r.A.Stopped.IsZero() || !r.B.Stopped.IsZero() {
+		t.Errorf("ReadRun() without a stop: %v and %v, want zero", r.A.Stopped, r.B.Stopped)
+	}
 	if r.Clock <= 0 || r.Clock > 5*time.Millisecond || len(r.Unread) > 0 {
 		t.Errorf("ReadRun() on the lab: clocks apart by %v, unread %q; want under 5 ms and none", r.Clock, r.Unread)
 	}
@@ -147,6 +150,33 @@ func TestReadRun(t *testing.T) {
 	}
 	if r, err := sip.ReadRun(dir, approved, "g0b"); err != nil || r.Clock < time.Hour || len(r.Unread) != 2 {
 		t.Errorf("ReadRun() on the lab without clock records: %v, unread %q, %v; want no bound and both", r.Clock, r.Unread, err)
+	}
+}
+
+func TestReadRunStopped(t *testing.T) {
+	dir := writeRun(t)
+	if err := noteStop(dir, "ua-b"); err != nil {
+		t.Fatal(err)
+	}
+	r, err := sip.ReadRun(dir, approved, "g0b")
+	if since := time.Since(r.B.Stopped); err != nil || since < 0 || since > time.Minute || !r.A.Stopped.IsZero() || len(r.Unread) > 0 {
+		t.Errorf("ReadRun() = stops %v and %v, unread %q (%v); want only ua-b's, now", r.A.Stopped, r.B.Stopped, r.Unread, err)
+	}
+	named := func(why string) {
+		t.Helper()
+		if obs, _, err := sip.ReadM13(dir, approved, "g0b"); err != nil || !strings.Contains(fmt.Sprint(obs[0].Reasons), why) {
+			t.Errorf("ReadM13() = %v (%v), want %q in m13-sip", obs, err, why)
+		}
+	}
+	named("the driver stopped ua-b at ")
+	for _, data := range []string{"", "broken"} {
+		if err := os.WriteFile(filepath.Join(dir, "ua-b", "stopped"), []byte(data), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if r, err := sip.ReadRun(dir, approved, "g0b"); err != nil || r.Unread["ua-b/stopped"] == "" || !r.B.Stopped.IsZero() || len(r.Unread) != 1 {
+			t.Errorf("ReadRun() with the time %q: unread %q (%v), want only ua-b/stopped", data, r.Unread, err)
+		}
+		named("ua-b/stopped: ")
 	}
 }
 

@@ -46,6 +46,9 @@ type UA struct {
 	WAV     []int16
 	Play    playfile.Spec
 	Exit    string // sipua's exit status
+	// Stopped is when the driver stopped the UA, by the clock of the bridge
+	// capture, or zero if it did not or that could not be read.
+	Stopped time.Time
 }
 
 // Run is the evidence of a call that scripted UA A places to B.
@@ -119,6 +122,10 @@ func (r Run) open(length time.Duration) (call, error) {
 	d := judge.Direction{CallID: c.ID, From: r.A.Name, To: r.B.Name}
 	c.Captured, c.Legs, err = CaptureJudges(r.Bridge, "bridge", r.Topology, d, length, relay)
 	return c, err
+}
+
+func (u UA) stopped() string {
+	return fmt.Sprintf("the driver stopped %s at %s", u.Name, u.Stopped.Format("15:04:05.000"))
 }
 
 // callID returns the Call-ID of the INVITE with which ua-a starts a call,
@@ -543,12 +550,16 @@ func (r Run) kept(c call) (fails, voids []string) {
 	return fails, r.unread("blockquarantines.json")
 }
 
-// cut returns why u's sip.log may lack messages: it or sipua's exit
-// status could not be read, sipua did not exit with 0, or the log lacks
-// the call's INVITE, its final response before any ACK, or the BYE.
+// cut returns why u's sip.log may lack messages: it, sipua's exit status or
+// the time of its stop could not be read, the driver stopped u, sipua did
+// not exit with 0, or the log lacks the call's INVITE, its final response
+// before any ACK, or the BYE.
 func (r Run) cut(u UA) []string {
 	exit, log := u.Name+"/out/exit-status", u.Name+"/out/sip.log"
-	voids := r.unread(exit, log)
+	voids := r.unread(exit, log, u.Name+"/stopped")
+	if !u.Stopped.IsZero() {
+		voids = append(voids, u.stopped())
+	}
 	if u.Exit != "0" && r.Unread[exit] == "" {
 		voids = append(voids, fmt.Sprintf("%s's sipua exited with %q, want 0", u.Name, u.Exit))
 	}

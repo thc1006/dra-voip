@@ -24,6 +24,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
@@ -147,6 +148,17 @@ func ReadRun(dir, sha, env string) (Run, error) {
 			ua.Exit = strings.TrimSpace(string(b))
 			return err
 		})
+		// Only a UA that the driver stopped has it.
+		stopped := name + "/stopped"
+		if _, err := os.Stat(filepath.Join(dir, stopped)); !errors.Is(err, os.ErrNotExist) {
+			read(stopped, func(path string) error {
+				b, err := os.ReadFile(path)
+				if err == nil {
+					ua.Stopped, err = time.Parse(time.RFC3339Nano, strings.TrimSpace(string(b)))
+				}
+				return err
+			})
+		}
 		read(out+"sip.log", func(path string) (err error) {
 			ua.SIP, err = ReadSIPLog(path)
 			return err
