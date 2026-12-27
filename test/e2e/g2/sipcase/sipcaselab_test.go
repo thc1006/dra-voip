@@ -276,7 +276,7 @@ func TestSipcaseLab(t *testing.T) {
 			if err := json.Unmarshal(b, &top); err != nil || !top.G2 || top.Sets["ua-a"] != 7 || len(top.Relays) != 1 || top.Relays[0].Name != "relay-1" || top.Relays[0].SetID != 7 {
 				t.Errorf("topology.json = %s, %v; want the G2 path with relay-1 alone", b, err)
 			}
-			for f, want := range map[string]string{"journals/relay-1.journal": "journal-1\n", "capture/bridge.stderr": "0 packets captured\n", "relayepochs.json": "claim-relay-1", "blockquarantines.json": "items", "labcap.exit": "0\n"} {
+			for f, want := range map[string]string{"journals/relay-1.journal": "journal-1\n", "kamailio-resf.txt": "", "kamailio-resu.txt": "", "capture/bridge.stderr": "0 packets captured\n", "relayepochs.json": "claim-relay-1", "blockquarantines.json": "items", "labcap.exit": "0\n"} {
 				if b, err := os.ReadFile(filepath.Join(out, f)); err != nil || !strings.Contains(string(b), want) {
 					t.Errorf("%s = %q, %v; want %q in it", f, b, err, want)
 				}

@@ -304,6 +304,11 @@ for v in ng14-cancel m13-refuse m13-slow-refusal; do
     {Name: "relay-1", IP: "10.89.0.2", SetID: 7, NGPort: 25101, MediaMin: 30000, MediaMax: 30099}]' "$T/out/topology.json" >/dev/null ||
     fail "$v: topology.json: $(cat "$T/out/topology.json")"
   [[ $(cat "$T/out/journals/relay-1.journal") == /var/lib/dra-voip/journal/claim-relay-1/ng.journal ]] || fail "$v: journals: $(ls "$T/out/journals")"
+  for t in resf resu; do
+    if ! grep -qx "kubectl exec -n kamailio deploy/kamailio -c kamailio -- kamcmd htable.dump $t" "$T/calls" || [[ ! -s $T/out/kamailio-$t.txt ]]; then
+      fail "$v: $t not kept: $(cat "$T/calls")"
+    fi
+  done
   [[ $(grep -e '^evidence' -e '^sipcase judge' "$T/calls" | paste -sd'|') == "evidence|sipcase judge -oracle d2de695de4a5453244f0b9bd6043477b045462daa900ecf7db15f9327bb42fae -env g0a-podman $kase $T/out" ]] ||
     fail "$v: evidence and judge: $(cat "$T/calls")"
   [[ $(cat "$T/out/verdict.txt") == "$kase-sip: holds" ]] || fail "$v: verdict.txt: $(cat "$T/out/verdict.txt")"
