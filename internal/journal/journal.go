@@ -19,14 +19,17 @@ package journal
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"hash"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"syscall"
 	"time"
 
@@ -245,6 +248,33 @@ func Records(path string) ([]Record, error) {
 	var rs []Record
 	_, err := scan(path, func(r Record) { rs = append(rs, r) })
 	return rs, err
+}
+
+// OpenCalls returns the call-ids that the journal at path leaves open, in
+// the order of their first offers: RTPengine got an offer, and then neither
+// accepted a delete nor was found without the call. It returns none for an
+// older relay's journal, whose requests have no command. With an error
+// OpenCalls returns the calls open in the records before it.
+func OpenCalls(path string) ([]string, error) {
+	open := map[string]uint64{} // to the sequence number of the first offer
+	command := ""
+	_, err := scan(path, func(r Record) {
+		switch r.Kind {
+		case Request:
+			command = r.Result
+			if _, ok := open[r.CallID]; command == "offer" && !ok {
+				open[r.CallID] = r.Seq
+			}
+		case Reply:
+			// The gate sends one request at a time.
+			if command == "delete" && r.Result == "ok" && !r.Warning {
+				delete(open, r.CallID)
+			}
+		case Gone, Dropped:
+			delete(open, r.CallID)
+		}
+	})
+	return slices.SortedFunc(maps.Keys(open), func(a, b string) int { return cmp.Compare(open[a], open[b]) }), err
 }
 
 // Sealed reads the journal at path as Records does, but keeps only the

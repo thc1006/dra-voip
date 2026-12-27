@@ -275,7 +275,9 @@ func (g *epochGate) forward(req *ngRequest, cmd, id string, d dict) error {
 			return nil
 		}
 		rec.Kind, rec.Digest = journal.Request, sha256.Sum256(msg)
-		if err := g.record(cmd, rec); err != nil {
+		request := rec
+		request.Result = cmd
+		if err := g.record(cmd, request); err != nil {
 			return err
 		}
 		if err := g.journal.Sync(); err != nil {

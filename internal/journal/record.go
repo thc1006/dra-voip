@@ -64,7 +64,7 @@ type Record struct {
 	ID             string // request ID
 	CallID         string
 	FromTag, ToTag string
-	Result         string   // a reply's result
+	Result         string   // a reply's result, or a request's command
 	Warning        bool     // the reply has a warning
 	Digest         [32]byte // SHA-256 of the request sent or of the reply
 }
