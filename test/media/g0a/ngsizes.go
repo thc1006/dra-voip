@@ -107,8 +107,10 @@ func ReadBridgeCapture(dir string) ([]capture.UDP, error) {
 }
 
 var (
-	tcpdumpListening = regexp.MustCompile(`^tcpdump: listening on [^[:space:],]+(,.*)?$`)
+	tcpdumpListening = regexp.MustCompile(`^tcpdump: listening on ([^[:space:],]+)(,.*)?$`)
 	tcpdumpCount     = regexp.MustCompile(`^([0-9]+) packets? (captured|received by filter|dropped by kernel|dropped by interface)$`)
+	// tcpdumpStart is what tcpdump prints on a SIGUSR1.
+	tcpdumpStart = regexp.MustCompile(`^tcpdump: ([0-9]+) packets? captured, ([0-9]+) packets? received by filter, 0 packets dropped by kernel$`)
 )
 
 // tcpdumpFrames checks how the tcpdump of a capture directory ended and
@@ -126,33 +128,45 @@ func tcpdumpFrames(dir string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	return TcpdumpStats(string(stderr))
+	return TcpdumpStats(string(stderr), nil)
 }
 
 // TcpdumpStats returns the frames tcpdump captured, by what it printed on
 // stderr. It needs one listening line, a kernel drop count of 0, no
-// interface drops, and every packet the filter received captured. From
+// interface drops, and no packet that was received but not captured. From
 // libpcap 1.11.1 on, the interface count of a promiscuous capture
 // includes the interface's rx_dropped, which also counts packets dropped
 // for other reasons, so a capture that lost nothing can fail there.
-func TcpdumpStats(stderr string) (int, error) { return tcpdumpStats(stderr, true) }
+//
+// The received count has two more parts. A loopback packet counts twice,
+// and libpcap leaves one out: that is each packet on lo, and in a capture
+// on any the frames whose places loopback has, in order. And with a filter,
+// packets that came before it was set count too: a driver that sends
+// tcpdump a SIGUSR1 once it listens shows how many.
+func TcpdumpStats(stderr string, loopback []int) (int, error) {
+	return tcpdumpStats(stderr, loopback, true)
+}
 
-// TcpdumpLoopbackStats is TcpdumpStats for a capture on lo or any, whose
-// filter also receives the copies of loopback packets that libpcap leaves
-// out: it takes any received count.
-func TcpdumpLoopbackStats(stderr string) (int, error) { return tcpdumpStats(stderr, false) }
+// TcpdumpLoopbackStats is TcpdumpStats for a capture on lo of a driver that
+// sends no SIGUSR1: it takes any received count.
+func TcpdumpLoopbackStats(stderr string) (int, error) { return tcpdumpStats(stderr, nil, false) }
 
-func tcpdumpStats(stderr string, all bool) (int, error) {
+func tcpdumpStats(stderr string, loopback []int, all bool) (int, error) {
 	var err error
-	listening := false
+	var on string // the interface
+	var start []string
 	counts := map[string]int{}
 	for l := range strings.Lines(stderr) {
 		l = strings.TrimRight(l, "\r\n")
-		if tcpdumpListening.MatchString(l) {
-			if listening {
+		if m := tcpdumpListening.FindStringSubmatch(l); m != nil {
+			if on != "" {
 				return 0, errors.New("tcpdump printed more than one listening line")
 			}
-			listening = true
+			on = m[1]
+			continue
+		}
+		if m := tcpdumpStart.FindStringSubmatch(l); m != nil && on != "" && start == nil && len(counts) == 0 {
+			start = m[1:]
 			continue
 		}
 		m := tcpdumpCount.FindStringSubmatch(l)
@@ -163,7 +177,7 @@ func tcpdumpStats(stderr string, all bool) (int, error) {
 			}
 			continue
 		}
-		if !listening {
+		if on == "" {
 			return 0, errors.New("tcpdump count before the listening line")
 		}
 		kind := m[2]
@@ -177,8 +191,25 @@ func tcpdumpStats(stderr string, all bool) (int, error) {
 	kernel, kernelOK := counts["dropped by kernel"]
 	frames, framesOK := counts["captured"]
 	received, receivedOK := counts["received by filter"]
+	// copies is how many copies libpcap left out of the first n frames.
+	copies := func(n int) int {
+		if on == "lo" {
+			return n
+		}
+		i, _ := slices.BinarySearch(loopback, n)
+		return i
+	}
+	early := 0
+	if start != nil {
+		captured, cerr := strconv.Atoi(start[0])
+		n, rerr := strconv.Atoi(start[1])
+		if err := errors.Join(cerr, rerr); err != nil {
+			return 0, err
+		}
+		early = n - captured - copies(captured)
+	}
 	switch {
-	case !listening:
+	case on == "":
 		return 0, errors.New("tcpdump printed no listening line")
 	case !kernelOK:
 		return 0, errors.New("tcpdump printed no kernel drop count")
@@ -192,8 +223,9 @@ func tcpdumpStats(stderr string, all bool) (int, error) {
 		return 0, errors.New("tcpdump printed no received count")
 	// On Linux a packet still unread when tcpdump stops is received, yet
 	// neither captured nor dropped.
-	case all && received != frames+kernel:
-		return 0, fmt.Errorf("tcpdump captured %d of the %d packets its filter received", frames, received)
+	case all && received != frames+copies(frames)+early:
+		return 0, fmt.Errorf("tcpdump's filter received %d packets for %d captured, %d copies of loopback packets and %d from before the filter: %+d",
+			received, frames, copies(frames), early, received-frames-copies(frames)-early)
 	}
 	return frames, nil
 }

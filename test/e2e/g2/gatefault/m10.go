@@ -31,7 +31,6 @@ import (
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g2"
 	"github.com/thc1006/dra-voip/test/media/capture"
-	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/ngstream"
 	"github.com/thc1006/dra-voip/test/media/offline"
 	"github.com/thc1006/dra-voip/test/media/topology"
@@ -241,7 +240,7 @@ func M10(dir string) ([]g1.Observation, error) {
 		return nil, err
 	}
 	l.Drained = DrainedAt(relayLog, epoch)
-	l.Gate, l.GateErr = g2.ReadCapture(dir, "gate.pcap", "gate.pcap.stderr", g0a.TcpdumpLoopbackStats)
+	l.Gate, l.GateErr = g2.ReadCapture(dir, "gate.pcap", "gate.pcap.stderr")
 	l.Backend, l.BackendErr = CountedBackend(dir)
 	l.Journal, l.JournalCut = g2.WholeJournal(filepath.Join(dir, "ng.journal"))
 	var pod corev1.Pod

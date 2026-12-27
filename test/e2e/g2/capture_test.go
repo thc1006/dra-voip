@@ -24,7 +24,6 @@ import (
 	"testing"
 
 	"github.com/thc1006/dra-voip/test/media/capture"
-	"github.com/thc1006/dra-voip/test/media/g0a"
 )
 
 func TestReadCapture(t *testing.T) {
@@ -63,7 +62,7 @@ func TestReadCapture(t *testing.T) {
 		if tc.stderr != nil {
 			files["tap.stderr"] = tc.stderr
 		}
-		udps, err := ReadCapture(writeFiles(t, files), "tap.pcap", "tap.stderr", g0a.TcpdumpStats)
+		udps, err := ReadCapture(writeFiles(t, files), "tap.pcap", "tap.stderr")
 		if len(udps) != tc.read {
 			t.Errorf("%s: read %d datagrams, want %d", tc.name, len(udps), tc.read)
 		}

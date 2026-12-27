@@ -245,6 +245,23 @@ func TestM10KindRun(t *testing.T) {
 			heard(dir)
 			rewrite(t, filepath.Join(dir, "gate.pcap.stderr"), "0 packets dropped", "1 packets dropped")
 		}, "m10-held void", "m10-refused holds", "m10-barrier holds"},
+		{"a loopback packet at the gate", func(dir string) {
+			heard(dir)
+			name := filepath.Join(dir, "gate.pcap")
+			b, err := os.ReadFile(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			binary.BigEndian.PutUint16(b[24+16+8:], 772) // ARPHRD_LOOPBACK in the first frame's SLL2 header
+			if err := os.WriteFile(name, b, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			rewrite(t, name+".stderr", "17 packets received", "18 packets received")
+		}, "m10-held holds", "m10-refused holds", "m10-barrier holds"},
+		{"a packet to RTPengine never written", func(dir string) {
+			heard(dir)
+			rewrite(t, filepath.Join(dir, "backend.pcap.stderr"), "498 packets received", "499 packets received")
+		}, "m10-held void", "m10-refused holds", "m10-barrier holds"},
 		{"a packet to RTPengine dropped", func(dir string) {
 			heard(dir)
 			rewrite(t, filepath.Join(dir, "backend.pcap.stderr"), "0 packets dropped", "1 packets dropped")
@@ -290,7 +307,7 @@ func dropFragment(t *testing.T, dir string) {
 			if err := os.WriteFile(name, slices.Delete(b, at, end), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			rewrite(t, name+".stderr", "17 packets captured", "16 packets captured")
+			rewrite(t, name+".stderr", "17 packets captured\n17", "16 packets captured\n16")
 			return
 		}
 		at = end

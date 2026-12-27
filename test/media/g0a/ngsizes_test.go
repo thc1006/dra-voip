@@ -56,7 +56,7 @@ func TestTcpdumpFrames(t *testing.T) {
 		// A G0a capture of 2026-12-05: one packet passed the filter but was
 		// still unread when tcpdump stopped.
 		{"received, not captured", "pid 880127\ntcpdump: listening on podman4, link-type EN10MB (Ethernet), snapshot length 262144 bytes\n" +
-			"4123 packets captured\n4124 packets received by filter\n0 packets dropped by kernel\n", "0\n", "captured 4123 of the 4124 packets"},
+			"4123 packets captured\n4124 packets received by filter\n0 packets dropped by kernel\n", "0\n", "received 4124 packets for 4123 captured"},
 		{"count out of range", ready + strings.Repeat("9", 32) + " packets captured\n0 packets dropped by kernel\n", "0", "out of range"},
 		{"tcpdump failed", ready + counts, "1\n", "exit"},
 		{"exit status 01", ready + counts, "01\n", "exit"},
@@ -78,14 +78,62 @@ func TestTcpdumpFrames(t *testing.T) {
 	}
 }
 
-// The counts of a capture on lo, whose filter receives each packet twice.
+// The counts of a capture on lo, whose filter receives each packet twice,
+// with four packets from before the filter.
 func TestTcpdumpLoopbackStats(t *testing.T) {
-	const lo = "tcpdump: listening on lo, link-type EN10MB (Ethernet), snapshot length 262144 bytes\n139 packets captured\n278 packets received by filter\n"
+	const lo = "tcpdump: listening on lo, link-type EN10MB (Ethernet), snapshot length 262144 bytes\n139 packets captured\n282 packets received by filter\n"
 	if n, err := TcpdumpLoopbackStats(lo + "0 packets dropped by kernel\n"); err != nil || n != 139 {
 		t.Errorf("TcpdumpLoopbackStats() = %d, %v; want 139 frames", n, err)
 	}
 	if _, err := TcpdumpLoopbackStats(lo + "2 packets dropped by kernel\n"); err == nil || !strings.Contains(err.Error(), "drop count is 2") {
 		t.Errorf("TcpdumpLoopbackStats() with drops: %v", err)
+	}
+}
+
+// The counts are those of real captures: of kind and lab runs, and on any
+// with 50 loopback packets of 80, or 20 of 20 beside other traffic.
+func TestTcpdumpStatsReceived(t *testing.T) {
+	const early = "tcpdump: 0 packets captured, 4 packets received by filter, 0 packets dropped by kernel\n"
+	for _, tc := range []struct {
+		on, start                    string
+		captured, received, loopback int
+		wantErr                      string
+	}{
+		{"lo", "", 139, 278, 0, ""},
+		{"lo", "", 12, 44, 0, "received 44 packets for 12 captured, 12 copies of loopback packets and 0 from before the filter: +20"},
+		{"lo", "", 139, 139, 0, ": -139"},
+		{"lo", early, 20, 44, 0, ""},
+		{"lo", strings.Replace(early, "0 packets captured, 4", "3 packets captured, 10", 1), 20, 44, 0, ""},
+		{"any", "", 80, 130, 50, ""},
+		{"any", "", 80, 129, 50, ": -1"},
+		{"any", "", 36, 36, 0, ""},
+		{"any", "", 165, 173, 0, ": +8"},
+		{"any", early, 20, 44, 20, ""},
+		{"any", early, 20, 50, 20, "20 copies of loopback packets and 4 from before the filter: +6"},
+		{"any", early, 20, 43, 20, ": -1"},
+		// 3 of the first 5 frames are loopback's.
+		{"any", strings.Replace(early, "0 packets captured, 4", "5 packets captured, 12", 1), 20, 27, 3, ""},
+		{"any", strings.Replace(early, "0 packets captured, 4", "2 packets captured, 8", 1), 20, 27, 3, ""},
+		// One packet still unread at the first count.
+		{"any", strings.Replace(early, "4", "5", 1), 20, 44, 20, "5 from before the filter: -1"},
+		{"any", strings.Replace(early, "4", "?", 1), 20, 44, 20, "malformed"},
+		{"any", early + early, 20, 44, 20, "malformed"},
+		{"any", strings.Replace(early, "0 packets dropped", "1 packet dropped", 1), 20, 44, 20, "malformed"},
+		{"br0", "", 80, 160, 0, ": +80"},
+	} {
+		var loopback []int
+		for i := range tc.loopback {
+			loopback = append(loopback, i)
+		}
+		n, err := TcpdumpStats(fmt.Sprintf("tcpdump: listening on %s, link-type X\n%s%d packets captured\n%d packets received by filter\n0 packets dropped by kernel\n",
+			tc.on, tc.start, tc.captured, tc.received), loopback)
+		if tc.wantErr == "" && (err != nil || n != tc.captured) || tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
+			t.Errorf("%+v: %d, %v", tc, n, err)
+		}
+	}
+	const whole = "tcpdump: listening on lo, link-type X\n20 packets captured\n44 packets received by filter\n0 packets dropped by kernel\n"
+	if _, err := TcpdumpStats(whole+early, nil); err == nil || !strings.Contains(err.Error(), "malformed") {
+		t.Errorf("first counts after the last: %v", err)
 	}
 }
 

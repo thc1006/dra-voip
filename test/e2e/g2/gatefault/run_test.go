@@ -278,7 +278,7 @@ func TestBackendGap(t *testing.T) {
 	if err := os.WriteFile(name, b, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	rewrite(t, name+".stderr", "141 packets captured", "140 packets captured")
+	rewrite(t, name+".stderr", "141 packets captured\n282", "140 packets captured\n280")
 	dirs, err := CountedBackend(dir)
 	if err == nil {
 		t.Error("CountedBackend = nil error, want the missed bytes")

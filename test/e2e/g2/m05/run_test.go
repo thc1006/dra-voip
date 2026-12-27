@@ -538,6 +538,10 @@ func TestM05JudgeCaptures(t *testing.T) {
 	cut := func(b []byte) []byte { return b[:len(b)-5] }
 	garbage := func([]byte) []byte { return []byte("x") }
 	more := func([]byte) []byte { return captured(99) }
+	empty := func([]byte) []byte { return nil }
+	unread := func(b []byte) []byte {
+		return bytes.Replace(b, []byte(" packets received"), []byte("9 packets received"), 1)
+	}
 	for _, tc := range []struct {
 		file   string
 		change func([]byte) []byte
@@ -549,10 +553,20 @@ func TestM05JudgeCaptures(t *testing.T) {
 		{"backend.pcap", cut, "backend.pcap ends inside a record"},
 		{"backend.pcap", garbage, "captures: "},
 		{"bridge.pcap.stderr", more, "tcpdump captured 99 frames, bridge.pcap holds "},
+		{"bridge.pcap.stderr", unread, "filter received "},
+		{"bridge.pcap.stderr", nil, "bridge.pcap.stderr: no such file"},
+		{"backend.pcap.stderr", nil, "backend.pcap.stderr: no such file"},
+		{"bridge.pcap.stderr", empty, "bridge.pcap: tcpdump printed no listening line"},
+		{"backend.pcap.stderr", empty, "backend.pcap: tcpdump printed no listening line"},
 		{"backend.pcap.stderr", more, "tcpdump captured 99 frames, backend.pcap holds "},
 	} {
 		dir := passingRun().write(t)
-		changeFile(t, filepath.Join(dir, tc.file), tc.change)
+		name := filepath.Join(dir, tc.file)
+		if tc.change != nil {
+			changeFile(t, name, tc.change)
+		} else if err := os.Remove(name); err != nil {
+			t.Fatal(err)
+		}
 		v, kinds := verdictOf(t, dir)
 		if v.Value != "INVALID" || !slices.Contains(kinds, "m05-captures") || !strings.Contains(fmt.Sprint(v.Reasons), tc.want) {
 			t.Errorf("%s changed: verdict %+v, want INVALID by m05-captures with %q", tc.file, v, tc.want)

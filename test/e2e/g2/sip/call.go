@@ -270,7 +270,7 @@ func (r Run) bridgeLost() string {
 	if why := r.unread("topology.json", "capture/bridge.pcap", "capture/bridge.stderr"); why != nil {
 		return strings.Join(why, "; ")
 	}
-	captured, err := g0a.TcpdumpStats(r.BridgeStderr)
+	captured, err := g0a.TcpdumpStats(r.BridgeStderr, nil)
 	switch st := r.BridgeStats; {
 	case st.Lost() != nil:
 		return "the bridge capture " + st.Lost().Error()

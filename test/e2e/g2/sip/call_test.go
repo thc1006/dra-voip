@@ -416,8 +416,8 @@ func TestMedia(t *testing.T) {
 			"ua-a/relay-1/ua-b: the bridge capture: tcpdump interface drop count is 2; " +
 				"ua-b/relay-1/ua-a: the bridge capture: tcpdump interface drop count is 2", ""},
 		{"a packet received but not captured", func(r *Run, _ *call) { r.BridgeStderr = tcpdumpStderr(6046, 6047, 0) }, "",
-			"ua-a/relay-1/ua-b: the bridge capture: tcpdump captured 6046 of the 6047 packets its filter received; " +
-				"ua-b/relay-1/ua-a: the bridge capture: tcpdump captured 6046 of the 6047 packets its filter received", ""},
+			"ua-a/relay-1/ua-b: the bridge capture: tcpdump's filter received 6047 packets for 6046 captured, 0 copies of loopback packets and 0 from before the filter: +1; " +
+				"ua-b/relay-1/ua-a: the bridge capture: tcpdump's filter received 6047 packets for 6046 captured, 0 copies of loopback packets and 0 from before the filter: +1", ""},
 		{"fewer frames than captured", func(r *Run, _ *call) { r.BridgeStats.Frames-- }, "",
 			"ua-a/relay-1/ua-b: the bridge capture holds 5288 frames, tcpdump captured 5289; " +
 				"ua-b/relay-1/ua-a: the bridge capture holds 5288 frames, tcpdump captured 5289", ""},

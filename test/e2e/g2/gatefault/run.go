@@ -30,7 +30,6 @@ import (
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g2"
 	"github.com/thc1006/dra-voip/test/media/capture"
-	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/ngstream"
 )
 
@@ -72,7 +71,7 @@ func CountedBackend(dir string) ([]ngstream.Direction, error) {
 // readSegments returns the TCP segments of backend.pcap in dir, and an
 // error when g2.ReadCapture gives one.
 func readSegments(dir string) ([]capture.TCP, error) {
-	_, err := g2.ReadCapture(dir, "backend.pcap", "backend.pcap.stderr", g0a.TcpdumpLoopbackStats)
+	_, err := g2.ReadCapture(dir, "backend.pcap", "backend.pcap.stderr")
 	segs, _, terr := capture.ReadTCP(filepath.Join(dir, "backend.pcap"))
 	return segs, errors.Join(err, terr)
 }

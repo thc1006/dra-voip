@@ -496,6 +496,21 @@ func TestMixedLinkTypesPcapng(t *testing.T) {
 	}
 }
 
+// Frames of a loopback interface are counted by the cooked header.
+func TestLoopback(t *testing.T) {
+	for lt, at := range map[layers.LinkType]int{layers.LinkTypeEthernet: 8, layers.LinkTypeLinuxSLL: 2, layers.LinkTypeLinuxSLL2: 8} {
+		pkts := packets(t, lt, time.Unix(1, 0))
+		binary.BigEndian.PutUint16(pkts[1].data[at:], 772) // ARPHRD_LOOPBACK
+		want := []int{1}
+		if lt == layers.LinkTypeEthernet {
+			want = nil
+		}
+		if _, st, err := ReadUDP(writePcap(t, lt, 65535, pkts)); err != nil || !slices.Equal(st.Loopback, want) {
+			t.Errorf("%v: loopback frames %d, %v; want %d", lt, st.Loopback, err, want)
+		}
+	}
+}
+
 func TestSLL2IfIndexPcapng(t *testing.T) {
 	// A capture on "any" has one pcapng interface; the SLL2 header names the real one.
 	pkts := packets(t, layers.LinkTypeLinuxSLL2, time.Unix(1, 0))

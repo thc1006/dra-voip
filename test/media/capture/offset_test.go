@@ -61,7 +61,7 @@ func TestReadUDPFromStart(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, st, next, err := ReadUDPFrom(path, 0)
-	if err != nil || !reflect.DeepEqual(got, want) || st != wantSt {
+	if err != nil || !reflect.DeepEqual(got, want) || !reflect.DeepEqual(st, wantSt) {
 		t.Errorf("ReadUDPFrom(0) = %d datagrams, %+v, %v; ReadUDP: %d, %+v", len(got), st, err, len(want), wantSt)
 	}
 	if fi, _ := os.Stat(path); next != fi.Size() {
