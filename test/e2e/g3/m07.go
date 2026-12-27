@@ -34,11 +34,11 @@ import (
 // M07 judges Kamailio's restart while a call runs on the lab.
 // m07-precondition holds when Kamailio kept its one Pod, and so its
 // database, a dialog was listed before the kill, and a Pod that is Ready
-// has restarted containers. m07-ready holds when the Pod was Ready again
-// in time. m07-dialogs-kept holds when each dialog is listed after the
-// restart with the same dra variable, which starts with its set, Claim
-// UID and epoch; it is void when that listing did not come before the
-// call's BYE.
+// has restarted containers, by the variant's signal. m07-ready holds when
+// the Pod was Ready again in time. m07-dialogs-kept holds when each
+// dialog is listed after the restart with the same dra variable, which
+// starts with its set, Claim UID and epoch; it is void when that listing
+// did not come before the call's BYE.
 func M07(dir string) ([]g1.Observation, error) {
 	at, err := marks(filepath.Join(dir, "marks.tsv"))
 	if err != nil {
@@ -60,7 +60,8 @@ func M07(dir string) ([]g1.Observation, error) {
 }
 
 // kamailioBack judges m07-ready from Kamailio's Pods before the kill and
-// after the wait, and says why they do not show a restart in one Pod.
+// after the wait, and says why the run does not show a restart in one Pod
+// by the signal of its variant, dir's name.
 func kamailioBack(dir string, at map[string]time.Time) (pre []string, ready g1.Observation, err error) {
 	var before, after corev1.PodList
 	if err := errors.Join(readJSON(filepath.Join(dir, "kamailio-before.json"), &before), readJSON(filepath.Join(dir, "kamailio-after.json"), &after)); err != nil {
@@ -77,6 +78,10 @@ func kamailioBack(dir string, at map[string]time.Time) (pre []string, ready g1.O
 		fails = []string{"Kamailio's Pod was not Ready again after the kill"}
 	case restarts(after.Items[0]) <= restarts(before.Items[0]):
 		pre = []string{"Kamailio's containers did not restart"}
+	}
+	signal := filepath.Base(dir)
+	if _, ok := at[signal]; !ok {
+		pre = append(pre, "the driver did not send "+signal)
 	}
 	if !seen {
 		voids = []string{"the driver did not see Kamailio's Pod Ready again"}

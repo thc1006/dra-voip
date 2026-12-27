@@ -60,7 +60,7 @@ func m07Run(t *testing.T, start, end int64) string {
 func TestM07(t *testing.T) {
 	two := m07Dialog("c1", "1001:claim-1:e1:") + m07Dialog("c2", "1002:claim-2:e2:")
 	one := m07Dialog("c2", "1002:claim-2:e2:")
-	const killed, listed = "kill\t1010\n", "kill\t1010\nready\t1030\nlisted\t1031\n"
+	const killed, listed = "kill\t1010\nsigterm\t1010\n", "kill\t1010\nsigterm\t1010\nready\t1030\nlisted\t1031\n"
 	restarted := m07Pods("p1", "True", 1)
 	for _, tc := range []struct {
 		name, pods, before, after, marks string
@@ -78,10 +78,11 @@ func TestM07(t *testing.T) {
 		{"Ready after the wait", restarted, two, "", killed, 1120, "holds", "void", "void"},
 		{"no dialog before", restarted, "", two, listed, 1120, "void", "holds", "holds"},
 		{"not restarted", m07Pods("p1", "True", 0), two, "", killed, 1120, "void", "void", "void"},
+		{"the other signal", restarted, two, two, strings.Replace(listed, "sigterm", "sigkill", 1), 1120, "void", "holds", "holds"},
 		{"a new Pod", m07Pods("p2", "False", 1), two, "", killed, 1120, "void", "void", "void"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
+			dir := filepath.Join(t.TempDir(), "sigterm")
 			labfake.WriteFiles(t, map[string]string{filepath.Join(dir, "kamailio-before.json"): m07Pods("p1", "True", 0),
 				filepath.Join(dir, "kamailio-after.json"): tc.pods, filepath.Join(dir, "dialogs-before.txt"): tc.before,
 				filepath.Join(dir, "dialogs-after.txt"): tc.after, filepath.Join(dir, "marks.tsv"): tc.marks,
@@ -146,7 +147,10 @@ case "$1" in *pkill*) touch ` + fake + `/killed ;; esac
 					m07Run(t, 0, 4e9) + "\nEOF\n",
 				filepath.Join(state, "builds", "b1", "needs-revert"): `{"runID": "g3-m07"}`,
 			})
-			out := t.TempDir()
+			out := filepath.Join(t.TempDir(), tc.variant)
+			if err := os.Mkdir(out, 0o755); err != nil {
+				t.Fatal(err)
+			}
 			cmd := exec.Command(filepath.Join("..", "..", "..", "test", "e2e", "g3", "m07lab.sh"), out)
 			cmd.Env = append(append(os.Environ(), env...), "M07_VARIANT="+tc.variant, "M07_READY_WITHIN=1")
 			b, err := cmd.CombinedOutput()
