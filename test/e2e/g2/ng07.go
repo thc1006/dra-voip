@@ -165,8 +165,13 @@ func StaysQuarantined(c Crash) g1.Observation {
 	}
 	fails = append(fails, startedAfter(c.Samples, c.KillTicks, "crash")...)
 	named := slices.ContainsFunc(c.Quarantines, func(q v1alpha1.BlockQuarantine) bool { return q.Spec.Block == block })
+	tainted := slices.ContainsFunc(c.Slices, func(sl resourceapi.ResourceSlice) bool {
+		return sl.Spec.Pool.Name == pool && slices.ContainsFunc(sl.Spec.Devices, func(d resourceapi.Device) bool {
+			return d.Name == block && g1.DeviceState(d) == "Quarantined"
+		})
+	})
 	switch {
-	case quarantined || named:
+	case quarantined || named || tainted:
 	// The kill may have hit another process of that name, such as a probe.
 	case !relayEnded(c.Before, c.Last):
 		return g1.NewObservation("ng07-stays-quarantined", fails, append(voids, "relay-1 was not seen to end before its deletion"))
