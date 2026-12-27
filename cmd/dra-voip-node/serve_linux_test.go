@@ -116,7 +116,7 @@ func TestRefusalInTerminationLog(t *testing.T) {
 		t.Fatal(err)
 	}
 	terminationLog = filepath.Join(t.TempDir(), "termination-log")
-	newHost = func(_ string, n *node.Node) (node.Config, error) {
+	newHost = func(_ options, n *node.Node) (node.Config, error) {
 		n.Boottime, n.SelfCheck = func() int64 { return 1 }, passed
 		return node.Config{StateDir: dir, Socket: fmt.Sprintf("@dra-voip-node-test-%d-%s", os.Getpid(), t.Name()),
 			MachineUUID: "6a2f41a3-c54c-4ce8-b2d2-0324e1c32e22", Kube: fake.NewClientset(), Listen: unbound(t)}, nil
@@ -175,7 +175,7 @@ func TestRefusalExitStatus(t *testing.T) {
 			t.Fatal(err)
 		}
 		terminationLog = filepath.Join(t.TempDir(), "termination-log")
-		newHost = func(_ string, n *node.Node) (node.Config, error) {
+		newHost = func(_ options, n *node.Node) (node.Config, error) {
 			n.Boottime, n.SelfCheck = func() int64 { return 1 }, passed
 			return node.Config{StateDir: dir, RunDir: runDir, Socket: fmt.Sprintf("@dra-voip-node-test-%d-%s", os.Getpid(), t.Name()),
 				MachineUUID: machine, Kube: fake.NewClientset(), Listen: unbound(t)}, nil
@@ -214,7 +214,7 @@ func TestMetricsServed(t *testing.T) {
 		defer func() { _ = l.Close() }()
 	}
 	var scraped string
-	newHost = func(string, *node.Node) (node.Config, error) {
+	newHost = func(options, *node.Node) (node.Config, error) {
 		resp, err := http.Get("http://" + addr + "/metrics")
 		if err != nil {
 			return node.Config{}, err
@@ -232,6 +232,37 @@ func TestMetricsServed(t *testing.T) {
 	if c, err := net.Dial("tcp", addr); err == nil {
 		_ = c.Close()
 		t.Errorf("metrics listener %s still open after run returned", addr)
+	}
+}
+
+// The node gets an AddressPartition client only with --address-partitions,
+// and the handover flags with it on or off.
+func TestAddressPartitionsFlag(t *testing.T) {
+	host := newHost
+	restoreHost(t)
+	terminationLog = filepath.Join(t.TempDir(), "termination-log")
+	kc := filepath.Join(t.TempDir(), "kubeconfig")
+	const config = `{apiVersion: v1, kind: Config, current-context: c, contexts: [{name: c, context: {cluster: c}}],
+  clusters: [{name: c, cluster: {server: "http://127.0.0.1:1"}}]}`
+	if err := os.WriteFile(kc, []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, on := range []bool{false, true} {
+		called, set := false, false
+		var got options
+		newHost = func(o options, n *node.Node) (node.Config, error) {
+			_, _ = host(o, n) // it may stop later, at what this host lacks
+			called, set, got = true, n.AddressPartitions != nil, o
+			return node.Config{}, errors.New("stop")
+		}
+		run([]string{"--node-name=worker-a", "--witness-source=none", "--managed-namespaces=voip-demo", "--kubeconfig=" + kc,
+			"--handover-dir=/x", "--pod-uid=7c0e", fmt.Sprintf("--address-partitions=%v", on)}, io.Discard, io.Discard)
+		if !called || set != on {
+			t.Errorf("--address-partitions=%v: newHost called %v, client set %v", on, called, set)
+		}
+		if got.handoverDir != "/x" || got.podUID != "7c0e" {
+			t.Errorf("handover options %q, %q; want those of the flags", got.handoverDir, got.podUID)
+		}
 	}
 }
 

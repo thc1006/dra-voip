@@ -78,7 +78,7 @@ func serve(ctx context.Context, o options, stdout io.Writer) error {
 		}()
 	}
 	n := &node.Node{NodeName: o.node, RelayUID: authority.RelayUID, Namespaces: o.namespaces}
-	cfg, err := newHost(o.kubeconfig, n)
+	cfg, err := newHost(o, n)
 	if err != nil {
 		return err
 	}
@@ -109,8 +109,8 @@ func standsBy(dir string) bool { return node.StandsBy(dir) }
 // newHost connects to the cluster and the host; a seam for tests. It
 // fills n's host probes and directories and returns the rest of Run's
 // configuration.
-var newHost = func(kubeconfig string, n *node.Node) (node.Config, error) {
-	cfg, err := kube.RESTConfig(kubeconfig)
+var newHost = func(o options, n *node.Node) (node.Config, error) {
+	cfg, err := kube.RESTConfig(o.kubeconfig)
 	if err != nil {
 		return node.Config{}, err
 	}
@@ -134,6 +134,11 @@ var newHost = func(kubeconfig string, n *node.Node) (node.Config, error) {
 	}
 	if n.HolderReleases, err = kube.NewHolderReleases(cfg); err != nil {
 		return node.Config{}, err
+	}
+	if o.partitions {
+		if n.AddressPartitions, err = kube.NewAddressPartitions(cfg); err != nil {
+			return node.Config{}, err
+		}
 	}
 	n.KubeletCheckpoint = kubelet.CheckpointPath
 	machine, err := hostcheck.ProductUUID()

@@ -18,12 +18,14 @@ package chart
 
 import (
 	"cmp"
+	"fmt"
 	"maps"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
+	appsv1 "k8s.io/api/apps/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 
 	"github.com/thc1006/dra-voip/deployments/helm/dra-voip/helmtest"
@@ -133,7 +135,8 @@ func TestRBACExact(t *testing.T) {
 			"": perms("resource.k8s.io/resourceslices list,watch,create,update,delete", "core/nodes get,list,watch",
 				"core/events create,patch", "dra.voip/endpointownerships get,list,watch", "dra.voip/endpointownerships/status update",
 				"dra.voip/relayepochs create,get,list,watch,delete", "dra.voip/relayepochs/status update",
-				"dra.voip/blockquarantines create,get,list", "dra.voip/holderreleases get,list", "dra.voip/holderreleases/status update"),
+				"dra.voip/blockquarantines create,get,list", "dra.voip/holderreleases get,list", "dra.voip/holderreleases/status update",
+				"dra.voip/addresspartitions get"),
 			"relay-a": nodeClaims,
 			"relay-b": nodeClaims,
 		},
@@ -152,9 +155,12 @@ func TestRBACExact(t *testing.T) {
 				"dra.voip/setauthorities/status update", "dra.voip/relayepochs/status update", "core/events create"),
 		},
 	}
-	got := grants(t, mustRender(t, "--set", "managedNamespaces={relay-a,relay-b}"))
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("grants by namespace:\n got %q\nwant %q", got, want)
+	var got map[string]map[string][]string
+	for _, on := range []bool{false, true} {
+		got = grants(t, mustRender(t, "--set", "managedNamespaces={relay-a,relay-b}", "--set", fmt.Sprintf("node.addressPartitions=%v", on)))
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("grants by namespace with node.addressPartitions=%v:\n got %q\nwant %q", on, got, want)
+		}
 	}
 	// What dra-voip-node must never get, and what nobody gets.
 	for id, scopes := range got {
@@ -228,6 +234,20 @@ func TestAdminRole(t *testing.T) {
 		decode(t, o, &b)
 		if b.RoleRef.Name == "dra-voip-admin" {
 			t.Errorf("%s %s binds dra-voip-admin", o.kind, o.name)
+		}
+	}
+}
+
+// TestAddressPartitionsArg checks that dra-voip-node has
+// --address-partitions only with node.addressPartitions on, beside the
+// flag of node.handover.
+func TestAddressPartitionsArg(t *testing.T) {
+	for _, on := range []bool{false, true} {
+		var ds appsv1.DaemonSet
+		get(t, mustRender(t, "--set", "node.handover=true", "--set", fmt.Sprintf("node.addressPartitions=%v", on)), "DaemonSet", "dra-voip-node", &ds)
+		if args := ds.Spec.Template.Spec.Containers[0].Args; slices.Contains(args, "--address-partitions") != on ||
+			!slices.Contains(args, "--handover-dir=/run/dra-voip-pod") {
+			t.Errorf("node.addressPartitions=%v: args %q", on, args)
 		}
 	}
 }

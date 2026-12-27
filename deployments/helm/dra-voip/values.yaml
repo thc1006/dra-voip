@@ -78,6 +78,12 @@ node:
   # status.hostIP, which the planner's inventory lists under the node's
   # metrics; 0 for none. A headless Service dra-voip-node-metrics names it.
   metricsPort: 0
+  # Publish a block only while an AddressPartition gives its media ports at
+  # its advertised address to the node's record, for nodes that share a
+  # public address. Run dra-voip-plan add-block -address-partitions for
+  # every record before setting it: an available block without a range is no
+  # longer published, and a relay on a block keeps it.
+  addressPartitions: false
   nodeSelector:
     kubernetes.io/os: linux
   # Has dra-voip-node yield the node to a new Pod that asks for it, and ask

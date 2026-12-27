@@ -1,3 +1,4 @@
+{{- include "dra-voip.checkBool" (list "node.addressPartitions" .Values.node.addressPartitions) -}}
 apiVersion: apps/v1
 kind: DaemonSet
 metadata:
@@ -69,6 +70,9 @@ spec:
             {{- fail "node.metricsPort must be 0 with node.handover: two Pods of a node cannot both listen on it" }}
             {{- end }}
             - --handover-dir=/run/dra-voip-pod
+            {{- end }}
+            {{- if .Values.node.addressPartitions }}
+            - --address-partitions
             {{- end }}
           env:
             - name: NODE_NAME
