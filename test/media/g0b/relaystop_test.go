@@ -341,8 +341,8 @@ func TestSetupF05(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, ua := range uas {
-			if !slices.Contains(ua.spec.Args, "--use-srtp=2") {
-				t.Errorf("%s, %s: arguments %q ask for no SRTP", v, ua.name, ua.spec.Args)
+			if !slices.Contains(ua.spec.Args, "--use-srtp=2") || !slices.Contains(ua.spec.Args, "--srtp-suite=AES_CM_128_HMAC_SHA1_80") {
+				t.Errorf("%s, %s: arguments %q ask for no SRTP of the one suite", v, ua.name, ua.spec.Args)
 			}
 		}
 		if _, err := runM01(t.Context(), &fakeOps{t: t}, testDeps(t, newLabFake(t)), RunContext{RunID: testRunID, Dir: t.TempDir(), Item: it}, m01); err == nil || !strings.Contains(err.Error(), "only on the G2 path") {

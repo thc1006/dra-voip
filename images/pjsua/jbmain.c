@@ -18,9 +18,9 @@ limitations under the License.
  * The main of the image's pjsua, linked with pjsua's other objects in place
  * of its main.o, so that pjproject's source stays unmodified. It adds the
  * jitter buffer options --jb-init, --jb-min-pre, --jb-max-pre and
- * --jb-discard: it takes them out of the arguments, gives pjsua the rest,
- * and sets them in the media config just before pjsua_init, through
- * pjsua's on_config_init hook.
+ * --jb-discard, and --srtp-suite, the one SDES suite pjsua offers: it takes
+ * them out of the arguments, gives pjsua the rest, and sets them in the
+ * config just before pjsua_init, through pjsua's on_config_init hook.
  */
 #include <signal.h>
 #include <stdio.h>
@@ -31,10 +31,11 @@ limitations under the License.
 
 /* The options' values; -1 when not given. */
 struct jb_args {
-    int init, min_pre, max_pre, discard;
+    int init, min_pre, max_pre, discard, suite;
 };
 
-#define JB_ARGS_NONE { -1, -1, -1, -1 }
+#define JB_ARGS_NONE { -1, -1, -1, -1, -1 }
+#define SRTP_SUITE "AES_CM_128_HMAC_SHA1_80"
 
 /* A time in msec: decimal digits only, at most 10000. */
 static pj_bool_t parse_msec(const char *arg, int *msec)
@@ -60,10 +61,17 @@ static pj_bool_t parse_discard(const char *arg, int *algo)
     return PJ_TRUE;
 }
 
+/* The suite that G2's profile takes; no test needs another. */
+static pj_bool_t parse_suite(const char *arg, int *suite)
+{
+    *suite = 1;
+    return strcmp(arg, SRTP_SUITE) == 0;
+}
+
 /*
  * Moves the options out of argv into jb, shortening argc. Fails, printing
- * why, on a value that is not decimal digits up to 10000 ms, or not 0 to 2
- * for --jb-discard.
+ * why, on a value that is not decimal digits up to 10000 ms, not 0 to 2 for
+ * --jb-discard, or not SRTP_SUITE for --srtp-suite.
  */
 static pj_bool_t jb_take_args(int *argc, char *argv[], struct jb_args *jb)
 {
@@ -76,6 +84,7 @@ static pj_bool_t jb_take_args(int *argc, char *argv[], struct jb_args *jb)
         { "--jb-min-pre", parse_msec, &jb->min_pre },
         { "--jb-max-pre", parse_msec, &jb->max_pre },
         { "--jb-discard", parse_discard, &jb->discard },
+        { "--srtp-suite", parse_suite, &jb->suite },
     };
     int i, k, n = 1;
 
@@ -89,7 +98,7 @@ static pj_bool_t jb_take_args(int *argc, char *argv[], struct jb_args *jb)
                 argv[n++] = argv[i++];
             break;
         }
-        for (k = 0; k < 4; ++k) {
+        for (k = 0; k < (int)PJ_ARRAY_SIZE(opts); ++k) {
             len = strlen(opts[k].name);
             if (strncmp(arg, opts[k].name, len) == 0 &&
                 (arg[len] == '=' || arg[len] == '\0'))
@@ -104,7 +113,7 @@ static pj_bool_t jb_take_args(int *argc, char *argv[], struct jb_args *jb)
                 return PJ_FALSE;
             }
         }
-        if (k == 4) {
+        if (k == (int)PJ_ARRAY_SIZE(opts)) {
             argv[n++] = argv[i];
             continue;
         }
@@ -126,16 +135,23 @@ static pj_bool_t jb_take_args(int *argc, char *argv[], struct jb_args *jb)
 
 static struct jb_args jb = JB_ARGS_NONE;
 
+static void offer_one_suite(pjsua_srtp_opt *opt)
+{
+    opt->crypto_count = 1;
+    pj_bzero(&opt->crypto[0], sizeof(opt->crypto[0]));
+    opt->crypto[0].name = pj_str(SRTP_SUITE);
+}
+
 /*
  * pjsua's on_config_init hook, which settings_dump.c calls too: sets the
- * options in jb in the media config. Exits 1, printing why, when a prefetch
+ * options in jb in the config. Exits 1, printing why, when a prefetch
  * is over the maximum prefetch or the maximum prefetch over the buffer's
  * size.
  */
 static void jb_config_init(pjsua_app_config *cfg)
 {
     pjsua_media_config *m = &cfg->media_cfg;
-    int max, max_pre;
+    int i, max, max_pre;
 
     if (jb.init != -1)
         m->jb_init = jb.init;
@@ -145,6 +161,12 @@ static void jb_config_init(pjsua_app_config *cfg)
         m->jb_max_pre = jb.max_pre;
     if (jb.discard != -1)
         m->jb_discard_algo = (pjmedia_jb_discard_algo)jb.discard;
+    /* pjsua's local account copies cfg's; one of --id has its own. */
+    if (jb.suite != -1) {
+        offer_one_suite(&cfg->cfg.srtp_opt);
+        for (i = 0; i < (int)cfg->acc_cnt; ++i)
+            offer_one_suite(&cfg->acc_cfg[i].srtp_opt);
+    }
 
     /*
      * With 0 or -1 for the default, as stream.c applies them:
@@ -196,12 +218,14 @@ static int main_func(int argc, char *argv[])
     pj_log_set_level(1);
     for (i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--help") == 0) {
-            puts("Jitter buffer options of this image's pjsua:\n"
+            puts("Options of this image's pjsua:\n"
                  "  --jb-init=N         Initial prefetch, in msec (default=-1)\n"
                  "  --jb-min-pre=N      Minimum prefetch, in msec (default=-1)\n"
                  "  --jb-max-pre=N      Maximum prefetch, in msec (default=-1)\n"
                  "  --jb-discard=N      Discard algorithm: 0=none, 1=static,\n"
-                 "                      2=progressive (default=2)\n");
+                 "                      2=progressive (default=2)\n"
+                 "  --srtp-suite=N      The one SDES suite to offer:\n"
+                 "                      " SRTP_SUITE "\n");
             break;
         }
     }
