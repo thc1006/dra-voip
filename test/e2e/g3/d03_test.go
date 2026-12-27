@@ -105,6 +105,15 @@ func died(c Crashed, phase corev1.PodPhase, reason string) Crashed {
 
 func evicted() Crashed { return died(stuck(), corev1.PodFailed, "Evicted") }
 
+// diedAlone is crashed with a relay-1 that Failed for reason, and a relay-2
+// on no node until after the delete.
+func diedAlone(reason string) Crashed {
+	c := died(crashed(), corev1.PodFailed, reason)
+	c.Pods[4].Spec.NodeName = ""
+	c.Pods = append(c.Pods, pod("relay-2", "97", "w", false))
+	return c
+}
+
 func TestD03Precondition(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -220,6 +229,7 @@ func TestRelayReady(t *testing.T) {
 			c.Pods = append(c.Pods, last)
 		}, "holds", ""},
 		{"a file missing", func(c *Crashed) { c.Unread = []string{"no node-watch.json"} }, "void", "no node-watch.json"},
+		{"Failed as its node shut down", func(c *Crashed) { c.Pods[3].Status = corev1.PodStatus{Phase: corev1.PodFailed, Reason: "Terminated"} }, "void", "relay-1 Failed as a Pod: Terminated"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -233,6 +243,43 @@ func TestRelayReady(t *testing.T) {
 	}
 	if got := RelayReady(crashed()); got.Result != "holds" {
 		t.Errorf("RelayReady() of a Ready relay-1 = %s %q, want holds", got.Result, got.Reasons)
+	}
+}
+
+// A relay-1 that was Ready and ended before its delete fails
+// d03-relay-ready when relay-2 waited until then, and voids it without one
+// piece of the evidence, with the piece named.
+func TestRelayDied(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		change func(*Crashed)
+		want   runjson.JudgmentResult
+		reason string
+	}{
+		{"Failed", func(*Crashed) {}, "fail", "relay-1 was Ready, but ended before it was deleted; it ended Failed, and a kill of dra-voip-node hit its start"},
+		{"Succeeded", func(c *Crashed) { c.Pods[3].Status.Phase = corev1.PodSucceeded }, "fail", "it ended Succeeded, and a kill"},
+		{"only the first point hit", func(c *Crashed) { c.Early = c.Early[:1] }, "fail", "a kill of dra-voip-node hit its start"},
+		{"evicted", func(c *Crashed) { c.Pods[3].Status.Reason = "Evicted" }, "void", "relay-1 Failed as a Pod: Evicted"},
+		{"Failed as its node shut down", func(c *Crashed) { c.Pods[3].Status.Reason = "Terminated" }, "void", "relay-1 Failed as a Pod: Terminated"},
+		{"relay-2 placed before the delete", func(c *Crashed) { c.Pods[4].Spec.NodeName = "w" }, "void", "relay-2 was on a node before relay-1 was deleted"},
+		{"not deleted", func(c *Crashed) { c.Pods = c.Pods[:5] }, "void", "relay-1 was not seen deleted"},
+		{"no point hit before the delete", func(c *Crashed) { c.Early = nil }, "void", "no fault point of prepare, files or authorize was hit"},
+		{"only a sync hit", hit("sync/after-cas"), "void", "no fault point of prepare, files or authorize was hit"},
+		{"fewer restarts than kills", func(c *Crashed) { c.Restarts = 1 }, "void", "dra-voip-node restarted 1 times for 2 kills"},
+		{"watch cut", func(c *Crashed) { c.Whole = false }, "void", "a watch did not run throughout"},
+		{"worker not Ready", func(c *Crashed) { c.Nodes[1] = node("30", corev1.ConditionFalse) }, "void", "node w was not Ready at resourceVersion 30"},
+		{"worker watched late", func(c *Crashed) { c.Nodes = c.Nodes[1:] }, "void", "node w was not watched from before relay-1 was placed"},
+		{"image not on the worker", func(c *Crashed) { c.Pods[0].Spec.Containers[0].Image = "j" }, "void", "image j was not seen on node w"},
+		{"a file missing", func(c *Crashed) { c.Unread = []string{"no node-watch.json"} }, "void", "no node-watch.json"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := diedAlone("")
+			tt.change(&c)
+			got := RelayReady(c)
+			if got.Result != tt.want || !strings.Contains(fmt.Sprint(got.Reasons), tt.reason) {
+				t.Errorf("RelayReady() = %s %q, want %s with %q", got.Result, got.Reasons, tt.want, tt.reason)
+			}
+		})
 	}
 }
 
@@ -380,6 +427,8 @@ func TestD03(t *testing.T) {
 		{name: "relay-1 Ready, Failed before its delete", c: died(crashed(), corev1.PodFailed, ""), want: []runjson.JudgmentResult{"holds", "void", "holds", "holds"}},
 		{name: "relay-1 Ready, evicted before its delete", c: died(crashed(), corev1.PodFailed, "Evicted"), want: []runjson.JudgmentResult{"holds", "void", "holds", "holds"}},
 		{name: "relay-1 Ready, Succeeded before its delete", c: died(crashed(), corev1.PodSucceeded, ""), want: []runjson.JudgmentResult{"holds", "void", "holds", "holds"}},
+		{name: "relay-1 Ready, Failed, relay-2 waits for the delete", c: diedAlone(""), want: []runjson.JudgmentResult{"holds", "fail", "holds", "holds"}},
+		{name: "relay-1 Ready, evicted, relay-2 waits for the delete", c: diedAlone("Evicted"), want: []runjson.JudgmentResult{"holds", "void", "holds", "holds"}},
 		{name: "both placed, relay-1 never Ready", c: both, want: []runjson.JudgmentResult{"holds", "void", "holds", "fail"}},
 	}
 	for _, tt := range tests {
@@ -453,9 +502,10 @@ func TestD03Verdict(t *testing.T) {
 	}
 }
 
-// Three files are needed only for a relay-1 that was never Ready. One that
-// is missing, or a log or watch that is empty or cut, voids
-// d03-relay-ready then and changes nothing otherwise.
+// Three files are needed only for a relay-1 that was never Ready, as here,
+// or that ended before its delete. One that is missing, or a log or watch
+// that is empty or cut, voids d03-relay-ready then and changes nothing
+// otherwise.
 func TestD03RelayReadyFiles(t *testing.T) {
 	const hits, watch = "fault-hits-relay-1.log", "node-watch.json"
 	for _, tt := range []struct {
