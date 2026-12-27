@@ -130,11 +130,18 @@ exec)
   echo "$4"
   exit "${JOURNAL_EXIT:-0}"
   ;;
+inspect) echo 4242 ;;
 unshare)
-  shift 2
+  shift
+  if [[ $1 == --rootless-netns ]]; then shift; fi
   exec "$@"
   ;;
 esac
+SH
+cat >"$T/bin/nsenter" <<'SH'
+#!/bin/bash
+echo "nsenter ${*:1:3}" >>"$T/calls"
+exec "${@:4}"
 SH
 # The fake tcpdump reads Kamailio's delete from a capture, unless
 # NO_DELETE. It sets its own SIGINT handler, as tcpdump does: bash cannot
@@ -150,16 +157,17 @@ def log(line):
 def stop(*_):
     log("tcpdump stopped")
     sys.stderr.write("0 packets captured\n")
-    sys.exit(0 if ng else int(os.environ.get("TCPDUMP_EXIT", "0")))
+    sys.exit(0 if ng or relay else int(os.environ.get("TCPDUMP_EXIT", "0")))
 if "-r" in sys.argv:
     if not os.environ.get("NO_DELETE"):
         print("....d7:command6:delete7:call-id")
     sys.exit(0)
-ng = "10.89.0.221" not in sys.argv[-1]
+ng, relay = "10.89.0.221" not in sys.argv[-1], sys.argv[2] == "eth0"
 log("tcpdump " + " ".join(sys.argv[1:]))
 signal.signal(signal.SIGINT, signal.SIG_IGN if ng and os.environ.get("TCPDUMP_STUCK") else stop)
-with open(os.environ["T"] + "/pid", "w") as f:
-    f.write(str(os.getpid()))
+if ng:
+    with open(os.environ["T"] + "/pid", "w") as f:
+        f.write(str(os.getpid()))
 print("packets", flush=True)
 if not os.environ.get("TCPDUMP_DEAF"):
     sys.stderr.write("listening on " + sys.argv[2] + "\n")
@@ -237,19 +245,23 @@ jq -e '[.name, .claimUID, .epoch, .node, .block.name] == ["relay-1", "claim-rela
 grep -qx "podman ps --filter network=dravoip-g1-g2-sipcase --filter ancestor=localhost/dra-voip/pjsua:x --format {{.Names}}" \
   "$T/calls" || fail "no check for pjsua containers: $(cat "$T/calls")"
 
-# Both captures listen before sipcase kind and get SIGINT after it.
-for f in bridge ng; do
+# The captures listen before sipcase kind and get SIGINT after it.
+for f in bridge ng relay; do
   if [[ $(cat "$T/out/capture/$f.pcap") != packets || $(ls "$T/out/capture") == *.p[ai]* ]] || ! grep -qx "0 packets captured" "$T/out/capture/$f.stderr"; then
     fail "capture $f: $(ls "$T/out/capture")"
   fi
 done
 g='port 25101 or port 25202 or ip[6:2] & 0x1fff != 0'
 order=$(grep -e '^tcpdump' -e '^sipcase kind' -e '^evidence' "$T/calls" | sed 's/^sipcase kind.*/sipcase kind/' | paste -sd'|')
-[[ $order == "tcpdump -i podman9 --immediate-mode -B 16384 -s 0 -U -w - udp and (host 10.89.0.221 or host 10.89.0.222 or (host 10.89.0.4 and ($g)))|tcpdump -i podman9 --immediate-mode -B 16384 -s 0 -U -w - udp and host 10.89.0.4 and ($g)|sipcase kind|tcpdump stopped|tcpdump stopped|evidence" ]] ||
+[[ $order == "tcpdump -i podman9 --immediate-mode -B 16384 -s 0 -U -w - udp and (host 10.89.0.221 or host 10.89.0.222 or (host 10.89.0.4 and ($g)))|tcpdump -i podman9 --immediate-mode -B 16384 -s 0 -U -w - udp and host 10.89.0.4 and ($g)|tcpdump -i eth0 --immediate-mode -B 16384 -s 0 -U -w - udp and (host 10.89.0.221 or host 10.89.0.222)|sipcase kind|tcpdump stopped|tcpdump stopped|tcpdump stopped|evidence" ]] ||
   fail "captures and kind: $order"
+if ! grep -qx "podman inspect --format {{.State.Pid}} node-claim-relay-1" "$T/calls" || ! grep -qx "nsenter -t 4242 -n" "$T/calls" ||
+  ! grep -q "^podman unshare sh -c .* $T/out/capture/relay.pid nsenter " "$T/calls"; then
+  fail "the relay capture is not in the relay's node: $(cat "$T/calls")"
+fi
 # Each filter, read by the real tcpdump, takes from a capture of six
 # packets only those of its own: SIP, RTP, NG and both fragments of an
-# NG reply on the bridge, the NG alone on the NG capture.
+# NG reply on the bridge, the NG alone on the NG capture, the UAs' on the relay's.
 python3 - "$T/six.pcap" <<'PY'
 import struct, sys
 def udp(src, dst, sport, dport, frag=0):
@@ -266,8 +278,8 @@ with open(sys.argv[1], "wb") as f:
         f.write(udp(*d))
 PY
 mapfile -t filters < <(sed -n 's/^tcpdump .* -w - //p' "$T/calls")
-want=(5 3)
-for i in 0 1; do
+want=(5 3 2)
+for i in 0 1 2; do
   # tcpdump reads standard input, which AppArmor allows anywhere.
   n=$(tcpdump -nn -r - "${filters[i]}" <"$T/six.pcap" 2>/dev/null | wc -l)
   ((n == want[i])) || fail "filter ${filters[i]} takes $n of the six packets, want ${want[i]}"
