@@ -2017,8 +2017,9 @@ func TestLabTermInRevert(t *testing.T) {
 		}
 	}()
 	l := &labRun{state: state}
-	if err := l.setup(ctx, &g1.VariantRun{}, dir); err == nil || ctx.Err() == nil {
-		t.Errorf("setup = %v, context %v; want both ended by the SIGTERM", err, ctx.Err())
+	begin := time.Now()
+	if err := l.setup(ctx, &g1.VariantRun{}, dir); err == nil || ctx.Err() == nil || time.Since(begin) > 40*time.Second {
+		t.Errorf("setup = %v after %v, context %v; want both ended by the SIGTERM before the revert's 60 s", err, time.Since(begin), ctx.Err())
 	}
 	if err := l.end(ctx, dir); err != nil {
 		t.Errorf("end after the SIGTERM: %v", err)
