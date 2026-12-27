@@ -311,6 +311,11 @@ func (o labOps) startCaptures(ctx context.Context, rc RunContext) (captureSet, e
 			return nil, err
 		}
 	}
+	if rc.Item.behindNAT() {
+		if err := cs.startNAT(ctx, o.d); err != nil {
+			return nil, err
+		}
+	}
 	return cs, err
 }
 

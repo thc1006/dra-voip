@@ -65,16 +65,16 @@ func HostTcpdump(stateDir string) g0a.Tcpdump {
 // stdout nor stderr, so the session ends with tcpdump. On any, tcpdump's
 // default buffer of 2 MiB has room for only eight packets, so -B, in KiB,
 // makes it 16 MiB.
-func relayTcpdump(iface, filter string) []string {
-	return []string{"sudo", "-n", "--", "sh", "-c",
+func relayTcpdump(iface string, filter ...string) []string {
+	return append([]string{"sudo", "-n", "--", "sh", "-c",
 		`exec 3<&0; (cat <&3 >/dev/null; kill -INT $$) >/dev/null 2>&1 & i=$1; shift; exec tcpdump -i "$i" --immediate-mode -B 16384 -s 0 -U -w - "$@"`,
-		"sh", iface, filter}
+		"sh", iface}, filter...)
 }
 
 // vmTcpdump captures on a lab VM over ssh as relayTcpdump does.
-func vmTcpdump(s lab.SSH, host netip.Addr, filter string) g0a.Tcpdump {
+func vmTcpdump(s lab.SSH, host netip.Addr, filter ...string) g0a.Tcpdump {
 	return g0a.Tcpdump{Ready: g0a.ReadyStdin, Command: func(iface string) *exec.Cmd {
-		argv, err := s.Argv(host, relayTcpdump(iface, filter))
+		argv, err := s.Argv(host, relayTcpdump(iface, filter...))
 		if err != nil {
 			cmd := exec.Command("ssh")
 			cmd.Err = err // Start fails with it
@@ -196,16 +196,12 @@ func (cs *Captures) startRelay(ctx context.Context, d Deps, vm string, rs []topo
 	if err != nil {
 		return err
 	}
-	out, err := d.vm(ctx, vm, "tcpdump", "--version")
-	if err != nil {
-		return err
-	}
 	filter, iface := relayFilter(rs, media), "lo"
 	if media {
 		iface = "any"
 	}
 	rec := g0a.CaptureRecord{Argv: relayTcpdump(iface, filter), Filter: filter, Interface: iface}
-	if rec.Tcpdump, rec.Libpcap, err = g0a.ParseTcpdumpVersion(out); err != nil {
+	if rec.Tcpdump, rec.Libpcap, err = vmTcpdumpVersion(ctx, d, vm); err != nil {
 		return err
 	}
 	if err := checkFilter(ctx, d, v, rs, media, relayFilterFile(cs.dir, vm)); err != nil {
@@ -219,6 +215,44 @@ func (cs *Captures) startRelay(ctx context.Context, d Deps, vm string, rs []topo
 	rec.Start = time.Now().UTC()
 	cs.add(vm, exit, record, c, rec)
 	return nil
+}
+
+// natFiles are the files of the capture inside the lab's NAT.
+func natFiles(dir string) (pcap, stderr, exit, record string) {
+	base := filepath.Join(dir, "capture", g0a.NATInsideID)
+	return base + ".pcap", base + ".stderr", base + ".exit", base + ".json"
+}
+
+// startNAT starts the capture inside the NAT, on the veth of ua-a's
+// namespace on its VM, which carries ua-a's traffic alone and so takes no
+// filter. When it fails, it stops every capture of cs.
+func (cs *Captures) startNAT(ctx context.Context, d Deps) error {
+	rec := g0a.CaptureRecord{Argv: relayTcpdump(lab.UANatVeth), Interface: lab.UANatVeth}
+	pcap, stderr, exit, record := natFiles(cs.dir)
+	var c *g0a.Capture
+	v, err := d.Lab.HostOf("ua-a")
+	if err == nil {
+		rec.Tcpdump, rec.Libpcap, err = vmTcpdumpVersion(ctx, d, v.Name)
+	}
+	if err == nil {
+		c, err = vmTcpdump(d.SSH, v.Mgmt).StartFiles(ctx, lab.UANatVeth, pcap, stderr)
+	}
+	if err != nil {
+		_, serr := cs.Stop(ctx)
+		return errors.Join(fmt.Errorf("capture inside the NAT: %w", err), serr)
+	}
+	rec.Start = time.Now().UTC()
+	cs.add(g0a.NATInsideID, exit, record, c, rec)
+	return nil
+}
+
+// vmTcpdumpVersion returns the versions of tcpdump and libpcap on vm.
+func vmTcpdumpVersion(ctx context.Context, d Deps, vm string) (tcpdump, libpcap string, err error) {
+	out, err := d.vm(ctx, vm, "tcpdump", "--version")
+	if err != nil {
+		return "", "", err
+	}
+	return g0a.ParseTcpdumpVersion(out)
 }
 
 // recordLinkStats saves the media bridge's link statistics to file, or
@@ -249,7 +283,7 @@ func (cs *Captures) Stop(ctx context.Context) (map[string]g0a.StopResult, error)
 		if r.Signaled {
 			rec.SignalAt = at
 		}
-		if rec.Filter != "" {
+		if rec.Interface != "" {
 			rec.LastWriteAt = last.UTC()
 		}
 		exit, record := cs.files[i][0], cs.files[i][1]
