@@ -32,27 +32,27 @@ import (
 	"github.com/thc1006/dra-voip/test/media/sipua"
 )
 
-// ng13Reasons are the reasons of Kamailio's 488 to NG13's two
-// re-INVITEs: one changes PCMU to PCMA, the other adds video.
-var ng13Reasons = []string{"Codec Change", "Outside Profile"}
+// refusalReasons are the reasons of Kamailio's 488 to the two re-INVITEs
+// of NG13 and M09-MVP that it refuses: one changes PCMU to PCMA, the
+// other adds video.
+var refusalReasons = []string{"Codec Change", "Outside Profile"}
 
-// ng13SIP returns why a and b, ua-a's and ua-b's sip.log, do not show
+// refused488 returns why a and b, ua-a's and ua-b's sip.log, do not show
 // each of ua-a's re-INVITEs cs refused with 488 for its reason of
-// ng13Reasons, without reaching ua-b, and the call up until ua-a's BYE
-// at t0 plus 30 s, by clocks at most eps apart; lacks says what is not in
-// a.
-func ng13SIP(a, b []SIPLine, t0 time.Time, cs []uint32, eps time.Duration) (fails, lacks []string) {
-	switch why := fmt.Sprintf("ua-a sent re-INVITEs %v, want %d", cs, len(ng13Reasons)); {
-	case len(cs) < len(ng13Reasons):
+// refusalReasons, without reaching ua-b; lacks says what is not in a. first
+// is the CSeq of the codec change.
+func refused488(a, b []SIPLine, cs []uint32, first uint32) (fails, lacks []string) {
+	switch why := fmt.Sprintf("ua-a sent re-INVITEs %v, want %d", cs, len(refusalReasons)); {
+	case len(cs) < len(refusalReasons):
 		lacks = append(lacks, why)
-	case len(cs) > len(ng13Reasons):
+	case len(cs) > len(refusalReasons):
 		fails = append(fails, why)
 	}
-	for _, c := range cs[:min(len(cs), len(ng13Reasons))] {
+	for _, c := range cs[:min(len(cs), len(refusalReasons))] {
 		if reached(b, c) {
 			fails = append(fails, fmt.Sprintf("re-INVITE %d reached ua-b", c))
 		}
-		want := ng13Reasons[nth(c, len(ng13Reasons))]
+		want := refusalReasons[nth(c, first, len(refusalReasons))]
 		switch got := final(a, false, c); got.Start {
 		case "SIP/2.0 488 " + want:
 		case "":
@@ -61,6 +61,14 @@ func ng13SIP(a, b []SIPLine, t0 time.Time, cs []uint32, eps time.Duration) (fail
 			fails = append(fails, fmt.Sprintf("ua-a got %q to re-INVITE %d, want 488 %s", got.Start, c, want))
 		}
 	}
+	return fails, lacks
+}
+
+// ng13SIP returns why refused488 does not hold of cs, or why a and b do
+// not show the call up until ua-a's BYE at t0 plus 30 s, by clocks at most
+// eps apart; lacks says what is not in a.
+func ng13SIP(a, b []SIPLine, t0 time.Time, cs []uint32, eps time.Duration) (fails, lacks []string) {
+	fails, lacks = refused488(a, b, cs, 2)
 	// A log without a BYE may be cut short, which cut voids.
 	if err := byeFirst(a, true, t0.Add(ng13Length)); err != nil && !errors.Is(err, errNoBYE) {
 		fails = append(fails, "ua-a: "+err.Error())
@@ -85,10 +93,10 @@ func passedOn(udps []capture.UDP, kam, b netip.AddrPort, callID string, cs []uin
 
 // unsent returns why udps show Kamailio, kam, sending any of relays an
 // NG request of call callID while it held each re-INVITE cs from ua-a,
-// a, until its final response, or an offer for any re-INVITE at any time;
-// and why the capture lacks a re-INVITE or its final response, or holds
+// a, until its final response, or an offer for any re-INVITE but moved at
+// any time; and why the capture lacks a re-INVITE or its final response, or holds
 // a datagram from Kamailio to a relay that is not an NG request.
-func unsent(udps []capture.UDP, kam, a netip.AddrPort, relays []netip.AddrPort, callID string, cs []uint32) (fails, voids []string) {
+func unsent(udps []capture.UDP, kam, a netip.AddrPort, relays []netip.AddrPort, callID string, cs []uint32, moved ...uint32) (fails, voids []string) {
 	var reqs []ngstream.Message
 	for _, relay := range relays {
 		rs, err := requests(udps, kam.Addr(), relay, callID)
@@ -111,10 +119,10 @@ func unsent(udps []capture.UDP, kam, a netip.AddrPort, relays []netip.AddrPort, 
 			}
 		}
 	}
+	may := append(moved, 1) // sipua's first INVITE has CSeq 1
 	for _, r := range reqs {
 		id := ngString(r, "dra-request-id")
-		// sipua's first INVITE has CSeq 1.
-		if ngString(r, "command") == "offer" && id != "" && !strings.HasPrefix(id, requestPrefix(callID, 1)) {
+		if ngString(r, "command") == "offer" && id != "" && !slices.ContainsFunc(may, func(c uint32) bool { return strings.HasPrefix(id, requestPrefix(callID, c)) }) {
 			fails = append(fails, fmt.Sprintf("an offer %s for a re-INVITE", id))
 		}
 	}
@@ -140,6 +148,15 @@ func timerFree(udps []capture.UDP, callID string) []string {
 	return fails
 }
 
+// gates returns the address of each relay's gate.
+func (r Run) gates() []netip.AddrPort {
+	var gates []netip.AddrPort
+	for _, relay := range r.Topology.Relays {
+		gates = append(gates, netip.AddrPortFrom(relay.IP, relay.NGPort))
+	}
+	return gates
+}
+
 // ng13Length is how long NG13's call lasts from t0.
 const ng13Length = 30 * time.Second
 
@@ -154,11 +171,7 @@ func NG13(r Run) (obs []g1.Observation, notes []string) {
 	a, _ := t.UA(r.A.Name)
 	b, _ := t.UA(r.B.Name)
 	kam, aSIP, bSIP := netip.AddrPortFrom(t.Kamailio.IP, t.SIPPort), netip.AddrPortFrom(a.IP, t.SIPPort), netip.AddrPortFrom(b.IP, t.SIPPort)
-	var relays []netip.AddrPort
-	for _, relay := range t.Relays {
-		relays = append(relays, netip.AddrPortFrom(relay.IP, relay.NGPort))
-	}
-	ng, ngVoids := unsent(r.Bridge, kam, aSIP, relays, c.ID, cs)
+	ng, ngVoids := unsent(r.Bridge, kam, aSIP, r.gates(), c.ID, cs)
 	// A message the capture lost may be an NG request or a session timer.
 	sip, lacks := ng13SIP(r.answers(c.ID, cs), r.B.SIP, t0, cs, r.Clock)
 	sip, sipVoids := r.logged(sip, lacks, nil)
