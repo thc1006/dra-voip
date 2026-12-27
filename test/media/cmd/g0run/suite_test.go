@@ -33,6 +33,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/analysis"
 	"github.com/thc1006/dra-voip/test/media/baseline"
 	"github.com/thc1006/dra-voip/test/media/calib"
+	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/judge"
 	"github.com/thc1006/dra-voip/test/media/offline"
 	"github.com/thc1006/dra-voip/test/media/oracle"
@@ -644,6 +645,26 @@ func TestSuiteCalibrationNotStarted(t *testing.T) {
 				t.Errorf("calib.json %+v, %v; want it left out for %s, variant %s", c, err, tc.why, tc.wantCalibVariant)
 			}
 		})
+	}
+}
+
+// TestSuiteCalibrationNoTopology stops at a G0b run of g2.cfg that kept no
+// topology, without measuring it.
+func TestSuiteCalibrationNoTopology(t *testing.T) {
+	old := calibrateRun
+	t.Cleanup(func() { calibrateRun = old })
+	calibrateRun = func(in offline.Input, _ *calib.HostState, _ calib.Gate) (calib.Run, calib.HostState, error) {
+		t.Errorf("measured on relays %+v", in.Topology.Relays)
+		return calib.Run{}, calib.HostState{}, nil
+	}
+	dir := t.TempDir()
+	s := suite.Suite{ID: "s1", Environment: "g0b", Purpose: "calibration", Runs: []suite.Run{{CaseID: "M01", Attempt: 1, RunID: "r1"}}}
+	cfg := filepath.Join(dir, "r1", g0a.G2Cfg)
+	if err := errors.Join(os.MkdirAll(filepath.Dir(cfg), 0o755), os.WriteFile(cfg, nil, 0o644), s.Save(dir)); err != nil {
+		t.Fatal(err)
+	}
+	if err := measureCalibration(dir, s, oracle.Params{}); err == nil || !strings.Contains(err.Error(), "topology.json") {
+		t.Errorf("measureCalibration() = %v, want that topology.json is missing", err)
 	}
 }
 
