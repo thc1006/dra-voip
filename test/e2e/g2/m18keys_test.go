@@ -163,6 +163,8 @@ func TestM18KeysEndedEarly(t *testing.T) {
 		{"cut after the forged offer got ok", ok, func(p string, n int64) error { return os.Truncate(p, n-10) }, "fail", true},
 		{"after four refusals", keysRun(), func(p string, n int64) error { return os.Truncate(p, n-10) }, "void", false},
 		{"with no records", ok, func(p string, _ int64) error { return os.Remove(p) }, "void", false},
+		{"its records missing", ok, func(p string, _ int64) error { return os.Remove(p) }, "void", true},
+		{"its records empty", ok, func(p string, _ int64) error { return os.Truncate(p, 0) }, "void", true},
 	} {
 		dir := keysDir(t, tc.k, "", "other")
 		sent := filepath.Join(dir, "ngsend.jsonl")
