@@ -226,7 +226,7 @@ func drawAgain(eos []v1alpha1.EndpointOwnership, seed uint64) ([]byte, error) {
 	if len(eos) == 0 {
 		return nil, errors.New("no EndpointOwnership")
 	}
-	again, err := inventory.Ownerships(nodes, ips, machines, len(eos[0].Spec.Blocks), seed, 0, time.Time{})
+	again, err := inventory.Ownerships(nodes, ips, machines, len(eos[0].Spec.Blocks), seed, 0, endpoint.AuthorityDRA, time.Time{})
 	if err != nil {
 		return nil, err
 	}

@@ -20,9 +20,10 @@ limitations under the License.
 // from the seed, which the last line of the output names. With -sets it
 // prints the SetAuthority of each block's set in their place, which a
 // cluster of witness source kamailio needs before the records.
-// -media-ports fixes the drawn blocks' width.
+// -media-ports fixes the drawn blocks' width. With -baseline, B01's
+// baseline build grants the blocks, not DRA.
 //
-// Usage: manifests [-blocks N] [-seed S [-media-ports N]] [-sets] -node NODE,... -ip IP,... -machine-uuid UUID,...
+// Usage: manifests [-blocks N] [-seed S [-media-ports N]] [-baseline] [-sets] -node NODE,... -ip IP,... -machine-uuid UUID,...
 package main
 
 import (
@@ -38,6 +39,7 @@ import (
 	"github.com/thc1006/dra-voip/hack/demo/inventory"
 	"github.com/thc1006/dra-voip/internal/plan"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
 func main() { os.Exit(cli(os.Args[1:], os.Stdout, os.Stderr)) }
@@ -51,6 +53,7 @@ func cli(args []string, stdout, stderr io.Writer) int {
 	blocks := fs.Int("blocks", 1, "the blocks of each worker, 1 to 8")
 	seed := fs.Uint64("seed", 0, "draw the blocks' ports and Kamailio sets from this seed; 0 keeps the fixed ones")
 	ports := fs.Int64("media-ports", 0, "with -seed, the media ports of each block, a multiple of 4 up to 3072; 0 draws them")
+	baseline := fs.Bool("baseline", false, "the baseline build grants the blocks")
 	sets := fs.Bool("sets", false, "print the SetAuthority of each block's set, not the EndpointOwnerships")
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -58,10 +61,14 @@ func cli(args []string, stdout, stderr io.Writer) int {
 	node, ip, machine := strings.Split(*nodes, ","), strings.Split(*ips, ","), strings.Split(*machines, ",")
 	if *nodes == "" || len(ip) != len(node) || len(machine) != len(node) || *blocks < 1 || *blocks > 8 || fs.NArg() > 0 ||
 		*ports < 0 || *ports > 3072 || *ports%4 != 0 || *ports > 0 && *seed == 0 {
-		_, _ = fmt.Fprintln(stderr, "usage: manifests [-blocks N] [-seed S [-media-ports N]] [-sets] -node NODE,... -ip IP,... -machine-uuid UUID,...")
+		_, _ = fmt.Fprintln(stderr, "usage: manifests [-blocks N] [-seed S [-media-ports N]] [-baseline] [-sets] -node NODE,... -ip IP,... -machine-uuid UUID,...")
 		return 2
 	}
-	eos, err := inventory.Ownerships(node, ip, machine, *blocks, *seed, *ports, time.Now())
+	auth := endpoint.AuthorityDRA
+	if *baseline {
+		auth = endpoint.AuthorityBaseline
+	}
+	eos, err := inventory.Ownerships(node, ip, machine, *blocks, *seed, *ports, auth, time.Now())
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "manifests: %v\n", err)
 		return 1

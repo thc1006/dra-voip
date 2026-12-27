@@ -69,6 +69,28 @@ func TestManifests(t *testing.T) {
 	}
 }
 
+// With -baseline the blocks are the same but for who grants them, and so
+// their names.
+func TestManifestsBaseline(t *testing.T) {
+	var eos [2]v1alpha1.EndpointOwnership
+	for i, more := range [][]string{nil, {"-baseline"}} {
+		var stdout, stderr bytes.Buffer
+		if rc := cli(slices.Concat([]string{"-seed", "7"}, more, args), &stdout, &stderr); rc != 0 {
+			t.Fatalf("exit %d, stderr %q", rc, stderr.String())
+		}
+		if err := yaml.UnmarshalStrict([]byte(strings.Split(strings.TrimPrefix(stdout.String(), "---\n"), "---\n")[0]), &eos[i]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dra, b := eos[0].Spec.Blocks[0], eos[1].Spec.Blocks[0]
+	if _, err := endpoint.ParseBlockEntry(eos[1].Spec, b); err != nil || b.Authority != "baseline" || b.Name == dra.Name {
+		t.Errorf("block %+v, %v, want one of authority baseline with a name other than %s", b, err, dra.Name)
+	}
+	if b.Name, b.Authority = dra.Name, dra.Authority; b != dra {
+		t.Errorf("block %+v, want but for the name and the authority %+v", b, dra)
+	}
+}
+
 // Each worker's second block takes the next media ports and the next
 // gate and backend ports.
 func TestManifestsBlocks(t *testing.T) {
