@@ -258,7 +258,11 @@ func (w Way) unsent(m sipmsg.Message, got string, at time.Time) (fails, voids []
 	sent, _, err := media(p)
 	switch {
 	case !ok:
-		return nil, []string{why + "the capture lacks it as " + w.Peer + " sent it"}
+		what, proven := w.none(at)
+		if proven {
+			return []string{why + what}, nil
+		}
+		return nil, []string{why + what}
 	case err != nil:
 		return nil, []string{why + "it cannot be read as " + w.Peer + " sent it"}
 	case sent == got: // before the hold
@@ -448,7 +452,7 @@ func (w Way) paused(up []Packet, a, b Packet) *gap {
 // told returns which message asked the sender to send nothing in p, its
 // pause, though the peer had sent it otherwise, or "", and a note of one
 // that the peer sent so or that cannot be told. Only the last SDP before p
-// and those in it count, less the offers it refused.
+// and those in it count, less the offers it did not accept.
 func (w Way) told(p gap) (told, note string) {
 	for _, u := range w.Bridge {
 		if u.Dst != w.SIP || !u.At.Before(p.to) {
@@ -463,7 +467,7 @@ func (w Way) told(p gap) (told, note string) {
 			note = fmt.Sprintf(", and the message it got at %s cannot be read: %v", at, err)
 			continue
 		}
-		if m.CallID != w.Call || !hasSDP(m) && !accepts(m) || w.final(m) >= 300 {
+		if m.CallID != w.Call || !hasSDP(m) && !needsSDP(m) || !w.took(m) {
 			continue
 		}
 		if !u.At.After(p.from) {
@@ -485,7 +489,12 @@ func (w Way) told(p gap) (told, note string) {
 		sent, stop, err := media(peers)
 		switch {
 		case !ok:
-			note = asked + "the capture lacks it as " + w.Peer + " sent it"
+			what, proven := w.none(u.At)
+			if proven {
+				told = fmt.Sprintf("the %s at %s asked %s to send nothing: %s got %s, %s", name, at, w.Sender, w.Sender, got, what)
+				continue
+			}
+			note = asked + what
 		case err != nil:
 			note = fmt.Sprintf("%sas %s sent it, it cannot be read: %v", asked, w.Peer, err)
 		case stop:
@@ -507,8 +516,11 @@ func hasSDP(m sipmsg.Message) bool {
 	return (m.IsRequest || m.Status/100 == 2) && t == "application/sdp" && len(m.Body) > 0
 }
 
-// accepts reports whether m is a 2xx to an INVITE.
-func accepts(m sipmsg.Message) bool { return m.Status/100 == 2 && m.CSeqMethod == "INVITE" }
+// needsSDP reports whether m is an INVITE or a 2xx to one: a UA that gets
+// one without an SDP sends nothing.
+func needsSDP(m sipmsg.Message) bool {
+	return (m.IsRequest || m.Status/100 == 2) && m.CSeqMethod == "INVITE"
+}
 
 // seen returns the last message with m's IDs and this status, 0 for a
 // request, that the capture has until at and side holds for.
@@ -560,11 +572,37 @@ func (w Way) final(m sipmsg.Message) int {
 // it accepted.
 func (w Way) took(m sipmsg.Message) bool { return !m.IsRequest || w.final(m)/100 == 2 }
 
+// none says that the capture lacks a message as the peer sent it until at.
+// It is proven that the peer sent none if the capture lost nothing, has the
+// first INVITE of the call as a UA sent it and one of the peer's messages,
+// and all of the peer's until at can be read.
+func (w Way) none(at time.Time) (what string, proven bool) {
+	what = "the capture lacks it as " + w.Peer + " sent it"
+	if u := w.unread(func(u capture.UDP) bool { return u.Src == w.PeerSIP && !u.At.After(at) }); u != "" {
+		return what + ", but has " + u, false
+	}
+	var first, peer bool
+	for _, u := range w.Bridge {
+		m, err := sipmsg.Parse(u.Payload)
+		if err != nil || m.CallID != w.Call || u.Src != w.SIP && u.Src != w.PeerSIP {
+			continue
+		}
+		first = first || m.Method == "INVITE" && m.ToTag == ""
+		peer = peer || u.Src == w.PeerSIP
+	}
+	if !first || !peer || w.Lost != "" {
+		return what, false
+	}
+	byTime := func(x, y capture.UDP) int { return x.At.Compare(y.At) }
+	from, to := slices.MinFunc(w.Bridge, byTime).At, slices.MaxFunc(w.Bridge, byTime).At
+	return fmt.Sprintf("%s sent none in the capture, which is whole from %s to %s", w.Peer, from.Format("15:04:05.000"), to.Format("15:04:05.000")), true
+}
+
 // media returns what m says of the direction of its sender's audio, and
 // whether that asks the UA that gets it to send nothing.
 func media(m sipmsg.Message) (what string, stop bool, err error) {
 	if !hasSDP(m) {
-		return "no SDP", accepts(m), nil
+		return "no SDP", needsSDP(m), nil
 	}
 	s, err := sipmsg.ParseSDP(m.Body)
 	if err != nil {
