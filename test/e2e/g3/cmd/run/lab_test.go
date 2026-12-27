@@ -837,7 +837,8 @@ func TestLabScriptUsage(t *testing.T) {
 		{"install", "/s", "/o", "g2"}, {"install", "/s", "/o", "g2", "seed=0"}, {"install", "/s", "/o", "seed=7"}, {"install", "/s", "/o", "relays"},
 		{"install", "/s", "/o", "blocks-on=worker-a"}, {"install", "/s", "/o", "media-ports=4"}, {"install", "/s", "/o", "g2", "seed=7", "blocks-on=worker-c"},
 		{"install", "/s", "/o", "g2", "seed=7", "media-ports=6"}, {"install", "/s", "/o", "g2", "seed=7", "relays", "blocks-on=worker-a"},
-		{"install", "/s", "/o", "g2", "seed=7", "media-ports=516"}, {"install", "/s", "/o", "hash-table-tout=300"}, {"install", "/s", "/o", "rollback"}, {"install", "/s", "/o", "load-uas"},
+		{"install", "/s", "/o", "g2", "seed=7", "media-ports=516"}, {"install", "/s", "/o", "hash-table-tout=300"}, {"install", "/s", "/o", "rollback"}, {"install", "/s", "/o", "codec-change"},
+		{"install", "/s", "/o", "load-uas"},
 		{"install", "/s", "/o", "g2", "seed=7", "hash-table-tout=0"}, {"install", "/s", "/o", "g2", "seed=7", "hash-table-tout=3x"},
 		{"record", "/s", "/o", "x"}, {"remove", "/s", "/o"},
 		{"install", "/s"}, {"preflight", "/s", "/o"}} {
@@ -1052,8 +1053,9 @@ const kamailioPods = `*"get pods -n kamailio"*) echo '{"items": [{"metadata": {"
 // worker N blocks with blocks=N; with g2 it installs the G2 path of
 // g2path.sh for the seed and records Kamailio's Pod, with blocks-on and
 // media-ports only on worker-a and of that width, with hash-table-tout
-// the chart's value, with load-uas SIPp's UAs, and with rollback
-// RTPengine 26.3, which no other install loads.
+// the chart's value, with load-uas SIPp's UAs, with codec-change
+// Kamailio's switch for codec changes, and with rollback RTPengine 26.3,
+// which no other install loads.
 func TestLabInstall(t *testing.T) {
 	for _, tc := range []struct {
 		opts    []string
@@ -1071,12 +1073,13 @@ func TestLabInstall(t *testing.T) {
 			"-sets", "witness.source=kamailio --set relay.protocol=2", "images.node=localhost/dra-voip/dra-voip-node@sha256:ff",
 			"images.executor=localhost/dra-voip/voip-kamailio-executor@sha256:xx", "relay.image=localhost/dra-voip/voip-relay@sha256:rr",
 			"relay.rtpengineImage=localhost/dra-voip/rtpengine@sha256:ee", "relay.startDeadlineSeconds=0"},
-			[]string{"create -f -", "witness.source=none", "voip-relay-faults", "rtpengine-26.3", "kamailio.rollback"}},
+			[]string{"create -f -", "witness.source=none", "voip-relay-faults", "rtpengine-26.3", "kamailio.rollback", "kamailio.codecChange"}},
 		{[]string{"g2", "seed=7", "hold-relay", "faults", "blocks=1", "blocks=2"}, "{}, {}", []string{"manifests -seed 7 -blocks 2 ", "-sets", "witness.source=kamailio --set relay.protocol=2",
 			"images.node=localhost/dra-voip/dra-voip-node@sha256:ff", "relay.startDeadlineSeconds=0"}, []string{"-blocks 1 ", "witness.source=none"}},
 		{[]string{"g2", "seed=7", "rollback"}, "{}", []string{
 			"images-rollback/rtpengine-26.3.oci.tar dravoip@10.78.0.11:/tmp/", "images-rollback/rtpengine-26.3.oci.tar dravoip@10.78.0.12:/tmp/",
 			"relay.rtpengineImage=localhost/dra-voip/rtpengine-26.3@sha256:e3", "--set kamailio.rollback=true"}, []string{"rtpengine@sha256:ee"}},
+		{[]string{"g2", "seed=7", "codec-change"}, "{}", []string{"--set relay.protocol=2", "--set kamailio.codecChange=true"}, []string{"kamailio.rollback"}},
 		{[]string{"g2", "seed=7", "relays", "blocks=2"}, "{}, {}", []string{"manifests -seed 7 -blocks 2 ", "-sets",
 			"images.node=localhost/dra-voip/dra-voip-node@sha256:aa", "relay.image=localhost/dra-voip/voip-relay@sha256:rr", "create -f -", "create -f -", "get endpointownerships"}, []string{"witness.source=none"}},
 		// A variant's blocks replace the case's.
