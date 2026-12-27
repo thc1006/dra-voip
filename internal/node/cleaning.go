@@ -413,12 +413,12 @@ const CoolingTime = 30 * time.Second
 
 // FinishCooling offers again, through a relaxation, each block without
 // a holder that cooled for CoolingTime in this boot with no inbound
-// media packets since its base. Packets since, or a counter below the
-// base or under another handle, put the block in Quarantined instead
-// (design L712, L713, L755). A block cooling since an earlier boot starts
-// cooling again. A relaxation to Available confirmed after its answer was
-// lost, of a cooled or an added block, is completed first; no other
-// begins while it is open.
+// media packets since its base. Packets since, a counter below the base
+// or under another handle, or Unregistered put the block in Quarantined
+// instead (design L712, L713, L715, L755). A block cooling since an
+// earlier boot starts cooling again. A relaxation to Available confirmed
+// after its answer was lost, of a cooled or an added block, is completed
+// first; no other begins while it is open.
 func (n *Node) FinishCooling(ctx context.Context) error {
 	var cooled []state.NamedBlock
 	var confirmed *reconcile.Intent
@@ -481,11 +481,25 @@ var errCounterMoved = errors.New("media counter moved")
 // errRetires marks a cooled block its record retires.
 var errRetires = errors.New("retired by its record")
 
-// offer moves cooled block b to Available, to Quarantined when its
-// counter moved, or to Retired when the base read under the external
-// lock retires it (design L699). The last read of the counter is under
-// the external lock, recorded in a cooling-read event.
+// quarantineUnregistered quarantines Cooling block b if state.db has its
+// epoch as Unregistered, and reports whether the epoch is.
+func (n *Node) quarantineUnregistered(ctx context.Context, name string, b state.BlockRecord) (bool, error) {
+	var e state.Epoch
+	err := n.Ledger.view(func(tx *ledgerTx) (err error) { e, _, err = tx.tx.Epoch(n.Record, b.Epoch); return err })
+	if err != nil || e.RegisteredToken != state.Unregistered {
+		return false, err
+	}
+	return true, n.quarantine(ctx, name, "Cooling", "KamailioDistrusted")
+}
+
+// offer moves cooled block b to Available, to Quarantined when it is
+// Unregistered or its counter moved, or to Retired when the base read
+// under the external lock retires it (design L699). The last read of the
+// counter is under the external lock, recorded in a cooling-read event.
 func (n *Node) offer(ctx context.Context, b state.NamedBlock) error {
+	if done, err := n.quarantineUnregistered(ctx, b.Name, b.BlockRecord); err != nil || done {
+		return err
+	}
 	reason, err := n.moved(ctx, b)
 	if err != nil {
 		return err
