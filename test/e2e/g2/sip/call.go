@@ -80,7 +80,8 @@ type Run struct {
 	Batch  oracle.Batch
 	Clock  time.Duration
 	// Stopped says that the driver stopped a UA before the call's planned
-	// end, or is "". Stop is when, by the capture's clock.
+	// end, or is "". Stop is when r ends for that, by the capture's clock, or
+	// zero if that is not known.
 	Stopped string
 	Stop    time.Time
 }
@@ -133,39 +134,51 @@ func (r Run) open(length time.Duration) (call, error) {
 // length: the UA's BYE or CANCEL, and what followed from it. It sets Stopped
 // and Stop if that was before the planned end. If the UAs' clocks have no
 // bound, each sip.log ends before the first BYE or CANCEL of a UA that was
-// stopped, and the capture tells whether it came before the stop.
+// stopped, and the capture tells whether it came before the stop. If the time
+// of the stop could not be read, the capture ends before it too.
 func (r Run) untilStop(length time.Duration) Run {
+	seen, clocked := r.onBridge(r.callID()), r.unclocked() == nil
 	var at time.Time
-	var why string
-	var stopped []UA
+	var why, unknown string
+	var byEnd []UA // whose BYE or CANCEL ends the sip.logs
 	for _, u := range []UA{r.A, r.B} {
-		if u.Stopped.IsZero() {
-			continue
+		end := u.Stopped
+		lost := end.IsZero() && r.Unread[u.Name+"/stopped"] != ""
+		if lost || !end.IsZero() && !clocked {
+			byEnd = append(byEnd, u)
 		}
-		stopped = append(stopped, u)
-		if at.IsZero() || u.Stopped.Before(at) {
-			at, why = u.Stopped, u.stopped()
+		if lost {
+			i := slices.IndexFunc(seen, func(m SIPLine) bool { return ends(r.A, u, m) })
+			if i < 0 {
+				unknown = u.stopped()
+				continue
+			}
+			end = seen[i].At
+		}
+		if !end.IsZero() && (at.IsZero() || end.Before(at)) {
+			at, why = end, u.stopped()
 		}
 	}
-	if len(stopped) == 0 {
+	if at.IsZero() && unknown == "" {
 		return r
 	}
-	seen := r.onBridge(r.callID())
 	t0, _, ok := established(seen)
 	if !ok && len(seen) > 0 {
 		t0 = seen[0].At
 	}
-	if len(seen) == 0 || at.Before(t0.Add(length)) {
+	switch {
+	case unknown != "":
+		r.Stopped = unknown
+	case len(seen) == 0 || at.Before(t0.Add(length)):
 		r.Stopped, r.Stop = why, at
 	}
-	r.Bridge = slices.DeleteFunc(slices.Clone(r.Bridge), func(p capture.UDP) bool { return !p.At.Before(at) })
-	clocked := r.unclocked() == nil
+	if !at.IsZero() {
+		r.Bridge = slices.DeleteFunc(slices.Clone(r.Bridge), func(p capture.UDP) bool { return !p.At.Before(at) })
+	}
 	for _, l := range []*UA{&r.A, &r.B} {
 		i := slices.IndexFunc(l.SIP, func(m SIPLine) bool {
-			if clocked {
-				return !m.At.Before(at.Add(-r.Clock))
-			}
-			return slices.ContainsFunc(stopped, func(u UA) bool { return ends(*l, u, m) })
+			return clocked && !at.IsZero() && !m.At.Before(at.Add(-r.Clock)) ||
+				slices.ContainsFunc(byEnd, func(u UA) bool { return ends(*l, u, m) })
 		})
 		if i >= 0 {
 			l.SIP = l.SIP[:i]
@@ -180,6 +193,9 @@ func ends(l, u UA, m SIPLine) bool {
 }
 
 func (u UA) stopped() string {
+	if u.Stopped.IsZero() {
+		return "the driver stopped " + u.Name + " at an unknown time"
+	}
 	return fmt.Sprintf("the driver stopped %s at %s", u.Name, u.Stopped.Format("15:04:05.000"))
 }
 
@@ -425,11 +441,15 @@ func talk(a, b []Packet) window {
 // callMedia is media from a second after t0 and c's Slack to a second
 // before the end of a call of length. It starts earlier if both UAs had
 // sent media by then, and without t0 it is media while both sent. Without
-// t0, or with a Slack, it is void too. So is an unclocked run, which is
-// judged in its ownWindows. A Stopped run is void too, and judged up to a
-// second before the Stop.
+// t0, or with a Slack, it is void too. So is an unclocked run, or one with
+// no time of its stop, which is judged in its ownWindows. A Stopped run is
+// void too, and judged up to a second before the Stop.
 func (r Run) callMedia(c call, t0 time.Time, length time.Duration) (fails, voids, notes []string) {
-	if why := r.unclocked(); why != nil {
+	why := r.unclocked()
+	if r.Stopped != "" && r.Stop.IsZero() {
+		why = append(why, r.Stopped)
+	}
+	if why != nil {
 		fails, voids, notes = r.media(c, r.ownWindows(c, length))
 		return fails, append(voids, why...), notes
 	}
