@@ -39,6 +39,12 @@ func nodePods(uid, image string, restarts, last int) string {
 		`"status":{"containerStatuses":[{"name":"node","restartCount":%d%s}]}}]}`, uid, uid, image, restarts, ended)
 }
 
+// connected is a log line of dra-voip-node: epoch's relay connected at sec.
+func connected(epoch string, sec int) string {
+	return fmt.Sprintf(`dravoip-event {"seq":1,"process":"p","start":1,"bootID":"b","boottime":1,"realtime":%d000000000,`+
+		`"kind":"relay-connected","data":{"claim":"c","epoch":%q}}`+"\n", sec, epoch)
+}
+
 // actRun writes a good run of variant, whose act was at 1020 s.
 func actRun(t *testing.T, variant string) string {
 	t.Helper()
@@ -47,7 +53,8 @@ func actRun(t *testing.T, variant string) string {
 	r.After = r.Before
 	dir := writeD08(t, r, "")
 	slices := `{"items":[{"spec":{"devices":[{"name":"block-1","taints":[{"key":"dra.voip/state","value":"Starting"}]}]}}]}`
-	files := map[string]string{"variant": variant + "\n", "node-before.json": nodePods("u1", "node:old", 0, 0), "node-after.json": nodePods("u2", "node:old", 0, 0)}
+	files := map[string]string{"variant": variant + "\n", "relay-protocol": "2\n", "node-after.log": "started\n" + connected(actEpoch, 1031),
+		"node-before.json": nodePods("u1", "node:old", 0, 0), "node-after.json": nodePods("u2", "node:old", 0, 0)}
 	for _, when := range []string{"before", "after"} {
 		files["resourceslices-"+when+".json"] = slices
 		files["relayepochs-"+when+".json"] = `{"items":[{"metadata":{"name":"re-1"},"spec":{"epoch":"` + actEpoch + `"}}]}`
@@ -108,17 +115,43 @@ func TestD08Act(t *testing.T) {
 		{"a quarantine", "containerd-restarted", map[string]string{"blockquarantines-after.json": quarantine}, "d08-blocks-unchanged", "FAIL"},
 		{"another epoch", "kubelet-restarted", map[string]string{"relayepochs-after.json": `{"items":[{"metadata":{"name":"re-1"},"spec":{"epoch":"e2"}}]}`}, "d08-blocks-unchanged", "FAIL"},
 		{"a device gone", "node-sigkill", map[string]string{"resourceslices-after.json": `{"items":[]}`}, "d08-blocks-unchanged", "FAIL"},
+		{"no connection", "node-sigkill", map[string]string{"node-after.log": "started\n"}, "d08-relay-answered", "FAIL"},
+		{"another epoch", "node-pod-deleted", map[string]string{"node-after.log": connected(strings.Repeat("0", 32), 1031)}, "d08-relay-answered", "FAIL"},
+		{"before the act", "node-upgraded", map[string]string{"node-after.log": connected(actEpoch, 1019)}, "d08-relay-answered", "FAIL"},
+		{"protocol 1", "node-sigkill", map[string]string{"relay-protocol": "1\n", "node-after.log": "started\n"}, "", "PASS"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := actRun(t, tc.variant)
+			b, err := os.ReadFile(filepath.Join(dir, "marks.tsv"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeFile(t, filepath.Join(dir, "marks.tsv"), string(b)+"connect-wait\t1090\n")
 			for name, s := range tc.files {
 				writeFile(t, filepath.Join(dir, name), s)
 			}
 			o, got := judged(t, dir, tc.kind)
-			if got != tc.want || o.Result == "holds" {
+			if got != tc.want || tc.kind != "" && o.Result == "holds" {
 				t.Errorf("%s with %+v, want %s by %s", got, o, tc.want, tc.kind)
 			}
 		})
+	}
+}
+
+// Without the driver's whole wait, which starts at node-ready at 1030 s, a
+// relay that is not connected voids.
+func TestD08ActShortWait(t *testing.T) {
+	for wait, want := range map[string]string{"": "INVALID", "connect-wait\t1089\n": "INVALID", "connect-wait\t1090\n": "FAIL"} {
+		dir := actRun(t, "node-sigkill")
+		b, err := os.ReadFile(filepath.Join(dir, "marks.tsv"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, filepath.Join(dir, "marks.tsv"), string(b)+wait)
+		writeFile(t, filepath.Join(dir, "node-after.log"), "started\n")
+		if o, got := judged(t, dir, "d08-relay-answered"); got != want {
+			t.Errorf("after %q: %s with %+v, want %s", wait, got, o, want)
+		}
 	}
 }
 
@@ -139,7 +172,9 @@ func TestD08ActUnread(t *testing.T) {
 		case "kubelet-restarted", "containerd-restarted":
 			files = append(files, "unit-before.txt", "unit-after.txt")
 		case "node-upgraded":
-			files = append(files, "node-image", "helm-rc.txt")
+			files = append(files, "node-image", "helm-rc.txt", "node-after.log", "relay-protocol")
+		default:
+			files = append(files, "node-after.log", "relay-protocol")
 		}
 		for _, name := range files {
 			file := filepath.Join(dir, name)
@@ -153,7 +188,7 @@ func TestD08ActUnread(t *testing.T) {
 				"cut":     func() { writeFile(t, file, string(whole[:len(whole)/2])) },
 			} {
 				// Half a word of these is another word, not a cut file.
-				if how == "cut" && !strings.HasSuffix(name, ".json") {
+				if how == "cut" && !strings.HasSuffix(name, ".json") && name != "node-after.log" {
 					continue
 				}
 				cut()

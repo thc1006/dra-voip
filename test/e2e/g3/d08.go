@@ -315,6 +315,7 @@ var d08Files = map[string]g1.Files{
 	"d08-node-upgraded":    {Needs: []string{"variant"}, Reads: []string{"helm-rc.txt", "node-image", "node-before.json", "node-after.json"}},
 	"d08-blocks-unchanged": {Reads: []string{"relayepochs-before.json", "relayepochs-after.json", "resourceslices-before.json",
 		"resourceslices-after.json", "blockquarantines-before.json", "blockquarantines-after.json"}},
+	"d08-relay-answered": {Needs: []string{"marks.tsv", "identity-before.txt"}, Reads: []string{"relay-protocol", "node-after.log"}},
 }
 
 // D08 judges the run of hack/demo/handover.sh in dir.
@@ -366,11 +367,11 @@ func D08(dir string) ([]g1.Observation, error) {
 		}
 		last = l
 	}
-	r.Act = readAct(dir, unread)
+	r.Act = readAct(dir, r.Marks, unread)
 	// None of these depends on when the replacement came.
 	rest := []g1.Observation{MediaUnaffected(r), NodeReady(r), StateRetained(r), BlockKept(r)}
 	if r.Act != nil {
-		rest = append(rest, r.Act.observations()...)
+		rest = append(rest, r.Act.observations(r.Before, r.Marks)...)
 	}
 	obs := unread.Judge(d08Files, append([]g1.Observation{D08Precondition(r)}, rest...)...)
 	obs[0] = besideFail(obs[0], "d08-during-call", obs[1:])
