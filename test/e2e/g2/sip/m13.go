@@ -223,9 +223,10 @@ func restored(reqs []ngstream.Message, callID string, cs []uint32) (fails, missi
 // a delete of the call before bye, Kamailio's receipt of the BYE, or
 // only deletes of the call after it, each with a request ID, that the
 // relay's journal, records, does not show accepted; else missing says
-// when they hold no delete after it that the relay accepted. notes names
-// each delete of a via-branch before bye.
-func deleted(reqs []ngstream.Message, records []journal.Record, bye time.Time) (fails, missing, notes []string) {
+// when they hold no delete after it that the relay accepted. Without a
+// journal, not kept, it says only when they hold no delete after it.
+// notes names each delete of a via-branch before bye.
+func deleted(reqs []ngstream.Message, records []journal.Record, kept bool, bye time.Time) (fails, missing, notes []string) {
 	sent, accepted := false, false
 	for _, r := range reqs {
 		id, branch := ngString(r, "dra-request-id"), ngString(r, "via-branch")
@@ -247,7 +248,7 @@ func deleted(reqs []ngstream.Message, records []journal.Record, bye time.Time) (
 	switch {
 	case sent && !accepted && len(records) > 0:
 		fails = append(fails, "the relay did not accept the delete of the call after the BYE")
-	case !accepted:
+	case !accepted && (kept || !sent):
 		missing = append(missing, "no delete of the call after the BYE that the relay accepted")
 	}
 	return fails, missing, notes
@@ -298,13 +299,13 @@ func M13(r Run, queries []Query) (obs []g1.Observation, notes []string) {
 	if !bye.At.IsZero() {
 		records, kept := r.Journals[c.Relay.Name]
 		var del, lacks []string
-		del, lacks, branches = deleted(reqs, records, bye.At)
+		del, lacks, branches = deleted(reqs, records, kept, bye.At)
 		if !kept {
 			ngVoids = append(ngVoids, "no journal of "+cmp.Or(c.Relay.Name, "the call's relay"))
 			ngVoids = append(ngVoids, r.unread("journals/"+c.Relay.Name+".journal")...)
 		}
 		ng = append(ng, del...)
-		if ok && kept {
+		if ok {
 			missing = append(missing, lacks...)
 		}
 	}
@@ -348,6 +349,7 @@ func M13(r Run, queries []Query) (obs []g1.Observation, notes []string) {
 	if c.Refused != "" {
 		sip = append(sip, c.Refused)
 	}
+	sip = append(sip, r.byeKept(c)...)
 	block, blockVoids := r.kept(c)
 	return []g1.Observation{
 		g1.NewObservation("m13-sip", sip, sipVoids),

@@ -242,9 +242,9 @@ func TestRefused(t *testing.T) {
 		run       Run
 		ng13, m13 string
 	}{
-		{"whole evidence", r, "fail holds void holds", "fail void void void holds"},
+		{"whole evidence", r, "fail holds void holds", "fail fail void void holds"},
 		{"no capture", unread(r), "fail void void void", "fail void void void void"},
-		{"no sip.log of ua-a", nolog, "fail holds void holds", "fail void void void holds"},
+		{"no sip.log of ua-a", nolog, "fail holds void holds", "fail fail void void holds"},
 		{"neither", unread(nolog), "void void void void", "void void void void void"},
 		{"only a re-INVITE's 488 in ua-a's log", unread(reinvite), "void void void void", "void void void void void"},
 	} {
@@ -316,6 +316,14 @@ func ng13Run(t *testing.T) (Run, call) {
 
 var toHeader = regexp.MustCompile(`(?m)^(To: [^\r]*)\r\n`)
 
+// byeKept returns r with ua-a's BYE at Kamailio only, and ua-b's log
+// without it.
+func byeKept(r Run) Run {
+	r.Bridge = slices.DeleteFunc(slices.Clone(r.Bridge), func(u capture.UDP) bool { return u.Src == kamSIP && bytes.HasPrefix(u.Payload, []byte("BYE ")) })
+	r.B.SIP = slices.DeleteFunc(slices.Clone(r.B.SIP), func(l SIPLine) bool { return l.Method == "BYE" })
+	return r
+}
+
 func TestNG13Unread(t *testing.T) {
 	r, c := ng13Run(t)
 	held := r.A.SIP[5].At // when ua-a sent re-INVITE 2
@@ -357,6 +365,10 @@ func TestNG13Unread(t *testing.T) {
 			started.Bridge[i].Payload = toHeader.ReplaceAll(u.Payload, []byte("$1;tag=x\r\n"))
 		}
 	}
+	lost, ends := byeKept(r), byeKept(r)
+	lost.BridgeStats.FragmentsDropped = 1
+	bye := slices.IndexFunc(r.Bridge, func(u capture.UDP) bool { return bytes.HasPrefix(u.Payload, []byte("BYE ")) })
+	ends.Bridge = slices.DeleteFunc(slices.Clone(ends.Bridge), func(u capture.UDP) bool { return u.At.After(r.Bridge[bye].At) })
 	lossy := refused
 	lossy.BridgeStats.FragmentsDropped = 1
 	for _, tc := range []struct {
@@ -373,6 +385,9 @@ func TestNG13Unread(t *testing.T) {
 			r.B.WAV = slices.Clone(r.B.WAV)
 			clear(r.B.WAV[2*8000 : 3*8000])
 		}, "void void fail void"},
+		{"no BYE to ua-b", byeKept(r), nil, "fail holds holds holds"},
+		{"no BYE to ua-b, a fragment lost", lost, nil, "void void void holds"},
+		{"no BYE to ua-b, a capture that ends with ua-a's", ends, nil, "void void void holds"},
 		{"no BYE captured", without(r, "BYE "), nil, "void void holds holds"},
 		{"no BYE captured, a query", without(r, "BYE "), query, "void fail holds holds"},
 		{"a capture that starts at re-INVITE 2", started, nil, "void void void void"},
