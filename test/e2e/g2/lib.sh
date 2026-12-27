@@ -176,10 +176,11 @@ refused_psql() {
 # worker-a. g2_extra_uas, LAST_OCTET:PORT words, adds more UAs to the list.
 # With g2_kamailio_node Kamailio runs on that worker, not the control plane
 # node, relay-1 on the other one, also with g2_relays=1, and relay-2 beside
-# Kamailio.
+# Kamailio. With g2_relay_faults=1 the relays run the faults image, which
+# gatefault-image.sh builds.
 g2_up() {
   local count=${g2_blocks:-2} media_ports=${g2_media_ports:-} extra=() u at=() first=$worker second=$worker2
-  local kamailio_node=${g2_kamailio_node:-$name-control-plane}
+  local kamailio_node=${g2_kamailio_node:-$name-control-plane} faults
   tagged=() relays=() placing=()
   case $kamailio_node in
     "$name-control-plane" | "$worker" | "$worker2") ;;
@@ -202,8 +203,14 @@ g2_up() {
   "$root/hack/kind/cluster.sh" load "$name" "${g2images[@]}" >"$out/digests-g2.txt"
   mapfile -t g2digests <"$out/digests-g2.txt"
 
+  if [[ -n ${g2_relay_faults:-} ]]; then
+    faults=$("$root/test/e2e/g2/gatefault-image.sh" "$(jq -r .image "$root/_output/images/voip-relay.json")" "$out/image-build")
+    faults=$("$root/hack/kind/cluster.sh" load "$name" "$faults")
+    at+=(--set "relay.image=$faults")
+  fi
+
   if [[ $kamailio_node != "$name-control-plane" ]]; then
-    at=(--set 'kamailio.nodeSelector.node-role\.kubernetes\.io/control-plane=null'
+    at+=(--set 'kamailio.nodeSelector.node-role\.kubernetes\.io/control-plane=null'
       --set "kamailio.nodeSelector.kubernetes\.io/hostname=$kamailio_node")
     [[ $kamailio_node != "$worker" ]] || first=$worker2 second=$worker
   fi
