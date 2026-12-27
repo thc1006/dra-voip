@@ -18,6 +18,9 @@ package g3
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -302,4 +305,123 @@ func TestSafeRefusalFailedAndCut(t *testing.T) {
 	if got.Result != "fail" || !slices.Contains(got.Reasons, want) {
 		t.Errorf("SafeRefusal() = %s %q, want fail with %q", got.Result, got.Reasons, want)
 	}
+}
+
+// On the G2 path of the lab D12 is judged by the call after the window too,
+// whose files say which set was a candidate and what the call lost.
+func TestD12Call(t *testing.T) {
+	const (
+		call    = `{"start": "%s", "smoke": [{"name": "tone", "ok": true}], "directions": [{"loss": {"endToEnd": {"denominator": 10, "lost": %d}}}, {"loss": {"endToEnd": {"denominator": 10, "lost": 0}}}]}`
+		set     = `{"spec": {"setID": %d, "claimUID": "%s", "candidate": %t}}`
+		install = "g2 blocks=1 seed=7\n"
+		after   = "1970-01-01T00:05:00Z"
+	)
+	whole, lossy := fmt.Sprintf(call, after, 0), fmt.Sprintf(call, after, 1)
+	sets := func(items ...string) string { return `{"items": [` + strings.Join(items, ",") + `]}` }
+	served := sets(fmt.Sprintf(set, 1, "u2", true), fmt.Sprintf(set, 2, "", false))
+	refusedSet := sets(fmt.Sprintf(set, 1, "u2", true), fmt.Sprintf(set, 2, "u1", false))
+	const no = "-" // no such file
+	type results = []runjson.JudgmentResult
+	for _, tt := range []struct {
+		name  string
+		files map[string]string
+		want  results
+	}{
+		{"a call through the new relay", nil, results{"holds", "holds"}},
+		{"a lost packet", map[string]string{"call/run.json": lossy}, results{"holds", "fail"}},
+		{"a lost packet, the sets cut", map[string]string{"call-setauthorities.json": served[:20], "call/run.json": lossy}, results{"void", "fail"}},
+		{"a set of the refused claim", map[string]string{"call-setauthorities.json": refusedSet}, results{"fail", "holds"}},
+		{"a set of the refused claim, the call cut", map[string]string{"call-setauthorities.json": refusedSet, "call/run.json": whole[:20]}, results{"fail", "void"}},
+		{"a call to another set", map[string]string{"call/topology.json": `{"Sets": {"ua-a": 2}}`}, results{"fail", "holds"}},
+		{"a call to another set, the marks missing", map[string]string{"call/topology.json": `{"Sets": {"ua-a": 2}}`, "marks.tsv": no}, results{"fail", "holds"}},
+		{"no topology", map[string]string{"call/topology.json": no}, results{"void", "holds"}},
+		{"the topology cut", map[string]string{"call/topology.json": `{"Sets": {"ua`}, results{"void", "holds"}},
+		{"a topology without the caller", map[string]string{"call/topology.json": `{}`}, results{"void", "holds"}},
+		{"a candidate of an unknown claim", map[string]string{"call-setauthorities.json": sets(fmt.Sprintf(set, 1, "old", true))}, results{"void", "holds"}},
+		{"a candidate without a claim", map[string]string{"call-setauthorities.json": sets(fmt.Sprintf(set, 1, "", true))}, results{"void", "holds"}},
+		{"the new claim's set no candidate", map[string]string{"call-setauthorities.json": sets(fmt.Sprintf(set, 1, "u2", false), fmt.Sprintf(set, 2, "u3", true))}, results{"void", "holds"}},
+		{"two candidates", map[string]string{"call-setauthorities.json": sets(fmt.Sprintf(set, 1, "u2", true), fmt.Sprintf(set, 2, "u3", true))}, results{"void", "holds"}},
+		{"no claims", map[string]string{"claims-after.json": no}, results{"void", "holds"}},
+		{"a call before the window's end", map[string]string{"call/run.json": fmt.Sprintf(call, "1970-01-01T00:01:00Z", 0)}, results{"void", "holds"}},
+		{"no marks", map[string]string{"marks.tsv": no}, results{"void", "holds"}},
+		{"empty marks", map[string]string{"marks.tsv": ""}, results{"void", "holds"}},
+		{"no files", map[string]string{"call-setauthorities.json": no, "claims-after.json": no, "marks.tsv": no, "call/run.json": no, "call/topology.json": no}, results{"void", "void"}},
+		{"empty files", map[string]string{"call-setauthorities.json": "", "claims-after.json": "", "call/run.json": "", "call/topology.json": ""}, results{"void", "void"}},
+		{"no candidate", map[string]string{"relay.exit": "1\n"}, results{"fail"}},
+		{"no candidate, install.txt cut", map[string]string{"relay.exit": "1\n", "install.txt": "g"}, results{"fail"}},
+		{"a lost packet, no install.txt", map[string]string{"install.txt": no, "call/run.json": lossy}, results{"holds", "fail"}},
+		{"a lost packet, install.txt empty", map[string]string{"install.txt": "", "call/run.json": lossy}, results{"void", "fail"}},
+		{"install.txt cut", map[string]string{"install.txt": "g2 blocks"}, results{"void", "holds"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r := refused(t)
+			c2 := "c2"
+			next := corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "relay-x.2", UID: "p2"}}
+			next.Status.ResourceClaimStatuses = []corev1.PodResourceClaimStatus{{ResourceClaimName: &c2}}
+			next.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
+			// A Pod made later that never was Ready is not the new relay.
+			c3 := "c3"
+			waiting := corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "relay-x.3", UID: "p3"}}
+			waiting.Status.ResourceClaimStatuses = []corev1.PodResourceClaimStatus{{ResourceClaimName: &c3}}
+			r.Pods = append(r.Pods, next, waiting)
+			dir := writeD12(t, r)
+			files := map[string]string{"install.txt": install, "marks.tsv": "window-end\t240.5\n", "claims-after.json": `{"items": [{"metadata": {"name": "c2", "uid": "u2"}}]}`,
+				"call-setauthorities.json": served, "call/run.json": whole, "call/topology.json": `{"Sets": {"ua-a": 1}}`}
+			maps.Copy(files, tt.files)
+			writeD12Files(t, dir, files)
+			if got := callResults(t, dir); !slices.Equal(got, tt.want) {
+				t.Errorf("d12-served and d12-call are %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// A run without the G2 path, on kind or on the lab before D12 had a call,
+// has no observation of one. A directory in place of install.txt cannot be
+// read.
+func TestD12NoCall(t *testing.T) {
+	for _, tt := range []struct {
+		name, install string
+		want          int
+	}{{"kind", "-", 0}, {"the lab without G2", "blocks=1\n", 0}, {"install.txt empty", "", 2}, {"install.txt cut", "blocks=1", 2}} {
+		dir := writeD12(t, refused(t))
+		writeD12Files(t, dir, map[string]string{"install.txt": tt.install})
+		if got := callResults(t, dir); len(got) != tt.want || slices.Contains(got, "holds") {
+			t.Errorf("%s: the call's observations are %q, want %d void", tt.name, got, tt.want)
+		}
+	}
+	dir := writeD12(t, refused(t))
+	if err := os.Mkdir(filepath.Join(dir, "install.txt"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := callResults(t, dir); !slices.Equal(got, []runjson.JudgmentResult{"void", "void"}) {
+		t.Errorf("an install.txt that cannot be read gives %q, want two voids", got)
+	}
+}
+
+// writeD12Files writes files into dir, but none for "-".
+func writeD12Files(t *testing.T, dir string, files map[string]string) {
+	t.Helper()
+	for name, b := range files {
+		if b == "-" {
+			continue
+		}
+		if err := errors.Join(os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755), os.WriteFile(filepath.Join(dir, name), []byte(b), 0o644)); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// callResults are the results after D12's four of the refusal.
+func callResults(t *testing.T, dir string) []runjson.JudgmentResult {
+	t.Helper()
+	obs, err := D12(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []runjson.JudgmentResult
+	for _, o := range obs[4:] {
+		got = append(got, o.Result)
+	}
+	return got
 }
