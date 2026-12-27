@@ -786,8 +786,8 @@ block back in service only with evidence from the same incarnation that the rela
 have ended. So a relay registered before a restart of Kamailio stays in service, but once
 it ends, after a drain or a delete of its Pod, its block goes to Quarantined with the
 reason `KamailioDistrusted`. So does the block of a relay whose RelayEpoch has
-`status.kamailio.candidate` but not `status.kamailio.registered`: its set may have had
-calls that the executor's record does not have, so there is no evidence that they ended.
+`status.kamailio.candidate`, registered or not: its set may have had calls that the
+executor's record does not have, so there is no evidence that they ended.
 
 Kamailio and its executor share one Pod. Kamailio starts again when its container
 restarts, as after a crash, and in each new Pod: after a delete or an eviction of the Pod,
@@ -822,7 +822,7 @@ and then nothing in this release shows it.
    kubectl get controlterm kamailio-0 -o jsonpath='{.status.fenceAck.incarnation}{"\n"}'
    kubectl get relayepochs -o json |
      jq -r --arg now "<incarnation>" '.items[] |
-       select(.status.kamailio.registered and .status.kamailio.token != $now and
+       select((.status.kamailio.candidate or .status.kamailio.registered and .status.kamailio.token != $now) and
          (.status.node.phase | IN("Registrable", "Draining", "DrainComplete"))) |
        [.spec.node, .spec.block, .spec.setID, .status.node.phase] | @tsv'
    ```

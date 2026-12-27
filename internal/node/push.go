@@ -138,10 +138,10 @@ func (n *Node) drainAsked(epoch ids.EpochID, d v1alpha1.Drain) error {
 
 // registered records Kamailio's token at the first registration of epoch
 // that k reports, before the relay gets Registered (design L505), or that
-// its set was a candidate without one.
+// its set was a candidate without one, also if it was registered since.
 func (n *Node) registered(ctx context.Context, epoch ids.EpochID, k v1alpha1.RelayKamailioStatus) error {
 	token := k.Token
-	if !k.Registered && k.Candidate {
+	if k.Candidate {
 		token = state.Unregistered
 	} else if !k.Registered || token == "" {
 		return nil
