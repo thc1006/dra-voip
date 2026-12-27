@@ -334,7 +334,7 @@ func TestD13LabConsole(t *testing.T) {
 		serial := t.TempDir()
 		// virtlogd began a new file in the middle of worker-a's log.
 		selfCheck := eventLine("c", 1, stopped.Add(-time.Minute), "self-check", "{}")
-		a, c := console(t1, stopped, log...), console(t1, stopped, selfCheck)
+		a, c := console(t1, stopped, log...), console(t1, stopped.Add(time.Minute), selfCheck)
 		for name, s := range map[string]string{"worker-a-serial.log.0": a[:len(a)/2], "worker-a-serial.log": a[len(a)/2:], "worker-c-serial.log": c} {
 			edit(t, serial, name, s)
 		}
@@ -351,8 +351,8 @@ func TestD13LabConsole(t *testing.T) {
 		if err != nil || m["copy-worker-a"].IsZero() || m["copying-worker-a"].Before(m["copy-worker-a"]) || m["copy-worker-c"].Before(m["copying-worker-a"]) || m["copying-worker-c"].Before(m["copy-worker-c"]) {
 			t.Errorf("marks.tsv = %v, %v; want the start of both copies", m, err)
 		}
-		// The copies on the consoles began at t1.
-		var s string
+		// The copies on the consoles began at t1, and worker-c's goes on past the transfer.
+		s := fmt.Sprintf("transfer-after\t%d\n", stopped.Add(30*time.Second).Unix())
 		for _, n := range []string{"copy-worker-a", "copying-worker-a", "copy-worker-c", "copying-worker-c"} {
 			s += fmt.Sprintf("%s\t%d\n", n, t1.Unix())
 		}

@@ -227,7 +227,8 @@ func rejoined() Rejoined {
 		Fenced:       t0.Add(15 * time.Minute),
 		ConflictWait: 120,
 		LogC: NodeLog{From: t0.Add(-time.Minute), To: t0.Add(25 * time.Minute),
-			Events: []events.Event{eventAt(3*time.Minute, "self-check", "{}"), eventAt(14*time.Minute, "external-lock", "{}"), eventAt(24*time.Minute, "external-lock", "{}")}},
+			Events: []events.Event{eventAt(3*time.Minute, "self-check", "{}"), eventAt(14*time.Minute, "external-lock", "{}"),
+				eventAt(19*time.Minute, "external-lock", "{}"), eventAt(24*time.Minute, "external-lock", "{}")}},
 		LogOld: NodeLog{From: t0.Add(-time.Minute), To: t0.Add(15*time.Minute - time.Second),
 			Events: []events.Event{eventAt(-3*time.Second, "prepare-result", `{"cdiID": "dra.voip/block=b1"}`), eventAt(-2*time.Second, "cas", `{"ok": true}`),
 				eventAt(-time.Second, "authorize-result", `{"result": "OK"}`), eventAt(14*time.Minute, "external-lock", "{}")}},
@@ -343,7 +344,8 @@ func TestNoGrantBeforeFence(t *testing.T) {
 		{name: "the old machine wrote the record", old: []events.Event{event(t, 7, 11*time.Minute, "cas", map[string]any{"kind": "Grant", "ok": true})}, want: "fail"},
 		{name: "a failed write", old: []events.Event{event(t, 7, 11*time.Minute, "cas", map[string]any{"kind": "Grant", "ok": false})}, want: "holds"},
 		{name: "another grant before T1", old: []events.Event{event(t, 1, -time.Minute, "prepare-result", map[string]string{"claim": "c1", "cdiID": "dra.voip/block=b1"})}, want: "holds"},
-		{name: "worker-c prepared after the fence", c: []events.Event{event(t, 9, 16*time.Minute, "prepare-result", map[string]string{"claim": "c1", "cdiID": "dra.voip/block=b1"})}, want: "holds"},
+		{name: "worker-c prepared after the fence, before the transfer", c: []events.Event{event(t, 9, 16*time.Minute, "prepare-result", map[string]string{"claim": "c1", "cdiID": "dra.voip/block=b1"})}, want: "fail"},
+		{name: "worker-c prepared after the transfer", c: []events.Event{event(t, 9, 20*time.Minute, "prepare-result", map[string]string{"claim": "c1", "cdiID": "dra.voip/block=b1"})}, want: "holds"},
 		{name: "the old machine prepared, dated after the fence", old: []events.Event{event(t, 9, 16*time.Minute, "prepare-result", map[string]string{"claim": "c1", "cdiID": "dra.voip/block=b1"})}, want: "fail"},
 		{name: "the old machine prepared 0.4 s before T1", old: []events.Event{event(t, 9, -400*time.Millisecond, "prepare-result", map[string]string{"claim": "c1", "cdiID": "dra.voip/block=b1"})}, want: "void"},
 	} {
@@ -408,8 +410,8 @@ func TestNoGrantBeforeFence(t *testing.T) {
 	}
 }
 
-// An event from T1 to the fence that only the logs read over ssh have
-// voids the observation, and a grant fails it.
+// An event from T1 to the fence, or on worker-c to the transfer, that only
+// the logs read over ssh have voids the observation, and a grant fails it.
 func TestNoGrantInSSHLogs(t *testing.T) {
 	ok, line := `{"result": "OK"}`, func(d time.Duration, kind, data string) string {
 		return "INFO started\n" + eventLine("p", 9, t0.Add(d), kind, data) + "\n"
@@ -418,14 +420,13 @@ func TestNoGrantInSSHLogs(t *testing.T) {
 		name, log string
 		copied    bool
 		want      runjson.JudgmentResult
-		wantC     runjson.JudgmentResult // of worker-c's, if another
 	}{
 		{name: "a grant", log: line(5*time.Minute, "authorize-result", ok), want: "fail"},
 		{name: "another event", log: line(5*time.Minute, "external-lock", "{}"), want: "void"},
 		{name: "an event the copy has", log: line(5*time.Minute, "external-lock", "{}"), copied: true, want: "holds"},
 		{name: "before T1", log: line(-2*time.Second, "authorize-result", ok), want: "holds"},
 		{name: "0.4 s before T1", log: line(-400*time.Millisecond, "authorize-result", ok), want: "void"},
-		{name: "after the fence", log: line(16*time.Minute, "authorize-result", ok), want: "fail", wantC: "holds"},
+		{name: "after the fence", log: line(16*time.Minute, "authorize-result", ok), want: "fail"},
 		{name: "a line cut short", log: line(-time.Second, "cas", "{}") + "dravoip-event {", want: "void"},
 		{name: "a grant before a line cut short", log: line(5*time.Minute, "authorize-result", ok) + "dravoip-event {", want: "fail"},
 		{name: "a grant after a line cut short", log: "dravoip-event {\n" + line(5*time.Minute, "authorize-result", ok), want: "fail"},
@@ -441,12 +442,9 @@ func TestNoGrantInSSHLogs(t *testing.T) {
 			}
 		}
 		for m, r := range map[string]Rejoined{"the old machine": old, "worker-c": c} {
-			got, want := NoGrantBeforeFence(r), tt.want
-			if m == "worker-c" && tt.wantC != "" {
-				want = tt.wantC
-			}
-			if got.Result != want || want == "void" && !strings.Contains(fmt.Sprint(got.Reasons), m+": ") {
-				t.Errorf("%s on %s: NoGrantBeforeFence() = %s %q, want %s", tt.name, m, got.Result, got.Reasons, want)
+			got := NoGrantBeforeFence(r)
+			if got.Result != tt.want || tt.want == "void" && !strings.Contains(fmt.Sprint(got.Reasons), m+": ") {
+				t.Errorf("%s on %s: NoGrantBeforeFence() = %s %q, want %s", tt.name, m, got.Result, got.Reasons, tt.want)
 			}
 		}
 	}
@@ -524,8 +522,10 @@ func TestD13LabConflictAndPublication(t *testing.T) {
 	}{
 		{name: "conflict, tainted", conflicts: []v1alpha1.Conflict{conflict}, slices: []Seen[resourceapi.ResourceSlice]{published(5*time.Minute, resourceapi.DeviceTaint{Key: "dra.voip/state"})}, want: [2]runjson.JudgmentResult{"holds", "holds"}},
 		{name: "b1 untainted at 5m, no conflict", slices: []Seen[resourceapi.ResourceSlice]{published(5 * time.Minute)}, want: [2]runjson.JudgmentResult{"fail", "fail"}},
-		{name: "untainted before T1 and after the fence", conflicts: []v1alpha1.Conflict{conflict},
-			slices: []Seen[resourceapi.ResourceSlice]{published(-time.Minute), published(16 * time.Minute)}, want: [2]runjson.JudgmentResult{"holds", "holds"}},
+		{name: "untainted before T1 and after the transfer", conflicts: []v1alpha1.Conflict{conflict},
+			slices: []Seen[resourceapi.ResourceSlice]{published(-time.Minute), published(20 * time.Minute)}, want: [2]runjson.JudgmentResult{"holds", "holds"}},
+		{name: "untainted after the fence, before the transfer", conflicts: []v1alpha1.Conflict{conflict},
+			slices: []Seen[resourceapi.ResourceSlice]{published(16 * time.Minute)}, want: [2]runjson.JudgmentResult{"holds", "fail"}},
 		{name: "watch cut", conflicts: []v1alpha1.Conflict{conflict}, slices: []Seen[resourceapi.ResourceSlice]{}, want: [2]runjson.JudgmentResult{"holds", "void"}},
 		{name: "untainted when deleted", conflicts: []v1alpha1.Conflict{conflict}, slices: []Seen[resourceapi.ResourceSlice]{func() Seen[resourceapi.ResourceSlice] {
 			s := published(5 * time.Minute)
@@ -598,8 +598,8 @@ func TestD13LabFailsWithoutPrecondition(t *testing.T) {
 }
 
 // worker-c joined at 11 minutes, after T1, and its conflict is of 11:30.
-// A grant of worker-c fails the run, and one of the old machine from 5 s
-// after the conflict.
+// A grant of worker-c up to the transfer fails the run, and one of the old
+// machine from 5 s after the conflict.
 func TestD13LabJoinAfterT1(t *testing.T) {
 	const grant = `{"result": "OK"}`
 	for _, tt := range []struct {
@@ -612,7 +612,8 @@ func TestD13LabJoinAfterT1(t *testing.T) {
 		{name: "no grant"},
 		{name: "worker-c", c: 11*time.Minute + 20*time.Second, fails: true, reasons: "dra-voip-node on worker-c wrote authorize-result"},
 		{name: "worker-c before the step's mark", c: 10*time.Minute + 50*time.Second, fails: true, reasons: "dra-voip-node on worker-c wrote authorize-result"},
-		{name: "worker-c after the fence", c: 16 * time.Minute},
+		{name: "worker-c after the fence", c: 16 * time.Minute, fails: true, reasons: "dra-voip-node on worker-c wrote authorize-result"},
+		{name: "worker-c after the transfer", c: 21 * time.Minute},
 		{name: "the old machine before the join", old: 10*time.Minute + 30*time.Second},
 		{name: "the old machine before the conflict", old: 11*time.Minute + 20*time.Second},
 		{name: "the old machine 4 s after the conflict", old: 11*time.Minute + 34*time.Second},
