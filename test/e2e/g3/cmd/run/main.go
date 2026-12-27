@@ -106,7 +106,8 @@ var cases = []g3.Case{
 			{Name: "etcd-memory-after-base-read", Driver: "test/e2e/g3/d14etcdlab.sh", Env: []string{"D14_VARIANT=etcd-memory-after-base-read"}},
 			{Name: "etcd-memory-after-cas", Driver: "test/e2e/g3/d14etcdlab.sh", Env: []string{"D14_VARIANT=etcd-memory-after-cas"}},
 		}}},
-	{ID: "F01", Driver: "test/e2e/g3/f01.sh", Variants: []g3.Variant{{Name: ""}}},
+	{ID: "F01", Driver: "test/e2e/g3/f01.sh", LabDriver: "test/e2e/g3/f01lab.sh", Variants: []g3.Variant{{Name: ""}},
+		Lab: &g3.Case{G2: true, MediaPorts: 256, Variants: []g3.Variant{{Name: ""}}}},
 	{ID: "F02", Driver: "test/e2e/g3/f02.sh", LabDriver: "test/e2e/g3/f02lab.sh", Variants: []g3.Variant{
 		{Name: "cut", Env: []string{"F02_VARIANT=cut"}},
 		{Name: "force-delete", Env: []string{"F02_VARIANT=force-delete"}},
