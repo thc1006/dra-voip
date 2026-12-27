@@ -39,6 +39,14 @@ spec:
         {{ include "dra-voip.isExecutor" . }}
       message: only the Kamailio executor writes status.kamailio
     - expression: >-
+        request.operation != 'UPDATE' || !oldObject.?status.?kamailio.?registered.orValue(false) ||
+        object.?status.?kamailio.?registered.orValue(false)
+      message: a registered RelayEpoch stays registered
+    - expression: >-
+        request.operation != 'UPDATE' || oldObject.?status.?kamailio.?token.orValue('') == '' ||
+        object.?status.?kamailio.?token == oldObject.?status.?kamailio.?token
+      message: the token of a RelayEpoch's first registration never changes
+    - expression: >-
         request.operation != 'DELETE' || variables.ofNode || {{ include "dra-voip.isAdmin" . }}
       message: only the dra-voip-node of spec.node or an administrator deletes a RelayEpoch
 ---
