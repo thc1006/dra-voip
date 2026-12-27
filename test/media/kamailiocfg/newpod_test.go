@@ -73,7 +73,7 @@ func TestG2NewPodAnsweredCalls(t *testing.T) {
 		if !m.session(c.id) {
 			t.Errorf("the relay got a delete of %s", c.id)
 		}
-		// podman reads the log from the journal, which can be seconds late.
+		// The line may not be in the log yet.
 		var l string
 		if !eventuallyWithin(time.Minute, func() bool {
 			l = k.logLines("G2-NO-DELETE no-dialog-variables ci=" + c.id)
