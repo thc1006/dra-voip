@@ -126,13 +126,13 @@ func checks(dir string, c g0a.Call, stopped bool) ([]Check, error) {
 		o = Offered(records, re.Spec.Epoch, sides.CallID)
 	}
 	if aerr != nil {
-		a = unseenError{aerr}
+		a = aerr
 	}
 	if berr != nil {
-		b = unseenError{berr}
+		b = berr
 	}
 	if sides.CallID == "" {
-		o = unseenError{aerr}
+		o = aerr
 	}
 	checks := []Check{{"drawn", Drawn(eos.Items)}, {"in-block-" + c.Caller, a}, {"in-block-" + c.Callee, b}, {"offered", o}}
 	if stopped {
