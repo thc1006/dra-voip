@@ -132,19 +132,27 @@ func throughRelays(dir, node string, calls map[string]string, from time.Time) g1
 	return g1.NewObservation("o01-relays", fails, voids)
 }
 
+// ran reports whether o01lib.sh's watch of resource ran until unwatch.
+func ran(dir, resource string) bool {
+	_, err := os.Stat(filepath.Join(dir, resource+"-whole"))
+	return err == nil
+}
+
 // O01 judges the run of o01lab.sh in dir, the directory of its variant.
 func O01(dir string) ([]g1.Observation, error) {
 	if guideSteps[filepath.Base(dir)] == nil {
 		return nil, fmt.Errorf("O01 has no variant %q", filepath.Base(dir))
 	}
+	if filepath.Base(dir) == "retire" {
+		return o01Retire(dir), nil
+	}
 	at, merr := marks(filepath.Join(dir, "marks.tsv"))
 	pods, perr := readRecords[podEvent](dir, "pods-watch.jsonl")
-	_, werr := os.Stat(filepath.Join(dir, "pods-whole"))
 	var quarantines v1alpha1.BlockQuarantineList
 	qerr := readList(filepath.Join(dir, "blockquarantines.json"), &quarantines)
 	kept, call := oracleCall(dir, "call", "o01-call-kept")
 	after, _ := oracleCall(dir, "call-after", "o01-call-after")
-	obs := []g1.Observation{guideWorks(dir), kept, WaitedForUncordon(pods, at["uncordon"], werr == nil, perr),
+	obs := []g1.Observation{guideWorks(dir), kept, WaitedForUncordon(pods, at["uncordon"], ran(dir, "pods"), perr),
 		NoQuarantine("worker-a", quarantines, qerr), after,
 		throughRelays(dir, "worker-a", map[string]string{"call": "claim-1.json", "call-after": "claim-w.json"}, at["uncordon"])}
 	voids := duringCall(call, at, "cordon", "drain")
