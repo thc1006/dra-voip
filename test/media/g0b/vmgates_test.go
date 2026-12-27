@@ -25,6 +25,7 @@ import (
 
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/lab"
+	"github.com/thc1006/dra-voip/test/media/labctl"
 )
 
 // runSetup gives d a current build with the healthy rules and returns a
@@ -71,5 +72,36 @@ func TestVMGates(t *testing.T) {
 				t.Fatalf("reasons %q; want one starting %q", why, tc.want)
 			}
 		})
+	}
+}
+
+// A run on worker-c compares it with worker-c.json, which has the facts
+// that create-worker-c read, and refuses a file without them.
+func TestUseWorkerC(t *testing.T) {
+	d := testDeps(t, newLabFake(t))
+	rec, err := labctl.VMFacts(t.Context(), d.env(), lab.WorkerC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	built, file := d.Build.VMs, filepath.Join(t.TempDir(), "worker-c.json")
+	writeJSONFile(t, file, []lab.VMRecord{rec})
+	if err := d.UseWorkerC(file); err != nil {
+		t.Fatal(err)
+	}
+	if sum, err := lab.FileSHA256(file); err != nil || d.workerC != sum {
+		t.Errorf("worker-c's record has hash %q, want %q (%v)", d.workerC, sum, err)
+	}
+	vms, _, why := vmGates(t.Context(), d, runSetup(t, d))
+	if _, ok := vms["worker-c"]; !ok || len(vms) != 5 || len(why) != 0 {
+		t.Errorf("gates of %d VMs, worker-c's %t: %q", len(vms), ok, why)
+	}
+	if built[1].Name != "worker-a" {
+		t.Error("the build's own records changed")
+	}
+	for _, text := range []string{`[]`, `[{"name": "worker-a", "boot": {"release": "6.12"}}]`, `[{"name": "worker-c"}]`, `{`} {
+		writeFile(t, file, text)
+		if err := d.UseWorkerC(file); err == nil {
+			t.Errorf("worker-c.json %s: no error", text)
+		}
 	}
 }

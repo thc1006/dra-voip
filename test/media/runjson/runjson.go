@@ -854,7 +854,7 @@ type StealTime struct {
 // BootBaseline is how a lab VM booted when the lab was built: the kernel
 // and initrd libvirt gives it, their hashes and the command line, and
 // uname -r and /proc/cmdline in the VM. BuildRecordSHA256 is the hash of
-// the build record on the lab host.
+// the build record on the lab host, or of worker-c.json for worker-c.
 type BootBaseline struct {
 	VM                Name   `json:"vm"`
 	KernelPath        string `json:"kernelPath"`

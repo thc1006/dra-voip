@@ -628,9 +628,10 @@ func refs(files []runjson.File) func(string) runjson.ID {
 }
 
 // labRecord is the lab around run s in rc: each VM's boot baseline from
-// the build, the steal samples of every machine and the windows the lab
-// host's open in the run, each machine's kernel and the bridge netfilter
-// before and after, the lab's nft table and the host's state.
+// build.json, or worker-c's from worker-c.json, the steal samples of every
+// machine and the windows the lab host's open in the run, each machine's
+// kernel and the bridge netfilter before and after, the lab's nft table and
+// the host's state.
 func labRecord(s Session, d Deps, rc RunContext, ref func(string) runjson.ID) (*runjson.Lab, error) {
 	sum, err := lab.FileSHA256(filepath.Join(d.StateDir, "builds", d.Build.BuildID, "build.json"))
 	if err != nil {
@@ -650,10 +651,13 @@ func labRecord(s Session, d Deps, rc RunContext, ref func(string) runjson.ID) (*
 		k.Declared.Releases = append(k.Declared.Releases, runjson.HostRelease{Host: lab.HostRole, Release: h.Kernel.Release})
 	}
 	for _, vm := range d.Build.VMs {
-		b := vm.Boot
+		b, from := vm.Boot, sum
+		if vm.Name == lab.WorkerC().Name {
+			from = d.workerC
+		}
 		l.Boot = append(l.Boot, runjson.BootBaseline{VM: runjson.Name(vm.Name), KernelPath: b.Kernel, InitrdPath: b.Initrd,
 			Cmdline: b.Cmdline, KernelSHA256: runjson.SHA256(b.KernelSHA256), InitrdSHA256: runjson.SHA256(b.InitrdSHA256),
-			Release: b.Release, ProcCmdline: b.ProcCmdline, BuildRecordSHA256: runjson.SHA256(sum)})
+			Release: b.Release, ProcCmdline: b.ProcCmdline, BuildRecordSHA256: runjson.SHA256(from)})
 		k.Declared.Releases = append(k.Declared.Releases, runjson.HostRelease{Host: runjson.Name(vm.Name), Release: b.Release})
 	}
 	for _, m := range d.Lab.StealHosts() {
