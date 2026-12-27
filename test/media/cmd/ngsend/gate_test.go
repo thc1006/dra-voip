@@ -1,4 +1,4 @@
-//go:build rtpengine263
+//go:build linux && rtpengine263
 
 /*
 Copyright The DRA VoIP Authors.
@@ -64,7 +64,7 @@ func realGate(t *testing.T) (addr string, got <-chan string) {
 		}
 	})
 	wg.Go(func() {
-		_ = relay.ServeEpochGate(udp, gateEnd, "claim-r", epoch, journal, slog.New(slog.DiscardHandler))
+		_ = relay.ServeEpochGate(udp, gateEnd, "claim-r", epoch, journal, 1<<20, slog.New(slog.DiscardHandler))
 	})
 	return udp.LocalAddr().String(), msgs
 }

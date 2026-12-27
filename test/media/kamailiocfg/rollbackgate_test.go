@@ -65,14 +65,23 @@ func dialNG(t *testing.T, r *rtpengine) net.Conn {
 // serveGate is startGate with the gate's connection to RTPengine.
 func serveGate(t *testing.T, backend net.Conn, claim string) *net.UDPConn {
 	t.Helper()
+	gate, _ := serveJournal(t, backend, claim, filepath.Join(t.TempDir(), "journal"), 1<<20)
+	return gate
+}
+
+// serveJournal is serveGate with a journal of size bytes at path. It also
+// returns a channel that gets what the gate ended with.
+func serveJournal(t *testing.T, backend net.Conn, claim, path string, size int64) (*net.UDPConn, <-chan error) {
+	t.Helper()
 	udp := loopbackUDP(t)
 	out := &gateOutput{w: t.Output()}
 	log := slog.New(slog.NewTextHandler(out, nil))
-	journal, done := filepath.Join(t.TempDir(), "journal"), make(chan struct{})
+	ended, done := make(chan error, 1), make(chan struct{})
 	go func() {
 		defer close(done)
-		err := relay.ServeEpochGate(udp, backend, claim, gateEpoch, journal, log)
+		err := relay.ServeEpochGate(udp, backend, claim, gateEpoch, path, size, log)
 		log.Info("gate ended", "err", err)
+		ended <- err
 	}()
 	t.Cleanup(func() {
 		_ = udp.Close()
@@ -81,7 +90,7 @@ func serveGate(t *testing.T, backend net.Conn, claim string) *net.UDPConn {
 		defer out.mu.Unlock()
 		out.w = io.Discard
 	})
-	return udp
+	return udp, ended
 }
 
 // gateOutput guards w, which the cleanup replaces: a request still queued when
