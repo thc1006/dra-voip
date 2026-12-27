@@ -142,7 +142,7 @@ func TestG2CheckDefines(t *testing.T) {
 		t.Fatal("g2.cfg has no defines")
 	}
 	// A define that g2.cfg uses as a value gets one from values.
-	values := map[string]string{"HASH_TABLE_TOUT": "300"}
+	values := map[string]string{"HASH_TABLE_TOUT": "300", "CALL_LIMIT": "600"}
 	for i, d := range defines {
 		if v, ok := values[d]; ok {
 			defines[i] += "=" + v

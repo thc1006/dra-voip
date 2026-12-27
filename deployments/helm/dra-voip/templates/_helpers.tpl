@@ -139,6 +139,17 @@ false
 {{- end -}}
 {{- end -}}
 
+{{/* kamailio.callLimitSeconds, or nothing for g2.cfg's own limit. */}}
+{{- define "dra-voip.callLimit" -}}
+{{- $v := .Values.kamailio.callLimitSeconds -}}
+{{- if not (kindIs "invalid" $v) -}}
+{{- if or (not (regexMatch "^[1-9][0-9]{1,4}$" (toString $v))) (lt (int $v) 60) (gt (int $v) 14400) -}}
+{{- fail (printf "kamailio.callLimitSeconds must be a number of seconds from 60 to 14400, not %q" (toString $v)) -}}
+{{- end -}}
+{{- int $v -}}
+{{- end -}}
+{{- end -}}
+
 {{/* CEL: the request comes from voip-controller's ServiceAccount. */}}
 {{- define "dra-voip.isCtl" -}}
 request.userInfo.username == 'system:serviceaccount:{{ include "dra-voip.namespace" . }}:voip-controller'

@@ -40,6 +40,9 @@ spec:
             - --witness-source={{ include "dra-voip.witnessSource" . }}
             {{- if eq (include "dra-voip.witnessSource" .) "kamailio" }}
             - --control-term={{ .Values.kamailio.controlTerm }}
+            {{- with include "dra-voip.callLimit" . }}
+            - --call-limit={{ . }}s
+            {{- end }}
             {{- end }}
             - --health-port=8081
             {{- with .Values.relay.image }}

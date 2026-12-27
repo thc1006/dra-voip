@@ -231,6 +231,10 @@ spec:
             - -A
             - "HASH_TABLE_TOUT={{ $tout }}"
             {{- end }}
+            {{- with include "dra-voip.callLimit" . }}
+            - -A
+            - "CALL_LIMIT={{ . }}"
+            {{- end }}
           # g2.cfg's database URL has no host.
           env:
             - name: PGHOST

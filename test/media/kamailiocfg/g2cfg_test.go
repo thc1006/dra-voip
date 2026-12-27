@@ -93,14 +93,16 @@ func optionsOff(cfg string, on ...string) string {
 	return b.String()
 }
 
-// With HASH_TABLE_TOUT, g2.cfg sets rtpengine's hash_table_tout to it and
+// With HASH_TABLE_TOUT or CALL_LIMIT, g2.cfg sets one parameter to it and
 // nothing else.
-func TestG2ConfigHashTableTout(t *testing.T) {
+func TestG2ConfigValues(t *testing.T) {
 	cfg := code(kamailio.G2)
-	_, want := settings(t, optionsOff(cfg))
-	want["rtpengine.hash_table_tout"] = []string{"HASH_TABLE_TOUT"}
-	if _, got := settings(t, optionsOff(cfg, "HASH_TABLE_TOUT")); !maps.EqualFunc(got, want, slices.Equal) {
-		t.Errorf("g2.cfg with HASH_TABLE_TOUT sets %v, want %v", got, want)
+	for define, param := range map[string]string{"HASH_TABLE_TOUT": "rtpengine.hash_table_tout", "CALL_LIMIT": "dialog.default_timeout"} {
+		_, want := settings(t, optionsOff(cfg))
+		want[param] = []string{define}
+		if _, got := settings(t, optionsOff(cfg, define)); !maps.EqualFunc(got, want, slices.Equal) {
+			t.Errorf("g2.cfg with %s sets %v, want %v", define, got, want)
+		}
 	}
 }
 

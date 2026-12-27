@@ -535,9 +535,9 @@ out when it runs with `witness.source` kamailio and `relay.image` set. The reque
 one relay Pod by namespace, name and UID, or a node in `spec.target.node`, and then every
 relay on the node is drained, including relays that start there later. For each relay,
 voip-controller takes its set out of Kamailio's candidates, waits until the executor has
-applied that, and then asks the relay to drain within 14,734 seconds. The relay drains
-only with `relay.protocol` 2: a relay of protocol 1 is never registered with Kamailio, so
-voip-controller does not ask it to drain.
+applied that, and then asks the relay to drain within 14,734 seconds by default. The
+relay drains only with `relay.protocol` 2: a relay of protocol 1 is never registered with
+Kamailio, so voip-controller does not ask it to drain.
 An administrator creates the request with `dra-voip-plan drain`, which sets
 `spec.requester` to their own user name. For a node, or for one relay Pod:
 
@@ -578,11 +578,13 @@ does not own its block, voip-controller changes no set and asks once the set is 
 candidate for that relay.
 
 The deadline of 14,734 seconds is longer than the 14,400 seconds after its ACK at which
-Kamailio ends a call. When a relay passes it, voip-controller records the Event
-`DrainDeadlineReached` in its own namespace, also for a drain without a request, such as
-a retired block's. It does not stop the relay. A relay Pod of protocol 2 has a grace
-period of 600 seconds, and the relay keeps the last 30 of them to stop, which leaves the
-570 seconds below. No Helm value changes these three bounds in this release.
+Kamailio ends a call. With `kamailio.callLimitSeconds` set, Kamailio ends a call after
+that many seconds, and the deadline is 334 seconds more than that. When a relay has not
+drained by the deadline, voip-controller records the Event `DrainDeadlineReached` in its
+own namespace, also for a drain without a request, such as a retired block's. It does
+not stop the relay. A relay Pod of protocol 2 has a grace period of 600 seconds, and the
+relay keeps the last 30 of them to stop, which leaves the 570 seconds below. No Helm
+value changes the grace period or these 30 seconds in this release.
 
 The steps below drain the relays with a RelayDrain request, or, where there can be none,
 end them by deleting their Pods. With `relay.protocol` 1, a relay ends its calls at once,
