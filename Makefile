@@ -73,7 +73,7 @@ test-baseline-node:
 # The e2e builds of test/e2e/g1 and test/e2e/kind, without the tests
 # that need kind or the lab.
 test-e2e:
-	hack/fresh-tmp.sh $(TESTGO) test -race -tags e2e -skip '^(TestG1|TestUpgradeRollback|TestRelayRulesUpgrade|TestD11|TestD11G2|TestCoolingBootLab)$$' ./test/e2e/g1/ ./test/e2e/kind/
+	hack/fresh-tmp.sh $(TESTGO) test -race -tags e2e -skip '^(TestG1|TestUpgradeRollback|TestRelayRulesUpgrade|TestNodeHandover|TestD11|TestD11G2|TestCoolingBootLab)$$' ./test/e2e/g1/ ./test/e2e/kind/
 
 # The M01 call and the port-block call on rootless podman, with the images
 # of hack/build-images.sh, through g0run, the way CI is to run them; each

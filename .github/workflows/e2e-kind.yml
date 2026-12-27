@@ -387,15 +387,16 @@ jobs:
 
   # Runs TestRelayRulesUpgrade, which make test skips: after an upgrade to
   # another relay command the chart refuses the old controller's ledger
-  # write of a new relay and admits the new controller's. It needs the
-  # node image and the images a g1-kind leg builds, and must report it
+  # write of a new relay and admits the new controller's. Then
+  # TestNodeHandover rolls dra-voip-node with maxSurge 1. They need the
+  # node image and the images a g1-kind leg builds, and must report they
   # passed.
   relay-rules:
     runs-on: ubuntu-24.04
     # 15 each for the tries to pull the node image's base and to build it,
-    # 6 for the images and go test's 20 minute -timeout: the build ends by
+    # 6 for the images and go test's two 20 minute -timeouts: the build ends by
     # minute 30, which leaves the images and cleanup 10.
-    timeout-minutes: 60
+    timeout-minutes: 80
     permissions:
       actions: read
       contents: read
@@ -449,3 +450,10 @@ jobs:
           go test ./test/e2e/g1 -tags e2e -count=1 -timeout 20m -v -run '^TestRelayRulesUpgrade$' -args -env=kind 2>&1 |
             tee "$RUNNER_TEMP/relay-rules.log" || rc=$?
           ((rc == 0)) && grep -q '^--- PASS: TestRelayRulesUpgrade ' "$RUNNER_TEMP/relay-rules.log"
+      - name: Run TestNodeHandover
+        if: steps.superseded.outputs.superseded != 'true'
+        run: |
+          rc=0
+          go test ./test/e2e/g1 -tags e2e -count=1 -timeout 20m -v -run '^TestNodeHandover$' -args -env=kind 2>&1 |
+            tee "$RUNNER_TEMP/handover.log" || rc=$?
+          ((rc == 0)) && grep -q '^--- PASS: TestNodeHandover ' "$RUNNER_TEMP/handover.log"
