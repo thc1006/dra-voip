@@ -35,9 +35,9 @@ import (
 // pjsua's SRTP probation of 100 packets (transport_srtp.c L128 to L132),
 // in which it may take a replay for a restart.
 const (
-	replayID   = "replay"
-	wrongKeyID = "wrong-key"
-	f05After   = 5 * time.Second
+	ReplayID   = "replay"
+	WrongKeyID = "wrong-key"
+	F05After   = 5 * time.Second
 )
 
 // onlySuite has relay-1 offer the callee only the profile's crypto suite.
@@ -47,11 +47,11 @@ const onlySuite = "SDES-only-AES_CM_128_HMAC_SHA1_80"
 const replayFrom, replayCount = 150, 50
 
 // runF05 runs call c with SRTP on both legs and RTPengine recrypting it,
-// and f05After after the connect injects the caller's SRTP again
+// and F05After after the connect injects the caller's SRTP again
 // (variant replay) or SRTP under a wrong key (wrong-key) towards relay-1,
 // from the caller's address, for 1 s.
 func runF05(ctx context.Context, d deps, dir, runID string, c Call, bin, variant string) (Session, error) {
-	if variant != replayID && variant != wrongKeyID {
+	if variant != ReplayID && variant != WrongKeyID {
 		return Session{}, fmt.Errorf("g0a does not run item F05, variant %q", variant)
 	}
 	t := topology.G0a()
@@ -60,42 +60,50 @@ func runF05(ctx context.Context, d deps, dir, runID string, c Call, bin, variant
 	d.extra, d.nft = 1, true
 	d.variant = kamailiocfg.Variant{OfferFlags: []string{kamailiocfg.Recrypt, onlySuite}}
 	return runWith(ctx, d, t, dir, runID, c, func(ctx context.Context, r *runner) error {
-		return r.call(ctx, c, slices.Concat(srtpArgs, callerArgs), slices.Concat(srtpArgs, calleeArgs), func(ctx context.Context) error {
+		return r.call(ctx, c, slices.Concat(SRTPArgs, callerArgs), slices.Concat(SRTPArgs, calleeArgs), func(ctx context.Context) error {
 			at, err := r.connect(ctx, c)
 			if err != nil {
 				return err
 			}
-			r.until(at.Add(f05After))
+			r.until(at.Add(F05After))
 			return r.srtpInject(ctx, c, bin, variant)
 		})
 	})
 }
 
-// srtpInject sends what F05 variant injects, along the caller's last
-// RTP to relay-1 in the capture.
+// srtpInject sends what F05 variant injects.
 func (r *runner) srtpInject(ctx context.Context, c Call, bin, variant string) error {
-	caller, _ := r.t.UA(c.Caller)
+	args, err := SRTPInjectArgs(ctx, filepath.Join(r.dir, "capture/bridge.pcap"), "/capture/bridge.pcap", r.t, c, variant, r.captureEnded)
+	return r.injector(ctx, bin, variant, "forged-rtp", []string{"NET_RAW"}, err, args...)
+}
+
+// SRTPInjectArgs are the injector's arguments for F05 variant in call c on
+// t, along the caller's last RTP to a relay in pcap, a capture that ends
+// when ended closes and that the injector reads at path at.
+func SRTPInjectArgs(ctx context.Context, pcap, at string, t topology.Topology, c Call, variant string, ended <-chan struct{}) ([]string, error) {
+	caller, err := t.UA(c.Caller)
+	if err != nil {
+		return nil, err
+	}
 	from := netip.AddrPortFrom(caller.IP, caller.RTPPort)
 	var to netip.AddrPort
 	var h rtp.Header
-	err := follow(ctx, filepath.Join(r.dir, "capture/bridge.pcap"), r.captureEnded, 5*time.Second, func(udps []capture.UDP) bool {
+	err = follow(ctx, pcap, ended, 5*time.Second, func(udps []capture.UDP) bool {
 		for _, u := range udps {
-			if hh, _, err := rtp.Parse(u.Payload); err == nil && u.Src == from && u.Dst.Addr() == r.t.Relays[0].IP {
+			if hh, _, err := rtp.Parse(u.Payload); err == nil && u.Src == from && slices.ContainsFunc(t.Relays, func(r topology.Relay) bool { return r.InMedia(u.Dst) }) {
 				to, h = u.Dst, hh
 			}
 		}
 		return to.IsValid()
 	})
 	if err != nil {
-		err = fmt.Errorf("no RTP from %s to %s: %w", from, r.t.Relays[0].IP, err)
+		return nil, fmt.Errorf("no RTP from %s to a relay: %w", from, err)
 	}
-	if variant == replayID {
-		return r.injector(ctx, bin, replayID, "forged-rtp", []string{"NET_RAW"}, err, "replay",
-			"-pcap", "/capture/bridge.pcap", "-from", from.String(), "-to", to.String(),
-			"-first", fmt.Sprint(replayFrom), "-count", fmt.Sprint(replayCount))
+	if variant == ReplayID {
+		return []string{"replay", "-pcap", at, "-from", from.String(), "-to", to.String(),
+			"-first", fmt.Sprint(replayFrom), "-count", fmt.Sprint(replayCount)}, nil
 	}
-	return r.injector(ctx, bin, wrongKeyID, "forged-rtp", []string{"NET_RAW"}, err, "forge", "-wrong-key",
-		"-from", from.String(), "-to", to.String(),
+	return []string{"forge", "-wrong-key", "-from", from.String(), "-to", to.String(),
 		"-ssrc", fmt.Sprint(h.SSRC), "-seq", fmt.Sprint(h.Seq), "-ts", fmt.Sprint(h.Timestamp),
-		"-duration", "1s", "-freq", fmt.Sprint(tone.Frequencies[caller.Tone]))
+		"-duration", "1s", "-freq", fmt.Sprint(tone.Frequencies[caller.Tone])}, nil
 }
