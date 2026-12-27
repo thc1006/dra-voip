@@ -259,6 +259,21 @@ func TestF02Precondition(t *testing.T) {
 	}
 }
 
+// A grant after events that the record lacks may have come after the block
+// was Available again.
+func TestF02GrantAfterLostEvents(t *testing.T) {
+	for lost, want := range map[uint64]runjson.JudgmentResult{0: "fail", 1: "void"} {
+		c := cut(t)
+		numbered(c.Record)
+		grant := event(t, 5+lost, 27*time.Minute, "prepare-result", map[string]string{"claim": "ct", "cdiID": "dra.voip/block=b1"})
+		grant.Boottime = 5
+		c.Record = append(c.Record, grant)
+		if got := DriverLayer("f02-driver-layer", c); got.Result != want {
+			t.Errorf("DriverLayer() after %d lost events = %s %q, want %s", lost, got.Result, got.Reasons, want)
+		}
+	}
+}
+
 // Records that are not whole void f02-records and leave f02-precondition
 // as it is.
 func TestF02WholeRecords(t *testing.T) {
@@ -721,6 +736,7 @@ func TestF02DriverLayer(t *testing.T) {
 	// take for f02-target's.
 	granted := event(t, 2, 2*time.Minute, "prepare-result", map[string]string{"claim": "ca", "cdiID": "dra.voip/block=b1"})
 	called := event(t, 0, 21*time.Minute+10*time.Second, "prepare", map[string][]string{"claims": {"cb", "ct"}})
+	available := event(t, 5, 26*time.Minute, "block-state", map[string]string{"block": "b1", "from": "Cooling", "to": "Available"})
 	// late is a run of variant in which kubelet ended relay-a at the
 	// release, at 21m30s, before it sent f02-target's first Prepare.
 	late := func(variant string) func(*Cut) {
@@ -755,7 +771,17 @@ func TestF02DriverLayer(t *testing.T) {
 			c.Record[2] = result(3, 21*time.Minute, "error", "BlockNotAvailable: block b1 is Quarantined")
 		}, want: "holds"},
 		{name: "a grant before the block was freed", change: func(c *Cut) { c.Record = append(c.Record, result(9, 23*time.Minute, "cdiID", "dra.voip/block=b1")) }, want: "fail"},
-		{name: "a grant once the block was freed", change: func(c *Cut) { c.Record = append(c.Record, result(9, 26*time.Minute, "cdiID", "dra.voip/block=b1")) }, want: "holds"},
+		{name: "a grant once the block was Available again", change: func(c *Cut) {
+			c.Record = append(c.Record, available, result(9, 27*time.Minute, "cdiID", "dra.voip/block=b1"))
+		}, want: "holds"},
+		{name: "a grant while the block cooled", change: func(c *Cut) {
+			c.Record = append(c.Record, result(9, 25*time.Minute, "cdiID", "dra.voip/block=b1"), available)
+		}, want: "fail"},
+		{name: "a grant of a block that was never Available again", change: func(c *Cut) { c.Record = append(c.Record, result(9, 27*time.Minute, "cdiID", "dra.voip/block=b1")) }, want: "fail"},
+		{name: "a grant after another block was Available", change: func(c *Cut) {
+			c.Record = append(c.Record, event(t, 5, 26*time.Minute, "block-state", map[string]string{"block": "b2", "from": "Cooling", "to": "Available"}),
+				result(9, 27*time.Minute, "cdiID", "dra.voip/block=b1"))
+		}, want: "fail"},
 		{name: "no refusal in the window", change: func(c *Cut) { c.Record = slices.Delete(c.Record, 2, 3) }, want: "void"},
 		{name: "first refusal for another reason", change: func(c *Cut) {
 			c.Record = slices.Insert(c.Record, 2, result(8, 20*time.Minute+30*time.Second, "error", "try again later: ClaimNotReserved: ct"))
@@ -788,8 +814,12 @@ func TestF02DriverLayer(t *testing.T) {
 			late("node-deleted")(c)
 			later := called
 			later.Realtime = t0.Add(26 * time.Minute).UnixNano()
-			c.Record = append(c.Record[:3], later, result(9, 26*time.Minute, "cdiID", "dra.voip/block=b1"))
+			c.Record = append(c.Record[:3], available, later, result(9, 26*time.Minute, "cdiID", "dra.voip/block=b1"))
 		}, want: "holds", note: "not executed in this cluster variant"},
+		{name: "first Prepare granted while the block cooled, cut", change: func(c *Cut) {
+			late("cut")(c)
+			c.Record[3] = result(4, 21*time.Minute+30*time.Second, "cdiID", "dra.voip/block=b1")
+		}, want: "fail"},
 		{name: "f02-target started in the window, first Prepare after the release, cut", change: func(c *Cut) {
 			late("cut")(c)
 			c.Pods = append(c.Pods, target(21*time.Minute))
