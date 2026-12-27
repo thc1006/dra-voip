@@ -92,21 +92,26 @@ func RetiredForGood(block string, eo v1alpha1.EndpointOwnership, eerr error, set
 	return g1.NewObservation("o01-retired", fails, voids)
 }
 
-// NewBlock judges o01-new-block: claim, relay-w's, has a block of the record
-// that is not retired.
-func NewBlock(claim resourceapi.ResourceClaim, cerr error, eo v1alpha1.EndpointOwnership, eerr error) g1.Observation {
-	if err := errors.Join(cerr, eerr); err != nil {
-		return g1.NewObservation("o01-new-block", nil, []string{err.Error()})
+// NewBlock judges o01-new-block: claim, relay-w's, has not the retired block
+// but one of the record that is not retired.
+func NewBlock(block string, claim resourceapi.ResourceClaim, cerr error, eo v1alpha1.EndpointOwnership, eerr error) g1.Observation {
+	if cerr != nil {
+		return g1.NewObservation("o01-new-block", nil, []string{cerr.Error()})
 	}
 	if claim.Status.Allocation == nil || len(claim.Status.Allocation.Devices.Results) == 0 {
 		return g1.NewObservation("o01-new-block", nil, []string{"relay-w's claim has no block"})
 	}
 	name := claim.Status.Allocation.Devices.Results[0].Device
-	var fails []string
-	if !slices.ContainsFunc(eo.Spec.Blocks, func(b v1alpha1.BlockEntry) bool { return b.Name == name && !b.Retired }) {
+	var fails, voids []string
+	switch {
+	case name == block:
+		fails = append(fails, fmt.Sprintf("relay-w has the retired block %s", name))
+	case eerr != nil:
+		voids = append(voids, eerr.Error())
+	case !slices.ContainsFunc(eo.Spec.Blocks, func(b v1alpha1.BlockEntry) bool { return b.Name == name && !b.Retired }):
 		fails = append(fails, fmt.Sprintf("relay-w's block %s is retired or not in the record", name))
 	}
-	return g1.NewObservation("o01-new-block", fails, nil)
+	return g1.NewObservation("o01-new-block", fails, voids)
 }
 
 // StaysOut judges o01-not-published: the watch saw block leave the
@@ -165,7 +170,7 @@ func o01Retire(dir string) []g1.Observation {
 	cerr := readJSON(filepath.Join(dir, "claim-w.json"), &claim)
 	obs := []g1.Observation{guideWorks(dir), RetiredForGood(block, eo, eerr, sets, serr),
 		StaysOut(block, events, at["retired"], ran(dir, "resourceslices"), errors.Join(merr, werr)), after,
-		NewBlock(claim, cerr, eo, eerr),
+		NewBlock(block, claim, cerr, eo, eerr),
 		throughRelays(dir, "worker-a", map[string]string{"call-after": "claim-w.json"}, at["retired"])}
 	return append([]g1.Observation{besideFail(pre, "o01-setup", obs)}, obs...)
 }
