@@ -406,6 +406,7 @@ jq -e '.judge == "path judge" and .allocation.relay == "relay-2" and (.firstCall
 # Only X01 runs Kamailio with WITH_FORK and writes the fork entry, which
 # it reads back before the call.
 grep -q natAlias "$T/helm.args" && fail "a run that is not N01 set kamailio.natAlias: $(grep natAlias "$T/helm.args")"
+grep -q updateRefresh "$T/helm.args" && fail "a run before X01 set kamailio.updateRefresh"
 grep -q fork "$T/helm.args" && fail "a run that is not X01 set kamailio.fork: $(grep fork "$T/helm.args")"
 grep -v g0run "$T/fork.args" && fail "a run that is not X01 wrote the htable fork"
 : >"$T/helm.args" && : >"$T/fork.args"
@@ -433,6 +434,13 @@ DEMO_SEED=21 G0RUN_VARIANT='-case N01 -variant preserve -purpose formal' g2path 
 ((rc == 0)) || fail "N01: exit $rc, $(tail -5 "$T/out")"
 [[ $(cat "$T/helm.args") == *" --set kamailio.natAlias=true" ]] || fail "N01: helm $(cat "$T/helm.args")"
 [[ $(cat "$T/judge.args") == "judge $T/n01" ]] || fail "N01: path $(cat "$T/judge.args")"
+# Only M15-P2 runs Kamailio with WITH_UPDATE_REFRESH.
+grep -q updateRefresh "$T/helm.args" && fail "a run that is not M15-P2 set kamailio.updateRefresh"
+: >"$T/helm.args"
+DEMO_SEED=30 G0RUN_VARIANT='-case M15-P2 -variant update -purpose check' g2path "$T/stage" "$T/m15p2"
+((rc == 0)) || fail "M15-P2: exit $rc, $(tail -5 "$T/out")"
+[[ $(cat "$T/helm.args") == *" --set kamailio.updateRefresh=true" ]] || fail "M15-P2: helm $(cat "$T/helm.args")"
+[[ $(cat "$T/judge.args") == "judge -refreshed $T/m15p2" ]] || fail "M15-P2: path $(cat "$T/judge.args")"
 rm "$T/stage/bin/g0run"
 for w in "m01 -state $T/state -out $T/m01/m01 -lock-fd 9 -g2 $T/m01 -g2-mark g2path-11" \
   "variant -case M01 -purpose formal -seed 12 -state $T/state -out $T/variant/m01 -lock-fd 9 -g2 $T/variant -g2-mark g2path-12"; do
