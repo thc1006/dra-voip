@@ -398,14 +398,15 @@ if [[ $variant == boot-* ]]; then
   state_db "$a" "$out/cooling/state"
   node_log worker-a >"$out/cooling/dra-voip-node.log"
 fi
-if [[ $variant == serving ]]; then
-  packets >"$out/before/packets.txt"
-  if [[ -e $out/call-2.exit ]]; then echo ended; else echo running; fi >"$out/before/call-2.txt"
-fi
 if [[ $variant == starting || $variant == serving ]]; then
   # For C6: after the reset relay-1 and its claim may be gone.
   k get pod -n voip-ns1 relay-1 -o json >"$out/before/relay-1.json"
   claim voip-ns1 relay-1 >"$out/before/relay-1-claim.json"
+fi
+if [[ $variant == serving ]]; then
+  # Last, to tell of call 2 right before the reset.
+  packets >"$out/before/packets.txt"
+  if [[ -e $out/call-2.exit ]]; then echo ended; else echo running; fi >"$out/before/call-2.txt"
 fi
 reset
 if [[ $variant == boot-* ]]; then
