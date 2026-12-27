@@ -36,6 +36,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/capture/pcaptest"
 	"github.com/thc1006/dra-voip/test/media/containers"
 	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
@@ -482,6 +483,65 @@ func TestCallPlacesByPick(t *testing.T) {
 		if _, err := (labOps{d}).call(t.Context(), rc, m01, nil, nil); !errors.Is(err, errUA) || starts != want {
 			t.Errorf("%s: %d UAs started, %v; want %d and %v", variant, starts, err, want, errUA)
 		}
+	}
+}
+
+// On the G2 path different-relay queries the relays QueryAfter after its
+// second call connected, however long its tries took.
+func TestQueryCountsFromSecondCall(t *testing.T) {
+	old := pushTool
+	pushTool = func(context.Context, Deps, string, lab.VM, string, string) error { return nil }
+	t.Cleanup(func() { pushTool = old })
+	gt := g2Topology()
+	f := newLabFake(t)
+	f.answer = func(_ string, argv []string) (string, error, bool) {
+		cmd := strings.Join(argv, " ")
+		switch {
+		case strings.Contains(cmd, "container inspect"):
+			return strings.TrimPrefix(cfgRelay, "sha256:") + "\n", nil, true
+		case strings.Contains(cmd, "/task/*/stat"):
+			return statLine(1, "pjsua", 20, 1), nil, true
+		}
+		return "", nil, strings.Contains(cmd, "podman") || argv[0] == "rm"
+	}
+	d := testDeps(t, f)
+	d.Topology, d.G2 = gt, true
+	d.Build.Images = []lab.ImageRef{{Ref: g0a.PjsuaImage, ConfigDigest: cfgRelay}}
+	rc := RunContext{RunID: testRunID, Dir: t.TempDir(), Item: &Item{Item: baseline.Item{CaseID: "crosstalk", Variant: "different-relay", Query: true}, Purpose: "check"}}
+	if err := errors.Join(os.Mkdir(filepath.Join(rc.Dir, "capture"), 0o755), os.Mkdir(filepath.Join(rc.Dir, "lab"), 0o755)); err != nil {
+		t.Fatal(err)
+	}
+	var udps []capture.UDP
+	for i, c := range rc.Item.calls(m01) {
+		call := append(offered(t, gt, c.Caller, c.Caller, gt.Relays[i]), response(t, gt, c.Caller, c.Caller, "200 OK", "d1"))
+		callee, err := gt.UA(c.Callee)
+		if err != nil {
+			t.Fatal(err)
+		}
+		toCallee := call[0]
+		toCallee.Src, toCallee.Dst = toCallee.Dst, netip.AddrPortFrom(callee.IP, gt.SIPPort)
+		ack := toCallee
+		ack.Payload = bytes.ReplaceAll(ack.Payload, []byte("INVITE"), []byte("ACK"))
+		for _, u := range append(call, toCallee, ack) {
+			u.At = d.Now().Add(time.Duration(1+20*i) * time.Second)
+			udps = append(udps, u)
+		}
+	}
+	pcaptest.WriteUDP(t, filepath.Join(rc.Dir, "capture", "bridge.pcap"), udps)
+	errQuery := errors.New("the query is due")
+	var due time.Duration
+	ctx, cancel := context.WithCancel(t.Context()) // or call waits for the calls' ends
+	defer cancel()
+	d.Sleep = func(_ context.Context, after time.Duration) error {
+		if after < g0a.QueryAfter {
+			return nil
+		}
+		due = after
+		cancel()
+		return errQuery
+	}
+	if _, err := (labOps{d}).call(ctx, rc, m01, nil, nil); !errors.Is(err, errQuery) || due != 21*time.Second+g0a.QueryAfter {
+		t.Errorf("the query is due %v after the start, %v; want %v after the second call's connect at 21s", due, err, g0a.QueryAfter)
 	}
 }
 

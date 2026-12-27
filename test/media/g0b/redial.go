@@ -331,10 +331,10 @@ func (o labOps) dropUA(ctx context.Context, rc RunContext, ua uaRun, n int) erro
 	return err
 }
 
-// secondCallJudgment checks, in a judged run r in dir of M20's stop-relay,
-// that the preparation of its second call was over before the stop: the
-// bridge capture has the tries of secondCallFile and no other call of its
-// caller, each was placed before the stop, and Kamailio picked another
+// secondCallJudgment checks, in a judged run r in dir of an item that is
+// apart, how its second call was placed: the bridge capture has the tries
+// of secondCallFile and no other call of its caller, each was placed before
+// M20's stop, or the end of a run without one, and Kamailio picked another
 // relay for the last than for the first call. Each try but the last was
 // refused, and the last answered under the recorded To tag. What does not
 // hold voids, as the premises of M20 do.
