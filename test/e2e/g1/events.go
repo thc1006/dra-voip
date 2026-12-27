@@ -65,12 +65,12 @@ func ReadEvents(log io.Reader) ([]events.Event, error) {
 // gap returns the place in record, from 1, of the first event that neither
 // follows the one before it nor starts a process, or 0 without one.
 func gap(record []events.Event) int {
-	var last uint64
+	var last events.Event
 	for i, e := range record {
-		if e.Seq != 1 && e.Seq != last+1 {
+		if e.Seq != 1 && (e.Process != last.Process || e.Seq != last.Seq+1) {
 			return i + 1
 		}
-		last = e.Seq
+		last = e
 	}
 	return 0
 }
