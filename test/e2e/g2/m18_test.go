@@ -291,9 +291,82 @@ func TestM18(t *testing.T) {
 // A run without one of its other files has nothing to judge, which voids it.
 func TestM18MissingFile(t *testing.T) {
 	files := accessFiles(accessRun())
-	delete(files, "echo.txt")
-	if _, err := M18(writeFiles(t, files)); err == nil || !strings.Contains(err.Error(), "echo.txt") {
-		t.Errorf("M18() without echo.txt = %v, want an error naming it", err)
+	delete(files, "kamailio.json")
+	if _, err := M18(writeFiles(t, files)); err == nil || !strings.Contains(err.Error(), "kamailio.json") {
+		t.Errorf("M18() without kamailio.json = %v, want an error naming it", err)
+	}
+}
+
+// A record of a ping or a connection that is missing or cut voids its own
+// row, unless what is left shows that one got through.
+func TestM18CutResult(t *testing.T) {
+	const pong = "connected c1 d6:result4:pong"
+	for _, tc := range []struct {
+		file, text              string
+		gate, backend, listener runjson.JudgmentResult
+	}{
+		{"ping-control.txt", "c1 d6:res", "void", "holds", "holds"},
+		{"ping-control.txt", "c1 d6:result4:pong", "void", "holds", "holds"},
+		{"ping-foreign.txt", "time", "void", "holds", "holds"},
+		{"ping-foreign.txt", "timeout", "void", "holds", "holds"},
+		{"ping-foreign.txt", "c2 d6:res", "fail", "holds", "holds"},
+		{"connect-root.txt", "timeo", "holds", "void", "holds"},
+		{"connect-root.txt", "connected", "holds", "fail", "holds"},
+		{"connect-nobody.txt", "conn", "holds", "void", "holds"},
+		{"connect-nobody.txt", pong, "holds", "fail", "holds"},
+		{"connect-port-forward.txt", "connected", "holds", "void", "holds"},
+		{"connect-port-forward.txt", "connected ", "holds", "void", "holds"},
+		{"connect-port-forward.txt", pong, "holds", "fail", "holds"},
+		{"echo.txt", "timeout", "holds", "holds", "void"},
+		{"echo.txt", "connected", "holds", "holds", "void"},
+		{"echo.txt", "connected c1 d7:com", "holds", "holds", "fail"},
+	} {
+		want := []runjson.JudgmentResult{"holds", "holds", tc.gate, tc.backend, tc.listener}
+		for _, text := range []any{tc.text, "", nil} {
+			files := accessFiles(accessRun())
+			if files[tc.file] = text; text == nil {
+				delete(files, tc.file)
+			}
+			if text != tc.text {
+				for i, r := range want {
+					if r == "fail" {
+						want[i] = "void"
+					}
+				}
+			}
+			obs, err := M18(writeFiles(t, files))
+			if err != nil {
+				t.Fatalf("%s %v: M18() = %v", tc.file, text, err)
+			}
+			var got []runjson.JudgmentResult
+			for _, o := range obs {
+				got = append(got, o.Result)
+				if o.Result == "fail" && !strings.Contains(fmt.Sprint(o.Reasons), "is cut") {
+					t.Errorf("%s %v: reasons %q do not say it is cut", tc.file, text, o.Reasons)
+				}
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("%s %v: M18() = %v %v, want %v", tc.file, text, got, obs, want)
+			}
+		}
+	}
+}
+
+// A connection that got through fails the run without the other records.
+func TestM18MissingResult(t *testing.T) {
+	for _, f := range []string{"ping-control.txt", "ping-foreign.txt", "connect-root.txt", "connect-port-forward.txt", "echo.txt"} {
+		a := accessRun()
+		a.Connects["nobody"] = "connected c1 d6:result4:ponge"
+		files := accessFiles(a)
+		delete(files, f)
+		obs, err := M18(writeFiles(t, files))
+		if err != nil {
+			t.Fatalf("without %s: M18() = %v", f, err)
+		}
+		r := g1.VariantRun{Observations: obs}
+		if r.Judge(); r.Verdict.Value != "FAIL" {
+			t.Errorf("without %s: verdict %s %v, want FAIL", f, r.Verdict.Value, obs)
+		}
 	}
 }
 

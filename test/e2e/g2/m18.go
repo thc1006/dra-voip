@@ -17,6 +17,7 @@ limitations under the License.
 package g2
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -59,7 +60,8 @@ const (
 // Connects how each connection to relay-1's relayBackend ended, by who
 // made it ("root", "nobody", "port-forward"), and Echo how the
 // connection to a listener of another user on a backend port ended, each
-// as m18.sh's connect prints it. Gate is the counter of
+// as m18.sh's connect prints it; Cut has the files of these records, such
+// as "connect-root", that lack their last newline. Gate is the counter of
 // relay-1's gate, KamailioIP Kamailio's address in the release,
 // KamailioSockets the local addresses of its UDP sockets, RouteSources
 // the source its node's routes give to each gate's address, and
@@ -70,6 +72,7 @@ type Access struct {
 	Pings           map[string]string
 	Connects        map[string]string
 	Echo            string
+	Cut             map[string]bool
 	KamailioIP      string
 	KamailioSockets []string
 	RouteSources    map[string]string
@@ -192,18 +195,21 @@ func AccessSetup(a Access) g1.Observation {
 // GateSource judges m18-gate-source: an NG ping from Kamailio's address
 // got its pong, which the rules under test must let through, one from
 // elsewhere got no reply, and the gate's counter dropped it. A ping with
-// no record voids it.
+// no record or a cut one voids it.
 func GateSource(a Access) g1.Observation {
 	var fails, through, voids []string
 	for _, from := range []string{"control", "foreign"} {
 		if a.Pings[from] == "" {
 			voids = append(voids, fmt.Sprintf("no record of the %s ping", from))
+		} else if a.Cut["ping-"+from] {
+			voids = append(voids, fmt.Sprintf("the record of the %s ping is cut", from))
 		}
 	}
-	if r := a.Pings["control"]; r != "" && !strings.Contains(r, "pong") {
+	if r := a.Pings["control"]; r != "" && !a.Cut["ping-control"] && !strings.Contains(r, "pong") {
 		fails = append(fails, fmt.Sprintf("the ping from Kamailio's address got %q, not a pong", r))
 	}
-	if r := a.Pings["foreign"]; r != "" && r != "timeout" {
+	// A cut "timeout" is no reply.
+	if r := a.Pings["foreign"]; !strings.HasPrefix("timeout", r) {
 		through = append(through, fmt.Sprintf("the ping from another address got %q", r))
 	}
 	if d := a.delta(a.Gate); d < 1 {
@@ -217,14 +223,20 @@ func GateSource(a Access) g1.Observation {
 // kubectl port-forward got no reply, and backend-syn dropped at least
 // their SYNs. kubectl accepts the port-forward's connection itself, so
 // "connected" with no reply holds there, and "refused" means kubectl's
-// port was not reached. A connection with no record, or one connect
-// could not try, voids it.
+// port was not reached. A connection with no record or a cut one, or one
+// connect could not try, voids it.
 func BackendUID(kind string, a Access) g1.Observation {
 	var through, voids []string
 	for _, by := range []string{"root", "nobody", "port-forward"} {
-		switch r := a.Connects[by]; {
+		r, cut := a.Connects[by], a.Cut["connect-"+by]
+		if cut {
+			voids = append(voids, fmt.Sprintf("the record of the connection as %s is cut", by))
+		}
+		switch {
 		case r == "":
 			voids = append(voids, fmt.Sprintf("no record of the connection as %s", by))
+		case cut && !strings.HasPrefix(r, "connected"):
+			// What is left does not show how it ended.
 		case strings.HasPrefix(r, "error "):
 			voids = append(voids, fmt.Sprintf("the connection as %s ended with %q", by, r))
 		case r == "timeout", by == "port-forward" && r == "connected":
@@ -243,9 +255,13 @@ func BackendUID(kind string, a Access) g1.Observation {
 // BackendListener judges m18-backend-listener: a listener of another
 // user on a backend port sent nothing back to the relays' user, and
 // backend-listener dropped what it sent. A connection that timed out
-// or got no reply holds; one with no record, refused or not tried voids.
+// or got no reply holds; one with no record or a cut one, refused or not
+// tried voids.
 func BackendListener(a Access) g1.Observation {
 	var through, voids []string
+	if a.Cut["echo"] {
+		voids = append(voids, "the record of the connection to the listener is cut")
+	}
 	switch r := a.Echo; {
 	case r == "timeout" || r == "connected":
 	case strings.HasPrefix(r, "connected "):
@@ -289,15 +305,7 @@ func M18(dir string) ([]g1.Observation, error) {
 		}
 		return []g1.Observation{AccessSetup(a), BridgeSpoof(b)}, nil
 	}
-	if a.Connects, err = readConnects(dir); err != nil {
-		return nil, err
-	}
-	text, err := readTexts(dir, "ping-control", "ping-foreign", "echo")
-	if err != nil {
-		return nil, err
-	}
-	a.Pings = map[string]string{"control": text["ping-control"], "foreign": text["ping-foreign"]}
-	a.Echo = text["echo"]
+	a.readResults(dir)
 	return []g1.Observation{RulesHeld(a), AccessSetup(a), GateSource(a), BackendUID("m18-backend-uid", a), BackendListener(a)}, nil
 }
 
@@ -370,14 +378,21 @@ func readAccess(dir string) (Access, error) {
 	return a, nil
 }
 
-// readConnects returns how each connection to relay-1's backend ended,
-// by who made it.
-func readConnects(dir string) (map[string]string, error) {
-	text, err := readTexts(dir, "connect-root", "connect-nobody", "connect-port-forward")
-	if err != nil {
-		return nil, err
+// readResults reads how the pings and the connections ended, each from
+// its own file in dir. One that cannot be read leaves no record.
+func (a *Access) readResults(dir string) {
+	a.Cut = map[string]bool{}
+	read := func(name string) string {
+		b, err := os.ReadFile(filepath.Join(dir, name+".txt"))
+		if err != nil {
+			return ""
+		}
+		a.Cut[name] = !bytes.HasSuffix(b, []byte("\n"))
+		return strings.TrimSpace(string(b))
 	}
-	return map[string]string{"root": text["connect-root"], "nobody": text["connect-nobody"], "port-forward": text["connect-port-forward"]}, nil
+	a.Pings = map[string]string{"control": read("ping-control"), "foreign": read("ping-foreign")}
+	a.Connects = map[string]string{"root": read("connect-root"), "nobody": read("connect-nobody"), "port-forward": read("connect-port-forward")}
+	a.Echo = read("echo")
 }
 
 // readTexts returns the trimmed text of NAME.txt in dir for each name.
