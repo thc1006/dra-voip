@@ -78,7 +78,7 @@ func (k *caseRun) d06(variant string) []Observation {
 	u.Reply = b
 	u.State[1], u.Files[1], u.Record[1], u.Slices[1] = k.nodeState(worker, "after")
 	k.snapshot("2-unprepared")
-	k.logs()
+	k.saveLogs("")
 	if !faults {
 		return []Observation{NoopUnprepare(u)}
 	}
@@ -86,13 +86,18 @@ func (k *caseRun) d06(variant string) []Observation {
 	return []Observation{RetryableUnprepare(u)}
 }
 
-// faultImage runs dra-voip-node built with fault points and waits up to
-// 180 s for its DaemonSet to roll out.
+// faultImage runs dra-voip-node built with fault points.
 func (k *caseRun) faultImage() {
 	k.setNodeImage(k.nodeImage("e2e-faults", "-tags", "dravoip_faults"))
-	if out, err := k.c.Kubectl("rollout", "status", "-n", "dra-voip-system", "daemonset/dra-voip-node", "--timeout=180s"); err != nil {
-		k.t.Fatalf("%s: %v", out, err)
+	if err := k.rolledOut(); err != nil {
+		k.t.Fatal(err)
 	}
+}
+
+// rolledOut waits up to 180 s for dra-voip-node's DaemonSet to roll out.
+func (k *caseRun) rolledOut() error {
+	_, err := k.c.Kubectl("rollout", "status", "-n", "dra-voip-system", "daemonset/dra-voip-node", "--timeout=180s")
+	return err
 }
 
 // faultHits saves fault-hits.log of node, notes its faults in the run, and

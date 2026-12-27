@@ -106,7 +106,15 @@ func (k *caseRun) d09(variant string) []Observation {
 	p.After = k.nodeSlices(worker)
 	p.Kept = relay != "" && k.relayUID() == relay && len(k.record(worker).Status.Conflicts) == conflicts
 	k.snapshot("2-after")
-	k.logs()
+	if variant == "upgrade" {
+		// The other worker's Pod may be replaced only now, and its log goes
+		// with it. The case judges the first worker, so a rollout that does
+		// not end is only logged.
+		if err := k.rolledOut(); err != nil {
+			k.t.Log(err)
+		}
+	}
+	k.saveLogs("")
 	if variant == "upgrade" {
 		return []Observation{OnePublisher(p)}
 	}

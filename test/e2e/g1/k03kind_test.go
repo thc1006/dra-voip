@@ -46,6 +46,6 @@ func (k *caseRun) k03(string) []Observation {
 		relays = append(relays, r)
 	}
 	k.snapshot("1-claimed")
-	k.logs()
+	k.saveLogs("")
 	return []Observation{Distinct(made, relays)}
 }
