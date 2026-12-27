@@ -19,12 +19,16 @@ package align
 import (
 	"cmp"
 	"slices"
+	"time"
 
 	"github.com/thc1006/dra-voip/test/media/playfile"
 )
 
 // frameSamples is a pjmedia frame, 10 ms; a packet carries two.
 const frameSamples = 80
+
+// pjmedia's jitter buffer spans at most jbSpan, 500 ms (--jb-max-size).
+const jbSpan = 4000
 
 // Placed is one frame of a received packet in the recording.
 type Placed struct {
@@ -47,8 +51,8 @@ type Placed struct {
 // between the packets placed whole before and after it, and is placed if
 // one remains. A tone frame is placed only where the content between the
 // markers or packets placed around it spans at most a second, as the tone
-// repeats every second. Playout is monotonic, so two placed frames out of content
-// order, or overlapping, are both unplaced, until none are.
+// repeats every second. Playout is monotonic, so two placed frames out of
+// content order, or overlapping, are both unplaced, until none are.
 //
 // A packet with marker samples that no exact match placed is placed at the
 // correlation peak of its samples in the same search, if m2 accepts the
@@ -59,6 +63,13 @@ type Placed struct {
 // Any other frame is bracketed between the nearest frames placed before
 // and after it, or left unplaced without one on each side.
 func Place(wav []int16, recv Stream, cm ContentMap, markers []MarkerHit, play playfile.Spec, m2 Method2) []Placed {
+	return PlaceTimed(wav, recv, cm, markers, play, m2, 0)
+}
+
+// PlaceTimed is Place for a recorder that made up for no more than catchUp
+// of its stops, 0 if unknown. It also places a whole tone packet where by
+// arrival no other packet can have been played (onlyAt).
+func PlaceTimed(wav []int16, recv Stream, cm ContentMap, markers []MarkerHit, play playfile.Spec, m2 Method2, catchUp time.Duration) []Placed {
 	var located []MarkerHit
 	for _, m := range markers {
 		if m.Pos >= 0 {
@@ -94,6 +105,7 @@ func Place(wav []int16, recv Stream, cm ContentMap, markers []MarkerHit, play pl
 			set(2*k+1, w[0]+frameSamples, Exact)
 		}
 	}
+	arrived := firstCopies(recv)
 	// A frame placed narrows the search for the frames around it, so the
 	// two passes run until they place no more.
 	halves := make([][]int64, len(out))
@@ -108,7 +120,10 @@ func Place(wav []int16, recv Stream, cm ContentMap, markers []MarkerHit, play pl
 				continue
 			}
 			in, from, to := between(skeleton, c, 2*frameSamples, w)
-			if len(in) == 1 && alone(play, c, 2*frameSamples, max(from, spans[k][0]), min(to, spans[k][1])) {
+			if len(in) != 1 || !alone(play, c, 2*frameSamples, max(from, spans[k][0]), min(to, spans[k][1])) {
+				in = slices.DeleteFunc(in, func(pos int64) bool { return catchUp <= 0 || !onlyAt(arrived, cm, skeleton, out[2*k], pos, catchUp) })
+			}
+			if len(in) == 1 {
 				set(2*k, in[0], Exact)
 				set(2*k+1, in[0]+frameSamples, Exact)
 			}
@@ -192,6 +207,69 @@ func searchRange(located []MarkerHit, c, n, first, end int64) (lo, hi, from, to 
 // repeats every second, and a marker never.
 func alone(play playfile.Spec, c, n, from, to int64) bool {
 	return to-from <= playfile.PeriodSamples || hasMarker(play, c, n)
+}
+
+// firstCopies is recv with every packet at the arrival of its first copy,
+// the one pjmedia plays.
+func firstCopies(recv Stream) Stream {
+	at := map[uint32]time.Time{}
+	recv.Pkts = slices.Clone(recv.Pkts)
+	for i, p := range recv.Pkts {
+		if _, ok := at[p.TS]; !ok {
+			at[p.TS] = p.At
+		}
+		recv.Pkts[i].At = at[p.TS]
+	}
+	return recv
+}
+
+// held is the longest packet k of recv can take from its arrival to its
+// place in the recording. An empty jitter buffer plays again only once it
+// spans enough packets, so a packet in it can also wait for one behind it
+// that took longer to arrive. A recorder that catches up adds to it. The
+// time that the packet lies unread in pjsua's socket is not counted.
+func held(recv Stream, cm ContentMap, k int, catchUp time.Duration) int64 {
+	p, longer := recv.Pkts[k], int64(0)
+	for _, q := range recv.Pkts {
+		if d := cm.Content(q.TS) - cm.Content(p.TS); d > 0 && d <= jbSpan {
+			longer = max(longer, int64(q.At.Sub(p.At)/sampleTime)-d)
+		}
+	}
+	return jbSpan + int64(catchUp/sampleTime) + longer
+}
+
+// onlyAt reports whether p's packet is the only one of recv that can have
+// been played at pos, by its arrival. The samples there are of p's content
+// or of content whole seconds away, whose packet was received too. A packet
+// played at pos took no longer than held from its arrival, counted from the
+// frame of sk before p, and was there before it was played, counted from
+// the frame after p, which itself took no longer than held. A recorder that
+// makes up for no more than catchUp keeps the played packet within them.
+func onlyAt(recv Stream, cm ContentMap, sk []Placed, p Placed, pos int64, catchUp time.Duration) bool {
+	i, _ := slices.BinarySearchFunc(sk, p.Content, func(q Placed, c int64) int { return cmp.Compare(q.Content, c) })
+	if i == 0 || i == len(sk) {
+		return false
+	}
+	prev, next := sk[i-1], sk[i]
+	start := func(q Placed) int64 { return q.Pos - int64(q.Frame)*frameSamples }
+	// longer is how much longer packet k took to pos than q's to its place.
+	longer := func(k int, pos int64, q Placed) int64 {
+		return pos - start(q) - int64(recv.Pkts[k].At.Sub(recv.Pkts[q.Pkt].At)/sampleTime)
+	}
+	nextHeld := held(recv, cm, next.Pkt, catchUp)
+	can := func(k int) bool {
+		return longer(k, pos, prev) <= held(recv, cm, k, catchUp) && longer(k, pos, next) >= -nextHeld
+	}
+	if longer(next.Pkt, start(next), prev) > nextHeld || !can(p.Pkt) {
+		return false
+	}
+	for k, other := range recv.Pkts {
+		d := cm.Content(other.TS) - p.Content
+		if d != 0 && d%playfile.PeriodSamples == 0 && can(k) {
+			return false
+		}
+	}
+	return true
 }
 
 // untangle unplaces both frames of each pair of placed frames, next in

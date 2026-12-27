@@ -50,14 +50,14 @@ func played(p oracle.Params, src playfile.Spec) heard {
 	}
 	// The polls the anchors index, one batch of 3840 bytes each.
 	h.reads = []anchors.Read{{Size: 44}}
-	for k := range 24 {
+	for k := range 4 * src.Seconds {
 		at := t0.Add(100*time.Millisecond + time.Duration(k)*240*time.Millisecond).UnixNano()
 		frames := (at - t0.UnixNano()) / 125000
 		h.r.Ordinary = append(h.r.Ordinary, anchors.Anchor{Index: k + 1, Prev: anchors.Read{Start: at - 5e6, End: at - 5e6 + 1e5},
 			At: anchors.Read{Start: at, End: at + 1e5}, Frames: frames})
 		h.reads = append(h.reads, anchors.Read{Start: at, End: at + 1e5, Size: 44 + 3840*int64(k+1)})
 	}
-	h.disc = t0.Add(6 * time.Second)
+	h.disc = t0.Add(time.Duration(src.Seconds) * time.Second)
 	return h
 }
 
@@ -113,6 +113,58 @@ func TestAudio(t *testing.T) {
 		}
 		if tc.name == "clean" && (len(m.Frames) != 2*len(h.recv.Pkts) || m.Coverage == nil) {
 			t.Errorf("clean: %d frames, coverage %v, want %d frames and a coverage", len(m.Frames), m.Coverage, 2*len(h.recv.Pkts))
+		}
+	}
+}
+
+// TestAudioSilenceAtMarkers silences a 20 s recording around markers, which
+// are then not located: the sound missing there is in no cell, so only as
+// much of it as may be missing elsewhere leaves a PASS. A recorder that may
+// have stopped for long leaves the tone around such a marker unplaced.
+func TestAudioSilenceAtMarkers(t *testing.T) {
+	p, _, err := oracle.Load("../oracle/testdata/oracle-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := p.Batch("g0a-podman")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := playfile.Spec{UA: "ua-a", Freq: p.Tone.Frequencies[0], Amplitude: p.Tone.Amplitude, Seconds: 20}
+	own := playfile.Spec{UA: "ua-b", Freq: p.Tone.Frequencies[1], Amplitude: p.Tone.Amplitude, Seconds: 20}
+	for _, tc := range []struct {
+		name          string
+		before, after int // samples silenced before and after the start of every step-th second plus shift
+		step, shift   int
+		stop          int64 // ms the recorder stopped for
+		want          string
+	}{
+		{"one marker", 0, 160, 10, 0, 0, "holds"},
+		{"one marker, a stop of 200 ms", 0, 160, 10, 0, 200, "holds"},
+		{"one marker, a stop of 300 ms", 0, 160, 10, 0, 300, "void observation-requirement/coverage"},
+		{"200 ms at one marker", 800, 800, 10, 0, 0, "holds"},
+		{"200 ms at every second marker", 800, 800, 2, 0, 0, "void observation-requirement/coverage"},
+		{"300 ms at every second marker", 1200, 1200, 2, 0, 0, "void observation-requirement/coverage"},
+		{"300 ms at each marker", 1200, 1200, 1, 0, 0, "void observation-requirement/coverage"},
+		{"200 ms in the middle of every second second", 800, 800, 2, 4000, 0, "fail acceptance-limit/p-percent"},
+	} {
+		h := played(p, a)
+		h.play, h.own = a, own
+		for sec := tc.step; sec < 19; sec += tc.step {
+			at := 8000*sec + tc.shift
+			clear(h.wav[at-tc.before : at+tc.after])
+		}
+		for k := 40; k < len(h.r.Ordinary); k++ {
+			h.r.Ordinary[k].Prev.Start += tc.stop * 1e6
+			h.r.Ordinary[k].At.End += tc.stop * 1e6
+		}
+		_, js, _ := audio(judge.Direction{CallID: "c1", From: "ua-a", To: "ua-b"}, h, p, b, judge.Interval{From: t0, To: t0.Add(20 * time.Second)}, nil, 1, 0, false)
+		got := string(js[0].Result)
+		if len(js[0].Reasons) > 0 {
+			got += " " + string(judge.KeyOf(js[0].Reasons[0]))
+		}
+		if got != tc.want {
+			t.Errorf("%s: pass %s %q, want %s", tc.name, got, js[0].Reasons, tc.want)
 		}
 	}
 }

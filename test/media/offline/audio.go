@@ -219,7 +219,7 @@ func place(h heard, p oracle.Params) (playfile.Spec, []align.MarkerHit, []align.
 		play = h.own
 	}
 	hits := align.LocateMarkers(h.wav, h.recv, cm, play, m2)
-	return play, hits, align.Place(h.wav, h.recv, cm, hits, play, m2), nil
+	return play, hits, align.PlaceTimed(h.wav, h.recv, cm, hits, play, m2, anchors.CatchUp(h.r)), nil
 }
 
 // negativeAudio judges the negative window of direction d after the
