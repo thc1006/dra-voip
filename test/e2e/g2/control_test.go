@@ -327,3 +327,66 @@ func TestForceStop(t *testing.T) {
 		}, []string{"setup: ua-b's call ended at 12:00:11"}},
 	})
 }
+
+func TestKamailioRestart(t *testing.T) {
+	term := func(incarnation string) v1alpha1.ControlTerm {
+		return v1alpha1.ControlTerm{Status: v1alpha1.ControlTermStatus{Incarnation: incarnation}}
+	}
+	opened := func(incarnation string, at time.Time) corev1.EventList {
+		return corev1.EventList{Items: []corev1.Event{
+			{Reason: "Opened", Message: "Kamailio admits new calls: every set is applied in incarnation i1", FirstTimestamp: metav1.NewTime(drainAt.Add(-time.Hour))},
+			{Reason: "Opened", Message: "Kamailio admits new calls: every set is applied in incarnation " + incarnation, FirstTimestamp: metav1.NewTime(at)}}}
+	}
+	const denied, busy = `"Status":503,"Reason":"Not Ready"}` + "\n", `"Status":486,"Reason":"Busy Here"}` + "\n"
+	const dropped = `{"Sent":"2026-12-17T12:00:20Z","Status":0}` + "\n"
+	const noRelay = `"Status":503,"Reason":"No Relay"}` + "\n"
+	answer := func(at, rest string) string {
+		return `{"Sent":"2026-12-17T12:00:00Z","At":"2026-12-17T` + at + `Z",` + rest
+	}
+	// probe numbers its lines from 5.
+	probe := func(lines ...string) func(*controlRun) {
+		return func(r *controlRun) {
+			var b []byte
+			for i, l := range lines {
+				b = append(b, strings.Replace(l, `{`, fmt.Sprintf(`{"N":%d,`, 5+i), 1)...)
+			}
+			r.files["kamailio-restart/probe.jsonl"] = b
+		}
+	}
+	passing := func() controlRun {
+		r := controlled("kamailio-restart", RestartCall, 60)
+		r.journals["kamailio-restart"] = offers("c1", "c3")
+		r.calls["kamailio-restart/call-after"] = placedCall{Call: NewCall, id: "c3", ip: "10.89.0.3", port: 1104, seconds: 10, gap: -1, invite: "12:00:30"}
+		maps.Copy(r.files, map[string]any{
+			"kamailio-restart/restart.txt": fmt.Append(nil, drainAt.UnixNano()), "kamailio-restart/events.json": opened("i2", drainAt.Add(15*time.Second)),
+			"kamailio-restart/controlterm-before.json": term("i1"), "kamailio-restart/controlterm-after.json": term("i2"),
+		})
+		probe(answer("12:00:14", denied), answer("12:00:25.1", busy))(&r)
+		return r
+	}
+	judgeRuns(t, KamailioRestart, passing, []controlCase{
+		{"passes", func(*controlRun) {}, nil},
+		{"let through before it opened", probe(answer("12:00:14", denied), answer("12:00:20", busy)), []string{"got 486 Busy Here at 12:00:20.000, before the executor opened Kamailio at 12:00:25"}},
+		{"open from the start", probe(answer("12:00:25", busy)), []string{"the first answer after the restart", "want 503"}},
+		{"open without a set", probe(answer("12:00:14", noRelay), answer("12:00:25.1", busy)), []string{"was 503 No Relay, want 503 Not Ready"}},
+		{"open without a set after a while", probe(answer("12:00:14", denied), answer("12:00:25.1", noRelay), answer("12:00:25.2", busy)), []string{"got 503 No Relay"}},
+		{"never open", probe(answer("12:00:14", denied)), []string{"no INVITE got through"}},
+		{"another failure", probe(answer("12:00:14", denied), answer("12:00:25", `"Status":500,"Reason":"x"}`)), []string{"got 500 x, want the callee's 486"}},
+		{"no answers", probe(), []string{"setup: probe.jsonl has 0 of"}},
+		{"an INVITE dropped", probe(answer("12:00:14", denied), answer("12:00:25.1", busy), dropped), []string{"the INVITE sent at 12:00:20.000 got no answer"}},
+		{"a line lost", probe(answer("12:00:14", denied), "", answer("12:00:25.1", busy)), []string{"setup: probe.jsonl has 2 of the INVITEs 5 to 7"}},
+		{"an earlier INVITE answered later", func(r *controlRun) {
+			probe(answer("12:00:14", denied), answer("12:00:25.1", busy))(r)
+			b := r.files["kamailio-restart/probe.jsonl"].([]byte)
+			r.files["kamailio-restart/probe.jsonl"] = append(b, `{"N":2,"At":"2026-12-17T12:00:14Z",`+denied...)
+		}, nil},
+		{"cut answers", probe(answer("12:00:14", denied), `{"Sent`), []string{"setup: probe.jsonl"}},
+		{"not restarted", func(r *controlRun) { r.files["kamailio-restart/controlterm-after.json"] = term("i1") }, []string{`setup: Kamailio's incarnation is "i1"`}},
+		{"no incarnation after", func(r *controlRun) { r.files["kamailio-restart/controlterm-after.json"] = term("") }, []string{`setup: Kamailio's incarnation is ""`}},
+		{"let through just before the Event", probe(answer("12:00:14", denied), answer("12:00:24.5", busy)), nil},
+		{"let through too long before the Event", probe(answer("12:00:14", denied), answer("12:00:24.4", busy)), []string{"before the executor opened Kamailio"}},
+		{"no Event", func(r *controlRun) { r.files["kamailio-restart/events.json"] = opened("i9", drainAt) }, []string{"no Event says"}},
+		{"media lost in the restart", func(r *controlRun) { r.change("kamailio-restart/call", func(c *placedCall) { c.gap = 11 }) }, []string{"ua-b does not hear ua-a throughout"}},
+		{"no call after", func(r *controlRun) { r.journals["kamailio-restart"] = offers("c1") }, []string{"no request of call c3"}},
+	})
+}
