@@ -77,7 +77,11 @@ if [[ -n ${STAGE:-} ]]; then
       .type == "PodScheduled" and .reason == "Unschedulable" and (.message | contains("cannot allocate all claims")))'
   }
   # The runner installed the chart and the relays before the driver, with
-  # the chart's values of the case's row.
+  # the chart's values of the case's row. labcap captures until the exit:
+  # the lab's bridge, with both hops of SIP, and on the workers both hops
+  # of NG and the media of every block, into OUT_DIR/capture. All of them
+  # listen within LABCAP_WAIT seconds, 120 unless set. Fd 3, the lab lock,
+  # is closed for labcap, so that the lock ends with the driver.
   drv_up() {
     trap drv_exit EXIT
     drv_start=$(date +%s)
@@ -86,6 +90,18 @@ if [[ -n ${STAGE:-} ]]; then
     guest_load worker-b rtpengine
     guest_load ua-1 'sipua|pjsua'
     guest_load ua-2 'sipua|pjsua'
+    kc get endpointownerships -o json >"$out/endpointownerships.json"
+    "$STAGE/bin/labcap" -state "$state" -out "$out" -relays "$out/endpointownerships.json" -ssh "$build/ssh" 2>"$out/labcap.stderr" 3>&- &
+    at_exit "labcap_stop $!"
+    try_await "${LABCAP_WAIT:-120}" test -e "$out/capture/ready" || fail "labcap did not listen in time"
+  }
+  # labcap_stop PID stops labcap, which then writes the captures' records,
+  # and keeps its exit status in labcap.exit.
+  labcap_stop() {
+    local rc=0
+    kill "$1"
+    wait "$1" || rc=$?
+    echo "$rc" >"$out/labcap.exit"
   }
 else
   DRAVOIP_DEMO_CLUSTER=${DRAVOIP_DEMO_CLUSTER:-dravoip-g1-g2-$(basename "$0" .sh)}

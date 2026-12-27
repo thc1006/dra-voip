@@ -118,7 +118,9 @@ ua_get() {
   mkdir -p "$1/c-caller"
   printf '%s\n' '{"id": "invite", "callID": "'"${FAKE_CALL-call-c}"'"}' '{"id": "bye"}' >"$1/c-caller/steps.jsonl"
 }
+sleep() { command sleep 0.1; }
 drv_up
+unset -f sleep
 `+script, "x04", out)
 	cmd.Dir = "../../../.."
 	cmd.Env = slices.Concat(os.Environ(), lab, []string{"FAKE_STEPS=0"}, env)
@@ -167,17 +169,16 @@ func TestX04Lab(t *testing.T) {
 }
 
 func TestX04Capture(t *testing.T) {
-	calls, out, ok := driver(t, `lab_capture; echo listening >>"$calls"`)
+	calls, out, ok := driver(t, `echo listening >>"$calls"`)
 	exit, _ := os.ReadFile(filepath.Join(out, "labcap.exit"))
-	want := []string{"labcap -state /", " -out " + out + "\n", "listening", "labcap stopped"}
+	want := []string{"labcap -state /", " -out " + out + " -relays " + out + "/endpointownerships.json -ssh /", "listening", "labcap stopped"}
 	if !ok || !labfake.InOrder(calls, want) || string(exit) != "1\n" {
-		t.Errorf("lab_capture: ok %t, labcap.exit %q, calls\n%s\nwant in order %q and exit 1", ok, exit, calls, want)
+		t.Errorf("drv_up: ok %t, labcap.exit %q, calls\n%s\nwant in order %q and exit 1", ok, exit, calls, want)
 	}
-	// The limit runs out once labcap can take the TERM.
-	calls, _, ok = driver(t, `try_await() { for _ in {1..1000}; do ! grep -q "^labcap -state" "$calls" || break; sleep 0.01; done; "${@:2}"; }
-lab_capture; echo listening >>"$calls"`, "FAKE_NO_READY=1")
+	// In 3 s labcap has long been able to take the TERM.
+	calls, _, ok = driver(t, `echo listening >>"$calls"`, "FAKE_NO_READY=1", "LABCAP_WAIT=3")
 	if ok || strings.Contains(calls, "listening") || !strings.Contains(calls, "labcap stopped") {
-		t.Errorf("lab_capture with no capture ready: ok %t, calls\n%s\nwant a failure and labcap stopped", ok, calls)
+		t.Errorf("drv_up with no capture ready: ok %t, calls\n%s\nwant a failure and labcap stopped", ok, calls)
 	}
 }
 
