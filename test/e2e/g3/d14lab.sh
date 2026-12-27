@@ -68,6 +68,8 @@ root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
 out=$(realpath -e "$1") stage=${STAGE:?}
 # shellcheck source=hack/lab/lib.sh
 . "$root/hack/lab/lib.sh"
+# shellcheck source=test/e2e/g3/watchlib.sh
+. "$root/test/e2e/g3/watchlib.sh"
 variant=${D14_VARIANT:-} settle=${D14_SETTLE:-20} wait=${D14_BACK:-300} point=
 ns=voip-ns1 release=/var/lib/dra-voip/d14-release
 faults="/var/lib/dra-voip/faults.json /var/lib/dra-voip/faults.json.tmp /var/lib/dra-voip/fault-hits.log"
@@ -151,7 +153,7 @@ tainted() {
   k get resourceslices -o json | jq -e --arg d "$1" 'any(.items[] | select(.spec.nodeName == "worker-a") | .spec.devices[]?;
     .name == $d and (.taints // []) != [])'
 }
-watcher=() snapshot=
+watcher=() watched=() snapshot=
 armed=
 # shellcheck disable=SC2329 # the trap calls it
 finish() {
@@ -193,14 +195,19 @@ controller_nodes() {
 # FILE. Not k: $! must be kubectl's own PID.
 watch() {
   kubectl --kubeconfig "$kc" get "$1" --field-selector "$3" --watch --output-watch-events -o json >"$out/$2" &
-  watcher+=("$!")
+  watcher+=("$!") watched+=("$*")
   wait_for 30 '[[ -s $out/'"$2"' ]]'
 }
-# unwatch ends the watches, and marks them whole if each still ran.
+# unwatch ends the watches, and marks them whole if each still ran and has
+# the last version.
 unwatch() {
-  local p
-  touch "$out/watch-whole"
-  for p in "${watcher[@]}"; do kill -0 "$p" 2>/dev/null || rm -f "$out/watch-whole"; done
+  local i kind file selector whole=1
+  for i in "${!watcher[@]}"; do
+    read -r kind file selector <<<"${watched[i]}"
+    [[ -n $whole ]] && kill -0 "${watcher[i]}" 2>/dev/null &&
+      watch_current "$out/$file" k get "$kind" --field-selector "$selector" -o json --request-timeout=10s || whole=
+  done
+  [[ -z $whole ]] || touch "$out/watch-whole"
   kill "${watcher[@]}" 2>/dev/null || true
   watcher=()
 }
