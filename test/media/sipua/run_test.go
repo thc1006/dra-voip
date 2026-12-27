@@ -867,8 +867,7 @@ func TestCancelReinvite(t *testing.T) {
 	p.answer(t, hold, "487 Request Terminated")
 	p.next(t, "ACK ", "2 ACK")
 	p.answer(t, p.next(t, "BYE ", "3 BYE"), "200 OK")
-	got := steps(t, p.out)
-	if err := p.wait(t); err != nil || len(got) < 2 || got[1].Result != "SIP/2.0 487 Request Terminated" || got[1].End.Sub(got[1].Start) < delay {
+	if err, got := p.wait(t), steps(t, p.out); err != nil || len(got) < 2 || got[1].Result != "SIP/2.0 487 Request Terminated" || got[1].End.Sub(got[1].Start) < delay {
 		t.Errorf("run = %v, steps %+v; want the hold met by the 487 after %v", err, got, delay)
 	}
 }
