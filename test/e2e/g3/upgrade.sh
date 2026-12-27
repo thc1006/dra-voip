@@ -86,18 +86,28 @@ during() {
 
 # scrape WHEN writes the metrics of each dra-voip-node and voip-controller
 # Pod, read through the API server's Pod proxy, to OUT_DIR/metrics-WHEN,
-# by app name and node; a Pod that does not answer leaves kubectl's error
-# in a .failed file.
+# by app name and node. A Pod that answers with an error or nothing, or a
+# failed list of the Pods, leaves a .failed file with kubectl's error, if
+# any.
 scrape() {
-  local pod app node port
+  local pods pod app node port file
   mkdir -p "$out/metrics-$1"
+  pods=$("${kubectl[@]}" get pods -n dra-voip-system -l 'app.kubernetes.io/name in (dra-voip-node,voip-controller)' \
+    -o jsonpath='{range .items[*]}{.metadata.name} {.metadata.labels.app\.kubernetes\.io/name} {.spec.nodeName}{"\n"}{end}' \
+    2>"$out/metrics-$1/pods.failed") || return 0
+  rm "$out/metrics-$1/pods.failed"
   while read -r pod app node; do
+    [[ -n $pod ]] || continue
     port=29400
     if [[ $app == voip-controller ]]; then port=9400; fi
-    "${kubectl[@]}" get --raw "/api/v1/namespaces/dra-voip-system/pods/$pod:$port/proxy/metrics" >"$out/metrics-$1/$app-$node.txt" 2>&1 ||
-      mv "$out/metrics-$1/$app-$node.txt" "$out/metrics-$1/$app-$node.failed"
-  done < <("${kubectl[@]}" get pods -n dra-voip-system -l 'app.kubernetes.io/name in (dra-voip-node,voip-controller)' \
-    -o jsonpath='{range .items[*]}{.metadata.name} {.metadata.labels.app\.kubernetes\.io/name} {.spec.nodeName}{"\n"}{end}')
+    file=$out/metrics-$1/$app-$node
+    if keep "$file.txt" "${kubectl[@]}" get --raw "/api/v1/namespaces/dra-voip-system/pods/$pod:$port/proxy/metrics" 2>"$file.failed" &&
+      [[ -s $file.txt ]]; then
+      rm "$file.failed"
+    else
+      rm -f "$file.txt" "$file.txt.tmp"
+    fi
+  done <<<"$pods"
 }
 
 # last_look writes the logs of dra-voip-node, before demo.sh deletes the
@@ -133,7 +143,7 @@ root=$tree head=$base built dra-voip-node voip-controller voip-relay
 for img in dra-voip-node voip-controller voip-relay; do
   images+=("$(jq -r .image "$tree/_output/images/$img.json")")
 done
-"$root/hack/kind/cluster.sh" load "$name" "${images[@]}" >"$out/digests-base.txt"
+keep "$out/digests-base.txt" "$root/hack/kind/cluster.sh" load "$name" "${images[@]}"
 head_digests=("${digests[@]}")
 mapfile -t digests <"$out/digests-base.txt"
 # The base runs HEAD's RTPengine image, which is pinned.
@@ -156,9 +166,9 @@ step "relay-2, aborted once"
 "$runtime" exec "$worker2" systemctl kill --signal STOP kubelet
 add_relay "$ns2" relay-2 "$worker2"
 wait_for 30 "relay-2 bound with its claim allocated" bound "$ns2" relay-2
-claim "$ns2" relay-2 >"$out/claim-relay-2.json"
-"$runtime" exec "$worker2" timeout 60 dravoip-prepare -unprepare -namespace "$ns2" -name "$(jq -r .metadata.name "$out/claim-relay-2.json")" \
-  -uid "$(jq -r .metadata.uid "$out/claim-relay-2.json")" >"$out/unprepare-relay-2.json"
+keep "$out/claim-relay-2.json" claim "$ns2" relay-2
+keep "$out/unprepare-relay-2.json" "$runtime" exec "$worker2" timeout 60 dravoip-prepare -unprepare -namespace "$ns2" -name "$(jq -r .metadata.name "$out/claim-relay-2.json")" \
+  -uid "$(jq -r .metadata.uid "$out/claim-relay-2.json")"
 "$runtime" exec "$worker2" systemctl kill --signal CONT kubelet
 wait_for 300 "Pod relay-2.2 from voip-controller" "${kubectl[@]}" get -n "$ns2" pod relay-2.2
 "${kubectl[@]}" wait -n "$ns2" --for=condition=Ready pod/relay-2.2 --timeout=300s || fail "relay-2.2 is not Ready"
@@ -179,6 +189,6 @@ during rollback rollback dra-voip 1 --wait --timeout 5m
 step "the second upgrade during a call"
 during upgrade-2 "${upgrade[@]}"
 
-"$helm" history dra-voip -o json --kubeconfig "$out/cluster/kubeconfig" --namespace dra-voip-system >"$out/history.json"
+keep "$out/history.json" "$helm" history dra-voip -o json --kubeconfig "$out/cluster/kubeconfig" --namespace dra-voip-system
 check_steps
 step "done"
