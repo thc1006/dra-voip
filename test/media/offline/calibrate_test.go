@@ -427,6 +427,68 @@ func portBlockG0b(t *testing.T) (runjson.Run, []Point, map[string][]capture.UDP)
 	return run, pcaps, udps
 }
 
+// leakG0b is portBlockG0b with a BYE, and with packet 2 a second late at
+// ua-b, which breaks the arrival rule.
+func leakG0b(t *testing.T) (runjson.Run, []Point, map[string][]capture.UDP) {
+	t.Helper()
+	run, pcaps, udps := portBlockG0b(t)
+	sip := udps["tap-cp"]
+	bye := capture.UDP{At: run.Injections[0].EMaxMain.Add(10 * time.Second), Src: sip[0].Src, Dst: sip[0].Dst,
+		Payload: bytes.Replace(g0bSIP("BYE sip:ua-b@10.77.0.22 SIP/2.0", "10.77.0.21:4000"), []byte("1 INVITE"), []byte("2 BYE"), 1)}
+	udps["tap-cp"] = append(sip, bye)
+	udps["tap-ua-2"][1].At = udps["tap-ua-2"][1].At.Add(time.Second)
+	return run, pcaps, udps
+}
+
+// viaRelay2 moves the call of udps from relay-1's address to relay-2's.
+func viaRelay2(udps map[string][]capture.UDP) {
+	one, two := netip.MustParseAddr("10.77.0.11"), netip.MustParseAddr("10.77.0.12")
+	move := func(a netip.AddrPort) netip.AddrPort {
+		if a.Addr() == one {
+			return netip.AddrPortFrom(two, a.Port())
+		}
+		return a
+	}
+	for _, us := range udps {
+		for i, u := range us {
+			us[i].Src, us[i].Dst = move(u.Src), move(u.Dst)
+			us[i].Payload = bytes.ReplaceAll(u.Payload, []byte(one.String()), []byte(two.String()))
+		}
+	}
+}
+
+// TestNegativeOtherRelay judges leakG0b's call through each relay. The
+// oracle has a d_dir for relay-1 alone, so only the arrival differs.
+func TestNegativeOtherRelay(t *testing.T) {
+	p, _, err := oracle.Load("../oracle/testdata/oracle-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for set, arrival := range map[int]judge.Result{1: judge.Fail, 2: judge.Void} {
+		run, pcaps, udps := leakG0b(t)
+		if set == 2 {
+			viaRelay2(udps)
+		}
+		in := g0bRunDir(t, run, pcaps, udps)
+		in.Topology.Sets["ua-a"] = set
+		in.Oracle, in.Item = p, baseline.Item{CaseID: "M20", Variant: "port-block", Declared: "negative"}
+		res, err := Analyze(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[judge.Kind]judge.Result{}
+		for _, j := range res.Seen.Judgments {
+			got[j.Kind] = j.Result
+		}
+		for k, want := range map[judge.Kind]judge.Result{judge.SDP: judge.Holds, judge.NegativeArrival: arrival,
+			judge.NegativeDelivery: judge.Fail, judge.SenderEvidence: judge.InjectionInvalid} {
+			if got[k] != want {
+				t.Errorf("through relay-%d: %s is %q, want %q", set, k, got[k], want)
+			}
+		}
+	}
+}
+
 // TestNoPick analyzes the call of portBlockG0b when its relay may not be
 // the topology's. What is read at the relay's tap or by its delay bound is
 // void, the sender's own packets are judged, and Calibrate leaves it out. It
@@ -436,12 +498,7 @@ func TestNoPick(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	run, pcaps, udps := portBlockG0b(t)
-	sip := udps["tap-cp"]
-	bye := capture.UDP{At: run.Injections[0].EMaxMain.Add(10 * time.Second), Src: sip[0].Src, Dst: sip[0].Dst,
-		Payload: bytes.Replace(g0bSIP("BYE sip:ua-b@10.77.0.22 SIP/2.0", "10.77.0.21:4000"), []byte("1 INVITE"), []byte("2 BYE"), 1)}
-	udps["tap-cp"] = append(sip, bye)
-	udps["tap-ua-2"][1].At = udps["tap-ua-2"][1].At.Add(time.Second) // breaks the arrival rule
+	run, pcaps, udps := leakG0b(t)
 	in := g0bRunDir(t, run, pcaps, udps)
 	in.Oracle, in.NoPick = p, []string{"ua-a"}
 	in.Item = baseline.Item{CaseID: "M20", Variant: "port-block", Query: true}
