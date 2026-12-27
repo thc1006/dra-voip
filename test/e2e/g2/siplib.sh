@@ -53,9 +53,10 @@ m09-restart)
   plan=(5:reinvite-1 13:query 14:refuse 15:restart 82:reinvite-2 85:query) chartargs=(--set kamailio.codecChange=true) bye=90
   ;;
 m13-refuse | m13-slow-refusal) kase=m13 script_a=m13-ua-a.json script_b=${SIPCASE_VARIANT}-ua-b.json ;;
-m19-refuse | ng15-untracked)
+m19-refuse | ng15-untracked | ng15-node | ng15-controller)
   kase=${SIPCASE_VARIANT%%-*} script_a=m13-ua-a.json script_b=m13-refuse-ua-b.json
   plan=(8:sockets-before 10:reinvite-1 15:sockets-after-1 20:reinvite-2 25:query 26:sockets-after-2)
+  case $SIPCASE_VARIANT in ng15-node | ng15-controller) plan=("2:restart-${SIPCASE_VARIANT#ng15-}" "${plan[@]}") ;; esac
   ;;
 ng13-refused) kase=ng13 script_a=ng13-refused-ua-a.json plan=(10:reinvite-1 20:reinvite-2) ;;
 ng14-cancel) kase=ng14 script_a=ng14-cancel-ua-a.json script_b=ng14-cancel-ua-b.json ;;
@@ -73,7 +74,7 @@ m14-crossing-cancel-first) kase=m14 script_d=m14-cross-ua-b.json ;;
 m14-crossing-200-first) kase=m14 script_d=m14-answer-ua-b.json ;;
 m14-reinvite-cancel) kase=m14 script_d=m14-reinvite-cancel-ua-b.json ;;
 *)
-  echo "${0##*/}: SIPCASE_VARIANT is m09-change, m09-refused, m09-restart, m13-refuse, m13-slow-refusal, m19-refuse, ng13-refused, ng14-cancel, ng15-untracked, m06-long, m06-hold, m08, m09 or m14- and a variant of M14" >&2
+  echo "${0##*/}: SIPCASE_VARIANT is m09-change, m09-refused, m09-restart, m13-refuse, m13-slow-refusal, m19-refuse, ng13-refused, ng14-cancel, ng15-untracked, ng15-node, ng15-controller, m06-long, m06-hold, m08, m09 or m14- and a variant of M14" >&2
   exit 2
   ;;
 esac
@@ -236,13 +237,13 @@ m06_second() {
 
 # drive_call COMMAND... reads the Call-ID, creates plan's triggers after t0,
 # which the driver sets, and the BYE's at bye, and queries through COMMAND or
-# restarts Kamailio when plan says so. For M19 and NG15 it also counts the
-# relay's sockets then. M13's scripts have its triggers, and M06's variants
-# share theirs. For M06's held call it places the second one and, after the
-# BYE, keeps Kamailio's Pod. For M08 it runs m08_calls and creates the
-# trigger of the BYE after that, at 125 s or later: the judge wants ua-a's
-# call to last two minutes. For M14 it does so with m14_call and at 45 s, as
-# that judge wants 40 s.
+# restarts Kamailio or, for NG15, a layer when plan says so. For M19 and NG15
+# it also counts the relay's sockets then. M13's scripts have its triggers,
+# and M06's variants share theirs. For M06's held call it places the second
+# one and, after the BYE, keeps Kamailio's Pod. For M08 it runs m08_calls and
+# creates the trigger of the BYE after that, at 125 s or later: the judge
+# wants ua-a's call to last two minutes. For M14 it does so with m14_call and
+# at 45 s, as that judge wants 40 s.
 drive_call() {
   local e t=${kase/#m06-*/m06}
   [[ $script_a != m13-* ]] || t=m13
@@ -262,6 +263,7 @@ drive_call() {
     query) at "${e%%:*}" query "$call" "$@" ;;
     restart) at "${e%%:*}" restart_kamailio ;;
     second) at "${e%%:*}" m06_second ;;
+    restart-*) at "${e%%:*}" restart_layer "${e#*:restart-}" ;;
     sockets-*) at "${e%%:*}" sockets "${e#*:sockets-}" ;;
     *) at "${e%%:*}" trigger "$t-${e#*:}" ;;
     esac

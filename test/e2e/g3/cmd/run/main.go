@@ -251,7 +251,11 @@ var cases = []g3.Case{
 		{Name: "cancel", Env: []string{"SIPCASE_VARIANT=ng14-cancel"}},
 	}},
 	{ID: "NG15", LabDriver: "test/e2e/g2/sipcaselab.sh", G2: true, Blocks: 2,
-		Variants: []g3.Variant{{Name: "untracked", Env: []string{"SIPCASE_VARIANT=ng15-untracked"}, Install: []string{"rollback", "untracked"}}}},
+		Variants: []g3.Variant{
+			{Name: "untracked", Env: []string{"SIPCASE_VARIANT=ng15-untracked"}, Install: []string{"rollback", "untracked"}},
+			{Name: "node", Env: []string{"SIPCASE_VARIANT=ng15-node"}, Install: []string{"rollback"}},
+			{Name: "controller", Env: []string{"SIPCASE_VARIANT=ng15-controller"}, Install: []string{"rollback"}},
+		}},
 	{ID: "PROXY", LabDriver: "test/e2e/g3/proxylab.sh", G2: true, BlocksOn: "worker-a", Variants: []g3.Variant{
 		{Name: "declared", Install: []string{"declare-proxy"}},
 		{Name: "undeclared"},

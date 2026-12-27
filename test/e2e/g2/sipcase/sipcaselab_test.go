@@ -45,6 +45,7 @@ case "$*" in
   *"get setauthorities -o json") echo '{"items": [{"spec": {"claimUID": "claim-relay-1", "candidate": true, "revision": 1}, "status": {"revision": 1, "readBack": "Matched", "incarnation": "2-b"}}]}' ;;
   *"get relayepochs -o json") echo '{"items": [{"spec": {"claimUID": "claim-relay-1", "epoch": "e1", "node": "worker-a", "block": "b1"}}]}' ;;
   *"kamcmd rtpengine.get_hash_total") if [ -e "$OUT/total-after.txt" ]; then echo 0; else echo 1; fi ;;
+  *"get pod -n dra-voip-system -l "*) echo '{"items": [{"metadata": {"name": "layer-1"}}]}' ;;
   *"get blockquarantines -o json") echo '{"items": []}' ;;
   *"get resourceslices -o json") echo '{"items": [{"spec": {"devices": [
     {"name": "b2", "attributes": {"relayBackendPort": {"int": 25212}}}, {"name": "b1", "attributes": {"relayBackendPort": {"int": 25111}}}]}}]}' ;;
@@ -308,6 +309,28 @@ func TestSipcaseLab(t *testing.T) {
 				t.Errorf("left %q", parts)
 			}
 		})
+	}
+}
+
+// ng15-node and ng15-controller restart their layer once, 2 s into the
+// call, and keep its Pod from before and after.
+func TestSipcaseLabRestart(t *testing.T) {
+	for variant, pods := range map[string]string{
+		"ng15-node":       "app.kubernetes.io/name=dra-voip-node --field-selector spec.nodeName=worker-a -o json\n",
+		"ng15-controller": "app.kubernetes.io/name=voip-controller -o json\n",
+	} {
+		out, calls, err := sipcaseLab(t, variant)
+		if want := []string{"sleep 2.000\n", pods, "delete pod -n dra-voip-system layer-1 --wait=false\n", "sleep 10.000\n", pods}; err != nil || !labfake.InOrder(calls, want) {
+			t.Errorf("%s: %v, calls\n%s\nwant in order %q", variant, err, calls, want)
+		}
+		if n := strings.Count(calls, "delete pod "); n != 1 {
+			t.Errorf("%s: %d deletes of a Pod, want 1", variant, n)
+		}
+		for f, want := range map[string]string{"before.json": "layer-1", "after.json": "layer-1", "deleted-at.txt": "1798156800.000000000\n"} {
+			if b, err := os.ReadFile(filepath.Join(out, "restart", f)); err != nil || !strings.Contains(string(b), want) {
+				t.Errorf("%s: restart/%s = %q, %v; want %q in it", variant, f, b, err, want)
+			}
+		}
 	}
 }
 

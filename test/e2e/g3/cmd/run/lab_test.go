@@ -2736,6 +2736,8 @@ func TestLabDryRunSIP(t *testing.T) {
 		{"NG14", "m13-refuse", "blocks=2"},
 		{"NG14", "ng14-cancel", "blocks=2"},
 		{"NG15", "ng15-untracked", "blocks=2 rollback untracked"},
+		{"NG15", "ng15-node", "blocks=2 rollback"},
+		{"NG15", "ng15-controller", "blocks=2 rollback"},
 	} {
 		_, name, _ := strings.Cut(tc.variant, "-")
 		name = cmp.Or(name, "run")
