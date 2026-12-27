@@ -66,7 +66,7 @@ func held(variant, call string, samples []sample, l gatefault.Late) g1.Observati
 }
 
 // released judges ng11-released: the drain did not end while Kamailio had
-// call as an early dialog or RTPengine still listed it, and RTPengine
+// call, ringing or answered, or RTPengine still listed it, and RTPengine
 // listed it to the gate after admission closed, so it did hold the drain.
 func released(call string, samples []sample, l gatefault.Late) g1.Observation {
 	var fails, voids []string
@@ -107,17 +107,17 @@ func released(call string, samples []sample, l gatefault.Late) g1.Observation {
 	if len(samples) == 0 || !samples[len(samples)-1].at.After(l.Drained) {
 		voids = append(voids, "dialogs.log has no sample after the drain ended")
 	}
-	was := false // call was an early dialog in the sample before
+	was := false // Kamailio had call in the sample before
 	for _, s := range samples {
-		early, at := slices.Contains(s.early, call), s.at.UTC().Format(time.TimeOnly)
-		if s.at.After(l.Drained) && early {
-			fails = append(fails, fmt.Sprintf("%s was still an early dialog at %s, after the drain ended", call, at))
+		has, at := slices.Contains(s.early, call) || slices.Contains(s.established, call), s.at.UTC().Format(time.TimeOnly)
+		if s.at.After(l.Drained) && has {
+			fails = append(fails, fmt.Sprintf("Kamailio still had %s at %s, after the drain ended", call, at))
 			break
 		}
 		if s.at.After(l.Drained) && was {
-			voids = append(voids, fmt.Sprintf("%s was no early dialog at %s, but was one in the sample before the drain ended", call, at))
+			voids = append(voids, fmt.Sprintf("Kamailio did not have %s at %s, but had it in the sample before the drain ended", call, at))
 		}
-		was = early
+		was = has
 	}
 	return g1.NewObservation("ng11-released", fails, voids)
 }
