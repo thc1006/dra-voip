@@ -1,7 +1,7 @@
 name: g2-path-check
 
-# The G2 path case of docs/cases/g2.md on kind, on a hosted runner, by
-# hand or from ci.yml. Its verdict is a check, not a counted lab result.
+# The G2 kind cases of docs/cases/g2.md, on a hosted runner, by hand or from
+# ci.yml. Their verdicts are checks, not counted lab results.
 # The artifact holds no capture, recording or kubeconfig.
 on:
   workflow_dispatch:
@@ -11,10 +11,19 @@ on:
         required: true
         type: string
         default: '20261216'
+      cases:
+        description: The scripts to run, without .sh and test/e2e/g2/
+        required: true
+        type: string
+        default: path
   workflow_call:
     inputs:
       seed:
         description: The seed of the blocks' ports and Kamailio sets, 1 to 999999999
+        required: true
+        type: string
+      cases:
+        description: The scripts to run, without .sh and test/e2e/g2/
         required: true
         type: string
 
@@ -27,16 +36,17 @@ defaults:
 jobs:
   path:
     runs-on: ubuntu-24.04
-    # The demo job's 35 minutes of images, and two runs of path.sh. As in
-    # the demo job, the build ends by minute 85.
-    timeout-minutes: 120
+    # The demo job's 35 minutes of images, path.sh, and the cases, 10 to 20
+    # minutes each. As in the demo job, the build ends by minute 85.
+    timeout-minutes: 200
     permissions:
       contents: read
     env:
       CONTAINER_RUNTIME: docker
       DEMO_SEED: ${{ inputs.seed }}
-      # The run's clusters are CLUSTER-warm and CLUSTER-run, and their
-      # directories are under RUNNER_TEMP/CLUSTER.
+      CASES: ${{ inputs.cases }}
+      # The run's clusters are CLUSTER-warm and CLUSTER-CASE, and their
+      # directories, warm and CASE, are in RUNNER_TEMP/CLUSTER.
       CLUSTER: dravoip-g1-p${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       # hack/kind/build-node-image.sh ends its tries by then.
@@ -44,8 +54,12 @@ jobs:
         run: echo "KIND_NODE_DEADLINE=$(($(date +%s) + 85 * 60))" >>"$GITHUB_ENV"
       # demo.sh refuses docker's containerd image store, but only after the
       # images are built.
-      - name: Check the seed and the image store
+      - name: Check the inputs and the image store
         run: |
+          if [[ ! $CASES =~ ^[a-z0-9/]+(\ [a-z0-9/]+)*$ ]]; then
+            echo "::error::cases $CASES are not names of scripts"
+            exit 1
+          fi
           if [[ ! $DEMO_SEED =~ ^[1-9][0-9]{0,8}$ ]]; then
             echo "::error::seed $DEMO_SEED is not a number from 1 to 999999999"
             exit 1
@@ -106,22 +120,29 @@ jobs:
             while IFS= read -r line; do printf '%(%s)T %s\n' -1 "$line"; done | tee "$dir/warm.log" || rc=$?
           echo "warm exit $rc after $SECONDS s" | tee -a "$dir/exits.txt"
           exit "$rc"
-      - name: Call through Kamailio and drain the relay
+      - name: Run the cases
         id: run
         if: steps.warm.outcome != 'skipped'
         run: |
           dir=$RUNNER_TEMP/$CLUSTER
-          rc=0
-          DRAVOIP_DEMO_CLUSTER=$CLUSTER-run test/e2e/g2/path.sh "$dir/run" |
-            while IFS= read -r line; do printf '%(%s)T %s\n' -1 "$line"; done | tee "$dir/run.log" || rc=$?
-          echo "run exit $rc after $SECONDS s" | tee -a "$dir/exits.txt"
-          exit "$rc"
-      # path.sh deletes its cluster, unless the job is cancelled first.
+          failed=0
+          for c in $CASES; do
+            echo "::group::$c"
+            n=${c##*/} rc=0 start=$SECONDS
+            DRAVOIP_DEMO_CLUSTER=$CLUSTER-$n "test/e2e/g2/$c.sh" "$dir/$n" |
+              while IFS= read -r line; do printf '%(%s)T %s\n' -1 "$line"; done | tee "$dir/$n.log" || rc=$?
+            echo "::endgroup::"
+            echo "$n exit $rc after $((SECONDS - start)) s" | tee -a "$dir/exits.txt"
+            ((rc == 0)) || failed=1
+          done
+          exit "$failed"
+      # A script deletes its cluster, unless the job is cancelled first.
       - name: Delete the clusters
         if: always() && steps.warm.outcome != 'skipped'
         run: |
           rc=0
-          for phase in warm run; do
+          for phase in warm $CASES; do
+            phase=${phase##*/}
             hack/kind/cluster.sh delete "$CLUSTER-$phase" "$RUNNER_TEMP/$CLUSTER/$phase/cluster" || rc=1
           done
           exit "$rc"
@@ -142,11 +163,12 @@ jobs:
               ref=$(sed -n "s/^  $image: //p" deployments/helm/dra-voip/values.yaml)
               echo "$ref $(docker image inspect --format '{{.Id}}' "$ref")"
             done
-            cat "$dir"/run/digests*.txt || true
+            cat "$dir"/*/digests*.txt || true
           } >"$rec/images.txt"
           {
             cat "$dir/exits.txt"
-            for phase in warm run; do
+            for phase in warm $CASES; do
+              phase=${phase##*/}
               sed -n "s/^\([0-9]*\) demo: /\1 $phase /p" "$dir/$phase.log" || true
             done
           } >"$rec/timings.txt"
@@ -157,7 +179,8 @@ jobs:
             echo
             echo '```'
             cat "$dir/exits.txt"
-            for phase in warm run; do
+            for phase in warm $CASES; do
+              phase=${phase##*/}
               [[ -d $dir/$phase ]] || continue
               cp "$dir/$phase/verdict.txt" "$rec/verdict-$phase.txt" || echo "$phase: no verdict"
               cat "$rec/verdict-$phase.txt" || true
@@ -189,12 +212,14 @@ jobs:
         run: |
           dir=$RUNNER_TEMP/$CLUSTER
           mkdir -p "$dir/evidence"
-          if [[ -d $dir/run ]]; then
-            (cd "$dir/run" && find . -path ./cluster -prune -o -type f \( -name '*.json' -o -name '*.log' -o -name '*.txt' \) \
+          for c in $CASES; do
+            c=${c##*/}
+            [[ -d $dir/$c ]] || continue
+            (cd "$dir" && find "$c" -path "$c/cluster" -prune -o -type f \( -name '*.json' -o -name '*.jsonl' -o -name '*.log' -o -name '*.txt' \) \
               -exec cp --parents {} "$dir/evidence" \;)
-          fi
+          done
           hack/verify-evidence-mask.sh "$dir/evidence"
-      - name: Upload the evidence of the failed run
+      - name: Upload the evidence of a failed run
         if: ${{ failure() && steps.mask.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

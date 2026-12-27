@@ -1668,8 +1668,9 @@ func step(t *testing.T, j job, name string) string {
 	return ""
 }
 
-// g2-path-check runs by hand or from ci.yml, refuses a seed before the long builds,
-// and deletes both of its clusters also after a failed or canceled run.
+// g2-path-check runs by hand or from another workflow, refuses a seed and cases
+// before the long builds, and deletes its clusters also after a failed or
+// canceled run.
 func TestG2PathCheck(t *testing.T) {
 	const name = "g2-path-check.yml"
 	b, err := os.ReadFile("../../.github/workflows/" + name)
@@ -1691,25 +1692,28 @@ func TestG2PathCheck(t *testing.T) {
 		t.Errorf("%s: permissions %v, want %v", name, j.Permissions, want)
 	}
 
-	check := step(t, j, "Check the seed and the image store")
+	check := step(t, j, "Check the inputs and the image store")
 	const classic, containerd = "[[Backing Filesystem extfs]]", "[[driver-type io.containerd.snapshotter.v1]]"
 	for _, tc := range []struct {
-		seed, store string
-		pass        bool
+		seed, cases, store string
+		pass               bool
 	}{
-		{"1", classic, true},
-		{"999999999", classic, true},
-		{"0", classic, false},
-		{"1000000000", classic, false},
-		{"7 ", classic, false},
-		{"7;true", classic, false},
-		{"20261216", containerd, false},
-		{"20261216", "", false}, // docker info fails
+		{"1", "path control", classic, true},
+		{"999999999", "m04/m04", classic, true},
+		{"0", "path", classic, false},
+		{"1000000000", "path", classic, false},
+		{"7 ", "path", classic, false},
+		{"7;true", "path", classic, false},
+		{"7", "", classic, false},
+		{"7", "path;true", classic, false},
+		{"7", "../path", classic, false},
+		{"20261216", "path", containerd, false},
+		{"20261216", "path", "", false}, // docker info fails
 	} {
 		cmd := exec.Command("bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", "docker() { [[ -n $STORE ]] && echo \"$STORE\"; }\n"+check)
-		cmd.Env = append(os.Environ(), "DEMO_SEED="+tc.seed, "STORE="+tc.store)
+		cmd.Env = append(os.Environ(), "DEMO_SEED="+tc.seed, "CASES="+tc.cases, "STORE="+tc.store)
 		if out, err := cmd.CombinedOutput(); (err == nil) != tc.pass {
-			t.Errorf("seed %q, store %q: check passed %v, want %v; output: %s", tc.seed, tc.store, err == nil, tc.pass, out)
+			t.Errorf("seed %q, cases %q, store %q: check passed %v, want %v; output: %s", tc.seed, tc.cases, tc.store, err == nil, tc.pass, out)
 		}
 	}
 
@@ -1728,7 +1732,7 @@ func TestG2PathCheck(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(dir, "hack/kind"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	// The first delete fails; the second must still run.
+	// The first delete fails; the others must still run.
 	fake := "#!/bin/bash\necho \"$*\" >>\"$LOG\"\n[[ $2 != *-warm ]]\n"
 	if err := os.WriteFile(filepath.Join(dir, "hack/kind/cluster.sh"), []byte(fake), 0o755); err != nil {
 		t.Fatal(err)
@@ -1736,21 +1740,22 @@ func TestG2PathCheck(t *testing.T) {
 	log := filepath.Join(dir, "log")
 	cmd := exec.Command("bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step(t, j, cleanup))
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "RUNNER_TEMP=/rt", "CLUSTER=dravoip-g1-p7-1", "LOG="+log)
+	cmd.Env = append(os.Environ(), "RUNNER_TEMP=/rt", "CLUSTER=dravoip-g1-p7-1", "CASES=path m04/m04", "LOG="+log)
 	if out, err := cmd.CombinedOutput(); err == nil {
 		t.Errorf("step %q passed after a failed delete; output: %s", cleanup, out)
 	}
 	got, _ := os.ReadFile(log)
-	want := "delete dravoip-g1-p7-1-warm /rt/dravoip-g1-p7-1/warm/cluster\ndelete dravoip-g1-p7-1-run /rt/dravoip-g1-p7-1/run/cluster\n"
+	want := "delete dravoip-g1-p7-1-warm /rt/dravoip-g1-p7-1/warm/cluster\ndelete dravoip-g1-p7-1-path /rt/dravoip-g1-p7-1/path/cluster\n" +
+		"delete dravoip-g1-p7-1-m04 /rt/dravoip-g1-p7-1/m04/cluster\n"
 	if string(got) != want {
 		t.Errorf("step %q ran:\n%s\nwant:\n%s", cleanup, got, want)
 	}
 }
 
-// The measured run decides the job: unlike the warm-up, its step fails
-// with path.sh, and records the exit first.
-func TestG2PathMeasuredRun(t *testing.T) {
-	const name = "Call through Kamailio and drain the relay"
+// The cases decide the job: unlike the warm-up, their step fails when a script
+// does, after it has run each and recorded its exit.
+func TestG2PathCases(t *testing.T) {
+	const name = "Run the cases"
 	j := load(t, "g2-path-check.yml").Jobs["path"]
 	for _, s := range j.Steps {
 		if s.Name == name && s.ContinueOnError {
@@ -1760,30 +1765,28 @@ func TestG2PathMeasuredRun(t *testing.T) {
 	run := step(t, j, name)
 	for _, rc := range []int{0, 3} {
 		dir := t.TempDir()
-		work := filepath.Join(dir, "rt/c")
-		if err := errors.Join(os.MkdirAll(work, 0o755), os.MkdirAll(filepath.Join(dir, "test/e2e/g2"), 0o755)); err != nil {
-			t.Fatal(err)
-		}
-		fake := "#!/bin/bash\necho 'demo: the call'\nexit $RC\n"
-		if err := os.WriteFile(filepath.Join(dir, "test/e2e/g2/path.sh"), []byte(fake), 0o755); err != nil {
+		work, scripts := filepath.Join(dir, "rt/c"), filepath.Join(dir, "test/e2e/g2")
+		fake := "#!/bin/bash\necho 'demo: the call'\n[[ $0 != */path.sh ]] || exit \"$RC\"\n"
+		if err := errors.Join(os.MkdirAll(work, 0o755), os.MkdirAll(filepath.Join(scripts, "m04"), 0o755),
+			os.WriteFile(filepath.Join(scripts, "path.sh"), []byte(fake), 0o755), os.WriteFile(filepath.Join(scripts, "m04/m04.sh"), []byte(fake), 0o755)); err != nil {
 			t.Fatal(err)
 		}
 		cmd := exec.Command("bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", run)
 		cmd.Dir = dir
-		cmd.Env = append(os.Environ(), "RUNNER_TEMP="+filepath.Join(dir, "rt"), "CLUSTER=c", "RC="+strconv.Itoa(rc))
+		cmd.Env = append(os.Environ(), "RUNNER_TEMP="+filepath.Join(dir, "rt"), "CLUSTER=c", "CASES=path m04/m04", "RC="+strconv.Itoa(rc))
 		out, _ := cmd.CombinedOutput()
-		if got := cmd.ProcessState.ExitCode(); got != rc {
+		if got := cmd.ProcessState.ExitCode(); (got == 0) != (rc == 0) {
 			t.Errorf("path.sh exit %d: step exit %d; output: %s", rc, got, out)
 		}
 		exits, _ := os.ReadFile(filepath.Join(work, "exits.txt"))
-		if want := fmt.Sprintf("run exit %d after ", rc); !strings.HasPrefix(string(exits), want) {
-			t.Errorf("path.sh exit %d: exits.txt %q, want it to start with %q", rc, exits, want)
+		if want := fmt.Sprintf(`^path exit %d after \d+ s\nm04 exit 0 after \d+ s\n$`, rc); !regexp.MustCompile(want).Match(exits) {
+			t.Errorf("path.sh exit %d: exits.txt %q, want %s", rc, exits, want)
 		}
 	}
 }
 
-// A failed measured run uploads the text files of its run directory, and
-// only when the evidence mask passes on exactly those files.
+// A failed job uploads the text files of its cases' directories, and only
+// when the evidence mask passes on exactly those files.
 func TestG2PathEvidence(t *testing.T) {
 	const name = "Check the evidence mask"
 	j := load(t, "g2-path-check.yml").Jobs["path"]
@@ -1793,15 +1796,16 @@ func TestG2PathEvidence(t *testing.T) {
 		}
 	}
 	checkMaskStep(t, step(t, j, name), map[string]string{
-		"rt/c/run/verdict.txt":                "path: FAIL\n",
-		"rt/c/run/setauthorities.json":        "{}\n",
-		"rt/c/run/summary/relay-relay-1.log":  "log\n",
-		"rt/c/run/ng.journal":                 "j\n",
-		"rt/c/run/cluster/kubeconfig":         "secret\n",
-		"rt/c/run/cluster/cluster.json":       "{}\n",
-		"rt/c/run/call/ua-a.wav":              "audio\n",
+		"rt/c/path/verdict.txt":               "path: FAIL\n",
+		"rt/c/path/setauthorities.json":       "{}\n",
+		"rt/c/path/summary/relay-relay-1.log": "log\n",
+		"rt/c/path/ng.journal":                "j\n",
+		"rt/c/path/cluster/kubeconfig":        "secret\n",
+		"rt/c/path/cluster/cluster.json":      "{}\n",
+		"rt/c/path/call/ua-a.wav":             "audio\n",
+		"rt/c/control/watch.jsonl":            "{}\n",
 		"rt/c/warm/summary/relay-relay-1.log": "warm\n",
-	}, "./setauthorities.json\n./summary/relay-relay-1.log\n./verdict.txt\n")
+	}, "./control/watch.jsonl\n./path/setauthorities.json\n./path/summary/relay-relay-1.log\n./path/verdict.txt\n")
 }
 
 // checkMaskStep runs a workflow's mask step on files and wants it to hand
@@ -1820,7 +1824,7 @@ func checkMaskStep(t *testing.T, run string, files map[string]string, want strin
 		log := filepath.Join(dir, "log")
 		cmd := exec.Command("bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", run)
 		cmd.Dir = dir
-		cmd.Env = append(os.Environ(), "RUNNER_TEMP="+filepath.Join(dir, "rt"), "CLUSTER=c", "LOG="+log, "MASK_RC="+strconv.Itoa(maskRC))
+		cmd.Env = append(os.Environ(), "RUNNER_TEMP="+filepath.Join(dir, "rt"), "CLUSTER=c", "CASES=path control m04/m04", "LOG="+log, "MASK_RC="+strconv.Itoa(maskRC))
 		out, _ := cmd.CombinedOutput()
 		if got := cmd.ProcessState.ExitCode(); got != maskRC {
 			t.Errorf("mask exit %d: step exit %d; output: %s", maskRC, got, out)
@@ -1941,19 +1945,19 @@ func TestG2PathRecord(t *testing.T) {
 	files := map[string]string{
 		"_output/kind-node/node-image.json":     `{"image": "node", "imageID": "n1"}`,
 		"deployments/helm/dra-voip/values.yaml": "images:\n  kamailio: k@sha256:1\n  postgres: p@sha256:2\n",
-		"rt/c/exits.txt":                        "warm exit 1 after 9 s\nrun exit 0 after 8 s\n",
-		"rt/c/run.log":                          "100 demo: the call\n101 ok\n",
-		"rt/c/run/verdict.txt":                  "path: PASS\n",
-		"rt/c/run/ng.journal":                   "j\n",
-		"rt/c/run/digests.txt":                  "localhost:5000/relay@sha256:3\n",
-		"rt/c/run/cluster/kubeconfig":           "secret\n",
-		"rt/c/run/call/ua-a.wav":                "audio\n",
+		"rt/c/exits.txt":                        "warm exit 1 after 9 s\npath exit 0 after 8 s\n",
+		"rt/c/path.log":                         "100 demo: the call\n101 ok\n",
+		"rt/c/path/verdict.txt":                 "path: PASS\n",
+		"rt/c/path/ng.journal":                  "j\n",
+		"rt/c/path/digests.txt":                 "localhost:5000/relay@sha256:3\n",
+		"rt/c/path/cluster/kubeconfig":          "secret\n",
+		"rt/c/path/call/ua-a.wav":               "audio\n",
 		"rt/c/warm/modules-before.txt":          "bridge\n",
 		"rt/c/warm/modules-after.txt":           "bridge\nnf_conntrack\n",
 		"rt/c/warm/modules-diff.txt":            "1a2\n> nf_conntrack\n",
-		"rt/c/run/modules-before.txt":           "bridge\nnf_conntrack\n",
-		"rt/c/run/modules-after.txt":            "bridge\nnf_conntrack\n",
-		"rt/c/run/modules-diff.txt":             "",
+		"rt/c/path/modules-before.txt":          "bridge\nnf_conntrack\n",
+		"rt/c/path/modules-after.txt":           "bridge\nnf_conntrack\n",
+		"rt/c/path/modules-diff.txt":            "",
 	}
 	for _, n := range []string{"pjsua", "rtpengine", "dra-voip-node", "voip-controller", "voip-relay", "voip-kamailio-executor"} {
 		files["_output/images/"+n+".json"] = `{"image": "` + n + `", "imageID": "i"}`
@@ -1967,7 +1971,7 @@ func TestG2PathRecord(t *testing.T) {
 	summary := filepath.Join(dir, "summary")
 	cmd := exec.Command("bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", "docker() { echo sha256:9; }\nuname() { echo 6.8.0-1-azure; }\n"+run)
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "RUNNER_TEMP="+filepath.Join(dir, "rt"), "CLUSTER=c", "GITHUB_STEP_SUMMARY="+summary,
+	cmd.Env = append(os.Environ(), "RUNNER_TEMP="+filepath.Join(dir, "rt"), "CLUSTER=c", "CASES=path", "GITHUB_STEP_SUMMARY="+summary,
 		"GITHUB_SHA=abc", "DEMO_SEED=7", "GITHUB_RUN_ID=9", "GITHUB_RUN_ATTEMPT=2")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("step failed: %v; output: %s", err, out)
@@ -1980,14 +1984,14 @@ func TestG2PathRecord(t *testing.T) {
 	for _, e := range entries {
 		got = append(got, e.Name())
 	}
-	want := []string{"images.txt", "modules-run-after.txt", "modules-run-before.txt", "modules-run-diff.txt",
-		"modules-warm-after.txt", "modules-warm-before.txt", "modules-warm-diff.txt", "run.txt", "timings.txt", "verdict-run.txt"}
+	want := []string{"images.txt", "modules-path-after.txt", "modules-path-before.txt", "modules-path-diff.txt",
+		"modules-warm-after.txt", "modules-warm-before.txt", "modules-warm-diff.txt", "run.txt", "timings.txt", "verdict-path.txt"}
 	if !slices.Equal(got, want) {
 		t.Errorf("record holds %q, want %q", got, want)
 	}
 	for name, want := range map[string]string{
 		"run.txt":                "commit abc seed 7 run 9 attempt 2\nkernel 6.8.0-1-azure\n",
-		"timings.txt":            "warm exit 1 after 9 s\nrun exit 0 after 8 s\n100 run the call\n",
+		"timings.txt":            "warm exit 1 after 9 s\npath exit 0 after 8 s\n100 path the call\n",
 		"modules-warm-diff.txt":  "1a2\n> nf_conntrack\n",
 		"modules-warm-after.txt": "bridge\nnf_conntrack\n",
 	} {
