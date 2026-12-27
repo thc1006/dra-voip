@@ -60,7 +60,8 @@ hold; its message names the item.
   A lab host VM whose CPU reports an invariant TSC, as one defined with
   `<cpu mode='host-passthrough' migratable='off'/>` can, needs `clocksource=kvm-clock` on
   its kernel command line: its kernel otherwise switches to `tsc`, and the build checks of
-  `labctl up` fail `clocksource/lab-host`. Give a lab host VM at least as many vCPUs as the
+  `labctl up` fail `clocksource/lab-host`. On a bare-metal lab host that check wants `tsc`;
+  the lab VMs use `kvm-clock` either way. Give a lab host VM at least as many vCPUs as the
   lab VMs have together: 16, and 4 more while worker-c runs. On a 12-thread
   machine, with 12 vCPUs in the lab host VM and the five lab VMs running, lab VMs stopped
   answering ssh three times in about 20 minutes. The cause is not known.

@@ -62,7 +62,7 @@ var checksNow = time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
 // record up has filled in by then.
 func (h *vmHost) builtLab() *lab.BuildRecord {
 	h.labVMs()
-	setHostRoot(h.t, "kvm-clock\n")
+	setHostRoot(h.t, "kvm-clock\n", vmFlags)
 	for _, v := range lab.G0b().VMs {
 		h.vmFail[v.Name+" "+timesyncdCmd] = &lab.ExitError{Code: 1}
 		h.vmFail[v.Name+" systemctl is-active systemd-timesyncd"] = &lab.ExitError{Code: 4}
@@ -129,10 +129,17 @@ func configzCmd(node string) string {
 	return "sudo -n kubectl --kubeconfig /etc/kubernetes/admin.conf --request-timeout=1m get --raw /api/v1/nodes/" + node + "/proxy/configz"
 }
 
-// setHostRoot gives the host clocksource and ip_forward.
-func setHostRoot(t *testing.T, clocksource string) {
+// The flags of a VM's CPU and of a bare-metal one.
+const (
+	vmFlags    = "fpu constant_tsc hypervisor"
+	metalFlags = "fpu constant_tsc"
+)
+
+// setHostRoot gives the host clocksource, CPU flags and ip_forward.
+func setHostRoot(t *testing.T, clocksource, flags string) {
 	old := hostRoot
-	hostRoot = fstest.MapFS{clocksourcePath[1:]: {Data: []byte(clocksource)}, "proc/sys/net/ipv4/ip_forward": {Data: []byte("1\n")}}
+	hostRoot = fstest.MapFS{clocksourcePath[1:]: {Data: []byte(clocksource)}, "proc/sys/net/ipv4/ip_forward": {Data: []byte("1\n")},
+		"proc/cpuinfo": {Data: []byte("processor\t: 0\nflags\t\t: " + flags + "\nbugs\t\t:\n")}}
 	t.Cleanup(func() { hostRoot = old })
 }
 
@@ -167,12 +174,23 @@ func TestChecksPass(t *testing.T) {
 	}
 }
 
+func TestChecksPassBareMetal(t *testing.T) {
+	h := newVMHost(t)
+	rec := h.builtLab()
+	setHostRoot(t, "tsc\n", metalFlags)
+	if err := Checks(t.Context(), h.checksEnv(), rec); err != nil {
+		t.Errorf("Checks: %v; failed %q", err, failed(rec.Checks))
+	}
+}
+
 func TestChecksFail(t *testing.T) {
 	for _, c := range []struct {
 		name, check string
 		mod         func(h *vmHost)
 	}{
-		{"host clocksource", "clocksource/lab-host", func(h *vmHost) { setHostRoot(h.t, "tsc\n") }},
+		{"VM host on tsc", "clocksource/lab-host", func(h *vmHost) { setHostRoot(h.t, "tsc\n", vmFlags) }},
+		{"bare-metal host on acpi_pm", "clocksource/lab-host", func(h *vmHost) { setHostRoot(h.t, "acpi_pm\n", metalFlags) }},
+		{"host without cpuinfo", "clocksource/lab-host", func(h *vmHost) { delete(hostRoot.(fstest.MapFS), "proc/cpuinfo") }},
 		{"VM clocksource", "clocksource/worker-a", func(h *vmHost) { h.vmFiles["worker-a "+clocksourcePath] = "hpet\n" }},
 		{"VM facts", "facts/ua-1", func(h *vmHost) { h.vmFail["ua-1 lsmod"] = &lab.ExitError{Code: 255} }},
 		{"no genid", "genid/ua-2", func(h *vmHost) {
@@ -387,6 +405,7 @@ func (h *vmHost) checkedLab(rec *lab.BuildRecord) Env {
 	e := h.checksEnv()
 	root, _ := newHostReads(h.t, h.fakeHost)
 	setFile(root, clocksourcePath[1:], "kvm-clock\n")
+	setFile(root, "proc/cpuinfo", "flags\t\t: "+vmFlags+"\n")
 	setFile(root, "sys/class/net/lab-mgmt/type", "1\n")
 	setFile(root, "sys/class/net/lab-media/type", "1\n")
 	for _, br := range []string{lab.MgmtBridge, lab.MediaBridge} {
