@@ -18,11 +18,14 @@ package sip
 
 import (
 	"bytes"
+	"errors"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/thc1006/dra-voip/test/media/judge"
 )
@@ -57,5 +60,19 @@ func TestQueried(t *testing.T) {
 		if got := strings.Join(fails, "; "); got != c.want || (c.reply != nil && len(q.Medias) != 2) {
 			t.Errorf("%s: got %q with %d medias, want %q with 2", c.name, got, len(q.Medias), c.want)
 		}
+	}
+}
+
+func TestAnswered(t *testing.T) {
+	dir := t.TempDir()
+	const lines = `{"at": "2026-12-19T04:00:12Z", "relay": "r", "callID": "c", "reply": "ZGU="}
+{"at": "2026-12-19T04:00:14Z", "relay": "r", "callID": "c", "error": "exit 1"}
+`
+	if err := errors.Join(os.Mkdir(filepath.Join(dir, "queries"), 0o755), os.WriteFile(filepath.Join(dir, "queries", "queries.jsonl"), []byte(lines), 0o644)); err != nil {
+		t.Fatal(err)
+	}
+	want := []Query{{Relay: "r", CallID: "c", Reply: []byte("de"), At: testTime.Add(12 * time.Second)}}
+	if got, err := answered(dir); err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("answered = %+v, %v; want %+v", got, err, want)
 	}
 }

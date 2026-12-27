@@ -20,16 +20,18 @@ import (
 	"fmt"
 	"net/netip"
 	"slices"
+	"time"
 
 	"github.com/thc1006/dra-voip/test/media/judge"
 	"github.com/thc1006/dra-voip/test/media/offline"
 )
 
 // A Query is a relay's reply to a query of call CallID, sent to its gate
-// at Relay.
+// at Relay at At.
 type Query struct {
 	Relay, CallID string
 	Reply         []byte
+	At            time.Time
 }
 
 // queried returns reply, the relay's reply to a query of a call, as the

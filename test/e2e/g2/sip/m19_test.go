@@ -169,7 +169,7 @@ func m19Run(t *testing.T) (Run, []Query, RelayLog) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return r, []Query{{relay.String(), c.ID, reply}}, RelayLog{Image: "localhost/dra-voip/rtpengine-26.3@sha256:e3", Log: m19Log(c.ID, "1", "1")}
+	return r, []Query{{Relay: relay.String(), CallID: c.ID, Reply: reply}}, RelayLog{Image: "localhost/dra-voip/rtpengine-26.3@sha256:e3", Log: m19Log(c.ID, "1", "1")}
 }
 
 func TestM19(t *testing.T) {
