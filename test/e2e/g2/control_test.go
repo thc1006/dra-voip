@@ -371,12 +371,12 @@ func TestKamailioRestart(t *testing.T) {
 	}
 	judgeRuns(t, KamailioRestart, passing, []controlCase{
 		{"passes", func(*controlRun) {}, nil},
-		{"let through before it opened", probe(answer("12:00:14", denied), answer("12:00:20", busy)), []string{"got 486 Busy Here at 12:00:20.000, before the executor opened Kamailio at 12:00:25"}},
-		{"open from the start", probe(answer("12:00:25", busy)), []string{"the first answer after the restart", "want 503"}},
+		{"let through before it opened", probe(answer("12:00:14", denied), answer("12:00:20", busy)), []string{"an INVITE got through at 12:00:20.000, before the executor opened Kamailio at 12:00:25"}},
+		{"open from the start", probe(answer("12:00:25", busy)), []string{"the first answer, at 12:00:25, was 486 Busy Here, want 503 Not Ready"}},
 		{"open without a set", probe(answer("12:00:14", noRelay), answer("12:00:25.1", busy)), []string{"was 503 No Relay, want 503 Not Ready"}},
 		{"open without a set after a while", probe(answer("12:00:14", denied), answer("12:00:25.1", noRelay), answer("12:00:25.2", busy)), []string{"got 503 No Relay"}},
 		{"never open", probe(answer("12:00:14", denied)), []string{"no INVITE got through"}},
-		{"another failure", probe(answer("12:00:14", denied), answer("12:00:25", `"Status":500,"Reason":"x"}`)), []string{"got 500 x, want the callee's 486"}},
+		{"another failure", probe(answer("12:00:14", denied), answer("12:00:25", `"Status":500,"Reason":"x"}`)), []string{"got 500 x at 12:00:25.000, want the callee's 486"}},
 		{"no answers", probe(), []string{"setup: probe.jsonl has 0 of"}},
 		{"an INVITE dropped", probe(answer("12:00:14", denied), answer("12:00:25.1", busy), dropped), []string{"the INVITE sent at 12:00:20.000 got no answer"}},
 		{"a line lost", probe(answer("12:00:14", denied), "", answer("12:00:25.1", busy)), []string{"setup: probe.jsonl has 2 of the INVITEs 5 to 7"}},
