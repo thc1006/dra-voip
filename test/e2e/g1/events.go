@@ -97,6 +97,9 @@ func (c *check) untilGap(record []events.Event, begun func(events.Event) bool) (
 	return record[:end], why == ""
 }
 
+// anyEvent is untilGap's begun for a record that starts with the case.
+func anyEvent(events.Event) bool { return true }
+
 // ofClaim reports, for untilGap, an event of one of the claims, the call
 // of a Prepare or an Unprepare included.
 func ofClaim(uids ...string) func(events.Event) bool {
