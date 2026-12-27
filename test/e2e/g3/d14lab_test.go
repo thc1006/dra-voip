@@ -40,7 +40,9 @@ import (
 // worker-b, or on FAKE_CONTROLLER_NODE. ssh fails the commands that match
 // FAKE_SSH_FAIL from match FAKE_SSH_FAIL_FROM on, 1 by default, and else
 // logs what it reads. It returns the output directory, the lab's calls and
-// the driver's error.
+// the driver's error. The record has a new writeID at each read, for
+// the first FAKE_WRITES reads when that is set, and the stage's g0run leaves
+// the record of a call between the snapshot and the revert.
 // FAKE_NOT_BACK keeps dra-voip-node from registering after the revert, and
 // FAKE_NOT_READY worker-a from being Ready then.
 func runD14Lab(t *testing.T, extra ...string) (string, string, error) {
@@ -58,8 +60,11 @@ func runD14Lab(t *testing.T, extra ...string) (string, string, error) {
   sleep 1 && kubectl slice-event >/dev/null
   echo '{"type": "ADDED", "object": {}}'
   [ -n "${FAKE_WATCH_ENDS:-}" ] || exec sleep 30 ;;
-*"get endpointownerships"*) echo '{"items": [{"spec": {"owners": [{"nodeName": "worker-a"}], "blocks": [{"name": "b1"}]}}]}' ;;
-*"get relayepochs"*) if [ -e ` + filepath.Join(fake, "relay") + ` ]; then echo '{"items": [{}]}'; else echo '{"items": []}'; fi ;;
+*"get endpointownerships"*)
+  [ "$(cat ` + filepath.Join(fake, "writes") + ` 2>/dev/null | wc -l)" -ge "${FAKE_WRITES:-99}" ] || echo >>` + filepath.Join(fake, "writes") + `
+  echo '{"items": [{"spec": {"owners": [{"nodeName": "worker-a"}], "blocks": [{"name": "b1"}]}, "status": {"writeID": "w'"$(cat ` + filepath.Join(fake, "writes") + ` 2>/dev/null | wc -l)"'"}}]}' ;;
+*"get setauthorities"*) echo '{"items": [{"spec": {"claimUID": "c1", "candidate": true, "revision": 1}, "status": {"revision": 1, "readBack": "Matched"}}]}' ;;
+*"get relayepochs"*) if [ -e ` + filepath.Join(fake, "relay") + ` ]; then echo '{"items": [{"spec": {"claimUID": "c1"}}]}'; else echo '{"items": []}'; fi ;;
 *"get blockquarantines"*) if [ "$boot" = 2 ] && second 2 bq; then echo '{"items": [{}]}'; else echo '{"items": []}'; fi ;;
 *"get node worker-a -o json")
   ready=True; [ "$boot${FAKE_NOT_READY:-}" != 21 ] || ready=False
@@ -70,9 +75,11 @@ func runD14Lab(t *testing.T, extra ...string) (string, string, error) {
 *"get pod -n dra-voip-system"*) echo pod/node-a ;;
 *"get pods -n dra-voip-system -l app.kubernetes.io/name=dra-voip-node"*) echo '{"items": [{"spec": {"nodeName": "worker-a"}}]}' ;;
 *"logs -n dra-voip-system"*) [ "$boot${FAKE_NOT_BACK:-}" != 21 ] || exit 0; echo "dravoip-event {\"kind\": \"register-result\", \"bootID\": \"boot-$boot\", \"data\": {}}" ;;
+*"create -f -") cat >/dev/null; touch ` + filepath.Join(fake, "relay") + ` ;;
 *"create -f"*) [ -z "${FAKE_CREATE_FAIL:-}" ] || exit 1; touch ` + filepath.Join(fake, "relay") + ` ;;
 *"pod relay-1 -o jsonpath"*) echo claim-1 ;;
-*"resourceclaim -o json claim-1"*) echo '{"status": {"allocation": {"devices": {"results": [{"device": "b1"}]}}}}' ;;
+*"get -n voip-ns1 pod relay-1 -o json") echo '{"status": {"conditions": [{"type": "Ready", "status": "True"}]}}' ;;
+*"resourceclaim -o json claim-1"*) echo '{"metadata": {"uid": "c1"}, "status": {"allocation": {"devices": {"results": [{"device": "b1"}]}}}}' ;;
 *"get resourceslices -o json"*)
   if second 2 slices; then t='[{"key": "k"}]'; else t='[]'; fi
   echo "{\"items\": [{\"spec\": {\"nodeName\": \"worker-a\", \"devices\": [{\"name\": \"b1\", \"taints\": $t}]}}]}" ;;
@@ -99,8 +106,12 @@ echo "labctl $*" >>` + calls + `
 [ "$1" = worker-revert ] && [ -n "${FAKE_REVERT_FAIL:-}" ] && exit 1
 [ "$1" = worker-snapshot ] && [ -n "${FAKE_SNAPSHOT_FAIL:-}" ] && exit 1
 [ "$1" = worker-snapshot-delete ] || echo $(($(cat ` + boot + ` 2>/dev/null || echo 0) + 1)) >` + boot + `
-echo '{"vm": "worker-a", "name": "d14", "op": "x"}'
-`})
+echo '{"vm": "worker-a", "name": "d14", "op": "'"${1#worker-}"'", "state": "running", "started": "1970-01-01T00:02:50Z", "ended": "1970-01-01T00:01:30Z"}'
+`, filepath.Join(state, "stage", "bin", "g0run"): `#!/bin/sh
+echo "g0run $*" >>` + calls + `
+while [ "$1" != -out ]; do shift; done
+mkdir -p "$2" && echo '` + m07Run(t, 100, 160) + `' >"$2/run.json"
+`, filepath.Join(state, "builds", "b1", "needs-revert"): `{"runID": "r1"}`})
 	out := t.TempDir()
 	// g3.sh leaves the batch of table inet dravoip there.
 	labfake.WriteFiles(t, map[string]string{filepath.Join(out, "nft-worker-a.batch"): "add table inet dravoip\n"})
@@ -163,6 +174,62 @@ func TestD14LabVariants(t *testing.T) {
 				t.Errorf("blockquarantines-after.json has %d items, %v; want the one the fake gives late", len(after.Items), err)
 			}
 		})
+	}
+}
+
+// memory-call starts relay-1 before the snapshot of the memory, reads the
+// record again after it, places the call once the record has another writeID,
+// and reverts once it has yet another. It arms no fault and closes no connection, and the
+// judge takes its setup.
+func TestD14LabCall(t *testing.T) {
+	t.Parallel()
+	out, calls, err := runD14Lab(t, "D14_VARIANT=memory-call")
+	if err != nil {
+		t.Fatalf("d14lab.sh: %v\ncalls:\n%s", err, calls)
+	}
+	want := []string{"create -f", "get setauthorities", "logs -n dra-voip-system", "labctl worker-snapshot -state", "-lock-fd 3 -memory\n",
+		// eo-copy.json's, eo-next.json's and g2_call's.
+		"get endpointownerships", "get endpointownerships", "get endpointownerships",
+		"g0run lab m01 -state ", " -lock-fd 3 -g2 " + out + " -g2-mark r1 -duration 20s\n", "get endpointownerships", "get -n voip-ns1 pod relay-1 -o json\n",
+		"kubectl slice-event\n", "labctl worker-revert", "ssh dravoip@10.78.0.11 sudo ss -Htnp dport = :443\n", "get blockquarantines", "sudo crictl ps -q", "logs -n dra-voip-system", "labctl worker-snapshot-delete"}
+	if !labfake.InOrder(calls, want) {
+		t.Errorf("d14lab.sh's calls are not %q in order:\n%s", want, calls)
+	}
+	for _, no := range []string{"faults.json", "d14-release", "ss -HK", "relay-2"} {
+		if strings.Contains(calls, no) {
+			t.Errorf("d14lab.sh memory-call ran %q:\n%s", no, calls)
+		}
+	}
+	obs, err := D14(out)
+	if err != nil || len(obs) != 6 {
+		t.Fatalf("D14() of d14lab.sh's run = %+v, %v; want 6 observations, nil", obs, err)
+	}
+	for _, o := range obs[:3] {
+		if o.Result != "holds" {
+			t.Errorf("%s = %s %q, want holds", o.Kind, o.Result, o.Reasons)
+		}
+	}
+}
+
+// Without a first change of the writeID in time, memory-call stops before
+// the call, and without a second before the revert, with the record as last
+// read.
+func TestD14LabCallNoWrite(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		writes, file, last string
+		call               bool
+	}{
+		{"2", "eo-next.json", "w2", false},
+		{"3", "eo-granted.json", "w3", true},
+	} {
+		out, calls, err := runD14Lab(t, "D14_VARIANT=memory-call", "FAKE_WRITES="+tc.writes, "D14_WRITE=1")
+		if err == nil || strings.Contains(calls, "g0run lab") != tc.call || strings.Contains(calls, "worker-revert") || !strings.Contains(calls, "labctl worker-snapshot-delete") {
+			t.Errorf("d14lab.sh with %s writes: error %v, calls\n%s\nwant an error, a call %v, no revert and the snapshot deleted", tc.writes, err, calls, tc.call)
+		}
+		if b, err := os.ReadFile(filepath.Join(out, tc.file)); err != nil || !strings.Contains(string(b), `"writeID": "`+tc.last+`"`) {
+			t.Errorf("%s with %s writes is %s, %v; want the record as last read", tc.file, tc.writes, b, err)
+		}
 	}
 }
 
