@@ -314,16 +314,18 @@ func TestAnalyzeReturnDropped(t *testing.T) {
 		tone        bool // ua-b's in ua-a's recording
 		silent      bool // ua-b's recording
 		on          int  // of ua-b's packets, how many the relay sends on
+		netem       time.Duration
 		there, back string
 	}{
-		{"one way", false, true, false, false, all, there, back},
-		{"RTP inside", true, true, false, false, all, there, "negative-arrival fail, negative-audio holds, path holds"},
-		{"RTP inside a cut capture", true, false, false, false, all, there, "negative-arrival fail, negative-audio holds, capture-completeness void, path holds"},
-		{"a cut capture", false, false, false, false, all, there, "negative-audio holds, capture-completeness void, path holds"},
-		{"ua-a hears ua-b", false, true, true, false, all, there, "negative-arrival holds, negative-audio fail, path holds"},
-		{"ua-b hears nothing", false, true, false, true, all, "pass fail, own-frequency holds, crosstalk holds", back},
-		{"the relay sends nothing on", false, true, false, false, 0, there, "negative-arrival holds, negative-audio holds, path fail"},
-		{"the relay stops midway", false, true, false, false, 150, there, "negative-arrival holds, negative-audio holds, path fail"},
+		{"one way", false, true, false, false, all, 0, there, back},
+		{"one way under netem", false, true, false, false, all, 220 * time.Millisecond, there, back},
+		{"RTP inside", true, true, false, false, all, 0, there, "negative-arrival fail, negative-audio holds, path holds"},
+		{"RTP inside a cut capture", true, false, false, false, all, 0, there, "negative-arrival fail, negative-audio holds, capture-completeness void, path holds"},
+		{"a cut capture", false, false, false, false, all, 0, there, "negative-audio holds, capture-completeness void, path holds"},
+		{"ua-a hears ua-b", false, true, true, false, all, 0, there, "negative-arrival holds, negative-audio fail, path holds"},
+		{"ua-b hears nothing", false, true, false, true, all, 0, "pass fail, own-frequency holds, crosstalk holds", back},
+		{"the relay sends nothing on", false, true, false, false, 0, 0, there, "negative-arrival holds, negative-audio holds, path fail"},
+		{"the relay stops midway", false, true, false, false, 150, 0, there, "negative-arrival holds, negative-audio holds, path fail"},
 	} {
 		in := openCall(t, p, "ua-a", "")
 		rec := func(ua string) string { return filepath.Join(in.Dir, ua, "out", "rec.wav") }
@@ -342,8 +344,9 @@ func TestAnalyzeReturnDropped(t *testing.T) {
 			t.Fatal(err)
 		}
 		insideNAT(t, &in, inner.IP, tc.leak, tc.whole)
-		answer(t, in, tc.on)
+		answer(t, in, tc.on, tc.netem)
 		in.Oracle, in.NAT, in.Topology = p, &n, g0a.WithUA(in.Topology, inner)
+		in.Netem = map[string]time.Duration{"ua-a": tc.netem}
 		in.Item = baseline.Item{CaseID: "N02", Variant: "return-dropped", Declared: "negative"}
 		res, err := Analyze(in)
 		if err != nil {
@@ -416,8 +419,8 @@ func insideNAT(t *testing.T, in *Input, inner netip.Addr, leak, whole bool) {
 }
 
 // answer has ua-b send as ua-a does in in's call, and the relay send the
-// first n packets of it on to ua-a's NAT.
-func answer(t *testing.T, in Input, n int) {
+// first n packets of it on to ua-a's NAT, where netem has them late.
+func answer(t *testing.T, in Input, n int, netem time.Duration) {
 	t.Helper()
 	var taps [2][]capture.UDP
 	for i, p := range in.Points[1:3] {
@@ -430,7 +433,7 @@ func answer(t *testing.T, in Input, n int) {
 		u.Src, u.Dst = netip.MustParseAddrPort("10.77.0.22:4000"), netip.MustParseAddrPort("10.77.0.11:20002")
 		taps[1] = append(taps[1], u)
 		if i < n {
-			u.At = u.At.Add(time.Millisecond)
+			u.At = u.At.Add(time.Millisecond + netem)
 			u.Src, u.Dst = netip.MustParseAddrPort("10.77.0.11:20000"), netip.MustParseAddrPort("10.77.0.21:4000")
 			taps[0] = append(taps[0], u)
 		}

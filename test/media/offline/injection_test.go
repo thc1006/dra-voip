@@ -393,7 +393,7 @@ func TestForwarded(t *testing.T) {
 			}
 		}
 		hs := health(func(h *runjson.CaptureHealth) { h.Drops.OK = !tc.cut })
-		j := forwarded(judge.Direction{CallID: "c1", From: "ua-b", To: "ua-a"}, c, l, hs, onePoint("bridge", udps), call)
+		j := forwarded(judge.Direction{CallID: "c1", From: "ua-b", To: "ua-a"}, c, l, hs, onePoint("bridge", udps), call, forwardGap)
 		if why := strings.Join(j.Reasons, "; "); j.Result != tc.want || !strings.Contains(why, tc.why) || tc.why == "" && why != "" {
 			t.Errorf("%s: %s %q, want %s %q", tc.name, j.Result, why, tc.want, tc.why)
 		}

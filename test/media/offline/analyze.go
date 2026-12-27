@@ -102,7 +102,7 @@ func Analyze(in Input) (Result, error) {
 			evs = append(evs, wholeNegative(in.Dir, c, never, l.Legs, r.CaptureHealth, sight, bc, spans[c.CallID], open[c.CallID])...)
 			// What only the NAT is to stop must have reached it.
 			if len(never) == 1 {
-				evs = append(evs, forwarded(never[0], c, l.Legs, r.CaptureHealth, sight, spans[c.CallID]))
+				evs = append(evs, forwarded(never[0], c, l.Legs, r.CaptureHealth, sight, spans[c.CallID], forwardGap+in.Netem[never[0].To]))
 			}
 		}
 	}
