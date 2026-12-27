@@ -58,6 +58,7 @@ func writeRun(t *testing.T) string {
 		"blockquarantines.json": []byte(`{"items": []}`),
 		"capture/bridge.pcap":   read("..", "..", "..", "media", "g0b", "testdata", "m01-20261212T125517Z-5ade", "capture", "bridge.pcap"),
 		"capture/bridge.stderr": []byte(tcpdumpStderr),
+		"capture/relay.pcap":    read("..", "..", "..", "media", "g0b", "testdata", "m01-20261212T125517Z-5ade", "capture", "tap-lm-worker-a.pcap"),
 		"queries/queries.jsonl": append([]byte(`{"refused": "no offer"}`+"\n"), append(reply, '\n')...),
 	}
 	for _, ua := range []string{"ua-a", "ua-b"} {
@@ -110,6 +111,9 @@ func TestReadRun(t *testing.T) {
 	if len(r.Bridge) == 0 || r.BridgeStats.Frames != 4089 || r.BridgeStderr != tcpdumpStderr {
 		t.Errorf("readRun() bridge %d datagrams, stats %+v, stderr %q", len(r.Bridge), r.BridgeStats, r.BridgeStderr)
 	}
+	if len(r.OnRelay) == 0 || len(r.OnRelay) == len(r.Bridge) {
+		t.Errorf("readRun() relay.pcap %d datagrams, bridge.pcap %d", len(r.OnRelay), len(r.Bridge))
+	}
 	if len(r.Epochs) != 1 || r.Topology.Kamailio.IP != topology.G0b().Kamailio.IP || r.Batch.Name != "g0b" {
 		t.Errorf("readRun() epochs %v, Kamailio %v, batch %s", r.Epochs, r.Topology.Kamailio, r.Batch.Name)
 	}
@@ -127,7 +131,7 @@ func TestReadRun(t *testing.T) {
 
 // TestReadRunUnread takes each file from a run, empties it and breaks it.
 func TestReadRunUnread(t *testing.T) {
-	names := []string{"topology.json", "relayepochs.json", "blockquarantines.json", "capture/bridge.pcap", "capture/bridge.stderr", "journals/relay-1.journal"}
+	names := []string{"topology.json", "relayepochs.json", "blockquarantines.json", "capture/bridge.pcap", "capture/bridge.stderr", "capture/relay.pcap", "journals/relay-1.journal"}
 	for _, ua := range []string{"ua-a", "ua-b"} {
 		for _, f := range []string{"exit-status", "sip.log", "recv.wav", "rtp-out.tsv", "rtp-in.tsv"} {
 			names = append(names, ua+"/out/"+f)
@@ -160,9 +164,10 @@ func TestReadRunUnread(t *testing.T) {
 			r, err := readRun(dir, approved, "g0b")
 			why, unread := r.Unread[name]
 			switch {
-			// These files may be empty, a relay may have no journal, and
-			// the judges read what sipua and tcpdump left.
-			case state == "empty" && tsv, state != "broken" && strings.HasSuffix(name, ".journal"), state == "broken" && statusOrStats:
+			// These files may be empty, a relay may have no journal and a
+			// run no relay.pcap, and the judges read what sipua and
+			// tcpdump left.
+			case state == "empty" && tsv, state != "broken" && (strings.HasSuffix(name, ".journal") || name == "capture/relay.pcap"), state == "broken" && statusOrStats:
 				if err != nil || len(r.Unread) > 0 {
 					t.Errorf("readRun() with %s %s: unread %q (%v), want none", name, state, r.Unread, err)
 				}

@@ -251,6 +251,9 @@ func TestMedia(t *testing.T) {
 		{"nothing relayed to ua-a", func(r *Run, c *call) {
 			r.Bridge = slices.DeleteFunc(r.Bridge, func(u capture.UDP) bool { return u.Dst == c.Legs.Caller.RTP })
 		}, "", "ua-b/relay-1/ua-a: the bridge capture shows no packet both sent to the relay and relayed", ""},
+		{"a broken relay.pcap", func(r *Run, _ *call) {
+			r.Unread = map[string]string{"capture/relay.pcap": "not a capture file"}
+		}, "", "", "capture/relay.pcap: not a capture file"},
 		{"no rtp-in.tsv of ua-b", func(r *Run, _ *call) {
 			r.B.In, r.Unread = nil, map[string]string{"ua-b/out/rtp-in.tsv": "missing"}
 		}, "", "ua-a/relay-1/ua-b: ua-b/out/rtp-in.tsv: missing", ""},

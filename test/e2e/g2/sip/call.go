@@ -288,6 +288,8 @@ func (r Run) media(c call, from, to time.Time) (fails, voids, notes []string) {
 	}
 	// The oracle's transit bounds were measured at one bridge capture too.
 	legs, _ := rtp.Group("bridge", slices.DeleteFunc(slices.Clone(r.Bridge), sentOutside))
+	// The relay's own capture gives only notes.
+	notes = r.unread("capture/relay.pcap")
 	onRelay, _ := rtp.Group("relay", slices.DeleteFunc(slices.Clone(r.OnRelay), sentOutside))
 	for _, d := range []struct {
 		s, h     UA
