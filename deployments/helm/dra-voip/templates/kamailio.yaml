@@ -181,6 +181,10 @@ spec:
           args:
             - -f
             - /cfg/g2.cfg
+            # MiB of private memory per process, which holds the parsed
+            # g2.cfg. The default is 8.
+            - -M
+            - "16"
             - -l
             - "udp:{{ .Values.kamailio.listen }}"
             {{- if .Values.kamailio.strictSource }}
