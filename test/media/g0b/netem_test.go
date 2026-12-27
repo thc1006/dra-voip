@@ -400,7 +400,7 @@ func TestNetemChecks(t *testing.T) {
 		{"not held", strings.Replace(cal, "true", "false", 1), reads(1250, 0), "the calibration did not hold"},
 		{"other UA", strings.Replace(cal, `"ua-b"`, `"ua-a"`, 1), reads(1250, 0), `netem delayed the media to ["ua-a"], but the run's injections cut the directions to ["ua-b"]`},
 		{"both UAs", strings.Replace(cal, `}]`, `},{"tap":"lm-ua-1","ua":"ua-a"}]`, 1), reads(1250, 0), `netem delayed the media to ["ua-a" "ua-b"]`},
-		{"no reads", cal, "[]", "lm-ua-2: no calibrated read"},
+		{"no reads", cal, "[]", "lm-ua-2: no calibrated read; no after-run read"},
 		{"no record", cal, "", "execution/netem: open ./lab/netem/tc-qdisc.json: no such file"},
 		{"two tries set aside", cal, reads(1410, 0), ""},
 		{"two tries set aside, one more", cal, reads(1411, 0), "netem sent 1161 datagrams after the calibration, dropped 0 and held 0, and the run's captures of the tap have 1160"},
