@@ -49,6 +49,8 @@ DRAVOIP_DEMO_CLUSTER=${DRAVOIP_DEMO_CLUSTER:-dravoip-g1-g2-sipcase}
 cgroupfs=/sys/fs/cgroup
 # shellcheck source=test/e2e/g2/lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+# shellcheck source=test/e2e/g2/capture.sh
+source "$(dirname "${BASH_SOURCE[0]}")/capture.sh"
 [[ ! -e $out/scripts ]] || fail "$out holds an earlier run"
 # shellcheck disable=SC2034 # siplib.sh reads them
 bin=$out/bin steps=$out/ua-a/out/steps.jsonl ng=$out/capture/ng.pcap.part
@@ -57,20 +59,6 @@ if [[ $runtime != podman ]]; then
 fi
 
 node_cat() { "$runtime" exec "$1" cat "$2"; }
-
-# capture NAME FILTER [PID] records the network's bridge as G0a does, from
-# the rootless network namespace, or with PID eth0 in the network
-# namespace of PID, in capture/NAME.pcap.part, with tcpdump's pid and
-# stderr beside it.
-capture() {
-  local netns=(--rootless-netns) enter=() dev=$bridge
-  if (($# == 3)); then netns=() enter=(nsenter -t "$3" -n) dev=eth0; fi
-  # shellcheck disable=SC2016 # expanded by sh
-  "$runtime" unshare "${netns[@]}" sh -c 'echo $$ >"$1"; shift; exec "$@"' _ "$out/capture/$1.pid" \
-    "${enter[@]}" tcpdump -i "$dev" --immediate-mode -B 16384 -s 0 -U -w - "$2" >"$out/capture/$1.pcap.part" 2>"$out/capture/$1.stderr" &
-  captures+=("$1 $!")
-  wait_for 10 "$1 capture" grep -q "listening on" "$out/capture/$1.stderr"
-}
 
 # sample writes the time, the host's CPU pressure (some avg10) and load1
 # every second.
@@ -139,30 +127,6 @@ stop_samplers() {
   samplers=()
 }
 
-# stop_captures sends each tcpdump that runs SIGINT itself, as sharedip.sh
-# does, and SIGKILL if it runs on for 10 s. One that exited with 0 leaves
-# capture/NAME.pcap; any other goes to failed.
-stop_captures() {
-  local f p pid rc
-  for p in "${captures[@]}"; do
-    read -r f p <<<"$p"
-    if kill -0 "$p" 2>/dev/null; then
-      pid=$(<"$out/capture/$f.pid")
-      kill -INT "$pid" || true
-      timeout 10 tail --pid="$p" -f /dev/null || kill -KILL "$pid" "$p" || true
-    fi
-    rc=0
-    wait "$p" || rc=$?
-    rm -f "$out/capture/$f.pid"
-    if ((rc == 0)); then
-      mv "$out/capture/$f.pcap.part" "$out/capture/$f.pcap"
-    else
-      failed+=("the $f capture's tcpdump exited with $rc")
-    fi
-  done
-  captures=()
-}
-
 # end_run is the EXIT trap from the captures on: finish reads the run's
 # status from $?.
 end_run() {
@@ -206,7 +170,7 @@ capture bridge "udp and (host $ua_a or host $ua_b or (host $cp_ip and ($gates)))
 capture ng "udp and host $cp_ip and ($gates)"
 # A relay Pod uses its node's network.
 node=$(jq -r .node "$out/relay.json")
-capture relay "udp and (host $ua_a or host $ua_b)" "$("$runtime" inspect --format '{{.State.Pid}}' "$node")"
+capture relay "udp and (host $ua_a or host $ua_b)" "$("$runtime" inspect --format '{{.State.Pid}}' "$node")" eth0
 node_cg=$cgroupfs$("$runtime" inspect --format '{{.State.CgroupPath}}' "$node")
 read -r relay_ns relay_pod <<<"${relays[0]}"
 ctr=$("${kubectl[@]}" get -n "$relay_ns" pod "$relay_pod" -o jsonpath='{.status.containerStatuses[?(@.name=="relay")].containerID}')

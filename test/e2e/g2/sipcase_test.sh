@@ -32,7 +32,7 @@ fail() {
 }
 
 mkdir -p "$T/root/test/e2e/g2" "$T/bin"
-cp "$here/sipcase.sh" "$here/siplib.sh" "$T/root/test/e2e/g2/"
+cp "$here/sipcase.sh" "$here/siplib.sh" "$here/capture.sh" "$T/root/test/e2e/g2/"
 cp -r "$root/test/media/sipua/testdata" "$T/scripts"
 mkdir -p "$T/root/test/media/sipua"
 ln -s "$T/scripts" "$T/root/test/media/sipua/testdata"
