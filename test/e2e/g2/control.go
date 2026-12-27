@@ -25,6 +25,8 @@ import (
 	"strconv"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
+
 	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
@@ -153,6 +155,52 @@ func EndCalls(dir string) error {
 		}
 		if got, err := GotAt(log, at, "BYE"); err != nil || got.Before(at) {
 			errs = append(errs, fmt.Errorf("%s got its BYE at %s, %v, want one after end-calls at %s", ua, got.Format(time.TimeOnly), err, at.Format(time.TimeOnly)))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// ForcedCall is the call of force-stop, up when its relay is stopped.
+var ForcedCall = g0a.Call{Caller: "ua-a", Callee: "ua-b", Duration: 60 * time.Second}
+
+// ForceStop judges force-stop: the relay that drained with its call up had
+// its block quarantined for ForcedStop before its container ended, and
+// until then each UA heard the other and none had ended the call.
+func ForceStop(dir string) error {
+	const name = "force-stop"
+	c, err := readCarrier(dir, name)
+	var pod corev1.Pod
+	var bqs v1alpha1.BlockQuarantineList
+	err = errors.Join(err, ReadJSON(dir, name+"/pod.json", &pod), ReadJSON(dir, "blockquarantines.json", &bqs))
+	if err != nil {
+		return fmt.Errorf("setup: %w", err)
+	}
+	if string(pod.UID) != c.epoch.Spec.PodUID {
+		return fmt.Errorf("setup: pod.json is of Pod UID %q, not the epoch's %q", pod.UID, c.epoch.Spec.PodUID)
+	}
+	call := filepath.Join(dir, name, "call")
+	caller, callee, _, err := c.carried(call, ForcedCall)
+	errs := []error{err, quarantinedFor("ForcedStop", c.epoch, bqs.Items)}
+	d, drains := wentTo(c.record, c.epoch, "Draining")
+	q, ok := wentTo(c.record, c.epoch, "Quarantined")
+	if !drains || !ok || q.Before(d) {
+		return errors.Join(append(errs, fmt.Errorf("block %s went to Draining at %s and to Quarantined at %s, want both in that order",
+			c.block.Name, d.Format(time.TimeOnly), q.Format(time.TimeOnly)))...)
+	}
+	// Kubernetes gives the end in whole seconds.
+	if t := relayStatus(pod).State.Terminated; t == nil {
+		errs = append(errs, fmt.Errorf("the relay container of %s did not end", pod.Name))
+	} else if t.FinishedAt.Time.Before(q.Truncate(time.Second)) {
+		errs = append(errs, fmt.Errorf("%s ended at %s, before its block was quarantined at %s", pod.Name, t.FinishedAt.UTC().Format(time.TimeOnly), q.Format(time.TimeOnly)))
+	}
+	if err := steadyUntil(call, topology.G0a(), ForcedCall, q); err != nil {
+		errs = append(errs, fmt.Errorf("setup: %w", err))
+	}
+	for ua, log := range map[string][]byte{ForcedCall.Caller: caller, ForcedCall.Callee: callee} {
+		for _, bye := range []func([]byte, time.Time, string) (time.Time, error){SentAt, GotAt} {
+			if at, err := bye(log, q, "BYE"); err == nil && at.Before(q) {
+				errs = append(errs, fmt.Errorf("setup: %s's call ended at %s, before the forced stop at %s", ua, at.Format(time.TimeOnly), q.Format(time.TimeOnly)))
+			}
 		}
 	}
 	return errors.Join(errs...)

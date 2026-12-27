@@ -27,6 +27,7 @@ import (
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/thc1006/dra-voip/internal/events"
@@ -248,5 +249,63 @@ func TestEndCalls(t *testing.T) {
 		{"quarantined", func(r *controlRun) {
 			r.record = append(r.record[:2], at(moved("b0", "Draining", "Quarantined"), 20*time.Second))
 		}, []string{"Quarantined"}},
+	})
+}
+
+func TestForceStop(t *testing.T) {
+	ended := func(at time.Time) corev1.Pod {
+		return corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "relay-3", UID: "p1"}, Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{
+			Name: "relay", State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{FinishedAt: metav1.NewTime(at)}}}}}}
+	}
+	passing := func() controlRun {
+		r := controlled("force-stop", ForcedCall, 60)
+		re := r.files["force-stop/relayepoch.json"].(v1alpha1.RelayEpoch)
+		re.Status.Node.EndReason, re.Spec.PodUID = "ForcedStop", "p1"
+		r.files["force-stop/relayepoch.json"] = re
+		r.files["blockquarantines.json"] = v1alpha1.BlockQuarantineList{Items: []v1alpha1.BlockQuarantine{{Spec: v1alpha1.BlockQuarantineSpec{Block: "b0", Node: "w1", Reason: "ForcedStop"}}}}
+		r.files["force-stop/pod.json"] = ended(drainAt.Add(3 * time.Second))
+		r.record = append(r.record[:2], at(moved("b0", "Draining", "Quarantined"), 2500*time.Millisecond))
+		r.change("force-stop/call", func(c *placedCall) {
+			c.caller, c.callee = request("TX", "BYE", "c1", "12:01:00"), request("RX", "BYE", "c1", "12:01:00")
+		})
+		return r
+	}
+	judgeRuns(t, ForceStop, passing, []controlCase{
+		{"passes", func(*controlRun) {}, nil},
+		{"ended in the second of the quarantine", func(r *controlRun) { r.files["force-stop/pod.json"] = ended(drainAt.Add(2 * time.Second)) }, nil},
+		{"ended before the quarantine", func(r *controlRun) { r.files["force-stop/pod.json"] = ended(drainAt.Add(time.Second)) }, []string{"ended at 12:00:11, before its block was quarantined at 12:00:12"}},
+		{"still running", func(r *controlRun) {
+			r.files["force-stop/pod.json"] = corev1.Pod{ObjectMeta: metav1.ObjectMeta{UID: "p1"}}
+		}, []string{"did not end"}},
+		{"another Pod", func(r *controlRun) { r.files["force-stop/pod.json"] = corev1.Pod{} }, []string{`setup: pod.json is of Pod UID ""`}},
+		{"no quarantine", func(r *controlRun) { r.files["blockquarantines.json"] = v1alpha1.BlockQuarantineList{} }, []string{"for ForcedStop"}},
+		{"quarantined for another reason", func(r *controlRun) {
+			r.files["blockquarantines.json"].(v1alpha1.BlockQuarantineList).Items[0].Spec.Reason = "UnplannedEnd"
+		}, []string{"for ForcedStop"}},
+		{"reused", func(r *controlRun) {
+			r.record = append(r.record[:2], at(moved("b0", "Draining", "Cleaning"), 2*time.Second))
+		}, []string{"want both in that order"}},
+		{"quarantined before the drain", func(r *controlRun) {
+			r.record = append(r.record[:1], at(moved("b0", "Serving", "Quarantined"), -time.Second), at(moved("b0", "Serving", "Draining"), 0))
+		}, []string{"want both in that order"}},
+		{"ended for another reason", func(r *controlRun) {
+			re := r.files["force-stop/relayepoch.json"].(v1alpha1.RelayEpoch)
+			re.Status.Node.EndReason = "PlannedEnd"
+			r.files["force-stop/relayepoch.json"] = re
+		}, []string{"want Ended for ForcedStop"}},
+		{"a log cut before the stop", func(r *controlRun) { r.change("force-stop/call", func(c *placedCall) { c.callee = "" }) },
+			[]string{"setup: ua-b does not hear ua-a until 12:00:12: pjsua.log ends at 12:00:01"}},
+		{"logs that end before the stop", func(r *controlRun) {
+			r.change("force-stop/call", func(c *placedCall) { c.caller, c.callee = "", "" })
+		}, []string{"setup: ua-a does not hear ua-b until 12:00:12: pjsua.log ends", "ua-b does not hear ua-a until 12:00:12: pjsua.log ends"}},
+		{"recordings that end before the stop", func(r *controlRun) { r.change("force-stop/call", func(c *placedCall) { c.seconds = 3 }) },
+			[]string{"setup: ua-a does not hear ua-b until 12:00:12: the recording ends at 12:00:03", "ua-b does not hear"}},
+		{"no recording", func(r *controlRun) { r.files["force-stop/call/ua-b/out/rec.wav"] = []byte{} }, []string{"setup: ua-b does not hear ua-a"}},
+		{"silence before the stop", func(r *controlRun) { r.change("force-stop/call", func(c *placedCall) { c.gap = 9 }) },
+			[]string{"setup: ua-b does not hear ua-a until 12:00:12: second 9"}},
+		{"silence after the stop", func(r *controlRun) { r.change("force-stop/call", func(c *placedCall) { c.gap = 14 }) }, nil},
+		{"call over before", func(r *controlRun) {
+			r.change("force-stop/call", func(c *placedCall) { c.callee = request("RX", "BYE", "c1", "12:00:11") })
+		}, []string{"setup: ua-b's call ended at 12:00:11"}},
 	})
 }
