@@ -201,7 +201,7 @@ lab_state() {
   mkdir -p "$d"
   (umask 077 && mkdir -p "$h")
   date -u +%FT%T.%NZ >"$d/at.txt"
-  jq -r .commit "$build/build.json" >"$d/lab-commit.txt"
+  jq -er .commit "$build/build.json" >"$d/lab-commit.txt"
   host_platform "$d"
   sudo -n nft -s list table bridge dravoip_lab >"$d/nft-ruleset.txt"
   sudo -n nft -j list ruleset bridge >"$d/bridge-ruleset.json"
