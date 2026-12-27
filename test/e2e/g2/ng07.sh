@@ -20,7 +20,7 @@
 # relay-1's first process, voip-relay, is killed, and relay-1 fails. Then
 # kubelet restarts and crictl is asked to start the exited container;
 # 60 s later voip-controller's Pod is deleted, and once a new one raised
-# the ControlTerm's term, the Failed relay-1 too, watched for 120 s.
+# the ControlTerm's term, or after 300 s, relay-1 too, watched for 120 s.
 # OUT_DIR gets what NG07 in test/e2e/g2 reads.
 
 set -o errexit -o nounset -o pipefail
@@ -69,19 +69,19 @@ await 60 "a sample of relay-1's rtpengine" grep -q ' rtpengine$' "$out/samples-r
 
 step "the crash of relay-1's voip-relay"
 kill_listed "$node" procs-before.txt voip-relay crash.json
-await 300 "Failed relay-1" failed
+try_await 300 failed || step "relay-1 was not Failed within 300 s"
 
 step "kubelet restarted and the container started again"
 invocation
 node_sh "$node" "systemctl restart kubelet"
 invocation
-id=$(jq -r '.status.containerStatuses[] | select(.name == "relay") | .containerID | sub("^.*://"; "")' "$out/relay-1-failed.json")
+id=$(jq -r '.status.containerStatuses[]? | select(.name == "relay") | .containerID // "" | sub("^.*://"; "")' "$out/relay-1-failed.json")
 node_sh "$node" "crictl start $id 2>&1; echo rc \$?" >"$out/crictl-start.txt"
 sleep 60
 
 step "voip-controller replaced and relay-1 deleted"
 kc delete pod "${ctl[@]}" --wait=false >/dev/null
-await 300 "a new voip-controller with a higher term" replaced
+try_await 300 replaced || step "no new voip-controller with a higher term within 300 s"
 kc get pod "${ctl[@]}" -o json >"$out/controller-after.json"
 kc get controlterm kamailio-0 -o json >"$out/controlterm-after.json"
 # relay-1 as it was last; only the Pod of the crash is deleted, by its UID.

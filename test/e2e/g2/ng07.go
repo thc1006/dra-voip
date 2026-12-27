@@ -71,8 +71,9 @@ type Crash struct {
 
 // CrashSetup judges ng07-precondition: relay-1 was Ready, the kill hit
 // its live voip-relay, relay-1 was Failed after it, kubelet came back as
-// a new invocation, crictl's answer was kept, a new voip-controller Pod
-// raised the term, and both watches ran to the end. It only voids.
+// a new invocation, crictl's answer was kept, and a new voip-controller Pod
+// ran. It only voids, and not for a relay container that restarted or a new
+// relay-1 instead, which NotRecreated fails.
 func CrashSetup(c Crash) g1.Observation {
 	var voids []string
 	if !podReady(c.Before) {
@@ -81,7 +82,7 @@ func CrashSetup(c Crash) g1.Observation {
 	if !c.Alive || c.Killed.Comm != "voip-relay" {
 		voids = append(voids, fmt.Sprintf("the kill did not hit a live voip-relay: alive %v, %q", c.Alive, c.Killed.Comm))
 	}
-	if c.Failed.Status.Phase != corev1.PodFailed {
+	if c.Failed.UID == c.Before.UID && c.Failed.Status.Phase != corev1.PodFailed && relayStatus(c.Failed).RestartCount == 0 {
 		voids = append(voids, fmt.Sprintf("relay-1 was %s after the crash, not Failed", c.Failed.Status.Phase))
 	}
 	if c.Kubelet[0] == "" || c.Kubelet[0] == c.Kubelet[1] {
@@ -90,14 +91,20 @@ func CrashSetup(c Crash) g1.Observation {
 	if c.CrictlStart == "" {
 		voids = append(voids, "no answer of crictl start was kept")
 	}
-	if c.Controllers[0].UID == c.Controllers[1].UID || c.Terms[1] <= c.Terms[0] {
+	if c.Controllers[0].UID == c.Controllers[1].UID || c.Terms[1] <= c.Terms[0] && !c.controllerRan() {
 		voids = append(voids, fmt.Sprintf("voip-controller went from Pod %s to %s and the term from %d to %d",
 			c.Controllers[0].UID, c.Controllers[1].UID, c.Terms[0], c.Terms[1]))
 	}
-	if !c.PodsWhole || !c.SlicesWhole {
-		voids = append(voids, fmt.Sprintf("a watch broke before the end: Pods %v, slices %v", c.PodsWhole, c.SlicesWhole))
-	}
 	return g1.NewObservation("ng07-precondition", nil, voids)
+}
+
+// controllerRan reports whether voip-controller's last Pod is a new one whose
+// container restarted, or had run for a minute when the driver read it, 120 s
+// before the window's end.
+func (c Crash) controllerRan() bool {
+	return c.Controllers[0].UID != c.Controllers[1].UID && slices.ContainsFunc(c.Controllers[1].Status.ContainerStatuses, func(s corev1.ContainerStatus) bool {
+		return s.RestartCount > 0 || s.State.Running != nil && c.WindowEnd.Sub(s.State.Running.StartedAt.Time) >= 3*time.Minute
+	})
 }
 
 // StaysQuarantined judges ng07-stays-quarantined: from Mark on, the block
@@ -147,18 +154,25 @@ func StaysQuarantined(c Crash) g1.Observation {
 }
 
 // NotRecreated judges ng07-not-recreated: no Pod was added to voip-ns1
-// after the crash, relay-1 was still its old Pod at the end, whose relay
-// container never restarted, and the ledger still holds relay-1 with its
-// old Pod's UID.
+// after the crash, relay-1 was still its old Pod then and at the end,
+// whose relay container never restarted, the ledger still holds relay-1
+// with its old Pod's UID, and a new voip-controller that ran raised the
+// term. A Pod watch that broke voids it.
 func NotRecreated(c Crash) g1.Observation {
-	var fails []string
+	var fails, voids []string
+	if !c.PodsWhole {
+		voids = append(voids, "the watch of voip-ns1's Pods broke before the end")
+	}
+	if c.Terms[1] <= c.Terms[0] && c.controllerRan() {
+		fails = append(fails, fmt.Sprintf("the new voip-controller Pod %s did not raise the term from %d", c.Controllers[1].UID, c.Terms[0]))
+	}
 	for _, p := range c.Added {
 		fails = append(fails, fmt.Sprintf("Pod %s (%s) was added to voip-ns1 after the crash", p.Name, p.UID))
 	}
-	if c.Last.UID != c.Before.UID {
-		fails = append(fails, fmt.Sprintf("relay-1 was Pod %s at the end, not its old Pod %s", c.Last.UID, c.Before.UID))
-	}
 	for _, p := range []corev1.Pod{c.Failed, c.Last} {
+		if p.UID != c.Before.UID {
+			fails = append(fails, fmt.Sprintf("relay-1 was Pod %s after the crash, not its old Pod %s", p.UID, c.Before.UID))
+		}
 		if n := relayStatus(p).RestartCount; n != 0 {
 			fails = append(fails, fmt.Sprintf("relay-1's relay container restarted %d times", n))
 		}
@@ -166,7 +180,7 @@ func NotRecreated(c Crash) g1.Observation {
 	if got := c.Ledger.Data["relay-1"]; got != string(c.Before.UID) {
 		fails = append(fails, fmt.Sprintf("the ledger holds relay-1 as %q, not its old Pod %s", got, c.Before.UID))
 	}
-	return g1.NewObservation("ng07-not-recreated", fails, nil)
+	return g1.NewObservation("ng07-not-recreated", fails, voids)
 }
 
 // NG07 judges the run of NG07 in dir, which test/e2e/g2/ng07.sh drives.
