@@ -206,9 +206,9 @@ func TestCasesAsDocumented(t *testing.T) {
 					t.Errorf("D03 %s has %q, want %q", v.Name, v.Env, w)
 				}
 				delete(want, v.Name)
-			case "X03":
-				if w := "X03_VARIANT=" + v.Name; !slices.Equal(v.Env, []string{w}) {
-					t.Errorf("X03 %s has %q, want %q", v.Name, v.Env, w)
+			case "M07", "X03":
+				if w := c.ID + "_VARIANT=" + v.Name; !slices.Equal(v.Env, []string{w}) {
+					t.Errorf("%s %s has %q, want %q", c.ID, v.Name, v.Env, w)
 				}
 			}
 		}
