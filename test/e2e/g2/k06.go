@@ -76,7 +76,7 @@ type SecondStart struct {
 func SecondStartAs(kind string, setup Setup, s SecondStart) g1.Observation {
 	var fails, voids []string
 	uid := string(s.Claim.UID)
-	after, whole := sinceMark(s)
+	after, whole := g1.Since(s.Record, s.Mark)
 	if !whole {
 		voids = append(voids, fmt.Sprintf("dra-voip-node's record has a gap or is not the one of event %d", s.Mark.Seq))
 	}
@@ -101,12 +101,8 @@ func SecondStartAs(kind string, setup Setup, s SecondStart) g1.Observation {
 	if s.SampledUntil.Before(s.WindowEnd) {
 		voids = append(voids, fmt.Sprintf("the samples end at %s, before the window ends at %s", s.SampledUntil, s.WindowEnd))
 	}
-	var last int64
-	for _, e := range s.Record {
-		last = max(last, e.Realtime)
-	}
 	// dra-voip-node records an event each round of 5 s; two may be missing.
-	if end := time.Unix(0, last); end.Before(s.WindowEnd.Add(-10 * time.Second)) {
+	if end := lastEvent(s.Record); end.Before(s.WindowEnd.Add(-10 * time.Second)) {
 		voids = append(voids, fmt.Sprintf("dra-voip-node's record ends at %s, before the window ends at %s", end, s.WindowEnd))
 	}
 	return g1.NewObservation(kind, fails, voids)
@@ -153,16 +149,6 @@ func noUnplannedEnd(setup Setup, s SecondStart) string {
 		return fmt.Sprintf("the run watched only %s", setup.Window)
 	}
 	return ""
-}
-
-// sinceMark returns the events of s's record after its mark, and whether
-// the record is whole. If not, the events' times tell which are later.
-func sinceMark(s SecondStart) ([]events.Event, bool) {
-	after, whole := g1.Since(s.Record, s.Mark)
-	if !whole && s.Mark.Realtime > 0 {
-		after = slices.DeleteFunc(slices.Clone(s.Record), func(e events.Event) bool { return e.Realtime <= s.Mark.Realtime })
-	}
-	return after, whole
 }
 
 // answers judges what AuthorizeStart answered the second start in after.
