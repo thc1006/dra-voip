@@ -125,6 +125,30 @@ func TestM13SIP(t *testing.T) {
 		{"no BYE", func(a, b []SIPLine) ([]SIPLine, []SIPLine) {
 			return a[:at(a, "BYE", 4)], b
 		}, ""}, // cut voids it
+		{"only the answer to the BYE in both logs", func(a, b []SIPLine) ([]SIPLine, []SIPLine) {
+			i, j := at(a, "BYE", 4), at(b, "BYE", 4)
+			return slices.Delete(a, i, i+1), slices.Delete(b, j, j+1)
+		}, ""}, // cut voids it
+		{"only an early answer to the BYE", func(a, b []SIPLine) ([]SIPLine, []SIPLine) {
+			i := at(a, "BYE", 4)
+			a[i+1].At = t0.Add(29 * time.Second)
+			return slices.Delete(a, i, i+1), b
+		}, "ua-a: the answer to the BYE at 04:00:29 came before 04:00:30"},
+		{"only ua-a's answer to a BYE", func(a, b []SIPLine) ([]SIPLine, []SIPLine) {
+			i := at(a, "BYE", 4)
+			a[i+1].Sent = true
+			return slices.Delete(a, i, i+1), b
+		}, `ua-a: "SIP/2.0 200 OK" (4 BYE) came first`},
+		{"only a 408 to the BYE", func(a, b []SIPLine) ([]SIPLine, []SIPLine) {
+			i := at(a, "BYE", 4)
+			a[i+1].Start, a[i+1].Status = "SIP/2.0 408 Request Timeout", 408
+			return slices.Delete(a, i, i+1), b
+		}, `ua-a: "SIP/2.0 408 Request Timeout" (4 BYE) came first`},
+		{"only a 481 to the BYE", func(a, b []SIPLine) ([]SIPLine, []SIPLine) {
+			i := at(a, "BYE", 4)
+			a[i+1].Start, a[i+1].Status = "SIP/2.0 481 Call/Transaction Does Not Exist", 481
+			return slices.Delete(a, i, i+1), b
+		}, `ua-a: "SIP/2.0 481 Call/Transaction Does Not Exist" (4 BYE) came first`},
 	} {
 		ca, cb := c.edit(slices.Clone(a), slices.Clone(b))
 		fails, lacksA, lacksB := m13SIP(ca, cb, t0, reinvites(ca, first), time.Millisecond)
@@ -453,6 +477,11 @@ func TestM13(t *testing.T) {
 			t.Errorf("%s: M13 %s, want %s: %q", u.name, resultsOf(obs), u.want, obs)
 		}
 	}
+	for _, ua := range []string{"ua-a", "ua-b"} {
+		if obs, _ := M13(byeLost(r, ua), query); obs[0].Result != "void" || !strings.Contains(fmt.Sprint(obs[0].Reasons), ua+"'s sip.log has no BYE") {
+			t.Errorf("%s's sip.log without its BYE: m13-sip %s %q, want it void for that", ua, obs[0].Result, obs[0].Reasons)
+		}
+	}
 	failed := r
 	failed.B.Exit = "1"
 	if obs, _ := M13(failed, query); obs[0].Result != "void" {
@@ -462,6 +491,16 @@ func TestM13(t *testing.T) {
 	if obs, _ := M13(r, query); !strings.Contains(fmt.Sprint(obs[0].Reasons), "requirement/m13-sip: ua-a's sip.log has no final response to its first INVITE") {
 		t.Errorf("no 200 at ua-a: m13-sip %s %q, want it void for that", obs[0].Result, obs[0].Reasons)
 	}
+}
+
+// byeLost returns r with ua's sip.log without its BYE, but with the 200.
+func byeLost(r Run, ua string) Run {
+	for _, u := range []*UA{&r.A, &r.B} {
+		if u.Name == ua {
+			u.SIP = slices.DeleteFunc(slices.Clone(u.SIP), func(l SIPLine) bool { return l.Status == 0 && l.Method == "BYE" })
+		}
+	}
+	return r
 }
 
 // quietEdges returns r with no packet received in the call's first
