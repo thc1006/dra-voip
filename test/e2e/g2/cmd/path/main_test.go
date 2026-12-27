@@ -113,6 +113,8 @@ func TestRun(t *testing.T) {
 		{name: "judge of an M20 stop-relay run", args: []string{"judge", "testdata/stopped"}, code: 1, stdout: "path: FAIL\n"},
 		{name: "judge -stopped of an empty directory", args: []string{"judge", "-stopped", t.TempDir()}, code: 1,
 			stdout: "path-stopped: FAIL\nsetup: open "},
+		{name: "judge -blocked of an empty directory", args: []string{"judge", "-blocked", t.TempDir()}, code: 1,
+			stdout: "path-blocked: FAIL\nsetup: open "},
 		{name: "formal judge without a run", args: []string{"judge", "-formal", t.TempDir()}, code: 1, stderr: "call/run.json"},
 		{name: "formal judge of a run that did not start", args: []string{"judge", "-formal", notStarted(t)}, code: 1,
 			stdout: "path: BLOCKED\nprecondition/kernel-module: sch_netem not loaded\n"},

@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/thc1006/dra-voip/internal/events"
@@ -47,6 +48,13 @@ func Path(dir string) error {
 // the run stopped during the call, as M20's stop-relay does.
 func Stopped(dir string) error {
 	return failed(StoppedChecks(dir))
+}
+
+// Blocked judges, as Path does but for heard, a run of the path case that
+// dropped the caller's media during the call, as M20's port-block does.
+func Blocked(dir string) error {
+	cs, err := Checks(dir)
+	return failed(slices.DeleteFunc(cs, func(c Check) bool { return c.Name == "heard" }), err)
 }
 
 // Answered judges, as Path does, a run of the path case whose call callee

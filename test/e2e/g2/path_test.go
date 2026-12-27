@@ -205,6 +205,27 @@ func TestAnswered(t *testing.T) {
 	}
 }
 
+// A run that blocked the caller's media passes only without heard, and its
+// other checks stay.
+func TestBlocked(t *testing.T) {
+	r := passing()
+	r.heard["ua-b"] = ""
+	dir := r.write(t)
+	if err := Path(dir); err == nil || !strings.Contains(err.Error(), "ua-b does not hear ua-a") {
+		t.Errorf("Path() = %v, want ua-b not to hear ua-a", err)
+	}
+	if err := Blocked(dir); err != nil {
+		t.Errorf("Blocked() = %v, want nil", err)
+	}
+	r.journal[0].CallID, r.journal[1].CallID = "c2", "c2"
+	if err := Blocked(r.write(t)); err == nil || !strings.Contains(err.Error(), "no request of call c1") {
+		t.Errorf("Blocked() of a relay without the call = %v, want no request of c1", err)
+	}
+	if err := Blocked(t.TempDir()); err == nil || !strings.Contains(err.Error(), "setup: ") {
+		t.Errorf("Blocked() of an empty directory = %v, want a setup error", err)
+	}
+}
+
 // Each check of a failing run names only its own failure.
 func TestChecks(t *testing.T) {
 	r := passing()

@@ -329,7 +329,7 @@ jq -e '.spec.reason == "UnplannedEnd"' "$T/stop/blockquarantine.json" >/dev/null
 DEMO_SEED=14 G0RUN_VARIANT='-case M20 -variant port-block -purpose formal' g2path "$T/stage" "$T/block"
 ((rc == 0)) || fail "port-block: exit $rc, $(tail -5 "$T/out")"
 grep -q '"kind": "RelayDrain"' "$T/created" || fail "port-block: no RelayDrain"
-[[ $(cat "$T/judge.args") == "judge $T/block" ]] || fail "port-block: path $(cat "$T/judge.args")"
+[[ $(cat "$T/judge.args") == "judge -blocked $T/block" ]] || fail "port-block: path $(cat "$T/judge.args")"
 # Only X01 runs Kamailio with WITH_FORK and writes the fork entry, which
 # it reads back before the call.
 grep -q fork "$T/helm.args" && fail "a run that is not X01 set kamailio.fork: $(grep fork "$T/helm.args")"
