@@ -84,6 +84,36 @@ func TestMediaSocketsWildcard(t *testing.T) {
 	}
 }
 
+// The kernel also reports a socket on the relay's address mapped into IPv6.
+// It is not counted.
+func TestMediaSocketsMapped(t *testing.T) {
+	ip := netip.AddrFrom4([4]byte{127, 79, byte(rand.IntN(256)), byte(1 + rand.IntN(254))})
+	fd, err := unix.Socket(unix.AF_INET6, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = unix.Close(fd) }()
+	if err := unix.SetsockoptInt(fd, unix.IPPROTO_IPV6, unix.IPV6_V6ONLY, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := unix.Bind(fd, &unix.SockaddrInet6{Addr: ip.As16()}); err != nil {
+		t.Fatal(err)
+	}
+	sa, err := unix.Getsockname(fd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := uint16(sa.(*unix.SockaddrInet6).Port)
+	d, err := sockdiag.ReadBound(t.Context(), sockdiag.UDP, ip, port, port)
+	if err != nil || len(d.Sockets) != 1 {
+		t.Fatalf("the kernel reports %d sockets (%v), want 1", len(d.Sockets), err)
+	}
+	r := topology.Relay{Host: topology.Host{IP: ip}, MediaMin: port, MediaMax: port}
+	if n, err := MediaSockets(t.Context(), r); n != 0 || err != nil {
+		t.Errorf("%d sockets (%v), want 0", n, err)
+	}
+}
+
 // Twenty sockets, added one by one, outgrow one short answer. The count
 // stays right on many ports and becomes an error on one.
 func TestMediaSocketsAnswerSize(t *testing.T) {
