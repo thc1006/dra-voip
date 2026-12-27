@@ -26,6 +26,9 @@ import (
 
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/g0a"
+	mediag2 "github.com/thc1006/dra-voip/test/media/g2"
+	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/sipmsg"
 	"github.com/thc1006/dra-voip/test/media/sipua"
 	"github.com/thc1006/dra-voip/test/media/topology"
@@ -66,11 +69,11 @@ func isInvite2xx(m sipua.Msg) bool {
 
 // sessionTimers judges M15-MVP's m15-session-timers on the hops of a
 // call, the caller's first and the callee's second, read with st: it is
-// void when the capture may have missed a message or a hop has no INVITE
-// and 2xx, and fails for each message that asks for session timers, on
-// either side of Kamailio.
-func sessionTimers(hops [2]sipHop, st capture.Stats) g1.Observation {
-	var fails, voids []string
+// void for voids, when the capture may have missed a message or a hop has
+// no INVITE and 2xx, and fails for each message that asks for session
+// timers, on either side of Kamailio.
+func sessionTimers(hops [2]sipHop, st capture.Stats, voids []string) g1.Observation {
+	var fails []string
 	if st.Truncated > 0 || st.FragmentsDropped > 0 {
 		voids = append(voids, fmt.Sprintf("the capture lost datagrams: %d frames cut short, %d fragments not put together", st.Truncated, st.FragmentsDropped))
 	}
@@ -92,9 +95,11 @@ func sessionTimers(hops [2]sipHop, st capture.Stats) g1.Observation {
 }
 
 // hopsOf splits the SIP in udps between Kamailio k and PathCall's caller
-// and callee in t.
+// and callee in t. Its error names the messages that do not parse, which
+// it leaves out.
 func hopsOf(udps []capture.UDP, t topology.Topology, k netip.AddrPort) ([2]sipHop, error) {
 	var hops [2]sipHop
+	var errs []error
 	for i, name := range []string{PathCall.Caller, PathCall.Callee} {
 		j := slices.IndexFunc(t.UAs, func(u topology.UA) bool { return u.Name == name })
 		if j < 0 {
@@ -113,28 +118,77 @@ func hopsOf(udps []capture.UDP, t topology.Topology, k netip.AddrPort) ([2]sipHo
 			}
 			m, err := sipua.Parse(u.Payload)
 			if err != nil {
-				return hops, fmt.Errorf("SIP from %s at %s: %w", u.Src, u.At, err)
+				errs = append(errs, fmt.Errorf("SIP from %s at %s: %w", u.Src, u.At, err))
+				continue
 			}
 			h.msgs, h.from = append(h.msgs, m), append(h.from, u.Src)
 		}
 	}
-	return hops, nil
+	return hops, errors.Join(errs...)
 }
 
-// M15 judges M15-MVP from the bridge capture of the formal M01 run in
-// call, whose UAs run pjsua with --use-timer=0.
-func M15(call string) ([]g1.Observation, error) {
-	var t topology.Topology
-	if err := ReadJSON(call, "topology.json", &t); err != nil {
-		return nil, err
+// bridgeWhole returns why the bridge capture of r, which holds frames
+// frames, may lack part of the call.
+func bridgeWhole(r runjson.Run, frames int) error {
+	i := slices.IndexFunc(r.Captures, func(c runjson.Capture) bool { return c.ID == "bridge" })
+	k := slices.IndexFunc(r.CaptureHealth, func(h runjson.CaptureHealth) bool { return h.Capture == "bridge" })
+	if i < 0 || k < 0 {
+		return errors.New("run.json has no health of the bridge capture")
 	}
-	udps, st, err := capture.ReadUDP(filepath.Join(call, "capture", "bridge.pcap"))
-	if err != nil {
-		return nil, err
+	if h := r.CaptureHealth[k]; !h.Ready.OK || !h.Stop.OK || !h.Drops.OK {
+		return errors.New("the bridge capture was not ready, stopped early or dropped packets")
+	}
+	captured, err := g0a.TcpdumpStats(string(r.Captures[i].Stderr))
+	if err == nil && captured != frames {
+		err = fmt.Errorf("tcpdump captured %d frames, bridge.pcap holds %d", captured, frames)
+	}
+	return err
+}
+
+// callTimers judges m15-session-timers from the bridge capture of r, the
+// formal M01 run in call, whose UAs run pjsua with --use-timer=0. A
+// capture that cannot be read, or not in full, voids it.
+func callTimers(call string, r runjson.Run) g1.Observation {
+	var t topology.Topology
+	err := ReadJSON(call, "topology.json", &t)
+	udps, st, rerr := capture.ReadUDP(filepath.Join(call, "capture", "bridge.pcap"))
+	if err = errors.Join(err, rerr); err != nil {
+		return g1.NewObservation("m15-session-timers", nil, []string{g0a.MaskText(call, err.Error())})
 	}
 	hops, err := hopsOf(udps, t, netip.AddrPortFrom(t.Kamailio.IP, t.SIPPort))
-	if err != nil {
-		return nil, err
+	var voids []string
+	for _, err := range []error{err, bridgeWhole(r, st.Frames)} {
+		if err != nil {
+			voids = append(voids, err.Error())
+		}
 	}
-	return []g1.Observation{sessionTimers(hops, st)}, nil
+	return sessionTimers(hops, st, voids)
+}
+
+// M15 returns M15-MVP's run of the call that r, a judged formal run of
+// M01 in call, made: r with case ID M15-MVP, no variant, no G2 record,
+// which belongs to r's run with its path judgments, and only the judgment
+// of callTimers, with the verdict mediag2.Derived gives. A run that did
+// not start keeps r's verdict.
+func M15(call string, r runjson.Run) (runjson.Run, error) {
+	if r.CaseID != "M01" || r.Purpose != "formal" || r.Verdict == nil {
+		return runjson.Run{}, fmt.Errorf("run %s is not a judged formal run of M01", r.RunID)
+	}
+	m := r
+	m.CaseID, m.Variant, m.Judgments, m.G2 = "M15-MVP", "", nil, nil
+	if len(r.NotStarted) > 0 {
+		return m, nil
+	}
+	o := callTimers(call, r)
+	j := runjson.Judgment{ID: runjson.ID(o.Kind), Kind: "packets", Result: o.Result, EvidenceFrom: &r.Start, EvidenceTo: &r.End}
+	for _, why := range o.Reasons {
+		key, text, _ := strings.Cut(string(why), ": ")
+		j.Reasons = append(j.Reasons, reason(key, errors.New(text)))
+	}
+	if slices.ContainsFunc(r.Files, func(f runjson.File) bool { return f.ID == "bridge-pcap" }) {
+		j.Evidence = []runjson.ID{"bridge-pcap"}
+	}
+	m.Judgments = []runjson.Judgment{j}
+	m.Verdict = mediag2.Derived(m, r.Verdict, "M15-MVP judgment")
+	return m, nil
 }
