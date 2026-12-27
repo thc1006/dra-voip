@@ -149,52 +149,78 @@ func (c *Claimer) add(s *v1alpha1.AddressPartitionSpec, record string, e v1alpha
 
 // ReleaseRange retires the range in effect of record name that starts at
 // port first of the advertised address ip, so that another record can
-// claim its ports, and reports whether it retired the range. It fails if a
-// range in effect has a block of the record that is not retired clean, and
-// looks for one again after the release.
+// claim its ports, and reports whether it retired the range. It fails if
+// the record has a block on the range that is not retired clean. After the
+// release, and on ranges released before, only a block without a range in
+// effect counts.
 func ReleaseRange(ctx context.Context, c Client, parts Partitions, name, ip string, first int64) (bool, error) {
+	released := false
 	for {
-		r, err := c.Get(ctx, name)
+		r, ap, err := recordAndPartition(ctx, c, parts, name, ip)
 		if err != nil {
-			return false, fmt.Errorf("%s: %w", name, err)
-		}
-		ap, err := parts.Get(ctx, v1alpha1.AddressPartitionName(r.Realm, ip))
-		if err != nil {
-			return false, fmt.Errorf("AddressPartition of %s: %w", ip, err)
-		}
-		mine := func(retired bool) int {
-			return slices.IndexFunc(ap.Spec.Ranges, func(a v1alpha1.AddressRange) bool {
-				return a.Record == name && a.First == first && a.Retired == retired
-			})
-		}
-		i := mine(false)
-		if i < 0 {
-			if mine(true) < 0 {
-				return false, fmt.Errorf("AddressPartition %s has no range of %s that starts at port %d", ap.Name, name, first)
+			if released {
+				err = fmt.Errorf("the range is released, but looking for blocks on its ports failed: %w; run release-range again", err)
 			}
-			return false, nil
+			return released, err
 		}
-		a := ap.Spec.Ranges[i]
-		if err := unused(r, ip, a); err != nil {
+		i := -1
+		var old []v1alpha1.AddressRange
+		for j, a := range ap.Spec.Ranges {
+			switch {
+			case a.Record != name || a.First != first:
+			case a.Retired:
+				old = append(old, a)
+			default:
+				i = j
+			}
+		}
+		if released || i < 0 {
+			if len(old) == 0 {
+				return released, fmt.Errorf("AddressPartition %s has no range of %s that starts at port %d", ap.Name, name, first)
+			}
+			return released, covered(r, ap, old)
+		}
+		if err := unused(r, ip, ap.Spec.Ranges[i]); err != nil {
 			return false, fmt.Errorf("%w; retire it, and wait until its node reports it retired clean", err)
 		}
 		ap.Spec.Ranges[i].Retired = true
-		_, err = parts.Update(ctx, ap)
-		if errors.Is(kubeError(err), ErrConflict) {
-			continue
+		// Once it is written, look at the record and the partition again.
+		if _, err = parts.Update(ctx, ap); !errors.Is(kubeError(err), ErrConflict) {
+			if err != nil {
+				return false, err
+			}
+			released = true
 		}
-		if err != nil {
-			return false, err
-		}
-		// Read the record again once the range is retired.
-		if r, err = c.Get(ctx, name); err != nil {
-			return true, fmt.Errorf("the range is released, but reading %s again failed: %w; look for a block on its ports", name, err)
-		}
-		if err := unused(r, ip, a); err != nil {
-			return true, fmt.Errorf("the range is released, but %w; run add-block -address-partitions again to claim its ports", err)
-		}
-		return true, nil
 	}
+}
+
+// recordAndPartition reads record name, then the partition of ip in its
+// realm, so that a range claimed for a block of the record is in it.
+func recordAndPartition(ctx context.Context, c Client, parts Partitions, name, ip string) (*Record, *v1alpha1.AddressPartition, error) {
+	r, err := c.Get(ctx, name)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%s: %w", name, err)
+	}
+	ap, err := parts.Get(ctx, v1alpha1.AddressPartitionName(r.Realm, ip))
+	if err != nil {
+		return nil, nil, fmt.Errorf("AddressPartition of %s: %w", ip, err)
+	}
+	return r, ap, nil
+}
+
+// covered fails if r has a block on one of the ranges old of ap that is not
+// retired clean and has no range in effect.
+func covered(r *Record, ap *v1alpha1.AddressPartition, old []v1alpha1.AddressRange) error {
+	bare := *r
+	bare.Blocks = slices.DeleteFunc(slices.Clone(r.Blocks), func(e v1alpha1.BlockEntry) bool {
+		return ap.Spec.Has(r.Name, e.MediaFirst, e.MediaLast)
+	})
+	for _, a := range old {
+		if err := unused(&bare, ap.Spec.AdvertisedIP, a); err != nil {
+			return fmt.Errorf("the range is released, but %w; run add-block -address-partitions again to claim its ports", err)
+		}
+	}
+	return nil
 }
 
 // unused fails if r has a block on range a of ip that is not retired clean.

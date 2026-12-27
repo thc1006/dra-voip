@@ -18,6 +18,7 @@ package plan
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"slices"
 	"strconv"
@@ -324,6 +325,9 @@ func TestReleaseRangeRacesAddBlock(t *testing.T) {
 	if !ok || err == nil || !strings.Contains(err.Error(), e.Name) {
 		t.Errorf("released %v, %v; want true and an error that names the block", ok, err)
 	}
+	if ok, err := ReleaseRange(t.Context(), f, parts, recA, sharedIP, e.MediaFirst); ok || err == nil || !strings.Contains(err.Error(), e.Name) {
+		t.Errorf("run again: released %v, %v; want false and an error that names the block", ok, err)
+	}
 	add()
 	if rs := parts.items["lab."+sharedIP].Spec.Ranges; len(rs) != 2 || !rs[0].Retired || rs[1] != rangeOf(e, recA) {
 		t.Errorf("ranges %+v, want a second one of %s after add-block ran again", rs, recA)
@@ -355,6 +359,109 @@ func TestAddBlockClaimsAgain(t *testing.T) {
 		}
 		if !taken && (len(added) != 1 || err != nil || !has) {
 			t.Errorf("added %d blocks, %v, claimed %v; want the ports claimed again", len(added), err, has)
+		}
+	}
+}
+
+// getClient runs before with the number of each Get.
+type getClient struct {
+	*fakeClient
+	n      int
+	before func(n int) error
+}
+
+func (c *getClient) Get(ctx context.Context, name string) (*Record, error) {
+	c.n++
+	if err := c.before(c.n); err != nil {
+		return nil, err
+	}
+	return c.fakeClient.Get(ctx, name)
+}
+
+// noUpdate fails each Update, without a conflict.
+type noUpdate struct{ *fakePartitions }
+
+func (noUpdate) Update(context.Context, *v1alpha1.AddressPartition) (*v1alpha1.AddressPartition, error) {
+	return nil, errors.New("not written")
+}
+
+func TestReleaseRangeWriteFails(t *testing.T) {
+	out, f := sharedCluster(t)
+	e := out.Records[0].Blocks[0]
+	parts := noUpdate{newPartitions(rangeOf(e, recA))}
+	if ok, err := ReleaseRange(t.Context(), f, parts, recA, sharedIP, e.MediaFirst); ok || err == nil || !strings.Contains(err.Error(), "not written") {
+		t.Errorf("released %v, %v; want false and the write's error", ok, err)
+	}
+}
+
+func TestReleaseRangeLooksAgain(t *testing.T) {
+	out, f := sharedCluster(t)
+	e := out.Records[0].Blocks[0]
+	out.Records[0].Blocks = out.Records[0].Blocks[:1]
+	parts := newPartitions(rangeOf(e, recA))
+	c := &getClient{fakeClient: f, before: func(n int) error {
+		if n == 2 {
+			return errors.New("no answer")
+		}
+		return nil
+	}}
+	if ok, err := ReleaseRange(t.Context(), c, parts, recA, sharedIP, e.MediaFirst); !ok || err == nil || !strings.Contains(err.Error(), "no answer") {
+		t.Errorf("no second read: released %v, %v; want true and its error", ok, err)
+	}
+	// A block with a range in effect does not fail the release.
+	parts = newPartitions(rangeOf(e, recA))
+	c.n, c.before = 0, func(n int) error {
+		if n == 2 {
+			_, err := AddBlock(t.Context(), f, nil, &Claimer{Partitions: parts}, out, recA)
+			return err
+		}
+		return nil
+	}
+	if ok, err := ReleaseRange(t.Context(), c, parts, recA, sharedIP, e.MediaFirst); !ok || err != nil {
+		t.Errorf("claimed again: released %v, %v; want true", ok, err)
+	}
+	if ap := parts.items["lab."+sharedIP]; !ap.Spec.Ranges[0].Retired || !ap.Spec.Has(recA, e.MediaFirst, e.MediaLast) {
+		t.Errorf("ranges %+v, want the first retired and a new one", ap.Spec.Ranges)
+	}
+}
+
+// A record can have several ranges that start at one port, of different
+// lengths. A block and a range that come after the release count too.
+func TestReleaseRangeOlderRanges(t *testing.T) {
+	out, f := sharedCluster(t)
+	whole := out.Records[0].Blocks[0]
+	middle := whole.MediaFirst + 128
+	lower, upper := whole, whole
+	lower.MediaLast = middle - 1
+	upper.Name, upper.MediaFirst = "upper", middle
+	retired := func(e v1alpha1.BlockEntry) v1alpha1.AddressRange {
+		a := rangeOf(e, recA)
+		a.Retired = true
+		return a
+	}
+	for _, tc := range []struct {
+		name   string
+		ranges []v1alpha1.AddressRange
+		later  []v1alpha1.AddressRange
+		bare   bool
+	}{
+		{"the block has a range", []v1alpha1.AddressRange{retired(whole), rangeOf(lower, recA), rangeOf(upper, recA)}, nil, false},
+		{"the older range is shorter", []v1alpha1.AddressRange{retired(lower), rangeOf(whole, recA)}, nil, true},
+		{"only other ports are claimed again", []v1alpha1.AddressRange{rangeOf(whole, recA)}, []v1alpha1.AddressRange{rangeOf(lower, recA)}, true},
+	} {
+		f.records[recA].Blocks = nil
+		parts := newPartitions(tc.ranges...)
+		c := &getClient{fakeClient: f, before: func(n int) error {
+			if n == 2 {
+				f.records[recA].Blocks = []v1alpha1.BlockEntry{upper}
+				ap := parts.items["lab."+sharedIP]
+				ap.Spec.Ranges = append(ap.Spec.Ranges, tc.later...)
+			}
+			return nil
+		}}
+		ok, err := ReleaseRange(t.Context(), c, parts, recA, sharedIP, whole.MediaFirst)
+		if !ok || (err != nil) != tc.bare || tc.bare && !strings.Contains(err.Error(), upper.Name) {
+			t.Errorf("%s: released %v, %v; want true and an error %v", tc.name, ok, err, tc.bare)
 		}
 	}
 }
