@@ -64,8 +64,17 @@ func (n *Node) cleaningEvidence(ctx context.Context, re *v1alpha1.RelayEpoch, ep
 		return err
 	}
 	n.mu.Lock()
-	if b.Epoch != epoch || b.State != "Cleaning" || e.RegisteredToken == "" {
+	cleaning := b.Epoch == epoch && b.State == "Cleaning"
+	if !cleaning || e.RegisteredToken == "" {
 		delete(n.asks, epoch)
+		delete(n.never, epoch)
+		// The executor registers only a Registrable epoch.
+		if cleaning && re.Status.Node.Phase == "Ended" && !re.Status.Kamailio.Registered {
+			if n.never == nil {
+				n.never = map[ids.EpochID]bool{}
+			}
+			n.never[epoch] = true
+		}
 		n.mu.Unlock()
 		return nil
 	}
@@ -108,6 +117,18 @@ func (n *Node) cleaningEvidence(ctx context.Context, re *v1alpha1.RelayEpoch, ep
 		return err
 	}
 	return nil
+}
+
+// cleared reports whether the block of ended epoch, e, needs no more
+// evidence: the executor's held, or the epoch was not registered. One that
+// was ready to register may have been, until its ended RelayEpoch says not.
+func (n *Node) cleared(epoch ids.EpochID, e state.Epoch) bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if e.RegisteredToken != "" {
+		return n.asks[epoch].held
+	}
+	return !e.ReadyToRegister || n.never[epoch]
 }
 
 // evidence returns the request for the cleaning evidence of epoch, if any.

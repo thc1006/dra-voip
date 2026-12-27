@@ -104,6 +104,7 @@ type Node struct {
 
 	drains map[ids.EpochID]v1alpha1.Drain // as each RelayEpoch asked when last read
 	asks   map[ids.EpochID]evidenceAsk    // for Kamailio's cleaning evidence, by epoch
+	never  map[ids.EpochID]bool           // Cleaning epochs whose ended RelayEpoch is not registered
 
 	stats map[ids.EpochID]authority.Stats // the largest totals each relay reported
 	rtp   map[string]blockRTP             // by block, of its last relay

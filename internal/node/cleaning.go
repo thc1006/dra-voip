@@ -259,8 +259,7 @@ func (n *Node) Clean(ctx context.Context) error {
 				if err != nil {
 					return err
 				}
-				// Kamailio's evidence counts once a registration is recorded.
-				if ask, _ := n.evidence(b.Epoch); e.End != "" && (e.RegisteredToken == "" || ask.held) {
+				if e.End != "" && n.cleared(b.Epoch, e) {
 					ready = append(ready, b.Name)
 				}
 			}
