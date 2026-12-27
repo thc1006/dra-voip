@@ -376,6 +376,9 @@ func TestNetemChecks(t *testing.T) {
 		if filepath.Base(p) != "tap-lm-ua-2.pcap" {
 			return nil, capture.Stats{}, errors.New("no such capture")
 		}
+		if filepath.Base(filepath.Dir(p)) != "capture" {
+			return udps[:80], capture.Stats{}, nil
+		}
 		return udps, capture.Stats{}, nil
 	}
 	cal := `{"taps":[{"tap":"lm-ua-2","ua":"ua-b"}],"accepted":true}`
@@ -392,14 +395,20 @@ func TestNetemChecks(t *testing.T) {
 		name, cal, reads, why string
 	}{
 		{"held", cal, reads(1250, 0), ""},
-		{"one more", cal, reads(1251, 0), "lm-ua-2: netem sent 1001 datagrams after the calibration, dropped 0 and held 0, and the run's capture of the tap has 1000"},
+		{"one more", cal, reads(1251, 0), "lm-ua-2: netem sent 1001 datagrams after the calibration, dropped 0 and held 0, and the run's captures of the tap have 1000"},
 		{"dropped", cal, reads(1250, 1), "dropped 1"},
 		{"not held", strings.Replace(cal, "true", "false", 1), reads(1250, 0), "the calibration did not hold"},
 		{"other UA", strings.Replace(cal, `"ua-b"`, `"ua-a"`, 1), reads(1250, 0), `netem delayed the media to ["ua-a"], but the run's injections cut the directions to ["ua-b"]`},
 		{"both UAs", strings.Replace(cal, `}]`, `},{"tap":"lm-ua-1","ua":"ua-a"}]`, 1), reads(1250, 0), `netem delayed the media to ["ua-a" "ua-b"]`},
 		{"no reads", cal, "[]", "lm-ua-2: no calibrated read"},
+		{"two tries set aside", cal, reads(1410, 0), ""},
+		{"two tries set aside, one more", cal, reads(1411, 0), "netem sent 1161 datagrams after the calibration, dropped 0 and held 0, and the run's captures of the tap have 1160"},
 	} {
 		dir := t.TempDir()
+		if strings.HasPrefix(tc.name, "two tries") {
+			writeFile(t, filepath.Join(dir, "capture-1", "tap-lm-ua-2.pcap"), "")
+			writeFile(t, filepath.Join(dir, "capture-2", "tap-lm-ua-2.pcap"), "")
+		}
 		writeFile(t, filepath.Join(dir, "call.json"), `{"caller":"ua-a","callee":"ua-b","duration":"20s"}`)
 		writeFile(t, filepath.Join(dir, netemCalibrationFile), tc.cal)
 		writeFile(t, filepath.Join(dir, tcQdiscFile), tc.reads)

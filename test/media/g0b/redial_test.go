@@ -245,6 +245,9 @@ func TestPlaceFirst(t *testing.T) {
 			if err != nil || !slices.ContainsFunc(files, func(f runjson.File) bool { return f.ID == "lab-first-call-json" }) {
 				t.Errorf("run.json names %+v, %v; want the tries' record", files, err)
 			}
+			if aside := (fileEntry{"tap-lm-ua-1-pcap-7", "pcap", "capture-7/tap-lm-ua-1.pcap"}); !slices.Contains(evidenceFiles(rc, m01, true), aside) {
+				t.Errorf("run.json cannot name %+v", aside)
+			}
 			if tc.say != "" {
 				return
 			}
