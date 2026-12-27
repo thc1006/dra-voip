@@ -99,47 +99,6 @@ gatefault() { (cd "$root" && go run ./test/e2e/g2/gatefault/cmd/gatefault "$@");
 # r_sh CMD runs CMD in R's node with d, R's journal directory there.
 r_sh() { node_sh "$worker" "d=/var/lib/dra-voip/journal/$uid; $1"; }
 
-# capture NAME IFACE FILTER... runs tcpdump in R's node's network
-# namespace, writing OUT_DIR/NAME, and waits until it listens. With -A in
-# FILTER it writes the packets as text, a line each. tcpdump runs below
-# podman unshare's own process, which the exit's stop does not reach, so
-# the exit stops it by its PID file. -B is in KiB: tcpdump's default of
-# 2 MiB has room for only eight packets on any.
-capture() {
-  # shellcheck disable=SC2016 # expanded by sh
-  bg podman unshare sh -c 'echo $$ >"$1"; p=$2 i=$3; shift 3; exec nsenter -t "$p" -n tcpdump -i "$i" -l -U --immediate-mode -B 16384 -s 0 "$@"' _ \
-    "$out/$1.pid" "$("$runtime" inspect --format '{{.State.Pid}}' "$worker")" "$2" "${@:3}" >"$out/$1" 2>"$out/$1.stderr"
-  capture_started "$1"
-}
-
-# capture_started NAME has the exit stop capture NAME, waits until its
-# tcpdump listens, and has it print its counts: the packets that it
-# received before its filter was set.
-capture_started() {
-  at_exit "capture_kill $1"
-  await 10 "capture $1" grep -q "listening on" "$out/$1.stderr"
-  capture_signal "$1" USR1
-  await 10 "the first counts of capture $1" grep -q "^tcpdump: .* captured, " "$out/$1.stderr"
-}
-
-# capture_signal NAME SIGNAL signals capture NAME's tcpdump.
-capture_signal() { kill "-$2" "$(<"$out/$1.pid")"; }
-
-# capture_kill NAME sends capture NAME's tcpdump SIGINT, which it answers
-# with its counts, and forgets its PID; podman unshare's own kill would be
-# refused.
-capture_kill() {
-  [[ -s $out/$1.pid ]] || return 0
-  kill -INT "$(<"$out/$1.pid")" 2>/dev/null || true
-  rm "$out/$1.pid"
-}
-
-# capture_stop NAME stops capture NAME and waits for its counts.
-capture_stop() {
-  capture_kill "$1"
-  await 10 "the end of capture $1" grep -Eq "^[0-9]+ packets? captured" "$out/$1.stderr"
-}
-
 # disarm releases every hold of faults.json, then removes it, so that no
 # hold outlives the driver. Once it succeeded it does nothing: the exit
 # must not create the release files again after the run removed them.

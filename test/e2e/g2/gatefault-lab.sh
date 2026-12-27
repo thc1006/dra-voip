@@ -25,8 +25,6 @@
 # other candidate. The image's files and the commit come from STAGE, and
 # the digest from worker-a's containerd, under the name the chart took.
 # X is path lab-call's call, and in NG11's early variant sipcase lab's.
-# Relays run in the host's network, so tcpdump runs on worker-a, with its
-# PID in pid_dir there for the exit.
 #
 # M10 needs R as the only candidate while call A lands, so its install
 # has no relays: the driver starts R, places A with lab-call -call
@@ -46,22 +44,10 @@ set -o errexit -o nounset -o pipefail
 }
 # shellcheck source=test/e2e/g2/gatefault.sh
 source "$(dirname "${BASH_SOURCE[0]}")/gatefault.sh"
-ns=voip-ns1 ns2=voip-ns2 worker=worker-a worker2=worker-b r_pod=relay-1 pid_dir=/run cp_ip=10.77.0.10
+ns=voip-ns1 ns2=voip-ns2 worker=worker-a worker2=worker-b r_pod=relay-1 cp_ip=10.77.0.10
 helper=$(<"$STAGE/gatefault-hold.sh")
 [[ -z $bc ]] || r_pod="relay-3"
 gatefault() { "$STAGE/bin/gatefault" "$@"; }
-
-capture() {
-  bg node_sh "$worker" "echo \$\$ >$pid_dir/gatefault-$1.pid; exec tcpdump -i $2 -l -U --immediate-mode -B 16384 -s 0$(printf ' %q' "${@:3}")" \
-    >"$out/$1" 2>"$out/$1.stderr"
-  capture_started "$1"
-}
-
-capture_signal() { node_sh "$worker" "kill -$2 \$(<$pid_dir/gatefault-$1.pid)"; }
-
-capture_kill() {
-  node_sh "$worker" "f=$pid_dir/gatefault-$1.pid; [[ ! -s \$f ]] || kill -INT \$(<\$f); rm -f \$f" || true
-}
 
 x_start() {
   local call=() scripts=$here/../../media/sipua/testdata
