@@ -673,6 +673,46 @@ func TestJudgmentsNodeLog(t *testing.T) {
 	}
 }
 
+// A journal copied while its gate writes the last record ends in a torn one.
+// path-offered is judged by the records before it, and is void when they do
+// not show what it needs.
+func TestJudgmentsTorn(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*run)
+		judge  func(dir, call string, from, to time.Time) ([]runjson.Judgment, []runjson.File, error)
+		want   runjson.JudgmentResult
+	}{
+		{"the seal", func(*run) {}, Judgments, "void"},
+		{"the reply", func(r *run) { r.unsealed = true }, Judgments, "void"},
+		{"the seal of a refused offer", func(r *run) { r.journal[1].Result = "error" }, Judgments, "fail"},
+		{"the seal, stopped", func(*run) {}, StoppedJudgments, "holds"},
+		{"the reply, stopped", func(r *run) { r.unsealed = true }, StoppedJudgments, "void"},
+	} {
+		r := passing()
+		tc.change(&r)
+		dir := r.write(t)
+		name := filepath.Join(dir, "ng.journal")
+		b, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		clear(b[len(bytes.TrimRight(b, "\x00"))-4:])
+		if err := os.WriteFile(name, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		js, _, err := tc.judge(dir, filepath.Join(dir, "call"), time.Time{}, time.Time{})
+		if err != nil {
+			t.Errorf("%s: %v", tc.name, err)
+			continue
+		}
+		i := slices.IndexFunc(js, func(j runjson.Judgment) bool { return j.ID == "path-offered" })
+		if js[i].Result != tc.want {
+			t.Errorf("%s: path-offered %s for %q, want %s", tc.name, js[i].Result, js[i].Reasons, tc.want)
+		}
+	}
+}
+
 // StoppedJudgments judge a stopped run by StoppedChecks: its journal has
 // no seal and its block is quarantined, which Judgments fail.
 func TestStoppedJudgments(t *testing.T) {
