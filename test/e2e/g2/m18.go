@@ -31,11 +31,12 @@ import (
 )
 
 // NftTable is table inet dravoip on a worker, as nft -j lists it: its
-// handle, chains and counters.
+// handle, chains and counters, or Unread, why there is no listing.
 type NftTable struct {
 	Handle   uint64
 	Chains   []string
 	Counters map[string]NftCounter
+	Unread   string
 }
 
 // NftCounter is a named counter of an NftTable.
@@ -90,7 +91,10 @@ func (a Access) rulesGone() string {
 		return ""
 	}
 	seen := func(t NftTable) string {
-		if t.accessRules() {
+		switch {
+		case t.Unread != "":
+			return "not listed: " + t.Unread
+		case t.accessRules():
 			return fmt.Sprintf("there, in table %d", t.Handle)
 		}
 		return fmt.Sprintf("not there: table %d with chains %v", t.Handle, t.Chains)
@@ -125,7 +129,8 @@ func (a Access) gotThrough(kind string, fails, through, voids []string) g1.Obser
 // access rules were listed once installed
 // and gone once removed, and each worker's table and media counters kept
 // their handles, with no counter reset quarantining a block. It only
-// voids, and hides no request that got through.
+// voids, also for a listing that is missing or cut, and hides no request
+// that got through.
 func AccessSetup(a Access) g1.Observation {
 	var voids []string
 	if len(a.KamailioSockets) == 0 {
@@ -149,6 +154,15 @@ func AccessSetup(a Access) g1.Observation {
 	}
 	for _, w := range slices.Sorted(maps.Keys(a.Tables)) {
 		t := a.Tables[w]
+		unread := len(voids)
+		for _, l := range t {
+			if l.Unread != "" {
+				voids = append(voids, w+": a table was not listed: "+l.Unread)
+			}
+		}
+		if len(voids) > unread {
+			continue
+		}
 		if !t[installed].accessRules() {
 			voids = append(voids, fmt.Sprintf("%s: the access rules were not installed: chains %v", w, t[installed].Chains))
 		}
@@ -333,17 +347,22 @@ func readAccess(dir string) (Access, error) {
 			a.RouteSources[f[0]] = f[i+1]
 		}
 	}
-	files, err := filepath.Glob(filepath.Join(dir, "nft-*-before.json"))
+	// Any listing names its worker, as another may be missing.
+	files, err := filepath.Glob(filepath.Join(dir, "nft-*.json"))
 	if err != nil {
 		return a, err
 	}
 	a.Tables = map[string][4]NftTable{}
 	for _, f := range files {
-		w := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(f), "nft-"), "-before.json")
+		w := strings.TrimPrefix(filepath.Base(f), "nft-")
+		w = w[:max(0, strings.LastIndex(w, "-"))]
+		if _, ok := a.Tables[w]; ok || w == "" {
+			continue
+		}
 		var ts [4]NftTable
 		for i, when := range []string{"before", "installed", "tested", "removed"} {
 			if ts[i], err = readNft(filepath.Join(dir, "nft-"+w+"-"+when+".json")); err != nil {
-				return a, err
+				ts[i] = NftTable{Unread: strings.ReplaceAll(err.Error(), dir+"/", "")}
 			}
 		}
 		a.Tables[w] = ts
