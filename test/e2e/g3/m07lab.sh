@@ -14,7 +14,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Usage: M07_VARIANT=sigterm|sigkill [M07_CALL=new|api] KUBECONFIG=FILE LAB_STATE=DIR STAGE=DIR test/e2e/g3/m07lab.sh OUT_DIR 3<LAB_LOCK
+# Usage: M07_VARIANT=sigterm|sigkill [M07_CALL=new|api|ringing|bye] KUBECONFIG=FILE LAB_STATE=DIR STAGE=DIR test/e2e/g3/m07lab.sh OUT_DIR 3<LAB_LOCK
 #
 # M07 on the lab, on the G2 path that hack/lab/g3.sh installed with one
 # block on each worker: Kamailio restarted while a call runs. relay-1 on
@@ -32,7 +32,11 @@
 # is Ready and a call has completed, whose time new-call.json has, and an
 # oracle call of 20 s follows on a Ready Pod. M07_CALL=api is that with the
 # API server on cp stopped before the kill, and started once 50 of SIPp's
-# calls got 503 or 120 s are over. OUT_DIR, named for the variant, gets what go run ./test/e2e/g3/cmd/judge M07 OUT_DIR reads.
+# calls got 503 or 120 s are over. With M07_CALL=ringing or bye, scripted
+# UAs of sipcase lab have a call through relay-1, the only relay, at the
+# kill. Its callee holds the 200 to the INVITE or the BYE until the Pod is
+# Ready, and the oracle call follows once Kamailio admits calls again.
+# OUT_DIR, named for the variant, gets what go run ./test/e2e/g3/cmd/judge M07 OUT_DIR reads.
 
 set -o errexit -o nounset -o pipefail
 
@@ -46,8 +50,8 @@ sigterm | sigkill) ;;
 esac
 
 case ${M07_CALL:=} in
-'' | new | api) ;;
-*) echo "m07lab.sh: M07_CALL is $M07_CALL, not new or api" >&2 && exit 2 ;;
+'' | new | api | ringing | bye) ;;
+*) echo "m07lab.sh: M07_CALL is $M07_CALL, not new, api, ringing or bye" >&2 && exit 2 ;;
 esac
 
 kamailio() { k get pods -n kamailio -l app.kubernetes.io/name=kamailio -o json; }
@@ -60,6 +64,7 @@ restarted() {
     ([.status.containerStatuses[].restartCount] | add) > $old and any(.status.conditions[]; .type == "Ready" and .status == "True"))'
 }
 
+with_sipp() { [[ $M07_CALL == new || $M07_CALL == api ]]; }
 # new_calls has SIPp place calls until it gets USR1. Its statistics have
 # a row a second.
 new_calls() {
@@ -83,24 +88,67 @@ refused() {
 # api_server stops or starts the API server on cp.
 api_server() { "$stage/bin/g0run" apiserver "$1" -state "$state" -lock-fd 3 >"$out/api-$1.json"; }
 
-call='' api_stopped=''
+# held_call places the call whose 200 to the INVITE, or with bye to the BYE,
+# ua-b holds until the trigger file 200 is there.
+# shellcheck disable=SC2016 # wait_for evaluates it
+held_call() {
+  local a='{"id": "call", "action": "invite", "to": "sip:ua-b", "callid": "m07-held"}' held200=answer
+  if [[ $M07_CALL == bye ]]; then
+    a+=', {"id": "end", "action": "bye", "file": "/triggers/bye", "timeout": "10m"}' held200=answerbye
+  fi
+  echo "[$a]" >"$out/ua-a.json"
+  echo '[{"id": "200", "action": "'$held200'", "file": "/triggers/200", "timeout": "10m"}]' >"$out/ua-b.json"
+  "$stage/bin/sipcase" lab -ssh "$build/ssh" -sipua "$stage/bin/sipua" -out "$out/held" \
+    -a "$out/ua-a.json" -b "$out/ua-b.json" -limit 15m >"$out/sipcase.txt" 2>&1 &
+  held=$!
+  if [[ $M07_CALL == ringing ]]; then
+    wait_for 120 'sip_logs && grep "recv SIP/2.0 180 " "$out/ua-a-before.log"'
+    return
+  fi
+  wait_for 120 'sip_logs && grep "recv ACK " "$out/ua-b-before.log"'
+  k logs -n voip-ns1 relay-1 -c relay >"$out/relay-1-before.log"
+  touch "$out/held/triggers/bye"
+  wait_for 60 'sip_logs && grep "recv BYE " "$out/ua-b-before.log"'
+}
+# sip_logs copies what both UAs have logged so far.
+sip_logs() {
+  local run
+  run=/var/lib/dravoip/runs/$(cat "$out/held/run-id") &&
+    on "$ua1" "sudo cat $run/ua-a/out/sip.log" </dev/null >"$out/ua-a-before.log" &&
+    on "$ua2" "sudo cat $run/ua-b/out/sip.log" </dev/null >"$out/ua-b-before.log"
+}
+# held_stop ends sipcase lab, which stops its UAs and copies their logs.
+held_stop() {
+  [[ -z $held ]] || { kill "$held"; wait "$held"; } 2>/dev/null || true
+  held=
+}
+# reopened: Kamailio admits calls, in another incarnation than $old_inc.
+reopened() {
+  k get controlterm kamailio-0 -o json |
+    jq -e --arg old "$old_inc" '.status | .admission == "Open" and .fenceAck.incarnation != $old'
+}
+
+call='' held='' api_stopped=''
 # g2_call runs in a subshell; its g0run holds the lab lock on fd 3.
 # shellcheck disable=SC2329 # the trap calls it
 finish() {
   [[ -z $call ]] || { pkill -TERM -P "$call"; wait "$call"; } 2>/dev/null || true
+  held_stop
   [[ -z $api_stopped ]] || api_server start || true
 }
 trap finish EXIT
 
 g2_relay voip-ns1 relay-1 worker-a
-if [[ -n $M07_CALL ]]; then
-  sipp_vms
-else
+case $M07_CALL in
+new | api) sipp_vms ;;
+ringing | bye) held_call ;;
+*)
   g2_call call 120s &
   call=$!
   wait_for 120 'relay_media voip-ns1 relay-1'
-fi
-g2_relay voip-ns2 relay-2 worker-b
+  ;;
+esac
+[[ -n $held ]] || g2_relay voip-ns2 relay-2 worker-b
 
 log "the restart of Kamailio, $variant"
 kamailio >"$out/kamailio-before.json"
@@ -109,6 +157,8 @@ dialogs before
 old=$(jq '[.items[0].status.containerStatuses[].restartCount] | add' "$out/kamailio-before.json")
 node=$(jq -r '.items[0].spec.nodeName' "$out/kamailio-before.json")
 ip=$(node_ip "$node")
+# shellcheck disable=SC2034 # reopened reads it
+[[ -z $held ]] || old_inc=$(k get controlterm kamailio-0 -o json | jq -re .status.fenceAck.incarnation)
 if [[ $M07_CALL == api ]]; then
   api_stopped=1
   api_server stop
@@ -128,7 +178,7 @@ for _ in $(seq 700); do [ -e "/proc/$pid" ] || exit 0; sleep 0.1; done
 echo "kamailio $pid is still there 70 s after $1" >&2
 exit 1
 EOS
-[[ -z $M07_CALL || -z $gone ]] || new_calls
+[[ -z $gone ]] || ! with_sipp || new_calls
 if [[ $M07_CALL == api ]]; then
   [[ -z $gone ]] || wait_for 120 refused || true
   mark api-up
@@ -147,11 +197,21 @@ if wait_for "${M07_READY_WITHIN:-120}" 'restarted "$old"'; then
 fi
 kamailio >"$out/kamailio-after.json"
 
-if [[ -n $M07_CALL && -z $gone ]]; then
+if [[ -n $held ]]; then
+  if [[ -n $back ]]; then
+    touch "$out/held/triggers/200"
+    # The judge wants 5 s of the caller's log after that 200.
+    sleep 10
+    wait_for 120 reopened || true
+  fi
+  held_stop
+  k logs -n voip-ns1 relay-1 -c relay >"$out/relay-1-after.log" && echo '# end' >>"$out/relay-1-after.log"
+  [[ -z $back ]] || g2_call call 20s
+elif with_sipp && [[ -z $gone ]]; then
   # The old process could have completed SIPp's calls, so it placed none.
   echo '{"placed": 0, "firstCompleted": null}' >"$out/new-call.json"
   [[ -z $back ]] || g2_call call 20s
-elif [[ -n $M07_CALL ]]; then
+elif with_sipp; then
   [[ -z $back ]] || wait_for 120 'new_csv && completed' || true
   sipp_answers
   # This fails when SIPp ended before, and with it the run.
