@@ -263,12 +263,15 @@ row_4() {
   try_await "$cap" pending voip-ns2 relay-c || fail "relay-c is not Pending for want of a block"
 }
 
-# draining UID: the RelayEpoch of claim UID is Draining.
-draining() { kc get relayepochs -o json | jq -e --arg c "$1" 'any(.items[]; .spec.claimUID == $c and .status.node.phase == "Draining")' >/dev/null; }
+# draining UID PHASE...: the RelayEpoch of claim UID is in one of PHASEs.
+draining() {
+  kc get relayepochs -o json | jq -e --arg c "$1" 'any(.items[]; .spec.claimUID == $c and
+    (.status.node.phase | IN($ARGS.positional[])))' --args "${@:2}" >/dev/null
+}
 
-# relay_drain NS NAME UID drains relay NAME in NS, whose claim is UID,
-# through a RelayDrain, as an operator would, and waits until it is
-# Draining.
+# relay_drain NS NAME UID [PHASE...] drains relay NAME in NS, whose claim
+# is UID, through a RelayDrain, as an operator would, and waits until it
+# is Draining or in one of PHASEs.
 relay_drain() {
   local pod user
   pod=$(kc get -n "$1" pod "$2" -o jsonpath='{.metadata.uid}') || fail "$2 has no Pod"
@@ -276,7 +279,7 @@ relay_drain() {
   jq -n --arg ns "$1" --arg name "$2" --arg uid "$pod" --arg user "$user" '{apiVersion: "dra.voip/v1alpha1", kind: "RelayDrain",
     metadata: {name: "x04-\($name)"}, spec: {target: {relay: {namespace: $ns, name: $name, uid: $uid}}, requester: $user}}' |
     kc create -f - || fail "the RelayDrain of $2 was not created"
-  try_await "$cap" draining "$3" || miss cluster "$2 is not Draining within $cap s"
+  try_await "$cap" draining "$3" Draining "${@:4}" || miss cluster "$2 is not Draining within $cap s"
 }
 
 # Row 5: drain A.
@@ -390,8 +393,12 @@ row_17() {
   c_epoch=$(epoch_of "$c_claim") || fail "relay-c's RelayEpoch cannot be read"
 }
 
-# Row 18: drain B.
-row_18() { relay_drain voip-ns2 relay-b "${uids[relay-b]}"; }
+# Row 18: drain B, which may end at once when it has no call.
+row_18() {
+  local ended=()
+  [[ " ${up[*]} " == *" b "* ]] || ended=(DrainComplete Ended)
+  relay_drain voip-ns2 relay-b "${uids[relay-b]}" "${ended[@]}"
+}
 
 # Row 19: call c from ua-a to ua-b through C on RTP port 4100, until file
 # bye-c.

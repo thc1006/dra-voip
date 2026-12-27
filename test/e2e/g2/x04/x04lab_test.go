@@ -543,6 +543,24 @@ func TestX04RowsEnd(t *testing.T) {
 	}
 }
 
+// Relay B may be past Draining when the driver looks, but only when it
+// has no call.
+func TestX04Drained(t *testing.T) {
+	for _, tc := range []struct {
+		script, phase string
+		missed        bool
+	}{
+		{"row_5", "Draining", false}, {"row_5", "DrainComplete", true}, {"row_5", "Ended", true},
+		{"up=(c b); row_18", "Draining", false}, {"up=(c b); row_18", "DrainComplete", true}, {"up=(c b); row_18", "Ended", true},
+		{"row_18", "Draining", false}, {"row_18", "DrainComplete", false}, {"row_18", "Ended", false}, {"row_18", "Serving", true},
+	} {
+		_, out, ok := driver(t, "row_1; row_3; "+tc.script, "FAKE_PHASE="+tc.phase, "X04_CAP=0")
+		if missed, _ := os.ReadFile(filepath.Join(out, "missed.txt")); !ok || strings.Contains(string(missed), "is not Draining") != tc.missed {
+			t.Errorf("%s with the relay %s: ok %t, missed.txt %q; want a miss: %t", tc.script, tc.phase, ok, missed, tc.missed)
+		}
+	}
+}
+
 // TestX04RowsMissed wants the driver to end in order, with the reason in
 // missed.txt and no later step, when the product does not do its part,
 // and to fail when a node is not Ready.
