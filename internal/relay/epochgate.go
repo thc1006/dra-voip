@@ -105,8 +105,9 @@ type epochGate struct {
 	done            map[string]result
 	calls           map[string]*callState
 	now             func() time.Time
-	purges          []purge // in the order of their times
-	held            []dict  // its own deletes that a fault point kept back
+	purges          []purge  // in the order of their times
+	held            []dict   // its own deletes that a fault point kept back
+	rtp             rtpStats // of the calls whose delete RTPengine accepted
 }
 
 // sipT1 is SIP's T1 for the v0.1 profile, until the relay's configuration sets it.
@@ -348,6 +349,10 @@ func (g *epochGate) forward(req *ngRequest, cmd, id string, d dict) error {
 	switch c := g.calls[call]; {
 	case cmd == "delete":
 		c.deleted = r
+		// A branch's delete is not added: this reply has its streams too.
+		if accepted(r) {
+			g.rtp.add(r)
+		}
 		g.purges = append(g.purges, purge{g.now().Add(purgeAfter), call})
 		if c.tombstone && accepted(r) {
 			if err := g.tombstone(rec, false); err != nil {

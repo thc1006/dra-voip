@@ -18,6 +18,8 @@ package relay
 
 import (
 	"bufio"
+	"net"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -78,6 +80,79 @@ func TestRTPStatsAdd(t *testing.T) {
 		}
 		if s.add(reply); s != tc.want {
 			t.Errorf("%s: sums %+v, want %+v", tc.name, s, tc.want)
+		}
+	}
+}
+
+// The gate adds the figures of each call once, when RTPengine accepts its
+// delete, and none of a branch's delete or of a query.
+func TestEpochGateRTPStats(t *testing.T) {
+	const otherBranch = "z9hG4bKb5a.0e8c11e1e2a8d8a3b7b0e3c1f9d7a1c2.0"
+	g, k := udp(t), udp(t)
+	gateSide, backend := net.Pipe()
+	reply := deleteReply(ssrcReported + ssrcSilent)
+	commandBackend(t, backend, map[string]string{"offer": "d6:result2:oke", "answer": "d6:result2:oke", "query": reply, "delete": reply})
+	eg := testEpochGate(t, gateSide)
+	go func() { _ = serveNG(g, eg.backend.log, eg.deadline, eg.handle) }()
+	for i, tc := range []struct {
+		cmd, call, branch string
+		want              rtpStats
+	}{
+		{"offer", "c1", testBranch, rtpStats{}},
+		{"offer", "c1", otherBranch, rtpStats{}},
+		{"answer", "c1", testBranch, rtpStats{}},
+		{"query", "c1", "", rtpStats{}},
+		{"delete", "c1", otherBranch, rtpStats{}},
+		{"delete", "c1", "", rtpStats{110, 7, 10, 4}},
+		{"delete", "c1", "", rtpStats{110, 7, 10, 4}},
+		{"offer", "c2", "", rtpStats{110, 7, 10, 4}},
+		{"delete", "c2", "", rtpStats{220, 14, 20, 8}},
+	} {
+		req := withKey(withKey(withKey(testOffer, "command", tc.cmd), "call-id", tc.call), "dra-request-id", "r"+strconv.Itoa(i))
+		if tc.branch != "" {
+			req = withKey(req, "via-branch", tc.branch)
+		}
+		if reply := ask(t, k, g, string(encodeNG("k1", req))); !strings.Contains(reply, "6:result2:ok") {
+			t.Fatalf("request %d: reply %q", i, reply)
+		}
+		eg.mu.Lock()
+		got := eg.rtp
+		eg.mu.Unlock()
+		if got != tc.want {
+			t.Errorf("after request %d, %s of %s: sums %+v, want %+v", i, tc.cmd, tc.call, got, tc.want)
+		}
+	}
+}
+
+// The sums have the figures in the reply to the gate's own delete too, and
+// none of a delete that RTPengine answered with a warning.
+func TestEpochGateRTPStatsOwnDelete(t *testing.T) {
+	// An offer's reply over maxReply has the gate delete the call.
+	over := "d6:result2:ok3:sdp" + strconv.Itoa(maxReply) + ":" + strings.Repeat("x", maxReply) + "e"
+	reply := deleteReply(ssrcReported)
+	for _, tc := range []struct {
+		name, offer, del string
+		want             rtpStats
+	}{
+		{"the gate's own", over, reply, rtpStats{60, 7, 10, 4}},
+		{"with a warning", "d6:result2:oke", strings.TrimSuffix(reply, "e") + "7:warning12:no such calle", rtpStats{}},
+	} {
+		g, k := udp(t), udp(t)
+		gateSide, backend := net.Pipe()
+		commandBackend(t, backend, map[string]string{"offer": tc.offer, "delete": tc.del})
+		eg := testEpochGate(t, gateSide)
+		go func() { _ = serveNG(g, eg.backend.log, eg.deadline, eg.handle) }()
+		ask(t, k, g, string(encodeNG("k1", testOffer)))
+		// After the gate's own delete this one gets that one's reply.
+		del := withKey(withKey(testOffer, "command", "delete"), "dra-request-id", "r2")
+		if got, want := ask(t, k, g, string(encodeNG("k2", del))), "k2 "+tc.del; got != want {
+			t.Fatalf("%s: delete: reply %q, want %q", tc.name, got, want)
+		}
+		eg.mu.Lock()
+		got := eg.rtp
+		eg.mu.Unlock()
+		if got != tc.want {
+			t.Errorf("%s: sums %+v, want %+v", tc.name, got, tc.want)
 		}
 	}
 }
