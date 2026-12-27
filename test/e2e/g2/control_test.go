@@ -222,3 +222,31 @@ func TestDrainSigterm(t *testing.T) {
 		{"no log of the caller", func(r *controlRun) { r.files["drain-sigterm/call/ua-a/out/pjsua.log"] = []byte{} }, []string{"INVITE"}},
 	})
 }
+
+func TestEndCalls(t *testing.T) {
+	passing := func() controlRun {
+		r := controlled("end-calls", LongCall, 22)
+		r.files["end-calls/end-calls.txt"] = fmt.Append(nil, drainAt.Add(10*time.Second).UnixNano())
+		r.change("end-calls/call", func(c *placedCall) {
+			c.caller, c.callee = request("RX", "BYE", "c1", "12:00:21"), request("RX", "BYE", "c1", "12:00:21")
+		})
+		return r
+	}
+	judgeRuns(t, EndCalls, passing, []controlCase{
+		{"passes", func(*controlRun) {}, nil},
+		{"the drain ended the call", func(r *controlRun) {
+			r.change("end-calls/call", func(c *placedCall) { c.caller, c.seconds = request("RX", "BYE", "c1", "12:00:12"), 12 })
+		}, []string{"ua-a got its BYE at 12:00:12", "is not 5s inside the recording"}},
+		{"ua-a hung up", func(r *controlRun) {
+			r.change("end-calls/call", func(c *placedCall) { c.caller = request("TX", "BYE", "c1", "12:00:21") })
+		}, []string{"ua-a sent a BYE at 12:00:21", "ua-a got its BYE"}},
+		{"ua-b got none", func(r *controlRun) { r.change("end-calls/call", func(c *placedCall) { c.callee = "" }) }, []string{"ua-b got its BYE", "no BYE got"}},
+		{"asked before the drain", func(r *controlRun) {
+			r.files["end-calls/end-calls.txt"] = fmt.Append(nil, drainAt.Add(-time.Second).UnixNano())
+		}, []string{"setup: ", "not before end-calls"}},
+		{"no time", func(r *controlRun) { r.files["end-calls/end-calls.txt"] = []byte{} }, []string{"setup: "}},
+		{"quarantined", func(r *controlRun) {
+			r.record = append(r.record[:2], at(moved("b0", "Draining", "Quarantined"), 20*time.Second))
+		}, []string{"Quarantined"}},
+	})
+}
