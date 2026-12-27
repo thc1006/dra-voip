@@ -412,18 +412,23 @@ func (r Run) offered(callID string, c call, whole bool) (v verdict, onIt bool) {
 	return v, onIt
 }
 
-// endedDelete judges that Kamailio sent relay, which got its offer, the
-// delete of call e, soon after its final response, status, and that the
-// gate and RTPengine accepted it: one of the whole call, under the request
-// ID of g2.cfg's route[KEEP_DELETE] and the offer's from-tag, Claim UID and
-// epoch. A delete sent again has the same ID.
-func (r BesideRun) endedDelete(e BesideCall, relay topology.Relay, status int, whole bool) (v verdict) {
+// pendingID is the request ID of g2.cfg's route[KEEP_DELETE] for the delete
+// of call callID at relay.
+func pendingID(callID string, relay topology.Relay) string {
+	return requestPrefix(callID, 1) + fmt.Sprintf("%d-d", relay.SetID)
+}
+
+// sentDelete judges that Kamailio sent relay, which got its offer, the
+// delete of call e, soon after its final response, status: one of the whole
+// call, under pendingID and the offer's from-tag, Claim UID and epoch. A
+// delete sent again has the same ID.
+func (r Run) sentDelete(e BesideCall, relay topology.Relay, status int, whole bool) (v verdict) {
 	kam, a := r.kamailio(e.A.Name)
 	reqs, err := requests(r.Bridge, kam.Addr(), netip.AddrPortFrom(relay.IP, relay.NGPort), e.ID)
 	first := func(cmd string) int {
 		return slices.IndexFunc(reqs, func(m ngstream.Message) bool { return ngString(m, "command") == cmd })
 	}
-	id := requestPrefix(e.ID, 1) + fmt.Sprintf("%d-d", relay.SetID)
+	id := pendingID(e.ID, relay)
 	if i := first("delete"); i < 0 {
 		v.lack(whole && err == nil, "Kamailio sent no delete")
 	} else {
@@ -450,10 +455,17 @@ func (r BesideRun) endedDelete(e BesideCall, relay topology.Relay, status int, w
 			v.fail("the delete came %v after the final response, want at most %v", d, deleteWithin)
 		}
 	}
+	return v
+}
+
+// endedDelete judges sentDelete, and that the gate and RTPengine accepted
+// the delete.
+func (r BesideRun) endedDelete(e BesideCall, relay topology.Relay, status int, whole bool) (v verdict) {
+	v = r.sentDelete(e, relay, status, whole)
 	if records, kept := r.Journals[relay.Name]; !kept {
 		v.voids = append(v.voids, r.unread("journals/"+relay.Name+".journal")...)
 		v.void("no journal of %s", relay.Name)
-	} else if !replied(records, id) {
+	} else if !replied(records, pendingID(e.ID, relay)) {
 		v.fail("the relay's journal has no ok reply to the delete")
 	}
 	if r.deletedAt(e.ID).IsZero() {

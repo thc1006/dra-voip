@@ -27,6 +27,7 @@ import (
 
 	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/ngstream"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
@@ -212,6 +213,19 @@ func TestM14(t *testing.T) {
 		refused(r)
 		r.Backend[0].Messages[0].At, r.Backend[1].Messages[0].At = start.Add(5990*time.Millisecond), start.Add(5991*time.Millisecond)
 	}
+	// unaccepted leaves nothing of the call at RTPengine and in the journal.
+	unaccepted := func(r *BesideRun) {
+		for i, d := range r.Backend {
+			r.Backend[i].Messages = slices.DeleteFunc(slices.Clone(d.Messages), func(m ngstream.Message) bool { return ngString(m, "call-id") == "m14" })
+		}
+		r.Journals[r.Topology.Relays[0].Name] = nil
+	}
+	// stuck never ends the hold, so the gate reads nothing of the call.
+	stuck := func(r *BesideRun) {
+		unaccepted(r)
+		r.edit(drop, "result", "c2 ")
+	}
+	otherTag := replace("8:from-tag1:f", "8:from-tag1:x")
 	noReply := func(r *BesideRun) { r.edit(drop, "result", "c2 ") }
 	// sent adds the gate's reply to the capture on its host.
 	sent := func(r *BesideRun) {
@@ -219,9 +233,15 @@ func TestM14(t *testing.T) {
 		u.At = start.Add(750 * time.Millisecond)
 		r.Gate = append(r.Gate, u)
 	}
-	const holds = "m14-placed holds, m14-sip holds"
+	noACK := func(r *BesideRun) {
+		at(r, 15000, drop)
+		at(r, 1005, drop)
+	}
+	noACKSent := func(r *BesideRun) { noACK(r); r.Calls[0].A.SIP = r.Calls[0].A.SIP[:1] }
+	bye := SIPLine{Sent: true, Start: "BYE sip:ua-b@10.77.0.24 SIP/2.0", CSeq: 3, Method: "BYE"}
+	const holds = "m14-placed holds, m14-sip holds, m14-ng holds"
 	const noCall = "m14-precondition void"
-	const void = "m14-placed void, m14-sip void"
+	const void = "m14-placed void, m14-sip void, m14-ng void"
 	for _, tc := range []struct {
 		name, variant string
 		edit          func(r *BesideRun)
@@ -236,17 +256,17 @@ func TestM14(t *testing.T) {
 		{"another variant's call", "retransmit", func(r *BesideRun) { r.Calls[0].Name = "crossing-200-first" }, noCall},
 		{"two calls", "retransmit", func(r *BesideRun) { r.Calls = append(r.Calls, r.Calls[0]) }, noCall},
 		{"no INVITE at the callee", "retransmit", func(r *BesideRun) { at(r, 760, drop) },
-			"m14-placed fail, m14-sip holds"},
+			"m14-placed fail, m14-sip holds, m14-ng holds"},
 		{"the same, a gate capture not whole", "retransmit", func(r *BesideRun) { at(r, 760, drop); r.GateErr = errors.New("cut") },
-			"m14-placed fail, m14-sip void"},
+			"m14-placed fail, m14-sip void, m14-ng void"},
 		{"an offer not journaled, a frame cut short", "retransmit", func(r *BesideRun) { r.Journals[r.Topology.Relays[0].Name] = nil; cut(r) },
-			"m14-placed fail, m14-sip void"},
+			"m14-placed fail, m14-sip void, m14-ng void"},
 		{"the same, an NG request that cannot be read", "retransmit", func(r *BesideRun) {
 			at(r, 760, drop)
 			u := r.Gate[0]
 			u.Src, u.Payload = kamNG, []byte("c77 d7:command5:offer7:call-id3:m14")
 			r.add(u)
-		}, "m14-placed void, m14-sip holds"},
+		}, "m14-placed void, m14-sip holds, m14-ng void"},
 		{"no INVITE from the caller", "retransmit", func(r *BesideRun) { at(r, 0, drop); at(r, 500, drop) }, void},
 		{"nothing of the call but its sip.log", "retransmit", func(r *BesideRun) {
 			r.Bridge = slices.DeleteFunc(r.Bridge, func(u capture.UDP) bool { return strings.Contains(string(u.Payload), "m14") })
@@ -266,23 +286,62 @@ func TestM14(t *testing.T) {
 		{"the same, a frame cut short", "retransmit", func(r *BesideRun) { late(r); noReply(r); cut(r) }, void},
 		{"the same, no capture at the gate", "retransmit", func(r *BesideRun) { late(r); noReply(r); cut(r); r.Gate, r.GateErr = nil, errors.New("cut") }, void},
 		// The gate had RTPengine's answer after 742 ms.
-		{"a reply after 6 s", "retransmit", refused, "m14-placed fail, m14-sip fail"},
-		{"no reply", "retransmit", func(r *BesideRun) { refused(r); noReply(r) }, "m14-placed fail, m14-sip fail"},
+		{"a reply after 6 s", "retransmit", refused, "m14-placed fail, m14-sip fail, m14-ng holds"},
+		{"no reply", "retransmit", func(r *BesideRun) { refused(r); noReply(r) }, "m14-placed fail, m14-sip fail, m14-ng holds"},
 		{"no reply, nor RTPengine's", "retransmit", func(r *BesideRun) { refused(r); noReply(r); r.Backend[1].Messages[0].Cookie = "x" }, void},
+		{"a hold that never ended", "retransmit", func(r *BesideRun) { refused(r); stuck(r) }, void},
+		{"the same", "cancel-in-offer", func(r *BesideRun) { stuck(r); at(r, 760, drop); at(r, 780, drop); at(r, 790, drop) }, void},
+		{"the same, a delete of another from-tag", "retransmit", func(r *BesideRun) { refused(r); stuck(r); at(r, 5100, otherTag) },
+			"m14-placed void, m14-sip void, m14-ng fail"},
+		{"the same, no delete", "retransmit", func(r *BesideRun) { refused(r); stuck(r); at(r, 5100, func(u *capture.UDP) { u.Dst = kamNG }) },
+			"m14-placed void, m14-sip void, m14-ng fail"},
+		{"a hold of 6 s, a delete that the gate did not accept", "retransmit", func(r *BesideRun) {
+			late(r)
+			r.Journals[r.Topology.Relays[0].Name] = r.Journals[r.Topology.Relays[0].Name][:4]
+		}, "m14-placed void, m14-sip void, m14-ng fail"},
+		{"an offer lost by the gate, a delete that it did not journal", "retransmit", func(r *BesideRun) {
+			refused(r)
+			stuck(r)
+			r.backend(start.Add(5101*time.Millisecond), "delete", "m14", "ok", "")
+		}, "m14-placed void, m14-sip void, m14-ng fail"},
+		{"an offer that the gate refused, and no delete accepted", "retransmit", func(r *BesideRun) {
+			refused(r)
+			r.edit(func(u *capture.UDP) { u.At = start.Add(752 * time.Millisecond) }, "result", "c2 ")
+			unaccepted(r)
+		}, "m14-placed fail, m14-sip fail, m14-ng fail"},
+		{"no 200 of the callee, and no delete accepted", "crossing-cancel-first", func(r *BesideRun) { silent(r, 30760, 408); unaccepted(r) },
+			"m14-placed void, m14-sip void, m14-ng fail"},
 		{"a reply lost on its way", "retransmit", func(r *BesideRun) { refused(r); noReply(r); sent(r) }, void},
 		{"the same, a frame cut short", "retransmit", func(r *BesideRun) { refused(r); noReply(r); sent(r); cut(r) },
-			"m14-placed void, m14-sip fail"},
+			"m14-placed void, m14-sip fail, m14-ng void"},
+		{"the same, nor RTPengine's reply", "retransmit", func(r *BesideRun) {
+			refused(r)
+			noReply(r)
+			sent(r)
+			cut(r)
+			r.Backend[1].Messages[0].Cookie = "x"
+		}, "m14-placed void, m14-sip fail, m14-ng void"},
 		// RTPengine took the rest of the 750 ms.
 		{"a hold of 0.6 s", "retransmit", func(r *BesideRun) { r.Backend[0].Messages[0].At = start.Add(603 * time.Millisecond) }, void},
+		{"the same, no reply", "retransmit", func(r *BesideRun) {
+			refused(r)
+			noReply(r)
+			r.Backend[0].Messages[0].At = start.Add(603 * time.Millisecond)
+		}, void},
 		{"no offer at the gate", "retransmit", func(r *BesideRun) { r.Gate = nil }, void},
 		{"a gate capture not whole", "retransmit", func(r *BesideRun) { r.GateErr = errors.New("gate.pcap ends inside a record") }, void},
 		{"no request to RTPengine", "retransmit", func(r *BesideRun) { r.Backend[0].Messages[0].Value["call-id"] = "x" }, void},
 		{"the CANCEL before the offer", "cancel-in-offer", func(r *BesideRun) { at(r, 200, later(-199*time.Millisecond)) }, void},
+		{"the same, no final response", "cancel-in-offer", func(r *BesideRun) {
+			at(r, 200, later(-199*time.Millisecond))
+			at(r, 800, drop)
+			r.Calls[0].A.SIP = nil
+		}, void},
 		{"the 200 first", "crossing-cancel-first", func(r *BesideRun) { at(r, 900, later(200*time.Millisecond)) }, void},
 		{"the CANCEL first", "crossing-200-first", func(r *BesideRun) { at(r, 1004, later(-10*time.Millisecond)) }, void},
 		{"no CANCEL of the re-INVITE", "reinvite-cancel", func(r *BesideRun) { at(r, 5500, drop) }, void},
 		{"the call on the other relay", "retransmit", func(r *BesideRun) { at(r, 2, func(u *capture.UDP) { u.Dst = other(r) }) }, void},
-		{"a frame cut short", "retransmit", cut, "m14-placed void, m14-sip void"},
+		{"a frame cut short", "retransmit", cut, "m14-placed void, m14-sip void, m14-ng void"},
 
 		{"the INVITE sent to the callee again", "retransmit", func(r *BesideRun) {
 			r.sip(start.Add(900*time.Millisecond), kamSIP, netip.MustParseAddrPort("10.77.0.24:5060"), "INVITE sip:ua-b@10.77.0.24 SIP/2.0", "m14", "1 INVITE", m14Down)
@@ -290,42 +349,107 @@ func TestM14(t *testing.T) {
 		{"a second offer to the relay", "retransmit", func(r *BesideRun) {
 			offer(r, 501, netip.AddrPortFrom(r.Topology.Relays[0].IP, r.Topology.Relays[0].NGPort))
 		},
-			"m14-placed fail, m14-sip holds"},
+			"m14-placed fail, m14-sip holds, m14-ng holds"},
 		{"a second offer to the other relay", "retransmit", func(r *BesideRun) { offer(r, 501, other(r)) },
-			"m14-placed fail, m14-sip holds"},
+			"m14-placed fail, m14-sip holds, m14-ng void"},
 		{"the offer journaled twice", "retransmit", func(r *BesideRun) {
 			r.Journals[r.Topology.Relays[1].Name] = r.Journals[r.Topology.Relays[0].Name][:1]
-		}, "m14-placed fail, m14-sip holds"},
-		{"two INVITEs at the callee", "retransmit", twoINVITEs, "m14-placed fail, m14-sip holds"},
+		}, "m14-placed fail, m14-sip holds, m14-ng holds"},
+		{"two INVITEs at the callee", "retransmit", twoINVITEs, "m14-placed fail, m14-sip holds, m14-ng holds"},
 		// What is wrong with any call fails, whatever else is missing.
 		{"two INVITEs at the callee, no copy in the hold", "retransmit", func(r *BesideRun) { twoINVITEs(r); at(r, 500, later(300*time.Millisecond)) },
-			"m14-placed fail, m14-sip void"},
+			"m14-placed fail, m14-sip void, m14-ng void"},
 		{"two INVITEs at the callee, a frame cut short", "retransmit", func(r *BesideRun) { twoINVITEs(r); cut(r) },
-			"m14-placed fail, m14-sip void"},
+			"m14-placed fail, m14-sip void, m14-ng void"},
 		{"a 486, a gate capture not whole", "retransmit", func(r *BesideRun) { failed(r, 1003, 486); r.GateErr = errors.New("cut") },
-			"m14-placed void, m14-sip fail"},
+			"m14-placed void, m14-sip fail, m14-ng void"},
 		{"a 486, no offer at the gate", "retransmit", func(r *BesideRun) { failed(r, 1003, 486); r.Gate = nil },
-			"m14-placed void, m14-sip fail"},
+			"m14-placed void, m14-sip fail, m14-ng void"},
 		{"a 486, no copy in the hold", "retransmit", func(r *BesideRun) { failed(r, 1003, 486); at(r, 500, later(300*time.Millisecond)) }, void},
-		{"no journals", "retransmit", func(r *BesideRun) { r.Journals = nil }, "m14-placed void, m14-sip holds"},
+		{"a delete before the BYE, no copy in the hold", "retransmit", func(r *BesideRun) {
+			at(r, 15001, later(-10*time.Second))
+			at(r, 500, later(300*time.Millisecond))
+		}, "m14-placed void, m14-sip void, m14-ng fail"},
+		{"a delete before the BYE, a frame cut short", "crossing-cancel-first", func(r *BesideRun) { at(r, 15001, later(-10*time.Second)); cut(r) },
+			"m14-placed void, m14-sip void, m14-ng fail"},
+		{"no journals", "retransmit", func(r *BesideRun) { r.Journals = nil }, "m14-placed void, m14-sip holds, m14-ng void"},
+		{"no delete after the BYE, a frame cut short", "retransmit", func(r *BesideRun) { at(r, 15001, func(u *capture.UDP) { u.Dst = kamNG }); cut(r) },
+			"m14-placed void, m14-sip void, m14-ng void"},
+
 		{"no sip.log of the caller", "reinvite-cancel", func(r *BesideRun) { r.Calls[0].A.SIP = nil }, holds},
-		{"a 486", "retransmit", func(r *BesideRun) { failed(r, 1003, 486) }, "m14-placed holds, m14-sip fail"},
+		{"a 486", "retransmit", func(r *BesideRun) { failed(r, 1003, 486) }, "m14-placed holds, m14-sip fail, m14-ng holds"},
 		{"the first INVITE refused", "reinvite-cancel", func(r *BesideRun) { failed(r, 1003, 487) },
-			"m14-placed holds, m14-sip fail"},
+			"m14-placed holds, m14-sip fail, m14-ng holds"},
 		{"the CANCEL on another branch", "crossing-cancel-first", func(r *BesideRun) { at(r, 901, replace("down", "x")) },
-			"m14-placed holds, m14-sip fail"},
+			"m14-placed holds, m14-sip fail, m14-ng holds"},
 		{"the re-INVITE's CANCEL on the INVITE's branch", "reinvite-cancel", func(r *BesideRun) { at(r, 5501, replace("down2", "down")) },
-			"m14-placed holds, m14-sip fail"},
+			"m14-placed holds, m14-sip fail, m14-ng holds"},
 		{"a CANCEL after the 200 at the callee", "crossing-200-first", func(r *BesideRun) {
 			r.sip(start.Add(1005*time.Millisecond), kamSIP, netip.MustParseAddrPort("10.77.0.24:5060"), "CANCEL sip:ua-b@10.77.0.24 SIP/2.0", "m14", "1 CANCEL", m14Down)
-		}, "m14-placed holds, m14-sip fail"},
+		}, "m14-placed holds, m14-sip fail, m14-ng holds"},
 		{"a CANCEL of the first INVITE too", "reinvite-cancel", func(r *BesideRun) {
 			r.sip(start.Add(5502*time.Millisecond), kamSIP, netip.MustParseAddrPort("10.77.0.24:5060"), "CANCEL sip:ua-b@10.77.0.24 SIP/2.0", "m14", "1 CANCEL", m14Down)
-		}, "m14-placed holds, m14-sip fail"},
+		}, "m14-placed holds, m14-sip fail, m14-ng holds"},
+
+		{"no pending delete", "cancel-in-offer", func(r *BesideRun) { at(r, 900, func(u *capture.UDP) { u.Dst = kamNG }) },
+			"m14-placed holds, m14-sip holds, m14-ng fail"},
+		{"a delete before the BYE", "crossing-cancel-first", func(r *BesideRun) { at(r, 15001, later(-10*time.Second)) },
+			"m14-placed holds, m14-sip holds, m14-ng fail"},
+		{"a delete without a BYE", "retransmit", func(r *BesideRun) { at(r, 15000, drop) }, "m14-placed holds, m14-sip holds, m14-ng fail"},
+		{"the same, a frame cut short", "retransmit", func(r *BesideRun) { at(r, 15000, drop); cut(r) }, "m14-placed void, m14-sip void, m14-ng fail"},
+		{"the same, a BYE in the caller's sip.log", "retransmit", func(r *BesideRun) {
+			at(r, 15000, drop)
+			cut(r)
+			r.Calls[0].A.SIP = append(r.Calls[0].A.SIP, bye)
+		}, void},
+		{"the same, a BYE that the callee got", "retransmit", func(r *BesideRun) {
+			at(r, 15000, drop)
+			cut(r)
+			got := bye
+			got.Sent = false
+			r.Calls[0].B.SIP = append(r.Calls[0].B.SIP, got)
+		}, "m14-placed void, m14-sip void, m14-ng fail"},
+		{"the same, the callee stopped", "retransmit", func(r *BesideRun) { at(r, 15000, drop); cut(r); r.Calls[0].B.Exit = "" }, void},
+		{"the same, lines missing in a sip.log", "retransmit", func(r *BesideRun) { at(r, 15000, drop); cut(r); r.Calls[0].B.SIP[0].Missing = 1 }, void},
+		{"the same, a sip.log not read", "retransmit", func(r *BesideRun) { at(r, 15000, drop); cut(r); r.Calls[0].Unread = []string{"sip.log: cut"} }, void},
+		{"the same, no sip.log of the callee", "retransmit", func(r *BesideRun) { at(r, 15000, drop); cut(r); r.Calls[0].B.SIP = nil }, void},
+		{"a delete of one branch without a BYE", "retransmit", func(r *BesideRun) {
+			at(r, 15000, drop)
+			at(r, 15001, replace("d7:command", "d10:via-branch1:b7:command"))
+		}, "m14-placed holds, m14-sip holds, m14-ng void"},
+		{"a delete 14 s after the 200, without a BYE or an ACK", "retransmit", noACKSent, "m14-placed holds, m14-sip holds, m14-ng fail"},
+		{"the same after a minute", "retransmit", func(r *BesideRun) { noACKSent(r); at(r, 15001, later(46*time.Second)) },
+			"m14-placed holds, m14-sip holds, m14-ng void"},
+		{"the same, the ACK of a later INVITE", "retransmit", func(r *BesideRun) {
+			at(r, 15000, drop)
+			at(r, 1005, replace("1 ACK", "2 ACK"))
+			at(r, 15001, later(46*time.Second))
+		}, "m14-placed holds, m14-sip holds, m14-ng void"},
+		{"the same, the ACK in the caller's sip.log", "retransmit", func(r *BesideRun) { noACK(r); at(r, 15001, later(46*time.Second)) },
+			"m14-placed holds, m14-sip holds, m14-ng void"},
+		{"the same, a frame cut short", "retransmit", func(r *BesideRun) { noACK(r); at(r, 15001, later(46*time.Second)); cut(r) },
+			"m14-placed void, m14-sip void, m14-ng fail"},
+		{"a delete after a minute without a BYE", "retransmit", func(r *BesideRun) { at(r, 15000, drop); at(r, 15001, later(46*time.Second)) },
+			"m14-placed holds, m14-sip holds, m14-ng fail"},
+		{"the callee's BYE before the caller's", "retransmit", func(r *BesideRun) {
+			r.sip(start.Add(14990*time.Millisecond), netip.MustParseAddrPort("10.77.0.24:5060"), kamSIP, "BYE sip:ua-c@10.77.0.10 SIP/2.0", "m14", "1 BYE", m14Down2)
+			at(r, 15001, later(-6*time.Millisecond))
+		}, holds},
+		{"neither a BYE nor a delete", "retransmit", func(r *BesideRun) { at(r, 15000, drop); at(r, 15001, func(u *capture.UDP) { u.Dst = kamNG }) },
+			"m14-placed holds, m14-sip holds, m14-ng void"},
+		{"the callee's BYE", "retransmit", func(r *BesideRun) {
+			at(r, 15000, func(u *capture.UDP) { u.Src = netip.MustParseAddrPort("10.77.0.24:5060") })
+		}, "m14-placed holds, m14-sip holds, m14-ng void"},
+		{"no restore", "reinvite-cancel", func(r *BesideRun) { at(r, 5503, func(u *capture.UDP) { u.Dst = kamNG }) },
+			"m14-placed holds, m14-sip holds, m14-ng fail"},
+		{"a delete of another call", "retransmit", func(r *BesideRun) { at(r, 15001, replace("3:m14", "3:x14")) },
+			"m14-placed holds, m14-sip holds, m14-ng fail"},
 
 		// A callee that did not do its part.
 		{"no 200 of the callee", "retransmit", func(r *BesideRun) { silent(r, 30760, 408) }, void},
 		{"the same, a frame cut short", "retransmit", func(r *BesideRun) { silent(r, 30760, 408); cut(r) }, void},
+		{"the same, no delete", "retransmit", func(r *BesideRun) { silent(r, 30760, 408); at(r, 30860, func(u *capture.UDP) { u.Dst = kamNG }) },
+			"m14-placed void, m14-sip void, m14-ng fail"},
 		{"a 500 of the callee", "retransmit", func(r *BesideRun) {
 			silent(r, 1003, 500)
 			at(r, 760, func(u *capture.UDP) {
@@ -333,22 +457,69 @@ func TestM14(t *testing.T) {
 			})
 		}, void},
 		{"a 408 after the callee's 200", "retransmit", func(r *BesideRun) { failed(r, 1003, 408) },
-			"m14-placed holds, m14-sip fail"},
+			"m14-placed holds, m14-sip fail, m14-ng holds"},
 		{"a 408 without an INVITE at the callee", "retransmit", func(r *BesideRun) {
 			at(r, 760, drop)
 			silent(r, 30760, 408)
-		}, "m14-placed fail, m14-sip fail"},
+		}, "m14-placed fail, m14-sip fail, m14-ng holds"},
 		{"no response of the callee", "cancel-in-offer", func(r *BesideRun) { at(r, 790, drop) }, void},
+		{"the same, a delete of another from-tag", "cancel-in-offer", func(r *BesideRun) { at(r, 790, drop); at(r, 900, otherTag) },
+			"m14-placed void, m14-sip void, m14-ng fail"},
 		{"no response to the re-INVITE", "reinvite-cancel", func(r *BesideRun) { at(r, 5502, drop) }, void},
+		{"the same, a delete before the BYE", "reinvite-cancel", func(r *BesideRun) { at(r, 5502, drop); at(r, 15001, later(-5*time.Second)) },
+			"m14-placed void, m14-sip void, m14-ng fail"},
+		{"the same, no restore", "reinvite-cancel", func(r *BesideRun) { at(r, 5502, drop); at(r, 5503, func(u *capture.UDP) { u.Dst = kamNG }) }, void},
 		{"no 200 to the first INVITE", "reinvite-cancel", func(r *BesideRun) { at(r, 1000, drop) }, void},
 	} {
 		r := m14Run(t, tc.variant)
 		tc.edit(&r)
-		if obs := M14(r, tc.variant); kinds(obs) != tc.want {
+		// TestM14Others has the fourth.
+		if obs, _ := M14(r, tc.variant); kinds(obs[:min(3, len(obs))]) != tc.want {
 			t.Errorf("%s, %s: got %s, want %s: %v", tc.variant, tc.name, kinds(obs), tc.want, obs)
 		}
 	}
-	if obs := M14(m14Run(t, "retransmit"), "retry"); kinds(obs) != noCall {
+	if obs, _ := M14(m14Run(t, "retransmit"), "retry"); kinds(obs) != noCall {
 		t.Errorf("an unknown variant: got %s", kinds(obs))
+	}
+}
+
+func TestM14Others(t *testing.T) {
+	t.Parallel()
+	none := func(*BesideRun) {}
+	for _, tc := range []struct {
+		name, variant string
+		edit          func(r *BesideRun)
+		want          string // the result of m14-others, or its start
+	}{
+		{"as it should", "retransmit", none, "m14-others holds"},
+		{"as it should", "cancel-in-offer", none, "m14-others holds"},
+		{"as it should", "crossing-cancel-first", none, "m14-others holds"},
+		{"as it should", "crossing-200-first", none, "m14-others holds"},
+		{"as it should", "reinvite-cancel", none, "m14-others holds"},
+		{"the call not as its variant says", "retransmit", func(r *BesideRun) { r.Gate = nil }, "m14-others holds"},
+		{"a frame cut short", "retransmit", cut, "m14-others void: the bridge capture has 1 frames cut short"},
+		{"the bystander queried before the call's end only", "retransmit", func(r *BesideRun) {
+			t0, _, _ := established(r.A.SIP)
+			for i := range r.Backend[0].Messages {
+				if m := &r.Backend[0].Messages[i]; ngString(*m, "command") == "query" {
+					m.At = t0.Add(9 * time.Second)
+				}
+			}
+		}, "m14-others void: no query after the other calls' last request found the bystander's call"},
+		{"the bystander's call ended early", "retransmit", func(r *BesideRun) {
+			t0, _, _ := established(r.A.SIP)
+			r.A.SIP[len(r.A.SIP)-1].At = t0.Add(m14Length - time.Second)
+		}, "m14-others fail: ua-a: the BYE at"},
+		{"a delete of another call", "retransmit", func(r *BesideRun) {
+			r.edit(func(u *capture.UDP) { u.Payload = []byte(strings.Replace(string(u.Payload), "3:m14", "3:x14", 1)) }, "6:delete", "3:m14")
+		}, "m14-others fail: a delete of call x14 at"},
+	} {
+		r := m14Run(t, tc.variant)
+		r.talking()
+		tc.edit(&r)
+		obs, _ := M14(r, tc.variant)
+		if got := said(obs); len(got) != 4 || !strings.HasPrefix(got[3], tc.want) {
+			t.Errorf("%s, %s: got %q, want %q", tc.variant, tc.name, got, tc.want)
+		}
 	}
 }

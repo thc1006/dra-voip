@@ -41,6 +41,9 @@ const (
 	// after which Kamailio sends the offer again.
 	m14HoldMin  = 700 * time.Millisecond
 	m14ReplyMax = 900 * time.Millisecond
+	// Kamailio ends a call without an ACK after noack_timeout, 60 s of its
+	// clock of whole seconds.
+	m14NoACK = 59 * time.Second
 )
 
 // An m14Variant is what the call of one of M14's variants does: the final
@@ -266,31 +269,113 @@ func (r Run) m14SIP(e BesideCall, m m14Variant, whole bool) (v verdict) {
 	return v
 }
 
+// wholeDelete reports whether m is a delete of all of its call's branches.
+func wholeDelete(m ngstream.Message) bool {
+	return ngString(m, "command") == "delete" && ngString(m, "via-branch") == ""
+}
+
+// noBYE reports whether the sip.logs of e's UAs are whole and neither has a
+// BYE that the UA sent.
+func (e BesideCall) noBYE() bool {
+	return len(e.Unread) == 0 && !slices.ContainsFunc([]UA{e.A, e.B}, func(u UA) bool {
+		return u.Exit != "0" || len(u.SIP) == 0 || slices.ContainsFunc(u.SIP, func(l SIPLine) bool {
+			return l.Missing > 0 || l.Sent && l.Status == 0 && l.Method == "BYE"
+		})
+	})
+}
+
+// m14NG judges that the NG requests of call e at the bystander's relay go
+// with m, what became of the call: a pending delete of a call that
+// failed, and else no delete of the call before a UA's BYE, with the last
+// exchange restored after the re-INVITE's 487.
+func (r BesideRun) m14NG(e BesideCall, m m14Variant, c call, whole bool) (v verdict, notes []string) {
+	if m.cseq == 1 && m.status >= 300 {
+		return r.endedDelete(e, c.Relay, m.status, whole), nil
+	}
+	kam, a := r.kamailio(e.A.Name)
+	// offered says why a request cannot be read.
+	reqs, err := requests(r.Bridge, kam.Addr(), netip.AddrPortFrom(c.Relay.IP, c.Relay.NGPort), e.ID)
+	whole = whole && err == nil
+	var missing []string
+	_, b := r.kamailio(e.B.Name)
+	bye, ended := firstSIP(r.Bridge, a, kam, e.ID, requestOf("BYE"))
+	if !ended {
+		v.void("the bridge capture has no BYE from %s", e.A.Name)
+	}
+	if other, ok := firstSIP(r.Bridge, b, kam, e.ID, requestOf("BYE")); ok && (!ended || other.At.Before(bye.At)) {
+		bye, ended = other, true
+	}
+	_, acked := firstSIP(r.Bridge, a, kam, e.ID, func(s sipmsg.Message) bool { return requestOf("ACK")(s) && s.CSeqNum == 1 })
+	acked = acked || !whole && slices.ContainsFunc(e.A.SIP, func(l SIPLine) bool { return l.Sent && l.Method == "ACK" && l.CSeq == 1 })
+	ok, answered := firstSIP(r.Bridge, kam, a, e.ID, responseOf(200))
+	switch i := slices.IndexFunc(reqs, wholeDelete); {
+	case ended:
+		records, kept := r.Journals[c.Relay.Name]
+		if !kept {
+			v.void("no journal of %s", c.Relay.Name)
+		}
+		v.fails, missing, notes = deleted(reqs, records, kept, bye.At)
+	case i >= 0 && (acked || answered && reqs[i].At.Sub(ok.At) < m14NoACK):
+		v.lack(whole || e.noBYE(), "a delete of the call at %s, and neither UA had sent a BYE", reqs[i].At.Format("15:04:05.000"))
+	}
+	if m.cseq == 2 {
+		wrong, lacks, stood := restored(reqs, e.ID, []uint32{m.cseq})
+		v.fails, missing, notes = append(v.fails, wrong...), append(missing, lacks...), append(notes, stood...)
+	}
+	for _, why := range missing {
+		v.lack(whole, "%s", why)
+	}
+	return v, notes
+}
+
 // M14 judges a run of M14's variant: beside a bystander's call, one call
 // whose INVITE, CANCEL and answers interleave as the variant's name says
-// is placed once, and each CANCEL ends its own transaction. If the messages
-// did not interleave so, only what holds of any call is judged.
-func M14(r BesideRun, variant string) []g1.Observation {
+// is placed once, each CANCEL ends its own transaction, and no delete
+// reaches the bystander's call. NG12 is judged by the variants that cancel
+// no re-INVITE. If the messages did not interleave so, only what holds of
+// any call is judged. notes are what the case records and does not judge.
+func M14(r BesideRun, variant string) (obs []g1.Observation, notes []string) {
 	m, ok := m14Variants[variant]
 	if !ok || len(r.Calls) != 1 || r.Calls[0].Name != variant {
 		why := fmt.Sprintf("the run has not the one call of variant %q", variant)
-		return []g1.Observation{g1.NewObservation("m14-precondition", nil, []string{why})}
+		return []g1.Observation{g1.NewObservation("m14-precondition", nil, []string{why})}, nil
 	}
 	t0, _, c := r.setUp(m14Length)
 	e, lost := r.Calls[0], r.besideLost(c)
 	whole := lost == ""
 	wrong, unknown := r.m14Scene(e, c, t0, whole)
 	placed := r.placed(e, whole, wrong == "")
-	var sip verdict
+	ng, onIt := r.offered(e.ID, c, whole)
+	// The deletes follow what became of the call, however its messages met.
+	became := m
+	if got := r.callerGot(e, 1); got >= 300 || wrong != "" {
+		became = m14Variant{cseq: 1, status: got}
+	}
+	var sip, deletes verdict
+	// The gate reads no request while it holds one. If RTPengine got neither
+	// the offer nor a delete, the hold may not have ended, so the gate need not
+	// have the delete.
+	stuck := wrong != "" && m.held && len(exchanges(r.Backend, e.ID, "offer"))+len(exchanges(r.Backend, e.ID, "delete")) == 0
+	switch {
+	case !onIt || became.status == 0:
+	case stuck && became.status >= 300:
+		deletes = r.sentDelete(e, c.Relay, became.status, whole)
+	default:
+		deletes, notes = r.m14NG(e, became, c, whole)
+	}
 	if wrong == "" {
 		sip = r.m14SIP(e, m, whole)
+		ng = verdict{append(ng.fails, deletes.fails...), append(ng.voids, deletes.voids...)}
+	} else {
+		ng = verdict{fails: deletes.fails}
 	}
-	for _, v := range []*verdict{&placed, &sip} {
+	for _, v := range []*verdict{&placed, &sip, &ng} {
 		for _, why := range []string{wrong, unknown, lost} {
 			if why != "" {
 				v.void("%s", why)
 			}
 		}
 	}
-	return []g1.Observation{placed.row("m14-placed"), sip.row("m14-sip")}
+	others, media := r.others(c, t0, m14Length, lost, nil)
+	return []g1.Observation{placed.row("m14-placed"), sip.row("m14-sip"), ng.row("m14-ng"), others.row("m14-others")}, append(notes, media...)
 }
