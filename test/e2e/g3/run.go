@@ -32,6 +32,7 @@ import (
 
 	"github.com/thc1006/dra-voip/internal/proc/proctest"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
+	"github.com/thc1006/dra-voip/test/media/g0b"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
@@ -219,6 +220,12 @@ func (rn *Runner) variant(ctx context.Context, c Case, v Variant, r g1.VariantRu
 	if err == nil {
 		err = r.Save(dir, "driver-log", "harness-log", "driver.log", b)
 	}
+	for _, f := range g0b.NetemFiles {
+		if path := string(f.Path); exists(dir, path) {
+			b, rerr := os.ReadFile(filepath.Join(dir, path))
+			err = errors.Join(err, rerr, r.Save(dir, f.ID, f.Kind, path, b))
+		}
+	}
 	if err != nil {
 		return r, err
 	}
@@ -275,11 +282,15 @@ const guardsKind = "g3-kamailio-guards"
 // hold decides a run alone, so beside a guard that fails r it is named
 // setup instead.
 func judgeOf(id string, r g1.VariantRun) func(dir string) ([]g1.Observation, error) {
+	judge := Judges[id]
+	if id == "M13" || id == "NG13" {
+		judge = withNetem(id, r.Purpose == "formal", judge)
+	}
 	if !slices.ContainsFunc(r.Observations, func(o g1.Observation) bool { return o.Kind == guardsKind && o.Result == "fail" }) {
-		return Judges[id]
+		return judge
 	}
 	return func(dir string) ([]g1.Observation, error) {
-		obs, err := Judges[id](dir)
+		obs, err := judge(dir)
 		for i, o := range obs {
 			if k, ok := strings.CutSuffix(o.Kind, "-precondition"); ok && o.Result != "holds" {
 				obs[i].Kind = k + "-setup"
@@ -288,6 +299,26 @@ func judgeOf(id string, r g1.VariantRun) func(dir string) ([]g1.Observation, err
 		return obs, err
 	}
 }
+
+// withNetem adds to what judge observes in a run of case id whether the
+// call between ua-a and ua-b ran under the netem of the formal runs: always
+// in a formal run, and in a check that has netem records.
+func withNetem(id string, formal bool, judge func(dir string) ([]g1.Observation, error)) func(dir string) ([]g1.Observation, error) {
+	return func(dir string) ([]g1.Observation, error) {
+		obs, err := judge(dir)
+		if !formal && !exists(dir, "lab", "netem") {
+			return obs, err
+		}
+		o := g1.Observation{Kind: strings.ToLower(id) + "-netem", Result: "holds"}
+		if o.Reasons = netemChecks(dir, "ua-a", "ua-b"); len(o.Reasons) > 0 {
+			o.Result = "void"
+		}
+		return append(obs, o), err
+	}
+}
+
+// netemChecks is g0b.UANetemChecks; tests replace it.
+var netemChecks = g0b.UANetemChecks
 
 // judgeAlso judges r, the run of a variant in dir, for case x: its own
 // run.json and verdict.json in out, with the files of dir.
