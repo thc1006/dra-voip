@@ -52,6 +52,8 @@ func TestSIPCaseJudges(t *testing.T) {
 		"NG15/pod":        "ng15-sip ng15-ng ng15-media ng15-query ng15-block ng15-gate ng15-image ng15-restart",
 		"NG15/kamailio":   "ng15-sip ng15-ng ng15-media ng15-query ng15-block ng15-gate ng15-image ng15-restart",
 		"NG15/resend":     "ng15-sip ng15-ng ng15-media ng15-query ng15-block ng15-gate ng15-image ng15-resend",
+		"NG15/late":       "ng15-sip ng15-ng ng15-media ng15-query ng15-block ng15-gate ng15-image ng15-late",
+		"NG15/past-drain": "ng15-ng ng15-unknown ng15-sip ng15-block ng15-precondition",
 		"NG15/rtpengine":  "ng15-ng ng15-unknown ng15-sip ng15-block ng15-precondition",
 		"NG15/gate":       "ng15-ng ng15-unknown ng15-sip ng15-block ng15-precondition",
 		"NG14/refuse":     "m13-sip m13-ng m13-media m13-query m13-block",

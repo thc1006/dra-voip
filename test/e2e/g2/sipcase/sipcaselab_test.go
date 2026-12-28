@@ -365,6 +365,27 @@ func TestSipcaseLabKamailio(t *testing.T) {
 	}
 }
 
+// ng15-late and ng15-past-drain arm the gate before the call and keep its
+// hits. Past the drain no relay is left to ask, and the quarantine is due.
+func TestSipcaseLabHeldRollback(t *testing.T) {
+	for variant, want := range map[string][]string{
+		"ng15-late":       {"8.000", "10.000", "15.000", "20.000", "25.000", "26.000", "30.000"},
+		"ng15-past-drain": {"10.000", "30.000"},
+	} {
+		out, calls, err := sipcaseLab(t, variant, `QUARANTINE={"spec": {}}`)
+		if got := sleeps(calls); err != nil || !slices.Equal(got, want) {
+			t.Errorf("%s: %v, waits %q, want %q", variant, err, got, want)
+		}
+		arm := "printf %s 'faults NG15/" + strings.TrimPrefix(variant, "ng15-") + "' >faults.json.tmp"
+		if want := []string{arm, "sipcase lab ", "sleep 10.000\n", "/fault-hits.log\n"}; !labfake.InOrder(calls, want) || strings.Contains(calls, "sipcase query") != (variant == "ng15-late") {
+			t.Errorf("%s: calls\n%s\nwant in order %q, and a query only in ng15-late", variant, calls, want)
+		}
+		if _, err := os.Stat(filepath.Join(out, "kamailio.log")); (err == nil) != (variant == "ng15-past-drain") {
+			t.Errorf("%s: kamailio.log: %v, want it kept only past the drain", variant, err)
+		}
+	}
+}
+
 // ng15-resend sends the call's rollbacks again from cp, 27 s into the call,
 // and captures the gate's connection to RTPengine.
 func TestSipcaseLabResend(t *testing.T) {

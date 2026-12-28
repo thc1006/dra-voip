@@ -210,6 +210,10 @@ func NG15(dir string) ([]g1.Observation, error) {
 		read = sip.ReadNG15Kamailio
 	case "resend":
 		read = sip.ReadNG15Resend
+	case "late":
+		read = sip.ReadNG15Late
+	case "past-drain":
+		read = sip.ReadNG15PastDrain
 	case "rtpengine", "gate":
 		read = sip.ReadNG15Killed
 	}
