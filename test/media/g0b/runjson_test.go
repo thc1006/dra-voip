@@ -307,6 +307,7 @@ func TestEvidenceWorkerC(t *testing.T) {
 	s.Gates.VMs["worker-c"] = vm
 	i := slices.IndexFunc(d.Build.VMs, func(r lab.VMRecord) bool { return r.Name == "worker-a" })
 	d.Build.VMs[i].Name = "worker-c"
+	d.workerC = strings.Repeat("e", 64)
 	r, err := Evidence(s, d, rc, evidenceCall)
 	if err != nil {
 		t.Fatal(err)
@@ -319,6 +320,11 @@ func TestEvidenceWorkerC(t *testing.T) {
 	}
 	if !slices.ContainsFunc(r.Files, func(f runjson.File) bool { return f.ID == "tap-lm-worker-c-pcap" }) {
 		t.Error("no pcap of worker-c's tap in the files")
+	}
+	for _, b := range r.Lab.Boot {
+		if ofC := string(b.BuildRecordSHA256) == d.workerC; ofC != (b.VM == "worker-c") {
+			t.Errorf("%s has the build record %s, worker-c.json's is %s", b.VM, b.BuildRecordSHA256, d.workerC)
+		}
 	}
 }
 

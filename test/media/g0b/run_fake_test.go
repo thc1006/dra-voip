@@ -110,7 +110,7 @@ func (f *labFake) exec(ctx context.Context, argv []string, stdin []byte) ([]byte
 	where, orig := "", argv
 	if argv[0] == "ssh" {
 		_, addr, _ := strings.Cut(argv[len(argv)-3], "@")
-		for _, v := range lab.G0b().VMs {
+		for _, v := range append(lab.G0b().VMs, lab.WorkerC()) {
 			if v.Mgmt.String() == addr {
 				where = v.Name
 			}

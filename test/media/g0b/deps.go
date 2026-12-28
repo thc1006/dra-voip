@@ -18,10 +18,13 @@ package g0b
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -54,6 +57,30 @@ type Deps struct {
 	G2       bool
 	G2Mark   string
 	G2Images []string
+	// workerC is the SHA-256 of worker-c.json, once UseWorkerC has read it.
+	workerC string
+}
+
+// UseWorkerC puts worker-c, by the record labctl create-worker-c wrote to
+// file, in worker-a's place in the lab and the build.
+func (d *Deps) UseWorkerC(file string) error {
+	b, err := os.ReadFile(file)
+	var recs []lab.VMRecord
+	if err == nil {
+		err = json.Unmarshal(b, &recs)
+	}
+	if err != nil {
+		return fmt.Errorf("worker-c's record: %w", err)
+	}
+	switch name := filepath.Base(file); {
+	case len(recs) != 1 || recs[0].Name != lab.WorkerC().Name:
+		return fmt.Errorf("%s is not worker-c's record", name)
+	case recs[0].Boot.Release == "":
+		return fmt.Errorf("%s has no boot baseline of worker-c", name)
+	}
+	d.Lab, d.workerC = d.Lab.WithWorkerC(), sha(b)
+	d.Build.VMs = append(slices.DeleteFunc(slices.Clone(d.Build.VMs), func(r lab.VMRecord) bool { return r.Name == "worker-a" }), recs[0])
+	return nil
 }
 
 // hostRoot is the lab host's /; tests replace it.
