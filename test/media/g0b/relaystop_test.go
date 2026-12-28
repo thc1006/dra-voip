@@ -351,6 +351,54 @@ func TestSetupF05(t *testing.T) {
 	}
 }
 
+// M01-DTLS's UAs run the pjsua with OpenSSL and require DTLS-SRTP; it runs
+// only on the G2 path, and not in a lab whose build has no such image.
+func TestSetupDTLS(t *testing.T) {
+	f := newLabFake(t)
+	d := testDeps(t, f)
+	rc := RunContext{RunID: testRunID, Dir: t.TempDir(), Item: &Item{Item: baseline.Item{CaseID: "M01"}}}
+	plain, perr := uaRuns(topology.G0b(), rc, m01)
+	rc.Item = &Item{Item: baseline.Item{CaseID: "M01-DTLS"}}
+	uas, err := uaRuns(topology.G0b(), rc, m01)
+	if err = errors.Join(perr, err); err != nil || len(uas) != 2 || len(plain) != 2 {
+		t.Fatalf("UAs %+v, M01's %+v, %v; want two each", uas, plain, err)
+	}
+	for i, ua := range uas {
+		m01 := plain[i].spec.Args
+		want := slices.Insert(slices.Clone(m01), slices.Index(m01, "/out")+1, "--use-srtp=2", "--srtp-secure=0", "--srtp-keying=1")
+		if ua.spec.Image != g0a.PjsuaDTLSImage || !slices.Equal(ua.spec.Args, want) {
+			t.Errorf("%s: image %s, arguments %q; want pjsua-dtls with %q", ua.name, ua.spec.Image, ua.spec.Args, want)
+		}
+	}
+	if _, err := runM01(t.Context(), &fakeOps{t: t}, d, rc, m01); err == nil || !strings.Contains(err.Error(), "only on the G2 path") {
+		t.Errorf("off the G2 path: %v, want it refused", err)
+	}
+	if bad := (labOps{d}).checkImages(t.Context(), rc, m01); !strings.Contains(strings.Join(bad, "\n"), g0a.PjsuaDTLSImage) {
+		t.Errorf("a build without pjsua-dtls: %q, want its image refused", bad)
+	}
+	d.Build.Images = []lab.ImageRef{{Name: "pjsua", Ref: g0a.PjsuaImage, ConfigDigest: cfgOld}, {Name: "pjsua-dtls", Ref: g0a.PjsuaDTLSImage, ConfigDigest: cfgRelay}}
+	ref := func(s string) runjson.ID { return runjson.ID(s) }
+	got, _, err := processes(d, m01, rc.Item, ref)
+	if err != nil || len(got) != 2 || got[0].Image != cfgRelay || got[1].Image != cfgRelay {
+		t.Errorf("UAs of run.json %+v, %v; want image %s", got, err, cfgRelay)
+	}
+	// The containers must run that image, not pjsua's.
+	f.answer = func(_ string, argv []string) (string, error, bool) {
+		cmd := strings.Join(argv, " ")
+		if strings.Contains(cmd, "container inspect") {
+			return strings.TrimPrefix(cfgOld, "sha256:") + "\n", nil, true
+		}
+		return "", nil, strings.Contains(cmd, "podman")
+	}
+	if _, err := (labOps{d}).call(t.Context(), rc, m01, nil, nil); err == nil || !strings.Contains(err.Error(), "want "+cfgRelay) {
+		t.Errorf("a UA on pjsua's image: %v, want it refused", err)
+	}
+	// run.json needs the SBOM of each image in the build, in any run.
+	if !slices.Contains(evidenceFiles(RunContext{}, m01, false), fileEntry{"pjsua-dtls-sbom", "sbom", "images/pjsua-dtls/sbom.txt"}) {
+		t.Error("the files of an M01 run lack pjsua-dtls's SBOM")
+	}
+}
+
 // TestInjectSRTP runs the injector as an F05 run does, along the caller's
 // last RTP to the relay that Kamailio picked.
 func TestInjectSRTP(t *testing.T) {

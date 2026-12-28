@@ -19,8 +19,8 @@
 # Builds the RTPengine and pjsua images with podman, from a work tree with
 # no changes, and writes into OUT_DIR what labctl up reads from
 # dra-voip-lab/images on the lab host: rtpengine.tar for the workers,
-# pjsua.tar for the UA VMs and images.json, written last. OUT_DIR must not
-# exist yet; a run that fails leaves it.
+# pjsua.tar and pjsua-dtls.tar for the UA VMs and images.json, written last.
+# OUT_DIR must not exist yet; a run that fails leaves it.
 
 set -o errexit -o nounset -o pipefail
 
@@ -48,9 +48,10 @@ entry() {
     '{name: $name, ref: $ref, kind: "archive", configDigest: $id, archive: ($name + ".tar"), archiveSHA256: $sum, target: $target}'
 }
 
-CONTAINER_RUNTIME=podman "$root/hack/build-images.sh" rtpengine pjsua
+CONTAINER_RUNTIME=podman "$root/hack/build-images.sh" rtpengine pjsua pjsua-dtls
 {
   entry rtpengine worker
   entry pjsua ua
+  entry pjsua-dtls ua
 } | jq -s --arg commit "$commit" '{schema: 2, commit: $commit, images: .}' >"$out/images.json.tmp"
 mv "$out/images.json.tmp" "$out/images.json"

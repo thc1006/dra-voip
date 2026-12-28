@@ -102,7 +102,8 @@ func Evidence(s Session, d Deps, rc RunContext, c g0a.Call) (runjson.Run, error)
 		return r, nil
 	}
 	r.Build.Images = g0a.BuildImages(rc.Dir, images, ref)
-	if r.Build.Pjsua, err = g0a.PjsuaBuild(filepath.Join(rc.Dir, "images", "pjsua")); err != nil {
+	pjsua, _ := rc.Item.pjsua()
+	if r.Build.Pjsua, err = g0a.PjsuaBuild(filepath.Join(rc.Dir, "images", pjsua)); err != nil {
 		return r, err
 	}
 	if err := tools(&r.Build.Tools, images, rc.Dir); err != nil {
@@ -1155,13 +1156,14 @@ func processes(d Deps, c g0a.Call, it *Item, ref func(string) runjson.ID) ([]run
 		return nil, nil, err
 	}
 	args, err := callArgs(d.Topology, it, c, su)
+	_, pjsua := it.pjsua()
 	var uas []runjson.UA
 	for _, ua := range it.uas(c) {
 		vm, herr := d.Lab.HostOf(ua)
 		if err = errors.Join(err, herr); err != nil {
 			return nil, nil, err
 		}
-		u := runjson.UA{Name: runjson.Name(ua), Host: runjson.Name(vm.Name), Image: image[g0a.PjsuaImage],
+		u := runjson.UA{Name: runjson.Name(ua), Host: runjson.Name(vm.Name), Image: image[pjsua],
 			Argv: append([]string{"pjsua"}, args[ua]...), WAV: ref(ua + "-wav"), Log: ref(ua + "-log"),
 			Stdout: ref(ua + "-stdout"), WAVPoll: ref(ua + "-wav-poll")}
 		// As in G0a, only the log may be missing, as when pjsua was killed.
@@ -1324,8 +1326,8 @@ func evidenceFiles(rc RunContext, c g0a.Call, g2 bool) []fileEntry {
 		list = append(list, fileEntry{"kamailio-read-" + string(at), "kamailio-cfg", kamailioReadFile(at)})
 	}
 	list = append(list, fileEntry{"kamailio-check", "kamailio-check", g0a.KamailioCheckLog})
-	// The images we build that a G0b run uses.
-	for _, im := range []string{"pjsua", "rtpengine"} {
+	// The images of ours that the lab build may have.
+	for _, im := range []string{"pjsua", "pjsua-dtls", "rtpengine"} {
 		list = append(list, fileEntry{im + "-sbom", "sbom", "images/" + im + "/sbom.txt"})
 	}
 	// A probed VM without readings keeps its probes as evidence too.

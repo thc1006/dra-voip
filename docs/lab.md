@@ -242,7 +242,7 @@ them in its `build.json` and `images.json`.
 | flannel | v0.28.11 |
 | Kamailio | `ghcr.io/kamailio/kamailio-ci:6.1.6` |
 | RTPengine | mr26.0.1.33 |
-| pjsua | 2.18-35-g24abb067 |
+| pjsua and pjsua-dtls | 2.18-35-g24abb067 |
 
 Each VM installs them on its first boot with
 [hack/lab/vm/install.sh](../hack/lab/vm/install.sh), which cloud-init runs.
@@ -276,16 +276,17 @@ lab; another fails with `the lab is locked`.
 
 ### Image archives
 
-`labctl up` loads RTPengine into the workers and pjsua into the UA VMs, from archives in
-`dra-voip-lab/images` listed in `images.json` there.
-[hack/lab/images.sh](../hack/lab/images.sh) builds and saves the two images on the
+`labctl up` loads RTPengine into the workers, and pjsua and pjsua-dtls, the same with
+OpenSSL, into the UA VMs, from archives in `dra-voip-lab/images` listed in `images.json`
+there.
+[hack/lab/images.sh](../hack/lab/images.sh) builds and saves the images on the
 development host and writes `images.json`, with each image's ID, its archive's SHA-256 and the
 commit. Like `lab.sh push` it wants a work tree with no changes, so its new directory is
 outside the clone, here `~/lab-images`. *Not yet run from this guide.*
 
 ```
 hack/lab/images.sh ~/lab-images
-scp ~/lab-images/rtpengine.tar ~/lab-images/pjsua.tar ~/lab-images/images.json <lab-host>:dra-voip-lab/images/
+scp ~/lab-images/rtpengine.tar ~/lab-images/pjsua.tar ~/lab-images/pjsua-dtls.tar ~/lab-images/images.json <lab-host>:dra-voip-lab/images/
 ```
 
 Kamailio needs no archive: the build pulls it on `cp` by its digest.
