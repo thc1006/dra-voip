@@ -21,6 +21,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -128,5 +129,37 @@ func TestNamedRunsPass(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// go test does not see which files a test's child processes read, so each
+// go test of make test has -count=1.
+func TestMakeTestReusesNoResult(t *testing.T) {
+	dir := t.TempDir()
+	fake, calls := filepath.Join(dir, "go"), filepath.Join(dir, "calls")
+	if err := os.WriteFile(fake, []byte("#!/bin/sh\necho \"$GOFLAGS $*\" >>\"$CALLS\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// It fails, since no test reports that it passed; -k runs every target.
+	cmd := exec.Command("make", "--no-print-directory", "-k", "-C", "../..", "test", "GO="+fake)
+	cmd.Env = append(os.Environ(), "MAKEFLAGS=", "MAKELEVEL=", "GOFLAGS=", "CALLS="+calls)
+	out, _ := cmd.CombinedOutput()
+	b, err := os.ReadFile(calls)
+	if err != nil {
+		t.Fatalf("make test ran no go: %v; output:\n%s", err, out)
+	}
+	tests := 0
+	for line := range strings.Lines(string(b)) {
+		args := strings.Fields(line)
+		if !slices.Contains(args, "test") {
+			continue
+		}
+		tests++
+		if !slices.Contains(args, "-count=1") {
+			t.Errorf("make test runs go test without -count=1: %s", line)
+		}
+	}
+	if tests < 6 {
+		t.Errorf("make test ran go test %d times, want at least 6; output:\n%s", tests, out)
 	}
 }
