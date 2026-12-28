@@ -66,14 +66,14 @@ func TestM05C5Dropped(t *testing.T) {
 		{"RTPengine shut down first", []string{c5Delete, c5Scheduled, c5Stats, lastList, shutdown, drained}, "shut down before the drain ended"},
 	} {
 		log := []byte(strings.Join(tc.lines, "\n") + "\n")
-		want(t, tc.name, "m05-c5-dropped", dropped(call{ids: []string{"m05c5-a"}}, log, "e1"), "fail", tc.fail)
+		want(t, tc.name, "m05-c5-dropped", dropped(call{ids: []string{"m05c5-a"}}, log, "e1", false), "fail", tc.fail)
 	}
 	for name, last := range map[string]string{"a log cut short": lastList, "a drained line of another epoch": strings.Replace(drained, "e1", "e2", 1)} {
 		log := []byte(strings.Join([]string{c5Delete, c5Scheduled, c5Stats, last}, "\n") + "\n")
-		want(t, name, "m05-c5-dropped", dropped(call{ids: []string{"m05c5-a"}}, log, "e1"), "void", "no drained line of epoch e1")
+		want(t, name, "m05-c5-dropped", dropped(call{ids: []string{"m05c5-a"}}, log, "e1", false), "void", "no drained line of epoch e1")
 	}
 	log := []byte(strings.Join([]string{c5Stats, lastList, shutdown}, "\n") + "\n")
-	if o := dropped(call{ids: []string{"m05c5-a"}}, log, "e1"); o.Result != "fail" {
+	if o := dropped(call{ids: []string{"m05c5-a"}}, log, "e1", false); o.Result != "fail" {
 		t.Errorf("RTPengine shut down, no drained line: %+v, want fail", o)
 	}
 }
