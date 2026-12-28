@@ -46,7 +46,7 @@ esac
 
 kamailio() { k get pods -n kamailio -l app.kubernetes.io/name=kamailio -o json; }
 mark() { printf '%s\t%s\n' "$1" "$(date +%s.%N)" >>"$out/marks.tsv"; }
-dialogs() { k exec -n kamailio deploy/kamailio -c kamailio -- kamcmd dlg.list >"$out/dialogs-$1.txt"; }
+dialogs() { k exec -n kamailio deploy/kamailio -c kamailio -- kamcmd dlg.list >"$out/dialogs-$1.txt" && echo '# end' >>"$out/dialogs-$1.txt"; }
 # restarted OLD: Kamailio's one Pod is Ready, and its containers
 # restarted more than OLD times in all.
 restarted() {
