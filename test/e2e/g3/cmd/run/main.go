@@ -164,7 +164,7 @@ var cases = []g3.Case{
 		{Name: "reinvite-cancel", Env: []string{"SIPCASE_VARIANT=m14-reinvite-cancel"}},
 	}},
 	{ID: "M16", LabDriver: "test/e2e/g2/gatefault-lab.sh", G2: true, Relays: true, RelayFaults: true, Blocks: 2,
-		Variants: []g3.Variant{{Name: "run", Env: []string{"GATEFAULT_CASE=M16"}, Also: []string{"NG10"}}}},
+		Variants: []g3.Variant{{Name: "run", Env: []string{"GATEFAULT_CASE=M16"}, Also: []string{"NG10"}, OracleCall: "x-1"}}},
 	{ID: "M17", Driver: "test/e2e/g2/m17.sh", LabDriver: "test/e2e/g2/m17.sh", G2: true, Relays: true, HoldsRelay: true, Blocks: 2,
 		Variants: []g3.Variant{
 			{Name: "listen", Env: []string{"M17_HOLD=listen"}, Also: []string{"NG04"}},
@@ -172,7 +172,7 @@ var cases = []g3.Case{
 		}, Lab: &g3.Case{G2: true, Relays: true, HoldsRelay: true, Blocks: 2, Variants: []g3.Variant{
 			{Name: "listen", Env: []string{"M17_HOLD=listen"}, Also: []string{"NG04"}},
 			{Name: "bound", Env: []string{"M17_HOLD=bound"}, Also: []string{"NG04"}},
-			{Name: "replaced", Driver: "test/e2e/g2/gatefault-lab.sh", Env: []string{"GATEFAULT_CASE=M17"}, Install: []string{"relay-faults"}},
+			{Name: "replaced", Driver: "test/e2e/g2/gatefault-lab.sh", Env: []string{"GATEFAULT_CASE=M17"}, Install: []string{"relay-faults"}, OracleCall: "x-1"},
 			{Name: "before-child", Driver: "test/e2e/g2/gatefault-lab.sh", Env: []string{"GATEFAULT_CASE=M17", "GATEFAULT_VARIANT=before-child"},
 				Install: []string{"relay-faults", "blocks=3"}},
 		}}},
@@ -190,7 +190,7 @@ var cases = []g3.Case{
 	{ID: "NG03", Driver: "test/e2e/g2/m18.sh", LabDriver: "test/e2e/g2/m18.sh", G2: true, Relays: true, Blocks: 2,
 		Variants: []g3.Variant{{Name: "run", Env: []string{"M18_PART=ng03"}}}},
 	{ID: "NG05", LabDriver: "test/e2e/g2/gatefault-lab.sh", G2: true, Relays: true, RelayFaults: true, Blocks: 2,
-		Variants: []g3.Variant{{Name: "run", Env: []string{"GATEFAULT_CASE=NG05"}}}},
+		Variants: []g3.Variant{{Name: "run", Env: []string{"GATEFAULT_CASE=NG05"}, OracleCall: "x-1"}}},
 	{ID: "NG07", Driver: "test/e2e/g2/ng07.sh", LabDriver: "test/e2e/g2/ng07.sh", G2: true, Relays: true, Blocks: 2, Variants: []g3.Variant{{Name: "run"}}},
 	{ID: "NG08", Driver: "test/e2e/g2/k05.sh", LabDriver: "test/e2e/g2/k05.sh", G2: true, Relays: true, Blocks: 2,
 		Variants: []g3.Variant{{Name: "run", Env: []string{"K05_SET=ng08"}}}},

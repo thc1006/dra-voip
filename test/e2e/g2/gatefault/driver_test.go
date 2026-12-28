@@ -148,7 +148,8 @@ func TestStartHelper(t *testing.T) {
 			out := t.TempDir()
 			script := `source "$1/test/e2e/g2/gatefault.sh" "$2"
 worker=w uid=u1 ns=voip-ns1
-node_sh() { if [[ $2 == crictl* ]]; then echo "$SANDBOX"; else echo "# pid 7 70" >&2; fi; }
+node_sh() { if [[ $2 == crictl* ]]; then echo "$SANDBOX"; else echo "# pid 7 70" >&2; echo "$2" >"$out/sent"; fi; }
+hit_limit=77
 start_helper
 wait
 printf '%s\n' "${drv_exits[@]}"`
@@ -164,7 +165,31 @@ printf '%s\n' "${drv_exits[@]}"`
 			if e, err := os.ReadFile(filepath.Join(out, "hold.stderr")); err != nil || string(e) != "# pid 7 70\n" {
 				t.Errorf("hold.stderr = %q, %v; want the helper's PID line", e, err)
 			}
+			if s, err := os.ReadFile(filepath.Join(out, "sent")); err != nil || !strings.Contains(string(s), "/u1 sb1 '' '' '' '' '' '' '' 77\n") {
+				t.Errorf("the helper was started with\n%s%v; want 77 s for the hit", s, err)
+			}
 		})
+	}
+}
+
+// The squatter waits twice as long as the hold helper for its file.
+func TestSquatterLimit(t *testing.T) {
+	repo, err := filepath.Abs(filepath.Join("..", "..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := t.TempDir()
+	script := `source "$1/test/e2e/g2/gatefault.sh" "$2"
+worker=w uid=u1 backend=2223
+node_sh() { echo "$2"; }
+hit_limit=900
+squatter
+wait`
+	if b, err := exec.Command("bash", "-c", script, "squatter", repo, out).CombinedOutput(); err != nil {
+		t.Fatalf("squatter: %v\n%s", err, b)
+	}
+	if b, err := os.ReadFile(filepath.Join(out, "squatter.log")); err != nil || !strings.Contains(string(b), "end=$((SECONDS + 1800))\n") {
+		t.Errorf("the squatter was started with\n%s%v; want 1800 s for its file", b, err)
 	}
 }
 
@@ -303,15 +328,9 @@ fail "an early way out"`
 	if err != nil {
 		t.Fatal(err)
 	}
-	tick, deadline := time.NewTicker(10*time.Millisecond), time.After(5*time.Second)
-	defer tick.Stop()
-	for !exited(pid) {
-		select {
-		case <-deadline:
-			_ = syscall.Kill(pid, syscall.SIGKILL)
-			t.Fatalf("call A's path call %d still runs after the driver exited", pid)
-		case <-tick.C:
-		}
+	if !exitsWithin(pid, 5*time.Second) {
+		_ = syscall.Kill(pid, syscall.SIGKILL)
+		t.Fatalf("call A's path call %d still runs after the driver exited", pid)
 	}
 }
 
@@ -418,6 +437,20 @@ func exited(pid int) bool {
 	}
 	_, state, _ := strings.Cut(string(b), ") ")
 	return strings.HasPrefix(state, "Z")
+}
+
+// exitsWithin reports whether pid is gone, or is after d.
+func exitsWithin(pid int, d time.Duration) bool {
+	tick, end := time.NewTicker(10*time.Millisecond), time.After(d)
+	defer tick.Stop()
+	for !exited(pid) {
+		select {
+		case <-end:
+			return false
+		case <-tick.C:
+		}
+	}
+	return true
 }
 
 // The reuse check goes on to the watches' end when relay-4 or relay-5

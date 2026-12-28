@@ -69,6 +69,8 @@ source "$(dirname "${BASH_SOURCE[0]}")/workerdrv.sh"
 case_id=${GATEFAULT_CASE:-} arm=${GATEFAULT_ARM:-1} r_pod=relay-3
 # X's call: path's -uas and -call, and the last bytes of its UAs' addresses.
 x_call=(-uas 2 -call path) x_hosts=(221 222) a_call='' placing_a='' placing=()
+# The most tries of X, and the seconds the hold helper waits for the hit.
+x_tries=8 hit_limit=300
 if [[ $case_id == M10 ]]; then
   [[ ${GATEFAULT_VARIANT:-} == @(sigterm|planned) ]] || {
     echo "gatefault.sh: M10 needs GATEFAULT_VARIANT sigterm or planned" >&2
@@ -209,7 +211,7 @@ start_helper() {
   sandbox=$(node_sh "$worker" "crictl pods --name $r_pod --namespace $ns --state ready -q")
   [[ -n $sandbox ]] || fail "no ready pod sandbox of $r_pod"
   bg node_sh "$worker" "$procs
-set -- /var/lib/dra-voip/journal/$uid $sandbox '$point' '$file' '${1:-}' '${2:-}' '${3:-}' '$point2' '$file2'
+set -- /var/lib/dra-voip/journal/$uid $sandbox '$point' '$file' '${1:-}' '${2:-}' '${3:-}' '$point2' '$file2' $hit_limit
 $helper" >"$out/hold.log" 2>"$out/hold.stderr"
   at_exit "samples_stop $worker hold.stderr"
 }
@@ -221,7 +223,7 @@ $helper" >"$out/hold.log" 2>"$out/hold.stderr"
 # so the exit stops it while it still waits. squatter MODE FILE runs the
 # holder in MODE once the helper wrote FILE.
 squatter() {
-  bg node_sh "$worker" 'd=/var/lib/dra-voip/journal/'"$uid"' end=$((SECONDS + 600))
+  bg node_sh "$worker" 'd=/var/lib/dra-voip/journal/'"$uid"' end=$((SECONDS + '"$((2 * hit_limit))"'))
 read -r st <"/proc/$$/stat"
 read -ra f <<<"${st##*) }"
 echo "# pid $$ ${f[19]}"
@@ -264,16 +266,40 @@ r2_add() {
 # kind, path runs go run in a subshell, so a call is a grandchild of its
 # PID. On the lab, path lab-call holds the runner's lab lock until it ends.
 # Bash reaps a call that ended, so its PID may be another process's now.
+# A TERM that comes meanwhile must not end the driver before the call.
 calls_stop() {
   local p
+  trap '' TERM
   for p in ${placing_a:+"$placing_a"} "${placing[@]}"; do
     [[ $(ps -o ppid= -p "$p") -eq $$ ]] || continue
-    kill_tree "$p"
+    if [[ $(ps -o pgid= -p "$p") -eq $p ]]; then
+      group_stop "$p"
+    else
+      kill_tree "$p"
+    fi
     wait "$p" 2>/dev/null || true
   done
   placing_a='' placing=()
 }
 at_exit calls_stop
+
+# group_stop PID ends the process group that this shell's child PID leads:
+# g0run's in a formal run, which holds the lab lock until its netem and
+# captures are down: up to 2 minutes for its stops, 2 for its teardown and
+# some for the rest. After group_limit seconds it is killed.
+group_limit=300
+group_stop() {
+  local end=$((SECONDS + group_limit))
+  kill -- -"$1" || true
+  while kill -0 -- -"$1" 2>/dev/null; do
+    ((SECONDS < end)) || {
+      step "call $1 did not stop in $group_limit s: killed"
+      kill -KILL -- -"$1" || true
+      break
+    }
+    sleep 0.2
+  done
+}
 
 # kill_tree PID kills PID's descendants, deepest first, and then PID.
 kill_tree() {
@@ -536,14 +562,14 @@ run_case() {
   if [[ -z $bc ]]; then
     step "call X until it lands on R"
     x=
-    for i in {1..8}; do
+    for ((i = 1; i <= x_tries; i++)); do
       x_start "$i"
       until landed || ! kill -0 "${placing[0]}" 2>/dev/null; do sleep 0.2; done
       landed && break
       wait "${placing[0]}" || true
       placing=()
     done
-    [[ -n $x ]] || fail "call X did not land on R in 8 tries"
+    [[ -n $x ]] || fail "call X did not land on R in $x_tries tries"
     echo "$x" >"$out/x-call-id"
     if [[ -s $out/faults.json ]]; then
       await 30 "the fault's hit" r_sh "grep -q '$(jq -r '.[-1].point' "$out/faults.json")' \$d/fault-hits.log"

@@ -18,6 +18,7 @@ package gatefault
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -63,6 +64,17 @@ func hold(t *testing.T, d, bin string, rp int, ticks, port string, more ...strin
 		t.Fatal(err)
 	}
 	return r
+}
+
+// Without a hit the helper ends after the seconds that it is given.
+func TestHoldHitLimit(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	b, err := exec.CommandContext(ctx, "bash", filepath.Join("..", "gatefault-hold.sh"), t.TempDir(), "sb", fault.GateOfferAdmitted, "release-x",
+		"", "", "", "", "", "1").Output()
+	if err != nil || !strings.HasSuffix(string(b), " timeout hit\n") {
+		t.Errorf("the helper wrote %q, %v; want a timeout", b, err)
+	}
 }
 
 // rtpengine starts a stand-in for RTPengine and returns it and its start
