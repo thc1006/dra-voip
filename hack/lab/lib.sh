@@ -406,7 +406,7 @@ g2_kamailio() {
 g2_config() {
   local kam=(k exec -n kamailio deploy/kamailio -c kamailio --) settings
   mkdir -p "$1/kamailio" "$1/logs"
-  "${kam[@]}" kamailio -c -f /cfg/g2.cfg >"$1/logs/kamailio-check.log" 2>&1 || true
+  "${kam[@]}" kamailio -c -f /cfg/g2.cfg -M 16 >"$1/logs/kamailio-check.log" 2>&1 || true
   "${kam[@]}" cat /cfg/g2.cfg >"$1/kamailio/g2.cfg" || return
   mapfile -t settings < <(sed -nE 's/^([a-z_]+)[ \t]*=.*/core.\1/p; s/^modparam\("([a-z_]+)",[ \t]*"([a-z_0-9]+)".*/\1.\2/p' "$1/kamailio/g2.cfg" | sort -u)
   # shellcheck disable=SC2016 # the container's sh expands it

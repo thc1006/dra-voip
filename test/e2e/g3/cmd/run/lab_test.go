@@ -686,7 +686,7 @@ func TestLabRecordG2(t *testing.T) {
 *"-- cat /cfg/g2.cfg") echo debug=2 ;;
 *"-- sh -c"*" _ core.debug") printf 'core.debug\t2 \n' ;;
 *"-- cat /etc/kamailio/dra-voip/ua.list") echo ua ;;
-*"-- kamailio -c -f /cfg/g2.cfg") echo 'config file ok' >&2 ;;
+*"-- kamailio -c -f /cfg/g2.cfg -M 16") echo 'config file ok' >&2 ;;
 *"-c kamailio --previous") echo previous ;;
 *"-c kamailio") echo kamailio ;;
 *"-c executor") echo executor ;;

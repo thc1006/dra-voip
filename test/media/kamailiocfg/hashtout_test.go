@@ -52,7 +52,7 @@ func TestG2HashTableTout(t *testing.T) {
 		define string
 		ok     bool
 	}{{"", true}, {"HASH_TABLE_TOUT=300", true}, {"HASH_TABLE_TOUT=x", false}} {
-		args := []string{"-c", "-f", "/cfg/g2.cfg"}
+		args := append([]string{"-c"}, g2Args...)
 		if tc.define != "" {
 			args = append(args, "-A", tc.define)
 		}

@@ -142,7 +142,7 @@ func (o labOps) recordBuild(ctx context.Context, rc RunContext, workload bool) e
 	}
 	argv := slices.Concat(kubectl, []string{"exec", "-n", "kube-system", "kamailio-cp", "-c", "kamailio", "--", "kamailio"}, g0a.KamailioArgs(true))
 	if o.d.G2 {
-		argv = slices.Concat(kubectl, []string{"exec", "-n", "kamailio", "deploy/kamailio", "-c", "kamailio", "--", "kamailio", "-c", "-f", g2Cfg})
+		argv = slices.Concat(kubectl, []string{"exec", "-n", "kamailio", "deploy/kamailio", "-c", "kamailio", "--", "kamailio", "-c", "-f", g2Cfg, "-M", "16"})
 		// The run keeps the g2.cfg that the chart's Kamailio runs.
 		cfg, _, gerr := onVM(ctx, o.d.Exec, o.d.SSH, cp.Mgmt, nil,
 			slices.Concat(kubectl, []string{"exec", "-n", "kamailio", "deploy/kamailio", "-c", "kamailio", "--", "cat", g2Cfg})...)
