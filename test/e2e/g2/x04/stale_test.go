@@ -74,6 +74,14 @@ func TestStaleQuarantine(t *testing.T) {
 	again := func(r []events.Event) []events.Event {
 		return number(append([]events.Event{state(0, 50, "Cleaning"), state(0, 60, "Cooling"), state(0, 90, "Available"), state(0, 95, "Prepared")}, r...)...)
 	}
+	// next is r after the log of an earlier process with a whole cycle.
+	next := func(r ...events.Event) []events.Event {
+		p0 := number(append(again(nil), event(0, 96, "stop", "{}"))...)
+		for i := range p0 {
+			p0[i] = moved(p0[i], "p0", p0[i].BootID)
+		}
+		return append(p0, number(r...)...)
+	}
 	for _, tc := range []struct {
 		name   string
 		record []events.Event
@@ -103,6 +111,13 @@ func TestStaleQuarantine(t *testing.T) {
 		{"no moved counter", append(slices.Clone(window), state(3, 115, "Quarantined")), packet, nil, "void b-1 was quarantined, but not because"},
 		{"an earlier cycle in the log", again(run), packet, nil, "holds"},
 		{"an earlier cycle in the log, then Cooling", again(append(slices.Clone(moves), state(4, 140, "Cooling"))), packet, nil, "fail after 1 forged packets"},
+		{"an earlier cycle with its own window", number(append([]events.Event{state(0, 50, "Cleaning"), windowAt(0, 52, "e0"), state(0, 60, "Cooling"), state(0, 90, "Available"), state(0, 95, "Prepared")}, run...)...), packet, nil, "holds"},
+		{"an earlier cycle in the log before, no Cleaning", next(moves[1], moves[2], left(115.1, "Quarantined")), packet, nil, "holds"},
+		{"an earlier cycle in the log before, no relay's state", append(next()[:3:3], append([]events.Event{moved(event(4, 91, "stop", "{}"), "p0", "b1")}, run...)...), packet, nil, "holds"},
+		{"an earlier cycle, the Cleaning lost", slices.Delete(again(run), 4, 5), packet, nil, "void the record may lack an event"},
+		{"Cooling and Cleaning again before the window", number(window[0], state(0, 103, "Cooling"), state(0, 105, "Cleaning"), moves[1], moves[2], state(0, 115.1, "Quarantined")), packet, nil, "fail after 1 forged packets"},
+		{"Cooling and Cleaning again before the window, then Available", number(window[0], state(0, 103, "Cooling"), state(0, 105, "Cleaning"), moves[1], state(0, 140, "Cooling"), state(0, 170, "Available")), packet, nil, "fail after 1 forged packets"},
+		{"the window again after the packet", number(window[0], window[1], restartAt(0, 114, epochA, "counter"), moves[2], state(0, 115.1, "Quarantined")), packet, nil, "holds"},
 		{"no Cleaning", number(moves[1], moves[2], left(115.1, "Quarantined")), packet, nil, "holds"},
 		{"no Cleaning, then Cooling", number(moves[1], moves[2], left(140, "Cooling")), packet, nil, "fail after 1 forged packets"},
 		{"no Cleaning and no window", number(moves[2], left(115.1, "Quarantined")), packet, nil, "void the record has no quiet window"},
