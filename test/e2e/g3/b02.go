@@ -29,10 +29,19 @@ import (
 	"github.com/thc1006/dra-voip/test/e2e/g2/sip"
 )
 
-// b02Given is how long relay-3 had to come up, or the probes to reach it,
-// before the lack of it fails a run: a little less than the 60 s that
-// g2_relay gives a relay's Pod, the shortest of its waits.
+// b02Given is how long relay-3 had to come up before the lack of it fails
+// a run: a little less than the 60 s that g2_relay gives a relay's Pod,
+// the shortest of its waits.
 const b02Given = 55 * time.Second
+
+// Kamailio picks a call's relay by its Call-ID, so a run fails for want of
+// a probe call through relay-3 only after b02Probes of them, or after
+// b02Probing when they are slow. By chance, 30 calls all miss one relay of
+// three once in 190000 runs.
+const (
+	b02Probes  = 30
+	b02Probing = 10 * time.Minute
+)
 
 // B01 judges a run of B01 on the lab as B02 does one of its DRA arm, with
 // observations named b01-*. Its arm is in plan.json; the directory's name
@@ -139,7 +148,7 @@ func firstCall(dir, kind string, e Expansion) g1.Observation {
 	switch {
 	case unread:
 		return g1.NewObservation(kind, nil, []string{fmt.Sprintf("no probe call that could be read went through relay-3: %v", err)})
-	case last.Sub(e.Ready) < b02Given:
+	case after < b02Probes && last.Sub(e.Ready) < b02Probing:
 		return g1.NewObservation(kind, nil, []string{fmt.Sprintf("the %d probe calls after relay-3 was Ready ended after %v", after, last.Sub(e.Ready))})
 	}
 	return g1.NewObservation(kind, []string{fmt.Sprintf("none of %d probe calls after relay-3 was Ready went through it", after)}, nil)

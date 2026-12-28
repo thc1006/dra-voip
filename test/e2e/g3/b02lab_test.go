@@ -66,7 +66,11 @@ esac
 	bin := strings.TrimPrefix(strings.SplitN(env[0], string(os.PathListSeparator), 2)[0], "PATH=")
 	stage := strings.TrimPrefix(env[2], "STAGE=")
 	labfake.WriteFiles(t, map[string]string{
-		filepath.Join(bin, "go"): "#!/bin/sh\necho \"go $*\" >>" + log + "\necho '{}'\n",
+		// A probe call has passed through relay-3 once four are listed.
+		filepath.Join(bin, "go"): "#!/bin/sh\necho \"go $*\" >>" + log + "\n" + `for d; do [ ! -e "$d/probes.tsv" ] || break; done
+if [ "$(wc -l <"$d/probes.tsv")" -ge ${B02_FIRST:-4} ]; then echo '{"first": "t"}'; else echo '{}'; fi
+[ -e "$d/probes-end" ] # as expansion, 1 while a probe is under way
+`,
 		filepath.Join(stage, "bin", "sipcase"): "#!/bin/bash\necho \"sipcase $*\" >>" + log + `
 while [ $# -gt 0 ]; do [ "$1" != -out ] || d=$2; shift; done
 [ "${d##*/}" = call ] || exit 0
@@ -79,7 +83,7 @@ until [ -e "$d/triggers/bye" ]; do sleep 0.1; done
 	})
 	out = t.TempDir()
 	cmd := exec.Command(filepath.Join("..", "..", "..", "test", "e2e", "g3", "b02lab.sh"), out)
-	cmd.Env = append(os.Environ(), append(env, "B02_BEFORE=2", "B02_PERIOD=1", "B02_AFTER=2", "candidate_s=2")...)
+	cmd.Env = append(os.Environ(), append(env, "B02_BEFORE=2", "B02_PERIOD=1", "B02_AFTER=1", "candidate_s=2")...)
 	cmd.Env = append(cmd.Env, more...)
 	b, err := cmd.CombinedOutput()
 	t.Logf("b02lab.sh:\n%s", b)
@@ -97,7 +101,7 @@ func TestB02Lab(t *testing.T) {
 	probe := "sipcase lab -ssh "
 	want := []string{"-out " + out + "/call -limit 30m\n", probe, "-a-ua ua-c -b-ua ua-d", " -beside run-1 -limit 45s\n", "create -f -\n",
 		"wait -n voip-ns1 --for=condition=Ready pod/relay-3", probe, "-a-ua ua-c", "sipcase ended the call\n",
-		"go run ./test/e2e/g3/cmd/expansion -call call -media 10.77.0.11:20256-20511 " + out + " relay-3\n"}
+		"go run ./test/e2e/g3/cmd/expansion -media 10.77.0.11:20256-20511 -call call " + out + " relay-3\n"}
 	if !labfake.InOrder(calls, want) {
 		t.Errorf("b02lab.sh's calls are not %q in order:\n%s", want, calls)
 	}
@@ -109,7 +113,7 @@ func TestB02Lab(t *testing.T) {
 	if _, perr := time.Parse(time.RFC3339Nano+"\n", string(until)); err != nil || perr != nil {
 		t.Errorf("call/until is %q, %v, want a time", until, err)
 	}
-	for f, want := range map[string]string{"added-media": "10.77.0.11:20256-20511\n", "call.exit": "0\n", "expansion.json": "{}\n", "watch-whole": ""} {
+	for f, want := range map[string]string{"added-media": "10.77.0.11:20256-20511\n", "call.exit": "0\n", "expansion.json": "{\"first\": \"t\"}\n", "watch-whole": ""} {
 		if b, err := os.ReadFile(filepath.Join(out, f)); err != nil || string(b) != want {
 			t.Errorf("%s is %q, %v; want %q", f, b, err, want)
 		}
@@ -123,7 +127,7 @@ func TestB02LabNotReady(t *testing.T) {
 	if err != nil {
 		t.Fatalf("b02lab.sh: %v", err)
 	}
-	if want := "cmd/expansion -call call -media 10.77.0.11:20256-20511 " + out + " relay-3\n"; !labfake.InOrder(calls, []string{"sipcase ended the call\n", want}) {
+	if want := "cmd/expansion -media 10.77.0.11:20256-20511 -call call " + out + " relay-3\n"; !labfake.InOrder(calls, []string{"sipcase ended the call\n", want}) {
 		t.Errorf("b02lab.sh did not end with %q:\n%s", want, calls)
 	}
 	if b, err := os.ReadFile(filepath.Join(out, "added-media")); err != nil || string(b) != "10.77.0.11:20256-20511\n" {
@@ -135,6 +139,27 @@ func TestB02LabNotReady(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(out, "watch-whole")); err != nil {
 		t.Error(err)
+	}
+}
+
+// Without a probe call through relay-3 the driver places B02_PROBES more,
+// or probes for B02_LIMIT seconds, and still leaves the evidence.
+func TestB02LabNoneThrough(t *testing.T) {
+	for _, limit := range []string{"B02_PROBES=12", "B02_LIMIT=8"} {
+		out, calls, err := runB02Lab(t, true, true, "B02_FIRST=99", limit)
+		if err != nil {
+			t.Fatalf("b02lab.sh with %s: %v", limit, err)
+		}
+		n := strings.Count(calls, "-a-ua ua-c")
+		if limit == "B02_PROBES=12" && n < 12 || n >= 30 {
+			t.Errorf("b02lab.sh with %s placed %d probe calls", limit, n)
+		}
+		if b, err := os.ReadFile(filepath.Join(out, "steps.txt")); err != nil || !strings.Contains(string(b), "no probe call has passed through the added relay") {
+			t.Errorf("steps.txt with %s is %q, %v, want it to say that none passed", limit, b, err)
+		}
+		if b, err := os.ReadFile(filepath.Join(out, "expansion.json")); err != nil || string(b) != "{}\n" {
+			t.Errorf("expansion.json with %s is %q, %v", limit, b, err)
+		}
 	}
 }
 
@@ -161,7 +186,7 @@ func TestB01LabBaseline(t *testing.T) {
 	if err != nil {
 		t.Fatalf("b02lab.sh: %v", err)
 	}
-	if want := "cmd/expansion -call call -baseline -media 10.77.0.11:20256-20511 " + out + " relay-3\n"; !strings.Contains(calls, want) || strings.Contains(calls, "resourceclaim") {
+	if want := "cmd/expansion -baseline -media 10.77.0.11:20256-20511 -call call " + out + " relay-3\n"; !strings.Contains(calls, want) || strings.Contains(calls, "resourceclaim") {
 		t.Errorf("b02lab.sh's calls lack %q or read a claim:\n%s", want, calls)
 	}
 	if b, err := os.ReadFile(filepath.Join(out, "plan.json")); err != nil || !strings.Contains(string(b), `"arm": "baseline"`) {
