@@ -123,9 +123,8 @@ func PlannedEnd(dir, variant string) (g1.Observation, error) {
 
 // stateEpoch returns epoch, in hex, from the state.db at path, which
 // must match the SHA-256 that its VM read after the copy, in
-// path.sha256. A fault on a page bbolt maps, as in a file cut short, is
-// an error.
-func stateEpoch(path, epoch string) (_ state.Epoch, err error) {
+// path.sha256.
+func stateEpoch(path, epoch string) (state.Epoch, error) {
 	id, err := ids.ParseEpochID(epoch)
 	if err != nil {
 		return state.Epoch{}, err
@@ -141,6 +140,24 @@ func stateEpoch(path, epoch string) (_ state.Epoch, err error) {
 	if strings.TrimSpace(string(sum)) != fmt.Sprintf("%x", sha256.Sum256(b)) {
 		return state.Epoch{}, fmt.Errorf("%s differs from its .sha256", filepath.Base(path))
 	}
+	var ep state.Epoch
+	found := false
+	err = viewRecords(path, func(tx *state.LocalTx, r string) error {
+		e, ok, err := tx.Epoch(r, id)
+		if ok && !found {
+			ep, found = e, true
+		}
+		return err
+	})
+	if err == nil && !found {
+		err = fmt.Errorf("no epoch %s in %s", epoch, filepath.Base(path))
+	}
+	return ep, err
+}
+
+// viewRecords calls view for each record of the state.db at path. A
+// fault on a page bbolt maps, as in a file cut short, is an error.
+func viewRecords(path string, view func(tx *state.LocalTx, record string) error) (err error) {
 	defer debug.SetPanicOnFault(debug.SetPanicOnFault(true))
 	defer func() {
 		if p := recover(); p != nil {
@@ -149,26 +166,15 @@ func stateEpoch(path, epoch string) (_ state.Epoch, err error) {
 	}()
 	db, err := bolt.Open(path, 0, &bolt.Options{ReadOnly: true, Timeout: time.Second})
 	if err != nil {
-		return state.Epoch{}, err
+		return err
 	}
 	defer func() { _ = db.Close() }()
-	var records []string
-	err = db.View(func(tx *bolt.Tx) error {
-		if rec := tx.Bucket([]byte("rec")); rec != nil {
-			return rec.ForEach(func(r, _ []byte) error { records = append(records, string(r)); return nil })
+	return state.View(db, func(tx *state.LocalTx) error {
+		for _, r := range tx.Records() {
+			if err := view(tx, r); err != nil {
+				return err
+			}
 		}
 		return nil
 	})
-	if err != nil {
-		return state.Epoch{}, err
-	}
-	for _, r := range records {
-		var e state.Epoch
-		var ok bool
-		err := state.View(db, func(tx *state.LocalTx) (err error) { e, ok, err = tx.Epoch(r, id); return err })
-		if err != nil || ok {
-			return e, err
-		}
-	}
-	return state.Epoch{}, fmt.Errorf("no epoch %s in %s", epoch, filepath.Base(path))
 }
