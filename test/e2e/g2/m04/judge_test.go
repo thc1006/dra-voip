@@ -22,6 +22,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -81,9 +82,10 @@ func record(t *testing.T, dir string, c g0a.Call) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		n := int(c.Duration.Seconds()) * 8000
+		// A second has whole cycles of every tone, so it repeats.
+		second := tone.Sine(tone.Frequencies[u.Tone], g0a.ToneAmplitude, 0, 8000, 8000)
 		rec := filepath.Join(dir, ua, "out", filepath.Base(g0a.RecFile))
-		if err := wav.Write(rec, 8000, tone.Sine(tone.Frequencies[u.Tone], g0a.ToneAmplitude, 0, 8000, n)); err != nil {
+		if err := wav.Write(rec, 8000, slices.Repeat(second, int(c.Duration.Seconds()))); err != nil {
 			t.Fatal(err)
 		}
 	}

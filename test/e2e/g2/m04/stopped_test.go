@@ -238,19 +238,22 @@ func TestJudgeStoppedAfterAdd(t *testing.T) {
 			edit(t, dir, "before/relayepoch-1.json", func(s string) string { return strings.Replace(s, `"Registrable"`, `"Draining"`, 1) })
 		}, nil, Invalid, "m04-precondition: "},
 	} {
-		dir := fullRun(t)
-		if tc.change != nil {
-			tc.change(t, dir)
-		}
-		for _, name := range append(tc.lacks, "ng-relay-1.journal", "ng-relay-3.journal", "relayepoch-3.json", "call-n1") {
-			if err := os.RemoveAll(filepath.Join(dir, name)); err != nil {
-				t.Fatal(err)
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := fullRun(t)
+			if tc.change != nil {
+				tc.change(t, dir)
 			}
-		}
-		write(t, dir, map[string]string{"stopped.json": `{"at": "2026-12-20T19:30:00Z", "why": "relay-3 did not come up", "relay": "relay-3"}`})
-		if result, reasons := Judge(dir); result != tc.result || !strings.HasPrefix(reasons[0], tc.reason) {
-			t.Errorf("%s: Judge() = %s, %q; want %s with a first reason starting %q", tc.name, result, reasons, tc.result, tc.reason)
-		}
+			for _, name := range append(tc.lacks, "ng-relay-1.journal", "ng-relay-3.journal", "relayepoch-3.json", "call-n1") {
+				if err := os.RemoveAll(filepath.Join(dir, name)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write(t, dir, map[string]string{"stopped.json": `{"at": "2026-12-20T19:30:00Z", "why": "relay-3 did not come up", "relay": "relay-3"}`})
+			if result, reasons := Judge(dir); result != tc.result || !strings.HasPrefix(reasons[0], tc.reason) {
+				t.Errorf("Judge() = %s, %q; want %s with a first reason starting %q", result, reasons, tc.result, tc.reason)
+			}
+		})
 	}
 	dir := fullRun(t)
 	rewritten(t, dir)

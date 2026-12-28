@@ -85,24 +85,27 @@ func TestJudgeMissingFile(t *testing.T) {
 		"call-a/ua-a/out/pjsua.log":     {"m04-precondition"},
 		"call-a/ua-b/out/pjsua.log":     {"m04-precondition"},
 	} {
-		dir := fullRun(t)
-		remove(t, dir, name)
-		want := filepath.Base(name)
-		if name == nodeA+".log" {
-			want = "the holder's log: the log is empty"
-		}
-		result, reasons := Judge(dir)
-		for _, c := range checks {
-			if c = c + ": "; result != Invalid || !slices.ContainsFunc(reasons, func(r string) bool { return strings.HasPrefix(r, c) && strings.Contains(r, want) }) {
-				t.Errorf("without %s: Judge() = %s, %q; want INVALID with %s for %q", name, result, reasons, c, want)
+		t.Run("without "+name, func(t *testing.T) {
+			t.Parallel()
+			dir := fullRun(t)
+			remove(t, dir, name)
+			want := filepath.Base(name)
+			if name == nodeA+".log" {
+				want = "the holder's log: the log is empty"
 			}
-		}
-		rewritten(t, dir)
-		for _, judge := range []func(string) (Result, []string){Judge, JudgeLoad} {
-			if result, reasons := judge(dir); result != Fail || !strings.Contains(reasons[0], "m04-kept: ") {
-				t.Errorf("endpoint.json changed, without %s: %s, %q; want FAIL for m04-kept", name, result, reasons)
+			result, reasons := Judge(dir)
+			for _, c := range checks {
+				if c = c + ": "; result != Invalid || !slices.ContainsFunc(reasons, func(r string) bool { return strings.HasPrefix(r, c) && strings.Contains(r, want) }) {
+					t.Errorf("Judge() = %s, %q; want INVALID with %s for %q", result, reasons, c, want)
+				}
 			}
-		}
+			rewritten(t, dir)
+			for _, judge := range []func(string) (Result, []string){Judge, JudgeLoad} {
+				if result, reasons := judge(dir); result != Fail || !strings.Contains(reasons[0], "m04-kept: ") {
+					t.Errorf("endpoint.json changed: %s, %q; want FAIL for m04-kept", result, reasons)
+				}
+			}
+		})
 	}
 }
 
@@ -881,6 +884,7 @@ func TestJudge(t *testing.T) {
 		}, result: Fail, reason: "m04-not-held: ", b: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			run := fullRun
 			if tc.b {
 				run = runB

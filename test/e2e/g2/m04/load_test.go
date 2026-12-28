@@ -229,6 +229,7 @@ func TestJudgeLoad(t *testing.T) {
 		{name: "no counts", change: func(t *testing.T, dir string) { remove(t, dir, "counts.txt") }, result: Invalid, reason: "m04: m04-media: counts.txt has no counts"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			rate := full
 			if tc.rate != nil {
 				rate = tc.rate(t)
