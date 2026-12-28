@@ -17,9 +17,12 @@ limitations under the License.
 package labctl
 
 import (
+	"archive/tar"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path"
 	"path/filepath"
@@ -53,6 +56,9 @@ func firstBoot(ctx context.Context, u *upRun) error {
 			err = fmt.Errorf("first boot of %s stopped at %s: %w", vm.Name, stage, err)
 			return errors.Join(err, u.collect(ctx, vm))
 		}
+		if err := u.saveNetwork(ctx, vm); err != nil {
+			return fmt.Errorf("network files of %s: %w", vm.Name, err)
+		}
 	}
 	// The next start of a domain overwrites its serial log.
 	if err := u.saveSerial(ctx, "first-boot"); err != nil {
@@ -65,6 +71,50 @@ func firstBoot(ctx context.Context, u *upRun) error {
 			}
 		}
 	}
+	return nil
+}
+
+// saveNetwork copies the netplan files cloud-init wrote on vm, and the
+// networkd files netplan made of them, to network/<vm>/ in the build's
+// evidence, and their SHA-256 to the build record.
+func (u *upRun) saveNetwork(ctx context.Context, vm lab.VM) error {
+	out, err := u.onVM(ctx, vm, "sudo", "tar", "-cf", "-", "-C", "/", "etc/netplan", "run/systemd/network")
+	if err != nil {
+		return err
+	}
+	dir := filepath.Join(u.e.EvidenceDir, "lab-build", u.rec.BuildID, "network", vm.Name)
+	sums := map[string]string{}
+	for r := tar.NewReader(bytes.NewReader(out)); ; {
+		h, err := r.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		if h.Typeflag != tar.TypeReg {
+			continue
+		}
+		if !filepath.IsLocal(h.Name) {
+			return fmt.Errorf("the VM's tar holds %q", h.Name)
+		}
+		b, err := io.ReadAll(r)
+		if err != nil {
+			return err
+		}
+		p := filepath.Join(dir, h.Name)
+		if err := errors.Join(os.MkdirAll(filepath.Dir(p), 0o700), os.WriteFile(p, b, 0o600)); err != nil {
+			return err
+		}
+		sums["/"+h.Name] = hexSHA256(b)
+	}
+	if len(sums) == 0 {
+		return errors.New("the VM has none")
+	}
+	if u.rec.NetworkFiles == nil {
+		u.rec.NetworkFiles = map[string]map[string]string{}
+	}
+	u.rec.NetworkFiles[vm.Name] = sums
 	return nil
 }
 
