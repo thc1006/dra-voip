@@ -98,12 +98,16 @@ func TestReadTCP(t *testing.T) {
 	}
 }
 
+// A segment that the snaplen cut is an error, beside those before and
+// after it.
 func TestReadTCPSnaplen(t *testing.T) {
 	d := frame(layers.LinkTypeEthernet, etherIPv4, tcp4(t, &layers.TCP{SrcPort: 40000, DstPort: 2223, ACK: true}, []byte("e1-1 d7:command4:pinge")))
-	ci := gopacket.CaptureInfo{Timestamp: time.Unix(1764806400, 0), CaptureLength: len(d) - 4, Length: len(d)}
-	_, _, err := ReadTCP(writePcap(t, layers.LinkTypeEthernet, uint32(len(d)-4), []pkt{{ci, d[:len(d)-4]}}))
-	if err == nil || !strings.Contains(err.Error(), "cut by the snaplen") {
-		t.Errorf("ReadTCP of a cut segment: %v, want cut by the snaplen", err)
+	whole := gopacket.CaptureInfo{Timestamp: time.Unix(1764806400, 0), CaptureLength: len(d), Length: len(d)}
+	cut := whole
+	cut.CaptureLength -= 4
+	segs, incomplete, err := ReadTCP(writePcap(t, layers.LinkTypeEthernet, uint32(len(d)), []pkt{{whole, d}, {cut, d[:len(d)-4]}, {whole, d}}))
+	if err == nil || !strings.Contains(err.Error(), "cut by the snaplen") || incomplete || len(segs) != 2 {
+		t.Errorf("ReadTCP = %d segments, incomplete %v, %v; want 2, false and cut by the snaplen", len(segs), incomplete, err)
 	}
 }
 
