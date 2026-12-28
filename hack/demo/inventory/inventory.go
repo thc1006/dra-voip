@@ -43,8 +43,9 @@ const gatePorts = 16384
 // Ownerships returns the EndpointOwnership of each worker nodes[i], at
 // ips[i] on the machine machines[i], with n blocks: the fixed ones, or
 // with a seed that is not 0 blocks drawn from it, of ports media ports
-// each when ports is not 0. Each owner entry is at at.
-func Ownerships(nodes, ips, machines []string, n int, seed uint64, ports int64, at time.Time) ([]*v1alpha1.EndpointOwnership, error) {
+// each when ports is not 0. auth grants the blocks, and each owner entry
+// is at at.
+func Ownerships(nodes, ips, machines []string, n int, seed uint64, ports int64, auth endpoint.Authority, at time.Time) ([]*v1alpha1.EndpointOwnership, error) {
 	slots := fixed(len(nodes), n)
 	if seed != 0 {
 		slots = drawn(rand.New(rand.NewPCG(seed, 0)), len(nodes), n, ports)
@@ -56,7 +57,7 @@ func Ownerships(nodes, ips, machines []string, n int, seed uint64, ports int64, 
 	}
 	var eos []*v1alpha1.EndpointOwnership
 	for i := range nodes {
-		eo, err := ownership(nodes[i], ips[i], machines[i], slots[i], at)
+		eo, err := ownership(nodes[i], ips[i], machines[i], slots[i], auth, at)
 		if err != nil {
 			return nil, err
 		}
@@ -105,9 +106,9 @@ func drawn(r *rand.Rand, workers, n int, ports int64) [][]slot {
 	return slots
 }
 
-// ownership is the record of ip with a block in each slot, owned by node
-// since at.
-func ownership(node, ip, machine string, slots []slot, at time.Time) (*v1alpha1.EndpointOwnership, error) {
+// ownership is the record of ip with a block of auth in each slot, owned
+// by node since at.
+func ownership(node, ip, machine string, slots []slot, auth endpoint.Authority, at time.Time) (*v1alpha1.EndpointOwnership, error) {
 	listener := func(l endpoint.Listener) v1alpha1.ListenerSpec {
 		return v1alpha1.ListenerSpec{Transport: l.Transport, BindIP: l.BindIP.String(), Port: int32(l.Port)}
 	}
@@ -116,7 +117,7 @@ func ownership(node, ip, machine string, slots []slot, at time.Time) (*v1alpha1.
 		b, err := endpoint.ParseBlock(endpoint.RawBlock{Realm: realm, LocalIP: ip, AdvertisedIP: ip, MediaFirst: s.first, MediaLast: s.last,
 			GateIngress:   endpoint.RawListener{Transport: "UDP", BindIP: ip, Port: s.gate},
 			RelayBackend:  endpoint.RawListener{Transport: "TCP", BindIP: "127.0.0.1", Port: s.backend},
-			KamailioSetID: s.set, Authority: string(endpoint.AuthorityDRA)})
+			KamailioSetID: s.set, Authority: string(auth)})
 		if err != nil {
 			return nil, err
 		}

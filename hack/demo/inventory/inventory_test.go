@@ -22,6 +22,8 @@ import (
 	"os"
 	"testing"
 	"time"
+
+	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
 // TestOwnerships draws again the inventory of a lab check run, whose
@@ -35,7 +37,7 @@ func TestOwnerships(t *testing.T) {
 	nodes, ips := []string{"worker-a", "worker-b"}, []string{"10.77.0.11", "10.77.0.12"}
 	machines := []string{"7c355ab0-e830-56cc-aa5c-8b3b328b2908", "a1fe0485-5b9a-55de-8c7b-b40447deca69"}
 	at := time.Date(2026, 12, 17, 4, 32, 46, 37333844, time.UTC)
-	eos, err := Ownerships(nodes, ips, machines, 2, 1797481862, 0, at)
+	eos, err := Ownerships(nodes, ips, machines, 2, 1797481862, 0, endpoint.AuthorityDRA, at)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,7 +51,7 @@ func TestOwnerships(t *testing.T) {
 	if got := b.String() + fmt.Sprintf("# seed %d\n", 1797481862); got != string(want) {
 		t.Errorf("drawn again:\n%s\nwant\n%s", got, want)
 	}
-	fixed, err := Ownerships(nodes, ips, machines, 2, 0, 0, at)
+	fixed, err := Ownerships(nodes, ips, machines, 2, 0, 0, endpoint.AuthorityDRA, at)
 	if err != nil || fixed[0].Spec.Blocks[0].GateIngress.Port != 25001 || fixed[1].Spec.Blocks[1].KamailioSetID != 4 {
 		t.Errorf("fixed inventory: %+v, %v; want gate port 25001 first and set 4 last", fixed, err)
 	}
