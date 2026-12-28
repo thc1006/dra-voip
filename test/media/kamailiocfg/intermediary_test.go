@@ -1,0 +1,172 @@
+//go:build g0a && linux
+
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package kamailiocfg_test
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/thc1006/dra-voip/test/media/g0a"
+)
+
+// phoneVia puts under a request's Via another one, which a proxy in front
+// of the phone that sent it would leave.
+func phoneVia(req string) string {
+	return strings.Replace(req, "Max-Forwards: ", "Via: SIP/2.0/UDP 192.0.2.7:5060;branch=z9hG4bK-phone\r\nMax-Forwards: ", 1)
+}
+
+// proxyRoute is the Record-Route of a proxy in front of the callee.
+const proxyRoute = "\r\nRecord-Route: <sip:192.0.2.8;lr>"
+
+// wantIntermediary fails unless Kamailio logged one line for side of call.
+func (k *g2) wantIntermediary(side, call string) {
+	k.t.Helper()
+	const kind = "G4-UNDECLARED-INTERMEDIARY"
+	if err := g0a.WaitLog(k.t.Context(), k.rt, k.name, kind+" side="+side, 10*time.Second); err != nil {
+		k.t.Error(err)
+	}
+	if n := strings.Count(k.settledLog(kind), "ci="+call+"\n"); n != 1 {
+		k.t.Errorf("%d %s lines for %s, want one", n, kind, call)
+	}
+}
+
+// wantItems fails unless rec has the items of with and none of without.
+func wantItems(t *testing.T, rec map[string]string, with, without []string) {
+	t.Helper()
+	for _, item := range with {
+		if rec[item] == "" {
+			t.Errorf("record %v has no %s", rec, item)
+		}
+	}
+	for _, item := range without {
+		if rec[item] != "" {
+			t.Errorf("record %v has %s", rec, item)
+		}
+	}
+}
+
+// Neither a BYE nor a reply to one counts from a caller whose INVITE came
+// through a proxy; the callee's still do.
+func TestG2CallerIntermediary(t *testing.T) {
+	const id = "caller-proxy"
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u, caller := newUA(t, "callee", answerSDP), newUA(t, "", "")
+	caller.send(k, phoneVia(inviteRequest(caller.addr, id, "callee@"+u.addr, offer)))
+	resp := caller.next(t, "SIP/2.0 200")
+	c := &call{k: k, id: id, u: u, from: caller.c, route: string(recordRoute.FindSubmatch(resp)[1]), cseq: 1}
+	c.ack()
+	u.next(t, "ACK")
+	k.recordWith(id, "ak", "cm")
+	u.send(k, strings.Replace(c.byeFromCallee(), "sip:caller@127.0.0.1:9", "sip:caller@"+caller.addr, 1))
+	caller.next(t, "BYE")
+	u.next(t, "SIP/2.0 200")
+	c.cseq++
+	c.post(c.in("BYE", caller.addr, ""))
+	u.next(t, "BYE")
+	caller.next(t, "SIP/2.0 200")
+	wantItems(t, k.recordWith(id, "eb", "er"), []string{"cm", "eb", "er"}, []string{"cb", "cr", "em"})
+	k.wantIntermediary("c", id)
+}
+
+// The same for a callee whose 200 has another proxy's Record-Route, and for
+// one that only its BYE's second Via shows.
+func TestG2CalleeIntermediary(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	dial := func(id, status string) (*call, *ua, *rawUA) {
+		t.Helper()
+		caller, callee := newUA(t, "", ""), newRawUA(t)
+		caller.send(k, inviteRequest(caller.addr, id, "callee@"+callee.addr, offer))
+		callee.reply(callee.next(t, "INVITE "), status, answerSDP)
+		resp := caller.next(t, "SIP/2.0 200")
+		routes := recordRoute.FindAllSubmatch(resp, -1)
+		c := &call{k: k, id: id, u: &ua{c: callee.c, addr: callee.addr, tag: "callee"}, from: caller.c,
+			route: string(routes[len(routes)-1][1]), cseq: 1}
+		c.ack()
+		callee.next(t, "ACK ")
+		return c, caller, callee
+	}
+	calleeBye := func(c *call, caller *ua) string {
+		return strings.Replace(c.byeFromCallee(), "sip:caller@127.0.0.1:9", "sip:caller@"+caller.addr, 1)
+	}
+
+	c, caller, callee := dial("callee-proxy", "200 OK"+proxyRoute)
+	c.cseq++
+	c.post(c.in("BYE", caller.addr, ""))
+	callee.reply(callee.next(t, "BYE "), "200 OK", "")
+	caller.next(t, "SIP/2.0 200")
+	c.u.send(k, calleeBye(c, caller))
+	callee.next(t, "SIP/2.0 200")
+	wantItems(t, k.recordWith(c.id, "cb", "cr"), []string{"em", "cb", "cr"}, []string{"eb", "er", "cm"})
+	k.wantIntermediary("e", c.id)
+
+	c, caller, callee = dial("callee-bye-proxy", "200 OK")
+	c.u.send(k, phoneVia(calleeBye(c, caller)))
+	callee.next(t, "SIP/2.0 200")
+	wantItems(t, k.recordWith(c.id, "em", "cr"), []string{"em", "cr"}, []string{"eb"})
+	k.wantIntermediary("e", c.id)
+}
+
+// A final failure is no evidence either once a 180 showed the proxy, and
+// the call's delete is recorded all the same.
+func TestG2FailureBehindIntermediary(t *testing.T) {
+	const id = "failure-proxy"
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	caller, callee := newUA(t, "", ""), newRawUA(t)
+	caller.send(k, inviteRequest(caller.addr, id, "callee@"+callee.addr, offer))
+	inv := callee.next(t, "INVITE ")
+	callee.reply(inv, "180 Ringing"+proxyRoute, "")
+	caller.next(t, "SIP/2.0 180")
+	callee.reply(inv, "486 Busy Here", "")
+	caller.next(t, "SIP/2.0 486")
+	wantItems(t, k.recordWith(id, "em"), []string{"em", "tt"}, []string{"ee"})
+	wantDelete(t, k.deletes(), id, 1)
+	k.wantIntermediary("e", id)
+}
+
+// When both callees of a forked call fail, that is evidence only if
+// neither showed a proxy.
+func TestG2ForkFailureBehindIntermediary(t *testing.T) {
+	k, _, caller, first, second := forkCall(t, "fork-plain")
+	fail := func(firstRing, secondRing string) {
+		t.Helper()
+		a, b := first.next(t, "INVITE "), second.next(t, "INVITE ")
+		first.reply(a, "180 Ringing"+firstRing, "")
+		second.reply(b, "180 Ringing"+secondRing, "")
+		first.reply(a, "408 Request Timeout", "")
+		first.next(t, "ACK ")
+		second.reply(b, "486 Busy Here", "")
+		finalFailure(t, caller)
+	}
+	fail("", "")
+	k.settled("fork-plain")
+	for id, ring := range map[string][2]string{"fork-both": {proxyRoute, proxyRoute}, "fork-first": {proxyRoute, ""}, "fork-second": {"", proxyRoute}} {
+		caller = newUA(t, "", "")
+		caller.send(k, inviteRequest(caller.addr, id, "callee@"+first.addr, offer))
+		fail(ring[0], ring[1])
+		wantItems(t, k.recordWith(id, "em"), []string{"em", "tt"}, []string{"ee"})
+		k.wantIntermediary("e", id)
+	}
+}

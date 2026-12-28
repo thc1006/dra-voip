@@ -129,6 +129,19 @@ relays a call uses. It takes SIP only over UDP, and a new call only from the add
 stand in for a session border controller: put one in front of it when calls come from
 outside the cluster.
 
+## A SIP proxy next to Kamailio gives no evidence
+
+A BYE, or a reply to one, counts as the end of a side's media only when it comes from the
+user agent itself. Kamailio takes a side to be behind another proxy when its INVITE or BYE
+has a second Via, or when its reply to the INVITE carries another proxy's Record-Route,
+and logs `G4-UNDECLARED-INTERMEDIARY` once for that side. Nothing that side sends is then
+evidence that it stopped, so when a call needs that evidence, its block goes to Quarantined
+once its relay is cleaned up. In a call that `kamailio.fork` sends to two callees, a proxy
+that shows in a reply before one of them answers, or in the answer, marks the callee's side,
+whichever answers. A proxy that shows neither sign counts as the user agent. So does a
+back-to-back user agent, as most session border controllers are, which sends requests of its
+own. List one in `kamailio.uaList` only if the media goes through it too.
+
 ## dra-voip-node has no liveness probe
 
 dra-voip-node has a readiness probe but no liveness or startup probe
