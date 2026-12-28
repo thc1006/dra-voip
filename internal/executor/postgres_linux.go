@@ -79,6 +79,18 @@ func (p *Postgres) Put(ctx context.Context, row Row) error {
 	})
 }
 
+// Delete removes the row of row's set ID and URL, if there is one.
+func (p *Postgres) Delete(ctx context.Context, row Row) error {
+	return p.exec(ctx, func(ctx context.Context, c *pgconn.PgConn) error {
+		url, err := c.EscapeString(row.URL)
+		if err != nil {
+			return err
+		}
+		_, err = c.Exec(ctx, fmt.Sprintf("DELETE FROM rtpengine WHERE setid = %d AND url = '%s'", row.SetID, url)).ReadAll()
+		return err
+	})
+}
+
 // exec runs f on a new connection, so a restarted server needs nothing.
 func (p *Postgres) exec(ctx context.Context, f func(context.Context, *pgconn.PgConn) error) error {
 	if p.noAnswer != nil && time.Since(p.at) < postgresWait {

@@ -59,17 +59,26 @@ func newCtl() *fakeCtl {
 		db: db, nodes: slices.Clone(db.rows), idle: map[string]bool{}, fail: map[string]error{}, reply: map[string][]binrpc.Value{}}
 }
 
-// fakeDB is the set database of the tests; Put fails for the URL fail.
+// fakeDB is the set database of the tests; Put and Delete fail for the URL
+// fail, and every call while down.
 type fakeDB struct {
 	rows []Row
 	fail string
+	down bool
 }
 
-func (d *fakeDB) Rows(context.Context) ([]Row, error) { return slices.Clone(d.rows), nil }
+var errDB = errors.New("the set database is down")
+
+func (d *fakeDB) Rows(context.Context) ([]Row, error) {
+	if d.down {
+		return nil, errDB
+	}
+	return slices.Clone(d.rows), nil
+}
 
 func (d *fakeDB) Put(_ context.Context, row Row) error {
-	if row.URL == d.fail {
-		return errors.New("the set database is down")
+	if d.down || row.URL == d.fail {
+		return errDB
 	}
 	for i, r := range d.rows {
 		if r.SetID == row.SetID && r.URL == row.URL {
@@ -78,6 +87,14 @@ func (d *fakeDB) Put(_ context.Context, row Row) error {
 		}
 	}
 	d.rows = append(d.rows, row)
+	return nil
+}
+
+func (d *fakeDB) Delete(_ context.Context, row Row) error {
+	if d.down || row.URL == d.fail {
+		return errDB
+	}
+	d.rows = slices.DeleteFunc(d.rows, func(r Row) bool { return r.SetID == row.SetID && r.URL == row.URL })
 	return nil
 }
 
@@ -242,6 +259,8 @@ type fakeAPI struct {
 	listErr  error
 	termGets int
 	setLists int
+	setsErr  error
+	setsNext string // the continue token of a list of sets
 	lists    int
 	answers  int
 	warnings []string
@@ -290,7 +309,10 @@ func (f fakeSets) Get(_ context.Context, name string) (*v1alpha1.SetAuthority, e
 
 func (f fakeSets) List(context.Context, metav1.ListOptions) (*v1alpha1.SetAuthorityList, error) {
 	f.setLists++
-	l := &v1alpha1.SetAuthorityList{}
+	if f.setsErr != nil {
+		return nil, f.setsErr
+	}
+	l := &v1alpha1.SetAuthorityList{ListMeta: metav1.ListMeta{Continue: f.setsNext}}
 	for _, name := range slices.Sorted(maps.Keys(f.sets)) {
 		l.Items = append(l.Items, *f.sets[name].DeepCopy())
 	}

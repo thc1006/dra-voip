@@ -31,7 +31,8 @@ import (
 // that nonce, is refused. The terms of another ControlTerm than the
 // record's are compared with the request alone. Recover clears the
 // candidates, keeps the admission counters, and starts a closed record of
-// the new term, which Fence and Reopen then fence, apply and open.
+// the new term, which Fence and Reopen then fence, apply and open. That
+// record has the available sets without a SetAuthority.
 func (e *Executor) Recover(ctx context.Context) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -76,7 +77,11 @@ func (e *Executor) Recover(ctx context.Context) error {
 	if inc == "" {
 		return errors.New("kamailio restarted during the recovery")
 	}
-	if err := e.save(Record{Term: ct.Spec.Term, TermUID: ct.UID, Incarnation: inc, Closed: true}); err != nil {
+	sets, err := e.unlistedSets(ctx, r)
+	if err != nil {
+		return err
+	}
+	if err := e.save(Record{Term: ct.Spec.Term, TermUID: ct.UID, Incarnation: inc, Closed: true, Sets: sets}); err != nil {
 		return err
 	}
 	e.lost, e.foundLost, e.behind = nil, nil, nil

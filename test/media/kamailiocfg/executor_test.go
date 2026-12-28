@@ -399,6 +399,9 @@ func TestExecutorRestart(t *testing.T) {
 		if raw, _ := k.invite(fmt.Sprintf("restart-%d-b", i), "callee"); !bytes.HasPrefix(raw, []byte("SIP/2.0 503 No Relay")) {
 			t.Errorf("start %d: INVITE after Reopen: %q, want 503 No Relay", i, raw)
 		}
+		if i == 1 {
+			removesRow(k, e, a)
+		}
 		// Set 7 has no relay, so its member stays disabled, also after a restart.
 		if n, err := c.Call(t.Context(), "rtpengine.show", "all"); err != nil || len(n) != 1 || member(t, n[0], "disabled").Int != 1 {
 			t.Errorf("start %d: rtpengine.show all %+v, %v; want the member of set 7 disabled", i, n, err)
@@ -418,6 +421,21 @@ func notReady(k *g2, callID string) {
 	k.t.Helper()
 	if raw, _ := k.invite(callID, "callee"); !bytes.HasPrefix(raw, []byte("SIP/2.0 503 Not Ready")) {
 		k.t.Errorf("INVITE %s: %q, want 503 Not Ready", callID, raw)
+	}
+}
+
+// removesRow gives set 9 a row that no SetAuthority names, which the second
+// step of e removes from the set database and from Kamailio.
+func removesRow(k *g2, e *executor.Executor, a *api) {
+	k.t.Helper()
+	k.psql("kamailio", "INSERT INTO rtpengine (setid, url) VALUES (9, 'udp:127.0.0.1:2224')")
+	// Kamailio refuses a reload within 10 s of its start.
+	for range 14 {
+		_ = e.Reenable(k.t.Context(), []v1alpha1.SetAuthority{*a.set.DeepCopy()})
+		time.Sleep(time.Second) //nolint:forbidigo // the executor's tick
+	}
+	if rows := k.psql("kamailio", "SELECT setid, url, disabled FROM rtpengine"); rows != "7|"+a.set.Spec.Member+"|1" {
+		k.t.Errorf("set database %q, want set 7's row alone", rows)
 	}
 }
 

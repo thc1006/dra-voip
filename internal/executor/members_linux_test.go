@@ -454,3 +454,32 @@ func TestApplyEnableWaitDelaysNoStop(t *testing.T) {
 		})
 	}
 }
+
+// TestRemovedRow gives set 7 a second member, which no SetAuthority names.
+func TestRemovedRow(t *testing.T) {
+	e, ctl, api := applier(t)
+	api.eos[0].Spec.Blocks = api.eos[0].Spec.Blocks[:1]
+	api.eos = append(api.eos, record("eo-a", 8))
+	api.sets["set-8"] = &v1alpha1.SetAuthority{ObjectMeta: metav1.ObjectMeta{Name: "set-8"},
+		Spec: v1alpha1.SetAuthoritySpec{SetID: 8, Member: "udp:10.0.0.8:2223", Revision: 1}}
+	if err := e.reconcile(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	ctl.db.rows = append(ctl.db.rows, Row{SetID: 7, URL: "udp:10.0.0.2:2223"})
+	if _, err := ctl.Call(t.Context(), "rtpengine.reload"); err != nil {
+		t.Fatal(err)
+	}
+	if reason(e.Witness(t.Context(), "eo-a")) != "SetMembers" {
+		t.Error("a witness with two members of set 7")
+	}
+	for range 2 {
+		_ = e.reconcile(t.Context())
+	}
+	want := []Row{{SetID: 7, URL: "udp:10.0.0.1:2223"}, {SetID: 8, URL: "udp:10.0.0.8:2223", Disabled: true}}
+	if !slices.Equal(ctl.nodes, want) {
+		t.Errorf("Kamailio lists %+v, want %+v", ctl.nodes, want)
+	}
+	if err := e.Witness(t.Context(), "eo-a"); err != nil || api.eos[1].Status.Witness.Nonce != nonce {
+		t.Errorf("Witness: %v, witness %+v; want one written", err, api.eos[1].Status.Witness)
+	}
+}

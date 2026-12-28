@@ -78,10 +78,12 @@ type Row struct {
 }
 
 // Database is Kamailio's set database, which only the executor writes.
-// Put adds row, or sets Disabled in the row of its set ID and URL.
+// Put adds row, or sets Disabled in the row of its set ID and URL; Delete
+// removes that row.
 type Database interface {
 	Rows(ctx context.Context) ([]Row, error)
 	Put(ctx context.Context, row Row) error
+	Delete(ctx context.Context, row Row) error
 }
 
 // Kube is the API the executor uses. Term names the ControlTerm of its
