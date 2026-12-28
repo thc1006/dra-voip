@@ -157,8 +157,10 @@ watcher=("$!")
 restart "$old" &
 watcher+=("$!")
 call "$ns" relay-a "$out/call-a" -duration 60s
-wait "${watcher[1]}" || fail "the restart of dra-voip-node during the call failed"
-nodes_unwatch
+rc=0
+wait "${watcher[1]}" || rc=$?
+nodes_unwatch # also when the restart failed after the wait for the new Pod
+((rc == 0)) || fail "the restart of dra-voip-node during the call failed"
 grep -q ^node-ready "$out/marks.tsv" || fail "dra-voip-node's new Pod on $worker is not Ready"
 wait "${watcher[0]}" || fail "the log of $old did not end with its container"
 watcher=()
