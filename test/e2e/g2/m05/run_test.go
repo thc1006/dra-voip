@@ -1199,10 +1199,14 @@ func TestM05JudgeMissingFile(t *testing.T) {
 		slices.SortStableFunc(p.bridge, func(a, b capture.UDP) int { return a.At.Compare(b.At) })
 	}
 	for file, rows := range map[string][]string{
-		"trigger.log":           {"m05-schedule"},
-		"kamailio.log":          {"m05-stall"},
-		"hold.log":              {"m05-c3-refused", "m05-cutoff"},
-		"blockquarantines.json": {"m05-drain"},
+		"trigger.log":            {"m05-schedule"},
+		"kamailio.log":           {"m05-stall"},
+		"hold.log":               {"m05-c3-refused", "m05-cutoff"},
+		"blockquarantines.json":  {"m05-drain"},
+		"relay-R.log":            {"m05-c5-dropped", "m05-cutoff", "m05-drain"},
+		"relayepochs-watch.json": {"m05-drain"},
+		"relay-pod.json":         nil,
+		"r-epoch":                nil,
 	} {
 		run := func(change func(*passing)) (*runjson.Verdict, []string) {
 			p := passingRun()
