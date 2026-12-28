@@ -17,6 +17,9 @@ limitations under the License.
 package g3
 
 import (
+	"bytes"
+	"cmp"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -30,6 +33,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	resourceapi "k8s.io/api/resource/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	statedb "github.com/thc1006/dra-voip/internal/state"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
@@ -375,6 +379,88 @@ func UpgradeSetup(s Stop) g1.Observation {
 	return g1.NewObservation("upgrade-setup", fails, voids)
 }
 
+// UpgradeFirstRefused judges upgrade-first-refused: no Prepare of relay-2's
+// first claim gave a device after an Unprepare of the claim succeeded, and
+// the first Prepare got ClaimRevoked. r has the claim and the event record of
+// the base's dra-voip-node on its node.
+func UpgradeFirstRefused(r Refused) g1.Observation {
+	var fails, voids []string
+	for _, id := range r.given() {
+		fails = append(fails, "a Prepare of relay-2's first claim gave "+id+" after its Unprepare")
+	}
+	if why := r.unrefused(); why != "" {
+		voids = append(voids, why)
+	}
+	if r.Lost != "" {
+		voids = append(voids, "the event record is not whole: "+r.Lost)
+	}
+	return g1.NewObservation("upgrade-first-refused", fails, voids)
+}
+
+// given returns the CDI IDs that Prepares of r's claim gave after an
+// Unprepare of it succeeded.
+func (r Refused) given() []string {
+	var ids []string
+	unprepared := false
+	for _, e := range r.Record {
+		var d prepareResult
+		if json.Unmarshal(e.Data, &d) != nil || d.Claim != string(r.Claim.UID) {
+			continue
+		}
+		if e.Kind == "unprepare-result" && d.Error == "" {
+			unprepared = true
+		}
+		if e.Kind == "prepare-result" && unprepared && d.CDIID != "" {
+			ids = append(ids, d.CDIID)
+		}
+	}
+	return ids
+}
+
+// endsEarly says that r's record may end before the last Prepare of its
+// claim, or "" when a Prepare of relay-2.2's claim, one of claims, gave a
+// CDI ID after every event of r's claim.
+func (r Refused) endsEarly(claims []resourceapi.ResourceClaim) string {
+	second := slices.IndexFunc(claims, func(c resourceapi.ResourceClaim) bool {
+		return c.Namespace == "voip-ns2" && slices.ContainsFunc(c.OwnerReferences, func(o metav1.OwnerReference) bool { return o.Name == "relay-2.2" })
+	})
+	past := false
+	for _, e := range r.Record {
+		var d struct {
+			Claim, CDIID string
+			Claims       []string
+		}
+		_ = json.Unmarshal(e.Data, &d) // other kinds have other data
+		if slices.Contains(append(d.Claims, d.Claim), string(r.Claim.UID)) {
+			past = false
+		} else if second >= 0 && d.Claim == string(claims[second].UID) && d.CDIID != "" {
+			past = true
+		}
+	}
+	if past {
+		return ""
+	}
+	return "it has no Prepare of relay-2.2's claim after the last event of relay-2's first"
+}
+
+// readFirst reads what UpgradeFirstRefused judges from dir, and notes the
+// files that it cannot read in unread. A record that begins after the claim
+// was made, as after a restart of dra-voip-node, is not whole.
+func readFirst(dir string, unread g1.Unread) Refused {
+	var r Refused
+	unread.Note("claim-relay-2.json", readJSON(filepath.Join(dir, "claim-relay-2.json"), &r.Claim))
+	log, err := os.ReadFile(filepath.Join(dir, "node-before.log"))
+	if err == nil {
+		r.Record, err = g1.ReadEvents(bytes.NewReader(log))
+		_, r.Lost = g1.Whole(r.Record)
+	}
+	unread.Note("node-before.log", err)
+	if len(r.Record) > 0 && r.Lost == "" && !time.Unix(0, r.Record[0].Realtime).Before(r.Claim.CreationTimestamp.Time) {
+		r.Lost = "it begins after the claim was made"
+	}
+	return r
+}
+
 // Freeze is what upgrade.sh kept while kubelet on the second worker was
 // frozen: kubelet's /proc/PID/stat before relay-2 was made and after the
 // Unprepare of its claim, and relay-2's first Pod after the Unprepare.
@@ -439,12 +525,17 @@ func prepared(p corev1.Pod) bool {
 	})
 }
 
-// judgeStopped judges a run that upgrade.sh ended at a relay. Without the
-// Pods there is nothing to judge.
+// judgeStopped judges a run that upgrade.sh ended at a relay. relay-2 has
+// its claim's file once it was bound. Without the Pods the rest is not judged.
 func judgeStopped(dir, stopped string) ([]g1.Observation, error) {
+	var obs []g1.Observation
+	if exists(dir, "claim-relay-2.json") {
+		unread := g1.Unread{}
+		obs = unread.Judge(upgradeFiles, UpgradeFirstRefused(readFirst(dir, unread)))
+	}
 	s := Stop{At: stopped, Freeze: readFreeze(dir)}
 	if err := readItems(dir, "relays-before.json", &s.Pods); err != nil {
-		return nil, err
+		return obs, err
 	}
 	base, baseErr := digests(filepath.Join(dir, "digests-base.txt"), 3)
 	head, headErr := digests(filepath.Join(dir, "digests.txt"), 4)
@@ -455,7 +546,7 @@ func judgeStopped(dir, stopped string) ([]g1.Observation, error) {
 			s.Unread = append(s.Unread, err.Error())
 		}
 	}
-	return []g1.Observation{UpgradeSetup(s)}, nil
+	return append(obs, UpgradeSetup(s)), nil
 }
 
 // readItems reads the list in dir's file name to items. An empty one is an
@@ -548,6 +639,7 @@ var upgradeFiles = map[string]g1.Files{
 		"blockquarantines-before.json", "resourceclaims-before.json"}},
 	"upgrade-pods-running":   {Reads: []string{"schemas.txt", "relays-before.json"}},
 	"upgrade-aborted-kept":   {Reads: []string{"relayobjects-before.json"}},
+	"upgrade-first-refused":  {Needs: []string{"claim-relay-2.json"}, Reads: []string{"node-before.log", "resourceclaims-before.json"}},
 	"upgrade-schema-refusal": {Reads: []string{"digests-base.txt", "helm-rollback-rc.txt", "relays-rollback.json", "resourceslices-rollback.json"}},
 }
 
@@ -591,6 +683,10 @@ func JudgeUpgrade(dir string) ([]g1.Observation, error) {
 	}
 	// None of these depends on when the steps ran.
 	kept = append(kept, UpgradeRelaysKept(u), UpgradeBlocksKept(u), UpgradePodsRunning(u), UpgradeAbortedKept(u))
+	// relay-2.2 was Ready before the first step, and the log was read then.
+	first := readFirst(dir, u.Unread)
+	first.Lost = cmp.Or(first.Lost, first.endsEarly(u.Before.Claims))
+	kept = append(kept, UpgradeFirstRefused(first))
 	if u.Unread["schemas.txt"] == nil && u.pastSchema("rollback") {
 		kept = append(kept, UpgradeSchemaRefusal(u))
 	}
