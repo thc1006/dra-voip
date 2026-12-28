@@ -83,6 +83,8 @@ func TestM17(t *testing.T) {
 		{"R's log cut", "INVALID", "relay-R.log: the log ends", func(r *Replaced) { r.Cut = g1.LogCut([]byte("time=x")) }},
 		{"second RTPengine in a log cut", "FAIL", "2 rtpengine started", func(r *Replaced) { r.Started, r.Cut = 2, g1.LogCut([]byte("time=x")) }},
 		{"no quarantine", "FAIL", "no BlockQuarantine", func(r *Replaced) { r.Quarantines = nil }},
+		{"released without the kill", "INVALID", "killed false", func(r *Replaced) { r.unkilled() }},
+		{"hold.log cut after the hit, R runs on", "INVALID", "killed false", func(r *Replaced) { r.unkilled(); r.Hold = r.Hold[:1] }},
 		{"no hit", "INVALID", "fault-hits.log has []", func(r *Replaced) { r.control() }},
 		{"no hit, block given out", "FAIL", "claim relay-4-claim got b1", func(r *Replaced) { r.control(); r.given() }},
 		{"no hit, R runs on", "FAIL", "does not end with", func(r *Replaced) {
