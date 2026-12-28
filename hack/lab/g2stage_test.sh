@@ -227,5 +227,26 @@ grep -q '^podman run .* localhost/dra-voip/rtpengine-delayed:mr26.0.1.33 rtpengi
 VERSION='Version: mr26.0.1.33 git-157a' stage -check -delayed "$T/heuristic"
 if ! { ((rc != 0)) && grep -q 'not with delayed learning' "$T/out"; }; then fail "-delayed, an image without it: exit $rc, $(cat "$T/out")"; fi
 
+# With -base it also holds the build of another commit, from a clone at
+# that commit, under names that images/ does not have.
+base=$(git -C "$C" rev-parse HEAD)
+echo new >"$C/deployments/helm/dra-voip/new"
+sed -i 's/:abc/:def/' "$C/hack/build-images.sh"
+git -C "$C" add -A
+git -C "$C" -c user.name=t -c user.email=t@t commit -qm next
+S=$T/base
+stage -check -base "$base" "$S"
+((rc == 0)) || fail "-base: exit $rc, $(cat "$T/out")"
+for n in NODE=dra-voip-node CONTROLLER=voip-controller RELAY=voip-relay EXECUTOR=voip-kamailio-executor; do
+  image=${n#*=}
+  grep -qx "${n%%=*}=localhost/dra-voip/$image:abc" "$S/images-base.env" || fail "-base: images-base.env: $(cat "$S/images-base.env")"
+  grep -qx "${n%%=*}=localhost/dra-voip/$image:def" "$S/images.env" || fail "-base: images.env: $(cat "$S/images.env")"
+  [[ $(cat "$S/images-base/base-$image.oci.tar" 2>/dev/null) == "localhost/dra-voip/$image:abc" ]] || fail "-base: no archive of the base's $image"
+done
+[[ $(cat "$S/commit-base") == "$base" && ! -e $S/chart-base/new && -e $S/chart/new ]] || fail "-base: commit-base $(cat "$S/commit-base"), $(ls "$S/chart-base")"
+grep -q 'images-base/base-voip-relay.oci.tar$' "$S/SHA256SUMS" || fail "-base: SHA256SUMS lacks the base's images"
+stage -check -base HEAD "$T/same"
+if ! { ((rc == 2)) && [[ ! -e $T/same ]]; }; then fail "-base HEAD: exit $rc, $(cat "$T/out")"; fi
+
 ((fails == 0)) || exit 1
 echo "g2stage_test: ok"

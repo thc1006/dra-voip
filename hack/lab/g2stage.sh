@@ -18,7 +18,7 @@
 # runner's g3.sh take, from HEAD of the clone it is run in, which must
 # have no changes and keep its HEAD until the stage is made.
 #
-#   g2stage.sh [-check] [-rollback] [-baseline] [-delayed] STAGE
+#   g2stage.sh [-check] [-rollback] [-baseline] [-delayed] [-base COMMIT] STAGE
 #
 # STAGE, which must not exist, gets images/*.oci.tar of dra-voip-node,
 # its dravoip_faults build, voip-controller, voip-relay, its
@@ -42,20 +42,26 @@
 # images-baseline/ with each one's buildinfo, and their names in
 # images.env. -delayed does as -rollback with RTPengine mr26.0.1.33
 # compiled with delayed endpoint learning as its default, for
-# learning-delayed, into images-delayed/. A STAGE inside the clone must be
-# in a directory that git ignores.
+# learning-delayed, into images-delayed/. -base also builds the
+# dra-voip-node, voip-controller, voip-relay and voip-kamailio-executor of
+# COMMIT, an older build that a run installs first and upgrades from, in a
+# clone of its own in _output/upgrade-base/COMMIT, for g3.sh's options base
+# and base-node: images-base/ holds them, images-base.env their names as
+# images.env does, and chart-base/ and commit-base are COMMIT's. A STAGE
+# inside the clone must be in a directory that git ignores.
 # Exit status: 0 when the stage is made, 2 for a usage error or a tree it
 # does not take, and that of the failed step when one fails, which is 2
 # too for make.
 set -o errexit -o nounset -o pipefail
 
-check="" rollback="" baseline="" delayed=""
+check="" rollback="" baseline="" delayed="" base=""
 [[ ${1:-} == -check ]] && check=1 && shift
 [[ ${1:-} == -rollback ]] && rollback=1 && shift
 [[ ${1:-} == -baseline ]] && baseline=1 && shift
 [[ ${1:-} == -delayed ]] && delayed=1 && shift
+[[ ${1:-} == -base && -n ${2:-} ]] && base=$2 && shift 2
 (($# == 1)) || {
-  echo "usage: g2stage.sh [-check] [-rollback] [-baseline] [-delayed] STAGE" >&2
+  echo "usage: g2stage.sh [-check] [-rollback] [-baseline] [-delayed] [-base COMMIT] STAGE" >&2
   exit 2
 }
 S=$(realpath -m "$1")
@@ -73,6 +79,13 @@ fi
 if [[ -e $S ]]; then
   echo "g2stage.sh: $S exists" >&2
   exit 2
+fi
+if [[ -n $base ]]; then
+  base=$(git rev-parse --verify "$base^{commit}")
+  if [[ $base == "$commit" ]]; then
+    echo "g2stage.sh: the base is HEAD" >&2
+    exit 2
+  fi
 fi
 mkdir -p "$S/bin" "$S/images" "$S/sipp" "$S/load"
 
@@ -142,6 +155,30 @@ EOF
   echo "RTPENGINE_DELAYED=$d" >>"$S/images.env"
   mkdir "$S/images-delayed"
   podman save --format oci-archive -o "$S/images-delayed/rtpengine-delayed.oci.tar" "$d"
+fi
+if [[ -n $base ]]; then
+  B=$PWD/_output/upgrade-base/$base
+  if [[ ! -d $B ]]; then
+    git clone -q --no-checkout . "$B"
+    git -C "$B" checkout -q --detach "$base"
+  fi
+  (cd "$B" && hack/build-images.sh "${go[@]}")
+  mkdir "$S/images-base"
+  for n in "${go[@]}"; do
+    ref=$(jq -re .image "$B/_output/images/$n.json")
+    # g3.sh copies it beside the archive in images/, so its name differs.
+    podman save --format oci-archive -o "$S/images-base/base-$n.oci.tar" "$ref"
+    cp "$B/_output/images/$n.json" "$S/images-base/"
+    case $n in
+      dra-voip-node) echo "NODE=$ref" ;;
+      voip-controller) echo "CONTROLLER=$ref" ;;
+      voip-relay) echo "RELAY=$ref" ;;
+      voip-kamailio-executor) echo "EXECUTOR=$ref" ;;
+    esac
+  done >"$S/images-base.env"
+  echo "POSTGRES=$pgl" >>"$S/images-base.env"
+  cp -r "$B/deployments/helm/dra-voip" "$S/chart-base"
+  echo "$base" >"$S/commit-base"
 fi
 
 make lab-tools
