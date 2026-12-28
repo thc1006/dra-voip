@@ -385,3 +385,82 @@ func TestRetireQuarantinedAfterRelay(t *testing.T) {
 		t.Errorf("after Unprepare: block %s held by %q, want Retired with no holder", b.State, b.ClaimUID)
 	}
 }
+
+// holdSync stores a tightening at the next generation.
+func (tn *testNode) holdSync(t *testing.T) {
+	t.Helper()
+	g, err := tn.gen(t)
+	if err == nil {
+		err = state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+			return tx.AddSync(testRecord, g.LocalGen+1, state.Change{Block: testBlock, ToState: "Retired", Reason: "Retire"})
+		})
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A block Retired between two tries of the record's initialization, and
+// one Retired after it, are both listed in status.retiredBlocks.
+func TestRetireBetweenInits(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		from    string // the block's state before it retires
+		lostCAS int    // of the second try
+		held    bool   // a tightening at the next generation before the third try
+	}{
+		{"row 6", "Available", 0, false},
+		{"row 7", "Quarantined", 0, false},
+		{"row 7, then row 5", "Quarantined", 1, false},
+		{"row 7, then row 5, held", "Quarantined", 1, true},
+	} {
+		tn := newStartNode(t)
+		eo, second := grownEO(t, 20256)
+		tn.api.eo.Spec = eo.Spec
+		try := func() error { return tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()) }
+		if c.from == "Quarantined" {
+			if err := try(); err != nil {
+				t.Fatalf("%s: %v", c.name, err)
+			}
+			tn.transferHere()
+			try = func() error { return tn.reconcileRound(t.Context()) }
+			// The base read is the first read after the isolation.
+			tn.bqs.onCreate = func(*v1alpha1.BlockQuarantine) { tn.api.getErrs = 1 }
+		} else {
+			tn.api.getErrs = 1
+		}
+		if err := try(); !errors.Is(err, reconcile.ErrRetry) {
+			t.Fatalf("%s: first try: %v, want ErrRetry", c.name, err)
+		}
+		tn.api.eo.Spec.Blocks[0].Retired = true
+		if err := tn.Node.retire(t.Context(), testBlock, c.from, false); err != nil || tn.block(t).State != "Retired" {
+			t.Fatalf("%s: block %s, %v; want Retired", c.name, tn.block(t).State, err)
+		}
+		tn.holdSync(t)
+		tn.api.lostCAS = c.lostCAS
+		if err := try(); (err != nil) != (c.lostCAS > 0) {
+			t.Errorf("%s: second try: %v", c.name, err)
+		}
+		if c.held {
+			tn.holdSync(t)
+		}
+		if err := try(); err != nil {
+			t.Errorf("%s: third try: %v", c.name, err)
+		}
+		var left []uint64
+		err := state.View(tn.Ledger.DB, func(tx *state.LocalTx) (err error) { left, err = tx.Syncs(testRecord); return err })
+		if err != nil || !slices.Equal(left, []uint64{2}) {
+			t.Errorf("%s: tightenings %v, %v; want only the new one, 2", c.name, left, err)
+		}
+		if got := tn.syncedRetired(t); len(got) != 1 || got[0].Name != testBlock {
+			t.Errorf("%s: retiredBlocks %+v, want %s", c.name, got, testBlock)
+		}
+		tn.api.eo.Spec.Blocks[1].Retired = true
+		if err := tn.RetireBlocks(t.Context()); err != nil {
+			t.Errorf("%s: retire the second block: %v", c.name, err)
+		}
+		if got := tn.syncedRetired(t); len(got) != 2 || got[1].Name != endpoint.DeviceName(second) {
+			t.Errorf("%s: retiredBlocks %+v, want %s too", c.name, got, endpoint.DeviceName(second))
+		}
+	}
+}

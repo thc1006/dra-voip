@@ -259,7 +259,27 @@ func (l *LocalTx) Sync(r string, gen uint64) (Change, bool, error) {
 	return c, ok, err
 }
 
-// DeleteSync removes a tightening once it is synced.
+// Syncs returns the generations of record r's tightenings to sync, in
+// order. A value that does not open or decode fails the whole list.
+func (l *LocalTx) Syncs(r string) ([]uint64, error) {
+	path := bs("rec", r, "sync")
+	b := bucketAt(l.tx, path)
+	if b == nil {
+		return nil, nil
+	}
+	var out []uint64
+	c := b.Cursor()
+	for k, v := c.First(); k != nil; k, v = c.Next() {
+		var ch Change
+		if err := openJSON(path, k, v, KindSync, &ch); err != nil {
+			return nil, err
+		}
+		out = append(out, binary.BigEndian.Uint64(k))
+	}
+	return out, nil
+}
+
+// DeleteSync removes a tightening.
 func (l *LocalTx) DeleteSync(r string, gen uint64) error {
 	return del(l.tx, bs("rec", r, "sync"), binary.BigEndian.AppendUint64(nil, gen))
 }
