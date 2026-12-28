@@ -22,9 +22,11 @@
 # when its call of 60 s starts. Once both sides' media reach relay-1,
 # relay-2 is listed on worker-b and relay-3, of any node, waits Pending.
 # Then sigterm deletes voip-controller's Pod and sigkill kills its
-# process on the VM of its node, and the run waits up to 120 s for it to be
-# Ready again. After the call the run waits X03_SETTLE seconds, 20 by
-# default, as x03.sh does. OUT_DIR gets what go run
+# process on the VM of its node, and the run waits for it to be Ready
+# again, for at most X03_READY seconds, 120 by default. After the call the
+# run waits X03_SETTLE seconds, 20 by default, as x03.sh does. From the
+# restart on, a step that fails does not stop the run, which then exits 1
+# at its end: the judge needs the state after. OUT_DIR gets what go run
 # ./test/e2e/g3/cmd/judge X03 OUT_DIR reads.
 
 set -o errexit -o nounset -o pipefail
@@ -34,7 +36,7 @@ out=$(realpath -e "$1") stage=${STAGE:?}
 . "$(dirname "${BASH_SOURCE[0]}")/../../../hack/lab/lib.sh"
 # shellcheck source=hack/keep.sh
 . "$(dirname "${BASH_SOURCE[0]}")/../../../hack/keep.sh"
-variant=${X03_VARIANT:-} settle=${X03_SETTLE:-20}
+variant=${X03_VARIANT:-} settle=${X03_SETTLE:-20} ready=${X03_READY:-120}
 case $variant in
 sigterm | sigkill) ;;
 *) echo "x03lab.sh: X03_VARIANT is $variant, not sigterm or sigkill" >&2 && exit 2 ;;
@@ -51,22 +53,28 @@ unschedulable() {
 # that shows the judge that the answer was not cut.
 kamailio_list() { k exec -n kamailio deploy/kamailio -c kamailio -- sh -c "kamcmd $1 && echo listed"; }
 
+# state_file is keep in cluster_state, whose variables it uses.
+state_file() { keep "$@" || { rc=1 && [[ $when == after ]]; }; }
+
 # cluster_state WHEN writes what the X03 judge compares, as demo.sh does
 # on kind, and what the lab adds: the ControlTerms and SetAuthorities, the
 # executor's log, and Kamailio's sets and candidates as it lists them.
+# After the restart a read that fails does not stop the others;
+# cluster_state then returns 1.
 cluster_state() {
-  local r
-  keep "$out/controller-$1.json" controller
-  keep "$out/controlterms-$1.json" k get controlterms -o json
-  keep "$out/setauthorities-$1.json" k get setauthorities -o json
-  keep "$out/executor-$1.log" k logs -n kamailio deploy/kamailio -c executor
-  keep "$out/kamailio-sets-$1.txt" kamailio_list "rtpengine.show all"
-  keep "$out/kamailio-candidates-$1.txt" kamailio_list "htable.dump cand"
-  keep "$out/leases-$1.json" k get leases -n dra-voip-system -o json
-  keep "$out/relays-$1.json" k get pods -A -o json
-  keep "$out/ledgers-$1.json" k get configmaps -A --field-selector metadata.name=voip-relays-ledger -o json
-  for r in relayepochs resourceslices blockquarantines; do keep "$out/$r-$1.json" k get "$r" -o json; done
-  keep "$out/resourceclaims-$1.json" k get resourceclaims -A -o json
+  local when=$1 rc=0 r
+  state_file "$out/controller-$1.json" controller
+  state_file "$out/controlterms-$1.json" k get controlterms -o json
+  state_file "$out/setauthorities-$1.json" k get setauthorities -o json
+  state_file "$out/executor-$1.log" k logs -n kamailio deploy/kamailio -c executor
+  state_file "$out/kamailio-sets-$1.txt" kamailio_list "rtpengine.show all"
+  state_file "$out/kamailio-candidates-$1.txt" kamailio_list "htable.dump cand"
+  state_file "$out/leases-$1.json" k get leases -n dra-voip-system -o json
+  state_file "$out/relays-$1.json" k get pods -A -o json
+  state_file "$out/ledgers-$1.json" k get configmaps -A --field-selector metadata.name=voip-relays-ledger -o json
+  for r in relayepochs resourceslices blockquarantines; do state_file "$out/$r-$1.json" k get "$r" -o json; done
+  state_file "$out/resourceclaims-$1.json" k get resourceclaims -A -o json
+  return "$rc"
 }
 
 # restarted OLD: one voip-controller Pod is Ready, and it is not OLD, the
@@ -104,24 +112,30 @@ log "the restart of voip-controller, $variant"
 cluster_state before
 # shellcheck disable=SC2034 # wait_for reads it
 old=$(jq -r '.items[0] | "\(.metadata.uid) \([.status.containerStatuses[].restartCount] | add)"' "$out/controller-before.json")
+if [[ $variant == sigkill ]]; then
+  node=$(jq -r '.items[0].spec.nodeName' "$out/controller-before.json")
+  addr=$(k get node "$node" -o 'jsonpath={.status.addresses[?(@.type=="InternalIP")].address}')
+fi
+rc=0
+# failed STEP notes that STEP failed after the restart.
+failed() { log "after the restart: $1 failed" && rc=1; }
 mark restart
 case $variant in
 sigterm) k delete pods -n dra-voip-system -l app.kubernetes.io/name=voip-controller --wait=false ;;
-sigkill)
-  node=$(jq -r '.items[0].spec.nodeName' "$out/controller-before.json")
-  on "$(k get node "$node" -o 'jsonpath={.status.addresses[?(@.type=="InternalIP")].address}')" 'sudo pkill -KILL -x voip-controller'
-  ;;
-esac
+sigkill) on "$addr" 'sudo pkill -KILL -x voip-controller' ;;
+esac || failed "the command that restarts voip-controller"
 # shellcheck disable=SC2016 # wait_for evaluates it
-if wait_for 120 'restarted "$old"'; then mark controller-ready; fi
+if wait_for "$ready" 'restarted "$old"'; then mark controller-ready; fi
 
-wait "$call"
+wait "$call" || failed "a read of the API around the call"
 call=
 # A restarted voip-controller that forgot a relay would make its Pod on
 # its first sync; the judge reads the cluster after that window.
 sleep "$settle"
-cluster_state after
+cluster_state after || failed "a read of the cluster"
 nodes_unwatch
 # The new process's log; a Pod that never started has none.
-k logs -n dra-voip-system -l app.kubernetes.io/name=voip-controller --tail=-1 >"$out/controller-after.log" || true
+keep "$out/controller-after.log" k logs -n dra-voip-system -l app.kubernetes.io/name=voip-controller --tail=-1 ||
+  failed "the read of voip-controller's log"
 log "done"
+((rc == 0))
