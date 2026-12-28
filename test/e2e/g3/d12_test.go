@@ -229,12 +229,16 @@ func watchFile(t *testing.T, file string, objects ...any) {
 	}
 }
 
-// writeD12 writes the files of d12.sh for r.
+// writeD12 writes the files of d12.sh for r, and numbers its events in
+// order unless they have numbers.
 func writeD12(t *testing.T, r Refused) string {
 	t.Helper()
 	dir := t.TempDir()
 	var log strings.Builder
-	for _, e := range r.Record {
+	for i, e := range r.Record {
+		if e.Seq == 0 {
+			e.Seq = uint64(i + 1)
+		}
 		b, err := json.Marshal(e)
 		if err != nil {
 			t.Fatal(err)
@@ -269,6 +273,10 @@ func writeD12(t *testing.T, r Refused) string {
 func TestD12(t *testing.T) {
 	cut := refused(t)
 	cut.Whole = false
+	lost := refused(t)
+	lost.Record[1].Seq = 3
+	granted := grantedToo(t)
+	granted.Record[2].Seq = 4
 	tests := []struct {
 		name string
 		r    Refused
@@ -276,6 +284,8 @@ func TestD12(t *testing.T) {
 	}{
 		{name: "stuck after the refusal", r: refused(t), want: []runjson.JudgmentResult{"holds", "holds", "fail", "fail"}},
 		{name: "watch cut", r: cut, want: []runjson.JudgmentResult{"holds", "void", "void", "void"}},
+		{name: "an event lost", r: lost, want: []runjson.JudgmentResult{"holds", "void", "fail", "fail"}},
+		{name: "a CDI ID after a lost event", r: granted, want: []runjson.JudgmentResult{"holds", "fail", "fail", "fail"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
