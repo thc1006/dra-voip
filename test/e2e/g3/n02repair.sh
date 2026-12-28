@@ -24,10 +24,15 @@
 # block is retired clean, release-range, the ingress drops the range and
 # forgets its flows, add-block names that as the revocation, and the ingress
 # forwards the range to worker-b. ua-c calls ua-d through relay-2 there.
-# OUT_DIR gets the UAs' files of the calls in first and new, the captures of
-# labcap, what the ingress did, the plans and the records. Once relay-1 is
-# deleted, a step of the product that does not succeed ends the run with its
-# name in stopped-at.
+# Once worker-a's block is retired, and until worker-b has had the range for
+# 3 s or more, the injection point sends what ua-a sent in the first call
+# again and again, from its address to the same port. For 3 s before the
+# revocation only the ingress's rule is worker-b's. OUT_DIR gets the UAs'
+# files of the calls in first and new, the captures of labcap, what the
+# ingress did, the plans, the records and the times in marks.tsv, on the
+# clock of the captures.
+# Once relay-1 is deleted, a step of the product that does not succeed ends
+# the run with its name in stopped-at.
 
 set -o errexit -o nounset -o pipefail
 
@@ -39,6 +44,7 @@ set -o errexit -o nounset -o pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/../g2/workerdrv.sh"
 public=10.77.0.9 cp_media=10.77.0.10
 
+mark() { printf '%s\t%s\n' "$1" "$(date +%s.%N)" >>"$out/marks.tsv"; }
 stop_at() {
   step "the repair stopped at: $1"
   echo "$1" >"$out/stopped-at"
@@ -82,7 +88,19 @@ call() {
     -a "$out/$1-$2.json" -b "$out/$1-$3.json" -limit 5m >"$out/$1.log" 2>&1 3<&-
 }
 
-[[ -x $STAGE/bin/ingress ]] || fail "no ingress in the stage"
+# late sends the first 500 RTP packets of ua-a's first call, 20 ms apart,
+# over and over until the file late-stop is there or the driver is gone.
+late() {
+  local from to
+  read -r from to < <(cut -f 2,3 "$out/first/ua-a/out/rtp-out.tsv" | sed -n '1p')
+  until [[ -e $out/late-stop || ! -e /proc/$$ ]]; do
+    # shellcheck disable=SC2024 # OUT_DIR is the user's
+    sudo -n ip netns exec dravoip-lab-injector "$STAGE/bin/injector" replay -pcap "$out/first.pcap" \
+      -from "$from" -to "$to" -first 0 -count 500 >>"$out/late.txt" 2>>"$out/late.stderr" || return
+  done
+}
+
+for t in injector ingress; do [[ -x $STAGE/bin/$t ]] || fail "no $t in the stage"; done
 drv_up
 step "the ingress on cp"
 node_put cp "$STAGE/bin/ingress" /tmp/ingress
@@ -109,6 +127,7 @@ g2_relay voip-ns1 relay-1 worker-a || fail "relay-1 is not a Ready candidate"
 rc=0
 call first ua-a ua-b || rc=$?
 echo "$rc" >"$out/first.exit"
+cp "$out/capture/bridge.pcap" "$out/first.pcap"
 
 step "worker-a gives up the range"
 k delete -n voip-ns1 pod/relay-1 --wait=false
@@ -117,12 +136,27 @@ try_await 300 published "$block" || stop_at cooling
 retire "$rec_a" "$block" || stop_at retire
 plan release-range -record "$rec_a" -advertised-ip "$public" -first "$first" || stop_at release-range
 
-step "the revocation at the ingress"
+step "the revocation at the ingress, under ua-a's old flow"
+bg late
+late=$!
+try_await 30 test -s "$out/late.txt" || fail "the old flow was not sent; see $out/late.stderr"
+sleep 3
+ingress rule-only "$media_b"
+mark rule-only
+sleep 3
+mark revoke
 ingress revoked
+mark revoked
+sleep 3
 
 step "the range at worker-b"
 give worker-b "$rec_b" "$(sha256sum <"$out/revoked.json" | cut -d' ' -f1)" || stop_at add-block
 ingress to-worker-b "$media_b"
+mark forwarded
+sleep 3
+mark late-end
+touch "$out/late-stop"
+wait "$late" || fail "the old flow was not sent to the end; see $out/late.stderr"
 g2_relay voip-ns2 relay-2 worker-b || stop_at relay
 
 step "a call through relay-2"
