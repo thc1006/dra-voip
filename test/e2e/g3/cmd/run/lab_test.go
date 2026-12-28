@@ -735,6 +735,8 @@ func TestLabRecordG2(t *testing.T) {
 		{"failed read of the Pods", once, "third get pods -A", 0, "", false, false},
 		{"failed read of a relay's log", once, "logs -n voip-ns1 relay-1 -c relay", 0, "", false, false},
 		{"failed read of Kamailio's settings", once, "-- sh -c", 0, "", false, false},
+		{"failed read of KubeVoIP's objects", once, "get -n kubevoip", 0, "", false, false},
+		{"failed read of a KubeVoIP log", once, "logs -n kubevoip node", 0, "", false, false},
 		{"failed probe", once, "", 1, "", false, false},
 		{"failed read of the image IDs", once, "", 0, "sudo crictl images -o json", false, false},
 		{"failed read of dra-voip-node's log", once, "--all-containers", 0, "", false, false},
@@ -799,6 +801,9 @@ func TestLabRecordG2(t *testing.T) {
 *"get setauthorities"*) echo sets ;;
 *"get controlterms"*) echo terms ;;
 *"-o name"*) echo pod/node ;;
+*"get pods -n kubevoip -o json") echo '{"items": [{"metadata": {"name": "node"}, "status": {"containerStatuses": [{"containerID": "c1"}]}},
+  {"metadata": {"name": "waits"}, "status": {"containerStatuses": [{}]}}]}' ;;
+*"logs -n kubevoip waits") exit 1 ;;
 *) echo '{}' ;;
 esac
 `
@@ -834,7 +839,7 @@ esac
 					"*\"sha256sum /var/lib/dra-voip/state.db\") echo \"" + sum + "  /var/lib/dra-voip/state.db\" ;; esac\ncat >/dev/null\n",
 			})
 			out := t.TempDir()
-			labfake.WriteFiles(t, map[string]string{filepath.Join(out, "install.txt"): "g2 seed=7 blocks=1\n",
+			labfake.WriteFiles(t, map[string]string{filepath.Join(out, "install.txt"): "g2 seed=7 kubevoip blocks=1\n",
 				filepath.Join(out, "record", "journal-worker-a-"+kept+".ng.journal"):  "kept",
 				filepath.Join(out, "record", "journal-worker-a-"+empty+".ng.journal"): "",
 				filepath.Join(out, "record", "relay-voip-ns1-relay-4.log"):            "kept", filepath.Join(out, "record", "relay-voip-ns1-relay-1.log"): ""})
@@ -863,12 +868,17 @@ esac
 				"clock/probe-cp.txt": "host\nfinal\n", "clock/probe-worker-a.txt": "host\nfinal\n",
 				"clock/probe-ua-1.txt": "host\nfinal\n", "clock/probe-ua-2.txt": "host\nfinal\n",
 				"events.json": "events\n", "logs/relay-voip-ns1-relay-1.log": "relay-1\n", "logs/relay-voip-ns1-relay-4.log": "kept",
+				"../kubevoip/objects.json": "{}\n", "../kubevoip/node.log": "{}\n",
 			}
 			switch tc.fail {
 			case "-- sh -c":
 				delete(want, "kamailio/cfg-get.txt")
 			case "get events -n kamailio":
 				delete(want, "events.json")
+			case "get -n kubevoip":
+				delete(want, "../kubevoip/objects.json")
+			case "logs -n kubevoip node":
+				delete(want, "../kubevoip/node.log")
 			case "third get pods -A":
 				delete(want, "logs/relay-voip-ns1-relay-1.log")
 				delete(want, "logs/relay-voip-ns1-relay-4.log")
@@ -956,6 +966,7 @@ func TestLabScriptUsage(t *testing.T) {
 		{"install", "/s", "/o", "learning-delayed"}, {"install", "/s", "/o", "no-strict-source"}, {"install", "/s", "/o", "g2", "seed=7", "rollback", "learning-delayed"}, {"install", "/s", "/o", "g2", "seed=7", "baseline", "learning-delayed"},
 		{"install", "/s", "/o", "base"}, {"install", "/s", "/o", "g2", "seed=7", "base", "base-node"}, {"install", "/s", "/o", "g2", "seed=7", "base", "rollback"}, {"install", "/s", "/o", "g2", "seed=7", "base", "baseline"}, {"install", "/s", "/o", "g2", "seed=7", "base", "learning-delayed"},
 		{"install", "/s", "/o", "g2", "seed=7", "base-node", "faults"},
+		{"install", "/s", "/o", "kubevoip"}, {"install", "/s", "/o", "g2", "seed=7", "baseline", "kubevoip"}, {"install", "/s", "/o", "g2", "seed=7", "kubevoip", "learning-delayed"}, {"install", "/s", "/o", "g2", "seed=7", "base-node", "kubevoip"},
 		{"install", "/s", "/o", "g2", "seed=7", "hash-table-tout=0"}, {"install", "/s", "/o", "g2", "seed=7", "hash-table-tout=3x"},
 		{"record", "/s", "/o", "x"}, {"remove", "/s", "/o"},
 		{"install", "/s"}, {"preflight", "/s", "/o"}} {
@@ -1174,7 +1185,8 @@ const kamailioPods = `*"get pods -n kamailio"*) echo '{"items": [{"metadata": {"
 // the chart's value, with load-uas SIPp's UAs, with codec-change
 // Kamailio's switch for codec changes, and with rollback RTPengine 26.3
 // or with learning-delayed the one with delayed learning,
-// which no other install loads.
+// which no other install loads. With kubevoip it then installs MetalLB and
+// KubeVoIP from the stage.
 func TestLabInstall(t *testing.T) {
 	for _, tc := range []struct {
 		opts    []string
@@ -1215,6 +1227,10 @@ func TestLabInstall(t *testing.T) {
 		{[]string{"g2", "seed=7", "base-node"}, "{}", []string{"images-base/base-dra-voip-node.oci.tar dravoip@10.78.0.11:/tmp/",
 			"/chart --kubeconfig", "images.node=localhost/dra-voip/dra-voip-node@sha256:b0", "images.controller=localhost/dra-voip/voip-controller@sha256:cc",
 			"relay.image=localhost/dra-voip/voip-relay@sha256:rr"}, nil},
+		{[]string{"g2", "seed=7", "kubevoip"}, "{}", []string{"images-kubevoip/kubevoip-kubevoip.oci.tar dravoip@10.78.0.10:/tmp/", "helm install dra-voip ",
+			"/kubevoip/metallb.yaml", "rollout status daemonset/speaker", "/kubevoip/l2.yaml", "helm install kubevoip ", "/kubevoip-0.6.8.tgz ",
+			"image.repository=localhost/dra-voip/kubevoip-kubevoip,image.tag=v0.6.8 ", "rtpengineImage.repository=localhost/dra-voip/kubevoip-kubevoip-rtpengine,rtpengineImage.tag=v0.5.0",
+			"/kubevoip/relay.yaml", "/kubevoip/gateway.yaml", "mediarelay/relay", "wait -n kubevoip --for=condition=Ready sipgateways,"}, []string{"create -f -"}},
 		{[]string{"g2", "seed=7", "relays", "blocks=2"}, "{}, {}", []string{"manifests -seed 7 -blocks 2 ", "-sets",
 			"images.node=localhost/dra-voip/dra-voip-node@sha256:aa", "relay.image=localhost/dra-voip/voip-relay@sha256:rr", "create -f -", "create -f -", "get endpointownerships"}, []string{"witness.source=none"}},
 		// A variant's blocks replace the case's.
@@ -1279,8 +1295,10 @@ esac
 			filepath.Join(stage, "bin", "path"):                                 "#!/bin/sh\necho \"path $*\" >>" + calls + "\necho \"1 10.77.0.21 32 5060\"\n",
 			filepath.Join(stage, "images-base.env"): "NODE=localhost/dra-voip/dra-voip-node:base\nCONTROLLER=localhost/dra-voip/voip-controller:base\n" +
 				"RELAY=localhost/dra-voip/voip-relay:base\nEXECUTOR=localhost/dra-voip/voip-kamailio-executor:base\nPOSTGRES=localhost/dra-voip/postgres:dev\n",
-			filepath.Join(stage, "images-base", "base-dra-voip-node.oci.tar"): "tar",
-			filepath.Join(stage, "commit-base"):                               "def\n",
+			filepath.Join(stage, "images-base", "base-dra-voip-node.oci.tar"):    "tar",
+			filepath.Join(stage, "commit-base"):                                  "def\n",
+			filepath.Join(stage, "images-kubevoip", "kubevoip-kubevoip.oci.tar"): "tar",
+			filepath.Join(stage, "kubevoip", "metallb-native.yaml"):              "        image: quay.io/metallb/speaker:v0.16.2\n",
 		})
 		bin := strings.SplitN(strings.TrimPrefix(env[0], "PATH="), string(os.PathListSeparator), 2)[0]
 		labfake.WriteFiles(t, map[string]string{
@@ -1315,20 +1333,31 @@ esac
 				t.Errorf("g3.sh install %q wrote g2.cfg %q at the start, %v", tc.opts, b, err)
 			}
 		}
-		if n := strings.Count(string(b), "helm install"); n != 1 {
-			t.Errorf("g3.sh install %q ran helm install %d times, want once", tc.opts, n)
+		charts := 1
+		if slices.Contains(tc.opts, "kubevoip") {
+			charts = 2
+			for f, want := range map[string]string{"metallb.yaml": "image: localhost/dra-voip/metallb-speaker:v0.16.2\n", "l2.yaml": "- 10.77.0.240-10.77.0.247\n",
+				"relay.yaml": "image: localhost/dra-voip/kubevoip-kubevoip-rtpengine:v0.5.0\n"} {
+				if b, err := os.ReadFile(filepath.Join(out, "kubevoip", f)); !strings.Contains(string(b), want) {
+					t.Errorf("g3.sh install %q wrote %s %q, %v, without %q", tc.opts, f, b, err, want)
+				}
+			}
+		}
+		if n := strings.Count(string(b), "helm install"); n != charts {
+			t.Errorf("g3.sh install %q ran helm install %d times, want %d", tc.opts, n, charts)
 		}
 	}
 }
 
 // g3.sh install stops before it touches the lab when the stage's
-// images.env does not name the image that an option wants.
+// images.env does not name the image that an option wants, or the stage
+// has none of KubeVoIP's.
 func TestLabInstallNoImage(t *testing.T) {
-	for opt, want := range map[string]string{"relay-faults": "RELAY_FAULTS", "rollback": "RTPENGINE_ROLLBACK", "baseline": "NODE_BASELINE", "learning-delayed": "RTPENGINE_DELAYED"} {
+	for opt, want := range map[string]string{"relay-faults": "RELAY_FAULTS", "rollback": "RTPENGINE_ROLLBACK", "baseline": "NODE_BASELINE", "learning-delayed": "RTPENGINE_DELAYED", "kubevoip": "images-kubevoip"} {
 		env, calls := labfake.Lab(t, "")
 		stage := strings.TrimPrefix(env[2], "STAGE=")
 		labfake.WriteFiles(t, map[string]string{
-			filepath.Join(stage, "images.env"): "NODE=localhost/dra-voip/dra-voip-node:dev\nRELAY=localhost/dra-voip/voip-relay:dev\n" + want + "=\n",
+			filepath.Join(stage, "images.env"): "NODE=localhost/dra-voip/dra-voip-node:dev\nRELAY=localhost/dra-voip/voip-relay:dev\n" + strings.ReplaceAll(want, "-", "_") + "=\n",
 			filepath.Join(stage, "commit"):     "abc\n",
 		})
 		cmd := exec.Command(filepath.Join("..", "..", "..", "..", "..", "hack", "lab", "g3.sh"), "install", stage, t.TempDir(), "g2", "seed=7", opt)

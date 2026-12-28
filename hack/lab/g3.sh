@@ -17,7 +17,7 @@
 # g3.sh runs the lab steps of a G3 run for test/e2e/g3/cmd/run -env=lab, on
 # the lab host, with the lab lock held by the caller:
 #
-#   g3.sh install STAGE OUT [g2 seed=N [relays | blocks-on=worker-a] [media-ports=N] [hash-table-tout=N] [rollback | baseline | learning-delayed] [no-strict-source] [codec-change] [base | base-node] [load-uas]] [hold-relay] [faults] [relay-faults] [blocks=N]
+#   g3.sh install STAGE OUT [g2 seed=N [relays | blocks-on=worker-a] [media-ports=N] [hash-table-tout=N] [rollback | baseline | learning-delayed | kubevoip] [no-strict-source] [codec-change] [base | base-node] [load-uas]] [hold-relay] [faults] [relay-faults] [blocks=N]
 #   g3.sh record STAGE OUT
 #   g3.sh preflight STAGE
 #
@@ -47,7 +47,9 @@
 # commit that g2stage.sh -base put into the stage, and base-node its
 # dra-voip-node alone, for a run that upgrades to the stage's own; both
 # also load the stage's images, and neither goes with rollback, baseline,
-# learning-delayed, faults or relay-faults.
+# learning-delayed, kubevoip, faults or relay-faults. kubevoip then also
+# installs KubeVoIP as kubevoip.sh does, from a stage of g2stage.sh
+# -kubevoip.
 # install keeps its words in OUT/install.txt.
 # record writes what the run ran on to OUT/record: the lab host's kernel
 # and platform, the cluster, the Pods, the logs of containers that ended
@@ -55,7 +57,9 @@
 # dra-voip-node log, read from the VM at the Node's address; a node
 # whose VM does not answer is listed in skipped.txt and not read. After
 # an install with g2 it also writes lib.sh's g2_record to OUT/record/g2;
-# such an install writes Kamailio's config to OUT/record/g2-start.
+# such an install writes Kamailio's config to OUT/record/g2-start. After
+# one with kubevoip it writes KubeVoIP's objects and logs to
+# OUT/record/kubevoip.
 # preflight checks what a formal run needs of the host: STAGE matches
 # its SHA256SUMS, ~/dra-voip-remote/QUIET exists and no remote gate job
 # runs. Exit status 0, 2 for usage, 1 otherwise.
@@ -65,7 +69,7 @@
 set -o errexit -o nounset -o pipefail
 
 usage() {
-  echo "usage: g3.sh install STAGE OUT [g2 seed=N [relays | blocks-on=worker-a] [media-ports=N] [hash-table-tout=N] [rollback | baseline | learning-delayed] [no-strict-source] [codec-change] [base | base-node] [load-uas]] [hold-relay] [faults] [relay-faults] [blocks=N]" \
+  echo "usage: g3.sh install STAGE OUT [g2 seed=N [relays | blocks-on=worker-a] [media-ports=N] [hash-table-tout=N] [rollback | baseline | learning-delayed | kubevoip] [no-strict-source] [codec-change] [base | base-node] [load-uas]] [hold-relay] [faults] [relay-faults] [blocks=N]" \
     "| g3.sh record STAGE OUT | g3.sh preflight STAGE" >&2
   exit 2
 }
@@ -76,6 +80,7 @@ install)
   for opt in "${@:4}"; do
     case $opt in
     baseline) baseline=1 ;;
+    kubevoip) kubevoip=1 ;;
     g2 | relays | rollback | learning-delayed | no-strict-source | codec-change | base | base-node | hold-relay | faults | relay-faults | blocks=[1-8]) ;;
     load-uas) load_uas=1 ;;
     seed=*) seed=${opt#seed=} ;;
@@ -96,11 +101,12 @@ install)
     # Each of these brings images of its own.
     [[ -z ${baseline:-} || ! " $* " =~ " "(rollback|learning-delayed|faults|relay-faults)" " ]] || usage
     [[ " $* " != *" rollback "* || " $* " != *" learning-delayed "* ]] || usage
+    [[ -z ${kubevoip:-} || ! " $* " =~ " "(rollback|baseline|learning-delayed|base|base-node)" " ]] || usage
     if [[ " $* " == *" base "* || " $* " == *" base-node "* ]]; then
       for opt in rollback baseline learning-delayed faults relay-faults; do [[ " $* " != *" $opt "* ]] || usage; done
       [[ " $* " != *" base "* || " $* " != *" base-node "* ]] || usage
     fi
-  elif [[ -n ${baseline:-}${seed:-}${blocks_on:-}${media_ports:-}${hash_table_tout:-}${load_uas:-} ]] || grep -qE ' (relays|rollback|learning-delayed|no-strict-source|codec-change|base|base-node) ' <<<" $* "; then
+  elif [[ -n ${baseline:-}${kubevoip:-}${seed:-}${blocks_on:-}${media_ports:-}${hash_table_tout:-}${load_uas:-} ]] || grep -qE ' (relays|rollback|learning-delayed|no-strict-source|codec-change|base|base-node) ' <<<" $* "; then
     usage
   fi
   ;;
@@ -115,6 +121,8 @@ if (($# >= 3)); then
 fi
 # shellcheck source=hack/lab/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+# shellcheck source=hack/lab/kubevoip.sh
+. "$(dirname "${BASH_SOURCE[0]}")/kubevoip.sh"
 
 install() {
   local hold="" blocks=1 node w ip opt relay_image="" rtpengine_image="" more_images="" chart="" images_env="" sets=()
@@ -155,6 +163,10 @@ install() {
     cp "$stage/images-base.env" "$stage/commit-base" "$out/"
     [[ " $* " != *" base "* ]] || chart=chart-base images_env=images-base.env
   fi
+  if [[ -n ${kubevoip:-} ]]; then
+    [[ -d $stage/images-kubevoip ]] || { echo "g3.sh: $stage has no images-kubevoip; g2stage.sh -kubevoip makes a stage with it" >&2; exit 1; }
+    more_images=images-kubevoip
+  fi
   if [[ " $* " == *" g2 "* ]]; then
     g2_images
     # g2_images has read images.env again.
@@ -168,6 +180,7 @@ install() {
     kamailio_restarts >"$out/record/g2-start/logs/kamailio-restarts.txt"
     g2_blocks
     [[ " $* " != *" relays "* ]] || g2_relays
+    [[ -z ${kubevoip:-} ]] || kv_install
     return
   fi
   images "$cp" >"$out/images-cp.txt"
@@ -215,6 +228,8 @@ record() {
     on "$ip" 'sudo crictl images -o json' </dev/null >"$out/images-$w.json" || rc=1
     node_log "$w" --all-containers >"$out/dra-voip-node-$w.log" || rc=1
   done
+  # g2_record stops the workers' kubelets, which serve the logs.
+  [[ " $words " != *" kubevoip "* ]] || kv_record "$out/kubevoip" || rc=1
   [[ " $words " != *" g2 "* ]] || g2_record "$out/g2" || rc=1
   return "$rc"
 }
