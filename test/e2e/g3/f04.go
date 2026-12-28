@@ -24,6 +24,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -49,7 +50,13 @@ const coolingLimit = time.Minute
 // Available more than a second before its cooling time ended fails it too.
 // A log of dra-voip-node that was not read whole voids the run, unless
 // what it still shows or the other files fail it.
+//
+// A run of f04late.sh, which has the calls first and new, is judged by
+// f04Late.
 func F04(dir string) ([]g1.Observation, error) {
+	if _, err := os.Stat(filepath.Join(dir, "first")); err == nil {
+		return []g1.Observation{f04Late(dir)}, nil
+	}
 	var claim resourceapi.ResourceClaim
 	var quarantines v1alpha1.BlockQuarantineList
 	for name, v := range map[string]any{"claim-1.json": &claim, "blockquarantines.json": &quarantines} {
@@ -77,20 +84,11 @@ func F04(dir string) ([]g1.Observation, error) {
 			return nil, fmt.Errorf("%s: %w", name, err)
 		}
 	}
-	out, err := os.ReadFile(filepath.Join(dir, "injector.txt"))
-	if err != nil {
+	// The first packet's time is the injection's.
+	var err error
+	if c.Sent, err = firstSent(filepath.Join(dir, "injector.txt")); err != nil {
 		return nil, err
 	}
-	// The first packet's time is the injection's; a line is "sent SEQ TS UNIXNANO".
-	f := strings.Fields(string(out))
-	if len(f) < 4 || f[0] != "sent" {
-		return nil, errors.New("injector.txt: no packet sent")
-	}
-	var ns int64
-	if _, err := fmt.Sscan(f[3], &ns); err != nil {
-		return nil, fmt.Errorf("injector.txt: %w", err)
-	}
-	c.Sent = time.Unix(0, ns)
 	log, err := os.ReadFile(filepath.Join(dir, "summary", "node-"+r.Pool+".log"))
 	if err != nil {
 		return nil, err
@@ -128,7 +126,7 @@ func F04(dir string) ([]g1.Observation, error) {
 	// A block cools for coolingLimit/2. One that the slice offers after an
 	// injection this early was let out in spite of it, or before its time.
 	early := offered && c.Sent.Before(h.cooling.Add(coolingLimit/2))
-	if cut != nil && o.Result == "fail" && !h.left && !early && (state != "Cooling" || from <= ns) {
+	if cut != nil && o.Result == "fail" && !h.left && !early && (state != "Cooling" || from <= c.Sent.UnixNano()) {
 		o = g1.NewObservation(o.Kind, nil, []string{fmt.Sprintf("neither the record nor the slice shows that %s was still Cooling at the injection: last state %q", c.Block, last)})
 	}
 	if cut != nil {
@@ -144,6 +142,24 @@ func F04(dir string) ([]g1.Observation, error) {
 		}
 	}
 	return []g1.Observation{o}, nil
+}
+
+// firstSent returns when the injector whose output is in file sent its
+// first packet; a line is "sent SEQ TS UNIXNANO".
+func firstSent(file string) (time.Time, error) {
+	b, err := os.ReadFile(file)
+	if err != nil {
+		return time.Time{}, err
+	}
+	f := strings.Fields(string(b))
+	if len(f) < 4 || f[0] != "sent" {
+		return time.Time{}, fmt.Errorf("%s: no packet sent", filepath.Base(file))
+	}
+	ns, err := strconv.ParseInt(f[3], 10, 64)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("%s: %w", filepath.Base(file), err)
+	}
+	return time.Unix(0, ns), nil
 }
 
 // history is what a record shows of a block from its first Cooling on:
