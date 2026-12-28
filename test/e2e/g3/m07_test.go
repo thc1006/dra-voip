@@ -228,6 +228,29 @@ func TestM07Unread(t *testing.T) {
 	}
 }
 
+// A bad line of marks.tsv hides no failure that the others show, and shows
+// none itself.
+func TestM07MarksCut(t *testing.T) {
+	for _, tc := range []struct {
+		name, marks, ready string
+		lost               int
+		want               string
+	}{
+		{"media lost, no second listing", "kill\t1010\nsigterm\t1010\nready\t1030\nlist", "True", 3, "FAIL"},
+		{"media lost, a bad signal", "kill\t1010\nsigterm\nready\t1030\nlisted\t1031\n", "True", 3, "FAIL"},
+		{"a bad ready, and the Pod not Ready later", "kill\t1010\nsigterm\t1010\nready\t10", "False", 0, "INVALID"},
+	} {
+		dir := filepath.Join(t.TempDir(), "sigterm")
+		labfake.WriteFiles(t, map[string]string{filepath.Join(dir, "marks.tsv"): tc.marks,
+			filepath.Join(dir, "kamailio-before.json"): m07Pods("p1", "True", 0), filepath.Join(dir, "kamailio-after.json"): m07Pods("p1", tc.ready, 1),
+			filepath.Join(dir, "call", "run.json"): m07Run(t, 1000, 1120, func(r *runjson.Run) { r.Directions[0].Loss.EndToEnd.Lost = tc.lost })})
+		var r g1.VariantRun
+		if err := r.JudgeFiles("M07", dir, dir, M07); err != nil || string(r.Verdict.Value) != tc.want {
+			t.Errorf("%s: M07's verdict = %+v, %v; want %s", tc.name, r.Verdict, err, tc.want)
+		}
+	}
+}
+
 // A new-* run fails without a completed call, unless SIPp placed none.
 func TestM07NewCall(t *testing.T) {
 	last, verdict := okCall(t)

@@ -595,4 +595,11 @@ func TestMarks(t *testing.T) {
 			t.Errorf("marks() of %q = %v, want a bad line error", bad, err)
 		}
 	}
+	// "103" may be the start of 1030.
+	if err := os.WriteFile(file, []byte("kill\t1010\nx\nready\t1020\nlisted\t103"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if m, err := marks(file); err == nil || len(m) != 2 || m["ready"].Unix() != 1020 {
+		t.Errorf("marks() of a bad and a cut line = %v, %v; want kill, ready and an error", m, err)
+	}
 }
