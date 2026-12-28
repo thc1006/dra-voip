@@ -170,7 +170,7 @@ func TestMark(t *testing.T) {
 			re.Spec.Epoch = c.epoch
 		}
 		re.Status.Node.Phase, re.Status.Kamailio.Registered, re.Status.Kamailio.Token = c.phase, c.token != "", c.token
-		if err := e.Mark(t.Context(), sets); err != nil || api.epochs[0].Status.Kamailio.Candidate != c.want {
+		if err := e.Mark(t.Context(), sets, true); err != nil || api.epochs[0].Status.Kamailio.Candidate != c.want {
 			t.Errorf("%s: %v, status.kamailio %+v; want marked: %t", c.name, err, api.epochs[0].Status.Kamailio, c.want)
 		}
 	}
@@ -206,7 +206,7 @@ func TestMarkRetried(t *testing.T) {
 		} else {
 			e.kube.RelayEpochs = oneFails{fakeEpochs{api}, "re-0", down}
 		}
-		if err := e.Mark(t.Context(), sets); !errors.Is(err, down) || api.epochs[1].Status.Kamailio.Candidate == list {
+		if err := e.Mark(t.Context(), sets, true); !errors.Is(err, down) || api.epochs[1].Status.Kamailio.Candidate == list {
 			t.Errorf("list fails %t: %v, status.kamailio %+v; want %v, marked: %t", list, err, api.epochs[1].Status.Kamailio, down, !list)
 		}
 		api.listErr, e.kube.RelayEpochs = nil, fakeEpochs{api}
@@ -214,7 +214,7 @@ func TestMarkRetried(t *testing.T) {
 			t.Errorf("list fails %t: then %v, RelayEpochs %+v; want both marked", list, err, api.epochs)
 		}
 		api.lists = 0
-		if err := e.Mark(t.Context(), sets); err != nil || api.lists != 0 {
+		if err := e.Mark(t.Context(), sets, true); err != nil || api.lists != 0 {
 			t.Errorf("once done: %v, %d lists of RelayEpochs, want none", err, api.lists)
 		}
 	}
@@ -259,23 +259,57 @@ func TestPastSameRelay(t *testing.T) {
 	}
 }
 
-// Mark waits while the record is lost or the ControlTerm is behind it.
-func TestMarkWaits(t *testing.T) {
-	for name, r := range map[string]Record{
-		"lost":   {Lost: true, LostTerm: 3, TermUID: "uid-1"},
-		"behind": {Term: 3, TermUID: "uid-1", Incarnation: "tok-1", TermBehind: true, BehindTerm: 2},
+// While the SetAuthorities cannot be read or the ControlTerm is behind the
+// record, the relays of the record are marked, and the others after that.
+func TestMarkRecordFirst(t *testing.T) {
+	for name, c := range map[string]struct{ fail, mend func(*fakeAPI) }{
+		"no list": {
+			func(api *fakeAPI) { api.setsErr = errors.New("not found") },
+			func(api *fakeAPI) { api.setsErr = nil },
+		},
+		"behind": {
+			func(api *fakeAPI) { api.term.Spec.Term = 2 },
+			func(api *fakeAPI) {
+				api.term.Spec.Term, api.term.Spec.Recovery = 4, v1alpha1.Recovery{UID: "uid-1", Term: 3, Nonce: "n-1"}
+			},
+		},
 	} {
 		e, _, api := applier(t)
-		api.set.Status.Term, api.epochs[0].Status.Node.Phase = 3, "Draining"
-		sets := []v1alpha1.SetAuthority{*api.set}
-		store(t, e, r)
-		if err := e.Mark(t.Context(), sets); err != nil || api.lists != 0 {
-			t.Errorf("%s: %v, %d lists of RelayEpochs, want none", name, err, api.lists)
+		tuple := `{"setID":7,"claimUID":"claim-1","epoch":"` + epoch + `"}`
+		store(t, e, Record{Term: 3, TermUID: "uid-1", Incarnation: "tok-1", Sets: map[int32]Applied{7: {Term: 3, Revision: 4, Content: tuple}}})
+		api.epochs[0].Status.Node.Phase = "Draining"
+		// Of a set that the record does not have.
+		other, set8 := api.epochs[0], *api.set
+		other.Name, other.Spec.SetID = "re-8", 8
+		set8.Name, set8.Spec.SetID, set8.Status.Term = "set-8", 8, 2
+		api.epochs, api.sets["set-8"] = append(api.epochs, other), &set8
+		c.fail(api)
+		_ = e.reconcile(t.Context())
+		if a, b := api.epochs[0].Status.Kamailio.Candidate, api.epochs[1].Status.Kamailio.Candidate; !a || b || e.marked {
+			t.Errorf("%s: the record's relay marked %t, the other %t, done %t; want true, false, false", name, a, b, e.marked)
 		}
-		store(t, e, Record{Term: 3, TermUID: "uid-1", Incarnation: "tok-1"})
-		if err := e.Mark(t.Context(), sets); err != nil || !api.epochs[0].Status.Kamailio.Candidate {
-			t.Errorf("%s: then %v, status.kamailio %+v; want it marked", name, err, api.epochs[0].Status.Kamailio)
+		c.mend(api)
+		for range 2 {
+			_ = e.reconcile(t.Context())
 		}
+		if !api.epochs[1].Status.Kamailio.Candidate || !e.marked {
+			t.Errorf("%s: then the other marked %t, done %t; want both", name, api.epochs[1].Status.Kamailio.Candidate, e.marked)
+		}
+	}
+}
+
+// Mark waits while the record is lost.
+func TestMarkWaits(t *testing.T) {
+	e, _, api := applier(t)
+	api.set.Status.Term, api.epochs[0].Status.Node.Phase = 3, "Draining"
+	sets := []v1alpha1.SetAuthority{*api.set}
+	store(t, e, Record{Lost: true, LostTerm: 3, TermUID: "uid-1"})
+	if err := e.Mark(t.Context(), sets, true); err != nil || api.lists != 0 {
+		t.Errorf("%v, %d lists of RelayEpochs, want none", err, api.lists)
+	}
+	store(t, e, Record{Term: 3, TermUID: "uid-1", Incarnation: "tok-1"})
+	if err := e.Mark(t.Context(), sets, true); err != nil || !api.epochs[0].Status.Kamailio.Candidate {
+		t.Errorf("then %v, status.kamailio %+v; want it marked", err, api.epochs[0].Status.Kamailio)
 	}
 }
 
