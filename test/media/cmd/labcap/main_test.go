@@ -80,12 +80,16 @@ while kill -0 $PPID 2>/dev/null; do sleep 0.01; done`
 	}}
 }
 
-// stats answers ip -s -j link show lab-media, and fails t when asked
-// with a done context, as a real command would not run.
+// stats answers sudo tcpdump --version and ip -s -j link show lab-media,
+// and fails t when asked with a done context, as a real command would not
+// run.
 func stats(t *testing.T) func(context.Context, ...string) ([]byte, error) {
-	return func(ctx context.Context, _ ...string) ([]byte, error) {
+	return func(ctx context.Context, argv ...string) ([]byte, error) {
 		if err := ctx.Err(); err != nil {
 			t.Errorf("link statistics read with a done context: %v", err)
+		}
+		if slices.Equal(argv, []string{"sudo", "-n", "--", "tcpdump", "--version"}) {
+			return []byte("tcpdump version 4.99.5\n"), nil
 		}
 		return []byte(`[{"ifname":"lab-media","stats64":{"tx":{"dropped":0}}}]`), nil
 	}
@@ -129,6 +133,9 @@ func TestCapture(t *testing.T) {
 		if b, err := os.ReadFile(filepath.Join(dir, "capture", f[0])); !strings.Contains(string(b), "listening on "+iface) {
 			t.Errorf("at ready, %s = %q, %v; want it listening", f[0], b, err)
 		}
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "capture", "tcpdump-version.txt")); string(b) != "tcpdump version 4.99.5\n" {
+		t.Errorf("tcpdump-version.txt = %q, %v; want what tcpdump --version printed", b, err)
 	}
 	t0 := time.Now()
 	cancel()
@@ -360,7 +367,8 @@ func TestLabCaptureRelays(t *testing.T) {
 	bin, dir, keys := t.TempDir(), t.TempDir(), t.TempDir()
 	log := filepath.Join(bin, "ssh.log")
 	for name, script := range map[string]string{
-		"sudo": `trap 'echo "0 packets captured" >&2; exit 0' INT
+		"sudo": `case "$*" in *--version*) echo "tcpdump version 4.99.5"; exit ;; esac
+trap 'echo "0 packets captured" >&2; exit 0' INT
 printf pcap; echo "listening on tap" >&2
 while kill -0 $PPID 2>/dev/null; do sleep 0.01; done`,
 		"ip": `echo '[{"ifname":"lab-media","stats64":{"tx":{"dropped":0}}}]'`,
