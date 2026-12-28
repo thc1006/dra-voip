@@ -39,7 +39,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
-// labCalls are M14's call under test and its bystander X.
+// labCalls are two calls at once.
 var labCalls = []g0a.Call{
 	{Caller: "ua-a", Callee: "ua-b", Duration: 20 * time.Second},
 	{Caller: "ua-d", Callee: "ua-c", Duration: 20 * time.Second},

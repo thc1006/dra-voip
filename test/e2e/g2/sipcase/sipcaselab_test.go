@@ -47,7 +47,7 @@ case "$*" in
     {"name": "b2", "attributes": {"relayBackendPort": {"int": 25212}}}, {"name": "b1", "attributes": {"relayBackendPort": {"int": 25111}}}]}}]}' ;;
   *"get endpointownerships -o json") echo '{"items": [
     {"spec": {"blocks": [{"name": "b2", "advertisedIP": "10.77.0.12", "gateIngress": {"port": 25202}, "mediaFirst": 31000, "mediaLast": 31099, "kamailioSetID": 8}]}},
-    {"spec": {"blocks": [{"name": "b1", "advertisedIP": "10.77.0.11", "gateIngress": {"port": 25101}, "mediaFirst": 30000, "mediaLast": 30099, "kamailioSetID": 7}]}}]}' ;;
+    {"spec": {"blocks": [{"name": "b1", "advertisedIP": "10.77.0.11", "gateIngress": {"bindIP": "10.77.0.11", "port": 25101}, "mediaFirst": 30000, "mediaLast": 30099, "kamailioSetID": 7}]}}]}' ;;
 esac`
 
 // sipcaseLab runs sipcaselab.sh for variant on a fake lab. END is the end
@@ -108,6 +108,9 @@ echo "0 packets captured" >"$OUT/capture/tcpdump.stderr"
 trap 'echo "labcap stopped" >>"$CALLS"; exit $LABCAP_EXIT' TERM
 for _ in {1..400}; do /bin/sleep 0.05; done
 `,
+		filepath.Join(state, "stage", "bin", "gatefault"): `#!/bin/bash
+echo "$*"
+`,
 		filepath.Join(state, "stage", "bin", "probe"): `#!/bin/bash
 echo "probe $*" >>"$CALLS"
 [[ ! -e /dev/fd/3 ]] || echo "probe has the lock" >>"$CALLS"
@@ -121,8 +124,9 @@ echo "sipcase $*" >>"$CALLS"
 while [[ $1 != -out ]]; do shift; done
 if [[ $2 != "$OUT" ]]; then
   trap 'echo "call beside stopped" >>"$CALLS"; exit 1' TERM
-  mkdir -p "$2/ua-c/out"
-  echo "{\"id\": \"call\", \"callID\": \"${2##*/}\"}" >"$2/ua-c/out/steps.jsonl"
+  mkdir -p "$2/ua-c/out" "$2/live/ua-c" "$2/triggers"
+  echo "{\"id\": \"call\", \"callID\": \"${2##*/}\"}" | tee "$2/live/ua-c/steps.jsonl" >"$2/ua-c/out/steps.jsonl"
+  [[ $SIPCASE_VARIANT != m14-* || $2 == */cancel-in-offer ]] || until [[ -e $2/triggers/m14-bye ]]; do /bin/sleep 0.05; done
   [[ $BESIDE_EXIT != stuck ]] || while :; do /bin/sleep 0.05; done
   exit "$BESIDE_EXIT"
 fi
@@ -304,6 +308,51 @@ func TestSipcaseLabM08(t *testing.T) {
 		if err != nil || !strings.Contains(string(steps), want) || !strings.Contains(string(steps), "done") {
 			t.Errorf("%s: %v, steps\n%s\nwant %q in them and no error", env, err, steps, want)
 		}
+	}
+}
+
+// Only the variants whose offer the gate holds arm it, before the call.
+func TestSipcaseLabM14(t *testing.T) {
+	for _, c := range []struct {
+		variant, limit string
+		held           bool
+		waits          []string
+	}{
+		{"retransmit", "3m", true, []string{"5.000", "10.000", "45.000"}},
+		{"cancel-in-offer", "30s", true, []string{"5.000", "45.000"}},
+		{"crossing-cancel-first", "3m", false, []string{"5.000", "10.000", "45.000"}},
+		{"crossing-200-first", "3m", false, []string{"5.000", "10.000", "45.000"}},
+		{"reinvite-cancel", "3m", false, []string{"5.000", "5.000", "15.000", "45.000"}},
+	} {
+		t.Run(c.variant, func(t *testing.T) {
+			t.Parallel()
+			out, calls, err := sipcaseLab(t, "m14-"+c.variant, "BESIDE_EXIT=1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			calls = regexp.MustCompile(` -ssh \S+ -sipua \S+`).ReplaceAllString(strings.ReplaceAll(calls, out, "OUT"), "")
+			arm := "cd /var/lib/dra-voip/journal/claim-relay-1 && printf %s 'faults M14' >faults.json.tmp"
+			want := []string{"-w - tcp port 25111\n", "exec tcpdump -i any -l -U --immediate-mode -B 16384 -s 0 -w - " + `udp\ and\ host\ 10.77.0.11\ and\ \(port\ 25101\ or\ ip\[6:2\]\ \&\ 0x1fff\ \!=\ 0\)` + "\n",
+				"sipcase lab -out OUT -limit 6m -a OUT/scripts/ua-a.json\n", "sleep 5.000\n",
+				"sipcase lab -out OUT/calls/" + c.variant + " -a-ua ua-c -b-ua ua-d -beside run-1 -limit " + c.limit + " -a OUT/scripts/ua-c.json -b OUT/scripts/ua-d.json\n",
+				"sleep 10\n", " -call call-1 ", "sleep 45.000\n"}
+			if c.held {
+				want = append([]string{arm}, want...)
+			}
+			if !labfake.InOrder(calls, want) || strings.Contains(calls, arm) != c.held {
+				t.Errorf("calls\n%s\nwant in order %q, and the gate armed: %t", calls, want, c.held)
+			}
+			if got := sleeps(calls); !slices.Equal(got, c.waits) {
+				t.Errorf("waits %q, want %q", got, c.waits)
+			}
+			if _, err := os.Stat(filepath.Join(out, "fault-hits.log")); (err == nil) != c.held {
+				t.Errorf("fault-hits.log: %v, want it kept: %t", err, c.held)
+			}
+			steps, _ := os.ReadFile(filepath.Join(out, "steps.txt"))
+			if want := "sipcase lab of " + c.variant + " exited with 1; see "; !strings.Contains(string(steps), want) {
+				t.Errorf("steps\n%s\nwant %q in them", steps, want)
+			}
+		})
 	}
 }
 
