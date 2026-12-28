@@ -128,7 +128,7 @@ func TestEpochGate(t *testing.T) {
 		{"unknown dra key", withKey(offer, "dra-x", "1"), refused(`key "dra-x" not allowed`)},
 		{"SDES unencrypted", withKey(offer, "SDES", []any{sdesOnly, "unencrypted_srtcp"}), refused("SDES [only-AES_CM_128_HMAC_SHA1_80 unencrypted_srtcp] not allowed")},
 		{"SDES unauthenticated", withKey(offer, "SDES", []any{"UNAUTHENTICATED_SRTP"}), refused("SDES [UNAUTHENTICATED_SRTP] not allowed")},
-		{"SDES off", withKey(offer, "SDES", []any{"off"}), refused("SDES [off] not allowed")},
+		{"SDES off and a suite", withKey(offer, "SDES", []any{sdesOnly, "off"}), refused("SDES [only-AES_CM_128_HMAC_SHA1_80 off] not allowed")},
 		{"SDES only NULL", withKey(offer, "SDES", []any{"only-NULL_HMAC_SHA1_80"}), refused("SDES [only-NULL_HMAC_SHA1_80] not allowed")},
 		{"SDES only unknown", withKey(offer, "SDES", []any{"only-BOGUS"}), refused("SDES [only-BOGUS] not allowed")},
 		{"SDES no strong", withKey(offer, "SDES", []any{"no-AES_CM_128_HMAC_SHA1_80"}), refused("SDES [no-AES_CM_128_HMAC_SHA1_80] not allowed")},
@@ -193,7 +193,9 @@ func TestEpochGate(t *testing.T) {
 	checkpoint := withKey(withKey(withKey(offer, "call-id", "c4"), "dra-request-id", "r6"), "flags", []any{"track-state"})
 	// An offer of g2.cfg, which sets strict-source in offers and answers.
 	strict := withKey(withKey(withKey(offer, "call-id", "c5"), "dra-request-id", "r7"), "flags", []any{"strict-source"})
-	for i, req := range []dict{offer, big, del, srtp, fork, checkpoint, strict} {
+	// A call of g2.cfg with WITH_DTLS.
+	dtls := withKey(withKey(withKey(offer, "call-id", "c6"), "dra-request-id", "r8"), "SDES", []any{"off"})
+	for i, req := range []dict{offer, big, del, srtp, fork, checkpoint, strict, dtls} {
 		if reply := ask(t, k, g, string(encodeNG("k2", req))); reply != "k2 d6:result2:ok3:sdp10:v=0\r\ne=1\r\ne" {
 			t.Errorf("%s: reply %q", req[0].val, reply)
 		}

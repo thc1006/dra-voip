@@ -55,6 +55,10 @@ var sdesOptions = []string{"only-AEAD_AES_256_GCM", "only-AEAD_AES_128_GCM", "on
 	"only-AES_CM_128_HMAC_SHA1_80", "only-AES_CM_128_HMAC_SHA1_32", "only-F8_128_HMAC_SHA1_80",
 	"only-F8_128_HMAC_SHA1_32", "no-NULL_HMAC_SHA1_80", "no-NULL_HMAC_SHA1_32"}
 
+// sdesOff is the SDES option of g2.cfg with WITH_DTLS: the relay offers no SDES
+// key beside its DTLS fingerprint.
+var sdesOff = []string{"off"}
+
 // branchDelete is a delete that names a via-branch, whose side alone it deletes.
 const branchDelete = "branch delete"
 
@@ -844,7 +848,7 @@ func (g *epochGate) check(req any) (cmd, id string, out dict, err error) {
 			}
 			out = append(out, e)
 		case e.key == "SDES":
-			if !listOf(e.val, sdesOptions) {
+			if !listOf(e.val, sdesOptions) && !listOf(e.val, sdesOff) {
 				return "", "", nil, fmt.Errorf("SDES %v not allowed", e.val)
 			}
 			out = append(out, e)
