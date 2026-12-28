@@ -63,41 +63,44 @@ type X02Step struct {
 func X02(dir string) ([]g1.Observation, error) {
 	var unheld, oracle, uncounted, load, unloaded, sessions, unseen []string
 	for _, n := range X02Steps {
-		// A field that the file lacks stays -1.
+		// A result that the file lacks, or that is null, stays -1.
 		s := X02Step{SIPpSuccessful: -1, SIPpExit: -1, OracleExit: -1}
 		err := readJSON(filepath.Join(dir, fmt.Sprintf("step-%d.json", n)), &s)
-		if err == nil && (s.OracleCalls < 1 || s.OracleCalls+s.SIPpCalls != n || min(s.SIPpSuccessful, s.SIPpExit, s.OracleExit) < 0) {
-			err = fmt.Errorf("step-%d.json is not one of %d calls, or lacks a result: %+v", n, n, s)
+		if err == nil && (s.OracleCalls < 1 || s.OracleCalls+s.SIPpCalls != n) {
+			err = fmt.Errorf("step-%d.json is not one of %d calls: %+v", n, n, s)
 		}
+		// SIPp exits 1 when a call failed and 253 when one got no RTP back.
+		failed := s.SIPpExit == 1 || s.SIPpExit == 253
 		if err != nil {
 			for _, voids := range []*[]string{&unheld, &uncounted, &unloaded, &unseen} {
 				*voids = append(*voids, err.Error())
 			}
+			// The files beside it may still show a failure.
+			if bad, _ := oracleFailed(dir, n); bad {
+				oracle = append(oracle, fmt.Sprintf("step %d: a judgment of its oracle calls failed", n))
+			}
+			if _, silent, _ := echoed(filepath.Join(dir, fmt.Sprintf("rtt-%d.csv", n))); silent > 0 {
+				load = append(load, fmt.Sprintf("step %d: %d of SIPp's calls got no RTP back", n, silent))
+			}
+			if failed {
+				load = append(load, fmt.Sprintf("step %d: SIPp exited %d", n, s.SIPpExit))
+			}
 			continue
 		}
-		// SIPp exits 1 when a call failed and 253 when one got no RTP back.
-		failed := s.SIPpExit == 1 || s.SIPpExit == 253
 		held := failed || s.SIPpExit == 0 && s.SIPpBefore == s.SIPpCalls && s.SIPpAfter == s.SIPpCalls
 		if !held {
 			unheld = append(unheld, fmt.Sprintf("step %d: SIPp held %d calls before the oracle calls and %d after, not %d, and exited %d",
 				n, s.SIPpBefore, s.SIPpAfter, s.SIPpCalls, s.SIPpExit))
 		}
 		if s.OracleExit != 0 {
-			var run runjson.Run
 			why := fmt.Sprintf("step %d: g0run judge exited %d", n, s.OracleExit)
-			if err := readJSON(filepath.Join(dir, fmt.Sprintf("step-%d", n), "run.json"), &run); err != nil {
-				uncounted = append(uncounted, err.Error())
-			}
-			judged := slices.ContainsFunc(run.Judgments, func(j runjson.Judgment) bool {
-				// The oracle fails a run for this reason too, whose judgment is void.
-				return j.Result == "fail" || slices.ContainsFunc(j.Reasons, func(r runjson.Reason) bool {
-					return judge.KeyOf(string(r)) == judge.DerivationCleanMatch
-				})
-			})
-			if o := run.Outcome; o == nil || len(o.NotCounted) > 0 || !judged {
-				uncounted = append(uncounted, why+" and no judgment that counts failed")
-			} else {
+			switch bad, err := oracleFailed(dir, n); {
+			case bad:
 				oracle = append(oracle, why)
+			case err != nil:
+				uncounted = append(uncounted, err.Error())
+			default:
+				uncounted = append(uncounted, why+" and no judgment that counts failed")
 			}
 		}
 		switch {
@@ -114,7 +117,7 @@ func X02(dir string) ([]g1.Observation, error) {
 			continue
 		}
 		calls, silent, err := echoed(filepath.Join(dir, fmt.Sprintf("rtt-%d.csv", n)))
-		if silent > 0 || failed || s.SIPpExit == 0 && s.SIPpSuccessful != s.SIPpCalls {
+		if silent > 0 || failed || s.SIPpExit == 0 && s.SIPpSuccessful >= 0 && s.SIPpSuccessful != s.SIPpCalls {
 			load = append(load, fmt.Sprintf("step %d: of SIPp's %d calls %d succeeded and %d got no RTP back, and it exited %d", n, s.SIPpCalls, s.SIPpSuccessful, silent, s.SIPpExit))
 		}
 		switch {
@@ -122,12 +125,30 @@ func X02(dir string) ([]g1.Observation, error) {
 			unloaded = append(unloaded, err.Error())
 		case s.SIPpExit != 0 && !failed:
 			unloaded = append(unloaded, fmt.Sprintf("step %d: SIPp exited %d", n, s.SIPpExit))
+		case s.SIPpSuccessful < 0 && !failed:
+			unloaded = append(unloaded, fmt.Sprintf("step %d: no count of SIPp's calls that succeeded", n))
 		case calls != s.SIPpCalls && !failed:
 			unloaded = append(unloaded, fmt.Sprintf("rtt-%d.csv has %d calls, not %d", n, calls, s.SIPpCalls))
 		}
 	}
 	return []g1.Observation{g1.NewObservation("x02-held", nil, unheld), g1.NewObservation("x02-oracle", oracle, uncounted),
 		g1.NewObservation("x02-load", load, unloaded), g1.NewObservation("x02-sessions", sessions, unseen)}, nil
+}
+
+// oracleFailed reports whether a judgment that counts failed in the run of
+// step n's oracle calls.
+func oracleFailed(dir string, n int) (bool, error) {
+	var run runjson.Run
+	if err := readJSON(filepath.Join(dir, fmt.Sprintf("step-%d", n), "run.json"), &run); err != nil {
+		return false, err
+	}
+	failed := slices.ContainsFunc(run.Judgments, func(j runjson.Judgment) bool {
+		// The oracle fails a run for this reason too, whose judgment is void.
+		return j.Result == "fail" || slices.ContainsFunc(j.Reasons, func(r runjson.Reason) bool {
+			return judge.KeyOf(string(r)) == judge.DerivationCleanMatch
+		})
+	})
+	return failed && run.Outcome != nil && len(run.Outcome.NotCounted) == 0, nil
 }
 
 // echoed counts the calls in SIPp's RTT file name, and those whose probes
