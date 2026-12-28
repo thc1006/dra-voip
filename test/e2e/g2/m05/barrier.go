@@ -112,8 +112,9 @@ func served(cs map[string]call, records []journal.Record, cleaning time.Time) er
 // unended returns why R's drain need not have ended, if so: the driver's
 // log trigger does not say that it waited for that, its step 8, or R still
 // waits for one of calls. R's gate, whose messages are in l, got no delete
-// of that call, and R's journal does not say that it ended: gone, dropped,
-// deleted by the gate itself, or to be so for its tombstone.
+// of that call and sent RTPengine none, and R's journal does not say that
+// it ended: gone, dropped, deleted by the gate itself, or to be so for its
+// tombstone.
 func unended(trigger []gatefault.HoldEvent, l gatefault.Late, calls []string) error {
 	if _, waited := gatefault.At(trigger, "action 8"); !waited {
 		return errors.New("the driver did not wait for the end of R's drain")
@@ -122,6 +123,8 @@ func unended(trigger []gatefault.HoldEvent, l gatefault.Late, calls []string) er
 		return slices.ContainsFunc(l.Gate, func(u capture.UDP) bool {
 			_, d, ok := gatefault.Datagram(u.Payload)
 			return ok && d["command"] == "delete" && d["call-id"] == id
+		}) || slices.ContainsFunc(backendOf(l.Backend, []string{id}), func(m ngstream.Message) bool {
+			return m.Value["command"] == "delete"
 		}) || slices.ContainsFunc(l.Journal, func(r journal.Record) bool {
 			own := r.Kind == journal.Reply && r.ID == "" && r.Result == "ok"
 			return r.CallID == id && (own || r.Kind == journal.Gone || r.Kind == journal.Dropped || r.Kind == journal.TombstoneSet)

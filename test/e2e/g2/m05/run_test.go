@@ -567,10 +567,11 @@ func notOnR(p *passing, name string, refused bool) {
 	}
 }
 
-// c3Taken has R's gate accept c3's offer.
+// c3Taken has R's gate accept c3's offer and end the call itself.
 func c3Taken(p *passing) {
 	p.c3Reply = dict("result", "ok")
-	p.records = append(p.records, journal.Record{Kind: journal.Request, ID: "r0", CallID: "m05c3-b"}, journal.Record{Kind: journal.Reply, ID: "r0", CallID: "m05c3-b", Result: "ok"})
+	p.records = append(p.records, journal.Record{Kind: journal.Request, ID: "r0", CallID: "m05c3-b"}, journal.Record{Kind: journal.Reply, ID: "r0", CallID: "m05c3-b", Result: "ok"},
+		journal.Record{Kind: journal.Request, CallID: "m05c3-b"}, journal.Record{Kind: journal.Reply, CallID: "m05c3-b", Result: "ok"})
 }
 
 // violations are changes to a run that fail it whatever became of c1, c2
@@ -1117,6 +1118,22 @@ func TestM05JudgeCaptures(t *testing.T) {
 		v, kinds := verdictOf(t, dir)
 		if v.Value != "INVALID" || !slices.Contains(kinds, "m05-captures") || !strings.Contains(fmt.Sprint(v.Reasons), tc.want) {
 			t.Errorf("%s changed: verdict %+v, want INVALID by m05-captures with %q", tc.file, v, tc.want)
+		}
+	}
+}
+
+// The barrier waits for a c3 that R accepted: R may not seal its journal
+// before c3 ended, and need not end its drain.
+func TestM05JudgeC3NotEnded(t *testing.T) {
+	for _, draining := range []bool{false, true} {
+		p := passingRun()
+		p.hold = "" // so R may accept c3
+		c3Taken(&p)
+		p.records = p.records[:len(p.records)-2]
+		p.draining, p.unsealed = draining, draining
+		v, kinds := verdictOf(t, p.write(t))
+		if draining && (v.Value != "INVALID" || !slices.Contains(kinds, "m05-drain")) || !draining && (v.Value != "FAIL" || !slices.Equal(kinds, []string{"m05-barrier"})) {
+			t.Errorf("drain not ended %t: verdict %s by %q: %s", draining, v.Value, kinds, v.Reasons)
 		}
 	}
 }
