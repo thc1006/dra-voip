@@ -18,9 +18,7 @@ package g3
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -529,15 +527,52 @@ func TestD08UnreadCall(t *testing.T) {
 	}
 }
 
-func TestD08MissingFile(t *testing.T) {
-	for _, name := range []string{"marks.tsv", "identity-after.txt", "steps.txt"} {
-		t.Run(name, func(t *testing.T) {
-			dir := writeD08(t, replacement(), "demo: done\n")
-			if err := os.Remove(filepath.Join(dir, name)); err != nil {
-				t.Fatal(err)
+// A file that cannot be read voids what is judged from it, and a conflict
+// of the records still fails the run.
+func TestD08Unread(t *testing.T) {
+	conflict := replacement()
+	conflict.Conflicts = 1
+	for file, want := range map[string][]string{
+		"marks.tsv":              {"d08-precondition", "d08-node-ready"},
+		"identity-before.txt":    {"d08-state-retained"},
+		"identity-after.txt":     {"d08-state-retained"},
+		"steps.txt":              {"d08-block-kept"},
+		"summary/4-relay-b.json": {"d08-block-kept"},
+	} {
+		t.Run(file, func(t *testing.T) {
+			// A directory of its name cannot be read either, but is there.
+			unread := func(r Replacement) []g1.Observation {
+				dir := writeD08(t, r, "demo: done\n")
+				if err := os.Remove(filepath.Join(dir, file)); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Mkdir(filepath.Join(dir, file), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				obs, err := D08(dir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return obs
 			}
-			if _, err := D08(dir); !errors.Is(err, fs.ErrNotExist) {
-				t.Errorf("D08() without %s = %v, want %v", name, err, fs.ErrNotExist)
+			obs := unread(replacement())
+			var got []string
+			for _, o := range obs {
+				if o.Result != "holds" {
+					got = append(got, o.Kind)
+					if !strings.Contains(fmt.Sprint(o.Reasons), file+": ") {
+						t.Errorf("%s does not name %s: %q", o.Kind, file, o.Reasons)
+					}
+				}
+			}
+			if !slices.Equal(got, want) || verdict(obs) != "INVALID" {
+				t.Errorf("D08() = %s %v, want INVALID and only %v void", verdict(obs), obs, want)
+			}
+			if file == "summary/4-relay-b.json" { // It has the conflict.
+				return
+			}
+			if obs := unread(conflict); verdict(obs) != "FAIL" {
+				t.Errorf("D08() with a conflict = %s %v, want FAIL", verdict(obs), obs)
 			}
 		})
 	}
