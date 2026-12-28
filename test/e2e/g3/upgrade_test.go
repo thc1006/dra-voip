@@ -711,6 +711,20 @@ func TestJudgeUpgradeUnread(t *testing.T) {
 		}
 	}
 
+	// An exit code that is not a number says neither that helm failed nor
+	// that it did not.
+	for name, u := range map[string]Upgrade{"past the schema": rolledPast(), "within it": upgraded(baseImages, headImages)} {
+		for _, rc := range []string{"", "error\n"} {
+			dir = writeUpgrade(t, u)
+			if err := os.WriteFile(filepath.Join(dir, "helm-rollback-rc.txt"), []byte(rc), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if obs, err := JudgeUpgrade(dir); err != nil || verdict(obs) != "INVALID" {
+				t.Errorf("JudgeUpgrade() of a rollback %s with exit code %q = %s %+v, %v, want INVALID", name, rc, verdict(obs), obs, err)
+			}
+		}
+	}
+
 	// helm's exit code is given without its output.
 	u = upgraded(baseImages, headImages)
 	u.Failed["upgrade"] = "set"
