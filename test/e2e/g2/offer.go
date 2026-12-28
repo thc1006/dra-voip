@@ -17,6 +17,7 @@ limitations under the License.
 package g2
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 
@@ -30,10 +31,43 @@ import (
 // its own Claim UID and epoch, so this shows that Kamailio sent the
 // call's offer to that relay under them.
 func Offered(records []journal.Record, epoch, callID string) error {
+	if err := sealed(records, epoch); err != nil {
+		return err
+	}
+	return OfferedUnsealed(records, callID)
+}
+
+// sealed returns an error unless records end with the seal of epoch.
+func sealed(records []journal.Record, epoch string) error {
 	if n := len(records); n == 0 || records[n-1].Kind != journal.Seal || records[n-1].ID != epoch {
 		return fmt.Errorf("the journal does not end with the seal of epoch %s", epoch)
 	}
-	return OfferedUnsealed(records, callID)
+	return nil
+}
+
+// offerErrs is what keeps records from showing what Offered wants, or
+// OfferedUnsealed if stopped. cut, an unseenError, is why records are not
+// the whole journal, if so. A callID of "" is not known.
+func offerErrs(records []journal.Record, cut error, epoch, callID string, stopped bool) []error {
+	ended := ReadToEnd(records, cut)
+	var errs []error
+	if !stopped {
+		errs = append(errs, cut)
+		if ended {
+			errs = append(errs, sealed(records, epoch))
+		}
+	}
+	if callID == "" {
+		return errs
+	}
+	err := OfferedUnsealed(records, callID)
+	if _, lacks := errors.AsType[noRecordError](err); !lacks || ended {
+		return append(errs, err)
+	}
+	if stopped {
+		errs = append(errs, cut)
+	}
+	return errs
 }
 
 // noRecordError is why a journal lacks a record that Offered looks for.
