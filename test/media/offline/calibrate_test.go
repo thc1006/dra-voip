@@ -429,7 +429,8 @@ func portBlockG0b(t *testing.T) (runjson.Run, []Point, map[string][]capture.UDP)
 
 // TestNoPick analyzes the call of portBlockG0b when its relay may not be
 // the topology's. What is read at the relay's tap or by its delay bound is
-// void, the sender's own packets are judged, and Calibrate leaves it out.
+// void, the sender's own packets are judged, and Calibrate leaves it out. It
+// is the same when the topology has no set for the caller.
 func TestNoPick(t *testing.T) {
 	p, _, err := oracle.Load("../oracle/testdata/oracle-v1.json")
 	if err != nil {
@@ -461,6 +462,13 @@ func TestNoPick(t *testing.T) {
 	r, _, err := Calibrate(in, nil, calib.Gate{})
 	if err != nil || r.Included || !slices.Contains(r.Reasons, noPick) {
 		t.Errorf("Calibrate() reasons %q, %v; want the run left out for the pick", r.Reasons, err)
+	}
+	in.Topology.Sets = nil
+	if got, err := Analyze(in); err != nil || !reflect.DeepEqual(got, res) {
+		t.Errorf("Analyze() without a set = %+v, %v; want %+v", got, err, res)
+	}
+	if got, _, err := Calibrate(in, nil, calib.Gate{}); err != nil || !reflect.DeepEqual(got, r) {
+		t.Errorf("Calibrate() without a set = %+v, %v; want %+v", got, err, r)
 	}
 }
 

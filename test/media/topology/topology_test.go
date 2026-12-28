@@ -145,6 +145,22 @@ func TestLookup(t *testing.T) {
 	}
 }
 
+func TestWithAnyRelay(t *testing.T) {
+	g := topology.G0a()
+	g.Sets = map[string]int{"ua-b": 2, "ua-c": 9, "ua-d": 9}
+	want := map[string]int{"ua-a": 1, "ua-b": 2, "ua-c": 1, "ua-d": 9}
+	if got := g.WithAnyRelay([]string{"ua-a", "ua-b", "ua-c"}).Sets; !maps.Equal(got, want) {
+		t.Errorf("sets %v, want %v", got, want)
+	}
+	if want := map[string]int{"ua-b": 2, "ua-c": 9, "ua-d": 9}; !maps.Equal(g.Sets, want) {
+		t.Errorf("changed the topology it was given: sets %v, want %v", g.Sets, want)
+	}
+	g.Relays = nil
+	if got := g.WithAnyRelay([]string{"ua-a"}).Sets; !maps.Equal(got, g.Sets) {
+		t.Errorf("without relays: sets %v, want %v", got, g.Sets)
+	}
+}
+
 func TestG0bTopology(t *testing.T) {
 	g := topology.G0b()
 	if g.Network != "dravoip-g0b" || g.Subnet != netip.MustParsePrefix("10.77.0.0/24") || g.SIPPort != 5060 {

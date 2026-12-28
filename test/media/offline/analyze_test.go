@@ -386,13 +386,15 @@ func TestUnobservedRelayTap(t *testing.T) {
 	// Without Kamailio's pick the tap may be of another relay, but the stop
 	// was not observed on any.
 	in.NoPick = []string{"ua-a"}
-	js, err = Unobserved(in, r)
-	if err != nil || len(js) != 2 {
-		t.Fatalf("without a pick: judgments %+v, %v; want 2", js, err)
-	}
-	for _, j := range js {
-		if j.Result != judge.InjectionInvalid || !slices.Equal(j.Reasons, []string{noPick}) {
-			t.Errorf("without a pick: %s %s %q, want injection-invalid", j.ID, j.Result, j.Reasons)
+	for _, in.Topology.Sets = range []map[string]int{in.Topology.Sets, nil} {
+		js, err = Unobserved(in, r)
+		if err != nil || len(js) != 2 {
+			t.Fatalf("without a pick, sets %v: judgments %+v, %v; want 2", in.Topology.Sets, js, err)
+		}
+		for _, j := range js {
+			if j.Result != judge.InjectionInvalid || !slices.Equal(j.Reasons, []string{noPick}) {
+				t.Errorf("without a pick, sets %v: %s %s %q, want injection-invalid", in.Topology.Sets, j.ID, j.Result, j.Reasons)
+			}
 		}
 	}
 }

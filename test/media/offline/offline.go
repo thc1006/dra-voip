@@ -44,7 +44,7 @@ type Input struct {
 	Topology topology.Topology
 	// NoPick are the callers of the calls whose relay Kamailio chose
 	// without the run knowing it: that of their set in Topology may be
-	// another.
+	// another, or there may be none.
 	NoPick     []string
 	Points     []Point
 	HostPoints map[string]string

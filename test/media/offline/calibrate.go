@@ -43,6 +43,7 @@ import (
 // a UA logged a lost frame on a direction no injection cut, or in which a
 // recording ran a bridge frame past its disconnect with no such frame.
 func Calibrate(in Input, first *calib.HostState, gate calib.Gate) (calib.Run, calib.HostState, error) {
+	in.Topology = in.Topology.WithAnyRelay(in.NoPick)
 	r, call, pts, sight, err := load(in)
 	if err != nil {
 		return calib.Run{}, calib.HostState{}, err
