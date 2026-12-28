@@ -25,7 +25,8 @@
 # of ua-a's call only there. sipcase lab places the variant's scripted UAs
 # on the UA VMs, labcap captures the media bridge, and the queries, which
 # NG13 and a killed relay do not get, go out from cp. M08's calls beside ua-a's run in calls/NAME, and tcpdump on
-# worker-a records the gate's connection to RTPengine for that case. For M14
+# worker-a records the gate's connection to RTPengine for that case and for
+# ng15-resend, which sends the call's rollbacks again from cp. For M14
 # one call runs there, and tcpdump records the gate's NG too; in retransmit
 # and cancel-in-offer the gate, whose test build the runner installs then,
 # holds the call's offer. The second call of m06-hold runs in second. M19
@@ -98,6 +99,18 @@ kill_relay() {
     echo "$from $(date +%s.%N)" >"$out/kill-times.txt"
 }
 
+# resend_rollbacks sends the rollbacks of ua-a's call once more from cp, as
+# the bridge capture has them. That capture goes on, and tcpdump copies its
+# whole records. OUT/resend.jsonl gets the requests and replies.
+resend_rollbacks() {
+  local gate uid epoch
+  read -r gate uid epoch < <(jq -r '"\(.block.advertisedIP):\(.block.gateIngress.port) \(.claimUID) \(.epoch)"' "$out/relay.json")
+  tcpdump -r - -w - "udp and dst host ${gate%:*} and dst port ${gate#*:}" <"$ng" >"$out/resend.pcap" 2>/dev/null || true
+  { node_put cp "$out/resend.pcap" /tmp/ng15-resend.pcap &&
+    node_sh cp "/tmp/ngsend -ng $gate -replay /tmp/ng15-resend.pcap -claim $uid -epoch $epoch -call $(printf %q "dra-rollback:$call")" \
+      >"$out/resend.jsonl" 2>"$out/resend.stderr"; } || step "the rollbacks were not all sent again; see $out/resend.stderr"
+}
+
 quarantined() { kc get blockquarantines -o json | jq -e '.items != []'; }
 
 lab='' beside_pid=''
@@ -130,13 +143,14 @@ relay_block
 if [[ $kase == m08 || $kase == m14 || ${plan[*]} == *:query* ]]; then
   node_put cp "$bin/ngquery" /tmp/ngquery
 fi
+[[ $SIPCASE_VARIANT != ng15-resend ]] || node_put cp "$bin/ngsend" /tmp/ngsend
 sip_scripts
 [[ -z $held ]] || arm
 
 probes_start worker-a
 
 captures=()
-if [[ $kase == m08 || $kase == m14 ]]; then
+if [[ $kase == m08 || $kase == m14 || $SIPCASE_VARIANT == ng15-resend ]]; then
   # shellcheck disable=SC2034 # capture's
   worker=$(jq -r .node "$out/relay.json")
   backend=$(kc get resourceslices -o json | jq -r --arg b "$(jq -r .block.name "$out/relay.json")" \

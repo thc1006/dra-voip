@@ -340,6 +340,23 @@ func TestSipcaseLabRestart(t *testing.T) {
 	}
 }
 
+// ng15-resend sends the call's rollbacks again from cp, 27 s into the call,
+// and captures the gate's connection to RTPengine.
+func TestSipcaseLabResend(t *testing.T) {
+	out, calls, err := sipcaseLab(t, "ng15-resend")
+	calls = strings.ReplaceAll(calls, out, "OUT")
+	want := []string{"/stage/bin/ngsend dravoip@10.78.0.10:/tmp/ngsend\n", "exec tcpdump -i lo ", "sleep 27.000\n",
+		"scp OUT/resend.pcap dravoip@10.78.0.10:/tmp/ng15-resend.pcap\n",
+		"ssh dravoip@10.78.0.10 /tmp/ngsend -ng 10.77.0.11:25101 -replay /tmp/ng15-resend.pcap -claim claim-relay-1 -epoch e1 -call dra-rollback:call-1\n",
+		"sleep 30.000\n"}
+	if err != nil || !labfake.InOrder(calls, want) || strings.Count(calls, "/tmp/ngsend -ng ") != 1 {
+		t.Errorf("%v, calls\n%s\nwant in order %q, and one resend", err, calls, want)
+	}
+	if b, err := os.ReadFile(filepath.Join(out, "capture", "backend.pcap.stderr")); err != nil || !strings.Contains(string(b), "5 packets captured") {
+		t.Errorf("capture/backend.pcap.stderr = %q, %v; want its counts", b, err)
+	}
+}
+
 // ng15-rtpengine and ng15-gate kill that process of the relay once, 1 s
 // after the re-INVITE's trigger, and keep the quarantine and Kamailio's log.
 func TestSipcaseLabKill(t *testing.T) {
