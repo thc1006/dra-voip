@@ -162,7 +162,7 @@ kamailio:
   nodeSelector:
     node-role.kubernetes.io/control-plane: ""
   # Each container's requests keep the Pod out of BestEffort, the class
-  # evicted first: an eviction ends every call and loses the database.
+  # evicted first: an eviction loses the database with Kamailio's dialogs.
   resources:
     kamailio:
       requests:

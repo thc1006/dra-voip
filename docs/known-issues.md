@@ -67,7 +67,24 @@ PostgreSQL keeps its data, Kamailio's dialogs among them, in an `emptyDir`
 ([kamailio.yaml](../deployments/helm/dra-voip/templates/kamailio.yaml)). The dialogs
 survive a restart of Kamailio's container, but not a new Pod: a node failure, an
 eviction, or an upgrade that changes the Pod's template. While no such Pod runs, no new
-call can start. What a new Pod does to the calls in progress has not been tested.
+call can start.
+
+On kind, `test/e2e/g2/newpod.sh` replaced the Pod while one call was answered and another
+was ringing, both on one relay on another node: once with a `helm upgrade`, and once by
+stopping the Pod's node until the Pod was evicted and then starting the node again. In both
+runs:
+
+- The answered call kept its audio until it hung up. Its BYE, sent once the ControlTerm's
+  admission was `Open` again, reached the other side and got its 200. The relay got no
+  delete, and closed the call by its own timeout about 60 seconds after the BYE.
+- The ringing call could not be answered: the caller never got the 200 OK, and the callee's
+  BYE got 408. The relay got no delete for this call either.
+- 15 minutes after a drain of the relay began, its RelayEpoch was still `Draining`. The runs
+  ended there.
+
+With the upgrade, the first new call was answered 17 seconds after the old Pod was gone.
+With the stopped node, it was answered 6 minutes 12 seconds after the node stopped; the
+node was started again once the Pod was evicted, after 5 minutes 48 seconds.
 
 ## Media is plain RTP by default
 

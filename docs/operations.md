@@ -918,10 +918,11 @@ at a time. With `witness.source` none, neither ended a relay on kind: the relay 
 running with the image and the command they were created with, and their calls kept their
 media. With `kamailio`, the executor and Kamailio share one Pod of a `Recreate` Deployment,
 so a new executor image, a new default of `images.kamailio` or `images.postgres`, or any
-other change to that Pod's template ends the Pod and starts Kamailio again; what that does
-to the calls has not been run from this guide. A relay that was registered before such a
-restart, or whose RelayEpoch has `status.kamailio.candidate` after it, keeps running,
-but its block goes to Quarantined when it ends and never comes back. Read
+other change to that Pod's template ends the Pod and starts Kamailio again; the
+[known issues](known-issues.md#kamailios-dialogs-live-in-one-pods-emptydir) say what that
+did to the calls on kind. A relay that was registered before such a restart, or whose
+RelayEpoch has `status.kamailio.candidate` after it, keeps running, but its block goes to
+Quarantined when it ends and never comes back. Read
 [Replacing blocks after a restart of Kamailio](#replacing-blocks-after-a-restart-of-kamailio)
 first. Its step 1, before the upgrade, ends the relays whose blocks you want to keep. Its
 steps 2 to 4, after the upgrade, list the relays above, end them, retire their blocks and
