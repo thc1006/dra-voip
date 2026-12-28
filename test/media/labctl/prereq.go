@@ -362,7 +362,7 @@ func checkHost(ctx context.Context, e Env, hs lab.HostState, raw HostRaw) []stri
 	} else if id, _, _ := strings.Cut(string(tr), ","); id != localRefID {
 		bad("chrony", "chrony tracks reference %q, not %s", id, localRefID)
 	}
-	if over, err := table52Overlap(raw.Table52, e.Lab); err != nil || len(over) > 0 {
+	if over, err := Table52Overlap(raw.Table52, e.Lab); err != nil || len(over) > 0 {
 		bad("table52", "routing table 52 overlaps the lab networks: %v %v", over, err)
 	}
 	why = append(why, checkLibvirtTables(ctx, e, raw.Tables)...)
@@ -381,9 +381,9 @@ func nftBackend(conf string) bool {
 	return false
 }
 
-// table52Overlap returns the routes of ip -j route show table 52 that
+// Table52Overlap returns the routes of ip -j route show table 52 that
 // overlap a lab network; default is 0.0.0.0/0.
-func table52Overlap(js []byte, l lab.Lab) ([]string, error) {
+func Table52Overlap(js []byte, l lab.Lab) ([]string, error) {
 	var routes []struct {
 		Dst string `json:"dst"`
 	}

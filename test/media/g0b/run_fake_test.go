@@ -271,6 +271,8 @@ func (f *labFake) healthy(where string, argv []string) (string, error) {
 		return libvirtTable, nil
 	case cmd == "ip rule":
 		return "0:\tfrom all lookup local\n5270:\tfrom all lookup 52\n", nil
+	case cmd == "ip -j -4 addr show dev lab-media":
+		return "[{}]\n", nil
 	case cmd == "ip -j route show table 52":
 		return `[{"dst":"100.64.0.1","dev":"tailscale0"}]`, nil
 	case strings.HasPrefix(cmd, "ip -j route get 10.78.0."):
