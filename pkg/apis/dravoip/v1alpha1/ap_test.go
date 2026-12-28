@@ -70,23 +70,32 @@ func TestAddressPartitionRules(t *testing.T) {
 	inB := AddressRange{First: 20000, Last: 20255, Record: partRecordB}
 	revoked := inB
 	revoked.RevocationRef = "ingress-1"
+	refer := func(p *AddressPartition) { p.Spec.Ranges[0].RevocationRef = "ingress-1" }
 	runRules(t, apCRD, partition, []ruleCase[AddressPartition]{
 		{"other name", nil, func(p *AddressPartition) { p.Name = "lab.192.0.2.11" }, msgAPName, true},
 		{"address with a zero", nil, func(p *AddressPartition) { p.Spec.AdvertisedIP = "192.0.2.010" },
 			"advertisedIP must be a canonical IPv4 address other than 0.0.0.0", true},
+		{"address 0.0.0.0", nil, func(p *AddressPartition) { p.Name, p.Spec.AdvertisedIP = "lab.0.0.0.0", "0.0.0.0" },
+			"advertisedIP must be a canonical IPv4 address other than 0.0.0.0", true},
 		{"other realm", none, func(p *AddressPartition) { p.Spec.Realm = "demo" }, msgAPFixed, true},
 		{"three ports", nil, func(p *AddressPartition) { p.Spec.Ranges[0].Last = 20002 }, msgAPRange, true},
+		{"end below the start", nil, func(p *AddressPartition) { p.Spec.Ranges[0].Last = 19999 }, msgAPRange, true},
 		{"append", none, addRange(AddressRange{First: 20256, Last: 20511, Record: partRecordB}), msgRanges, false},
 		{"retire", none, retire, msgRanges, false},
 		{"drop a range", none, func(p *AddressPartition) { p.Spec.Ranges = []AddressRange{} }, msgRanges, true},
+		{"end a range earlier", none, func(p *AddressPartition) { p.Spec.Ranges[0].Last = 20251 }, msgRanges, true},
+		{"start a range later", none, func(p *AddressPartition) { p.Spec.Ranges[0].First = 20004 }, msgRanges, true},
 		{"take a range over", none, func(p *AddressPartition) { p.Spec.Ranges[0].Record = partRecordB }, msgRanges, true},
-		{"add a reference", none, func(p *AddressPartition) { p.Spec.Ranges[0].RevocationRef = "ingress-1" }, msgRanges, true},
+		{"add a reference", none, refer, msgRanges, true},
+		{"change a reference", refer, func(p *AddressPartition) { p.Spec.Ranges[0].RevocationRef = "ingress-2" }, msgRanges, true},
 		{"undo a retirement", retire, func(p *AddressPartition) { p.Spec.Ranges[0].Retired = false }, msgRanges, true},
 		{"next to it", nil, addRange(AddressRange{First: 20256, Last: 20259, Record: partRecordB}), msgOverlap, false},
+		{"below it", nil, addRange(AddressRange{First: 19744, Last: 19999, Record: partRecordB}), msgOverlap, false},
 		{"last ports overlap", nil, addRange(AddressRange{First: 20252, Last: 20259, Record: partRecordB}), msgOverlap, true},
 		{"one inside the other", nil, addRange(AddressRange{First: 20100, Last: 20103, Record: partRecordA}), msgOverlap, true},
 		{"over a retired one", retire, addRange(revoked), msgOverlap, false},
 		{"over a retired one of another record", retire, addRange(inB), msgRevoked, true},
+		{"next to a retired one of another record", retire, addRange(AddressRange{First: 20256, Last: 20511, Record: partRecordB}), msgRevoked, false},
 		{"with a reference", retire, addRange(revoked), msgRevoked, false},
 		{"over a retired one of its own", retire, addRange(AddressRange{First: 20000, Last: 20255, Record: partRecordA}), msgRevoked, false},
 	})
