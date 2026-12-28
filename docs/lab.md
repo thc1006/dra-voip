@@ -599,7 +599,9 @@ whose binary and `sbom.txt` stay in `relay-faults/` for their judge, SIPp's imag
 which only the UA VMs load, and the tools d11.sh runs. A formal run takes a stage from a clone
 whose `.git` is a directory; `-check` also takes a `git worktree`, where Go writes the commit
 into a binary too. `-rollback` also builds RTPengine mr26.3.1.8 for the rollback cases, into
-`images-rollback/` and as `RTPENGINE_ROLLBACK` in `images.env`. Copy the stage to the lab host.
+`images-rollback/` and as `RTPENGINE_ROLLBACK` in `images.env`, and `-delayed` an image of
+mr26.0.1.33 compiled with delayed endpoint learning as its default for F04, into
+`images-delayed/` and as `RTPENGINE_DELAYED`. Copy the stage to the lab host.
 *d11.sh has not yet run from this stage.*
 
 ```
