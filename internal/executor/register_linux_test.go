@@ -22,6 +22,7 @@ import (
 	"testing"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
@@ -127,6 +128,8 @@ func TestMark(t *testing.T) {
 		{name: "a later revision on another node", set: never, acked: 5, phase: "Draining", want: true},
 		{name: "never a candidate", set: never, acked: 4, phase: "Draining"},
 		{name: "the record of the set's last relay", set: Applied{Term: 3, Revision: 4, Content: `{"setID":7,"claimUID":"claim-0"}`}, acked: 4, phase: "Draining"},
+		{name: "never a candidate, by the record of another SetAuthority", set: Applied{UID: "uid-0", Term: 3, Revision: 4, Content: tuple, Unregistered: true},
+			acked: 4, phase: "Draining", want: true},
 		{name: "never acknowledged", phase: "Draining"},
 		{name: "never acknowledged, the relay of a removed set", phase: "Draining", past: "claim-1:" + epoch, want: true},
 		{name: "never acknowledged, another relay of a removed set", phase: "Draining", past: "claim-0:" + epoch},
@@ -352,6 +355,21 @@ func TestRegisterCreatedAgain(t *testing.T) {
 		if k := api.epochs[0].Status.Kamailio; k.Registered || k.Token != "" || k.Candidate != candidate {
 			t.Errorf("candidate %t: status.kamailio %+v, want it not registered", candidate, k)
 		}
+	}
+}
+
+// Register compares the times of the SetAuthority that the record is of: a
+// list may still have the last one.
+func TestRegisterOldList(t *testing.T) {
+	e, _, api := applier(t)
+	api.set.UID = "set-uid-1"
+	old := *api.set
+	api.set.UID, api.set.CreationTimestamp = "set-uid-2", metav1.Unix(9, 0)
+	if err := e.Apply(t.Context(), 7); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Register(t.Context(), []v1alpha1.SetAuthority{old}); err != nil || api.epochs[0].Status.Kamailio.Registered {
+		t.Errorf("Register = %v, status.kamailio %+v; want it not registered", err, api.epochs[0].Status.Kamailio)
 	}
 }
 

@@ -119,7 +119,8 @@ func (e *Executor) reconcile(ctx context.Context) error {
 }
 
 // steps recover, fence and reopen Kamailio, apply each set whose status
-// does not acknowledge its spec in this incarnation, write the set
+// does not acknowledge its spec in this incarnation, or whose SetAuthority
+// has another UID than the record, write the set
 // database's rows, remove the members that no SetAuthority names, enable
 // again the members that Kamailio disabled for a while, disable those of
 // sets that are not available, carry the ends of calls on, mark and
@@ -139,8 +140,9 @@ func (e *Executor) steps(ctx context.Context) error {
 	if err == nil {
 		for _, sa := range l.Items {
 			st := sa.Status
+			a, ok := r.Sets[sa.Spec.SetID]
 			switch {
-			case st.Term == sa.Spec.Term && st.Revision == sa.Spec.Revision && st.Incarnation == r.Incarnation && st.ReadBack == "Matched":
+			case (!ok || a.UID == sa.UID) && st.Term == sa.Spec.Term && st.Revision == sa.Spec.Revision && st.Incarnation == r.Incarnation && st.ReadBack == "Matched":
 			case r.Lost || r.TermBehind, r.Term == 0 && !inventory(sa.Spec):
 			default:
 				errs = append(errs, e.Apply(ctx, sa.Spec.SetID))

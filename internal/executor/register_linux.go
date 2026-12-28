@@ -81,8 +81,8 @@ func (e *Executor) Register(ctx context.Context, sets []v1alpha1.SetAuthority) e
 	created := map[int32]metav1.Time{}
 	for _, sa := range sets {
 		// At a later revision the set may have been a candidate on another
-		// node.
-		if a := r.Sets[sa.Spec.SetID]; a.Unregistered && !a.Pending && sa.Status.Revision <= a.Revision {
+		// node. Of another UID, sa is not the one that the record is of.
+		if a := r.Sets[sa.Spec.SetID]; a.UID == sa.UID && a.Unregistered && !a.Pending && sa.Status.Revision <= a.Revision {
 			ids = append(ids, sa.Spec.SetID)
 			created[sa.Spec.SetID] = sa.CreationTimestamp
 		}

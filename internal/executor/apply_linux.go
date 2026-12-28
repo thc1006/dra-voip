@@ -74,7 +74,13 @@ func (e *Executor) apply(ctx context.Context, id int32) error {
 	if err != nil {
 		return err
 	}
-	want := Applied{Term: s.Term, Revision: s.Revision, Content: string(content), Candidate: s.Candidate}
+	// The revisions of another SetAuthority do not compare with this one's.
+	if a, ok := r.Sets[id]; ok && a.UID != "" && a.UID != sa.UID {
+		if err := e.forget(ctx, &r, id, false); err != nil {
+			return fmt.Errorf("set %d: %w", id, err)
+		}
+	}
+	want := Applied{UID: sa.UID, Term: s.Term, Revision: s.Revision, Content: string(content), Candidate: s.Candidate}
 	old := r.Sets[id]
 	var prev v1alpha1.SetAuthoritySpec
 	_ = json.Unmarshal([]byte(old.Content), &prev)
@@ -89,13 +95,19 @@ func (e *Executor) apply(ctx context.Context, id int32) error {
 	case s.Revision == old.Revision && want.Content != old.Content:
 		return fmt.Errorf("set %d: %w revision %d: its content differs from the applied one", id, errRefused, s.Revision)
 	}
+	// No leader has written the set yet, so it is not available. After a
+	// recovery the record can still have it as available.
+	if inventory(s) && available(r, id, s.Member) {
+		if err := e.forget(ctx, &r, id, false); err != nil {
+			return fmt.Errorf("set %d: %w", id, err)
+		}
+	}
 	// The member and disabled come from the inventory, so the term does
 	// not apply to them.
 	if err := e.loadSet(ctx, r, s); err != nil {
 		return fmt.Errorf("set %d: %w", id, err)
 	}
-	// dra-voip-plan waits for this before it adds the set's block; no
-	// leader has written the set yet, so it is not available.
+	// dra-voip-plan waits for this before it adds the set's block.
 	if inventory(s) {
 		if err := e.setAvailable(ctx, s); err != nil {
 			return fmt.Errorf("set %d: %w", id, err)
@@ -191,15 +203,16 @@ func (e *Executor) apply(ctx context.Context, id int32) error {
 // neverCandidate reports whether r shows that the tuple of sa was never a
 // candidate. The record knows each candidate of a set that was never
 // acknowledged with a term, or not since the record's revision: Kamailio
-// may have run on another node, with a record of its own. The relay of any
-// other set can be a candidate without a token, and its node then asks for
-// no evidence. So can the relay that Past has of the set.
+// may have run on another node, with a record of its own. The revision of
+// another SetAuthority does not compare. The relay of any other set can be a
+// candidate without a token, and its node then asks for no evidence. So can
+// the relay that Past has of the set.
 func neverCandidate(sa *v1alpha1.SetAuthority, r Record) bool {
 	s := sa.Spec
 	a := r.Sets[s.SetID]
 	var prev v1alpha1.SetAuthoritySpec
 	_ = json.Unmarshal([]byte(a.Content), &prev)
-	known := sa.Status.Term == 0 || a.Content != "" && sa.Status.Revision <= a.Revision
+	known := sa.Status.Term == 0 || a.Content != "" && (a.UID == "" || a.UID == sa.UID) && sa.Status.Revision <= a.Revision
 	if prev.ClaimUID == s.ClaimUID && prev.Epoch == s.Epoch {
 		known = known && a.Unregistered
 	} else {
