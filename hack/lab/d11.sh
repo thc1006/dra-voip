@@ -73,8 +73,9 @@ exec 2> >(tee -a "$out/stderr.txt" >&2)
 # shellcheck source=hack/lab/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 # worker-a's boot ID after the reset; call 2's g2_call; g0run's lock fd;
-# 1 from the new boot until its records are collected.
-boot='' call2='' lock_fd=9 collect=''
+# 1 from the new boot until its records are collected; the follower of
+# worker-a's node log.
+boot='' call2='' lock_fd=9 collect='' follow=''
 
 # inspect_images saves the ID and labels of each image on worker-a, one
 # JSON object an image.
@@ -269,16 +270,33 @@ EOF
 # from state $1, to $2 if given.
 moved() { events block-state "\"block\":\"$dev\",\"from\":\"$1\",\"to\":\"${2:-}"; }
 
+# follow_log copies dra-voip-node's log on worker-a to $followed as it is
+# written, until unfollow: the reset takes from the VM what is not yet on
+# its disk. It returns once the copy has begun.
+followed=$out/before/dra-voip-node-followed.log
+follow_log() {
+  node_log worker-a -f >"$followed" 9>&- &
+  follow=$!
+  wait_for 30 '[[ -s $followed ]]' || true
+}
+unfollow() {
+  [[ -z $follow ]] || { pkill -TERM -P "$follow"; wait "$follow"; } 2>/dev/null || true
+  follow=
+}
+
 # reset resets worker-a and waits for its new boot and for dra-voip-node
 # to register there.
 reset() {
   local old
   # shellcheck disable=SC2034 # wait_for reads it
   old=$(cat "$out/before/boot-id.txt")
+  # A copy that ended early does not show the log up to the reset.
+  kill -0 "$follow" 2>/dev/null || mv "$followed" "$followed.ended"
   log "virsh reset"
   virsh -c qemu:///system reset dravoip-lab-worker-a >>"$out/steps.txt"
   wait_for 300 'boot=$(on "$a" "cat /proc/sys/kernel/random/boot_id") && [[ -n $boot && $boot != "$old" ]]'
   log "new boot $boot"
+  unfollow
   collect=1
   wait_for 300 'events register'
   log "dra-voip-node registered"
@@ -322,6 +340,7 @@ printf '{"schema": 1, "runID": "d11-%s", "reason": "d11.sh installs dra-voip", "
 finish() {
   local rc=$? last
   [[ -z $call2 ]] || { pkill -TERM -P "$call2"; wait "$call2"; } 2>/dev/null || true
+  unfollow
   if ((rc != 0)); then
     last=$(sed -n 's/^20[0-9T:.-]*Z //p' "$out/steps.txt" | tail -1) || true
     if [[ -n $collect ]]; then
@@ -395,6 +414,7 @@ record_cluster
 cdi_module "$a" >"$out/containerd-worker-a.txt"
 cdi_module "$b" >"$out/containerd-worker-b.txt"
 capture before
+follow_log
 node_log worker-a >"$out/before/dra-voip-node.log"
 if [[ $variant == register-early ]]; then
   # Its hits are counted across restarts: the point fires in the new boot,

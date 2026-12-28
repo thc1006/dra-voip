@@ -237,7 +237,11 @@ case \$* in
   [[ ! -e $T/reset ]] || printf '%s\n' 'dravoip-event {"bootID":"b2","kind":"register"}' \
     'dravoip-event {"bootID":"b2","kind":"prepare-result","data":{"claim":"uid"}}'
   [[ ! -e $T/reset || -e $T/stuck ]] ||
-    echo 'dravoip-event {"bootID":"b2","kind":"block-state","data":{"block":"allocated","from":"Cooling","to":"Available"}}' ;;
+    echo 'dravoip-event {"bootID":"b2","kind":"block-state","data":{"block":"allocated","from":"Cooling","to":"Available"}}'
+  if [[ " \$* " == *" -f "* && ! -e $T/unfollowed ]]; then
+    echo \$\$ >"$T/follow.pid"
+    exec tail -f /dev/null
+  fi ;;
 # kubelet tries relay-1 again after call 2 is over, and the Pod fails.
 *status.phase*)
   if [[ -e $T/tried ]]; then echo Failed; else echo Running; fi
@@ -301,6 +305,22 @@ if grep 'state.db' "$T/calls" | grep -v -q 'dravoip@10.78.0.11 '; then
   echo "FAIL: a state.db read not on worker-a: $(grep 'state.db' "$T/calls" | grep -v 'dravoip@10.78.0.11 ')" >&2
   fails=$((fails + 1))
 fi
+# followed checks that run $1 has the log followed up to the reset in
+# file $2 and not in $3, and that nothing follows it any more.
+followed() {
+  if ! grep -q '"bootID":"b1"' "$T/$1/before/$2" || [[ -e $T/$1/before/$3 ]] || kill -0 "$(cat "$T/follow.pid")" 2>/dev/null; then
+    echo "FAIL: $1: the node log followed: $(ls "$T/$1/before")" >&2
+    fails=$((fails + 1))
+  fi
+}
+for v in starting boot-quiet register-early; do followed "$v" dra-voip-node-followed.log dra-voip-node-followed.log.ended; done
+rm -f "$T/reset"
+touch "$T/unfollowed"
+rc=0
+HOME=$T/h2 LAB_STATE=$T/s2 PATH=$F:$PATH "$root/hack/lab/d11.sh" starting "$T/stage2" "$T/ended" >"$T/out" 2>&1 </dev/null || rc=$?
+rm "$T/unfollowed"
+((rc == 0)) || { echo "FAIL: ended: exit $rc, $(tail -3 "$T/out")" >&2; fails=$((fails + 1)); }
+followed ended dra-voip-node-followed.log.ended dra-voip-node-followed.log
 # A run that stops in the new boot, here at its first scp, collects its
 # records, keeps the exit status and says where it stopped.
 rm -f "$T/reset"
