@@ -50,8 +50,8 @@ type evidenceAsk struct {
 // token of its first registration, and judges the answer to the request
 // (design L736 to L739). Only an answer to the request counts, and only
 // with that token; one that does not hold is asked for again, and one that
-// says it must not be used quarantines the block. So does Unregistered, in
-// Cleaning and in Cooling.
+// says it must not be used quarantines the block. So do Unregistered and
+// Recreated, in Cleaning and in Cooling.
 func (n *Node) cleaningEvidence(ctx context.Context, re *v1alpha1.RelayEpoch, epoch ids.EpochID) error {
 	var e state.Epoch
 	var b state.BlockRecord
@@ -66,7 +66,7 @@ func (n *Node) cleaningEvidence(ctx context.Context, re *v1alpha1.RelayEpoch, ep
 	}
 	n.mu.Lock()
 	cleaning := b.Epoch == epoch && b.State == "Cleaning"
-	unregistered := b.Epoch == epoch && (b.State == "Cleaning" || b.State == "Cooling") && e.RegisteredToken == state.Unregistered
+	unregistered := b.Epoch == epoch && (b.State == "Cleaning" || b.State == "Cooling") && (e.RegisteredToken == state.Unregistered || e.Recreated)
 	if !cleaning || e.RegisteredToken == "" || unregistered {
 		delete(n.asks, epoch)
 		delete(n.never, epoch)

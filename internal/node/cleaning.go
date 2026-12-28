@@ -416,9 +416,9 @@ const CoolingTime = 30 * time.Second
 // FinishCooling offers again, through a relaxation, each block without
 // a holder that cooled for CoolingTime in this boot with no inbound
 // media packets since its base. Packets since, a counter below the base
-// or under another handle, or Unregistered put the block in Quarantined
-// instead (design L712, L713, L715, L755). A block cooling since an
-// earlier boot starts cooling again. A relaxation to Available confirmed
+// or under another handle, Unregistered or Recreated put the block in
+// Quarantined instead (design L712, L713, L715, L755). A block cooling
+// since an earlier boot starts cooling again. A relaxation to Available confirmed
 // after its answer was lost, of a cooled or an added block, is completed
 // first; no other begins while it is open.
 func (n *Node) FinishCooling(ctx context.Context) error {
@@ -487,20 +487,20 @@ var errRetires = errors.New("retired by its record")
 var errRelayEpochGone = errors.New("its RelayEpoch does not exist")
 
 // quarantineUnregistered quarantines Cooling block b if its epoch is
-// Unregistered, and reports whether it did. It first reads the RelayEpoch
-// of an epoch that was ready to register and has no token, and fails if it
-// cannot. A registration found only then has no cleaning evidence and
-// counts too. Any other epoch without a token has no mark: Kamailio's
-// executor marks only those a SetAuthority names, and voip-controller
-// names only Registrable ones.
+// Unregistered or Recreated, and reports whether it did. For any other
+// epoch that was ready to register and has no token, it first reads the
+// RelayEpoch, and fails if it cannot. A registration found only then has no
+// cleaning evidence and counts too. Any other epoch without a token has no mark:
+// Kamailio's executor marks only those a SetAuthority names, and
+// voip-controller names only Registrable ones.
 func (n *Node) quarantineUnregistered(ctx context.Context, name string, b state.BlockRecord) (bool, error) {
 	var e state.Epoch
 	err := n.Ledger.view(func(tx *ledgerTx) (err error) { e, _, err = tx.tx.Epoch(n.Record, b.Epoch); return err })
 	if err != nil {
 		return false, err
 	}
-	unregistered := e.RegisteredToken == state.Unregistered
-	if e.RegisteredToken == "" && e.ReadyToRegister {
+	unregistered := e.RegisteredToken == state.Unregistered || e.Recreated
+	if !unregistered && e.RegisteredToken == "" && e.ReadyToRegister {
 		k, err := n.readKamailio(ctx, b.Epoch, e)
 		// state.db takes a mark here, but no token.
 		if err == nil && k.Candidate {
@@ -540,7 +540,7 @@ func (n *Node) readKamailio(ctx context.Context, epoch ids.EpochID, e state.Epoc
 }
 
 // offer moves cooled block b to Available, to Quarantined when it is
-// Unregistered or its counter moved, or to Retired when the base read
+// Unregistered or Recreated or its counter moved, or to Retired when the base read
 // under the external lock retires it (design L699). It stays Cooling while
 // its RelayEpoch cannot be read. The last read of the counter is under the
 // external lock, recorded in a cooling-read event.

@@ -854,6 +854,12 @@ reason `KamailioDistrusted`. So does the block of a relay whose RelayEpoch has
 `status.kamailio.candidate`, registered or not: its set may have had calls that the
 executor's record does not have, so there is no evidence that they ended.
 
+Do not delete the RelayEpoch of a running relay. Until the relay has reported that its
+drain is complete, dra-voip-node creates it again, but when the relay was ready to
+register, its block goes to Quarantined once the relay ends, with the same reason. A
+restore of the API server's data from a snapshot without the RelayEpoch has the same
+effect. For a deletion after that report, see [Retiring a block](#retiring-a-block).
+
 Kamailio and its executor share one Pod. Kamailio starts again when its container
 restarts, as after a crash, and in each new Pod: after a delete or an eviction of the Pod,
 an upgrade or a rollback of one of its images, or any other change to its template. A

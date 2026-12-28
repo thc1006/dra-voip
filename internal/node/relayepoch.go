@@ -118,13 +118,10 @@ func (n *Node) relayEpochSpec(tx *state.LocalTx, epoch ids.EpochID, e state.Epoc
 // RelayEpoch of a block's current claim that went away, as to an etcd
 // restore (design L567, L571). An object of that name with another spec
 // stays and is reported. Those of earlier claims are CollectEpochs's to
-// delete, and a released claim's keep no Pod UID to create one with. One
-// that may have had a mark the node did not read is not created again once
-// its relay reported its drain or ended: without it the block is not
-// offered.
+// delete, and a released claim's keep no Pod UID to create one with.
 func (n *Node) SyncRelayEpochs(ctx context.Context) error {
 	recorded := map[string]v1alpha1.RelayEpochSpec{}
-	unread := map[string]bool{}
+	epochIDs := map[string]ids.EpochID{}
 	err := n.Ledger.view(func(tx *ledgerTx) error {
 		blocks, err := tx.tx.Blocks(n.Record)
 		if err != nil {
@@ -142,7 +139,7 @@ func (n *Node) SyncRelayEpochs(ctx context.Context) error {
 				e, _, err := tx.tx.Epoch(n.Record, epoch)
 				if err == nil && e.RelayEpoch != "" {
 					recorded[e.RelayEpoch], err = n.relayEpochSpec(tx.tx, epoch, e, b.PodUID)
-					unread[e.RelayEpoch] = (e.End != "" || e.DrainReport.Seq != 0) && e.ReadyToRegister && e.RegisteredToken == ""
+					epochIDs[e.RelayEpoch] = epoch
 				}
 				if err != nil {
 					return err
@@ -165,12 +162,8 @@ func (n *Node) SyncRelayEpochs(ctx context.Context) error {
 			if s != spec {
 				slog.Warn("recorded RelayEpoch name holds another spec", "name", name, "epoch", spec.Epoch, "other", s.Epoch)
 			}
-		case apierrors.IsNotFound(err) && unread[name]:
 		case apierrors.IsNotFound(err):
-			if _, err = n.RelayEpochs.Create(ctx, &v1alpha1.RelayEpoch{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: spec}); err == nil {
-				slog.Warn("RelayEpoch created again", "name", name, "block", spec.Block, "epoch", spec.Epoch)
-			}
-			errs = append(errs, err)
+			errs = append(errs, n.recreate(ctx, name, epochIDs[name], spec))
 		default:
 			errs = append(errs, err)
 		}
@@ -180,6 +173,35 @@ func (n *Node) SyncRelayEpochs(ctx context.Context) error {
 
 // phases are status.node's phases in the order they are written.
 var phases = []string{"Starting", "Serving", "Registrable", "Draining", "DrainComplete", "Quarantined", "Ended"}
+
+// recreate creates RelayEpoch name of epoch again. One of a relay ready to
+// register may have had a mark the node did not read: before the relay's
+// end, state.db says first that it is created again. Without a token none
+// is created once the relay reported its drain or ended, and the block is
+// not offered.
+func (n *Node) recreate(ctx context.Context, name string, epoch ids.EpochID, spec v1alpha1.RelayEpochSpec) error {
+	gone := false
+	err := n.Ledger.update(ctx, func(tx *ledgerTx) error {
+		e, _, err := tx.tx.Epoch(n.Record, epoch)
+		if err != nil || !e.ReadyToRegister {
+			return err
+		}
+		gone = e.RegisteredToken == "" && (e.End != "" || e.DrainReport.Seq != 0)
+		if gone || e.End != "" || e.Recreated {
+			return nil
+		}
+		return tx.tx.ChangeEpoch(n.Record, epoch, func(e *state.Epoch) error { e.Recreated = true; return nil })
+	})
+	if err != nil || gone {
+		return err
+	}
+	locks.NoAPI(ctx)
+	_, err = n.RelayEpochs.Create(ctx, &v1alpha1.RelayEpoch{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: spec})
+	if err == nil {
+		slog.Warn("RelayEpoch created again", "name", name, "block", spec.Block, "epoch", spec.Epoch)
+	}
+	return err
+}
 
 // SyncEpochStatus writes to each RelayEpoch of a block's last claim the
 // phase state.db gives its epoch, when that is later than the object's
