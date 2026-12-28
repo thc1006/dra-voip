@@ -177,15 +177,15 @@ type Served struct {
 }
 
 // NewCall returns an error unless relay-3, Registrable on the block of on3,
-// carried the first of calls, the directories of the calls N in order,
-// whose offer on3's journal has, and each call up to it passes newCall. No
-// such call is ErrVoid, as is, when no call fails, a void one or lost, why
-// relay-3's RelayEpoch or its block could not be read.
+// carried one of calls, the directories of the calls N in order, by on3's
+// journal, and each of calls passes newCall. No call on relay-3 is ErrVoid,
+// as is, when no call fails, a void one or lost, why relay-3's RelayEpoch or
+// its block could not be read.
 func NewCall(calls []string, listens bool, relay3 v1alpha1.RelayEpoch, lost error, on3 Served, served ...Served) error {
 	if n := relay3.Status.Node; lost == nil && (relay3.Spec.Block != on3.Block.Name || n.Phase != "Registrable") {
 		return fmt.Errorf("relay-3's RelayEpoch is on block %s and %q, want %s and Registrable", relay3.Spec.Block, n.Phase, on3.Block.Name)
 	}
-	why := void(lost)
+	why, reached := void(lost), false
 	for _, dir := range calls {
 		on, err := newCall(dir, listens, lost, append([]Served{on3}, served...))
 		if err != nil {
@@ -195,9 +195,10 @@ func NewCall(calls []string, listens bool, relay3 v1alpha1.RelayEpoch, lost erro
 			return err
 		}
 		why = cmp.Or(why, err, g0runExit(dir))
-		if on == 0 {
-			return why
-		}
+		reached = reached || on == 0
+	}
+	if reached {
+		return why
 	}
 	return cmp.Or(why, fmt.Errorf("none of %d new calls went to block 2: %w", len(calls), ErrVoid))
 }
