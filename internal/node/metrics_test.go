@@ -710,7 +710,7 @@ func TestIsolationStateSecondsSlowAPI(t *testing.T) {
 	}
 	now += int64(5 * time.Second)
 	tn.bqs.onCreate = func(*v1alpha1.BlockQuarantine) { now += int64(10 * time.Second) }
-	if err := tn.isolate(t.Context(), 1, blocks, 3); err != nil {
+	if err := tn.isolate(t.Context(), new(testEO()), blocks, 3); err != nil {
 		t.Fatal(err)
 	}
 	if len(tn.bqs.objs) != 4 {
@@ -726,7 +726,7 @@ func TestIsolationUnstoredBlock(t *testing.T) {
 	metrics.BlockStateSeconds.Reset()
 	tn := newTestNode(t)
 	b := labBlock(t, 0)
-	if err := tn.isolate(t.Context(), 1, []endpoint.Block{b}, 3); err != nil {
+	if err := tn.isolate(t.Context(), new(testEO()), []endpoint.Block{b}, 3); err != nil {
 		t.Fatal(err)
 	}
 	if got, ok := tn.stored(t, endpoint.DeviceName(b)); !ok || got.State != "Quarantined" {

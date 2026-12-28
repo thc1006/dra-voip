@@ -362,22 +362,24 @@ func (n *Node) reconcileStart(ctx context.Context, eo *v1alpha1.EndpointOwnershi
 	case d.Row == 6:
 		return n.initialize(ctx, eo.Spec.Owners[0].Incarnation, blocks)
 	case d.Row == 7:
-		return n.transfer(ctx, eo, blocks)
+		return n.transfer(ctx, eo)
 	case d.Row == 3:
 		// Another machine's record is never served. Each step runs, so
 		// that one failing does not keep the others out, and the
 		// BlockQuarantines are synced here: a refused record gets no round.
-		incarnation := eo.Spec.Owners[len(eo.Spec.Owners)-1].Incarnation
-		var err error
+		all, err := allBlocks(eo)
+		if err != nil {
+			return err
+		}
 		if l.HasRecord {
-			err = errors.Join(n.isolate(ctx, incarnation, blocks, 3), n.SyncBlockQuarantines(ctx))
+			err = errors.Join(n.isolate(ctx, eo, all, 3), n.SyncBlockQuarantines(ctx))
 		} else {
 			// Nothing of it is stored here.
-			err = n.killHolders(ctx, blocks)
+			err = n.killHolders(ctx, all)
 		}
 		return errors.Join(err, n.addRefusal(ctx, eo, err == nil), &RowError{n.Record, d.Row})
 	case isolation(d) != 0:
-		return n.isolateRow(ctx, eo, blocks, d)
+		return n.isolateRow(ctx, eo, d)
 	case d.Row == 4 && len(d.Under4) == 0:
 		// Frozen: no relaxation passes its base check while a conflict is
 		// unacked.
@@ -714,6 +716,28 @@ func specBlocks(eo *v1alpha1.EndpointOwnership) ([]endpoint.Block, error) {
 		b, err := endpoint.ParseBlockEntry(eo.Spec, e)
 		if err != nil {
 			return nil, fmt.Errorf("record %s block %s: %w", eo.Name, e.Name, err)
+		}
+		out = append(out, b)
+	}
+	return out, nil
+}
+
+// allBlocks is specBlocks and the retired blocks of eo, for isolation: a
+// relay may still run on one. A retired block that does not parse cannot
+// be served, and is left out.
+func allBlocks(eo *v1alpha1.EndpointOwnership) ([]endpoint.Block, error) {
+	out, err := specBlocks(eo)
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range eo.Spec.Blocks {
+		if !e.Retired {
+			continue
+		}
+		b, err := endpoint.ParseBlockEntry(eo.Spec, e)
+		if err != nil {
+			slog.Warn("retired block not isolated", "record", eo.Name, "block", e.Name, "err", err)
+			continue
 		}
 		out = append(out, b)
 	}

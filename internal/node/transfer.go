@@ -26,7 +26,6 @@ import (
 	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/state"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
-	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
 // transfer is row 7 (design L426), the first start after a transfer to
@@ -35,9 +34,13 @@ import (
 // UIDs and each block, Quarantined, which only retire takes on (design
 // 7.7). Then the initialization's relaxation. writeIDs go on from the
 // archived record's sequence.
-func (n *Node) transfer(ctx context.Context, eo *v1alpha1.EndpointOwnership, blocks []endpoint.Block) error {
+func (n *Node) transfer(ctx context.Context, eo *v1alpha1.EndpointOwnership) error {
+	blocks, err := allBlocks(eo)
+	if err != nil {
+		return err
+	}
 	inc := eo.Spec.Owners[len(eo.Spec.Owners)-1].Incarnation
-	err := n.Ledger.update(ctx, func(tx *ledgerTx) error {
+	err = n.Ledger.update(ctx, func(tx *ledgerTx) error {
 		g, err := tx.tx.Gen(n.Record)
 		switch {
 		case err == nil && g.Incarnation == uint64(inc):
@@ -64,7 +67,7 @@ func (n *Node) transfer(ctx context.Context, eo *v1alpha1.EndpointOwnership, blo
 		return nil
 	})
 	if err == nil {
-		err = n.isolate(ctx, inc, blocks, 7)
+		err = n.isolate(ctx, eo, blocks, 7)
 	}
 	// A holder that could not be read is only warned about (design L438):
 	// every holder that could be read was killed.

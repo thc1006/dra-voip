@@ -19,17 +19,23 @@ limitations under the License.
 package node
 
 import (
+	"context"
 	"errors"
+	"fmt"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	resourceapi "k8s.io/api/resource/v1"
 
+	"github.com/thc1006/dra-voip/internal/ids"
 	"github.com/thc1006/dra-voip/internal/proc"
 	"github.com/thc1006/dra-voip/internal/publish"
 	"github.com/thc1006/dra-voip/internal/reconcile"
+	"github.com/thc1006/dra-voip/internal/sockdiag"
 	"github.com/thc1006/dra-voip/internal/state"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/pkg/endpoint"
@@ -315,9 +321,195 @@ func TestStartIsolatesRetiredAddress(t *testing.T) {
 	}
 }
 
+// toRow brings n's record to row of the reconcile table, after a first
+// start except on row 9, where state.db does not hold it.
+func (tn *testNode) toRow(t *testing.T, row int) {
+	t.Helper()
+	if row != 9 {
+		if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st := tn.api.eo.Status
+	switch row {
+	case 3:
+		tn.api.eo.Spec.Owners[0].MachineUUID = testUID
+	case 7:
+		tn.transferHere()
+		tn.Reconcile.Incarnation = 2
+	case 9:
+		st.Generation, st.WriterIncarnation = 3, 1
+	case 10:
+		st.WriteID = ids.WriteID{7: 9, 8: 0xab}.String()
+	case 13:
+		st.Generation = 5
+	}
+	tn.api.put(st)
+}
+
+// relayOnGate has a new process hold the gateIngress of testBlock as a
+// relay does.
+func (tn *testNode) relayOnGate(t *testing.T) *exec.Cmd {
+	t.Helper()
+	relay, inode := heldSocket(t)
+	tn.setDumps(map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: gateDump("10.77.0.11:25001", inode)})
+	setVar(t, &podUIDs, func(int) ([]string, error) { return []string{"8e2ad1f4-1c2b-4f5e-9a7b-3c4d5e6f7a8b"}, nil })
+	return relay
+}
+
+// checkKilled fails t unless relay was killed.
+func checkKilled(t *testing.T, relay *exec.Cmd) {
+	t.Helper()
+	err := waitKilled(relay)
+	if st, ok := relay.ProcessState.Sys().(syscall.WaitStatus); !ok || st.Signal() != syscall.SIGKILL {
+		t.Errorf("relay ended with %v, want SIGKILL", err)
+	}
+}
+
+// A block the record retires is Quarantined and its relay killed on each
+// row that isolates, at a start, in a round and before a Prepare.
+func TestIsolateRetiredBlock(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		rows []int
+		run  func(ctx context.Context, tn *testNode) error
+	}{
+		{"start", []int{3, 7, 9, 10, 13}, func(ctx context.Context, tn *testNode) error { return tn.reconcileStart(ctx, tn.api.eo.DeepCopy()) }},
+		{"round", []int{3, 7, 9, 10, 13}, func(ctx context.Context, tn *testNode) error { return tn.reconcileRound(ctx) }},
+		{"Prepare", []int{3, 9, 10, 13}, func(ctx context.Context, tn *testNode) error { _, err := tn.isolateStale(ctx); return err }},
+	} {
+		for _, row := range c.rows {
+			t.Run(fmt.Sprintf("%s row %d", c.name, row), func(t *testing.T) {
+				tn := newStartNode(t)
+				tn.toRow(t, row)
+				tn.api.eo.Spec.Blocks[0].Retired = true
+				relay := tn.relayOnGate(t)
+				err := c.run(t.Context(), tn)
+				if _, refused := errors.AsType[*RowError](err); refused != (c.name == "start" && row == 3) || !refused && err != nil {
+					t.Error(err)
+				}
+				if b, ok := tn.stored(t, testBlock); !ok || b.State != "Quarantined" {
+					t.Errorf("block %q, stored %t; want Quarantined", b.State, ok)
+				}
+				if len(tn.bqs.objs) != 1 {
+					t.Errorf("%d BlockQuarantines, want 1", len(tn.bqs.objs))
+				}
+				checkKilled(t, relay)
+			})
+		}
+	}
+}
+
+// On row 3 a start without a record kills the relay of a retired block.
+func TestRow3StartKillsRetiredHolder(t *testing.T) {
+	tn := newStartNode(t)
+	tn.api.eo.Spec.Owners[0].MachineUUID = testUID
+	tn.api.eo.Spec.Blocks[0].Retired = true
+	relay := tn.relayOnGate(t)
+	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err == nil {
+		t.Error("row 3 start: not refused")
+	}
+	checkKilled(t, relay)
+}
+
+// Isolation leaves a Retired block as it is, and stores one that state.db
+// lost Retired again, clean as status.retiredBlocks lists it.
+func TestIsolateLeavesRetired(t *testing.T) {
+	for _, c := range []struct {
+		row   int
+		clean bool
+	}{{13, true}, {9, true}, {9, false}} {
+		tn := newStartNode(t)
+		tn.toRow(t, c.row)
+		tn.api.eo.Spec.Blocks[0].Retired = true
+		if c.row == 9 {
+			tn.api.eo.Status.RetiredBlocks = []v1alpha1.RetiredBlock{{Name: testBlock, Clean: c.clean}}
+		} else if err := tn.RetireBlocks(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		relay := tn.relayOnGate(t)
+		if err := tn.reconcileRound(t.Context()); err != nil {
+			t.Errorf("row %d: %v", c.row, err)
+		}
+		if b, ok := tn.stored(t, testBlock); !ok || b.State != "Retired" || b.RetiredClean != c.clean {
+			t.Errorf("row %d: block %q, clean %t, stored %t; want Retired, clean %t", c.row, b.State, b.RetiredClean, ok, c.clean)
+		}
+		if len(tn.bqs.objs) != 0 {
+			t.Errorf("row %d: %d BlockQuarantines, want none", c.row, len(tn.bqs.objs))
+		}
+		checkKilled(t, relay)
+	}
+}
+
+// After a transfer a new block may have the media ports of a block listed
+// Retired only if it retired clean, and never its gateIngress. A block
+// that is not listed is Quarantined.
+func TestAddBlockAfterRetiredTransfer(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		clean bool
+		media int64
+		gate  int32         // from the retired block's
+		rule  endpoint.Rule // that refuses it
+	}{
+		{"media, not clean", false, 20000, 2, endpoint.RuleRetiredUnclean},
+		{"media, clean", true, 20000, 2, ""},
+		{"gateIngress, clean", true, 20512, 0, endpoint.RuleGateReuse},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			tn := newStartNode(t)
+			eo, live := grownEO(t, 20256)
+			tn.api.eo.Spec = eo.Spec
+			tn.toRow(t, 7)
+			tn.api.eo.Spec.Blocks[0].Retired = true
+			tn.api.eo.Status.RetiredBlocks = []v1alpha1.RetiredBlock{{Name: testBlock, Clean: c.clean}}
+			if err := tn.reconcileRound(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if b, ok := tn.stored(t, endpoint.DeviceName(live)); !ok || b.State != "Quarantined" {
+				t.Errorf("block not listed %q, stored %t; want Quarantined", b.State, ok)
+			}
+			b := grow(t, &tn.api.eo, c.media, c.gate)
+			tn.api.eo.Spec.Blocks[2].Retired = false // grow copies the first
+			err := tn.AddBlocks(t.Context())
+			if c.rule == "" && err != nil || c.rule != "" && (!errors.Is(err, errCollides) || !strings.Contains(err.Error(), string(c.rule))) {
+				t.Errorf("AddBlocks = %v, want refused by rule %q", err, c.rule)
+			}
+			if _, ok := tn.stored(t, endpoint.DeviceName(b)); ok != (c.rule == "") {
+				t.Errorf("new block stored %t, want %t", ok, c.rule == "")
+			}
+		})
+	}
+}
+
+// A retired entry that does not parse does not keep the others from
+// being isolated.
+func TestIsolateBesideBadRetired(t *testing.T) {
+	tn := newStartNode(t)
+	tn.toRow(t, 13)
+	bad := tn.api.eo.Spec.Blocks[0]
+	bad.Name, bad.Retired = "no-such-block", true
+	tn.api.eo.Spec.Blocks = append(tn.api.eo.Spec.Blocks, bad)
+	if err := tn.reconcileRound(t.Context()); err != nil {
+		t.Error(err)
+	}
+	if got := tn.block(t).State; got != "Quarantined" {
+		t.Errorf("block %s, want Quarantined", got)
+	}
+}
+
 // The blocks of a transferred record retire once its initialization, which
 // fails first, is committed, and one retired later does too.
 func TestRetireAfterTransferRetried(t *testing.T) {
+	for _, early := range []bool{false, true} {
+		testRetireAfterTransferRetried(t, early)
+	}
+}
+
+// testRetireAfterTransferRetried retires two blocks before the transfer
+// if early, and else after its first try.
+func testRetireAfterTransferRetried(t *testing.T, early bool) {
+	t.Helper()
 	tn := newStartNode(t)
 	eo, second := grownEO(t, 20256)
 	third := grow(t, &eo, 20512, 2)
@@ -325,14 +517,18 @@ func TestRetireAfterTransferRetried(t *testing.T) {
 	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil {
 		t.Fatal(err)
 	}
+	retire := func() { tn.api.eo.Spec.Blocks[0].Retired, tn.api.eo.Spec.Blocks[1].Retired = true, true }
 	tn.transferHere()
+	if early {
+		retire()
+	}
 	tn.Reconcile.Incarnation = 2
 	tn.bqs.onCreate = func(*v1alpha1.BlockQuarantine) { tn.api.getErrs = 1 }
 	if err := tn.reconcileRound(t.Context()); !errors.Is(err, reconcile.ErrRetry) {
 		t.Fatalf("round with the base unread: %v, want ErrRetry", err)
 	}
 	tn.bqs.onCreate = nil
-	tn.api.eo.Spec.Blocks[0].Retired, tn.api.eo.Spec.Blocks[1].Retired = true, true
+	retire()
 	if err := errors.Join(tn.RetireBlocks(t.Context()), tn.reconcileRound(t.Context()), tn.RetireBlocks(t.Context())); err != nil {
 		t.Fatal(err)
 	}

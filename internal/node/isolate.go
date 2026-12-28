@@ -72,8 +72,10 @@ func onlyUnread(err error) bool {
 // L428 to L432), and part of row 7: the local state is not to be trusted,
 // so each block of blocks moves to Quarantined in state.db only, nothing
 // synced, with a BlockQuarantine each, and each relay on them is killed. A
-// record or block state.db does not hold is added, Quarantined.
-func (n *Node) isolate(ctx context.Context, incarnation int64, blocks []endpoint.Block, row int) error {
+// record or block state.db does not hold is added, Quarantined. A Retired
+// block keeps its state, and one that only eo's status lists is added so.
+func (n *Node) isolate(ctx context.Context, eo *v1alpha1.EndpointOwnership, blocks []endpoint.Block, row int) error {
+	incarnation := eo.Spec.Owners[len(eo.Spec.Owners)-1].Incarnation
 	var events []ids.EventID
 	var moved []state.Event
 	var from []state.BlockRecord
@@ -110,15 +112,21 @@ func (n *Node) isolate(ctx context.Context, incarnation int64, blocks []endpoint
 			}
 			b, ok, err := tx.tx.Block(n.Record, name)
 			before := b
+			listed := slices.IndexFunc(eo.Status.RetiredBlocks, func(r v1alpha1.RetiredBlock) bool { return r.Name == name })
 			switch {
 			case err != nil:
 				return err
+			case !ok && listed >= 0:
+				if err := tx.tx.AddBlock(n.Record, n.retired(blk, eo.Status.RetiredBlocks[listed].Clean)); err != nil {
+					return err
+				}
+				continue
 			case !ok:
 				// Recorded as Quarantined already: state.db lost its state.
 				b = n.available(blk)
 				b.State, b.StateBootID, b.StateBoottime = "Quarantined", n.BootID, at
 				err = tx.tx.AddBlock(n.Record, b)
-			case b.State != "Quarantined":
+			case b.State != "Quarantined" && b.State != "Retired":
 				err = tx.tx.ChangeBlock(n.Record, name, func(b *state.BlockRecord) error {
 					b.State, b.StateBootID, b.StateBoottime = "Quarantined", n.BootID, at
 					return nil
@@ -151,6 +159,16 @@ func (n *Node) isolate(ctx context.Context, incarnation int64, blocks []endpoint
 		errs = append(errs, n.blockQuarantine(ctx, events[i]))
 	}
 	return errors.Join(errs...)
+}
+
+// retired is b as a block record Retired before, clean or not.
+func (n *Node) retired(b endpoint.Block, clean bool) state.BlockRecord {
+	r := n.available(b)
+	r.State, r.RetiredFrom, r.RetiredClean = "Retired", "Quarantined", clean
+	if clean {
+		r.RetiredFrom = "Available"
+	}
+	return r
 }
 
 // podUIDs are the Pods the cgroup of process pid names.
@@ -235,13 +253,17 @@ func isolation(d reconcile.Decision) int {
 	return row
 }
 
-// isolateRow isolates the blocks of record eo for d, with a conflict for
+// isolateRow isolates every block of record eo for d, with a conflict for
 // rows 3, 9 and 10; below row 4 the conflicts are there already. Row 13
 // drops the note of a lost commit.
-func (n *Node) isolateRow(ctx context.Context, eo *v1alpha1.EndpointOwnership, blocks []endpoint.Block, d reconcile.Decision) error {
+func (n *Node) isolateRow(ctx context.Context, eo *v1alpha1.EndpointOwnership, d reconcile.Decision) error {
+	blocks, err := allBlocks(eo)
+	if err != nil {
+		return err
+	}
 	row := isolation(d)
 	incarnation := eo.Spec.Owners[len(eo.Spec.Owners)-1].Incarnation
-	err := n.isolate(ctx, incarnation, blocks, row)
+	err = n.isolate(ctx, eo, blocks, row)
 	unread := err != nil && onlyUnread(err)
 	switch {
 	case unread && (d.Row == 4 || row == 13):
