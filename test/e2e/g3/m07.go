@@ -246,14 +246,17 @@ func dialogsKept(dir string, byeLost []string) g1.Observation {
 	if err != nil {
 		return g1.NewObservation("m07-dialogs-kept", byeLost, []string{err.Error()})
 	}
-	var lost []string
+	var lost, unread []string
 	for id, dra := range before {
-		if got, ok := after[id]; !ok || got != dra {
+		if dra == "" {
+			unread = append(unread, id+" has no dra variable before the restart")
+		}
+		if got, ok := after[id]; !ok || dra != "" && got != dra {
 			lost = append(lost, fmt.Sprintf("%s lost or changed (dra %q, after %q)", id, dra, got))
 		}
 	}
 	slices.Sort(lost)
-	return g1.NewObservation("m07-dialogs-kept", append(lost, byeLost...), nil)
+	return g1.NewObservation("m07-dialogs-kept", append(lost, byeLost...), unread)
 }
 
 // deleteAfter judges m07-delete-after: the relay that answered call got
