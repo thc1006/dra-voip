@@ -29,6 +29,7 @@ import (
 	resourceapi "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 
+	"github.com/thc1006/dra-voip/hack/demo/inventory"
 	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/pkg/endpoint"
@@ -221,15 +222,17 @@ func ready(p corev1.Pod) bool {
 }
 
 // NextBlock returns the block that an *-add variant gives eo after its
-// last one: as many media ports right after them, the next gateIngress
-// and relayBackend ports and a set ID that no block of all has, under
-// its device name.
+// last one: as many media ports after them, where inventory.SkipHeld puts
+// them, the next gateIngress and relayBackend ports and a set ID that no
+// block of all has, under its device name.
 func NextBlock(eo v1alpha1.EndpointOwnership, all []v1alpha1.EndpointOwnership) (v1alpha1.BlockEntry, error) {
 	if len(eo.Spec.Blocks) == 0 {
 		return v1alpha1.BlockEntry{}, fmt.Errorf("%s has no block", eo.Name)
 	}
 	e := eo.Spec.Blocks[len(eo.Spec.Blocks)-1]
-	e.MediaFirst, e.MediaLast = e.MediaLast+1, 2*e.MediaLast-e.MediaFirst+1
+	width := e.MediaLast - e.MediaFirst + 1
+	e.MediaFirst = inventory.SkipHeld(e.MediaLast+1, width)
+	e.MediaLast = e.MediaFirst + width - 1
 	e.GateIngress.Port++
 	e.RelayBackend.Port++
 	for _, r := range all {

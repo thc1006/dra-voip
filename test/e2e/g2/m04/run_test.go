@@ -28,7 +28,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/thc1006/dra-voip/hack/demo/inventory"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/pkg/endpoint"
 	"github.com/thc1006/dra-voip/test/e2e/g2"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/tone"
@@ -51,6 +53,31 @@ func TestAddPlan(t *testing.T) {
 	}
 	if _, err := AddPlan(eos.Items, "demo.10.89.0.4"); err == nil || !strings.Contains(err.Error(), "no owned EndpointOwnership demo.10.89.0.4") {
 		t.Errorf("AddPlan of a record without owners: %v", err)
+	}
+}
+
+// TestAddPlanSkipsHeldPorts adds a block to a drawn one of 3,072 media
+// ports, as the load variant does, and wants both off the ports that a
+// lab node holds and below the gate ports.
+func TestAddPlanSkipsHeldPorts(t *testing.T) {
+	for _, seed := range []uint64{1, 2, 3, 4, 1798453329} {
+		eos, err := inventory.Ownerships([]string{"worker-a"}, []string{"10.77.0.11"}, []string{"7c355ab0-e830-56cc-aa5c-8b3b328b2908"},
+			1, seed, 3072, endpoint.AuthorityDRA, time.Time{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, err := AddPlan([]v1alpha1.EndpointOwnership{*eos[0]}, eos[0].Name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		last := int64(0)
+		for _, b := range p.Records[0].Blocks {
+			held := slices.ContainsFunc([]int64{5355, 8472, 9500}, func(p int64) bool { return b.MediaFirst <= p && p <= b.MediaLast })
+			if held || b.MediaFirst <= last || b.MediaLast-b.MediaFirst != 3071 || b.MediaLast >= 16384 {
+				t.Errorf("seed %d: media ports %d to %d after %d, want 3072 below 16384 without 5355, 8472 and 9500", seed, b.MediaFirst, b.MediaLast, last)
+			}
+			last = b.MediaLast
+		}
 	}
 }
 
