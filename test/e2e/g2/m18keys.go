@@ -36,11 +36,11 @@ import (
 // the claim and epoch of a relay drained before.
 var keyOffers = []string{"missing", "repeated", "proto", "forged", "stale"}
 
-// Keys is what M18's keys variant left: the entries of each offer by its
-// name, the gate's reply to each one sent, nil if none came, Last the
-// last one the sender has a record of, Unsent why the sender's record is
-// not whole, if it is not, Records relay-1's gate journal after them, and
-// NoJournal why that is not whole, if it is not.
+// Keys is what M18's keys variant, or NG02, left: the entries of each
+// offer by its name, the gate's reply to each one sent, nil if none came,
+// Last the last one the sender has a record of, Unsent why the sender's
+// record is not whole, if it is not, Records relay-1's gate journal after
+// them, and NoJournal why that is not whole, if it is not.
 type Keys struct {
 	Entries   map[string][][2]any
 	Replies   map[string][]byte
@@ -57,32 +57,46 @@ type Keys struct {
 // that failed, an offer it has no record of, and a journal that is not
 // whole void it.
 func KeysRefused(k Keys) g1.Observation {
-	var fails, voids []string
-	if k.Unsent != "" {
-		voids = append(voids, "the sender's record of the offers is not whole: "+k.Unsent)
-	}
-	if k.NoJournal != "" {
-		voids = append(voids, "relay-1's journal: "+k.NoJournal)
-	}
+	var fails []string
+	voids := k.holes()
 	for _, name := range keyOffers {
-		want := refusal(name, k.Entries[name])
-		switch r, sent := k.Replies[name]; {
-		case !sent:
-			voids = append(voids, fmt.Sprintf("the sender has no record of the offer with %s keys", name))
-		// The sender goes on only after a reply, or none to three tries:
-		// just its last offer may not have got them all.
-		case r == nil && k.Unsent != "" && name == k.Last: // void already
-		case r == nil:
-			fails = append(fails, fmt.Sprintf("the offer with %s keys got no reply", name))
-		case ErrorReason(r) != want:
-			fails = append(fails, fmt.Sprintf("the offer with %s keys got %q, not the error %q", name, r, want))
-		}
+		fail, void := k.unrefused(name, "the offer with "+name+" keys", refusal(name, k.Entries[name]))
+		fails, voids = append(fails, fail...), append(voids, void...)
 		call := key(k.Entries[name], "call-id")
 		if slices.ContainsFunc(k.Records, func(r journal.Record) bool { return r.CallID == call }) {
 			fails = append(fails, fmt.Sprintf("the gate journaled the offer with %s keys, call %v", name, call))
 		}
 	}
 	return g1.NewObservation("m18-keys", fails, voids)
+}
+
+// holes says why the records of the offers and of the journal are not whole.
+func (k Keys) holes() []string {
+	var voids []string
+	if k.Unsent != "" {
+		voids = append(voids, "the sender's record of the offers is not whole: "+k.Unsent)
+	}
+	if k.NoJournal != "" {
+		voids = append(voids, "relay-1's journal: "+k.NoJournal)
+	}
+	return voids
+}
+
+// unrefused says why the reply to offer name, called what, is not the
+// error want, or why that is not known.
+func (k Keys) unrefused(name, what, want string) (fails, voids []string) {
+	switch r, sent := k.Replies[name]; {
+	case !sent:
+		voids = append(voids, "the sender has no record of "+what)
+	// The sender goes on only after a reply, or none to three tries:
+	// just its last offer may not have got them all.
+	case r == nil && k.Unsent != "" && name == k.Last: // void already
+	case r == nil:
+		fails = append(fails, what+" got no reply")
+	case ErrorReason(r) != want:
+		fails = append(fails, fmt.Sprintf("%s got %q, not the error %q", what, r, want))
+	}
+	return fails, voids
 }
 
 // refusal returns the error-reason the gate gives the offer name of
@@ -131,16 +145,16 @@ func NGDict(reply []byte) map[string]any {
 	return nil
 }
 
-// readKeys reads the offers of M18's keys variant, their replies and
-// relay-1's journal from dir.
-func readKeys(dir string) (Keys, error) {
+// readKeys reads the offers of m18.sh's part, keys or ng02, their replies
+// and relay-1's journal from dir.
+func readKeys(dir, part string) (Keys, error) {
 	k := Keys{Entries: map[string][][2]any{}}
-	text, err := readTexts(dir, "keys-unsent")
+	text, err := readTexts(dir, part+"-unsent")
 	if err != nil {
 		return k, err
 	}
-	k.Unsent = text["keys-unsent"]
-	b, err := os.ReadFile(filepath.Join(dir, "keys-requests.json"))
+	k.Unsent = text[part+"-unsent"]
+	b, err := os.ReadFile(filepath.Join(dir, part+"-requests.json"))
 	if err != nil {
 		return k, err
 	}
@@ -150,7 +164,7 @@ func readKeys(dir string) (Keys, error) {
 			Entries [][2]any
 		}
 		if err := d.Decode(&r); err != nil {
-			return k, fmt.Errorf("keys-requests.json: %w", err)
+			return k, fmt.Errorf("%s-requests.json: %w", part, err)
 		}
 		k.Entries[r.Name] = r.Entries
 	}
