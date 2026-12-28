@@ -237,6 +237,11 @@ func NextBlock(eo v1alpha1.EndpointOwnership, all []v1alpha1.EndpointOwnership) 
 			e.KamailioSetID = max(e.KamailioSetID, o.KamailioSetID+1)
 		}
 	}
+	return withDeviceName(eo, e)
+}
+
+// withDeviceName returns e, a block of eo, with its device name.
+func withDeviceName(eo v1alpha1.EndpointOwnership, e v1alpha1.BlockEntry) (v1alpha1.BlockEntry, error) {
 	b, err := endpoint.ParseBlock(endpoint.RawBlock{Realm: eo.Spec.Realm, LocalIP: eo.Spec.LocalIP, AdvertisedIP: e.AdvertisedIP,
 		MediaFirst: e.MediaFirst, MediaLast: e.MediaLast, KamailioSetID: int64(e.KamailioSetID), Authority: e.Authority,
 		GateIngress:  endpoint.RawListener{Transport: e.GateIngress.Transport, BindIP: e.GateIngress.BindIP, Port: int64(e.GateIngress.Port)},
