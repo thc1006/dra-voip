@@ -96,12 +96,18 @@ func (o formalOps) pull(ctx context.Context, rc RunContext, c g0a.Call) error {
 	return o.fakeOps.pull(ctx, rc, c)
 }
 
-// It records the pjsua build as the build does.
-func (o formalOps) recordBuild(ctx context.Context, rc RunContext, workload bool) error {
+// writePjsuaBuild writes the records of the pjsua image's build in run dir.
+func writePjsuaBuild(t *testing.T, dir string) {
+	t.Helper()
 	for name, body := range map[string]string{"configure-args.txt": "--disable-video\n", "conf-backend.txt": "PJMEDIA_CONF_SWITCH_BOARD_BACKEND\n",
 		"config-site.sha256": strings.Repeat("c", 64) + "  config_site.h\n"} {
-		writeFile(o.t, filepath.Join(rc.Dir, "images", "pjsua", name), body)
+		writeFile(t, filepath.Join(dir, "images", "pjsua", name), body)
 	}
+}
+
+// It records the pjsua build as the build does.
+func (o formalOps) recordBuild(ctx context.Context, rc RunContext, workload bool) error {
+	writePjsuaBuild(o.t, rc.Dir)
 	// The chart's Kamailio checked and gave its g2.cfg, and the
 	// SetAuthorities were read.
 	writeG2Kamailio(o.t, rc.Dir)
