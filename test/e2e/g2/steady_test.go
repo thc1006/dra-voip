@@ -182,7 +182,7 @@ func TestThroughout(t *testing.T) {
 		if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
 			t.Errorf("%s: Throughout() = %v, want %q in it", tc.name, err, tc.want)
 		}
-		if err := Refreshed(dir); err == nil || !strings.Contains(err.Error(), tc.want) || tc.want == "" && strings.Contains(err.Error(), "does not hear") {
+		if err := errors.Join(Refreshed(dir)); err == nil || !strings.Contains(err.Error(), tc.want) || tc.want == "" && strings.Contains(err.Error(), "does not hear") {
 			t.Errorf("%s: Refreshed() = %v, want %q in it", tc.name, err, tc.want)
 		}
 	}

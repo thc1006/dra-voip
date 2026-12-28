@@ -40,36 +40,36 @@ var PathCall = g0a.Call{Caller: "ua-a", Callee: "ua-b", Duration: 20 * time.Seco
 // Path judges a run of the path case from dir, which path.sh filled: the
 // inventory, the call that Place left in dir/call, and the RelayEpoch,
 // journal and node record of the relay that was drained after the call.
-func Path(dir string) error {
+// It returns why the run fails and what its evidence does not show.
+func Path(dir string) (fail, void error) {
 	return failed(Checks(dir))
 }
 
 // Stopped judges, by StoppedChecks, a run of the path case whose relay
 // the run stopped during the call, as M20's stop-relay does.
-func Stopped(dir string) error {
+func Stopped(dir string) (fail, void error) {
 	return failed(StoppedChecks(dir))
 }
 
 // Blocked judges, as Path does but for heard, a run of the path case that
 // dropped the caller's media during the call, as M20's port-block does.
-func Blocked(dir string) error {
+func Blocked(dir string) (fail, void error) {
 	return failed(slices.DeleteFunc(Checks(dir), func(c Check) bool { return c.Name == "heard" }))
 }
 
 // Answered judges, as Path does, a run of the path case whose call callee
 // answered in ua-b's place, as ua-d does when Kamailio forks X01's call.
-func Answered(dir, callee string) error {
+func Answered(dir, callee string) (fail, void error) {
 	c := PathCall
 	c.Callee = callee
 	return failed(checks(dir, c, false))
 }
 
-func failed(checks []Check) error {
-	var errs []error
+func failed(checks []Check) (fail, void error) {
 	for _, c := range checks {
-		errs = append(errs, c.Err, c.Void)
+		fail, void = errors.Join(fail, c.Err), errors.Join(void, c.Void)
 	}
-	return errors.Join(errs...)
+	return fail, void
 }
 
 // Check is one check of a path run: its name, why it fails, if it does,

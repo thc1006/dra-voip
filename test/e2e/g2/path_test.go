@@ -176,7 +176,7 @@ func TestPath(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := passing()
 			tc.change(&r)
-			err := Path(r.write(t))
+			err := errors.Join(Path(r.write(t)))
 			if len(tc.want) == 0 && err != nil {
 				t.Fatalf("Path() = %v, want nil", err)
 			}
@@ -200,10 +200,10 @@ func TestAnswered(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := Answered(dir, "ua-d"); err != nil {
+	if err := errors.Join(Answered(dir, "ua-d")); err != nil {
 		t.Errorf("Answered(ua-d) = %v, want nil", err)
 	}
-	if err := Path(dir); err == nil || !strings.Contains(err.Error(), "ua-a does not hear ua-b") {
+	if err := errors.Join(Path(dir)); err == nil || !strings.Contains(err.Error(), "ua-a does not hear ua-b") {
 		t.Errorf("Path() = %v, want ua-a not to hear ua-b", err)
 	}
 }
@@ -246,18 +246,18 @@ func TestBlocked(t *testing.T) {
 	r := passing()
 	r.heard["ua-b"] = ""
 	dir := r.write(t)
-	if err := Path(dir); err == nil || !strings.Contains(err.Error(), "ua-b does not hear ua-a") {
+	if err := errors.Join(Path(dir)); err == nil || !strings.Contains(err.Error(), "ua-b does not hear ua-a") {
 		t.Errorf("Path() = %v, want ua-b not to hear ua-a", err)
 	}
-	if err := Blocked(dir); err != nil {
+	if err := errors.Join(Blocked(dir)); err != nil {
 		t.Errorf("Blocked() = %v, want nil", err)
 	}
 	r.journal[0].CallID, r.journal[1].CallID = "c2", "c2"
-	if err := Blocked(r.write(t)); err == nil || !strings.Contains(err.Error(), "no request of call c1") {
+	if err := errors.Join(Blocked(r.write(t))); err == nil || !strings.Contains(err.Error(), "no request of call c1") {
 		t.Errorf("Blocked() of a relay without the call = %v, want no request of c1", err)
 	}
-	if err := Blocked(t.TempDir()); err == nil || !strings.Contains(err.Error(), "relayepoch.json") {
-		t.Errorf("Blocked() of an empty directory = %v, want the missing files", err)
+	if fail, void := Blocked(t.TempDir()); fail != nil || void == nil || !strings.Contains(void.Error(), "relayepoch.json") {
+		t.Errorf("Blocked() of an empty directory = %v, %v, want the missing files in void alone", fail, void)
 	}
 }
 
@@ -507,14 +507,14 @@ func TestStopped(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := stopped()
 			tc.change(&r)
-			err := Stopped(r.write(t))
+			err, _ := Stopped(r.write(t))
 			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
 				t.Errorf("Stopped() = %v, want %q", err, tc.want)
 			}
 		})
 	}
 	// Path fails the same run: it did not drain and no UA heard the other.
-	if err := Path(stopped().write(t)); err == nil || !strings.Contains(err.Error(), "does not hear") || !strings.Contains(err.Error(), "UnplannedEnd") {
+	if err, _ := Path(stopped().write(t)); err == nil || !strings.Contains(err.Error(), "does not hear") || !strings.Contains(err.Error(), "UnplannedEnd") {
 		t.Errorf("Path() of a stopped run = %v", err)
 	}
 	var names []string
@@ -976,8 +976,8 @@ func TestPathCutJournal(t *testing.T) {
 		if fail, void := results(Checks(dir)); !slices.Equal(fail, tc.fail) || !slices.Equal(void, []string{"offered"}) {
 			t.Errorf("journal %+v: fail %q, void %q; want %q and offered", r.journal, fail, void, tc.fail)
 		}
-		if err := Path(dir); err == nil || !strings.Contains(err.Error(), "ng.journal has 65536 of ") {
-			t.Errorf("Path() = %v, want the cut journal", err)
+		if fail, void := Path(dir); (fail != nil) != (tc.fail != nil) || void == nil || !strings.Contains(void.Error(), "ng.journal has 65536 of ") {
+			t.Errorf("Path() = %v, %v, want the cut journal in void", fail, void)
 		}
 	}
 }

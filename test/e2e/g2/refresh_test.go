@@ -27,6 +27,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/topology"
@@ -151,6 +152,42 @@ func TestSessionRefresh(t *testing.T) {
 		}
 		if o := sessionRefresh(hops, tc.st, nil); o.Result != tc.want || !strings.Contains(fmt.Sprint(o.Reasons), tc.in) {
 			t.Errorf("%s: %s, want %s with %q: %v", tc.name, o.Result, tc.want, tc.in, o.Reasons)
+		}
+	}
+}
+
+func TestFailOrVoid(t *testing.T) {
+	for _, tc := range []struct {
+		fails, voids []string
+		fail, void   bool
+	}{{nil, nil, false, false}, {[]string{"moved"}, nil, true, false}, {nil, []string{"cut"}, false, true}, {[]string{"moved"}, []string{"cut"}, true, false}} {
+		fail, void := failOrVoid(g1.NewObservation(refresh, tc.fails, tc.voids))
+		if (fail != nil) != tc.fail || (void != nil) != tc.void {
+			t.Errorf("fails %q, voids %q: fail %v, void %v; want %t, %t", tc.fails, tc.voids, fail, void, tc.fail, tc.void)
+		}
+	}
+}
+
+// A run without the call's own files does not fail for them.
+func TestRefreshedUnread(t *testing.T) {
+	fail, void := Refreshed(passing().write(t))
+	if fail != nil || void == nil || !strings.Contains(void.Error(), "call.json") || !strings.Contains(void.Error(), "run.json") {
+		t.Errorf("Refreshed() = %v, %v; want call.json and run.json in void alone", fail, void)
+	}
+	formal, err := os.ReadFile("../../media/runjson/testdata/lab-formal.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ run, want string }{
+		{"garbled", "invalid character"},
+		{string(formal), "m15-session-refresh void"}, // there is no capture
+	} {
+		dir := passing().write(t)
+		if err := os.WriteFile(filepath.Join(dir, "call/run.json"), []byte(tc.run), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if fail, void := Refreshed(dir); fail != nil || void == nil || !strings.Contains(void.Error(), tc.want) {
+			t.Errorf("Refreshed() with run.json %.9q = %v, %v; want %q in void alone", tc.run, fail, void, tc.want)
 		}
 	}
 }

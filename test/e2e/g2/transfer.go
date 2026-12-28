@@ -55,9 +55,9 @@ func Transfer(dir string) error {
 	sets, serr := readSets(watch)
 	s, perr := strconv.ParseFloat(strings.TrimSpace(string(at)), 64)
 	if err := errors.Join(err, terr, werr, serr, perr); err != nil {
-		return errors.Join(fmt.Errorf("setup: %w", err), Path(dir))
+		return errors.Join(fmt.Errorf("setup: %w", err), errors.Join(Path(dir)))
 	}
-	return errors.Join(handedOver(before, eos.Items, old, re), stale(sets, old, left, re, s), refusedOnce(evs.Items, old, s), Path(dir))
+	return errors.Join(handedOver(before, eos.Items, old, re), stale(sets, old, left, re, s), refusedOnce(evs.Items, old, s), errors.Join(Path(dir)))
 }
 
 // setSeen is a SetAuthority as the driver's watch saw it at At, in Unix
