@@ -20,27 +20,36 @@
 # relays, with the relay's namespace and name; bin, where sipcase is;
 # steps, ua-a's steps.jsonl; and ng, a capture of Kamailio's NG to the
 # gate. It has the functions claim, relay_epoch, node_cat NODE FILE, and for
-# M08 beside DIR ARG..., which places a call from ua-c to ua-d in OUT/DIR in
-# the background, with ARGs for sipcase, and beside_end DIR, which waits for
-# its end and notes a failure.
+# M08 and M14 beside DIR ARG..., which places a call from ua-c to ua-d in
+# OUT/DIR in the background, with ARGs for sipcase, and keeps the PID in
+# beside_pid, and beside_end DIR, which waits for its end and notes a failure.
+# M14 also wants node_sh NODE COMMAND, gatefault in bin, and beside_steps,
+# where in OUT/DIR ua-c's steps.jsonl is while the call goes on.
 
 # shellcheck disable=SC2034,SC2154 # the driver sets and reads them
 
-# limit is how long ua-a and ua-b may run.
-script_b='' uas=2 limit=3m
+# limit is how long ua-a and ua-b may run. held says that the gate of the
+# relay, its test build, holds the offer of M14's call.
+script_b='' uas=2 limit=3m held=''
 case ${SIPCASE_VARIANT:-} in
 m13-refuse | m13-slow-refusal) kase=m13 script_a=m13-ua-a.json script_b=${SIPCASE_VARIANT}-ua-b.json ;;
 ng13-refused) kase=ng13 script_a=ng13-refused-ua-a.json ;;
 m08) kase=m08 script_a=bystander-ua-a.json uas=4 limit=6m ;;
+m14-retransmit) kase=m14 script_d=m14-answer-ua-b.json held=1 ;;
+m14-cancel-in-offer) kase=m14 script_d=m08-ring-ua-b.json held=1 ;;
+m14-crossing-cancel-first) kase=m14 script_d=m14-cross-ua-b.json ;;
+m14-crossing-200-first) kase=m14 script_d=m14-answer-ua-b.json ;;
+m14-reinvite-cancel) kase=m14 script_d=m14-reinvite-cancel-ua-b.json ;;
 *)
-  echo "${0##*/}: SIPCASE_VARIANT is m13-refuse, m13-slow-refusal, ng13-refused or m08" >&2
+  echo "${0##*/}: SIPCASE_VARIANT is m13-refuse, m13-slow-refusal, ng13-refused, m08 or m14- and a variant of M14" >&2
   exit 2
   ;;
 esac
+[[ $kase != m14 ]] || script_a=bystander-ua-a.json uas=4 limit=6m
 
-# called: ua-a's call step has ended.
+# called [FILE]: the call step in the steps.jsonl FILE, or ua-a's, has ended.
 called() {
-  jq -e -s 'any(.[]; .id == "call")' "$steps"
+  jq -e -s 'any(.[]; .id == "call")' "${1:-$steps}"
 }
 
 # at SECONDS COMMAND... runs COMMAND at t0 plus SECONDS.
@@ -62,6 +71,13 @@ relay_block() {
   relay_epoch "$(claim "$n" "$p" | jq -r .metadata.uid)" | jq --arg name "$p" --slurpfile eos "$out/endpointownerships.json" \
     '.spec as $s | {name: $name, claimUID: $s.claimUID, epoch: $s.epoch, node: $s.node,
       block: first($eos[0].items[].spec.blocks[] | select(.name == $s.block))}' >"$out/relay.json"
+}
+
+# gate_filter prints the capture filter for the NG at the gate of relay.json's
+# block, and fails without a block. Only a datagram's first fragment has its
+# ports.
+gate_filter() {
+  jq -er '.block.gateIngress | "udp and host \(.bindIP) and (port \(.port) or ip[6:2] & 0x1fff != 0)"' "$out/relay.json"
 }
 
 # call_id FILE prints the Call-ID of the call step in the steps.jsonl FILE.
@@ -88,6 +104,20 @@ sip_scripts() {
     scripts+=(-b "$out/scripts/ua-b.json")
   fi
   if [[ $kase == m08 ]]; then cp "$root/test/media/sipua/testdata/"m08-*.json "$out/scripts/"; fi
+  if [[ $kase == m14 ]]; then
+    cp "$root/test/media/sipua/testdata/$SIPCASE_VARIANT-ua-a.json" "$out/scripts/ua-c.json"
+    cp "$root/test/media/sipua/testdata/$script_d" "$out/scripts/ua-d.json"
+  fi
+}
+
+# arm has the relay's gate hold the first offer of M14's call. The hold ends
+# by itself and comes once, so nothing disarms it.
+arm() {
+  local node uid
+  read -r node uid < <(jq -r '"\(.node) \(.claimUID)"' "$out/relay.json")
+  "$bin/gatefault" faults M14 >"$out/faults.json"
+  node_sh "$node" "cd /var/lib/dra-voip/journal/$uid && printf %s '$(<"$out/faults.json")' >faults.json.tmp &&
+    chown --reference=. faults.json.tmp && chmod 0600 faults.json.tmp && mv faults.json.tmp faults.json"
 }
 
 # m08_calls COMMAND... places M08's four calls, one after the other, and then
@@ -105,16 +135,53 @@ m08_calls() {
   for v in "${ids[@]}" "$call"; do query "$v" "$@"; done
 }
 
+# m14_call COMMAND... places M14's call 5 s after ua-a's stood. 10 s after
+# its end, for a delete that comes late, it asks the relay about ua-a's call
+# through COMMAND.
+m14_call() {
+  local dir=calls/${SIPCASE_VARIANT#m14-} wait=3m
+  # Its callee has no end of its own if the INVITE does not come.
+  [[ $dir != */cancel-in-offer ]] || wait=30s
+  at 5 beside "$dir" -limit "$wait" -a "$out/scripts/ua-c.json" -b "$out/scripts/ua-d.json"
+  m14_triggers "$dir"
+  beside_end "$dir"
+  sleep 10
+  query "$call" "$@"
+}
+
+# m14_triggers DIR creates the triggers of the call in OUT/DIR: of a
+# re-INVITE 5 s after its call step, and of the BYE 10 s after the last of the
+# two. It creates none for a call that ends with that step.
+m14_triggers() {
+  local s=0 t0
+  until called "$out/$1/$beside_steps" >/dev/null 2>&1; do
+    kill -0 "$beside_pid" 2>/dev/null || return 0
+    sleep 0.2
+  done
+  t0=$(date +%s.%N)
+  if [[ $1 == */reinvite-cancel ]]; then
+    s=5
+    at 5 touch "$out/$1/triggers/m14-reinvite"
+  fi
+  [[ $1 == */cancel-in-offer ]] || at $((s + 10)) touch "$out/$1/triggers/m14-bye"
+}
+
 # drive_call COMMAND... reads the Call-ID, creates the triggers of the
 # re-INVITEs 10 s and 20 s after t0, which the driver sets, and of the BYE
 # at 30 s, and for M13 queries through COMMAND at 25 s. For M08 it runs
 # m08_calls and creates the trigger of the BYE after that, at 125 s or later:
-# the judge wants ua-a's call to last two minutes.
+# the judge wants ua-a's call to last two minutes. For M14 it does so with
+# m14_call and at 45 s, as that judge wants 40 s.
 drive_call() {
   call=$(call_id "$steps")
   if [[ $kase == m08 ]]; then
     m08_calls "$@"
     at 125 trigger bystander-bye
+    return
+  fi
+  if [[ $kase == m14 ]]; then
+    m14_call "$@"
+    at 45 trigger bystander-bye
     return
   fi
   at 10 trigger "$kase-reinvite-1"
@@ -155,4 +222,6 @@ keep_journal() {
   else
     echo "no journal of $p" >>"$out/steps.txt"
   fi
+  [[ -z $held ]] || node_cat "$node" "/var/lib/dra-voip/journal/$uid/fault-hits.log" >"$out/fault-hits.log" ||
+    echo "the gate held no offer" >>"$out/steps.txt"
 }

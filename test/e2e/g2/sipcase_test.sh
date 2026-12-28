@@ -43,10 +43,10 @@ pjsua=localhost/dra-voip/pjsua:x
 mkdir -p "$1"
 out=$(cd "$1" && pwd)
 g2_up() {
-  echo "g2_up $* relays ${g2_relays:-2}" >>"$T/calls"
+  echo "g2_up $* relays ${g2_relays:-2}${g2_relay_faults:+ with faults}" >>"$T/calls"
   local i
   for ((i = 1; i <= $1; i++)); do echo "1 10.89.0.22$i 32 5060"; done >"$out/ua.list"
-  jq -n '{items: [{spec: {blocks: [{name: "b1", advertisedIP: "10.89.0.2", gateIngress: {port: 25101},
+  jq -n '{items: [{spec: {blocks: [{name: "b1", advertisedIP: "10.89.0.2", gateIngress: {bindIP: "10.89.0.2", port: 25101},
     mediaFirst: 30000, mediaLast: 30099, kamailioSetID: 7}]}}, {spec: {blocks: [{name: "b2", advertisedIP: "10.89.0.3",
     gateIngress: {port: 25202}, mediaFirst: 31000, mediaLast: 31099, kamailioSetID: 8}]}}]}' >"$out/endpointownerships.json"
   placing=() relays=("voip-ns1 relay-1")
@@ -106,12 +106,19 @@ out=$(sed -n 's/.* -out \([^ ]*\).*/\1/p' <<<"$*")
 case $1 in
 kind)
   if [[ $* == *" -a-ua ua-c "* ]]; then
-    mkdir -p "$out/ua-c/out"
+    mkdir -p "$out/ua-c/out" "$out/triggers"
     echo "{\"id\": \"call\", \"callID\": \"id-${out##*/}\"}" >"$out/ua-c/out/steps.jsonl"
     if [[ ${out##*/} == "${HANG:-}" ]]; then
       trap 'echo "stopped ${out##*/}" >>"$T/calls"; exit 1' TERM
       echo "$PPID" >"$T/driver"
       for i in {1..200}; do /bin/sleep 0.05; done
+    fi
+    # An M14 call with a BYE goes on until its trigger comes.
+    if grep -q m14-bye "$T/out/scripts/ua-c.json" 2>/dev/null; then
+      for i in {1..200}; do
+        [[ ! -e $out/triggers/m14-bye ]] || break
+        /bin/sleep 0.05
+      done
     fi
     [[ ${out##*/} != "${CALL_FAILS:-}" ]]
     exit
@@ -136,6 +143,7 @@ judge)
   ;;
 esac
 SH
+echo 'echo "[\"$*\"]"' >"$T/fake/gatefault"
 cat >"$T/bin/kubectl" <<'SH'
 #!/bin/bash
 echo "kubectl $*" >>"$T/calls"
@@ -217,8 +225,8 @@ while True:
 PY
 # The fake sleep keeps how long it was asked to sleep, the triggers there
 # were, and when the sleep would end, in seconds after the call step, but
-# for the samplers' 1 s and 0.1 s, which it sleeps. The driver's own 1 s is
-# in $T/calls.
+# for the samplers' 1 s and 0.1 s and a poll's 0.2 s, which it sleeps. The
+# driver's own 1 s is in $T/calls.
 cat >"$T/bin/sleep" <<'SH'
 #!/bin/bash
 if [[ $1 == 0.1 && -n ${STALL:-} && ! -e $T/stalled ]]; then
@@ -226,7 +234,7 @@ if [[ $1 == 0.1 && -n ${STALL:-} && ! -e $T/stalled ]]; then
   exec /bin/sleep 0.7
 fi
 if [[ $1 == 1 && $PPID == "$(cat "$T/placer" 2>/dev/null)" ]]; then echo "the driver slept 1" >>"$T/calls"; fi
-if [[ $1 == 1 || $1 == 0.1 ]]; then exec /bin/sleep "$1"; fi
+if [[ $1 == 1 || $1 == 0.1 || $1 == 0.2 ]]; then exec /bin/sleep "$1"; fi
 now=$(date +%s.%N)
 end=$(date -d "$(jq -r .end "$T/out/ua-a/out/steps.jsonl")" +%s.%N)
 due=$(awk -v now="$now" -v s="$1" -v end="$end" 'BEGIN { printf "%.3f", now + s - end }')
@@ -421,6 +429,62 @@ if ((rc != 1)) || ! grep -q "sipcase kind of busy exited with 1" "$T/out/steps.t
 fi
 stops m08 timeout || fail "m08, a SIGTERM: $(cat "$T/calls")"
 
+# M14 places its variant's call 5 s after the bystander's stood and queries
+# the relay about the bystander's 10 s after its end. The gate's test build
+# holds the offer of two variants.
+while read -r v callee held waits; do
+  drive "m14-$v"
+  ((rc == 0)) || fail "m14-$v: exit $rc: $(cat "$T/out/steps.txt")"
+  faults=" with faults"
+  [[ $held == + ]] || faults=
+  limit=3m
+  [[ $v != cancel-in-offer ]] || limit=30s
+  grep -qx "g2_up 4 relays 1$faults" "$T/calls" || fail "m14-$v: g2_up: $(grep '^g2_up' "$T/calls")"
+  diff <(grep -e '^sipcase kind' -e '^sipcase query' "$T/calls" | sed 's/ -relay .* -call / /; s/ podman exec.*//') - <<EOF || fail "m14-$v: call and query"
+sipcase kind $n -limit 6m -a $s/ua-a.json
+sipcase kind $n/calls/$v -a-ua ua-c -b-ua ua-d -limit $limit -a $s/ua-c.json -b $s/ua-d.json
+sipcase query -capture $T/out/capture/ng.pcap.part call-1 -out $T/out
+EOF
+  if ! cmp -s "$T/scripts/bystander-ua-a.json" "$s/ua-a.json" || ! cmp -s "$T/scripts/m14-$v-ua-a.json" "$s/ua-c.json" || ! cmp -s "$T/scripts/$callee-ua-b.json" "$s/ua-d.json"; then
+    fail "m14-$v: scripts $(tail -n +1 "$s"/*)"
+  fi
+  # Every trigger that the scripts wait for is there at the end.
+  for f in $(jq -r '.[].file // empty' "$s/ua-c.json"); do
+    [[ -e $T/out/calls/$v$f ]] || fail "m14-$v: no $f"
+  done
+  [[ $(cut -d. -f1 <(cut -d' ' -f1 "$T/sleeps") | sed '1d; $d' | paste -sd,) == "$waits" ]] || fail "m14-$v: slept $(paste -s "$T/sleeps"), want $waits between the call's start and the BYE"
+  awk 'NR == 1 { exit !($NF >= 4.99 && $NF < 5.9) }' "$T/sleeps" || fail "m14-$v: the call is due at $(head -n 1 "$T/sleeps"), want 5"
+  awk 'END { exit !($NF >= 44.99 && $NF < 45.9) }' "$T/sleeps" || fail "m14-$v: the BYE is due at $(tail -n 1 "$T/sleeps"), want 45"
+  [[ -e $T/out/triggers/bystander-bye ]] || fail "m14-$v: no trigger of the bystander's BYE"
+  for c in "backend lo tcp port 26001" "gate any udp and host 10.89.0.2 and (port 25101 or ip[6:2] & 0x1fff != 0)"; do
+    read -r f dev filter <<<"$c"
+    if ! grep -qxF "tcpdump -i $dev --immediate-mode -B 16384 -s 0 -U -w - $filter" "$T/calls" || [[ ! -s $T/out/capture/$f.pcap ]] ||
+      ! grep -qx "0 packets captured" "$T/out/capture/$f.pcap.stderr"; then
+      fail "m14-$v: the $f capture: $(grep '^tcpdump' "$T/calls"), $(ls "$T/out/capture")"
+    fi
+  done
+  # The gate is armed before the first call.
+  armed=$(grep -n "printf %s '\[\"faults M14\"\]' >faults.json.tmp" "$T/calls" | cut -d: -f1) || true
+  if [[ $held == - ]]; then
+    if [[ -n $armed || -e $T/out/fault-hits.log ]]; then fail "m14-$v: the gate was armed: $(cat "$T/calls")"; fi
+  elif [[ -z $armed ]] || ((armed > $(grep -n '^sipcase kind' "$T/calls" | head -n 1 | cut -d: -f1))) || [[ ! -s $T/out/fault-hits.log ]]; then
+    fail "m14-$v: the gate was not armed before the calls: $(cat "$T/calls")"
+  fi
+  grep -q " -env g0a-podman m14 $T/out$" "$T/calls" || fail "m14-$v: judge: $(cat "$T/calls")"
+done <<'EOF'
+retransmit m14-answer + 9,10
+cancel-in-offer m08-ring + 10
+crossing-cancel-first m14-cross - 9,10
+crossing-200-first m14-answer - 9,10
+reinvite-cancel m14-reinvite-cancel - 4,14,10
+EOF
+# The judge says what a UA that failed means.
+drive m14-cancel-in-offer CALL_FAILS=cancel-in-offer
+if ((rc != 0)) || ! grep -q "sipcase kind of cancel-in-offer exited with 1" "$T/out/steps.txt" || [[ $(grep -c '^sipcase query' "$T/calls") != 1 ]]; then
+  fail "m14, a call that failed: exit $rc, $(cat "$T/out/steps.txt")"
+fi
+stops m14-cancel-in-offer cancel-in-offer || fail "m14, a SIGTERM: $(cat "$T/calls")"
+
 # A failing judgment fails the run, but not that of the slow refusal,
 # which is only recorded.
 drive m13-refuse JUDGE_EXIT=1
@@ -531,6 +595,12 @@ drive m13-slow-refusal TCPDUMP_STUCK=1
 if ((rc != 1)) || [[ -e $T/out/capture/ng.pcap || ! -e $T/out/capture/bridge.pcap ]] || kill -0 "$(cat "$T/pid")" 2>/dev/null ||
   ! grep -q "the ng capture's tcpdump exited with 137" "$T/out/steps.txt"; then
   fail "a stuck tcpdump: exit $rc, $(ls "$T/out/capture"), $(cat "$T/out/steps.txt")"
+fi
+
+# tcpdump takes an empty filter as every packet.
+: >"$T/relay.json"
+if f=$(SIPCASE_VARIANT=m14-retransmit out=$T bash -c 'source "$1"; gate_filter' _ "$here/siplib.sh"); then
+  fail "gate_filter without a block: exit 0, $f"
 fi
 
 drive m13-refuse RT=docker

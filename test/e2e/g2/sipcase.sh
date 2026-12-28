@@ -16,9 +16,11 @@
 
 # Usage: SIPCASE_VARIANT=VARIANT test/e2e/g2/sipcase.sh OUT_DIR
 #
-# One variant of the G2 cases M13, NG13 and M08 on the kind cluster of the
-# path case, which test/e2e/g2/lib.sh makes, in a new OUT_DIR:
-# m13-refuse, m13-slow-refusal, ng13-refused or m08. sipcase kind places the
+# One variant of the G2 cases M13, NG13, M08 and M14 on the kind cluster of
+# the path case, which test/e2e/g2/lib.sh makes, in a new OUT_DIR:
+# m13-refuse, m13-slow-refusal, ng13-refused, m08 or, for M14,
+# m14-retransmit, m14-cancel-in-offer, m14-crossing-cancel-first,
+# m14-crossing-200-first or m14-reinvite-cancel. sipcase kind places the
 # variant's scripted UAs, with ua-a's INVITE sent to ua-b's address on
 # the cluster's network. Counted from the end of ua-a's call step in its
 # steps.jsonl, the driver creates the files that start ua-a's re-INVITEs
@@ -36,7 +38,9 @@
 # through sipcase query. For M08 the call has no re-INVITE. siplib.sh places
 # the case's four calls beside it, in calls/NAME, and queries the relay about
 # all five, while capture/backend.pcap gets the connection of the relay's
-# gate to RTPengine. Then the driver keeps the relay's journal, the
+# gate to RTPengine. For M14 it places the variant's one call there, and
+# capture/gate.pcap gets the NG at the gate, on the relay's node; in the first
+# two variants the gate's test build holds the call's offer. Then the driver keeps the relay's journal, the
 # cluster's objects and logs, and sipcase judge's observations in
 # verdict.txt, and exits 1 unless the UAs met every step and all hold,
 # or for m13-slow-refusal unless the run could be judged. The capture
@@ -56,23 +60,31 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 source "$(dirname "${BASH_SOURCE[0]}")/capture.sh"
 [[ ! -e $out/scripts ]] || fail "$out holds an earlier run"
 # shellcheck disable=SC2034 # siplib.sh reads them
-bin=$out/bin steps=$out/ua-a/out/steps.jsonl ng=$out/capture/ng.pcap.part
+bin=$out/bin steps=$out/ua-a/out/steps.jsonl beside_steps=ua-c/out/steps.jsonl ng=$out/capture/ng.pcap.part
 if [[ $runtime != podman ]]; then
   fail "the capture runs through podman unshare; CONTAINER_RUNTIME must be podman"
 fi
 
 node_cat() { "$runtime" exec "$1" cat "$2"; }
+node_sh() { "$runtime" exec "$1" sh -c "$2"; }
 
 # beside and beside_end are as siplib.sh wants, for one call at a time. In
 # placing, a run that stops early stops the call before the cluster goes.
 beside() {
   "$bin/sipcase" kind -network "$name" -subnet "$subnet" -kamailio "$cp_ip" -sipua "$bin/sipua" -out "$out/$1" -a-ua ua-c -b-ua ua-d \
     "${@:2}" >"$out/kind-${1##*/}.log" 2>&1 &
-  placing+=("$!")
+  beside_pid=$!
+  placing+=("$beside_pid")
 }
 
+# M14's judge reads why a UA of its call failed, so that is only noted.
 beside_end() {
-  wait "${placing[1]}" || failed+=("sipcase kind of ${1##*/} exited with $?")
+  local rc=0
+  wait "$beside_pid" || rc=$?
+  if ((rc != 0)); then
+    echo "sipcase kind of ${1##*/} exited with $rc" >>"$out/steps.txt"
+    [[ $kase == m14 ]] || failed+=("sipcase kind of ${1##*/} exited with $rc")
+  fi
   unset 'placing[1]'
 }
 
@@ -156,7 +168,7 @@ end_run() {
 
 # The approved oracle bounds the transit of a call of ua-a only through
 # relay-1, and with both relays up Kamailio may pick either.
-g2_relays=1
+g2_relays=1 g2_relay_faults=$held
 g2_up "$uas"
 
 step "the binaries"
@@ -164,7 +176,11 @@ mkdir -p "$bin"
 (cd "$root" && CGO_ENABLED=0 go build -o "$bin/sipua" ./test/media/cmd/sipua && go build -o "$bin/sipcase" ./test/e2e/g2/sipcase)
 
 relay_block
-if [[ $kase == m13 || $kase == m08 ]]; then
+if [[ -n $held ]]; then
+  (cd "$root" && go build -o "$bin/gatefault" ./test/e2e/g2/gatefault/cmd/gatefault)
+  arm
+fi
+if [[ $kase != ng13 ]]; then
   (cd "$root" && CGO_ENABLED=0 go build -o "$bin/ngquery" ./test/media/cmd/ngquery)
   "$runtime" cp "$bin/ngquery" "$name-control-plane:/usr/local/bin/ngquery"
 fi
@@ -187,10 +203,14 @@ capture ng "udp and host $cp_ip and ($gates)"
 node=$(jq -r .node "$out/relay.json")
 node_pid=$("$runtime" inspect --format '{{.State.Pid}}' "$node")
 capture relay "udp and ($hosts)" "$node_pid" eth0
-if [[ $kase == m08 ]]; then
+if [[ $kase == m08 || $kase == m14 ]]; then
   backend=$("${kubectl[@]}" get resourceslices -o json | jq -r --arg b "$(jq -r .block.name "$out/relay.json")" \
     'first(.items[].spec.devices[] | select(.name == $b)) | .attributes.relayBackendPort.int')
   capture backend "tcp port $backend" "$node_pid" lo
+fi
+if [[ $kase == m14 ]]; then
+  filter=$(gate_filter)
+  capture gate "$filter" "$node_pid" any
 fi
 node_cg=$cgroupfs$("$runtime" inspect --format '{{.State.CgroupPath}}' "$node")
 read -r relay_ns relay_pod <<<"${relays[0]}"
@@ -217,8 +237,10 @@ deleted
 stopped=$EPOCHREALTIME
 stop_samplers
 stop_captures
-# The judge reads the stderr of this capture by the lab drivers' name.
-[[ $kase != m08 ]] || mv "$out/capture/backend.stderr" "$out/capture/backend.pcap.stderr"
+# The judges read the stderr of these captures by the lab drivers' names.
+for f in backend gate; do
+  [[ ! -e $out/capture/$f.stderr ]] || mv "$out/capture/$f.stderr" "$out/capture/$f.pcap.stderr"
+done
 if [[ -e $out/capture/cgroup.tsv ]]; then
   # A long pause here points to a stall of the host.
   read -r most from < <(awk -F'\t' -v stopped="$stopped" 'function row(at) { if (at - t > most) { most = at - t; from = t } }
