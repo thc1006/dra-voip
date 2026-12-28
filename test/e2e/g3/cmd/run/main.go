@@ -77,7 +77,12 @@ var cases = []g3.Case{
 		{Name: "node-upgraded", Env: []string{"D08_VARIANT=node-upgraded"}},
 		{Name: "kubelet-restarted", Env: []string{"D08_VARIANT=kubelet-restarted"}},
 		{Name: "containerd-restarted", Env: []string{"D08_VARIANT=containerd-restarted"}},
-	}, Lab: &g3.Case{G2: true, Variants: []g3.Variant{{Name: "node-pod-deleted"}}}},
+	}, Lab: &g3.Case{G2: true, Variants: []g3.Variant{
+		{Name: "node-pod-deleted"},
+		{Name: "node-sigkill", Env: []string{"D08_VARIANT=node-sigkill"}},
+		{Name: "kubelet-restarted", Env: []string{"D08_VARIANT=kubelet-restarted"}},
+		{Name: "containerd-restarted", Env: []string{"D08_VARIANT=containerd-restarted"}},
+	}}},
 	{ID: "D12", Driver: "test/e2e/g3/d12.sh", LabDriver: "test/e2e/g3/d12lab.sh", Variants: []g3.Variant{{Name: "revoked"}},
 		Lab: &g3.Case{G2: true, Variants: []g3.Variant{{Name: "revoked"}}}},
 	{ID: "D13", Driver: "test/e2e/g3/d13.sh", LabDriver: "test/e2e/g3/d13lab.sh", Variants: []g3.Variant{{Name: "new-machine"}},
