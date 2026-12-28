@@ -387,6 +387,8 @@ func TestKamailioRestart(t *testing.T) {
 	judgeRuns(t, KamailioRestart, passing, []controlCase{
 		{"passes", func(*controlRun) {}, nil},
 		{"let through before it opened", probe(answer("12:00:14", denied), answer("12:00:20", busy)), []string{"an INVITE got through at 12:00:20.000, before the executor opened Kamailio at 12:00:25"}},
+		{"let through before and after it opened", probe(answer("12:00:14", denied), answer("12:00:20", busy), answer("12:00:25.1", busy)),
+			[]string{"an INVITE got through at 12:00:20.000, before the executor opened Kamailio at 12:00:25"}},
 		{"open from the start", probe(answer("12:00:25", busy)), []string{"the first answer, at 12:00:25, was 486 Busy Here, want 503 Not Ready"}},
 		{"open without a set", probe(answer("12:00:14", noRelay), answer("12:00:25.1", busy)), []string{"was 503 No Relay, want 503 Not Ready"}},
 		{"open without a set after a while", probe(answer("12:00:14", denied), answer("12:00:25.1", noRelay), answer("12:00:25.2", busy)), []string{"got 503 No Relay"}},
