@@ -29,10 +29,33 @@ import (
 	"github.com/thc1006/dra-voip/test/e2e/g3/labfake"
 )
 
+// fakeGo is a go that logs its calls to log and prints as expansion does
+// that a probe call has passed through the added relay, once four are
+// listed.
+func fakeGo(log string) string {
+	return "#!/bin/sh\necho \"go $*\" >>" + log + "\n" + `for d; do [ ! -e "$d/probes.tsv" ] || break; done
+if [ "$(wc -l <"$d/probes.tsv")" -ge ${B02_FIRST:-4} ]; then echo '{"first": "t"}'; else echo '{}'; fi
+[ -e "$d/probes-end" ] # as expansion, 1 while a probe is under way
+`
+}
+
+// fakeSipcase is a sipcase that logs its arguments to log and makes what
+// b02's drivers wait for. It ends the call that runs once its trigger is
+// there, or on TERM.
+func fakeSipcase(log string) string {
+	return "#!/bin/bash\necho \"sipcase $*\" >>" + log + `
+while [ $# -gt 0 ]; do [ "$1" != -out ] || d=$2; shift; done
+[ "${d##*/}" = call ] || exit 0
+trap 'echo "sipcase stopped" >>` + log + `; exit 1' TERM
+mkdir -p "$d/triggers" "$d/live/ua-a"
+echo run-1 >"$d/run-id"
+echo '{"id": "call", "result": "SIP/2.0 200 OK"}' >"$d/live/ua-a/steps.jsonl"
+until [ -e "$d/triggers/bye" ]; do sleep 0.1; done
+[ ! -s "$d/until" ] || echo "sipcase ended the call" >>` + log + "\n"
+}
+
 // runB02Lab runs b02lab.sh on a fake lab whose relay-3 is Ready if ready
 // and then a candidate if candidate, with more in its environment.
-// The fake sipcase makes what the driver waits for, and ends the call
-// that runs once its trigger is there, or on TERM.
 func runB02Lab(t *testing.T, ready, candidate bool, more ...string) (out, calls string, err error) {
 	t.Helper()
 	wait := "exit 0"
@@ -67,20 +90,8 @@ esac
 	bin := strings.TrimPrefix(strings.SplitN(env[0], string(os.PathListSeparator), 2)[0], "PATH=")
 	stage := strings.TrimPrefix(env[2], "STAGE=")
 	labfake.WriteFiles(t, map[string]string{
-		// A probe call has passed through relay-3 once four are listed.
-		filepath.Join(bin, "go"): "#!/bin/sh\necho \"go $*\" >>" + log + "\n" + `for d; do [ ! -e "$d/probes.tsv" ] || break; done
-if [ "$(wc -l <"$d/probes.tsv")" -ge ${B02_FIRST:-4} ]; then echo '{"first": "t"}'; else echo '{}'; fi
-[ -e "$d/probes-end" ] # as expansion, 1 while a probe is under way
-`,
-		filepath.Join(stage, "bin", "sipcase"): "#!/bin/bash\necho \"sipcase $*\" >>" + log + `
-while [ $# -gt 0 ]; do [ "$1" != -out ] || d=$2; shift; done
-[ "${d##*/}" = call ] || exit 0
-trap 'echo "sipcase stopped" >>` + log + `; exit 1' TERM
-mkdir -p "$d/triggers" "$d/live/ua-a"
-echo run-1 >"$d/run-id"
-echo '{"id": "call", "result": "SIP/2.0 200 OK"}' >"$d/live/ua-a/steps.jsonl"
-until [ -e "$d/triggers/bye" ]; do sleep 0.1; done
-[ ! -s "$d/until" ] || echo "sipcase ended the call" >>` + log + "\n",
+		filepath.Join(bin, "go"):               fakeGo(log),
+		filepath.Join(stage, "bin", "sipcase"): fakeSipcase(log),
 	})
 	out = t.TempDir()
 	cmd := exec.Command(filepath.Join("..", "..", "..", "test", "e2e", "g3", "b02lab.sh"), out)
