@@ -70,11 +70,11 @@ func JudgeFormal(dir string, o oracle.Params, path []runjson.Judgment, files []r
 	if !ok {
 		return r, fmt.Errorf("run %s: G0b has no item of case %s, variant %q", r.RunID, r.CaseID, r.Variant)
 	}
+	r.Judgments, r.Verdict = nil, nil
 	res, err := analyzeItem(dir, it, o)
 	if err != nil {
 		return r, err
 	}
-	r.Judgments = nil
 	for _, j := range res.Seen.Judgments {
 		if r.CaseID == "M01" || !baseline.RTCPMissing(j) {
 			r.Judgments = append(r.Judgments, g0a.Judgment(j))

@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -234,6 +235,24 @@ func TestJudgeFormal(t *testing.T) {
 		if err != nil || !bytes.Contains(b, []byte(`"path-idle-ua-1"`)) {
 			t.Errorf("%s: run.json has no path-idle-ua-1 judgment: %v", tc.name, err)
 		}
+	}
+}
+
+// A run whose record run.json refuses still returns its verdict, and one that
+// the analyzer fails on returns none, not the one from before.
+func TestJudgeFormalNotWritten(t *testing.T) {
+	dir := formalDir(t, "ua-a", "{}", 0)
+	r, err := JudgeFormal(dir, oracle.Params{}, nil, nil, &runjson.G2{})
+	if err == nil || r.Verdict == nil || r.Verdict.Value != "FAIL" {
+		t.Errorf("with an empty record: verdict %+v, %v; want FAIL and an error", r.Verdict, err)
+	}
+	if r, err = JudgeFormal(dir, oracle.Params{}, nil, nil, nil); err != nil || r.Verdict.Value != "FAIL" {
+		t.Fatalf("verdict %+v, %v; want FAIL", r.Verdict, err)
+	}
+	errRead := errors.New("no capture")
+	analyzeRun = func(offline.Input) (offline.Result, error) { return offline.Result{}, errRead }
+	if r, err = JudgeFormal(dir, oracle.Params{}, nil, nil, nil); !errors.Is(err, errRead) || r.Verdict != nil {
+		t.Errorf("not analyzed: verdict %+v, %v; want none and %v", r.Verdict, err, errRead)
 	}
 }
 

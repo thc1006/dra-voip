@@ -222,10 +222,11 @@ func blockQuarantines(snapshot []byte) ([]v1alpha1.BlockQuarantine, error) {
 // has, just those that read it to change. A check that fails makes the run
 // FAIL.
 func TestJudgeServing(t *testing.T) {
+	noRecord := false // in the case that is judged
 	restore(t, &judgeFormal)
 	judgeFormal = func(_ string, _ oracle.Params, path []runjson.Judgment, _ []runjson.File, g *runjson.G2) (runjson.Run, error) {
-		if g.ExecutorImage.Ref == "" || (g.GuardLines == nil) != (len(path) == 1) {
-			t.Errorf("call 1 judged with G2 record %+v and %+v, want the run's record, and a void without its counts", g, path)
+		if (g.ExecutorImage.Ref == "") != noRecord || (g.GuardLines == nil) != (len(path) == 1) {
+			t.Errorf("call 1 judged with G2 record %+v and %+v, want the run's record if it has one, and a void without its counts", g, path)
 		}
 		if len(path) > 0 {
 			return runjson.Run{Purpose: "formal", Verdict: &runjson.Verdict{Value: "INVALID"}}, nil
@@ -312,6 +313,7 @@ func TestJudgeServing(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+		noRecord = tc.name == "no G2 record" || tc.name == "no Pods with the G2 record"
 		r := VariantRun{Run: runjson.Run{Variant: "serving", Purpose: "formal"}}
 		judgeD11(t, &r, dir)
 		obs := r.Observations
