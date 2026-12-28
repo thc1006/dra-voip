@@ -42,7 +42,9 @@ taint was added during such a run, the run is INVALID, not BLOCKED.
 
 A case is judged from its three runs. If one of them is INVALID, the case is INVALID.
 Otherwise, if one is BLOCKED, the case is BLOCKED. Otherwise the case is PASS when all
-three pass, FAIL when all three fail, and FLAKY when they disagree.
+three pass, FAIL when all three fail, and FLAKY when they disagree. B01 is judged from at least
+ten pairs of runs instead, as [#2951](https://github.com/thc1006/dra-voip/issues/2951) asks, and
+is PASS only when every run passes.
 
 In the environment column, `kind` is a kind cluster and `lab` is the cluster of libvirt
 virtual machines. G4 runs in the lab and on external hosts. Of its cases, N03 needs hosts
@@ -114,7 +116,7 @@ describes.
 | [F03](cases/g3.md#f03) | G3 | Yes | lab | PASS | [G3 baseline](baselines/g3.md#f03) | |
 | F04 | G3 | No | lab | PENDING | | |
 | M07 | G3 | No | lab | PENDING | | |
-| B01 | G3 | No | lab | PENDING | | |
+| [B01](cases/g3.md#b01) | G3 | No | lab | PASS | [G3 baseline](baselines/g3.md#b01) | |
 | B02 | G3 | No | lab | PENDING | | |
 | B03 | G3 | No | lab | PENDING | | |
 | X02 | G3 | No | lab | PENDING | | |
