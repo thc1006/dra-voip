@@ -191,7 +191,7 @@ func setupOf(it *Item, t topology.Topology, c g0a.Call) (setup, error) {
 // differ from M01 in their setup alone.
 func itemSetup(it *Item, t topology.Topology, c g0a.Call) (setup, error) {
 	switch {
-	case it == nil, it.CaseID == "M01", it.CaseID == "M04":
+	case it == nil, it.CaseID == "M01", it.CaseID == "M04", it.failsOver():
 		return setup{}, nil
 	case it.CaseID == "T1":
 		// The callee's media is held back from before the call until delay
@@ -330,6 +330,12 @@ func (it *Item) stops() bool {
 // that the call has in G0b.
 func (it *Item) cut() bool {
 	return it.stops() || it != nil && it.CaseID == "M20" && it.Variant == "port-block"
+}
+
+// failsOver reports whether the relay that the call of a run of it is first
+// offered to ends before it answers: Kamailio then tries the other relay.
+func (it *Item) failsOver() bool {
+	return it != nil && (it.CaseID == "M16" || it.CaseID == "NG05" || it.CaseID == "M17" && it.Variant == "replaced")
 }
 
 // uaNames are the UAs of calls, each caller before its callee.

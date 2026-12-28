@@ -332,9 +332,9 @@ func TestLabVariantM15P2(t *testing.T) {
 	}
 }
 
-// N01, N02 and M04 run in the lab only formally, on the G2 path.
+// These items run in the lab only formally, on the G2 path.
 func TestLabVariantFormalOnly(t *testing.T) {
-	for id, variant := range map[string]string{"N01": "preserve", "N02": "return-dropped", "M04": "main"} {
+	for id, variant := range map[string]string{"N01": "preserve", "N02": "return-dropped", "M04": "main", "M16": "", "M17": "replaced", "NG05": ""} {
 		testFormalOnly(t, id, variant)
 	}
 }

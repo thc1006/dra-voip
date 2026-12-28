@@ -56,7 +56,7 @@ const secondCallFile = "lab/second-call.json"
 const firstCallFile = "lab/first-call.json"
 
 // errOtherRelay is why the call that a run judges was never placed.
-var errOtherRelay = errors.New("no try of the first call got the relay that the oracle bounds")
+var errOtherRelay = errors.New("no try of the first call got the relay that the run needs")
 
 // again sets the captures of try n of the first call aside and returns the
 // end of the bridge capture that it started in their place.
@@ -147,17 +147,17 @@ func placeApart(dir string, first pick, place func(last string) (pick, error), d
 	}
 }
 
-// placeByPick places the calls of a run of an item that is cut or apart on
-// the G2 path, with uas, their callees and then their callers, as
+// placeByPick places the calls of a run of an item that is cut or apart or
+// fails over on the G2 path, with uas, their callees and then their callers, as
 // placeFirst and startApart do. It returns the end of the bridge capture.
 func (o labOps) placeByPick(ctx context.Context, rc RunContext, c g0a.Call, uas []uaRun, start func(uaRun) error, redo again, ended <-chan struct{}) (<-chan struct{}, error) {
 	calls, pcap := rc.Item.calls(c), filepath.Join(rc.Dir, "capture", "bridge.pcap")
 	var first pick
 	var err error
-	if rc.Item.cut() {
+	if rc.Item.cut() || rc.Item.failsOver() {
 		first, ended, err = o.placeFirst(ctx, rc, c, uas[0], uas[len(calls)], start, redo, ended)
 	} else if err = errors.Join(start(uas[0]), start(uas[len(calls)])); err == nil {
-		first, err = o.waitPick(ctx, pcap, o.d.Topology, c, "")
+		first, err = o.waitPick(ctx, pcap, o.d.Topology, c, "", g0a.ChosenRelay)
 	}
 	if err != nil || !rc.Item.apart() {
 		return ended, err
@@ -166,7 +166,8 @@ func (o labOps) placeByPick(ctx context.Context, rc RunContext, c g0a.Call, uas 
 }
 
 // placeFirst places call c, of callee to answer and caller, with start
-// until Kamailio picks the relay that c has in G0b, up to redials times.
+// until Kamailio picks the relay that c has in G0b, up to redials times. In
+// an item that fails over the pick is the relay it offers the call first.
 // The caller ends each other try with a BYE, and redo takes it out of the
 // run's captures, so that they hold only the last. It returns that try and
 // the end of the bridge capture, which is ended until the first redo.
@@ -179,12 +180,16 @@ func (o labOps) placeFirst(ctx context.Context, rc RunContext, c g0a.Call, calle
 	if err := errors.Join(err, rerr, eerr); err != nil {
 		return pick{}, ended, err
 	}
+	relayOf := g0a.ChosenRelay
+	if rc.Item.failsOver() {
+		relayOf = g0a.OfferedRelay
+	}
 	var tries []pick
 	for n := 1; ; n++ {
 		if err := errors.Join(start(callee), start(caller)); err != nil {
 			return pick{}, ended, err
 		}
-		p, err := o.waitPick(ctx, pcap, t, c, "")
+		p, err := o.waitPick(ctx, pcap, t, c, "", relayOf)
 		if err != nil {
 			return pick{}, ended, err
 		}
@@ -226,7 +231,7 @@ func (o labOps) startApart(ctx context.Context, rc RunContext, calls []g0a.Call,
 		if err := errors.Join(start(callee), start(caller)); err != nil {
 			return pick{}, err
 		}
-		return o.waitPick(ctx, pcap, t, calls[1], last)
+		return o.waitPick(ctx, pcap, t, calls[1], last, g0a.ChosenRelay)
 	}, func(n int) error {
 		// The caller first: its hang-up ends the call at the callee too.
 		return errors.Join(o.dropUA(ctx, rc, caller, n), o.dropUA(ctx, rc, callee, n))
@@ -248,10 +253,10 @@ func (o labOps) startApart(ctx context.Context, rc RunContext, calls []g0a.Call,
 }
 
 // waitPick waits up to 10 s for Kamailio's pick for call c, whose Call-ID
-// is not last, in pcap.
-func (o labOps) waitPick(ctx context.Context, pcap string, t topology.Topology, c g0a.Call, last string) (p pick, err error) {
+// is not last, in pcap, by relayOf.
+func (o labOps) waitPick(ctx context.Context, pcap string, t topology.Topology, c g0a.Call, last string, relayOf func([]capture.UDP, topology.Topology, g0a.Call) (topology.Relay, map[string]string, error)) (p pick, err error) {
 	err = o.pollCapture(ctx, pcap, func(udps []capture.UDP) error {
-		r, offer, err := g0a.ChosenRelay(udps, t, c)
+		r, offer, err := relayOf(udps, t, c)
 		if err != nil {
 			return err
 		}
