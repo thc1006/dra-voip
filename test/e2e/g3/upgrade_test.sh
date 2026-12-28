@@ -67,7 +67,7 @@ steps() {
     }
     confirmations() { echo 0; }
     media_after() { :; }
-    call() { :; }
+    call() { [[ -z ${CALL_FAILS:-} ]]; }
     mark() { :; }
     cluster_state() { :; }
     make() { :; }
@@ -92,6 +92,10 @@ NO_PODS=1 steps "3 3" 0
 check "an empty list of the Pods leaves no file" test "$rc $(ls -A "$tmp/out/metrics-upgrade")" == "0 "
 steps "3 3" 2
 check "a failed rollback fails the run" test "$rc" -eq 1
+check "steps.txt names helm's logs from OUT_DIR" test "$(tail -n 1 "$tmp/out/steps.txt")" == "demo: a helm step failed; see helm-*.log"
+CALL_FAILS=1 steps "3 3" 0
+check "a failed call fails the run, and steps.txt names its run.json from OUT_DIR" test "$rc $(tail -n 1 "$tmp/out/steps.txt")" == \
+  "1 demo: a call failed its checks; see call-*/run.json"
 steps "2 3" 2
 check "a failed rollback past HEAD's schema passes the run" test "$rc" -eq 0
 check "the judge still gets the failed rollback's exit code" test "$(cat "$tmp/out/helm-rollback-rc.txt")" == 1

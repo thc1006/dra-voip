@@ -123,8 +123,8 @@ check_steps() {
   local base_reads head_writes rcs=("$out"/helm-*-rc.txt)
   read -r base_reads head_writes <"$out/schemas.txt"
   if ((head_writes > base_reads)); then rcs=("$out"/helm-upgrade*-rc.txt); fi
-  if grep -qvx 0 "${rcs[@]}"; then fail "a helm step failed; see $out/helm-*.log"; fi
-  if grep -qvx 0 "$out"/call-*-rc.txt; then fail "a call failed its checks; see $out/call-*/run.json"; fi
+  if grep -qvx 0 "${rcs[@]}"; then fail "a helm step failed; see helm-*.log"; fi
+  if grep -qvx 0 "$out"/call-*-rc.txt; then fail "a call failed its checks; see call-*/run.json"; fi
 }
 
 # A test that sources this file gets the functions above and no run.
