@@ -17,14 +17,17 @@ limitations under the License.
 package m05
 
 import (
+	"errors"
 	"fmt"
 	"maps"
+	"net/netip"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/test/e2e/g2/gatefault"
+	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/ngstream"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
@@ -195,5 +198,45 @@ func TestM05C1Dialog(t *testing.T) {
 		{"gave up at an unknown time", giveUp{yes: true}, "void"},
 	} {
 		want(t, "a delete to R2 too, "+tc.name, "m05-c1-dialog", dialog(withR2, sec(40), tc.gave, late(records, sent)), tc.result, "Kamailio sent R2 c1's delete")
+	}
+}
+
+func TestM05Journal(t *testing.T) {
+	kamailio := netip.AddrPortFrom(testTopology.Kamailio.IP, 40000)
+	asked := func(command string) capture.UDP {
+		return datagram(1, kamailio, testGates["R"], "1_1 "+dict("call-id", "m05c1-a", "command", command, "dra-request-id", "r1"))
+	}
+	ok := datagram(2, testGates["R"], kamailio, "1_1 "+dict("result", "ok"))
+	refused := datagram(2, testGates["R"], kamailio, "1_1 "+dict("error-reason", "no ports", "result", "error"))
+	reply := func(id, result string) []journal.Record {
+		return []journal.Record{{Kind: journal.Reply, ID: id, CallID: "m05c1-a", Result: result}}
+	}
+	const none = "R's gate accepted the offer of m05c1-a under cookie 1_1, but its journal has no such reply"
+	for _, tc := range []struct {
+		name    string
+		gate    []capture.UDP
+		journal []journal.Record
+		fail    string
+	}{
+		{"journaled", []capture.UDP{asked("offer"), ok}, reply("r1", "ok"), ""},
+		{"no record", []capture.UDP{asked("offer"), ok}, nil, none},
+		{"the reply sent twice", []capture.UDP{asked("offer"), asked("offer"), ok, ok}, nil, none},
+		{"only the request", []capture.UDP{asked("offer"), ok}, []journal.Record{{Kind: journal.Request, ID: "r1"}}, none},
+		{"an unknown outcome", []capture.UDP{asked("offer"), ok}, []journal.Record{{Kind: journal.Unknown, ID: "r1", Result: "ok"}}, none},
+		{"a refusal", []capture.UDP{asked("offer"), ok}, reply("r1", "error"), none},
+		{"another request's reply", []capture.UDP{asked("offer"), ok}, reply("r2", "ok"), none},
+		{"an answer", []capture.UDP{asked("answer"), ok}, nil, "accepted the answer of m05c1-a"},
+		{"a delete", []capture.UDP{asked("delete"), ok}, nil, ""},
+		{"refused by the gate", []capture.UDP{asked("offer"), refused}, nil, ""},
+		{"not answered", []capture.UDP{asked("offer")}, nil, ""},
+		{"the request not captured", []capture.UDP{ok}, nil, ""},
+	} {
+		want(t, tc.name, "m05-journal", journaled(gatefault.Late{Gate: tc.gate, Journal: tc.journal}, testGates["R"]), "fail", tc.fail)
+	}
+	l := gatefault.Late{Gate: []capture.UDP{asked("offer"), ok}, JournalCut: errors.New("cut")}
+	want(t, "no record, the journal cut", "m05-journal", journaled(l, testGates["R"]), "void", "cut")
+	l.Journal = []journal.Record{{Kind: journal.Seal}}
+	if o := journaled(l, testGates["R"]); o.Result != "fail" {
+		t.Errorf("no record, the journal cut after its seal: %s %v, want fail", o.Result, o.Reasons)
 	}
 }

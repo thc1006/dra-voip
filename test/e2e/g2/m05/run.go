@@ -139,7 +139,7 @@ func Judge(dir string) ([]g1.Observation, error) {
 	}
 	obs := []g1.Observation{
 		gatefault.Hits(dir, fault.GateRequestRead+" pause"), captures(l), schedule(steps(trigger), cs, records, after, lost),
-		files(dir, oerr, terr, kerr, qerr), stall(n, reqs, l, kerr), placement(cs, l, gates["R"]), cutoff(hold, td), refusedN1(n1, after, records, cut, l.Backend), dialog(cs["c1"], after, gave, l), answered(cs["c2"], after, gave, l),
+		files(dir, oerr, terr, kerr, qerr), stall(n, reqs, l, kerr), placement(cs, l, gates["R"]), cutoff(hold, td), refusedN1(n1, after, records, cut, l.Backend), dialog(cs["c1"], after, gave, l), answered(cs["c2"], after, gave, l), journaled(l, gates["R"]),
 		gatefault.UntilDelete("m05-kept", l, c2...), gatefault.Refused("m05-c3-refused", l),
 		gatefault.Barrier("m05-barrier", l, owed...), dropped(cs["c5"].on(records), relayLog, epoch, drained),
 		drain(errors.Join(cut, void), ended, ordered, served(cs, records, cleaned)),
