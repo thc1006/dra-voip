@@ -52,8 +52,10 @@ const usage = `usage: dra-voip-plan enroll -realm REALM -ip IP -node NODE
            [-inventory FILE [-node-metrics-port N]] [-kubeconfig FILE]
        dra-voip-plan plan -inventory FILE -o FILE
        dra-voip-plan add-block -plan FILE -record NAME -witness-source kamailio|none
-           [-kubeconfig FILE]
+           [-address-partitions [-revocation-ref REF]] [-kubeconfig FILE]
        dra-voip-plan retire -record NAME -block DEVICE -witness-source kamailio|none
+           [-kubeconfig FILE]
+       dra-voip-plan release-range -record NAME -advertised-ip IP -first PORT
            [-kubeconfig FILE]
        dra-voip-plan ack-conflicts -record NAME [-kubeconfig FILE]
        dra-voip-plan transfer -realm REALM -ip IP -node NODE -machine-uuid UUID
@@ -103,7 +105,14 @@ of any record in the cluster. With -witness-source kamailio, the cluster's
 witness source, it first creates the SetAuthority of each planned block's
 set and waits up to two minutes for the Kamailio executor to load the set;
 run it again to finish one that timed out. Run the nft install script on
-the record's node again before relays use the new blocks.
+the record's node again before relays use the new blocks. With
+-address-partitions, for a cluster with the chart value
+node.addressPartitions, it first gives the media ports of each planned
+block that is not retired to the record in the AddressPartition of the
+block's advertised address, and stops if another record has one of them. Run
+it so for every record before that value is set; it then writes only the
+ranges. Ports that another record had need -revocation-ref REF, which names
+the evidence that the ingress no longer forwards them there.
 
 retire sets retired on the block DEVICE of the record NAME. With
 -witness-source kamailio, once the record's node reports the block Retired,
@@ -111,6 +120,10 @@ it also disables the block's set and waits up to two minutes for the
 Kamailio executor; until then the set stays enabled for the calls still on
 it, so run retire again after the node reports it. ack-conflicts sets the
 record's conflictAck to its number of conflicts.
+
+release-range takes the media ports that start at PORT of the advertised
+address IP from the record NAME, once the node reports that the record's
+blocks on them retired clean, so that another record can have them.
 
 transfer hands the record REALM.IP to NODE on the machine UUID after the old
 machine was fenced: REF names the record of its fencing, such as the
@@ -197,6 +210,15 @@ func setsOf(source, kubeconfig string) (plan.Sets, error) {
 	return nil, usageError{fmt.Errorf("-witness-source %q is not %s or %s", source, v1alpha1.WitnessSourceKamailio, v1alpha1.WitnessSourceNone)}
 }
 
+// newPartitions connects to the cluster; a seam for tests.
+var newPartitions = func(kubeconfig string) (plan.Partitions, error) {
+	cfg, err := kube.RESTConfig(kubeconfig)
+	if err != nil {
+		return nil, err
+	}
+	return kube.NewAddressPartitions(cfg)
+}
+
 // releases creates and reads HolderReleases; *kube.HolderReleases is one.
 type releases interface {
 	Create(ctx context.Context, hr *v1alpha1.HolderRelease) (*v1alpha1.HolderRelease, error)
@@ -236,6 +258,7 @@ var subcommands = map[string]func(context.Context, []string, io.Writer) error{
 	"plan":              planBlocks,
 	"add-block":         addBlock,
 	"retire":            retire,
+	"release-range":     releaseRange,
 	"ack-conflicts":     ackConflicts,
 	"transfer":          transfer,
 	"clear-holder":      clearHolder,
@@ -467,13 +490,26 @@ func addBlock(ctx context.Context, args []string, stdout io.Writer) error {
 	planFile := f.String("plan", "", "")
 	name := f.String("record", "", "")
 	source := f.String("witness-source", "", "")
+	partitions := f.Bool("address-partitions", false, "")
+	ref := f.String("revocation-ref", "", optional)
 	kubeconfig := f.String("kubeconfig", "", optional)
 	if err := parse(f, args); err != nil {
 		return err
 	}
+	if *ref != "" && !*partitions {
+		return usageError{errors.New("-revocation-ref needs -address-partitions")}
+	}
 	sets, err := setsOf(*source, *kubeconfig)
 	if err != nil {
 		return err
+	}
+	var claims *plan.Claimer
+	if *partitions {
+		parts, err := newPartitions(*kubeconfig)
+		if err != nil {
+			return err
+		}
+		claims = &plan.Claimer{Partitions: parts, RevocationRef: *ref}
 	}
 	out, sum, err := plan.LoadOutput(*planFile)
 	if err != nil {
@@ -486,7 +522,7 @@ func addBlock(ctx context.Context, args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	added, err := plan.AddBlock(ctx, c, sets, nil, out, *name)
+	added, err := plan.AddBlock(ctx, c, sets, claims, out, *name)
 	if err != nil {
 		return err
 	}
@@ -568,6 +604,38 @@ func retire(ctx context.Context, args []string, stdout io.Writer) error {
 	default:
 		_, err = fmt.Fprintf(stdout, "the set of block %s was disabled already\n", *block)
 	}
+	return err
+}
+
+func releaseRange(ctx context.Context, args []string, stdout io.Writer) error {
+	f := flag.NewFlagSet("release-range", flag.ContinueOnError)
+	name := f.String("record", "", "")
+	ip := f.String("advertised-ip", "", "")
+	first := f.Int64("first", 0, "")
+	kubeconfig := f.String("kubeconfig", "", optional)
+	if err := parse(f, args); err != nil {
+		return err
+	}
+	if *first == 0 {
+		return usageError{errors.New("-first is required")}
+	}
+	c, err := newClient(*kubeconfig)
+	if err != nil {
+		return err
+	}
+	parts, err := newPartitions(*kubeconfig)
+	if err != nil {
+		return err
+	}
+	did, err := plan.ReleaseRange(ctx, c, parts, *name, *ip, *first)
+	if err != nil {
+		return err
+	}
+	was := "released"
+	if !did {
+		was = "was released already:"
+	}
+	_, err = fmt.Fprintf(stdout, "%s the range of %s that starts at %s port %d\n", was, *name, *ip, *first)
 	return err
 }
 
