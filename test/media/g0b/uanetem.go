@@ -25,6 +25,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/netem"
@@ -74,7 +75,8 @@ func StartUANetem(ctx context.Context, d Deps, dir, runID string, uas ...string)
 // UANetemChecks says why the call in dir did not run under the netem of
 // StartUANetem on the taps of uas: the calibration did not hold or was of
 // another netem, a tap's netem and the capture of the tap do not agree on
-// what it delayed, or the RTP from the bridge to a tap took another time.
+// what it delayed, the bridge's capture lacks RTP that a tap's has, or the
+// RTP from the bridge to a tap took another time.
 func UANetemChecks(dir string, uas ...string) []runjson.Reason {
 	why := netemReason(dir)
 	var c netemCalibration
@@ -107,11 +109,25 @@ func UANetemChecks(dir string, uas ...string) []runjson.Reason {
 				ds = append(ds, netem.Delays(bridge, onTap, u.Src.Addr(), dst)...)
 			}
 		}
+		if b, n := rtpTo(bridge, dst), rtpTo(onTap, dst); b < n {
+			out = append(out, why("%s: the bridge's capture has %d RTP packets to %s, the tap's %d", tp.Tap, b, dst, n))
+		}
 		if msg := offRange(ds); msg != "" {
 			out = append(out, why("%s: %s", tp.Tap, msg))
 		}
 	}
 	return out
+}
+
+// rtpTo returns how many of udps are RTP to dst.
+func rtpTo(udps []capture.UDP, dst netip.AddrPort) int {
+	n := 0
+	for _, u := range udps {
+		if _, _, err := rtp.Parse(u.Payload); err == nil && u.Dst == dst {
+			n++
+		}
+	}
+	return n
 }
 
 // offRange says why the delays ds, in ms, of a call's RTP are not those of
