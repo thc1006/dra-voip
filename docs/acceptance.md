@@ -136,4 +136,4 @@ describes.
 | N03 | G4 | No | lab and external hosts | BLOCKED | | [#2969](https://github.com/thc1006/dra-voip/issues/2969) |
 | NG14 | G4 | No | lab and external hosts | PENDING | | |
 | NG15 | G4 | No | lab and external hosts | PENDING | | |
-| X01 | G4 | No | lab | PENDING | | |
+| X01 | G4 | No | lab | PASS | [G4 baseline](baselines/g4.md#x01) | |
