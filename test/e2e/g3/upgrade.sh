@@ -113,10 +113,15 @@ scrape() {
 }
 
 # fresh empties marks.tsv and clears the files of a stopped run, of the
-# freeze and of the state before the first step that an earlier run left
-# in OUT_DIR.
+# freeze, of the state before the first step and of the steps that an
+# earlier run left in OUT_DIR.
 fresh() {
+  local s
   : >"$out/marks.tsv"
+  for s in upgrade rollback upgrade-2; do
+    rm -rf "$out"/{call,metrics}-"$s" "$out/call-$s-rc.txt" "$out/helm-$s"{.log,-rc.txt} "$out"/*-"$s".json{,.tmp}
+  done
+  rm -rf "$out/metrics-before"
   rm -f "$out"/{stopped,kubelet-frozen,kubelet-unprepared}.txt "$out/pod-relay-2.json" "$out"/{*-before,nodes-stopped}.json{,.tmp}
 }
 

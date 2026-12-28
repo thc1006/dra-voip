@@ -203,6 +203,11 @@ check "a node without dravoip-prepare leaves no stopped.txt" test "$rc $(cd "$tm
 wait_of true 'eval cd "$out"; echo old | tee marks.tsv stopped.txt nodes-before.json nodes-stopped.json leases-before.json{,.tmp} kubelet-frozen.txt kubelet-unprepared.txt pod-relay-2.json; fresh'
 check "fresh clears marks.tsv and an earlier run's files of the stop, the freeze and the state before" test "$(cd "$tmp/out" && echo * && cat marks.tsv)" == \
   "logs.txt marks.tsv pods-last.json trap.txt went-on.txt"
+# shellcheck disable=SC2016 # expanded by the inner shell
+wait_of true 'eval cd "$out"; mkdir helm-charts metrics-before {call,metrics}-{upgrade,rollback,upgrade-2};
+  echo old | tee call-notes.txt metrics-before/old {call,metrics}-upgrade/old leases-{upgrade,rollback,upgrade-2}.json{,.tmp} {helm,call}-{upgrade,rollback,upgrade-2}-rc.txt helm-{upgrade,rollback,upgrade-2}.log; fresh'
+check "fresh clears an earlier run's steps and nothing else" test "$(cd "$tmp/out" && echo *)" == \
+  "call-notes.txt helm-charts logs.txt marks.tsv pods-last.json trap.txt went-on.txt"
 
 # main_of FAILING runs the script from its first line on, in a used
 # OUT_DIR, with no step and a cluster whose every Pod is Ready, but for
