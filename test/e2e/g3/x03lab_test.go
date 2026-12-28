@@ -308,19 +308,21 @@ func TestX03Lab(t *testing.T) {
 	two := again
 	two.After.Controllers = append(two.After.Controllers, controllerPod("e", 0))
 	for _, tc := range []struct {
-		name string
-		run  Restart
-		term int64
-		want runjson.JudgmentResult
-		all  string
+		name      string
+		run       Restart
+		term, ack int64
+		want      runjson.JudgmentResult
+		all       string
 	}{
-		{"not Ready, term kept", looping, 1, "void", "FAIL"},
-		{"not Ready, term lowered", looping, 0, "fail", "FAIL"},
-		{"not Ready on a node that may be why, term kept", away, 1, "void", "INVALID"},
-		{"not Ready on a node that may be why, term lowered", away, 0, "fail", "FAIL"},
-		{"two Pods, term kept", two, 1, "void", "INVALID"},
+		{"not Ready, term kept", looping, 1, 1, "void", "FAIL"},
+		{"not Ready, term lowered", looping, 0, 0, "fail", "FAIL"},
+		{"not Ready on a node that may be why, term kept", away, 1, 1, "void", "INVALID"},
+		{"not Ready on a node that may be why, term lowered", away, 0, 0, "fail", "FAIL"},
+		{"two Pods, term kept", two, 1, 1, "void", "INVALID"},
+		{"two Pods, new term not acknowledged", two, 2, 1, "void", "INVALID"},
+		{"no restart, term kept", same, 1, 1, "void", "INVALID"},
 	} {
-		l.TermsAfter = term(tc.term, tc.term, "2026-12-19T10:00:00Z")
+		l.TermsAfter = term(tc.term, tc.ack, "2026-12-19T10:00:00Z")
 		dir := writeX03(t, tc.run)
 		writeLabRestart(t, dir, l)
 		obs, err := X03(dir)
