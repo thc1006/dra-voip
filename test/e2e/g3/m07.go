@@ -37,8 +37,11 @@ import (
 // has restarted containers, by the variant's signal. m07-ready holds when
 // the Pod was Ready again in time. m07-dialogs-kept holds when each
 // dialog is listed after the restart with the same dra variable, which
-// starts with its set, Claim UID and epoch; it is void when that listing
-// did not come before the call's BYE.
+// starts with its set, Claim UID and epoch, m07-media-unaffected when the
+// call was not affected, as D08's, and m07-delete-after when its relay got
+// its delete after the restart. These three are void unless the kill, the
+// restart and that listing all came within the call, by evidence that can
+// be used.
 func M07(dir string) ([]g1.Observation, error) {
 	at, err := marks(filepath.Join(dir, "marks.tsv"))
 	if err != nil {
@@ -55,8 +58,23 @@ func M07(dir string) ([]g1.Observation, error) {
 	if len(before) == 0 {
 		pre = append(pre, "no dialog before the restart")
 	}
-	kept, err := dialogsKept(dir, before, at)
-	return []g1.Observation{g1.NewObservation("m07-precondition", nil, pre), ready, kept}, err
+	obs := []g1.Observation{g1.NewObservation("m07-precondition", nil, pre), ready}
+	var call runjson.Run
+	voids := []string{"no listing after the restart"}
+	if _, ok := at["listed"]; ok {
+		if err := readJSON(filepath.Join(dir, "call", "run.json"), &call); err != nil {
+			return nil, err
+		}
+		voids = slices.Concat(lostEvidence(call), duringCall(call, at, "kill", "ready", "listed"), byeBefore(call, at["listed"]))
+	}
+	if len(voids) > 0 {
+		for _, kind := range []string{"m07-dialogs-kept", "m07-media-unaffected", "m07-delete-after"} {
+			obs = append(obs, g1.NewObservation(kind, nil, voids))
+		}
+		return obs, nil
+	}
+	kept, err := dialogsKept(dir, before)
+	return append(obs, kept, lossless("m07-media-unaffected", call), deleteAfter(call, at["ready"])), err
 }
 
 // kamailioBack judges m07-ready from Kamailio's Pods before the kill and
@@ -99,20 +117,8 @@ func podReady(p corev1.Pod) corev1.ConditionStatus {
 	return ""
 }
 
-// dialogsKept judges m07-dialogs-kept. A dialog also goes with its call,
-// so the listing must be over, by at, before the call's BYE.
-func dialogsKept(dir string, before map[string]string, at map[string]time.Time) (g1.Observation, error) {
-	const kind = "m07-dialogs-kept"
-	if _, ok := at["listed"]; !ok {
-		return g1.NewObservation(kind, nil, []string{"no listing after the restart"}), nil
-	}
-	var call runjson.Run
-	if err := readJSON(filepath.Join(dir, "call", "run.json"), &call); err != nil {
-		return g1.Observation{}, err
-	}
-	if voids := append(duringCall(call, at, "listed"), byeBefore(call, at["listed"])...); len(voids) > 0 {
-		return g1.NewObservation(kind, nil, voids), nil
-	}
+// dialogsKept judges m07-dialogs-kept against the dialogs before.
+func dialogsKept(dir string, before map[string]string) (g1.Observation, error) {
 	after, err := dialogs(filepath.Join(dir, "dialogs-after.txt"))
 	if err != nil {
 		return g1.Observation{}, err
@@ -124,7 +130,22 @@ func dialogsKept(dir string, before map[string]string, at map[string]time.Time) 
 		}
 	}
 	slices.Sort(lost)
-	return g1.NewObservation(kind, lost, nil), nil
+	return g1.NewObservation("m07-dialogs-kept", lost, nil), nil
+}
+
+// deleteAfter judges m07-delete-after: the relay that answered call got
+// a delete after ready.
+func deleteAfter(call runjson.Run, ready time.Time) g1.Observation {
+	var relay string
+	for _, n := range call.NGRequests {
+		switch {
+		case n.Command == "answer" && relay == "":
+			relay = n.Relay
+		case n.Command == "delete" && n.Relay == relay && n.At.After(ready):
+			return g1.NewObservation("m07-delete-after", nil, nil)
+		}
+	}
+	return g1.NewObservation("m07-delete-after", []string{fmt.Sprintf("%q got no delete of the call after Kamailio was Ready", relay)}, nil)
 }
 
 // byeBefore says when call's first BYE did not come after t, or was not

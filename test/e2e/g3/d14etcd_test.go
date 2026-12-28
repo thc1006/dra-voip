@@ -90,7 +90,7 @@ func d14EtcdRun(t *testing.T, variant string) map[string]string {
 		"eo-copy.json": copied, "eo-restored.json": copied, "eo-granted.json": d14Record(30, 3, "t2", "n5", ""), "eo-after.json": d14Record(1001, gen, end, "n1", d14Dialog),
 		"eo-watch.json":      `{"object":` + copied + `}{"object":` + d14Record(1000, gen, end, "n1", d14Dialog) + `}`,
 		"relay-1-claim.json": `{"metadata":{"uid":"c1"},"status":{"allocation":{"devices":{"results":[{"device":"b1"}]}}}}`,
-		"call/run.json":      m07Run(t, 100, 500), "call-relayepochs.json": `{"items":[{"spec":{"claimUID":"c1"}}]}`,
+		"call/run.json":      m07Run(t, 100, 500, nil), "call-relayepochs.json": `{"items":[{"spec":{"claimUID":"c1"}}]}`,
 		"blockquarantines-before.json": `{"items":[]}`,
 		"blockquarantines-after.json":  `{"items":[{"metadata":{"name":"q1"},"spec":{"node":"w","block":"b1","reason":"WitnessDialog"}}]}`,
 		"slices-watch.json":            d14Slice("") + d14Slice("Quarantined"),
@@ -111,7 +111,7 @@ func TestD14Etcd(t *testing.T) {
 	uncounted := func(rv string) string {
 		return `{"object":` + d14Record(10, 1, "t0", "n0", "") + `}{"object":` + strings.Replace(d14Record(1000, 1, "t0", "n1", ""), "00:05:00Z", rv, 1) + `}`
 	}
-	unended := strings.NewReplacer(`"delete"`, `"ping"`, `"intervalEnd"`, `"x"`).Replace(m07Run(t, 100, 500))
+	unended := strings.NewReplacer(`"delete"`, `"ping"`, `"intervalEnd"`, `"x"`).Replace(m07Run(t, 100, 500, nil))
 	// want are the results of d14-precondition or d14-setup, d14-witness,
 	// d14-no-new-grant and d14-fail-closed. A file edited to "-" is removed.
 	for _, tc := range []struct {
@@ -158,8 +158,8 @@ func TestD14Etcd(t *testing.T) {
 		{"another etcd snapshot", all, map[string]string{"etcd-snapshot.json": `{"name":"d14","op":"snapshot","snapshot":{"hash":6}}`}, "void holds holds holds"},
 		{"another etcd snapshot and no quarantine", all, map[string]string{"etcd-snapshot.json": `{"name":"d14","op":"snapshot","snapshot":{"hash":6}}`, "blockquarantines-after.json": none}, "setup fail holds void"},
 		{"another etcd snapshot and a grant", []string{witness}, map[string]string{"etcd-snapshot.json": `{"name":"d14","op":"snapshot","snapshot":{"hash":6}}`, "node-after.log": d14Log(d14Prepare, d14Grant, d14Quarantined)}, "void holds fail holds"},
-		{"the call answered after the restore", all, map[string]string{"call/run.json": m07Run(t, 205, 500)}, "void holds holds holds"},
-		{"the call ended before the revert", all, map[string]string{"call/run.json": m07Run(t, 100, 205)}, "void holds holds holds"},
+		{"the call answered after the restore", all, map[string]string{"call/run.json": m07Run(t, 205, 500, nil)}, "void holds holds holds"},
+		{"the call ended before the revert", all, map[string]string{"call/run.json": m07Run(t, 100, 205, nil)}, "void holds holds holds"},
 		{"no call and no quarantine", all, map[string]string{"call/run.json": "-", "blockquarantines-after.json": none}, "setup fail holds void"},
 		{"another relay", all, map[string]string{"call-relayepochs.json": `{"items":[{"spec":{"claimUID":"c1"}},{"spec":{"claimUID":"c2"}}]}`}, "void holds holds holds"},
 		{"another relay and no quarantine", all, map[string]string{"call-relayepochs.json": none, "blockquarantines-after.json": none}, "setup fail holds void"},

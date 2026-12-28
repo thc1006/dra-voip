@@ -137,7 +137,7 @@ exec /usr/bin/date "$@"
 echo "g0run $*" >>` + calls + `
 touch ` + filepath.Join(fake, "called") + `
 while [ "$1" != -out ]; do shift; done
-mkdir -p "$2" && echo '` + m07Run(t, 100, 160) + `' >"$2/run.json"
+mkdir -p "$2" && echo '` + m07Run(t, 100, 160, nil) + `' >"$2/run.json"
 exit "${FAKE_CALL_EXIT:-0}"
 `, filepath.Join(state, "builds", "b1", "needs-revert"): `{"runID": "r1"}`})
 	out := t.TempDir()
