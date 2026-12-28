@@ -20,6 +20,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -43,8 +44,8 @@ func driftRun(t *testing.T, f *labFake) (RunContext, Deps, HostFacts, []string) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(ran) != 2 {
-		t.Errorf("ran %q", ran)
+	if want := []string{"libvirt-rules", "mgmt-route", "media-path"}; !slices.Equal(ran, want) || slices.ContainsFunc(want, func(g string) bool { return !slices.Contains(lab.GateNames, g) }) {
+		t.Errorf("ran %q, want %q, each in GateNames", ran, want)
 	}
 	return rc, d, h, why
 }
@@ -120,10 +121,38 @@ func TestGateRouteDiverted(t *testing.T) {
 	}
 }
 
+func TestGateMediaPath(t *testing.T) {
+	const tailscale = "5270:\tfrom all lookup 52\n"
+	for _, tc := range []struct{ name, cmd, out, want string }{
+		{"host address", "addr show dev lab-media", `[{"ifname":"lab-media","addr_info":[{"family":"inet","local":"10.77.0.1","prefixlen":24}]}]`, "the host has an IPv4 address on lab-media"},
+		{"no JSON", "addr show dev lab-media", "", "ip addr JSON of lab-media"},
+		{"rule to a prefix", "ip rule", tailscale + "100:\tfrom all to 10.77.0.0/24 lookup 52\n", "an ip rule sends addresses of lab-media to table 52"},
+		{"rule from an address", "ip rule", "100:\tfrom 10.77.0.21 lookup 52\n", "an ip rule sends addresses of lab-media to table 52"},
+		{"rule with a protocol", "ip rule", "100:\tfrom all to 10.77.0.0/24 lookup 52 proto static\n", "an ip rule sends addresses of lab-media to table 52"},
+		{"rule with a suppressor", "ip rule", "100:\tfrom 10.77.0.0/24 lookup 52 suppress_prefixlength 0\n", "an ip rule sends addresses of lab-media to table 52"},
+		{"no rules", "ip rule", "\n", "ip rule printed no rule"},
+		{"rule for table 520", "ip rule", "100:\tfrom all to 10.77.0.0/24 lookup 520\n", ""},
+		{"rule for another table", "ip rule", tailscale + "100:\tfrom all to 10.77.0.0/24 lookup main\n", ""},
+		{"rule for other addresses", "ip rule", "100:\tfrom 10.76.0.0/16 lookup 52\n", ""},
+		{"rule against", "ip rule", "100:\tnot from 10.77.0.0/24 lookup 52\n", ""},
+		{"route", "ip -j route show table 52", `[{"dst":"10.77.0.0/16","dev":"tailscale0"}]`, "routes of table 52 that overlap the lab networks: 1; table52.json has them"},
+		{"unreadable route", "ip -j route show table 52", `[{"dst":"100.64.0.7/x"}]`, "the routes of table 52 cannot be read; table52.json has them"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newLabFake(t)
+			f.answer = answerTo(tc.cmd, tc.out)
+			_, _, _, why := driftRun(t, f)
+			if tc.want == "" && len(why) > 0 || tc.want != "" && (len(why) != 1 || !strings.HasPrefix(why[0], "precondition/media-path: "+tc.want)) {
+				t.Errorf("reasons %q, want %q", why, tc.want)
+			}
+		})
+	}
+}
+
 func TestRouteEvidenceMasked(t *testing.T) {
 	rc, d, _, _ := driftRun(t, newLabFake(t))
 	priv := filepath.Join(hostRunDir(d, rc), "before")
-	for _, name := range []string{"ip-rule.txt", "table52.json", "route-get-10.78.0.21.json", lab.LibvirtRulesFile} {
+	for _, name := range []string{"ip-rule.txt", "table52.json", "media-addr.json", "route-get-10.78.0.21.json", lab.LibvirtRulesFile} {
 		if _, err := os.Stat(filepath.Join(priv, name)); err != nil {
 			t.Errorf("state directory: %v", err)
 		}

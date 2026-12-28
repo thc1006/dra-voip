@@ -17,17 +17,21 @@ limitations under the License.
 package g0b
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/thc1006/dra-voip/test/media/lab"
+	"github.com/thc1006/dra-voip/test/media/labctl"
 )
 
 // hostRunDir is where a run keeps host outputs that name other people's
@@ -44,7 +48,8 @@ func sha(b []byte) string {
 // driftGates takes the gates on what changes on a host the lab shares:
 // the lab's rules in table ip libvirt_network against those the build
 // kept, and the route to each VM's management address, which must leave
-// through lab-mgmt from the host's lab-mgmt address, with no gateway.
+// through lab-mgmt from the host's lab-mgmt address, with no gateway, and
+// what would put the host on the path of the media (mediaPath).
 // ip route get looks rules up as a packet would, so a table such as
 // Tailscale's 52 ahead of main shows. The full outputs stay in the state
 // directory; lab/<stage> has only the lab's addresses and hashes.
@@ -55,7 +60,7 @@ func driftGates(ctx context.Context, d Deps, rc RunContext, h *HostFacts, stage 
 			return nil, nil, err
 		}
 	}
-	ran = append(ran, "libvirt-rules", "mgmt-route")
+	ran = append(ran, "libvirt-rules", "mgmt-route", "media-path")
 	table, err := d.sudo(ctx, "nft", "-s", "list", "table", "ip", "libvirt_network")
 	base, berr := os.ReadFile(filepath.Join(d.StateDir, "builds", d.Build.BuildID, "host", lab.LibvirtRulesFile))
 	rules := lab.LibvirtLabRules(string(table), d.Lab)
@@ -77,7 +82,9 @@ func driftGates(ctx context.Context, d Deps, rc RunContext, h *HostFacts, stage 
 			return nil, nil, err
 		}
 	}
-	for name, argv := range map[string][]string{"ip-rule.txt": {"ip", "rule"}, "table52.json": {"ip", "-j", "route", "show", "table", "52"}} {
+	outs := map[string][]byte{}
+	for name, argv := range map[string][]string{"ip-rule.txt": {"ip", "rule"}, "table52.json": {"ip", "-j", "route", "show", "table", "52"},
+		"media-addr.json": {"ip", "-j", "-4", "addr", "show", "dev", lab.MediaBridge}} {
 		out, err := d.host(ctx, argv...)
 		// A host without Tailscale has no table 52.
 		if err != nil && !lab.NoRouteTable(out, err) {
@@ -86,7 +93,9 @@ func driftGates(ctx context.Context, d Deps, rc RunContext, h *HostFacts, stage 
 		if err := os.WriteFile(filepath.Join(priv, name), out, 0o600); err != nil {
 			return nil, nil, err
 		}
+		outs[name] = out
 	}
+	why = append(why, mediaPath(outs["media-addr.json"], outs["ip-rule.txt"], outs["table52.json"], d.Lab)...)
 	for _, name := range d.Lab.Names() {
 		v, _ := d.Lab.VM(name)
 		out, err := d.host(ctx, "ip", "-j", "route", "get", v.Mgmt.String())
@@ -107,6 +116,55 @@ func driftGates(ctx context.Context, d Deps, rc RunContext, h *HostFacts, stage 
 		err = os.WriteFile(filepath.Join(before, "routes.json"), append(b, '\n'), 0o600)
 	}
 	return ran, why, err
+}
+
+// mediaPath is why the host could be on the path of the media between the
+// VMs: its address on lab-media in addrs, a rule in rules that names
+// lab-media addresses for table 52, or a route in table52 that overlaps a
+// lab network. The rule Tailscale adds is for all addresses and passes.
+func mediaPath(addrs, rules, table52 []byte, l lab.Lab) []string {
+	var why []string
+	bad := func(format string, a ...any) { why = append(why, reason("media-path", format, a...)) }
+	var links []struct {
+		Info []struct{ Local string } `json:"addr_info"`
+	}
+	if err := json.Unmarshal(addrs, &links); err != nil {
+		bad("ip addr JSON of %s: %v", lab.MediaBridge, err)
+	}
+	for _, link := range links {
+		if len(link.Info) > 0 {
+			bad("the host has an IPv4 address on %s", lab.MediaBridge)
+		}
+	}
+	// Every host has rules, the one for table local among them.
+	if len(bytes.TrimSpace(rules)) == 0 {
+		bad("ip rule printed no rule")
+	}
+	for line := range strings.Lines(string(rules)) {
+		if m := table52Rule.FindStringSubmatch(line); m != nil && slices.ContainsFunc(strings.Fields(m[1]), func(w string) bool { return overlaps(w, l.MediaPrefix) }) {
+			bad("an ip rule sends addresses of %s to table 52", lab.MediaBridge)
+		}
+	}
+	// The routes are other people's: the reason names none.
+	if over, err := labctl.Table52Overlap(table52, l); err != nil {
+		bad("the routes of table 52 cannot be read; table52.json has them")
+	} else if len(over) > 0 {
+		bad("routes of table 52 that overlap the lab networks: %d; table52.json has them", len(over))
+	}
+	return why
+}
+
+// table52Rule matches a line of ip rule for table 52, with its selector;
+// ip prints attributes such as proto after the table.
+var table52Rule = regexp.MustCompile(`^[0-9]+:\s+(from .*)\slookup 52(\s|$)`)
+
+// overlaps reports whether s is an address or prefix that overlaps p.
+func overlaps(s string, p netip.Prefix) bool {
+	if a, err := netip.ParseAddr(s); err == nil {
+		return p.Contains(a)
+	}
+	q, err := netip.ParsePrefix(s)
+	return err == nil && q.Overlaps(p)
 }
 
 // hasLine reports whether out has line as a whole line.
