@@ -71,6 +71,7 @@ func TestLabM01Usage(t *testing.T) {
 		{"lab"}, {"lab", "m01", "-out", "x"}, {"lab", "m01", "-state", "s"},
 		{"lab", "m01", "-state", "s", "-out", "x", "-run-id", "20261207T120000Z-XYZ1"},
 		{"lab", "m01", "-state", "s", "-out", "x", "extra"},
+		{"lab", "m01", "-state", "s", "-out", "x", "-worker-c", "f"},
 	} {
 		var stderr bytes.Buffer
 		if code := run(args, &bytes.Buffer{}, &stderr); code != 2 || !strings.Contains(stderr.String(), "usage: g0run lab m01") {
@@ -413,6 +414,24 @@ func TestLabM01G2(t *testing.T) {
 	}
 	if want := []string{"localhost/dra-voip/postgres@sha256:1", "localhost/dra-voip/voip-relay@sha256:2"}; !slices.Equal(got.G2Images, want) {
 		t.Errorf("deps G2Images %q, want %q", got.G2Images, want)
+	}
+	// After D13's transfer b1 is worker-c's: the epoch of before is no relay.
+	write("endpointownerships.json", `{"items": [{"spec": {"owners": [{"incarnation": 1}, {"incarnation": 2}], "blocks": [
+		{"name": "b0", "advertisedIP": "10.77.0.11", "mediaFirst": 1024, "mediaLast": 1087, "gateIngress": {"port": 16400}, "kamailioSetID": 1000},
+		{"name": "b1", "advertisedIP": "10.77.0.11", "mediaFirst": 2048, "mediaLast": 2111, "gateIngress": {"port": 16500}, "kamailioSetID": 1001}]}}]}`)
+	write("relayepochs.json", `{"items": [{"spec": {"block": "b0", "incarnation": 1}}, {"spec": {"block": "b1", "incarnation": 2}}]}`)
+	write("worker-c.json", `[{"name": "worker-c", "uuid": "u-c", "boot": {"release": "6.12"}}]`)
+	args[5] = filepath.Join(t.TempDir(), "run")
+	if code := run(append(slices.Clone(args), "-worker-c", filepath.Join(g2dir, "worker-c.json")), &bytes.Buffer{}, &stderr); code != 0 {
+		t.Fatalf("-worker-c: exit %d, %s", code, stderr.String())
+	}
+	if vm, err := got.Lab.HostOf("relay-1"); !slices.Equal(got.Topology.Relays, want[1:]) || err != nil || vm.Name != "worker-c" ||
+		len(got.Build.VMs) != 1 || got.Build.VMs[0].UUID != "u-c" {
+		t.Errorf("-worker-c: relays %+v, relay-1 on %s (%v), build VMs %+v; want relay-1 of b1 on worker-c", got.Topology.Relays, vm.Name, err, got.Build.VMs)
+	}
+	write("worker-c.json", `[]`)
+	if code := run(append(slices.Clone(args), "-worker-c", filepath.Join(g2dir, "worker-c.json")), &bytes.Buffer{}, &bytes.Buffer{}); code != 1 {
+		t.Errorf("-worker-c with no record: exit %d, want 1", code)
 	}
 	write("relayepochs.json", `{"items": [{"spec": {"block": "b9"}}]}`)
 	stderr.Reset()

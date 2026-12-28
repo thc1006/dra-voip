@@ -101,6 +101,23 @@ func TestRelays(t *testing.T) {
 	}
 }
 
+func TestOfOwner(t *testing.T) {
+	eos := []v1alpha1.EndpointOwnership{{Spec: v1alpha1.EndpointOwnershipSpec{Owners: []v1alpha1.Owner{{Incarnation: 1}, {Incarnation: 2}},
+		Blocks: []v1alpha1.BlockEntry{{Name: "b0"}, {Name: "b1"}}}}, {Spec: v1alpha1.EndpointOwnershipSpec{Blocks: []v1alpha1.BlockEntry{{Name: "c0"}}}}}
+	epoch := func(block string, incarnation int64) v1alpha1.RelayEpoch {
+		return v1alpha1.RelayEpoch{Spec: v1alpha1.RelayEpochSpec{Block: block, Incarnation: incarnation}}
+	}
+	// b9 stays, so that Relays reports it.
+	got := OfOwner(eos, []v1alpha1.RelayEpoch{epoch("b0", 1), epoch("b1", 2), epoch("c0", 1), epoch("b9", 1)})
+	var blocks []string
+	for _, re := range got {
+		blocks = append(blocks, re.Spec.Block)
+	}
+	if want := []string{"b1", "c0", "b9"}; !slices.Equal(blocks, want) {
+		t.Errorf("OfOwner() = epochs of %q, want %q", blocks, want)
+	}
+}
+
 // Two relays on one worker, as in M04, share its address. The older one
 // keeps the name, wherever it is in the list.
 func TestRelaysOneAddress(t *testing.T) {
