@@ -179,11 +179,7 @@ func PackageFacts(ctx context.Context, e Env, v lab.VM, ver lab.Versions) (lab.P
 	if err != nil {
 		missing = append(missing, err.Error())
 	} else {
-		for l := range strings.Lines(string(out)) {
-			if f := strings.Split(strings.TrimSuffix(l, "\n"), "\t"); len(f) == 4 && installedAbbrev(f[0]) {
-				p.Installed = append(p.Installed, lab.Deb{Name: f[1], Version: f[2], Arch: f[3]})
-			}
-		}
+		p.Installed = installedDebs(out)
 		for _, w := range want {
 			i := slices.IndexFunc(p.Installed, func(d lab.Deb) bool { return d.Name == w.Name })
 			if i < 0 {
@@ -195,6 +191,18 @@ func PackageFacts(ctx context.Context, e Env, v lab.VM, ver lab.Versions) (lab.P
 	}
 	cs = append(cs, check("installed", missing, differs))
 	return p, cs
+}
+
+// installedDebs are the installed packages in out, which dpkg-query
+// printed in dpkgFormat.
+func installedDebs(out []byte) []lab.Deb {
+	var debs []lab.Deb
+	for l := range strings.Lines(string(out)) {
+		if f := strings.Split(strings.TrimSuffix(l, "\n"), "\t"); len(f) == 4 && installedAbbrev(f[0]) {
+			debs = append(debs, lab.Deb{Name: f[1], Version: f[2], Arch: f[3]})
+		}
+	}
+	return debs
 }
 
 // installedAbbrev reports whether a dpkg status abbreviation shows the

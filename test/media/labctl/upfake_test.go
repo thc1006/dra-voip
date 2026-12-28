@@ -67,6 +67,9 @@ type fakeMount struct {
 	avail, inodes int64
 }
 
+// heldCmd reads the versions of the held packages named after it.
+const heldCmd = "dpkg-query -W -f " + dpkgFormat
+
 // newHostReads makes h a lab host fit for a build: every read of
 // ReadHostState and the prereq checks answers, from h.out and a fake root
 // file system, and all three lab directories are on one roomy mount.
@@ -101,6 +104,7 @@ func newHostReads(t *testing.T, h *fakeHost) (fstest.MapFS, map[string]fakeMount
 	h.out["lsmod"] = "Module                  Size  Used by\nbr_netfilter           36864  0\n"
 	h.out[virshKey("version")] = virshVersion
 	h.out["apt-mark showhold"] = "kubeadm\nkubectl\nkubelet\n"
+	h.out[heldCmd+" kubeadm kubectl kubelet"] = "hi \tkubeadm\t1.38.0-1.1\tamd64\nhi \tkubectl\t1.38.0-1.1\tamd64\nhi \tkubelet\t1.38.0-1.1\tamd64\n"
 	h.iptables = "*filter\n:INPUT ACCEPT [0:0]\nCOMMIT\n"
 	h.appArmor["TEMPLATE.qemu"] = "profile template\n"
 	h.qemu["networks/default.xml"] = "f <network/>"
@@ -123,7 +127,7 @@ func setFile(root fstest.MapFS, name, data string) { root[name] = &fstest.MapFil
 // The host reads of up change nothing.
 func init() {
 	readOnly = append(readOnly, "ip rule", "ip -j route ", "ip -d -j link show ", "lsmod", sudoKey("nft -j list ruleset"),
-		virshKey("version"), "apt-mark showhold", "chronyc -c ", "systemctl is-active ")
+		virshKey("version"), "apt-mark showhold", heldCmd, "chronyc -c ", "systemctl is-active ")
 }
 
 const sfdiskJSON = `{"partitiontable": {"label": "gpt", "device": "base.raw", "unit": "sectors", "lastlba": 6291422, "sectorsize": 512,

@@ -30,6 +30,8 @@ import (
 	"testing"
 	"testing/fstest"
 	"time"
+
+	"github.com/thc1006/dra-voip/test/media/lab"
 )
 
 // forUp sets the commit and build ID up uses and the phases it runs:
@@ -168,6 +170,39 @@ func TestUpFailedPhase(t *testing.T) {
 	}
 	if last := rec.Phases[len(rec.Phases)-1]; last.Name != "disks" || last.OK || last.Error != "qemu-img failed" {
 		t.Errorf("last phase %+v", last)
+	}
+}
+
+// TestUpAptHolds holds a package during the first phase, and has one whose
+// hold outlived its removal.
+func TestUpAptHolds(t *testing.T) {
+	for _, fails := range []bool{false, true} {
+		h := newFakeHost(t)
+		newHostReads(t, h)
+		h.out["apt-mark showhold"] = "gone\nqemu-utils\n"
+		h.out[heldCmd+" gone libvirt-clients qemu-utils"] = "hn \tgone\t\t\nhi \tlibvirt-clients\t11.3.0-3\tamd64\nhi \tqemu-utils\t1:10.0.13+ds-0+deb13u1\tamd64\n"
+		e := upEnv(h)
+		forUp(t, upPhase{"boot-files", func(context.Context, *upRun) error {
+			h.out["apt-mark showhold"] = "gone\nlibvirt-clients\nqemu-utils\n"
+			return nil
+		}}, upPhase{"disks", func(context.Context, *upRun) error {
+			if fails {
+				return errors.New("qemu-img failed")
+			}
+			return nil
+		}})
+		if _, err := Up(t.Context(), e, UpOptions{VMUser: "dravoip"}); (err != nil) != fails {
+			t.Fatalf("up with fails %v: %v", fails, err)
+		}
+		var rec lab.BuildRecord
+		if err := readJSON(filepath.Join(e.StateDir, "builds", testBuild, "build.json"), &rec); err != nil {
+			t.Fatal(err)
+		}
+		set := []lab.Deb{{Name: "libvirt-clients", Version: "11.3.0-3", Arch: "amd64"}, {Name: "qemu-utils", Version: "1:10.0.13+ds-0+deb13u1", Arch: "amd64"}}
+		if !slices.Equal(rec.AptHoldsBefore, []string{"gone", "qemu-utils"}) || !slices.Equal(rec.AptHoldsAdded, []string{"libvirt-clients"}) ||
+			!slices.Equal(rec.AptHoldSet, set) {
+			t.Errorf("fails %v: holds before %q, added %q, set %+v", fails, rec.AptHoldsBefore, rec.AptHoldsAdded, rec.AptHoldSet)
+		}
 	}
 }
 
