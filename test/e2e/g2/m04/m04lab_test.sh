@@ -79,7 +79,7 @@ if ((rc != 2)) || ! grep -q 'M04_LOAD and M04_WORKERB exclude each other' "$T/ou
 fi
 
 # A stage without the M04 tools: m04lab.sh names the first missing one.
-for b in m04 dra-voip-plan g0run; do
+for b in m04 dra-voip-plan g0run nftrules; do
   m04lab "$T/stage" "$T/run"
   if ((rc != 2)) || ! grep -q "bin/$b is missing" "$T/out" || [[ -e $T/run ]]; then
     fail "no bin/$b: exit $rc, $(cat "$T/out")"
@@ -87,8 +87,8 @@ for b in m04 dra-voip-plan g0run; do
   printf '#!/bin/sh\n' >"$T/stage/bin/$b"
   chmod +x "$T/stage/bin/$b"
 done
-printf '#!/bin/sh\n' >"$T/stage/bin/nftrules"
-chmod +x "$T/stage/bin/nftrules"
+printf '#!/bin/sh\necho "$*" >>"%s/seq"\n' "$T" >"$T/stage/bin/path"
+chmod +x "$T/stage/bin/path"
 
 # labctl revert succeeds, but another process holds the lab lock.
 printf '#!/bin/sh\nexit 0\n' >"$T/state/bin/current/labctl"
@@ -125,14 +125,14 @@ echo '{"items": [{"metadata": {"name": "r1"}, "spec": {"claimUID": "uid-relay-1"
   {"metadata": {"name": "r3"}, "spec": {"claimUID": "uid-relay-3", "block": "b2", "blocks": []}}]}' >"$T/k.json"
 cat >>"$T/stage/lib.sh" <<SH
 # The fakes of m04lab_test.sh: a lab that installs nothing.
-k() { case \$* in *logs*dra-voip-node-1*) echo cut; [[ ! -e $T/no-log ]] ;; *"get pods -n voip-ns1"*) if [[ -e $T/no-pods ]]; then rm "$T/no-pods"; return 1; fi; cat "$T/k.json" ;; *"get nodes -o json") echo read >>"$T/evidence"; cat "$T/k.json" ;; *jsonpath*) [[ -e $T/g0run.stopped ]] && echo stopped >"$T/at-evidence" || echo running >"$T/at-evidence"; echo dra-voip-node-1 worker-a ;; *"endpointownership r1 "*) jq '.items[0]' "$T/k.json" ;; *) cat "$T/k.json" ;; esac; }
+k() { case \$* in *"cat /cfg/g2.cfg") echo read >>"$T/seq"; [[ ! -e $T/no-cfg || ! -e \$out/record/g2 ]] && echo debug=2 ;; *"kamcmd cfg.get"*) echo "\${*: -1} 2" ;; *logs*dra-voip-node-1*) echo cut; [[ ! -e $T/no-log ]] ;; *"get pods -n voip-ns1"*) if [[ -e $T/no-pods ]]; then rm "$T/no-pods"; return 1; fi; cat "$T/k.json" ;; *"get nodes -o json") echo read >>"$T/evidence"; cat "$T/k.json" ;; *jsonpath*) [[ -e $T/g0run.stopped ]] && echo stopped >"$T/at-evidence" || echo running >"$T/at-evidence"; echo dra-voip-node-1 worker-a ;; *"endpointownership r1 "*) jq '.items[0]' "$T/k.json" ;; *) cat "$T/k.json" ;; esac; }
 on() { case \$2 in *"nft list counter"*) kubectl counts ;; *endpoint.json*) [[ ! -e /proc/\$BASHPID/fd/9 ]] || echo sample >>"$T/locked" ;; *journal/uid-relay-3/*) echo cut; return 1 ;; *journal/*) echo "\$2" ;; esac; }
 g2_images() { NODE=n; }
 g2_manifests() { :; }
 g2_chart() { [[ ! -e $T/no-chart ]]; }
 g2_kamailio() { :; }
-g2_blocks() { :; }
-g2_relay() { echo "\$candidate_s" >"$T/candidate_s"; echo "\$*" >>"$T/relays"; declare -gA uids; uids[\$2]=uid-\$2; [[ ! -e $T/no-\$2 ]]; }
+g2_blocks() { echo blocks >>"$T/seq"; }
+g2_relay() { echo "\$2" >>"$T/seq"; echo "\$candidate_s" >"$T/candidate_s"; echo "\$*" >>"$T/relays"; declare -gA uids; uids[\$2]=uid-\$2; [[ ! -e $T/no-\$2 ]]; }
 drained() { [[ ! -e $T/no-drain ]] || exit 75; log "remote jobs drained"; }
 wait_for() { until [[ -s $T/g0run.pid ]]; do sleep 0.1; done; log "not within \$1 s: \$2"; return 1; }
 SH
@@ -230,11 +230,22 @@ PATH=$T/bin:$PATH m04lab "$T/stage" "$T/late"
 if ((rc != 1)) || [[ -e $T/no-pods || -e $T/late/stopped.json || ! -s $T/late/pods.json ]] || ! jq -e '.verdict == "INVALID" and .callAExit == 0' "$T/late/run.json" >/dev/null; then
   fail "evidence that fails once after the calls: exit $rc, $(cat "$T/late/run.json" "$T/out")"
 fi
+# Without g2.cfg at the end the run is judged all the same.
+touch "$T/no-cfg"
+PATH=$T/bin:$PATH m04lab "$T/stage" "$T/unread"
+rm "$T/no-cfg"
+if ! grep -q 'g2.cfg was not read back at the end' "$T/unread/steps.txt" || [[ -e $T/unread/stopped.json || ! -s $T/unread/verdict.txt ]]; then
+  fail "no g2.cfg at the end: exit $rc, $(cat "$T/out")"
+fi
 # A run that ends well reads its evidence once.
-rm "$T/evidence"
+rm "$T/evidence" "$T/seq"
 PATH=$T/bin:$PATH m04lab "$T/stage" "$T/whole"
 sampled whole
 [[ $(jq -c '[.purpose, .oracle]' "$T/whole/run.json") == '["check",false]' && -s $T/whole/kamailio-pod-at-call.json ]] || fail "a whole run without M04_PURPOSE: run.json $(cat "$T/whole/run.json")"
+[[ $(paste -sd, "$T/seq") == "read,blocks,relay-1,relay-3,read,cfg-reads $T/whole" ]] || fail "a whole run: the reads of g2.cfg: $(cat "$T/seq")"
+for at in g2-start g2; do
+  [[ $(cat "$T/whole/record/$at/kamailio/cfg-get.txt") == "core.debug 2" ]] || fail "a whole run: no settings in $at"
+done
 [[ $(cat "$T/evidence") == read ]] || fail "a whole run read its evidence $(wc -l <"$T/evidence") times"
 [[ $(jq -r .variant "$T/whole/run.json") == main && ! -e $T/whole/ng-relay-2.journal ]] || fail "a whole run: run.json $(cat "$T/whole/run.json"), $(ls "$T/whole")"
 

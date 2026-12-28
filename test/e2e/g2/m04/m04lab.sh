@@ -32,17 +32,18 @@
 # records to 5 s after the block is Available the stage's SIPp on ua-1, at
 # ua-c's address, places 30 calls a second through Kamailio to one on ua-2,
 # at ua-d's. After call A, ua-a calls ua-b for 15 s, at most eight times, until
-# relay-3 carries a call. OUT gets what m04 judge reads, verdict.txt and
-# run.json, which has M04_PURPOSE, check unless set to formal, as its
-# purpose. A formal run places its calls as attempt M04_ATTEMPT of series
-# M04_SERIES, each 1 unless set, of the plan M04_PLAN, with a netem delay of
-# 150 ms and a jitter of 70 ms, and has them judged by the oracle M04_ORACLE.
-# A check with M04_ORACLE has it judge the calls, too, without netem.
-# STAGE is g2stage.sh's. Each SIPp gets M04_STOP_SECONDS, 150
-# unless set, to end, and is then removed. A run that stops early waits
-# as long for call A to stop, then kills it, writes stopped.json with the
-# reason and is judged on what OUT has, unless the lab was locked, not
-# marked for its revert or not drained.
+# relay-3 carries a call. OUT gets what m04 judge reads, with each setting of
+# g2.cfg, read back before the blocks and after the calls, in
+# record/g2/cfg-reads.json, verdict.txt and run.json, which has M04_PURPOSE,
+# check unless set to formal, as its purpose. A formal run places its calls as
+# attempt M04_ATTEMPT of series M04_SERIES, each 1 unless set, of the plan
+# M04_PLAN, with a netem delay of 150 ms and a jitter of 70 ms, and has them
+# judged by the oracle M04_ORACLE. A check with M04_ORACLE has it judge the
+# calls, too, without netem. STAGE is g2stage.sh's. Each SIPp gets
+# M04_STOP_SECONDS, 150 unless set, to end, and is then removed. A run that
+# stops early waits as long for call A to stop, then kills it, writes
+# stopped.json with the reason and is judged on what OUT has, unless the lab
+# was locked, not marked for its revert or not drained.
 # The times of OUT's samples are this host's and the events' the VMs'.
 # Exit status: 0 when the run passed, 1 when it did not, 2 for a usage
 # error or an OUT that holds a run, 75 when the lab is locked or remote
@@ -92,7 +93,7 @@ formal)
   ;;
 esac
 stage=$(realpath -e "$1") out=$2
-for b in m04 dra-voip-plan g0run nftrules; do
+for b in m04 dra-voip-plan g0run nftrules path; do
   [[ -x $stage/bin/$b ]] || {
     echo "m04lab.sh: $stage/bin/$b is missing" >&2
     exit 2
@@ -243,6 +244,8 @@ evidence() {
   k get relays -n voip-ns1 -o json >"$out/relays.json"
   k get pods -n voip-ns1 -o json >"$out/pods.json"
   [[ -z $workerb ]] || k get pods -n "$tn" -o json >"$out/pods-$tn.json"
+  g2_config "$out/record/g2" || log "g2.cfg was not read back at the end"
+  "$stage/bin/path" cfg-reads "$out" || log "record/g2/cfg-reads.json lacks a setting of g2.cfg"
   previous_logs || log "the logs before a restart were not saved"
   node_state "$a" worker-a || log "worker-a's state.db was not copied"
   [[ -z $workerb ]] || node_state "$b" worker-b || log "worker-b's state.db was not copied"
@@ -354,6 +357,7 @@ g2_manifests
 # shellcheck disable=SC2153 # images.env sets NODE
 g2_chart "$NODE"
 g2_kamailio
+g2_config "$out/record/g2-start"
 g2_blocks
 
 # record_of BLOCK prints the name of the record that has BLOCK.

@@ -417,6 +417,46 @@ func TestJudgeBesidePrecondition(t *testing.T) {
 	}
 }
 
+// A lab run, which has a run.json, is void without each setting of g2.cfg
+// read back, and one that fails still fails.
+func TestJudgeCfgReads(t *testing.T) {
+	const end = "record/g2/kamailio/cfg-get.txt"
+	for _, tc := range []struct {
+		name   string
+		change func(t *testing.T, dir string)
+		result Result
+		reason string // what the last reason has
+	}{
+		{"read back", func(*testing.T, string) {}, Pass, ""},
+		{"no cfg-reads.json", func(t *testing.T, dir string) {
+			if err := os.Remove(filepath.Join(dir, "record/g2/cfg-reads.json")); err != nil {
+				t.Fatal(err)
+			}
+		}, Invalid, "cfg-reads.json: no such file"},
+		{"cfg-reads.json cut", func(t *testing.T, dir string) {
+			edit(t, dir, "record/g2/cfg-reads.json", func(s string) string { return s[:len(s)/2] })
+		}, Invalid, "cfg-reads.json: "},
+		{"a readable setting refused", func(t *testing.T, dir string) {
+			edit(t, dir, end, func(s string) string { return strings.Replace(s, "core.debug\t2 ", "core.debug\terror: 400", 1) })
+			_ = g2.WriteCfgReads(dir)
+		}, Invalid, "cfg.get core.debug at the end answered"},
+		{"block 1 quarantined and no settings at the end", func(t *testing.T, dir string) {
+			quarantined(t, dir)
+			edit(t, dir, end, func(string) string { return "" })
+		}, Fail, "m04-cfg-reads: "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := fullRun(t)
+			write(t, dir, map[string]string{"run.json": checkRun})
+			tc.change(t, dir)
+			result, reasons := Judge(dir)
+			if result != tc.result || tc.reason != "" && (len(reasons) == 0 || !strings.Contains(reasons[len(reasons)-1], tc.reason)) {
+				t.Errorf("Judge() = %s, %q; want %s for %q", result, reasons, tc.result, tc.reason)
+			}
+		})
+	}
+}
+
 func TestJudge(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

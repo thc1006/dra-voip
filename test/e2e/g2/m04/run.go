@@ -21,6 +21,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -182,6 +183,7 @@ func Judge(dir string) (Result, []string) {
 	}
 	checks = append(checks,
 		Check{"m04-journal", void(errors.Join(r.Cut, r.HolderCut, j3Cut))},
+		Check{"m04-cfg-reads", cfgReads(dir)},
 		check("m04-available", placed, avErr, func() error { return available }),
 		check("m04-new-call", placed, nil, func() error {
 			return NewCall(calls, r.listens(), relay3, errors.Join(r3err, aerr), Served{j3, j3Cut, block2}, served...)
@@ -223,6 +225,15 @@ func readWith[T any](parse func([]byte) ([]T, error), dir, name string) ([]T, er
 		return nil, err
 	}
 	return parse(b[:bytes.LastIndexByte(b, '\n')+1])
+}
+
+// cfgReads returns ErrVoid when dir has a run.json, which only the lab
+// writes, but not each setting of g2.cfg in its cfg-reads.json.
+func cfgReads(dir string) error {
+	if _, err := os.Stat(filepath.Join(dir, "run.json")); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return void(g2.CheckCfgReads(dir))
 }
 
 // nextOf returns the block after block1 in its record of eos when it is
