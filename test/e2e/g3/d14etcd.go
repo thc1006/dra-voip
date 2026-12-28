@@ -80,7 +80,7 @@ func (b EtcdBack) restored() bool {
 // point, etcd and then the worker went back to their snapshots, the record
 // then was the one of the cut, it had moved on in between, and relay-1,
 // the only relay, had a call from before the restore of etcd that did not
-// end before the revert.
+// end before the revert. A call whose end was not seen is taken as still on.
 func EtcdPrecondition(b EtcdBack) g1.Observation {
 	var voids []string
 	if b.Point != "" && !b.paused() {
@@ -263,6 +263,9 @@ func d14Etcd(dir, variant string) ([]g1.Observation, error) {
 	_, err = os.Stat(filepath.Join(dir, "watch-whole"))
 	b.Whole = err == nil
 	_, b.Record, b.RecordErr = nodeLog(dir, "node-after.log")
+	if b.RecordErr == nil && len(b.found()) > 0 && !slices.ContainsFunc(b.Record, func(e events.Event) bool { return blockState(e, b.Target) == "Quarantined" }) {
+		b.RecordErr = errors.New("node-after.log: " + b.Target + " has a BlockQuarantine but no Quarantined event")
+	}
 
 	var grant g1.Observation
 	txn := b.Restored.Status.TxnID

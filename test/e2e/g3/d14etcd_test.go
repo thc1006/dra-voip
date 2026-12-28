@@ -111,6 +111,7 @@ func TestD14Etcd(t *testing.T) {
 	uncounted := func(rv string) string {
 		return `{"object":` + d14Record(10, 1, "t0", "n0", "") + `}{"object":` + strings.Replace(d14Record(1000, 1, "t0", "n1", ""), "00:05:00Z", rv, 1) + `}`
 	}
+	unended := strings.NewReplacer(`"delete"`, `"ping"`, `"intervalEnd"`, `"x"`).Replace(m07Run(t, 100, 500))
 	// want are the results of d14-precondition or d14-setup, d14-witness,
 	// d14-no-new-grant and d14-fail-closed. A file edited to "-" is removed.
 	for _, tc := range []struct {
@@ -142,6 +143,8 @@ func TestD14Etcd(t *testing.T) {
 		{"the paused Prepare sent no CAS", []string{read}, map[string]string{"node-after.log": d14Log(d14Prepare, d14Quarantined), "eo-after.json": d14Record(1001, 1, "t0", "n1", d14Dialog)}, "holds holds void holds"},
 		{"its first CAS is not known", []string{read}, map[string]string{"node-granted.log": "-"}, "holds holds void holds"},
 		{"the paused Prepare ended without a CAS", []string{read}, map[string]string{"node-granted.log": d14Log(d14Prepare, [2]string{"prepare-result", `{"claim":"c1","error":"late"}`}, d14Prepare, d14Grant)}, "holds holds void holds"},
+		{"the log without the quarantine", all, map[string]string{"node-after.log": d14Log(d14Prepare)}, "holds holds void void"},
+		{"the call's end not seen", all, map[string]string{"call/run.json": unended}, "holds holds holds holds"},
 		{"the log cut", []string{witness}, map[string]string{"node-after.log": strings.TrimSuffix(d14Log(d14Prepare, d14Quarantined), "}\n")}, "holds holds void void"},
 		{"granted, the log cut", []string{disk, witness}, map[string]string{"node-after.log": strings.TrimSuffix(d14Log(d14Prepare, d14Grant, d14Quarantined), "}\n")}, "holds holds fail void"},
 		{"free again in the log", []string{disk, witness, cas}, map[string]string{"node-after.log": d14Log(d14Prepare, d14Quarantined, [2]string{"block-state", `{"block":"b1","to":"Available"}`})}, "holds holds holds fail"},
