@@ -17,6 +17,8 @@ limitations under the License.
 package labctl
 
 import (
+	"archive/tar"
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -512,6 +514,8 @@ func (t *tools) vmRun(vm string, a []string) ([]byte, []byte, error) {
 		return nil, nil, nil
 	case cmd == "cloud-init status --wait --long":
 		return []byte("status: done\nextended_status: done\n"), nil, nil
+	case cmd == "sudo tar -cf - -C / etc/netplan run/systemd/network":
+		return networkTar(t.h.t, tar.TypeReg, "etc/netplan/50-cloud-init.yaml", "run/systemd/network/10-netplan-mgmt.network"), nil, nil
 	case cmd == "uname -r":
 		return []byte(bootVersion + "\n"), nil, nil
 	case cmd == "cat /proc/cmdline":
@@ -612,6 +616,28 @@ func (t *tools) vmRun(vm string, a []string) ([]byte, []byte, error) {
 		return []byte(vm + ": " + cmd + "\n"), nil, nil
 	}
 	return nil, nil, nil
+}
+
+// networkTar is a tar of a directory and of entries of kind with names,
+// each file holding its name.
+func networkTar(t *testing.T, kind byte, names ...string) []byte {
+	var b bytes.Buffer
+	w := tar.NewWriter(&b)
+	err := w.WriteHeader(&tar.Header{Name: "etc/netplan/", Typeflag: tar.TypeDir, Mode: 0o755})
+	for _, n := range names {
+		h := &tar.Header{Name: n, Typeflag: kind, Mode: 0o600}
+		if kind == tar.TypeReg {
+			h.Size = int64(len(n))
+		}
+		if err = errors.Join(err, w.WriteHeader(h)); kind == tar.TypeReg {
+			_, werr := w.Write([]byte(n))
+			err = errors.Join(err, werr)
+		}
+	}
+	if err = errors.Join(err, w.Close()); err != nil {
+		t.Error(err)
+	}
+	return b.Bytes()
 }
 
 // criInfo is crictl info of a node before its CNI is up.

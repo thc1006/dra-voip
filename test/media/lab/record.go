@@ -94,6 +94,10 @@ type BuildRecord struct {
 	AptHoldSet     []Deb             `json:"aptHoldSet"`
 	Phases         []Phase           `json:"phases"`
 	Snapshot       string            `json:"snapshot"`
+
+	// NetworkFiles is the SHA-256 of each VM's netplan and networkd files
+	// after its first boot, by VM and path.
+	NetworkFiles map[string]map[string]string `json:"networkFiles,omitempty"`
 }
 
 // HostState is one read of the lab host. The host's nft tables are

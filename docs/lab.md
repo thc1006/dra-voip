@@ -336,8 +336,10 @@ The build is named `lab-<UTC time>-<4 hex digits>`, and `dra-voip-lab/current` h
 name. `dra-voip-lab/builds/<build>/` holds `build.json`, the cluster's admin `kubeconfig`,
 in `ssh/` the key and `known_hosts` for the VMs, whose user is `dravoip`, and in `images/`
 a copy of each media archive the build loaded, which `down` leaves in place;
-`dra-voip-evidence/lab-build/<build>/build.json` is a copy of `build.json`. From the lab
-host, with a `kubectl` within one minor version of v1.38 (*not yet run from this guide*):
+`dra-voip-evidence/lab-build/<build>/build.json` is a copy of `build.json`, and
+`network/<vm>/` beside it holds the netplan and networkd files of each VM's first boot.
+From the lab host, with a `kubectl` within one minor version of v1.38 (*not yet run from
+this guide*):
 
 ```
 kubectl --kubeconfig dra-voip-lab/builds/$(cat dra-voip-lab/current)/kubeconfig get nodes

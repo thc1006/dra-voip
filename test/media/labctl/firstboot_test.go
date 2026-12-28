@@ -17,6 +17,7 @@ limitations under the License.
 package labctl
 
 import (
+	"archive/tar"
 	"context"
 	"io/fs"
 	"os"
@@ -187,6 +188,57 @@ func TestUpFirstBootBudget(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "first boot of cp stopped at cloud-init: the first boot took more than 30m0s") {
 		t.Errorf("up: %v", err)
+	}
+}
+
+func TestUpSavesNetworkFiles(t *testing.T) {
+	l, err := bootHost(t, func(*testing.T, Env) func(vm, cmd string) ([]byte, error) { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rec lab.BuildRecord
+	if err := readJSON(filepath.Join(l.e.StateDir, "builds", testBuild, "build.json"), &rec); err != nil {
+		t.Fatal(err)
+	}
+	for _, vm := range lab.G0b().Names() {
+		for _, f := range []string{"etc/netplan/50-cloud-init.yaml", "run/systemd/network/10-netplan-mgmt.network"} {
+			b, err := os.ReadFile(filepath.Join(l.e.EvidenceDir, "lab-build", testBuild, "network", vm, f))
+			if err != nil || string(b) != f || rec.NetworkFiles[vm]["/"+f] != sha256Hex(f) {
+				t.Errorf("%s: %s: %q %v, recorded %v", vm, f, b, err, rec.NetworkFiles[vm])
+			}
+		}
+	}
+}
+
+func TestUpNetworkFilesFail(t *testing.T) {
+	const link = "etc/netplan/x"
+	for name, tc := range map[string]struct {
+		out  func(t *testing.T) []byte
+		err  error
+		want string
+	}{
+		"unread":           {func(*testing.T) []byte { return nil }, errExit, "failed"},
+		"no files":         {func(t *testing.T) []byte { return networkTar(t, tar.TypeSymlink, link) }, nil, "the VM has none"},
+		"outside the root": {func(t *testing.T) []byte { return networkTar(t, tar.TypeReg, "../x") }, nil, `the VM's tar holds "../x"`},
+		"cut short":        {func(t *testing.T) []byte { return networkTar(t, tar.TypeReg, link)[:1030] }, nil, "unexpected EOF"},
+		"cut in a header":  {func(t *testing.T) []byte { return networkTar(t, tar.TypeReg, link)[:600] }, nil, "unexpected EOF"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l, err := bootHost(t, func(t *testing.T, _ Env) func(vm, cmd string) ([]byte, error) {
+				return func(vm, cmd string) ([]byte, error) {
+					if vm == "worker-b" && strings.HasPrefix(cmd, "sudo tar ") {
+						return tc.out(t), tc.err
+					}
+					return nil, nil
+				}
+			})
+			if err == nil || !strings.Contains(err.Error(), "network files of worker-b: ") || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("up: %v, want %q", err, tc.want)
+			}
+			if _, err := os.Stat(filepath.Join(l.e.EvidenceDir, "lab-build", testBuild, "x")); err == nil {
+				t.Error("a file was written outside the VM's directory")
+			}
+		})
 	}
 }
 
