@@ -138,10 +138,10 @@ func checks(dir string, c g0a.Call, stopped bool) []Check {
 	if noBlock == nil {
 		block, noBlock = BlockOf(eos.Items, re)
 	}
-	inBlock := func(ua string, sdp sipmsg.SDP, noSDP error) Check {
+	inBlock := func(ua string, sdp sipmsg.SDP, got bool, noSDP error) Check {
 		var err error
 		// An SDP without audio is in no block.
-		if noSDP == nil && (noBlock == nil || sdp.Audio == nil) {
+		if got && (noBlock == nil || sdp.Audio == nil) {
 			err = InBlock(ua, sdp, block)
 		}
 		return checkOf("in-block-"+ua, noSDP, noBlock, err)
@@ -154,7 +154,8 @@ func checks(dir string, c g0a.Call, stopped bool) []Check {
 	if !stopped {
 		offer = append(offer, noEpoch)
 	}
-	checks := []Check{checkOf("drawn", drawn), inBlock(c.Caller, sides.Caller, noCaller), inBlock(c.Callee, sides.Callee, noCallee),
+	checks := []Check{checkOf("drawn", drawn), inBlock(c.Caller, sides.Caller, sides.gotCaller, noCaller),
+		inBlock(c.Callee, sides.Callee, sides.gotCallee, noCallee),
 		checkOf("offered", offer...)}
 	if stopped {
 		var err error

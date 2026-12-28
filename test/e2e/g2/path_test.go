@@ -553,6 +553,13 @@ func TestJudgmentsUnseen(t *testing.T) {
 		{"ua-b's log cut inside a prefix", func(r *run) { r.callee += torn }, "holds void holds"},
 		{"ua-a's log cut inside a prefix, ua-b's empty", func(r *run) { r.caller, r.callee = r.caller+torn, "" }, "void void holds"},
 		{"ua-a's log empty, ua-b's cut inside a prefix", func(r *run) { r.caller, r.callee = "", r.callee+torn }, "void void void"},
+		{"ua-a outside the block, its log cut inside a prefix", func(r *run) { outside(r); r.caller += torn }, "fail holds holds"},
+		{"ua-b outside the block, its log cut inside a prefix", func(r *run) { r.callee = logged("RX", invite, "c1", "5 INVITE", "10.89.0.9", 1102) + torn }, "holds fail holds"},
+		{"no audio in ua-a's 200, its log cut inside a prefix", func(r *run) { r.caller = strings.ReplaceAll(r.caller, "m=audio", "m=video") + torn }, "fail holds holds"},
+		{"no body in ua-a's 200, its log cut inside a prefix", func(r *run) {
+			r.caller = logged("TX", invite, "c1", "2 INVITE", "10.89.0.221", 4000) + logged("RX", "SIP/2.0 200 OK", "c1", "2 INVITE", "", 0) + torn
+		}, "fail holds holds"},
+		{"a broken SDP in ua-b's INVITE, its log cut inside a prefix", func(r *run) { r.callee = logged("RX", invite, "c1", "5 INVITE", "none", 1102) + torn }, "holds fail holds"},
 		{"ua-a outside the block, ua-b's log empty", func(r *run) { outside(r); r.callee = "" }, "fail void holds"},
 		{"ua-b outside the block, ua-a's log empty", func(r *run) { r.caller, r.callee = "", logged("RX", invite, "c1", "5 INVITE", "10.89.0.9", 1102) }, "void fail holds"},
 		{"no request in the journal, ua-b's log empty", func(r *run) { r.journal[0].CallID, r.journal[1].CallID, r.callee = "c2", "c2", "" }, "holds void fail"},
