@@ -806,7 +806,8 @@ type MonitorEnd string
 
 // Monitor is the watch on one source of maintenance windows: when it was
 // ready, when it ran and its last good sample, on the host's clock, and
-// how it ended. A journal source covers by its cursors instead.
+// how it ended. A journal source covers by the cursors of each machine's
+// journal instead.
 type Monitor struct {
 	Source       MaintenanceSource `json:"source"`
 	File         ID                `json:"file"`
@@ -815,12 +816,13 @@ type Monitor struct {
 	To           time.Time         `json:"to"`
 	LastSampleAt *time.Time        `json:"lastSampleAt"`
 	EndReason    MonitorEnd        `json:"endReason"`
-	Journal      *Journal          `json:"journal,omitempty"`
+	Journals     []Journal         `json:"journals,omitempty"`
 }
 
-// Journal is the span of a journal a monitor read. Cursors are opaque, so
+// Journal is the span a monitor read of Host's journal. Cursors are opaque, so
 // CursorFromAt and CursorToAt record when each was read.
 type Journal struct {
+	Host         Name      `json:"host"`
 	CursorFrom   string    `json:"cursorFrom"`
 	CursorTo     string    `json:"cursorTo"`
 	BootID       string    `json:"bootID"`

@@ -813,12 +813,13 @@
         "to": {"$ref": "#/$defs/Time"},
         "lastSampleAt": {"anyOf": [{"$ref": "#/$defs/Time"}, {"type": "null"}]},
         "endReason": {"$ref": "#/$defs/MonitorEnd"},
-        "journal": {"anyOf": [{"$ref": "#/$defs/Journal"}, {"type": "null"}], "description": "For a journal source, which covers by its cursors."}
+        "journals": {"type": "array", "items": {"$ref": "#/$defs/Journal"}, "description": "For a journal source, the span read of each machine's journal; it covers by their cursors."}
       }
     },
     "Journal": {
-      "type": "object", "additionalProperties": false, "required": ["cursorFrom", "cursorTo", "bootID", "cursorFromAt", "cursorToAt"],
+      "type": "object", "additionalProperties": false, "required": ["host", "cursorFrom", "cursorTo", "bootID", "cursorFromAt", "cursorToAt"],
       "properties": {
+        "host": {"$ref": "#/$defs/Name"},
         "cursorFrom": {"type": "string"}, "cursorTo": {"type": "string"}, "bootID": {"type": "string"},
         "cursorFromAt": {"$ref": "#/$defs/Time"}, "cursorToAt": {"$ref": "#/$defs/Time"}
       }

@@ -712,7 +712,7 @@ var monitored = []string{"clock-step", "kernel-clock-message", "boot-id-change",
 
 // monitors are the watches on each source of maintenance windows of run
 // s in dir, over every machine: one covers the run only if each machine's
-// did. A journal source has the span of the lab host's journal.
+// did. A journal source has the span of each journal the run read.
 func monitors(s Session, dir string, ref func(string) runjson.ID) []runjson.Monitor {
 	var out []runjson.Monitor
 	for _, src := range monitored {
@@ -753,9 +753,14 @@ func monitors(s Session, dir string, ref func(string) runjson.ID) []runjson.Moni
 			*m.LastSampleAt = m.LastSampleAt.UTC()
 		}
 		if src == "clock-step" || src == "kernel-clock-message" {
-			if start, end, err := journalSpan(dir, lab.HostRole); err == nil {
-				m.Journal = &runjson.Journal{CursorFrom: start.Cursor, CursorTo: end.Cursor, BootID: start.BootID,
-					CursorFromAt: time.Unix(0, start.HostNS).UTC(), CursorToAt: time.Unix(0, end.HostNS).UTC()}
+			for _, rec := range s.Monitors {
+				if rec.Source != src {
+					continue
+				}
+				if start, end, err := journalSpan(dir, rec.Host); err == nil {
+					m.Journals = append(m.Journals, runjson.Journal{Host: runjson.Name(rec.Host), CursorFrom: start.Cursor, CursorTo: end.Cursor,
+						BootID: start.BootID, CursorFromAt: time.Unix(0, start.HostNS).UTC(), CursorToAt: time.Unix(0, end.HostNS).UTC()})
+				}
 			}
 		}
 		out = append(out, *m)
