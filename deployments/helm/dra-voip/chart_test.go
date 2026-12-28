@@ -170,6 +170,8 @@ func TestInstallGuards(t *testing.T) {
 		{append(relays, "--set", "relay.protocol=2", "--set", "relay.demoMedia=true"), "relay.protocol 2 sends ConfirmStart, which relay.demoMedia skips"},
 		{append(relays, "--set-string", "relay.demoMedia=false"), `relay.demoMedia must be true or false, not the string "false"`},
 		{append(relays, "--set", "relay.protocol=2", "--set", "witness.source=none"), "relay.protocol 2 needs witness.source kamailio"},
+		{append(relays, "--set", "relay.protocol=2", "--set", "relay.terminationGracePeriodSeconds=59"),
+			`relay.terminationGracePeriodSeconds must be a number of seconds from 60 to 999999, not "59"`},
 		{[]string{"--set", "node.updateStrategy.maxSurge=1", "--set", "node.updateStrategy.maxUnavailable=0"},
 			`node.updateStrategy.maxSurge must be 0, not "1", without node.handover`},
 		{[]string{"--set", "node.updateStrategy.maxSurge=10%", "--set", "node.handover=true"}, "node.updateStrategy.maxUnavailable must be 0 with maxSurge 10%"},

@@ -173,6 +173,7 @@ func TestMainWitnessSourceRequired(t *testing.T) {
 		{[]string{"--witness-source=none", "--metrics-address=[::]:8080"}, `--metrics-address "[::]:8080": not one address and port`},
 		{[]string{"--witness-source=none", "--relay-max-starts=0"}, "--relay-max-starts 0: 1 to 64"},
 		{[]string{"--witness-source=none", "--relay-max-starts=65"}, "--relay-max-starts 65: 1 to 64"},
+		{[]string{"--witness-source=none", "--relay-termination-grace-period=59"}, "--relay-termination-grace-period 59: 60 at least"},
 		{[]string{"--witness-source=none", "--call-limit=59s"}, "--call-limit 59s: 1m0s to 4h0m0s"},
 		{[]string{"--witness-source=none", "--call-limit=14401s"}, "--call-limit 4h0m1s: 1m0s to 4h0m0s"},
 	} {
