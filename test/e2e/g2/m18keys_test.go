@@ -207,6 +207,33 @@ func TestM18KeysNoUnsent(t *testing.T) {
 	}
 }
 
+// A run whose requests or unsent file is cut is void, unless an offer was
+// answered ok.
+func TestM18KeysCutFile(t *testing.T) {
+	got := keysRun()
+	got.Replies["forged"] = []byte("c1 d6:result2:oke")
+	empty := func(p string) error { return os.Truncate(p, 0) }
+	for _, tc := range []struct {
+		name, file string
+		cut        func(path string) error
+	}{
+		{"no requests", "keys-requests.json", os.Remove},
+		{"empty requests", "keys-requests.json", empty},
+		{"requests cut inside the first", "keys-requests.json", func(p string) error { return os.Truncate(p, 20) }},
+		{"empty unsent", "keys-unsent.txt", empty},
+	} {
+		for want, k := range map[runjson.JudgmentResult]Keys{"void": keysRun(), "fail": got} {
+			dir := keysDir(t, k, "", "other")
+			if err := tc.cut(filepath.Join(dir, tc.file)); err != nil {
+				t.Fatal(err)
+			}
+			if obs, err := M18(dir); err != nil || len(obs) != 2 || obs[1].Result != want {
+				t.Errorf("%s: M18() = %v, %v; want m18-keys %s", tc.name, obs, err, want)
+			}
+		}
+	}
+}
+
 func TestM18KeysCutJournal(t *testing.T) {
 	for name, cut := range journalCuts {
 		dir := keysDir(t, keysRun(), "", "other")

@@ -55,11 +55,11 @@ type Keys struct {
 // it breaks and journaled none of them, so none reached RTPengine. It
 // fails when an offer was journaled, got another answer, or got no
 // reply, unless that is the last one of a sender that failed. A sender
-// that failed, an offer it has no record of, and a journal that is not
-// whole void it.
+// that failed, an offer that it or the driver has no record of, and a
+// journal that is not whole void it.
 func KeysRefused(k Keys) g1.Observation {
 	var fails []string
-	voids := k.holes()
+	voids := append(k.holes(), k.unknown(keyOffers...)...)
 	for _, name := range keyOffers {
 		fail, void := k.unrefused(name, "the offer with "+name+" keys", refusal(name, k.Entries[name]))
 		fails, voids = append(fails, fail...), append(voids, void...)
@@ -83,6 +83,18 @@ func (k Keys) holes() []string {
 	return voids
 }
 
+// unknown says which of the offers names have no entries, so that their
+// calls and the errors they call for are not known.
+func (k Keys) unknown(names ...string) []string {
+	var voids []string
+	for _, name := range names {
+		if len(k.Entries[name]) == 0 {
+			voids = append(voids, "the driver's record of the requests has no offer "+name)
+		}
+	}
+	return voids
+}
+
 // unrefused says why the reply to offer name, called what, is not the
 // error want, or why that is not known.
 func (k Keys) unrefused(name, what, want string) (fails, voids []string) {
@@ -94,6 +106,7 @@ func (k Keys) unrefused(name, what, want string) (fails, voids []string) {
 	case r == nil && k.Unsent != "" && name == k.Last: // void already
 	case r == nil:
 		fails = append(fails, what+" got no reply")
+	case len(k.Entries[name]) == 0 && ErrorReason(r) != "": // void already
 	case ErrorReason(r) != want:
 		fails = append(fails, fmt.Sprintf("%s got %q, not the error %q", what, r, want))
 	}
@@ -148,31 +161,29 @@ func NGDict(reply []byte) map[string]any {
 
 // readKeys reads the offers of m18.sh's part, keys or ng02, their replies
 // and relay-1's journal from dir.
-func readKeys(dir, part string) (Keys, error) {
+func readKeys(dir, part string) Keys {
 	k := Keys{Entries: map[string][][2]any{}}
-	// The driver writes it once the sender ended.
+	// The driver writes a line once the sender ended, empty if all went well.
 	unsent, err := os.ReadFile(filepath.Join(dir, part+"-unsent.txt"))
 	k.Unsent = strings.TrimSpace(string(unsent))
-	if err != nil {
-		k.Unsent = part + "-unsent.txt was not read"
+	if err != nil || !strings.HasSuffix(string(unsent), "\n") {
+		k.Unsent = part + "-unsent.txt is missing or cut"
 	}
-	b, err := os.ReadFile(filepath.Join(dir, part+"-requests.json"))
-	if err != nil {
-		return k, err
-	}
+	// An offer that it lacks, or lacks a part of, is unknown.
+	b, _ := os.ReadFile(filepath.Join(dir, part+"-requests.json"))
 	for d := json.NewDecoder(bytes.NewReader(b)); d.More(); {
 		var r struct {
 			Name    string
 			Entries [][2]any
 		}
 		if err := d.Decode(&r); err != nil {
-			return k, fmt.Errorf("%s-requests.json: %w", part, err)
+			break
 		}
 		k.Entries[r.Name] = r.Entries
 	}
 	k.Records, k.NoJournal = wholeJournal(filepath.Join(dir, "ng.journal"))
 	k.Replies, k.Last = readReplies(filepath.Join(dir, "ngsend.jsonl"), &k.Unsent)
-	return k, nil
+	return k
 }
 
 // readReplies returns the reply to each request in file, ngsend's output,

@@ -295,11 +295,7 @@ func M18(dir string) ([]g1.Observation, error) {
 	}
 	switch filepath.Base(dir) {
 	case "keys":
-		k, err := readKeys(dir, "keys")
-		if err != nil {
-			return nil, err
-		}
-		return []g1.Observation{AccessSetup(a), KeysRefused(k)}, nil
+		return []g1.Observation{AccessSetup(a), KeysRefused(readKeys(dir, "keys"))}, nil
 	case "bridge":
 		b, err := readBridge(dir, a)
 		if err != nil {
