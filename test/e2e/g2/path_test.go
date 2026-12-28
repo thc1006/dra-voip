@@ -159,7 +159,7 @@ func TestPath(t *testing.T) {
 		want   []string // each in the error; none for a run that passes
 	}{
 		{name: "passes", change: func(*run) {}},
-		{name: "no journal", change: func(r *run) { r.journal = nil }, want: []string{"setup: ", "ng.journal"}},
+		{name: "no journal", change: func(r *run) { r.journal = nil }, want: []string{"ng.journal"}},
 		{name: "unknown block", change: func(r *run) { r.re.Spec.Block = "b9" }, want: []string{"setup: ", `no EndpointOwnership has block "b9" of RelayEpoch re-1`}},
 		{name: "fixed inventory", change: func(r *run) { r.eos.Items[0].Spec.Blocks[1].KamailioSetID = 1 }, want: []string{"block b1 has set 1"}},
 		{name: "no answer", change: func(r *run) { r.caller = r.callee }, want: []string{"caller sent no INVITE"}},
@@ -714,6 +714,9 @@ func TestJudgmentsTorn(t *testing.T) {
 		if js[i].Result != tc.want {
 			t.Errorf("%s: path-offered %s for %q, want %s", tc.name, js[i].Result, js[i].Reasons, tc.want)
 		}
+		if tc.want == "fail" && (len(js[i].Reasons) != 2 || !strings.HasPrefix(string(js[i].Reasons[1]), "observation-requirement/path-offered: ")) {
+			t.Errorf("%s: path-offered fails for %q, want the torn record beside it", tc.name, js[i].Reasons)
+		}
 	}
 }
 
@@ -741,13 +744,132 @@ func TestStoppedJudgments(t *testing.T) {
 	}
 }
 
-func TestPathCutJournal(t *testing.T) {
-	r := passing()
-	dir := r.write(t)
-	if err := os.Truncate(filepath.Join(dir, "ng.journal"), 1<<16); err != nil {
+// spoil removes file, or leaves nothing, half of its content or no content
+// of its kind. A journal ends in zeros, which are no content.
+func spoil(t *testing.T, file, how string) {
+	t.Helper()
+	b, err := os.ReadFile(file)
+	switch b = bytes.TrimRight(b, "\x00"); how {
+	case "missing":
+		err = errors.Join(err, os.Remove(file))
+	case "empty":
+		err = errors.Join(err, os.WriteFile(file, nil, 0o600))
+	case "cut":
+		err = errors.Join(err, os.WriteFile(file, b[:len(b)/2], 0o600))
+	case "garbled":
+		err = errors.Join(err, os.WriteFile(file, []byte("garbled\n"), 0o600))
+	}
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := Path(dir); err == nil || !strings.Contains(err.Error(), "setup: ng.journal has 65536 of ") {
-		t.Errorf("Path() = %v, want a setup error for the cut journal", err)
+}
+
+// results are the names of the checks that judge fails and of those that
+// it voids in the run in dir.
+func results(t *testing.T, judge func(string) ([]Check, error), dir string) (fail, void []string) {
+	t.Helper()
+	checks, err := judge(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range checks {
+		if c.Err != nil {
+			fail = append(fail, c.Name)
+		}
+		if c.Void != nil {
+			void = append(void, c.Name)
+		}
+	}
+	return fail, void
+}
+
+const gateJournal, callerLog, calleeLog = "ng.journal", "call/ua-a/out/pjsua.log", "call/ua-b/out/pjsua.log"
+
+// A file that cannot be read voids the checks that read it and no other.
+func TestChecksUnread(t *testing.T) {
+	for file, want := range map[string]string{gateJournal: "offered", callerLog: "in-block-ua-a", calleeLog: "in-block-ua-b"} {
+		for _, how := range []string{"missing", "empty", "cut", "garbled"} {
+			for name, judge := range map[string]func(string) ([]Check, error){"passing": Checks, "stopped": StoppedChecks} {
+				r := passing()
+				if name == "stopped" {
+					r = stopped()
+				}
+				dir := r.write(t)
+				spoil(t, filepath.Join(dir, file), how)
+				if fail, void := results(t, judge, dir); fail != nil || !slices.Equal(void, []string{want}) {
+					t.Errorf("%s, %s %s: fail %q, void %q; want %s void alone", name, file, how, fail, void, want)
+				}
+			}
+		}
+	}
+}
+
+// What the files that are left show wrong fails its check, with the void
+// beside it.
+func TestChecksFailUnread(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*run)
+		check  string   // fails
+		lost   []string // each in a run of its own
+	}{
+		{"a fixed block", func(r *run) { r.eos.Items[0].Spec.Blocks[1].KamailioSetID = 1 }, "drawn", []string{gateJournal, callerLog, calleeLog}},
+		{"no audio", func(r *run) { r.caller = strings.ReplaceAll(r.caller, "m=audio", "m=video") }, "in-block-ua-a", []string{gateJournal, calleeLog}},
+		{"offer refused", func(r *run) { r.journal[1].Result = "error" }, "offered", []string{callerLog, calleeLog}},
+		{"no seal", func(r *run) { r.unsealed = true }, "offered", []string{callerLog, calleeLog}},
+		{"another epoch's seal", func(r *run) { r.re.Spec.Epoch = "e2" }, "offered", []string{callerLog, calleeLog}},
+		{"unplanned end", func(r *run) { r.re.Status.Node.EndReason = "UnplannedEnd" }, "drained", []string{gateJournal, callerLog, calleeLog}},
+	} {
+		for _, file := range tc.lost {
+			r := passing()
+			tc.change(&r)
+			dir := r.write(t)
+			spoil(t, filepath.Join(dir, file), "missing")
+			if fail, void := results(t, Checks, dir); !slices.Contains(fail, tc.check) || void == nil {
+				t.Errorf("%s without %s: fail %q, void %q; want %s to fail and a void", tc.name, file, fail, void, tc.check)
+			}
+		}
+	}
+	r := stopped()
+	r.bqs.Items = nil
+	dir := r.write(t)
+	spoil(t, filepath.Join(dir, gateJournal), "missing")
+	if fail, void := results(t, StoppedChecks, dir); !slices.Equal(fail, []string{"quarantined"}) || !slices.Equal(void, []string{"offered"}) {
+		t.Errorf("stopped, no quarantine and no journal: fail %q, void %q; want quarantined and offered", fail, void)
+	}
+	// Without the UAs' logs nothing names the call, but the seal is missing.
+	r = passing()
+	r.unsealed = true
+	dir = r.write(t)
+	spoil(t, filepath.Join(dir, callerLog), "missing")
+	spoil(t, filepath.Join(dir, calleeLog), "missing")
+	if fail, void := results(t, Checks, dir); !slices.Equal(fail, []string{"offered"}) || !slices.Contains(void, "offered") {
+		t.Errorf("no seal and no UA log: fail %q, void %q; want offered in both", fail, void)
+	}
+}
+
+// A copy of the journal that was cut after its seal voids offered, which
+// still fails for what its records show.
+func TestPathCutJournal(t *testing.T) {
+	for _, tc := range []struct {
+		change func(*run)
+		fail   []string
+	}{
+		{func(*run) {}, nil},
+		{func(r *run) { r.journal[1].Result = "error" }, []string{"offered"}},
+		{func(r *run) { r.journal[0].CallID, r.journal[1].CallID = "c2", "c2" }, []string{"offered"}},
+	} {
+		r := passing()
+		tc.change(&r)
+		dir := r.write(t)
+		if err := os.Truncate(filepath.Join(dir, gateJournal), 1<<16); err != nil {
+			t.Fatal(err)
+		}
+		if fail, void := results(t, Checks, dir); !slices.Equal(fail, tc.fail) || !slices.Equal(void, []string{"offered"}) {
+			t.Errorf("journal %+v: fail %q, void %q; want %q and offered", r.journal, fail, void, tc.fail)
+		}
+		if err := Path(dir); err == nil || !strings.Contains(err.Error(), "ng.journal has 65536 of ") {
+			t.Errorf("Path() = %v, want the cut journal", err)
+		}
 	}
 }

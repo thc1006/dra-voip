@@ -129,11 +129,11 @@ func judgments(dir, call string, pc g0a.Call, from, to time.Time, stopped bool) 
 			continue
 		}
 		j := judgment("path-"+c.Name, slices.DeleteFunc(reads[c.Name], func(id runjson.ID) bool { return slices.Contains(lacks, id) })...)
+		if c.Void != nil {
+			j.Result, j.Reasons = "void", []runjson.Reason{reason("observation-requirement/path-"+c.Name, c.Void)}
+		}
 		if c.Err != nil {
-			j.Result, j.Reasons = "fail", []runjson.Reason{reason("content/path-"+c.Name, c.Err)}
-			if errors.As(c.Err, new(unseenError)) {
-				j.Result, j.Reasons = "void", []runjson.Reason{reason("observation-requirement/path-"+c.Name, c.Err)}
-			}
+			j.Result, j.Reasons = "fail", append([]runjson.Reason{reason("content/path-"+c.Name, c.Err)}, j.Reasons...)
 		}
 		js = append(js, j)
 	}
