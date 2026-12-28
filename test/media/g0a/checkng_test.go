@@ -327,6 +327,21 @@ func TestChosenRelay(t *testing.T) {
 	}
 }
 
+// OfferedRelay is relay-1, which did not answer, though relay-2 took the
+// call.
+func TestOfferedRelay(t *testing.T) {
+	udps := withInvite([]capture.UDP{ng(ngKam, ngRelay1, "o1", ngCmd("offer")), ng(ngKam, ngRelay2, "o2", ngCmd("offer")), ng(ngRelay2, ngKam, "o2", ngOK)})
+	if r, keys, err := OfferedRelay(udps, topology.G0a(), m01); err != nil || r.Name != "relay-1" || keys["call-id"] == "" {
+		t.Errorf("OfferedRelay() = %s, %v, %v; want relay-1 and the offer's keys", r.Name, keys, err)
+	}
+	if r, _, err := ChosenRelay(udps, topology.G0a(), m01); err != nil || r.Name != "relay-2" {
+		t.Errorf("ChosenRelay() = %s, %v; want relay-2", r.Name, err)
+	}
+	if _, _, err := OfferedRelay(withInvite(ngFlow()[:4]), topology.G0a(), m01); err == nil {
+		t.Error("OfferedRelay() without an offer passed")
+	}
+}
+
 func TestCheckKamailioLogG2(t *testing.T) {
 	g2Log := " 6(13) NOTICE: <script>: G2-READY\n 7(14) NOTICE: <script>: G2-DROP set=5 ci=c1\n"
 	for _, tc := range []struct {

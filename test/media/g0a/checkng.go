@@ -339,6 +339,24 @@ func checkKamailioLog(kamailioLog []byte, callID string, g2 bool) error {
 // It also returns the string keys of that offer, such as the dra-* keys of
 // the relay's gate.
 func ChosenRelay(udps []capture.UDP, t topology.Topology, c Call) (topology.Relay, map[string]string, error) {
+	return firstOffer(udps, t, c, func(u capture.UDP, m ngMessage) bool {
+		return slices.ContainsFunc(udps, func(r capture.UDP) bool {
+			reply, err := parseNG(r.Payload)
+			return r.Src == u.Dst && r.Dst == u.Src && err == nil && reply.cookie == m.cookie && reply.dict["result"] == "ok"
+		})
+	})
+}
+
+// OfferedRelay is ChosenRelay for a call whose first relay does not answer
+// its offer: the relay that Kamailio sent the first offer, whatever came of
+// it.
+func OfferedRelay(udps []capture.UDP, t topology.Topology, c Call) (topology.Relay, map[string]string, error) {
+	return firstOffer(udps, t, c, func(capture.UDP, ngMessage) bool { return true })
+}
+
+// firstOffer returns the relay and the keys of the first offer of call c
+// that Kamailio sent and took accepts.
+func firstOffer(udps []capture.UDP, t topology.Topology, c Call, took func(capture.UDP, ngMessage) bool) (topology.Relay, map[string]string, error) {
 	caller, err := t.UA(c.Caller)
 	if err != nil {
 		return topology.Relay{}, nil, err
@@ -357,10 +375,7 @@ func ChosenRelay(udps []capture.UDP, t topology.Topology, c Call) (topology.Rela
 		if err != nil || m.dict["command"] != "offer" || m.dict["call-id"] != invite.m.CallID {
 			continue
 		}
-		if slices.ContainsFunc(udps, func(r capture.UDP) bool {
-			reply, err := parseNG(r.Payload)
-			return r.Src == u.Dst && r.Dst == u.Src && err == nil && reply.cookie == m.cookie && reply.dict["result"] == "ok"
-		}) {
+		if took(u, m) {
 			return t.Relays[i], m.dict, nil
 		}
 	}
