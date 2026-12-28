@@ -42,7 +42,8 @@ var ErrNotRetired = errors.New("its node has not reported it Retired yet")
 
 // ackWait bounds the wait for the Kamailio executor's acknowledgements,
 // which follow its writes to the set database and a reload; reloads are
-// at least 10 s apart. ackPoll is the time between two reads.
+// at least 10 s apart. On kind, 32 new sets took up to 14 s. ackPoll is
+// the time between two reads.
 const (
 	ackWait = 2 * time.Minute
 	ackPoll = time.Second
