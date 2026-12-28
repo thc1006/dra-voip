@@ -162,6 +162,24 @@ func TestHostOf(t *testing.T) {
 	}
 }
 
+func TestWithWorkerC(t *testing.T) {
+	g := G0b()
+	l := g.WithWorkerC()
+	if got, want := l.Names(), []string{"cp", "worker-c", "worker-b", "ua-1", "ua-2"}; !slices.Equal(got, want) {
+		t.Errorf("VMs %q, want %q", got, want)
+	}
+	v, err := l.HostOf("relay-1")
+	if got := fmt.Sprint(v.Name, " ", v.Node, " ", v.Mgmt, " ", v.Media, " ", v.Probed); err != nil || got != "worker-c worker-a 10.78.0.13 [10.77.0.13 10.77.0.11] true" {
+		t.Errorf("relay-1 on %s, %v; want worker-c as Node worker-a", got, err)
+	}
+	if n, err := l.NodeVM("worker-c"); err == nil {
+		t.Errorf("NodeVM(worker-c) = %s, want an error", n.Name)
+	}
+	if got := g.Names(); !slices.Contains(got, "worker-a") {
+		t.Errorf("G0b's VMs are %q after WithWorkerC", got)
+	}
+}
+
 func TestG0bMatchesLab(t *testing.T) {
 	g, l := topology.G0b(), G0b()
 	hosts := []topology.Host{g.Kamailio}

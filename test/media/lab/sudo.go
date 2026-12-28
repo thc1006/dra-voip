@@ -91,7 +91,7 @@ func labFile(p string) string {
 	case len(rel) != 1:
 		return ""
 	}
-	for _, vm := range vmNames() {
+	for _, vm := range VMNames() {
 		switch name := rel[0]; {
 		case name == vm+".qcow2":
 			return "disk"
@@ -107,7 +107,7 @@ func labFile(p string) string {
 // appArmorFiles reports whether p is the list of files that libvirt keeps
 // beside a lab VM's AppArmor profile.
 func appArmorFiles(p string) bool {
-	return slices.ContainsFunc(vmNames(), func(vm string) bool {
+	return slices.ContainsFunc(VMNames(), func(vm string) bool {
 		u, err := VMUUID(vm)
 		return err == nil && p == "/etc/apparmor.d/libvirt/libvirt-"+u+".files"
 	})
@@ -122,7 +122,7 @@ func labDir(p string) bool {
 // bridges, the two taps of each VM and the injection point's tap.
 func captureIfaces() []string {
 	ifs := []string{MediaBridge, MgmtBridge, InjectorTap}
-	for _, vm := range vmNames() {
+	for _, vm := range VMNames() {
 		ifs = append(ifs, MgmtTap(vm), MediaTap(vm))
 	}
 	return ifs
@@ -255,7 +255,7 @@ func Tool(name string) (string, error) {
 // labTaps are the taps the lab table may name: lm-<vm> of each VM.
 func labTaps() []string {
 	var taps []string
-	for _, vm := range vmNames() {
+	for _, vm := range VMNames() {
 		taps = append(taps, MediaTap(vm))
 	}
 	return taps
