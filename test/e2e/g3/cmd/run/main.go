@@ -74,6 +74,7 @@ var cases = []g3.Case{
 			{Name: "fast-rejoin", Env: []string{"D13_VARIANT=fast-rejoin"}},
 			{Name: "old-back", Env: []string{"D13_VARIANT=old-back"}},
 		}}},
+	{ID: "D13-CALL", LabDriver: "test/e2e/g3/d13call.sh", G2: true, BlocksOn: "worker-a", Variants: []g3.Variant{{Name: "first-call"}}},
 	{ID: "D14", Driver: "test/e2e/g3/d14.sh", LabDriver: "test/e2e/g3/d14lab.sh", Variants: []g3.Variant{{Name: "before-grant"}},
 		Lab: &g3.Case{G2: true, HoldsRelay: true, Faults: true, Variants: []g3.Variant{
 			{Name: "disk", Env: []string{"D14_VARIANT=disk"}},
