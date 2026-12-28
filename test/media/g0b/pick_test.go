@@ -18,9 +18,11 @@ package g0b
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -45,6 +47,8 @@ import (
 // The recorded call went through relay-1 and the caller's set is relay-2's.
 // When the bridge capture lacks relay-1's NG replies, the call's SDPs are
 // void, not judged on relay-2, unless a step of the call had read the choice.
+// The step of a run with two calls reads both: the second goes through
+// relay-2, and ua-c's set is relay-1's.
 func TestAnalyzeG2LostReply(t *testing.T) {
 	relays := topology.G0b().Relays
 	for _, tc := range []struct {
@@ -56,9 +60,13 @@ func TestAnalyzeG2LostReply(t *testing.T) {
 		{baseline.Item{CaseID: "M01"}, relays[:1], []judge.Result{judge.Void}},
 		{baseline.Item{CaseID: "M20", Variant: "port-block"}, relays[:1], []judge.Result{judge.Holds}},
 		{baseline.Item{CaseID: "T5", Variant: "stop-relay"}, relays[:1], []judge.Result{judge.Holds}},
+		{baseline.Item{CaseID: "M20", Variant: "stop-relay"}, relays[1:2], []judge.Result{judge.Holds, judge.Holds}},
 	} {
 		name := fmt.Sprintf("%s %s, replies of %d relays lost", tc.it.CaseID, tc.it.Variant, len(tc.late))
 		d, rc := recordedG2(t, tc.it)
+		if tc.it.CaseID == "M20" && tc.it.Variant == "stop-relay" {
+			addSecondCall(t, rc.Dir, relays[1].IP.String())
+		}
 		bridge := filepath.Join(rc.Dir, "capture/bridge.pcap")
 		switch tc.it.Variant {
 		case "port-block":
@@ -66,7 +74,7 @@ func TestAnalyzeG2LostReply(t *testing.T) {
 				t.Fatal(err)
 			}
 		case "stop-relay":
-			// It knows the first call's relay, then finds no Pod.
+			// It reads each call's relay, then finds no Pod.
 			if _, err := watchPick(t.Context(), d, rc, m01, time.Second); err == nil || !strings.Contains(err.Error(), "no Pod of relay relay-1") {
 				t.Fatalf("watchPick() without a Pod = %v, want that relay-1 has none", err)
 			}
@@ -162,6 +170,37 @@ func writeRun(t *testing.T, dir string, r runjson.Run) {
 		t.Fatal(err)
 	}
 	writeFile(t, filepath.Join(dir, "run.json"), out.String())
+}
+
+// addSecondCall adds to the recorded run in dir the same call again, from
+// ua-c to ua-d through the relay at IP relay, on relay ports 100 higher.
+func addSecondCall(t *testing.T, dir, relay string) {
+	t.Helper()
+	second := strings.NewReplacer("ua-a", "ua-c", "ua-b", "ua-d", "10.77.0.21", "10.77.0.23", "10.77.0.22", "10.77.0.24", "10.77.0.11", relay,
+		"\x0a\x4d\x00\x15", "\x0a\x4d\x00\x17", "\x0a\x4d\x00\x16", "\x0a\x4d\x00\x18", "\x0a\x4d\x00\x0b", string(netip.MustParseAddr(relay).AsSlice()),
+		"LUHlm1gOWpCN4Vz8NeM4LqwBasonmXYQ", "MUHlm1gOWpCN4Vz8NeM4LqwBasonmXYQ",
+		"20046", "20146", "20047", "20147", "20096", "20196", "20097", "20197")
+	copied := func(data []byte) []byte {
+		out := []byte(second.Replace(string(data)))
+		for _, port := range [][]byte{out[34:36], out[36:38]} { // of UDP
+			if p := binary.BigEndian.Uint16(port); p >= 20000 && p <= 20155 {
+				binary.BigEndian.PutUint16(port, p+100)
+			}
+		}
+		return out
+	}
+	editPCAPs(t, dir, func(_ *time.Time, data []byte) [][]byte { return [][]byte{data, copied(data)} })
+	r := readRun(t, dir)
+	r.Resolved.CallIDs, r.Events.Calls = append(r.Resolved.CallIDs, second.Replace(r.Resolved.CallIDs[0])), 2
+	for _, u := range slices.Clone(r.UAs) {
+		u.Name = runjson.Name(second.Replace(string(u.Name)))
+		r.UAs = append(r.UAs, u)
+	}
+	for _, d := range slices.Clone(r.Directions) {
+		d.CallID, d.From, d.To = second.Replace(d.CallID), runjson.Name(second.Replace(string(d.From))), runjson.Name(second.Replace(string(d.To)))
+		r.Directions = append(r.Directions, d)
+	}
+	writeRun(t, dir, r)
 }
 
 // dropNGReplies takes the NG replies of relay out of the pcap at path.
