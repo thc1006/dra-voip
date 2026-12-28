@@ -223,15 +223,15 @@ func place(h heard, p oracle.Params) (playfile.Spec, []align.MarkerHit, []align.
 }
 
 // negativeAudio judges the negative window of direction d after the
-// injection at inj, whose packets take up to dDir: from E_max plus the
-// playout tail, measured from the last packet placed before E_max or
-// else derived, to half a second before bye, ns on the main time line.
-// It needs K participating cells, and at most Q of them may hold the
-// peer's tone, peer. Without the recording or the BYE, or with a window
-// past the recording's end, nothing is measured and it is void, and so it
-// is when the recording's anchors show it may have stalled around the
-// injection, of kind.
-func negativeAudio(d judge.Direction, h heard, p oracle.Params, b oracle.Batch, inj judge.Interval, kind runjson.InjectionKind, dDir time.Duration, bye time.Time, peer int) []judge.Judgment {
+// injection at inj, whose packets take up to b's d_dir through relay: from
+// E_max plus the playout tail, measured from the last packet placed before
+// E_max or else derived, to half a second before bye, ns on the main time
+// line. It needs K participating cells, and at most Q of them may hold the
+// peer's tone, peer. Without the recording, the BYE or the d_dir, or with a
+// window past the recording's end, nothing is measured and it is void, and
+// so it is when the recording's anchors show it may have stalled around the
+// injection, of kind. A stall is the reason even without the d_dir.
+func negativeAudio(d judge.Direction, h heard, p oracle.Params, b oracle.Batch, inj judge.Interval, kind runjson.InjectionKind, relay string, bye time.Time, peer int) []judge.Judgment {
 	evidence := h.evidence(d)
 	void := func(reasons ...string) []judge.Judgment {
 		return []judge.Judgment{{Direction: d, Kind: judge.NegativeAudio, Result: judge.Void, Evidence: evidence, Reasons: reasons}}
@@ -249,6 +249,10 @@ func negativeAudio(d judge.Direction, h heard, p oracle.Params, b oracle.Batch, 
 	stall := anchors.Paused(h.r, h.reads, inj.From.UnixNano(), inj.To.Add(ms(tailMs(b))).UnixNano(), h.clk.EpsilonRel, int64(ms(gap.ThresholdMs)))
 	if stall.Paused {
 		return void(judge.ToleranceAnchorGap.Reason(stall.Why))
+	}
+	dDir, err := dDirOf(b, d, relay)
+	if err != nil {
+		return void(judge.ObservationInput.Reason(err.Error()))
 	}
 	n, eMax := int64(len(h.wav)), inj.To.UnixNano()
 	play, hits, placed, err := place(h, p)
