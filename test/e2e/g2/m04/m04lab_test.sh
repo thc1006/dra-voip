@@ -120,12 +120,12 @@ printf '#!/bin/sh\ncase "$*" in *watch* | counts) ;; *) exit ;; esac\necho $$ >>
 printf '#!/bin/sh\necho $$ >"%s/g0run.pid"\ntrap "sleep 1; touch %s/g0run.stopped; exit 0" TERM\nfor _ in $(seq 600); do sleep 0.1; done\n' "$T" "$T" >"$T/stage/bin/g0run"
 chmod +x "$T/bin/kubectl" "$T/stage/bin/g0run"
 echo c0ffee >"$T/stage/commit"
-echo '{"items": [{"metadata": {"name": "r1"}, "spec": {"claimUID": "uid-relay-1", "block": "b1", "blocks": [{"name": "b1", "kamailioSetID": 1}]}},
-  {"metadata": {"name": "r2"}, "spec": {"claimUID": "uid-relay-2", "block": "b3", "blocks": [{"name": "b3", "kamailioSetID": 3}]}},
-  {"metadata": {"name": "r3"}, "spec": {"claimUID": "uid-relay-3", "block": "b2", "blocks": []}}]}' >"$T/k.json"
+echo '{"items": [{"metadata": {"name": "r1", "namespace": "voip-ns1"}, "spec": {"claimUID": "uid-relay-1", "block": "b1", "blocks": [{"name": "b1", "kamailioSetID": 1}]}},
+  {"metadata": {"name": "r2", "namespace": "voip-ns2"}, "spec": {"claimUID": "uid-relay-2", "block": "b3", "blocks": [{"name": "b3", "kamailioSetID": 3}]}},
+  {"metadata": {"name": "r3", "namespace": "voip-ns2"}, "spec": {"claimUID": "uid-relay-3", "block": "b2", "blocks": []}}]}' >"$T/k.json"
 cat >>"$T/stage/lib.sh" <<SH
 # The fakes of m04lab_test.sh: a lab that installs nothing.
-k() { case \$* in *"cat /cfg/g2.cfg") echo read >>"$T/seq"; [[ ! -e $T/no-cfg || ! -e \$out/record/g2 ]] && echo debug=2 ;; *"kamcmd cfg.get"*) echo "\${*: -1} 2" ;; *logs*dra-voip-node-1*) echo cut; [[ ! -e $T/no-log ]] ;; *"get pods -n voip-ns1"*) if [[ -e $T/no-pods ]]; then rm "$T/no-pods"; return 1; fi; cat "$T/k.json" ;; *"get nodes -o json") echo read >>"$T/evidence"; cat "$T/k.json" ;; *jsonpath*) [[ -e $T/g0run.stopped ]] && echo stopped >"$T/at-evidence" || echo running >"$T/at-evidence"; echo dra-voip-node-1 worker-a ;; *"endpointownership r1 "*) jq '.items[0]' "$T/k.json" ;; *) cat "$T/k.json" ;; esac; }
+k() { case \$* in *"cat /cfg/g2.cfg") echo read >>"$T/seq"; [[ ! -e $T/no-cfg || ! -e \$out/record/g2 ]] && echo debug=2 ;; *"kamcmd cfg.get"*) echo "\${*: -1} 2" ;; *logs*dra-voip-node-1*) echo cut; [[ ! -e $T/no-log ]] ;; *"get relays -n voip-ns1"* | *"get pods -n voip-ns1"*) jq '.items |= map(select(.metadata.namespace == "voip-ns1"))' "$T/k.json" ;; *"get pods -A -o json"*) if [[ -e $T/no-pods ]]; then rm "$T/no-pods"; return 1; fi; cat "$T/k.json" ;; *"get nodes -o json") echo read >>"$T/evidence"; cat "$T/k.json" ;; *jsonpath*) [[ -e $T/g0run.stopped ]] && echo stopped >"$T/at-evidence" || echo running >"$T/at-evidence"; echo dra-voip-node-1 worker-a ;; *"endpointownership r1 "*) jq '.items[0]' "$T/k.json" ;; *) cat "$T/k.json" ;; esac; }
 on() { case \$2 in *"nft list counter"*) kubectl counts ;; *endpoint.json*) [[ ! -e /proc/\$BASHPID/fd/9 ]] || echo sample >>"$T/locked" ;; *journal/uid-relay-3/*) echo cut; return 1 ;; *journal/*) echo "\$2" ;; esac; }
 g2_images() { NODE=n; }
 g2_manifests() { :; }
@@ -261,7 +261,10 @@ w=$T/worker-b
 grep -q -- '^lab m01 .* -duration 200s$' "$w/call-a.log" || fail "worker-b: call A: $(cat "$w/call-a.log")"
 [[ $(jq -r .spec.claimUID "$w/before/relayepoch-2.json") == uid-relay-2 && -s $w/before/claim-2.json ]] || fail "worker-b: $(ls "$w/before")"
 grep -q -- '-record r2 ' "$w/add-block.txt" || fail "worker-b: add-block: $(cat "$w/add-block.txt")"
-[[ -e $w/nft-worker-b-added.batch && ! -e $w/nft-worker-a-added.batch && -s $w/pods-voip-ns2.json ]] || fail "worker-b: $(ls "$w")"
+[[ -e $w/nft-worker-b-added.batch && ! -e $w/nft-worker-a-added.batch ]] || fail "worker-b: $(ls "$w")"
+for f in relays pods; do
+  [[ $(jq '[.items[] | select(.metadata.namespace == "voip-ns2")] | length' "$w/$f.json") == 2 ]] || fail "worker-b: $f.json lacks voip-ns2: $(cat "$w/$f.json")"
+done
 [[ $(cat "$w"/ng-relay-{1,2,3}.journal) == "10.78.0.11 sudo cat /var/lib/dra-voip/journal/uid-relay-1/ng.journal
 10.78.0.12 sudo cat /var/lib/dra-voip/journal/uid-relay-2/ng.journal
 10.78.0.12 sudo cat /var/lib/dra-voip/journal/uid-relay-3/ng.journal" ]] || fail "worker-b: the journals: $(cat "$w"/ng-relay-*.journal)"

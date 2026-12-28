@@ -241,9 +241,9 @@ evidence() {
   k get pods -A -o wide >"$out/summary/pods.txt"
   k get pods -n kamailio -l app.kubernetes.io/name=kamailio -o json | jq '.items[0]' >"$out/kamailio-pod-at-call.json"
   k get nodes -o json >"$out/nodes.json"
-  k get relays -n voip-ns1 -o json >"$out/relays.json"
-  k get pods -n voip-ns1 -o json >"$out/pods.json"
-  [[ -z $workerb ]] || k get pods -n "$tn" -o json >"$out/pods-$tn.json"
+  # relay-2 and relay-3 of the worker-b variant are in voip-ns2.
+  k get relays -A -o json >"$out/relays.json"
+  k get pods -A -o json >"$out/pods.json"
   g2_config "$out/record/g2" || log "g2.cfg was not read back at the end"
   "$stage/bin/path" cfg-reads "$out" || log "record/g2/cfg-reads.json lacks a setting of g2.cfg"
   previous_logs || log "the logs before a restart were not saved"
