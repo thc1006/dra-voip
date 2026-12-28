@@ -331,6 +331,90 @@ func TestDrainAfterConfirmStartIsSent(t *testing.T) {
 	}
 }
 
+// The relay is ready once the node pushed Registered for its own epoch,
+// also when that came before ReadyToRegister's OK, and stays ready while it
+// drains.
+func TestReadyOnceRegistered(t *testing.T) {
+	other := authority.Push{V: 2, Push: authority.PushRegistered, Epoch: strings.Repeat("f", 32)}
+	registered := authority.Push{V: 2, Push: authority.PushRegistered, Epoch: epoch}
+	for name, early := range map[string]bool{"after the OK": false, "before the OK": true} {
+		t.Run(name, func(t *testing.T) {
+			c, _, conn, r := authorized(t)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			_, done := serve(t, ctx, c, demoEndpoint(t), io.Discard)
+			if err := conn.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			answer(t, conn, r, authority.OK)
+			first := authority.Unavailable
+			if !early {
+				first = authority.OK
+			}
+			if line := answer(t, conn, r, first, other); line != readyLine {
+				t.Fatalf("request %q, want ReadyToRegister", line)
+			}
+			// Time enough to take the other epoch's push.
+			time.Sleep(100 * time.Millisecond)
+			if Probe(readyName(t)) == nil {
+				t.Error("ready before Registered of its epoch")
+			}
+			if _, err := conn.Write(authority.EncodePush(registered)); err != nil {
+				t.Fatal(err)
+			}
+			if early {
+				answer(t, conn, r, authority.OK)
+			}
+			awaitReady(t)
+			if _, err := conn.Write(authority.EncodePush(drainRequest(30000))); err != nil {
+				t.Fatal(err)
+			}
+			if line := answer(t, conn, r, authority.OK); line != drainingLine || Probe(readyName(t)) != nil {
+				t.Errorf("request %q, ready %v; want ReportDraining and ready", line, Probe(readyName(t)))
+			}
+			cancel()
+			if err := <-done; err != nil {
+				t.Errorf("Serve: %v", err)
+			}
+		})
+	}
+}
+
+// awaitReady waits until the relay that t runs is ready.
+func awaitReady(t *testing.T) {
+	t.Helper()
+	for end := time.Now().Add(10 * time.Second); Probe(readyName(t)) != nil; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("not ready within 10 s")
+		}
+	}
+}
+
+// Without a registration the relay is ready after registerWait.
+func TestReadyWithoutRegistration(t *testing.T) {
+	old := registerWait
+	t.Cleanup(func() { registerWait = old })
+	registerWait = 2 * time.Second
+	c, _, conn, r := authorized(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var log strings.Builder
+	_, done := serve(t, ctx, c, demoEndpoint(t), &log)
+	if err := conn.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	answer(t, conn, r, authority.OK)
+	answer(t, conn, r, authority.OK)
+	if Probe(readyName(t)) == nil {
+		t.Error("ready at once")
+	}
+	awaitReady(t)
+	cancel()
+	if err := <-done; err != nil || !strings.Contains(log.String(), "ready without a registration") {
+		t.Errorf("Serve: %v, log %q; want a line of the missing registration", err, log.String())
+	}
+}
+
 // Only a DrainRequest for the relay's own epoch drains it; the node also
 // pushes Registered, which comes right after ReadyToRegister.
 func TestDrainRequestOfOtherEpoch(t *testing.T) {
@@ -1177,7 +1261,10 @@ func TestRegisterRetriesWithoutBudget(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Minute)
 		defer cancel()
 		var log bytes.Buffer
-		stop := func() bool { return drainPushed(c, epoch) }
+		stop := func() bool {
+			drain, _ := pushed(c, epoch)
+			return drain
+		}
 		if _, err := untilOK(ctx, c, authority.Request{Op: authority.OpReadyToRegister, Epoch: epoch}, stop, slog.New(slog.NewTextHandler(&log, nil))); !errors.Is(err, context.DeadlineExceeded) {
 			t.Errorf("untilOK: %v", err)
 		}
@@ -1193,7 +1280,10 @@ func TestRegisterStopsOnDrain(t *testing.T) {
 		n := &busyNode{drainAt: 3}
 		c := NewClient(n.dial, 2)
 		defer func() { _ = c.Close() }()
-		stop := func() bool { return drainPushed(c, epoch) }
+		stop := func() bool {
+			drain, _ := pushed(c, epoch)
+			return drain
+		}
 		if stopped, err := untilOK(t.Context(), c, authority.Request{Op: authority.OpReadyToRegister, Epoch: epoch}, stop, slog.New(slog.NewTextHandler(io.Discard, nil))); !stopped || err != nil || n.requests != 3 {
 			t.Errorf("untilOK: %v, %v after %d requests", stopped, err, n.requests)
 		}
