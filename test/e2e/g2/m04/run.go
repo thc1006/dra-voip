@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -38,14 +39,22 @@ import (
 )
 
 // AddPlan returns the plan that gives record name of eos one block more,
-// g1.NextBlock's.
-func AddPlan(eos []v1alpha1.EndpointOwnership, name string) (plan.Output, error) {
+// g1.NextBlock's. With public, the block has that address and media ports
+// from its port on.
+func AddPlan(eos []v1alpha1.EndpointOwnership, name string, public netip.AddrPort) (plan.Output, error) {
 	i := slices.IndexFunc(eos, func(eo v1alpha1.EndpointOwnership) bool { return eo.Name == name })
 	if i < 0 || len(eos[i].Spec.Owners) == 0 {
 		return plan.Output{}, fmt.Errorf("no owned EndpointOwnership %s", name)
 	}
 	eo := eos[i]
-	next, err := g1.NextBlock(eo, eos)
+	last := eo
+	if n := len(eo.Spec.Blocks); public.IsValid() && n > 0 {
+		// The next block's ports follow the last one's.
+		last.Spec.Blocks = slices.Clone(eo.Spec.Blocks)
+		b, first := &last.Spec.Blocks[n-1], int64(public.Port())
+		b.AdvertisedIP, b.MediaFirst, b.MediaLast = public.Addr().String(), first-(b.MediaLast-b.MediaFirst+1), first-1
+	}
+	next, err := g1.NextBlock(last, eos)
 	return plan.Output{APIVersion: "plan.dra.voip/v1alpha1", Kind: "Plan", Records: []plan.OutputRecord{{Name: eo.Name,
 		NodeName: eo.Spec.Owners[len(eo.Spec.Owners)-1].NodeName, Realm: eo.Spec.Realm, LocalIP: eo.Spec.LocalIP,
 		IPFamily: eo.Spec.IPFamily, Blocks: append(slices.Clone(eo.Spec.Blocks), next)}}}, err

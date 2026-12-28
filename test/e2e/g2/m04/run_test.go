@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -43,7 +44,7 @@ func TestAddPlan(t *testing.T) {
 	if err := g2.ReadJSON("testdata/pass/before", "endpointownerships.json", &eos); err != nil {
 		t.Fatal(err)
 	}
-	p, err := AddPlan(eos.Items, "demo.10.89.0.3")
+	p, err := AddPlan(eos.Items, "demo.10.89.0.3", netip.AddrPort{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +52,7 @@ func TestAddPlan(t *testing.T) {
 		r[0].Blocks[1].MediaFirst != 1356 || r[0].Blocks[1].KamailioSetID != 5004 {
 		t.Errorf("AddPlan() = %+v; want record demo.10.89.0.3 of w1 with b1 and a block from port 1356 in set 5004", p)
 	}
-	if _, err := AddPlan(eos.Items, "demo.10.89.0.4"); err == nil || !strings.Contains(err.Error(), "no owned EndpointOwnership demo.10.89.0.4") {
+	if _, err := AddPlan(eos.Items, "demo.10.89.0.4", netip.AddrPort{}); err == nil || !strings.Contains(err.Error(), "no owned EndpointOwnership demo.10.89.0.4") {
 		t.Errorf("AddPlan of a record without owners: %v", err)
 	}
 }
@@ -66,7 +67,7 @@ func TestAddPlanSkipsHeldPorts(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		p, err := AddPlan([]v1alpha1.EndpointOwnership{*eos[0]}, eos[0].Name)
+		p, err := AddPlan([]v1alpha1.EndpointOwnership{*eos[0]}, eos[0].Name, netip.AddrPort{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -78,6 +79,29 @@ func TestAddPlanSkipsHeldPorts(t *testing.T) {
 			}
 			last = b.MediaLast
 		}
+	}
+}
+
+// A block on a public address has the name of that address and the same
+// number of ports, and the record's own blocks stay.
+func TestAddPlanPublic(t *testing.T) {
+	var eos v1alpha1.EndpointOwnershipList
+	if err := g2.ReadJSON("testdata/pass/before", "endpointownerships.json", &eos); err != nil {
+		t.Fatal(err)
+	}
+	own, err := AddPlan(eos.Items, "demo.10.89.0.3", netip.AddrPort{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := AddPlan(eos.Items, "demo.10.89.0.3", netip.MustParseAddrPort("10.89.0.9:30000"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, next := own.Records[0].Blocks, p.Records[0].Blocks
+	want := old[1]
+	want.AdvertisedIP, want.MediaFirst, want.MediaLast, want.Name = "10.89.0.9", 30000, 30000+old[1].MediaLast-old[1].MediaFirst, next[1].Name
+	if len(next) != 2 || next[0] != old[0] || next[1] != want || next[1].Name == old[1].Name {
+		t.Errorf("AddPlan() has the blocks %+v; want %+v and %+v with a name of its own", next, old[0], want)
 	}
 }
 
