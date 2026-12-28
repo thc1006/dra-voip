@@ -191,7 +191,7 @@ func setupOf(it *Item, t topology.Topology, c g0a.Call) (setup, error) {
 // differ from M01 in their setup alone.
 func itemSetup(it *Item, t topology.Topology, c g0a.Call) (setup, error) {
 	switch {
-	case it == nil, it.CaseID == "M01":
+	case it == nil, it.CaseID == "M01", it.CaseID == "M04":
 		return setup{}, nil
 	case it.CaseID == "T1":
 		// The callee's media is held back from before the call until delay
