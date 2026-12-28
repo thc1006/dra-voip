@@ -651,6 +651,9 @@ names.
    of cooling. A block quarantined here has its reason in the quarantines list; retire it as
    [Retiring a block](#retiring-a-block) says. *Followed on kind.*
 
+   A block whose relay was ready to register but was not registered stays Cooling while its
+   RelayEpoch does not exist: retire it too. *Not yet run from this guide.*
+
    When Kamailio's Pod runs on the node, step 4 starts Kamailio again. Then wait until each
    block is Available or Retired, and before step 4 do step 1 of
    [Replacing blocks after a restart of Kamailio](#replacing-blocks-after-a-restart-of-kamailio)
@@ -863,7 +866,9 @@ and then nothing in this release shows it.
 
 1. Before a planned restart, end the relays whose blocks you want to keep, as steps 1 to 3
    of [Maintenance of a node with relays](#maintenance-of-a-node-with-relays) say. But wait
-   until each block of the node is Available or Retired: Cooling is not enough here. While
+   until each block of the node is Available or Retired: Cooling is not enough here. A
+   block that stays Cooling because its RelayEpoch does not exist becomes neither until
+   you [retire it](#retiring-a-block). While
    the executor's local record is lost, it gives no evidence, and the block of a registered
    relay that ends then goes to Quarantined too. To keep blocks in that case, first end the
    closed state with the recovery request of
