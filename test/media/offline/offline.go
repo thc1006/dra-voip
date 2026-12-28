@@ -57,6 +57,9 @@ type Input struct {
 	NAT *nat.NAT
 	// Fork, if set, is the UA whose branch of the call only rang.
 	Fork string
+	// SRTP is whether the media are SRTP, read with the SDES keys that the
+	// first point saw.
+	SRTP bool
 }
 
 // Point is a capture point: its ID, as run.json's captures name it, and

@@ -39,6 +39,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/rtp"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/sipmsg"
+	"github.com/thc1006/dra-voip/test/media/srtp"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
@@ -143,10 +144,12 @@ func Analyze(in Input) (Result, error) {
 			to, _ := in.Topology.UA(d.To)
 			var err error
 			h.play, h.own, err = playFiles(in.Topology, in.Item, d.From, d.To, c, r.Seed.Value, g0a.OracleTone(in.Oracle))
-			// A run with an injection has no PASS over the whole call, and
-			// a negative one only in a direction beside one without RTP.
+			// A run with an injection has no PASS over the whole call,
+			// unless a UA or the relay is to refuse what it sends, and a
+			// negative one only in a direction beside one without RTP.
 			beside := len(never) > 0 && !slices.Contains(never, d)
-			if err == nil && len(r.Injections) == 0 && (in.Item.Declared == "pass" || in.Item.Declared == "fail" || beside) {
+			whole := !slices.ContainsFunc(r.Injections, func(i runjson.Injection) bool { return !in.SRTP || i.Kind != "forged-rtp" })
+			if err == nil && whole && (in.Item.Declared == "pass" || in.Item.Declared == "fail" || beside) {
 				am, ajs, x := audio(d, h, in.Oracle, bd, spans[d.CallID], open[d.CallID], to.Tone, from.Tone, in.Item.Declared != "fail")
 				m.Frames, m.Coverage, m.Mix = am.Frames, am.Coverage, am.Mix
 				mix = cmp.Or(mix, x)
@@ -320,6 +323,17 @@ func points(in Input) ([]seen, sights, error) {
 			return nil, sights{}, fmt.Errorf("capture %s: %w", p.ID, err)
 		}
 		pts = append(pts, seen{p, udps, st})
+	}
+	if in.SRTP && len(pts) > 0 {
+		keys, err := srtp.SDESKeys(pts[0].udps)
+		for i := range pts {
+			if err == nil {
+				pts[i].udps, _, err = srtp.Open(pts[i].udps, keys)
+			}
+		}
+		if err != nil {
+			return nil, sights{}, err
+		}
 	}
 	if in.NAT != nil {
 		i := slices.IndexFunc(pts, func(p seen) bool { return p.ID == NATPoints[1].ID })
