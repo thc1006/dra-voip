@@ -41,7 +41,8 @@
 # run; for X01 Kamailio forks the call to ua-b also to ua-d, for N01 and
 # N02 ua-a is behind a NAT on ua-1 and Kamailio adds its alias, and for
 # M15-P2 Kamailio relays UPDATEs without SDP. OUT gets what
-# path judge reads, the other relay's journal as ng-RELAY.journal,
+# path judge reads, with each setting of g2.cfg read back before and after
+# the call in record/g2/cfg-reads.json, the other relay's journal as ng-RELAY.journal,
 # Kamailio's Pod after the call, verdict.txt and run.json, whose purpose
 # is G0RUN_VARIANT's, or check, and which for M20 has the relay of each try
 # of ua-a's call. Once it holds the lock the lab is marked to revert, as it
@@ -191,6 +192,7 @@ refresh=()
 # shellcheck disable=SC2153 # images.env sets NODE
 g2_chart "$NODE" "${fork[@]}" "${nat[@]}" "${refresh[@]}"
 g2_kamailio
+g2_config "$out/record/g2-start"
 if ((${#fork[@]})); then
   kam=(k exec -n kamailio deploy/kamailio -c kamailio -- kamcmd)
   if ! "${kam[@]}" htable.sets fork s:sip:ua-b@10.77.0.22 s:sip:ua-d@10.77.0.24 >"$out/fork-set.txt" 2>&1 ||
@@ -297,6 +299,9 @@ for r in "relay-1 $a" "relay-2 $b"; do
   read -r o ip <<<"$r"
   [[ $o == "$p" ]] || journal "$ip" "${uids[$o]}" "ng-$o.journal"
 done
+
+g2_config "$out/record/g2" || log "g2.cfg was not read back at the end"
+"$stage/bin/path" cfg-reads "$out" || log "record/g2/cfg-reads.json lacks a setting of g2.cfg"
 
 log "the verdict"
 # As g2_record: 10 s of clock probes to each VM.

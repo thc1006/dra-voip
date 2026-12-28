@@ -25,6 +25,9 @@ limitations under the License.
 // UAs refresh the session (M15-P2), with -callee of the path case whose
 // call UA answered in ua-b's place, with -drain of the active-drain case,
 // or with -transfer of the transfer case, and exits 1 unless it passes.
+// A lab run, one with a run.json, that would pass is INVALID when its
+// record/g2/cfg-reads.json, which cfg-reads writes, lacks a setting of
+// g2.cfg.
 // judge -control judges each case of a run of control.sh, and probe
 // sends Kamailio INVITEs until one gets through and prints each answer.
 // lab-ualist and lab-call do the same in the lab, where SSH is the build's
@@ -43,6 +46,7 @@ limitations under the License.
 //	path call -network NAME -subnet CIDR -kamailio IP -out DIR [-uas N] [-call path|active|new] [-duration D]
 //	path lab-ualist [-load]
 //	path lab-call -ssh SSH -out DIR [-call path|active|new] [-duration D]
+//	path cfg-reads DIR
 //	path probe -addr IP:PORT -callee IP:PORT -kamailio IP:PORT [-limit 1m]
 //	path judge [-drain|-transfer|-control|-stopped|-blocked|-refreshed|-formal|-callee UA] DIR
 package main
@@ -53,6 +57,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/netip"
 	"os"
@@ -80,6 +85,7 @@ const usage = `usage: path ualist -subnet CIDR -kamailio IP [-uas N] [-extra LAS
        path call -network NAME -subnet CIDR -kamailio IP -out DIR [-uas N] [-call path|active|new] [-duration D]
        path lab-ualist [-load]
        path lab-call -ssh SSH -out DIR [-call path|active|new] [-duration D]
+       path cfg-reads DIR
        path probe -addr IP:PORT -callee IP:PORT -kamailio IP:PORT [-limit 1m]
        path judge [-drain|-transfer|-control|-stopped|-blocked|-refreshed|-formal|-callee UA] DIR`
 
@@ -113,8 +119,17 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		case len(args) == 3:
 			name, judge = "path-stopped", g2.Stopped
 		}
-		if err := judge(args[len(args)-1]); err != nil {
-			_, _ = fmt.Fprintf(stdout, "%s: FAIL\n%v\n", name, err)
+		dir := args[len(args)-1]
+		var unread error
+		if _, err := os.Stat(filepath.Join(dir, "run.json")); !errors.Is(err, fs.ErrNotExist) {
+			unread = g2.CheckCfgReads(dir)
+		}
+		if err := judge(dir); err != nil {
+			_, _ = fmt.Fprintf(stdout, "%s: FAIL\n%v\n", name, errors.Join(err, unread))
+			return 1
+		}
+		if unread != nil {
+			_, _ = fmt.Fprintf(stdout, "%s: INVALID\n%v\n", name, unread)
 			return 1
 		}
 		_, _ = fmt.Fprintf(stdout, "%s: PASS\n", name)
@@ -125,6 +140,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 	if len(args) > 0 && args[0] == "probe" {
 		return probe(ctx, args[1:], stdout, stderr)
+	}
+	if len(args) == 2 && args[0] == "cfg-reads" {
+		if err := g2.WriteCfgReads(args[1]); err != nil {
+			_, _ = fmt.Fprintf(stderr, "path: %v\n", err)
+			return 1
+		}
+		return 0
 	}
 	if len(args) == 1 && args[0] == "lab-ualist" || len(args) == 2 && args[0] == "lab-ualist" && args[1] == "-load" {
 		_, _ = io.WriteString(stdout, g2.UAList(topology.G0b()))
@@ -443,12 +465,18 @@ var environmentOf = g0b.Environment
 
 // writeDerived writes the runs that the call of r, a judged formal run of
 // M01 in call, also makes. They get r as INVALID when its environment did
-// not hold, as the failure that r's verdict names may be M01's alone.
+// not hold or g2.cfg was not read back, as the failure that r's verdict
+// names may be M01's alone.
 func writeDerived(dir, call string, r runjson.Run) error {
 	if len(r.NotStarted) == 0 {
 		why, err := environmentOf(call, r)
 		if err != nil {
 			return err
+		}
+		for _, j := range r.Judgments {
+			if j.ID == "path-cfg-reads" {
+				why = append(why, j.Reasons...)
+			}
 		}
 		if len(why) > 0 {
 			r.Verdict = &runjson.Verdict{Value: "INVALID", Cause: "environment", Reasons: why}

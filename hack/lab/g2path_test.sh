@@ -154,6 +154,9 @@ kubectl)
   *"get node worker-"*) echo "uuid" ;;
   # FAKE_FORK=refused: Kamailio refuses the fork entry; lost: it takes it
   # but does not keep it.
+  # FAKE_NO_CFG: Kamailio's Pod does not answer after the drain.
+  *"cat /cfg/g2.cfg"*) [[ -z ${FAKE_NO_CFG:-} || ! -e $T/drained ]] || exit 1; echo debug=2 ;;
+  *"kamcmd cfg.get"*) printf '%s\t2 \n' "${a##* }" ;;
   *"kamcmd htable.sets fork"*) echo "${a#*kamcmd }" >>"$T/fork.args"; [[ ${FAKE_FORK:-} != refused ]] || exit 1 ;;
   *"kamcmd htable.get fork"*) echo "${a#*kamcmd }" >>"$T/fork.args"; [[ ${FAKE_FORK:-} == lost ]] || echo '{ item: { value: sip:ua-d@10.77.0.24 } }' ;;
   *"create -f -"* | *"apply -f -"*)
@@ -208,7 +211,7 @@ SH
 sed -i "2a T=$T" "$T/bin/fake"
 chmod +x "$T/bin/fake"
 # shellcheck disable=SC2016 # the fakes' own expansions
-printf '#!/bin/sh\ncase $1 in lab-ualist) echo "1 10.77.0.21 32 5060" ;; lab-call) touch "%s/called"; exit ${FAKE_CALL_RC:-0} ;; judge) echo "$*" >"%s/judge.args"; echo "path: PASS" ;; esac\n' "$T" "$T" >"$T/stage/bin/path"
+printf '#!/bin/sh\ncase $1 in lab-ualist) echo "1 10.77.0.21 32 5060" ;; lab-call) touch "%s/called"; exit ${FAKE_CALL_RC:-0} ;; cfg-reads) echo "$*" >"%s/cfg-reads.args" ;; judge) echo "$*" >"%s/judge.args"; echo "path: PASS" ;; esac\n' "$T" "$T" "$T" >"$T/stage/bin/path"
 printf '#!/bin/sh\necho "kind: EndpointOwnership"\n' >"$T/stage/bin/manifests"
 # shellcheck source=hack/lab/fakeprobes.sh
 source "$root/hack/lab/fakeprobes.sh"
@@ -326,6 +329,17 @@ for get in 'get relayepochs -o json' 'get resourceclaims -A -o json'; do
   fi
 done
 [[ ! -e $H/dra-voip-remote/QUIET ]] || fail "a passing run left its QUIET"
+# g2.cfg's settings, read before the blocks and after the drain.
+at=$(grep -nE 'cat /cfg/g2.cfg|apply -f .*/manifests.yaml|auth whoami' "$T/seq.log" | sed -E 's/.*(cat|apply|auth) .*/\1/' | tr '\n' ' ')
+[[ $at == "cat apply auth cat " ]] || fail "g2.cfg read back: $at"
+[[ $(cat "$T/cfg-reads.args") == "cfg-reads $T/ok" ]] || fail "path $(cat "$T/cfg-reads.args")"
+
+# A read that fails at the end is for path judge to void.
+rm "$T/judge.args"
+DEMO_SEED=32 FAKE_NO_CFG=1 g2path "$T/stage" "$T/no-cfg"
+((rc == 0)) || fail "no g2.cfg at the end: exit $rc, $(tail -5 "$T/out")"
+grep -q 'g2.cfg was not read back at the end' "$T/no-cfg/steps.txt" || fail "no g2.cfg at the end: no step says so"
+[[ -s $T/judge.args && ! -e $T/no-cfg/record/g2/kamailio/cfg-get.txt ]] || fail "no g2.cfg at the end: not judged, or its settings kept"
 
 # A log cut before the relay's last line does not count as its end log.
 DEMO_SEED=21 FAKE_CUT_LOG=1 g2path "$T/stage" "$T/cut"
@@ -480,6 +494,12 @@ for w in "rewrite judge" "return-dropped judge -blocked"; do
   [[ $(cat "$T/judge.args") == "$want $T/n02-$v" ]] || fail "N02 $v: path $(cat "$T/judge.args")"
 done
 rm "$T/stage/bin/g0run"
+# Every case's run has the settings of both reads.
+for d in ok m01 variant stop block x01 n01 m15p2; do
+  for at in g2-start g2; do
+    [[ $(cat "$T/$d/record/$at/kamailio/cfg-get.txt") == "core.debug"$'\t2 ' ]] || fail "$d: no settings in $at"
+  done
+done
 for w in "m01 -state $T/state -out $T/m01/m01 -lock-fd 9 -g2 $T/m01 -g2-mark g2path-11" \
   "variant -case M01 -purpose formal -seed 12 -state $T/state -out $T/variant/m01 -lock-fd 9 -g2 $T/variant -g2-mark g2path-12"; do
   grep -qxF "lab $w" "$T/g0run.args" || fail "g0run lab $w: not in $(cat "$T/g0run.args")"
