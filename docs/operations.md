@@ -350,6 +350,50 @@ block was retired already when the first write took effect. While the API server
 dra-voip-node cannot read the record, logs `periodic round failed` each round and changes
 no block for the retirement; its relays keep running.
 
+## Moving media ports of a shared public address
+
+When an ingress forwards port ranges of one public address to relays on several nodes, an
+AddressPartition named `<realm>.<public address>` says which record has which range. With
+the chart's `node.addressPartitions=true`, dra-voip-node publishes an Available block only
+while a range gives its media ports to the node's record. To turn it on, run
+`make apply-crds` in the chart's source tree, as a Helm upgrade adds no CRD, and upgrade to
+this chart with the value off. Then run `add-block` as below for every record with the plan
+it has, which only writes its ranges, and upgrade again with the value on. If another record
+has a block on some of its ports, `add-block` fails until that block is retired clean, and
+then asks for `-revocation-ref`: do step 2 for those ports first. A block without a range
+gets a `BlockNotPublished` Event, is not published and takes no claim; a relay that has one
+keeps it. An AddressPartition holds at most 256 ranges, and retired ones stay in it.
+
+To move a range from record A to record B, in this order. *Not yet run from this guide.*
+
+1. Retire A's block on the range, as in [Retiring a block](#retiring-a-block), and wait
+   until `status.retiredBlocks` of A names it with `clean` true. Then release the range:
+
+   ```
+   dra-voip-plan release-range -record <A> -advertised-ip <public address> -first <first port>
+   ```
+
+2. This step is for an ingress that only rewrites the destination address (DNAT). Make its
+   rule of the range drop the packets, then delete the connections that still forward to A's
+   local address, as a new rule does not reach a connection the kernel tracks already:
+
+   ```
+   for p in $(seq <first port> <last port>); do
+     conntrack -D -p udp --orig-dst <public address> --reply-src <A's local address> --reply-port-src "$p"
+   done
+   ```
+
+   Run it again with `-L` instead of `-D`: it must list no connection. Keep the output and
+   the time.
+
+3. Add the block to B, naming where you kept them. It fails while the range is not released:
+
+   ```
+   dra-voip-plan add-block -plan <plan> -record <B> -witness-source <source> -address-partitions -revocation-ref <reference>
+   ```
+
+4. Once B's block is in its node's ResourceSlice, forward the range to B's local address.
+
 ## Declaring a SIP proxy in the UA list
 
 By default every address in `kamailio.uaList` is taken for a user agent, and a call that
