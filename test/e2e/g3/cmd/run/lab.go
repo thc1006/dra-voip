@@ -19,6 +19,7 @@ package main
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -350,7 +351,38 @@ func (l *labRun) readRecord(r *g1.VariantRun, dir string) error {
 	if l.onG2(string(r.Variant)) {
 		errs = append(errs, r.NoteG2(dir, pods, built))
 	}
-	errs = append(errs, noteCaptures(r, dir, l.captures[string(r.Variant)]))
+	errs = append(errs, noteCaptures(r, dir, l.captures[string(r.Variant)]), noteDrops(r, dir))
+	return errors.Join(errs...)
+}
+
+// noteDrops adds to r the drops and releases that g0run faults recorded
+// in dir, and lists their records and nftclock's readings.
+func noteDrops(r *g1.VariantRun, dir string) error {
+	const file = "injections/faults.json"
+	b, err := os.ReadFile(filepath.Join(dir, file))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	var ins []runjson.Injection
+	if err == nil {
+		err = json.Unmarshal(b, &ins)
+	}
+	if err == nil {
+		err = r.Save(dir, "faults", "harness-log", file, b)
+	}
+	if err != nil {
+		return fmt.Errorf("%s: %w", file, err)
+	}
+	r.Injections = append(r.Injections, ins...)
+	var errs []error
+	for _, in := range ins {
+		name := "injections/" + string(in.ID) + ".readings.txt"
+		b, err := os.ReadFile(filepath.Join(dir, name))
+		if err == nil {
+			err = r.Save(dir, in.Readings, "observer-readings", name, b)
+		}
+		errs = append(errs, err)
+	}
 	return errors.Join(errs...)
 }
 
