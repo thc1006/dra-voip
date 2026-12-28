@@ -735,6 +735,11 @@ func TestJudgeUpgradeUnreadBesideFail(t *testing.T) {
 	const relays, blocks, pods, aborted = "upgrade-relays-kept", "upgrade-blocks-kept", "upgrade-pods-running", "upgrade-aborted-kept"
 	remade := func(c *Cluster) { c.Relays[0].UID = "made-again" }
 	freed := func(c *Cluster) { c.Claims = c.Claims[1:] }
+	twice := func(c *Cluster) {
+		again := *c.Claims[0].DeepCopy()
+		again.Name = "again"
+		c.Claims = append(slices.Clone(c.Claims), again)
+	}
 	for _, tc := range []struct {
 		file, kind string
 		change     func(*Cluster)
@@ -745,6 +750,7 @@ func TestJudgeUpgradeUnreadBesideFail(t *testing.T) {
 		{"relayepochs-upgrade.json", blocks, freed},
 		{"schemas.txt", blocks, freed},
 		{"resourceclaims-before.json", blocks, func(c *Cluster) { c.Epochs = nil }},
+		{"resourceclaims-before.json", blocks, twice},
 		{"relays-before.json", pods, crash},
 		{"schemas.txt", pods, crash},
 		{"relayobjects-rollback.json", aborted, func(c *Cluster) { c.Objects[0].Status.PodUID = "9" }},
