@@ -94,6 +94,7 @@ func Analyze(in Input) (Result, error) {
 	if len(cs) > 0 {
 		c := cs[0]
 		never = neverCarried(in, c)
+		sight.noHost = slices.DeleteFunc(slices.Clone(sight.noHost), func(id string) bool { return !ranThrough(r, pts, id, byes) })
 		voidUnseen(r.CaptureHealth, a.Judgments, in.Topology, sight, c.CallID, spans, legs)
 		if l, ok := legs[c.CallID]; ok {
 			call := judge.Interval{From: connects[c.CallID], To: byes[c.CallID]}
@@ -316,7 +317,7 @@ func Unobserved(in Input, r runjson.Run) ([]judge.Judgment, error) {
 // host.
 func points(in Input) ([]seen, sights, error) {
 	var pts []seen
-	sight := sights{legs: map[string][]rtp.Leg{}, hosts: in.HostPoints}
+	sight := sights{legs: map[string][]rtp.Leg{}, hosts: in.HostPoints, noHost: in.NoHost}
 	for _, p := range in.Points {
 		udps, st, err := capture.ReadUDP(filepath.Join(in.Dir, p.Path))
 		if err != nil {
@@ -413,12 +414,14 @@ func uaHealth(r runjson.Run, s sights) []runjson.CaptureHealth {
 
 // sights are the RTP legs each capture point saw, by its ID, and the
 // point that sees each host's own traffic; first for a host not in hosts.
+// noHost are the points of VMs without a host of the topology.
 // lost has a reason for each flow through in.NAT that its inside lacks.
 type sights struct {
-	legs  map[string][]rtp.Leg
-	hosts map[string]string
-	first string
-	lost  []string
+	legs   map[string][]rtp.Leg
+	hosts  map[string]string
+	noHost []string
+	first  string
+	lost   []string
 }
 
 // point returns the ID of the capture point that sees host.

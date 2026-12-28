@@ -19,6 +19,7 @@ package offline
 import (
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/judge"
@@ -46,14 +47,41 @@ func voidUnseen(hs []runjson.CaptureHealth, js []judge.Judgment, t topology.Topo
 
 // idle reports whether id is a tap at relays of t that gets no RTP of the
 // call with legs l: the SDPs name relays at other taps, or a variant gives
-// each relay here the wrong address.
+// each relay here the wrong address. The tap of a VM without a host of t
+// (see ranThrough) is idle for a call by other relays only if it saw no RTP
+// at all.
 func (s sights) idle(t topology.Topology, id string, l judge.Legs) bool {
 	here := slices.DeleteFunc(slices.Clone(t.Relays), func(r topology.Relay) bool { return s.hosts[r.Name] != id })
 	other := func(e judge.Endpoint) bool {
-		return slices.ContainsFunc(t.Relays, func(r topology.Relay) bool { return s.hosts[r.Name] != id && r.InMedia(e.RTP) })
+		return slices.ContainsFunc(t.Relays, func(r topology.Relay) bool { return s.hosts[r.Name] != "" && s.hosts[r.Name] != id && r.InMedia(e.RTP) })
+	}
+	if slices.Contains(s.noHost, id) {
+		return len(s.legs[id]) == 0 && other(l.RelayForCaller) && other(l.RelayForCallee)
 	}
 	right := func(r topology.Relay) bool { return r.IP != g0a.WrongAdvertisedIP }
 	return len(here) > 0 && (!slices.ContainsFunc(here, right) || other(l.RelayForCaller) && other(l.RelayForCallee))
+}
+
+// ranThrough reports whether the capture id of r listened before the first
+// INVITE, was stopped at least a second after each of byes, exited 0 and left
+// a whole file. Unlike StopHealth.OK it needs no packet after the BYE.
+func ranThrough(r runjson.Run, pts []seen, id string, byes map[string]time.Time) bool {
+	c := slices.IndexFunc(r.Captures, func(c runjson.Capture) bool { return string(c.ID) == id })
+	h := slices.IndexFunc(r.CaptureHealth, func(h runjson.CaptureHealth) bool { return string(h.Capture) == id })
+	p := slices.IndexFunc(pts, func(p seen) bool { return p.ID == id })
+	if c < 0 || h < 0 || p < 0 {
+		return false
+	}
+	ready, stop := r.CaptureHealth[h].Ready, r.Captures[c].Stop
+	if ready.ListeningAt == nil || !ready.ListeningAt.Before(ready.CallStartAt) || stop.At == nil {
+		return false
+	}
+	for _, bye := range byes {
+		if bye.IsZero() || stop.At.Before(bye.Add(time.Second)) {
+			return false
+		}
+	}
+	return stop.ExitCode == 0 && r.Captures[c].TailComplete && pts[p].st.Lost() == nil
 }
 
 // heard reports whether the tap id saw RTP to both of the relay's ports of

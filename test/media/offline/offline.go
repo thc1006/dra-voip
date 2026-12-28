@@ -35,7 +35,8 @@ import (
 // its variant and its capture points. The first point's SIP gives the
 // calls. HostPoints names the point that sees the traffic of a host of
 // the topology, such as its VM's tap; the first point for a host not
-// listed.
+// listed. NoHost are the points of VMs with no host of the topology, such
+// as a worker without a relay.
 type Input struct {
 	Dir      string
 	Item     baseline.Item
@@ -47,6 +48,7 @@ type Input struct {
 	NoPick     []string
 	Points     []Point
 	HostPoints map[string]string
+	NoHost     []string
 	// Netem is the delay netem may add on the way to each UA, by name.
 	Netem map[string]time.Duration
 	// NAT, if set, is the NAT of a run whose caller is behind one: every
