@@ -31,7 +31,9 @@ import (
 
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
+	"github.com/thc1006/dra-voip/test/e2e/g2"
 	"github.com/thc1006/dra-voip/test/e2e/g2/sip"
+	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/nat"
 	"github.com/thc1006/dra-voip/test/media/oracle"
@@ -42,6 +44,9 @@ import (
 )
 
 const (
+	// udpTimeout is the kernel's default nf_conntrack_udp_timeout: a flow
+	// without replies is forgotten after so long without a packet.
+	udpTimeout = 30 * time.Second
 	// repairCall is how much media each UA of n02repair.sh's calls of 15 s
 	// sends at least, and callEdge how much at each end is not judged.
 	repairCall, callEdge = 10 * time.Second, time.Second
@@ -51,8 +56,8 @@ const (
 var ingressIP = netip.MustParseAddr("10.77.0.9")
 
 // N02Repair judges a run of test/e2e/g3/n02repair.sh: the steps that move
-// a port range of the ingress's address from worker-a to worker-b, and
-// a call before and after the move.
+// a port range of the ingress's address from worker-a to worker-b, the old
+// flow to the range, and a call before and after the move.
 func N02Repair(dir string) ([]g1.Observation, error) {
 	p, err := oracle.LoadByHash(oracleG0b)
 	if err != nil {
@@ -64,6 +69,7 @@ func N02Repair(dir string) ([]g1.Observation, error) {
 	}
 	return []g1.Observation{
 		repairSteps(dir),
+		repairOldFlow(dir),
 		repairCallOf(dir, "first", [2]string{"ua-a", "ua-b"}, p, b),
 		repairCallOf(dir, "new", [2]string{"ua-c", "ua-d"}, p, b),
 	}, nil
@@ -127,6 +133,72 @@ func repairSteps(dir string) g1.Observation {
 	sum := sha256.Sum256(revoked)
 	if ref := hex.EncodeToString(sum[:]); b[0].RevocationRef != ref {
 		fails = append(fails, fmt.Sprintf("worker-b's range has revocationRef %q, not %s", b[0].RevocationRef, ref))
+	}
+	return g1.NewObservation(kind, fails, voids)
+}
+
+// repairOldFlow judges that nothing which ua-a's address sent, of the flow
+// of the first call, came to worker-a after the ingress revoked the range.
+// It is void unless a flow left alone would still have come: worker-a got it
+// while only the ingress's rule was worker-b's, and it was sent from then
+// until worker-b had the range, with no pause as long as udpTimeout. The
+// range was dropped for less than that too, as a flow gets no packet then.
+func repairOldFlow(dir string) g1.Observation {
+	const kind = "n02-repair-old-flow"
+	var voids []string
+	// The marks that could be read may still show a late packet.
+	at, err := marks(filepath.Join(dir, "marks.tsv"))
+	if err != nil {
+		voids = append(voids, err.Error())
+	}
+	out, err := sip.ReadPackets(filepath.Join(dir, "first", "ua-a", "out", "rtp-out.tsv"))
+	for _, m := range []string{"rule-only", "revoke", "revoked", "forwarded"} {
+		if at[m].IsZero() {
+			voids = append(voids, "marks.tsv has no "+m)
+		}
+	}
+	if len(out) == 0 {
+		return g1.NewObservation(kind, nil, append(voids, fmt.Sprintf("ua-a's rtp-out.tsv has no packet: %v", err)))
+	}
+	// flow returns when ua-a's address sent what capture name has to ip.
+	flow := func(name string, ip netip.Addr) []time.Time {
+		udps, st, err := capture.ReadUDP(filepath.Join(dir, "capture", name+".pcap"))
+		if err != nil {
+			voids = append(voids, g0a.MaskText(dir, err.Error()))
+		}
+		_, holes := g2.CaptureHoles(dir, name, st)
+		voids = append(voids, holes...)
+		var ts []time.Time
+		for _, u := range udps {
+			if u.Src == out[0].From && u.Dst == netip.AddrPortFrom(ip, out[0].To.Port()) {
+				ts = append(ts, u.At)
+			}
+		}
+		return ts
+	}
+	within := func(ts []time.Time, from, to string) bool {
+		return slices.ContainsFunc(ts, func(t time.Time) bool { return !t.Before(at[from]) && t.Before(at[to]) })
+	}
+	atA := flow("tap-lm-worker-a", topology.G0b().Relays[0].IP)
+	var fails []string
+	if late := slices.DeleteFunc(slices.Clone(atA), func(t time.Time) bool { return !t.After(at["revoked"]) }); !at["revoked"].IsZero() && len(late) > 0 {
+		fails = append(fails, fmt.Sprintf("worker-a got %d packets of the old flow after the revocation, the last %s after it", len(late), late[len(late)-1].Sub(at["revoked"])))
+	}
+	if !within(atA, "rule-only", "revoke") {
+		voids = append(voids, "worker-a got nothing of the old flow while only the ingress's rule was changed")
+	}
+	sent := flow("bridge", ingressIP)
+	if !within(sent, "revoked", "forwarded") || !slices.ContainsFunc(sent, at["forwarded"].Before) {
+		voids = append(voids, "the old flow was not sent from the revocation until worker-b had the range")
+	}
+	if d := at["forwarded"].Sub(at["revoke"]); d >= udpTimeout {
+		voids = append(voids, fmt.Sprintf("the range was dropped for %s, and a flow without a packet ends after %s", d, udpTimeout))
+	}
+	sent = slices.DeleteFunc(sent, func(t time.Time) bool { return t.Before(at["rule-only"]) })
+	for i := 1; i < len(sent); i++ {
+		if d := sent[i].Sub(sent[i-1]); d >= udpTimeout {
+			voids = append(voids, fmt.Sprintf("the old flow paused for %s", d))
+		}
 	}
 	return g1.NewObservation(kind, fails, voids)
 }
