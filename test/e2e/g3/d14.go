@@ -105,6 +105,10 @@ type Reverted struct {
 	Before, Record   []events.Event
 	BeforeErr        error // why Before may not be all
 	RecordErr        error // why Record may not be all
+	// EtcdToo says that etcd was restored with the worker, and Txn is then
+	// the txnID of the paused Prepare's CAS from before that.
+	EtcdToo bool
+	Txn     string
 }
 
 // RelayCall is the call of a memory variant: its run and the RelayEpochs
@@ -239,7 +243,8 @@ func (m Reverted) otherSnapshot() string {
 // paused Prepare's CAS took effect before the snapshot, so its first result
 // may carry a CDI ID. In memory-after-base-read it sends its CAS on the old
 // base after the revert, and the run is void unless one was refused with a
-// conflict. Any other error shows no refusal.
+// conflict. Any other error shows no refusal. With etcd restored too that
+// CAS, of m.Txn, takes effect once, and the run is void unless it does.
 func NoNewGrant(m Reverted) g1.Observation {
 	const kind = "d14-no-new-grant"
 	if m.BeforeErr != nil {
@@ -257,6 +262,14 @@ func NoNewGrant(m Reverted) g1.Observation {
 		// Else that CAS would count as a new grant.
 		if i < 0 || !slices.ContainsFunc(m.Before[i:], func(e events.Event) bool { ok, _ := grantCAS(e); return ok }) {
 			return g1.NewObservation(kind, nil, []string{"the paused Prepare's CAS is not in the record before the snapshot"})
+		}
+	}
+	again := m.EtcdToo && m.Variant == "memory-after-base-read"
+	if again {
+		resumed = m.Paused
+		// Else that CAS would count as a new grant.
+		if m.Txn == "" {
+			return g1.NewObservation(kind, nil, []string{"the txnID of the paused Prepare's CAS before the restore is not known"})
 		}
 	}
 	var voids []string
@@ -278,7 +291,14 @@ func NoNewGrant(m Reverted) g1.Observation {
 		voids = append(voids, lost)
 	}
 	// A Prepare that resumes too late abandons its intent and sends no CAS.
-	if m.Variant == "memory-after-base-read" && !slices.ContainsFunc(record, func(e events.Event) bool { _, refused := grantCAS(e); return refused }) {
+	if again {
+		i := slices.IndexFunc(record, func(e events.Event) bool { return grantTxn(e) == m.Txn })
+		if i < 0 {
+			voids = append(voids, "the paused Prepare's CAS did not take effect after the restore")
+		} else {
+			record = slices.Delete(slices.Clone(record), i, i+1)
+		}
+	} else if m.Variant == "memory-after-base-read" && !slices.ContainsFunc(record, func(e events.Event) bool { _, refused := grantCAS(e); return refused }) {
 		voids = append(voids, "no Grant CAS was refused with a conflict after the snapshot")
 	}
 	return g1.NewObservation(kind, grants(record, resumed), voids)
@@ -295,6 +315,15 @@ func grantCAS(e events.Event) (ok, conflict bool) {
 		return false, false
 	}
 	return d.OK, d.Conflict
+}
+
+// grantTxn returns the txnID of e if it is a Grant CAS that took effect.
+func grantTxn(e events.Event) string {
+	var d struct{ Txn string }
+	if ok, _ := grantCAS(e); !ok || json.Unmarshal(e.Data, &d) != nil {
+		return ""
+	}
+	return d.Txn
 }
 
 // NoGrantBack judges d14-no-new-grant for a state.db that went back while
@@ -631,16 +660,19 @@ func d14Return(dir, variant string, log []byte, r *g1.Recovery) error {
 }
 
 // D14 judges the run of test/e2e/g3/d14.sh, or of a lab variant, in dir by
-// d14State; a lab variant first by Placement, and by Placement alone when
-// it is void and nothing else fails the run. The file variant names the
-// variant.
+// d14State, or d14Etcd for a variant that restores etcd too; a lab variant
+// first by Placement, and by Placement alone when it is void and nothing
+// else fails the run. The file variant names the variant.
 func D14(dir string) ([]g1.Observation, error) {
 	b, err := os.ReadFile(filepath.Join(dir, "variant"))
 	if err != nil {
 		return nil, err
 	}
 	variant := strings.TrimSpace(string(b))
-	if _, memory := memoryPoints[variant]; !memory && !slices.Contains([]string{"before-grant", "disk", memoryCall}, variant) {
+	state := d14State
+	if _, etcd := etcdPoints[variant]; etcd {
+		state = d14Etcd
+	} else if _, memory := memoryPoints[variant]; !memory && !slices.Contains([]string{"before-grant", "disk", memoryCall}, variant) {
 		return nil, fmt.Errorf("variant %q", variant)
 	}
 	if variant == "before-grant" {
@@ -652,7 +684,7 @@ func D14(dir string) ([]g1.Observation, error) {
 	}
 	nodes, err := listed(dir, "controller-node.txt")
 	p := Placement(nodes, err, snapshot.VM)
-	obs, err := d14State(dir, variant)
+	obs, err := state(dir, variant)
 	run := g1.VariantRun{Observations: obs}
 	run.Judge()
 	// A run that Placement voids may lack files.
