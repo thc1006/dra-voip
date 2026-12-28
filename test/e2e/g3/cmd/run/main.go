@@ -90,6 +90,7 @@ var cases = []g3.Case{
 		{Name: "kubelet-restarted", Env: []string{"D08_VARIANT=kubelet-restarted"}},
 		{Name: "containerd-restarted", Env: []string{"D08_VARIANT=containerd-restarted"}},
 	}}},
+	{ID: "D09-P2", LabDriver: "test/e2e/g3/d09p2lab.sh", G2: true, Variants: []g3.Variant{{Name: "works", Install: []string{"handover"}}}},
 	{ID: "D12", Driver: "test/e2e/g3/d12.sh", LabDriver: "test/e2e/g3/d12lab.sh", Variants: []g3.Variant{{Name: "revoked"}},
 		Lab: &g3.Case{G2: true, Variants: []g3.Variant{{Name: "revoked"}}}},
 	{ID: "D13", Driver: "test/e2e/g3/d13.sh", LabDriver: "test/e2e/g3/d13lab.sh", Variants: []g3.Variant{{Name: "new-machine"}},
