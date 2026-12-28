@@ -31,8 +31,12 @@ import (
 
 // m09P2Codes are the codes that ua-b answers M09's re-INVITEs with, by
 // variant. The first offers PCMA only. In change the next goes back to PCMU.
-// In refused each of the others offers PCMU and leaves the call on PCMA.
-var m09P2Codes = map[string][]int{"change": {200, 200}, "refused": {200, 488, 491, 487}}
+// In refused and restart each of the others offers PCMU and leaves the call on
+// PCMA.
+var m09P2Codes = map[string][]int{"change": {200, 200}, "refused": {200, 488, 491, 487}, "restart": {200, 488}}
+
+// m09RestartLength is how long the call of M09's variant restart lasts from t0.
+const m09RestartLength = 90 * time.Second
 
 // M09P2 judges a run of variant of M09's codec change, as M13 does its own.
 func M09P2(r Run, variant string, queries []Query) (obs []g1.Observation, notes []string) {
@@ -41,7 +45,42 @@ func M09P2(r Run, variant string, queries []Query) (obs []g1.Observation, notes 
 	if variant == "change" {
 		codecs[1] = judge.PCMU
 	}
-	return r.reinvited("m09", codes, codecs, queries, restored)
+	length := m13Length
+	if variant == "restart" {
+		length = m09RestartLength
+	}
+	return r.reinvited("m09", length, codes, codecs, queries, restored)
+}
+
+// restart is the restart.json of a driver that restarted Kamailio: its
+// incarnation before From, when the driver stopped it, and at To, when it was
+// open again with every set. Without To, the driver did not see that.
+type restart struct {
+	Before, After string
+	From, To      time.Time
+}
+
+// restarted judges, as m09-restart, whether Kamailio restarted between the
+// end of ua-a's first re-INVITE and its second one. If not, r says nothing of
+// a restart and is void.
+func (r Run) restarted(x restart) g1.Observation {
+	const clock = "15:04:05.000"
+	voids := r.unread("restart.json", "topology.json", "capture/bridge.pcap")
+	if voids != nil {
+		return g1.NewObservation("m09-restart", nil, voids)
+	}
+	if x.Before == "" || x.After == "" || x.Before == x.After || x.To.IsZero() {
+		voids = append(voids, fmt.Sprintf("Kamailio's incarnation was %q before the restart and %q after it", x.Before, x.After))
+	}
+	seen := r.onBridge(r.callID())
+	if end := final(seen, false, 2); end.Status == 0 || !end.At.Before(x.From) {
+		voids = append(voids, fmt.Sprintf("the bridge capture has no end of re-INVITE 2 before the restart at %s", x.From.Format(clock)))
+	}
+	next := slices.IndexFunc(seen, func(l SIPLine) bool { return l.Sent && l.Status == 0 && l.Method == "INVITE" && l.CSeq == 3 })
+	if next < 0 || !x.To.Before(seen[next].At) {
+		voids = append(voids, fmt.Sprintf("the bridge capture has no re-INVITE 3 after the restart ended at %s", x.To.Format(clock)))
+	}
+	return g1.NewObservation("m09-restart", nil, voids)
 }
 
 // payloadTypes are the RTP payload types of the codecs (RFC 3551 section 6).
