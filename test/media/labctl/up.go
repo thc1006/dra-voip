@@ -122,10 +122,10 @@ func Up(ctx context.Context, e Env, o UpOptions) (lab.BuildRecord, error) {
 	for _, p := range phases {
 		if err := u.phase(ctx, p); err != nil {
 			err = fmt.Errorf("lab up: %s: %w", p.name, err)
-			return u.rec, errors.Join(err, a.Fail(p.name, err), u.writeRecord())
+			return u.rec, errors.Join(err, a.Fail(p.name, err), u.aptHolds(context.WithoutCancel(ctx)), u.writeRecord())
 		}
 	}
-	if err := u.writeRecord(); err != nil {
+	if err := errors.Join(u.aptHolds(ctx), u.writeRecord()); err != nil {
 		return u.rec, errors.Join(err, a.Fail("record", err))
 	}
 	return u.rec, a.Publish()
@@ -138,6 +138,24 @@ func etcFiles(b []byte) int {
 		return 0
 	}
 	return len(etc.AppArmor) + len(etc.Qemu)
+}
+
+// aptHolds records the apt holds of the build's first host read, those
+// the last read has beside them, and each held package dpkg has installed.
+func (u *upRun) aptHolds(ctx context.Context) error {
+	hs := u.rec.HostStates
+	before, held := hs[0].AptHolds, hs[len(hs)-1].AptHolds
+	u.rec.AptHoldsBefore = before
+	u.rec.AptHoldsAdded = slices.DeleteFunc(slices.Clone(held), func(p string) bool { return slices.Contains(before, p) })
+	if len(held) == 0 {
+		return nil
+	}
+	out, _, err := u.e.Exec(ctx, slices.Concat([]string{"dpkg-query", "-W", "-f", dpkgFormat}, held), nil)
+	if err != nil {
+		return fmt.Errorf("versions of the held packages: %w", err)
+	}
+	u.rec.AptHoldSet = installedDebs(out)
+	return nil
 }
 
 // writeRecord writes build.json and its copy in the evidence directory,
