@@ -965,6 +965,8 @@ func TestLabScriptUsage(t *testing.T) {
 		{"install", "/s", "/o", "g2", "seed=7", "media-ports=516"}, {"install", "/s", "/o", "hash-table-tout=300"}, {"install", "/s", "/o", "rollback"}, {"install", "/s", "/o", "baseline"}, {"install", "/s", "/o", "g2", "seed=7", "baseline", "faults"}, {"install", "/s", "/o", "codec-change"}, {"install", "/s", "/o", "handover"},
 		{"install", "/s", "/o", "load-uas"},
 		{"install", "/s", "/o", "declare-proxy"},
+		{"install", "/s", "/o", "ten-uas"},
+		{"install", "/s", "/o", "g2", "seed=7", "load-uas", "ten-uas"},
 		{"install", "/s", "/o", "learning-delayed"}, {"install", "/s", "/o", "no-strict-source"}, {"install", "/s", "/o", "g2", "seed=7", "rollback", "learning-delayed"}, {"install", "/s", "/o", "g2", "seed=7", "baseline", "learning-delayed"},
 		{"install", "/s", "/o", "base"}, {"install", "/s", "/o", "g2", "seed=7", "base", "base-node"}, {"install", "/s", "/o", "g2", "seed=7", "base", "rollback"}, {"install", "/s", "/o", "g2", "seed=7", "base", "baseline"}, {"install", "/s", "/o", "g2", "seed=7", "base", "learning-delayed"},
 		{"install", "/s", "/o", "g2", "seed=7", "base-node", "faults"},
@@ -1189,7 +1191,8 @@ const kamailioPods = `*"get pods -n kamailio"*) echo '{"items": [{"metadata": {"
 // worker N blocks with blocks=N; with g2 it installs the G2 path of
 // g2path.sh for the seed and records Kamailio's Pod, with blocks-on and
 // media-ports only on worker-a and of that width, with hash-table-tout
-// the chart's value, with load-uas SIPp's UAs, with codec-change
+// the chart's value, with load-uas SIPp's UAs or with ten-uas ua-e to
+// ua-j, with codec-change
 // Kamailio's switch for codec changes, with handover the node's values
 // for it, and with rollback RTPengine 26.3 or with learning-delayed the one
 // with delayed learning, which no other install loads. With kubevoip it then installs MetalLB and
@@ -1252,6 +1255,7 @@ func TestLabInstall(t *testing.T) {
 		{[]string{"g2", "seed=7", "hash-table-tout=300"}, "{}", []string{"path lab-ualist\n", "--set relay.protocol=2", "--set kamailio.hashTableTout=300"}, nil},
 		{[]string{"g2", "seed=7", "load-uas"}, "{}", []string{"path lab-ualist -load\n", "--set-file kamailio.uaList="}, []string{"intermediaries"}},
 		{[]string{"g2", "seed=7", "declare-proxy"}, "{}", []string{"path lab-ualist\n", "--set kamailio.intermediaries=true"}, nil},
+		{[]string{"g2", "seed=7", "ten-uas"}, "{}", []string{"path lab-ualist -ten\n", "--set-file kamailio.uaList="}, nil},
 		{[]string{"g2", "seed=7", "relay-faults"}, "{}", []string{"images.node=localhost/dra-voip/dra-voip-node@sha256:aa",
 			"relay.image=localhost/dra-voip/voip-relay-faults@sha256:rf"}, nil},
 	} {
