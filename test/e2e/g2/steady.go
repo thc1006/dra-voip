@@ -230,18 +230,21 @@ type Count struct {
 }
 
 // ReadCounts reads b's lines of a time in ns, the word packets and a
-// count of packets.
+// count of packets. It leaves out, and names in its error, a line that it
+// cannot read.
 func ReadCounts(b []byte) ([]Count, error) {
 	var cs []Count
+	var errs []error
 	sc := bufio.NewScanner(bytes.NewReader(b))
 	for i := 1; sc.Scan(); i++ {
 		var ns, n int64
 		if _, err := fmt.Sscanf(sc.Text(), "%d packets %d", &ns, &n); err != nil {
-			return nil, fmt.Errorf("count %d: %q: %w", i, sc.Text(), err)
+			errs = append(errs, fmt.Errorf("count %d: %q: %w", i, sc.Text(), err))
+			continue
 		}
 		cs = append(cs, Count{time.Unix(0, ns).UTC(), n})
 	}
-	return cs, sc.Err()
+	return cs, errors.Join(append(errs, sc.Err())...)
 }
 
 // Counted returns an error unless counts rose by minRate a second or

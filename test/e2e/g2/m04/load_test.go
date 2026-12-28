@@ -75,6 +75,7 @@ func TestReadIn(t *testing.T) {
 	// of sets and the answer to nonce.
 	version := func(after time.Duration, gen int64, nonce string, sets ...int32) Watched {
 		return Watched{addAt.Add(after), v1alpha1.EndpointOwnership{ObjectMeta: metav1.ObjectMeta{Name: "demo.10.89.0.3"},
+			Spec: v1alpha1.EndpointOwnershipSpec{Blocks: []v1alpha1.BlockEntry{{KamailioSetID: 5002}}},
 			Status: v1alpha1.EndpointOwnershipStatus{Generation: gen, WitnessRequest: v1alpha1.WitnessRequest{Nonce: nonce, SetIDs: sets},
 				Witness: v1alpha1.Witness{Nonce: nonce}}}}
 	}
@@ -92,7 +93,7 @@ func TestReadIn(t *testing.T) {
 		{name: "first seen 5 s before av", watch: []Watched{version(5*time.Second, 4, "n2", 5001, 5002), version(9*time.Second, 5, "n2", 5001, 5002)}},
 		{name: "first seen 5.001 s before av", watch: []Watched{version(4999*time.Millisecond, 4, "n2", 5001, 5002), version(9*time.Second, 5, "n2", 5001, 5002)},
 			want: "5.001s before"},
-		{name: "a version without a request", watch: []Watched{version(6*time.Second, 4, "")}, want: "no witness request named set 5002"},
+		{name: "a version without a request", watch: []Watched{version(6*time.Second, 4, "")}, want: "advanced its generation: void"},
 	} {
 		if err := ReadIn(tc.watch, av, 5002); tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
 			t.Errorf("%s: ReadIn() = %v, want %q", tc.name, err, tc.want)
@@ -225,7 +226,7 @@ func TestJudgeLoad(t *testing.T) {
 			seenEarly(t, dir)
 			remove(t, dir, "load/prefix.txt")
 		}, result: Fail, reason: "m04-read: witness request"},
-		{name: "no counts", change: func(t *testing.T, dir string) { remove(t, dir, "counts.txt") }, result: Invalid, reason: "m04: m04-media: open "},
+		{name: "no counts", change: func(t *testing.T, dir string) { remove(t, dir, "counts.txt") }, result: Invalid, reason: "m04: m04-media: counts.txt has no counts"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rate := full

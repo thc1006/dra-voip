@@ -126,7 +126,7 @@ func Judge(dir string) (Result, []string) {
 			}
 			return cmp.Or(g2.Steady(filepath.Join(dir, "call-a"), topology.G0a(), CallA, r.Add), callA)
 		}),
-		check("m04-media", errors.Join(placed, up), errors.Join(cntErr, avErr), func() error { return Counted(counts, r.Add, av) }),
+		check("m04-media", errors.Join(placed, up), avErr, func() error { return cmp.Or(Counted(counts, r.Add, av), void(cntErr)) }),
 	}
 	if r.Variant == WorkerB {
 		checks = append(checks, check("m04-other-record", placed, aerr, func() error {

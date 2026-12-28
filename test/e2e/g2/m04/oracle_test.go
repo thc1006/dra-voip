@@ -101,7 +101,7 @@ func TestJudgeOracle(t *testing.T) {
 		}, result: Fail, reason: "m04-guards: ", more: true},
 		{name: "counts stop in the step", run: formalRun, a: formal, n1: formal, change: func(t *testing.T, dir string) {
 			edit(t, dir, "counts.txt", func(s string) string { return s[:strings.Index(s, "179779496")] })
-		}, result: Fail, reason: "m04-media: "},
+		}, result: Invalid, reason: "m04-media: "},
 		{name: "no Kamailio Pod", run: formalRun, a: formal, n1: formal, change: func(t *testing.T, dir string) {
 			remove(t, dir, "kamailio-pod-at-call.json")
 		}, result: Invalid, reason: "m04-g2-record: "},
