@@ -46,11 +46,29 @@ type sipPacket struct {
 
 // call is what the bridge capture shows of one call: its Call-IDs, one
 // for each try in the order they were first seen, its SIP messages, and
-// Kamailio's NG requests to each relay's gate, by relay.
+// Kamailio's NG requests to each relay's gate, by relay. With a journal of
+// R that was not read to its end, taken has the tries whose first offer R's gate
+// answered ok.
 type call struct {
-	ids []string
-	sip []sipPacket
-	ng  map[string][]ngstream.Message
+	ids   []string
+	sip   []sipPacket
+	ng    map[string][]ngstream.Message
+	taken []string
+}
+
+// answeredOK returns the tries of c whose first request to R, an offer,
+// gate answered ok in udps.
+func answeredOK(c call, udps []capture.UDP, gate netip.AddrPort) []string {
+	var ids []string
+	for _, id := range c.ids {
+		i := slices.IndexFunc(c.ng["R"], func(m ngstream.Message) bool { return m.Value["call-id"] == id })
+		if i >= 0 && c.ng["R"][i].Value["command"] == "offer" && slices.ContainsFunc(answers(udps, gate, c.ng["R"][i].Cookie), func(a ngstream.Message) bool {
+			return a.Value["result"] == "ok"
+		}) {
+			ids = append(ids, id)
+		}
+	}
+	return ids
 }
 
 // calls returns the calls of an M05 run by name, from udps, its bridge
@@ -93,12 +111,12 @@ func calls(udps []capture.UDP, t topology.Topology, gates map[string]netip.AddrP
 }
 
 // on returns the tries of c whose initial offer R accepted, by R's journal
-// records, with their SIP and NG messages. It has no Call-ID when R
+// records or c.taken, with their SIP and NG messages. It has no Call-ID when R
 // accepted none.
 func (c call) on(records []journal.Record) call {
 	r := call{ng: map[string][]ngstream.Message{}}
 	for _, id := range c.ids {
-		if g2.OfferedUnsealed(records, id) == nil {
+		if g2.OfferedUnsealed(records, id) == nil || slices.Contains(c.taken, id) {
 			r.ids = append(r.ids, id)
 		}
 	}

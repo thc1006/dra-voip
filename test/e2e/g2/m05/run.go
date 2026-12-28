@@ -109,6 +109,12 @@ func Judge(dir string) ([]g1.Observation, error) {
 	}
 	// The rows of M10 judge one relay's gate, here R's.
 	l.Gate = slices.DeleteFunc(l.Gate, func(u capture.UDP) bool { return u.Src != gates["R"] && u.Dst != gates["R"] })
+	if !g2.ReadToEnd(records, cut) {
+		for name, c := range cs {
+			c.taken = answeredOK(c, l.Gate, gates["R"])
+			cs[name] = c
+		}
+	}
 	n1 := cs["n1"]
 	n1.ids = append(n1.ids, accepted(l, "n1")...)
 	if ids := accepted(l, "c3"); len(ids) > 0 {
@@ -121,6 +127,9 @@ func Judge(dir string) ([]g1.Observation, error) {
 		unsealed = nil // cut voids m05-drain
 		if i := slices.IndexFunc(records, func(r journal.Record) bool { return r.Kind == journal.Seal }); i >= 0 {
 			seal = records[i]
+		}
+		if slices.ContainsFunc(records, func(r journal.Record) bool { return r.Kind == journal.Terminated }) {
+			unsealed = errors.New("a termination is in R's journal")
 		}
 	}
 	ordered, unread := g2.Ordered(re, seal, relayLog, record, watch)
@@ -143,7 +152,8 @@ func Judge(dir string) ([]g1.Observation, error) {
 	}
 	cleaned := g2.Moved(re, record, "Draining", "Cleaning")
 	// The gate seals the journal after an answer of RTPengine, and the node
-	// cleans the block once it has seen the seal.
+	// cleans the block once it has seen the seal. A journal that is not
+	// whole may have lost its seal.
 	drained := unsealed == nil || !cleaned.IsZero()
 	var waited []string
 	for _, name := range []string{"c1", "c2", "c3", "c5"} {

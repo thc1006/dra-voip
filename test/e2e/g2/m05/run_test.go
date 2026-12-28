@@ -1282,6 +1282,128 @@ func TestM05JudgeNoRelayEpoch(t *testing.T) {
 	}
 }
 
+// A journal of R that is missing or cut voids the run for what it may have
+// lost. What it still has, and the other files, may fail the run.
+func TestM05JudgeJournalCut(t *testing.T) {
+	const missing = -1
+	voids := []string{"gatefault-image", "m05-barrier", "m05-c1-dialog", "m05-c2-answer", "m05-c3-refused", "m05-drain", "m05-journal", "m05-n1"}
+	notForwarded := func(p *passing) { p.backend = p.backend[1:] } // c2's answer
+	toR2 := func(p *passing) {
+		p.bridge = append(p.bridge, ngDatagram(20, "R2", "1_9", "offer", "m05c1-a"))
+		slices.SortStableFunc(p.bridge, func(a, b capture.UDP) int { return a.At.Compare(b.At) })
+	}
+	onBridge := func(u capture.UDP) func(*passing) {
+		return func(p *passing) {
+			p.bridge = append(p.bridge, u)
+			slices.SortStableFunc(p.bridge, func(a, b capture.UDP) int { return a.At.Compare(b.At) })
+		}
+	}
+	toKamailio := netip.AddrPortFrom(testTopology.Kamailio.IP, 40000)
+	refused := func(id string) func(*passing) {
+		return func(p *passing) {
+			i := slices.IndexFunc(p.records, func(r journal.Record) bool { return r.Kind == journal.Reply && r.ID == id })
+			p.records[i].Result = "error"
+		}
+	}
+	n1 := func(p *passing) {
+		p.backend = append(p.backend, fmt.Sprintf("%032x-9 %s", 2, dict("call-id", "m05n1-a", "command", "offer")))
+	}
+	for _, tc := range []struct {
+		name   string
+		keep   int // records before the cut
+		change func(*passing)
+		value  runjson.VerdictValue
+		kinds  []string
+	}{
+		{"missing", missing, nil, "INVALID", voids},
+		{"cut in its seal", 18, nil, "INVALID", voids},
+		{"cut before c2's answer", 9, nil, "INVALID", voids},
+		{"cut before the late reply to c2's answer", 10, func(p *passing) {
+			p.records = slices.Insert(p.records, 9, journal.Record{Kind: journal.Unknown, ID: "r5", CallID: "m05c2-a"})
+		}, "INVALID", voids},
+		{"n1 at RTPengine", missing, n1, "FAIL", []string{"m05-n1"}},
+		{"n1 taken by R's gate", missing, onBridge(ngDatagram(43, "R", "9_1", "offer", "m05n1-a")), "FAIL", []string{"m05-n1"}},
+		{"c2's answer refused by R's gate", missing, onBridge(datagram(46, testGates["R"], toKamailio, "2_2 "+dict("error-reason", "x", "result", "error"))),
+			"FAIL", []string{"m05-c2-answer"}},
+		{"one copy of c2's answer refused, one accepted", missing, func(p *passing) {
+			onBridge(datagram(46, testGates["R"], toKamailio, "2_2 "+dict("error-reason", "x", "result", "error")))(p)
+			onBridge(datagram(46, testGates["R"], toKamailio, "2_2 "+dict("result", "ok")))(p)
+		}, "INVALID", voids},
+		{"no reply to c2's answer in time", missing, onBridge(datagram(46, testGates["R"], toKamailio, "2_2 "+dict("error-reason", "no NG reply within 500ms, outcome unknown", "result", "error"))),
+			"INVALID", voids},
+		{"n1 in the journal", 19, violations["m05-n1"], "FAIL", []string{"m05-n1"}},
+		{"c1 to R2", 9, toR2, "FAIL", []string{"m05-c1-dialog"}},
+		{"c1 to R2, no journal", missing, toR2, "FAIL", []string{"m05-c1-dialog"}},
+		{"c2's answer not forwarded", missing, notForwarded, "FAIL", []string{"m05-c2-answer"}},
+		{"c2 refused by R", missing, func(p *passing) { notOnR(p, "c2", true) }, "INVALID", append(slices.Clone(voids), "m05-placement")},
+		{"c2's answer refused", 18, refused("r5"), "FAIL", []string{"m05-c2-answer", "m05-journal"}},
+		{"cleaned while serving", missing, violations["m05-drain"], "FAIL", []string{"m05-drain"}},
+		{"terminated", 19, func(p *passing) {
+			p.records = append(p.records, journal.Record{Kind: journal.Terminated, ID: "e1", Result: "Lost"})
+		}, "FAIL", []string{"m05-drain"}},
+	} {
+		p := passingRun()
+		if tc.change != nil {
+			tc.change(&p)
+		}
+		dir := p.write(t)
+		file := filepath.Join(dir, "ng.journal")
+		if tc.keep == missing {
+			if err := os.Remove(file); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			cutJournal(t, file, tc.keep)
+		}
+		if v, kinds := verdictOf(t, dir); v.Value != tc.value || !slices.Equal(kinds, tc.kinds) || strings.Contains(fmt.Sprint(v.Reasons), "did not accept c") {
+			t.Errorf("%s: verdict %s by %q: %s, want %s by %q, and not that R did not accept a call", tc.name, v.Value, kinds, v.Reasons, tc.value, tc.kinds)
+		}
+	}
+	// A cut between two records leaves whole records only.
+	for _, n := range []int{0, 9, 18} {
+		dir := passingRun().write(t)
+		cutJournalAt(t, filepath.Join(dir, "ng.journal"), n, true)
+		if v, kinds := verdictOf(t, dir); v.Value != "INVALID" || !slices.Equal(kinds, voids) {
+			t.Errorf("cut after record %d: verdict %s by %q: %s, want INVALID by %q", n, v.Value, kinds, v.Reasons, voids)
+		}
+	}
+	// The lost seal may have come before RTPengine shut down.
+	p := passingRun()
+	p.steps, p.draining = 7, true
+	dir := p.write(t)
+	changeFile(t, filepath.Join(dir, "relay-R.log"), func(b []byte) []byte {
+		return fmt.Appendf(b, "[%d.000000] INFO: [core] Version 13 shutting down\n", sec(112).Unix())
+	})
+	cutJournal(t, filepath.Join(dir, "ng.journal"), 18)
+	if v, kinds := verdictOf(t, dir); v.Value != "INVALID" {
+		t.Errorf("RTPengine shut down, no seal known: verdict %s by %q: %s, want INVALID", v.Value, kinds, v.Reasons)
+	}
+}
+
+// cutJournal cuts the journal in file inside the record after the first n.
+func cutJournal(t *testing.T, file string, n int) {
+	t.Helper()
+	cutJournalAt(t, file, n, false)
+}
+
+// cutJournalAt cuts the journal in file inside the record after the first
+// n, or before it, at its edge.
+func cutJournalAt(t *testing.T, file string, n int, edge bool) {
+	t.Helper()
+	changeFile(t, file, func(b []byte) []byte {
+		for size := len(bytes.TrimRight(b, "\x00")) - 1; size > 0; size-- {
+			if err := os.WriteFile(file, b[:size], 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if rs, err := journal.Records(file); (err == nil) == edge && len(rs) == n {
+				return b[:size]
+			}
+		}
+		t.Fatalf("no cut leaves %d records", n)
+		return nil
+	})
+}
+
 // A kamailio.log that is not whole may lack a time-out. That voids a run
 // and hides no violation.
 func TestM05JudgeKamailioLogCut(t *testing.T) {
@@ -1357,20 +1479,18 @@ func TestM05JudgeNoKamailioLog(t *testing.T) {
 }
 
 func TestM05JudgeCutJournal(t *testing.T) {
-	readers := []string{"m05-barrier", "m05-c1-dialog", "m05-c2-answer", "m05-c3-refused", "m05-drain", "m05-journal", "m05-n1"}
-	unplaced := slices.Sorted(slices.Values(append(slices.Clone(readers), "m05-c5-dropped", "m05-placement")))
+	readers := []string{"gatefault-image", "m05-barrier", "m05-c1-dialog", "m05-c2-answer", "m05-c3-refused", "m05-drain", "m05-journal", "m05-n1"}
 	for _, tc := range []struct {
-		name  string
-		size  int64 // of the journal, or -1 for none
-		kinds []string
+		name string
+		size int64 // of the journal, or -1 for none
 	}{
-		{"all records", 1 << 16, readers},
-		{"part of the first record", 100, unplaced},
-		{"empty", 0, unplaced},
-		{"missing", -1, unplaced},
+		{"all records", 1 << 16},
+		{"part of the first record", 100},
+		{"empty", 0},
+		{"missing", -1},
 	} {
 		for _, violated := range []bool{false, true} {
-			p, verdict, want := passingRun(), "INVALID", append([]string{"gatefault-image"}, tc.kinds...)
+			p, verdict, want := passingRun(), "INVALID", readers
 			if violated {
 				// R's block cleaned before the drain complete.
 				p.cleaning, verdict, want = 111, "FAIL", []string{"m05-drain"}
