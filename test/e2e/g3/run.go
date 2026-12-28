@@ -85,7 +85,9 @@ type Variant struct {
 }
 
 // Runner runs attempts of G3 cases with the drivers of the repository
-// Root at commit Head. Env is added to each driver's environment. Setup,
+// Root at commit Head. Env is added to each driver's environment, and the
+// run's purpose, series, attempt and seed as G3_PURPOSE, G3_SERIES,
+// G3_ATTEMPT and G3_SEED. Setup,
 // if set, readies the cluster before each driver for its run, which it
 // may add to; the driver does not run when Setup fails. A canceled
 // driver's process group gets TERM, and StopWait, 8 minutes when zero,
@@ -191,7 +193,8 @@ func (rn *Runner) variant(ctx context.Context, c Case, v Variant, r g1.VariantRu
 	if setupErr == nil {
 		cmd := exec.CommandContext(ctx, filepath.Join(rn.Root, cmp.Or(v.Driver, c.Driver)), dir)
 		cmd.Dir, cmd.Stdout, cmd.Stderr = rn.Root, log, log
-		cmd.Env = slices.Concat(os.Environ(), rn.Env, v.Env)
+		cmd.Env = slices.Concat(os.Environ(), rn.Env, v.Env, []string{"G3_PURPOSE=" + string(r.Purpose), fmt.Sprintf("G3_SERIES=%d", r.Series),
+			fmt.Sprintf("G3_ATTEMPT=%d", r.Attempt), fmt.Sprintf("G3_SEED=%d", r.Seed.Value)})
 		if rn.Files != nil {
 			cmd.ExtraFiles = rn.Files()
 		}

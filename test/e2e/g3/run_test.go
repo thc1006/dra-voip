@@ -311,6 +311,24 @@ func TestRunnerGuards(t *testing.T) {
 	}
 }
 
+// A driver knows which run it makes.
+func TestRunnerDriverEnv(t *testing.T) {
+	root, dir := t.TempDir(), filepath.Join(t.TempDir(), "T00")
+	c := fakeCase(t, root)
+	driver := "#!/bin/sh\nprintf one >\"$1/seen\"\necho \"$G3_PURPOSE $G3_SERIES $G3_ATTEMPT $G3_SEED\" >\"$1/args\"\n"
+	if err := os.WriteFile(filepath.Join(root, "driver.sh"), []byte(driver), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rn := &Runner{Root: root, Head: "c0ffee", Look: recordAll}
+	a := g1.Attempt{CaseID: "T00", Series: 2, Attempt: 3, Variants: []string{"one"}, Purpose: "formal", Role: "formal", Environment: "lab"}
+	if _, err := rn.Run(t.Context(), c, a, 5, dir); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "one", "args")); err != nil || string(b) != "formal 2 3 5\n" {
+		t.Errorf("the driver got %q, %v; want formal, series 2, attempt 3 and seed 5", b, err)
+	}
+}
+
 // A run that cannot be written for a case in Also is an error, and the
 // variant's own run still counts in its case's summary.
 func TestRunnerAlsoFails(t *testing.T) {
