@@ -130,6 +130,7 @@ func TestReadPairsStops(t *testing.T) {
 		{"100 ms lost", 0, 0, 100, 105, 120},
 		{"280 ms lost, a stop for 200 ms of it", 102, 112, 100, 114, 280},
 		{"320 ms lost of a stop of 2 s", 100, 200, 100, 116, 320},
+		{"280 ms lost, 100 ms of it before the request", 0, 0, 45, 59, 180},
 	} {
 		dir, files := t.TempDir(), b02Run()
 		if tc.stopTo > 0 {
