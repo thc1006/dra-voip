@@ -203,9 +203,11 @@ stop() {
 }
 
 # drv_exit runs the exit commands, stops the background PIDs and, on the
-# lab, keeps the logs; it returns the status it was called with.
+# lab, keeps the logs; it returns the status it was called with. A
+# TERM does not cut it short on the lab.
 drv_exit() {
   local rc=$? c
+  [[ -z ${STAGE:-} ]] || trap '' TERM
   for c in "${drv_exits[@]}"; do eval "$c" || true; done
   stop "${drv_pids[@]}"
   [[ -z ${STAGE:-} ]] || lab_logs || true
@@ -354,7 +356,7 @@ keep_log() {
 lab_logs() {
   local n since="--since @$drv_start --no-pager -o short-iso-precise"
   # shellcheck disable=SC2086 # options
-  keep_log kernel-host.txt timeout 20 journalctl -k $since
+  keep_log kernel-host.txt timeout -k 5 20 journalctl -k $since
   keep_log qemu.txt ps -ww -o pid,lstart,args -C qemu-system-x86
   for n in worker-a worker-b ua-1 ua-2; do
     keep_log "kernel-$n.txt" node_sh "$n" "timeout 20 journalctl -k $since"
