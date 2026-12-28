@@ -42,10 +42,10 @@ import (
 // are named as in a gate fault run: fault-hits.log, hold.log, r-epoch,
 // relay-R.log, relay-pod.json, backend.pcap, ng.journal, commit,
 // leaked-faults and image/. The others are bridge.pcap, kamailio.log,
-// trigger.log, topology.json, gates.json (each relay's gate by relay),
-// relayepoch.json (R's), relayepochs-watch.json, blockquarantines.json and
-// node-events.jsonl (R's node). Each capture has its tcpdump's stderr in
-// FILE.stderr.
+// kamailio.log.whole, trigger.log, topology.json, gates.json (each relay's
+// gate by relay), relayepoch.json (R's), relayepochs-watch.json,
+// blockquarantines.json and node-events.jsonl (R's node). Each capture has
+// its tcpdump's stderr in FILE.stderr.
 func Judge(dir string) ([]g1.Observation, error) {
 	path := func(name string) string { return filepath.Join(dir, name) }
 	var t topology.Topology
@@ -63,6 +63,14 @@ func Judge(dir string) ([]g1.Observation, error) {
 	relayLog, watch := read("relay-R.log"), read("relayepochs-watch.json")
 	// Without one of these, m05-files voids the run, and the rest is judged.
 	kamailioLog, kerr := os.ReadFile(path("kamailio.log"))
+	if kerr == nil {
+		// The driver leaves this only when the log is of the container that
+		// ran before the calls, and was read to its end.
+		_, err := os.Stat(path("kamailio.log.whole"))
+		if err = cmp.Or(g1.LogCut(kamailioLog), err); err != nil {
+			kerr = fmt.Errorf("kamailio.log is not whole: %w", err)
+		}
+	}
 	qerr := g2.ReadJSON(dir, "blockquarantines.json", &bqs)
 	if qerr != nil {
 		qerr = errors.New(g0a.MaskText(dir, qerr.Error()))
@@ -124,7 +132,7 @@ func Judge(dir string) ([]g1.Observation, error) {
 	n, reqs := timeouts(kamailioLog, gates["R"]), unansweredBy(gates["R"], l.Gate)
 	gave := firstGiveUp(n, reqs)
 	if kerr != nil { // each request that R left unanswered may be a time-out
-		if gave = firstGiveUp(len(reqs), reqs); l.GateErr != nil {
+		if gave = firstGiveUp(max(n, len(reqs)), reqs); l.GateErr != nil {
 			gave = giveUp{yes: true}
 		}
 	}

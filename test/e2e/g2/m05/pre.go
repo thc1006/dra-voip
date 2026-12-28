@@ -277,13 +277,13 @@ func (g giveUp) excuses(t time.Time) bool {
 }
 
 // stall judges m05-stall: Kamailio did not give up on R's gate, as its log
-// says n times. unread is why that log was not read. The void has each of
-// reqs, which the gate left unanswered, and says whether that came of the
-// hold of c3's offer, which M05 makes, or of R. It hides no other row's
-// fail.
+// says n times. unread is why that log is missing or not whole. The void
+// has each of reqs, which the gate left unanswered, and says whether that
+// came of the hold of c3's offer, which M05 makes, or of R. It hides no
+// other row's fail.
 func stall(n int, reqs []unanswered, l gatefault.Late, unread error) g1.Observation {
-	if unread != nil {
-		return g1.NewObservation("m05-stall", nil, []string{"no log of Kamailio says how often it gave up on R"})
+	if unread != nil && n == 0 {
+		return g1.NewObservation("m05-stall", nil, []string{"no whole log of Kamailio says how often it gave up on R"})
 	}
 	if n == 0 {
 		return g1.NewObservation("m05-stall", nil, nil)
