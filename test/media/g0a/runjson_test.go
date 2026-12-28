@@ -97,6 +97,26 @@ func TestEvidenceUnreadableCapture(t *testing.T) {
 	}
 }
 
+// TestEvidenceBrokenPCAP fails the evidence step on a pcap that does not
+// parse, unless tcpdump never got to listen: that leaves an empty one.
+func TestEvidenceBrokenPCAP(t *testing.T) {
+	for name, content := range map[string]string{"empty": "", "garbled": "not a capture"} {
+		t.Run(name, func(t *testing.T) {
+			in := smokeInput(t)
+			if err := os.WriteFile(filepath.Join(in.Dir, "capture/bridge.pcap"), []byte(content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Evidence(in); err == nil || !strings.Contains(err.Error(), "bridge.pcap: ") {
+				t.Errorf("Evidence = %v; want the parse error of bridge.pcap", err)
+			}
+			in.Session.Setup.Capture = CaptureRecord{}
+			if r, err := Evidence(in); err != nil || len(r.Captures) != 0 {
+				t.Errorf("Evidence of a capture that did not start: %d captures, %v; want none", len(r.Captures), err)
+			}
+		})
+	}
+}
+
 func TestRunJSONSmoke(t *testing.T) {
 	r, dir := smokeRun(t)
 	if err := WriteRunJSON(dir, r); err != nil {
