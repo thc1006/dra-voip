@@ -481,6 +481,17 @@ func TestJudge(t *testing.T) {
 		{name: "block 1 quarantined", change: quarantined, result: Fail, reason: "m04-not-held: "},
 		{name: "no new device", change: noDevice, result: Fail, reason: "m04-available: "},
 		{name: "N1 in no journal", change: unjournaled, result: Fail, reason: "m04-new-call: "},
+		{name: "N1 with a faint own tone", change: leaked("call-n1", CallN.Callee, g0a.ToneAmplitude/50), result: Invalid,
+			reason: "m04-new-call: call-n1: ua-d does not hear ua-c: faint own tone"},
+		{name: "N1 with an echo", change: leaked("call-n1", CallN.Callee, g0a.ToneAmplitude/8), result: Fail,
+			reason: "m04-new-call: call-n1: ua-d does not hear ua-c: own tone"},
+		{name: "N1 with a faint own tone outside block 2", change: func(t *testing.T, dir string) {
+			leaked("call-n1", CallN.Callee, g0a.ToneAmplitude/50)(t, dir)
+			records(t, dir, "after", func(eo *v1alpha1.EndpointOwnership) {
+				last := &eo.Spec.Blocks[len(eo.Spec.Blocks)-1]
+				last.MediaFirst, last.MediaLast = 1024, 1027
+			})
+		}, result: Fail, reason: "m04-new-call: call-n1: ua-c got audio at "},
 		{name: "N1 with an echo and no journal of relay-3", change: func(t *testing.T, dir string) {
 			leaked("call-n1", CallN.Callee, g0a.ToneAmplitude/8)(t, dir)
 			remove(t, dir, "ng-relay-3.journal")
