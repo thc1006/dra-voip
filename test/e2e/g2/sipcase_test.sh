@@ -44,7 +44,8 @@ mkdir -p "$1"
 out=$(cd "$1" && pwd)
 g2_up() {
   echo "g2_up $* relays ${g2_relays:-2}" >>"$T/calls"
-  printf '1 10.89.0.221 32 5060\n1 10.89.0.222 32 5060\n' >"$out/ua.list"
+  local i
+  for ((i = 1; i <= $1; i++)); do echo "1 10.89.0.22$i 32 5060"; done >"$out/ua.list"
   jq -n '{items: [{spec: {blocks: [{name: "b1", advertisedIP: "10.89.0.2", gateIngress: {port: 25101},
     mediaFirst: 30000, mediaLast: 30099, kamailioSetID: 7}]}}, {spec: {blocks: [{name: "b2", advertisedIP: "10.89.0.3",
     gateIngress: {port: 25202}, mediaFirst: 31000, mediaLast: 31099, kamailioSetID: 8}]}}]}' >"$out/endpointownerships.json"
@@ -64,7 +65,12 @@ evidence() {
   echo '{"items": []}' >"$out/blockquarantines.json"
 }
 finish() {
-  local rc=$?
+  local rc=$? p
+  if ((${#placing[@]})); then
+    for p in "${placing[@]}"; do kill -0 "$p" 2>/dev/null || echo "stopped $p after its end" >>"$T/calls"; done
+    kill "${placing[@]}" 2>/dev/null || true
+    wait "${placing[@]}" || true
+  fi
   [[ -n ${collected:-} ]] || echo "evidence again" >>"$T/calls"
   echo "finish $rc" >>"$T/calls"
   exit "$rc"
@@ -99,6 +105,17 @@ cat >"$T/fake/sipcase" <<'SH'
 out=$(sed -n 's/.* -out \([^ ]*\).*/\1/p' <<<"$*")
 case $1 in
 kind)
+  if [[ $* == *" -a-ua ua-c "* ]]; then
+    mkdir -p "$out/ua-c/out"
+    echo "{\"id\": \"call\", \"callID\": \"id-${out##*/}\"}" >"$out/ua-c/out/steps.jsonl"
+    if [[ ${out##*/} == "${HANG:-}" ]]; then
+      trap 'echo "stopped ${out##*/}" >>"$T/calls"; exit 1' TERM
+      echo "$PPID" >"$T/driver"
+      for i in {1..200}; do /bin/sleep 0.05; done
+    fi
+    [[ ${out##*/} != "${CALL_FAILS:-}" ]]
+    exit
+  fi
   mkdir -p "$out/ua-a/out"
   echo "$PPID" >"$T/placer"
   if [[ -n ${CGROUP_GONE:-} ]]; then mv "$T/cg/node/kubelet.slice" "$T/cg/gone"; fi
@@ -124,6 +141,9 @@ cat >"$T/bin/kubectl" <<'SH'
 echo "kubectl $*" >>"$T/calls"
 case $2 in
 -n) if [[ -z ${NO_CONTAINER:-} ]]; then echo containerd://abc123; fi ;;
+resourceslices)
+  jq -n '{items: [{spec: {devices: [{name: "b2", attributes: {relayBackendPort: {int: 26002}}}, {name: "b1", attributes: {relayBackendPort: {int: 26001}}}]}}]}'
+  ;;
 *) echo "{\"kind\": \"$2\"}" ;;
 esac
 SH
@@ -175,11 +195,11 @@ def log(line):
 def stop(*_):
     log("tcpdump stopped")
     sys.stderr.write("0 packets captured\n")
-    sys.exit(0 if ng or relay else int(os.environ.get("TCPDUMP_EXIT", "0")))
+    sys.exit(0 if ng or sys.argv[2] in ("eth0", "lo") else int(os.environ.get("TCPDUMP_EXIT", "0")))
 if "-r" in sys.argv:
     print("....d7:call-id6:%s8:from-tag1:a7:command6:deletee" % ("call-2" if os.environ.get("NO_DELETE") else "call-1"))
     sys.exit(0)
-ng, relay = "10.89.0.221" not in sys.argv[-1], sys.argv[2] == "eth0"
+ng = sys.argv[2] != "lo" and "10.89.0.221" not in sys.argv[-1]
 log("tcpdump " + " ".join(sys.argv[1:]))
 signal.signal(signal.SIGINT, signal.SIG_IGN if ng and os.environ.get("TCPDUMP_STUCK") else stop)
 if ng:
@@ -225,6 +245,21 @@ run_in() {
   (cd "$T" && env T="$T" PATH="$T/bin:$PATH" T0_AGO=4 SIPCASE_VARIANT="$2" "${@:3}" "$T/root/test/e2e/g2/sipcase.sh" "$1" >"$T/stdout" 2>"$T/stderr") || rc=$?
 }
 
+# stops VARIANT CALL: a SIGTERM to the driver while CALL of ua-c hangs
+# stops CALL before the cluster goes.
+stops() {
+  local i
+  rm -f "$T/driver"
+  drive "$1" HANG="$2" &
+  for i in {1..200}; do
+    [[ ! -s $T/driver ]] || break
+    /bin/sleep 0.05
+  done
+  kill "$(cat "$T/driver")"
+  wait "$!" || true
+  [[ $(grep -e '^stopped' -e '^finish' "$T/calls" | cut -d' ' -f1 | paste -sd' ') == "stopped finish" ]]
+}
+
 # sleeps WANT...: the driver's sleeps would end WANT seconds after the call
 # step, or up to 0.9 s later on a busy host, in order.
 sleeps() {
@@ -237,7 +272,7 @@ triggers() {
   [[ $(cut -d' ' -f2 "$T/sleeps" | paste -sd' ') == "$*" ]]
 }
 
-kind="kind -network dravoip-g1-g2-sipcase -subnet 10.89.0.0/24 -kamailio 10.89.0.4 -sipua $T/out/bin/sipua -out $T/out"
+kind="kind -network dravoip-g1-g2-sipcase -subnet 10.89.0.0/24 -kamailio 10.89.0.4 -sipua $T/out/bin/sipua -out $T/out -limit 3m"
 for v in m13-refuse m13-slow-refusal; do
   drive "$v"
   ((rc == 0)) || fail "$v: exit $rc: $(cat "$T/out/steps.txt")"
@@ -346,6 +381,40 @@ t=("$T/out/triggers"/*)
 if grep -q -e '^sipcase query' -e ngquery "$T/calls"; then fail "ng13: a query: $(cat "$T/calls")"; fi
 grep -q " -env g0a-podman ng13 $T/out$" "$T/calls" || fail "ng13: judge: $(cat "$T/calls")"
 
+# M08 places its four calls beside the bystander's, then queries all five.
+drive m08
+((rc == 0)) || fail "m08: exit $rc: $(cat "$T/out/steps.txt")"
+grep -qx "g2_up 4 relays 1" "$T/calls" || fail "m08: not four UAs on relay-1 alone: $(cat "$T/calls")"
+s=$T/out/scripts n="-network dravoip-g1-g2-sipcase -subnet 10.89.0.0/24 -kamailio 10.89.0.4 -sipua $T/out/bin/sipua -out $T/out"
+diff <(grep -e '^sipcase kind' -e '^sipcase query' "$T/calls" | sed 's/ -relay .* -call / /; s/ podman exec.*//') - <<EOF || fail "m08: calls and queries"
+sipcase kind $n -limit 6m -a $s/ua-a.json
+sipcase kind $n/calls/ringing -a-ua ua-c -b-ua ua-d -a $s/m08-ringing-ua-a.json -b $s/m08-ring-ua-b.json
+sipcase kind $n/calls/busy -a-ua ua-c -b-ua ua-d -a $s/m08-busy-ua-a.json -b $s/m08-busy-ua-b.json
+sipcase kind $n/calls/early -a-ua ua-c -b-ua ua-d -a $s/m08-early-ua-a.json -b $s/m08-ring-ua-b.json
+sipcase kind $n/calls/timeout -a-ua ua-c -b-ua ua-d -a $s/m08-timeout-ua-a.json -b $s/m08-timeout-ua-b.json
+sipcase query -capture $T/out/capture/ng.pcap.part id-ringing -out $T/out
+sipcase query -capture $T/out/capture/ng.pcap.part id-busy -out $T/out
+sipcase query -capture $T/out/capture/ng.pcap.part id-early -out $T/out
+sipcase query -capture $T/out/capture/ng.pcap.part id-timeout -out $T/out
+sipcase query -capture $T/out/capture/ng.pcap.part call-1 -out $T/out
+EOF
+for f in ua-a.json m08-{ringing,busy,early,timeout}-ua-a.json m08-{ring,busy,timeout}-ua-b.json; do
+  [[ -s $s/$f ]] || fail "m08: no script $f"
+done
+[[ $(cut -d' ' -f1 "$T/sleeps" | head -n 1) == 45 && $(wc -l <"$T/sleeps") == 2 ]] || fail "m08: slept $(paste -s "$T/sleeps"), want 45 before the queries"
+awk 'NR == 2 { exit !($NF >= 124.99 && $NF < 125.9) }' "$T/sleeps" || fail "m08: the BYE is due at $(tail -n 1 "$T/sleeps"), want 125"
+[[ -e $T/out/triggers/bystander-bye ]] || fail "m08: no trigger of the BYE"
+if ! grep -qx "tcpdump -i lo --immediate-mode -B 16384 -s 0 -U -w - tcp port 26001" "$T/calls" || [[ ! -s $T/out/capture/backend.pcap || ! -s $T/out/capture/backend.pcap.stderr ]]; then
+  fail "m08: the backend capture: $(grep '^tcpdump' "$T/calls")"
+fi
+grep -q "host 10.89.0.223 or host 10.89.0.224 or (host 10.89.0.4 and " "$T/calls" || fail "m08: ua-c and ua-d not captured: $(grep '^tcpdump' "$T/calls")"
+grep -q " -env g0a-podman m08 $T/out$" "$T/calls" || fail "m08: judge: $(cat "$T/calls")"
+drive m08 CALL_FAILS=busy
+if ((rc != 1)) || ! grep -q "sipcase kind of busy exited with 1" "$T/out/steps.txt" || [[ $(grep -c '^sipcase query' "$T/calls") != 5 ]]; then
+  fail "m08, a call that failed: exit $rc, $(cat "$T/out/steps.txt")"
+fi
+stops m08 timeout || fail "m08, a SIGTERM: $(cat "$T/calls")"
+
 # A failing judgment fails the run, but not that of the slow refusal,
 # which is only recorded.
 drive m13-refuse JUDGE_EXIT=1
@@ -381,7 +450,7 @@ if ((rc != 0)) || [[ ! $most =~ ^[0-9]+$ ]] || ((most < 700 || most > 2000)) ||
 fi
 
 drive m13-refuse QUERY_EXIT=1
-if ((rc != 0)) || ! grep -qx "the relay did not answer the query of the call; see $T/out/queries" "$T/out/steps.txt"; then
+if ((rc != 0)) || ! grep -qx "the relay did not answer the query of call call-1; see $T/out/queries" "$T/out/steps.txt"; then
   fail "a failed query: exit $rc, $(cat "$T/out/steps.txt")"
 fi
 

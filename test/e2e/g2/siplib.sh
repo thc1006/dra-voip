@@ -19,15 +19,21 @@
 # and script_b, for SIPCASE_VARIANT. The driver then sets out and root;
 # relays, with the relay's namespace and name; bin, where sipcase is;
 # steps, ua-a's steps.jsonl; and ng, a capture of Kamailio's NG to the
-# gate. It has the functions claim, relay_epoch and node_cat NODE FILE.
+# gate. It has the functions claim, relay_epoch, node_cat NODE FILE, and for
+# M08 beside DIR ARG..., which places a call from ua-c to ua-d in OUT/DIR in
+# the background, with ARGs for sipcase, and beside_end DIR, which waits for
+# its end and notes a failure.
 
 # shellcheck disable=SC2034,SC2154 # the driver sets and reads them
 
+# limit is how long ua-a and ua-b may run.
+script_b='' uas=2 limit=3m
 case ${SIPCASE_VARIANT:-} in
 m13-refuse | m13-slow-refusal) kase=m13 script_a=m13-ua-a.json script_b=${SIPCASE_VARIANT}-ua-b.json ;;
-ng13-refused) kase=ng13 script_a=ng13-refused-ua-a.json script_b= ;;
+ng13-refused) kase=ng13 script_a=ng13-refused-ua-a.json ;;
+m08) kase=m08 script_a=bystander-ua-a.json uas=4 limit=6m ;;
 *)
-  echo "${0##*/}: SIPCASE_VARIANT is m13-refuse, m13-slow-refusal or ng13-refused" >&2
+  echo "${0##*/}: SIPCASE_VARIANT is m13-refuse, m13-slow-refusal, ng13-refused or m08" >&2
   exit 2
   ;;
 esac
@@ -58,13 +64,17 @@ relay_block() {
       block: first($eos[0].items[].spec.blocks[] | select(.name == $s.block))}' >"$out/relay.json"
 }
 
-# query COMMAND... asks the relay about the call with COMMAND, ngquery on
-# Kamailio's node. sipcase query sends nothing unless the capture shows
-# the call's offer to the relay.
+# call_id FILE prints the Call-ID of the call step in the steps.jsonl FILE.
+call_id() { jq -r -s 'first(.[] | select(.id == "call")) | .callID // ""' "$1"; }
+
+# query CALL COMMAND... asks the relay about CALL with COMMAND, ngquery on
+# Kamailio's node, and notes a query without an answer. sipcase query sends
+# nothing unless the capture shows the call's offer to the relay.
 query() {
   local gate uid epoch
   read -r gate uid epoch < <(jq -r '"\(.block.advertisedIP):\(.block.gateIngress.port) \(.claimUID) \(.epoch)"' "$out/relay.json")
-  "$bin/sipcase" query -capture "$ng" -relay "$gate" -claim "$uid" -epoch "$epoch" -call "$call" -out "$out" "$@"
+  "$bin/sipcase" query -capture "$ng" -relay "$gate" -claim "$uid" -epoch "$epoch" -call "$1" -out "$out" "${@:2}" ||
+    echo "the relay did not answer the query of call $1; see $out/queries" >>"$out/steps.txt"
 }
 
 # sip_scripts copies the variant's scripts to OUT/scripts and sets
@@ -77,18 +87,39 @@ sip_scripts() {
     cp "$root/test/media/sipua/testdata/$script_b" "$out/scripts/ua-b.json"
     scripts+=(-b "$out/scripts/ua-b.json")
   fi
+  if [[ $kase == m08 ]]; then cp "$root/test/media/sipua/testdata/"m08-*.json "$out/scripts/"; fi
+}
+
+# m08_calls COMMAND... places M08's four calls, one after the other, and then
+# asks the relay about them and ua-a's through COMMAND. RTPengine keeps a
+# deleted session for about 30 s, so the queries come 45 s after the last.
+m08_calls() {
+  local v dir ids=()
+  for v in ringing:ring busy:busy early:ring timeout:timeout; do
+    dir=calls/${v%:*}
+    beside "$dir" -a "$out/scripts/m08-${v%:*}-ua-a.json" -b "$out/scripts/m08-${v#*:}-ua-b.json"
+    beside_end "$dir"
+    ids+=("$(call_id "$out/$dir/ua-c/out/steps.jsonl")") || true
+  done
+  sleep 45
+  for v in "${ids[@]}" "$call"; do query "$v" "$@"; done
 }
 
 # drive_call COMMAND... reads the Call-ID, creates the triggers of the
 # re-INVITEs 10 s and 20 s after t0, which the driver sets, and of the BYE
-# at 30 s, and for M13 queries through COMMAND at 25 s.
+# at 30 s, and for M13 queries through COMMAND at 25 s. For M08 it runs
+# m08_calls and creates the trigger of the BYE after that, at 125 s or later:
+# the judge wants ua-a's call to last two minutes.
 drive_call() {
-  call=$(jq -r -s 'first(.[] | select(.id == "call")) | .callID // ""' "$steps")
+  call=$(call_id "$steps")
+  if [[ $kase == m08 ]]; then
+    m08_calls "$@"
+    at 125 trigger bystander-bye
+    return
+  fi
   at 10 trigger "$kase-reinvite-1"
   at 20 trigger "$kase-reinvite-2"
-  if [[ $kase == m13 ]]; then
-    at 25 query "$@" || echo "the relay did not answer the query of the call; see $out/queries" >>"$out/steps.txt"
-  fi
+  [[ $kase != m13 ]] || at 25 query "$call" "$@"
   at 30 trigger "$kase-bye"
 }
 

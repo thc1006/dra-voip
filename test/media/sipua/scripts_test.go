@@ -56,9 +56,9 @@ func readTestdata(t *testing.T, dir, name string) []Step {
 	return steps
 }
 
-// TestScripts runs the scripts in testdata that the cases M13 and NG13
-// give the UAs, across the fake proxy, with every trigger file there from
-// the start.
+// TestScripts runs the scripts in testdata that the cases M08, M13 and
+// NG13 give the UAs, across the fake proxy, with every trigger file there
+// from the start.
 func TestScripts(t *testing.T) {
 	for _, tc := range []struct {
 		name           string
@@ -87,6 +87,10 @@ func TestScripts(t *testing.T) {
 			callerResults: []string{"SIP/2.0 200 OK", "SIP/2.0 488 Not Acceptable Here", "SIP/2.0 488 Not Acceptable Here", "SIP/2.0 200 OK"},
 			offers:        []string{"RTP/AVP 8\r\na=rtpmap:8 PCMA/8000\r\n", "m=video 4002 RTP/AVP 96\r\n"},
 		},
+		{
+			name: "bystander", caller: "bystander-ua-a.json", refuse: func(Msg) string { return "" },
+			callerResults: []string{"SIP/2.0 200 OK", "SIP/2.0 200 OK"},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			triggers := t.TempDir()
@@ -106,7 +110,7 @@ func TestScripts(t *testing.T) {
 					t.Errorf("results in %s %q, want %q", ua.out, got, ua.want)
 				}
 			}
-			for _, s := range steps(t, c.outA)[1:3] {
+			for _, s := range steps(t, c.outA)[1 : 1+len(tc.offers)] {
 				if d := s.End.Sub(s.Start); d < tc.late {
 					t.Errorf("step %s refused after %v, want at least %v", s.ID, d, tc.late)
 				}
