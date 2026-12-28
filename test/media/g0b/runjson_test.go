@@ -455,8 +455,10 @@ func TestEvidenceMonitors(t *testing.T) {
 	}
 	s.Monitors[1].End = EndLost // steal-time on ua-1
 	s.Monitors = append(s.Monitors, MonitorRecord{Source: "domain-events", Host: "ua-1", Ready: true, End: EndStopped})
-	writeFile(t, filepath.Join(rc.Dir, "lab/journal-start-lab-host.json"), `{"cursor":"c1","bootID":"b1","hostNS":`+fmt.Sprint(at(-6).UnixNano())+`}`)
-	writeFile(t, filepath.Join(rc.Dir, "lab/journal-end-lab-host.json"), `{"cursor":"c9","bootID":"b1","hostNS":`+fmt.Sprint(at(101).UnixNano())+`}`)
+	for i, m := range []string{lab.HostRole, "ua-1"} {
+		writeFile(t, filepath.Join(rc.Dir, "lab/journal-start-"+m+".json"), fmt.Sprintf(`{"cursor":"c1","bootID":"b-%s","hostNS":%d}`, m, at(-6+i).UnixNano()))
+		writeFile(t, filepath.Join(rc.Dir, "lab/journal-end-"+m+".json"), fmt.Sprintf(`{"cursor":"c9","bootID":"b-%s","hostNS":%d}`, m, at(101+i).UnixNano()))
+	}
 	r, err := Evidence(s, d, rc, evidenceCall)
 	if err != nil {
 		t.Fatal(err)
@@ -470,12 +472,13 @@ func TestEvidenceMonitors(t *testing.T) {
 	}
 	st := got["steal-time"]
 	if st.EndReason != EndLost || !st.From.Equal(at(-4)) || !st.To.Equal(at(99)) || st.ReadyAt == nil || !st.ReadyAt.Equal(at(-4)) ||
-		!st.LastSampleAt.Equal(at(98)) || st.File != "lab-monitors" || st.Journal != nil {
+		!st.LastSampleAt.Equal(at(98)) || st.File != "lab-monitors" || st.Journals != nil {
 		t.Errorf("steal-time: %+v", st)
 	}
-	j := got["clock-step"].Journal
-	if j == nil || j.CursorFrom != "c1" || j.CursorTo != "c9" || j.BootID != "b1" || !j.CursorToAt.Equal(at(101)) || got["boot-id-change"].Journal != nil {
-		t.Errorf("clock-step journal: %+v", j)
+	want := []runjson.Journal{{Host: "lab-host", CursorFrom: "c1", CursorTo: "c9", BootID: "b-lab-host", CursorFromAt: at(-6).UTC(), CursorToAt: at(101).UTC()},
+		{Host: "ua-1", CursorFrom: "c1", CursorTo: "c9", BootID: "b-ua-1", CursorFromAt: at(-5).UTC(), CursorToAt: at(102).UTC()}}
+	if j := got["clock-step"].Journals; !slices.Equal(j, want) || !slices.Equal(got["kernel-clock-message"].Journals, want) || got["boot-id-change"].Journals != nil {
+		t.Errorf("clock-step journals: %+v", j)
 	}
 	// A monitor that never got ready has no readyAt.
 	s.Monitors[0].Ready = false

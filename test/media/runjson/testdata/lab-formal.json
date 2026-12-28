@@ -1085,13 +1085,56 @@
         "to": "2026-12-10T08:02:01.9Z",
         "lastSampleAt": "2026-12-10T08:02:00.9Z",
         "endReason": "stopped",
-        "journal": {
-          "cursorFrom": "s=7a2e;i=b10",
-          "cursorTo": "s=7a2e;i=bf0",
-          "bootID": "2b4f6d80-13a5-4c7e-9f01-6e8d2c4b1a97",
-          "cursorFromAt": "2026-12-10T07:59:37.1Z",
-          "cursorToAt": "2026-12-10T08:02:01.9Z"
-        }
+        "journals": [
+          {
+            "host": "lab-host",
+            "cursorFrom": "s=7a2e;i=b10",
+            "cursorTo": "s=7a2e;i=bf0",
+            "bootID": "2b4f6d80-13a5-4c7e-9f01-6e8d2c4b1a97",
+            "cursorFromAt": "2026-12-10T07:59:37.1Z",
+            "cursorToAt": "2026-12-10T08:02:01.9Z"
+          },
+          {
+            "host": "cp",
+            "cursorFrom": "s=e44b;i=b10",
+            "cursorTo": "s=e44b;i=bf0",
+            "bootID": "8e014c1a-5b2d-4f3e-9a6c-7d1e0f2b3c4d",
+            "cursorFromAt": "2026-12-10T07:59:37.1Z",
+            "cursorToAt": "2026-12-10T08:02:01.9Z"
+          },
+          {
+            "host": "worker-a",
+            "cursorFrom": "s=6a65;i=b10",
+            "cursorTo": "s=6a65;i=bf0",
+            "bootID": "8e024c1a-5b2d-4f3e-9a6c-7d1e0f2b3c4d",
+            "cursorFromAt": "2026-12-10T07:59:37.1Z",
+            "cursorToAt": "2026-12-10T08:02:01.9Z"
+          },
+          {
+            "host": "worker-b",
+            "cursorFrom": "s=0482;i=b10",
+            "cursorTo": "s=0482;i=bf0",
+            "bootID": "8e034c1a-5b2d-4f3e-9a6c-7d1e0f2b3c4d",
+            "cursorFromAt": "2026-12-10T07:59:37.1Z",
+            "cursorToAt": "2026-12-10T08:02:01.9Z"
+          },
+          {
+            "host": "ua-1",
+            "cursorFrom": "s=fd29;i=b10",
+            "cursorTo": "s=fd29;i=bf0",
+            "bootID": "8e044c1a-5b2d-4f3e-9a6c-7d1e0f2b3c4d",
+            "cursorFromAt": "2026-12-10T07:59:37.1Z",
+            "cursorToAt": "2026-12-10T08:02:01.9Z"
+          },
+          {
+            "host": "ua-2",
+            "cursorFrom": "s=443a;i=b10",
+            "cursorTo": "s=443a;i=bf0",
+            "bootID": "8e054c1a-5b2d-4f3e-9a6c-7d1e0f2b3c4d",
+            "cursorFromAt": "2026-12-10T07:59:37.1Z",
+            "cursorToAt": "2026-12-10T08:02:01.9Z"
+          }
+        ]
       },
       {
         "source": "steal-time",
@@ -1110,13 +1153,56 @@
         "to": "2026-12-10T08:02:01.9Z",
         "lastSampleAt": "2026-12-10T08:02:00.9Z",
         "endReason": "stopped",
-        "journal": {
-          "cursorFrom": "s=7a2e;i=d10",
-          "cursorTo": "s=7a2e;i=df0",
-          "bootID": "2b4f6d80-13a5-4c7e-9f01-6e8d2c4b1a97",
-          "cursorFromAt": "2026-12-10T07:59:37.1Z",
-          "cursorToAt": "2026-12-10T08:02:01.9Z"
-        }
+        "journals": [
+          {
+            "host": "lab-host",
+            "cursorFrom": "s=7a2e;i=d10",
+            "cursorTo": "s=7a2e;i=df0",
+            "bootID": "2b4f6d80-13a5-4c7e-9f01-6e8d2c4b1a97",
+            "cursorFromAt": "2026-12-10T07:59:37.1Z",
+            "cursorToAt": "2026-12-10T08:02:01.9Z"
+          },
+          {
+            "host": "cp",
+            "cursorFrom": "s=e44b;i=d10",
+            "cursorTo": "s=e44b;i=df0",
+            "bootID": "8e014c1a-5b2d-4f3e-9a6c-7d1e0f2b3c4d",
+            "cursorFromAt": "2026-12-10T07:59:37.1Z",
+            "cursorToAt": "2026-12-10T08:02:01.9Z"
+          },
+          {
+            "host": "worker-a",
+            "cursorFrom": "s=6a65;i=d10",
+            "cursorTo": "s=6a65;i=df0",
+            "bootID": "8e024c1a-5b2d-4f3e-9a6c-7d1e0f2b3c4d",
+            "cursorFromAt": "2026-12-10T07:59:37.1Z",
+            "cursorToAt": "2026-12-10T08:02:01.9Z"
+          },
+          {
+            "host": "worker-b",
+            "cursorFrom": "s=0482;i=d10",
+            "cursorTo": "s=0482;i=df0",
+            "bootID": "8e034c1a-5b2d-4f3e-9a6c-7d1e0f2b3c4d",
+            "cursorFromAt": "2026-12-10T07:59:37.1Z",
+            "cursorToAt": "2026-12-10T08:02:01.9Z"
+          },
+          {
+            "host": "ua-1",
+            "cursorFrom": "s=fd29;i=d10",
+            "cursorTo": "s=fd29;i=df0",
+            "bootID": "8e044c1a-5b2d-4f3e-9a6c-7d1e0f2b3c4d",
+            "cursorFromAt": "2026-12-10T07:59:37.1Z",
+            "cursorToAt": "2026-12-10T08:02:01.9Z"
+          },
+          {
+            "host": "ua-2",
+            "cursorFrom": "s=443a;i=d10",
+            "cursorTo": "s=443a;i=df0",
+            "bootID": "8e054c1a-5b2d-4f3e-9a6c-7d1e0f2b3c4d",
+            "cursorFromAt": "2026-12-10T07:59:37.1Z",
+            "cursorToAt": "2026-12-10T08:02:01.9Z"
+          }
+        ]
       }
     ],
     "measure": {

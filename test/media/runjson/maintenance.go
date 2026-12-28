@@ -112,15 +112,21 @@ func (c *checker) monitors(r *Run) {
 		if m.EndReason == "stopped" && m.To.Before(r.End) {
 			c.add(join(p, "to"), "is before the end of the run, but the monitor was stopped")
 		}
-		switch j := m.Journal; {
-		case j == nil && slices.Contains(journalSources, m.Source):
-			c.add(join(p, "journal"), "is required for %s", m.Source)
-		case j != nil && !slices.Contains(journalSources, m.Source):
-			c.add(join(p, "journal"), "is only for %v", journalSources)
-		case j != nil:
+		switch isJournal := slices.Contains(journalSources, m.Source); {
+		case len(m.Journals) == 0 && isJournal:
+			c.add(join(p, "journals"), "is required for %s", m.Source)
+		case len(m.Journals) > 0 && !isJournal:
+			c.add(join(p, "journals"), "is only for %v", journalSources)
+		}
+		hosts := map[Name]bool{}
+		for k, j := range m.Journals {
+			jp := index(join(p, "journals"), k)
+			if dup(hosts, j.Host) {
+				c.add(join(jp, "host"), "%s is listed twice", j.Host)
+			}
 			for _, f := range []struct{ name, v string }{{"cursorFrom", j.CursorFrom}, {"cursorTo", j.CursorTo}, {"bootID", j.BootID}} {
 				if f.v == "" {
-					c.add(join(p, "journal."+f.name), "is required")
+					c.add(join(jp, f.name), "is required")
 				}
 			}
 		}
@@ -197,11 +203,15 @@ func (c *checker) judgmentWindows(r *Run) {
 }
 
 // covers reports whether m watched all of w: it was ready by the start
-// and stopped normally after the end, or for a journal source, its
-// cursors were read before the start and after the end.
-func covers(m Monitor, w Interval) bool {
-	if j := m.Journal; j != nil {
-		return !j.CursorFromAt.After(w.From) && !j.CursorToAt.Before(w.To)
+// and stopped normally after the end, or for a journal source, the cursors
+// of each machine's journal were read before the start and after the end.
+func covers(m Monitor, w Interval, machines []Name) bool {
+	if slices.Contains(journalSources, m.Source) {
+		return !slices.ContainsFunc(machines, func(h Name) bool {
+			return !slices.ContainsFunc(m.Journals, func(j Journal) bool {
+				return j.Host == h && !j.CursorFromAt.After(w.From) && !j.CursorToAt.Before(w.To)
+			})
+		})
 	}
 	return m.EndReason == "stopped" && m.ReadyAt != nil && !m.ReadyAt.After(w.From) && !m.To.Before(w.To)
 }
@@ -212,7 +222,11 @@ func covers(m Monitor, w Interval) bool {
 // unseen.
 func (c *checker) monitorVoid(r *Run) {
 	l := r.Lab
-	if l == nil || l.Measure == nil || !slices.ContainsFunc(l.Monitors, func(m Monitor) bool { return !covers(m, *l.Measure) }) {
+	if l == nil || l.Measure == nil {
+		return
+	}
+	machines := append(r.vms(), "lab-host")
+	if !slices.ContainsFunc(l.Monitors, func(m Monitor) bool { return !covers(m, *l.Measure, machines) }) {
 		return
 	}
 	const key = "observation-requirement/monitor-coverage"

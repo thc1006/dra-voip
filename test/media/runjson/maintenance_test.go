@@ -67,9 +67,10 @@ func TestMonitors(t *testing.T) {
 			mon(r, 0).ReadyAt, mon(r, 0).LastSampleAt, mon(r, 0).EndReason = nil, nil, "failed-to-start"
 			r.Judgments = nil
 		}, "", ""},
-		{"journal source without journal", func(r *Run) { mon(r, 1).Journal = nil }, "lab.monitors[1].journal", "required for clock-step"},
-		{"journal on steal time", func(r *Run) { mon(r, 2).Journal = mon(r, 1).Journal }, "lab.monitors[2].journal", "only for"},
-		{"journal without boot ID", func(r *Run) { mon(r, 1).Journal.BootID = "" }, "lab.monitors[1].journal.bootID", "required"},
+		{"journal source without journal", func(r *Run) { mon(r, 1).Journals = nil }, "lab.monitors[1].journals", "required for clock-step"},
+		{"journal on steal time", func(r *Run) { mon(r, 2).Journals = mon(r, 1).Journals }, "lab.monitors[2].journals", "only for"},
+		{"journal without boot ID", func(r *Run) { mon(r, 1).Journals[2].BootID = "" }, "lab.monitors[1].journals[2].bootID", "required"},
+		{"journal of a machine twice", func(r *Run) { mon(r, 1).Journals[2].Host = "cp" }, "lab.monitors[1].journals[2].host", "twice"},
 		{"file kind", func(r *Run) { mon(r, 0).File = r.Captures[0].PCAP }, "lab.monitors[0].file", "want maintenance-monitor"},
 	})
 	checkChanges(t, "g0b-not-started", []change{
@@ -182,9 +183,10 @@ func TestMonitorCoverage(t *testing.T) {
 		{"lost, pass holds", lost, "judgments[0].result", key},
 		{"lost, void", func(r *Run) { lost(r); voided(r) }, "", ""},
 		{"ready late", func(r *Run) { r.Lab.Monitors[0].ReadyAt = new(r.Lab.Measure.From.Add(time.Second)) }, "judgments[0].result", key},
-		{"journal read late", func(r *Run) { r.Lab.Monitors[1].Journal.CursorFromAt = r.Lab.Measure.From.Add(time.Second) }, "judgments[0].result", key},
+		{"a VM's journal read late", func(r *Run) { r.Lab.Monitors[1].Journals[5].CursorFromAt = r.Lab.Measure.From.Add(time.Second) }, "judgments[0].result", key},
 		{"stopped late but covering", func(r *Run) { r.Lab.Monitors[0].To = r.Lab.Monitors[0].To.Add(time.Minute) }, "", ""},
-		{"journal read before the end", func(r *Run) { r.Lab.Monitors[1].Journal.CursorToAt = r.Lab.Measure.To.Add(-time.Second) }, "judgments[0].result", key},
+		{"a VM's journal read before the end", func(r *Run) { r.Lab.Monitors[1].Journals[5].CursorToAt = r.Lab.Measure.To.Add(-time.Second) }, "judgments[0].result", key},
+		{"a VM's journal missing", func(r *Run) { r.Lab.Monitors[1].Journals = r.Lab.Monitors[1].Journals[:5] }, "judgments[0].result", key},
 		{"exited early after the end", func(r *Run) { r.Lab.Monitors[0].EndReason = "exited-early" }, "judgments[0].result", key},
 		{"lost, packets fail", func(r *Run) {
 			lost(r)
