@@ -78,11 +78,13 @@ func (e *Executor) Register(ctx context.Context, sets []v1alpha1.SetAuthority) e
 		return nil
 	}
 	var ids []int32
+	created := map[int32]metav1.Time{}
 	for _, sa := range sets {
 		// At a later revision the set may have been a candidate on another
 		// node.
 		if a := r.Sets[sa.Spec.SetID]; a.Unregistered && !a.Pending && sa.Status.Revision <= a.Revision {
 			ids = append(ids, sa.Spec.SetID)
+			created[sa.Spec.SetID] = sa.CreationTimestamp
 		}
 	}
 	if len(ids) == 0 {
@@ -114,7 +116,7 @@ func (e *Executor) Register(ctx context.Context, sets []v1alpha1.SetAuthority) e
 			}
 			re, err := e.registrable(ctx, s)
 			if err == nil {
-				err = e.register(ctx, r.Incarnation, re, s)
+				err = e.register(ctx, r.Incarnation, re, s, created[id])
 			}
 			// After a conflict with the node's write the next tick registers.
 			if apierrors.IsConflict(err) {
@@ -135,9 +137,10 @@ func (e *Executor) Register(ctx context.Context, sets []v1alpha1.SetAuthority) e
 // register writes to re, the RelayEpoch of s, that it is registered under
 // incarnation inc of Kamailio, once Kamailio has the evidence keys of s
 // and still is inc: the node asks for evidence from then on, and only a
-// Kamailio with the keys can answer. A registered re stays as it is.
-func (e *Executor) register(ctx context.Context, inc string, re *v1alpha1.RelayEpoch, s v1alpha1.SetAuthoritySpec) error {
-	if re.Status.Kamailio.Registered {
+// Kamailio with the keys can answer. A registered re stays as it is, and so
+// does one that is not newer than its SetAuthority, created at set.
+func (e *Executor) register(ctx context.Context, inc string, re *v1alpha1.RelayEpoch, s v1alpha1.SetAuthoritySpec, set metav1.Time) error {
+	if re.Status.Kamailio.Registered || !set.Before(&re.CreationTimestamp) {
 		return nil
 	}
 	if err := e.addEvidence(ctx, s); err != nil {
