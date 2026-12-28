@@ -26,6 +26,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -56,7 +57,7 @@ func TestNetemTaps(t *testing.T) {
 	} {
 		it := &Item{Item: baseline.Item{CaseID: "M20", Variant: tc.variant, Query: true}, Purpose: runjson.Purpose(tc.purpose)}
 		su, err := setupOf(it, topology.G0b(), testCall)
-		if err != nil || !slices.Equal(su.netem, tc.want) {
+		if err != nil || !reflect.DeepEqual(su.netem, tc.want) {
 			t.Errorf("%s %s: netem %+v, %v; want %+v", tc.variant, tc.purpose, su.netem, err, tc.want)
 		}
 	}
@@ -436,7 +437,7 @@ func TestFormalNetemTaps(t *testing.T) {
 	}
 	var got []string
 	for _, tp := range su.netem {
-		got = append(got, tp.UA+" "+strings.Join(lab.NetemAdd(tp.Tap, tp.filterSrc(), tp.Dst, tp.Port, lab.Netem{DelayMs: 150, JitterMs: 70})[3][12:], " "))
+		got = append(got, tp.UA+" "+strings.Join(tp.filters()[0][12:], " "))
 	}
 	want := []string{"ua-b match ip dst 10.77.0.22/32 match ip dport 4000 0xfffe flowid 1:2", "ua-a match ip dst 10.77.0.21/32 match ip dport 4000 0xfffe flowid 1:2"}
 	if !slices.Equal(got, want) {
@@ -452,6 +453,48 @@ func TestFormalNetemTaps(t *testing.T) {
 	for _, n := range []*lab.Netem{nil, &lab.DefaultNetem} {
 		if _, err := setupOf(formal(n), top, testCall); err == nil {
 			t.Errorf("netem %+v: a formal run took it", n)
+		}
+	}
+}
+
+// Behind N02's NAT ua-a gets RTP and SIP at the NAT's ports, and its netem
+// delays only what a relay sends there.
+func TestFormalNetemTapsNAT(t *testing.T) {
+	top := topology.G0b()
+	top.G2 = true
+	const filter = "match ip src 10.77.0.%d/32 match ip dst 10.77.0.21/32 match ip dport 40000 0xc000 flowid 1:2"
+	for _, tc := range []struct {
+		caseID, variant string
+		filters         []string
+		port            uint16 // the relay sends ua-a's RTP to
+		control         uint16
+	}{
+		{"N01", "preserve", []string{"match ip dst 10.77.0.21/32 match ip dport 4000 0xfffe flowid 1:2"}, 4000, 4002},
+		{"N02", "rewrite", []string{fmt.Sprintf(filter, 11), fmt.Sprintf(filter, 12)}, 40999, 49152},
+		{"N02", "return-dropped", []string{fmt.Sprintf(filter, 11), fmt.Sprintf(filter, 12)}, 40999, 49152},
+	} {
+		it := &Item{Item: baseline.Item{CaseID: tc.caseID, Variant: tc.variant}, Purpose: "formal", Netem: &lab.Netem{DelayMs: 150, JitterMs: 70}}
+		su, err := setupOf(it, top, testCall)
+		if err != nil || len(su.netem) != 2 || su.netem[0].Relays != nil {
+			t.Fatalf("%s %s: netem taps %+v, %v; want ua-b's of any source and ua-a's", tc.caseID, tc.variant, su.netem, err)
+		}
+		tp := su.netem[1]
+		var got []string
+		for _, f := range tp.filters() {
+			got = append(got, strings.Join(f[12:], " "))
+		}
+		if !slices.Equal(got, tc.filters) || tp.control() != tc.control {
+			t.Errorf("%s %s: filters %q, control port %d; want %q, %d", tc.caseID, tc.variant, got, tp.control(), tc.filters, tc.control)
+		}
+		for _, d := range []struct {
+			src  string
+			port uint16
+			want bool
+		}{{"10.77.0.11:30000", tc.port, true}, {"10.77.0.12:30000", tc.port, true}, {"10.77.0.11:30000", tc.control, false}, {"10.77.0.10:5060", 40500, false}} {
+			u := capture.UDP{Src: netip.MustParseAddrPort(d.src), Dst: netip.AddrPortFrom(tp.Dst, d.port)}
+			if got := tp.delays(u); got != d.want {
+				t.Errorf("%s %s: from %s to port %d delayed %t, want %t", tc.caseID, tc.variant, d.src, d.port, got, d.want)
+			}
 		}
 	}
 }

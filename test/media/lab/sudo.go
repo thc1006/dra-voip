@@ -28,9 +28,10 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"syscall"
+
+	"github.com/thc1006/dra-voip/test/media/nat"
 )
 
 // SudoCall is a command to run as root on the lab host.
@@ -199,7 +200,8 @@ func allowed(c SudoCall, stateDir string) error {
 
 // netemCall reports whether a is a command of NetemAdd, NetemReads or
 // NetemDel on the media tap of a ua VM, with addresses of the media
-// network or any source, the UAs' RTP port and a netem that Check passes.
+// network or any source, the UAs' RTP port and a netem that Check passes,
+// or NetemFilter's for one source and the ports a NAT rewrites to.
 func netemCall(a []string) bool {
 	i := slices.Index(a, "dev")
 	if i < 0 || i+1 == len(a) {
@@ -211,22 +213,19 @@ func netemCall(a []string) bool {
 		return false
 	}
 	var src, dst netip.Prefix
-	var port uint64
 	media := G0b().MediaPrefix
 	switch len(a) {
 	case 27:
 		src, _ = netip.ParsePrefix(a[15])
 		dst, _ = netip.ParsePrefix(a[19])
-		port, _ = strconv.ParseUint(a[23], 10, 16)
 		if src.Bits() != 32 || !media.Contains(src.Addr()) {
 			return false
 		}
 	case 23:
 		// A filter of any source.
 		dst, _ = netip.ParsePrefix(a[15])
-		port, _ = strconv.ParseUint(a[19], 10, 16)
 	}
-	if (len(a) == 27 || len(a) == 23) && (dst.Bits() != 32 || !media.Contains(dst.Addr()) || port != uaRTPPort) {
+	if (len(a) == 27 || len(a) == 23) && (dst.Bits() != 32 || !media.Contains(dst.Addr())) {
 		return false
 	}
 	n := DefaultNetem
@@ -236,7 +235,10 @@ func netemCall(a []string) bool {
 			return false
 		}
 	}
-	cmds := slices.Concat(NetemAdd(tap, src.Addr(), dst.Addr(), uint16(port), n), NetemReads(tap), [][]string{NetemDel(tap)})
+	cmds := slices.Concat(NetemAdd(tap, src.Addr(), dst.Addr(), uaRTPPort, n), NetemReads(tap), [][]string{NetemDel(tap)})
+	if src.IsValid() {
+		cmds = append(cmds, NetemFilter(tap, src.Addr(), dst.Addr(), nat.RewriteMin, NATMask))
+	}
 	return slices.ContainsFunc(cmds, func(c []string) bool { return slices.Equal(c, a) })
 }
 

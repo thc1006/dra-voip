@@ -21,6 +21,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/thc1006/dra-voip/test/media/nat"
 )
 
 func TestNetemAdd(t *testing.T) {
@@ -49,6 +51,14 @@ func TestNetemAddAnySource(t *testing.T) {
 		if got := netemCall(strings.Fields(f)); got != ok {
 			t.Errorf("netemCall(%q) = %t, want %t", f, got, ok)
 		}
+	}
+}
+
+// NATMask takes every port a NAT rewrites to, and no UA's RTP port.
+func TestNATMask(t *testing.T) {
+	const port = nat.RewriteMin & NATMask
+	if nat.RewriteMax&NATMask != port || uaRTPPort&NATMask == port {
+		t.Errorf("mask %#x: ports %d to %d and %d; want the first two alike and the last not", NATMask, nat.RewriteMin, nat.RewriteMax, uaRTPPort)
 	}
 }
 
