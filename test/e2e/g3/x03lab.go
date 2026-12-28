@@ -46,13 +46,17 @@ type LabRestart struct {
 type KamailioList struct{ Before, After string }
 
 // TermRaised judges x03-term-raised: the restart raised the ControlTerm's
-// term, and the executor acknowledged the new term.
-func TermRaised(l LabRestart) g1.Observation {
+// term, and the executor acknowledged the new term. kept is why the term
+// may stay as it was, if it may. A lower term fails even then.
+func TermRaised(l LabRestart, kept string) g1.Observation {
 	if len(l.TermsBefore) != 1 || len(l.TermsAfter) != 1 {
 		return g1.NewObservation("x03-term-raised", nil, []string{fmt.Sprintf("%d ControlTerms before the restart, %d after, not one each",
 			len(l.TermsBefore), len(l.TermsAfter))})
 	}
 	b, a := l.TermsBefore[0], l.TermsAfter[0]
+	if kept != "" && a.Spec.Term >= b.Spec.Term {
+		return g1.NewObservation("x03-term-raised", nil, []string{kept})
+	}
 	var fails []string
 	if a.Spec.Term <= b.Spec.Term {
 		fails = append(fails, fmt.Sprintf("term %d after the restart, %d before", a.Spec.Term, b.Spec.Term))

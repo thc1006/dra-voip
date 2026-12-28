@@ -23,13 +23,16 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
@@ -98,7 +101,7 @@ func TestX03LabObservations(t *testing.T) {
 		l := labRestart()
 		tc.change(&l)
 		judge := map[string]func(LabRestart) string{
-			"x03-term-raised":   func(l LabRestart) string { return string(TermRaised(l).Result) },
+			"x03-term-raised":   func(l LabRestart) string { return string(TermRaised(l, "").Result) },
 			"x03-fence-first":   func(l LabRestart) string { return string(FenceFirst(l).Result) },
 			"x03-kamailio-kept": func(l LabRestart) string { return string(KamailioKept(l).Result) },
 		}[tc.kind]
@@ -256,20 +259,75 @@ func TestX03Lab(t *testing.T) {
 	if obs, err := X03(dir); err != nil || len(obs) != 8 || verdict(obs) != "FAIL" {
 		t.Errorf("X03() of a formal call, with Kamailio's sets changed = %d observations, %s, %v; want 8, FAIL", len(obs), verdict(obs), err)
 	}
-	// Neither the fence nor Kamailio's sets depend on when the restart came.
+	// Neither the fence, Kamailio's sets nor the term depend on when the
+	// restart came.
 	r.Marks["restart"] = r.Call.End.Add(time.Second)
-	for i, want := range []string{"INVALID", "FAIL", "FAIL"} {
+	for i, want := range []string{"INVALID", "FAIL", "FAIL", "FAIL"} {
 		l := labRestart()
 		switch i {
 		case 1:
 			l.Sets[0] = set("set-1", 2, "2026-12-19T10:00:04Z")
 		case 2:
 			l.KamailioCandidates.After = cands(5, "")
+		case 3:
+			l.TermsAfter = l.TermsBefore
+			l.Sets[0] = set("set-1", 1, "2026-12-19T10:00:06Z")
 		}
 		dir := writeX03(t, r)
 		writeLabRestart(t, dir, l)
 		if obs, err := X03(dir); err != nil || verdict(obs) != want {
 			t.Errorf("X03() %d of a restart after the call = %s %v, %v, want %s", i, verdict(obs), obs, err, want)
+		}
+	}
+	// sigterm makes a new Pod, whose containers did not restart.
+	again := r
+	again.Variant, again.After.Controllers = "sigterm", []corev1.Pod{controllerPod("d", 0)}
+	l = labRestart()
+	l.TermsAfter = l.TermsBefore
+	l.Sets[0] = set("set-1", 1, "2026-12-19T10:00:06Z")
+	dir = writeX03(t, again)
+	writeLabRestart(t, dir, l)
+	if obs, err := X03(dir); err != nil || verdict(obs) != "FAIL" {
+		t.Errorf("X03() of a new Pod that raised no term = %s %v, %v, want FAIL", verdict(obs), obs, err)
+	}
+	// voip-controller that did not restart raises no term.
+	same := r
+	same.After.Controllers = r.Before.Controllers
+	l = labRestart()
+	l.TermsAfter = l.TermsBefore
+	l.Sets[0] = set("set-1", 1, "2026-12-19T10:00:06Z")
+	dir = writeX03(t, same)
+	writeLabRestart(t, dir, l)
+	if obs, err := X03(dir); err != nil || verdict(obs) != "INVALID" {
+		t.Errorf("X03() without a restart = %s %v, %v, want INVALID", verdict(obs), obs, err)
+	}
+	// Nor is a new term due from one that is not Ready, or from two Pods,
+	// but a lower term still fails.
+	looping, _ := neverReady()
+	looping.Call = r.Call
+	away, _ := neverReady()
+	away.Call, away.Return.Nodes[0].Status.Conditions[0].Status = r.Call, corev1.ConditionUnknown
+	two := again
+	two.After.Controllers = append(two.After.Controllers, controllerPod("e", 0))
+	for _, tc := range []struct {
+		name string
+		run  Restart
+		term int64
+		want runjson.JudgmentResult
+		all  string
+	}{
+		{"not Ready, term kept", looping, 1, "void", "FAIL"},
+		{"not Ready, term lowered", looping, 0, "fail", "FAIL"},
+		{"not Ready on a node that may be why, term kept", away, 1, "void", "INVALID"},
+		{"not Ready on a node that may be why, term lowered", away, 0, "fail", "FAIL"},
+		{"two Pods, term kept", two, 1, "void", "INVALID"},
+	} {
+		l.TermsAfter = term(tc.term, tc.term, "2026-12-19T10:00:00Z")
+		dir := writeX03(t, tc.run)
+		writeLabRestart(t, dir, l)
+		obs, err := X03(dir)
+		if i := slices.IndexFunc(obs, func(o g1.Observation) bool { return o.Kind == "x03-term-raised" }); err != nil || i < 0 || obs[i].Result != tc.want || verdict(obs) != tc.all {
+			t.Errorf("%s: X03() = %s %v, %v, want %s with x03-term-raised %s", tc.name, verdict(obs), obs, err, tc.all, tc.want)
 		}
 	}
 	dir = writeX03(t, r)
