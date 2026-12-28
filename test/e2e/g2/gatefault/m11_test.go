@@ -105,7 +105,8 @@ func TestM11(t *testing.T) {
 		{"new call after the close", "FAIL", "first offer of c9 went to RTPengine under cookie e-9", newOffer("c9", "e-9")},
 		{"first offer lost", "INVALID", "1 missed", func(r *Raced) { newOffer("c9", "e-9")(r); r.BackendErr = errors.New("1 missed") }},
 		{"new call after the close, a packet missed later", "FAIL", "first offer of c9 went to RTPengine under cookie e-4", func(r *Raced) { numbered(r); newOffer("c9", "e-4")(r) }},
-		{"new call after the close, a packet missed before it", "INVALID", "1 missed", func(r *Raced) { numbered(r); newOffer("c9", "e-5")(r) }},
+		{"new call after the close, a packet missed between them", "FAIL", "first offer of c9 went to RTPengine under cookie e-5, after 3", func(r *Raced) { numbered(r); r.Closed.sent = 3; newOffer("c9", "e-5")(r) }},
+		{"new call after the close, the last command before it missed", "INVALID", "1 missed", func(r *Raced) { numbered(r); r.Closed.sent = 4; newOffer("c9", "e-5")(r) }},
 		{"the capture's first packet missed", "INVALID", "1 missed", func(r *Raced) {
 			numbered(r)
 			r.Backend[0].Messages = r.Backend[0].Messages[1:]
