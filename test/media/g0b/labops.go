@@ -98,6 +98,10 @@ func (o labOps) bumpRunCount() error { return bumpRunCount(o.d) }
 // of the lab's cluster.
 var kubeConfigs = []string{"/var/lib/kubelet/config.yaml", "/etc/containerd/config.toml"}
 
+// systemdCgroupFile is where a run keeps, by node, whether runc uses
+// systemd cgroups, as containerd says.
+const systemdCgroupFile = "lab/systemd-cgroup.json"
+
 // clusterNodes are the lab VMs of the cluster; the UAs run in podman,
 // outside it.
 func clusterNodes(l lab.Lab) []string {
@@ -113,8 +117,9 @@ func clusterNodes(l lab.Lab) []string {
 // recordBuild keeps in rc.Dir what run.json says the run ran with: the
 // build inputs of our images, the version of the tcpdump that the capture
 // runs as root, the SHA-256 of the kubelet and containerd configs of each
-// node, and, when the workload started, what kamailio -c says of the
-// config in the running Kamailio, which the config reads rest on.
+// node, whether runc uses systemd cgroups there, and, when the workload
+// started, what kamailio -c says of the config in the running Kamailio,
+// which the config reads rest on.
 func (o labOps) recordBuild(ctx context.Context, rc RunContext, workload bool) error {
 	err := copyBuildInputs(o.d, rc.Dir)
 	out, terr := o.d.sudo(ctx, "tcpdump", "--version")
@@ -123,13 +128,19 @@ func (o labOps) recordBuild(ctx context.Context, rc RunContext, workload bool) e
 	}
 	err = errors.Join(err, terr)
 	var sums []byte
+	cgroups := map[string]bool{}
 	for _, node := range clusterNodes(o.d.Lab) {
 		b, verr := o.d.vm(ctx, node, slices.Concat([]string{"sudo", "-n", "sha256sum", "--"}, kubeConfigs)...)
 		for l := range strings.Lines(string(b)) {
 			sums = append(sums, node+" "+l...)
 		}
-		err = errors.Join(err, verr)
+		dump, derr := o.d.vm(ctx, node, "sudo", "-n", "containerd", "config", "dump")
+		if derr == nil {
+			cgroups[node] = labctl.SystemdCgroup(string(dump))
+		}
+		err = errors.Join(err, verr, derr)
 	}
+	err = errors.Join(err, lab.WriteRecord(filepath.Join(rc.Dir, systemdCgroupFile), cgroups))
 	if werr := os.WriteFile(filepath.Join(rc.Dir, "lab", "kube-configs.sha256"), sums, 0o600); err == nil {
 		err = werr
 	}

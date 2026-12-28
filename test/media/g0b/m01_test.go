@@ -423,6 +423,7 @@ func (o gatedOps) recordBuild(_ context.Context, rc RunContext, _ bool) error {
 		sums += node + " " + strings.Repeat("a", 64) + "  " + kubeConfigs[0] + "\n" + node + " " + strings.Repeat("b", 64) + "  " + kubeConfigs[1] + "\n"
 	}
 	writeFile(o.t, filepath.Join(rc.Dir, "lab", "kube-configs.sha256"), sums)
+	writeFile(o.t, filepath.Join(rc.Dir, systemdCgroupFile), `{"cp": true, "worker-a": true, "worker-b": true}`)
 	return o.step("recordBuild")
 }
 
