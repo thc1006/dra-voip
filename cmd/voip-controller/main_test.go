@@ -323,12 +323,13 @@ func TestMainPassesStartDeadline(t *testing.T) {
 func TestMainPassesRelayFlags(t *testing.T) {
 	bin := "/opt/voip-relay/voip-relay"
 	for _, c := range []struct {
-		flag string
-		want []string
+		flags string
+		want  []string
 	}{
 		{"", []string{bin, "run"}},
 		{"--relay-demo-media", []string{bin, "run", "--demo-media"}},
 		{"--relay-protocol=2", []string{bin, "run", "--protocol=2", "--termination-grace-period=600"}},
+		{"--relay-protocol=2 --relay-termination-grace-period=90", []string{bin, "run", "--protocol=2", "--termination-grace-period=90"}},
 		{"--relay-accept-rtpengine-version=mr12.5.1.31", []string{bin, "run", "--accept-rtpengine-version=mr12.5.1.31"}},
 	} {
 		relays := fakeRelays{{ObjectMeta: metav1.ObjectMeta{Name: "relay-1", Namespace: "voip-ns1"}}}
@@ -342,20 +343,17 @@ func TestMainPassesRelayFlags(t *testing.T) {
 			}
 			return false, nil, nil
 		})
-		args := []string{"--witness-source=kamailio", "--control-term=kamailio-0", "--managed-namespaces=voip-ns1",
-			"--relay-image=r", "--rtpengine-image=e", "--relay-rules=h"}
-		if c.flag != "" {
-			args = append(args, c.flag)
-		}
+		args := append([]string{"--witness-source=kamailio", "--control-term=kamailio-0", "--managed-namespaces=voip-ns1",
+			"--relay-image=r", "--rtpengine-image=e", "--relay-rules=h"}, strings.Fields(c.flags)...)
 		if rc := run(args, io.Discard); rc != 0 || pod == nil {
-			t.Fatalf("%q: exit %d, Pod %v; want 0 and a relay Pod", c.flag, rc, pod)
+			t.Fatalf("%q: exit %d, Pod %v; want 0 and a relay Pod", c.flags, rc, pod)
 		}
 		if got := pod.Spec.Containers[0]; got.Image != "e" || pod.Spec.InitContainers[0].Image != "r" || !slices.Equal(got.Command, c.want) {
-			t.Errorf("%q: images %s and %s, command %q; want r, e and %q", c.flag, pod.Spec.InitContainers[0].Image, got.Image, got.Command, c.want)
+			t.Errorf("%q: images %s and %s, command %q; want r, e and %q", c.flags, pod.Spec.InitContainers[0].Image, got.Image, got.Command, c.want)
 		}
 		l, err := kc.CoreV1().ConfigMaps("voip-ns1").Get(t.Context(), "voip-relays-ledger", metav1.GetOptions{})
 		if err != nil || l.Annotations["dra.voip/relay-rules"] != "h" {
-			t.Errorf("%q: ledger %v, %v; want rules h", c.flag, l, err)
+			t.Errorf("%q: ledger %v, %v; want rules h", c.flags, l, err)
 		}
 	}
 }
