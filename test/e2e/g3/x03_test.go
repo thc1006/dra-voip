@@ -21,7 +21,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"log/slog"
 	"maps"
 	"os"
@@ -126,6 +125,8 @@ func TestControllerWorks(t *testing.T) {
 	unheld.After.Leases[0].Spec.HolderIdentity = nil
 	unrelated := restart()
 	unrelated.After.Leases = []coordinationv1.Lease{{ObjectMeta: metav1.ObjectMeta{Name: "another"}}}
+	unreadLeases := restart()
+	unreadLeases.After.Unread, unreadLeases.Log = map[string]bool{"leases": true}, leads.Log
 	gone := restart()
 	gone.After.Controllers = nil
 	away, _ := neverReady()
@@ -153,6 +154,7 @@ func TestControllerWorks(t *testing.T) {
 		{name: "the Lease is another Pod's, no log", r: otherUnread, want: "fail"},
 		{name: "the Lease has no holder", r: unheld, want: "fail"},
 		{name: "a Lease that is not voip-controller's", r: unrelated, want: "holds"},
+		{name: "the Leases were not read", r: unreadLeases, want: "holds"},
 		{name: "no Pod", r: gone, want: "void"},
 		{name: "not Ready again on a node that was not Ready", r: away, want: "void"},
 		{name: "the new Pod is on no node", r: unscheduled, want: "void"},
@@ -230,6 +232,8 @@ func TestRelaysKept(t *testing.T) {
 	replaced.After.Relays[0].Status.ContainerStatuses[0].ContainerID = "c-9"
 	gone := restart()
 	gone.Before.Relays, gone.After.Relays = gone.Before.Relays[:2], gone.After.Relays[:2]
+	unread := restart()
+	unread.Before.Unread, unread.Before.Relays = map[string]bool{"relays": true}, nil
 	tests := []struct {
 		name string
 		r    Restart
@@ -242,6 +246,7 @@ func TestRelaysKept(t *testing.T) {
 		{name: "relay-1's container restarted", r: restarted, want: "fail"},
 		{name: "relay-1's container replaced", r: replaced, want: "fail"},
 		{name: "no relay-3", r: gone, want: "fail"},
+		{name: "the relay Pods before were not read", r: unread, want: "holds"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -261,6 +266,8 @@ func TestBlocksKept(t *testing.T) {
 	empty.Before, empty.After = Cluster{}, Cluster{}
 	raised := restart()
 	raised.After.Epochs[0].Spec.Epoch = "e2"
+	unread := restart()
+	unread.Before.Quarantines, unread.After.Unread = quarantined.After.Quarantines, map[string]bool{"blockquarantines": true}
 	tests := []struct {
 		name string
 		r    Restart
@@ -271,6 +278,7 @@ func TestBlocksKept(t *testing.T) {
 		{name: "quarantined", r: quarantined, want: "fail"},
 		{name: "nothing read", r: empty, want: "void"},
 		{name: "the epoch changed", r: raised, want: "fail"},
+		{name: "the quarantines after were not read", r: unread, want: "holds"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -415,8 +423,8 @@ func TestX03(t *testing.T) {
 	if err := os.Remove(filepath.Join(dir, "ledgers-after.json")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := X03(dir); !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("X03() of a run without ledgers-after.json = %v, want %v", err, fs.ErrNotExist)
+	if obs, err = X03(dir); err != nil || verdict(obs) != "FAIL" {
+		t.Errorf("X03() of a voip-controller never Ready again, without ledgers-after.json = %s, %v, want FAIL", verdict(obs), err)
 	}
 }
 
