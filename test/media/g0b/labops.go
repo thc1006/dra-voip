@@ -151,21 +151,21 @@ func (o labOps) recordBuild(ctx context.Context, rc RunContext, workload bool) e
 	if cerr != nil {
 		return errors.Join(err, cerr)
 	}
+	cfg, gerr := o.readKamailioCfg(ctx, rc, "end")
+	err = errors.Join(err, gerr)
 	argv := slices.Concat(kubectl, []string{"exec", "-n", "kube-system", "kamailio-cp", "-c", "kamailio", "--", "kamailio"}, g0a.KamailioArgs(true))
 	if o.d.G2 {
 		argv = slices.Concat(kubectl, []string{"exec", "-n", "kamailio", "deploy/kamailio", "-c", "kamailio", "--", "kamailio", "-c", "-f", g2Cfg, "-M", "16"})
 		// The run keeps the g2.cfg that the chart's Kamailio runs.
-		cfg, _, gerr := onVM(ctx, o.d.Exec, o.d.SSH, cp.Mgmt, nil,
-			slices.Concat(kubectl, []string{"exec", "-n", "kamailio", "deploy/kamailio", "-c", "kamailio", "--", "cat", g2Cfg})...)
 		if gerr == nil {
-			gerr = os.WriteFile(filepath.Join(rc.Dir, g0a.G2Cfg), cfg, 0o600)
+			err = errors.Join(err, os.WriteFile(filepath.Join(rc.Dir, g0a.G2Cfg), cfg, 0o600))
 		}
 		// Kamailio's sets come from the SetAuthorities.
 		sets, serr := o.kubectl(ctx, nil, "get", "setauthorities", "-o", "json")
 		if serr == nil {
 			serr = os.WriteFile(filepath.Join(rc.Dir, g2Sets), sets, 0o600)
 		}
-		err = errors.Join(err, gerr, serr, lab.WriteRecord(filepath.Join(rc.Dir, ownTopologyFile), o.d.Topology))
+		err = errors.Join(err, serr, lab.WriteRecord(filepath.Join(rc.Dir, ownTopologyFile), o.d.Topology))
 	}
 	stdout, stderr, cerr := onVM(ctx, o.d.Exec, o.d.SSH, cp.Mgmt, nil, argv...)
 	werr := os.WriteFile(filepath.Join(rc.Dir, g0a.KamailioCheckLog), []byte(g0a.MaskText(rc.Dir, string(stdout)+string(stderr))), 0o600)
@@ -336,12 +336,16 @@ func (o labOps) startCaptures(ctx context.Context, rc RunContext) (captureSet, e
 // Startup complete and checks its priority, then Kamailio as a static Pod
 // of this run, ready when the container of its new UID logs G0-READY:
 // relays first, as Kamailio disables one it cannot reach. On the G2 path
-// it only checks that the chart's Kamailio admits calls.
+// it only checks that the chart's Kamailio admits calls. Then it reads
+// Kamailio's config.
 func (o labOps) startWorkload(ctx context.Context, rc RunContext, c g0a.Call) error {
 	if o.d.G2 {
 		out, err := o.kubectl(ctx, nil, "get", "controlterm", g2ControlTerm, "-o", "jsonpath={.status.admission}")
 		if err == nil && string(out) != "Open" {
 			err = fmt.Errorf("ControlTerm %s has admission %q, want Open", g2ControlTerm, out)
+		}
+		if err == nil {
+			_, err = o.readKamailioCfg(ctx, rc, "start")
 		}
 		return err
 	}
@@ -373,7 +377,29 @@ func (o labOps) startWorkload(ctx context.Context, rc RunContext, c g0a.Call) er
 	if err == nil {
 		_, err = WaitKamailio(ctx, o.d.Exec, o.d.SSH, cp.Mgmt, rc.RunID, "", kamailioWait)
 	}
+	if err == nil {
+		_, err = o.readKamailioCfg(ctx, rc, "start")
+	}
 	return err
+}
+
+// kamailioReadFile is where a run keeps the config files of the running
+// Kamailio, one after the other, as read at at.
+func kamailioReadFile(at runjson.CfgReadAt) string { return "kamailio/read-" + string(at) + ".cfg" }
+
+// readKamailioCfg reads the config files of the running Kamailio and keeps
+// them in kamailioReadFile(at).
+func (o labOps) readKamailioCfg(ctx context.Context, rc RunContext, at runjson.CfgReadAt) ([]byte, error) {
+	args := []string{"exec", "-n", "kube-system", "kamailio-cp", "-c", "kamailio", "--", "cat", "/cfg/g0.cfg", "/cfg/g0-sets.cfg", "/cfg/g0-variant.cfg"}
+	if o.d.G2 {
+		args = []string{"exec", "-n", "kamailio", "deploy/kamailio", "-c", "kamailio", "--", "cat", g2Cfg}
+	}
+	cfg, err := o.kubectl(ctx, nil, args...)
+	if err != nil {
+		return nil, err
+	}
+	name := filepath.Join(rc.Dir, kamailioReadFile(at))
+	return cfg, errors.Join(os.MkdirAll(filepath.Dir(name), 0o700), os.WriteFile(name, cfg, 0o600))
 }
 
 // waitLog waits until Pod name in the G0b namespace has logged want.
