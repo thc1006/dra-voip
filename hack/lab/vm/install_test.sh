@@ -547,7 +547,7 @@ check "kubernetes: its repository is a pinned source" logged '^apt-get indextarg
 check "kubernetes: crictl config" same "$R/etc/crictl.yaml" 'runtime-endpoint: unix:///run/containerd/containerd.sock'
 setup_node
 run control-plane
-check "kubernetes: no nftables on the control plane" logged "^$apt install -y chrony tcpdump curl ca-certificates gpg$"
+check "kubernetes: nftables on the control plane" logged "^$apt install -y chrony tcpdump curl ca-certificates gpg nftables$"
 setup_node
 echo 'kubernetes key, later expiry' >"$T/files/Release.key"
 run worker
