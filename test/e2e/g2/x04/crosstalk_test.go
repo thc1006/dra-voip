@@ -17,6 +17,7 @@ limitations under the License.
 package x04
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"maps"
@@ -152,11 +153,12 @@ func lackingFiles(t *testing.T, run func() string, judge func(dir string) (g1.Ob
 
 // cut drops the last third of the file at p, and at least 2 bytes.
 func cut(p string) error {
-	fi, err := os.Stat(p)
+	b, err := os.ReadFile(p)
 	if err != nil {
 		return err
 	}
-	return os.Truncate(p, fi.Size()-max(fi.Size()/3, 2))
+	b = bytes.TrimRight(b[:len(b)-max(len(b)/3, 2)], "\n")
+	return os.WriteFile(p, b[:max(len(b)-1, 0)], 0o644) // within a line
 }
 
 // stillFails wants judge to fail what run writes with each of files cut
