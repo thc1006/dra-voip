@@ -21,7 +21,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"net/netip"
 	"os"
 	"slices"
 	"time"
@@ -201,15 +200,6 @@ func (r Run) ownBYE(length time.Duration) (fails, voids []string) {
 		fails = append(fails, "ua-b, by its own clock: "+err.Error())
 	}
 	return fails, voids
-}
-
-// lastSeen returns when the capture has the last packet of ps to dst, or
-// zero if it lacks that.
-func (r Run) lastSeen(ps []Packet, dst netip.AddrPort) time.Time {
-	if len(ps) == 0 {
-		return time.Time{}
-	}
-	return sent(Way{Bridge: r.Bridge}.packets(dst))[ps[len(ps)-1].id()].At
 }
 
 // untilEnd returns in without the packets that go on from the last of out,

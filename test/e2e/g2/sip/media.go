@@ -148,8 +148,49 @@ type Way struct {
 	Bridge       []capture.UDP
 	Lost         string        // why the capture is not whole, or ""
 	Bound        time.Duration // the most the relay may take, or 0 if unknown
+	Clock        time.Duration // how far the UAs' clocks may be from the capture's
 	held         []gap         // the planned holds, which Gaps sets
 	apart        bool          // the times of a log and the capture cannot be compared
+}
+
+// Ended returns why ps, the packet log of a UA whose sipua exited with
+// exit, may be cut before to: it ends before, and exit is not 0 or 1, or
+// the capture has a later packet to dst. With 1 the log may be cut unless
+// the capture is whole.
+func (w Way) Ended(ps []Packet, exit string, dst netip.AddrPort, from, to time.Time) string {
+	last := from
+	if len(ps) > 0 {
+		last = ps[len(ps)-1].At
+	}
+	if !last.Before(to) {
+		return ""
+	}
+	why := "ends at " + last.Format("15:04:05.000")
+	if len(ps) == 0 {
+		why = "is empty"
+	}
+	if exit != "0" && (exit != "1" || w.Lost != "") {
+		return fmt.Sprintf("%s, and sipua exited with %q", why, exit)
+	}
+	seen := last.Add(w.Clock)
+	if w.apart {
+		seen = w.lastSeen(ps, dst)
+	}
+	for _, p := range w.Bridge {
+		if p.Dst == dst && p.At.After(seen.Add(MaxGap)) {
+			return fmt.Sprintf("%s, and the bridge capture has a packet at %s", why, p.At.Format("15:04:05.000"))
+		}
+	}
+	return ""
+}
+
+// lastSeen returns when the capture has the last packet of ps to dst, or
+// zero if it lacks that.
+func (w Way) lastSeen(ps []Packet, dst netip.AddrPort) time.Time {
+	if len(ps) == 0 {
+		return time.Time{}
+	}
+	return sent(w.packets(dst))[ps[len(ps)-1].id()].At
 }
 
 // Gaps judges the gaps of more than MaxGap in what the relay sent from
@@ -189,7 +230,6 @@ func (w Way) apartGaps(in []Packet, from, end time.Time, bridge window) (fails, 
 	if len(w.Holds) > 0 {
 		return nil, nil
 	}
-	w.apart = true
 	if w.Up.IsValid() && w.Down.IsValid() && !bridge.from.IsZero() {
 		fails, voids = w.relayGaps(in, bridge.from, bridge.to)
 	}
