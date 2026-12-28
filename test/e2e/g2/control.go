@@ -34,6 +34,21 @@ import (
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
+// ControlCases are the kind cases that control.sh runs on one cluster, in
+// its order. Judge judges a run from control.sh's directory, where a case
+// has a directory of its name. A file it cannot read makes the error one
+// of the setup.
+var ControlCases = []struct {
+	Name  string
+	Judge func(dir string) error
+}{
+	{"term-fence", TermFence},
+	{"drain-sigterm", DrainSigterm},
+	{"end-calls", EndCalls},
+	{"kamailio-restart", KamailioRestart},
+	{"force-stop", ForceStop},
+}
+
 // carrier is a relay as a case of control.sh left it: its RelayEpoch, its
 // block, the record of its node and its gate's journal.
 type carrier struct {
