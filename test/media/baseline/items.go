@@ -134,8 +134,9 @@ var forkTable = []Item{
 // block must not disturb, M16, M17 and NG05, a call whose first relay ends
 // before it answers the offer, M10, a call through a relay and a second one
 // that it refuses as it drains, M11, a call offered to a relay as it closes
-// its admission, and the NAT cases, calls through the lab's NAT; in
-// return-dropped it drops the RTP to the caller.
+// its admission, NG11, a call that its first relay still has to delete as it
+// drains, and the NAT cases, calls through the lab's NAT; in return-dropped
+// it drops the RTP to the caller.
 var labTable = []Item{
 	{CaseID: "M04", Variant: "load", Envs: []runjson.Environment{"g0b"}, Declared: "pass"},
 	{CaseID: "M04", Variant: "main", Envs: []runjson.Environment{"g0b"}, Declared: "pass"},
@@ -149,6 +150,8 @@ var labTable = []Item{
 	{CaseID: "N02", Variant: "rewrite", Envs: []runjson.Environment{"g0b"}, Declared: "pass"},
 	{CaseID: "N02", Variant: "return-dropped", Envs: []runjson.Environment{"g0b"}, Declared: "negative"},
 	{CaseID: "NG05", Envs: []runjson.Environment{"g0b"}, Declared: "pass"},
+	{CaseID: "NG11", Variant: "delete-delay", Envs: []runjson.Environment{"g0b"}, Declared: "pass"},
+	{CaseID: "NG11", Variant: "tombstone", Envs: []runjson.Environment{"g0b"}, Declared: "pass"},
 }
 
 // timerTable holds G4's session timer item M15-P2: a long call in the lab
