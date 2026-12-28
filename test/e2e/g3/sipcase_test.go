@@ -50,8 +50,8 @@ func TestSIPCaseJudges(t *testing.T) {
 	}
 }
 
-// A formal run of M13 or NG13 counts only under netem, and a check that has
-// netem is held to it. No other case is, and run.json lists the netem
+// A formal run of M13, M14 or NG13 counts only under netem, and a check that
+// has netem is held to it. No other case is, and run.json lists the netem
 // records of a run that has them.
 func TestRunnerNetem(t *testing.T) {
 	for _, tc := range []struct {
@@ -65,6 +65,7 @@ func TestRunnerNetem(t *testing.T) {
 	}{
 		{"formal under netem", "M13", "formal", true, "", "holds", "PASS", true},
 		{"formal without netem", "M13", "formal", false, "", "holds", "INVALID", true},
+		{"M14 without netem", "M14", "formal", false, "", "holds", "INVALID", true},
 		{"NG13 without netem", "NG13", "formal", false, "", "holds", "INVALID", true},
 		{"formal under another netem", "NG13", "formal", true, "off", "holds", "INVALID", true},
 		{"a violation without netem", "M13", "formal", false, "", "fail", "FAIL", true},
