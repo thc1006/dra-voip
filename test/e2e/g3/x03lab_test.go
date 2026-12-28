@@ -25,6 +25,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -231,8 +232,24 @@ func TestX03Lab(t *testing.T) {
 		dir := writeX03(t, r)
 		writeLabRestart(t, dir, l)
 		obs, err := X03(dir)
-		if err != nil || len(obs) != 7 || verdict(obs) != tc.want {
-			t.Errorf("%s: X03() = %d observations, %s, %v; want 7, %s", tc.name, len(obs), verdict(obs), err, tc.want)
+		if err != nil || len(obs) != 8 || verdict(obs) != tc.want {
+			t.Errorf("%s: X03() = %d observations, %s, %v; want 8, %s", tc.name, len(obs), verdict(obs), err, tc.want)
+		}
+	}
+	// Neither the fence nor Kamailio's sets depend on when the restart came.
+	r.Marks["restart"] = r.Call.End.Add(time.Second)
+	for i, want := range []string{"INVALID", "FAIL", "FAIL"} {
+		l := labRestart()
+		switch i {
+		case 1:
+			l.Sets[0] = set("set-1", 2, "2026-12-19T10:00:04Z")
+		case 2:
+			l.KamailioCandidates.After = cands(5, "")
+		}
+		dir := writeX03(t, r)
+		writeLabRestart(t, dir, l)
+		if obs, err := X03(dir); err != nil || verdict(obs) != want {
+			t.Errorf("X03() %d of a restart after the call = %s %v, %v, want %s", i, verdict(obs), obs, err, want)
 		}
 	}
 	dir := writeX03(t, r)
@@ -240,7 +257,7 @@ func TestX03Lab(t *testing.T) {
 	if err := os.Remove(filepath.Join(dir, "kamailio-sets-after.txt")); err != nil {
 		t.Fatal(err)
 	}
-	if obs, err := X03(dir); err != nil || len(obs) != 7 || obs[6].Result != "void" {
+	if obs, err := X03(dir); err != nil || len(obs) != 8 || obs[7].Result != "void" {
 		t.Errorf("X03() of a lab run without kamailio-sets-after.txt = %+v, %v; want x03-kamailio-kept void", obs, err)
 	}
 	if err := os.Remove(filepath.Join(dir, "controlterms-after.json")); err != nil {
