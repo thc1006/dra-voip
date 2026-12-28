@@ -108,15 +108,23 @@ call=$!
 wait_for 120 media || fail "the media of both sides did not reach relay-a"
 identity voip-ns1 relay-a >"$out/identity-before.txt"
 mark identity-before
+old=$(node_pod worker-a)
 mark node-delete
-node_restart worker-a 300 || fail "dra-voip-node on worker-a did not register again in the same boot"
 # Registered is not Ready: the new Pod is Ready once it has published its slices.
-k wait -n dra-voip-system --for=condition=Ready "$(node_pod worker-a)" --timeout=120s || fail "dra-voip-node's new Pod on worker-a is not Ready"
-mark node-ready
+# Its status is kept, as the waits also fail when they cannot be made.
+if node_restart worker-a 300 && mark node-wait && k wait -n dra-voip-system --for=condition=Ready "$(node_pod worker-a)" --timeout=120s; then
+  mark node-ready
+else
+  mark node-not-ready
+fi
+new=$(node_pod worker-a)
+[[ -n $new && $new != "$old" ]] || fail "dra-voip-node's Pod on worker-a was not replaced"
+k get -n dra-voip-system "$new" -o json >"$out/node-pod-after.json" || true
 identity voip-ns1 relay-a >"$out/identity-after.txt"
 mark identity-after
 wait "$call"
 call=
+grep -q ^node-ready "$out/marks.tsv" || fail "dra-voip-node's new Pod on worker-a is not Ready"
 heard "$out/call-a/run.json" || fail "packets of the call through relay-a were lost; see $out/call-a/run.json"
 for f in epoch taints relay rtpengine gate; do
   (($(grep -c "^$f " "$out/identity-before.txt") == 1)) || fail "relay-a has not one $f; see $out/identity-before.txt"

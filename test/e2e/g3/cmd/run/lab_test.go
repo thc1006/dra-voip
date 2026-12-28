@@ -1671,7 +1671,8 @@ func TestD08LabDriver(t *testing.T) {
 
 // A failed step leaves its reason and the step it stopped at in steps.txt
 // as handover.sh does, so the D08 judge reads lab runs as kind runs; one
-// during relay-a's call stops it, and its exit is kept.
+// during relay-a's call stops it, and its exit is kept. When the new
+// dra-voip-node is not Ready, relay-a's call goes on to its end.
 func TestD08LabDriverStops(t *testing.T) {
 	t.Parallel()
 	const restart = "the call through relay-a and the restart of dra-voip-node"
@@ -1685,8 +1686,11 @@ func TestD08LabDriverStops(t *testing.T) {
 			reason: "relay-b's claim is allocated", step: "relay-b waits"},
 		{first: `*"get resourceslices -o json"*) echo '{"items": [{"spec": {"nodeName": "worker-b", "devices": [{"name": "b1", "taints": [{}]}]}}]}'; exit 0 ;;`,
 			reason: "the block of worker-b is not free", step: "relay-b waits"},
-		{first: `*"wait -n dra-voip-system --for=condition=Ready pod/new"*) exit 1 ;;`,
+		{first: `*"wait -n dra-voip-system --for=condition=Ready pod/new"*) exit 1 ;;
+  *"get -n dra-voip-system pod/new -o json"*) echo '{"metadata": {"name": "node-new"}}'; exit 0 ;;`,
 			reason: "dra-voip-node's new Pod on worker-a is not Ready", step: restart, unmarked: "node-ready"},
+		{first: `*"delete -n dra-voip-system pod/old"*) exit 1 ;;`,
+			reason: "dra-voip-node's Pod on worker-a was not replaced", step: restart, unmarked: "node-ready"},
 		{files: []string{"nogate"}, reason: "relay-a has not one gate", step: restart},
 		{files: []string{"changed"}, reason: "relay-a changed in the restart of dra-voip-node", step: restart},
 		{files: []string{"lost-call-a"}, reason: "packets of the call through relay-a were lost", step: restart},
@@ -1720,12 +1724,28 @@ func TestD08LabDriverStops(t *testing.T) {
 			if tc.step == restart {
 				if b, err := os.ReadFile(filepath.Join(out, "call-a.exit")); err != nil {
 					t.Errorf("%s: no call-a.exit, want relay-a's call stopped and its exit kept: %v", tc.reason, err)
-				} else if tc.files == nil && string(b) != "143\n" {
-					t.Errorf("%s: call-a.exit is %q, want 143, the call stopped by TERM", tc.reason, b)
+				} else {
+					want := "0\n"
+					if strings.Contains(tc.reason, "not replaced") {
+						want = "143\n" // stopped by TERM
+					}
+					if string(b) != want {
+						t.Errorf("%s: call-a.exit is %q, want %q", tc.reason, b, want)
+					}
 				}
 			}
-			if m, _ := os.ReadFile(filepath.Join(out, "marks.tsv")); tc.unmarked != "" && strings.Contains(string(m), tc.unmarked+"\t") {
+			m, _ := os.ReadFile(filepath.Join(out, "marks.tsv"))
+			if tc.unmarked != "" && strings.Contains(string(m), tc.unmarked+"\t") {
 				t.Errorf("%s: marks.tsv has %s:\n%s", tc.reason, tc.unmarked, m)
+			}
+			if strings.HasSuffix(tc.reason, "new Pod on worker-a is not Ready") {
+				// D08's judge tells a wait that failed by these.
+				if !labfake.InOrder(string(m), []string{"node-delete\t", "node-wait\t", "node-not-ready\t", "identity-after\t"}) {
+					t.Errorf("%s: marks.tsv is %q, want node-wait and node-not-ready between node-delete and identity-after", tc.reason, m)
+				}
+				if p, _ := os.ReadFile(filepath.Join(out, "node-pod-after.json")); !strings.Contains(string(p), `"node-new"`) {
+					t.Errorf("%s: node-pod-after.json is %q, want the new Pod", tc.reason, p)
+				}
 			}
 			if _, err := os.Stat(filepath.Join(out, tc.absent)); tc.absent != "" && err == nil {
 				t.Errorf("%s: %s exists", tc.reason, tc.absent)
