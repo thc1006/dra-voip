@@ -32,24 +32,30 @@ import (
 var judgeFormal, analyzeCall = g0b.JudgeFormal, g0b.Analyze
 
 // FirstCall judges d11-call-1, in D11's serving: the media of call 1,
-// which ended before the reset, by the approved oracle that its run.json
-// in raw/call-1 names. rec is the run's G2 record, which a formal call's
-// run.json gets with the snapshots of raw taken after the call; recErr is
-// why the record does not hold, which voids a call that did not fail. No
-// void is environment-assumption: JudgeD11 would then make the run INVALID
-// whatever the reset showed.
+// which ended before the reset, as PlacedCall does.
 func FirstCall(raw string, rec *runjson.G2, recErr error) Observation {
-	c := check{kind: "d11-call-1"}
-	r, err := JudgeCall(raw, "call-1", rec)
+	return PlacedCall("d11-call-1", raw, "call-1", rec, recErr)
+}
+
+// PlacedCall is the observation kind of the media of the call that lib.sh's
+// g2_call left in raw/name, by the approved oracle that its run.json names.
+// rec is the run's G2 record, which a formal call's run.json gets with the
+// snapshots of raw taken after the call; recErr is why the record does not
+// hold, which voids a call that did not fail. No void is
+// environment-assumption: JudgeD11 would then make the run INVALID whatever
+// the reset showed.
+func PlacedCall(kind, raw, name string, rec *runjson.G2, recErr error) Observation {
+	c := check{kind: kind}
+	r, err := JudgeCall(raw, name, rec)
 	switch {
 	case err != nil:
-		c.voidf("observation-requirement", "call 1 was not judged: %v", err)
+		c.voidf("observation-requirement", "%s was not judged: %v", name, err)
 	case len(r.NotStarted) > 0:
-		c.voidf("observation-requirement", "call 1 did not start: %q", r.NotStarted)
+		c.voidf("observation-requirement", "%s did not start: %q", name, r.NotStarted)
 	case r.Verdict.Value == "FAIL":
-		c.fail("call 1 failed: %q", r.Verdict.Reasons)
+		c.fail("%s failed: %q", name, r.Verdict.Reasons)
 	case r.Verdict.Value != "PASS":
-		c.voidf("observation-requirement", "call 1 is %s: %q", r.Verdict.Value, r.Verdict.Reasons)
+		c.voidf("observation-requirement", "%s is %s: %q", name, r.Verdict.Value, r.Verdict.Reasons)
 	}
 	if recErr != nil {
 		c.voidf("observation-requirement", "the G2 record does not hold: %v", recErr)
