@@ -28,6 +28,9 @@ import (
 	"strings"
 	"time"
 
+	resourceapi "k8s.io/api/resource/v1"
+
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g2"
 	"github.com/thc1006/dra-voip/test/media/capture"
@@ -35,46 +38,48 @@ import (
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
-// staleWatch is how long after the start of A's quiet window a forged
-// packet counts while the block stays in Cleaning: Cleaning may last
-// 120 s, its deadline, and Cooling takes 30 s.
+// staleWatch is how long C is watched from the start of A's quiet window
+// on: Cleaning may last 120 s, its deadline, and Cooling takes 30 s.
 const staleWatch = 150 * time.Second
 
 // StaleQuarantine judges x04-stale-quarantine: a packet that forge.txt
 // says was sent from ua-b's port reached A's media range in A's quiet
-// window, and the block then went from Cleaning to Quarantined because
-// its counter had moved, never to Cooling or Available. Another state
-// fails it once such a packet or a moved counter is shown. No such packet,
-// a quarantine without the moved counter, incomplete evidence or a record
-// that ends before staleWatch does voids it, and it is void until it
-// judges that C still waits.
+// window, the block then went from Cleaning to Quarantined because its
+// counter had moved, never to Cooling or Available, and the relay C got
+// no allocation, Prepare or set in the whole run. Once such a packet or a
+// moved counter is shown, another state of the block or what C got fails
+// it. No such packet, a quarantine without the moved counter, incomplete
+// evidence, or a record or row 20 that ends the watch of C sooner than
+// staleWatch voids it.
 func StaleQuarantine(dir string) (g1.Observation, error) {
 	const kind = "x04-stale-quarantine"
-	var h struct{ Block, OldEpoch string }
+	var h struct{ Block, New, OldEpoch string }
 	if err := g2.ReadJSON(dir, "handover.json", &h); err != nil {
 		return g1.Observation{}, err
 	}
-	if h.Block == "" || h.OldEpoch == "" {
-		return g1.Observation{}, errors.New("handover.json names no block or no epoch of A")
+	if h.Block == "" || h.New == "" || h.OldEpoch == "" {
+		return g1.Observation{}, errors.New("handover.json names no block, no claim of C or no epoch of A")
 	}
 	record, err := workerRecord(dir)
 	if err != nil {
 		return g1.Observation{}, err
 	}
-	var fails, voids []string
+	var fails, voids, got []string // got is what C got
 	var window, moved, left time.Time
 	var after []string // the block's states after its first Cleaning
 	cleaned := false
 	for _, e := range record {
 		var d struct {
-			Block, Epoch, To string
-			Start            int64
+			Block, Epoch, Claim, To string
+			Start                   int64
 		}
 		if json.Unmarshal(e.Data, &d) != nil {
 			continue
 		}
 		at := time.Unix(0, e.Realtime)
 		switch {
+		case e.Kind == "prepare-result" && d.Claim == h.New:
+			got = append(got, fmt.Sprintf("worker-a had a Prepare of claim %s in event %d of process %s", h.New, e.Seq, e.Process))
 		case d.Block != h.Block:
 		case e.Kind == "quiet-window" && d.Epoch == h.OldEpoch && window.IsZero():
 			window = time.Unix(0, windowStart(e, d.Start))
@@ -117,7 +122,12 @@ func StaleQuarantine(dir string) (g1.Observation, error) {
 	case moved.IsZero() && len(after) > 0:
 		voids = append(voids, fmt.Sprintf("%s was quarantined, but not because its counter had moved", h.Block))
 	}
-	voids = append(voids, "whether C still waits is not judged yet")
+	f, v := stillWaits(dir, h.New, window)
+	voids = append(voids, v...)
+	// Without either, block 1 may rightly have gone to C.
+	if n > 0 || !moved.IsZero() {
+		fails = slices.Concat(fails, got, f)
+	}
 	return g1.NewObservation(kind, fails, voids), nil
 }
 
@@ -170,4 +180,46 @@ func forged(dir, block string, from, to time.Time) (int, error) {
 		}
 	}
 	return n, bad
+}
+
+// stillWaits judges that claim got no allocation and no set in the whole
+// run, and that the driver's row 20 came at least staleWatch after
+// window.
+func stillWaits(dir, claim string, window time.Time) (fails, voids []string) {
+	steps, at, err := stepTimes(dir)
+	switch i := slices.Index(steps, "row 20"); {
+	case err != nil:
+		voids = append(voids, fmt.Sprintf("the end of the watch of C is not known: %v", g0a.MaskText(dir, err.Error())))
+	case i < 0:
+		voids = append(voids, "steps.txt has no row 20")
+	case at[i].Sub(window) < staleWatch:
+		voids = append(voids, fmt.Sprintf("C was watched for %s from the start of A's quiet window, less than %s", at[i].Sub(window), staleWatch))
+	}
+	claims, err := g1.Watched[resourceapi.ResourceClaim](filepath.Join(dir, "watch-resourceclaims.json"))
+	sets, errS := g1.Watched[v1alpha1.SetAuthority](filepath.Join(dir, "watch-setauthorities.json"))
+	_, errC := os.Stat(filepath.Join(dir, "watch-resourceclaims.whole"))
+	_, errW := os.Stat(filepath.Join(dir, "watch-setauthorities.whole"))
+	// A watch cut short voids, but what it shows still fails.
+	if err := errors.Join(err, errS, errC, errW); err != nil {
+		voids = append(voids, fmt.Sprintf("the watch of the claims or of the sets is not whole: %v", g0a.MaskText(dir, err.Error())))
+	}
+	seen, allocated := false, false
+	for _, c := range claims {
+		if string(c.UID) == claim {
+			seen, allocated = true, allocated || c.Status.Allocation != nil
+		}
+	}
+	if !seen {
+		voids = append(voids, fmt.Sprintf("the watch never showed claim %s", claim))
+	}
+	if allocated {
+		fails = append(fails, fmt.Sprintf("claim %s got an allocation", claim))
+	}
+	if len(sets) == 0 {
+		voids = append(voids, "the watch never showed a set")
+	}
+	if i := slices.IndexFunc(sets, func(s v1alpha1.SetAuthority) bool { return s.Spec.ClaimUID == claim }); i >= 0 {
+		fails = append(fails, fmt.Sprintf("set %d got claim %s", sets[i].Spec.SetID, claim))
+	}
+	return fails, voids
 }
