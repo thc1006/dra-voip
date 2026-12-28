@@ -54,9 +54,10 @@ func Judge(dir string) ([]g1.Observation, error) {
 	var re v1alpha1.RelayEpoch
 	var bqs v1alpha1.BlockQuarantineList
 	var pod corev1.Pod
-	err := errors.Join(g2.ReadJSON(dir, "topology.json", &t), g2.ReadJSON(dir, "gates.json", &gates), g2.ReadJSON(dir, "relayepoch.json", &re))
+	err := errors.Join(g2.ReadJSON(dir, "topology.json", &t), g2.ReadJSON(dir, "gates.json", &gates))
 	// Without one of these, m05-files voids the run, and the rest is judged.
 	perr := g2.ReadJSON(dir, "relay-pod.json", &pod)
+	xerr := g2.ReadJSON(dir, "relayepoch.json", &re)
 	relayLog, rerr := os.ReadFile(path("relay-R.log"))
 	watch, werr := os.ReadFile(path("relayepochs-watch.json"))
 	epoch, eerr := gatefault.ReadLine(path("r-epoch"))
@@ -83,6 +84,9 @@ func Judge(dir string) ([]g1.Observation, error) {
 	record, nerr := g2.NodeRecord(path("node-events.jsonl"))
 	if err := errors.Join(err, nerr); err != nil {
 		return nil, err
+	}
+	if xerr != nil {
+		re = g2.LastSeen(epoch, watch, record)
 	}
 	closed, err := gatefault.ReadClosed(relayLog, epoch)
 	if err != nil {
@@ -145,13 +149,18 @@ func Judge(dir string) ([]g1.Observation, error) {
 	for _, name := range []string{"c1", "c2", "c3", "c5"} {
 		waited = append(waited, owed(cs[name], l, gates["R"])...)
 	}
-	void, ended := errors.Join(unread, qerr, g2.Ended(re, watch)), errors.Join(unsealed, g2.Drained(re, record, bqs.Items))
+	void, ended := errors.Join(unread, qerr, g2.Ended(re, watch)), g2.Drained(re, record, bqs.Items)
+	if xerr != nil {
+		void = errors.Join(void, errors.New("no relayepoch.json says how R ended"))
+		ended = misdrained(re, record, bqs.Items, records, l.Drained, nil)
+	}
+	ended = errors.Join(unsealed, ended)
 	if err := unended(trigger, l, waited); ended != nil && err != nil {
 		void, ended = errors.Join(void, err, ended), misdrained(re, record, bqs.Items, records, l.Drained, unsealed)
 	}
 	obs := []g1.Observation{
 		gatefault.Hits(dir, fault.GateRequestRead+" pause"), captures(l), schedule(steps(trigger), cs, records, after, lost),
-		files(dir, perr, rerr, werr, eerr, oerr, terr, kerr, qerr), stall(n, reqs, l, kerr), placement(cs, l, gates["R"]), cutoff(hold, td), refusedN1(n1, after, records, cut, l.Backend), dialog(cs["c1"], after, gave, l), answered(cs["c2"], after, gave, l), journaled(l, gates["R"]),
+		files(dir, perr, xerr, rerr, werr, eerr, oerr, terr, kerr, qerr), stall(n, reqs, l, kerr), placement(cs, l, gates["R"]), cutoff(hold, td), refusedN1(n1, after, records, cut, l.Backend), dialog(cs["c1"], after, gave, l), answered(cs["c2"], after, gave, l), journaled(l, gates["R"]),
 		gatefault.UntilDelete("m05-kept", l, c2...), gatefault.Refused("m05-c3-refused", l),
 		gatefault.Barrier("m05-barrier", l, waited...), dropped(cs["c5"].on(records), relayLog, epoch, drained),
 		drain(errors.Join(cut, void), ended, ordered, served(cs, records, cleaned), g2.PhaseQuarantined(re, watch)),

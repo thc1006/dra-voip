@@ -1207,6 +1207,7 @@ func TestM05JudgeMissingFile(t *testing.T) {
 		"relayepochs-watch.json": {"m05-drain"},
 		"relay-pod.json":         nil,
 		"r-epoch":                nil,
+		"relayepoch.json":        {"m05-drain"},
 	} {
 		run := func(change func(*passing)) (*runjson.Verdict, []string) {
 			p := passingRun()
@@ -1226,6 +1227,57 @@ func TestM05JudgeMissingFile(t *testing.T) {
 			if v, kinds := run(change); v.Value != "FAIL" || !slices.Equal(kinds, []string{kind}) {
 				t.Errorf("no %s, %s: verdict %s by %q: %s, want FAIL by it", file, kind, v.Value, kinds, v.Reasons)
 			}
+		}
+		unsealed := func(p *passing) { p.unsealed = true }
+		if v, kinds := run(unsealed); v.Value != "FAIL" && file != "trigger.log" || !slices.Contains(kinds, "m05-drain") {
+			t.Errorf("no %s, journal not sealed: verdict %s by %q: %s, want FAIL by m05-drain", file, v.Value, kinds, v.Reasons)
+		}
+	}
+}
+
+// Without relayepoch.json, R's epoch and block are still known from the
+// watch, or from R's node, and what they did wrong fails the run.
+func TestM05JudgeNoRelayEpoch(t *testing.T) {
+	quarantined := func(p *passing) { p.bqs = `{"items":[{"metadata":{"name":"q1"},"spec":{"block":"b0"}}]}` }
+	replace := func(file, old, new string) func(string) {
+		return func(dir string) {
+			changeFile(t, filepath.Join(dir, file), func(b []byte) []byte {
+				if !bytes.Contains(b, []byte(old)) {
+					t.Fatalf("%s has no %s", file, old)
+				}
+				return bytes.Replace(b, []byte(old), []byte(new), 1)
+			})
+		}
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(*passing)
+		edit   func(dir string)
+	}{
+		{"phase Quarantined", nil, replace("relayepochs-watch.json", `"DrainComplete"`, `"Quarantined"`)},
+		{"ended for another reason", nil, replace("relayepochs-watch.json", `"phase":"Ended"`, `"phase":"Ended","endReason":"RelayLost"`)},
+		{"block to Quarantined", nil, replace("node-events.jsonl", `"to":"Cleaning"`, `"to":"Quarantined"`)},
+		{"a BlockQuarantine", quarantined, nil},
+		{"a BlockQuarantine, no watch either", quarantined, func(dir string) {
+			if err := os.Remove(filepath.Join(dir, "relayepochs-watch.json")); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"cleaned before drained", violations["m05-drain"], nil},
+	} {
+		p := passingRun()
+		if tc.change != nil {
+			tc.change(&p)
+		}
+		dir := p.write(t)
+		if tc.edit != nil {
+			tc.edit(dir)
+		}
+		if err := os.Remove(filepath.Join(dir, "relayepoch.json")); err != nil {
+			t.Fatal(err)
+		}
+		if v, kinds := verdictOf(t, dir); v.Value != "FAIL" || !slices.Equal(kinds, []string{"m05-drain"}) {
+			t.Errorf("%s: verdict %s by %q: %s, want FAIL by m05-drain", tc.name, v.Value, kinds, v.Reasons)
 		}
 	}
 }
