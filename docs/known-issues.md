@@ -158,7 +158,9 @@ and logs `G4-UNDECLARED-INTERMEDIARY` once for that side. Nothing that side send
 evidence that it stopped, so when a call needs that evidence, its block goes to Quarantined
 once its relay is cleaned up. In a call that `kamailio.fork` sends to two callees, a proxy
 that shows in a reply before one of them answers, or in the answer, marks the callee's side,
-whichever answers. A proxy that shows neither sign counts as the user agent. So does a
+whichever answers. In a call to one callee, a reply that comes from it up to 5 seconds after
+its final failure marks its side too when it shows the proxy or has another To tag than the
+failure's. A proxy that shows no such sign counts as the user agent. So does a
 back-to-back user agent, as most session border controllers are, which sends requests of its
 own. List one in `kamailio.uaList` only if the media goes through it too.
 

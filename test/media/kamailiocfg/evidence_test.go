@@ -1253,7 +1253,7 @@ func (u *rawUA) reply(req rawMsg, status, sdp string) {
 	u.replyAs(req, u.tag, status, sdp)
 }
 
-// replyAs is reply under To tag tag.
+// replyAs is reply under To tag tag, or with none if it is empty.
 func (u *rawUA) replyAs(req rawMsg, tag, status, sdp string) {
 	head, _, _ := strings.Cut(string(req.b), "\r\n\r\n")
 	resp := "SIP/2.0 " + status + "\r\n"
@@ -1263,7 +1263,10 @@ func (u *rawUA) replyAs(req rawMsg, tag, status, sdp string) {
 		case "via", "record-route", "from", "call-id", "cseq":
 			resp += l + "\r\n"
 		case "to":
-			resp += strings.TrimSuffix(l, ";tag="+tag) + ";tag=" + tag + "\r\n"
+			if tag != "" {
+				l = strings.TrimSuffix(l, ";tag="+tag) + ";tag=" + tag
+			}
+			resp += l + "\r\n"
 		}
 	}
 	if sdp != "" {
