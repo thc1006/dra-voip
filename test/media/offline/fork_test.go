@@ -163,6 +163,7 @@ func TestForkedCaptureNotWhole(t *testing.T) {
 		{"no fault", good, [2]string{holds, holds}, [2]string{holds, holds}},
 		{"no CANCEL", slices.Concat(sip(ringing487), good[5:]), [2]string{fail, void}, [2]string{holds, holds}},
 		{"ua-d answered", slices.Concat(sip(cancel, msg(sipD, sipKam, "SIP/2.0 200 OK", "1 INVITE")), good[5:]), [2]string{fail, fail}, [2]string{holds, holds}},
+		{"ua-d busy", slices.Concat(sip(cancel, msg(sipD, sipKam, "SIP/2.0 486 Busy Here", "1 INVITE")), good[5:]), [2]string{fail, fail}, [2]string{holds, holds}},
 		{"SIP not parsed", append(slices.Clone(good), capture.UDP{At: t0, Src: sipKam, Dst: sipD, Payload: []byte("not SIP")}), [2]string{fail, fail}, [2]string{holds, holds}},
 		{"no NG", good[:5], [2]string{holds, holds}, [2]string{fail, void}},
 		{"no answer", slices.Concat(good[:5], offerB, offerD, ng("b1", "delete", "z9d", "ok")), [2]string{holds, holds}, [2]string{fail, void}},

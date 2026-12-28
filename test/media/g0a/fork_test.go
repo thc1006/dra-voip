@@ -71,6 +71,10 @@ func TestForkBranch(t *testing.T) {
 	if f := forkBranch(forkSteps(), forkNG(), tap); len(f) > 0 {
 		t.Errorf("failed: %v", f)
 	}
+	progress := append(forkSteps(), sipStep{sipD, sipKam, sipMsg("SIP/2.0 183 Session Progress", "1 INVITE", "c1", "ua-a", "")})
+	if f := forkBranch(progress, forkNG(), tap); len(f) > 0 {
+		t.Errorf("with a 183 too: failed: %v", f)
+	}
 	relay, d := netip.MustParseAddrPort("10.77.10.11:20004"), netip.MustParseAddrPort("10.77.10.24:4000")
 	media := append(slices.Clone(tap), capture.UDP{Src: relay, Dst: d}, capture.UDP{Src: d, Dst: relay})
 	wantFailed(t, forkBranch(forkSteps(), forkNG(), media), "fork no media", "2 datagrams to or from ua-d")
@@ -99,6 +103,9 @@ func TestForkBranchCanceled(t *testing.T) {
 	answered := forkSteps()
 	i := slices.IndexFunc(answered, func(s sipStep) bool { return bytes.HasPrefix(s.msg, []byte("SIP/2.0 487")) })
 	answered[i].msg = sipMsg("SIP/2.0 200 OK", "1 INVITE", "c1", "ua-a", sdp("10.77.10.24", 4000))
+	both := append(forkSteps(), answered[i])
+	declined := forkSteps()
+	declined[i].msg = sipMsg("SIP/2.0 603 Decline", "1 INVITE", "c1", "ua-a", "")
 	otherCSeq := forkSteps()
 	i = slices.IndexFunc(otherCSeq, func(s sipStep) bool { return s.dst == sipD && bytes.HasPrefix(s.msg, []byte("CANCEL ")) })
 	otherCSeq[i].msg = sipMsg("CANCEL sip:ua-b@10.77.10.22 SIP/2.0", "2 CANCEL", "c1", "ua-a", "")
@@ -111,7 +118,9 @@ func TestForkBranchCanceled(t *testing.T) {
 		{"no 180", drop("SIP/2.0 180"), "no 180 between"},
 		{"no CANCEL", drop("CANCEL "), "no CANCEL between"},
 		{"no 487", drop("SIP/2.0 487"), "no 487 between"},
-		{"answered", answered, "10.77.10.24:5060 answered the INVITE"},
+		{"answered", answered, "10.77.10.24:5060 answered the INVITE with 200"},
+		{"answered beside the 487", both, "10.77.10.24:5060 answered the INVITE with 200"},
+		{"declined", declined, "10.77.10.24:5060 answered the INVITE with 603"},
 		{"CANCEL of another CSeq", otherCSeq, "no CANCEL between"},
 		{"unparsed SIP", append(forkSteps(), sipStep{sipKam, sipD, []byte("not SIP")}), "SIP datagrams that did not parse: 1"},
 	} {
