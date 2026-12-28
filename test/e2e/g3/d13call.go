@@ -17,16 +17,107 @@ limitations under the License.
 package g3
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
+	"time"
 
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
+	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
 // judgeCheck is g1's judge of a check; tests replace it, since it analyzes
 // a run's captures.
 var judgeCheck = g1.JudgeCheck
+
+// D13Call judges the run of test/e2e/g3/d13call.sh in dir: the transfer of
+// worker-a's record to worker-c, and M01's call through worker-c after it.
+func D13Call(dir string) ([]g1.Observation, error) {
+	var voids []string
+	stopped, err := readLine(filepath.Join(dir, "stopped-at"))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		voids = append(voids, err.Error())
+	}
+	var fence struct{ Stopped time.Time }
+	if err := readJSON(filepath.Join(dir, "fence.json"), &fence); err != nil {
+		voids = append(voids, err.Error())
+	} else if fence.Stopped.IsZero() {
+		return []g1.Observation{g1.NewObservation("d13-call-precondition", nil, []string{"the fence did not stop worker-a"})}, nil
+	}
+	return []g1.Observation{callTransfer(dir, stopped, voids), callThroughC(filepath.Join(dir, "call"), stopped)}, nil
+}
+
+// readLine returns the one line of the file.
+func readLine(file string) (string, error) {
+	b, err := os.ReadFile(file)
+	if err != nil {
+		return "", err
+	}
+	line, whole := strings.CutSuffix(string(b), "\n")
+	if !whole || line == "" {
+		return "", fmt.Errorf("%s is empty or cut", file)
+	}
+	return line, nil
+}
+
+// callTransfer judges d13-call-transfer: each step of the transfer
+// succeeded, each block of the record before it had a TransferInit
+// BlockQuarantine and is Retired, and the record's last owner is worker-c's
+// machine. stopped is the step that did not succeed, if any, and voids what
+// was not read yet.
+func callTransfer(dir, stopped string, voids []string) g1.Observation {
+	var fails []string
+	if stopped != "" && stopped != "relay" {
+		fails = append(fails, "the transfer stopped at "+stopped)
+	}
+	read := func(name string, v any) bool {
+		err := readJSON(filepath.Join(dir, name), v)
+		if err != nil {
+			voids = append(voids, err.Error())
+		}
+		return err == nil
+	}
+	if out, err := readLine(filepath.Join(dir, "transfer.txt")); err != nil {
+		voids = append(voids, err.Error())
+	} else if !strings.HasPrefix(out, "transferred ") {
+		fails = append(fails, fmt.Sprintf("the transfer got %q", out))
+	}
+	var before, end v1alpha1.EndpointOwnership
+	var quarantines v1alpha1.BlockQuarantineList
+	var workerC []lab.VMRecord
+	hasBefore, hasEnd := read("record-before.json", &before), read("record-end.json", &end)
+	if hasBefore && len(before.Spec.Blocks) == 0 {
+		voids = append(voids, "record-before.json has no block")
+	}
+	if read("blockquarantines.json", &quarantines) {
+		for _, b := range before.Spec.Blocks {
+			if !slices.ContainsFunc(quarantines.Items, func(q v1alpha1.BlockQuarantine) bool {
+				return q.Spec.Node == "worker-a" && q.Spec.Block == b.Name && q.Spec.Reason == "TransferInit"
+			}) {
+				fails = append(fails, b.Name+" has no TransferInit BlockQuarantine")
+			}
+		}
+	}
+	for _, b := range before.Spec.Blocks {
+		if hasEnd && !slices.ContainsFunc(end.Status.RetiredBlocks, func(r v1alpha1.RetiredBlock) bool { return r.Name == b.Name }) {
+			fails = append(fails, b.Name+" is not Retired")
+		}
+	}
+	switch owners := end.Spec.Owners; {
+	case !read("worker-c.json", &workerC) || !hasEnd:
+	case len(workerC) != 1 || workerC[0].UUID == "":
+		voids = append(voids, "worker-c.json names no machine")
+	case len(owners) == 0 || !strings.EqualFold(owners[len(owners)-1].MachineUUID, workerC[0].UUID):
+		fails = append(fails, fmt.Sprintf("the record's owners are %+v, the last not worker-c's machine %s", owners, workerC[0].UUID))
+	}
+	return g1.NewObservation("d13-call-transfer", fails, voids)
+}
 
 // callThroughC judges d13-call: relay-2 on worker-c became a candidate, and
 // the call in dir passes M01's oracle. stopped is the step of the transfer
