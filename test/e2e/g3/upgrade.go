@@ -276,12 +276,18 @@ func appPods(c Cluster, name string) []corev1.Pod {
 // keeps the aborted Pod UIDs and the Pod UID of its status. It fails
 // without both before the first step: voip-controller lists the aborted
 // Pod before it makes relay-2.2, and writes relay-2.2's UID once that Pod
-// exists, and relay-2.2 is Ready by then.
+// exists, and relay-2.2 is Ready by then. That voids a run which neither a
+// mark nor a Relay read after the upgrade shows to have got to that step.
 func UpgradeAbortedKept(u Upgrade) g1.Observation {
 	var fails, voids []string
 	before := abortedRelay(u.Before.Objects).Status
 	if !u.Before.Unread["relayobjects"] && (len(before.AbortedPodUIDs) == 0 || before.PodUID == "") {
-		fails = append(fails, fmt.Sprintf("relay-2 before the first step: aborted %q, Pod UID %q, want both", before.AbortedPodUIDs, before.PodUID))
+		why := fmt.Sprintf("relay-2 before the first step: aborted %q, Pod UID %q, want both", before.AbortedPodUIDs, before.PodUID)
+		if _, marked := u.Marks["upgrade"]; marked || !u.After["upgrade"].Unread["relayobjects"] {
+			fails = append(fails, why)
+		} else {
+			voids = append(voids, why)
+		}
 	}
 	for _, s := range upgradeSteps {
 		voids = append(voids, u.missing(s.name, "relayobjects")...)
