@@ -121,6 +121,29 @@ func TestNewCall(t *testing.T) {
 		return d
 	}
 	oneLog, oneLog2 := refused("call-onelog", CallA.Caller, "RX"), refused("call-onelog2", CallA.Callee, "TX")
+	cutLogs := refused("call-cutlogs", CallA.Caller, "RX")
+	if err := os.MkdirAll(filepath.Join(cutLogs, CallA.Callee, "out"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write(t, cutLogs, map[string]string{CallA.Callee + "/out/pjsua.log": ""})
+	// like adds a copy of call N2 with ua-c's log changed.
+	like := func(name string, change func(string) string) string {
+		d := filepath.Join(dir, name)
+		if err := os.CopyFS(d, os.DirFS(n2)); err != nil {
+			t.Fatal(err)
+		}
+		edit(t, d, "ua-c/out/pjsua.log", change)
+		return d
+	}
+	const end, ok = "12:01:20.000 ", "12:01:00.100 "
+	unrecorded := like("call-unrecorded", func(s string) string { return s })
+	remove(t, unrecorded, filepath.Join("ua-c", "out", filepath.Base(g0a.RecFile)))
+	cutLog := like("call-cutlog", func(s string) string { return s[:strings.Index(s, end)] })
+	cutSilent := like("call-cutsilent", func(s string) string { return s[:strings.Index(s, end)] })
+	recorded(t, dir, "call-cutsilent", CallN.Caller, func(s []int16) []int16 { clear(s); return s })
+	noAnswer := like("call-noanswer", func(s string) string { return s[:strings.Index(s, ok)] })
+	unanswered := like("call-unanswered", func(s string) string { return s[:strings.Index(s, ok)] + s[strings.Index(s, end):] })
+	gone := errors.New("gone")
 	offer := func(call string) []journal.Record {
 		return []journal.Record{{Kind: journal.Request, ID: "k", CallID: call}, {Kind: journal.Reply, ID: "k", CallID: call, Result: "ok"}}
 	}
@@ -138,9 +161,10 @@ func TestNewCall(t *testing.T) {
 		calls      []string
 		relay3     v1alpha1.RelayEpoch
 		j1, j2, j3 []journal.Record
-		cut1, cut3 error  // of j1 and j3
-		want       string // in the error; "" for none
-		void       bool
+		// Why relay-3's RelayEpoch is lost, or j1 or j3 is not whole.
+		lost, cut1, cut3 error
+		want             string // in the error; "" for none
+		void             bool
 	}{
 		{name: "second call on block 2", calls: []string{n1, n2}, relay3: relay3, j1: offer("n1"), j3: offer("n2")},
 		{name: "no call on block 2", calls: []string{n1}, relay3: relay3, j1: offer("n1"), want: "none of 1 new calls", void: true},
@@ -175,9 +199,22 @@ func TestNewCall(t *testing.T) {
 		{name: "no UA logs, stopped by the lab", calls: []string{byLab}, relay3: relay3, want: "UA logs missing: " + ssh + ": call-bylab: g0run exited 1: void", void: true},
 		{name: "only the caller's log, with a 503", calls: []string{oneLog}, relay3: relay3, want: "call-onelog: INVITE refused with 503"},
 		{name: "only the callee's log, with a 503", calls: []string{oneLog2}, relay3: relay3, want: "call-onelog2: INVITE refused with 503"},
+		{name: "both logs cut, the caller's with a 503", calls: []string{cutLogs}, relay3: relay3, want: "call-cutlogs: INVITE refused with 503"},
 		{name: "no UA logs, g0run exited 1, then a failing call on block 2", calls: []string{filepath.Join(dir, "call-nologs"), lab2}, relay3: relay3,
 			j3: offer("n2"), want: "does not hear"},
-		{name: "no UA logs, g0run exited 0", calls: []string{filepath.Join(dir, "call-lost")}, relay3: relay3, want: "pjsua.log: no such file"},
+		{name: "no UA logs, g0run exited 0", calls: []string{filepath.Join(dir, "call-lost")}, relay3: relay3, want: "pjsua.log: no such file", void: true},
+		{name: "on block 2, relay-3's RelayEpoch lost", calls: []string{n2}, lost: gone, j3: offer("n2"), want: "gone", void: true},
+		{name: "relay-3's journal lost", calls: []string{n2}, relay3: relay3, cut3: gone, want: "call-n2: the journal read has no offer", void: true},
+		{name: "relay-1's journal lost, on block 2", calls: []string{n2}, relay3: relay3, cut1: gone, j3: offer("n2")},
+		{name: "relay-1's journal lost, on block 1", calls: []string{n1}, relay3: relay3, cut1: gone, want: "call-n1: the journal read has no offer", void: true},
+		{name: "not heard, everything else lost", calls: []string{lab2}, lost: gone, cut3: gone, cut1: gone, want: "does not hear"},
+		{name: "refused, everything else lost", calls: []string{oneLog}, lost: gone, cut3: gone, cut1: gone, want: "INVITE refused with 503"},
+		{name: "a recording missing", calls: []string{unrecorded}, relay3: relay3, j3: offer("n2"), want: "call-unrecorded: ua-c does not hear ua-d: no recording", void: true},
+		{name: "a recording missing, audio not in block 2", calls: []string{unrecorded}, relay3: relay3, j1: offer("n2"), want: "not in block b1"},
+		{name: "a UA log cut", calls: []string{cutLog}, relay3: relay3, j3: offer("n2"), want: "call-cutlog: a UA's log ends before pjsua did", void: true},
+		{name: "a UA log cut, its recording silent", calls: []string{cutSilent}, relay3: relay3, j3: offer("n2"), want: "does not hear", void: true},
+		{name: "a UA log cut before the 200", calls: []string{noAnswer}, relay3: relay3, j3: offer("n2"), want: "call-noanswer: caller: caller got no 200", void: true},
+		{name: "never answered", calls: []string{unanswered}, relay3: relay3, j3: offer("n2"), want: "call-unanswered: caller: caller got no 200"},
 		{name: "a call on block 1 with g0run's exit 1, then one on block 2", calls: []string{served, n2}, relay3: relay3,
 			j1: offer("n1"), j3: offer("n2"), want: "call-served: g0run exited 1", void: true},
 		{name: "a call on block 1 with g0run's exit 1, then a failing one on block 2", calls: []string{served, lab2}, relay3: relay3,
@@ -186,7 +223,7 @@ func TestNewCall(t *testing.T) {
 		{name: "first call on relay-2's block", calls: []string{n2, n1}, relay3: relay3, j1: offer("x"), j2: offer("n2"), j3: offer("n1"),
 			want: "not in block w"},
 	} {
-		err := NewCall(tc.calls, Run{}.hears, tc.relay3, Served{tc.j3, tc.cut3, block2}, Served{tc.j1, tc.cut1, block1}, Served{tc.j2, nil, blockW})
+		err := NewCall(tc.calls, true, tc.relay3, tc.lost, Served{tc.j3, tc.cut3, block2}, Served{tc.j1, tc.cut1, block1}, Served{tc.j2, nil, blockW})
 		if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) || errors.Is(err, ErrVoid) != tc.void {
 			t.Errorf("%s: NewCall() = %v, want %q, void %v", tc.name, err, tc.want, tc.void)
 		}
@@ -201,10 +238,15 @@ func TestNewCall(t *testing.T) {
 		{Served{offer("n1"), nil, narrow}, "ua-d got audio at 10.89.0.3 port 1102"},
 		{Served{nil, cut, narrow}, "no relay's journal has the offer"},
 	} {
-		err := NewCall([]string{n1}, Run{}.hears, relay3, Served{nil, nil, block2}, tc.on1)
+		err := NewCall([]string{n1}, true, relay3, nil, Served{nil, nil, block2}, tc.on1)
 		if err == nil || errors.Is(err, ErrVoid) || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("NewCall() with block 1 up to port 1101 and its journal cut %v = %v, want %q", tc.on1.Cut, err, tc.want)
 		}
+	}
+	// Without relay-3's RelayEpoch its block, which may have the call, is not known.
+	err := NewCall([]string{n2}, true, v1alpha1.RelayEpoch{}, gone, Served{Cut: cut}, Served{Block: block1})
+	if !errors.Is(err, ErrVoid) {
+		t.Errorf("NewCall() with relay-3's RelayEpoch lost and its journal cut = %v, want void", err)
 	}
 }
 

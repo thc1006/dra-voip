@@ -481,6 +481,18 @@ func TestJudge(t *testing.T) {
 		{name: "block 1 quarantined", change: quarantined, result: Fail, reason: "m04-not-held: "},
 		{name: "no new device", change: noDevice, result: Fail, reason: "m04-available: "},
 		{name: "N1 in no journal", change: unjournaled, result: Fail, reason: "m04-new-call: "},
+		{name: "N1 with an echo and no journal of relay-3", change: func(t *testing.T, dir string) {
+			leaked("call-n1", CallN.Callee, g0a.ToneAmplitude/8)(t, dir)
+			remove(t, dir, "ng-relay-3.journal")
+		}, result: Fail, reason: "m04-new-call: call-n1: ua-d does not hear ua-c: ", more: true},
+		{name: "N1 with an echo and no records after it", change: func(t *testing.T, dir string) {
+			leaked("call-n1", CallN.Callee, g0a.ToneAmplitude/8)(t, dir)
+			remove(t, dir, "after/endpointownerships.json")
+		}, result: Fail, reason: "m04-new-call: call-n1: ua-d does not hear ua-c: ", more: true},
+		{name: "N1 with an echo and no caller log", change: func(t *testing.T, dir string) {
+			leaked("call-n1", CallN.Callee, g0a.ToneAmplitude/8)(t, dir)
+			remove(t, dir, "call-n1/ua-c/out/pjsua.log")
+		}, result: Fail, reason: "m04-new-call: call-n1: ua-d does not hear ua-c: "},
 		{name: "endpoint.json changed in the step", change: rewritten, result: Fail, reason: "m04-kept: "},
 		{name: "two blocks added", change: func(t *testing.T, dir string) {
 			records(t, dir, "after", func(eo *v1alpha1.EndpointOwnership) {
@@ -737,7 +749,7 @@ func TestJudge(t *testing.T) {
 		}, result: Fail, reason: "m04-new-call: call-n1: not placed: "},
 		{name: "a g0run without a directory before call N1", change: func(t *testing.T, dir string) {
 			write(t, dir, map[string]string{"call-n0.exit": "1\n"})
-		}, result: Invalid, reason: "m04-new-call: UA logs missing: open "},
+		}, result: Invalid, reason: "m04-new-call: call-n0: UA logs missing: open "},
 		{name: "marked worker-b", change: func(t *testing.T, dir string) {
 			if err := os.WriteFile(filepath.Join(dir, "variant.txt"), []byte(WorkerB+"\n"), 0o644); err != nil {
 				t.Fatal(err)
@@ -746,6 +758,9 @@ func TestJudge(t *testing.T) {
 		{name: "worker-b passes", change: func(*testing.T, string) {}, result: Pass, b: true},
 		{name: "worker-b with the lab's files beside call N1", change: func(t *testing.T, dir string) {
 			write(t, dir, map[string]string{"call-n1.exit": "0\n", "call-n1.log": "", "call-n1-relayepochs.json": "{}"})
+		}, result: Pass, b: true},
+		{name: "worker-b without the events of relay-1's node", change: func(t *testing.T, dir string) {
+			remove(t, dir, nodeA+"-events.jsonl")
 		}, result: Pass, b: true},
 		{name: "worker-b: relay-2 not Registrable", change: func(t *testing.T, dir string) {
 			edit(t, dir, "before/relayepoch-2.json", func(s string) string { return strings.Replace(s, `"Registrable"`, `"Starting"`, 1) })
@@ -765,7 +780,7 @@ func TestJudge(t *testing.T) {
 			}
 			offers(t, filepath.Join(dir, "ng-relay-1.journal"), "I7NkfKRYpMPjao9tYLsvLgFrlKKNU5by")
 			offers(t, filepath.Join(dir, "ng-relay-2.journal"), "ABpQx8HeZt5.V6xQGOr4QM9Kh8sqsccd")
-		}, result: Fail, reason: "m04-new-call: ua-c got audio at 10.89.0.3 port 1604, not in block ep-6fe4d4fa148d4fa2b91af348", b: true},
+		}, result: Fail, reason: "m04-new-call: call-n1: ua-c got audio at 10.89.0.3 port 1604, not in block ep-6fe4d4fa148d4fa2b91af348", b: true},
 		{name: "worker-b: relay-2's block Draining", change: func(t *testing.T, dir string) {
 			edit(t, dir, "after/resourceslices.json", func(s string) string {
 				i := strings.Index(s, `"timeAdded": "2026-12-21T11:47:52Z"`)

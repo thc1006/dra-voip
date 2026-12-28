@@ -69,7 +69,6 @@ type Run struct {
 	Claim     resourceapi.ResourceClaim    // relay-1's
 	Journal   []journal.Record             // relay-1's gate journal
 	Cut       error                        // why Journal is not whole
-	Events    []events.Event               // of dra-voip-node on relay-1's node
 	Add       time.Time                    // when add-block started
 	// The relay of the record that gets block 2, before the addition:
 	// relay-1, or relay-2 in WorkerB, with its claim, journal and node's
@@ -79,7 +78,7 @@ type Run struct {
 	HolderJournal []journal.Record
 	HolderCut     error // why HolderJournal, relay-2's, is not whole
 	HolderEvents  []events.Event
-	EventsErr     error // why a node's events could not be read
+	EventsErr     error // why HolderEvents could not be read
 }
 
 // Read reads the run in dir. It returns an error when a file that every
@@ -91,7 +90,6 @@ func Read(dir string) (Run, error) {
 		g2.ReadJSON(dir, "before/relayepoch-1.json", &r.Relay), g2.ReadJSON(dir, "before/claim-1.json", &r.Claim))
 	r.Inventory = eos.Items
 	r.Journal, r.Cut = g2.WholeJournal(filepath.Join(dir, "ng-relay-1.journal"))
-	r.Events, r.EventsErr = g2.NodeRecord(filepath.Join(dir, "summary", "node-"+r.Relay.Spec.Node+"-events.jsonl"))
 	b, aerr := os.ReadFile(filepath.Join(dir, "add-time.txt"))
 	ns, nerr := strconv.ParseInt(string(bytes.TrimSpace(b)), 10, 64)
 	r.Add = time.Unix(0, ns).UTC()
@@ -100,16 +98,14 @@ func Read(dir string) (Run, error) {
 		r.Variant = string(bytes.TrimSpace(v))
 	}
 	if r.Variant != WorkerB {
-		r.Holder, r.HolderClaim, r.HolderJournal, r.HolderEvents = r.Relay, r.Claim, r.Journal, r.Events
-		return r, errors.Join(err, aerr, nerr)
+		r.Holder, r.HolderClaim, r.HolderJournal = r.Relay, r.Claim, r.Journal
+	} else {
+		// Decoded into zero values: relay-1's share their pointers.
+		err = errors.Join(err, g2.ReadJSON(dir, "before/relayepoch-2.json", &r.Holder), g2.ReadJSON(dir, "before/claim-2.json", &r.HolderClaim))
+		r.HolderJournal, r.HolderCut = g2.WholeJournal(filepath.Join(dir, "ng-relay-2.journal"))
 	}
-	// Decoded into zero values: relay-1's share their pointers.
-	herr := errors.Join(g2.ReadJSON(dir, "before/relayepoch-2.json", &r.Holder), g2.ReadJSON(dir, "before/claim-2.json", &r.HolderClaim))
-	var e2err error
-	r.HolderJournal, r.HolderCut = g2.WholeJournal(filepath.Join(dir, "ng-relay-2.journal"))
-	r.HolderEvents, e2err = g2.NodeRecord(filepath.Join(dir, "summary", "node-"+r.Holder.Spec.Node+"-events.jsonl"))
-	r.EventsErr = errors.Join(r.EventsErr, e2err)
-	return r, errors.Join(err, aerr, nerr, herr)
+	r.HolderEvents, r.EventsErr = g2.NodeRecord(filepath.Join(dir, "summary", "node-"+r.Holder.Spec.Node+"-events.jsonl"))
+	return r, errors.Join(err, aerr, nerr)
 }
 
 // Available returns when the holder's node added block, new, as

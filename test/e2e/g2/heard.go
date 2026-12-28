@@ -49,16 +49,22 @@ func Heard(dir string, t topology.Topology, c g0a.Call) error {
 	return cmp.Or(errors.Join(errs...), errors.Join(faint...))
 }
 
+// ErrNoRecording marks a recording that is missing or cut.
+var ErrNoRecording = errors.New("no recording")
+
 // HeardBy is Heard for the recording of ua alone, in a call of duration d
 // with peer.
 func HeardBy(dir string, t topology.Topology, ua, peer string, d time.Duration) error {
 	own, err := t.UA(ua)
 	other, perr := t.UA(peer)
 	info, s, rerr := wav.Read(filepath.Join(dir, ua, "out", filepath.Base(g0a.RecFile)))
-	if err = errors.Join(err, perr, rerr); err == nil {
-		err = wav.CheckPJMedia(info)
+	if rerr == nil {
+		rerr = wav.CheckPJMedia(info)
 	}
-	if err == nil {
+	if rerr != nil {
+		rerr = fmt.Errorf("%w: %w", ErrNoRecording, rerr)
+	}
+	if err = errors.Join(err, perr, rerr); err == nil {
 		err = g0a.CheckTone(s, tone.Frequencies[other.Tone], tone.Frequencies[own.Tone], g0a.ToneAmplitude)
 	}
 	if err == nil || errors.Is(err, g0a.ErrFaintOwnTone) {
