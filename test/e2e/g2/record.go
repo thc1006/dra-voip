@@ -38,18 +38,16 @@ const kamailioPod = "kamailio-pod-at-call.json"
 // lines of: missing, or one that g1.CountGuards refuses.
 var ErrKamailioLog = errors.New("the Kamailio log cannot be counted")
 
-// Record is the G2 record of the formal run in call, from the path run in
-// dir, with the files it names, which it copies to call/g2: the executor
-// image the Kamailio Pod ran, the SHA-256 of the UA list the chart got,
-// the lines of g2.cfg's guards and 403 replies in Kamailio's log, and the
-// SetAuthorities and ControlTerms at the call. When only Kamailio's log
-// cannot be counted, it returns the rest of the record, without the
-// counts, and ErrKamailioLog.
-func Record(dir, call string) (*runjson.G2, []runjson.File, error) {
+// KamailioRecord is what the G2 records of all calls of the run in dir
+// share: the executor image the Kamailio Pod ran, the SHA-256 of the UA list
+// the chart got, and the lines of g2.cfg's guards and 403 replies in
+// Kamailio's log. When only that log cannot be counted, it returns the rest
+// and ErrKamailioLog.
+func KamailioRecord(dir string) (*runjson.G2, error) {
 	g := &runjson.G2{WitnessSource: "kamailio"}
 	pod, err := os.ReadFile(filepath.Join(dir, kamailioPod))
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	cs, err := g0b.PodContainers(pod)
 	var p struct {
@@ -64,17 +62,17 @@ func Record(dir, call string) (*runjson.G2, []runjson.File, error) {
 		err = json.Unmarshal(pod, &p)
 	}
 	if err != nil {
-		return nil, nil, fmt.Errorf("%s: %w", kamailioPod, err)
+		return nil, fmt.Errorf("%s: %w", kamailioPod, err)
 	}
 	// kubectl logs without --previous has only the last container's lines.
 	for _, c := range p.Status.ContainerStatuses {
 		if c.Name == "kamailio" && c.RestartCount > 0 {
-			return nil, nil, fmt.Errorf("container kamailio restarted %d times, so its log may lack guard lines", c.RestartCount)
+			return nil, fmt.Errorf("container kamailio restarted %d times, so its log may lack guard lines", c.RestartCount)
 		}
 	}
 	i := slices.IndexFunc(cs, func(c g0b.RunningImage) bool { return c.Container == "executor" && c.PodImageID != "" })
 	if i < 0 {
-		return nil, nil, fmt.Errorf("%s has no image ID of container executor", kamailioPod)
+		return nil, fmt.Errorf("%s has no image ID of container executor", kamailioPod)
 	}
 	// kind loads images without a repo digest, and kubelet then gives the image ID alone.
 	_, digest, ok := strings.Cut(cs[i].PodImageID, "@")
@@ -84,7 +82,7 @@ func Record(dir, call string) (*runjson.G2, []runjson.File, error) {
 	g.ExecutorImage = runjson.PodImage{Ref: cs[i].ImageRef, Digest: runjson.ImageID(digest)}
 	ua, err := os.ReadFile(filepath.Join(dir, "ua.list"))
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	g.UAListSHA256 = runjson.SHA256(fmt.Sprintf("%x", sha256.Sum256(ua)))
 	log, logErr := os.ReadFile(filepath.Join(dir, "summary", "kamailio-kamailio.log"))
@@ -93,6 +91,22 @@ func Record(dir, call string) (*runjson.G2, []runjson.File, error) {
 		if g.GuardLines, n403, logErr = g1.CountGuards(log); logErr == nil {
 			g.Replies403 = &n403
 		}
+	}
+	if logErr != nil {
+		return g, fmt.Errorf("%w: %w", ErrKamailioLog, logErr)
+	}
+	return g, nil
+}
+
+// Record is the G2 record of the formal run in call, from the path run in
+// dir, with the files it names, which it copies to call/g2: KamailioRecord's,
+// with the SetAuthorities and ControlTerms at the call. When only Kamailio's
+// log cannot be counted, it returns the rest of the record, without the
+// counts, and ErrKamailioLog.
+func Record(dir, call string) (*runjson.G2, []runjson.File, error) {
+	g, logErr := KamailioRecord(dir)
+	if g == nil {
+		return nil, nil, logErr
 	}
 	var files []runjson.File
 	for _, p := range []pathFile{{"g2-setauthorities", "api-snapshot", "setauthorities-at-call.json"}, {"g2-controlterms", "api-snapshot", "controlterms-at-call.json"}} {
@@ -107,8 +121,5 @@ func Record(dir, call string) (*runjson.G2, []runjson.File, error) {
 		files = append(files, f)
 	}
 	g.SetAuthority, g.ControlTerm = files[0].ID, files[1].ID
-	if logErr != nil {
-		return g, files, fmt.Errorf("%w: %w", ErrKamailioLog, logErr)
-	}
-	return g, files, nil
+	return g, files, logErr
 }
