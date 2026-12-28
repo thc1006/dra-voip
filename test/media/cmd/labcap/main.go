@@ -30,7 +30,9 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
+	"time"
 
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/e2e/g2"
@@ -40,21 +42,23 @@ import (
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
-const usage = `usage: labcap -state LAB_STATE -out DIR [-relays FILE -ssh SSH_DIR]
+const usage = `usage: labcap -state LAB_STATE -out DIR [-relays FILE -ssh SSH_DIR [-netem UA,...]]
 
 labcap starts a tcpdump on the lab's media bridge and on each VM's tap,
 through the root allowlist of LAB_STATE, and writes G0b's capture files
 into DIR/capture. With -relays it also captures, over ssh with the key
 and known_hosts of SSH_DIR, the media, gate and backend packets of the
 blocks of FILE, a list of EndpointOwnerships, on each block's VM, as
-DIR/capture/relay-VM.pcap. Once every capture listens it creates DIR/capture/ready.
-On SIGTERM, SIGINT or SIGHUP it stops the captures and writes their
-records.
-Exit status: 0 when every capture stopped and its record was written, 1
-otherwise, 2 for a usage error.`
+DIR/capture/relay-VM.pcap. With -netem it first puts the netem of the formal
+runs on the taps of those UAs and calibrates it, about 20 s for two. Once
+every capture listens it creates DIR/capture/ready.
+On SIGTERM, SIGINT or SIGHUP it stops the captures, takes the netem off and
+writes their records, the netem's into DIR/lab/netem.
+Exit status: 0 when every capture stopped, its record was written and any
+netem came off, 1 otherwise, 2 for a usage error.`
 
 // options are labcap's flags.
-type options struct{ state, out, relays, ssh string }
+type options struct{ state, out, relays, ssh, netem string }
 
 func main() { os.Exit(mainWith(labCapture)) }
 
@@ -76,7 +80,8 @@ func run(ctx context.Context, args []string, stderr io.Writer, capt func(context
 	fs.StringVar(&o.out, "out", "", "")
 	fs.StringVar(&o.relays, "relays", "", "")
 	fs.StringVar(&o.ssh, "ssh", "", "")
-	if fs.Parse(args) != nil || fs.NArg() > 0 || o.state == "" || o.out == "" || (o.relays == "") != (o.ssh == "") {
+	fs.StringVar(&o.netem, "netem", "", "")
+	if fs.Parse(args) != nil || fs.NArg() > 0 || o.state == "" || o.out == "" || (o.relays == "") != (o.ssh == "") || o.netem != "" && o.ssh == "" {
 		_, _ = fmt.Fprintln(stderr, usage)
 		return 2
 	}
@@ -88,25 +93,46 @@ func run(ctx context.Context, args []string, stderr io.Writer, capt func(context
 }
 
 // labCapture captures the lab of the state directory o.state into o.out.
-func labCapture(ctx context.Context, o options) error {
+func labCapture(ctx context.Context, o options) (err error) {
 	e := lab.LocalExec()
 	host := func(ctx context.Context, argv ...string) ([]byte, error) {
 		stdout, _, err := e(ctx, argv, nil)
 		return stdout, err
 	}
 	var more []start
+	d := g0b.Deps{Exec: e, Lab: lab.G0b(), Topology: topology.G0b(), StateDir: o.state, Sleep: sleep,
+		SSH: lab.SSH{User: "dravoip", Key: filepath.Join(o.ssh, "id_ed25519"), KnownHosts: filepath.Join(o.ssh, "known_hosts")}}
 	if o.relays != "" {
 		relays, err := readRelays(o.relays)
 		if err != nil {
 			return err
 		}
-		d := g0b.Deps{Exec: e, Lab: lab.G0b(),
-			SSH: lab.SSH{User: "dravoip", Key: filepath.Join(o.ssh, "id_ed25519"), KnownHosts: filepath.Join(o.ssh, "known_hosts")}}
 		more = append(more, func(ctx context.Context) (*g0b.Captures, error) {
 			return g0b.StartRelayCaptures(ctx, d, o.out, relays, true)
 		})
 	}
+	if o.netem != "" {
+		// Before the captures, which must not have the calibration's RTP.
+		stop, nerr := startNetem(ctx, d, o.out, lab.NewRunID(), strings.Split(o.netem, ",")...)
+		if nerr != nil {
+			return nerr
+		}
+		defer func() { err = errors.Join(err, stop(context.WithoutCancel(ctx))) }()
+	}
 	return capture(ctx, g0b.HostTcpdump(o.state), host, lab.G0b(), o.out, more...)
+}
+
+// startNetem is g0b.StartUANetem; tests replace it.
+var startNetem = g0b.StartUANetem
+
+// sleep waits for d or until ctx ends.
+func sleep(ctx context.Context, d time.Duration) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(d):
+		return nil
+	}
 }
 
 // readRelays returns a relay for each block of the EndpointOwnerships in

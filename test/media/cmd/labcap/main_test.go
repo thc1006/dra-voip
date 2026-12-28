@@ -26,6 +26,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -268,7 +269,9 @@ func TestRun(t *testing.T) {
 	}{
 		{"-state s -out o", nil, 0, options{state: "s", out: "o"}},
 		{"-state s -out o", noTap, 1, options{state: "s", out: "o"}},
-		{"-state s -out o -relays f -ssh k", nil, 0, options{"s", "o", "f", "k"}},
+		{"-state s -out o -relays f -ssh k", nil, 0, options{"s", "o", "f", "k", ""}},
+		{"-state s -out o -relays f -ssh k -netem ua-a,ua-b", nil, 0, options{"s", "o", "f", "k", "ua-a,ua-b"}},
+		{"-state s -out o -netem ua-a", nil, 2, options{}},
 		{"-state s -out o -relays f", nil, 2, options{}},
 		{"-state s -out o -ssh k", nil, 2, options{}},
 		{"-state s", nil, 2, options{}},
@@ -280,6 +283,51 @@ func TestRun(t *testing.T) {
 		}
 		if code := run(t.Context(), strings.Fields(tc.args), io.Discard, capt); code != tc.code || got != tc.want {
 			t.Errorf("run(%s) with capture error %v = %d, captured %+v; want %d, %+v", tc.args, tc.capErr, code, got, tc.code, tc.want)
+		}
+	}
+}
+
+// The netem is on before the first capture and taken off after the last,
+// also when a capture fails. Without -netem there is none.
+func TestLabCaptureNetem(t *testing.T) {
+	old := startNetem
+	t.Cleanup(func() { startNetem = old })
+	file := writeBlocks(t, block("b-1", "10.77.0.11", 16400, 1024, 26400))
+	for _, tc := range []struct{ netem, startErr, want string }{
+		{"ua-a,ua-b", "", "refused in a test"}, // by TestMain's tcpdump
+		{"ua-a,ua-b", "no module", "no module"},
+		{"", "", "refused in a test"},
+	} {
+		var calls []string
+		out := t.TempDir()
+		captured := func() bool {
+			_, err := os.Stat(filepath.Join(out, "capture"))
+			return err == nil
+		}
+		startNetem = func(_ context.Context, d g0b.Deps, dir, _ string, uas ...string) (func(context.Context) error, error) {
+			calls = append(calls, fmt.Sprintf("start %v captured %v", uas, captured()))
+			if dir != out || d.SSH.Key != "k/id_ed25519" || d.StateDir != "s" || d.Sleep(t.Context(), 0) != nil {
+				t.Errorf("netem started in %s with %+v", dir, d)
+			}
+			if tc.startErr != "" {
+				return nil, errors.New(tc.startErr)
+			}
+			return func(ctx context.Context) error {
+				calls = append(calls, fmt.Sprintf("stop captured %v", captured()))
+				return errors.Join(ctx.Err(), errors.New("htb stays"))
+			}, nil
+		}
+		err := labCapture(t.Context(), options{"s", out, file, "k", tc.netem})
+		var want []string
+		if tc.netem != "" {
+			want = []string{"start [ua-a ua-b] captured false"}
+		}
+		stops := tc.netem != "" && tc.startErr == ""
+		if stops {
+			want = append(want, "stop captured true")
+		}
+		if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "htb stays") != stops || !slices.Equal(calls, want) {
+			t.Errorf("-netem %q, start error %q: labCapture() = %v after %q; want %q after %q", tc.netem, tc.startErr, err, calls, tc.want, want)
 		}
 	}
 }
@@ -333,7 +381,7 @@ esac`,
 	file := writeBlocks(t, block("b-1", "10.77.0.11", 16400, 1024, 26400), block("b-2", "10.77.0.11", 16401, 1028, 26401))
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
-	err := labCapture(ctx, options{t.TempDir(), dir, file, keys})
+	err := labCapture(ctx, options{t.TempDir(), dir, file, keys, ""})
 	if err == nil || !strings.Contains(err.Error(), "capture on worker-a") || !strings.Contains(err.Error(), "bad filter") {
 		t.Errorf("labCapture() = %v, want the filter check's failure on worker-a", err)
 	}
