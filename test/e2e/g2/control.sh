@@ -16,16 +16,18 @@
 
 # Usage: test/e2e/g2/control.sh OUT_DIR
 #
-# The kind cases term-fence, drain-sigterm, end-calls, kamailio-restart
-# and force-stop of docs/cases/g2.md, in that order on one cluster of the
-# path case, with ua-c, ua-d and the probe on Kamailio's address list too.
+# The kind cases term-fence, drain-sigterm, end-calls, kamailio-restart,
+# force-stop and all-draining of docs/cases/g2.md, in that order on one
+# cluster of the path case, with ua-c, ua-d and the probe on Kamailio's
+# address list too.
 # DRAVOIP_DEMO_CLUSTER names the cluster, dravoip-g1-g2-control by default,
 # and DEMO_SEED is the seed of the inventory, the current time by default.
 # relay-1 and relay-2 carry the calls until relay-3 joins in
-# drain-sigterm, and each drain leaves one relay less. OUT_DIR has a
-# directory for each case, which go run ./test/e2e/g2/cmd/path judge
-# -control OUT_DIR reads, and in summary the logs of the cluster's parts,
-# also when the run stops early.
+# drain-sigterm, and each drain leaves one relay less, none for
+# all-draining, which has its own three. OUT_DIR has a directory for each
+# case, which go run ./test/e2e/g2/cmd/path judge -control OUT_DIR reads,
+# and in summary the logs of the cluster's parts, also when the run stops
+# early.
 
 set -o errexit -o nounset -o pipefail
 
@@ -178,6 +180,12 @@ end_of() {
 
 withdrawn() { ! candidate "$1"; }
 
+# serves POD waits until relay POD is Ready and has a candidate set.
+serves() {
+  "${kubectl[@]}" wait -n "$ns" --for=condition=Ready "pod/$1" --timeout=120s || fail "$1 is not Ready"
+  wait_for 60 "candidate set of $1 in Kamailio" candidate "$(claim "$ns" "$1" | jq -r .metadata.uid)"
+}
+
 drain_sigterm() {
   local n2 p2
   call_up drain-sigterm 60
@@ -192,8 +200,7 @@ drain_sigterm() {
   live+=("$ns relay-3")
   call_end drain-sigterm
   end_of drain-sigterm
-  "${kubectl[@]}" wait -n "$ns" --for=condition=Ready pod/relay-3 --timeout=120s || fail "relay-3 is not Ready"
-  wait_for 60 "candidate set of relay-3 in Kamailio" candidate "$(claim "$ns" relay-3 | jq -r .metadata.uid)"
+  serves relay-3
 }
 
 end_calls() {
@@ -213,12 +220,19 @@ reopened() {
   term | jq -e --arg i "$1" '.status.incarnation != $i and .status.admission == "Open"'
 }
 
+probe=dravoip-g2-probe-$$
+
+# make_probe LIMIT makes the probe's container.
+make_probe() {
+  "$runtime" create --rm --name "$probe" --network "$name" --ip "${subnet%.*}.225" -v "$bin:/in:ro" "$pjsua" \
+    /in/g2-path probe -addr "${subnet%.*}.225:5060" -callee "${subnet%.*}.225:5070" -kamailio "$cp_ip:5060" -limit "$1" >/dev/null
+}
+
 kamailio_restart() {
-  local d=$out/kamailio-restart probe=dravoip-g2-probe-$$
+  local d=$out/kamailio-restart
   call_up kamailio-restart 60
   term >"$d/controlterm-before.json"
-  "$runtime" create --rm --name "$probe" --network "$name" --ip "${subnet%.*}.225" -v "$bin:/in:ro" "$pjsua" \
-    /in/g2-path probe -addr "${subnet%.*}.225:5060" -callee "${subnet%.*}.225:5070" -kamailio "$cp_ip:5060" >/dev/null
+  make_probe 1m
   date +%s%N >"$d/restart.txt"
   # shellcheck disable=SC2016 # the node's shell expands it
   "$runtime" exec "$name-control-plane" sh -c 'crictl stop --timeout 10 "$(crictl ps -q --name "^kamailio$")"'
@@ -249,21 +263,66 @@ force_stop() {
   call_end force-stop
 }
 
+# blocks_back CASE... waits until the blocks of the CASEs' relays are
+# Available again.
+blocks_back() {
+  local c node block
+  for c in "$@"; do
+    read -r node block < <(jq -r '"\(.spec.node) \(.spec.block)"' "$out/$c/relayepoch.json")
+    wait_for 120 "Available block of $c again" freed "$node" "$block"
+  done
+}
+
+all_draining() {
+  local d=$out/all-draining r n2 p2 uid2
+  # Of the four blocks force-stop keeps one; the new relays need the others.
+  blocks_back drain-sigterm end-calls
+  for p in relay-4 relay-5; do
+    add_relay "$ns" "$p" ""
+    relays+=("$ns $p")
+    live+=("$ns $p")
+    serves "$p"
+  done
+  call_up all-draining 90
+  for r in "${live[@]}"; do [[ $r == "$n $p" ]] || read -r n2 p2 <<<"$r"; done
+  uid2=$(claim "$n2" "$p2" | jq -r .metadata.uid)
+  mkdir -p "$d/other"
+  "${kubectl[@]}" logs -f -n "$n2" "$p2" -c relay >"$d/other/relay.log" 2>&1 &
+  watcher+=("$!")
+  plan drain -relay "$n/$p"
+  plan drain -relay "$n2/$p2"
+  wait_for 60 "Draining RelayEpoch of $p" draining "$uid"
+  wait_for 30 "withdrawal of $p's set" withdrawn "$uid"
+  wait_for 30 "withdrawal of $p2's set" withdrawn "$uid2"
+  journal "$(relay_epoch "$uid" | jq -r .spec.node)" "$uid" all-draining/ng-before.journal
+  journal "$(relay_epoch "$uid2" | jq -r .spec.node)" "$uid2" all-draining/other/ng-before.journal
+  fresh_neighbors all-draining-probe 225
+  make_probe 2m
+  "$runtime" start -a "$probe" >"$d/probe.jsonl" 2>"$d/probe.err" &
+  placing+=("$!")
+  wait_for 30 "answer to the probe" test -s "$d/probe.jsonl"
+  add_relay "$ns" relay-6 ""
+  relays+=("$ns relay-6")
+  wait "${placing[1]}" || echo "the probe failed; see $d/probe.err" >>"$out/steps.txt"
+  serves relay-6
+  keep_relay "$(claim "$ns" relay-6 | jq -r .metadata.uid)" all-draining/new
+  call_end all-draining
+  end_of all-draining
+  wait_for 180 "Ended RelayEpoch of $p2" relay_ended "$uid2"
+  keep_relay "$uid2" all-draining/other
+  blocks_back all-draining all-draining/other
+}
+
 g2_extra_uas="225:5060 225:5070" g2_up 4
 (cd "$root" && CGO_ENABLED=0 go build -o "$bin/g2-path" ./test/e2e/g2/cmd/path && go build -o "$bin/dra-voip-plan" ./cmd/dra-voip-plan)
 live=("${relays[@]}")
 "${kubectl[@]}" get relayepochs --watch --output-watch-events -o json >"$out/relayepochs-watch.json" &
 watcher=("$!")
-for c in term_fence drain_sigterm end_calls kamailio_restart force_stop; do
+for c in term_fence drain_sigterm end_calls kamailio_restart force_stop all_draining; do
   step "${c//_/-}"
   "$c"
 done
 
-step "the blocks of the drained relays"
-for c in drain-sigterm end-calls; do
-  read -r node block < <(jq -r '"\(.spec.node) \(.spec.block)"' "$out/$c/relayepoch.json")
-  wait_for 120 "Available block of $c again" freed "$node" "$block"
-done
 kill "${watcher[@]}" 2>/dev/null || true
 watcher=()
 
