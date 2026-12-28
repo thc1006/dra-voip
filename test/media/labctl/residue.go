@@ -341,7 +341,7 @@ var residueCodes = []struct {
 	{"iptables-mentions-lab", regexp.MustCompile(`^ip6?tables-save mentions `)},
 	{"apparmor-profile-loaded", regexp.MustCompile(`^AppArmor profile .* is still loaded$`)},
 	{"apparmor-profile-missing", regexp.MustCompile(`^libvirt-\S+ is missing, though the build record has its first SHA-256$`)},
-	{"apparmor-profile-changed", regexp.MustCompile(`^libvirt-\S+ changed: SHA-256 `)},
+	{"apparmor-profile-changed", regexp.MustCompile(`^libvirt-\S+ changed: (SHA-256|mode and owner) `)},
 	{"apparmor-record-invalid", regexp.MustCompile(`^the build record('s first| has a first) SHA-256 for `)},
 	{"qemu-file-left", regexp.MustCompile(`^/etc/libvirt/qemu/.* is left$`)},
 	{"apparmor-file-left", regexp.MustCompile(` is left$`)},

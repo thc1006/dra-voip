@@ -389,6 +389,8 @@ func TestResidueCodes(t *testing.T) {
 			AppArmorFiles:  map[string]string{"libvirt-" + uuid: strings.Repeat("a", 64), "libvirt-" + uuid + ".files": "x"},
 			LabUUIDs:       []string{uuid, uuidOf("ua-1"), uuidOf("ua-2"), "BAD"},
 			FirstSHA:       map[string]string{uuid: strings.Repeat("b", 64), uuidOf("ua-1"): strings.Repeat("c", 64), uuidOf("ua-2"): "short", "other": strings.Repeat("d", 64)},
+			AppArmorAccess: map[string]string{"libvirt-" + uuid: "-rw-rw-rw- 0:0"},
+			FirstAccess:    map[string]string{uuid: "-rw-r--r-- 0:0"},
 			LoadedProfiles: "libvirt-" + uuid + " (enforce)\n",
 			QemuFiles:      map[string]string{"dravoip-lab-cp.xml": "x"},
 			LabVMs:         []string{"dravoip-lab-cp", "bad name"}, LabNetworks: []string{"dravoip-lab-mgmt"},
