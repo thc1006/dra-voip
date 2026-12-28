@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -34,14 +35,16 @@ import (
 // M07 judges Kamailio's restart while a call runs on the lab.
 // m07-precondition holds when Kamailio kept its one Pod, and so its
 // database, and a Pod that is Ready has restarted containers, by the
-// variant's signal. m07-ready holds when
-// the Pod was Ready again in time. m07-dialogs-kept holds when each
-// dialog is listed after the restart with the same dra variable, which
-// starts with its set, Claim UID and epoch, m07-media-unaffected when the
-// call was not affected, as D08's, and m07-delete-after when its relay got
-// its delete after the restart. These three are void unless the kill, the
-// restart and that listing all came within the call, by evidence that can
-// be used.
+// variant's signal. m07-ready holds when the Pod was Ready again in
+// time, and m07-call-kept when the call did not end early after the
+// kill. m07-dialogs-kept holds when each dialog is listed after the
+// restart with the same dra variable, which starts with its set, Claim
+// UID and epoch, m07-media-unaffected when the call was not affected,
+// as D08's, and m07-delete-after when its relay got its delete after
+// the restart. A caller's BYE after that which got no 200 fails these
+// three, unless the callee did not answer it. They are otherwise void
+// unless the kill, the restart and that listing all came within the
+// call, by evidence that can be used.
 //
 // The new-* variants kill it with no call running. m07-new-call holds
 // when one of SIPp's calls then completed, whose time the driver
@@ -58,20 +61,96 @@ func M07(dir string) ([]g1.Observation, error) {
 	}
 	obs := []g1.Observation{g1.NewObservation("m07-precondition", nil, pre), ready}
 	var call runjson.Run
+	if err := readJSON(filepath.Join(dir, "call", "run.json"), &call); err != nil {
+		return obs, err
+	}
+	// The run's own check fails too when Kamailio ended the call or the BYE
+	// got no 200.
+	waited := call
+	waited.Smoke = slices.DeleteFunc(slices.Clone(call.Smoke), waitedOut)
+	unshown := slices.Concat(lostEvidence(waited), duringCall(waited, at, "kill"), byeBefore(call, at["kill"]), pjsuaFailed(call))
+	obs = append(obs, m07CallKept(call, at["kill"], unshown))
+	// A BYE sent before Kamailio was Ready again says nothing about its
+	// dialogs.
+	var lost []string
+	if ready, ok := at["ready"]; ok && firstBYE(call).After(ready) && len(unshown) == 0 {
+		lost = byeLost(call)
+	}
+	if len(lost) > 0 {
+		call = waited
+	}
 	voids := []string{"no listing after the restart"}
 	if _, ok := at["listed"]; ok {
-		if err := readJSON(filepath.Join(dir, "call", "run.json"), &call); err != nil {
-			return obs, err
-		}
 		voids = slices.Concat(lostEvidence(call), duringCall(call, at, "kill", "ready", "listed"), byeBefore(call, at["listed"]))
 	}
 	if len(voids) > 0 {
 		for _, kind := range []string{"m07-dialogs-kept", "m07-media-unaffected", "m07-delete-after"} {
-			obs = append(obs, g1.NewObservation(kind, nil, voids))
+			obs = append(obs, g1.NewObservation(kind, lost, voids))
 		}
 		return obs, nil
 	}
-	return append(obs, dialogsKept(dir), lossless("m07-media-unaffected", call), deleteAfter(call, at["ready"])), nil
+	return append(obs, dialogsKept(dir, lost), lossless("m07-media-unaffected", call), deleteAfter(call, at["ready"], lost)), nil
+}
+
+// m07Call is the length of the oracle call that m07lab.sh places.
+const m07Call = 120 * time.Second
+
+// m07CallKept judges m07-call-kept: the call that ran at the kill lasted its
+// length, but for 10 s. voids are why the call's evidence cannot show
+// that. An early BYE fails it beside them, unless g0run or a UA that
+// failed may have ended the call.
+func m07CallKept(call runjson.Run, kill time.Time, voids []string) g1.Observation {
+	var fails []string
+	bye := firstBYE(call)
+	i := slices.IndexFunc(call.NGRequests, func(n runjson.NGRequest) bool { return n.Command == "answer" })
+	ran := slices.ContainsFunc(call.Smoke, func(c runjson.SmokeCheck) bool { return c.Name == "run" && !callBroke(c) })
+	if i >= 0 && kill.After(call.NGRequests[i].At) && bye.After(kill) && ran && len(pjsuaFailed(call)) == 0 {
+		if lasted := bye.Sub(call.NGRequests[i].At); lasted < m07Call-10*time.Second {
+			fails = []string{fmt.Sprintf("the call ended %s after its answer, not %s, with the kill at %s", lasted, m07Call, kill)}
+		}
+	}
+	return g1.NewObservation("m07-call-kept", fails, voids)
+}
+
+// noBYE is the start of the error of g0run's run check when it waited in
+// vain for the 200 to the caller's BYE. byeWait matches that error alone,
+// and waitFirst also one that has the errors of later steps behind it,
+// which come after the call's end.
+const noBYE = `^execution/call: \S+ got no 200 for the BYE: not within [0-9a-z.]+`
+
+var byeWait, waitFirst = regexp.MustCompile(noBYE + `$`), regexp.MustCompile(noBYE + `(; execution/|$)`)
+
+// callBroke reports whether c, the run's own check, has another error of
+// the call step: g0run may then have ended the call itself.
+func callBroke(c runjson.SmokeCheck) bool {
+	return !c.OK && strings.Contains(c.Error, "execution/call: ") && !waitFirst.MatchString(c.Error)
+}
+
+// waitedOut reports whether c is the run's own check, failed by that wait
+// alone. Any other failure may mean that g0run ended the call itself.
+func waitedOut(c runjson.SmokeCheck) bool {
+	return !c.OK && c.Name == "run" && byeWait.MatchString(c.Error)
+}
+
+// pjsuaFailed says which UAs' pjsua failed in call.
+func pjsuaFailed(call runjson.Run) (failed []string) {
+	for _, c := range call.Smoke {
+		if !c.OK && named(c, "pjsua exit", "pjsua destroyed") {
+			failed = append(failed, smokeFailed(c))
+		}
+	}
+	return failed
+}
+
+// byeLost says when the caller sent its BYE and got no 200 for it, and not
+// because the callee did not answer.
+func byeLost(call runjson.Run) (lost []string) {
+	for _, c := range call.Smoke {
+		if !c.OK && c.Name == "sip bye answered" && strings.HasPrefix(c.Error, "no 200 ") {
+			lost = append(lost, smokeFailed(c))
+		}
+	}
+	return lost
 }
 
 // newCall judges m07-new-call and m07-oracle-call of a new-* variant. The
@@ -141,18 +220,19 @@ func podReady(p corev1.Pod) corev1.ConditionStatus {
 	return ""
 }
 
-// dialogsKept judges m07-dialogs-kept from the two listings in dir.
-func dialogsKept(dir string) g1.Observation {
+// dialogsKept judges m07-dialogs-kept from the two listings in dir, and
+// fails with byeLost.
+func dialogsKept(dir string, byeLost []string) g1.Observation {
 	before, err := dialogs(filepath.Join(dir, "dialogs-before.txt"))
 	if err == nil && len(before) == 0 {
 		err = errors.New("no dialog before the restart")
 	}
 	if err != nil {
-		return g1.NewObservation("m07-dialogs-kept", nil, []string{err.Error()})
+		return g1.NewObservation("m07-dialogs-kept", byeLost, []string{err.Error()})
 	}
 	after, err := dialogs(filepath.Join(dir, "dialogs-after.txt"))
 	if err != nil {
-		return g1.NewObservation("m07-dialogs-kept", nil, []string{err.Error()})
+		return g1.NewObservation("m07-dialogs-kept", byeLost, []string{err.Error()})
 	}
 	var lost []string
 	for id, dra := range before {
@@ -161,38 +241,43 @@ func dialogsKept(dir string) g1.Observation {
 		}
 	}
 	slices.Sort(lost)
-	return g1.NewObservation("m07-dialogs-kept", lost, nil)
+	return g1.NewObservation("m07-dialogs-kept", append(lost, byeLost...), nil)
 }
 
 // deleteAfter judges m07-delete-after: the relay that answered call got
-// a delete after ready.
-func deleteAfter(call runjson.Run, ready time.Time) g1.Observation {
+// a delete after ready. It fails with byeLost.
+func deleteAfter(call runjson.Run, ready time.Time, byeLost []string) g1.Observation {
 	var relay string
 	for _, n := range call.NGRequests {
 		switch {
 		case n.Command == "answer" && relay == "":
 			relay = n.Relay
 		case n.Command == "delete" && n.Relay == relay && n.At.After(ready):
-			return g1.NewObservation("m07-delete-after", nil, nil)
+			return g1.NewObservation("m07-delete-after", byeLost, nil)
 		}
 	}
 	return g1.NewObservation("m07-delete-after", []string{fmt.Sprintf("%q got no delete of the call after Kamailio was Ready", relay)}, nil)
+}
+
+// firstBYE is when a capture saw call's first BYE, zero when none did.
+func firstBYE(call runjson.Run) (bye time.Time) {
+	for _, h := range call.CaptureHealth {
+		if e := h.Stop.IntervalEnd; e != nil && (bye.IsZero() || e.Before(bye)) {
+			bye = *e
+		}
+	}
+	return bye
 }
 
 // byeBefore says when call's first BYE did not come after t, or was not
 // seen. From then on Kamailio lists the dialog without its variables; the
 // relay gets the delete up to a second later.
 func byeBefore(call runjson.Run, t time.Time) []string {
-	var bye time.Time
-	for _, h := range call.CaptureHealth {
-		if e := h.Stop.IntervalEnd; e != nil && (bye.IsZero() || e.Before(bye)) {
-			bye = *e
-		}
-	}
+	bye := firstBYE(call)
 	if t.Before(bye) {
 		return nil
 	}
-	return []string{fmt.Sprintf("the second listing at %s is not before the call's BYE at %s", t, bye)}
+	return []string{fmt.Sprintf("%s is not before the call's BYE at %s", t, bye)}
 }
 
 // dialogs reads kamcmd dlg.list in file: each dialog's Call-ID and its
