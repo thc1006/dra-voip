@@ -844,41 +844,56 @@ func TestG2ReinviteAnswerSize(t *testing.T) {
 	}
 }
 
-// A re-INVITE's 2xx without SDP ends the call as a too large one does: the
-// caller gets 500 and no 200, each side a BYE, and the relay's session goes.
-func TestG2ReinviteAnswerWithoutSDP(t *testing.T) {
-	m := newNGModel(t)
-	k := startG2(t, m.sock(1))
-	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
-	id := "reinvite-no-sdp"
-	caller, callee := newUA(t, "", ""), newUA(t, "callee", answerSDP)
-	callee.re.Store(200)
-	callee.reSDP.Store(new(""))
-	c := k.dialFrom(caller, id, callee)
-	c.ack()
-	callee.next(t, "ACK")
-	if !m.session(id) {
-		t.Fatalf("no session of %s after its 200", id)
+// A re-INVITE's 2xx without SDP, or with SRTP outside the profile, ends the
+// call as a too large one does: the caller gets 500 and no 200, each side a
+// BYE, and the relay's session goes.
+func TestG2ReinviteAnswerRefused(t *testing.T) {
+	t.Parallel()
+	for _, v := range []struct {
+		name, offer, answer, drop string
+		cfg                       []byte
+	}{
+		{"no-sdp", offer, "", "no-sdp", kamailio.G2},
+		{"srtp", sdes, strings.Replace(sdes, "_80 ", "_32 ", 1), "answer-keys", srtpCfg},
+		{"dtls", dtls, answerSDP, "answer-keys", dtlsCfg},
+	} {
+		t.Run(v.name, func(t *testing.T) {
+			m := newNGModel(t)
+			k := startCfg(t, v.cfg, uaList, m.sock(1))
+			k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+			id := "reinvite-" + v.name
+			caller, callee := newUA(t, "", ""), newUA(t, "callee", strings.NewReplacer("o=- 1 1", "o=- 2 1", "actpass", "active").Replace(v.offer))
+			callee.re.Store(200)
+			callee.reSDP.Store(new(v.answer))
+			caller.send(k, inviteRequest(caller.addr, id, "callee@"+callee.addr, v.offer))
+			resp := caller.next(t, "SIP/2.0 200")
+			c := &call{k: k, id: id, u: callee, from: caller.c, route: string(recordRoute.FindSubmatch(resp)[1]), cseq: 1}
+			c.ack()
+			callee.next(t, "ACK")
+			if !m.session(id) {
+				t.Fatalf("no session of %s after its 200", id)
+			}
+			c.cseq++
+			caller.send(k, c.in("INVITE", caller.addr, strings.Replace(v.offer, "a=sendrecv", "a=sendonly", 1)))
+			callee.next(t, "INVITE")
+			for {
+				r := recv(t, caller.got, "500 at the caller")
+				if bytes.HasPrefix(r, []byte("SIP/2.0 200")) {
+					t.Fatalf("the caller got\n%s", r)
+				}
+				if bytes.HasPrefix(r, []byte("SIP/2.0 500")) {
+					break
+				}
+			}
+			callee.next(t, "BYE")
+			caller.next(t, "BYE")
+			rid := fmt.Sprintf("%x-%d-callee-a", md5.Sum([]byte(id)), c.cseq)
+			if err := g0a.WaitLog(t.Context(), k.rt, k.name, "G2-DROP reinvite-2xx-"+v.drop+" rid="+rid+"\n", 10*time.Second); err != nil {
+				t.Error(err)
+			}
+			m.noSession(t, id, 6*time.Second)
+		})
 	}
-	c.cseq++
-	caller.send(k, c.in("INVITE", caller.addr, hold))
-	callee.next(t, "INVITE")
-	for {
-		r := recv(t, caller.got, "500 at the caller")
-		if bytes.HasPrefix(r, []byte("SIP/2.0 200")) {
-			t.Fatalf("the caller got\n%s", r)
-		}
-		if bytes.HasPrefix(r, []byte("SIP/2.0 500")) {
-			break
-		}
-	}
-	callee.next(t, "BYE")
-	caller.next(t, "BYE")
-	rid := fmt.Sprintf("%x-%d-callee-a", md5.Sum([]byte(id)), c.cseq)
-	if err := g0a.WaitLog(t.Context(), k.rt, k.name, "G2-DROP reinvite-2xx-no-sdp rid="+rid+"\n", 10*time.Second); err != nil {
-		t.Error(err)
-	}
-	m.noSession(t, id, 6*time.Second)
 }
 
 // A re-INVITE's offer also carries the To tag, which the size check counts,
