@@ -110,9 +110,8 @@ func cookieNumber(cookie string) int {
 }
 
 // known reports whether the gate's connection to RTPengine, whose capture
-// gave err, shows every command before cookie's. The gate numbers its
-// commands from 1.
-func known(backend []ngstream.Direction, err error, cookie string) bool {
+// gave err, shows the gate's first n commands. The gate numbers them from 1.
+func known(backend []ngstream.Direction, err error, n int) bool {
 	next := 1
 	for _, d := range backend {
 		for _, m := range d.Messages {
@@ -121,7 +120,7 @@ func known(backend []ngstream.Direction, err error, cookie string) bool {
 			}
 		}
 	}
-	return err == nil || cookieNumber(cookie) < next
+	return err == nil || n < next
 }
 
 // okCommands are those the gate may send RTPengine.
@@ -134,10 +133,10 @@ var okCommands = []any{"offer", "answer", "delete", "query", "list", "ping"}
 // and no CLI listener. As in M10, a gone or dropped record of X needs
 // RTPengine's answer in a whole backend.pcap. Without a whole gate.pcap, a
 // delete that it lacks is no failure. Without a whole backend.pcap, a later
-// offer can look like a call's first. The close is then compared only with
-// the offers, and the reply, up to the first command that is missing: the
-// gate numbers its commands from 1. m11-held voids such runs. Argv is
-// RTPengine's when its first argument is rtpengine.
+// offer can look like a call's first. An offer after the close then fails
+// the row only if no command up to the close is missing, and the close is
+// compared with the reply only if none up to X's offer is. m11-held voids
+// such runs. Argv is RTPengine's when its first argument is rtpengine.
 func M11OnePoint(r Raced) g1.Observation {
 	var fails, voids []string
 	// Without the close, its cookie and time are unknown.
@@ -145,11 +144,11 @@ func M11OnePoint(r Raced) g1.Observation {
 	if !closed {
 		voids = append(voids, "R's log has no admission closed")
 	}
-	seen := map[any]bool{}
+	seen, first := map[any]bool{}, known(r.Backend, r.BackendErr, r.Closed.sent)
 	for _, d := range r.Backend {
 		for _, m := range d.Messages {
 			cmd, call := m.Value["command"], m.Value["call-id"]
-			if closed && cmd == "offer" && !seen[call] && cookieNumber(m.Cookie) > r.Closed.sent && known(r.Backend, r.BackendErr, m.Cookie) {
+			if closed && first && cmd == "offer" && !seen[call] && cookieNumber(m.Cookie) > r.Closed.sent {
 				fails = append(fails, fmt.Sprintf("the first offer of %v went to RTPengine under cookie %s, after %d", call, m.Cookie, r.Closed.sent))
 			}
 			if cmd == "offer" {
@@ -166,7 +165,7 @@ func M11OnePoint(r Raced) g1.Observation {
 	// R's log has whole milliseconds, the capture microseconds, unless the
 	// close's record has its own time. Else the drain request's time plus
 	// the lock's wait is a lower bound of the close.
-	if offer, rep, ok := reply(r.Backend, r.X); closed && ok && known(r.Backend, r.BackendErr, offer.Cookie) {
+	if offer, rep, ok := reply(r.Backend, r.X); closed && ok && known(r.Backend, r.BackendErr, cookieNumber(offer.Cookie)) {
 		switch {
 		case r.Closed.exact && r.Closed.At.Before(rep.At), !r.Closed.exact && r.Closed.At.Before(rep.At.Truncate(time.Millisecond)):
 			fails = append(fails, fmt.Sprintf("admission closed at %s, before RTPengine's reply to %s at %s",

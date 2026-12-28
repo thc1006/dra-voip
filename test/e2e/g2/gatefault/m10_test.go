@@ -317,6 +317,16 @@ func TestM10(t *testing.T) {
 			l.Hold, l.Closed.sent, l.BackendErr = nil, 1, errors.New("1 missed")
 			l.Backend[0].Messages[0].Cookie, l.Backend[0].Messages[1].Cookie = "e-1", "e-2"
 		}},
+		{"not held, forwarded after the cutoff, a packet missed between them", "FAIL", "under cookie e-12, after 1", func(l *Late) {
+			forwarded(l)
+			l.Hold, l.Closed.sent, l.BackendErr = nil, 1, errors.New("1 missed")
+			l.Backend[0].Messages[0].Cookie = "e-1"
+		}},
+		{"not held, forwarded after the cutoff, the last command before it missed", "INVALID", "not held until after", func(l *Late) {
+			forwarded(l)
+			l.Hold, l.Closed.sent, l.BackendErr = nil, 2, errors.New("1 missed")
+			l.Backend[0].Messages[0].Cookie = "e-1"
+		}},
 		{"released but never hit, forwarded before the cutoff", "INVALID", "not held until after", func(l *Late) {
 			l.Hold = l.Hold[1:]
 			forwarded(l)
