@@ -48,6 +48,7 @@ type options struct {
 	namespaces               []string
 	metrics                  netip.AddrPort // the metrics listener's, if valid
 	handoverDir, podUID      string
+	partitions               bool // publish only blocks with an AddressPartition range
 }
 
 // commitErrorExit is the exit status of a node that stopped on a commit
@@ -72,6 +73,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	metricsAddr := f.String("metrics-address", "", "IP:port of the metrics listener, the node's address the inventory names; none if empty")
 	handoverDir := f.String("handover-dir", "", "a directory of this Pod alone that outlives the container: the node waits for another one's lock, asks it to yield and yields its own; if empty, a held lock ends it")
 	podUID := f.String("pod-uid", os.Getenv("POD_UID"), "this Pod's UID, for --handover-dir (default $POD_UID)")
+	partitions := f.Bool("address-partitions", false, "publish a block only while an AddressPartition gives its media ports to the node's record")
 	if err := f.Parse(args); err != nil {
 		return 2
 	}
@@ -112,7 +114,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	o := options{node: *nodeName, source: *source, kubeconfig: *kubeconfig, namespaces: managed, metrics: addr,
-		handoverDir: *handoverDir, podUID: *podUID}
+		handoverDir: *handoverDir, podUID: *podUID, partitions: *partitions}
 	if err := serve(ctx, o, stdout); err != nil {
 		warn(err)
 		_ = os.WriteFile(terminationLog, []byte(err.Error()), 0o644)
