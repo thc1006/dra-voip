@@ -207,17 +207,23 @@ done
 if ls "$S"/images/*baseline* >/dev/null 2>&1; then fail "-baseline: images/ holds a baseline build: $(ls "$S/images")"; fi
 
 # With -delayed it holds an RTPengine from the image's Containerfile that
-# differs only in the default compiled in.
+# differs only in the default compiled in and the version.
 S=$T/delayed
 stage -check -delayed "$S"
 ((rc == 0)) || fail "-delayed: exit $rc, $(cat "$T/out")"
 grep -qx 'RTPENGINE_DELAYED=localhost/dra-voip/rtpengine-delayed:mr26.0.1.33' "$S/images.env" || fail "-delayed: images.env: $(cat "$S/images.env")"
 [[ $(cat "$S/images-delayed/rtpengine-delayed.oci.tar" 2>/dev/null) == localhost/dra-voip/rtpengine-delayed:mr26.0.1.33 ]] || fail "-delayed: no archive of the image"
 F=$C/_output/g2stage-delayed/Containerfile
-if [[ $(diff "$C/images/rtpengine/Containerfile" "$F" | grep -c '^>') != 3 ]] || diff "$C/images/rtpengine/Containerfile" "$F" | grep '^<' ||
-  ! grep -A 1 '^RUN cd daemon ' "$F" | grep -q 'EL_DELAYED;/. main.c '; then
-  fail "-delayed: Containerfile: $(diff "$C/images/rtpengine/Containerfile" "$F")"
-fi
+cat >"$T/lines" <<'EOF'
+ && sed -i 's/endpoint_learning el_config = EL_HEURISTIC;/endpoint_learning el_config = EL_DELAYED;/' main.c \
+ && grep -q 'endpoint_learning el_config = EL_DELAYED;' main.c \
+ && RTPENGINE_COMMIT="${RTPENGINE_COMMIT} endpoint-learning=delayed" \
+EOF
+# shellcheck disable=SC1003 # the line ends with a backslash
+awk -v lines="$T/lines" '{print} $0 == "RUN cd daemon \\" {while ((getline l <lines) > 0) print l}' "$C/images/rtpengine/Containerfile" |
+  diff - "$F" >"$T/diff" || fail "-delayed: Containerfile: $(cat "$T/diff")"
+grep -q '^podman run .* localhost/dra-voip/rtpengine-delayed:mr26.0.1.33 rtpengine --version$' "$T/podman.log" ||
+  fail "-delayed: the version is not that of the image: $(grep '^podman run' "$T/podman.log")"
 VERSION='Version: mr26.0.1.33 git-157a' stage -check -delayed "$T/heuristic"
 if ! { ((rc != 0)) && grep -q 'not with delayed learning' "$T/out"; }; then fail "-delayed, an image without it: exit $rc, $(cat "$T/out")"; fi
 

@@ -75,6 +75,7 @@ k delete -n voip-ns1 pod/relay-1 --wait=false
 try_await 120 cooling "$block" || fail "$block is not Cooling in the slice"
 try_await 120 available || fail "$block is not Available again"
 g2_relay voip-ns1 relay-2 worker-a || fail "relay-2 is not a Ready candidate"
+media_config
 claim voip-ns1 relay-2 >"$out/claim-2.json"
 
 step "the call through relay-2, and the late packets"

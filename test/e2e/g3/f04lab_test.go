@@ -167,6 +167,15 @@ inject 10.77.0.11 30002 false; echo went on`)
 	}
 }
 
+// An install with other media settings than the variant's ends f04lab.sh
+// before its call.
+func TestF04LabMedia(t *testing.T) {
+	t.Setenv("F04_MEDIA", "delayed strict")
+	if _, calls, err := runF04Lab(t, "0", quarantined); err == nil || !strings.Contains(calls, "pgrep -x rtpengine") || strings.Contains(calls, "g0run lab m01") {
+		t.Errorf("f04lab.sh = %v on an install with default learning, want it to fail before the call; calls:\n%s", err, calls)
+	}
+}
+
 // A call that fails ends f04lab.sh before relay-1's delete, and the
 // runner voids a run whose driver failed.
 func TestF04LabCallFails(t *testing.T) {
