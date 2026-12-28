@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"path/filepath"
 
 	"github.com/thc1006/dra-voip/test/e2e/g1"
@@ -61,6 +62,21 @@ func (r Run) known() error {
 // recordings, Heard and Steady. It does not when the oracle judges the calls,
 // nor in a lab run that lost its run.json, which m04-purpose voids.
 func (r Run) listens() bool { return !r.Oracle && r.known() == nil }
+
+// guards returns an error for the guard lines of g2.cfg and the 403 replies
+// in Kamailio's logs in dir, those from before a restart too. It does not
+// report a log that cannot be counted: m04-g2-record does, in a run that the
+// oracle judges.
+func guards(dir string) error {
+	files, _ := filepath.Glob(filepath.Join(dir, "previous", "kamailio-*-kamailio-*.log*"))
+	var logs [][]byte
+	for _, f := range append(files, filepath.Join(dir, "summary", "kamailio-kamailio.log")) {
+		b, _ := os.ReadFile(f)
+		logs = append(logs, b)
+	}
+	lines, forbidden, _ := g1.CountGuards(logs...)
+	return g1.Guards(lines, forbidden)
+}
 
 // hears returns an error unless both sides of call c in dir heard each
 // other, or listens is false.

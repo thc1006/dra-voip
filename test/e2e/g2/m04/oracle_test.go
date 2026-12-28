@@ -36,6 +36,7 @@ const (
 	checkRun    = `{"purpose": "check"}`
 
 	kamailioLog = "summary/kamailio-kamailio.log"
+	guardLines  = "1(7) WARNING: <script>: G2-SHARED-ADDRESS src=udp:10.77.0.23:5060 ci=c1\n1(7) WARNING: <script>: G2-FORBIDDEN src=udp:10.77.0.23:5060 ci=c3\n"
 )
 
 // oracleRun is fullRun with run.json's content run and the files of the G2
@@ -45,6 +46,11 @@ func oracleRun(t *testing.T, run string) string {
 	write(t, dir, map[string]string{"run.json": run, "kamailio-pod-at-call.json": kamailioPod, "ua.list": "1 10.77.0.21 32 5060\n",
 		kamailioLog: "1(7) NOTICE: <script>: G2-READY\n"})
 	return dir
+}
+
+// guarded adds a guard line and a 403 reply to Kamailio's log.
+func guarded(t *testing.T, dir string) {
+	edit(t, dir, kamailioLog, func(s string) string { return s + guardLines })
 }
 
 func TestJudgeOracle(t *testing.T) {
@@ -75,6 +81,21 @@ func TestJudgeOracle(t *testing.T) {
 		{name: "A fails and its caller log is cut", run: formalRun, a: call("formal", "FAIL"), n1: formal, change: cutBYE, result: Fail, reason: "m04-oracle call-a: failed: ", more: true},
 		{name: "A fails and ended early", run: formalRun, a: call("formal", "FAIL"), n1: formal, change: hungUp, result: Invalid, reason: "m04-precondition: "},
 		{name: "N1 fails and A ended early", run: formalRun, a: formal, n1: call("formal", "FAIL"), change: hungUp, result: Fail, reason: "m04-oracle call-n1: failed: ", more: true},
+		{name: "guard lines", run: formalRun, a: formal, n1: formal, change: guarded, result: Fail, reason: "m04-guards: the log has 1 G2-SHARED-ADDRESS lines\nthe log has 1 G2-FORBIDDEN lines"},
+		{name: "guard lines before a restart", run: formalRun, a: formal, n1: formal, change: func(t *testing.T, dir string) {
+			if err := os.Mkdir(filepath.Join(dir, "previous"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			write(t, dir, map[string]string{"previous/kamailio-kamailio-1-kamailio-1.log": guardLines})
+		}, result: Fail, reason: "m04-guards: "},
+		{name: "guard lines and A's caller log is cut", run: formalRun, a: formal, n1: formal, change: func(t *testing.T, dir string) {
+			guarded(t, dir)
+			cutBYE(t, dir)
+		}, result: Fail, reason: "m04-guards: ", more: true},
+		{name: "guard lines and no relay-3", run: formalRun, a: formal, n1: formal, change: func(t *testing.T, dir string) {
+			guarded(t, dir)
+			remove(t, dir, "relayepoch-3.json")
+		}, result: Fail, reason: "m04-guards: ", more: true},
 		{name: "counts stop in the step", run: formalRun, a: formal, n1: formal, change: func(t *testing.T, dir string) {
 			edit(t, dir, "counts.txt", func(s string) string { return s[:strings.Index(s, "179779496")] })
 		}, result: Fail, reason: "m04-media: "},
