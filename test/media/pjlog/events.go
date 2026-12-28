@@ -53,6 +53,21 @@ func Disconnect(lines []Line, recFile string) (time.Time, bool) {
 	return at, ok
 }
 
+// Destroy returns the time of the last line in which pjsua destroys the
+// stream W0 reads (stream.c L2628).
+func Destroy(lines []Line) (time.Time, bool) {
+	start := slices.IndexFunc(lines, func(l Line) bool { return l.Text == playbackStart })
+	if start < 0 {
+		return time.Time{}, false
+	}
+	for _, l := range slices.Backward(lines[start:]) {
+		if l.Sender == lines[start].Sender && l.Text == "Stream destroying" {
+			return l.At, true
+		}
+	}
+	return time.Time{}, false
+}
+
 // JBEvents returns the times of the level 5 lines in which a stream plays
 // an empty jitter buffer, conceals a lost frame, or prefetches again after
 // it played normal frames since its playback start (stream.c L417 to L419,

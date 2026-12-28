@@ -79,6 +79,26 @@ func TestDisconnectRecorder(t *testing.T) {
 	}
 }
 
+func TestDestroy(t *testing.T) {
+	const other = "strm0x7f5710099bb8"
+	start := line("12:00:01.234", strm, '!', 0, "Resetting jitter buffer in stream playback start")
+	destroy := func(at, sender string) string { return line(at, sender, ' ', 8, "Stream destroying") }
+	for _, tc := range []struct{ name, log, want string }{
+		{"its last line", start + destroy("12:00:05.000", strm) + destroy("12:00:21.001", strm), "2026-12-05T12:00:21.001Z"},
+		{"another stream's after it", start + destroy("12:00:21.001", strm) + destroy("12:00:21.003", other), "2026-12-05T12:00:21.001Z"},
+		{"only another stream's", start + destroy("12:00:21.001", other), ""},
+		{"no playback start", destroy("12:00:21.001", strm), ""},
+	} {
+		var want time.Time
+		if tc.want != "" {
+			want = utc(tc.want)
+		}
+		if got, ok := pjlog.Destroy(parse(t, tc.log)); ok != (tc.want != "") || !got.Equal(want) {
+			t.Errorf("%s: Destroy = %v, %v, want %v", tc.name, got, ok, want)
+		}
+	}
+}
+
 func TestJBEvents(t *testing.T) {
 	lines := parse(t, line("12:00:02.000", strm, ' ', 0, "Jitter buffer empty (prefetch=0), plc invoked")+
 		line("12:00:02.100", strm, ' ', 0, "Jitter buffer is bufferring (prefetch=0)")+
