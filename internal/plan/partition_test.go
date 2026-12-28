@@ -1,0 +1,189 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package plan
+
+import (
+	"context"
+	"reflect"
+	"strconv"
+	"strings"
+	"testing"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/pkg/endpoint"
+)
+
+// fakePartitions keeps AddressPartitions with the API server's conflicts.
+// meddle runs before each write.
+type fakePartitions struct {
+	items  map[string]*v1alpha1.AddressPartition
+	rv     int
+	writes int
+	meddle func(*fakePartitions)
+}
+
+var apResource = schema.GroupResource{Group: "dra.voip", Resource: "addresspartitions"}
+
+func (f *fakePartitions) put(ap *v1alpha1.AddressPartition) {
+	f.rv++
+	ap = ap.DeepCopy()
+	ap.ResourceVersion = strconv.Itoa(f.rv)
+	f.items[ap.Name] = ap
+}
+
+func (f *fakePartitions) Get(_ context.Context, name string) (*v1alpha1.AddressPartition, error) {
+	if ap, ok := f.items[name]; ok {
+		return ap.DeepCopy(), nil
+	}
+	return nil, apierrors.NewNotFound(apResource, name)
+}
+
+func (f *fakePartitions) Create(_ context.Context, ap *v1alpha1.AddressPartition) (*v1alpha1.AddressPartition, error) {
+	f.write()
+	if f.items[ap.Name] != nil {
+		return nil, apierrors.NewAlreadyExists(apResource, ap.Name)
+	}
+	f.put(ap)
+	return ap, nil
+}
+
+func (f *fakePartitions) Update(_ context.Context, ap *v1alpha1.AddressPartition) (*v1alpha1.AddressPartition, error) {
+	f.write()
+	if f.items[ap.Name].ResourceVersion != ap.ResourceVersion {
+		return nil, apierrors.NewConflict(apResource, ap.Name, nil)
+	}
+	f.put(ap)
+	return ap, nil
+}
+
+func (f *fakePartitions) write() {
+	f.writes++
+	if m := f.meddle; m != nil {
+		f.meddle = nil
+		m(f)
+	}
+}
+
+func newPartitions(ranges ...v1alpha1.AddressRange) *fakePartitions {
+	f := &fakePartitions{items: map[string]*v1alpha1.AddressPartition{}}
+	if ranges != nil {
+		ap := &v1alpha1.AddressPartition{Spec: v1alpha1.AddressPartitionSpec{Realm: "lab", AdvertisedIP: sharedIP, Ranges: ranges}}
+		ap.Name = "lab." + sharedIP
+		f.put(ap)
+	}
+	return f
+}
+
+const sharedIP = "192.0.2.10"
+
+// sharedCluster is labCluster with every block of the plan at sharedIP,
+// where recB's first block has the ports of recA's.
+func sharedCluster(t *testing.T) (*Output, *fakeClient) {
+	t.Helper()
+	out, f := labCluster(t)
+	a, b := &out.Records[0].Blocks[0], &out.Records[1].Blocks[0]
+	b.MediaFirst, b.MediaLast = a.MediaFirst, a.MediaLast
+	for _, r := range out.Records {
+		spec := v1alpha1.EndpointOwnershipSpec{Realm: r.Realm, LocalIP: r.LocalIP, IPFamily: r.IPFamily}
+		for i := range r.Blocks {
+			e := &r.Blocks[i]
+			e.AdvertisedIP = sharedIP
+			blk, _ := endpoint.ParseBlockEntry(spec, *e)
+			e.Name = endpoint.DeviceName(blk)
+		}
+	}
+	return out, f
+}
+
+func rangeOf(e v1alpha1.BlockEntry, record string) v1alpha1.AddressRange {
+	return v1alpha1.AddressRange{First: e.MediaFirst, Last: e.MediaLast, Record: record}
+}
+
+func TestClaimAfterAnotherRecord(t *testing.T) {
+	out, f := sharedCluster(t)
+	e := out.Records[1].Blocks[0]
+	old := rangeOf(e, recA)
+	old.Retired = true
+	r := &Record{Name: recB, Realm: "lab"}
+	parts := newPartitions(old)
+	c := &Claimer{Partitions: parts}
+	if err := c.claim(t.Context(), f, r, out.Records[1].Blocks[:1]); err == nil || !strings.Contains(err.Error(), "-revocation-ref") || parts.writes != 0 {
+		t.Errorf("without a reference: %v, %d writes; want an error that asks for it", err, parts.writes)
+	}
+	c.RevocationRef = "ingress-1"
+	if err := c.claim(t.Context(), f, r, out.Records[1].Blocks[:2]); err != nil {
+		t.Fatal(err)
+	}
+	moved, fresh := rangeOf(e, recB), rangeOf(out.Records[1].Blocks[1], recB)
+	moved.RevocationRef = "ingress-1"
+	if got, want := parts.items["lab."+sharedIP].Spec.Ranges, []v1alpha1.AddressRange{old, moved, fresh}; !reflect.DeepEqual(got, want) {
+		t.Errorf("ranges %+v, want %+v", got, want)
+	}
+	// A range on a part of a block does not do.
+	part := rangeOf(out.Records[1].Blocks[2], recB)
+	part.Last = part.First + 3
+	ap := parts.items["lab."+sharedIP]
+	ap.Spec.Ranges = append(ap.Spec.Ranges, part)
+	if err := c.claim(t.Context(), f, r, out.Records[1].Blocks[2:3]); err == nil || !strings.Contains(err.Error(), "overlap") {
+		t.Errorf("range on a part of the block: %v, want an error", err)
+	}
+	// A retired block needs no range.
+	retired := out.Records[1].Blocks[2]
+	retired.Retired = true
+	if err := c.claim(t.Context(), f, r, []v1alpha1.BlockEntry{retired}); err != nil || parts.writes != 1 {
+		t.Errorf("retired block: %v, %d writes, want 1", err, parts.writes)
+	}
+}
+
+// recA has a block on the ports and no range.
+func TestClaimAfterAnotherBlock(t *testing.T) {
+	out, f := sharedCluster(t)
+	e := out.Records[0].Blocks[0]
+	r := &Record{Name: recB, Realm: "lab"}
+	blocks := out.Records[1].Blocks[:2]
+	// The second block's ports are used only at another address or realm.
+	elsewhere := blocks[1]
+	elsewhere.AdvertisedIP = "192.0.2.11"
+	f.records[recA].Blocks = []v1alpha1.BlockEntry{e, elsewhere}
+	f.put(&Record{Name: "other.10.77.0.11", Realm: "other", Blocks: blocks[1:]})
+	parts := newPartitions()
+	c := &Claimer{Partitions: parts, RevocationRef: "ingress-1"}
+	a := f.records[recA]
+	for _, retired := range []bool{false, true} {
+		a.Blocks[0].Retired = retired
+		if err := c.claim(t.Context(), f, r, blocks); err == nil || !strings.Contains(err.Error(), "of "+recA) || parts.writes != 0 {
+			t.Errorf("block retired %v, not clean: %v, %d writes; want an error that names %s", retired, err, parts.writes, recA)
+		}
+	}
+	a.RetiredClean = map[string]bool{e.Name: true}
+	c.RevocationRef = ""
+	if err := c.claim(t.Context(), f, r, blocks); err == nil || !strings.Contains(err.Error(), "-revocation-ref") || parts.writes != 0 {
+		t.Errorf("without a reference: %v, %d writes; want an error that asks for it", err, parts.writes)
+	}
+	c.RevocationRef = "ingress-1"
+	if err := c.claim(t.Context(), f, r, blocks); err != nil {
+		t.Fatal(err)
+	}
+	moved, fresh := rangeOf(blocks[0], recB), rangeOf(blocks[1], recB)
+	moved.RevocationRef = "ingress-1"
+	if got, want := parts.items["lab."+sharedIP].Spec.Ranges, []v1alpha1.AddressRange{moved, fresh}; !reflect.DeepEqual(got, want) {
+		t.Errorf("ranges %+v, want %+v", got, want)
+	}
+}

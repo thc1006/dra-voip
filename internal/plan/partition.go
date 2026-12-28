@@ -1,0 +1,148 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package plan
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+)
+
+// PartitionFinalizer is on every AddressPartition.
+const PartitionFinalizer = "dra.voip/address-partition"
+
+// Partitions reads and writes AddressPartitions; *kube.AddressPartitions is one.
+type Partitions interface {
+	Get(ctx context.Context, name string) (*v1alpha1.AddressPartition, error)
+	Create(ctx context.Context, ap *v1alpha1.AddressPartition) (*v1alpha1.AddressPartition, error)
+	Update(ctx context.Context, ap *v1alpha1.AddressPartition) (*v1alpha1.AddressPartition, error)
+}
+
+// Claimer claims the media ports of blocks for their record in the
+// AddressPartitions of their advertisedIPs. RevocationRef goes into each
+// range on ports that another record had, in a range or only in a block.
+// A nil Claimer claims nothing.
+type Claimer struct {
+	Partitions    Partitions
+	RevocationRef string
+}
+
+// claim gives r the ports of each block of blocks that is not retired. It
+// fails, and leaves the partition of that address as it is, when another
+// range in effect, or a block of another record that is not retired clean,
+// has one of them.
+func (c *Claimer) claim(ctx context.Context, cl Client, r *Record, blocks []v1alpha1.BlockEntry) error {
+	if c == nil {
+		return nil
+	}
+	rs, err := cl.List(ctx)
+	if err != nil {
+		return err
+	}
+	// The blocks of other records by advertisedIP, as ranges: a record
+	// that never claimed has its ports only there.
+	had := map[string][]v1alpha1.AddressRange{}
+	for _, x := range rs {
+		if x.Name == r.Name || x.Realm != r.Realm {
+			continue
+		}
+		for _, e := range x.Blocks {
+			had[e.AdvertisedIP] = append(had[e.AdvertisedIP],
+				v1alpha1.AddressRange{First: e.MediaFirst, Last: e.MediaLast, Record: x.Name, Retired: e.Retired && x.RetiredClean[e.Name]})
+		}
+	}
+	byIP := map[string][]v1alpha1.BlockEntry{}
+	var ips []string
+	for _, e := range blocks {
+		if e.Retired {
+			continue
+		}
+		if byIP[e.AdvertisedIP] == nil {
+			ips = append(ips, e.AdvertisedIP)
+		}
+		byIP[e.AdvertisedIP] = append(byIP[e.AdvertisedIP], e)
+	}
+	for _, ip := range ips {
+		if err := c.claimAt(ctx, r, ip, byIP[ip], had[ip]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c *Claimer) claimAt(ctx context.Context, r *Record, ip string, blocks []v1alpha1.BlockEntry, had []v1alpha1.AddressRange) error {
+	name := v1alpha1.AddressPartitionName(r.Realm, ip)
+	for {
+		ap, err := c.Partitions.Get(ctx, name)
+		create := errors.Is(kubeError(err), ErrNotFound)
+		if create {
+			ap, err = &v1alpha1.AddressPartition{
+				ObjectMeta: metav1.ObjectMeta{Name: name, Finalizers: []string{PartitionFinalizer}},
+				Spec:       v1alpha1.AddressPartitionSpec{Realm: r.Realm, AdvertisedIP: ip},
+			}, nil
+		}
+		if err != nil {
+			return fmt.Errorf("AddressPartition %s: %w", name, err)
+		}
+		n := len(ap.Spec.Ranges)
+		for _, e := range blocks {
+			if err := c.add(&ap.Spec, r.Name, e, had); err != nil {
+				return fmt.Errorf("AddressPartition %s: block %s: %w", name, e.Name, err)
+			}
+		}
+		if len(ap.Spec.Ranges) == n {
+			return nil
+		}
+		if create {
+			_, err = c.Partitions.Create(ctx, ap)
+		} else {
+			_, err = c.Partitions.Update(ctx, ap)
+		}
+		// Another write came first: judge the ranges again as they are now.
+		if err = kubeError(err); !errors.Is(err, ErrConflict) && !errors.Is(err, ErrExists) {
+			return err
+		}
+	}
+}
+
+// add appends the range of block e of record to s, unless one in effect
+// gives it to the record already. had lists more ranges of other records.
+func (c *Claimer) add(s *v1alpha1.AddressPartitionSpec, record string, e v1alpha1.BlockEntry, had []v1alpha1.AddressRange) error {
+	if s.Has(record, e.MediaFirst, e.MediaLast) {
+		return nil
+	}
+	a := v1alpha1.AddressRange{First: e.MediaFirst, Last: e.MediaLast, Record: record}
+	for _, r := range slices.Concat(s.Ranges, had) {
+		switch {
+		case !r.Overlaps(a.First, a.Last):
+		case !r.Retired:
+			return fmt.Errorf("ports %d to %d overlap %d to %d of %s", a.First, a.Last, r.First, r.Last, r.Record)
+		case r.Record != record && c.RevocationRef == "":
+			return fmt.Errorf("%s had ports %d to %d: revoke their forwarding at the ingress and name its evidence with -revocation-ref",
+				r.Record, r.First, r.Last)
+		case r.Record != record:
+			a.RevocationRef = c.RevocationRef
+		}
+	}
+	s.Ranges = append(s.Ranges, a)
+	return nil
+}
