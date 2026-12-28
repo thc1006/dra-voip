@@ -17,6 +17,7 @@ limitations under the License.
 package g2
 
 import (
+	"cmp"
 	"fmt"
 	"net/netip"
 	"strconv"
@@ -26,10 +27,10 @@ import (
 )
 
 // CallTopology is where G2 calls on the kind network run: the first n of
-// G0a's four UAs and then ua-e to ua-h, ua-a at .221, ua-b at .222 and so
+// G0a's four UAs and then ua-e to ua-j, ua-a at .221, ua-b at .222 and so
 // on, as in the demo's call, and Kamailio at kamailio, the control plane
 // node, where the chart runs it on the host network. G0a has four tones,
-// so ua-e to ua-h take those of ua-a to ua-d. Kamailio picks the relay, so
+// so ua-e to ua-j take those of ua-a on again. Kamailio picks the relay, so
 // the topology has none.
 func CallTopology(network string, subnet netip.Prefix, kamailio netip.Addr, n int) (topology.Topology, error) {
 	subnet = subnet.Masked()
@@ -37,7 +38,7 @@ func CallTopology(network string, subnet netip.Prefix, kamailio netip.Addr, n in
 		return topology.Topology{}, fmt.Errorf("subnet %v is not IPv4 of /24 or wider with Kamailio's %v", subnet, kamailio)
 	}
 	uas := topology.G0a().UAs
-	for i, name := range []string{"ua-e", "ua-f", "ua-g", "ua-h"} {
+	for i, name := range moreUAs {
 		u := uas[i]
 		u.Name = name
 		uas = append(uas, u)
@@ -57,12 +58,29 @@ func CallTopology(network string, subnet netip.Prefix, kamailio netip.Addr, n in
 	return t, nil
 }
 
+var moreUAs = []string{"ua-e", "ua-f", "ua-g", "ua-h", "ua-i", "ua-j"}
+
+// LabTopology is where ten UAs run on the lab: G0b's, and moreUAs at their
+// addresses again, as the lab host drops what a UA's VM sends from any other:
+// ua-e to ua-h on SIP port 5070 and RTP port 4010, ua-i and ua-j on 5080
+// and 4020.
+func LabTopology() topology.Topology {
+	t := topology.G0b()
+	for i, name := range moreUAs {
+		u := t.UAs[i]
+		more := uint16(10 * (i/len(topology.G0b().UAs) + 1))
+		u.Name, u.SIPPort, u.RTPPort = name, t.SIPPort+more, topology.G0b().UAs[0].RTPPort+more
+		t.UAs = append(t.UAs, u)
+	}
+	return t
+}
+
 // UAList is the chart's kamailio.uaList for t: a line of group 1, the
 // address alone and the SIP port for each UA.
 func UAList(t topology.Topology) string {
 	var b strings.Builder
 	for _, u := range t.UAs {
-		fmt.Fprintf(&b, "1 %v 32 %d\n", u.IP, t.SIPPort)
+		fmt.Fprintf(&b, "1 %v 32 %d\n", u.IP, cmp.Or(u.SIPPort, t.SIPPort))
 	}
 	return b.String()
 }

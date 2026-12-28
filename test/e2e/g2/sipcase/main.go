@@ -19,7 +19,7 @@ limitations under the License.
 //
 // kind places one variant's two UAs on the kind path cluster's network:
 // the callee -b-ua with script -b, then the caller -a-ua with script -a,
-// two of ua-a to ua-h, ua-b and ua-a unless set, each running the sipua
+// two of ua-a to ua-j, ua-b and ua-a unless set, each running the sipua
 // binary -sipua in G0a's pjsua container. A script's invite step calls
 // the callee at its address on NAME, whatever the script names. A
 // UA without a script only answers. OUT gets each UA's in and out
@@ -34,17 +34,19 @@ limitations under the License.
 // of each call's script by its name, and the callee answers them all; then
 // OUT/calls/NAME has the UAs' files of call NAME, and the steps.jsonl of a
 // UA the steps of all calls. The caller holds the lab lock; SSH_DIR, an
-// absolute path, has the key id_ed25519 and known_hosts. Both UAs take RTP
-// port -rtp if it is set. The run gets the ID -run, or one of its own; it
-// does not start beside the containers of any run but those of -beside. lab
-// makes OUT's triggers and refuses an OUT that has one. It creates the files
-// put there, empty, on the VMs, and keeps each UA's steps.jsonl so far in
-// live/UA. triggers.tsv has the times of each file by this machine's clock,
-// while steps.jsonl has the VM's. The UAs' outputs come at the end. OUT also
-// gets the run ID in run-id, and the topology in topology.json, without
-// relays, as Kamailio picks the relay. With -registrar, which does not go
-// with -calls, both UAs register there by their names and send it their
-// calls in Kamailio's place, and the caller calls -number.
+// absolute path, has the key id_ed25519 and known_hosts. ua-e to ua-j have
+// the addresses of ua-a to ua-d there, on ports of their own. Both UAs
+// take RTP port -rtp if it is set. The run gets the ID -run, or one of its
+// own; it does not start beside the containers of any run but those of
+// -beside. lab makes OUT's triggers and refuses an OUT that has one. It
+// creates the files put there, empty, on the VMs, and keeps each UA's
+// steps.jsonl so far in live/UA. triggers.tsv has the times of each file
+// by this machine's clock, while steps.jsonl has the VM's. The UAs'
+// outputs come at the end. OUT also gets the run ID in run-id, and the
+// topology in topology.json, without relays, as Kamailio picks the relay.
+// With -registrar, which does not go with -calls, both UAs register there
+// by their names and send it their calls in Kamailio's place, and the
+// caller calls -number.
 //
 // query sends the RTPengine query of call -call to the relay whose gate
 // listens at -relay, with the gate's keys -claim and -epoch, by running
@@ -139,7 +141,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stderr, usage)
 		return 2
 	}
-	t, err := g2.CallTopology(*network, p, k, 8)
+	t, err := g2.CallTopology(*network, p, k, 10)
 	dir, derr := filepath.Abs(*out)
 	rt, rerr := containers.New()
 	if err == nil && derr == nil && rerr == nil {

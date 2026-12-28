@@ -17,6 +17,7 @@ limitations under the License.
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -150,7 +151,7 @@ func sipuaArgs(t topology.Topology, ua topology.UA, script bool) []string {
 	if t.Registrar.IsValid() {
 		proxy = t.Registrar
 	}
-	args := []string{"/in/sipua", "-ua", ua.Name, "-addr", netip.AddrPortFrom(ua.IP, 5060).String(),
+	args := []string{"/in/sipua", "-ua", ua.Name, "-addr", netip.AddrPortFrom(ua.IP, cmp.Or(ua.SIPPort, 5060)).String(),
 		"-proxy", netip.AddrPortFrom(proxy, 5060).String(), "-rtp", strconv.Itoa(int(ua.RTPPort)),
 		"-tone", strconv.Itoa(ua.Tone), "-out", "/out"}
 	if script {
@@ -165,7 +166,13 @@ func sipuaArgs(t topology.Topology, ua topology.UA, script bool) []string {
 }
 
 // uri is ua at its address on this network.
-func uri(ua topology.UA) string { return "sip:" + ua.Name + "@" + ua.IP.String() }
+func uri(ua topology.UA) string {
+	u := "sip:" + ua.Name + "@" + ua.IP.String()
+	if ua.SIPPort != 0 {
+		u += ":" + strconv.Itoa(int(ua.SIPPort))
+	}
+	return u
+}
 
 // sendTo has each invite step call to.
 func sendTo(steps []map[string]any, to string) {

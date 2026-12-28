@@ -176,7 +176,7 @@ func TestG0bTopology(t *testing.T) {
 	want := []string{
 		"{kamailio 10.77.0.10}", "{injector 10.77.0.25}",
 		"{{relay-1 10.77.0.11} 1 25001 20000 20255 0 }", "{{relay-2 10.77.0.12} 2 25001 20000 20255 0 }",
-		"{{ua-a 10.77.0.21} 4000 0 <nil>}", "{{ua-b 10.77.0.22} 4000 1 <nil>}", "{{ua-c 10.77.0.23} 4000 2 <nil>}", "{{ua-d 10.77.0.24} 4000 3 <nil>}",
+		"{{ua-a 10.77.0.21} 4000 0 <nil> 0}", "{{ua-b 10.77.0.22} 4000 1 <nil> 0}", "{{ua-c 10.77.0.23} 4000 2 <nil> 0}", "{{ua-d 10.77.0.24} 4000 3 <nil> 0}",
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("hosts = %q, want %q", got, want)
