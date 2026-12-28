@@ -82,7 +82,13 @@ func TestEpochsEventsSyncs(t *testing.T) {
 		if c, ok, err := tx.Sync(testRecord, 5); !ok || c != testChange {
 			t.Errorf("Sync = %+v, %v, %v", c, ok, err)
 		}
-		return tx.DeleteSync(testRecord, 5)
+		if err := tx.AddSync(testRecord, 300, testChange); err != nil {
+			return err
+		}
+		if gens, err := tx.Syncs(testRecord); err != nil || !slices.Equal(gens, []uint64{5, 300}) {
+			t.Errorf("Syncs = %v, %v; want 5 and 300", gens, err)
+		}
+		return errors.Join(tx.DeleteSync(testRecord, 5), tx.DeleteSync(testRecord, 300))
 	})
 	if err := db.View(func(tx *bolt.Tx) error {
 		l := &LocalTx{tx}

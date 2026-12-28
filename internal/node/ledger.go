@@ -277,8 +277,31 @@ func (t *ledgerTx) Holdings() (map[string]reconcile.Holding, error) {
 	return out, nil
 }
 
+// AddSync stores c at gen, in place of an entry that state.db holds there.
 func (t *ledgerTx) AddSync(gen uint64, c reconcile.Change) error {
+	if err := t.DeleteSync(gen); err != nil {
+		return err
+	}
 	return t.tx.AddSync(t.l.Record, gen, state.Change{Block: c.Block, ToState: c.ToState, ClaimUID: c.ClaimUID, Reason: c.Reason})
 }
 
 func (t *ledgerTx) DeleteSync(gen uint64) error { return t.tx.DeleteSync(t.l.Record, gen) }
+
+// dropUnsynced takes localGen back to ackedGen and deletes every
+// tightening left to sync, before an initialization is tried again.
+func (t *ledgerTx) dropUnsynced() error {
+	gens, err := t.tx.Syncs(t.l.Record)
+	if err != nil {
+		return err
+	}
+	for _, g := range gens {
+		if err := t.DeleteSync(g); err != nil {
+			return err
+		}
+	}
+	_, acked, err := t.Gens()
+	if err != nil {
+		return err
+	}
+	return t.SetGens(acked, acked)
+}

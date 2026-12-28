@@ -46,7 +46,7 @@ func (n *Node) transfer(ctx context.Context, eo *v1alpha1.EndpointOwnership) err
 		case err == nil && g.Incarnation == uint64(inc):
 			// An earlier start made it; its failed initializations took
 			// generations that were never written.
-			return tx.SetGens(g.AckedGen, g.AckedGen)
+			return tx.dropUnsynced()
 		case err == nil:
 			if err := tx.tx.ArchiveRecord(n.Record); err != nil {
 				return err
@@ -82,5 +82,5 @@ func (n *Node) transfer(ctx context.Context, eo *v1alpha1.EndpointOwnership) err
 	if err != nil {
 		return err
 	}
-	return n.Ledger.update(context.WithoutCancel(ctx), func(tx *ledgerTx) error { return n.Reconcile.Commit(tx, in.TxnID) })
+	return n.commitInit(ctx, in.TxnID)
 }

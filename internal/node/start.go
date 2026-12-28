@@ -563,7 +563,7 @@ func (n *Node) complete(ctx context.Context, in reconcile.Intent) error {
 	}
 	switch {
 	case in.Init:
-		return n.Ledger.update(ctx, func(tx *ledgerTx) error { return n.Reconcile.Commit(tx, in.TxnID) })
+		return n.commitInit(ctx, in.TxnID)
 	case in.Kind == reconcile.Grant:
 		if err := fault.Point(fault.ReconcileRow5Files); err != nil {
 			return err
@@ -660,10 +660,10 @@ func (n *Node) writeBackNonce(ctx context.Context) error {
 // earlier start stored them, then the initialization's relaxation.
 func (n *Node) initialize(ctx context.Context, incarnation int64, blocks []endpoint.Block) error {
 	err := n.Ledger.update(ctx, func(tx *ledgerTx) error {
-		if g, err := tx.tx.Gen(n.Record); err == nil {
+		if _, err := tx.tx.Gen(n.Record); err == nil {
 			// Initializations that failed before their CAS took
 			// generations that were never written.
-			return tx.SetGens(g.AckedGen, g.AckedGen)
+			return tx.dropUnsynced()
 		}
 		if err := tx.tx.CreateRecord(n.Record, state.Gen{Incarnation: uint64(incarnation), FirstSeq: 1, NextSeq: 1}); err != nil {
 			return err
@@ -682,7 +682,30 @@ func (n *Node) initialize(ctx context.Context, incarnation int64, blocks []endpo
 	if err != nil {
 		return err
 	}
-	return n.Ledger.update(context.WithoutCancel(ctx), func(tx *ledgerTx) error { return n.Reconcile.Commit(tx, in.TxnID) })
+	return n.commitInit(ctx, in.TxnID)
+}
+
+// commitInit commits initialization txn, whose CAS took effect. The CAS
+// does not list the blocks Retired before it, so each is tightened again.
+func (n *Node) commitInit(ctx context.Context, txn ids.TxnID) error {
+	return n.Ledger.update(context.WithoutCancel(ctx), func(tx *ledgerTx) error {
+		if err := n.Reconcile.Commit(tx, txn); err != nil {
+			return err
+		}
+		blocks, err := tx.tx.Blocks(n.Record)
+		if err != nil {
+			return err
+		}
+		for _, b := range blocks {
+			if b.State != "Retired" {
+				continue
+			}
+			if err := n.Reconcile.Tighten(tx, reconcile.Change{Block: b.Name, ToState: "Retired", Reason: "Retire"}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // available is b as a new block record, Available from now.

@@ -426,3 +426,48 @@ func TestLedgerMirrorFailureFreezes(t *testing.T) {
 		t.Errorf("mirror %q, %v; want generation 5", b, err)
 	}
 }
+
+// dropUnsynced leaves no tightening, not even one above localGen, for a
+// later one to meet.
+func TestDropUnsynced(t *testing.T) {
+	db := testDB(t)
+	l := &Ledger{DB: db, Record: testRecord, Now: time.Now}
+	err := l.update(t.Context(), func(tx *ledgerTx) error {
+		c := reconcile.Change{Block: testBlock, ToState: "Retired", Reason: "Retire"}
+		if err := errors.Join(tx.SetGens(2, 1), tx.AddSync(2, c), tx.AddSync(3, c)); err != nil {
+			return err
+		}
+		if err := tx.dropUnsynced(); err != nil {
+			return err
+		}
+		local, acked, err := tx.Gens()
+		gens, serr := tx.tx.Syncs(testRecord)
+		if local != 1 || acked != 1 || len(gens) > 0 {
+			t.Errorf("gens %d, %d, tightenings %v; want 1, 1 and none", local, acked, gens)
+		}
+		return errors.Join(err, serr)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// AddSync replaces the entry at its generation.
+func TestAddSyncReplaces(t *testing.T) {
+	l := &Ledger{DB: testDB(t), Record: testRecord, Now: time.Now}
+	err := l.update(t.Context(), func(tx *ledgerTx) error {
+		for _, to := range []string{"Retired", "Quarantined"} {
+			if err := tx.AddSync(1, reconcile.Change{Block: testBlock, ToState: to, Reason: "Retire"}); err != nil {
+				return err
+			}
+		}
+		c, ok, err := tx.tx.Sync(testRecord, 1)
+		if !ok || c.ToState != "Quarantined" {
+			t.Errorf("tightening %+v, %v; want the second one", c, ok)
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
