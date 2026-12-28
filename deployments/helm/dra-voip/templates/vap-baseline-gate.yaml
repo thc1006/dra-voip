@@ -1,0 +1,60 @@
+{{- if .Values.baseline }}
+{{- include "dra-voip.checkManagedNamespaces" . -}}
+# In the baseline build a relay Pod waits at a scheduling gate until
+# dra-voip-node has granted its block. Only the node that the Pod names
+# removes the gate, and it changes nothing else of the Pod.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: baseline-gate.dra.voip
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [UPDATE]
+        resources: [pods]
+  variables:
+    - name: isNode
+      expression: >-
+        {{ include "dra-voip.isNode" . }}
+    - name: gates
+      expression: object.spec.?schedulingGates.orValue([]).map(g, g.name)
+    - name: oldGates
+      expression: oldObject.spec.?schedulingGates.orValue([]).map(g, g.name)
+  validations:
+    - expression: >-
+        variables.gates == variables.oldGates || (variables.isNode && variables.gates == [] &&
+        request.userInfo.extra[?'authentication.kubernetes.io/node-name'].orValue([]) ==
+        [oldObject.metadata.?labels[?'dra.voip/baseline-node'].orValue('')])
+      message: only the dra-voip-node of a relay Pod's node removes its gate
+    - expression: >-
+        !variables.isNode || (variables.gates != variables.oldGates &&
+        object.metadata.?labels.orValue({}) == oldObject.metadata.?labels.orValue({}) &&
+        object.metadata.?annotations.orValue({}) == oldObject.metadata.?annotations.orValue({}) &&
+        object.metadata.?finalizers.orValue([]) == oldObject.metadata.?finalizers.orValue([]) &&
+        object.metadata.?ownerReferences.orValue([]) == oldObject.metadata.?ownerReferences.orValue([]) &&
+        object.spec.containers == oldObject.spec.containers &&
+        object.spec.?initContainers.orValue([]) == oldObject.spec.?initContainers.orValue([]) &&
+        object.spec.?tolerations.orValue([]) == oldObject.spec.?tolerations.orValue([]) &&
+        object.spec.?nodeSelector.orValue({}) == oldObject.spec.?nodeSelector.orValue({}) &&
+        object.spec.?affinity == oldObject.spec.?affinity &&
+        object.spec.?activeDeadlineSeconds == oldObject.spec.?activeDeadlineSeconds &&
+        object.spec.?terminationGracePeriodSeconds == oldObject.spec.?terminationGracePeriodSeconds)
+      message: a dra-voip-node changes nothing of a relay Pod but its gate
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: baseline-gate.dra.voip
+spec:
+  policyName: baseline-gate.dra.voip
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchExpressions:
+        - key: kubernetes.io/metadata.name
+          operator: In
+          values: {{ toJson .Values.managedNamespaces }}
+{{- end }}

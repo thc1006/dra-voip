@@ -8,6 +8,11 @@ witness:
 # The namespaces of the relay Pods, created before the install. Required.
 managedNamespaces: []
 
+# For the baseline build of B01 (test/baselines/README.md) only: its
+# voip-controller chooses each relay's block and its dra-voip-node grants
+# it to the Pod, without a claim. No release has images of that build.
+baseline: false
+
 # Images by digest, NAME@sha256:<64 hex>. Required, but kamailio and
 # postgres, which are the ones the Kamailio tests run, and executor with
 # witness source none.

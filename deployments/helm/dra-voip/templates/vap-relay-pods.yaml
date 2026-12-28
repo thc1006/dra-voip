@@ -1,4 +1,5 @@
 {{- include "dra-voip.checkManagedNamespaces" . -}}
+{{- include "dra-voip.checkBool" (list "baseline" .Values.baseline) -}}
 # The managed namespaces hold only relay Pods. Each gets its block from one
 # template claim, used by one container: kubelet does not prepare a claim
 # again for a second Pod on the node that names it by resourceClaimName,
@@ -29,11 +30,32 @@ spec:
       expression: object.spec.?securityContext.?runAsGroup.orValue(-1)
     - name: podSeccomp
       expression: object.spec.?securityContext.?seccompProfile.?type.orValue('')
+    {{- if .Values.baseline }}
+    - name: grant
+      expression: object.metadata.?annotations[?'dra.voip/grant'].orValue('')
+    {{- end }}
   validations:
+    {{- if .Values.baseline }}
+    - expression: size(object.spec.?resourceClaims.orValue([])) == 0
+      message: a baseline relay Pod has no claim
+    - expression: >-
+        request.operation != 'CREATE' || (variables.grant.matches('^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$') &&
+        object.metadata.?labels[?'dra.voip/baseline-node'].orValue('') != '' &&
+        object.metadata.?annotations[?'dra.voip/block'].orValue('') != '' &&
+        object.spec.?schedulingGates.orValue([]).map(g, g.name) == ['dra.voip/baseline-grant'])
+      message: a baseline relay Pod names its grant, block and node, and waits at the gate dra.voip/baseline-grant
+    - expression: >-
+        object.spec.?volumes.orValue([]).filter(v, has(v.hostPath)).all(v,
+        v.hostPath.path == '/var/lib/dra-voip/journal/' + variables.grant ||
+        (v.hostPath.path == '/var/lib/dra-voip/claims/' + variables.grant && variables.containers.all(c,
+        c.?volumeMounts.orValue([]).all(m, m.name != v.name || m.?readOnly.orValue(false)))))
+      message: the only host paths of a baseline relay Pod are its grant's two directories, the configuration read-only
+    {{- else }}
     - expression: "!object.spec.?resourceClaims.orValue([]).exists(r, has(r.resourceClaimName))"
       message: a relay Pod gets its claim from a template, not by resourceClaimName
     - expression: variables.containers.filter(c, size(c.?resources.?claims.orValue([])) > 0).size() == 1
       message: exactly one container of a relay Pod, init containers included, uses a claim
+    {{- end }}
     - expression: "!has(object.spec.schedulingGroup)"
       message: a relay Pod has no schedulingGroup
     # A container restartPolicy makes a sidecar, and the API takes

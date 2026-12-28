@@ -128,6 +128,12 @@ rules:
   - apiGroups: [resource.k8s.io]
     resources: [resourceclaims]
     verbs: [get, list, watch]
+  {{- if .Values.baseline }}
+  # The relay Pods it grants a block, whose gate it removes.
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list, watch, patch]
+  {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole

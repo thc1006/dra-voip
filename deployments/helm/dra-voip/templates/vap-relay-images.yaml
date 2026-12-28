@@ -42,10 +42,10 @@ spec:
         !has(c.env) && !has(c.envFrom) && !has(c.workingDir))
       message: a relay container has no lifecycle hooks, liveness or startup probe, env, envFrom or workingDir
     - expression: >-
-        object.spec.?volumes.orValue([]).all(v, has(v.emptyDir) || (has(v.projected) &&
+        object.spec.?volumes.orValue([]).all(v, has(v.emptyDir) || {{ if .Values.baseline }}has(v.hostPath) || {{ end }}(has(v.projected) &&
         v.projected.sources.all(s, has(s.serviceAccountToken) || has(s.downwardAPI) ||
         (has(s.configMap) && s.configMap.name == 'kube-root-ca.crt'))))
-      message: a relay Pod has only emptyDir volumes and the projected ServiceAccount token
+      message: a relay Pod has only emptyDir volumes{{ if .Values.baseline }}, host paths{{ end }} and the projected ServiceAccount token
     - expression: >-
         request.operation != 'UPDATE' || variables.containers.map(c, c.image) ==
         (oldObject.spec.containers + oldObject.spec.?initContainers.orValue([])).map(c, c.image)
