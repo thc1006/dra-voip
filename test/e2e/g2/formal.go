@@ -18,6 +18,7 @@ package g2
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -75,36 +76,28 @@ func StoppedJudgments(dir, call string, from, to time.Time) ([]runjson.Judgment,
 }
 
 func judgments(dir, call string, pc g0a.Call, from, to time.Time, stopped bool) ([]runjson.Judgment, []runjson.File, error) {
-	re, err := readEpoch(dir)
-	if err != nil {
-		return nil, nil, err
-	}
+	re, noEpoch := readEpoch(dir)
 	paths := []pathFile{
 		{"g2-endpointownerships", "api-snapshot", "endpointownerships.json"},
 		{"g2-relayepoch", "api-snapshot", "relayepoch.json"},
 		{"g2-blockquarantines", "api-snapshot", "blockquarantines.json"},
 		{"g2-ng-journal", "state-db", "ng.journal"},
-	}
-	optional := []pathFile{{"g2-kamailio-pod", "api-snapshot", "kamailio-pod-at-call.json"},
+		{"g2-kamailio-pod", "api-snapshot", "kamailio-pod-at-call.json"},
 		{"g2-node-events", "component-log", "summary/node-" + re.Spec.Node + "-events.jsonl"},
-		{"g2-node-log", "component-log", "summary/node-" + re.Spec.Node + ".log"}}
+		{"g2-node-log", "component-log", "summary/node-" + re.Spec.Node + ".log"},
+	}
 	// The drained relay's journal is ng.journal and has no ng-RELAY.journal.
 	for _, r := range topology.G0b().Relays {
-		optional = append(optional, pathFile{"g2-" + r.Name + "-ng-journal", "state-db", "ng-" + r.Name + ".journal"})
+		paths = append(paths, pathFile{"g2-" + r.Name + "-ng-journal", "state-db", "ng-" + r.Name + ".journal"})
 	}
-	// A run from before g2path.sh kept these files lacks them, and one that
-	// lost its node's log lacks that.
-	var lacks []runjson.ID
-	for _, p := range optional {
-		if _, err := os.Stat(filepath.Join(dir, p.path)); !errors.Is(err, fs.ErrNotExist) {
-			paths = append(paths, p)
-		} else {
-			lacks = append(lacks, runjson.ID(p.id))
-		}
-	}
+	var lacks []runjson.ID // the files that no judgment can rest on
 	var files []runjson.File
 	for _, p := range paths {
 		b, err := os.ReadFile(filepath.Join(dir, p.path))
+		if errors.Is(err, fs.ErrNotExist) {
+			lacks = append(lacks, runjson.ID(p.id))
+			continue
+		}
 		var f runjson.File
 		if err == nil {
 			f, err = keep(call, p, b)
@@ -114,7 +107,13 @@ func judgments(dir, call string, pc g0a.Call, from, to time.Time, stopped bool) 
 		}
 		files = append(files, f)
 	}
+	for _, ua := range []string{pc.Caller, pc.Callee} {
+		if _, err := os.Stat(filepath.Join(call, ua, "out/pjsua.log")); errors.Is(err, fs.ErrNotExist) {
+			lacks = append(lacks, runjson.ID(ua+"-log"))
+		}
+	}
 	judgment := func(id string, evidence ...runjson.ID) runjson.Judgment {
+		evidence = slices.DeleteFunc(evidence, func(id runjson.ID) bool { return slices.Contains(lacks, id) })
 		return runjson.Judgment{ID: runjson.ID(id), Kind: "path", Result: "holds", Evidence: evidence, EvidenceFrom: &from, EvidenceTo: &to}
 	}
 	reads := evidence(pc)
@@ -123,7 +122,7 @@ func judgments(dir, call string, pc g0a.Call, from, to time.Time, stopped bool) 
 		if c.Name == "heard" {
 			continue
 		}
-		j := judgment("path-"+c.Name, slices.DeleteFunc(reads[c.Name], func(id runjson.ID) bool { return slices.Contains(lacks, id) })...)
+		j := judgment("path-"+c.Name, reads[c.Name]...)
 		if c.Void != nil {
 			j.Result, j.Reasons = "void", []runjson.Reason{reason("observation-requirement/path-"+c.Name, c.Void)}
 		}
@@ -136,8 +135,10 @@ func judgments(dir, call string, pc g0a.Call, from, to time.Time, stopped bool) 
 	t, relay, offer, unseen := chosenOffer(call)
 	callID := offer["call-id"]
 	if unseen != nil {
-		keys.Result, keys.Reasons = "void", []runjson.Reason{reason("observation-requirement/path-offered-keys", unseen)}
 		callID = pathCallID(dir, pc)
+	}
+	if err := cmp.Or(unseen, noEpoch); err != nil {
+		keys.Result, keys.Reasons = "void", []runjson.Reason{reason("observation-requirement/path-offered-keys", err)}
 	} else if err := OfferedKeys(relay, offer, re); err != nil {
 		keys.Result, keys.Reasons = "fail", []runjson.Reason{reason("content/path-offered-keys", err)}
 	}
@@ -182,12 +183,9 @@ func keep(call string, p pathFile, b []byte) (runjson.File, error) {
 // pathCallID is the Call-ID that the pjsua logs of the path run of c in dir
 // show, or "".
 func pathCallID(dir string, c g0a.Call) string {
-	caller, err := os.ReadFile(filepath.Join(dir, "call", c.Caller, "out/pjsua.log"))
-	callee, cerr := os.ReadFile(filepath.Join(dir, "call", c.Callee, "out/pjsua.log"))
-	if err != nil || cerr != nil {
-		return ""
-	}
-	// ReadSides keeps the Call-ID when the call fails after the INVITE.
+	caller, _ := os.ReadFile(filepath.Join(dir, "call", c.Caller, "out/pjsua.log"))
+	callee, _ := os.ReadFile(filepath.Join(dir, "call", c.Callee, "out/pjsua.log"))
+	// ReadSides keeps the Call-ID that one of the logs shows.
 	s, _ := ReadSides(bytes.NewReader(caller), bytes.NewReader(callee))
 	return s.CallID
 }
