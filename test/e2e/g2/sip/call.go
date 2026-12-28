@@ -368,8 +368,14 @@ func (r Run) bridgeLost() string {
 	if why := r.unread("topology.json", "capture/bridge.pcap", "capture/bridge.stderr"); why != nil {
 		return strings.Join(why, "; ")
 	}
-	captured, err := g0a.TcpdumpStats(r.BridgeStderr, nil)
-	switch st := r.BridgeStats; {
+	return BridgeLost(r.BridgeStats, r.BridgeStderr)
+}
+
+// BridgeLost returns why a bridge capture, read with st and whose tcpdump
+// printed stderr, may have lost a packet, or "" if it shows none lost.
+func BridgeLost(st capture.Stats, stderr string) string {
+	captured, err := g0a.TcpdumpStats(stderr, nil)
+	switch {
 	case st.Lost() != nil:
 		return "the bridge capture " + st.Lost().Error()
 	case err != nil:

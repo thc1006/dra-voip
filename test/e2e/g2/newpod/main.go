@@ -19,19 +19,22 @@ limitations under the License.
 //
 // Usage: newpod DIR
 //
-// It fails when Kamailio did not open within 5 minutes, or when no new
-// call was answered within a minute of the ControlTerm's Open, or one was
-// before.
+// It fails when Kamailio did not open within 5 minutes, when Kamailio
+// ended the answered call or that lost its audio before it hung up, when
+// its BYE got no 200 or did not reach the callee, or when no new call was
+// answered within a minute of the ControlTerm's Open, or one was before.
 //
 // What became of the ringing call, the relay's sessions and its block is
 // printed only. A run without a failure is void when its Pod kept its
-// dialogs or when evidence is missing.
+// dialogs, when evidence is missing, or when a UA paused or read its
+// packets late.
 package main
 
 import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -43,6 +46,11 @@ import (
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g2/sip"
+	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/tone"
+	"github.com/thc1006/dra-voip/test/media/topology"
+	"github.com/thc1006/dra-voip/test/media/wav"
 )
 
 // The Call-IDs that newpod.sh gives its two calls.
@@ -50,6 +58,10 @@ const (
 	answered = "newpod-answered"
 	ringing  = "newpod-ringing"
 )
+
+// relayBound is the most the relay may take for a packet after a pause of
+// its sender: the time of one packet.
+const relayBound = 20 * time.Millisecond
 
 // openBound is the most Kamailio may take to open once the API server has
 // its new Pod. newpod.sh waits longer.
@@ -105,6 +117,7 @@ func judge(dir string) *run {
 	r.notes()
 	r.dialogs()
 	r.opened()
+	r.hungUp()
 	r.newCalls()
 	r.ringingCall()
 	r.relay()
@@ -212,6 +225,94 @@ func find(lines []sip.SIPLine, sent bool, status int, method string) (sip.SIPLin
 		return sip.SIPLine{}, false
 	}
 	return lines[i], true
+}
+
+// hungUp judges that ua-a ended the answered call after Open, and not
+// Kamailio, and the audio up to that.
+func (r *run) hungUp() {
+	a, wholeA := r.sipLog("answered", "ua-a")
+	b, wholeB := r.sipLog("answered", "ua-b")
+	bye, sent := find(a, true, 0, "BYE")
+	if l, ok := find(a, false, 0, "BYE"); ok {
+		r.fail("ua-a got a BYE at %s", l.At.Format(time.TimeOnly))
+	}
+	got, reached := find(b, false, 0, "BYE")
+	if reached && (sent && got.At.Before(bye.At) || !sent && wholeA) {
+		r.fail("ua-b got a BYE at %s that ua-a had not sent", got.At.Format(time.TimeOnly))
+	}
+	if !sent {
+		r.void("ua-a sent no BYE")
+		return
+	}
+	r.say("ua-a hung up at %s", bye.At.Format(time.TimeOnly))
+	if !reached && wholeB {
+		r.fail("ua-b got no BYE")
+	}
+	if _, ok := find(a, false, 200, "BYE"); !ok && wholeA {
+		r.fail("ua-a got no 200 to its BYE")
+	}
+	if !r.has("replace", "open") {
+		return
+	}
+	if bye.At.Before(r.at["open"]) {
+		r.void("ua-a hung up before Open")
+	}
+	r.audio(bye.At)
+}
+
+// audio judges that both UAs heard each other from the start of the
+// replacement to the BYE. A gap that is not the relay's voids the run.
+// CheckTone hears only the middle second of a recording.
+func (r *run) audio(bye time.Time) {
+	var t topology.Topology
+	text, err := os.ReadFile(filepath.Join(r.dir, "answered/topology.json"))
+	if err := errors.Join(err, json.Unmarshal(text, &t)); err != nil {
+		r.void("answered/topology.json: %v", err)
+		return
+	}
+	bridge, lost := bridgeCapture(r.dir)
+	for _, p := range [][2]string{{"ua-a", "ua-b"}, {"ua-b", "ua-a"}} {
+		out := func(ua, f string) string { return filepath.Join(r.dir, "answered", ua, "out", f) }
+		own, oerr := t.UA(p[0])
+		peer, perr := t.UA(p[1])
+		if err := errors.Join(oerr, perr); err != nil {
+			r.void("%v", err)
+			continue
+		}
+		if _, s, err := wav.Read(out(p[0], "recv.wav")); err != nil {
+			r.void("%v", err)
+		} else if err := g0a.CheckTone(s, tone.Frequencies[peer.Tone], tone.Frequencies[own.Tone], g0a.ToneAmplitude); err != nil {
+			r.fail("%s does not hear %s: %v", p[0], p[1], err)
+		}
+		in, ierr := sip.ReadPackets(out(p[0], "rtp-in.tsv"))
+		sent, serr := sip.ReadPackets(out(p[1], "rtp-out.tsv"))
+		if err := errors.Join(ierr, serr); err != nil || len(in) == 0 || len(sent) == 0 {
+			r.void("%s sent %d packets and %s got %d, of those that can be read: %v", p[1], len(sent), p[0], len(in), err)
+			continue
+		}
+		way := sip.Way{
+			Sender: p[1], SIP: netip.AddrPortFrom(peer.IP, t.SIPPort), Peer: p[0], PeerSIP: netip.AddrPortFrom(own.IP, t.SIPPort),
+			Call: answered, Up: sent[0].To, Down: netip.AddrPortFrom(own.IP, own.RTPPort), Bridge: bridge, Lost: lost, Bound: relayBound,
+		}
+		gaps, pauses := way.Gaps(in, r.at["replace"], bye, bye)
+		for _, why := range gaps {
+			r.fail("%s does not hear %s: %s", p[0], p[1], why)
+		}
+		for _, why := range pauses {
+			r.void("%s from %s: %s", p[0], p[1], why)
+		}
+	}
+}
+
+// bridgeCapture reads dir's capture of the bridge, and why it may have
+// lost a packet.
+func bridgeCapture(dir string) ([]capture.UDP, string) {
+	udps, st, err := capture.ReadUDP(filepath.Join(dir, "capture/bridge.pcap"))
+	stderr, serr := os.ReadFile(filepath.Join(dir, "capture/bridge.stderr"))
+	if err := errors.Join(err, serr); err != nil {
+		return nil, err.Error()
+	}
+	return udps, sip.BridgeLost(st, string(stderr))
 }
 
 // newCalls judges when the first new call after the old Pod was answered.
