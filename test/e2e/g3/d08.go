@@ -312,7 +312,7 @@ var d08Files = map[string]g1.Files{
 	"d08-node-ready":       {Needs: []string{"marks.tsv"}},
 	"d08-state-retained":   {Needs: []string{"identity-before.txt", "identity-after.txt"}},
 	"d08-block-kept":       {Reads: []string{"summary/4-relay-b.json", "steps.txt"}},
-	"d08-node-upgraded":    {Needs: []string{"variant"}, Reads: []string{"helm-rc.txt", "node-image", "node-before.json", "node-after.json"}},
+	"d08-node-upgraded":    {Needs: []string{"variant"}, Reads: []string{"helm-rc.txt", "node-image", "node-before.json", "node-step-1.json", "node-step-2.json", "node-after.json"}},
 	"d08-blocks-unchanged": {Reads: []string{"relayepochs-before.json", "relayepochs-after.json", "resourceslices-before.json",
 		"resourceslices-after.json", "blockquarantines-before.json", "blockquarantines-after.json"}},
 	"d08-relay-answered": {Needs: []string{"marks.tsv", "identity-before.txt"}, Reads: []string{"relay-protocol", "node-after.log"}},
