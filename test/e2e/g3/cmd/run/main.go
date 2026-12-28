@@ -68,6 +68,8 @@ var cases = []g3.Case{
 			d03Point("prepare/config-write"), d03Point("prepare/cdi-write"), d03Point("prepare/readback"), d03Point("prepare/before-commit"),
 			d03Point("files/after-claims-dir-fsync"), d03Point("unprepare/revoke-write"),
 			d03Point("store/commit-error-before"), d03Point("store/commit-error-after"), d03Point("wid/after-chunk-reseal"),
+			{Name: "reconcile-row5-files", Env: []string{"D03_POINTS=prepare/after-cas reconcile/row5-files"}},
+			{Name: "confirm-before-write", Env: []string{"D03_POINTS=confirm/before-write"}, Install: []string{"g2"}},
 		})}},
 	{ID: "D08", Driver: "hack/demo/handover.sh", LabDriver: "test/e2e/g3/d08lab.sh", G2: true, Variants: []g3.Variant{{Name: "node-pod-deleted"}}},
 	{ID: "D12", Driver: "test/e2e/g3/d12.sh", LabDriver: "test/e2e/g3/d12lab.sh", Variants: []g3.Variant{{Name: "revoked"}},

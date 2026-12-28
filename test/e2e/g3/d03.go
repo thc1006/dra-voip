@@ -129,8 +129,8 @@ func D03Precondition(c Crashed) g1.Observation {
 
 // RelayReady judges d03-relay-ready: relay-1 was Ready, and did not end
 // before it was deleted. Another relay-1 fails it when a kill hit its
-// start: it was on the worker, relay-2 was not, and a prepare, files or
-// authorize point was hit, all before relay-1 was deleted; sync and
+// start: it was on the worker, relay-2 was not, and a prepare, files, authorize
+// or confirm point was hit, all before relay-1 was deleted; sync and
 // heartbeat need no grant. dra-voip-node must have restarted at least as
 // often as it was killed, and the watches run throughout, with the worker
 // Ready and holding relay-1's images. What is missing voids it, as does a
@@ -167,9 +167,9 @@ func RelayReady(c Crashed) g1.Observation {
 	}
 	if !slices.ContainsFunc(c.Points, func(p string) bool {
 		group, _, _ := strings.Cut(p, "/")
-		return slices.Contains([]string{"prepare", "files", "authorize"}, group) && slices.Contains(c.Early, p+" kill")
+		return slices.Contains([]string{"prepare", "files", "authorize", "confirm"}, group) && slices.Contains(c.Early, p+" kill")
 	}) {
-		missing = append(missing, "no fault point of prepare, files or authorize was hit before relay-1 was deleted")
+		missing = append(missing, "no fault point of prepare, files, authorize or confirm was hit before relay-1 was deleted")
 	}
 	if len(missing) > 0 {
 		return g1.NewObservation(kind, nil, append([]string{unready}, missing...))
