@@ -344,9 +344,9 @@ func D08(dir string) ([]g1.Observation, error) {
 		}
 		last = l
 	}
-	// None of these depends on the call.
-	kept := []g1.Observation{NodeReady(r), StateRetained(r), BlockKept(r)}
-	return append([]g1.Observation{besideFail(D08Precondition(r), "d08-during-call", kept), MediaUnaffected(r)}, kept...), nil
+	// None of these depends on when the replacement came.
+	rest := []g1.Observation{MediaUnaffected(r), NodeReady(r), StateRetained(r), BlockKept(r)}
+	return append([]g1.Observation{besideFail(D08Precondition(r), "d08-during-call", rest)}, rest...), nil
 }
 
 // marks reads handover.sh's marks.tsv: a name and seconds since the

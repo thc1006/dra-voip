@@ -268,8 +268,8 @@ func X03(dir string) ([]g1.Observation, error) {
 	}
 	r.Log = string(log)
 	// None of these depends on when the restart came.
-	kept := []g1.Observation{ControllerWorks(r), RelaysKept(r), BlocksKept(r)}
-	obs := []g1.Observation{lossless("x03-media-unaffected", r.Call)}
+	kept := []g1.Observation{lossless("x03-media-unaffected", r.Call), ControllerWorks(r), RelaysKept(r), BlocksKept(r)}
+	var obs []g1.Observation
 	// A call on the lab's VMs, of a check or a formal run: x03lab.sh ran
 	// on the G2 path.
 	if r.Call.Environment == "g0b" || r.Call.Environment == "lab" {
