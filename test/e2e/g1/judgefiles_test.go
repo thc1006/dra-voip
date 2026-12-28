@@ -106,6 +106,9 @@ func TestWatched(t *testing.T) {
 	if err != nil || len(got) != 2 || got[0].Name != "relay-1" || got[1].Name != "relay-2" {
 		t.Errorf("Watched = %+v, %v; want relay-1 then relay-2", got, err)
 	}
+	if events, err := WatchEvents[struct{ Name string }](file); err != nil || len(events) != 2 || events[0].Type != "ADDED" || events[1].Type != "MODIFIED" {
+		t.Errorf("WatchEvents = %+v, %v; want ADDED then MODIFIED", events, err)
+	}
 	if err := os.WriteFile(file, []byte(watch[:20]), 0o600); err != nil {
 		t.Fatal(err)
 	}
