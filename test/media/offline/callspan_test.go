@@ -131,6 +131,9 @@ func TestAnalyzeUnwhole(t *testing.T) {
 		t.Fatal(err)
 	}
 	drop := func(c *runjson.Capture, h *runjson.CaptureHealth) { c.KernelDrops, h.Drops.OK = new(1), false }
+	short := func(c *runjson.Capture, h *runjson.CaptureHealth) {
+		c.Lost, h.Drops.OK = "has 1 frames cut short", false
+	}
 	stop := func(c *runjson.Capture, h *runjson.CaptureHealth) { c.Stop.ExitCode, h.Stop.OK = 1, false }
 	late := func(c *runjson.Capture, h *runjson.CaptureHealth) {
 		c.Start = h.Ready.CallStartAt.Add(time.Millisecond)
@@ -153,6 +156,7 @@ func TestAnalyzeUnwhole(t *testing.T) {
 	}{
 		{"tap-ua-1", asIs, false, ""},
 		{"tap-ua-1", drop, false, "observation-requirement/capture-drops: tap-ua-1" + notOK},
+		{"tap-ua-1", short, false, "observation-requirement/capture-drops: tap-ua-1" + notOK},
 		{"tap-ua-1", late, false, "observation-requirement/capture-ready: tap-ua-1" + notOK},
 		{"tap-ua-1", stop, false, "observation-requirement/capture-stop: tap-ua-1" + notOK},
 		{"tap-ua-1", gap, false, "observation-requirement/capture-continuity: tap-ua-1: no control packet from "},
@@ -168,6 +172,7 @@ func TestAnalyzeUnwhole(t *testing.T) {
 		{"tap-worker-b", late, false, "observation-requirement/capture-ready: tap-worker-b" + notOK},
 		{"tap-worker-b", stop, false, "observation-requirement/capture-ready: tap-worker-b" + notOK},
 		{"tap-worker-a", drop, false, "observation-requirement/capture-drops: tap-worker-a" + notOK},
+		{"tap-worker-a", short, true, "observation-requirement/capture-drops: tap-worker-a" + notOK},
 		{"tap-worker-a", drop, true, "observation-requirement/capture-drops: tap-worker-a" + notOK},
 		{"tap-worker-a", late, false, "observation-requirement/capture-ready: tap-worker-a" + notOK},
 		{"tap-worker-a", stop, false, "observation-requirement/capture-stop: tap-worker-a" + notOK},

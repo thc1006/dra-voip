@@ -79,8 +79,8 @@ func checkChanges(t *testing.T, base string, cases []change) {
 
 func TestSchemaVersion(t *testing.T) {
 	checkChanges(t, "g0a-smoke", []change{
-		{"0", func(r *Run) { r.SchemaVersion = 0 }, "schemaVersion", "want 7"},
-		{"99", func(r *Run) { r.SchemaVersion = 99 }, "schemaVersion", "want 7"},
+		{"0", func(r *Run) { r.SchemaVersion = 0 }, "schemaVersion", "want 8"},
+		{"99", func(r *Run) { r.SchemaVersion = 99 }, "schemaVersion", "want 8"},
 	})
 }
 
@@ -1957,6 +1957,10 @@ func TestG0Calls(t *testing.T) {
 		}, "", ""},
 		{"no NG requests, a pcap cut inside a record", func(r *Run) {
 			r.Captures[0].TailComplete = false
+			r.NGRequests, r.Events.NGCommands = nil, 0
+		}, "", ""},
+		{"no NG requests, a pcap with frames cut short", func(r *Run) {
+			r.Captures[0].Lost = "has 2 frames cut short"
 			r.NGRequests, r.Events.NGCommands = nil, 0
 		}, "", ""},
 		{"no NG requests, a packet received but not captured", func(r *Run) {

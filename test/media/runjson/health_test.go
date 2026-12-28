@@ -129,6 +129,8 @@ func TestDropsUnknown(t *testing.T) {
 		{"null", func(r *Run) { r.Captures[0].KernelDrops = nil }, path, "recomputed false"},
 		{"3", func(r *Run) { *r.Captures[0].KernelDrops = 3 }, path, "recomputed false"},
 		{"3, not ok", func(r *Run) { *r.Captures[0].KernelDrops = 3; settle(r) }, "", ""},
+		{"frames cut short", func(r *Run) { r.Captures[0].Lost = "has 1 frames cut short" }, path, "recomputed false"},
+		{"frames cut short, not ok", func(r *Run) { r.Captures[0].Lost = "has 1 frames cut short"; settle(r) }, "", ""},
 	})
 }
 
