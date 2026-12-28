@@ -29,6 +29,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"testing/synctest"
@@ -451,6 +452,20 @@ func TestRunHandoverToBadRelease(t *testing.T) {
 	}
 }
 
+// dialed connects to socket, which Run opens beside its first round.
+func dialed(t *testing.T, socket string) net.Conn {
+	t.Helper()
+	for deadline := time.Now().Add(publishWait); ; time.Sleep(time.Millisecond) {
+		c, err := net.Dial("unix", socket)
+		if err == nil {
+			return c
+		}
+		if time.Now().After(deadline) {
+			t.Fatal(err)
+		}
+	}
+}
+
 // A bad release that is never ready ends in time also if it did not get the
 // answer to its request, or got it in an earlier container.
 func TestRunHandoverLimit(t *testing.T) {
@@ -458,8 +473,9 @@ func TestRunHandoverLimit(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			tn, dir, socket := newTestNode(t), t.TempDir(), handoverSocket(t)
 			tn.api.eo = testEO()
-			release := make(chan struct{})
-			setVar(t, &closeLock, func(l *state.Lock) error { <-release; return l.Close() })
+			released := make(chan struct{})
+			release := sync.OnceFunc(func() { close(released) })
+			setVar(t, &closeLock, func(l *state.Lock) error { <-released; return l.Close() })
 			oldHandover := testHandover(t, "old", socket)
 			oldPod, newPod := with(oldHandover, &tn.api), with(testHandover(t, "new", socket), &tn.api)
 			bad := func(c *Config) {
@@ -467,13 +483,11 @@ func TestRunHandoverLimit(t *testing.T) {
 				c.Handover.ready = 300 * time.Millisecond
 			}
 			old := startRunIn(t, tn, dir, oldPod)
+			t.Cleanup(release) // before old's own, which waits for its end
 			old.waitReadyz(t, http.StatusOK, publishWait)
 			if name == "answer lost" {
 				for range 2 { // each keeps the holder from the next request for handoverTimes.answer
-					c, err := net.Dial("unix", socket)
-					if err != nil {
-						t.Fatal(err)
-					}
+					c := dialed(t, socket)
 					defer func() { _ = c.Close() }()
 				}
 			}
@@ -489,7 +503,7 @@ func TestRunHandoverLimit(t *testing.T) {
 				}
 				next = startRunNow(t, newTestNode(t), dir, newPod, bad)
 			}
-			close(release)
+			release()
 			if err := old.ended(t); !errors.Is(err, ErrYielded) {
 				t.Fatalf("the old Run = %v, want ErrYielded", err)
 			}
@@ -527,12 +541,22 @@ func TestRunHandoverOpenHangs(t *testing.T) {
 	}
 }
 
+// askAsNew asks on socket for Pod new until the holder answers. Run opens the
+// socket beside its first round.
+func askAsNew(socket string) string {
+	asker := &handover{Handover: Handover{PodUID: "new", Socket: socket}}
+	got := asker.ask()
+	for deadline := time.Now().Add(publishWait); got == "" && time.Now().Before(deadline); got = asker.ask() {
+		time.Sleep(time.Millisecond)
+	}
+	return got
+}
+
 // A yield releases the lock last too.
 func TestRunYieldReleasesLockLast(t *testing.T) {
 	h := testHandover(t, "old", handoverSocket(t))
 	releasesLockLast(t, func(r *testRun) error {
-		asker := &handover{Handover: Handover{PodUID: "new", Socket: h.Socket}}
-		if got := asker.ask(); got != "yield" {
+		if got := askAsNew(h.Socket); got != "yield" {
 			return fmt.Errorf("answer %q, want yield", got)
 		}
 		if err := r.ended(t); !errors.Is(err, ErrYielded) {
@@ -550,13 +574,7 @@ func TestRunYieldsInFirstRound(t *testing.T) {
 	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
 	tn.api.onCAS = func() {
 		tn.api.onCAS = nil
-		asker := &handover{Handover: Handover{PodUID: "new", Socket: socket}}
-		// Run opens the socket beside its first round.
-		got := asker.ask()
-		for deadline := time.Now().Add(publishWait); got == "" && time.Now().Before(deadline); got = asker.ask() {
-			time.Sleep(time.Millisecond)
-		}
-		if got != "yield" {
+		if got := askAsNew(socket); got != "yield" {
 			t.Errorf("answer %q, want yield", got)
 		}
 		time.Sleep(200 * time.Millisecond) // the yield cancels the round
