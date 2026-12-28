@@ -47,7 +47,8 @@ node_logs() { kubectl logs all >/dev/null; }
 
 // d14Kubectl has dra-voip-node on w unless it was patched off. With
 // FAKE_NOT_BACK its container waits from the second time it is let back
-// on. The calls of logs that FAKE_LOG_FAIL numbers fail after a line.
+// on. The calls of logs that FAKE_LOG_FAIL numbers fail after a line, or
+// after nothing with FAKE_LOG_NONE.
 const d14Kubectl = `#!/bin/bash
 nth() { echo >>"$FAKE/$1"; wc -l <"$FAKE/$1"; }
 case "$*" in
@@ -62,7 +63,7 @@ case "$*" in
 *--watch*) echo '{}'; exec sleep 30 ;;
 *"get endpointownerships"*) echo '{"items":[{"spec":{"owners":[{"nodeName":"w"}],"blocks":[{"name":"b1"}]}}]}' ;;
 *"pod relay-1 -o json"*) echo '{"status":{"phase":"Failed"}}' ;;
-logs*) echo line; [[ " ${FAKE_LOG_FAIL:-} " != *" $(nth logs) "* ]] ;;
+logs*) [[ -n ${FAKE_LOG_NONE:-} ]] || echo line; [[ " ${FAKE_LOG_FAIL:-} " != *" $(nth logs) "* ]] ;;
 *) echo '{"items":[{}]}' ;;
 esac
 `
@@ -77,12 +78,16 @@ func TestD14Driver(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		env      []string
+		log      string // which of node-after.log and its part there is
 		back, ok bool
 	}{
-		{name: "back", back: true, ok: true},
-		{name: "back, its log cut", env: []string{"FAKE_LOG_FAIL=1"}, back: true},
-		{name: "back, the nodes' logs cut", env: []string{"FAKE_LOG_FAIL=2"}, back: true},
-		{name: "not back", env: []string{"FAKE_NOT_BACK=1", "FAKE_LOG_FAIL=1 2"}, ok: true},
+		{name: "back", log: "node-after.log", back: true, ok: true},
+		{name: "back, its log cut", env: []string{"FAKE_LOG_FAIL=1"}, log: "node-after.log.part", back: true},
+		{name: "back, no log", env: []string{"FAKE_LOG_FAIL=1", "FAKE_LOG_NONE=1"}, log: "node-after.log.part", back: true},
+		{name: "back, the nodes' logs cut", env: []string{"FAKE_LOG_FAIL=2"}, log: "node-after.log", back: true},
+		{name: "not back", env: []string{"FAKE_NOT_BACK=1", "FAKE_LOG_FAIL=2"}, log: "node-after.log", ok: true},
+		{name: "not back, its log cut", env: []string{"FAKE_NOT_BACK=1", "FAKE_LOG_FAIL=1 2"}, log: "node-after.log.part", ok: true},
+		{name: "not back, no log", env: []string{"FAKE_NOT_BACK=1", "FAKE_LOG_FAIL=1 2", "FAKE_LOG_NONE=1"}, log: "node-after.log", ok: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root, out, fake := t.TempDir(), t.TempDir(), t.TempDir()
@@ -99,6 +104,14 @@ func TestD14Driver(t *testing.T) {
 			steps, _ := os.ReadFile(filepath.Join(out, "steps.txt"))
 			if done := strings.HasSuffix(string(steps), "done\n"); (err == nil) != tc.ok || done != tc.ok {
 				t.Errorf("d14.sh: %v, done %t; want it to end well %t\n%s", err, done, tc.ok, b)
+			}
+			if part := tc.ok && tc.log != "node-after.log"; strings.Contains(string(steps), "node-after.log.part") != part {
+				t.Errorf("steps.txt is %q, want it to name the part %t", steps, part)
+			}
+			for _, f := range []string{"node-after.log", "node-after.log.part"} {
+				if _, err := os.Stat(filepath.Join(out, f)); (err == nil) != (f == tc.log) {
+					t.Errorf("%s: %v, want only %s there", f, err, tc.log)
+				}
 			}
 			if _, err := os.Stat(filepath.Join(out, "node-back")); (err == nil) != tc.back {
 				t.Errorf("node-back: %v, want it there %t", err, tc.back)

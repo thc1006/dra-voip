@@ -80,7 +80,9 @@ func runD14Lab(t *testing.T, extra ...string) (string, string, error) {
 *"get -n dra-voip-system pod/node-a -o jsonpath"*) echo dra-voip-node:t ;;
 *"get pod -n dra-voip-system"*) echo pod/node-a ;;
 *"get pods -n dra-voip-system -l app.kubernetes.io/name=dra-voip-node"*) echo '{"items": [{"spec": {"nodeName": "worker-a"}}]}' ;;
-*"logs -n dra-voip-system"*) [ -z "${FAKE_NODE_LOG:-}" ] || { cat "$FAKE_NODE_LOG"; exit; }; [ "$boot${FAKE_NOT_BACK:-}" != 21 ] || exit 0; echo "dravoip-event {\"kind\": \"register-result\", \"bootID\": \"boot-$boot\", \"data\": {}}" ;;
+*"logs -n dra-voip-system"*)
+  case "$boot $*" in 2*--all-containers) [ -z "${FAKE_LAST_LOG_EXIT:-}" ] || { printf %s "${FAKE_LAST_LOG:-}"; exit "$FAKE_LAST_LOG_EXIT"; } ;; esac
+  [ -z "${FAKE_NODE_LOG:-}" ] || { cat "$FAKE_NODE_LOG"; exit; }; [ "$boot${FAKE_NOT_BACK:-}" != 21 ] || exit 0; echo "dravoip-event {\"kind\": \"register-result\", \"bootID\": \"boot-$boot\", \"data\": {}}" ;;
 *"create -f -") cat >/dev/null; [ -z "${FAKE_CREATE_FAIL:-}" ] || exit 1; echo >>` + filepath.Join(fake, "relay") + ` ;;
 *"pod relay-1 -o jsonpath"*) echo claim-1 ;;
 *"pod relay-2 -o jsonpath"*) echo claim-2 ;;
@@ -365,6 +367,45 @@ func TestD14LabNode(t *testing.T) {
 				if _, err := os.Stat(filepath.Join(out, f)); err != nil {
 					t.Error(err)
 				}
+			}
+		})
+	}
+}
+
+// A disk run whose dra-voip-node did not come back goes on when its log
+// cannot be read. What was printed of the log is then not named as the
+// whole of it.
+func TestD14LabNodeLog(t *testing.T) {
+	const lines = `dravoip-event {"seq":1,"process":"p1","kind":"lock","bootID":"boot-2","data":{}}` + "\n"
+	for _, tc := range []struct {
+		name, lines, exit string
+		env               []string
+		file              string // the one that there is
+		ok                bool
+	}{
+		{"read", lines, "0", []string{"D14_VARIANT=disk", "FAKE_NOT_BACK=1", "D14_BACK=3"}, "node-after.log", true},
+		{"cut", lines, "1", []string{"D14_VARIANT=disk", "FAKE_NOT_BACK=1", "D14_BACK=3"}, "node-after.log.part", true},
+		{"no log", "", "1", []string{"D14_VARIANT=disk", "FAKE_NOT_BACK=1", "D14_BACK=3"}, "node-after.log", true},
+		{"back, cut", lines, "1", []string{"D14_VARIANT=disk"}, "node-after.log.part", false},
+		{"back, no log", "", "1", []string{"D14_VARIANT=disk"}, "node-after.log.part", false},
+		{"memory, cut", lines, "1", []string{"D14_VARIANT=memory-after-cas"}, "node-after.log.part", false},
+		{"memory, no log", "", "1", []string{"D14_VARIANT=memory-after-cas"}, "node-after.log.part", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			out, calls, err := runD14Lab(t, append(tc.env, "FAKE_LAST_LOG="+tc.lines, "FAKE_LAST_LOG_EXIT="+tc.exit)...)
+			if (err == nil) != tc.ok {
+				t.Fatalf("d14lab.sh: %v, want it to end well %t\ncalls:\n%s", err, tc.ok, calls)
+			}
+			for _, f := range []string{"node-after.log", "node-after.log.part"} {
+				b, err := os.ReadFile(filepath.Join(out, f))
+				if (err == nil) != (f == tc.file) || err == nil && string(b) != tc.lines {
+					t.Errorf("%s is %q, %v; want only %s, with %q", f, b, err, tc.file, tc.lines)
+				}
+			}
+			steps, err := os.ReadFile(filepath.Join(out, "steps.txt"))
+			if want := tc.ok && tc.file != "node-after.log"; err != nil || strings.Contains(string(steps), "node-after.log.part") != want {
+				t.Errorf("steps.txt is %q, %v; want it to name the part %t", steps, err, want)
 			}
 		})
 	}

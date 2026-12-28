@@ -226,7 +226,7 @@ func writeNotBack(t *testing.T, variant string, files map[string]string) string 
 		"boot-before.txt": "b1\n", "marks.tsv": "revert\t950.0\nnode-ready\t1000.0\nwait-end\t1250.0\n", "blockquarantines-after.json": `{"items":[]}`}
 	maps.Copy(all, files)
 	for name, s := range all {
-		if s != "" || name == "node-back" || name == "relay-1-crictl.txt" || name == "marks.tsv" {
+		if s != "" || name == "node-back" || name == "relay-1-crictl.txt" || name == "marks.tsv" || name == "node-after.log" {
 			edit(t, dir, name, s)
 		}
 	}
@@ -295,6 +295,9 @@ func TestD14NotBack(t *testing.T) {
 		{name: "disk, a registration failed in a boot not seen", variant: "disk", files: map[string]string{"node-after.log": registered("b3", 1100, `{"attempt":1,"error":"x"}`)}},
 		{name: "disk, its log cut", variant: "disk", files: map[string]string{"node-after.log": registered("b2", 1250, `{"attempt":1}`)[:40]}, void: "whether it registered is not known"},
 		{name: "disk, its log cut in the prefix", variant: "disk", files: map[string]string{"node-after.log": "dravoip-ev"}, void: "whether it registered is not known"},
+		{name: "disk, no log", variant: "disk", files: map[string]string{"node-after.log": ""}, void: "whether it registered is not known: open"},
+		{name: "disk, a part of its log", variant: "disk", files: map[string]string{"node-after.log": "", "node-after.log.part": unregistered(1, 2)},
+			void: "whether it registered is not known: node-after.log.part"},
 		{name: "disk, no registration in a whole record", variant: "disk", files: map[string]string{"node-after.log": unregistered(1, 2, 3)}},
 		{name: "disk, an event lost", variant: "disk", files: map[string]string{"node-after.log": unregistered(1, 3)}, void: "whether it registered is not known: process p1 lost the events before its event 3"},
 		{name: "disk, the first event lost", variant: "disk", files: map[string]string{"node-after.log": unregistered(2, 3)}, void: "process p1 lost the events before its event 2"},
@@ -329,6 +332,39 @@ func TestD14NotBack(t *testing.T) {
 				t.Errorf("d14-relay-gone of %v is void: %t, want %t", obs, gone, want)
 			}
 		})
+	}
+}
+
+// Without a log, or with a part of it that shows no grant,
+// d14-no-new-grant is void and names the file. A violation that shows
+// elsewhere still fails the run.
+func TestD14NotBackNoLog(t *testing.T) {
+	for _, tt := range []struct{ name, file, content, reason string }{
+		{"a block without a taint", "slices-watch.json", untainted, "b1"},
+		{"a new txnID", "eo-after.json", `{"spec":{"owners":[{"nodeName":"w"}],"blocks":[{"name":"b1"}]},"status":{"generation":3,"txnID":"t4"}}`, "txnID went from t3 to t4"},
+	} {
+		for _, variant := range []string{"before-grant", "disk"} {
+			for _, part := range []string{"none", "", `dravoip-event {"seq":1,"kind":"lock","bootID":"b2","realtime":1100000000000,"data":{}}` + "\n"} {
+				dir, file := writeNotBack(t, variant, map[string]string{"node-after.log": ""}), "node-after.log"
+				if part != "none" {
+					file += ".part"
+					if err := os.WriteFile(filepath.Join(dir, file), []byte(part), 0o644); err != nil {
+						t.Fatal(err)
+					}
+				}
+				obs, err := D14(dir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if o := obs[len(obs)-1]; o.Kind != "d14-no-new-grant" || o.Result != "void" || !strings.Contains(fmt.Sprint(o.Reasons), file) {
+					t.Errorf("%s, part %q: %s %s %q, want d14-no-new-grant void for %s", variant, part, o.Kind, o.Result, o.Reasons, file)
+				}
+				edit(t, dir, tt.file, tt.content)
+				if obs, err = D14(dir); err != nil || verdict(obs) != "FAIL" || !strings.Contains(fmt.Sprint(obs), tt.reason) {
+					t.Errorf("%s, part %q, %s: %v, %v, want FAIL with %q", variant, part, tt.name, obs, err, tt.reason)
+				}
+			}
+		}
 	}
 }
 
@@ -380,17 +416,20 @@ func TestD14NotBackSilent(t *testing.T) {
 // error of kubelet.
 func TestD14NotBackReleased(t *testing.T) {
 	for _, end := range []string{"\n", "", "\nunable to retrieve container logs for containerd://c1"} {
-		dir := writeLab(t, "disk")
-		edit(t, dir, "node-back", "")
-		edit(t, dir, "relay-1-crictl.txt", "")
-		edit(t, dir, "node-after.log", `dravoip-event {"seq":1,"realtime":1000000000000,"kind":"block-state","data":{"block":"b1","from":"Quarantined","to":"Available"}}`+end)
-		obs, err := D14(dir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		r := g1.VariantRun{Observations: obs}
-		if r.Judge(); r.Verdict.Value != "FAIL" || !strings.Contains(fmt.Sprint(r.Verdict.Reasons), "b1 was Available again") {
-			t.Errorf("log ends in %q: D14() = %s %q, want FAIL for b1", end, r.Verdict.Value, r.Verdict.Reasons)
+		for _, file := range []string{"node-after.log", "node-after.log.part"} {
+			dir := writeLab(t, "disk")
+			edit(t, dir, "node-after.log", "")
+			edit(t, dir, "node-back", "")
+			edit(t, dir, "relay-1-crictl.txt", "")
+			edit(t, dir, file, `dravoip-event {"seq":1,"realtime":1000000000000,"kind":"block-state","data":{"block":"b1","from":"Quarantined","to":"Available"}}`+end)
+			obs, err := D14(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := g1.VariantRun{Observations: obs}
+			if r.Judge(); r.Verdict.Value != "FAIL" || !strings.Contains(fmt.Sprint(r.Verdict.Reasons), "b1 was Available again") {
+				t.Errorf("%s ends in %q: D14() = %s %q, want FAIL for b1", file, end, r.Verdict.Value, r.Verdict.Reasons)
+			}
 		}
 	}
 }
@@ -1026,6 +1065,7 @@ func TestD14LogNotRead(t *testing.T) {
 			"a cut line":      "dra-voip-node: warn",
 			"a broken event":  `dravoip-event {"seq":9,"ki` + "\ndra-voip-node: next\n",
 			"kubelet's error": `failed to read log file "/var/log/pods/n/0.log": unexpected EOFdra-voip-node: next` + "\n",
+			"a part":          "", // with whole lines
 		} {
 			dir := writeD14(t, "")
 			if variant != "before-grant" {
@@ -1036,13 +1076,18 @@ func TestD14LogNotRead(t *testing.T) {
 				t.Fatal(err)
 			}
 			whole, next := string(log), strings.Count(string(log), "\n")+1
+			file := "node-after.log"
+			if end == "" {
+				edit(t, dir, file, "")
+				file += ".part"
+			}
 			for _, tt := range []struct{ name, log, want string }{
 				{"nothing wrong", whole, "INVALID"},
 				{"a grant", whole + fmt.Sprintf(event, next, "authorize-result", `{"claim":"c1","result":"OK"}`), "FAIL"},
 				{"b1 Available again", whole + fmt.Sprintf(event, next, "block-state", `{"block":"b1","to":"Available"}`), "FAIL"},
 				{"another block Available", fmt.Sprintf(event, 1, "block-state", `{"block":"b9","to":"Available"}`), "INVALID"},
 			} {
-				edit(t, dir, "node-after.log", tt.log+end)
+				edit(t, dir, file, tt.log+end)
 				obs, err := D14(dir)
 				if err != nil {
 					t.Fatal(err)
@@ -1050,8 +1095,8 @@ func TestD14LogNotRead(t *testing.T) {
 				if got := verdict(obs); got != tt.want {
 					t.Errorf("%s, %s, %s: %s, want %s", variant, name, tt.name, got, tt.want)
 				}
-				if o := obs[len(obs)-1]; o.Kind != "d14-no-new-grant" || !strings.Contains(fmt.Sprint(o.Reasons), "node-after.log") {
-					t.Errorf("%s, %s, %s: %s %s does not name node-after.log", variant, name, tt.name, o.Kind, o.Result)
+				if o := obs[len(obs)-1]; o.Kind != "d14-no-new-grant" || !strings.Contains(fmt.Sprint(o.Reasons), file) {
+					t.Errorf("%s, %s, %s: %s %s does not name %s", variant, name, tt.name, o.Kind, o.Result, file)
 				}
 				if s := fmt.Sprint(obs); strings.Contains(s, "recorded no events") || strings.Contains(s, "was not Quarantined") {
 					t.Errorf("%s, %s, %s: %s takes the events that were read for all", variant, name, tt.name, s)
