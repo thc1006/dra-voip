@@ -91,7 +91,8 @@ type runner struct {
 	cancel  *clientTxn // our CANCEL of the first INVITE
 	server  *serverTxn // the last INVITE we answered
 	peer    *net.UDPAddr
-	ack     Msg // the ACK of the last 2xx we got
+	ack     Msg      // the ACK of the last 2xx we got
+	bye     received // the peer's BYE, whose 200 an answerbye step may hold
 	media   *media
 	refuse  time.Time // when tick sends the held response, if set
 	steps   *json.Encoder
@@ -227,6 +228,10 @@ func (r *runner) begin() {
 			// RFC 3261 section 9.1 has a UA wait for a provisional response.
 			r.sendCancel(cancel(r.client.req))
 		}
+	case s.Action == "answerbye":
+		if r.bye.from != nil {
+			r.answerBye()
+		}
 	case slices.Contains([]string{"refuse", "cross", "reject", "ring", "silent"}, s.Action):
 		// It waits for an INVITE, a CANCEL or its delay.
 	case s.Action == "answer":
@@ -273,6 +278,8 @@ func (r *runner) hangUp() {
 	case r.ending:
 	case r.running:
 		r.end("stopped", false)
+	case r.bye.from != nil:
+		r.answerBye()
 	case r.dlg == nil && r.client != nil:
 		r.ending = true
 		r.cancelInvite()
@@ -355,11 +362,24 @@ func (r *runner) take(m Msg, from *net.UDPAddr) {
 		if r.dlg == nil || m.Get("call-id") != r.dlg.callID {
 			return
 		}
-		_ = r.ua.Send(Reply(m, "200 OK", "", "", ""), from)
-		r.ending, r.done = true, true
-		if r.running {
-			r.end("ended by peer", false)
+		r.bye = received{m, from}
+		r.media.set(false, nil, 0)
+		if r.running || r.step == len(r.Steps) || r.Steps[r.step].Action != "answerbye" {
+			r.answerBye()
 		}
+	}
+}
+
+// answerBye sends the 200 to the peer's last BYE, which ends the call.
+func (r *runner) answerBye() {
+	_ = r.ua.Send(Reply(r.bye.m, "200 OK", "", "", ""), r.bye.from)
+	r.ending, r.done = true, true
+	switch {
+	case !r.running:
+	case r.Steps[r.step].Action == "answerbye":
+		r.end("200 OK", true)
+	default:
+		r.end("ended by peer", false)
 	}
 }
 
