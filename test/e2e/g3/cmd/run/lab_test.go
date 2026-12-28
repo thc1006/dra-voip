@@ -2046,9 +2046,17 @@ func TestLabDryRunD14(t *testing.T) {
 		{"memory-after-base-read", " blocks=2"},
 		{"memory-after-cas", " blocks=2"},
 		{"memory-call", ""},
+		{"etcd-disk", ""},
+		{"etcd-memory-after-witness", ""},
+		{"etcd-memory-after-base-read", ""},
+		{"etcd-memory-after-cas", ""},
 	} {
+		driver := "d14lab.sh"
+		if strings.HasPrefix(tc.variant, "etcd-") {
+			driver = "d14etcdlab.sh"
+		}
 		dir := filepath.Join(ev, "D14", tc.variant)
-		for _, want := range []string{"hack/lab/g3.sh install /stage " + dir + " g2 hold-relay faults blocks=1" + tc.blocks + " seed=", "\nD14_VARIANT=" + tc.variant + " test/e2e/g3/d14lab.sh " + dir + "\n"} {
+		for _, want := range []string{"hack/lab/g3.sh install /stage " + dir + " g2 hold-relay faults blocks=1" + tc.blocks + " seed=", "\nD14_VARIANT=" + tc.variant + " test/e2e/g3/" + driver + " " + dir + "\n"} {
 			if !strings.Contains(out.String(), want) {
 				t.Errorf("dry run printed\n%s\nwithout %q", out.String(), want)
 			}
