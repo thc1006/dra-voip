@@ -152,14 +152,14 @@ type Served struct {
 
 // NewCall returns an error unless relay-3, Registrable on on3's block, block
 // 2, carried the first of calls, the directories of the calls N in order,
-// whose offer on3's journal has, both SDPs in block 2 and both sides heard.
-// A call before it must be on a served block, by its journal, and pass the
-// same there. No call on block2 is ErrVoid, as is, when no call fails, a call
-// whose g0run did not exit 0. Such a call that lacks a UA log fails when
-// the other log shows a refusal or notStarted finds a failure. A
+// whose offer on3's journal has, both SDPs in block 2 and both sides heard,
+// by hears. A call before it must be on a served block, by its journal, and
+// pass the same there. No call on block2 is ErrVoid, as is, when no call
+// fails, a call whose g0run did not exit 0. Such a call that lacks a UA log
+// fails when the other log shows a refusal or notStarted finds a failure. A
 // call in no journal is ErrVoid if both sides heard and the journal of the
 // block with its SDPs was not read to its end.
-func NewCall(calls []string, relay3 v1alpha1.RelayEpoch, on3 Served, served ...Served) error {
+func NewCall(calls []string, hears func(string, g0a.Call) error, relay3 v1alpha1.RelayEpoch, on3 Served, served ...Served) error {
 	block2 := on3.Block
 	if relay3.Spec.Block != block2.Name || relay3.Status.Node.Phase != "Registrable" {
 		return fmt.Errorf("relay-3's RelayEpoch is on block %s and %q, want %s and Registrable", relay3.Spec.Block, relay3.Status.Node.Phase, block2.Name)
@@ -195,7 +195,7 @@ func NewCall(calls []string, relay3 v1alpha1.RelayEpoch, on3 Served, served ...S
 				if !lost {
 					return fmt.Errorf("%s: no relay's journal has the offer of call %s", filepath.Base(dir), sides.CallID)
 				}
-				if err := g2.Heard(dir, topology.G0a(), c); err != nil {
+				if err := hears(dir, c); err != nil {
 					return err
 				}
 				void = cmp.Or(void, fmt.Errorf("%s: the journal read has no offer of call %s: %w", filepath.Base(dir), sides.CallID, ErrVoid))
@@ -204,7 +204,7 @@ func NewCall(calls []string, relay3 v1alpha1.RelayEpoch, on3 Served, served ...S
 			b, last = served[i].Block, false
 		}
 		err = errors.Join(g2.InBlock(c.Caller, sides.Caller, b), g2.InBlock(c.Callee, sides.Callee, b),
-			g2.Heard(dir, topology.G0a(), c))
+			hears(dir, c))
 		if err != nil {
 			return err
 		}
@@ -216,9 +216,14 @@ func NewCall(calls []string, relay3 v1alpha1.RelayEpoch, on3 Served, served ...S
 	return cmp.Or(void, fmt.Errorf("none of %d new calls went to block 2: %w", len(calls), ErrVoid))
 }
 
-// Media returns an error unless both sides of call A, in dir, heard each
-// other throughout the addition at add, and block 1's counts rose at
-// 75 packets a second or more from Margin before add to 10 s after av.
-func Media(dir string, counts []g2.Count, add, av time.Time) error {
-	return errors.Join(g2.Steady(dir, topology.G0a(), CallA, add), g2.CountedIn(counts, add.Add(-Margin), av.Add(10*time.Second)))
+// Media returns an error unless both sides of call A heard each other
+// throughout the addition, unless listens is false, and
+// block 1's counts rose at 75 packets a second or more from Margin before
+// the addition to 10 s after av.
+func (r Run) Media(counts []g2.Count, av time.Time) error {
+	counted := g2.CountedIn(counts, r.Add.Add(-Margin), av.Add(10*time.Second))
+	if !r.listens() {
+		return counted
+	}
+	return errors.Join(g2.Steady(filepath.Join(r.Dir, "call-a"), topology.G0a(), CallA, r.Add), counted)
 }

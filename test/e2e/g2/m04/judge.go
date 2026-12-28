@@ -36,6 +36,7 @@ import (
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/e2e/g2"
 	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/tone"
 	"github.com/thc1006/dra-voip/test/media/topology"
 	"github.com/thc1006/dra-voip/test/media/wav"
@@ -59,6 +60,8 @@ const WorkerB = "worker-b"
 type Run struct {
 	Dir       string
 	Variant   string                       // variant.txt's; "main" without one
+	Purpose   runjson.Purpose              // run.json's; "" without one
+	Oracle    bool                         // whether G0's oracle judges the calls
 	Inventory []v1alpha1.EndpointOwnership // before the addition
 	Relay     v1alpha1.RelayEpoch          // relay-1's, before the addition
 	Claim     resourceapi.ResourceClaim    // relay-1's
@@ -80,7 +83,7 @@ type Run struct {
 func Read(dir string) (Run, error) {
 	r := Run{Dir: dir}
 	var eos v1alpha1.EndpointOwnershipList
-	err := errors.Join(g2.ReadJSON(dir, "before/endpointownerships.json", &eos),
+	err := errors.Join(r.readPurpose(), g2.ReadJSON(dir, "before/endpointownerships.json", &eos),
 		g2.ReadJSON(dir, "before/relayepoch-1.json", &r.Relay), g2.ReadJSON(dir, "before/claim-1.json", &r.Claim))
 	r.Inventory = eos.Items
 	var eerr error
@@ -121,7 +124,7 @@ func (r Run) Available(block string) (time.Time, bool) {
 // Precondition returns why the precondition does not hold, or nil: Placed,
 // Up, and both sides of call A heard each other for its whole time.
 func (r Run) Precondition(av time.Time) error {
-	return errors.Join(r.Placed(), r.Up(av), g2.Heard(filepath.Join(r.Dir, "call-a"), topology.G0a(), CallA))
+	return errors.Join(r.Placed(), r.Up(av), r.hears(filepath.Join(r.Dir, "call-a"), CallA))
 }
 
 // Placed returns an error unless relay-1 holds block 1, alone in its
@@ -176,23 +179,33 @@ func (r Run) Up(av time.Time) error {
 		}
 	}
 	errs := []error{offered}
-	ack, aerr := g2.SentAt(caller, r.Add, "ACK")
-	if aerr == nil && !ack.Before(r.Add) {
-		errs = append(errs, fmt.Errorf("call A was set up at %s, not before add-block at %s", clock(ack), clock(r.Add)))
-	}
-	bye, berr := g2.SentAt(caller, r.Add, "BYE")
-	switch {
-	case berr != nil:
-	case bye.Before(r.Add):
-		errs = append(errs, fmt.Errorf("call A ended at %s, before add-block at %s", clock(bye), clock(r.Add)))
-	case bye.Before(av.Add(Tail)):
-		errs = append(errs, fmt.Errorf("call A ended at %s, before %s, %v after block 2 became Available", clock(bye), clock(av.Add(Tail)), Tail))
-	}
+	errs = append(errs, r.outside(caller, av))
+	_, aerr := g2.SentAt(caller, r.Add, "ACK")
+	_, berr := g2.SentAt(caller, r.Add, "BYE")
 	// A callee that crashed leaves the caller to hang up a silent call.
 	if !g2.HasBYE(callee, r.Add, sides.CallID) {
 		berr = errors.Join(berr, fmt.Errorf("%s's log has no BYE of call A", CallA.Callee))
 	}
 	return errors.Join(append(errs, aerr, berr)...)
+}
+
+// outside returns an error if caller, the caller's log of call A, shows that
+// it was set up after the addition or ended before Tail after av.
+func (r Run) outside(caller []byte, av time.Time) error {
+	var errs []error
+	ack, err := g2.SentAt(caller, r.Add, "ACK")
+	if err == nil && !ack.Before(r.Add) {
+		errs = append(errs, fmt.Errorf("call A was set up at %s, not before add-block at %s", clock(ack), clock(r.Add)))
+	}
+	bye, err := g2.SentAt(caller, r.Add, "BYE")
+	switch {
+	case err != nil:
+	case bye.Before(r.Add):
+		errs = append(errs, fmt.Errorf("call A ended at %s, before add-block at %s", clock(bye), clock(r.Add)))
+	case bye.Before(av.Add(Tail)):
+		errs = append(errs, fmt.Errorf("call A ended at %s, before %s, %v after block 2 became Available", clock(bye), clock(av.Add(Tail)), Tail))
+	}
+	return errors.Join(errs...)
 }
 
 // Carried returns an error unless call A, which relay-1's journal has, had
