@@ -178,18 +178,11 @@ func lostEvidence(call runjson.Run) []string {
 // lacks one of these because it cannot be used says nothing of the marks;
 // lossless is void for it.
 func duringCall(call runjson.Run, at map[string]time.Time, marks ...string) []string {
-	var voids []string
 	answer, bye := callTimes(call)
 	if (answer.IsZero() || bye.IsZero()) && len(lostEvidence(call)) > 0 {
 		return nil
 	}
-	for _, m := range marks {
-		t, ok := at[m]
-		if !ok || answer.IsZero() || bye.IsZero() || t.Before(answer) || t.After(bye) {
-			voids = append(voids, fmt.Sprintf("%s at %s is not within the call from its answer at %s to its delete at %s", m, t, answer, bye))
-		}
-	}
-	return voids
+	return outside(answer, bye, at, marks...)
 }
 
 // callTimes returns when call had its NG answer and its NG delete, or its
@@ -211,6 +204,18 @@ func callTimes(call runjson.Run) (answer, bye time.Time) {
 		}
 	}
 	return answer, bye
+}
+
+// outside says which of marks do not fall between a call's NG answer and
+// its end.
+func outside(answer, end time.Time, at map[string]time.Time, marks ...string) (voids []string) {
+	for _, m := range marks {
+		t, ok := at[m]
+		if !ok || answer.IsZero() || t.Before(answer) || !t.Before(end) {
+			voids = append(voids, fmt.Sprintf("%s at %s is not within the call from its answer at %s to its end at %s", m, t, answer, end))
+		}
+	}
+	return voids
 }
 
 // StateRetained judges d08-state-retained: relay-a had one line of each
