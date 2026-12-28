@@ -98,6 +98,8 @@ func TestB01(t *testing.T) {
 		{"baseline in dra", "dra", named, "", true},
 		{"dra, baseline installed", "dra", install(plan("dra"), "g2 baseline\n"), "", true},
 		{"baseline, dra installed", "baseline", install(named, "g2\n"), "", true},
+		{"install cut before its option", "dra", install(plan("dra"), "g2 relays media-ports=256 blocks=2"), "", true},
+		{"empty install", "dra", install(plan("dra"), ""), "", true},
 		{"no install", "dra", func(f map[string]string) { plan("dra")(f); delete(f, "install.txt") }, "", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

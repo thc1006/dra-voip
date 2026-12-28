@@ -2278,7 +2278,7 @@ func TestLabDryRunB01(t *testing.T) {
 	}
 	for arm, install := range map[string]string{"dra": "", "baseline": " baseline"} {
 		dir := filepath.Join(ev, "B01", arm)
-		for _, want := range []string{"hack/lab/g3.sh install /stage " + dir + " g2 relays media-ports=256 blocks=2" + install + " seed=7\n", "test/e2e/g3/b02lab.sh " + dir + "\n"} {
+		for _, want := range []string{"hack/lab/g3.sh install /stage " + dir + " g2 relays media-ports=256 blocks=2" + install + " seed=7\n", "\nB01_ARM=" + arm + " test/e2e/g3/b02lab.sh " + dir + "\n"} {
 			if !strings.Contains(out.String(), want) {
 				t.Errorf("dry run printed\n%s\nwithout %q", out.String(), want)
 			}
