@@ -156,6 +156,10 @@ kamailio:
   # g2.cfg's HASH_TABLE_TOUT: after how long, in s, the rtpengine
   # module's entry for a call expires. Unset or 0, g2.cfg's 16200.
   hashTableTout: ""
+  # How long a call may last, in s from its ACK, 60 to 14400; then Kamailio
+  # ends it. g2.cfg's CALL_LIMIT, and voip-controller gives a drain 334 s
+  # more than this. Null, 14400.
+  callLimitSeconds: null
   # The node of the Pod, on the host network: by default a control plane
   # node, as the design places Kamailio. With more than one, select the
   # node that holds the address of listen.

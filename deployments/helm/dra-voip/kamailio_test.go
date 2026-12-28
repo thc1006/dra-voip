@@ -400,6 +400,28 @@ func TestKamailioHashTableTout(t *testing.T) {
 	}
 }
 
+// kamailio.callLimitSeconds reaches Kamailio, as g2.cfg's CALL_LIMIT, and
+// voip-controller; null passes it to neither.
+func TestCallLimit(t *testing.T) {
+	for v, want := range map[string]string{"600": "600", "14400": "14400", "null": ""} {
+		objs := mustRender(t, "--set", "kamailio.callLimitSeconds="+v)
+		var k, c appsv1.Deployment
+		get(t, objs, "Deployment", "kamailio", &k)
+		get(t, objs, "Deployment", "voip-controller", &c)
+		i := slices.IndexFunc(k.Spec.Template.Spec.Containers, func(c corev1.Container) bool { return c.Name == "kamailio" })
+		kargs, cargs := k.Spec.Template.Spec.Containers[i].Args, c.Spec.Template.Spec.Containers[0].Args
+		if want == "" {
+			if s := strings.Join(slices.Concat(kargs, cargs), " "); strings.Contains(s, "CALL_LIMIT") || strings.Contains(s, "--call-limit") {
+				t.Errorf("%s: args %q, want no call limit", v, s)
+			}
+			continue
+		}
+		if !slices.Equal(kargs[len(kargs)-2:], []string{"-A", "CALL_LIMIT=" + want}) || !slices.Contains(cargs, "--call-limit="+want+"s") {
+			t.Errorf("%s: kamailio args %q, voip-controller args %q; want %s s in both", v, kargs, cargs, want)
+		}
+	}
+}
+
 func TestKamailioValues(t *testing.T) {
 	for _, c := range []struct {
 		args []string
@@ -413,6 +435,9 @@ func TestKamailioValues(t *testing.T) {
 		{[]string{"--set", "images.executor="}, `images.executor must be NAME@sha256:<64 hex>, not ""`},
 		{[]string{"--set", "kamailio.hashTableTout=x"}, `kamailio.hashTableTout must be a number of seconds, not "x"`},
 		{[]string{"--set", "kamailio.hashTableTout=-1"}, `kamailio.hashTableTout must be a number of seconds, not "-1"`},
+		{[]string{"--set", "kamailio.callLimitSeconds=59"}, `kamailio.callLimitSeconds must be a number of seconds from 60 to 14400, not "59"`},
+		{[]string{"--set", "kamailio.callLimitSeconds=14401"}, `kamailio.callLimitSeconds must be a number of seconds from 60 to 14400, not "14401"`},
+		{[]string{"--set", "kamailio.callLimitSeconds=1h"}, `kamailio.callLimitSeconds must be a number of seconds from 60 to 14400, not "1h"`},
 		{hashTableValues(t, "1.5"), `kamailio.hashTableTout must be a number of seconds, not "1.5"`},
 		{[]string{"--set-string", "kamailio.strictSource=false"}, `kamailio.strictSource must be true or false, not the string "false"`},
 		{[]string{"--set", "kamailio.rollback=off"}, `kamailio.rollback must be true or false, not the string "off"`},

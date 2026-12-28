@@ -27,8 +27,9 @@ so Kamailio sends it no calls.
 ## A call lasts at most four hours
 
 Four hours (14,400 seconds) after a call's ACK, Kamailio sends a BYE to each side.
-Re-INVITEs and session refreshes do not extend this. A call whose dialog is lost with the
-Kamailio Pod gets no such BYE.
+Re-INVITEs and session refreshes do not extend this. The chart's
+`kamailio.callLimitSeconds` makes the limit shorter, not longer. A call whose dialog is
+lost with the Kamailio Pod gets no such BYE.
 
 ## An answer after 408 is dropped
 

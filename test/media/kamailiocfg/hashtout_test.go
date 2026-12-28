@@ -32,10 +32,10 @@ import (
 	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
 )
 
-// kamailio -c takes -A HASH_TABLE_TOUT=N, as the chart's
-// kamailio.hashTableTout passes it, and refuses a name in its place: only
-// g2.cfg's modparam reads the value.
-func TestG2HashTableTout(t *testing.T) {
+// kamailio -c takes -A HASH_TABLE_TOUT=N and -A CALL_LIMIT=N, as the
+// chart's kamailio.hashTableTout and callLimitSeconds pass them, and
+// refuses a name in place of N: only g2.cfg's modparams read the values.
+func TestG2ConfigDefines(t *testing.T) {
 	// The g0a tag asks for containers, so a missing podman is a failure.
 	if _, err := exec.LookPath("podman"); err != nil {
 		t.Fatal(err)
@@ -51,7 +51,7 @@ func TestG2HashTableTout(t *testing.T) {
 	for _, tc := range []struct {
 		define string
 		ok     bool
-	}{{"", true}, {"HASH_TABLE_TOUT=300", true}, {"HASH_TABLE_TOUT=x", false}} {
+	}{{"", true}, {"HASH_TABLE_TOUT=300", true}, {"HASH_TABLE_TOUT=x", false}, {"CALL_LIMIT=600", true}, {"CALL_LIMIT=x", false}} {
 		args := append([]string{"-c"}, g2Args...)
 		if tc.define != "" {
 			args = append(args, "-A", tc.define)
