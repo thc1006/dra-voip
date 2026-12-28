@@ -71,7 +71,7 @@ describes.
 | [M02](cases/g2.md#m02) | G2 | Yes | lab | PENDING | | |
 | [M20](cases/g2.md#m20) | G2 | Yes | lab | PENDING | | |
 | [M21](cases/g2.md#m21) | G2 | Yes | lab | PENDING | | |
-| [M03](cases/g2.md#m03) | G2 | No | lab | PENDING | | |
+| [M03](cases/g2.md#m03) | G2 | No | lab | PASS | [G2 baseline](baselines/g2.md#m03) | |
 | [M04](cases/g2.md#m04) | G2 | Yes | lab | PENDING | | |
 | [M05](cases/g2.md#m05) | G2 | Yes | lab | PENDING | | |
 | [M06](cases/g2.md#m06) | G2 | No | lab | PENDING | | |
