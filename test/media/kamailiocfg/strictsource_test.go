@@ -38,17 +38,20 @@ func strict(cfg []byte) []byte {
 }
 
 // With WITH_STRICT_SOURCE, every offer and answer of a call sets
-// strict-source, a re-INVITE's and a restore's too; without it none does.
+// strict-source, a re-INVITE's and a restore's too, beside WITH_SRTP's or
+// WITH_DTLS's flags; without it none does.
 func TestG2StrictSource(t *testing.T) {
 	t.Parallel()
 	for _, v := range []struct {
 		name string
 		cfg  []byte
 		want bool
+		also string
 	}{
-		{"off", kamailio.G2, false},
-		{"on", strict(kamailio.G2), true},
-		{"srtp", strict(srtpCfg), true},
+		{"off", kamailio.G2, false, ""},
+		{"on", strict(kamailio.G2), true, ""},
+		{"srtp", strict(srtpCfg), true, "7:recrypt"},
+		{"dtls", strict(dtlsCfg), true, "4:SDESl3:offe"},
 	} {
 		t.Run(v.name, func(t *testing.T) {
 			b := newNGBackend(t, false)
@@ -66,8 +69,8 @@ func TestG2StrictSource(t *testing.T) {
 				t.Fatalf("second re-INVITE: final response %d, want the callee's 488", m.Status)
 			}
 			for _, what := range []string{"offer", "answer", "re-INVITE's offer", "its answer", "rejected offer", "restore's offer", "restore's answer"} {
-				if req := recv(t, b.got, what); bytes.Contains(req, []byte("13:strict-source")) != v.want {
-					t.Errorf("%s with strict-source %v, want %v:\n%s", what, !v.want, v.want, req)
+				if req := recv(t, b.got, what); bytes.Contains(req, []byte("13:strict-source")) != v.want || !bytes.Contains(req, []byte(v.also)) {
+					t.Errorf("%s: want strict-source %v and %q:\n%s", what, v.want, v.also, req)
 				}
 			}
 		})
