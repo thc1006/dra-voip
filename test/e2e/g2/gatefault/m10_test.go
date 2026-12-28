@@ -77,7 +77,7 @@ func late() Late {
 }
 
 func m10(l Late) []g1.Observation {
-	return []g1.Observation{M10Held(l), Refused("m10-refused", l), Barrier("m10-barrier", l, l.A)}
+	return []g1.Observation{M10Held(l), UntilDelete("m10-kept", l, l.A), Refused("m10-refused", l, l.A), Barrier("m10-barrier", l, l.A)}
 }
 
 // Barrier needs each call it is given deleted before the seal, and both
@@ -93,6 +93,79 @@ func TestBarrierCalls(t *testing.T) {
 	}
 	if o := Refused("m05-c3-refused", l); o.Kind != "m05-c3-refused" {
 		t.Errorf("Refused's kind = %q, want m05-c3-refused", o.Kind)
+	}
+}
+
+// Only a record that RTPengine dropped the call by itself voids m10-kept.
+func TestUntilDelete(t *testing.T) {
+	rec := func(k journal.Kind, id string) journal.Record { return journal.Record{Kind: k, ID: id, CallID: "a1"} }
+	ok := func(id string) journal.Record { r := rec(journal.Reply, id); r.Result = "ok"; return r }
+	warned := func(id string) journal.Record { r := ok(id); r.Warning = true; return r }
+	seal, gone, dropped := journal.Record{Kind: journal.Seal}, rec(journal.Gone, ""), rec(journal.Dropped, "")
+	for _, tc := range []struct {
+		name string
+		j    []journal.Record
+		want runjson.JudgmentResult
+	}{
+		{"deleted", []journal.Record{ok("r8"), rec(journal.Request, "r9"), ok("r9"), seal}, "holds"},
+		{"dropped", []journal.Record{ok("r8"), dropped, seal}, "void"},
+		{"delete warned, then gone", []journal.Record{ok("r8"), rec(journal.Request, "r9"), rec(journal.Unknown, "r9"), warned("r9"), gone, seal}, "void"},
+		{"delete warned alone", []journal.Record{ok("r8"), rec(journal.Request, "r9"), warned("r9"), seal}, "holds"},
+		{"delete timed out, then gone", []journal.Record{ok("r8"), rec(journal.Request, "r9"), rec(journal.Unknown, "r9"), gone, seal}, "holds"},
+		{"offer warned, delete timed out, then gone", []journal.Record{ok("r7"), warned("r8"), rec(journal.Request, "r9"), gone, seal}, "holds"},
+		{"never taken, delete warned, then gone", []journal.Record{rec(journal.Request, "r8"), warned("r9"), gone, seal}, "holds"},
+		{"another call dropped", []journal.Record{ok("r8"), {Kind: journal.Dropped, CallID: "c9"}, seal}, "holds"},
+		{"dropped after the seal", []journal.Record{ok("r8"), seal, dropped}, "holds"},
+		{"no record", nil, "holds"},
+	} {
+		if o := UntilDelete("m10-kept", Late{Journal: tc.j}, "a1"); o.Result != tc.want {
+			t.Errorf("%s: m10-kept %s %q, want %s", tc.name, o.Result, o.Reasons, tc.want)
+		}
+	}
+	o := UntilDelete("m10-kept", Late{Journal: []journal.Record{dropped, seal}, BackendErr: errors.New("backend.pcap: cut")}, "a1")
+	if o.Result != "void" || len(o.Reasons) != 2 || !strings.Contains(string(o.Reasons[1]), "cannot confirm that RTPengine dropped a1: backend.pcap: cut") {
+		t.Errorf("dropped, backend.pcap cut: m10-kept %s %q", o.Result, o.Reasons)
+	}
+}
+
+// When RTPengine dropped A, the gate may seal its journal while it holds
+// X: X's answer then says that, or never comes. X fails the row all the
+// same at RTPengine, in the journal or with any other answer.
+func TestRefusedAfterDrop(t *testing.T) {
+	sealedFirst := func(l *Late) {
+		l.Gate[3].Payload = ng("k9", "result", "error", "error-reason", sealed)
+		l.Journal = []journal.Record{{Kind: journal.Dropped, CallID: "a1", Result: "error"}, {Kind: journal.Seal}}
+	}
+	for _, tc := range []struct {
+		name string
+		want runjson.JudgmentResult
+		mod  func(l *Late)
+	}{
+		{"journal sealed", "void", func(*Late) {}},
+		{"no answer", "void", func(l *Late) { l.Gate = slices.Delete(l.Gate, 3, 4) }},
+		{"admission closed", "holds", func(l *Late) { l.Gate[3].Payload = ng("k9", "result", "error", "error-reason", refused) }},
+		{"journal sealed, A not dropped", "fail", func(l *Late) { l.Journal = l.Journal[1:] }},
+		{"journal sealed, A not dropped, a packet lost", "fail", func(l *Late) { l.Journal, l.GateErr = l.Journal[1:], errors.New("1 dropped") }},
+		{"another answer", "fail", func(l *Late) { l.Gate[3].Payload = ng("k9", "result", "ok") }},
+		{"journal sealed, the journal cut", "void", func(l *Late) { l.Journal, l.JournalCut = nil, errors.New("cut") }},
+		{"no answer, the journal cut", "void", func(l *Late) {
+			l.Gate, l.Journal, l.JournalCut = slices.Delete(l.Gate, 3, 4), nil, errors.New("cut")
+		}},
+		{"journal sealed, A not dropped, the journal cut after its seal", "fail", func(l *Late) { l.Journal, l.JournalCut = l.Journal[1:], errors.New("cut") }},
+		{"another answer, the journal cut", "fail", func(l *Late) {
+			l.Gate[3].Payload, l.Journal, l.JournalCut = ng("k9", "result", "ok"), nil, errors.New("cut")
+		}},
+		{"X at RTPengine", "fail", func(l *Late) {
+			l.Backend[0].Messages = append(l.Backend[0].Messages, ngstream.Message{Cookie: "e-12", Value: map[string]any{"command": "offer", "call-id": "x1"}})
+		}},
+		{"X in the journal", "fail", func(l *Late) { l.Journal = append(l.Journal, journal.Record{Kind: journal.Request, CallID: "x1"}) }},
+	} {
+		l := late()
+		sealedFirst(&l)
+		tc.mod(&l)
+		if o := Refused("m10-refused", l, "a1"); o.Result != tc.want {
+			t.Errorf("%s: m10-refused %s %q, want %s", tc.name, o.Result, o.Reasons, tc.want)
+		}
 	}
 }
 
@@ -321,7 +394,7 @@ func TestM10KindRun(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := []string{"gatefault-hits holds", tc.held, tc.refused, tc.barrier, "gatefault-image void", "gatefault-leak holds"}
+			want := []string{"gatefault-hits holds", tc.held, "m10-kept holds", tc.refused, tc.barrier, "gatefault-image void", "gatefault-leak holds"}
 			if got := kinds(obs); !slices.Equal(got, want) {
 				t.Errorf("observations %q, want %q", got, want)
 			}
@@ -376,7 +449,7 @@ func TestM10KindRunOtherEpoch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := kinds(obs)[3]; got != "m10-barrier holds" {
-		t.Errorf("%s, want m10-barrier holds", got)
+	if got := kinds(obs); !slices.Contains(got, "m10-barrier holds") {
+		t.Errorf("observations %q, want m10-barrier holds", got)
 	}
 }

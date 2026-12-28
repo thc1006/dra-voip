@@ -39,6 +39,9 @@ import (
 // refused is the gate's reason for a new call once its admission closed.
 const refused = "admission closed: the relay drains"
 
+// sealed is its reason once its journal is sealed.
+const sealed = "journal sealed: the relay drained"
+
 // Late is what an M10 run left: the Call-IDs of X and of call A, which
 // keeps the barrier closed, the hold helper's events, when R's admission
 // closed and its drain ended by its log, the datagrams of R's gate, the
@@ -121,8 +124,10 @@ func M10Held(l Late) g1.Observation {
 // m10-held in M10, voids the run. A journal that is not whole voids it,
 // and so does an unknown X. When the hold of X's offer did not end after
 // the cutoff, the gate may have been right to take X, unless it sent the
-// offer after the cutoff.
-func Refused(kind string, l Late) g1.Observation {
+// offer after the cutoff. When RTPengine dropped one of calls, as a journal
+// cut before its end may not show, the gate may have sealed its journal
+// before the release: then X's answer says so, or there is none.
+func Refused(kind string, l Late, calls ...string) g1.Observation {
 	if l.X == "" {
 		return g1.NewObservation(kind, nil, []string{"no new call reached the gate before the cutoff"})
 	}
@@ -140,13 +145,15 @@ func Refused(kind string, l Late) g1.Observation {
 		return g1.NewObservation(kind, fails, append(voids, l.X+"'s offer was not held until after the cutoff"))
 	}
 	_, cookie, sent := firstOffer(l.Gate, l.X)
-	n := 0
+	n, early := 0, slices.ContainsFunc(calls, func(c string) bool { return droppedEarly(l.Journal, c) })
+	maybe := early || len(calls) > 0 && !g2.ReadToEnd(l.Journal, l.JournalCut)
 	for _, u := range l.Gate {
 		c, d, ok := datagram(u.Payload)
 		if !ok || c != cookie || d["command"] != nil {
 			continue
 		}
 		switch r := d["error-reason"]; {
+		case maybe && r == sealed:
 		case r != refused:
 			fails = append(fails, fmt.Sprintf("the gate answered %s's offer %v at %s", l.X, d, u.At.Format(time.RFC3339Nano)))
 		case u.At.After(released):
@@ -157,6 +164,9 @@ func Refused(kind string, l Late) g1.Observation {
 	case n > 0 || l.GateErr != nil:
 	case !sent:
 		voids = append(voids, "gate.pcap has no offer of "+l.X)
+	case early:
+		voids = append(voids, "the drain did not wait for "+l.X+"'s release: RTPengine had dropped a call")
+	case maybe: // JournalCut voids
 	default:
 		fails = append(fails, fmt.Sprintf("the gate did not refuse %s's offer with %q after the release", l.X, refused))
 	}
@@ -171,6 +181,43 @@ func Refused(kind string, l Late) g1.Observation {
 		fails = append(fails, "the journal has a record of "+l.X)
 	}
 	return g1.NewObservation(kind, fails, voids)
+}
+
+// UntilDelete judges kind, m10-kept in M10: R's journal does not show that
+// RTPengine dropped one of calls before its delete. Else the run is void.
+func UntilDelete(kind string, l Late, calls ...string) g1.Observation {
+	var voids []string
+	for _, call := range calls {
+		if !droppedEarly(l.Journal, call) {
+			continue
+		}
+		voids = append(voids, "R's journal shows that RTPengine dropped "+call+" before its delete")
+		if l.BackendErr != nil {
+			voids = append(voids, fmt.Sprintf("backend.pcap cannot confirm that RTPengine dropped %s: %v", call, l.BackendErr))
+		}
+	}
+	return g1.NewObservation(kind, nil, voids)
+}
+
+// droppedEarly reports whether journal j shows, before its seal, that
+// RTPengine dropped call on its own: by a dropped record, or, for a call it
+// had taken, by a delete answered with a warning and then a gone record.
+func droppedEarly(j []journal.Record, call string) bool {
+	var taken, warned bool
+	for _, r := range j {
+		switch {
+		case r.Kind == journal.Seal:
+			return false
+		case r.CallID != call:
+		case r.Kind == journal.Dropped, r.Kind == journal.Gone && warned:
+			return true
+		default:
+			ok := r.Kind == journal.Reply && r.Result == "ok"
+			warned = ok && r.Warning && taken
+			taken = taken || ok && !r.Warning
+		}
+	}
+	return false
 }
 
 // Barrier judges kind, m10-barrier in M10: the journal is sealed only
@@ -274,5 +321,6 @@ func M10(dir string) ([]g1.Observation, error) {
 	if err != nil {
 		return nil, err
 	}
-	return append([]g1.Observation{Hits(dir, fault.GateRequestRead+" pause"), M10Held(l), Refused("m10-refused", l), Barrier("m10-barrier", l, l.A)}, obs...), nil
+	return append([]g1.Observation{Hits(dir, fault.GateRequestRead+" pause"), M10Held(l),
+		UntilDelete("m10-kept", l, l.A), Refused("m10-refused", l, l.A), Barrier("m10-barrier", l, l.A)}, obs...), nil
 }

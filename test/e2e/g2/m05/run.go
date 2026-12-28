@@ -105,15 +105,15 @@ func Judge(dir string) ([]g1.Observation, error) {
 	if ordered == nil {
 		ordered = g2.Ordered(re, seal, relayLog, record, watch)
 	}
-	td, lost := closed.At, l.GateErr != nil
+	td, lost, c2 := closed.At, l.GateErr != nil, cs["c2"].ids
 	missed2, late2 := timeC2(cs["c2"], td, lost)
 	missed3, late3 := timeC3(cs["c3"], hold, td, lost)
 	missed5, late5 := timeC5(cs["c5"], td, lost)
 	obs := []g1.Observation{
 		gatefault.Precondition(hits, fault.GateRequestRead+" pause"), captures(l), schedule(steps(trigger)),
 		stall(kamailioLog, gates["R"]), placement(records, cut, cs, lost), refusedN1(n1, records, cut, l.Backend), dialog(cs["c1"], td, l),
-		timed(answered(cs["c2"], td, l), missed2, late2), timed(gatefault.Refused("m05-c3-refused", l), missed3, late3),
-		gatefault.Barrier("m05-barrier", l, slices.Concat(cs["c1"].ids, cs["c2"].ids)...),
+		timed(answered(cs["c2"], td, l), missed2, late2), gatefault.UntilDelete("m05-kept", l, c2...),
+		timed(gatefault.Refused("m05-c3-refused", l), missed3, late3), gatefault.Barrier("m05-barrier", l, slices.Concat(cs["c1"].ids, c2)...),
 		timed(dropped(cs["c5"], relayLog, epoch), missed5, late5),
 		drain(cut, g2.Drained(re, record, bqs.Items), ordered),
 	}
