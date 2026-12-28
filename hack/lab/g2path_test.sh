@@ -477,6 +477,7 @@ DEMO_SEED=21 G0RUN_VARIANT='-case N01 -variant preserve -purpose formal' g2path 
 ((rc == 0)) || fail "N01: exit $rc, $(tail -5 "$T/out")"
 [[ $(cat "$T/helm.args") == *" --set kamailio.natAlias=true" ]] || fail "N01: helm $(cat "$T/helm.args")"
 [[ $(cat "$T/judge.args") == "judge $T/n01" ]] || fail "N01: path $(cat "$T/judge.args")"
+[[ $(cat "$T/n01/ua.list") == "1 10.77.0.21 32 5060" ]] || fail "N01: UA list $(cat "$T/n01/ua.list")"
 # Only M15-P2 runs Kamailio with WITH_UPDATE_REFRESH.
 grep -q updateRefresh "$T/helm.args" && fail "a run that is not M15-P2 set kamailio.updateRefresh"
 : >"$T/helm.args"
@@ -492,6 +493,7 @@ for w in "rewrite judge" "return-dropped judge -blocked"; do
   ((rc == 0)) || fail "N02 $v: exit $rc, $(tail -5 "$T/out")"
   [[ $(cat "$T/helm.args") == *" --set kamailio.natAlias=true" ]] || fail "N02 $v: helm $(cat "$T/helm.args")"
   [[ $(cat "$T/judge.args") == "$want $T/n02-$v" ]] || fail "N02 $v: path $(cat "$T/judge.args")"
+  [[ $(cat "$T/n02-$v/ua.list") == "1 10.77.0.21 32 5060"$'\n'"1 10.77.0.21 32 0" ]] || fail "N02 $v: UA list $(cat "$T/n02-$v/ua.list")"
 done
 rm "$T/stage/bin/g0run"
 # Every case's run has the settings of both reads.

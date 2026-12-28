@@ -39,7 +39,8 @@
 # a G0b smoke run, in place of path lab-call, or with G0RUN_VARIANT lab
 # variant with its words and -seed with the blocks' seed, as that item's
 # run; for X01 Kamailio forks the call to ua-b also to ua-d, for N01 and
-# N02 ua-a is behind a NAT on ua-1 and Kamailio adds its alias, and for
+# N02 ua-a is behind a NAT on ua-1 and Kamailio adds its alias, for N02 it
+# takes ua-a's calls from any port, and for
 # M15-P2 Kamailio relays UPDATEs without SDP. OUT gets what
 # path judge reads, with each setting of g2.cfg read back before and after
 # the call in record/g2/cfg-reads.json, the other relay's journal as ng-RELAY.journal,
@@ -176,6 +177,8 @@ drained
 
 g2_images
 g2_manifests
+# The port that N02's NAT gives ua-a's SIP is not known here: 0 is any.
+[[ " ${G0RUN_VARIANT:-} " != *" -case N02 "* ]] || echo "1 10.77.0.21 32 0" >>"$out/ua.list"
 purpose=check
 [[ ! " ${G0RUN_VARIANT:-} " =~ " -purpose "([a-z]+)" " ]] || purpose=${BASH_REMATCH[1]}
 jq -n --arg seed "$seed" --arg commit "$(cat "$stage/commit")" --arg purpose "$purpose" \
