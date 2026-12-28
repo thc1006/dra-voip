@@ -503,6 +503,10 @@ func everyLeg(c judge.Direction, l judge.Legs, pts []seen, p judge.Point) []judg
 // noPick is why a judgment that needs the relay Kamailio chose is void.
 var noPick = judge.ObservationInput.Reason("the relay that Kamailio chose is not known")
 
+// notObserved is why an injection that its observer did not see is invalid,
+// whatever the relay.
+var notObserved = judge.ObservationInput.Reason("the injection was not observed")
+
 // byPick returns js of caller's call, which read the tap or the bounds of
 // the relay of its set: void when Kamailio may have chosen another. The
 // sender's evidence and the capture completeness do not depend on the relay.
@@ -531,7 +535,7 @@ func (in Input) eventsByPick(ins []runjson.Injection, caller string, js []judge.
 	js = in.byPick(caller, js)
 	for i, j := range js {
 		if slices.ContainsFunc(ins, func(x runjson.Injection) bool { return !x.Observed && slices.Contains(j.Evidence, string(x.ID)) }) {
-			js[i].Result, js[i].Reasons = judge.InjectionInvalid, []string{noPick}
+			js[i].Result, js[i].Reasons = judge.InjectionInvalid, []string{notObserved, noPick}
 		}
 	}
 	return js
