@@ -45,13 +45,15 @@ const stateDB = "record/g2/state-worker-a.db"
 // handover.json names, ended PlannedEnd in worker-a's stateDB, and A's
 // block was never Quarantined, in worker-a's record or as a
 // BlockQuarantine. In stale-sender the block goes from Cleaning to
-// Quarantined for CleaningEvidenceConflict instead. A record that is
-// missing, lost an event or does not go on past the start of row 20, or
-// of the last step without one, a steps.txt that cannot be read, a
-// state.db that does not match its .sha256 or lacks the epoch of A's
-// claim, a BlockQuarantine watch that did not run to the end, or a
-// stale-sender run without that BlockQuarantine voids it; a fail that
-// the others show stands.
+// Quarantined for CleaningEvidenceConflict instead, and a whole watch
+// without that BlockQuarantine fails if a forged packet reached the
+// block in A's quiet window and the driver watched for staleWatch from
+// its start. No such packet or a shorter watch voids it, as does a
+// record that is missing, lost an event or does not go on past the
+// start of row 20, or of the last step without one, a steps.txt that
+// cannot be read, a state.db that does not match its .sha256 or lacks
+// the epoch of A's claim, or a BlockQuarantine watch that did not run
+// to the end; a fail that the others show stands.
 func PlannedEnd(dir, variant string) (g1.Observation, error) {
 	var h struct{ Block, Old, OldEpoch string }
 	if err := g2.ReadJSON(dir, "handover.json", &h); err != nil {
@@ -61,9 +63,9 @@ func PlannedEnd(dir, variant string) (g1.Observation, error) {
 		return g1.Observation{}, fmt.Errorf("handover.json names no block, or no claim or epoch of A")
 	}
 	var fails, voids []string
-	record, err := workerRecord(dir)
-	if err != nil {
-		voids = append(voids, g0a.MaskText(dir, err.Error()))
+	record, errR := workerRecord(dir)
+	if errR != nil {
+		voids = append(voids, g0a.MaskText(dir, errR.Error()))
 	}
 	ep, err := stateEpoch(filepath.Join(dir, stateDB), h.OldEpoch)
 	switch {
@@ -84,17 +86,21 @@ func PlannedEnd(dir, variant string) (g1.Observation, error) {
 			fails = append(fails, fmt.Sprintf("%s went from %q to Quarantined in event %d of process %s", h.Block, d.From, e.Seq, e.Process))
 		}
 	}
-	if _, lost := g1.Whole(record); lost != "" {
+	_, lost := g1.Whole(record)
+	if lost != "" {
 		voids = append(voids, fmt.Sprintf("the record of %s may lack an event: %s", h.Block, lost))
 	}
 	steps, at, err := stepTimes(dir)
 	if err != nil {
 		voids = append(voids, g0a.MaskText(dir, err.Error()))
 	}
-	if i := slices.Index(steps, "row 20"); i >= 0 {
-		at = at[:i+1]
+	row20 := slices.Index(steps, "row 20")
+	if row20 >= 0 {
+		at = at[:row20+1]
 	}
-	if n := len(at); n > 0 && (len(record) == 0 || !time.Unix(0, record[len(record)-1].Realtime).After(at[n-1])) {
+	n := len(at)
+	short := n > 0 && endedBefore(record, at[n-1])
+	if short {
 		voids = append(voids, fmt.Sprintf("the record of %s may lack an event: it has no event later than the step %q", h.Block, steps[n-1]))
 	}
 	bqs, err := g1.Watched[v1alpha1.BlockQuarantine](filepath.Join(dir, "watch-blockquarantines.json"))
@@ -102,7 +108,8 @@ func PlannedEnd(dir, variant string) (g1.Observation, error) {
 		_, err = os.Stat(filepath.Join(dir, "watch-blockquarantines.whole"))
 	}
 	// A watch cut short voids, but a quarantine it shows still fails.
-	if err != nil {
+	unwatched := err != nil
+	if unwatched {
 		voids = append(voids, fmt.Sprintf("the BlockQuarantine watch is not whole: %v", g0a.MaskText(dir, err.Error())))
 	}
 	seen := map[string]bool{}
@@ -116,7 +123,19 @@ func PlannedEnd(dir, variant string) (g1.Observation, error) {
 		}
 	}
 	if stale && len(seen) == 0 {
-		voids = append(voids, fmt.Sprintf("no BlockQuarantine of %s", h.Block))
+		from, to := quietWindow(record, h.Block, h.OldEpoch)
+		n, err := forged(dir, h.Block, from, to)
+		if err != nil {
+			voids = append(voids, fmt.Sprintf("the forged packets are not all judged: %v", g0a.MaskText(dir, err.Error())))
+		}
+		switch {
+		case n == 0 || from.IsZero():
+			voids = append(voids, fmt.Sprintf("no BlockQuarantine of %s, and no forged packet is shown to have reached it in A's quiet window", h.Block))
+		case row20 < 0 || at[row20].Sub(from) < staleWatch:
+			voids = append(voids, fmt.Sprintf("no BlockQuarantine of %s, but the driver is not shown to have watched for %s from the start of A's quiet window", h.Block, staleWatch))
+		case errR == nil && lost == "" && !short && !unwatched: // each is void above
+			fails = append(fails, fmt.Sprintf("no BlockQuarantine of %s, which %d forged packets reached in A's quiet window", h.Block, n))
+		}
 	}
 	return g1.NewObservation("x04-a-planned-end", fails, voids), nil
 }

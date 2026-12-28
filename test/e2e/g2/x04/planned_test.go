@@ -32,6 +32,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/ids"
 	"github.com/thc1006/dra-voip/internal/state"
 	"github.com/thc1006/dra-voip/test/e2e/g3/labfake"
+	"github.com/thc1006/dra-voip/test/media/capture"
 )
 
 // claimA and epochA are A's claim and epoch in writeRun's handover.json.
@@ -250,5 +251,59 @@ func TestPlannedEnd(t *testing.T) {
 	}
 	if o, err := PlannedEnd(dir, "main"); err == nil {
 		t.Errorf("PlannedEnd() with no epoch of A in handover.json = %+v, nil; want an error", o)
+	}
+}
+
+// Without a BlockQuarantine in stale-sender, x04-a-planned-end fails only
+// if the run shows that a forged packet reached the block.
+func TestPlannedEndForged(t *testing.T) {
+	end := event(3, 510, "heartbeat", `{}`) // row 20 begins at 500
+	window := []events.Event{cleaningAt(1, 100), windowAt(2, 110, epochA), end}
+	packet := []capture.UDP{forgedAt(112, "10.77.0.22:4000", "10.77.0.11:20000", 7)}
+	for _, tc := range []struct {
+		name   string
+		record []events.Event
+		udps   []capture.UDP
+		lack   string  // a file that is removed
+		row20  float64 // when it began, or 0 for 500
+		forge  string  // forge.txt after its first line
+		want   string
+	}{
+		{"a forged packet", window, packet, "", 0, "", "fail no BlockQuarantine of b-1, which 1 forged packets reached"},
+		{"no forged packet", window, nil, "", 0, "", "void no BlockQuarantine of b-1"},
+		{"no quiet window", []events.Event{window[0], event(2, 510, "heartbeat", `{}`)}, packet, "", 0, "", "void no BlockQuarantine of b-1"},
+		{"no quiet window before the block left Cleaning", []events.Event{window[0], event(2, 130, "block-state", `{"block": "b-1", "to": "Cooling"}`), end}, packet, "", 0, "", "void no BlockQuarantine of b-1"},
+		{"another epoch's quiet window", []events.Event{window[0], windowAt(2, 110, "e-b"), end}, packet, "", 0, "", "void no BlockQuarantine of b-1"},
+		{"a packet after the block left Cleaning", append(slices.Clone(window[:2]), event(3, 111, "block-state", `{"block": "b-1", "to": "Available"}`), event(4, 510, "heartbeat", `{}`)), packet, "", 0, "", "void no BlockQuarantine of b-1"},
+		{"an event lost", append(slices.Clone(window[:2]), event(4, 510, "heartbeat", `{}`)), packet, "", 0, "", "void the record of b-1 may lack an event: process p1 lost"},
+		{"no forge.txt", window, packet, "forge.txt", 0, "", "void the forged packets are not all judged"},
+		{"forge.txt cut in its last line", window, packet, "", 0, "sent 8 12", "fail no BlockQuarantine of b-1, which 1 forged packets reached"},
+		{"a record that ends 1 s after the packet", append(slices.Clone(window[:2]), event(3, 113, "heartbeat", `{}`)), packet, "", 0, "", "void the record of b-1 may lack an event: it has no event later"},
+		{"row 20 right after the packet", window, packet, "", 113, "", "void no BlockQuarantine of b-1, but the driver"},
+		{"row 20 150 s after the window", window, packet, "", 260, "", "fail no BlockQuarantine of b-1"},
+		{"no steps.txt", window, packet, "steps.txt", 0, "", "void open"},
+		{"a log that cannot be read", window, packet, "", 0, "", "void node-worker-a-node-2.log has no event"},
+		{"a watch cut short", window, packet, "watch-blockquarantines.whole", 0, "", "void the BlockQuarantine watch is not whole"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := isolationRun(t, tc.record, tc.udps)
+			writeState(t, dir, epochA, "PlannedEnd")
+			labfake.WriteFiles(t, map[string]string{filepath.Join(dir, "forge.txt"): "sent 7 1120 2\n" + tc.forge,
+				filepath.Join(dir, "watch-blockquarantines.json"): "", filepath.Join(dir, "watch-blockquarantines.whole"): ""})
+			if tc.name == "a log that cannot be read" {
+				labfake.WriteFiles(t, map[string]string{filepath.Join(dir, "node-worker-a-node-2.log"): events.Prefix + "{\n"})
+			}
+			if tc.row20 != 0 {
+				labfake.WriteFiles(t, map[string]string{filepath.Join(dir, "steps.txt"): at(tc.row20).Format(time.RFC3339Nano) + " row 20\n"})
+			}
+			if tc.lack != "" {
+				if err := os.Remove(filepath.Join(dir, tc.lack)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if o, err := PlannedEnd(dir, "stale-sender"); err != nil || !first(o, "x04-a-planned-end", tc.want) {
+				t.Errorf("PlannedEnd() = %+v, %v; want %q", o, err, tc.want)
+			}
+		})
 	}
 }
