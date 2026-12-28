@@ -32,7 +32,9 @@
 # digests of both builds, the calls, marks.tsv, and cluster_state's files
 # before the first step and after each. The chart runs with both metrics
 # ports set, and OUT_DIR/metrics-WHEN keeps a scrape of each dra-voip-node
-# and voip-controller at the same times.
+# and voip-controller at the same times. A run that ends at a relay has
+# stopped.txt, nodes-before.json, nodes-stopped.json and, from relay-2 on,
+# the record of the freeze.
 
 set -o errexit -o nounset -o pipefail
 
@@ -110,9 +112,91 @@ scrape() {
   done <<<"$pods"
 }
 
+# fresh empties marks.tsv and clears the files of a stopped run, of the
+# freeze and of the state before the first step that an earlier run left
+# in OUT_DIR.
+fresh() {
+  : >"$out/marks.tsv"
+  rm -f "$out"/{stopped,kubelet-frozen,kubelet-unprepared}.txt "$out/pod-relay-2.json" "$out"/{*-before,nodes-stopped}.json{,.tmp}
+}
+
+# setup RELAY WHAT COMMAND... runs COMMAND, a step of making RELAY. When it
+# fails, setup writes stopped.txt, which has RELAY and WHAT, what the Relay
+# lacks then, the nodes and the cluster's state, and ends the run. A read
+# that fails leaves out only what it would have written, and steps.txt
+# names the file. An exit code of 125 or more, as of a podman exec that
+# could not run its command, ends the run without stopped.txt. So does a
+# second worker that runs no command while its kubelet is frozen, which the
+# nodes do not show at once.
+setup() {
+  local rc=0 f
+  ("${@:3}") || rc=$?
+  if ((rc == 0)); then return; fi
+  if ((rc < 125)) && [[ -n $frozen ]]; then "$runtime" exec "$worker2" true || rc=125; fi
+  if ((rc >= 125)); then exit "$rc"; fi
+  keep "$out/stopped.txt" echo "$1: $2"
+  keep "$out/nodes-stopped.json" "${kubectl[@]}" get nodes -o json || true
+  [[ -e $out/nodes-before.json ]] || cp "$out/nodes-stopped.json" "$out/nodes-before.json" || true
+  # In a list with ||, errexit does not end cluster_state at a failed read.
+  cluster_state before || true
+  for f in "$out"/{*-before,nodes-stopped}.json.tmp; do
+    [[ -e $f ]] || continue
+    f=${f##*/}
+    echo "demo: could not read ${f%.tmp}" | tee -a "$out/steps.txt"
+  done
+  exit 1
+}
+
+# ready NS POD: POD is Ready.
+ready() {
+  "${kubectl[@]}" get -n "$1" pod "$2" -o json | jq -e 'any(.status.conditions[]?; .type == "Ready" and .status == "True")'
+}
+
+# unprepare NS CLAIM_FILE sends the Unprepare of the claim in CLAIM_FILE on
+# the second worker and prints the reply. It returns 1 when that is refused
+# or takes 60 s, and 125 when the command did not run. docker exec returns 1
+# for its own errors, so on the node a refusal, 1, becomes 3.
+unprepare() {
+  local rc=0
+  # shellcheck disable=SC2016 # expanded on the node
+  "$runtime" exec "$worker2" sh -c 'timeout 60 dravoip-prepare "$@"; rc=$?; [ $rc != 1 ] || rc=3; exit $rc' unprepare \
+    -unprepare -namespace "$1" -name "$(jq -r .metadata.name "$2")" -uid "$(jq -r .metadata.uid "$2")" || rc=$?
+  case $rc in 0) ;; 3 | 124) return 1 ;; *) return 125 ;; esac
+}
+
+# freeze stops kubelet on the second worker, and thaw lets it go on. A node
+# with a frozen kubelet is not Ready after 50 s, so nodes-before.json has the
+# nodes from before.
+frozen=
+freeze() {
+  keep "$out/nodes-before.json" "${kubectl[@]}" get nodes -o json
+  frozen=1
+  "$runtime" exec "$worker2" systemctl kill --signal STOP kubelet
+  kubelet_stat frozen
+}
+
+thaw() {
+  resume
+  rm "$out/nodes-before.json"
+}
+
+resume() {
+  "$runtime" exec "$worker2" systemctl kill --signal CONT kubelet
+  frozen=
+}
+
+# kubelet_stat WHEN keeps the second worker's /proc/PID/stat of kubelet,
+# which has its state, T when stopped, and start. A failed read leaves no
+# such file, and the run goes on.
+kubelet_stat() {
+  # shellcheck disable=SC2016 # expanded on the node
+  keep "$out/kubelet-$1.txt" "$runtime" exec "$worker2" timeout 60 sh -c 'cat "/proc/$(systemctl show -P MainPID kubelet)/stat"' || true
+}
+
 # last_look writes the logs of dra-voip-node, before demo.sh deletes the
-# cluster.
+# cluster. A frozen kubelet would not serve its node's.
 last_look() {
+  if [[ -n $frozen ]]; then resume; fi
   node_logs
   "${kubectl[@]}" get pods -A -o json >"$out/pods-last.json"
 }
@@ -133,7 +217,7 @@ check_steps() {
 base=$(git -C "$root" rev-parse --verify "${UPGRADE_BASE:?the commit to install first}^{commit}")
 tree=$root/_output/upgrade-base/$base
 echo "$base" >"$out/base"
-: >"$out/marks.tsv"
+fresh
 cluster_up 1
 step "the base's images"
 [[ -d $tree ]] || git -C "$root" worktree add --detach "$tree" "$base"
@@ -154,8 +238,8 @@ chart=$tree/deployments/helm/dra-voip install_chart --set relay.demoMedia=true -
 step "the blocks"
 blocks
 step "the relays"
-add_relay "$ns" relay-1 "$worker"
-"${kubectl[@]}" wait -n "$ns" --for=condition=Ready pod/relay-1 --timeout=300s || fail "relay-1 is not Ready"
+setup "$ns/relay-1" "no Pod relay-1" add_relay "$ns" relay-1 "$worker"
+setup "$ns/relay-1" "relay-1 is not Ready" wait_for 300 "Ready relay-1" ready "$ns" relay-1
 step "relay-2, aborted once"
 # With kubelet on the second worker frozen, relay-2's claim is allocated
 # and its UID unprepared before kubelet's first Prepare, so each Prepare
@@ -163,19 +247,22 @@ step "relay-2, aborted once"
 # relay.startDeadlineSeconds, 120 s, and makes relay-2.2.
 (cd "$root" && CGO_ENABLED=0 go build -o "$out/bin/prepare" ./hack/demo/prepare)
 "$runtime" cp "$out/bin/prepare" "$worker2:/usr/local/bin/dravoip-prepare"
-"$runtime" exec "$worker2" systemctl kill --signal STOP kubelet
-add_relay "$ns2" relay-2 "$worker2"
-wait_for 30 "relay-2 bound with its claim allocated" bound "$ns2" relay-2
+freeze
+setup "$ns2/relay-2" "no Pod relay-2" add_relay "$ns2" relay-2 "$worker2"
+setup "$ns2/relay-2" "relay-2 is not bound with its claim allocated" wait_for 30 "relay-2 bound with its claim allocated" bound "$ns2" relay-2
 keep "$out/claim-relay-2.json" claim "$ns2" relay-2
-keep "$out/unprepare-relay-2.json" "$runtime" exec "$worker2" timeout 60 dravoip-prepare -unprepare -namespace "$ns2" -name "$(jq -r .metadata.name "$out/claim-relay-2.json")" \
-  -uid "$(jq -r .metadata.uid "$out/claim-relay-2.json")"
-"$runtime" exec "$worker2" systemctl kill --signal CONT kubelet
-wait_for 300 "Pod relay-2.2 from voip-controller" "${kubectl[@]}" get -n "$ns2" pod relay-2.2
-"${kubectl[@]}" wait -n "$ns2" --for=condition=Ready pod/relay-2.2 --timeout=300s || fail "relay-2.2 is not Ready"
+setup "$ns2/relay-2" "relay-2's claim was not unprepared" \
+  keep "$out/unprepare-relay-2.json" unprepare "$ns2" "$out/claim-relay-2.json"
+keep "$out/pod-relay-2.json" "${kubectl[@]}" get pod -n "$ns2" relay-2 -o json || true
+kubelet_stat unprepared
+thaw
+setup "$ns2/relay-2" "no Pod relay-2.2" wait_for 300 "Pod relay-2.2 from voip-controller" "${kubectl[@]}" get -n "$ns2" pod relay-2.2
+setup "$ns2/relay-2" "relay-2.2 is not Ready" wait_for 300 "Ready relay-2.2" ready "$ns2" relay-2.2
 step "relay-3, Pending"
-add_relay "$ns" relay-3 ""
-wait_for 60 "PodScheduled condition of relay-3 that no node can allocate its claim" unschedulable "$ns" relay-3
-wait_for 60 "every block Starting in the slices" starting
+setup "$ns/relay-3" "no Pod relay-3" add_relay "$ns" relay-3 ""
+setup "$ns/relay-3" "relay-3 is not Pending for want of a block" \
+  wait_for 60 "PodScheduled condition of relay-3 that no node can allocate its claim" unschedulable "$ns" relay-3
+setup "$ns/relay-3" "not every block is Starting in the slices" wait_for 60 "every block Starting in the slices" starting
 cluster_state before
 scrape before
 
