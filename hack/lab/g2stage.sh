@@ -18,7 +18,7 @@
 # runner's g3.sh take, from HEAD of the clone it is run in, which must
 # have no changes and keep its HEAD until the stage is made.
 #
-#   g2stage.sh [-check] [-rollback] [-baseline] [-delayed] [-base COMMIT] STAGE
+#   g2stage.sh [-check] [-rollback] [-baseline] [-delayed] [-kubevoip] [-base COMMIT] STAGE
 #
 # STAGE, which must not exist, gets images/*.oci.tar of dra-voip-node,
 # its dravoip_faults build, voip-controller, voip-relay, its
@@ -42,7 +42,10 @@
 # images-baseline/ with each one's buildinfo, and their names in
 # images.env. -delayed does as -rollback with RTPengine mr26.0.1.33
 # compiled with delayed endpoint learning as its default, for
-# learning-delayed, into images-delayed/. -base also builds the
+# learning-delayed, into images-delayed/. -kubevoip also puts what g3.sh's
+# option kubevoip installs for B02 and B03 into images-kubevoip/ and
+# kubevoip/: the images, chart and manifest of
+# deployments/baselines/pins.sh. -base also builds the
 # dra-voip-node, voip-controller, voip-relay and voip-kamailio-executor of
 # COMMIT, an older build that a run installs first and upgrades from, in a
 # clone of its own in _output/upgrade-base/COMMIT, for g3.sh's options base
@@ -54,14 +57,15 @@
 # too for make.
 set -o errexit -o nounset -o pipefail
 
-check="" rollback="" baseline="" delayed="" base=""
+check="" rollback="" baseline="" delayed="" kubevoip="" base=""
 [[ ${1:-} == -check ]] && check=1 && shift
 [[ ${1:-} == -rollback ]] && rollback=1 && shift
 [[ ${1:-} == -baseline ]] && baseline=1 && shift
 [[ ${1:-} == -delayed ]] && delayed=1 && shift
+[[ ${1:-} == -kubevoip ]] && kubevoip=1 && shift
 [[ ${1:-} == -base && -n ${2:-} ]] && base=$2 && shift 2
 (($# == 1)) || {
-  echo "usage: g2stage.sh [-check] [-rollback] [-baseline] [-delayed] [-base COMMIT] STAGE" >&2
+  echo "usage: g2stage.sh [-check] [-rollback] [-baseline] [-delayed] [-kubevoip] [-base COMMIT] STAGE" >&2
   exit 2
 }
 S=$(realpath -m "$1")
@@ -155,6 +159,22 @@ EOF
   echo "RTPENGINE_DELAYED=$d" >>"$S/images.env"
   mkdir "$S/images-delayed"
   podman save --format oci-archive -o "$S/images-delayed/rtpengine-delayed.oci.tar" "$d"
+fi
+if [[ -n $kubevoip ]]; then
+  # shellcheck source=deployments/baselines/pins.sh
+  . deployments/baselines/pins.sh
+  mkdir "$S/images-kubevoip" "$S/kubevoip"
+  for i in "${kv_images[@]}" "${metallb_images[@]}"; do
+    # ghcr.io/A/B:TAG@DIGEST is localhost/dra-voip/A-B:TAG on the lab.
+    n=${i%@*} n=${n#*/} n=${n//\//-}
+    podman image exists "$i" || podman pull -q "$i" >/dev/null
+    podman tag "$i" "localhost/dra-voip/$n"
+    podman save --format oci-archive -o "$S/images-kubevoip/${n%:*}.oci.tar" "localhost/dra-voip/$n"
+    podman untag "localhost/dra-voip/$n" "localhost/dra-voip/$n"
+  done
+  "$(hack/fetch-helm.sh)/v4.3.3/helm" pull "$kv_chart" --version "$kv_version" --destination "$S/kubevoip"
+  curl -fsSL --proto '=https' --retry 3 -o "$S/kubevoip/metallb-native.yaml" "$metallb_url"
+  printf '%s  %s\n' "$kv_sha256" "$S/kubevoip/kubevoip-$kv_version.tgz" "$metallb_sha256" "$S/kubevoip/metallb-native.yaml" | sha256sum --quiet -c
 fi
 if [[ -n $base ]]; then
   B=$PWD/_output/upgrade-base/$base

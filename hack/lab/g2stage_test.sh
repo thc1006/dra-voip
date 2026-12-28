@@ -15,7 +15,7 @@
 # limitations under the License.
 
 # g2stage_test.sh checks g2stage.sh in a clone of a few files, with fakes
-# of podman, make, go and hack/build-images.sh: its refusals, and a whole
+# of podman, make, go, curl, hack/fetch-helm.sh and hack/build-images.sh: its refusals, and a whole
 # stage.
 
 set -o errexit -o nounset -o pipefail
@@ -47,7 +47,18 @@ cat >"$C/hack/build-images.sh" <<'SH'
 mkdir -p _output/images
 for n in "$@"; do printf '{"image": "localhost/dra-voip/%s:abc"}\n' "$n" >"_output/images/$n.json"; done
 SH
-chmod +x "$C/hack/build-images.sh"
+mkdir -p "$C/deployments/baselines"
+sum() { sha256sum <<<"$1" | cut -d' ' -f1; }
+sed -e "s/^kv_sha256=.*/kv_sha256=$(sum chart)/" -e "s/^metallb_sha256=.*/metallb_sha256=$(sum manifest)/" \
+  "$root/deployments/baselines/pins.sh" >"$C/deployments/baselines/pins.sh"
+cat >"$C/hack/fetch-helm.sh" <<'SH'
+#!/bin/bash
+mkdir -p _output/helm/v4.3.3
+printf '%s\n' '#!/bin/bash' 'echo "${CHART:-chart}" >"${!#}/kubevoip-0.6.8.tgz"' >_output/helm/v4.3.3/helm
+chmod +x _output/helm/v4.3.3/helm
+echo _output/helm
+SH
+chmod +x "$C/hack/build-images.sh" "$C/hack/fetch-helm.sh"
 # podman save writes the image's name, build keeps the Containerfile, and
 # run prints RTPengine's version; the others log their arguments.
 cat >"$T/bin/podman" <<'SH'
@@ -58,6 +69,11 @@ echo "podman $*" >>"$PODMAN_LOG"
 [[ $1 == build && -f ${!#}/Containerfile ]] && cat "${!#}/Containerfile" >>"${PODMAN_LOG%/*}/containerfiles"
 [[ $1 != run ]] || echo "${VERSION:-Version: mr26.0.1.33 git-157a endpoint-learning=delayed}"
 exit 0
+SH
+cat >"$T/bin/curl" <<'SH'
+#!/bin/bash
+while [[ $1 != -o ]]; do shift; done
+echo manifest >"$2"
 SH
 cat >"$T/bin/make" <<'SH'
 #!/bin/bash
@@ -204,6 +220,7 @@ for v in NODE=dra-voip-node CONTROLLER=voip-controller RELAY=voip-relay; do
   grep -q "^go CGO_ENABLED=0 build -tags dravoip_baseline -trimpath -o .*/$n ./cmd/$n\$" "$T/go.log" || fail "-baseline: $n not built: $(cat "$T/go.log")"
   grep -qx "FROM localhost/dra-voip/$n:abc" "$T/containerfiles" || fail "-baseline: $n is not on its release image: $(cat "$T/containerfiles")"
 done
+if [[ -e $S/images-kubevoip || -e $S/kubevoip ]]; then fail "KubeVoIP in a stage without -kubevoip"; fi
 if ls "$S"/images/*baseline* >/dev/null 2>&1; then fail "-baseline: images/ holds a baseline build: $(ls "$S/images")"; fi
 
 # With -delayed it holds an RTPengine from the image's Containerfile that
@@ -226,6 +243,19 @@ grep -q '^podman run .* localhost/dra-voip/rtpengine-delayed:mr26.0.1.33 rtpengi
   fail "-delayed: the version is not that of the image: $(grep '^podman run' "$T/podman.log")"
 VERSION='Version: mr26.0.1.33 git-157a' stage -check -delayed "$T/heuristic"
 if ! { ((rc != 0)) && grep -q 'not with delayed learning' "$T/out"; }; then fail "-delayed, an image without it: exit $rc, $(cat "$T/out")"; fi
+
+# And KubeVoIP's and MetalLB's images, under names that the lab keeps, with
+# the chart and the manifest that pins.sh pins.
+S=$T/kubevoip
+stage -check -kubevoip "$S"
+((rc == 0)) || fail "-kubevoip: exit $rc, $(cat "$T/out")"
+for n in kubevoip-kubevoip:v0.6.8 kubevoip-kubevoip-kamailio:v0.5.0 kubevoip-kubevoip-rtpengine:v0.5.0 metallb-controller:v0.16.2 metallb-speaker:v0.16.2; do
+  [[ $(cat "$S/images-kubevoip/${n%:*}.oci.tar" 2>/dev/null) == "localhost/dra-voip/$n" ]] || fail "-kubevoip: no archive of $n"
+done
+grep -q 'podman tag ghcr.io/kubevoip/kubevoip-rtpengine:v0.5.0@sha256:.* localhost/dra-voip/kubevoip-kubevoip-rtpengine:v0.5.0$' "$T/podman.log" || fail "-kubevoip: not the pinned RTPengine: $(cat "$T/podman.log")"
+[[ $(cat "$S/kubevoip/kubevoip-0.6.8.tgz" "$S/kubevoip/metallb-native.yaml") == $'chart\nmanifest' ]] || fail "-kubevoip: $(ls "$S/kubevoip")"
+CHART=other stage -check -kubevoip "$T/other"
+if ((rc == 0)) || [[ -e $T/other/SHA256SUMS ]]; then fail "-kubevoip: a stage with another chart: exit $rc"; fi
 
 # With -base it also holds the build of another commit, from a clone at
 # that commit, under names that images/ does not have.
