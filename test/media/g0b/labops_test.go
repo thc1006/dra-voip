@@ -46,6 +46,7 @@ func TestLabOpsWorkload(t *testing.T) {
 		t.Fatal(err)
 	}
 	sum := sha256.Sum256(m)
+	var cfgErr error
 	f := newLabFake(t)
 	f.answer = func(where string, argv []string) (string, error, bool) {
 		switch cmd := strings.Join(argv, " "); {
@@ -65,6 +66,8 @@ func TestLabOpsWorkload(t *testing.T) {
 			return `{"info": {"pid": 4242}}`, nil, true
 		case cmd == "sh -c cat /proc/4242/task/*/stat":
 			return statLine(4242, "rtpengine", 0, 0) + statLine(4243, "poller", 20, 1), nil, true
+		case strings.HasSuffix(cmd, "exec -n kube-system kamailio-cp -c kamailio -- cat /cfg/g0.cfg /cfg/g0-sets.cfg /cfg/g0-variant.cfg"):
+			return "g0 and sets\n", cfgErr, true
 		}
 		return "", nil, false
 	}
@@ -76,10 +79,17 @@ func TestLabOpsWorkload(t *testing.T) {
 	if b, err := os.ReadFile(filepath.Join(rc.Dir, schedulingFile)); err != nil || strings.Count(string(b), `"SCHED_FIFO 20": 1`) != 2 {
 		t.Errorf("scheduling record %s, %v; want both relays SCHED_FIFO", b, err)
 	}
+	if b, err := os.ReadFile(filepath.Join(rc.Dir, "kamailio/read-start.cfg")); err != nil || string(b) != "g0 and sets\n" {
+		t.Errorf("config at the start: %q, %v", b, err)
+	}
 	applied := slices.IndexFunc(f.calls, func(c string) bool { return strings.Contains(c, "logs -n dravoip-g0b relay-2") })
 	staged := slices.IndexFunc(f.calls, func(c string) bool { return strings.Contains(c, "dravoip-kamailio.json.new") })
 	if len(f.called("apply -f -")) != 2 || applied < 0 || staged < applied {
 		t.Errorf("relays must be up before Kamailio: %q", f.calls)
+	}
+	cfgErr = errors.New("no container")
+	if err := (labOps{d}).startWorkload(context.Background(), rc, m01); !errors.Is(err, cfgErr) {
+		t.Errorf("startWorkload with a config not read = %v, want %v", err, cfgErr)
 	}
 }
 
@@ -264,11 +274,18 @@ func TestLabOpsG2Workload(t *testing.T) {
 			if strings.Contains(strings.Join(argv, " "), "get controlterm kamailio-0 -o jsonpath={.status.admission}") {
 				return admission, nil, true
 			}
+			if strings.HasSuffix(strings.Join(argv, " "), "exec -n kamailio deploy/kamailio -c kamailio -- cat /cfg/g2.cfg") {
+				return "g2\n", nil, true
+			}
 			return "", nil, false
 		}
 		d := testDeps(t, f)
 		d.G2 = true
-		err := labOps{d}.startWorkload(t.Context(), RunContext{RunID: testRunID, Dir: t.TempDir()}, m01)
+		rc := RunContext{RunID: testRunID, Dir: t.TempDir()}
+		err := labOps{d}.startWorkload(t.Context(), rc, m01)
+		if b, _ := os.ReadFile(filepath.Join(rc.Dir, "kamailio/read-start.cfg")); (string(b) == "g2\n") != (admission == "Open") {
+			t.Errorf("admission %s: config at the start %q", admission, b)
+		}
 		if (err == nil) != (admission == "Open") || len(f.called("apply")) > 0 {
 			t.Errorf("admission %s: startWorkload = %v after %q", admission, err, f.calls)
 		}

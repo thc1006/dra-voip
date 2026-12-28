@@ -93,6 +93,9 @@ func evidenceRun(t *testing.T) (Session, Deps, RunContext) {
 		writeFile(t, filepath.Join(rc.Dir, f.path), f.id+"\n")
 	}
 	writeFile(t, filepath.Join(rc.Dir, "kamailio/g0.cfg"), string(kamailio.G0))
+	for _, at := range []runjson.CfgReadAt{"start", "end"} {
+		writeFile(t, filepath.Join(rc.Dir, kamailioReadFile(at)), string(kamailio.G0)+"kamailio-sets\nkamailio-variant\n")
+	}
 	writeFile(t, filepath.Join(rc.Dir, g0a.KamailioCheckLog), "config file ok, exiting...\n")
 	writeFile(t, filepath.Join(d.StateDir, "builds", b.BuildID, "build.json"), "{}\n")
 	writeFile(t, filepath.Join(hostRunDir(d, rc), "before", "ip-rule.txt"), "0:\tfrom all lookup local\n")
@@ -948,8 +951,7 @@ func TestEvidenceG2CallTopology(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeFile(t, filepath.Join(rc.Dir, g0a.G2Cfg), strings.TrimSuffix(string(kamailio.G2), "\n"))
-	writeFile(t, filepath.Join(rc.Dir, g2Sets), `{"items": []}`)
+	writeG2Kamailio(t, rc.Dir)
 	old := recordBridgeCalls
 	t.Cleanup(func() { recordBridgeCalls = old })
 	set := -1
@@ -1213,6 +1215,8 @@ func TestRecordBuild(t *testing.T) {
 			return "tcpdump version 4.99.5\nlibpcap version 1.10.5\n", nil, true
 		case where == "cp" && strings.HasSuffix(cmd, "exec -n kube-system kamailio-cp -c kamailio -- kamailio -c -f /cfg/g0.cfg"):
 			return "key " + home + "/.ssh/id\nlog " + rc.Dir + "/x\nconfig file ok, exiting...\n", nil, true
+		case where == "cp" && strings.HasSuffix(cmd, "exec -n kube-system kamailio-cp -c kamailio -- cat /cfg/g0.cfg /cfg/g0-sets.cfg /cfg/g0-variant.cfg"):
+			return "g0 and sets\n", nil, true
 		case where != "" && cmd == "sudo -n sha256sum -- /var/lib/kubelet/config.yaml /etc/containerd/config.toml":
 			return strings.Repeat("a", 64) + "  /var/lib/kubelet/config.yaml\n" + strings.Repeat("b", 64) + "  /etc/containerd/config.toml\n", nil, true
 		case where != "" && cmd == "sudo -n containerd config dump":
@@ -1232,6 +1236,9 @@ func TestRecordBuild(t *testing.T) {
 	}
 	if err := o.recordBuild(context.Background(), rc, true); err != nil {
 		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(rc.Dir, "kamailio/read-end.cfg")); err != nil || string(b) != "g0 and sets\n" {
+		t.Errorf("config at the end: %q, %v", b, err)
 	}
 	if _, g2, err := ownTopology(rc.Dir); g2 || err != nil {
 		t.Errorf("a run of g0.cfg reads as one of g2.cfg: %v, %v", g2, err)
@@ -1322,6 +1329,23 @@ func TestEvidenceKamailio(t *testing.T) {
 	if k == nil || k.Image != runjson.ImageID(d.Build.Images[2].ConfigDigest) || k.CfgSHA256 != runjson.SHA256(sha(kamailio.G0)) ||
 		len(k.CfgReads) != 4 || k.CfgReads[3].At != "end" || k.Modparams["rtpengine.ping_interval"] != "60" {
 		t.Errorf("kamailio: %+v", k)
+	}
+	for _, at := range []runjson.CfgReadAt{"start", "end"} {
+		name := filepath.Join(rc.Dir, kamailioReadFile(at))
+		if !slices.ContainsFunc(r.Files, func(f runjson.File) bool { return string(f.Path) == kamailioReadFile(at) }) {
+			t.Errorf("run.json does not list %s", kamailioReadFile(at))
+		}
+		writeFile(t, name, string(kamailio.G0))
+		if _, err := Evidence(s, d, rc, evidenceCall); err == nil || !strings.Contains(err.Error(), "did not have the run's config") {
+			t.Errorf("another config at the %s: %v", at, err)
+		}
+		if err := os.Remove(name); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Evidence(s, d, rc, evidenceCall); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("no read at the %s: %v", at, err)
+		}
+		writeFile(t, name, string(kamailio.G0)+"kamailio-sets\nkamailio-variant\n")
 	}
 }
 
@@ -1458,6 +1482,9 @@ func TestRecordBuildG2(t *testing.T) {
 	if b, err := os.ReadFile(filepath.Join(rc.Dir, "kamailio", "g2.cfg")); err != nil || string(b) != "#!KAMAILIO g2\n" {
 		t.Errorf("kamailio/g2.cfg: %q, %v", b, err)
 	}
+	if b, err := os.ReadFile(filepath.Join(rc.Dir, "kamailio/read-end.cfg")); err != nil || string(b) != "#!KAMAILIO g2\n" {
+		t.Errorf("config at the end: %q, %v", b, err)
+	}
 	if b, err := os.ReadFile(filepath.Join(rc.Dir, g2Sets)); err != nil || string(b) != `{"items": []}` {
 		t.Errorf("%s: %q, %v", g2Sets, b, err)
 	}
@@ -1492,6 +1519,18 @@ func TestRecordBuildG2(t *testing.T) {
 	}
 }
 
+// writeG2Kamailio writes what a G2 run keeps in dir of the chart's Kamailio:
+// its g2.cfg, which it returns, as at the start and the end, and its sets.
+func writeG2Kamailio(t *testing.T, dir string) string {
+	t.Helper()
+	cfg := strings.TrimSuffix(string(kamailio.G2), "\n")
+	for _, name := range []string{g0a.G2Cfg, kamailioReadFile("start"), kamailioReadFile("end")} {
+		writeFile(t, filepath.Join(dir, name), cfg)
+	}
+	writeFile(t, filepath.Join(dir, g2Sets), `{"items": []}`)
+	return cfg
+}
+
 // A G2 run records the chart's g2.cfg and the SetAuthorities as its
 // Kamailio's config, and its settings from g2.cfg.
 func TestEvidenceG2Kamailio(t *testing.T) {
@@ -1502,9 +1541,7 @@ func TestEvidenceG2Kamailio(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	cfg := strings.TrimSuffix(string(kamailio.G2), "\n")
-	writeFile(t, filepath.Join(rc.Dir, g0a.G2Cfg), cfg)
-	writeFile(t, filepath.Join(rc.Dir, g2Sets), `{"items": []}`)
+	cfg := writeG2Kamailio(t, rc.Dir)
 	r, err := Evidence(s, d, rc, evidenceCall)
 	if err != nil {
 		t.Fatal(err)

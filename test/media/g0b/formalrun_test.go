@@ -104,8 +104,7 @@ func (o formalOps) recordBuild(ctx context.Context, rc RunContext, workload bool
 	}
 	// The chart's Kamailio checked and gave its g2.cfg, and the
 	// SetAuthorities were read.
-	writeFile(o.t, filepath.Join(rc.Dir, g0a.G2Cfg), strings.TrimSuffix(string(kamailio.G2), "\n"))
-	writeFile(o.t, filepath.Join(rc.Dir, g2Sets), `{"items": []}`)
+	writeG2Kamailio(o.t, rc.Dir)
 	if err := lab.WriteRecord(filepath.Join(rc.Dir, topologyFile), topology.G0b()); err != nil {
 		o.t.Fatal(err)
 	}

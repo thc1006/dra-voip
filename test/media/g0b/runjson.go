@@ -1068,8 +1068,9 @@ func kubeConfigSums(k *runjson.Kubernetes, l lab.Lab, dir string) error {
 
 // kamailioRecord is the Kamailio of the run in dir: its image as the
 // build loaded it, its config files and the settings read from them,
-// which kamailio -c accepted in the running Kamailio. A run that started
-// no Kamailio has none.
+// which kamailio -c accepted in the running Kamailio, and which Kamailio
+// had at the start and the end of the run. A run that started no Kamailio
+// has none.
 func kamailioRecord(d Deps, dir string, files []runjson.File) (*runjson.Kamailio, error) {
 	if _, err := os.Stat(filepath.Join(dir, g0a.KamailioCheckLog)); errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
@@ -1096,7 +1097,26 @@ func kamailioRecord(d Deps, dir string, files []runjson.File) (*runjson.Kamailio
 	if k.Modparams, err = g0a.Modparams(filepath.Join(dir, cfg)); err != nil {
 		return nil, err
 	}
+	parts := []string{cfg}
+	if !d.G2 {
+		parts = append(parts, "kamailio/g0-sets.cfg", "kamailio/g0-variant.cfg")
+	}
+	var want []byte
+	for _, name := range parts {
+		b, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			return nil, err
+		}
+		want = append(want, b...)
+	}
 	for _, at := range []runjson.CfgReadAt{"start", "end"} {
+		got, err := os.ReadFile(filepath.Join(dir, kamailioReadFile(at)))
+		if err == nil && !bytes.Equal(got, want) {
+			err = fmt.Errorf("%s: the running Kamailio did not have the run's config", kamailioReadFile(at))
+		}
+		if err != nil {
+			return nil, err
+		}
 		reads, err := g0a.KamailioConfigReads(dir, cfg, at)
 		if err != nil {
 			return nil, err
@@ -1294,6 +1314,9 @@ func evidenceFiles(rc RunContext, c g0a.Call, g2 bool) []fileEntry {
 	} else {
 		list = append(list, fileEntry{"kamailio-cfg", "kamailio-cfg", g0a.G0Cfg},
 			fileEntry{"kamailio-sets", "kamailio-cfg", "kamailio/g0-sets.cfg"}, fileEntry{"kamailio-variant", "kamailio-cfg", "kamailio/g0-variant.cfg"})
+	}
+	for _, at := range []runjson.CfgReadAt{"start", "end"} {
+		list = append(list, fileEntry{"kamailio-read-" + string(at), "kamailio-cfg", kamailioReadFile(at)})
 	}
 	list = append(list, fileEntry{"kamailio-check", "kamailio-check", g0a.KamailioCheckLog})
 	// The images we build that a G0b run uses.
