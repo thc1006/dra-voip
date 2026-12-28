@@ -162,6 +162,10 @@ func (e *Executor) apply(ctx context.Context, id int32) error {
 		}
 	}
 
+	// Mark may not have seen the relay that the set leaves.
+	if relayOf(prev) != relayOf(s) {
+		r.retire(id)
+	}
 	want.Pending = true
 	if r.Sets == nil {
 		r.Sets = map[int32]Applied{}

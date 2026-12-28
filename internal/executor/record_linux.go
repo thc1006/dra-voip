@@ -40,8 +40,8 @@ import (
 // when the executor found its record lost, and OldNonce. OldNonce is the
 // nonce of the recovery request that the ControlTerm held when TermBehind
 // or Lost began. Ends holds the last end of calls of each set. Past holds,
-// by relayOf, the relay of a set removed from Sets, unless it was
-// Unregistered.
+// by relayOf, the relay that a set had before its next one or before it left
+// Sets, unless it was Unregistered.
 type Record struct {
 	Term        int64             `json:"term"`
 	TermUID     types.UID         `json:"termUID,omitempty"`
@@ -91,8 +91,8 @@ type Applied struct {
 // relayOf names the relay of s in Past.
 func relayOf(s v1alpha1.SetAuthoritySpec) string { return s.ClaimUID + ":" + s.Epoch }
 
-// retire keeps the relay of set id in Past, before the set leaves Sets,
-// unless it is Unregistered.
+// retire keeps the relay of set id in Past, before the set takes another
+// or leaves Sets, unless it is Unregistered.
 func (r *Record) retire(id int32) {
 	s := applied(*r, id)
 	if s.ClaimUID == "" || r.Sets[id].Unregistered {

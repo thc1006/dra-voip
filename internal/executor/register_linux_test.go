@@ -131,6 +131,8 @@ func TestMark(t *testing.T) {
 		{name: "the record of the set's last relay", set: Applied{Term: 3, Revision: 4, Content: `{"setID":7,"claimUID":"claim-0"}`}, acked: 4, phase: "Draining"},
 		{name: "never a candidate, by the record of another SetAuthority", set: Applied{UID: "uid-0", Term: 3, Revision: 4, Content: tuple, Unregistered: true},
 			acked: 4, phase: "Draining", want: true},
+		{name: "never a candidate, by the record of this SetAuthority", set: Applied{UID: "uid-1", Term: 3, Revision: 4, Content: tuple, Unregistered: true},
+			acked: 4, phase: "Draining"},
 		{name: "never acknowledged", phase: "Draining"},
 		{name: "never acknowledged, the relay of a removed set", phase: "Draining", past: "claim-1:" + epoch, want: true},
 		{name: "never acknowledged, another relay of a removed set", phase: "Draining", past: "claim-0:" + epoch},
@@ -215,6 +217,45 @@ func TestMarkRetried(t *testing.T) {
 		if err := e.Mark(t.Context(), sets); err != nil || api.lists != 0 {
 			t.Errorf("once done: %v, %d lists of RelayEpochs, want none", err, api.lists)
 		}
+	}
+}
+
+// A relay that its set left before the marks were made is marked too.
+func TestMarkNextRelay(t *testing.T) {
+	e, _, api := applier(t)
+	api.set.Status.Term, api.set.Spec.Candidate = 2, true
+	if err := e.reconcile(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	// Its mark is still to be made.
+	api.epochs[0].Status.Kamailio, api.epochs[0].Status.Node.Phase = v1alpha1.RelayKamailioStatus{}, "Draining"
+	e.marked = false
+	api.set.Spec.ClaimUID, api.set.Spec.Epoch, api.set.Spec.Candidate = "claim-2", "f"+epoch[1:], false
+	api.set.Spec.Revision++
+	if err := e.reconcile(t.Context()); err != nil || !api.epochs[0].Status.Kamailio.Candidate {
+		t.Errorf("%v, status.kamailio %+v; want it marked", err, api.epochs[0].Status.Kamailio)
+	}
+}
+
+// At a set's next revision with the same relay, the record keeps the relay
+// before it.
+func TestPastSameRelay(t *testing.T) {
+	e, _, api := applier(t)
+	if err := e.reconcile(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	r, err := e.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Past = map[int32]string{7: "claim-0:" + epoch}
+	store(t, e, r)
+	api.set.Spec.Revision++
+	if err := e.reconcile(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if r, err = e.Load(); err != nil || r.Sets[7].Revision != api.set.Spec.Revision || r.Past[7] != "claim-0:"+epoch {
+		t.Errorf("%v, record %+v; want claim-0 in Past", err, r)
 	}
 }
 
