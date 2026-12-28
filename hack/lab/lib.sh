@@ -346,7 +346,7 @@ g2_images() {
   local w
   log "images"
   # shellcheck source=/dev/null
-  . "$stage/images.env"
+  . "$stage/${images_env:-images.env}"
   cp "$stage/images.env" "$stage/commit" "$out/"
   images "$cp" >"$out/images-cp.txt"
   images "$a" >"$out/images-worker-a.txt"
@@ -373,13 +373,14 @@ g2_manifests() {
 # g2_chart installs the chart with Kamailio, its executor, relays of
 # protocol 2 and dra-voip-node image $1, passing helm the rest. The relays
 # run relay_image when it is set, else images.env's RELAY, and
-# rtpengine_image, else the lab's RTPengine.
+# rtpengine_image, else the lab's RTPengine. chart is a chart of the stage
+# other than chart/, and images_env the file that names its images.
 g2_chart() {
   local ns
   g2_inventory -sets >"$out/sets.yaml"
   for ns in kamailio voip-ns1 voip-ns2; do k create namespace "$ns"; done
   # shellcheck disable=SC2153 # images.env sets them
-  helm install dra-voip "$stage/chart" --kubeconfig "$kc" --namespace dra-voip-system --create-namespace --wait --timeout 5m \
+  helm install dra-voip "$stage/${chart:-chart}" --kubeconfig "$kc" --namespace dra-voip-system --create-namespace --wait --timeout 5m \
     --set witness.source=kamailio --set relay.protocol=2 --set 'managedNamespaces={voip-ns1,voip-ns2}' \
     --set "images.node=$(digest "$1" "$out/images-worker-a.txt")" \
     --set "images.controller=$(digest "$CONTROLLER" "$out/images-cp.txt")" "${on_cp[@]}" \
