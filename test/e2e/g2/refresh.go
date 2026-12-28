@@ -44,28 +44,38 @@ const refresh = "m15-session-refresh"
 // Refreshed judges, as Path does but for heard, a run of the path case whose
 // UAs refresh the session, whether each UA hears the other throughout the
 // call, and sessionRefresh on its bridge capture.
-func Refreshed(dir string) error {
+func Refreshed(dir string) (fail, void error) {
 	call := filepath.Join(dir, "call")
 	// Blocked is Path but for heard.
-	err := Blocked(dir)
-	c, cerr := g0a.ReadCall(call)
-	if cerr == nil {
+	fail, void = Blocked(dir)
+	if c, err := g0a.ReadCall(call); err != nil {
+		void = errors.Join(void, err)
+	} else {
 		// Throughout takes only the UAs' tones from the topology.
-		cerr = Throughout(call, topology.G0a(), c)
+		fail = errors.Join(fail, Throughout(call, topology.G0a(), c))
 	}
-	err = errors.Join(err, cerr)
-	f, ferr := os.Open(filepath.Join(call, "run.json"))
-	if ferr != nil {
-		return errors.Join(err, ferr)
+	f, err := os.Open(filepath.Join(call, "run.json"))
+	if err != nil {
+		return fail, errors.Join(void, err)
 	}
-	r, rerr := runjson.Decode(f)
-	if rerr = errors.Join(rerr, f.Close()); rerr != nil {
-		return errors.Join(err, rerr)
+	r, err := runjson.Decode(f)
+	if err = errors.Join(err, f.Close()); err != nil {
+		return fail, errors.Join(void, err)
 	}
-	if o := callRefresh(call, r); o.Result != "holds" {
-		err = errors.Join(err, fmt.Errorf("%s %s: %q", o.Kind, o.Result, o.Reasons))
+	moved, unseen := failOrVoid(callRefresh(call, r))
+	return errors.Join(fail, moved), errors.Join(void, unseen)
+}
+
+// failOrVoid is o as an error of its result, unless it holds.
+func failOrVoid(o g1.Observation) (fail, void error) {
+	why := fmt.Errorf("%s %s: %q", o.Kind, o.Result, o.Reasons)
+	switch o.Result {
+	case "holds":
+		return nil, nil
+	case "fail":
+		return why, nil
 	}
-	return err
+	return nil, why
 }
 
 // callRefresh judges sessionRefresh from the bridge capture of r in call.

@@ -25,6 +25,8 @@ limitations under the License.
 // UAs refresh the session (M15-P2), with -callee of the path case whose
 // call UA answered in ua-b's place, with -drain of the active-drain case,
 // or with -transfer of the transfer case, and exits 1 unless it passes.
+// A run of the path case that fails nothing is INVALID when its evidence
+// does not show all that a check judges.
 // A lab run, one with a run.json, that would pass is INVALID when its
 // record/g2/cfg-reads.json, which cfg-reads writes, lacks a setting of
 // g2.cfg.
@@ -107,11 +109,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		name, judge := "path", g2.Path
 		switch {
 		case len(args) == 4:
-			judge = func(dir string) error { return g2.Answered(dir, args[2]) }
+			judge = func(dir string) (fail, void error) { return g2.Answered(dir, args[2]) }
 		case len(args) == 3 && args[1] == "-drain":
-			name, judge = "active-drain", g2.ActiveDrain
+			name, judge = "active-drain", func(dir string) (fail, void error) { return g2.ActiveDrain(dir), nil }
 		case len(args) == 3 && args[1] == "-transfer":
-			name, judge = "transfer", g2.Transfer
+			name, judge = "transfer", func(dir string) (fail, void error) { return g2.Transfer(dir), nil }
 		case len(args) == 3 && args[1] == "-blocked":
 			name, judge = "path-blocked", g2.Blocked
 		case len(args) == 3 && args[1] == "-refreshed":
@@ -124,12 +126,14 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		if _, err := os.Stat(filepath.Join(dir, "run.json")); !errors.Is(err, fs.ErrNotExist) {
 			unread = g2.CheckCfgReads(dir)
 		}
-		if err := judge(dir); err != nil {
-			_, _ = fmt.Fprintf(stdout, "%s: FAIL\n%v\n", name, errors.Join(err, unread))
+		fail, void := judge(dir)
+		void = errors.Join(void, unread)
+		if fail != nil {
+			_, _ = fmt.Fprintf(stdout, "%s: FAIL\n%v\n", name, errors.Join(fail, void))
 			return 1
 		}
-		if unread != nil {
-			_, _ = fmt.Fprintf(stdout, "%s: INVALID\n%v\n", name, unread)
+		if void != nil {
+			_, _ = fmt.Fprintf(stdout, "%s: INVALID\n%v\n", name, void)
 			return 1
 		}
 		_, _ = fmt.Fprintf(stdout, "%s: PASS\n", name)

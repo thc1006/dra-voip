@@ -35,7 +35,9 @@ import (
 	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/oracle"
 	"github.com/thc1006/dra-voip/test/media/runjson"
+	"github.com/thc1006/dra-voip/test/media/tone"
 	"github.com/thc1006/dra-voip/test/media/topology"
+	"github.com/thc1006/dra-voip/test/media/wav"
 )
 
 // notStarted copies testdata/notstarted, a formal run that did not start,
@@ -114,20 +116,22 @@ func TestRun(t *testing.T) {
 			stderr: "path: no response but 503"},
 		{name: "judge -x", args: []string{"judge", "-x", t.TempDir()}, code: 2, stderr: "usage: path ualist"},
 		{name: "judge of an empty directory", args: []string{"judge", t.TempDir()}, code: 1,
-			stdout: "path: FAIL\nopen "},
+			stdout: "path: FAIL\nua-a does not hear "},
 		{name: "judge -callee of an empty directory", args: []string{"judge", "-callee", "ua-d", t.TempDir()}, code: 1,
-			stdout: "path: FAIL\nopen "},
+			stdout: "path: FAIL\nua-a does not hear "},
+		{name: "judge -callee of a run with its recordings alone", args: []string{"judge", "-callee", "ua-d", heardRun(t)}, code: 1,
+			stdout: "path: INVALID\nopen "},
 		{name: "judge -callee without a directory", args: []string{"judge", "-callee", "ua-d"}, code: 2, stderr: "usage: path ualist"},
 		{name: "judge -stopped of an M20 stop-relay run", args: []string{"judge", "-stopped", stoppedRun(t)}, stdout: "path-stopped: PASS\n"},
 		{name: "judge of an M20 stop-relay run", args: []string{"judge", stoppedRun(t)}, code: 1, stdout: "path: FAIL\n"},
 		{name: "judge -stopped of an empty directory", args: []string{"judge", "-stopped", t.TempDir()}, code: 1,
-			stdout: "path-stopped: FAIL\nopen "},
+			stdout: "path-stopped: INVALID\nopen "},
 		{name: "judge -transfer of an empty directory", args: []string{"judge", "-transfer", t.TempDir()}, code: 1,
 			stdout: "transfer: FAIL\nsetup: open "},
 		{name: "judge -blocked of an empty directory", args: []string{"judge", "-blocked", t.TempDir()}, code: 1,
-			stdout: "path-blocked: FAIL\nopen "},
+			stdout: "path-blocked: INVALID\nopen "},
 		{name: "judge -refreshed of an empty directory", args: []string{"judge", "-refreshed", t.TempDir()}, code: 1,
-			stdout: "path-refreshed: FAIL\nopen "},
+			stdout: "path-refreshed: INVALID\nopen "},
 		{name: "formal judge without a run", args: []string{"judge", "-formal", t.TempDir()}, code: 1, stderr: "call/run.json"},
 		{name: "formal judge of a run that did not start", args: []string{"judge", "-formal", notStarted(t)}, code: 1,
 			stdout: "path: BLOCKED\nprecondition/kernel-module: sch_netem not loaded\n"},
@@ -355,6 +359,25 @@ func stoppedRun(t *testing.T) string {
 	dir := t.TempDir()
 	if err := errors.Join(os.CopyFS(dir, os.DirFS("testdata/stopped")), os.Truncate(filepath.Join(dir, "ng.journal"), journal.Size)); err != nil {
 		t.Fatal(err)
+	}
+	return dir
+}
+
+// heardRun is a path run of which only the recordings of ua-a and ua-d are
+// left, each of the other's tone.
+func heardRun(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	for ua, other := range map[string]string{"ua-a": "ua-d", "ua-d": "ua-a"} {
+		u, err := topology.G0a().UA(other)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := filepath.Join(dir, "call", ua, "out")
+		samples := tone.Sine(tone.Frequencies[u.Tone], g0a.ToneAmplitude, 0, 8000, int(g2.PathCall.Duration.Seconds())*8000)
+		if err := errors.Join(os.MkdirAll(out, 0o755), wav.Write(filepath.Join(out, "rec.wav"), 8000, samples)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	return dir
 }
