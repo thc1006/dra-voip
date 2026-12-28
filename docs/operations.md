@@ -525,7 +525,8 @@ machine's record stays frozen until its conflicts are acknowledged:
 A reboot that cuts a relay's start, or ends a relay of an earlier boot, quarantines its
 block, and each quarantine costs a block for good. So a node's relays are drained before
 the node is drained or rebooted, and its blocks are back in Cooling, Available or Retired
-first. A block that is cooling at the reboot starts cooling again in the new boot.
+first; on the node of Kamailio's Pod, in Available or Retired. A block that is cooling at
+the reboot starts cooling again in the new boot.
 
 A RelayDrain request drains relays so that each call can end. voip-controller carries it
 out when it runs with `witness.source` kamailio and `relay.image` set. The request names
@@ -634,6 +635,12 @@ names.
    of cooling. A block quarantined here has its reason in the quarantines list; retire it as
    [Retiring a block](#retiring-a-block) says. *Followed on kind.*
 
+   When Kamailio's Pod runs on the node, step 4 starts Kamailio again. Then wait until each
+   block is Available or Retired, and before step 4 do step 1 of
+   [Replacing blocks after a restart of Kamailio](#replacing-blocks-after-a-restart-of-kamailio)
+   for the relays on the other nodes. Step 4 here is the restart that it names, and this
+   node stays cordoned until step 5. *Not yet run from this guide.*
+
 4. Drain the node or reboot it. dra-voip-node is a DaemonSet Pod, which `kubectl drain`
    leaves running with `--ignore-daemonsets`. A relay Pod still on the node stops the
    drain, since it has no controller and an `emptyDir`; do not force it, go back to
@@ -644,6 +651,12 @@ names.
    ```
    kubectl drain <node> --ignore-daemonsets
    ```
+
+   Kamailio's Pod stops the drain too, since it has `emptyDir` volumes: delete it first. The
+   new Pod does not have Kamailio's dialogs
+   ([known issues](known-issues.md#kamailios-dialogs-live-in-one-pods-emptydir)). It stays
+   Pending until step 5 when `kamailio.nodeSelector` selects no other node. *Not yet run
+   from this guide.*
 
 5. After a reboot, load the counters of the node's blocks again: the table `inet dravoip`
    went with it, and without it no block that cools returns to Available and no relay
@@ -672,7 +685,8 @@ names.
    kubectl uncordon <node>
    ```
 
-6. Ask for the relays again under new names with `Relay` objects. *Followed on kind.*
+6. Ask for the relays again under new names with `Relay` objects. *Followed on kind.* On
+   the node of Kamailio's Pod, wait first until Kamailio is open again.
 
 If the API server goes away halfway, the relays keep running, and dra-voip-node logs
 `periodic round failed` each round. A relay that is ending then can lose its block: when
