@@ -20,6 +20,7 @@ package node
 
 import (
 	"errors"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -31,6 +32,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/state"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
 // retireSpec has the record list testBlock retired.
@@ -39,6 +41,15 @@ func (tn *testNode) retireSpec() {
 	defer tn.api.mu.Unlock()
 	tn.api.eo.Spec = testEO().Spec
 	tn.api.eo.Spec.Blocks[0].Retired = true
+	tn.api.put(tn.api.eo.Status)
+}
+
+// retireAddress has the record retire its address.
+func (tn *testNode) retireAddress() {
+	tn.api.mu.Lock()
+	defer tn.api.mu.Unlock()
+	tn.api.eo.Spec = testEO().Spec
+	tn.api.eo.Spec.Retired = true
 	tn.api.put(tn.api.eo.Status)
 }
 
@@ -181,6 +192,128 @@ func TestRetireQuarantined(t *testing.T) {
 	if got, want := tn.syncedRetired(t), []v1alpha1.RetiredBlock{{Name: testBlock, Clean: false}}; !slices.Equal(got, want) {
 		t.Errorf("retiredBlocks %+v, want %+v", got, want)
 	}
+}
+
+// A record that retires its address retires each block the node holds,
+// and the node grants none.
+func TestRetireAddress(t *testing.T) {
+	for _, c := range []struct {
+		from  string
+		clean bool
+	}{{"Available", true}, {"Cooling", true}, {"Quarantined", false}} {
+		t.Run(c.from, func(t *testing.T) {
+			tn := newTestNode(t)
+			switch c.from {
+			case "Cooling":
+				tn.cooling(t, 5)
+				tn.Boottime = func() int64 { return 42 + int64(CoolingTime) }
+			case "Quarantined":
+				tn.quarantineLate(t)
+			}
+			tn.retireAddress()
+			if c.from == "Available" {
+				if _, err := tn.prepare(t); err == nil || !strings.Contains(err.Error(), "is retired") {
+					t.Errorf("Prepare = %v, want the block retired", err)
+				}
+			}
+			if err := errors.Join(tn.FinishCooling(t.Context()), tn.RetireBlocks(t.Context())); err != nil {
+				t.Fatal(err)
+			}
+			if b := tn.block(t); b.State != "Retired" || b.RetiredFrom != c.from || b.RetiredClean != c.clean {
+				t.Errorf("block %s from %q, clean %v; want Retired, clean %v", b.State, b.RetiredFrom, b.RetiredClean, c.clean)
+			}
+		})
+	}
+}
+
+// The address's blocks retire each in its own time, and status.retiredBlocks
+// gets them all. One that the node does not hold yet is not added.
+func TestRetireAddressBlocks(t *testing.T) {
+	tn := newTestNode(t)
+	eo, b := grownEO(t, 20256)
+	tn.api.eo.Spec = eo.Spec
+	if err := tn.AddBlocks(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	tn.cooling(t, 5)
+	third := grow(t, &eo, 20512, 2)
+	eo.Spec.Retired = true
+	tn.api.eo.Spec = eo.Spec
+	tn.api.put(tn.api.eo.Status)
+	name := endpoint.DeviceName(b)
+	for _, want := range [][]v1alpha1.RetiredBlock{{{Name: name, Clean: true}}, {{Name: name, Clean: true}, {Name: testBlock, Clean: true}}} {
+		if err := errors.Join(tn.AddBlocks(t.Context()), tn.FinishCooling(t.Context()), tn.RetireBlocks(t.Context())); err != nil {
+			t.Fatal(err)
+		}
+		if got := tn.syncedRetired(t); !slices.Equal(got, want) {
+			t.Errorf("retiredBlocks %+v, want %+v", got, want)
+		}
+		tn.Boottime = func() int64 { return 42 + int64(CoolingTime) }
+	}
+	if _, ok := tn.stored(t, endpoint.DeviceName(third)); ok {
+		t.Error("a block was added")
+	}
+}
+
+// A block whose address retires by the time the base is read again is not
+// added. One whose CAS answer was lost before is stored Retired, clean.
+func TestAddBlockAddressRetired(t *testing.T) {
+	tn := newTestNode(t)
+	eo, b := grownEO(t, 20256)
+	tn.api.eo.Spec = eo.Spec
+	tn.api.eo.Spec.Retired = true
+	if err := tn.addBlock(t.Context(), b); err == nil || !strings.Contains(err.Error(), "unretired") {
+		t.Errorf("addBlock = %v, want refused as retired", err)
+	}
+	tn = newTestNode(t)
+	tn.api.eo.Spec = eo.Spec
+	tn.api.lostCAS = 1
+	if err := tn.AddBlocks(t.Context()); !errors.Is(err, reconcile.ErrUnknown) {
+		t.Fatalf("first round: %v, want an unknown CAS outcome", err)
+	}
+	tn.api.eo.Spec.Retired = true
+	tn.api.put(tn.api.eo.Status)
+	err := errors.Join(tn.Reconcile.SyncTightenings(t.Context()), tn.FinishCooling(t.Context()))
+	if got, ok := tn.stored(t, endpoint.DeviceName(b)); err != nil || got.State != "Retired" || !got.RetiredClean {
+		t.Errorf("next round: %v, block %+v, stored %v; want Retired clean", err, got, ok)
+	}
+}
+
+// A start isolates the blocks of a retired address as it does others: in
+// row 13, and in row 3 when the last owner is another machine elsewhere.
+func TestStartIsolatesRetiredAddress(t *testing.T) {
+	for _, row := range []int{3, 13} {
+		tn := newStartNode(t)
+		if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil {
+			t.Fatal(err)
+		}
+		tn.api.eo.Spec.Retired = true
+		if row == 3 {
+			o := &tn.api.eo.Spec.Owners[0]
+			o.MachineUUID, o.NodeName = testUID, "worker-b"
+		} else {
+			tn.lostCommit = filepath.Join(t.TempDir(), "lost-commit")
+		}
+		err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy())
+		if _, refused := errors.AsType[*RowError](err); refused != (row == 3) || !refused && err != nil {
+			t.Errorf("row %d: %v", row, err)
+		}
+		if got := tn.block(t).State; got != "Quarantined" {
+			t.Errorf("row %d: block %s, want Quarantined", row, got)
+		}
+	}
+}
+
+// A running node leaves the blocks of a retired address out of its slices.
+func TestRunRetiresAddress(t *testing.T) {
+	t.Parallel()
+	tn := newTestNode(t)
+	tn.api.eo = testEO()
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+	r := startRun(t, tn)
+	r.devices(t, 1)
+	tn.retireAddress()
+	r.devices(t, 0)
 }
 
 // An open intent keeps a Quarantined block too. A move to Quarantined

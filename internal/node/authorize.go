@@ -672,10 +672,10 @@ func (n *Node) startable(ctx context.Context, block string, pid int) authority.R
 	return authority.Reply{Result: authority.OK}
 }
 
-// retires reports whether eo retires block.
+// retires reports whether eo retires block, alone or with its address.
 func retires(eo *v1alpha1.EndpointOwnership, block string) bool {
 	i := slices.IndexFunc(eo.Spec.Blocks, func(e v1alpha1.BlockEntry) bool { return e.Name == block })
-	return i >= 0 && eo.Spec.Blocks[i].Retired
+	return i >= 0 && (eo.Spec.Retired || eo.Spec.Blocks[i].Retired)
 }
 
 // commitAuthorize commits authorization intent in, whose CAS took effect:

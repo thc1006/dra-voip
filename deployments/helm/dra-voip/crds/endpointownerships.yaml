@@ -25,7 +25,7 @@ spec:
           message: metadata.name must be <realm>.<localIP>
         - rule: '!has(oldSelf.status) || has(self.status)'
           message: status cannot be removed
-        - rule: '!has(self.status) || !has(self.status.retiredBlocks) || self.status.retiredBlocks.all(r, self.spec.blocks.exists(b, b.name == r.name && b.retired))'
+        - rule: '!has(self.status) || !has(self.status.retiredBlocks) || self.status.retiredBlocks.all(r, self.spec.blocks.exists(b, b.name == r.name && (b.retired || self.spec.retired)))'
           message: status.retiredBlocks may name only retired blocks of spec.blocks
         - rule: self.spec.blocks.all(b, b.gateIngress.bindIP == self.spec.localIP)
           message: gateIngress.bindIP must equal spec.localIP
