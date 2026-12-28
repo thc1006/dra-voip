@@ -237,6 +237,38 @@ func TestMarkNextRelay(t *testing.T) {
 	}
 }
 
+// The relays of the record are marked before a set's next relay or a
+// recovery takes the place in Past.
+func TestMarkPastFirst(t *testing.T) {
+	for name, start := range map[string]func(*fakeAPI, *Record){
+		"next relay": func(api *fakeAPI, _ *Record) {
+			api.set.Spec.ClaimUID, api.set.Spec.Revision = "claim-2", 5
+		},
+		"recovery": func(api *fakeAPI, r *Record) {
+			r.TermBehind, r.BehindTerm = true, 2
+			api.term.Spec.Term, api.term.Spec.Recovery = 4, v1alpha1.Recovery{UID: "uid-1", Term: 3, Nonce: "n-1"}
+		},
+	} {
+		e, _, api := applier(t)
+		tuple := `{"setID":7,"claimUID":"claim-1","epoch":"` + epoch + `"}`
+		r := Record{Term: 3, TermUID: "uid-1", Incarnation: "tok-1", Sets: map[int32]Applied{7: {Term: 3, Revision: 4, Content: tuple}},
+			Past: map[int32]string{7: "claim-0:" + epoch}}
+		api.epochs[0].Status.Node.Phase = "Draining"
+		past := api.epochs[0]
+		past.Name, past.Spec.ClaimUID = "re-0", "claim-0"
+		api.epochs = append(api.epochs, past)
+		start(api, &r)
+		store(t, e, r)
+		_ = e.reconcile(t.Context())
+		if a, b := api.epochs[0].Status.Kamailio.Candidate, api.epochs[1].Status.Kamailio.Candidate; !a || !b {
+			t.Errorf("%s: the set's relay marked %t, the one in Past %t; want both", name, a, b)
+		}
+		if r, err := e.Load(); err != nil || r.Past[7] != "claim-1:"+epoch {
+			t.Errorf("%s: %v, Past %v; want claim-1", name, err, r.Past)
+		}
+	}
+}
+
 // At a set's next revision with the same relay, the record keeps the relay
 // before it.
 func TestPastSameRelay(t *testing.T) {
