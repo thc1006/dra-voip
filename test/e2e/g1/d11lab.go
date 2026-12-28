@@ -352,7 +352,8 @@ func CleanHead(dir string) (string, error) {
 }
 
 // FormalImages checks that the stage's records of names are of images
-// built from commit head, as a formal run needs.
+// built from commit head, as a formal run needs. The build information in
+// images-baseline is of the baseline builds, any other of the fault build.
 func FormalImages(records map[string][]byte, head string, names []string) error {
 	var errs []error
 	for _, name := range names {
@@ -362,7 +363,11 @@ func FormalImages(records map[string][]byte, head string, names []string) error 
 			continue
 		}
 		if strings.HasSuffix(name, ".buildinfo") {
-			for _, l := range []string{"-tags=dravoip_faults", "vcs.revision=" + head, "vcs.modified=false"} {
+			tag := "-tags=dravoip_faults"
+			if strings.HasPrefix(name, "images-baseline/") {
+				tag = "-tags=dravoip_baseline"
+			}
+			for _, l := range []string{tag, "vcs.revision=" + head, "vcs.modified=false"} {
 				if !strings.Contains(string(b), "\tbuild\t"+l+"\n") {
 					errs = append(errs, fmt.Errorf("%s lacks %s", name, l))
 				}

@@ -2525,8 +2525,8 @@ func TestLabRelativeState(t *testing.T) {
 }
 
 // A formal attempt needs a checkout without changes, the stage's records
-// of its HEAD, the executor's too on the G2 path, and g3.sh preflight to
-// pass.
+// of its HEAD, the executor's too on the G2 path and the baseline builds'
+// too when a variant installs them, and g3.sh preflight to pass.
 func TestLabFormalPreflight(t *testing.T) {
 	root, calls := t.TempDir(), filepath.Join(t.TempDir(), "calls")
 	git := func(args ...string) string {
@@ -2543,6 +2543,8 @@ func TestLabFormalPreflight(t *testing.T) {
 	git("commit", "-q", "-m", "t")
 	head := git("rev-parse", "HEAD")
 	rec := `{"upstream": {"commit": "` + head + `"}}`
+	baseline := g3.Case{Variants: []g3.Variant{{Name: "dra"}, {Name: "baseline", Install: []string{"baseline"}}}}
+	builds := append(slices.Clone(g1.StageImages), "images-baseline/dra-voip-node.buildinfo", "images-baseline/voip-controller.buildinfo", "images-baseline/voip-relay.buildinfo")
 	for _, tc := range []struct {
 		name    string
 		c       g3.Case
@@ -2556,6 +2558,8 @@ func TestLabFormalPreflight(t *testing.T) {
 		{"G2 without the executor's record", g3.Case{G2: true}, g1.StageImages, "0", false, false},
 		{"a G2 variant without the executor's record", g3.Case{Variants: []g3.Variant{{Name: "one"}, {Name: "two", Install: []string{"g2"}}}}, g1.StageImages, "0", false, false},
 		{"no relay record", g3.Case{}, g1.StageImages[:2], "0", false, false},
+		{"baseline", baseline, builds, "0", false, true},
+		{"baseline without its relay's build", baseline, builds[:len(builds)-1], "0", false, false},
 		{"a changed checkout", g3.Case{}, g1.StageImages, "0", true, false},
 		{"a host not quiet", g3.Case{}, g1.StageImages, "1", false, false},
 	} {
@@ -2565,6 +2569,8 @@ func TestLabFormalPreflight(t *testing.T) {
 			for _, n := range tc.records {
 				if strings.HasSuffix(n, ".json") {
 					files[filepath.Join(stage, n)] = rec
+				} else if strings.HasPrefix(n, "images-baseline/") {
+					files[filepath.Join(stage, n)] = "\tbuild\t-tags=dravoip_baseline\n\tbuild\tvcs.revision=" + head + "\n\tbuild\tvcs.modified=false\n"
 				}
 			}
 			labfake.WriteFiles(t, files)
