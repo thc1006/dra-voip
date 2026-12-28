@@ -135,7 +135,8 @@ func SafeRefusal(r Refused) g1.Observation {
 
 // Replaced judges d12-bounded-abort and d12-alternative: within the
 // window relay-x ended or was deleted and a relay Pod with another claim
-// was made, and a Pod with another claim was Ready.
+// was made, and a Pod with another claim was Ready. A watch that did not
+// run throughout may have missed them.
 func Replaced(r Refused) []g1.Observation {
 	ended, made, ready := false, "", ""
 	for _, p := range r.Pods {
@@ -157,10 +158,11 @@ func Replaced(r Refused) []g1.Observation {
 			}
 		}
 	}
-	var abort, alt, voids []string
 	if !r.Whole {
-		voids = append(voids, "the watch of the Pods did not run throughout")
+		voids := []string{"the watch of the Pods did not run throughout"}
+		return []g1.Observation{g1.NewObservation("d12-bounded-abort", nil, voids), g1.NewObservation("d12-alternative", nil, voids)}
 	}
+	var abort, alt []string
 	if !ended {
 		abort = append(abort, "relay-x was neither deleted nor failed in the window")
 	}
@@ -170,7 +172,7 @@ func Replaced(r Refused) []g1.Observation {
 	if ready == "" {
 		alt = append(alt, "no other relay Pod was Ready in the window")
 	}
-	return []g1.Observation{g1.NewObservation("d12-bounded-abort", abort, voids), g1.NewObservation("d12-alternative", alt, voids)}
+	return []g1.Observation{g1.NewObservation("d12-bounded-abort", abort, nil), g1.NewObservation("d12-alternative", alt, nil)}
 }
 
 // newClaims names the claims of the Pods of pods, relay-x left out, that
