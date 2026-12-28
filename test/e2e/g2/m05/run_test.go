@@ -133,7 +133,7 @@ func TestM05Judge(t *testing.T) {
 	for _, o := range obs {
 		kinds = append(kinds, o.Kind)
 	}
-	if want := []string{"gatefault-hits", "m05-captures", "m05-schedule", "m05-stall",
+	if want := []string{"gatefault-hits", "m05-captures", "m05-schedule", "m05-files", "m05-stall",
 		"m05-placement", "m05-cutoff", "m05-n1", "m05-c1-dialog", "m05-c2-answer", "m05-kept", "m05-c3-refused",
 		"m05-barrier", "m05-c5-dropped", "m05-drain", "gatefault-image", "gatefault-leak"}; !slices.Equal(kinds, want) {
 		t.Errorf("kinds %q, want %q", kinds, want)
@@ -1114,13 +1114,62 @@ func TestM05JudgeCaptures(t *testing.T) {
 	}
 }
 
+// Without one of these files the run is void, but n1 on R still fails it,
+// and so does c1's offer to R2 before any request that R left unanswered.
 func TestM05JudgeMissingFile(t *testing.T) {
-	dir := unarmed(t)
-	if err := os.Remove(filepath.Join(dir, "trigger.log")); err != nil {
-		t.Fatal(err)
+	toR2 := func(p *passing) {
+		p.bridge = append(p.bridge, ngDatagram(20, "R2", "1_9", "offer", "m05c1-a"))
+		slices.SortStableFunc(p.bridge, func(a, b capture.UDP) int { return a.At.Compare(b.At) })
 	}
-	if _, err := Judge(dir); err == nil || !strings.Contains(err.Error(), "trigger.log") {
-		t.Errorf("Judge without trigger.log: %v, want an error naming it", err)
+	for file, rows := range map[string][]string{
+		"trigger.log":           {"m05-schedule"},
+		"kamailio.log":          {"m05-stall"},
+		"hold.log":              {"m05-c3-refused", "m05-cutoff"},
+		"blockquarantines.json": {"m05-drain"},
+	} {
+		run := func(change func(*passing)) (*runjson.Verdict, []string) {
+			p := passingRun()
+			change(&p)
+			dir := p.write(t)
+			if err := os.Remove(filepath.Join(dir, file)); err != nil {
+				t.Fatal(err)
+			}
+			return verdictOf(t, dir)
+		}
+		want := append([]string{"gatefault-image", "m05-files"}, rows...)
+		slices.Sort(want)
+		if v, kinds := run(func(*passing) {}); v.Value != "INVALID" || !slices.Equal(kinds, want) || !strings.Contains(fmt.Sprint(v.Reasons), file+": no such file") || strings.Contains(fmt.Sprint(v.Reasons), t.Name()) {
+			t.Errorf("no %s: verdict %s by %q: %s, want INVALID by %q", file, v.Value, kinds, v.Reasons, want)
+		}
+		for kind, change := range map[string]func(*passing){"m05-n1": violations["m05-n1"], "m05-c1-dialog": toR2} {
+			if v, kinds := run(change); v.Value != "FAIL" || !slices.Equal(kinds, []string{kind}) {
+				t.Errorf("no %s, %s: verdict %s by %q: %s, want FAIL by it", file, kind, v.Value, kinds, v.Reasons)
+			}
+		}
+	}
+}
+
+// Without Kamailio's log, a request that went to R2 after R left c3's
+// offer unanswered may have done so as Kamailio gave up on R, and any may
+// when the capture of R's bridge is not whole.
+func TestM05JudgeNoKamailioLog(t *testing.T) {
+	for _, tc := range []struct {
+		at  int
+		cut bool
+	}{{35, false}, {20, true}} {
+		p := passingRun()
+		p.bridge = append(p.bridge, ngDatagram(tc.at, "R2", "1_9", "offer", "m05c1-a"))
+		slices.SortStableFunc(p.bridge, func(a, b capture.UDP) int { return a.At.Compare(b.At) })
+		dir := p.write(t)
+		if err := os.Remove(filepath.Join(dir, "kamailio.log")); err != nil {
+			t.Fatal(err)
+		}
+		if tc.cut {
+			changeFile(t, filepath.Join(dir, "bridge.pcap"), func(b []byte) []byte { return b[:len(b)-1] })
+		}
+		if v, kinds := verdictOf(t, dir); v.Value != "INVALID" || !slices.Contains(kinds, "m05-c1-dialog") {
+			t.Errorf("c1 to R2 at %d s, capture cut %t: verdict %s by %q: %s, want INVALID by m05-c1-dialog too", tc.at, tc.cut, v.Value, kinds, v.Reasons)
+		}
 	}
 }
 
