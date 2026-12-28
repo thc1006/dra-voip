@@ -699,7 +699,8 @@ func TestX04RowsHandover(t *testing.T) {
 // judges need of what it saw.
 func TestX04Left(t *testing.T) {
 	const cutSteps = `eval "whole_$(declare -f call_keep)"; call_keep() { whole_call_keep "$@"; printf '{"id": "by' >>"$out/ua/c-caller/steps.jsonl"; }; `
-	calls, out, ok := driver(t, journalSh+"steps=(7); row_0; row_1; row_2; row_3; row_4; "+nodeLog("Cleaning", "Quarantined")+"cap=0; row_13", "FAKE_WATCH=1")
+	const on = `on() { echo "on $*" >>"$calls"; date +%s%N; }; `
+	calls, out, ok := driver(t, journalSh+on+"steps=(7); row_0; row_1; row_2; row_3; row_4; "+nodeLog("Cleaning", "Quarantined")+"cap=0; row_13", "FAKE_WATCH=1")
 	if missed, _ := os.ReadFile(filepath.Join(out, "missed.txt")); !ok || string(missed) != "cluster: b-relay-a was not Available again within 0 s\n" {
 		t.Fatalf("row 13 with block 1 Quarantined: ok %t, missed.txt %q, calls\n%s", ok, missed, calls)
 	}
@@ -717,9 +718,13 @@ func TestX04Left(t *testing.T) {
 	if o, err := PlannedEnd(out, "main"); err != nil || o.Result != "fail" {
 		t.Errorf("PlannedEnd() of what is left = %+v, %v; want fail", o, err)
 	}
+	clocks, _ := os.ReadFile(filepath.Join(out, "clocks.txt"))
+	if d := clockDiff(out); strings.Count(string(clocks), "\n") != 4 || d <= 0 || d >= maxClockDiff || !strings.Contains(calls, "on 10.78.0.22 date") {
+		t.Errorf("clocks.txt %q gives %v, want two lines of row 0 and two of the exit that differ by less than %v", clocks, d, maxClockDiff)
+	}
 	// Call c is known also when it does not end in row 20, and with a last
 	// line of its steps cut short.
-	calls, out, ok = driver(t, journalSh+cutSteps+"steps=(); row_0; row_1; row_3; row_15; row_16; row_17; row_19; cap=0; row_20", "FAKE_WATCH=1", "FAKE_STUCK=c-bye")
+	calls, out, ok = driver(t, journalSh+on+cutSteps+"steps=(); row_0; row_1; row_3; row_15; row_16; row_17; row_19; cap=0; row_20", "FAKE_WATCH=1", "FAKE_STUCK=c-bye")
 	b, _ := os.ReadFile(filepath.Join(out, "handover.json"))
 	missed, _ := os.ReadFile(filepath.Join(out, "missed.txt"))
 	if want := `{"block":"b-relay-a","new":"u-relay-c","call":"call-c","old":"u-relay-a","oldEpoch":"ea"}`; !ok || compact(t, b) != want ||
@@ -727,7 +732,7 @@ func TestX04Left(t *testing.T) {
 		t.Errorf("row 20 without the end of call c: ok %t, missed.txt %q, handover.json %s, calls\n%s\nwant %s", ok, missed, b, calls, want)
 	}
 	// Before the first relay, nothing is known of either file.
-	calls, out, ok = driver(t, "g2_relay() { return 1; }; row_0; row_1")
+	calls, out, ok = driver(t, "on() { return 1; }; g2_relay() { return 1; }; row_0; row_1")
 	if files, _ := filepath.Glob(filepath.Join(out, "*.json")); ok || slices.ContainsFunc(files, func(f string) bool { return strings.HasSuffix(f, "/handover.json") }) ||
 		!strings.Contains(calls, "labcap stopped") {
 		t.Errorf("row 1 without A: ok %t, files %q, calls\n%s\nwant a failure, no handover.json and labcap stopped", ok, files, calls)

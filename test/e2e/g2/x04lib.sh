@@ -51,6 +51,17 @@ x04_lists() {
   done
 }
 
+# clocks appends "IP HOST VM HOST" to clocks.txt for the VMs of the UAs,
+# which time the call steps: the VM's CLOCK_REALTIME in ns between two of
+# the host's.
+clocks() {
+  local ip before vm
+  for ip in 10.78.0.21 10.78.0.22; do
+    before=$(date +%s%N)
+    if vm=$(on "$ip" 'date +%s%N'); then echo "$ip $before $vm $(date +%s%N)" >>"$out/clocks.txt"; fi
+  done
+}
+
 # cap is the limit in seconds of each wait, X04_CAP or 120; up lists the
 # calls set up and not yet ended, the last one first.
 cap=${X04_CAP:-120} up=()
@@ -180,17 +191,19 @@ x04_ids() {
 
 # x04_left keeps, when a step ended the driver before the end of row 20,
 # what the run left by then: the watches, call c's Call-ID and the gate
-# journals.
+# journals. At every exit it then reads the clocks once more.
 x04_left() {
   local c
-  [[ -z ${x04_whole:-} ]] || return 0
-  end_watches
-  # A last line cut short fails jq after it gave the Call-ID.
-  [[ -z ${c_claim:-} ]] || call_c || true
-  [[ -z ${c_call:-} ]] || x04_ids
-  for c in "${a_claim:-}" "${uids[relay-b]:-}" "${c_claim:-}"; do
-    [[ -z $c || -e $out/journal-worker-a-$c.ng.journal ]] || journal "$c"
-  done
+  if [[ -z ${x04_whole:-} ]]; then
+    end_watches
+    # A last line cut short fails jq after it gave the Call-ID.
+    [[ -z ${c_claim:-} ]] || call_c || true
+    [[ -z ${c_call:-} ]] || x04_ids
+    for c in "${a_claim:-}" "${uids[relay-b]:-}" "${c_claim:-}"; do
+      [[ -z $c || -e $out/journal-worker-a-$c.ng.journal ]] || journal "$c"
+    done
+  fi
+  clocks
 }
 
 # call_c sets c_call to call c's Call-ID in the UAs' files.
@@ -212,6 +225,7 @@ miss() {
 # EndpointOwnerships that name each gate.
 row_0() {
   at_exit x04_left
+  clocks
   x04_watch
   node_stream
   kc get resourceslices -o json >"$out/slices.json"

@@ -54,6 +54,7 @@ func Missed(dir string) (g1.Observation, bool, error) {
 		voids = append(voids, "missed.txt is empty or ends within a line")
 	}
 	stall, windows := missedInStall(dir)
+	diff := clockDiff(dir)
 	for line := range strings.Lines(string(b)) {
 		what, why, _ := strings.Cut(strings.TrimSpace(line), ": ")
 		cut := !strings.HasSuffix(line, "\n") // maybe within the limit
@@ -67,8 +68,8 @@ func Missed(dir string) (g1.Observation, bool, error) {
 			step, err := readStep(dir, f[1], f[2])
 			result := step.Result
 			switch {
-			case stalled && strings.HasPrefix(result, "SIP/2.0 408") && step.in(windows):
-				voids = append(voids, fmt.Sprintf("%s: %s, but %s, or within the %v that the clocks may differ", why, result, stall, clockSlack))
+			case stalled && strings.HasPrefix(result, "SIP/2.0 408") && step.in(windows, diff):
+				voids = append(voids, fmt.Sprintf("%s: %s, but %s, or within the %v that the clocks may differ", why, result, stall, diff))
 			case strings.HasPrefix(result, "SIP/2.0 ") && !strings.HasPrefix(result, "SIP/2.0 2"):
 				fails = append(fails, fmt.Sprintf("%s: %s", why, result))
 			default:
@@ -134,16 +135,46 @@ type callStep struct {
 	Start, End time.Time
 }
 
-// clockSlack is more than the clocks of a UA's VM, which times its steps,
-// and of the lab's host, which times the beats, differ: the VMs' chrony
-// follows the host.
-const clockSlack = time.Second
+// maxClockDiff is assumed when clocks.txt does not tell.
+const maxClockDiff = time.Second
 
-// in reports whether s may have run in one of the stalls. It may if
-// there are none, as then they are not known, or if s has no end.
-func (s callStep) in(stalls []lab.Window) bool {
+// clockDiff is the most that the clock of a UA's VM, which times its
+// steps, and the host's, which times the beats, may differ. Each line of
+// clocks.txt has the VM's IP and its time between two of the host's, from
+// row 0 or the exit. A line that took ssh longer than maxClockDiff counts
+// only with what it shows for certain.
+func clockDiff(dir string) time.Duration {
+	b, err := os.ReadFile(filepath.Join(dir, "clocks.txt"))
+	if err != nil {
+		return maxClockDiff
+	}
+	var diff time.Duration
+	lines := map[string]int{}
+	for l := range strings.Lines(string(b)) {
+		var ip string
+		var before, vm, after int64
+		if n, err := fmt.Sscanf(l, "%s %d %d %d\n", &ip, &before, &vm, &after); err != nil || n != 4 || after < before {
+			continue
+		}
+		if time.Duration(after-before) > maxClockDiff {
+			diff = max(diff, time.Duration(before-vm), time.Duration(vm-after))
+			continue
+		}
+		lines[ip]++
+		diff = max(diff, time.Duration(vm-before), time.Duration(after-vm))
+	}
+	if lines["10.78.0.21"] < 2 || lines["10.78.0.22"] < 2 {
+		return max(diff, maxClockDiff)
+	}
+	return diff
+}
+
+// in reports whether s may have run in one of the stalls, when its clock
+// and theirs differ by up to diff. It may if there are none, as then they
+// are not known, or if s has no end.
+func (s callStep) in(stalls []lab.Window, diff time.Duration) bool {
 	return len(stalls) == 0 || s.End.IsZero() || slices.ContainsFunc(stalls, func(w lab.Window) bool {
-		return w.From.Before(s.End.Add(clockSlack)) && w.To.After(s.Start.Add(-clockSlack))
+		return w.From.Before(s.End.Add(diff)) && w.To.After(s.Start.Add(-diff))
 	})
 }
 
