@@ -46,20 +46,20 @@ func TestRestartIdentity(t *testing.T) {
 		// want is each judge's result and the start of its first reason.
 		wantA, wantB string
 	}{
-		{"kept", nil, nil, "holds", "void the driver does not measure"},
+		{"kept", nil, nil, "holds", "void steps.txt has no row after row 6"},
 		{"A's RTPengine restarted", nil, map[string]string{"after-relay-a": "relay 10 500\nrtpengine 12 900\ngate 9001\n"},
-			"fail relay-a was", "void the driver does not measure"},
-		{"A exited", nil, map[string]string{"after-relay-a": "relay exited\n"}, "fail relay-a was", "void the driver does not measure"},
+			"fail relay-a was", "void steps.txt has no row after row 6"},
+		{"A exited", nil, map[string]string{"after-relay-a": "relay exited\n"}, "fail relay-a was", "void steps.txt has no row after row 6"},
 		{"B's gate changed", nil, map[string]string{"after-relay-b": "relay 10 500\nrtpengine 11 510\ngate 9002\n"},
 			"holds", "fail relay-b was"},
-		{"A drained before it should", nil, map[string]string{"variant": "restart-before-drain"}, "fail A's epoch after the restart: draining true", "void the driver does not measure"},
+		{"A drained before it should", nil, map[string]string{"variant": "restart-before-drain"}, "fail A's epoch after the restart: draining true", "void steps.txt has no row after row 6"},
 		{"B not back", []ev{{"p1", 10, "register", nil}, {"p1", 20, "stop", nil}, {"p2", 30, "register", nil}, relayBack("p2", 31, "ua", "ea")},
 			map[string]string{"log-relay-b.log": holding("ub", "eb") + "[1797794306.163441] INFO: [control] Received command 'ping' from 127.0.0.1:38540\n" + late + "voip-relay run: rtpengine exited: signal: killed\n"},
-			"fail relay-b did not connect", "void the driver does not measure"},
+			"fail relay-b did not connect", "void steps.txt has no row after row 6"},
 		{"no restart", []ev{{"p1", 10, "register", nil}}, nil, "void worker-a's record has 1 node processes", "void worker-a's record has 1"},
-		{"A unread after", nil, map[string]string{"after-relay-a": ""}, "void no identity-after-relay-a.txt", "void the driver does not measure"},
+		{"A unread after", nil, map[string]string{"after-relay-a": ""}, "void no identity-after-relay-a.txt", "void steps.txt has no row after row 6"},
 		{"no RTPengine", nil, map[string]string{"before-relay-a": "relay 10 500\ngate 9001\n", "after-relay-a": "relay 10 500\ngate 9001\n"},
-			"void 0 rtpengine lines", "void the driver does not measure"},
+			"void 0 rtpengine lines", "void steps.txt has no row after row 6"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rec := restarted
@@ -87,7 +87,7 @@ func TestRestartIdentity(t *testing.T) {
 			if err != nil || !first(ra, "x04-a-restart-identity", tc.wantA) {
 				t.Errorf("RestartIdentity() = %+v, %v; want %q", ra, err, tc.wantA)
 			}
-			rb, err := BControl(dir)
+			rb, err := BControl(dir, cmp.Or(tc.files["variant"], "main"))
 			if err != nil || !first(rb, "x04-b-control", tc.wantB) {
 				t.Errorf("BControl() = %+v, %v; want %q", rb, err, tc.wantB)
 			}
@@ -102,7 +102,7 @@ func TestRestartIdentity(t *testing.T) {
 	if o, err := RestartIdentity(dir, "main"); err != nil || !first(o, "x04-a-restart-identity", "fail relay-a was") || !strings.Contains(fmt.Sprint(o.Reasons), "observation-requirement/") {
 		t.Errorf("RestartIdentity() of an A that exited, without the node's log = %+v, %v; want fail, with a void reason", o, err)
 	}
-	if o, err := BControl(dir); err != nil || !first(o, "x04-b-control", "void no node-worker-a-*.log") {
+	if o, err := BControl(dir, "main"); err != nil || !first(o, "x04-b-control", "void no node-worker-a-*.log") {
 		t.Errorf("BControl() without the node's log = %+v, %v; want void", o, err)
 	}
 	dir = writeRun(t, otherBoot, nil)

@@ -67,7 +67,8 @@ type ears struct {
 	calls  map[string]placed
 	sides  map[string][2]side
 	bridge []capture.UDP
-	holes  []string // in bridge
+	holes  []string // in bridge or in the calls' blocks
+	lost   []string // the holes in bridge alone
 	stalls []lab.Window
 	unsure bool // of the stalls
 	params oracle.Params
@@ -90,10 +91,11 @@ func readEars(dir, variant string) *ears {
 	steps, at, errAt := stepTimes(dir)
 	var st capture.Stats
 	if e.bridge, st, err = capture.ReadUDP(filepath.Join(dir, "capture", "bridge.pcap")); err != nil {
-		e.holes = append(e.holes, g0a.MaskText(dir, err.Error()))
+		e.lost = []string{g0a.MaskText(dir, err.Error())}
 	} else {
-		e.holes = append(e.holes, bridgeHoles(dir, st, steps, at)...)
+		e.lost = bridgeHoles(dir, st, steps, at)
 	}
+	e.holes = append(e.holes, e.lost...)
 	var errS error
 	// The driver may have stopped in any step, so nothing is known of the
 	// time after the last beat.
