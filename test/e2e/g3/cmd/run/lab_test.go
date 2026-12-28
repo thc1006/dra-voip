@@ -2512,6 +2512,7 @@ func TestLabDryRunSIP(t *testing.T) {
 	for _, tc := range []struct{ id, variant, install string }{
 		{"M09", "m09-change", "blocks=2 codec-change"},
 		{"M09", "m09-refused", "blocks=2 codec-change"},
+		{"M09", "m09-restart", "blocks=2 codec-change"},
 		{"M13", "m13-refuse", "blocks=2"},
 		{"M14", "m14-retransmit", "blocks=2 relay-faults"},
 		{"M14", "m14-cancel-in-offer", "blocks=2 relay-faults"},
