@@ -147,6 +147,9 @@ func TestG2DTLS(t *testing.T) {
 		"setups":    strings.Replace(dtls, "a=sendrecv", "a=setup:holdconn\r\na=sendrecv", 1),
 		"with SDES": strings.Replace(dtls, "a=sendrecv", key+"a=sendrecv", 1),
 		"SDES":      sdes,
+		"blank":     strings.Replace(dtls, fingerprint, "\r\n"+fingerprint, 1),
+		"return":    strings.Replace(dtls, fingerprint, "\r"+fingerprint, 1),
+		"space":     strings.Replace(dtls, "m=audio", " m=audio", 1),
 	} {
 		if _, m := k.inviteSDP("dtls-"+strings.ReplaceAll(name, " ", "-"), "callee@"+callee, sdp); m.Status != 488 {
 			t.Errorf("%s: final response %d, want 488", name, m.Status)
@@ -162,6 +165,12 @@ func TestG2DTLS(t *testing.T) {
 		"to-avp":       {offer, answer},
 		"savpf-to-avp": {offer, strings.Replace(answer, "RTP/SAVP", "RTP/SAVPF", 1)},
 		"no-print":     {dtls, strings.Replace(answer, fingerprint, "", 1)},
+		"two-prints":   {dtls, strings.Replace(answer, fingerprint, fingerprint+fingerprint, 1)},
+		"no-setup":     {dtls, strings.Replace(answer, "a=setup:active\r\n", "", 1)},
+		"nul":          {dtls, strings.Replace(answer, "a=sendrecv", "a=x\x00\r\na=sendrecv", 1)},
+		"blank":        {dtls, strings.Replace(answer, fingerprint, "\r\n"+fingerprint, 1)},
+		"return":       {dtls, strings.Replace(answer, fingerprint, "\r"+fingerprint, 1)},
+		"space":        {dtls, strings.Replace(answer, "m=audio", " m=audio", 1)},
 		"two-sections": {dtls, strings.Replace(answer, fingerprint, "", 1) + "m=audio 9 UDP/TLS/RTP/SAVP 0\r\n" + fingerprint},
 		"session-too":  {dtls, strings.Replace(strings.Replace(answer, "sha-256", "sha-1", 1), "t=0 0\r\n", "t=0 0\r\n"+fingerprint, 1)},
 		"actpass":      {dtls, strings.Replace(answer, "a=setup:active", "a=setup:actpass", 1)},
