@@ -109,8 +109,11 @@ func RanPast(cp Capture, s StopHealth) bool {
 		cp.StatsPrinted && cp.TailComplete && cp.Stop.ExitCode == 0
 }
 
-// dropsOK reports whether tcpdump printed 0 kernel drops.
-func dropsOK(cp Capture) bool { return cp.KernelDrops != nil && *cp.KernelDrops == 0 }
+// dropsOK reports whether tcpdump printed 0 kernel drops and the pcap has
+// every datagram it captured.
+func dropsOK(cp Capture) bool {
+	return cp.KernelDrops != nil && *cp.KernelDrops == 0 && cp.Lost == ""
+}
 
 // maxGap is the longest pause of the control traffic that leaves a
 // capture whole.

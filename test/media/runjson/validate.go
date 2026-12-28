@@ -937,13 +937,13 @@ var tcpdumpCount = regexp.MustCompile(`(?m)^([0-9]+) packets? (captured|received
 // mayHaveLost reports whether cp leaves open that it lost a packet:
 // tcpdump did not exit 0, printed no statistics, reported a kernel or
 // interface drop, or its filter received a packet it neither captured nor
-// dropped; or the pcap ends inside a record.
+// dropped; or the pcap ends inside a record or may lack a datagram.
 func (cp Capture) mayHaveLost() bool {
 	n := map[string]int{}
 	for _, m := range tcpdumpCount.FindAllStringSubmatch(string(cp.Stderr), -1) {
 		n[m[2]], _ = strconv.Atoi(m[1])
 	}
-	return cp.Stop.ExitCode != 0 || !cp.TailComplete || !cp.StatsPrinted || cp.KernelDrops == nil || *cp.KernelDrops > 0 || cp.DroppedByInterface != nil && *cp.DroppedByInterface > 0 ||
+	return cp.Stop.ExitCode != 0 || !cp.TailComplete || cp.Lost != "" || !cp.StatsPrinted || cp.KernelDrops == nil || *cp.KernelDrops > 0 || cp.DroppedByInterface != nil && *cp.DroppedByInterface > 0 ||
 		n["received by filter"] != n["captured"]+n["dropped by kernel"]
 }
 
