@@ -35,6 +35,17 @@ import (
 	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
+// newServedNode is newStartNode after its first start, which initialized
+// the record.
+func newServedNode(t *testing.T) *testNode {
+	t.Helper()
+	tn := newStartNode(t)
+	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil {
+		t.Fatal(err)
+	}
+	return tn
+}
+
 // retireSpec has the record list testBlock retired.
 func (tn *testNode) retireSpec() {
 	tn.api.mu.Lock()
@@ -79,7 +90,7 @@ func (tn *testNode) syncedRetired(t *testing.T) []v1alpha1.RetiredBlock {
 // next round, neither published nor granted (design L99, L246), and
 // listed clean in status.retiredBlocks once synced.
 func TestRetireAvailable(t *testing.T) {
-	tn := newTestNode(t)
+	tn := newServedNode(t)
 	tn.retireSpec()
 	if err := tn.RetireBlocks(t.Context()); err != nil {
 		t.Fatal(err)
@@ -202,7 +213,7 @@ func TestRetireAddress(t *testing.T) {
 		clean bool
 	}{{"Available", true}, {"Cooling", true}, {"Quarantined", false}} {
 		t.Run(c.from, func(t *testing.T) {
-			tn := newTestNode(t)
+			tn := newServedNode(t)
 			switch c.from {
 			case "Cooling":
 				tn.cooling(t, 5)
@@ -301,6 +312,41 @@ func TestStartIsolatesRetiredAddress(t *testing.T) {
 		if got := tn.block(t).State; got != "Quarantined" {
 			t.Errorf("row %d: block %s, want Quarantined", row, got)
 		}
+	}
+}
+
+// The blocks of a transferred record retire once its initialization, which
+// fails first, is committed, and one retired later does too.
+func TestRetireAfterTransferRetried(t *testing.T) {
+	tn := newStartNode(t)
+	eo, second := grownEO(t, 20256)
+	third := grow(t, &eo, 20512, 2)
+	tn.api.eo.Spec = eo.Spec
+	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil {
+		t.Fatal(err)
+	}
+	tn.transferHere()
+	tn.Reconcile.Incarnation = 2
+	tn.bqs.onCreate = func(*v1alpha1.BlockQuarantine) { tn.api.getErrs = 1 }
+	if err := tn.reconcileRound(t.Context()); !errors.Is(err, reconcile.ErrRetry) {
+		t.Fatalf("round with the base unread: %v, want ErrRetry", err)
+	}
+	tn.bqs.onCreate = nil
+	tn.api.eo.Spec.Blocks[0].Retired, tn.api.eo.Spec.Blocks[1].Retired = true, true
+	if err := errors.Join(tn.RetireBlocks(t.Context()), tn.reconcileRound(t.Context()), tn.RetireBlocks(t.Context())); err != nil {
+		t.Fatal(err)
+	}
+	want := []v1alpha1.RetiredBlock{{Name: testBlock}, {Name: endpoint.DeviceName(second)}}
+	if got := tn.syncedRetired(t); !slices.Equal(got, want) {
+		t.Errorf("retiredBlocks %+v, want %+v", got, want)
+	}
+	tn.api.eo.Spec.Blocks[2].Retired = true
+	if err := tn.RetireBlocks(t.Context()); err != nil {
+		t.Errorf("a later retirement: %v", err)
+	}
+	want = append(want, v1alpha1.RetiredBlock{Name: endpoint.DeviceName(third)})
+	if got := tn.syncedRetired(t); !slices.Equal(got, want) {
+		t.Errorf("retiredBlocks %+v, want %+v", got, want)
 	}
 }
 

@@ -28,7 +28,9 @@ import (
 )
 
 // RetireBlocks moves each Available or Quarantined block that n's record
-// retires to Retired (design L698, L715).
+// retires to Retired (design L698, L715), once the record's initialization
+// is committed: trying that again takes localGen back, which a tightening
+// must not see.
 func (n *Node) RetireBlocks(ctx context.Context) error {
 	eo, err := n.readRecord(ctx)
 	if err != nil {
@@ -36,6 +38,10 @@ func (n *Node) RetireBlocks(ctx context.Context) error {
 	}
 	var blocks []state.NamedBlock
 	err = n.Ledger.view(func(tx *ledgerTx) error {
+		_, acked, err := tx.Gens()
+		if err != nil || acked == 0 {
+			return err
+		}
 		all, err := tx.tx.Blocks(n.Record)
 		for _, b := range all {
 			if (b.State == "Available" || b.State == "Quarantined") && retires(eo, b.Name) {
