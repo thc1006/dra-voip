@@ -42,8 +42,10 @@ type Pairs struct {
 }
 
 // Step has the milliseconds of one step in the pairs: from the request on,
-// or for the gaps the longest of a run's call. DRA and Arm are of the runs
-// that saw it, and Diff of Arm less DRA in the pairs where both did.
+// or for the gaps the longest of a run's call, in gapLessStops without the
+// time that a stop of a UA made, but with all media lost in a row. DRA and
+// Arm are of the runs that saw it, and Diff of Arm less DRA in the pairs
+// where both did.
 type Step struct {
 	Name string  `json:"name"`
 	DRA  *Spread `json:"dra,omitempty"`
@@ -69,7 +71,7 @@ func spread(v []float64) *Spread {
 }
 
 // pairSteps are the steps of a run, in the order they come in.
-var pairSteps = []string{"allocated", "serving", "ready", "probe", "first", "gap"}
+var pairSteps = []string{"allocated", "serving", "ready", "probe", "first", "gap", "gapLessStops"}
 
 // pairRun is a run of an arm: its verdict, whether its driver gave up, and
 // the milliseconds of each step that it saw.
@@ -149,8 +151,8 @@ func ReadPairs(dirs []string, formal bool) ([]Pairs, error) {
 	return out, nil
 }
 
-// readPairRun reads the run in dir from its run.json, expansion.json and
-// gave-up.
+// readPairRun reads the run in dir from its run.json, expansion.json, gave-up
+// and the logs of its call.
 func readPairRun(dir string, formal bool) (pairRun, error) {
 	var run struct {
 		Purpose string
@@ -185,6 +187,15 @@ func readPairRun(dir string, formal bool) (pairRun, error) {
 	// With a direction left out, the longest gap is not known.
 	if len(e.Gaps) == 2 {
 		r.steps["gap"] = ms(max(e.Gaps[0].End.Sub(e.Gaps[0].Start), e.Gaps[1].End.Sub(e.Gaps[1].Start)))
+	}
+	// What is missing, the run's verdict names.
+	if ways, _ := callGaps(filepath.Join(dir, "call"), e.Accepted); len(ways) == 2 {
+		var longest time.Duration
+		for _, g := range slices.Concat(ways...) {
+			d := g.End.Sub(g.Start)
+			longest = max(longest, d-g.idle, min(d, g.lost))
+		}
+		r.steps["gapLessStops"] = ms(longest)
 	}
 	_, err := os.Stat(filepath.Join(dir, "gave-up"))
 	r.gaveUp = err == nil

@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -113,5 +114,36 @@ func TestReadPairsOfThree(t *testing.T) {
 	}
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Errorf("ReadPairs = %+v, %v, want %+v", got, err, want)
+	}
+}
+
+// A stop of ua-a is taken off a gap, but not the media that the network
+// lost meanwhile.
+func TestReadPairsStops(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		stopFrom, stopTo int
+		lostFrom, lostTo int
+		gap              float64
+	}{
+		{"a stop of 200 ms", 100, 110, 0, 0, 20},
+		{"100 ms lost", 0, 0, 100, 105, 120},
+		{"280 ms lost, a stop for 200 ms of it", 102, 112, 100, 114, 280},
+		{"320 ms lost of a stop of 2 s", 100, 200, 100, 116, 320},
+	} {
+		dir, files := t.TempDir(), b02Run()
+		if tc.stopTo > 0 {
+			stopUA("call", tc.stopFrom, tc.stopTo)(files)
+		}
+		in := strings.SplitAfter(files["call/ua-b/out/rtp-in.tsv"], "\n")
+		files["call/ua-b/out/rtp-in.tsv"] = strings.Join(slices.Delete(in, tc.lostFrom, tc.lostTo), "")
+		files["run.json"] = `{"verdict": {"value": "PASS"}}`
+		files["expansion.json"] = fmt.Sprintf(`{"accepted": %q}`, at(1).Format(time.RFC3339Nano))
+		for f, s := range files {
+			writeFile(t, filepath.Join(dir, f), s)
+		}
+		if r, err := readPairRun(dir, false); err != nil || r.steps["gapLessStops"] != tc.gap {
+			t.Errorf("%s: steps = %v, %v, want gapLessStops %v", tc.name, r.steps, err, tc.gap)
+		}
 	}
 }

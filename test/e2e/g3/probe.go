@@ -203,8 +203,9 @@ func CallGaps(dir string, since time.Time) ([]Gap, error) {
 type gap struct {
 	Gap
 	next int           // of the packets that arrived, the one that ended it
-	idle time.Duration // how much of a gap over sip.MaxGap a stop of the UA by made
+	idle time.Duration // how much of a gap over idleAfter a stop of the UA by made
 	by   string
+	lost time.Duration // the media lost in a row, a part of it in such a gap
 }
 
 // callGaps returns every gap of each direction that CallGaps judges, with
@@ -272,8 +273,8 @@ func callGaps(dir string, since time.Time) ([][]gap, error) {
 		for i := range gs {
 			g := &gs[i]
 			g.From = way[0]
-			if g.End.Sub(g.Start) > sip.MaxGap {
-				g.idle, g.by = stopped(way, sent, back, ps, *g)
+			if g.End.Sub(g.Start) > idleAfter {
+				g.idle, g.by, g.lost = stopped(way, sent, back, ps, *g)
 			}
 		}
 		all = append(all, gs)
@@ -287,8 +288,9 @@ const idleAfter = 3 * inject.PTime
 
 // stopped returns for how long a UA's own stop made g, the time without one
 // of ps that ps[g.next] ended, and the UA: that of way which sent sent, or
-// the other, which sent back.
-func stopped(way [2]string, sent, back, ps []sip.Packet, g gap) (time.Duration, string) {
+// the other, which sent back. It also returns the media that the network
+// lost in a row meanwhile.
+func stopped(way [2]string, sent, back, ps []sip.Packet, g gap) (time.Duration, string, time.Duration) {
 	place := func(p sip.Packet) int {
 		return slices.IndexFunc(sent, func(q sip.Packet) bool { return q.Seq == p.Seq && q.Sum == p.Sum })
 	}
@@ -296,10 +298,7 @@ func stopped(way [2]string, sent, back, ps []sip.Packet, g gap) (time.Duration, 
 	if g.next < len(ps) {
 		last, open = place(ps[g.next]), ps[g.next].At.After(g.End)
 	}
-	// The network lost what was sent for that long, whoever stopped meanwhile.
-	if lostRun(sent[first+1:], ps, g.End) > sip.MaxGap {
-		return 0, ""
-	}
+	lost := lostRun(sent[first+1:], ps, g.End)
 	// A stop after the packet that ended g was sent did not hold that one.
 	d := idle(sent, g, func(i int) bool { return first < i && i <= last })
 	// The other UA reads what waits as soon as it runs again, so its stop
@@ -309,9 +308,9 @@ func stopped(way [2]string, sent, back, ps []sip.Packet, g gap) (time.Duration, 
 		return late >= -inject.PTime && (late <= inject.PTime || open)
 	})
 	if b > d {
-		return b, way[1]
+		return b, way[1], lost
 	}
-	return d, way[0]
+	return d, way[0], lost
 }
 
 // idle returns how much of g the UA that sent out did not run, by its stops
