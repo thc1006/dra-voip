@@ -1,0 +1,164 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package m04
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"slices"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/test/e2e/g2"
+)
+
+// Stop is m04lab.sh's stopped.json: when and why it stopped early, and the
+// relay that did not come up, if that was why.
+type Stop struct {
+	At         time.Time
+	Why, Relay string
+	err        error // why stopped.json could not be read
+}
+
+// podWait is under the 300 s that m04lab.sh gives a relay's Pod.
+const podWait = 4 * time.Minute
+
+// readStop returns dir's stopped.json, or nil without one.
+func readStop(dir string) *Stop {
+	s := &Stop{}
+	s.err = g2.ReadJSON(dir, "stopped.json", s)
+	if errors.Is(s.err, fs.ErrNotExist) {
+		return nil
+	}
+	return s
+}
+
+// at returns when the run stopped, or a zero time for one that did not.
+func (s *Stop) at() time.Time {
+	if s == nil {
+		return time.Time{}
+	}
+	return s.At
+}
+
+// judge returns why the stop fails the run in dir: s.Relay got no Pod in a
+// minute, had one aborted by voip-controller or not Ready podWait after its
+// creation. Any other stop is void, as is one with a Node that was not
+// Ready or is under pressure, an image not pulled or a file it cannot read.
+func (s Stop) judge(dir string) error {
+	fail, err := s.failure(dir)
+	switch {
+	case s.err != nil:
+		return void(s.err)
+	case err != nil:
+		return fmt.Errorf("%s: %w", s.Why, void(err))
+	case fail != "":
+		return fmt.Errorf("%s: %s", s.Why, fail)
+	}
+	return fmt.Errorf("%s: %w", s.Why, ErrVoid)
+}
+
+func (s Stop) failure(dir string) (string, error) {
+	var nodes corev1.NodeList
+	var relays v1alpha1.RelayList
+	err := g2.ReadJSON(dir, "nodes.json", &nodes)
+	if s.Relay != "" {
+		err = errors.Join(err, g2.ReadJSON(dir, "relays.json", &relays))
+	}
+	if err != nil {
+		return "", err
+	}
+	if len(nodes.Items) == 0 {
+		return "", errors.New("nodes.json has no Node")
+	}
+	i := slices.IndexFunc(relays.Items, func(r v1alpha1.Relay) bool { return r.Name == s.Relay })
+	since := s.At.Add(-time.Minute)
+	if i >= 0 {
+		since = relays.Items[i].CreationTimestamp.Time
+	}
+	for _, n := range nodes.Items {
+		if err := healthy(n, since); err != nil {
+			return "", err
+		}
+	}
+	if i >= 0 {
+		return s.relayFailure(dir, relays.Items[i])
+	}
+	return "", nil
+}
+
+// healthy returns an error unless n has been Ready from since on and is
+// under no pressure.
+func healthy(n corev1.Node, since time.Time) error {
+	ready := false
+	for _, c := range n.Status.Conditions {
+		switch {
+		case c.Type == corev1.NodeReady:
+			ready = c.Status == corev1.ConditionTrue && !c.LastTransitionTime.After(since)
+		case c.Status == corev1.ConditionTrue:
+			return fmt.Errorf("node %s has %s", n.Name, c.Type)
+		}
+	}
+	if !ready {
+		return fmt.Errorf("node %s was not Ready all the time from %s", n.Name, clock(since))
+	}
+	return nil
+}
+
+// relayFailure returns how relay r failed to start, if it did.
+func (s Stop) relayFailure(dir string, r v1alpha1.Relay) (string, error) {
+	if n := len(r.Status.AbortedPodUIDs); n > 0 {
+		return fmt.Sprintf("voip-controller aborted %d of its Pods", n), nil
+	}
+	var pods corev1.PodList
+	if err := g2.ReadJSON(dir, "pods.json", &pods); err != nil {
+		return "", err
+	}
+	i := slices.IndexFunc(pods.Items, func(p corev1.Pod) bool { return p.Name == r.Name })
+	if i < 0 {
+		// m04lab.sh waits 60 s for the Pod.
+		if age := s.At.Sub(r.CreationTimestamp.Time); age >= 50*time.Second {
+			return fmt.Sprintf("it has no Pod %v after its creation", age), nil
+		}
+		return "", nil
+	}
+	p := pods.Items[i]
+	age := s.At.Sub(p.CreationTimestamp.Time)
+	if age < podWait || slices.ContainsFunc(p.Status.Conditions, func(c corev1.PodCondition) bool {
+		return c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue
+	}) {
+		return "", nil
+	}
+	why := fmt.Sprintf("its Pod is not Ready %v after its creation", age)
+	for _, c := range p.Status.Conditions {
+		if c.Type == corev1.PodScheduled && c.Status != corev1.ConditionTrue {
+			why += "; " + c.Message
+		}
+	}
+	for _, c := range slices.Concat(p.Status.InitContainerStatuses, p.Status.ContainerStatuses) {
+		if w := c.State.Waiting; w != nil {
+			why += "; " + c.Name + ": " + w.Reason
+			if imageLacks(w.Reason) {
+				return "", errors.New(why)
+			}
+		}
+	}
+	return why, nil
+}
