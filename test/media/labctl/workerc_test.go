@@ -17,12 +17,14 @@ limitations under the License.
 package labctl
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -93,7 +95,14 @@ func TestCreateWorkerC(t *testing.T) {
 			err = json.Unmarshal(b, &recs)
 		}
 		if err != nil || len(recs) != 1 || recs[0].Domain != d || recs[0].MgmtMAC != "52:54:00:4e:00:0d" || recs[0].MediaTap != "lm-worker-c" {
-			t.Errorf("round %d: evidence %+v, %v", round, recs, err)
+			t.Fatalf("round %d: evidence %+v, %v", round, recs, err)
+		}
+		// g0run compares a run's facts with the record's, as with build.json's.
+		got := recs[0]
+		got.Secrets = nil
+		if now, err := VMFacts(t.Context(), e, lab.WorkerC()); err != nil || !reflect.DeepEqual(got, now) ||
+			got.Boot.Boot != testBoot || got.Boot.KernelSHA256 == "" || got.Boot.Release != bootVersion || len(recs[0].Secrets) != 2 {
+			t.Errorf("round %d: evidence %+v, the facts now %+v, %v", round, recs[0], now, err)
 		}
 		booted := slices.ContainsFunc(h.calls, func(c []string) bool {
 			return c[0] == "ssh" && slices.Contains(c, "dravoip@10.78.0.13") && strings.Contains(c[len(c)-1], "cloud-init")
@@ -120,6 +129,23 @@ func TestCreateWorkerC(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+	}
+}
+
+// Without a fact of worker-c, create-worker-c fails and writes no record.
+func TestCreateWorkerCFactsFail(t *testing.T) {
+	_, e, o := workerCLab(t)
+	exec := e.Exec
+	e.Exec = func(ctx context.Context, argv []string, stdin []byte) ([]byte, []byte, error) {
+		if argv[0] == "ssh" && strings.Contains(argv[len(argv)-1], "/proc/cmdline") {
+			return nil, nil, &lab.ExitError{Code: 255}
+		}
+		return exec(ctx, argv, stdin)
+	}
+	err := CreateWorkerC(t.Context(), e, o)
+	_, serr := os.Stat(filepath.Join(e.EvidenceDir, "lab-build", testBuild, "worker-c.json"))
+	if err == nil || !strings.Contains(err.Error(), "/proc/cmdline") || !errors.Is(serr, fs.ErrNotExist) {
+		t.Errorf("create: %v; worker-c.json: %v", err, serr)
 	}
 }
 

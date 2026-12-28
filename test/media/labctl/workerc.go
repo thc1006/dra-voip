@@ -37,8 +37,9 @@ var workerCSteps = []upPhase{{"disks", disks}, {"seed", seedWorkerC}, {"domains"
 // CreateWorkerC makes worker-c for the current build from the base image,
 // with its own disk, seed, host key, MACs and UUID, and waits for its
 // first boot. Its domain and files are recorded in the build's inventory,
-// and its record, with MACs, taps and UUID, goes to worker-c.json in the
-// build's evidence. It refuses a worker-c domain that is there.
+// and its record, which has the facts Checks reads of each VM, goes to
+// worker-c.json in the build's evidence. It refuses a worker-c domain that
+// is there.
 func CreateWorkerC(ctx context.Context, e Env, o UpOptions) error {
 	s, err := LoadState(e.StateDir)
 	switch {
@@ -72,7 +73,12 @@ func CreateWorkerC(ctx context.Context, e Env, o UpOptions) error {
 			return fmt.Errorf("worker-c %s: %w", p.name, err)
 		}
 	}
-	b, err := json.MarshalIndent(u.rec.VMs, "", "  ")
+	r, err := VMFacts(ctx, u.e, v)
+	if err != nil {
+		return err
+	}
+	r.Secrets = u.rec.VMs[0].Secrets
+	b, err := json.MarshalIndent([]lab.VMRecord{r}, "", "  ")
 	dir := filepath.Join(e.EvidenceDir, "lab-build", u.rec.BuildID)
 	if err == nil {
 		err = os.MkdirAll(dir, 0o700)
