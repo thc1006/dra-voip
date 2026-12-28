@@ -183,15 +183,16 @@ func wholeNegative(dir string, c judge.Direction, ds []judge.Direction, l judge.
 	return out
 }
 
-// forwardGap is how long the relay may take to send on what it got.
+// forwardGap is how long the relay may take to send on what it got, without
+// the netem on the way.
 const forwardGap = 100 * time.Millisecond
 
 // forwarded judges that the relay of call c, with legs l, sent RTP on to
 // the NAT of direction d's receiver as long as d's sender sent: each of the
 // sender's packets, from the receiver's first one at the NAT, which tells
-// the relay where to send, to forwardGap before the end of call, has one
-// after it within forwardGap. hs is the run's capture health.
-func forwarded(d, c judge.Direction, l judge.Legs, hs []runjson.CaptureHealth, s sights, call judge.Interval) judge.Judgment {
+// the relay where to send, to gap before the end of call, has one after it
+// within gap. hs is the run's capture health.
+func forwarded(d, c judge.Direction, l judge.Legs, hs []runjson.CaptureHealth, s sights, call judge.Interval, gap time.Duration) judge.Judgment {
 	relay, ua := legTo(l, c, d.To)
 	up, src := legTo(l, c, d.From)
 	at, from := s.point(NATHost), s.point(d.From)
@@ -208,12 +209,12 @@ func forwarded(d, c judge.Direction, l judge.Legs, hs []runjson.CaptureHealth, s
 	on := packets(s.legs[at], relay, ua)
 	j.Reasons = []string{judge.ObservationInput.Reason(from + " has no RTP from " + d.From + " to send on")}
 	for _, p := range packets(s.legs[from], src, up) {
-		end := p.At.Add(forwardGap)
+		end := p.At.Add(gap)
 		if p.At.Before(call.From) || p.At.Before(learnt) || end.After(call.To) {
 			continue
 		}
 		if !slices.ContainsFunc(on, func(q rtp.Packet) bool { return !q.At.Before(p.At) && !q.At.After(end) }) {
-			j.Result, j.Reasons = judge.Fail, []string{judge.Content(judge.Path).Reason(fmt.Sprintf("the relay sent %s no RTP in the %v from %s, with %s sending", d.To, forwardGap, p.At.Format("15:04:05.000"), d.From))}
+			j.Result, j.Reasons = judge.Fail, []string{judge.Content(judge.Path).Reason(fmt.Sprintf("the relay sent %s no RTP in the %v from %s, with %s sending", d.To, gap, p.At.Format("15:04:05.000"), d.From))}
 			return j
 		}
 		j.Result, j.Reasons = judge.Holds, nil
