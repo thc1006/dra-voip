@@ -32,6 +32,7 @@ import (
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/ngstream"
+	"github.com/thc1006/dra-voip/test/media/sipmsg"
 	"github.com/thc1006/dra-voip/test/media/sipua"
 )
 
@@ -508,6 +509,136 @@ func TestBesideUnclocked(t *testing.T) {
 			}
 		}
 		tc.edit(&r)
+		obs, _ := M08(r)
+		got := said(obs)
+		for i, want := range tc.want {
+			if !strings.HasPrefix(got[i], want) {
+				t.Errorf("%s: got %q, want %q", tc.name, got[i], want)
+			}
+		}
+	}
+}
+
+// stopCall has the driver stop UA c or d of r's call i d after its INVITE. The
+// UA then sends start, and Kamailio answers ua-c with status.
+func (r *BesideRun) stopCall(i int, ua string, d time.Duration, start string, status int) {
+	r.Calls = slices.Clone(r.Calls)
+	e := &r.Calls[i]
+	kam, a := r.kamailio("ua-c")
+	_, b := r.kamailio("ua-d")
+	inv, _ := firstSIP(r.Bridge, a, kam, e.ID, requestOf("INVITE"))
+	at := inv.At.Add(d)
+	u, from := &e.A, a
+	if ua == "ua-d" {
+		u, from = &e.B, b
+	}
+	u.Stopped, u.Exit = at, "1"
+	method, _, _ := strings.Cut(start, " ")
+	if method == "SIP/2.0" {
+		method = "INVITE"
+	}
+	r.sip(at.Add(time.Millisecond), from, kam, start, e.ID, "1 "+method, "SIP/2.0/UDP a;branch=z9hG4bKstop")
+	end := fmt.Sprintf("SIP/2.0 %d x", status)
+	r.sip(at.Add(2*time.Millisecond), kam, a, end, e.ID, "1 INVITE", "SIP/2.0/UDP a;branch=z9hG4bK1")
+	e.A.SIP = append(e.A.SIP, SIPLine{At: at.Add(2 * time.Millisecond), Start: end, Status: status, CSeq: 1, Method: "INVITE"})
+}
+
+// unended takes the final response of r's call i from its caller.
+func (r *BesideRun) unended(i int) {
+	r.Calls = slices.Clone(r.Calls)
+	e := &r.Calls[i]
+	e.A.SIP = slices.DeleteFunc(slices.Clone(e.A.SIP), func(l SIPLine) bool { return l.Status >= 200 })
+	_, a := r.kamailio("ua-c")
+	r.Bridge = slices.DeleteFunc(r.Bridge, func(u capture.UDP) bool {
+		m, err := sipmsg.Parse(u.Payload)
+		return err == nil && u.Dst == a && m.CallID == e.ID && m.Status >= 200
+	})
+}
+
+// TestM08Stopped: what the driver's stop of a UA causes fails nothing, and
+// hides nothing from before it.
+func TestM08Stopped(t *testing.T) {
+	t.Parallel()
+	const cancel = "CANCEL sip:ua-b@10.77.0.24 SIP/2.0"
+	const ringing, busy, timeout = 0, 1, 2
+	wrongFinal := func(r *BesideRun) {
+		r.edit(func(u *capture.UDP) {
+			u.Payload = bytes.Replace(u.Payload, []byte("SIP/2.0 487"), []byte("SIP/2.0 486"), 1)
+		}, "SIP/2.0 487", "m08-ringing", "=z9hG4bK1")
+		r.Calls = slices.Clone(r.Calls)
+		e := &r.Calls[ringing]
+		e.A.SIP = slices.Clone(e.A.SIP)
+		for i, l := range e.A.SIP {
+			if l.Status == 487 {
+				e.A.SIP[i].Start, e.A.SIP[i].Status = "SIP/2.0 486 x", 486
+			}
+		}
+	}
+	otherVia := func(r *BesideRun) {
+		r.edit(func(u *capture.UDP) {
+			u.Payload = bytes.Replace(u.Payload, []byte("=z9hG4bK2"), []byte("=z9hG4bK3"), 1)
+		}, "CANCEL ", "m08-ringing", "=z9hG4bK2")
+	}
+	for _, tc := range []struct {
+		name string
+		edit func(r *BesideRun, c call)
+		want []string // the start of each row
+	}{
+		{"timeout has no 408 after 3 minutes", func(r *BesideRun, _ call) {
+			r.unended(timeout)
+			r.stopCall(timeout, "ua-c", 3*time.Minute, cancel, 487)
+		}, []string{"m08-sip fail: timeout: ua-c got no final response to INVITE 1, want 408; timeout: ua-c's sipua exited", "m08-delete void: timeout: the bridge capture has no 408"}},
+		{"the same, stopped after 10 s", func(r *BesideRun, _ call) {
+			r.unended(timeout)
+			r.stopCall(timeout, "ua-c", 10*time.Second, cancel, 487)
+		}, []string{"m08-sip void: timeout: the driver stopped ua-c at ", "m08-delete void", "m08-gone void"}},
+		{"the same, ua-c stopped again after 3 minutes", func(r *BesideRun, _ call) {
+			r.unended(timeout)
+			r.stopCall(timeout, "ua-d", 10*time.Second, "SIP/2.0 480 x", 480)
+			r.Calls[timeout].A.Stopped = r.Calls[timeout].B.Stopped.Add(3 * time.Minute)
+		}, []string{"m08-sip void: timeout: the driver stopped ua-d at ", "m08-delete void", "m08-gone void"}},
+		{"stopped between its 486 and the delete", func(r *BesideRun, _ call) { r.stopCall(busy, "ua-c", 300*time.Millisecond, cancel, 487) },
+			[]string{"m08-sip void: busy: the driver stopped ua-c at ", "m08-delete void", "m08-gone void"}},
+		{"a wrong response, stopped after 10 s", func(r *BesideRun, _ call) {
+			wrongFinal(r)
+			r.stopCall(ringing, "ua-d", 10*time.Second, "SIP/2.0 480 x", 480)
+		}, []string{"m08-sip fail: ringing: ua-c got 486 to INVITE 1, want 487; ringing: the driver stopped ua-d at ", "m08-delete void", "m08-gone void"}},
+		{"the CANCEL on another transaction, stopped after 10 s", func(r *BesideRun, _ call) {
+			otherVia(r)
+			r.stopCall(ringing, "ua-d", 10*time.Second, "SIP/2.0 480 x", 480)
+		}, []string{"m08-sip fail: ringing: the CANCEL to ua-d has Via ", "m08-delete void", "m08-gone void"}},
+		{"a wrong response, the time of the stop not known", func(r *BesideRun, _ call) {
+			wrongFinal(r)
+			r.Calls[ringing].Unread = []string{"ua-c/stopped: missing or empty"}
+		}, []string{"m08-sip void: ringing: ua-c/stopped: missing or empty", "m08-delete void", "m08-gone void"}},
+		{"ua-c died before its CANCEL", func(r *BesideRun, _ call) {
+			r.unended(ringing)
+			r.edit(func(u *capture.UDP) { u.Payload = []byte("x") }, "CANCEL ", "m08-ringing")
+			r.stopCall(ringing, "ua-d", 3*time.Minute, "SIP/2.0 480 x", 480)
+		}, []string{"m08-sip void: ringing: no CANCEL from ua-c after the 180", "m08-delete void", "m08-gone void"}},
+		{"a good call whose callee goes on", func(r *BesideRun, _ call) { r.stopCall(busy, "ua-d", 3*time.Minute, "SIP/2.0 480 x", 480) },
+			[]string{"m08-sip void: busy: ua-d's sipua exited with \"1\", want 0; busy: the driver stopped ua-d at ", "m08-delete holds", "m08-gone holds"}},
+		{"a stop with no readable time", func(r *BesideRun, _ call) {
+			r.Calls = slices.Clone(r.Calls)
+			r.Calls[busy].Unread = []string{"ua-c/stopped: missing or empty"}
+		}, []string{"m08-sip void: busy: ua-c/stopped: missing or empty", "m08-delete void", "m08-gone void", "m08-others holds"}},
+		{"the bystander stopped", func(r *BesideRun, c call) {
+			r.Run = stops(r.Run, c.ID, "ua-b", "BYE sip:ua@10.77.0.21 SIP/2.0", 100*time.Second)
+			r.B.Stopped = r.A.SIP[3].At.Add(100 * time.Second)
+		}, []string{"m08-sip void: the driver stopped ua-b at ", "m08-delete void", "m08-gone holds", "m08-others void: the driver stopped ua-b at "}},
+		{"the same, its session gone before", func(r *BesideRun, c call) {
+			r.Backend[1].Messages[8].Value = map[string]any{"result": "error", "error-reason": "Unknown call-id"}
+			r.Run = stops(r.Run, c.ID, "ua-b", "BYE sip:ua@10.77.0.21 SIP/2.0", 100*time.Second)
+			r.B.Stopped = r.A.SIP[3].At.Add(100 * time.Second)
+		}, []string{"m08-sip void", "m08-delete void", "m08-gone holds", "m08-others fail: RTPengine did not have the bystander's call at"}},
+	} {
+		r, c := m08Run(t)
+		r.talking()
+		r.Unread = map[string]string{"ua-a/out/recv.wav": "not judged", "ua-b/out/recv.wav": "not judged"}
+		if strings.HasSuffix(tc.want[len(tc.want)-1], "holds") {
+			r.Unread = nil
+		}
+		tc.edit(&r, c)
 		obs, _ := M08(r)
 		got := said(obs)
 		for i, want := range tc.want {

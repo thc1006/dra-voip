@@ -316,7 +316,8 @@ func (r BesideRun) m14NG(e BesideCall, m m14Variant, c call, whole bool) (v verd
 		}
 		v.fails, missing, notes = deleted(reqs, records, kept, bye.At)
 	case i >= 0 && (acked || answered && reqs[i].At.Sub(ok.At) < m14NoACK):
-		v.lack(whole || e.noBYE(), "a delete of the call at %s, and neither UA had sent a BYE", reqs[i].At.Format("15:04:05.000"))
+		// A BYE before the delete is in the capture unless that lost frames.
+		v.lack(c.Lost == "" && err == nil || e.noBYE(), "a delete of the call at %s, and neither UA had sent a BYE", reqs[i].At.Format("15:04:05.000"))
 	}
 	if m.cseq == 2 {
 		wrong, lacks, stood := restored(reqs, e.ID, []uint32{m.cseq})
@@ -340,16 +341,24 @@ func M14(r BesideRun, variant string) (obs []g1.Observation, notes []string) {
 		why := fmt.Sprintf("the run has not the one call of variant %q", variant)
 		return []g1.Observation{g1.NewObservation("m14-precondition", nil, []string{why})}, nil
 	}
+	r.Run = r.untilStop(m14Length)
 	t0, _, c := r.setUp(m14Length)
-	e, lost := r.Calls[0], r.besideLost(c)
-	whole := lost == ""
-	wrong, unknown := r.m14Scene(e, c, t0, whole)
+	lost, run := r.besideLost(c), r
+	r, e, early, known := r.tillStop(r.Calls[0])
+	whole := lost == "" && early == ""
+	scene, unknown := r.m14Scene(e, c, t0, whole)
+	wrong := cmp.Or(early, scene)
 	placed := r.placed(e, whole, wrong == "")
 	ng, onIt := r.offered(e.ID, c, whole)
 	// The deletes follow what became of the call, however its messages met.
 	became := m
+	// A stop does not excuse what was wrong before it.
+	before := known && scene == ""
 	if got := r.callerGot(e, 1); got >= 300 || wrong != "" {
 		became = m14Variant{cseq: 1, status: got}
+		if before && got == 200 {
+			became.cseq = m.cseq
+		}
 	}
 	var sip, deletes verdict
 	// The gate reads no request while it holds one. If RTPengine got neither
@@ -368,6 +377,9 @@ func M14(r BesideRun, variant string) (obs []g1.Observation, notes []string) {
 		ng = verdict{append(ng.fails, deletes.fails...), append(ng.voids, deletes.voids...)}
 	} else {
 		ng = verdict{fails: deletes.fails}
+		if before {
+			sip.fails = r.m14SIP(e, m, false).fails
+		}
 	}
 	for _, v := range []*verdict{&placed, &sip, &ng} {
 		for _, why := range []string{wrong, unknown, lost} {
@@ -376,6 +388,6 @@ func M14(r BesideRun, variant string) (obs []g1.Observation, notes []string) {
 			}
 		}
 	}
-	others, media := r.others(c, t0, m14Length, lost, nil)
+	others, media := run.others(c, t0, m14Length, lost, nil)
 	return []g1.Observation{placed.row("m14-placed"), sip.row("m14-sip"), ng.row("m14-ng"), others.row("m14-others")}, append(notes, media...)
 }

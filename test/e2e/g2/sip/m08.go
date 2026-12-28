@@ -17,10 +17,12 @@ limitations under the License.
 package sip
 
 import (
+	"bytes"
 	"cmp"
 	"fmt"
 	"net/netip"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/thc1006/dra-voip/test/e2e/g1"
@@ -74,6 +76,9 @@ const (
 	// goneAfter is how long after its delete's ok a call is queried:
 	// RTPengine keeps a deleted session for about 30 s.
 	goneAfter = 40 * time.Second
+	// endedWithin is how soon after its INVITE every call of M08 and M14 has
+	// ended, also by Kamailio's timers of 30 s and 60 s.
+	endedWithin = 2 * time.Minute
 )
 
 // verdict is why a check fails, and why it is void.
@@ -238,12 +243,45 @@ func (r Run) m08Scene(e BesideCall, c call, t0 time.Time, whole bool) string {
 	return ""
 }
 
+// tillStop returns r and call e without what e has from the time the driver
+// first stopped one of its UAs, which then ends the call itself. early says
+// that it is not known to have come after the call should have ended, and
+// known is whether what is left is all from before it.
+func (r BesideRun) tillStop(e BesideCall) (cut BesideRun, _ BesideCall, early string, known bool) {
+	var at time.Time
+	for _, u := range []UA{e.A, e.B} {
+		if i := slices.IndexFunc(e.Unread, func(why string) bool { return strings.HasPrefix(why, u.Name+"/stopped: ") }); i >= 0 {
+			return r, e, e.Unread[i], false
+		}
+		if !u.Stopped.IsZero() && (at.IsZero() || u.Stopped.Before(at)) {
+			at, early = u.Stopped, u.stopped()
+		}
+	}
+	if at.IsZero() {
+		return r, e, "", true
+	}
+	kam, a := r.kamailio(e.A.Name)
+	if inv, ok := firstSIP(r.Bridge, a, kam, e.ID, requestOf("INVITE")); ok && at.Sub(inv.At) > endedWithin {
+		early = ""
+	}
+	r.Bridge = slices.DeleteFunc(slices.Clone(r.Bridge), func(u capture.UDP) bool {
+		return !u.At.Before(at) && bytes.Contains(u.Payload, []byte(e.ID))
+	})
+	for _, u := range []*UA{&e.A, &e.B} {
+		u.SIP = slices.DeleteFunc(slices.Clone(u.SIP), func(l SIPLine) bool { return !l.At.Before(at.Add(-r.Clock)) })
+	}
+	return r, e, early, true
+}
+
 // placedBy voids v if the files of e's UAs may lack something.
 func (e BesideCall) placedBy(v *verdict) {
 	v.voids = append(v.voids, e.Unread...)
 	for _, u := range []UA{e.A, e.B} {
 		if u.Exit != "0" {
 			v.void("%s's sipua exited with %q, want 0", u.Name, u.Exit)
+		}
+		if !u.Stopped.IsZero() {
+			v.void("%s", u.stopped())
 		}
 	}
 }
@@ -285,6 +323,17 @@ func (r Run) endedWith(e BesideCall, status int, whole bool) (v verdict) {
 	return v
 }
 
+// m08SIP judges the SIP of call e, which is the one of its name. whole is as
+// for answered.
+func (r Run) m08SIP(e BesideCall, whole bool) verdict {
+	v := r.endedWith(e, m08Status[e.Name], whole)
+	if e.Name == "ringing" || e.Name == "early" {
+		w := r.cancelReached(e, 1, whole)
+		v.fails, v.voids = append(v.fails, w.fails...), append(v.voids, w.voids...)
+	}
+	return v
+}
+
 // cancelReached judges that a CANCEL of call e's INVITE cseq reached the
 // callee on that INVITE's transaction: a CANCEL has the INVITE's top Via
 // (RFC 3261 section 9.1). whole is as for answered.
@@ -309,7 +358,7 @@ func (r Run) cancelReached(e BesideCall, cseq uint32, whole bool) (v verdict) {
 func (r Run) besideLost(c call) string {
 	kam, a := r.kamailio(r.A.Name)
 	if _, ok := firstSIP(r.Bridge, a, kam, c.ID, requestOf("BYE")); !ok {
-		return cmp.Or(c.Lost, "the bridge capture has no BYE from "+r.A.Name)
+		return cmp.Or(c.Lost, r.Stopped, "the bridge capture has no BYE from "+r.A.Name)
 	}
 	return c.Lost
 }
@@ -320,6 +369,7 @@ func (r Run) besideLost(c call) string {
 // not the one of its name is void in the checks of it. notes say when each
 // call was queried, and what the case records of the bystander's media.
 func M08(r BesideRun) (obs []g1.Observation, notes []string) {
+	r.Run = r.untilStop(m08Length)
 	t0, _, c := r.setUp(m08Length)
 	lost := r.besideLost(c)
 	var missing []string
@@ -336,9 +386,16 @@ func M08(r BesideRun) (obs []g1.Observation, notes []string) {
 		deletes.void("%s", lost)
 	}
 	for _, e := range r.Calls {
-		if why := r.m08Scene(e, c, t0, whole); why != "" {
+		r, e, early, known := r.tillStop(e)
+		whole := whole && early == ""
+		scene := r.m08Scene(e, c, t0, whole)
+		if why := cmp.Or(early, scene); why != "" {
 			for _, v := range []*verdict{&sip, &deletes, &gone} {
 				v.void("%s: %s", e.Name, why)
+			}
+			// A stop does not excuse what was wrong before it.
+			if known && scene == "" {
+				sip.add(e.Name, verdict{fails: r.m08SIP(e, false).fails})
 			}
 			// What is wrong with the delete is so however the call ended.
 			if got := r.callerGot(e, 1); got >= 300 {
@@ -350,10 +407,7 @@ func M08(r BesideRun) (obs []g1.Observation, notes []string) {
 			}
 			continue
 		}
-		sip.add(e.Name, r.endedWith(e, m08Status[e.Name], whole))
-		if e.Name == "ringing" || e.Name == "early" {
-			sip.add(e.Name, r.cancelReached(e, 1, whole))
-		}
+		sip.add(e.Name, r.m08SIP(e, whole))
 		v, onIt := r.offered(e.ID, c, whole)
 		deletes.add(e.Name, v)
 		if !onIt {
@@ -542,6 +596,10 @@ func (r BesideRun) others(c call, t0 time.Time, length time.Duration, lost strin
 	if i := slices.IndexFunc(r.A.SIP, func(l SIPLine) bool { return l.Sent && l.Status == 0 && l.Method == "BYE" }); !ok && i >= 0 {
 		end = r.A.SIP[i].At.Add(-r.Clock)
 	}
+	if !ok && r.Stopped != "" {
+		end = r.Stop
+		v.void("%s", r.Stopped)
+	}
 	if end.IsZero() {
 		v.void("it is not known when %s sent its BYE", r.A.Name)
 	}
@@ -575,7 +633,7 @@ func (r BesideRun) others(c call, t0 time.Time, length time.Duration, lost strin
 	r.stillThere(&v, c, end)
 	if !end.IsZero() {
 		went := end.Sub(t0)
-		if at, _, answered := established(r.onBridge(c.ID)); ok && answered {
+		if at, _, answered := established(r.onBridge(c.ID)); (ok || r.Stopped != "") && answered {
 			went = end.Sub(at)
 		} else if r.unclocked() != nil {
 			went = length
