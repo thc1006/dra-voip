@@ -440,14 +440,15 @@ samples_stop() {
   node_sh "$1" "read -r st </proc/$pid/stat && f=(\${st##*) }) && [[ \${f[19]} == $ticks ]] && kill $pid" || true
 }
 
-# dialogs samples Kamailio's dialogs into dialogs.log each second: "at"
-# with the time, dlg.list, and "end" once kamcmd exited 0 within 5 s. It
-# runs on Kamailio's node, as the image's date has no nanoseconds. A TERM
-# ends it after the sample in progress.
-# shellcheck disable=SC2016 # the node's shell expands it
+# dialogs [SECONDS] samples Kamailio's dialogs into dialogs.log each second
+# for SECONDS, 900 unless given: "at" with the time, dlg.list, and "end"
+# once kamcmd exited 0 within 5 s. It runs on Kamailio's node, as the
+# image's date has no nanoseconds. A TERM ends it after the sample in
+# progress.
+# shellcheck disable=SC2016,SC2120 # the node's shell expands it; SECONDS may be left out
 dialogs() {
   knode=$(kc get pods -n kamailio -l app.kubernetes.io/name=kamailio -o jsonpath='{.items[0].spec.nodeName}')
-  bg node_sh "$knode" 'end=$((SECONDS + 900)); trap "end=0" TERM
+  bg node_sh "$knode" 'end=$((SECONDS + '"${1:-900}"')); trap "end=0" TERM
 read -r st <"/proc/$$/stat"
 read -ra f <<<"${st##*) }"
 echo "# pid $$ ${f[19]}" >&2

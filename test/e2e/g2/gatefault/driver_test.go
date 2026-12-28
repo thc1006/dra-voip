@@ -193,6 +193,28 @@ wait`
 	}
 }
 
+// dialogs samples for the seconds it is given, or 900.
+func TestDialogsLimit(t *testing.T) {
+	repo, err := filepath.Abs(filepath.Join("..", "..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for arg, want := range map[string]string{"": "end=$((SECONDS + 900));", "1500": "end=$((SECONDS + 1500));"} {
+		out := t.TempDir()
+		script := `source "$1/test/e2e/g2/gatefault.sh" "$2"
+kc() { echo cp; }
+node_sh() { echo "$2" >"$out/sent"; echo end; }
+dialogs ` + arg + `
+wait`
+		if b, err := exec.Command("bash", "-c", script, "dialogs", repo, out).CombinedOutput(); err != nil {
+			t.Fatalf("dialogs %s: %v\n%s", arg, err, b)
+		}
+		if b, err := os.ReadFile(filepath.Join(out, "sent")); err != nil || !strings.HasPrefix(string(b), want) {
+			t.Errorf("dialogs %s started the sampler with\n%s%v; want %q", arg, b, err, want)
+		}
+	}
+}
+
 // capture_stop ends tcpdump, waits for its counts and removes its PID file,
 // so that the exit does not signal a PID another process may have by then.
 func TestCaptureStop(t *testing.T) {
@@ -518,7 +540,7 @@ m10_drain
 await 300 Ended RelayEpoch of relay-3
 ` + left + "gatefault judge M10\n"
 		ng11 = `watch_to relayepochs-watch.json relayepochs
-dialogs
+dialogs 900
 x_start 1
 x_start 2
 ng11_drain
@@ -558,6 +580,8 @@ kept
 samples_stop w squatter.log
 ` + left + "gatefault judge M17/before-child\n", false},
 		{"NG11 delete-delay", "GATEFAULT_CASE=NG11 GATEFAULT_VARIANT=delete-delay GATEFAULT_ARM=1", "", "leaks\n" + captures + ng11 + left + "gatefault judge NG11/delete-delay\n", false},
+		{"NG11 under netem", "GATEFAULT_CASE=NG11 GATEFAULT_VARIANT=delete-delay GATEFAULT_ARM=1", "hit_limit=900",
+			"leaks\n" + captures + strings.Replace(ng11, "dialogs 900\n", "dialogs 1500\n", 1) + left + "gatefault judge NG11/delete-delay\n", false},
 		{"NG11 early", "GATEFAULT_CASE=NG11 GATEFAULT_VARIANT=early GATEFAULT_ARM=1", "", "leaks\n" + captures + ng11 + left + "gatefault judge NG11/early\n", false},
 		{"NG11 tombstone", "GATEFAULT_CASE=NG11 GATEFAULT_VARIANT=tombstone GATEFAULT_ARM=1", "", "leaks\n" + captures + "gatefault faults NG11/tombstone\n" +
 			strings.Replace(ng11, "ng11_drain\n", "await 30 the fault's hit\nng11_drain\n", 1) + left + "gatefault judge NG11/tombstone\n", false},

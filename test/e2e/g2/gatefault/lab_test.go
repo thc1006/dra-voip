@@ -131,9 +131,9 @@ echo "$build"`, "GATEFAULT_CASE=NG11", "GATEFAULT_VARIANT="+variant)
 	}
 }
 
-// In a formal run, and in a check that asks for it, X of M16, NG05 and
-// M17's replaced variant is one formal run of g0run under netem, for which
-// the hold helper waits longer.
+// In a formal run, and in a check that asks for it, X is one formal run of
+// g0run under netem, for which the hold helper waits longer. X of NG11's
+// early variant is never answered and has none.
 func TestLabFormalCall(t *testing.T) {
 	formal := []string{"G3_PURPOSE=formal", "G3_SERIES=2", "G3_ATTEMPT=3", "G3_SEED=5"}
 	const path, kind = "path lab-call -ssh", " 8 300"
@@ -147,13 +147,16 @@ func TestLabFormalCall(t *testing.T) {
 		{"M16", "-case M16 -purpose formal", " 1 900", append([]string{"GATEFAULT_NETEM=1", "G3_PURPOSE=check"}, formal[1:]...)},
 		{"M16", path, kind, append([]string{"G3_PURPOSE=check"}, formal[1:]...)},
 		{"M11", "-case M11 -purpose formal", " 1 900", formal},
+		{"NG11", "-variant delete-delay -state", " 1 900", append([]string{"GATEFAULT_VARIANT=delete-delay"}, formal...)},
+		{"NG11", "-variant tombstone -state", " 1 900", append([]string{"GATEFAULT_VARIANT=tombstone"}, formal...)},
+		{"NG11", "sipcase lab -ssh", kind, append([]string{"GATEFAULT_VARIANT=early"}, formal...)},
 	} {
 		out := filepath.Join(t.TempDir(), "run")
 		if err := os.Mkdir(out, 0o755); err != nil {
 			t.Fatal(err)
 		}
 		b, _, err := labRun(t, out, `echo '{"runID": "g3-run"}' >"$build/needs-revert"
-for c in path g0run; do
+for c in path g0run sipcase; do
   printf '#!/bin/sh\necho %s "$@"\necho %s >>%s/started\nsleep 0.3\ntouch %s/x-ready.wait\n' "$c" "$c" "$out" "$out" >"$STAGE/bin/$c"
   chmod +x "$STAGE/bin/$c"
 done

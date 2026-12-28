@@ -206,9 +206,9 @@ var cases = []g3.Case{
 	{ID: "NG08", Driver: "test/e2e/g2/k05.sh", LabDriver: "test/e2e/g2/k05.sh", G2: true, Relays: true, Blocks: 2,
 		Variants: []g3.Variant{{Name: "run", Env: []string{"K05_SET=ng08"}}}},
 	{ID: "NG11", LabDriver: "test/e2e/g2/gatefault-lab.sh", G2: true, Relays: true, RelayFaults: true, Blocks: 2, Variants: []g3.Variant{
-		{Name: "delete-delay", Env: []string{"GATEFAULT_CASE=NG11", "GATEFAULT_VARIANT=delete-delay"}},
+		{Name: "delete-delay", Env: []string{"GATEFAULT_CASE=NG11", "GATEFAULT_VARIANT=delete-delay"}, OracleCall: "x-1"},
 		{Name: "early", Env: []string{"GATEFAULT_CASE=NG11", "GATEFAULT_VARIANT=early"}},
-		{Name: "tombstone", Env: []string{"GATEFAULT_CASE=NG11", "GATEFAULT_VARIANT=tombstone"}},
+		{Name: "tombstone", Env: []string{"GATEFAULT_CASE=NG11", "GATEFAULT_VARIANT=tombstone"}, OracleCall: "x-1"},
 	}},
 	{ID: "NG13", LabDriver: "test/e2e/g2/sipcaselab.sh", G2: true, Blocks: 2,
 		Variants: []g3.Variant{{Name: "refused", Env: []string{"SIPCASE_VARIANT=ng13-refused"}}}},

@@ -120,11 +120,11 @@ func TestOracleCalls(t *testing.T) {
 			}
 		}
 	}
-	want := []string{"M10 planned call-a", "M10 sigterm call-a", "M11 run x-1", "M16 run x-1", "M17 replaced x-1", "NG05 run x-1"}
+	want := []string{"M10 planned call-a", "M10 sigterm call-a", "M11 run x-1", "M16 run x-1", "M17 replaced x-1", "NG05 run x-1", "NG11 delete-delay x-1", "NG11 tombstone x-1"}
 	if !slices.Equal(slices.Sorted(slices.Values(got)), want) {
 		t.Errorf("the oracle judges %q, want %q", got, want)
 	}
-	want = []string{"M17 before-child", "NG11 delete-delay", "NG11 early", "NG11 tombstone"}
+	want = []string{"M17 before-child", "NG11 early"}
 	if !slices.Equal(slices.Sorted(slices.Values(without)), want) {
 		t.Errorf("gatefault-lab.sh's variants without an OracleCall are %q, want %q", without, want)
 	}
