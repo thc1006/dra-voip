@@ -23,6 +23,7 @@ import (
 	"slices"
 
 	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/evidence"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/judge"
 	"github.com/thc1006/dra-voip/test/media/runjson"
@@ -44,7 +45,7 @@ func forked(r runjson.Run, in Input, c g0a.Call, pts []seen, sight sights) []jud
 	}
 	i := slices.IndexFunc(pts, func(p seen) bool { return p.ID == sight.point(ring) })
 	ev := slices.Compact([]string{pts[0].ID, pts[i].ID})
-	whole, why := pointHealth(r.CaptureHealth, pts[0].ID).Complete(r.Start, r.End)
+	whole, why := fileHealth(r, pts[0]).Complete(r.Start, r.End)
 	var js []judge.Judgment
 	for _, ch := range g0a.ForkBranch(pts[0].udps, pts[i].udps, t, c, ring) {
 		j := judge.Judgment{Kind: judge.Fork, Result: judge.Holds, Evidence: ev, EvidenceFrom: r.Start, EvidenceTo: r.End}
@@ -98,12 +99,22 @@ func notDeleted(udps []capture.UDP, t topology.Topology, c g0a.Call, ring string
 	return failed
 }
 
+// fileHealth is p's health in run.json, whose drops are the kernel's, with
+// what p's file lost taken as drops too.
+func fileHealth(r runjson.Run, p seen) evidence.Health {
+	h := pointHealth(r.CaptureHealth, p.ID)
+	if err := p.st.Lost(); err != nil {
+		h.DropsOK, h.Reasons = false, append(h.Reasons, judge.ObservationCaptureDrops.Reason(p.ID+" "+err.Error()))
+	}
+	return h
+}
+
 // unheard judges ForkBranch's media check, whose error is err, as nothing
 // seen at tap, the point that sees ring, from c's connect to its first BYE
 // in cp. tap is ready for it only with SIP both to and from ring.
 func unheard(r runjson.Run, t topology.Topology, c g0a.Call, ring string, cp, tap seen, err error) []judge.Judgment {
 	_, connect, bye, _ := g0a.CallTimes(cp.udps, t, c)
-	h := pointHealth(r.CaptureHealth, tap.ID)
+	h := fileHealth(r, tap)
 	ru, _ := t.UA(ring)
 	sip := netip.AddrPortFrom(ru.IP, t.SIPPort)
 	if !slices.ContainsFunc(tap.udps, func(u capture.UDP) bool { return u.Dst == sip }) ||
