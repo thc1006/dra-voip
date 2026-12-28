@@ -298,6 +298,30 @@ func TestEvidenceBootFive(t *testing.T) {
 	}
 }
 
+// The run.json of a run with worker-c in worker-a's place names worker-c.
+func TestEvidenceWorkerC(t *testing.T) {
+	s, d, rc := evidenceRun(t)
+	d.Lab = d.Lab.WithWorkerC()
+	vm := s.Gates.VMs["worker-a"]
+	delete(s.Gates.VMs, "worker-a")
+	s.Gates.VMs["worker-c"] = vm
+	i := slices.IndexFunc(d.Build.VMs, func(r lab.VMRecord) bool { return r.Name == "worker-a" })
+	d.Build.VMs[i].Name = "worker-c"
+	r, err := Evidence(s, d, rc, evidenceCall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := fmt.Sprint(r.Validate()); strings.Contains(err, "five lab VMs") {
+		t.Errorf("Validate() = %s", err)
+	}
+	if !slices.ContainsFunc(r.Lab.StealTime, func(s runjson.StealTime) bool { return s.Host == "worker-c" && s.File == "steal-worker-c" }) {
+		t.Errorf("steal time %+v, want worker-c's", r.Lab.StealTime)
+	}
+	if !slices.ContainsFunc(r.Files, func(f runjson.File) bool { return f.ID == "tap-lm-worker-c-pcap" }) {
+		t.Error("no pcap of worker-c's tap in the files")
+	}
+}
+
 func TestEvidenceStealSix(t *testing.T) {
 	s, d, rc := evidenceRun(t)
 	s.After.StealWindows = []lab.Window{{From: s.Start.Add(-time.Minute), To: s.Start.Add(-30 * time.Second)},

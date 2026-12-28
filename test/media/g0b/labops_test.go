@@ -387,7 +387,7 @@ func TestLabOpsG2Images(t *testing.T) {
 func TestRunPodsOneWorker(t *testing.T) {
 	f := newLabFake(t)
 	f.answer = func(_ string, argv []string) (string, error, bool) {
-		return `{"items":[{"metadata":{"name":"relay-1","namespace":"voip-ns1","uid":"r1"}}]}`, nil, strings.HasSuffix(strings.Join(argv, " "), "get pods -A -o json")
+		return `{"items":[{"metadata":{"name":"relay-1","namespace":"voip-ns1","uid":"r1"},"spec":{"nodeName":"worker-a"}}]}`, nil, strings.HasSuffix(strings.Join(argv, " "), "get pods -A -o json")
 	}
 	d := testDeps(t, f)
 	d.G2 = true
@@ -395,6 +395,23 @@ func TestRunPodsOneWorker(t *testing.T) {
 	pods, bad := labOps{d}.runPods(t.Context())
 	if len(pods) != 1 || !slices.Equal(bad, []string{"no Pod of relay relay-1-set-1101"}) {
 		t.Errorf("runPods() = %d Pods, problems %q; want relay-1's Pod and no Pod of relay-1-set-1101", len(pods), bad)
+	}
+}
+
+// A Pod of Node worker-a runs on worker-c once that has replaced worker-a,
+// and one of a Node that no VM is is reported.
+func TestRunPodsWorkerC(t *testing.T) {
+	f := newLabFake(t)
+	f.answer = func(_ string, argv []string) (string, error, bool) {
+		return `{"items":[{"metadata":{"name":"relay-2","namespace":"voip-ns1","uid":"r2"},"spec":{"nodeName":"worker-a"}},
+			{"metadata":{"name":"relay-3","namespace":"voip-ns1","uid":"r3"},"spec":{"nodeName":"worker-x"}}]}`, nil, strings.HasSuffix(strings.Join(argv, " "), "get pods -A -o json")
+	}
+	d := testDeps(t, f)
+	d.G2, d.Lab = true, d.Lab.WithWorkerC()
+	d.Topology.Relays = []topology.Relay{{Host: topology.Host{Name: "relay-1"}, PodUID: "r2"}, {Host: topology.Host{Name: "relay-2"}, PodUID: "r3"}}
+	pods, bad := labOps{d}.runPods(t.Context())
+	if len(pods) != 1 || pods[0].vm != "worker-c" || !slices.Equal(bad, []string{`voip-ns1/relay-3: no lab VM is Node "worker-x"`}) {
+		t.Errorf("runPods() = %+v, problems %q; want relay-2's Pod on worker-c and no VM for relay-3", pods, bad)
 	}
 }
 

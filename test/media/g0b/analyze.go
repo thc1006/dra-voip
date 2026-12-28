@@ -133,6 +133,17 @@ func readTopology(path string, v any) (bool, error) {
 	return true, nil
 }
 
+// runLab is the lab of the run in dir, with worker-c in worker-a's place
+// when its tap was captured.
+func runLab(dir string) lab.Lab {
+	l := lab.G0b()
+	pcap, _, _, _ := captureFiles(dir, lab.MediaTap(lab.WorkerC().Name))
+	if _, err := os.Stat(pcap); err == nil {
+		return l.WithWorkerC()
+	}
+	return l
+}
+
 // AnalysisInput is what the analyzer reads of a run of it in dir: each
 // VM's tap, cp's first for the calls' SIP, and for each host of the
 // topology its VM's tap. The bridge is for M01's smoke check only. In
@@ -142,7 +153,7 @@ func readTopology(path string, v any) (bool, error) {
 // address inside, and still seen at its VM's tap, on the lab host's clock;
 // where the NAT drops the RTP to it, it is seen inside.
 func AnalysisInput(dir string, it baseline.Item, o oracle.Params) (offline.Input, error) {
-	l := lab.G0b()
+	l := runLab(dir)
 	item := &Item{Item: it}
 	t := item.Topology(topology.G0b())
 	c, cerr := g0a.ReadCall(dir)
