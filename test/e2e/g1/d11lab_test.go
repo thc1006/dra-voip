@@ -273,8 +273,8 @@ func judgeD11(t *testing.T, r *VariantRun, dir string) []Observation {
 		f.Spec, f.Config, checked = nodeFiles(read("c6-files", "harness-log", "after/c6-files.txt"))
 		db := stateDB("after/state-c6")
 		held, ok := holder(t, db, f.UID)
-		f.Holder, f.Stored, f.Checked = held != "", ok, checked && ok
-		f.State = storedBlock(t, db, path.Base(f.Block)).State
+		b, stored := storedBlock(t, db, path.Base(f.Block))
+		f.Holder, f.State, f.Stored, f.Checked = held != "", b.State, stored, checked && ok
 		o := QuarantinedRejected(f)
 		raw.void(&o, nodeLogs...)
 		obs = append(obs, o)
@@ -399,27 +399,32 @@ func TestLabRawUnread(t *testing.T) {
 }
 
 // TestJudgeD11BrokenLine breaks a line of a record that judgeD11 reads: the
-// observations that read it are void, the others and a fail stay.
+// observations that read it are void, the others and a fail stay. A whole
+// state.db without the relay's block fails.
 func TestJudgeD11BrokenLine(t *testing.T) {
 	const node, observer = "after/dra-voip-node.log", "after/observer.txt"
 	claim := func(uid, device string) string {
 		return `{"metadata":{"uid":"` + uid + `"},"status":{"allocation":{"devices":{"results":[{"device":"` + device + `"}]}}}}`
 	}
 	db, block := blockDB(t, state.BlockRecord{State: "Quarantined", StateBootID: "b9cec4c4-0000-4000-8000-00000000000a"})
+	noBlock := newDB(t, func(tx *state.LocalTx) error { return tx.CreateRecord(d11Record, state.Gen{Incarnation: 1}) })
+	noRecord := newDB(t, func(*state.LocalTx) error { return nil })
 	checkpoint := `{"data":"{\"ClaimInfoStateList\":[{\"ClaimUID\":\"c1\",\"DriverState\":{\"dra.voip\":{\"Devices\":[{\"CDIDeviceIDs\":[\"dra.voip/endpoint=claim-c1\"]}]}}}]}"}`
 	for _, tc := range []struct {
 		name, file string
 		line       int
 		early      bool
-		device     string
+		device, db string
 		want       string
 		verdict    runjson.VerdictValue
 	}{
-		{"none", "", 0, false, block, "holds holds holds holds", "INVALID"},
-		{"dra-voip-node's last line", node, 9, false, block, "void void holds void", "INVALID"},
-		{"dra-voip-node's last line, another device", node, 9, false, "b1", "void void fail void", "FAIL"},
-		{"dra-voip-node's last line, register first", node, 9, true, block, "fail void holds void", "FAIL"},
-		{"the observer's last line", observer, 8, false, block, "void holds holds holds", "INVALID"},
+		{"none", "", 0, false, block, db, "holds holds holds holds", "INVALID"},
+		{"dra-voip-node's last line", node, 9, false, block, db, "void void holds void", "INVALID"},
+		{"dra-voip-node's last line, another device", node, 9, false, "b1", db, "void void fail void", "FAIL"},
+		{"dra-voip-node's last line, register first", node, 9, true, block, db, "fail void holds void", "FAIL"},
+		{"the observer's last line", observer, 8, false, block, db, "void holds holds holds", "INVALID"},
+		{"no block after the reset", "", 0, false, block, noBlock, "holds holds holds fail", "FAIL"},
+		{"no record after the reset", "", 0, false, block, noRecord, "holds holds holds fail", "FAIL"},
 	} {
 		x := d11Reset()
 		x.Node = append(x.Node, stamp(record("prepare-result", `{"claim":"n1","error":"BlockHeld: no"}`, "prepare", `{}`), 2000)...)
@@ -432,7 +437,7 @@ func TestJudgeD11BrokenLine(t *testing.T) {
 			"before/boot-id.txt": "old\n", "after/boot-id.txt": "new\n", "before/node-boot-id.txt": "old", "after/node-boot-id.txt": "new",
 			"before/checkpoint.json": checkpoint, "after/checkpoint.json": checkpoint, "before/claims.json": `{"kind":"List","items":[` + claim("c1", block) + `]}`,
 			"after/claims.json": `{"kind":"List","items":[` + claim("c1", tc.device) + `]}`, "after/journal.txt": x.Journal,
-			"after/c6-claim.json": claim("n1", block), "after/c6-files.txt": "checked\n", "after/state-c6.db": db, "after/state-c6-again.db": db}
+			"after/c6-claim.json": claim("n1", block), "after/c6-files.txt": "checked\n", "after/state-c6.db": tc.db, "after/state-c6-again.db": tc.db}
 		for name, record := range map[string][]events.Event{node: x.Node, observer: x.Observer} {
 			for i, e := range record {
 				b, err := json.Marshal(e)
@@ -466,9 +471,8 @@ func TestJudgeD11BrokenLine(t *testing.T) {
 	}
 }
 
-// blockDB returns the bytes of a state.db in which b is worker-a's block,
-// and the block's name.
-func blockDB(t *testing.T, b state.BlockRecord) (string, string) {
+// newDB returns the bytes of a new state.db that f wrote to.
+func newDB(t *testing.T, f func(*state.LocalTx) error) string {
 	dir := t.TempDir()
 	if err := state.CreateDB(dir, "4c4c4544-0000-1010-8000-b3c04f4b4b32"); err != nil {
 		t.Fatal(err)
@@ -477,41 +481,43 @@ func blockDB(t *testing.T, b state.BlockRecord) (string, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b.Def = []string{endpoint.SchemaLine, "realm=demo", "localIP=10.78.0.11", "advertisedIP=192.0.2.11", "media=udp:40000-40099",
-		"gateIngress=udp:10.78.0.11:5070", "relayBackend=tcp:127.0.0.1:2223", "kamailioSetID=1", "authority=dra"}
-	err = state.Update(db, func(tx *state.LocalTx) error {
-		return errors.Join(tx.CreateRecord(d11Record, state.Gen{Incarnation: 1}), tx.AddBlock(d11Record, b))
-	})
-	if err := errors.Join(err, db.Close()); err != nil {
+	if err := errors.Join(state.Update(db, f), db.Close()); err != nil {
 		t.Fatal(err)
 	}
-	data, err := os.ReadFile(filepath.Join(dir, state.DBName))
+	b, err := os.ReadFile(filepath.Join(dir, state.DBName))
 	if err != nil {
 		t.Fatal(err)
 	}
-	return string(data), endpoint.NameOf([]byte(strings.Join(b.Def, "\n") + "\n"))
+	return string(b)
+}
+
+// d11Record is the name of worker-a's record in the tests' state.db.
+const d11Record = "demo.10.77.0.11"
+
+// blockDB returns the bytes of a state.db in which b is worker-a's block,
+// and the block's name.
+func blockDB(t *testing.T, b state.BlockRecord) (string, string) {
+	b.Def = []string{endpoint.SchemaLine, "realm=demo", "localIP=10.77.0.11", "advertisedIP=192.0.2.11", "media=udp:40000-40099",
+		"gateIngress=udp:10.77.0.11:5070", "relayBackend=tcp:127.0.0.1:2223", "kamailioSetID=1", "authority=dra"}
+	db := newDB(t, func(tx *state.LocalTx) error {
+		return errors.Join(tx.CreateRecord(d11Record, state.Gen{Incarnation: 1}), tx.AddBlock(d11Record, b))
+	})
+	return db, endpoint.NameOf([]byte(strings.Join(b.Def, "\n") + "\n"))
 }
 
 func TestJudgeD11StateDB(t *testing.T) {
-	src, uid := t.TempDir(), "b9cec4c4-0000-4000-8000-000000000001"
-	if err := state.CreateDB(src, "4c4c4544-0000-1010-8000-b3c04f4b4b32"); err != nil {
-		t.Fatal(err)
+	const uid = "b9cec4c4-0000-4000-8000-000000000001"
+	// revocation is a state.db with uid's revocation and the records.
+	revocation := func(records ...string) []byte {
+		return []byte(newDB(t, func(tx *state.LocalTx) error {
+			_, err := tx.AddClaim(state.Revoked, uid, state.ClaimEntry{Time: 1, Source: state.SourceUnprepare})
+			for _, r := range records {
+				err = errors.Join(err, tx.CreateRecord(r, state.Gen{Incarnation: 1}))
+			}
+			return err
+		}))
 	}
-	db, err := state.OpenDB(filepath.Join(src, state.DBName))
-	if err != nil {
-		t.Fatal(err)
-	}
-	err = state.Update(db, func(tx *state.LocalTx) error {
-		_, err := tx.AddClaim(state.Revoked, uid, state.ClaimEntry{Time: 1, Source: state.SourceUnprepare})
-		return err
-	})
-	if err := errors.Join(err, db.Close()); err != nil {
-		t.Fatal(err)
-	}
-	b, err := os.ReadFile(filepath.Join(src, state.DBName))
-	if err != nil {
-		t.Fatal(err)
-	}
+	b, bare := revocation(d11Record), revocation()
 	copies := []string{"before/state", "after/state-relay-r", "after/state-c6"}
 	claim := `{"metadata":{"uid":%q},"status":{"allocation":{"devices":{"results":[{"pool":"p","device":"b0"}]}}}}`
 	// read reports whether the observation of kind has no reason with text.
@@ -520,15 +526,18 @@ func TestJudgeD11StateDB(t *testing.T) {
 		return !slices.ContainsFunc(obs[i].Reasons, func(s runjson.Reason) bool { return strings.Contains(string(s), text) })
 	}
 	for _, tc := range []struct {
-		differs, empty string
-		want           [3]bool
+		differs, bare, empty string
+		want                 [3]bool
 	}{
-		{"", "", [3]bool{true, true, true}},
-		{"before/state", "", [3]bool{false, true, true}},
-		{"after/state-relay-r", "", [3]bool{true, false, true}},
-		{"after/state-c6", "", [3]bool{true, true, false}},
-		{"", "relay-r.txt", [3]bool{false, true, true}},
-		{"", "relay-1.txt", [3]bool{true, true, true}},
+		{"", "", "", [3]bool{true, true, true}},
+		{"before/state", "", "", [3]bool{false, true, true}},
+		{"after/state-relay-r", "", "", [3]bool{true, false, true}},
+		{"after/state-c6", "", "", [3]bool{true, true, false}},
+		{"", "before/state", "", [3]bool{true, true, true}},
+		{"", "after/state-relay-r", "", [3]bool{true, false, true}},
+		{"", "after/state-c6", "", [3]bool{true, true, false}},
+		{"", "", "relay-r.txt", [3]bool{false, true, true}},
+		{"", "", "relay-1.txt", [3]bool{true, true, true}},
 	} {
 		dir := t.TempDir()
 		raw := map[string][]byte{"relay-r.txt": []byte("relay-r-claim " + uid + "\n"),
@@ -538,6 +547,9 @@ func TestJudgeD11StateDB(t *testing.T) {
 			"after/c6-claim.json": fmt.Appendf(nil, claim, "n1")}
 		for _, c := range copies {
 			raw[c+".db"], raw[c+"-again.db"] = b, b
+		}
+		if tc.bare != "" {
+			raw[tc.bare+".db"], raw[tc.bare+"-again.db"] = bare, bare
 		}
 		if tc.differs != "" {
 			raw[tc.differs+"-again.db"] = append(slices.Clone(b), 0)
@@ -553,8 +565,8 @@ func TestJudgeD11StateDB(t *testing.T) {
 		}
 		r := VariantRun{Run: runjson.Run{Variant: "starting"}}
 		obs := judgeD11(t, &r, dir)
-		sum := runjson.SHA256(fmt.Sprintf("%x", sha256.Sum256(b)))
 		for _, c := range copies {
+			sum := runjson.SHA256(fmt.Sprintf("%x", sha256.Sum256(raw[c+".db"])))
 			if !slices.ContainsFunc(r.Files, func(f runjson.File) bool {
 				return f.Path == runjson.RelPath("raw/"+c+".db") && f.Kind == "state-db" && f.SHA256 == sum
 			}) {
@@ -564,11 +576,64 @@ func TestJudgeD11StateDB(t *testing.T) {
 		got := [3]bool{read(obs, "d11-revoked-replay-rejected", "revocation"), read(obs, "d11-revoked-replay-rejected", "were not all read"),
 			read(obs, "d11-quarantined-new-uid-rejected", "were not all read")}
 		if got != tc.want {
-			t.Errorf("%q differs, %q empty: revocation, relay-r's and C6's state.db read %v, want %v", tc.differs, tc.empty, got, tc.want)
+			t.Errorf("%q differs, %q without a record, %q empty: revocation, relay-r's and C6's state.db read %v, want %v", tc.differs, tc.bare, tc.empty, got, tc.want)
 		}
 		// Claim c2 is new after the reset, and no checkpoint was read.
 		if r.Verdict.Value != "FAIL" {
 			t.Errorf("%q differs, %q empty: %s %q, want FAIL", tc.differs, tc.empty, r.Verdict.Value, r.Verdict.Reasons)
+		}
+	}
+}
+
+// TestHolder looks for a holder and a block in a state.db whose one block
+// uid holds, in one without a record, and in one whose first record cannot
+// be read.
+func TestHolder(t *testing.T) {
+	const uid, other = "b9cec4c4-0000-4000-8000-000000000001", "b9cec4c4-0000-4000-8000-000000000002"
+	data, block := blockDB(t, state.BlockRecord{State: "Quarantined", StateBootID: "b9cec4c4-0000-4000-8000-00000000000a", ClaimUID: uid})
+	dir := t.TempDir()
+	for name, b := range map[string]string{"whole": data, "bare": newDB(t, func(*state.LocalTx) error { return nil }), "broken": data} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(b), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	db, err := bolt.Open(filepath.Join(dir, "broken"), 0o600, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = db.Update(func(tx *bolt.Tx) error {
+		first, err := tx.Bucket([]byte("rec")).CreateBucket([]byte("demo.10.77.0.10"))
+		if err != nil {
+			return err
+		}
+		blocks, err := first.CreateBucket([]byte("blocks"))
+		if err != nil {
+			return err
+		}
+		return blocks.Put([]byte("ep-0"), []byte("x"))
+	})
+	if err := errors.Join(err, db.Close()); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		db, uid, held string
+		heldKnown     bool
+		block, state  string
+		blockKnown    bool
+	}{
+		{"whole", uid, block, true, block, "Quarantined", true},
+		{"whole", other, "", true, "ep-0", "", true},
+		{"bare", uid, "", false, block, "", true},
+		{"broken", uid, block, false, block, "Quarantined", true},
+		{"broken", other, "", false, "ep-0", "", false},
+		{"none", uid, "", false, block, "", false},
+	} {
+		db := filepath.Join(dir, tc.db)
+		if held, known := holder(t, db, tc.uid); held != tc.held || known != tc.heldKnown {
+			t.Errorf("%s: claim %s holds %q, known %v; want %q, %v", tc.db, tc.uid, held, known, tc.held, tc.heldKnown)
+		}
+		if b, known := storedBlock(t, db, tc.block); b.State != tc.state || known != tc.blockKnown {
+			t.Errorf("%s: block %s is %q, known %v; want %q, %v", tc.db, tc.block, b.State, known, tc.state, tc.blockKnown)
 		}
 	}
 }
@@ -629,9 +694,6 @@ func TestJudgeD11Cut(t *testing.T) {
 		}
 	}
 }
-
-// d11Record is worker-a's record, as hack/demo/manifests names it.
-const d11Record = "demo.10.78.0.11"
 
 // sums returns the SHA-256 by path in the output of sha256sum.
 func sums(b []byte) map[string]string {
@@ -706,8 +768,8 @@ func nodeFiles(b []byte) (spec, config, checked bool) {
 	return slices.Contains(f, "spec"), slices.Contains(f, "config"), slices.Contains(f, "checked")
 }
 
-// viewD11 runs f on worker-a's record in the copy of state.db at db, ""
-// for none, and reports whether it could.
+// viewD11 runs f on the copy of state.db at db, "" for none, and reports
+// whether it could.
 func viewD11(t *testing.T, db string, f func(*state.LocalTx) error) bool {
 	if db == "" {
 		return false
@@ -734,28 +796,40 @@ func revoked(t *testing.T, db, uid string) (ok, read bool) {
 	return ok, read
 }
 
-// holder returns the block of worker-a's record that uid holds, if any,
-// and whether state.db at db could be read.
-func holder(t *testing.T, db, uid string) (string, bool) {
-	var held string
-	ok := viewD11(t, db, func(tx *state.LocalTx) error {
-		blocks, err := tx.Blocks(d11Record)
-		for _, b := range blocks {
-			if b.ClaimUID == uid {
-				held = b.Name
-			}
+// storedBlocks returns the blocks of the records in the copy of state.db
+// at db, the number of records, and whether all of them could be read.
+func storedBlocks(t *testing.T, db string) (blocks []state.NamedBlock, records int, read bool) {
+	read = viewD11(t, db, func(tx *state.LocalTx) error {
+		var errs []error
+		for _, r := range tx.Records() {
+			b, err := tx.Blocks(r)
+			blocks, records, errs = append(blocks, b...), records+1, append(errs, err)
 		}
-		return err
+		return errors.Join(errs...)
 	})
-	return held, ok
+	return blocks, records, read
 }
 
-// storedBlock returns worker-a's block in state.db at db.
-func storedBlock(t *testing.T, db, block string) state.BlockRecord {
-	var b state.BlockRecord
-	viewD11(t, db, func(tx *state.LocalTx) (err error) {
-		b, _, err = tx.Block(d11Record, block)
-		return err
-	})
-	return b
+// holder returns the block that uid holds in state.db at db, if any, and
+// whether that is known: a copy without a record does not show that uid
+// holds none.
+func holder(t *testing.T, db, uid string) (string, bool) {
+	blocks, records, read := storedBlocks(t, db)
+	i := slices.IndexFunc(blocks, func(b state.NamedBlock) bool { return b.ClaimUID == uid })
+	if i < 0 {
+		return "", read && records > 0
+	}
+	return blocks[i].Name, read
+}
+
+// storedBlock returns block name in state.db at db, and whether it is
+// known: a copy that was read whole shows that the block is not there,
+// also when it has no record.
+func storedBlock(t *testing.T, db, name string) (state.BlockRecord, bool) {
+	blocks, _, read := storedBlocks(t, db)
+	i := slices.IndexFunc(blocks, func(b state.NamedBlock) bool { return b.Name == name })
+	if i < 0 {
+		return state.BlockRecord{}, read
+	}
+	return blocks[i].BlockRecord, true
 }
