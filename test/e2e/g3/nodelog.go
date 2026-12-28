@@ -55,6 +55,19 @@ var nodeLogLine = regexp.MustCompile(`(?s)^g3-nodelog (\d+) (\d+) (log (\S+) (\d
 // before it, whose events go to Replaced. A last line without its end is
 // read when its length is right. Without the file it is a copy of nothing.
 func readNodeLog(file string) (NodeLog, error) {
+	l, err := readNodeLogs(file)
+	if err != nil {
+		return l, err
+	}
+	if _, v := g1.Whole(l.Events); v != "" {
+		l.Voids = append(l.Voids, v)
+	}
+	return l, nil
+}
+
+// readNodeLogs is readNodeLog for a machine on which processes of two Pods
+// may run at once: it does not ask that one stopped before the next.
+func readNodeLogs(file string) (NodeLog, error) {
 	b, err := os.ReadFile(file)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return NodeLog{}, err
@@ -113,9 +126,6 @@ func readNodeLog(file string) (NodeLog, error) {
 				l.Voids = append(l.Voids, fmt.Sprintf("the copy has %d.log and %d.log of Pod %s and none between", rs[i-1], rs[i], pod))
 			}
 		}
-	}
-	if _, v := g1.Whole(l.Events); v != "" {
-		l.Voids = append(l.Voids, v)
 	}
 	return l, nil
 }
