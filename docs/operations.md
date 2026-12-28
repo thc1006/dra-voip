@@ -832,17 +832,17 @@ socket that succeeded. When only the SIP workers hang, the ctl socket may still 
 and then nothing in this release shows it.
 
 1. Before a planned restart, end the relays whose blocks you want to keep, as steps 1 to 3
-   of [Maintenance of a node with relays](#maintenance-of-a-node-with-relays) say. A block
-   that is in Cooling or Available when Kamailio stops is not affected. While the
-   executor's local record is lost, it gives no evidence, and the block of a registered
+   of [Maintenance of a node with relays](#maintenance-of-a-node-with-relays) say. But wait
+   until each block of the node is Available or Retired: Cooling is not enough here. While
+   the executor's local record is lost, it gives no evidence, and the block of a registered
    relay that ends then goes to Quarantined too. To keep blocks in that case, first end the
    closed state with the recovery request of
    [Reopening Kamailio](#reopening-kamailio-after-its-executor-closed-it). Once Kamailio is
    open again, as step 2 says, go on with steps 5 and 6 there: the node stays cordoned
    until then. The node of Kamailio's Pod is the exception, since no new Pod is scheduled to
-   a cordoned node. Once step 3 there is done for it, delete any RelayDrain request that
-   names it, uncordon it, and restart Kamailio right after. Step 6 still waits until Kamailio
-   is open again. *Not yet run from this guide.*
+   a cordoned node. Once each of its blocks is Available or Retired, delete any RelayDrain
+   request that names it, uncordon it, and restart Kamailio right after. Step 6 still waits
+   until Kamailio is open again. *Not yet run from this guide.*
 
 2. After a restart, once the ControlTerm's admission is `Open` with the new incarnation in
    the reason, print the incarnation, and with it as `<incarnation>` list the blocks that
