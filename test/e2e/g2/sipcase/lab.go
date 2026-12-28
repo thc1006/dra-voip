@@ -25,6 +25,7 @@ import (
 	"io"
 	"io/fs"
 	"maps"
+	"net/netip"
 	"os"
 	"path"
 	"path/filepath"
@@ -38,6 +39,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/g0b"
 	"github.com/thc1006/dra-voip/test/media/lab"
+	"github.com/thc1006/dra-voip/test/media/sipua"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
@@ -54,6 +56,10 @@ func labMain(ctx context.Context, args []string, stderr io.Writer) int {
 	caller := fs.String("a-ua", "ua-a", "")
 	callee := fs.String("b-ua", "ua-b", "")
 	rtp := fs.Uint("rtp", 0, "")
+	registrar := fs.String("registrar", "", "")
+	realm := fs.String("realm", "", "")
+	password := fs.String("password", "", "")
+	number := fs.String("number", "", "")
 	runID := fs.String("run", lab.NewRunID(), "")
 	var beside []string
 	fs.Func("beside", "", func(id string) error {
@@ -65,11 +71,20 @@ func labMain(ctx context.Context, args []string, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stderr, usage)
 		return 2
 	}
+	var login labLogin
+	if *registrar+*realm+*password+*number != "" {
+		ip, err := netip.ParseAddr(*registrar)
+		if err != nil || *realm == "" || *password == "" || *number == "" {
+			_, _ = fmt.Fprintln(stderr, usage)
+			return 2
+		}
+		login = labLogin{ip, *realm, *password, *number}
+	}
 	dir, err := filepath.Abs(*out)
 	if err == nil {
 		s := lab.SSH{User: "dravoip", Key: filepath.Join(*sshDir, "id_ed25519"), KnownHosts: filepath.Join(*sshDir, "known_hosts")}
 		err = labCall(ctx, lab.LocalExec(), s, dir, *sipua, labOptions{caller: *caller, callee: *callee,
-			scripts: map[string]string{*caller: *a, *callee: *b}, rtp: uint16(*rtp), runID: *runID, beside: beside, limit: *limit}, stderr)
+			scripts: map[string]string{*caller: *a, *callee: *b}, rtp: uint16(*rtp), runID: *runID, beside: beside, limit: *limit, login: login}, stderr)
 	}
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "sipcase: %v\n", err)
@@ -88,6 +103,38 @@ type labOptions struct {
 	runID          string
 	beside         []string
 	limit          time.Duration
+	login          labLogin
+}
+
+// A labLogin, if set, has both UAs register at registrar as their names,
+// with one password, and call through it. The caller calls number.
+type labLogin struct {
+	registrar               netip.Addr
+	realm, password, number string
+}
+
+// topology is G0b's with the RTP port and the login of o, without relays, as
+// Kamailio or the registrar picks the relay. called is the URI to call.
+func (o labOptions) topology() (t topology.Topology, called string, err error) {
+	t = topology.G0b()
+	t.Relays, t.Sets = nil, nil
+	for i, ua := range t.UAs {
+		if o.rtp != 0 && (ua.Name == o.caller || ua.Name == o.callee) {
+			t.UAs[i].RTPPort = o.rtp
+		}
+		if o.login.registrar.IsValid() {
+			t.UAs[i].Auth = &topology.Auth{User: ua.Name, Password: o.login.password}
+		}
+	}
+	to, err := t.UA(o.callee)
+	if err != nil {
+		return t, "", err
+	}
+	if !o.login.registrar.IsValid() {
+		return t, uri(to), nil
+	}
+	t.Registrar, t.Realm = o.login.registrar, o.login.realm
+	return t, "sip:" + o.login.number + "@" + t.Realm, nil
 }
 
 // labCall places the call of o on the lab, and leaves in dir what kind
@@ -95,19 +142,12 @@ type labOptions struct {
 // the mirror's files. When the call passes, it writes the mirror's
 // error, if any, to stderr.
 func labCall(ctx context.Context, e lab.Exec, s lab.SSH, dir, sipua string, o labOptions, stderr io.Writer) error {
-	l, t, runID := lab.G0b(), topology.G0b(), o.runID
-	for i, ua := range t.UAs {
-		if o.rtp != 0 && (ua.Name == o.caller || ua.Name == o.callee) {
-			t.UAs[i].RTPPort = o.rtp
-		}
-	}
-	// Kamailio picks the relay, so the topology has none, as on kind.
-	t.Relays, t.Sets = nil, nil
-	bin, err := os.ReadFile(sipua)
+	l, runID := lab.G0b(), o.runID
+	t, called, err := o.topology()
 	if err != nil {
 		return err
 	}
-	to, err := t.UA(o.callee)
+	bin, err := os.ReadFile(sipua)
 	if err != nil {
 		return err
 	}
@@ -116,7 +156,7 @@ func labCall(ctx context.Context, e lab.Exec, s lab.SSH, dir, sipua string, o la
 		if p == "" {
 			continue
 		}
-		if steps[ua], err = readScript(p, to); err != nil {
+		if steps[ua], err = readScript(p, called); err != nil {
 			return err
 		}
 	}
@@ -234,8 +274,8 @@ func labSpec(t topology.Topology, ua topology.UA, runID string, script bool) con
 }
 
 // labRun runs the UAs of calls, pushed by labPush for run runID, on their
-// VMs of l: each callee, then each caller once its callee has bound its
-// SIP socket. The UAs in scripted get their script. It stops a UA that
+// VMs of l: each callee, then each caller once its callee is up, as
+// labBound says. The UAs in scripted get their script. It stops a UA that
 // has not exited within limit of the wait for it, after noteStop, pulls every
 // UA's outputs into dir, also after a UA failed, and removes the containers.
 // It starts nothing on a VM that has a container of a G0b run or of a lab
@@ -353,19 +393,25 @@ func labRun(ctx context.Context, e lab.Exec, s lab.SSH, l lab.Lab, t topology.To
 	return errors.Join(append(errs, perr)...)
 }
 
-// labBound waits up to limit for ua of run runID to bind its SIP socket,
-// which sipua shows by creating sip.log, or to exit without.
+// labBound waits up to limit for ua of run runID to be ready for a call, or
+// to exit before that. It is ready once it has bound its SIP socket, which
+// sipua shows by creating sip.log, or, when t has a registrar, once it has
+// registered there.
 func labBound(ctx context.Context, e lab.Exec, s lab.SSH, l lab.Lab, t topology.Topology, runID, ua string, limit time.Duration) error {
 	vm, err := l.HostOf(ua)
 	if err != nil {
 		return err
 	}
-	log := path.Join(g0b.RunsDir, runID, ua, "out/sip.log")
+	file, up := "sip.log", "bound its SIP socket"
+	if t.Registrar.IsValid() {
+		file, up = sipua.Registered, "registered"
+	}
+	log := path.Join(g0b.RunsDir, runID, ua, "out", file)
 	rt := g0b.RemoteRuntime(e, s, vm.Mgmt)
 	var serr error
 	var exited bool
 	_, ok := e2ekind.WaitFor(limit, func() bool {
-		// The state first: a UA that has exited writes no sip.log after. A
+		// The state first: a UA that has exited writes no file after. A
 		// state that cannot be read is read again.
 		state, _ := g0b.QueryUA(ctx, rt, t.Network+"-"+ua, runID)
 		_, serr = fs.Stat(s.FS(ctx, e, vm.Mgmt), log[1:])
@@ -375,11 +421,11 @@ func labBound(ctx context.Context, e lab.Exec, s lab.SSH, l lab.Lab, t topology.
 	})
 	switch {
 	case exited:
-		return fmt.Errorf("%s exited before it bound its SIP socket: no %s on %s", ua, log, vm.Name)
+		return fmt.Errorf("%s exited before it %s: no %s on %s", ua, up, log, vm.Name)
 	case !ok:
-		return fmt.Errorf("%s did not bind its SIP socket within %v: no %s on %s", ua, limit, log, vm.Name)
+		return fmt.Errorf("%s had not %s within %v: no %s on %s", ua, up, limit, log, vm.Name)
 	case serr != nil:
-		return fmt.Errorf("waiting for %s's sip.log: %w", ua, serr)
+		return fmt.Errorf("waiting for %s's %s: %w", ua, file, serr)
 	}
 	return nil
 }

@@ -39,7 +39,9 @@ limitations under the License.
 // triggers.tsv has the times of each file by this machine's clock, while
 // steps.jsonl has the VM's. The UAs' outputs come at the end. OUT also gets
 // the run ID in run-id, and the topology in topology.json, without relays,
-// as Kamailio picks the relay.
+// as Kamailio picks the relay. With -registrar both UAs register there by
+// their names and send it their calls in Kamailio's place, and the caller
+// calls -number.
 //
 // query sends the RTPengine query of call -call to the relay whose gate
 // listens at -relay, with the gate's keys -claim and -epoch, by running
@@ -61,6 +63,7 @@ limitations under the License.
 //
 //	sipcase kind -network NAME -subnet CIDR -kamailio IP -sipua BIN -out DIR [-a SCRIPT] [-b SCRIPT] [-a-ua ua-a] [-b-ua ua-b] [-limit 3m]
 //	sipcase lab -ssh SSH_DIR -sipua BIN -out DIR [-a SCRIPT] [-b SCRIPT] [-a-ua ua-a] [-b-ua ua-b] [-rtp PORT] [-run ID] [-beside ID]... [-limit 3m]
+//	            [-registrar IP -realm REALM -password PASSWORD -number NUMBER]
 //	sipcase query -capture PCAP -relay IP:PORT -claim UID -epoch EPOCH -call ID -out DIR NGQUERY [ARG]...
 //	sipcase judge -oracle SHA256 -env ENV m08|m13|m14|ng13 DIR
 package main
@@ -84,6 +87,7 @@ import (
 
 const usage = `usage: sipcase kind -network NAME -subnet CIDR -kamailio IP -sipua BIN -out DIR [-a SCRIPT] [-b SCRIPT] [-a-ua ua-a] [-b-ua ua-b] [-limit 3m]
        sipcase lab -ssh SSH_DIR -sipua BIN -out DIR [-a SCRIPT] [-b SCRIPT] [-a-ua ua-a] [-b-ua ua-b] [-rtp PORT] [-run ID] [-beside ID]... [-limit 3m]
+                   [-registrar IP -realm REALM -password PASSWORD -number NUMBER]
        sipcase query -capture PCAP -relay IP:PORT -claim UID -epoch EPOCH -call ID -out DIR NGQUERY [ARG]...
        sipcase judge -oracle SHA256 -env ENV m08|m13|m14|ng13 DIR
 SSH_DIR is an absolute path.`

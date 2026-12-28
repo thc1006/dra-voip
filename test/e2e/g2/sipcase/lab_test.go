@@ -23,6 +23,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"net/netip"
 	"os"
 	"path"
 	"path/filepath"
@@ -163,10 +164,47 @@ func TestLabSpec(t *testing.T) {
 	}
 }
 
+var testLogin = labLogin{netip.MustParseAddr("10.77.0.200"), "voip.test", "zq-secret", "1004"}
+
+// With a registrar both UAs log in there and the caller calls the number;
+// the password is only in the container's secrets.
+func TestLabLogin(t *testing.T) {
+	o := labOptions{caller: "ua-c", callee: "ua-d", login: testLogin}
+	top, called, err := o.topology()
+	if err != nil || called != "sip:1004@voip.test" {
+		t.Fatalf("calls %q, %v; want sip:1004@voip.test", called, err)
+	}
+	if b, err := json.Marshal(top); err != nil || strings.Contains(string(b), "zq-secret") {
+		t.Errorf("the topology %s, %v; want no password", b, err)
+	}
+	for _, name := range []string{"ua-c", "ua-d"} {
+		ua, err := top.UA(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := labSpec(top, ua, "r1", false)
+		args := strings.Join(s.Args, " ")
+		if !strings.Contains(args, " -proxy 10.77.0.200:5060 ") || !strings.HasSuffix(args, " -out /out -realm voip.test --password=***") || s.Secrets["--password=***"] != "--password=zq-secret" {
+			t.Errorf("%s runs %q with secrets %v, want its login at the registrar", name, args, s.Secrets)
+		}
+	}
+}
+
+func TestLabUsage(t *testing.T) {
+	login := []string{"-ssh", "/s", "-sipua", "/sipua", "-out", t.TempDir(), "-registrar", "10.77.0.200", "-realm", "voip.test", "-password", "zq-secret", "-number", "1004"}
+	for _, k := range []string{"-registrar", "-realm", "-password", "-number"} {
+		i := slices.Index(login, k)
+		if code := labMain(t.Context(), slices.Delete(slices.Clone(login), i, i+2), io.Discard); code != 2 {
+			t.Errorf("lab without %s: exit status %d, want 2", k, code)
+		}
+	}
+}
+
 // labFake plays podman and the UAs' sip.log on the UA VMs of lab.G0b().
 // It records each call as the VM and podman's verb and UA, or "bound"
-// and the UA for a read of its sip.log; not podman container's, and none
-// whose context has ended.
+// and the UA for a read of its sip.log, and "registered" for one of the
+// file of that name; not podman container's, and none whose context has
+// ended.
 type labFake struct {
 	ran  []string
 	runs map[string]string // a UA's podman run arguments
@@ -189,9 +227,9 @@ func (f *labFake) exec(ctx context.Context, argv []string, _ []byte) ([]byte, []
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
-	if out, ok := strings.CutSuffix(w[0], "/out/sip.log"); ok {
+	if out, file, ok := strings.Cut(w[0], "/out/"); ok && (file == "sip.log" || file == "registered") {
 		ua := path.Base(out)
-		f.ran = append(f.ran, vm+" bound "+ua)
+		f.ran = append(f.ran, vm+" "+strings.Replace(file, "sip.log", "bound", 1)+" "+ua)
 		switch ua {
 		case f.unbound, f.exited:
 			return nil, nil, &lab.ExitError{Code: 3}
@@ -264,18 +302,22 @@ func TestLabRun(t *testing.T) {
 		beside []string
 		want   []string
 		err    string
+		login  bool
 	}{
 		{name: "ok", want: slices.Concat(start, waits, end)},
 		{name: "caller fails", f: labFake{exit1: "ua-a"}, want: slices.Concat(start, waits, end), err: "dravoip-g0b-ua-a exited with 1"},
 		{name: "past the limit", f: labFake{hang: "ua-d"}, want: slices.Concat(start, waits[:1], []string{"ua-2 stop ua-d"}, waits[1:], end),
 			err: "dravoip-g0b-ua-d did not exit within"},
 		{name: "callee not bound", f: labFake{unbound: "ua-c"}, want: slices.Concat(start[:9], []string{"ua-1 stop ua-a", "ua-1 stop ua-c", "ua-2 stop ua-b"}, end[:4]),
-			err: "ua-c did not bind its SIP socket"},
+			err: "ua-c had not bound its SIP socket"},
 		{name: "callee exits unbound", f: labFake{exited: "ua-c"}, want: slices.Concat(start[:9], []string{"ua-1 stop ua-a", "ua-1 stop ua-c", "ua-2 stop ua-b"}, end[:4]),
 			err: "ua-c exited before it bound its SIP socket"},
 		{name: "callee exits early", f: labFake{early: "ua-c"}, want: slices.Concat(start, waits, end)},
 		{name: "read fails", f: labFake{lost: "ua-b"}, want: slices.Concat(start[:7], []string{"ua-1 stop ua-c", "ua-2 stop ua-b"}, end[:3]),
 			err: "waiting for ua-b's sip.log"},
+		{name: "registrar", login: true, want: slices.Concat(start[:6], []string{"ua-2 registered ua-b", "ua-1 run ua-a", "ua-1 registered ua-c", "ua-2 run ua-d"}, waits, end)},
+		{name: "callee not registered", login: true, f: labFake{unbound: "ua-b"}, want: slices.Concat(start[:6], []string{"ua-2 registered ua-b", "ua-1 stop ua-c", "ua-2 stop ua-b"}, end[:3]),
+			err: "ua-b had not registered"},
 		{name: "leftover", f: labFake{left: "ua-1"}, want: start[:4], err: "cannot start on ua-1"},
 		{name: "beside a run", f: labFake{left: "ua-1"}, beside: []string{"r2", "r3"}, want: slices.Concat(start, waits, end)},
 		{name: "beside a run, another left", f: labFake{left: "ua-1"}, beside: []string{"r3"}, want: start[:4], err: `it has the containers ["dravoip-g0b-left"]`},
@@ -325,7 +367,15 @@ func TestLabRun(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			f.cancel = cancel
-			err := labRun(ctx, exec, s, lab.G0b(), topology.G0b(), dir, "r1", labCalls, []string{"ua-a", "ua-d"}, tc.beside, 100*time.Millisecond)
+			o := labOptions{caller: "ua-a", callee: "ua-b"}
+			if tc.login {
+				o.login = testLogin
+			}
+			top, _, err := o.topology()
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = labRun(ctx, exec, s, lab.G0b(), top, dir, "r1", labCalls, []string{"ua-a", "ua-d"}, tc.beside, 100*time.Millisecond)
 			if (err == nil) != (tc.err == "") || err != nil && !strings.Contains(err.Error(), tc.err) {
 				t.Errorf("labRun() = %v, want %q", err, tc.err)
 			}
@@ -342,7 +392,7 @@ func TestLabRun(t *testing.T) {
 			for _, ua := range []string{"ua-a", "ua-b", "ua-c", "ua-d"} {
 				wantStopped(t, dir, ua, strings.Contains(strings.Join(tc.want, "\n")+"\n", " stop "+ua+"\n"))
 			}
-			if a, b := f.runs["ua-a"], f.runs["ua-b"]; a != "" && !strings.HasSuffix(a, " -script /in/script.json") || strings.Contains(b, "-script") {
+			if a, b := f.runs["ua-a"], f.runs["ua-b"]; a != "" && !strings.Contains(a, " -script /in/script.json") || strings.Contains(b, "-script") {
 				t.Errorf("ua-a ran %q and ua-b %q, want a script only for ua-a", a, b)
 			}
 		})
