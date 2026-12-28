@@ -230,6 +230,50 @@ func TestCleanReorderedStart(t *testing.T) {
 	}
 }
 
+// offsets returns the numbers from lo up to hi.
+func offsets(lo, hi int) []int {
+	var out []int
+	for i := lo; i < hi; i++ {
+		out = append(out, i)
+	}
+	return out
+}
+
+// The first n packets arrive in swapped pairs, so the first in sequence
+// after the one before it is the packet at n+1: pjmedia passes the packet
+// at 0, offset 1, to the jitter buffer and drops the n after it.
+func TestCleanProbation(t *testing.T) {
+	_, st, _, wav := call()
+	for _, tc := range []struct {
+		name                string
+		seq0                uint16
+		n                   int
+		then, missing, want []int
+	}{
+		{"first packet played", 100, 34, nil, append([]int{0}, offsets(2, 35)...), nil},
+		{"first packet dropped too", 100, 34, nil, offsets(0, 35), nil},
+		{"stream opened late", 100, 34, nil, append(offsets(0, 5), offsets(6, 35)...), nil},
+		{"one missing, the others played", 100, 34, nil, []int{10}, []int{11}},
+		{"valid across the wrap, that packet missing", 65501, 34, nil, append([]int{0}, offsets(2, 36)...), []int{35}},
+		{"an older one after the first played", 100, 34, []int{34, 35, 37, 36}, offsets(0, 37), nil},
+		{"one missing after an older one played", 100, 34, []int{40, 41, 36, 37, 38, 39, 34, 35}, append(offsets(0, 34), 38, 40), []int{38}},
+		{"a later one missing", 100, 34, nil, append(offsets(0, 35), 40), []int{40}},
+		{"and as many as the jitter buffer holds", 100, 20, nil, offsets(0, 20+jbPackets), nil},
+		{"and one more", 100, 20, nil, offsets(0, 21+jbPackets), []int{20 + jbPackets}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			order := offsets(0, tc.n)
+			for i := range order {
+				order[i] ^= 1
+			}
+			st, wav := reordered(st, wav, tc.seq0, append(order, tc.then...), tc.missing)
+			if got := cleanMismatch(st, wav, anchors.Result{}); !slices.Equal(got, tc.want) {
+				t.Errorf("mismatched packets %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 // A frame placed by exact match or correlation shows that pjmedia played
 // its packet, so an older packet with one is required in full. frames
 // gives each packet's two methods; placed frames follow arrival order.
@@ -245,6 +289,13 @@ func TestCleanOlderPlayed(t *testing.T) {
 		{"older, one frame exact", []uint16{11, 10, 12, 13}, [][2]align.Method{{e, e}, {e, u}, {e, e}, {e, e}}, []int{1}},
 		{"older, bracketed", []uint16{11, 10, 12}, [][2]align.Method{{e, e}, {b, b}, {e, e}}, nil},
 		{"the first placed packet, bracketed", []uint16{10, 11, 12}, [][2]align.Method{{b, u}, {e, e}, {e, e}}, []int{0}},
+		{"the first placed packet, bracketed, before probation", []uint16{10, 12, 14, 15}, [][2]align.Method{{b, u}, {u, u}, {u, u}, {e, e}}, []int{0}},
+		{"in probation, correlated", []uint16{10, 12, 14, 15}, [][2]align.Method{{e, e}, {c, c}, {u, u}, {e, e}}, []int{1, 2}},
+		{"last in probation, exact", []uint16{10, 12, 14, 15}, [][2]align.Method{{e, e}, {u, u}, {e, e}, {e, e}}, []int{1}},
+		{"in probation, first placed, correlated", []uint16{10, 12, 14, 15}, [][2]align.Method{{u, u}, {c, c}, {u, u}, {e, e}}, []int{1}},
+		{"in probation, a copy of the first", []uint16{10, 12, 10, 14, 15}, [][2]align.Method{{e, e}, {u, u}, {e, e}, {u, u}, {e, e}}, nil},
+		{"in probation, a copy of a later one", []uint16{10, 16, 14, 15, 16}, [][2]align.Method{{e, e}, {e, e}, {u, u}, {e, e}, {e, e}}, nil},
+		{"no two in sequence", []uint16{12, 14, 16, 18}, [][2]align.Method{{e, e}, {u, u}, {u, u}, {e, e}}, []int{1, 2}},
 		{"older than the first played, not the first to arrive", []uint16{101, 103, 102, 104}, [][2]align.Method{{u, u}, {e, e}, {u, u}, {e, e}}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -264,5 +315,22 @@ func TestCleanOlderPlayed(t *testing.T) {
 				t.Errorf("mismatched packets %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+// A packet 32768 or more after another compares as older, which says
+// nothing about one too late at the start.
+func TestCleanLongCall(t *testing.T) {
+	st := align.Stream{Pkts: make([]align.Pkt, 33000)}
+	var ps []align.Placed
+	for i := range st.Pkts {
+		st.Pkts[i] = align.Pkt{Seq: uint16(i), Samples: make([]int16, 160)}
+		pos := int64(i) * 160
+		ps = append(ps, align.Placed{Pkt: i, Method: align.Exact, Pos: pos, Lo: pos, Hi: pos})
+	}
+	st.Pkts[0].Seq, st.Pkts[1].Seq = 1, 0
+	ps[1] = align.Placed{Pkt: 1, Pos: -1, Lo: -1, Hi: -1}
+	if got := align.CleanMismatch(st, ps, anchors.Result{}, nil, 0, 33000*160, jbPackets); got != nil {
+		t.Errorf("mismatched packets %v, want none", got)
 	}
 }
