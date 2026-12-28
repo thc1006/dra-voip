@@ -75,8 +75,9 @@ func ReadSamples(b []byte) ([]Sample, error) {
 // Kept returns an error unless the samples from Margin before add to
 // Margin after av are all equal, hold every item, name device and claim,
 // and have relay-1 Registrable. The samples, with one before and one after
-// that window, must cover it with no gap over 2 s; otherwise the evidence
-// is missing and the run void.
+// that window, must cover it with no gap over 2 s, and none may be older
+// than the one before it; otherwise the evidence is missing and the run
+// void.
 func Kept(samples []Sample, add, av time.Time, device, claim string) error {
 	from, to := add.Add(-Margin), av.Add(Margin)
 	var near []Sample
@@ -98,6 +99,11 @@ func Kept(samples []Sample, add, av time.Time, device, claim string) error {
 	for i, s := range near {
 		if i > 0 && unix(s.At).Sub(unix(near[i-1].At)) > maxGap {
 			gaps = append(gaps, fmt.Errorf("no sample from %s to %s", clock(unix(near[i-1].At)), clock(unix(s.At))))
+		}
+	}
+	for i := 1; i < len(samples); i++ {
+		if was, now := samples[i-1].At, samples[i].At; now < was {
+			gaps = append(gaps, fmt.Errorf("the driver's clock went back from %s to %s", clock(unix(was)), clock(unix(now))))
 		}
 	}
 	for _, s := range in {

@@ -551,6 +551,14 @@ func TestJudge(t *testing.T) {
 			remove(t, dir, "call-n1/ua-c/out/pjsua.log")
 		}, result: Fail, reason: "m04-new-call: call-n1: ua-d does not hear ua-c: "},
 		{name: "endpoint.json changed in the step", change: rewritten, result: Fail, reason: "m04-kept: "},
+		{name: "endpoint.json changed while the driver's clock was a minute back", change: func(t *testing.T, dir string) {
+			edit(t, dir, "samples.jsonl", func(s string) string {
+				i := strings.Index(s, `{"at":1797794964.`)
+				line, _, _ := strings.Cut(s[i:], "\n")
+				back := strings.Replace(line, `"at":17977949`, `"at":17977948`, 1)
+				return s[:i] + strings.Replace(back, `"endpointSHA":"`, `"endpointSHA":"0`, 1) + "\n" + s[i:]
+			})
+		}, result: Invalid, reason: "m04-kept: the driver's clock went back from "},
 		{name: "two blocks added", change: func(t *testing.T, dir string) {
 			records(t, dir, "after", func(eo *v1alpha1.EndpointOwnership) {
 				extra := eo.Spec.Blocks[len(eo.Spec.Blocks)-1]
