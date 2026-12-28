@@ -17,6 +17,7 @@ limitations under the License.
 package g0a
 
 import (
+	"errors"
 	"slices"
 	"testing"
 	"time"
@@ -70,6 +71,27 @@ func TestToneFloor(t *testing.T) {
 	}
 	if err := CheckToneFloor(s, 1031, ToneAmplitude); err == nil {
 		t.Error("CheckToneFloor passed a tone at a fiftieth of its amplitude")
+	}
+}
+
+// TestToneFaintOwn has CheckTone tell frames that the jitter buffer dropped
+// from an echo.
+func TestToneFaintOwn(t *testing.T) {
+	s := sine(643, ToneAmplitude, 3*8000)
+	for i := 9; i >= 0; i-- {
+		s = slices.Delete(s, 8000+480*i, 8080+480*i) // 10 ms each 60 ms
+	}
+	if err := CheckTone(s, 643, 1031, ToneAmplitude); !errors.Is(err, ErrFaintOwnTone) {
+		t.Errorf("ten dropped frames: %v, want ErrFaintOwnTone", err)
+	}
+	s = sine(643, ToneAmplitude, 3*8000)
+	for i, v := range sine(1031, ToneAmplitude/8, 3*8000) {
+		s[i] += v
+	}
+	for name, s := range map[string][]int16{"an echo": s, "an echo alone": sine(1031, ToneAmplitude, 3*8000)} {
+		if err := CheckTone(s, 643, 1031, ToneAmplitude); !errors.Is(err, ErrOwnTone) {
+			t.Errorf("%s: %v, want ErrOwnTone", name, err)
+		}
 	}
 }
 
