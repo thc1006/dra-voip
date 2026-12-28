@@ -143,6 +143,8 @@ func TestNodeReady(t *testing.T) {
 	stopped := replacement()
 	delete(stopped.Marks, "node-ready")
 	delete(stopped.Marks, "identity-after")
+	stoppedAfter := neverReady8()
+	delete(stoppedAfter.Marks, "identity-after")
 	unread := neverReady8()
 	unread.Next = nil
 	readyAfter := neverReady8()
@@ -158,6 +160,7 @@ func TestNodeReady(t *testing.T) {
 	runD08(t, func(r Replacement) string { return string(NodeReady(r).Result) }, []d08Case{
 		{name: "Ready", r: replacement(), want: "holds"},
 		{name: "never Ready", r: neverReady8(), want: "fail"},
+		{name: "never Ready, relay-a not read after", r: stoppedAfter, want: "fail"},
 		{name: "never Ready, its status not read", r: unread, want: "void"},
 		{name: "Ready after a wait that failed", r: readyAfter, want: "void"},
 		{name: "a wait cut short", r: failedWait8(newNodePod(corev1.ConditionFalse)), want: "void"},
@@ -237,6 +240,10 @@ func TestStateRetained(t *testing.T) {
 	changed.After[3] = "rtpengine 202 9"
 	noGate := replacement()
 	noGate.Before, noGate.After = identity[:4], identity[:4]
+	lateGate := replacement()
+	lateGate.Before = identity[:4]
+	lateGateChanged := lateGate
+	lateGateChanged.After = changed.After
 	missing := replacement()
 	missing.After = identity[:4]
 	noTaints := replacement()
@@ -253,6 +260,8 @@ func TestStateRetained(t *testing.T) {
 		{name: "same", r: replacement(), want: "holds"},
 		{name: "new rtpengine", r: changed, want: "fail"},
 		{name: "no gate", r: noGate, want: "void"},
+		{name: "a gate only after", r: lateGate, want: "void"},
+		{name: "a gate only after, new rtpengine", r: lateGateChanged, want: "fail"},
 		{name: "no gate after", r: missing, want: "fail"},
 		{name: "no taints after", r: noTaints, want: "fail"},
 		{name: "the script stopped while it read", r: cut, want: "void"},
