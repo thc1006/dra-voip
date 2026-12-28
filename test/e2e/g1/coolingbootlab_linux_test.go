@@ -71,13 +71,23 @@ func judgeCoolingBoot(t *testing.T, r *VariantRun, dir string) []Observation {
 		t.Logf("quarantines.json: %v", bqErr)
 	}
 	cooled := Cooled{Block: block, Record: c.Record, Quarantines: bqs.Items}
+	const packetsBefore = "after/packets-before.txt"
 	if r.Variant == "boot-inbound" {
 		// packets prints the count, then the time on worker-a it was read.
 		cooled.Reason = "CoolingInbound"
-		cooled.Before, _ = strconv.ParseUint(raw.field("harness-log", "after/packets-before.txt", 0), 10, 64)
 		cooled.After, _ = strconv.ParseUint(raw.field("harness-log", "after/packets-after.txt", 0), 10, 64)
 		if ns, err := strconv.ParseInt(raw.field("harness-log", "after/packets-after.txt", 1), 10, 64); err == nil {
 			cooled.Sent = time.Unix(0, ns)
+		}
+		n, err := strconv.ParseUint(raw.field("harness-log", packetsBefore, 0), 10, 64)
+		ns, nsErr := strconv.ParseInt(raw.field("harness-log", packetsBefore, 1), 10, 64)
+		switch err := errors.Join(err, nsErr); {
+		case err != nil:
+			raw.broken[packetsBefore] = fmt.Sprintf("%s has no count and time: %v", packetsBefore, err)
+		case !cooled.Sent.IsZero() && time.Unix(0, ns).After(cooled.Sent):
+			raw.broken[packetsBefore] = packetsBefore + " was read after the count that follows the packet"
+		default:
+			cooled.Before = n
 		}
 	}
 	r.Injections = append(r.Injections, runjson.Injection{ID: "vm-reset", Kind: "vm-reset", Observer: "lab-host", Host: "worker-a",
@@ -108,6 +118,7 @@ func judgeCoolingBoot(t *testing.T, r *VariantRun, dir string) []Observation {
 		left && bqErr != nil && inbound == (to == "Quarantined"):
 		in = NewObservation(in.Kind, nil, []string{"the files that could be read do not show what became of " + block})
 	}
+	raw.void(&in, packetsBefore)
 	obs = append(obs, in)
 	// Not the precondition, which would hide a fail.
 	for i := range obs[1:] {
@@ -239,6 +250,84 @@ func TestJudgeCoolingBootFiles(t *testing.T) {
 		// Without state.db the precondition is void, and decides.
 		if got[tc.kind] != string(tc.want) || got["cooling-boot-precondition"] != "void" || r.Verdict.Value != "INVALID" {
 			t.Errorf("%s: got %v and %s, want %s %s, cooling-boot-precondition void and INVALID", tc.variant, got, r.Verdict.Value, tc.kind, tc.want)
+		}
+	}
+}
+
+// TestJudgeCoolingBootInbound judges boot-inbound with and without the count
+// from before the packet: without it, only a block quarantined for
+// CoolingInbound is void.
+func TestJudgeCoolingBootInbound(t *testing.T) {
+	const was, is = "b9cec4c4-0000-4000-8000-00000000000a", "b9cec4c4-0000-4000-8000-00000000000b"
+	s := int64(time.Second)
+	before, block := blockDB(t, state.BlockRecord{State: "Cooling", StateBootID: was, StateBoottime: 500 * s, CoolingBase: 1})
+	after, _ := blockDB(t, state.BlockRecord{State: "Cooling", StateBootID: is, StateBoottime: 25 * s})
+	// log is a record, with the boot is begun at 1000 s.
+	log := func(record ...events.Event) string {
+		var out strings.Builder
+		for _, e := range record {
+			e.Realtime = e.Boottime
+			if e.BootID == is {
+				e.Realtime += 1000 * s
+			}
+			b, err := json.Marshal(e)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fmt.Fprintf(&out, "%s%s\n", events.Prefix, b)
+		}
+		return strings.ReplaceAll(out.String(), `"b0"`, `"`+block+`"`)
+	}
+	const count = "0\n1027000000000\n"
+	for _, tc := range []struct {
+		count, to, reason string // to "" stays in Cooling, reason "" has no BlockQuarantine
+		at                int64  // of the last event, in s of the new boot
+		want              string
+		verdict           runjson.VerdictValue
+	}{
+		{count, "Quarantined", "CoolingInbound", 69, "holds", "PASS"},
+		{"", "Quarantined", "CoolingInbound", 69, "void", "INVALID"},
+		{"0", "Quarantined", "CoolingInbound", 69, "void", "INVALID"},
+		{"0\n1029000000000\n", "Quarantined", "CoolingInbound", 69, "void", "INVALID"},
+		{count, "Available", "", 69, "fail", "FAIL"},
+		{"", "Available", "", 69, "fail", "FAIL"},
+		{"", "Available", "", 30, "fail", "FAIL"},
+		{"", "Available", "CounterReset", 69, "fail", "FAIL"},
+		{"", "", "", 69, "fail", "FAIL"},
+		{"", "Quarantined", "CounterReset", 69, "fail", "FAIL"},
+		{"", "Quarantined", "", 69, "fail", "FAIL"},
+	} {
+		end := booted(is, 3, tc.at, "external-lock", `{}`)
+		if tc.to != "" {
+			end = booted(is, 3, tc.at, "block-state", moveB0("Cooling", tc.to))
+		}
+		quarantines := `{"items":[]}`
+		if tc.reason != "" {
+			quarantines = `{"items":[{"spec":{"block":"` + block + `","reason":"` + tc.reason + `"}}]}`
+		}
+		old := log(booted(was, 1, 10, "self-check", `{}`), booted(was, 2, 500, "block-state", moveB0("Cleaning", "Cooling")))
+		dir := t.TempDir()
+		for name, data := range map[string]string{
+			"cooling.txt": block + " 10.77.0.11:40000\n", "before/boot-id.txt": was + "\n", "after/boot-id.txt": is + "\n",
+			"cooling/state.db": before, "cooling/state-again.db": before, "after/state-boot.db": after, "after/state-boot-again.db": after,
+			"cooling/dra-voip-node.log": old, "after/dra-voip-node-previous.log": old,
+			"after/dra-voip-node.log": log(booted(is, 1, 20, "self-check", `{}`), booted(is, 2, 25, "register", `{}`), end),
+			"after/table.txt":         "26.00\n", "after/quarantines.json": quarantines,
+			"after/packets-before.txt": tc.count, "after/packets-after.txt": "1\n1028000000000\n",
+		} {
+			p := filepath.Join(dir, "raw", name)
+			if err := errors.Join(os.MkdirAll(filepath.Dir(p), 0o755), os.WriteFile(p, []byte(data), 0o644)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		r := VariantRun{Run: runjson.Run{Variant: "boot-inbound"}}
+		obs := judgeCoolingBoot(t, &r, dir)
+		in := obs[len(obs)-1]
+		if string(in.Result) != tc.want || r.Verdict.Value != tc.verdict {
+			t.Errorf("count %q, to %q for %q at %d s: %s %q and %s, want %s and %s", tc.count, tc.to, tc.reason, tc.at, in.Result, in.Reasons, r.Verdict.Value, tc.want, tc.verdict)
+		}
+		if named := slices.ContainsFunc(in.Reasons, func(s runjson.Reason) bool { return strings.Contains(string(s), "packets-before.txt") }); named == (tc.count == count) {
+			t.Errorf("count %q, to %q for %q at %d s: %q names packets-before.txt: %v", tc.count, tc.to, tc.reason, tc.at, in.Reasons, named)
 		}
 	}
 }
