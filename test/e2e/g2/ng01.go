@@ -27,6 +27,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/media/capture"
@@ -218,6 +219,20 @@ func allCaptured(file, stderr string) error {
 	return err
 }
 
+// backendQuiet is Go's keepalive of 15 s, which the gate's connection to
+// RTPengine has, and 1 s for the kernel's timer.
+const backendQuiet = 16 * time.Second
+
+// quietPast reports whether cp, a capture of segs on lo without a packet
+// after the BYE, has all there was: it ran past the BYE, tcpdump left no
+// packet it received unread, and the connection was open to the end.
+func quietPast(cp runjson.Capture, s runjson.StopHealth, segs []capture.TCP) bool {
+	_, err := g0a.TcpdumpStats(string(cp.Stderr), nil)
+	closed := slices.ContainsFunc(segs, func(t capture.TCP) bool { return t.FIN || t.RST })
+	return err == nil && !closed && runjson.RanPast(cp, s) &&
+		cp.LastPacketAt != nil && !cp.LastPacketAt.Before(cp.Stop.At.Add(-backendQuiet))
+}
+
 // backends returns the backend captures of r, the formal run in call, by
 // node: the captures whose health expects ng-backend.
 func backends(call string, r runjson.Run) map[string]backend {
@@ -228,12 +243,14 @@ func backends(call string, r runjson.Run) map[string]backend {
 			continue
 		}
 		b, h := backend{id: cp.ID}, r.CaptureHealth[i]
+		quiet := false
 		j := slices.IndexFunc(r.Files, func(f runjson.File) bool { return f.ID == cp.PCAP })
 		if j < 0 {
 			b.err = fmt.Errorf("capture %s has no pcap file", cp.ID)
 		} else {
 			file := filepath.Join(call, string(r.Files[j].Path))
 			segs, cut, err := capture.ReadTCP(file)
+			quiet = quietPast(cp, h.Stop, segs)
 			if err == nil && cut {
 				err = errors.New("the file is cut inside a record")
 			}
@@ -247,7 +264,7 @@ func backends(call string, r runjson.Run) map[string]backend {
 				b.err = fmt.Errorf("capture %s: %s", cp.ID, g0a.MaskText(call, err.Error()))
 			}
 		}
-		if !h.Ready.OK || !h.Stop.OK || !h.Drops.OK {
+		if !h.Ready.OK || !h.Stop.OK && !quiet || !h.Drops.OK {
 			b.err = fmt.Errorf("capture %s is not whole", cp.ID)
 		}
 		out[string(cp.Host)] = b
