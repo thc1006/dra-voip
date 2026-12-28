@@ -196,6 +196,9 @@ type run struct {
 // replace them.
 var checkModules, checkLoaded = g0a.CheckModules, g0a.MissingModules
 
+// netemModules are what tc loads for a netem tap.
+var netemModules = []string{"sch_netem", "sch_htb", "cls_u32"}
+
 // missingModules is why the run must not start: a kernel module the rules
 // it loads or its netem need is not loaded, and nft or tc would load it.
 func (r *run) missingModules() []string {
@@ -216,7 +219,7 @@ func (r *run) missingModules() []string {
 		add(checkModules(rules...))
 	}
 	if len(r.su.netem) > 0 {
-		add(checkLoaded("sch_netem", "sch_htb", "cls_u32"))
+		add(checkLoaded(netemModules...))
 	}
 	return out
 }
