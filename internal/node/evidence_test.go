@@ -28,6 +28,7 @@ import (
 
 	"github.com/thc1006/dra-voip/internal/authority"
 	"github.com/thc1006/dra-voip/internal/ids"
+	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/state"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
@@ -269,17 +270,23 @@ func TestCleaningUnregisteredOther(t *testing.T) {
 			for _, now = range []int64{42, 42 + int64(QuietWindow), 43 + int64(CleaningDeadline)} {
 				tn.cleaned(t)
 			}
-			if got := tn.block(t).State; got != c.want {
-				t.Errorf("block %s, want %s", got, c.want)
+			if c.older {
+				err = tn.cleaningEvidence(t.Context(), &re, marked)
+			}
+			if got := tn.block(t).State; err != nil || got != c.want {
+				t.Errorf("%v, block %s, want %s", err, got, c.want)
 			}
 		})
 	}
 }
 
 // A mark that comes after the relay's end quarantines its block in
-// Cleaning and in Cooling.
+// Cleaning and in Cooling, also once the block has cooled without a claim.
 func TestCleaningUnregisteredLate(t *testing.T) {
-	for _, from := range []string{"Cleaning", "Cooling"} {
+	for _, c := range []struct {
+		from   string
+		cooled bool
+	}{{"Cleaning", false}, {"Cooling", false}, {"Cooling", true}} {
 		tn := newTestNode(t)
 		now := int64(42)
 		tn.Boottime = func() int64 { return now }
@@ -287,17 +294,70 @@ func TestCleaningUnregisteredLate(t *testing.T) {
 		epoch := tn.drained(t, "")
 		tn.evidenceRound(t, epoch, nil)
 		tn.cleaned(t)
-		if from == "Cooling" {
+		if c.from == "Cooling" {
 			now += int64(QuietWindow)
 			tn.cleaned(t)
 		}
-		if got := tn.block(t).State; got != from {
-			t.Fatalf("block %s before the mark, want %s", got, from)
+		if c.cooled {
+			now += int64(CoolingTime)
+			if err := tn.unprepare(t, testUID); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := tn.block(t).State; got != c.from {
+			t.Fatalf("block %s before the mark, want %s", got, c.from)
 		}
 		tn.res.objs[tn.recorded(t, epoch)].Status.Kamailio.Candidate = true
 		tn.evidenceRound(t, epoch, nil)
 		if got := tn.block(t).State; got != "Quarantined" || tn.reason(t) != "KamailioDistrusted" {
-			t.Errorf("block %s for %q, marked in %s; want Quarantined for KamailioDistrusted", got, tn.reason(t), from)
+			t.Errorf("block %s for %q, marked in %+v; want Quarantined for KamailioDistrusted", got, tn.reason(t), c)
+		}
+	}
+}
+
+// A cooled block whose epoch state.db has as Unregistered is quarantined
+// without its RelayEpoch, also when an offer of it took effect before and
+// its answer was lost. One that was registered is offered.
+func TestCoolingUnregistered(t *testing.T) {
+	for _, c := range []struct {
+		token string
+		lost  int // answers to an offer before the token
+		want  string
+		why   string
+	}{
+		{state.Unregistered, 0, "Quarantined", "KamailioDistrusted"},
+		{state.Unregistered, 1, "Quarantined", "KamailioDistrusted"},
+		{"t1", 0, "Available", ""},
+	} {
+		tn := newTestNode(t)
+		now := int64(42)
+		tn.Boottime = func() int64 { return now }
+		tn.Monotonic = tn.Boottime
+		epoch := tn.drained(t, "")
+		tn.evidenceRound(t, epoch, nil)
+		tn.cleaned(t)
+		now += int64(QuietWindow)
+		if got := tn.cleaned(t); got != "Cooling" {
+			t.Fatalf("block %s, want Cooling", got)
+		}
+		now += int64(CoolingTime)
+		if err := errors.Join(tn.unprepare(t, testUID), tn.Reconcile.SyncTightenings(t.Context())); err != nil {
+			t.Fatal(err)
+		}
+		if tn.api.lostCAS = c.lost; c.lost > 0 {
+			if err := tn.FinishCooling(t.Context()); !errors.Is(err, reconcile.ErrUnknown) {
+				t.Fatalf("offer: %v, want an unknown CAS outcome", err)
+			}
+		}
+		err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+			return tx.ChangeEpoch(testRecord, epoch, func(e *state.Epoch) error { e.RegisteredToken = c.token; return nil })
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = errors.Join(tn.Reconcile.SyncTightenings(t.Context()), tn.FinishCooling(t.Context()))
+		if got := tn.block(t).State; err != nil || got != c.want || tn.reason(t) != c.why {
+			t.Errorf("%+v: %v, block %s for %q", c, err, got, tn.reason(t))
 		}
 	}
 }

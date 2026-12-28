@@ -545,10 +545,10 @@ func (n *Node) settleLeft(ctx context.Context, intents []reconcile.Intent) (open
 // complete is row 5 (design L420) for intent in, whose CAS took effect:
 // an initialization is committed, a grant once its files are written, an
 // AuthorizeStart of this boot while its caller runs, a relaxation of a
-// block cooling in this boot makes it Available, and one of a block
-// state.db does not hold adds it. An AuthorizeStart whose caller has
-// ended is abandoned. Any other intent, one of an earlier boot, stops
-// the start.
+// block cooling in this boot makes it Available, or Quarantined if it is
+// Unregistered, and one of a block state.db does not hold adds it. An
+// AuthorizeStart whose caller has ended is abandoned. Any other intent,
+// one of an earlier boot, stops the start.
 func (n *Node) complete(ctx context.Context, in reconcile.Intent) error {
 	ctx = context.WithoutCancel(ctx)
 	var err error
@@ -586,6 +586,9 @@ func (n *Node) complete(ctx context.Context, in reconcile.Intent) error {
 		case !ok:
 			return n.completeAdd(ctx, in)
 		case b.State == "Cooling" && b.StateBootID == n.BootID:
+			if done, err := n.quarantineUnregistered(ctx, in.Body.Block, b); err != nil || done {
+				return err
+			}
 			return n.commitOffer(ctx, in)
 		}
 	}
