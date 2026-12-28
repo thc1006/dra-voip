@@ -42,10 +42,15 @@ import (
 // FAKE_POD_PHASE relay-a's Pod's, FAKE_NOT_CANDIDATE leaves relay-c's
 // set out, FAKE_LOGGED is block 1's state in the node's log when read
 // again, which FAKE_NO_LOG=1 fails, FAKE_NOT_READY=1 has a node not
-// Ready, FAKE_BOOT is the boot the node's second Pod registers in, and
-// FAKE_WATCH keeps the watches running.
+// Ready, FAKE_BOOT is the boot the node's second Pod registers in,
+// FAKE_WATCH keeps the watches running, and FAKE_C_READY=never or late
+// fails each or the first wait for relay-c's Pod.
 const fakeKubectl = `case "$*" in
   *"wait node --all"*) exit ${FAKE_NOT_READY:-0} ;;
+  *"pod/relay-c --timeout="*) case ${FAKE_C_READY:-} in
+      never) exit 1 ;;
+      late) [ -e "$LAB_STATE/c-waited" ] || { touch "$LAB_STATE/c-waited"; exit 1; } ;;
+    esac ;;
   *"--watch"*) [ -z "${FAKE_WATCH:-}" ] || exec sleep 60 ;;
   *"get resourceclaims,setauthorities -A -o json") [ -z "${FAKE_FAIL:-}" ] || exit 1; echo '{"items": []}' ;;
   *"get pod -n dra-voip-system"*"-o name") [ -e "$LAB_STATE/node-deleted" ] && echo pod/node-b || echo pod/node-a ;;
@@ -237,6 +242,9 @@ func TestX04RowsFail(t *testing.T) {
 				t.Errorf("%s succeeded, calls\n%s", tc.script, calls)
 			}
 		})
+	}
+	if calls, _, ok := driver(t, "row_4", "FAKE_C_LATE=1"); !ok {
+		t.Errorf("row 4 failed when C's claim came a moment after its Pod, calls\n%s", calls)
 	}
 	calls, out, ok := driver(t, "steps=(); row_1; row_2", "FAKE_GUARD=1", "X04_CAP=5")
 	guard, _ := os.ReadFile(filepath.Join(out, "guard-a.txt"))
@@ -580,6 +588,7 @@ func TestX04RowsMissed(t *testing.T) {
 		{"A not ended", "row_1; row_14", "FAKE_POD_PHASE=Running", "cluster: relay-a did not end within 0 s\n"},
 		{"B on block 1", "row_1; row_3", "FAKE_DEVICE=b-relay-a", "cluster: relay-b took block 1, b-relay-a, which relay-a holds\n"},
 		{"C on block 2", "row_1; row_15", "FAKE_C=b-relay-b", "cluster: relay-c did not take block 1, b-relay-a\n"},
+		{"C not Ready", "row_16", "FAKE_C_READY=never", "cluster: relay-c is not Ready within 0 s\n"},
 		{"C without a RelayEpoch", "row_1; row_15; epoch_of() { return 1; }; row_17", "", "cluster: relay-c has no RelayEpoch within 0 s\n"},
 		{"C not a candidate", "row_1; row_15; row_17", "FAKE_NOT_CANDIDATE=1", "cluster: relay-c's set is not a candidate within 0 s\n"},
 	} {
@@ -587,6 +596,10 @@ func TestX04RowsMissed(t *testing.T) {
 			script := tc.script + `; echo "a later step" >>"$calls"`
 			calls, out, ok := driver(t, script, tc.env, "X04_CAP=0")
 			missed, _ := os.ReadFile(filepath.Join(out, "missed.txt"))
+			steps, _ := os.ReadFile(filepath.Join(out, "steps.txt"))
+			if ranOut.MatchString(strings.TrimSpace(tc.want)) && !strings.Contains(string(steps), "Z not within 0 s: ") {
+				t.Errorf("%s: steps.txt %q does not say that the limit ran out", tc.script, steps)
+			}
 			if !ok || string(missed) != tc.want || strings.Contains(calls, "a later step") || strings.Contains(calls, "delete") {
 				t.Errorf("%s: ok %t, missed.txt %q, calls\n%s\nwant %q and no later step", tc.script, ok, missed, calls, tc.want)
 			}
@@ -636,7 +649,8 @@ func TestX04RowsHandover(t *testing.T) {
 		name, rows string
 		b          bool
 		env        string
-	}{{"with call b", "row_6; ", true, ""}, {"without", "", false, ""}, {"C allocated late", "", false, "FAKE_C_LATE=1"}} {
+	}{{"with call b", "row_6; ", true, ""}, {"without", "", false, ""}, {"C allocated late", "", false, "FAKE_C_LATE=1"},
+		{"a failed wait for C's Pod", "", false, "FAKE_C_READY=late"}} {
 		t.Run(tc.name, func(t *testing.T) {
 			calls, out, ok := driver(t, journalSh+nodeBeats+"watch_to watch-relayepochs.json relayepochs; steps=(); row_1; row_3; "+tc.rows+
 				"row_15; row_16; row_17; row_18; row_19; row_20", tc.env, "FAKE_WATCH=1")

@@ -255,6 +255,7 @@ func TestRouteGuard(t *testing.T) {
 		{"call c's timeout", "c", "timeout\n", beats(99, 60), steps, "fail"},
 		{"call c's timeout in a stall in row 19", "c", "timeout\n", beats(51, 60), steps, "void"},
 		{"call c's timeout, the heartbeat stopped in row 19", "c", "timeout\n", beats(99, 52), steps, "void"},
+		{"timeout, the first beat 7 s into row 6", "b", "timeout\n", strings.Join(strings.SplitAfter(beats(99, 60), "\n")[37:], ""), steps, "void"},
 		{"timeout, no heartbeat", "b", "timeout\n", "none", steps, "void"},
 		{"timeout, an empty heartbeat", "b", "timeout\n", "", steps, "void"},
 		{"timeout, a step with no time", "b", "timeout\n", beats(99, 60), "row 6\n" + steps, "fail"},
