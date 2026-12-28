@@ -36,15 +36,17 @@ import (
 )
 
 // RefuseLayers judges x04-refuse-layers: while A's claim held its block,
-// the API never showed the block allocated to another claim, and no
+// the API never showed the block allocated to another claim, no
 // AuthorizeStart of the claim New of handover.json succeeded before the
-// block was Available again. A watch of the claims that did not run to
+// block was Available again, and the node never granted the block from a
+// state other than Available. A watch of the claims that did not run to
 // the end or never showed A's claim with the block, or a record that lost
-// an event before then or never shows that, voids it, as does a start for
-// which tooEarly finds no proof. In stale-sender the record must go on past
-// row 20 instead, and the watch must show New as relay C's. In refuse,
-// whose driver writes such an allocation for New, that one must be there
-// and does not fail it, and refusals judges the node too.
+// an event before the block was Available or never shows that, voids it,
+// as does a start for which tooEarly finds no proof. In stale-sender the
+// record must go on past row 20 instead, and the watch must show New as
+// relay C's. In refuse, whose driver writes such an allocation for New,
+// that one must be there and does not fail it, and refusals judges the
+// node too.
 func RefuseLayers(dir, variant string) (g1.Observation, error) {
 	const kind = "x04-refuse-layers"
 	var h struct{ Block, Old, New string }
@@ -66,6 +68,7 @@ func RefuseLayers(dir, variant string) (g1.Observation, error) {
 	if err != nil {
 		voids = append(voids, g0a.MaskText(dir, err.Error()))
 	}
+	fails = badGrants(record, h.Block)
 	held, shared, err := allocated(dir, h.Block, h.Old)
 	if err != nil {
 		voids = append(voids, fmt.Sprintf("the watch of the claims is not whole: %v", g0a.MaskText(dir, err.Error())))
@@ -75,7 +78,7 @@ func RefuseLayers(dir, variant string) (g1.Observation, error) {
 	}
 	injected := slices.Contains(steps, "refuse")
 	if injected && h.New == "" {
-		return g1.NewObservation(kind, nil, voids), nil // a claim there may be the driver's
+		return g1.NewObservation(kind, fails, voids), nil // a claim there may be the driver's
 	}
 	if injected && !slices.Contains(shared, h.New) {
 		voids = append(voids, fmt.Sprintf("the allocation of %s to claim %s was not written while A's claim held it", h.Block, h.New))
@@ -117,24 +120,72 @@ func RefuseLayers(dir, variant string) (g1.Observation, error) {
 	return g1.NewObservation(kind, fails, voids), nil
 }
 
-// tooEarly returns what, which was seen at boottime at, as a fail if one
-// process logged holder's Prepare or block's Cleaning by then and an
-// event at that time or later. The node runs one process at a time, so no
-// other can have made block Available in between. Otherwise it returns
-// what as a void.
+// tooEarly returns what, which was seen at boottime at, as a fail if the
+// log of one process that ran by then shows that block was not free.
+// Either it had logged holder's Prepare or a state of notFree, with no
+// Available since, and has an event at that time or later, or the next
+// state it logs, with no event lost before it, is Available or came from
+// one of notFree. The node runs one process at a time, so no other can
+// have made block Available in between. Otherwise it returns what as a
+// void.
 func tooEarly(record []events.Event, block, holder string, at int64, what string) (fails, voids []string) {
-	held := map[string]bool{} // by process
+	ran, held, seq := map[string]bool{}, map[string]bool{}, map[string]uint64{} // by process
 	for _, e := range record {
-		var d struct{ Block, To, Claim, CDIID string }
-		if e.Boottime <= at && json.Unmarshal(e.Data, &d) == nil && (e.Kind == "prepare-result" && d.Claim == holder && d.CDIID != "" ||
-			e.Kind == "block-state" && d.Block == block && d.To == "Cleaning") {
-			held[e.Process] = true
+		var d struct{ Block, From, To, Claim, CDIID string }
+		_ = json.Unmarshal(e.Data, &d) // any event shows that its process ran
+		moved := e.Kind == "block-state" && d.Block == block
+		if e.Boottime <= at {
+			ran[e.Process] = true
+			if moved && slices.Contains(notFree, d.To) || e.Kind == "prepare-result" && d.Claim == holder && d.CDIID != "" {
+				held[e.Process] = true
+			}
+		} else if e.Seq != seq[e.Process]+1 {
+			delete(ran, e.Process)
 		}
-		if e.Boottime >= at && held[e.Process] {
+		seq[e.Process] = e.Seq
+		if e.Boottime >= at && (held[e.Process] || ran[e.Process] && moved && (d.To == "Available" || slices.Contains(notFree, d.From))) {
 			return []string{what}, nil
 		}
+		if moved && d.To == "Available" {
+			delete(held, e.Process)
+		}
+		if moved && e.Boottime >= at {
+			delete(ran, e.Process) // only the next state counts
+		}
 	}
-	return nil, []string{what + fmt.Sprintf(", but the log of a process that made %s Available may be missing", block)}
+	return nil, []string{what + fmt.Sprintf(", but the log of a process %s that made %s Available may be missing", beside(record, at), block)}
+}
+
+// badGrants returns each grant of block in record from a state other than
+// Available. Such an event is proof by itself, whatever else is missing.
+func badGrants(record []events.Event, block string) (fails []string) {
+	for _, e := range record {
+		var d struct{ Block, From, To string }
+		if e.Kind == "block-state" && json.Unmarshal(e.Data, &d) == nil && d.Block == block && d.To == "Prepared" && d.From != "Available" && d.From != "" {
+			fails = append(fails, fmt.Sprintf("%s went from %s to Prepared in event %d of process %s", block, d.From, e.Seq, e.Process))
+		}
+	}
+	return fails
+}
+
+// notFree are states in which no claim may take a block.
+var notFree = []string{"Draining", "Cleaning", "Cooling", "Quarantined"}
+
+// beside says where record would lack a process that ran before boottime
+// at: before the process that was running then or, if record shows none,
+// after the last one before it. With none before it, that is before the
+// first.
+func beside(record []events.Event, at int64) string {
+	last := ""
+	for _, e := range record {
+		if e.Boottime <= at {
+			last = e.Process
+		}
+		if e.Boottime >= at && (last == "" || last == e.Process) {
+			return "before process " + e.Process
+		}
+	}
+	return "after process " + last
 }
 
 // refusals judges the Prepares of claim up to boottime until, when block

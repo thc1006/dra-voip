@@ -125,6 +125,30 @@ func TestRefuseLayers(t *testing.T) {
 	}, func(dir string) (g1.Observation, error) { return RefuseLayers(dir, "main") }, "watch-resourceclaims.json", "handover.json", "node-worker-a-node-1.log")
 }
 
+// TestRefuseLayersGrant has a node that restarts while it cleans A's block
+// and then grants the block to C. Only a grant from Available means that
+// the log of a process in between is missing.
+func TestRefuseLayersGrant(t *testing.T) {
+	const claimC = "22222222-3333-4444-5555-666666666666"
+	move := func(p string, at int64, from, to string) ev {
+		return ev{p, at, "block-state", map[string]string{"block": refusedBlock, "from": from, "to": to}}
+	}
+	for from, want := range map[string]string{"Serving": "fail", "Cleaning": "fail", "Cooling": "fail", "Quarantined": "fail", "Available": "void"} {
+		for variant, newClaim := range map[string]string{"main": claimC, "stale-sender": claimC, "refuse": ""} {
+			dir := writeRun(t, record(move("p1", 8, "Serving", "Draining"), move("p1", 10, "Draining", "Cleaning"), ev{"p1", 15, "stop", nil},
+				move("p2", 59, from, "Prepared"), ev{"p2", 60, "prepare-result", map[string]string{"claim": claimC, "cdiID": "x"}},
+				ev{"p2", 61, "authorize-result", map[string]string{"claim": claimC, "result": "OK"}}, ev{"p2", 200, "external-lock", nil}), nil)
+			writeWatch(t, dir, claimEvent(claimA, refusedBlock)+claimEvent(claimA, "")+claimEvent(claimC, refusedBlock), true)
+			labfake.WriteFiles(t, map[string]string{filepath.Join(dir, "handover.json"): fmt.Sprintf(`{"block": %q, "new": %q, "old": %q}`, refusedBlock, newClaim, claimA)})
+			o, err := RefuseLayers(dir, variant)
+			named := strings.Contains(fmt.Sprint(o.Reasons), fmt.Sprintf("%s went from %s to Prepared in event 1 of process p2", refusedBlock, from))
+			if err != nil || string(o.Result) != want || named != (want == "fail") {
+				t.Errorf("RefuseLayers(%s) of a grant from %s = %+v, %v; want %s", variant, from, o, err, want)
+			}
+		}
+	}
+}
+
 // TestRefuseLayersMissingLog has the log of a second process empty, with
 // only a broken line, or not there. That process may have made the block
 // Available.

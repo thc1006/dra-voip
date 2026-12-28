@@ -26,14 +26,15 @@ import (
 )
 
 // Handover is what worker-a's dra-voip-node recorded of a handover of
-// Block to the relay of claim New, in each of its processes of one boot.
-// Unread says why Record may lack a process. When Waits is set, New must
-// still wait for the quarantined Block at Until, and Holes says why New
-// may not be the relay that waits.
+// Block from the relay of claim Old to that of claim New, in each of its
+// processes of one boot. Unread says why Record may lack a process. When
+// Waits is set, New must still wait for the quarantined Block at Until,
+// and Holes says why New may not be the relay that waits.
 type Handover struct {
 	Record []events.Event `json:"-"`
 	Unread string         `json:"-"`
 	Block  string         `json:"block"`
+	Old    string         `json:"old"`
 	New    string         `json:"new"`
 	Waits  bool           `json:"-"`
 	Until  time.Time      `json:"-"`
@@ -87,20 +88,20 @@ func endedBefore(record []events.Event, at time.Time) bool {
 }
 
 // Order judges x04-order: New's first successful Prepare and its first
-// AuthorizeStart OK each come after Block was first Available again
-// after its first Cleaning. All are worker-a's CLOCK_BOOTTIME, so no
-// clock offset enters. Each step is judged alone, on the part of the
-// record that runs from each process's first event without a lost one,
-// and up to the last event of a process that wrote no stop before the
-// next; a step after that part, or not in the record, voids it. A record
-// of two boots voids it, and so does one that may lack a process; a step
-// too early then fails only if one process wrote all since the Cleaning.
-// When New must still wait, any step that succeeded fails it if the record
-// shows Block go straight from Cleaning to Quarantined, but only one since
-// that Cleaning if the record may lack a process. It is void if the record
-// does not show that, lost an event or has none later than Until.
+// AuthorizeStart OK each come after Block was first Available again after
+// its first Cleaning, and the node never granted Block from a state other
+// than Available. All are worker-a's CLOCK_BOOTTIME, so no clock offset
+// enters. Each step is judged alone, on the part of the record that runs
+// from each process's first event without a lost one, and up to the last
+// event of a process that wrote no stop before the next; a step after that
+// part, or not in the record, voids it. A record of two boots voids it,
+// and so does one that may lack a process. A step too early fails it if
+// tooEarly finds proof, and voids it otherwise. When New must still wait,
+// any step that succeeded after one process logged Block go straight from
+// Cleaning to Quarantined fails it. It is void if no process did, or if the
+// record lost an event or has none later than Until.
 func Order(h Handover) g1.Observation {
-	var fails, voids []string
+	fails, voids := badGrants(h.Record, h.Block), []string(nil)
 	if h.Unread != "" {
 		voids = append(voids, h.Unread)
 	}
@@ -108,7 +109,7 @@ func Order(h Handover) g1.Observation {
 	for _, e := range h.Record {
 		if e.BootID != h.Record[0].BootID {
 			voids = append(voids, fmt.Sprintf("event %d of process %s is of boot %s, not %s", e.Seq, e.Process, e.BootID, h.Record[0].BootID))
-			return g1.NewObservation("x04-order", nil, voids)
+			return g1.NewObservation("x04-order", fails, voids)
 		}
 		var d struct{ Claim, CDIID, Result string }
 		if json.Unmarshal(e.Data, &d) != nil {
@@ -123,15 +124,23 @@ func Order(h Handover) g1.Observation {
 	}
 	complete, lost := g1.Whole(h.Record)
 	next, nextAt, available := afterCleaning(h.Record, h.Block)
-	quarantined := h.Waits && next == "Quarantined" && nextAt <= complete && (h.Unread == "" || sinceCleaning(h.Record, h.Block, nextAt))
+	quarantined := h.Waits && next == "Quarantined" && nextAt <= complete && sinceCleaning(h.Record, h.Block, nextAt)
 	if h.Waits {
 		voids = append(voids, h.Holes...)
 		if !quarantined {
-			voids = append(voids, fmt.Sprintf("the record does not show %s go straight from Cleaning to Quarantined", h.Block))
+			why := fmt.Sprintf("the record does not show %s go straight from Cleaning to Quarantined", h.Block)
+			if next == "Quarantined" && nextAt <= complete {
+				why += fmt.Sprintf(": the log of a process %s may be missing", beside(h.Record, nextAt))
+			}
+			voids = append(voids, why)
 		}
 		if endedBefore(h.Record, h.Until) {
 			voids = append(voids, fmt.Sprintf("the record has no event later than %s, when the wait of claim %s ended", h.Until.Format(time.RFC3339Nano), h.New))
 		}
+	}
+	early := func(at int64, what string) {
+		f, v := tooEarly(h.Record, h.Block, h.Old, at, what)
+		fails, voids = append(fails, f...), append(voids, v...)
 	}
 	for _, step := range []struct {
 		name string
@@ -147,11 +156,10 @@ func Order(h Handover) g1.Observation {
 			fails = append(fails, fmt.Sprintf("%s of claim %s succeeded, and %s was Quarantined", step.name, h.New, h.Block))
 		case step.at > complete:
 			voids = append(voids, fmt.Sprintf("%s of claim %s came after %s", step.name, h.New, lost))
-		case h.Unread != "" && !sinceCleaning(h.Record, h.Block, step.at): // void above
 		case available == 0:
-			fails = append(fails, fmt.Sprintf("%s of claim %s succeeded, and %s was never Available again", step.name, h.New, h.Block))
+			early(step.at, fmt.Sprintf("%s of claim %s succeeded, and %s was never Available again", step.name, h.New, h.Block))
 		case step.at <= available:
-			fails = append(fails, fmt.Sprintf("%s of claim %s succeeded at boottime %d, before %s was Available again at %d", step.name, h.New, step.at, h.Block, available))
+			early(step.at, fmt.Sprintf("%s of claim %s succeeded at boottime %d, before %s was Available again at %d", step.name, h.New, step.at, h.Block, available))
 		}
 	}
 	return g1.NewObservation("x04-order", fails, voids)
