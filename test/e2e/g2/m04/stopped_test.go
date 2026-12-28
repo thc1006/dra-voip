@@ -227,3 +227,40 @@ func TestJudgeStoppedAfterAdd(t *testing.T) {
 		t.Errorf("a stopped.json cut short, A's endpoint.json changed: %s, %q; want FAIL for m04-kept", result, reasons)
 	}
 }
+
+// A block that did not become Available fails the run only when the node's
+// whole log and the ResourceSlices after the stop both lack it.
+func TestJudgeStoppedAtBlock(t *testing.T) {
+	const nodes = `{"items": [{"metadata": {"name": "worker"}, "status": {"conditions": [{"type": "Ready", "status": "True", "lastTransitionTime": "2026-12-20T00:00:00Z"}]}}]}`
+	for _, tc := range []struct {
+		name   string
+		change func(t *testing.T, dir string)
+		slices string // which of the run's ResourceSlices are resourceslices.json
+		result Result
+		reason string
+	}{
+		{"not Available", noAvailable, "before", Fail, "dra-voip-node has no Available event of it, and the ResourceSlices lack it"},
+		{"Available after the wait", func(*testing.T, string) {}, "after", Invalid, "it became Available at "},
+		{"in a ResourceSlice, without an event", noAvailable, "after", Invalid, "the ResourceSlices have it"},
+		{"no ResourceSlice", func(t *testing.T, dir string) {
+			noAvailable(t, dir)
+			write(t, dir, map[string]string{"before/resourceslices.json": `{"items": []}`})
+		}, "before", Invalid, "the ResourceSlices lack block ep-902432758676033840c9ab3f too"},
+		{"the node's log cut", func(t *testing.T, dir string) {
+			noAvailable(t, dir)
+			edit(t, dir, nodeA+".log", func(s string) string { return s[:len(s)-1] })
+		}, "before", Invalid, "without a newline"},
+	} {
+		dir := fullRun(t)
+		tc.change(t, dir)
+		b, err := os.ReadFile(filepath.Join(dir, tc.slices, "resourceslices.json"))
+		if err != nil || os.RemoveAll(filepath.Join(dir, "after")) != nil {
+			t.Fatal(err)
+		}
+		write(t, dir, map[string]string{"resourceslices.json": string(b), "nodes.json": nodes,
+			"stopped.json": fmt.Sprintf(`{"at": "2026-12-20T19:30:00Z", "why": "block 2 did not become Available", "block": %q}`, runBlock2)})
+		if result, reasons := Judge(dir); result != tc.result || !strings.HasPrefix(reasons[0], "m04-stopped: ") || !strings.Contains(reasons[0], tc.reason) {
+			t.Errorf("%s: Judge() = %s, %q; want %s with %q", tc.name, result, reasons, tc.result, tc.reason)
+		}
+	}
+}

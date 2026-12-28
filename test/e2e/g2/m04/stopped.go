@@ -24,17 +24,18 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	resourceapi "k8s.io/api/resource/v1"
 
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/e2e/g2"
 )
 
 // Stop is m04lab.sh's stopped.json: when and why it stopped early, and the
-// relay that did not come up, if that was why.
+// relay or the block that did not come up, if that was why.
 type Stop struct {
-	At         time.Time
-	Why, Relay string
-	err        error // why stopped.json could not be read
+	At                time.Time
+	Why, Relay, Block string
+	err               error // why stopped.json could not be read
 }
 
 // podWait is under the 300 s that m04lab.sh gives a relay's Pod.
@@ -60,8 +61,9 @@ func (s *Stop) at() time.Time {
 
 // judge returns why the stop fails the run in dir: s.Relay got no Pod in a
 // minute, had one aborted by voip-controller or not Ready podWait after its
-// creation. Any other stop is void, as is one with a Node that was not
-// Ready or is under pressure, an image not pulled or a file it cannot read.
+// creation, or s.Block did not become Available. Any other stop is void, as
+// is one with a Node that was not Ready or is under pressure, an image not
+// pulled or a file it cannot read.
 func (s Stop) judge(dir string) error {
 	fail, err := s.failure(dir)
 	switch {
@@ -101,7 +103,34 @@ func (s Stop) failure(dir string) (string, error) {
 	if i >= 0 {
 		return s.relayFailure(dir, relays.Items[i])
 	}
+	if s.Block != "" {
+		return s.blockFailure(dir)
+	}
 	return "", nil
+}
+
+// blockFailure returns why s.Block did not become Available by the node's
+// record and the ResourceSlices, read after the stop.
+func (s Stop) blockFailure(dir string) (string, error) {
+	r, err := Read(dir)
+	var now resourceapi.ResourceSliceList
+	if err := errors.Join(err, r.EventsErr, g2.ReadJSON(dir, "resourceslices.json", &now)); err != nil {
+		return "", err
+	}
+	if av, ok := r.Available(s.Block); ok {
+		return "", fmt.Errorf("it became Available at %s", clock(av))
+	}
+	if err := r.eventsLost(); err != nil {
+		return "", err
+	}
+	ds := devices(now.Items)
+	if _, ok := ds[s.Block]; ok {
+		return "", errors.New("the ResourceSlices have it")
+	}
+	if _, ok := ds[r.Holder.Spec.Block]; !ok {
+		return "", fmt.Errorf("the ResourceSlices lack block %s too", r.Holder.Spec.Block)
+	}
+	return "dra-voip-node has no Available event of it, and the ResourceSlices lack it", nil
 }
 
 // healthy returns an error unless n has been Ready from since on and is
