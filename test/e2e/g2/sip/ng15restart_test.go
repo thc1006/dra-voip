@@ -20,10 +20,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 )
 
@@ -57,7 +59,7 @@ func TestNG15Restart(t *testing.T) {
 		if tc.unread {
 			run.Unread[restartFiles[0]] = "missing or empty"
 		}
-		obs, _ := NG15Restart(run, queries, relay, Restart{pod("old", corev1.ConditionTrue), pod(tc.after, tc.ready), tc.deleted})
+		obs, _ := NG15Restart(run, queries, relay, Restart{pod("old", corev1.ConditionTrue), pod(tc.after, tc.ready), tc.deleted, replaced})
 		last := obs[len(obs)-1]
 		if last.Kind != "ng15-restart" || string(last.Result) != tc.want {
 			t.Errorf("%s: %+v, want ng15-restart %s", tc.name, last, tc.want)
@@ -71,8 +73,53 @@ func TestNG15Restart(t *testing.T) {
 	}
 	// A rollback that failed fails beside it.
 	relay.Log = m19Log(queries[0].CallID, "0", "1")
-	if obs, _ := NG15Restart(r, queries, relay, Restart{pod("old", corev1.ConditionTrue), pod("new", corev1.ConditionTrue), between}); obs[5].Kind != "ng15-gate" || obs[5].Result != "fail" {
+	if obs, _ := NG15Restart(r, queries, relay, Restart{pod("old", corev1.ConditionTrue), pod("new", corev1.ConditionTrue), between, replaced}); obs[5].Kind != "ng15-gate" || obs[5].Result != "fail" {
 		t.Errorf("rolled-back 0: %s, want ng15-gate to fail", kinds(obs))
+	}
+}
+
+// The relay's Pod drains, and Kamailio's container restarts in its Pod.
+func TestRestartInPlace(t *testing.T) {
+	r, queries, relay := m19Run(t)
+	call, reinvite := r.offers()
+	between := call.Add(reinvite.Sub(call) / 2)
+	pod := func(name string, restarts int32) (p corev1.Pod) {
+		p.UID, p.Status.Conditions = "u1", []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
+		p.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: name, RestartCount: restarts,
+			State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: metav1.NewTime(between)}}}}
+		return p
+	}
+	deleted := pod("relay", 0)
+	deleted.DeletionTimestamp = new(metav1.NewTime(between))
+	drain, again := Restart{pod("relay", 0), deleted, between, draining}, Restart{pod("kamailio", 1), pod("kamailio", 2), between, restarted}
+	for _, tc := range []struct {
+		name string
+		from Restart
+		edit func(*Restart)
+		want string
+	}{
+		{"the relay drains", drain, func(*Restart) {}, "holds"},
+		{"another relay", drain, func(s *Restart) { s.After.UID = "u2" }, "void"},
+		{"a relay not deleted", drain, func(s *Restart) { s.After.DeletionTimestamp = nil }, "void"},
+		{"a relay deleted before", drain, func(s *Restart) { s.Before = s.After }, "void"},
+		{"a relay that ended", drain, func(s *Restart) { s.After.Status.ContainerStatuses[0].State = corev1.ContainerState{} }, "void"},
+		{"Kamailio restarted", again, func(*Restart) {}, "holds"},
+		{"another Kamailio", again, func(s *Restart) { s.After.UID = "u2" }, "void"},
+		{"no restart", again, func(s *Restart) { s.After.Status.ContainerStatuses[0].RestartCount = 1 }, "void"},
+		{"two restarts", again, func(s *Restart) { s.After.Status.ContainerStatuses[0].RestartCount = 3 }, "void"},
+		{"not Ready", again, func(s *Restart) { s.After.Status.Conditions = nil }, "void"},
+		{"no container", again, func(s *Restart) { s.After.Status.ContainerStatuses = nil }, "void"},
+		{"started after the re-INVITE", again, func(s *Restart) {
+			s.After.Status.ContainerStatuses[0].State.Running.StartedAt = metav1.NewTime(reinvite.Add(time.Second))
+		}, "void"},
+	} {
+		s := tc.from
+		s.After = *s.After.DeepCopy()
+		tc.edit(&s)
+		obs, _ := NG15Restart(r, queries, relay, s)
+		if got, want := resultsOf(obs), strings.Repeat("holds ", 7)+tc.want; got != want {
+			t.Errorf("%s: %s, want %s: %+v", tc.name, got, want, obs[len(obs)-1])
+		}
 	}
 }
 
