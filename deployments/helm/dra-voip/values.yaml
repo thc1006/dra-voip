@@ -157,7 +157,7 @@ kamailio:
   hashTableTout: ""
   # How long a call may last, in s from its ACK, 60 to 14400; then Kamailio
   # ends it. g2.cfg's CALL_LIMIT, and voip-controller gives a drain 334 s
-  # more than this. Null, 14400.
+  # more than this. Null, 14400. A change starts Kamailio again.
   callLimitSeconds: null
   # The node of the Pod, on the host network: by default a control plane
   # node, as the design places Kamailio. With more than one, select the

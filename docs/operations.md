@@ -280,7 +280,8 @@ Cooling.
    through its cycle and retires when its cooling ends. With `kamailio`,
    `relay.image` and `relay.protocol` 2 set, voip-controller drains the relay of such a
    block, without a [drain request](#maintenance-of-a-node-with-relays): it gets no new
-   call, and its calls go on until they end.
+   call, and its calls go on until they end. The relay then ends too, and voip-controller
+   never creates its name again.
 
 3. To give the node the capacity back, add a block on ports no block has used, or on
    another address: `dra-voip-plan plan` checks an inventory such as
@@ -980,7 +981,9 @@ add new ones. `<chart>` is the chart's directory in the new release's source tre
    [Access](metrics.md#access). *Not yet run from this guide.*
 
    With `witness.source` kamailio, start no drain and delete no relay Pod from here on until
-   the upgrade is done.
+   the upgrade is done. With `relay.protocol` 2, the new voip-controller drains the relay
+   of each block that is marked retired, as [Retiring a block](#retiring-a-block) says. It
+   can begin before the upgrade is done.
 
    Then apply the CRDs and upgrade:
 
