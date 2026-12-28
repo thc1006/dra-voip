@@ -44,7 +44,7 @@ const (
 func oracleRun(t *testing.T, run string) string {
 	dir := fullRun(t)
 	write(t, dir, map[string]string{"run.json": run, "kamailio-pod-at-call.json": kamailioPod, "ua.list": "1 10.77.0.21 32 5060\n",
-		kamailioLog: "1(7) NOTICE: <script>: G2-READY\n"})
+		kamailioLog: "1(7) NOTICE: <script>: G2-READY\n", "call-a.exit": "0\n", "call-n1.exit": "0\n"})
 	return dir
 }
 
