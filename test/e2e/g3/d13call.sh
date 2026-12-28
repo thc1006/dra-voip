@@ -48,6 +48,8 @@ joined() {
   k get node worker-a -o json | jq -e --arg u "$uuid" '(.status.nodeInfo.systemUUID | ascii_downcase) == ($u | ascii_downcase) and
     any(.status.conditions[]; .type == "Ready" and .status == "True")'
 }
+# conflicted: worker-c, not the record's owner yet, added its conflict.
+conflicted() { record | jq -e --arg u "$uuid" 'any(.status.conflicts[]?; (.machineUUID | ascii_downcase) == ($u | ascii_downcase))'; }
 # taken: worker-c quarantined each old block and wrote the record.
 taken() {
   record | jq -e '.status.writerIncarnation == .spec.owners[-1].incarnation' &&
@@ -74,6 +76,12 @@ uuid=$(jq -er '.[0].uuid' "$out/worker-c.json")
 # labctl up loads RTPengine on the two workers only.
 on "$b" "sudo ctr -n k8s.io images export - $rtpengine" </dev/null | on "$c" 'sudo ctr -n k8s.io images import - >/dev/null'
 images "$c" >"$out/images-worker-c.txt"
+# The chart names RTPengine by worker-a's digest, so relay-2 needs it too.
+want=$(digest "$rtpengine" "$out/images-worker-a.txt") got=$(digest "$rtpengine" "$out/images-worker-c.txt")
+if [[ -z $want || $got != "$want" ]]; then
+  log "worker-c has RTPengine as ${got:-none}, worker-a as ${want:-none}"
+  exit 1
+fi
 on "$c" 'sudo install -d -o root -g root -m 0700 /var/lib/dra-voip'
 
 log "the fence"
@@ -90,6 +98,9 @@ on "$c" "sudo ip addr add $media_a/24 dev media0"
 for ip in "$cp" "$b" 10.78.0.21 10.78.0.22; do on "$ip" "sudo ip neigh flush to $media_a"; done
 
 log "the transfer"
+# The transfer acknowledges the conflict of worker-c's dra-voip-node, but
+# refuses one that comes while it writes. D13 judges whether it comes.
+wait_for 120 conflicted || true
 plan transfer -realm "$(jq -r .spec.realm "$out/record-before.json")" -ip "$(jq -r .spec.localIP "$out/record-before.json")" \
   -node worker-a -machine-uuid "$uuid" -fencing-ref "$(sha256sum <"$out/fence.json" | cut -d' ' -f1)" \
   -statement "worker-a was destroyed by the lab's fence" >"$out/transfer.txt" || stop_at transfer
