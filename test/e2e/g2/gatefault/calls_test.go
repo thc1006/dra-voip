@@ -66,6 +66,35 @@ func TestCalls(t *testing.T) {
 	}
 }
 
+// A call that g0run gave up before X counts as the others do.
+func TestCallsGivenUp(t *testing.T) {
+	for _, tc := range []struct {
+		name, result string
+		kept         []string // the UAs whose log of it is kept
+	}{
+		{"both logs", "holds", []string{"ua-a", "ua-b"}},
+		{"only the caller's", "void", []string{"ua-a"}},
+		{"no log", "void", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, c := t.TempDir(), passed()
+			c.journals[1] = append(answered("12", "c0"), c.journals[1]...)
+			c.write(t, dir)
+			for _, ua := range tc.kept {
+				out := filepath.Join(dir, "x-1", ua, "out")
+				b, err := os.ReadFile(filepath.Join(out, "pjsua.log"))
+				b = bytes.ReplaceAll(b, []byte("Call-ID: c1"), []byte("Call-ID: c0"))
+				if err := errors.Join(err, os.Mkdir(out+"-1", 0o755), os.WriteFile(filepath.Join(out+"-1", "pjsua.log"), b, 0o644)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if o := Calls(dir); string(o.Result) != tc.result {
+				t.Errorf("Calls() = %+v, want %s", o, tc.result)
+			}
+		})
+	}
+}
+
 // Without a file, or with it empty or cut, the observation is void. When the
 // callee's SDP is outside the block too, it fails and has both reasons.
 func TestCallsMissing(t *testing.T) {
