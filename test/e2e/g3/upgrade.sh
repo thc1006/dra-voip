@@ -32,9 +32,11 @@
 # digests of both builds, the calls, marks.tsv, and cluster_state's files
 # before the first step and after each. The chart runs with both metrics
 # ports set, and OUT_DIR/metrics-WHEN keeps a scrape of each dra-voip-node
-# and voip-controller at the same times. A run that ends at a relay has
-# stopped.txt, nodes-before.json, nodes-stopped.json and, from relay-2 on,
-# the record of the freeze.
+# and voip-controller at the same times. node-before.log is the log of the
+# base's dra-voip-node on the second worker before the first step, or when
+# the run ended at a relay. Such a run also has stopped.txt,
+# nodes-before.json, nodes-stopped.json and, from relay-2 on, the record of
+# the freeze.
 
 set -o errexit -o nounset -o pipefail
 
@@ -113,8 +115,8 @@ scrape() {
 }
 
 # fresh empties marks.tsv and clears the files of a stopped run, of the
-# freeze, of the state before the first step and of the steps that an
-# earlier run left in OUT_DIR.
+# freeze, of relay-2's first claim, of the state before the first step and
+# of the steps that an earlier run left in OUT_DIR.
 fresh() {
   local s
   : >"$out/marks.tsv"
@@ -122,7 +124,7 @@ fresh() {
     rm -rf "$out"/{call,metrics}-"$s" "$out/call-$s-rc.txt" "$out/helm-$s"{.log,-rc.txt} "$out"/*-"$s".json{,.tmp}
   done
   rm -rf "$out/metrics-before"
-  rm -f "$out"/{stopped,kubelet-frozen,kubelet-unprepared}.txt "$out/pod-relay-2.json" "$out"/{*-before,nodes-stopped}.json{,.tmp}
+  rm -f "$out"/{stopped,kubelet-frozen,kubelet-unprepared}.txt "$out/pod-relay-2.json" "$out"/{node-before.log,{claim,unprepare}-relay-2.json,{*-before,nodes-stopped}.json}{,.tmp}
 }
 
 # setup RELAY WHAT COMMAND... runs COMMAND, a step of making RELAY. When it
@@ -198,10 +200,21 @@ kubelet_stat() {
   keep "$out/kubelet-$1.txt" "$runtime" exec "$worker2" timeout 60 sh -c 'cat "/proc/$(systemctl show -P MainPID kubelet)/stat"' || true
 }
 
+# base_log keeps the log of the base's dra-voip-node on the second worker,
+# whose Pod the first upgrade replaces. A failed read leaves no such file,
+# and the run goes on.
+base_log() {
+  local pod
+  pod=$("${kubectl[@]}" get pods -n dra-voip-system -l app.kubernetes.io/name=dra-voip-node \
+    --field-selector "spec.nodeName=$worker2" -o name) || return 0
+  keep "$out/node-before.log" "${kubectl[@]}" logs -n dra-voip-system --all-containers "$pod" || true
+}
+
 # last_look writes the logs of dra-voip-node, before demo.sh deletes the
 # cluster. A frozen kubelet would not serve its node's.
 last_look() {
   if [[ -n $frozen ]]; then resume; fi
+  if [[ -e $out/stopped.txt ]]; then base_log; fi
   node_logs
   "${kubectl[@]}" get pods -A -o json >"$out/pods-last.json"
 }
@@ -268,6 +281,7 @@ setup "$ns/relay-3" "no Pod relay-3" add_relay "$ns" relay-3 ""
 setup "$ns/relay-3" "relay-3 is not Pending for want of a block" \
   wait_for 60 "PodScheduled condition of relay-3 that no node can allocate its claim" unschedulable "$ns" relay-3
 setup "$ns/relay-3" "not every block is Starting in the slices" wait_for 60 "every block Starting in the slices" starting
+base_log
 cluster_state before
 scrape before
 
