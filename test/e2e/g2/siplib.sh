@@ -53,13 +53,14 @@ m09-restart)
   plan=(5:reinvite-1 13:query 14:refuse 15:restart 82:reinvite-2 85:query) chartargs=(--set kamailio.codecChange=true) bye=90
   ;;
 m13-refuse | m13-slow-refusal) kase=m13 script_a=m13-ua-a.json script_b=${SIPCASE_VARIANT}-ua-b.json ;;
-m19-refuse | ng15-untracked | ng15-node | ng15-controller | ng15-pod | ng15-kamailio | ng15-resend | ng15-late)
+m19-refuse | ng15-untracked | ng15-node | ng15-controller | ng15-pod | ng15-kamailio | ng15-resend | ng15-late | ng15-race)
   kase=${SIPCASE_VARIANT%%-*} script_a=m13-ua-a.json script_b=m13-refuse-ua-b.json
   plan=(8:sockets-before 10:reinvite-1 15:sockets-after-1 20:reinvite-2 25:query 26:sockets-after-2)
   case $SIPCASE_VARIANT in
   ng15-node | ng15-controller | ng15-pod | ng15-kamailio) plan=("2:restart-${SIPCASE_VARIANT#ng15-}" "${plan[@]}") ;;
   ng15-resend) plan+=(27:resend) ;;
   ng15-late) script_a=ng15-late-ua-a.json held=NG15/late ;;
+  ng15-race) script_a=ng15-late-ua-a.json script_b=ng15-race-ua-b.json held=NG15/race ;;
   esac
   ;;
 ng13-refused) kase=ng13 script_a=ng13-refused-ua-a.json plan=(10:reinvite-1 20:reinvite-2) ;;
@@ -88,7 +89,7 @@ ng15-rtpengine | ng15-gate)
   plan=(8:procs 10:reinvite-1 "11:kill-${SIPCASE_VARIANT#ng15-}")
   ;;
 *)
-  echo "${0##*/}: SIPCASE_VARIANT is m09-change, m09-refused, m09-restart, m13-refuse, m13-slow-refusal, m19-refuse, ng13-refused, ng14-cancel, ng15-untracked, ng15-node, ng15-controller, ng15-pod, ng15-kamailio, ng15-resend, ng15-late, ng15-past-drain, ng15-rtpengine, ng15-gate, m06-long, m06-hold, m08, m09 or m14- and a variant of M14" >&2
+  echo "${0##*/}: SIPCASE_VARIANT is m09-change, m09-refused, m09-restart, m13-refuse, m13-slow-refusal, m19-refuse, ng13-refused, ng14-cancel, ng15-untracked, ng15-node, ng15-controller, ng15-pod, ng15-kamailio, ng15-resend, ng15-late, ng15-race, ng15-past-drain, ng15-rtpengine, ng15-gate, m06-long, m06-hold, m08, m09 or m14- and a variant of M14" >&2
   exit 2
   ;;
 esac

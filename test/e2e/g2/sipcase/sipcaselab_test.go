@@ -365,11 +365,12 @@ func TestSipcaseLabKamailio(t *testing.T) {
 	}
 }
 
-// ng15-late and ng15-past-drain arm the gate before the call and keep its
+// ng15-late, ng15-race and ng15-past-drain arm the gate before the call and keep its
 // hits. Past the drain no relay is left to ask, and the quarantine is due.
 func TestSipcaseLabHeldRollback(t *testing.T) {
 	for variant, want := range map[string][]string{
 		"ng15-late":       {"8.000", "10.000", "15.000", "20.000", "25.000", "26.000", "30.000"},
+		"ng15-race":       {"8.000", "10.000", "15.000", "20.000", "25.000", "26.000", "30.000"},
 		"ng15-past-drain": {"10.000", "30.000"},
 	} {
 		out, calls, err := sipcaseLab(t, variant, `QUARANTINE={"spec": {}}`)
@@ -377,8 +378,11 @@ func TestSipcaseLabHeldRollback(t *testing.T) {
 			t.Errorf("%s: %v, waits %q, want %q", variant, err, got, want)
 		}
 		arm := "printf %s 'faults NG15/" + strings.TrimPrefix(variant, "ng15-") + "' >faults.json.tmp"
-		if want := []string{arm, "sipcase lab ", "sleep 10.000\n", "/fault-hits.log\n"}; !labfake.InOrder(calls, want) || strings.Contains(calls, "sipcase query") != (variant == "ng15-late") {
-			t.Errorf("%s: calls\n%s\nwant in order %q, and a query only in ng15-late", variant, calls, want)
+		if want := []string{arm, "sipcase lab ", "sleep 10.000\n", "/fault-hits.log\n"}; !labfake.InOrder(calls, want) || strings.Contains(calls, "sipcase query") == (variant == "ng15-past-drain") {
+			t.Errorf("%s: calls\n%s\nwant in order %q, and no query past the drain", variant, calls, want)
+		}
+		if _, err := os.Stat(filepath.Join(out, "capture", "backend.pcap.stderr")); (err == nil) != (variant == "ng15-race") {
+			t.Errorf("%s: backend.pcap.stderr: %v, want RTPengine's connection captured only in ng15-race", variant, err)
 		}
 		if _, err := os.Stat(filepath.Join(out, "kamailio.log")); (err == nil) != (variant == "ng15-past-drain") {
 			t.Errorf("%s: kamailio.log: %v, want it kept only past the drain", variant, err)

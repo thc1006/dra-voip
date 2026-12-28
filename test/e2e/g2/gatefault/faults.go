@@ -71,6 +71,8 @@ var faults = map[string][]entry{
 	// Longer than T1, after which the caller sends the INVITE again, and
 	// shorter than Kamailio's rtpengine_tout_ms.
 	"M14": {{Point: fault.GateRequestRead, Command: "offer", Call: "m14h-", Action: "delay", Delay: "750ms", Count: 1}},
+	// Within the deadline, for ua-b's re-INVITE to come before the reply.
+	"NG15/race": {{Point: fault.GateRollbackReplyHeld, Call: "ng15h-", Action: "delay", Delay: "300ms", Count: 1}},
 	// Past the gate's deadline of 500 ms, and past its drain of 2 s more.
 	"NG15/late":       {{Point: fault.GateRollbackReplyHeld, Call: "ng15h-", Action: "delay", Delay: "1s", Count: 1}},
 	"NG15/past-drain": {{Point: fault.GateRollbackReplyHeld, Call: "ng15h-", Action: "delay", Delay: "3s", Count: 1}},

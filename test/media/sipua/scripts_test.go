@@ -283,6 +283,38 @@ func TestM09Scripts(t *testing.T) {
 	}
 }
 
+// NG15's race has the callee send a re-INVITE of its own once it refused
+// the caller's first, and the caller answers it.
+func TestNG15RaceScripts(t *testing.T) {
+	triggers := t.TempDir()
+	caller, callee := readTestdata(t, triggers, "ng15-late-ua-a.json"), readTestdata(t, triggers, "ng15-race-ua-b.json")
+	second := caller[2].File
+	if err := os.Remove(second); err != nil {
+		t.Fatal(err)
+	}
+	c := startCall(t, caller, callee, func(Msg) string { return "" })
+	// As in the lab, the caller's second re-INVITE does not cross the callee's.
+	waitFor(t, "the callee's re-INVITE", func() bool { return len(steps(t, c.outB)) == 2 })
+	if err := os.WriteFile(second, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if errA, errB := c.wait(t); errA != nil || errB != nil {
+		t.Fatalf("run = %v at the caller, %v at the callee; want nil", errA, errB)
+	}
+	for out, want := range map[string][]string{
+		c.outA: {"SIP/2.0 200 OK", "SIP/2.0 488 Not Acceptable Here", "SIP/2.0 491 Request Pending", "SIP/2.0 200 OK"},
+		c.outB: {"SIP/2.0 488 Not Acceptable Here", "SIP/2.0 200 OK", "SIP/2.0 491 Request Pending"},
+	} {
+		var got []string
+		for _, s := range steps(t, out) {
+			got = append(got, s.Result)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("results in %s %q, want %q", out, got, want)
+		}
+	}
+}
+
 // TestM05Scripts runs the scripts in testdata of each call of the case
 // M05 across the fake proxy, with every trigger file there from the
 // start. A caller whose script has no bye step is stopped after its
