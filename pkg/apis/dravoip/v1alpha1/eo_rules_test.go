@@ -122,6 +122,10 @@ func TestEORootRules(t *testing.T) {
 		{"status removed", none, func(e *EndpointOwnership) { e.Status = EndpointOwnershipStatus{} }, msgKeep, true},
 		{"no status before or after", func(e *EndpointOwnership) { e.Status = EndpointOwnershipStatus{} }, none, msgKeep, false},
 		{"retired block in status", nil, retire, msgRetired, false},
+		{"block of a retired record in status", nil, func(e *EndpointOwnership) {
+			retire(e)
+			e.Spec.Retired, e.Spec.Blocks[0].Retired = true, false
+		}, msgRetired, false},
 		{"active block in status", nil, func(e *EndpointOwnership) {
 			e.Status.RetiredBlocks = []RetiredBlock{{Name: e.Spec.Blocks[0].Name, Clean: true}}
 		}, msgRetired, true},

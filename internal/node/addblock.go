@@ -43,7 +43,7 @@ var errCollides = errors.New("collides")
 // by a collision gets a BlockNotPublished Event.
 func (n *Node) AddBlocks(ctx context.Context) error {
 	eo, err := n.readRecord(ctx)
-	if err != nil {
+	if err != nil || eo.Spec.Retired {
 		return err
 	}
 	blocks, err := specBlocks(eo)
@@ -111,7 +111,7 @@ func (n *Node) addBlock(ctx context.Context, b endpoint.Block) error {
 	}
 	in, err := n.Reconcile.Relax(ctx, reconcile.AddBlock, reconcile.Body{Block: name, ToState: "Available"}, func(base *v1alpha1.EndpointOwnership) error {
 		i := slices.IndexFunc(base.Spec.Blocks, func(e v1alpha1.BlockEntry) bool { return e.Name == name })
-		if i < 0 || base.Spec.Blocks[i].Retired {
+		if i < 0 || retires(base, name) {
 			return fmt.Errorf("record %s no longer lists block %s unretired", n.Record, name)
 		}
 		return nil
@@ -212,5 +212,5 @@ func (n *Node) completeAdd(ctx context.Context, in reconcile.Intent) error {
 	if err != nil {
 		return err
 	}
-	return n.commitAdd(ctx, in, b, eo.Spec.Blocks[i].Retired)
+	return n.commitAdd(ctx, in, b, retires(eo, in.Body.Block))
 }
