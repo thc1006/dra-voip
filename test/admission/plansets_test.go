@@ -74,7 +74,7 @@ func TestPlanSets(t *testing.T) {
 
 	added := make(chan error, 1)
 	go func() {
-		_, err := plan.AddBlock(ctx, c, sets, out, "demo.192.0.2.10")
+		_, err := plan.AddBlock(ctx, c, sets, nil, out, "demo.192.0.2.10")
 		added <- err
 	}()
 	path := objectPath(setAuthority("set-1"))
