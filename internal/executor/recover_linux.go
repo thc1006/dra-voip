@@ -26,12 +26,12 @@ import (
 // recovery request, once voip-controller raised the ControlTerm's term
 // above the request's term and, with a record of this ControlTerm, above
 // the committed term. A request that names another ControlTerm is refused.
-// A request older than the ControlTerm's term when the state began, which
-// the record keeps, is refused: it may be one left from an earlier
-// recovery. The terms of another ControlTerm than the record's are
-// compared with the request alone. Recover clears the candidates, keeps
-// the admission counters, and starts a closed record of the new term,
-// which Fence and Reopen then fence, apply and open.
+// The record keeps the ControlTerm's term when the state began, and the
+// nonce of the request it held then. A request of an older term, or of
+// that nonce, is refused. The terms of another ControlTerm than the
+// record's are compared with the request alone. Recover clears the
+// candidates, keeps the admission counters, and starts a closed record of
+// the new term, which Fence and Reopen then fence, apply and open.
 func (e *Executor) Recover(ctx context.Context) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -43,9 +43,9 @@ func (e *Executor) Recover(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	since, uid := r.BehindTerm, r.TermUID
+	since, uid, old := r.BehindTerm, r.TermUID, r.OldNonce
 	if e.lost != nil {
-		since, uid = e.lostTerm, e.lostUID
+		since, uid, old = e.lostTerm, e.lostUID, e.lostNonce
 	}
 	same := uid == "" || ct.UID == uid
 	q := ct.Spec.Recovery
@@ -54,6 +54,8 @@ func (e *Executor) Recover(ctx context.Context) error {
 		return nil
 	case q.UID != string(ct.UID):
 		return fmt.Errorf("refused recovery %s: it names ControlTerm UID %q, not %q", q.Nonce, q.UID, ct.UID)
+	case q.Nonce == old:
+		return fmt.Errorf("refused recovery %s: the ControlTerm held it when Kamailio closed; write one with a new nonce", q.Nonce)
 	case same && q.Term < since:
 		return fmt.Errorf("refused recovery %s of term %d: Kamailio closed at term %d", q.Nonce, q.Term, since)
 	case ct.Spec.Term <= q.Term:
@@ -77,7 +79,7 @@ func (e *Executor) Recover(ctx context.Context) error {
 	if err := e.save(Record{Term: ct.Spec.Term, TermUID: ct.UID, Incarnation: inc, Closed: true}); err != nil {
 		return err
 	}
-	e.lost, e.behind = nil, nil
+	e.lost, e.foundLost, e.behind = nil, nil, nil
 	return nil
 }
 

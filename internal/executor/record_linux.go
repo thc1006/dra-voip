@@ -37,8 +37,9 @@ import (
 // Kamailio closed. A record started anew commits to no term until the
 // ControlTerm's passes FenceAbove, the one it read then. A record with
 // Lost holds only LostTerm and TermUID, the ControlTerm's term and UID
-// when the executor found its record lost. Ends holds the last end of
-// calls of each set.
+// when the executor found its record lost, and OldNonce. OldNonce is the
+// nonce of the recovery request that the ControlTerm held when TermBehind
+// or Lost began. Ends holds the last end of calls of each set.
 type Record struct {
 	Term        int64             `json:"term"`
 	TermUID     types.UID         `json:"termUID,omitempty"`
@@ -51,6 +52,7 @@ type Record struct {
 	FenceAbove  int64             `json:"fenceAbove,omitzero"`
 	Lost        bool              `json:"lost,omitzero"`
 	LostTerm    int64             `json:"lostTerm,omitzero"`
+	OldNonce    string            `json:"oldNonce,omitempty"`
 	Ends        map[int32]End     `json:"ends,omitempty"`
 }
 
