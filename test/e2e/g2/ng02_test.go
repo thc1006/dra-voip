@@ -218,6 +218,14 @@ func TestNG02(t *testing.T) {
 			return os.WriteFile(filepath.Join(dir, name), []byte(strings.Join(strings.SplitAfter(string(b), "\n")[:n], "")), 0o644)
 		}
 	}
+	snap := func(dir string) error { // the capture's last frame
+		file := filepath.Join(dir, "capture/relay-worker-a.pcap")
+		b, err := os.ReadFile(file)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(file, pcaptest.SnapLast(b), 0o600)
+	}
 	for _, tc := range []struct {
 		name string
 		msgs []string
@@ -231,6 +239,8 @@ func TestNG02(t *testing.T) {
 		{"no capture", nil, remove("capture/relay-worker-a.pcap"), "ng02-refused holds, ng02-not-forwarded void"},
 		{"the capture ends inside a message", []string{rightOffer, rightDelete, cookie + "-4 d7:comm"}, nil, "ng02-refused holds, ng02-not-forwarded void"},
 		{"one forwarded, the capture ends inside a message", []string{rightOffer, badOffer, rightDelete, cookie + "-4 d7:comm"}, nil, "ng02-refused holds, ng02-not-forwarded fail"},
+		{"one forwarded, a later segment cut", []string{rightOffer, badOffer, rightDelete}, snap, "ng02-refused holds, ng02-not-forwarded fail"},
+		{"a segment cut", []string{rightOffer, rightDelete, rightDelete}, snap, "ng02-refused holds, ng02-not-forwarded void"},
 		{"no record of ngsend", []string{rightOffer, rightDelete}, remove("ngsend.jsonl"), "ng02-refused void, ng02-not-forwarded holds"},
 		{"no journal", []string{rightOffer, rightDelete}, remove("ng.journal"), "ng02-refused void, ng02-not-forwarded holds"},
 		{"no word of how ngsend ended", []string{rightOffer, rightDelete}, keep("ng02-unsent.txt", 0), "ng02-refused void, ng02-not-forwarded holds"},

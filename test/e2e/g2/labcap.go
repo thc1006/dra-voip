@@ -75,7 +75,7 @@ func BackendRequests(dir, block string) (reqs []ngstream.Message, errs []error) 
 	}
 	segs, cut, err := capture.ReadTCP(filepath.Join(dir, "capture", "relay-worker-a.pcap"))
 	if err != nil {
-		return nil, []error{err}
+		errs = append(errs, err) // the other segments still count
 	}
 	if cut {
 		errs = append(errs, errors.New("the capture of worker-a is cut inside a record"))
