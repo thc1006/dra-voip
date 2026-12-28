@@ -55,8 +55,8 @@ import (
 // cases are the G3 cases, as docs/cases/g3.md runs them on kind, the
 // trial case T01 and the quiet window's checks Q01 on the lab, the G2
 // cases of L5's drivers, which run on kind and on the lab, and on the lab
-// NG02, the gate fault cases M10, M11, M16, NG05 and NG11, M07's restart of
-// Kamailio and the SIP cases M13 and NG13.
+// NG02, M12, the gate fault cases M10, M11, M16, NG05 and NG11, M07's
+// restart of Kamailio and the SIP cases M13 and NG13.
 var cases = []g3.Case{
 	{ID: "B01", LabDriver: "test/e2e/g3/b02lab.sh", G2: true, Relays: true, Blocks: 2, MediaPorts: 256, Variants: []g3.Variant{
 		{Name: "dra", Env: []string{"B01_ARM=dra"}},
@@ -133,6 +133,8 @@ var cases = []g3.Case{
 	}},
 	{ID: "M11", LabDriver: "test/e2e/g2/gatefault-lab.sh", G2: true, Relays: true, RelayFaults: true, Blocks: 2,
 		Variants: []g3.Variant{{Name: "run", Env: []string{"GATEFAULT_CASE=M11"}}}},
+	{ID: "M12", LabDriver: "test/e2e/g2/x04lab.sh", G2: true, Blocks: 2, BlocksOn: "worker-a", MediaPorts: 4,
+		Variants: []g3.Variant{{Name: "replay", Env: []string{"X04_VARIANT=replay"}}}},
 	{ID: "M13", LabDriver: "test/e2e/g2/sipcaselab.sh", G2: true, Blocks: 2,
 		Variants: []g3.Variant{{Name: "refuse", Env: []string{"SIPCASE_VARIANT=m13-refuse"}}}},
 	{ID: "M16", LabDriver: "test/e2e/g2/gatefault-lab.sh", G2: true, Relays: true, RelayFaults: true, Blocks: 2,

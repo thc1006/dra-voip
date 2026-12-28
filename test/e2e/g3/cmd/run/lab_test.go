@@ -997,9 +997,10 @@ esac
 
 // The lab installs what a case needs: D03 holds relay-1 and runs the fault
 // build of dra-voip-node; T01 runs on the G2 path with two blocks. Each
-// names its blocks.
+// names its blocks. M12 has both on worker-a, for a handover there.
 func TestNewLabRun(t *testing.T) {
-	for id, want := range map[string][]string{"D03": {"hold-relay", "faults", "blocks=1"}, "T01": {"g2", "blocks=2"}, "D12": {"g2", "blocks=1"}} {
+	for id, want := range map[string][]string{"D03": {"hold-relay", "faults", "blocks=1"}, "T01": {"g2", "blocks=2"}, "D12": {"g2", "blocks=1"},
+		"M12": {"g2", "blocks-on=worker-a", "media-ports=4", "blocks=2"}} {
 		i := slices.IndexFunc(cases, func(c g3.Case) bool { return c.ID == id })
 		if got := newLabRun("/r", "/s", "/st", cases[i].OnLab()).install; !slices.Equal(got, want) {
 			t.Errorf("%s installs with %q, want %q", id, got, want)
@@ -2108,11 +2109,13 @@ func TestLabDryRunL5Rows(t *testing.T) {
 // relays' faults build and two blocks on each worker, M10 without relays,
 // M17's replaced variant adds the faults build to M17's install, and its
 // before-child variant a third block too, for relay-4 beside relay-1 and R.
+// M12 runs X04's driver, with both blocks on worker-a.
 func TestLabDryRunGateFaults(t *testing.T) {
 	for _, tc := range []struct{ id, variant, install, driver string }{
 		{"M10", "sigterm", "g2 relay-faults blocks=2 seed=7", "GATEFAULT_CASE=M10 GATEFAULT_VARIANT=sigterm test/e2e/g2/gatefault-lab.sh"},
 		{"M10", "planned", "g2 relay-faults blocks=2 seed=7", "GATEFAULT_CASE=M10 GATEFAULT_VARIANT=planned test/e2e/g2/gatefault-lab.sh"},
 		{"M11", "run", "g2 relays relay-faults blocks=2 seed=7", "GATEFAULT_CASE=M11 test/e2e/g2/gatefault-lab.sh"},
+		{"M12", "replay", "g2 blocks-on=worker-a media-ports=4 blocks=2 seed=7", "X04_VARIANT=replay test/e2e/g2/x04lab.sh"},
 		{"M16", "run", "g2 relays relay-faults blocks=2 seed=7", "GATEFAULT_CASE=M16 test/e2e/g2/gatefault-lab.sh"},
 		{"NG05", "run", "g2 relays relay-faults blocks=2 seed=7", "GATEFAULT_CASE=NG05 test/e2e/g2/gatefault-lab.sh"},
 		{"NG11", "delete-delay", "g2 relays relay-faults blocks=2 seed=7", "GATEFAULT_CASE=NG11 GATEFAULT_VARIANT=delete-delay test/e2e/g2/gatefault-lab.sh"},
