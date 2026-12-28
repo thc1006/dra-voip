@@ -22,6 +22,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/thc1006/dra-voip/test/media/g0a"
 )
 
 func TestJudgeStopped(t *testing.T) {
@@ -85,10 +87,29 @@ func TestJudgeStopped(t *testing.T) {
 	}
 }
 
+// crashedLater ends ua-b 100 s into call A: its log stops, and ua-a hears
+// nothing from then on.
+func crashedLater(t *testing.T, dir string) {
+	edit(t, dir, "call-a/ua-b/out/pjsua.log", func(s string) string {
+		before, _, _ := strings.Cut(s, "\n19:31:")
+		return before + "\n"
+	})
+	recorded(t, dir, "call-a", CallA.Caller, func(s []int16) []int16 {
+		clear(s[100*8000:])
+		return s
+	})
+}
+
 // A run that stopped after the addition also fails on what its other files
-// show, but not on call A's end, which the driver made.
+// show, of a call A that the driver ended only up to the last sample.
 func TestJudgeStoppedAfterAdd(t *testing.T) {
 	const events = nodeA + "-events.jsonl"
+	ended := func(change func(*testing.T, string)) func(*testing.T, string) {
+		return func(t *testing.T, dir string) {
+			change(t, dir)
+			write(t, dir, map[string]string{"call-a.exit": "0\n"})
+		}
+	}
 	for _, tc := range []struct {
 		name   string
 		change func(t *testing.T, dir string)
@@ -96,7 +117,70 @@ func TestJudgeStoppedAfterAdd(t *testing.T) {
 		result Result
 		reason string // what the first reason starts with
 	}{
-		{"kubectl failed at relay-3", nil, nil, Invalid, "m04-stopped: relay-3 did not come up: "},
+		{"kubectl failed at relay-3", nil, []string{"call-a/ua-b"}, Invalid, "m04-stopped: relay-3 did not come up: "},
+		{"the same after A ended", ended(func(*testing.T, string) {}), nil, Invalid, "m04-stopped: relay-3 did not come up: "},
+		{"A re-INVITEd, after A ended", ended(reinvited), nil, Fail, "m04-sdp: "},
+		{"A re-INVITEd, A ended by the driver", reinvited, nil, Fail, "m04-sdp: "},
+		{"an echo, A ended by the driver", leaked("call-a", CallA.Callee, g0a.ToneAmplitude/8), nil, Fail, "m04-carried: ua-b hears itself"},
+		{"A dropped before the stop", func(t *testing.T, dir string) {
+			hungUpAfterRead(t, dir)
+			dropped(t, dir)
+		}, nil, Fail, "m04-dropped: "},
+		{"the same without the samples", func(t *testing.T, dir string) {
+			hungUpAfterRead(t, dir)
+			dropped(t, dir)
+		}, []string{"samples.jsonl"}, Invalid, "m04-stopped: relay-3 did not come up: "},
+		{"A dropped at the stop", func(t *testing.T, dir string) {
+			hungUpAfterRead(t, dir)
+			dropped(t, dir)
+			edit(t, dir, "samples.jsonl", func(s string) string { return s[:strings.Index(s, `{"at":1797794975.`)] })
+		}, nil, Invalid, "m04-stopped: relay-3 did not come up: "},
+		{"no dialog counted after A hung up, without call-a.exit", func(t *testing.T, dir string) {
+			hungUp(t, dir)
+			noDialog(t, dir)
+		}, nil, Invalid, "m04-stopped: relay-3 did not come up: "},
+		{"counts stop, after A ended", ended(countsStop), nil, Fail, "m04-media: "},
+		{"counts stop, A ended by the driver", countsStop, nil, Fail, "m04-media: 0 packets a second"},
+		{"counts stop, add-block failed", countsStop, []string{"after", events}, Fail, "m04-media: 0 packets a second"},
+		{"counts stop after A hung up early", func(t *testing.T, dir string) {
+			hungUp(t, dir)
+			countsStopAt(t, dir, "1797794966")
+		}, nil, Invalid, "m04-stopped: relay-3 did not come up: "},
+		{"A hears a gap, A ended by the driver", silent, nil, Fail, "m04-media: ua-b does not hear ua-a throughout: "},
+		{"A hears a gap after the last sample", func(t *testing.T, dir string) {
+			silent(t, dir)
+			edit(t, dir, "samples.jsonl", func(s string) string { return s[:strings.Index(s, `{"at":1797794971.`)] })
+		}, nil, Invalid, "m04-stopped: relay-3 did not come up: "},
+		{"no dialog counted, A ended by the driver", noDialog, []string{"call-a/ua-b"}, Fail, "m04-witness: "},
+		{"no dialog counted, without ua-a's log", noDialog, []string{"call-a/ua-a/out/pjsua.log"}, Invalid, "m04-stopped: relay-3 did not come up: "},
+		{"counts stop, without ua-a's log", countsStop, []string{"call-a/ua-a/out/pjsua.log"}, Invalid, "m04-stopped: relay-3 did not come up: "},
+		{"counts stop, without ua-b's log", countsStop, []string{"call-a/ua-b/out/pjsua.log"}, Invalid, "m04-stopped: relay-3 did not come up: "},
+		{"ua-b's log lacks its playback start", func(t *testing.T, dir string) {
+			edit(t, dir, "call-a/ua-b/out/pjsua.log", func(s string) string { return strings.Replace(s, "playback start", "playb", 1) })
+		}, nil, Invalid, "m04-stopped: relay-3 did not come up: "},
+		{"counts stop once ua-b crashed", func(t *testing.T, dir string) {
+			crashed(t, dir)
+			edit(t, dir, "call-a/ua-b/out/pjsua.log", func(s string) string {
+				before, _, _ := strings.Cut(s, "\n19:29:33.")
+				return before + "\n19:29:27.500     strm0x7ffbf4022ba8  Frame lost, recovered!\n"
+			})
+			countsStopAt(t, dir, "1797794968")
+		}, nil, Invalid, "m04-stopped: relay-3 did not come up: "},
+		{"A hears a gap before ua-b crashed", func(t *testing.T, dir string) {
+			silent(t, dir)
+			crashedLater(t, dir)
+		}, nil, Fail, "m04-media: ua-b does not hear ua-a throughout: "},
+		{"ua-a hears nothing once ua-b crashed", crashedLater, nil, Invalid, "m04-stopped: relay-3 did not come up: "},
+		{"no dialog counted, after A hung up early", ended(func(t *testing.T, dir string) {
+			hungUp(t, dir)
+			noDialog(t, dir)
+		}), nil, Invalid, "m04-stopped: relay-3 did not come up: "},
+		{"A outside block 1, after A ended", ended(func(t *testing.T, dir string) { records(t, dir, "before", outside) }), nil, Invalid,
+			"m04-stopped: relay-3 did not come up: "},
+		{"A outside block 1 hears a gap, A ended by the driver", func(t *testing.T, dir string) {
+			records(t, dir, "before", outside)
+			silent(t, dir)
+		}, nil, Invalid, "m04-stopped: relay-3 did not come up: "},
 		{"kubectl failed at relay-3, A's endpoint.json changed", rewritten, nil, Fail, "m04-kept: "},
 		{"the same without the node's events", rewritten, []string{events}, Fail, "m04-kept: "},
 		{"add-block failed", nil, []string{"after", events}, Invalid, "m04-stopped: relay-3 did not come up: "},
@@ -126,7 +210,7 @@ func TestJudgeStoppedAfterAdd(t *testing.T) {
 		if tc.change != nil {
 			tc.change(t, dir)
 		}
-		for _, name := range append(tc.lacks, "ng-relay-1.journal", "ng-relay-3.journal", "relayepoch-3.json", "call-n1", "call-a/ua-b") {
+		for _, name := range append(tc.lacks, "ng-relay-1.journal", "ng-relay-3.journal", "relayepoch-3.json", "call-n1") {
 			if err := os.RemoveAll(filepath.Join(dir, name)); err != nil {
 				t.Fatal(err)
 			}

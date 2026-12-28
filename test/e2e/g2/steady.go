@@ -51,16 +51,21 @@ const minRate = 75
 // drain at d came at least around after the recording's start and before
 // its end.
 func Steady(dir string, t topology.Topology, c g0a.Call, d time.Time) error {
-	return errors.Join(SteadyBy(dir, t, c.Caller, c.Callee, d), SteadyBy(dir, t, c.Callee, c.Caller, d))
+	return errors.Join(SteadyBy(dir, t, c.Caller, c.Callee, d, time.Time{}), SteadyBy(dir, t, c.Callee, c.Caller, d, time.Time{}))
 }
 
 // SteadyBy is Steady for the recording of ua alone, in a call with peer.
-func SteadyBy(dir string, t topology.Topology, ua, peer string, d time.Time) error {
-	if err := steady(filepath.Join(dir, ua, "out"), t, peer, d); err != nil {
+// With until it leaves out what came later, and need not go on after d.
+func SteadyBy(dir string, t topology.Topology, ua, peer string, d, until time.Time) error {
+	if err := steady(filepath.Join(dir, ua, "out"), t, peer, d, until); err != nil {
 		return fmt.Errorf("%s does not hear %s throughout: %w", ua, peer, err)
 	}
 	return nil
 }
+
+// ErrNoStart is a pjsua log without the start of the playback, which gives
+// the recording its time.
+var ErrNoStart = errors.New("pjsua.log has no playback start")
 
 // steadyUntil returns an error unless each UA of call c, laid out in dir as
 // Heard reads it, recorded the other's tone as Steady asks in the whole
@@ -123,22 +128,25 @@ func readTrack(out string, t topology.Topology, peer string, ref time.Time) (tra
 	}
 	w0, ok := pjlog.W0(lines)
 	if !ok {
-		return track{}, errors.New("pjsua.log has no playback start")
+		return track{}, ErrNoStart
 	}
 	return track{w0: w0, logEnd: lines[len(lines)-1].At, rate: int(info.SampleRate), s: s, hz: tone.Frequencies[p.Tone]}, nil
 }
 
-func steady(out string, t topology.Topology, peer string, d time.Time) error {
+func steady(out string, t topology.Topology, peer string, d, until time.Time) error {
 	r, err := readTrack(out, t, peer, d)
 	if err != nil {
 		return err
 	}
 	d = d.UTC()
-	if end := r.end(); d.Sub(r.w0) < around || end.Sub(d) < around {
+	n := len(r.s) / max(r.rate, 1)
+	if !until.IsZero() {
+		n = max(0, min(n, int(until.Sub(r.w0)/time.Second)))
+	} else if end := r.end(); d.Sub(r.w0) < around || end.Sub(d) < around {
 		return fmt.Errorf("the drain at %s is not %v inside the recording from %s to %s",
 			d.Format(time.TimeOnly), around, r.w0.Format(time.TimeOnly), end.Format(time.TimeOnly))
 	}
-	return unbroken(r.s, r.rate, r.hz, r.w0)
+	return unbroken(r.s[:n*r.rate], r.rate, r.hz, r.w0)
 }
 
 // Throughout returns an error unless each UA of call c, laid out in dir as

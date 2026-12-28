@@ -236,14 +236,33 @@ func (r Run) outside(caller []byte, av time.Time) error {
 }
 
 // upUntil returns g2.UpUntil of call A by its caller's log, or a zero time
-// unless A went through relay-1 and was set up before the addition.
-func (r Run) upUntil() time.Time {
-	caller, _, sides, err := r.callA()
-	ack, aerr := g2.SentAt(caller, r.Add, "ACK")
-	if errors.Join(err, aerr) != nil || !ack.Before(r.Add) || r.through(sides) != nil {
+// unless that shows A set up before the addition and A went through
+// relay-1. It returns no later than limit if that is set.
+func (r Run) upUntil(limit time.Time) time.Time {
+	caller, callee, sides, _ := r.callA()
+	through := r.through(sides)
+	if block, err := g2.BlockOf(r.Inventory, r.Relay); callee == nil && r.Cut != nil && errors.Is(through, r.Cut) {
+		through = errors.Join(err, g2.InBlock(CallA.Caller, sides.Caller, block))
+	}
+	ack, err := g2.SentAt(caller, r.Add, "ACK")
+	if err != nil || !ack.Before(r.Add) || through != nil {
 		return time.Time{}
 	}
-	return g2.UpUntil(caller, r.Add, sides.CallID)
+	if t := g2.UpUntil(caller, r.Add, sides.CallID); limit.IsZero() || t.Before(limit) {
+		return t
+	}
+	return limit
+}
+
+// mediaUntil returns upUntil, or g2.UpUntil by the callee's log if that is
+// earlier: a callee that crashed, or has no log, may have sent no media.
+func (r Run) mediaUntil(limit time.Time) time.Time {
+	t := r.upUntil(limit)
+	_, callee, sides, _ := r.callA()
+	if end := g2.UpUntil(callee, r.Add, sides.CallID); end.Before(t) {
+		return end
+	}
+	return t
 }
 
 // Carried returns an error unless call A, which went through relay-1, had
@@ -286,28 +305,34 @@ func (r Run) Carried(up bool) error {
 }
 
 // Steady returns g2.SteadyBy of each side of call A that heard the other
-// throughout or with a faint own tone, which is no reason for a gap.
-func (r Run) Steady() error {
-	var errs []error
-	dir := filepath.Join(r.Dir, "call-a")
+// for the whole call, or with a faint own tone, which is no reason for a
+// gap. With until it judges what they heard before that. A UA's log
+// without the playback start makes it ErrVoid if no gap shows.
+func (r Run) Steady(until time.Time) error {
+	var gaps, voids []error
+	dir, d := filepath.Join(r.Dir, "call-a"), CallA.Duration
+	if !until.IsZero() {
+		d = 0
+	}
 	for _, p := range [][2]string{{CallA.Caller, CallA.Callee}, {CallA.Callee, CallA.Caller}} {
-		if err := g2.HeardBy(dir, topology.G0a(), p[0], p[1], CallA.Duration); err == nil || errors.Is(err, g0a.ErrFaintOwnTone) {
-			errs = append(errs, g2.SteadyBy(dir, topology.G0a(), p[0], p[1], r.Add))
+		if err := g2.HeardBy(dir, topology.G0a(), p[0], p[1], d); err == nil || errors.Is(err, g0a.ErrFaintOwnTone) {
+			if err := g2.SteadyBy(dir, topology.G0a(), p[0], p[1], r.Add, until); errors.Is(err, g2.ErrNoStart) {
+				voids = append(voids, void(err))
+			} else {
+				gaps = append(gaps, err)
+			}
 		}
 	}
-	return errors.Join(errs...)
+	return cmp.Or(errors.Join(gaps...), errors.Join(voids...))
 }
 
-// callA returns the caller's and the callee's log of call A and what they
-// say of it.
+// callA returns the caller's and the callee's log of call A, nil for one
+// that cannot be read, and what they say of it.
 func (r Run) callA() (caller, callee []byte, sides g2.Sides, err error) {
 	caller, cerr := os.ReadFile(filepath.Join(r.Dir, "call-a", CallA.Caller, "out", "pjsua.log"))
 	callee, eerr := os.ReadFile(filepath.Join(r.Dir, "call-a", CallA.Callee, "out", "pjsua.log"))
-	if err := errors.Join(cerr, eerr); err != nil {
-		return nil, nil, g2.Sides{}, err
-	}
 	sides, err = g2.ReadSides(bytes.NewReader(caller), bytes.NewReader(callee))
-	return caller, callee, sides, err
+	return caller, callee, sides, cmp.Or(errors.Join(cerr, eerr), err)
 }
 
 func clock(t time.Time) string { return t.UTC().Format("15:04:05.000") }

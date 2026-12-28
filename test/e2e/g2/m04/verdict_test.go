@@ -286,7 +286,7 @@ func TestCounted(t *testing.T) {
 		{name: "counts stop rising and end early", counts: slices.DeleteFunc(slices.Clone(flat), func(c g2.Count) bool { return c.At.After(av) }), want: "packets a second"},
 		{name: "no counts", want: "no counts", void: true},
 	} {
-		if err := Counted(tc.counts, r.Add, av); tc.want == "" && err != nil ||
+		if err := Counted(tc.counts, r.Add, av.Add(10*time.Second)); tc.want == "" && err != nil ||
 			tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) || errors.Is(err, ErrVoid) != tc.void {
 			t.Errorf("%s: Counted() = %v, want %q, void %v", tc.name, err, tc.want, tc.void)
 		}
