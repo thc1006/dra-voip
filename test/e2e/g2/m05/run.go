@@ -87,6 +87,8 @@ func Judge(dir string) ([]g1.Observation, error) {
 	if err != nil {
 		return nil, err
 	}
+	// The rows of M10 judge one relay's gate, here R's.
+	l.Gate = slices.DeleteFunc(l.Gate, func(u capture.UDP) bool { return u.Src != gates["R"] && u.Dst != gates["R"] })
 	n1 := cs["n1"]
 	n1.ids = append(n1.ids, accepted(l, "n1")...)
 	if ids := accepted(l, "c3"); len(ids) > 0 {

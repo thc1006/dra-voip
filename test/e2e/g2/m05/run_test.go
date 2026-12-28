@@ -435,6 +435,15 @@ func TestM05JudgeRun(t *testing.T) {
 		}, "FAIL", []string{"m05-n1"}, ""},
 		{"c1's delete refused", func(p *passing) { refuse(p, "r9") }, "FAIL", []string{"m05-barrier", "m05-c1-dialog"}, "sealed before m05c1-a ended"},
 		{"c2's delete refused", func(p *passing) { refuse(p, "r8") }, "FAIL", []string{"m05-barrier"}, "sealed before m05c2-a ended"},
+		{"c2 tried on R2 first", func(p *passing) {
+			p.bridge = append(p.bridge, sipDatagram(6, "INVITE", "m05c2-0", 0), ngDatagram(6, "R2", "2_0", "offer", "m05c2-0"))
+			slices.SortStableFunc(p.bridge, func(a, b capture.UDP) int { return a.At.Compare(b.At) })
+		}, "INVALID", []string{"gatefault-image"}, ""},
+		{"c3 offered to R2 first in the try that R refused", func(p *passing) {
+			p.bridge = append([]capture.UDP{ngDatagram(30, "R2", "3_9", "offer", "m05c3-b"),
+				datagram(30, testGates["R2"], netip.AddrPortFrom(testTopology.Kamailio.IP, 40000), "3_9 "+answered)}, p.bridge...)
+			slices.SortStableFunc(p.bridge, func(a, b capture.UDP) int { return a.At.Compare(b.At) })
+		}, "INVALID", []string{"gatefault-image"}, ""},
 		{"c2 dropped by RTPengine", func(p *passing) { dropped(p, "r8", "m05c2-a") }, "INVALID", []string{"gatefault-image", "m05-kept"}, "RTPengine dropped m05c2-a before its delete"},
 		{"c2 dropped, no query for it", func(p *passing) {
 			dropped(p, "r8", "m05c2-a")
