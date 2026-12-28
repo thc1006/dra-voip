@@ -74,6 +74,7 @@ func judgeCoolingBoot(t *testing.T, r *VariantRun, dir string) []Observation {
 	const packetsBefore = "after/packets-before.txt"
 	if r.Variant == "boot-inbound" {
 		// packets prints the count, then the time on worker-a it was read.
+		// cooled.Before stays 0, the block's base in a new boot.
 		cooled.Reason = "CoolingInbound"
 		cooled.After, _ = strconv.ParseUint(raw.field("harness-log", "after/packets-after.txt", 0), 10, 64)
 		if ns, err := strconv.ParseInt(raw.field("harness-log", "after/packets-after.txt", 1), 10, 64); err == nil {
@@ -84,10 +85,11 @@ func judgeCoolingBoot(t *testing.T, r *VariantRun, dir string) []Observation {
 		switch err := errors.Join(err, nsErr); {
 		case err != nil:
 			raw.broken[packetsBefore] = fmt.Sprintf("%s has no count and time: %v", packetsBefore, err)
-		case !cooled.Sent.IsZero() && time.Unix(0, ns).After(cooled.Sent):
+		case cooled.Sent.IsZero(): // no second count to compare with
+		case time.Unix(0, ns).After(cooled.Sent):
 			raw.broken[packetsBefore] = packetsBefore + " was read after the count that follows the packet"
-		default:
-			cooled.Before = n
+		case n >= cooled.After:
+			raw.broken[packetsBefore] = fmt.Sprintf("%s has %d already, and the count after the packet is %d", packetsBefore, n, cooled.After)
 		}
 	}
 	r.Injections = append(r.Injections, runjson.Injection{ID: "vm-reset", Kind: "vm-reset", Observer: "lab-host", Host: "worker-a",
@@ -252,8 +254,8 @@ func TestJudgeCoolingBootFiles(t *testing.T) {
 }
 
 // TestJudgeCoolingBootInbound judges boot-inbound with and without the count
-// from before the packet: without it, a block quarantined for CoolingInbound
-// is void.
+// from before the packet: without it, or when it is no lower than the count
+// after, a block quarantined for CoolingInbound is void.
 func TestJudgeCoolingBootInbound(t *testing.T) {
 	const was, is = "b9cec4c4-0000-4000-8000-00000000000a", "b9cec4c4-0000-4000-8000-00000000000b"
 	s := int64(time.Second)
@@ -275,7 +277,7 @@ func TestJudgeCoolingBootInbound(t *testing.T) {
 		}
 		return strings.ReplaceAll(out.String(), `"b0"`, `"`+block+`"`)
 	}
-	const count = "0\n1027000000000\n"
+	const count, counted = "0\n1027000000000\n", "1\n1027000000000\n"
 	for _, tc := range []struct {
 		count, to, reason string // to "" stays in Cooling, reason "" has no BlockQuarantine
 		at                int64  // of the last event, in s of the new boot
@@ -296,6 +298,9 @@ func TestJudgeCoolingBootInbound(t *testing.T) {
 		{"", "", "", 69, "fail", "FAIL"},
 		{"", "Quarantined", "CounterReset", 69, "fail", "FAIL"},
 		{"", "Quarantined", "", 69, "fail", "FAIL"},
+		{counted, "Quarantined", "CoolingInbound", 69, "void", "INVALID"},
+		{counted, "Available", "", 69, "fail", "FAIL"},
+		{counted, "", "", 69, "fail", "FAIL"},
 	} {
 		end := booted(is, 3, tc.at, "external-lock", `{}`)
 		if tc.to != "" {
