@@ -613,7 +613,7 @@ func TestG2InviteProfile(t *testing.T) {
 
 // The route lets an offer through only while the request Kamailio sends
 // the gate fits its 1117 bytes: the SDP, Call-ID and From tag may take 701
-// bytes, less what WITH_SRTP's flags and a forked offer's via-branch add.
+// bytes, less what WITH_SRTP's or WITH_DTLS's flags and a forked offer's via-branch add.
 // WITH_ROLLBACK's track-state is only in a re-INVITE's offer.
 func TestG2InviteOfferSize(t *testing.T) {
 	t.Parallel()
@@ -624,6 +624,7 @@ func TestG2InviteOfferSize(t *testing.T) {
 	}{
 		{"plain", strict(kamailio.G2), 701},
 		{"srtp", strict(srtpCfg), 653},
+		{"dtls", strict(dtlsCfg), 688},
 		{"fork", strict(forkCfg), 638},
 		{"rollback", strict(rollbackCfg), 701},
 	} {
@@ -666,7 +667,7 @@ func TestG2InviteOfferSize(t *testing.T) {
 
 // A restore sends the recorded flags, WITH_SRTP's too, but no via-branch:
 // a 2xx whose offer or answer, with the Call-ID and tags, takes more than
-// 700 bytes, less WITH_SRTP's 48, gets 500, and WITH_FORK takes nothing off.
+// 700 bytes, less WITH_SRTP's 48 or WITH_DTLS's 13, gets 500, and WITH_FORK takes nothing off.
 func TestG2RestoreSize(t *testing.T) {
 	t.Parallel()
 	for _, v := range []struct {
@@ -676,6 +677,7 @@ func TestG2RestoreSize(t *testing.T) {
 	}{
 		{"plain", strict(kamailio.G2), 700},
 		{"srtp", strict(srtpCfg), 652},
+		{"dtls", strict(dtlsCfg), 687},
 		{"fork", strict(forkCfg), 700},
 	} {
 		t.Run(v.name, func(t *testing.T) {
@@ -716,7 +718,7 @@ func TestG2RestoreSize(t *testing.T) {
 
 // The first answer's request names the To tag twice and, in a forked call,
 // the branch: a 2xx whose answer, Call-ID, From tag and the To tag twice
-// take more than 704 bytes, less WITH_SRTP's 48 and a forked call's 63,
+// take more than 704 bytes, less WITH_SRTP's 48 or WITH_DTLS's 13 and a forked call's 63,
 // gets 500, and one at the limit makes a request that fits the gate.
 func TestG2AnswerSize(t *testing.T) {
 	t.Parallel()
@@ -727,6 +729,7 @@ func TestG2AnswerSize(t *testing.T) {
 	}{
 		{"plain", strict(kamailio.G2), 704},
 		{"srtp", strict(srtpCfg), 656},
+		{"dtls", strict(dtlsCfg), 691},
 		{"fork", strict(forkCfg), 641},
 		{"srtp fork", strict(append([]byte("#!define WITH_FORK\n"), srtpCfg...)), 593},
 	} {
@@ -783,6 +786,7 @@ func TestG2ReinviteAnswerSize(t *testing.T) {
 	}{
 		{"plain", long, strict(kamailio.G2), 704},
 		{"srtp", long, strict(srtpCfg), 656},
+		{"dtls", long, strict(dtlsCfg), 691},
 		{"plain short tag", "tt", strict(kamailio.G2), 700},
 		{"srtp short tag", "tt", strict(srtpCfg), 652},
 		// A forked call's re-INVITE answer has no via-branch.
@@ -890,6 +894,7 @@ func TestG2ReinviteOfferSize(t *testing.T) {
 	}{
 		{"plain", strict(kamailio.G2), 692},
 		{"srtp", strict(srtpCfg), 644},
+		{"dtls", strict(dtlsCfg), 679},
 		{"rollback", strict(rollbackCfg), 687},
 		{"srtp rollback", strict(append([]byte("#!define WITH_ROLLBACK\n"), srtpCfg...)), 639},
 	} {

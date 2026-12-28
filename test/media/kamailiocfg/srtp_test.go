@@ -100,3 +100,80 @@ func TestG2SRTP(t *testing.T) {
 	}
 	wantDelete(t, k.deletes(), "srtp-answer", 1)
 }
+
+// dtlsCfg is g2.cfg with WITH_DTLS defined.
+var dtlsCfg = append([]byte("#!define WITH_DTLS\n"), kamailio.G2...)
+
+// dtls is offer with DTLS-SRTP, as RFC 5763 has it.
+var dtls = strings.NewReplacer("RTP/AVP", "UDP/TLS/RTP/SAVP", "a=sendrecv", fingerprint+"a=setup:actpass\r\na=sendrecv").Replace(offer)
+
+// fingerprint is the line of a SHA-256 fingerprint.
+var fingerprint = "a=fingerprint:sha-256 " + strings.Repeat("4A:", 31) + "AD\r\n"
+
+// With WITH_DTLS, an offer of UDP/TLS/RTP/SAVP with one SHA-256
+// fingerprint goes to the relay, and its answer once the 2xx has one too.
+// Another DTLS offer gets 488 before any NG request.
+func TestG2DTLS(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startCfg(t, dtlsCfg, uaList, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	answer := strings.NewReplacer("o=- 1 1", "o=- 2 1", "actpass", "active").Replace(dtls)
+	u := newUA(t, "callee", answer)
+	c := k.dial("dtls", dtls, u)
+	u.re.Store(200)
+	held := strings.Replace(answer, "a=sendrecv", "a=recvonly", 1)
+	u.reSDP.Store(&held)
+	if _, m := c.send("INVITE", strings.Replace(dtls, "a=sendrecv", "a=sendonly", 1)); m.Status != 200 {
+		t.Errorf("DTLS-SRTP re-INVITE: final response %d, want 200", m.Status)
+	}
+	for _, cmd := range []string{"offer", "answer", "offer", "answer"} {
+		if r := recv(t, b.got, cmd); ngField(r, "command") != cmd || !bytes.Contains(r, []byte("a=fingerprint:sha-256 4A:")) ||
+			!bytes.Contains(r, []byte("4:SDESl3:offe")) {
+			t.Errorf("NG request %s, want an %s with the fingerprint and SDES off", r, cmd)
+		}
+	}
+	k.dial("dtls-off", offer, newUA(t, "callee", answerSDP)) // RTP/AVP goes on as without the define
+	recv(t, b.got, "offer")
+	recv(t, b.got, "answer")
+	callee, _ := newCallee(t, "", 486)
+	for name, sdp := range map[string]string{
+		"savpf":     strings.Replace(dtls, "RTP/SAVP", "RTP/SAVPF", 1),
+		"no print":  strings.Replace(dtls, fingerprint, "", 1),
+		"two":       strings.Replace(dtls, fingerprint, fingerprint+fingerprint, 1),
+		"sha-1":     strings.Replace(dtls, "sha-256", "sha-1", 1),
+		"short":     strings.Replace(dtls, "4A:", "", 1),
+		"no setup":  strings.Replace(dtls, "a=setup:actpass\r\n", "", 1),
+		"holdconn":  strings.Replace(dtls, "actpass", "holdconn", 1),
+		"setups":    strings.Replace(dtls, "a=sendrecv", "a=setup:holdconn\r\na=sendrecv", 1),
+		"with SDES": strings.Replace(dtls, "a=sendrecv", key+"a=sendrecv", 1),
+		"SDES":      sdes,
+	} {
+		if _, m := k.inviteSDP("dtls-"+strings.ReplaceAll(name, " ", "-"), "callee@"+callee, sdp); m.Status != 488 {
+			t.Errorf("%s: final response %d, want 488", name, m.Status)
+		}
+	}
+	if len(b.got) != 0 {
+		t.Errorf("an offer outside the profile reached the relay:\n%s", <-b.got)
+	}
+
+	k.untilEarly = true
+	for name, c := range map[string]struct{ offer, answer string }{
+		"avp":          {dtls, strings.Replace(answer, "UDP/TLS/RTP/SAVP", "RTP/AVP", 1)},
+		"to-avp":       {offer, answer},
+		"savpf-to-avp": {offer, strings.Replace(answer, "RTP/SAVP", "RTP/SAVPF", 1)},
+		"no-print":     {dtls, strings.Replace(answer, fingerprint, "", 1)},
+		"two-sections": {dtls, strings.Replace(answer, fingerprint, "", 1) + "m=audio 9 UDP/TLS/RTP/SAVP 0\r\n" + fingerprint},
+		"session-too":  {dtls, strings.Replace(strings.Replace(answer, "sha-256", "sha-1", 1), "t=0 0\r\n", "t=0 0\r\n"+fingerprint, 1)},
+		"actpass":      {dtls, strings.Replace(answer, "a=setup:active", "a=setup:actpass", 1)},
+		"with-sdes":    {dtls, strings.Replace(answer, "a=sendrecv", key+"a=sendrecv", 1)},
+	} {
+		id := "dtls-answer-" + name
+		if raw, m := k.inviteSDP(id, "callee@"+newUA(t, "callee", c.answer).addr, c.offer); m.Status >= 200 {
+			t.Errorf("the caller got a final response to a 2xx outside the profile:\n%s", raw)
+		}
+		if err := g0a.WaitLog(t.Context(), k.rt, k.name, "G2-DROP 2xx-answer-keys tt=callee ci="+id, 10*time.Second); err != nil {
+			t.Error(err)
+		}
+		wantDelete(t, k.deletes(), id, 1)
+	}
+}

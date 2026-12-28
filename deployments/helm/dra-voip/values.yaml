@@ -140,6 +140,11 @@ kamailio:
   # and the relay checks the authentication of every SRTP packet. The
   # define also lowers the largest offer Kamailio takes by 48 bytes.
   srtp: false
+  # g2.cfg's WITH_DTLS: a DTLS-SRTP offer with a SHA-256 fingerprint is
+  # taken, and the relay ends DTLS with each side. It lowers the largest
+  # offer by 13 bytes. Not with srtp, nor with a relay whose gate predates
+  # the NG option SDES-off, which it refuses.
+  dtls: false
   # g2.cfg's WITH_UPDATE_REFRESH: an UPDATE without a body, a session
   # refresh, goes on. Without it, Kamailio answers 488 to every in-dialog
   # UPDATE; one outside a dialog gets 405.

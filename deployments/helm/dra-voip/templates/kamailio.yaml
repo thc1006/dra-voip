@@ -16,8 +16,11 @@
 {{- if not (regexMatch "^(0|[1-9][0-9]*)?$" $tout) }}
 {{- fail (printf "kamailio.hashTableTout must be a number of seconds, not %q" $tout) }}
 {{- end }}
-{{- range $k := list "strictSource" "rollback" "codecChange" "fork" "natAlias" "srtp" "updateRefresh" "intermediaries" }}
+{{- range $k := list "strictSource" "rollback" "codecChange" "fork" "natAlias" "srtp" "dtls" "updateRefresh" "intermediaries" }}
 {{- include "dra-voip.checkBool" (list (print "kamailio." $k) (index $.Values.kamailio $k)) }}
+{{- end }}
+{{- if and .srtp .dtls }}
+{{- fail "kamailio.srtp and kamailio.dtls: set one, not both" }}
 {{- end }}
 {{- end }}
 {{- if .Values.kamailio.intermediaries }}
@@ -218,6 +221,10 @@ spec:
             {{- if .Values.kamailio.srtp }}
             - -A
             - WITH_SRTP
+            {{- end }}
+            {{- if .Values.kamailio.dtls }}
+            - -A
+            - WITH_DTLS
             {{- end }}
             {{- if .Values.kamailio.updateRefresh }}
             - -A

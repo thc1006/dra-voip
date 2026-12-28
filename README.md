@@ -195,6 +195,16 @@ bounds of 701, 692, 700 and 704 bytes become 653, 644, 652 and 656.
 forked call's 704, and `kamailio.rollback` takes 5 off the re-INVITE's
 692.
 
+With `kamailio.dtls` instead, Kamailio also takes a DTLS-SRTP offer ([RFC
+5763](https://www.rfc-editor.org/rfc/rfc5763)) over UDP/TLS/RTP/SAVP with
+one SHA-256 fingerprint, one `a=setup` and no SDES key, and a 2xx to it
+needs the same, with a setup of active or passive. The relay ends DTLS on
+each side with a certificate of its own, checks each user agent's
+certificate against its fingerprint, and offers the callee no SDES key. The
+bounds above are then 13 bytes lower. Upgrade every relay to a gate that
+takes `SDES-off` before you set it: an older gate refuses all calls then,
+RTP/AVP ones too. No lab case has run a DTLS-SRTP call yet.
+
 Relay Pods and dra-voip-node use `hostNetwork: true`. Whether a NetworkPolicy
 applies to such Pods
 [depends on the network plugin](https://kubernetes.io/docs/concepts/services-networking/network-policies/#networkpolicy-and-hostnetwork-pods),
