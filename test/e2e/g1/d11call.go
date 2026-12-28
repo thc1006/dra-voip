@@ -57,12 +57,11 @@ func FirstCall(raw string, rec *runjson.G2, recErr error) Observation {
 	return c.done()
 }
 
-// judgeCall judges the run in raw/call-1, a formal one or a check, and
-// returns its run.json. A check's outcome names what its item declares and
-// whether that holds, so its verdict comes from its judgments, as a formal
-// run's does.
-func judgeCall(raw string, rec *runjson.G2) (runjson.Run, error) {
-	dir := filepath.Join(raw, "call-1")
+// JudgeCheck judges the lab run in dir, a check, by the approved oracle
+// that its run.json names, and returns its run.json. A check's outcome
+// names what its item declares and whether that holds, so its verdict comes
+// from its judgments, as a formal run's does.
+func JudgeCheck(dir string) (runjson.Run, error) {
 	r, err := readRun(dir)
 	if err != nil || len(r.NotStarted) > 0 {
 		return r, err
@@ -71,18 +70,33 @@ func judgeCall(raw string, rec *runjson.G2) (runjson.Run, error) {
 	if err != nil {
 		return r, err
 	}
+	if _, err := analyzeCall(dir, o); err != nil {
+		return r, err
+	}
+	// Decode refuses a check without an outcome.
+	if r, err = readRun(dir); err != nil {
+		return r, err
+	}
+	if r.Verdict = g2.Verdict(r, r.Outcome.Reasons, "judgment"); r.Verdict.Value == "PASS" && !r.Outcome.Holds {
+		r.Verdict = &runjson.Verdict{Value: "INVALID", Cause: "environment", Reasons: r.Outcome.Reasons}
+	}
+	return r, nil
+}
+
+// judgeCall judges the run in raw/call-1, a formal one or a check, and
+// returns its run.json.
+func judgeCall(raw string, rec *runjson.G2) (runjson.Run, error) {
+	dir := filepath.Join(raw, "call-1")
+	r, err := readRun(dir)
+	if err != nil || len(r.NotStarted) > 0 {
+		return r, err
+	}
 	if r.Purpose != "formal" {
-		if _, err := analyzeCall(dir, o); err != nil {
-			return r, err
-		}
-		// Decode refuses a check without an outcome.
-		if r, err = readRun(dir); err != nil {
-			return r, err
-		}
-		if r.Verdict = g2.Verdict(r, r.Outcome.Reasons, "judgment"); r.Verdict.Value == "PASS" && !r.Outcome.Holds {
-			r.Verdict = &runjson.Verdict{Value: "INVALID", Cause: "environment", Reasons: r.Outcome.Reasons}
-		}
-		return r, nil
+		return JudgeCheck(dir)
+	}
+	o, err := oracle.LoadByHash(string(r.OracleSHA256))
+	if err != nil {
+		return r, err
 	}
 	if rec == nil {
 		return r, errors.New("the run has no G2 record")
