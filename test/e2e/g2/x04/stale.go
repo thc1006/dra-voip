@@ -50,8 +50,8 @@ const staleWatch = 150 * time.Second
 // no allocation, Prepare or set in the whole run. Once such a packet or a
 // moved counter is shown, another state of the block or what C got fails
 // it. No such packet, a quarantine without the moved counter, incomplete
-// evidence, or a record or row 20 that ends the watch of C sooner than
-// staleWatch voids it.
+// evidence, or a row 20 or last event of the quiet window's process that
+// does not come staleWatch after the window's start voids it.
 func StaleQuarantine(dir string) (g1.Observation, error) {
 	const kind = "x04-stale-quarantine"
 	var h struct{ Block, New, OldEpoch string }
@@ -92,12 +92,9 @@ func StaleQuarantine(dir string) (g1.Observation, error) {
 		voids = append(voids, lost)
 	} else if lost != "" {
 		voids = append(voids, "the record may lack an event: "+lost)
-	} else if endedBefore(record, window.Add(staleWatch)) {
-		lost = fmt.Sprintf("it has no event later than %s after the start of A's quiet window", staleWatch)
+	} else if !sureUntil(record, h.Block, h.OldEpoch).After(window.Add(staleWatch)) {
+		lost = fmt.Sprintf("the process of A's quiet window logged no event later than %s after its start", staleWatch)
 		voids = append(voids, "the record ended too early: "+lost)
-	}
-	if sure := sureUntil(record, h.Block, h.OldEpoch); lost != "" && sure.Before(left) {
-		left = sure
 	}
 	n, err := 0, error(nil)
 	if window.IsZero() {
@@ -127,7 +124,8 @@ func StaleQuarantine(dir string) (g1.Observation, error) {
 
 // quietWindow returns when the first quiet window of epoch in record
 // began and when block then left Cleaning, or staleWatch later if record
-// does not show that; from is zero without a window.
+// does not show that. to is never later than sureUntil, and from is zero
+// without a window.
 func quietWindow(record []events.Event, block, epoch string) (from, to time.Time) {
 	cleaned := false
 	for _, e := range record {
@@ -150,12 +148,14 @@ func quietWindow(record []events.Event, block, epoch string) (from, to time.Time
 	if to.IsZero() {
 		to = from.Add(staleWatch)
 	}
+	if sure := sureUntil(record, block, epoch); sure.Before(to) {
+		to = sure
+	}
 	return from, to
 }
 
 // sureUntil returns the time of the last event, before any gap, of the
-// process that logged epoch's first quiet window of block. After it, a
-// record with holes may not show that block left Cleaning.
+// process that logged epoch's first quiet window of block.
 func sureUntil(record []events.Event, block, epoch string) time.Time {
 	var last events.Event
 	for _, e := range record {

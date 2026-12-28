@@ -173,3 +173,37 @@ func TestStaleQuarantine(t *testing.T) {
 		}
 	}
 }
+
+// TestWindowMissingLog has the logs of p1 and p3, but not that of p2,
+// which ran between them. Only a packet up to p1's last event counts.
+func TestWindowMissingLog(t *testing.T) {
+	p1 := []events.Event{cleaningAt(1, 100), windowAt(2, 110, epochA), event(3, 113, "stop", `{}`)}
+	next := func(evs ...events.Event) []events.Event {
+		for i := range evs {
+			evs[i] = moved(evs[i], "p3", evs[i].BootID)
+		}
+		return append(slices.Clone(p1), append(evs, moved(event(uint64(len(evs)+1), 510, "heartbeat", `{}`), "p3", p1[0].BootID))...)
+	}
+	available := event(1, 170, "block-state", `{"block": "b-1", "from": "Cooling", "to": "Available"}`)
+	for _, tc := range []struct {
+		name          string
+		record        []events.Event
+		packet        float64
+		planned, want string
+	}{
+		{"a packet after p1", next(available), 142, "void no BlockQuarantine of b-1, and no forged packet", "void the record ended too early"},
+		{"a packet while p1 ran, then Available", next(available), 112, "fail no BlockQuarantine of b-1, which 1", "fail after 1 forged packets"},
+		{"a packet while p1 ran, no later state", next(), 112, "fail no BlockQuarantine of b-1, which 1", "void the record ended too early"},
+	} {
+		dir := isolationRun(t, tc.record, []capture.UDP{forgedAt(tc.packet, "10.77.0.22:4000", "10.77.0.11:20000", 7)})
+		writeState(t, dir, epochA, "PlannedEnd")
+		labfake.WriteFiles(t, map[string]string{filepath.Join(dir, "forge.txt"): "sent 7 1120 2\n",
+			filepath.Join(dir, "watch-blockquarantines.json"): "", filepath.Join(dir, "watch-blockquarantines.whole"): ""})
+		if o, err := PlannedEnd(dir, "stale-sender"); err != nil || !first(o, "x04-a-planned-end", tc.planned) {
+			t.Errorf("PlannedEnd() with %s = %+v, %v; want %q", tc.name, o, err, tc.planned)
+		}
+		if o, err := StaleQuarantine(dir); err != nil || !first(o, "x04-stale-quarantine", tc.want) {
+			t.Errorf("StaleQuarantine() with %s = %+v, %v; want %q", tc.name, o, err, tc.want)
+		}
+	}
+}
