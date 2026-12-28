@@ -90,6 +90,9 @@ func TestM07(t *testing.T) {
 			r.Smoke = append(r.Smoke, others...)
 		}
 	}
+	noTone := func(r *runjson.Run) {
+		r.Smoke = append(r.Smoke, runjson.SmokeCheck{Name: "capture drops"}, runjson.SmokeCheck{Name: "ua-b tone"})
+	}
 	for _, tc := range []struct {
 		name, pods, before, after, marks string
 		end                              int64
@@ -128,13 +131,15 @@ func TestM07(t *testing.T) {
 			runFailed(noBYE, runjson.SmokeCheck{Name: "sip bye answered", Error: "no BYE from 10.77.0.21:5060 to 10.77.0.10:5060"}), "holds holds holds void void void"},
 		{"the call ended early after the listing", restarted, two, two, listed, 1060, nil, "holds holds fail holds holds holds"},
 		{"the second listing failed", restarted, two, "error: 500", listed, 1120, nil, "holds holds holds void holds holds"},
-		{"listed between the BYE and the delete", restarted, two, strings.ReplaceAll(two, "dra: ", "x: "), listed, 1031, nil, "holds holds fail void void void"},
+		{"listed between the BYE and the delete", restarted, two, strings.ReplaceAll(two, "dra: ", "x: "), listed, 1031, nil, "holds holds fail void holds holds"},
 		{"Ready and then not", m07Pods("p1", "False", 1), two, two, listed, 1120, nil, "holds void holds holds holds holds"},
 		{"Ready and then restarted again", m07Pods("p1", "False", 2), two, two, listed, 1120, nil, "holds fail holds holds holds holds"},
 		{"the call ended before the restart", restarted, two, one, listed, 1005, nil, "holds holds void void void void"},
 		{"the kill between the BYE and the delete", restarted, two, one, listed, 1009, nil, "holds holds void void void void"},
 		{"the capture lost packets", restarted, two, one, listed, 1120,
 			func(r *runjson.Run) { r.Smoke = append(r.Smoke, runjson.SmokeCheck{Name: "capture drops"}) }, "holds holds void void void void"},
+		{"no tone, and the capture lost packets", restarted, two, two, listed, 1120, noTone, "holds holds void void fail void"},
+		{"no tone, the capture lost packets and the kill after the BYE", restarted, two, two, listed, 1005, noTone, "holds holds void void void void"},
 		{"media lost", restarted, two, two, listed, 1120,
 			func(r *runjson.Run) { r.Directions[0].Loss.EndToEnd.Lost = 3 }, "holds holds holds holds fail holds"},
 		{"Kamailio logged a failure", restarted, two, two, listed, 1120,
@@ -144,13 +149,17 @@ func TestM07(t *testing.T) {
 		{"a delete before Ready", restarted, two, one, listed, 1120, early("relay-1", 1020, 3), "holds holds holds fail fail fail"},
 		{"a delete before the BYE", restarted, two, two, listed, 1120, early("relay-1", 1040, 0), "holds holds holds holds holds fail"},
 		{"a delete before the BYE and the second listing failed", restarted, two, "error: 500", listed, 1120, early("relay-1", 1040, 3), "holds holds holds void fail fail"},
-		{"a delete before Ready and no second listing", restarted, two, "", killed + "ready\t1030\n", 1120, early("relay-1", 1020, 0), "holds holds holds void void fail"},
+		{"a delete before Ready and no second listing", restarted, two, "", killed + "ready\t1030\n", 1120, early("relay-1", 1020, 0), "holds holds holds void holds fail"},
 		{"a delete before the BYE and lost packets", restarted, two, two, listed, 1120,
 			early("relay-1", 1040, 0, runjson.SmokeCheck{Name: "capture drops"}), "holds holds void void void void"},
 		{"a delete before the kill", restarted, two, two, listed, 1120, early("relay-1", 1005, 0), "holds holds holds holds holds holds"},
 		{"another relay's delete before the BYE", restarted, two, two, listed, 1120, early("relay-2", 1040, 0), "holds holds holds holds holds holds"},
 		{"no delete after the BYE", restarted, two, two, listed, 1120,
 			func(r *runjson.Run) { r.NGRequests = r.NGRequests[:1] }, "holds holds holds holds holds fail"},
+		{"no second listing", restarted, two, "", killed + "ready\t1030\n", 1120, nil, "holds holds holds void holds holds"},
+		{"no second listing, media lost and the delete at another relay", restarted, two, "", killed + "ready\t1030\n", 1120, func(r *runjson.Run) {
+			r.Directions[0].Loss.EndToEnd.Lost, r.NGRequests[1].Relay = 3, "relay-2"
+		}, "holds holds holds void fail fail"},
 		{"never Ready again", m07Pods("p1", "False", 1), two, "", killed, 1120, nil, "holds fail holds void void void"},
 		{"container not started again", m07Pods("p1", "False", 0), two, "", killed, 1120, nil, "holds fail holds void void void"},
 		{"Ready after the wait", restarted, two, "", killed, 1120, nil, "holds void holds void void void"},

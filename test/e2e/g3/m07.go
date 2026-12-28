@@ -44,9 +44,9 @@ import (
 // the restart and its BYE. A delete between the kill and the BYE fails
 // that, whatever else is void. A caller's BYE after the restart which got
 // no 200 fails all three, unless the callee did not answer it. They are
-// otherwise void
-// unless the kill, the restart and that listing all came within the
-// call, by evidence that can be used.
+// otherwise void unless the kill and the restart, and for
+// m07-dialogs-kept that listing, came within the call, by evidence that
+// can be used, but what a UA heard counts as for D08.
 //
 // The new-* variants kill it with no call running. m07-new-call holds
 // when one of SIPp's calls then completed, whose time the driver
@@ -85,15 +85,21 @@ func M07(dir string) ([]g1.Observation, error) {
 		call = waited
 	}
 	early := earlyDelete(call, at["kill"], bye)
-	voids := []string{"no listing after the restart"}
-	if _, ok := at["listed"]; ok {
-		voids = untilEnd(call, bye, at, "kill", "ready", "listed")
+	unlisted, voids := untilEnd(call, bye, at, "kill", "ready", "listed"), untilEnd(call, bye, at, "kill", "ready")
+	if len(unlisted) > 0 {
+		obs = append(obs, g1.NewObservation("m07-dialogs-kept", lost, unlisted))
+	} else {
+		obs = append(obs, dialogsKept(dir, lost))
+	}
+	// Evidence that cannot be used is lossless's to judge.
+	media := lossless("m07-media-unaffected", call)
+	if answer, _ := callTimes(call); len(outside(answer, bye, at, "kill", "ready")) > 0 {
+		media = g1.NewObservation(media.Kind, lost, voids)
 	}
 	if len(voids) > 0 {
-		return append(obs, g1.NewObservation("m07-dialogs-kept", lost, voids), g1.NewObservation("m07-media-unaffected", lost, voids),
-			g1.NewObservation("m07-delete-after", append(early, lost...), voids)), nil
+		return append(obs, media, g1.NewObservation("m07-delete-after", append(early, lost...), voids)), nil
 	}
-	return append(obs, dialogsKept(dir, lost), lossless("m07-media-unaffected", call), deleteAfter(call, bye, append(early, lost...))), nil
+	return append(obs, media, deleteAfter(call, bye, append(early, lost...))), nil
 }
 
 // m07Call is the length of the oracle call that m07lab.sh places.
