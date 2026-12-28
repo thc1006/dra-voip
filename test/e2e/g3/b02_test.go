@@ -58,10 +58,19 @@ func b02Run() map[string]string {
 }
 
 // B01 judges each arm as B02 does its own: the baseline's block is the one
-// its Pod names, and no claim is needed.
+// its Pod names, and no claim is needed. B01 returns an error for a run
+// whose plan, directory and install do not agree on the arm.
 func TestB01(t *testing.T) {
 	plan := func(arm string) func(map[string]string) {
-		return func(f map[string]string) { f["plan.json"] = `{"arm": "` + arm + `"}` }
+		return func(f map[string]string) {
+			f["plan.json"], f["install.txt"] = `{"arm": "`+arm+`"}`, "g2 seed=7 relays blocks=2\n"
+			if arm == "baseline" {
+				f["install.txt"] = "g2 seed=7 relays blocks=2 baseline\n"
+			}
+		}
+	}
+	install := func(edit func(map[string]string), words string) func(map[string]string) {
+		return func(f map[string]string) { edit(f); f["install.txt"] = words }
 	}
 	named := func(f map[string]string) {
 		plan("baseline")(f)
@@ -70,23 +79,29 @@ func TestB01(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name string
+		dir  string // the variant's name
 		edit func(map[string]string)
 		want string // the row that does not hold
 		err  bool
 	}{
-		{"dra", plan("dra"), "", false},
-		{"dra, no claims", func(f map[string]string) { plan("dra")(f); delete(f, "claims-watch.json") }, "b01-added void", false},
-		{"baseline", named, "", false},
-		{"baseline, no block named", func(f map[string]string) {
+		{"dra", "dra", plan("dra"), "", false},
+		{"dra, no claims", "dra", func(f map[string]string) { plan("dra")(f); delete(f, "claims-watch.json") }, "b01-added void", false},
+		{"baseline", "baseline", named, "", false},
+		{"baseline, no block named", "baseline", func(f map[string]string) {
 			named(f)
 			f["pods-watch.json"] = strings.ReplaceAll(f["pods-watch.json"], "dra.voip/block", "x")
 		}, "b01-added fail", false},
-		{"baseline, no Pods", func(f map[string]string) { named(f); f["pods-watch.json"] = "" }, "b01-added void b01-first-call void", false},
-		{"another arm", plan("kubevoip"), "", true},
-		{"no plan", func(map[string]string) {}, "", true},
+		{"baseline, no Pods", "baseline", func(f map[string]string) { named(f); f["pods-watch.json"] = "" }, "b01-added void b01-first-call void", false},
+		{"another arm", "kubevoip", plan("kubevoip"), "", true},
+		{"no plan", "dra", func(map[string]string) {}, "", true},
+		{"dra in baseline", "baseline", plan("dra"), "", true},
+		{"baseline in dra", "dra", named, "", true},
+		{"dra, baseline installed", "dra", install(plan("dra"), "g2 baseline\n"), "", true},
+		{"baseline, dra installed", "baseline", install(named, "g2\n"), "", true},
+		{"no install", "dra", func(f map[string]string) { plan("dra")(f); delete(f, "install.txt") }, "", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir, files := t.TempDir(), b02Run()
+			dir, files := filepath.Join(t.TempDir(), tc.dir), b02Run()
 			tc.edit(files)
 			for f, s := range files {
 				writeFile(t, filepath.Join(dir, f), s)
