@@ -52,7 +52,8 @@ func TestWitness(t *testing.T) {
 	}
 	old := v1alpha1.Witness{Nonce: "n1", Source: "kamailio"}
 	request := v1alpha1.WitnessRequest{Nonce: "n2", SetIDs: []int32{5001, 5002}}
-	answer := v1alpha1.Witness{Nonce: "n2", Source: "kamailio", ClosedSetIDs: []int32{5002},
+	upUntil := time.Date(2026, 12, 20, 19, 31, 30, 0, time.UTC)
+	answer := v1alpha1.Witness{Nonce: "n2", Source: "kamailio", ReadTime: "2026-12-20T19:29:26.26Z", ClosedSetIDs: []int32{5002},
 		Counts: []v1alpha1.WitnessCount{{SetID: 5001, ClaimUID: "u1", Epoch: "e1", Dialogs: 1}}}
 	for _, tc := range []struct {
 		name   string
@@ -78,6 +79,9 @@ func TestWitness(t *testing.T) {
 		{name: "another epoch on set 1", change: func(_ *v1alpha1.WitnessRequest, w *v1alpha1.Witness) {
 			w.Counts = append(w.Counts, v1alpha1.WitnessCount{SetID: 5001, ClaimUID: "u1", Epoch: "e0", Dialogs: 1})
 		}, commit: true, want: "counts set 5001 under claim u1 epoch e0"},
+		{name: "no dialog, read after A ended", change: func(_ *v1alpha1.WitnessRequest, w *v1alpha1.Witness) {
+			w.Counts, w.ReadTime = nil, "2026-12-20T19:31:30Z"
+		}, commit: true},
 		{name: "no dialog, none required", change: func(_ *v1alpha1.WitnessRequest, w *v1alpha1.Witness) { w.Counts[0].Dialogs = 0 },
 			commit: true, quiet: true},
 		{name: "another claim, no dialog required", change: func(_ *v1alpha1.WitnessRequest, w *v1alpha1.Witness) {
@@ -95,7 +99,11 @@ func TestWitness(t *testing.T) {
 				later := v1alpha1.WitnessRequest{Nonce: "n3", SetIDs: []int32{5001, 5002}}
 				watch = append(watch, version(5, req, w), version(5, later, w), version(5, later, v1alpha1.Witness{Nonce: "n3"}))
 			}
-			err := Witness(watch, 5001, 5002, "u1", "e1", !tc.quiet)
+			until := upUntil
+			if tc.quiet {
+				until = time.Time{}
+			}
+			err := Witness(watch, 5001, 5002, "u1", "e1", until)
 			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
 				t.Errorf("Witness() = %v, want %q", err, tc.want)
 			}
@@ -118,11 +126,11 @@ func TestWitness(t *testing.T) {
 		{name: "a lost line before an unasked commit", watch: []Watched{version(4, v1alpha1.WitnessRequest{}, old), {}, version(5, v1alpha1.WitnessRequest{}, old)},
 			want: "eo-watch.jsonl lacks a line, and shows no answered request that named set 5002: void"},
 	} {
-		if err := Witness(tc.watch, 5001, 5002, "u1", "e1", true); tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+		if err := Witness(tc.watch, 5001, 5002, "u1", "e1", upUntil); tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
 			t.Errorf("%s: Witness() = %v, want %q", tc.name, err, tc.want)
 		}
 	}
-	if err := Witness(nil, 5001, 5002, "u1", "e1", true); !errors.Is(err, ErrVoid) {
+	if err := Witness(nil, 5001, 5002, "u1", "e1", upUntil); !errors.Is(err, ErrVoid) {
 		t.Errorf("Witness of an empty watch = %v, want void", err)
 	}
 }

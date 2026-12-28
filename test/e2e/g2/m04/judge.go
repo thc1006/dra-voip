@@ -235,6 +235,17 @@ func (r Run) outside(caller []byte, av time.Time) error {
 	return errors.Join(errs...)
 }
 
+// upUntil returns g2.UpUntil of call A by its caller's log, or a zero time
+// unless A went through relay-1 and was set up before the addition.
+func (r Run) upUntil() time.Time {
+	caller, _, sides, err := r.callA()
+	ack, aerr := g2.SentAt(caller, r.Add, "ACK")
+	if errors.Join(err, aerr) != nil || !ack.Before(r.Add) || r.through(sides) != nil {
+		return time.Time{}
+	}
+	return g2.UpUntil(caller, r.Add, sides.CallID)
+}
+
 // Carried returns an error unless call A, which went through relay-1, had
 // its audio in block 1 and both sides heard each other for as long as they
 // recorded, and not themselves. It leaves to Precondition a file that

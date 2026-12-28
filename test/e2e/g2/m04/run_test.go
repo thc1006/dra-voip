@@ -170,6 +170,13 @@ func hungUp(t *testing.T, dir string) {
 	record(t, filepath.Join(dir, "call-a"), g0a.Call{Caller: CallA.Caller, Callee: CallA.Callee, Duration: 24 * time.Second})
 }
 
+// hungUpAfterRead ends call A 9 s after the witness of the addition was
+// read, but less than Tail after block 2 became Available.
+func hungUpAfterRead(t *testing.T, dir string) {
+	edit(t, dir, "call-a/ua-a/out/pjsua.log", func(s string) string { return strings.ReplaceAll(s, "\n19:31:31.", "\n19:29:35.") })
+	record(t, filepath.Join(dir, "call-a"), g0a.Call{Caller: CallA.Caller, Callee: CallA.Callee, Duration: 34 * time.Second})
+}
+
 // reinvited adds a re-INVITE of call A to the caller's log.
 func reinvited(t *testing.T, dir string) {
 	sdp := "v=0\r\no=- 1 2 IN IP4 10.89.0.99\r\ns=-\r\nc=IN IP4 10.89.0.99\r\nt=0 0\r\nm=audio 9999 RTP/AVP 0\r\n"
@@ -439,6 +446,24 @@ func TestJudge(t *testing.T) {
 		{name: "no dialog counted", change: noDialog, result: Fail, reason: "m04-witness: "},
 		{name: "A hung up early and no dialog counted", change: func(t *testing.T, dir string) {
 			hungUp(t, dir)
+			noDialog(t, dir)
+		}, result: Invalid, reason: "m04-precondition: "},
+		{name: "A hung up early, after the witness, and no dialog counted", change: func(t *testing.T, dir string) {
+			hungUpAfterRead(t, dir)
+			noDialog(t, dir)
+		}, result: Fail, reason: "m04-witness: ", more: true},
+		{name: "A hung up early, after the witness", change: hungUpAfterRead, result: Invalid, reason: "m04-precondition: call A ended at 19:29:35"},
+		{name: "A's caller log cut and no dialog counted", change: func(t *testing.T, dir string) {
+			cutBYE(t, dir)
+			noDialog(t, dir)
+		}, result: Fail, reason: "m04-witness: ", more: true},
+		{name: "A set up after the witness and no dialog counted", change: func(t *testing.T, dir string) {
+			edit(t, dir, "call-a/ua-a/out/pjsua.log", func(s string) string { return strings.ReplaceAll(s, "\n19:29:0", "\n19:29:3") })
+			noDialog(t, dir)
+		}, result: Invalid, reason: "m04-precondition: call A was set up at 19:29:3"},
+		{name: "A in no journal of relay-1 and no dialog counted", change: func(t *testing.T, dir string) {
+			remove(t, dir, "ng-relay-1.journal")
+			offers(t, filepath.Join(dir, "ng-relay-1.journal"))
 			noDialog(t, dir)
 		}, result: Invalid, reason: "m04-precondition: "},
 		{name: "A in no journal of relay-1", change: func(t *testing.T, dir string) {
