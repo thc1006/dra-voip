@@ -77,6 +77,9 @@ const NATHost = "nat"
 // and the caller's private network, as run.json names them.
 var NATPoints = []Point{G0aPoints[0], {ID: g0a.NATInsideID, Path: "capture/nat-inside.pcap"}}
 
+// NoPickReason is why a judgment that needs the relay Kamailio chose is void.
+var NoPickReason = noPick
+
 // Result is what the run showed and what it comes to: the analysis
 // written to its directory, what baseline.Outcome was given, and the
 // outcome with why it holds or not.

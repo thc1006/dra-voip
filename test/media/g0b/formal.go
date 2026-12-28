@@ -34,8 +34,10 @@ import (
 	"github.com/thc1006/dra-voip/test/media/g2"
 	"github.com/thc1006/dra-voip/test/media/judge"
 	"github.com/thc1006/dra-voip/test/media/lab"
+	"github.com/thc1006/dra-voip/test/media/offline"
 	"github.com/thc1006/dra-voip/test/media/oracle"
 	"github.com/thc1006/dra-voip/test/media/runjson"
+	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
 // JudgeFormal judges the formal run in dir by o and writes its run.json
@@ -171,7 +173,11 @@ func premises(js []runjson.Judgment) []runjson.Judgment {
 // idleJudgments are, for each tap of r in dir that was to stay idle,
 // whether its capture holds no datagram to or from a UA of r's call. M20's
 // stop-relay places a second call beside it, which may go through the
-// other relay. A capture that may have missed datagrams is void.
+// other relay. A capture that may have missed datagrams is void. Without
+// Kamailio's pick, a tap that carried the call fails when the call's SDPs
+// name a relay behind another tap: that relay was not chosen, or this one
+// was to stay idle. The tap of the relay that the SDPs name is not judged,
+// and any other is void.
 func idleJudgments(dir string, r runjson.Run) ([]runjson.Judgment, error) {
 	call, err := g0a.ReadCall(dir)
 	if err != nil {
@@ -179,14 +185,21 @@ func idleJudgments(dir string, r runjson.Run) ([]runjson.Judgment, error) {
 	}
 	call = Answered(r, call)
 	uas := []string{call.Caller, call.Callee}
+	t, picked, terr := runTopology(dir)
+	var named string
+	var taps []runjson.ID
+	if !picked {
+		if t, named, taps, err = unpickedTaps(dir, call); err != nil {
+			return nil, err
+		}
+	}
 	var out []runjson.Judgment
 	for _, h := range r.CaptureHealth {
-		if h.Expect != "idle" {
+		if h.Expect != "idle" && !slices.Contains(taps, h.Capture) {
 			continue
 		}
-		t, ok, err := runTopology(dir)
-		if !ok || err != nil {
-			return nil, fmt.Errorf("the topology of Kamailio's pick: %v", cmp.Or(err, fs.ErrNotExist))
+		if h.Expect == "idle" && (!picked || terr != nil) {
+			return nil, fmt.Errorf("the topology of Kamailio's pick: %v", cmp.Or(terr, fs.ErrNotExist))
 		}
 		c, path, ok := captureOf(dir, r, h.Capture)
 		if !ok {
@@ -206,18 +219,59 @@ func idleJudgments(dir string, r runjson.Run) ([]runjson.Judgment, error) {
 		}
 		j := runjson.Judgment{ID: runjson.ID("path-idle-" + strings.TrimPrefix(string(h.Capture), "tap-lm-")), Kind: "path", Result: "holds",
 			Evidence: []runjson.ID{h.Capture}, EvidenceFrom: &c.Start, EvidenceTo: &c.End}
-		if n > 0 {
+		if n > 0 && (picked || named != "") {
 			j.Result = "fail"
-			j.Reasons = []runjson.Reason{runjson.Reason(fmt.Sprintf("content/path-idle: %s saw %d datagrams of the call's UAs", h.Capture, n))}
-		} else if why := idleLost(dir, r, h, c, st, rerr); why != "" {
+			why := fmt.Sprintf("content/path-idle: %s saw %d datagrams of the call's UAs", h.Capture, n)
+			if !picked {
+				why += ", whose SDPs name " + named
+			}
+			j.Reasons = []runjson.Reason{runjson.Reason(why)}
+			out = append(out, j)
+			continue
+		}
+		if !picked {
 			j.Result = "void"
-			j.Reasons = []runjson.Reason{runjson.Reason(judge.ObservationInput.Reason(fmt.Sprintf("%s %s", h.Capture, why)))}
+			j.Reasons = []runjson.Reason{runjson.Reason(offline.NoPickReason)}
+		}
+		if why := idleLost(dir, r, h, c, st, rerr); why != "" {
+			j.Result = "void"
+			j.Reasons = append(j.Reasons, runjson.Reason(judge.ObservationInput.Reason(fmt.Sprintf("%s %s", h.Capture, why))))
 		} else if st.Frames == 0 {
 			j.Evidence = append(j.Evidence, "bridge")
 		}
 		out = append(out, j)
 	}
 	return out, nil
+}
+
+// unpickedTaps returns, for a run of the G2 path in dir without Kamailio's
+// pick, its topology, the relay that both SDPs which the relay rewrote for
+// call c name, or "", and the taps of the other relays. Another run has none.
+func unpickedTaps(dir string, c g0a.Call) (t topology.Topology, named string, taps []runjson.ID, err error) {
+	t, g2, err := ownTopology(dir)
+	if !g2 || err != nil {
+		return t, "", nil, err
+	}
+	l := runLab(dir)
+	vm := func(host string) string {
+		h, _ := l.HostOf(host)
+		return h.Name
+	}
+	pcap, _, _, _ := captureFiles(dir, lab.MediaTap(vm("kamailio")))
+	udps, _, _ := capture.ReadUDP(pcap) // unread, it has no SDP
+	_, legs, ok := g0a.SIPCall(udps, t, c)
+	i := slices.IndexFunc(t.Relays, func(r topology.Relay) bool {
+		return ok && r.InMedia(legs.RelayForCaller) && r.InMedia(legs.RelayForCallee)
+	})
+	if i >= 0 {
+		named = t.Relays[i].Name
+	}
+	for _, r := range t.Relays {
+		if i < 0 || vm(r.Name) != vm(named) {
+			taps = append(taps, runjson.ID(tapID(vm(r.Name))))
+		}
+	}
+	return t, named, taps, nil
 }
 
 // captureOf returns capture id of r and the path of its pcap in dir.
