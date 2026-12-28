@@ -29,9 +29,10 @@ import (
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
-// Mark marks, once after the executor's start, the RelayEpoch of each of
-// sets that is registrable, drains or has ended and is not registered,
-// unless the record shows that its tuple was never a candidate.
+// Mark marks, once after the executor's start, the RelayEpoch of each
+// relay of sets or of the record that is registrable, drains or has ended
+// and is not registered, unless the record shows that it was never a
+// candidate.
 func (e *Executor) Mark(ctx context.Context, sets []v1alpha1.SetAuthority) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -51,9 +52,11 @@ func (e *Executor) Mark(ctx context.Context, sets []v1alpha1.SetAuthority) error
 		if k := re.Status.Kamailio; k.Registered || k.Candidate || !slices.Contains([]string{"Registrable", "Draining", "DrainComplete", "Ended"}, re.Status.Node.Phase) {
 			continue
 		}
-		if !slices.ContainsFunc(sets, func(sa v1alpha1.SetAuthority) bool {
-			s := sa.Spec
-			return s.SetID == re.Spec.SetID && s.ClaimUID == re.Spec.ClaimUID && s.Epoch == re.Spec.Epoch && !neverCandidate(&sa, r)
+		id, relay := re.Spec.SetID, relayOf(v1alpha1.SetAuthoritySpec{ClaimUID: re.Spec.ClaimUID, Epoch: re.Spec.Epoch})
+		// The SetAuthority of a relay in the record may be gone.
+		recorded := r.Past[id] == relay || relayOf(applied(r, id)) == relay && !r.Sets[id].Unregistered
+		if !recorded && !slices.ContainsFunc(sets, func(sa v1alpha1.SetAuthority) bool {
+			return sa.Spec.SetID == id && relayOf(sa.Spec) == relay && !neverCandidate(&sa, r)
 		}) {
 			continue
 		}

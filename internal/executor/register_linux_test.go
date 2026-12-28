@@ -119,6 +119,7 @@ func TestMark(t *testing.T) {
 		epoch string // the RelayEpoch's, if not the set's
 		token string
 		past  string // the record's Past of the set
+		gone  bool   // the SetAuthority
 		want  bool
 	}{
 		{name: "maybe a candidate, Registrable", set: maybe, acked: 4, phase: "Registrable", want: true},
@@ -133,10 +134,17 @@ func TestMark(t *testing.T) {
 		{name: "never acknowledged", phase: "Draining"},
 		{name: "never acknowledged, the relay of a removed set", phase: "Draining", past: "claim-1:" + epoch, want: true},
 		{name: "never acknowledged, another relay of a removed set", phase: "Draining", past: "claim-0:" + epoch},
+		{name: "maybe a candidate, its SetAuthority gone", set: maybe, phase: "Draining", gone: true, want: true},
+		{name: "never a candidate, its SetAuthority gone", set: never, phase: "Draining", gone: true},
+		{name: "another epoch, its SetAuthority gone", set: maybe, phase: "Draining", epoch: "f" + epoch[1:], gone: true},
+		{name: "the relay of a removed set, its SetAuthority gone", phase: "Draining", past: "claim-1:" + epoch, gone: true, want: true},
+		{name: "another relay of a removed set, its SetAuthority gone", phase: "Draining", past: "claim-0:" + epoch, gone: true},
+		{name: "no record and no SetAuthority", phase: "Draining", gone: true},
 		{name: "registered", set: maybe, acked: 4, phase: "Draining", token: "tok-1"},
 		{name: "another epoch", set: maybe, acked: 4, phase: "Draining", epoch: "f" + epoch[1:]},
 		{name: "Serving", set: maybe, acked: 4, phase: "Serving"},
 		{name: "Ended", set: maybe, acked: 4, phase: "Ended", want: true},
+		{name: "Quarantined", set: maybe, acked: 4, phase: "Quarantined"},
 	} {
 		e, _, api := applier(t)
 		r := Record{Term: 3, TermUID: "uid-1", Incarnation: "tok-1"}
@@ -147,15 +155,20 @@ func TestMark(t *testing.T) {
 			r.Past = map[int32]string{7: c.past}
 		}
 		store(t, e, r)
+		api.set.UID = "uid-1"
 		if c.acked != 0 {
 			api.set.Status.Term, api.set.Status.Revision = 3, c.acked
+		}
+		sets := []v1alpha1.SetAuthority{*api.set}
+		if c.gone {
+			sets = nil
 		}
 		re := &api.epochs[0]
 		if c.epoch != "" {
 			re.Spec.Epoch = c.epoch
 		}
 		re.Status.Node.Phase, re.Status.Kamailio.Registered, re.Status.Kamailio.Token = c.phase, c.token != "", c.token
-		if err := e.Mark(t.Context(), []v1alpha1.SetAuthority{*api.set}); err != nil || api.epochs[0].Status.Kamailio.Candidate != c.want {
+		if err := e.Mark(t.Context(), sets); err != nil || api.epochs[0].Status.Kamailio.Candidate != c.want {
 			t.Errorf("%s: %v, status.kamailio %+v; want marked: %t", c.name, err, api.epochs[0].Status.Kamailio, c.want)
 		}
 	}
