@@ -321,6 +321,7 @@ func RecordRanOn(r *VariantRun, dir string) error {
 			return fmt.Errorf("%s is of commit %q, not %s, in a formal run", im.Ref, im.Upstream.Commit, r.Commits.Test)
 		}
 	}
+	var errs []error
 	// worker-a's logs after the reset keep the IDs judgeD11 lists them by.
 	for _, l := range []struct{ node, id, name string }{
 		{"worker-a", "dra-voip-node-before", "before/dra-voip-node.log"},
@@ -330,15 +331,16 @@ func RecordRanOn(r *VariantRun, dir string) error {
 	} {
 		b, err := read(runjson.ID(l.id), "component-log", l.name)
 		if err != nil {
-			return err
+			errs = append(errs, err)
+			continue
 		}
 		record, err := ReadEvents(bytes.NewReader(b))
-		if err != nil {
-			return fmt.Errorf("%s: %w", l.name, err)
-		}
 		r.NoteSelfChecks(l.node, record)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", l.name, err))
+		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // CleanHead returns HEAD's commit of the checkout in dir, or an error
