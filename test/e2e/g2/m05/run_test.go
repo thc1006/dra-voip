@@ -353,6 +353,16 @@ func TestM05JudgeRun(t *testing.T) {
 		p.bridge = slices.DeleteFunc(p.bridge, func(u capture.UDP) bool { return strings.HasPrefix(string(u.Payload), "2_2 ") })
 		p.records = slices.DeleteFunc(p.records, func(r journal.Record) bool { return r.ID == "r5" })
 	}
+	// RTPengine dropped the call whose delete is id, which the gate then answers itself.
+	dropped := func(p *passing, id, call string) {
+		i := slices.IndexFunc(p.records, func(r journal.Record) bool { return r.ID == id })
+		p.records = slices.Replace(p.records, i, i+2, journal.Record{Kind: journal.Dropped, CallID: call, Result: "error"})
+		p.backend = slices.DeleteFunc(p.backend, func(m string) bool {
+			return strings.Contains(m, call) && strings.Contains(m, "6:delete")
+		})
+		p.backend = append(p.backend, fmt.Sprintf("%032x-9 %s", 1, dict("call-id", call, "command", "query")),
+			fmt.Sprintf("%032x-9 %s", 1, dict("error-reason", "Unknown call-id", "result", "error")))
+	}
 	for _, tc := range []struct {
 		name    string
 		change  func(p *passing)
@@ -418,8 +428,18 @@ func TestM05JudgeRun(t *testing.T) {
 		{"n1 in R's journal", func(p *passing) {
 			p.records = append(p.records, journal.Record{Kind: journal.Request, ID: "r10", CallID: "m05n1-a"})
 		}, "FAIL", []string{"m05-n1"}, ""},
-		{"c1's delete refused", func(p *passing) { refuse(p, "r9") }, "FAIL", []string{"m05-barrier", "m05-c1-dialog"}, "sealed before m05c1-a's accepted delete"},
-		{"c2's delete refused", func(p *passing) { refuse(p, "r8") }, "FAIL", []string{"m05-barrier"}, "sealed before m05c2-a's accepted delete"},
+		{"c1's delete refused", func(p *passing) { refuse(p, "r9") }, "FAIL", []string{"m05-barrier", "m05-c1-dialog"}, "sealed before m05c1-a ended"},
+		{"c2's delete refused", func(p *passing) { refuse(p, "r8") }, "FAIL", []string{"m05-barrier"}, "sealed before m05c2-a ended"},
+		{"c2 dropped by RTPengine", func(p *passing) { dropped(p, "r8", "m05c2-a") }, "INVALID", []string{"gatefault-image", "m05-kept"}, "RTPengine dropped m05c2-a before its delete"},
+		{"c2 dropped, no query for it", func(p *passing) {
+			dropped(p, "r8", "m05c2-a")
+			p.backend = p.backend[:len(p.backend)-2]
+		}, "FAIL", []string{"m05-barrier"}, "never answered that to a query"},
+		{"c2 dropped, R's block cleaned early", func(p *passing) { dropped(p, "r8", "m05c2-a"); p.cleaning = 111 }, "FAIL", []string{"m05-drain"}, "not after the drain complete"},
+		{"c1 dropped by RTPengine", func(p *passing) {
+			dropped(p, "r9", "m05c1-a")
+			p.bridge = append(p.bridge, sipDatagram(81, "BYE", "m05c1-a", 0))
+		}, "FAIL", []string{"m05-c1-dialog"}, "reached R's RTPengine 0 times"},
 		{"R's journal not sealed", func(p *passing) { p.unsealed = true }, "FAIL", []string{"m05-drain"}, "journal: not sealed"},
 		{"R's block cleaned before the drain complete", func(p *passing) { p.cleaning = 111 }, "FAIL", []string{"m05-drain"}, "not after the drain complete"},
 		{"R drained before refusing c3", func(p *passing) { p.drained = 41.5 }, "FAIL", []string{"m05-barrier", "m05-c5-dropped"}, "before refusing m05c3-b"},
