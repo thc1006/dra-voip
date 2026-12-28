@@ -120,7 +120,8 @@ func (n *Node) relayEpochSpec(tx *state.LocalTx, epoch ids.EpochID, e state.Epoc
 // stays and is reported. Those of earlier claims are CollectEpochs's to
 // delete, and a released claim's keep no Pod UID to create one with. One
 // that may have had a mark the node did not read is not created again once
-// its relay has ended: without it the block is not offered.
+// its relay reported its drain or ended: without it the block is not
+// offered.
 func (n *Node) SyncRelayEpochs(ctx context.Context) error {
 	recorded := map[string]v1alpha1.RelayEpochSpec{}
 	unread := map[string]bool{}
@@ -141,7 +142,7 @@ func (n *Node) SyncRelayEpochs(ctx context.Context) error {
 				e, _, err := tx.tx.Epoch(n.Record, epoch)
 				if err == nil && e.RelayEpoch != "" {
 					recorded[e.RelayEpoch], err = n.relayEpochSpec(tx.tx, epoch, e, b.PodUID)
-					unread[e.RelayEpoch] = e.End != "" && e.ReadyToRegister && e.RegisteredToken == ""
+					unread[e.RelayEpoch] = (e.End != "" || e.DrainReport.Seq != 0) && e.ReadyToRegister && e.RegisteredToken == ""
 				}
 				if err != nil {
 					return err

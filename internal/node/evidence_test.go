@@ -562,14 +562,56 @@ func TestCoolingRelayEpochSlow(t *testing.T) {
 // A RelayEpoch that went back to an older phase says nothing until it is
 // Ended again.
 func TestCoolingRelayEpochNotEnded(t *testing.T) {
-	tn := newTestNode(t)
-	re := tn.res.objs[tn.recorded(t, tn.cooledRelay(t, false))]
-	re.Status.Node.Phase = "Registrable"
-	if err := tn.FinishCooling(t.Context()); !errors.Is(err, reconcile.ErrRetry) || tn.block(t).State != "Cooling" {
-		t.Errorf("%v, block %s, want Cooling and a retry", err, tn.block(t).State)
+	for _, phase := range []string{"Registrable", ""} {
+		tn := newTestNode(t)
+		re := tn.res.objs[tn.recorded(t, tn.cooledRelay(t, false))]
+		re.Status.Node.Phase = phase
+		if err := tn.FinishCooling(t.Context()); !errors.Is(err, reconcile.ErrRetry) || tn.block(t).State != "Cooling" {
+			t.Errorf("phase %q: %v, block %s, want Cooling and a retry", phase, err, tn.block(t).State)
+		}
+		if err := errors.Join(tn.SyncEpochStatus(t.Context()), tn.FinishCooling(t.Context())); err != nil || tn.block(t).State != "Available" {
+			t.Errorf("phase %q, ended again: %v, block %s, want Available", phase, err, tn.block(t).State)
+		}
 	}
-	if err := errors.Join(tn.SyncEpochStatus(t.Context()), tn.FinishCooling(t.Context())); err != nil || tn.block(t).State != "Available" {
-		t.Errorf("ended again: %v, block %s, want Available", err, tn.block(t).State)
+}
+
+// The RelayEpoch of a held block is created again while its relay drains.
+// Once the relay reported its drain or ended, that of one that was ready to
+// register and has no token is not.
+func TestRelayEpochLostWhileHeld(t *testing.T) {
+	for _, c := range []struct {
+		relay string
+		ready bool
+		token string
+		want  bool // created again
+	}{
+		{"draining", true, "", true},
+		{"reported", true, "", false},
+		{"reported", false, "", true},
+		{"reported", true, "t1", true},
+		{"ended without a report", true, "", false},
+	} {
+		tn := newTestNode(t)
+		alive := true
+		epoch := tn.serving(t, &alive)
+		tn.changeEpoch(t, epoch, func(e *state.Epoch) { e.ReadyToRegister, e.RegisteredToken = c.ready, c.token })
+		re := tn.recorded(t, epoch)
+		r := authority.Reply{Result: authority.OK}
+		switch c.relay {
+		case "draining":
+			r = tn.reportDraining(os.Getpid(), epoch)
+		case "reported":
+			r = tn.reportDrainComplete(os.Getpid(), epoch, tn.sealed(t, testUID, epoch))
+		default:
+			alive = false
+		}
+		if err := tn.WatchEpochs(t.Context()); r.Result != authority.OK || err != nil {
+			t.Fatalf("%+v: %+v, %v", c, r, err)
+		}
+		delete(tn.res.objs, re)
+		if err := tn.SyncRelayEpochs(t.Context()); err != nil || (tn.res.objs[re] != nil) != c.want {
+			t.Errorf("%+v: created again %v, %v", c, tn.res.objs[re] != nil, err)
+		}
 	}
 }
 
