@@ -255,7 +255,9 @@ func TestM07Lab(t *testing.T) {
 		{"sigterm", "sigterm", "", "True", first, "holds holds holds holds holds holds"},
 		{"sigkill", "sigkill", "", "True", first, "holds holds holds holds holds holds"},
 		{"never-ready", "sigkill", "", "False", first, "holds fail holds void void void"},
+		{"still-there", "sigterm", "", "False", first, "holds fail holds void void void"},
 		{"new-sigkill", "sigkill", "new", "True", last, "holds holds holds holds"},
+		{"new-still-there", "sigterm", "new", "True", last, "holds holds void holds"},
 		{"new-never-ready", "sigkill", "new", "False", last, "holds fail holds void"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -279,6 +281,11 @@ func TestM07Lab(t *testing.T) {
 *) echo '{}' ;;
 esac
 `)
+			status := "0"
+			stays := strings.HasSuffix(tc.name, "still-there")
+			if stays {
+				status = "1" // Kamailio's process did not end in time
+			}
 			bin := strings.TrimPrefix(strings.SplitN(env[0], string(os.PathListSeparator), 2)[0], "PATH=")
 			state, stage := strings.TrimPrefix(env[1], "LAB_STATE="), strings.TrimPrefix(env[2], "STAGE=")
 			labfake.WriteFiles(t, map[string]string{
@@ -287,7 +294,7 @@ for x; do [ "$x" = -- ] && break; h=$x; done
 shift $(($# - 1))
 echo "ssh $h $1" >>` + calls + `
 case "$1" in
-*"sudo sh -s"*) cat >/dev/null; touch ` + fake + `/killed ;;
+*"sudo sh -s"*) cat >/dev/null; touch ` + fake + `/killed; exit ` + status + ` ;;
 *"podman load"*) echo aa11 ;;
 *State.Running*) echo true ;;
 *new.csv*) printf 'CurrentTime;TotalCallCreated;SuccessfulCall(C)\nd\tt\t%s;1;0\nd\tt\t%s;5;2\nd\tt\t9;9;3\n' "$(date +%s)" "$(($(date +%s) + 100))" ;;
@@ -312,14 +319,14 @@ esac
 			want := []string{"create -f -", "get pods -n kamailio", "kamcmd dlg.list", "ssh dravoip@10.78.0.10 sudo sh -s " + strings.ToUpper(strings.TrimPrefix(tc.variant, "sig"))}
 			if tc.call == "" {
 				want = append([]string{"logs -n voip-ns1 relay-1 -c relay"}, want...)
-			} else {
+			} else if !stays {
 				want = append(want, "ssh dravoip@10.78.0.21 sudo podman run -d --name dravoip-load-uac-new")
 			}
 			want = append(want, "get pods -n kamailio")
 			if tc.ready == "True" {
 				want = append(want, "kamcmd dlg.list")
 			}
-			if tc.call != "" {
+			if tc.call != "" && !stays {
 				want = append(want, "podman kill --signal USR1")
 			}
 			length := "-duration 120s"
@@ -327,7 +334,7 @@ esac
 				length = "-duration 20s"
 			}
 			placed := strings.Contains(string(c), "g0run lab m01") && strings.Contains(string(c), length)
-			if err != nil || !labfake.InOrder(string(c), want) || placed != (tc.name != "new-never-ready") {
+			if err != nil || !labfake.InOrder(string(c), want) || placed != (tc.name != "new-never-ready") || stays && strings.Contains(string(c), "uac-new") {
 				t.Errorf("m07lab.sh: %v\n%s\ncalls:\n%s\nwant %q in order, and the call unless it comes last on a Pod that is not Ready", err, b, c, want)
 			}
 			wantM07(t, out, tc.want)

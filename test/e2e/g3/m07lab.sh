@@ -94,15 +94,18 @@ node=$(jq -r '.items[0].spec.nodeName' "$out/kamailio-before.json")
 mark kill
 mark "$variant"
 # The oldest kamailio process is the container's first, which starts the
-# others. No call may complete before it is gone.
+# others. No call may complete before it is gone. Kamailio ends itself 60 s
+# after SIGTERM at the latest (DEFAULT_SER_KILL_TIMEOUT). The judge says
+# what a process that is still there means.
 signal=${variant#sig}
-on "$(node_ip "$node")" "sudo sh -s ${signal^^}" <<'EOS'
+gone=1
+on "$(node_ip "$node")" "sudo sh -s ${signal^^}" <<'EOS' || gone=
 pid=$(pgrep -o -x kamailio) && kill -s "$1" "$pid" || exit
-for _ in $(seq 300); do [ -e "/proc/$pid" ] || exit 0; sleep 0.1; done
-echo "kamailio $pid is still there 30 s after $1" >&2
+for _ in $(seq 700); do [ -e "/proc/$pid" ] || exit 0; sleep 0.1; done
+echo "kamailio $pid is still there 70 s after $1" >&2
 exit 1
 EOS
-[[ ${M07_CALL:-} != new ]] || new_calls
+[[ ${M07_CALL:-} != new || -z $gone ]] || new_calls
 back=
 # shellcheck disable=SC2016 # wait_for evaluates it
 if wait_for "${M07_READY_WITHIN:-120}" 'restarted "$old"'; then
@@ -115,7 +118,11 @@ if wait_for "${M07_READY_WITHIN:-120}" 'restarted "$old"'; then
 fi
 kamailio >"$out/kamailio-after.json"
 
-if [[ ${M07_CALL:-} == new ]]; then
+if [[ ${M07_CALL:-} == new && -z $gone ]]; then
+  # The old process could have completed SIPp's calls, so it placed none.
+  echo '{"placed": 0, "firstCompleted": null}' >"$out/new-call.json"
+  [[ -z $back ]] || g2_call call 20s
+elif [[ ${M07_CALL:-} == new ]]; then
   [[ -z $back ]] || wait_for 120 'new_csv && completed' || true
   sipp_answers
   # This fails when SIPp ended before, and with it the run.
