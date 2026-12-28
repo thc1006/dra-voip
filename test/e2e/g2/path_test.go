@@ -881,6 +881,74 @@ func TestChecksFailUnread(t *testing.T) {
 	}
 }
 
+// A formal run that lacks a file is judged on the others, and no judgment
+// rests on the file.
+func TestJudgmentsLost(t *testing.T) {
+	for _, tc := range []struct {
+		file, void string
+		lost       runjson.ID
+	}{
+		{ownerships, "path-drawn path-in-block-ua-a path-in-block-ua-b", "g2-endpointownerships"},
+		{relayEpoch, "path-in-block-ua-a path-in-block-ua-b path-offered path-drained", "g2-relayepoch"},
+		{quarantines, "path-drained", "g2-blockquarantines"},
+		{gateJournal, "path-offered", "g2-ng-journal"},
+		{callerLog, "path-in-block-ua-a", "ua-a-log"},
+		{calleeLog, "path-in-block-ua-b", "ua-b-log"},
+	} {
+		dir := passing().write(t)
+		spoil(t, filepath.Join(dir, tc.file), "missing")
+		js, files, err := Judgments(dir, filepath.Join(dir, "call"), time.Time{}, time.Time{})
+		if err != nil {
+			t.Errorf("without %s: %v", tc.file, err)
+			continue
+		}
+		var void []string
+		for _, j := range js {
+			if slices.Contains(j.Evidence, tc.lost) || strings.Contains(fmt.Sprint(j.Reasons), dir) {
+				t.Errorf("without %s: %s rests on %q for %q", tc.file, j.ID, j.Evidence, j.Reasons)
+			}
+			if j.ID == "path-offered-keys" {
+				break // it and those after it read files that passing has none of
+			}
+			if j.Result != "holds" {
+				void = append(void, strings.TrimPrefix(string(j.Result)+" ", "void ")+string(j.ID))
+			}
+		}
+		if got := strings.Join(void, " "); got != tc.void || slices.ContainsFunc(files, func(f runjson.File) bool { return f.ID == tc.lost }) {
+			t.Errorf("without %s: %s void on files %v, want %s", tc.file, got, files, tc.void)
+		}
+	}
+	// The seal and the keys of an offer cannot be compared without the epoch.
+	r, tp := lab5a(t)
+	dir, call := writeFormal(t, r, tp, true)
+	for _, epoch := range []string{`{"spec": {"node": "w1", "block": "b0"}}`, ""} {
+		if err := os.WriteFile(filepath.Join(dir, relayEpoch), []byte(epoch), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		js, _, err := Judgments(dir, call, time.Time{}, time.Time{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, id := range []runjson.ID{"path-offered", "path-offered-keys"} {
+			j := js[slices.IndexFunc(js, func(j runjson.Judgment) bool { return j.ID == id })]
+			if j.Result != "void" || len(j.Reasons) != 1 || !strings.Contains(string(j.Reasons[0]), relayEpoch) {
+				t.Errorf("RelayEpoch %q: %s %s for %q, want void for the file", epoch, id, j.Result, j.Reasons)
+			}
+		}
+	}
+}
+
+// One UA's log names the call to pathCallID.
+func TestPathCallID(t *testing.T) {
+	for _, file := range []string{callerLog, calleeLog} {
+		dir := passing().write(t)
+		spoil(t, filepath.Join(dir, file), "missing")
+		if got := pathCallID(dir, PathCall); got != "c1" {
+			t.Errorf("without %s: %q, want c1", file, got)
+		}
+	}
+}
+
 // A copy of the journal that was cut after its seal voids offered, which
 // still fails for what its records show.
 func TestPathCutJournal(t *testing.T) {
