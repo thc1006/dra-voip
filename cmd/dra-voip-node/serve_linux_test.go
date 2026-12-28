@@ -189,6 +189,28 @@ func TestRefusalExitStatus(t *testing.T) {
 	}
 }
 
+// With --handover-dir the node takes the lock as that Pod does: it records
+// it there, here before it refuses its state directory.
+func TestHandoverDir(t *testing.T) {
+	restoreHost(t)
+	stateDir, dir := t.TempDir(), t.TempDir()
+	if err := os.Chmod(stateDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	terminationLog = filepath.Join(t.TempDir(), "termination-log")
+	newHost = func(_ options, n *node.Node) (node.Config, error) {
+		n.Boottime, n.SelfCheck = func() int64 { return 1 }, passed
+		return node.Config{StateDir: stateDir, Socket: fmt.Sprintf("@dra-voip-node-test-%d-%s", os.Getpid(), t.Name()),
+			MachineUUID: "6a2f41a3-c54c-4ce8-b2d2-0324e1c32e22", Kube: fake.NewClientset(), Listen: unbound(t)}, nil
+	}
+	var stderr bytes.Buffer
+	code := run([]string{"--node-name=worker-a", "--witness-source=none", "--managed-namespaces=voip-demo", "--handover-dir=" + dir, "--pod-uid=7c0e"}, &bytes.Buffer{}, &stderr)
+	rec, err := os.ReadFile(filepath.Join(dir, "handover.json"))
+	if code != 1 || err != nil || !strings.Contains(string(rec), `"phase":"holding"`) {
+		t.Errorf("run = %d, %q, record %q, %v; want 1 and the phase holding", code, &stderr, rec, err)
+	}
+}
+
 // With --metrics-address the node serves its metrics there from before
 // it connects to the cluster until serve returns.
 func TestMetricsServed(t *testing.T) {
