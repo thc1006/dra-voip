@@ -222,3 +222,26 @@ func TestNodeLogNotRead(t *testing.T) {
 		}
 	}
 }
+
+// X04's judge takes the variant from the directory's name and refuses an
+// unknown one. What a run lacks voids its observations.
+func TestX04ByVariant(t *testing.T) {
+	for variant, known := range map[string]bool{"main": true, "restart-before-drain": true, "refuse": true, "stale-sender": true, "other": false} {
+		dir := filepath.Join(t.TempDir(), variant)
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		obs, err := Judges["X04"](dir)
+		switch {
+		case !known && (err == nil || !strings.Contains(err.Error(), "no variant")):
+			t.Errorf("X04's judge of a run of no variant: %v, %v; want it refused", obs, err)
+		case known && (err != nil || len(obs) == 0):
+			t.Errorf("X04's judge of an empty %s run: %d observations, %v; want some, all void", variant, len(obs), err)
+		}
+		for _, o := range obs {
+			if o.Result != "void" {
+				t.Errorf("X04's judge of an empty %s run: %+v, want void", variant, o)
+			}
+		}
+	}
+}
