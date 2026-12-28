@@ -290,6 +290,7 @@ on() {
     [[ \$name != uac || ! -e $T/uac-fails ]] || return 1
     rm -f "$T/ended-\$name"
     until [[ -e $T/ended-\$name ]]; do sleep 0.1; done
+    command sleep 0.5 # SIPp ends some time after its signal
     ;;
   *"podman kill"*)
     if rm "$T/kill-fails-once" 2>/dev/null || [[ -e $T/kill-fails ]]; then return 1; fi
@@ -307,9 +308,10 @@ PATH=$T/bin:$PATH M04_LOAD=1 DEMO_SEED=7 m04lab "$T/stage" "$T/load"
 l=$T/load
 [[ $(jq -r .variant "$l/run.json") == load && $(cat "$l/variant.txt" "$l/load/prefix.txt" "$l/load/rc.txt") == $'load\n7-m04load-\nuac 0 uas 0' ]] || fail "load: exit $rc, $(cat "$l/run.json" "$T/out")"
 [[ $(cat "$T/media_ports") == 3072 && $(cat "$T/judged") == "judge -load $l" ]] || fail "load: ports $(cat "$T/media_ports"), judge $(cat "$T/judged")"
-# The UAS and the UAC start at once, in either order.
+# The UAS and the UAC start at once, in either order. Until SIPp has ended its
+# signal is asked for again.
 sed -n 's/^\(10[^ ]*\) sudo podman run .* load-ua. .*sipp:1.*/\1 runs SIPp/p; /nft -f\|^plan\|^put\|^sipp_load\|podman kill\|stat.csv/p' "$T/on" |
-  sed '/runs SIPp/s/^[^ ]* //' >"$T/load-steps"
+  sed '/runs SIPp/s/^[^ ]* //' | awk '!/podman kill/ || $0 != last; {last = $0}' >"$T/load-steps"
 diff - "$T/load-steps" <<'EOF' || fail "load: the steps"
 put 10.78.0.21 uac.xml
 put 10.78.0.21 uas.xml
