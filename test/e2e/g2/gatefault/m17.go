@@ -101,9 +101,7 @@ func M17Ends(r Replaced) g1.Observation {
 		f.add(r.hit() || r.killed() && !hasKind(r.Journal, journal.Terminated), fmt.Sprintf("the journal does not end with %v of %s", want, r.Call))
 	}
 	r.replied(&f)
-	if r.Relay.State.Terminated == nil {
-		f.add(r.hit() || r.killed() || hasKind(r.Journal, journal.Terminated), "R's relay container did not end")
-	}
+	r.relayEnded(&f)
 	r.startedOnce(&f)
 	return g1.NewObservation("m17v2-ends", f.fails, f.voids)
 }

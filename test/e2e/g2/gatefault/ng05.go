@@ -190,12 +190,20 @@ func (k Killed) startedOnce(f *findings) {
 	}
 }
 
-// NG05Ended judges ng05-ended: the gate journaled no reply for X, and R
-// started RTPengine once. One start, or none, in a log that was not read
-// whole does not show that there was no second.
+// relayEnded adds to f that R's relay container did not end.
+func (k Killed) relayEnded(f *findings) {
+	if k.Relay.State.Terminated == nil {
+		f.add(k.hit() || k.killed() || hasKind(k.Journal, journal.Terminated), "R's relay container did not end")
+	}
+}
+
+// NG05Ended judges ng05-ended: the gate journaled no reply for X, R's
+// relay container ended, and R started RTPengine once. One start, or none,
+// in a log that was not read whole does not show that there was no second.
 func NG05Ended(k Killed) g1.Observation {
 	var f findings
 	k.replied(&f)
+	k.relayEnded(&f)
 	k.startedOnce(&f)
 	return g1.NewObservation("ng05-ended", f.fails, f.voids)
 }
