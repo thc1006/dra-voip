@@ -64,27 +64,19 @@ func StaleQuarantine(dir string) (g1.Observation, error) {
 	record, errR := workerRecord(dir)
 	var fails, voids, got []string // got is what C got
 	var moved time.Time
-	var after []string // the block's states after its first Cleaning
-	cleaned := false
 	for _, e := range record {
-		var d struct {
-			Block, Epoch, Claim, To string
-		}
+		var d struct{ Block, Epoch, Claim string }
 		if json.Unmarshal(e.Data, &d) != nil {
 			continue
 		}
 		switch {
 		case e.Kind == "prepare-result" && d.Claim == h.New:
 			got = append(got, fmt.Sprintf("worker-a had a Prepare of claim %s in event %d of process %s", h.New, e.Seq, e.Process))
-		case d.Block != h.Block:
-		case e.Kind == "quiet-moved" && d.Epoch == h.OldEpoch && moved.IsZero():
+		case e.Kind == "quiet-moved" && d.Block == h.Block && d.Epoch == h.OldEpoch && moved.IsZero():
 			moved = time.Unix(0, e.Realtime)
-		case e.Kind == "block-state" && d.To == "Cleaning" && !cleaned:
-			cleaned = true
-		case e.Kind == "block-state" && cleaned:
-			after = append(after, d.To)
 		}
 	}
+	after, _ := leftCleaning(record, h.Block, h.OldEpoch)
 	window, left := quietWindow(record, h.Block, h.OldEpoch)
 	_, lost := g1.Whole(record)
 	if errR != nil {
@@ -92,6 +84,8 @@ func StaleQuarantine(dir string) (g1.Observation, error) {
 		voids = append(voids, lost)
 	} else if lost != "" {
 		voids = append(voids, "the record may lack an event: "+lost)
+	} else if window.IsZero() {
+		lost = "the record has no quiet window of A's epoch" // so its end is not known
 	} else if !sureUntil(record, h.Block, h.OldEpoch).After(window.Add(staleWatch)) {
 		lost = fmt.Sprintf("the process of A's quiet window logged no event later than %s after its start", staleWatch)
 		voids = append(voids, "the record ended too early: "+lost)
@@ -123,35 +117,54 @@ func StaleQuarantine(dir string) (g1.Observation, error) {
 }
 
 // quietWindow returns when the first quiet window of epoch in record
-// began and when block then left Cleaning, or staleWatch later if record
+// began and when block left that Cleaning, or staleWatch later if record
 // does not show that. to is never later than sureUntil, and from is zero
 // without a window.
 func quietWindow(record []events.Event, block, epoch string) (from, to time.Time) {
-	cleaned := false
 	for _, e := range record {
 		var d struct {
-			Block, Epoch, To string
-			Start            int64
+			Block, Epoch string
+			Start        int64
 		}
-		if json.Unmarshal(e.Data, &d) != nil || d.Block != block {
-			continue
-		}
-		switch {
-		case e.Kind == "quiet-window" && d.Epoch == epoch && from.IsZero():
+		if e.Kind == "quiet-window" && json.Unmarshal(e.Data, &d) == nil && d.Block == block && d.Epoch == epoch {
 			from = time.Unix(0, windowStart(e, d.Start))
-		case e.Kind == "block-state" && cleaned && to.IsZero():
-			to = time.Unix(0, e.Realtime)
-		case e.Kind == "block-state" && d.To == "Cleaning":
-			cleaned = true
+			break
 		}
 	}
-	if to.IsZero() {
+	if _, to = leftCleaning(record, block, epoch); to.IsZero() {
 		to = from.Add(staleWatch)
 	}
 	if sure := sureUntil(record, block, epoch); sure.Before(to) {
 		to = sure
 	}
 	return from, to
+}
+
+// leftCleaning returns the states that block took from the Cleaning of
+// epoch on, and when it left that Cleaning. That is the last Cleaning
+// before epoch's first quiet window or moved counter in record, which may
+// show only the state after it.
+func leftCleaning(record []events.Event, block, epoch string) (after []string, at time.Time) {
+	cleaned, quiet := false, false
+	for _, e := range record {
+		var d struct{ Block, Epoch, From, To string }
+		if json.Unmarshal(e.Data, &d) != nil || d.Block != block {
+			continue
+		}
+		switch {
+		case e.Kind == "quiet-window" || e.Kind == "quiet-moved":
+			quiet = quiet || d.Epoch == epoch
+		case e.Kind != "block-state":
+		case d.To == "Cleaning" && !quiet:
+			cleaned, after, at = true, nil, time.Time{}
+		case cleaned || d.From == "Cleaning":
+			if cleaned = true; at.IsZero() {
+				at = time.Unix(0, e.Realtime)
+			}
+			after = append(after, d.To)
+		}
+	}
+	return after, at
 }
 
 // sureUntil returns the time of the last event, before any gap, of the
