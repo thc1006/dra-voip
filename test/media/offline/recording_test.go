@@ -116,18 +116,39 @@ func TestRecordingRestart(t *testing.T) {
 	dir := uaOut(t, 20, 20500*time.Millisecond)
 	at := t0.Add(2 * time.Second).Format("15:04:05.000")
 	reset := fmt.Sprintf("%s %22s  Jitter buffer reset\n", at, "strm0x7f697c023bb8")
+	appendLog(t, dir, reset+reset)
+	_, _, h := recording(dir, judge.Direction{From: "ua-a", To: "ua-b"}, oracle.Batch{}, t0.Add(20*time.Second))
+	if len(h.restarts) != 1 || !h.restarts[0].Equal(t0.Add(2*time.Second)) {
+		t.Errorf("restarts %v, want one at %v", h.restarts, t0.Add(2*time.Second))
+	}
+}
+
+// TestRecordingExtraFrame reads from pjsua's log how long before the
+// disconnect the stream of a recording one frame long was destroyed.
+func TestRecordingExtraFrame(t *testing.T) {
+	const disc = 20480 * time.Millisecond
+	for gap, want := range map[time.Duration]judge.Result{2 * time.Millisecond: judge.Holds, 13 * time.Millisecond: judge.Void} {
+		dir := uaOut(t, 20, disc)
+		appendLog(t, dir, fmt.Sprintf("%s %22s  Stream destroying\n", t0.Add(disc-gap).Format("15:04:05.000"), "stream.c"))
+		m, js, _ := recording(dir, judge.Direction{From: "ua-a", To: "ua-b"},
+			oracle.Batch{RecordingLengthMs: oracle.Interval{Lo: -3, Hi: 3}}, t0.Add(20*time.Second))
+		if m.LengthMinusDisconnectMs != 20 || js[0].Result != want {
+			t.Errorf("destroyed %v before the disconnect: %g ms off the log, %+v, want 20 ms and %s", gap, m.LengthMinusDisconnectMs, js[0], want)
+		}
+	}
+}
+
+// appendLog adds text to ua-b's pjsua.log in dir.
+func appendLog(t *testing.T, dir, text string) {
+	t.Helper()
 	f, err := os.OpenFile(filepath.Join(dir, "ua-b", "out", "pjsua.log"), os.O_APPEND|os.O_WRONLY, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.WriteString(reset + reset); err != nil {
+	if _, err := f.WriteString(text); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.Close(); err != nil {
 		t.Fatal(err)
-	}
-	_, _, h := recording(dir, judge.Direction{From: "ua-a", To: "ua-b"}, oracle.Batch{}, t0.Add(20*time.Second))
-	if len(h.restarts) != 1 || !h.restarts[0].Equal(t0.Add(2*time.Second)) {
-		t.Errorf("restarts %v, want one at %v", h.restarts, t0.Add(2*time.Second))
 	}
 }

@@ -65,11 +65,12 @@ func recording(dir string, d judge.Direction, b oracle.Batch, bye time.Time) (an
 	if ref.IsZero() && len(reads) > 0 {
 		ref = time.Unix(0, reads[len(reads)-1].End).UTC()
 	}
-	var w0, disc time.Time
+	var w0, disc, destroy time.Time
 	lines, logErr := readLog(out, "pjsua.log", ref)
 	if logErr == nil {
 		w0, _ = pjlog.W0(lines)
 		disc, _ = pjlog.Disconnect(lines, g0a.RecFile)
+		destroy, _ = pjlog.Destroy(lines)
 	}
 	var disconnect int64
 	if !disc.IsZero() {
@@ -91,7 +92,7 @@ func recording(dir string, d judge.Direction, b oracle.Batch, bye time.Time) (an
 		size = st.Size()
 	}
 	info, samples, _ := wav.Read(filepath.Join(out, "rec.wav"))
-	l := align.RecordingLength(info, size, disc, w0, bye)
+	l := align.RecordingLength(info, size, destroy, disc, w0, bye)
 	why := l.Check(ms(b.RecordingLengthMs.Lo), ms(b.RecordingLengthMs.Hi))
 	reason := judge.Key(why).Reason(fmt.Sprintf("%v long, %v off the log", l.Duration, l.MinusDisconnect))
 	switch {
