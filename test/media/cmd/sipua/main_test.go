@@ -49,7 +49,8 @@ func TestUsage(t *testing.T) {
 		return args
 	}
 	for _, args := range [][]string{nil, with("-ua", ""), with("-out", ""), with("-addr", "nohost"), with("-proxy", "nohost"),
-		with("-tone", "4"), with("-tone", "-1"), with("-rtp", "65536"), with("-script", "/nonexistent"), append(with("-ua", "ua-a"), "extra")} {
+		with("-tone", "4"), with("-tone", "-1"), with("-rtp", "65536"), with("-script", "/nonexistent"), append(with("-ua", "ua-a"), "extra"),
+		append(with("-ua", "ua-a"), "-realm", "voip.test"), append(with("-ua", "ua-a"), "-password", "zq-secret")} {
 		if code := run(t.Context(), args, &strings.Builder{}); code != 2 {
 			t.Errorf("sipua %q: exit status %d, want 2", args, code)
 		}
@@ -104,6 +105,32 @@ func TestExitStatus(t *testing.T) {
 		if b, err := os.ReadFile(filepath.Join(dir, "exit-status")); err != nil || string(b) != want {
 			t.Errorf("exit-status %q, %v; want %q", b, err, want)
 		}
+	}
+}
+
+// A UA with a login registers as its -ua in the realm.
+func TestLogin(t *testing.T) {
+	peer, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = peer.Close() })
+	out, stderr := t.TempDir(), &strings.Builder{}
+	done := make(chan int, 1)
+	go func() {
+		done <- run(t.Context(), []string{"-ua", "ua-a", "-addr", "127.0.0.1:0", "-proxy", peer.LocalAddr().String(), "-tone", "0", "-out", out, "-rtp", "0",
+			"-realm", "voip.test", "-password", "zq-secret"}, stderr)
+	}()
+	ua := sipua.UA{Conn: peer, Log: io.Discard}
+	reg, from, err := ua.Recv(30*time.Second, sipua.Is("REGISTER", false))
+	if err != nil || reg.Get("to") != "<sip:ua-a@voip.test>" {
+		t.Fatalf("got %+v, %v; want the REGISTER of ua-a@voip.test", reg, err)
+	}
+	if err := ua.Send(sipua.Reply(reg, "403 Forbidden", "b", "", ""), from); err != nil {
+		t.Fatal(err)
+	}
+	if code := <-done; code != 1 || !strings.Contains(stderr.String(), "403 Forbidden") || strings.Contains(stderr.String(), "zq-secret") {
+		t.Errorf("exit status %d, stderr %q; want 1 for the 403 and no password", code, stderr)
 	}
 }
 
