@@ -17,8 +17,6 @@ limitations under the License.
 package g2
 
 import (
-	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -30,7 +28,6 @@ import (
 
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/media/g0a"
-	"github.com/thc1006/dra-voip/test/media/sipua"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
@@ -66,10 +63,9 @@ func KamailioRestart(dir string) error {
 const openedLate = 500 * time.Millisecond
 
 // notReady returns an error unless probe, the answers a line each that a
-// new Kamailio gave, starts with the 503 of a closed gate, and the first
-// other one came once the executor had opened Kamailio in after's
-// incarnation, by its Event in evs, and is the 486 of the probe itself. From
-// the first one answered on, each INVITE has its line and an answer.
+// new Kamailio gave, passes readProbe for a closed gate, and the INVITE that
+// got through did so once the executor had opened Kamailio in after's
+// incarnation, by its Event in evs.
 func notReady(probe []byte, before, after v1alpha1.ControlTermStatus, evs []corev1.Event) error {
 	if after.Incarnation == "" || after.Incarnation == before.Incarnation {
 		return fmt.Errorf("setup: Kamailio's incarnation is %q after the restart and was %q", after.Incarnation, before.Incarnation)
@@ -83,43 +79,10 @@ func notReady(probe []byte, before, after v1alpha1.ControlTermStatus, evs []core
 	if opened.IsZero() {
 		return fmt.Errorf("no Event says that the executor opened Kamailio in incarnation %s", after.Incarnation)
 	}
-	closed, through := false, false
-	var first, last, lines int
-	for l := range bytes.Lines(probe) {
-		var a sipua.Answer
-		if err := json.Unmarshal(l, &a); err != nil {
-			return fmt.Errorf("setup: probe.jsonl: %w", err)
-		}
-		if first == 0 {
-			first = a.N
-		}
-		if a.N >= first {
-			last, lines = max(last, a.N), lines+1
-		}
-		switch {
-		case a.Status == 0:
-			return fmt.Errorf("the INVITE sent at %s got no answer", a.Sent.Format("15:04:05.000"))
-		case through:
-			continue
-		// "503 No Relay" is of an open gate with no set.
-		case a.Status == 503 && a.Reason == "Not Ready":
-			closed = true
-			continue
-		case !closed:
-			return fmt.Errorf("the first answer after the restart, at %s, was %d %s, want 503 Not Ready", a.At.Format(time.TimeOnly), a.Status, a.Reason)
-		case a.At.Before(opened.Add(-openedLate)):
-			return fmt.Errorf("an INVITE got %d %s at %s, before the executor opened Kamailio at %s",
-				a.Status, a.Reason, a.At.Format("15:04:05.000"), opened.Format(time.TimeOnly))
-		case a.Status != 486:
-			return fmt.Errorf("the first INVITE after Kamailio opened got %d %s, want the callee's 486", a.Status, a.Reason)
-		}
-		through = true
+	_, _, through, err := readProbe(probe, "Not Ready")
+	if !through.IsZero() && through.Before(opened.Add(-openedLate)) {
+		err = errors.Join(err, fmt.Errorf("an INVITE got through at %s, before the executor opened Kamailio at %s",
+			through.Format("15:04:05.000"), opened.Format(time.TimeOnly)))
 	}
-	if first == 0 || lines != last-first+1 {
-		return fmt.Errorf("setup: probe.jsonl has %d of the INVITEs %d to %d", lines, first, last)
-	}
-	if !through {
-		return errors.New("no INVITE got through after the restart")
-	}
-	return nil
+	return err
 }
