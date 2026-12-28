@@ -139,6 +139,8 @@ func TestNewCall(t *testing.T) {
 	unrecorded := like("call-unrecorded", func(s string) string { return s })
 	remove(t, unrecorded, filepath.Join("ua-c", "out", filepath.Base(g0a.RecFile)))
 	cutLog := like("call-cutlog", func(s string) string { return s[:strings.Index(s, end)] })
+	cutCallee := like("call-cutcallee", func(s string) string { return s })
+	edit(t, cutCallee, "ua-d/out/pjsua.log", func(s string) string { return s[:strings.Index(s, end)] })
 	cutSilent := like("call-cutsilent", func(s string) string { return s[:strings.Index(s, end)] })
 	recorded(t, dir, "call-cutsilent", CallN.Caller, func(s []int16) []int16 { clear(s); return s })
 	noAnswer := like("call-noanswer", func(s string) string { return s[:strings.Index(s, ok)] })
@@ -212,6 +214,7 @@ func TestNewCall(t *testing.T) {
 		{name: "a recording missing", calls: []string{unrecorded}, relay3: relay3, j3: offer("n2"), want: "call-unrecorded: ua-c does not hear ua-d: no recording", void: true},
 		{name: "a recording missing, audio not in block 2", calls: []string{unrecorded}, relay3: relay3, j1: offer("n2"), want: "not in block b1"},
 		{name: "a UA log cut", calls: []string{cutLog}, relay3: relay3, j3: offer("n2"), want: "call-cutlog: a UA's log ends before pjsua did", void: true},
+		{name: "the callee's log cut", calls: []string{cutCallee}, relay3: relay3, j3: offer("n2"), want: "call-cutcallee: a UA's log ends before pjsua did", void: true},
 		{name: "a UA log cut, its recording silent", calls: []string{cutSilent}, relay3: relay3, j3: offer("n2"), want: "does not hear", void: true},
 		{name: "a UA log cut before the 200", calls: []string{noAnswer}, relay3: relay3, j3: offer("n2"), want: "call-noanswer: caller: caller got no 200", void: true},
 		{name: "never answered", calls: []string{unanswered}, relay3: relay3, j3: offer("n2"), want: "call-unanswered: caller: caller got no 200"},
@@ -219,6 +222,11 @@ func TestNewCall(t *testing.T) {
 			j1: offer("n1"), j3: offer("n2"), want: "call-served: g0run exited 1", void: true},
 		{name: "a call on block 1 with g0run's exit 1, then a failing one on block 2", calls: []string{served, lab2}, relay3: relay3,
 			j1: offer("n1"), j3: offer("n2"), want: "does not hear"},
+		{name: "a call on block 2, then a refused one", calls: []string{n2, oneLog}, relay3: relay3, j3: offer("n2"), want: "call-onelog: INVITE refused with 503"},
+		{name: "a call on block 2, then one that is not heard", calls: []string{n2, lab2}, relay3: relay3, j3: offer("n2"), want: "does not hear"},
+		{name: "a call on block 2, then one with a UA log cut", calls: []string{n2, cutLog}, relay3: relay3, j3: offer("n2"),
+			want: "call-cutlog: a UA's log ends before pjsua did", void: true},
+		{name: "a call on block 2, then one on block 1", calls: []string{n2, n1}, relay3: relay3, j1: offer("n1"), j3: offer("n2")},
 		{name: "ua-c's tone in ua-a's directory", calls: []string{lab2}, relay3: relay3, j3: offer("n2"), want: "does not hear"},
 		{name: "first call on relay-2's block", calls: []string{n2, n1}, relay3: relay3, j1: offer("x"), j2: offer("n2"), j3: offer("n1"),
 			want: "not in block w"},
