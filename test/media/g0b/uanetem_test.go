@@ -192,27 +192,30 @@ func TestUANetemChecks(t *testing.T) {
 			}
 		})
 	}
-	// Without the call's captures, or RTP in them, nothing shows its delays.
+	// Without the call's captures, or all RTP in them, nothing shows its delays.
 	dir := t.TempDir()
 	uaNetemRun(t, dir, cal, 0, spread)
 	whole := readCapture
 	for _, tc := range []struct {
 		lost string
+		keep int // of its packets
 		err  error
 		want string
 	}{
-		{"bridge.pcap", errors.New("cut short"), "cut short"},
-		{"tap-lm-ua-1.pcap", errors.New("cut short"), "lm-ua-1: cut short"},
-		{"bridge.pcap", nil, "lm-ua-1: no RTP is on the bridge and the tap"},
+		{"bridge.pcap", 0, errors.New("cut short"), "cut short"},
+		{"tap-lm-ua-1.pcap", 0, errors.New("cut short"), "lm-ua-1: cut short"},
+		{"bridge.pcap", 0, nil, "lm-ua-1: no RTP is on the bridge and the tap"},
+		{"bridge.pcap", 1999, nil, "the bridge's capture has 999 RTP packets to 10.77.0.2"},
 	} {
 		readCapture = func(p string) ([]capture.UDP, capture.Stats, error) {
+			udps, st, err := whole(p)
 			if filepath.Base(p) == tc.lost {
-				return nil, capture.Stats{}, tc.err
+				return udps[:tc.keep], st, tc.err
 			}
-			return whole(p)
+			return udps, st, err
 		}
 		if got := fmt.Sprint(UANetemChecks(dir, "ua-a", "ua-b")); !strings.Contains(got, tc.want) {
-			t.Errorf("%s with %v: UANetemChecks() = %s, want %q", tc.lost, tc.err, got, tc.want)
+			t.Errorf("%d packets of %s with %v: UANetemChecks() = %s, want %q", tc.keep, tc.lost, tc.err, got, tc.want)
 		}
 	}
 }
