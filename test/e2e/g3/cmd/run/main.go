@@ -199,6 +199,7 @@ var cases = []g3.Case{
 	}}},
 	{ID: "M19", LabDriver: "test/e2e/g2/sipcaselab.sh", G2: true, Blocks: 2,
 		Variants: []g3.Variant{{Name: "refuse", Env: []string{"SIPCASE_VARIANT=m19-refuse"}, Install: []string{"rollback"}}}},
+	{ID: "N02-REPAIR", LabDriver: "test/e2e/g3/n02repair.sh", G2: true, MediaPorts: 4, Variants: []g3.Variant{{Name: "move"}}},
 	{ID: "NG02", LabDriver: "test/e2e/g2/m18.sh", G2: true, Relays: true, Blocks: 2,
 		Variants: []g3.Variant{{Name: "run", Env: []string{"M18_PART=ng02"}}}},
 	{ID: "NG03", Driver: "test/e2e/g2/m18.sh", LabDriver: "test/e2e/g2/m18.sh", G2: true, Relays: true, Blocks: 2,
