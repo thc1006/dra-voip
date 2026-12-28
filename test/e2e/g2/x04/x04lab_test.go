@@ -645,6 +645,9 @@ const nodeBeats = `beats() { while :; do echo "dravoip-event {\"kind\": \"extern
 bg beats >"$out/node-worker-a-node-a.log"
 `
 
+// logSleep has the driver's sleeps, which are short, in the log of calls.
+const logSleep = `sleep() { echo "sleep $*" >>"$calls"; command sleep 0.05; }` + "\n"
+
 func TestX04RowsHandover(t *testing.T) {
 	for _, tc := range []struct {
 		name, rows string
@@ -653,12 +656,12 @@ func TestX04RowsHandover(t *testing.T) {
 	}{{"with call b", "row_6; ", true, ""}, {"without", "", false, ""}, {"C allocated late", "", false, "FAKE_C_LATE=1"},
 		{"a failed wait for C's Pod", "", false, "FAKE_C_READY=late"}} {
 		t.Run(tc.name, func(t *testing.T) {
-			calls, out, ok := driver(t, journalSh+nodeBeats+"watch_to watch-relayepochs.json relayepochs; steps=(); row_1; row_3; "+tc.rows+
+			calls, out, ok := driver(t, journalSh+nodeBeats+logSleep+"watch_to watch-relayepochs.json relayepochs; steps=(); row_1; row_3; "+tc.rows+
 				"row_15; row_16; row_17; row_18; row_19; row_20", tc.env, "FAKE_WATCH=1")
 			handover, _ := os.ReadFile(filepath.Join(out, "handover.json"))
 			claims, _ := os.ReadFile(filepath.Join(out, "claims.json"))
 			want := []string{"wait -n voip-ns2 --for=condition=Ready pod/relay-c", `"name": "relay-b"`, "x04 guard u-relay-c ec",
-				"/calls/c/script.json -a-ua ua-a -b-ua ua-b -run 2", " -rtp 4100\n", "sipcase c invite\n", "sipcase c bye\n"}
+				"/calls/c/script.json -a-ua ua-a -b-ua ua-b -run 2", " -rtp 4100\n", "sipcase c invite\n", "sleep 10\n", "sipcase c bye\n"}
 			if tc.b {
 				want = append(want, "sipcase b bye\n")
 			}

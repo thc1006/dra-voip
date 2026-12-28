@@ -415,13 +415,15 @@ row_18() {
 }
 
 # Row 19: call c from ua-a to ua-b through C on RTP port 4100, until file
-# bye-c.
+# bye-c. It lasts at least 10 s, as its audio is judged only while both
+# UAs send for 5 s or more.
 row_19() {
   guard c "$c_claim" "$c_epoch"
   call_start c ua-a ua-b '[{"id": "invite", "action": "invite", "to": "sip:ua-b@10.77.0.22"},
     {"id": "bye", "action": "bye", "file": "/triggers/bye-c", "timeout": "30m"}]' -rtp 4100
   try_await "$cap" call_done c invite || miss "call c-caller invite" "call c was not set up within $cap s"
   up=(c "${up[@]}")
+  sleep 10
 }
 
 # Row 20: the calls still up end, c's then b's, the UAs' files and B's
@@ -467,7 +469,7 @@ exec tcpdump -i any --immediate-mode -B 16384 -U -Z root -w /var/tmp/x04-ng.pcap
   try_await "$cap" grep -q "listening on" "$out/ng-capture.stderr" || fail "tcpdump on cp did not listen within $cap s"
 }
 
-# Row replay (M12): 5 s into call c, cp sends A's captured NG requests
+# Row replay (M12): 5 s after row 19, cp sends A's captured NG requests
 # again, with A's Claim UID and epoch, to block 1's gateIngress, now C's
 # gate. replies.jsonl keeps ngsend's record, replay.stderr what it says
 # the capture lacks, and replay.exit its status, 2 when no request carried
