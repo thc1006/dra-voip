@@ -650,10 +650,16 @@ func TestLabRecordG2(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const uid, kept, empty = "0f6c2a1e-8b3d-4c5e-9a7f-1d2e3f405162", "1f6c2a1e-8b3d-4c5e-9a7f-1d2e3f405162", "2f6c2a1e-8b3d-4c5e-9a7f-1d2e3f405162"
-			epochs := `{"spec": {"node": "worker-b", "claimUID": "u2"}}`
-			for _, u := range []string{uid, kept, empty} {
+			// The last two epochs are of the owner before a transfer: to another
+			// machine under worker-a's name, and to another Node.
+			const before = "3f6c2a1e-8b3d-4c5e-9a7f-1d2e3f405162"
+			const moved = "4f6c2a1e-8b3d-4c5e-9a7f-1d2e3f405162"
+			epochs := `{"spec": {"node": "worker-a", "claimUID": "` + uid + `", "block": "b1", "incarnation": 2}}, {"spec": {"node": "worker-b", "claimUID": "u2"}}`
+			for _, u := range []string{kept, empty} {
 				epochs += `, {"spec": {"node": "worker-a", "claimUID": "` + u + `"}}`
 			}
+			epochs += `, {"spec": {"node": "worker-a", "claimUID": "` + before + `", "block": "b0", "incarnation": 1}},
+				{"spec": {"node": "worker-a", "claimUID": "` + moved + `", "block": "b2", "incarnation": 1}}`
 			if tc.badUID {
 				epochs += `, {"spec": {"node": "worker-a", "claimUID": "` + uid + `;id"}}, {"spec": {"node": "worker-a", "claimUID": "id;` + uid + `"}}`
 				// As long as a UID.
@@ -691,6 +697,9 @@ func TestLabRecordG2(t *testing.T) {
   echo '{"items": [` + relays + `]}' ;;
 *"-n voip-ns1 relay-1 -c relay") echo relay-1 ;;
 *"get relayepochs"*) echo '{"items": [` + epochs + `]}' ;;
+*"get endpointownerships"*) echo '{"items": [
+  {"spec": {"owners": [{"incarnation": 1}, {"nodeName": "worker-a", "incarnation": 2}], "blocks": [{"name": "b0"}, {"name": "b1"}]}},
+  {"spec": {"owners": [{"incarnation": 1}, {"nodeName": "worker-d", "incarnation": 2}], "blocks": [{"name": "b2"}]}}]}' ;;
 *"get setauthorities"*) echo sets ;;
 *"get controlterms"*) echo terms ;;
 *"-o name"*) echo pod/node ;;
@@ -811,6 +820,9 @@ esac
 			}
 			if strings.Contains(string(c), kept) || strings.Contains(string(c), "relay-4 -c relay") {
 				t.Errorf("g3.sh record read the journal or the log that the driver kept:\n%s", c)
+			}
+			if strings.Contains(string(c), before) || !strings.Contains(string(c), moved) {
+				t.Errorf("g3.sh record read the journal %s, or not %s:\n%s", before, moved, c)
 			}
 			if strings.Contains(string(c), ";id") || strings.Contains(string(c), "id;") {
 				t.Errorf("g3.sh record read the journal of a claim UID with ;id:\n%s", c)
