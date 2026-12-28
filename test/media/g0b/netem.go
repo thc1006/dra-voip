@@ -472,6 +472,13 @@ func netemDelays(dir string) (map[string]time.Duration, error) {
 	return out, err
 }
 
+// netemReason makes a reason of the netem check of the run in dir.
+func netemReason(dir string) func(format string, a ...any) runjson.Reason {
+	return func(format string, a ...any) runjson.Reason {
+		return runjson.Reason("execution/netem: " + runjson.Line(g0a.MaskText(dir, fmt.Sprintf(format, a...))))
+	}
+}
+
 // netemChecks says why the robustness run r in dir did not run under the
 // netem it planned: the calibration did not hold, the netem delayed the
 // media to other UAs than the receivers of the directions r's injections
@@ -479,9 +486,7 @@ func netemDelays(dir string) (map[string]time.Duration, error) {
 // calibration, exactly the datagrams the run's captures of that tap hold
 // from the relay to the UA, or it dropped or kept one.
 func netemChecks(dir string, r runjson.Run) []runjson.Reason {
-	why := func(format string, a ...any) runjson.Reason {
-		return runjson.Reason("execution/netem: " + runjson.Line(g0a.MaskText(dir, fmt.Sprintf(format, a...))))
-	}
+	why := netemReason(dir)
 	var c netemCalibration
 	var reads []tcRead
 	err := readJSON(filepath.Join(dir, netemCalibrationFile), &c)
@@ -517,7 +522,13 @@ func netemChecks(dir string, r runjson.Run) []runjson.Reason {
 	if r.Purpose == "robustness" && !slices.Equal(on, cut) {
 		out = append(out, why("netem delayed the media to %q, but the run's injections cut the directions to %q", on, cut))
 	}
-	for _, tp := range su.netem {
+	return append(out, tapChecks(dir, reads, su.netem, why)...)
+}
+
+// tapChecks says why the netem of taps, by reads, did not delay after its
+// calibration exactly the datagrams that the captures of dir hold for them.
+func tapChecks(dir string, reads []tcRead, taps []netemTap, why func(string, ...any) runjson.Reason) (out []runjson.Reason) {
+	for _, tp := range taps {
 		at := func(stage string) (qdiscStats, error) {
 			i := slices.IndexFunc(reads, func(r tcRead) bool { return r.Stage == stage && r.Tap == tp.Tap })
 			if i < 0 {
