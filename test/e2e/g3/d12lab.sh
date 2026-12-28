@@ -26,7 +26,8 @@
 # watches voip-ns1 for D12_WINDOW seconds, 240 by default. After the
 # window, an oracle call of 20 s goes through the relay that took
 # relay-x's place; without one that is a candidate within D12_CANDIDATE
-# seconds, 120 by default, OUT_DIR gets relay.exit and there is no call.
+# seconds, 120 by default, there is no call, and OUT_DIR gets relay.exit
+# and the Pods, claims and SetAuthorities read then.
 # OUT_DIR gets what go run ./test/e2e/g3/cmd/judge D12 OUT_DIR reads.
 
 set -o errexit -o nounset -o pipefail
@@ -89,5 +90,12 @@ k get relayepochs -o json >"$out/relayepochs-after.json"
 node_log worker-a --all-containers >"$out/node-after.log"
 
 log "the call"
-if wait_for "${D12_CANDIDATE:-120}" replaced; then g2_call call 20s; else echo 1 >"$out/relay.exit"; fi
+if wait_for "${D12_CANDIDATE:-120}" replaced; then
+  g2_call call 20s
+else
+  k get -n "$ns" pods -o json >"$out/relay-pods.json"
+  k get -n "$ns" resourceclaims -o json >"$out/relay-claims.json"
+  k get setauthorities -o json >"$out/relay-setauthorities.json"
+  echo 1 >"$out/relay.exit"
+fi
 log "done"
