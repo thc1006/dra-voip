@@ -134,6 +134,9 @@ func Judge(dir string) (Result, []string) {
 			countsUntil = mediaUntil
 		}
 	}
+	if up == nil && ok {
+		upUntil = time.Unix(1<<40, 0) // whatever time the witness gives
+	}
 	if r.Variant == WorkerB {
 		upUntil = time.Time{} // call A is not on relay-2's set
 		kept, served = append(kept, target.Name), append(served, Served{r.HolderJournal, r.HolderCut, target})

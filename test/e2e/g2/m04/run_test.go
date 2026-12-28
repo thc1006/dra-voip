@@ -448,6 +448,12 @@ func TestJudge(t *testing.T) {
 			unanswered(t, dir)
 		}, result: Fail, reason: "m04-witness: ", more: true},
 		{name: "no dialog counted", change: noDialog, result: Fail, reason: "m04-witness: "},
+		{name: "no dialog counted, by a clock an hour ahead", change: func(t *testing.T, dir string) {
+			noDialog(t, dir)
+			edit(t, dir, "eo-watch.jsonl", func(s string) string {
+				return strings.ReplaceAll(s, `"readTime":"2026-12-20T19`, `"readTime":"2026-12-20T20`)
+			})
+		}, result: Fail, reason: "m04-witness: "},
 		{name: "A hung up early and no dialog counted", change: func(t *testing.T, dir string) {
 			hungUp(t, dir)
 			noDialog(t, dir)
@@ -640,6 +646,13 @@ func TestJudge(t *testing.T) {
 				return strings.Join(slices.DeleteFunc(strings.SplitAfter(s, "\n"), isAvailable), "")
 			})
 		}, result: Invalid, reason: "m04-not-held: the events of dra-voip-node on dravoip-g1-g2-m04-worker: process ", more: true},
+		{name: "the Available event lost, A hung up early and no dialog counted", change: func(t *testing.T, dir string) {
+			edit(t, dir, nodeA+"-events.jsonl", func(s string) string {
+				return strings.Join(slices.DeleteFunc(strings.SplitAfter(s, "\n"), isAvailable), "")
+			})
+			hungUp(t, dir)
+			noDialog(t, dir)
+		}, result: Invalid, reason: "m04-", more: true},
 		{name: "no Available event, kubelet's error in the log", change: func(t *testing.T, dir string) {
 			noAvailable(t, dir)
 			edit(t, dir, nodeA+".log", func(s string) string {
