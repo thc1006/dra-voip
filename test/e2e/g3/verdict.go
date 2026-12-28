@@ -68,6 +68,7 @@ var Judges = map[string]func(dir string) ([]g1.Observation, error){
 	"NG13":    NG13,
 	"NG14":    NG14,
 	"O01":     O01,
+	"PROXY":   Proxy,
 	"Q01":     Q01,
 	"T01":     T01,
 	"UPGRADE": JudgeUpgrade,
