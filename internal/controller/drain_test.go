@@ -457,6 +457,25 @@ func TestDrainRetiredBlock(t *testing.T) {
 	}
 }
 
+// A relay that drains by itself and was never registered gets a deadline
+// once its block is retired.
+func TestDrainRetiredUnregistered(t *testing.T) {
+	d, reqs, epochs, sets := newDrainer("Draining", func(s *v1alpha1.SetAuthoritySpec) { *s = set7(nil).Spec })
+	reqs.items = nil
+	owners := ownedBy("worker-a")
+	d.Owners = owners
+	for _, retired := range []bool{false, true} {
+		owners.items[0].Spec.Blocks[0].Retired = retired
+		d.sync(t.Context(), 5)
+		if got := epochs.items[0].Spec.Drain; got.Requested != retired || (got.Deadline != "") != retired {
+			t.Errorf("retired %v: spec.drain %+v", retired, got)
+		}
+	}
+	if got := sets.sets["set-7"].Spec; got != set7(nil).Spec {
+		t.Errorf("set %+v, want it unchanged", got)
+	}
+}
+
 // Without a request, the Drainer reads only a set that is listed as
 // drained for the epoch, and begins no drain if the set changed since.
 func TestDrainNoRequest(t *testing.T) {
@@ -1381,6 +1400,11 @@ func TestDrainDeadlineNodeRequest(t *testing.T) {
 	c := meta.FindStatusCondition(nodeReqs.items[0].Status.Conditions, condDeadlineReached)
 	if want := "1 of the relays on node worker-a did not drain by their deadline"; c == nil || c.Status != metav1.ConditionTrue || c.Message != want {
 		t.Errorf("node request: DeadlineReached %+v, want True with %q", c, want)
+	}
+	aloneEpochs.items = nil
+	alone.sync(t.Context(), 5)
+	if len(alone.late) != 0 {
+		t.Errorf("late %v after the RelayEpoch went, want none", alone.late)
 	}
 }
 
