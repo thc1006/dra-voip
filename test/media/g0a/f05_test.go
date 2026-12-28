@@ -57,9 +57,9 @@ func TestF05(t *testing.T) {
 		count               int // of want in file, 0 for at least one
 		calleeLacks         string
 	}{
-		{variant: wrongKeyID, file: filepath.Join("logs", containerName(topo, "relay-1")+".log"),
+		{variant: WrongKeyID, file: filepath.Join("logs", containerName(topo, "relay-1")+".log"),
 			want: "Discarded invalid SRTP packet: authentication failed", calleeLacks: "Failed to unprotect"},
-		{variant: replayID, file: "ua-b/out/pjsua.log", want: "err=replay check failed", count: replayCount},
+		{variant: ReplayID, file: "ua-b/out/pjsua.log", want: "err=replay check failed", count: replayCount},
 	} {
 		t.Run(tc.variant, func(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), "run")
