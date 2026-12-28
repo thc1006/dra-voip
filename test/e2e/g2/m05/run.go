@@ -95,6 +95,7 @@ func Judge(dir string) ([]g1.Observation, error) {
 	} else if c3 := cs["c3"]; c3.landed() {
 		l.X = c3.ids[len(c3.ids)-1]
 	}
+	var unread error
 	seal, ordered := journal.Sealed(path("ng.journal"))
 	if _, err := journal.Records(path("ng.journal")); err != nil || !g2.ReadToEnd(records, cut) {
 		ordered = nil // cut voids m05-drain
@@ -103,7 +104,7 @@ func Judge(dir string) ([]g1.Observation, error) {
 		}
 	}
 	if ordered == nil {
-		ordered = g2.Ordered(re, seal, relayLog, record, watch)
+		ordered, unread = g2.Ordered(re, seal, relayLog, record, watch)
 	}
 	td, lost, c2 := closed.At, l.GateErr != nil, cs["c2"].ids
 	missed2, late2 := timeC2(cs["c2"], td, lost)
@@ -115,7 +116,7 @@ func Judge(dir string) ([]g1.Observation, error) {
 		timed(answered(cs["c2"], td, l), missed2, late2), gatefault.UntilDelete("m05-kept", l, c2...),
 		timed(gatefault.Refused("m05-c3-refused", l), missed3, late3), gatefault.Barrier("m05-barrier", l, slices.Concat(cs["c1"].ids, c2)...),
 		timed(dropped(cs["c5"], relayLog, epoch), missed5, late5),
-		drain(cut, g2.Drained(re, record, bqs.Items), ordered),
+		drain(errors.Join(cut, unread), g2.Drained(re, record, bqs.Items), ordered),
 	}
 	common, err := gatefault.Common(dir, gatefault.Installed(pod))
 	if err != nil {

@@ -114,7 +114,8 @@ func ActiveDrain(dir string) error {
 	if seal, err := journal.Sealed(filepath.Join(dir, "ng.journal")); err != nil {
 		errs = append(errs, fmt.Errorf("the drained relay's journal: %w", err))
 	} else {
-		errs = append(errs, Ordered(a, seal, relayLog, record, watch))
+		fail, void := Ordered(a, seal, relayLog, record, watch)
+		errs = append(errs, fail, void)
 	}
 	return errors.Join(append(errs, Drained(a, record, bqs.Items))...)
 }

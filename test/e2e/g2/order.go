@@ -38,13 +38,14 @@ var phases = []string{"Starting", "Serving", "Registrable", "Draining", "DrainCo
 // DrainedLine is what voip-relay logs once ReportDrainComplete is answered.
 var DrainedLine = regexp.MustCompile(`^time=(\S+) level=INFO msg=drained epoch=(\S+) seq=(\d+)$`)
 
-// Ordered returns an error unless re's relay ended its drain in order:
-// seal, the journal's seal of re's epoch, is in relayLog with the
-// relay's report of its drain complete, which came before record, the
-// events of re's node, moved re's block from Draining to Cleaning; and in
-// watch, a watch of RelayEpochs, re's phase never went back and reached
-// Ended. A zero seal, one that was not read, is not compared.
-func Ordered(re v1alpha1.RelayEpoch, seal journal.Record, relayLog []byte, record []events.Event, watch []byte) error {
+// Ordered returns fail unless re's relay ended its drain in order: seal,
+// the journal's seal of re's epoch, is in relayLog with the relay's report
+// of its drain complete, which came before record, the events of re's
+// node, moved re's block from Draining to Cleaning; and in watch, a watch
+// of RelayEpochs, re's phase never went back and reached Ended. A zero
+// seal, one that was not read, is not compared. void is set when relayLog
+// lacks that report, as a log cut short does.
+func Ordered(re v1alpha1.RelayEpoch, seal journal.Record, relayLog []byte, record []events.Event, watch []byte) (fail, void error) {
 	var errs []error
 	var reported time.Time
 	for line := range bytes.Lines(relayLog) {
@@ -58,7 +59,7 @@ func Ordered(re v1alpha1.RelayEpoch, seal journal.Record, relayLog []byte, recor
 		reported, _ = time.Parse(time.RFC3339Nano, string(m[1]))
 	}
 	if reported.IsZero() {
-		errs = append(errs, fmt.Errorf("the relay's log has no drain complete of epoch %s", re.Spec.Epoch))
+		void = fmt.Errorf("the relay's log has no drain complete of epoch %s", re.Spec.Epoch)
 	}
 	i := slices.IndexFunc(record, func(e events.Event) bool {
 		var d struct{ Block, From, To string }
@@ -72,7 +73,7 @@ func Ordered(re v1alpha1.RelayEpoch, seal journal.Record, relayLog []byte, recor
 	}
 	seen, err := watched(re.Name, watch)
 	if err != nil {
-		return errors.Join(append(errs, err)...)
+		return errors.Join(append(errs, err)...), void
 	}
 	for k := 1; k < len(seen); k++ {
 		if slices.Index(phases, seen[k]) < slices.Index(phases, seen[k-1]) {
@@ -82,7 +83,7 @@ func Ordered(re v1alpha1.RelayEpoch, seal journal.Record, relayLog []byte, recor
 	if len(seen) == 0 || seen[len(seen)-1] != "Ended" {
 		errs = append(errs, fmt.Errorf("RelayEpoch %s went through %q in the watch, want Ended last", re.Name, seen))
 	}
-	return errors.Join(errs...)
+	return errors.Join(errs...), void
 }
 
 // watched returns the phases of RelayEpoch name in watch, the output of

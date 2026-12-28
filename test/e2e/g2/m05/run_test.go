@@ -472,6 +472,33 @@ func TestM05JudgeRun(t *testing.T) {
 	}
 }
 
+// R's log cut short is no violation, wherever it ends. A run that shows
+// one all the same fails.
+func TestM05JudgeLogCut(t *testing.T) {
+	for _, lines := range []int{1, 3} {
+		for _, tc := range []struct {
+			name    string
+			change  func(*passing)
+			verdict runjson.VerdictValue
+			kind    string
+		}{
+			{"no violation", func(*passing) {}, "INVALID", "m05-c5-dropped"},
+			{"no violation in the drain", func(*passing) {}, "INVALID", "m05-drain"},
+			{"R's journal not sealed", func(p *passing) { p.unsealed = true }, "FAIL", "m05-drain"},
+		} {
+			p := passingRun()
+			tc.change(&p)
+			dir := p.write(t)
+			changeFile(t, filepath.Join(dir, "relay-R.log"), func(b []byte) []byte {
+				return bytes.Join(bytes.SplitAfter(b, []byte("\n"))[:lines], nil)
+			})
+			if v, kinds := verdictOf(t, dir); v.Value != tc.verdict || !slices.Contains(kinds, tc.kind) {
+				t.Errorf("%s, R's log cut after %d lines: verdict %s by %q, want %s by %s", tc.name, lines, v.Value, kinds, tc.verdict, tc.kind)
+			}
+		}
+	}
+}
+
 // A bridge capture that ended before c3 landed on R and n1 was placed
 // voids the run by the requests of R's journal that it lacks. c3 or n1 in
 // the journal or at RTPengine fails the run all the same.
