@@ -83,6 +83,8 @@ func TestB03(t *testing.T) {
 		{"a change that did not end", "service", set("ours/changes.tsv", at(1).Format(time.RFC3339Nano)+"\tasked for\n"), "b03-ours-kept void", false},
 		{"a gap in our call, a change that did not end", "service", func(f map[string]string) { silent("ours")(f); stopped("ours")(f) }, "b03-ours-kept fail", false},
 		{"a gap in KubeVoIP's call, a change that did not end", "service", func(f map[string]string) { silent("kubevoip")(f); stopped("kubevoip")(f) }, "b03-kubevoip-kept void", false},
+		{"a gap in KubeVoIP's call, and a stop of ua-a", "service", func(f map[string]string) { stopUA("kubevoip/call", 200, 220)(f); silent("kubevoip")(f) },
+			"b03-kubevoip-kept holds", false},
 		{"no changes", "service", drop("ours/changes.tsv"), "b03-ours-kept void", false},
 		{"no time of the change", "service", set("ours/changes.tsv", "x\tremoved\n"), "b03-ours-kept void", false},
 		{"no sockets", "service", drop("ours/sockets/worker-b-added.txt"), "b03-sockets void", false},

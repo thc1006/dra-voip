@@ -223,7 +223,7 @@ func (a addition) callKept(dir, kind string, since time.Time, voids ...string) g
 	}
 	ways, err := callGaps(filepath.Join(dir, "call"), since)
 	_, uerr := os.Stat(filepath.Join(dir, "call", "until"))
-	var fails []string
+	var fails, stops []string
 	for _, ua := range []string{"ua-a", "ua-b"} {
 		b, err := os.ReadFile(filepath.Join(dir, "call", ua, "out", "exit-status"))
 		switch s := string(b); {
@@ -242,13 +242,19 @@ func (a addition) callKept(dir, kind string, since time.Time, voids ...string) g
 		}
 		s := fmt.Sprintf("nothing from %s arrived for %v from %s", g.From, d, g.Start.Format(time.RFC3339Nano))
 		if d-g.idle <= sip.MaxGap {
-			voids = append(voids, fmt.Sprintf("%s, but %s did not run for %v of it", s, g.by, g.idle))
+			stops = append(stops, fmt.Sprintf("%s, but %s did not run for %v of it", s, g.by, g.idle))
 		} else {
 			fails = append(fails, s)
 		}
 	}
 	if err != nil {
 		voids = append(voids, err.Error())
+	}
+	// With a.measures a void would hide what is in fails.
+	if a.measures && len(fails) > 0 {
+		fails = append(fails, stops...)
+	} else {
+		voids = append(voids, stops...)
 	}
 	return a.observe(kind, fails, voids)
 }

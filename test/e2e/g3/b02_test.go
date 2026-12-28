@@ -366,10 +366,27 @@ func TestB02(t *testing.T) {
 	}
 }
 
+// stopUA has ua-a of a call stop, so that it sends and reads the packets
+// from from up to to at the time of packet to.
+func stopUA(call string, from, to int) func(map[string]string) {
+	return func(f map[string]string) {
+		for _, log := range []string{"/ua-a/out/rtp-out.tsv", "/ua-b/out/rtp-in.tsv", "/ua-a/out/rtp-in.tsv"} {
+			l := strings.SplitAfter(f[call+log], "\n")
+			at, _, _ := strings.Cut(l[to], "\t")
+			for i := from; i < to; i++ {
+				_, rest, _ := strings.Cut(l[i], "\t")
+				l[i] = at + "\t" + rest
+			}
+			f[call+log] = strings.Join(l, "")
+		}
+	}
+}
+
 // The arms with KubeVoIP measure what came of replica 2: an observation
 // holds with what KubeVoIP did not do as its reasons, and only missing
 // evidence voids it.
 func TestB02KubeVoIP(t *testing.T) {
+	stop := stopUA("call", 200, 220)
 	line := func(s float64, object string) string {
 		return at(s).Format(time.RFC3339Nano) + ` {"type":"MODIFIED","object":` + object + "}\n"
 	}
@@ -420,6 +437,8 @@ func TestB02KubeVoIP(t *testing.T) {
 		{"a gap in the call", "kubevoip-widen", silent, "b02-call-kept holds", false},
 		{"a gap in the call, its end not noted", "kubevoip-widen", func(f map[string]string) { silent(f); delete(f, "call/until") }, "b02-call-kept void", false},
 		{"no exit status, so logs that may lack lines", "kubevoip-widen", func(f map[string]string) { silent(f); delete(f, "call/ua-a/out/exit-status") }, "b02-call-kept void", false},
+		{"a gap in the call, and a stop of ua-a", "kubevoip-widen", func(f map[string]string) { stop(f); silent(f) }, "b02-call-kept holds", false},
+		{"a stop of ua-a", "kubevoip-widen", stop, "b02-call-kept void", false},
 		{"no probe through replica 2", "kubevoip-widen", probed, "b02-first-call holds", false},
 		{"no probe passed at all", "kubevoip-widen", nonePassed, "b02-first-call void", false},
 		{"never Ready", "kubevoip-widen", func(f map[string]string) { noReady(f); f["gave-up"] = at(301).Format(time.RFC3339Nano) + "\n" },
