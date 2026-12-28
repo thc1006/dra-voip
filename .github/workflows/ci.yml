@@ -1102,6 +1102,7 @@ jobs:
     uses: ./.github/workflows/g2-path-check.yml # zizmor: ignore[self-repository]
     with:
       seed: '20261216'
+      cases: path
 
   dco:
     if: github.event_name == 'pull_request'
