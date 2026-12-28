@@ -179,6 +179,7 @@ func TestUnmoved(t *testing.T) {
 	// The reviewer's probe: a re-INVITE moves call A to 10.89.0.99:9999.
 	reinvite := message("TX", "12:01:00.000", "INVITE sip:ua-b@10.89.0.222 SIP/2.0", "3 INVITE", sdp) +
 		message("RX", "12:01:00.100", "SIP/2.0 200 OK", "3 INVITE", sdp)
+	torn := "12:01:01.123 "
 	update := message("RX", "12:01:00.000", "UPDATE sip:ua-b@10.89.0.222 SIP/2.0", "2 UPDATE", sdp)
 	for _, tc := range []struct {
 		name, caller, callee, want string
@@ -192,6 +193,9 @@ func TestUnmoved(t *testing.T) {
 		{name: "cut, empty caller log", callee: callee, cut: true},
 		{name: "cut, unreadable callee log", caller: caller, callee: "no time\n", cut: true},
 		{name: "cut, unreadable callee log, re-INVITE", caller: caller + reinvite, callee: "no time\n", cut: true, want: "ua-a's log has 2 INVITEs and 2 answers"},
+		{name: "cut inside a prefix", caller: caller + torn, callee: callee + torn, cut: true},
+		{name: "cut inside a prefix, re-INVITE", caller: caller + reinvite + torn, callee: callee, cut: true, want: "ua-a's log has 2 INVITEs and 2 answers"},
+		{name: "cut inside a prefix, UPDATE", caller: caller, callee: callee + update + torn, cut: true, want: "ua-b's log has an UPDATE of call A"},
 		{name: "re-INVITE to 10.89.0.99:9999", caller: caller + reinvite, callee: callee, want: "ua-a's log has 2 INVITEs and 2 answers"},
 		{name: "UPDATE", caller: caller, callee: callee + update, want: "ua-b's log has an UPDATE of call A"},
 		{name: "empty callee log", caller: caller, want: "callee: callee got no INVITE of the call"},

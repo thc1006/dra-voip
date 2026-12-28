@@ -47,33 +47,33 @@ func ReadSides(caller, callee io.Reader) (Sides, error) {
 }
 
 // readSides is ReadSides with why the caller's log and the callee's do not
-// show their part: an unseenError, unless an SDP there does not parse.
-// Without an INVITE in the caller's, the callee's shows the call if it has
-// INVITEs of one Call-ID alone.
+// show their part: an unseenError, unless an SDP there does not parse. A log
+// that does not parse is unseen even when Sides has an SDP from before its
+// bad line. Without an INVITE in the caller's, the callee's shows the call if
+// it parses and has INVITEs of one Call-ID alone.
 func readSides(caller, callee io.Reader) (s Sides, rerr, eerr error) {
 	// No date is needed here.
-	er, rerr := messages(caller, time.Now())
-	ee, eerr := messages(callee, time.Now())
-	if rerr == nil {
-		var invite message
-		invite, rerr = first(er, "caller sent no INVITE", func(m message) bool { return m.sent && m.IsRequest && m.Method == "INVITE" })
-		s.CallID = invite.CallID
-	}
+	er, rbad := messages(caller, time.Now())
+	ee, ebad := messages(callee, time.Now())
+	invite, rerr := first(er, "caller sent no INVITE", func(m message) bool { return m.sent && m.IsRequest && m.Method == "INVITE" })
 	if rerr != nil {
 		rerr = unseenError{rerr}
 	} else {
+		s.CallID = invite.CallID
 		s.Caller, rerr = sdpOf(er, "caller got no 200 to its INVITE", func(m message) bool {
 			return !m.sent && m.CallID == s.CallID && m.Status == 200 && m.CSeqMethod == "INVITE"
 		})
 	}
 	got := func(m message) bool { return !m.sent && m.IsRequest && m.Method == "INVITE" }
-	if s.CallID == "" {
+	if s.CallID == "" && ebad == nil {
 		s.CallID = onlyCall(ee, got)
 	}
-	if eerr != nil {
-		eerr = unseenError{eerr}
-	} else {
-		s.Callee, eerr = sdpOf(ee, "callee got no INVITE of the call", func(m message) bool { return got(m) && m.CallID == s.CallID })
+	s.Callee, eerr = sdpOf(ee, "callee got no INVITE of the call", func(m message) bool { return got(m) && m.CallID == s.CallID })
+	if rbad != nil {
+		rerr = unseenError{rbad}
+	}
+	if ebad != nil {
+		eerr = unseenError{ebad}
 	}
 	if rerr != nil {
 		rerr = fmt.Errorf("caller: %w", rerr)
@@ -116,12 +116,10 @@ type message struct {
 }
 
 // messages returns the SIP messages that parse of a pjsua log written
-// around ref, which gives them their date.
+// around ref, which gives them their date. At a line of the log that does
+// not parse it returns the messages before it with the error.
 func messages(log io.Reader, ref time.Time) ([]message, error) {
-	lines, err := pjlog.Parse(log, ref)
-	if err != nil {
-		return nil, err
-	}
+	lines, perr := pjlog.Parse(log, ref)
 	var out []message
 	for _, l := range pjlog.SIPMessages(lines) {
 		// pjsua logs the CRLF of a datagram as a newline.
@@ -129,7 +127,7 @@ func messages(log io.Reader, ref time.Time) ([]message, error) {
 			out = append(out, message{m, l.Sent, l.At})
 		}
 	}
-	return out, nil
+	return out, perr
 }
 
 // SentAt returns when the pjsua log, written around ref, shows its first
@@ -213,8 +211,8 @@ func ends(log []byte, ref time.Time) time.Time {
 }
 
 // Refused returns an error when the pjsua log of a call's caller or
-// callee shows a final response of 300 or more to an INVITE. A log that
-// does not parse shows none.
+// callee shows a final response of 300 or more to an INVITE, before its
+// first line that does not parse.
 func Refused(log []byte) error {
 	ms, _ := messages(bytes.NewReader(log), time.Now())
 	m, err := first(ms, "", func(m message) bool { return m.CSeqMethod == "INVITE" && m.Status >= 300 })

@@ -91,6 +91,16 @@ func cutBYE(t *testing.T, dir string) {
 	})
 }
 
+// tornBYE is cutBYE of ua's log, with the cut inside a line's prefix.
+func tornBYE(ua string) func(*testing.T, string) {
+	return func(t *testing.T, dir string) {
+		edit(t, dir, "call-a/"+ua+"/out/pjsua.log", func(s string) string {
+			before, _, _ := strings.Cut(s, "Request msg BYE")
+			return before[:strings.LastIndex(before, "\n")+1] + "19:31:30.123 "
+		})
+	}
+}
+
 // hungUp ends call A 3 s after the addition.
 func hungUp(t *testing.T, dir string) {
 	edit(t, dir, "call-a/ua-a/out/pjsua.log", func(s string) string { return strings.ReplaceAll(s, "\n19:31:31.", "\n19:29:25.") })
@@ -271,6 +281,12 @@ func TestJudge(t *testing.T) {
 	}{
 		{name: "passes", change: func(*testing.T, string) {}, result: Pass},
 		{name: "A's caller log cut before its BYE", change: cutBYE, result: Invalid, reason: "m04-precondition: "},
+		{name: "A's caller log cut inside a line's prefix", change: tornBYE(CallA.Caller), result: Invalid, reason: "m04-precondition: "},
+		{name: "A's callee log cut inside a line's prefix", change: tornBYE(CallA.Callee), result: Invalid, reason: "m04-precondition: "},
+		{name: "A re-INVITEd and its callee log cut inside a line's prefix", change: func(t *testing.T, dir string) {
+			reinvited(t, dir)
+			tornBYE(CallA.Callee)(t, dir)
+		}, result: Fail, reason: "m04-sdp: ua-a's log has 2 INVITEs", more: true},
 		{name: "A's caller log cut and block 1 quarantined", change: func(t *testing.T, dir string) {
 			cutBYE(t, dir)
 			quarantined(t, dir)

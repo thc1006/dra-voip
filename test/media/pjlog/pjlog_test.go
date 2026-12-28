@@ -139,3 +139,11 @@ func TestParseBadTime(t *testing.T) {
 		}
 	}
 }
+
+// The lines before a bad one are kept.
+func TestParseKeepsLines(t *testing.T) {
+	good := line("12:00:01.234", "pjsua_app.c", ' ', 0, "x")
+	if got, err := pjlog.Parse(strings.NewReader(good+"12:00:02.000 cut"), utc("2026-12-05T12:00:30Z")); err == nil || len(got) != 1 || got[0].Text != "x" {
+		t.Errorf("got %+v, %v; want the first line and an error", got, err)
+	}
+}
