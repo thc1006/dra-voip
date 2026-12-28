@@ -146,6 +146,8 @@ func TestForkBranchDeleted(t *testing.T) {
 			"no delete of via-branch z9d"},
 		{"branch delete ok to a UA", append(without("b1"), ng(ngKam, ngRelay1, "b1", forkCmd("delete", "z9d")), ng(ngRelay1, ua, "b1", ngOK)),
 			"no delete of via-branch z9d"},
+		{"branch delete ok from relay-2", append(without("b1"), ng(ngKam, ngRelay1, "b1", forkCmd("delete", "z9d")), ng(ngRelay2, ngKam, "b1", ngOK)),
+			"no delete of via-branch z9d"},
 		{"branch delete to relay-2", append(without("b1"), ng(ngKam, ngRelay2, "b1", forkCmd("delete", "z9d")), ng(ngRelay1, ngKam, "b1", ngOK)),
 			"no delete of via-branch z9d"},
 		{"answered branch deleted", set("b1", false, forkCmd("delete", "z9b")), "names via-branch z9b, which answered"},
@@ -175,5 +177,10 @@ func TestForkBranchDeleted(t *testing.T) {
 	ngs = append(set("b1", true, "d6:result5:errore"), ng(ngKam, ngRelay1, "b2", forkCmd("delete", "z9d")), ng(ngRelay1, ngKam, "b2", ngOK))
 	if f := forkBranch(forkSteps(), ngs, nil); len(f) > 0 {
 		t.Errorf("z9d deleted again after a refusal: failed %v", f)
+	}
+	// Neither a re-INVITE's answer nor the call's delete names a via-branch.
+	ngs = append(forkNG(), ng(ngKam, ngRelay1, "a2", ngCmd("answer")), ng(ngRelay1, ngKam, "a2", ngOK))
+	if f := forkBranch(forkSteps(), ngs, nil); len(f) > 0 {
+		t.Errorf("answer without a via-branch: failed %v", f)
 	}
 }
