@@ -40,7 +40,6 @@ var PathCall = g0a.Call{Caller: "ua-a", Callee: "ua-b", Duration: 20 * time.Seco
 // Path judges a run of the path case from dir, which path.sh filled: the
 // inventory, the call that Place left in dir/call, and the RelayEpoch,
 // journal and node record of the relay that was drained after the call.
-// An API object it cannot read makes the error one of the setup.
 func Path(dir string) error {
 	return failed(Checks(dir))
 }
@@ -54,8 +53,7 @@ func Stopped(dir string) error {
 // Blocked judges, as Path does but for heard, a run of the path case that
 // dropped the caller's media during the call, as M20's port-block does.
 func Blocked(dir string) error {
-	cs, err := Checks(dir)
-	return failed(slices.DeleteFunc(cs, func(c Check) bool { return c.Name == "heard" }), err)
+	return failed(slices.DeleteFunc(Checks(dir), func(c Check) bool { return c.Name == "heard" }))
 }
 
 // Answered judges, as Path does, a run of the path case whose call callee
@@ -66,10 +64,7 @@ func Answered(dir, callee string) error {
 	return failed(checks(dir, c, false))
 }
 
-func failed(checks []Check, err error) error {
-	if err != nil {
-		return err
-	}
+func failed(checks []Check) error {
 	var errs []error
 	for _, c := range checks {
 		errs = append(errs, c.Err, c.Void)
@@ -111,59 +106,84 @@ func checkOf(name string, errs ...error) Check {
 }
 
 // Checks are Path's checks of dir, by name: drawn, in-block-ua-a,
-// in-block-ua-b, offered, heard and drained. A UA's log or a journal that
-// cannot be read voids only the checks that read it. The error is the setup's.
-func Checks(dir string) ([]Check, error) {
+// in-block-ua-b, offered, heard and drained. A file that cannot be read
+// voids only the checks that read it.
+func Checks(dir string) []Check {
 	return checks(dir, PathCall, false)
 }
 
 // StoppedChecks are Stopped's checks of dir: drawn, in-block-ua-a,
 // in-block-ua-b, offered without the seal, which only a drain writes, and
 // quarantined in place of drained. Heard does not hold after the stop.
-func StoppedChecks(dir string) ([]Check, error) {
+func StoppedChecks(dir string) []Check {
 	return checks(dir, PathCall, true)
 }
 
-func checks(dir string, c g0a.Call, stopped bool) ([]Check, error) {
+func checks(dir string, c g0a.Call, stopped bool) []Check {
 	var eos v1alpha1.EndpointOwnershipList
-	var re v1alpha1.RelayEpoch
 	var bqs v1alpha1.BlockQuarantineList
-	err := errors.Join(ReadJSON(dir, "endpointownerships.json", &eos), ReadJSON(dir, "relayepoch.json", &re),
-		ReadJSON(dir, "blockquarantines.json", &bqs))
-	if err != nil {
-		return nil, fmt.Errorf("setup: %w", err)
-	}
-	block, err := BlockOf(eos.Items, re)
-	if err != nil {
-		return nil, fmt.Errorf("setup: %w", err)
-	}
+	noEOs := unseenFile(dir, ReadJSON(dir, "endpointownerships.json", &eos))
+	re, noEpoch := readEpoch(dir)
+	noBQs := unseenFile(dir, ReadJSON(dir, "blockquarantines.json", &bqs))
 	caller, aerr := os.ReadFile(filepath.Join(dir, "call", c.Caller, "out/pjsua.log"))
 	callee, berr := os.ReadFile(filepath.Join(dir, "call", c.Callee, "out/pjsua.log"))
 	sides, noCaller, noCallee := readSides(bytes.NewReader(caller), bytes.NewReader(callee))
 	noCaller, noCallee = cmp.Or(unseenFile(dir, aerr), noCaller), cmp.Or(unseenFile(dir, berr), noCallee)
 
-	inBlock := func(ua string, sdp sipmsg.SDP, err error) Check {
-		if err == nil {
+	drawn := noEOs
+	if drawn == nil {
+		drawn = Drawn(eos.Items)
+	}
+	block, noBlock := v1alpha1.BlockEntry{}, errors.Join(noEOs, noEpoch)
+	if noBlock == nil {
+		block, noBlock = BlockOf(eos.Items, re)
+	}
+	inBlock := func(ua string, sdp sipmsg.SDP, noSDP error) Check {
+		var err error
+		// An SDP without audio is in no block.
+		if noSDP == nil && (noBlock == nil || sdp.Audio == nil) {
 			err = InBlock(ua, sdp, block)
 		}
-		return checkOf("in-block-"+ua, err)
+		return checkOf("in-block-"+ua, noSDP, noBlock, err)
 	}
 	records, jerr := WholeJournal(filepath.Join(dir, "ng.journal"))
 	offer := offerErrs(records, unseenFile(dir, jerr), re.Spec.Epoch, sides.CallID, stopped)
 	if sides.CallID == "" {
 		offer = append(offer, noCaller)
 	}
-	checks := []Check{checkOf("drawn", Drawn(eos.Items)), inBlock(c.Caller, sides.Caller, noCaller), inBlock(c.Callee, sides.Callee, noCallee),
+	if !stopped {
+		offer = append(offer, noEpoch)
+	}
+	checks := []Check{checkOf("drawn", drawn), inBlock(c.Caller, sides.Caller, noCaller), inBlock(c.Callee, sides.Callee, noCallee),
 		checkOf("offered", offer...)}
 	if stopped {
-		return append(checks, checkOf("quarantined", Quarantined(re, bqs.Items))), nil
+		var err error
+		// The relay's end shows without the BlockQuarantines.
+		if noEpoch == nil && (noBQs == nil || re.Status.Node.EndReason != "UnplannedEnd") {
+			err = Quarantined(re, bqs.Items)
+		}
+		return append(checks, checkOf("quarantined", noEpoch, noBQs, err))
 	}
-	node := filepath.Join(dir, "summary", "node-"+re.Spec.Node)
-	record, err := NodeRecord(node + "-events.jsonl")
-	log, lerr := os.ReadFile(node + ".log")
-	drained := drainedBy(log, unseenFile(dir, cmp.Or(err, lerr)), re, record, bqs.Items)
+	drained := noEpoch
+	if noEpoch == nil {
+		node := filepath.Join(dir, "summary", "node-"+re.Spec.Node)
+		record, err := NodeRecord(node + "-events.jsonl")
+		log, lerr := os.ReadFile(node + ".log")
+		drained = drainedBy(log, unseenFile(dir, cmp.Or(err, lerr)), re, record, bqs.Items)
+	}
 	// Heard takes only the UAs' tones from the topology.
-	return append(checks, checkOf("heard", Heard(filepath.Join(dir, "call"), topology.G0a(), c)), checkOf("drained", drained)), nil
+	return append(checks, checkOf("heard", Heard(filepath.Join(dir, "call"), topology.G0a(), c)), checkOf("drained", drained, noBQs))
+}
+
+// readEpoch reads the RelayEpoch of the run in dir. One without its epoch
+// is an unseenError, as one that cannot be read is.
+func readEpoch(dir string) (v1alpha1.RelayEpoch, error) {
+	var re v1alpha1.RelayEpoch
+	err := ReadJSON(dir, "relayepoch.json", &re)
+	if err == nil && re.Spec.Epoch == "" {
+		err = errors.New("relayepoch.json has no spec.epoch")
+	}
+	return re, unseenFile(dir, err)
 }
 
 // ReadJSON decodes dir's file name into v.
