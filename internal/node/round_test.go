@@ -76,6 +76,35 @@ func TestReconcileRoundTransfer(t *testing.T) {
 	}
 }
 
+// The periodic round after a failed initialization, which syncs the
+// tightenings first, initializes a transferred record whose generation 1
+// is the older incarnation's, and a restart serves it.
+func TestReconcileRoundTransferRetried(t *testing.T) {
+	tn := newStartNode(t)
+	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil {
+		t.Fatal(err)
+	}
+	tn.transferHere()
+	// The base read is the first read after the isolation.
+	tn.bqs.onCreate = func(*v1alpha1.BlockQuarantine) { tn.api.getErrs = 1 }
+	if err := tn.reconcileRound(t.Context()); !errors.Is(err, reconcile.ErrRetry) {
+		t.Fatalf("round with its base unread: %v, want ErrRetry", err)
+	}
+	if err := tn.Reconcile.SyncTightenings(t.Context()); !errors.Is(err, reconcile.ErrTable) {
+		t.Errorf("sync before the initialization: %v, want ErrTable", err)
+	}
+	if err := tn.reconcileRound(t.Context()); err != nil {
+		t.Errorf("next round: %v", err)
+	}
+	if st := tn.api.eo.Status; st.WriterIncarnation != 2 || st.Generation != 1 {
+		t.Errorf("external status %+v; want generation 1 written by incarnation 2", st)
+	}
+	tn.Reconcile.Incarnation = 2
+	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil {
+		t.Errorf("restart: %v", err)
+	}
+}
+
 // relayEpochSpec takes the incarnation from state.db, so that it reads
 // nothing a round's row 7 CAS writes, under the external lock, in the
 // Reconciler.
