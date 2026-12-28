@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -28,6 +29,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/gopacket/gopacket/pcapgo"
 
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/containers"
@@ -72,6 +75,54 @@ func smokeInput(t *testing.T) EvidenceInput {
 	}
 	rt := &containers.Runtime{Name: "podman", Cmd: func(context.Context, ...string) ([]byte, []byte, error) { return []byte("5.4.2\n"), nil, nil }}
 	return EvidenceInput{Dir: dir, CaseID: "M01", Topology: topology.G0a(), Call: m01, Session: s, Runtime: rt}
+}
+
+// TestEvidencePcapLacksDatagrams wants a valid run.json of a run whose
+// pcap lacks datagrams though tcpdump dropped none, without NG requests.
+func TestEvidencePcapLacksDatagrams(t *testing.T) {
+	first := func(t *testing.T) []byte { return fragments(t, ngKam, ngRelay1, make([]byte, 200), 108)[0] }
+	for want, frame := range map[string]func(*testing.T) []byte{
+		"has 1 frames cut short":                     func(t *testing.T) []byte { f := first(t); return f[:len(f)-1] },
+		"has 1 fragments not put together":           first,
+		"holds %d of the %d frames tcpdump captured": nil,
+	} {
+		t.Run(want, func(t *testing.T) {
+			r, _ := smokeRunIn(t, func(dir string, _ *EvidenceInput) {
+				name := filepath.Join(dir, "capture/bridge.pcap")
+				_, st, err := capture.ReadUDP(name)
+				if err != nil {
+					t.Fatal(err)
+				}
+				writeFile(t, dir, "capture/tcpdump.stderr", evidenceStderr(st.Frames+1, 0))
+				if frame == nil {
+					want = fmt.Sprintf(want, st.Frames, st.Frames+1)
+					return
+				}
+				f, err := os.OpenFile(name, os.O_APPEND|os.O_WRONLY, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				p := pcapFile{t: t, f: f, w: pcapgo.NewWriter(f), at: time.Unix(1764806429, 0)}
+				p.ipFrame(frame(t))
+				if err := f.Close(); err != nil {
+					t.Fatal(err)
+				}
+			})
+			for _, h := range r.CaptureHealth {
+				if h.Whole() {
+					t.Errorf("the health of %s is whole: %+v", h.Capture, h)
+				}
+			}
+			for _, d := range r.Directions {
+				if !slices.Contains(d.Loss.EndToEnd.CaptureIncomplete, r.Captures[0].ID) {
+					t.Errorf("%s to %s: loss counts %+v do not name the capture", d.From, d.To, d.Loss)
+				}
+			}
+			if err := r.Validate(); len(r.CaptureHealth) == 0 || len(r.Directions) != 2 || err != nil || r.Captures[0].Lost != want || len(r.NGRequests) > 0 || r.Events.Calls != 1 {
+				t.Errorf("lost %q, %d NG requests, %d calls, Validate: %v; want %q, none and 1", r.Captures[0].Lost, len(r.NGRequests), r.Events.Calls, err, want)
+			}
+		})
+	}
 }
 
 // TestEvidenceUnreadableCapture fails the evidence step on a capture file

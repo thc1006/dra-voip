@@ -377,7 +377,7 @@ func PjsuaBuild(dir string) (*runjson.PjsuaBuild, error) {
 func hostRole() string { return "g0a-host" }
 
 var (
-	tcpdumpCaptured    = regexp.MustCompile(`(?m)^[0-9]+ packets? captured$`)
+	tcpdumpCaptured    = regexp.MustCompile(`(?m)^([0-9]+) packets? captured$`)
 	tcpdumpByInterface = regexp.MustCompile(`(?m)^([0-9]+) packets? dropped by interface$`)
 	tcpdumpLinkType    = regexp.MustCompile(`link-type (\S+)`)
 )
@@ -435,6 +435,11 @@ func CaptureOf(cr CaptureRecord, f CaptureFiles) *runjson.Capture {
 		Start: cr.Start, End: cr.End, Stderr: runjson.Text(stderr), Stop: runjson.CaptureStop{Signal: "none", ExitCode: -1},
 		TailComplete: !st.IncompleteTail, StatsPrinted: tcpdumpCaptured.Match(stderr),
 		PCAP: f.PCAPID, StderrFile: f.StderrID}
+	if err := st.Lost(); err != nil {
+		c.Lost = err.Error()
+	} else if m := tcpdumpCaptured.FindSubmatch(stderr); m != nil && string(m[1]) != strconv.Itoa(st.Frames) {
+		c.Lost = fmt.Sprintf("holds %d of the %s frames tcpdump captured", st.Frames, m[1])
+	}
 	// libpcap's name, as run.json wants; st.LinkType is gopacket's.
 	if m := tcpdumpLinkType.FindSubmatch(stderr); m != nil {
 		c.LinkType = runjson.LinkType(m[1])

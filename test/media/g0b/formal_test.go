@@ -295,6 +295,9 @@ func TestJudgeFormalIdleTap(t *testing.T) {
 		{"stopped before the BYE", whole, func(r *runjson.Run) { r.Captures[0].Stop.At = r.CaptureHealth[0].Ready.ConnectAt }, "did not run until the BYE"},
 		{"tcpdump failed", whole, func(r *runjson.Run) { r.Captures[0].Stop.ExitCode = 1 }, "did not run until the BYE"},
 		{"drops", whole, func(r *runjson.Run) { r.CaptureHealth[0].Drops.OK = false }, "dropped packets"},
+		{"lost", whole, func(r *runjson.Run) {
+			r.Captures[0].Lost, r.CaptureHealth[0].Drops.OK = "has 1 frames cut short", false
+		}, "has 1 frames cut short"},
 	} {
 		dir := formalDir(t, "", "{}", 0)
 		writeFile(t, filepath.Join(dir, "capture/tap-lm-ua-1.pcap"), tc.pcap)
