@@ -313,6 +313,15 @@ candidate() {
   k get setauthorities -o json | jq -e --arg c "$1" 'any(.items[];
     .spec.claimUID == $c and .spec.candidate and .status.revision >= .spec.revision and .status.readBack == "Matched")'
 }
+# claim_uid prints the UID that Pod $2 of namespace $1 holds its block
+# with: its claim's, or in the baseline build its grant's.
+claim_uid() {
+  if [[ -n ${baseline:-} ]]; then
+    k get -n "$1" pod "$2" -o jsonpath='{.metadata.annotations.dra\.voip/grant}'
+  else
+    claim "$1" "$2" | jq -r .metadata.uid
+  fi
+}
 claim() { k get -n "$1" resourceclaim -o json "$(k get -n "$1" pod "$2" -o jsonpath='{.status.resourceClaimStatuses[0].resourceClaimName}')"; }
 slices_of() { k get resourceslices -o json | jq --arg n "$1" '[.items[] | select(.spec.nodeName == $n) | .spec.devices[]] | length'; }
 relay_epoch() { k get relayepochs -o json | jq -e --arg c "$1" 'first(.items[] | select(.spec.claimUID == $c))'; }
@@ -349,7 +358,7 @@ g2_images() {
 g2_inventory() {
   local n=worker-a,worker-b ip=$media_a,$media_b u=$uuids
   [[ ${blocks_on:-} != worker-a ]] || n=worker-a ip=$media_a u=${uuids%,*}
-  "$stage/bin/manifests" -seed "$seed" -blocks "${blocks:-2}" -node "$n" -ip "$ip" -machine-uuid "$u" ${media_ports:+-media-ports "$media_ports"} "$@"
+  "$stage/bin/manifests" -seed "$seed" -blocks "${blocks:-2}" -node "$n" -ip "$ip" -machine-uuid "$u" ${media_ports:+-media-ports "$media_ports"} ${baseline:+-baseline} "$@"
 }
 
 # g2_manifests writes the UA list, with SIPp's UAs when load_uas is set,
@@ -418,6 +427,8 @@ g2_blocks() {
     on "$ip" 'sudo nft list table inet dravoip' >"$out/nft-$w.txt"
   done
   k apply -f "$out/manifests.yaml"
+  # The baseline build publishes no blocks.
+  [[ -z ${baseline:-} ]] || return 0
   for w in ${blocks_on:-worker-a worker-b}; do
     wait_for 180 '[[ $(slices_of "$w") == ${blocks:-2} ]]'
   done
@@ -437,7 +448,7 @@ g2_relay() {
   wait_for 60 'k get -n "$n" pod "$p"' || return
   [[ ${4:-} != nowait ]] || return 0
   k wait -n "$n" --for=condition=Ready "pod/$p" --timeout=300s || return
-  uids[$p]=$(claim "$n" "$p" | jq -r .metadata.uid) || return
+  uids[$p]=$(claim_uid "$n" "$p") || return
   wait_for "${candidate_s:-120}" 'candidate "${uids[$p]}"'
 }
 
