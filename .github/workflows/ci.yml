@@ -550,13 +550,14 @@ jobs:
         run: |
           unshare --user --pid --fork --mount-proc --kill-child true
           unshare --user --map-root-user --net true
-      # TestNATInNetns and TestUANatInNetns need these modules, load none and
-      # fail with CI=true when one is missing. A self-hosted runner must have
-      # them loaded.
+      # TestNATInNetns, TestIngressInNetns and TestUANatInNetns need these
+      # modules, load none and fail with CI=true when one is missing. A
+      # self-hosted runner must have them loaded, except nf_conntrack_netlink,
+      # without which TestIngressInNetns skips.
       - name: Load the modules the NAT test needs
         if: runner.environment == 'github-hosted'
         run: |
-          mods=(nf_tables nf_conntrack nf_nat nft_chain_nat nft_nat veth)
+          mods=(nf_tables nf_conntrack nf_conntrack_netlink nf_nat nft_chain_nat nft_nat veth)
           if ! sudo modprobe -a "${mods[@]}"; then
             sudo apt-get update
             sudo apt-get install -y --no-install-recommends "linux-modules-extra-$(uname -r)"
@@ -616,6 +617,14 @@ jobs:
           out=$(go test -race -count=1 -v -run '^TestCheckCallerAllowsPrivatePIDNamespace$' ./internal/proc/ 2>&1) || rc=$?
           printf '%s\n' "$out"
           ((rc == 0)) && grep -q '^--- PASS: TestCheckCallerAllowsPrivatePIDNamespace ' <<<"$out"
+      # TestIngressInNetns can skip on other runners, so here it must pass.
+      - name: Check that a port range moves at the ingress
+        if: runner.environment == 'github-hosted' && steps.superseded.outputs.superseded != 'true'
+        run: |
+          rc=0
+          out=$(go test -race -count=1 -v -run '^TestIngressInNetns$' ./test/media/nat/ 2>&1) || rc=$?
+          printf '%s\n' "$out"
+          ((rc == 0)) && grep -q '^--- PASS: TestIngressInNetns ' <<<"$out"
       # The fetch scripts bound each download with timeout(1), check it with
       # sha256sum and unpack it with tar or dpkg-deb, and their test in make
       # verify also needs python3 and openssl; the same check as in the
