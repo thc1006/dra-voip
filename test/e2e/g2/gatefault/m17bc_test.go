@@ -17,6 +17,7 @@ limitations under the License.
 package gatefault
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"path/filepath"
@@ -216,6 +217,7 @@ func TestM17BeforeChildNodeLogCut(t *testing.T) {
 		refused, quarantined string
 	}{
 		{"empty", "", true, "void", "void"},
+		{"no event", "INFO self check\n", true, "void", "void"},
 		{"kubelet's error alone", unread, true, "void", "void"},
 		{"kubelet's error after the log", unread, false, "void", "void"},
 		{"an event cut", ready[:60], false, "void", "void"},
@@ -250,5 +252,43 @@ func TestM17BeforeChildNodeLogCut(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A node log that starts after R's Pod was made, as after a restart of
+// dra-voip-node, voids what the run needs it not to show. What it shows
+// still fails the run.
+func TestM17BeforeChildNodeStart(t *testing.T) {
+	const ready = `dravoip-event {"seq":200,"kind":"epoch-ready","data":{"epoch":"184e15a46916c576cd38d58ec21a8544"}}` + "\n"
+	for _, tc := range []struct{ created, tail, refused, quarantined string }{
+		{"2026-12-21T14:13:06Z", "", "holds", "holds"},
+		{"2026-12-21T14:13:05Z", "", "void", "void"}, // event 1 is 83 ms later
+		{"2026-12-21T14:13:05Z", ready, "fail", "void"},
+	} {
+		dir := kindRun(t, "m17bc")
+		name := filepath.Join(dir, "relay-pod.json")
+		b, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b = bytes.Replace(b, []byte(`"creationTimestamp": "2026-12-21T14:14:17Z"`), []byte(`"creationTimestamp": "`+tc.created+`"`), 1)
+		log, err := os.OpenFile(filepath.Join(dir, "node.log"), os.O_APPEND|os.O_WRONLY, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, werr := log.WriteString(tc.tail)
+		if err := errors.Join(os.WriteFile(name, b, 0o644), werr, log.Close()); err != nil {
+			t.Fatal(err)
+		}
+		obs, err := M17BeforeChild(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := kinds(obs)
+		for _, want := range []string{"m17bc-refused " + tc.refused, "m17bc-quarantined " + tc.quarantined} {
+			if !slices.Contains(got, want) {
+				t.Errorf("R's Pod made at %s, log and %q: observations %q, want %q among them", tc.created, tc.tail, got, want)
+			}
+		}
 	}
 }

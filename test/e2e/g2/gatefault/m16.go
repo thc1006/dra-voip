@@ -19,6 +19,7 @@ package gatefault
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -62,7 +63,8 @@ type Kept struct {
 	Claim       string
 	Node, Block string
 	Events      []events.Event
-	// NodeCut is why the log that Events are from is not whole.
+	// NodeCut is why the log that Events are from is not whole, or does not
+	// start before R's Pod was made.
 	NodeCut     error
 	Quarantines []v1alpha1.BlockQuarantine
 	Slices      []resourceapi.ResourceSlice
@@ -180,7 +182,7 @@ func M16Journal(l Lost) g1.Observation {
 // is not restarted. Unless shown says that R's end must quarantine it, the
 // block only stays R's own while R runs. A reuse check not made as
 // planned, or not whole in the files, voids it, and so does a node log that
-// is not whole, which can lack such a move.
+// is not whole or starts after R's Pod was made, which can lack such a move.
 func quarantined(kind string, l Kept, shown bool) g1.Observation {
 	var f findings
 	if l.Missed != "" {
@@ -330,6 +332,7 @@ func readKept(dir string) (Kept, error) {
 		if k.Events, err = g1.ReadEvents(bytes.NewReader(log)); err != nil {
 			return Kept{}, err
 		}
+		k.NodeCut = startsBefore(k.Events, pod.CreationTimestamp.Time)
 	} else {
 		// The cut can leave half an event: read the others line by line.
 		for line := range strings.Lines(string(log)) {
@@ -361,6 +364,19 @@ func readKept(dir string) (Kept, error) {
 		k.Missed = "reuse-missed.txt is empty"
 	}
 	return k, nil
+}
+
+// startsBefore returns an error unless record, the events of a node log,
+// starts before t. The log of a restarted dra-voip-node starts at the
+// restart.
+func startsBefore(record []events.Event, t time.Time) error {
+	if len(record) == 0 {
+		return errors.New("the log has no event")
+	}
+	if at := time.Unix(0, record[0].Realtime); !at.Before(t) {
+		return fmt.Errorf("the log starts at %s, not before R's Pod was made at %s", at.UTC().Format(time.RFC3339Nano), t.UTC().Format(time.RFC3339))
+	}
+	return nil
 }
 
 // Installed returns the image ID that the install container of R's Pod p
