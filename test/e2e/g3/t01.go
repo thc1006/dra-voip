@@ -47,22 +47,21 @@ func T01(dir string) ([]g1.Observation, error) {
 	if !ready || p.Spec.NodeName != "worker-a" {
 		o.Result, o.Reasons = "fail", []runjson.Reason{runjson.Reason("acceptance-limit/t01-ready: relay-1 on node " + p.Spec.NodeName + " is not Ready on worker-a")}
 	}
-	var run runjson.Run
-	var v lab.FinalVerdict
-	err := readJSON(filepath.Join(dir, "call", "run.json"), &run)
+	run, err := decodeCall(filepath.Join(dir, "call", "run.json"))
 	// t01.sh places no call when relay-1 never became a candidate.
 	if _, rerr := os.Stat(filepath.Join(dir, "relay.exit")); errors.Is(err, fs.ErrNotExist) && rerr == nil {
 		return []g1.Observation{o, {Kind: "t01-call", Result: "fail", Reasons: []runjson.Reason{"acceptance-limit/t01-call: relay-1 never became a candidate"}}}, nil
 	}
-	if err != nil {
-		return nil, err
+	var v lab.FinalVerdict
+	if err == nil {
+		err = readJSON(filepath.Join(dir, "call", "lab", "verdict.json"), &v)
 	}
-	if err := readJSON(filepath.Join(dir, "call", "lab", "verdict.json"), &v); err != nil {
-		return nil, err
+	// The judge has no build ID of its own: the verdict's is not compared.
+	if err == nil {
+		err = v.Check(v.BuildID, string(run.RunID))
 	}
 	c := g1.Observation{Kind: "t01-call", Result: "holds"}
-	// The judge has no build ID of its own: the verdict's is not compared.
-	switch err := v.Check(v.BuildID, string(run.RunID)); {
+	switch {
 	case err != nil:
 		c.Result, c.Reasons = "void", []runjson.Reason{runjson.Reason("observation-requirement/t01-call: " + err.Error())}
 	case !v.OK:
