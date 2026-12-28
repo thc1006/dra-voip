@@ -117,6 +117,31 @@ func (c call) on(records []journal.Record) call {
 	return r
 }
 
+// asked returns when a UA of c first sent, after td, what has Kamailio
+// send R command: an INVITE for an offer, its 200 for an answer, and a BYE
+// for a delete. It returns the zero time for never.
+func (c call) asked(command string, td time.Time) time.Time {
+	seen := map[string]bool{}
+	for _, p := range c.sip {
+		m := p.m
+		var asks bool
+		switch command {
+		case "offer":
+			asks = m.IsRequest && m.Method == "INVITE"
+		case "answer":
+			asks = !m.IsRequest && m.CSeqMethod == "INVITE" && m.Status/100 == 2
+		case "delete":
+			asks = m.IsRequest && m.Method == "BYE"
+		}
+		key := fmt.Sprint(m.CallID, m.CSeqNum)
+		if asks && p.at.After(td) && !seen[key] {
+			return p.at
+		}
+		seen[key] = seen[key] || asks
+	}
+	return time.Time{}
+}
+
 // answers returns what gate sent under cookie in udps, once for each copy.
 func answers(udps []capture.UDP, gate netip.AddrPort, cookie string) []ngstream.Message {
 	var out []ngstream.Message

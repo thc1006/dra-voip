@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/netip"
 	"os"
@@ -132,7 +133,7 @@ func TestM05Judge(t *testing.T) {
 	for _, o := range obs {
 		kinds = append(kinds, o.Kind)
 	}
-	if want := []string{"gatefault-hits", "m05-captures", "m05-schedule-precondition", "m05-stall-precondition",
+	if want := []string{"gatefault-hits", "m05-captures", "m05-schedule-precondition", "m05-stall",
 		"m05-placement", "m05-cutoff", "m05-n1", "m05-c1-dialog", "m05-c2-answer", "m05-kept", "m05-c3-refused",
 		"m05-barrier", "m05-c5-dropped", "m05-drain", "gatefault-image", "gatefault-leak"}; !slices.Equal(kinds, want) {
 		t.Errorf("kinds %q, want %q", kinds, want)
@@ -387,7 +388,7 @@ func TestM05JudgeRun(t *testing.T) {
 		}, "INVALID", []string{"gatefault-image"}, ""},
 		{"Kamailio gave up on R", func(p *passing) {
 			p.kamailio = `ERROR: rtpengine: send_rtpp_command(): timeout waiting reply for command "offer" from RTPEngine <udp:10.77.0.11:16450>` + "\n"
-		}, "INVALID", []string{"m05-stall-precondition"}, ""},
+		}, "INVALID", []string{"gatefault-image", "m05-stall"}, "environment, the hold of c3's offer: Kamailio gave up on the offer of m05c3-b"},
 		{"released before admission closed", func(p *passing) {
 			p.hold = fmt.Sprintf("%d hit gate/request-read\n%d released gate/request-read\n", sec(30).UnixNano(), sec(39).UnixNano())
 			p.c3Reply = answered
@@ -586,6 +587,71 @@ func TestM05JudgeOutcomeUnknown(t *testing.T) {
 		if v, _ := verdictOf(t, unsent.write(t)); v.Value != "INVALID" {
 			t.Errorf("%s, offer not passed on: verdict %s: %s, want INVALID", name, v.Value, v.Reasons)
 		}
+	}
+}
+
+// After Kamailio gave up on R, a request of c1 or c2 that R did not get
+// voids the run. What R did wrong all the same still fails it.
+func TestM05JudgeStall(t *testing.T) {
+	gaveUp := func(p *passing) {
+		p.kamailio = `ERROR: rtpengine: send_rtpp_command(): timeout waiting reply for command "offer" from RTPEngine <udp:10.77.0.11:16450>` + "\n"
+	}
+	// toR2 sends c1's and c2's requests after the cutoff to R2.
+	toR2 := func(p *passing) {
+		gaveUp(p)
+		p.records = slices.DeleteFunc(p.records, func(r journal.Record) bool { return r.ID >= "r5" && r.ID <= "r9" })
+		p.backend = nil
+		for i, u := range p.bridge {
+			if u.Dst == testGates["R"] && u.At.After(sec(40)) {
+				p.bridge[i].Dst = testGates["R2"]
+			}
+		}
+		// The gate ended both itself.
+		for _, id := range []string{"m05c1-a", "m05c2-a"} {
+			p.records = append(p.records, journal.Record{Kind: journal.Request, CallID: id}, journal.Record{Kind: journal.Reply, CallID: id, Result: "ok"})
+		}
+	}
+	run := func(changes ...func(*passing)) (*runjson.Verdict, []string) {
+		p := passingRun()
+		for _, change := range changes {
+			change(&p)
+		}
+		return verdictOf(t, p.write(t))
+	}
+	if v, kinds := run(toR2); v.Value != "INVALID" || !slices.Equal(kinds, []string{"gatefault-image", "m05-c1-dialog", "m05-c2-answer", "m05-stall"}) {
+		t.Errorf("c1 and c2 on R2: verdict %s by %q: %s, want INVALID", v.Value, kinds, v.Reasons)
+	}
+	early := func(p *passing) { // to R2, and before c3's offer to R at 30 s
+		p.bridge = append(p.bridge, ngDatagram(20, "R2", "1_9", "offer", "m05c1-a"))
+		slices.SortStableFunc(p.bridge, func(a, b capture.UDP) int { return a.At.Compare(b.At) })
+	}
+	if v, kinds := run(gaveUp, early); v.Value != "FAIL" || !slices.Equal(kinds, []string{"m05-c1-dialog"}) {
+		t.Errorf("c1 on R2 before the time-out: verdict %s by %q: %s, want FAIL by m05-c1-dialog", v.Value, kinds, v.Reasons)
+	}
+	fails := maps.Clone(violations)
+	fails["m05-c1-dialog"] = func(p *passing) { p.backend = p.backend[:len(p.backend)-1] }
+	for kind, change := range fails {
+		if v, kinds := run(gaveUp, change); v.Value != "FAIL" || !slices.Equal(kinds, []string{kind}) {
+			t.Errorf("%s: verdict %s by %q: %s, want FAIL by it", kind, v.Value, kinds, v.Reasons)
+		}
+	}
+	if v, kinds := run(gaveUp, func(p *passing) { p.unsealed = true }); v.Value != "FAIL" || !slices.Equal(kinds, []string{"m05-drain"}) {
+		t.Errorf("journal not sealed: verdict %s by %q, want FAIL by m05-drain", v.Value, kinds)
+	}
+	// c3's offer, the first request without an answer, came at 30 s.
+	for at, verdict := range map[int]runjson.VerdictValue{25: "FAIL", 45: "INVALID"} {
+		refused := func(p *passing) {
+			i := slices.IndexFunc(p.bridge, func(u capture.UDP) bool { return bytes.HasPrefix(u.Payload, []byte("SIP/2.0 200")) })
+			p.bridge[i] = sipDatagram(at, "INVITE", "m05c2-a", 503)
+			slices.SortStableFunc(p.bridge, func(a, b capture.UDP) int { return a.At.Compare(b.At) })
+		}
+		if v, kinds := run(gaveUp, refused); v.Value != verdict || !slices.Contains(kinds, "m05-c2-answer") {
+			t.Errorf("c2 refused at %d s: verdict %s by %q: %s, want %s by m05-c2-answer", at, v.Value, kinds, v.Reasons, verdict)
+		}
+	}
+	other := func(p *passing) { p.bridge = slices.Insert(p.bridge, 4, sipDatagram(20, "UPDATE", "m05c2-a", 500)) }
+	if v, kinds := run(other); v.Value != "INVALID" || !slices.Equal(kinds, []string{"gatefault-image"}) {
+		t.Errorf("an UPDATE of c2 refused: verdict %s by %q: %s, want INVALID by gatefault-image", v.Value, kinds, v.Reasons)
 	}
 }
 

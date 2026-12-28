@@ -256,23 +256,58 @@ func TestM05Timed(t *testing.T) {
 	}
 }
 
-func TestM05Stall(t *testing.T) {
-	// Kamailio's lines as in a kind run of M10 whose hold lasted 6.4 s.
+func TestM05Timeouts(t *testing.T) {
+	// Kamailio's lines as in a kind run of M10 whose hold lasted 5.3 s.
 	const (
-		timeoutR  = ` 1(14) ERROR: rtpengine [rtpengine.c:4485]: send_rtpp_command(): timeout waiting reply for command "offer" from RTPEngine <udp:10.77.0.11:16450>` + "\n"
-		deleteR   = ` 1(14) ERROR: rtpengine [rtpengine.c:4485]: send_rtpp_command(): timeout waiting reply for command "delete" from RTPEngine <udp:10.77.0.11:16450>` + "\n"
-		timeoutR2 = ` 1(14) ERROR: rtpengine [rtpengine.c:4485]: send_rtpp_command(): timeout waiting reply for command "offer" from RTPEngine <udp:10.77.0.12:16439>` + "\n"
-		other     = ` 1(14) ERROR: rtpengine [rtpengine.c:3872]: rtpp_function_call(): no available proxies` + "\n"
+		timeoutR  = ` 2(15) ERROR: rtpengine [rtpengine.c:4485]: send_rtpp_command(): timeout waiting reply for command "offer" from RTPEngine <udp:10.77.0.11:16450>` + "\n"
+		timeoutR2 = ` 2(15) ERROR: rtpengine [rtpengine.c:4485]: send_rtpp_command(): timeout waiting reply for command "offer" from RTPEngine <udp:10.77.0.12:16439>` + "\n"
+		other     = ` 2(15) ERROR: rtpengine [rtpengine.c:3872]: rtpp_function_call(): no available proxies` + "\n"
 	)
+	for log, want := range map[string]int{"": 0, other + timeoutR2: 0, timeoutR + other + strings.Replace(timeoutR, "offer", "delete", 1): 2} {
+		if n := timeouts([]byte(log), testGates["R"]); n != want {
+			t.Errorf("timeouts of %q = %d, want %d", log, n, want)
+		}
+	}
+}
+
+func TestM05Stall(t *testing.T) {
+	kamailio := netip.AddrPortFrom(testTopology.Kamailio.IP, 40000)
+	// asked is a request R's gate got at the times of at, and answered at
+	// reply, if not 0.
+	asked := func(cookie string, reply float64, at ...float64) []capture.UDP {
+		var udps []capture.UDP
+		for _, s := range at {
+			udps = append(udps, capture.UDP{At: sec(s), Src: kamailio, Dst: testGates["R"], Payload: []byte(cookie + " " + dict("call-id", "m05c3-b", "command", "offer", "dra-request-id", "r1"))})
+		}
+		if reply > 0 {
+			udps = append(udps, capture.UDP{At: sec(reply), Src: testGates["R"], Dst: kamailio, Payload: []byte(cookie + " " + dict("result", "ok"))})
+		}
+		return udps
+	}
+	// The hold lasts from 20 s to 26 s.
+	hold := []gatefault.HoldEvent{{At: sec(20), What: "hit gate/request-read"}, {At: sec(26), What: "released gate/request-read"}}
+	inHold := asked("1_1", 26.1, 20, 21, 22, 23, 24)
 	for _, tc := range []struct {
-		name, log, void string
+		name string
+		n    int
+		hold []gatefault.HoldEvent
+		gate []capture.UDP
+		void string
 	}{
-		{"no timeout", other, ""},
-		{"Kamailio gave up on R", other + timeoutR, "gave up on R"},
-		{"Kamailio gave up on R's delete", deleteR, "gave up on R"},
-		{"Kamailio gave up on R2", timeoutR2, ""},
+		{"no time-out", 0, hold, inHold, ""},
+		{"inside the hold", 1, hold, inHold, "environment, the hold of c3's offer: Kamailio gave up on the offer of m05c3-b, which reached R from"},
+		{"before the hold", 1, hold, asked("1_1", 0, 10, 11, 12, 13, 14), "R: Kamailio gave up on the offer of m05c3-b"},
+		{"after the hold", 1, hold, asked("1_1", 0, 27, 28, 29, 30, 31), "R answered never; in R's journal: true"},
+		{"given up after the release", 1, hold, asked("1_1", 26.6, 21.5, 22.5, 23.5, 24.5, 25.5), "R: Kamailio gave up on"},
+		{"no hold", 1, nil, inHold, "R: Kamailio gave up on"},
+		{"answered in time", 1, hold, asked("1_1", 11, 10), "environment: Kamailio gave up on R 1 times, but the capture has 0 requests"},
+		{"not captured", 1, hold, nil, "environment: Kamailio gave up on R 1 times, but the capture has 0 requests"},
+		{"answered in time, and one not", 1, hold, append(asked("1_1", 10.1, 10), asked("1_2", 0, 12)...), "R answered never"},
 	} {
-		want(t, tc.name, "m05-stall-precondition", stall([]byte(tc.log), testGates["R"]), "void", tc.void)
+		want(t, tc.name, "m05-stall", stall(tc.n, unansweredBy(testGates["R"], tc.gate), gatefault.Late{Hold: tc.hold, Journal: accept("m05c3-b")}), "void", tc.void)
+	}
+	if o := stall(2, unansweredBy(testGates["R"], inHold), gatefault.Late{Hold: hold}); len(o.Reasons) != 2 || !strings.Contains(string(o.Reasons[1]), "2 times, but the capture has 1 requests") {
+		t.Errorf("one of two time-outs captured: %v, want a reason for each", o.Reasons)
 	}
 }
 
@@ -341,5 +376,24 @@ func TestM05Placement(t *testing.T) {
 		{"c5's offer to R not captured, the capture not whole", onR2, records[:4], errors.New("lost"), `no offer of c5 to R in a capture that is not whole, Call-IDs ["m05c5-a"]`},
 	} {
 		want(t, tc.name, "m05-placement", placement(tc.cs, gatefault.Late{Gate: gate, GateErr: tc.lost, Journal: tc.records}, testGates["R"]), "void", tc.void)
+	}
+}
+
+func TestM05FirstGiveUp(t *testing.T) {
+	early, late := unanswered{first: sec(10), last: sec(14)}, unanswered{first: sec(9), last: sec(20)}
+	for _, tc := range []struct {
+		name string
+		n    int
+		reqs []unanswered
+		want giveUp
+	}{
+		{"none logged", 0, []unanswered{early}, giveUp{}},
+		{"one", 1, []unanswered{early}, giveUp{true, sec(10), sec(15)}},
+		{"two", 2, []unanswered{late, early}, giveUp{true, sec(9), sec(15)}},
+		{"one of two captured", 2, []unanswered{early}, giveUp{yes: true}},
+	} {
+		if got := firstGiveUp(tc.n, tc.reqs); got != tc.want {
+			t.Errorf("%s: firstGiveUp() = %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }

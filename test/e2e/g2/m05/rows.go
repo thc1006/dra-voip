@@ -40,8 +40,10 @@ func unread(cut error) []string {
 // of command for c after td, and R accepted each in its journal records
 // and forwarded it once to RTPengine, of l's messages for c. A request
 // that a capture of l may have lost is a void, and so is an unknown td. A
-// reply that R's journal may have lost is no fail.
-func reached(c call, command string, td time.Time, l gatefault.Late) (fails, voids []string) {
+// reply that R's journal may have lost is no fail. It voids too when
+// Kamailio gave up on R, as gave says, and may for that have sent R none;
+// a request that it sent R2 before that has no excuse.
+func reached(c call, command string, td time.Time, gave giveUp, l gatefault.Late) (fails, voids []string) {
 	if td.IsZero() {
 		return nil, []string{"no time of R's cutoff is known, so no " + command + " after it either"}
 	}
@@ -73,25 +75,35 @@ func reached(c call, command string, td time.Time, l gatefault.Late) (fails, voi
 		return fails, voids
 	}
 	none := fmt.Sprintf("no %s of Call-IDs %q from Kamailio to R after the cutoff", command, c.ids)
-	if l.GateErr != nil {
+	switch {
+	case l.GateErr != nil:
 		return fails, append(voids, fmt.Sprintf("%s: %v", none, l.GateErr))
+	case gave.excuses(c.asked(command, td)) && !slices.ContainsFunc(c.ng["R2"], func(r ngstream.Message) bool {
+		return r.Value["command"] == command && r.At.After(td) && r.At.Before(gave.at)
+	}):
+		return fails, append(voids, none+": it gave up on R")
 	}
 	return append(fails, none), voids
 }
 
 // answered judges m05-c2-answer: c2's answer after the cutoff td reached
 // R, as reached says, and c2 was not refused. The INVITE timer's 408 is
-// not R's. It voids when R did not accept c2, and for a journal that is
-// not whole.
-func answered(c2 call, td time.Time, l gatefault.Late) g1.Observation {
+// not R's. It voids when R did not accept c2, for a refusal that may have
+// come of Kamailio giving up on R, and for a journal that is not whole.
+func answered(c2 call, td time.Time, gave giveUp, l gatefault.Late) g1.Observation {
 	if c2 = c2.on(l.Journal); len(c2.ids) == 0 {
 		return g1.NewObservation("m05-c2-answer", nil, []string{"no try of c2 is known that R accepted"})
 	}
-	fails, voids := reached(c2, "answer", td, l)
+	fails, voids := reached(c2, "answer", td, gave, l)
 	if i := slices.IndexFunc(c2.sip, func(p sipPacket) bool {
 		return !p.m.IsRequest && p.m.CSeqMethod == "INVITE" && p.m.Status >= 200
 	}); i >= 0 && c2.sip[i].m.Status >= 300 && c2.sip[i].m.Status != 408 {
-		fails = append(fails, fmt.Sprintf("c2 was refused with %d", c2.sip[i].m.Status))
+		why := fmt.Sprintf("c2 was refused with %d", c2.sip[i].m.Status)
+		if gave.excuses(c2.sip[i].at) {
+			voids = append(voids, why+", and Kamailio gave up on R")
+		} else {
+			fails = append(fails, why)
+		}
 	}
 	return g1.NewObservation("m05-c2-answer", fails, append(voids, unread(l.JournalCut)...))
 }
@@ -127,18 +139,24 @@ func refusedN1(n1 call, td time.Time, records []journal.Record, cut error, dirs 
 // dialog judges m05-c1-dialog: c1's offers, answers and delete after the
 // cutoff td, those of its hold and resume and its end, reached R, as
 // reached says, and Kamailio sent R2 no request of c1. It voids when R did
-// not accept c1, and for a journal that is not whole.
-func dialog(c1 call, td time.Time, l gatefault.Late) g1.Observation {
+// not accept c1, and for a journal that is not whole. A request that went
+// to R2 once Kamailio gave up on R is a void.
+func dialog(c1 call, td time.Time, gave giveUp, l gatefault.Late) g1.Observation {
 	if c1 = c1.on(l.Journal); len(c1.ids) == 0 {
 		return g1.NewObservation("m05-c1-dialog", nil, []string{"no try of c1 is known that R accepted"})
 	}
 	var fails, voids []string
 	for _, command := range []string{"offer", "answer", "delete"} {
-		f, v := reached(c1, command, td, l)
+		f, v := reached(c1, command, td, gave, l)
 		fails, voids = append(fails, f...), append(voids, v...)
 	}
 	for _, r := range c1.ng["R2"] {
-		fails = append(fails, fmt.Sprintf("Kamailio sent R2 c1's %v under cookie %s", r.Value["command"], r.Cookie))
+		s := fmt.Sprintf("Kamailio sent R2 c1's %v under cookie %s", r.Value["command"], r.Cookie)
+		if gave.yes && !r.At.Before(gave.at) {
+			voids = append(voids, s+": it gave up on R")
+		} else {
+			fails = append(fails, s)
+		}
 	}
 	return g1.NewObservation("m05-c1-dialog", fails, append(voids, unread(l.JournalCut)...))
 }

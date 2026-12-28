@@ -31,6 +31,7 @@ import (
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g2"
 	"github.com/thc1006/dra-voip/test/e2e/g2/gatefault"
+	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/ngstream"
 )
 
@@ -192,16 +193,112 @@ func sent(c call, method, id string) time.Time {
 // timeoutLine is what Kamailio logs as it disables a relay for 60 s (g2.cfg).
 var timeoutLine = regexp.MustCompile(`send_rtpp_command\(\): timeout waiting reply for command "[^"]*" from RTPEngine <udp:([^>]+)>`)
 
-// stall judges m05-stall-precondition: Kamailio's log has no timeout of
-// R's gate at gate, which the hold of c3 can cause.
-func stall(kamailioLog []byte, gate netip.AddrPort) g1.Observation {
-	var voids []string
+// ngTimeout is how long Kamailio waits for the reply to each copy of a
+// request (rtpengine_tout_ms in g2.cfg).
+const ngTimeout = time.Second
+
+// timeouts returns how often Kamailio's log says it gave up on R's gate.
+func timeouts(kamailioLog []byte, gate netip.AddrPort) int {
+	n := 0
 	for line := range bytes.Lines(kamailioLog) {
 		if m := timeoutLine.FindSubmatch(line); m != nil && string(m[1]) == gate.String() {
-			voids = append(voids, "Kamailio gave up on R: "+string(bytes.TrimSpace(line)))
+			n++
 		}
 	}
-	return g1.NewObservation("m05-stall-precondition", nil, voids)
+	return n
+}
+
+// unanswered is a request that R's gate did not answer within ngTimeout of
+// its last copy.
+type unanswered struct {
+	first, last time.Time
+	value       map[string]any
+	answer      time.Time // the zero time for none
+}
+
+// unansweredBy returns the requests of udps that gate left unanswered.
+func unansweredBy(gate netip.AddrPort, udps []capture.UDP) []unanswered {
+	reqs := map[string]*unanswered{}
+	var cookies []string
+	for _, u := range udps {
+		cookie, d, ok := gatefault.Datagram(u.Payload)
+		if !ok || u.Dst != gate {
+			continue
+		}
+		if reqs[cookie] == nil {
+			reqs[cookie] = &unanswered{first: u.At, value: d}
+			cookies = append(cookies, cookie)
+		}
+		reqs[cookie].last = u.At
+	}
+	var late []unanswered
+	for _, cookie := range cookies {
+		r := *reqs[cookie]
+		if a := answers(udps, gate, cookie); len(a) > 0 {
+			r.answer = a[0].At
+		}
+		if r.answer.IsZero() || r.answer.After(r.last.Add(ngTimeout)) {
+			late = append(late, r)
+		}
+	}
+	return late
+}
+
+// giveUp is the first time that Kamailio gave up on R: at is when, and
+// asked is when it first sent a request that R left unanswered. Both are
+// zero when the capture does not show them.
+type giveUp struct {
+	yes       bool
+	asked, at time.Time
+}
+
+// firstGiveUp returns the first of the n times that Kamailio's log says it
+// gave up on R, which left reqs unanswered.
+func firstGiveUp(n int, reqs []unanswered) giveUp {
+	g := giveUp{yes: n > 0}
+	if n == 0 || len(reqs) < n {
+		return g
+	}
+	byFirst := func(a, b unanswered) int { return a.first.Compare(b.first) }
+	byLast := func(a, b unanswered) int { return a.last.Compare(b.last) }
+	g.asked, g.at = slices.MinFunc(reqs, byFirst).first, slices.MinFunc(reqs, byLast).last.Add(ngTimeout)
+	return g
+}
+
+// excuses reports whether Kamailio may have kept from R what a UA asked
+// for at t, or never if t is zero. While it waits for R, the UA's message
+// may wait too, so only one from before that wait was due at R.
+func (g giveUp) excuses(t time.Time) bool {
+	return g.yes && (t.IsZero() || !t.Before(g.asked))
+}
+
+// stall judges m05-stall: Kamailio did not give up on R's gate, as its log
+// says n times. The void has each of reqs, which the gate left unanswered,
+// and says whether that came of the hold of c3's offer, which M05 makes, or
+// of R. It hides no other row's fail.
+func stall(n int, reqs []unanswered, l gatefault.Late) g1.Observation {
+	if n == 0 {
+		return g1.NewObservation("m05-stall", nil, nil)
+	}
+	hit, held := gatefault.At(l.Hold, "hit "+fault.GateRequestRead)
+	released, _ := gatefault.At(l.Hold, "released "+fault.GateRequestRead)
+	var voids []string
+	for _, r := range reqs {
+		whose, answer := "R", "never"
+		if held && !r.first.Add(ngTimeout).Before(hit) && !r.last.Add(ngTimeout).After(released) {
+			whose = "environment, the hold of c3's offer"
+		}
+		if !r.answer.IsZero() {
+			answer = "at " + r.answer.Format(time.RFC3339Nano)
+		}
+		journaled := slices.ContainsFunc(l.Journal, func(j journal.Record) bool { return j.ID != "" && j.ID == r.value["dra-request-id"] })
+		voids = append(voids, fmt.Sprintf("%s: Kamailio gave up on the %v of %v, which reached R from %s to %s; R answered %s; in R's journal: %t",
+			whose, r.value["command"], r.value["call-id"], r.first.Format(time.RFC3339Nano), r.last.Format(time.RFC3339Nano), answer, journaled))
+	}
+	if len(reqs) < n {
+		voids = append(voids, fmt.Sprintf("environment: Kamailio gave up on R %d times, but the capture has %d requests that R did not answer in time", n, len(reqs)))
+	}
+	return g1.NewObservation("m05-stall", nil, voids)
 }
 
 // cutoff judges m05-cutoff: R's admission closed at td, after the hold
