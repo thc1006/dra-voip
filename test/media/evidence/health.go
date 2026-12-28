@@ -50,6 +50,8 @@ type CaptureFacts struct {
 	CarriesSIP, InviteAndOK, RTPBothWays bool
 	// KernelDrops is nil if tcpdump did not print it.
 	KernelDrops *int
+	// Lost is why the pcap may lack a datagram that tcpdump captured.
+	Lost string
 	// Control holds the capture time of each packet of the control traffic.
 	Control []time.Time
 }
@@ -75,7 +77,7 @@ type Health struct {
 // mode, got SIGINT or SIGTERM at least a second after the first BYE, wrote a
 // packet after that BYE, printed its statistics, exited 0 and left a whole
 // pcap that runs past the BYE. Its drops are known if tcpdump printed 0
-// kernel drops.
+// kernel drops and the pcap lacks nothing it captured.
 func Assess(f CaptureFacts) Health {
 	var ready, stop []string
 	if f.ListeningAt.IsZero() || !f.ListeningAt.Before(f.CallStartAt) {
@@ -107,7 +109,7 @@ func Assess(f CaptureFacts) Health {
 			stop = append(stop, c.what)
 		}
 	}
-	h := Health{ReadyOK: len(ready) == 0, StopOK: len(stop) == 0, DropsOK: f.KernelDrops != nil && *f.KernelDrops == 0}
+	h := Health{ReadyOK: len(ready) == 0, StopOK: len(stop) == 0, DropsOK: f.KernelDrops != nil && *f.KernelDrops == 0 && f.Lost == ""}
 	if !h.ReadyOK {
 		h.Reasons = append(h.Reasons, "observation-requirement/capture-ready: "+strings.Join(ready, "; "))
 	}
@@ -119,6 +121,8 @@ func Assess(f CaptureFacts) Health {
 		h.Reasons = append(h.Reasons, "observation-requirement/capture-drops: kernel drops unknown")
 	case *f.KernelDrops != 0:
 		h.Reasons = append(h.Reasons, fmt.Sprintf("observation-requirement/capture-drops: %d dropped by the kernel", *f.KernelDrops))
+	case f.Lost != "":
+		h.Reasons = append(h.Reasons, "observation-requirement/capture-drops: the pcap "+f.Lost)
 	}
 	if !f.ConnectAt.IsZero() && f.IntervalEnd.After(f.ConnectAt) {
 		h.Gaps = ControlGaps(f.Control, f.ConnectAt, f.IntervalEnd)

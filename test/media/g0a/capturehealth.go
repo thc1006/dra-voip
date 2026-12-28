@@ -49,7 +49,7 @@ type Point struct {
 func PointHealth(cp runjson.Capture, p Point) (runjson.CaptureHealth, bool) {
 	f := health.CaptureFacts{ListeningAt: cp.Start, CaptureStart: cp.Start, CaptureEnd: cp.End, Signal: string(cp.Stop.Signal),
 		ExitCode: cp.Stop.ExitCode, ImmediateMode: cp.ImmediateMode, StatsPrinted: cp.StatsPrinted, TailComplete: cp.TailComplete,
-		KernelDrops: cp.KernelDrops, CallStartAt: p.Start, ConnectAt: p.Connect, IntervalEnd: p.End,
+		KernelDrops: cp.KernelDrops, Lost: cp.Lost, CallStartAt: p.Start, ConnectAt: p.Connect, IntervalEnd: p.End,
 		CarriesSIP: p.CarriesSIP, InviteAndOK: p.InviteAndOK, RTPBothWays: p.RTPBothWays, Control: p.ControlAt}
 	if cp.Stop.At != nil {
 		f.SignalAt = *cp.Stop.At

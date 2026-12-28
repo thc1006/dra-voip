@@ -113,6 +113,7 @@ func dropsOK(h evidence.Health) bool { return h.DropsOK }
 func TestDropsUnknownFacts(t *testing.T) {
 	check(t, func(f *evidence.CaptureFacts) { f.KernelDrops = nil }, "capture-drops", dropsOK, false)
 	check(t, func(f *evidence.CaptureFacts) { f.KernelDrops = new(1) }, "capture-drops", dropsOK, false)
+	check(t, func(f *evidence.CaptureFacts) { f.Lost = "has 1 frames cut short" }, "capture-drops", dropsOK, false)
 	check(t, func(*evidence.CaptureFacts) {}, "capture-drops", dropsOK, true)
 }
 

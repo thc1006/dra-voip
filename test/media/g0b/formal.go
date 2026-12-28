@@ -325,6 +325,8 @@ func captureLost(h runjson.CaptureHealth, c runjson.Capture, n int, rerr error) 
 		return "did not run from before the call"
 	case h.Stop.IntervalEnd == nil || c.Stop.At == nil || c.Stop.At.Before(*h.Stop.IntervalEnd) || c.Stop.ExitCode != 0:
 		return "did not run until the BYE"
+	case c.Lost != "":
+		return c.Lost
 	case !h.Drops.OK:
 		return "dropped packets"
 	case err != nil:
