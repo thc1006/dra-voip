@@ -38,7 +38,7 @@ import (
 func (e *Executor) Mark(ctx context.Context, sets []v1alpha1.SetAuthority, whole bool) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	// The first steps report a record that does not load or is lost.
+	// Other steps report a record that does not load or is lost.
 	r, err := e.load()
 	if e.marked || err != nil || r.Lost {
 		return nil
