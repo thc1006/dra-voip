@@ -168,7 +168,9 @@ func TestGatherEtcInputs(t *testing.T) {
 	h.qemu["networks/autostart/default.xml"] = "l"
 	h.profiles = "libvirtd (enforce)\n"
 	first := map[string]string{uuidOf("cp"): sha256Hex(profile("cp")), "NOT-A-UUID": "x"}
-	in, err := gatherEtc(t.Context(), h.env(), Baseline{FirstAppArmor: first})
+	h.files[appArmorDir+"/libvirt-"+uuidOf("cp")] = fakeFile{mode: 0o600, uid: 64055, gid: 992}
+	access := map[string]string{uuidOf("cp"): "-rw-r--r-- 0:0"}
+	in, err := gatherEtc(t.Context(), h.env(), Baseline{FirstAppArmor: first, FirstAccess: access})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -180,6 +182,8 @@ func TestGatherEtcInputs(t *testing.T) {
 		AppArmorFiles:  map[string]string{"TEMPLATE.qemu": sha256Hex("template\n"), "libvirt-" + uuidOf("cp"): sha256Hex(profile("cp"))},
 		LabUUIDs:       uuids,
 		FirstSHA:       first,
+		AppArmorAccess: map[string]string{"TEMPLATE.qemu": "-rw-r--r-- 0:0", "libvirt-" + uuidOf("cp"): "-rw------- 64055:992"},
+		FirstAccess:    access,
 		LoadedProfiles: "libvirtd (enforce)\n",
 		QemuFiles: map[string]string{"other-vm.xml": sha256Hex("<domain/>"), "networks/default.xml": sha256Hex("<network/>"),
 			"networks/autostart/default.xml": "type l"},
@@ -227,7 +231,7 @@ func TestFirstAppArmorRecorded(t *testing.T) {
 	cp, ua := uuidOf("cp"), uuidOf("ua-1")
 	h.appArmor["libvirt-"+cp] = profile("cp")
 	h.appArmor["libvirt-"+ua] = profile("ua-1")
-	if err := writeFirstAppArmor(e.StateDir, map[string]string{cp: sha256Hex(profile("cp"))}); err != nil {
+	if err := writeFirst(firstAppArmorPath(e.StateDir), map[string]string{cp: sha256Hex(profile("cp"))}); err != nil {
 		t.Fatal(err)
 	}
 	base, err := loadBaseline(e.StateDir, nil)
@@ -242,25 +246,42 @@ func TestFirstAppArmorRecorded(t *testing.T) {
 	if !slices.ContainsFunc(r.Notes, func(n string) bool { return strings.Contains(n, "recorded late") && strings.Contains(n, ua) }) {
 		t.Errorf("notes %q", r.Notes)
 	}
-	first, err := readFirstAppArmor(e.StateDir)
+	first, err := readFirst(firstAppArmorPath(e.StateDir))
 	if err != nil || first[ua] != sha256Hex(profile("ua-1")) || first[cp] != sha256Hex(profile("cp")) {
 		t.Errorf("persistent record %v %v", first, err)
 	}
+	access, err := readFirst(firstAccessPath(e.StateDir))
+	if err != nil || access[ua] != "-rw-r--r-- 0:0" || access[cp] != "-rw-r--r-- 0:0" {
+		t.Errorf("persistent record %v %v", access, err)
+	}
+	// The next teardown holds the profile to it.
+	h.files[appArmorDir+"/libvirt-"+ua] = fakeFile{mode: 0o666}
+	if base, err = loadBaseline(e.StateDir, nil); err != nil {
+		t.Fatal(err)
+	}
+	base.NoBuild, base.BuildID = false, testBuild
+	if r, err = GatherResidue(t.Context(), e, base); err != nil || len(r.Violations) != 1 || !strings.Contains(r.Violations[0], "mode and owner -rw-rw-rw- 0:0") {
+		t.Errorf("a loosened mode: %q %v", r.Violations, err)
+	}
+	if access, err = readFirst(firstAccessPath(e.StateDir)); err != nil || access[ua] != "-rw-r--r-- 0:0" {
+		t.Errorf("the record changed to %v %v", access, err)
+	}
+	delete(h.files, appArmorDir+"/libvirt-"+ua)
 
 	// A recorded profile that is gone stays a violation, and so does a
 	// record of no lab UUID, which is kept as it is.
 	delete(h.appArmor, "libvirt-"+cp)
 	first["NOT-A-UUID"] = "x"
-	if err := writeFirstAppArmor(e.StateDir, first); err != nil {
+	if err := writeFirst(firstAppArmorPath(e.StateDir), first); err != nil {
 		t.Fatal(err)
 	}
-	if base.FirstAppArmor, err = readFirstAppArmor(e.StateDir); err != nil {
+	if base.FirstAppArmor, err = readFirst(firstAppArmorPath(e.StateDir)); err != nil {
 		t.Fatal(err)
 	}
 	if r, err = GatherResidue(t.Context(), e, base); err != nil || len(r.Violations) != 2 {
 		t.Errorf("violations %q %v, want a missing profile and a bad record", r.Violations, err)
 	}
-	if after, _ := readFirstAppArmor(e.StateDir); !maps.Equal(after, first) {
+	if after, _ := readFirst(firstAppArmorPath(e.StateDir)); !maps.Equal(after, first) {
 		t.Errorf("the record changed to %v", after)
 	}
 

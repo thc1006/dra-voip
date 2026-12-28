@@ -19,6 +19,7 @@ package labctl
 import (
 	"context"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -200,7 +201,7 @@ func TestUpAppArmorFirst(t *testing.T) {
 	e.Exec = newTools(h).exec
 	cpUUID, _ := lab.VMUUID("cp")
 	h.before[virshKey("start", "dravoip-lab-worker-a")] = func() {
-		if first, err := readFirstAppArmor(e.StateDir); err != nil || first[cpUUID] != sha256Hex("profile of "+cpUUID+"\n") {
+		if first, err := readFirst(firstAppArmorPath(e.StateDir)); err != nil || first[cpUUID] != sha256Hex("profile of "+cpUUID+"\n") {
 			t.Errorf("cp's profile not recorded before the next start: %v %v", first, err)
 		}
 	}
@@ -208,25 +209,36 @@ func TestUpAppArmorFirst(t *testing.T) {
 	if _, err := Up(context.Background(), e, UpOptions{VMUser: "dravoip"}); err != nil {
 		t.Fatal(err)
 	}
-	// A later build must find the same profile.
+	// A later build must find the same profile, with the same mode.
 	ua2, _ := lab.VMUUID("ua-2")
-	first, _ := readFirstAppArmor(e.StateDir)
-	first[ua2] = strings.Repeat("e", 64)
-	if err := writeFirstAppArmor(e.StateDir, first); err != nil {
-		t.Fatal(err)
-	}
-	h2 := newFakeHost(t)
-	newHostReads(t, h2)
-	e2 := upEnv(h2)
-	e2.StateDir = e.StateDir
-	for _, p := range []string{"current", "pending"} {
-		_ = os.Remove(filepath.Join(e.StateDir, p))
-	}
-	e2.Exec = newTools(h2).exec
-	newBuildID = func(time.Time) (string, error) { return otherBuild, nil }
-	upPhases = []upPhase{bootRecord(h2), {"domains", domains}}
-	if _, err := Up(context.Background(), e2, UpOptions{VMUser: "dravoip"}); err == nil || !strings.Contains(err.Error(), "not "+strings.Repeat("e", 64)+" as first recorded") {
-		t.Errorf("up: %v", err)
+	first, _ := readFirst(firstAppArmorPath(e.StateDir))
+	other := maps.Clone(first)
+	other[ua2] = strings.Repeat("e", 64)
+	for _, tc := range []struct {
+		first map[string]string
+		mode  fs.FileMode
+		want  string
+	}{
+		{other, 0o644, "not " + strings.Repeat("e", 64) + " as first recorded"},
+		{first, 0o664, "has mode and owner -rw-rw-r-- 0:0, not -rw-r--r-- 0:0 as first recorded"},
+	} {
+		if err := writeFirst(firstAppArmorPath(e.StateDir), tc.first); err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range []string{"current", "pending", "builds/" + otherBuild} {
+			_ = os.RemoveAll(filepath.Join(e.StateDir, p))
+		}
+		h2 := newFakeHost(t)
+		newHostReads(t, h2)
+		h2.files[appArmorDir+"/libvirt-"+ua2] = fakeFile{mode: tc.mode}
+		e2 := upEnv(h2)
+		e2.StateDir = e.StateDir
+		e2.Exec = newTools(h2).exec
+		newBuildID = func(time.Time) (string, error) { return otherBuild, nil }
+		upPhases = []upPhase{bootRecord(h2), {"domains", domains}}
+		if _, err := Up(context.Background(), e2, UpOptions{VMUser: "dravoip"}); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("up: %v, want %s", err, tc.want)
+		}
 	}
 }
 

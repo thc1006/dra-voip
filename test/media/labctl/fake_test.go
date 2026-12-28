@@ -140,6 +140,9 @@ func (h *fakeHost) lstat(p string) (fs.FileInfo, error) {
 		return nil, &fs.PathError{Op: "lstat", Path: p, Err: syscall.EACCES}
 	}
 	f, ok := h.files[p]
+	if _, profile := h.appArmor[filepath.Base(p)]; !ok && profile && filepath.Dir(p) == appArmorDir {
+		f, ok = fakeFile{mode: 0o644}, true
+	}
 	if !ok {
 		return nil, &fs.PathError{Op: "lstat", Path: p, Err: syscall.ENOENT}
 	}
