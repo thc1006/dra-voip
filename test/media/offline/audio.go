@@ -271,15 +271,16 @@ func negativeAudio(d judge.Direction, h heard, p oracle.Params, b oracle.Batch, 
 	// A delay of the direction's own over the derived one voids a derived
 	// tail: the derivation does not hold here.
 	var worst judge.Delay
+	var seq uint16 // worst's packet
 	for _, x := range placed {
 		if x.Frame == 0 && x.Pos >= 0 {
 			pkt := judge.LastPacket{Arrival: h.recv.Pkts[x.Pkt].At.UnixNano(), Placed: true, Lo: x.Lo, Hi: x.Hi}
 			if d := judge.CheckDelay(h.r, pkt, n, media(p, b), h.clk); d.Least > worst.Least {
-				worst = d
+				worst, seq = d, h.recv.Pkts[x.Pkt].Seq
 			}
 		}
 	}
-	if why := tail.Void(worst); why != nil {
+	if why := tail.Void(worst, seq); why != nil {
 		return void(why...)
 	}
 	end := h.toWAV(bye.Add(-500 * time.Millisecond)).Lo.Frames

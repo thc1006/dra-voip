@@ -43,7 +43,7 @@ func played(p oracle.Params, src playfile.Spec) heard {
 	var h heard
 	for i := 0; (i+1)*160 <= len(pcm); i++ {
 		payload := g711.Encode(nil, pcm[i*160:(i+1)*160])
-		pkt := align.Pkt{At: t0.Add(time.Duration(i) * 20 * time.Millisecond), Seq: uint16(i), TS: uint32(i * 160),
+		pkt := align.Pkt{At: t0.Add(time.Duration(i) * 20 * time.Millisecond), Seq: uint16(1000 + i), TS: uint32(i * 160),
 			Payload: payload, Samples: g711.Decode(nil, payload)}
 		h.recv.Pkts = append(h.recv.Pkts, pkt)
 		h.wav = append(h.wav, pkt.Samples...)
@@ -425,8 +425,8 @@ func TestNegativeAudio(t *testing.T) {
 	at4 := judge.Interval{From: t0.Add(4 * time.Second), To: t0.Add(4*time.Second + time.Millisecond)}
 	derived := b
 	derived.BracketWidthTolMs = -1
-	if js := negativeAudio(d, delayed, p, derived, at4, "port-block", "relay-1", bye, 0); len(js) != 1 || key(js[0]) != "negative-audio void derivation/tail-bound-exceeded" {
-		t.Errorf("own delay over the derived one: %+v, want negative-audio void for the tail bound", js)
+	if js := negativeAudio(d, delayed, p, derived, at4, "port-block", "relay-1", bye, 0); len(js) != 1 || key(js[0]) != "negative-audio void derivation/tail-bound-exceeded" || !strings.Contains(js[0].Reasons[0], " for packet 1004,") {
+		t.Errorf("own delay over the derived one: %+v, want negative-audio void for the tail bound of packet 1004", js)
 	}
 	if js := negativeAudio(d, delayed, p, b, at4, "port-block", "relay-1", bye, 0); slices.ContainsFunc(js, func(j judge.Judgment) bool { return j.Result == judge.Void }) {
 		t.Errorf("own delay over the derived one, measured tail: %+v, want no void", js)
