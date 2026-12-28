@@ -723,7 +723,7 @@ func TestX04Left(t *testing.T) {
 		t.Errorf("PlannedEnd() of what is left = %+v, %v; want fail", o, err)
 	}
 	clocks, _ := os.ReadFile(filepath.Join(out, "clocks.txt"))
-	if d := clockDiff(out); strings.Count(string(clocks), "\n") != 4 || d <= 0 || d >= maxClockDiff || !strings.Contains(calls, "on 10.78.0.22 date") {
+	if d, known := clockDiff(out); !known || strings.Count(string(clocks), "\n") != 4 || d <= 0 || d >= maxClockDiff || !strings.Contains(calls, "on 10.78.0.22 date") {
 		t.Errorf("clocks.txt %q gives %v, want two lines of row 0 and two of the exit that differ by less than %v", clocks, d, maxClockDiff)
 	}
 	// Call c is known also when it does not end in row 20, and with a last

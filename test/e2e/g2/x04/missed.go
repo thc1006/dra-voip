@@ -54,7 +54,7 @@ func Missed(dir string) (g1.Observation, bool, error) {
 		voids = append(voids, "missed.txt is empty or ends within a line")
 	}
 	stall, windows := missedInStall(dir)
-	diff := clockDiff(dir)
+	diff, _ := clockDiff(dir)
 	for line := range strings.Lines(string(b)) {
 		what, why, _ := strings.Cut(strings.TrimSpace(line), ": ")
 		cut := !strings.HasSuffix(line, "\n") // maybe within the limit
@@ -142,13 +142,13 @@ const maxClockDiff = time.Second
 // steps, and the host's, which times the beats, may differ. Each line of
 // clocks.txt has the VM's IP and its time between two of the host's, from
 // row 0 or the exit. A line that took ssh longer than maxClockDiff counts
-// only with what it shows for certain.
-func clockDiff(dir string) time.Duration {
+// only with what it shows for certain. known is whether both VMs have a
+// line of row 0 and one of the exit.
+func clockDiff(dir string) (diff time.Duration, known bool) {
 	b, err := os.ReadFile(filepath.Join(dir, "clocks.txt"))
 	if err != nil {
-		return maxClockDiff
+		return maxClockDiff, false
 	}
-	var diff time.Duration
 	lines := map[string]int{}
 	for l := range strings.Lines(string(b)) {
 		var ip string
@@ -164,9 +164,9 @@ func clockDiff(dir string) time.Duration {
 		diff = max(diff, time.Duration(vm-before), time.Duration(after-vm))
 	}
 	if lines["10.78.0.21"] < 2 || lines["10.78.0.22"] < 2 {
-		return max(diff, maxClockDiff)
+		return max(diff, maxClockDiff), false
 	}
-	return diff
+	return diff, true
 }
 
 // in reports whether s may have run in one of the stalls, when its clock

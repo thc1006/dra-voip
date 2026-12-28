@@ -150,27 +150,28 @@ func TestClockDiff(t *testing.T) {
 	for _, tc := range []struct {
 		name, clocks string
 		want         time.Duration
+		known        bool
 	}{
-		{"both VMs", ua1 + ua1 + near + near, 1500},
-		{"each VM in row 0 only", ua1 + near, maxClockDiff},
-		{"a slow ssh at the exit", ua1 + near + "10.78.0.21 5000000000 5000001000 17000000000\n" + near, maxClockDiff},
-		{"a third, slow line", ua1 + ua1 + near + near + "10.78.0.21 5000000000 5000001000 17000000000\n", 1500},
-		{"a slow ssh to a VM 2 s ahead", ua1 + "10.78.0.22 5000000000 19000000000 17000000000\n", 2 * time.Second},
-		{"one 2 s ahead", ua1 + ua2, 2 * time.Second},
-		{"one 2 s behind", ua1 + "10.78.0.22 5000000000 3000000000 5000000000\n", 2 * time.Second},
-		{"one VM only", ua1 + ua1, maxClockDiff},
-		{"one VM only, 2 s ahead", ua2, 2 * time.Second},
-		{"broken lines", "10.78.0.21\n" + ua1 + ua1 + "\n" + near + near + "10.78.0.22 1000 90", 1500},
-		{"cut in the last number", ua1 + ua1 + near + "10.78.0.22 1000 900 11", maxClockDiff},
-		{"nothing", "", maxClockDiff},
+		{"both VMs", ua1 + ua1 + near + near, 1500, true},
+		{"each VM in row 0 only", ua1 + near, maxClockDiff, false},
+		{"a slow ssh at the exit", ua1 + near + "10.78.0.21 5000000000 5000001000 17000000000\n" + near, maxClockDiff, false},
+		{"a third, slow line", ua1 + ua1 + near + near + "10.78.0.21 5000000000 5000001000 17000000000\n", 1500, true},
+		{"a slow ssh to a VM 2 s ahead", ua1 + "10.78.0.22 5000000000 19000000000 17000000000\n", 2 * time.Second, false},
+		{"one 2 s ahead", ua1 + ua2, 2 * time.Second, false},
+		{"one 2 s behind", ua1 + "10.78.0.22 5000000000 3000000000 5000000000\n", 2 * time.Second, false},
+		{"one VM only", ua1 + ua1, maxClockDiff, false},
+		{"one VM only, 2 s ahead", ua2, 2 * time.Second, false},
+		{"broken lines", "10.78.0.21\n" + ua1 + ua1 + "\n" + near + near + "10.78.0.22 1000 90", 1500, true},
+		{"cut in the last number", ua1 + ua1 + near + "10.78.0.22 1000 900 11", maxClockDiff, false},
+		{"nothing", "", maxClockDiff, false},
 	} {
 		dir := t.TempDir()
 		labfake.WriteFiles(t, map[string]string{filepath.Join(dir, "clocks.txt"): tc.clocks})
-		if got := clockDiff(dir); got != tc.want {
-			t.Errorf("clockDiff() of %s = %v, want %v", tc.name, got, tc.want)
+		if got, known := clockDiff(dir); got != tc.want || known != tc.known {
+			t.Errorf("clockDiff() of %s = %v, %t, want %v, %t", tc.name, got, known, tc.want, tc.known)
 		}
 	}
-	if got := clockDiff(t.TempDir()); got != maxClockDiff {
-		t.Errorf("clockDiff() without clocks.txt = %v, want %v", got, maxClockDiff)
+	if got, known := clockDiff(t.TempDir()); got != maxClockDiff || known {
+		t.Errorf("clockDiff() without clocks.txt = %v, %t, want %v, false", got, known, maxClockDiff)
 	}
 }

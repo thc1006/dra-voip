@@ -96,18 +96,66 @@ func sameRelay(dir, claim string) (fails, voids []string) {
 	return fails, voids
 }
 
+// replayTime is the time from the start of the replay row to that of row
+// 20, which ends call c. An error says why one is missing, and is zero,
+// or that a line of steps.txt cannot be read.
+func replayTime(dir string) (in lab.Window, err error) {
+	steps, at, err := stepTimes(dir)
+	i, j := slices.Index(steps, "row replay"), slices.Index(steps, "row 20")
+	if i >= 0 {
+		in.From = at[i]
+	}
+	if i >= 0 && j > i {
+		in.To = at[j]
+	} else {
+		err = errors.Join(err, errors.New("steps.txt has no replay row before row 20"))
+	}
+	return in, err
+}
+
+// callHeard judges m12-c-audio: both UAs of call c hear each other from
+// the start of the replay row to resumeEdge before row 20. It does not
+// hold when one of them paused its sending from resumeEdge before the
+// replay row to row 20, as hear then leaves out a part of that time, or
+// when the clocks of the UAs and of steps.txt may be further apart than
+// that, or clocks.txt does not tell. Without a row 20, what they heard while both sent is judged.
+func callHeard(dir string) g1.Observation {
+	e := readEars(dir, "replay")
+	in, err := replayTime(dir)
+	if err != nil {
+		e.voids = append(e.voids, g0a.MaskText(dir, err.Error()))
+	}
+	if in.From.IsZero() {
+		return g1.NewObservation("m12-c-audio", nil, e.voids)
+	}
+	if in.To.IsZero() {
+		in.To = overlap(e.sides["c"], e.sides["c"]).To
+	}
+	switch d, known := clockDiff(dir); {
+	case d > resumeEdge:
+		e.voids = append(e.voids, fmt.Sprintf("the clocks of the UAs and the driver may differ by %v", d))
+	case !known:
+		e.voids = append(e.voids, "clocks.txt does not show how far the clocks of the UAs and the driver differ")
+	}
+	in.From = in.From.Add(-resumeEdge)
+	for _, s := range e.sides["c"] {
+		if !slices.ContainsFunc(talks(s.Out), func(w lab.Window) bool {
+			return !w.From.After(in.From) && !w.To.Before(in.To)
+		}) {
+			e.voids = append(e.voids, fmt.Sprintf("%s did not send throughout the replay", s.from))
+		}
+	}
+	e.hear("c", in)
+	return g1.NewObservation("m12-c-audio", e.fails, e.voids)
+}
+
 // replayWindow judges call's SIP in the bridge capture before the start of
 // row 20. From that of the replay row on, only an ACK may come.
 func replayWindow(dir, call string, rs []replay) (fails, voids []string, err error) {
-	steps, at, err := stepTimes(dir)
-	if err != nil {
-		return nil, nil, err
+	in, broken := replayTime(dir)
+	if in.To.IsZero() {
+		return nil, nil, broken
 	}
-	i, j := slices.Index(steps, "row replay"), slices.Index(steps, "row 20")
-	if i < 0 || j < i {
-		return nil, nil, errors.New("steps.txt has no replay row before row 20")
-	}
-	in := lab.Window{From: at[i], To: at[j]}
 	udps, st, err := capture.ReadUDP(filepath.Join(dir, "capture", "bridge.pcap"))
 	if err != nil {
 		return nil, nil, err
@@ -147,5 +195,5 @@ func replayWindow(dir, call string, rs []replay) (fails, voids []string, err err
 	if last.IsZero() || in.To.Sub(last) < afterReplay {
 		voids = append(voids, fmt.Sprintf("the bridge capture does not show %v from the last replayed request to row 20", afterReplay))
 	}
-	return fails, voids, nil
+	return fails, voids, broken
 }

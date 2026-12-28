@@ -94,12 +94,10 @@ func readEars(dir, variant string) *ears {
 	} else {
 		e.holes = append(e.holes, bridgeHoles(dir, st, steps, at)...)
 	}
-	end := time.Unix(math.MaxInt32, 0) // a stall from the last beat on
-	if errAt == nil {
-		end = at[len(at)-1]
-	}
 	var errS error
-	e.stalls, errS = Stalls(filepath.Join(dir, "heartbeat.txt"), end)
+	// The driver may have stopped in any step, so nothing is known of the
+	// time after the last beat.
+	e.stalls, errS = Stalls(filepath.Join(dir, "heartbeat.txt"), time.Unix(math.MaxInt32, 0))
 	e.unsure = errS != nil
 	var errO error
 	e.params, e.batch, errO = labOracle()

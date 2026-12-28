@@ -126,11 +126,11 @@ func TestJudgeM12(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			obs, err := JudgeM12(writeRun(t, tc.record, callC))
-			if err != nil || len(obs) != 8 || obs[1].Kind != "x04-order" || string(obs[1].Result) != tc.want {
+			if err != nil || len(obs) != 9 || obs[1].Kind != "x04-order" || string(obs[1].Result) != tc.want {
 				t.Fatalf("JudgeM12() = %+v, %v; want x04-order %s", obs, err, tc.want)
 			}
-			if o := obs[7]; o.Kind != "m12-c-audio" || o.Result != "void" {
-				t.Errorf("the last row is %+v, want m12-c-audio void", o)
+			if o := obs[8]; o.Kind != "m12-c-gaps" || o.Result != "void" {
+				t.Errorf("the last row is %+v, want m12-c-gaps void", o)
 			}
 			if got := fmt.Sprint(obs[1].Reasons); !strings.Contains(got, tc.reason) {
 				t.Errorf("reasons = %s, want one with %q", got, tc.reason)
@@ -145,7 +145,7 @@ func TestJudgeM12Topology(t *testing.T) {
 		t.Fatal(err)
 	}
 	obs, err := JudgeM12(dir)
-	if err != nil || len(obs) != 8 || obs[0].Kind != "x04-topology" || obs[0].Result != "void" {
+	if err != nil || len(obs) != 9 || obs[0].Kind != "x04-topology" || obs[0].Result != "void" {
 		t.Errorf("JudgeM12() with one block = %+v, %v; want x04-topology void", obs, err)
 	}
 }
@@ -199,7 +199,7 @@ func TestJudgeM12BadFiles(t *testing.T) {
 // TestJudgeM12NoCall has a driver that stopped before it wrote call c's
 // Call-ID. Another call that C's gate took is a violation then too.
 func TestJudgeM12NoCall(t *testing.T) {
-	kinds := []string{"x04-topology", "x04-order", "m12-journal-clean", "m12-replay-sent", "m12-refused", "m12-backend-clean", "m12-c-unaffected", "m12-c-audio"}
+	kinds := []string{"x04-topology", "x04-order", "m12-journal-clean", "m12-replay-sent", "m12-refused", "m12-backend-clean", "m12-c-unaffected", "m12-c-audio", "m12-c-gaps"}
 	epoch := func(e string) string {
 		return fmt.Sprintf(`{"type": "ADDED", "object": {"spec": {"claimUID": "c", "epoch": %q}}}`+"\n", e)
 	}
@@ -257,11 +257,11 @@ func TestJudgeM12Missed(t *testing.T) {
 		files              map[string]string
 		rows               int
 	}{
-		{"every name", "cluster: relay-c did not take block 1, b-1\n", "fail relay-c did not take block 1", nil, 9},
+		{"every name", "cluster: relay-c did not take block 1, b-1\n", "fail relay-c did not take block 1", nil, 10},
 		{"no claim of C", "cluster: relay-b took relay-a's block\n", "fail relay-b took", map[string]string{"handover.json": `{"block": "b-1", "old": "a", "oldEpoch": "e"}`}, 3},
 		{"no epoch of A", "cluster: relay-a has no RelayEpoch\n", "fail relay-a has no", map[string]string{"handover.json": `{"block": "b-1", "new": "c", "old": "a"}`}, 3},
-		{"one block", "cluster: relay-c did not take block 1, b-1\n", "void x04-topology does not hold beside", map[string]string{"slices.json": oneBlock}, 9},
-		{"an empty missed.txt", "", "void missed.txt is empty", nil, 9},
+		{"one block", "cluster: relay-c did not take block 1, b-1\n", "void x04-topology does not hold beside", map[string]string{"slices.json": oneBlock}, 10},
+		{"an empty missed.txt", "", "void missed.txt is empty", nil, 10},
 	} {
 		dir := writeRun(t, nil, callC)
 		labfake.WriteFiles(t, map[string]string{filepath.Join(dir, "missed.txt"): tc.missed})
@@ -278,7 +278,7 @@ func TestJudgeM12Missed(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(dir, "missed.txt"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if obs, err := JudgeM12(dir); err != nil || len(obs) != 9 || !first(obs[8], "x04-missed", "void ") {
+	if obs, err := JudgeM12(dir); err != nil || len(obs) != 10 || !first(obs[9], "x04-missed", "void ") {
 		t.Errorf("JudgeM12() with an unreadable missed.txt = %+v, %v; want x04-missed void", obs, err)
 	}
 }
@@ -329,7 +329,7 @@ func TestJudgeM12Replay(t *testing.T) {
 				t.Fatal(err)
 			}
 			obs, err := JudgeM12(dir)
-			if err != nil || len(obs) != 8 || obs[3].Kind != "m12-replay-sent" || string(obs[3].Result) != tc.sent ||
+			if err != nil || len(obs) != 9 || obs[3].Kind != "m12-replay-sent" || string(obs[3].Result) != tc.sent ||
 				obs[4].Kind != "m12-refused" || string(obs[4].Result) != tc.refused {
 				t.Errorf("JudgeM12() = %+v, %v; want m12-replay-sent %s, m12-refused %s", obs, err, tc.sent, tc.refused)
 			}
@@ -370,7 +370,7 @@ func TestJudgeM12Journal(t *testing.T) {
 				}
 			}
 			obs, err := JudgeM12(dir)
-			if err != nil || len(obs) != 8 || obs[2].Kind != "m12-journal-clean" || string(obs[2].Result) != tc.want {
+			if err != nil || len(obs) != 9 || obs[2].Kind != "m12-journal-clean" || string(obs[2].Result) != tc.want {
 				t.Errorf("JudgeM12() = %+v, %v; want m12-journal-clean %s", obs, err, tc.want)
 			}
 		})
