@@ -32,9 +32,11 @@ import (
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
-func TestT01(t *testing.T) {
-	const ready = `{"spec": {"nodeName": "worker-a"}, "status": {"conditions": [{"type": "Ready", "status": "True"}]}}`
-	run := wholeRun(t, runjson.Run{Environment: "g0b", Start: time.Date(2026, 12, 17, 3, 47, 41, 0, time.UTC)})
+// okCall returns the run.json and the lab/verdict.json of a lab m01 call
+// that is ok.
+func okCall(t *testing.T) (run, verdict []byte) {
+	t.Helper()
+	run = wholeRun(t, runjson.Run{Environment: "g0b", Start: time.Date(2026, 12, 17, 3, 47, 41, 0, time.UTC)})
 	r, err := runjson.Decode(bytes.NewReader(run))
 	if err != nil {
 		t.Fatal(err)
@@ -45,7 +47,12 @@ func TestT01(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ok := bytes.ReplaceAll(b, []byte("20261217T034741Z-45ec"), []byte(r.RunID))
+	return run, bytes.ReplaceAll(b, []byte("20261217T034741Z-45ec"), []byte(r.RunID))
+}
+
+func TestT01(t *testing.T) {
+	const ready = `{"spec": {"nodeName": "worker-a"}, "status": {"conditions": [{"type": "Ready", "status": "True"}]}}`
+	run, ok := okCall(t)
 	// verdict is the lab verdict with edit made to it.
 	verdict := func(edit func(v *lab.FinalVerdict)) string {
 		var v lab.FinalVerdict

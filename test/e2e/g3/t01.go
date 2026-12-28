@@ -47,23 +47,31 @@ func T01(dir string) ([]g1.Observation, error) {
 	if !ready || p.Spec.NodeName != "worker-a" {
 		o.Result, o.Reasons = "fail", []runjson.Reason{runjson.Reason("acceptance-limit/t01-ready: relay-1 on node " + p.Spec.NodeName + " is not Ready on worker-a")}
 	}
-	run, err := decodeCall(filepath.Join(dir, "call", "run.json"))
+	_, err := os.Stat(filepath.Join(dir, "call", "run.json"))
 	// t01.sh places no call when relay-1 never became a candidate.
 	if _, rerr := os.Stat(filepath.Join(dir, "relay.exit")); errors.Is(err, fs.ErrNotExist) && rerr == nil {
 		return []g1.Observation{o, {Kind: "t01-call", Result: "fail", Reasons: []runjson.Reason{"acceptance-limit/t01-call: relay-1 never became a candidate"}}}, nil
 	}
+	return []g1.Observation{o, callOK("t01-call", filepath.Join(dir, "call"))}, nil
+}
+
+// callOK is an observation of kind that holds when the lab m01 run in dir
+// is ok in its lab/verdict.json, a whole verdict of that run. It is void
+// when either file cannot be read or used.
+func callOK(kind, dir string) g1.Observation {
+	c := g1.Observation{Kind: kind, Result: "holds"}
+	run, err := decodeCall(filepath.Join(dir, "run.json"))
 	var v lab.FinalVerdict
 	if err == nil {
-		err = readJSON(filepath.Join(dir, "call", "lab", "verdict.json"), &v)
+		err = readJSON(filepath.Join(dir, "lab", "verdict.json"), &v)
 	}
 	// The judge has no build ID of its own: the verdict's is not compared.
 	if err == nil {
 		err = v.Check(v.BuildID, string(run.RunID))
 	}
-	c := g1.Observation{Kind: "t01-call", Result: "holds"}
 	switch {
 	case err != nil:
-		c.Result, c.Reasons = "void", []runjson.Reason{runjson.Reason("observation-requirement/t01-call: " + err.Error())}
+		c.Result, c.Reasons = "void", []runjson.Reason{runjson.Reason("observation-requirement/" + kind + ": " + err.Error())}
 	case !v.OK:
 		var failed []string
 		for _, part := range v.Parts {
@@ -71,7 +79,7 @@ func T01(dir string) ([]g1.Observation, error) {
 				failed = append(failed, part.Name)
 			}
 		}
-		c.Result, c.Reasons = "fail", []runjson.Reason{runjson.Reason("acceptance-limit/t01-call: the call's run is not ok: " + strings.Join(failed, ", "))}
+		c.Result, c.Reasons = "fail", []runjson.Reason{runjson.Reason("acceptance-limit/" + kind + ": the call's run is not ok: " + strings.Join(failed, ", "))}
 	}
-	return []g1.Observation{o, c}, nil
+	return c
 }
