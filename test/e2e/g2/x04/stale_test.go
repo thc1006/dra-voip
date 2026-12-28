@@ -85,6 +85,7 @@ func TestStaleQuarantine(t *testing.T) {
 		{"a packet in Cooling only", append(slices.Clone(window), state(3, 140, "Cooling"), state(4, 143, "Quarantined")), []capture.UDP{forgedAt(142, from, to, 7)}, nil, "void no forged packet"},
 		{"the quarantine lost", append(slices.Clone(moves), event(5, 200, "heartbeat", `{}`)), packet, nil, "void the record may lack an event"},
 		{"an event lost, then Cooling", append(slices.Clone(moves), state(5, 140, "Cooling")), packet, nil, "fail after 1 forged packets"},
+		{"Cooling lost, a packet before Available", append(slices.Clone(window), state(4, 170, "Available")), []capture.UDP{forgedAt(142, from, to, 7)}, nil, "void the record may lack an event"},
 		{"no moved counter", append(slices.Clone(window), state(3, 115, "Quarantined")), packet, nil, "void b-1 was quarantined, but not because"},
 		{"no window", []events.Event{cleaningAt(1, 100), state(2, 115, "Quarantined")}, packet, nil, "void the record has no quiet window"},
 		{"an event lost", append(slices.Clone(moves), state(5, 115.1, "Quarantined")), packet, nil, "void the record may lack an event"},
@@ -139,6 +140,28 @@ func TestStaleQuarantine(t *testing.T) {
 	lackingFiles(t, staleRun(run, ""), StaleQuarantine, append(files, "handover.json", "capture/tap-lm-worker-a.pcap")...)
 	stillFails(t, staleRun(append(slices.Clone(moves), state(4, 140, "Cooling")), ""), StaleQuarantine, files...)
 	stillFails(t, staleRun(run, strings.Repeat(claimEvent("c", "b-1"), 4)), StaleQuarantine, files...)
+	// A log without an event may be that of a process that quarantined the
+	// block, but what another shows still fails.
+	for _, log := range []string{"", events.Prefix + "{\n"} {
+		for want, r := range map[string][]events.Event{"fail after 1 forged packets": append(slices.Clone(moves), state(4, 140, "Cooling")), "void node-worker-a-node-2.log has no event": window} {
+			dir := staleRun(r, "")()
+			labfake.WriteFiles(t, map[string]string{filepath.Join(dir, "node-worker-a-node-2.log"): log})
+			if o, err := StaleQuarantine(dir); err != nil || !first(o, "x04-stale-quarantine", want) {
+				t.Errorf("StaleQuarantine() with a second log %q = %+v, %v; want %q", log, o, err, want)
+			}
+		}
+	}
+	// The process of the empty log may have ended Cleaning before the packet
+	// at 142 s, unless the other process logged an event after it.
+	for want, r := range map[string][]events.Event{"void node-worker-a-node-2.log has no event": window, "fail claim c got an allocation": past(window)} {
+		dir := isolationRun(t, r, []capture.UDP{forgedAt(142, from, to, 7)})
+		for f, b := range map[string]string{"forge.txt": "sent 7 1120 2\n", "watch-resourceclaims.json": pending + claimEvent("c", "b-1"), "node-worker-a-node-2.log": ""} {
+			labfake.WriteFiles(t, map[string]string{filepath.Join(dir, f): b})
+		}
+		if o, err := StaleQuarantine(dir); err != nil || !first(o, "x04-stale-quarantine", want) {
+			t.Errorf("StaleQuarantine() with a packet at 142 s and an empty log = %+v, %v; want %q", o, err, want)
+		}
+	}
 	// Each watch must have run to the end.
 	for _, f := range []string{"watch-resourceclaims.whole", "watch-setauthorities.whole"} {
 		dir := staleRun(run, "")()

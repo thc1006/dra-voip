@@ -30,6 +30,7 @@ import (
 
 	resourceapi "k8s.io/api/resource/v1"
 
+	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g2"
@@ -60,10 +61,7 @@ func StaleQuarantine(dir string) (g1.Observation, error) {
 	if h.Block == "" || h.New == "" || h.OldEpoch == "" {
 		return g1.Observation{}, errors.New("handover.json names no block, no claim of C or no epoch of A")
 	}
-	record, err := workerRecord(dir)
-	if err != nil {
-		return g1.Observation{}, err
-	}
+	record, errR := workerRecord(dir)
 	var fails, voids, got []string // got is what C got
 	var window, moved, left time.Time
 	var after []string // the block's states after its first Cleaning
@@ -96,7 +94,10 @@ func StaleQuarantine(dir string) (g1.Observation, error) {
 	}
 	end := window.Add(staleWatch)
 	_, lost := g1.Whole(record)
-	if lost != "" {
+	if errR != nil {
+		lost = g0a.MaskText(dir, errR.Error())
+		voids = append(voids, lost)
+	} else if lost != "" {
 		voids = append(voids, "the record may lack an event: "+lost)
 	} else if endedBefore(record, end) {
 		lost = fmt.Sprintf("it has no event later than %s after the start of A's quiet window", staleWatch)
@@ -105,7 +106,10 @@ func StaleQuarantine(dir string) (g1.Observation, error) {
 	if left.IsZero() {
 		left = end
 	}
-	n := 0
+	if sure := sureUntil(record, h.Block, h.OldEpoch); lost != "" && sure.Before(left) {
+		left = sure
+	}
+	n, err := 0, error(nil)
 	if window.IsZero() {
 		voids = append(voids, "the record has no quiet window of A's epoch")
 	} else if n, err = forged(dir, h.Block, window, left); err != nil {
@@ -129,6 +133,21 @@ func StaleQuarantine(dir string) (g1.Observation, error) {
 		fails = slices.Concat(fails, got, f)
 	}
 	return g1.NewObservation(kind, fails, voids), nil
+}
+
+// sureUntil returns the time of the last event, before any gap, of the
+// process that logged epoch's first quiet window of block. After it, a
+// record with holes may not show that block left Cleaning.
+func sureUntil(record []events.Event, block, epoch string) time.Time {
+	var last events.Event
+	for _, e := range record {
+		var d struct{ Block, Epoch string }
+		if e.Process == last.Process && e.Seq == last.Seq+1 ||
+			last.Process == "" && e.Kind == "quiet-window" && json.Unmarshal(e.Data, &d) == nil && d.Block == block && d.Epoch == epoch {
+			last = e
+		}
+	}
+	return time.Unix(0, last.Realtime)
 }
 
 // forged returns how many packets of forge.txt worker-a's tap shows from

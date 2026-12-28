@@ -40,11 +40,11 @@ import (
 // AuthorizeStart of the claim New of handover.json succeeded before the
 // block was Available again. A watch of the claims that did not run to
 // the end or never showed A's claim with the block, or a record that lost
-// an event before then or never shows that, voids it. In stale-sender the
-// record must go on past row 20 instead, and the watch must show New as
-// relay C's. In refuse, whose driver writes such an allocation for
-// New, that one must be there and does not fail it, and refusals judges
-// the node too.
+// an event before then or never shows that, voids it, as does a start for
+// which tooEarly finds no proof. In stale-sender the record must go on past
+// row 20 instead, and the watch must show New as relay C's. In refuse,
+// whose driver writes such an allocation for New, that one must be there
+// and does not fail it, and refusals judges the node too.
 func RefuseLayers(dir, variant string) (g1.Observation, error) {
 	const kind = "x04-refuse-layers"
 	var h struct{ Block, Old, New string }
@@ -106,14 +106,35 @@ func RefuseLayers(dir, variant string) (g1.Observation, error) {
 	for _, e := range record {
 		var d struct{ Claim, Result string }
 		if e.Kind == "authorize-result" && e.Boottime <= until && json.Unmarshal(e.Data, &d) == nil && d.Claim == h.New && d.Result == "OK" {
-			fails = append(fails, fmt.Sprintf("claim %s was authorized in event %d of process %s, before %s was Available again", h.New, e.Seq, e.Process, h.Block))
+			f, v := tooEarly(record, h.Block, h.Old, e.Boottime, fmt.Sprintf("claim %s was authorized in event %d of process %s, before %s was Available again", h.New, e.Seq, e.Process, h.Block))
+			fails, voids = append(fails, f...), append(voids, v...)
 		}
 	}
 	if injected {
-		f, v := refusals(dir, record, h.Block, h.New, until)
+		f, v := refusals(dir, record, h.Block, h.Old, h.New, until)
 		fails, voids = append(fails, f...), append(voids, v...)
 	}
 	return g1.NewObservation(kind, fails, voids), nil
+}
+
+// tooEarly returns what, which was seen at boottime at, as a fail if one
+// process logged holder's Prepare or block's Cleaning by then and an
+// event at that time or later. The node runs one process at a time, so no
+// other can have made block Available in between. Otherwise it returns
+// what as a void.
+func tooEarly(record []events.Event, block, holder string, at int64, what string) (fails, voids []string) {
+	held := map[string]bool{} // by process
+	for _, e := range record {
+		var d struct{ Block, To, Claim, CDIID string }
+		if e.Boottime <= at && json.Unmarshal(e.Data, &d) == nil && (e.Kind == "prepare-result" && d.Claim == holder && d.CDIID != "" ||
+			e.Kind == "block-state" && d.Block == block && d.To == "Cleaning") {
+			held[e.Process] = true
+		}
+		if e.Boottime >= at && held[e.Process] {
+			return []string{what}, nil
+		}
+	}
+	return nil, []string{what + fmt.Sprintf(", but the log of a process that made %s Available may be missing", block)}
 }
 
 // refusals judges the Prepares of claim up to boottime until, when block
@@ -123,7 +144,11 @@ func RefuseLayers(dir, variant string) (g1.Observation, error) {
 // reads a sample between its boottimes from and boottime. No Prepare,
 // another refusal, a sample that cannot be read or none begun after the
 // first refusal voids it.
-func refusals(dir string, record []events.Event, block, claim string, until int64) (fails, voids []string) {
+func refusals(dir string, record []events.Event, block, holder, claim string, until int64) (fails, voids []string) {
+	early := func(at int64, what string) {
+		f, v := tooEarly(record, block, holder, at, what)
+		fails, voids = append(fails, f...), append(voids, v...)
+	}
 	refused := int64(math.MaxInt64) // boottime of the first
 	for _, e := range record {
 		var d struct{ Claim, CDIID, Error string }
@@ -132,7 +157,7 @@ func refusals(dir string, record []events.Event, block, claim string, until int6
 		}
 		switch {
 		case d.CDIID != "":
-			fails = append(fails, fmt.Sprintf("claim %s was prepared in event %d of process %s, before %s was Available again", claim, e.Seq, e.Process, block))
+			early(e.Boottime, fmt.Sprintf("claim %s was prepared in event %d of process %s, before %s was Available again", claim, e.Seq, e.Process, block))
 		case strings.Contains(d.Error, "BlockHeld: ") || strings.Contains(d.Error, "BlockNotAvailable: "):
 			refused = min(refused, e.Boottime)
 		default:
@@ -164,7 +189,7 @@ func refusals(dir string, record []events.Event, block, claim string, until int6
 			samples++
 		}
 		if s.Spec || s.Config || held || granted {
-			fails = append(fails, fmt.Sprintf("sample %s shows of claim %s: spec %v, config %v, hold %v, grant intent %v", name, claim, s.Spec, s.Config, held, granted))
+			early(s.Boottime, fmt.Sprintf("sample %s shows of claim %s: spec %v, config %v, hold %v, grant intent %v", name, claim, s.Spec, s.Config, held, granted))
 		}
 	}
 	if samples == 0 {
