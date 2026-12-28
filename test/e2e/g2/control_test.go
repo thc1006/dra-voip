@@ -221,6 +221,9 @@ func TestDrainSigterm(t *testing.T) {
 		}, []string{"UnplannedEnd"}},
 		{"journal not sealed", func(r *controlRun) { r.drained = nil; r.files["drain-sigterm/relay.log"] = []byte("x\n") }, []string{"seal"}},
 		{"cleaned before the drain complete", func(r *controlRun) { r.drained["drain-sigterm"] = "12:01:15" }, []string{"not after the drain complete"}},
+		{"the epoch not Ended", func(r *controlRun) {
+			r.files["relayepochs-watch.json"] = watchOf("Registrable", "Draining", "DrainComplete")
+		}, []string{"want Ended last"}},
 		{"no drain complete in the log", func(r *controlRun) { r.files["drain-sigterm/relay.log"] = []byte("x\n") },
 			[]string{"setup: the relay's log has no drain complete of epoch e1"}},
 		{"no journal", func(r *controlRun) { delete(r.journals, "drain-sigterm") }, []string{"setup: "}},

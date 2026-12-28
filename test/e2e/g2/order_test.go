@@ -49,7 +49,7 @@ func TestOrdered(t *testing.T) {
 	record := []events.Event{at(moved("b0", "Draining", "Cleaning"), -time.Minute), ready("e1", "b0"), at(moved("b0", "Serving", "Draining"), 0), at(moved("b0", "Draining", "Cleaning"), 31*time.Second)}
 	for _, tc := range []struct {
 		name     string
-		seq      uint64 // of the seal
+		seq      uint64 // of the seal; 0 for none
 		relayLog string
 		watch    []byte
 		want     string // in the fail; "" for none
@@ -59,21 +59,65 @@ func TestOrdered(t *testing.T) {
 		{name: "phases skipped", seq: 7, relayLog: drained, watch: watchOf("Registrable", "Ended")},
 		{name: "phases out of order", seq: 7, relayLog: drained, watch: watchOf("Draining", "Registrable", "Ended"),
 			want: "RelayEpoch re-1 went from Draining back to Registrable"},
-		{name: "not ended", seq: 7, relayLog: drained, watch: watchOf("Registrable", "Draining"), want: `went through ["Registrable" "Draining"] in the watch, want Ended last`},
 		{name: "another seal", seq: 8, relayLog: drained, watch: watchOf("Ended"),
 			want: "the relay reported its drain complete at seq 7, but the journal's seal is at seq 8"},
 		{name: "no drain complete", seq: 7, relayLog: "time=2026-12-17T12:00:20.000Z level=INFO msg=draining epoch=e1\n", watch: watchOf("Ended"),
 			void: "the relay's log has no drain complete of epoch e1"},
-		{name: "no drain complete, not ended", seq: 7, watch: watchOf("Draining"), want: "want Ended last", void: "no drain complete of epoch e1"},
+		{name: "no drain complete, phases out of order", seq: 7, watch: watchOf("Draining", "Registrable"), want: "from Draining back to Registrable", void: "no drain complete of epoch e1"},
+		{name: "no seal", relayLog: drained, watch: watchOf("Ended")},
 		{name: "cleaning before the drain complete", seq: 7, relayLog: strings.Replace(drained, "12:00:40", "12:00:45", 1), watch: watchOf("Ended"),
 			want: "block b0 went to Cleaning at 12:00:41, not after the drain complete at 12:00:45"},
-		{name: "unreadable watch", seq: 7, relayLog: drained, watch: []byte("{]"), want: "the watch of RelayEpochs: "},
+		{name: "phases out of order in a watch not readable to its end", seq: 7, relayLog: drained, watch: append(watchOf("Draining", "Registrable"), "{]"...),
+			want: "from Draining back to Registrable"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			fail, void := Ordered(re, journal.Record{Kind: journal.Seal, Seq: tc.seq}, []byte(tc.relayLog), record, tc.watch)
+			var seal journal.Record
+			if tc.seq > 0 {
+				seal = journal.Record{Kind: journal.Seal, Seq: tc.seq}
+			}
+			fail, void := Ordered(re, seal, []byte(tc.relayLog), record, tc.watch)
 			if !says(fail, tc.want) || !says(void, tc.void) {
 				t.Errorf("Ordered() = %v, %v; want %q and %q in them", fail, void, tc.want, tc.void)
 			}
 		})
+	}
+}
+
+func TestEnded(t *testing.T) {
+	re := epochOf("re-1", "u1", "e1", "Ended")
+	for _, tc := range []struct {
+		watch []byte
+		want  string
+	}{
+		{watchOf("Registrable", "Draining", "DrainComplete", "Ended"), ""},
+		{watchOf("Registrable", "Draining"), `went through ["Registrable" "Draining"] in the watch, want Ended last`},
+		{nil, "went through [] in the watch, want Ended last"},
+		{[]byte("{]"), "the watch of RelayEpochs: "},
+	} {
+		if err := Ended(re, tc.watch); !says(err, tc.want) {
+			t.Errorf("Ended(%s) = %v, want %q in it", tc.watch, err, tc.want)
+		}
+	}
+}
+
+func TestWrongMove(t *testing.T) {
+	re := epochOf("re-1", "u1", "e1", "Ended")
+	begun := []events.Event{moved("b0", "Serving", "Quarantined"), ready("e1", "b0"), moved("b1", "Draining", "Available"), moved("b0", "Serving", "Draining")}
+	for _, tc := range []struct {
+		name string
+		more []events.Event
+		want string
+	}{
+		{"only begun", nil, ""},
+		{"ended, and the next relay quarantined", []events.Event{moved("b0", "Draining", "Cleaning"), moved("b0", "Cleaning", "Cooling"),
+			moved("b0", "Cooling", "Available"), ready("e2", "b0"), moved("b0", "Serving", "Quarantined")}, ""},
+		{"events lost, and the next relay quarantined at its start", []events.Event{moved("b0", "Available", "Prepared"), moved("b0", "Starting", "Quarantined")}, ""},
+		{"no Cleaning", []events.Event{moved("b0", "Draining", "Available")}, "block b0 went from Draining to Available"},
+		{"no Cooling", []events.Event{moved("b0", "Draining", "Cleaning"), moved("b0", "Cleaning", "Available")}, "block b0 went from Cleaning to Available"},
+		{"quarantined", []events.Event{moved("b0", "Draining", "Quarantined")}, "block b0 went from Draining to Quarantined"},
+	} {
+		if err := WrongMove(re, append(begun[:len(begun):len(begun)], tc.more...)); !says(err, tc.want) {
+			t.Errorf("%s: WrongMove() = %v, want %q in it", tc.name, err, tc.want)
+		}
 	}
 }

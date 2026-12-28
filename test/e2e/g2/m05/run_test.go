@@ -122,7 +122,7 @@ func pcapOf(t *testing.T, udps []capture.UDP) []byte {
 	return b.Bytes()
 }
 
-// The unarmed control is INVALID by the schedule precondition alone.
+// The unarmed control is INVALID: the driver of these files stopped early.
 func TestM05Judge(t *testing.T) {
 	dir := unarmed(t)
 	obs, err := Judge(dir)
@@ -133,13 +133,13 @@ func TestM05Judge(t *testing.T) {
 	for _, o := range obs {
 		kinds = append(kinds, o.Kind)
 	}
-	if want := []string{"gatefault-hits", "m05-captures", "m05-schedule-precondition", "m05-stall",
+	if want := []string{"gatefault-hits", "m05-captures", "m05-schedule", "m05-stall",
 		"m05-placement", "m05-cutoff", "m05-n1", "m05-c1-dialog", "m05-c2-answer", "m05-kept", "m05-c3-refused",
 		"m05-barrier", "m05-c5-dropped", "m05-drain", "gatefault-image", "gatefault-leak"}; !slices.Equal(kinds, want) {
 		t.Errorf("kinds %q, want %q", kinds, want)
 	}
-	if v, kinds := verdictOf(t, dir); v.Value != "INVALID" || !slices.Equal(kinds, []string{"m05-schedule-precondition"}) {
-		t.Errorf("verdict %+v, want INVALID by m05-schedule-precondition alone", v)
+	if v, kinds := verdictOf(t, dir); v.Value != "INVALID" || !slices.Contains(kinds, "m05-schedule") {
+		t.Errorf("verdict %+v, want INVALID by m05-schedule and others", v)
 	}
 }
 
@@ -199,6 +199,11 @@ type passing struct {
 	drained  float64 // when R's relay logged drained
 	cooled   string  // R's block's state after Cooling, at 144
 	bqs      string  // blockquarantines.json
+	steps    int     // of the trigger log, if not all
+	serving  bool    // R was never drained
+	draining bool    // R's drain began and did not end
+	skipped  bool    // and its block went to Available all the same
+	unlogged int     // a step that the trigger log lacks, if any
 	stopped  float64 // when the bridge's capture ended, if early
 }
 
@@ -207,6 +212,11 @@ func passingRun() passing {
 		return datagram(i, netip.AddrPortFrom(testTopology.Kamailio.IP, 40000), testGates["R"],
 			cookie+" "+dict("call-id", id, "command", command, "dra-request-id", rid))
 	}
+	hold := func(i, status int) capture.UDP { // c1's re-INVITE, or the answer to it
+		u := sipDatagram(i, "INVITE", "m05c1-a", status)
+		u.Payload = bytes.Replace(u.Payload, []byte("CSeq: 1 "), []byte("CSeq: 2 "), 1)
+		return u
+	}
 	p := passing{
 		bridge: []capture.UDP{sipDatagram(1, "INVITE", "m05c1-a", 0), ng(1, "1_1", "offer", "m05c1-a", "r1"),
 			sipDatagram(7, "INVITE", "m05c2-a", 0), ng(7, "2_1", "offer", "m05c2-a", "r3"), sipDatagram(7, "INVITE", "m05c5-a", 0),
@@ -214,8 +224,9 @@ func passingRun() passing {
 			ng(26, "5_2", "delete", "m05c5-a", "r4"), sipDatagram(29, "INVITE", "m05c3-a", 0),
 			ngDatagram(29, "R2", "3_1", "offer", "m05c3-a"), sipDatagram(30, "INVITE", "m05c3-b", 0), ngDatagram(30, "R", "3_2", "offer", "m05c3-b"),
 			sipDatagram(43, "INVITE", "m05n1-a", 0), sipDatagram(45, "INVITE", "m05c2-a", 200), ng(45, "2_2", "answer", "m05c2-a", "r5"),
-			ng(45, "1_2", "offer", "m05c1-a", "r6"), ng(46, "1_3", "answer", "m05c1-a", "r7"), ng(55, "2_3", "delete", "m05c2-a", "r8"),
-			ng(80, "1_4", "delete", "m05c1-a", "r9")},
+			hold(45, 0), ng(45, "1_2", "offer", "m05c1-a", "r6"), hold(46, 200), ng(46, "1_3", "answer", "m05c1-a", "r7"),
+			sipDatagram(55, "BYE", "m05c2-a", 0), ng(55, "2_3", "delete", "m05c2-a", "r8"),
+			sipDatagram(80, "BYE", "m05c1-a", 0), ng(80, "1_4", "delete", "m05c1-a", "r9")},
 		c3Reply:  dict("error-reason", "admission closed: the relay drains", "result", "error"),
 		hold:     fmt.Sprintf("%d hit gate/request-read\n%d released gate/request-read\n", sec(30).UnixNano(), sec(41).UnixNano()),
 		hits:     "gate/request-read pause\n",
@@ -260,7 +271,13 @@ func (p passing) write(t *testing.T) string {
 	must(j.Close())
 	must(os.Truncate(file, journal.Size))
 	var trigger, record strings.Builder
-	for i, s := range [][2]float64{{0, 1}, {3, 4}, {6, 7}, {25, 26}, {28, 29}, {30, 31}, {40, 41}} {
+	for i, s := range [][2]float64{{0, 1}, {3, 4}, {6, 7}, {25, 26}, {28, 29}, {30, 31}, {40, 41}, {81, 145}} {
+		if p.steps > 0 && i >= p.steps {
+			break
+		}
+		if i+1 == p.unlogged {
+			continue
+		}
 		fmt.Fprintf(&trigger, "%d trigger %d\n%d action %d\n", sec(s[0]).UnixNano(), i+1, sec(s[1]).UnixNano(), i+1)
 	}
 	event := func(at float64, kind string, data map[string]string) {
@@ -268,22 +285,40 @@ func (p passing) write(t *testing.T) string {
 		must(err)
 		must(json.NewEncoder(&record).Encode(events.Event{Realtime: sec(at).UnixNano(), Kind: kind, Data: d}))
 	}
-	event(0, "epoch-ready", map[string]string{"epoch": "e1"})
+	event(0, "epoch-ready", map[string]string{"epoch": "e1", "block": "b0"})
 	for _, m := range []struct {
 		at       float64
 		from, to string
 	}{{31, "Serving", "Draining"}, {p.cleaning, "Draining", "Cleaning"}, {114, "Cleaning", "Cooling"}, {144, "Cooling", p.cooled}} {
+		if p.serving {
+			break
+		}
 		event(m.at, "block-state", map[string]string{"block": "b0", "from": m.from, "to": m.to})
+		if p.draining {
+			if p.skipped {
+				event(100, "block-state", map[string]string{"block": "b0", "from": "Draining", "to": "Available"})
+			}
+			break
+		}
 	}
 	re := v1alpha1.RelayEpoch{ObjectMeta: metav1.ObjectMeta{Name: "re-1"}, Spec: v1alpha1.RelayEpochSpec{Block: "b0", Epoch: "e1"}}
 	var watch []byte
-	for _, phase := range []string{"Registrable", "Draining", "DrainComplete", "Ended"} {
+	phases := []string{"Registrable", "Draining", "DrainComplete", "Ended"}
+	if p.draining {
+		phases = phases[:2]
+	}
+	for _, phase := range phases {
 		re.Status.Node.Phase = phase
 		b, err := json.Marshal(map[string]any{"type": "MODIFIED", "object": re})
 		must(err)
 		watch = append(watch, b...)
 	}
-	re.Status.Node.EndReason = "PlannedEnd"
+	if !p.draining {
+		re.Status.Node.EndReason = "PlannedEnd"
+	}
+	if p.serving {
+		re.Status.Node, watch = v1alpha1.RelayNodeStatus{Phase: "Registrable"}, nil
+	}
 	epoch, err := json.Marshal(re)
 	must(err)
 	// The drained line names the seal's seq, the one after the records.
@@ -299,6 +334,12 @@ func (p passing) write(t *testing.T) string {
 	}
 	if p.open {
 		lines = lines[1:]
+	}
+	if p.serving {
+		lines = nil
+	}
+	if p.draining {
+		lines = lines[:1]
 	}
 	slices.SortFunc(lines, func(a, b line) int { return cmp.Compare(a.at, b.at) })
 	var relayLog strings.Builder
@@ -407,7 +448,7 @@ func TestM05JudgeRun(t *testing.T) {
 			p.bridge = slices.DeleteFunc(p.bridge, func(u capture.UDP) bool { return strings.HasPrefix(string(u.Payload), "SIP/2.0 180") })
 			refuse(p, "r5")
 		}, "FAIL", []string{"m05-c2-answer"}, "no accepted reply to the answer"},
-		{"c2 answered at its bound", func(p *passing) { c2Final(p, 107, 200) }, "INVALID", []string{"gatefault-image", "m05-c2-answer"}, ""},
+		{"c2 answered at its bound", func(p *passing) { c2Final(p, 107, 200) }, "INVALID", []string{"gatefault-image", "m05-schedule"}, ""},
 		{"admission closed 85 s after c2's INVITE, c2 answered at its bound, n1 in R's journal", func(p *passing) {
 			p.bridge[1], p.bridge[3] = sipDatagram(-45, "INVITE", "m05c2-a", 0), sipDatagram(-44, "INVITE", "m05c2-a", 180)
 			c2Final(p, 55, 200)
@@ -416,7 +457,7 @@ func TestM05JudgeRun(t *testing.T) {
 		{"c2 ended by the INVITE timer", func(p *passing) {
 			c2Final(p, 128, 408)
 			noAnswer(p)
-		}, "INVALID", []string{"gatefault-image", "m05-c2-answer"}, ""},
+		}, "INVALID", []string{"gatefault-image", "m05-c2-answer", "m05-schedule"}, ""},
 		{"c2 answered at its bound, the answer refused", func(p *passing) {
 			c2Final(p, 107, 200)
 			refuse(p, "r5")
@@ -426,7 +467,7 @@ func TestM05JudgeRun(t *testing.T) {
 			noAnswer(p)
 		}, "FAIL", []string{"m05-c2-answer"}, "no answer of Call-IDs"},
 		{"c5's BYE 26 s before the cutoff", func(p *passing) { p.bridge[4] = sipDatagram(14, "BYE", "m05c5-a", 0) },
-			"INVALID", []string{"gatefault-image", "m05-c5-dropped"}, ""},
+			"INVALID", []string{"gatefault-image", "m05-schedule"}, ""},
 		{"c3 answered", func(p *passing) { p.c3Reply = answered }, "FAIL", []string{"m05-c3-refused"}, "the gate answered m05c3-b's offer"},
 		{"c3 refused before the release", func(p *passing) {
 			p.hold = fmt.Sprintf("%d hit gate/request-read\n%d released gate/request-read\n", sec(30).UnixNano(), sec(43).UnixNano())
@@ -621,6 +662,12 @@ func TestM05JudgeStall(t *testing.T) {
 	if v, kinds := run(toR2); v.Value != "INVALID" || !slices.Equal(kinds, []string{"gatefault-image", "m05-c1-dialog", "m05-c2-answer", "m05-stall"}) {
 		t.Errorf("c1 and c2 on R2: verdict %s by %q: %s, want INVALID", v.Value, kinds, v.Reasons)
 	}
+	if v, kinds := run(toR2, func(p *passing) { // R waits for c1 and c2
+		p.draining, p.unsealed = true, true
+		p.records = p.records[:len(p.records)-4]
+	}); v.Value != "INVALID" || !slices.Contains(kinds, "m05-drain") {
+		t.Errorf("c1 and c2 on R2, drain not ended: verdict %s by %q: %s, want INVALID by m05-drain too", v.Value, kinds, v.Reasons)
+	}
 	early := func(p *passing) { // to R2, and before c3's offer to R at 30 s
 		p.bridge = append(p.bridge, ngDatagram(20, "R2", "1_9", "offer", "m05c1-a"))
 		slices.SortStableFunc(p.bridge, func(a, b capture.UDP) int { return a.At.Compare(b.At) })
@@ -652,6 +699,217 @@ func TestM05JudgeStall(t *testing.T) {
 	other := func(p *passing) { p.bridge = slices.Insert(p.bridge, 4, sipDatagram(20, "UPDATE", "m05c2-a", 500)) }
 	if v, kinds := run(other); v.Value != "INVALID" || !slices.Equal(kinds, []string{"gatefault-image"}) {
 		t.Errorf("an UPDATE of c2 refused: verdict %s by %q: %s, want INVALID by gatefault-image", v.Value, kinds, v.Reasons)
+	}
+}
+
+// moved returns udps with the datagrams at from that contain text at to.
+func moved(udps []capture.UDP, text string, from, to int) []capture.UDP {
+	for i, u := range udps {
+		if u.At.Equal(sec(float64(from))) && strings.Contains(string(u.Payload), text) {
+			udps[i].At = sec(float64(to))
+		}
+	}
+	slices.SortStableFunc(udps, func(a, b capture.UDP) int { return a.At.Compare(b.At) })
+	return udps
+}
+
+// A run that left the schedule is void, with what rests on the step it
+// missed. What other rows see still fails it.
+func TestM05JudgeOffSchedule(t *testing.T) {
+	early := func(p *passing) { p.bridge = moved(p.bridge, "m05c5-a", 26, 9) }
+	answeredC2 := func(p *passing) { p.bridge = moved(p.bridge, "m05c2-a", 45, 39) }
+	noDelete := func(p *passing) { // R's own end of c1, for a BYE that Kamailio did not pass on
+		p.bridge = slices.DeleteFunc(p.bridge, func(u capture.UDP) bool { return u.At.Equal(sec(80)) })
+		p.backend = p.backend[:4]
+		p.records = append(p.records[:len(p.records)-2], journal.Record{Kind: journal.Request, CallID: "m05c1-a"},
+			journal.Record{Kind: journal.Reply, CallID: "m05c1-a", Result: "ok"})
+	}
+	stopped := func(p *passing) { // after step 5, with R still serving
+		p.steps, p.serving, p.unsealed, p.stopped = 5, true, true, 31
+		p.records, p.backend = p.records[:8], nil
+		p.hold, p.c3Reply = "", dict("result", "ok")
+	}
+	noBye := func(p *passing) {
+		noDelete(p)
+		p.records = p.records[:len(p.records)-2]
+	}
+	inDrain := func(p *passing) { p.draining, p.unsealed = true, true }
+	inCall := func(p *passing) { // 4 s after step 7
+		p.steps, p.draining, p.unsealed, p.stopped = 7, true, true, 44
+		p.records, p.backend = p.records[:8], nil
+	}
+	add := func(change func(*passing), more func(*passing)) func(*passing) {
+		return func(p *passing) { change(p); more(p) }
+	}
+	for _, tc := range []struct {
+		name    string
+		change  func(*passing)
+		verdict runjson.VerdictValue
+		kinds   []string
+	}{
+		{"c5's BYE early", early, "INVALID", []string{"gatefault-image", "m05-schedule"}},
+		{"c2 answered before the cutoff", answeredC2, "INVALID", []string{"gatefault-image", "m05-c2-answer", "m05-schedule"}},
+		{"no BYE of c1", noDelete, "INVALID", []string{"gatefault-image", "m05-c1-dialog"}},
+		{"c1's BYE not passed on", add(noDelete, func(p *passing) {
+			p.bridge = append(p.bridge, sipDatagram(80, "BYE", "m05c1-a", 0))
+		}), "FAIL", []string{"m05-c1-dialog"}},
+		{"c1's BYE not passed on, c5's BYE early", add(noDelete, func(p *passing) {
+			p.bridge = append(p.bridge, sipDatagram(80, "BYE", "m05c1-a", 0))
+			early(p)
+		}), "FAIL", []string{"m05-c1-dialog"}},
+		{"stopped", stopped, "INVALID", []string{"gatefault-image", "m05-c1-dialog", "m05-c2-answer", "m05-c3-refused",
+			"m05-c5-dropped", "m05-cutoff", "m05-drain", "m05-n1", "m05-schedule"}},
+		{"stopped after the drain, block cleaned early", func(p *passing) { p.steps, p.cleaning = 6, 111 }, "FAIL", []string{"m05-drain"}},
+		{"stopped after the drain", func(p *passing) { p.steps = 7 }, "INVALID", []string{"gatefault-image", "m05-schedule"}},
+		{"stopped in the calls", inCall, "INVALID", []string{"gatefault-image", "m05-c1-dialog", "m05-c2-answer", "m05-c5-dropped", "m05-drain", "m05-schedule"}},
+		{"stopped in the calls, journal ended", add(inCall, func(p *passing) {
+			p.records = append(p.records, journal.Record{Kind: journal.Terminated, ID: "e1", Result: "Lost"})
+		}), "FAIL", []string{"m05-drain"}},
+		{"stopped after the drain, journal not sealed", func(p *passing) { p.steps, p.unsealed = 7, true }, "FAIL", []string{"m05-drain"}},
+		{"drain not ended, step 3 not logged", func(p *passing) { p.draining, p.unsealed, p.unlogged = true, true, 3 }, "FAIL", []string{"m05-drain"}},
+		{"no BYE of c1, drain not ended", add(noBye, inDrain), "INVALID", []string{"gatefault-image", "m05-c1-dialog", "m05-c5-dropped", "m05-drain"}},
+		{"no BYE of c1, drain not ended, c1 dropped", add(add(noBye, inDrain), func(p *passing) {
+			p.records = append(p.records, journal.Record{Kind: journal.Dropped, CallID: "m05c1-a"})
+		}), "FAIL", []string{"m05-barrier", "m05-drain"}},
+		{"R ended c1 itself, drain not ended", add(noDelete, inDrain), "FAIL", []string{"m05-drain"}},
+		{"no BYE of c1, drain not ended, block cleaned", add(noBye, func(p *passing) { p.draining, p.skipped, p.unsealed = true, true, true }), "FAIL", []string{"m05-drain"}},
+		{"drain not ended", inDrain, "FAIL", []string{"m05-drain"}},
+	} {
+		p := passingRun()
+		tc.change(&p)
+		v, kinds := verdictOf(t, p.write(t))
+		if v.Value != tc.verdict || !slices.Equal(kinds, tc.kinds) {
+			t.Errorf("%s: verdict %s by %q: %s, want %s by %q", tc.name, v.Value, kinds, v.Reasons, tc.verdict, tc.kinds)
+		}
+		if strings.Contains(fmt.Sprint(v.Reasons), "no 180") { // c2's 180 is in each run, the cutoff not
+			t.Errorf("%s: %s", tc.name, v.Reasons)
+		}
+	}
+	for name, change := range map[string]func(*passing){"c5's BYE early": early, "c2 answered before the cutoff": answeredC2,
+		"stopped before step 8": func(p *passing) { p.steps = 7 }} {
+		for kind, violation := range violations {
+			p := passingRun()
+			change(&p)
+			violation(&p)
+			if v, kinds := verdictOf(t, p.write(t)); v.Value != "FAIL" || !slices.Equal(kinds, []string{kind}) {
+				t.Errorf("%s, %s: verdict %s by %q, want FAIL by it", name, kind, v.Value, kinds)
+			}
+		}
+	}
+	for file, b := range map[string]string{
+		"blockquarantines.json": `{"items": [{"metadata": {"name": "q1"}, "spec": {"block": "b0", "reason": "UnplannedEnd"}}]}`,
+		"node-events.jsonl": `{"kind": "epoch-ready", "data": {"epoch": "e1", "block": "b0"}}` + "\n" +
+			`{"kind": "block-state", "realtime": 1, "data": {"block": "b0", "from": "Serving", "to": "Quarantined"}}` + "\n",
+	} {
+		p := passingRun()
+		stopped(&p)
+		dir := p.write(t)
+		changeFile(t, filepath.Join(dir, file), func([]byte) []byte { return []byte(b) })
+		if v, kinds := verdictOf(t, dir); v.Value != "FAIL" || !slices.Equal(kinds, []string{"m05-drain"}) {
+			t.Errorf("stopped, quarantined in %s: verdict %s by %q, want FAIL by m05-drain", file, v.Value, kinds)
+		}
+	}
+}
+
+// What no drain has fails a run whose driver stopped too, 6 or 7 steps in.
+func TestM05JudgeStoppedWrong(t *testing.T) {
+	replace := func(old, new string) func([]byte) []byte {
+		return func(b []byte) []byte { return bytes.Replace(b, []byte(old), []byte(new), 1) }
+	}
+	for _, tc := range []struct {
+		file, reason string
+		change       func([]byte) []byte
+	}{
+		{"relayepoch.json", `ended for "RelayLost"`, replace("PlannedEnd", "RelayLost")},
+		{"node-events.jsonl", "from Draining to Available", replace(`"from":"Draining","to":"Cleaning"`, `"from":"Draining","to":"Available"`)},
+		{"relay-R.log", "but the journal's seal is at seq 19", replace("seq=19", "seq=18")},
+		{"relayepochs-watch.json", "from Ended back to Registrable", func(b []byte) []byte {
+			first, _, _ := bytes.Cut(b, []byte("}{"))
+			return slices.Concat(b, first, []byte("}"))
+		}},
+	} {
+		for _, steps := range []int{6, 7} {
+			p := passingRun()
+			p.steps = steps
+			dir := p.write(t)
+			changeFile(t, filepath.Join(dir, tc.file), tc.change)
+			if v, kinds := verdictOf(t, dir); v.Value != "FAIL" || !slices.Equal(kinds, []string{"m05-drain"}) || !strings.Contains(fmt.Sprint(v.Reasons), tc.reason) {
+				t.Errorf("%s changed, %d steps: verdict %s by %q: %s, want FAIL by m05-drain for %q", tc.file, steps, v.Value, kinds, v.Reasons, tc.reason)
+			}
+		}
+	}
+}
+
+// A time counts as missed only when the capture that lacks it is whole.
+func TestM05JudgeTimeNotCaptured(t *testing.T) {
+	for reason, parts := range map[string][]string{"c2 was not ringing at the cutoff: no 180": {"SIP/2.0 180", "m05c2-a"},
+		"c3 did not land on R": {"5:offer", "m05c3-"}, "c5's BYE is not in the bridge capture": {"BYE", "m05c5-a"}} {
+		p := passingRun()
+		n := len(p.bridge)
+		p.bridge = slices.DeleteFunc(p.bridge, func(u capture.UDP) bool {
+			return bytes.Contains(u.Payload, []byte(parts[0])) && bytes.Contains(u.Payload, []byte(parts[1]))
+		})
+		dir := p.write(t)
+		if v, _ := verdictOf(t, dir); len(p.bridge) == n || !strings.Contains(fmt.Sprint(v.Reasons), "m05-schedule: "+reason) {
+			t.Errorf("voided by %s, want m05-schedule: %s", v.Reasons, reason)
+		}
+		changeFile(t, filepath.Join(dir, "bridge.pcap"), pcaptest.SnapLast)
+		if _, kinds := verdictOf(t, dir); slices.Contains(kinds, "m05-schedule") || !slices.Contains(kinds, "m05-captures") {
+			t.Errorf("%s, last frame cut short: voided by %q, want m05-captures and not m05-schedule", reason, kinds)
+		}
+	}
+}
+
+// A call that missed its time voids the run, but not a violation that the
+// run shows.
+func TestM05JudgeMissedTime(t *testing.T) {
+	noBye := func(p *passing) {
+		p.bridge = slices.DeleteFunc(p.bridge, func(u capture.UDP) bool {
+			return bytes.HasPrefix(u.Payload, []byte("BYE")) && bytes.Contains(u.Payload, []byte("m05c5-a"))
+		})
+	}
+	noRelease := func(p *passing) { p.hold, _, _ = strings.Cut(p.hold, "\n") }
+	timer := func(p *passing) {
+		i := slices.IndexFunc(p.bridge, func(u capture.UDP) bool { return bytes.HasPrefix(u.Payload, []byte("SIP/2.0 200")) })
+		p.bridge[i] = sipDatagram(128, "INVITE", "m05c2-a", 408)
+	}
+	accepted := func(p *passing) { // after the relay's third request to RTPengine, which was its last before the cutoff
+		p.c3Reply = dict("result", "ok")
+		p.backend = append(p.backend, fmt.Sprintf("%032x-9 %s", 2, dict("call-id", "m05c3-b", "command", "offer")))
+	}
+	refused := func(p *passing) {
+		i := slices.IndexFunc(p.records, func(r journal.Record) bool { return r.Kind == journal.Reply && r.ID == "r5" })
+		p.records[i].Result = "error"
+	}
+	for _, tc := range []struct {
+		name      string
+		missed    func(*passing)
+		violation func(*passing)
+		shutdown  bool // of RTPengine before the drain ended
+		kind      string
+	}{
+		{"no BYE of c5", noBye, func(*passing) {}, true, "m05-c5-dropped"},
+		{"no release of c3's offer", noRelease, accepted, false, "m05-c3-refused"},
+		{"c2 ended by the INVITE timer", timer, refused, false, "m05-c2-answer"},
+	} {
+		for _, violated := range []bool{false, true} {
+			p := passingRun()
+			tc.missed(&p)
+			if violated {
+				tc.violation(&p)
+			}
+			dir := p.write(t)
+			if violated && tc.shutdown {
+				changeFile(t, filepath.Join(dir, "relay-R.log"), func(b []byte) []byte {
+					i := bytes.LastIndex(b, []byte("time="))
+					return slices.Concat(b[:i], fmt.Appendf(nil, "[%d.000000] INFO: [core] Version 13 shutting down\n", sec(111).Unix()), b[i:])
+				})
+			}
+			v, kinds := verdictOf(t, dir)
+			if !violated && v.Value != "INVALID" || violated && (v.Value != "FAIL" || !slices.Contains(kinds, tc.kind)) {
+				t.Errorf("%s, violation %t: verdict %s by %q: %s", tc.name, violated, v.Value, kinds, v.Reasons)
+			}
+		}
 	}
 }
 
@@ -749,6 +1007,8 @@ func TestM05JudgeNoFault(t *testing.T) {
 		}, "FAIL", []string{"m05-n1"}},
 		{"hit twice, c3 answered", func(p *passing) { p.hits += p.hits }, func(p *passing) { p.c3Reply = dict("result", "ok") }, "FAIL", []string{"m05-c3-refused"}},
 		{"no close", noClose, func(*passing) {}, "INVALID", []string{"gatefault-image", "m05-cutoff"}},
+		{"no close, c5's BYE early", noClose, func(p *passing) { p.bridge[4] = sipDatagram(14, "BYE", "m05c5-a", 0) },
+			"INVALID", []string{"gatefault-image", "m05-cutoff", "m05-schedule"}},
 		{"no close, block cleaned early", noClose, func(p *passing) { p.cleaning = 111 }, "FAIL", []string{"m05-drain"}},
 	} {
 		p := passingRun()

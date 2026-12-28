@@ -64,6 +64,15 @@ func want(t *testing.T, name, kind string, o g1.Observation, result runjson.Judg
 	}
 }
 
+// A call that R did not accept is placement's, not schedule's.
+func TestM05ScheduleNotOnR(t *testing.T) {
+	steps, cs, td := scheduled()
+	cs["c2"].sip[2].at, cs["c5"].sip[1].at = sec(39), sec(1)
+	want(t, "neither accepted", "m05-schedule", schedule(steps, cs, nil, td, false), "void", "")
+	want(t, "c2 accepted", "m05-schedule", schedule(steps, cs, accept("m05c2-a"), td, false), "void", "c2 was not ringing")
+	want(t, "c5 accepted", "m05-schedule", schedule(steps, cs, accept("m05c5-a"), td, false), "void", "c5's BYE")
+}
+
 // scheduled returns the steps, calls and cutoff of a run whose schedule
 // holds: c3 lands on R in its second try, 4 s after its trigger, c5's BYE
 // comes 13 s before the cutoff at 40 s and c2 rings from 12 s.
@@ -88,8 +97,8 @@ func TestM05Steps(t *testing.T) {
 			gatefault.HoldEvent{At: sec(float64(2*i + 1)), What: fmt.Sprintf("action %d placed m05c%d-a", i+1, i)})
 	}
 	got := steps(log)
-	if len(got) != scheduleSteps || !got[6].trigger.Equal(sec(12)) || !got[6].action.Equal(sec(13)) {
-		t.Errorf("steps of a whole log = %v, want %d steps, the last at 12 s and 13 s", got, scheduleSteps)
+	if len(got) != scheduleSteps || !got[7].trigger.Equal(sec(14)) || !got[7].action.Equal(sec(15)) {
+		t.Errorf("steps of a whole log = %v, want %d steps, the last at 14 s and 15 s", got, scheduleSteps)
 	}
 	if got := steps(slices.Delete(slices.Clone(log), 5, 6)); len(got) != 2 {
 		t.Errorf("steps without step 3's action = %v, want steps 1 and 2", got)
@@ -217,42 +226,7 @@ func TestM05Schedule(t *testing.T) {
 		if tc.change != nil {
 			steps = tc.change(steps, cs)
 		}
-		missed2, late2 := timeC2(cs["c2"], td, false)
-		missed3, late3 := timeC3(cs["c3"], false)
-		missed5, late5 := timeC5(cs["c5"], td, false)
-		got := slices.Concat(missed2, late2, missed3, late3, missed5, late5)
-		for _, r := range schedule(steps).Reasons {
-			got = append(got, string(r))
-		}
-		if tc.void == "" && len(got) > 0 || tc.void != "" && (len(got) != 1 || !strings.Contains(got[0], tc.void)) {
-			t.Errorf("%s: void for %q, want %q only", tc.name, got, tc.void)
-		}
-	}
-}
-
-func TestM05Timed(t *testing.T) {
-	holds := g1.NewObservation("m05-c2-answer", nil, nil)
-	failed := g1.NewObservation("m05-c2-answer", []string{"R refused it"}, nil)
-	why := []string{"too late"}
-	for _, tc := range []struct {
-		name         string
-		o            g1.Observation
-		missed, late []string
-		result       runjson.JudgmentResult
-		reason       string
-	}{
-		{"holds in time", holds, nil, nil, "holds", ""},
-		{"failed in time", failed, nil, nil, "fail", "R refused it"},
-		{"holds, late", holds, nil, why, "void", "too late"},
-		{"failed, late", failed, nil, why, "fail", "R refused it"},
-		{"holds, missed", holds, why, nil, "void", "too late"},
-		{"failed, missed", failed, why, nil, "void", "too late"},
-	} {
-		want(t, tc.name, "m05-c2-answer", timed(tc.o, tc.missed, tc.late), tc.result, tc.reason)
-	}
-	// Without a BYE, RTPengine keeps c5 whatever R does.
-	if missed, late := timeC5(call{}, sec(40), false); len(missed) != 1 || len(late) != 0 {
-		t.Errorf("timeC5() without a BYE = %q, %q; want one missed", missed, late)
+		want(t, tc.name, "m05-schedule", schedule(steps, cs, accept("m05c2-a", "m05c5-a"), td, false), "void", tc.void)
 	}
 }
 

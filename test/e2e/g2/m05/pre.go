@@ -52,8 +52,10 @@ type step struct {
 	trigger, action time.Time
 }
 
-// scheduleSteps is the schedule's length; c3's INVITE is step 5's action.
-const scheduleSteps = 7
+// scheduleSteps is the schedule's length. c3's INVITE is step 5's action.
+// Step 8's trigger is the end of the calls, and its action the end of the
+// driver's wait for R's end.
+const scheduleSteps = 8
 
 // steps returns the steps of the driver's trigger log, which has the
 // format of hold.log: "trigger N" when the driver saw step N's trigger
@@ -72,9 +74,13 @@ func steps(log []gatefault.HoldEvent) []step {
 	return s
 }
 
-// schedule judges m05-schedule-precondition: each step acted after its
-// trigger, which came after the step before acted.
-func schedule(steps []step) g1.Observation {
+// schedule judges m05-schedule: each step acted after its trigger, which
+// came after the step before acted, and c2, c3 and c5 came at the times of
+// timeC2, timeC3 and timeC5, with td the cutoff. Its void hides no other
+// row's fail. The times of a call that R's journal records do not show as
+// accepted are not judged: placement voids. With lost, the capture is not
+// whole, and captures voids the run for a message it lacks.
+func schedule(steps []step, cs map[string]call, records []journal.Record, td time.Time, lost bool) g1.Observation {
 	var voids []string
 	if len(steps) != scheduleSteps {
 		voids = append(voids, fmt.Sprintf("the trigger log has %d steps, want %d", len(steps), scheduleSteps))
@@ -84,80 +90,65 @@ func schedule(steps []step) g1.Observation {
 			voids = append(voids, fmt.Sprintf("step %d acted at %s on a trigger at %s, out of order", i+1, s.action.Format(time.RFC3339Nano), s.trigger.Format(time.RFC3339Nano)))
 		}
 	}
-	return g1.NewObservation("m05-schedule-precondition", nil, voids)
-}
-
-// timed returns o, but void when its call missed what the check needs, or
-// when o holds though the call was late. The other checks still count.
-func timed(o g1.Observation, missed, late []string) g1.Observation {
-	if len(missed) == 0 && (len(late) == 0 || o.Result != "holds") {
-		return o
+	if len(cs["c2"].on(records).ids) > 0 {
+		voids = append(voids, timeC2(cs["c2"], td, lost)...)
 	}
-	return g1.NewObservation(o.Kind, nil, slices.Concat(missed, late))
+	voids = append(voids, timeC3(cs["c3"], lost)...)
+	if len(cs["c5"].on(records).ids) > 0 {
+		voids = append(voids, timeC5(cs["c5"], td, lost)...)
+	}
+	return g1.NewObservation("m05-schedule", nil, voids)
 }
 
-// timeC2 returns, for timed, whether c2 had no answer after td, the
-// cutoff, or was ended by the INVITE timer, and whether it was answered
-// but did not ring at td or got the answer c2Bound or more after its
-// INVITE. Another refusal is neither. With lost, the capture is not
-// whole, and a message that it lacks is neither, also in timeC3 and
-// timeC5: captures voids the run.
-func timeC2(c2 call, td time.Time, lost bool) (missed, late []string) {
-	var ringing, final, answered bool
-	invite := sent(c2, "INVITE", "")
+// timeC2 returns why c2 did not come in time: it did not ring at td, or
+// the INVITE timer ended it, or its answer came c2Bound or more after its
+// INVITE. Another refusal is m05-c2-answer's. Without a td, only the timer
+// and the bound are judged.
+func timeC2(c2 call, td time.Time, lost bool) (voids []string) {
+	ringing := td.IsZero() || lost
 	for _, p := range c2.sip {
-		if p.m.IsRequest || p.m.CSeqMethod != "INVITE" || final {
+		if p.m.IsRequest || p.m.CSeqMethod != "INVITE" {
 			continue
 		}
 		ringing = ringing || p.m.Status == 180 && p.at.Before(td)
-		if final = p.m.Status >= 200; !final {
+		if p.m.Status < 200 {
 			continue
 		}
-		d := p.at.Sub(invite)
-		answered = p.m.Status < 300 && p.at.After(td)
-		switch {
+		switch d := p.at.Sub(sent(c2, "INVITE", "")); {
 		case p.m.Status >= 300 && p.m.Status != 408:
-			return nil, nil
+			return nil
 		case p.m.Status == 408 || p.at.Before(td):
-			missed = append(missed, fmt.Sprintf("c2 was not ringing until its answer: it got %d after %v", p.m.Status, d))
+			voids = append(voids, fmt.Sprintf("c2 was not ringing until its answer: it got %d after %v", p.m.Status, d))
 		case d >= c2Bound:
-			late = append(late, fmt.Sprintf("c2's INVITE got its final response %d after %v, not within %v", p.m.Status, d, c2Bound))
+			voids = append(voids, fmt.Sprintf("c2's INVITE got its final response %d after %v, not within %v", p.m.Status, d, c2Bound))
 		}
+		break
 	}
-	switch why := "c2 was not ringing at the cutoff: no 180"; {
-	case ringing || lost:
-	case answered:
-		late = append(late, why)
-	default:
-		missed = append(missed, why)
+	if !ringing {
+		voids = append(voids, "c2 was not ringing at the cutoff: no 180")
 	}
-	return missed, late
+	return voids
 }
 
-// timeC3 returns, for timed, whether c3 did not land on R, and whether it
-// landed after c3Tries.
-func timeC3(c3 call, lost bool) (missed, late []string) {
-	switch {
-	case !c3.landed() && !lost:
-		missed = append(missed, fmt.Sprintf("c3 did not land on R: Call-IDs %q", c3.ids))
-	case len(c3.ids) > c3Tries:
-		late = append(late, fmt.Sprintf("c3 did not land on R in %d tries: Call-IDs %q", c3Tries, c3.ids))
+// timeC3 returns why c3 did not land on R in c3Tries, if so.
+func timeC3(c3 call, lost bool) []string {
+	if !c3.landed() && !lost || len(c3.ids) > c3Tries {
+		return []string{fmt.Sprintf("c3 did not land on R in %d tries: Call-IDs %q", c3Tries, c3.ids)}
 	}
-	return missed, late
+	return nil
 }
 
-// timeC5 returns, for timed, whether c5 sent no BYE, and whether the BYE
-// came more than byeBound before td, the cutoff, so that RTPengine may
-// have dropped c5 before the drain.
-func timeC5(c5 call, td time.Time, lost bool) (missed, late []string) {
+// timeC5 returns why RTPengine may not have had c5 when the drain began at
+// td: c5 sent no BYE, or sent it more than byeBound before.
+func timeC5(c5 call, td time.Time, lost bool) []string {
 	switch bye := sent(c5, "BYE", ""); {
 	case bye.IsZero() && lost:
 	case bye.IsZero():
-		missed = append(missed, "c5's BYE is not in the bridge capture")
+		return []string{"c5's BYE is not in the bridge capture"}
 	case bye.Before(td.Add(-byeBound)):
-		late = append(late, fmt.Sprintf("c5's BYE at %s is not within %v before the cutoff at %s", bye.Format(time.RFC3339Nano), byeBound, td.Format(time.RFC3339Nano)))
+		return []string{fmt.Sprintf("c5's BYE at %s is not within %v before the cutoff at %s", bye.Format(time.RFC3339Nano), byeBound, td.Format(time.RFC3339Nano))}
 	}
-	return missed, late
+	return nil
 }
 
 // landed reports whether Kamailio offered the last try of c to R.

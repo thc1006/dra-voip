@@ -50,7 +50,7 @@ func driver(t *testing.T, out, script string) {
 // The trigger log mark writes is the one steps reads.
 func TestDriverMark(t *testing.T) {
 	out, start := t.TempDir(), time.Now()
-	driver(t, out, `for i in {1..7}; do mark trigger $i; mark action $i; done`)
+	driver(t, out, `for i in {1..8}; do mark trigger $i; mark action $i; done`)
 	log, err := gatefault.ReadHold(filepath.Join(out, "trigger.log"))
 	if err != nil {
 		t.Fatal(err)
@@ -122,7 +122,7 @@ wait "$!"
 
 // The schedule places and fires the calls in the order of its steps,
 // places c3's UAs before the try, waits for them, places c3 again after a
-// try that ended elsewhere, and logs the seven steps.
+// try that ended elsewhere, and logs the steps before the end of R.
 func TestDriverSchedule(t *testing.T) {
 	out := t.TempDir()
 	driver(t, out, `log() { echo "$*" >>"$out/calls"; }
@@ -195,8 +195,8 @@ fire c1-1 c1-bye
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s := steps(log); len(s) != scheduleSteps {
-		t.Errorf("steps = %v, want %d", s, scheduleSteps)
+	if s := steps(log); len(s) != scheduleSteps-1 {
+		t.Errorf("steps = %v, want %d", s, scheduleSteps-1)
 	}
 	if b, err := os.ReadFile(filepath.Join(out, "c3-call-id")); err != nil || string(b) != "m05c3-2-x\n" {
 		t.Errorf("c3-call-id = %q, %v; want the second try's", b, err)

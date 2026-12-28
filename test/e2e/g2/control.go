@@ -105,7 +105,7 @@ func (c carrier) drained(dir, name string) error {
 	if void != nil {
 		void = fmt.Errorf("setup: %w", void)
 	}
-	return errors.Join(err, fail, void, Drained(c.epoch, c.record, bqs.Items))
+	return errors.Join(err, fail, void, Ended(c.epoch, watch), Drained(c.epoch, c.record, bqs.Items))
 }
 
 // readTime reads the time in ns that the driver wrote to dir's file name.

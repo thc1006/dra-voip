@@ -21,6 +21,10 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/thc1006/dra-voip/internal/journal"
+	"github.com/thc1006/dra-voip/test/e2e/g2/gatefault"
+	"github.com/thc1006/dra-voip/test/media/capture"
 )
 
 // Lines of R's log as in a kind run of M10, with c5's Call-ID: c5's
@@ -82,5 +86,32 @@ func TestM05Drain(t *testing.T) {
 	if r := fmt.Sprint(o.Reasons); o.Kind != "m05-drain" || o.Result != "fail" || len(o.Reasons) != 3 || !strings.Contains(r, "to Quarantined") ||
 		!strings.Contains(r, "names block b1") || !strings.Contains(r, "not sealed") {
 		t.Errorf("drain of a quarantined block, out of order = %+v, want 3 fails, one a line", o)
+	}
+}
+
+func TestM05Unended(t *testing.T) {
+	step8 := []gatefault.HoldEvent{{What: "trigger 8"}, {What: "action 8"}}
+	of := func(kind journal.Kind, id, result string) []journal.Record {
+		return []journal.Record{{Kind: kind, ID: id, CallID: "m05c1-a", Result: result}}
+	}
+	for _, tc := range []struct {
+		name    string
+		trigger []gatefault.HoldEvent
+		l       gatefault.Late
+		want    string
+	}{
+		{"no action 8", step8[:1], gatefault.Late{Journal: of(journal.Gone, "", "")}, "did not wait"},
+		{"accepted by RTPengine only", step8, gatefault.Late{Journal: of(journal.Reply, "r1", "ok")}, `waits for ["m05c1-a"]`},
+		{"R's own delete refused", step8, gatefault.Late{Journal: of(journal.Reply, "", "error")}, `waits for ["m05c1-a"]`},
+		{"R's own delete accepted", step8, gatefault.Late{Journal: of(journal.Reply, "", "ok")}, ""},
+		{"gone", step8, gatefault.Late{Journal: of(journal.Gone, "", "")}, ""},
+		{"dropped", step8, gatefault.Late{Journal: of(journal.Dropped, "", "")}, ""},
+		{"tombstone", step8, gatefault.Late{Journal: of(journal.TombstoneSet, "", "")}, ""},
+		{"deleted by Kamailio", step8, gatefault.Late{Gate: []capture.UDP{ngDatagram(80, "R", "1_4", "delete", "m05c1-a")}}, ""},
+		{"another call deleted", step8, gatefault.Late{Gate: []capture.UDP{ngDatagram(55, "R", "2_3", "delete", "m05c2-a")}}, `waits for ["m05c1-a"]`},
+	} {
+		if err := unended(tc.trigger, tc.l, []string{"m05c1-a"}); (err == nil) != (tc.want == "") || err != nil && !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: unended() = %v, want %q in it", tc.name, err, tc.want)
+		}
 	}
 }
