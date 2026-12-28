@@ -140,6 +140,16 @@ func TestPlannedEnd(t *testing.T) {
 			}
 		})
 	}
+	// An epoch still open fails only once row 12 is over.
+	for steps, want := range map[string]string{"3": "void", "12": "void", "13": "fail"} {
+		dir := writeRun(t, record(ev{"p1", 10, "start", nil}, ev{"p1", 50, "heartbeat", nil}), nil)
+		writeState(t, dir, epochA, "")
+		labfake.WriteFiles(t, map[string]string{filepath.Join(dir, "watch-blockquarantines.json"): "", filepath.Join(dir, "watch-blockquarantines.whole"): "",
+			filepath.Join(dir, "steps.txt"): "1970-01-01T00:00:00.000000040Z row " + steps + "\n"})
+		if o, err := PlannedEnd(dir, "main"); err != nil || string(o.Result) != want {
+			t.Errorf("PlannedEnd() of an open epoch in a run that stopped in row %s = %+v, %v; want %s", steps, o, err, want)
+		}
+	}
 	// A lost event voids it, and a quarantine that is there still fails.
 	for want, last := range map[string]ev{"void": {"p1", 30, "block-state", nil}, "fail": quarantined("Cleaning")} {
 		evs := slices.Delete(record(ev{"p1", 10, "start", nil}, ev{"p1", 20, "block-state", nil}, last), 1, 2)
