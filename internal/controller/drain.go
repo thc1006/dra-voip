@@ -70,7 +70,8 @@ const (
 )
 
 // Drainer carries out the RelayDrain requests for relays in Namespaces
-// and for nodes, and refuses the others. It takes the relay's set out of
+// and for nodes, and refuses the others. It drains the relay of a retired
+// block without a request. It takes the relay's set out of
 // the candidates, marked drained, waits until the executor applied that,
 // and only then writes the RelayEpoch's spec.drain, so that no new call
 // is sent to a draining relay. For a relay of a block its node does not
@@ -115,7 +116,8 @@ func (d *Drainer) Run(ctx context.Context, term int64) error {
 }
 
 // sync takes each open request one step further, also one completed while
-// its calls were being ended, and each drain that began and has no request.
+// its calls were being ended, and each drain that has no request: one that
+// began, or that of a retired block's relay.
 func (d *Drainer) sync(ctx context.Context, term int64) {
 	l, err := d.Requests.List(ctx, metav1.ListOptions{})
 	if err != nil {
@@ -180,7 +182,7 @@ func (d *Drainer) sync(ctx context.Context, term int64) {
 		re := &epochs.Items[i]
 		// Without a request, a drain shows in spec.drain or in a set
 		// marked drained for the epoch.
-		if named[nodePod{re.Spec.Node, re.Spec.PodUID}] || nodes[re.Spec.Node] || !slices.ContainsFunc(sets.Items, func(sa v1alpha1.SetAuthority) bool {
+		if named[nodePod{re.Spec.Node, re.Spec.PodUID}] || nodes[re.Spec.Node] || !d.retired(re) && !slices.ContainsFunc(sets.Items, func(sa v1alpha1.SetAuthority) bool {
 			return (sa.Spec.Drained || sa.Spec.Candidate && re.Spec.Drain.Requested) && sa.Spec.ClaimUID == re.Spec.ClaimUID && sa.Spec.Epoch == re.Spec.Epoch
 		}) {
 			continue
@@ -425,9 +427,11 @@ func pastDeadline(re *v1alpha1.RelayEpoch) bool {
 
 // drainEpoch takes the drain of re one step further, records with set
 // what it found and reports whether a condition changed. Without rd,
-// the request that asks for it, it only goes on with a drain that began.
+// the request that asks for it, it begins only the drain of a retired
+// block's relay.
 func (d *Drainer) drainEpoch(ctx context.Context, term int64, rd *v1alpha1.RelayDrain, re *v1alpha1.RelayEpoch, set conditionFunc) (bool, error) {
 	asked := rd != nil
+	begin := asked || d.retired(re)
 	owned := kube.EpochOwned(d.records, re) == nil
 	switch n := re.Status.Node; n.Phase {
 	case "Ended", "Quarantined":
@@ -479,11 +483,11 @@ func (d *Drainer) drainEpoch(ctx context.Context, term int64, rd *v1alpha1.Relay
 	// without force waits. A Draining epoch whose tuple is not in the set
 	// was never registered.
 	case owned && !same:
-		if !force && (!asked || re.Status.Node.Phase != "Draining") {
+		if !force && (!begin || re.Status.Node.Phase != "Draining") {
 			return false, nil
 		}
 	// Only the drained mark shows that a drain began.
-	case !asked && !s.Drained:
+	case !begin && !s.Drained:
 		return false, nil
 	// The set is the newer leader's to write.
 	case s.Term > term:
@@ -515,6 +519,16 @@ func (d *Drainer) drainEpoch(ctx context.Context, term int64, rd *v1alpha1.Relay
 	}
 	drains, err := d.askDrain(ctx, re, force, set)
 	return drains || changed, err
+}
+
+// retired reports whether re is of a block that its node owns and that
+// the block's record retires, alone or with its whole address.
+func (d *Drainer) retired(re *v1alpha1.RelayEpoch) bool {
+	return kube.EpochOwned(d.records, re) == nil && slices.ContainsFunc(d.records, func(eo v1alpha1.EndpointOwnership) bool {
+		return slices.ContainsFunc(eo.Spec.Blocks, func(b v1alpha1.BlockEntry) bool {
+			return b.Name == re.Spec.Block && (b.Retired || eo.Spec.Retired)
+		})
+	})
 }
 
 // askDrain asks the relay of re to drain within drainBudget, or with

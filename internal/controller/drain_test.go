@@ -415,6 +415,48 @@ func TestDrainRequestDeleted(t *testing.T) {
 	}
 }
 
+// The relay of a retired block drains without a request, once its set is
+// registered: its set leaves the candidates first.
+func TestDrainRetiredBlock(t *testing.T) {
+	candidate := registered(5, 4)
+	candidate.Candidate = true
+	for _, c := range []struct {
+		name          string
+		block, record bool // retired
+		owners        []string
+		set           v1alpha1.SetAuthoritySpec
+		want          bool
+	}{
+		{name: "block", block: true, owners: []string{"worker-a"}, set: candidate, want: true},
+		{name: "whole address", record: true, owners: []string{"worker-a"}, set: candidate, want: true},
+		{name: "not retired", owners: []string{"worker-a"}, set: candidate},
+		{name: "not registered yet", block: true, owners: []string{"worker-a"}, set: set7(nil).Spec},
+		{name: "another node's block", block: true, owners: []string{"worker-a", "worker-b"}, set: registered(5, 4)},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d, reqs, epochs, sets := newDrainer("Registrable", func(s *v1alpha1.SetAuthoritySpec) { *s = c.set })
+			reqs.items = nil
+			owners := ownedBy(c.owners...)
+			owners.items[0].Spec.Retired, owners.items[0].Spec.Blocks[0].Retired = c.record, c.block
+			d.Owners = owners
+			d.sync(t.Context(), 5)
+			if epochs.items[0].Spec.Drain.Requested {
+				t.Error("drain asked before the executor applied the set")
+			}
+			sa := sets.sets["set-7"]
+			sa.Status = v1alpha1.SetAuthorityStatus{Term: sa.Spec.Term, Revision: sa.Spec.Revision, ReadBack: "Matched"}
+			d.sync(t.Context(), 5)
+			want := c.set
+			if c.want {
+				want.Candidate, want.Drained, want.Revision = false, true, c.set.Revision+1
+			}
+			if got := epochs.items[0].Spec.Drain.Requested; got != c.want || sa.Spec != want {
+				t.Errorf("spec.drain requested %v, set %+v; want %v and %+v", got, sa.Spec, c.want, want)
+			}
+		})
+	}
+}
+
 // Without a request, the Drainer reads only a set that is listed as
 // drained for the epoch, and begins no drain if the set changed since.
 func TestDrainNoRequest(t *testing.T) {

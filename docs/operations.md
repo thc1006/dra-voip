@@ -286,7 +286,10 @@ registration nor a mark.
 
    A Quarantined block whose relay still runs stays Quarantined: the relay Pods list
    above shows it, and deleting the Pod ends the relay. A block in another state goes on
-   through its cycle and retires when its cooling ends.
+   through its cycle and retires when its cooling ends. With `kamailio`,
+   `relay.image` and `relay.protocol` 2 set, voip-controller drains the relay of such a
+   block, without a [drain request](#maintenance-of-a-node-with-relays): it gets no new
+   call, and its calls go on until they end.
 
 3. To give the node the capacity back, add a block on ports no block has used, or on
    another address: `dra-voip-plan plan` checks an inventory such as
