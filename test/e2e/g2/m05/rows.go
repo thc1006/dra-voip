@@ -39,9 +39,12 @@ func unread(cut error) []string {
 // reached returns why c fails unless Kamailio sent R at least one request
 // of command for c after td, and R accepted each in its journal records
 // and forwarded it once to RTPengine, of l's messages for c. A request
-// that a capture of l may have lost is a void. A reply that R's journal
-// may have lost is no fail.
+// that a capture of l may have lost is a void, and so is an unknown td. A
+// reply that R's journal may have lost is no fail.
 func reached(c call, command string, td time.Time, l gatefault.Late) (fails, voids []string) {
+	if td.IsZero() {
+		return nil, []string{"no time of R's cutoff is known, so no " + command + " after it either"}
+	}
 	backend := backendOf(l.Backend, c.ids)
 	n := 0
 	for _, r := range c.ng["R"] {
@@ -91,10 +94,21 @@ func answered(c2 call, td time.Time, l gatefault.Late) g1.Observation {
 
 // refusedN1 judges m05-n1: n1 left no record in R's journal records and
 // no message on R's backend connections dirs. It voids when n1 sent no
-// INVITE, and for cut, why records are not all.
-func refusedN1(n1 call, records []journal.Record, cut error, dirs []ngstream.Direction) g1.Observation {
+// INVITE, and when its first offer to R, or its INVITE without one, did not
+// come after the cutoff td: R may then take n1. It voids too for cut, why
+// records are not all.
+func refusedN1(n1 call, td time.Time, records []journal.Record, cut error, dirs []ngstream.Direction) g1.Observation {
 	fails, voids := []string(nil), unread(cut)
-	if sent(n1, "INVITE", "").IsZero() {
+	at := sent(n1, "INVITE", "")
+	if ng := n1.ng["R"]; len(ng) > 0 {
+		at = ng[0].At
+	}
+	switch {
+	case td.IsZero():
+		return g1.NewObservation("m05-n1", nil, []string{"no time of R's cutoff is known"})
+	case !at.IsZero() && !at.After(td):
+		return g1.NewObservation("m05-n1", nil, []string{"n1 was not placed after R's admission closed"})
+	case at.IsZero():
 		voids = append(voids, "the bridge capture has no INVITE of n1")
 	}
 	if slices.ContainsFunc(records, func(r journal.Record) bool { return slices.Contains(n1.ids, r.CallID) }) {

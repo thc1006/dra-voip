@@ -121,9 +121,10 @@ func pcapOf(t *testing.T, udps []capture.UDP) []byte {
 	return b.Bytes()
 }
 
-// The unarmed control is INVALID by the hit precondition alone.
+// The unarmed control is INVALID by the schedule precondition alone.
 func TestM05Judge(t *testing.T) {
-	obs, err := Judge(unarmed(t))
+	dir := unarmed(t)
+	obs, err := Judge(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,15 +132,13 @@ func TestM05Judge(t *testing.T) {
 	for _, o := range obs {
 		kinds = append(kinds, o.Kind)
 	}
-	if want := []string{"gatefault-precondition", "m05-captures", "m05-schedule-precondition", "m05-stall-precondition",
-		"m05-placement-precondition", "m05-n1", "m05-c1-dialog", "m05-c2-answer", "m05-kept", "m05-c3-refused",
+	if want := []string{"gatefault-hits", "m05-captures", "m05-schedule-precondition", "m05-stall-precondition",
+		"m05-placement-precondition", "m05-cutoff", "m05-n1", "m05-c1-dialog", "m05-c2-answer", "m05-kept", "m05-c3-refused",
 		"m05-barrier", "m05-c5-dropped", "m05-drain", "gatefault-image", "gatefault-leak"}; !slices.Equal(kinds, want) {
 		t.Errorf("kinds %q, want %q", kinds, want)
 	}
-	r := g1.VariantRun{Observations: obs}
-	r.Judge()
-	if v := r.Verdict; v.Value != "INVALID" || len(v.Reasons) != 1 || !strings.Contains(string(v.Reasons[0]), "gatefault-precondition: fault-hits.log has []") {
-		t.Errorf("verdict %+v, want INVALID by gatefault-precondition alone", v)
+	if v, kinds := verdictOf(t, dir); v.Value != "INVALID" || !slices.Equal(kinds, []string{"m05-schedule-precondition"}) {
+		t.Errorf("verdict %+v, want INVALID by m05-schedule-precondition alone", v)
 	}
 }
 
@@ -192,6 +191,8 @@ type passing struct {
 	records  []journal.Record // R's journal, sealed unless unsealed
 	unsealed bool
 	hold     string
+	hits     string // fault-hits.log
+	open     bool   // R's log has no admission closed
 	kamailio string
 	cleaning float64 // when R's block went to Cleaning
 	drained  float64 // when R's relay logged drained
@@ -216,6 +217,7 @@ func passingRun() passing {
 			ng(80, "1_4", "delete", "m05c1-a", "r9")},
 		c3Reply:  dict("error-reason", "admission closed: the relay drains", "result", "error"),
 		hold:     fmt.Sprintf("%d hit gate/request-read\n%d released gate/request-read\n", sec(30).UnixNano(), sec(41).UnixNano()),
+		hits:     "gate/request-read pause\n",
 		cleaning: 113,
 		drained:  112,
 		cooled:   "Available",
@@ -294,6 +296,9 @@ func (p passing) write(t *testing.T) string {
 		{111, fmt.Sprintf("[%d.000000] INFO: [control] Received command 'list' from 127.0.0.1:57944\n", sec(111).Unix())},
 		{p.drained, fmt.Sprintf("time=%s level=INFO msg=drained epoch=e1 seq=%d\n", sec(p.drained).Format(time.RFC3339Nano), len(p.records)+1)},
 	}
+	if p.open {
+		lines = lines[1:]
+	}
 	slices.SortFunc(lines, func(a, b line) int { return cmp.Compare(a.at, b.at) })
 	var relayLog strings.Builder
 	for _, l := range lines {
@@ -306,7 +311,7 @@ func (p passing) write(t *testing.T) string {
 	}
 	for name, b := range map[string][]byte{"bridge.pcap": pcapOf(t, bridge), "backend.pcap": backendPcapOf(t, p.backend), "trigger.log": []byte(trigger.String()),
 		"bridge.pcap.stderr": captured(len(bridge)), "backend.pcap.stderr": captured(len(p.backend)),
-		"hold.log": []byte(p.hold), "fault-hits.log": []byte("gate/request-read pause\n"), "kamailio.log": []byte(p.kamailio), "relay-R.log": []byte(relayLog.String()),
+		"hold.log": []byte(p.hold), "fault-hits.log": []byte(p.hits), "kamailio.log": []byte(p.kamailio), "relay-R.log": []byte(relayLog.String()),
 		"node-events.jsonl": []byte(record.String()), "relayepoch.json": epoch, "relayepochs-watch.json": watch, "blockquarantines.json": []byte(p.bqs),
 		"relay-pod.json": []byte(`{"status":{"initContainerStatuses":[{"name":"install","imageID":"sha256:4c2c"}]}}`)} {
 		must(os.WriteFile(filepath.Join(dir, name), b, 0o600))
@@ -380,7 +385,7 @@ func TestM05JudgeRun(t *testing.T) {
 		{"released before admission closed", func(p *passing) {
 			p.hold = fmt.Sprintf("%d hit gate/request-read\n%d released gate/request-read\n", sec(30).UnixNano(), sec(39).UnixNano())
 			p.c3Reply = answered
-		}, "INVALID", []string{"gatefault-image", "m05-c3-refused"}, ""},
+		}, "INVALID", []string{"gatefault-image", "m05-c3-refused", "m05-cutoff"}, ""},
 		{"c3's offer at the cutoff, accepted", func(p *passing) {
 			p.hold = fmt.Sprintf("%d hit gate/request-read\n%d released gate/request-read\n", sec(40).UnixNano(), sec(41).UnixNano())
 			p.c3Reply = answered
@@ -475,7 +480,7 @@ func TestM05JudgeRun(t *testing.T) {
 // R's log cut short is no violation, wherever it ends. A run that shows
 // one all the same fails.
 func TestM05JudgeLogCut(t *testing.T) {
-	for _, lines := range []int{1, 3} {
+	for _, lines := range []int{0, 1, 3} {
 		for _, tc := range []struct {
 			name    string
 			change  func(*passing)
@@ -485,6 +490,16 @@ func TestM05JudgeLogCut(t *testing.T) {
 			{"no violation", func(*passing) {}, "INVALID", "m05-c5-dropped"},
 			{"no violation in the drain", func(*passing) {}, "INVALID", "m05-drain"},
 			{"R's journal not sealed", func(p *passing) { p.unsealed = true }, "FAIL", "m05-drain"},
+			{"c1's delete not forwarded", func(p *passing) { p.backend = p.backend[:len(p.backend)-1] }, "FAIL", "m05-c1-dialog"},
+			{"n1 in R's journal", func(p *passing) {
+				p.records = append(p.records, journal.Record{Kind: journal.Request, ID: "r10", CallID: "m05n1-a"})
+			}, "FAIL", "m05-n1"},
+			{"c3 answered", func(p *passing) { p.c3Reply = dict("result", "ok") }, "FAIL", "m05-c3-refused"},
+			{"c3 released and accepted before the cutoff", func(p *passing) {
+				p.hold = fmt.Sprintf("%d hit gate/request-read\n%d released gate/request-read\n", sec(30).UnixNano(), sec(39).UnixNano())
+				p.c3Reply = dict("result", "ok")
+				p.backend = append([]string{fmt.Sprintf("%032x-3 %s", 2, dict("call-id", "m05c3-b", "command", "offer"))}, p.backend...)
+			}, "INVALID", "m05-c3-refused"},
 		} {
 			p := passingRun()
 			tc.change(&p)
@@ -532,6 +547,45 @@ func TestM05JudgeStopped(t *testing.T) {
 		if v.Value != tc.verdict || !slices.Contains(kinds, tc.kind) || !strings.Contains(fmt.Sprint(v.Reasons), tc.reason) {
 			t.Errorf("%s: verdict %s by %q: %s; want %s by %q with %q", tc.name, v.Value, kinds, v.Reasons, tc.verdict, tc.kind, tc.reason)
 		}
+	}
+}
+
+// A run whose fault never fired, or whose admission never closed, is void,
+// but what needs neither still fails it.
+func TestM05JudgeNoFault(t *testing.T) {
+	noFault := func(p *passing) { p.hits, p.hold, p.c3Reply = "", "", dict("result", "ok") }
+	noClose := func(p *passing) { p.open = true }
+	for _, tc := range []struct {
+		name    string
+		fault   func(*passing)
+		change  func(*passing)
+		verdict runjson.VerdictValue
+		kinds   []string
+	}{
+		{"no fault", noFault, func(*passing) {}, "INVALID", []string{"gatefault-hits", "gatefault-image", "m05-c3-refused", "m05-cutoff"}},
+		{"no fault, c1's delete not forwarded", noFault, func(p *passing) { p.backend = p.backend[:4] }, "FAIL", []string{"m05-c1-dialog"}},
+		{"no fault, block cleaned early", noFault, func(p *passing) { p.cleaning = 111 }, "FAIL", []string{"m05-drain"}},
+		{"no fault, n1 in the journal", noFault, func(p *passing) {
+			p.records = append(p.records, journal.Record{Kind: journal.Request, ID: "r10", CallID: "m05n1-a"})
+		}, "FAIL", []string{"m05-n1"}},
+		{"hit twice, c3 answered", func(p *passing) { p.hits += p.hits }, func(p *passing) { p.c3Reply = dict("result", "ok") }, "FAIL", []string{"m05-c3-refused"}},
+		{"no close", noClose, func(*passing) {}, "INVALID", []string{"gatefault-image", "m05-cutoff"}},
+		{"no close, block cleaned early", noClose, func(p *passing) { p.cleaning = 111 }, "FAIL", []string{"m05-drain"}},
+	} {
+		p := passingRun()
+		tc.fault(&p)
+		tc.change(&p)
+		if v, kinds := verdictOf(t, p.write(t)); v.Value != tc.verdict || !slices.Equal(kinds, tc.kinds) {
+			t.Errorf("%s: verdict %s by %q: %s; want %s by %q", tc.name, v.Value, kinds, v.Reasons, tc.verdict, tc.kinds)
+		}
+	}
+	// fault-hits.log is read by its row alone.
+	dir := passingRun().write(t)
+	if err := os.Remove(filepath.Join(dir, "fault-hits.log")); err != nil {
+		t.Fatal(err)
+	}
+	if v, kinds := verdictOf(t, dir); v.Value != "INVALID" || !slices.Equal(kinds, []string{"gatefault-hits", "gatefault-image"}) || !strings.Contains(fmt.Sprint(v.Reasons), "fault-hits.log: no such file") {
+		t.Errorf("no fault-hits.log: verdict %s by %q: %s", v.Value, kinds, v.Reasons)
 	}
 }
 

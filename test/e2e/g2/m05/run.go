@@ -60,13 +60,12 @@ func Judge(dir string) ([]g1.Observation, error) {
 		return b
 	}
 	relayLog, kamailioLog, watch := read("relay-R.log"), read("kamailio.log"), read("relayepochs-watch.json")
-	hits, herr := gatefault.ReadHits(path("fault-hits.log"))
 	hold, oerr := gatefault.ReadHold(path("hold.log"))
 	trigger, terr := gatefault.ReadHold(path("trigger.log"))
 	epoch, eerr := gatefault.ReadLine(path("r-epoch"))
 	records, cut := g2.WholeJournal(path("ng.journal"))
 	record, nerr := g2.NodeRecord(path("node-events.jsonl"))
-	if err := errors.Join(err, herr, oerr, terr, eerr, nerr); err != nil {
+	if err := errors.Join(err, oerr, terr, eerr, nerr); err != nil {
 		return nil, err
 	}
 	closed, err := gatefault.ReadClosed(relayLog, epoch)
@@ -106,14 +105,22 @@ func Judge(dir string) ([]g1.Observation, error) {
 	if ordered == nil {
 		ordered, unread = g2.Ordered(re, seal, relayLog, record, watch)
 	}
-	td, lost, c2 := closed.At, l.GateErr != nil, cs["c2"].ids
-	missed2, late2 := timeC2(cs["c2"], td, lost)
-	missed3, late3 := timeC3(cs["c3"], hold, td, lost)
-	missed5, late5 := timeC5(cs["c5"], td, lost)
+	td, after := closed.At, closed.At
+	if td.IsZero() {
+		// The driver wrote this once it saw admission closed in R's log.
+		after, _ = gatefault.At(trigger, "trigger 7")
+		if released, _ := gatefault.At(hold, "released "+fault.GateRequestRead); after.Before(released) {
+			l.Closed.At = after
+		}
+	}
+	lost, c2 := l.GateErr != nil, cs["c2"].ids
+	missed2, late2 := timeC2(cs["c2"], after, lost)
+	missed3, late3 := timeC3(cs["c3"], lost)
+	missed5, late5 := timeC5(cs["c5"], after, lost)
 	obs := []g1.Observation{
-		gatefault.Precondition(hits, fault.GateRequestRead+" pause"), captures(l), schedule(steps(trigger)),
-		stall(kamailioLog, gates["R"]), placement(records, cut, cs, lost), refusedN1(n1, records, cut, l.Backend), dialog(cs["c1"], td, l),
-		timed(answered(cs["c2"], td, l), missed2, late2), gatefault.UntilDelete("m05-kept", l, c2...),
+		gatefault.Hits(dir, fault.GateRequestRead+" pause"), captures(l), schedule(steps(trigger)),
+		stall(kamailioLog, gates["R"]), placement(records, cut, cs, lost), cutoff(hold, td), refusedN1(n1, after, records, cut, l.Backend), dialog(cs["c1"], after, l),
+		timed(answered(cs["c2"], after, l), missed2, late2), gatefault.UntilDelete("m05-kept", l, c2...),
 		timed(gatefault.Refused("m05-c3-refused", l), missed3, late3), gatefault.Barrier("m05-barrier", l, slices.Concat(cs["c1"].ids, c2)...),
 		timed(dropped(cs["c5"], relayLog, epoch), missed5, late5),
 		drain(errors.Join(cut, unread), g2.Drained(re, record, bqs.Items), ordered),
