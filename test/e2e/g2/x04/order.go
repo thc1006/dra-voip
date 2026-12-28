@@ -19,7 +19,6 @@ package x04
 import (
 	"encoding/json"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/thc1006/dra-voip/internal/events"
@@ -59,6 +58,34 @@ func sinceCleaning(record []events.Event, block string, at int64) bool {
 	return false
 }
 
+// afterCleaning returns block's first state after its first Cleaning in
+// record, when it went there, and when it was first Available after that
+// Cleaning, all in boottime. What record does not show is "" or 0.
+func afterCleaning(record []events.Event, block string) (next string, nextAt, available int64) {
+	cleaned := false
+	for _, e := range record {
+		var d struct{ Block, To string }
+		if e.Kind != "block-state" || json.Unmarshal(e.Data, &d) != nil || d.Block != block {
+			continue
+		}
+		if cleaned && next == "" {
+			next, nextAt = d.To, e.Boottime
+		}
+		if cleaned && d.To == "Available" {
+			return next, nextAt, e.Boottime
+		}
+		cleaned = cleaned || d.To == "Cleaning"
+	}
+	return next, nextAt, 0
+}
+
+// endedBefore reports whether record has no event later than at. The node
+// writes one every few seconds, so its log may have been cut. A stop would
+// not do: the log of a process after it may be missing.
+func endedBefore(record []events.Event, at time.Time) bool {
+	return len(record) == 0 || !time.Unix(0, record[len(record)-1].Realtime).After(at)
+}
+
 // Order judges x04-order: New's first successful Prepare and its first
 // AuthorizeStart OK each come after Block was first Available again
 // after its first Cleaning. All are worker-a's CLOCK_BOOTTIME, so no
@@ -77,26 +104,17 @@ func Order(h Handover) g1.Observation {
 	if h.Unread != "" {
 		voids = append(voids, h.Unread)
 	}
-	var cleanings, availables []int64
-	var next string // Block's first state after its first Cleaning
-	var nextAt, prepared, authorized int64
+	var prepared, authorized int64
 	for _, e := range h.Record {
 		if e.BootID != h.Record[0].BootID {
 			voids = append(voids, fmt.Sprintf("event %d of process %s is of boot %s, not %s", e.Seq, e.Process, e.BootID, h.Record[0].BootID))
 			return g1.NewObservation("x04-order", nil, voids)
 		}
-		var d struct{ Block, To, Claim, CDIID, Result string }
+		var d struct{ Claim, CDIID, Result string }
 		if json.Unmarshal(e.Data, &d) != nil {
 			continue
 		}
-		if e.Kind == "block-state" && d.Block == h.Block && len(cleanings) > 0 && next == "" {
-			next, nextAt = d.To, e.Boottime
-		}
 		switch {
-		case e.Kind == "block-state" && d.Block == h.Block && d.To == "Cleaning":
-			cleanings = append(cleanings, e.Boottime)
-		case e.Kind == "block-state" && d.Block == h.Block && d.To == "Available":
-			availables = append(availables, e.Boottime)
 		case e.Kind == "prepare-result" && d.Claim == h.New && d.CDIID != "" && prepared == 0:
 			prepared = e.Boottime
 		case e.Kind == "authorize-result" && d.Claim == h.New && d.Result == "OK" && authorized == 0:
@@ -104,20 +122,14 @@ func Order(h Handover) g1.Observation {
 		}
 	}
 	complete, lost := g1.Whole(h.Record)
-	var available int64
-	if len(cleanings) > 0 {
-		if i := slices.IndexFunc(availables, func(at int64) bool { return at > cleanings[0] }); i >= 0 {
-			available = availables[i]
-		}
-	}
+	next, nextAt, available := afterCleaning(h.Record, h.Block)
 	quarantined := h.Waits && next == "Quarantined" && nextAt <= complete && (h.Unread == "" || sinceCleaning(h.Record, h.Block, nextAt))
 	if h.Waits {
 		voids = append(voids, h.Holes...)
 		if !quarantined {
 			voids = append(voids, fmt.Sprintf("the record does not show %s go straight from Cleaning to Quarantined", h.Block))
 		}
-		// A stop would not do: the log of a process after it may be missing.
-		if n := len(h.Record); n == 0 || !time.Unix(0, h.Record[n-1].Realtime).After(h.Until) {
+		if endedBefore(h.Record, h.Until) {
 			voids = append(voids, fmt.Sprintf("the record has no event later than %s, when the wait of claim %s ended", h.Until.Format(time.RFC3339Nano), h.New))
 		}
 	}

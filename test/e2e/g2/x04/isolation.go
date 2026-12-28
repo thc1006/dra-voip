@@ -24,6 +24,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g2"
@@ -52,21 +53,11 @@ func Isolation(dir, variant string) (g1.Observation, error) {
 		return g1.Observation{}, fmt.Errorf("handover.json names no block, or no epoch of A")
 	}
 	record, errR := workerRecord(dir)
-	var eos v1alpha1.EndpointOwnershipList
-	err := g2.ReadJSON(dir, "endpointownerships.json", &eos)
+	first, last, err := mediaRange(dir, h.Block)
 	var udps []capture.UDP
 	var st capture.Stats
 	if err == nil {
 		udps, st, err = capture.ReadUDP(filepath.Join(dir, "capture", workerTap+".pcap"))
-	}
-	var first, last int64
-	for _, eo := range eos.Items {
-		if i := slices.IndexFunc(eo.Spec.Blocks, func(b v1alpha1.BlockEntry) bool { return b.Name == h.Block }); i >= 0 {
-			first, last = eo.Spec.Blocks[i].MediaFirst, eo.Spec.Blocks[i].MediaLast
-		}
-	}
-	if err == nil && last == 0 {
-		err = fmt.Errorf("endpointownerships.json has no media range of %s", h.Block)
 	}
 	if err != nil {
 		return g1.NewObservation("x04-a-c-isolation", nil, []string{fmt.Sprintf("worker-a's tap is not judged: %v", g0a.MaskText(dir, err.Error()))}), nil
@@ -108,7 +99,7 @@ func Isolation(dir, variant string) (g1.Observation, error) {
 			cleaning, cleaningAt = time.Unix(0, e.Realtime), e.Boottime
 		case e.Kind == "quiet-window" && d.Epoch == h.OldEpoch && w.IsZero():
 			// The window starts at boottime Start, before the event.
-			w, wAt, restart = time.Unix(0, e.Realtime-(e.Boottime-d.Start)), e.Boottime, d.Restart
+			w, wAt, restart = time.Unix(0, windowStart(e, d.Start)), e.Boottime, d.Restart
 		}
 	}
 	// A window that restarted had an earlier one the record lost.
@@ -147,6 +138,25 @@ func Isolation(dir, variant string) (g1.Observation, error) {
 		fails = append(fails, stray(udps, p.from, p.forbids, p.name)...)
 	}
 	return g1.NewObservation("x04-a-c-isolation", fails, voids), nil
+}
+
+// windowStart returns the realtime in ns of boottime start, which e, an
+// event of a quiet window, names.
+func windowStart(e events.Event, start int64) int64 { return e.Realtime - (e.Boottime - start) }
+
+// mediaRange returns the media ports of block in dir's
+// endpointownerships.json.
+func mediaRange(dir, block string) (first, last int64, err error) {
+	var eos v1alpha1.EndpointOwnershipList
+	if err := g2.ReadJSON(dir, "endpointownerships.json", &eos); err != nil {
+		return 0, 0, err
+	}
+	for _, eo := range eos.Items {
+		if i := slices.IndexFunc(eo.Spec.Blocks, func(b v1alpha1.BlockEntry) bool { return b.Name == block && b.MediaLast != 0 }); i >= 0 {
+			return eo.Spec.Blocks[i].MediaFirst, eo.Spec.Blocks[i].MediaLast, nil
+		}
+	}
+	return 0, 0, fmt.Errorf("endpointownerships.json has no media range of %s", block)
 }
 
 // stray says how many of udps at or after from forbids, and names the

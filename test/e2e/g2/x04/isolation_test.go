@@ -155,6 +155,7 @@ func TestIsolationCapture(t *testing.T) {
 		{"kernel drops", "capture/tap-lm-worker-a.json", tapRecord(t0, at(1000), `{"ExitCode": 0, "KernelDrops": 1, "DropsKnown": true, "Signaled": true}`)},
 		{"no record", "capture/tap-lm-worker-a.json", ""},
 		{"no capture", "capture/tap-lm-worker-a.pcap", ""},
+		{"no media ports", "endpointownerships.json", `{"items": [{"spec": {"blocks": [{"name": "b-1"}]}}]}`},
 		{"no media range", "endpointownerships.json", `{"items": [{"spec": {"blocks": [{"name": "b-2", "mediaFirst": 20000, "mediaLast": 20003}]}}]}`},
 		{"no endpointownerships.json", "endpointownerships.json", ""},
 	} {
