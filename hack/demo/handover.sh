@@ -151,12 +151,14 @@ step "the call through relay-a and the restart of dra-voip-node"
 # The old Pod's log, followed until its container exits; finish stops
 # both background jobs if the run fails.
 old=$(node_pod)
+nodes_watch "$("${kubectl[@]}" get -n dra-voip-system pod "$old" -o jsonpath='{.spec.containers[0].image}')" "$worker"
 timeout 300 "${kubectl[@]}" logs -n dra-voip-system -f "$old" >"$out/summary/node-$worker-old.log" &
 watcher=("$!")
 restart "$old" &
 watcher+=("$!")
 call "$ns" relay-a "$out/call-a" -duration 60s
 wait "${watcher[1]}" || fail "the restart of dra-voip-node during the call failed"
+nodes_unwatch
 grep -q ^node-ready "$out/marks.tsv" || fail "dra-voip-node's new Pod on $worker is not Ready"
 wait "${watcher[0]}" || fail "the log of $old did not end with its container"
 watcher=()

@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -120,13 +121,13 @@ func neverReady8() Replacement {
 	r := replacement()
 	delete(r.Marks, "node-ready")
 	r.Marks["node-wait"], r.Marks["node-not-ready"], r.Marks["identity-after"] = time.Unix(1022, 0), time.Unix(1142, 0), time.Unix(1143, 0)
-	r.Next = newNodePod(corev1.ConditionFalse)
+	r.Next, r.Return = newNodePod(corev1.ConditionFalse), nodeSeen()
 	return r
 }
 
-// newNodePod is dra-voip-node's next Pod with the condition Ready at s.
+// newNodePod is dra-voip-node's next Pod, on cp, with the condition Ready at s.
 func newNodePod(s corev1.ConditionStatus) *corev1.Pod {
-	return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "node-new"},
+	return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "node-new"}, Spec: corev1.PodSpec{NodeName: "cp"},
 		Status: corev1.PodStatus{Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: s}}}}
 }
 
@@ -152,6 +153,8 @@ func TestNodeReady(t *testing.T) {
 	unregistered.Marks["node-not-ready"] = time.Unix(1320, 0)
 	undeleted := neverReady8()
 	delete(undeleted.Marks, "node-wait")
+	unseen, unpulled := neverReady8(), neverReady8()
+	unseen.Return, unpulled.Return.Image = nil, false
 	runD08(t, func(r Replacement) string { return string(NodeReady(r).Result) }, []d08Case{
 		{name: "Ready", r: replacement(), want: "holds"},
 		{name: "never Ready", r: neverReady8(), want: "fail"},
@@ -161,6 +164,8 @@ func TestNodeReady(t *testing.T) {
 		{name: "never registered", r: unregistered, want: "fail"},
 		{name: "a wait to register cut short", r: undeleted, want: "void"},
 		{name: "the script stopped before", r: stopped, want: "void"},
+		{name: "never Ready, nothing seen of its node", r: unseen, want: "void"},
+		{name: "never Ready, no image on its node", r: unpulled, want: "void"},
 	})
 }
 
@@ -356,6 +361,7 @@ func writeD08(t *testing.T, r Replacement, steps string) string {
 		}
 		files["node-pod-after.json"] = string(next)
 	}
+	maps.Copy(files, returnFiles(t, r.Return))
 	for name, s := range files {
 		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755); err != nil {
 			t.Fatal(err)
@@ -417,6 +423,9 @@ func TestD08(t *testing.T) {
 	cutShort.Call.Smoke = append(slices.Clone(cut.Call.Smoke), noDelete)
 	unchecked := replacement()
 	unchecked.Call.Smoke = nil
+	cutWatch, away := neverReady8(), neverReady8()
+	cutWatch.Return.Whole = false
+	away.Return.Nodes[0].Status.Conditions[0].Status = corev1.ConditionUnknown
 	tests := []struct {
 		name  string
 		r     Replacement
@@ -443,6 +452,8 @@ func TestD08(t *testing.T) {
 		{name: "replaced outside the call, relay-b not Ready", r: lateGone, steps: stop("relay-b takes the block", "relay-b is not Ready"), want: "FAIL"},
 		{name: "replaced outside the call, no tone", r: lateLoss, steps: done, want: "FAIL"},
 		{name: "dra-voip-node never Ready", r: neverReady8(), steps: stopped, want: "FAIL"},
+		{name: "dra-voip-node never Ready, the watch of its node cut", r: cutWatch, steps: stopped, want: "INVALID"},
+		{name: "dra-voip-node never Ready on a node that was not", r: away, steps: stopped, want: "INVALID"},
 		{name: "the wait for dra-voip-node failed", r: failedWait8(newNodePod(corev1.ConditionTrue)), steps: stopped, want: "INVALID"},
 		{name: "the wait for dra-voip-node failed, a conflict", r: failedConflict, steps: done, want: "FAIL"},
 		{name: "the wait for dra-voip-node failed, relay-a changed", r: failedChanged, steps: stopped, want: "FAIL"},

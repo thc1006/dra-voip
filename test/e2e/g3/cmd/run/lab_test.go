@@ -1571,6 +1571,12 @@ case "$*" in
 *"pod relay-a -o jsonpath={.status.containerStatuses"*) echo containerd://cid ;;
 *"logs -n voip-ns1 relay-a -c relay"*) [ "$(count media)" -lt 2 ] || printf 'Confirmed peer address\n%.0s' 1 2 3 4 ;;
 *"get node worker-a -o jsonpath={.status.nodeInfo.bootID}"*) echo b1 ;;
+*"get node worker-a -o jsonpath={.status.addresses"*) echo 10.78.0.11 ;;
+*"get nodes worker-a --watch"*)
+  trap 'kill $!; touch "$LAB_STATE/unwatched"; exit' TERM
+  sleep 60 &
+  echo '{"type": "ADDED", "object": {"metadata": {"name": "worker-a"}}}'; wait ;;
+*"pod/old -o jsonpath={.spec.containers[0].image}"*) echo dra-voip-node:t ;;
 *"--field-selector spec.nodeName=worker-a -o name"*) if [ -e "$LAB_STATE/deleted" ]; then echo pod/new; else echo pod/old; fi ;;
 *"delete -n dra-voip-system pod/old"*) touch "$LAB_STATE/deleted" ;;
 *"logs -n dra-voip-system pod/new"*) echo 'dravoip-event {"kind": "register-result", "bootID": "b1", "data": {"attempt": 1}}' ;;
@@ -1641,6 +1647,7 @@ func TestD08LabDriver(t *testing.T) {
 	b, _ := os.ReadFile(calls)
 	want := []string{`{"name":"relay-a","namespace":"voip-ns1"},"spec":{"nodeNames":["worker-a"]}}`, "wait -n voip-ns1 --for=condition=Ready pod/relay-a",
 		`{"name":"relay-b","namespace":"voip-ns2"},"spec":{"nodeNames":["worker-a"]}}`, "pod relay-b -o json\n", "pod relay-b -o json\n",
+		"ssh dravoip@10.78.0.11 sudo crictl inspecti -q 'dra-voip-node:t'", "get nodes worker-a --watch",
 		"logs -n voip-ns1 relay-a -c relay", "ssh dravoip@10.78.0.11 sudo bash -s", "delete -n dra-voip-system pod/old", "logs -n dra-voip-system pod/new",
 		"wait -n dra-voip-system --for=condition=Ready pod/new", "ssh dravoip@10.78.0.11 sudo bash -s",
 		"delete -n voip-ns1 pod/relay-a", "-n voip-ns2 resourceclaim -o json claim", "pod relay-a --ignore-not-found -o name",
@@ -1664,6 +1671,12 @@ func TestD08LabDriver(t *testing.T) {
 	if !labfake.InOrder(string(m), []string{"relay-b-pending\t", "identity-before\t", "node-delete\t", "node-ready\t", "identity-after\t"}) {
 		t.Errorf("marks.tsv is %q, want relay-b-pending, identity-before, node-delete, node-ready, identity-after", m)
 	}
+	if b, _ := os.ReadFile(filepath.Join(out, "image-nodes.txt")); string(b) != "worker-a\n" {
+		t.Errorf("image-nodes.txt is %q, want worker-a, which has the image", b)
+	}
+	if _, err := os.Stat(filepath.Join(out, "nodes-whole")); err != nil {
+		t.Errorf("d08lab.sh ended its watch of worker-a early: %v", err)
+	}
 	for _, f := range []string{"call-a.exit", "call-b.exit"} {
 		if b, _ := os.ReadFile(filepath.Join(out, f)); string(b) != "0\n" {
 			t.Errorf("%s is %q, want g0run's 0", f, b)
@@ -1675,9 +1688,10 @@ func TestD08LabDriver(t *testing.T) {
 }
 
 // A failed step leaves its reason and the step it stopped at in steps.txt
-// as handover.sh does, so the D08 judge reads lab runs as kind runs; one
-// during relay-a's call stops it, and its exit is kept. When the new
-// dra-voip-node is not Ready, relay-a's call goes on to its end.
+// as handover.sh does, so the D08 judge reads lab runs as kind runs. One
+// during relay-a's call stops the call, whose exit is kept, and the watch
+// of worker-a. When the new dra-voip-node is not Ready, relay-a's call goes
+// on to its end.
 func TestD08LabDriverStops(t *testing.T) {
 	t.Parallel()
 	const restart = "the call through relay-a and the restart of dra-voip-node"
@@ -1726,6 +1740,9 @@ func TestD08LabDriverStops(t *testing.T) {
 			if n := len(lines); n < 2 || !strings.HasPrefix(lines[n-2], "demo: "+tc.reason) || lines[n-1] != "demo: stopped at: "+tc.step {
 				t.Errorf("steps.txt ends %q, want the reason %q and then the step %q", b, tc.reason, tc.step)
 			}
+			if _, err := os.Stat(filepath.Join(out, "nodes-whole")); strings.HasSuffix(tc.reason, "is not Ready") && tc.step == restart && err != nil {
+				t.Errorf("%s: no nodes-whole, which the judge needs to fail the run: %v", tc.reason, err)
+			}
 			if tc.step == restart {
 				if b, err := os.ReadFile(filepath.Join(out, "call-a.exit")); err != nil {
 					t.Errorf("%s: no call-a.exit, want relay-a's call stopped and its exit kept: %v", tc.reason, err)
@@ -1737,6 +1754,14 @@ func TestD08LabDriverStops(t *testing.T) {
 					if string(b) != want {
 						t.Errorf("%s: call-a.exit is %q, want %q", tc.reason, b, want)
 					}
+				}
+				unwatched := filepath.Join(strings.TrimPrefix(env[1], "LAB_STATE="), "unwatched")
+				_, err := os.Stat(unwatched)
+				for end := time.Now().Add(5 * time.Second); err != nil && time.Now().Before(end); _, err = os.Stat(unwatched) {
+					time.Sleep(50 * time.Millisecond) //nolint:forbidigo // poll interval
+				}
+				if err != nil {
+					t.Errorf("%s: d08lab.sh left its watch of worker-a running", tc.reason)
 				}
 			}
 			m, _ := os.ReadFile(filepath.Join(out, "marks.tsv"))

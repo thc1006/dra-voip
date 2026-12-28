@@ -84,6 +84,7 @@ placed() {
 finish() {
   local rc=$?
   if ((rc != 0)); then echo "demo: stopped at: $current" >>"$out/steps.txt"; fi
+  [[ -z ${nodes_pid:-} ]] || kill "$nodes_pid" 2>/dev/null || true
   [[ -z $call ]] || { pkill -TERM -P "$call"; wait "$call"; } 2>/dev/null || true
 }
 trap finish EXIT
@@ -103,12 +104,13 @@ k get resourceslices -o json | jq -e 'all(.items[] | select(.spec.nodeName == "w
   fail "the block of worker-b is not free"
 
 step "the call through relay-a and the restart of dra-voip-node"
+old=$(node_pod worker-a)
+nodes_watch "$(k get -n dra-voip-system "$old" -o jsonpath='{.spec.containers[0].image}')" worker-a || fail "the watch of worker-a gave nothing"
 g2_call call-a 60s &
 call=$!
 wait_for 120 media || fail "the media of both sides did not reach relay-a"
 identity voip-ns1 relay-a >"$out/identity-before.txt"
 mark identity-before
-old=$(node_pod worker-a)
 mark node-delete
 # Registered is not Ready: the new Pod is Ready once it has published its slices.
 # Its status is kept, as the waits also fail when they cannot be made.
@@ -122,6 +124,7 @@ new=$(node_pod worker-a)
 k get -n dra-voip-system "$new" -o json >"$out/node-pod-after.json" || true
 identity voip-ns1 relay-a >"$out/identity-after.txt"
 mark identity-after
+nodes_unwatch
 wait "$call"
 call=
 grep -q ^node-ready "$out/marks.tsv" || fail "dra-voip-node's new Pod on worker-a is not Ready"
