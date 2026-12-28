@@ -173,6 +173,8 @@ func TestMainWitnessSourceRequired(t *testing.T) {
 		{[]string{"--witness-source=none", "--metrics-address=[::]:8080"}, `--metrics-address "[::]:8080": not one address and port`},
 		{[]string{"--witness-source=none", "--relay-max-starts=0"}, "--relay-max-starts 0: 1 to 64"},
 		{[]string{"--witness-source=none", "--relay-max-starts=65"}, "--relay-max-starts 65: 1 to 64"},
+		{[]string{"--witness-source=none", "--call-limit=59s"}, "--call-limit 59s: 1m0s to 4h0m0s"},
+		{[]string{"--witness-source=none", "--call-limit=14401s"}, "--call-limit 4h0m1s: 1m0s to 4h0m0s"},
 	} {
 		var stderr bytes.Buffer
 		if rc := run(tc.args, &stderr); rc != 2 || !strings.Contains(stderr.String(), tc.want) {
@@ -656,6 +658,41 @@ func TestMainDrains(t *testing.T) {
 	want.Revision, want.Candidate, want.Drained = 3, false, true
 	if rc != 0 || !slices.Equal(sets.writes, []v1alpha1.SetAuthoritySpec{want}) {
 		t.Errorf("exit %d, set writes %+v, stderr %q; want 0 and %+v", rc, sets.writes, stderr.String(), want)
+	}
+}
+
+// interruptDrains keeps the spec.drain written last and interrupts the
+// process.
+type interruptDrains struct{ got v1alpha1.Drain }
+
+func (f *interruptDrains) Patch(_ context.Context, _ string, d v1alpha1.Drain) (*v1alpha1.RelayEpoch, error) {
+	f.got = d
+	return &v1alpha1.RelayEpoch{}, syscall.Kill(os.Getpid(), syscall.SIGINT)
+}
+
+// --call-limit sets the deadline of a drain, here of a relay whose set
+// the executor took out of the candidates.
+func TestMainPassesCallLimit(t *testing.T) {
+	re := v1alpha1.RelayEpoch{ObjectMeta: metav1.ObjectMeta{Name: "re-1"},
+		Spec:   v1alpha1.RelayEpochSpec{Node: "worker-a", Block: "ep-1", Incarnation: 1, ClaimUID: "claim-1", PodUID: "pod-1", Epoch: strings.Repeat("e", 32), SetID: 7},
+		Status: v1alpha1.RelayEpochStatus{Node: v1alpha1.RelayNodeStatus{Phase: "Registrable"}}}
+	set := v1alpha1.SetAuthority{ObjectMeta: metav1.ObjectMeta{Name: "set-7"},
+		Spec: v1alpha1.SetAuthoritySpec{SetID: 7, Member: "udp:192.0.2.10:25001", Revision: 3, Term: 5,
+			ClaimUID: "claim-1", Epoch: strings.Repeat("e", 32), Registered: true, Available: true, Drained: true},
+		Status: v1alpha1.SetAuthorityStatus{Term: 5, Revision: 3, ReadBack: "Matched"}}
+	drains := &interruptDrains{}
+	connect(t, &clients{c: &watchless{t: t}, terms: &ackTerms{ct: v1alpha1.ControlTerm{Spec: v1alpha1.ControlTermSpec{Term: 4}}},
+		owners: oneOwner{}, epochs: oneEpoch{re}, sets: &interruptSets{sa: set}, requests: drainRequests{}, drains: drains})
+	t.Setenv("POD_NAME", "voip-controller-a")
+	// Without a write, the process ends in 30 s.
+	timer := time.AfterFunc(30*time.Second, func() { _ = syscall.Kill(os.Getpid(), syscall.SIGINT) })
+	defer timer.Stop()
+	var stderr bytes.Buffer
+	rc := run([]string{"--witness-source=kamailio", "--control-term=kamailio-0", "--managed-namespaces=voip-ns1",
+		"--relay-image=r", "--rtpengine-image=e", "--relay-rules=h", "--relay-protocol=2", "--call-limit=600s"}, &stderr)
+	deadline, err := time.Parse(time.RFC3339, drains.got.Deadline)
+	if left := time.Until(deadline); rc != 0 || err != nil || left < 900*time.Second || left > 934*time.Second {
+		t.Errorf("exit %d, spec.drain %+v, stderr %q; want 0 and a deadline 934 s after the write", rc, drains.got, stderr.String())
 	}
 }
 

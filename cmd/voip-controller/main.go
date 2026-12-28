@@ -37,6 +37,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"syscall"
+	"time"
 
 	"k8s.io/client-go/kubernetes"
 
@@ -139,6 +140,7 @@ func run(args []string, stderr io.Writer) int {
 	healthPort := f.Int("health-port", 0, "port of the /readyz and /livez listener on the Pod's address POD_IP; none if 0")
 	startDeadline := f.Duration("relay-start-deadline", 0, "how long a bound relay Pod may run no container before it is aborted and started again; 0 never")
 	maxStarts := f.Int("relay-max-starts", 3, "how many Pods a relay is started in before an abort stops it, 1 to 64")
+	callLimit := f.Duration("call-limit", controller.CallLimit, "how long Kamailio lets a call last, 1m to the default; a drain's deadline is 334 s longer")
 	if err := f.Parse(args); err != nil {
 		return 2
 	}
@@ -192,6 +194,11 @@ func run(args []string, stderr io.Writer) int {
 	// A Relay's status holds at most 64 aborted Pods.
 	if *maxStarts < 1 || *maxStarts > 64 {
 		warn(fmt.Errorf("--relay-max-starts %d: 1 to 64", *maxStarts))
+		return 2
+	}
+	// g2.cfg keeps what it has of a call for 16200 s.
+	if *callLimit < time.Minute || *callLimit > controller.CallLimit {
+		warn(fmt.Errorf("--call-limit %v: %v to %v", *callLimit, time.Minute, controller.CallLimit))
 		return 2
 	}
 	log := slog.New(slog.NewTextHandler(stderr, nil))
@@ -262,7 +269,7 @@ func run(args []string, stderr io.Writer) int {
 		r := &controller.Registrar{Owners: cl.owners, Epochs: cl.epochs, Sets: cl.sets, Pods: cl.kc.CoreV1(), Nodes: cl.kc.CoreV1(),
 			Namespaces: managed, Log: log, WarnEpoch: cl.warnEpoch}
 		d := &controller.Drainer{Requests: cl.requests, Owners: cl.owners, Epochs: cl.epochs, Sets: cl.sets, Drains: cl.drains, Pods: cl.kc.CoreV1(),
-			Nodes: cl.kc.CoreV1(), Namespaces: managed, Log: log, Note: cl.note}
+			Nodes: cl.kc.CoreV1(), Namespaces: managed, CallLimit: *callLimit, Log: log, Note: cl.note}
 		// The leader registers sets and drains relays at once.
 		work := func(ctx context.Context, term int64) error {
 			var wg sync.WaitGroup
