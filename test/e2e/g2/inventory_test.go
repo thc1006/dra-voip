@@ -17,8 +17,11 @@ limitations under the License.
 package g2
 
 import (
+	"encoding/json"
 	"maps"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -144,5 +147,28 @@ func TestRelaysOneAddress(t *testing.T) {
 	}
 	if want := map[string]int{"ua-a": 1101, "ua-b": 1101}; !maps.Equal(got.Sets, want) {
 		t.Errorf("Relays() sets %v, want %v", got.Sets, want)
+	}
+}
+
+func TestBlockTopologyErrors(t *testing.T) {
+	elsewhere := block("b-1", 1000, 16400, 1024)
+	elsewhere.AdvertisedIP = "10.77.0.99"
+	list := func(blocks ...v1alpha1.BlockEntry) string {
+		b, err := json.Marshal(v1alpha1.EndpointOwnershipList{Items: []v1alpha1.EndpointOwnership{{Spec: v1alpha1.EndpointOwnershipSpec{Blocks: blocks}}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	for content, want := range map[string]string{"": "no such file", "{": "unexpected end", list(): "has no block", list(elsewhere): "has no relay"} {
+		file := filepath.Join(t.TempDir(), "eos.json")
+		if content != "" {
+			if err := os.WriteFile(file, []byte(content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got, err := BlockTopology(file); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("BlockTopology() of %q = %v, %v; want an error with %q", content, got.Relays, err, want)
+		}
 	}
 }

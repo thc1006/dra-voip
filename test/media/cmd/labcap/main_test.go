@@ -443,20 +443,3 @@ func TestCaptureMore(t *testing.T) {
 		}
 	}
 }
-
-func TestReadRelaysErrors(t *testing.T) {
-	notJSON := filepath.Join(t.TempDir(), "eos.json")
-	if err := os.WriteFile(notJSON, []byte("{"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	for file, want := range map[string]string{
-		notJSON:             "unexpected end",
-		notJSON + ".absent": "no such file",
-		writeBlocks(t):      "has no block",
-		writeBlocks(t, block("b-1", "10.77.0.99", 16400, 1024, 26400)): "has no relay",
-	} {
-		if relays, err := readRelays(file); err == nil || !strings.Contains(err.Error(), want) {
-			t.Errorf("readRelays() = %v, %v; want an error with %q", relays, err, want)
-		}
-	}
-}
