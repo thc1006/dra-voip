@@ -35,8 +35,7 @@
 # and voip-controller at the same times. node-before.log is the log of the
 # base's dra-voip-node on the second worker before the first step, or when
 # the run ended at a relay. Such a run also has stopped.txt,
-# nodes-before.json, nodes-stopped.json and, from relay-2 on, the record of
-# the freeze.
+# nodes-before.json and nodes-stopped.json.
 
 set -o errexit -o nounset -o pipefail
 
@@ -114,9 +113,9 @@ scrape() {
   done <<<"$pods"
 }
 
-# fresh empties marks.tsv and clears the files of a stopped run, of the
-# freeze, of relay-2's first claim, of the state before the first step and
-# of the steps that an earlier run left in OUT_DIR.
+# fresh empties marks.tsv and clears the files of a stopped run, of
+# relay-2's first claim, of the state before the first step and of the steps
+# that an earlier run left in OUT_DIR.
 fresh() {
   local s
   : >"$out/marks.tsv"
@@ -124,7 +123,7 @@ fresh() {
     rm -rf "$out"/{call,metrics}-"$s" "$out/call-$s-rc.txt" "$out/helm-$s"{.log,-rc.txt} "$out"/*-"$s".json{,.tmp}
   done
   rm -rf "$out/metrics-before"
-  rm -f "$out"/{stopped,kubelet-frozen,kubelet-unprepared}.txt "$out/pod-relay-2.json" "$out"/{node-before.log,{claim,unprepare}-relay-2.json,{*-before,nodes-stopped}.json}{,.tmp}
+  rm -f "$out"/stopped.txt "$out"/{node-before.log,{claim,unprepare}-relay-2.json,{*-before,nodes-stopped}.json}{,.tmp}
 }
 
 # setup RELAY WHAT COMMAND... runs COMMAND, a step of making RELAY. When it
@@ -179,7 +178,6 @@ freeze() {
   keep "$out/nodes-before.json" "${kubectl[@]}" get nodes -o json
   frozen=1
   "$runtime" exec "$worker2" systemctl kill --signal STOP kubelet
-  kubelet_stat frozen
 }
 
 thaw() {
@@ -190,14 +188,6 @@ thaw() {
 resume() {
   "$runtime" exec "$worker2" systemctl kill --signal CONT kubelet
   frozen=
-}
-
-# kubelet_stat WHEN keeps the second worker's /proc/PID/stat of kubelet,
-# which has its state, T when stopped, and start. A failed read leaves no
-# such file, and the run goes on.
-kubelet_stat() {
-  # shellcheck disable=SC2016 # expanded on the node
-  keep "$out/kubelet-$1.txt" "$runtime" exec "$worker2" timeout 60 sh -c 'cat "/proc/$(systemctl show -P MainPID kubelet)/stat"' || true
 }
 
 # base_log keeps the log of the base's dra-voip-node on the second worker,
@@ -271,8 +261,6 @@ setup "$ns2/relay-2" "relay-2 is not bound with its claim allocated" wait_for 30
 keep "$out/claim-relay-2.json" claim "$ns2" relay-2
 setup "$ns2/relay-2" "relay-2's claim was not unprepared" \
   keep "$out/unprepare-relay-2.json" unprepare "$ns2" "$out/claim-relay-2.json"
-keep "$out/pod-relay-2.json" "${kubectl[@]}" get pod -n "$ns2" relay-2 -o json || true
-kubelet_stat unprepared
 thaw
 setup "$ns2/relay-2" "no Pod relay-2.2" wait_for 300 "Pod relay-2.2 from voip-controller" "${kubectl[@]}" get -n "$ns2" pod relay-2.2
 setup "$ns2/relay-2" "relay-2.2 is not Ready" wait_for 300 "Ready relay-2.2" ready "$ns2" relay-2.2
