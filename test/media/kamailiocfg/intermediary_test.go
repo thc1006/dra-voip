@@ -19,7 +19,9 @@ limitations under the License.
 package kamailiocfg_test
 
 import (
+	"maps"
 	"net"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -146,6 +148,115 @@ func TestG2FailureBehindIntermediary(t *testing.T) {
 	wantItems(t, k.recordWith(id, "em"), []string{"em", "tt"}, []string{"ee"})
 	wantDelete(t, k.deletes(), id, 1)
 	k.wantIntermediary("e", id)
+}
+
+// wantOpen fails unless evo counts n calls within 10 s.
+func (k *g2) wantOpen(n int) {
+	k.t.Helper()
+	var open string
+	if !eventually(func() bool { open, _, _ = k.tuple(); return open == strconv.Itoa(n) }) {
+		k.t.Errorf("evo is %s, want %d", open, n)
+	}
+}
+
+// ringLate sends 180s to inv, whose call has failed, with the header lines
+// of head and under tag until Kamailio has dropped n of them from u.
+func (k *g2) ringLate(u *rawUA, inv rawMsg, tag, head string, n int) {
+	k.t.Helper()
+	line := "G2-DROP reply-no-transaction rs=180 src=udp:" + u.addr + "\n"
+	if !eventually(func() bool {
+		u.replyAs(inv, tag, "180 Ringing"+head, "")
+		return strings.Count(k.logLines(line), line) >= n
+	}) {
+		k.t.Fatalf("Kamailio did not drop %d late 180s of %s", n, u.addr)
+	}
+}
+
+// A 180 that comes after the final failure takes its evidence back, once,
+// when the callee sent it and it shows a proxy or has another To tag.
+func TestG2RingingAfterFailure(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	open := 0
+	for _, c := range []struct {
+		id, tag, head string
+		elsewhere     bool
+		back          int
+	}{
+		{id: "late-plain", tag: "callee"},
+		{id: "late-no-tag"},
+		{id: "late-elsewhere", tag: "other", head: proxyRoute, elsewhere: true},
+		{id: "late-route", tag: "callee", head: proxyRoute, back: 1},
+		{id: "late-tag", tag: "other", back: 1},
+	} {
+		caller, callee := newUA(t, "", ""), newRawUA(t)
+		caller.send(k, inviteRequest(caller.addr, c.id, "callee@"+callee.addr, offer))
+		inv := callee.next(t, "INVITE ")
+		callee.reply(inv, "486 Busy Here", "")
+		caller.next(t, "SIP/2.0 486")
+		k.settled(c.id)
+		k.wantOpen(open)
+		from := callee
+		if c.elsewhere {
+			from = newRawUA(t)
+		}
+		k.ringLate(from, inv, c.tag, c.head, 2)
+		open += c.back
+		if got, _, _ := k.tuple(); got != strconv.Itoa(open) {
+			t.Errorf("%s: evo is %s after the late 180s, want %d", c.id, got, open)
+		}
+		if n := strings.Count(k.settledLog("G4-UNDECLARED-INTERMEDIARY side=e"), "ci="+c.id+"\n"); n != c.back {
+			t.Errorf("%s: %d log lines, want %d", c.id, n, c.back)
+		}
+	}
+}
+
+// A callee known by its IP alone may send the late 180 from another port.
+func TestG2RingingAfterFailureIPOnly(t *testing.T) {
+	const id = "late-ip"
+	b := newNGBackend(t, false)
+	k := startCfg(t, kamailio.G2, uaList+"2 127.0.0.2 32 0\n", b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	ip2 := net.IPv4(127, 0, 0, 2)
+	caller, callee, other := newUA(t, "", ""), newRawUAOn(t, ip2), newRawUAOn(t, ip2)
+	caller.send(k, inviteRequest(caller.addr, id, "callee@"+callee.addr, offer))
+	inv := callee.next(t, "INVITE ")
+	callee.reply(inv, "486 Busy Here", "")
+	caller.next(t, "SIP/2.0 486")
+	k.settled(id)
+	k.ringLate(other, inv, "callee", proxyRoute, 1)
+	k.wantOpen(1)
+}
+
+// The late 180 of a failed INVITE counts for that INVITE's set, also once
+// the Call-ID's next one, which goes to another set, has failed too.
+func TestG2RingingAfterRetry(t *testing.T) {
+	const id = "late-retry"
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1)+b.sock(2))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1", 2: "1:1:claim-2:ep-2"})
+	caller, callee := newUA(t, "", ""), newRawUA(t)
+	req := inviteRequest(caller.addr, id, "callee@"+callee.addr, offer)
+	caller.send(k, req)
+	inv := callee.next(t, "INVITE ")
+	want := map[string]string{"1:claim-1:ep-1": "0", "2:claim-2:ep-2": "0"}
+	for tuple, n := range k.dump("evo") {
+		if n == "1" {
+			want[tuple] = "1"
+		}
+	}
+	callee.reply(inv, "407 Proxy Authentication Required", "")
+	caller.next(t, "SIP/2.0 407")
+	k.settled(id)
+	caller.send(k, strings.NewReplacer("branch=z9hG4bK-", "branch=z9hG4bK-again-", "tag=f-", "tag=g-", "CSeq: 1 ", "CSeq: 2 ").Replace(req))
+	callee.reply(callee.next(t, "INVITE "), "486 Busy Here", "")
+	caller.next(t, "SIP/2.0 486")
+	k.settled(id)
+	k.ringLate(callee, inv, "callee", proxyRoute, 1)
+	if got := k.dump("evo"); !maps.Equal(got, want) {
+		t.Errorf("evo is %v, want %v", got, want)
+	}
 }
 
 // When both callees of a forked call fail, that is evidence only if

@@ -265,7 +265,7 @@ func TestG2ConfigSettings(t *testing.T) {
 		"rtpengine.read_sdp_pv":            {"$var(sdp)"},
 		"rtpengine.write_sdp_pv":           {"$var(new)"},
 		"rtpengine.rtp_inst_pvar":          {"$avp(rtpinst)"},
-		"htable.htable":                    {"cand=>size=8;", "tok=>size=2;", "admb=>size=8;initval=0;", "adme=>size=8;initval=0;", "callset=>size=8;autoexpire=16200;", "delp=>size=8;", "dels=>size=8;", "delr=>size=8;", "ans=>size=8;autoexpire=16200;", "rst=>size=8;autoexpire=64;", "pof=>size=8;autoexpire=16200;", "resf=>size=8;initval=0;", "resu=>size=8;initval=0;", "rbk1=>size=8;initval=0;", "rbk0=>size=8;initval=0;", "evd=>size=14;autoexpire=16200;", "evo=>size=8;", "evt=>size=8;", "endc=>size=4;"},
+		"htable.htable":                    {"cand=>size=8;", "tok=>size=2;", "admb=>size=8;initval=0;", "adme=>size=8;initval=0;", "callset=>size=8;autoexpire=16200;", "delp=>size=8;", "dels=>size=8;", "delr=>size=8;", "ans=>size=8;autoexpire=16200;", "rst=>size=8;autoexpire=64;", "pof=>size=8;autoexpire=16200;", "resf=>size=8;initval=0;", "resu=>size=8;initval=0;", "rbk1=>size=8;initval=0;", "rbk0=>size=8;initval=0;", "evd=>size=14;autoexpire=16200;", "evo=>size=8;", "evt=>size=8;", "evl=>size=8;autoexpire=64;", "endc=>size=4;"},
 		"mqueue.mqueue":                    {"name=delnew", "name=delretry", "name=delgc"},
 		"pv.shvset":                        {"auth_ready=i:0", "admfault=i:0", "delmax=i:600000", "gct=i:0", "swept=i:0", "swe=i:-1", "swi=i:-1", "ngf=s:replace-origin", "delround=i:0"},
 		"rtimer.timer":                     {"name=del;interval=1;mode=1;", "name=now;interval=1;mode=1;"},
@@ -462,8 +462,13 @@ func TestG2ConfigCallRecord(t *testing.T) {
 	// count that may not have taken effect leaves no record.
 	inOrder(t, "route[RECORD_CALL]", block(t, cfg, "route[RECORD_CALL]"), "$var(n) = $shtinc(evo=>", "if ($var(n) < 1)",
 		"return -1;", "route(CLEAR_RECORD);", "$sht(evd=>$var(h):ep) = ", "return -1;")
-	if n := strings.Count(cfg, "$shtinc(evo=>"); n != 1 {
-		t.Errorf("g2.cfg counts a call in evo %d times, want once", n)
+	// The other one counts a call again when a late reply shows a proxy.
+	inOrder(t, "route[LATE_REPLY]", block(t, cfg, "route[LATE_REPLY]"), "$sht(evl=>$var(lk)) = $null;", "$var(ln) = $shtinc(evo=>", "G2-EVIDENCE-COUNT-LOST")
+	inOrder(t, "route[LATE_KEY]", block(t, cfg, "route[LATE_KEY]"), "$via0(branch)", "{s.select,0,.}", "{s.select,1,.}")
+	inOrder(t, "route[INVITE_EVIDENCE]", block(t, cfg, "route[INVITE_EVIDENCE]"), "route(KEEP_FAILURE);", "if ($rc == 1) {", ":ee) = $TV(Sm);")
+	inOrder(t, "onreply_route", block(t, cfg, "onreply_route {"), "route(LATE_REPLY);", "G2-DROP reply-no-transaction", "route(INVITE_EVIDENCE);")
+	if n := strings.Count(cfg, "$shtinc(evo=>"); n != 2 {
+		t.Errorf("g2.cfg counts a call in evo in %d places, want two", n)
 	}
 	// Every item a record may hold but ep is removed.
 	items := map[string]bool{}
