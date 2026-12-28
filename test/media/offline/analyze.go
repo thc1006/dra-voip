@@ -94,8 +94,8 @@ func Analyze(in Input) (Result, error) {
 	if len(cs) > 0 {
 		c := cs[0]
 		never = neverCarried(in, c)
-		sight.noHost = slices.DeleteFunc(slices.Clone(sight.noHost), func(id string) bool { return !ranThrough(r, pts, id, byes) })
-		voidUnseen(r.CaptureHealth, a.Judgments, in.Topology, sight, c.CallID, spans, legs)
+		ran := func(id string) bool { return ranThrough(r, pts, id, byes) }
+		voidUnseen(r.CaptureHealth, a.Judgments, in.Topology, sight, ran, c.CallID, spans, legs)
 		if l, ok := legs[c.CallID]; ok {
 			call := judge.Interval{From: connects[c.CallID], To: byes[c.CallID]}
 			rules := injectionRules(r, ms(widthMax))

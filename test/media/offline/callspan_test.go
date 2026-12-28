@@ -165,6 +165,8 @@ func TestAnalyzeUnwhole(t *testing.T) {
 		{"tap-worker-b", asIs, false, ""},
 		{"tap-worker-b", drop, false, "observation-requirement/capture-ready: tap-worker-b" + notOK +
 			"; observation-requirement/capture-stop: tap-worker-b" + notOK + "; observation-requirement/capture-drops: tap-worker-b" + notOK},
+		{"tap-worker-b", late, false, "observation-requirement/capture-ready: tap-worker-b" + notOK},
+		{"tap-worker-b", stop, false, "observation-requirement/capture-ready: tap-worker-b" + notOK},
 		{"tap-worker-a", drop, false, "observation-requirement/capture-drops: tap-worker-a" + notOK},
 		{"tap-worker-a", drop, true, "observation-requirement/capture-drops: tap-worker-a" + notOK},
 		{"tap-worker-a", late, false, "observation-requirement/capture-ready: tap-worker-a" + notOK},
@@ -188,7 +190,7 @@ func TestAnalyzeUnwhole(t *testing.T) {
 		// relay-2's tap is idle: one packet, and none of the call.
 		c.ID, h.Capture = "tap-worker-b", "tap-worker-b"
 		h.Ready.CarriesSIP, h.Ready.InviteAndOK, h.Ready.RTPBothWays, h.Ready.OK = false, false, false, false
-		c.LastPacketAt, h.Stop.OK = &h.Ready.CallStartAt, false
+		c.LastPacketAt, h.Stop.OK = new(h.Ready.CallStartAt.Add(time.Millisecond)), false
 		r.Captures, r.CaptureHealth = append(r.Captures, c), append(r.CaptureHealth, h)
 		writePcap(t, in.Dir, "capture/worker-b.pcap", []capture.UDP{{At: r.Start, Src: netip.MustParseAddrPort("10.77.0.10:5060"), Dst: netip.MustParseAddrPort("10.77.0.12:5060")}})
 		if tc.direct {
@@ -287,10 +289,17 @@ func TestVoidUnseen(t *testing.T) {
 		s := sights{legs: map[string][]rtp.Leg{"tap-worker-b": seen},
 			hosts: map[string]string{"relay-1": "tap-worker-a", "relay-2": "tap-worker-b", "relay-2-set-3": "tap-worker-b"}}
 		top := topology.Topology{Relays: append(relays{r1}, tc.here...)}
-		js := []judge.Judgment{{Direction: judge.Direction{CallID: "2"}, Kind: judge.Packets, Result: judge.Holds, Evidence: []string{"tap-worker-b"}}}
-		voidUnseen(tc.hs, js, top, s, "1", map[string]judge.Interval{"1": {From: at(0), To: at(1)}, "2": {From: at(1), To: at(2)}}, map[string]callLegs{"1": tc.first, "2": tc.call})
-		if j := js[0]; j.Result != tc.want || (j.Reasons == nil) != (tc.want == judge.Holds) {
-			t.Errorf("%s: %s %q, want %s", tc.name, j.Result, j.Reasons, tc.want)
+		for _, ran := range []bool{true, false} {
+			want := tc.want
+			// A tap that was not ready must have run through the calls.
+			if !ran && len(tc.hs) > 0 && !tc.hs[0].Ready.OK {
+				want = judge.Void
+			}
+			js := []judge.Judgment{{Direction: judge.Direction{CallID: "2"}, Kind: judge.Packets, Result: judge.Holds, Evidence: []string{"tap-worker-b"}}}
+			voidUnseen(tc.hs, js, top, s, func(string) bool { return ran }, "1", map[string]judge.Interval{"1": {From: at(0), To: at(1)}, "2": {From: at(1), To: at(2)}}, map[string]callLegs{"1": tc.first, "2": tc.call})
+			if j := js[0]; j.Result != want || (j.Reasons == nil) != (want == judge.Holds) {
+				t.Errorf("%s, ran through %t: %s %q, want %s", tc.name, ran, j.Result, j.Reasons, want)
+			}
 		}
 	}
 }
@@ -479,7 +488,7 @@ func TestVoidUnseenNoHost(t *testing.T) {
 		s.legs["tap-worker-b"], s.hosts = tc.saw, map[string]string{"relay-1": "tap-worker-a"}
 		hs := []runjson.CaptureHealth{{Capture: "tap-worker-b", Drops: runjson.Drops{OK: tc.drops}}}
 		js := []judge.Judgment{{Direction: judge.Direction{CallID: "1"}, Kind: judge.Packets, Result: judge.Holds, Evidence: []string{"tap-worker-b"}}}
-		voidUnseen(hs, js, topology.G0b(), s, "1", map[string]judge.Interval{}, map[string]callLegs{"1": tc.call})
+		voidUnseen(hs, js, topology.G0b(), s, func(string) bool { return true }, "1", map[string]judge.Interval{}, map[string]callLegs{"1": tc.call})
 		if js[0].Result != tc.want {
 			t.Errorf("%s: %s %q, want %s", tc.name, js[0].Result, js[0].Reasons, tc.want)
 		}

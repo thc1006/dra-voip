@@ -30,15 +30,16 @@ import (
 
 // voidUnseen voids those of js that hold because a capture shows no wrong
 // packet or RTCP, where that capture, with its health in hs, may lack part
-// of its call. spans and legs are the calls' by Call-ID; first is the call
+// of its call. ran reports whether a capture ran through the calls (see
+// ranThrough). spans and legs are the calls' by Call-ID; first is the call
 // that hs is about.
-func voidUnseen(hs []runjson.CaptureHealth, js []judge.Judgment, t topology.Topology, s sights, first string, spans map[string]judge.Interval, legs map[string]callLegs) {
+func voidUnseen(hs []runjson.CaptureHealth, js []judge.Judgment, t topology.Topology, s sights, ran func(string) bool, first string, spans map[string]judge.Interval, legs map[string]callLegs) {
 	for i, j := range js {
 		if j.Result != judge.Holds || j.Kind != judge.Packets && j.Kind != judge.RTCP {
 			continue
 		}
 		id, l := j.Evidence[0], legs[j.Direction.CallID].Legs
-		quiet := s.idle(t, id, legs[first].Legs) && (s.idle(t, id, l) || s.heard(id, l))
+		quiet := ran(id) && s.idle(t, id, legs[first].Legs) && (s.idle(t, id, l) || s.heard(id, l))
 		if why := lost(hs, id, spans[j.Direction.CallID], quiet); why != nil {
 			js[i].Result, js[i].Reasons = judge.Void, why
 		}
@@ -47,9 +48,8 @@ func voidUnseen(hs []runjson.CaptureHealth, js []judge.Judgment, t topology.Topo
 
 // idle reports whether id is a tap at relays of t that gets no RTP of the
 // call with legs l: the SDPs name relays at other taps, or a variant gives
-// each relay here the wrong address. The tap of a VM without a host of t
-// (see ranThrough) is idle for a call by other relays only if it saw no RTP
-// at all.
+// each relay here the wrong address. The tap of a VM without a host of t is
+// idle for a call by other relays only if it saw no RTP at all.
 func (s sights) idle(t topology.Topology, id string, l judge.Legs) bool {
 	here := slices.DeleteFunc(slices.Clone(t.Relays), func(r topology.Relay) bool { return s.hosts[r.Name] != id })
 	other := func(e judge.Endpoint) bool {
@@ -94,8 +94,8 @@ func (s sights) heard(id string, l judge.Legs) bool {
 }
 
 // lost says why the capture id may lack packets of call, or returns nil. A
-// quiet tap gets no RTP of the call hs is about, so it is never ready and
-// may see nothing after the BYE: only its drops count.
+// quiet tap ran through the calls and gets no RTP of the one hs is about, so
+// it is never ready and may see nothing after the BYE: only its drops count.
 func lost(hs []runjson.CaptureHealth, id string, call judge.Interval, quiet bool) []string {
 	h := pointHealth(hs, id)
 	ok, why := h.Complete(call.From, call.To)
