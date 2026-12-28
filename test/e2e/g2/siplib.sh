@@ -88,8 +88,13 @@ ng15-rtpengine | ng15-gate)
   kase=ng15 script_a=ng15-killed-ua-a.json script_b=ng15-killed-ua-b.json
   plan=(8:procs 10:reinvite-1 "11:kill-${SIPCASE_VARIANT#ng15-}")
   ;;
+ng15-kamailio-lost)
+  # Kamailio restarts while ua-b holds its refusal.
+  kase=ng15 script_a=ng15-killed-ua-a.json script_b=ng15-killed-ua-b.json
+  plan=(10:reinvite-1 11:restart-kamailio)
+  ;;
 *)
-  echo "${0##*/}: SIPCASE_VARIANT is m09-change, m09-refused, m09-restart, m13-refuse, m13-slow-refusal, m19-refuse, ng13-refused, ng14-cancel, ng15-untracked, ng15-node, ng15-controller, ng15-pod, ng15-kamailio, ng15-resend, ng15-late, ng15-race, ng15-past-drain, ng15-rtpengine, ng15-gate, m06-long, m06-hold, m08, m09 or m14- and a variant of M14" >&2
+  echo "${0##*/}: SIPCASE_VARIANT is m09-change, m09-refused, m09-restart, m13-refuse, m13-slow-refusal, m19-refuse, ng13-refused, ng14-cancel, ng15-untracked, ng15-node, ng15-controller, ng15-pod, ng15-kamailio, ng15-resend, ng15-late, ng15-race, ng15-past-drain, ng15-rtpengine, ng15-gate, ng15-kamailio-lost, m06-long, m06-hold, m08, m09 or m14- and a variant of M14" >&2
   exit 2
   ;;
 esac

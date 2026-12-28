@@ -208,6 +208,8 @@ func NG15(dir string) ([]g1.Observation, error) {
 		read = sip.ReadNG15Pod
 	case "kamailio":
 		read = sip.ReadNG15Kamailio
+	case "kamailio-lost":
+		read = sip.ReadNG15Lost
 	case "resend":
 		read = sip.ReadNG15Resend
 	case "late":

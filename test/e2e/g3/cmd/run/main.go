@@ -261,6 +261,7 @@ var cases = []g3.Case{
 			{Name: "controller", Env: []string{"SIPCASE_VARIANT=ng15-controller"}, Install: []string{"rollback"}},
 			{Name: "pod", Env: []string{"SIPCASE_VARIANT=ng15-pod"}, Install: []string{"rollback"}},
 			{Name: "kamailio", Env: []string{"SIPCASE_VARIANT=ng15-kamailio"}, Install: []string{"rollback"}},
+			{Name: "kamailio-lost", Env: []string{"SIPCASE_VARIANT=ng15-kamailio-lost"}, Install: []string{"rollback"}},
 			{Name: "resend", Env: []string{"SIPCASE_VARIANT=ng15-resend"}, Install: []string{"rollback"}},
 			{Name: "late", Env: []string{"SIPCASE_VARIANT=ng15-late"}, Install: []string{"rollback", "relay-faults"}},
 			{Name: "race", Env: []string{"SIPCASE_VARIANT=ng15-race"}, Install: []string{"rollback", "relay-faults"}},
