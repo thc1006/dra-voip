@@ -92,10 +92,7 @@ func judgeCoolingBoot(t *testing.T, r *VariantRun, dir string) []Observation {
 	}
 	r.Injections = append(r.Injections, runjson.Injection{ID: "vm-reset", Kind: "vm-reset", Observer: "lab-host", Host: "worker-a",
 		Clock: "CLOCK_REALTIME", Observed: c.Boots[1] != "" && c.Boots[0] != c.Boots[1]})
-	obs := []Observation{CoolingBootPrecondition(c), CoolingBootBase(c)}
-	if r.Variant != "boot-inbound" {
-		obs = append(obs, CoolingBootTimer(c))
-	}
+	obs := []Observation{CoolingBootPrecondition(c), CoolingBootBase(c), CoolingBootTimer(c)}
 	if r.Variant == "boot-table-late" {
 		obs = append(obs, CoolingBootNoTable(c))
 	}
@@ -255,8 +252,8 @@ func TestJudgeCoolingBootFiles(t *testing.T) {
 }
 
 // TestJudgeCoolingBootInbound judges boot-inbound with and without the count
-// from before the packet: without it, only a block quarantined for
-// CoolingInbound is void.
+// from before the packet: without it, a block quarantined for CoolingInbound
+// is void.
 func TestJudgeCoolingBootInbound(t *testing.T) {
 	const was, is = "b9cec4c4-0000-4000-8000-00000000000a", "b9cec4c4-0000-4000-8000-00000000000b"
 	s := int64(time.Second)
@@ -292,6 +289,9 @@ func TestJudgeCoolingBootInbound(t *testing.T) {
 		{count, "Available", "", 69, "fail", "FAIL"},
 		{"", "Available", "", 69, "fail", "FAIL"},
 		{"", "Available", "", 30, "fail", "FAIL"},
+		// Available before the second count, 7 s after the boot's first event.
+		{count, "Available", "", 27, "void", "FAIL"},
+		{"", "Available", "", 27, "void", "FAIL"},
 		{"", "Available", "CounterReset", 69, "fail", "FAIL"},
 		{"", "", "", 69, "fail", "FAIL"},
 		{"", "Quarantined", "CounterReset", 69, "fail", "FAIL"},
