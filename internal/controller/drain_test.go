@@ -1337,7 +1337,8 @@ func TestDrainEndedReadsReport(t *testing.T) {
 
 // A node's request that passes the deadline gets DeadlineReached, counting
 // the relays not drained, and one Event, also when the count drops. A
-// drain that no request asks for records no Event.
+// drain that no request asks for records one that names its RelayEpoch,
+// but none after a request that is gone recorded it.
 func TestDrainDeadlineNodeRequest(t *testing.T) {
 	past := v1alpha1.Drain{Requested: true, Deadline: "2026-01-01T00:00:00Z"}
 	node, nodeReqs, nodeEpochs, _ := nodeDrainer(false, "Draining", "Draining", "DrainComplete")
@@ -1346,14 +1347,22 @@ func TestDrainDeadlineNodeRequest(t *testing.T) {
 		s.Drained = true
 	})
 	aloneReqs.items = nil
+	left, leftReqs, leftEpochs, _ := newDrainer("Draining", func(s *v1alpha1.SetAuthoritySpec) {
+		*s = registered(5, 6)
+		s.Drained = true
+	})
 	const msg = "2 of the relays on node worker-a did not drain by their deadline"
+	const relayMsg = "DrainDeadlineReached: RelayEpoch re-1 did not drain by 2026-01-01T00:00:00Z"
 	for name, c := range map[string]struct {
 		d      *Drainer
 		epochs *fakeEpochs
+		then   func() // after the first pass
 		want   []string
 	}{
-		"node request": {node, nodeEpochs, []string{"DrainDeadlineReached: " + msg}},
-		"no request":   {alone, aloneEpochs, nil},
+		// One late relay drains: the condition's count changes, with no second Event.
+		"node request": {node, nodeEpochs, func() { nodeEpochs.items[0].Status.Node.Phase = "DrainComplete" }, []string{"DrainDeadlineReached: " + msg}},
+		"no request":   {alone, aloneEpochs, func() {}, []string{relayMsg}},
+		"request gone": {left, leftEpochs, func() { leftReqs.items = nil }, []string{relayMsg}},
 	} {
 		for i := range c.epochs.items {
 			c.epochs.items[i].Spec.Drain = past
@@ -1361,9 +1370,8 @@ func TestDrainDeadlineNodeRequest(t *testing.T) {
 		events := notes(c.d)
 		for i := range 3 {
 			c.d.sync(t.Context(), 5)
-			// One late relay drains: the condition's count changes, with no second Event.
 			if i == 0 {
-				c.epochs.items[0].Status.Node.Phase = "DrainComplete"
+				c.then()
 			}
 		}
 		if !slices.Equal(*events, c.want) {
