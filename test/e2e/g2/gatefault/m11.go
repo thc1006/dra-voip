@@ -116,12 +116,13 @@ var okCommands = []any{"offer", "answer", "delete", "query", "list", "ping"}
 // call went to RTPengine under a cookie after the last one before the
 // close, admission closed only after RTPengine answered X, and nothing
 // else could refuse X: no other command, no load limit, no session limit
-// and no CLI listener. Without a whole gate.pcap, a delete that it lacks
-// is no failure. Without a whole backend.pcap, a later offer can look like a
-// call's first. The close is then compared only with the offers, and the
-// reply, up to the first command that is missing: the gate numbers its
-// commands from 1. m11-held voids such runs. Argv is RTPengine's when
-// its first argument is rtpengine.
+// and no CLI listener. As in M10, a gone or dropped record of X needs
+// RTPengine's answer in a whole backend.pcap. Without a whole gate.pcap, a
+// delete that it lacks is no failure. Without a whole backend.pcap, a later
+// offer can look like a call's first. The close is then compared only with
+// the offers, and the reply, up to the first command that is missing: the
+// gate numbers its commands from 1. m11-held voids such runs. Argv is
+// RTPengine's when its first argument is rtpengine.
 func M11OnePoint(r Raced) g1.Observation {
 	var fails, voids []string
 	// Without the close, its cookie and time are unknown.
@@ -180,6 +181,9 @@ func M11OnePoint(r Raced) g1.Observation {
 	}
 	if r.JournalCut != nil {
 		voids = append(voids, r.JournalCut.Error())
+	}
+	if r.BackendErr == nil {
+		fails = append(fails, unconfirmed(r.Journal, r.Backend, r.X)...)
 	}
 	return g1.NewObservation("m11-one-point", fails, voids)
 }
