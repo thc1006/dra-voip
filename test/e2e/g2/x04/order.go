@@ -41,6 +41,29 @@ type Handover struct {
 	Holes  []string       `json:"-"`
 }
 
+// turnOf returns the events of record after holder's last successful
+// Prepare, in which block leaves holder: before it the block may have gone
+// through Cleaning for another claim. With no such Prepare it returns all
+// of record and, if that has more than one Cleaning, says why the first
+// may be another claim's.
+func turnOf(record []events.Event, block, holder string) (turn []events.Event, doubt string) {
+	held, cleaned := 0, 0
+	for i, e := range record {
+		var d struct{ Block, To, Claim, CDIID string }
+		switch {
+		case json.Unmarshal(e.Data, &d) != nil:
+		case e.Kind == "prepare-result" && d.Claim == holder && d.CDIID != "":
+			held = i + 1
+		case e.Kind == "block-state" && d.Block == block && d.To == "Cleaning":
+			cleaned++
+		}
+	}
+	if held == 0 && cleaned > 1 {
+		doubt = fmt.Sprintf("%s went to Cleaning %d times, and the record has no Prepare of claim %s to tell which was its", block, cleaned, holder)
+	}
+	return record[held:], doubt
+}
+
 // lastOfCleaner returns the last event of the process that logged block's
 // first Cleaning in record. The node runs one process at a time, so up to
 // then no other can have logged an event.
@@ -85,17 +108,19 @@ func endedBefore(record []events.Event, at time.Time) bool {
 
 // Order judges x04-order: New's first successful Prepare and its first
 // AuthorizeStart OK each come after Block was first Available again after
-// its first Cleaning, and the node never granted Block from a state other
-// than Available. All are worker-a's CLOCK_BOOTTIME, so no clock offset
-// enters. Each step is judged alone, on the part of the record that runs
-// from each process's first event without a lost one, and up to the last
-// event of a process that wrote no stop before the next; a step after that
-// part, or not in the record, voids it. A record of two boots voids it,
-// and so does one that may lack a process. A step too early fails it if
-// tooEarly finds proof, and voids it otherwise. When New must still wait,
-// any step that succeeded after one process logged Block go straight from
-// Cleaning to Quarantined fails it. It is void if no process did, if that
-// one has no event later than Until, or if the record lost an event.
+// its first Cleaning since Old's last successful Prepare, and the node
+// never granted Block from a state other than Available. All are
+// worker-a's CLOCK_BOOTTIME, so no clock offset enters. Each step is
+// judged alone, on the part of the record that runs from each process's
+// first event without a lost one, and up to the last event of a process
+// that wrote no stop before the next; a step after that part, or not in
+// the record, voids it. A record of two boots voids it, and so does one
+// that may lack a process or for which turnOf has a doubt. A step too
+// early fails it if tooEarly finds proof, and voids it otherwise. When
+// New must still wait, any step that succeeded after one process logged
+// Block go straight from Cleaning to Quarantined fails it. It is void if
+// no process did, if that one has no event later than Until, or if the
+// record lost an event.
 func Order(h Handover) g1.Observation {
 	fails, voids := badGrants(h.Record, h.Block), []string(nil)
 	if h.Unread != "" {
@@ -119,8 +144,12 @@ func Order(h Handover) g1.Observation {
 		}
 	}
 	complete, lost := g1.Whole(h.Record)
-	next, nextAt, available := afterCleaning(h.Record, h.Block)
-	last := lastOfCleaner(h.Record, h.Block)
+	turn, doubt := turnOf(h.Record, h.Block, h.Old)
+	if doubt != "" {
+		voids = append(voids, doubt)
+	}
+	next, nextAt, available := afterCleaning(turn, h.Block)
+	last := lastOfCleaner(turn, h.Block)
 	quarantined := h.Waits && next == "Quarantined" && nextAt <= complete && last.Boottime >= nextAt
 	if h.Waits {
 		voids = append(voids, h.Holes...)

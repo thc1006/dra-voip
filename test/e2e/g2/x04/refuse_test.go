@@ -68,6 +68,8 @@ func TestRefuseLayers(t *testing.T) {
 	}
 	turn := record(state(5, "Available"), authorize(8, claimA, "OK"), state(10, "Cleaning"), authorize(40, "c", "Unavailable"), state(50, "Available"), authorize(70, "c", "OK"))
 	early := record(state(10, "Cleaning"), authorize(40, "c", "OK"), state(50, "Available"))
+	earlier := []ev{state(1, "Cleaning"), state(2, "Cooling"), state(3, "Available")}
+	ours := []ev{{"p1", 8, "prepare-result", map[string]string{"claim": claimA, "cdiID": "dra.voip/endpoint=a"}}, state(10, "Cleaning"), state(50, "Available"), authorize(70, "c", "OK")}
 	lost := slices.Delete(slices.Clone(turn), 3, 4)
 	noAvailable := slices.Delete(slices.Clone(turn), 4, 5)
 	// The wait of relay-c's claim c ends at 30 in stale-sender.
@@ -81,6 +83,9 @@ func TestRefuseLayers(t *testing.T) {
 	}{
 		{"handed over", "main", handed, true, turn, "holds"},
 		{"A's claim deleted with its allocation", "main", claimEvent(claimA, "b-1") + strings.Replace(claimEvent(claimA, "b-1"), "MODIFIED", "DELETED", 1) + claimEvent("c", "b-1"), true, turn, "holds"},
+		{"an earlier turn", "main", handed, true, record(append(slices.Clone(earlier), ours...)...), "holds"},
+		{"an earlier turn, authorized early", "main", handed, true, record(append(slices.Clone(earlier), append(ours[:2:2], authorize(40, "c", "OK"), state(50, "Available"))...)...), "fail claim c was authorized in event 6"},
+		{"an earlier turn, no Prepare of A", "main", handed, true, record(append(slices.Clone(earlier), ours[1:]...)...), "void b-1 went to Cleaning 2 times"},
 		{"two claims on the block", "main", shared, true, turn, "fail claim c was allocated b-1 while A's claim held it"},
 		{"two claims, the watch cut short", "main", shared, false, turn, "fail claim c was allocated b-1"},
 		{"the watch cut short", "main", handed, false, turn, "void the watch of the claims is not whole"},

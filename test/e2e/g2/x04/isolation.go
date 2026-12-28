@@ -93,7 +93,8 @@ func Isolation(dir, variant string) (g1.Observation, error) {
 	var w, cleaning time.Time
 	var wAt, cleaningAt int64
 	var restart string
-	for _, e := range record {
+	turn, doubt := turnOf(record, h.Block, h.Old)
+	for _, e := range turn {
 		var d struct {
 			Block, Epoch, To, Restart string
 			Start                     int64
@@ -121,7 +122,7 @@ func Isolation(dir, variant string) (g1.Observation, error) {
 		forbids   func(capture.UDP) bool
 	}{
 		{"the start of A's quiet window", restarted, w, wAt, variant == "stale-sender", func(u capture.UDP) bool { return inA(u.Src) && inRange(u.Dst) }},
-		{"the Cleaning of A's block", "", cleaning, cleaningAt, false, func(u capture.UDP) bool { return inRange(u.Src) && inA(u.Dst) }},
+		{"the Cleaning of A's block", doubt, cleaning, cleaningAt, false, func(u capture.UDP) bool { return inRange(u.Src) && inA(u.Dst) }},
 	} {
 		if p.skip {
 			continue
@@ -140,7 +141,12 @@ func Isolation(dir, variant string) (g1.Observation, error) {
 		case cr.Start.After(p.from):
 			voids = append(voids, fmt.Sprintf("worker-a's tap started at %s, after %s", cr.Start.Format(time.RFC3339Nano), p.name))
 		}
-		fails = append(fails, stray(udps, p.from, p.forbids, p.name)...)
+		found := stray(udps, p.from, p.forbids, p.name)
+		if doubt != "" && p.bad == doubt { // it may be another claim's Cleaning
+			voids = append(voids, found...)
+			continue
+		}
+		fails = append(fails, found...)
 	}
 	if variant != "stale-sender" {
 		f, v := handoverOrder(record, h.Old, udps, h.Block, h.OldEpoch, inRange)
