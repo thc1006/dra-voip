@@ -477,7 +477,7 @@ func TestJudgeCfgReads(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := fullRun(t)
-			write(t, dir, map[string]string{"run.json": checkRun})
+			write(t, dir, map[string]string{"run.json": checkRun, "call-a.exit": "0\n", "call-n1.exit": "0\n"})
 			tc.change(t, dir)
 			result, reasons := Judge(dir)
 			if result != tc.result || tc.reason != "" && (len(reasons) == 0 || !strings.Contains(reasons[len(reasons)-1], tc.reason)) {
@@ -812,7 +812,7 @@ func TestJudge(t *testing.T) {
 			cutLast("samples.jsonl")(t, dir)
 		}, result: Fail, reason: "m04-kept: at "},
 		{name: "call A's g0run exited 0", change: func(t *testing.T, dir string) {
-			write(t, dir, map[string]string{"run.json": checkRun, "call-a.exit": "0\n"})
+			write(t, dir, map[string]string{"run.json": checkRun, "call-a.exit": "0\n", "call-n1.exit": "0\n"})
 		}, result: Pass},
 		{name: "call A's g0run exited 1", change: func(t *testing.T, dir string) {
 			write(t, dir, map[string]string{"run.json": checkRun, "call-a.exit": "1\n"})
@@ -834,6 +834,15 @@ func TestJudge(t *testing.T) {
 		{name: "call A's log without its exit status", change: func(t *testing.T, dir string) {
 			write(t, dir, map[string]string{"run.json": checkRun, "call-a.log": ""})
 		}, result: Invalid, reason: "m04-kept: call-a: no exit status of g0run", more: true},
+		{name: "N1's log without its exit status and run.json", change: func(t *testing.T, dir string) {
+			write(t, dir, map[string]string{"call-n1.log": ""})
+		}, result: Invalid, reason: "m04-new-call: call-n1: no exit status of g0run"},
+		{name: "call A without its log and its exit status", change: func(t *testing.T, dir string) {
+			write(t, dir, map[string]string{"run.json": checkRun, "call-n1.exit": "0\n"})
+		}, result: Invalid, reason: "m04-kept: call-a: no exit status of g0run", more: true},
+		{name: "N1 without its log and its exit status", change: func(t *testing.T, dir string) {
+			write(t, dir, map[string]string{"run.json": checkRun, "call-a.exit": "0\n"})
+		}, result: Invalid, reason: "m04-new-call: call-n1: no exit status of g0run"},
 		{name: "call A's exit status unreadable", change: func(t *testing.T, dir string) {
 			write(t, dir, map[string]string{"run.json": checkRun})
 			if err := os.Mkdir(filepath.Join(dir, "call-a.exit"), 0o755); err != nil {

@@ -51,13 +51,15 @@ func callOf(dir string) g0a.Call {
 // g0runExit returns ErrVoid unless dir.exit, which the lab's g2_call
 // writes beside call dir, says that g0run exited 0; otherwise g0run found
 // its own run of the call wanting, as in its clock or evidence part.
-// Without the file it returns nil, as on kind, unless the lab's dir.log
-// is there.
+// Without the file it returns nil, as on kind, unless the lab's dir.log or
+// its run.json is there.
 func g0runExit(dir string) error {
 	b, err := os.ReadFile(dir + ".exit")
 	if errors.Is(err, fs.ErrNotExist) {
-		if _, err := os.Stat(dir + ".log"); err == nil {
-			return fmt.Errorf("%s: no exit status of g0run: %w", filepath.Base(dir), ErrVoid)
+		for _, name := range []string{dir + ".log", filepath.Join(filepath.Dir(dir), "run.json")} {
+			if _, err := os.Stat(name); err == nil {
+				return fmt.Errorf("%s: no exit status of g0run: %w", filepath.Base(dir), ErrVoid)
+			}
 		}
 		return nil
 	}
