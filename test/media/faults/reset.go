@@ -99,9 +99,14 @@ func auditOps(b []byte, table string, ops []string) []string {
 	return ops
 }
 
+// report returns the report of ops, its lists never null in JSON.
+func report(audit bool, ops []string) ResetReport {
+	return ResetReport{AuditEnabled: audit, Ops: append([]string{}, ops...), Missing: missing(ops)}
+}
+
 // missing returns the ResetOps not in ops.
 func missing(ops []string) []string {
-	var m []string
+	m := []string{}
 	for _, op := range ResetOps {
 		if !slices.Contains(ops, op) {
 			m = append(m, op)
