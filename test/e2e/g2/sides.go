@@ -37,6 +37,9 @@ import (
 type Sides struct {
 	CallID         string
 	Caller, Callee sipmsg.SDP
+	// gotCaller and gotCallee are whether the logs show Caller and Callee,
+	// which may be empty.
+	gotCaller, gotCallee bool
 }
 
 // ReadSides reads Sides from the pjsua.log of the caller and the callee.
@@ -48,9 +51,9 @@ func ReadSides(caller, callee io.Reader) (Sides, error) {
 
 // readSides is ReadSides with why the caller's log and the callee's do not
 // show their part: an unseenError, unless an SDP there does not parse. A log
-// that does not parse is unseen even when Sides has an SDP from before its
-// bad line. Without an INVITE in the caller's, the callee's shows the call if
-// it parses and has INVITEs of one Call-ID alone.
+// with a bad line is unseen even when Sides has an SDP from before it, unless
+// that SDP does not parse. Without an INVITE in the caller's, the callee's
+// shows the call if it parses and has INVITEs of one Call-ID alone.
 func readSides(caller, callee io.Reader) (s Sides, rerr, eerr error) {
 	// No date is needed here.
 	er, rbad := messages(caller, time.Now())
@@ -69,12 +72,8 @@ func readSides(caller, callee io.Reader) (s Sides, rerr, eerr error) {
 		s.CallID = onlyCall(ee, got)
 	}
 	s.Callee, eerr = sdpOf(ee, "callee got no INVITE of the call", func(m message) bool { return got(m) && m.CallID == s.CallID })
-	if rbad != nil {
-		rerr = unseenError{rbad}
-	}
-	if ebad != nil {
-		eerr = unseenError{ebad}
-	}
+	s.gotCaller, s.gotCallee = rerr == nil, eerr == nil
+	rerr, eerr = orBad(rerr, rbad), orBad(eerr, ebad)
 	if rerr != nil {
 		rerr = fmt.Errorf("caller: %w", rerr)
 	}
@@ -82,6 +81,15 @@ func readSides(caller, callee io.Reader) (s Sides, rerr, eerr error) {
 		eerr = fmt.Errorf("callee: %w", eerr)
 	}
 	return s, rerr, eerr
+}
+
+// orBad is err when it is an SDP that does not parse, or else bad, why a log
+// has a bad line, as an unseenError, if it has one.
+func orBad(err, bad error) error {
+	if _, unseen := errors.AsType[unseenError](err); bad != nil && (err == nil || unseen) {
+		return unseenError{bad}
+	}
+	return err
 }
 
 // sdpOf is the SDP of the first of ms that is one, or an unseenError of why.
