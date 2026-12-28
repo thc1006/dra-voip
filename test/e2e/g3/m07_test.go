@@ -130,6 +130,7 @@ func TestM07(t *testing.T) {
 		{"the second listing failed", restarted, two, "error: 500", listed, 1120, nil, "holds holds holds void holds holds"},
 		{"listed between the BYE and the delete", restarted, two, strings.ReplaceAll(two, "dra: ", "x: "), listed, 1031, nil, "holds holds fail void void void"},
 		{"Ready and then not", m07Pods("p1", "False", 1), two, two, listed, 1120, nil, "holds void holds holds holds holds"},
+		{"Ready and then restarted again", m07Pods("p1", "False", 2), two, two, listed, 1120, nil, "holds fail holds holds holds holds"},
 		{"the call ended before the restart", restarted, two, one, listed, 1005, nil, "holds holds void void void void"},
 		{"the kill between the BYE and the delete", restarted, two, one, listed, 1009, nil, "holds holds void void void void"},
 		{"the capture lost packets", restarted, two, one, listed, 1120,
