@@ -40,9 +40,11 @@ import (
 
 // A Call is one UA's side of a call: its SIP user, the address it takes
 // SIP on, its RTP port, the proxy it sends each request to, its play file
-// and its steps. A UA answers the first INVITE it gets.
+// and its steps. A UA answers the first INVITE it gets. With a Login it
+// registers at the proxy first, and answers a challenge of its INVITE.
 type Call struct {
 	User  string
+	Login Login
 	SIP   netip.AddrPort
 	RTP   uint16
 	Proxy netip.AddrPort
@@ -111,7 +113,8 @@ type runner struct {
 // INVITE whose 200 an answer step still holds gets a 480 instead, or a
 // 487 when its caller cancels it. It
 // writes sip.log, rtp-out.tsv, rtp-in.tsv, recv.wav and steps.jsonl into
-// out, and fails when a step or a write did.
+// out. With a Login it also makes Registered once it has registered. It
+// fails when the registration, a step or a write did.
 func (c Call) run(ctx context.Context, sip, rtp *net.UDPConn, out string) (err error) {
 	logs := map[string]*logQueue{}
 	defer func() { err = errors.Join(err, closeLogs(logs)) }()
@@ -127,7 +130,15 @@ func (c Call) run(ctx context.Context, sip, rtp *net.UDPConn, out string) (err e
 	r.t1 = cmp.Or(r.t1, t1)
 	r.sdp = sdpSession{ip: r.self.Addr().String(), id: strconv.FormatInt(time.Now().Unix(), 10)}
 	r.media = newMedia(rtp, c.Play, logs["rtp-out.tsv"], logs["rtp-in.tsv"])
-	r.loop(ctx)
+	var regErr error
+	if r.Login != (Login{}) {
+		if regErr = r.register(ctx); regErr == nil {
+			regErr = os.WriteFile(filepath.Join(out, Registered), nil, 0o644)
+		}
+	}
+	if regErr == nil {
+		r.loop(ctx)
+	}
 	pcm, err := r.media.close()
 	if err == nil {
 		err = wav.Write(filepath.Join(out, "recv.wav"), 8000, pcm)
@@ -135,7 +146,7 @@ func (c Call) run(ctx context.Context, sip, rtp *net.UDPConn, out string) (err e
 	if err == nil && r.met < len(c.Steps) {
 		err = fmt.Errorf("%d of %d steps met", r.met, len(c.Steps))
 	}
-	return err
+	return errors.Join(regErr, err)
 }
 
 type received struct {
@@ -210,7 +221,7 @@ func (r *runner) begin() {
 	switch {
 	case s.Action == "invite":
 		r.callID = cmp.Or(s.CallID, rand.Text())
-		r.request(firstInvite{user: r.User, addr: r.self, to: s.To, proxy: r.Proxy, callID: r.callID,
+		r.request(firstInvite{user: r.User, domain: r.Login.Realm, addr: r.self, to: s.To, proxy: r.Proxy, callID: r.callID,
 			tag: rand.Text(), branch: newBranch(), cseq: 1, sdp: r.offer(s)}.msg())
 		if s.Cancel == "early" && s.Delay == 0 {
 			// RFC 3261 section 9.1 has a UA wait for a provisional response.
@@ -383,6 +394,12 @@ func (r *runner) response(m Msg) {
 // final handles the final response resp to our request req.
 func (r *runner) final(req, resp Msg) {
 	r.client = nil
+	if r.Login != (Login{}) && r.dlg == nil && r.cancel == nil && !r.ending && challenged(req, resp) {
+		if m, err := r.Login.authorize(req, resp, r.User, newBranch()); err == nil {
+			r.request(m)
+			return
+		}
+	}
 	ok := strings.HasPrefix(resp.Start, "SIP/2.0 2")
 	switch {
 	case cseqMethod(req) == "BYE":

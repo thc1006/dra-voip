@@ -363,11 +363,17 @@ type fakePeer struct {
 // requests to a fakePeer.
 func startCaller(t *testing.T, steps []Step, t1 time.Duration) *fakePeer {
 	t.Helper()
+	return startUA(t, Call{User: "ua-a", Steps: steps, t1: t1})
+}
+
+// startUA runs caller, which sends its requests to a fakePeer.
+func startUA(t *testing.T, caller Call) *fakePeer {
+	t.Helper()
 	sip, rtp := listen(t), listen(t)
 	ctx, stop := context.WithCancel(t.Context())
 	p := &fakePeer{UA{listen(t), io.Discard}, sip.LocalAddr().(*net.UDPAddr), t.TempDir(), make(chan error, 1), stop}
-	caller := Call{User: "ua-a", Proxy: p.Conn.LocalAddr().(*net.UDPAddr).AddrPort(),
-		Play: playfile.Spec{UA: "ua-a", Freq: 643, Amplitude: 8192, Seconds: 60}, Steps: steps, t1: t1}
+	caller.Proxy = p.Conn.LocalAddr().(*net.UDPAddr).AddrPort()
+	caller.Play = playfile.Spec{UA: caller.User, Freq: 643, Amplitude: 8192, Seconds: 60}
 	go func() { p.done <- caller.run(ctx, sip, rtp, p.out) }()
 	return p
 }
