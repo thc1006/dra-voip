@@ -46,13 +46,14 @@ mkdir -p _output/images
 for n in "$@"; do printf '{"image": "localhost/dra-voip/%s:abc"}\n' "$n" >"_output/images/$n.json"; done
 SH
 chmod +x "$C/hack/build-images.sh"
-# podman save writes the image's name, and build -f - keeps its
-# Containerfile; the others log their arguments.
+# podman save writes the image's name, and build keeps the Containerfile;
+# the others log their arguments.
 cat >"$T/bin/podman" <<'SH'
 #!/bin/bash
 echo "podman $*" >>"$PODMAN_LOG"
 [[ $1 == save ]] && echo "$6" >"$5"
 [[ $1 == build && " $* " == *" -f - "* ]] && cat >"${PODMAN_LOG%/*}/stdin-containerfile"
+[[ $1 == build && -f ${!#}/Containerfile ]] && cat "${!#}/Containerfile" >>"${PODMAN_LOG%/*}/containerfiles"
 exit 0
 SH
 cat >"$T/bin/make" <<'SH'
@@ -185,6 +186,21 @@ grep -qx 'RTPENGINE_ROLLBACK=localhost/dra-voip/rtpengine-26.3:abc' "$S/images.e
 [[ $(cat "$S/images-rollback/rtpengine-26.3.oci.tar" 2>/dev/null) == localhost/dra-voip/rtpengine-26.3:abc ]] || fail "-rollback: no archive of RTPengine 26.3"
 grep -q 'images-rollback/rtpengine-26.3.oci.tar$' "$S/SHA256SUMS" || fail "-rollback: SHA256SUMS lacks RTPengine 26.3"
 if ls "$S"/images/rtpengine* >/dev/null 2>&1; then fail "-rollback: images/ holds RTPengine: $(ls "$S/images")"; fi
+if [[ -e $S/images-baseline ]] || grep -q BASELINE "$S/images.env"; then fail "baseline builds in a stage without -baseline: $(cat "$S/images.env")"; fi
+
+# So it does the baseline builds, each on its release image.
+S=$T/baseline
+stage -check -baseline "$S"
+((rc == 0)) || fail "-baseline: exit $rc, $(cat "$T/out")"
+for v in NODE=dra-voip-node CONTROLLER=voip-controller RELAY=voip-relay; do
+  n=${v#*=} name=localhost/dra-voip/${v#*=}:baseline
+  grep -qx "${v%=*}_BASELINE=$name" "$S/images.env" || fail "-baseline: images.env: $(cat "$S/images.env")"
+  [[ $(cat "$S/images-baseline/$n.oci.tar" 2>/dev/null) == "$name" ]] || fail "-baseline: no archive of $name"
+  [[ -s $S/images-baseline/$n.buildinfo ]] || fail "-baseline: no buildinfo of $n"
+  grep -q "^go CGO_ENABLED=0 build -tags dravoip_baseline -trimpath -o .*/$n ./cmd/$n\$" "$T/go.log" || fail "-baseline: $n not built: $(cat "$T/go.log")"
+  grep -qx "FROM localhost/dra-voip/$n:abc" "$T/containerfiles" || fail "-baseline: $n is not on its release image: $(cat "$T/containerfiles")"
+done
+if ls "$S"/images/*baseline* >/dev/null 2>&1; then fail "-baseline: images/ holds a baseline build: $(ls "$S/images")"; fi
 
 ((fails == 0)) || exit 1
 echo "g2stage_test: ok"
