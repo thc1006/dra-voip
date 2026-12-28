@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"maps"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -180,6 +181,56 @@ func TestB02(t *testing.T) {
 		l := strings.SplitAfter(f["call/ua-b/out/rtp-in.tsv"], "\n")
 		f["call/ua-b/out/rtp-in.tsv"] = strings.Join(append(l[:100:100], l[120:]...), "")
 	}
+	const aOut, aIn, bOut, bIn = "ua-a/out/rtp-out.tsv", "ua-a/out/rtp-in.tsv", "ua-b/out/rtp-out.tsv", "ua-b/out/rtp-in.tsv"
+	// late gives the packets of a log of the call from from up to to the time
+	// of packet to, as when they were sent or read at once after a stop.
+	late := func(log string, from, to int) func(map[string]string) {
+		return func(f map[string]string) {
+			l := strings.SplitAfter(f["call/"+log], "\n")
+			at, _, _ := strings.Cut(l[to], "\t")
+			for i := from; i < to; i++ {
+				_, rest, _ := strings.Cut(l[i], "\t")
+				l[i] = at + "\t" + rest
+			}
+			f["call/"+log] = strings.Join(l, "")
+		}
+	}
+	lost := func(log string, from, to int) func(map[string]string) {
+		return func(f map[string]string) {
+			l := strings.SplitAfter(f["call/"+log], "\n")
+			f["call/"+log] = strings.Join(append(l[:from:from], l[to:]...), "")
+		}
+	}
+	// ahead sets the clock of a log of the call 90 ms ahead.
+	ahead := func(log string) func(map[string]string) {
+		return func(f map[string]string) {
+			var b strings.Builder
+			for l := range strings.Lines(f["call/"+log]) {
+				s, rest, _ := strings.Cut(l, "\t")
+				at, _ := time.Parse(time.RFC3339Nano, s)
+				b.WriteString(at.Add(90*time.Millisecond).Format(time.RFC3339Nano) + "\t" + rest)
+			}
+			f["call/"+log] = b.String()
+		}
+	}
+	// swapped has packet 100 come 400 ms late, after 101 and before 120.
+	swapped := func(f map[string]string) {
+		l := strings.SplitAfter(f["call/"+bIn], "\n")
+		at, _, _ := strings.Cut(l[120], "\t")
+		_, rest, _ := strings.Cut(l[100], "\t")
+		f["call/"+bIn] = strings.Join(slices.Concat(l[:100], l[101:102], []string{at + "\t" + rest}, l[120:]), "")
+	}
+	// batches has ua-a run only once each 100 ms, for 1.4 s.
+	batches := func(f map[string]string) {
+		for i := 100; i < 170; i += 5 {
+			late(aOut, i, i+4)(f)
+		}
+	}
+	anew := func(f map[string]string) {
+		l := strings.SplitAfter(f["call/"+aOut], "\n")
+		l[120] = strings.Replace(l[120], "\tfalse\t", "\ttrue\t", 1)
+		f["call/"+aOut] = strings.Join(append(l[:100:100], l[120:]...), "")
+	}
 	for _, tc := range []struct {
 		name  string
 		edits []func(map[string]string)
@@ -234,6 +285,49 @@ func TestB02(t *testing.T) {
 		{"a gap in the call, the watch of Pods cut", []func(map[string]string){silent, cut("pods-watch.json")},
 			map[string]string{added: "void", first: "void", kept: "fail"}},
 		{"a gap in the call, the watch of claims cut", []func(map[string]string){silent, cut("claims-watch.json")}, map[string]string{added: "void", kept: "fail"}},
+		// A stop of 20 packets makes a gap of 420 ms.
+		{"ua-a stopped", []func(map[string]string){late(aOut, 100, 120), late(bIn, 100, 120), late(aIn, 100, 120)}, map[string]string{kept: "void"}},
+		{"ua-a stopped for less than the limit", []func(map[string]string){late(aOut, 100, 110), late(bIn, 100, 110), late(aIn, 100, 110)}, nil},
+		{"ua-b stopped, and read all of it after", []func(map[string]string){late(bOut, 100, 120), late(bIn, 100, 120), late(aIn, 100, 120)}, map[string]string{kept: "void"}},
+		{"ua-b stopped, and what was sent was lost", []func(map[string]string){late(bOut, 100, 120), late(aIn, 100, 120), silent}, map[string]string{kept: "fail"}},
+		{"the network held both ways", []func(map[string]string){late(bIn, 100, 120), late(aIn, 100, 120)}, map[string]string{kept: "fail"}},
+		{"the network lost both ways", []func(map[string]string){silent, lost(aIn, 100, 120)}, map[string]string{kept: "fail"}},
+		{"ua-a stopped for a part of the gap", []func(map[string]string){late(aOut, 100, 105), silent}, map[string]string{kept: "fail"}},
+		{"ua-a stopped, and a shorter gap later", []func(map[string]string){late(aOut, 100, 130), late(bIn, 100, 130), lost(bIn, 200, 220)}, map[string]string{kept: "fail"}},
+		{"a gap, and ua-a stopped later", []func(map[string]string){silent, late(aOut, 200, 230), late(bIn, 180, 210), late(aIn, 200, 230)}, map[string]string{kept: "fail"}},
+		{"ua-b stopped until the end of a gap", []func(map[string]string){late(bOut, 103, 120), late(bIn, 100, 120), late(aIn, 103, 120)}, map[string]string{kept: "void"}},
+		{"ua-b stopped when the run ended the call", []func(map[string]string){set("call/until", at(7.9).Format(time.RFC3339Nano)+"\n"), late(bOut, 375, 399), late(bIn, 375, 399), late(aIn, 375, 399)},
+			map[string]string{kept: "void"}},
+		{"ua-b stopped, and two packets were lost", []func(map[string]string){late(bOut, 100, 120), late(bIn, 100, 120), late(aIn, 100, 120), lost(bIn, 118, 119), lost(bIn, 101, 102)}, map[string]string{kept: "void"}},
+		{"ua-b stopped, and all but the first packet was lost", []func(map[string]string){late(bOut, 100, 120), late(bIn, 100, 120), late(aIn, 100, 120), lost(bIn, 101, 120)}, map[string]string{kept: "fail"}},
+		{"ua-b stopped, media lost from its stop on", []func(map[string]string){late(bOut, 100, 120), late(bIn, 100, 120), late(aIn, 100, 120), lost(bIn, 117, 133)}, map[string]string{kept: "fail"}},
+		{"ua-b stopped, media lost before the request", []func(map[string]string){late(bOut, 100, 120), late(bIn, 100, 120), late(aIn, 100, 120), lost(bIn, 10, 30)}, map[string]string{kept: "void"}},
+		{"ua-b stopped, media lost after the run ended the call", []func(map[string]string){set("call/until", at(7.5).Format(time.RFC3339Nano)+"\n"), late(bOut, 100, 120), late(bIn, 100, 120), late(aIn, 100, 120), lost(bIn, 380, 400)},
+			map[string]string{kept: "void"}},
+		{"media held from ua-a's stop over the request", []func(map[string]string){late(aOut, 40, 55), late(bIn, 40, 75)}, map[string]string{kept: "fail"}},
+		{"media held, ua-b stopped as the run ended the call", []func(map[string]string){set("call/until", at(7.5).Format(time.RFC3339Nano)+"\n"), late(bIn, 355, 395), late(bOut, 373, 395), late(aIn, 373, 395)},
+			map[string]string{kept: "fail"}},
+		{"ua-a ran in batches that were all lost", []func(map[string]string){batches, lost(bIn, 100, 170)}, map[string]string{kept: "fail"}},
+		{"ua-a stopped, and all it owed was lost", []func(map[string]string){late(aOut, 100, 120), lost(bIn, 100, 120)}, map[string]string{kept: "fail"}},
+		{"ua-a stopped, and more than it owed was lost", []func(map[string]string){late(aOut, 100, 120), lost(bIn, 100, 133)}, map[string]string{kept: "fail"}},
+		{"ua-b stopped, and 300 ms were lost", []func(map[string]string){late(bOut, 100, 120), late(bIn, 100, 120), late(aIn, 100, 120), lost(bIn, 102, 117)}, map[string]string{kept: "void"}},
+		{"ua-b stopped, and 320 ms were lost", []func(map[string]string){late(bOut, 100, 120), late(bIn, 100, 120), late(aIn, 100, 120), lost(bIn, 102, 118)}, map[string]string{kept: "fail"}},
+		{"ua-a stopped twice in one gap", []func(map[string]string){late(aOut, 100, 114), late(aOut, 115, 129), late(bIn, 100, 129), lost(bIn, 100, 115)}, map[string]string{kept: "void"}},
+		{"ua-b stopped for the last 160 ms of a gap", []func(map[string]string){late(bIn, 100, 115), late(bOut, 107, 115), late(aIn, 107, 115)}, map[string]string{kept: "void"}},
+		{"ua-a stopped between packets that were all lost", []func(map[string]string){late(aOut, 107, 127), lost(bIn, 100, 134)}, map[string]string{kept: "fail"}},
+		{"media lost, and one held from before", []func(map[string]string){swapped}, map[string]string{kept: "fail"}},
+		{"media held after ua-b ran again", []func(map[string]string){late(bIn, 100, 134), late(bOut, 100, 120), late(aIn, 100, 120)}, map[string]string{kept: "fail"}},
+		{"a gap, then a stop of ua-a, ua-b's clock ahead", []func(map[string]string){lost(bIn, 100, 118), late(aOut, 119, 140), late(bIn, 101, 122), late(aIn, 119, 140), ahead(bOut), ahead(bIn)},
+			map[string]string{kept: "fail"}},
+		{"media held, ua-b ran again before it came", []func(map[string]string){late(bIn, 100, 120), late(bOut, 104, 111), late(aIn, 104, 111)}, map[string]string{kept: "fail"}},
+		{"media held 340 ms, ua-b ran again before it came", []func(map[string]string){late(bIn, 100, 116), late(bOut, 104, 107), late(aIn, 104, 107)}, map[string]string{kept: "fail"}},
+		{"media held, ua-b read it but sent nothing yet", []func(map[string]string){late(bIn, 100, 120), late(bOut, 100, 130), late(aIn, 100, 130)}, map[string]string{kept: "fail"}},
+		{"media held that ua-a sent before it stopped", []func(map[string]string){late(bIn, 100, 120), late(aOut, 104, 111)}, map[string]string{kept: "fail"}},
+		{"a stop of ua-a, then a gap", []func(map[string]string){late(aOut, 95, 100), late(bIn, 95, 100), lost(bIn, 101, 119)}, map[string]string{kept: "fail"}},
+		{"a stop of ua-a, then a gap, its clock ahead", []func(map[string]string){late(aOut, 95, 100), late(bIn, 95, 100), late(bIn, 101, 119), ahead(aOut), ahead(aIn)},
+			map[string]string{kept: "fail"}},
+		{"ua-a's log cut, a stop of ua-b", []func(map[string]string){late(bOut, 100, 120), late(bIn, 100, 120), cut("call/" + aIn)}, map[string]string{kept: "void"}},
+		{"ua-a's stream began anew", []func(map[string]string){anew, silent}, map[string]string{kept: "fail"}},
 		{"the call's log cut", []func(map[string]string){cut("call/ua-a/out/rtp-in.tsv")}, map[string]string{kept: "void"}},
 		{"a call that ended early", []func(map[string]string){set("call/ua-b/out/exit-status", "1\n")}, map[string]string{kept: "fail"}},
 		{"a call that ended early, logs whole", []func(map[string]string){over(60)}, map[string]string{kept: "fail"}},
@@ -259,6 +353,9 @@ func TestB02(t *testing.T) {
 			for _, o := range obs {
 				if o.Result != "holds" {
 					got[o.Kind] = string(o.Result)
+				}
+				if s := fmt.Sprint(o.Reasons); o.Kind == kept && strings.HasPrefix(tc.name, "ua-") && o.Result == "void" && !strings.Contains(s, "did not run") {
+					t.Errorf("%s does not say that a UA did not run: %s", kept, s)
 				}
 			}
 			if len(obs) != 3 || fmt.Sprint(got) != fmt.Sprint(tc.want) {

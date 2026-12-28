@@ -161,13 +161,13 @@ func callKept(dir, kind string, since time.Time) g1.Observation {
 	if since.IsZero() {
 		return g1.NewObservation(kind, nil, []string{"the request is not known, from which the call's gaps count"})
 	}
-	gaps, err := CallGaps(filepath.Join(dir, "call"), since)
+	ways, err := callGaps(filepath.Join(dir, "call"), since)
 	_, uerr := os.Stat(filepath.Join(dir, "call", "until"))
 	var fails, voids []string
 	for _, ua := range []string{"ua-a", "ua-b"} {
 		b, err := os.ReadFile(filepath.Join(dir, "call", ua, "out", "exit-status"))
 		switch s := string(b); {
-		case s == "1\n" && uerr == nil && len(gaps) > 0:
+		case s == "1\n" && uerr == nil && len(ways) > 0:
 			fails = append(fails, ua+" did not end the call as its script says")
 		case s == "1\n":
 			voids = append(voids, ua+" did not end the call as its script says, but the run did not end it either, or it was over at the request")
@@ -175,9 +175,16 @@ func callKept(dir, kind string, since time.Time) g1.Observation {
 			voids = append(voids, fmt.Sprintf("%s's exit status is %q: %v", ua, s, err))
 		}
 	}
-	for _, g := range gaps {
-		if d := g.End.Sub(g.Start); d > sip.MaxGap {
-			fails = append(fails, fmt.Sprintf("nothing from %s arrived for %v from %s", g.From, d, g.Start.Format(time.RFC3339Nano)))
+	for _, g := range slices.Concat(ways...) {
+		d := g.End.Sub(g.Start)
+		if d <= sip.MaxGap {
+			continue
+		}
+		s := fmt.Sprintf("nothing from %s arrived for %v from %s", g.From, d, g.Start.Format(time.RFC3339Nano))
+		if d-g.idle <= sip.MaxGap {
+			voids = append(voids, fmt.Sprintf("%s, but %s did not run for %v of it", s, g.by, g.idle))
+		} else {
+			fails = append(fails, s)
 		}
 	}
 	if err != nil {

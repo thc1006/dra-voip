@@ -17,6 +17,7 @@ limitations under the License.
 package g3
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -28,6 +29,7 @@ import (
 	"time"
 
 	"github.com/thc1006/dra-voip/test/e2e/g2/sip"
+	"github.com/thc1006/dra-voip/test/media/inject"
 )
 
 // probeCaller and probeCallee are the UAs of a probe call.
@@ -149,12 +151,14 @@ func clocks(out, in []sip.Packet) error {
 	return nil
 }
 
+// frame tells a packet of a call's media from the others.
+type frame struct {
+	seq uint16
+	sum string
+}
+
 // matched returns the packets of in that are of out, each once.
 func matched(out, in []sip.Packet) []sip.Packet {
-	type frame struct {
-		seq uint16
-		sum string
-	}
 	sent := map[frame]bool{}
 	for _, p := range out {
 		sent[frame{p.Seq, p.Sum}] = true
@@ -187,6 +191,25 @@ type Gap struct {
 // It also names one whose media had stopped before since: a gap from then
 // on is not counted, only later ones.
 func CallGaps(dir string, since time.Time) ([]Gap, error) {
+	ways, err := callGaps(dir, since)
+	var gs []Gap
+	for _, way := range ways {
+		gs = append(gs, slices.MaxFunc(way, func(a, b gap) int { return cmp.Compare(a.End.Sub(a.Start), b.End.Sub(b.Start)) }).Gap)
+	}
+	return gs, err
+}
+
+// gap is a time between two packets of one direction of a call.
+type gap struct {
+	Gap
+	next int           // of the packets that arrived, the one that ended it
+	idle time.Duration // how much of a gap over sip.MaxGap a stop of the UA by made
+	by   string
+}
+
+// callGaps returns every gap of each direction that CallGaps judges, with
+// its error.
+func callGaps(dir string, since time.Time) ([][]gap, error) {
 	b, err := os.ReadFile(filepath.Join(dir, "until"))
 	var until time.Time
 	if err == nil {
@@ -196,7 +219,7 @@ func CallGaps(dir string, since time.Time) ([]Gap, error) {
 		err = fmt.Errorf("%s: the call was to end at %s, not after %s", dir, until, since)
 	}
 	errs := []error{err}
-	var gs []Gap
+	var all [][]gap
 	ways := [][2]string{{"ua-a", "ua-b"}, {"ua-b", "ua-a"}}
 	for _, way := range ways {
 		sent, serr := readUA(dir, way[0], "rtp-out.tsv")
@@ -220,11 +243,15 @@ func CallGaps(dir string, since time.Time) ([]Gap, error) {
 			errs = append(errs, fmt.Errorf("%s: the media from %s: %w", dir, way[0], err))
 			continue
 		}
+		back, berr := readUA(dir, way[1], "rtp-out.tsv")
+		if berr != nil {
+			back = nil // the other direction names it
+		}
 		end := until
 		if end.IsZero() {
 			end = sent[len(sent)-1].At
 			// A UA hears nothing more once it has ended.
-			if back, err := readUA(dir, way[1], "rtp-out.tsv"); err == nil && len(back) > 0 && back[len(back)-1].At.Before(end) {
+			if len(back) > 0 && back[len(back)-1].At.Before(end) {
 				end = back[len(back)-1].At
 			}
 		}
@@ -241,29 +268,117 @@ func CallGaps(dir string, since time.Time) ([]Gap, error) {
 			}
 			from = ps[next].At
 		}
-		g := longestGap(ps, from, end)
-		g.From = way[0]
-		gs = append(gs, g)
+		gs := gapsOf(ps, from, end)
+		for i := range gs {
+			g := &gs[i]
+			g.From = way[0]
+			if g.End.Sub(g.Start) > sip.MaxGap {
+				g.idle, g.by = stopped(way, sent, back, ps, *g)
+			}
+		}
+		all = append(all, gs)
 	}
-	return gs, errors.Join(errs...)
+	return all, errors.Join(errs...)
 }
 
-// longestGap returns the longest time without one of ps from since to end.
-func longestGap(ps []sip.Packet, since, end time.Time) Gap {
-	g := Gap{Start: since, End: since}
+// idleAfter is how long after one packet a UA sends the next when it did
+// not run in between: two packets were not sent at their time.
+const idleAfter = 3 * inject.PTime
+
+// stopped returns for how long a UA's own stop made g, the time without one
+// of ps that ps[g.next] ended, and the UA: that of way which sent sent, or
+// the other, which sent back.
+func stopped(way [2]string, sent, back, ps []sip.Packet, g gap) (time.Duration, string) {
+	place := func(p sip.Packet) int {
+		return slices.IndexFunc(sent, func(q sip.Packet) bool { return q.Seq == p.Seq && q.Sum == p.Sum })
+	}
+	first, last, open := place(ps[g.next-1]), len(sent), true
+	if g.next < len(ps) {
+		last, open = place(ps[g.next]), ps[g.next].At.After(g.End)
+	}
+	// The network lost what was sent for that long, whoever stopped meanwhile.
+	if lostRun(sent[first+1:], ps, g.End) > sip.MaxGap {
+		return 0, ""
+	}
+	// A stop after the packet that ended g was sent did not hold that one.
+	d := idle(sent, g, func(i int) bool { return first < i && i <= last })
+	// The other UA reads what waits as soon as it runs again, so its stop
+	// ends with g. Without a packet that ended g it may go on.
+	b := idle(back, g, func(i int) bool {
+		late := back[i].At.Sub(g.End)
+		return late >= -inject.PTime && (late <= inject.PTime || open)
+	})
+	if b > d {
+		return b, way[1]
+	}
+	return d, way[0]
+}
+
+// idle returns how much of g the UA that sent out did not run, by its stops
+// before each packet out[i] that made says count. A UA sends a packet each
+// 20 ms by its clock, whatever it gets, and after a stop those it owes at
+// once. A UA that sends no more shows no such stop, nor does a stream that
+// begins anew, whose first packet has the marker bit.
+func idle(out []sip.Packet, g gap, made func(i int) bool) time.Duration {
+	var d time.Duration
+	for i := 1; i < len(out); i++ {
+		last, next := out[i-1].At, out[i]
+		if next.Marker || next.At.Sub(last) <= idleAfter || !made(i) {
+			continue
+		}
+		from, to := last.Add(inject.PTime), next.At
+		if from.Before(g.Start) {
+			from = g.Start
+		}
+		if to.After(g.End) {
+			to = g.End
+		}
+		d += max(0, to.Sub(from))
+	}
+	return d
+}
+
+// lostRun returns the media time of the longest run of packets of sent that
+// are not in ps, of those runs that began before end.
+func lostRun(sent, ps []sip.Packet, end time.Time) time.Duration {
+	got := map[frame]bool{}
+	for _, p := range ps {
+		got[frame{p.Seq, p.Sum}] = true
+	}
+	var longest time.Duration
+	first := -1
+	for i, p := range sent {
+		if got[frame{p.Seq, p.Sum}] {
+			first = -1
+			continue
+		}
+		if first < 0 {
+			if p.At.After(end) {
+				break
+			}
+			first = i
+		}
+		// By timestamp: what a UA owes after a stop it sends all at once.
+		longest = max(longest, time.Duration(p.TS-sent[first].TS)*time.Second/8000+inject.PTime)
+	}
+	return longest
+}
+
+// gapsOf returns the times between two of ps from since to end, after one
+// of no length at since.
+func gapsOf(ps []sip.Packet, since, end time.Time) []gap {
+	gs := []gap{{Gap: Gap{Start: since, End: since}}}
 	last := since
-	for _, p := range append(ps, sip.Packet{At: end}) {
+	for i, p := range append(ps, sip.Packet{At: end}) {
 		if p.At.After(end) {
 			p.At = end
 		}
 		if p.At.After(last) {
-			if p.At.Sub(last) > g.End.Sub(g.Start) {
-				g.Start, g.End = last, p.At
-			}
+			gs = append(gs, gap{Gap: Gap{Start: last, End: p.At}, next: i})
 			last = p.At
 		}
 	}
-	return g
+	return gs
 }
 
 // Media is the address and the ports on which a relay takes media.
