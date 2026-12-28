@@ -37,6 +37,8 @@ func etcAfter(t *testing.T, n int) (EtcResidueInput, []string) {
 			"libvirt-" + otherUUID + ".files": strings.Repeat("f", 64),
 		},
 		FirstSHA:       map[string]string{},
+		AppArmorAccess: map[string]string{},
+		FirstAccess:    map[string]string{},
 		LoadedProfiles: "/usr/sbin/chronyd (enforce)\nlibvirt-" + otherUUID + " (enforce)\n",
 		QemuFiles: map[string]string{
 			"foo.xml":                        strings.Repeat("1", 64),
@@ -56,6 +58,7 @@ func etcAfter(t *testing.T, n int) (EtcResidueInput, []string) {
 			sum := strings.Repeat(string(rune('a'+i)), 64)
 			in.AppArmorFiles["libvirt-"+u] = sum
 			in.FirstSHA[u] = sum
+			in.AppArmorAccess["libvirt-"+u], in.FirstAccess[u] = "-rw-r--r-- 0:0", "-rw-r--r-- 0:0"
 		}
 	}
 	return in, in.LabUUIDs
@@ -105,6 +108,8 @@ func TestEtcRecordedProfile(t *testing.T) {
 	}{
 		{"changed", func(in EtcResidueInput, u string) { in.AppArmorFiles["libvirt-"+u] = strings.Repeat("9", 64) }},
 		{"changed", func(in EtcResidueInput, u string) { in.AppArmorFiles["libvirt-"+u] = "" }},
+		{"changed: mode and owner -rw-rw-rw- 0:0, first -rw-r--r-- 0:0", func(in EtcResidueInput, u string) { in.AppArmorAccess["libvirt-"+u] = "-rw-rw-rw- 0:0" }},
+		{"changed: mode and owner -rw-r--r-- 1000:0", func(in EtcResidueInput, u string) { in.AppArmorAccess["libvirt-"+u] = "-rw-r--r-- 1000:0" }},
 		{"missing", func(in EtcResidueInput, u string) { delete(in.AppArmorFiles, "libvirt-"+u) }},
 		{"64 lowercase hex", func(in EtcResidueInput, u string) { in.FirstSHA[u], in.AppArmorFiles["libvirt-"+u] = "", "" }},
 		{"64 lowercase hex", func(in EtcResidueInput, u string) { in.FirstSHA[u] = strings.ToUpper(in.FirstSHA[u]) }},
@@ -130,6 +135,15 @@ func TestEtcProfileUnrecorded(t *testing.T) {
 		if len(r.Violations) != 0 || !hasNote(r, fmt.Sprintf("libvirt-%s has SHA-256 %q and no first SHA-256", uuids[1], sum)) {
 			t.Errorf("%q: violations %q, notes %q; want only a note for the build record", sum, r.Violations, r.Notes)
 		}
+	}
+}
+
+func TestEtcAccessUnrecorded(t *testing.T) {
+	// Builds before the record of modes and owners have only the SHA-256.
+	in, uuids := cleanEtc(t)
+	delete(in.FirstAccess, uuids[1])
+	if r := CheckEtcResidue(in); len(r.Violations) != 0 {
+		t.Errorf("violations %q, want none", r.Violations)
 	}
 }
 

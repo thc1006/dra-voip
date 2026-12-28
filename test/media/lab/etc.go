@@ -35,6 +35,10 @@ type EtcResidueInput struct {
 	// profile, in 64 lowercase hex digits, from the build record; a lab VM
 	// the build has not recorded has none.
 	FirstSHA map[string]string
+	// AppArmorAccess maps each file in /etc/apparmor.d/libvirt to its mode
+	// and owner, and FirstAccess a lab UUID to the first of its profile,
+	// both in one form.
+	AppArmorAccess, FirstAccess map[string]string
 	// LoadedProfiles is /sys/kernel/security/apparmor/profiles.
 	LoadedProfiles string
 	// QemuFiles maps each file and link under /etc/libvirt/qemu, by its
@@ -51,9 +55,10 @@ var labUUID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
 // names hold a lab UUID; other files are noted with their SHA-256.
 // libvirt writes libvirt-<uuid> when a domain first starts and
 // keeps it after the domain ends. It is not rewritten unless it is
-// empty, so each profile the build recorded must be there
-// unchanged. One there but not recorded is noted for the record, and none
-// is asked for without a record. Any other file of a lab UUID, such as its
+// empty, so each profile the build recorded must be there unchanged,
+// with its first mode and owner if the build recorded them. One there but
+// not recorded is noted for the record, and none is asked for without a
+// record. Any other file of a lab UUID, such as its
 // .files, must be gone. Lab teardown deletes a lab UUID's .files only
 // when no loaded profile holds that UUID; retiring a VM's profile is a
 // manual step with a backup. The build record must hold only lab UUIDs,
@@ -83,6 +88,9 @@ func CheckEtcResidue(in EtcResidueInput) Residue {
 			bad("%s is missing, though the build record has its first SHA-256", p)
 		case sum != first:
 			bad("%s changed: SHA-256 %s, first %s", p, sum, first)
+		}
+		if first, rec := in.FirstAccess[u]; rec && ok && in.AppArmorAccess[p] != first {
+			bad("%s changed: mode and owner %s, first %s", p, in.AppArmorAccess[p], first)
 		}
 	}
 	// A record under any other key would leave its lab VM unrecorded.
