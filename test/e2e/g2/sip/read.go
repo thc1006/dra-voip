@@ -155,7 +155,7 @@ func ReadRun(dir, sha, env string) (Run, error) {
 	for _, ua := range []UA{r.A, r.B} {
 		off := anyClock
 		read(clockRecords[ua.Name], func(path string) (err error) {
-			off, err = clockOff(path, ua)
+			off, err = clockOff(path, ua.times())
 			return err
 		})
 		r.Clock += off

@@ -24,6 +24,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g2"
@@ -77,6 +78,19 @@ func ReadBeside(dir, sha, env string) (BesideRun, error) {
 	r.BackendErr = mask(err)
 	r.Gate, err = g2.ReadCapture(captures, "gate.pcap", "gate.pcap.stderr")
 	r.GateErr = mask(err)
+	if env == "g0b" {
+		r.RelayClock = anyClock
+		evidence{dir, r.Unread}.read(relayClock, func(path string) (err error) {
+			var at []time.Time
+			for _, d := range r.Backend {
+				for _, m := range d.Messages {
+					at = append(at, m.At)
+				}
+			}
+			r.RelayClock, err = clockOff(path, at)
+			return err
+		})
+	}
 	calls, err := os.ReadDir(filepath.Join(dir, "calls"))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return BesideRun{}, mask(err)

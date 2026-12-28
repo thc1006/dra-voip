@@ -58,6 +58,9 @@ type BesideRun struct {
 	// its RTPengine, and BackendErr why they are not all there.
 	Backend    []ngstream.Direction
 	BackendErr error
+	// RelayClock is how far the clock of the captures on the relay's host may
+	// be off the bridge capture's.
+	RelayClock time.Duration
 	// Gate are the datagrams of that gate's NG port, seen on the relay's
 	// host as Backend is, and GateErr why they are not all there.
 	Gate    []capture.UDP
@@ -125,16 +128,20 @@ func responseOf(status int) func(sipmsg.Message) bool {
 }
 
 // begun returns why call e is not known to have started after the
-// bystander's call c, answered at t0, stood, or "".
+// bystander's call c, answered at t0 by ua-a's clock, stood, or "".
 func (r Run) begun(e BesideCall, c call, t0 time.Time) string {
 	kam, a := r.kamailio(e.A.Name)
 	inv, ok := firstSIP(r.Bridge, a, kam, e.ID, requestOf("INVITE"))
+	stood, _, answered := established(r.onBridge(c.ID))
+	if !answered {
+		stood = t0.Add(c.Slack + r.Clock)
+	}
 	switch {
 	case !ok:
 		return "no INVITE from " + e.A.Name + " in the bridge capture"
-	case t0.IsZero():
+	case !answered && (t0.IsZero() || r.unclocked() != nil):
 		return "it is not known when the bystander's call stood"
-	case !inv.At.After(t0.Add(c.Slack)):
+	case !inv.At.After(stood):
 		return "its INVITE came before the bystander's call stood"
 	}
 	return ""
@@ -567,8 +574,14 @@ func (r BesideRun) others(c call, t0 time.Time, length time.Duration, lost strin
 	v.voids = append(v.voids, missing...)
 	r.stillThere(&v, c, end)
 	if !end.IsZero() {
+		went := end.Sub(t0)
+		if at, _, answered := established(r.onBridge(c.ID)); ok && answered {
+			went = end.Sub(at)
+		} else if r.unclocked() != nil {
+			went = length
+		}
 		var fails, voids []string
-		fails, voids, notes = r.callMedia(c, t0, end.Sub(t0))
+		fails, voids, notes = r.callMedia(c, t0, went)
 		v.fails, v.voids = append(v.fails, fails...), append(v.voids, voids...)
 	}
 	fails, voids := r.kept(c)
@@ -578,7 +591,8 @@ func (r BesideRun) others(c call, t0 time.Time, length time.Duration, lost strin
 
 // stillThere judges that RTPengine had the bystander's call c at each query
 // for it before end, its BYE, the last of them after the queries for r's
-// Calls.
+// Calls. Where the clocks do not tell which came first, a query before the
+// first delete of c at RTPengine is one before the BYE.
 func (r BesideRun) stillThere(v *verdict, c call, end time.Time) {
 	r.backendLost(v)
 	var last time.Time
@@ -589,9 +603,11 @@ func (r BesideRun) stillThere(v *verdict, c call, end time.Time) {
 			}
 		}
 	}
+	deletes := exchanges(r.Backend, c.ID, "delete")
 	found, gone := false, false
 	for _, x := range exchanges(r.Backend, c.ID, "query") {
-		if !x.req.At.Before(end.Add(-r.Clock)) {
+		undeleted := r.BackendErr == nil && (len(deletes) == 0 || x.req.At.Before(deletes[0].req.At))
+		if at := x.req.At; !at.Before(end.Add(-r.RelayClock)) && (!undeleted || !at.Before(end.Add(r.RelayClock))) {
 			continue
 		}
 		if ngString(x.reply, "error-reason") == unknownCall {
@@ -602,5 +618,6 @@ func (r BesideRun) stillThere(v *verdict, c call, end time.Time) {
 	}
 	if !found && !gone {
 		v.void("no query after the other calls' last request found the bystander's call")
+		v.voids = append(v.voids, r.unread(relayClock)...)
 	}
 }
