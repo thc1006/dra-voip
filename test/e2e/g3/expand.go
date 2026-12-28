@@ -58,6 +58,18 @@ func ReadExpansion(dir, name string) (Expansion, error) {
 	return expansion(relays, pods, claims, name), errors.Join(rerr, perr, cerr)
 }
 
+// ReadBaselineExpansion is ReadExpansion for B01's baseline build, in which
+// the Pod names the block that voip-controller gave it, without a claim.
+func ReadBaselineExpansion(dir, name string) (Expansion, error) {
+	relays, rerr := watched[v1alpha1.Relay](dir, "relays-watch.json")
+	pods, perr := watched[corev1.Pod](dir, "pods-watch.json")
+	e := expansion(relays, pods, nil, name)
+	if i := slices.IndexFunc(pods, func(p Seen[corev1.Pod]) bool { return p.Object.Name == name }); i >= 0 && pods[i].Object.Annotations["dra.voip/block"] != "" {
+		e.Allocated = pods[i].At
+	}
+	return e, errors.Join(rerr, perr)
+}
+
 // watched returns what the watch file in dir saw, which is not nothing.
 func watched[T any](dir, file string) ([]Seen[T], error) {
 	s, err := seen[T](filepath.Join(dir, file))

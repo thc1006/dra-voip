@@ -16,6 +16,7 @@ limitations under the License.
 
 // Command expansion writes as JSON when the watches of a G3 run got each
 // step of adding Relay NAME (g3.Expansion), from the watch files in DIR.
+// With -baseline, the relay is one of B01's baseline build.
 // With -kubevoip, NAME is a KubeVoIP MediaRelay and the step is adding
 // its replica REPLICA. With -media, the media address of the added relay,
 // it also gives the probe calls in DIR and when the first of them passed.
@@ -24,7 +25,7 @@ limitations under the License.
 // progress between ua-a and ua-b, it also gives the longest gap in the
 // media of each direction from the request to the time in CALL/until.
 //
-// Usage: expansion [-kubevoip REPLICA] [-media IP:START-END] [-call CALL] DIR NAME
+// Usage: expansion [-baseline | -kubevoip REPLICA] [-media IP:START-END] [-call CALL] DIR NAME
 package main
 
 import (
@@ -41,11 +42,12 @@ import (
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
-const usage = "usage: expansion [-kubevoip REPLICA] [-media IP:START-END] [-call CALL] DIR NAME"
+const usage = "usage: expansion [-baseline | -kubevoip REPLICA] [-media IP:START-END] [-call CALL] DIR NAME"
 
 func run(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("expansion", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	baseline := fs.Bool("baseline", false, "the relay is one of the baseline build")
 	replica := fs.Int("kubevoip", 0, "the KubeVoIP replica added")
 	var media *g3.Media
 	fs.Func("media", "where the added relay takes media", func(s string) error {
@@ -57,7 +59,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	err := fs.Parse(args)
 	kubevoip := false
 	fs.Visit(func(f *flag.Flag) { kubevoip = kubevoip || f.Name == "kubevoip" })
-	if err != nil || fs.NArg() != 2 || kubevoip && *replica < 0 {
+	if err != nil || fs.NArg() != 2 || kubevoip && (*baseline || *replica < 0) {
 		_, _ = fmt.Fprintln(stderr, usage)
 		return 2
 	}
@@ -66,9 +68,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 		Probes []g3.Probe `json:"probes,omitempty"`
 		Gaps   []g3.Gap   `json:"gaps,omitempty"`
 	}
-	if kubevoip {
+	switch {
+	case kubevoip:
 		e.Expansion, err = g3.ReadKubeVoIPExpansion(fs.Arg(0), fs.Arg(1), *replica)
-	} else {
+	case *baseline:
+		e.Expansion, err = g3.ReadBaselineExpansion(fs.Arg(0), fs.Arg(1))
+	default:
 		e.Expansion, err = g3.ReadExpansion(fs.Arg(0), fs.Arg(1))
 	}
 	var perr, gerr error

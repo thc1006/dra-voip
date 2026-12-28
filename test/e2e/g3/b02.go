@@ -33,13 +33,33 @@ import (
 // g2_relay gives a relay's Pod, the shortest of its waits.
 const b02Given = 55 * time.Second
 
+// B01 judges a run of B01 on the lab as B02 does one of its DRA arm, with
+// observations named b01-*. OUT_DIR/plan.json says which arm the run is.
+func B01(dir string) ([]g1.Observation, error) {
+	var plan struct{ Arm string }
+	if err := readJSON(filepath.Join(dir, "plan.json"), &plan); err != nil {
+		return nil, err
+	}
+	switch plan.Arm {
+	case "dra":
+		return relayAdded(dir, "b01", ReadExpansion), nil
+	case "baseline":
+		return relayAdded(dir, "b01", ReadBaselineExpansion), nil
+	}
+	return nil, fmt.Errorf("plan.json: B01 has no arm %q", plan.Arm)
+}
+
 // B02 judges the DRA arm of B02 on the lab, which adds relay-3 while a
 // call runs. b02-added holds when relay-3 got a block and was Ready,
 // b02-first-call when a probe call then went through it, and
 // b02-call-kept when the call that ran had no gap over sip.MaxGap from
 // the request on. The times themselves are not judged.
-func B02(dir string) ([]g1.Observation, error) {
-	e, err := ReadExpansion(dir, "relay-3")
+func B02(dir string) ([]g1.Observation, error) { return relayAdded(dir, "b02", ReadExpansion), nil }
+
+// relayAdded judges for case id a run that adds relay-3, whose steps read
+// gives.
+func relayAdded(dir, id string, read func(dir, name string) (Expansion, error)) []g1.Observation {
+	e, err := read(dir, "relay-3")
 	_, werr := os.Stat(filepath.Join(dir, "watch-whole"))
 	var fails, voids []string
 	switch err := errors.Join(err, werr); {
@@ -58,7 +78,7 @@ func B02(dir string) ([]g1.Observation, error) {
 			fails = append(fails, what)
 		}
 	}
-	return []g1.Observation{g1.NewObservation("b02-added", fails, voids), firstCall(dir, e), callKept(dir, e.Accepted)}, nil
+	return []g1.Observation{g1.NewObservation(id+"-added", fails, voids), firstCall(dir, id+"-first-call", e), callKept(dir, id+"-call-kept", e.Accepted)}
 }
 
 // gaveUp fails unless relay-3 was Ready or had b02Given to become so, by
@@ -78,9 +98,8 @@ func gaveUp(dir string, e Expansion) error {
 	return err
 }
 
-// firstCall judges b02-first-call.
-func firstCall(dir string, e Expansion) g1.Observation {
-	const kind = "b02-first-call"
+// firstCall judges whether a probe call went through relay-3.
+func firstCall(dir, kind string, e Expansion) g1.Observation {
 	if e.Accepted.IsZero() || e.Ready.IsZero() {
 		return g1.NewObservation(kind, nil, []string{"the request for relay-3 or relay-3 Ready was not seen, so no call can be expected through it"})
 	}
@@ -113,11 +132,12 @@ func firstCall(dir string, e Expansion) g1.Observation {
 	return g1.NewObservation(kind, []string{fmt.Sprintf("none of %d probe calls after relay-3 was Ready went through it", after)}, nil)
 }
 
-// callKept judges b02-call-kept. A UA of the call that ran ends with 1
-// when the call ended before its BYE, and also when the driver stopped it.
-func callKept(dir string, since time.Time) g1.Observation {
+// callKept judges the call that ran while relay-3 was added. Its UA ends
+// with 1 when the call ended before its BYE, and also when the driver
+// stopped it.
+func callKept(dir, kind string, since time.Time) g1.Observation {
 	if since.IsZero() {
-		return g1.NewObservation("b02-call-kept", nil, []string{"the request is not known, from which the call's gaps count"})
+		return g1.NewObservation(kind, nil, []string{"the request is not known, from which the call's gaps count"})
 	}
 	gaps, err := CallGaps(filepath.Join(dir, "call"), since)
 	_, uerr := os.Stat(filepath.Join(dir, "call", "until"))
@@ -141,5 +161,5 @@ func callKept(dir string, since time.Time) g1.Observation {
 	if err != nil {
 		voids = append(voids, err.Error())
 	}
-	return g1.NewObservation("b02-call-kept", fails, voids)
+	return g1.NewObservation(kind, fails, voids)
 }

@@ -30,6 +30,7 @@ import (
 // Judges judge a G3 case, by its ID, from the files its run left in a
 // directory.
 var Judges = map[string]func(dir string) ([]g1.Observation, error){
+	"B01":     B01,
 	"B02":     B02,
 	"D03":     D03,
 	"D08":     D08,
