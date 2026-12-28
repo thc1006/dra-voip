@@ -27,7 +27,7 @@ import (
 )
 
 // readProbe returns an error unless b, what sipua.Probe wrote, has a 503
-// with reason first and then no other answer until the 486 of an INVITE that
+// with reason first and then no other answer but the 486 of an INVITE that
 // got through, and from the first INVITE answered on, each has its line and
 // an answer. It returns the first answer, how many INVITEs before that one
 // got none, and when the other answer came, zero if none did.
@@ -54,11 +54,13 @@ func readProbe(b []byte, reason string) (first sipua.Answer, silent int, through
 		case a.N == first.N && !refused:
 			errs = append(errs, fmt.Errorf("the first answer, at %s, was %d %s, want 503 %s", a.At.Format(time.TimeOnly), a.Status, a.Reason, reason))
 			through = a.At
-		case refused || !through.IsZero():
+		case refused:
 		default:
-			through = a.At
+			if through.IsZero() {
+				through = a.At
+			}
 			if a.Status != 486 {
-				errs = append(errs, fmt.Errorf("the first INVITE that got no 503 %s got %d %s at %s, want the callee's 486", reason, a.Status, a.Reason, a.At.Format("15:04:05.000")))
+				errs = append(errs, fmt.Errorf("an INVITE that got no 503 %s got %d %s at %s, want the callee's 486", reason, a.Status, a.Reason, a.At.Format("15:04:05.000")))
 			}
 		}
 	}

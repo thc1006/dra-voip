@@ -75,6 +75,8 @@ func TestAllDraining(t *testing.T) {
 	judgeRuns(t, AllDraining, passing, []controlCase{
 		{"passes", func(*controlRun) {}, nil},
 		{"another refusal", probe("12 12.1 503 No Relay", "13 13.1 503 Admission Fault"), []string{"got 503 Admission Fault at 12:00:13.100, want the callee's 486"}},
+		{"another refusal after one got through", probe("12 12.1 503 No Relay", "30 30.1 486 Busy Here", "29.9 30.2 503 Admission Fault"),
+			[]string{"got 503 Admission Fault at 12:00:30.200, want the callee's 486"}},
 		{"let through at once", probe("12 12.1 486 Busy Here"), []string{"the first answer, at 12:00:12, was 486 Busy Here, want 503 No Relay"}},
 		{"no answer", probe("12 12.1 503 No Relay", "30 30.1 486 Busy Here", "13 13 0 "), []string{"the INVITE sent at 12:00:13.000 got no answer"}},
 		{"no answer at first", func(r *controlRun) {
