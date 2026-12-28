@@ -95,7 +95,8 @@ func peerLeg(groups []rtp.Leg, src, dst netip.AddrPort) *rtp.Leg {
 }
 
 // SIPCall returns the Call-ID of call c and the RTP addresses from its SDP,
-// and whether the capture had all four.
+// and whether the capture had all four. They are the same whatever relay is
+// in the caller's set.
 func SIPCall(udps []capture.UDP, t topology.Topology, c Call) (string, Legs, bool) {
 	caller, _, err := c.check(t)
 	if err != nil {
@@ -105,7 +106,7 @@ func SIPCall(udps []capture.UDP, t topology.Topology, c Call) (string, Legs, boo
 	if invite == nil {
 		return "", Legs{}, false
 	}
-	legs, _ := CheckSIP(udps, t, c)
+	legs, _ := CheckSIP(udps, t.WithAnyRelay([]string{c.Caller}), c)
 	ok := legs.Caller.IsValid() && legs.Callee.IsValid() && legs.RelayForCaller.IsValid() && legs.RelayForCallee.IsValid()
 	return invite.m.CallID, legs, ok
 }

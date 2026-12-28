@@ -54,6 +54,23 @@ func TestCaptureHealthFromRun(t *testing.T) {
 		!reflect.DeepEqual(g0b.NGRequests, r.NGRequests) || g0b.Events != r.Events {
 		t.Errorf("RecordBridgeCalls: %v\n%+v\nwant the run's\n%+v", err, g0b, r)
 	}
+	// Without a set for the caller, only the relay's ports are left out,
+	// whichever relay comes first.
+	g0b.Resolved.RelayPorts = nil
+	top := topology.G0a()
+	top.Sets = nil
+	for range top.Relays {
+		slices.Reverse(top.Relays)
+		noSet := runjson.Run{Captures: r.Captures}
+		if err := RecordBridgeCalls(&noSet, dir, top, []Call{m01}, nil, nil); err != nil || !reflect.DeepEqual(noSet, g0b) {
+			t.Errorf("RecordBridgeCalls without a set, %s first: %v\n%+v\nwant\n%+v", top.Relays[0].Name, err, noSet, g0b)
+		}
+	}
+	whole := r
+	whole.Resolved.RelayPorts = nil
+	if err := WriteRunJSON(dir, whole); err != nil {
+		t.Errorf("run.json without relay ports: %v", err)
+	}
 	if err := WriteRunJSON(dir, r); err != nil {
 		t.Error(err)
 	}

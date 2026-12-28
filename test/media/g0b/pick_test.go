@@ -33,12 +33,14 @@ import (
 	"github.com/gopacket/gopacket"
 	"github.com/gopacket/gopacket/layers"
 	"github.com/gopacket/gopacket/pcapgo"
+	"github.com/santhosh-tekuri/jsonschema/v6"
 
 	"github.com/thc1006/dra-voip/test/media/baseline"
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/judge"
 	"github.com/thc1006/dra-voip/test/media/lab"
+	"github.com/thc1006/dra-voip/test/media/offline"
 	"github.com/thc1006/dra-voip/test/media/oracle"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/topology"
@@ -260,4 +262,108 @@ func editPCAP(t *testing.T, path string, edit func(*time.Time, []byte) [][]byte)
 		}
 	}
 	writeFile(t, path, out.String())
+}
+
+// The analyzer's SDP judgments of the recorded M01, in a formal run whose
+// other judgments hold: without the pick they are void, so the run is
+// INVALID, and a violation still fails it. As Evidence leaves such a run,
+// no tap has a part in the call, and that of a worker which saw no RTP is
+// not ready.
+func TestJudgeFormalNoPick(t *testing.T) {
+	d, rc := recordedG2(t, baseline.Item{CaseID: "M01"})
+	from, to := time.Date(2026, 12, 10, 8, 0, 5, 0, time.UTC), time.Date(2026, 12, 10, 8, 1, 55, 0, time.UTC)
+	sdps := map[bool][]judge.Judgment{}
+	for _, picked := range []bool{false, true} {
+		if picked {
+			if err := (labOps{d}).chooseRelay(rc, m01); err != nil {
+				t.Fatal(err)
+			}
+		}
+		res, err := analyzeItem(rc.Dir, rc.Item.Item, rc.Item.Oracle)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, j := range res.Seen.Judgments {
+			if j.Kind == judge.SDP {
+				j.Direction.CallID, j.Evidence, j.EvidenceFrom, j.EvidenceTo = "e2f3a4@ua-a", []string{"tap-lm-ua-1"}, from, to
+				sdps[picked] = append(sdps[picked], j)
+			}
+		}
+	}
+	guard := runjson.Judgment{ID: "path-guard", Kind: "path", Result: "holds", Evidence: []runjson.ID{"tap-lm-ua-1"}, EvidenceFrom: &from, EvidenceTo: &to}
+	failed := guard
+	failed.Result, failed.Reasons = "fail", []runjson.Reason{"content/path-guard: x"}
+	for _, tc := range []struct {
+		picked bool
+		path   runjson.Judgment
+		want   runjson.VerdictValue
+		reason string
+	}{
+		{true, guard, "PASS", ""},
+		{false, guard, "INVALID", "the relay that Kamailio chose is not known"},
+		{false, failed, "FAIL", "content/path-guard: x"},
+	} {
+		dir := formalDir(t, "", "{}", 0)
+		rest := analyzeRun
+		analyzeRun = func(in offline.Input) (offline.Result, error) {
+			if len(in.NoPick) > 0 == tc.picked {
+				t.Errorf("picked %v: analyzed with NoPick %q", tc.picked, in.NoPick)
+			}
+			res, err := rest(in)
+			res.Seen.Judgments = append(res.Seen.Judgments, sdps[tc.picked]...)
+			return res, err
+		}
+		if !tc.picked {
+			if err := os.Rename(filepath.Join(dir, topologyFile), filepath.Join(dir, ownTopologyFile)); err != nil {
+				t.Fatal(err)
+			}
+			r := readRun(t, dir)
+			tap, h := r.Captures[0], r.CaptureHealth[0]
+			tap.ID, tap.Interface = "tap-lm-worker-b", "lm-worker-b"
+			h.Capture, h.Expect, h.Ready.CarriesSIP, h.Ready.InviteAndOK, h.Ready.RTPBothWays, h.Ready.OK = tap.ID, "", false, false, false, false
+			r.Captures, r.CaptureHealth[0].Expect = append(r.Captures, tap), ""
+			r.CaptureHealth = append(r.CaptureHealth, h)
+			g0a.AddIncomplete(&r, h.Capture)
+			writeRun(t, dir, r)
+		}
+		r, err := JudgeFormal(dir, oracle.Params{}, []runjson.Judgment{tc.path}, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if v := r.Verdict; v.Value != tc.want || !strings.Contains(fmt.Sprint(v.Reasons), tc.reason) {
+			t.Errorf("picked %v, path %s: verdict %+v, want %s with %q", tc.picked, tc.path.Result, *v, tc.want, tc.reason)
+		}
+		checkSchema(t, filepath.Join(dir, "run.json"))
+	}
+}
+
+// checkSchema checks the run.json at path against its JSON Schema.
+func checkSchema(t *testing.T, path string) {
+	t.Helper()
+	doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(runjson.Schema()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := doc.(map[string]any)["$id"].(string)
+	c := jsonschema.NewCompiler()
+	c.AssertFormat()
+	if err := c.AddResource(id, doc); err != nil {
+		t.Fatal(err)
+	}
+	sch, err := c.Compile(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	v, err := jsonschema.UnmarshalJSON(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sch.Validate(v); err != nil {
+		t.Errorf("%s does not match the schema: %v", path, err)
+	}
 }
