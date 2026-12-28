@@ -40,6 +40,10 @@ const realm = "demo"
 // gatePorts is where drawn gate ports start; drawn media ports stay below.
 const gatePorts = 16384
 
+// heldPorts are UDP ports a lab node holds on every address, in order:
+// LLMNR, flannel's VXLAN and the clock probe's responder.
+var heldPorts = []int64{5355, 8472, 9500}
+
 // Ownerships returns the EndpointOwnership of each worker nodes[i], at
 // ips[i] on the machine machines[i], with n blocks: the fixed ones, or
 // with a seed that is not 0 blocks drawn from it, of ports media ports
@@ -87,7 +91,8 @@ func fixed(workers, n int) [][]slot {
 // NodePort range: media blocks of 64 to 512 ports, or of ports when not 0,
 // from port 1024, gate ports from 16384 and backend ports from 27000, each
 // a random step past the one before, and Kamailio sets from 1000, more
-// than 100 apart as D10's overlap entry takes set+100.
+// than 100 apart as D10's overlap entry takes set+100. SkipHeld moves the
+// media blocks.
 func drawn(r *rand.Rand, workers, n int, ports int64) [][]slot {
 	set, stride := 1000+r.Int64N(1_000_000), 101+r.Int64N(10_000)
 	slots := make([][]slot, workers)
@@ -95,15 +100,28 @@ func drawn(r *rand.Rand, workers, n int, ports int64) [][]slot {
 		first, gate, backend := 1024+2*r.Int64N(1024), gatePorts+r.Int64N(1024), 27000+r.Int64N(1024)
 		for range n {
 			// Drawn also with ports, so the seed's other values stay the same.
-			last := first + 4*(16+r.Int64N(113)) - 1
+			width := 4 * (16 + r.Int64N(113))
 			if ports > 0 {
-				last = first + ports - 1
+				width = ports
 			}
+			first = SkipHeld(first, width)
+			last := first + width - 1
 			slots[w] = append(slots[w], slot{first, last, gate, backend, set})
 			first, gate, backend, set = last+1+2*r.Int64N(256), gate+1+r.Int64N(64), backend+1+r.Int64N(64), set+stride
 		}
 	}
 	return slots
+}
+
+// SkipHeld returns where a block of width media ports starts, from first
+// on: past each of heldPorts it would cover, at the next even port.
+func SkipHeld(first, width int64) int64 {
+	for _, p := range heldPorts {
+		if first <= p && p < first+width {
+			first = p + 2 - p%2
+		}
+	}
+	return first
 }
 
 // ownership is the record of ip with a block of auth in each slot, owned

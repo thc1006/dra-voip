@@ -56,3 +56,42 @@ func TestOwnerships(t *testing.T) {
 		t.Errorf("fixed inventory: %+v, %v; want gate port 25001 first and set 4 last", fixed, err)
 	}
 }
+
+// TestDrawnSkipsHeldPorts checks that no drawn block covers a port of
+// heldPorts, and that each block starts after the one before it.
+func TestDrawnSkipsHeldPorts(t *testing.T) {
+	for _, tc := range []struct {
+		blocks int
+		ports  int64
+	}{{2, 3072}, {8, 0}} {
+		for seed := range uint64(1000) {
+			eos, err := Ownerships([]string{"worker-a"}, []string{"10.77.0.11"}, []string{"7c355ab0-e830-56cc-aa5c-8b3b328b2908"},
+				tc.blocks, seed+1, tc.ports, endpoint.AuthorityDRA, time.Time{})
+			if err != nil {
+				t.Fatalf("%d blocks of %d ports, seed %d: %v", tc.blocks, tc.ports, seed+1, err)
+			}
+			last := int64(1023)
+			for _, b := range eos[0].Spec.Blocks {
+				if b.MediaFirst <= last {
+					t.Errorf("%d blocks of %d ports, seed %d: media ports from %d, want them after %d", tc.blocks, tc.ports, seed+1, b.MediaFirst, last)
+				}
+				last = b.MediaLast
+				for _, p := range []int64{5355, 8472, 9500} {
+					if b.MediaFirst <= p && p <= b.MediaLast {
+						t.Errorf("%d blocks of %d ports, seed %d: media ports %d to %d cover %d", tc.blocks, tc.ports, seed+1, b.MediaFirst, b.MediaLast, p)
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestSkipHeld(t *testing.T) {
+	for _, tc := range []struct{ first, width, want int64 }{
+		{2282, 3072, 2282}, {2284, 3072, 5356}, {5356, 3072, 5356}, {8428, 3072, 9502}, {8472, 4, 8474}, {20256, 256, 20256},
+	} {
+		if got := SkipHeld(tc.first, tc.width); got != tc.want {
+			t.Errorf("SkipHeld(%d, %d) = %d, want %d", tc.first, tc.width, got, tc.want)
+		}
+	}
+}
