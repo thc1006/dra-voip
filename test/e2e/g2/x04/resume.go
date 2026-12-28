@@ -29,7 +29,6 @@ import (
 	"github.com/thc1006/dra-voip/test/e2e/g2/sip"
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/g0a"
-	"github.com/thc1006/dra-voip/test/media/oracle"
 	"github.com/thc1006/dra-voip/test/media/sipmsg"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
@@ -194,11 +193,7 @@ func resumed(dir, variant string, sent []reinvite) (fails, voids []string, err e
 	if len(sent) < 3 {
 		return nil, nil, errors.New("the capture has no hold and resume of ua-a")
 	}
-	p, err := oracle.LoadByHash(oracleG0b)
-	if err != nil {
-		return nil, nil, err
-	}
-	batch, err := p.Batch("g0b")
+	p, batch, err := labOracle()
 	if err != nil {
 		return nil, nil, err
 	}
@@ -222,19 +217,8 @@ func resumed(dir, variant string, sent []reinvite) (fails, voids []string, err e
 			voids = append(voids, fmt.Sprintf("%s's pause from %s to %s is not from call a's hold to its resume", s.from, from.Format(time.RFC3339Nano), to.Format(time.RFC3339Nano)))
 			continue
 		}
-		res, err := s.Pass(s.Out[again].At.Add(resumeEdge), s.Out[len(s.Out)-1].At.Add(-resumeEdge), p, batch)
-		if err != nil {
-			voids = append(voids, fmt.Sprintf("%s after the resume: %v", s.to, err))
-			continue
-		}
-		for _, why := range res.Reasons {
-			why = fmt.Sprintf("%s after the resume: %s", s.to, why)
-			if res.Result == "fail" {
-				fails = append(fails, why)
-			} else {
-				voids = append(voids, why)
-			}
-		}
+		f, v := s.hears("after the resume", s.Out[again].At.Add(resumeEdge), s.Out[len(s.Out)-1].At.Add(-resumeEdge), p, batch)
+		fails, voids = append(fails, f...), append(voids, v...)
 	}
 	return fails, voids, nil
 }

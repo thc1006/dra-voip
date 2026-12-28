@@ -113,16 +113,40 @@ func callExit(dir, name string) []string {
 	return nil
 }
 
+// labOracle returns the approved oracle and its batch of the lab.
+func labOracle() (oracle.Params, oracle.Batch, error) {
+	p, err := oracle.LoadByHash(oracleG0b)
+	if err != nil {
+		return p, oracle.Batch{}, err
+	}
+	b, err := p.Batch("g0b")
+	return p, b, err
+}
+
+// hears judges that s's recording has its peer's tone from from to to;
+// when names that time in each reason.
+func (s side) hears(when string, from, to time.Time, p oracle.Params, b oracle.Batch) (fails, voids []string) {
+	res, err := s.Pass(from, to, p, b)
+	if err != nil {
+		return nil, []string{fmt.Sprintf("%s %s: %v", s.to, when, err)}
+	}
+	for _, why := range res.Reasons {
+		why = fmt.Sprintf("%s %s: %s", s.to, when, why)
+		if res.Result == "fail" {
+			fails = append(fails, why)
+		} else {
+			voids = append(voids, why)
+		}
+	}
+	return fails, voids
+}
+
 // strayTones judges that no UA of calls recorded its own tone or one of
 // another call, or got a packet that its peer did not send, over the
 // whole recording. It is void when a file may lack a part or the oracle
 // calls a recording too short to tell.
 func strayTones(dir string, calls []placed) (fails, voids []string, err error) {
-	p, err := oracle.LoadByHash(oracleG0b)
-	if err != nil {
-		return nil, nil, err
-	}
-	b, err := p.Batch("g0b")
+	p, b, err := labOracle()
 	if err != nil {
 		return nil, nil, err
 	}
