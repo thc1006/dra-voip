@@ -19,10 +19,12 @@ limitations under the License.
 package kamailiocfg_test
 
 import (
+	"net"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/thc1006/dra-voip/config/kamailio"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 )
 
@@ -169,4 +171,124 @@ func TestG2ForkFailureBehindIntermediary(t *testing.T) {
 		wantItems(t, k.recordWith(id, "em"), []string{"em", "tt"}, []string{"ee"})
 		k.wantIntermediary("e", id)
 	}
+}
+
+// proxyList makes 127.0.0.2 a declared proxy.
+const proxyList = uaList + "1 127.0.0.2 32 0 proxy\n"
+
+// startProxy starts g2.cfg with WITH_INTERMEDIARIES and proxyList.
+func startProxy(t *testing.T) *g2 {
+	t.Helper()
+	b := newNGBackend(t, false)
+	k := startCfg(t, append([]byte("#!define WITH_INTERMEDIARIES\n"), kamailio.G2...), proxyList, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	return k
+}
+
+// dialBehind makes call id from a caller behind the proxy at 127.0.0.2,
+// which answers a BYE with status bye, to a callee.
+func dialBehind(t *testing.T, k *g2, id string, bye int32) (*call, *ua) {
+	t.Helper()
+	u, caller := newUA(t, "callee", answerSDP), newUAOn(t, net.IPv4(127, 0, 0, 2), "", "")
+	caller.bye.Store(bye)
+	caller.send(k, phoneVia(inviteRequest(caller.addr, id, "callee@"+u.addr, offer)))
+	resp := caller.next(t, "SIP/2.0 200")
+	c := &call{k: k, id: id, u: u, from: caller.c, route: string(recordRoute.FindSubmatch(resp)[1]), cseq: 1}
+	c.ack()
+	u.next(t, "ACK")
+	k.recordWith(id, "ak")
+	return c, caller
+}
+
+// calleeBye sends the callee's BYE and waits for its reply, which caller's
+// side gave.
+func calleeBye(t *testing.T, c *call, caller *ua, status string) {
+	t.Helper()
+	c.u.send(c.k, strings.Replace(c.byeFromCallee(), "sip:caller@127.0.0.1:9", "sip:caller@"+caller.addr, 1))
+	c.u.next(t, "SIP/2.0 "+status)
+}
+
+// A declared proxy's 200 to a BYE and a BYE it relays are the caller's
+// evidence. Its 481 is not, and a BYE whose last Via is its own marks the
+// side.
+func TestG2ProxyCaller(t *testing.T) {
+	k := startProxy(t)
+	c, caller := dialBehind(t, k, "proxy-200", 200)
+	calleeBye(t, c, caller, "200")
+	k.settled(c.id)
+
+	c, caller = dialBehind(t, k, "proxy-481", 481)
+	calleeBye(t, c, caller, "481")
+	wantItems(t, k.recordWith(c.id, "eb"), []string{"eb"}, []string{"cr", "cx", "cm"})
+	c.cseq++
+	c.post(phoneVia(c.in("BYE", caller.addr, "")))
+	caller.next(t, "SIP/2.0 200")
+	k.settled(c.id)
+
+	for id, vias := range map[string]func(string) string{
+		"proxy-own-bye":  func(bye string) string { return bye },
+		"proxy-last-via": func(bye string) string { return strings.Replace(phoneVia(bye), "192.0.2.7", "127.0.0.2", 1) },
+	} {
+		c, caller = dialBehind(t, k, id, 200)
+		c.cseq++
+		c.post(vias(c.in("BYE", caller.addr, "")))
+		caller.next(t, "SIP/2.0 200")
+		wantItems(t, k.recordWith(id, "cm", "er"), []string{"cm", "er"}, []string{"cb"})
+		k.wantIntermediary("c", id)
+	}
+}
+
+// A declared proxy in front of the callee may add its Record-Route: its 200
+// to a BYE counts, and a final failure, maybe its own, does not.
+func TestG2ProxyCallee(t *testing.T) {
+	k := startProxy(t)
+	caller, callee := newUA(t, "", ""), newRawUAOn(t, net.IPv4(127, 0, 0, 2))
+	invite := func(id, status, sdp string) []byte {
+		t.Helper()
+		caller.send(k, inviteRequest(caller.addr, id, "callee@"+callee.addr, offer))
+		callee.reply(callee.next(t, "INVITE "), status+proxyRoute, sdp)
+		return caller.next(t, "SIP/2.0 "+status[:3])
+	}
+	invite("proxy-busy", "486 Busy Here", "")
+	wantItems(t, k.recordWith("proxy-busy", "tt"), []string{"em", "tt"}, []string{"ee"})
+
+	const id = "proxy-callee"
+	routes := recordRoute.FindAllSubmatch(invite(id, "200 OK", answerSDP), -1)
+	c := &call{k: k, id: id, u: &ua{c: callee.c, addr: callee.addr, tag: "callee"}, from: caller.c,
+		route: string(routes[len(routes)-1][1]), cseq: 1}
+	c.ack()
+	callee.next(t, "ACK ")
+	c.cseq++
+	c.post(c.in("BYE", caller.addr, ""))
+	callee.reply(callee.next(t, "BYE "), "200 OK", "")
+	caller.next(t, "SIP/2.0 200")
+	k.settled(id)
+}
+
+// In a forked call the proxy's failure is no evidence either, though the
+// other callee's is the last one.
+func TestG2ForkProxyFailure(t *testing.T) {
+	const id = "fork-proxy"
+	b := newNGBackend(t, false)
+	k := startCfg(t, append([]byte("#!define WITH_INTERMEDIARIES\n"), forkCfg...), proxyList, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	first, second, caller := newRawUAOn(t, net.IPv4(127, 0, 0, 2)), newRawUA(t), newUA(t, "", "")
+	k.kamcmd("htable.sets", "fork", "s:sip:callee@"+first.addr, "s:sip:callee@"+second.addr)
+	caller.send(k, inviteRequest(caller.addr, id, "callee@"+first.addr, offer))
+	first.reply(first.next(t, "INVITE "), "408 Request Timeout", "")
+	first.next(t, "ACK ")
+	second.reply(second.next(t, "INVITE "), "486 Busy Here", "")
+	finalFailure(t, caller)
+	wantItems(t, k.recordWith(id, "tt"), []string{"em", "tt"}, []string{"ee"})
+}
+
+// Without WITH_INTERMEDIARIES the tag is not read.
+func TestG2ProxyTagUnread(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startCfg(t, kamailio.G2, proxyList, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	c, caller := dialBehind(t, k, "proxy-off", 200)
+	calleeBye(t, c, caller, "200")
+	wantItems(t, k.recordWith(c.id, "cm", "eb"), []string{"cm", "eb"}, []string{"cr"})
+	k.wantIntermediary("c", c.id)
 }

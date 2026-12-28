@@ -336,6 +336,35 @@ block was retired already when the first write took effect. While the API server
 dra-voip-node cannot read the record, logs `periodic round failed` each round and changes
 no block for the retirement; its relays keep running.
 
+## Declaring a SIP proxy in the UA list
+
+By default every address in `kamailio.uaList` is taken for a user agent, and a call that
+needs evidence from a side with a proxy in between leaves its block in Quarantined
+([known issues](known-issues.md#a-sip-proxy-next-to-kamailio-gives-no-evidence)). With
+`kamailio.intermediaries`, off by default, a line of the list may end in the tag `proxy`:
+
+```
+1 192.0.2.10 32 5060 proxy
+```
+
+The tag says that the address is a proxy as in RFC 3261, section 16, which
+
+- adds itself to the Record-Route,
+- serves user agents on its own side of Kamailio only,
+- sends a call to one user agent only,
+- never sends a BYE of its own, and never answers one before the user agent does.
+
+All four points must hold for every other proxy on that side too. Kamailio cannot check
+which user agents the proxy serves, nor who answered a BYE. It then counts a 2xx to a
+BYE that comes through the proxy, and a BYE whose lowest Via is not the proxy's. It does
+not count a 481 or a final failure of an INVITE, which a proxy may send by itself. So
+when a callee behind a proxy refuses a call or does not answer, or the call is canceled,
+the block still goes to Quarantined. In a call that `kamailio.fork` sends to two
+callees, such a failure is enough if it comes before the other callee answers.
+
+An address that also has a line of group 2 needs the tag on both lines. As with any change
+to the list, restart Kamailio afterwards.
+
 ## Clearing a claim that kubelet never unprepares
 
 A claim holds its block until kubelet unprepares the claim. A kubelet that started

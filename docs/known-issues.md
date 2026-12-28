@@ -142,6 +142,9 @@ whichever answers. A proxy that shows neither sign counts as the user agent. So 
 back-to-back user agent, as most session border controllers are, which sends requests of its
 own. List one in `kamailio.uaList` only if the media goes through it too.
 
+A proxy can be [declared](operations.md#declaring-a-sip-proxy-in-the-ua-list), and then
+some of what it relays counts. Other kinds of intermediary have no support yet.
+
 ## dra-voip-node has no liveness probe
 
 dra-voip-node has a readiness probe but no liveness or startup probe

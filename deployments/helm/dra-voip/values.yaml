@@ -144,6 +144,10 @@ kamailio:
   # refresh, goes on. Without it, Kamailio answers 488 to every in-dialog
   # UPDATE; one outside a dialog gets 405.
   updateRefresh: false
+  # g2.cfg's WITH_INTERMEDIARIES: a line of uaList may end in a tag, proxy
+  # for a SIP proxy between Kamailio and the UAs behind it, or ua.
+  # docs/operations.md says what a proxy must do.
+  intermediaries: false
   # g2.cfg's HASH_TABLE_TOUT: after how long, in s, the rtpengine
   # module's entry for a call expires. Unset or 0, g2.cfg's 16200.
   hashTableTout: ""
