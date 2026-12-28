@@ -18,6 +18,7 @@ package metrics
 
 import (
 	"maps"
+	"slices"
 	"sync"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -36,7 +37,7 @@ var (
 	// PrepareSeconds is the time Prepare took for each claim, by result:
 	// ok, retry for an error the kubelet retries, or error.
 	PrepareSeconds = prometheus.NewHistogramVec(prometheus.HistogramOpts{Namespace: namespace, Subsystem: "node", Name: "prepare_duration_seconds",
-		Help: "Time Prepare took for one claim, by result.", Buckets: prometheus.DefBuckets}, []string{"result"})
+		Help: "Time Prepare took for one claim, by result.", Buckets: slices.Concat(prometheus.DefBuckets, []float64{20, 30})}, []string{"result"})
 	// BlockStateSeconds is the time a block spent in state before it moved
 	// to next, for a state entered in this boot.
 	BlockStateSeconds = prometheus.NewHistogramVec(prometheus.HistogramOpts{Namespace: namespace, Subsystem: "node", Name: "block_state_duration_seconds",
