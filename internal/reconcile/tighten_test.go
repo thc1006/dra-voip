@@ -191,3 +191,27 @@ func TestSyncCatchesUpAfterLostReply(t *testing.T) {
 		t.Errorf("generation past localGen: ackedGen %d, %v", l.record().acked, err)
 	}
 }
+
+// Before row 7's CAS takes effect the external generation is the older
+// incarnation's, and no sync of the last owner's. The Reconciler is at the
+// last owner's incarnation once that CAS went out.
+func TestSyncBeforeInit7(t *testing.T) {
+	owners := append(base().Spec.Owners, v1alpha1.Owner{MachineUUID: thisMachine, Incarnation: 3})
+	for _, c := range []struct {
+		name        string
+		owners      []v1alpha1.Owner
+		incarnation int64
+	}{
+		{"before the CAS", owners, 2},
+		{"after a failed CAS", owners, 3},
+		{"no owner", nil, 2},
+	} {
+		r, l, a := withAPI()
+		r.Incarnation = c.incarnation
+		a.history[0].Spec.Owners, a.history[0].Status.Generation = c.owners, 1
+		l.rec.local, l.rec.acked = 1, 0
+		if err := r.SyncTightenings(t.Context()); !errors.Is(err, ErrTable) || l.record().acked != 0 || len(a.history) != 1 {
+			t.Errorf("%s: ackedGen %d, %d versions, %v; want 0, 1, ErrTable", c.name, l.record().acked, len(a.history), err)
+		}
+	}
+}
