@@ -38,7 +38,8 @@ var rtpengineLine = regexp.MustCompile(`^\[(\d+)\.(\d{6})\] \w+: (?:\[([^\]]+)\]
 // final packet stats, which it does when it drops a call, before the
 // gate's last list ahead of R's drained line of epoch, and RTPengine did
 // not shut down before that line. The gate seals R's journal only after a
-// list in which RTPengine has no call. A log without that line is cut, and
+// list in which RTPengine has no call. c5 has the tries that R accepted,
+// and voids without one. A log without that line is cut, and
 // voids: m05-drain fails when R did not drain.
 func dropped(c5 call, relayLog []byte, epoch string) g1.Observation {
 	var fails, voids []string
@@ -70,7 +71,7 @@ func dropped(c5 call, relayLog []byte, epoch string) g1.Observation {
 	case drained.IsZero():
 		voids = append(voids, "R's log has no drained line of epoch "+epoch)
 	case len(c5.ids) == 0:
-		voids = append(voids, "the bridge capture has no message of c5")
+		voids = append(voids, "no try of c5 is known that R accepted")
 	case statsAt.IsZero() || !statsAt.Before(listAt):
 		fails = append(fails, fmt.Sprintf("RTPengine dropped c5 at %v, not before the gate's last list at %v", statsAt, listAt))
 	}

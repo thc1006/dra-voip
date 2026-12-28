@@ -86,7 +86,7 @@ func M11Held(r Raced) g1.Observation {
 	}
 	_, cookie, _ := firstOffer(r.Gate, r.X)
 	for _, u := range r.Gate {
-		if c, d, ok := datagram(u.Payload); ok && c == cookie && d["command"] == nil {
+		if c, d, ok := Datagram(u.Payload); ok && c == cookie && d["command"] == nil {
 			if e, _ := d["error-reason"].(string); strings.Contains(e, "outcome unknown") || strings.Contains(e, "not sent") {
 				voids = append(voids, "Kamailio got "+e)
 			}

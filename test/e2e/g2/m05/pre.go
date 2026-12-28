@@ -18,10 +18,12 @@ package m05
 
 import (
 	"bytes"
+	"cmp"
 	"fmt"
 	"net/netip"
 	"regexp"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/thc1006/dra-voip/internal/fault"
@@ -216,23 +218,44 @@ func cutoff(hold []gatefault.HoldEvent, td time.Time) g1.Observation {
 	return g1.NewObservation("m05-cutoff", nil, voids)
 }
 
-// placement judges m05-placement-precondition: R's journal has the
-// initial offer of c1, c2 and c5 with RTPengine's ok reply. For a journal
-// that cut kept from being read to its end, a missing offer voids the
-// plain row m05-placement, which hides no failure. With lost, as in
-// timeC2, a call that the capture does not show is no void.
-func placement(records []journal.Record, cut error, cs map[string]call, lost bool) g1.Observation {
+// placement judges m05-placement: R accepted c1, c2 and c5 by l's journal.
+// Its void says whether the environment kept a call from R's gate, or R
+// had its offer and did not accept it, and hides no other row's fail. For
+// a journal that was not read to its end, it says why instead. A call that
+// l's capture lacks is no void when it is not whole.
+func placement(cs map[string]call, l gatefault.Late, gate netip.AddrPort) g1.Observation {
 	var voids []string
 	for _, name := range []string{"c1", "c2", "c5"} {
-		if lost && len(cs[name].ids) == 0 {
+		c := cs[name]
+		if l.GateErr != nil && len(c.ids) == 0 || len(c.on(l.Journal).ids) > 0 {
 			continue
 		}
-		if !slices.ContainsFunc(cs[name].ids, func(id string) bool { return g2.OfferedUnsealed(records, id) == nil }) {
-			voids = append(voids, fmt.Sprintf("R's journal has no accepted offer of %s, Call-IDs %q", name, cs[name].ids))
+		var got []string
+		for _, m := range c.ng["R"] {
+			if m.Value["command"] != "offer" {
+				continue
+			}
+			got = append(got, fmt.Sprintf("offer of %v at %s", m.Value["call-id"], m.At.Format(time.RFC3339Nano)))
+			for _, a := range answers(l.Gate, gate, m.Cookie) {
+				got = append(got, fmt.Sprintf("its gate answered %v", a.Value))
+			}
+			for _, r := range l.Journal {
+				if r.Kind != journal.Request && r.ID != "" && r.ID == m.Value["dra-request-id"] {
+					got = append(got, fmt.Sprintf("its journal has the outcome %q", cmp.Or(r.Result, "unknown")))
+				}
+			}
+		}
+		switch {
+		case len(got) > 0:
+			voids = append(voids, fmt.Sprintf("R: it did not accept %s: %s", name, strings.Join(got, "; ")))
+		case l.GateErr != nil:
+			voids = append(voids, fmt.Sprintf("no offer of %s to R in a capture that is not whole, Call-IDs %q", name, c.ids))
+		default:
+			voids = append(voids, fmt.Sprintf("environment: Kamailio sent R no offer of %s, Call-IDs %q", name, c.ids))
 		}
 	}
-	if len(voids) > 0 && !g2.ReadToEnd(records, cut) {
-		return g1.NewObservation("m05-placement", nil, unread(cut))
+	if len(voids) > 0 && !g2.ReadToEnd(l.Journal, l.JournalCut) {
+		voids = unread(l.JournalCut)
 	}
-	return g1.NewObservation("m05-placement-precondition", nil, voids)
+	return g1.NewObservation("m05-placement", nil, voids)
 }

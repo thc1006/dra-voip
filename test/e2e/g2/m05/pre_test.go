@@ -17,7 +17,10 @@ limitations under the License.
 package m05
 
 import (
+	"errors"
 	"fmt"
+	"maps"
+	"net/netip"
 	"slices"
 	"strings"
 	"testing"
@@ -26,6 +29,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g2/gatefault"
+	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/ngstream"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/sipmsg"
@@ -113,7 +117,7 @@ func TestM05Schedule(t *testing.T) {
 			return steps
 		}, "c5's BYE"},
 		{"no BYE of c5", func(steps []step, cs map[string]call) []step {
-			cs["c5"] = call{sip: cs["c5"].sip[:1]}
+			cs["c5"] = call{ids: cs["c5"].ids, sip: cs["c5"].sip[:1]}
 			return steps
 		}, "c5's BYE"},
 		{"c2 answered before the cutoff", func(steps []step, cs map[string]call) []step {
@@ -293,17 +297,49 @@ func TestM05Cutoff(t *testing.T) {
 	}
 }
 
-func TestM05Placement(t *testing.T) {
-	cs := map[string]call{"c1": {ids: []string{"m05c1-a"}}, "c2": {ids: []string{"m05c2-a"}}, "c5": {ids: []string{"m05c5-a"}}}
+// accept returns journal records in which R accepted the offer of each of ids.
+func accept(ids ...string) []journal.Record {
 	var records []journal.Record
-	for i, id := range []string{"m05c1-a", "m05c2-a", "m05c5-a"} {
-		rid := string(rune('1' + i))
+	for i, id := range ids {
+		rid := fmt.Sprintf("r%d", i+1)
 		records = append(records, journal.Record{Kind: journal.Request, ID: rid, CallID: id}, journal.Record{Kind: journal.Reply, ID: rid, CallID: id, Result: "ok"})
 	}
-	want(t, "all offered", "m05-placement-precondition", placement(records, nil, cs, false), "void", "")
+	return records
+}
+
+func TestM05Placement(t *testing.T) {
+	cs := map[string]call{}
+	for i, name := range []string{"c1", "c2", "c5"} {
+		m := offer(1, "m05"+name+"-a")
+		m.Cookie, m.Value["dra-request-id"] = fmt.Sprintf("%d_1", i+1), fmt.Sprintf("r%d", i+1)
+		cs[name] = call{ids: []string{"m05" + name + "-a"}, ng: map[string][]ngstream.Message{"R": {m}}}
+	}
+	records := accept("m05c1-a", "m05c2-a", "m05c5-a")
 	refused := slices.Clone(records)
 	refused[3].Result = "error"
-	want(t, "c2 refused", "m05-placement-precondition", placement(refused, nil, cs, false), "void", "of c2")
-	want(t, "c1 not offered", "m05-placement-precondition", placement(records[2:], nil, cs, false), "void", "of c1")
-	want(t, "c5 not offered", "m05-placement-precondition", placement(records[:4], nil, cs, false), "void", "of c5")
+	unknown := slices.Clone(records)
+	unknown[1] = journal.Record{Kind: journal.Unknown, ID: "r1", CallID: "m05c1-a"}
+	gate := []capture.UDP{datagram(2, testGates["R"], netip.AddrPortFrom(testTopology.Kamailio.IP, 40000), "2_1 "+dict("error-reason", "no ports", "result", "error"))}
+	onR2 := maps.Clone(cs)
+	onR2["c5"] = call{ids: []string{"m05c5-a"}, ng: map[string][]ngstream.Message{"R2": cs["c5"].ng["R"]}}
+	unseen := maps.Clone(cs)
+	unseen["c1"] = call{}
+	for _, tc := range []struct {
+		name    string
+		cs      map[string]call
+		records []journal.Record
+		lost    error
+		void    string
+	}{
+		{"all accepted", cs, records, nil, ""},
+		{"c2 refused", cs, refused, nil, `R: it did not accept c2: offer of m05c2-a at 2026-12-21T10:00:01Z; its gate answered map[error-reason:no ports result:error]; its journal has the outcome "error"`},
+		{"c1's outcome unknown", cs, unknown, nil, `did not accept c1: offer of m05c1-a at 2026-12-21T10:00:01Z; its journal has the outcome "unknown"`},
+		{"c1 not in R's journal", cs, records[2:], nil, "R: it did not accept c1: offer of m05c1-a at"},
+		{"c5 on R2", onR2, records[:4], nil, `environment: Kamailio sent R no offer of c5, Call-IDs ["m05c5-a"]`},
+		{"c1 not captured", unseen, records[2:], nil, "environment: Kamailio sent R no offer of c1"},
+		{"c1 not captured, the capture not whole", unseen, records, errors.New("lost"), ""},
+		{"c5's offer to R not captured, the capture not whole", onR2, records[:4], errors.New("lost"), `no offer of c5 to R in a capture that is not whole, Call-IDs ["m05c5-a"]`},
+	} {
+		want(t, tc.name, "m05-placement", placement(tc.cs, gatefault.Late{Gate: gate, GateErr: tc.lost, Journal: tc.records}, testGates["R"]), "void", tc.void)
+	}
 }

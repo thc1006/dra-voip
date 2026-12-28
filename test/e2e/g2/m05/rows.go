@@ -81,8 +81,12 @@ func reached(c call, command string, td time.Time, l gatefault.Late) (fails, voi
 
 // answered judges m05-c2-answer: c2's answer after the cutoff td reached
 // R, as reached says, and c2 was not refused. The INVITE timer's 408 is
-// not R's. A journal that is not whole voids it.
+// not R's. It voids when R did not accept c2, and for a journal that is
+// not whole.
 func answered(c2 call, td time.Time, l gatefault.Late) g1.Observation {
+	if c2 = c2.on(l.Journal); len(c2.ids) == 0 {
+		return g1.NewObservation("m05-c2-answer", nil, []string{"no try of c2 is known that R accepted"})
+	}
 	fails, voids := reached(c2, "answer", td, l)
 	if i := slices.IndexFunc(c2.sip, func(p sipPacket) bool {
 		return !p.m.IsRequest && p.m.CSeqMethod == "INVITE" && p.m.Status >= 200
@@ -122,9 +126,12 @@ func refusedN1(n1 call, td time.Time, records []journal.Record, cut error, dirs 
 
 // dialog judges m05-c1-dialog: c1's offers, answers and delete after the
 // cutoff td, those of its hold and resume and its end, reached R, as
-// reached says, and Kamailio sent R2 no request of c1. A
-// journal that is not whole voids it.
+// reached says, and Kamailio sent R2 no request of c1. It voids when R did
+// not accept c1, and for a journal that is not whole.
 func dialog(c1 call, td time.Time, l gatefault.Late) g1.Observation {
+	if c1 = c1.on(l.Journal); len(c1.ids) == 0 {
+		return g1.NewObservation("m05-c1-dialog", nil, []string{"no try of c1 is known that R accepted"})
+	}
 	var fails, voids []string
 	for _, command := range []string{"offer", "answer", "delete"} {
 		f, v := reached(c1, command, td, l)

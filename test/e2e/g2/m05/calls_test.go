@@ -17,6 +17,7 @@ limitations under the License.
 package m05
 
 import (
+	"errors"
 	"fmt"
 	"net/netip"
 	"reflect"
@@ -24,6 +25,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/thc1006/dra-voip/internal/journal"
+	"github.com/thc1006/dra-voip/test/e2e/g2/gatefault"
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/ngstream"
 	"github.com/thc1006/dra-voip/test/media/topology"
@@ -112,6 +115,40 @@ func TestM05Calls(t *testing.T) {
 	}
 	if !reflect.DeepEqual(sum, want) {
 		t.Errorf("calls = %+v, want %+v", sum, want)
+	}
+}
+
+// The drain waits for a try that R or its RTPengine answered ok, or whose
+// outcome R does not know.
+func TestM05Owed(t *testing.T) {
+	reply := func(relay, result string) []capture.UDP {
+		return []capture.UDP{datagram(2, testGates[relay], netip.AddrPortFrom(testTopology.Kamailio.IP, 40000), "1_1 "+dict("result", result))}
+	}
+	c1 := call{ids: []string{"m05c1-0", "m05c1-a"}, ng: map[string][]ngstream.Message{"R": {{Cookie: "1_1", Value: map[string]any{"command": "offer", "call-id": "m05c1-a"}}}}}
+	backend := func(result string) []ngstream.Direction {
+		return []ngstream.Direction{{Messages: []ngstream.Message{{Cookie: "g-1", Value: map[string]any{"command": "offer", "call-id": "m05c1-a"}}}},
+			{Messages: []ngstream.Message{{Cookie: "g-1", Value: map[string]any{"result": result}}}}}
+	}
+	for _, tc := range []struct {
+		name string
+		late gatefault.Late
+		want []string
+	}{
+		{"nothing", gatefault.Late{Journal: []journal.Record{{Kind: journal.Request, ID: "r1", CallID: "m05c1-a"}}}, nil},
+		{"accepted in the journal", gatefault.Late{Journal: []journal.Record{{Kind: journal.Reply, ID: "r1", CallID: "m05c1-a", Result: "ok"}}}, []string{"m05c1-a"}},
+		{"refused in the journal", gatefault.Late{Journal: []journal.Record{{Kind: journal.Reply, ID: "r1", CallID: "m05c1-a", Result: "error"}}}, nil},
+		{"unknown in the journal", gatefault.Late{Journal: []journal.Record{{Kind: journal.Unknown, ID: "r1", CallID: "m05c1-a"}}}, []string{"m05c1-a"}},
+		{"accepted by RTPengine", gatefault.Late{Backend: backend("ok")}, []string{"m05c1-a"}},
+		{"refused by RTPengine", gatefault.Late{Backend: backend("error")}, nil},
+		{"not answered by RTPengine", gatefault.Late{Backend: backend("ok")[:1]}, []string{"m05c1-a"}},
+		{"its answer maybe lost", gatefault.Late{Backend: backend("ok")[:1], BackendErr: errors.New("lost")}, nil},
+		{"accepted by the gate", gatefault.Late{Gate: reply("R", "ok")}, []string{"m05c1-a"}},
+		{"refused by the gate", gatefault.Late{Gate: reply("R", "error")}, nil},
+		{"accepted by R2's gate", gatefault.Late{Gate: reply("R2", "ok")}, nil},
+	} {
+		if got := owed(c1, tc.late, testGates["R"]); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: owed = %q, want %q", tc.name, got, tc.want)
+		}
 	}
 }
 
