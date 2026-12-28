@@ -970,7 +970,7 @@ esac
 			t.Fatalf("d12lab.sh: %v\n%s", err, b)
 		}
 		b, _ := os.ReadFile(calls)
-		files := []string{"pod-before.json", "claim-before.json", "unprepare.json", "pods-watch.json", "window", "events-after.json", "claims-after.json", "relayepochs-after.json", "node-after.log"}
+		files := []string{"pod-before.json", "claim-before.json", "unprepare.json", "pods-watch.json", "window", "events-after.json", "claims-after.json", "relayepochs-after.json", "node-mark.txt", "node-after.log"}
 		want := []string{"kubectl --kubeconfig", "cordon worker-b", "STOP", "create -f", "unprepare -namespace voip-ns1 -name claim-x -uid u1", "CONT", "uncordon worker-b"}
 		if ready == "True" && candidate == "true" {
 			files = append(files, "call.exit", "call-setauthorities.json")

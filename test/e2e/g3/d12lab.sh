@@ -87,6 +87,8 @@ watcher=()
 k get -n "$ns" events -o json >"$out/events-after.json"
 k get -n "$ns" resourceclaims -o json >"$out/claims-after.json"
 k get relayepochs -o json >"$out/relayepochs-after.json"
+# The log must reach this line, or it ends before the window did.
+node_log worker-a --all-containers --tail=1 >"$out/node-mark.txt"
 node_log worker-a --all-containers >"$out/node-after.log"
 
 log "the call"
