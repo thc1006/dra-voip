@@ -53,7 +53,7 @@ import (
 )
 
 // cases are the G3 cases, as docs/cases/g3.md runs them on kind, the trial
-// case T01 and the quiet window's checks Q01 to Q03 on the lab, the G2
+// case T01 and the quiet window's checks Q01 to Q04 on the lab, the G2
 // cases of L5's drivers, which run on kind and on the lab, and on the lab
 // NG02, M12, the gate fault cases M10, M11, M16, NG05 and NG11, M07's
 // restart of Kamailio and the SIP cases M13, M14 and NG13.
@@ -207,6 +207,10 @@ var cases = []g3.Case{
 	}},
 	{ID: "Q02", LabDriver: "test/e2e/g3/q02lab.sh", Variants: []g3.Variant{{Name: "callee"}}, G2: true},
 	{ID: "Q03", LabDriver: "test/e2e/g3/q03lab.sh", Variants: []g3.Variant{{Name: "vad"}}, G2: true},
+	{ID: "Q04", LabDriver: "test/e2e/g3/q04lab.sh", G2: true, BlocksOn: "worker-a", MediaPorts: 8, Variants: []g3.Variant{
+		{Name: "strict-source"},
+		{Name: "any-source", Install: []string{"no-strict-source"}},
+	}},
 	{ID: "T01", LabDriver: "test/e2e/g3/t01.sh", Variants: []g3.Variant{{Name: "relay-ready"}}, G2: true, Blocks: 2},
 	{ID: "X02", LabDriver: "test/e2e/g3/x02lab.sh", G2: true, BlocksOn: "worker-a", MediaPorts: 256,
 		Variants: []g3.Variant{{Name: "ladder", Install: []string{"load-uas"}}}},

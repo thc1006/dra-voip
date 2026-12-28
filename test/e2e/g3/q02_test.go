@@ -133,6 +133,7 @@ func cutLab(t *testing.T, fake, times string) (env []string, calls string) {
   [ ! -e `+fake+`/cut ] || echo "Received command 'delete'" ;;
 *"get pod -n dra-voip-system"*) echo pod/node-a ;;
 *"logs -n dra-voip-system pod/node-a"*) cat `+fake+`/node.log ;;
+*"get pods -n kamailio"*) cat `+fake+`/pods ;;
 *"wait -n voip-ns1 --for=delete"*) [ ! -e `+fake+`/fail-wait ] ;;
 *"get blockquarantines"*) cat `+fake+`/quarantines ;;
 *) echo '{}' ;;
@@ -152,9 +153,10 @@ head -n 1 ` + fake + `/times && sed -i 1d ` + fake + `/times
 `,
 		filepath.Join(stage, "bin", "g0run"): `#!/bin/sh
 echo "g0run $*" >>` + calls + `
-while [ "$1" != -out ] && [ "$1" != -cut ]; do sub=${sub:-$1}; shift; done
+while [ "$1" != -out ] && [ "$1" != -cut ] && [ "$1" != -dir ]; do sub=${sub:-$1}; shift; done
 case "$sub $1" in
 "lab-pair -out") cp -r ` + fake + `/call "$2" && [ ! -e ` + fake + `/fail-pair ] ;;
+"reuse -dir") cat ` + fake + `/reuse && [ ! -e ` + fake + `/fail-reuse ] ;;
 "faults -cut") echo '{"steps": []}' ;;
 "faults -out") touch ` + fake + `/cut && cp -r ` + fake + `/drops "$2" && [ ! -e ` + fake + `/fail-cut ] ;;
 esac
