@@ -259,6 +259,92 @@ func TestG2RingingAfterRetry(t *testing.T) {
 	}
 }
 
+// In a forked call a late 180 of either callee takes the evidence back when
+// it shows a proxy or has another To tag than that callee's failure.
+func TestG2ForkRingingAfterFailure(t *testing.T) {
+	k, _, caller, first, second := forkCall(t, "first-plain")
+	open := 0
+	for i, c := range []struct {
+		id, tag, head string
+		late          *rawUA
+		back          int
+	}{
+		{id: "first-plain", late: first, tag: "first"},
+		{id: "first-route", late: first, tag: "first", head: proxyRoute, back: 1},
+		{id: "first-tag", late: first, tag: "second", back: 1},
+		{id: "second-plain", late: second, tag: "second"},
+		{id: "second-route", late: second, tag: "second", head: proxyRoute, back: 1},
+		{id: "second-tag", late: second, tag: "first", back: 1},
+	} {
+		if i > 0 {
+			caller = newUA(t, "", "")
+			caller.send(k, inviteRequest(caller.addr, c.id, "callee@"+first.addr, offer))
+		}
+		x, y := first.next(t, "INVITE "), second.next(t, "INVITE ")
+		first.reply(x, "408 Request Timeout", "")
+		first.next(t, "ACK ")
+		second.reply(y, "486 Busy Here", "")
+		finalFailure(t, caller)
+		k.settled(c.id)
+		k.wantOpen(open)
+		k.ringLate(c.late, map[*rawUA]rawMsg{first: x, second: y}[c.late], c.tag, c.head, 2)
+		open += c.back
+		if got, _, _ := k.tuple(); got != strconv.Itoa(open) {
+			t.Errorf("%s: evo is %s after the late 180s, want %d", c.id, got, open)
+		}
+	}
+}
+
+// A callee that failed first and then rings under another To tag, while the
+// other callee is still to answer, shows a proxy. A copy of its failure does
+// not.
+func TestG2ForkRingingBetweenFailures(t *testing.T) {
+	k, _, caller, first, second := forkCall(t, "fork-copy")
+	fail := func(ring func(inv rawMsg)) {
+		t.Helper()
+		x, y := first.next(t, "INVITE "), second.next(t, "INVITE ")
+		for range 2 {
+			first.reply(x, "408 Request Timeout", "")
+			first.next(t, "ACK ")
+		}
+		ring(x)
+		second.reply(y, "486 Busy Here", "")
+		finalFailure(t, caller)
+	}
+	fail(func(rawMsg) {})
+	k.settled("fork-copy")
+	k.wantOpen(0)
+
+	caller = newUA(t, "", "")
+	caller.send(k, inviteRequest(caller.addr, "fork-ring", "callee@"+first.addr, offer))
+	fail(func(inv rawMsg) {
+		first.replyAs(inv, "other", "180 Ringing", "")
+		k.wantIntermediary("e", "fork-ring")
+	})
+	wantItems(t, k.recordWith("fork-ring", "tt"), []string{"em", "tt"}, []string{"ee"})
+	k.wantOpen(1)
+}
+
+// The callee that failed first may be known by its IP alone too.
+func TestG2ForkRingingAfterFailureIPOnly(t *testing.T) {
+	const id = "fork-late-ip"
+	b := newNGBackend(t, false)
+	k := startCfg(t, forkCfg, uaList+"2 127.0.0.2 32 0\n", b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	ip2 := net.IPv4(127, 0, 0, 2)
+	caller, first, other, second := newUA(t, "", ""), newRawUAOn(t, ip2), newRawUAOn(t, ip2), newRawUA(t)
+	k.kamcmd("htable.sets", "fork", "s:sip:callee@"+first.addr, "s:sip:callee@"+second.addr)
+	caller.send(k, inviteRequest(caller.addr, id, "callee@"+first.addr, offer))
+	x, y := first.next(t, "INVITE "), second.next(t, "INVITE ")
+	first.reply(x, "408 Request Timeout", "")
+	first.next(t, "ACK ")
+	second.reply(y, "486 Busy Here", "")
+	finalFailure(t, caller)
+	k.settled(id)
+	k.ringLate(other, x, "callee", proxyRoute, 1)
+	k.wantOpen(1)
+}
+
 // When both callees of a forked call fail, that is evidence only if
 // neither showed a proxy.
 func TestG2ForkFailureBehindIntermediary(t *testing.T) {
@@ -275,12 +361,14 @@ func TestG2ForkFailureBehindIntermediary(t *testing.T) {
 	}
 	fail("", "")
 	k.settled("fork-plain")
+	open := 0
 	for id, ring := range map[string][2]string{"fork-both": {proxyRoute, proxyRoute}, "fork-first": {proxyRoute, ""}, "fork-second": {"", proxyRoute}} {
 		caller = newUA(t, "", "")
 		caller.send(k, inviteRequest(caller.addr, id, "callee@"+first.addr, offer))
 		fail(ring[0], ring[1])
-		wantItems(t, k.recordWith(id, "em"), []string{"em", "tt"}, []string{"ee"})
 		k.wantIntermediary("e", id)
+		open++
+		k.wantOpen(open)
 	}
 }
 
