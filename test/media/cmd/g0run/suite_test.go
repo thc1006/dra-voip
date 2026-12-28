@@ -275,6 +275,29 @@ func TestSuiteCaptureRefusesOtherOracle(t *testing.T) {
 	}
 }
 
+// TestSuiteNewSameID makes a suite whose first ID is already taken.
+func TestSuiteNewSameID(t *testing.T) {
+	first, oracleFile := newScratchSuite(t)
+	const next = "20261207T120000Z-0001"
+	ids := []string{filepath.Base(first), next}
+	old := newRunID
+	t.Cleanup(func() { newRunID = old })
+	newRunID = func() string {
+		id := ids[0]
+		ids = ids[1:]
+		return id
+	}
+	var stdout, stderr bytes.Buffer
+	if rc := run([]string{"suite", "new", "-env", "g0a-podman", "-oracle", oracleFile, "-allow-unapproved"}, &stdout, &stderr); rc != 0 {
+		t.Fatalf("suite new = %d, stderr %s", rc, &stderr)
+	}
+	dir := strings.TrimSpace(stdout.String())
+	s, err := suite.Load(dir)
+	if err != nil || filepath.Base(dir) != next || s.ID != next {
+		t.Errorf("suite %s in %s, %v; want %s", s.ID, dir, err, next)
+	}
+}
+
 func TestSuiteNewOnly(t *testing.T) {
 	_, oracleFile := newScratchSuite(t)
 	var stdout, stderr bytes.Buffer

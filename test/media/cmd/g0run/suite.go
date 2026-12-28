@@ -253,7 +253,7 @@ func newSuite(stdout io.Writer, env runjson.Environment, purpose runjson.Purpose
 	if err != nil {
 		return err
 	}
-	s := suite.Suite{ID: lab.NewRunID(), Environment: env, Purpose: purpose, Seed: seed, OracleSHA256: sum, Unapproved: !approved}
+	s := suite.Suite{ID: newRunID(), Environment: env, Purpose: purpose, Seed: seed, OracleSHA256: sum, Unapproved: !approved}
 	switch {
 	case purpose == "calibration":
 		s.Runs = suite.Plan(items, 5, seed)
@@ -272,6 +272,11 @@ func newSuite(stdout io.Writer, env runjson.Environment, purpose runjson.Purpose
 		root = suite.Scratch
 	}
 	dir, err := suite.New(root, s)
+	// Two IDs of the same second are equal once in 65536 times.
+	if errors.Is(err, fs.ErrExist) {
+		s.ID = newRunID()
+		dir, err = suite.New(root, s)
+	}
 	if err != nil {
 		return err
 	}
