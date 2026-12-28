@@ -31,6 +31,14 @@
 # moved it from Cooling to Available, and a second call goes through
 # relay-b. OUT_DIR/timeline.tsv, from hack/demo/timeline.sh, has the
 # time of each step and the clock it was read from.
+#
+# D08_VARIANT, node-pod-deleted by default, is what happens to dra-voip-node
+# instead of its Pod's deletion: node-sigkill kills its process,
+# node-upgraded upgrades the chart to the same build in another image during
+# a call of 180 s, and kubelet-restarted and containerd-restarted restart
+# that service of the worker, which leaves dra-voip-node's process alone, so
+# they write no timeline.tsv; nor does node-sigkill, as a killed process logs
+# no stop.
 
 set -o errexit -o nounset -o pipefail
 
@@ -40,6 +48,16 @@ DRAVOIP_DEMO_CLUSTER=${DRAVOIP_DEMO_CLUSTER:-dravoip-g1-handover}
 source "$root/hack/demo/demo.sh"
 # shellcheck source=hack/lab/relayident.sh
 source "$root/hack/lab/relayident.sh"
+
+variant=${D08_VARIANT:-node-pod-deleted} length=60s
+case $variant in
+  node-pod-deleted | node-sigkill | kubelet-restarted | containerd-restarted) ;;
+  node-upgraded) length=180s ;;
+  *)
+    echo "$0: D08_VARIANT=$variant is no variant of D08" >&2
+    exit 2
+    ;;
+esac
 
 # node_pod prints the dra-voip-node Pods of the first worker.
 node_pod() {
@@ -68,26 +86,79 @@ confirmed() {
   (($("${kubectl[@]}" logs -n "$ns" relay-a -c relay | grep -c 'Confirmed peer address') >= 4))
 }
 
+# replaces: the variant ends dra-voip-node's process.
+replaces() { [[ $variant != *-restarted ]]; }
+
+# nodes_of WHEN writes dra-voip-node's Pods on the first worker.
+nodes_of() {
+  keep "$out/node-$1.json" "${kubectl[@]}" get pods -n dra-voip-system -l app.kubernetes.io/name=dra-voip-node \
+    --field-selector "spec.nodeName=$worker" -o json
+}
+
+# unit WHEN writes the InvocationID of the variant's service, which a
+# restart changes.
+unit() {
+  keep "$out/unit-$1.txt" "$runtime" exec "$worker" systemctl show -P InvocationID "${variant%-restarted}"
+}
+
+# restarted OLD: dra-voip-node's container in Pod OLD has restarted.
+restarted() {
+  "${kubectl[@]}" get -n dra-voip-system pod "$1" -o json | jq -e '.status.containerStatuses[0].restartCount > 0'
+}
+
+# act OLD does what the variant does to dra-voip-node, whose Pod is OLD,
+# and waits up to 120 s until it shows.
+act() {
+  local rc=0
+  case $variant in
+    node-pod-deleted)
+      "${kubectl[@]}" delete -n dra-voip-system pod "$1" --wait=false
+      wait_for 120 "a dra-voip-node Pod on $worker after $1" new_node_pod "$1"
+      ;;
+    node-sigkill)
+      "$runtime" exec "$worker" pkill -KILL -x dra-voip-node
+      wait_for 120 "restart of dra-voip-node in $1" restarted "$1"
+      ;;
+    node-upgraded)
+      "$helm" upgrade dra-voip "$root/deployments/helm/dra-voip" --kubeconfig "$out/cluster/kubeconfig" --namespace dra-voip-system \
+        --reuse-values --wait --timeout 150s --set "images.node=$(<"$out/node-image")" >"$out/helm.log" 2>&1 || rc=$?
+      echo "$rc" >"$out/helm-rc.txt"
+      ;;
+    *)
+      unit before
+      "$runtime" exec "$worker" systemctl restart "${variant%-restarted}"
+      unit after
+      # The Pods' status is from before the restart until kubelet writes it again.
+      sleep 15
+      ;;
+  esac
+}
+
 # restart OLD runs during the call through relay-a: once both sides'
-# media reach it, it deletes OLD, dra-voip-node's Pod on the first worker,
-# and waits up to 120 s for the DaemonSet's next one to be Ready, and reads
-# relay-a's identity before and after. The new Pod's status after the wait
-# goes to node-pod-after.json: the wait also fails when it cannot be made.
+# media reach it, it does the variant's act on dra-voip-node, whose Pod on
+# the first worker is OLD, waits up to 120 s for its Pod there to be Ready,
+# and reads relay-a's identity and the cluster before and after. The Pod's
+# status after the wait goes to node-pod-after.json: the wait also fails
+# when it cannot be made.
 restart() {
   local next
   wait_for 120 "media of both sides at relay-a" confirmed
   identity "$ns" relay-a >"$out/identity-before.txt"
   mark identity-before
-  wait_for 10 "log of $1" test -s "$out/summary/node-$worker-old.log"
+  nodes_of before
+  cluster_state before
+  if replaces; then wait_for 10 "log of $1" test -s "$out/summary/node-$worker-old.log"; fi
   mark node-delete
-  "${kubectl[@]}" delete -n dra-voip-system pod "$1" --wait=false
-  wait_for 120 "a dra-voip-node Pod on $worker after $1" new_node_pod "$1"
+  act "$1"
   next=$(node_pod)
   mark node-wait
   if "${kubectl[@]}" wait -n dra-voip-system --for=condition=Ready "pod/$next" --timeout=120s; then mark node-ready; else mark node-not-ready; fi
   "${kubectl[@]}" get -n dra-voip-system pod "$next" -o json >"$out/node-pod-after.json" || true
+  nodes_of after
   identity "$ns" relay-a >"$out/identity-after.txt"
   mark identity-after
+  cluster_state after
+  keep "$out/node-after.log" "${kubectl[@]}" logs -n dra-voip-system "$next"
 }
 
 # new_node_pod OLD: the first worker's only dra-voip-node Pod is not OLD.
@@ -124,6 +195,15 @@ placed() {
 
 : >"$out/marks.tsv"
 up
+echo "$variant" >"$out/variant"
+echo 1 >"$out/relay-protocol" # install_chart sets it
+if [[ $variant == node-upgraded ]]; then
+  step "the image to upgrade to"
+  next=localhost/dra-voip-node:$name-next
+  "$runtime" build -t "$next" --label dra.voip/d08=next - <<<"FROM $(jq -r .image "$root/_output/images/dra-voip-node.json")"
+  keep "$out/node-image" "$root/hack/kind/cluster.sh" load "$name" "$next"
+  [[ $(<"$out/node-image") != "${digests[0]}" ]] || fail "the image to upgrade to is the installed one"
+fi
 
 step "the blocks"
 blocks
@@ -152,17 +232,21 @@ step "the call through relay-a and the restart of dra-voip-node"
 # both background jobs if the run fails.
 old=$(node_pod)
 nodes_watch "$("${kubectl[@]}" get -n dra-voip-system pod "$old" -o jsonpath='{.spec.containers[0].image}')" "$worker"
-timeout 300 "${kubectl[@]}" logs -n dra-voip-system -f "$old" >"$out/summary/node-$worker-old.log" &
-watcher=("$!")
+watcher=()
+if replaces; then
+  timeout 400 "${kubectl[@]}" logs -n dra-voip-system -f "$old" >"$out/summary/node-$worker-old.log" &
+  watcher+=("$!")
+fi
 restart "$old" &
 watcher+=("$!")
-call "$ns" relay-a "$out/call-a" -duration 60s
+call "$ns" relay-a "$out/call-a" -duration "$length"
 rc=0
-wait "${watcher[1]}" || rc=$?
+wait "${watcher[-1]}" || rc=$?
 nodes_unwatch # also when the restart failed after the wait for the new Pod
 ((rc == 0)) || fail "the restart of dra-voip-node during the call failed"
-grep -q ^node-ready "$out/marks.tsv" || fail "dra-voip-node's new Pod on $worker is not Ready"
-wait "${watcher[0]}" || fail "the log of $old did not end with its container"
+grep -q ^node-ready "$out/marks.tsv" || fail "dra-voip-node's Pod on $worker is not Ready"
+[[ $variant != node-upgraded || $(<"$out/helm-rc.txt") == 0 ]] || fail "helm upgrade failed; see $out/helm.log"
+if replaces; then wait "${watcher[0]}" || fail "the log of $old did not end with its container"; fi
 watcher=()
 heard "$out/call-a/run.json" || fail "packets of the call through relay-a were lost; see $out/call-a/run.json"
 for f in epoch taints relay rtpengine gate; do
@@ -193,12 +277,16 @@ heard "$out/call-b/run.json" || fail "packets of the call through relay-b were l
 
 step "the summary"
 node_logs
-cat "$out/summary/node-$worker-old.log" "$out/summary/node-$worker.log" | sed -n 's/^dravoip-event //p' |
-  jq -s -e 'all(.[]; .bootID != null) and ([.[].bootID] | unique | length) == 1 and ([.[].process] | unique | length) == 2' >/dev/null ||
-  fail "dra-voip-node on $worker did not run as two processes of one boot"
+if replaces; then
+  cat "$out/summary/node-$worker-old.log" "$out/summary/node-$worker.log" | sed -n 's/^dravoip-event //p' |
+    jq -s -e 'all(.[]; .bootID != null) and ([.[].bootID] | unique | length) == 1 and ([.[].process] | unique | length) == 2' >/dev/null ||
+    fail "dra-voip-node on $worker did not run as two processes of one boot"
+fi
 freed_first "$device" relay-b "$(jq -r .metadata.uid <<<"$claimb")"
 
-step "the timeline"
-"$root/hack/demo/timeline.sh" "$out" "$worker" "$device" "$(jq -r .metadata.uid <<<"$claima")" "$(jq -r .metadata.uid <<<"$claimb")" ||
-  fail "the timeline lacks a step or the restart of dra-voip-node fell outside the call through relay-a; see $out/timeline.tsv"
+if replaces && [[ $variant != node-sigkill ]]; then
+  step "the timeline"
+  "$root/hack/demo/timeline.sh" "$out" "$worker" "$device" "$(jq -r .metadata.uid <<<"$claima")" "$(jq -r .metadata.uid <<<"$claimb")" ||
+    fail "the timeline lacks a step or the restart of dra-voip-node fell outside the call through relay-a; see $out/timeline.tsv"
+fi
 step "done"
