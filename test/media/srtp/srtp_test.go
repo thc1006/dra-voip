@@ -45,16 +45,16 @@ func TestKeyDerivation(t *testing.T) {
 	}
 	in := unhex(t, "000102030405060708090a0b0c0d0e0f")
 	got, exp := make([]byte, 16), make([]byte, 16)
-	c.block.Encrypt(got, in)
+	c.rtp.block.Encrypt(got, in)
 	want.Encrypt(exp, in)
 	if !bytes.Equal(got, exp) {
 		t.Errorf("cipher key: block encrypts to %x, want %x", got, exp)
 	}
-	if s := unhex(t, "30CBBC08863D8C85D49DB34A9AE1"); !bytes.Equal(c.salt, s) {
-		t.Errorf("cipher salt %x, want %x", c.salt, s)
+	if s := unhex(t, "30CBBC08863D8C85D49DB34A9AE1"); !bytes.Equal(c.rtp.salt, s) {
+		t.Errorf("cipher salt %x, want %x", c.rtp.salt, s)
 	}
-	if a := unhex(t, "CEBE321F6FF7716B6FD4AB49AF256A156D38BAA4"); !bytes.Equal(c.auth, a) {
-		t.Errorf("auth key %x, want %x", c.auth, a)
+	if a := unhex(t, "CEBE321F6FF7716B6FD4AB49AF256A156D38BAA4"); !bytes.Equal(c.rtp.auth, a) {
+		t.Errorf("auth key %x, want %x", c.rtp.auth, a)
 	}
 }
 
@@ -65,9 +65,9 @@ func TestKeystream(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := &Context{block: block, salt: unhex(t, "F0F1F2F3F4F5F6F7F8F9FAFBFCFD")}
+	c := &session{block: block, salt: unhex(t, "F0F1F2F3F4F5F6F7F8F9FAFBFCFD")}
 	pkt := make([]byte, 12+48)
-	c.crypt(pkt, 12, 0)
+	c.crypt(pkt, 12, make([]byte, 4), 0)
 	want := unhex(t, "E03EAD0935C95E80E166B16DD92B4EB4"+"D23513162B02D0F72A43A2FE4A5F97AB"+"41E95B3BB0A2E8DD477901E4FCA894C0")
 	if !bytes.Equal(pkt[12:], want) {
 		t.Errorf("keystream %x, want %x", pkt[12:], want)
@@ -175,5 +175,30 @@ func TestUnprotectRefuses(t *testing.T) {
 	}
 	if _, err := New(make([]byte, KeyLen-1)); err == nil {
 		t.Error("New took a key of 29 bytes")
+	}
+}
+
+// The SRTCP packet of libsrtp v2.6.0 test/srtp_driver.c, srtp_validate,
+// under libsrtpKey.
+var (
+	libsrtcpPlain = "81c8000bcafebabe" + "abababababababababababababababab"
+	libsrtcpProt  = "81c8000bcafebabe" + "7128035be487b9bdbef89041f977a5a8" + "80000001" + "993e08cd54d6c1230798"
+)
+
+func TestUnprotectRTCP(t *testing.T) {
+	c, err := New(unhex(t, libsrtpKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	prot := unhex(t, libsrtcpProt)
+	if got, index, err := c.unprotectRTCP(prot); err != nil || index != 1 || !bytes.Equal(got, unhex(t, libsrtcpPlain)) {
+		t.Errorf("unprotectRTCP = %x, index %d, %v; want %s, index 1", got, index, err, libsrtcpPlain)
+	}
+	prot[10] ^= 1
+	if _, _, err := c.unprotectRTCP(prot); err == nil {
+		t.Error("unprotectRTCP took a changed packet")
+	}
+	if _, _, err := c.unprotectRTCP(prot[:20]); err == nil {
+		t.Error("unprotectRTCP took 20 bytes")
 	}
 }
