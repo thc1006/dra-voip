@@ -77,11 +77,7 @@ func TestNodeHandover(t *testing.T) {
 	before := map[string]corev1.Pod{}
 	for _, w := range c.Workers {
 		before[w] = k.nodePods(w)[0]
-		// Only a build with the dravoip_faults tag reads it.
-		entries := fmt.Sprintf(`[{"point": %q, "action": "error", "errno": 5, "count": 1000000}]`, fault.StoreCommitErrorBefore)
-		if _, err := c.Exec(w, "sh", "-c", `printf %s "$1" >/var/lib/dra-voip/faults.json`, "sh", entries); err != nil {
-			t.Fatal(err)
-		}
+		k.commitFault(w, `"action": "error", "errno": 5`)
 	}
 	k.setNodeImage(k.nodeImage("e2e-bad", "-tags", "dravoip_faults"))
 	var hit string // the worker that has a Pod of the bad release
@@ -144,6 +140,82 @@ func TestNodeHandoverFromOld(t *testing.T) {
 		}
 	}
 	k.stillServing("the upgrade with maxSurge 0", want)
+}
+
+// TestNodeHandoverKilled kills, in a handover, the new Pod while it holds the
+// lock, then the old Pod that serves the node again. The old Pod serves after
+// the first kill. A release that works then replaces every Pod, and no kill
+// ends a relay or changes a block.
+func TestNodeHandoverKilled(t *testing.T) {
+	k, want := handoverRun(t, handoverValues...)
+	before := map[string]corev1.Pod{}
+	for _, w := range k.c.Workers {
+		before[w] = k.nodePods(w)[0]
+		// The new Pod stops in its first commit, with the lock.
+		k.commitFault(w, `"action": "pause", "file": "/var/lib/dra-voip/go"`)
+	}
+	k.setNodeImage(k.nodeImage("e2e-paused", "-tags", "dravoip_faults"))
+	var hit, id string // the worker, and the new Pod's container there
+	if _, ok := kind.WaitFor(5*time.Minute, func() bool {
+		for _, w := range k.c.Workers {
+			if _, err := k.c.Exec(w, "test", "-s", "/var/lib/dra-voip/fault-hits.log"); err != nil {
+				continue
+			}
+			if _, p := split(k.nodePods(w), before[w]); p != nil && !containerStartedAt(*p).IsZero() {
+				hit, id = w, containerID(*p)
+			}
+		}
+		return id != ""
+	}); !ok {
+		t.Fatal("no new Pod took the lock in 5 minutes")
+	}
+	if by, ok := k.servedBy(hit); ok {
+		t.Fatalf("/readyz on %s passes for Pod %q while the new Pod is in its first commit", hit, by)
+	}
+	k.kill(hit, id)
+	old := string(before[hit].UID)
+	took, ok := kind.WaitFor(time.Minute, func() bool { by, _ := k.servedBy(hit); return by == old })
+	if !ok {
+		t.Fatalf("the old Pod on %s does not serve a minute after the new one was killed", hit)
+	}
+	t.Logf("%s after the kill of the new Pod the old one on %s served", took, hit)
+	k.holds(30*time.Second, before, hit)
+	k.stillServing("the kill of the new Pod", want)
+
+	k.kill(hit, containerID(before[hit]))
+	if _, ok := kind.WaitFor(time.Minute, func() bool {
+		p, _ := split(k.nodePods(hit), before[hit])
+		return p == nil || restarts(*p) > restarts(before[hit])
+	}); !ok {
+		t.Fatalf("the old Pod on %s runs on a minute after its container was killed", hit)
+	}
+	k.setNodeImage(k.nodeImage("e2e-handover"))
+	k.surged()
+	k.stillServing("the kill of the old Pod", want)
+}
+
+// commitFault has each commit to state.db on worker do action, in a build
+// with the dravoip_faults tag; no other reads it.
+func (k *caseRun) commitFault(worker, action string) {
+	k.t.Helper()
+	entries := fmt.Sprintf(`[{"point": %q, %s, "count": 1000000}]`, fault.StoreCommitErrorBefore, action)
+	if _, err := k.c.Exec(worker, "sh", "-c", `printf %s "$1" >/var/lib/dra-voip/faults.json`, "sh", entries); err != nil {
+		k.t.Fatal(err)
+	}
+}
+
+// containerID returns the ID of p's container as crictl takes it.
+func containerID(p corev1.Pod) string {
+	_, id, _ := strings.Cut(p.Status.ContainerStatuses[0].ContainerID, "://")
+	return id
+}
+
+// kill ends container id on worker with SIGKILL.
+func (k *caseRun) kill(worker, id string) {
+	k.t.Helper()
+	if _, err := k.c.Exec(worker, "crictl", "stop", "--timeout", "0", id); err != nil {
+		k.t.Fatal(err)
+	}
 }
 
 // setValues upgrades the chart with values and saves helm's output as name.
