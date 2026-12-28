@@ -70,7 +70,7 @@ func (n *Node) cleaningEvidence(ctx context.Context, re *v1alpha1.RelayEpoch, ep
 	if !cleaning || e.RegisteredToken == "" || unregistered {
 		delete(n.asks, epoch)
 		delete(n.never, epoch)
-		// The executor registers or marks only a Registrable epoch.
+		// The executor registers only a Registrable epoch.
 		if k := re.Status.Kamailio; cleaning && re.Status.Node.Phase == "Ended" && !k.Registered && !k.Candidate {
 			if n.never == nil {
 				n.never = map[ids.EpochID]bool{}

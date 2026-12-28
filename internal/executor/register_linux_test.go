@@ -17,6 +17,7 @@ limitations under the License.
 package executor
 
 import (
+	"context"
 	"errors"
 	"testing"
 
@@ -99,6 +100,98 @@ func TestRegisterNot(t *testing.T) {
 		_ = e.Register(t.Context(), []v1alpha1.SetAuthority{*api.set})
 		if k := api.epochs[0].Status.Kamailio; k.Registered || k.Token != "" {
 			t.Errorf("%s: status.kamailio %+v, want it not registered", name, k)
+		}
+	}
+}
+
+// After its start the executor marks a relay whose set may have been a
+// candidate, also one that drains or has ended, and no other.
+func TestMark(t *testing.T) {
+	tuple := `{"setID":7,"claimUID":"claim-1","epoch":"` + epoch + `"}`
+	maybe := Applied{Term: 3, Revision: 4, Content: tuple}
+	never := Applied{Term: 3, Revision: 4, Content: tuple, Unregistered: true}
+	for _, c := range []struct {
+		name  string
+		set   Applied // the record's
+		acked int64
+		phase string
+		epoch string // the RelayEpoch's, if not the set's
+		token string
+		want  bool
+	}{
+		{name: "maybe a candidate, Registrable", set: maybe, acked: 4, phase: "Registrable", want: true},
+		{name: "maybe a candidate, Draining", set: maybe, acked: 4, phase: "Draining", want: true},
+		{name: "maybe a candidate, DrainComplete", set: maybe, acked: 4, phase: "DrainComplete", want: true},
+		{name: "no record", acked: 4, phase: "Draining", want: true},
+		{name: "a later revision on another node", set: never, acked: 5, phase: "Draining", want: true},
+		{name: "never a candidate", set: never, acked: 4, phase: "Draining"},
+		{name: "the record of the set's last relay", set: Applied{Term: 3, Revision: 4, Content: `{"setID":7,"claimUID":"claim-0"}`}, acked: 4, phase: "Draining"},
+		{name: "never acknowledged", phase: "Draining"},
+		{name: "registered", set: maybe, acked: 4, phase: "Draining", token: "tok-1"},
+		{name: "another epoch", set: maybe, acked: 4, phase: "Draining", epoch: "f" + epoch[1:]},
+		{name: "Serving", set: maybe, acked: 4, phase: "Serving"},
+		{name: "Ended", set: maybe, acked: 4, phase: "Ended", want: true},
+	} {
+		e, _, api := applier(t)
+		r := Record{Term: 3, TermUID: "uid-1", Incarnation: "tok-1"}
+		if c.set.Content != "" {
+			r.Sets = map[int32]Applied{7: c.set}
+		}
+		store(t, e, r)
+		if c.acked != 0 {
+			api.set.Status.Term, api.set.Status.Revision = 3, c.acked
+		}
+		re := &api.epochs[0]
+		if c.epoch != "" {
+			re.Spec.Epoch = c.epoch
+		}
+		re.Status.Node.Phase, re.Status.Kamailio.Registered, re.Status.Kamailio.Token = c.phase, c.token != "", c.token
+		if err := e.Mark(t.Context(), []v1alpha1.SetAuthority{*api.set}); err != nil || api.epochs[0].Status.Kamailio.Candidate != c.want {
+			t.Errorf("%s: %v, status.kamailio %+v; want marked: %t", c.name, err, api.epochs[0].Status.Kamailio, c.want)
+		}
+	}
+}
+
+// oneFails fails each status write of the RelayEpoch name.
+type oneFails struct {
+	fakeEpochs
+	name string
+	err  error
+}
+
+func (f oneFails) UpdateStatus(ctx context.Context, re *v1alpha1.RelayEpoch) (*v1alpha1.RelayEpoch, error) {
+	if re.Name == f.name {
+		return nil, f.err
+	}
+	return f.fakeEpochs.UpdateStatus(ctx, re)
+}
+
+// After an error the marks are tried again, and once done, no more. A write
+// that fails does not stop the others.
+func TestMarkRetried(t *testing.T) {
+	down := errors.New("etcdserver: request timed out")
+	for _, list := range []bool{true, false} {
+		e, _, api := applier(t)
+		api.set.Status.Term, api.epochs[0].Status.Node.Phase = 2, "Draining"
+		other := api.epochs[0]
+		other.Name = "re-0"
+		api.epochs = []v1alpha1.RelayEpoch{other, api.epochs[0]}
+		sets := []v1alpha1.SetAuthority{*api.set}
+		if list {
+			api.listErr = down
+		} else {
+			e.kube.RelayEpochs = oneFails{fakeEpochs{api}, "re-0", down}
+		}
+		if err := e.Mark(t.Context(), sets); !errors.Is(err, down) || api.epochs[1].Status.Kamailio.Candidate == list {
+			t.Errorf("list fails %t: %v, status.kamailio %+v; want %v, marked: %t", list, err, api.epochs[1].Status.Kamailio, down, !list)
+		}
+		api.listErr, e.kube.RelayEpochs = nil, fakeEpochs{api}
+		if err := e.reconcile(t.Context()); err != nil || !api.epochs[0].Status.Kamailio.Candidate || !api.epochs[1].Status.Kamailio.Candidate {
+			t.Errorf("list fails %t: then %v, RelayEpochs %+v; want both marked", list, err, api.epochs)
+		}
+		api.lists = 0
+		if err := e.Mark(t.Context(), sets); err != nil || api.lists != 0 {
+			t.Errorf("once done: %v, %d lists of RelayEpochs, want none", err, api.lists)
 		}
 	}
 }

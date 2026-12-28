@@ -71,6 +71,8 @@ type Executor struct {
 	// loaded is the incarnation that reloaded the set database since it changed.
 	loaded  string
 	retries map[Row]retry
+	// marked says that Mark is done since the executor's start.
+	marked bool
 	// refused is the reason of each record's last refusal Warning.
 	refused map[string]string
 }
