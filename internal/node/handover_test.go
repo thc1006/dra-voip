@@ -28,6 +28,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -76,6 +77,13 @@ func opened(t *testing.T, c Handover) *handover {
 func TestHandoverAnswers(t *testing.T) {
 	socket := handoverSocket(t)
 	c := testHandover(t, "old", socket)
+	// The first holder finds the socket file of one that crashed.
+	l, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.(*net.UnixListener).SetUnlinkOnClose(false)
+	_ = l.Close()
 	for _, step := range []struct{ pod, want string }{
 		{"", ""}, {"old", "refused"}, {"new", "yield"}, {"new", "refused"}, {"newer", "yield"}, {"new", "refused"},
 	} {
@@ -108,6 +116,39 @@ func TestHandoverAnswers(t *testing.T) {
 		}
 		if _, err := os.Stat(socket); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("after serve: socket %v, want none", err)
+		}
+	}
+}
+
+// recordAt is a connection that keeps the record on disk at the answer.
+type recordAt struct {
+	net.Conn
+	dir string
+	rec handoverRecord
+}
+
+func (c *recordAt) Write(b []byte) (int, error) {
+	if h, err := openHandover(Handover{Dir: c.dir}); err == nil {
+		c.rec = h.rec
+	}
+	return c.Conn.Write(b)
+}
+
+// The yield is on disk before the answer, and without that there is none.
+func TestHandoverRecordsYieldFirst(t *testing.T) {
+	for _, c := range []struct{ dir, want string }{{t.TempDir(), "yield"}, {filepath.Join(t.TempDir(), "gone"), "refused"}} {
+		asker, holder := net.Pipe()
+		answer := make(chan string, 1)
+		go func() {
+			_, _ = fmt.Fprintln(asker, "new")
+			b, _ := io.ReadAll(asker)
+			answer <- strings.TrimSpace(string(b))
+		}()
+		conn := &recordAt{Conn: holder, dir: c.dir}
+		_, ok := opened(t, Handover{PodUID: "old", Dir: c.dir}).answer(conn)
+		_ = holder.Close()
+		if got, yields := <-answer, c.want == "yield"; got != c.want || ok != yields || slices.Contains(conn.rec.YieldedTo, "new") != yields {
+			t.Errorf("answer %q, yields %v, record %+v; want %q", got, ok, conn.rec, c.want)
 		}
 	}
 }
@@ -289,25 +330,43 @@ func TestHandoverLockEnds(t *testing.T) {
 	}
 }
 
+// A Pod that cannot record that it holds the lock releases it.
+func TestHandoverLockUnrecorded(t *testing.T) {
+	hc := testHandover(t, "pod", "")
+	hc.Dir = filepath.Join(hc.Dir, "gone")
+	path := filepath.Join(t.TempDir(), "lock")
+	take := func() (*state.Lock, error) { return state.AcquireLock(testSocket(t), path) }
+	if _, err := opened(t, hc).lock(t.Context(), take); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("lock = %v, want the record's error", err)
+	}
+	l, err := take()
+	if err != nil {
+		t.Fatalf("the lock is still held: %v", err)
+	}
+	_ = l.Close()
+}
+
 // Only a node that another yielded to gives up, and only before it is ready.
 func TestHandoverWatch(t *testing.T) {
 	for _, c := range []struct {
 		name    string
+		from    string // the phase
 		asked   bool
 		readyAt time.Duration // never if 0
 		gaveUp  bool
 		phase   string
 	}{
-		{"ready in time", true, 4 * time.Minute, false, phaseReady},
-		{"not ready in time", true, 0, true, phaseHolding},
-		{"nobody yielded", false, time.Hour, false, phaseReady},
+		{"ready in time", phaseHolding, true, 4 * time.Minute, false, phaseReady},
+		{"not ready in time", phaseHolding, true, 0, true, phaseHolding},
+		{"nobody yielded", phaseHolding, false, time.Hour, false, phaseReady},
+		{"yielded meanwhile", phaseYielded, false, time.Minute, false, phaseYielded},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			hc := testHandover(t, "pod", "")
 			synctest.Test(t, func(t *testing.T) {
 				h := opened(t, hc)
 				h.asked, h.since = c.asked, time.Now()
-				if err := h.set(phaseHolding); err != nil {
+				if err := h.set(c.from); err != nil {
 					t.Fatal(err)
 				}
 				start := time.Now()
@@ -467,7 +526,8 @@ func dialed(t *testing.T, socket string) net.Conn {
 }
 
 // A bad release that is never ready ends in time also if it did not get the
-// answer to its request, or got it in an earlier container.
+// answer to its request, or got it in an earlier container. It releases the
+// lock last, as the old Pod does.
 func TestRunHandoverLimit(t *testing.T) {
 	for _, name := range []string{"answer lost", "asker restarted"} {
 		t.Run(name, func(t *testing.T) {
@@ -475,7 +535,14 @@ func TestRunHandoverLimit(t *testing.T) {
 			tn.api.eo = testEO()
 			released := make(chan struct{})
 			release := sync.OnceFunc(func() { close(released) })
-			setVar(t, &closeLock, func(l *state.Lock) error { <-released; return l.Close() })
+			setVar(t, &closeLock, func(l *state.Lock) error {
+				if other, err := state.AcquireLock(testSocket(t), filepath.Join(dir, filepath.Base(state.LockPath))); err == nil {
+					_ = other.Close()
+					t.Error("the lock was released before")
+				}
+				<-released
+				return l.Close()
+			})
 			oldHandover := testHandover(t, "old", socket)
 			oldPod, newPod := with(oldHandover, &tn.api), with(testHandover(t, "new", socket), &tn.api)
 			bad := func(c *Config) {
@@ -514,31 +581,59 @@ func TestRunHandoverLimit(t *testing.T) {
 	}
 }
 
-// The time runs from the lock: a check of state.db that hangs ends too.
-func TestRunHandoverOpenHangs(t *testing.T) {
-	dir, socket := t.TempDir(), handoverSocket(t)
+// usedState returns a state directory whose state.db an earlier Run made.
+func usedState(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
 	first := startRunIn(t, newTestNode(t), dir)
 	first.waitReadyz(t, http.StatusOK, publishWait)
 	if err := first.stop(); err != nil {
 		t.Fatal(err)
 	}
-	c := testHandover(t, "new", socket)
-	c.ready = 300 * time.Millisecond
-	if err := os.WriteFile(filepath.Join(c.Dir, "handover.json"), []byte(`{"phase":"","asked":true}`), 0o600); err != nil {
-		t.Fatal(err)
+	return dir
+}
+
+// The time runs from the lock: a check of state.db that hangs ends too. Only
+// one that was cut off refuses nothing.
+func TestRunHandoverOpenHangs(t *testing.T) {
+	for verdict, refuses := range map[state.Verdict]bool{state.Incomplete: false, state.Unreadable: true} {
+		t.Run(verdict.String(), func(t *testing.T) {
+			dir := usedState(t)
+			c := testHandover(t, "new", handoverSocket(t))
+			c.ready = 300 * time.Millisecond
+			if err := os.WriteFile(filepath.Join(c.Dir, "handover.json"), []byte(`{"phase":"","asked":true}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			setVar(t, &verifyDB, func(ctx context.Context, _, _ string, _ uint64) state.Report {
+				<-ctx.Done()
+				return state.Report{Verdict: verdict, Evidence: ctx.Err().Error()}
+			})
+			r := startRunNow(t, newTestNode(t), dir, func(cfg *Config) { cfg.Handover = &c })
+			err := r.ended(t)
+			if _, refused := errors.AsType[*state.RefusalError](err); refused != refuses || !errors.Is(err, errNotReady) {
+				t.Errorf("Run = %v, want errNotReady, a refusal: %v", err, refuses)
+			}
+			if got := nodeEvents(t, r.kube, "StateRefused"); (len(got) > 0) != refuses {
+				t.Errorf("StateRefused Events %q, want any: %v", got, refuses)
+			}
+		})
 	}
-	setVar(t, &verifyDB, func(ctx context.Context, _, _ string, _ uint64) state.Report {
-		<-ctx.Done()
-		return state.Report{Verdict: state.Incomplete, Evidence: ctx.Err().Error()}
+}
+
+// The check of state.db has no limit in a Pod that asked nobody.
+func TestRunHandoverSlowCheck(t *testing.T) {
+	dir := usedState(t)
+	c := testHandover(t, "pod", handoverSocket(t))
+	c.ready = 100 * time.Millisecond
+	check := verifyDB
+	setVar(t, &verifyDB, func(ctx context.Context, path, uuid string, unwritten uint64) state.Report {
+		select {
+		case <-ctx.Done():
+		case <-time.After(5 * c.ready):
+		}
+		return check(ctx, path, uuid, unwritten)
 	})
-	r := startRunNow(t, newTestNode(t), dir, func(cfg *Config) { cfg.Handover = &c })
-	err := r.ended(t)
-	if _, refused := errors.AsType[*state.RefusalError](err); refused || !errors.Is(err, errNotReady) {
-		t.Errorf("Run = %v, want errNotReady and no refusal", err)
-	}
-	if got := nodeEvents(t, r.kube, "StateRefused"); len(got) > 0 {
-		t.Errorf("StateRefused Events %q, want none", got)
-	}
+	startRunNow(t, newTestNode(t), dir, func(cfg *Config) { cfg.Handover = &c }).waitReadyz(t, http.StatusOK, publishWait)
 }
 
 // askAsNew asks on socket for Pod new until the holder answers. Run opens the
