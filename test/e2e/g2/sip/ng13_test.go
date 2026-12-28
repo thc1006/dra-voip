@@ -194,6 +194,7 @@ func TestTimerFree(t *testing.T) {
 }
 
 func TestNG13(t *testing.T) {
+	t.Parallel()
 	r, c := m01Run(t)
 	r.A.SIP, r.B.SIP = ng13Logs(t)
 	t0, _, _ := established(r.A.SIP)
@@ -360,6 +361,7 @@ func byeKept(r Run) Run {
 }
 
 func TestNG13Unread(t *testing.T) {
+	t.Parallel()
 	r, c := ng13Run(t)
 	held := r.A.SIP[5].At // when ua-a sent re-INVITE 2
 	query := func(r *Run) {
@@ -725,13 +727,16 @@ func TestNG13Unread(t *testing.T) {
 		{"the same, clocks 20 ms apart", skewed, nil, "void void void void"},
 		{"no sip.log of ua-a, no RelayEpoch", nolog, func(r *Run) { r.Epochs = nil }, "void holds holds fail"},
 	} {
-		if tc.edit != nil {
-			tc.edit(&tc.run)
-		}
-		obs, _ := NG13(tc.run)
-		if got := resultsOf(obs); got != tc.want {
-			t.Errorf("%s: NG13 %s, want %s: %q", tc.name, got, tc.want, obs)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if tc.edit != nil {
+				tc.edit(&tc.run)
+			}
+			obs, _ := NG13(tc.run)
+			if got := resultsOf(obs); got != tc.want {
+				t.Errorf("NG13 %s, want %s: %q", got, tc.want, obs)
+			}
+		})
 	}
 	const no200 = "neither ua-a's sip.log nor the bridge capture has the first 200 to its INVITE"
 	quietB(&neither)
@@ -775,6 +780,7 @@ func TestTalk(t *testing.T) {
 }
 
 func TestNG13Lost(t *testing.T) {
+	t.Parallel()
 	r, c := ng13Run(t)
 	if obs, _ := NG13(r); kinds(obs) != "ng13-sip holds, ng13-ng holds, ng13-media holds, ng13-block holds" {
 		t.Fatalf("NG13 with its re-INVITEs: got %s, want every observation to hold", kinds(obs))

@@ -905,17 +905,20 @@ func TestMedia(t *testing.T) {
 				judge.Judgment{Kind: judge.RTCP, Result: judge.Fail, Reasons: []string{"content/rtcp: no RTCP"}})
 		}, "", "", ""},
 	} {
-		r, c := r, c // each case edits its own copies
-		r.Clock = time.Millisecond
-		scripted(&r, t0, 6)
-		bridged(&r, c.Legs)
-		tc.edit(&r, &c)
-		w := window{t0.Add(time.Second), t0.Add(5 * time.Second)}
-		fails, voids, notes := r.media(c, windows{w, w, w})
-		got, void, note := strings.Join(fails, "; "), strings.Join(voids, "; "), strings.Join(notes, "; ")
-		if got != tc.fails || void != tc.void || note != tc.notes {
-			t.Errorf("%s: got %q, void %q, notes %q; want %q, void %q, notes %q", tc.name, got, void, note, tc.fails, tc.void, tc.notes)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r, c := r, c // each case edits its own copies
+			r.Clock = time.Millisecond
+			scripted(&r, t0, 6)
+			bridged(&r, c.Legs)
+			tc.edit(&r, &c)
+			w := window{t0.Add(time.Second), t0.Add(5 * time.Second)}
+			fails, voids, notes := r.media(c, windows{w, w, w})
+			got, void, note := strings.Join(fails, "; "), strings.Join(voids, "; "), strings.Join(notes, "; ")
+			if got != tc.fails || void != tc.void || note != tc.notes {
+				t.Errorf("got %q, void %q, notes %q; want %q, void %q, notes %q", got, void, note, tc.fails, tc.void, tc.notes)
+			}
+		})
 	}
 }
 

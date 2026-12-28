@@ -148,6 +148,7 @@ func m14Run(t *testing.T, name string) BesideRun {
 }
 
 func TestM14(t *testing.T) {
+	t.Parallel()
 	a, _ := ng13Logs(t)
 	t0, _, _ := established(a)
 	start := t0.Add(10 * time.Second)
@@ -549,12 +550,15 @@ func TestM14Others(t *testing.T) {
 			r.edit(func(u *capture.UDP) { u.Payload = []byte(strings.Replace(string(u.Payload), "3:m14", "3:x14", 1)) }, "6:delete", "3:m14")
 		}, "m14-others fail: a delete of call x14 at"},
 	} {
-		r := m14Run(t, tc.variant)
-		r.talking()
-		tc.edit(&r)
-		obs, _ := M14(r, tc.variant)
-		if got := said(obs); len(got) != 4 || !strings.HasPrefix(got[3], tc.want) {
-			t.Errorf("%s, %s: got %q, want %q", tc.variant, tc.name, got, tc.want)
-		}
+		t.Run(tc.variant+", "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := m14Run(t, tc.variant)
+			r.talking()
+			tc.edit(&r)
+			obs, _ := M14(r, tc.variant)
+			if got := said(obs); len(got) != 4 || !strings.HasPrefix(got[3], tc.want) {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
 	}
 }

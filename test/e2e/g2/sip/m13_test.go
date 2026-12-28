@@ -286,6 +286,7 @@ func TestM13Deleted(t *testing.T) {
 // TestM13DeletedWithoutBYE deletes a call 12 s after its 200 that has no BYE
 // of ua-a's.
 func TestM13DeletedWithoutBYE(t *testing.T) {
+	t.Parallel()
 	r, c := ng13Run(t)
 	t0 := r.A.SIP[3].At
 	r = byeLost(byeLost(byeAfter(answeredAt(r, t0), m13Length), "ua-a"), "ua-b")
@@ -356,6 +357,7 @@ func TestM13Relayed(t *testing.T) {
 }
 
 func TestM13(t *testing.T) {
+	t.Parallel()
 	r, c := m01Run(t)
 	r.A.SIP, r.B.SIP = m13Logs(t)
 	t0, _, _ := established(r.A.SIP)
@@ -462,14 +464,17 @@ func TestM13(t *testing.T) {
 		{"that capture with only a delete before the BYE", goneEarly, "fail", nil},
 		{"that capture with the delete after the BYE refused", refused, "fail", nil},
 	} {
-		obs, _ := M13(h.run, query)
-		ok := string(obs[1].Result) == h.want && (h.want != "void" || len(obs[1].Reasons) == len(h.why))
-		for i, w := range h.why {
-			ok = ok && strings.HasSuffix(string(obs[1].Reasons[i]), w)
-		}
-		if !ok {
-			t.Errorf("%s: m13-ng %s %q, want %s ending %q", h.name, obs[1].Result, obs[1].Reasons, h.want, h.why)
-		}
+		t.Run(h.name, func(t *testing.T) {
+			t.Parallel()
+			obs, _ := M13(h.run, query)
+			ok := string(obs[1].Result) == h.want && (h.want != "void" || len(obs[1].Reasons) == len(h.why))
+			for i, w := range h.why {
+				ok = ok && strings.HasSuffix(string(obs[1].Reasons[i]), w)
+			}
+			if !ok {
+				t.Errorf("m13-ng %s %q, want %s ending %q", obs[1].Result, obs[1].Reasons, h.want, h.why)
+			}
+		})
 	}
 	for _, q := range []struct {
 		name    string
@@ -554,9 +559,12 @@ func TestM13(t *testing.T) {
 		{"a broken journal", noJournal, "fail void holds holds holds"},
 		{"a broken line of queries.jsonl", noQuery, "fail holds holds void holds"},
 	} {
-		if obs, _ := M13(u.run, query); resultsOf(obs) != u.want {
-			t.Errorf("%s: M13 %s, want %s: %q", u.name, resultsOf(obs), u.want, obs)
-		}
+		t.Run(u.name, func(t *testing.T) {
+			t.Parallel()
+			if obs, _ := M13(u.run, query); resultsOf(obs) != u.want {
+				t.Errorf("M13 %s, want %s: %q", resultsOf(obs), u.want, obs)
+			}
+		})
 	}
 	for _, ua := range []string{"ua-a", "ua-b"} {
 		if obs, _ := M13(byeLost(r, ua), query); obs[0].Result != "void" || !strings.Contains(fmt.Sprint(obs[0].Reasons), ua+"'s sip.log has no BYE") {

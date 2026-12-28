@@ -83,6 +83,7 @@ func TestClockOff(t *testing.T) {
 
 // ua-b's own clock shows a BYE that came too early.
 func TestOwnBYE(t *testing.T) {
+	t.Parallel()
 	r, _ := ng13Run(t)
 	early := func(u *UA, by time.Duration) {
 		u.SIP = slices.Clone(u.SIP)
@@ -382,39 +383,42 @@ func TestUnclocked(t *testing.T) {
 			r.B.SIP[2].At = r.B.SIP[2].At.Add(3 * time.Second)
 		}, "void holds void holds", ""},
 	} {
-		for j, k := range []struct {
-			record, why string
-			clock, b    time.Duration
-		}{
-			{"clock/probe-ua-1.txt", "missing or empty", anyClock, time.Hour},
-			{"clock/probe-ua-2.txt", "missing or empty", anyClock, -time.Hour},
-			{"clock/probe-ua-2.txt", "the clock may be off by 20.3ms, want at most 20ms", 21 * time.Millisecond, 0},
-		} {
-			// Two cases have each record, and M13; the others the first one.
-			if n > 1 && j > 0 {
-				continue
-			}
-			run := r
-			run.Clock, run.Unread = k.clock, map[string]string{k.record: k.why}
-			tc.edit(&run)
-			shift(&run, k.b/2, k.b)
-			obs, _ := NG13(run)
-			if got := resultsOf(obs); got != tc.want || !strings.Contains(fmt.Sprint(obs[0].Reasons, obs[2].Reasons), tc.why) {
-				t.Errorf("%s, %s: NG13 %s, want %s for %q: %.700q", tc.name, k.record, got, tc.want, tc.why, obs)
-			}
-			named := []g1.Observation{obs[0], obs[2]}
-			if n < 2 {
-				m13, _ := M13(run, nil)
-				if m13[2].Result != obs[2].Result {
-					t.Errorf("%s, %s: m13-media %s, want %s as for NG13", tc.name, k.record, m13[2].Result, obs[2].Result)
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			for j, k := range []struct {
+				record, why string
+				clock, b    time.Duration
+			}{
+				{"clock/probe-ua-1.txt", "missing or empty", anyClock, time.Hour},
+				{"clock/probe-ua-2.txt", "missing or empty", anyClock, -time.Hour},
+				{"clock/probe-ua-2.txt", "the clock may be off by 20.3ms, want at most 20ms", 21 * time.Millisecond, 0},
+			} {
+				// Two cases have each record, and M13; the others the first one.
+				if n > 1 && j > 0 {
+					continue
 				}
-				named = append(named, m13[0], m13[2])
-			}
-			for _, o := range named {
-				if !strings.Contains(fmt.Sprint(o.Reasons), k.record+": "+k.why) {
-					t.Errorf("%s, %s: %s %.300q, want the record named", tc.name, k.record, o.Kind, o.Reasons)
+				run := r
+				run.Clock, run.Unread = k.clock, map[string]string{k.record: k.why}
+				tc.edit(&run)
+				shift(&run, k.b/2, k.b)
+				obs, _ := NG13(run)
+				if got := resultsOf(obs); got != tc.want || !strings.Contains(fmt.Sprint(obs[0].Reasons, obs[2].Reasons), tc.why) {
+					t.Errorf("%s: NG13 %s, want %s for %q: %.700q", k.record, got, tc.want, tc.why, obs)
+				}
+				named := []g1.Observation{obs[0], obs[2]}
+				if n < 2 {
+					m13, _ := M13(run, nil)
+					if m13[2].Result != obs[2].Result {
+						t.Errorf("%s: m13-media %s, want %s as for NG13", k.record, m13[2].Result, obs[2].Result)
+					}
+					named = append(named, m13[0], m13[2])
+				}
+				for _, o := range named {
+					if !strings.Contains(fmt.Sprint(o.Reasons), k.record+": "+k.why) {
+						t.Errorf("%s: %s %.300q, want the record named", k.record, o.Kind, o.Reasons)
+					}
 				}
 			}
-		}
+		})
 	}
 }
