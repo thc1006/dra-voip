@@ -91,7 +91,12 @@ func reached(c call, command string, td time.Time, gave giveUp, l gatefault.Late
 		if !accepted && (!lostReply(l, id) || gateRefused(l, r.Cookie)) {
 			fails = append(fails, fmt.Sprintf("no accepted reply to the %s under cookie %s in R's journal", command, r.Cookie))
 		}
-		switch f := g2.Forwards(r, backend); {
+		f := g2.Forwards(r, backend)
+		if l.BackendErr != nil {
+			// Beside missed bytes, a message sent again over TCP may be there twice.
+			f = slices.CompactFunc(f, func(a, b int) bool { return backend[a].Cookie == backend[b].Cookie })
+		}
+		switch {
 		case len(f) == 0 && l.BackendErr != nil:
 			voids = append(voids, fmt.Sprintf("the %s under cookie %s to R's RTPengine: %v", command, r.Cookie, l.BackendErr))
 		case len(f) != 1:

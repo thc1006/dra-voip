@@ -19,6 +19,7 @@ package m05
 import (
 	"bytes"
 	"cmp"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1103,6 +1104,25 @@ func TestM05JudgeDropped(t *testing.T) {
 			if v.Value != tc.verdict || !slices.Contains(kinds, tc.kind) {
 				t.Errorf("%s, %s: verdict %s by %q: %s; want %s by %s", file, tc.name, v.Value, kinds, v.Reasons, tc.verdict, tc.kind)
 			}
+		}
+	}
+}
+
+// A frame that backend.pcap lacks voids a run, and fails no check.
+func TestM05JudgeFrameMissed(t *testing.T) {
+	p := passingRun()
+	for i := range p.backend {
+		dir := p.write(t)
+		changeFile(t, filepath.Join(dir, "backend.pcap"), func(b []byte) []byte {
+			at := 24 // after the file header
+			size := func() int { return 16 + int(binary.LittleEndian.Uint32(b[at+8:])) }
+			for range i {
+				at += size()
+			}
+			return slices.Delete(b, at, at+size())
+		})
+		if v, kinds := verdictOf(t, dir); v.Value != "INVALID" || !slices.Contains(kinds, "m05-captures") {
+			t.Errorf("without frame %d: verdict %s by %q: %s; want INVALID by m05-captures", i, v.Value, kinds, v.Reasons)
 		}
 	}
 }
