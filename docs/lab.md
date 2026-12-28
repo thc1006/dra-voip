@@ -473,7 +473,9 @@ dra-voip-lab/bin/current/labctl remove-worker-c [-lock-fd N]
 ```
 
 D13 joins a new machine, worker-c, under the node name of an old worker. worker-c is not
-one of the five VMs: the base snapshot, `check` and the G0b runs leave it out.
+one of the five VMs: the base snapshot, `check` and the G0b runs leave it out. With
+`-g2` and `-worker-c`, which names worker-c's VM record, `g0run lab` places a call over the G2
+path with worker-c in worker-a's place.
 `create-worker-c` makes it from the base image as `up` makes a VM, with lab-mgmt and
 lab-media address .13, its own MACs, taps `lg-worker-c` and `lm-worker-c` and its own
 libvirt UUID, which the guest reads as its product_uuid, and waits for its first boot. Its
