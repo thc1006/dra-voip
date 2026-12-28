@@ -99,8 +99,8 @@ func TestJudgeX04(t *testing.T) {
 	labfake.WriteFiles(t, map[string]string{filepath.Join(stale, "handover.json"): `{"block": "b-1", "new": "c", "old": "` + claimA + `", "oldEpoch": "` + epochA + `"}`,
 		filepath.Join(stale, "watch-resourceclaims.json"): claimOf("u-b", "relay-b") + claimOf("c", "relay-c"),
 		filepath.Join(stale, "steps.txt"):                 time.Unix(0, 80).UTC().Format(time.RFC3339Nano) + " row 20\n"})
-	if obs, err := JudgeX04(stale, "stale-sender"); err != nil || len(obs) != 11 || obs[1].Result != "holds" {
-		t.Errorf("JudgeX04() of stale-sender without call c = %+v, %v; want 11 observations, x04-order holds", obs, err)
+	if obs, err := JudgeX04(stale, "stale-sender"); err != nil || len(obs) != 12 || obs[1].Result != "holds" || obs[11].Kind != "x04-stale-quarantine" {
+		t.Errorf("JudgeX04() of stale-sender without call c = %+v, %v; want 12 observations, x04-order holds, x04-stale-quarantine last", obs, err)
 	}
 	for name, files := range map[string]map[string]string{
 		"no event after row 20":         {"steps.txt": stepsLog("20")},
@@ -120,7 +120,7 @@ func TestJudgeX04(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if obs, err := JudgeX04(dir, "stale-sender"); err != nil || len(obs) != 11 || obs[1].Result != "void" {
+		if obs, err := JudgeX04(dir, "stale-sender"); err != nil || len(obs) != 12 || obs[1].Result != "void" {
 			t.Errorf("JudgeX04() of stale-sender with %s = %+v, %v; want x04-order void", name, obs, err)
 		} else if name == "no claim in handover.json" && !first(obs[1], "x04-order", "void handover.json names no block or claim") {
 			t.Errorf("x04-order with %s = %+v", name, obs[1])
