@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -27,6 +28,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/thc1006/dra-voip/internal/fault"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/media/capture"
@@ -236,6 +238,9 @@ func TestNG15KilledVerdict(t *testing.T) {
 	noOffer := func(r *Run, _ *Kill) {
 		drop(r, func(u capture.UDP) bool { return bytes.Contains(u.Payload, []byte("-2-c-ro")) })
 	}
+	noRollback := func(r *Run, _ *Kill) {
+		drop(r, func(u capture.UDP) bool { return bytes.Contains(u.Payload, []byte(rollbackCall)) })
+	}
 	noRelay := func(r *Run, _ *Kill) { r.Topology.Relays = nil }
 	noQuarantine := func(r *Run, _ *Kill) { r.Quarantines = nil }
 	noObjects := func(r *Run, _ *Kill) {
@@ -267,6 +272,7 @@ func TestNG15KilledVerdict(t *testing.T) {
 		{"good", nil, "PASS", ""},
 		{"killed early", []func(*Run, *Kill){early}, "INVALID", "the kill did not fall between"},
 		{"killed late", []func(*Run, *Kill){late}, "INVALID", "the kill did not fall between"},
+		{"killed early and no rollback", []func(*Run, *Kill){noRollback, early}, "INVALID", "the kill did not fall between"},
 		{"rollback before the refusal", []func(*Run, *Kill){earlyRollback}, "FAIL", "the rollback came 7ms before ua-b's refusal"},
 		{"and no record of the kill", []func(*Run, *Kill){earlyRollback, noRecord}, "FAIL", "the rollback came 7ms before ua-b's refusal"},
 		{"and a cut capture", []func(*Run, *Kill){earlyRollback, cut}, "INVALID", "the kill did not fall between"},
@@ -354,6 +360,103 @@ func TestReadNG15KillTimes(t *testing.T) {
 		}
 		if got := !strings.Contains(fmt.Sprint(obs[len(obs)-1].Reasons), killTimesFile); got != tc.read {
 			t.Errorf("%s: read %t, want %t: %+v", tc.name, got, tc.read, obs[len(obs)-1])
+		}
+	}
+}
+
+// A reply held past the gate's drain ends the relay after the rollback.
+func TestNG15PastDrain(t *testing.T) {
+	good, _, log, _ := ng15KilledRun(t)
+	_, _, c := good.setUp(m13Length)
+	held := Kill{Held: true, Alive: true}
+	for _, tc := range []struct {
+		name string
+		edit func(*Run, *Kill, *string)
+		want string // ng15-ng, -unknown, -sip, -block and -precondition
+	}{
+		{"held", func(*Run, *Kill, *string) {}, "holds holds holds holds holds"},
+		{"not held", func(_ *Run, k *Kill, _ *string) { k.Alive = false }, "holds holds holds holds void"},
+		{"no hits read", func(r *Run, k *Kill, _ *string) {
+			k.Alive, r.Unread = false, map[string]string{hitsFile: "missing"}
+		}, "holds holds holds holds void"},
+		{"no quarantine", func(r *Run, _ *Kill, _ *string) { r.Quarantines = nil }, "holds holds holds fail holds"},
+		{"the outcome not logged", func(_ *Run, _ *Kill, log *string) { *log = "0(1) INFO: <script>: G2-READY\n" }, "holds fail holds holds holds"},
+		{"a reply to the rollback", func(r *Run, _ *Kill, _ *string) {
+			i := slices.IndexFunc(r.Bridge, func(u capture.UDP) bool { return bytes.Contains(u.Payload, []byte(rollbackCall)) })
+			q := r.Bridge[i]
+			reply := capture.UDP{At: q.At.Add(time.Millisecond), Src: netip.AddrPortFrom(c.Relay.IP, c.Relay.NGPort), Dst: q.Src, Payload: []byte("q0 d6:result2:oke")}
+			r.Bridge = slices.Insert(slices.Clone(r.Bridge), i+1, reply)
+		}, "fail holds holds holds holds"},
+	} {
+		r, k, l := good, held, log
+		tc.edit(&r, &k, &l)
+		if obs, _ := NG15Killed(r, k, l); resultsOf(obs) != tc.want {
+			t.Errorf("%s: %s, want %s: %+v", tc.name, resultsOf(obs), tc.want, obs)
+		}
+	}
+}
+
+// Without a rollback the gate has no reply to hold. That fails the run when
+// the evidence is whole and Kamailio had a relay to ask.
+func TestNG15PastDrainVerdict(t *testing.T) {
+	good, _, log, _ := ng15KilledRun(t)
+	without := func(parts ...string) func(*Run, *string) {
+		return func(r *Run, _ *string) {
+			drop(r, func(u capture.UDP) bool {
+				return slices.ContainsFunc(parts, func(p string) bool { return bytes.Contains(u.Payload, []byte(p)) })
+			})
+		}
+	}
+	noRollback, noOffer := without(rollbackCall), without(rollbackCall, "-2-c-ro")
+	cut := func(r *Run, _ *string) { r.BridgeStderr = "" }
+	for _, tc := range []struct {
+		name      string
+		edits     []func(*Run, *string)
+		want, why string // the verdict and a part of its reasons
+	}{
+		{"no rollback", []func(*Run, *string){noRollback}, "FAIL", "...-rb"},
+		{"no rollback in a cut capture", []func(*Run, *string){noRollback, cut}, "INVALID", "the gate held no reply"},
+		{"no rollback and no refusal", []func(*Run, *string){noRollback, without("SIP/2.0 488")}, "INVALID", "the gate held no reply"},
+		{"no rollback and the relay disabled", []func(*Run, *string){noRollback, func(_ *Run, log *string) { *log = noneLeft + noProxies + *log }}, "INVALID", "the gate held no reply"},
+		{"no rollback and a cut log", []func(*Run, *string){noRollback, func(r *Run, _ *string) {
+			r.Unread = map[string]string{kamailioLog: "cut"}
+		}}, "INVALID", "the gate held no reply"},
+		{"no rollback and no hits read", []func(*Run, *string){noRollback, func(r *Run, _ *string) {
+			r.Unread = map[string]string{hitsFile: "missing"}
+		}}, "FAIL", "...-rb"},
+		{"no offer", []func(*Run, *string){noOffer}, "FAIL", "Kamailio sent no offer for the re-INVITE"},
+		{"no offer in a cut capture", []func(*Run, *string){noOffer, cut}, "INVALID", "the gate held no reply"},
+	} {
+		r, l := good, log
+		r.Bridge = slices.Clone(good.Bridge)
+		for _, edit := range tc.edits {
+			edit(&r, &l)
+		}
+		obs, _ := NG15Killed(r, Kill{Held: true}, l)
+		v := g1.VariantRun{Observations: obs}
+		v.Judge()
+		if string(v.Verdict.Value) != tc.want || !strings.Contains(fmt.Sprint(v.Verdict.Reasons), tc.why) {
+			t.Errorf("%s: %+v, want %s with %q", tc.name, v.Verdict, tc.want, tc.why)
+		}
+	}
+}
+
+func TestReadNG15PastDrain(t *testing.T) {
+	const sha = "d2de695de4a5453244f0b9bd6043477b045462daa900ecf7db15f9327bb42fae"
+	for hits, want := range map[string]string{
+		fault.GateRollbackReplyHeld + " delay\n": "",
+		fault.GateOfferReplyHeld + " delay\n":    "held no reply",
+	} {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, hitsFile), []byte(hits), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		obs, _, err := ReadNG15PastDrain(dir, sha, "g0b")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if why := fmt.Sprint(obs[len(obs)-1].Reasons); strings.Contains(why, "held no reply") != (want != "") || strings.Contains(why, killFile) {
+			t.Errorf("hits %q: %s, want %q and no kill", hits, why, want)
 		}
 	}
 }
