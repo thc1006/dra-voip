@@ -166,12 +166,24 @@ func TestPlaceFirst(t *testing.T) {
 			var udps []capture.UDP
 			n := 0
 			id := func() string { return fmt.Sprintf("a%d", n) }
+			f := newLabFake(t)
+			f.fs = newFSVMs(t)
+			outOf := func(ua string) string {
+				vm, err := testDeps(t, f).Lab.HostOf(ua)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return f.fs.local(vm.Mgmt.String(), path.Join(RunsDir, testRunID, ua, "out"))
+			}
 			start := func(u uaRun) error {
 				did = append(did, "start "+u.name)
 				if u.name != "ua-a" {
-					return nil
+					return os.WriteFile(filepath.Join(outOf(u.name), "pjsua.log"), fmt.Appendf(nil, "a%d", n+1), 0o644)
 				}
 				n++
+				if err := os.WriteFile(filepath.Join(outOf(u.name), "pjsua.log"), []byte(id()), 0o644); err != nil {
+					return err
+				}
 				i := slices.IndexFunc(gt.Relays, func(r topology.Relay) bool { return r.Name == tc.picks[n-1] })
 				offer := offered(t, gt, "ua-a", id(), gt.Relays[i])
 				if tc.over && tc.picks[n-1] == "relay-1" {
@@ -185,8 +197,6 @@ func TestPlaceFirst(t *testing.T) {
 				pcaptest.WriteUDP(t, pcap, udps)
 				return nil
 			}
-			f := newLabFake(t)
-			f.fs = newFSVMs(t)
 			f.answer = func(_ string, argv []string) (string, error, bool) {
 				return "", nil, strings.Contains(strings.Join(argv, " "), "podman")
 			}
@@ -197,11 +207,7 @@ func TestPlaceFirst(t *testing.T) {
 				t.Fatal(err)
 			}
 			for i, u := range uas {
-				vm, err := d.Lab.HostOf(u.name)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := os.MkdirAll(f.fs.local(vm.Mgmt.String(), path.Join(RunsDir, testRunID, u.name, "out")), 0o755); err != nil {
+				if err := os.MkdirAll(outOf(u.name), 0o755); err != nil {
 					t.Fatal(err)
 				}
 				uas[i].stop = func(context.Context, *containers.Runtime, string) (int, error) {
@@ -240,6 +246,14 @@ func TestPlaceFirst(t *testing.T) {
 			}
 			if !slices.Equal(did, want) {
 				t.Errorf("the run did %q, want %q", did, want)
+			}
+			for i := range tc.ended {
+				for _, u := range uas {
+					log := filepath.Join(rc.Dir, u.name, fmt.Sprintf("out-%d", i+1), "pjsua.log")
+					if b, err := os.ReadFile(log); err != nil || string(b) != fmt.Sprintf("a%d", i+1) {
+						t.Errorf("%s = %q, %v; want the log of try %d", log, b, err, i+1)
+					}
+				}
 			}
 			var kept []pick
 			b, err := os.ReadFile(filepath.Join(rc.Dir, firstCallFile))
