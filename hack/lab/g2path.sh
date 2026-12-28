@@ -41,7 +41,8 @@
 # run; for X01 Kamailio forks the call to ua-b also to ua-d, for N01 and
 # N02 ua-a is behind a NAT on ua-1 and Kamailio adds its alias, for N02 it
 # takes ua-a's calls from any port, for M15-P2 Kamailio relays UPDATEs
-# without SDP, and for F05 the call is over SRTP. OUT gets what
+# without SDP, for F05 the call is over SRTP, and for M01-DTLS over
+# DTLS-SRTP. OUT gets what
 # path judge reads, with each setting of g2.cfg read back before and after
 # the call in record/g2/cfg-reads.json, the other relay's journal as ng-RELAY.journal,
 # Kamailio's Pod after the call, verdict.txt and run.json, whose purpose
@@ -194,6 +195,7 @@ refresh=()
 [[ " ${G0RUN_VARIANT:-} " != *" -case M15-P2 "* ]] || refresh=(--set kamailio.updateRefresh=true)
 srtp=()
 [[ " ${G0RUN_VARIANT:-} " != *" -case F05 "* ]] || srtp=(--set kamailio.srtp=true)
+[[ " ${G0RUN_VARIANT:-} " != *" -case M01-DTLS "* ]] || srtp=(--set kamailio.dtls=true)
 # shellcheck disable=SC2153 # images.env sets NODE
 g2_chart "$NODE" "${fork[@]}" "${nat[@]}" "${refresh[@]}" "${srtp[@]}"
 g2_kamailio

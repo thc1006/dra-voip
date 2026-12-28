@@ -451,6 +451,7 @@ jq -e '.judge == "path judge" and .allocation.relay == "relay-2" and (.firstCall
 grep -q natAlias "$T/helm.args" && fail "a run that is not N01 set kamailio.natAlias: $(grep natAlias "$T/helm.args")"
 grep -q updateRefresh "$T/helm.args" && fail "a run before X01 set kamailio.updateRefresh"
 grep -q fork "$T/helm.args" && fail "a run that is not X01 set kamailio.fork: $(grep fork "$T/helm.args")"
+grep -q dtls "$T/helm.args" && fail "a run before M01-DTLS, such as M01, set kamailio.dtls: $(grep dtls "$T/helm.args")"
 grep -v g0run "$T/fork.args" && fail "a run that is not X01 wrote the htable fork"
 : >"$T/helm.args" && : >"$T/fork.args"
 DEMO_SEED=18 G0RUN_VARIANT='-case X01 -variant second -purpose check' g2path "$T/stage" "$T/x01"
@@ -502,6 +503,13 @@ DEMO_SEED=41 G0RUN_VARIANT='-case F05 -variant replay -purpose formal' g2path "$
 ((rc == 0)) || fail "F05: exit $rc, $(tail -5 "$T/out")"
 [[ $(cat "$T/helm.args") == *" --set kamailio.srtp=true" ]] || fail "F05: helm $(cat "$T/helm.args")"
 [[ $(cat "$T/judge.args") == "judge $T/f05" ]] || fail "F05: path $(cat "$T/judge.args")"
+# Only M01-DTLS runs it with WITH_DTLS, and not with WITH_SRTP.
+grep -q dtls "$T/helm.args" && fail "F05 set kamailio.dtls: $(grep dtls "$T/helm.args")"
+: >"$T/helm.args"
+DEMO_SEED=42 G0RUN_VARIANT='-case M01-DTLS -purpose formal' g2path "$T/stage" "$T/dtls"
+((rc == 0)) || fail "M01-DTLS: exit $rc, $(tail -5 "$T/out")"
+[[ $(cat "$T/helm.args") == *" --set kamailio.dtls=true" && $(cat "$T/helm.args") != *kamailio.srtp* ]] || fail "M01-DTLS: helm $(cat "$T/helm.args")"
+[[ $(cat "$T/judge.args") == "judge $T/dtls" ]] || fail "M01-DTLS: path $(cat "$T/judge.args")"
 rm "$T/stage/bin/g0run"
 # Every case's run has the settings of both reads.
 for d in ok m01 variant stop block x01 n01 m15p2; do
