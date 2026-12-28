@@ -1,0 +1,6 @@
+[
+  {"id": "call", "action": "invite", "to": "sip:ua-b@10.77.0.22"},
+  {"id": "pcma", "file": "/triggers/m09-restart-reinvite-1", "timeout": "2m", "action": "reinvite", "dir": "sendrecv", "payload": 8},
+  {"id": "pcmu-488", "file": "/triggers/m09-restart-reinvite-2", "timeout": "3m", "action": "reinvite", "dir": "sendrecv", "code": 488},
+  {"id": "end", "file": "/triggers/m09-restart-bye", "timeout": "2m", "action": "bye"}
+]

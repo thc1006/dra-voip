@@ -42,11 +42,13 @@ case "$*" in
   *"get -n voip-ns1 pod relay-1 -o json") echo '{"kind": "Pod"}'; exit ${POD_EXIT:-0} ;;
   *"logs -n voip-ns1 relay-1 -c relay") echo "holding an epoch"; exit ${LOG_EXIT:-0} ;;
   *" resourceclaim -o json claim-relay-1") echo '{"metadata": {"uid": "claim-relay-1"}}' ;;
-  *"get setauthorities -o json") echo '{"items": [{"spec": {"claimUID": "claim-relay-1", "candidate": true, "revision": 1}, "status": {"revision": 1, "readBack": "Matched"}}]}' ;;
+  *"get setauthorities -o json") echo '{"items": [{"spec": {"claimUID": "claim-relay-1", "candidate": true, "revision": 1}, "status": {"revision": 1, "readBack": "Matched", "incarnation": "2-b"}}]}' ;;
   *"get relayepochs -o json") echo '{"items": [{"spec": {"claimUID": "claim-relay-1", "epoch": "e1", "node": "worker-a", "block": "b1"}}]}' ;;
   *"get blockquarantines -o json") echo '{"items": []}' ;;
   *"get resourceslices -o json") echo '{"items": [{"spec": {"devices": [
     {"name": "b2", "attributes": {"relayBackendPort": {"int": 25212}}}, {"name": "b1", "attributes": {"relayBackendPort": {"int": 25111}}}]}}]}' ;;
+  *"get controlterm kamailio-0 -o json") i=1-a; ! grep -q "crictl stop" "$CALLS" || i=2-b; echo '{"status": {"admission": "Open", "incarnation": "'$i'"}}' ;;
+  *"get pods -n kamailio "*) echo '{"items": [{"spec": {"nodeName": "cp"}}]}' ;;
   *"get endpointownerships -o json") echo '{"items": [
     {"spec": {"blocks": [{"name": "b2", "advertisedIP": "10.77.0.12", "gateIngress": {"port": 25202}, "mediaFirst": 31000, "mediaLast": 31099, "kamailioSetID": 8}]}},
     {"spec": {"blocks": [{"name": "b1", "advertisedIP": "10.77.0.11", "gateIngress": {"bindIP": "10.77.0.11", "port": 25101}, "mediaFirst": 30000, "mediaLast": 30099, "kamailioSetID": 7}]}}]}' ;;
@@ -209,6 +211,9 @@ func TestSipcaseLab(t *testing.T) {
 		{"m09-refused", " -a OUT/scripts/ua-a.json -b OUT/scripts/ua-b.json",
 			[]string{"m09-refused-bye", "m09-refused-refuse", "m09-refused-reinvite-1", "m09-refused-reinvite-2", "m09-refused-reinvite-3", "m09-refused-reinvite-4"},
 			[]string{"5.000", "13.000", "14.000", "16.000", "18.000", "20.000", "22.000", "25.000", "28.000", "30.000"}},
+		{"m09-restart", " -a OUT/scripts/ua-a.json -b OUT/scripts/ua-b.json",
+			[]string{"m09-restart-bye", "m09-restart-refuse", "m09-restart-reinvite-1", "m09-restart-reinvite-2"},
+			[]string{"5.000", "13.000", "14.000", "15.000", "82.000", "85.000", "90.000"}},
 	} {
 		t.Run(c.variant, func(t *testing.T) {
 			out, calls, err := sipcaseLab(t, c.variant)
@@ -240,6 +245,14 @@ func TestSipcaseLab(t *testing.T) {
 			queries := len(c.waits) - len(c.triggers)
 			if c.variant == "m19-refuse" {
 				queries -= 3 // its counts of sockets
+			}
+			if c.variant == "m09-restart" {
+				queries--
+				const stop = "ssh dravoip@10.78.0.10 crictl stop --timeout 10 "
+				b, err := os.ReadFile(filepath.Join(out, "restart.json"))
+				if strings.Count(calls, stop) != 1 || err != nil || !strings.Contains(string(b), `"after": "2-b"`) {
+					t.Errorf("restart.json = %s, %v; calls\n%s\nwant Kamailio's container stopped once on cp and its new incarnation", b, err, calls)
+				}
 			}
 			queried := queries > 0
 			if strings.Count(calls, query) != queries || strings.Contains(calls, " dravoip@10.78.0.10 /tmp/ngquery\n") != queried || strings.Contains(calls, put) != queried {

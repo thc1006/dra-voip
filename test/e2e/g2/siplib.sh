@@ -19,23 +19,24 @@
 # and script_b, for SIPCASE_VARIANT. The driver then sets out and root;
 # relays, with the relay's namespace and name; bin, where sipcase is;
 # steps, ua-a's steps.jsonl; and ng, a capture of Kamailio's NG to the
-# gate. It has the functions claim, relay_epoch, node_cat NODE FILE, and for
-# M08 and M14 beside DIR ARG..., which places a call from ua-c to ua-d in
-# OUT/DIR in the background, with ARGs for sipcase, and keeps the PID in
-# beside_pid, and beside_end DIR, which waits for its end and notes a failure.
-# M14 also wants node_sh NODE COMMAND, gatefault in bin, and beside_steps,
-# where in OUT/DIR ua-c's steps.jsonl is while the call goes on.
+# gate. It has the functions kc, which is kubectl, claim, relay_epoch,
+# node_cat NODE FILE, node_sh NODE COMMAND, and for M08 and M14 beside DIR
+# ARG..., which places a call from ua-c to ua-d in OUT/DIR in the
+# background, with ARGs for sipcase, and keeps the PID in beside_pid, and
+# beside_end DIR, which waits for its end and notes a failure. M14 also wants
+# gatefault in bin, and beside_steps, where in OUT/DIR ua-c's steps.jsonl is
+# while the call goes on.
 
 # shellcheck disable=SC2034,SC2154 # the driver sets and reads them
 
 # limit is how long ua-a and ua-b may run. held says that the gate of the
 # relay, its test build, holds the offer of M14's call.
 script_b='' uas=2 limit=3m held=''
-# The seconds after t0 of the triggers and queries but the BYE, and what
-# the variant needs of the chart. A query names the codec with the most
-# packets in the call so far, so M09's have to come when that is the last one.
-# M08 and M14 do not use plan.
-plan=(10:reinvite-1 20:reinvite-2 25:query) chartargs=()
+# The seconds after t0 of the triggers and queries, with the BYE's in bye,
+# and what the variant needs of the chart. A query names the codec with the
+# most packets in the call so far, so M09's have to come when that is the last
+# one. M08 and M14 use neither plan nor bye.
+plan=(10:reinvite-1 20:reinvite-2 25:query) chartargs=() bye=30
 case ${SIPCASE_VARIANT:-} in
 m09-change)
   kase=m09-change script_a=m09-change-ua-a.json
@@ -44,6 +45,11 @@ m09-change)
 m09-refused)
   kase=m09-refused script_a=m09-refused-ua-a.json script_b=m09-refused-ua-b.json
   plan=(5:reinvite-1 13:query 14:refuse 16:reinvite-2 18:query 20:reinvite-3 22:query 25:reinvite-4 28:query) chartargs=(--set kamailio.codecChange=true)
+  ;;
+m09-restart)
+  kase=m09-restart script_a=m09-restart-ua-a.json script_b=m09-restart-ua-b.json
+  # The restart may take about a minute.
+  plan=(5:reinvite-1 13:query 14:refuse 15:restart 82:reinvite-2 85:query) chartargs=(--set kamailio.codecChange=true) bye=90
   ;;
 m13-refuse | m13-slow-refusal) kase=m13 script_a=m13-ua-a.json script_b=${SIPCASE_VARIANT}-ua-b.json ;;
 m19-refuse)
@@ -59,7 +65,7 @@ m14-crossing-cancel-first) kase=m14 script_d=m14-cross-ua-b.json ;;
 m14-crossing-200-first) kase=m14 script_d=m14-answer-ua-b.json ;;
 m14-reinvite-cancel) kase=m14 script_d=m14-reinvite-cancel-ua-b.json ;;
 *)
-  echo "${0##*/}: SIPCASE_VARIANT is m09-change, m09-refused, m13-refuse, m13-slow-refusal, m19-refuse, ng13-refused, ng14-cancel, m08 or m14- and a variant of M14" >&2
+  echo "${0##*/}: SIPCASE_VARIANT is m09-change, m09-refused, m09-restart, m13-refuse, m13-slow-refusal, m19-refuse, ng13-refused, ng14-cancel, m08 or m14- and a variant of M14" >&2
   exit 2
   ;;
 esac
@@ -185,12 +191,12 @@ m14_triggers() {
 }
 
 # drive_call COMMAND... reads the Call-ID, creates plan's triggers after t0,
-# which the driver sets, and the BYE's at 30 s, and queries through COMMAND
-# when plan says so. For M19 it also counts the relay's sockets then. M19 has
-# M13's scripts and so its triggers. For M08 it runs m08_calls and creates
-# the trigger of the BYE after that, at 125 s or later: the judge wants
-# ua-a's call to last two minutes. For M14 it does so with m14_call and at
-# 45 s, as that judge wants 40 s.
+# which the driver sets, and the BYE's at bye, and queries through COMMAND or
+# restarts Kamailio when plan says so. For M19 it also counts the relay's
+# sockets then. M19 has M13's scripts and so its triggers. For M08 it runs
+# m08_calls and creates the trigger of the BYE after that, at 125 s or later:
+# the judge wants ua-a's call to last two minutes. For M14 it does so with
+# m14_call and at 45 s, as that judge wants 40 s.
 drive_call() {
   local e t=${kase/#m19/m13}
   call=$(call_id "$steps")
@@ -207,11 +213,48 @@ drive_call() {
   for e in "${plan[@]}"; do
     case ${e#*:} in
     query) at "${e%%:*}" query "$call" "$@" ;;
+    restart) at "${e%%:*}" restart_kamailio ;;
     sockets-*) at "${e%%:*}" sockets "${e#*:sockets-}" ;;
     *) at "${e%%:*}" trigger "$t-${e#*:}" ;;
     esac
   done
-  at 30 trigger "$t-bye"
+  at "$bye" trigger "$t-bye"
+}
+
+# reopened OLD prints Kamailio's incarnation once that is not OLD, the
+# executor opened Kamailio and it applied every set there.
+reopened() {
+  local new
+  new=$(kc get controlterm kamailio-0 -o json |
+    jq -er --arg old "$1" '.status | select(.admission == "Open" and .incarnation != $old) | .incarnation // empty') || return
+  kc get setauthorities -o json | jq -e --arg i "$new" '.items | length > 0 and
+    all(.status.revision >= .spec.revision and .status.readBack == "Matched" and .status.incarnation == $i)' >/dev/null || return
+  echo "$new"
+}
+
+# restart_kamailio stops Kamailio's container, which its Pod starts again,
+# and waits about a minute at most until Kamailio is reopened. restart.json
+# gets the incarnation and the host's time before the stop, and both again
+# once it is reopened. A new Kamailio counts resf and resu from 0, so those
+# before are kept first.
+restart_kamailio() {
+  local node old new from
+  keep_restores -before
+  old=$(kc get controlterm kamailio-0 -o json | jq -r '.status.incarnation // ""') || true
+  node=$(kc get pods -n kamailio -l app.kubernetes.io/name=kamailio -o json | jq -r '.items[0].spec.nodeName') || true
+  from=$(date -u +%FT%T.%NZ)
+  jq -n --arg before "$old" --arg from "$from" '{$before, $from}' >"$out/restart.json"
+  # shellcheck disable=SC2016 # the node's shell expands it
+  node_sh "$node" 'crictl stop --timeout 10 "$(crictl ps -q --name "^kamailio$")"' || echo "Kamailio's container was not stopped" >>"$out/steps.txt"
+  for _ in {1..25}; do
+    if new=$(reopened "$old"); then
+      jq --arg after "$new" --arg to "$(date -u +%FT%T.%NZ)" '. + {$after, $to}' "$out/restart.json" >"$out/restart.json.part"
+      mv "$out/restart.json.part" "$out/restart.json"
+      return
+    fi
+    sleep 2
+  done
+  echo "Kamailio was not seen open again with every set" >>"$out/steps.txt"
 }
 
 # sockets WHEN keeps the UDP sockets of the relay's node in
@@ -267,15 +310,16 @@ sip_topology() {
   mv "$out/topology.json.part" "$out/topology.json"
 }
 
-# keep_restores KUBECTL... keeps Kamailio's tables resf and resu, counts by
-# set of restores and re-INVITEs whose media may be wrong; see g2.cfg.
+# keep_restores [SUFFIX] keeps Kamailio's tables resf and resu, counts by set
+# of restores and re-INVITEs whose media may be wrong (see g2.cfg), each in
+# OUT/kamailio-TABLESUFFIX.txt.
 keep_restores() {
   local t
   for t in resf resu; do
-    if "$@" exec -n kamailio deploy/kamailio -c kamailio -- kamcmd htable.dump "$t" >"$out/kamailio-$t.txt.part"; then
-      mv "$out/kamailio-$t.txt.part" "$out/kamailio-$t.txt"
+    if kc exec -n kamailio deploy/kamailio -c kamailio -- kamcmd htable.dump "$t" >"$out/kamailio-$t${1:-}.txt.part"; then
+      mv "$out/kamailio-$t${1:-}.txt.part" "$out/kamailio-$t${1:-}.txt"
     else
-      echo "no $t of Kamailio" >>"$out/steps.txt"
+      echo "no $t${1:-} of Kamailio" >>"$out/steps.txt"
     fi
   done
 }

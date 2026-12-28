@@ -291,6 +291,7 @@ func TestJudge(t *testing.T) {
 		{"ng14", "ng14", `{"items": []}`, "ng14-sip: fail, ng14-ng: fail, ng14-media: fail, ng14-query: holds, ng14-block: holds"},
 		{"m09 change", "m09-change", `{"items": []}`, "m09-sip: fail, m09-ng: fail, m09-media: fail, m09-query: void, m09-block: holds"},
 		{"m09 refused", "m09-refused", `{"items": []}`, "m09-sip: fail, m09-ng: fail, m09-media: fail, m09-query: void, m09-block: holds"},
+		{"m09 restart", "m09-restart", `{"items": []}`, "m09-sip: fail, m09-ng: fail, m09-media: fail, m09-query: void, m09-block: holds, m09-restart: void"},
 		{"ng13", "ng13", `{"items": []}`, "ng13-sip: fail, ng13-ng: void, ng13-media: fail, ng13-block: holds"},
 		{"ng13 quarantined", "ng13", `{"items": [{}]}`, "ng13-sip: fail, ng13-ng: void, ng13-media: fail, ng13-block: fail"},
 	} {

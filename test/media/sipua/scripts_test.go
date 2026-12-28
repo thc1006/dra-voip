@@ -204,6 +204,8 @@ func TestM09Scripts(t *testing.T) {
 		{"refused", "m09-refused-ua-b.json", []string{"reinvite-1", "refuse", "reinvite-2", "reinvite-3", "reinvite-4", "bye"},
 			[]string{ok, ok, "SIP/2.0 488 Not Acceptable Here", "SIP/2.0 491 Request Pending", "SIP/2.0 487 Request Terminated", ok},
 			[]string{"SIP/2.0 488 Not Acceptable Here", "SIP/2.0 491 Request Pending", "canceled"}, []string{"8", "0", "0", "0"}},
+		{"restart", "m09-restart-ua-b.json", []string{"reinvite-1", "refuse", "reinvite-2", "bye"},
+			[]string{ok, ok, "SIP/2.0 488 Not Acceptable Here", ok}, []string{"SIP/2.0 488 Not Acceptable Here"}, []string{"8", "0"}},
 	} {
 		t.Run(tc.variant, func(t *testing.T) {
 			dir := t.TempDir()
