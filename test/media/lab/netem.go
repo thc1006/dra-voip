@@ -90,9 +90,11 @@ const RTPMask, NATMask uint16 = 0xfffe, 0xc000
 
 // NetemFilter is the tc command that has NetemAdd's netem on tap delay the
 // UDP from src, or from anywhere if src is not valid, to the ports of dst
-// that are port under mask.
+// that are port under mask. u32 reads the port at its offset whatever the
+// protocol, so the filter matches UDP, 17, too.
 func NetemFilter(tap string, src, dst netip.Addr, port, mask uint16) []string {
-	match := []string{"match", "ip", "dst", dst.String() + "/32", "match", "ip", "dport", fmt.Sprint(port), fmt.Sprintf("%#x", mask)}
+	match := []string{"match", "ip", "dst", dst.String() + "/32", "match", "ip", "protocol", "17", "0xff",
+		"match", "ip", "dport", fmt.Sprint(port), fmt.Sprintf("%#x", mask)}
 	if src.IsValid() {
 		match = append([]string{"match", "ip", "src", src.String() + "/32"}, match...)
 	}

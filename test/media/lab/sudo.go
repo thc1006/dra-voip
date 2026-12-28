@@ -215,17 +215,17 @@ func netemCall(a []string) bool {
 	var src, dst netip.Prefix
 	media := G0b().MediaPrefix
 	switch len(a) {
-	case 27:
+	case 32:
 		src, _ = netip.ParsePrefix(a[15])
 		dst, _ = netip.ParsePrefix(a[19])
 		if src.Bits() != 32 || !media.Contains(src.Addr()) {
 			return false
 		}
-	case 23:
+	case 28:
 		// A filter of any source.
 		dst, _ = netip.ParsePrefix(a[15])
 	}
-	if (len(a) == 27 || len(a) == 23) && (dst.Bits() != 32 || !media.Contains(dst.Addr())) {
+	if (len(a) == 32 || len(a) == 28) && (dst.Bits() != 32 || !media.Contains(dst.Addr())) {
 		return false
 	}
 	n := DefaultNetem

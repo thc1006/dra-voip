@@ -439,7 +439,7 @@ func TestFormalNetemTaps(t *testing.T) {
 	for _, tp := range su.netem {
 		got = append(got, tp.UA+" "+strings.Join(tp.filters()[0][12:], " "))
 	}
-	want := []string{"ua-b match ip dst 10.77.0.22/32 match ip dport 4000 0xfffe flowid 1:2", "ua-a match ip dst 10.77.0.21/32 match ip dport 4000 0xfffe flowid 1:2"}
+	want := []string{"ua-b match ip dst 10.77.0.22/32 match ip protocol 17 0xff match ip dport 4000 0xfffe flowid 1:2", "ua-a match ip dst 10.77.0.21/32 match ip protocol 17 0xff match ip dport 4000 0xfffe flowid 1:2"}
 	if !slices.Equal(got, want) {
 		t.Errorf("formal netem filters\n%q\nwant\n%q", got, want)
 	}
@@ -462,14 +462,14 @@ func TestFormalNetemTaps(t *testing.T) {
 func TestFormalNetemTapsNAT(t *testing.T) {
 	top := topology.G0b()
 	top.G2 = true
-	const filter = "match ip src 10.77.0.%d/32 match ip dst 10.77.0.21/32 match ip dport 40000 0xc000 flowid 1:2"
+	const filter = "match ip src 10.77.0.%d/32 match ip dst 10.77.0.21/32 match ip protocol 17 0xff match ip dport 40000 0xc000 flowid 1:2"
 	for _, tc := range []struct {
 		caseID, variant string
 		filters         []string
 		port            uint16 // the relay sends ua-a's RTP to
 		control         uint16
 	}{
-		{"N01", "preserve", []string{"match ip dst 10.77.0.21/32 match ip dport 4000 0xfffe flowid 1:2"}, 4000, 4002},
+		{"N01", "preserve", []string{"match ip dst 10.77.0.21/32 match ip protocol 17 0xff match ip dport 4000 0xfffe flowid 1:2"}, 4000, 4002},
 		{"N02", "rewrite", []string{fmt.Sprintf(filter, 11), fmt.Sprintf(filter, 12)}, 40999, 49152},
 		{"N02", "return-dropped", []string{fmt.Sprintf(filter, 11), fmt.Sprintf(filter, 12)}, 40999, 49152},
 	} {
