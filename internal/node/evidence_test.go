@@ -615,6 +615,76 @@ func TestRelayEpochLostWhileHeld(t *testing.T) {
 	}
 }
 
+// Before the RelayEpoch of a running relay that was ready to register is
+// created again, state.db says so, and the block is quarantined once the
+// relay ends, registered or not, also when the node stopped at the Create.
+func TestRelayEpochCreatedAgain(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		ready   bool
+		drains  bool // before the RelayEpoch goes away
+		stopped bool
+		before  string // the token when the RelayEpoch goes away
+		since   string // the token registered after the Create
+		want    string
+	}{
+		{"never registered", true, false, false, "", "", "Quarantined"},
+		{"draining", true, true, false, "", "", "Quarantined"},
+		{"stopped at the Create", true, false, true, "", "", "Quarantined"},
+		{"registered since", true, false, false, "", "t1", "Quarantined"},
+		{"registered before", true, false, false, "t1", "t1", "Quarantined"},
+		{"not ready to register", false, false, false, "", "", "Cleaning"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			tn := newTestNode(t)
+			alive := true
+			epoch := tn.serving(t, &alive)
+			tn.changeEpoch(t, epoch, func(e *state.Epoch) { e.ReadyToRegister, e.RegisteredToken = c.ready, c.before })
+			if c.drains {
+				if r := tn.reportDraining(os.Getpid(), epoch); r.Result != authority.OK {
+					t.Fatalf("drain begun: %+v", r)
+				}
+			}
+			re := tn.recorded(t, epoch)
+			delete(tn.res.objs, re)
+			var stop error
+			tn.res.onCreate = func() error {
+				if tn.epochOf(t, epoch).Recreated != c.ready {
+					t.Errorf("Recreated %v at the Create, want %v", !c.ready, c.ready)
+				}
+				return stop
+			}
+			if c.stopped {
+				stop = errors.New("stopped")
+				if err := tn.SyncRelayEpochs(t.Context()); !errors.Is(err, stop) {
+					t.Fatal(err)
+				}
+				tn.asks, tn.never, tn.drains, stop = nil, nil, nil, nil
+			}
+			if err := tn.SyncRelayEpochs(t.Context()); err != nil || tn.res.objs[re] == nil {
+				t.Fatalf("created again %v, %v", tn.res.objs[re] != nil, err)
+			}
+			k := &tn.res.objs[re].Status.Kamailio
+			k.Registered, k.Token = c.since != "", c.since
+			tn.endDrained(t, epoch, &alive)
+			tn.evidenceRound(t, epoch, nil)
+			if got := tn.block(t).State; got != c.want || got == "Quarantined" && tn.reason(t) != "KamailioDistrusted" {
+				t.Errorf("block %s for %q, want %s", got, tn.reason(t), c.want)
+			}
+		})
+	}
+}
+
+// A block that cooled under such a RelayEpoch is quarantined, not offered.
+func TestCoolingRelayEpochCreatedAgain(t *testing.T) {
+	tn := newTestNode(t)
+	epoch := tn.cooledRelay(t, false)
+	tn.changeEpoch(t, epoch, func(e *state.Epoch) { e.Recreated = true })
+	if err := tn.FinishCooling(t.Context()); err != nil || tn.block(t).State != "Quarantined" || tn.reason(t) != "KamailioDistrusted" {
+		t.Errorf("%v, block %s for %q; want Quarantined for KamailioDistrusted", err, tn.block(t).State, tn.reason(t))
+	}
+}
+
 // The mark is also read from a RelayEpoch under the long name when state.db
 // has no name, and is recorded.
 func TestCoolingRelayEpochLongName(t *testing.T) {
