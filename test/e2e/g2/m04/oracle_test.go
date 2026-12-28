@@ -80,6 +80,9 @@ func TestJudgeOracle(t *testing.T) {
 		{name: "N1 not judged", run: formalRun, a: formal, n1: formal, err: errors.New("no capture"), result: Invalid, reason: "m04-oracle call-n1: not judged: no capture"},
 		{name: "A fails and its caller log is cut", run: formalRun, a: call("formal", "FAIL"), n1: formal, change: cutBYE, result: Fail, reason: "m04-oracle call-a: failed: ", more: true},
 		{name: "A fails and ended early", run: formalRun, a: call("formal", "FAIL"), n1: formal, change: hungUp, result: Invalid, reason: "m04-precondition: "},
+		{name: "A fails and block 2 is not known", run: formalRun, a: call("formal", "FAIL"), n1: formal, change: func(t *testing.T, dir string) {
+			remove(t, dir, "after/endpointownerships.json")
+		}, result: Invalid, reason: "m04-witness: ", more: true},
 		{name: "N1 fails and A ended early", run: formalRun, a: formal, n1: call("formal", "FAIL"), change: hungUp, result: Fail, reason: "m04-oracle call-n1: failed: ", more: true},
 		{name: "guard lines", run: formalRun, a: formal, n1: formal, change: guarded, result: Fail, reason: "m04-guards: the log has 1 G2-SHARED-ADDRESS lines\nthe log has 1 G2-FORBIDDEN lines"},
 		{name: "guard lines before a restart", run: formalRun, a: formal, n1: formal, change: func(t *testing.T, dir string) {

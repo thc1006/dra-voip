@@ -30,7 +30,6 @@ import (
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/e2e/g2"
 	"github.com/thc1006/dra-voip/test/media/g0a"
-	"github.com/thc1006/dra-voip/test/media/wav"
 )
 
 func TestVerdict(t *testing.T) {
@@ -247,7 +246,7 @@ func runB(t *testing.T) string {
 	return dir
 }
 
-func TestMedia(t *testing.T) {
+func TestCounted(t *testing.T) {
 	dir := fullRun(t)
 	r, err := Read(dir)
 	if err != nil {
@@ -262,19 +261,6 @@ func TestMedia(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// silent makes seconds 60 and 61 of what ua-b recorded silent.
-	silent := func(t *testing.T) {
-		rec := filepath.Join(dir, "call-a", CallA.Callee, "out", filepath.Base(g0a.RecFile))
-		info, s, err := wav.Read(rec)
-		if err != nil {
-			t.Fatal(err)
-		}
-		rate := int(info.SampleRate)
-		clear(s[60*rate : 62*rate])
-		if err := wav.Write(rec, info.SampleRate, s); err != nil {
-			t.Fatal(err)
-		}
-	}
 	flat := slices.Clone(counts)
 	for i := range flat {
 		if c := flat[i]; c.At.After(r.Add) && c.At.Before(av) {
@@ -286,21 +272,16 @@ func TestMedia(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		counts []g2.Count
-		before func(t *testing.T)
 		want   string // in the error; "" for none
 	}{
 		{name: "passes", counts: counts},
 		{name: "counts stop rising in the step", counts: flat, want: "packets a second"},
 		{name: "counts end before 10 s after Available", counts: early, want: "no counts"},
 		{name: "counts start after the addition", counts: late, want: "no counts"},
-		{name: "ua-b hears a gap", counts: counts, before: silent, want: "ua-b does not hear ua-a throughout"},
 	} {
-		if tc.before != nil {
-			tc.before(t)
-		}
-		if err := r.Media(tc.counts, av); tc.want == "" && err != nil ||
+		if err := Counted(tc.counts, r.Add, av); tc.want == "" && err != nil ||
 			tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
-			t.Errorf("%s: Media() = %v, want %q", tc.name, err, tc.want)
+			t.Errorf("%s: Counted() = %v, want %q", tc.name, err, tc.want)
 		}
 	}
 }

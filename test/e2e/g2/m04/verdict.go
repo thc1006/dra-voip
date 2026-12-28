@@ -33,7 +33,6 @@ import (
 	"github.com/thc1006/dra-voip/test/e2e/g2"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/lab"
-	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
 // CallN is a new call placed after block 2 became Available.
@@ -116,6 +115,27 @@ const (
 type Check struct {
 	Name string
 	Err  error
+}
+
+// check returns name's check as judge finds it. It has nothing to say when
+// pre, which alone can explain a failure, failed, and is void when the
+// files it needs could not be read, for err.
+func check(name string, pre, err error, judge func() error) Check {
+	switch {
+	case pre != nil:
+		return Check{Name: name}
+	case err != nil:
+		return Check{name, void(err)}
+	}
+	return Check{name, judge()}
+}
+
+// void returns err as an ErrVoid, or nil for nil.
+func void(err error) error {
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("%w: %w", err, ErrVoid)
 }
 
 // Verdict returns the result of a run and why: FAIL when a check failed,
@@ -216,14 +236,8 @@ func NewCall(calls []string, hears func(string, g0a.Call) error, relay3 v1alpha1
 	return cmp.Or(void, fmt.Errorf("none of %d new calls went to block 2: %w", len(calls), ErrVoid))
 }
 
-// Media returns an error unless both sides of call A heard each other
-// throughout the addition, unless listens is false, and
-// block 1's counts rose at 75 packets a second or more from Margin before
-// the addition to 10 s after av.
-func (r Run) Media(counts []g2.Count, av time.Time) error {
-	counted := g2.CountedIn(counts, r.Add.Add(-Margin), av.Add(10*time.Second))
-	if !r.listens() {
-		return counted
-	}
-	return errors.Join(g2.Steady(filepath.Join(r.Dir, "call-a"), topology.G0a(), CallA, r.Add), counted)
+// Counted returns an error unless block 1's counts rose at 75 packets a
+// second or more from Margin before add to 10 s after av.
+func Counted(counts []g2.Count, add, av time.Time) error {
+	return g2.CountedIn(counts, add.Add(-Margin), av.Add(10*time.Second))
 }

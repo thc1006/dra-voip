@@ -100,13 +100,6 @@ func TestReadIn(t *testing.T) {
 	}
 }
 
-func TestJudgeLoadSetup(t *testing.T) {
-	result, reasons := JudgeLoad(passing(t))
-	if result != Invalid || len(reasons) != 1 || !strings.HasPrefix(reasons[0], "setup: ") {
-		t.Errorf("JudgeLoad of a run without the files after the addition = %s, %q; want INVALID for the setup", result, reasons)
-	}
-}
-
 // loadRun is fullRun with load calls: LoadRate a second, prefix L-, from
 // 2 s before the addition to 2 s after block 2's Available, but rate(s)
 // in second s when rate gives one, answered ok in relay-1's journal and
@@ -226,15 +219,13 @@ func TestJudgeLoad(t *testing.T) {
 			}
 		}, result: Fail, reason: "m04: m04-not-held: "},
 		{name: "no prefix", change: func(t *testing.T, dir string) {
-			if err := os.Remove(filepath.Join(dir, "load", "prefix.txt")); err != nil {
-				t.Fatal(err)
-			}
-		}, result: Invalid, reason: "setup: "},
-		{name: "no counts", change: func(t *testing.T, dir string) {
-			if err := os.Remove(filepath.Join(dir, "counts.txt")); err != nil {
-				t.Fatal(err)
-			}
-		}, result: Invalid, reason: "setup: "},
+			remove(t, dir, "load/prefix.txt")
+		}, result: Invalid, reason: "m04-load-rate: open "},
+		{name: "the request seen 10 s earlier and no prefix", change: func(t *testing.T, dir string) {
+			seenEarly(t, dir)
+			remove(t, dir, "load/prefix.txt")
+		}, result: Fail, reason: "m04-read: witness request"},
+		{name: "no counts", change: func(t *testing.T, dir string) { remove(t, dir, "counts.txt") }, result: Invalid, reason: "m04: m04-media: open "},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rate := full

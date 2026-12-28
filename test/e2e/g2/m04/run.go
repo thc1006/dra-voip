@@ -17,6 +17,7 @@ limitations under the License.
 package m04
 
 import (
+	"bytes"
 	"cmp"
 	"errors"
 	"fmt"
@@ -31,6 +32,7 @@ import (
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g2"
+	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
 // AddPlan returns the plan that gives record name of eos one block more,
@@ -48,30 +50,104 @@ func AddPlan(eos []v1alpha1.EndpointOwnership, name string) (plan.Output, error)
 }
 
 // Judge judges the run in dir: its precondition and every check, as
-// Verdict combines them. A file it cannot read makes the run INVALID, but
-// a relay's journal only voids m04-journal and what needs its records. The
-// guard lines and 403 replies in Kamailio's log fail any run.
+// Verdict combines them. A file that it cannot read voids the checks that
+// need it, and one that all need voids the run. The guard lines and 403
+// replies in Kamailio's log fail any run.
 func Judge(dir string) (Result, []string) {
+	guarded := Check{"m04-guards", guards(dir)}
 	r, err := Read(dir)
-	var after v1alpha1.EndpointOwnershipList
-	var relay3 v1alpha1.RelayEpoch
-	var bqs v1alpha1.BlockQuarantineList
-	var before, now resourceapi.ResourceSliceList
-	err = errors.Join(err, g2.ReadJSON(dir, "after/endpointownerships.json", &after), g2.ReadJSON(dir, "relayepoch-3.json", &relay3),
-		g2.ReadJSON(dir, "blockquarantines.json", &bqs), g2.ReadJSON(dir, "before/resourceslices.json", &before),
-		g2.ReadJSON(dir, "after/resourceslices.json", &now))
-	file := func(name string) []byte {
-		b, ferr := os.ReadFile(filepath.Join(dir, name))
-		err = errors.Join(err, ferr)
-		return b
-	}
-	watch, werr := ReadWatch(file("eo-watch.jsonl"))
-	samples, serr := ReadSamples(file("samples.jsonl"))
-	counts, cerr := g2.ReadCounts(file("counts.txt"))
-	holderLog := file(filepath.Join("summary", "node-"+r.Holder.Spec.Node+".log"))
-	callerA, calleeA := file("call-a/"+CallA.Caller+"/out/pjsua.log"), file("call-a/"+CallA.Callee+"/out/pjsua.log")
-	j3, j3Cut := g2.WholeJournal(filepath.Join(dir, "ng-relay-3.journal"))
 	block1, berr := g2.BlockOf(r.Inventory, r.Relay)
+	// The target is the block whose record gets block 2: block 1, or
+	// relay-2's in WorkerB.
+	target, terr := g2.BlockOf(r.Inventory, r.Holder)
+	if err := errors.Join(err, berr, terr); err != nil {
+		return Verdict(nil, []Check{guarded, {"setup", void(err)}})
+	}
+	var after v1alpha1.EndpointOwnershipList
+	aerr := g2.ReadJSON(dir, "after/endpointownerships.json", &after)
+	block2 := nextOf(after.Items, target.Name)
+	av, ok := r.Available(block2.Name)
+	var available error
+	if !ok || block2.Name == "" {
+		available = fmt.Errorf("no block after %s in its record became Available after add-block", target.Name)
+	}
+	samples, serr := readWith(ReadSamples, dir, "samples.jsonl")
+	// Without av the items are judged as far as the samples go.
+	avErr, until := errors.Join(r.EventsErr, aerr), av
+	if n := len(samples); n > 0 && avErr != nil {
+		until = unix(samples[n-1].At).Add(-Margin)
+	}
+
+	var relay3 v1alpha1.RelayEpoch
+	r3err := g2.ReadJSON(dir, "relayepoch-3.json", &relay3)
+	var bqs v1alpha1.BlockQuarantineList
+	bqErr := g2.ReadJSON(dir, "blockquarantines.json", &bqs)
+	var before, now resourceapi.ResourceSliceList
+	sliceErr := errors.Join(g2.ReadJSON(dir, "before/resourceslices.json", &before), g2.ReadJSON(dir, "after/resourceslices.json", &now))
+	watch, werr := readWith(ReadWatch, dir, "eo-watch.jsonl")
+	counts, cntErr := readWith(g2.ReadCounts, dir, "counts.txt")
+	holderLog, _ := os.ReadFile(filepath.Join(dir, "summary", "node-"+r.Holder.Spec.Node+".log")) // NotHeld voids an empty log
+	j3, j3Cut := g2.WholeJournal(filepath.Join(dir, "ng-relay-3.journal"))
+	// Without one of them Up fails.
+	callerA, _ := os.ReadFile(filepath.Join(dir, "call-a", CallA.Caller, "out", "pjsua.log"))
+	calleeA, _ := os.ReadFile(filepath.Join(dir, "call-a", CallA.Callee, "out", "pjsua.log"))
+	calls := newCalls(dir)
+
+	kept, served := []string{block1.Name}, []Served{{r.Journal, r.Cut, block1}}
+	callA := g0runExit(filepath.Join(dir, "call-a"))
+	if r.Variant == WorkerB {
+		kept, served = append(kept, target.Name), append(served, Served{r.HolderJournal, r.HolderCut, target})
+	}
+	placed, up, pre := r.Placed(), r.Up(av), r.Precondition(av)
+	checks := []Check{
+		guarded,
+		{"m04-purpose", r.known()},
+		{"m04-journal", void(errors.Join(r.Cut, r.HolderCut, j3Cut))},
+		check("m04-witness", placed, aerr, func() error {
+			return cmp.Or(Witness(watch, target.KamailioSetID, block2.KamailioSetID, r.Holder.Spec.ClaimUID, r.Holder.Spec.Epoch, r.Variant != WorkerB && up == nil), void(werr))
+		}),
+		check("m04-not-held", placed, nil, func() error {
+			return cmp.Or(NotHeld(holderLog, r.Add, until, target.Name, block2.Name, target.KamailioSetID, bqs.Items), void(errors.Join(bqErr, avErr)))
+		}),
+		check("m04-available", placed, avErr, func() error { return available }),
+		check("m04-available", placed, errors.Join(aerr, sliceErr), func() error { return Gained(before.Items, now.Items, block2.Name, kept...) }),
+		check("m04-new-call", placed, errors.Join(r3err, aerr), func() error {
+			return NewCall(calls, r.hears, relay3, Served{j3, j3Cut, block2}, served...)
+		}),
+		{"m04-carried", r.Carried(up == nil)},
+		{"m04-dropped", g2.Dropped(callerA, calleeA, r.Add)},
+		check("m04-kept", placed, nil, func() error {
+			return cmp.Or(Kept(samples, r.Add, until, block1.Name, r.Relay.Spec.ClaimUID), void(serr), callA)
+		}),
+		check("m04-sdp", placed, nil, func() error { return cmp.Or(Unmoved(callerA, calleeA, r.Add, up == nil), callA) }),
+		check("m04-media", errors.Join(placed, up, r.heardA()), nil, func() error {
+			if !r.listens() {
+				return callA
+			}
+			return cmp.Or(g2.Steady(filepath.Join(dir, "call-a"), topology.G0a(), CallA, r.Add), callA)
+		}),
+		check("m04-media", errors.Join(placed, up), errors.Join(cntErr, avErr), func() error { return Counted(counts, r.Add, av) }),
+	}
+	if r.Variant == WorkerB {
+		checks = append(checks, check("m04-other-record", placed, aerr, func() error {
+			return cmp.Or(Untouched(watch, recordOf(r.Inventory, block1.Name), block2.KamailioSetID), void(werr))
+		}), check("m04-other-record", placed, bqErr, func() error { return Quarantined(bqs.Items, block1.Name) }))
+	}
+	if r.Oracle {
+		rec, err := g2.KamailioRecord(dir)
+		// Without av a call A that ended early cannot be told from a bad one.
+		checks = append(checks, Check{"m04-g2-record", void(err)},
+			check("m04-oracle call-a", r.outside(callerA, av), avErr, func() error { return r.Judged("call-a", rec) }))
+		for _, c := range calls {
+			name := filepath.Base(c)
+			checks = append(checks, check("m04-oracle "+name, placed, nil, func() error { return r.Judged(name, rec) }))
+		}
+	}
+	return Verdict(pre, checks)
+}
+
+// newCalls returns the directories of the calls N in dir, in order.
+func newCalls(dir string) []string {
 	calls, _ := filepath.Glob(filepath.Join(dir, "call-n*"))
 	// The lab's g2_call writes call-nK.exit, .log and -*.json beside each call.
 	calls = slices.DeleteFunc(calls, func(p string) bool { fi, err := os.Stat(p); return err != nil || !fi.IsDir() })
@@ -83,72 +159,17 @@ func Judge(dir string) (Result, []string) {
 		}
 	}
 	slices.Sort(calls)
-	guarded := Check{"m04-guards", guards(dir)}
-	setup := func(err error) (Result, []string) {
-		return Verdict(nil, []Check{guarded, {"setup", fmt.Errorf("%w: %w", err, ErrVoid)}})
+	return calls
+}
+
+// readWith reads file name in dir with parse, but for a last line without
+// its newline, which its writer did not finish.
+func readWith[T any](parse func([]byte) ([]T, error), dir, name string) ([]T, error) {
+	b, err := os.ReadFile(filepath.Join(dir, name))
+	if err != nil {
+		return nil, err
 	}
-	if err := errors.Join(err, werr, serr, cerr, berr); err != nil {
-		return setup(err)
-	}
-	// The target is the block whose record gets block 2: block 1, or
-	// relay-2's in WorkerB.
-	target, terr := g2.BlockOf(r.Inventory, r.Holder)
-	if terr != nil {
-		return setup(terr)
-	}
-	block2 := nextOf(after.Items, target.Name)
-	av, ok := r.Available(block2.Name)
-	var available error
-	if !ok || block2.Name == "" {
-		available = fmt.Errorf("no block after %s in its record became Available after add-block", target.Name)
-	}
-	kept, served := []string{block1.Name}, []Served{{r.Journal, r.Cut, block1}}
-	callA := g0runExit(filepath.Join(dir, "call-a"))
-	if r.Variant == WorkerB {
-		kept, served = append(kept, target.Name), append(served, Served{r.HolderJournal, r.HolderCut, target})
-	}
-	cut := errors.Join(r.Cut, r.HolderCut, j3Cut)
-	if cut != nil {
-		cut = fmt.Errorf("%w: %w", cut, ErrVoid)
-	}
-	placed, up, pre := r.Placed(), r.Up(av), r.Precondition(av)
-	// given returns a check's err, or nil when pre, which alone can explain it, failed.
-	given := func(pre, err error) error {
-		if pre != nil {
-			return nil
-		}
-		return err
-	}
-	checks := []Check{
-		guarded,
-		{"m04-purpose", r.known()},
-		{"m04-journal", cut},
-		{"m04-witness", given(placed, Witness(watch, target.KamailioSetID, block2.KamailioSetID, r.Holder.Spec.ClaimUID, r.Holder.Spec.Epoch, r.Variant != WorkerB && up == nil))},
-		{"m04-not-held", given(placed, NotHeld(holderLog, r.Add, av, target.Name, block2.Name, target.KamailioSetID, bqs.Items))},
-		{"m04-available", given(placed, errors.Join(available, Gained(before.Items, now.Items, block2.Name, kept...)))},
-		{"m04-new-call", given(placed, NewCall(calls, r.hears, relay3, Served{j3, j3Cut, block2}, served...))},
-		{"m04-carried", r.Carried(up == nil)},
-		{"m04-dropped", g2.Dropped(callerA, calleeA, r.Add)},
-		{"m04-kept", given(placed, cmp.Or(Kept(samples, r.Add, av, block1.Name, r.Relay.Spec.ClaimUID), callA))},
-		{"m04-sdp", given(placed, cmp.Or(Unmoved(callerA, calleeA, r.Add, up == nil), callA))},
-		{"m04-media", given(pre, cmp.Or(r.Media(counts, av), callA))},
-	}
-	if r.Variant == WorkerB {
-		checks = append(checks, Check{"m04-other-record", given(placed, errors.Join(Untouched(watch, recordOf(r.Inventory, block1.Name), block2.KamailioSetID),
-			Quarantined(bqs.Items, block1.Name)))})
-	}
-	if r.Oracle {
-		rec, err := g2.KamailioRecord(dir)
-		if err != nil {
-			err = fmt.Errorf("%w: %w", err, ErrVoid)
-		}
-		checks = append(checks, Check{"m04-g2-record", err}, Check{"m04-oracle call-a", given(r.outside(callerA, av), r.Judged("call-a", rec))})
-		for _, c := range calls {
-			name := filepath.Base(c)
-			checks = append(checks, Check{"m04-oracle " + name, given(placed, r.Judged(name, rec))})
-		}
-	}
-	return Verdict(pre, checks)
+	return parse(b[:bytes.LastIndexByte(b, '\n')+1])
 }
 
 // nextOf returns the block after block1 in its record of eos when it is

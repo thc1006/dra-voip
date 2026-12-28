@@ -37,8 +37,8 @@ func TestReadWatch(t *testing.T) {
 	if err != nil || len(w) != 1 || !w[0].At.Equal(addAt.Add(250*time.Millisecond)) || w[0].EO.Status.WitnessRequest.Nonce != "n1" {
 		t.Errorf("ReadWatch() = %+v, %v; want one version at %v with request n1", w, err, addAt.Add(250*time.Millisecond))
 	}
-	if _, err := ReadWatch([]byte("{\n")); err == nil || !strings.Contains(err.Error(), "watch line 1") {
-		t.Errorf("ReadWatch of a cut line: %v, want an error of line 1", err)
+	if w, err := ReadWatch(slices.Concat(b, []byte("{\n"), b)); len(w) != 2 || err == nil || !strings.Contains(err.Error(), "watch line 2") {
+		t.Errorf("ReadWatch() with line 2 cut = %+v, %v; want the other two and an error of line 2", w, err)
 	}
 }
 

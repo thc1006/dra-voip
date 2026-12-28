@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -53,10 +54,74 @@ func TestAddPlan(t *testing.T) {
 }
 
 func TestJudgeSetup(t *testing.T) {
-	result, reasons := Judge(passing(t))
-	if result != Invalid || len(reasons) != 1 || !strings.HasPrefix(reasons[0], "setup: ") || !strings.Contains(reasons[0], "after/endpointownerships.json") {
-		t.Errorf("Judge of a run without the files after the addition = %s, %q; want INVALID for the setup", result, reasons)
+	for _, judge := range []func(string) (Result, []string){Judge, JudgeLoad} {
+		if result, reasons := judge(t.TempDir()); result != Invalid || len(reasons) != 1 || !strings.HasPrefix(reasons[0], "setup: ") {
+			t.Errorf("an empty directory: %s, %q; want INVALID for the setup", result, reasons)
+		}
 	}
+}
+
+// cutLast cuts the end off the last line of DIR/name.
+func cutLast(name string) func(*testing.T, string) {
+	return func(t *testing.T, dir string) { edit(t, dir, name, func(s string) string { return s[:len(s)-9] }) }
+}
+
+// A run without one of its files is INVALID, but fails when the others
+// show a failure.
+func TestJudgeMissingFile(t *testing.T) {
+	// The checks that each file voids.
+	for name, checks := range map[string][]string{
+		"after/endpointownerships.json": {"m04-witness", "m04-not-held", "m04-available", "m04-new-call", "m04-media"},
+		"after/resourceslices.json":     {"m04-available"},
+		"blockquarantines.json":         {"m04-not-held"},
+		"eo-watch.jsonl":                {"m04-witness"},
+		"counts.txt":                    {"m04-media"},
+		nodeA + ".log":                  {"m04-not-held"},
+		nodeA + "-events.jsonl":         {"m04-not-held", "m04-available", "m04-media"},
+		"ng-relay-1.journal":            {"m04-journal"},
+		"ng-relay-3.journal":            {"m04-journal"},
+		"relayepoch-3.json":             {"m04-new-call"},
+		"call-a/ua-a/out/pjsua.log":     {"m04-precondition"},
+		"call-a/ua-b/out/pjsua.log":     {"m04-precondition"},
+	} {
+		dir := fullRun(t)
+		remove(t, dir, name)
+		want := filepath.Base(name)
+		if name == nodeA+".log" {
+			want = "the holder's log: the log is empty"
+		}
+		result, reasons := Judge(dir)
+		for _, c := range checks {
+			if c = c + ": "; result != Invalid || !slices.ContainsFunc(reasons, func(r string) bool { return strings.HasPrefix(r, c) && strings.Contains(r, want) }) {
+				t.Errorf("without %s: Judge() = %s, %q; want INVALID with %s for %q", name, result, reasons, c, want)
+			}
+		}
+		rewritten(t, dir)
+		for _, judge := range []func(string) (Result, []string){Judge, JudgeLoad} {
+			if result, reasons := judge(dir); result != Fail || !strings.Contains(reasons[0], "m04-kept: ") {
+				t.Errorf("endpoint.json changed, without %s: %s, %q; want FAIL for m04-kept", name, result, reasons)
+			}
+		}
+	}
+}
+
+// silent makes seconds 60 and 61 of ua-b's recording of call A silent.
+func silent(t *testing.T, dir string) {
+	t.Helper()
+	file := filepath.Join(dir, "call-a", CallA.Callee, "out", filepath.Base(g0a.RecFile))
+	info, s, err := wav.Read(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clear(s[60*8000 : 62*8000])
+	if err := wav.Write(file, info.SampleRate, s); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// countsStop ends block 1's counts in the step.
+func countsStop(t *testing.T, dir string) {
+	edit(t, dir, "counts.txt", func(s string) string { return s[:strings.Index(s, "179779496")] })
 }
 
 // records rewrites DIR/endpointownerships.json in dir with change of the
@@ -158,6 +223,9 @@ func unanswered(t *testing.T, dir string) {
 		return strings.ReplaceAll(s, `"nonce":"cc9c98d3c7a63d877967e28d8f882fa9","readTime"`, `"nonce":"x","readTime"`)
 	})
 }
+
+// nodeA is the start of the names of the node's files in testdata/run.
+const nodeA = "summary/node-dravoip-g1-g2-m04-worker"
 
 // quarantined adds a BlockQuarantine of block 1.
 func quarantined(t *testing.T, dir string) {
@@ -423,9 +491,56 @@ func TestJudge(t *testing.T) {
 				return strings.Join(keep, "")
 			})
 		}, result: Fail, reason: "m04-available: ", more: true},
-		{name: "counts stop in the step", change: func(t *testing.T, dir string) {
-			edit(t, dir, "counts.txt", func(s string) string { return s[:strings.Index(s, "179779496")] })
-		}, result: Fail, reason: "m04-media: "},
+		{name: "counts stop in the step", change: countsStop, result: Fail, reason: "m04-media: "},
+		{name: "counts stop and A not recorded", change: func(t *testing.T, dir string) {
+			countsStop(t, dir)
+			unrecorded(t, dir)
+		}, result: Fail, reason: "m04-media: ", more: true},
+		{name: "A's callee hears a gap", change: silent, result: Fail, reason: "m04-media: ua-b does not hear ua-a throughout"},
+		{name: "A's callee hears a gap and no counts", change: func(t *testing.T, dir string) {
+			silent(t, dir)
+			remove(t, dir, "counts.txt")
+		}, result: Fail, reason: "m04-media: ua-b does not hear ua-a throughout", more: true},
+		{name: "counts stop and no journal of relay-1", change: func(t *testing.T, dir string) {
+			countsStop(t, dir)
+			remove(t, dir, "ng-relay-1.journal")
+		}, result: Fail, reason: "m04-media: ", more: true},
+		{name: "A's callee hears a gap and no journal of relay-1", change: func(t *testing.T, dir string) {
+			silent(t, dir)
+			remove(t, dir, "ng-relay-1.journal")
+		}, result: Fail, reason: "m04-media: ua-b does not hear ua-a throughout", more: true},
+		{name: "counts stop beside no journal of relay-1, A outside block 1", change: func(t *testing.T, dir string) {
+			records(t, dir, "before", outside)
+			countsStop(t, dir)
+			remove(t, dir, "ng-relay-1.journal")
+		}, result: Invalid, reason: "m04-precondition: ", more: true},
+		{name: "block 1 quarantined and no node log", change: func(t *testing.T, dir string) {
+			quarantined(t, dir)
+			remove(t, dir, nodeA+".log")
+		}, result: Fail, reason: "m04-not-held: "},
+		{name: "the last sample cut", change: cutLast("samples.jsonl"), result: Pass},
+		{name: "a broken sample", change: func(t *testing.T, dir string) {
+			edit(t, dir, "samples.jsonl", func(s string) string { return "{\n" + s })
+		}, result: Invalid, reason: "m04-kept: sample 1: "},
+		{name: "endpoint.json changed after a broken sample", change: func(t *testing.T, dir string) {
+			rewritten(t, dir)
+			edit(t, dir, "samples.jsonl", func(s string) string { return "{\n" + s })
+		}, result: Fail, reason: "m04-kept: at "},
+		{name: "the watch's last line cut", change: cutLast("eo-watch.jsonl"), result: Pass},
+		{name: "a broken line in the watch", change: func(t *testing.T, dir string) {
+			edit(t, dir, "eo-watch.jsonl", func(s string) string { return "{\n" + s })
+		}, result: Invalid, reason: "m04-witness: watch line 1: "},
+		{name: "a broken line in the counts", change: func(t *testing.T, dir string) {
+			edit(t, dir, "counts.txt", func(s string) string { return "x\n" + s })
+		}, result: Invalid, reason: "m04-media: count 1: "},
+		{name: "no dialog counted after a broken line in the watch", change: func(t *testing.T, dir string) {
+			noDialog(t, dir)
+			edit(t, dir, "eo-watch.jsonl", func(s string) string { return "{\n" + s })
+		}, result: Fail, reason: "m04-witness: witness "},
+		{name: "endpoint.json changed and the last sample cut", change: func(t *testing.T, dir string) {
+			rewritten(t, dir)
+			cutLast("samples.jsonl")(t, dir)
+		}, result: Fail, reason: "m04-kept: at "},
 		{name: "call A's g0run exited 0", change: func(t *testing.T, dir string) {
 			write(t, dir, map[string]string{"run.json": checkRun, "call-a.exit": "0\n"})
 		}, result: Pass},
@@ -437,7 +552,7 @@ func TestJudge(t *testing.T) {
 		}, result: Invalid, reason: "m04-kept: call-a: g0run exited", more: true},
 		{name: "counts stop and call A's g0run exited 1", change: func(t *testing.T, dir string) {
 			write(t, dir, map[string]string{"run.json": checkRun, "call-a.exit": "1\n"})
-			edit(t, dir, "counts.txt", func(s string) string { return s[:strings.Index(s, "179779496")] })
+			countsStop(t, dir)
 		}, result: Fail, reason: "m04-media: ", more: true},
 		{name: "endpoint.json changed and call A's g0run exited 1", change: func(t *testing.T, dir string) {
 			write(t, dir, map[string]string{"run.json": checkRun, "call-a.exit": "1\n"})
