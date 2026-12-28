@@ -51,6 +51,7 @@ var Judges = map[string]func(dir string) ([]g1.Observation, error){
 	"M16":     withCalls(gatefault.M16),
 	"M17":     M17,
 	"M18":     g2.M18,
+	"NG02":    g2.NG02,
 	"NG03":    g2.NG03,
 	"NG04":    g2.NG04,
 	"NG05":    withCalls(gatefault.NG05),

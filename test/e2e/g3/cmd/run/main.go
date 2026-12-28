@@ -55,8 +55,8 @@ import (
 // cases are the G3 cases, as docs/cases/g3.md runs them on kind, the
 // trial case T01 and the quiet window's checks Q01 on the lab, the G2
 // cases of L5's drivers, which run on kind and on the lab, and on the lab
-// the gate fault cases M10, M11, M16, NG05 and NG11, M07's restart of Kamailio
-// and the SIP cases M13 and NG13.
+// NG02, the gate fault cases M10, M11, M16, NG05 and NG11, M07's restart of
+// Kamailio and the SIP cases M13 and NG13.
 var cases = []g3.Case{
 	{ID: "B02", LabDriver: "test/e2e/g3/b02lab.sh", G2: true, Relays: true, Blocks: 2, MediaPorts: 256, Variants: []g3.Variant{{Name: "dra"}}},
 	{ID: "D03", Driver: "test/e2e/g3/d03.sh", LabDriver: "test/e2e/g3/d03lab.sh", HoldsRelay: true, Faults: true, Variants: d03Groups,
@@ -143,6 +143,8 @@ var cases = []g3.Case{
 		// Kind has no lab bridge to forge packets at.
 		{Name: "bridge", Env: []string{"M18_PART=bridge"}},
 	}}},
+	{ID: "NG02", LabDriver: "test/e2e/g2/m18.sh", G2: true, Relays: true, Blocks: 2,
+		Variants: []g3.Variant{{Name: "run", Env: []string{"M18_PART=ng02"}}}},
 	{ID: "NG03", Driver: "test/e2e/g2/m18.sh", LabDriver: "test/e2e/g2/m18.sh", G2: true, Relays: true, Blocks: 2,
 		Variants: []g3.Variant{{Name: "run", Env: []string{"M18_PART=ng03"}}}},
 	{ID: "NG05", LabDriver: "test/e2e/g2/gatefault-lab.sh", G2: true, Relays: true, RelayFaults: true, Blocks: 2,
