@@ -18,8 +18,10 @@ package nat
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 
 	"github.com/mdlayher/netlink"
 	"golang.org/x/sys/unix"
@@ -29,6 +31,7 @@ import (
 // lacks.
 const (
 	ctGet         = 1<<8 | 1 // subsystem ctnetlink, IPCTNL_MSG_CT_GET
+	ctDelete      = 1<<8 | 2 // IPCTNL_MSG_CT_DELETE
 	ctaTupleOrig  = 1
 	ctaTupleReply = 2
 	ctaTimeout    = 7
@@ -69,6 +72,31 @@ func Flows(ns int) ([]Mapping, error) {
 		}
 	}
 	return out, nil
+}
+
+// DeleteFlows deletes ms from the conntrack table of the network namespace
+// ns, a file descriptor, or of the caller's if ns is 0. A flow that is gone
+// already is no error. It needs the same module as Flows.
+func DeleteFlows(ns int, ms []Mapping) error {
+	c, err := netlink.Dial(unix.NETLINK_NETFILTER, &netlink.Config{NetNS: ns})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = c.Close() }()
+	for _, m := range ms {
+		b, err := flow(m)
+		if err != nil {
+			return err
+		}
+		_, err = c.Execute(netlink.Message{
+			Header: netlink.Header{Type: ctDelete, Flags: netlink.Request | netlink.Acknowledge},
+			Data:   slices.Concat(nfgenmsg, b),
+		})
+		if err != nil && !errors.Is(err, unix.ENOENT) {
+			return fmt.Errorf("delete the flow of %v to %v: %w", m.Inner, m.Remote, err)
+		}
+	}
+	return nil
 }
 
 // nfgenmsg is the struct before the attributes, for IPv4.
@@ -136,4 +164,25 @@ func (t *tuple) decode(ad *netlink.AttributeDecoder) error {
 		}
 	}
 	return nil
+}
+
+// flow encodes m's original tuple.
+func flow(m Mapping) ([]byte, error) {
+	ae := netlink.NewAttributeEncoder()
+	ae.ByteOrder = binary.BigEndian
+	ae.Nested(ctaTupleOrig, func(t *netlink.AttributeEncoder) error {
+		t.Nested(ctaTupleIP, func(ip *netlink.AttributeEncoder) error {
+			ip.Bytes(ctaIPv4Src, m.Inner.Addr().AsSlice())
+			ip.Bytes(ctaIPv4Dst, m.Remote.Addr().AsSlice())
+			return nil
+		})
+		t.Nested(ctaTupleProto, func(p *netlink.AttributeEncoder) error {
+			p.Uint8(ctaProtoNum, unix.IPPROTO_UDP)
+			p.Uint16(ctaSrcPort, m.Inner.Port())
+			p.Uint16(ctaDstPort, m.Remote.Port())
+			return nil
+		})
+		return nil
+	})
+	return ae.Encode()
 }
