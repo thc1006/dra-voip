@@ -40,7 +40,7 @@ var judgeFormal, analyzeCall = g0b.JudgeFormal, g0b.Analyze
 // whatever the reset showed.
 func FirstCall(raw string, rec *runjson.G2, recErr error) Observation {
 	c := check{kind: "d11-call-1"}
-	r, err := judgeCall(raw, rec)
+	r, err := JudgeCall(raw, "call-1", rec)
 	switch {
 	case err != nil:
 		c.voidf("observation-requirement", "call 1 was not judged: %v", err)
@@ -83,10 +83,11 @@ func JudgeCheck(dir string) (runjson.Run, error) {
 	return r, nil
 }
 
-// judgeCall judges the run in raw/call-1, a formal one or a check, and
-// returns its run.json.
-func judgeCall(raw string, rec *runjson.G2) (runjson.Run, error) {
-	dir := filepath.Join(raw, "call-1")
+// JudgeCall judges the run in raw/name that lib.sh's g2_call placed, a
+// formal one or a check, and returns its run.json. A formal one's gets rec,
+// the case's G2 record, with the snapshots of raw taken after the call.
+func JudgeCall(raw, name string, rec *runjson.G2) (runjson.Run, error) {
+	dir := filepath.Join(raw, name)
 	r, err := readRun(dir)
 	if err != nil || len(r.NotStarted) > 0 {
 		return r, err
@@ -107,7 +108,7 @@ func judgeCall(raw string, rec *runjson.G2) (runjson.Run, error) {
 		name string
 		at   *runjson.ID
 	}{{"g2-setauthorities", "setauthorities", &g.SetAuthority}, {"g2-controlterms", "controlterms", &g.ControlTerm}} {
-		b, err := os.ReadFile(filepath.Join(raw, "call-1-"+s.name+".json"))
+		b, err := os.ReadFile(filepath.Join(raw, name+"-"+s.name+".json"))
 		if err == nil {
 			err = kept.Save(dir, s.id, "api-snapshot", "g2/"+s.name+"-at-call.json", b)
 		}
