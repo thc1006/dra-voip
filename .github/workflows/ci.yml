@@ -78,7 +78,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           # all is the G0 images; the Go images are named.
-          every='all dra-voip-node voip-controller voip-relay voip-kamailio-executor'
+          every='all pjsua-dtls dra-voip-node voip-controller voip-relay voip-kamailio-executor'
           code=true g2_path=true images=true kind=true media=true rollback=true smoke=true workflows=true image_names=$every
           changed=$RUNNER_TEMP/changed
           # HEAD is the pull request merge commit. Its files are taken from
@@ -148,6 +148,8 @@ jobs:
                   images/dra-voip-node/* | images/voip-controller/* | images/voip-relay/* | images/voip-kamailio-executor/*)
                   name=${f#images/}
                   names=("${name%%/*}")
+                  # Built from the same files.
+                  [[ $f != images/pjsua/* ]] || names+=(pjsua-dtls)
                   ;;
                 # The images job runs it on the pjsua image.
                 hack/test-pjsua-wrapper.sh) names=(pjsua) ;;

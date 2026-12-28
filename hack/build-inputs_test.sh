@@ -54,7 +54,7 @@ same() {
 check() {
   ctr=${3:-dravoip-verify-inputs-$1-$$}
   same "$1" "$2" sbom.txt sbom.sha256
-  if [[ $1 == pjsua ]]; then
+  if [[ $1 == pjsua || $1 == pjsua-dtls ]]; then
     same "$1" "$2" flush-patch.txt upstream.patch.sha256
     same "$1" "$2" jbmain.c pjsua.main.sha256
   fi
