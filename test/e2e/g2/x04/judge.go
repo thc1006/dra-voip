@@ -35,12 +35,12 @@ import (
 // JudgeX04 judges the run of variant in dir, which x04lab.sh left as for
 // JudgeM12: x04-topology, x04-order on the handover that handover.json
 // names, x04-records, x04-route, x04-a-planned-end, x04-a-c-isolation,
-// x04-crosstalk, x04-refuse-layers and, in a variant with the node's
-// restart, row 8, x04-a-restart-identity, x04-b-control and
-// x04-a-resume-audio, and in stale-sender x04-stale-quarantine. A file
-// that is missing or does not parse voids only the observations that need
-// it, so that what the others show of a driver that stopped early still
-// fails.
+// x04-crosstalk, x04-refuse-layers, x04-audio-presence, x04-c-audio if
+// there is a call c, and, in a variant with the node's restart, row 8,
+// x04-a-restart-identity, x04-b-control and x04-a-resume-audio, and in
+// stale-sender x04-stale-quarantine. A file that is missing or does not
+// parse voids only the observations that need it, so that what the others
+// show of a driver that stopped early still fails.
 func JudgeX04(dir, variant string) ([]g1.Observation, error) {
 	steps, err := Steps(variant)
 	if err != nil {
@@ -68,6 +68,10 @@ func JudgeX04(dir, variant string) ([]g1.Observation, error) {
 	add("x04-a-c-isolation", func() (g1.Observation, error) { return Isolation(dir, variant) })
 	add("x04-crosstalk", func() (g1.Observation, error) { return Crosstalk(dir, variant) })
 	add("x04-refuse-layers", func() (g1.Observation, error) { return RefuseLayers(dir, variant) })
+	add("x04-audio-presence", func() (g1.Observation, error) { return AudioPresence(dir, variant) })
+	if slices.Contains(steps, "19") {
+		add("x04-c-audio", func() (g1.Observation, error) { return CallCAudio(dir, variant) })
+	}
 	if slices.Contains(steps, "8") {
 		add("x04-a-restart-identity", func() (g1.Observation, error) { return RestartIdentity(dir) })
 		add("x04-b-control", func() (g1.Observation, error) { return BControl(dir) })
