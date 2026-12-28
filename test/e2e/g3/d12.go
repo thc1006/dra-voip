@@ -366,7 +366,7 @@ func callDue(dir string) (due bool, voids []string) {
 		voids = []string{err.Error()}
 	}
 	due = slices.Contains(strings.Fields(string(b)), "g2")
-	for _, name := range []string{"relay.exit", "call.exit", "call-setauthorities.json", "call"} {
+	for _, name := range []string{"relay.exit", "relay-setauthorities.json", "call.exit", "call-setauthorities.json", "call"} {
 		_, err := os.Stat(filepath.Join(dir, name))
 		due = due || err == nil
 	}

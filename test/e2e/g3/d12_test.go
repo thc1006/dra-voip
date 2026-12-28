@@ -460,6 +460,7 @@ func TestD12RefusedSet(t *testing.T) {
 	refusedSet := d12Sets(fmt.Sprintf(d12Set, 1, "u2", true), fmt.Sprintf(d12Set, 2, "u1", false))
 	otherSet := map[string]string{"call/topology.json": `{"Sets": {"ua-a": 2}}`}
 	noCall := map[string]string{"relay.exit": "1\n", "relay-setauthorities.json": refusedSet}
+	setsOnly := map[string]string{"relay-setauthorities.json": refusedSet, "install.txt": "-", "call-setauthorities.json": "-", "call/run.json": "-", "call/topology.json": "-"}
 	for _, tc := range []struct {
 		name  string
 		r     Refused
@@ -476,6 +477,7 @@ func TestD12RefusedSet(t *testing.T) {
 		{"no claim", refused(t), "claim-before.json", nil, "INVALID"},
 		{"a call to another set, no answer of the Prepare", unprepared, "", otherSet, "INVALID"},
 		{"no call, no answer of the Prepare", unprepared, "", noCall, "FAIL"},
+		{"no file of the call but relay-setauthorities.json", refused(t), "", setsOnly, "FAIL"},
 		{"no call and no set of the refused claim, no answer of the Prepare", unprepared, "", map[string]string{"relay.exit": "1\n"}, "INVALID"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
