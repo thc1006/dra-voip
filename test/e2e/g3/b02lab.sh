@@ -16,17 +16,19 @@
 
 # Usage: KUBECONFIG=FILE LAB_STATE=DIR STAGE=DIR test/e2e/g3/b02lab.sh OUT_DIR 3<LAB_LOCK
 #
-# The DRA arm of B02 on the lab, on the G2 path that hack/lab/g3.sh
-# installed with relay-1 on worker-a, relay-2 on worker-b and two blocks
-# of 256 media ports on each: relay-3 is added on worker-a while a call
-# runs and probe calls are placed. The probes start B02_BEFORE seconds,
+# The DRA arm of B02 and, with B01_ARM=dra or baseline, an arm of B01 on
+# the lab, on the G2 path that hack/lab/g3.sh installed with relay-1 on
+# worker-a, relay-2 on worker-b and two blocks of 256 media ports on each,
+# for the arm baseline with g3.sh's option of that name: relay-3 is added
+# on worker-a while a call runs and probe calls are placed. The probes start B02_BEFORE seconds,
 # 30 by default, before the request, one every B02_PERIOD seconds, 5 by
 # default, and go on for B02_AFTER seconds, 120 by default, once relay-3
 # is a candidate, or was Ready and no candidate within 120 s. When it was
 # not Ready, OUT_DIR/gave-up has the time at which the driver stopped
 # waiting. OUT_DIR/plan.json has the planned times, and OUT_DIR/expansion.json
 # when the watches saw each step, the probes and the call's media gaps.
-# OUT_DIR gets what go run ./test/e2e/g3/cmd/judge B02 OUT_DIR reads.
+# OUT_DIR gets what go run ./test/e2e/g3/cmd/judge B02 OUT_DIR, or B01,
+# reads.
 
 set -o errexit -o nounset -o pipefail
 
@@ -38,7 +40,14 @@ out=$(realpath -e "$1") stage=${STAGE:?}
 . "$root/test/e2e/g3/f02lib.sh"
 # shellcheck source=test/e2e/g3/callslib.sh
 . "$root/test/e2e/g3/callslib.sh"
-before=${B02_BEFORE:-30} period=${B02_PERIOD:-5} after=${B02_AFTER:-120} ns=voip-ns1
+before=${B02_BEFORE:-30} period=${B02_PERIOD:-5} after=${B02_AFTER:-120} ns=voip-ns1 arm=${B01_ARM:-dra}
+watches=(relays pods) flags=(-call call)
+case $arm in
+dra) watches+=(claims) ;;
+# lib.sh reads baseline.
+baseline) baseline=1 flags+=(-baseline) ;;
+*) echo "b02lab.sh: B01_ARM is dra or baseline, not $arm" >&2; exit 2 ;;
+esac
 # Without k's request timeout, which would end the watches.
 # shellcheck disable=SC2034 # f02lib.sh reads it
 kubectl=(kubectl --kubeconfig "$kc")
@@ -51,24 +60,30 @@ finish() {
 trap finish EXIT
 
 # media prints where relay $1 takes media, as IP:FIRST-LAST, from the block
-# that the watch first saw its claim have: the claim may be gone by now.
+# that the watch first saw its claim have, or its Pod name in the baseline:
+# both may be gone by now.
 media() {
   local block
-  block=$(cut -d' ' -f2- "$out/claims-watch.json" | jq -ern --arg pod "$1" 'first(inputs.object |
-    select(any(.metadata.ownerReferences[]?; .name == $pod)) | .status.allocation.devices.results[0].device // empty)')
+  if [[ $arm == baseline ]]; then
+    block=$(cut -d' ' -f2- "$out/pods-watch.json" | jq -ern --arg pod "$1" 'first(inputs.object |
+      select(.metadata.name == $pod) | .metadata.annotations["dra.voip/block"] // empty)')
+  else
+    block=$(cut -d' ' -f2- "$out/claims-watch.json" | jq -ern --arg pod "$1" 'first(inputs.object |
+      select(any(.metadata.ownerReferences[]?; .name == $pod)) | .status.allocation.devices.results[0].device // empty)')
+  fi
   k get endpointownerships -o json |
     jq -er --arg b "$block" 'first(.items[].spec.blocks[] | select(.name == $b)) | "\(.advertisedIP):\(.mediaFirst)-\(.mediaLast)"'
 }
 
 relay_ready() { k get -n "$ns" pod relay-3 -o json | jq -e 'any(.status.conditions[]?; .type == "Ready" and .status == "True")' >/dev/null; }
 
-jq -n --argjson before "$before" --argjson period "$period" --argjson after "$after" \
-  '{arm: "dra", relays: 2, before: $before, period: $period, after: $after}' >"$out/plan.json"
+jq -n --arg arm "$arm" --argjson before "$before" --argjson period "$period" --argjson after "$after" \
+  '{arm: $arm, relays: 2, before: $before, period: $period, after: $after}' >"$out/plan.json"
 f02_timed "$out/relays-watch.json" relays -n "$ns"
 f02_timed "$out/pods-watch.json" pods -n "$ns"
-f02_timed "$out/claims-watch.json" resourceclaims -n "$ns"
+[[ $arm == baseline ]] || f02_timed "$out/claims-watch.json" resourceclaims -n "$ns"
 # relay-1 is in each, so a watch has started once its file has a line.
-for f in relays pods claims; do wait_for 30 "test -s '$out/$f-watch.json'"; done
+for f in "${watches[@]}"; do wait_for 30 "test -s '$out/$f-watch.json'"; done
 
 log "the call and the probes"
 call_start
@@ -83,7 +98,6 @@ if g2_relay "$ns" relay-3 worker-a || relay_ready; then
 else
   date -u +%FT%T.%NZ >"$out/gave-up"
 fi
-flags=(-call call)
 if m=$(media relay-3); then
   echo "$m" >"$out/added-media"
   flags+=(-media "$m")

@@ -7,8 +7,8 @@ The manifests live in [deployments/baselines](../../deployments/baselines).
 
 ## The workload
 
-Every baseline carries the same call as the DRA path: the G0a call of
-`g0run m01 -network`, the one `hack/demo/demo.sh` places. ua-a calls ua-b through our
+Unless its section says otherwise, a baseline carries the same call as the DRA path: the
+G0a call of `g0run m01 -network`, the one `hack/demo/demo.sh` places. ua-a calls ua-b through our
 Kamailio for 20 seconds in PCMU at 8 kHz, each UA plays its own test tone, and g0run
 checks the packet capture and that each UA recorded the other's tone. The relay runs
 outside g0run, so only the relay changes between the DRA path and a baseline: where it
@@ -20,20 +20,23 @@ gets one block of 256 media ports, the size of the demo's blocks.
 What runs: the chart with dra-voip-node and voip-relay built for the baseline authority.
 The relays keep the gate, the epoch and the drain barrier, and dra-voip-node keeps its
 socket scan and pidfd tracking; only the block comes from an ordinary controller instead
-of a ResourceClaim. Baseline blocks carry `authority: baseline` and use their own ports
-(media 21000 to 21511, gate 25101 and 25102, backend 26101 and 26102), so they never share
-a block with the DRA path. The two groups run in AB and BA pairs.
+of a ResourceClaim. The relay's Pod names its block and a grant, and waits at a scheduling
+gate until dra-voip-node has granted the block. Baseline blocks carry `authority: baseline`.
+The lab is reverted to its base snapshot before each group's run, so the groups never share a
+block. In one attempt, both draw the same ports from the same seed. The two groups run in AB
+and BA pairs.
 
-Calls: the workload, with the relay at its worker's address, its block's gate port and
-media range.
+Calls: one scripted call that runs on while the relay is added, and scripted probe calls of
+2 seconds beside it, over our Kamailio.
 
 Measured, from the moment the test asks for one more relay: when the request is accepted,
 when the block is given (the DRA group's claim allocation, the controller's assignment in
 B01), when the Pod is Ready, whether probe calls keep connecting meanwhile, and when the
 new relay carries its first call with media in both directions.
 
-Not yet deployable: voip-relay accepts only blocks of authority `dra`, and there is no
-baseline build of dra-voip-node and no controller that assigns baseline blocks.
+In the lab, `hack/lab/g2stage.sh -baseline` builds the images and the G3 runner's case B01
+runs both groups. [docs/cases/g3.md](../../docs/cases/g3.md) describes the runs. On kind there
+is no driver.
 
 ## B02: KubeVoIP replica change
 
