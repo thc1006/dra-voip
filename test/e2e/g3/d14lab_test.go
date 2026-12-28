@@ -22,6 +22,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -30,8 +31,9 @@ import (
 	"github.com/thc1006/dra-voip/test/e2e/g3/labfake"
 )
 
-// runD14Lab runs d14lab.sh with extra in its environment on a fake lab whose labctl
-// boots worker-a again at each step, whose fault hits name the point of
+// runD14Lab runs d14lab.sh, or d14etcdlab.sh for a variant etcd-*, with
+// extra in its environment on a fake lab whose labctl boots worker-a again
+// at each step on it, whose fault hits name the point of
 // the faults.json written to worker-a, and whose slice watch runs for
 // 30 s, or ends at once with FAKE_WATCH_ENDS set. A second after it
 // starts, the watch calls kubectl slice-event, which the calls show; the
@@ -40,11 +42,11 @@ import (
 // worker-b, or on FAKE_CONTROLLER_NODE. ssh fails the commands that match
 // FAKE_SSH_FAIL from match FAKE_SSH_FAIL_FROM on, 1 by default, and else
 // logs what it reads. The relays are candidates from the second read of the
-// SetAuthorities, and the stage's g0run leaves the run.json of a call
-// between the snapshot and the revert and ends with FAKE_CALL_EXIT, 0 by
-// default. The record has a new writeID at each read, for the first
-// FAKE_WRITES reads when that is set. It returns the output directory, the
-// lab's calls and the driver's error.
+// SetAuthorities, relay-1's log shows media once a call was placed, and the
+// stage's g0run leaves the run.json of a call between the snapshot and the
+// revert and ends with FAKE_CALL_EXIT, 0 by default. The record has a new
+// writeID at each read, for the first FAKE_WRITES reads when that is set.
+// It returns the output directory, the lab's calls and the driver's error.
 // FAKE_NOT_BACK keeps dra-voip-node from registering after the revert, and
 // FAKE_NOT_READY worker-a from being Ready then.
 func runD14Lab(t *testing.T, extra ...string) (string, string, error) {
@@ -64,6 +66,8 @@ func runD14Lab(t *testing.T, extra ...string) (string, string, error) {
   case "$*" in *endpointownerships*) cat "${FAKE_EO_WATCH:-/dev/null}" ;; esac
   [ -n "${FAKE_WATCH_ENDS:-}" ] || exec sleep 30 ;;
 *"get endpointownerships"*)
+  # The API server has no record in the first read after a restore.
+  [ ! -e ` + filepath.Join(fake, "restored") + ` ] || second 2 restored-eo || exit 1
   [ "$(cat ` + filepath.Join(fake, "writes") + ` 2>/dev/null | wc -l)" -ge "${FAKE_WRITES:-99}" ] || echo >>` + filepath.Join(fake, "writes") + `
   echo '{"items": [{"metadata": {"name": "r-a", "uid": "u", "resourceVersion": "7"}, "spec": {"owners": [{"nodeName": "worker-a"}], "blocks": [{"name": "b1"}]}, "status": {"writeID": "w'"$(cat ` + filepath.Join(fake, "writes") + ` 2>/dev/null | wc -l)"'"}}]}' ;;
 *"get relayepochs"*)
@@ -77,7 +81,7 @@ func runD14Lab(t *testing.T, extra ...string) (string, string, error) {
   echo '{"status": {"nodeInfo": {"bootID": "boot-'$boot'"}, "conditions": [{"type": "Ready", "status": "'$ready'"}]}}' ;;
 *"get node worker-a -o jsonpath={.status.addresses"*) echo 10.78.0.11 ;;
 *"get node worker-a"*) echo "boot-$boot" ;;
-*"logs -n voip-ns1 "*" -c relay") echo "log $*"; [ -z "${FAKE_LOG_FAIL:-}" ] || exit 1 ;;
+*"logs -n voip-ns1 "*" -c relay") echo "log $*"; [ -z "${FAKE_LOG_FAIL:-}" ] || exit 1; [ ! -e ` + filepath.Join(fake, "called") + ` ] || printf 'Confirmed peer address\n%.0s' 1 2 3 4 ;;
 *"get -n dra-voip-system pod/node-a -o jsonpath"*) echo dra-voip-node:t ;;
 *"get pod -n dra-voip-system"*) echo pod/node-a ;;
 *"get pods -n dra-voip-system -l app.kubernetes.io/name=dra-voip-node"*) echo '{"items": [{"spec": {"nodeName": "worker-a"}}]}' ;;
@@ -117,6 +121,11 @@ in=$(cat)
 [ -z "$in" ] || echo "stdin $in" >>` + calls + `
 `, filepath.Join(state, "bin", "current", "labctl"): `#!/bin/sh
 echo "labctl $*" >>` + calls + `
+case "$1" in etcd-*)
+  [ -z "${FAKE_ETCD_FAIL:-}" ] || exit 1
+  [ "$1" != etcd-restore ] || touch ` + filepath.Join(fake, "restored") + `
+  echo '{"name": "d14", "op": "'"${1#etcd-}"'", "snapshot": {"hash": 5}, "started": "1970-01-01T00:02:45Z", "ended": "1970-01-01T00:02:46Z"}'; exit ;;
+esac
 [ "$1" = worker-revert ] && [ -n "${FAKE_REVERT_FAIL:-}" ] && exit 1
 [ "$1" = worker-snapshot ] && [ -n "${FAKE_SNAPSHOT_FAIL:-}" ] && exit 1
 [ "$1" = worker-snapshot-delete ] || echo $(($(cat ` + boot + ` 2>/dev/null || echo 0) + 1)) >` + boot + `
@@ -126,6 +135,7 @@ echo '{"vm": "worker-a", "name": "d14", "op": "'"${1#worker-}"'", "state": "runn
 exec /usr/bin/date "$@"
 `, filepath.Join(state, "stage", "bin", "g0run"): `#!/bin/sh
 echo "g0run $*" >>` + calls + `
+touch ` + filepath.Join(fake, "called") + `
 while [ "$1" != -out ]; do shift; done
 mkdir -p "$2" && echo '` + m07Run(t, 100, 160) + `' >"$2/run.json"
 exit "${FAKE_CALL_EXIT:-0}"
@@ -133,7 +143,11 @@ exit "${FAKE_CALL_EXIT:-0}"
 	out := t.TempDir()
 	// g3.sh leaves the batch of table inet dravoip there.
 	labfake.WriteFiles(t, map[string]string{filepath.Join(out, "nft-worker-a.batch"): "add table inet dravoip\n"})
-	cmd := exec.Command(filepath.Join("..", "..", "..", "test", "e2e", "g3", "d14lab.sh"), out)
+	script := "d14lab.sh"
+	if slices.ContainsFunc(extra, func(e string) bool { return strings.HasPrefix(e, "D14_VARIANT=etcd-") }) {
+		script = "d14etcdlab.sh"
+	}
+	cmd := exec.Command(filepath.Join("..", "..", "..", "test", "e2e", "g3", script), out)
 	cmd.Env = append(append(os.Environ(), append(env, "D14_SETTLE=0")...), extra...)
 	// A watch left running holds the output open past the driver's end.
 	cmd.WaitDelay = 5 * time.Second
@@ -284,7 +298,7 @@ func TestD14LabTimes(t *testing.T) {
 `})
 	want := "first-answer\t1.5\tslice-seen\nwarning\t0.5\tWARN heartbeat not written err=\"connection reset\"\n" +
 		"grant-cas\t1.6\tt1 ok\ngrant-cas\t1.7\tt2 conflict\nprepared\t1.8\tc1\nwitness\t1.25\t3 dialogs\nquarantined\t2.5\tb1\nblockquarantine\t2\tq1 b1 WitnessDialog\n"
-	for variant, log := range map[string]string{"memory-call": log, "memory-after-cas": log, "disk": disk} {
+	for variant, log := range map[string]string{"memory-call": log, "memory-after-cas": log, "disk": disk, "etcd-memory-after-cas": log, "etcd-disk": disk} {
 		out, calls, err := runD14Lab(t, "D14_VARIANT="+variant, "FAKE_NODE_LOG="+log, "FAKE_EO_WATCH="+watch)
 		if err != nil {
 			t.Fatalf("%s: %v\ncalls:\n%s", variant, err, calls)
