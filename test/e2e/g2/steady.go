@@ -51,13 +51,15 @@ const minRate = 75
 // drain at d came at least around after the recording's start and before
 // its end.
 func Steady(dir string, t topology.Topology, c g0a.Call, d time.Time) error {
-	var errs []error
-	for _, p := range [][2]string{{c.Caller, c.Callee}, {c.Callee, c.Caller}} {
-		if err := steady(filepath.Join(dir, p[0], "out"), t, p[1], d); err != nil {
-			errs = append(errs, fmt.Errorf("%s does not hear %s throughout: %w", p[0], p[1], err))
-		}
+	return errors.Join(SteadyBy(dir, t, c.Caller, c.Callee, d), SteadyBy(dir, t, c.Callee, c.Caller, d))
+}
+
+// SteadyBy is Steady for the recording of ua alone, in a call with peer.
+func SteadyBy(dir string, t topology.Topology, ua, peer string, d time.Time) error {
+	if err := steady(filepath.Join(dir, ua, "out"), t, peer, d); err != nil {
+		return fmt.Errorf("%s does not hear %s throughout: %w", ua, peer, err)
 	}
-	return errors.Join(errs...)
+	return nil
 }
 
 // steadyUntil returns an error unless each UA of call c, laid out in dir as

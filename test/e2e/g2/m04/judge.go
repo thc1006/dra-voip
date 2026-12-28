@@ -274,6 +274,19 @@ func (r Run) Carried(up bool) error {
 	return errors.Join(errs...)
 }
 
+// Steady returns g2.SteadyBy of each side of call A that heard the other
+// throughout or with a faint own tone, which is no reason for a gap.
+func (r Run) Steady() error {
+	var errs []error
+	dir := filepath.Join(r.Dir, "call-a")
+	for _, p := range [][2]string{{CallA.Caller, CallA.Callee}, {CallA.Callee, CallA.Caller}} {
+		if err := g2.HeardBy(dir, topology.G0a(), p[0], p[1], CallA.Duration); err == nil || errors.Is(err, g0a.ErrFaintOwnTone) {
+			errs = append(errs, g2.SteadyBy(dir, topology.G0a(), p[0], p[1], r.Add))
+		}
+	}
+	return errors.Join(errs...)
+}
+
 // callA returns the caller's and the callee's log of call A and what they
 // say of it.
 func (r Run) callA() (caller, callee []byte, sides g2.Sides, err error) {
