@@ -547,8 +547,9 @@ func (n *Node) settleLeft(ctx context.Context, intents []reconcile.Intent) (open
 // AuthorizeStart of this boot while its caller runs, a relaxation of a
 // block cooling in this boot makes it Available, or Quarantined if it is
 // Unregistered, and one of a block state.db does not hold adds it. An
-// AuthorizeStart whose caller has ended is abandoned. Any other intent,
-// one of an earlier boot, stops the start.
+// AuthorizeStart whose caller has ended is abandoned, and so is an offer
+// whose RelayEpoch cannot be read or does not exist. Any other intent, one
+// of an earlier boot, stops the start.
 func (n *Node) complete(ctx context.Context, in reconcile.Intent) error {
 	ctx = context.WithoutCancel(ctx)
 	var err error
@@ -586,7 +587,15 @@ func (n *Node) complete(ctx context.Context, in reconcile.Intent) error {
 		case !ok:
 			return n.completeAdd(ctx, in)
 		case b.State == "Cooling" && b.StateBootID == n.BootID:
-			if done, err := n.quarantineUnregistered(ctx, in.Body.Block, b); err != nil || done {
+			done, err := n.quarantineUnregistered(ctx, in.Body.Block, b)
+			if err != nil && !done {
+				// An open intent keeps every other block from an offer.
+				slog.Warn("offer withdrawn", "block", in.Body.Block, "err", err)
+				return n.Ledger.update(ctx, func(tx *ledgerTx) error {
+					return n.Reconcile.Tighten(tx, reconcile.Change{Block: in.Body.Block, ToState: "Cooling", Reason: "RelayEpochUnread"})
+				})
+			}
+			if done {
 				return err
 			}
 			return n.commitOffer(ctx, in)

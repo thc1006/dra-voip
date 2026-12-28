@@ -45,16 +45,17 @@ func (n *Node) RetireBlocks(ctx context.Context) error {
 		return err
 	})
 	for _, b := range blocks {
-		err = errors.Join(err, n.retire(ctx, b.Name, b.State))
+		err = errors.Join(err, n.retire(ctx, b.Name, b.State, b.State != "Quarantined"))
 	}
 	return err
 }
 
 // retire tightens block from state from to Retired, unless an open
 // relaxation keeps it, as a grant whose CAS went out first does. A holder
-// also keeps a cleaned block. A Quarantined one retires unclean once its
-// relay has ended and no intent is open.
-func (n *Node) retire(ctx context.Context, block, from string) error {
+// also keeps a cleaned block. A Quarantined one retires once its relay has
+// ended and no intent is open. clean is false when calls through the block
+// may not have ended.
+func (n *Node) retire(ctx context.Context, block, from string, clean bool) error {
 	return n.commitBlockState(ctx, block, func(tx *ledgerTx, b state.BlockRecord) (string, error) {
 		open, err := tx.Intents()
 		if err != nil {
@@ -74,7 +75,7 @@ func (n *Node) retire(ctx context.Context, block, from string) error {
 			return b.State, nil
 		}
 		err = tx.tx.ChangeBlock(n.Record, block, func(r *state.BlockRecord) error {
-			r.State, r.RetiredFrom, r.RetiredClean = "Retired", from, from != "Quarantined"
+			r.State, r.RetiredFrom, r.RetiredClean = "Retired", from, clean
 			return nil
 		})
 		if err != nil {

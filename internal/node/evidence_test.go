@@ -20,11 +20,15 @@ package node
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 
 	"github.com/thc1006/dra-voip/internal/authority"
 	"github.com/thc1006/dra-voip/internal/ids"
@@ -315,50 +319,174 @@ func TestCleaningUnregisteredLate(t *testing.T) {
 	}
 }
 
+// cooledRelay returns the epoch of a relay that was ready to register and
+// whose block has cooled and is held by no claim. With lost, an offer of
+// the block took effect and its answer was lost.
+func (tn *testNode) cooledRelay(t *testing.T, lost bool) ids.EpochID {
+	t.Helper()
+	now := int64(42)
+	tn.Boottime = func() int64 { return now }
+	tn.Monotonic = tn.Boottime
+	epoch := tn.drained(t, "")
+	tn.changeEpoch(t, epoch, func(e *state.Epoch) { e.ReadyToRegister = true })
+	// The second round reads the phase that the first wrote.
+	tn.evidenceRound(t, epoch, nil)
+	tn.evidenceRound(t, epoch, nil)
+	tn.cleaned(t)
+	now += int64(QuietWindow)
+	if got := tn.cleaned(t); got != "Cooling" {
+		t.Fatalf("block %s, want Cooling", got)
+	}
+	now += int64(CoolingTime)
+	if err := errors.Join(tn.unprepare(t, testUID), tn.Reconcile.SyncTightenings(t.Context())); err != nil {
+		t.Fatal(err)
+	}
+	if lost {
+		tn.api.lostCAS = 1
+		if err := tn.FinishCooling(t.Context()); !errors.Is(err, reconcile.ErrUnknown) {
+			t.Fatalf("offer: %v, want an unknown CAS outcome", err)
+		}
+	}
+	return epoch
+}
+
+func (tn *testNode) changeEpoch(t *testing.T, epoch ids.EpochID, f func(*state.Epoch)) {
+	t.Helper()
+	err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+		return tx.ChangeEpoch(testRecord, epoch, func(e *state.Epoch) error { f(e); return nil })
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 // A cooled block whose epoch state.db has as Unregistered is quarantined
 // without its RelayEpoch, also when an offer of it took effect before and
 // its answer was lost. One that was registered is offered.
 func TestCoolingUnregistered(t *testing.T) {
 	for _, c := range []struct {
 		token string
-		lost  int // answers to an offer before the token
+		lost  bool // the answer to an offer before the token
 		want  string
 		why   string
 	}{
-		{state.Unregistered, 0, "Quarantined", "KamailioDistrusted"},
-		{state.Unregistered, 1, "Quarantined", "KamailioDistrusted"},
-		{"t1", 0, "Available", ""},
+		{state.Unregistered, false, "Quarantined", "KamailioDistrusted"},
+		{state.Unregistered, true, "Quarantined", "KamailioDistrusted"},
+		{"t1", false, "Available", ""},
 	} {
 		tn := newTestNode(t)
-		now := int64(42)
-		tn.Boottime = func() int64 { return now }
-		tn.Monotonic = tn.Boottime
-		epoch := tn.drained(t, "")
-		tn.evidenceRound(t, epoch, nil)
-		tn.cleaned(t)
-		now += int64(QuietWindow)
-		if got := tn.cleaned(t); got != "Cooling" {
-			t.Fatalf("block %s, want Cooling", got)
-		}
-		now += int64(CoolingTime)
-		if err := errors.Join(tn.unprepare(t, testUID), tn.Reconcile.SyncTightenings(t.Context())); err != nil {
-			t.Fatal(err)
-		}
-		if tn.api.lostCAS = c.lost; c.lost > 0 {
-			if err := tn.FinishCooling(t.Context()); !errors.Is(err, reconcile.ErrUnknown) {
-				t.Fatalf("offer: %v, want an unknown CAS outcome", err)
-			}
-		}
-		err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
-			return tx.ChangeEpoch(testRecord, epoch, func(e *state.Epoch) error { e.RegisteredToken = c.token; return nil })
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		err = errors.Join(tn.Reconcile.SyncTightenings(t.Context()), tn.FinishCooling(t.Context()))
+		tn.changeEpoch(t, tn.cooledRelay(t, c.lost), func(e *state.Epoch) { e.RegisteredToken = c.token })
+		tn.RelayEpochs = unreadRelayEpochs{&tn.res}
+		err := errors.Join(tn.Reconcile.SyncTightenings(t.Context()), tn.FinishCooling(t.Context()))
 		if got := tn.block(t).State; err != nil || got != c.want || tn.reason(t) != c.why {
 			t.Errorf("%+v: %v, block %s for %q", c, err, got, tn.reason(t))
 		}
+	}
+}
+
+// unreadRelayEpochs fails each Get.
+type unreadRelayEpochs struct{ *fakeRelayEpochs }
+
+func (unreadRelayEpochs) Get(context.Context, string) (*v1alpha1.RelayEpoch, error) {
+	return nil, apierrors.NewServiceUnavailable("no answer")
+}
+
+// A cooled block of an epoch that was ready to register stays Cooling
+// while its RelayEpoch cannot be read, in a round and at a start, and
+// leaves no intent open. The block of any other epoch is offered without
+// the read.
+func TestCoolingRelayEpochUnread(t *testing.T) {
+	marked := func(re *v1alpha1.RelayEpoch) { re.Status.Kamailio.Candidate = true }
+	other := func(re *v1alpha1.RelayEpoch) { re.Spec.Epoch = testUID }
+	for _, c := range []struct {
+		name  string
+		ready bool
+		re    func(*v1alpha1.RelayEpoch) // nil for a RelayEpoch that is gone
+		fails bool                       // the first read
+		first string                     // the block's state after it
+		want  string                     // and after the next
+	}{
+		{"not marked, read fails", true, func(*v1alpha1.RelayEpoch) {}, true, "Cooling", "Available"},
+		{"marked, read fails", true, marked, true, "Cooling", "Quarantined"},
+		{"marked", true, marked, false, "Quarantined", "Quarantined"},
+		{"gone", true, nil, false, "Cooling", "Cooling"},
+		{"another epoch's", true, other, false, "Cooling", "Cooling"},
+		{"never ready, read fails", false, func(*v1alpha1.RelayEpoch) {}, true, "Available", "Available"},
+		{"never ready, gone", false, nil, false, "Available", "Available"},
+	} {
+		for _, from := range []string{"a round", "a round after a lost answer", "a start after a lost answer"} {
+			t.Run(c.name+", "+from, func(t *testing.T) {
+				tn := newStartNode(t)
+				ctx := t.Context()
+				start := func() error { return tn.reconcileStart(ctx, tn.api.eo.DeepCopy()) }
+				if err := errors.Join(start(), tn.Reconcile.SyncTightenings(ctx)); err != nil {
+					t.Fatal(err)
+				}
+				epoch := tn.cooledRelay(t, from != "a round")
+				tn.changeEpoch(t, epoch, func(e *state.Epoch) { e.ReadyToRegister = c.ready })
+				if re := tn.recorded(t, epoch); c.re == nil {
+					delete(tn.res.objs, re)
+				} else {
+					c.re(tn.res.objs[re])
+				}
+				if c.fails {
+					tn.RelayEpochs = unreadRelayEpochs{&tn.res}
+				}
+				if from == "a start after a lost answer" {
+					if err := start(); err != nil {
+						t.Fatalf("start: %v", err)
+					}
+				} else {
+					// The read's error is the round's.
+					_ = errors.Join(tn.Reconcile.SyncTightenings(ctx), tn.FinishCooling(ctx))
+				}
+				if got := tn.block(t).State; got != c.first {
+					t.Errorf("block %s, want %s", got, c.first)
+				}
+				if open := tn.openIntents(t); len(open) != 0 {
+					t.Errorf("open intents %+v", open)
+				}
+				tn.RelayEpochs = &tn.res
+				err := errors.Join(tn.Reconcile.SyncTightenings(ctx), tn.FinishCooling(ctx))
+				if got := tn.block(t).State; got != c.want || errors.Is(err, errRelayEpochGone) != (c.want == "Cooling") {
+					t.Errorf("next round: %v, block %s, want %s", err, got, c.want)
+				}
+			})
+		}
+	}
+}
+
+// openIntents returns the intents not abandoned.
+func (tn *testNode) openIntents(t *testing.T) []reconcile.Intent {
+	t.Helper()
+	var open []reconcile.Intent
+	err := tn.Ledger.Update(func(tx reconcile.Tx) error {
+		all, err := tx.Intents()
+		open = slices.DeleteFunc(all, func(in reconcile.Intent) bool { return in.Abandoned })
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return open
+}
+
+// A cooled block whose RelayEpoch is gone can still be retired, but not as
+// a clean one. While the read only fails, the retirement waits.
+func TestCoolingRelayEpochGoneRetired(t *testing.T) {
+	tn := newStartNode(t)
+	if err := errors.Join(tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()), tn.Reconcile.SyncTightenings(t.Context())); err != nil {
+		t.Fatal(err)
+	}
+	delete(tn.res.objs, tn.recorded(t, tn.cooledRelay(t, false)))
+	tn.api.eo.Spec.Blocks[0].Retired = true
+	tn.RelayEpochs = unreadRelayEpochs{&tn.res}
+	if err := tn.FinishCooling(t.Context()); !errors.Is(err, reconcile.ErrRetry) || tn.block(t).State != "Cooling" {
+		t.Errorf("read fails: %v, block %s, want Cooling and a retry", err, tn.block(t).State)
+	}
+	tn.RelayEpochs = &tn.res
+	if err := tn.FinishCooling(t.Context()); err != nil || tn.block(t).State != "Retired" || tn.block(t).RetiredClean {
+		t.Errorf("gone: %v, block %+v, want it Retired, not clean", err, tn.block(t))
 	}
 }
 
