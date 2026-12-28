@@ -34,7 +34,7 @@ func (c *checker) kernelState(r *Run) {
 		release[d.Host] = d.Release
 		hosts = append(hosts, d.Host)
 	}
-	c.machines("lab.kernelState.declared.releases", hosts)
+	c.machines(r, "lab.kernelState.declared.releases", hosts)
 	reasons := setOf(r.NotStarted, reasonKey)
 	need := func(key, why string) {
 		if !reasons[key] {
@@ -64,7 +64,7 @@ func (c *checker) kernelState(r *Run) {
 			need("precondition/kernel-release", string(b.Host)+" runs another release than declared")
 		}
 	}
-	c.machines("lab.kernelState.before", hosts)
+	c.machines(r, "lab.kernelState.before", hosts)
 	if len(k.After) == 0 && len(r.NotStarted) > 0 {
 		if k.TaintAdded {
 			c.add("lab.kernelState.taintAdded", "is true, but there are no readings after")
@@ -82,7 +82,7 @@ func (c *checker) kernelState(r *Run) {
 			rebooted = rebooted || a.BootID != b.BootID
 		}
 	}
-	c.machines("lab.kernelState.after", hosts)
+	c.machines(r, "lab.kernelState.after", hosts)
 	if k.TaintAdded != added {
 		c.add("lab.kernelState.taintAdded", "is %v, recomputed %v", k.TaintAdded, added)
 	}
