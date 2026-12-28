@@ -426,9 +426,9 @@ func (r *VariantRun) Judge() {
 
 // JudgeFiles adds to r the observations of judge on the files a run of
 // caseID left in dir, sets r's verdict, and writes them to
-// out/verdict.json. A file judge cannot read voids the run, unless what
-// judge observed beside the error fails it. A judge that made no
-// observation voids it too.
+// out/verdict.json, which names the files of dir from there. A file judge
+// cannot read voids the run, unless what judge observed beside the error
+// fails it. A judge that made no observation voids it too.
 func (r *VariantRun) JudgeFiles(caseID, dir, out string, judge func(dir string) ([]Observation, error)) error {
 	obs, err := judge(dir)
 	if err == nil && len(obs) == 0 {
@@ -439,6 +439,12 @@ func (r *VariantRun) JudgeFiles(caseID, dir, out string, judge func(dir string) 
 		obs = append(obs, Observation{Kind: kind, Result: "void", Reasons: []runjson.Reason{runjson.Reason("observation-requirement/" + kind + ": " + err.Error())}})
 	}
 	r.Observations = append(r.Observations, obs...)
+	// verdict.json may be published, and dir is a path on the host.
+	for _, o := range r.Observations {
+		for i, why := range o.Reasons {
+			o.Reasons[i] = runjson.Reason(strings.ReplaceAll(string(why), dir+"/", ""))
+		}
+	}
 	r.Judge()
 	b, err := json.MarshalIndent(struct {
 		Case         string           `json:"case"`

@@ -87,7 +87,24 @@ func TestX03(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := filepath.Join(dir, "variant"); !strings.Contains(string(b), want) {
-		t.Errorf("verdict.json of X03 on an empty directory does not name %s:\n%s", want, b)
+	if !strings.Contains(string(b), "open variant: ") {
+		t.Errorf("verdict.json of X03 on an empty directory does not name variant:\n%s", b)
+	}
+}
+
+// CI uploads what the judge prints of an upgrade run and its verdict.json,
+// but not when they have a path of the runner.
+func TestUpgradeWithoutPaths(t *testing.T) {
+	dir := t.TempDir()
+	var stdout strings.Builder
+	run([]string{"UPGRADE", dir}, &stdout, io.Discard)
+	b, err := os.ReadFile(filepath.Join(dir, "verdict.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, s := range map[string]string{"the output": stdout.String(), "verdict.json": string(b)} {
+		if strings.Contains(s, dir) || !strings.Contains(s, "open marks.tsv: ") {
+			t.Errorf("%s of an empty directory has %s or does not name marks.tsv:\n%s", name, dir, s)
+		}
 	}
 }
