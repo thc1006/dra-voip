@@ -22,9 +22,11 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 
 	"github.com/thc1006/dra-voip/internal/fault"
@@ -148,31 +150,11 @@ func TestNodeHandoverFromOld(t *testing.T) {
 // ends a relay or changes a block.
 func TestNodeHandoverKilled(t *testing.T) {
 	k, want := handoverRun(t, handoverValues...)
-	before := map[string]corev1.Pod{}
-	for _, w := range k.c.Workers {
-		before[w] = k.nodePods(w)[0]
-		// The new Pod stops in its first commit, with the lock.
-		k.commitFault(w, `"action": "pause", "file": "/var/lib/dra-voip/go"`)
-	}
-	k.setNodeImage(k.nodeImage("e2e-paused", "-tags", "dravoip_faults"))
-	var hit, id string // the worker, and the new Pod's container there
-	if _, ok := kind.WaitFor(5*time.Minute, func() bool {
-		for _, w := range k.c.Workers {
-			if _, err := k.c.Exec(w, "test", "-s", "/var/lib/dra-voip/fault-hits.log"); err != nil {
-				continue
-			}
-			if _, p := split(k.nodePods(w), before[w]); p != nil && !containerStartedAt(*p).IsZero() {
-				hit, id = w, containerID(*p)
-			}
-		}
-		return id != ""
-	}); !ok {
-		t.Fatal("no new Pod took the lock in 5 minutes")
-	}
+	before, hit, p := k.pausedRollout()
 	if by, ok := k.servedBy(hit); ok {
 		t.Fatalf("/readyz on %s passes for Pod %q while the new Pod is in its first commit", hit, by)
 	}
-	k.kill(hit, id)
+	k.kill(hit, containerID(p))
 	old := string(before[hit].UID)
 	took, ok := kind.WaitFor(time.Minute, func() bool { by, _ := k.servedBy(hit); return by == old })
 	if !ok {
@@ -192,6 +174,120 @@ func TestNodeHandoverKilled(t *testing.T) {
 	k.setNodeImage(k.nodeImage("e2e-handover"))
 	k.surged()
 	k.stillServing("the kill of the old Pod", want)
+}
+
+// TestNodeHandoverAPIAway has no API server in a handover for a minute, from
+// when the new Pod holds the lock. That Pod keeps the lock, is not ready
+// meanwhile, and serves the node once the API server is back. The rollout
+// then ends, and the relays and their blocks are as before.
+func TestNodeHandoverAPIAway(t *testing.T) {
+	k, want := handoverRun(t, handoverValues...)
+	_, hit, p, start := k.handoverWithoutAPI()
+	for end := time.Now().Add(time.Minute); time.Now().Before(end); time.Sleep(time.Second) { //nolint:forbidigo // poll interval
+		if pod, status := k.readyz(hit); pod != string(p.UID) || status != "503" {
+			t.Fatalf("without an API server /readyz on %s answers %q for Pod %q, want 503 for the new Pod %s", hit, status, pod, p.UID)
+		}
+	}
+	start()
+	took, ok := kind.WaitFor(2*time.Minute, func() bool { by, _ := k.servedBy(hit); return by == string(p.UID) })
+	if !ok {
+		t.Fatalf("the new Pod on %s does not serve 2 minutes after the API server was back", hit)
+	}
+	t.Logf("%s after the API server was back the new Pod on %s served", took, hit)
+	k.controllersBack()
+	k.surged()
+	if now := k.nodePods(hit)[0]; now.UID != p.UID || restarts(now) != 0 {
+		t.Errorf("%s: %s, want %s without a restart", hit, podState(&now), p.Name)
+	}
+	k.stillServing("the return of the API server", want)
+}
+
+// pausedRollout rolls out a release whose Pods stop in their first commit,
+// with the lock, until a worker has /var/lib/dra-voip/go. It returns the Pods
+// from before, the worker where a new Pod stopped, and that Pod.
+func (k *caseRun) pausedRollout() (before map[string]corev1.Pod, hit string, stopped corev1.Pod) {
+	k.t.Helper()
+	before = map[string]corev1.Pod{}
+	for _, w := range k.c.Workers {
+		before[w] = k.nodePods(w)[0]
+		k.commitFault(w, `"action": "pause", "file": "/var/lib/dra-voip/go"`)
+	}
+	k.setNodeImage(k.nodeImage("e2e-paused", "-tags", "dravoip_faults"))
+	if _, ok := kind.WaitFor(5*time.Minute, func() bool {
+		for _, w := range k.c.Workers {
+			if _, err := k.c.Exec(w, "test", "-s", "/var/lib/dra-voip/fault-hits.log"); err != nil {
+				continue
+			}
+			if _, p := split(k.nodePods(w), before[w]); p != nil && !containerStartedAt(*p).IsZero() {
+				hit, stopped = w, *p
+			}
+		}
+		return hit != ""
+	}); !ok {
+		k.t.Fatal("no new Pod took the lock in 5 minutes")
+	}
+	return before, hit, stopped
+}
+
+// handoverWithoutAPI stops the API server once a new Pod has the lock, then
+// lets that Pod go on. It returns what pausedRollout does, and a func that
+// starts the API server again.
+func (k *caseRun) handoverWithoutAPI() (before map[string]corev1.Pod, hit string, p corev1.Pod, start func()) {
+	k.t.Helper()
+	before, hit, p = k.pausedRollout()
+	start = k.stopAPIServer()
+	for _, w := range k.c.Workers {
+		if _, err := k.c.Exec(w, "touch", "/var/lib/dra-voip/go"); err != nil {
+			k.t.Fatal(err)
+		}
+	}
+	if _, ok := kind.WaitFor(time.Minute, func() bool { pod, _ := k.readyz(hit); return pod == string(p.UID) }); !ok {
+		k.t.Fatalf("/readyz on %s does not answer for the new Pod %s in a minute", hit, p.UID)
+	}
+	return before, hit, p, start
+}
+
+// stopAPIServer stops the API server, and returns a func that starts it
+// again and waits until it answers. The end of the test calls it too.
+func (k *caseRun) stopAPIServer() (start func()) {
+	k.t.Helper()
+	const manifest, away = "/etc/kubernetes/manifests/kube-apiserver.yaml", "/root/kube-apiserver.yaml"
+	node := k.c.Name + "-control-plane"
+	if _, err := k.c.Exec(node, "mv", manifest, away); err != nil {
+		k.t.Fatal(err)
+	}
+	start = sync.OnceFunc(func() {
+		if _, err := k.c.Exec(node, "mv", away, manifest); err != nil {
+			k.t.Error(err)
+		}
+		if _, ok := kind.WaitFor(3*time.Minute, func() bool { _, err := k.c.Kubectl("get", "--raw=/readyz"); return err == nil }); !ok {
+			k.t.Error("the API server does not answer 3 minutes after its start")
+		}
+	})
+	k.t.Cleanup(start)
+	if _, ok := kind.WaitFor(2*time.Minute, func() bool {
+		id, err := k.c.Exec(node, "crictl", "ps", "-q", "--name", "^kube-apiserver$")
+		return err == nil && len(id) == 0
+	}); !ok {
+		k.t.Fatal("the API server runs 2 minutes after its manifest went")
+	}
+	return start
+}
+
+// controllersBack waits until kube-controller-manager and kube-scheduler,
+// which end without an API server, lead again.
+func (k *caseRun) controllersBack() {
+	k.t.Helper()
+	from := time.Now()
+	for _, name := range []string{"kube-controller-manager", "kube-scheduler"} {
+		if _, ok := kind.WaitFor(6*time.Minute, func() bool {
+			var l coordinationv1.Lease
+			err := k.get(&l, "lease", name, "-n", "kube-system")
+			return err == nil && l.Spec.RenewTime != nil && l.Spec.RenewTime.After(from)
+		}); !ok {
+			k.t.Fatalf("%s does not lead 6 minutes after the API server was back", name)
+		}
+	}
 }
 
 // commitFault has each commit to state.db on worker do action, in a build
@@ -266,11 +362,19 @@ func (k *caseRun) surged() {
 // servedBy reports whether /readyz on worker answers 200, and the UID of
 // the Pod it names, if any. Ready alone also holds for a Pod that stands by.
 func (k *caseRun) servedBy(worker string) (pod string, ok bool) {
-	out, err := k.c.Exec(worker, "curl", "-sf", "-m", "2", "-o", "/dev/null", "-w", "%header{"+publish.PodHeader+"}", "http://"+publish.ReadyzAddr.String()+"/readyz")
-	if err != nil {
+	pod, status := k.readyz(worker)
+	if status != "200" {
 		return "", false
 	}
-	return strings.TrimSpace(string(out)), true
+	return pod, true
+}
+
+// readyz returns the UID of the Pod that /readyz on worker names, if any,
+// and its status, "000" without an answer.
+func (k *caseRun) readyz(worker string) (pod, status string) {
+	out, _ := k.c.Exec(worker, "curl", "-s", "-m", "2", "-o", "/dev/null", "-w", "%{http_code} %header{"+publish.PodHeader+"}", "http://"+publish.ReadyzAddr.String()+"/readyz")
+	status, pod, _ = strings.Cut(strings.TrimSpace(string(out)), " ")
+	return pod, status
 }
 
 // split returns before's Pod and another one among pods, nil for none.
