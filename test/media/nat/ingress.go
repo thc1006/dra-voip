@@ -24,7 +24,8 @@ import (
 )
 
 // Forward sends the UDP to ports First to Last of an Ingress's Public to
-// the same port of To, or drops it if To is not set.
+// the same port of To, whose own UDP from there leaves as Public's. It
+// drops the UDP to the ports if To is not set.
 type Forward struct {
 	First, Last uint16
 	To          netip.Addr
@@ -47,7 +48,7 @@ const IngressTable = "dravoip_ingress"
 // Ruleset returns the nft script that replaces the forwards with in's. It
 // drops before conntrack, so that a dropped packet keeps no flow alive.
 func (in Ingress) Ruleset() (string, error) {
-	var drops, dnats strings.Builder
+	var drops, dnats, snats strings.Builder
 	for i, f := range in.Forwards {
 		if f.First == 0 || f.First > f.Last {
 			return "", fmt.Errorf("ports %d-%d are no range", f.First, f.Last)
@@ -59,6 +60,7 @@ func (in Ingress) Ruleset() (string, error) {
 		}
 		if f.To.IsValid() {
 			fmt.Fprintf(&dnats, "\t\tip daddr %v udp dport %d-%d dnat to %v\n", in.Public, f.First, f.Last, f.To)
+			fmt.Fprintf(&snats, "\t\tip saddr %v udp sport %d-%d snat to %v\n", f.To, f.First, f.Last, in.Public)
 			continue
 		}
 		fmt.Fprintf(&drops, "\t\tip daddr %v udp dport %d-%d counter drop\n", in.Public, f.First, f.Last)
@@ -72,15 +74,16 @@ table ip %[1]s {
 	chain forward {
 		type nat hook prerouting priority dstnat; policy accept;
 %[3]s	}
+	chain source {
+		type nat hook postrouting priority srcnat; policy accept;
+%[4]s	}
 }
-`, IngressTable, &drops, &dnats), nil
+`, IngressTable, &drops, &dnats, &snats), nil
 }
 
-// Tracked returns the flows of ms to ports first to last of in's Public.
-// They are all there are only while no source NAT acts on a relay's packets.
+// Tracked returns the flows of ms that ports first to last of in's Public
+// are an end of: those sent there, and those a relay sent first.
 func (in Ingress) Tracked(ms []Mapping, first, last uint16) []Mapping {
-	return slices.DeleteFunc(slices.Clone(ms), func(m Mapping) bool {
-		p := m.Remote.Port()
-		return m.Remote.Addr() != in.Public || p < first || p > last
-	})
+	of := func(a netip.AddrPort) bool { return a.Addr() == in.Public && a.Port() >= first && a.Port() <= last }
+	return slices.DeleteFunc(slices.Clone(ms), func(m Mapping) bool { return !of(m.Remote) && !of(m.Outer) })
 }

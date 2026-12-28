@@ -144,6 +144,17 @@ func moveRange(t *testing.T) {
 	}
 
 	load(atA)
+	// Relay A sends first on a port of its own.
+	first := netip.AddrPortFrom(public.Addr(), public.Port()+100)
+	aFirst := listenIn(t, relayA, netip.AddrPortFrom(atA, first.Port()))
+	bFirst := listenIn(t, relayB, netip.AddrPortFrom(atB, first.Port()))
+	write(aFirst, phoneAddr)
+	if from := read(t, phones[0]); from != first {
+		t.Fatalf("relay A's first packet came from %v, want %v", from, first)
+	}
+	write(phones[0], first)
+	read(t, aFirst)
+
 	send()
 	readAll(a)
 	write(a[0], phoneAddr)
@@ -161,18 +172,18 @@ func moveRange(t *testing.T) {
 	both := func() {
 		t.Helper()
 		send()
-		for _, c := range a {
+		for _, c := range append(a, aFirst) {
 			write(c, phoneAddr)
 		}
 	}
 	both()
 	ms := tracked(20000, 20255)
-	if len(ms) != len(phones)*ports {
-		t.Errorf("%d flows tracked, want %d", len(ms), len(phones)*ports)
+	if want := len(phones)*ports + 1; len(ms) != want {
+		t.Errorf("%d flows tracked, want %d", len(ms), want)
 	}
 	for _, m := range ms {
-		if m.Outer != m.Inner || m.Timeout == 0 {
-			t.Errorf("flow %+v, want the phone's own address outside and a timeout", m)
+		if m.Outer != m.Inner && m.Outer != first || m.Timeout == 0 {
+			t.Errorf("flow %+v, want the phone's own address or relay A's public one outside, and a timeout", m)
 		}
 	}
 	gone := nat.Mapping{Inner: netip.AddrPortFrom(phoneAddr.Addr(), 4999), Remote: public}
@@ -190,7 +201,9 @@ func moveRange(t *testing.T) {
 	load(atB)
 	send()
 	readAll(b)
-	silent(t, a...)
+	write(phones[0], first)
+	read(t, bFirst)
+	silent(t, append(a, aFirst)...)
 }
 
 // silent fails if one of cs gets a datagram within 300 ms.

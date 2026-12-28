@@ -30,7 +30,8 @@ func TestIngressRuleset(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"ip daddr 10.0.2.1 udp dport 20000-20255 dnat to 10.0.3.2\n", "ip daddr 10.0.2.1 udp dport 20256-20511 counter drop\n"} {
+	for _, want := range []string{"ip daddr 10.0.2.1 udp dport 20000-20255 dnat to 10.0.3.2\n",
+		"ip saddr 10.0.3.2 udp sport 20000-20255 snat to 10.0.2.1\n", "ip daddr 10.0.2.1 udp dport 20256-20511 counter drop\n"} {
 		if strings.Count(rules, want) != 1 {
 			t.Errorf("rules %s\nwant one %q", rules, want)
 		}
@@ -47,9 +48,14 @@ func TestIngressTracked(t *testing.T) {
 	flow := func(remote string) Mapping {
 		return Mapping{Inner: netip.MustParseAddrPort("10.0.2.2:4000"), Remote: netip.MustParseAddrPort(remote)}
 	}
-	ms := []Mapping{flow("10.0.2.1:19999"), flow("10.0.2.1:20000"), flow("10.0.2.1:20255"), flow("10.0.2.1:20256"), flow("10.0.2.9:20000")}
+	// relay is a flow that a relay sent first.
+	relay := func(outer string) Mapping {
+		return Mapping{Inner: netip.MustParseAddrPort("10.0.3.2:20001"), Remote: netip.MustParseAddrPort("10.0.2.2:4000"), Outer: netip.MustParseAddrPort(outer)}
+	}
+	ms := []Mapping{flow("10.0.2.1:19999"), flow("10.0.2.1:20000"), flow("10.0.2.1:20255"), relay("10.0.2.1:20001"),
+		flow("10.0.2.1:20256"), flow("10.0.2.9:20000"), relay("10.0.3.2:20001"), relay("10.0.2.1:20256")}
 	in := Ingress{Public: netip.MustParseAddr("10.0.2.1")}
-	if got, want := in.Tracked(ms, 20000, 20255), ms[1:3]; !reflect.DeepEqual(got, want) {
+	if got, want := in.Tracked(ms, 20000, 20255), ms[1:4]; !reflect.DeepEqual(got, want) {
 		t.Errorf("tracked %+v, want %+v", got, want)
 	}
 }
