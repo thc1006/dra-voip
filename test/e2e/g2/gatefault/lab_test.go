@@ -262,7 +262,7 @@ fail "an early way out"`
 	}
 	tick, deadline := time.NewTicker(10*time.Millisecond), time.After(5*time.Second)
 	defer tick.Stop()
-	for !errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
+	for !exited(pid) {
 		select {
 		case <-deadline:
 			_ = syscall.Kill(pid, syscall.SIGKILL)
@@ -350,7 +350,7 @@ fail "an early way out"`
 	if err != nil {
 		t.Fatal(err)
 	}
-	if syscall.Kill(pid, 0) == nil {
+	if !exited(pid) {
 		_ = syscall.Kill(pid, syscall.SIGKILL)
 		t.Errorf("path lab-call %d still runs after the driver exited", pid)
 	}

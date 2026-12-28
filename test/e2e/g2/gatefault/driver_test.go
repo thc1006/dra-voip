@@ -77,7 +77,7 @@ fail "an early way out"`
 	}
 	tick, deadline := time.NewTicker(10*time.Millisecond), time.After(5*time.Second)
 	defer tick.Stop()
-	for !errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
+	for !exited(pid) {
 		select {
 		case <-deadline:
 			_ = syscall.Kill(pid, syscall.SIGKILL)
@@ -409,8 +409,8 @@ held_r`
 	}
 }
 
-// exited reports whether pid is gone or a zombie: a call killed after its
-// parent waits for pid 1 to reap it.
+// exited reports whether pid is gone or a zombie: an orphan that has ended
+// waits for its reaper.
 func exited(pid int) bool {
 	b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
 	if errors.Is(err, os.ErrNotExist) {
