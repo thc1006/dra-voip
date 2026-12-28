@@ -26,7 +26,10 @@ import (
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	k8stesting "k8s.io/client-go/testing"
 	"k8s.io/client-go/tools/cache"
 
 	"github.com/thc1006/dra-voip/internal/files"
@@ -126,5 +129,26 @@ func TestBaselineRelays(t *testing.T) {
 		if want := map[string]string{path.Join(files.ClaimsDir, grant): files.MountDir, path.Join(files.JournalDir, grant): files.JournalDir}; !reflect.DeepEqual(got, want) {
 			t.Errorf("%s mounts %v, want %v", name, got, want)
 		}
+	}
+}
+
+// A relay whose Pod the API server refused keeps the block it was given.
+func TestBaselineRefusedPodKeepsBlock(t *testing.T) {
+	c := cluster(ledger(nil))
+	c.PrependReactor("create", "pods", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		p := a.(k8stesting.CreateAction).GetObject().(*corev1.Pod)
+		return p.Name == "relay-1", nil, apierrors.NewForbidden(corev1.Resource("pods"), p.Name, nil)
+	})
+	r := NewRelays(c, relaysOf(map[string]string{"relay-1": "worker-a", "relay-2": "worker-a"}), images, new(events).warn, quiet)
+	block := func(name string) v1alpha1.BlockEntry { return v1alpha1.BlockEntry{Name: name, Authority: "baseline"} }
+	r.Records = inventory{record("worker-a", block("a1"), block("a2"))}
+	for range 2 {
+		if err := r.sync(t.Context(), "voip-ns1"); err == nil {
+			t.Error("sync: no error, want relay-1's Create refused")
+		}
+	}
+	p, err := c.CoreV1().Pods("voip-ns1").Get(t.Context(), "relay-2", metav1.GetOptions{})
+	if err != nil || p.Annotations[endpoint.BlockAnnotation] != "a2" {
+		t.Errorf("relay-2 has block %q, %v, want a2", p.Annotations[endpoint.BlockAnnotation], err)
 	}
 }
