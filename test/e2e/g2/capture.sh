@@ -32,8 +32,8 @@ capture() {
     "${enter[@]}" tcpdump -i "$dev" --immediate-mode -B 16384 -s 0 -U -w - "$2" >"$out/capture/$1.pcap.part" 2>"$out/capture/$1.stderr" &
   captures+=("$1 $!")
   wait_for 10 "$1 capture" grep -q "listening on" "$out/capture/$1.stderr"
-  kill -USR1 "$(<"$out/capture/$1.pid")"
-  wait_for 10 "the first counts of the $1 capture" grep -q "^tcpdump: .* captured, " "$out/capture/$1.stderr"
+  kill -USR1 "$(<"$out/capture/$1.pid")" || true # if it ended, the wait fails
+  wait_for 10 "first counts of the $1 capture" grep -q "^tcpdump: .* captured, " "$out/capture/$1.stderr"
 }
 
 # stop_captures sends each tcpdump that runs SIGINT itself, as sharedip.sh

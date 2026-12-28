@@ -210,6 +210,8 @@ print("packets", flush=True)
 if not os.environ.get("TCPDUMP_DEAF"):
     sys.stderr.write("listening on " + sys.argv[2] + "\n")
     sys.stderr.flush()
+if os.environ.get("TCPDUMP_GONE"):
+    sys.exit(1)
 while True:
     time.sleep(0.05)
 PY
@@ -504,6 +506,12 @@ if [[ $(grep -c -e '^tcpdump stopped' "$T/calls") != 1 ]] || ! grep -qx 'finish 
   fail "a deaf capture: $(cat "$T/calls")"
 fi
 if grep -q '^sipcase kind' "$T/calls"; then fail "a deaf capture: kind ran"; fi
+
+# A capture that ends before its first counts stops the run.
+drive m13-refuse TCPDUMP_GONE=1
+if ((rc != 1)) || ! grep -qx "fail no first counts of the bridge capture" "$T/out/steps.txt" || grep -q '^sipcase kind' "$T/calls"; then
+  fail "a capture that ended: exit $rc, $(cat "$T/out/steps.txt")"
+fi
 
 # Without Kamailio's delete of ua-a's call in the NG capture the captures
 # run 10 s more, then the run goes on.
