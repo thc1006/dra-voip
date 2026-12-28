@@ -410,6 +410,31 @@ grep -qx 'kubectl 13: --kubeconfig lab patch --dry-run=server -o json -n voip-ns
 grep -q '^Error from server (Forbidden): ' "$T/out/replies/bad.txt" || fail "dry denied: $(cat "$T/out/replies/bad.txt")"
 [[ $(cat "$T/out/requests/image.json") == '[{"op": "test"}]' ]] || fail "dry_patch request: $(cat "$T/out/requests/image.json")"
 
+# On the lab a TERM within the exit, as the runner sends to a driver that
+# is ending by itself, does not cut the exit short.
+cat >"$T/term.sh" <<'SH'
+#!/bin/bash
+set -o errexit -o nounset -o pipefail
+source "$T/root/test/e2e/g2/workerdrv.sh"
+at_exit 'echo "exit command" >>"$T/calls"'
+at_exit 'kill $$; /bin/sleep 0.2'
+drv_up
+SH
+chmod +x "$T/term.sh"
+drive "$T/term.sh" STAGE="$T/stage"
+[[ $(grep -x -e "exit command" -e "kernel of the host" -e "labcap stopped" "$T/calls") == $'labcap stopped\nexit command\nkernel of the host' ]] ||
+  fail "lab: a TERM cut the exit short: $(cat "$T/calls")"
+
+# uutils' timeout leaves TERM ignored for its command: a journalctl that
+# hangs then ends only at the KILL.
+mkdir "$T/deaf"
+# shellcheck disable=SC2016 # the fake's own expansions
+printf '#!/bin/bash\n[[ $1 != -k ]] || { k=(-k 0.2) && shift 2; }\nshift\nexec %s "${k[@]}" 0.2 "$@"\n' "$(command -v timeout)" >"$T/deaf/timeout"
+printf '#!/bin/bash\ntrap "" TERM\n/bin/sleep 3\n' >"$T/deaf/journalctl"
+chmod +x "$T/deaf/timeout" "$T/deaf/journalctl"
+drive "$T/term.sh" STAGE="$T/stage" PATH="$T/deaf:$T/bin:$PATH"
+grep -q '^kernel-host.txt: exit 137, ' "$T/out/missing-logs.txt" || fail "lab: a journalctl that hangs is not killed: $(cat "$T/out/missing-logs.txt")"
+
 # K05: the marker first, then each request as voip-controller but the
 # patch, each changed only as its rule needs, in the files K05 reads.
 drive "$T/root/test/e2e/g2/k05.sh" STAGE="$T/stage"
