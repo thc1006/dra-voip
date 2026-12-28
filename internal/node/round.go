@@ -53,10 +53,6 @@ func (n *Node) reconcileRound(ctx context.Context) error {
 	if gone {
 		return nil
 	}
-	blocks, err := specBlocks(eo)
-	if err != nil {
-		return err
-	}
 	inits := slices.DeleteFunc(l.OpenIntents, func(in reconcile.Intent) bool { return !in.Init || in.Abandoned })
 	switch {
 	case d.Row == 5 && d.KeepInit:
@@ -67,9 +63,9 @@ func (n *Node) reconcileRound(ctx context.Context) error {
 		_, err := n.settleLeft(ctx, inits)
 		return err
 	case d.Row == 7:
-		return n.transfer(ctx, eo, blocks)
+		return n.transfer(ctx, eo)
 	case isolation(d) != 0:
-		return n.isolateRow(ctx, eo, blocks, d)
+		return n.isolateRow(ctx, eo, d)
 	}
 	return nil
 }
@@ -125,11 +121,7 @@ func (n *Node) isolateStale(ctx context.Context) (bool, error) {
 	case 7:
 		return false, fmt.Errorf("%w: record %s: not initialized after its transfer", reconcile.ErrRetry, n.Record)
 	}
-	blocks, err := specBlocks(eo)
-	if err != nil {
-		return false, err
-	}
-	return true, n.isolateRow(ctx, eo, blocks, d)
+	return true, n.isolateRow(ctx, eo, d)
 }
 
 // frozen reports whether d freezes the record: rows 1, 2, 4 and 14

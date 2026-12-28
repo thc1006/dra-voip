@@ -192,7 +192,7 @@ func (n *Node) fits(tx *state.LocalTx, b endpoint.Block) error {
 func (n *Node) commitAdd(ctx context.Context, in reconcile.Intent, b endpoint.Block, retired bool) error {
 	rec := n.available(b)
 	if retired {
-		rec.State, rec.RetiredFrom, rec.RetiredClean = "Retired", "Available", true
+		rec = n.retired(b, true)
 	}
 	err := n.Ledger.update(context.WithoutCancel(ctx), func(tx *ledgerTx) error {
 		if err := tx.tx.AddBlock(n.Record, rec); err != nil {
