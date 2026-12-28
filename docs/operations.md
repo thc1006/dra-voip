@@ -812,7 +812,7 @@ When the executor registers a relay, it writes Kamailio's incarnation to
 `status.kamailio.token` of the relay's RelayEpoch, and that value never changes. Each start
 of Kamailio is a new incarnation. After a registered relay ends, dra-voip-node puts its
 block back in service only with evidence from the same incarnation that the relay's calls
-have ended. So a relay registered before a restart of Kamailio stays in service, but once
+have ended. So a relay registered before a restart of Kamailio keeps running, but once
 it ends, after a drain or a delete of its Pod, its block goes to Quarantined with the
 reason `KamailioDistrusted`. So does the block of a relay whose RelayEpoch has
 `status.kamailio.candidate`, registered or not: its set may have had calls that the
@@ -839,7 +839,10 @@ and then nothing in this release shows it.
    closed state with the recovery request of
    [Reopening Kamailio](#reopening-kamailio-after-its-executor-closed-it). Once Kamailio is
    open again, as step 2 says, go on with steps 5 and 6 there: the node stays cordoned
-   until then. *Not yet run from this guide.*
+   until then. The node of Kamailio's Pod is the exception, since no new Pod is scheduled to
+   a cordoned node. Once step 3 there is done for it, delete any RelayDrain request that
+   names it, uncordon it, and restart Kamailio right after. Step 6 still waits until Kamailio
+   is open again. *Not yet run from this guide.*
 
 2. After a restart, once the ControlTerm's admission is `Open` with the new incarnation in
    the reason, print the incarnation, and with it as `<incarnation>` list the blocks that
@@ -892,10 +895,13 @@ running with the image and the command they were created with, and their calls k
 media. With `kamailio`, the executor and Kamailio share one Pod of a `Recreate` Deployment,
 so a new executor image, a new default of `images.kamailio` or `images.postgres`, or any
 other change to that Pod's template ends the Pod and starts Kamailio again; what that does
-to the calls has not been run from this guide. A relay registered before such a restart
-stays in service, but its block goes to Quarantined when it ends: read
+to the calls has not been run from this guide. A relay that was registered before such a
+restart, or whose RelayEpoch has `status.kamailio.candidate` after it, keeps running,
+but its block goes to Quarantined when it ends and never comes back. Read
 [Replacing blocks after a restart of Kamailio](#replacing-blocks-after-a-restart-of-kamailio)
-first. `<chart>` is the chart's directory in the new release's source tree.
+first. Its step 1, before the upgrade, ends the relays whose blocks you want to keep. Its
+steps 2 to 4, after the upgrade, list the relays above, end them, retire their blocks and
+add new ones. `<chart>` is the chart's directory in the new release's source tree.
 
 1. Apply the CRDs of the new release, since Helm does not upgrade them, then upgrade the
    release with its values and the new images. *Followed on kind with `witness.source`
@@ -964,6 +970,8 @@ first. `<chart>` is the chart's directory in the new release's source tree.
    Pod on voip-controller's node unless that Pod uses `hostNetwork`. A NetworkPolicy
    `voip-controller-metrics` made by hand must be deleted right before the command; see
    [Access](metrics.md#access). *Not yet run from this guide.*
+
+   With `witness.source` kamailio, start no drain from here on until the upgrade is done.
 
    Then apply the CRDs and upgrade:
 
