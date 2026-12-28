@@ -26,9 +26,11 @@ import (
 	"os"
 	"path/filepath"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/test/e2e/kind"
 	"github.com/thc1006/dra-voip/test/media/bridgenf"
 	"github.com/thc1006/dra-voip/test/media/lab"
@@ -199,7 +201,8 @@ func (r *VariantRun) NotRecorded(kind string, err error) {
 // module of each worker's containerd, the images and witness sources of
 // the Pods in the API snapshots before and after the reset with the
 // cdiVersion of worker-a's specs then, and the self-check of each
-// dra-voip-node process in the logs. Our images are the localhost/dra-voip
+// dra-voip-node process in the logs; followedLog stands in for a previous
+// log that the reset cut. Our images are the localhost/dra-voip
 // ones d11.sh listed on worker-a, by the digest references the chart was
 // given; images.env's NODE_FAULTS is a test build. Their IDs, and their
 // upstreams from the labels hack/build-images.sh checks, come from
@@ -325,7 +328,7 @@ func RecordRanOn(r *VariantRun, dir string) error {
 	// worker-a's logs after the reset keep the IDs judgeD11 lists them by.
 	for _, l := range []struct{ node, id, name string }{
 		{"worker-a", "dra-voip-node-before", "before/dra-voip-node.log"},
-		{"worker-a", "dra-voip-node-previous", "after/dra-voip-node-previous.log"},
+		{"worker-a", "dra-voip-node-previous", previousLog},
 		{"worker-a", "dra-voip-node-after", "after/dra-voip-node.log"},
 		{"worker-b", "dra-voip-node-worker-b", "after/dra-voip-node-worker-b.log"},
 	} {
@@ -336,11 +339,51 @@ func RecordRanOn(r *VariantRun, dir string) error {
 		}
 		record, err := ReadEvents(bytes.NewReader(b))
 		r.NoteSelfChecks(l.node, record)
+		if l.name == previousLog {
+			if followed, ok := uncutRecord(dir); ok {
+				r.NoteSelfChecks(l.node, followed)
+				continue
+			}
+		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", l.name, err))
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// previousLog is the log of the boot before as the reset left it, and
+// followedLog the copy of it that d11.sh followed until the reset.
+const (
+	previousLog = "after/dra-voip-node-previous.log"
+	followedLog = "before/dra-voip-node-followed.log"
+)
+
+// uncutRecord returns the event record in the followedLog under dir, and
+// whether it completes the previousLog there: only the last event line of
+// previousLog cannot be read, and followedLog is whole, begins with the
+// events before that line and goes on with the next one.
+func uncutRecord(dir string) ([]events.Event, bool) {
+	read := func(name string) (record []events.Event, broken int, last error) {
+		b, _ := os.ReadFile(filepath.Join(dir, "raw", name))
+		for e, err := range eventLines(bytes.NewReader(b)) {
+			if last = err; err != nil {
+				broken++
+				continue
+			}
+			record = append(record, e)
+		}
+		return record, broken, last
+	}
+	previous, cut, last := read(previousLog)
+	followed, broken, _ := read(followedLog)
+	n := len(previous)
+	same := func(a, b events.Event) bool { return a.Process == b.Process && a.Seq == b.Seq }
+	if cut != 1 || last == nil || broken > 0 || gap(followed) > 0 || n == 0 || len(followed) <= n ||
+		!slices.EqualFunc(followed[:n], previous, same) || followed[n].Process != previous[n-1].Process {
+		return nil, false
+	}
+	return followed, true
 }
 
 // CleanHead returns HEAD's commit of the checkout in dir, or an error

@@ -222,14 +222,19 @@ func stopped(dir string, stopErr, pullErr error) error {
 // judges it and sets r's verdict.
 func judgeD11(t *testing.T, r *VariantRun, dir string) []Observation {
 	raw := labRaw{t, r, dir, map[string]string{}}
-	nodeLogs := []string{"after/dra-voip-node-previous.log", "after/dra-voip-node.log"}
+	nodeLogs := []string{previousLog, "after/dra-voip-node.log"}
 	read, field, record, stateDB := raw.read, raw.field, raw.record, raw.stateDB
 	uid := field("harness-log", "relay-1.txt", 1)
+	previous := record("dra-voip-node-previous", "component-log", nodeLogs[0])
+	read("dra-voip-node-followed", "component-log", followedLog)
+	if followed, ok := uncutRecord(dir); ok {
+		previous = followed
+		delete(raw.broken, previousLog)
+	}
 	x := Reset{UID: uid, Files: claimSums(read("files-before", "cdi-spec", "before/files.txt"), uid),
-		Boots:     [2]string{field("kernel-state", "before/boot-id.txt", 0), field("kernel-state", "after/boot-id.txt", 0)},
-		NodeBoots: [2]string{field("harness-log", "before/node-boot-id.txt", 0), field("harness-log", "after/node-boot-id.txt", 0)},
-		Node: append(record("dra-voip-node-previous", "component-log", nodeLogs[0]),
-			record("dra-voip-node-after", "component-log", nodeLogs[1])...),
+		Boots:      [2]string{field("kernel-state", "before/boot-id.txt", 0), field("kernel-state", "after/boot-id.txt", 0)},
+		NodeBoots:  [2]string{field("harness-log", "before/node-boot-id.txt", 0), field("harness-log", "after/node-boot-id.txt", 0)},
+		Node:       append(previous, record("dra-voip-node-after", "component-log", nodeLogs[1])...),
 		Observer:   record("observer-readings", "observer-readings", "after/observer.txt"),
 		Journal:    string(read("journal-after", "component-log", "after/journal.txt")),
 		Containers: int(raw.count("before/relay-1-containers.txt")),
@@ -503,6 +508,67 @@ func blockDB(t *testing.T, b state.BlockRecord) (string, string) {
 		return errors.Join(tx.CreateRecord(d11Record, state.Gen{Incarnation: 1}), tx.AddBlock(d11Record, b))
 	})
 	return db, endpoint.NameOf([]byte(strings.Join(b.Def, "\n") + "\n"))
+}
+
+// TestJudgeD11Followed cuts dra-voip-node's log of the boot before at event
+// 2 of its process P0, a self-check. Only a whole followed log with that
+// event leaves the checks that read the log, and RecordRanOn, without a void
+// for the cut, and the self-check noted.
+func TestJudgeD11Followed(t *testing.T) {
+	event := func(process string, seq int) string {
+		kind := "register"
+		if seq == 2 {
+			kind = "self-check"
+		}
+		return fmt.Sprintf(`%s{"seq":%d,"process":"%s","bootID":"old","kind":"%s"}`+"\n", events.Prefix, seq, process, kind)
+	}
+	const cut = events.Prefix + `{"seq":2,"process":"P0`
+	for _, tc := range []struct {
+		name, previous, followed string
+		void                     bool
+	}{
+		{"none", event("P0", 1) + cut, "", true},
+		{"it has the cut event", event("P0", 1) + cut, event("P0", 1) + event("P0", 2), false},
+		{"it goes on after the cut event", event("P0", 1) + cut, event("P0", 1) + event("P0", 2) + event("P0", 3), false},
+		{"it ends before the cut event", event("P0", 1) + cut, event("P0", 1), true},
+		{"it lacks the cut event", event("P0", 1) + cut, event("P0", 1) + event("P0", 3), true},
+		{"it is of another process", event("P0", 1) + cut, event("P1", 1) + event("P1", 2), true},
+		{"another process comes first in it", event("P0", 1) + cut, event("P1", 1) + event("P0", 1), true},
+		{"another process follows in it", event("P0", 1) + cut, event("P0", 1) + event("P1", 1), true},
+		{"it has a gap after the cut event", event("P0", 1) + cut, event("P0", 1) + event("P0", 2) + event("P0", 4), true},
+		{"two lines are cut", event("P0", 1) + cut + "\n" + cut, event("P0", 1) + event("P0", 2) + event("P0", 3), true},
+		{"the cut line is not the last", event("P0", 1) + cut + "\n" + event("P1", 1), event("P0", 1) + event("P1", 1) + event("P1", 2), true},
+		{"it is cut too", event("P0", 1) + cut, event("P0", 1) + event("P0", 2) + cut, true},
+		{"no whole line before the cut", cut, event("P0", 1) + event("P0", 2), true},
+	} {
+		dir := t.TempDir()
+		files := ranOnFiles()
+		files[previousLog] = tc.previous
+		if tc.followed != "" {
+			files[followedLog] = tc.followed
+		}
+		for name, s := range files {
+			p := filepath.Join(dir, "raw", name)
+			if err := errors.Join(os.MkdirAll(filepath.Dir(p), 0o755), os.WriteFile(p, []byte(s), 0o644)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		r := VariantRun{Run: runjson.Run{Variant: "starting"}}
+		obs := judgeD11(t, &r, dir)
+		for _, i := range []int{0, 1, 5} { // the three that read the node logs
+			got := slices.ContainsFunc(obs[i].Reasons, func(s runjson.Reason) bool { return strings.Contains(string(s), "unreadable event lines") })
+			if got != tc.void {
+				t.Errorf("%s: %s void for the cut line: %v, want %v: %q", tc.name, obs[i].Kind, got, tc.void, obs[i].Reasons)
+			}
+		}
+		if err := RecordRanOn(&r, dir); (err != nil) != tc.void {
+			t.Errorf("%s: RecordRanOn: %v, want an error %v", tc.name, err, tc.void)
+		}
+		noted := slices.ContainsFunc(r.DRAVoIP.SelfChecks, func(s SelfCheck) bool { return s.Process == "P0" })
+		if noted == tc.void {
+			t.Errorf("%s: the self-check that was cut is noted: %v, want %v", tc.name, noted, !tc.void)
+		}
+	}
 }
 
 func TestJudgeD11StateDB(t *testing.T) {
