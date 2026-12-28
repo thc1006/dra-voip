@@ -237,7 +237,9 @@ func TestNegative(t *testing.T) {
 		{"stop", stop, "relay-1", t0.Add(20 * time.Second), []string{"negative-arrival ua-b fail", "sender-evidence ua-b holds",
 			"negative-arrival ua-a holds", "sender-evidence ua-a injection-invalid"}},
 		{"not observed", runjson.Injection{Kind: "stop-relay"}, "relay-1", t0.Add(20 * time.Second), nil},
-		{"no d_dir", block, "relay-2", t0.Add(20 * time.Second), []string{"negative-arrival ua-b void"}},
+		{"no d_dir", block, "relay-2", t0.Add(20 * time.Second), []string{"negative-arrival ua-b void", "negative-delivery ua-b fail", "sender-evidence ua-b holds"}},
+		{"stop, no d_dir", stop, "relay-2", t0.Add(20 * time.Second), []string{"negative-arrival ua-b void", "sender-evidence ua-b holds",
+			"negative-arrival ua-a void", "sender-evidence ua-a injection-invalid"}},
 		{"sender stops", block, "relay-1", t0.Add(25 * time.Second),
 			[]string{"negative-arrival ua-b fail", "negative-delivery ua-b fail", "sender-evidence ua-b injection-invalid"}},
 		{"no BYE", block, "relay-1", time.Time{}, []string{"negative-arrival ua-b fail", "capture-completeness ua-b void",
@@ -257,6 +259,11 @@ func TestNegative(t *testing.T) {
 		if j.Result != judge.Holds {
 			t.Errorf("port block with no packet after it: %s %s %v, want it to hold", j.Kind, j.Result, j.Reasons)
 		}
+	}
+	js := negative([]runjson.Injection{block}, hs, c, l, "relay-2", bridge, b, t0.Add(20*time.Second))
+	if len(js) != 3 || js[0].Result != judge.Void || !slices.Equal(js[0].Reasons, []string{judge.ObservationInput.Reason("the oracle has no d_dir for ua-a/relay-2/ua-b")}) ||
+		js[1].Result != judge.Holds || js[2].Result != judge.Holds {
+		t.Errorf("port block without a d_dir: %+v, want only the arrival void", js)
 	}
 	// On G0b's taps, ua-b's sees what reaches it, ua-a's what it sends, and
 	// cp's, the first, no RTP.

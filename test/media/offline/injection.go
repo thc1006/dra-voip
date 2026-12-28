@@ -84,7 +84,8 @@ func events(ins []runjson.Injection, c judge.Direction, l judge.Legs, relay stri
 // at the sender's, upstream of the block, with the sender's packet seen
 // past the block at the relay's in G0b, and whether the sender kept
 // sending to the relay from E_max to half a second before bye, c's BYE,
-// at the sender's. hs is the run's capture health. The delivery column
+// at the sender's. Only the arrival column needs the relay's d_dir, and is
+// void without it. hs is the run's capture health. The delivery column
 // lacks a third end, the receiving VM's capture on any interface,
 // which G0b runs do not take.
 func negative(ins []runjson.Injection, hs []runjson.CaptureHealth, c judge.Direction, l judge.Legs, relay string, s sights, b oracle.Batch, bye time.Time) []judge.Judgment {
@@ -95,18 +96,16 @@ func negative(ins []runjson.Injection, hs []runjson.CaptureHealth, c judge.Direc
 			continue
 		}
 		for _, d := range Cut(in, c) {
-			dDir, err := dDirOf(b, d, relay)
-			if err != nil {
-				out = append(out, judge.Judgment{Direction: d, Kind: judge.NegativeArrival, Result: judge.Void,
-					Reasons: []string{judge.ObservationInput.Reason(err.Error())}})
-				continue
-			}
 			_, ua := legTo(l, c, d.To)
 			up, src := legTo(l, c, d.From)
 			at, from := s.point(d.To), s.point(d.From)
 			recv := judge.Sight{Point: at, Dst: ua}
+			dDir, err := dDirOf(b, d, relay)
 			arrival := judge.Column{Verdicts: judge.Arrival(s.legs[at], recv, inj, dDir),
 				Points: []judge.Point{{ID: at, Health: pointHealth(hs, at), Need: judge.ArrivalInterval(inj.From, dDir, bye)}}}
+			if err != nil {
+				arrival = judge.Column{Void: judge.ObservationInput.Reason(err.Error())}
+			}
 			var delivery *judge.Column
 			if in.Kind != "stop-relay" {
 				need := judge.DeliveryInterval(inj.From, bye)
