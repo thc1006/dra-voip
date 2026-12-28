@@ -30,14 +30,16 @@ import (
 	"github.com/thc1006/dra-voip/internal/fault"
 	"github.com/thc1006/dra-voip/internal/publish"
 	"github.com/thc1006/dra-voip/test/e2e/kind"
+	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
-// TestNodeHandover rolls dra-voip-node on kind with node.handover and
-// maxSurge 1, with a relay on each worker. A release that works replaces
-// every Pod. One that cannot commit to state.db stops at one worker, whose
-// old Pod serves it again, and the other worker keeps its Pod. After
-// each step the relays and their blocks are as before.
-func TestNodeHandover(t *testing.T) {
+// handoverValues are the chart's values for a handover.
+var handoverValues = []string{"node.metricsPort=0", "node.handover=true", "node.updateStrategy.maxSurge=1", "node.updateStrategy.maxUnavailable=0"}
+
+// handoverRun installs the chart with values on kind, runs a relay on each
+// worker and returns what the cluster then serves.
+func handoverRun(t *testing.T, values ...string) (*caseRun, served) {
+	t.Helper()
 	out, err := kind.Command(".", "git", "rev-parse", "--show-toplevel")
 	if err != nil {
 		t.Fatal(err)
@@ -45,18 +47,26 @@ func TestNodeHandover(t *testing.T) {
 	root := strings.TrimSpace(string(out))
 	dir := t.TempDir()
 	if *evidence != "" {
-		dir = filepath.Join(*evidence, "TestNodeHandover")
+		dir = filepath.Join(*evidence, t.Name())
 	}
-	c := kind.NewCluster(t, root, t.TempDir(), images(t, root), *inventorySeed, "node.metricsPort=0", "node.handover=true",
-		"node.updateStrategy.maxSurge=1", "node.updateStrategy.maxUnavailable=0")
-	k := &caseRun{t: t, c: c, r: &VariantRun{}, dir: dir}
+	k := &caseRun{t: t, c: kind.NewCluster(t, root, t.TempDir(), images(t, root), *inventorySeed, values...), r: &VariantRun{}, dir: dir}
 	t.Cleanup(func() {
 		if t.Failed() {
 			k.keepFailed()
 		}
 	})
 	k.inventory()
-	want := k.relayOnEach()
+	return k, k.relayOnEach()
+}
+
+// TestNodeHandover rolls dra-voip-node on kind with node.handover and
+// maxSurge 1, with a relay on each worker. A release that works replaces
+// every Pod. One that cannot commit to state.db stops at one worker, whose
+// old Pod serves it again, and the other worker keeps its Pod. After
+// each step the relays and their blocks are as before.
+func TestNodeHandover(t *testing.T) {
+	k, want := handoverRun(t, handoverValues...)
+	c := k.c
 
 	good := k.nodeImage("e2e-handover")
 	k.setNodeImage(good)
@@ -79,7 +89,8 @@ func TestNodeHandover(t *testing.T) {
 		for _, w := range c.Workers {
 			if old, bad := split(k.nodePods(w), before[w]); bad != nil {
 				hit = w
-				return old != nil && restarts(*bad) > 0 && k.servedBy(w) == string(old.UID)
+				by, _ := k.servedBy(w)
+				return old != nil && restarts(*bad) > 0 && by == string(old.UID)
 			}
 		}
 		return false
@@ -89,17 +100,7 @@ func TestNodeHandover(t *testing.T) {
 	}
 	t.Logf("%s after the upgrade the old Pod on %s was ready again", took, hit)
 	// Longer than minReadySeconds and than the bad Pod's next starts.
-	for end := time.Now().Add(90 * time.Second); time.Now().Before(end); time.Sleep(time.Second) { //nolint:forbidigo // poll interval
-		for _, w := range c.Workers {
-			old, bad := split(k.nodePods(w), before[w])
-			if old == nil || !ready(*old) || restarts(*old) != restarts(before[w]) || (bad != nil) != (w == hit) || bad != nil && ready(*bad) {
-				t.Fatalf("%s: old Pod %v, new Pod %v; want the old one ready on each worker and a new one only on %s", w, podState(old), podState(bad), hit)
-			}
-			if by := k.servedBy(w); by != string(old.UID) {
-				t.Fatalf("%s: /readyz passes for Pod %q, want the old Pod %s", w, by, old.UID)
-			}
-		}
-	}
+	k.holds(90*time.Second, before, hit)
 	k.stillServing("the bad release", want)
 	if hits, err := c.Exec(hit, "cat", "/var/lib/dra-voip/fault-hits.log"); err != nil || len(hits) == 0 {
 		t.Errorf("fault-hits.log on %s: %q, %v; want the failed commit", hit, hits, err)
@@ -108,6 +109,72 @@ func TestNodeHandover(t *testing.T) {
 	k.setNodeImage(good)
 	k.surged()
 	k.stillServing("the return to the good release", want)
+}
+
+// TestNodeHandoverFromOld upgrades a dra-voip-node that runs without
+// node.handover to one with it and maxSurge 1 in one step. The old Pod does
+// not yield, so the new one waits for the lock, not ready, on one worker.
+// With maxSurge 0 the same upgrade then goes through.
+func TestNodeHandoverFromOld(t *testing.T) {
+	k, want := handoverRun(t, "node.metricsPort=0")
+	before := map[string]corev1.Pod{}
+	for _, w := range k.c.Workers {
+		before[w] = k.nodePods(w)[0]
+	}
+	k.setValues("surge", handoverValues...)
+	hit := ""
+	if _, ok := kind.WaitFor(3*time.Minute, func() bool {
+		for _, w := range k.c.Workers {
+			if _, p := split(k.nodePods(w), before[w]); p != nil && !containerStartedAt(*p).IsZero() {
+				hit = w
+			}
+		}
+		return hit != ""
+	}); !ok {
+		t.Fatal("no new Pod ran in 3 minutes")
+	}
+	k.holds(time.Minute, before, hit)
+	k.stillServing("the upgrade with maxSurge 1", want)
+
+	k.setValues("no-surge", "node.updateStrategy.maxSurge=0", "node.updateStrategy.maxUnavailable=1")
+	k.surged()
+	for _, w := range k.c.Workers {
+		if old, _ := split(k.nodePods(w), before[w]); old != nil {
+			t.Errorf("%s: %s, want a new Pod", w, podState(old))
+		}
+	}
+	k.stillServing("the upgrade with maxSurge 0", want)
+}
+
+// setValues upgrades the chart with values and saves helm's output as name.
+func (k *caseRun) setValues(name string, values ...string) {
+	k.t.Helper()
+	out, err := k.c.Helm("upgrade", "dra-voip", "deployments/helm/dra-voip", "--reuse-values", "--set", strings.Join(values, ","))
+	k.save(runjson.ID("helm-"+name), "harness-log", "helm-"+name+".txt", out)
+	if err != nil {
+		k.t.Fatal(err)
+	}
+}
+
+// holds fails the test unless, for d, before's Pods serve their workers and
+// only hit has a new Pod, which is not ready.
+func (k *caseRun) holds(d time.Duration, before map[string]corev1.Pod, hit string) {
+	k.t.Helper()
+	for end := time.Now().Add(d); time.Now().Before(end); time.Sleep(time.Second) { //nolint:forbidigo // poll interval
+		for _, w := range k.c.Workers {
+			old, other := split(k.nodePods(w), before[w])
+			if old == nil || !ready(*old) || restarts(*old) != restarts(before[w]) || (other != nil) != (w == hit) || other != nil && ready(*other) {
+				k.t.Fatalf("%s: old Pod %v, new Pod %v; want the old one ready on each worker and a new one only on %s", w, podState(old), podState(other), hit)
+			}
+			want := string(old.UID)
+			if !strings.Contains(fmt.Sprint(old.Spec.Containers[0].Args), "--handover-dir=") {
+				want = "" // it does not name itself
+			}
+			if by, ok := k.servedBy(w); !ok || by != want {
+				k.t.Fatalf("%s: /readyz passes: %v, for Pod %q; want the old Pod %s", w, ok, by, old.UID)
+			}
+		}
+	}
 }
 
 // surged waits for the end of a rolling update that works. The DaemonSet
@@ -124,14 +191,14 @@ func (k *caseRun) surged() {
 	}
 }
 
-// servedBy returns the UID of the Pod for which /readyz on worker answers
-// 200, or "". Ready alone also holds for a Pod that stands by.
-func (k *caseRun) servedBy(worker string) string {
+// servedBy reports whether /readyz on worker answers 200, and the UID of
+// the Pod it names, if any. Ready alone also holds for a Pod that stands by.
+func (k *caseRun) servedBy(worker string) (pod string, ok bool) {
 	out, err := k.c.Exec(worker, "curl", "-sf", "-m", "2", "-o", "/dev/null", "-w", "%header{"+publish.PodHeader+"}", "http://"+publish.ReadyzAddr.String()+"/readyz")
 	if err != nil {
-		return ""
+		return "", false
 	}
-	return strings.TrimSpace(string(out))
+	return strings.TrimSpace(string(out)), true
 }
 
 // split returns before's Pod and another one among pods, nil for none.
