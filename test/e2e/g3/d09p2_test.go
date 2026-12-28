@@ -96,6 +96,31 @@ func TestLockPassed(t *testing.T) {
 	}
 }
 
+func TestPluginBack(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		log  NodeLog
+		want string
+	}{
+		{"back after 5 s", written(t, yielded...), "holds"},
+		{"back after 31 s", written(t, "old 9 unregistered", "new 40 register-result"), "fail"},
+		{"a failed registration between", written(t, "old 9 unregistered", `new 14 register-result {"error": "x"}`, "new 40 register-result"), "fail"},
+		{"never back", written(t, "old 9 unregistered", "old2 40 stop"), "fail"},
+		{"the log ends before", written(t, "old 9 unregistered", "old2 20 stop"), "void"},
+		{"never back, a log cut elsewhere", func() NodeLog {
+			l := written(t, "old 9 unregistered", "old2 40 stop")
+			l.Voids = []string{"cut"}
+			return l
+		}(), "void"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if o := PluginBack(map[string]NodeLog{"worker-a": c.log}); string(o.Result) != c.want {
+				t.Errorf("PluginBack() = %+v, want %s", o, c.want)
+			}
+		})
+	}
+}
+
 // Two Pods' processes that run at the end of a copy make it no less whole.
 func TestReadNodeLogs(t *testing.T) {
 	s := consoleLine(1, "log u1 0 "+eventLine("old", 1, t0, "lock", "{}")) + consoleLine(2, "log u2 0 "+eventLine("new", 1, t0, "self-check", "{}")) +
