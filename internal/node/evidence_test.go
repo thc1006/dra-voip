@@ -463,6 +463,79 @@ func TestCoolingRelayEpochUnread(t *testing.T) {
 	}
 }
 
+// A RelayEpoch that went away once its relay had ended is created again,
+// except one that may have had a mark: the relay was ready to register and
+// state.db has no token. Its block is never offered.
+func TestCoolingRelayEpochLost(t *testing.T) {
+	for _, c := range []struct {
+		lost  string // the block's state when the RelayEpoch goes away
+		ready bool
+		token string
+		want  string
+	}{
+		{"Cleaning", true, "", "Quarantined"},
+		{"Cooling", true, "", "Cooling"},
+		{"Cleaning", false, "", "Available"},
+		{"Cooling", false, "", "Available"},
+		{"Cooling", true, "t1", "Available"},
+	} {
+		tn := newTestNode(t)
+		now := int64(42)
+		tn.Boottime = func() int64 { return now }
+		tn.Monotonic = tn.Boottime
+		epoch := tn.drained(t, "")
+		tn.changeEpoch(t, epoch, func(e *state.Epoch) { e.ReadyToRegister = c.ready })
+		re := tn.recorded(t, epoch)
+		var err error // of the last round
+		round := func(after time.Duration) {
+			now += int64(after)
+			ctx := t.Context()
+			err = errors.Join(tn.Reconcile.SyncTightenings(ctx), tn.Clean(ctx), tn.SyncRelayEpochs(ctx), tn.SyncEpochStatus(ctx), tn.FinishCooling(ctx))
+		}
+		if c.lost == "Cleaning" {
+			delete(tn.res.objs, re)
+		}
+		// The first round writes the phase Ended, the second reads it, and
+		// the third starts the quiet window.
+		for _, after := range []time.Duration{0, 0, 0, QuietWindow} {
+			round(after)
+		}
+		if got := tn.block(t).State; c.lost == "Cooling" && got != c.lost {
+			t.Fatalf("%+v: block %s: %v", c, got, err)
+		}
+		if c.lost == "Cooling" {
+			tn.changeEpoch(t, epoch, func(e *state.Epoch) { e.RegisteredToken = c.token })
+			delete(tn.res.objs, re)
+		}
+		round(CleaningDeadline)
+		if created := tn.res.objs[re] != nil; created != (c.want == "Available") {
+			t.Errorf("%+v: created again: %v", c, created)
+		}
+		if err := tn.unprepare(t, testUID); err != nil {
+			t.Fatal(err)
+		}
+		round(CoolingTime)
+		round(0)
+		if got := tn.block(t).State; got != c.want {
+			t.Errorf("%+v: block %s: %v", c, got, err)
+		}
+	}
+}
+
+// The RelayEpoch of a relay that runs is created again also when the relay
+// was ready to register, as Kamailio can register it only there.
+func TestRelayEpochLostRuns(t *testing.T) {
+	tn := newTestNode(t)
+	alive := true
+	epoch := tn.serving(t, &alive)
+	tn.changeEpoch(t, epoch, func(e *state.Epoch) { e.ReadyToRegister = true })
+	re := tn.recorded(t, epoch)
+	delete(tn.res.objs, re)
+	if err := tn.SyncRelayEpochs(t.Context()); err != nil || tn.res.objs[re] == nil {
+		t.Errorf("%v, RelayEpoch %v", err, tn.res.objs[re])
+	}
+}
+
 // slowRelayEpochs answers a Get after the deadline that the node sets, or
 // late if there is none.
 type slowRelayEpochs struct{ *fakeRelayEpochs }
