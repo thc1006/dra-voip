@@ -72,10 +72,10 @@ func answeredOK(c call, udps []capture.UDP, gate netip.AddrPort) []string {
 	return ids
 }
 
-// calls returns the calls of an M05 run by name, from udps, its bridge
-// capture of t's SIP and of the NG requests to gates, each relay's gate
-// by relay. A SIP datagram that does not parse, or a datagram to a gate
-// that is not an NG request, is an error.
+// calls returns the calls of an M05 run by name, from udps, its captures of
+// t's SIP and of the NG requests to gates, each relay's gate by relay. A SIP
+// datagram that does not parse, or a datagram to a gate that is not an NG
+// request, is an error.
 func calls(udps []capture.UDP, t topology.Topology, gates map[string]netip.AddrPort) (map[string]call, error) {
 	msgs, err := g0a.CallMessages(udps, t.SIPPort, func(id string) bool { return strings.HasPrefix(id, "m05") })
 	if err != nil {

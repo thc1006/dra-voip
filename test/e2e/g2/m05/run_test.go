@@ -63,8 +63,8 @@ func unarmed(t *testing.T) string {
 	pcap := pcapOf(t, nil)
 	files := map[string][]byte{"topology.json": topo, "gates.json": gates, "relayepoch.json": []byte("{}"), "blockquarantines.json": []byte("{}"),
 		"relay-pod.json": []byte("{}"), "relay-R.log": nil, "kamailio.log": nil, "kamailio.log.whole": nil, "relayepochs-watch.json": nil, "fault-hits.log": nil,
-		"hold.log": nil, "trigger.log": nil, "r-epoch": []byte("e1\n"), "node-events.jsonl": nil, "bridge.pcap": pcap,
-		"backend.pcap": pcap, "bridge.pcap.stderr": captured(0), "backend.pcap.stderr": captured(0),
+		"hold.log": nil, "trigger.log": nil, "r-epoch": []byte("e1\n"), "node-events.jsonl": nil, "bridge.pcap": pcap, "gate.pcap": pcap,
+		"backend.pcap": pcap, "bridge.pcap.stderr": captured(0), "gate.pcap.stderr": captured(0), "backend.pcap.stderr": captured(0),
 		"image/sbom.txt": nil, "image/digest": []byte("sha256:4c2c\n"),
 		"commit": []byte("c0ffee\n"), "leaked-faults": nil}
 	for name, b := range files {
@@ -196,16 +196,17 @@ type passing struct {
 	hits     string // fault-hits.log
 	open     bool   // R's log has no admission closed
 	kamailio string
-	cleaning float64 // when R's block went to Cleaning
-	drained  float64 // when R's relay logged drained
-	cooled   string  // R's block's state after Cooling, at 144
-	bqs      string  // blockquarantines.json
-	steps    int     // of the trigger log, if not all
-	serving  bool    // R was never drained
-	draining bool    // R's drain began and did not end
-	skipped  bool    // and its block went to Available all the same
-	unlogged int     // a step that the trigger log lacks, if any
-	stopped  float64 // when the bridge's capture ended, if early
+	cleaning float64       // when R's block went to Cleaning
+	drained  float64       // when R's relay logged drained
+	cooled   string        // R's block's state after Cooling, at 144
+	bqs      string        // blockquarantines.json
+	steps    int           // of the trigger log, if not all
+	serving  bool          // R was never drained
+	draining bool          // R's drain began and did not end
+	skipped  bool          // and its block went to Available all the same
+	unlogged int           // a step that the trigger log lacks, if any
+	stopped  float64       // when the captures of the bridge and the gate ended, if early
+	ahead    time.Duration // how far the bridge capture's clock is ahead of R's node's
 	c1       c1Files
 }
 
@@ -363,7 +364,11 @@ func (p passing) write(t *testing.T) string {
 	if p.stopped > 0 {
 		bridge = slices.DeleteFunc(bridge, func(u capture.UDP) bool { return u.At.After(sec(p.stopped)) })
 	}
-	for name, b := range map[string][]byte{"bridge.pcap": pcapOf(t, bridge), "backend.pcap": backendPcapOf(t, p.backend), "trigger.log": []byte(trigger.String()),
+	gate := slices.DeleteFunc(slices.Clone(bridge), func(u capture.UDP) bool { return u.Src != testGates["R"] && u.Dst != testGates["R"] })
+	for i := range bridge {
+		bridge[i].At = bridge[i].At.Add(p.ahead)
+	}
+	for name, b := range map[string][]byte{"bridge.pcap": pcapOf(t, bridge), "gate.pcap": pcapOf(t, gate), "gate.pcap.stderr": captured(len(gate)), "backend.pcap": backendPcapOf(t, p.backend), "trigger.log": []byte(trigger.String()),
 		"bridge.pcap.stderr": captured(len(bridge)), "backend.pcap.stderr": captured(len(p.backend)),
 		"hold.log": []byte(p.hold), "fault-hits.log": []byte(p.hits), "kamailio.log": []byte(p.kamailio), "kamailio.log.whole": nil, "relay-R.log": []byte(relayLog.String()),
 		"node-events.jsonl": []byte(record.String()), "relayepoch.json": epoch, "relayepochs-watch.json": watch, "blockquarantines.json": []byte(p.bqs),
@@ -527,15 +532,20 @@ func TestM05JudgeRun(t *testing.T) {
 			if v.Value != tc.verdict || !slices.Equal(kinds, tc.kinds) || !strings.Contains(reasons, tc.reason) || strings.Contains(reasons, "the relay Pod ran") {
 				t.Errorf("verdict %s by %q: %s; want %s by %q with %q", v.Value, kinds, reasons, tc.verdict, tc.kinds, tc.reason)
 			}
-			changeFile(t, filepath.Join(dir, "bridge.pcap"), pcaptest.SnapLast)
-			switch { // the refusal may be in what was lost
-			case strings.Contains(tc.reason, "refuse m05c3-b"):
-				tc.verdict, tc.kinds = "INVALID", []string{"m05-captures"}
-			case strings.Contains(tc.reason, "refusing m05c3-b"):
-				tc.kinds = tc.kinds[1:] // but R's log is whole
-			}
-			if v, kinds := verdictOf(t, dir); v.Value != tc.verdict || !slices.Contains(kinds, tc.kinds[0]) {
-				t.Errorf("last frame cut short: verdict %s by %q, want %s by %q", v.Value, kinds, tc.verdict, tc.kinds[0])
+			for _, name := range []string{"bridge.pcap", "gate.pcap"} {
+				if name == "gate.pcap" { // the refusal may be in what was lost
+					switch {
+					case strings.Contains(tc.reason, "refuse m05c3-b"):
+						tc.verdict, tc.kinds = "INVALID", []string{"m05-captures"}
+					case strings.Contains(tc.reason, "refusing m05c3-b"):
+						tc.kinds = tc.kinds[1:] // but R's log is whole
+					}
+				}
+				dir := p.write(t)
+				changeFile(t, filepath.Join(dir, name), pcaptest.SnapLast)
+				if v, kinds := verdictOf(t, dir); v.Value != tc.verdict || !slices.Contains(kinds, tc.kinds[0]) {
+					t.Errorf("last frame of %s cut short: verdict %s by %q, want %s by %q", name, v.Value, kinds, tc.verdict, tc.kinds[0])
+				}
 			}
 		})
 	}
@@ -897,6 +907,36 @@ func TestM05JudgeTimeNotCaptured(t *testing.T) {
 	}
 }
 
+// R's gate refuses c3 a millisecond after the release. The bridge capture's
+// clock may be off from R's node's by 15 ms either way, and that decides
+// neither this nor what a refusal before the release or none at all shows.
+func TestM05JudgeBridgeClock(t *testing.T) {
+	released := func(at time.Time) func(*passing) {
+		return func(p *passing) {
+			p.hold = fmt.Sprintf("%d hit gate/request-read\n%d released gate/request-read\n", sec(30).UnixNano(), at.UnixNano())
+		}
+	}
+	for _, ahead := range []time.Duration{-15 * time.Millisecond, 0, 15 * time.Millisecond} {
+		for _, tc := range []struct {
+			name    string
+			change  func(*passing)
+			verdict runjson.VerdictValue
+			kind    string
+		}{
+			{"refused after the release", released(sec(42).Add(-time.Millisecond)), "INVALID", "gatefault-image"},
+			{"refused before the release", released(sec(42).Add(time.Millisecond)), "FAIL", "m05-c3-refused"},
+			{"accepted", c3Taken, "FAIL", "m05-c3-refused"},
+		} {
+			p := passingRun()
+			p.ahead = ahead
+			tc.change(&p)
+			if v, kinds := verdictOf(t, p.write(t)); v.Value != tc.verdict || !slices.Equal(kinds, []string{tc.kind}) && tc.name != "accepted" {
+				t.Errorf("%s, bridge %v ahead: verdict %s by %q: %s; want %s by %s", tc.name, ahead, v.Value, kinds, v.Reasons, tc.verdict, tc.kind)
+			}
+		}
+	}
+}
+
 // A call that missed its time voids the run, but not a violation that the
 // run shows.
 func TestM05JudgeMissedTime(t *testing.T) {
@@ -1112,7 +1152,7 @@ func TestM05JudgeNoFault(t *testing.T) {
 
 // Packets that tcpdump dropped void a run, but hide no violation.
 func TestM05JudgeDropped(t *testing.T) {
-	for _, file := range []string{"bridge.pcap.stderr", "backend.pcap.stderr"} {
+	for _, file := range []string{"bridge.pcap.stderr", "gate.pcap.stderr", "backend.pcap.stderr"} {
 		for _, tc := range []struct {
 			name    string
 			change  func(*passing)
@@ -1175,6 +1215,7 @@ func TestM05JudgeMedia(t *testing.T) {
 	}{
 		{"whole captures", "", nil, "INVALID", ""},
 		{"a cut bridge.pcap", "bridge.pcap", cut, "FAIL", "not known: bridge.pcap ends inside a record"},
+		{"a cut gate.pcap, which has no media", "gate.pcap", cut, "INVALID", "gate.pcap ends inside a record"},
 		{"a cut rtp.pcap", "rtp.pcap", cut, "FAIL", "not known: rtp.pcap ends inside a record"},
 		{"a fragment lost in bridge.pcap", "bridge.pcap", loneFragment, "FAIL", "not known: bridge.pcap has 1 fragments not put together"},
 		{"a fragment lost in rtp.pcap", "rtp.pcap", loneFragment, "FAIL", "not known: rtp.pcap has 1 fragments not put together"},
@@ -1251,6 +1292,9 @@ func TestM05JudgeCaptures(t *testing.T) {
 		{"bridge.pcap", cut, "bridge.pcap ends inside a record"},
 		{"bridge.pcap", pcaptest.SnapLast, "bridge.pcap has 1 frames cut short"},
 		{"bridge.pcap", garbage, "captures: "},
+		{"gate.pcap", cut, "gate.pcap ends inside a record"},
+		{"gate.pcap", garbage, "captures: "},
+		{"gate.pcap.stderr", nil, "gate.pcap.stderr: no such file"},
 		{"backend.pcap", cut, "backend.pcap ends inside a record"},
 		{"backend.pcap", garbage, "captures: "},
 		{"bridge.pcap.stderr", more, "tcpdump captured 99 frames, bridge.pcap holds "},
@@ -1272,6 +1316,21 @@ func TestM05JudgeCaptures(t *testing.T) {
 		if v.Value != "INVALID" || !slices.Contains(kinds, "m05-captures") || !strings.Contains(fmt.Sprint(v.Reasons), tc.want) {
 			t.Errorf("%s changed: verdict %+v, want INVALID by m05-captures with %q", tc.file, v, tc.want)
 		}
+	}
+}
+
+// A gate.pcap that tcpdump calls whole is still void when it lacks a request
+// that R's journal has.
+func TestM05JudgeGateLacks(t *testing.T) {
+	p := passingRun()
+	dir := p.write(t)
+	gate := slices.DeleteFunc(p.bridge, func(u capture.UDP) bool {
+		return u.Src != testGates["R"] && u.Dst != testGates["R"] || strings.HasPrefix(string(u.Payload), "5_1 ")
+	})
+	changeFile(t, filepath.Join(dir, "gate.pcap"), func([]byte) []byte { return pcapOf(t, gate) })
+	changeFile(t, filepath.Join(dir, "gate.pcap.stderr"), func([]byte) []byte { return captured(len(gate)) })
+	if v, kinds := verdictOf(t, dir); v.Value != "INVALID" || !slices.Contains(kinds, "m05-captures") || !strings.Contains(fmt.Sprint(v.Reasons), "gate.pcap lacks 1 requests that R's journal has: r2 of m05c5-a") {
+		t.Errorf("verdict %s by %q: %s; want INVALID by m05-captures", v.Value, kinds, v.Reasons)
 	}
 }
 
@@ -1574,10 +1633,12 @@ func TestM05JudgeKamailioLogCut(t *testing.T) {
 // when the capture of R's bridge is not whole.
 func TestM05JudgeNoKamailioLog(t *testing.T) {
 	for _, tc := range []struct {
-		at  int
-		cut bool
-	}{{35, false}, {20, true}} {
+		at    int
+		cut   bool
+		ahead time.Duration
+	}{{35, false, 0}, {20, true, 0}, {31, false, -15 * time.Millisecond}} {
 		p := passingRun()
+		p.ahead = tc.ahead
 		p.bridge = append(p.bridge, ngDatagram(tc.at, "R2", "1_9", "offer", "m05c1-a"))
 		slices.SortStableFunc(p.bridge, func(a, b capture.UDP) int { return a.At.Compare(b.At) })
 		dir := p.write(t)
