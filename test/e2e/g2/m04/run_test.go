@@ -831,6 +831,15 @@ func TestJudge(t *testing.T) {
 		{name: "a g0run without a directory before call N1", change: func(t *testing.T, dir string) {
 			write(t, dir, map[string]string{"call-n0.exit": "1\n"})
 		}, result: Invalid, reason: "m04-new-call: call-n0: UA logs missing: open "},
+		{name: "nothing left of call N1", change: func(t *testing.T, dir string) {
+			if err := os.Rename(filepath.Join(dir, "call-n1"), filepath.Join(dir, "call-n2")); err != nil {
+				t.Fatal(err)
+			}
+		}, result: Invalid, reason: "m04-new-call: call-n2 has no call-n1 before it"},
+		{name: "only the log left of call N2", change: func(t *testing.T, dir string) {
+			write(t, dir, map[string]string{"run.json": checkRun, "call-a.exit": "0\n", "call-n1.exit": "0\n", "call-n2.log": "",
+				"call-n2-controlterms.json": `{"items": [{"status": {"admission": "Open"}}]}`})
+		}, result: Invalid, reason: "m04-new-call: call-n2: UA logs missing: "},
 		{name: "marked worker-b", change: func(t *testing.T, dir string) {
 			if err := os.WriteFile(filepath.Join(dir, "variant.txt"), []byte(WorkerB+"\n"), 0o644); err != nil {
 				t.Fatal(err)

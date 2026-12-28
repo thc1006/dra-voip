@@ -25,6 +25,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -105,7 +106,7 @@ func Judge(dir string) (Result, []string) {
 	// Without one of them Up fails.
 	callerA, _ := os.ReadFile(filepath.Join(dir, "call-a", CallA.Caller, "out", "pjsua.log"))
 	calleeA, _ := os.ReadFile(filepath.Join(dir, "call-a", CallA.Callee, "out", "pjsua.log"))
-	calls := newCalls(dir)
+	calls, lostCall := newCalls(dir)
 
 	kept, served := []string{block1.Name}, []Served{{r.Journal, r.Cut, block1}}
 	callA := g0runExit(filepath.Join(dir, "call-a"))
@@ -186,7 +187,7 @@ func Judge(dir string) (Result, []string) {
 		Check{"m04-cfg-reads", cfgReads(dir)},
 		check("m04-available", placed, avErr, func() error { return available }),
 		check("m04-new-call", placed, nil, func() error {
-			return NewCall(calls, r.listens(), relay3, errors.Join(r3err, aerr), Served{j3, j3Cut, block2}, served...)
+			return cmp.Or(NewCall(calls, r.listens(), relay3, errors.Join(r3err, aerr), Served{j3, j3Cut, block2}, served...), lostCall)
 		}))
 	if r.Oracle {
 		rec, err := g2.KamailioRecord(dir)
@@ -201,20 +202,30 @@ func Judge(dir string) (Result, []string) {
 	return Verdict(pre, checks)
 }
 
-// newCalls returns the directories of the calls N in dir, in order.
-func newCalls(dir string) []string {
+// newCalls returns the directories of the calls N in dir, in order, and
+// ErrVoid when one after the first has no call before it: the drivers count
+// them from 1.
+func newCalls(dir string) ([]string, error) {
 	calls, _ := filepath.Glob(filepath.Join(dir, "call-n*"))
 	// The lab's g2_call writes call-nK.exit, .log and -*.json beside each call.
 	calls = slices.DeleteFunc(calls, func(p string) bool { fi, err := os.Stat(p); return err != nil || !fi.IsDir() })
-	// A g0run that stops early may leave only its .exit.
-	exits, _ := filepath.Glob(filepath.Join(dir, "call-n*.exit"))
-	for _, p := range exits {
-		if p = strings.TrimSuffix(p, ".exit"); !slices.Contains(calls, p) {
-			calls = append(calls, p)
+	// A g0run that stops early may leave only its .exit and .log.
+	for _, ext := range []string{".exit", ".log"} {
+		files, _ := filepath.Glob(filepath.Join(dir, "call-n*"+ext))
+		for _, p := range files {
+			if p = strings.TrimSuffix(p, ext); !slices.Contains(calls, p) {
+				calls = append(calls, p)
+			}
 		}
 	}
 	slices.Sort(calls)
-	return calls
+	for _, p := range calls {
+		n, _ := strconv.Atoi(strings.TrimPrefix(filepath.Base(p), "call-n"))
+		if before := fmt.Sprintf("call-n%d", n-1); n > 1 && !slices.Contains(calls, filepath.Join(dir, before)) {
+			return calls, fmt.Errorf("%s has no %s before it: %w", filepath.Base(p), before, ErrVoid)
+		}
+	}
+	return calls, nil
 }
 
 // readWith reads file name in dir with parse, but for a last line without
