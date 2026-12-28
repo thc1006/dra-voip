@@ -123,8 +123,8 @@ printf '#!/bin/sh\necho "$*" >>"%s"\n' "$T/helm.args" >"$F/helm"
 source "$root/hack/lab/fakeprobes.sh"
 fake_probes "$F/sleep" "$T/stage2/bin/probe" "$T/probe.args"
 # Each g0run logs its words. With $T/hold, call 2's runs past the reset
-# until a second after the journal is read, and logs a stop under QUIET.
-# call2.over marks its end.
+# until a second after the journal is read, or until the run says that
+# there is no reset, and logs a stop under QUIET. call2.over marks its end.
 cat >"$T/stage2/bin/g0run" <<SH
 #!/bin/bash
 echo "g0run \$*" >>"$T/calls"
@@ -133,7 +133,10 @@ echo \$\$ >"$T/g0run.pid"
 trap '[[ ! -e $T/h2/dra-voip-remote/QUIET ]] || echo "g0run stopped under QUIET" >>"$T/calls"; exit 143' TERM
 : >"$T/call2"
 [[ -e $T/hold ]] || { : >"$T/call2.over"; exit 0; }
-while [[ -e $T/hold ]]; do sleep 0.1; done
+while [[ -e $T/hold ]]; do
+  ! grep -q -s "Z no reset: " "$T/\$(cat "$T/run")/steps.txt" || exit 0
+  sleep 0.1
+done
 until [[ -e $T/journal ]]; do sleep 0.1; done
 sleep 1
 : >"$T/call2.over"
@@ -190,10 +193,11 @@ cat >"$T/vm/nft" <<SH
 if [[ ! -e $T/frozen ]]; then
   echo >>"$T/packets"
 elif [[ -e $T/call2 ]]; then
-  # Call 2's media reaches the counter from the second read since it started.
+  # Call 2's media reaches the counter from the second read since it
+  # started, in as many reads as $T/media says if it is there.
   echo >>"$T/call2"
   n=\$(wc -l <"$T/call2")
-  ((n < 2)) || echo >>"$T/packets"
+  ((n < 2 || n > 1 + \$(cat "$T/media" 2>/dev/null || echo 99))) || echo >>"$T/packets"
   ((n != 2)) || echo media >>"$T/calls"
 fi
 printf 'table inet dravoip {\n\tcounter media-x {\n\t\tpackets %s bytes 0\n\t}\n}\n' "\$(wc -l <"$T/packets")"
@@ -439,7 +443,8 @@ fi
 # serving: call 1, with G0RUN_VARIANT's words, runs to its end, and call 2
 # is in progress at the reset, which comes after relay-r's steps; both
 # hold the lab lock on fd 9. A run that stops stops call 2's g0run before
-# it removes QUIET. Only call 2 moves the counter.
+# it removes QUIET. Only call 2 moves the counter. $2 is the directory of
+# d11.sh, hack/lab when unset.
 serving() {
   rm -f "$T/reset" "$T/calls" "$T/g0run.pid" "$T/call2" "$T/call2.over" "$T/tried" "$T/journal"
   : >"$T/probe.args"
@@ -447,7 +452,7 @@ serving() {
   touch "$T/frozen"
   rc=0
   HOME=$T/h2 LAB_STATE=$T/s2 PATH=$F:$PATH DEMO_SEED=7 G0RUN_VARIANT='-case M01 -purpose formal -oracle /o.json' \
-    timeout -k 5 120 "$root/hack/lab/d11.sh" serving "$T/stage2" "$T/$1" >"$T/out" 2>&1 </dev/null || rc=$?
+    timeout -k 5 120 "${2:-$root/hack/lab}/d11.sh" serving "$T/stage2" "$T/$1" >"$T/out" 2>&1 </dev/null || rc=$?
   rm "$T/frozen"
 }
 touch "$T/hold"
@@ -492,17 +497,43 @@ v=$(cat "$T/serving/lab/before/libvirt-version.txt" "$T/serving/lab/before/qemu-
 [[ $v == "11.3.0 10.0.2 " ]] || { echo "FAIL: serving: libvirt and QEMU: got '$v', want 11.3.0 10.0.2" >&2; fails=$((fails + 1)); }
 n=$(wc -l 2>/dev/null <"$T/serving/lab/before/cpu-model.txt" || true)
 [[ $n == 1 ]] || { echo "FAIL: serving: cpu-model.txt has '$n' lines, want 1" >&2; fails=$((fails + 1)); }
-# A call 2 that ended before the reset is recorded so, and a counter that
-# is not read leaves its file empty.
+# noreset checks that run $1 stopped without the reset, with the G2 record
+# that call 1 is judged with.
+noreset() {
+  if ((rc != 1)) || grep -q '^virsh' "$T/calls" || ! grep -q 'Z no reset: call 2 ' "$T/$1/steps.txt" ||
+    [[ ! -s $T/$1/record/pods.json || ! -e $T/$1/record/g2/kamailio/g2.cfg ]]; then
+    echo "FAIL: serving $1: exit $rc, $(grep -c '^virsh' "$T/calls") resets, record $(ls "$T/$1/record"), $(tail -3 "$T/out")" >&2
+    fails=$((fails + 1))
+  fi
+}
+# A call 2 that ended before the reset is recorded so and stops the run,
+# and a counter that is not read leaves its file empty.
 touch "$T/nonft"
 serving ended
 rm "$T/nonft"
-((rc == 0)) || { echo "FAIL: serving ended: exit $rc, $(tail -3 "$T/out")" >&2; fails=$((fails + 1)); }
+noreset ended
 [[ $(cat "$T/ended/before/call-2.txt" 2>/dev/null) == ended ]] || { echo "FAIL: serving: call 2 ended, not recorded so" >&2; fails=$((fails + 1)); }
 for f in packets-first packets; do
   [[ -e $T/ended/before/$f.txt && ! -s $T/ended/before/$f.txt ]] ||
     { echo "FAIL: serving: the counter was not read, $f.txt is '$(cat "$T/ended/before/$f.txt")'" >&2; fails=$((fails + 1)); }
 done
+# It stops the run also when the block still counts packets.
+serving over
+noreset over
+# A call 2 whose media ended before the reset stops the run too.
+echo 1 >"$T/media"
+touch "$T/hold"
+serving silent
+noreset silent
+# So does one whose media never comes, after a wait longer than g0run's
+# 15 min for the clocks. Each wait takes 1 s at most here.
+echo 0 >"$T/media"
+touch "$T/hold"
+serving never "$T/quick"
+rm "$T/media"
+noreset never
+n=$(sed -n 's/.*Z not within \([0-9]*\) s: .*call-2.exit.*/\1/p' "$T/never/steps.txt")
+((${n:-0} > 900)) || { echo "FAIL: serving never: waited '$n' s for call 2's media, want over 900" >&2; fails=$((fails + 1)); }
 touch "$T/norelayr" "$T/hold"
 serving stopped
 p=$(cat "$T/g0run.pid" 2>/dev/null) || true

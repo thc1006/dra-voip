@@ -36,10 +36,10 @@
 # serving installs the G2 path from g2stage.sh's stage with seed
 # DEMO_SEED and makes relay-1 the only candidate. Call 1, lab variant
 # with the words in G0RUN_VARIANT and -seed DEMO_SEED, runs to its end;
-# call 2, lab m01, is in progress at the reset, and relay-r's steps come
-# after its offer. Then it goes on as starting, and at its end lib.sh's
-# g2_record writes OUT/record/g2. The install writes Kamailio's g2.cfg
-# and Pod to OUT/record/g2-start.
+# call 2, lab m01, is in progress at the reset, or the run stops before
+# it, and relay-r's steps come after its offer. Then it goes on as
+# starting, and at its end lib.sh's g2_record writes OUT/record/g2. The
+# install writes Kamailio's g2.cfg and Pod to OUT/record/g2-start.
 # A boot variant counts a media packet of relay-1's block, deletes relay-1,
 # resets worker-a while the block cools and, in the new boot, loads table
 # inet dravoip again: at once, or in boot-table-late 45 s after
@@ -322,6 +322,14 @@ records() {
   collect=
 }
 
+# record_g2 writes the G2 record that NoteG2 reads. g2_record stops
+# kubelet: after the run's last API read. NoteG2 needs the Pods as they
+# are when g2_record reads the logs.
+record_g2() {
+  k get pods -A -o json >"$out/record/pods.json" || log "record/pods.json: exit $?"
+  g2_record "$out/record/g2" || log "g2_record: exit $?"
+}
+
 labctl=$state/bin/current/labctl
 log "revert"
 "$labctl" revert -state "$state" >"$out/revert.txt" 2>&1 || {
@@ -375,9 +383,9 @@ if [[ $variant == serving ]]; then
   wait_for 30 'packets >"$out/packets-call-1.txt"' || true
   g2_call call-2 3m </dev/null &
   call2=$!
-  # g0run's setup before the call's media takes about 100 s in the lab.
-  # Without the media the run goes on, for the judge.
-  wait_for 180 '[[ -e $out/call-2.exit ]] || (($(packets | head -1) > $(head -1 "$out/packets-call-1.txt")))' || true
+  # Before the call g0run waits up to 15 min for the VMs' clocks, and its
+  # other setup takes about 100 s.
+  wait_for 1080 '[[ -e $out/call-2.exit ]] || (($(packets | head -1) > $(head -1 "$out/packets-call-1.txt")))' || true
 else
   install
 fi
@@ -443,6 +451,14 @@ if [[ $variant == serving ]]; then
   sleep 1
   packets >"$out/before/packets.txt" || true
   if [[ -e $out/call-2.exit ]]; then echo ended; else echo running; fi >"$out/before/call-2.txt"
+  if [[ $(<"$out/before/call-2.txt") == ended ]] || ! (($(head -1 "$out/before/packets.txt") > $(head -1 "$out/before/packets-first.txt"))); then
+    log "no reset: call 2 is not in progress through relay-1"
+    # Call 1 is still judged, with the G2 record.
+    wait "$call2" || true
+    call2=
+    record_g2
+    exit 1
+  fi
 fi
 reset
 if [[ $variant == boot-* ]]; then
@@ -510,10 +526,7 @@ if [[ $variant == serving ]]; then
   wait_for 120 'k get pod -n voip-ns1 relay-1 -o "jsonpath={.status.phase}" | grep -q -x Failed' || true
   log "relay-1's containers again"
   containers >"$out/record/relay-1-containers.txt" || log "record/relay-1-containers.txt: exit $?"
-  # g2_record stops kubelet: after the run's last API read. NoteG2 needs
-  # the Pods as they are when g2_record reads the logs.
-  k get pods -A -o json >"$out/record/pods.json" || log "record/pods.json: exit $?"
-  g2_record "$out/record/g2" || log "g2_record: exit $?"
+  record_g2
 fi
 lab_state after
 log "done"

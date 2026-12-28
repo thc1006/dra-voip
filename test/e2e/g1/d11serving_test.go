@@ -48,7 +48,7 @@ var d11Serving = labSpec{caseID: "D11", variants: []string{"serving"}, images: s
 
 // TestD11G2 runs D11 on the lab, with a Serving relay that carries a call.
 //
-//	LAB_HOST=host go test ./test/e2e/g1 -tags e2e -count=1 -timeout 60m -run 'TestD11G2$' -args -env=lab -evidence=DIR -stage=STAGE -oracle=SHA256 -purpose=formal
+//	LAB_HOST=host go test ./test/e2e/g1 -tags e2e -count=1 -timeout 150m -run 'TestD11G2$' -args -env=lab -evidence=DIR -stage=STAGE -oracle=SHA256 -purpose=formal
 func TestD11G2(t *testing.T) {
 	if _, err := oracle.LoadByHash(*oracleSum); err != nil {
 		t.Fatalf("-oracle: %v", err)
