@@ -258,9 +258,7 @@ func X03(dir string) ([]g1.Observation, error) {
 		return nil, err
 	}
 	r.Variant = strings.TrimSpace(string(v))
-	if err := readJSON(filepath.Join(dir, "call", "run.json"), &r.Call); err != nil {
-		return nil, err
-	}
+	r.Call = callRun(filepath.Join(dir, "call", "run.json"))
 	if r.Marks, err = marks(filepath.Join(dir, "marks.tsv")); err != nil {
 		return nil, err
 	}
@@ -286,8 +284,13 @@ func X03(dir string) ([]g1.Observation, error) {
 	kept := []g1.Observation{lossless("x03-media-unaffected", r.Call), ControllerWorks(r), RelaysKept(r), BlocksKept(r)}
 	var obs []g1.Observation
 	// A call on the lab's VMs, of a check or a formal run: x03lab.sh ran
-	// on the G2 path.
-	if r.Call.Environment == "g0b" || r.Call.Environment == "lab" {
+	// on the G2 path. Its files say so when run.json cannot be read.
+	lab := r.Call.Environment == "g0b" || r.Call.Environment == "lab"
+	if r.Call.Environment == "" {
+		_, err := os.Stat(filepath.Join(dir, "controlterms-before.json"))
+		lab = err == nil
+	}
+	if lab {
 		l, err := readLabRestart(dir)
 		if err != nil {
 			return nil, err

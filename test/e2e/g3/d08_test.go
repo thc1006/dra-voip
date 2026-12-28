@@ -349,15 +349,11 @@ func TestBlockKept(t *testing.T) {
 func writeD08(t *testing.T, r Replacement, steps string) string {
 	t.Helper()
 	dir := t.TempDir()
-	call, err := json.Marshal(r.Call)
-	if err != nil {
-		t.Fatal(err)
-	}
 	var marks strings.Builder
 	for name, at := range r.Marks {
 		fmt.Fprintf(&marks, "%s\t%d.%09d\n", name, at.Unix(), at.Nanosecond())
 	}
-	files := map[string]string{"call-a/run.json": string(call), "marks.tsv": marks.String(), "steps.txt": steps,
+	files := map[string]string{"call-a/run.json": string(wholeRun(t, r.Call)), "marks.tsv": marks.String(), "steps.txt": steps,
 		"identity-before.txt": strings.Join(r.Before, "\n") + "\n", "identity-after.txt": strings.Join(r.After, "\n") + "\n"}
 	if r.Kept {
 		conflicts := strings.Repeat(`{"reason":"LocalStateUntrusted"},`, r.Conflicts)
@@ -430,8 +426,6 @@ func TestD08(t *testing.T) {
 	cut.Call.Directions[0].Loss.EndToEnd.Lost = 2900
 	cutShort := byeOnly(cut)
 	cutShort.Call.Smoke = append(slices.Clone(cut.Call.Smoke), noDelete)
-	unchecked := replacement()
-	unchecked.Call.Smoke = nil
 	cutWatch, away := neverReady8(), neverReady8()
 	cutWatch.Return.Whole = false
 	away.Return.Nodes[0].Status.Conditions[0].Status = corev1.ConditionUnknown
@@ -442,7 +436,6 @@ func TestD08(t *testing.T) {
 		want  string
 	}{
 		{name: "the whole handover", r: replacement(), steps: done, want: "PASS"},
-		{name: "run.json without a smoke check", r: unchecked, steps: done, want: "INVALID"},
 		{name: "a record with a conflict", r: conflict, steps: done, want: "FAIL"},
 		{name: "relay-b's snapshot missing", r: gone, steps: done, want: "INVALID"},
 		{name: "relay-b not Ready", r: gone, steps: stop("relay-b takes the block", "relay-b is not Ready"), want: "FAIL"},
@@ -499,8 +492,45 @@ func TestD08CutIdentity(t *testing.T) {
 	}
 }
 
+// A call without a run.json that Decode takes shows no loss, and what the
+// other files show still counts.
+func TestD08UnreadCall(t *testing.T) {
+	conflict := replacement()
+	conflict.Conflicts = 1
+	for _, tt := range []struct {
+		name string
+		r    Replacement
+		want string
+	}{{"a good run", replacement(), "INVALID"}, {"a record with a conflict", conflict, "FAIL"}} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := writeD08(t, tt.r, "demo: done\n")
+			file := filepath.Join(dir, "call-a", "run.json")
+			withoutLost(t, file)
+			for _, state := range []string{"without lost", "missing"} {
+				obs, err := D08(dir)
+				if err != nil || verdict(obs) != tt.want {
+					t.Errorf("D08() with run.json %s = %s %+v, %v, want %s", state, verdict(obs), obs, err, tt.want)
+				}
+				if !strings.Contains(fmt.Sprint(obs), `smoke check "run" of the call failed`) {
+					t.Errorf("D08() with run.json %s does not say why it was not read: %+v", state, obs)
+				}
+				for _, o := range obs {
+					for _, why := range o.Reasons {
+						if strings.Contains(string(why), "\n") {
+							t.Errorf("reason %q has more than one line", why)
+						}
+					}
+				}
+				if err := os.RemoveAll(file); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
 func TestD08MissingFile(t *testing.T) {
-	for _, name := range []string{"call-a/run.json", "marks.tsv", "identity-after.txt", "steps.txt"} {
+	for _, name := range []string{"marks.tsv", "identity-after.txt", "steps.txt"} {
 		t.Run(name, func(t *testing.T) {
 			dir := writeD08(t, replacement(), "demo: done\n")
 			if err := os.Remove(filepath.Join(dir, name)); err != nil {

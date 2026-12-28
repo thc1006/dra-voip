@@ -222,9 +222,8 @@ func TestX03Lab(t *testing.T) {
 		want   string
 	}{
 		{"g0b", "g0b", func(*LabRestart) {}, "PASS"},
-		{"lab", "lab", func(*LabRestart) {}, "PASS"},
-		{"a set applied before the fence", "lab", func(l *LabRestart) { l.Sets[0] = set("set-1", 2, "2026-12-19T10:00:04Z") }, "FAIL"},
-		{"Kamailio's sets changed", "lab", func(l *LabRestart) { l.KamailioCandidates.After = cands(5, "") }, "FAIL"},
+		{"a set applied before the fence", "g0b", func(l *LabRestart) { l.Sets[0] = set("set-1", 2, "2026-12-19T10:00:04Z") }, "FAIL"},
+		{"Kamailio's sets changed", "g0b", func(l *LabRestart) { l.KamailioCandidates.After = cands(5, "") }, "FAIL"},
 	} {
 		r.Call.Environment = tc.env
 		l := labRestart()
@@ -235,6 +234,27 @@ func TestX03Lab(t *testing.T) {
 		if err != nil || len(obs) != 8 || verdict(obs) != tc.want {
 			t.Errorf("%s: X03() = %d observations, %s, %v; want 8, %s", tc.name, len(obs), verdict(obs), err, tc.want)
 		}
+	}
+	// The run's files show a lab run when run.json cannot be read.
+	r.Call.Environment = "g0b"
+	l := labRestart()
+	l.KamailioCandidates.After = cands(5, "")
+	dir := writeX03(t, r)
+	writeLabRestart(t, dir, l)
+	withoutLost(t, filepath.Join(dir, "call", "run.json"))
+	if obs, err := X03(dir); err != nil || len(obs) != 8 || verdict(obs) != "FAIL" {
+		t.Errorf("X03() without the call's losses, with Kamailio's sets changed = %d observations, %s, %v; want 8, FAIL", len(obs), verdict(obs), err)
+	}
+	// A formal call, which has no smoke checks.
+	formal, err := os.ReadFile("../../media/runjson/testdata/lab-formal.json")
+	if err == nil {
+		err = os.WriteFile(filepath.Join(dir, "call", "run.json"), formal, 0o644)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if obs, err := X03(dir); err != nil || len(obs) != 8 || verdict(obs) != "FAIL" {
+		t.Errorf("X03() of a formal call, with Kamailio's sets changed = %d observations, %s, %v; want 8, FAIL", len(obs), verdict(obs), err)
 	}
 	// Neither the fence nor Kamailio's sets depend on when the restart came.
 	r.Marks["restart"] = r.Call.End.Add(time.Second)
@@ -252,7 +272,7 @@ func TestX03Lab(t *testing.T) {
 			t.Errorf("X03() %d of a restart after the call = %s %v, %v, want %s", i, verdict(obs), obs, err, want)
 		}
 	}
-	dir := writeX03(t, r)
+	dir = writeX03(t, r)
 	writeLabRestart(t, dir, labRestart())
 	if err := os.Remove(filepath.Join(dir, "kamailio-sets-after.txt")); err != nil {
 		t.Fatal(err)

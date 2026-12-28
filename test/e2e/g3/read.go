@@ -24,11 +24,13 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 
 	"github.com/thc1006/dra-voip/test/e2e/g1"
+	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
 // readJSON decodes the file into v.
@@ -80,4 +82,29 @@ func readReturn(dir, node string, pod bool) (*g1.Return, error) {
 		}
 	}
 	return r, nil
+}
+
+// decodeCall reads the run.json of a call. What Decode says can be of many
+// lines, and a reason has one.
+func decodeCall(file string) (runjson.Run, error) {
+	f, err := os.Open(file)
+	if err != nil {
+		return runjson.Run{}, err
+	}
+	defer func() { _ = f.Close() }() // read-only
+	r, err := runjson.Decode(f)
+	if err != nil {
+		return runjson.Run{}, errors.New(strconv.QuoteToASCII(err.Error()))
+	}
+	return r, nil
+}
+
+// callRun is decodeCall, but a file that is missing or refused gives a
+// call whose run check failed, as such a call has no usable evidence.
+func callRun(file string) runjson.Run {
+	r, err := decodeCall(file)
+	if err != nil {
+		return runjson.Run{Smoke: []runjson.SmokeCheck{{Name: "run", Error: err.Error()}}}
+	}
+	return r
 }

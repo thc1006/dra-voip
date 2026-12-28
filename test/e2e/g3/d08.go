@@ -299,10 +299,7 @@ func BlockKept(r Replacement) g1.Observation {
 
 // D08 judges the run of hack/demo/handover.sh in dir.
 func D08(dir string) ([]g1.Observation, error) {
-	var r Replacement
-	if err := readJSON(filepath.Join(dir, "call-a", "run.json"), &r.Call); err != nil {
-		return nil, err
-	}
+	r := Replacement{Call: callRun(filepath.Join(dir, "call-a", "run.json"))}
 	var err error
 	if r.Marks, err = marks(filepath.Join(dir, "marks.tsv")); err != nil {
 		return nil, err
