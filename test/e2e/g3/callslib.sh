@@ -69,11 +69,13 @@ probes_start() {
 # AFTER seconds and one of them has passed through the added relay, as
 # cmd/expansion with ARGS finds it. Kamailio picks a call's relay by its
 # Call-ID, so the probes may miss that relay for a while. It gives up after
-# B02_PROBES further probes, 30 by default, or B02_LIMIT seconds, 720 by
-# default. The judge needs 30 probes, or 600 s of them, to fail a run.
+# B02_PROBES further probes, 30 by default, or B02_LIMIT seconds, 780 by
+# default. To fail a run the judge needs 30 probes, or the last one placed
+# 600 s after the relay was Ready, and sipcase can take 170 s to wait for
+# and stop one.
 # expansion exits with 1 while a probe is under way.
 probes_through() {
-  local most end=$((SECONDS + ${B02_LIMIT:-720})) after=$1
+  local most end=$((SECONDS + ${B02_LIMIT:-780})) after=$1
   shift
   most=$(($(wc -l <"$out/probes.tsv") + ${B02_PROBES:-30}))
   sleep "$after"
