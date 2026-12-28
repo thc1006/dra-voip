@@ -496,7 +496,7 @@ func (r *VariantRun) ReadCluster(dir string) error {
 }
 
 // Write writes the run.json of r to dir; it is never rewritten. Each
-// injection of G1 is a fault.
+// injection counts as a fault, a drop's release too.
 func (r *VariantRun) Write(dir string) error {
 	r.Events.FaultInjections = len(r.Injections)
 	b, err := json.MarshalIndent(r, "", "  ")

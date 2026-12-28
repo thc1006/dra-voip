@@ -490,7 +490,9 @@ func TestLabLookCaptures(t *testing.T) {
 					filepath.Join(dir, "labcap.exit"):                    "0\n",
 					filepath.Join(dir, "capture", "tcpdump-version.txt"): "tcpdump version 4.99.5\nlibpcap version 1.10.5 (with TPACKET_V3)\n",
 					filepath.Join(dir, "endpointownerships.json"): `{"items": [{"spec": {"blocks": [
-						{"name": "b-1", "advertisedIP": "10.77.0.11", "gateIngress": {"port": 16400}}]}}]}`})
+						{"name": "b-1", "advertisedIP": "10.77.0.11", "gateIngress": {"port": 16400}}]}}]}`,
+					filepath.Join(dir, "injections", "faults.json"):        `[{"id": "bye-b", "readings": "bye-b-readings"}]`,
+					filepath.Join(dir, "injections", "bye-b.readings.txt"): "1 2\n"})
 				var udps []capture.UDP
 				// The second is the first sent again, as Kamailio does.
 				sip := []string{"INVITE c1", "INVITE c1", "INVITE c2", "BYE c1", "OPTIONS o1"}
@@ -546,6 +548,9 @@ func TestLabLookCaptures(t *testing.T) {
 				err = l.look(t.Context(), &r, dir)
 				if want == "" && err != nil || want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
 					t.Fatalf("look: %v, want %q", err, want)
+				}
+				if len(r.Injections) != 1 || r.Injections[0].ID != "bye-b" {
+					t.Errorf("run.json has injections %+v, want bye-b", r.Injections)
 				}
 				var calls []string
 				if v.Driver == "" && !tc.noINVITE {
@@ -627,6 +632,58 @@ esac
 	b, _ := os.ReadFile(calls)
 	if n := strings.Count(string(b), "dravoip@10.78.0.13 -- sudo sh -s"); n != 2 {
 		t.Errorf("g3.sh record read worker-a's VM at 10.78.0.13 %d times, want 2 (settings and containerd):\n%s", n, b)
+	}
+}
+
+// A lab run's drops, such as those of BYEs, are injections of its run.json
+// after those it has, with their records and readings among its files. A
+// file that is cut, or a drop without its readings, is an error.
+func TestNoteDrops(t *testing.T) {
+	const faults = `[{"id": "bye-b", "kind": "sip-drop", "host": "lab-host", "rule": "drop", "observed": true, "readings": "bye-b-readings", "nftCounter": {"before": 0, "after": 7}},
+{"id": "bye-b-off", "kind": "unblock", "host": "lab-host", "rule": "count", "observed": true, "readings": "bye-b-off-readings"}]`
+	readings := map[string]string{"bye-b.readings.txt": "1 2\n", "bye-b-off.readings.txt": "3 4\n"}
+	for _, tc := range []struct {
+		name, faults, lost string
+		injections, files  int
+		err                string
+	}{
+		{"none", "", "", 0, 0, ""},
+		{"whole", faults, "", 2, 3, ""},
+		{"cut", faults[:len(faults)-9], "", 0, 0, "injections/faults.json: "},
+		{"no readings of a drop", faults, "bye-b.readings.txt", 2, 2, "bye-b.readings.txt: no such file"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if tc.faults != "" {
+				files := map[string]string{filepath.Join(dir, "injections", "faults.json"): tc.faults}
+				for name, text := range readings {
+					if name != tc.lost {
+						files[filepath.Join(dir, "injections", name)] = text
+					}
+				}
+				labfake.WriteFiles(t, files)
+			}
+			r := g1.VariantRun{Run: runjson.Run{Injections: []runjson.Injection{{ID: "fault-point-1"}}}}
+			err := noteDrops(&r, dir)
+			if (err == nil) != (tc.err == "") || err != nil && !strings.Contains(err.Error(), tc.err) {
+				t.Errorf("noteDrops() = %v, want %q", err, tc.err)
+			}
+			if len(r.Injections) != 1+tc.injections || r.Injections[0].ID != "fault-point-1" || len(r.Files) != tc.files {
+				t.Fatalf("injections %+v and files %+v, want %d after the first and %d files", r.Injections, r.Files, tc.injections, tc.files)
+			}
+			if tc.injections == 0 {
+				return
+			}
+			if in := r.Injections[1]; in.Kind != "sip-drop" || in.Rule != "drop" || in.NFTCounter == nil || in.NFTCounter.After != 7 {
+				t.Errorf("injection %+v, want the sip-drop with its rule and count", in)
+			}
+			for _, in := range r.Injections[1:] {
+				listed := slices.ContainsFunc(r.Files, func(f runjson.File) bool { return f.ID == in.Readings && f.Kind == "observer-readings" })
+				if want := string(in.ID)+".readings.txt" != tc.lost; listed != want {
+					t.Errorf("readings %s listed %v, want %v", in.Readings, listed, want)
+				}
+			}
+		})
 	}
 }
 
