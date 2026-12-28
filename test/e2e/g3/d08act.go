@@ -17,6 +17,8 @@ limitations under the License.
 package g3
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -24,24 +26,33 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 
+	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 )
+
+// connectWait is how long the driver gives relay-a to connect to the
+// dra-voip-node that is Ready again.
+const connectWait = 60 * time.Second
 
 // NodeAct is what D08's driver did to dra-voip-node on relay-a's node at
 // the mark node-delete, by Variant, and what it saw: dra-voip-node's Pods
 // there and the InvocationID of the systemd unit it restarted, before and
-// after, and the blocks of the cluster.
+// after, the blocks of the cluster, and the log of dra-voip-node after.
 // Image is the one the upgrade asks for and HelmRC helm's exit code.
 type NodeAct struct {
-	Variant       string
-	Before, After []corev1.Pod
-	UnitBefore    string
-	UnitAfter     string
-	Image, HelmRC string
-	Blocks        [2]Cluster
+	Variant         string
+	Before, After   []corev1.Pod
+	UnitBefore      string
+	UnitAfter       string
+	Image, HelmRC   string
+	Blocks          [2]Cluster
+	Events          []events.Event
+	RelayProtocol   string
+	ConnectDeadline bool // the driver waited connectWait for relay-a
 }
 
 // replaces reports whether the act ends dra-voip-node's process.
@@ -119,18 +130,54 @@ func BlocksUnchanged(a NodeAct) g1.Observation {
 	return g1.NewObservation("d08-blocks-unchanged", fails, voids)
 }
 
-// observations are the act's own.
-func (a NodeAct) observations() []g1.Observation {
+// RelayAnswered judges d08-relay-answered: after the act the relay of
+// epoch, one of protocol 2, connected to dra-voip-node, which found its
+// record and answered.
+func RelayAnswered(a NodeAct, epoch string, act time.Time) g1.Observation {
+	const kind = "d08-relay-answered"
+	if epoch == "" || act.IsZero() {
+		return g1.NewObservation(kind, nil, []string{"relay-a's epoch or the time of the act is not known"})
+	}
+	for _, e := range a.Events {
+		var d struct{ Epoch string }
+		if e.Kind == "relay-connected" && json.Unmarshal(e.Data, &d) == nil && d.Epoch == epoch && e.Realtime >= act.UnixNano() {
+			return g1.NewObservation(kind, nil, nil)
+		}
+	}
+	why := []string{fmt.Sprintf("dra-voip-node's log has no connection of relay-a's epoch %s after the act", epoch)}
+	if !a.ConnectDeadline {
+		return g1.NewObservation(kind, nil, append(why, fmt.Sprintf("the driver did not wait %s for one", connectWait)))
+	}
+	return g1.NewObservation(kind, why, nil)
+}
+
+// observations are the act's own, for relay-a's identity lines before it
+// and the script's marks.
+func (a NodeAct) observations(before []string, at map[string]time.Time) []g1.Observation {
 	obs := []g1.Observation{BlocksUnchanged(a)}
 	if a.Variant == "node-upgraded" {
 		obs = append(obs, NodeUpgraded(a))
 	}
+	// Under protocol 1 dra-voip-node records no connection.
+	if a.replaces() && a.RelayProtocol != "1" {
+		obs = append(obs, RelayAnswered(a, epochOf(before), at["node-delete"]))
+	}
 	return obs
+}
+
+// epochOf returns the epoch of the identity lines, or "".
+func epochOf(lines []string) string {
+	for _, l := range lines {
+		if f := strings.Fields(l); len(f) == 3 && f[0] == "epoch" {
+			return f[2]
+		}
+	}
+	return ""
 }
 
 // readAct reads the act of the run in dir and notes in unread what it
 // cannot read. It is nil for a run whose driver recorded none.
-func readAct(dir string, unread g1.Unread) *NodeAct {
+func readAct(dir string, at map[string]time.Time, unread g1.Unread) *NodeAct {
 	text := func(name string) string {
 		b, err := os.ReadFile(filepath.Join(dir, name))
 		s := strings.TrimSpace(string(b))
@@ -166,6 +213,18 @@ func readAct(dir string, unread g1.Unread) *NodeAct {
 	if a.Variant == "node-upgraded" {
 		a.Image, a.HelmRC = text("node-image"), text("helm-rc.txt")
 	}
+	if a.RelayProtocol = text("relay-protocol"); a.RelayProtocol == "1" {
+		return a
+	}
+	log, err := os.ReadFile(filepath.Join(dir, "node-after.log"))
+	if err == nil {
+		err = g1.LogCut(log)
+	}
+	var rerr error
+	a.Events, rerr = g1.ReadEvents(bytes.NewReader(log))
+	unread.Note("node-after.log", errors.Join(err, rerr))
+	ready, ok := at["node-ready"]
+	a.ConnectDeadline = ok && at["connect-wait"].Sub(ready) >= connectWait
 	return a
 }
 
