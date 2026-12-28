@@ -192,6 +192,21 @@ func TestM18KeysEndedEarly(t *testing.T) {
 	}
 }
 
+// Without keys-unsent.txt m18-keys is void, unless the gate took an offer.
+func TestM18KeysNoUnsent(t *testing.T) {
+	got := keysRun()
+	got.Replies["forged"] = []byte("c1 d6:result2:oke")
+	for want, k := range map[runjson.JudgmentResult]Keys{"void": keysRun(), "fail": got} {
+		dir := keysDir(t, k, "", "other")
+		if err := os.Remove(filepath.Join(dir, "keys-unsent.txt")); err != nil {
+			t.Fatal(err)
+		}
+		if obs, err := M18(dir); err != nil || len(obs) != 2 || obs[1].Result != want {
+			t.Errorf("M18() = %v, %v; want m18-keys %s", obs, err, want)
+		}
+	}
+}
+
 func TestM18KeysCutJournal(t *testing.T) {
 	for name, cut := range journalCuts {
 		dir := keysDir(t, keysRun(), "", "other")
