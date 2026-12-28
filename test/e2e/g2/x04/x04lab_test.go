@@ -82,9 +82,10 @@ esac`
 
 // fakeSipcase does the steps of -a's script as sipcase lab's UAs do: each
 // waits for its trigger, then has a 200 in the caller's live steps.jsonl,
-// which goes to both UAs' out at the end. FAKE_CALL is call c's Call-ID,
-// FAKE_STUCK a step it never ends, as CALL-STEP, FAKE_LINGER keeps it
-// running after the last, and FAKE_EXIT is its exit status.
+// which goes to both UAs' out at the end. A step is in calls before its
+// 200 lets the driver go on. FAKE_CALL is call c's Call-ID, FAKE_STUCK a
+// step it never ends, as CALL-STEP, FAKE_LINGER keeps it running after the
+// last, and FAKE_EXIT is its exit status.
 const fakeSipcase = `#!/bin/bash
 echo "sipcase $*" >>"$LAB_STATE/calls"
 trap 'echo "sipcase stopped $name" >>"$LAB_STATE/calls"; exit 1' TERM
@@ -96,8 +97,8 @@ call=call-$name
 mkdir -p "$out/triggers" "$out/live/$ua" "$out/$ua/out" "$out/${f[-b-ua]}/out"
 while read -r id file; do
   until [[ $name-$id != "${FAKE_STUCK:-}" && ( -z $file || $file == /triggers/* && -e $out$file ) ]]; do sleep 0.02; done
-  jq -nc --arg id "$id" --arg call "$call" '{id: $id, result: "SIP/2.0 200 OK"} | if .id == "invite" then .callID = $call else . end' >>"$out/live/$ua/steps.jsonl"
   echo "sipcase $name $id" >>"$LAB_STATE/calls"
+  jq -nc --arg id "$id" --arg call "$call" '{id: $id, result: "SIP/2.0 200 OK"} | if .id == "invite" then .callID = $call else . end' >>"$out/live/$ua/steps.jsonl"
 done < <(jq -r '.[] | "\(.id) \(.file // "")"' "${f[-a]}")
 while [[ -n ${FAKE_LINGER:-} ]]; do sleep 0.02; done
 for u in "$ua" "${f[-b-ua]}"; do cp "$out/live/$ua/steps.jsonl" "$out/$u/out"; done
