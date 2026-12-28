@@ -21,6 +21,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -310,6 +311,109 @@ func TestJudgeFormalIdleTap(t *testing.T) {
 		if err != nil || len(js) != 1 || js[0].Result != "void" || !strings.Contains(string(js[0].Reasons[0]), tc.want) {
 			t.Errorf("%s: %+v, %v; want void, %s", tc.name, js, err, tc.want)
 		}
+	}
+}
+
+// framesTo is an Ethernet pcap of an ARP frame from src to each of dsts at at.
+func framesTo(t *testing.T, at time.Time, src string, dsts ...string) string {
+	t.Helper()
+	var b bytes.Buffer
+	w := pcapgo.NewWriter(&b)
+	if err := w.WriteFileHeader(65535, layers.LinkTypeEthernet); err != nil {
+		t.Fatal(err)
+	}
+	for _, dst := range dsts {
+		to, err := net.ParseMAC(dst)
+		from, ferr := net.ParseMAC(src)
+		if err != nil || ferr != nil {
+			t.Fatal(err, ferr)
+		}
+		frame := slices.Concat(to, from, []byte{0x08, 0x06}, make([]byte, 28))
+		if err := w.WritePacket(gopacket.CaptureInfo{Timestamp: at, CaptureLength: len(frame), Length: len(frame)}, frame); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return b.String()
+}
+
+// emptyTap edits dir, a formalDir, so that its idle tap, of ua-1, saw no
+// frame and the bridge capture holds the n frames of pcap.
+func emptyTap(t *testing.T, dir, pcap string, n int) runjson.Run {
+	t.Helper()
+	r := readRun(t, dir)
+	stderr := func(n int) runjson.Text {
+		return runjson.Text(fmt.Sprintf("tcpdump: listening on lab, link-type EN10MB, snapshot length 262144 bytes\n"+
+			"%d packets captured\n%d packets received by filter\n0 packets dropped by kernel\n", n, n))
+	}
+	bridge, health := r.Captures[0], r.CaptureHealth[0]
+	bridge.ID, bridge.Interface, bridge.PCAP, bridge.Stderr = "bridge", "lab-media", "bridge-pcap", stderr(n)
+	health.Capture, health.Expect, health.Stop.OK = "bridge", "", true
+	r.Captures[0].Stderr = stderr(0)
+	r.Captures, r.CaptureHealth = append(r.Captures, bridge), append(r.CaptureHealth, health)
+	f := r.Files[slices.IndexFunc(r.Files, func(f runjson.File) bool { return f.ID == r.Captures[0].PCAP })]
+	f.ID, f.Path = "bridge-pcap", "capture/bridge.pcap"
+	r.Files = append(r.Files, f)
+	writeFile(t, filepath.Join(dir, "capture/tap-lm-ua-1.pcap"), framesTo(t, time.Time{}, ""))
+	writeFile(t, filepath.Join(dir, "capture/bridge.pcap"), pcap)
+	return r
+}
+
+// An empty idle tap holds only when the bridge capture shows that no frame
+// was due on it while it ran.
+func TestIdleJudgmentsEmptyTap(t *testing.T) {
+	const broadcast, multicast = "ff:ff:ff:ff:ff:ff", "33:33:00:00:00:16"
+	const ua1, ua2, worker = "52:54:00:4d:00:15", "52:54:00:4d:00:16", "52:54:00:4d:00:0b"
+	at := time.Date(2026, 12, 10, 8, 1, 0, 0, time.UTC)
+	other := framesTo(t, at, worker, ua2)
+	asIs := func(*runjson.Run) {}
+	gap := []runjson.Gap{{From: at, To: at.Add(10 * time.Second)}}
+	for _, tc := range []struct {
+		name, bridge string
+		n            int
+		edit         func(*runjson.Run)
+		want         string // the reason of a void
+	}{
+		{"unicast to another VM", other, 1, asIs, ""},
+		{"broadcast before the tap", framesTo(t, at.Add(-time.Minute), worker, broadcast), 1, asIs, ""},
+		{"broadcast after the tap", framesTo(t, at.Add(time.Minute+700*time.Millisecond), worker, broadcast), 1, asIs, ""},
+		{"broadcast", framesTo(t, at, worker, ua2, broadcast), 2, asIs, "is empty, but the bridge carried a frame from 52:54:00:4d:00:0b to ff:ff:ff:ff:ff:ff at 2026-12-10T08:01:00Z"},
+		{"multicast", framesTo(t, at, worker, ua2, multicast), 2, asIs, "is empty, but the bridge carried a frame from 52:54:00:4d:00:0b to 33:33:00:00:00:16"},
+		{"unicast to the VM", framesTo(t, at, worker, ua2, ua1), 2, asIs, "is empty, but the bridge carried a frame from 52:54:00:4d:00:0b to 52:54:00:4d:00:15"},
+		{"unicast from the VM", framesTo(t, at, ua1, worker), 1, asIs, "is empty, but the bridge carried a frame from 52:54:00:4d:00:15 to 52:54:00:4d:00:0b"},
+		{"no bridge capture", other, 1, func(r *runjson.Run) { r.Captures = r.Captures[:1] }, "no bridge capture"},
+		{"no bridge pcap", other, 1, func(r *runjson.Run) { r.Files = r.Files[:len(r.Files)-1] }, "no bridge capture"},
+		{"no bridge health", other, 1, func(r *runjson.Run) { r.CaptureHealth = r.CaptureHealth[:1] }, "no bridge capture"},
+		{"bridge pcap without a header", "", 1, asIs, "the bridge capture cannot be read"},
+		{"bridge pcap cut", other[:len(other)-1], 1, asIs, "the bridge capture cannot be read"},
+		{"bridge pcap empty", framesTo(t, at, worker), 1, asIs, "the bridge capture is empty"},
+		{"bridge frame lost", other, 2, asIs, "the bridge capture holds 1 frames of the 2"},
+		{"bridge drops", other, 1, func(r *runjson.Run) { r.CaptureHealth[1].Drops.OK = false }, "the bridge capture dropped packets"},
+		{"bridge started with the call", other, 1, func(r *runjson.Run) { r.Captures[1].Start = r.CaptureHealth[1].Ready.CallStartAt }, "the bridge capture did not run from before the call"},
+		{"bridge stopped before the BYE", other, 1, func(r *runjson.Run) { r.Captures[1].Stop.At = r.CaptureHealth[1].Ready.ConnectAt }, "the bridge capture did not run until the BYE"},
+		{"bridge not ready", other, 1, func(r *runjson.Run) { r.CaptureHealth[1].Ready.OK = false }, "the bridge capture is not whole"},
+		{"bridge stop not ok", other, 1, func(r *runjson.Run) { r.CaptureHealth[1].Stop.OK = false }, "the bridge capture is not whole"},
+		{"bridge gap", other, 1, func(r *runjson.Run) { r.CaptureHealth[1].Continuity.Gaps = gap }, "the bridge capture is not whole"},
+	} {
+		dir := formalDir(t, "", "{}", 0)
+		r := emptyTap(t, dir, tc.bridge, tc.n)
+		tc.edit(&r)
+		js, err := idleJudgments(dir, r)
+		if err != nil || len(js) != 1 {
+			t.Fatalf("%s: %+v, %v; want one judgment", tc.name, js, err)
+		}
+		j := js[0]
+		if tc.want == "" && (j.Result != "holds" || !slices.Contains(j.Evidence, "bridge")) {
+			t.Errorf("%s: %+v; want holds by the bridge", tc.name, j)
+		}
+		if tc.want != "" && (j.Result != "void" || !strings.Contains(string(j.Reasons[0]), tc.want)) {
+			t.Errorf("%s: %+v; want void, %s", tc.name, j, tc.want)
+		}
+	}
+	dir := formalDir(t, "", "{}", 0)
+	r := emptyTap(t, dir, other, 1)
+	writeFile(t, filepath.Join(dir, "capture/tap-lm-ua-1.pcap"), framesTo(t, at, worker)+"\x00\x00\x00")
+	if js, err := idleJudgments(dir, r); err != nil || len(js) != 1 || js[0].Result != "void" {
+		t.Errorf("tap cut inside its first record: %+v, %v; want void", js, err)
 	}
 }
 

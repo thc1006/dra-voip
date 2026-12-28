@@ -25,6 +25,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/thc1006/dra-voip/test/media/analysis"
 	"github.com/thc1006/dra-voip/test/media/baseline"
@@ -32,6 +33,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/g2"
 	"github.com/thc1006/dra-voip/test/media/judge"
+	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/oracle"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
@@ -186,12 +188,11 @@ func idleJudgments(dir string, r runjson.Run) ([]runjson.Judgment, error) {
 		if !ok || err != nil {
 			return nil, fmt.Errorf("the topology of Kamailio's pick: %v", cmp.Or(err, fs.ErrNotExist))
 		}
-		i := slices.IndexFunc(r.Captures, func(c runjson.Capture) bool { return c.ID == h.Capture })
-		k := slices.IndexFunc(r.Files, func(f runjson.File) bool { return i >= 0 && f.ID == r.Captures[i].PCAP })
-		if k < 0 {
+		c, path, ok := captureOf(dir, r, h.Capture)
+		if !ok {
 			return nil, fmt.Errorf("capture %s has no pcap", h.Capture)
 		}
-		udps, st, rerr := capture.ReadUDP(filepath.Join(dir, string(r.Files[k].Path)))
+		udps, st, rerr := capture.ReadUDP(path)
 		if rerr != nil {
 			rerr = errors.New(g0a.MaskText(dir, rerr.Error()))
 		}
@@ -203,27 +204,55 @@ func idleJudgments(dir string, r runjson.Run) ([]runjson.Judgment, error) {
 				}
 			}
 		}
-		c := r.Captures[i]
 		j := runjson.Judgment{ID: runjson.ID("path-idle-" + strings.TrimPrefix(string(h.Capture), "tap-lm-")), Kind: "path", Result: "holds",
 			Evidence: []runjson.ID{h.Capture}, EvidenceFrom: &c.Start, EvidenceTo: &c.End}
 		if n > 0 {
 			j.Result = "fail"
 			j.Reasons = []runjson.Reason{runjson.Reason(fmt.Sprintf("content/path-idle: %s saw %d datagrams of the call's UAs", h.Capture, n))}
-		} else if why := idleLost(h, c, st, rerr); why != "" {
+		} else if why := idleLost(dir, r, h, c, st, rerr); why != "" {
 			j.Result = "void"
 			j.Reasons = []runjson.Reason{runjson.Reason(judge.ObservationInput.Reason(fmt.Sprintf("%s %s", h.Capture, why)))}
+		} else if st.Frames == 0 {
+			j.Evidence = append(j.Evidence, "bridge")
 		}
 		out = append(out, j)
 	}
 	return out, nil
 }
 
-// idleLost says how the capture c of an idle tap, with health h and whose
-// pcap reads as st or fails with rerr, may have missed a datagram, or
+// captureOf returns capture id of r and the path of its pcap in dir.
+func captureOf(dir string, r runjson.Run, id runjson.ID) (c runjson.Capture, path string, ok bool) {
+	i := slices.IndexFunc(r.Captures, func(c runjson.Capture) bool { return c.ID == id })
+	k := slices.IndexFunc(r.Files, func(f runjson.File) bool { return i >= 0 && f.ID == r.Captures[i].PCAP })
+	if k < 0 {
+		return c, "", false
+	}
+	return r.Captures[i], filepath.Join(dir, string(r.Files[k].Path)), true
+}
+
+// idleLost says how the capture c of an idle tap of r in dir, with health h
+// and whose pcap reads as st or fails with rerr, may have missed a
+// datagram, or returns "".
+func idleLost(dir string, r runjson.Run, h runjson.CaptureHealth, c runjson.Capture, st capture.Stats, rerr error) string {
+	why := captureLost(h, c, st.Frames, rerr)
+	switch {
+	case why != "":
+		return why
+	case st.Frames == 0 && st.IncompleteTail:
+		return "is empty and ends inside a record"
+	case st.Frames == 0:
+		return emptyLost(dir, r, c)
+	case st.Truncated+st.FragmentsDropped > 0:
+		return "has frames cut short or fragments not put together"
+	}
+	return ""
+}
+
+// captureLost says how the capture c, with health h and whose pcap holds n
+// frames or fails with rerr, may have missed a frame of the call, or
 // returns "". h.Stop.OK needs a packet after the BYE, which an idle tap
-// need not see. Each VM broadcasts ARP during a call, so a capture
-// without a frame saw nothing.
-func idleLost(h runjson.CaptureHealth, c runjson.Capture, st capture.Stats, rerr error) string {
+// need not see.
+func captureLost(h runjson.CaptureHealth, c runjson.Capture, n int, rerr error) string {
 	captured, err := g0a.TcpdumpStats(string(c.Stderr), nil)
 	switch {
 	case rerr != nil:
@@ -236,12 +265,45 @@ func idleLost(h runjson.CaptureHealth, c runjson.Capture, st capture.Stats, rerr
 		return "dropped packets"
 	case err != nil:
 		return "has no usable packet counts: " + err.Error()
-	case st.Frames == 0:
-		return "is empty"
-	case captured != st.Frames:
-		return fmt.Sprintf("holds %d frames of the %d tcpdump captured", st.Frames, captured)
-	case st.Truncated+st.FragmentsDropped > 0:
-		return "has frames cut short or fragments not put together"
+	case n == 0 && captured > 0:
+		return fmt.Sprintf("is empty, but tcpdump captured %d frames", captured)
+	case captured != n:
+		return fmt.Sprintf("holds %d frames of the %d tcpdump captured", n, captured)
+	}
+	return ""
+}
+
+// emptyLost says how the tap capture c of r in dir, which holds no frame,
+// may have missed one, or returns "". A frame to a group address goes to
+// every tap of the media bridge, and one to or from a VM crosses its tap.
+// The bridge's capture shows all of them but those dropped in prerouting.
+func emptyLost(dir string, r runjson.Run, c runjson.Capture) string {
+	vm, err := lab.G0b().VM(strings.TrimPrefix(string(c.ID), "tap-lm-"))
+	if err != nil {
+		return "is empty: " + err.Error()
+	}
+	b, path, ok := captureOf(dir, r, "bridge")
+	i := slices.IndexFunc(r.CaptureHealth, func(h runjson.CaptureHealth) bool { return h.Capture == "bridge" })
+	if !ok || i < 0 {
+		return "is empty and the run has no bridge capture"
+	}
+	frames, err := capture.ReadFrames(path)
+	if err != nil {
+		err = errors.New(g0a.MaskText(dir, err.Error()))
+	}
+	if why := captureLost(r.CaptureHealth[i], b, len(frames), err); why != "" {
+		return "is empty and the bridge capture " + why
+	}
+	if !r.CaptureHealth[i].Whole() {
+		return "is empty and the bridge capture is not whole from the connect to the BYE"
+	}
+	mac := lab.MediaMAC(vm)
+	for _, f := range frames {
+		// The low bit of the first byte marks a group address.
+		due := f.Dst[0]&1 == 1 || f.Dst.String() == mac || f.Src.String() == mac
+		if due && !f.At.Before(c.Start) && !f.At.After(*c.Stop.At) {
+			return fmt.Sprintf("is empty, but the bridge carried a frame from %s to %s at %s", f.Src, f.Dst, f.At.UTC().Format(time.RFC3339Nano))
+		}
 	}
 	return ""
 }
