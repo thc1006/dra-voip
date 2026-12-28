@@ -1782,6 +1782,25 @@ func TestG2PathCases(t *testing.T) {
 	}
 }
 
+// A pull request runs path, and every night the other kind cases run. A name
+// in nightly-kind.yml that is no script would fail only after the merge.
+func TestG2PathLists(t *testing.T) {
+	for file, tc := range map[string]struct{ job, cases string }{
+		"ci.yml":           {"g2-path", "path"},
+		"nightly-kind.yml": {"g2", "control activedrain transfer m04/m04"},
+	} {
+		got, _ := load(t, file).Jobs[tc.job].With["cases"].(string)
+		if got != tc.cases {
+			t.Errorf("%s: job %s runs cases %q, want %q", file, tc.job, got, tc.cases)
+		}
+		for _, c := range strings.Fields(got) {
+			if fi, err := os.Stat("../e2e/g2/" + c + ".sh"); err != nil || fi.Mode()&0o111 == 0 {
+				t.Errorf("%s: case %q is no script in test/e2e/g2: %v", file, c, err)
+			}
+		}
+	}
+}
+
 // A failed job uploads the text files of its cases' directories, and only
 // when the evidence mask passes on exactly those files.
 func TestG2PathEvidence(t *testing.T) {
@@ -1801,20 +1820,22 @@ func TestG2PathEvidence(t *testing.T) {
 		"rt/c/path/cluster/cluster.json":      "{}\n",
 		"rt/c/path/call/ua-a.wav":             "audio\n",
 		"rt/c/control/watch.jsonl":            "{}\n",
+		"rt/c/m04/add-block.txt":              "plan @rt/c/m04/plan-add.json sha256 1\n",
 		"rt/c/warm/summary/relay-relay-1.log": "warm\n",
-	}, "./control/watch.jsonl\n./path/setauthorities.json\n./path/summary/relay-relay-1.log\n./path/verdict.txt\n")
+	}, "./control/watch.jsonl\n./m04/add-block.txt\n./path/setauthorities.json\n./path/summary/relay-relay-1.log\n./path/verdict.txt\n")
 }
 
-// checkMaskStep runs a workflow's mask step on files and wants it to hand
-// the mask the files in want and to exit as the mask does.
+// checkMaskStep runs a workflow's mask step on files, with @rt in them for
+// RUNNER_TEMP, and wants it to hand the mask the files in want, without that
+// path, and to exit as the mask does.
 func checkMaskStep(t *testing.T, run string, files map[string]string, want string) {
 	t.Helper()
-	files["hack/verify-evidence-mask.sh"] = "#!/bin/bash\n(cd \"$1\" && find . -type f | sort) >\"$LOG\"\nexit $MASK_RC\n"
+	files["hack/verify-evidence-mask.sh"] = "#!/bin/bash\n(cd \"$1\" && find . -type f | sort && ! grep -rF \"$RUNNER_TEMP\" .) >\"$LOG\"\nexit $MASK_RC\n"
 	for _, maskRC := range []int{0, 1} {
 		dir := t.TempDir()
 		for f, body := range files {
 			p := filepath.Join(dir, f)
-			if err := errors.Join(os.MkdirAll(filepath.Dir(p), 0o755), os.WriteFile(p, []byte(body), 0o755)); err != nil {
+			if err := errors.Join(os.MkdirAll(filepath.Dir(p), 0o755), os.WriteFile(p, []byte(strings.ReplaceAll(body, "@rt", filepath.Join(dir, "rt"))), 0o755)); err != nil {
 				t.Fatal(err)
 			}
 		}
