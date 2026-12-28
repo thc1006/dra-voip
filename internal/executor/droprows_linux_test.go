@@ -306,6 +306,68 @@ func TestDropRowsRecovered(t *testing.T) {
 	}
 }
 
+// A relay that was a candidate is not registered after its set left the
+// record, also when its RelayEpoch and its SetAuthority are created again.
+// The set's next relay is.
+func TestRegisterPast(t *testing.T) {
+	for name, remove := range map[string]func(*fakeAPI){
+		"another member": func(api *fakeAPI) {
+			api.sets["set-7"] = &v1alpha1.SetAuthority{ObjectMeta: metav1.ObjectMeta{Name: "set-7"},
+				Spec: v1alpha1.SetAuthoritySpec{SetID: 7, Member: second8, Revision: 1}}
+		},
+		"a recovery": func(api *fakeAPI) { api.term.Spec.Term = 2 },
+	} {
+		for _, next := range []bool{false, true} {
+			e, ctl, api := applier(t)
+			api.set.Status.Term, api.set.Spec.Candidate = 2, true
+			if err := e.reconcile(t.Context()); err != nil || !api.epochs[0].Status.Kamailio.Candidate {
+				t.Fatalf("%s: reconcile = %v, status.kamailio %+v; want a candidate", name, err, api.epochs[0].Status.Kamailio)
+			}
+			remove(api)
+			for range 3 {
+				_ = e.reconcile(t.Context())
+			}
+			api.term.Spec.Recovery = v1alpha1.Recovery{UID: "uid-1", Term: 3, Nonce: "n-1"}
+			api.term.Spec.Term = 4
+			api.set.Status = v1alpha1.SetAuthorityStatus{}
+			api.set.Spec.Term, api.set.Spec.Revision = 4, 1
+			api.epochs[0].CreationTimestamp = metav1.Unix(12, 0)
+			api.epochs[0].Status.Kamailio = v1alpha1.RelayKamailioStatus{}
+			if next {
+				api.set.Spec.Epoch = "f" + epoch[1:]
+				api.epochs[0].Spec.Epoch = api.set.Spec.Epoch
+			}
+			api.sets["set-7"] = api.set
+			for range 3 {
+				_ = e.reconcile(t.Context())
+			}
+			if k := api.epochs[0].Status.Kamailio; ctl.tables["cand"]["sets"] != "7" || k.Registered != next || k.Candidate == next {
+				t.Errorf("%s, next relay %t: cand sets %q, status.kamailio %+v", name, next, ctl.tables["cand"]["sets"], k)
+			}
+		}
+	}
+}
+
+// A relay that was neither registered nor a candidate before its set left
+// the record is registered later.
+func TestRegisterPastUnregistered(t *testing.T) {
+	e, _, api := applier(t)
+	epochs := api.epochs
+	api.epochs = nil
+	_ = e.reconcile(t.Context())
+	api.term.Spec.Term = 2
+	_ = e.reconcile(t.Context())
+	api.term.Spec.Recovery = v1alpha1.Recovery{UID: "uid-1", Term: 3, Nonce: "n-1"}
+	api.term.Spec.Term = 4
+	api.set.Status = v1alpha1.SetAuthorityStatus{}
+	api.set.Spec.Term, api.set.Spec.Revision = 4, 5
+	_ = e.reconcile(t.Context())
+	api.epochs = epochs
+	if err := e.reconcile(t.Context()); err != nil || !api.epochs[0].Status.Kamailio.Registered {
+		t.Errorf("reconcile = %v, status.kamailio %+v; want it registered", err, api.epochs[0].Status.Kamailio)
+	}
+}
+
 // Behind the committed term, the record alone says which sets are
 // available. When the record is lost, Kamailio does. Without the list of
 // Kamailio's members then, or without the whole list of SetAuthorities,

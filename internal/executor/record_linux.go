@@ -39,7 +39,9 @@ import (
 // Lost holds only LostTerm and TermUID, the ControlTerm's term and UID
 // when the executor found its record lost, and OldNonce. OldNonce is the
 // nonce of the recovery request that the ControlTerm held when TermBehind
-// or Lost began. Ends holds the last end of calls of each set.
+// or Lost began. Ends holds the last end of calls of each set. Past holds,
+// by relayOf, the relay of a set removed from Sets, unless it was
+// Unregistered.
 type Record struct {
 	Term        int64             `json:"term"`
 	TermUID     types.UID         `json:"termUID,omitempty"`
@@ -54,6 +56,7 @@ type Record struct {
 	LostTerm    int64             `json:"lostTerm,omitzero"`
 	OldNonce    string            `json:"oldNonce,omitempty"`
 	Ends        map[int32]End     `json:"ends,omitempty"`
+	Past        map[int32]string  `json:"past,omitempty"`
 }
 
 // behind reports whether ct is behind the committed term: its term is
@@ -81,6 +84,22 @@ type Applied struct {
 	Candidate    bool   `json:"candidate,omitzero"`
 	Pending      bool   `json:"pending,omitzero"`
 	Unregistered bool   `json:"unregistered,omitzero"`
+}
+
+// relayOf names the relay of s in Past.
+func relayOf(s v1alpha1.SetAuthoritySpec) string { return s.ClaimUID + ":" + s.Epoch }
+
+// retire keeps the relay of set id in Past, before the set leaves Sets,
+// unless it is Unregistered.
+func (r *Record) retire(id int32) {
+	s := applied(*r, id)
+	if s.ClaimUID == "" || r.Sets[id].Unregistered {
+		return
+	}
+	if r.Past == nil {
+		r.Past = map[int32]string{}
+	}
+	r.Past[id] = relayOf(s)
 }
 
 // ErrRecordLost means the record is missing or unreadable; stay closed while Kamailio's token remains.
