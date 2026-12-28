@@ -23,6 +23,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestMain fails the run when a test left a child process behind, running
@@ -31,6 +32,9 @@ func TestMain(m *testing.M) {
 	// The tests read their files back while the machine stays up, where a
 	// sync changes nothing; TestWriteFile keeps the real one.
 	fsync = func(*os.File) error { return nil }
+	// A sample in the middle of a phase would read the fake host while the
+	// test changes it; TestLowsWithinPhase sets its own time.
+	sampleEvery = time.Hour
 	code := m.Run()
 	if left := children(); code == 0 && len(left) != 0 {
 		fmt.Fprintf(os.Stderr, "child processes left: %s\n", strings.Join(left, "; "))

@@ -80,6 +80,7 @@ func newHostReads(t *testing.T, h *fakeHost) (fstest.MapFS, map[string]fakeMount
 	root := fstest.MapFS{
 		"proc/sys/net/ipv4/ip_forward":                 {Data: []byte("1\n")},
 		"proc/meminfo":                                 {Data: []byte("MemTotal:       49283072 kB\nMemAvailable:   41943040 kB\n")},
+		"proc/loadavg":                                 {Data: []byte("1.50 1.00 0.50 3/900 4242\n")},
 		"proc/sys/kernel/tainted":                      {Data: []byte("0\n")},
 		"proc/sys/kernel/osrelease":                    {Data: []byte("6.12.88+deb13-amd64\n")},
 		"proc/sys/kernel/random/boot_id":               {Data: []byte("4f7c0a52-8e0e-4d5b-9a51-0e1f2a3b4c5d\n")},

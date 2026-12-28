@@ -95,7 +95,8 @@ func TestUpOrder(t *testing.T) {
 	for _, p := range rec.Phases {
 		names = append(names, p.Name)
 	}
-	if rec.BuildID != testBuild || rec.Commit != testCommit || strings.Join(names, ",") != "prereq,boot-files" || !rec.Phases[1].OK {
+	if rec.BuildID != testBuild || rec.Commit != testCommit || strings.Join(names, ",") != "prereq,boot-files" || !rec.Phases[1].OK ||
+		rec.Phases[1].Lows == nil || rec.Phases[1].Lows.MemAvailableKiB != 41943040 || rec.Phases[1].Lows.Samples < 2 {
 		t.Errorf("record %+v", rec)
 	}
 	var states []string
@@ -168,7 +169,7 @@ func TestUpFailedPhase(t *testing.T) {
 	if s.Current != nil || buildOf(s.Pending) != testBuild+"/failed" || s.Pending.StateFile.Phase != "disks" {
 		t.Errorf("current %s, pending %s", buildOf(s.Current), buildOf(s.Pending))
 	}
-	if last := rec.Phases[len(rec.Phases)-1]; last.Name != "disks" || last.OK || last.Error != "qemu-img failed" {
+	if last := rec.Phases[len(rec.Phases)-1]; last.Name != "disks" || last.OK || last.Error != "qemu-img failed" || last.Lows == nil {
 		t.Errorf("last phase %+v", last)
 	}
 }

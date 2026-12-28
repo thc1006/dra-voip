@@ -192,13 +192,22 @@ func (u *upRun) writeRecord() error {
 func (u *upRun) phase(ctx context.Context, p upPhase) error {
 	start := u.e.Now()
 	err := u.hostState(ctx, "before:"+p.name)
+	var lows *lab.Lows
 	if err == nil {
-		err = p.run(ctx, u)
+		// A copy: the seeds phase sets u.e.SSH while the sampler reads.
+		e := u.e
+		l, runErr, readErr := withLows(func() (hostUse, error) { return readHostUse(e) }, func() error { return p.run(ctx, u) })
+		if readErr == nil {
+			lows = &l
+		}
+		err = errors.Join(runErr, readErr)
 	}
 	if err == nil {
 		err = u.hostState(ctx, "after:"+p.name)
 	}
-	u.rec.Phases = append(u.rec.Phases, phaseOf(p.name, start, u.e.Now(), err))
+	done := phaseOf(p.name, start, u.e.Now(), err)
+	done.Lows = lows
+	u.rec.Phases = append(u.rec.Phases, done)
 	return err
 }
 
