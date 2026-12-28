@@ -126,11 +126,19 @@ func Evidence(in EvidenceInput) (runjson.Run, error) {
 		}
 	}
 	s := in.Session.Setup
-	if c := captureRecord(in, s.Capture, bridgeFiles(in.Dir), s.Bridge, promiscFile, LinkStatsFiles, "bridge-link-stats-before"); c != nil {
+	c, err := captureRecord(in, s.Capture, bridgeFiles(in.Dir), s.Bridge, promiscFile, LinkStatsFiles, "bridge-link-stats-before")
+	if err != nil {
+		return r, err
+	}
+	if c != nil {
 		r.Captures = []runjson.Capture{*c}
 	}
 	if in.NAT != nil {
-		if c := captureRecord(in, s.NATCapture, natFiles(in.Dir), s.NATBridge, natPromiscFile, natLinkStatsFiles, "nat-inside-link-stats-before"); c != nil {
+		c, err := captureRecord(in, s.NATCapture, natFiles(in.Dir), s.NATBridge, natPromiscFile, natLinkStatsFiles, "nat-inside-link-stats-before")
+		if err != nil {
+			return r, err
+		}
+		if c != nil {
 			r.Captures = append(r.Captures, *c)
 		}
 	}
@@ -385,12 +393,18 @@ var (
 // captureRecord returns the record of the capture of bridge that cr
 // recorded, with its files f, its promiscuous flag sampled into promisc
 // and its tx_dropped in the link statistics stats, the first of which
-// has ID statsID; nil without a capture or promisc readings.
-func captureRecord(in EvidenceInput, cr CaptureRecord, f CaptureFiles, bridge, promisc string, stats [2]string, statsID runjson.ID) *runjson.Capture {
+// has ID statsID; nil without a capture or promisc readings. A capture
+// that started and left a pcap that does not parse is an error.
+func captureRecord(in EvidenceInput, cr CaptureRecord, f CaptureFiles, bridge, promisc string, stats [2]string, statsID runjson.ID) (*runjson.Capture, error) {
 	c := CaptureOf(cr, f)
+	if c == nil && !cr.Start.IsZero() {
+		if _, _, err := capture.ReadUDP(f.PCAP); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return nil, err
+		}
+	}
 	samples := promiscSamples(filepath.Join(in.Dir, promisc))
 	if c == nil || len(samples) == 0 {
-		return nil
+		return nil, nil
 	}
 	c.Host, c.Netns, c.Interface, c.Promisc = runjson.Name(hostRole()), "rootless-netns", bridge, samples
 	if in.Runtime != nil && in.Runtime.Name == "docker" {
@@ -399,7 +413,7 @@ func captureRecord(in EvidenceInput, cr CaptureRecord, f CaptureFiles, bridge, p
 	if n, err := readTxDropped(in.Dir, stats); err == nil {
 		c.TxDropped = &runjson.TxDropped{Before: n[0], After: n[1], Stats: statsID}
 	}
-	return c
+	return c, nil
 }
 
 // CaptureFiles are a capture's ID and those of its pcap and stderr files
