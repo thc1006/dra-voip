@@ -20,6 +20,7 @@ package m04
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -34,6 +35,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g2"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/runjson"
@@ -121,6 +123,23 @@ func (r Run) Available(block string) (time.Time, bool) {
 		}
 	}
 	return time.Time{}, false
+}
+
+// eventsLost returns why the holder's node may have written an event after
+// the addition started that HolderEvents lack, or nil. After a restart
+// kubectl logs prints only the last container's log.
+func (r Run) eventsLost() error {
+	log, err := os.ReadFile(filepath.Join(r.Dir, "summary", "node-"+r.Holder.Spec.Node+".log"))
+	if err := cmp.Or(err, g1.LogCut(log)); err != nil {
+		return fmt.Errorf("the log of dra-voip-node on %s: %w", r.Holder.Spec.Node, err)
+	}
+	if _, lost := g1.Whole(r.HolderEvents); lost != "" {
+		return fmt.Errorf("the events of dra-voip-node on %s: %s", r.Holder.Spec.Node, lost)
+	}
+	if first := time.Unix(0, r.HolderEvents[0].Realtime); first.After(r.Add) {
+		return fmt.Errorf("the log of dra-voip-node on %s starts at %s, after the addition", r.Holder.Spec.Node, clock(first))
+	}
+	return nil
 }
 
 // Precondition returns why the precondition does not hold, or nil: Placed,

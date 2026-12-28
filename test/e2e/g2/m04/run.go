@@ -74,6 +74,10 @@ func Judge(dir string) (Result, []string) {
 	samples, serr := readWith(ReadSamples, dir, "samples.jsonl")
 	// Without av the items are judged as far as the samples go.
 	avErr, until := errors.Join(r.EventsErr, aerr), av
+	lost := r.eventsLost()
+	if avErr == nil && block2.Name != "" && !ok {
+		avErr = lost
+	}
 	if n := len(samples); n > 0 && avErr != nil {
 		until = unix(samples[n-1].At).Add(-Margin)
 	}
@@ -107,7 +111,7 @@ func Judge(dir string) (Result, []string) {
 			return cmp.Or(Witness(watch, target.KamailioSetID, block2.KamailioSetID, r.Holder.Spec.ClaimUID, r.Holder.Spec.Epoch, r.Variant != WorkerB && up == nil), void(werr))
 		}),
 		check("m04-not-held", placed, nil, func() error {
-			return cmp.Or(NotHeld(holderLog, r.Add, until, target.Name, block2.Name, target.KamailioSetID, bqs.Items), void(errors.Join(bqErr, avErr)))
+			return cmp.Or(NotHeld(holderLog, r.Add, until, target.Name, block2.Name, target.KamailioSetID, bqs.Items), void(errors.Join(bqErr, cmp.Or(avErr, lost))))
 		}),
 		check("m04-available", placed, avErr, func() error { return available }),
 		check("m04-available", placed, errors.Join(aerr, sliceErr), func() error { return Gained(before.Items, now.Items, block2.Name, kept...) }),
