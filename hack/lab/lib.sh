@@ -247,6 +247,13 @@ block_ended() {
     jq -s -e --arg b "$2" '[.[] | select(.kind == "block-state" and .data.block == $b)] | last | .data.to == "Available" or .data.to == "Quarantined"'
 }
 
+# freed NODE BLOCK: BLOCK of NODE drained and is Available again.
+freed() {
+  node_log "$1" --all-containers | sed -n 's/^dravoip-event //p' |
+    jq -e -s --arg b "$2" '[.[] | select(.kind == "block-state" and .data.block == $b) | .data] |
+      (map(.to) | index("Draining")) as $d | $d != null and any(.[$d:][]; .from == "Cooling" and .to == "Available")'
+}
+
 # state_db copies the state.db of the VM at $1 to $2.db and $2-again.db,
 # one right after the other, until the two agree, at most five times: a
 # write of dra-voip-node during a copy makes them differ. A copy that fails
