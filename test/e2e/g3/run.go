@@ -30,6 +30,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/thc1006/dra-voip/internal/proc/proctest"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
@@ -88,7 +89,7 @@ type Variant struct {
 // if set, readies the cluster before each driver for its run, which it
 // may add to; the driver does not run when Setup fails. A canceled
 // driver's process group gets TERM, and StopWait, 8 minutes when zero,
-// to end before the driver is killed. Look, if set, runs after each
+// to end before it is killed. Look, if set, runs after each
 // driver and records in r what the run ran on. An error of Setup or Look
 // voids the run. Files, if set, gives each driver its open files from fd
 // 3 on, such as the lab lock. With StopFailed no variant runs after one
@@ -196,9 +197,17 @@ func (rn *Runner) variant(ctx context.Context, c Case, v Variant, r g1.VariantRu
 		}
 		// TERM runs a driver's own cleanup and reaches the step it runs.
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-		cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM) }
 		cmd.WaitDelay = cmp.Or(rn.StopWait, 8*time.Minute)
-		r.Observations = append(r.Observations, held("g3-driver", "the driver ended: ", cmd.Run(), "driver-log"))
+		var end time.Time
+		cmd.Cancel = func() error {
+			end = time.Now().Add(cmd.WaitDelay)
+			return signalGroup(cmd.Process.Pid, syscall.SIGTERM)
+		}
+		err := cmd.Run()
+		if !end.IsZero() {
+			err = errors.Join(err, endGroup(cmd.Process.Pid, end))
+		}
+		r.Observations = append(r.Observations, held("g3-driver", "the driver ended: ", err, "driver-log"))
 	}
 	if err := log.Close(); err != nil {
 		return r, err
@@ -223,6 +232,37 @@ func (rn *Runner) variant(ctx context.Context, c Case, v Variant, r g1.VariantRu
 	r.End = time.Now().UTC()
 	base.End, base.Verdict = r.End, r.Verdict
 	return base, r.Write(dir)
+}
+
+// signalGroup sends sig to the process group pgid of a driver. As a target
+// of kill, 0 is the runner's own group and -1 every process.
+func signalGroup(pgid int, sig syscall.Signal) error {
+	if pgid <= 1 {
+		return fmt.Errorf("%d is not a driver's process group", pgid)
+	}
+	return syscall.Kill(-pgid, sig)
+}
+
+// endGroup waits until the process group pgid has ended, and kills what is
+// left of it at end. A call's g0run may outlive a canceled driver: it holds
+// the lab lock until its captures are down.
+func endGroup(pgid int, end time.Time) error {
+	var killed error
+	for ; ; time.Sleep(50 * time.Millisecond) {
+		left, err := proctest.Running(pgid)
+		if err != nil || len(left) == 0 {
+			return errors.Join(killed, err)
+		}
+		if time.Now().Before(end) {
+			continue
+		}
+		if killed != nil {
+			return fmt.Errorf("%w, but still there: %q", killed, left)
+		}
+		killed = fmt.Errorf("killed after the canceled driver: %q", left)
+		_ = signalGroup(pgid, syscall.SIGKILL)
+		end = time.Now().Add(10 * time.Second)
+	}
 }
 
 // guardsKind is the observation of g2.cfg's guards over a run.
