@@ -22,6 +22,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -51,6 +52,9 @@ type Probe struct {
 	Unread bool              `json:"unread,omitempty"`
 }
 
+// errList is an error of ReadProbes: a call may be missing in its list.
+var errList = errors.New("the list of probe calls is not whole")
+
 // ReadProbes returns the calls that dir/probes.tsv lists by name and
 // start, in its order, each judged from what its UAs wrote in
 // dir/probes/NAME. The error names each call that could not be judged. A
@@ -68,7 +72,7 @@ func ReadProbes(dir string) ([]Probe, error) {
 		start, whole := strings.CutSuffix(start, "\n")
 		at, err := time.Parse(time.RFC3339Nano, start)
 		if err != nil || !whole {
-			errs = append(errs, fmt.Errorf("%s: line %q is not a name and a time", file, line))
+			errs = append(errs, fmt.Errorf("%w: %s: line %q is not a name and a time", errList, file, line))
 			continue
 		}
 		p, err := readProbe(filepath.Join(dir, "probes", name))
@@ -180,6 +184,8 @@ type Gap struct {
 // missing for the rest. Without until, the time counts until one of the
 // UAs sent its last packet. The error says so, and names each direction
 // left out: one whose logs are not whole, or without media before since.
+// It also names one whose media had stopped before since: a gap from then
+// on is not counted, only later ones.
 func CallGaps(dir string, since time.Time) ([]Gap, error) {
 	b, err := os.ReadFile(filepath.Join(dir, "until"))
 	var until time.Time
@@ -222,7 +228,20 @@ func CallGaps(dir string, since time.Time) ([]Gap, error) {
 				end = back[len(back)-1].At
 			}
 		}
-		g := longestGap(ps, since, end)
+		from := since
+		next := slices.IndexFunc(ps, func(p sip.Packet) bool { return p.At.After(since) })
+		if next < 0 {
+			next = len(ps)
+		}
+		if last := ps[next-1].At; since.Sub(last) > sip.MaxGap {
+			errs = append(errs, fmt.Errorf("%s: the media from %s had stopped at %s, before %s",
+				dir, way[0], last.Format(time.RFC3339Nano), since.Format(time.RFC3339Nano)))
+			if next == len(ps) {
+				continue
+			}
+			from = ps[next].At
+		}
+		g := longestGap(ps, from, end)
 		g.From = way[0]
 		gs = append(gs, g)
 	}
