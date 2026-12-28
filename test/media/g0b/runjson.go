@@ -901,9 +901,8 @@ func build(s Session, d Deps) runjson.Build {
 		Tools:    runjson.Tools{Go: runtime.Version(), ContainerRuntime: "containerd " + v.Containerd},
 		Kernels:  []runjson.Kernel{{Host: lab.HostRole, Role: lab.HostRole, Release: s.Gates.Host.Kernel.Release}},
 		Platform: &runjson.Platform{Libvirt: s.Gates.Host.Libvirt, QEMU: s.Gates.Host.QEMU, CPUModel: cpuModel(), BareMetal: s.Gates.Host.BareMetal},
-		// The build's checks hold SystemdCgroup to true.
 		Kubernetes: &runjson.Kubernetes{Version: v.Kubernetes, Containerd: v.Containerd, Runc: v.Runc,
-			CNIPlugins: strings.Split(v.KubernetesCNIDeb, "-")[0], Flannel: v.Flannel, SystemdCgroup: true},
+			CNIPlugins: strings.Split(v.KubernetesCNIDeb, "-")[0], Flannel: v.Flannel},
 	}
 	for _, vm := range d.Lab.Names() {
 		f, ok := s.Gates.VMs[vm]
@@ -1016,7 +1015,7 @@ func toMain(in *runjson.Injection, file string) error {
 
 // kubeConfigSums adds to k the SHA-256 of the kubelet's and containerd's
 // configs, which every node must have alike, from the sums the run kept
-// in dir.
+// in dir, and whether runc uses systemd cgroups on every node.
 func kubeConfigSums(k *runjson.Kubernetes, l lab.Lab, dir string) error {
 	b, err := os.ReadFile(filepath.Join(dir, "lab", "kube-configs.sha256"))
 	if errors.Is(err, fs.ErrNotExist) {
@@ -1048,6 +1047,21 @@ func kubeConfigSums(k *runjson.Kubernetes, l lab.Lab, dir string) error {
 			return fmt.Errorf("the nodes have %d SHA-256 of %s, want one", len(seen), kubeConfigs[i])
 		}
 		*field = runjson.SHA256(slices.Collect(maps.Keys(seen))[0])
+	}
+	var cgroups map[string]bool
+	if b, err = os.ReadFile(filepath.Join(dir, systemdCgroupFile)); err == nil {
+		err = json.Unmarshal(b, &cgroups)
+	}
+	if err != nil {
+		return err
+	}
+	k.SystemdCgroup = true
+	for _, node := range clusterNodes(l) {
+		on, ok := cgroups[node]
+		if !ok {
+			return fmt.Errorf("no containerd config of %s", node)
+		}
+		k.SystemdCgroup = k.SystemdCgroup && on
 	}
 	return nil
 }

@@ -128,7 +128,7 @@ func TestEvidenceBuild(t *testing.T) {
 		t.Errorf("platform: %+v", p)
 	}
 	if k := b.Kubernetes; k == nil || k.Version != "v1.38.0" || k.Containerd != "2.3.9" || k.CNIPlugins != "1.9.1" ||
-		k.Flannel != "v0.28.11" || !k.SystemdCgroup {
+		k.Flannel != "v0.28.11" {
 		t.Errorf("kubernetes: %+v", k)
 	}
 	var hosts []string
@@ -1206,6 +1206,7 @@ func TestRecordBuild(t *testing.T) {
 	t.Setenv("HOME", home)
 	rc := RunContext{RunID: "20261207T120000Z-ab12", Dir: t.TempDir()}
 	f := newLabFake(t)
+	var dumpErr error
 	f.answer = func(where string, argv []string) (string, error, bool) {
 		switch cmd := strings.Join(argv, " "); {
 		case where == "" && cmd == "sudo -n -- tcpdump --version":
@@ -1214,6 +1215,8 @@ func TestRecordBuild(t *testing.T) {
 			return "key " + home + "/.ssh/id\nlog " + rc.Dir + "/x\nconfig file ok, exiting...\n", nil, true
 		case where != "" && cmd == "sudo -n sha256sum -- /var/lib/kubelet/config.yaml /etc/containerd/config.toml":
 			return strings.Repeat("a", 64) + "  /var/lib/kubelet/config.yaml\n" + strings.Repeat("b", 64) + "  /etc/containerd/config.toml\n", nil, true
+		case where != "" && cmd == "sudo -n containerd config dump":
+			return fmt.Sprintf("[plugins.x.containerd.runtimes.runc.options]\nSystemdCgroup = %v\n", where != "worker-b"), dumpErr, true
 		}
 		return "", nil, false
 	}
@@ -1243,6 +1246,15 @@ func TestRecordBuild(t *testing.T) {
 		!strings.HasPrefix(string(b), "cp "+strings.Repeat("a", 64)) {
 		t.Errorf("kube-configs.sha256: %q, %v", b, err)
 	}
+	var cgroups map[string]bool
+	if b, err := os.ReadFile(filepath.Join(rc.Dir, systemdCgroupFile)); err != nil || json.Unmarshal(b, &cgroups) != nil ||
+		!maps.Equal(cgroups, map[string]bool{"cp": true, "worker-a": true, "worker-b": false}) {
+		t.Errorf("%s: %s, %v", systemdCgroupFile, b, err)
+	}
+	dumpErr = errors.New("containerd: no config")
+	if err := o.recordBuild(context.Background(), rc, false); !errors.Is(err, dumpErr) {
+		t.Errorf("a node without its containerd config: %v", err)
+	}
 }
 
 func TestEvidenceKubeConfigs(t *testing.T) {
@@ -1259,10 +1271,27 @@ func TestEvidenceKubeConfigs(t *testing.T) {
 		return b.String()
 	}
 	writeFile(t, filepath.Join(rc.Dir, "lab/kube-configs.sha256"), sums(strings.Repeat("a", 64)))
-	r, err := Evidence(s, d, rc, evidenceCall)
-	if k := r.Build.Kubernetes; err != nil || k.KubeletConfigSHA256 != runjson.SHA256(strings.Repeat("a", 64)) ||
-		k.ContainerdConfigSHA256 != runjson.SHA256(strings.Repeat("b", 64)) {
-		t.Errorf("config sums: %v, %+v", err, k)
+	for _, tc := range []struct {
+		nodes string
+		want  bool
+		err   string
+	}{
+		{`{"cp": true, "worker-a": true, "worker-b": true}`, true, ""},
+		{`{"cp": true, "worker-a": false, "worker-b": true}`, false, ""},
+		{`{"cp": true, "worker-a": true}`, false, "no containerd config of worker-b"},
+	} {
+		writeFile(t, filepath.Join(rc.Dir, systemdCgroupFile), tc.nodes)
+		r, err := Evidence(s, d, rc, evidenceCall)
+		if tc.err != "" {
+			if err == nil || !strings.Contains(err.Error(), tc.err) {
+				t.Errorf("%s: %v, want %q", tc.nodes, err, tc.err)
+			}
+			continue
+		}
+		if k := r.Build.Kubernetes; err != nil || k.KubeletConfigSHA256 != runjson.SHA256(strings.Repeat("a", 64)) ||
+			k.ContainerdConfigSHA256 != runjson.SHA256(strings.Repeat("b", 64)) || k.SystemdCgroup != tc.want {
+			t.Errorf("%s: %v, %+v", tc.nodes, err, k)
+		}
 	}
 	writeFile(t, filepath.Join(rc.Dir, "lab/kube-configs.sha256"), sums(strings.Repeat("c", 64)))
 	if _, err := Evidence(s, d, rc, evidenceCall); err == nil || !strings.Contains(err.Error(), "2 SHA-256 of /var/lib/kubelet/config.yaml") {
@@ -1407,7 +1436,7 @@ func TestRecordBuildG2(t *testing.T) {
 			return "#!KAMAILIO g2\n", cfgErr, true
 		case where == "cp" && strings.HasSuffix(cmd, "get setauthorities -o json"):
 			return `{"items": []}`, nil, true
-		case where != "" && strings.HasPrefix(cmd, "sudo -n sha256sum --"):
+		case where != "" && (strings.HasPrefix(cmd, "sudo -n sha256sum --") || cmd == "sudo -n containerd config dump"):
 			return "", nil, true
 		}
 		return "", nil, false

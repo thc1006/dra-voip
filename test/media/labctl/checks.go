@@ -347,7 +347,7 @@ func checkRuntime(ctx context.Context, e Env, rec *lab.BuildRecord) []lab.Check 
 		out, err = e.onVM(ctx, v, "sudo", "-n", "containerd", "config", "dump")
 		if err != nil {
 			why = append(why, err.Error())
-		} else if !systemdCgroup(string(out)) {
+		} else if !SystemdCgroup(string(out)) {
 			why = append(why, "SystemdCgroup is not true in the runc options")
 		}
 		cs = append(cs, result("runtime/"+v.Name, joinWhy(why)))
@@ -361,9 +361,9 @@ type criCondition struct {
 	Status bool
 }
 
-// systemdCgroup reports whether a containerd config dump sets
+// SystemdCgroup reports whether a containerd config dump sets
 // SystemdCgroup = true in the table of the runc runtime's options.
-func systemdCgroup(toml string) bool {
+func SystemdCgroup(toml string) bool {
 	in := false
 	for l := range strings.Lines(toml) {
 		l = strings.TrimSpace(l)
