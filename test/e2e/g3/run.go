@@ -74,12 +74,15 @@ func (c Case) OnLab() Case {
 // environment for it. Driver, if set, runs it in place of the case's
 // driver, on kind and on the lab. Also names the cases whose text says
 // "As" this one: each is judged by its own judge from the variant's run,
-// into also/CASE of the attempt's directory.
+// into also/CASE of the attempt's directory. OracleCall names the call that
+// the driver places with lib.sh's g2_call in a formal run, which G0's oracle
+// then judges.
 type Variant struct {
-	Name   string
-	Driver string
-	Env    []string
-	Also   []string
+	Name       string
+	Driver     string
+	Env        []string
+	Also       []string
+	OracleCall string
 	// Install adds hack/lab/g3.sh install options for this variant on
 	// the lab.
 	Install []string
@@ -235,6 +238,9 @@ func (rn *Runner) variant(ctx context.Context, c Case, v Variant, r g1.VariantRu
 	if r.G2 != nil {
 		r.Observations = append(r.Observations, g1.KamailioGuards(guardsKind, r.G2))
 	}
+	if v.OracleCall != "" && (r.Purpose == "formal" || exists(dir, v.OracleCall, "run.json")) {
+		r.Observations = append(r.Observations, placedCall("g3-oracle", dir, v.OracleCall, r.G2, nil))
+	}
 	base := r
 	if err := r.JudgeFiles(c.ID, dir, dir, judgeOf(c.ID, r)); err != nil {
 		return base, err
@@ -274,6 +280,10 @@ func endGroup(pgid int, end time.Time) error {
 		end = time.Now().Add(10 * time.Second)
 	}
 }
+
+// placedCall is g1.PlacedCall; tests replace it, since it analyzes a call's
+// captures.
+var placedCall = g1.PlacedCall
 
 // guardsKind is the observation of g2.cfg's guards over a run.
 const guardsKind = "g3-kamailio-guards"
