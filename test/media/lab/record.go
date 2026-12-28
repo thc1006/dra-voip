@@ -213,6 +213,17 @@ type Phase struct {
 	Seconds float64   `json:"seconds"`
 	OK      bool      `json:"ok"`
 	Error   string    `json:"error,omitempty"`
+	Lows    *Lows     `json:"lows,omitempty"`
+}
+
+// Lows are the least memory and free space the lab host had in a phase of
+// up, by the role of the directory, and its highest 1 minute load, over
+// Samples a second apart.
+type Lows struct {
+	Samples         int              `json:"samples"`
+	MemAvailableKiB int64            `json:"memAvailableKiB"`
+	FreeKiB         map[string]int64 `json:"freeKiB"`
+	MaxLoad1        float64          `json:"maxLoad1"`
 }
 
 // MarshalJSON refuses a phase name that is not one of up or rebuild.
