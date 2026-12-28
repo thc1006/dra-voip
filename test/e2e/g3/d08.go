@@ -216,12 +216,17 @@ func outside(answer, end time.Time, at map[string]time.Time, marks ...string) (v
 	return voids
 }
 
-// StateRetained judges d08-state-retained: relay-a had one line of each
-// identity kind before the replacement, and the same lines after it. A
+// StateRetained judges d08-state-retained.
+func StateRetained(r Replacement) g1.Observation {
+	return stateRetained("d08-state-retained", r)
+}
+
+// stateRetained is an observation of kind that holds when relay-a had one
+// line of each identity kind before the replacement, and the same lines after it. A
 // line that is missing after it is no failure when the script stopped
 // before it had read them all, or, of the taints, without a Ready
 // dra-voip-node to publish them.
-func StateRetained(r Replacement) g1.Observation {
+func stateRetained(kind string, r Replacement) g1.Observation {
 	var fails, voids []string
 	_, whole := r.Marks["identity-after"]
 	for _, k := range identityKinds {
@@ -238,7 +243,7 @@ func StateRetained(r Replacement) g1.Observation {
 			fails = append(fails, fmt.Sprintf("relay-a had %q before the replacement and %q after", before, after))
 		}
 	}
-	return g1.NewObservation("d08-state-retained", fails, voids)
+	return g1.NewObservation(kind, fails, voids)
 }
 
 // MediaUnaffected judges d08-media-unaffected: the call was not affected.
