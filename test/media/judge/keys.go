@@ -98,8 +98,9 @@ const (
 	// on a direction no injection cut, or, with discard NONE, an empty or
 	// prefetching jitter buffer after playback start.
 	ExecutionUAFrameLoss Key = "execution/ua-frame-loss"
-	// ExecutionRecorderOverrun: in a calibration run, a recording ran a
-	// bridge frame or more past its disconnect with no lost or empty frame.
+	// ExecutionRecorderOverrun: in a calibration run, a recording less its
+	// extra frame ran a bridge frame or more past its disconnect with no
+	// lost or empty frame.
 	ExecutionRecorderOverrun Key = "execution/recorder-overrun"
 	// ExecutionNotJudged: no analyzer has judged the run yet.
 	ExecutionNotJudged Key = "execution/not-judged"

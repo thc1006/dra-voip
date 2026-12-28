@@ -76,7 +76,7 @@ type Direction struct {
 	Subwindow     Levels         `json:"subwindow"`
 	NegativeCells []NegativeCell `json:"negativeCells"`
 	// W0MinusBoundMs and LengthMinusDisconnectMs are null when not
-	// measured, as in a direction with no RTP.
+	// measured, as in a direction with no RTP; the length is less its Extra.
 	W0MinusBoundMs          *float64 `json:"w0MinusBoundMs"`
 	LengthMinusDisconnectMs *float64 `json:"lengthMinusDisconnectMs"`
 	BracketWidthMaxMs       float64  `json:"bracketWidthMaxMs"`

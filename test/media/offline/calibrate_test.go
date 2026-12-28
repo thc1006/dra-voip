@@ -161,6 +161,29 @@ func TestOverrun(t *testing.T) {
 	}
 }
 
+// TestMeasureExtraFrame measures a recording without the frame it got as
+// the call ended, which alone does not leave its run out.
+func TestMeasureExtraFrame(t *testing.T) {
+	h, p, b := calibrated(t)
+	d := judge.Direction{CallID: "c1", From: "ua-a", To: "ua-b"}
+	for _, tc := range []struct {
+		off, extra time.Duration
+		length     float64
+		why        string
+	}{
+		{20 * time.Millisecond, 20 * time.Millisecond, 0, ""},
+		{40 * time.Millisecond, 20 * time.Millisecond, 20, "ua-b/out/rec.wav runs 40 ms past its disconnect"},
+		{20 * time.Millisecond, 0, 20, "ua-b/out/rec.wav runs 20 ms past its disconnect"},
+	} {
+		h.length = align.Length{MinusDisconnect: tc.off, Extra: tc.extra}
+		m, _ := measure(h, p, b, true, nil, t0, t0.Add(6*time.Second), 0)
+		why := overrun(d, m, h, p, b)
+		if *m.LengthMinusDisconnectMs != tc.length || (why == "") != (tc.why == "") || !strings.Contains(why, tc.why) {
+			t.Errorf("%v off with %v extra: length %g ms, overrun %q, want %g and %q", tc.off, tc.extra, *m.LengthMinusDisconnectMs, why, tc.length, tc.why)
+		}
+	}
+}
+
 func TestSendErrorGap(t *testing.T) {
 	out := t.TempDir()
 	line := func(d time.Duration) string {

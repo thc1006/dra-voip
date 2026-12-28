@@ -219,20 +219,20 @@ func Calibrate(in Input, first *calib.HostState, gate calib.Gate) (calib.Run, ca
 	return run, before, calib.WriteRun(in.Dir, run)
 }
 
-// overrun returns why a run is left out when the recording of d ran a
-// bridge frame or more past its disconnect while d's UA logged no lost or
-// empty frame, or "".
+// overrun returns why a run is left out when the recording of d, less its
+// extra frame, ran a bridge frame or more past its disconnect while d's UA
+// logged no lost or empty frame, or "".
 func overrun(d judge.Direction, m calib.Direction, h heard, p oracle.Params, b oracle.Batch) string {
 	l, frame := m.LengthMinusDisconnectMs, p.BatchPjmedia(b).BridgePtimeMs.Value
 	if l == nil || *l < float64(frame) || len(h.jb) > 0 {
 		return ""
 	}
 	return judge.ExecutionRecorderOverrun.Reason(fmt.Sprintf("%s/out/rec.wav runs %g ms past its disconnect, a bridge frame of %d ms or more, and %s/out/pjsua.log has no lost or empty frame",
-		d.To, *l, frame, d.To))
+		d.To, *l+calib.Ms(h.length.Extra), frame, d.To))
 }
 
 // measure returns what h, a direction's recording, shows for calibration:
-// its length less the disconnect; its anchor gaps, over the whole call if
+// its length less the disconnect and any extra frame; its anchor gaps, over the whole call if
 // clean, or over the range the anchors check if the injection at inj cut
 // it; then, with its packets placed, the bracket width, w0 less its
 // causal bound, the least jitter buffer delays and, in a clean call, the
@@ -243,7 +243,7 @@ func overrun(d judge.Direction, m calib.Direction, h heard, p oracle.Params, b o
 func measure(h heard, p oracle.Params, b oracle.Batch, clean bool, inj *judge.Interval, connect, bye time.Time, peer int) (calib.Direction, []int) {
 	var m calib.Direction
 	if h.length.Void == "" {
-		m.LengthMinusDisconnectMs = new(calib.Ms(h.length.MinusDisconnect))
+		m.LengthMinusDisconnectMs = new(calib.Ms(h.length.MinusDisconnect - h.length.Extra))
 	}
 	n := int64(len(h.wav))
 	if h.r.Void != "" || n == 0 {
