@@ -4,6 +4,8 @@ This file records the lab series of
 [#2634](https://github.com/thc1006/dra-voip/issues/2634): whether exclusive CPUs from
 [dra-driver-cpu](https://github.com/kubernetes-sigs/dra-driver-cpu) protect a relay's media
 from a CPU-bound neighbour on the same node.
+[g4-cpu-request.md](g4-cpu-request.md) records a later series with a neighbour that
+requests CPUs.
 
 The series ran on 2026-12-14 on the G0b lab: five VMs on one host with an AMD EPYC 7R32.
 relay-1 ran on worker-a, a VM with 4 vCPUs and one NUMA node, Debian 13 with kernel
@@ -36,9 +38,10 @@ Each run used one of four arms:
 | request | yes | CPU request and limit of 1, Burstable |
 | exclusive | yes | CPU request and limit of 1 and a claim of 1 `dra.cpu/cpu` from the class `dra.cpu` |
 
-The neighbour was a BestEffort Pod on worker-a with four busy loops, one per vCPU,
-started 5 s before relay-1. In the exclusive arm the driver gave relay-1 CPU 0 alone and
-moved the neighbour to CPUs 1 to 3; each run records both CPU lists.
+The neighbour was a BestEffort Pod on worker-a with four busy loops, one per vCPU. relay-1
+was created 5 to 6 s after the neighbour was ready. In the exclusive arm the driver gave
+relay-1 CPU 0 alone and moved the neighbour to CPUs 1 to 3; each run records both CPU
+lists.
 
 In each run, cp set up 52 calls with RTPengine's NG offer and answer. ua-1 and ua-2 then
 sent one 172-byte PCMU packet per call every 20 ms for 60 s, with the calls' phases spread
