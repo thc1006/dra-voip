@@ -499,6 +499,7 @@ func TestM05JudgeLogCut(t *testing.T) {
 			{"no violation", func(*passing) {}, "INVALID", "m05-c5-dropped"},
 			{"no violation in the drain", func(*passing) {}, "INVALID", "m05-drain"},
 			{"R's journal not sealed", func(p *passing) { p.unsealed = true }, "FAIL", "m05-drain"},
+			{"block cleaned at c1's delete", func(p *passing) { p.cleaning = 80 }, "FAIL", "m05-drain"},
 			{"c1's delete not forwarded", func(p *passing) { p.backend = p.backend[:len(p.backend)-1] }, "FAIL", "m05-c1-dialog"},
 			{"n1 in R's journal", func(p *passing) {
 				p.records = append(p.records, journal.Record{Kind: journal.Request, ID: "r10", CallID: "m05n1-a"})

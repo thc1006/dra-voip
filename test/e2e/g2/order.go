@@ -61,15 +61,9 @@ func Ordered(re v1alpha1.RelayEpoch, seal journal.Record, relayLog []byte, recor
 	if reported.IsZero() {
 		void = fmt.Errorf("the relay's log has no drain complete of epoch %s", re.Spec.Epoch)
 	}
-	i := slices.IndexFunc(record, func(e events.Event) bool {
-		var d struct{ Block, From, To string }
-		return e.Kind == "block-state" && json.Unmarshal(e.Data, &d) == nil && d.Block == re.Spec.Block && d.From == "Draining" && d.To == "Cleaning"
-	})
-	if i >= 0 && !reported.IsZero() {
-		if cleaning := time.Unix(0, record[i].Realtime); !reported.Before(cleaning) {
-			errs = append(errs, fmt.Errorf("block %s went to Cleaning at %s, not after the drain complete at %s",
-				re.Spec.Block, cleaning.UTC().Format(time.TimeOnly), reported.UTC().Format(time.TimeOnly)))
-		}
+	if cleaning := Moved(re, record, "Draining", "Cleaning"); !cleaning.IsZero() && !reported.Before(cleaning) {
+		errs = append(errs, fmt.Errorf("block %s went to Cleaning at %s, not after the drain complete at %s",
+			re.Spec.Block, cleaning.UTC().Format(time.TimeOnly), reported.UTC().Format(time.TimeOnly)))
 	}
 	seen, err := watched(re.Name, watch)
 	if err != nil {
@@ -84,6 +78,23 @@ func Ordered(re v1alpha1.RelayEpoch, seal journal.Record, relayLog []byte, recor
 		errs = append(errs, fmt.Errorf("RelayEpoch %s went through %q in the watch, want Ended last", re.Name, seen))
 	}
 	return errors.Join(errs...), void
+}
+
+// Moved returns when record, the events of re's node, first moved re's
+// block from state from, or any for "", to state to, or the zero time. What
+// came before re's epoch-ready was of an earlier relay.
+func Moved(re v1alpha1.RelayEpoch, record []events.Event, from, to string) time.Time {
+	ready := slices.IndexFunc(record, func(e events.Event) bool {
+		var d struct{ Epoch string }
+		return e.Kind == "epoch-ready" && json.Unmarshal(e.Data, &d) == nil && d.Epoch == re.Spec.Epoch
+	})
+	for _, e := range record[ready+1:] {
+		var d struct{ Block, From, To string }
+		if e.Kind == "block-state" && json.Unmarshal(e.Data, &d) == nil && d.Block == re.Spec.Block && (from == "" || d.From == from) && d.To == to {
+			return time.Unix(0, e.Realtime)
+		}
+	}
+	return time.Time{}
 }
 
 // watched returns the phases of RelayEpoch name in watch, the output of

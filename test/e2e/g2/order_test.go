@@ -45,7 +45,8 @@ func says(err error, want string) bool {
 func TestOrdered(t *testing.T) {
 	re := epochOf("re-1", "u1", "e1", "Ended")
 	drained := "time=2026-12-17T12:00:40.000Z level=INFO msg=drained epoch=e1 seq=7\n"
-	record := []events.Event{at(moved("b0", "Serving", "Draining"), 0), at(moved("b0", "Draining", "Cleaning"), 31*time.Second)}
+	// An earlier relay drained the block before e1 was ready.
+	record := []events.Event{at(moved("b0", "Draining", "Cleaning"), -time.Minute), ready("e1", "b0"), at(moved("b0", "Serving", "Draining"), 0), at(moved("b0", "Draining", "Cleaning"), 31*time.Second)}
 	for _, tc := range []struct {
 		name     string
 		seq      uint64 // of the seal
