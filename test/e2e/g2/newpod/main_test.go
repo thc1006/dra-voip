@@ -25,6 +25,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/thc1006/dra-voip/internal/journal"
 )
 
 // t0 is when the replacement starts in the runs of these tests.
@@ -60,8 +62,26 @@ func good(t *testing.T) string {
 	write(t, dir, "dialogs-before.txt", answered+"\n")
 	write(t, dir, "dialogs-after.txt", "a-new-call\n")
 	newCall(t, dir, "new-1", 6)
+	const invite = " (1 INVITE)\n"
+	write(t, dir, "ringing/ua-c/out/sip.log", stamp(-2)+" recv SIP/2.0 180 Ringing"+invite+stamp(7)+" send CANCEL sip:ua-d SIP/2.0 (1 CANCEL)\n")
+	write(t, dir, "ringing/ua-d/out/sip.log", stamp(-2)+" send SIP/2.0 180 Ringing"+invite+stamp(5.5)+" send SIP/2.0 200 OK"+invite)
 	write(t, dir, "pods.txt", "upgrade: Kamailio Pod old, then new\n")
 	write(t, dir, "notes.txt", "a note\n")
+	write(t, dir, "relayepoch.json", `{"spec": {"claimUID": "u1"}, "status": {"node": {"phase": "Draining"}}}`)
+	write(t, dir, "summary/relay-relay-1.log", fmt.Sprintf("[%d.5] INFO: [newpod-answered]: offer\n[%[1]d.5] INFO: [newpod-ringing]: offer\n"+
+		"[%d.25] INFO: [newpod-answered]: closing call\ntime=2026-12-25T12:00:00Z msg=draining\n", t0.Unix()-3, t0.Unix()+65))
+	j, err := journal.Create(filepath.Join(dir, "ng-u1.journal"), 1<<16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{answered, ringing} {
+		if err := errors.Join(j.Reserve(1), j.Append(journal.Record{Kind: journal.Request, ID: "o-" + id, CallID: id})); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := errors.Join(j.Sync(), j.Close()); err != nil {
+		t.Fatal(err)
+	}
 	return dir
 }
 
@@ -88,6 +108,12 @@ func TestGood(t *testing.T) {
 		"a note",
 		"the ControlTerm said Open 4s after the old Pod was gone",
 		"first new call answered 5s after the old Pod was gone, of 1 calls tried",
+		"ringing call, ua-c after Open: 12:00:07 sent true CANCEL sip:ua-d SIP/2.0 (CANCEL)",
+		"ringing call, ua-d after Open: 12:00:05 sent true SIP/2.0 200 OK (INVITE)",
+		"15m0s after the drain the relay's epoch is Draining",
+		`newpod-answered: the relay's requests ["o-newpod-answered"]`,
+		fmt.Sprintf("newpod-answered: 60.2 s after Open: [%d.25] INFO: [newpod-answered]: closing call", t0.Unix()+65),
+		`newpod-ringing: the relay's requests ["o-newpod-ringing"]`,
 	}
 	if r.result() != "PASS" || !slices.Equal(r.report, want) {
 		t.Errorf("got %s %q %q, want PASS %q", r.result(), r.voids, r.report, want)
@@ -100,10 +126,11 @@ func TestIncomplete(t *testing.T) {
 	src := good(t)
 	for _, f := range []string{
 		"times.txt", "pods.txt", "dialogs-before.txt", "dialogs-after.txt", "new-1/ua-e/out/sip.log",
+		"ringing/ua-c/out/sip.log", "ringing/ua-d/out/sip.log", "relayepoch.json", "ng-u1.journal", "summary/relay-relay-1.log",
 	} {
 		for _, how := range []string{"missing", "empty", "cut"} {
-			// No dialog is what a new Pod has.
-			if how != "missing" && f == "dialogs-after.txt" {
+			// No dialog is what a new Pod has, and a journal ends in zeros.
+			if how == "empty" && f == "dialogs-after.txt" || how == "cut" && (f == "dialogs-after.txt" || f == "ng-u1.journal") {
 				continue
 			}
 			t.Run(f+" "+how, func(t *testing.T) {
@@ -139,16 +166,26 @@ func TestIncomplete(t *testing.T) {
 func TestJudge(t *testing.T) {
 	src := good(t)
 	mark := func(name string, s int64) string { return fmt.Sprintf("%s %d\n", name, t0.Unix()*1e9+s*1e9) }
+	const relayLog = "summary/relay-relay-1.log"
 	for name, tc := range map[string]struct {
 		file, old, new string
 		result, why    string
 	}{
-		"never opened":         {"times.txt", mark("closed", 4) + mark("open", 5), mark("closed", 303), "FAIL", "did not say Open within 5m0s"},
-		"opened too late":      {"times.txt", mark("closed", 4) + mark("open", 5), mark("closed", 303) + mark("open", 305), "FAIL", "did not say Open within 5m0s"},
-		"driver stopped early": {"times.txt", mark("closed", 4) + mark("open", 5), mark("closed", 6), "void", "times.txt has no open"},
-		"no look before Open":  {"times.txt", mark("closed", 2) + mark("closed", 4), "", "void", "times.txt has no closed"},
-		"dialog kept":          {"dialogs-after.txt", "a-new-call", answered, "void", "dialogs-after.txt: dialogs"},
-		"ringing answered":     {"dialogs-before.txt", "\n", "\n" + ringing + "\n", "void", "dialogs-before.txt: dialogs"},
+		"never opened":           {"times.txt", mark("closed", 4) + mark("open", 5), mark("closed", 303), "FAIL", "did not say Open within 5m0s"},
+		"opened too late":        {"times.txt", mark("closed", 4) + mark("open", 5), mark("closed", 303) + mark("open", 305), "FAIL", "did not say Open within 5m0s"},
+		"driver stopped early":   {"times.txt", mark("closed", 4) + mark("open", 5), mark("closed", 6), "void", "times.txt has no open"},
+		"no look before Open":    {"times.txt", mark("closed", 2) + mark("closed", 4), "", "void", "times.txt has no closed"},
+		"no drain":               {"times.txt", mark("drain", 60), "", "void", "times.txt has no drain"},
+		"dialog kept":            {"dialogs-after.txt", "a-new-call", answered, "void", "dialogs-after.txt: dialogs"},
+		"ringing answered":       {"dialogs-before.txt", "\n", "\n" + ringing + "\n", "void", "dialogs-before.txt: dialogs"},
+		"ua-d said no more":      {"ringing/ua-d/out/sip.log", stamp(5.5) + " send SIP/2.0 200 OK (1 INVITE)\n", "", "void", "ua-d neither answered"},
+		"ringing in another run": {"ringing/ua-c/out/sip.log", stamp(-2), stamp(-3002), "void", "did not ring"},
+		"rang at the new Pod":    {"ringing/ua-c/out/sip.log", stamp(-2), stamp(6), "void", "did not ring"},
+		"another relay's epoch":  {"relayepoch.json", "u1", "u2", "void", "ng-u2.journal"},
+		"no request of a call":   {"relayepoch.json", "u1", "u2", "void", "newpod-answered: 0 requests in the relay's journal"},
+		"no phase":               {"relayepoch.json", "phase", "other", "void", "relayepoch.json has no phase"},
+		"another run's log":      {relayLog, fmt.Sprint(t0.Unix() - 3), fmt.Sprint(t0.Unix() - 3003), "void", "newpod-answered: 1 requests in the relay's journal; in its log before the replacement: false"},
+		"no ringing in the log":  {relayLog, ringing, "another", "void", "newpod-ringing: 1 requests"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()

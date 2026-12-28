@@ -23,11 +23,13 @@ limitations under the License.
 // call was answered within a minute of the ControlTerm's Open, or one was
 // before.
 //
-// A run without a failure is void when its Pod kept its dialogs or when
-// evidence is missing.
+// What became of the ringing call, the relay's sessions and its block is
+// printed only. A run without a failure is void when its Pod kept its
+// dialogs or when evidence is missing.
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -37,6 +39,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/thc1006/dra-voip/internal/journal"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g2/sip"
 )
 
@@ -101,6 +106,8 @@ func judge(dir string) *run {
 	r.dialogs()
 	r.opened()
 	r.newCalls()
+	r.ringingCall()
+	r.relay()
 	return r
 }
 
@@ -135,6 +142,11 @@ func (r *run) notes() {
 	for l := range strings.Lines(string(pods) + string(notes)) {
 		r.say("%s", strings.TrimSpace(l))
 	}
+}
+
+// justBefore reports whether t is in the 5 minutes before the replacement.
+func (r *run) justBefore(t time.Time) bool {
+	return t.Before(r.at["replace"]) && t.After(r.at["replace"].Add(-5*time.Minute))
 }
 
 // has reports whether times.txt has every mark, and voids r if not.
@@ -239,5 +251,84 @@ func (r *run) newCalls() {
 	}
 	if !first.IsZero() {
 		r.say("first new call answered %v after the old Pod was gone, of %d calls tried", first.Sub(r.at["gone"]).Round(time.Millisecond), len(logs))
+	}
+}
+
+// ringingCall says what the UAs of the ringing call sent and got after
+// Open. It must have rung before the replacement, and ua-d must have sent a
+// final answer or got a CANCEL.
+func (r *run) ringingCall() {
+	c, _ := r.sipLog("ringing", "ua-c")
+	d, _ := r.sipLog("ringing", "ua-d")
+	if !r.has("replace", "open") {
+		return
+	}
+	rang, okC := find(c, false, 180, "INVITE")
+	sent, okD := find(d, true, 180, "INVITE")
+	if !okC || !okD || !r.justBefore(rang.At) || !r.justBefore(sent.At) {
+		r.void("the call of ua-c did not ring at ua-d just before the replacement")
+	}
+	if !slices.ContainsFunc(d, func(l sip.SIPLine) bool {
+		return l.Sent && l.Status >= 200 && l.Method == "INVITE" || !l.Sent && l.Status == 0 && l.Method == "CANCEL"
+	}) {
+		r.void("ua-d neither answered the ringing call nor got a CANCEL")
+	}
+	for i, lines := range [][]sip.SIPLine{c, d} {
+		for _, l := range lines {
+			if l.At.After(r.at["open"]) {
+				r.say("ringing call, %s after Open: %s sent %t %s (%s)", []string{"ua-c", "ua-d"}[i], l.At.Format(time.TimeOnly), l.Sent, l.Start, l.Method)
+			}
+		}
+	}
+}
+
+// relay says what relay-1 got of each call, when RTPengine logged it after
+// Open, and what the drain did.
+func (r *run) relay() {
+	var re v1alpha1.RelayEpoch
+	b, err := os.ReadFile(filepath.Join(r.dir, "relayepoch.json"))
+	if err := errors.Join(err, json.Unmarshal(b, &re)); err != nil {
+		r.void("relayepoch.json: %v", err)
+	}
+	if re.Status.Node.Phase == "" {
+		r.void("relayepoch.json has no phase")
+	} else if r.has("drain", "drained") {
+		r.say("%v after the drain the relay's epoch is %s", r.at["drained"].Sub(r.at["drain"]).Round(time.Second), re.Status.Node.Phase)
+	}
+	records, err := journal.Records(filepath.Join(r.dir, "ng-"+re.Spec.ClaimUID+".journal"))
+	if err != nil {
+		r.void("%v", err)
+	}
+	log, err := os.ReadFile(filepath.Join(r.dir, "summary/relay-relay-1.log"))
+	if err := errors.Join(err, g1.LogCut(log)); err != nil {
+		r.void("summary/relay-relay-1.log: %v", err)
+	}
+	if !r.has("replace", "open") {
+		return
+	}
+	for _, id := range []string{answered, ringing} {
+		var ids []string
+		for _, rec := range records {
+			if rec.CallID == id && rec.Kind == journal.Request {
+				ids = append(ids, rec.ID)
+			}
+		}
+		r.say("%s: the relay's requests %q", id, ids)
+		placed := false // RTPengine logged the call before the replacement
+		for l := range strings.Lines(string(log)) {
+			stamp, _, _ := strings.Cut(strings.TrimPrefix(l, "["), "]")
+			s, err := strconv.ParseFloat(stamp, 64)
+			if err != nil || !strings.Contains(l, id) {
+				continue
+			}
+			t := time.UnixMicro(int64(s * 1e6))
+			placed = placed || r.justBefore(t)
+			if t.After(r.at["open"]) {
+				r.say("%s: %.1f s after Open: %s", id, t.Sub(r.at["open"]).Seconds(), strings.TrimSpace(l))
+			}
+		}
+		if len(ids) == 0 || !placed {
+			r.void("%s: %d requests in the relay's journal; in its log before the replacement: %t", id, len(ids), placed)
+		}
 	}
 }
