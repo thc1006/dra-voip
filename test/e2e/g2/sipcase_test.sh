@@ -181,6 +181,7 @@ if "-r" in sys.argv:
     sys.exit(0)
 ng, relay = "10.89.0.221" not in sys.argv[-1], sys.argv[2] == "eth0"
 log("tcpdump " + " ".join(sys.argv[1:]))
+signal.signal(signal.SIGUSR1, lambda *_: print("tcpdump: 0 packets captured, 3 packets received by filter, 0 packets dropped by kernel", file=sys.stderr, flush=True))
 signal.signal(signal.SIGINT, signal.SIG_IGN if ng and os.environ.get("TCPDUMP_STUCK") else stop)
 if ng:
     with open(os.environ["T"] + "/pid", "w") as f:
@@ -271,10 +272,13 @@ jq -e '[.name, .claimUID, .epoch, .node, .block.name] == ["relay-1", "claim-rela
 grep -qx "podman ps --filter network=dravoip-g1-g2-sipcase --filter ancestor=localhost/dra-voip/pjsua:x --format {{.Names}}" \
   "$T/calls" || fail "no check for pjsua containers: $(cat "$T/calls")"
 
-# The captures listen before sipcase kind and get SIGINT after it.
+# The captures listen and print their first counts before sipcase kind, and
+# get SIGINT after it.
+counts="tcpdump: 0 packets captured, 3 packets received by filter, 0 packets dropped by kernel
+0 packets captured"
 for f in bridge ng relay; do
-  if [[ $(cat "$T/out/capture/$f.pcap") != packets || $(ls "$T/out/capture") == *.p[ai]* ]] || ! grep -qx "0 packets captured" "$T/out/capture/$f.stderr"; then
-    fail "capture $f: $(ls "$T/out/capture")"
+  if [[ $(cat "$T/out/capture/$f.pcap") != packets || $(ls "$T/out/capture") == *.p[ai]* ]] || [[ $(sed 1d "$T/out/capture/$f.stderr") != "$counts" ]]; then
+    fail "capture $f: $(ls "$T/out/capture"), $(cat "$T/out/capture/$f.stderr")"
   fi
 done
 # The sampler wrote the host's pressure and load, and stopped with the

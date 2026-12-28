@@ -22,7 +22,8 @@
 # capture NAME FILTER [PID DEV] records the network's bridge as G0a does,
 # from the rootless network namespace, or with PID the interface DEV in the
 # network namespace of PID, in capture/NAME.pcap.part, with tcpdump's pid and
-# stderr beside it.
+# stderr beside it. SIGUSR1 makes tcpdump print its counts, which include
+# packets from before its filter was set.
 capture() {
   local netns=(--rootless-netns) enter=() dev=$bridge
   if (($# == 4)); then netns=() enter=(nsenter -t "$3" -n) dev=$4; fi
@@ -31,6 +32,8 @@ capture() {
     "${enter[@]}" tcpdump -i "$dev" --immediate-mode -B 16384 -s 0 -U -w - "$2" >"$out/capture/$1.pcap.part" 2>"$out/capture/$1.stderr" &
   captures+=("$1 $!")
   wait_for 10 "$1 capture" grep -q "listening on" "$out/capture/$1.stderr"
+  kill -USR1 "$(<"$out/capture/$1.pid")"
+  wait_for 10 "the first counts of the $1 capture" grep -q "^tcpdump: .* captured, " "$out/capture/$1.stderr"
 }
 
 # stop_captures sends each tcpdump that runs SIGINT itself, as sharedip.sh
