@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -38,6 +39,7 @@ import (
 
 	"github.com/thc1006/dra-voip/internal/controller"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
@@ -46,9 +48,16 @@ func relayPod(ns, name, uid, node string) corev1.Pod {
 		Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{Name: "relay", ContainerID: "c-" + uid}}}}
 }
 
-// controllerPod is a Ready voip-controller Pod named after uid.
+// nodeSeen is a node that was Ready throughout and had the image.
+func nodeSeen() *g1.Return {
+	return &g1.Return{Nodes: []corev1.Node{{ObjectMeta: metav1.ObjectMeta{Name: "cp"},
+		Status: corev1.NodeStatus{Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}}}},
+		Whole: true, Image: true, Pod: true}
+}
+
+// controllerPod is a Ready voip-controller Pod named after uid, on cp.
 func controllerPod(uid string, restarts int32) corev1.Pod {
-	return corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "vc-" + uid, UID: types.UID("u-" + uid)},
+	return corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "vc-" + uid, UID: types.UID("u-" + uid)}, Spec: corev1.PodSpec{NodeName: "cp"},
 		Status: corev1.PodStatus{Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}},
 			ContainerStatuses: []corev1.ContainerStatus{{Name: "controller", RestartCount: restarts}}}}
 }
@@ -75,7 +84,8 @@ func cluster(controller corev1.Pod) Cluster {
 func restart() Restart {
 	start := time.Unix(1000, 0)
 	r := Restart{Variant: "sigkill", Before: cluster(controllerPod("c", 0)), After: cluster(controllerPod("c", 1)),
-		Marks: map[string]time.Time{"restart": start.Add(20 * time.Second), "controller-ready": start.Add(25 * time.Second)}}
+		Marks:  map[string]time.Time{"restart": start.Add(20 * time.Second), "controller-ready": start.Add(25 * time.Second)},
+		Return: nodeSeen()}
 	r.Call.Start, r.Call.End = start, start.Add(65*time.Second)
 	r.Call.NGRequests = []runjson.NGRequest{{At: start.Add(time.Second), Command: "answer"}, {At: start.Add(60 * time.Second), Command: "delete"}}
 	r.Call.Smoke = []runjson.SmokeCheck{{Name: "run", OK: true}}
@@ -91,7 +101,7 @@ func neverReady() (looping, pending Restart) {
 	delete(pending.Marks, "controller-ready")
 	looping.After.Controllers[0].Status.Conditions[0].Status = corev1.ConditionFalse
 	pending.Variant, pending.Log = "sigterm", ""
-	pending.After.Controllers = []corev1.Pod{{ObjectMeta: metav1.ObjectMeta{Name: "vc-d", UID: "u-d"}}}
+	pending.After.Controllers = []corev1.Pod{{ObjectMeta: metav1.ObjectMeta{Name: "vc-d", UID: "u-d"}, Spec: corev1.PodSpec{NodeName: "cp"}}}
 	return looping, pending
 }
 
@@ -118,6 +128,14 @@ func TestControllerWorks(t *testing.T) {
 	unrelated.After.Leases = []coordinationv1.Lease{{ObjectMeta: metav1.ObjectMeta{Name: "another"}}}
 	gone := restart()
 	gone.After.Controllers = nil
+	away, _ := neverReady()
+	away.Return.Nodes[0].Status.Conditions[0].Status = corev1.ConditionUnknown
+	_, unscheduled := neverReady()
+	unscheduled.After.Controllers[0].Spec.NodeName = ""
+	_, unwatched := neverReady()
+	unwatched.Return = nil
+	idle := restart()
+	idle.Log, idle.Return = silent.Log, nil
 	for _, tt := range []struct {
 		name string
 		r    Restart
@@ -136,6 +154,10 @@ func TestControllerWorks(t *testing.T) {
 		{name: "the Lease has no holder", r: unheld, want: "fail"},
 		{name: "a Lease that is not voip-controller's", r: unrelated, want: "holds"},
 		{name: "no Pod", r: gone, want: "void"},
+		{name: "not Ready again on a node that was not Ready", r: away, want: "void"},
+		{name: "the new Pod is on no node", r: unscheduled, want: "void"},
+		{name: "nothing was seen of the new Pod's node", r: unwatched, want: "void"},
+		{name: "Ready with no line at work, and nothing seen of its node", r: idle, want: "fail"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := ControllerWorks(tt.r); got.Result != tt.want {
@@ -277,6 +299,29 @@ func writeCluster(t *testing.T, dir, when string, c Cluster) {
 	}
 }
 
+// returnFiles are the files of nodes_watch and nodes_unwatch for r.
+func returnFiles(t *testing.T, r *g1.Return) map[string]string {
+	t.Helper()
+	if r == nil {
+		return nil
+	}
+	out := map[string]string{"image-nodes.txt": "other\n", "nodes-watch.json": ""}
+	if r.Image {
+		out["image-nodes.txt"] += "cp\n"
+	}
+	if r.Whole {
+		out["nodes-whole"] = ""
+	}
+	for _, n := range r.Nodes {
+		b, err := json.Marshal(map[string]any{"type": "MODIFIED", "object": n})
+		if err != nil {
+			t.Fatal(err)
+		}
+		out["nodes-watch.json"] += string(b) + "\n"
+	}
+	return out
+}
+
 // writeX03 writes the files of x03.sh for r.
 func writeX03(t *testing.T, r Restart) string {
 	t.Helper()
@@ -297,7 +342,9 @@ func writeX03(t *testing.T, r Restart) string {
 	for name, at := range r.Marks {
 		fmt.Fprintf(&marks, "%s\t%d.%09d\n", name, at.Unix(), at.Nanosecond())
 	}
-	for name, s := range map[string]string{"variant": r.Variant + "\n", "marks.tsv": marks.String(), "controller-after.log": r.Log} {
+	files := map[string]string{"variant": r.Variant + "\n", "marks.tsv": marks.String(), "controller-after.log": r.Log}
+	maps.Copy(files, returnFiles(t, r.Return))
+	for name, s := range files {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(s), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -355,6 +402,13 @@ func TestX03(t *testing.T) {
 	r, _ = neverReady()
 	if obs, err = X03(writeX03(t, r)); err != nil || verdict(obs) != "FAIL" {
 		t.Errorf("X03() of a voip-controller never Ready again = %s, %v, want FAIL", verdict(obs), err)
+	}
+	dir = writeX03(t, r)
+	if err := os.Remove(filepath.Join(dir, "nodes-whole")); err != nil {
+		t.Fatal(err)
+	}
+	if obs, err = X03(dir); err != nil || verdict(obs) != "INVALID" {
+		t.Errorf("X03() of a voip-controller never Ready again, the watch of its node cut = %s, %v, want INVALID", verdict(obs), err)
 	}
 	dir = writeX03(t, r)
 	if err := os.Remove(filepath.Join(dir, "ledgers-after.json")); err != nil {

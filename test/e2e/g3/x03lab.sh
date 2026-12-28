@@ -83,12 +83,16 @@ restarted() {
 call=
 # g2_call runs in a subshell; its g0run holds the lab lock on fd 3.
 # shellcheck disable=SC2329 # the trap calls it
-finish() { [[ -z $call ]] || { pkill -TERM -P "$call"; wait "$call"; } 2>/dev/null || true; }
+finish() {
+  [[ -z ${nodes_pid:-} ]] || kill "$nodes_pid" 2>/dev/null || true
+  [[ -z $call ]] || { pkill -TERM -P "$call"; wait "$call"; } 2>/dev/null || true
+}
 trap finish EXIT
 
 echo "$variant" >"$out/variant"
 : >"$out/marks.tsv"
 g2_relay voip-ns1 relay-1 worker-a
+nodes_watch "$(controller | jq -r '.items[0].spec.containers[0].image')"
 g2_call call 60s &
 call=$!
 wait_for 120 'relay_media voip-ns1 relay-1'
@@ -117,6 +121,7 @@ call=
 # its first sync; the judge reads the cluster after that window.
 sleep "$settle"
 cluster_state after
+nodes_unwatch
 # The new process's log; a Pod that never started has none.
 k logs -n dra-voip-system -l app.kubernetes.io/name=voip-controller --tail=-1 >"$out/controller-after.log" || true
 log "done"

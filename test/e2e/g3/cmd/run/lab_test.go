@@ -1401,11 +1401,13 @@ case "$*" in
   [ ! -e "$LAB_STATE/deleted" ] || uid=c2
   [ ! -e "$LAB_STATE/killed" ] || n=1
   if [ -e "$LAB_STATE/deleted" ] || [ -e "$LAB_STATE/killed" ]; then [ "$(count reads)" -gt 2 ] || ready=False; fi
-  echo '{"items": [{"metadata": {"uid": "'$uid'"}, "spec": {"nodeName": "worker-b"}, "status": {"containerStatuses": [{"restartCount": '$n'}],
+  echo '{"items": [{"metadata": {"uid": "'$uid'"}, "spec": {"nodeName": "worker-b", "containers": [{"image": "voip-controller:t"}]}, "status": {"containerStatuses": [{"restartCount": '$n'}],
     "conditions": [{"type": "Ready", "status": "'$ready'"}]}}]}' ;;
 *"delete pods -n dra-voip-system -l app.kubernetes.io/name=voip-controller"*) touch "$LAB_STATE/deleted" ;;
 *"logs -n voip-ns1 relay-1 -c relay"*) printf 'Confirmed peer address\n%.0s' $(seq "$(($(count media) > 1 ? 4 : 3))") ;;
 *"get node worker-b -o"*) echo 10.78.0.12 ;;
+*"get nodes -o jsonpath"*) echo worker-b ;;
+*"get nodes --watch"*) echo '{"type": "ADDED", "object": {"metadata": {"name": "worker-b"}}}'; exec sleep 60 ;;
 *"pod relay-3 -o json"*)
   why="2 cannot allocate all claims"
   [ "$(count pending)" -gt 1 ] || why="3 Insufficient cpu"
@@ -1490,7 +1492,7 @@ esac
 			"sigkill": "ssh 10.78.0.12 sudo pkill -KILL -x voip-controller"}[tc.variant]
 		showSets, dumpCands := "sh -c kamcmd rtpengine.show all && echo listed", "sh -c kamcmd htable.dump cand && echo listed"
 		want := []string{`{"name":"relay-1","namespace":"voip-ns1"},"spec":{"nodeNames":["worker-a"]}}`, "wait -n voip-ns1 --for=condition=Ready pod/relay-1",
-			"logs -n voip-ns1 relay-1 -c relay", "logs -n voip-ns1 relay-1 -c relay", `{"name":"relay-2","namespace":"voip-ns2"},"spec":{"nodeNames":["worker-b"]}}`,
+			"ssh 10.78.0.12 sudo crictl inspecti -q 'voip-controller:t'", "get nodes --watch", "logs -n voip-ns1 relay-1 -c relay", "logs -n voip-ns1 relay-1 -c relay", `{"name":"relay-2","namespace":"voip-ns2"},"spec":{"nodeNames":["worker-b"]}}`,
 			`{"name":"relay-3","namespace":"voip-ns1"},"spec":{}}`, "pod relay-3 -o json", "pod relay-3 -o json", "get controlterms", showSets, dumpCands,
 			restart, "g0run done", "get controlterms", showSets, dumpCands,
 			"logs -n dra-voip-system -l app.kubernetes.io/name=voip-controller"}
@@ -1501,7 +1503,7 @@ esac
 		for _, f := range []string{"variant", "marks.tsv", "controller-before.json", "leases-after.json",
 			"relays-after.json", "ledgers-after.json", "relayepochs-after.json", "resourceslices-after.json", "blockquarantines-after.json",
 			"resourceclaims-after.json", "controller-after.log", "controlterms-before.json", "controlterms-after.json",
-			"setauthorities-before.json", "setauthorities-after.json", "executor-before.log", "executor-after.log"} {
+			"setauthorities-before.json", "setauthorities-after.json", "executor-before.log", "executor-after.log", "nodes-watch.json", "nodes-whole"} {
 			if _, err := os.Stat(filepath.Join(out, f)); err != nil {
 				t.Errorf("%s: x03lab.sh left no %s: %v", name, f, err)
 			}
@@ -1515,6 +1517,9 @@ esac
 					t.Errorf("%s: kamailio-%s-%s.txt is %q, want %q", name, f, w, b, want)
 				}
 			}
+		}
+		if b, _ := os.ReadFile(filepath.Join(out, "image-nodes.txt")); string(b) != "worker-b\n" {
+			t.Errorf("%s: image-nodes.txt is %q, want worker-b, which has the image", name, b)
 		}
 		if b, _ := os.ReadFile(filepath.Join(out, "call.exit")); string(b) != "0\n" {
 			t.Errorf("%s: call.exit is %q, want g0run's 0: the driver waits for the call", name, b)

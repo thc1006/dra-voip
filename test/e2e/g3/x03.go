@@ -55,13 +55,15 @@ type Cluster struct {
 
 // Restart is what X03's run saw: the variant, sigterm or sigkill, the
 // call through relay-1, the script's marks, the cluster before and after
-// the restart of voip-controller, and its log after.
+// the restart of voip-controller, its log after, and what was seen of the
+// node of its Pod after.
 type Restart struct {
 	Variant       string
 	Call          runjson.Run
 	Marks         map[string]time.Time
 	Before, After Cluster
 	Log           string
+	Return        *g1.Return
 }
 
 // X03Precondition judges x03-precondition: voip-controller was restarted
@@ -97,7 +99,8 @@ func X03Precondition(r Restart) g1.Observation {
 // ControllerWorks judges x03-controller-works: the new voip-controller is
 // Ready and at work. It leads when the chart gives it a Lease, and answers
 // witnesses of source none otherwise. Its log can end in kubelet's error,
-// without a newline; that is not whole.
+// without a newline; that is not whole. One that is not Ready voids it
+// when r.Return does not rule its node out as the reason.
 func ControllerWorks(r Restart) g1.Observation {
 	const kind = "x03-controller-works"
 	if len(r.After.Controllers) != 1 {
@@ -124,6 +127,13 @@ func ControllerWorks(r Restart) g1.Observation {
 		voids = append(voids, "no whole log of voip-controller after the restart")
 	default:
 		why = append(why, fmt.Sprintf("voip-controller's log after the restart has no %q", line))
+	}
+	gaps := r.Return.Gaps()
+	if p.Spec.NodeName == "" {
+		gaps = []string{"its Pod is on no node"}
+	}
+	if podReady(p) != corev1.ConditionTrue && len(gaps) > 0 {
+		return g1.NewObservation(kind, nil, slices.Concat(why, voids, gaps))
 	}
 	return g1.NewObservation(kind, why, voids)
 }
@@ -267,6 +277,11 @@ func X03(dir string) ([]g1.Observation, error) {
 		return nil, err
 	}
 	r.Log = string(log)
+	if c := r.After.Controllers; len(c) == 1 && c[0].Spec.NodeName != "" {
+		if r.Return, err = readReturn(dir, c[0].Spec.NodeName, true); err != nil {
+			return nil, err
+		}
+	}
 	// None of these depends on when the restart came.
 	kept := []g1.Observation{lossless("x03-media-unaffected", r.Call), ControllerWorks(r), RelaysKept(r), BlocksKept(r)}
 	var obs []g1.Observation
