@@ -61,6 +61,18 @@ if ((rc != 2)) || ! grep -q 'M04_PURPOSE robustness is not check or formal' "$T/
   fail "purpose robustness: exit $rc, $(cat "$T/out")"
 fi
 
+# A formal run needs its oracle and its plan.
+echo oracle >"$T/oracle.json"
+echo plan >"$T/plan.json"
+for v in M04_ORACLE=$T/oracle.json M04_PLAN=$T/plan.json; do
+  export M04_PURPOSE=formal "${v?}"
+  m04lab "$T/stage" "$T/run"
+  unset M04_PURPOSE "${v%%=*}"
+  if ((rc != 2)) || ! grep -q 'a formal run needs the files M04_ORACLE and M04_PLAN' "$T/out" || [[ -e $T/run ]]; then
+    fail "formal with only $v: exit $rc, $(cat "$T/out")"
+  fi
+done
+
 M04_LOAD=1 M04_WORKERB=1 m04lab "$T/stage" "$T/run"
 if ((rc != 2)) || ! grep -q 'M04_LOAD and M04_WORKERB exclude each other' "$T/out" || [[ -e $T/run ]]; then
   fail "both variants: exit $rc, $(cat "$T/out")"
@@ -172,11 +184,11 @@ done
 for c in "chart|stopped after: remote jobs drained|" "relay-1|relay-1 did not come up|relay-1"; do
   IFS='|' read -r step why relay <<<"$c"
   touch "$T/no-$step"
-  PATH=$T/bin:$PATH M04_PURPOSE=formal m04lab "$T/stage" "$T/$step"
+  PATH=$T/bin:$PATH M04_PURPOSE=formal M04_ORACLE=$T/oracle.json M04_PLAN=$T/plan.json m04lab "$T/stage" "$T/$step"
   rm "$T/no-$step"
   ((rc == 1)) || fail "no $step: exit $rc"
   judged "$step" "$why" "$relay" ""
-  [[ $(jq -r .purpose "$T/$step/run.json") == formal ]] || fail "no $step: run.json $(cat "$T/$step/run.json")"
+  [[ $(jq -c '[.purpose, .oracle]' "$T/$step/run.json") == '["formal",true]' ]] || fail "no $step: run.json $(cat "$T/$step/run.json")"
 done
 touch "$T/no-drain"
 PATH=$T/bin:$PATH m04lab "$T/stage" "$T/undrained"
@@ -222,7 +234,7 @@ fi
 rm "$T/evidence"
 PATH=$T/bin:$PATH m04lab "$T/stage" "$T/whole"
 sampled whole
-[[ $(jq -r .purpose "$T/whole/run.json") == check ]] || fail "a whole run without M04_PURPOSE: run.json $(cat "$T/whole/run.json")"
+[[ $(jq -c '[.purpose, .oracle]' "$T/whole/run.json") == '["check",false]' && -s $T/whole/kamailio-pod-at-call.json ]] || fail "a whole run without M04_PURPOSE: run.json $(cat "$T/whole/run.json")"
 [[ $(cat "$T/evidence") == read ]] || fail "a whole run read its evidence $(wc -l <"$T/evidence") times"
 [[ $(jq -r .variant "$T/whole/run.json") == main && ! -e $T/whole/ng-relay-2.journal ]] || fail "a whole run: run.json $(cat "$T/whole/run.json"), $(ls "$T/whole")"
 
@@ -235,7 +247,7 @@ PATH=$T/bin:$PATH M04_WORKERB=1 m04lab "$T/stage" "$T/worker-b"
 w=$T/worker-b
 [[ $(jq -r .variant "$w/run.json") == worker-b && $(cat "$w/variant.txt") == worker-b ]] || fail "worker-b: exit $rc, run.json $(cat "$w/run.json"), $(cat "$T/out")"
 [[ $(paste -sd, "$T/relays") == "voip-ns1 relay-1 worker-a,voip-ns2 relay-2 worker-b,voip-ns2 relay-3 worker-b" ]] || fail "worker-b: the relays: $(cat "$T/relays")"
-grep -q -- '-duration 200s' "$w/call-a.log" || fail "worker-b: call A: $(cat "$w/call-a.log")"
+grep -q -- '^lab m01 .* -duration 200s$' "$w/call-a.log" || fail "worker-b: call A: $(cat "$w/call-a.log")"
 [[ $(jq -r .spec.claimUID "$w/before/relayepoch-2.json") == uid-relay-2 && -s $w/before/claim-2.json ]] || fail "worker-b: $(ls "$w/before")"
 grep -q -- '-record r2 ' "$w/add-block.txt" || fail "worker-b: add-block: $(cat "$w/add-block.txt")"
 [[ -e $w/nft-worker-b-added.batch && ! -e $w/nft-worker-a-added.batch && -s $w/pods-voip-ns2.json ]] || fail "worker-b: $(ls "$w")"
@@ -247,6 +259,19 @@ PATH=$T/bin:$PATH M04_WORKERB=1 m04lab "$T/stage" "$T/relay-2"
 rm "$T/no-relay-2"
 jq -e '.why == "relay-2 did not come up" and .relay == "relay-2" and .claim == "uid-relay-2"' "$T/relay-2/stopped.json" >/dev/null ||
   fail "worker-b, no relay-2: exit $rc, $(cat "$T/relay-2/stopped.json" "$T/out")"
+
+# A formal run places call A and the new calls as formal runs of its variant
+# under netem, a check with an oracle as checks of M01.
+PATH=$T/bin:$PATH DEMO_SEED=7 M04_PURPOSE=formal M04_ORACLE=$T/oracle.json M04_PLAN=$T/plan.json M04_SERIES=2 M04_ATTEMPT=3 m04lab "$T/stage" "$T/formal"
+PATH=$T/bin:$PATH DEMO_SEED=7 M04_ORACLE=$T/oracle.json m04lab "$T/stage" "$T/oracle"
+for c in "formal|-case M04 -variant main -purpose formal -oracle $T/oracle.json -seed 7 -plan $T/plan.json -series 2 -attempt 3 -netem-delay-ms 150 -netem-jitter-ms 70" \
+  "oracle|-case M01 -purpose check -oracle $T/oracle.json -seed 7"; do
+  IFS='|' read -r d words <<<"$c"
+  for call in call-a call-n1; do
+    [[ $(cat "$T/$d/$call.log") == "lab variant $words -state "* ]] || fail "$d: $call: $(cat "$T/$d/$call.log")"
+  done
+  jq -e .oracle "$T/$d/run.json" >/dev/null || fail "$d: run.json $(cat "$T/$d/run.json")"
+done
 
 # The load variant: SIPp calls from ua-1 to ua-2 through the addition.
 PATH=$T/bin:$PATH M04_LOAD=1 m04lab "$T/stage" "$T/load"
