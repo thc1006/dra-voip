@@ -101,10 +101,13 @@ func (n *Node) relayEnded(ctx context.Context, epoch ids.EpochID) error {
 	if err != nil {
 		return err
 	}
+	n.mu.Lock()
+	conflict := n.conflicts[epoch]
+	n.mu.Unlock()
 	// A report written before the end makes it planned, whatever the exit
 	// code (design L287), unless another report or the journal contradicted it.
-	planned := e.DrainReport.Seq != 0 && e.DrainConflict.Seq == 0
-	contradicted := false
+	contradicted := conflict.Seq != 0 && e.DrainConflict.Seq == 0
+	planned := e.DrainReport.Seq != 0 && e.DrainConflict.Seq == 0 && !contradicted
 	if planned {
 		if err := n.checkSeal(epoch, e); err != nil {
 			slog.Warn("the relay's journal contradicts its drain report", "epoch", epoch.String(), "err", err)
@@ -146,6 +149,7 @@ func (n *Node) relayEnded(ctx context.Context, epoch ids.EpochID) error {
 		held = b.ClaimUID == e.ClaimUID
 		err := tx.tx.ChangeEpoch(n.Record, epoch, func(e *state.Epoch) error {
 			e.End, e.JournalSeq = end, seq
+			e.DrainConflict = cmp.Or(e.DrainConflict, conflict)
 			return nil
 		})
 		if err == nil && !held {
@@ -177,6 +181,7 @@ func (n *Node) relayEnded(ctx context.Context, epoch ids.EpochID) error {
 	n.mu.Lock()
 	delete(n.relays, epoch)
 	delete(n.drains, epoch)
+	delete(n.conflicts, epoch)
 	delete(n.stats, epoch)
 	if r := n.rtp[e.Block]; r.epoch == epoch {
 		r.ended = n.Boottime()

@@ -22,6 +22,7 @@ import (
 	"context"
 	"encoding/hex"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -309,6 +310,44 @@ func TestDrainReportConflict(t *testing.T) {
 		if s := bq.Spec; s.Reason != "DrainReportConflict" || s.BlockState != "Draining" {
 			t.Errorf("reason %s from %s, want DrainReportConflict from Draining", s.Reason, s.BlockState)
 		}
+	}
+	err := waitKilled(relay)
+	if st, ok := relay.ProcessState.Sys().(syscall.WaitStatus); !ok || st.Signal() != syscall.SIGKILL {
+		t.Errorf("relay ended with %v, want SIGKILL", err)
+	}
+}
+
+// drainReported returns a node with a relay on testBlock whose drain report
+// is stored, the relay's epoch and that report, which its journal fits.
+func drainReported(t *testing.T) (*testNode, *exec.Cmd, ids.EpochID, authority.Request) {
+	t.Helper()
+	tn, relay := startedRelay(t)
+	pid, epoch := relay.Process.Pid, tn.block(t).Epoch
+	tn.setProto(t, epoch, 2)
+	if r := tn.confirm(pid, epoch); r.Result != authority.OK {
+		t.Fatalf("confirm: %+v", r)
+	}
+	report := tn.sealed(t, testUID, epoch)
+	if r := tn.reportDrainComplete(pid, epoch, report); r.Result != authority.OK {
+		t.Fatalf("first report: %+v", r)
+	}
+	return tn, relay, epoch, report
+}
+
+// A second, different drain report is stored, and ends the relay, also when
+// the request's context has ended.
+func TestDrainReportConflictContextEnded(t *testing.T) {
+	tn, relay, epoch, report := drainReported(t)
+	report.Seq++
+	report.Epoch = epoch.String()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	r := claimSocket{tn.Node, testUID}.ReportDrainComplete(ctx, authority.Caller{PID: relay.Process.Pid}, report)
+	if r.Result != authority.BadRequest {
+		t.Errorf("reply %+v, want %s", r, authority.BadRequest)
+	}
+	if b, e := tn.block(t), tn.epochOf(t, epoch); b.State != "Quarantined" || e.DrainConflict.Seq != report.Seq {
+		t.Errorf("block %s, conflict %+v; want Quarantined, the second report", b.State, e.DrainConflict)
 	}
 	err := waitKilled(relay)
 	if st, ok := relay.ProcessState.Sys().(syscall.WaitStatus); !ok || st.Signal() != syscall.SIGKILL {

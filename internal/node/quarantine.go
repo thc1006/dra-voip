@@ -53,7 +53,7 @@ type BlockQuarantines interface {
 
 // quarantine moves block from state from to Quarantined for reason, with
 // a new quarantine event. It then kills the block's relay and creates the
-// event's BlockQuarantine.
+// event's BlockQuarantine. The relay is killed whatever the commit returns.
 func (n *Node) quarantine(ctx context.Context, block, from, reason string) error {
 	var event ids.EventID
 	var epoch ids.EpochID
@@ -66,10 +66,40 @@ func (n *Node) quarantine(ctx context.Context, block, from, reason string) error
 		event, err = n.addQuarantine(tx, state.Event{Block: block, Reason: reason, BlockState: from, Epoch: b.Epoch}, b.ClaimUID)
 		return "Quarantined", err
 	})
-	if err != nil || event == (ids.EventID{}) {
-		return err
+	if err != nil {
+		return errors.Join(err, n.killBlockRelay(block, from, nil))
+	}
+	if event == (ids.EventID{}) {
+		return nil
 	}
 	return errors.Join(n.killRelay(epoch), n.blockQuarantine(ctx, event))
+}
+
+// killConflicting keeps report, a second, different drain report of epoch,
+// for relayEnded, then kills the relay while block is Draining or
+// Quarantined under epoch.
+func (n *Node) killConflicting(epoch ids.EpochID, block string, report state.DrainReport) error {
+	n.mu.Lock()
+	if n.conflicts == nil {
+		n.conflicts = map[ids.EpochID]state.DrainReport{}
+	}
+	n.conflicts[epoch] = report
+	n.mu.Unlock()
+	return n.killBlockRelay(block, "Draining", &epoch)
+}
+
+// killBlockRelay kills the relay of block while the block is in state from
+// or Quarantined, and under epoch unless that is nil.
+func (n *Node) killBlockRelay(block, from string, epoch *ids.EpochID) error {
+	var b state.BlockRecord
+	err := n.Ledger.view(func(tx *ledgerTx) (err error) {
+		b, _, err = tx.tx.Block(n.Record, block)
+		return err
+	})
+	if err != nil || b.State != from && b.State != "Quarantined" || epoch != nil && b.Epoch != *epoch {
+		return err
+	}
+	return n.killRelay(b.Epoch)
 }
 
 // forceStop quarantines the block of epoch, Serving or Draining under it,

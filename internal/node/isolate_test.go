@@ -26,9 +26,12 @@ import (
 	"os/exec"
 	"syscall"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 
+	"github.com/thc1006/dra-voip/internal/ids"
+	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/sockdiag"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/pkg/endpoint"
@@ -86,6 +89,67 @@ func TestIsolateKillsHolder(t *testing.T) {
 	err = other.Wait()
 	if st, ok := other.ProcessState.Sys().(syscall.WaitStatus); !ok || st.Signal() != syscall.SIGTERM {
 		t.Errorf("the other holder ended with %v, want SIGTERM", err)
+	}
+}
+
+// isolating returns a node whose next round isolates, after a transfer (row
+// 7) or for another node's writeID (row 10), and the relay on its block.
+func isolating(t *testing.T, row int) (*testNode, *exec.Cmd) {
+	t.Helper()
+	tn := newStartNode(t)
+	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil {
+		t.Fatal(err)
+	}
+	relay, inode := heldSocket(t)
+	tn.DumpPorts = func(ctx context.Context, _ sockdiag.Proto, _ netip.Addr, _, _ uint16) (sockdiag.Dump, error) {
+		return gateDump("10.77.0.11:25001", inode), ctx.Err()
+	}
+	setVar(t, &podUIDs, func(int) ([]string, error) { return []string{"8e2ad1f4-1c2b-4f5e-9a7b-3c4d5e6f7a8b"}, nil })
+	if row == 7 {
+		tn.transferHere()
+	} else {
+		st := tn.api.eo.Status
+		st.WriteID = ids.WriteID{7: 99}.String()
+		tn.api.put(st)
+	}
+	return tn, relay
+}
+
+// A round that isolates kills the relays whatever its commit returns.
+func TestIsolateKillsWhateverCommit(t *testing.T) {
+	for _, row := range []int{7, 10} {
+		tn, relay := isolating(t, row)
+		tn.Ledger.frozen = time.Now().Add(time.Hour)
+		if err := tn.reconcileRound(t.Context()); !errors.Is(err, reconcile.ErrRetry) {
+			t.Errorf("row %d: %v, want ErrRetry", row, err)
+		}
+		err := waitKilled(relay)
+		if st, ok := relay.ProcessState.Sys().(syscall.WaitStatus); !ok || st.Signal() != syscall.SIGKILL {
+			t.Errorf("row %d: relay ended with %v, want SIGKILL", row, err)
+		}
+	}
+}
+
+// Once the context has ended, holders are still killed, with a deadline.
+func TestKillHoldersContextEnded(t *testing.T) {
+	tn := newTestNode(t)
+	relay, inode := heldSocket(t)
+	tn.DumpPorts = func(ctx context.Context, _ sockdiag.Proto, _ netip.Addr, _, _ uint16) (sockdiag.Dump, error) {
+		if d, ok := ctx.Deadline(); !ok || time.Until(d) <= 0 || time.Until(d) > 5*time.Second {
+			t.Errorf("socket scan with deadline %v, %t; want one within 5 s", d, ok)
+		}
+		return gateDump("10.77.0.11:25001", inode), ctx.Err()
+	}
+	setVar(t, &podUIDs, func(int) ([]string, error) { return []string{"8e2ad1f4-1c2b-4f5e-9a7b-3c4d5e6f7a8b"}, nil })
+	gate := endpoint.Listener{Transport: "UDP", BindIP: netip.MustParseAddr("10.77.0.11"), Port: 25001}
+	ctx, cancel := context.WithDeadline(t.Context(), time.Now())
+	defer cancel()
+	if err := tn.killHolders(ctx, []endpoint.Block{{GateIngress: gate}}); err != nil {
+		t.Error(err)
+	}
+	err := waitKilled(relay)
+	if st, ok := relay.ProcessState.Sys().(syscall.WaitStatus); !ok || st.Signal() != syscall.SIGKILL {
+		t.Errorf("relay ended with %v, want SIGKILL", err)
 	}
 }
 

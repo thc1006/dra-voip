@@ -71,9 +71,10 @@ func onlyUnread(err error) bool {
 // isolate is rows 3, 9, 10 and 13 of the reconcile table (design L418,
 // L428 to L432), and part of row 7: the local state is not to be trusted,
 // so each block of blocks moves to Quarantined in state.db only, nothing
-// synced, with a BlockQuarantine each, and each relay on them is killed. A
-// record or block state.db does not hold is added, Quarantined. A Retired
-// block keeps its state, and one that only eo's status lists is added so.
+// synced, with a BlockQuarantine each, and each relay on them is killed,
+// whatever the commit returns. A record or block state.db does not hold is
+// added, Quarantined. A Retired block keeps its state, and one that only
+// eo's status lists is added so.
 func (n *Node) isolate(ctx context.Context, eo *v1alpha1.EndpointOwnership, blocks []endpoint.Block, row int) error {
 	incarnation := eo.Spec.Owners[len(eo.Spec.Owners)-1].Incarnation
 	var events []ids.EventID
@@ -148,7 +149,7 @@ func (n *Node) isolate(ctx context.Context, eo *v1alpha1.EndpointOwnership, bloc
 		return nil
 	})
 	if err != nil {
-		return err
+		return errors.Join(err, n.killHolders(ctx, blocks))
 	}
 	for _, b := range from {
 		n.observeStateTime(b, "Quarantined", at)
@@ -180,8 +181,11 @@ var podUIDs = func(pid int) ([]string, error) {
 // killHolders kills, with SIGKILL, each process that holds gateIngress of
 // a block of blocks and passes the caller check for the one Pod its cgroup
 // names, as a relay does; it does not need state.db (design L438). Any
-// other holder is only logged.
+// other holder is only logged. The socket scan has 5 s, also once ctx has
+// ended.
 func (n *Node) killHolders(ctx context.Context, blocks []endpoint.Block) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
 	var inodes []uint64
 	for _, b := range blocks {
 		s, err := n.occupied(ctx, b.GateIngress.BindIP, sockdiag.UDP, b.GateIngress.Port, b.GateIngress.Port)

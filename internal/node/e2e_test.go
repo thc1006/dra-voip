@@ -161,7 +161,7 @@ func TestRunEndsAfterPrepareInFlight(t *testing.T) {
 // Run ends only after a socket request in flight: an AuthorizeStart past
 // its CAS still commits to state.db.
 func TestRunEndsAfterAuthorizeInFlight(t *testing.T) {
-	testProcs(t)
+	own := ownSocket(t) // open until the node has stopped
 	tn := newTestNode(t)
 	tn.api.eo = testEO()
 	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
@@ -171,7 +171,7 @@ func TestRunEndsAfterAuthorizeInFlight(t *testing.T) {
 	if _, err := tn.prepare(t); err != nil {
 		t.Fatal(err)
 	}
-	tn.setDumps(map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: gateDump("10.77.0.11:25001", ownSocket(t))})
+	tn.setDumps(map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: gateDump("10.77.0.11:25001", own)})
 	stopped := make(chan error, 1)
 	tn.api.onCAS = func() {
 		tn.api.onCAS = nil

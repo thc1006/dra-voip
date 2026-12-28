@@ -2103,7 +2103,7 @@ func TestRunStopDuringInit(t *testing.T) {
 // A relay authorized before dra-voip-node restarted is watched again, so
 // that its block leaves Starting when the relay ends after the restart.
 func TestRunWatchesRelayAfterRestart(t *testing.T) {
-	testProcs(t)
+	own := ownSocket(t) // open until the node has stopped
 	tn := newTestNode(t)
 	tn.api.eo = testEO()
 	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
@@ -2116,7 +2116,7 @@ func TestRunWatchesRelayAfterRestart(t *testing.T) {
 	if _, err := tn.prepare(t); err != nil {
 		t.Fatal(err)
 	}
-	tn.setDumps(map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: gateDump("10.77.0.11:25001", ownSocket(t))})
+	tn.setDumps(map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: gateDump("10.77.0.11:25001", own)})
 	if rep, err := tn.ask(testUID); err != nil || rep.Result != authority.OK {
 		t.Fatalf("AuthorizeStart: %+v, %v", rep, err)
 	}
@@ -2137,7 +2137,7 @@ func TestRunWatchesRelayAfterRestart(t *testing.T) {
 // A failed Create of the BlockQuarantine for a relay of an earlier boot
 // does not end the start: a later round creates it.
 func TestRunAcrossBootCreateFails(t *testing.T) {
-	testProcs(t)
+	own := ownSocket(t) // open until the node has stopped
 	tn := newTestNode(t)
 	tn.api.eo = testEO()
 	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
@@ -2147,7 +2147,7 @@ func TestRunAcrossBootCreateFails(t *testing.T) {
 	if _, err := tn.prepare(t); err != nil {
 		t.Fatal(err)
 	}
-	tn.setDumps(map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: gateDump("10.77.0.11:25001", ownSocket(t))})
+	tn.setDumps(map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: gateDump("10.77.0.11:25001", own)})
 	if rep, err := tn.ask(testUID); err != nil || rep.Result != authority.OK {
 		t.Fatalf("AuthorizeStart: %+v, %v", rep, err)
 	}
@@ -2179,7 +2179,7 @@ func TestRunAcrossBootCreateFails(t *testing.T) {
 // A RelayEpoch the API server lost is back after a periodic round, with
 // its phase.
 func TestRunRecreatesLostRelayEpoch(t *testing.T) {
-	testProcs(t)
+	own := ownSocket(t) // open until the node has stopped
 	tn := newTestNode(t)
 	tn.api.eo = testEO()
 	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
@@ -2188,7 +2188,7 @@ func TestRunRecreatesLostRelayEpoch(t *testing.T) {
 	if _, err := tn.prepare(t); err != nil {
 		t.Fatal(err)
 	}
-	tn.setDumps(map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: gateDump("10.77.0.11:25001", ownSocket(t))})
+	tn.setDumps(map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: gateDump("10.77.0.11:25001", own)})
 	rep, err := tn.ask(testUID)
 	if err != nil || rep.Result != authority.OK {
 		t.Fatalf("AuthorizeStart: %+v, %v", rep, err)
