@@ -160,7 +160,7 @@ func TestPath(t *testing.T) {
 	}{
 		{name: "passes", change: func(*run) {}},
 		{name: "no journal", change: func(r *run) { r.journal = nil }, want: []string{"ng.journal"}},
-		{name: "unknown block", change: func(r *run) { r.re.Spec.Block = "b9" }, want: []string{"setup: ", `no EndpointOwnership has block "b9" of RelayEpoch re-1`}},
+		{name: "unknown block", change: func(r *run) { r.re.Spec.Block = "b9" }, want: []string{`no EndpointOwnership has block "b9" of RelayEpoch re-1`}},
 		{name: "fixed inventory", change: func(r *run) { r.eos.Items[0].Spec.Blocks[1].KamailioSetID = 1 }, want: []string{"block b1 has set 1"}},
 		{name: "no answer", change: func(r *run) { r.caller = r.callee }, want: []string{"caller sent no INVITE"}},
 		{name: "caller's media elsewhere", change: func(r *run) { r.re.Spec.Block = "b1" }, want: []string{"ua-a got audio at 10.89.0.3 port 1100, not in block b1", "ua-b got audio"}},
@@ -184,9 +184,6 @@ func TestPath(t *testing.T) {
 				if err == nil || !strings.Contains(err.Error(), w) {
 					t.Errorf("Path() = %v, want %q in it", err, w)
 				}
-			}
-			if err != nil && strings.Contains(err.Error(), "setup: ") != (tc.want[0] == "setup: ") {
-				t.Errorf("Path() = %v: a setup error where none is wanted, or the reverse", err)
 			}
 		})
 	}
@@ -259,8 +256,8 @@ func TestBlocked(t *testing.T) {
 	if err := Blocked(r.write(t)); err == nil || !strings.Contains(err.Error(), "no request of call c1") {
 		t.Errorf("Blocked() of a relay without the call = %v, want no request of c1", err)
 	}
-	if err := Blocked(t.TempDir()); err == nil || !strings.Contains(err.Error(), "setup: ") {
-		t.Errorf("Blocked() of an empty directory = %v, want a setup error", err)
+	if err := Blocked(t.TempDir()); err == nil || !strings.Contains(err.Error(), "relayepoch.json") {
+		t.Errorf("Blocked() of an empty directory = %v, want the missing files", err)
 	}
 }
 
@@ -269,12 +266,8 @@ func TestChecks(t *testing.T) {
 	r := passing()
 	r.journal[0].CallID, r.journal[1].CallID = "c2", "c2"
 	r.heard["ua-b"] = ""
-	checks, err := Checks(r.write(t))
-	if err != nil {
-		t.Fatal(err)
-	}
 	var names, failed []string
-	for _, c := range checks {
+	for _, c := range Checks(r.write(t)) {
 		names = append(names, c.Name)
 		if c.Err != nil {
 			failed = append(failed, c.Name)
@@ -524,13 +517,12 @@ func TestStopped(t *testing.T) {
 	if err := Path(stopped().write(t)); err == nil || !strings.Contains(err.Error(), "does not hear") || !strings.Contains(err.Error(), "UnplannedEnd") {
 		t.Errorf("Path() of a stopped run = %v", err)
 	}
-	checks, err := StoppedChecks(stopped().write(t))
 	var names []string
-	for _, c := range checks {
+	for _, c := range StoppedChecks(stopped().write(t)) {
 		names = append(names, c.Name)
 	}
-	if want := []string{"drawn", "in-block-ua-a", "in-block-ua-b", "offered", "quarantined"}; err != nil || !slices.Equal(names, want) {
-		t.Errorf("checks %q, %v; want %q", names, err, want)
+	if want := []string{"drawn", "in-block-ua-a", "in-block-ua-b", "offered", "quarantined"}; !slices.Equal(names, want) {
+		t.Errorf("checks %q, want %q", names, want)
 	}
 }
 
@@ -764,14 +756,8 @@ func spoil(t *testing.T, file, how string) {
 	}
 }
 
-// results are the names of the checks that judge fails and of those that
-// it voids in the run in dir.
-func results(t *testing.T, judge func(string) ([]Check, error), dir string) (fail, void []string) {
-	t.Helper()
-	checks, err := judge(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
+// results are the names of the checks that fail and of those that are void.
+func results(checks []Check) (fail, void []string) {
 	for _, c := range checks {
 		if c.Err != nil {
 			fail = append(fail, c.Name)
@@ -783,22 +769,60 @@ func results(t *testing.T, judge func(string) ([]Check, error), dir string) (fai
 	return fail, void
 }
 
-const gateJournal, callerLog, calleeLog = "ng.journal", "call/ua-a/out/pjsua.log", "call/ua-b/out/pjsua.log"
+const (
+	ownerships  = "endpointownerships.json"
+	relayEpoch  = "relayepoch.json"
+	quarantines = "blockquarantines.json"
+	gateJournal = "ng.journal"
+	callerLog   = "call/ua-a/out/pjsua.log"
+	calleeLog   = "call/ua-b/out/pjsua.log"
+)
 
 // A file that cannot be read voids the checks that read it and no other.
 func TestChecksUnread(t *testing.T) {
-	for file, want := range map[string]string{gateJournal: "offered", callerLog: "in-block-ua-a", calleeLog: "in-block-ua-b"} {
+	for _, tc := range []struct {
+		file          string
+		void, stopped string // of Checks and of StoppedChecks
+	}{
+		{ownerships, "drawn in-block-ua-a in-block-ua-b", "drawn in-block-ua-a in-block-ua-b"},
+		{relayEpoch, "in-block-ua-a in-block-ua-b offered drained", "in-block-ua-a in-block-ua-b quarantined"},
+		{quarantines, "drained", "quarantined"},
+		{gateJournal, "offered", "offered"},
+		{callerLog, "in-block-ua-a", "in-block-ua-a"},
+		{calleeLog, "in-block-ua-b", "in-block-ua-b"},
+	} {
 		for _, how := range []string{"missing", "empty", "cut", "garbled"} {
-			for name, judge := range map[string]func(string) ([]Check, error){"passing": Checks, "stopped": StoppedChecks} {
-				r := passing()
-				if name == "stopped" {
-					r = stopped()
-				}
-				dir := r.write(t)
-				spoil(t, filepath.Join(dir, file), how)
-				if fail, void := results(t, judge, dir); fail != nil || !slices.Equal(void, []string{want}) {
-					t.Errorf("%s, %s %s: fail %q, void %q; want %s void alone", name, file, how, fail, void, want)
-				}
+			dir, stop := passing().write(t), stopped().write(t)
+			spoil(t, filepath.Join(dir, tc.file), how)
+			spoil(t, filepath.Join(stop, tc.file), how)
+			if fail, void := results(Checks(dir)); fail != nil || strings.Join(void, " ") != tc.void {
+				t.Errorf("%s %s: fail %q, void %q; want %s void alone", tc.file, how, fail, void, tc.void)
+			}
+			if fail, void := results(StoppedChecks(stop)); fail != nil || strings.Join(void, " ") != tc.stopped {
+				t.Errorf("%s %s, stopped: fail %q, void %q; want %s void alone", tc.file, how, fail, void, tc.stopped)
+			}
+		}
+	}
+}
+
+// A RelayEpoch without its epoch, which the seal cannot be compared with,
+// voids what one that cannot be read does.
+func TestChecksNoEpoch(t *testing.T) {
+	for _, tc := range []struct {
+		judge func(string) []Check
+		run   run
+		void  string
+	}{
+		{Checks, passing(), "in-block-ua-a in-block-ua-b offered drained"},
+		{StoppedChecks, stopped(), "in-block-ua-a in-block-ua-b quarantined"},
+	} {
+		dir := tc.run.write(t)
+		for _, epoch := range []string{`{}`, `null`, `{"spec": {"node": "w1", "block": "b0"}, "status": {"node": {"phase": "Ended", "endReason": "PlannedEnd"}}}`} {
+			if err := os.WriteFile(filepath.Join(dir, relayEpoch), []byte(epoch), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if fail, void := results(tc.judge(dir)); fail != nil || strings.Join(void, " ") != tc.void {
+				t.Errorf("RelayEpoch %s: fail %q, void %q; want %s void alone", epoch, fail, void, tc.void)
 			}
 		}
 	}
@@ -813,19 +837,20 @@ func TestChecksFailUnread(t *testing.T) {
 		check  string   // fails
 		lost   []string // each in a run of its own
 	}{
-		{"a fixed block", func(r *run) { r.eos.Items[0].Spec.Blocks[1].KamailioSetID = 1 }, "drawn", []string{gateJournal, callerLog, calleeLog}},
-		{"no audio", func(r *run) { r.caller = strings.ReplaceAll(r.caller, "m=audio", "m=video") }, "in-block-ua-a", []string{gateJournal, calleeLog}},
-		{"offer refused", func(r *run) { r.journal[1].Result = "error" }, "offered", []string{callerLog, calleeLog}},
-		{"no seal", func(r *run) { r.unsealed = true }, "offered", []string{callerLog, calleeLog}},
+		{"a fixed block", func(r *run) { r.eos.Items[0].Spec.Blocks[1].KamailioSetID = 1 }, "drawn", []string{relayEpoch, quarantines, gateJournal, callerLog, calleeLog}},
+		{"no such block", func(r *run) { r.re.Spec.Block = "b9" }, "in-block-ua-a", []string{gateJournal, callerLog, calleeLog}},
+		{"no audio", func(r *run) { r.caller = strings.ReplaceAll(r.caller, "m=audio", "m=video") }, "in-block-ua-a", []string{ownerships, relayEpoch, gateJournal, calleeLog}},
+		{"offer refused", func(r *run) { r.journal[1].Result = "error" }, "offered", []string{relayEpoch, callerLog, calleeLog}},
+		{"no seal", func(r *run) { r.unsealed = true }, "offered", []string{relayEpoch, callerLog, calleeLog}},
 		{"another epoch's seal", func(r *run) { r.re.Spec.Epoch = "e2" }, "offered", []string{callerLog, calleeLog}},
-		{"unplanned end", func(r *run) { r.re.Status.Node.EndReason = "UnplannedEnd" }, "drained", []string{gateJournal, callerLog, calleeLog}},
+		{"unplanned end", func(r *run) { r.re.Status.Node.EndReason = "UnplannedEnd" }, "drained", []string{ownerships, quarantines, gateJournal, callerLog, calleeLog}},
 	} {
 		for _, file := range tc.lost {
 			r := passing()
 			tc.change(&r)
 			dir := r.write(t)
 			spoil(t, filepath.Join(dir, file), "missing")
-			if fail, void := results(t, Checks, dir); !slices.Contains(fail, tc.check) || void == nil {
+			if fail, void := results(Checks(dir)); !slices.Contains(fail, tc.check) || void == nil {
 				t.Errorf("%s without %s: fail %q, void %q; want %s to fail and a void", tc.name, file, fail, void, tc.check)
 			}
 		}
@@ -834,8 +859,16 @@ func TestChecksFailUnread(t *testing.T) {
 	r.bqs.Items = nil
 	dir := r.write(t)
 	spoil(t, filepath.Join(dir, gateJournal), "missing")
-	if fail, void := results(t, StoppedChecks, dir); !slices.Equal(fail, []string{"quarantined"}) || !slices.Equal(void, []string{"offered"}) {
+	if fail, void := results(StoppedChecks(dir)); !slices.Equal(fail, []string{"quarantined"}) || !slices.Equal(void, []string{"offered"}) {
 		t.Errorf("stopped, no quarantine and no journal: fail %q, void %q; want quarantined and offered", fail, void)
+	}
+	// The planned end of a relay that was to be stopped needs no quarantines.
+	r = stopped()
+	r.re.Status.Node.EndReason = "PlannedEnd"
+	dir = r.write(t)
+	spoil(t, filepath.Join(dir, quarantines), "missing")
+	if fail, void := results(StoppedChecks(dir)); !slices.Equal(fail, []string{"quarantined"}) || !slices.Equal(void, []string{"quarantined"}) {
+		t.Errorf("planned end and no quarantines read: fail %q, void %q; want quarantined in both", fail, void)
 	}
 	// Without the UAs' logs nothing names the call, but the seal is missing.
 	r = passing()
@@ -843,7 +876,7 @@ func TestChecksFailUnread(t *testing.T) {
 	dir = r.write(t)
 	spoil(t, filepath.Join(dir, callerLog), "missing")
 	spoil(t, filepath.Join(dir, calleeLog), "missing")
-	if fail, void := results(t, Checks, dir); !slices.Equal(fail, []string{"offered"}) || !slices.Contains(void, "offered") {
+	if fail, void := results(Checks(dir)); !slices.Equal(fail, []string{"offered"}) || !slices.Contains(void, "offered") {
 		t.Errorf("no seal and no UA log: fail %q, void %q; want offered in both", fail, void)
 	}
 }
@@ -865,7 +898,7 @@ func TestPathCutJournal(t *testing.T) {
 		if err := os.Truncate(filepath.Join(dir, gateJournal), 1<<16); err != nil {
 			t.Fatal(err)
 		}
-		if fail, void := results(t, Checks, dir); !slices.Equal(fail, tc.fail) || !slices.Equal(void, []string{"offered"}) {
+		if fail, void := results(Checks(dir)); !slices.Equal(fail, tc.fail) || !slices.Equal(void, []string{"offered"}) {
 			t.Errorf("journal %+v: fail %q, void %q; want %q and offered", r.journal, fail, void, tc.fail)
 		}
 		if err := Path(dir); err == nil || !strings.Contains(err.Error(), "ng.journal has 65536 of ") {

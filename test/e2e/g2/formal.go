@@ -28,7 +28,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/topology"
@@ -76,12 +75,8 @@ func StoppedJudgments(dir, call string, from, to time.Time) ([]runjson.Judgment,
 }
 
 func judgments(dir, call string, pc g0a.Call, from, to time.Time, stopped bool) ([]runjson.Judgment, []runjson.File, error) {
-	checks, err := checks(dir, pc, stopped)
+	re, err := readEpoch(dir)
 	if err != nil {
-		return nil, nil, err
-	}
-	var re v1alpha1.RelayEpoch
-	if err := ReadJSON(dir, "relayepoch.json", &re); err != nil {
 		return nil, nil, err
 	}
 	paths := []pathFile{
@@ -124,7 +119,7 @@ func judgments(dir, call string, pc g0a.Call, from, to time.Time, stopped bool) 
 	}
 	reads := evidence(pc)
 	var js []runjson.Judgment
-	for _, c := range checks {
+	for _, c := range checks(dir, pc, stopped) {
 		if c.Name == "heard" {
 			continue
 		}
