@@ -100,8 +100,9 @@ func domains(ctx context.Context, u *upRun) error {
 }
 
 // appArmor records the SHA-256 of the AppArmor profile libvirt made for
-// the VM with uuid, before the next VM starts. The first hash of a lab
-// UUID is kept across builds; a later build must find the same.
+// the VM with uuid, and its mode and owner, before the next VM starts. The
+// first of a lab UUID are kept across builds; a later build must find the
+// same.
 func (u *upRun) appArmor(ctx context.Context, uuid string) error {
 	p := appArmorDir + "/libvirt-" + uuid
 	out, _, err := u.e.Exec(ctx, []string{"sha256sum", "--", p}, nil)
@@ -112,16 +113,24 @@ func (u *upRun) appArmor(ctx context.Context, uuid string) error {
 	if err != nil {
 		return err
 	}
-	first, err := readFirstAppArmor(u.e.StateDir)
+	f, err := statFile(p)
 	if err != nil {
 		return err
 	}
-	if old, ok := first[uuid]; ok && old != sum {
-		return fmt.Errorf("%s has SHA-256 %s, not %s as first recorded", p, sum, old)
-	} else if !ok {
-		first[uuid] = sum
-		if err := writeFirstAppArmor(u.e.StateDir, first); err != nil {
+	for _, r := range []struct{ path, what, now string }{
+		{firstAppArmorPath(u.e.StateDir), "SHA-256", sum}, {firstAccessPath(u.e.StateDir), "mode and owner", accessOf(f)},
+	} {
+		first, err := readFirst(r.path)
+		if err != nil {
 			return err
+		}
+		if old, ok := first[uuid]; ok && old != r.now {
+			return fmt.Errorf("%s has %s %s, not %s as first recorded", p, r.what, r.now, old)
+		} else if !ok {
+			first[uuid] = r.now
+			if err := writeFirst(r.path, first); err != nil {
+				return err
+			}
 		}
 	}
 	if u.rec.AppArmorFirst == nil {

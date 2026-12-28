@@ -48,6 +48,7 @@ type Baseline struct {
 	Tables         []string
 	AppArmor, Qemu map[string]string
 	FirstAppArmor  map[string]string
+	FirstAccess    map[string]string
 }
 
 // GatherResidue reads what lab teardown may have left on the host and
@@ -76,16 +77,26 @@ func GatherResidue(ctx context.Context, e Env, base Baseline) (lab.Residue, erro
 		r.Notes = append(r.Notes, sinceBaseline(qemuDir, base.Qemu, etc.QemuFiles)...)
 	}
 	// Profiles libvirt made before up could record them are recorded
-	// now, so the next check holds them to their hash; without a build,
-	// the note above is all.
-	if late := lateProfiles(etc); len(late) > 0 && !base.NoBuild {
-		first := maps.Clone(base.FirstAppArmor)
-		maps.Copy(first, late)
-		if err := writeFirstAppArmor(e.StateDir, first); err != nil {
+	// now, so the next check holds them to what they are; without a
+	// build, the note above is all.
+	for _, l := range []struct {
+		path, what  string
+		first, late map[string]string
+	}{
+		{firstAppArmorPath(e.StateDir), "SHA-256", base.FirstAppArmor, lateProfiles(etc)},
+		{firstAccessPath(e.StateDir), "mode and owner", base.FirstAccess, lateAccess(etc)},
+	} {
+		if len(l.late) == 0 || base.NoBuild {
+			continue
+		}
+		first := map[string]string{}
+		maps.Copy(first, l.first)
+		maps.Copy(first, l.late)
+		if err := writeFirst(l.path, first); err != nil {
 			return lab.Residue{}, err
 		}
-		for _, u := range slices.Sorted(maps.Keys(late)) {
-			r.Notes = append(r.Notes, fmt.Sprintf("libvirt-%s recorded late with SHA-256 %s", u, late[u]))
+		for _, u := range slices.Sorted(maps.Keys(l.late)) {
+			r.Notes = append(r.Notes, fmt.Sprintf("libvirt-%s recorded late with %s %s", u, l.what, l.late[u]))
 		}
 	}
 	if base.BuildID != "" {
@@ -158,11 +169,15 @@ func gatherNFT(ctx context.Context, e Env, base Baseline) (lab.NFTResidueInput, 
 // loadBaseline reads the baseline of build a from its host directory, or
 // of no build when a is nil, and the first profile hashes.
 func loadBaseline(stateDir string, a *Attempt) (Baseline, error) {
-	first, err := readFirstAppArmor(stateDir)
+	first, err := readFirst(firstAppArmorPath(stateDir))
 	if err != nil {
 		return Baseline{}, err
 	}
-	b := Baseline{NoBuild: a == nil, FirstAppArmor: first}
+	access, err := readFirst(firstAccessPath(stateDir))
+	if err != nil {
+		return Baseline{}, err
+	}
+	b := Baseline{NoBuild: a == nil, FirstAppArmor: first, FirstAccess: access}
 	if a == nil {
 		return b, nil
 	}
@@ -189,10 +204,19 @@ func firstAppArmorPath(stateDir string) string {
 	return filepath.Join(stateDir, "persistent", "apparmor-first-sha256.json")
 }
 
-// readFirstAppArmor reads the first profile hashes; none is an empty map.
-func readFirstAppArmor(stateDir string) (map[string]string, error) {
+// firstAccessPath is where the first mode and owner of each lab VM's
+// AppArmor profile is kept, as accessOf writes it.
+func firstAccessPath(stateDir string) string {
+	return filepath.Join(stateDir, "persistent", "apparmor-first-access.json")
+}
+
+// accessOf is the mode and owner of f, such as "-rw-r--r-- 0:0".
+func accessOf(f FoundFile) string { return fmt.Sprintf("%v %d:%d", f.Mode, f.UID, f.GID) }
+
+// readFirst reads one of the two records above; none is an empty map.
+func readFirst(path string) (map[string]string, error) {
 	m := map[string]string{}
-	err := readJSON(firstAppArmorPath(stateDir), &m)
+	err := readJSON(path, &m)
 	if errors.Is(err, fs.ErrNotExist) {
 		return map[string]string{}, nil
 	}
@@ -220,7 +244,8 @@ func sha256Of(out []byte) (string, error) {
 // readable to all; files under /etc/libvirt/qemu are hashed as root, as
 // network definitions are 0600, and the loaded profiles are read as root.
 func gatherEtc(ctx context.Context, e Env, base Baseline) (lab.EtcResidueInput, error) {
-	in := lab.EtcResidueInput{AppArmorFiles: map[string]string{}, QemuFiles: map[string]string{}, FirstSHA: base.FirstAppArmor}
+	in := lab.EtcResidueInput{AppArmorFiles: map[string]string{}, QemuFiles: map[string]string{}, FirstSHA: base.FirstAppArmor,
+		AppArmorAccess: map[string]string{}, FirstAccess: base.FirstAccess}
 	out, _, err := e.Exec(ctx, []string{"ls", "-1A", "--", appArmorDir}, nil)
 	if err != nil {
 		return in, fmt.Errorf("ls %s: %w", appArmorDir, err)
@@ -234,6 +259,11 @@ func gatherEtc(ctx context.Context, e Env, base Baseline) (lab.EtcResidueInput, 
 		if err != nil {
 			return in, fmt.Errorf("sha256sum %s: %w", p, err)
 		}
+		f, err := statFile(p)
+		if err != nil {
+			return in, err
+		}
+		in.AppArmorAccess[path.Base(p)] = accessOf(f)
 	}
 	// %y is the type: f a file, l a link, d a directory.
 	if out, _, err = e.Exec(ctx, []string{"find", qemuDir, "-mindepth", "1", "-printf", `%y %P\n`}, nil); err != nil {
@@ -288,15 +318,28 @@ func lateProfiles(in lab.EtcResidueInput) map[string]string {
 	return late
 }
 
-func writeFirstAppArmor(stateDir string, first map[string]string) error {
-	if err := os.MkdirAll(filepath.Dir(firstAppArmorPath(stateDir)), 0o700); err != nil {
+// lateAccess is the mode and owner of the profiles of lab UUIDs that have
+// none recorded, as after a build that recorded only the SHA-256.
+func lateAccess(in lab.EtcResidueInput) map[string]string {
+	late := map[string]string{}
+	for _, u := range in.LabUUIDs {
+		access, ok := in.AppArmorAccess["libvirt-"+u]
+		if _, rec := in.FirstAccess[u]; ok && !rec {
+			late[u] = access
+		}
+	}
+	return late
+}
+
+func writeFirst(path string, first map[string]string) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
 	b, err := json.MarshalIndent(first, "", "  ")
 	if err != nil {
 		return err
 	}
-	return WriteFile(firstAppArmorPath(stateDir), append(b, '\n'))
+	return WriteFile(path, append(b, '\n'))
 }
 
 // libvirtRunDir is where libvirt keeps the run state of its networks.
