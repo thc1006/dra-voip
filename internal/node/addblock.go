@@ -24,8 +24,6 @@ import (
 	"fmt"
 	"slices"
 
-	corev1 "k8s.io/api/core/v1"
-
 	"github.com/thc1006/dra-voip/internal/ids"
 	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/state"
@@ -39,8 +37,10 @@ var errCollides = errors.New("collides")
 // AddBlocks makes each unretired block of n's record that state.db does
 // not hold Available through the relaxation that adds a block (design
 // L361, L695), in the order of spec.blocks. A block that collides with
-// an earlier one not added waits for it (design L233). A block held back
-// by a collision gets a BlockNotPublished Event.
+// an earlier one not added waits for it (design L233). With
+// AddressPartitions, so does a block whose ports no range in effect gives
+// to the record. A block held back for either gets a BlockNotPublished
+// Event, as does an Available one without a range.
 func (n *Node) AddBlocks(ctx context.Context) error {
 	eo, err := n.readRecord(ctx)
 	if err != nil || eo.Spec.Retired {
@@ -50,15 +50,21 @@ func (n *Node) AddBlocks(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	var added []endpoint.Block
+	// After the record, never before.
+	if err := n.readPartitions(ctx, eo); err != nil {
+		return err
+	}
+	var added, idle []endpoint.Block
 	err = n.Ledger.update(ctx, func(tx *ledgerTx) error {
 		for _, b := range blocks {
-			_, ok, err := tx.tx.Block(n.Record, endpoint.DeviceName(b))
-			if err != nil {
+			rec, ok, err := tx.tx.Block(n.Record, endpoint.DeviceName(b))
+			switch {
+			case err != nil:
 				return err
-			}
-			if !ok {
+			case !ok:
 				added = append(added, b)
+			case rec.State == "Available":
+				idle = append(idle, b)
 			}
 		}
 		return nil
@@ -66,17 +72,22 @@ func (n *Node) AddBlocks(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	for _, b := range idle {
+		if err := n.inRange(b); err != nil {
+			n.reportNotPublished(ctx, endpoint.DeviceName(b), err)
+		}
+	}
 	var held []endpoint.Placed
 	var errs []error
 	for _, b := range added {
 		p := endpoint.Placed{Name: endpoint.DeviceName(b), Block: b}
 		if cs := endpoint.Collisions(held, nil, p); len(cs) > 0 {
 			err = fmt.Errorf("block %s waits, as it %w: %v", p.Name, errCollides, cs)
-		} else {
+		} else if err = n.inRange(b); err == nil {
 			err = n.addBlock(ctx, b)
 		}
-		if errors.Is(err, errCollides) {
-			n.kubeEvents.Send(ctx, corev1.EventTypeWarning, "BlockNotPublished", p.Name, err.Error())
+		if errors.Is(err, errCollides) || errors.Is(err, errNoRange) {
+			n.reportNotPublished(ctx, p.Name, err)
 		}
 		if err != nil {
 			held = append(held, p)

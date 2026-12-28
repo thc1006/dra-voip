@@ -308,8 +308,8 @@ func free(block string, b state.BlockRecord) error {
 }
 
 // grant is items 3 to 7 of Prepare (design L245 to L249): with the block
-// free, no socket on its ports, its localIP on the host and its media
-// counter readable, a relaxation grants it to the claim, and its files are
+// free, its ports in a range of the record, no socket on them, its localIP
+// on the host and its media counter readable, a relaxation grants it to the claim, and its files are
 // written before the grant commits. Relax checks the time left, and the
 // base it reads must not retire the block.
 func (n *Node) grant(ctx context.Context, body reconcile.Body) error {
@@ -332,6 +332,9 @@ func (n *Node) grant(ctx context.Context, body reconcile.Body) error {
 	})
 	if err != nil {
 		return err
+	}
+	if err := n.inRange(b); err != nil {
+		return fmt.Errorf("%s: %w", BlockNotAvailable, err)
 	}
 	if err := n.noSockets(ctx, b); err != nil {
 		return err

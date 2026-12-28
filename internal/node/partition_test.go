@@ -1,0 +1,187 @@
+//go:build linux
+
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package node
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+
+	"github.com/thc1006/dra-voip/internal/locks"
+	"github.com/thc1006/dra-voip/internal/reconcile"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/pkg/endpoint"
+)
+
+// fakePartitions answers with the ranges of the one AddressPartition name,
+// after onGet, or with NotFound without ranges.
+type fakePartitions struct {
+	name   string
+	ranges []v1alpha1.AddressRange
+	err    error
+	onGet  func()
+}
+
+func (f *fakePartitions) Get(ctx context.Context, name string) (*v1alpha1.AddressPartition, error) {
+	locks.NoAPI(ctx)
+	if f.onGet != nil {
+		f.onGet()
+	}
+	if f.err != nil {
+		return nil, f.err
+	}
+	if name != f.name || f.ranges == nil {
+		return nil, apierrors.NewNotFound(schema.GroupResource{Group: "dra.voip", Resource: "addresspartitions"}, name)
+	}
+	return &v1alpha1.AddressPartition{Spec: v1alpha1.AddressPartitionSpec{Ranges: slices.Clone(f.ranges)}}, nil
+}
+
+// partitioned returns a testNode whose record gains the returned block, and
+// the AddressPartition with the ranges of both blocks.
+func partitioned(t *testing.T) (*testNode, *fakePartitions, string) {
+	t.Helper()
+	tn := newTestNode(t)
+	eo, b := grownEO(t, 20256)
+	tn.api.eo.Spec = eo.Spec
+	f := &fakePartitions{name: "lab.10.77.0.11", ranges: []v1alpha1.AddressRange{
+		{First: 20000, Last: 20255, Record: testRecord}, {First: 20256, Last: 20511, Record: testRecord}}}
+	tn.AddressPartitions = f
+	return tn, f, endpoint.DeviceName(b)
+}
+
+func TestAddBlocksNeedsRange(t *testing.T) {
+	const other = "lab.10.77.0.12"
+	for name, tc := range map[string]struct {
+		edit func(f *fakePartitions)
+		want error
+	}{
+		"in effect":        {func(*fakePartitions) {}, nil},
+		"another record's": {func(f *fakePartitions) { f.ranges[1].Record = other }, errNoRange},
+		"on a part of it":  {func(f *fakePartitions) { f.ranges[1].Last = 20259 }, errNoRange},
+		"retired":          {func(f *fakePartitions) { f.ranges[1].Retired = true }, errNoRange},
+		"no partition":     {func(f *fakePartitions) { f.ranges = nil }, errNoRange},
+		"not read":         {func(f *fakePartitions) { f.err = errors.New("no answer") }, reconcile.ErrRetry},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tn, f, block := partitioned(t)
+			tc.edit(f)
+			err := tn.AddBlocks(t.Context())
+			if !errors.Is(err, tc.want) {
+				t.Errorf("AddBlocks: %v, want %v", err, tc.want)
+			}
+			if _, ok := tn.stored(t, block); ok != (tc.want == nil) {
+				t.Errorf("block stored %v, want %v", ok, tc.want == nil)
+			}
+			events := strings.Join(tn.nodeEvents(t, "BlockNotPublished"), "\n")
+			if strings.Contains(events, block) != errors.Is(tc.want, errNoRange) {
+				t.Errorf("BlockNotPublished Events %q", events)
+			}
+		})
+	}
+}
+
+// The record is read before its AddressPartition: a block that the record
+// gains during the read of the partition waits for the next round.
+func TestAddBlocksReadsRecordFirst(t *testing.T) {
+	tn, f, block := partitioned(t)
+	spec := tn.api.eo.Spec
+	tn.api.eo.Spec = testEO().Spec
+	f.onGet = func() { tn.api.eo.Spec = spec }
+	if err := tn.AddBlocks(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := tn.stored(t, block); ok {
+		t.Error("added a block that the record gained after its AddressPartition was asked for")
+	}
+}
+
+// An Available block without a range is not published; a block with a relay
+// is. A failed read changes nothing, and before the first read nothing is
+// published.
+func TestPublishNeedsRange(t *testing.T) {
+	tn, f, _ := partitioned(t)
+	tn.api.eo.Spec = testEO().Spec
+	plugin := &devicesPlugin{}
+	pb, kube := publisher(t, tn, plugin)
+	round := func() error {
+		return errors.Join(tn.AddBlocks(t.Context()), pb.publish(t.Context(), kube, tn.Node, tn.NodeName))
+	}
+	f.err = errors.New("no answer")
+	if err := round(); err == nil || len(plugin.published) != 0 {
+		t.Errorf("before the first read: %v, published %q; want an error and nothing published", err, plugin.published)
+	}
+	f.err = nil
+	if err := round(); err != nil {
+		t.Fatal(err)
+	}
+	f.err = errors.New("no answer")
+	if err := tn.AddBlocks(t.Context()); err == nil {
+		t.Error("a failed read is no error")
+	}
+	if err := pb.publish(t.Context(), kube, tn.Node, tn.NodeName); err != nil {
+		t.Errorf("publish after a failed read: %v, want the ranges as last read", err)
+	}
+	f.err, f.ranges = nil, nil
+	if err := round(); err != nil {
+		t.Fatal(err)
+	}
+	if got := tn.nodeEvents(t, "BlockNotPublished"); len(got) != 1 || !strings.Contains(got[0], testBlock) {
+		t.Errorf("BlockNotPublished Events %q, want one naming %s", got, testBlock)
+	}
+	if err := tn.commitBlockState(t.Context(), testBlock, to("Prepared")); err != nil {
+		t.Fatal(err)
+	}
+	if err := round(); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{testBlock, "", testBlock}; !slices.Equal(plugin.published, want) {
+		t.Errorf("published devices %q, want %q", plugin.published, want)
+	}
+}
+
+// A claim can be allocated before its block is withdrawn.
+func TestPrepareNeedsRange(t *testing.T) {
+	tn, f, _ := partitioned(t)
+	tn.api.eo.Spec = testEO().Spec
+	if _, err := tn.prepare(t); !errors.Is(err, reconcile.ErrRetry) {
+		t.Errorf("Prepare before the first read: %v, want ErrRetry", err)
+	}
+	f.ranges[0].Record = "lab.10.77.0.12"
+	if err := tn.AddBlocks(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tn.prepare(t); !errors.Is(err, errNoRange) || errors.Is(err, reconcile.ErrRetry) {
+		t.Errorf("Prepare in another record's range: %v, want %v", err, errNoRange)
+	}
+	if b, _ := tn.stored(t, testBlock); b.State != "Available" || b.ClaimUID != "" {
+		t.Errorf("block %+v, want it Available", b)
+	}
+	f.ranges[0].Record = testRecord
+	if err := tn.AddBlocks(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tn.prepare(t); err != nil {
+		t.Errorf("Prepare in its own range: %v", err)
+	}
+}

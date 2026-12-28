@@ -108,7 +108,8 @@ func (d *Driver) WatchHealthStatus(context.Context, chan<- kubeletplugin.DeviceH
 // to isolate (design L432), and the unretired blocks left out: absent,
 // as onHost says their localIP is on no interface and Prepare would
 // refuse them, and other, as another authority than this build's grants
-// them. Every block of another machine's record is left out (design
+// them. An Available block that inRange refuses is left out too; AddBlocks
+// reports it. Every block of another machine's record is left out (design
 // L418). The baseline build publishes none: its blocks are not granted
 // through DRA.
 func (n *Node) entries(tx *ledgerTx, onHost func(netip.Addr) bool) (out, absent, other []publish.Entry, err error) {
@@ -134,6 +135,15 @@ func (n *Node) entries(tx *ledgerTx, onHost func(netip.Addr) bool) (out, absent,
 		if b.State != "Retired" && !onHost(blk.LocalIP) {
 			absent = append(absent, e)
 			continue
+		}
+		if b.State == "Available" {
+			err := n.inRange(blk)
+			if errors.Is(err, errNoRange) {
+				continue
+			}
+			if err != nil {
+				return nil, nil, nil, err
+			}
 		}
 		out = append(out, e)
 	}
