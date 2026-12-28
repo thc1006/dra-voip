@@ -46,7 +46,7 @@ Media relay 會把自己的 IP 位址和埠寫進通話的 SDP，通話兩端再
 
 <img src="docs/diagrams/block-states.zh-TW.svg" width="494" alt="區塊從 Available 依序經過 Prepared、Starting、Serving、Draining、Cleaning 和 Cooling，再回到 Available；Unprepare 讓 Prepared 直接進入 Cleaning，relay 結束讓 Starting 直接進入 Cleaning，ReportDrainComplete 之後 relay 結束則讓 Draining 進入 Cleaning。">
 
-循環。Prepare 讓區塊從 Available 變成 Prepared，relay 的 AuthorizeStart 讓它變成 Starting。protocol 2 的 relay 接著送出 ConfirmStart，區塊變成 Serving；relay 開始排空時送出 ReportDraining，區塊變成 Draining。ReportDraining 遺失時，ReportDrainComplete 有同樣的效果。Unprepare 在任何啟動之前就來、Starting 的區塊的 relay 在同一次開機內結束，或 Draining 的區塊的 relay 在 ReportDrainComplete 之後結束而且它的 journal 與回報相符，區塊就會進入 Cleaning。埠上已沒有 socket 時進入 Cooling；啟動已經確認的區塊，還要媒體計數器先靜止 10 秒。30 秒內沒有收到封包、也沒有持有者，就回到 Available。區塊第一次存進本機狀態時是 Available。
+循環。Prepare 讓區塊從 Available 變成 Prepared，relay 的 AuthorizeStart 讓它變成 Starting。protocol 2 的 relay 接著送出 ConfirmStart，區塊變成 Serving；relay 開始排空時送出 ReportDraining，區塊變成 Draining。ReportDraining 遺失時，ReportDrainComplete 有同樣的效果。Unprepare 在任何啟動之前就來、Starting 的區塊的 relay 在同一次開機內結束，或 Draining 的區塊的 relay 在 ReportDrainComplete 之後結束而且它的 journal 與回報相符，區塊就會進入 Cleaning。埠上已沒有 socket 時進入 Cooling；啟動已經確認的區塊，還要媒體計數器先靜止 10 秒。30 秒內沒有收到封包、也沒有持有者，就回到 Available；如果它的 relay 已準備好註冊卻沒有註冊過，還要等 RelayEpoch 寫明 relay 已結束。區塊第一次存進本機狀態時是 Available。
 
 [Mermaid 原始檔](docs/diagrams/block-states.zh-TW.mmd)
 

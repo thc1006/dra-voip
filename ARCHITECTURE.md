@@ -172,8 +172,9 @@ a Starting block ends in the same boot, or when the relay of a Draining block
 ends after ReportDrainComplete and its journal agrees with the report. Once no
 socket is left on its ports it goes to Cooling; for a confirmed start its media
 counter must also stay still for 10 seconds first. After 30 seconds without
-inbound packets and with no holder it is Available again. A block starts as
-Available when the node first stores it.
+inbound packets and with no holder it is Available again; if its relay was ready
+to register but was not registered, only once its RelayEpoch says that the relay
+ended. A block starts as Available when the node first stores it.
 
 [Mermaid source](docs/diagrams/block-states.mmd)
 
