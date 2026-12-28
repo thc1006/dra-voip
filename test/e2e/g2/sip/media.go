@@ -428,7 +428,7 @@ func (w Way) logGaps(in []Packet, from, end time.Time) (fails, voids []string) {
 		}
 		switch {
 		case w.Lost != "" || between == nil || relayGap:
-			fails = append(fails, g.String())
+			fails = append(fails, g.String()+w.unproven(up, g))
 		case len(unread) > 0:
 			fails = append(fails, fmt.Sprintf("%v, and packets of the bridge capture there that its log lacks: %d", g, len(unread)))
 		case told != "":
@@ -441,6 +441,26 @@ func (w Way) logGaps(in []Packet, from, end time.Time) (fails, voids []string) {
 		}
 	}
 	return fails, voids
+}
+
+// unproven says why the capture does not show that gap g of a UA's log is
+// the sender's: it is not whole and shows no steady packets of the sender
+// then either, it has packets that the sender sent then, or it lacks the
+// packets around g.
+func (w Way) unproven(up []Packet, g gap) string {
+	n := 0
+	for _, p := range up {
+		if p.At.After(g.from) && p.At.Before(g.to) {
+			n++
+		}
+	}
+	switch {
+	case w.Lost != "" && len(gaps(up, g.from, g.to)) > 0:
+		return fmt.Sprintf(", and whether %s stopped sending is not known: %s", w.Sender, w.Lost)
+	case n > 0:
+		return fmt.Sprintf(", and packets of the bridge capture that %s sent the relay then: %d", w.Sender, n)
+	}
+	return fmt.Sprintf(", and the bridge capture does not show that %s stopped sending and went on", w.Sender)
 }
 
 // packets returns the RTP packets that the capture has to dst.

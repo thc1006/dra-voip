@@ -217,7 +217,12 @@ func TestGaps(t *testing.T) {
 	extra := in[first]
 	extra.Seq--
 	extra.TS++
-	const gap = "no packet for 303.955431ms from 10:24:19.270"
+	const (
+		gap     = "no packet for 303.955431ms from 10:24:19.270"
+		unshown = ", and the bridge capture does not show that ua-b stopped sending and went on"
+		unknown = ", and whether ua-b stopped sending is not known: dropped"
+		sending = ", and packets of the bridge capture that ua-b sent the relay then: "
+	)
 	for _, c := range []struct {
 		name        string
 		in          []Packet
@@ -228,33 +233,33 @@ func TestGaps(t *testing.T) {
 	}{
 		{"read late", in, bridge, "", dst, "", gap + ", but at most 219.855ms without one in the bridge capture, 84.100431ms less: the UA read them late"},
 		{"300 ms in the capture too", in, waited(MaxGap), "", dst, "", gap + ", but at most 300ms without one in the bridge capture, 3.955431ms less: the UA read them late"},
-		{"more than 300 ms in the capture too", in, waited(MaxGap + time.Microsecond), "", dst, gap, ""},
-		{"304 ms in the capture too", in, waited(304 * time.Millisecond), "", dst, gap, ""},
+		{"more than 300 ms in the capture too", in, waited(MaxGap + time.Microsecond), "", dst, gap + unshown, ""},
+		{"304 ms in the capture too", in, waited(304 * time.Millisecond), "", dst, gap + unshown, ""},
 		{"the relay stops after the late packet", inStopped, stopped, "", dst, "",
 			gap + ", but at most 219.855ms without one in the bridge capture, 84.100431ms less: the UA read them late"},
-		{"the relay stops, then sends the last packet again", inLast, sentLast, "", dst, "no packet for 401ms from 10:24:19.271", ""},
-		{"the relay stops, then sends one of two resent packets", inTwo, sentTwo, "", dst, "no packet for 401ms from 10:24:19.258", ""},
-		{"a capture that lost a frame", in, bridge, "dropped", dst, gap, ""},
+		{"the relay stops, then sends the last packet again", inLast, sentLast, "", dst, "no packet for 401ms from 10:24:19.271" + unshown, ""},
+		{"the relay stops, then sends one of two resent packets", inTwo, sentTwo, "", dst, "no packet for 401ms from 10:24:19.258" + unshown, ""},
+		{"a capture that lost a frame", in, bridge, "dropped", dst, gap + unknown, ""},
 		{"a packet that the UA did not log", in, slices.Insert(slices.Clone(bridge), first, capture.UDP{At: bridge[first].At, Dst: dst, Payload: rtpHeader(extra)}), "", dst,
 			gap + ", and packets of the bridge capture there that its log lacks: 1", ""},
-		{"no packet before the gap captured", in, without(first - 1), "", dst, gap, ""},
-		{"no packet after the gap captured", in, without(first), "", dst, gap, ""},
-		{"none logged before the gap", in[first:], bridge, "", dst, "no packet for 663.791433ms from 10:24:18.911", ""},
-		{"none logged after the gap", in[:first], bridge, "", dst, "no packet for 719.595757ms from 10:24:19.270", ""},
-		{"no capture", in, nil, "", dst, gap, ""},
-		{"packets to another UA", in, bridge, "", netip.MustParseAddrPort("10.89.0.222:4000"), gap, ""},
+		{"no packet before the gap captured", in, without(first - 1), "", dst, gap + unshown, ""},
+		{"no packet after the gap captured", in, without(first), "", dst, gap + unshown, ""},
+		{"none logged before the gap", in[first:], bridge, "", dst, "no packet for 663.791433ms from 10:24:18.911" + unshown, ""},
+		{"none logged after the gap", in[:first], bridge, "", dst, "no packet for 719.595757ms from 10:24:19.270" + unshown, ""},
+		{"no capture", in, nil, "", dst, gap + unshown, ""},
+		{"packets to another UA", in, bridge, "", netip.MustParseAddrPort("10.89.0.222:4000"), gap + unshown, ""},
 		{"ua-b stops", inPaused, sentOn, "", dst, "", "no packet for 320ms from 10:24:19.271, but ua-b sent the relay no packet for 320ms from 10:24:19.269"},
-		{"ua-b stops, in a capture that lost a frame", inPaused, sentOn, "dropped", dst, "no packet for 320ms from 10:24:19.271", ""},
-		{"ua-b stops, the capture lacks what it sent", inPaused, paused, "", dst, "no packet for 320ms from 10:24:19.271", ""},
+		{"ua-b stops, in a capture that lost a frame", inPaused, sentOn, "dropped", dst, "no packet for 320ms from 10:24:19.271" + unknown, ""},
+		{"ua-b stops, the capture lacks what it sent", inPaused, paused, "", dst, "no packet for 320ms from 10:24:19.271" + unshown, ""},
 		{"ua-b stops, the capture lacks what it sent before", inPaused, sentUp(func(at time.Time) bool { return at.After(paused[first-1].At) }), "", dst,
-			"no packet for 320ms from 10:24:19.271", ""},
+			"no packet for 320ms from 10:24:19.271" + sending + "11", ""},
 		{"ua-b stops, the capture lacks what it sent after", inPaused, sentUp(func(at time.Time) bool { return at.Before(paused[first-1].At) }), "", dst,
-			"no packet for 320ms from 10:24:19.271", ""},
-		{"ua-b stops for good", read(ended), ended, "", dst, "no packet for 719.529157ms from 10:24:19.271", ""},
-		{"ua-b stops, then the relay", read(heldOn), heldOn, "", dst, "no packet for 520ms from 10:24:19.271", ""},
-		{"ua-b stops, then the relay drops a packet", read(oneDropped), oneDropped, "", dst, "no packet for 320.037ms from 10:24:19.271", ""},
-		{"ua-b sends to another port", read(astray), astray, "", dst, "no packet for 320.11ms from 10:24:19.490", ""},
-		{"ua-b sends, the relay stops", read(dropped), dropped, "", dst, "no packet for 320.11ms from 10:24:19.490", ""},
+			"no packet for 320ms from 10:24:19.271" + unshown, ""},
+		{"ua-b stops for good", read(ended), ended, "", dst, "no packet for 719.529157ms from 10:24:19.271" + unshown, ""},
+		{"ua-b stops, then the relay", read(heldOn), heldOn, "", dst, "no packet for 520ms from 10:24:19.271" + sending + "20", ""},
+		{"ua-b stops, then the relay drops a packet", read(oneDropped), oneDropped, "", dst, "no packet for 320.037ms from 10:24:19.271" + sending + "11", ""},
+		{"ua-b sends to another port", read(astray), astray, "", dst, "no packet for 320.11ms from 10:24:19.490" + sending + "1", ""},
+		{"ua-b sends, the relay stops", read(dropped), dropped, "", dst, "no packet for 320.11ms from 10:24:19.490" + sending + "16", ""},
 		{"no gap", prompt, bridge, "lost", dst, "", ""},
 	} {
 		fails, voids := Way{Sender: "ua-b", Up: dst2, Down: c.dst, Bridge: c.bridge, Lost: c.lost, Bound: 2 * time.Millisecond}.
