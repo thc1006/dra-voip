@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -563,4 +564,41 @@ func TestReopenRestartInApply(t *testing.T) {
 	}
 	clear(ctl.fail)
 	checkReopened(t, ctl, errors.Join(e.Fence(t.Context()), e.Reopen(t.Context())))
+}
+
+// TestReopenBehind has Reopen find the ControlTerm behind the committed
+// term, which keeps Kamailio closed.
+func TestReopenBehind(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		mode os.FileMode // of the record's directory
+		late bool        // the term changes after the list
+	}{{"saved", 0o700, false}, {"not saved", 0o500, false}, {"after the list", 0o700, true}} {
+		e, ctl, api := restarted(t)
+		if err := e.Fence(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(e.dir, c.mode); err != nil {
+			t.Fatal(err)
+		}
+		clear(api.sets)
+		if c.late {
+			e.kube.SetAuthorities = hookedSets{fakeSets{api}, func() { api.term.Spec.Term = 2 }}
+		} else {
+			api.term.Spec.Term = 2
+		}
+		_ = e.Reopen(t.Context())
+		e.kube.SetAuthorities = fakeSets{api}
+		// A new executor knows only what the record says.
+		if c.mode == 0o700 {
+			e = reopen(t, e, ctl)
+		}
+		api.term.Spec.Term = 3
+		if err := e.Reopen(t.Context()); err == nil || ctl.shv["auth_ready"] != 0 {
+			t.Errorf("%s: Reopen %v, auth_ready %d; want an error, 0", c.name, err, ctl.shv["auth_ready"])
+		}
+		if err := os.Chmod(e.dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
