@@ -487,9 +487,10 @@ var errRetires = errors.New("retired by its record")
 var errRelayEpochGone = errors.New("its RelayEpoch does not exist")
 
 // quarantineUnregistered quarantines Cooling block b if its epoch is
-// Unregistered, and reports whether the epoch is. It first reads the
-// RelayEpoch of an epoch that was ready to register and has no token, and
-// fails if it cannot. Any other epoch without one has no mark: Kamailio's
+// Unregistered, and reports whether it did. It first reads the RelayEpoch
+// of an epoch that was ready to register and has no token, and fails if it
+// cannot. A registration found only then has no cleaning evidence and
+// counts too. Any other epoch without a token has no mark: Kamailio's
 // executor marks only those a SetAuthority names, and voip-controller
 // names only Registrable ones.
 func (n *Node) quarantineUnregistered(ctx context.Context, name string, b state.BlockRecord) (bool, error) {
@@ -501,13 +502,14 @@ func (n *Node) quarantineUnregistered(ctx context.Context, name string, b state.
 	unregistered := e.RegisteredToken == state.Unregistered
 	if e.RegisteredToken == "" && e.ReadyToRegister {
 		k, err := n.readKamailio(ctx, b.Epoch, e)
-		if err == nil {
+		// state.db takes a mark here, but no token.
+		if err == nil && k.Candidate {
 			err = n.registered(ctx, b.Epoch, k)
 		}
 		if err != nil {
 			return false, fmt.Errorf("cooled block %s: %w", name, err)
 		}
-		unregistered = k.Candidate
+		unregistered = k.Candidate || k.Registered
 	}
 	if !unregistered {
 		return false, nil
@@ -516,15 +518,21 @@ func (n *Node) quarantineUnregistered(ctx context.Context, name string, b state.
 }
 
 // readKamailio reads what Kamailio's executor wrote to the RelayEpoch of
-// epoch e.
+// ended epoch e, within TAPI. A phase there that is not Ended is behind
+// state.db.
 func (n *Node) readKamailio(ctx context.Context, epoch ids.EpochID, e state.Epoch) (v1alpha1.RelayKamailioStatus, error) {
+	ctx, cancel := context.WithTimeout(ctx, reconcile.TAPI)
+	defer cancel()
 	for _, name := range n.relayEpochNames(e, epoch) {
 		re, err := n.RelayEpochs.Get(ctx, name)
 		switch {
 		case apierrors.IsNotFound(err):
 		case err != nil:
 			return v1alpha1.RelayKamailioStatus{}, fmt.Errorf("%w: RelayEpoch %s: %w", reconcile.ErrRetry, name, err)
-		case re.Spec.Epoch == epoch.String():
+		case re.Spec.Epoch != epoch.String():
+		case re.Status.Node.Phase != "Ended":
+			return v1alpha1.RelayKamailioStatus{}, fmt.Errorf("%w: RelayEpoch %s is %s", reconcile.ErrRetry, name, re.Status.Node.Phase)
+		default:
 			return re.Status.Kamailio, nil
 		}
 	}
