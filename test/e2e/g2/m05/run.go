@@ -17,6 +17,7 @@ limitations under the License.
 package m05
 
 import (
+	"bytes"
 	"cmp"
 	"errors"
 	"fmt"
@@ -67,7 +68,10 @@ func Judge(dir string) ([]g1.Observation, error) {
 		// The driver leaves this only when the log is of the container that
 		// ran before the calls, and was read to its end.
 		_, err := os.Stat(path("kamailio.log.whole"))
-		if err = cmp.Or(g1.LogCut(kamailioLog), err); err != nil {
+		if err = cmp.Or(g1.LogCut(kamailioLog), err); err == nil && !bytes.Contains(kamailioLog, []byte("<script>: G2-READY\n")) {
+			err = errors.New("no G2-READY line, so its start is missing")
+		}
+		if err != nil {
 			kerr = fmt.Errorf("kamailio.log is not whole: %w", err)
 		}
 	}

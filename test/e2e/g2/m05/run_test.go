@@ -218,7 +218,7 @@ func passingRun() passing {
 		return u
 	}
 	p := passing{
-		kamailio: "NOTICE: <core> [main.c:845]: main_loop(): ready\n",
+		kamailio: " 1(8) NOTICE: <script>: G2-READY\n",
 		bridge: []capture.UDP{sipDatagram(1, "INVITE", "m05c1-a", 0), ng(1, "1_1", "offer", "m05c1-a", "r1"),
 			sipDatagram(7, "INVITE", "m05c2-a", 0), ng(7, "2_1", "offer", "m05c2-a", "r3"), sipDatagram(7, "INVITE", "m05c5-a", 0),
 			ng(7, "5_1", "offer", "m05c5-a", "r2"), sipDatagram(8, "INVITE", "m05c2-a", 180), sipDatagram(26, "BYE", "m05c5-a", 0),
@@ -429,7 +429,7 @@ func TestM05JudgeRun(t *testing.T) {
 			p.records = append(p.records, journal.Record{Kind: journal.Request, CallID: "m05c2-a"})
 		}, "INVALID", []string{"gatefault-image"}, ""},
 		{"Kamailio gave up on R", func(p *passing) {
-			p.kamailio = `ERROR: rtpengine: send_rtpp_command(): timeout waiting reply for command "offer" from RTPEngine <udp:10.77.0.11:16450>` + "\n"
+			p.kamailio += `ERROR: rtpengine: send_rtpp_command(): timeout waiting reply for command "offer" from RTPEngine <udp:10.77.0.11:16450>` + "\n"
 		}, "INVALID", []string{"gatefault-image", "m05-stall"}, "environment, the hold of c3's offer: Kamailio gave up on the offer of m05c3-b"},
 		{"released before admission closed", func(p *passing) {
 			p.hold = fmt.Sprintf("%d hit gate/request-read\n%d released gate/request-read\n", sec(30).UnixNano(), sec(39).UnixNano())
@@ -643,7 +643,7 @@ func TestM05JudgeOutcomeUnknown(t *testing.T) {
 // voids the run. What R did wrong all the same still fails it.
 func TestM05JudgeStall(t *testing.T) {
 	gaveUp := func(p *passing) {
-		p.kamailio = `ERROR: rtpengine: send_rtpp_command(): timeout waiting reply for command "offer" from RTPEngine <udp:10.77.0.11:16450>` + "\n"
+		p.kamailio += `ERROR: rtpengine: send_rtpp_command(): timeout waiting reply for command "offer" from RTPEngine <udp:10.77.0.11:16450>` + "\n"
 	}
 	// toR2 sends c1's and c2's requests after the cutoff to R2.
 	toR2 := func(p *passing) {
@@ -1235,6 +1235,7 @@ func TestM05JudgeKamailioLogCut(t *testing.T) {
 		{ready + "ERROR: rtpengine", "", "without a newline"},
 		{ready + `failed to read log file "/var/log/pods/0.log": EOF` + "\n", "", "kubelet did not read all"},
 		{ready, "kamailio.log.whole", "kamailio.log.whole: no such file"},
+		{"NOTICE: <core> [main.c:845]: main_loop(): ready\n", "", "no G2-READY line"},
 	} {
 		for _, change := range []func(*passing){nil, violations["m05-n1"]} {
 			p := passingRun()
@@ -1258,15 +1259,15 @@ func TestM05JudgeKamailioLogCut(t *testing.T) {
 	}
 	// The time-outs that such a log does have are named.
 	p := passingRun()
-	p.kamailio = `ERROR: rtpengine: send_rtpp_command(): timeout waiting reply for command "offer" from RTPEngine <udp:10.77.0.11:16450>` + "\nERR"
+	line := `ERROR: rtpengine: send_rtpp_command(): timeout waiting reply for command "offer" from RTPEngine <udp:10.77.0.11:16450>` + "\n"
+	p.kamailio = ready + line + "ERR"
 	if v, _ := verdictOf(t, p.write(t)); !strings.Contains(fmt.Sprint(v.Reasons), "Kamailio gave up on the offer of m05c3-b") {
 		t.Errorf("a time-out in a cut log: %s, want c3's offer named", v.Reasons)
 	}
 	// With more time-outs than unanswered requests, any may have been the first.
-	line, _, _ := strings.Cut(p.kamailio, "\n")
 	for _, end := range []string{"", "ERR"} {
 		p := passingRun()
-		p.kamailio = line + "\n" + line + "\n" + end
+		p.kamailio = ready + line + line + end
 		p.bridge = append(p.bridge, ngDatagram(20, "R2", "1_9", "offer", "m05c1-a"))
 		slices.SortStableFunc(p.bridge, func(a, b capture.UDP) int { return a.At.Compare(b.At) })
 		if v, kinds := verdictOf(t, p.write(t)); v.Value != "INVALID" || !slices.Contains(kinds, "m05-c1-dialog") {
