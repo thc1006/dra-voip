@@ -29,6 +29,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -40,7 +41,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
-const usage = `usage: labcap -state LAB_STATE -out DIR [-relays FILE -ssh SSH_DIR [-netem UA,...]]
+const usage = `usage: labcap -state LAB_STATE -out DIR [-relays FILE -ssh SSH_DIR [-netem UA,... [-netem-rtp PORT]]]
 
 labcap starts a tcpdump on the lab's media bridge and on each VM's tap,
 through the root allowlist of LAB_STATE, and writes G0b's capture files
@@ -48,7 +49,9 @@ into DIR/capture. With -relays it also captures, over ssh with the key
 and known_hosts of SSH_DIR, the media, gate and backend packets of the
 blocks of FILE, a list of EndpointOwnerships, on each block's VM, as
 DIR/capture/relay-VM.pcap. With -netem it first puts the netem of the formal
-runs on the taps of those UAs and calibrates it, about 20 s for two.
+runs on the taps of those UAs and calibrates it, about 20 s for two, for
+their RTP port and, with -netem-rtp, for PORT too, which takes as long
+again.
 DIR/capture/tcpdump-version.txt has what the host's tcpdump --version
 printed. Once every capture listens it creates DIR/capture/ready.
 On SIGTERM, SIGINT or SIGHUP it stops the captures, takes the netem off and
@@ -57,7 +60,10 @@ Exit status: 0 when every capture stopped, its record was written and any
 netem came off, 1 otherwise, 2 for a usage error.`
 
 // options are labcap's flags.
-type options struct{ state, out, relays, ssh, netem string }
+type options struct {
+	state, out, relays, ssh, netem string
+	netemRTP                       uint16
+}
 
 func main() { os.Exit(mainWith(labCapture)) }
 
@@ -80,7 +86,12 @@ func run(ctx context.Context, args []string, stderr io.Writer, capt func(context
 	fs.StringVar(&o.relays, "relays", "", "")
 	fs.StringVar(&o.ssh, "ssh", "", "")
 	fs.StringVar(&o.netem, "netem", "", "")
-	if fs.Parse(args) != nil || fs.NArg() > 0 || o.state == "" || o.out == "" || (o.relays == "") != (o.ssh == "") || o.netem != "" && o.ssh == "" {
+	fs.Func("netem-rtp", "", func(s string) error {
+		port, err := strconv.ParseUint(s, 10, 16)
+		o.netemRTP = uint16(port)
+		return err
+	})
+	if fs.Parse(args) != nil || fs.NArg() > 0 || o.state == "" || o.out == "" || (o.relays == "") != (o.ssh == "") || o.netem != "" && o.ssh == "" || o.netemRTP != 0 && o.netem == "" {
 		_, _ = fmt.Fprintln(stderr, usage)
 		return 2
 	}
@@ -112,7 +123,11 @@ func labCapture(ctx context.Context, o options) (err error) {
 	}
 	if o.netem != "" {
 		// Before the captures, which must not have the calibration's RTP.
-		stop, nerr := startNetem(ctx, d, o.out, lab.NewRunID(), strings.Split(o.netem, ",")...)
+		var more []uint16
+		if o.netemRTP != 0 {
+			more = []uint16{o.netemRTP}
+		}
+		stop, nerr := startNetem(ctx, d, o.out, lab.NewRunID(), strings.Split(o.netem, ","), more...)
 		if nerr != nil {
 			return nerr
 		}

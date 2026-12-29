@@ -201,7 +201,8 @@ func allowed(c SudoCall, stateDir string) error {
 // netemCall reports whether a is a command of NetemAdd, NetemReads or
 // NetemDel on the media tap of a ua VM, with addresses of the media
 // network or any source, the UAs' RTP port and a netem that Check passes,
-// or NetemFilter's for one source and the ports a NAT rewrites to.
+// or NetemFilter's for one source and the ports a NAT rewrites to, or for
+// any source and SecondRTPPort.
 func netemCall(a []string) bool {
 	i := slices.Index(a, "dev")
 	if i < 0 || i+1 == len(a) {
@@ -238,12 +239,17 @@ func netemCall(a []string) bool {
 	cmds := slices.Concat(NetemAdd(tap, src.Addr(), dst.Addr(), uaRTPPort, n), NetemReads(tap), [][]string{NetemDel(tap)})
 	if src.IsValid() {
 		cmds = append(cmds, NetemFilter(tap, src.Addr(), dst.Addr(), nat.RewriteMin, NATMask))
+	} else {
+		cmds = append(cmds, NetemFilter(tap, netip.Addr{}, dst.Addr(), SecondRTPPort, RTPMask))
 	}
 	return slices.ContainsFunc(cmds, func(c []string) bool { return slices.Equal(c, a) })
 }
 
 // uaRTPPort is the RTP port of every UA of topology.G0b.
 const uaRTPPort = 4000
+
+// SecondRTPPort is a UA's RTP port in its second call of a run.
+const SecondRTPPort = 4100
 
 // executable is os.Executable; tests replace it.
 var executable = os.Executable

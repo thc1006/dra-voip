@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
@@ -53,14 +54,16 @@ func TestStartUANetem(t *testing.T) {
 	loadedModules(t, "")
 	l, f := calibrationLab(t, formalDelay)
 	dir := t.TempDir()
-	stop, err := StartUANetem(t.Context(), testDeps(t, f), dir, "20261228T000000Z-a1b2", "ua-a", "ua-b")
+	stop, err := StartUANetem(t.Context(), testDeps(t, f), dir, "20261228T000000Z-a1b2", []string{"ua-a", "ua-b"}, lab.SecondRTPPort)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for tap, dst := range map[string]string{"lm-ua-1": "10.77.0.21", "lm-ua-2": "10.77.0.22"} {
-		// Any relay may send, so the filter has no source.
-		if got := f.called("tc filter add dev " + tap + " parent 1: protocol ip prio 1 u32 match ip dst " + dst + "/32 match ip protocol 17 0xff match ip dport 4000 0xfffe "); len(got) != 1 {
-			t.Errorf("filters on %s: %q, want one for %s", tap, got, dst)
+		for _, port := range []string{"4000", "4100"} {
+			// Any relay may send, so the filter has no source.
+			if got := f.called("tc filter add dev " + tap + " parent 1: protocol ip prio 1 u32 match ip dst " + dst + "/32 match ip protocol 17 0xff match ip dport " + port + " 0xfffe "); len(got) != 1 {
+				t.Errorf("filters on %s: %q, want one for %s:%s", tap, got, dst, port)
+			}
 		}
 		if got := f.called("tc qdisc add dev " + tap + " parent 1:2 handle 20: netem limit 1000 delay 150ms 70ms"); len(got) != 1 || !l.attached[tap] {
 			t.Errorf("netem on %s: %q, attached %v; want 150 ms with 70 ms of jitter", tap, got, l.attached[tap])
@@ -71,11 +74,11 @@ func TestStartUANetem(t *testing.T) {
 	}
 	var c netemCalibration
 	var reads []tcRead
-	if err := readJSON(filepath.Join(dir, netemCalibrationFile), &c); err != nil || !c.Accepted || c.DelayMs != 150 || c.JitterMs != 70 {
-		t.Errorf("calibration.json %+v, %v; want 150 and 70 ms accepted", c, err)
+	if err := readJSON(filepath.Join(dir, netemCalibrationFile), &c); err != nil || !c.Accepted || c.DelayMs != 150 || c.JitterMs != 70 || len(c.Taps) != 4 {
+		t.Errorf("calibration.json %+v, %v; want 150 and 70 ms accepted for two ports of two UAs", c, err)
 	}
-	if err := readJSON(filepath.Join(dir, tcQdiscFile), &reads); err != nil || len(reads) != 10 {
-		t.Errorf("tc-qdisc.json has %d reads, %v; want five of each tap", len(reads), err)
+	if err := readJSON(filepath.Join(dir, tcQdiscFile), &reads); err != nil || len(reads) != 20 {
+		t.Errorf("tc-qdisc.json has %d reads, %v; want five of each tap and port", len(reads), err)
 	}
 }
 
@@ -102,7 +105,7 @@ func TestStartUANetemFails(t *testing.T) {
 			if tc.lab != nil {
 				tc.lab(l)
 			}
-			stop, err := StartUANetem(t.Context(), testDeps(t, f), t.TempDir(), "20261228T000000Z-a1b2", "ua-a")
+			stop, err := StartUANetem(t.Context(), testDeps(t, f), t.TempDir(), "20261228T000000Z-a1b2", []string{"ua-a"})
 			if stop != nil || err == nil || !strings.Contains(err.Error(), tc.want) || l.attached["lm-ua-1"] {
 				t.Errorf("StartUANetem() = %v, attached %v; want an error with %q and nothing attached", err, l.attached, tc.want)
 			}
@@ -178,7 +181,7 @@ func TestUANetemChecks(t *testing.T) {
 		{"another delay", strings.Replace(cal, "150", "100", 1), 0, spread, "DelayMs:100"},
 		{"another jitter", strings.Replace(cal, "70", "140", 1), 0, spread, "JitterMs:140"},
 		{"netem sent others", cal, 1, spread, "lm-ua-1: netem sent 1001 datagrams"},
-		{"no delay", cal, 0, func(int) time.Duration { return 50 * time.Microsecond }, "lm-ua-2: 1000 of 1000 delays are not in 80 to 221 ms"},
+		{"no delay", cal, 0, func(int) time.Duration { return 50 * time.Microsecond }, "lm-ua-2: to 10.77.0.22:4000, 1000 of 1000 delays are not in 80 to 221 ms"},
 		{"one in 100 late", cal, 0, first(10, 230*time.Millisecond), ""},
 		{"more are late", cal, 0, first(11, 230*time.Millisecond), "11 of 1000 delays"},
 		{"more are early", cal, 0, first(11, 79*time.Millisecond), "11 of 1000 delays"},
@@ -186,7 +189,7 @@ func TestUANetemChecks(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			uaNetemRun(t, dir, tc.cal, tc.more, tc.delay)
-			got := fmt.Sprint(UANetemChecks(dir, "ua-a", "ua-b"))
+			got := fmt.Sprint(UANetemChecks(dir, []string{"ua-a", "ua-b"}))
 			if (got == "[]") != (tc.want == "") || !strings.Contains(got, tc.want) || strings.Contains(got, dir) {
 				t.Errorf("UANetemChecks() = %s, want %q", got, tc.want)
 			}
@@ -204,7 +207,7 @@ func TestUANetemChecks(t *testing.T) {
 	}{
 		{"bridge.pcap", 0, errors.New("cut short"), "cut short"},
 		{"tap-lm-ua-1.pcap", 0, errors.New("cut short"), "lm-ua-1: cut short"},
-		{"bridge.pcap", 0, nil, "lm-ua-1: no RTP is on the bridge and the tap"},
+		{"bridge.pcap", 0, nil, "lm-ua-1: to 10.77.0.21:4000, no RTP is on the bridge and the tap"},
 		{"bridge.pcap", 1999, nil, "the bridge's capture has 999 RTP packets to 10.77.0.2"},
 	} {
 		readCapture = func(p string) ([]capture.UDP, capture.Stats, error) {
@@ -214,8 +217,51 @@ func TestUANetemChecks(t *testing.T) {
 			}
 			return udps, st, err
 		}
-		if got := fmt.Sprint(UANetemChecks(dir, "ua-a", "ua-b")); !strings.Contains(got, tc.want) {
+		if got := fmt.Sprint(UANetemChecks(dir, []string{"ua-a", "ua-b"})); !strings.Contains(got, tc.want) {
 			t.Errorf("%d packets of %s with %v: UANetemChecks() = %s, want %q", tc.keep, tc.lost, tc.err, got, tc.want)
 		}
+	}
+}
+
+// Two calls of the same UAs, the second at lab.SecondRTPPort, are each held
+// to the netem.
+func TestUANetemChecksSecondPort(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		sent  int64 // of the second call's packets, through netem on each tap
+		calls int
+		want  string
+	}{
+		{"both under netem", 1000, 2, ""},
+		{"the second without", 0, 2, "lm-ua-1: to 10.77.0.21:4100, 1000 of 1000 delays are not in 80 to 221 ms"},
+		{"no second call", 0, 1, "lm-ua-2: to 10.77.0.22:4100, no RTP is on the bridge and the tap"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			uaNetemRun(t, dir, `{"delayMs":150,"jitterMs":70,"accepted":true}`, tc.sent, func(i int) time.Duration { return formalDelay("", i%250) })
+			one := readCapture
+			readCapture = func(p string) ([]capture.UDP, capture.Stats, error) {
+				udps, st, err := one(p)
+				if tc.calls == 1 {
+					return udps, st, err
+				}
+				second := udps
+				if tc.sent == 0 { // each tap has them when the bridge does
+					second, _, _ = one("bridge.pcap")
+				}
+				all := slices.Clone(udps)
+				for _, u := range second {
+					if u.Dst.Addr() == udps[0].Dst.Addr() || filepath.Base(p) == "bridge.pcap" {
+						u.Dst = netip.AddrPortFrom(u.Dst.Addr(), lab.SecondRTPPort)
+						all = append(all, u)
+					}
+				}
+				return all, st, err
+			}
+			got := fmt.Sprint(UANetemChecks(dir, []string{"ua-a", "ua-b"}, lab.SecondRTPPort))
+			if (got == "[]") != (tc.want == "") || !strings.Contains(got, tc.want) {
+				t.Errorf("UANetemChecks() = %s, want %q", got, tc.want)
+			}
+		})
 	}
 }

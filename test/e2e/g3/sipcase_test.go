@@ -104,9 +104,9 @@ func TestRunnerNetem(t *testing.T) {
 				}
 				return []g1.Observation{o}, nil
 			}
-			netemChecks = func(d string, uas ...string) []runjson.Reason {
-				if d != filepath.Join(dir, "one") || !slices.Equal(uas, []string{"ua-a", "ua-b"}) {
-					t.Errorf("checked the netem of %q in %s", uas, d)
+			netemChecks = func(d string, uas []string, more ...uint16) []runjson.Reason {
+				if d != filepath.Join(dir, "one") || !slices.Equal(uas, []string{"ua-a", "ua-b"}) || len(more) > 0 {
+					t.Errorf("checked the netem of %q at %d in %s", uas, more, d)
 				}
 				if !exists(d, "lab", "netem", "calibration.json") {
 					return []runjson.Reason{"execution/netem: no record"}
