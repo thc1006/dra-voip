@@ -45,6 +45,7 @@ test/media/playfile
 test/media/rtp
 test/media/runjson
 test/media/sipmsg
+test/media/sipua
 test/media/srtp
 test/media/tone
 test/media/topology
