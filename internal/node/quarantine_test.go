@@ -34,6 +34,7 @@ import (
 	"testing"
 	"time"
 
+	bolt "go.etcd.io/bbolt"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
@@ -46,6 +47,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/sockdiag"
 	"github.com/thc1006/dra-voip/internal/state"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
 // fakeBlockQuarantines keeps BlockQuarantines by name. Create fails with
@@ -579,6 +581,57 @@ func TestLaterQuarantineKeepsFirstReason(t *testing.T) {
 			if bq.Spec.Reason != first {
 				t.Errorf("BlockQuarantine for %s, want %s", bq.Spec.Reason, first)
 			}
+		}
+	}
+}
+
+// spoil changes the last byte, of the checksum, of the value at key in
+// bucket of testRecord.
+func (tn *testNode) spoil(t *testing.T, bucket string, key []byte) {
+	t.Helper()
+	err := tn.Ledger.DB.Update(func(tx *bolt.Tx) error {
+		b := tx.Bucket([]byte("rec")).Bucket([]byte(testRecord)).Bucket([]byte(bucket))
+		v := slices.Clone(b.Get(key))
+		v[len(v)-1] ^= 0xff
+		return b.Put(key, v)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A block whose record does not read has its last relay killed, unless
+// another epoch is asked for. The relay of another block gets no signal.
+func TestKillsRelayOfUnreadBlock(t *testing.T) {
+	_, other := grownEO(t, 20256)
+	name := endpoint.DeviceName(other)
+	for _, c := range []struct {
+		name string
+		kill func(tn *testNode) error
+		want syscall.Signal
+	}{
+		{"quarantine", func(tn *testNode) error { return tn.quarantine(t.Context(), testBlock, "Starting", "ForeignSocket") }, syscall.SIGKILL},
+		{"another block", func(tn *testNode) error { return tn.quarantine(t.Context(), name, "Starting", "ForeignSocket") }, syscall.SIGTERM},
+		{"its epoch", func(tn *testNode) error {
+			return tn.killConflicting(tn.rtp[testBlock].epoch, testBlock, state.DrainReport{Seq: 1})
+		}, syscall.SIGKILL},
+		{"another epoch", func(tn *testNode) error {
+			return tn.killConflicting(ids.EpochID{1}, testBlock, state.DrainReport{Seq: 1})
+		}, syscall.SIGTERM},
+	} {
+		tn, relay := startedRelay(t)
+		err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error { return tx.AddBlock(testRecord, tn.available(other)) })
+		if err != nil {
+			t.Fatal(err)
+		}
+		tn.spoil(t, "blocks", []byte(testBlock))
+		tn.spoil(t, "blocks", []byte(name))
+		if err := c.kill(tn); err == nil {
+			t.Errorf("%s: no error", c.name)
+		}
+		err = waitKilled(relay)
+		if st, ok := relay.ProcessState.Sys().(syscall.WaitStatus); !ok || st.Signal() != c.want {
+			t.Errorf("%s: relay ended with %v, want %v", c.name, err, c.want)
 		}
 	}
 }

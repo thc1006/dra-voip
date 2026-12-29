@@ -92,17 +92,23 @@ func (n *Node) killConflicting(epoch ids.EpochID, block string, report state.Dra
 
 // killBlockRelay kills the relay of block while the block is in state from
 // or Quarantined, and under epoch unless that is nil. A block in state from
-// has its first reason kept for the quarantine that is stored.
+// has its first reason kept for the quarantine that is stored. One whose
+// record does not read counts as in state from, under the epoch of its last
+// relay.
 func (n *Node) killBlockRelay(block, from, reason string, epoch *ids.EpochID) error {
 	var b state.BlockRecord
 	err := n.Ledger.view(func(tx *ledgerTx) (err error) {
 		b, _, err = tx.tx.Block(n.Record, block)
 		return err
 	})
-	if err != nil || b.State != from && b.State != "Quarantined" || epoch != nil && b.Epoch != *epoch {
+	n.mu.Lock()
+	if err != nil {
+		b = state.BlockRecord{State: from, Epoch: n.rtp[block].epoch}
+	}
+	if b.State != from && b.State != "Quarantined" || epoch != nil && b.Epoch != *epoch {
+		n.mu.Unlock()
 		return err
 	}
-	n.mu.Lock()
 	if _, runs := n.relays[b.Epoch]; runs && b.State == from {
 		if n.unstored == nil {
 			n.unstored = map[ids.EpochID]string{}
@@ -110,7 +116,7 @@ func (n *Node) killBlockRelay(block, from, reason string, epoch *ids.EpochID) er
 		n.unstored[b.Epoch] = cmp.Or(n.unstored[b.Epoch], reason)
 	}
 	n.mu.Unlock()
-	return n.killRelay(b.Epoch)
+	return errors.Join(err, n.killRelay(b.Epoch))
 }
 
 // forceStop quarantines the block of epoch, Serving or Draining under it,
