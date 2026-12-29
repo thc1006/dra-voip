@@ -56,6 +56,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/capture/pcaptest"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/labctl"
+	"github.com/thc1006/dra-voip/test/media/oracle"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
@@ -1083,7 +1084,12 @@ esac
 		want := []string{"kubectl --kubeconfig", "cordon worker-b", "STOP", "create -f", "unprepare -namespace voip-ns1 -name claim-x -uid u1", "CONT", "uncordon worker-b"}
 		if ready == "True" && candidate == "true" {
 			files = append(files, "call.exit", "call-setauthorities.json")
-			want = append(want, "logs -n dra-voip-system", "g0run lab m01 ", " -out "+out+"/call ", "-duration 20s\n")
+			want = append(want, "logs -n dra-voip-system", "g0run lab variant -case M01 -purpose check -oracle ", " -out "+out+"/call ", "-duration 20s\n")
+			_, file, _ := strings.Cut(string(b), " -oracle ")
+			file, _, _ = strings.Cut(file, " ")
+			if _, _, err := oracle.LoadApproved(file); err != nil {
+				t.Errorf("d12lab.sh's oracle: %v", err)
+			}
 		} else {
 			files = append(files, "relay-pods.json", "relay-claims.json", "relay-setauthorities.json", "relay.exit")
 			if strings.Contains(string(b), "g0run") {
