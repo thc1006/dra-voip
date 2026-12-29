@@ -230,6 +230,13 @@ func (n *Node) reportOwner(ctx context.Context, l reconcile.Local, report func(r
 	n.kubeEvents.Send(ctx, corev1.EventTypeWarning, endpoint.ReenrollReason, n.Record, msg)
 }
 
+// refuseOlder is row 2 (design L417): it reports the owner to append to eo
+// and adds a conflict, which freezes the record for its older owner too.
+func (n *Node) refuseOlder(ctx context.Context, eo *v1alpha1.EndpointOwnership, l reconcile.Local) error {
+	n.reportOwner(ctx, l, endpoint.ReenrollReport)
+	return n.addConflict(ctx, eo.Spec.Owners[len(eo.Spec.Owners)-1].Incarnation, "OlderOwner")
+}
+
 // viewGone is state.View in reportGone; a seam for tests.
 var viewGone = state.View
 
@@ -386,8 +393,7 @@ func (n *Node) reconcileStart(ctx context.Context, eo *v1alpha1.EndpointOwnershi
 		slog.Warn("record frozen by unacked conflicts", "record", n.Record, "conflicts", e.UnackedConflicts)
 		return nil
 	case d.Row == 2:
-		n.reportOwner(ctx, l, endpoint.ReenrollReport)
-		return &RowError{n.Record, d.Row}
+		return errors.Join(n.refuseOlder(ctx, eo, l), &RowError{n.Record, d.Row})
 	case d.Row != 5 && d.Row != 12 && d.Then != 12:
 		return &RowError{n.Record, d.Row}
 	}

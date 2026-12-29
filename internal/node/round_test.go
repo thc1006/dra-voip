@@ -352,7 +352,8 @@ func TestFrozenWhileConflictsUnacked(t *testing.T) {
 // to before a transfer to this machine is row 2, which comes before the
 // row 4 of its unacked conflict: a round publishes the block Frozen, and
 // a start stops. Both report, in a Warning Event, the machine UUID and
-// incarnation that a reenroll appends.
+// incarnation that a reenroll appends, and add one conflict, which
+// freezes the older owner.
 func TestFrozenRow2(t *testing.T) {
 	for _, start := range []bool{false, true} {
 		tn := newTestNode(t)
@@ -377,13 +378,17 @@ func TestFrozenRow2(t *testing.T) {
 		tn.api.put(v1alpha1.EndpointOwnershipStatus{Generation: 1, WriterIncarnation: 1,
 			Conflicts: []v1alpha1.Conflict{{NodeName: tn.NodeName, MachineUUID: testMachine, Reason: "DuplicateIdentity"}}})
 		if start {
-			err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy())
-			if row, ok := errors.AsType[*RowError](err); !ok || row.Row != 2 {
-				t.Errorf("start: %v, want row 2 refused", err)
+			for range 2 {
+				err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy())
+				if row, ok := errors.AsType[*RowError](err); !ok || row.Row != 2 {
+					t.Errorf("start: %v, want row 2 refused", err)
+				}
 			}
 		} else {
-			if err := tn.reconcileRound(t.Context()); err != nil {
-				t.Fatal(err)
+			for range 2 {
+				if err := tn.reconcileRound(t.Context()); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if got := tn.publishedDevices(t)[0].Taints; len(got) != 1 || got[0].Value != "Frozen" {
 				t.Errorf("taints %+v, want Frozen", got)
@@ -392,6 +397,9 @@ func TestFrozenRow2(t *testing.T) {
 		want := endpoint.ReenrollReport(testRecord, testMachine, 2)
 		if got := nodeEvents(t, tn.kube, endpoint.ReenrollReason); len(got) != 1 || got[0] != want {
 			t.Errorf("start %t: %s Events %q, want %q", start, endpoint.ReenrollReason, got, want)
+		}
+		if c := tn.api.eo.Status.Conflicts; len(c) != 2 || c[1].Reason != "OlderOwner" || c[1].MachineUUID != testMachine {
+			t.Errorf("start %t: conflicts %+v, want one OlderOwner added", start, c)
 		}
 	}
 }
