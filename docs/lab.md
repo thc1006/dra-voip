@@ -4,7 +4,7 @@ The lab is the `lab` environment of [docs/acceptance.md](acceptance.md): five li
 virtual machines on one Linux host, the lab host. `labctl` builds, checks, snapshots,
 reverts and removes it, and [hack/lab/lab.sh](../hack/lab/lab.sh) runs `labctl` there from
 the development host, where the repository is checked out. This guide takes a clean lab
-host through a build of the lab, the G0b and G1 runs and core cases of G2, and back.
+host through a build of the lab, the G0b and G1 runs and the other core cases, and back.
 
 `<lab-host>` stands for the lab host as `ssh <lab-host>` reaches it from the development
 host. Paths in commands that run on the lab host are relative to the home directory there.
@@ -83,14 +83,16 @@ hold; its message names the item.
 - The tools labctl runs: `cloud-image-utils` for `cloud-localds`, `fdisk` for `sfdisk`,
   `e2fsprogs` for `debugfs`, `nftables`, `tcpdump`, `iproute2`, `chrony`, `curl` and
   `openssh-client`. The G0b archive and the G1 run also need `jq`, and the G1 run `kubectl`
-  and `helm` on `PATH`.
+  and `helm` on `PATH`. [The other core cases](#the-core-cases-on-the-lab) need these three
+  too, and the G3 runner `git`.
 - A user in the groups `libvirt` and `kvm`, so that `virsh -c qemu:///system` works
   without sudo, and who may run with `sudo -n` the root commands that
   [test/media/lab/sudo.go](../test/media/lab/sudo.go) allows. The G0b block also runs
   `sudo modprobe` over ssh, where sudo cannot ask for a password. `sudo.go` names `nftclock`
   and `injector` by the directory of the tool that runs them: `bin/` of the lab tools, and `bin/`
-  of the stage for the stage's own tools. D11-G1 and D11 also run `nft -j list ruleset bridge`
-  as root, which `sudo.go` does not list.
+  of the stage for the stage's own tools. Three core cases run more as root than `sudo.go`
+  lists: D11-G1 and D11 `nft -j list ruleset bridge`, and D13 `ip neigh replace` and
+  `ip neigh del` after `ip netns exec dravoip-lab-injector`.
 - `firewall_backend = "nftables"` in `/etc/libvirt/network.conf`
   (`precondition/firewall-backend`). libvirtd reads it when it starts, so restart libvirtd
   after the change while no libvirt network is active.
@@ -724,8 +726,8 @@ suite. The run's evidence is in `<dir>/D11/`.
 
 ## The core cases on the lab
 
-These are core cases that [docs/acceptance.md](acceptance.md) judges on the lab, with what runs
-each. The verdict of a case comes from the three attempts of a formal series. A run made
+These are the core cases that [docs/acceptance.md](acceptance.md) judges on the lab, with what
+runs each. The verdict of a case comes from the three attempts of a formal series. A run made
 to follow this guide changes no row of that table.
 
 | Runs with | Cases |
@@ -733,6 +735,7 @@ to follow this guide changes no row of that table.
 | `go test` on the development host, as in [the G1 lab run](#the-run) | D11-G1, D11 |
 | `g2path.sh` of the stage, on the lab host | M01, and from its formal runs also M02, M21 and NG01; M20 |
 | `m04lab.sh` of the stage, on the lab host | M04 |
+| [the G3 runner](#the-g3-runner), on the lab host | the other 32, listed there |
 
 ### M01, M20 and M04
 
@@ -804,6 +807,78 @@ M04_PURPOSE=formal M04_ORACLE=$O M04_PLAN=$HOME/plan.json M04_SERIES=1 M04_ATTEM
 After the last run, `sudo modprobe -r sch_netem` on the lab host, and on the development host
 `lab.sh run revert` and `lab.sh run check`.
 
+### The G3 runner
+
+*Not yet run from this guide.* [test/e2e/g3/cmd/run](../test/e2e/g3/cmd/run) runs an attempt of a
+case: for each variant it reverts the lab, installs the stage, runs the case's driver and judges
+what the driver left. At the end it reverts the lab and runs `labctl check`. It runs on the lab
+host in a clone of the repository at the stage's commit, as it starts the drivers from there.
+Build it on the development host, in the clone that made the stage:
+
+```
+CGO_ENABLED=0 go build -o _output/g3run ./test/e2e/g3/cmd/run
+scp _output/g3run <lab-host>:g3run
+```
+
+Then on the lab host, in a session that goes on when ssh drops, as above:
+
+```
+sudo apt-get install -y git
+git clone https://github.com/thc1006/dra-voip.git
+cd dra-voip
+git checkout "$(cat ~/d11-stage/commit)"
+~/g3run -env=lab -stage=$HOME/d11-stage -evidence=$HOME/g3-evidence K05
+```
+
+With `-dry-run` before the case it prints the steps and runs none. Variants named after the case
+run alone; without them all run. The run's purpose is `check` unless `-purpose=formal` is given. A
+formal attempt runs all variants, takes `-series=<s>` and `-attempt=<n>`, and refuses to
+start unless the clone has no changes, the stage is from its commit and matches its
+`SHA256SUMS`, `dra-voip-remote/QUIET` exists, and none of the project's remote jobs runs on the
+host. The runner does not create that file. Each attempt of a case, a check included, needs an
+evidence directory without an earlier attempt of that case. The runner starts in the clone:
+
+```
+cd ~/dra-voip
+mkdir -p ~/dra-voip-remote && touch ~/dra-voip-remote/QUIET
+~/g3run -env=lab -stage=$HOME/d11-stage -evidence=$HOME/g3-formal-1 -purpose=formal -series=1 -attempt=1 K05
+rm ~/dra-voip-remote/QUIET
+```
+
+| Cases to name | What they need besides the stage |
+|---|---|
+| K05, K06, F06, M18, NG02, NG03, NG07, NG08, D03, D12, D14, F02, F03, X03 | nothing |
+| M05, M10, M11, M12, M13, M14, M16, M17, NG05, NG11, NG13 | for a formal attempt, `sch_netem` loaded on the lab host as for M01 |
+| D08 | the second stage below |
+| D13 | room for worker-c: 6.25 GiB more memory and 4 more vCPUs |
+
+D08's variants `node-upgraded` and `node-rolled-back` start from an older dra-voip-node, which the
+stage has to hold too. Make this second stage in the same clone, at the same commit as
+`d11-stage`, and give the runner `-stage=$HOME/d08-stage`:
+
+```
+hack/lab/g2stage.sh -base <commit> _output/d08-stage
+scp -r _output/d08-stage <lab-host>:d08-stage
+```
+
+`<commit>` is an earlier commit of main. Its `SupportedSchemas` in
+[internal/state/schema.go](../internal/state/schema.go) must have the `TargetSchema` of the
+stage's commit, or the older dra-voip-node does not start again in `node-rolled-back`.
+
+Five core cases are judged from the runs of another case and cannot be named: NG04 from M17's
+`listen` and `bound`, NG06 from K06's `second-start`, NG09 from M10, NG10 from M16, and NG12
+from M14, except its `reinvite-cancel`.
+
+The last line that the runner prints has the verdict of the attempt, such as
+`K05 series 1 attempt 1: PASS []`, and it exits 0 only for PASS. In the evidence directory:
+
+- `<case>/<variant>/run.json` has the variant's verdict, and `driver.log` beside it what the
+  driver printed.
+- `<case>/series-<s>-attempt-<n>.json` is the summary of the attempt, with its verdict.
+- `<case>/also/<other case>/` holds a `run.json` for each variant, and a summary, of a case
+  judged from these runs. The runner's last line and exit status leave its verdict out, so read
+  it here.
+
 ## Restoring the host
 
 `revert` leaves the lab at its base snapshot, and `down` removes it. What `down` leaves
@@ -813,8 +888,9 @@ below. *Not yet run from this guide.*
 - `dra-voip-lab`: the pushed tools in `bin/`, the image archives, the jobs' logs, each
   build's records in `builds/`, and `persistent/`. `.cache/dra-voip-lab` holds the base
   image, `dra-voip-evidence` the evidence, and `dra-voip-suites`, `d11-stage` and
-  `dra-voip-remote` what the runs above used, besides `plan.json` and the directories you
-  named for the runs' output. Remove what is not kept.
+  `dra-voip-remote` what the runs above used, besides `plan.json`, the clone `dra-voip`,
+  `g3run`, `d08-stage`, `g3-evidence`, `g3-formal-1` and the directories you named for the
+  runs' output. Remove what is not kept.
 - libvirt's AppArmor profile of each lab VM, `/etc/apparmor.d/libvirt/libvirt-<UUID>`,
   which libvirt keeps after the VM ends and `down` leaves. Each VM has a fixed UUID, so a
   later build reuses its profile, and `dra-voip-lab/persistent` records each profile's
@@ -829,7 +905,7 @@ below. *Not yet run from this guide.*
   list from before. `up` also loads `cls_u32` and `sch_htb`, so a list saved after `up` has
   them: after `down`, remove them too, unless the host had them before the lab.
 - The packages that the blocks above installed and the host did not have before, `tmux`
-  among them.
+  and `git` among them.
 - The host settings made for the lab, in reverse: the chrony files, the `pool` line of
   `/etc/chrony/chrony.conf` if you commented it out, and a restart,
   `ptp_kvm`, `net.ipv4.ip_forward`, `firewall_backend` and the libvirtd restart, the bridge
