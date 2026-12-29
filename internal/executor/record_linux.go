@@ -91,6 +91,18 @@ type Applied struct {
 // relayOf names the relay of s in Past.
 func relayOf(s v1alpha1.SetAuthoritySpec) string { return s.ClaimUID + ":" + s.Epoch }
 
+// relayOfEpoch names the relay of re as relayOf does.
+func relayOfEpoch(re *v1alpha1.RelayEpoch) string {
+	return relayOf(v1alpha1.SetAuthoritySpec{ClaimUID: re.Spec.ClaimUID, Epoch: re.Spec.Epoch})
+}
+
+// hasRelay reports whether r has the relay of re, in Past or as a set's
+// that is not Unregistered.
+func (r *Record) hasRelay(re *v1alpha1.RelayEpoch) bool {
+	id, relay := re.Spec.SetID, relayOfEpoch(re)
+	return r.Past[id] == relay || relayOf(applied(*r, id)) == relay && !r.Sets[id].Unregistered
+}
+
 // retire keeps the relay of set id in Past, before the set takes another
 // or leaves Sets, unless it is Unregistered.
 func (r *Record) retire(id int32) {

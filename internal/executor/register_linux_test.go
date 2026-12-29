@@ -206,8 +206,8 @@ func TestMarkRetried(t *testing.T) {
 		} else {
 			e.kube.RelayEpochs = oneFails{fakeEpochs{api}, "re-0", down}
 		}
-		if err := e.Mark(t.Context(), sets, true); !errors.Is(err, down) || api.epochs[1].Status.Kamailio.Candidate == list {
-			t.Errorf("list fails %t: %v, status.kamailio %+v; want %v, marked: %t", list, err, api.epochs[1].Status.Kamailio, down, !list)
+		if err := e.Mark(t.Context(), sets, true); !errors.Is(err, down) || api.epochs[1].Status.Kamailio.Candidate == list || e.marked {
+			t.Errorf("list fails %t: %v, status.kamailio %+v, done %t; want %v, marked: %t, not done", list, err, api.epochs[1].Status.Kamailio, e.marked, down, !list)
 		}
 		api.listErr, e.kube.RelayEpochs = nil, fakeEpochs{api}
 		if err := e.reconcile(t.Context()); err != nil || !api.epochs[0].Status.Kamailio.Candidate || !api.epochs[1].Status.Kamailio.Candidate {
@@ -234,6 +234,64 @@ func TestMarkNextRelay(t *testing.T) {
 	api.set.Spec.Revision++
 	if err := e.reconcile(t.Context()); err != nil || !api.epochs[0].Status.Kamailio.Candidate {
 		t.Errorf("%v, status.kamailio %+v; want it marked", err, api.epochs[0].Status.Kamailio)
+	}
+}
+
+// A tick marks a relay of the record whose RelayEpoch has neither a
+// registration nor a mark, also when the marks were made before, and the next
+// one answers its node.
+func TestEvidenceMarks(t *testing.T) {
+	for _, c := range []struct {
+		phase        string
+		unregistered bool
+		want         bool
+	}{
+		{phase: "Registrable", want: true},
+		{phase: "Ended", want: true},
+		{phase: "Ended", unregistered: true},
+		{phase: "Serving"},
+	} {
+		e, _, api := applier(t)
+		api.set.Spec.Candidate = true
+		if err := e.reconcile(t.Context()); err != nil || !e.marked {
+			t.Fatalf("%+v: %v, marks made %t", c, err, e.marked)
+		}
+		if c.unregistered {
+			r, err := e.Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			a := r.Sets[7]
+			a.Unregistered = true
+			r.Sets[7] = a
+			store(t, e, r)
+		}
+		api.epochs[0].Status = v1alpha1.RelayEpochStatus{Node: v1alpha1.RelayNodeStatus{Phase: c.phase, EvidenceRequest: "n-1"}}
+		k := &api.epochs[0].Status.Kamailio
+		if err := e.reconcile(t.Context()); err != nil || k.Candidate != c.want || (k.Evidence.Nonce == "") != c.want {
+			t.Errorf("%+v: %v, status.kamailio %+v; want marked: %t, and answered if not", c, err, k, c.want)
+		}
+		if err := e.reconcile(t.Context()); err != nil || k.Evidence.Nonce != "n-1" || !k.Evidence.Untrusted {
+			t.Errorf("%+v: next tick: %v, evidence %+v; want n-1 answered as untrusted", c, err, k.Evidence)
+		}
+	}
+}
+
+// A mark that is not written is an error, and is tried again.
+func TestEvidenceMarkFails(t *testing.T) {
+	e, _, api := applier(t)
+	api.set.Spec.Candidate = true
+	if err := e.reconcile(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	api.epochs[0].Status.Kamailio = v1alpha1.RelayKamailioStatus{}
+	api.epochErr = errors.New("etcdserver: request timed out")
+	if err := e.reconcile(t.Context()); !errors.Is(err, api.epochErr) {
+		t.Errorf("reconcile = %v, want %v", err, api.epochErr)
+	}
+	api.epochErr = nil
+	if err := e.reconcile(t.Context()); err != nil || !api.epochs[0].Status.Kamailio.Candidate {
+		t.Errorf("next tick: %v, status.kamailio %+v; want it marked", err, api.epochs[0].Status.Kamailio)
 	}
 }
 
