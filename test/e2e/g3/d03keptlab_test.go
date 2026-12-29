@@ -46,6 +46,7 @@ func runD03Kept(t *testing.T, group, failing string) (string, string) {
   `+at2+`, "spec": {"nodeName": "worker-b", "devices": [{"name": "b", "taints": [{}]}]}}]}' ;;
 *"get pods -n voip-ns1 -o json"*) echo '{"items": [`+at1+`}]}' ;;
 *"get blockquarantines"*) echo '{"kind": "List", "items": [{"spec": {"node": "worker-a", "block": "b"}}, {"spec": {"node": "worker-b", "block": "b"}}]}' ;;
+*"get setauthorities"*) echo '{"items": [{"spec": {"claimUID": "uid-1", "candidate": true, "revision": 1}, "status": {"revision": 1, "readBack": "Matched"}}]}' ;;
 *"get endpointownerships"*) echo '{"kind": "List", "items": []}' ;;
 *"resourceClaimStatuses"*) echo claim ;;
 *"get "*"resourceclaim "*) echo '{"metadata": {"uid": "uid-1"}, "status": {"allocation": {"devices": {"results": [{"device": "b"}]}}}}' ;;
@@ -70,8 +71,10 @@ shift $(($# - 2))
 echo "ssh $1" >>` + calls + `
 case "$1" in
 ` + failing + `) touch ` + failed + `; exit 1 ;;
-*tee*) cat >>` + calls + ` ;;
+*tee* | *"cat >"*) cat >>` + calls + ` ;;
+*journal/uid-1/fault-hits.log*) printf 'journal/write pause\njournal/sync pause\n' ;;
 *fault-hits.log*) echo 'some/point kill' ;;
+*"crictl ps"*) echo relay-container ;;
 *"cat /var/lib/dra-voip/state.db"*) cat ` + filepath.Join(db, statedb.DBName) + ` ;;
 *sha256sum*) echo "sum  state.db" ;;
 esac
@@ -157,5 +160,33 @@ func TestD03KeptLabCorrupt(t *testing.T) {
 	}
 	if len(b) < (page+1)*4096 || !bytes.Contains(b[page*4096:(page+1)*4096], []byte("claims.granted")) {
 		t.Errorf("page %d of %d bytes does not hold the names of the buckets", page, len(b))
+	}
+}
+
+// Each relay is killed once it paused at its worker's point, with its
+// faults.json there before its Pod is deleted.
+func TestD03KeptLabJournal(t *testing.T) {
+	t.Parallel()
+	out, calls := runD03Kept(t, "journal", "none")
+	kill := "sudo kill -KILL $(sudo crictl inspect -o go-template --template '{{.info.pid}}' relay-container)"
+	if want := []string{"journal/uid-1/faults.json", `"point": "journal/write"`, "delete -n voip-ns1 pod/relay-1", `"point": "journal/sync"`, "delete -n voip-ns1 pod/relay-2",
+		"journal/uid-1/fault-hits.log", "pod.name=relay-1", kill, "journal/uid-1/fault-hits.log", "pod.name=relay-2", kill, "get blockquarantines"}; !labfake.InOrder(calls, want) {
+		t.Errorf("d03keptlab.sh's steps are not in the order %q:\n%s", want, calls)
+	}
+	if strings.Contains(calls, "stop kubelet") {
+		t.Error("the driver stopped a kubelet, though only the relays are to end")
+	}
+	keptFilesHold(t, out)
+}
+
+// A relay that never pauses is not killed, and its scene is not set.
+func TestD03KeptLabJournalNoPause(t *testing.T) {
+	t.Parallel()
+	out, calls := runD03Kept(t, "journal", `*fault-hits.log*`)
+	if strings.Contains(calls, "kill -KILL") {
+		t.Errorf("a relay that did not pause was killed:\n%s", calls)
+	}
+	if _, err := os.Stat(filepath.Join(out, "worker-a", "set")); err == nil {
+		t.Error("the scene counts as set though no relay paused")
 	}
 }
