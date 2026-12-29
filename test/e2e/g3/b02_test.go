@@ -63,6 +63,7 @@ func b02Run() map[string]string {
 // its Pod names, and no claim is needed. B01 returns an error for a run
 // whose plan, directory and install do not agree on the arm.
 func TestB01(t *testing.T) {
+	t.Parallel()
 	plan := func(arm string) func(map[string]string) {
 		return func(f map[string]string) {
 			f["plan.json"], f["install.txt"] = `{"arm": "`+arm+`"}`, "g2 seed=7 relays blocks=2\n"
@@ -125,6 +126,7 @@ func TestB01(t *testing.T) {
 }
 
 func TestB02(t *testing.T) {
+	t.Parallel()
 	const added, first, kept = "b02-added", "b02-first-call", "b02-call-kept"
 	set := func(name, s string) func(map[string]string) { return func(f map[string]string) { f[name] = s } }
 	drop := func(name string) func(map[string]string) {
@@ -386,6 +388,7 @@ func stopUA(call string, from, to int) func(map[string]string) {
 // holds with what KubeVoIP did not do as its reasons, and only missing
 // evidence voids it.
 func TestB02KubeVoIP(t *testing.T) {
+	t.Parallel()
 	stop := stopUA("call", 200, 220)
 	line := func(s float64, object string) string {
 		return at(s).Format(time.RFC3339Nano) + ` {"type":"MODIFIED","object":` + object + "}\n"

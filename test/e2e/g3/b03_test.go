@@ -51,6 +51,7 @@ func b03Run(mode string) map[string]string {
 // A gap in our call fails the run, one in KubeVoIP's is among the reasons,
 // and missing evidence voids what needs it.
 func TestB03(t *testing.T) {
+	t.Parallel()
 	silent := func(d string) func(map[string]string) {
 		return func(f map[string]string) {
 			l := strings.SplitAfter(f[d+"/call/ua-b/out/rtp-in.tsv"], "\n")

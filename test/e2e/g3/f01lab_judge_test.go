@@ -124,6 +124,7 @@ func writeF01Lab(t *testing.T, dir string) []capture.UDP {
 }
 
 func TestF01LabJudge(t *testing.T) {
+	t.Parallel()
 	const good = "f01-precondition holds, f01-kill holds, f01-one-rtpengine holds, f01-media-stopped holds, f01-other-call void, f01-relay-end holds, f01-block-end holds, f01-record holds"
 	with := func(kind, result string) string {
 		i := strings.Index(good, kind)

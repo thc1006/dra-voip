@@ -98,6 +98,7 @@ func judged(t *testing.T, dir, kind string) (g1.Observation, string) {
 var actVariants = []string{"node-pod-deleted", "node-sigkill", "node-upgraded", "node-rolled-back", "kubelet-restarted", "containerd-restarted"}
 
 func TestD08Act(t *testing.T) {
+	t.Parallel()
 	quarantine := `{"items":[{"metadata":{"name":"q1"},"spec":{"block":"block-1"}}]}`
 	for _, tc := range []struct {
 		name, variant string
@@ -167,6 +168,7 @@ func TestD08ActShortWait(t *testing.T) {
 // Each file missing, empty or cut voids a good run of each variant, and
 // leaves the violation that other files show a FAIL.
 func TestD08ActUnread(t *testing.T) {
+	t.Parallel()
 	for _, variant := range actVariants {
 		dir := actRun(t, variant)
 		if o, got := judged(t, dir, ""); got != "PASS" {

@@ -29,6 +29,7 @@ import (
 // A lab run is judged by its waits and its last call too, whatever is
 // missing of them, and a kind run is not.
 func TestJudgeUpgradeWaits(t *testing.T) {
+	t.Parallel()
 	call := upgraded(baseImages, headImages).Calls["upgrade-2"]
 	whole := string(wholeRun(t, call))
 	call.Directions[0].Loss.EndToEnd.Lost = 3
@@ -104,6 +105,7 @@ func TestJudgeUpgradeWaits(t *testing.T) {
 
 // Each file that only upgradelab.sh writes tells its run from one on kind.
 func TestJudgeUpgradeLabRun(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"base-values.yaml", "values-before.json", "media-before/argv.txt", "kamailio-pods/k0.log", "kamailio-pods.txt", "last-call", "late.txt"} {
 		dir := writeUpgrade(t, upgraded(baseImages, headImages))
 		writeFile(t, filepath.Join(dir, name), "")

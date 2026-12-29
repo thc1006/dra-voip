@@ -102,6 +102,7 @@ func d14EtcdRun(t *testing.T, variant string) map[string]string {
 }
 
 func TestD14Etcd(t *testing.T) {
+	t.Parallel()
 	const read, witness, cas, disk = "etcd-memory-after-base-read", "etcd-memory-after-witness", "etcd-memory-after-cas", "etcd-disk"
 	all := []string{disk, witness, read, cas}
 	none := `{"items":[]}`

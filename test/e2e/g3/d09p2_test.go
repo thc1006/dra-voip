@@ -206,6 +206,7 @@ func copiedTo(t *testing.T, end int64, lines ...string) string {
 }
 
 func TestD09P2(t *testing.T) {
+	t.Parallel()
 	const notDone = "rollout\t1020\nrollout-not-done\t1620\nidentity-after\t1621\n"
 	waiting := podList(t, rolled("worker-a", "new-a", "False", 0), rolled("worker-b", "old-b", "True", 0))
 	lostRTP := replacement().Call
