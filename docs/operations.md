@@ -72,7 +72,8 @@ procedure as written.
 A node's blocks and their states, from its ResourceSlices. dra-voip-node publishes each
 block of its record as a device of the driver `dra.voip`, with a taint `dra.voip/state`
 that names the state. An Available block has no taint, or `Frozen` while its record is
-frozen, and a Retired block is not published.
+frozen or, after a start with `node.addressPartitions=true`, until its AddressPartition is
+read. A Retired block is not published.
 
 ```
 kubectl get resourceslices --field-selector spec.nodeName=<node> -o json |
@@ -363,7 +364,8 @@ has a block on some of its ports, `add-block` fails until that block is retired 
 then asks for `-revocation-ref`: do step 2 for those ports first. A block without a range
 gets a `BlockNotPublished` Event, is not published and takes no claim; a relay that has one
 keeps it. After a start of dra-voip-node, an Available block is tainted `Frozen`, and
-`/readyz` answers 503, until the AddressPartition of its address is read. An AddressPartition holds at most 256 ranges, and retired ones stay in it.
+`/readyz` answers 503, until the AddressPartition of its address is read. An
+AddressPartition holds at most 256 ranges, and retired ones stay in it.
 
 To move a range from record A to record B, in this order. *Not yet run from this guide.*
 

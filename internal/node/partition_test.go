@@ -178,8 +178,8 @@ func TestPublishNeedsRange(t *testing.T) {
 	if err := round(); err == nil || len(plugin.published) != 1 {
 		t.Errorf("before the first read: %v, published %q; want an error and one publication", err, plugin.published)
 	}
-	if got := tn.publishedDevices(t)[0].Taints; len(got) != 1 || got[0].Value != "Frozen" {
-		t.Errorf("before the first read: taints %+v, want Frozen", got)
+	if got := tn.publishedDevices(t); len(got) != 1 || len(got[0].Taints) != 1 || got[0].Taints[0].Value != "Frozen" {
+		t.Errorf("before the first read: devices %+v, want one with the taint Frozen", got)
 	}
 	f.err = nil
 	if err := round(); err != nil {
@@ -247,6 +247,18 @@ func TestPublishUnreadPartition(t *testing.T) {
 		}
 		if !maps.Equal(got, c.want) {
 			t.Errorf("read %v: taints %v, want %v", c.read, got, c.want)
+		}
+	}
+}
+
+// A record that became another machine's waits for no AddressPartition.
+func TestUnreadNotMine(t *testing.T) {
+	tn, _, _ := partitioned(t)
+	for _, notMine := range []bool{false, true} {
+		tn.notMine.Store(notMine)
+		tn.publishedDevices(t)
+		if got := tn.unread.Load(); got == notMine {
+			t.Errorf("another machine's record %v: unread %v, want %v", notMine, got, !notMine)
 		}
 	}
 }
