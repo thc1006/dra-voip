@@ -35,6 +35,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/offline"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/srtp"
+	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
 // What the relay and pjsua log of a packet they refuse. RTPengine
@@ -45,15 +46,20 @@ const (
 )
 
 // srtpJudgment judges, in the run r of F05 in dir, that every leg had an
-// SDES key and that the relay or the callee refused the injected SRTP.
-// files has the relays' logs, which r does not list yet.
+// SDES key and that the relay or the callee refused the injected SRTP, and
+// in one of M01-DTLS what dtls checks. files has the relays' logs, which r
+// does not list yet.
 func srtpJudgment(dir string, r runjson.Run, files []runjson.File) runjson.Judgment {
 	j := runjson.Judgment{ID: "path-srtp", Kind: "path", Result: "holds"}
 	if len(r.Captures) > 0 {
 		j.EvidenceFrom, j.EvidenceTo = &r.Captures[0].Start, &r.Captures[0].End
 	}
 	s := srtpCheck{dir: dir, r: r, files: files}
-	s.check()
+	if itemOf(r).overDTLS() {
+		s.dtls()
+	} else {
+		s.check()
+	}
 	j.Evidence = s.used
 	for _, why := range s.voids {
 		j.Result = "void"
@@ -137,30 +143,38 @@ func (s *srtpCheck) leg(udps []capture.UDP, keys srtp.Keys, from, to netip.AddrP
 	return l
 }
 
-// check looks at every leg's key and at what the relay and the callee did
-// with the injected packets.
-func (s *srtpCheck) check() {
+// call returns the run's call, its relay, the SIP that Kamailio saw and the
+// legs in it, or false when it cannot.
+func (s *srtpCheck) call() (c g0a.Call, relay topology.Relay, sip []capture.UDP, legs g0a.Legs, ok bool) {
 	c, err := g0a.ReadCall(s.dir)
 	if err != nil {
 		s.void(err)
 		return
 	}
-	t, ok, err := runTopology(s.dir)
-	if !ok || err != nil {
+	t, found, err := runTopology(s.dir)
+	if !found || err != nil {
 		s.void(fmt.Errorf("the topology of Kamailio's pick: %w", cmp.Or(err, fs.ErrNotExist)))
 		return
 	}
-	relay, err := t.Relay(t.Sets[c.Caller])
-	if err != nil {
+	if relay, err = t.Relay(t.Sets[c.Caller]); err != nil {
 		s.void(err)
+		return c, relay, nil, legs, false
+	}
+	sip, _ = s.tap("kamailio")
+	if _, legs, ok = g0a.SIPCall(sip, t, c); !ok {
+		s.void(errors.New("the capture lacks an SDP of the call"))
+	}
+	return c, relay, sip, legs, ok
+}
+
+// check looks at every leg's key and at what the relay and the callee did
+// with the injected packets.
+func (s *srtpCheck) check() {
+	c, relay, sip, legs, ok := s.call()
+	if !ok {
 		return
 	}
-	sip, _ := s.tap("kamailio")
-	_, legs, all := g0a.SIPCall(sip, t, c)
 	keys, err := srtp.SDESKeys(sip)
-	if err == nil && !all {
-		err = errors.New("the capture lacks an SDP of the call")
-	}
 	if err != nil {
 		s.void(err)
 		return

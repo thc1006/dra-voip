@@ -246,24 +246,29 @@ func TestSRTPJudgment(t *testing.T) {
 	}
 }
 
-// A formal run of F05 passes only with its path-srtp judgment.
-func TestJudgeFormalF05(t *testing.T) {
-	files := []runjson.File{
+// srtpFiles and srtpPath are the files and the path judgment that a formal
+// run over SRTP has beside its path-srtp.
+var (
+	srtpFiles = []runjson.File{
 		{ID: "g2-relayepoch", Kind: "api-snapshot", Path: "g2/relayepoch.json", SHA256: "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a", Bytes: 2},
 		{ID: "g2-relay-1-log", Kind: "component-log", Path: "g2/relay-1.log", SHA256: runjson.SHA256(strings.Repeat("a", 64)), Bytes: 1},
 	}
-	offered := runjson.Judgment{ID: "path-offered", Kind: "path", Result: "holds", Evidence: []runjson.ID{"g2-relayepoch"}}
+	srtpPath = []runjson.Judgment{{ID: "path-offered", Kind: "path", Result: "holds", Evidence: []runjson.ID{"g2-relayepoch"}}}
+)
+
+// A formal run of F05 passes only with its path-srtp judgment.
+func TestJudgeFormalF05(t *testing.T) {
 	for _, variant := range []string{g0a.ReplayID, g0a.WrongKeyID} {
 		dir := formalDir(t, "", "{}", 0)
 		s := newSRTPRun(t, dir, variant)
 		s.pcap(t, "relay-1", s.relay)
 		s.pcap(t, "ua-b", s.callee)
-		srtpRunJSON(t, dir, variant)
+		srtpRunJSON(t, dir, "F05", variant)
 		for _, want := range []struct {
 			verdict runjson.VerdictValue
 			result  runjson.JudgmentResult
 		}{{"PASS", "holds"}, {"INVALID", "void"}} {
-			r, err := JudgeFormal(dir, oracle.Params{}, []runjson.Judgment{offered}, files, nil)
+			r, err := JudgeFormal(dir, oracle.Params{}, srtpPath, srtpFiles, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -277,9 +282,9 @@ func TestJudgeFormalF05(t *testing.T) {
 	}
 }
 
-// srtpRunJSON makes the run.json of formalDir in dir one of F05 variant,
+// srtpRunJSON makes the run.json of formalDir in dir one of caseID variant,
 // with the whole captures that path-srtp reads.
-func srtpRunJSON(t *testing.T, dir, variant string) {
+func srtpRunJSON(t *testing.T, dir, caseID, variant string) {
 	t.Helper()
 	f, err := os.Open(filepath.Join(dir, "run.json"))
 	if err != nil {
@@ -289,7 +294,7 @@ func srtpRunJSON(t *testing.T, dir, variant string) {
 	if err := errors.Join(err, f.Close()); err != nil {
 		t.Fatal(err)
 	}
-	r.CaseID, r.Variant = "F05", runjson.Variant(variant)
+	r.CaseID, r.Variant = caseID, runjson.Variant(variant)
 	for _, vm := range []string{"cp", "worker-a", "ua-2"} {
 		c, h := r.Captures[0], r.CaptureHealth[0]
 		c.ID = runjson.ID("tap-lm-" + vm)

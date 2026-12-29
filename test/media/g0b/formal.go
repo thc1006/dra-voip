@@ -91,7 +91,7 @@ func JudgeFormal(dir string, o oracle.Params, path []runjson.Judgment, files []r
 	if r.CaseID == "M20" {
 		path = premises(path)
 	}
-	if itemOf(r).overSRTP() {
+	if it := itemOf(r); it.overSRTP() || it.overDTLS() {
 		path = append(path, srtpJudgment(dir, r, files))
 	}
 	r.Judgments = append(r.Judgments, path...)
