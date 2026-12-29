@@ -755,7 +755,9 @@ func blockRefusal(err string) bool {
 
 // early returns the grants of f02-target's claim from end, when the window
 // ended, until the block was Available again. A grant after until, up to
-// which the record has every event, may have come after that.
+// which the record has every event, may have come after that. A record that
+// lacks events before it shows the block Available, or lacks events and never
+// shows that, is void too.
 func (c Cut) early(end, until time.Time, lost string) (fails, voids []string) {
 	_, dev := block(c.Claim)
 	for _, e := range c.Record {
@@ -766,6 +768,9 @@ func (c Cut) early(end, until time.Time, lost string) (fails, voids []string) {
 		}
 		switch {
 		case e.Kind == "block-state" && x.Block == dev && (x.From == "Available" || x.To == "Available"):
+			if lost != "" && at.After(until) {
+				voids = append(voids, fmt.Sprintf("the record lacks events before %s was Available again: %s", dev, lost))
+			}
 			return fails, voids
 		case e.Kind != "prepare-result" || x.Claim != string(c.Target.UID) || x.CDIID == "":
 		case lost != "" && at.After(until):
@@ -773,6 +778,9 @@ func (c Cut) early(end, until time.Time, lost string) (fails, voids []string) {
 		default:
 			fails = append(fails, fmt.Sprintf("a Prepare of f02-target's claim gave %s in event %d, before %s was Available again", x.CDIID, e.Seq, dev))
 		}
+	}
+	if lost != "" && !end.IsZero() {
+		voids = append(voids, fmt.Sprintf("the record does not show that %s was Available again: %s", dev, lost))
 	}
 	return fails, voids
 }
