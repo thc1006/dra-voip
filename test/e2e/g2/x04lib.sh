@@ -296,6 +296,48 @@ row_4() {
   try_await "$cap" pending voip-ns2 relay-c || fail "relay-c is not Pending for want of a block"
 }
 
+# Row refuse: in C's place, relay-new in voip-ns1 gets a claim with block
+# 1's allocation while A holds the block. Once a Prepare of it came back,
+# or cap ran out, which the judges weigh, worker-a is sampled.
+row_refuse() {
+  take_block voip-ns1 relay-a relay-new || fail "relay-new did not get $block1 written into its claim"
+  c_waits=$(claim voip-ns1 relay-new | jq -er .metadata.uid) || fail "relay-new has no claim"
+  x04_ids
+  node_seen 'any(.[]; .kind == "prepare-result" and .data.claim == $c)' --arg c "$c_waits" ||
+    step "worker-a had no Prepare of relay-new within $cap s"
+  node_sample held
+}
+
+# node_sample NAME keeps, in refused/NAME.json, whether worker-a has a
+# CDI spec and a config directory of relay-new's claim, and in
+# refused/NAME.db its state.db, unless no two copies agree. from and
+# boottime are boottimes in ns before and after all of them were read.
+node_sample() {
+  local f=$out/refused/$1 s from
+  mkdir -p "$out/refused"
+  from=$(node_sh worker-a "cut -d ' ' -f 1 /proc/uptime") || return 0
+  state_db "$a" "$f" || step "worker-a's state.db was not copied"
+  cmp -s "$f.db" "$f-again.db" || rm -f "$f.db"
+  s=$(node_sh worker-a "[[ -e /var/run/cdi/dra.voip-claim-$c_waits.json ]] && echo true || echo false
+[[ -d /var/lib/dra-voip/claims/$c_waits ]] && echo true || echo false
+cut -d ' ' -f 1 /proc/uptime") || return 0
+  # /proc/uptime is cut to 10 ms.
+  keep "$f.json" jq -Rn --arg from "$from" '[inputs] | {from: (($from | tonumber) * 1e9 | floor), spec: (.[0] == "true"), config: (.[1] == "true"), boottime: ((.[2] | tonumber) * 1e9 + 1e7 | floor)}' <<<"$s" ||
+    step "refused/$1.json was not written"
+}
+
+# Row confirm-refused: relay-new starts once block 1 is free. kubelet
+# tries its Prepare again after up to about 2 min, so the limit is at
+# least 300 s, or X04_NEW_CAP.
+row_confirm-refused() {
+  local limit=${X04_NEW_CAP:-$((cap > 300 ? cap : 300))}
+  try_await "$limit" kc wait -n voip-ns1 --for=condition=Ready pod/relay-new --timeout=5s || miss cluster "relay-new is not Ready within $limit s"
+  c_claim=$c_waits
+  x04_ids
+  try_await "$cap" candidate "$c_claim" || miss cluster "relay-new's set is not a candidate within $cap s"
+  sleep 10
+}
+
 # draining UID PHASE...: the RelayEpoch of claim UID is in one of PHASEs.
 draining() {
   kc get relayepochs -o json | jq -e --arg c "$1" 'any(.items[]; .spec.claimUID == $c and
@@ -398,10 +440,12 @@ row_10() {
 # Row 11 does nothing yet: the driver takes no capture of call a's media.
 row_11() { :; }
 
-# Row 12: A's drain ends and block 1 goes to Cleaning.
+# Row 12: A's drain ends and block 1 goes to Cleaning. In refuse
+# worker-a is sampled again.
 row_12() {
   node_seen 'any(.[]; .kind == "block-state" and .data.block == $b and .data.to == "Cleaning")' --arg b "$block1" ||
     miss cluster "$block1 did not go to Cleaning within $cap s"
+  [[ " ${steps[*]} " != *" refuse "* ]] || node_sample cleaning
 }
 
 # Row 13: block 1 is Available again after its Cleaning.
@@ -470,7 +514,7 @@ row_19() {
 
 # Row 20: the calls still up end, c's then b's, the UAs' files and B's
 # and C's gate journals come back, and handover.json gets call c's
-# Call-ID.
+# Call-ID if there is a call c.
 row_20() {
   local c now
   now=$(date +%s%N)
@@ -481,7 +525,9 @@ row_20() {
   for c in "${up[@]}"; do call_end "$c"; done
   journal "${uids[relay-b]}"
   journal "$c_claim"
-  call_c || fail "call c has no Call-ID in its steps.jsonl"
+  if [[ " ${steps[*]} " == *" 19 "* ]]; then
+    call_c || fail "call c has no Call-ID in its steps.jsonl"
+  fi
   x04_ids
   # The node's record must go on past this row's start.
   (node_seen 'any(.[]; .realtime > ($t | tonumber))' --arg t "$now") || step "worker-a logged no event after row 20 began within $cap s"

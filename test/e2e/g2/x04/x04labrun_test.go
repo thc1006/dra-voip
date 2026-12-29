@@ -33,10 +33,17 @@ import (
 // FAKE_PHASE is the RelayEpochs' phase, FAKE_NO_CLEANING leaves the block
 // as it is, FAKE_POD_PHASE is relay-a's Pod's phase, FAKE_NOT_GONE keeps
 // that Pod, FAKE_C is relay-c's block, FAKE_C_NOT_READY keeps relay-c's Pod
-// from Ready, and FAKE_NOT_CANDIDATE leaves its set out.
+// from Ready, and FAKE_NOT_CANDIDATE leaves its set out. In refuse
+// relay-new's claim is prepared once the allocation is written, unless
+// FAKE_NO_PREPARE; FAKE_NOT_WRITTEN refuses the write, and FAKE_NEW keeps
+// relay-new's Pod from Ready.
 const runKubectl = `case "$*" in` + restartKubectl + `
   *"--watch"*) exec /bin/sleep 60 ;;
   *"logs -f "*)
+    if [ "$X04_VARIANT" = refuse ] && [ -z "${FAKE_NO_PREPARE:-}" ]; then
+      until [ -e "$LAB_STATE/written" ]; do /bin/sleep 0.02; done
+      echo 'dravoip-event {"kind": "prepare-result", "boottime": 0, "data": {"claim": "u-relay-new", "error": "BlockHeld: x"}}'
+    fi
     until [ -e "$LAB_STATE/drained" ] && [ -z "${FAKE_NO_CLEANING:-}" ]; do /bin/sleep 0.02; done
     for s in 1:Cleaning 2:Cooling 3:Available; do
       echo "dravoip-event {\"kind\": \"block-state\", \"boottime\": ${s%:*}, \"data\": {\"block\": \"b-relay-a\", \"to\": \"${s#*:}\"}}"
@@ -48,13 +55,16 @@ const runKubectl = `case "$*" in` + restartKubectl + `
     case $body in *'"RelayDrain"'*) [ -z "${FAKE_NO_DRAIN:-}" ] || exit 1; case $body in *x04-relay-a*) touch "$LAB_STATE/drained" ;; esac ;; esac ;;
   *"get relayepochs -o json") for c in a b c; do echo "{\"spec\": {\"claimUID\": \"u-relay-$c\", \"epoch\": \"e$c\"},
     \"status\": {\"node\": {\"phase\": \"${FAKE_PHASE:-Draining}\"}}}"; done | jq -s '{items: .}' ;;
-  *"get setauthorities -o json") for c in a b ${FAKE_NOT_CANDIDATE:-c}; do echo "{\"spec\": {\"claimUID\": \"u-relay-$c\", \"candidate\": true, \"revision\": 1},
+  *"get setauthorities -o json") for c in a b ${FAKE_NOT_CANDIDATE:-c new}; do echo "{\"spec\": {\"claimUID\": \"u-relay-$c\", \"candidate\": true, \"revision\": 1},
     \"status\": {\"revision\": 1, \"readBack\": \"Matched\"}}"; done | jq -s '{items: .}' ;;
   *"get endpointownerships -o json") echo '{"items": [{"spec": {"blocks": [{"name": "b-relay-a", "gateIngress": {"bindIP": "10.77.0.11", "port": 2000}}]}}]}' ;;
   *"-o jsonpath={.status.resourceClaimStatuses"*) for w; do case $w in relay-*) echo "$w" ;; esac; done ;;
   *" resourceclaim -o json relay-c") [ -e "$LAB_STATE/deleted" ] && d=${FAKE_C:-b-relay-a} || d=
     echo "{\"metadata\": {\"uid\": \"u-relay-c\"}, \"status\": {\"allocation\": {\"devices\": {\"results\": [{\"device\": \"$d\"}]}}}}" |
       jq 'if .status.allocation.devices.results[0].device == "" then del(.status) else . end' ;;
+  *"create -f "*"/relay-new.json") for w; do :; done; cat "$w" >>"$LAB_STATE/calls" ;;
+  *" patch -n voip-ns1 resourceclaim relay-new "*) [ -z "${FAKE_NOT_WRITTEN:-}" ] && touch "$LAB_STATE/written" ;;
+  *"wait "*"pod/relay-new "*) [ -z "${FAKE_NEW:-}" ] ;;
   *" resourceclaim -o json relay-"*) for w; do :; done
     echo "{\"metadata\": {\"name\": \"$w\", \"uid\": \"u-$w\"}, \"status\": {\"allocation\": {\"devices\": {\"results\": [{\"device\": \"b-$w\"}]}}}}" ;;
   *"wait "*"pod/relay-c "*) [ -z "${FAKE_C_NOT_READY:-}" ] ;;
@@ -78,6 +88,8 @@ case $script in
 *"x04-ngsend -ng"*) echo "$script" >>"$LAB_STATE/calls"; echo '{"name": "1"}'; exit "${FAKE_NGSEND:-0}" ;;
 *ng.journal) echo "$script" ;;
 *$'\n'relay_ident*) echo "relay 10 500" ;;
+*dra.voip-claim-u-relay-new.json*) printf 'false\nfalse\n12.34\n' ;;
+*uptime*) echo 12.30 ;;
 esac
 `
 
@@ -97,7 +109,7 @@ func runLab(t *testing.T, variant, limit string, env ...string) (calls, out, ste
 	out = t.TempDir()
 	cmd := exec.Command("test/e2e/g2/x04lab.sh", out)
 	cmd.Dir = "../../../.."
-	cmd.Env = slices.Concat(os.Environ(), lab, []string{"X04_VARIANT=" + variant, "X04_CAP=" + limit, "LABCAP_WAIT=" + limit, "FAKE_STEPS=" + strings.Join(want, " ")}, env)
+	cmd.Env = slices.Concat(os.Environ(), lab, []string{"X04_VARIANT=" + variant, "X04_CAP=" + limit, "X04_NEW_CAP=" + limit, "LABCAP_WAIT=" + limit, "FAKE_STEPS=" + strings.Join(want, " ")}, env)
 	b, err := cmd.CombinedOutput()
 	t.Logf("%s", b)
 	c, _ := os.ReadFile(log)
@@ -232,5 +244,60 @@ func TestX04LabMainFails(t *testing.T) {
 			t.Parallel()
 			wantEnd(t, "main", tc.env, tc.why, tc.up, tc.missed)
 		})
+	}
+}
+
+// TestX04LabRefuse runs all the rows of refuse, which gives relay-new
+// block 1's allocation and samples worker-a twice.
+func TestX04LabRefuse(t *testing.T) {
+	calls, out, steps, ok := runLab(t, "refuse", "30")
+	rows, _ := Steps("refuse")
+	for i := range rows {
+		rows[i] = " row " + rows[i] + "\n"
+	}
+	order := []string{"sipcase a invite\n", `"name": "relay-new"`, "x04-relay-a", "sipcase b invite\n", "sipcase a hold\n", "sipcase a bye\n", "sipcase b bye\n"}
+	if !ok || !labfake.InOrder(steps, append(rows, " done\n")) || !labfake.InOrder(calls, order) || strings.Contains(calls, "relay-c") || strings.Contains(calls, "sipcase stopped") {
+		t.Fatalf("ok %t, steps\n%s\ncalls\n%s\nwant in order %q and %q, and no relay-c", ok, steps, calls, rows, order)
+	}
+	for f, want := range map[string]string{
+		"handover.json":         `{"block":"b-relay-a","new":"u-relay-new","old":"u-relay-a","oldEpoch":"ea"}`,
+		"claims.json":           `{"a":"u-relay-a","b":"u-relay-b","c":"u-relay-new"}`,
+		"refused/held.json":     `{"from":12300000000,"spec":false,"config":false,"boottime":12350000000}`,
+		"refused/cleaning.json": `{"from":12300000000,"spec":false,"config":false,"boottime":12350000000}`,
+		"relay-new-patch.json":  `{"status":{"allocation":{"devices":{"results":[{"device":"b-relay-a"}]}},"reservedFor":[{"resource":"pods","name":"relay-new","uid":"pod-uid"}]}}`,
+	} {
+		b, err := os.ReadFile(filepath.Join(out, f))
+		if err != nil || compact(t, b) != want {
+			t.Errorf("%s = %s, %v; want %s", f, b, err, want)
+		}
+	}
+	for _, f := range []string{"refused/held.db", "refused/cleaning.db", "journal-worker-a-u-relay-new.ng.journal"} {
+		if _, err := os.Stat(filepath.Join(out, f)); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+// TestX04LabRefuseFails has the rows that only refuse has fail. An early
+// one leaves call a up, a late one call b.
+func TestX04LabRefuseFails(t *testing.T) {
+	for _, tc := range []struct{ env, why, up, missed string }{
+		{"FAKE_NOT_WRITTEN=1", "relay-new did not get b-relay-a", "a", ""},
+		{"FAKE_NEW=1", "relay-new is not Ready", "b", "cluster"},
+		{"FAKE_NOT_CANDIDATE=c", "relay-new's set is not a candidate", "b", "cluster"},
+	} {
+		t.Run(tc.env, func(t *testing.T) {
+			t.Parallel()
+			wantEnd(t, "refuse", tc.env, tc.why, tc.up, tc.missed)
+		})
+	}
+	// The judge believes a limit only with the driver's line of it.
+	if _, _, steps, _ := runLab(t, "refuse", "5", "FAKE_NEW=1"); !labfake.InOrder(steps, []string{" row confirm-refused\n", " not within 5 s: ", " missed cluster: relay-new is not Ready within 5 s\n"}) {
+		t.Errorf("steps with relay-new never Ready:\n%s", steps)
+	}
+	// Without a Prepare there is no refusal to judge, and the run goes on.
+	_, out, steps, ok := runLab(t, "refuse", "5", "FAKE_NO_PREPARE=1")
+	if _, err := os.Stat(filepath.Join(out, "missed.txt")); !ok || err == nil || !labfake.InOrder(steps, []string{"worker-a had no Prepare of relay-new", " done\n"}) {
+		t.Errorf("without a Prepare: ok %t, missed.txt %v, steps\n%s\nwant it noted and the run to its end", ok, err, steps)
 	}
 }
