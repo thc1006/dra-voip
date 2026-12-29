@@ -148,6 +148,8 @@ done
 # X04's lab driver takes its steps from x04 and starts its UAs with sipua.
 [[ $(cat "$S/bin/x04" 2>/dev/null) == ./test/e2e/g2/x04/cmd/x04 ]] || fail "bin/x04 is $(cat "$S/bin/x04" 2>&1)"
 [[ $(cat "$S/bin/sipua" 2>/dev/null) == ./test/media/cmd/sipua ]] || fail "bin/sipua is $(cat "$S/bin/sipua" 2>&1)"
+# N02's repair moves the media ports with ingress.
+[[ $(cat "$S/bin/ingress" 2>/dev/null) == ./test/media/cmd/ingress ]] || fail "bin/ingress is $(cat "$S/bin/ingress" 2>&1)"
 # The scripted G2 cases' lab driver will place its UAs with sipcase lab.
 [[ $(cat "$S/bin/sipcase" 2>/dev/null) == ./test/e2e/g2/sipcase ]] || fail "bin/sipcase is $(cat "$S/bin/sipcase" 2>&1)"
 [[ $(cat "$S/commit") == $(git -C "$C" rev-parse HEAD) ]] || fail "commit $(cat "$S/commit")"
