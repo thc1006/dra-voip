@@ -52,7 +52,7 @@ trap 'echo "sipcase stopped" >>` + log + `; exit 1' TERM
 mkdir -p "$d/triggers" "$d/live/ua-a"
 echo run-1 >"$d/run-id"
 echo '{"id": "call", "result": "SIP/2.0 200 OK"}' >"$d/live/ua-a/steps.jsonl"
-until [ -e "$d/triggers/bye" ]; do sleep 0.1; done
+until [ -e "$d/triggers/bye" ]; do /bin/sleep 0.1; done
 [ ! -s "$d/until" ] || echo "sipcase ended the call" >>` + log + "\n"
 }
 
@@ -98,7 +98,7 @@ esac
 	out = t.TempDir()
 	cmd := exec.Command(filepath.Join("..", "..", "..", "test", "e2e", "g3", "b02lab.sh"), out)
 	cmd.Env = append(os.Environ(), append(env, "B02_BEFORE=2", "B02_PERIOD=1", "B02_AFTER=1", "pod_s=3", "ready_s=4", "candidate_s=2")...)
-	cmd.Env = append(cmd.Env, more...)
+	cmd.Env = append(append(cmd.Env, labfake.FastSleep(t)), more...)
 	b, err := cmd.CombinedOutput()
 	t.Logf("b02lab.sh:\n%s", b)
 	c, _ := os.ReadFile(log)
@@ -238,12 +238,12 @@ func TestB02LabLimits(t *testing.T) {
 // The probes go on for B02_AFTER once relay-3 is Ready, though it is no
 // candidate, and the judge gets where it takes media.
 func TestB02LabNoCandidate(t *testing.T) {
-	out, calls, err := runB02Lab(t, true, false)
+	out, calls, err := runB02Lab(t, true, false, "B02_AFTER=10")
 	if err != nil {
 		t.Fatalf("b02lab.sh: %v", err)
 	}
 	probe := "-a-ua ua-c -b-ua ua-d"
-	if want := []string{"get -n voip-ns1 pod relay-3 -o json\n", probe, "sipcase ended the call\n", " -media 10.77.0.11:20256-20511 "}; !labfake.InOrder(calls, want) {
+	if want := []string{"get -n voip-ns1 pod relay-3 -o json\n", probe, probe, probe, "sipcase ended the call\n", " -media 10.77.0.11:20256-20511 "}; !labfake.InOrder(calls, want) {
 		t.Errorf("b02lab.sh's calls are not %q in order:\n%s", want, calls)
 	}
 	if _, err := os.Stat(filepath.Join(out, "gave-up")); !os.IsNotExist(err) {

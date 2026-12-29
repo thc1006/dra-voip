@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 )
 
 // Parallel tests write their fakes while others start theirs: a child
@@ -42,4 +43,19 @@ func TestWriteFilesWhileForking(t *testing.T) {
 		})
 	}
 	wg.Wait()
+}
+
+// A driver's deadline on SECONDS passes in a tenth of its time, and one in
+// wait_for does not.
+func TestFastSleep(t *testing.T) {
+	cmd := exec.Command("bash", "-euc", `wait_for() { sleep 9; }
+SECONDS=0; sleep 12; a=$SECONDS; wait_for; echo "$a $((SECONDS - a))"`)
+	cmd.Env = append(cmd.Environ(), FastSleep(t))
+	start := time.Now()
+	b, err := cmd.Output()
+	took := time.Since(start)
+	var slept, waited int
+	if _, serr := fmt.Sscan(string(b), &slept, &waited); err != nil || serr != nil || slept < 12 || waited >= 9 || took < 2*time.Second || took >= 12*time.Second {
+		t.Errorf("sleep 12 and wait_for's sleep 9 = %q, %v after %v; want 12 s and 0 s or so counted, after 2.1 s", b, err, took)
+	}
 }
