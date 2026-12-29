@@ -372,5 +372,5 @@ func f01Lab(dir string) ([]g1.Observation, error) {
 	if err != nil {
 		return nil, err
 	}
-	return []g1.Observation{k.precondition(), k.inCalls(), k.oneRTPengine(), k.mediaStopped(), k.otherCall(other), RelayEnd(k.Killed), k.blockEnd()}, nil
+	return []g1.Observation{k.precondition(), k.inCalls(), k.oneRTPengine(), k.mediaStopped(), k.otherCall(other), RelayEnd(k.Killed), k.blockEnd(), k.record(dir)}, nil
 }
