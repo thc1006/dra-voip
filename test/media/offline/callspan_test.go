@@ -644,17 +644,21 @@ func TestAnalyzeSRTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	at := r.CaptureHealth[0].Ready.CallStartAt.Add(3 * time.Second)
-	r.Injections = []runjson.Injection{{ID: "replay", Kind: "forged-rtp", Observer: "injector", Host: "lab-host", Clock: "CLOCK_REALTIME@lab-host",
+	r.Injections = []runjson.Injection{{ID: "replay", Observer: "injector", Host: "lab-host", Clock: "CLOCK_REALTIME@lab-host",
 		Observed: true, EMin: &at, EMax: &at, EMinMain: &at, EMaxMain: &at, WidthMs: new(0.0), Readings: "replay-readings"}}
 	f := r.Files[0]
 	f.ID, f.Kind, f.Path = "replay-readings", "observer-readings", "injections/replay.readings.txt"
 	r.Files = append(r.Files, f)
 	r.Events.FaultInjections = 1
-	if err := g0a.WriteRunJSON(in.Dir, r); err != nil {
-		t.Fatal(err)
-	}
-	if got := judged(in); !slices.Equal(got, want) {
-		t.Errorf("over SRTP with an injection:\n%s\nwant, as over RTP:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	// No receiver refuses forged RTP, so such a run has no whole call.
+	for kind, whole := range map[runjson.InjectionKind]bool{"replayed-srtp": true, "wrong-key-srtp": true, "forged-rtp": false} {
+		r.Injections[0].Kind = kind
+		if err := g0a.WriteRunJSON(in.Dir, r); err != nil {
+			t.Fatal(err)
+		}
+		if got := judged(in); slices.Equal(got, want) != whole {
+			t.Errorf("over SRTP with %s:\n%s\nas over RTP: want %t of\n%s", kind, strings.Join(got, "\n"), whole, strings.Join(want, "\n"))
+		}
 	}
 }
 

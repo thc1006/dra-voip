@@ -148,7 +148,7 @@ func Analyze(in Input) (Result, error) {
 			// unless a UA or the relay is to refuse what it sends, and a
 			// negative one only in a direction beside one without RTP.
 			beside := len(never) > 0 && !slices.Contains(never, d)
-			whole := !slices.ContainsFunc(r.Injections, func(i runjson.Injection) bool { return in.Keys == nil || i.Kind != "forged-rtp" })
+			whole := !slices.ContainsFunc(r.Injections, func(i runjson.Injection) bool { return i.Kind != "replayed-srtp" && i.Kind != "wrong-key-srtp" })
 			if err == nil && whole && (in.Item.Declared == "pass" || in.Item.Declared == "fail" || beside) {
 				am, ajs, x := audio(d, h, in.Oracle, bd, spans[d.CallID], open[d.CallID], to.Tone, from.Tone, in.Item.Declared != "fail")
 				m.Frames, m.Coverage, m.Mix = am.Frames, am.Coverage, am.Mix

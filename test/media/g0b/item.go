@@ -234,9 +234,9 @@ func itemSetup(it *Item, t topology.Topology, c g0a.Call) (setup, error) {
 		return setup{nat: &n, inner: inner}, err
 	case it.CaseID == "M15-P2" && it.Variant == "update":
 		return setup{timers: true, duration: timerCall}, nil
-	case it.overSRTP() && (it.Variant == g0a.ReplayID || it.Variant == g0a.WrongKeyID):
+	case it.overSRTP() && g0a.F05Kinds[it.Variant] != "":
 		// The query comes once the injector is done.
-		return setup{srtp: g0a.SRTPArgs, tool: "ngquery", timed: []g0a.Timed{{After: g0a.F05After, ID: it.Variant, Kind: "forged-rtp"},
+		return setup{srtp: g0a.SRTPArgs, tool: "ngquery", timed: []g0a.Timed{{After: g0a.F05After, ID: it.Variant, Kind: g0a.F05Kinds[it.Variant]},
 			{After: g0a.InjectAfter, ID: queryID}}}, nil
 	case it.overDTLS() && it.Variant == "":
 		return setup{srtp: g0a.DTLSArgs}, nil
