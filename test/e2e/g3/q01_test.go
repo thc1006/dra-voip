@@ -58,7 +58,7 @@ func TestQ01(t *testing.T) {
 // q01Window and q01Left are dra-voip-node's events of block b1 in a
 // reset run: its quiet window at realtime 100, and at 400 its move out
 // of Cleaning, to the state that q01Left is given.
-const q01Window = `dravoip-event {"seq":1,"realtime":100,"kind":"quiet-window","data":{"block":"b1"}}` + "\n"
+const q01Window = `dravoip-event {"seq":1,"realtime":100,"kind":"quiet-window","data":{"block":"b1","base":1500}}` + "\n"
 
 func q01Left(to string) string {
 	return `dravoip-event {"seq":2,"realtime":400,"kind":"block-state","data":{"block":"b1","from":"Cleaning","to":"` + to + `"}}` + "\n"
@@ -76,6 +76,9 @@ func TestQ01Reset(t *testing.T) {
 		{name: "another block's window", log: strings.Replace(q01Window, "b1", "b2", 1) + q01Left("Quarantined"), reset: "200\n300\n", want: "void"},
 		{name: "reset before the window", log: q01Window + q01Left("Quarantined"), reset: "50\n150\n", want: "void"},
 		{name: "reset after Cleaning", log: q01Window + q01Left("Quarantined"), reset: "350\n450\n", want: "void"},
+		{name: "base 0", log: strings.Replace(q01Window, "1500", "0", 1) + q01Left("Quarantined"), reset: "200\n300\n", want: "void"},
+		{name: "base 0 of a window started again", log: q01Window + strings.NewReplacer("100", "150", "1500", "0").Replace(q01Window) + q01Left("Quarantined"),
+			reset: "200\n300\n", want: "void"},
 		{name: "no end", log: q01Window + q01Left("Cooling"), reset: "200\n300\n", want: "void"},
 		{name: "no reset", log: q01Window + q01Left("Quarantined"), reset: "", want: "void"},
 	} {
