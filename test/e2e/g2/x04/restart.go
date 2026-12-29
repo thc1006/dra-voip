@@ -216,12 +216,12 @@ func epochKept(dir, variant string) (fails, voids []string, err error) {
 	return fails, voids, nil
 }
 
-// BControl judges x04-b-control as RestartIdentity judges A, on relay B.
-// It is void until the driver measures call b's gaps.
-func BControl(dir string) (g1.Observation, error) {
+// BControl judges x04-b-control: relay B kept its identity across the
+// restart, as RestartIdentity asks of A, and callB.
+func BControl(dir, variant string) (g1.Observation, error) {
 	fails, voids := keptAcrossRestart(dir, "relay-b")
-	voids = append(voids, "the driver does not measure call b's gaps yet")
-	return g1.NewObservation("x04-b-control", fails, voids), nil
+	f, v := callB(dir, variant)
+	return g1.NewObservation("x04-b-control", append(fails, f...), append(voids, v...)), nil
 }
 
 // keptAcrossRestart compares relay's identity before and after the

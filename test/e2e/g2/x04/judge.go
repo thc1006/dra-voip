@@ -74,7 +74,7 @@ func JudgeX04(dir, variant string) ([]g1.Observation, error) {
 	}
 	if slices.Contains(steps, "8") {
 		add("x04-a-restart-identity", func() (g1.Observation, error) { return RestartIdentity(dir, variant) })
-		add("x04-b-control", func() (g1.Observation, error) { return BControl(dir) })
+		add("x04-b-control", func() (g1.Observation, error) { return BControl(dir, variant) })
 		add("x04-a-resume-audio", func() (g1.Observation, error) { return ResumeAudio(dir, variant) })
 	}
 	if variant == "stale-sender" {
