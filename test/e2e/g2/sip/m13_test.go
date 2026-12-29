@@ -209,17 +209,17 @@ func TestM13Restored(t *testing.T) {
 			u[3] = ngDatagram(20020, kamNG, relayNG, "command", "offer", "call-id", "m13", "from-tag", "fa", "to-tag", "tb",
 				"sdp", "v=0 sendonly a", "dra-request-id", h+"-2-c-v1-xo")
 			return slices.Delete(u, 2, 3)
-		}, `re-INVITE 2: the restore's offer has not the first offer's SDP and tags ["fa" "tb"]`, "re-INVITE 2: no offer " + h + "-2-...-ro"},
+		}, `re-INVITE 2: the restore's offer has not the SDP and tags ["fa" "tb"] of the offer of the call`, "re-INVITE 2: no offer " + h + "-2-...-ro"},
 		{"the hold's SDP restored", func(u []capture.UDP) []capture.UDP {
 			u[3] = ngDatagram(20020, kamNG, relayNG, "command", "offer", "call-id", "m13", "from-tag", "fa", "to-tag", "tb",
 				"sdp", "v=0 sendonly a", "dra-request-id", h+"-2-c-v1-xo")
 			return u
-		}, `re-INVITE 2: the restore's offer has not the first offer's SDP and tags ["fa" "tb"]`, ""},
+		}, `re-INVITE 2: the restore's offer has not the SDP and tags ["fa" "tb"] of the offer of the call`, ""},
 		{"no to-tag", func(u []capture.UDP) []capture.UDP {
 			u[7] = ngDatagram(30021, kamNG, relayNG, "command", "answer", "call-id", "m13", "from-tag", "fa",
 				"sdp", "v=0 sendrecv b", "dra-request-id", h+"-3-c-v1-xa")
 			return u
-		}, `re-INVITE 3: the restore's answer has not the first answer's SDP and tags ["fa" "tb"]`, ""},
+		}, `re-INVITE 3: the restore's answer has not the SDP and tags ["fa" "tb"] of the answer of the call`, ""},
 		{"no first answer", func(u []capture.UDP) []capture.UDP { return u[:1] }, "", "no offer and answer of the call"},
 		{"the first offer lost", func(u []capture.UDP) []capture.UDP { return u[1:] }, "", "no offer and answer of the call"},
 		{"the first answer lost", func(u []capture.UDP) []capture.UDP { return slices.Delete(u, 1, 2) }, "", "no offer and answer of the call"},
@@ -228,13 +228,65 @@ func TestM13Restored(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", c.name, err)
 		}
-		fails, missing, notes := restored(reqs, "m13", []uint32{2, 3})
+		fails, missing, notes := restored(reqs, "m13", []uint32{2, 3}, nil)
 		if got, lacks := strings.Join(fails, "; "), strings.Join(missing, "; "); got != c.want || lacks != c.missing {
 			t.Errorf("%s: got %q and missing %q, want %q and %q", c.name, got, lacks, c.want, c.missing)
 		}
 		if c.want == "" && c.missing == "" && !slices.Equal(notes, []string{"re-INVITE 2: 21ms from its offer to the restore's answer", "re-INVITE 3: 21ms from its offer to the restore's answer"}) {
 			t.Errorf("%s: notes %q, want 21ms for each re-INVITE", c.name, notes)
 		}
+	}
+}
+
+// After an accepted re-INVITE, a refused one gets the restore of its
+// exchange, not of the call's first.
+func TestRestoredAfterAccepted(t *testing.T) {
+	h := fmt.Sprintf("%x", md5.Sum([]byte("m13")))
+	ng := func(ms int, cmd, id, sdp string) capture.UDP {
+		return ngDatagram(ms, kamNG, relayNG, "command", cmd, "call-id", "m13", "from-tag", "fa", "to-tag", "tb", "sdp", sdp, "dra-request-id", h+id)
+	}
+	first := []capture.UDP{ng(0, "offer", "-1-0-o", "pcmu a"), ng(50, "answer", "-1-tb-a", "pcmu b")}
+	change := []capture.UDP{ng(10000, "offer", "-2-c-ro", "pcma a"), ng(10020, "answer", "-2-tb-a", "pcma b")}
+	back := []capture.UDP{ng(12000, "offer", "-3-c-ro", "pcmu a3"), ng(12020, "answer", "-3-tb-a", "pcmu b3")}
+	refused := func(v int, a, b string) []capture.UDP {
+		return []capture.UDP{ng(20000, "offer", "-4-c-ro", "pcmu a"), ng(20020, "offer", fmt.Sprintf("-4-c-v%d-xo", v), a), ng(20021, "answer", fmt.Sprintf("-4-c-v%d-xa", v), b)}
+	}
+	noRestore := func(v int) string {
+		return fmt.Sprintf("re-INVITE 4: no offer %s-4-...-v%d-xo; re-INVITE 4: no answer %s-4-...-v%d-xa", h, v, h, v)
+	}
+	one, two := []uint32{2}, []uint32{2, 3}
+	for _, c := range []struct {
+		name          string
+		udps          []capture.UDP
+		accepted      []uint32
+		want, missing string
+	}{
+		{"the accepted exchange", slices.Concat(first, change, refused(2, "pcma a", "pcma b")), one, "", ""},
+		{"the last of two", slices.Concat(first, change, back, refused(3, "pcmu a3", "pcmu b3")), two, "", ""},
+		{"another exchange's number", slices.Concat(first, change, refused(1, "pcma a", "pcma b")), one, "", noRestore(2)},
+		{"the first exchange", slices.Concat(first, change, refused(2, "pcmu a", "pcmu b")), one,
+			`re-INVITE 4: the restore's offer has not the SDP and tags ["fa" "tb"] of the offer of re-INVITE 2; ` +
+				`re-INVITE 4: the restore's answer has not the SDP and tags ["fa" "tb"] of the answer of re-INVITE 2`, ""},
+		{"no answer of the accepted one", slices.Concat(first, change[:1], refused(2, "pcma a", "pcma b")), one, "", "no offer and answer of re-INVITE 2"},
+		{"no offer of the accepted one", slices.Concat(first, []capture.UDP{ng(10000, "offer", "-2-c-x", "pcma a")}, change[1:], refused(2, "pcma a", "pcma b")), one,
+			"", "no offer and answer of re-INVITE 2"},
+		{"another answer of the accepted one", slices.Concat(first, change[:1], []capture.UDP{ng(10020, "answer", "-2-c-x", "pcma b")}, refused(2, "pcma a", "pcma b")), one,
+			"", "no offer and answer of re-INVITE 2"},
+		{"no first offer", slices.Concat(first[1:], change, refused(2, "pcma a", "pcma b")), one, "", "no offer and answer of the call"},
+		{"no first answer", slices.Concat(first[:1], change, refused(2, "pcma a", "pcma b")), one, "", "no offer and answer of the call"},
+		{"no restore", slices.Concat(first, change, refused(2, "", "")[:1]), one, "", noRestore(2)},
+	} {
+		reqs, err := g2.KamailioRequests(c.udps, kamNG.Addr(), relayNG, "m13")
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		fails, missing, _ := restored(reqs, "m13", []uint32{4}, c.accepted)
+		if got, lacks := strings.Join(fails, "; "), strings.Join(missing, "; "); got != c.want || lacks != c.missing {
+			t.Errorf("%s: got %q and missing %q, want %q and %q", c.name, got, lacks, c.want, c.missing)
+		}
+	}
+	if _, missing, _ := restored(nil, "m13", nil, nil); !slices.Equal(missing, []string{"no offer and answer of the call"}) {
+		t.Errorf("no request and no re-INVITE: missing %q, want the call's first exchange", missing)
 	}
 }
 

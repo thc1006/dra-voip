@@ -320,7 +320,7 @@ func (r BesideRun) m14NG(e BesideCall, m m14Variant, c call, whole bool) (v verd
 		v.lack(c.Lost == "" && err == nil || e.noBYE(), "a delete of the call at %s, and neither UA had sent a BYE", reqs[i].At.Format("15:04:05.000"))
 	}
 	if m.cseq == 2 {
-		wrong, lacks, stood := restored(reqs, e.ID, []uint32{m.cseq})
+		wrong, lacks, stood := restored(reqs, e.ID, []uint32{m.cseq}, nil)
 		v.fails, missing, notes = append(v.fails, wrong...), append(missing, lacks...), append(notes, stood...)
 	}
 	for _, why := range missing {

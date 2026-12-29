@@ -174,30 +174,40 @@ func requestPrefix(callID string, cseq uint32) string {
 }
 
 // restored returns why reqs, the NG requests of call callID to its
-// relay, do not hold after each re-INVITE cs's offer the restore of the
-// call's first exchange: an offer and an answer with its SDPs and the
-// dialog's tags, under the request IDs of TestG2ReinviteRestore; missing
-// names the requests that reqs lacks. notes says how long each refused
-// offer stood.
-func restored(reqs []ngstream.Message, callID string, cs []uint32) (fails, missing, notes []string) {
-	// The first exchange is the first offer and answer of no re-INVITE.
-	first := func(cmd string) int {
-		return slices.IndexFunc(reqs, func(r ngstream.Message) bool {
-			id := ngString(r, "dra-request-id")
-			return ngString(r, "command") == cmd && !slices.ContainsFunc(cs, func(c uint32) bool { return strings.HasPrefix(id, requestPrefix(callID, c)) })
-		})
+// relay, do not hold after each refused re-INVITE cs's offer the restore of
+// the call's last exchange: an offer and an answer with its SDPs and the
+// dialog's tags, under the request IDs of TestG2ReinviteRestore. That is the
+// exchange of the last re-INVITE of accepted before it, or the call's first,
+// and the IDs number it, the first as 1.
+// missing names the requests that reqs lacks. notes says how long each
+// refused offer stood.
+func restored(reqs []ngstream.Message, callID string, cs, accepted []uint32) (fails, missing, notes []string) {
+	// Also a call without a re-INVITE needs its first exchange.
+	if offer, answer, what := lastExchange(reqs, callID, 0, slices.Concat(cs, accepted), nil); offer < 0 || answer < 0 {
+		missing = append(missing, "no offer and answer of "+what)
 	}
-	offer, answer := first("offer"), first("answer")
-	if offer < 0 || answer < 0 {
-		return nil, []string{"no offer and answer of the call"}, nil
-	}
-	tags := [2]string{ngString(reqs[answer], "from-tag"), ngString(reqs[answer], "to-tag")}
 	for _, c := range cs {
+		offer, answer, what := lastExchange(reqs, callID, c, slices.Concat(cs, accepted), accepted)
+		if offer < 0 || answer < 0 {
+			if why := "no offer and answer of " + what; !slices.Contains(missing, why) {
+				missing = append(missing, why)
+			}
+			continue
+		}
+		tags := [2]string{ngString(reqs[answer], "from-tag"), ngString(reqs[answer], "to-tag")}
 		prefix := requestPrefix(callID, c)
+		version := 1
+		for _, a := range accepted {
+			if a < c {
+				version++
+			}
+		}
 		var at []time.Time
 		i := 0
 		for _, s := range []struct{ cmd, suffix, sdp string }{
-			{"offer", "-ro", ""}, {"offer", "-v1-xo", ngString(reqs[offer], "sdp")}, {"answer", "-v1-xa", ngString(reqs[answer], "sdp")},
+			{"offer", "-ro", ""},
+			{"offer", fmt.Sprintf("-v%d-xo", version), ngString(reqs[offer], "sdp")},
+			{"answer", fmt.Sprintf("-v%d-xa", version), ngString(reqs[answer], "sdp")},
 		} {
 			step := func(r ngstream.Message) bool {
 				id := ngString(r, "dra-request-id")
@@ -216,7 +226,7 @@ func restored(reqs []ngstream.Message, callID string, cs []uint32) (fails, missi
 			i += j
 			r := reqs[i]
 			if s.sdp != "" && (ngString(r, "sdp") != s.sdp || [2]string{ngString(r, "from-tag"), ngString(r, "to-tag")} != tags) {
-				fails = append(fails, fmt.Sprintf("re-INVITE %d: the restore's %s has not the first %s's SDP and tags %q", c, s.cmd, s.cmd, tags))
+				fails = append(fails, fmt.Sprintf("re-INVITE %d: the restore's %s has not the SDP and tags %q of the %s of %s", c, s.cmd, tags, s.cmd, what))
 			}
 			at = append(at, r.At)
 		}
@@ -233,6 +243,35 @@ func replied(records []journal.Record, id string) bool {
 	return slices.ContainsFunc(records, func(j journal.Record) bool {
 		return j.Kind == journal.Reply && j.ID == id && j.Result == "ok" && !j.Warning
 	})
+}
+
+// lastExchange returns where reqs hold the offer and the answer of call callID's
+// last exchange before re-INVITE c, each -1 if they do not, and its name. It
+// is that of the last of the re-INVITEs accepted before c, or else the first
+// offer and answer of none of the re-INVITEs all.
+func lastExchange(reqs []ngstream.Message, callID string, c uint32, all, accepted []uint32) (offer, answer int, what string) {
+	last := uint32(0)
+	for _, a := range accepted {
+		if a < c {
+			last = max(last, a)
+		}
+	}
+	if last == 0 {
+		first := func(cmd string) int {
+			return slices.IndexFunc(reqs, func(r ngstream.Message) bool {
+				id := ngString(r, "dra-request-id")
+				return ngString(r, "command") == cmd && !slices.ContainsFunc(all, func(c uint32) bool { return strings.HasPrefix(id, requestPrefix(callID, c)) })
+			})
+		}
+		return first("offer"), first("answer"), "the call"
+	}
+	of := func(cmd, suffix string) int {
+		return slices.IndexFunc(reqs, func(r ngstream.Message) bool {
+			id := ngString(r, "dra-request-id")
+			return ngString(r, "command") == cmd && strings.HasPrefix(id, requestPrefix(callID, last)) && strings.HasSuffix(id, suffix)
+		})
+	}
+	return of("offer", "-ro"), of("answer", "-a"), fmt.Sprintf("re-INVITE %d", last)
 }
 
 // deleted returns why reqs, the NG requests of a call to its relay, hold
@@ -301,7 +340,7 @@ func (r Run) due(c call, reqs []ngstream.Message, cs []uint32, kam, b, relay net
 		if !ok {
 			continue
 		}
-		_, lacks, _ := undone(reqs, c.ID, []uint32{cseq})
+		_, lacks, _ := undone(reqs, c.ID, []uint32{cseq}, nil)
 		if c.Lacks == "" {
 			_, more := relayed(r.Bridge, kam, b, c.ID, []uint32{cseq}, c.Legs.RelayForCallee.RTP)
 			lacks = append(lacks, more...)
@@ -309,13 +348,13 @@ func (r Run) due(c call, reqs []ngstream.Message, cs []uint32, kam, b, relay net
 		undoes := early(got.At) && got.Status != 408 && got.Status != 481 // RFC 3261 14.1
 		replied := slices.ContainsFunc(reqs, func(q ngstream.Message) bool {
 			id := ngString(q, "dra-request-id")
-			return strings.HasPrefix(id, requestPrefix(c.ID, cseq)) && strings.HasSuffix(id, "-v1-xo") &&
+			return strings.HasPrefix(id, requestPrefix(c.ID, cseq)) && strings.HasSuffix(id, "-xo") &&
 				slices.ContainsFunc(r.Bridge, func(u capture.UDP) bool {
 					return u.Src == relay && early(u.At) && bytes.HasPrefix(u.Payload, []byte(q.Cookie+" "))
 				})
 		})
 		for _, why := range lacks {
-			if (undoes || !strings.HasSuffix(why, "-v1-xo") && !strings.HasSuffix(why, "-rb")) && (replied || !strings.HasSuffix(why, "-v1-xa")) {
+			if (undoes || !strings.HasSuffix(why, "-xo") && !strings.HasSuffix(why, "-rb")) && (replied || !strings.HasSuffix(why, "-xa")) {
 				due = append(due, why)
 			}
 		}
@@ -332,7 +371,7 @@ func M13(r Run, queries []Query) (obs []g1.Observation, notes []string) {
 }
 
 // undo is restored, or what a case checks in its place.
-type undo func(reqs []ngstream.Message, callID string, cs []uint32) (fails, missing, notes []string)
+type undo func(reqs []ngstream.Message, callID string, cs, accepted []uint32) (fails, missing, notes []string)
 
 // refusals judges case kase, a call like M13's whose two re-INVITEs end
 // with codes, and are undone at the relay as undone checks. ua-a cancels
@@ -351,7 +390,7 @@ func (r Run) refusals(kase string, codes []int, queries []Query, undone undo) (o
 	rollbacks, _ := requests(r.Bridge, kam.Addr(), relay, rollbackCall+c.ID)
 	reqs = append(reqs, rollbacks...)
 	slices.SortStableFunc(reqs, func(x, y ngstream.Message) int { return x.At.Compare(y.At) })
-	ng, missing, notes := undone(reqs, c.ID, cs)
+	ng, missing, notes := undone(reqs, c.ID, cs, nil)
 	var ngVoids, branches []string
 	if err != nil {
 		ngVoids = append(ngVoids, "the bridge capture: "+err.Error())

@@ -109,7 +109,7 @@ func M19(r Run, queries []Query, relay RelayLog) (obs []g1.Observation, notes []
 // otherImage judges M19 when, as why says, the relay had no RTPengine 26.3
 // to roll back: all but how the re-INVITEs were undone.
 func (r Run) otherImage(queries []Query, why string) (obs []g1.Observation, notes []string) {
-	obs, notes = r.refusals("m19", m13Codes, queries, func([]ngstream.Message, string, []uint32) (_, _, _ []string) { return nil, nil, nil })
+	obs, notes = r.refusals("m19", m13Codes, queries, func([]ngstream.Message, string, []uint32, []uint32) (_, _, _ []string) { return nil, nil, nil })
 	for i, o := range obs {
 		if o.Kind == "m19-ng" && o.Result == "holds" {
 			obs[i] = g1.NewObservation(o.Kind, nil, []string{why})
@@ -122,7 +122,7 @@ func (r Run) otherImage(queries []Query, why string) (obs []g1.Observation, note
 // do not hold after the offer of each re-INVITE cs, which must have the flag
 // track-state, a rollback of it, or that they hold a restore. missing names
 // the requests that reqs lacks.
-func rolledBack(reqs []ngstream.Message, callID string, cs []uint32) (fails, missing, notes []string) {
+func rolledBack(reqs []ngstream.Message, callID string, cs, _ []uint32) (fails, missing, notes []string) {
 	for _, c := range cs {
 		prefix := requestPrefix(callID, c)
 		find := func(cmd, suffix string) int {
