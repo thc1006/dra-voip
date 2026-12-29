@@ -17,6 +17,8 @@ limitations under the License.
 package g3
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -28,21 +30,29 @@ import (
 	corev1 "k8s.io/api/core/v1"
 
 	"github.com/thc1006/dra-voip/test/e2e/g1"
+	"github.com/thc1006/dra-voip/test/e2e/g2"
+	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/topology"
 )
+
+// handoverCall is the call of x03handover.sh.
+var handoverCall = g0a.Call{Caller: "ua-a", Callee: "ua-b", Duration: 120 * time.Second}
 
 // handover is what x03handover.sh left: a Restart whose voip-controller
 // after it is the second one, how many Pods voip-controller had before it,
-// and the first leader's Pod after it and its log until it ended.
+// the first leader's Pod after it and its log until it ended, and until when
+// the caller's log shows the call up.
 type handover struct {
 	Restart
 	Pods   int
 	Old    *corev1.Pod
 	OldLog []byte
+	UpTo   time.Time
 }
 
 // handoverPrecondition judges x03-precondition: two voip-controllers ran,
 // and then the first one was stopped until the fence to the second one's
-// term, and went on.
+// term, and went on within the call.
 func handoverPrecondition(h handover) g1.Observation {
 	var voids []string
 	if h.Pods != 2 {
@@ -55,6 +65,9 @@ func handoverPrecondition(h handover) g1.Observation {
 			voids = append(voids, fmt.Sprintf("no mark %s, or one at %s before %s", m, at, last))
 		}
 		last = at
+	}
+	if !last.Before(h.UpTo) {
+		voids = append(voids, fmt.Sprintf("ua-a's log shows the call up until %s, not past %s", h.UpTo, last))
 	}
 	return g1.NewObservation("x03-precondition", nil, voids)
 }
@@ -93,12 +106,17 @@ func setsCurrent(l LabRestart) g1.Observation {
 	return g1.NewObservation(kind, fails, nil)
 }
 
+// uaLogs stands for the pjsua.log of both UAs in handoverFiles.
+const uaLogs = "the UAs' logs"
+
 // handoverFiles is x03Files for x03handover.sh.
 var handoverFiles = func() map[string]g1.Files {
 	files := maps.Clone(x03Files)
-	files["x03-precondition"] = g1.Files{Needs: []string{"marks.tsv", "controller-both.json"}}
+	files["x03-precondition"] = g1.Files{Needs: []string{"marks.tsv", "controller-both.json", uaLogs}}
 	files["x03-old-leader-ended"] = g1.Files{Needs: []string{"marks.tsv", "controller-before.json", "controller-after.json"}, Reads: []string{"controller-old.log"}}
 	files["x03-sets-current"] = files["x03-fence-first"]
+	files["x03-call-kept"] = g1.Files{Reads: []string{uaLogs}}
+	files["m15-heard-throughout"] = g1.Files{}
 	return files
 }()
 
@@ -134,7 +152,21 @@ func X03Handover(dir string) ([]g1.Observation, error) {
 	}
 	l := readLabRestart(dir, unread)
 
-	obs := unread.Judge(handoverFiles, handoverPrecondition(h), oldLeaderEnded(h), ControllerWorks(h.Restart), RelaysKept(h.Restart),
+	call := filepath.Join(dir, "handover", "call")
+	caller, aerr := os.ReadFile(filepath.Join(call, "ua-a", "out", "pjsua.log"))
+	callee, berr := os.ReadFile(filepath.Join(call, "ua-b", "out", "pjsua.log"))
+	sides, err := g2.ReadSides(bytes.NewReader(caller), bytes.NewReader(callee))
+	unread.Note(uaLogs, errors.Join(aerr, berr, err))
+	resumed := h.Marks["resume"]
+	h.UpTo = g2.UpUntil(caller, resumed, sides.CallID)
+	kept := g1.Observation{Kind: "x03-call-kept", Result: "holds"}
+	if err := g2.Dropped(caller, callee, resumed); err != nil {
+		kept = g1.NewObservation(kept.Kind, []string{err.Error()}, nil)
+	}
+	// Throughout takes only the UAs' tones from the topology.
+	heard, _ := g2.Throughout(call, topology.G0a(), handoverCall)
+
+	obs := unread.Judge(handoverFiles, handoverPrecondition(h), kept, heard, oldLeaderEnded(h), ControllerWorks(h.Restart), RelaysKept(h.Restart),
 		BlocksKept(h.Restart), TermRaised(l, h.Restart), FenceFirst(l), setsCurrent(l), KamailioKept(l))
 	obs[0] = besideFail(obs[0], "x03-restart", obs[1:])
 	return obs, nil
