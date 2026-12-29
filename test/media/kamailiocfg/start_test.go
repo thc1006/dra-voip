@@ -329,7 +329,7 @@ func startSerial(t *testing.T, cfg []byte, list, extra string) *g2 {
 		Image:       kamailiocfg.Image,
 		Labels:      map[string]string{"io.dravoip.tool": "g2cfg-test"},
 		HostNetwork: true,
-		// The test dials the ctl socket, which g2.cfg makes 0600.
+		// The test dials the ctl socket, which g2.cfg opens only to Kamailio's user and group.
 		AsCaller: true,
 		// WaitLog reads the stream: a podman logs call can outlast its wait (#3036).
 		FollowLogs: true,

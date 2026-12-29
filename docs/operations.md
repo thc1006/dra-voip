@@ -1194,6 +1194,12 @@ add new ones. `<chart>` is the chart's directory in the new release's source tre
    `ensure CRDs are installed first`: go on with `make apply-crds`. *Run against an API
    server without nodes.*
 
+   With `witness.source` kamailio, the chart refuses a `kamailio.listen` whose port is
+   below 1024, since Kamailio no longer runs as root. Before `make apply-crds`, choose
+   another port and change it at the UAs too, then add
+   `--set kamailio.listen=<address>:<port>` to the command below. *Not yet run from this
+   guide.*
+
    If the release sets `controller.metricsPort`, also pass `controller.metricsFrom` in the
    command below, with `--set-json` or a values file. Where the network plugin enforces
    NetworkPolicy, the new chart's policy otherwise stops the scrapes, also from a Prometheus

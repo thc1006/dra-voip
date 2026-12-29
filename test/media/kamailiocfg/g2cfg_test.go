@@ -275,7 +275,7 @@ func TestG2ConfigSettings(t *testing.T) {
 		"permissions.address_file":         {"/etc/kamailio/dra-voip/ua.list"},
 		"permissions.load_backends":        {"1"},
 		"ctl.binrpc":                       {"unix:/run/kamailio/kamailio_ctl"},
-		"ctl.mode":                         {"0600"},
+		"ctl.mode":                         {"0660"},
 	}
 	for k, v := range params {
 		if _, ok := wantParams[k]; !ok {

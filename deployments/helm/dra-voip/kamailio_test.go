@@ -63,30 +63,30 @@ func TestKamailioPod(t *testing.T) {
 		t.Errorf("serviceAccountName %q, automount %v, hostNetwork %v, nodeSelector %v; want the executor's, no automount, "+
 			"the host network of a control plane node", p.ServiceAccountName, p.AutomountServiceAccountToken, p.HostNetwork, p.NodeSelector)
 	}
-	// The namespace is exempt from Pod Security Admission.
-	if s := p.SecurityContext; s == nil || s.SeccompProfile == nil || s.SeccompProfile.Type != corev1.SeccompProfileTypeRuntimeDefault {
-		t.Errorf("Pod securityContext %+v, want seccompProfile RuntimeDefault", s)
+	// The namespace is exempt from Pod Security Admission. A group set for
+	// the Pod would be every container's.
+	if s := p.SecurityContext; s == nil || s.SeccompProfile == nil || s.SeccompProfile.Type != corev1.SeccompProfileTypeRuntimeDefault ||
+		s.RunAsGroup != nil || s.FSGroup != nil || len(s.SupplementalGroups) != 0 {
+		t.Errorf("Pod securityContext %+v, want seccompProfile RuntimeDefault and no groups", s)
 	}
 	byName := map[string]corev1.Container{}
 	var names []string
 	// runAsUser is explicit and not the relays' 10001; 70 is postgres in
-	// the PostgreSQL image. Only Kamailio keeps a capability, to bind the
-	// SIP port.
-	users := map[string]int64{"schema": 65534, "database": 70, "postgres": 70, "kamailio": 0, "executor": 0}
+	// the PostgreSQL image. Group 10002 opens the ctl socket.
+	users := map[string][2]int64{"schema": {65534, 65534}, "database": {70, 70}, "postgres": {70, 70},
+		"kamailio": {10002, 10002}, "executor": {0, 10002}}
 	for _, c := range append(slices.Clone(p.InitContainers), p.Containers...) {
 		byName[c.Name], names = c, append(names, c.Name)
 		s := c.SecurityContext
-		if s == nil || s.RunAsUser == nil || *s.RunAsUser != users[c.Name] {
-			t.Fatalf("container %s: securityContext %+v, want runAsUser %d", c.Name, s, users[c.Name])
+		if s == nil || s.RunAsUser == nil || s.RunAsGroup == nil || [2]int64{*s.RunAsUser, *s.RunAsGroup} != users[c.Name] {
+			t.Fatalf("container %s: securityContext %+v, want runAsUser and runAsGroup %d", c.Name, s, users[c.Name])
 		}
-		var add []corev1.Capability
-		if c.Name == "kamailio" {
-			add = []corev1.Capability{"NET_BIND_SERVICE"}
+		if c.Name == "kamailio" && (s.RunAsNonRoot == nil || !*s.RunAsNonRoot) {
+			t.Errorf("kamailio: runAsNonRoot %v, want true", s.RunAsNonRoot)
 		}
 		if s.AllowPrivilegeEscalation == nil || *s.AllowPrivilegeEscalation || s.ReadOnlyRootFilesystem == nil || !*s.ReadOnlyRootFilesystem ||
-			s.Capabilities == nil || !slices.Equal(s.Capabilities.Drop, []corev1.Capability{"ALL"}) || !slices.Equal(s.Capabilities.Add, add) {
-			t.Errorf("container %s: securityContext %+v, want no privilege escalation, a read-only root, all capabilities dropped and %q added",
-				c.Name, s, add)
+			s.Capabilities == nil || !slices.Equal(s.Capabilities.Drop, []corev1.Capability{"ALL"}) || len(s.Capabilities.Add) != 0 {
+			t.Errorf("container %s: securityContext %+v, want no privilege escalation, a read-only root and all capabilities dropped", c.Name, s)
 		}
 	}
 	if !slices.Equal(names, []string{"schema", "database", "postgres", "kamailio", "executor"}) {
@@ -191,12 +191,25 @@ func TestKamailioDatabase(t *testing.T) {
 	if !slices.Contains(k.Env, corev1.EnvVar{Name: "PGHOST", Value: "/run/postgresql"}) {
 		t.Errorf("kamailio: env %+v, want PGHOST=/run/postgresql", k.Env)
 	}
-	// The only rule: peer, for root and postgres as kamailio.
+	// The only rule: peer, for kamailio, root and postgres as kamailio.
 	script := strings.Join(db.Command, "\n")
 	for _, want := range []string{"echo 'local all kamailio peer map=pod' > $d/new/pg_hba.conf\n",
-		`printf 'pod root kamailio\npod postgres kamailio\n' > $d/new/pg_ident.conf`} {
+		`printf 'pod kamailio kamailio\npod root kamailio\npod postgres kamailio\n' > $d/new/pg_ident.conf`} {
 		if !strings.Contains(script, want) {
 			t.Errorf("database: script\n%s\nwant the line %s", script, want)
+		}
+	}
+	// PostgreSQL finds the name of Kamailio's user in its /etc/passwd.
+	if !slices.ContainsFunc(pg.VolumeMounts, func(m corev1.VolumeMount) bool {
+		return m.Name == "cfg" && m.MountPath == "/etc/passwd" && m.SubPath == "passwd" && m.ReadOnly
+	}) {
+		t.Errorf("postgres: mounts %+v, want cfg's passwd read-only at /etc/passwd", pg.VolumeMounts)
+	}
+	var cm corev1.ConfigMap
+	get(t, mustRender(t), "ConfigMap", "kamailio-cfg", &cm)
+	for _, want := range []string{"root:x:0:", "postgres:x:70:", "kamailio:x:10002:"} {
+		if !strings.Contains("\n"+cm.Data["passwd"], "\n"+want) {
+			t.Errorf("passwd %q, want a line %s", cm.Data["passwd"], want)
 		}
 	}
 }
@@ -506,6 +519,7 @@ func TestKamailioValues(t *testing.T) {
 		want string
 	}{
 		{[]string{"--set", "kamailio.listen=192.0.2.1"}, `kamailio.listen must be IPv4:port, not "192.0.2.1"`},
+		{[]string{"--set", "kamailio.listen=192.0.2.1:1023"}, `its port must be 1024 or above, not "192.0.2.1:1023"`},
 		{[]string{"--set", "kamailio.uaList="}, "kamailio.uaList: list the UAs' addresses"},
 		{[]string{"--set", "kamailio.srtp=true", "--set", "kamailio.dtls=true"}, "kamailio.srtp and kamailio.dtls: set one, not both"},
 		{[]string{"--set", "images.executor="}, `images.executor must be NAME@sha256:<64 hex>, not ""`},
