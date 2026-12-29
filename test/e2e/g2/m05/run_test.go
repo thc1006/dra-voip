@@ -126,7 +126,7 @@ func pcapOf(t *testing.T, udps []capture.UDP) []byte {
 // The unarmed control is INVALID: the driver of these files stopped early.
 func TestM05Judge(t *testing.T) {
 	dir := unarmed(t)
-	obs, err := Judge(dir)
+	obs, err := Judge(dir, testBatch)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +135,7 @@ func TestM05Judge(t *testing.T) {
 		kinds = append(kinds, o.Kind)
 	}
 	if want := []string{"gatefault-hits", "m05-captures", "m05-schedule", "m05-files", "m05-stall",
-		"m05-placement", "m05-cutoff", "m05-n1", "m05-c1-dialog", "m05-c2-answer", "m05-journal", "m05-kept", "m05-c3-refused",
+		"m05-placement", "m05-cutoff", "m05-n1", "m05-c1-dialog", "m05-c1-media", "m05-c2-answer", "m05-journal", "m05-kept", "m05-c3-refused",
 		"m05-barrier", "m05-c5-dropped", "m05-drain", "gatefault-image", "gatefault-leak"}; !slices.Equal(kinds, want) {
 		t.Errorf("kinds %q, want %q", kinds, want)
 	}
@@ -206,6 +206,7 @@ type passing struct {
 	skipped  bool    // and its block went to Available all the same
 	unlogged int     // a step that the trigger log lacks, if any
 	stopped  float64 // when the bridge's capture ended, if early
+	c1       c1Files
 }
 
 func passingRun() passing {
@@ -237,6 +238,9 @@ func passingRun() passing {
 		cooled:   "Available",
 		bqs:      "{}",
 	}
+	sips, files := c1Call()
+	p.bridge[0], p.c1 = sips[0], files
+	p.bridge = slices.Insert(p.bridge, len(p.bridge)-1, sips[1:]...) // c1's delete stays last
 	for _, r := range [][2]string{{"r1", "m05c1-a"}, {"r2", "m05c5-a"}, {"r3", "m05c2-a"}, {"r4", "m05c5-a"}, {"r5", "m05c2-a"},
 		{"r6", "m05c1-a"}, {"r7", "m05c1-a"}, {"r8", "m05c2-a"}, {"r9", "m05c1-a"}} {
 		p.records = append(p.records, journal.Record{Kind: journal.Request, ID: r[0], CallID: r[1]},
@@ -366,6 +370,7 @@ func (p passing) write(t *testing.T) string {
 		"relay-pod.json": []byte(`{"status":{"initContainerStatuses":[{"name":"install","imageID":"sha256:4c2c"}]}}`)} {
 		must(os.WriteFile(filepath.Join(dir, name), b, 0o600))
 	}
+	p.c1.write(t, dir)
 	return dir
 }
 
@@ -373,7 +378,7 @@ func (p passing) write(t *testing.T) string {
 // its reasons name, sorted, once each.
 func verdictOf(t *testing.T, dir string) (*runjson.Verdict, []string) {
 	t.Helper()
-	obs, err := Judge(dir)
+	obs, err := Judge(dir, testBatch)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -748,6 +753,21 @@ func TestM05JudgeOffSchedule(t *testing.T) {
 		p.steps, p.draining, p.unsealed, p.stopped = 7, true, true, 44
 		p.records, p.backend = p.records[:8], nil
 	}
+	lostResume := func(p *passing) { // Kamailio does not pass c1's resume on, and the driver stops 10 s later
+		noBye(p)
+		p.steps, p.draining, p.unsealed, p.stopped = 7, true, true, 60
+		p.bridge = slices.DeleteFunc(p.bridge, func(u capture.UDP) bool {
+			return u.Src.Addr() != testTopology.UAs[0].IP && bytes.Contains(u.Payload, []byte("CSeq: 3 INVITE"))
+		})
+		p.c1.staysHeld(50)
+	}
+	noAnswer := func(p *passing) { // Kamailio does not pass on the 200 to c1's hold, so ua-a never resumes
+		p.bridge = slices.DeleteFunc(p.bridge, func(u capture.UDP) bool {
+			return bytes.Contains(u.Payload, []byte("CSeq: 3 INVITE")) ||
+				u.Dst.Addr() == testTopology.UAs[0].IP && bytes.Contains(u.Payload, []byte("CSeq: 2 INVITE"))
+		})
+		p.c1.staysHeld(45)
+	}
 	add := func(change func(*passing), more func(*passing)) func(*passing) {
 		return func(p *passing) { change(p); more(p) }
 	}
@@ -759,7 +779,8 @@ func TestM05JudgeOffSchedule(t *testing.T) {
 	}{
 		{"c5's BYE early", early, "INVALID", []string{"gatefault-image", "m05-schedule"}},
 		{"c2 answered before the cutoff", answeredC2, "INVALID", []string{"gatefault-image", "m05-c2-answer", "m05-schedule"}},
-		{"no BYE of c1", noDelete, "INVALID", []string{"gatefault-image", "m05-c1-dialog"}},
+		{"no BYE of c1", noDelete, "INVALID", []string{"gatefault-image", "m05-c1-dialog", "m05-c1-media"}},
+		{"c1's hold not answered at ua-a", noAnswer, "FAIL", []string{"m05-c1-media"}},
 		{"c1's BYE not passed on", add(noDelete, func(p *passing) {
 			p.bridge = append(p.bridge, sipDatagram(80, "BYE", "m05c1-a", 0))
 		}), "FAIL", []string{"m05-c1-dialog"}},
@@ -767,17 +788,23 @@ func TestM05JudgeOffSchedule(t *testing.T) {
 			p.bridge = append(p.bridge, sipDatagram(80, "BYE", "m05c1-a", 0))
 			early(p)
 		}), "FAIL", []string{"m05-c1-dialog"}},
-		{"stopped", stopped, "INVALID", []string{"gatefault-image", "m05-c1-dialog", "m05-c2-answer", "m05-c3-refused",
+		{"stopped", stopped, "INVALID", []string{"gatefault-image", "m05-c1-dialog", "m05-c1-media", "m05-c2-answer", "m05-c3-refused",
 			"m05-c5-dropped", "m05-cutoff", "m05-drain", "m05-n1", "m05-schedule"}},
+		{"stopped, and R sends c1 nothing for 3 s", add(stopped, func(p *passing) { p.c1.relayStops(20, 23) }), "FAIL", []string{"m05-c1-media"}},
+		{"stopped, R sends c1 nothing for 3 s, and rtp.pcap is missing", add(stopped, func(p *passing) {
+			p.c1.relayStops(20, 23)
+			p.c1.edit = map[string]func([]byte) []byte{"rtp.pcap": nil}
+		}), "FAIL", []string{"m05-c1-media"}},
+		{"stopped after c1's resume did not reach ua-b", lostResume, "FAIL", []string{"m05-c1-media"}},
 		{"stopped after the drain, block cleaned early", func(p *passing) { p.steps, p.cleaning = 6, 111 }, "FAIL", []string{"m05-drain"}},
 		{"stopped after the drain", func(p *passing) { p.steps = 7 }, "INVALID", []string{"gatefault-image", "m05-schedule"}},
-		{"stopped in the calls", inCall, "INVALID", []string{"gatefault-image", "m05-c1-dialog", "m05-c2-answer", "m05-c5-dropped", "m05-drain", "m05-schedule"}},
+		{"stopped in the calls", inCall, "INVALID", []string{"gatefault-image", "m05-c1-dialog", "m05-c1-media", "m05-c2-answer", "m05-c5-dropped", "m05-drain", "m05-schedule"}},
 		{"stopped in the calls, journal ended", add(inCall, func(p *passing) {
 			p.records = append(p.records, journal.Record{Kind: journal.Terminated, ID: "e1", Result: "Lost"})
 		}), "FAIL", []string{"m05-drain"}},
 		{"stopped after the drain, journal not sealed", func(p *passing) { p.steps, p.unsealed = 7, true }, "FAIL", []string{"m05-drain"}},
 		{"drain not ended, step 3 not logged", func(p *passing) { p.draining, p.unsealed, p.unlogged = true, true, 3 }, "FAIL", []string{"m05-drain"}},
-		{"no BYE of c1, drain not ended", add(noBye, inDrain), "INVALID", []string{"gatefault-image", "m05-c1-dialog", "m05-c5-dropped", "m05-drain"}},
+		{"no BYE of c1, drain not ended", add(noBye, inDrain), "INVALID", []string{"gatefault-image", "m05-c1-dialog", "m05-c1-media", "m05-c5-dropped", "m05-drain"}},
 		{"no BYE of c1, drain not ended, c1 dropped", add(add(noBye, inDrain), func(p *passing) {
 			p.records = append(p.records, journal.Record{Kind: journal.Dropped, CallID: "m05c1-a"})
 		}), "FAIL", []string{"m05-barrier", "m05-drain"}},
@@ -1133,6 +1160,66 @@ func TestM05JudgeFrameMissed(t *testing.T) {
 			t.Errorf("without frame %d: verdict %s by %q: %s; want INVALID by m05-captures", i, v.Value, kinds, v.Reasons)
 		}
 	}
+}
+
+// A gap that both UAs made themselves is void in whole captures. A capture
+// that is not whole does not show that, and the gap then fails the run.
+func TestM05JudgeMedia(t *testing.T) {
+	cut := func(b []byte) []byte { return b[:len(b)-5] }
+	for _, tc := range []struct {
+		name    string
+		file    string
+		change  func([]byte) []byte
+		verdict runjson.VerdictValue
+		reason  string
+	}{
+		{"whole captures", "", nil, "INVALID", ""},
+		{"a cut bridge.pcap", "bridge.pcap", cut, "FAIL", "not known: bridge.pcap ends inside a record"},
+		{"a cut rtp.pcap", "rtp.pcap", cut, "FAIL", "not known: rtp.pcap ends inside a record"},
+		{"a fragment lost in bridge.pcap", "bridge.pcap", loneFragment, "FAIL", "not known: bridge.pcap has 1 fragments not put together"},
+		{"a fragment lost in rtp.pcap", "rtp.pcap", loneFragment, "FAIL", "not known: rtp.pcap has 1 fragments not put together"},
+	} {
+		p := passingRun()
+		p.c1.stop()
+		dir := p.write(t)
+		if tc.file != "" {
+			changeFile(t, filepath.Join(dir, tc.file), tc.change)
+		}
+		v, kinds := verdictOf(t, dir)
+		if v.Value != tc.verdict || tc.verdict == "FAIL" && !slices.Contains(kinds, "m05-c1-media") || !strings.Contains(fmt.Sprint(v.Reasons), tc.reason) {
+			t.Errorf("%s: verdict %s by %q: %s; want %s with %q", tc.name, v.Value, kinds, v.Reasons, tc.verdict, tc.reason)
+		}
+	}
+}
+
+// A bridge capture that lost only the first 200 to ua-a does not hide what R
+// did before the hold.
+func TestM05JudgeNo200(t *testing.T) {
+	p := passingRun()
+	p.c1.relayStops(30, 33)
+	i := slices.IndexFunc(p.bridge, func(u capture.UDP) bool {
+		return u.Dst.Addr() == testTopology.UAs[0].IP && bytes.HasPrefix(u.Payload, []byte("SIP/2.0 200"))
+	})
+	p.bridge = slices.Delete(p.bridge, i, i+1)
+	dir := p.write(t)
+	changeFile(t, filepath.Join(dir, "bridge.pcap.stderr"), func(b []byte) []byte {
+		return bytes.Replace(b, []byte("\n0 packets dropped"), []byte("\n1 packets dropped"), 1)
+	})
+	if v, kinds := verdictOf(t, dir); v.Value != "FAIL" || !slices.Equal(kinds, []string{"m05-c1-media"}) {
+		t.Errorf("verdict %s by %q: %s, want FAIL by m05-c1-media", v.Value, kinds, v.Reasons)
+	}
+}
+
+// loneFragment returns the little-endian pcap b of Ethernet frames with its
+// last datagram marked as a first fragment, the rest of which never came.
+func loneFragment(b []byte) []byte {
+	b = bytes.Clone(b)
+	last := 0
+	for at := 24; at < len(b); at += 16 + int(binary.LittleEndian.Uint32(b[at+8:])) {
+		last = at
+	}
+	b[last+16+14+6] |= 0x20 // the IPv4 header's more-fragments flag
+	return b
 }
 
 // changeFile writes what change makes of file's content.
