@@ -34,21 +34,23 @@ import (
 // runD14Lab runs d14lab.sh, or d14etcdlab.sh for a variant etcd-*, with
 // extra in its environment on a fake lab whose labctl boots worker-a again
 // at each step on it, whose fault hits name the point of
-// the faults.json written to worker-a, and whose slice watch runs for
-// 30 s, or ends at once with FAKE_WATCH_ENDS set. A second after it
-// starts, the watch calls kubectl slice-event, which the calls show; the
-// slices are tainted from their second read, and the quarantines after
-// the revert are there from their second read. voip-controller runs on
-// worker-b, or on FAKE_CONTROLLER_NODE. ssh fails the commands that match
-// FAKE_SSH_FAIL from match FAKE_SSH_FAIL_FROM on, 1 by default, and else
-// logs what it reads. The relays are candidates from the second read of the
-// SetAuthorities, relay-1's log shows media once a call was placed, and the
-// stage's g0run leaves the run.json of a call between the snapshot and the
-// revert and ends with FAKE_CALL_EXIT, 0 by default. The record has a new
-// writeID at each read, for the first FAKE_WRITES reads when that is set.
-// It returns the output directory, the lab's calls and the driver's error.
-// FAKE_NOT_BACK keeps dra-voip-node from registering after the revert, and
-// FAKE_NOT_READY worker-a from being Ready then.
+// the faults.json written to worker-a, and whose watches of the slices
+// and the record run for 30 s, or end at once with FAKE_WATCH_ENDS set.
+// A get of the kind FAKE_NEWER returns a later version than its watch
+// has. A second after they start, both watches call kubectl slice-event,
+// which the calls show; the slices are tainted from their second read, and
+// the quarantines after the revert are there from their second read.
+// voip-controller runs on worker-b, or on FAKE_CONTROLLER_NODE. ssh fails
+// the commands that match FAKE_SSH_FAIL from match FAKE_SSH_FAIL_FROM on,
+// 1 by default, and else logs what it reads. The relays are candidates
+// from the second read of the SetAuthorities, relay-1's log shows media
+// once a call was placed, and the stage's g0run leaves the run.json of a
+// call between the snapshot and the revert and ends with FAKE_CALL_EXIT, 0
+// by default. The record has a new writeID at each read, for the first
+// FAKE_WRITES reads when that is set. It returns the output directory, the
+// lab's calls and the driver's error. FAKE_NOT_BACK keeps dra-voip-node
+// from registering after the revert, and FAKE_NOT_READY worker-a from
+// being Ready then.
 func runD14Lab(t *testing.T, extra ...string) (string, string, error) {
 	t.Helper()
 	fake := t.TempDir()
@@ -62,9 +64,12 @@ func runD14Lab(t *testing.T, extra ...string) (string, string, error) {
 *"get nodes worker-a --watch"*) echo '{"type": "ADDED", "object": {"metadata": {"name": "worker-a"}}}'; exec sleep 30 ;;
 *"--watch"*)
   sleep 1 && kubectl slice-event >/dev/null
-  echo '{"type": "ADDED", "object": {}}'
+  echo '{"type": "ADDED", "object": {"metadata": {"uid": "u", "resourceVersion": "7"}}}'
   case "$*" in *endpointownerships*) cat "${FAKE_EO_WATCH:-/dev/null}" ;; esac
   [ -n "${FAKE_WATCH_ENDS:-}" ] || exec sleep 30 ;;
+*" -o json --request-timeout=10s")
+  case "$*" in *"get ${FAKE_NEWER:-none} "*) v=8 ;; *) v=7 ;; esac
+  echo '{"items": [{"metadata": {"uid": "u", "resourceVersion": "'$v'"}}]}' ;;
 *"get endpointownerships"*)
   # The API server has no record in the first read after a restore.
   [ ! -e ` + filepath.Join(fake, "restored") + ` ] || second 2 restored-eo || exit 1
@@ -293,8 +298,8 @@ func TestD14LabTimes(t *testing.T) {
 	labfake.WriteFiles(t, map[string]string{
 		log:  before + event("b", "470", "slice-seen", "{}") + event("b", "475", "block-state", `{"block":"b0","to":"Quarantined"}`) + after,
 		disk: before + event("a", "9000", "slice-seen", "{}") + after,
-		watch: `{"object": {"status": {"witness": {"nonce": "n1", "readTime": "1970-01-01T00:02:56.25Z", "counts": [{"dialogs": 1}, {"dialogs": 2}]}}}}
-{"object": {"status": {"witness": {"nonce": "n2", "readTime": "1970-01-01T00:02:59Z"}}}}
+		watch: `{"object": {"metadata": {"uid": "u", "resourceVersion": "7"}, "status": {"witness": {"nonce": "n1", "readTime": "1970-01-01T00:02:56.25Z", "counts": [{"dialogs": 1}, {"dialogs": 2}]}}}}
+{"object": {"metadata": {"uid": "u", "resourceVersion": "7"}, "status": {"witness": {"nonce": "n2", "readTime": "1970-01-01T00:02:59Z"}}}}
 `})
 	want := "first-answer\t1.5\tslice-seen\nwarning\t0.5\tWARN heartbeat not written err=\"connection reset\"\n" +
 		"grant-cas\t1.6\tt1 ok\ngrant-cas\t1.7\tt2 conflict\nprepared\t1.8\tc1\nwitness\t1.25\t3 dialogs\nquarantined\t2.5\tb1\nblockquarantine\t2\tq1 b1 WitnessDialog\n"
@@ -485,6 +490,25 @@ func TestD14LabWatchEnded(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(out, "watch-whole")); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("d14lab.sh with the slice watch ended: stat watch-whole = %v, want it missing", err)
+	}
+}
+
+// A watch that lacks the last version of its object leaves no watch-whole.
+func TestD14LabWatchBehind(t *testing.T) {
+	t.Parallel()
+	for _, variant := range []string{"disk", "etcd-disk"} {
+		for _, kind := range []string{"resourceslices", "endpointownerships"} {
+			t.Run(variant+" "+kind, func(t *testing.T) {
+				t.Parallel()
+				out, calls, err := runD14Lab(t, "D14_VARIANT="+variant, "FAKE_NEWER="+kind, "WATCH_LOOKS=1")
+				if err != nil {
+					t.Fatalf("d14lab.sh: %v\ncalls:\n%s", err, calls)
+				}
+				if _, err := os.Stat(filepath.Join(out, "watch-whole")); !errors.Is(err, fs.ErrNotExist) {
+					t.Errorf("d14lab.sh: stat watch-whole = %v, want it missing", err)
+				}
+			})
+		}
 	}
 }
 
