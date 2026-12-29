@@ -185,7 +185,7 @@ jobs:
   handover:
     runs-on: ubuntu-24.04
     # 30 for the kind node image, 6 for the images and go test's -timeouts.
-    timeout-minutes: 100
+    timeout-minutes: 130
     permissions:
       contents: read
     steps:
@@ -236,6 +236,13 @@ jobs:
           go test ./test/e2e/g1 -tags e2e -count=1 -timeout 20m -v -run '^TestNodeHandoverAPIAway$' -args -env=kind 2>&1 |
             tee "$RUNNER_TEMP/handover-api-away.log" || rc=$?
           ((rc == 0)) && grep -q '^--- PASS: TestNodeHandoverAPIAway ' "$RUNNER_TEMP/handover-api-away.log"
+      - name: Run TestNodeHandoverPartitions
+        if: ${{ !cancelled() }}
+        run: |
+          rc=0
+          go test ./test/e2e/g1 -tags e2e -count=1 -timeout 20m -v -run '^TestNodeHandoverPartitions$' -args -env=kind 2>&1 |
+            tee "$RUNNER_TEMP/handover-partitions.log" || rc=$?
+          ((rc == 0)) && grep -q '^--- PASS: TestNodeHandoverPartitions ' "$RUNNER_TEMP/handover-partitions.log"
 
   # The unit job's runners may keep TMPDIR in memory, where fsync does
   # nothing. These packages sync files, or test how state is opened on a disk.

@@ -30,6 +30,8 @@ import (
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	resourceapi "k8s.io/api/resource/v1"
 
 	planner "github.com/thc1006/dra-voip/internal/plan"
@@ -61,14 +63,11 @@ func TestAddressPartitions(t *testing.T) {
 		t.Fatal(err)
 	}
 	root := strings.TrimSpace(string(out))
-	p := &partitionRun{T: t, c: kind.NewCluster(t, root, t.TempDir(), images(t, root), *inventorySeed), bin: filepath.Join(t.TempDir(), "dra-voip-plan")}
-	if out, err := kind.Command(root, "go", "build", "-o", p.bin, "./cmd/dra-voip-plan"); err != nil {
-		t.Fatalf("%v: %s", err, out)
-	}
-	if _, err := p.c.Kubectl("apply", "-f", p.c.Manifests); err != nil {
+	c := kind.NewCluster(t, root, t.TempDir(), images(t, root), *inventorySeed)
+	if _, err := c.Kubectl("apply", "-f", c.Manifests); err != nil {
 		t.Fatal(err)
 	}
-	p.plan()
+	p := newPartitionRun(t, c)
 	first := make([]map[string]bool, 2)
 	for i, eo := range p.eos {
 		first[i] = map[string]bool{}
@@ -108,13 +107,7 @@ func TestAddressPartitions(t *testing.T) {
 	p.published(won, both)
 	p.published(lost, first[lost])
 
-	patch, err := json.Marshal([]map[string]any{{"op": "add", "path": "/spec/blocks/-", "value": p.next[lost]}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := p.c.Kubectl("patch", "endpointownership", p.eos[lost].Name, "--type=json", "-p", string(patch)); err != nil {
-		t.Fatal(err)
-	}
+	p.appendBlock(lost, p.next[lost])
 	if _, ok := kind.WaitFor(60*time.Second, func() bool {
 		out, err := p.c.Kubectl("get", "events", "--field-selector", "reason=BlockNotPublished", "-o", "jsonpath={.items[*].message}")
 		return err == nil && strings.Contains(string(out), p.next[lost].Name)
@@ -133,6 +126,120 @@ func TestAddressPartitions(t *testing.T) {
 	p.option(true)
 	p.published(lost, first[lost])
 	p.published(won, both)
+}
+
+// TestNodeHandoverPartitions turns node.addressPartitions on in a handover.
+// Each node then publishes an Available block only if its record has the
+// range, and no relay ends. The next new Pod cannot read the
+// AddressPartitions: it is not ready and does not publish its node's block
+// without a range, and the rollout ends once it can read them.
+func TestNodeHandoverPartitions(t *testing.T) {
+	k, want := handoverRun(t, handoverValues...)
+	p := newPartitionRun(t, k.c)
+	if out, err := p.addBlock(0, "next"); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	node := func(i int) string { return p.eos[i].Spec.Owners[0].NodeName }
+	want.blocks[node(0)+"/"+p.next[0].Name] = ""
+
+	// The second record has no range, not even for its relay's block.
+	p.appendBlock(1, p.next[1])
+	var l v1alpha1.EndpointOwnershipList
+	if err := k.get(&l, "endpointownerships"); err != nil {
+		t.Fatal(err)
+	}
+	third, err := NextBlock(l.Items[0], l.Items)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.appendBlock(0, third)
+	// The block without a range on each node.
+	bare := map[string]string{node(0): node(0) + "/" + third.Name, node(1): node(1) + "/" + p.next[1].Name}
+	for _, b := range bare {
+		want.blocks[b] = ""
+	}
+	k.stillServing("the new blocks", want)
+
+	k.setValues("partitions", "node.addressPartitions=true")
+	k.surged()
+	for _, b := range bare {
+		delete(want.blocks, b)
+	}
+	k.stillServing("the handover to node.addressPartitions", want)
+
+	before := map[string]corev1.Pod{}
+	for _, w := range k.c.Workers {
+		before[w] = k.nodePods(w)[0]
+	}
+	k.partitionsVerb("list")
+	if _, err := k.c.Kubectl("rollout", "restart", "-n", "dra-voip-system", "daemonset/dra-voip-node"); err != nil {
+		t.Fatal(err)
+	}
+	var hit string // the worker whose new Pod has the lock
+	if _, ok := kind.WaitFor(2*time.Minute, func() bool {
+		for _, w := range k.c.Workers {
+			if _, other := split(k.nodePods(w), before[w]); other != nil && !containerStartedAt(*other).IsZero() {
+				if _, ok := k.servedBy(w); !ok {
+					hit = w
+				}
+			}
+		}
+		return hit != ""
+	}); !ok {
+		t.Fatal("no new Pod took the lock in 2 minutes")
+	}
+	t.Logf("the new Pod on %s, the node of %s, has the lock", hit, bare[hit])
+	for end := time.Now().Add(45 * time.Second); time.Now().Before(end); time.Sleep(time.Second) { //nolint:forbidigo // poll interval
+		by, ok := k.servedBy(hit)
+		if _, published := k.serving().blocks[bare[hit]]; ok || published {
+			t.Fatalf("without the AddressPartitions: /readyz on %s passes: %v, for Pod %q; %s published: %v; want neither", hit, ok, by, bare[hit], published)
+		}
+	}
+	k.partitionsVerb("get")
+	k.surged()
+	k.stillServing("the return of the AddressPartitions", want)
+}
+
+// partitionsVerb makes verb the only one that dra-voip-node has on
+// AddressPartitions.
+func (k *caseRun) partitionsVerb(verb string) {
+	k.t.Helper()
+	var role rbacv1.ClusterRole
+	if err := k.get(&role, "clusterrole", "dra-voip-node"); err != nil {
+		k.t.Fatal(err)
+	}
+	i := slices.IndexFunc(role.Rules, func(r rbacv1.PolicyRule) bool { return slices.Contains(r.Resources, "addresspartitions") })
+	if i < 0 {
+		k.t.Fatal("the ClusterRole dra-voip-node has no rule for addresspartitions")
+	}
+	patch := fmt.Sprintf(`[{"op": "replace", "path": "/rules/%d/verbs", "value": [%q]}]`, i, verb)
+	if _, err := k.c.Kubectl("patch", "clusterrole", "dra-voip-node", "--type=json", "-p", patch); err != nil {
+		k.t.Fatal(err)
+	}
+}
+
+// newPartitionRun builds dra-voip-plan and writes the plans of the records
+// of c.
+func newPartitionRun(t *testing.T, c *kind.Cluster) *partitionRun {
+	t.Helper()
+	p := &partitionRun{T: t, c: c, bin: filepath.Join(t.TempDir(), "dra-voip-plan")}
+	if out, err := kind.Command(c.Root, "go", "build", "-o", p.bin, "./cmd/dra-voip-plan"); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	p.plan()
+	return p
+}
+
+// appendBlock appends e to the blocks of record i past add-block.
+func (p *partitionRun) appendBlock(i int, e v1alpha1.BlockEntry) {
+	p.Helper()
+	patch, err := json.Marshal([]map[string]any{{"op": "add", "path": "/spec/blocks/-", "value": e}})
+	if err != nil {
+		p.Fatal(err)
+	}
+	if _, err := p.c.Kubectl("patch", "endpointownership", p.eos[i].Name, "--type=json", "-p", string(patch)); err != nil {
+		p.Fatal(err)
+	}
 }
 
 // plan reads the records and writes two plans for each: its present blocks,
