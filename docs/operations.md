@@ -890,6 +890,54 @@ kubectl get setauthorities -o jsonpath='{range .items[*]}{.metadata.name} {.stat
    Kamailio is open again once the admission is `Open`. When the reason keeps starting
    with `Kamailio started incarnation`, do step 2 again. *Not yet run from this guide.*
 
+## After a restore of the API server's data
+
+When the ControlTerm's admission is `Closed`, first do
+[Reopening Kamailio](#reopening-kamailio-after-its-executor-closed-it). A restore can also
+keep the ControlTerm's term and take single SetAuthorities back. The executor refuses a
+SetAuthority whose `spec.revision` is below the one it applied, and Kamailio keeps the
+newer state. voip-controller adds 1 for each change, so the set can stay refused for
+good. The executor logs both revisions, again once a minute, and changes the set's
+`status.readBack` to `Mismatched` if it was `Matched`:
+
+```
+kubectl logs -n kamailio deploy/kamailio -c executor --since=2m |
+  grep -oE 'set [0-9]+: refused revision [^\\"]*' | sort -u
+```
+
+A line reads `set 7: refused revision 5, older than the applied 9`, or
+`set 7: refused revision 9: its content differs from the applied one`. Once voip-controller
+and dra-voip-node run again, print the relay that each of these sets names, and the set's
+RelayEpochs with the UIDs of their relay Pods:
+
+```
+kubectl get setauthority set-<id> -o json | jq -c '.spec | [.claimUID, .epoch, .candidate]'
+kubectl get relayepochs -o json |
+  jq -r '.items[] | select(.spec.setID == <id>) | [.spec.claimUID, .spec.epoch, .spec.podUID, .status.node.phase] | @tsv'
+kubectl get pods -A -o json | jq -r '.items[] | select(.metadata.uid == "<podUID>") | .status.phase'
+```
+
+Raise the revision only in one of these cases:
+
+- the set names no relay (`null` for the claim UID and the epoch);
+- it names the relay whose Pod is `Running`;
+- no relay of the set runs; then first wait until `candidate` is not `true`.
+
+If it names another relay while one runs, wait until voip-controller has written the
+running one, and print the set again. The new revision must be above the applied one, here
+10. For a set whose block its node has retired, also set `.spec.disabled = true` in the same
+write:
+
+```
+kubectl get setauthority set-<id> -o json |
+  jq '.spec.revision = <applied revision> + 1' | kubectl replace -f -
+kubectl get setauthority set-<id> -o json | jq -c '[.spec.revision, .status.revision, .status.readBack]'
+```
+
+If `kubectl replace` fails with a conflict, print the set's relay again, then run the
+command with `kubectl replace` again. The set is applied once its status has the new
+revision and `Matched`. *Not yet run from this guide.*
+
 ## Replacing blocks after a restart of Kamailio
 
 When the executor registers a relay, it writes Kamailio's incarnation to

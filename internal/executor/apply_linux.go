@@ -91,7 +91,12 @@ func (e *Executor) apply(ctx context.Context, id int32) error {
 	}
 	switch {
 	case s.Revision < old.Revision:
-		return fmt.Errorf("set %d: %w revision %d, older than the applied %d", id, errRefused, s.Revision, old.Revision)
+		err := fmt.Errorf("set %d: %w revision %d, older than the applied %d", id, errRefused, s.Revision, old.Revision)
+		// Matched would say that Kamailio holds this revision.
+		if sa.Status.ReadBack == "Matched" {
+			err = errors.Join(err, e.ack(ctx, sa, r, "Mismatched"))
+		}
+		return err
 	case s.Revision == old.Revision && want.Content != old.Content:
 		return fmt.Errorf("set %d: %w revision %d: its content differs from the applied one", id, errRefused, s.Revision)
 	}
