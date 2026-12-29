@@ -280,6 +280,7 @@ func TestRun(t *testing.T) {
 		{"-state s -out o -relays f -ssh k -netem ua-a,ua-b", nil, 0, options{"s", "o", "f", "k", "ua-a,ua-b", 0}},
 		{"-state s -out o -relays f -ssh k -netem ua-a,ua-b -netem-rtp 4100", nil, 0, options{"s", "o", "f", "k", "ua-a,ua-b", 4100}},
 		{"-state s -out o -relays f -ssh k -netem ua-a -netem-rtp 69636", nil, 2, options{}},
+		{"-state s -out o -relays f -ssh k -netem ua-a -netem-rtp 0", nil, 2, options{}},
 		{"-state s -out o -relays f -ssh k -netem-rtp 4100", nil, 2, options{}},
 		{"-state s -out o -netem ua-a", nil, 2, options{}},
 		{"-state s -out o -relays f", nil, 2, options{}},

@@ -254,6 +254,7 @@ func TestSudoRefused(t *testing.T) {
 		call("tc filter add dev lm-ua-1 parent 1: protocol ip prio 1 u32 match ip dst 10.77.0.21/32 match ip protocol 17 0xff match ip dport 40000 0xc000 flowid 1:2"),
 		call("tc filter add dev lm-ua-1 parent 1: protocol ip prio 1 u32 match ip dst 10.77.0.21/32 match ip protocol 17 0xff match ip dport 4102 0xfffe flowid 1:2"),
 		call("tc filter add dev lm-ua-1 parent 1: protocol ip prio 1 u32 match ip dst 10.77.0.21/32 match ip protocol 17 0xff match ip dport 4100 0xc000 flowid 1:2"),
+		call("tc filter add dev lm-ua-1 parent 1: protocol ip prio 1 u32 match ip src 10.77.0.11/32 match ip dst 10.77.0.21/32 match ip protocol 17 0xff match ip dport 4100 0xfffe flowid 1:2"),
 		call("tc filter add dev lm-ua-1 parent 1: protocol ip prio 1 u32 match ip src 10.77.0.12/32 match ip dst 10.77.0.21/32 match ip protocol 17 0xff match ip dport 4000 0xc000 flowid 1:2"),
 		call("tc filter add dev lm-ua-1 parent 1: protocol ip prio 1 u32 match ip src 10.77.0.12/32 match ip dst 10.77.0.21/32 match ip dport 40000 0xc000 flowid 1:2"),
 		call("tc filter add dev lm-ua-1 parent 1: protocol ip prio 1 u32 match ip src 10.77.0.12/32 match ip dst 10.77.0.21/32 match ip protocol 1 0xff match ip dport 40000 0xc000 flowid 1:2"),

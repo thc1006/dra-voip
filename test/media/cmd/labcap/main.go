@@ -88,6 +88,9 @@ func run(ctx context.Context, args []string, stderr io.Writer, capt func(context
 	fs.StringVar(&o.netem, "netem", "", "")
 	fs.Func("netem-rtp", "", func(s string) error {
 		port, err := strconv.ParseUint(s, 10, 16)
+		if err == nil && port == 0 {
+			err = errors.New("no RTP port")
+		}
 		o.netemRTP = uint16(port)
 		return err
 	})
