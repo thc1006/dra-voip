@@ -19,8 +19,10 @@ limitations under the License.
 package kamailiocfg_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"math/rand/v2"
+	"net/http"
 	"strings"
 	"syscall"
 	"testing"
@@ -35,11 +37,23 @@ import (
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
+// The orders of TestControllerHandover: when the old leader's held write of
+// set 7 goes on.
+const (
+	// The old leader resumes after the new one changed the membership.
+	orderResumed = "resumed"
+	// The new leader wrote first.
+	orderAfter = "after"
+	// The new leader has its term and has written nothing.
+	orderBefore = "before"
+)
+
 // handoverTest has one voip-controller that leads and one that stands by.
 type handoverTest struct {
 	*cluster
 	t       *testing.T // of the whole test
 	k       *g2
+	tr      *executorTrace
 	kc      kubernetes.Interface
 	terms   *kube.ControlTerms
 	sets    *kube.SetAuthorities
@@ -144,21 +158,73 @@ func (h *handoverTest) signal(t *testing.T, p *controllerProcess, s syscall.Sign
 	}
 }
 
-// run stops the leader, changes the membership while another voip-controller
-// takes over, and lets the old leader go on.
-func (h *handoverTest) run(t *testing.T, rng *rand.Rand) {
+// run stops the leader while its write of set 7 is under way, until another
+// voip-controller leads.
+func (h *handoverTest) run(t *testing.T, order string, rng *rand.Rand) {
 	t.Helper()
-	old := h.leader
-	h.leader = h.start()
+	old, next := h.leader, h.start()
+	h.leader = next
 	before := h.set(t).Spec
-	term, want := before.Term+1, !before.Candidate
+	term := before.Term + 1
+	// The held write makes the set a candidate or withdraws it, and the new
+	// leader ends with the other.
+	want := before.Candidate
+	h.tr.mu.Lock()
+	h.tr.wrote = nil
+	h.tr.mu.Unlock()
 
 	time.Sleep(pause(rng, time.Second)) //nolint:forbidigo // the run's random timing
+	call := old.link.hold(http.MethodPut, "/setauthorities/set-7")
+	h.nodeReady(t, !want)
+	var stale v1alpha1.SetAuthority
+	if err := json.Unmarshal(receive(t, call.held, "write of the old leader"), &stale); err != nil {
+		t.Fatal(err)
+	}
+	if stale.Spec.Candidate == want {
+		t.Fatalf("the old leader writes %+v, want candidate %t", stale.Spec, !want)
+	}
 	h.signal(t, old, syscall.SIGSTOP)
-	h.nodeReady(t, want)
-	h.waitSet(t, term, want)
+	release := func(code int) {
+		t.Helper()
+		close(call.send)
+		if got := receive(t, call.code, "answer to the old leader's write"); got != code {
+			t.Errorf("the old leader's write of term %d got %d, want %d", stale.Spec.Term, got, code)
+		}
+	}
+	if order != orderResumed {
+		h.nodeReady(t, want)
+	}
+	first := next.link.hold(http.MethodPut, "/setauthorities/set-7")
+	if !eventuallyWithin(time.Minute, func() bool { return h.term(t).Spec.Term == term }) {
+		t.Fatalf("no voip-controller raised the term to %d in a minute", term)
+	}
+	time.Sleep(pause(rng, 3*time.Second)) //nolint:forbidigo // the run's random timing
+	if order == orderBefore {
+		release(http.StatusOK)
+		refused := fmt.Sprintf("set 7: refused term %d: the ControlTerm has %d", stale.Spec.Term, term)
+		if !eventuallyWithin(30*time.Second, func() bool {
+			h.tr.mu.Lock()
+			defer h.tr.mu.Unlock()
+			return h.tr.term == term && h.tr.spec == stale.Spec && strings.Contains(logged(h.tr.log), refused)
+		}) {
+			t.Fatalf("the executor did not read %+v and log %q", stale.Spec, refused)
+		}
+	}
+	receive(t, first.held, "write of the new leader")
+	close(first.send)
+	h.waitSet(t, term, want != (order == orderResumed))
+	if order == orderResumed {
+		h.nodeReady(t, want)
+		h.waitSet(t, term, want)
+		h.signal(t, old, syscall.SIGCONT)
+	}
 	time.Sleep(pause(rng, time.Second)) //nolint:forbidigo // the run's random timing
-	h.signal(t, old, syscall.SIGCONT)
+	if order != orderBefore {
+		release(http.StatusConflict)
+	}
+	if order != orderResumed {
+		h.signal(t, old, syscall.SIGCONT)
+	}
 	if err := receive(t, old.exited, "end of the old leader"); err == nil || !strings.Contains(logged(old.log), "lost the Lease") {
 		t.Errorf("the old leader ended with %v, want it to end as it lost the Lease", err)
 	}
@@ -167,20 +233,32 @@ func (h *handoverTest) run(t *testing.T, rng *rand.Rand) {
 	if s, ack := h.set(t).Spec, h.term(t).Status.FenceAck; s.Term != term || s.Candidate != want || ack.Term != term {
 		t.Errorf("set 7 %+v, fenceAck %+v; want term %d and candidate %t", s, ack, term, want)
 	}
+	h.tr.mu.Lock()
+	for _, w := range h.tr.wrote {
+		if w.term == term && w.spec.Term < term && w.value == candKey(stale.Spec) {
+			t.Errorf("the executor wrote %q of term %d after it read term %d", w.value, w.spec.Term, w.term)
+		}
+	}
+	h.tr.mu.Unlock()
+
+	// The next run's held write goes the other way.
+	h.nodeReady(t, !want)
+	h.waitSet(t, term, !want)
+	h.kamailioHas(t)
 }
 
 // TestControllerHandover hands Kamailio over between two voip-controller
-// processes against kube-apiserver with the chart's RBAC and policies: the
-// leader is stopped until the other one leads. Kamailio ends with the new
-// leader's membership.
+// processes, in sequence 1 of #2948 and in orders of X03, against
+// kube-apiserver with the chart's RBAC and policies. Kamailio takes no
+// write of the old leader once the executor read the new term, and ends with
+// the new leader's membership.
 func TestControllerHandover(t *testing.T) {
 	t.Parallel()
 	runs, seed := seqRuns(t, 1)
 	b := newNGBackend(t, false)
 	c := startCluster(t, b.addr)
 	k, _, db := seqKamailio(t, b.sock(7))
-	c.runExecutor(t, k, db)
-	h := &handoverTest{cluster: c, t: t, k: k}
+	h := &handoverTest{cluster: c, t: t, k: k, tr: c.runExecutor(t, k, db)}
 	cfg := &rest.Config{Host: c.URL}
 	var err error
 	if h.kc, err = kubernetes.NewForConfig(cfg); err != nil {
@@ -199,10 +277,18 @@ func TestControllerHandover(t *testing.T) {
 	}
 	h.kamailioHas(t)
 
-	for run := range runs {
-		h.run(t, rand.New(rand.NewPCG(seed, uint64(run))))
-		if t.Failed() {
-			t.Fatalf("run %d failed", run)
+	for i, order := range []string{orderResumed, orderAfter, orderBefore} {
+		ok := t.Run(order, func(t *testing.T) {
+			for run := range runs {
+				h.run(t, order, rand.New(rand.NewPCG(seed, uint64(i*runs+run))))
+				if t.Failed() {
+					t.Fatalf("run %d failed", run)
+				}
+			}
+		})
+		// The next order starts from what this one leaves.
+		if !ok {
+			break
 		}
 	}
 }
