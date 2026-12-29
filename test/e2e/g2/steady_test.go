@@ -28,6 +28,7 @@ import (
 
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/playfile"
+	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/tone"
 	"github.com/thc1006/dra-voip/test/media/topology"
 	"github.com/thc1006/dra-voip/test/media/wav"
@@ -141,19 +142,23 @@ func TestThroughout(t *testing.T) {
 		seconds, from int    // ua-a's recording, silent from second from
 		echo          [3]int // from sample, to sample, ua-a's own tone at 1/n
 		heard         bool
-		want          string // in the error; "" for none
+		results       string // Throughout's, for the peer's tone and for its own
+		want          string // in the reasons; "" for none
 	}{
-		{"whole", 30, 30, [3]int{}, true, ""},
-		{"silent from second 17", 30, 17, [3]int{}, true, "ua-a does not hear ua-b throughout: second 17 of the recording, 00:00:17"},
-		{"short", 20, 20, [3]int{}, false, "recorded 20s of a 30s call"},
-		{"a frame in the middle second", 30, 30, [3]int{118000, 118160, 1}, false, ""},
-		{"echo throughout", 30, 30, [3]int{0, 240000, 50}, false, "second 3 of the recording: its own 643 Hz"},
-		{"echo of 200 ms", 30, 30, [3]int{42000, 43600, 1}, true, "second 5 of the recording: its own 643 Hz"},
-		{"echo of 80 ms", 30, 30, [3]int{42000, 42640, 1}, true, ""},
-		{"echo for two seconds", 30, 30, [3]int{64000, 80000, 50}, true, ""},
-		{"echo for three seconds", 30, 30, [3]int{64000, 88000, 50}, true, "second 10 of the recording: its own 643 Hz"},
-		{"echo in the first second", 30, 30, [3]int{0, 8000, 1}, true, ""},
-		{"echo in the last second", 30, 30, [3]int{232000, 240000, 1}, true, ""},
+		{"whole", 30, 30, [3]int{}, true, "holds holds", ""},
+		{"silent from second 17", 30, 17, [3]int{}, true, "fail holds", "ua-a does not hear ua-b throughout: second 17 of the recording, 00:00:17"},
+		{"short", 20, 20, [3]int{}, false, "void void", "ua-a recorded 20s of a 30s call"},
+		{"a frame in the middle second", 30, 30, [3]int{118000, 118160, 1}, false, "holds holds", ""},
+		{"echo throughout", 30, 30, [3]int{0, 240000, 50}, false, "holds fail", "ua-a hears itself: second 3 of the recording: its own 643 Hz"},
+		{"echo a little over the bound", 30, 30, [3]int{0, 240000, 90}, false, "holds fail", "ua-a hears itself: second 3"},
+		{"echo a little under the bound", 30, 30, [3]int{0, 240000, 110}, true, "holds holds", ""},
+		{"echo of 200 ms", 30, 30, [3]int{42000, 43600, 1}, true, "holds fail", "second 5 of the recording: its own 643 Hz"},
+		{"echo of 80 ms", 30, 30, [3]int{42000, 42640, 1}, true, "holds holds", ""},
+		{"echo for two seconds", 30, 30, [3]int{64000, 80000, 50}, true, "holds holds", ""},
+		{"echo for three seconds", 30, 30, [3]int{64000, 88000, 50}, true, "holds fail", "second 10 of the recording: its own 643 Hz"},
+		{"echo of 200 ms in a silence", 30, 5, [3]int{42000, 43600, 1}, false, "fail fail", "second 5 of the recording: its own 643 Hz"},
+		{"echo in the first second", 30, 30, [3]int{0, 8000, 1}, true, "holds holds", ""},
+		{"echo in the last second", 30, 30, [3]int{232000, 240000, 1}, true, "holds holds", ""},
 	} {
 		dir := passing().write(t)
 		call := filepath.Join(dir, "call")
@@ -179,18 +184,95 @@ func TestThroughout(t *testing.T) {
 		if err := Heard(call, top, c); (err == nil) != tc.heard {
 			t.Errorf("%s: Heard() = %v, want none %t", tc.name, err, tc.heard)
 		}
-		err = Throughout(call, top, c)
-		if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
-			t.Errorf("%s: Throughout() = %v, want %q in it", tc.name, err, tc.want)
+		heard, echo := Throughout(call, top, c)
+		if got := fmt.Sprint(heard.Result, " ", echo.Result); got != tc.results || !strings.Contains(fmt.Sprint(heard.Reasons, echo.Reasons), tc.want) {
+			t.Errorf("%s: Throughout() = %+v, %+v; want %s with %q", tc.name, heard, echo, tc.results, tc.want)
 		}
-		if err := errors.Join(Refreshed(dir)); err == nil || !strings.Contains(err.Error(), tc.want) || tc.want == "" && strings.Contains(err.Error(), "does not hear") {
+		if err := errors.Join(Refreshed(dir)); err == nil || !strings.Contains(err.Error(), tc.want) || tc.want == "" && strings.Contains(err.Error(), "m15-heard-throughout") {
 			t.Errorf("%s: Refreshed() = %v, want %q in it", tc.name, err, tc.want)
 		}
 	}
 	// The recordings of a lab call have a marker in each second.
 	lab := filepath.Join("..", "..", "media", "g0b", "testdata", "m01-20261212T125517Z-5ade")
-	if err := Throughout(lab, top, PathCall); err != nil {
-		t.Errorf("a recorded lab call: %v", err)
+	if heard, own := Throughout(lab, top, PathCall); heard.Result != "holds" || own.Result != "holds" {
+		t.Errorf("a recorded lab call: %+v, %+v", heard, own)
+	}
+}
+
+// A recording that cannot be read or is too short voids path judge
+// -refreshed, which still fails for what the recordings show.
+func TestThroughoutUnread(t *testing.T) {
+	rewrite := func(ua string, change func([]byte) []byte) func(string) error {
+		return func(call string) error {
+			file := filepath.Join(call, ua, "out/rec.wav")
+			b, err := os.ReadFile(file)
+			if err != nil {
+				return err
+			}
+			return os.WriteFile(file, change(b), 0o644)
+		}
+	}
+	remove := func(ua string) func(string) error {
+		return func(call string) error { return os.Remove(filepath.Join(call, ua, "out/rec.wav")) }
+	}
+	// 400 ms from second 12 without a sound, after the header's 44 bytes.
+	gap := func(b []byte) []byte { clear(b[44+12*16000:][:6400]); return b }
+	silent := func(b []byte) []byte { clear(b[44:]); return b }
+	const heard, own = "m15-heard-throughout", "m15-own-tone"
+	for _, tc := range []struct {
+		name       string
+		recorded   int // seconds, of a call of 30
+		change     []func(string) error
+		fail, void []string
+	}{
+		{"missing", 30, []func(string) error{remove("ua-b")}, nil, []string{heard, own, "the recording of ua-b"}},
+		{"empty", 30, []func(string) error{rewrite("ua-b", func([]byte) []byte { return nil })}, nil, []string{"the recording of ua-b"}},
+		{"cut", 30, []func(string) error{rewrite("ua-b", func(b []byte) []byte { return b[:len(b)-1] })}, nil, []string{"the recording of ua-b"}},
+		{"another byte rate", 30, []func(string) error{rewrite("ua-b", func(b []byte) []byte { b[28]++; return b })}, nil, []string{heard, own, "the recording of ua-b", "ByteRate"}},
+		{"short", 20, nil, nil, []string{"ua-a recorded 20s of a 30s call", "ua-b recorded 20s"}},
+		{"2 silent seconds", 2, []func(string) error{rewrite("ua-b", silent)}, nil, []string{"ua-b recorded 2s"}},
+		{"a gap in a short one", 20, []func(string) error{rewrite("ua-a", gap)}, []string{heard, "ua-a does not hear ua-b", "ua-a recorded 20s"}, []string{own}},
+		{"a gap, and the other missing", 30, []func(string) error{rewrite("ua-b", gap), remove("ua-a")},
+			[]string{heard, "ua-b does not hear ua-a", "the recording of ua-a"}, []string{own}},
+	} {
+		r := passing()
+		r.recorded = time.Duration(tc.recorded) * time.Second
+		dir := r.write(t)
+		call := filepath.Join(dir, "call")
+		err := os.WriteFile(filepath.Join(call, "call.json"), []byte(`{"caller": "ua-a", "callee": "ua-b", "duration": "30s"}`), 0o644)
+		for _, change := range tc.change {
+			err = errors.Join(err, change(call))
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		fail, void := Refreshed(dir)
+		if (fail != nil) != (tc.fail != nil) || void == nil || strings.Contains(void.Error(), "open "+call+"/ua-") {
+			t.Errorf("%s: Refreshed() = %v, %v; want failed %t, and void without the path", tc.name, fail, void, tc.fail != nil)
+			continue
+		}
+		for _, in := range tc.fail {
+			if !strings.Contains(fail.Error(), in) {
+				t.Errorf("%s: failed for %v, want %q in it", tc.name, fail, in)
+			}
+		}
+		for _, in := range tc.void {
+			if !strings.Contains(void.Error(), in) {
+				t.Errorf("%s: void for %v, want %q in it", tc.name, void, in)
+			}
+		}
+	}
+}
+
+// A recording may be 2 seconds shorter than its call.
+func TestThroughoutSlack(t *testing.T) {
+	c := g0a.Call{Caller: "ua-a", Callee: "ua-b", Duration: 30 * time.Second}
+	for short, want := range map[time.Duration]runjson.JudgmentResult{1900 * time.Millisecond: "holds", 2 * time.Second: "holds", 2100 * time.Millisecond: "void"} {
+		r := passing()
+		r.recorded = c.Duration - short
+		if heard, own := Throughout(filepath.Join(r.write(t), "call"), topology.G0a(), c); heard.Result != want || own.Result != want {
+			t.Errorf("%v short: %+v, %+v; want both %s", short, heard, own, want)
+		}
 	}
 }
 

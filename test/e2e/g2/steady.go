@@ -19,6 +19,7 @@ package g2
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"math"
@@ -27,6 +28,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/pjlog"
 	"github.com/thc1006/dra-voip/test/media/tone"
@@ -157,31 +159,42 @@ func steady(out string, t topology.Topology, peer string, d, until time.Time) er
 	return unbroken(r.s[:n*r.rate], r.rate, r.hz, r.w0)
 }
 
-// Throughout returns an error unless each UA of call c, laid out in dir as
-// Heard reads it, recorded the other's tone in every whole second as Steady
-// wants it, no echo of its own as echoed finds it, and the call's duration
-// less recordSlack. The times in its error count from the recording's start.
-func Throughout(dir string, t topology.Topology, c g0a.Call) error {
-	var errs []error
+// Throughout judges the recordings of call c, laid out in dir as Heard reads
+// it: heard, whether each UA recorded the other's tone in every whole second
+// as Steady wants it, and own, whether echoed finds no tone of its own. A
+// recording that cannot be read or lacks more than recordSlack of the call
+// voids both. The times in the reasons count from the recording's start.
+func Throughout(dir string, t topology.Topology, c g0a.Call) (heard, own g1.Observation) {
+	// A shorter recording has no second between its first and its last.
+	const judged = 3 * time.Second
+	var gaps, echoes, voids []string
 	for _, p := range [][2]string{{c.Caller, c.Callee}, {c.Callee, c.Caller}} {
-		own, err := t.UA(p[0])
+		ua, err := t.UA(p[0])
 		peer, perr := t.UA(p[1])
 		info, s, rerr := wav.Read(filepath.Join(dir, p[0], "out", filepath.Base(g0a.RecFile)))
-		if err = errors.Join(err, perr, rerr); err == nil {
-			err = wav.CheckPJMedia(info)
+		if rerr == nil {
+			rerr = wav.CheckPJMedia(info)
 		}
-		if err == nil {
-			rate, hz := int(info.SampleRate), tone.Frequencies[peer.Tone]
-			err = errors.Join(g0a.CheckToneFloor(s, hz, g0a.ToneAmplitude), unbroken(s, rate, hz, time.Time{}), echoed(s, rate, hz, tone.Frequencies[own.Tone]))
-			if d := time.Duration(len(s)) * time.Second / time.Duration(rate); d < c.Duration-recordSlack {
-				err = errors.Join(err, fmt.Errorf("recorded %v of a %v call", d, c.Duration))
-			}
+		if err = cmp.Or(err, perr, rerr); err != nil {
+			voids = append(voids, fmt.Sprintf("the recording of %s: %s", p[0], g0a.MaskText(dir, err.Error())))
+			continue
 		}
-		if err != nil {
-			errs = append(errs, fmt.Errorf("%s does not hear %s throughout: %w", p[0], p[1], err))
+		rate, hz := int(info.SampleRate), tone.Frequencies[peer.Tone]
+		d := time.Duration(len(s)) * time.Second / time.Duration(rate)
+		if d < c.Duration-recordSlack {
+			voids = append(voids, fmt.Sprintf("%s recorded %v of a %v call", p[0], d, c.Duration))
+		}
+		if d < judged {
+			continue
+		}
+		if err := cmp.Or(unbroken(s, rate, hz, time.Time{}), g0a.CheckToneFloor(s, hz, g0a.ToneAmplitude)); err != nil {
+			gaps = append(gaps, fmt.Sprintf("%s does not hear %s throughout: %v", p[0], p[1], err))
+		}
+		if err := echoed(s, rate, hz, tone.Frequencies[ua.Tone]); err != nil {
+			echoes = append(echoes, fmt.Sprintf("%s hears itself: %v", p[0], err))
 		}
 	}
-	return errors.Join(errs...)
+	return g1.NewObservation("m15-heard-throughout", gaps, voids), g1.NewObservation("m15-own-tone", echoes, voids)
 }
 
 // echoed returns an error if the recorder's own tone is over a hundredth of

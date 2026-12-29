@@ -52,7 +52,11 @@ func Refreshed(dir string) (fail, void error) {
 		void = errors.Join(void, err)
 	} else {
 		// Throughout takes only the UAs' tones from the topology.
-		fail = errors.Join(fail, Throughout(call, topology.G0a(), c))
+		heard, own := Throughout(call, topology.G0a(), c)
+		for _, o := range []g1.Observation{heard, own} {
+			broken, unread := failOrVoid(o)
+			fail, void = errors.Join(fail, broken), errors.Join(void, unread)
+		}
 	}
 	f, err := os.Open(filepath.Join(call, "run.json"))
 	if err != nil {

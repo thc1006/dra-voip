@@ -123,7 +123,7 @@ func (r run) write(t *testing.T) string {
 		u, err := topology.G0a().UA(of)
 		must(err)
 		must(os.MkdirAll(filepath.Join(dir, "call", ua, "out"), 0o755))
-		must(wav.Write(filepath.Join(dir, "call", ua, "out/rec.wav"), 8000, tone.Sine(tone.Frequencies[u.Tone], g0a.ToneAmplitude, 0, 8000, int(r.recorded.Seconds())*8000)))
+		must(wav.Write(filepath.Join(dir, "call", ua, "out/rec.wav"), 8000, tone.Sine(tone.Frequencies[u.Tone], g0a.ToneAmplitude, 0, 8000, int(r.recorded*8000/time.Second))))
 	}
 	for relay, rs := range r.others {
 		j, err := journal.Create(filepath.Join(dir, "ng-"+relay+".journal"), 1<<16)
