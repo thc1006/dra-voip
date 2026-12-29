@@ -26,6 +26,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
@@ -66,14 +67,24 @@ func (n *Node) readPartitions(ctx context.Context, eo *v1alpha1.EndpointOwnershi
 		switch {
 		case err == nil:
 			ranges[e.AdvertisedIP] = ap.Spec
+			n.noCRD.Store(false)
 		case apierrors.IsNotFound(err):
 			ranges[e.AdvertisedIP] = v1alpha1.AddressPartitionSpec{}
+			n.noCRD.Store(!namesObject(err))
 		default:
 			errs = append(errs, fmt.Errorf("%w: read AddressPartition %s: %w", reconcile.ErrRetry, name, err))
 		}
 	}
 	n.ranges.Store(&ranges)
 	return errors.Join(errs...)
+}
+
+// namesObject reports whether err, a NotFound, is the API server's answer for
+// a missing object. For a resource it does not serve, the Status has no
+// details, or client-go made it from a plain 404.
+func namesObject(err error) bool {
+	s, ok := errors.AsType[*apierrors.StatusError](err)
+	return ok && s.ErrStatus.Details != nil && !apierrors.HasStatusCause(err, metav1.CauseTypeUnexpectedServerResponse)
 }
 
 // inRange fails with errNoRange when the AddressPartition of b's
@@ -93,10 +104,14 @@ func (n *Node) inRange(b endpoint.Block) error {
 	if !ok {
 		return fmt.Errorf("%w: AddressPartition %s is not read yet", reconcile.ErrRetry, name)
 	}
-	if !s.Has(n.Record, int64(b.MediaFirst), int64(b.MediaLast)) {
-		return fmt.Errorf("block %s: AddressPartition %s: %w", endpoint.DeviceName(b), name, errNoRange)
+	if s.Has(n.Record, int64(b.MediaFirst), int64(b.MediaLast)) {
+		return nil
 	}
-	return nil
+	err := fmt.Errorf("block %s: AddressPartition %s: %w", endpoint.DeviceName(b), name, errNoRange)
+	if n.noCRD.Load() {
+		err = fmt.Errorf("%w: the API server has no AddressPartition resource: apply the CRDs of this release", err)
+	}
+	return err
 }
 
 // reportNotPublished sends the BlockNotPublished Event of block name.
