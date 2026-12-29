@@ -16,8 +16,9 @@
 
 # The steps of O01, the procedures of docs/operations.md, sourced by its
 # lab driver, o01lab.sh. The driver gives root, out, node (the node under
-# maintenance), step and fail, the functions that lib steps call, and PATH
-# and KUBECONFIG with dra-voip-plan, nftrules and the cluster.
+# maintenance), step, fail and wait_for, the functions that lib steps
+# call, and PATH and KUBECONFIG with dra-voip-plan, nftrules and the
+# cluster.
 
 # shellcheck disable=SC2154 # the driver sets them
 
