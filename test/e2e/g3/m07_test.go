@@ -37,6 +37,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/oracle"
 	"github.com/thc1006/dra-voip/test/media/runjson"
+	"github.com/thc1006/dra-voip/test/media/sipua"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
@@ -552,11 +553,18 @@ const (
 	okA   = "2026-12-27T10:01:00.1Z recv SIP/2.0 200 OK (1 INVITE)\n"
 	stopA = "2026-12-27T10:01:10Z send CANCEL sip:ua-b@10.77.0.22 SIP/2.0 (1 CANCEL)\n"
 
-	byeA       = ringA + "2026-12-27T10:00:01Z recv SIP/2.0 200 OK (1 INVITE)\n2026-12-27T10:00:01Z send ACK sip:ua-b@10.77.0.22 SIP/2.0 (1 ACK)\n"
-	byeB       = ringB + "2026-12-27T10:00:01Z send SIP/2.0 200 OK (1 INVITE)\n2026-12-27T10:00:01Z recv ACK sip:ua-b@10.77.0.22 SIP/2.0 (1 ACK)\n"
+	byeA       = waitA + "2026-12-27T10:00:01Z send ACK sip:ua-b@10.77.0.22 SIP/2.0 (1 ACK)\n"
+	byeB       = waitB + "2026-12-27T10:00:01Z recv ACK sip:ua-b@10.77.0.22 SIP/2.0 (1 ACK)\n"
 	hungA      = "2026-12-27T10:00:09Z send BYE sip:ua-b@10.77.0.22 SIP/2.0 (2 BYE)\n"
 	hungB      = "2026-12-27T10:00:09Z recv BYE sip:ua-b@10.77.0.22 SIP/2.0 (2 BYE)\n"
 	endB       = "2026-12-27T10:01:00Z send SIP/2.0 200 OK (2 BYE)\n"
+	waitA      = ringA + "2026-12-27T10:00:01Z recv SIP/2.0 200 OK (1 INVITE)\n"
+	waitB      = ringB + "2026-12-27T10:00:01Z send SIP/2.0 200 OK (1 INVITE)\n"
+	ackA       = "2026-12-27T10:00:58Z send ACK sip:ua-b@10.77.0.22 SIP/2.0 (1 ACK)\n"
+	ackB       = "2026-12-27T10:00:58Z recv ACK sip:ua-b@10.77.0.22 SIP/2.0 (1 ACK)\n"
+	sentA      = "2026-12-27T10:01:08Z send BYE sip:ua-b@10.77.0.22 SIP/2.0 (2 BYE)\n"
+	gotB       = "2026-12-27T10:01:08Z recv BYE sip:ua-b@10.77.0.22 SIP/2.0 (2 BYE)\n"
+	quitB      = "2026-12-27T10:02:20Z send BYE sip:ua-a@10.77.0.21 SIP/2.0 (1 BYE)\n"
 	offerLine  = "[1798336800.1] INFO: [m07-held]: [control] Received command 'offer' from 10.77.0.10:2223\n"
 	deleteLine = "[1798336810.1] INFO: [m07-held/tag/0]: [control] Received command 'delete' from 10.77.0.10:2223\n"
 )
@@ -643,19 +651,12 @@ func TestM07HeldCall(t *testing.T) {
 // its BYE after the copy of relay-1's log.
 func TestM07HeldACK(t *testing.T) {
 	const (
-		waitA = ringA + "2026-12-27T10:00:01Z recv SIP/2.0 200 OK (1 INVITE)\n"
-		waitB = ringB + "2026-12-27T10:00:01Z send SIP/2.0 200 OK (1 INVITE)\n"
-		ackA  = "2026-12-27T10:00:58Z send ACK sip:ua-b@10.77.0.22 SIP/2.0 (1 ACK)\n"
-		ackB  = "2026-12-27T10:00:58Z recv ACK sip:ua-b@10.77.0.22 SIP/2.0 (1 ACK)\n"
-		sentA = "2026-12-27T10:01:08Z send BYE sip:ua-b@10.77.0.22 SIP/2.0 (2 BYE)\n"
-		endA  = sentA + "2026-12-27T10:01:08.1Z recv SIP/2.0 200 OK (2 BYE)\n"
-		gotB  = "2026-12-27T10:01:08Z recv BYE sip:ua-b@10.77.0.22 SIP/2.0 (2 BYE)\n"
-		endB  = gotB + "2026-12-27T10:01:08Z send SIP/2.0 200 OK (2 BYE)\n"
+		endA = sentA + "2026-12-27T10:01:08.1Z recv SIP/2.0 200 OK (2 BYE)\n"
+		endB = gotB + "2026-12-27T10:01:08Z send SIP/2.0 200 OK (2 BYE)\n"
 		// Kamailio's own answer once the callee's did not come.
 		timedOut = sentA + "2026-12-27T10:01:38Z recv SIP/2.0 408 Request Timeout (2 BYE)\n"
 		answers  = "2026-12-27T10:01:08Z recv BYE sip:ua-a@10.77.0.21 SIP/2.0 (1 BYE)\n" + "2026-12-27T10:01:08Z send SIP/2.0 200 OK (1 BYE)\n"
 		again    = "2026-12-27T10:01:16Z send BYE sip:ua-b@10.77.0.22 SIP/2.0 (2 BYE)\n"
-		quitB    = "2026-12-27T10:02:20Z send BYE sip:ua-a@10.77.0.21 SIP/2.0 (1 BYE)\n"
 	)
 	whole := map[string]string{"ua-a-before.log": waitA, "ua-b-before.log": waitB,
 		"held/ua-a/out/sip.log": waitA + ackA + endA, "held/ua-b/out/sip.log": waitB + ackB + endB,
@@ -750,7 +751,7 @@ func TestM07HeldACK(t *testing.T) {
 // the API server before the kill and starts it once SIPp's calls were
 // refused, without a read of it in between. The call of a ringing-* or
 // bye-* variant waits for its callee's 200 from before the kill until
-// Ready.
+// Ready, and that of an ack-* variant for its caller's ACK.
 func TestM07Lab(t *testing.T) {
 	first, last := t.TempDir(), t.TempDir()
 	// The oracle call comes after Ready.
@@ -776,6 +777,9 @@ func TestM07Lab(t *testing.T) {
 		{"ringing-sigterm", "sigterm", "ringing", "True", "holds holds holds holds holds holds"},
 		{"ringing-never-ready", "sigterm", "ringing", "False", "holds fail void void holds void"},
 		{"bye-sigkill", "sigkill", "bye", "True", "holds holds holds holds holds holds"},
+		{"ack-sigterm", "sigterm", "ack", "True", "holds holds holds holds holds holds holds"},
+		{"ack-bye-lost", "sigterm", "ack", "True", "holds holds holds holds fail holds holds"},
+		{"ack-never-ready", "sigkill", "ack", "False", "holds fail void void void holds void"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -789,7 +793,8 @@ func TestM07Lab(t *testing.T) {
 			}
 			// Kamailio's dialogs before the kill and after it.
 			dlg := m07Dialog("m07-held", "1001:u1:e1:")
-			listed := map[string][2]string{"ringing": {strings.Replace(dlg, "state: 4", "state: 2", 1)}, "bye": {dlg, dlg}}[tc.call]
+			unacked := strings.Replace(dlg, "state: 4", "state: 3", 1)
+			listed := map[string][2]string{"ringing": {strings.Replace(dlg, "state: 4", "state: 2", 1)}, "bye": {dlg, dlg}, "ack": {unacked, unacked}}[tc.call]
 			if tc.call == "" {
 				listed[0] = m07Dialog("c1", "1001:u1:e1:") + m07Dialog("c2", "1002:u2:e2:")
 				listed[1] = listed[0]
@@ -812,7 +817,7 @@ func TestM07Lab(t *testing.T) {
 *"logs -n voip-ns1 relay-1 -c relay"*)
   printf "%s" "`+offerLine+`"
   for i in 1 2 3 4; do echo "Confirmed peer address"; done
-  [ ! -e `+fake+`/killed ] || printf "%s" "`+deleteLine+`" ;;
+  [ ! -e `+fake+`/deleted ] || printf "%s" "`+deleteLine+`" ;;
 *"get pods -n kamailio"*)
   if [ -e `+fake+`/killed ]; then echo '`+m07Pods("p1", tc.ready, 1)+`'; else echo '`+m07Pods("p1", "True", 0)+`'; fi ;;
 *"kamcmd dlg.list"*)
@@ -859,36 +864,57 @@ esac
 				// The UAs log what they do at each trigger, and sipcase copies that once stopped.
 				filepath.Join(stage, "bin", "sipcase"): `#!/bin/sh
 for x; do [ "$last" = -out ] && out=$x; last=$x; done
-trap 'printf "%s" "` + stopA + `" | sed "s/^[^ ]*/$(date -u -d "+10 sec" +%FT%T.%NZ)/" >>` + fake + `/ua-a.log; for u in ua-a ua-b; do mkdir -p "$out/$u/out"; cp ` + fake + `/$u.log "$out/$u/out/sip.log"; done; exit 1' TERM
+now() { printf "%s" "$1" | sed "s/^[^ ]*/$(date -u -d "${2:-now}" +%FT%T.%NZ)/"; }
+copy() { for u in ua-a ua-b; do mkdir -p "$out/$u/out"; cp ` + fake + `/$u.log "$out/$u/out/sip.log"; done; }
+trap 'now "` + stopA + `" "+10 sec" >>` + fake + `/ua-a.log; [ ` + tc.name + ` != ack-bye-lost ] || { now "` + quitB + `" >>` + fake + `/ua-b.log; touch ` + fake + `/deleted; }; copy; exit 1' TERM
 mkdir -p "$out/triggers"
 until_trigger() { until [ -e "$out/triggers/$1" ]; do sleep 0.05; done; }
 echo "sipcase $*" >>` + calls + `
-if grep -q answerbye "$out/../ua-b.json"; then
+if grep -q '"ack"' "$out/../ua-a.json"; then
+  now "` + ringA + `" >` + fake + `/ua-a.log; now "` + ringB + `" >` + fake + `/ua-b.log
+  echo r1 >"$out/run-id"
+  # The driver's first copy of the logs has no 200.
+  until grep -q "runs/r1/ua-b" ` + calls + `; do sleep 0.05; done
+  now "` + strings.TrimPrefix(waitA, ringA) + `" >>` + fake + `/ua-a.log; now "` + strings.TrimPrefix(waitB, ringB) + `" >>` + fake + `/ua-b.log
+  until_trigger release
+  now "` + ackA + `" >>` + fake + `/ua-a.log; now "` + ackB + `" >>` + fake + `/ua-b.log
+  echo "released" >>` + calls + `
+  until_trigger bye
+  now "` + sentA + `" >>` + fake + `/ua-a.log
+  if [ ` + tc.name + ` != ack-bye-lost ]; then
+    now "` + strings.Replace(endB, "send", "recv", 1) + `" >>` + fake + `/ua-a.log; now "` + gotB + endB + `" >>` + fake + `/ua-b.log
+    touch ` + fake + `/deleted
+    copy
+    exit
+  fi
+  while :; do sleep 0.05; done
+elif grep -q answerbye "$out/../ua-b.json"; then
   printf "%s" "` + byeA + `" >` + fake + `/ua-a.log; printf "%s" "` + byeB + `" >` + fake + `/ua-b.log
   echo r1 >"$out/run-id"
   until_trigger bye
   printf "%s" "` + hungA + `" >>` + fake + `/ua-a.log; printf "%s" "` + hungB + `" >>` + fake + `/ua-b.log
+  touch ` + fake + `/deleted
   ok="` + endB + `"
 else
   printf "%s" "` + ringA + `" >` + fake + `/ua-a.log; printf "%s" "` + ringB + `" >` + fake + `/ua-b.log
   echo r1 >"$out/run-id"
   ok="` + okB + `"
 fi
-until_trigger 200
-printf "%s" "$ok" | sed "s/^[^ ]*/$(date -u +%FT%T.%NZ)/" >>` + fake + `/ua-b.log
+until_trigger release
+now "$ok" >>` + fake + `/ua-b.log
 echo "released" >>` + calls + `
 while :; do sleep 0.05; done
 `,
-				// The driver's wait of 10 s ends here once ua-b sent its 200.
+				// The driver's wait of 10 s ends here once the UA sent what it held.
 				filepath.Join(bin, "sleep"):                          "#!/bin/sh\n[ \"$1\" = 10 ] || exec /bin/sleep \"$1\"\nuntil grep -q released " + calls + "; do /bin/sleep 0.05; done\n",
 				filepath.Join(stage, "sipp", "sipp.json"):            `{"image": "localhost/dra-voip/sipp:v1", "imageID": "aa11"}`,
 				filepath.Join(state, "builds", "b1", "needs-revert"): `{"runID": "g3-m07"}`,
 			})
 			cmd := exec.Command(filepath.Join("..", "..", "..", "test", "e2e", "g3", "m07lab.sh"), out)
-			cmd.Env = append(append(os.Environ(), env...), "M07_VARIANT="+tc.variant, "M07_CALL="+tc.call, "M07_READY_WITHIN=1")
+			cmd.Env = append(append(os.Environ(), env...), "M07_VARIANT="+tc.variant, "M07_CALL="+tc.call, "M07_READY_WITHIN=1", "M07_DELETE_WITHIN=1")
 			b, err := cmd.CombinedOutput()
 			c, _ := os.ReadFile(calls)
-			held := tc.call == "ringing" || tc.call == "bye"
+			held := slices.Contains([]string{"ringing", "bye", "ack"}, tc.call)
 			// g0run runs beside the driver, so its line may come later.
 			want := []string{"create -f -", "get pods -n kamailio", "kamcmd dlg.list", "ssh dravoip@10.78.0.10 sudo sh -s " + strings.ToUpper(strings.TrimPrefix(tc.variant, "sig"))}
 			if tc.call == "" {
@@ -940,6 +966,22 @@ while :; do sleep 0.05; done
 				t.Errorf("m07lab.sh: %v\n%s\ncalls:\n%s\nwant %q in order, two calls at the kill %t and an oracle call after it %t", err, b, c, want, tc.call == "", tc.ready == "True")
 			}
 			wantM07(t, out, tc.want)
+			if _, err := os.Stat(filepath.Join(out, "held", "triggers", "release")); (err == nil) != (held && tc.ready == "True") {
+				t.Errorf("the trigger release: %v", err)
+			}
+			if b, _ := os.ReadFile(filepath.Join(out, "relay-1-after.log")); bytes.Contains(b, []byte("'delete'")) != (tc.name == "ack-sigterm" || tc.call == "bye") {
+				t.Errorf("relay-1-after.log is %q; want a delete only of the caller's BYE", b)
+			}
+			scripts, _ := filepath.Glob(filepath.Join(out, "ua-*.json"))
+			if (len(scripts) > 0) != held {
+				t.Errorf("m07lab.sh wrote the scripts %q", scripts)
+			}
+			for _, script := range scripts {
+				b, _ := os.ReadFile(script)
+				if _, err := sipua.ReadScript(bytes.NewReader(b)); err != nil {
+					t.Errorf("%s: %v\n%s", script, err, b)
+				}
+			}
 			var timed struct {
 				SecondsFromKill float64
 				Ended           bool
