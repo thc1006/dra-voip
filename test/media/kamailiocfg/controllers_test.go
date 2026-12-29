@@ -22,6 +22,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -30,6 +31,12 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+
+	"k8s.io/client-go/rest"
+
+	"github.com/thc1006/dra-voip/internal/binrpc"
+	"github.com/thc1006/dra-voip/internal/executor"
+	"github.com/thc1006/dra-voip/internal/kube"
 )
 
 // cluster is the kube-apiserver of TestServe in test/admission, and a
@@ -126,13 +133,57 @@ func (c *cluster) controller(t *testing.T, name string) *controllerProcess {
 	t.Cleanup(func() {
 		_ = p.Kill()
 		if err := <-p.exited; t.Failed() {
-			t.Logf("%s ended with %v, its log:\n%s", name, err, p.logged())
+			t.Logf("%s ended with %v, its log:\n%s", name, err, logged(p.log))
 		}
 	})
 	return p
 }
 
-func (p *controllerProcess) logged() string {
-	b, _ := os.ReadFile(p.log)
+// logged returns what the file log holds.
+func logged(log string) string {
+	b, _ := os.ReadFile(log)
 	return string(b)
+}
+
+// runExecutor runs the executor of k on the cluster until t ends.
+func (c *cluster) runExecutor(t *testing.T, k *g2, db executor.Database) {
+	t.Helper()
+	cfg := &rest.Config{Host: c.URL, QPS: 50, Burst: 100, Impersonate: rest.ImpersonationConfig{
+		UserName: "system:serviceaccount:kamailio:voip-kamailio-executor", Groups: []string{"system:serviceaccounts"}}}
+	terms, err := kube.NewControlTerms(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sets, err := kube.NewSetAuthorities(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	epochs, err := kube.NewRelayEpochs(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eo, err := kube.NewEO(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, err := executor.Open(t.TempDir(), &binrpc.Socket{Path: filepath.Join(k.ctl, "kamailio_ctl")}, db,
+		executor.Kube{Term: "kamailio-0", ControlTerms: terms, SetAuthorities: sets, RelayEpochs: epochs,
+			EndpointOwnerships: eo, Warn: event, Note: event})
+	if err != nil {
+		t.Fatal(err)
+	}
+	log, err := os.Create(filepath.Join(t.TempDir(), "log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	wg.Go(func() { _ = e.Run(t.Context(), nil, slog.New(slog.NewTextHandler(log, nil))) })
+	t.Cleanup(func() {
+		wg.Wait()
+		_ = e.Close()
+		_ = log.Close()
+		if t.Failed() {
+			t.Logf("log of the executor:\n%s", logged(log.Name()))
+		}
+	})
 }

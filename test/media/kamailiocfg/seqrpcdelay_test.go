@@ -79,7 +79,7 @@ func silentUDP(t *testing.T) string {
 // does not answer, an offer on set 8 waits until the enable's RPC returns.
 // The executor refuses the candidate and leaves Kamailio's candidates.
 func TestSequenceRPCDelay(t *testing.T) {
-	runs, seed := seqRuns(t)
+	runs, seed := seqRuns(t, 3)
 	b := newNGBackend(t, false)
 	quiet := &ngBackend{addr: silentUDP(t)}
 	callee := "callee@" + silentUDP(t)

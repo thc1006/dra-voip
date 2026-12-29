@@ -57,7 +57,7 @@ func (k *g2) ctlAs(uid string, cmd ...string) ([]byte, error) {
 // flock refuses the first, the socket's mode the second, and Kamailio
 // keeps the executor's state.
 func TestSequenceSecondWriter(t *testing.T) {
-	runs, seed := seqRuns(t)
+	runs, seed := seqRuns(t, 3)
 	b := newNGBackend(t, false)
 	k, c, db := seqKamailio(t, b.sock(7))
 	// The chart's emptyDir lets every UID in the Pod reach the socket: its mode decides.

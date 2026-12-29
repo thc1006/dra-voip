@@ -49,11 +49,11 @@ func init() { fault.SetDir(noFaults) }
 // withFaults is set in a build with the dravoip_faults tag.
 var withFaults bool
 
-// seqRuns returns how many runs a sequence makes, DRAVOIP_SEQ_RUNS or 3,
+// seqRuns returns how many runs a sequence makes, DRAVOIP_SEQ_RUNS or runs,
 // and the seed of their timing, DRAVOIP_SEQ_SEED or the clock's.
-func seqRuns(t *testing.T) (int, uint64) {
+func seqRuns(t *testing.T, runs int) (int, uint64) {
 	t.Helper()
-	runs, seed := 3, uint64(time.Now().UnixNano())
+	seed := uint64(time.Now().UnixNano())
 	if s := os.Getenv("DRAVOIP_SEQ_RUNS"); s != "" {
 		n, err := strconv.Atoi(s)
 		if err != nil || n < 1 {
@@ -298,7 +298,7 @@ func candKey(s v1alpha1.SetAuthoritySpec) string {
 // resend come in a random order while the executor applies set 7. Kamailio
 // gets none of them, and keeps the applied revision.
 func TestSequenceStaleSpec(t *testing.T) {
-	runs, seed := seqRuns(t)
+	runs, seed := seqRuns(t, 3)
 	b := newNGBackend(t, false)
 	k, c, db := seqKamailio(t, b.sock(7))
 	a, l := seqAPI(b)

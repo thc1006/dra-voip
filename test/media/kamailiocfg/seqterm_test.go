@@ -94,7 +94,7 @@ func handover(t *testing.T, e *executor.Executor, l *lockedAPI, ctl *tracedCtl, 
 // sequence 3 when lose is. Kamailio ends with the new leader's state, and
 // gets no state of the old term once the executor read the new one.
 func seqTerm(t *testing.T, stale, lose bool) {
-	runs, seed := seqRuns(t)
+	runs, seed := seqRuns(t, 3)
 	b := newNGBackend(t, false)
 	k, c, db := seqKamailio(t, b.sock(7))
 	a, l := seqAPI(b)

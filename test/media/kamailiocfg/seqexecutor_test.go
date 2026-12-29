@@ -39,7 +39,7 @@ import (
 // until an administrator's recovery and a new term; each run ends with the
 // new leader's state applied and Kamailio open.
 func TestSequenceExecutorRestart(t *testing.T) {
-	runs, seed := seqRuns(t)
+	runs, seed := seqRuns(t, 3)
 	b := newNGBackend(t, false)
 	k, c, db := seqKamailio(t, b.sock(7))
 	_, l := seqAPI(b)

@@ -76,7 +76,7 @@ func (c heldCtl) Call(ctx context.Context, method string, params ...any) ([]binr
 // Kamailio, just after it and at a random time. The next executor on its
 // directory applies the set, and Kamailio ends with it.
 func TestSequenceKilledApply(t *testing.T) {
-	runs, seed := seqRuns(t)
+	runs, seed := seqRuns(t, 3)
 	b := newNGBackend(t, false)
 	k, c, db := seqKamailio(t, b.sock(7))
 	a, l := seqAPI(b)
