@@ -421,7 +421,9 @@ func TestM07HeldCall(t *testing.T) {
 // restarted once after the kill, or is not Ready again. The new-* variant
 // times SIPp's first completed call and places the oracle call last. The
 // api-* variant stops the API server before the kill and starts it once
-// SIPp's calls were refused, without a read of it in between.
+// SIPp's calls were refused, without a read of it in between. The call of a
+// ringing-* or bye-* variant waits for its callee's 200 from before the kill
+// until Ready.
 func TestM07Lab(t *testing.T) {
 	first, last := t.TempDir(), t.TempDir()
 	run, verdict := okCall(t)
@@ -437,6 +439,9 @@ func TestM07Lab(t *testing.T) {
 		{"new-never-ready", "sigkill", "new", "False", last, "holds fail holds void"},
 		{"api-sigkill", "sigkill", "api", "True", last, "holds holds holds holds holds"},
 		{"api-still-there", "sigkill", "api", "True", last, "holds holds void void holds"},
+		{"ringing-sigterm", "sigterm", "ringing", "True", last, "holds holds holds holds"},
+		{"ringing-never-ready", "sigterm", "ringing", "False", last, "holds fail void void"},
+		{"bye-sigkill", "sigkill", "bye", "True", last, "holds holds holds holds"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fake := t.TempDir()
@@ -448,7 +453,13 @@ func TestM07Lab(t *testing.T) {
 *"resourceclaim -o json claim-2"*) echo '{"metadata": {"uid": "u2"}}' ;;
 *"get setauthorities"*) echo '{"items": [{"spec": {"claimUID": "u1", "candidate": true}, "status": {"readBack": "Matched"}},
   {"spec": {"claimUID": "u2", "candidate": true}, "status": {"readBack": "Matched"}}]}' ;;
-*"logs -n voip-ns1 relay-1 -c relay"*) for i in 1 2 3 4; do echo "Confirmed peer address"; done ;;
+*"get controlterm"*)
+  i=1; [ ! -e `+fake+`/killed ] || i=2
+  echo '{"status": {"admission": "Open", "fenceAck": {"incarnation": "i'$i'"}}}' ;;
+*"logs -n voip-ns1 relay-1 -c relay"*)
+  printf "%s" "`+offerLine+`"
+  for i in 1 2 3 4; do echo "Confirmed peer address"; done
+  [ ! -e `+fake+`/killed ] || printf "%s" "`+deleteLine+`" ;;
 *"get pods -n kamailio"*)
   if [ -e `+fake+`/killed ]; then echo '`+m07Pods("p1", tc.ready, 1)+`'; else echo '`+m07Pods("p1", "True", 0)+`'; fi ;;
 *"kamcmd dlg.list"*)
@@ -475,11 +486,37 @@ case "$1" in
 *"sudo sh -s"*) cat >/dev/null; touch ` + fake + `/killed; exit ` + status + ` ;;
 *"podman load"*) echo aa11 ;;
 *State.Running*) echo true ;;
+*"cat /var/lib/dravoip/runs/r1/"*) f=${1#*/r1/}; cat ` + fake + `/$(dirname "$(dirname "$f")").log ;;
 *uac-new.err*) for i in $(seq 50); do printf "d\tt\t%s.5: Aborting call on unexpected message for Call-Id 'x': while expecting '100' (index 1), received 'SIP/2.0 503 Not Ready\n" "$(($(date +%s) + 1))"; done ;;
 *new.csv*) printf 'CurrentTime;TotalCallCreated;SuccessfulCall(C)\nd\tt\t%s;1;0\nd\tt\t%s;5;2\nd\tt\t9;9;3\n' "$(date +%s)" "$(($(date +%s) + 100))" ;;
 esac
 `,
-				filepath.Join(stage, "bin", "g0run"):                 "#!/bin/sh\necho \"g0run $*\" >>" + calls + "\n[ \"$1\" = apiserver ] || cp -r " + tc.run + " \"$6\"\n",
+				filepath.Join(stage, "bin", "g0run"): "#!/bin/sh\necho \"g0run $*\" >>" + calls + "\n[ \"$1\" = apiserver ] || cp -r " + tc.run + " \"$6\"\n",
+				// The UAs log what they do at each trigger, and sipcase copies that once stopped.
+				filepath.Join(stage, "bin", "sipcase"): `#!/bin/sh
+for x; do [ "$last" = -out ] && out=$x; last=$x; done
+trap 'printf "%s" "` + stopA + `" | sed "s/^[^ ]*/$(date -u -d "+10 sec" +%FT%T.%NZ)/" >>` + fake + `/ua-a.log; for u in ua-a ua-b; do mkdir -p "$out/$u/out"; cp ` + fake + `/$u.log "$out/$u/out/sip.log"; done; exit 1' TERM
+mkdir -p "$out/triggers"
+until_trigger() { until [ -e "$out/triggers/$1" ]; do sleep 0.05; done; }
+echo "sipcase $*" >>` + calls + `
+if grep -q answerbye "$out/../ua-b.json"; then
+  printf "%s" "` + byeA + `" >` + fake + `/ua-a.log; printf "%s" "` + byeB + `" >` + fake + `/ua-b.log
+  echo r1 >"$out/run-id"
+  until_trigger bye
+  printf "%s" "` + hungA + `" >>` + fake + `/ua-a.log; printf "%s" "` + hungB + `" >>` + fake + `/ua-b.log
+  ok="` + endB + `"
+else
+  printf "%s" "` + ringA + `" >` + fake + `/ua-a.log; printf "%s" "` + ringB + `" >` + fake + `/ua-b.log
+  echo r1 >"$out/run-id"
+  ok="` + okB + `"
+fi
+until_trigger 200
+printf "%s" "$ok" | sed "s/^[^ ]*/$(date -u +%FT%T.%NZ)/" >>` + fake + `/ua-b.log
+echo "released" >>` + calls + `
+while :; do sleep 0.05; done
+`,
+				// The driver's wait of 10 s ends here once ua-b sent its 200.
+				filepath.Join(bin, "sleep"):                          "#!/bin/sh\n[ \"$1\" = 10 ] || exec /bin/sleep \"$1\"\nuntil grep -q released " + calls + "; do /bin/sleep 0.05; done\n",
 				filepath.Join(stage, "sipp", "sipp.json"):            `{"image": "localhost/dra-voip/sipp:v1", "imageID": "aa11"}`,
 				filepath.Join(state, "builds", "b1", "needs-revert"): `{"runID": "g3-m07"}`,
 			})
@@ -494,10 +531,13 @@ esac
 			cmd.Env = append(append(os.Environ(), env...), "M07_VARIANT="+tc.variant, "M07_CALL="+tc.call, "M07_READY_WITHIN=1")
 			b, err := cmd.CombinedOutput()
 			c, _ := os.ReadFile(calls)
+			held := tc.call == "ringing" || tc.call == "bye"
 			// g0run runs beside the driver, so its line may come later.
 			want := []string{"create -f -", "get pods -n kamailio", "kamcmd dlg.list", "ssh dravoip@10.78.0.10 sudo sh -s " + strings.ToUpper(strings.TrimPrefix(tc.variant, "sig"))}
 			if tc.call == "" {
 				want = append([]string{"logs -n voip-ns1 relay-1 -c relay"}, want...)
+			} else if held {
+				want = slices.Insert(want, 1, "sipcase lab")
 			} else if !stays {
 				want = append(want, "ssh dravoip@10.78.0.21 sudo podman run -d --name dravoip-load-uac-new")
 			}
@@ -505,7 +545,10 @@ esac
 			if tc.ready == "True" {
 				want = append(want, "kamcmd dlg.list")
 			}
-			if tc.call != "" && !stays {
+			switch {
+			case held && tc.ready == "True":
+				want = append(want, "released", "get controlterm", "logs -n voip-ns1 relay-1 -c relay", "g0run lab m01")
+			case tc.call != "" && !held && !stays:
 				want = append(want, "podman kill --signal USR1")
 			}
 			length := "-duration 120s"
@@ -520,7 +563,7 @@ esac
 				}
 			}
 			placed := strings.Contains(string(c), "g0run lab m01") && strings.Contains(string(c), length)
-			if err != nil || !labfake.InOrder(string(c), want) || placed != (tc.name != "new-never-ready") || stays && strings.Contains(string(c), "uac-new") {
+			if err != nil || !labfake.InOrder(string(c), want) || placed != (tc.call == "" || tc.ready == "True") || stays && strings.Contains(string(c), "uac-new") {
 				t.Errorf("m07lab.sh: %v\n%s\ncalls:\n%s\nwant %q in order, and the call unless it comes last on a Pod that is not Ready", err, b, c, want)
 			}
 			wantM07(t, out, tc.want)
