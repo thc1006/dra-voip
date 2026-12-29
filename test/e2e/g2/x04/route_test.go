@@ -234,6 +234,8 @@ func TestRouteGuard(t *testing.T) {
 	// last, but none for 8 s after second s.
 	steps := "2026-12-22T01:00:10.000Z row 2\n2026-12-22T01:00:20.000Z row 5\n2026-12-22T01:00:30.000Z row 6\n" +
 		"2026-12-22T01:00:40.000Z row 7\n2026-12-22T01:00:50.000Z row 19\n2026-12-22T01:01:00.000Z done\n"
+	// In waited the wait of row 6 ran out at 01:00:32.
+	waited := strings.Replace(steps, "row 6\n", "row 6\n2026-12-22T01:00:32.000Z not within 2 s: guard_holds b uid-b 1 \n", 1)
 	beats := func(stall, last int) string {
 		var b strings.Builder
 		for s := 0; s <= last; s++ {
@@ -248,6 +250,7 @@ func TestRouteGuard(t *testing.T) {
 	}{
 		{"timeout", "b", "timeout\n", beats(99, 60), steps, "fail"},
 		{"timeout in a stall", "b", "timeout\n", beats(31, 60), steps, "void"},
+		{"timeout, a stall in its row after the wait", "b", "timeout\n", beats(32, 60), waited, "fail"},
 		{"timeout, a stall in the next row", "b", "timeout\n", beats(41, 60), steps, "fail"},
 		{"timeout, a stall before its row", "b", "timeout\n", beats(21, 60), steps, "fail"},
 		{"call a's timeout", "a", "timeout\n", beats(99, 60), steps, "fail"},
