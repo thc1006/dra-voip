@@ -40,12 +40,14 @@ const workerTap = "tap-lm-worker-a"
 // call a's RTP and RTCP ports on ua-a and ua-b to A's media range from
 // the start of A's first quiet window on, and none from that range to
 // those ports from A's block entering Cleaning on, which follows A's
-// barrier. In stale-sender, whose forge sends from ua-b's port, the
-// first part is not judged. A capture with holes, one started after the
-// time it is judged from or ended before the driver's last step, a log
-// of the node without an event, or an event after a lost one voids it.
+// barrier. handoverOrder judges the block's way to C. In stale-sender,
+// whose forge sends from ua-b's port and keeps the block from C, neither
+// it nor the first part is judged. A capture that cannot be read or has
+// holes, one started after the time it is judged from or ended before the
+// driver's last step, a log of the node without an event, or an event
+// after a lost one voids it, unless the rest fails it.
 func Isolation(dir, variant string) (g1.Observation, error) {
-	var h struct{ Block, OldEpoch string }
+	var h struct{ Block, Old, OldEpoch string }
 	if err := g2.ReadJSON(dir, "handover.json", &h); err != nil {
 		return g1.Observation{}, err
 	}
@@ -53,16 +55,19 @@ func Isolation(dir, variant string) (g1.Observation, error) {
 		return g1.Observation{}, fmt.Errorf("handover.json names no block, or no epoch of A")
 	}
 	record, errR := workerRecord(dir)
-	first, last, err := mediaRange(dir, h.Block)
+	b, err := mediaBlock(dir, h.Block)
 	var udps []capture.UDP
 	var st capture.Stats
 	if err == nil {
 		udps, st, err = capture.ReadUDP(filepath.Join(dir, "capture", workerTap+".pcap"))
 	}
 	if err != nil {
-		return g1.NewObservation("x04-a-c-isolation", nil, []string{fmt.Sprintf("worker-a's tap is not judged: %v", g0a.MaskText(dir, err.Error()))}), nil
+		udps = nil // the record still counts
 	}
 	cr, voids := g2.CaptureHoles(dir, workerTap, st)
+	if err != nil {
+		voids = append(voids, fmt.Sprintf("worker-a's tap is not judged: %v", g0a.MaskText(dir, err.Error())))
+	}
 	// Datagrams after a Cleaning or window that the other logs show still fail.
 	if errR != nil {
 		voids = append(voids, g0a.MaskText(dir, errR.Error()))
@@ -82,7 +87,7 @@ func Isolation(dir, variant string) (g1.Observation, error) {
 		}
 	}
 	inA := func(a netip.AddrPort) bool { return slices.Contains(callA, a) }
-	inRange := func(a netip.AddrPort) bool { return int64(a.Port()) >= first && int64(a.Port()) <= last }
+	inRange := func(a netip.AddrPort) bool { return inMedia(b, a) }
 	// A Cleaning or window after complete may stand in for a lost one.
 	complete, lost := g1.Whole(record)
 	var w, cleaning time.Time
@@ -137,6 +142,10 @@ func Isolation(dir, variant string) (g1.Observation, error) {
 		}
 		fails = append(fails, stray(udps, p.from, p.forbids, p.name)...)
 	}
+	if variant != "stale-sender" {
+		f, v := handoverOrder(record, h.Old, udps, h.Block, h.OldEpoch, inRange)
+		fails, voids = append(fails, f...), append(voids, v...)
+	}
 	return g1.NewObservation("x04-a-c-isolation", fails, voids), nil
 }
 
@@ -144,19 +153,19 @@ func Isolation(dir, variant string) (g1.Observation, error) {
 // event of a quiet window, names.
 func windowStart(e events.Event, start int64) int64 { return e.Realtime - (e.Boottime - start) }
 
-// mediaRange returns the media ports of block in dir's
+// mediaBlock returns block, with its address and media ports, from dir's
 // endpointownerships.json.
-func mediaRange(dir, block string) (first, last int64, err error) {
+func mediaBlock(dir, block string) (v1alpha1.BlockEntry, error) {
 	var eos v1alpha1.EndpointOwnershipList
 	if err := g2.ReadJSON(dir, "endpointownerships.json", &eos); err != nil {
-		return 0, 0, err
+		return v1alpha1.BlockEntry{}, err
 	}
 	for _, eo := range eos.Items {
-		if i := slices.IndexFunc(eo.Spec.Blocks, func(b v1alpha1.BlockEntry) bool { return b.Name == block && b.MediaLast != 0 }); i >= 0 {
-			return eo.Spec.Blocks[i].MediaFirst, eo.Spec.Blocks[i].MediaLast, nil
+		if i := slices.IndexFunc(eo.Spec.Blocks, func(b v1alpha1.BlockEntry) bool { return b.Name == block && b.MediaLast != 0 && b.AdvertisedIP != "" }); i >= 0 {
+			return eo.Spec.Blocks[i], nil
 		}
 	}
-	return 0, 0, fmt.Errorf("endpointownerships.json has no media range of %s", block)
+	return v1alpha1.BlockEntry{}, fmt.Errorf("endpointownerships.json has no address and media range of %s", block)
 }
 
 // stray says how many of udps at or after from forbids, and names the
