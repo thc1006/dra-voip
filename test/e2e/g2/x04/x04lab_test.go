@@ -43,8 +43,10 @@ import (
 // set out, FAKE_LOGGED is block 1's state in the node's log when read
 // again, which FAKE_NO_LOG=1 fails, FAKE_NOT_READY=1 has a node not
 // Ready, FAKE_BOOT is the boot the node's second Pod registers in,
-// FAKE_WATCH keeps the watches running, and FAKE_C_READY=never or late
-// fails each or the first wait for relay-c's Pod.
+// FAKE_CUT a relay that does not connect to that Pod, FAKE_UNSEEN one
+// that Pod does not accept, FAKE_WATCH keeps the watches running, and
+// FAKE_C_READY=never or late fails each or the first wait for relay-c's
+// Pod.
 const fakeKubectl = `case "$*" in
   *"wait node --all"*) exit ${FAKE_NOT_READY:-0} ;;
   *"pod/relay-c --timeout="*) case ${FAKE_C_READY:-} in
@@ -59,6 +61,11 @@ const fakeKubectl = `case "$*" in
   *"logs -n dra-voip-system pod/node-a") [ -z "${FAKE_NO_LOG:-}" ] || exit 1
     [ -z "${FAKE_LOGGED:-}" ] ||
       echo "dravoip-event {\"kind\": \"block-state\", \"boottime\": 9, \"data\": {\"block\": \"b-relay-a\", \"to\": \"$FAKE_LOGGED\"}}" ;;
+  *"logs -f -n dra-voip-system pod/node-b") for r in relay-a relay-b; do
+      [ "$r" = "${FAKE_UNSEEN:-}" ] || echo "dravoip-event {\"kind\": \"relay-connected\", \"data\": {\"claim\": \"u-$r\"}}"; done ;;
+  *"logs -f -n voip-ns"*" -c relay") echo 'level=INFO msg="connected to dra-voip-node"'
+    until [ -e "$LAB_STATE/node-deleted" ]; do sleep 0.02; done
+    case "$*" in *" ${FAKE_CUT:-none} "*) ;; *) echo 'level=INFO msg="connected to dra-voip-node"' ;; esac ;;
   *"logs -n dra-voip-system pod/node-b") echo "dravoip-event {\"kind\": \"register-result\", \"bootID\": \"${FAKE_BOOT:-boot-1}\", \"data\": {}}" ;;
   *"get relayepochs -o json") for c in a b c; do echo "{\"spec\": {\"claimUID\": \"u-relay-$c\", \"epoch\": \"e$c\"},
     \"status\": {\"node\": {\"phase\": \"${FAKE_PHASE:-Draining}\"}}}"; done | jq -s '{items: .}' ;;
@@ -319,7 +326,7 @@ func TestCallDone(t *testing.T) {
 }
 
 func TestX04RowsRestart(t *testing.T) {
-	calls, out, ok := driver(t, identSh+"steps=(7); row_1; row_2; row_7; row_8; row_9")
+	calls, out, ok := driver(t, identSh+"steps=(7); row_1; row_2; row_3; row_7; row_8; row_9")
 	want := []string{"sipcase a hold\n", "node_sh worker-a: relay_ident ca\n", "node_sh worker-a: relay_ident cb\n",
 		"delete -n dra-voip-system pod/node-a", "logs -n dra-voip-system pod/node-b\n", "node_sh worker-a: relay_ident ca\n", "node_sh worker-a: relay_ident cb\n",
 		"sipcase a resume\n", "sipcase stopped a\n"}
@@ -332,12 +339,29 @@ func TestX04RowsRestart(t *testing.T) {
 			t.Errorf("identity-%s.txt is %q, want %q", f, b, w)
 		}
 	}
-	_, out, ok = driver(t, identSh+"row_8", "FAKE_NO_IDENT=cb")
+	if b, _ := os.ReadFile(filepath.Join(out, "log-relay-b.log")); strings.Count(string(b), "connected to dra-voip-node") != 2 {
+		t.Errorf("log-relay-b.log is %q, want both connections", b)
+	}
+	if b, _ := os.ReadFile(filepath.Join(out, "steps.txt")); strings.Contains(string(b), "was not back") {
+		t.Errorf("steps.txt says a relay was not back:\n%s", b)
+	}
+	if _, err := os.Stat(filepath.Join(out, "state-restarted.db")); err != nil {
+		t.Error(err)
+	}
+	// A relay still cut off is the judges' to weigh.
+	for _, env := range []string{"FAKE_CUT=relay-b", "FAKE_UNSEEN=relay-b"} {
+		calls, out, ok = driver(t, identSh+"steps=(7); row_1; row_2; row_3; row_7; cap=3; row_8; cap=60; row_9", env)
+		if b, _ := os.ReadFile(filepath.Join(out, "steps.txt")); !ok || !strings.Contains(calls, "sipcase a resume\n") ||
+			!strings.Contains(string(b), "relay-b was not back at the new node") || strings.Contains(string(b), "relay-a was not back") {
+			t.Errorf("row 8 with %s: ok %t, steps\n%s\nwant it noted for B alone, and call a resumed", env, ok, b)
+		}
+	}
+	_, out, ok = driver(t, identSh+"row_1; row_3; row_8", "FAKE_NO_IDENT=cb")
 	files, _ := filepath.Glob(filepath.Join(out, "identity-*"))
 	if !ok || len(files) != 2 || !strings.HasSuffix(files[0], "identity-after-relay-a.txt") || !strings.HasSuffix(files[1], "identity-before-relay-a.txt") {
 		t.Errorf("row 8 with B's identity unreadable: ok %t, files %q, want A's two files only", ok, files)
 	}
-	calls, _, ok = driver(t, "row_8; row_9", "FAKE_BOOT=boot-2", "X04_CAP=0")
+	calls, _, ok = driver(t, identSh+"row_1; row_3; cap=1; row_8; row_9", "FAKE_BOOT=boot-2")
 	if ok || strings.Contains(calls, "resume") {
 		t.Errorf("rows 8 and 9 with the node back in another boot: ok %t, calls\n%s\nwant a failure before the resume", ok, calls)
 	}
