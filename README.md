@@ -113,9 +113,10 @@ earlier boot has ended. A Serving or Draining block is quarantined when its
 relay ends before ReportDrainComplete or a forced drain stops it. A Draining
 block is also quarantined when a second, different ReportDrainComplete arrives
 or the relay's journal contradicts the first. Each of these four states is also
-quarantined when the local state cannot be trusted, when a witness shows a
-Kamailio dialog that the state does not expect, when a foreign socket holds a
-port of the block, and when one claim is used by two Pods.
+quarantined when the record names another machine, when the local state cannot be
+trusted, when a witness shows a Kamailio dialog that the state does not expect,
+when a foreign socket holds a port of the block, and when one claim is used by
+two Pods.
 
 [Mermaid source](docs/diagrams/block-states-quarantine-held.mmd)
 
@@ -128,10 +129,10 @@ block never authorized may still have one on its gate port), when its media
 counter moves in the quiet window, or when Kamailio's cleaning evidence cannot
 be trusted. A Cooling block is quarantined when packets arrive, its counter
 resets, a socket is found on its ports, or its relay's RelayEpoch has
-`status.kamailio.candidate`. An Available block is quarantined when
-the local state cannot be trusted or a witness shows a Kamailio dialog that the
-state does not expect. So are Cleaning and Cooling blocks, which are also
-quarantined when one claim is used by two Pods.
+`status.kamailio.candidate`. An Available block is quarantined when the record
+names another machine, when the local state cannot be trusted or when a witness
+shows a Kamailio dialog that the state does not expect. So are Cleaning and
+Cooling blocks, which are also quarantined when one claim is used by two Pods.
 
 [Mermaid source](docs/diagrams/block-states-quarantine-unheld.mmd)
 
