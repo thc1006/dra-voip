@@ -193,7 +193,7 @@ func setupOf(it *Item, t topology.Topology, c g0a.Call) (setup, error) {
 		su.netem, err = netemTaps(t, c, su)
 	case err == nil && it != nil && it.Purpose == "formal":
 		su.netem, err = formalNetemTaps(t, c, it)
-		su.formalJB = err == nil && *it.Netem == formalNetem
+		su.formalJB = err == nil && *it.Netem == FormalNetem
 	}
 	if err != nil || it == nil || !it.Query || it.Purpose == "calibration" {
 		return su, err
@@ -463,10 +463,10 @@ func callArgs(t topology.Topology, it *Item, c g0a.Call, su setup) (map[string][
 // start and after an empty buffer, and never discard a frame.
 var jbArgs = []string{"--jb-init=40", "--jb-min-pre=40", "--jb-discard=0"}
 
-// formalNetem is the netem of the formal runs (docs/cases/g2.md).
-var formalNetem = lab.Netem{DelayMs: 150, JitterMs: 70}
+// FormalNetem is the netem of the formal runs (docs/cases/g2.md).
+var FormalNetem = lab.Netem{DelayMs: 150, JitterMs: 70}
 
-// formalJBArgs are jbArgs with 160 ms: the 140 ms between formalNetem's
+// formalJBArgs are jbArgs with 160 ms: the 140 ms between FormalNetem's
 // shortest and longest delay, and one packet.
 var formalJBArgs = []string{"--jb-init=160", "--jb-min-pre=160", "--jb-discard=0"}
 

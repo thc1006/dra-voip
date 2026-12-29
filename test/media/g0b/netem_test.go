@@ -463,6 +463,32 @@ func TestNetemChecks(t *testing.T) {
 	}
 }
 
+// A formal run of M15-P2 needs the netem of the formal runs.
+func TestNetemChecksM15P2(t *testing.T) {
+	for _, tc := range []struct {
+		caseID, variant string
+		delay, jitter   int
+		why             string
+	}{
+		{"M15-P2", "update", 150, 70, ""},
+		{"M15-P2", "update", 1, 0, "execution/netem: 1 ms with 0 ms of jitter, want 150 ms with 70 ms"},
+		{"M15-P2", "update", 150, 20, "execution/netem: 150 ms with 20 ms of jitter, want 150 ms with 70 ms"},
+		{"M01", "", 150, 20, ""},
+	} {
+		dir := t.TempDir()
+		writeFile(t, filepath.Join(dir, "call.json"), `{"caller":"ua-a","callee":"ua-b","duration":"11m0s"}`)
+		writeFile(t, filepath.Join(dir, netemCalibrationFile), fmt.Sprintf(`{"delayMs":%d,"jitterMs":%d,"accepted":true}`, tc.delay, tc.jitter))
+		writeFile(t, filepath.Join(dir, tcQdiscFile), "[]")
+		r := runjson.Run{CaseID: tc.caseID, Variant: runjson.Variant(tc.variant), Purpose: "formal",
+			Directions: []runjson.Direction{{CallID: "c1", From: "ua-a", To: "ua-b"}}}
+		// The empty reads give each tap a reason of its own.
+		got := fmt.Sprint(netemChecks(dir, r))
+		if !strings.Contains(got, "no calibrated read") || !strings.Contains(got, tc.why) || strings.Contains(got, "want 150 ms") != (tc.why != "") {
+			t.Errorf("%s under %d ms with %d ms: %s, want %q", tc.caseID, tc.delay, tc.jitter, got, tc.why)
+		}
+	}
+}
+
 // A formal run puts its plan's netem, of a judged cell, on both UAs' taps,
 // for what any relay sends them.
 func TestFormalNetemTaps(t *testing.T) {
