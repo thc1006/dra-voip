@@ -96,7 +96,7 @@ until grep -q "\"step\":$n,\"sessions\":$n," "${o%/*}/looks.jsonl" || [ $i = 100
 	})
 	out = t.TempDir()
 	cmd := exec.Command("./x02lab.sh", out)
-	cmd.Env = append(os.Environ(), env...)
+	cmd.Env = append(append(os.Environ(), env...), labfake.FastSleep(t))
 	b, err := cmd.CombinedOutput()
 	t.Logf("%s", b)
 	c, _ := os.ReadFile(log)
