@@ -182,6 +182,58 @@ false
 {{- end -}}
 {{- end -}}
 
+{{/*
+Fails unless every line of a UA list with tags is well formed and Kamailio finds
+the tag of each proxy. Kamailio looks in group 1 before group 2, and in each at
+lines for an address before networks.
+*/}}
+{{- define "dra-voip.checkUAList" -}}
+{{- $octet := "(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])" -}}
+{{- $form := printf `^[12]\s+(%s\.){3}%s(\s+(3[0-2]|[12][0-9]|[1-9])(\s+(0|[1-9][0-9]{0,4}))?)?(\s+(ua|proxy))?$` $octet $octet -}}
+{{- $proxies := list -}}
+{{- $uas := list -}}
+{{- $own := dict -}}
+{{- range $text := splitList "\n" . -}}
+{{- $l := trim (regexReplaceAll "#.*" $text "") -}}
+{{- if $l -}}
+{{- $n := regexFindAll "[0-9.]+" $l -1 -}}
+{{- $n = concat $n (slice (list "" "" "32" "0") (min 4 (len $n))) -}}
+{{- if or (not (regexMatch $form $l)) (gt (atoi (index $n 3)) 65535) -}}
+{{- fail (printf "kamailio.uaList: %q must be a group, 1 or 2, an IPv4 address, then a mask from 1 to 32, a port and the tag ua or proxy if any, with no leading zeros" $text) -}}
+{{- end -}}
+{{- $ip := 0 -}}
+{{- range splitList "." (index $n 1) -}}{{- $ip = add (mul $ip 256) (atoi .) -}}{{- end -}}
+{{- $size := 1 -}}
+{{- range until (sub 32 (atoi (index $n 2)) | int) -}}{{- $size = mul $size 2 -}}{{- end -}}
+{{- $line := dict "text" $text "group" (index $n 0) "address" (index $n 1) "ip" $ip "size" $size "port" (index $n 3) -}}
+{{- if hasSuffix "proxy" $l -}}
+{{- $proxies = append $proxies $line -}}
+{{- $_ := set $own (join " " $n) true -}}
+{{- else -}}
+{{- $uas = append $uas $line -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- range $u := $uas -}}
+{{- range $p := $proxies -}}
+{{- $size := max $u.size $p.size -}}
+{{- $clash := or (eq $u.port $p.port) (eq $u.port "0") (eq $p.port "0") -}}
+{{- if lt $u.size $p.size -}}
+{{- /* A user agent in a network of proxies, but group 2 must not widen one port to all. */ -}}
+{{- $clash = and (eq $u.group "2") (eq $u.port "0") (eq $p.group "1") (ne $p.port "0") -}}
+{{- end -}}
+{{- if and $clash (eq (div $u.ip $size) (div $p.ip $size)) -}}
+{{- $want := printf "%s %s 32 0" $u.group $p.address -}}
+{{- if or (le $u.size $p.size) (gt $p.size 1) -}}
+{{- fail (printf "kamailio.uaList: %q needs the tag proxy too, as %q has it" $u.text $p.text) -}}
+{{- else if not (hasKey $own $want) -}}
+{{- fail (printf "kamailio.uaList: the network of %q has the address of %q: add the line %q" $u.text $p.text (print $want " proxy")) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
 {{/* CEL: the request comes from voip-controller's ServiceAccount. */}}
 {{- define "dra-voip.isCtl" -}}
 request.userInfo.username == 'system:serviceaccount:{{ include "dra-voip.namespace" . }}:voip-controller'

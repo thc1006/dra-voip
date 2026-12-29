@@ -18,6 +18,7 @@ package chart
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -422,6 +423,83 @@ func TestCallLimit(t *testing.T) {
 	}
 }
 
+// With kamailio.intermediaries the chart refuses a malformed line of the UA
+// list, and a line without the tag proxy that has the address of a proxy.
+func TestTaggedUAList(t *testing.T) {
+	const form = `%q must be a group, 1 or 2, an IPv4 address, then a mask from 1 to 32, a port and the tag ua or proxy if any, with no leading zeros`
+	const both = "%q needs the tag proxy too, as %q has it"
+	const network = "the network of %q has the address of %q: add the line %q"
+	const proxy = "1 192.0.2.9 32 5060 proxy"
+	bad := func(line string) [2]string { return [2]string{proxy + "\n" + line, fmt.Sprintf(form, line)} }
+	// untagged is refused beside the proxy.
+	untagged := func(line string) [2]string { return [2]string{proxy + "\n" + line, fmt.Sprintf(both, line, proxy)} }
+	covers := func(line, own string) [2]string {
+		return [2]string{proxy + "\n" + line, fmt.Sprintf(network, line, proxy, own)}
+	}
+	for _, c := range [][2]string{
+		// The last line is refused.
+		untagged("2 192.0.2.9 32 0"),
+		untagged("2 192.0.2.9 32"),
+		untagged("2 192.0.2.9"),
+		untagged("1 192.0.2.9 32 0"),
+		untagged("1 192.0.2.9 32 5060 ua"),
+		covers("2 192.0.2.0 24 0", "2 192.0.2.9 32 0 proxy"),
+		covers("2 192.0.2.10 1", "2 192.0.2.9 32 0 proxy"),
+		covers("2 192.0.2.10 30 0 ua", "2 192.0.2.9 32 0 proxy"),
+		covers("1 192.0.2.0 24 5060", "1 192.0.2.9 32 0 proxy"),
+		bad("2 192.0.2.9 32 00"),
+		bad("1 192.0.2.9 32 05060"),
+		bad("1 192.0.2.9 32 65536"),
+		bad("2 192.0.2.09 32 0"),
+		bad("2 192.0.2.256 32 0"),
+		bad("2 192.0.2 24 0"),
+		bad("2 192.0.2.0/24 0"),
+		bad("2 192.0.2.0 33 0"),
+		bad("2 0.0.0.0 0"),
+		bad("1 192.0.2.9 0 5060"),
+		bad("2 192.0.2.0 024 0"),
+		bad("3 192.0.2.8 32 0"),
+		bad("192.0.2.8 32 0"),
+		bad("1 192.0.2.8 32 5060proxy"),
+		bad("1 192.0.2.8 32 5060 ua proxy"),
+		bad("1 192.0.2.8 32 Proxy"),
+		bad("1 192.0.2.8 32 0 Proxy"),
+		// The tag may follow the mask or the address.
+		{"1 192.0.2.9 32 proxy\n1 192.0.2.9 32 5060", fmt.Sprintf(both, "1 192.0.2.9 32 5060", "1 192.0.2.9 32 proxy")},
+		{"1 192.0.2.9 proxy\n1 192.0.2.9 32 5060", fmt.Sprintf(both, "1 192.0.2.9 32 5060", "1 192.0.2.9 proxy")},
+		{"1 192.0.2.9 32 5060 # the proxy\n2 192.0.2.9 32 0 proxy", fmt.Sprintf(both, "1 192.0.2.9 32 5060 # the proxy", "2 192.0.2.9 32 0 proxy")},
+		{proxy + "\n2 192.0.2.9 32 0\n1 192.0.2.7 32 0\n1 192.0.2.6 32 0 proxy", fmt.Sprintf(both, "2 192.0.2.9 32 0", proxy)},
+		{"2 192.0.2.0 28 0 proxy\n2 192.0.2.0 24 0", fmt.Sprintf(both, "2 192.0.2.0 24 0", "2 192.0.2.0 28 0 proxy")},
+		{"1 192.0.2.8 29 5060 proxy\n2 192.0.2.9 32 0", fmt.Sprintf(both, "2 192.0.2.9 32 0", "1 192.0.2.8 29 5060 proxy")},
+		{"1 192.0.2.9 0 5060 proxy\n2 192.0.2.9 32 0", fmt.Sprintf(form, "1 192.0.2.9 0 5060 proxy")},
+		{proxy + "\n2 192.0.2.9 32 0 proxy\n2 192.0.2.9 0 0", fmt.Sprintf(form, "2 192.0.2.9 0 0")},
+		// Its own line of group 2 does not count for a network of group 1.
+		{"2 192.0.2.9 32 0 proxy\n1 192.0.2.0 24 0", fmt.Sprintf(network, "1 192.0.2.0 24 0", "2 192.0.2.9 32 0 proxy", "1 192.0.2.9 32 0 proxy")},
+	} {
+		_, err := render(t, "--set", "kamailio.intermediaries=true", "--set", "kamailio.uaList="+c[0])
+		if want := "kamailio.uaList: " + c[1]; err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("render %q: %v, want %q", c[0], err, want)
+		}
+	}
+	for _, list := range []string{
+		"# UAs\n\n" + proxy + " # SBC\n  2\t192.0.2.9 32 0 proxy# SBC\n\n",
+		// A user agent may use another port of a proxy's address.
+		proxy + "\n1 192.0.2.9 32 5070",
+		proxy + "\n2 192.0.2.0 24 0\n2 192.0.2.9 32 0 proxy",
+		proxy + "\n1 192.0.2.8\n2 192.0.2.8 32\n2 198.51.100.0 24 0\n1 192.0.2.12 30 5060",
+		// Or an address of its own in a network of proxies.
+		"1 192.0.2.8 29 0 proxy\n1 192.0.2.8 32 5060 ua",
+		"1 192.0.2.8 29 0 proxy\n2 192.0.2.9 32 0",
+		"1 192.0.2.8 29 5060 proxy\n1 192.0.2.9 32 0\n2 192.0.2.10 32 5060\n2 192.0.2.16 32 0",
+		"1 192.0.2.8 29 5060 proxy\n2 192.0.2.9 32 0 proxy",
+		"2 192.0.2.8 29 5060 proxy\n2 192.0.2.9 32 0",
+	} {
+		mustRender(t, "--set", "kamailio.intermediaries=true", "--set", "kamailio.uaList="+list)
+	}
+	// Without it Kamailio reads no tag.
+	mustRender(t, "--set", "kamailio.uaList="+proxy+"\n2 192.0.2.9 32 0")
+}
+
 func TestKamailioValues(t *testing.T) {
 	for _, c := range []struct {
 		args []string
@@ -429,8 +507,6 @@ func TestKamailioValues(t *testing.T) {
 	}{
 		{[]string{"--set", "kamailio.listen=192.0.2.1"}, `kamailio.listen must be IPv4:port, not "192.0.2.1"`},
 		{[]string{"--set", "kamailio.uaList="}, "kamailio.uaList: list the UAs' addresses"},
-		{[]string{"--set", "kamailio.intermediaries=true", "--set", "kamailio.uaList=1 192.0.2.9 32 0 Proxy"},
-			`kamailio.uaList: the tag of "1 192.0.2.9 32 0 Proxy" must be ua or proxy`},
 		{[]string{"--set", "kamailio.srtp=true", "--set", "kamailio.dtls=true"}, "kamailio.srtp and kamailio.dtls: set one, not both"},
 		{[]string{"--set", "images.executor="}, `images.executor must be NAME@sha256:<64 hex>, not ""`},
 		{[]string{"--set", "kamailio.hashTableTout=x"}, `kamailio.hashTableTout must be a whole number from 0 to 999999999, not "x"`},

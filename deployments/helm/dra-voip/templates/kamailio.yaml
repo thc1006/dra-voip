@@ -16,12 +16,7 @@
 {{- end }}
 {{- end }}
 {{- if .Values.kamailio.intermediaries }}
-{{- range $l := splitList "\n" .Values.kamailio.uaList }}
-{{- $f := regexSplit "\\s+" (trim (regexReplaceAll "#.*" $l "")) -1 }}
-{{- if and (gt (len $f) 4) (not (has (index $f 4) (list "ua" "proxy"))) }}
-{{- fail (printf "kamailio.uaList: the tag of %q must be ua or proxy" $l) }}
-{{- end }}
-{{- end }}
+{{- include "dra-voip.checkUAList" .Values.kamailio.uaList }}
 {{- end }}
 {{- with include "dra-voip.metricsPort" (list . "kamailio") }}
 {{- if eq . (include "dra-voip.metricsPort" (list $ "node")) }}
