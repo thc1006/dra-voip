@@ -17,12 +17,14 @@ limitations under the License.
 package x04
 
 import (
+	"cmp"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/thc1006/dra-voip/internal/state"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g3/labfake"
 )
@@ -35,20 +37,22 @@ func TestRestartIdentity(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		record []ev
-		files  map[string]string
+		// files has the identities that differ, and variant if not main.
+		files map[string]string
 		// want is each judge's result and the start of its first reason.
 		wantA, wantB string
 	}{
-		{"kept", nil, nil, "void the driver does not", "void the driver does not"},
+		{"kept", nil, nil, "void whether the relays connected", "void the driver does not measure"},
 		{"A's RTPengine restarted", nil, map[string]string{"after-relay-a": "relay 10 500\nrtpengine 12 900\ngate 9001\n"},
-			"fail relay-a was", "void the driver does not"},
-		{"A exited", nil, map[string]string{"after-relay-a": "relay exited\n"}, "fail relay-a was", "void the driver does not"},
+			"fail relay-a was", "void the driver does not measure"},
+		{"A exited", nil, map[string]string{"after-relay-a": "relay exited\n"}, "fail relay-a was", "void the driver does not measure"},
 		{"B's gate changed", nil, map[string]string{"after-relay-b": "relay 10 500\nrtpengine 11 510\ngate 9002\n"},
-			"void the driver does not", "fail relay-b was"},
+			"void whether the relays connected", "fail relay-b was"},
+		{"A drained before it should", nil, map[string]string{"variant": "restart-before-drain"}, "fail A's epoch after the restart: draining true", "void the driver does not measure"},
 		{"no restart", []ev{{"p1", 10, "register", nil}}, nil, "void worker-a's record has 1 node processes", "void worker-a's record has 1"},
-		{"A unread after", nil, map[string]string{"after-relay-a": ""}, "void no identity-after-relay-a.txt", "void the driver does not"},
+		{"A unread after", nil, map[string]string{"after-relay-a": ""}, "void no identity-after-relay-a.txt", "void the driver does not measure"},
 		{"no RTPengine", nil, map[string]string{"before-relay-a": "relay 10 500\ngate 9001\n", "after-relay-a": "relay 10 500\ngate 9001\n"},
-			"void 0 rtpengine lines", "void the driver does not"},
+			"void 0 rtpengine lines", "void the driver does not measure"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rec := restarted
@@ -68,7 +72,14 @@ func TestRestartIdentity(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			ra, err := RestartIdentity(dir)
+			db := filepath.Join(dir, "state-restarted.db")
+			writeEpoch(t, db, epochA, state.Epoch{ClaimUID: claimA, Draining: state.Draining{Boottime: 5, Source: "ReportDraining"}})
+			b, err := os.ReadFile(db)
+			if err != nil {
+				t.Fatal(err)
+			}
+			labfake.WriteFiles(t, map[string]string{filepath.Join(dir, "state-restarted-again.db"): string(b)})
+			ra, err := RestartIdentity(dir, cmp.Or(tc.files["variant"], "main"))
 			if err != nil || !first(ra, "x04-a-restart-identity", tc.wantA) {
 				t.Errorf("RestartIdentity() = %+v, %v; want %q", ra, err, tc.wantA)
 			}
@@ -84,15 +95,58 @@ func TestRestartIdentity(t *testing.T) {
 	if err := os.Remove(filepath.Join(dir, "node-worker-a-node-1.log")); err != nil {
 		t.Fatal(err)
 	}
-	if o, err := RestartIdentity(dir); err != nil || !first(o, "x04-a-restart-identity", "fail relay-a was") || !strings.Contains(fmt.Sprint(o.Reasons), "observation-requirement/") {
+	if o, err := RestartIdentity(dir, "main"); err != nil || !first(o, "x04-a-restart-identity", "fail relay-a was") || !strings.Contains(fmt.Sprint(o.Reasons), "observation-requirement/") {
 		t.Errorf("RestartIdentity() of an A that exited, without the node's log = %+v, %v; want fail, with a void reason", o, err)
 	}
 	if o, err := BControl(dir); err != nil || !first(o, "x04-b-control", "void no node-worker-a-*.log") {
 		t.Errorf("BControl() without the node's log = %+v, %v; want void", o, err)
 	}
 	dir = writeRun(t, otherBoot, nil)
-	if o, err := RestartIdentity(dir); err != nil || !first(o, "x04-a-restart-identity", "void worker-a's record has boots b1 and b2") {
+	if o, err := RestartIdentity(dir, "main"); err != nil || !first(o, "x04-a-restart-identity", "void worker-a's record has boots b1 and b2") {
 		t.Errorf("RestartIdentity() over two boots = %+v, %v; want void", o, err)
+	}
+}
+
+func TestEpochKept(t *testing.T) {
+	draining := state.Epoch{ClaimUID: claimA, Draining: state.Draining{Boottime: 5, Source: "ReportDraining"}}
+	ended := draining
+	ended.End = "PlannedEnd"
+	for _, tc := range []struct {
+		name, variant string
+		ep            state.Epoch
+		want          string
+	}{
+		{"draining", "main", draining, "holds"},
+		{"serving, drained before", "main", state.Epoch{ClaimUID: claimA}, "fail A's epoch after the restart: draining false"},
+		{"serving, drained after", "restart-before-drain", state.Epoch{ClaimUID: claimA}, "holds"},
+		{"draining before its drain", "restart-before-drain", draining, "fail A's epoch after the restart: draining true"},
+		{"ended", "main", ended, "fail A's epoch ended"},
+		{"another claim's", "main", state.Epoch{ClaimUID: "99999999-2222-3333-4444-555555555555"}, "void epoch " + epochA + " is of claim"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := writeRun(t, nil, nil)
+			writeEpoch(t, filepath.Join(dir, "state-restarted.db"), epochA, tc.ep)
+			b, err := os.ReadFile(filepath.Join(dir, "state-restarted.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			labfake.WriteFiles(t, map[string]string{filepath.Join(dir, "state-restarted-again.db"): string(b)})
+			fails, voids, err := epochKept(dir, tc.variant)
+			if o := g1.NewObservation("x", fails, voids); err != nil || !first(o, "x", tc.want) {
+				t.Errorf("epochKept() = %+v, %v; want %q", o, err, tc.want)
+			}
+			// A write during the copy, and no copy.
+			labfake.WriteFiles(t, map[string]string{filepath.Join(dir, "state-restarted-again.db"): string(b) + "x"})
+			if _, _, err := epochKept(dir, tc.variant); err == nil || !strings.Contains(err.Error(), "changed while it was copied") {
+				t.Errorf("epochKept() of two copies that differ: %v", err)
+			}
+			if err := os.Remove(filepath.Join(dir, "state-restarted.db")); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := epochKept(dir, tc.variant); err == nil {
+				t.Error("epochKept() without a state.db = nil error")
+			}
+		})
 	}
 }
 

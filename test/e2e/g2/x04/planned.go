@@ -144,10 +144,6 @@ func PlannedEnd(dir, variant string) (g1.Observation, error) {
 // must match the SHA-256 that its VM read after the copy, in
 // path.sha256.
 func stateEpoch(path, epoch string) (state.Epoch, error) {
-	id, err := ids.ParseEpochID(epoch)
-	if err != nil {
-		return state.Epoch{}, err
-	}
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return state.Epoch{}, err
@@ -158,6 +154,15 @@ func stateEpoch(path, epoch string) (state.Epoch, error) {
 	}
 	if strings.TrimSpace(string(sum)) != fmt.Sprintf("%x", sha256.Sum256(b)) {
 		return state.Epoch{}, fmt.Errorf("%s differs from its .sha256", filepath.Base(path))
+	}
+	return readEpoch(path, epoch)
+}
+
+// readEpoch returns epoch, in hex, from the state.db at path.
+func readEpoch(path, epoch string) (state.Epoch, error) {
+	id, err := ids.ParseEpochID(epoch)
+	if err != nil {
+		return state.Epoch{}, err
 	}
 	var ep state.Epoch
 	found := false
