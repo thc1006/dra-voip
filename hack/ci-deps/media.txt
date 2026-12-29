@@ -1,5 +1,7 @@
 # Written by hack/ci-deps.sh; make verify checks it.
+cmd/voip-controller
 config/kamailio
+deployments/helm/dra-voip/helmtest
 hack/lab
 internal/authority
 internal/binrpc
@@ -17,11 +19,13 @@ internal/metrics
 internal/nftcount
 internal/plan
 internal/proc
+internal/reconcile
 internal/relay
 internal/sockdiag
 internal/state
 pkg/apis/dravoip/v1alpha1
 pkg/endpoint
+test/admission
 test/media/align
 test/media/analysis
 test/media/anchors
