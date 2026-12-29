@@ -311,6 +311,9 @@ func TestM07VariantDialogs(t *testing.T) {
 		{"ended without a BYE", "ringing", held("4"), ended, "fail", "lost or changed"},
 		{"no state", "ringing", strings.Replace(held("2"), "state: 2", "x: 2", 1), held("2"), "void", "no state"},
 		{"a state that is no number", "ringing", held("x"), held("2"), "void", "invalid syntax"},
+		{"answered and kept until the ACK", "ack", held("3"), held("4"), "holds", ""},
+		{"answered and lost before the ACK", "ack", held("3"), "", "fail", "lost or changed"},
+		{"no held call to answer", "ack", "", "", "void", "no dialog before"},
 		{"no call before", "new", "", m07Dialog("m07-new-1", dra), "holds", ""},
 		{"a call before that is lost", "api", m07Dialog("c1", dra), "", "fail", "c1 lost or changed"},
 		{"first listing failed", "new", "error: 500", "", "void", "error: 500"},
@@ -633,6 +636,108 @@ func TestM07HeldCall(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The caller of an ack-* run sends its ACK once Kamailio is Ready again, and
+// its BYE after the copy of relay-1's log.
+func TestM07HeldACK(t *testing.T) {
+	const (
+		waitA = ringA + "2026-12-27T10:00:01Z recv SIP/2.0 200 OK (1 INVITE)\n"
+		waitB = ringB + "2026-12-27T10:00:01Z send SIP/2.0 200 OK (1 INVITE)\n"
+		ackA  = "2026-12-27T10:00:58Z send ACK sip:ua-b@10.77.0.22 SIP/2.0 (1 ACK)\n"
+		ackB  = "2026-12-27T10:00:58Z recv ACK sip:ua-b@10.77.0.22 SIP/2.0 (1 ACK)\n"
+		sentA = "2026-12-27T10:01:08Z send BYE sip:ua-b@10.77.0.22 SIP/2.0 (2 BYE)\n"
+		endA  = sentA + "2026-12-27T10:01:08.1Z recv SIP/2.0 200 OK (2 BYE)\n"
+		gotB  = "2026-12-27T10:01:08Z recv BYE sip:ua-b@10.77.0.22 SIP/2.0 (2 BYE)\n"
+		endB  = gotB + "2026-12-27T10:01:08Z send SIP/2.0 200 OK (2 BYE)\n"
+		// Kamailio's own answer once the callee's did not come.
+		timedOut = sentA + "2026-12-27T10:01:38Z recv SIP/2.0 408 Request Timeout (2 BYE)\n"
+		answers  = "2026-12-27T10:01:08Z recv BYE sip:ua-a@10.77.0.21 SIP/2.0 (1 BYE)\n" + "2026-12-27T10:01:08Z send SIP/2.0 200 OK (1 BYE)\n"
+		again    = "2026-12-27T10:01:16Z send BYE sip:ua-b@10.77.0.22 SIP/2.0 (2 BYE)\n"
+		quitB    = "2026-12-27T10:02:20Z send BYE sip:ua-a@10.77.0.21 SIP/2.0 (1 BYE)\n"
+	)
+	whole := map[string]string{"ua-a-before.log": waitA, "ua-b-before.log": waitB,
+		"held/ua-a/out/sip.log": waitA + ackA + endA, "held/ua-b/out/sip.log": waitB + ackB + endB,
+		"relay-1-before.log": offerLine, "relay-1-after.log": offerLine + deleteLine + "# end\n"}
+	at := map[string]time.Time{"kill": time.Date(2026, 12, 27, 10, 0, 30, 0, time.UTC), "ready": time.Date(2026, 12, 27, 10, 0, 50, 0, time.UTC),
+		"logged": time.Date(2026, 12, 27, 10, 2, 10, 0, time.UTC)}
+	for _, tc := range []struct {
+		name string
+		edit map[string]string // "" for a file that is missing
+		want string            // of m07-ack-relayed and m07-delete-after
+	}{
+		{"relayed and deleted", nil, "holds holds"},
+		{"no ACK at the callee", map[string]string{"held/ua-b/out/sip.log": waitB + endB}, "fail holds"},
+		{"no ACK at the callee, relay-1's log missing", map[string]string{"held/ua-b/out/sip.log": waitB + endB, "relay-1-after.log": ""}, "fail void"},
+		{"no ACK in the callee's cut log", map[string]string{"held/ua-b/out/sip.log": waitB + endB + "2026"}, "void void"},
+		{"no ACK and the callee's log ends early", map[string]string{"held/ua-b/out/sip.log": waitB}, "void holds"},
+		{"no delete", map[string]string{"relay-1-after.log": offerLine + "# end\n"}, "holds fail"},
+		{"no delete, the callee's log missing", map[string]string{"relay-1-after.log": offerLine + "# end\n", "held/ua-b/out/sip.log": ""}, "void fail"},
+		{"a delete before the BYE", map[string]string{"relay-1-before.log": offerLine + deleteLine, "relay-1-after.log": offerLine + deleteLine + deleteLine + "# end\n"}, "holds fail"},
+		{"a delete before the BYE, the later log missing", map[string]string{"relay-1-before.log": offerLine + deleteLine, "relay-1-after.log": ""}, "holds fail"},
+		{"relay-1's log cut", map[string]string{"relay-1-after.log": offerLine}, "holds void"},
+		{"no BYE", map[string]string{"held/ua-a/out/sip.log": waitA + ackA, "relay-1-after.log": offerLine + "# end\n"}, "holds void"},
+		{"the BYE lost", map[string]string{"held/ua-a/out/sip.log": waitA + ackA + sentA + again, "held/ua-b/out/sip.log": waitB + ackB + quitB}, "holds fail"},
+		{"the BYE lost, relay-1's log missing", map[string]string{"held/ua-a/out/sip.log": waitA + ackA + sentA + again,
+			"held/ua-b/out/sip.log": waitB + ackB, "relay-1-after.log": ""}, "holds fail"},
+		{"the BYE refused, the callee's log missing", map[string]string{"held/ua-b/out/sip.log": "",
+			"held/ua-a/out/sip.log": waitA + ackA + strings.Replace(endA, "200 OK", "503 Not Ready", 1)}, "void fail"},
+		{"the 200 to the BYE lost", map[string]string{"held/ua-a/out/sip.log": waitA + ackA + sentA + again}, "holds fail"},
+		{"the 200 to the BYE lost, the callee's log cut after it", map[string]string{"held/ua-a/out/sip.log": waitA + ackA + sentA + again, "held/ua-b/out/sip.log": waitB + ackB + endB + "2026"}, "void fail"},
+		{"the BYE lost and a 408", map[string]string{"held/ua-a/out/sip.log": waitA + ackA + timedOut, "held/ua-b/out/sip.log": waitB + ackB + quitB}, "holds fail"},
+		{"the BYE not answered and a 408", map[string]string{"held/ua-a/out/sip.log": waitA + ackA + timedOut, "held/ua-b/out/sip.log": waitB + ackB + gotB}, "holds void"},
+		{"a 408, the callee's log missing", map[string]string{"held/ua-a/out/sip.log": waitA + ackA + timedOut, "held/ua-b/out/sip.log": ""}, "void void"},
+		{"the BYE lost and a 408, the caller's log cut after it", map[string]string{"held/ua-a/out/sip.log": waitA + ackA + timedOut + "2026", "held/ua-b/out/sip.log": waitB + ackB + quitB}, "void fail"},
+		{"the BYE lost, the caller's log cut", map[string]string{"held/ua-a/out/sip.log": waitA + ackA + sentA + again + "2026", "held/ua-b/out/sip.log": waitB + ackB + quitB}, "void void"},
+		{"the caller only answers a BYE", map[string]string{"held/ua-a/out/sip.log": waitA + ackA + answers + strings.ReplaceAll(answers, "10:01:08", "10:01:16")}, "holds void"},
+		{"the BYE not answered", map[string]string{"held/ua-a/out/sip.log": waitA + ackA + sentA + again, "held/ua-b/out/sip.log": waitB + ackB + gotB}, "holds void"},
+		{"the BYE not answered and no delete", map[string]string{"held/ua-a/out/sip.log": waitA + ackA + sentA + again, "held/ua-b/out/sip.log": waitB + ackB + gotB,
+			"relay-1-after.log": offerLine + "# end\n"}, "holds fail"},
+		{"the BYE lost, the callee's log cut", map[string]string{"held/ua-a/out/sip.log": waitA + ackA + sentA + again, "held/ua-b/out/sip.log": waitB + ackB + "2026"}, "void void"},
+		{"no 200 to the BYE, the caller's log ends early", map[string]string{"held/ua-a/out/sip.log": waitA + ackA + sentA}, "holds void"},
+		{"the BYE after the copy of relay-1's log", map[string]string{"held/ua-a/out/sip.log": waitA + ackA + strings.ReplaceAll(endA, "10:01:08", "10:02:11"),
+			"relay-1-after.log": offerLine + "# end\n"}, "holds void"},
+		{"no delete by 20 s after the BYE", map[string]string{"held/ua-a/out/sip.log": waitA + ackA + strings.ReplaceAll(endA, "10:01:08", "10:01:50"),
+			"relay-1-after.log": offerLine + "# end\n"}, "holds void"},
+		{"no ACK sent", map[string]string{"held/ua-a/out/sip.log": waitA + endA, "held/ua-b/out/sip.log": waitB + endB}, "void void"},
+		{"the ACK later than Kamailio waits", map[string]string{"held/ua-a/out/sip.log": waitA + strings.Replace(ackA, "10:00:58", "10:01:02", 1) + endA,
+			"held/ua-b/out/sip.log": waitB + endB}, "void void"},
+		{"the ACK before Kamailio was Ready", map[string]string{"held/ua-a/out/sip.log": waitA + strings.Replace(ackA, "10:00:58", "10:00:40", 1) + endA}, "void void"},
+		{"the ACK before the kill", map[string]string{"ua-a-before.log": waitA + strings.Replace(ackA, "10:00:58", "10:00:02", 1),
+			"held/ua-a/out/sip.log": waitA + strings.Replace(ackA, "10:00:58", "10:00:02", 1) + ackA + endA}, "void void"},
+		{"the ACK at the callee before the kill", map[string]string{"ua-b-before.log": waitB + ackB}, "void void"},
+		{"no 200 before the kill", map[string]string{"ua-a-before.log": ringA}, "void void"},
+		{"no copy of the caller's log", map[string]string{"ua-a-before.log": ""}, "void void"},
+	} {
+		dir := t.TempDir()
+		files := map[string]string{}
+		for name, s := range whole {
+			if e, ok := tc.edit[name]; ok {
+				s = e
+			}
+			if s != "" {
+				files[filepath.Join(dir, name)] = s
+			}
+		}
+		labfake.WriteFiles(t, files)
+		results := func(at map[string]time.Time) string {
+			var got []string
+			for _, o := range heldACK(dir, at) {
+				got = append(got, string(o.Result))
+			}
+			return strings.Join(got, " ")
+		}
+		if got := results(at); got != tc.want {
+			t.Errorf("%s: heldACK() = %s, want %s\n%+v", tc.name, got, tc.want, heldACK(dir, at))
+		}
+		for mark := range at {
+			one := maps.Clone(at)
+			delete(one, mark)
+			if got := results(one); mark != "logged" && got != "void void" || strings.HasSuffix(got, "holds") {
+				t.Errorf("%s, without the mark %s: heldACK() = %s, want m07-delete-after not to hold, and void void without the others", tc.name, mark, got)
+			}
+		}
 	}
 }
 
