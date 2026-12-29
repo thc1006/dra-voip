@@ -46,7 +46,8 @@ const sealed = "journal sealed: the relay drained"
 // keeps the barrier closed, the hold helper's events, when R's admission
 // closed and its drain ended by its log, the datagrams of R's gate, the
 // gate's NG connection, R's journal and whether each UA of A heard the
-// other, as G0a judges a recording.
+// other, as G0a judges a recording. That check knows no netem, so a call A
+// that g0run placed is left to G0's oracle.
 type Late struct {
 	X, A       string
 	Hold       []HoldEvent
@@ -328,7 +329,9 @@ func M10(dir string) ([]g1.Observation, error) {
 	if l.A, err = ReadLine(filepath.Join(dir, "a-call-id")); err != nil {
 		return nil, err
 	}
-	l.AHeard = g2.Heard(filepath.Join(dir, "call-a"), topology.G0a(), g2.ActiveCall)
+	if _, err := os.Stat(filepath.Join(dir, "call-a", "run.json")); err != nil {
+		l.AHeard = g2.Heard(filepath.Join(dir, "call-a"), topology.G0a(), g2.ActiveCall)
+	}
 	if l.Hold, err = ReadHold(filepath.Join(dir, "hold.log")); err != nil {
 		return nil, err
 	}

@@ -35,6 +35,8 @@
 # M10 needs R as the only candidate while call A lands, so its install
 # has no relays: the driver starts R, places A with lab-call -call
 # active, and adds relay-2 once R carries A. X is then -call new, 10 s.
+# Its formal run of g0run, call-a, has both calls and needs both relays from
+# its start: it calls A until R takes it, and X once x-ready is there.
 #
 # M17's before-child variant arms R before it starts, so R is relay-3,
 # which the driver adds beside relay-1 on worker-a, and its install has
@@ -53,10 +55,11 @@ source "$(dirname "${BASH_SOURCE[0]}")/gatefault.sh"
 ns=voip-ns1 ns2=voip-ns2 worker=worker-a worker2=worker-b r_pod=relay-1 cp_ip=10.77.0.10
 helper=$(<"$STAGE/gatefault-hold.sh")
 x_formal=()
-if [[ $case_id == @(M16|NG05|M17) && -z $bc && (${G3_PURPOSE:-} == formal || -n ${GATEFAULT_NETEM:-}) ]]; then
+if [[ $case_id == @(M10|M16|NG05|M17) && -z $bc && (${G3_PURPOSE:-} == formal || -n ${GATEFAULT_NETEM:-}) ]]; then
   x_formal=(-case "$case_id" -purpose formal -oracle "$here/../../media/oracle-v1.json" -plan "$(dirname "$out")/plan.json"
     -seed "${G3_SEED:?}" -series "${G3_SERIES:?}" -attempt "${G3_ATTEMPT:?}" -netem-delay-ms 150 -netem-jitter-ms 70)
   [[ $case_id != M17 ]] || x_formal+=(-variant replaced)
+  [[ $case_id != M10 ]] || x_formal+=(-variant "$GATEFAULT_VARIANT" -ready "$out/x-ready")
   # g0run calls up to 8 times itself, after it set up its captures and netem.
   x_tries=1 hit_limit=900
 fi
@@ -73,12 +76,28 @@ formal_call() {
   set +m
 }
 
+# call_await PID WHAT CMD... waits up to hit_limit seconds until CMD succeeds,
+# as long as formal call PID runs.
+call_await() {
+  local end=$((SECONDS + hit_limit))
+  until "${@:3}"; do
+    kill -0 "$1" 2>/dev/null || fail "g0run ended without $2"
+    ((SECONDS < end)) || fail "no $2 within $hit_limit s"
+    sleep 0.2
+  done
+}
+
 x_start() {
   local call=() scripts=$here/../../media/sipua/testdata
   if [[ $judged == NG11/early ]]; then
     "$STAGE/bin/sipcase" lab -ssh "$build/ssh" -sipua "$STAGE/bin/sipua" -limit 25s \
       -a "$scripts/ng11-early-ua-a.json" -b "$scripts/ng11-early-ua-b.json" -out "$out/x-$1" >"$out/x-$1.log" 2>&1 &
     placing=("$!")
+    return
+  fi
+  if ((${#x_formal[@]})) && [[ $case_id == M10 ]]; then
+    touch "$out/x-ready"
+    placing=("$placing_a")
     return
   fi
   if ((${#x_formal[@]})); then
@@ -92,12 +111,24 @@ x_start() {
 }
 
 a_start() {
+  if ((${#x_formal[@]})); then
+    r2_add
+    # g0run adds 60 s for the tries of X.
+    formal_call call-a 60s
+    placing_a=$!
+    call_await "$placing_a" "$r_pod's media of call A" grep -q 'Confirmed peer address' "$out/relay-R.log"
+    return
+  fi
   "$STAGE/bin/path" lab-call -ssh "$build/ssh" -call active -out "$out/call-a" >"$out/call-a.log" 2>&1 &
   placing_a=$!
   await 60 "$r_pod's media of call A" grep -q 'Confirmed peer address' "$out/relay-R.log"
 }
 
-r2_add() { g2_relay "$ns2" relay-2 "$worker2" || fail "relay-2 is not a candidate"; }
+r2_add() {
+  [[ -z ${r2_added:-} ]] || return 0
+  g2_relay "$ns2" relay-2 "$worker2" || fail "relay-2 is not a candidate"
+  r2_added=1
+}
 
 r_drain() {
   jq -n --arg ns "$ns" --arg name "$r_pod" --arg uid "$(kc get -n "$ns" pod "$r_pod" -o jsonpath='{.metadata.uid}')" \
