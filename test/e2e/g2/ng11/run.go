@@ -69,14 +69,14 @@ func judge(variant, dir string) ([]g1.Observation, error) {
 // tombstone returns ng11-faults, void when the case's faults did not fire
 // as faults.json says or the journal is not whole, and ng11-tombstone.
 func tombstone(dir, call string, l gatefault.Late) []g1.Observation {
-	const own, kamailio = fault.GateOwnDeleteHeld + " hold", fault.GateRequestRead + " pause"
+	const drain, own, kamailio = fault.DrainBeforeClose + " pause", fault.GateOwnDeleteHeld + " hold", fault.GateRequestRead + " pause"
 	hits, herr := gatefault.ReadHits(filepath.Join(dir, "fault-hits.log"))
 	sorted := slices.Clone(hits)
-	if len(sorted) > 1 {
-		slices.Sort(sorted[1:]) // the two deletes come in either order
+	if len(sorted) > 3 {
+		slices.Sort(sorted[1:3]) // the two deletes come in either order, and then the drain
 	}
 	var err error
-	if want := []string{fault.GateOfferReplyHeld + " delay", own, kamailio}; herr == nil && !slices.Equal(sorted, want) {
+	if want := []string{fault.GateOfferReplyHeld + " delay", own, kamailio, drain}; herr == nil && !slices.Equal(sorted, want) {
 		err = fmt.Errorf("fault-hits.log has %q, want %q", hits, want)
 	}
 	var oerr, jerr error

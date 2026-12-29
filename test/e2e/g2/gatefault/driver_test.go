@@ -791,6 +791,72 @@ sed 's/^at [0-9]\{19\}$/at/' "$out/dialogs.log"`
 	}
 }
 
+// In the tombstone variant ng11_drain holds R's drain until a round of
+// Kamailio's pings of R ended and none came for 2 s, and fails after 30 s.
+func TestNG11DrainAfterPings(t *testing.T) {
+	repo, err := filepath.Abs(filepath.Join("..", "..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// t counts half seconds from the drain.
+	const script = `source "$1/test/e2e/g2/gatefault.sh" "$2"
+first=$3 last=$4 held=$5 t=0
+sleep() {
+  [[ $1 == 0.5 ]] || return 0
+  t=$((t + 1)) SECONDS=$((t / 2))
+  ((t < 100)) || exit 9
+  ((t < first || t > last || (t - first) % 2)) || echo 'd7:command4:pinge' >>"$out/gate-live.txt"
+}
+kc() { :; }
+r_drain() { SECONDS=0; echo "0 drain" >>"$out/did"; }
+r_sh() {
+  case $1 in
+  *fault-hits.log*) ((t >= held)) ;;
+  *release-drain-before-close*) echo "$t release the drain" >>"$out/did"; echo "1 released drain/before-close" ;;
+  *) echo "$t release the deletes" >>"$out/did"; echo "2 released deletes" ;;
+  esac
+}
+await() { echo "$t await $2" >>"$out/did"; }
+: >"$out/gate-live.txt"
+ng11_drain`
+	for _, tc := range []struct {
+		name              string
+		first, last, held int // the first and last ping, and when the drain is held
+		release           int // 0: the driver fails
+	}{
+		{"held in the second round", 2, 20, 12, 24},
+		{"held before the first ping", 5, 23, 3, 27},
+		{"held after the pings", 2, 20, 30, 30},
+		{"never held", 2, 20, 1000, 0},
+		{"no ping", 1000, 1000, 3, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out := t.TempDir()
+			cmd := exec.Command("bash", "-c", script, "ng11drain", repo, out, strconv.Itoa(tc.first), strconv.Itoa(tc.last), strconv.Itoa(tc.held))
+			cmd.Env = append(os.Environ(), "GATEFAULT_CASE=NG11", "GATEFAULT_VARIANT=tombstone")
+			b, err := cmd.CombinedOutput()
+			did, hold := "0 drain\n", ""
+			if tc.release == 0 {
+				if err == nil || !strings.Contains(string(b), "R's drain was not held after Kamailio's pings within 30 s") {
+					t.Errorf("ng11_drain: %v\n%s", err, b)
+				}
+			} else {
+				if err != nil {
+					t.Fatalf("ng11_drain: %v\n%s", err, b)
+				}
+				did += fmt.Sprintf("%[1]d release the drain\n%[1]d await the close of R's admission\n%[1]d release the deletes\n", tc.release)
+				hold = "1 released drain/before-close\n2 released deletes\n"
+			}
+			for name, want := range map[string]string{"did": did, "hold.log": hold} {
+				b, err := os.ReadFile(filepath.Join(out, name))
+				if string(b) != want { // hold.log is missing when the driver fails
+					t.Errorf("%s = %q, %v; want %q", name, b, err, want)
+				}
+			}
+		})
+	}
+}
+
 // NG11 has no unarmed control: a FAIL of one would not end the driver with
 // an error.
 func TestNG11Unarmed(t *testing.T) {
