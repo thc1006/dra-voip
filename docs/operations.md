@@ -1028,6 +1028,17 @@ add new ones. `<chart>` is the chart's directory in the new release's source tre
    `maxSurge` 1 in a later one. Set `maxSurge` back to 0 before a downgrade to a release
    without `node.handover`. It needs `node.metricsPort` 0. *Not yet run from this guide.*
 
+   When the API server was away, the rollout can go on past that node. A dra-voip-node that
+   serves its node is not Ready once it has heard nothing of its ResourceSlices for 2 minutes
+   and 10 seconds. *Seen on kind with two workers, in two runs:* the API server was away for
+   over 5 minutes, from just after the new Pod started on the first worker. The second
+   worker's old Pod was not Ready before the API server was back. The DaemonSet controller
+   deleted it 23 and 24 seconds after the API server's container had started again, while the
+   first worker's new Pod was not Ready either. Its replacement waited for kube-scheduler to
+   lead again, and registered 25 seconds after the deletion in one run and 42 seconds after it
+   in the other. In that one kubelet deleted the worker's ResourceSlice, which the replacement
+   published again with the block's state from before.
+
    Outside the relay namespaces the chart's policies refuse a new Pod on the host network
    whose spec sets user 10001, the relays' user, for a container. Pods that already run
    stay, but their workload gets no new ones. This lists them; put the namespaces of
