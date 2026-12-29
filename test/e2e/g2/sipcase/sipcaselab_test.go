@@ -32,7 +32,9 @@ import (
 )
 
 // labKubectl has relay-1 on worker-a, once created, and worker-b's free
-// block b2. After the call it cannot get NO_KIND.
+// block b2. After the call it cannot get NO_KIND. Kamailio's container
+// restarts by the second look at its Pod after the signal and is Ready by the
+// third, and QUARANTINE is there from the second look on.
 const labKubectl = `case "$*" in
   *"get ${NO_KIND:-none} -o json") [ ! -e "$OUT/labcap.exit" ] || exit 1 ;;
 esac
@@ -48,10 +50,20 @@ case "$*" in
   *"get pod -n dra-voip-system -l "*) [ -z "$NO_LAYER" ] || exit 1
     echo '{"items": [{"metadata": {"name": "layer-1", "namespace": "dra-voip-system"}}]}' ;;
   *"get pod -n voip-ns1 --field-selector metadata.name=relay-1 -o json") echo '{"items": [{"metadata": {"name": "relay-1", "namespace": "voip-ns1"}}]}' ;;
-  *"get pod -n kamailio -l "*) n=0; ! grep -q 'pgrep -o -x kamailio' "$CALLS" || { n=1; echo 2026-12-25T00:00:20Z >"$OUT/now"; }
+  *"get pod -n kamailio -l "*) n=0 ready=True
+    if grep -q 'pgrep -o -x kamailio' "$CALLS"; then
+      echo >>"$OUT/looks"
+      case $(wc -l <"$OUT/looks") in
+        1) ;;
+        2) n=1 ready=False ;;
+        *) n=1; echo 2026-12-25T00:00:20Z >"$OUT/now" ;;
+      esac
+    fi
     echo "{\"items\": [{\"metadata\": {\"name\": \"kamailio-1\", \"namespace\": \"kamailio\"}, \"spec\": {\"nodeName\": \"cp\"}, \"status\": {
-      \"containerStatuses\": [{\"restartCount\": $n}], \"conditions\": [{\"type\": \"Ready\", \"status\": \"True\"}]}}]}" ;;
-  *"get blockquarantines -o json") echo "{\"items\": [${QUARANTINE:-}]}" ;;
+      \"containerStatuses\": [{\"restartCount\": $n}], \"conditions\": [{\"type\": \"Ready\", \"status\": \"$ready\"}]}}]}" ;;
+  *"get blockquarantines -o json") [ -e "$OUT/looked" ] || QUARANTINE=
+    touch "$OUT/looked"
+    echo "{\"items\": [${QUARANTINE:-}]}" ;;
   *"logs -n kamailio deploy/kamailio -c kamailio") echo "G2-READY" ;;
   *"get resourceslices -o json") echo '{"items": [{"spec": {"devices": [
     {"name": "b2", "attributes": {"relayBackendPort": {"int": 25212}}}, {"name": "b1", "attributes": {"relayBackendPort": {"int": 25111}}}]}}]}' ;;
@@ -425,6 +437,9 @@ func TestSipcaseLabHeldRollback(t *testing.T) {
 		}
 		if _, err := os.Stat(filepath.Join(out, "kamailio.log")); (err == nil) != (variant == "ng15-past-drain") {
 			t.Errorf("%s: kamailio.log: %v, want it kept only past the drain", variant, err)
+		}
+		if b, err := os.ReadFile(filepath.Join(out, "blockquarantines.json")); err != nil || strings.Contains(string(b), "spec") != (variant == "ng15-past-drain") {
+			t.Errorf("%s: blockquarantines.json = %q, %v; want the quarantine waited for only past the drain", variant, b, err)
 		}
 	}
 }
