@@ -25,7 +25,6 @@ import (
 	"time"
 
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
-	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/media/capture"
 )
 
@@ -199,11 +198,14 @@ func TestM06Long(t *testing.T) {
 	t0, _, _ := established(r.A.SIP)
 	// To judge the tones of the whole call takes minutes with -race.
 	const short = 40 * time.Second
+	// The sequence numbers wrap after 1,311 s. A call of m06Length takes
+	// up to 2.9 GiB with -race.
+	const wrapped = 1400 * time.Second
 	untoned := func(r *Run) {
 		r.Unread = map[string]string{"ua-a/out/recv.wav": "not judged", "ua-b/out/recv.wav": "not judged"}
 	}
 	runs := map[time.Duration]Run{}
-	for _, length := range []time.Duration{short, m06Length} {
+	for _, length := range []time.Duration{short, wrapped} {
 		x := r
 		x.A.SIP, x.B.SIP = endAt(r.A.SIP, t0.Add(length)), endAt(r.B.SIP, t0.Add(length))
 		if length == short {
@@ -224,23 +226,27 @@ func TestM06Long(t *testing.T) {
 		{"ended a second early", short, func(r *Run) { r.A.SIP = endAt(r.A.SIP, t0.Add(short-time.Second)) }, "m06-media fail, m06-block holds"},
 		{"refused", short, func(r *Run) { r.A.SIP[3].Start, r.A.SIP[3].Status = "SIP/2.0 503 x", 503 }, "m06-media fail, m06-block holds"},
 		{"no logs of the UAs", short, func(r *Run) { r.A.SIP, r.B.SIP, r.Bridge = nil, nil, nil }, "m06-media void, m06-block void"},
-		{"as long as planned", m06Length, untoned, "m06-media void, m06-block holds"},
-		{"ua-b silent for the last 10 s", m06Length, func(r *Run) { untoned(r); silent(r, c, t0.Add(m06Length-10*time.Second)) },
+		{"past the wrap", wrapped, untoned, "m06-media void, m06-block holds"},
+		{"ua-b silent for the last 10 s", wrapped, func(r *Run) { untoned(r); silent(r, c, t0.Add(wrapped-10*time.Second)) },
 			"m06-media fail, m06-block holds"},
 	} {
 		x := runs[tc.length]
 		x.A.SIP = slices.Clone(x.A.SIP)
 		tc.edit(&x)
-		judge := M06Long
-		if tc.length == short {
-			judge = func(r Run) ([]g1.Observation, []string) { return r.m06Up(short) }
-		}
-		obs, _ := judge(x)
-		if tc.name == "as long as planned" && len(obs[0].Reasons) != 2 {
+		obs, _ := x.m06Up(tc.length)
+		if tc.name == "past the wrap" && len(obs[0].Reasons) != 2 {
 			t.Errorf("%s: got %q, want the two recordings alone", tc.name, obs[0].Reasons)
 		}
 		if kinds(obs) != tc.want {
 			t.Errorf("%s: got %s, want %s: %q", tc.name, kinds(obs), tc.want, obs)
+		}
+	}
+	// M06Long wants a call of 3,700 s, which the SIP alone shows.
+	for end, early := range map[time.Duration]bool{3700 * time.Second: false, 3699 * time.Second: true} {
+		x := runs[short]
+		x.A.SIP = endAt(r.A.SIP, t0.Add(end))
+		if obs, _ := M06Long(x); strings.Contains(fmt.Sprint(obs), "ua-a: the BYE at") != early {
+			t.Errorf("ended after %v: got %q, want its BYE early: %v", end, obs, early)
 		}
 	}
 }
