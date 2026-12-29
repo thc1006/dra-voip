@@ -127,8 +127,11 @@ func M05(dir string) ([]g1.Observation, error) {
 	if err != nil {
 		return nil, err
 	}
-	return m05.Judge(dir, b)
+	return judgeM05(dir, b)
 }
+
+// judgeM05 is m05.Judge; tests replace it.
+var judgeM05 = m05.Judge
 
 // M06 judges a run of the variant of M06 that dir is named after.
 func M06(dir string) (obs []g1.Observation, err error) {
