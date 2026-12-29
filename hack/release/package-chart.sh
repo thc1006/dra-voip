@@ -16,7 +16,8 @@
 
 # Usage: hack/release/package-chart.sh VERSION IMAGES DIR
 #
-# Packages deployments/helm/dra-voip, whose version must be VERSION, into
+# Packages deployments/helm/dra-voip, whose version must be VERSION or, for
+# a release candidate, VERSION without its -rc.N, into
 # DIR/dra-voip-VERSION.tgz with images.node, images.controller and
 # images.executor set to the dra-voip-node, voip-controller and
 # voip-kamailio-executor images of IMAGES, the images.txt of the release
@@ -31,13 +32,18 @@ fi
 version=$1 images=$2 dir=$3
 chart=deployments/helm/dra-voip
 got=$(sed -n 's/^version: //p' "$chart/Chart.yaml")
-if [[ $got != "$version" ]]; then
+rc=${version#"$got"}
+if [[ $rc == "$version" || ! $rc =~ ^(-rc\.(0|[1-9][0-9]*))?$ ]]; then
   echo "package-chart.sh: $chart/Chart.yaml has version $got, not $version" >&2
   exit 1
 fi
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 cp -r "$chart" "$stage/"
+# A release candidate X.Y.Z-rc.N gets the suffix on its version and appVersion.
+if [[ -n $rc ]]; then
+  sed -i -e "s/^version: .*/version: $version/" -e "s/^appVersion: \"\(.*\)\"$/appVersion: \"\1$rc\"/" "$stage/dra-voip/Chart.yaml"
+fi
 for pair in node=dra-voip-node controller=voip-controller executor=voip-kamailio-executor; do
   key=${pair%%=*} name=${pair#*=}
   image=$(grep -E "/$name@sha256:[0-9a-f]{64}\$" "$images") || {
