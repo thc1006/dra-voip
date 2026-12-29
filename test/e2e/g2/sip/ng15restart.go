@@ -37,17 +37,36 @@ import (
 // restartFiles are what the driver keeps of a Restart, in the order of its fields.
 var restartFiles = []string{"restart/before.json", "restart/after.json", "restart/deleted-at.txt"}
 
-// Restart is the restart of a layer's one Pod.
+// Restart is the restart of a layer's one Pod, or of the container in it.
 type Restart struct {
 	Before, After corev1.Pod
 	Deleted       time.Time // by the host's clock, which is the bridge capture's
+	Check         func(s Restart, reinvite time.Time) error
 }
 
 // ReadNG15Restart judges NG15's variants node and controller as ReadM19
 // does M19.
 func ReadNG15Restart(dir, sha, env string) ([]g1.Observation, []string, error) {
+	return readRestarted(dir, sha, env, replaced)
+}
+
+// ReadNG15Pod judges the variant pod so, in which the relay's own Pod is
+// deleted and drains.
+func ReadNG15Pod(dir, sha, env string) ([]g1.Observation, []string, error) {
+	return readRestarted(dir, sha, env, draining)
+}
+
+// ReadNG15Kamailio judges the variant kamailio so, in which Kamailio's
+// container restarts in its Pod.
+func ReadNG15Kamailio(dir, sha, env string) ([]g1.Observation, []string, error) {
+	return readRestarted(dir, sha, env, restarted)
+}
+
+func readRestarted(dir, sha, env string, check func(Restart, time.Time) error) ([]g1.Observation, []string, error) {
 	return readQueried(dir, sha, env, func(r Run, queries []Query) ([]g1.Observation, []string) {
-		return NG15Restart(r, queries, readRelay(dir, r.Unread), readRestart(dir, r.Unread))
+		s := readRestart(dir, r.Unread)
+		s.Check = check
+		return NG15Restart(r, queries, readRelay(dir, r.Unread), s)
 	})
 }
 
@@ -84,18 +103,18 @@ func onePod(pod *corev1.Pod) func([]byte) error {
 	}
 }
 
-// NG15Restart judges M19's call when a layer that is not in the path of NG
-// restarted after the call began and before its first re-INVITE: RTPengine
-// must roll both re-INVITEs back as in M19.
+// NG15Restart judges M19's call when a layer restarted after the call began
+// and before its first re-INVITE: RTPengine must roll both re-INVITEs back
+// as in M19.
 func NG15Restart(r Run, queries []Query, relay RelayLog, s Restart) (obs []g1.Observation, notes []string) {
 	const kase = "ng15"
 	obs, notes = r.rollbacks(kase, queries, relay, rolledBack, "1")
 	voids := r.unread(restartFiles...)
 	if len(voids) == 0 {
-		if err := s.check(); err != nil {
+		call, reinvite := r.offers()
+		if err := s.Check(s, reinvite); err != nil {
 			voids = append(voids, err.Error())
 		}
-		call, reinvite := r.offers()
 		if call.IsZero() || reinvite.IsZero() || !call.Before(s.Deleted) || !s.Deleted.Before(reinvite) {
 			voids = append(voids, "the restart did not begin between the offers of the call and of its first re-INVITE")
 		} else {
@@ -105,17 +124,59 @@ func NG15Restart(r Run, queries []Query, relay RelayLog, s Restart) (obs []g1.Ob
 	return append(obs, g1.NewObservation(kase+"-restart", nil, voids)), notes
 }
 
-// check says why s does not show that a new Pod took over.
-func (s Restart) check() error {
+// replaced says why s does not show that a new Pod took over.
+func replaced(s Restart, _ time.Time) error {
 	if s.Before.UID == s.After.UID {
 		return errors.New("the layer's Pod is the one from before the restart")
 	}
-	if !slices.ContainsFunc(s.After.Status.Conditions, func(c corev1.PodCondition) bool {
-		return c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue
-	}) {
+	if !ready(s.After) {
 		return errors.New("the layer's new Pod is not Ready")
 	}
 	return nil
+}
+
+// draining says why s does not show that the call kept the relay's deleted Pod.
+func draining(s Restart, _ time.Time) error {
+	i := container(s.After, "relay")
+	switch {
+	case s.Before.UID != s.After.UID:
+		return errors.New("another Pod took the relay's place before the call's end")
+	case s.Before.DeletionTimestamp != nil || s.After.DeletionTimestamp == nil:
+		return errors.New("the relay's Pod was not deleted during the call")
+	case i < 0 || s.After.Status.ContainerStatuses[i].State.Running == nil:
+		return errors.New("the relay's container did not run until the call's end")
+	}
+	return nil
+}
+
+// restarted says why s does not show that Kamailio's container restarted
+// once in its Pod, before the first re-INVITE.
+func restarted(s Restart, reinvite time.Time) error {
+	i, j := container(s.Before, "kamailio"), container(s.After, "kamailio")
+	if s.Before.UID != s.After.UID || i < 0 || j < 0 {
+		return errors.New("the Pod of Kamailio is not the one from before the restart")
+	}
+	before, after := s.Before.Status.ContainerStatuses[i], s.After.Status.ContainerStatuses[j]
+	switch {
+	case after.RestartCount != before.RestartCount+1:
+		return fmt.Errorf("the container of Kamailio restarted %d times, want once", after.RestartCount-before.RestartCount)
+	case !ready(s.After) || after.State.Running == nil:
+		return errors.New("the new Kamailio is not Ready")
+	case !after.State.Running.StartedAt.Time.Before(reinvite):
+		return errors.New("the new container of Kamailio started after the first re-INVITE")
+	}
+	return nil
+}
+
+// container returns where pod's status has the container name, or -1.
+func container(pod corev1.Pod, name string) int {
+	return slices.IndexFunc(pod.Status.ContainerStatuses, func(c corev1.ContainerStatus) bool { return c.Name == name })
+}
+
+func ready(pod corev1.Pod) bool {
+	return slices.ContainsFunc(pod.Status.Conditions, func(c corev1.PodCondition) bool {
+		return c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue
+	})
 }
 
 // offers returns when the bridge capture shows Kamailio's first offer of the
