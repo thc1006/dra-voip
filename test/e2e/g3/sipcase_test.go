@@ -69,7 +69,7 @@ func TestSIPCaseJudges(t *testing.T) {
 	}
 }
 
-// A formal run of M06, M08, M09, M09-MVP, M12, M13, M14, M19, NG12, NG13,
+// A formal run of M05, M06, M08, M09, M09-MVP, M12, M13, M14, M19, NG12, NG13,
 // NG14 or X04 counts only under netem, and a check that has netem is held to
 // it. No other case is, and run.json lists the netem records of a run that
 // has them.
@@ -100,6 +100,8 @@ func TestRunnerNetem(t *testing.T) {
 		{"M09-MVP without netem", "M09-MVP", "formal", false, "", "holds", "INVALID", true},
 		{"M14 without netem", "M14", "formal", false, "", "holds", "INVALID", true},
 		{"NG12 without netem", "NG12", "formal", false, "", "holds", "INVALID", true},
+		{"M05 under netem", "M05", "formal", true, "", "holds", "PASS", true},
+		{"M05 without netem", "M05", "formal", false, "", "holds", "INVALID", true},
 		{"NG13 without netem", "NG13", "formal", false, "", "holds", "INVALID", true},
 		{"M09 without netem", "M09", "formal", false, "", "holds", "INVALID", true},
 		{"M19 without netem", "M19", "formal", false, "", "holds", "INVALID", true},

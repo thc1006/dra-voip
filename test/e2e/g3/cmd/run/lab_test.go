@@ -2637,12 +2637,15 @@ func TestLabDryRunL5Rows(t *testing.T) {
 }
 
 // The gate fault cases run gatefault-lab.sh on the G2 path with the
-// relays' faults build and two blocks on each worker, M10 without relays,
+// relays' faults build and two blocks on each worker, M10 without relays.
+// So does M05 with its own driver, and ten UAs in Kamailio's list.
 // M17's replaced variant adds the faults build to M17's install, and its
 // before-child variant a third block too, for relay-4 beside relay-1 and R.
 // M12 runs X04's driver, with both blocks on worker-a.
 func TestLabDryRunGateFaults(t *testing.T) {
 	for _, tc := range []struct{ id, variant, install, driver string }{
+		{"M05", "planned", "g2 relay-faults blocks=2 ten-uas seed=7", "GATEFAULT_VARIANT=planned test/e2e/g2/m05lab.sh"},
+		{"M05", "sigterm", "g2 relay-faults blocks=2 ten-uas seed=7", "GATEFAULT_VARIANT=sigterm test/e2e/g2/m05lab.sh"},
 		{"M10", "sigterm", "g2 relay-faults blocks=2 seed=7", "GATEFAULT_CASE=M10 GATEFAULT_VARIANT=sigterm test/e2e/g2/gatefault-lab.sh"},
 		{"M10", "planned", "g2 relay-faults blocks=2 seed=7", "GATEFAULT_CASE=M10 GATEFAULT_VARIANT=planned test/e2e/g2/gatefault-lab.sh"},
 		{"M11", "run", "g2 relays relay-faults blocks=2 seed=7", "GATEFAULT_CASE=M11 test/e2e/g2/gatefault-lab.sh"},

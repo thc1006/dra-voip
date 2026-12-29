@@ -23,9 +23,11 @@ import (
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g2"
 	"github.com/thc1006/dra-voip/test/e2e/g2/gatefault"
+	"github.com/thc1006/dra-voip/test/e2e/g2/m05"
 	"github.com/thc1006/dra-voip/test/e2e/g2/ng11"
 	"github.com/thc1006/dra-voip/test/e2e/g2/sip"
 	"github.com/thc1006/dra-voip/test/e2e/g2/x04"
+	"github.com/thc1006/dra-voip/test/media/oracle"
 )
 
 // Judges judge a G3 case, by its ID, from the files its run left in a
@@ -48,6 +50,7 @@ var Judges = map[string]func(dir string) ([]g1.Observation, error){
 	"K05":     g2.K05,
 	"K06":     g2.K06,
 	"M03":     g2.M03,
+	"M05":     M05,
 	"M06":     M06,
 	"M07":     M07,
 	"M08":     M08,
@@ -113,6 +116,19 @@ func NG11(dir string) ([]g1.Observation, error) {
 
 // oracleG0b is the approved oracle, whose g0b batch is the lab's.
 const oracleG0b = "d2de695de4a5453244f0b9bd6043477b045462daa900ecf7db15f9327bb42fae"
+
+// M05 judges a run of m05lab.sh.
+func M05(dir string) ([]g1.Observation, error) {
+	p, err := oracle.LoadByHash(oracleG0b)
+	if err != nil {
+		return nil, err
+	}
+	b, err := p.Batch("g0b")
+	if err != nil {
+		return nil, err
+	}
+	return m05.Judge(dir, b)
+}
 
 // M06 judges a run of the variant of M06 that dir is named after.
 func M06(dir string) (obs []g1.Observation, err error) {
