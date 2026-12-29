@@ -68,6 +68,16 @@ func unknownLine(set int, id string) string {
 	return fmt.Sprintf(" 7(12) ERROR: <script>: G2-RESTORE-UNKNOWN rc=-6 set=%d ci=%s\n", set, id)
 }
 
+// refused500 gives ua-a a 500 in place of ua-b's 488.
+func refused500(r *Run, _ *Kill) {
+	r.A.SIP = slices.Clone(r.A.SIP)
+	for i, l := range r.A.SIP {
+		if l.Status == 488 {
+			r.A.SIP[i].Status = 500
+		}
+	}
+}
+
 // Kamailio's line before its unknown one, of the same process or another.
 const (
 	noneLeft     = " 7(12) ERROR: rtpengine [rtpengine.c:4751]: select_rtpp_node(): rtpengine failed to select new for calllen=4\n"
@@ -79,16 +89,6 @@ const (
 func TestNG15Killed(t *testing.T) {
 	good, kill, log, id := ng15KilledRun(t)
 	_, _, c := good.setUp(m13Length)
-	refusal := func(status int) func(*Run, *Kill, *string) {
-		return func(r *Run, _ *Kill, _ *string) {
-			r.A.SIP = slices.Clone(r.A.SIP)
-			for i, l := range r.A.SIP {
-				if l.Status == 488 {
-					r.A.SIP[i].Status = status
-				}
-			}
-		}
-	}
 	noRollback := func(edit func(*Run, *string)) func(*Run, *Kill, *string) {
 		return func(r *Run, _ *Kill, log *string) {
 			drop(r, func(u capture.UDP) bool { return bytes.Contains(u.Payload, []byte(rollbackCall)) })
@@ -193,7 +193,7 @@ func TestNG15Killed(t *testing.T) {
 		{"no line in a cut log", func(r *Run, _ *Kill, log *string) {
 			*log, r.Unread = "", map[string]string{kamailioLog: "the log is empty"}
 		}, "holds void holds holds holds"},
-		{"500 to ua-a", refusal(500), "holds holds fail holds holds"},
+		{"500 to ua-a", func(r *Run, k *Kill, _ *string) { refused500(r, k) }, "holds holds fail holds holds"},
 		{"no quarantine", func(r *Run, _ *Kill, _ *string) { r.Quarantines = nil }, "holds holds holds fail holds"},
 		{"another epoch's quarantine", func(r *Run, _ *Kill, _ *string) {
 			r.Quarantines = []v1alpha1.BlockQuarantine{{Spec: v1alpha1.BlockQuarantineSpec{Epochs: []string{"ep-2"}}}}
@@ -289,6 +289,7 @@ func TestNG15KilledVerdict(t *testing.T) {
 		{"no quarantine and the relay gone before the kill", []func(*Run, *Kill){noQuarantine, gone}, "INVALID", "was gone before the kill"},
 		{"quarantines not read and killed late", []func(*Run, *Kill){noObjects, late}, "INVALID", "the kill did not fall between"},
 		{"no relay in the topology", []func(*Run, *Kill){noRelay}, "INVALID", "neither is where the kill fell"},
+		{"no relay in the topology, killed early and a 500 to ua-a", []func(*Run, *Kill){noRelay, early, refused500}, "INVALID", "neither is where the kill fell"},
 		{"a restore and killed early", []func(*Run, *Kill){restore, early}, "FAIL", "the kill did not fall between"},
 		{"and a cut capture", []func(*Run, *Kill){restore, early, cut}, "FAIL", "Kamailio restored the call's last exchange"},
 		{"another epoch and killed late", []func(*Run, *Kill){otherEpoch, late}, "FAIL", "the rollback has dra-relay-epoch"},
