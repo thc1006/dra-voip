@@ -1777,6 +1777,103 @@ esac
 	}
 }
 
+// d09p2lab.sh copies the node logs of both workers from before relay-a's
+// call, restarts the DaemonSet during it, waits for two new Ready Pods, and
+// leaves what the D09-P2 judge reads, also when the wait finds none.
+func TestD09P2LabDriver(t *testing.T) {
+	t.Parallel()
+	kubectl := `case "$*" in *"get $(cat "$LAB_STATE/unread") -o json"*)
+  [ ! -e "$LAB_STATE/restarted" ] || { touch "$LAB_STATE/identity-after"; exit 1; } ;;
+esac
+case "$*" in
+*"get pods -n dra-voip-system -l app.kubernetes.io/name=dra-voip-node -o json"*)
+  uid=old
+  [ ! -e "$LAB_STATE/restarted" ] || uid=new
+  for w in worker-a worker-b; do echo '{"metadata": {"uid": "'$uid-$w'"}, "spec": {"nodeName": "'$w'", "containers": [{"image": "dra-voip-node:t"}]},
+    "status": {"conditions": [{"type": "Ready", "status": "True"}]}}'; done | jq -s '{kind: "PodList", items: .}' ;;
+*"rollout restart -n dra-voip-system daemonset/dra-voip-node"*) touch "$LAB_STATE/restarted" ;;
+*"get daemonset -n dra-voip-system dra-voip-node -o json"*)
+  echo >>"$LAB_STATE/reads"
+  n=1
+  [ "$(wc -l <"$LAB_STATE/reads")" -lt 2 ] || [ -e "$LAB_STATE/stuck" ] || n=2
+  echo '{"metadata": {"generation": 2}, "status": {"observedGeneration": 2, "desiredNumberScheduled": 2, "updatedNumberScheduled": '$n', "numberReady": 2}}' ;;
+*"logs -n voip-ns1 relay-a -c relay"*) printf 'Confirmed peer address\n%.0s' 1 2 3 4 ;;
+*"get node worker-a -o"*) echo 10.78.0.11 ;;
+*"get node worker-b -o"*) echo 10.78.0.12 ;;
+*"get nodes -o jsonpath"*) echo worker-a worker-b ;;
+*"get nodes --watch"*) echo '{"type": "ADDED", "object": {"metadata": {"name": "worker-a", "uid": "a", "resourceVersion": "7"}}}'; exec sleep 60 ;;
+*"get nodes -o json --request-timeout=10s") echo '{"items": [{"metadata": {"uid": "a", "resourceVersion": "7"}}]}' ;;
+*"get relayepochs -o json"*) echo '{"items": [{"metadata": {"name": "re-1"}, "spec": {"claimUID": "u1", "epoch": "e1"}}]}' ;;
+*"get resourceslices -o json"*) echo '{"items": [{"spec": {"nodeName": "worker-a", "devices": [{"name": "b1"}]}}]}' ;;
+*setauthorities*) echo '{"items": [{"spec": {"claimUID": "u1", "candidate": true, "revision": 1}, "status": {"revision": 1, "readBack": "Matched"}}]}' ;;
+*resourceClaimStatuses*) echo claim ;;
+*"resourceclaim -o json claim"*) echo '{"metadata": {"uid": "u1"}, "status": {"allocation": {"devices": {"results": [{"device": "b1"}]}}}}' ;;
+*"pod relay-a -o jsonpath={.status.containerStatuses"*) echo containerd://cid ;;
+*"create -f -"*) jq -c . >>"$LAB_STATE/calls" ;;
+*) echo '{}' ;;
+esac
+`
+	for _, tc := range []struct{ name, end, unread string }{{"rolled out", "rollout-done\t", ""}, {"stuck", "rollout-not-done\t", ""},
+		{"RelayEpochs not read", "rollout-done\t", "relayepochs"}, {"ResourceSlices not read", "rollout-done\t", "resourceslices"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			env, calls := labfake.Lab(t, kubectl)
+			state, stage := strings.TrimPrefix(env[1], "LAB_STATE="), strings.TrimPrefix(env[2], "STAGE=")
+			bin := strings.SplitN(strings.TrimPrefix(env[0], "PATH="), string(os.PathListSeparator), 2)[0]
+			out := filepath.Join(t.TempDir(), "works")
+			files := map[string]string{
+				filepath.Join(state, "builds", "b1", "needs-revert"): `{"schema": 1, "runID": "g3-d09p2"}`,
+				filepath.Join(stage, "bin", "g0run"): "#!/bin/sh\necho \"g0run $*\" >>" + calls + "\n" + callUntil(`[ -e "$LAB_STATE/identity-after" ]`) +
+					"echo g0run done >>" + calls + "\n",
+				filepath.Join(out, "x"):        "",
+				filepath.Join(state, "unread"): cmp.Or(tc.unread, "nothing"),
+				filepath.Join(bin, "ssh"): "#!/bin/bash\nfor a; do case $a in dravoip@*) h=${a#dravoip@} ;; esac; done\necho \"ssh $h ${@: -1}\" >>" + calls + "\ncat >/dev/null\n" +
+					"case ${@: -1} in\n'sudo bash -s') printf 'relay 100 5\\nrtpengine 101 6\\ngate 777\\n'; [ ! -e \"$LAB_STATE/restarted\" ] || touch \"$LAB_STATE/identity-after\" ;;\n" +
+					"*'cat /var/tmp/g3-nodelog.txt') echo \"the logs of $h\" ;;\nesac\n",
+			}
+			if tc.name == "stuck" {
+				files[filepath.Join(state, "stuck")] = ""
+			}
+			labfake.WriteFiles(t, files)
+			log, err := os.Create(filepath.Join(state, "driver.log"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command(filepath.Join("..", "..", "..", "..", "..", "test", "e2e", "g3", "d09p2lab.sh"), out)
+			cmd.Env = append(os.Environ(), append(env, "D09P2_WAIT=4")...)
+			cmd.Stdout, cmd.Stderr = log, log
+			if err := errors.Join(cmd.Run(), log.Close()); err != nil {
+				b, _ := os.ReadFile(log.Name())
+				t.Fatalf("d09p2lab.sh: %v\n%s", err, b)
+			}
+			b, _ := os.ReadFile(calls)
+			m, _ := os.ReadFile(filepath.Join(out, "marks.tsv"))
+			if tc.unread != "" {
+				if !labfake.InOrder(string(b), []string{"g0run done", "ssh 10.78.0.11 sudo cat"}) || !strings.Contains(string(m), tc.end) || strings.Contains(string(m), "identity-after") {
+					t.Errorf("marks.tsv is %q, want %q without identity-after; the steps are:\n%s", m, tc.end, b)
+				}
+				return
+			}
+			unit := " sudo systemd-run --unit=g3-nodelog perl /tmp/g3-nodelog.pl /var/log/pods /var/tmp/g3-nodelog.txt\n"
+			want := []string{`{"name":"relay-a","namespace":"voip-ns1"},"spec":{"nodeNames":["worker-a"]}}`, "ssh 10.78.0.11" + unit, "ssh 10.78.0.12" + unit,
+				"ssh 10.78.0.11 sudo bash -s", "rollout restart -n dra-voip-system daemonset/dra-voip-node", "get daemonset", "get daemonset",
+				"ssh 10.78.0.11 sudo bash -s", "g0run done", "ssh 10.78.0.11 sudo cat", "ssh 10.78.0.12 sudo cat"}
+			if !labfake.InOrder(string(b), want) || !strings.Contains(string(b), " -out "+out+"/call-a ") || !strings.Contains(string(b), " -duration 240s") {
+				t.Errorf("d09p2lab.sh's steps are not %q in order with relay-a's call of 240 s:\n%s", want, b)
+			}
+			if !labfake.InOrder(string(m), []string{"identity-before\t", "rollout\t", tc.end, "identity-after\t"}) {
+				t.Errorf("marks.tsv is %q, want identity-before, rollout, %q and identity-after", m, tc.end)
+			}
+			for f, want := range map[string]string{"node-pods-before.json": "old-worker-b", "node-pods-after.json": "new-worker-b",
+				"identity-after.txt": "epoch re-1 e1\ntaints \nrelay 100 5\nrtpengine 101 6\ngate 777\n", "image-nodes.txt": "worker-a\nworker-b\n", "nodes-whole": "",
+				"nodes-watch.json": "worker-a", "node-log-worker-a.txt": "the logs of 10.78.0.11", "node-log-worker-b.txt": "the logs of 10.78.0.12"} {
+				if b, err := os.ReadFile(filepath.Join(out, f)); err != nil || !strings.Contains(string(b), want) {
+					t.Errorf("%s is %q, %v; want %q in it", f, b, err, want)
+				}
+			}
+		})
+	}
+}
+
 // callUntil is the shell code of a fake call that lasts until cond holds or
 // a signal stops it. After about five minutes it ends by itself with 99, so
 // that a driver that only waits for it fails the test and does not hang.
@@ -2575,6 +2672,22 @@ func TestLabDryRunD08(t *testing.T) {
 	}
 	dir = filepath.Join(ev, "D08", "node-rolled-back")
 	for _, want := range []string{" base-node seed=7\n", "\nD08_VARIANT=node-rolled-back test/e2e/g3/d08lab.sh " + dir + "\n"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("dry run printed\n%s\nwithout %q", out.String(), want)
+		}
+	}
+}
+
+// D09-P2 runs on the G2 path with node.handover.
+func TestLabDryRunD09P2(t *testing.T) {
+	ev, state := t.TempDir(), t.TempDir()
+	var out bytes.Buffer
+	args := []string{"-env=lab", "-evidence=" + ev, "-stage=/stage", "-lab-state=" + state, "-dry-run", "-seed=7", "D09-P2"}
+	if got := run(t.Context(), args, &out, os.Stderr); got != 0 {
+		t.Fatalf("run(%q) = %d, want 0", args, got)
+	}
+	dir := filepath.Join(ev, "D09-P2", "works")
+	for _, want := range []string{"hack/lab/g3.sh install /stage " + dir + " g2 blocks=1 handover seed=7\n", "test/e2e/g3/d09p2lab.sh " + dir + "\n"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("dry run printed\n%s\nwithout %q", out.String(), want)
 		}
