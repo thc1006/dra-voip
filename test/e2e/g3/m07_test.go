@@ -285,6 +285,44 @@ func TestM07ListingCut(t *testing.T) {
 	}
 }
 
+// In the variants without a call through each relay, a call that was not yet
+// written or that its BYE ended is noted, and any other lost one fails.
+func TestM07VariantDialogs(t *testing.T) {
+	const dra = "1001:claim-1:e1:"
+	held := func(state string) string {
+		return strings.Replace(m07Dialog("m07-held", dra), "state: 4", "state: "+state, 1)
+	}
+	ended := strings.Replace(held("5"), "dra: ", "x: ", 1)
+	other := strings.Replace(held("4"), ":e1:", ":e2:", 1)
+	for _, tc := range []struct{ name, kind, before, after, want, note string }{
+		{"ringing and not written", "ringing", held("2"), "", "holds", "m07-held was not yet written"},
+		{"ringing and kept", "ringing", held("2"), held("2"), "holds", ""},
+		{"ringing with another epoch after", "ringing", held("2"), other, "fail", "lost or changed"},
+		{"answered and lost", "ringing", held("3"), "", "fail", "lost or changed"},
+		{"another call lost beside", "ringing", held("2") + m07Dialog("c1", dra), "", "fail", "c1 lost or changed"},
+		{"no held call", "ringing", "", "", "void", "no dialog before"},
+		{"kept after its BYE", "bye", held("4"), held("4"), "holds", ""},
+		{"ended by its BYE", "bye", held("4"), ended, "holds", "m07-held had ended"},
+		{"lost after its BYE", "bye", held("4"), "", "fail", "lost or changed"},
+		{"another epoch after its BYE", "bye", held("4"), other, "fail", "lost or changed"},
+		{"listed after the BYE", "bye", ended, held("4"), "void", "no dra variable"},
+		{"second listing failed", "bye", held("4"), "error: 500", "void", "error: 500"},
+		{"ended without a BYE", "ringing", held("4"), ended, "fail", "lost or changed"},
+		{"no state", "ringing", strings.Replace(held("2"), "state: 2", "x: 2", 1), held("2"), "void", "no state"},
+		{"a state that is no number", "ringing", held("x"), held("2"), "void", "invalid syntax"},
+		{"no call before", "new", "", m07Dialog("m07-new-1", dra), "holds", ""},
+		{"a call before that is lost", "api", m07Dialog("c1", dra), "", "fail", "c1 lost or changed"},
+		{"first listing failed", "new", "error: 500", "", "void", "error: 500"},
+	} {
+		dir := t.TempDir()
+		labfake.WriteFiles(t, map[string]string{filepath.Join(dir, "dialogs-before.txt"): tc.before + "# end\n", filepath.Join(dir, "dialogs-after.txt"): tc.after + "# end\n"})
+		o := variantDialogs(dir, tc.kind)
+		if string(o.Result) != tc.want || (len(o.Reasons) == 0) != (tc.note == "") || !strings.Contains(fmt.Sprint(o.Reasons), tc.note) {
+			t.Errorf("%s: variantDialogs() = %+v, want %s and %q", tc.name, o, tc.want, tc.note)
+		}
+	}
+}
+
 // A new-call.json or run.json that cannot be read does not hide that
 // Kamailio was not Ready again.
 func TestM07Unread(t *testing.T) {
@@ -368,23 +406,23 @@ func TestM07NewCall(t *testing.T) {
 	top := stubCall(t, g0a.Check{Name: "ng delete"})
 	holds, failed := m07Judged(t, last, "holds"), m07Judged(t, last, "fail")
 	for _, tc := range []struct{ name, ready, call, lost, run, want string }{
-		{"completed", "True", `{"placed": 9, "firstCompleted": 1700000003.5}`, "", holds, "holds holds holds holds"},
-		{"none completed", "True", `{"placed": 9, "firstCompleted": null}`, "", holds, "holds holds fail holds"},
-		{"none placed", "True", `{"placed": 0, "firstCompleted": null}`, "", holds, "holds holds void holds"},
-		{"never Ready again", "False", `{"placed": 9, "firstCompleted": null}`, "", holds, "holds fail fail void"},
-		{"new-call.json cut", "True", `{"placed": 9`, "", holds, "holds holds void holds"},
-		{"oracle call that the oracle failed", "True", `{"placed": 9, "firstCompleted": 1700000003.5}`, "", failed, "holds holds holds fail"},
-		{"oracle call that the oracle failed, without its verdict", "True", `{"placed": 9, "firstCompleted": 1700000003.5}`, "lab/verdict.json", failed, "holds holds holds fail"},
-		{"oracle call that does not hold", "True", `{"placed": 9, "firstCompleted": 1700000003.5}`, "", m07Judged(t, last, "void"), "holds holds holds void"},
-		{"oracle call that was not judged", "True", `{"placed": 9, "firstCompleted": 1700000003.5}`, "", string(last), "holds holds holds void"},
-		{"oracle call whose run.json is refused", "True", `{"placed": 9, "firstCompleted": 1700000003.5}`, "", `{"judgments": [{"result": "fail"}], "outcome": {"holds": false}}`, "holds holds holds void"},
-		{"oracle call without run.json", "True", `{"placed": 9, "firstCompleted": 1700000003.5}`, "run.json", holds, "holds holds holds void"},
-		{"oracle call without its verdict", "True", `{"placed": 9, "firstCompleted": 1700000003.5}`, "lab/verdict.json", holds, "holds holds holds void"},
+		{"completed", "True", `{"placed": 9, "firstCompleted": 1700000003.5}`, "", holds, "holds holds holds holds holds"},
+		{"none completed", "True", `{"placed": 9, "firstCompleted": null}`, "", holds, "holds holds holds fail holds"},
+		{"none placed", "True", `{"placed": 0, "firstCompleted": null}`, "", holds, "holds holds holds void holds"},
+		{"never Ready again", "False", `{"placed": 9, "firstCompleted": null}`, "", holds, "holds fail holds fail void"},
+		{"new-call.json cut", "True", `{"placed": 9`, "", holds, "holds holds holds void holds"},
+		{"oracle call that the oracle failed", "True", `{"placed": 9, "firstCompleted": 1700000003.5}`, "", failed, "holds holds holds holds fail"},
+		{"oracle call that the oracle failed, without its verdict", "True", `{"placed": 9, "firstCompleted": 1700000003.5}`, "lab/verdict.json", failed, "holds holds holds holds fail"},
+		{"oracle call that does not hold", "True", `{"placed": 9, "firstCompleted": 1700000003.5}`, "", m07Judged(t, last, "void"), "holds holds holds holds void"},
+		{"oracle call that was not judged", "True", `{"placed": 9, "firstCompleted": 1700000003.5}`, "", string(last), "holds holds holds holds void"},
+		{"oracle call whose run.json is refused", "True", `{"placed": 9, "firstCompleted": 1700000003.5}`, "", `{"judgments": [{"result": "fail"}], "outcome": {"holds": false}}`, "holds holds holds holds void"},
+		{"oracle call without run.json", "True", `{"placed": 9, "firstCompleted": 1700000003.5}`, "run.json", holds, "holds holds holds holds void"},
+		{"oracle call without its verdict", "True", `{"placed": 9, "firstCompleted": 1700000003.5}`, "lab/verdict.json", holds, "holds holds holds holds void"},
 	} {
 		dir := filepath.Join(t.TempDir(), "new-sigterm")
 		files := map[string]string{filepath.Join(dir, "kamailio-before.json"): m07Pods("p1", "True", 0),
 			filepath.Join(dir, "kamailio-after.json"): m07Pods("p1", tc.ready, 1), filepath.Join(dir, "new-call.json"): tc.call,
-			filepath.Join(dir, "marks.tsv"): "kill\t1010\nsigterm\t1010\n"}
+			filepath.Join(dir, "marks.tsv"): "kill\t1010\nsigterm\t1010\n", filepath.Join(dir, "dialogs-before.txt"): "# end\n", filepath.Join(dir, "dialogs-after.txt"): "# end\n"}
 		if tc.ready == "True" {
 			files[filepath.Join(dir, "marks.tsv")] = "kill\t1010\nsigterm\t1010\nready\t1030\nlisted\t1031\n"
 			files[filepath.Join(dir, "call", "run.json")], files[filepath.Join(dir, "call", "lab", "verdict.json")] = tc.run, string(verdict)
@@ -601,17 +639,34 @@ func TestM07Lab(t *testing.T) {
 		{"sigkill", "sigkill", "", "True", first, "holds holds holds holds holds holds holds"},
 		{"never-ready", "sigkill", "", "False", first, "holds fail holds holds void void void"},
 		{"still-there", "sigterm", "", "False", first, "holds fail holds holds void void void"},
-		{"new-sigkill", "sigkill", "new", "True", last, "holds holds holds holds"},
-		{"new-still-there", "sigterm", "new", "True", last, "holds holds void holds"},
-		{"new-never-ready", "sigkill", "new", "False", last, "holds fail holds void"},
-		{"api-sigkill", "sigkill", "api", "True", last, "holds holds holds holds holds"},
-		{"api-still-there", "sigkill", "api", "True", last, "holds holds void void holds"},
-		{"ringing-sigterm", "sigterm", "ringing", "True", last, "holds holds holds holds"},
-		{"ringing-never-ready", "sigterm", "ringing", "False", last, "holds fail void void"},
-		{"bye-sigkill", "sigkill", "bye", "True", last, "holds holds holds holds"},
+		{"new-sigkill", "sigkill", "new", "True", last, "holds holds holds holds holds"},
+		{"new-still-there", "sigterm", "new", "True", last, "holds holds holds void holds"},
+		{"new-never-ready", "sigkill", "new", "False", last, "holds fail void holds void"},
+		{"api-sigkill", "sigkill", "api", "True", last, "holds holds holds holds holds holds"},
+		{"api-still-there", "sigkill", "api", "True", last, "holds holds holds void void holds"},
+		{"ringing-sigterm", "sigterm", "ringing", "True", last, "holds holds holds holds holds"},
+		{"ringing-never-ready", "sigterm", "ringing", "False", last, "holds fail void void void"},
+		{"bye-sigkill", "sigkill", "bye", "True", last, "holds holds holds holds holds"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fake := t.TempDir()
+			out := filepath.Join(t.TempDir(), tc.variant)
+			if tc.call != "" {
+				out = filepath.Join(t.TempDir(), tc.call+"-"+tc.variant)
+			}
+			if err := os.Mkdir(out, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			// Kamailio's dialogs before the kill and after it.
+			dlg := m07Dialog("m07-held", "1001:u1:e1:")
+			listed := map[string][2]string{"ringing": {strings.Replace(dlg, "state: 4", "state: 2", 1)}, "bye": {dlg, dlg}}[tc.call]
+			if tc.call == "" {
+				listed[0] = m07Dialog("c1", "1001:u1:e1:") + m07Dialog("c2", "1002:u2:e2:")
+				listed[1] = listed[0]
+			}
+			for i, l := range listed {
+				listed[i] = strings.ReplaceAll(l, "\n", `\n`)
+			}
 			env, calls := labfake.Lab(t, `case "$*" in
 *"create -f -"*) cat >/dev/null ;;
 *"pod relay-1 -o jsonpath"*) echo claim-1 ;;
@@ -633,7 +688,7 @@ func TestM07Lab(t *testing.T) {
 *"kamcmd dlg.list"*)
   # The first listing after the kill fails, with kamcmd's exit status 0.
   if [ -e `+fake+`/killed ] && [ ! -e `+fake+`/tried ]; then touch `+fake+`/tried; echo "error: 500 - fake"; exit; fi
-  printf '`+strings.ReplaceAll(m07Dialog("c1", "1001:u1:e1:")+m07Dialog("c2", "1002:u2:e2:"), "\n", `\n`)+`' ;;
+  if [ -e `+fake+`/killed ]; then printf '`+listed[1]+`'; elif [ -e `+out+`/held/triggers/bye ]; then echo "state: 5"; else printf '`+listed[0]+`'; fi ;;
 *"get node"*) echo 10.78.0.10 ;;
 *) echo '{}' ;;
 esac
@@ -690,13 +745,6 @@ while :; do sleep 0.05; done
 				filepath.Join(stage, "sipp", "sipp.json"):            `{"image": "localhost/dra-voip/sipp:v1", "imageID": "aa11"}`,
 				filepath.Join(state, "builds", "b1", "needs-revert"): `{"runID": "g3-m07"}`,
 			})
-			out := filepath.Join(t.TempDir(), tc.variant)
-			if tc.call != "" {
-				out = filepath.Join(t.TempDir(), tc.call+"-"+tc.variant)
-			}
-			if err := os.Mkdir(out, 0o755); err != nil {
-				t.Fatal(err)
-			}
 			cmd := exec.Command(filepath.Join("..", "..", "..", "test", "e2e", "g3", "m07lab.sh"), out)
 			cmd.Env = append(append(os.Environ(), env...), "M07_VARIANT="+tc.variant, "M07_CALL="+tc.call, "M07_READY_WITHIN=1")
 			b, err := cmd.CombinedOutput()
@@ -708,6 +756,9 @@ while :; do sleep 0.05; done
 				want = slices.Insert(want, 1, "create -f -", "logs -n voip-ns1 relay-1 -c relay", "logs -n voip-ns2 relay-2 -c relay")
 			} else if held {
 				want = slices.Insert(want, 1, "sipcase lab")
+				if tc.call == "bye" {
+					want[2], want[3] = want[3], want[2] // listed before the BYE
+				}
 			} else if !stays {
 				want = append(want, "ssh dravoip@10.78.0.21 sudo podman run -d --name dravoip-load-uac-new")
 			}

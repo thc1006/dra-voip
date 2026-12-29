@@ -119,6 +119,8 @@ held_call() {
   fi
   wait_for 120 'sip_logs && grep "recv ACK " "$out/ua-b-before.log"'
   k logs -n voip-ns1 relay-1 -c relay >"$out/relay-1-before.log"
+  # From the BYE on, Kamailio lists the dialog without its variables.
+  dialogs before
   touch "$out/held/triggers/bye"
   wait_for 60 'sip_logs && grep "recv BYE " "$out/ua-b-before.log"'
 }
@@ -169,7 +171,7 @@ fi
 
 log "the restart of Kamailio, $variant"
 kamailio >"$out/kamailio-before.json"
-dialogs before
+[[ $M07_CALL == bye ]] || dialogs before
 # shellcheck disable=SC2034 # wait_for reads it
 old=$(jq '[.items[0].status.containerStatuses[].restartCount] | add' "$out/kamailio-before.json")
 node=$(jq -r '.items[0].spec.nodeName' "$out/kamailio-before.json")

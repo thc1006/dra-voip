@@ -68,12 +68,17 @@ import (
 // m07-ringing-dropped fails when the caller got a 2xx, as the restarted
 // Kamailio does not know the call, and m07-bye-delete when relay-1 got no
 // delete after the BYE. An oracle call follows, as above.
+//
+// These variants also have m07-dialogs-kept, of every dialog listed before
+// the restart, which for bye-* is before the BYE. It notes a call that was
+// not yet answered, and so not written, and one that ended by that BYE.
 func M07(dir string) ([]g1.Observation, error) {
 	// The marks that could be read may still show a failure.
 	at, unmarked := marks(filepath.Join(dir, "marks.tsv"))
 	pre, ready := kamailioBack(dir, at, unmarked == nil)
 	obs := []g1.Observation{g1.NewObservation("m07-precondition", nil, pre), ready}
 	if kind, _, ok := strings.Cut(filepath.Base(dir), "-"); ok {
+		obs = append(obs, variantDialogs(dir, kind))
 		if kind == "ringing" || kind == "bye" {
 			return append(obs, heldCall(dir, at, kind == "bye"), m07OracleAfter(dir, at)), unmarked
 		}
@@ -466,7 +471,7 @@ func podReady(p corev1.Pod) corev1.ConditionStatus {
 func dialogsKept(dir, id string, byeLost []string) g1.Observation {
 	before, err := dialogs(filepath.Join(dir, "dialogs-before.txt"))
 	if id != "" {
-		maps.DeleteFunc(before, func(other, _ string) bool { return other != id })
+		maps.DeleteFunc(before, func(other string, _ dialog) bool { return other != id })
 	}
 	if err == nil && len(before) == 0 {
 		err = errors.New("the call has no dialog before the restart")
@@ -474,21 +479,54 @@ func dialogsKept(dir, id string, byeLost []string) g1.Observation {
 	if err != nil {
 		return g1.NewObservation("m07-dialogs-kept", byeLost, []string{err.Error()})
 	}
+	return compareDialogs(dir, before, false, byeLost)
+}
+
+// variantDialogs judges m07-dialogs-kept of the variants kind-*, by every
+// dialog before the restart. The ringing-* and bye-* variants have a held call.
+func variantDialogs(dir, kind string) g1.Observation {
+	const held = "m07-held"
+	before, err := dialogs(filepath.Join(dir, "dialogs-before.txt"))
+	if _, ok := before[held]; err == nil && !ok && (kind == "ringing" || kind == "bye") {
+		err = errors.New(held + " has no dialog before the restart")
+	}
+	if err != nil {
+		return g1.NewObservation("m07-dialogs-kept", nil, []string{err.Error()})
+	}
+	return compareDialogs(dir, before, kind == "bye", nil)
+}
+
+// compareDialogs judges m07-dialogs-kept: each dialog of before is in the
+// listing after the restart in dir with the same dra variable. Kamailio
+// writes a dialog at its 200, so one from before that may be gone. With byed
+// a BYE came between the listing before and the kill, so the dialog may also
+// have ended. The observation notes both, and fails with fails.
+func compareDialogs(dir string, before map[string]dialog, byed bool, fails []string) g1.Observation {
+	const kind = "m07-dialogs-kept"
 	after, err := dialogs(filepath.Join(dir, "dialogs-after.txt"))
 	if err != nil {
-		return g1.NewObservation("m07-dialogs-kept", byeLost, []string{err.Error()})
+		return g1.NewObservation(kind, fails, []string{err.Error()})
 	}
 	var lost, unread []string
-	for id, dra := range before {
-		if dra == "" {
-			unread = append(unread, id+" has no dra variable before the restart")
+	var notes []runjson.Reason
+	for _, id := range slices.Sorted(maps.Keys(before)) {
+		was := before[id]
+		got, ok := after[id]
+		if was.dra == "" || was.state == 0 {
+			unread = append(unread, id+" has no state or no dra variable before the restart")
 		}
-		if got, ok := after[id]; !ok || dra != "" && got != dra {
-			lost = append(lost, fmt.Sprintf("%s lost or changed (dra %q, after %q)", id, dra, got))
+		switch {
+		case !ok && (was.state == 1 || was.state == 2):
+			notes = append(notes, runjson.Reason("content/"+kind+": "+id+" was not yet written at the restart"))
+		case byed && got.state == 5:
+			notes = append(notes, runjson.Reason("content/"+kind+": "+id+" had ended when the dialogs were listed again"))
+		case !ok || was.dra != "" && got.dra != was.dra:
+			lost = append(lost, fmt.Sprintf("%s lost or changed (dra %q, after %q)", id, was.dra, got.dra))
 		}
 	}
-	slices.Sort(lost)
-	return g1.NewObservation("m07-dialogs-kept", append(lost, byeLost...), unread)
+	o := g1.NewObservation(kind, append(lost, fails...), unread)
+	o.Reasons = append(o.Reasons, notes...)
+	return o
 }
 
 // deleteAfter judges m07-delete-after: the relay that answered call got
@@ -549,10 +587,17 @@ func firstBYE(call runjson.Run) (bye time.Time) {
 	return bye
 }
 
-// dialogs reads kamcmd dlg.list in file: each dialog's Call-ID and its
-// dra variable, empty when it has none. kamcmd prints an error and exits
-// 0. The driver ends the file of a kamcmd that did with "# end".
-func dialogs(file string) (map[string]string, error) {
+// A dialog is what kamcmd dlg.list shows of one: its state, which is 1 or 2
+// before the 200, 3 until the ACK, then 4, and 5 once it ended, and its dra
+// variable, empty when it has none.
+type dialog struct {
+	state int
+	dra   string
+}
+
+// dialogs reads kamcmd dlg.list in file, by Call-ID. kamcmd prints an error
+// and exits 0. The driver ends the file of a kamcmd that did with "# end".
+func dialogs(file string) (map[string]dialog, error) {
 	b, err := os.ReadFile(file)
 	if err != nil {
 		return nil, err
@@ -560,18 +605,26 @@ func dialogs(file string) (map[string]string, error) {
 	if !strings.HasSuffix(string(b), "# end\n") {
 		return nil, fmt.Errorf("%s is empty or cut", file)
 	}
-	out := map[string]string{}
+	out := map[string]dialog{}
 	var id string
 	for l := range strings.Lines(string(b)) {
 		name, v, _ := strings.Cut(strings.TrimSpace(l), ": ")
+		d := out[id]
 		switch name {
 		case "error":
 			return nil, fmt.Errorf("%s: %s", file, strings.TrimSpace(l))
 		case "call-id":
-			id, out[v] = v, ""
+			id, d = v, dialog{}
+		case "state":
+			if d.state, err = strconv.Atoi(v); err != nil {
+				return nil, fmt.Errorf("%s: %w", file, err)
+			}
 		case "dra":
-			out[id] = v
+			d.dra = v
+		default:
+			continue
 		}
+		out[id] = d
 	}
 	return out, nil
 }
