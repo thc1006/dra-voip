@@ -457,21 +457,21 @@ func TestM07HeldCall(t *testing.T) {
 	}
 }
 
-// m07lab.sh kills Kamailio's oldest process on the VM of its node with
-// the variant's signal once relay-1 carries the call and relay-2 is
-// listed, and lists the dialogs before the kill and after the Pod is
-// Ready again. On the fake lab, Kamailio runs on cp, and its Pod has
-// restarted once after the kill, or is not Ready again. The new-* variant
-// times SIPp's first completed call and places the oracle call last. The
-// api-* variant stops the API server before the kill and starts it once
-// SIPp's calls were refused, without a read of it in between. The call of a
-// ringing-* or bye-* variant waits for its callee's 200 from before the kill
-// until Ready.
+// m07lab.sh kills Kamailio's oldest process on the VM of its node with the
+// variant's signal once each relay carries its call, and lists the dialogs
+// before the kill and after the Pod is Ready again. On the fake lab,
+// Kamailio runs on cp, and its Pod has restarted once after the kill, or
+// is not Ready again. The new-* variant times SIPp's first completed call
+// and places the oracle call last. The api-* variant stops the API server
+// before the kill and starts it once SIPp's calls were refused, without a
+// read of it in between. The call of a ringing-* or bye-* variant waits
+// for its callee's 200 from before the kill until Ready.
 func TestM07Lab(t *testing.T) {
 	first, last := t.TempDir(), t.TempDir()
 	run, verdict := okCall(t)
-	labfake.WriteFiles(t, map[string]string{filepath.Join(first, "run.json"): m07Run(t, 0, 4e9, nil),
+	labfake.WriteFiles(t, map[string]string{filepath.Join(first, "lab", "second-call.json"): `{"toTag": "t"}`,
 		filepath.Join(last, "run.json"): string(run), filepath.Join(last, "lab", "verdict.json"): string(verdict)})
+	writeTwoCalls(t, first, 0, [2]int64{4e9, 4e9}, nil)
 	for _, tc := range []struct{ name, variant, call, ready, run, want string }{
 		{"sigterm", "sigterm", "", "True", first, "holds holds holds holds holds holds"},
 		{"sigkill", "sigkill", "", "True", first, "holds holds holds holds holds holds"},
@@ -499,6 +499,7 @@ func TestM07Lab(t *testing.T) {
 *"get controlterm"*)
   i=1; [ ! -e `+fake+`/killed ] || i=2
   echo '{"status": {"admission": "Open", "fenceAck": {"incarnation": "i'$i'"}}}' ;;
+*"logs -n voip-ns2 relay-2 -c relay"*) for i in 1 2 3 4; do echo "Confirmed peer address"; done ;;
 *"logs -n voip-ns1 relay-1 -c relay"*)
   printf "%s" "`+offerLine+`"
   for i in 1 2 3 4; do echo "Confirmed peer address"; done
@@ -508,7 +509,7 @@ func TestM07Lab(t *testing.T) {
 *"kamcmd dlg.list"*)
   # The first listing after the kill fails, with kamcmd's exit status 0.
   if [ -e `+fake+`/killed ] && [ ! -e `+fake+`/tried ]; then touch `+fake+`/tried; echo "error: 500 - fake"; exit; fi
-  printf '`+strings.ReplaceAll(m07Dialog("c1", "1001:u1:e1:"), "\n", `\n`)+`' ;;
+  printf '`+strings.ReplaceAll(m07Dialog("c1", "1001:u1:e1:")+m07Dialog("c2", "1002:u2:e2:"), "\n", `\n`)+`' ;;
 *"get node"*) echo 10.78.0.10 ;;
 *) echo '{}' ;;
 esac
@@ -534,7 +535,8 @@ case "$1" in
 *new.csv*) printf 'CurrentTime;TotalCallCreated;SuccessfulCall(C)\nd\tt\t%s;1;0\nd\tt\t%s;5;2\nd\tt\t9;9;3\n' "$(date +%s)" "$(($(date +%s) + 100))" ;;
 esac
 `,
-				filepath.Join(stage, "bin", "g0run"): "#!/bin/sh\necho \"g0run $*\" >>" + calls + "\n[ \"$1\" = apiserver ] || cp -r " + tc.run + " \"$6\"\n",
+				filepath.Join(stage, "bin", "g0run"): "#!/bin/sh\necho \"g0run $*\" >>" + calls + "\n[ \"$1\" = lab ] || exit 0\n" +
+					"while [ $# -gt 1 ]; do [ \"$1\" = -out ] && o=$2; shift; done\ncp -r " + tc.run + " \"$o\"\n",
 				// The UAs log what they do at each trigger, and sipcase copies that once stopped.
 				filepath.Join(stage, "bin", "sipcase"): `#!/bin/sh
 for x; do [ "$last" = -out ] && out=$x; last=$x; done
@@ -578,7 +580,7 @@ while :; do sleep 0.05; done
 			// g0run runs beside the driver, so its line may come later.
 			want := []string{"create -f -", "get pods -n kamailio", "kamcmd dlg.list", "ssh dravoip@10.78.0.10 sudo sh -s " + strings.ToUpper(strings.TrimPrefix(tc.variant, "sig"))}
 			if tc.call == "" {
-				want = append([]string{"logs -n voip-ns1 relay-1 -c relay"}, want...)
+				want = slices.Insert(want, 1, "create -f -", "logs -n voip-ns1 relay-1 -c relay", "logs -n voip-ns2 relay-2 -c relay")
 			} else if held {
 				want = slices.Insert(want, 1, "sipcase lab")
 			} else if !stays {
@@ -594,9 +596,9 @@ while :; do sleep 0.05; done
 			case tc.call != "" && !held && !stays:
 				want = append(want, "podman kill --signal USR1")
 			}
-			length := "-duration 120s"
+			how, length := "g0run lab variant -case crosstalk -variant different-relay -purpose check", "-duration 120s"
 			if tc.call != "" {
-				length = "-duration 20s"
+				how, length = "g0run lab m01", "-duration 20s"
 			}
 			if tc.call == "api" {
 				_, down, _ := strings.Cut(string(c), "g0run apiserver stop -state "+state+" -lock-fd 3\n")
@@ -605,7 +607,7 @@ while :; do sleep 0.05; done
 					t.Errorf("between the API server's stop and start (%t):\n%s\nwant the kill and SIPp's calls, without kubectl", started, down)
 				}
 			}
-			placed := strings.Contains(string(c), "g0run lab m01") && strings.Contains(string(c), length)
+			placed := strings.Contains(string(c), how) && strings.Contains(string(c), length)
 			if err != nil || !labfake.InOrder(string(c), want) || placed != (tc.call == "" || tc.ready == "True") || stays && strings.Contains(string(c), "uac-new") {
 				t.Errorf("m07lab.sh: %v\n%s\ncalls:\n%s\nwant %q in order, and the call unless it comes last on a Pod that is not Ready", err, b, c, want)
 			}

@@ -17,25 +17,26 @@
 # Usage: M07_VARIANT=sigterm|sigkill [M07_CALL=new|api|ringing|bye] KUBECONFIG=FILE LAB_STATE=DIR STAGE=DIR test/e2e/g3/m07lab.sh OUT_DIR 3<LAB_LOCK
 #
 # M07 on the lab, on the G2 path that hack/lab/g3.sh installed with one
-# block on each worker: Kamailio restarted while a call runs. relay-1 on
-# worker-a is the only candidate when its oracle call of 120 s starts.
-# Once both sides' media reach relay-1, relay-2 on worker-b becomes a
-# candidate.
-# Then Kamailio's dialogs are listed, its process on the VM of its node
-# gets SIGTERM or SIGKILL, which restarts its container in the same Pod
-# and keeps the Pod's database, and once the Pod is Ready again the
-# dialogs are listed again; marks.tsv has the times. A Pod that is not
-# Ready within M07_READY_WITHIN seconds, 120 by default, is recorded as it
-# is, without the second listing. With M07_CALL=new, on an install with
-# load-uas and 256 media ports a block, no call runs at the kill. Once the
-# old process is gone, SIPp on ua-1 places 5 calls a second until the Pod
-# is Ready and a call has completed, whose time new-call.json has, and an
-# oracle call of 20 s follows on a Ready Pod. M07_CALL=api is that with the
-# API server on cp stopped before the kill, and started once 50 of SIPp's
-# calls got 503 or 120 s are over. With M07_CALL=ringing or bye, scripted
-# UAs of sipcase lab have a call through relay-1, the only relay, at the
-# kill. Its callee holds the 200 to the INVITE or the BYE until the Pod is
-# Ready, and the oracle call follows once Kamailio admits calls again.
+# block on each worker: Kamailio restarted while calls run. g0run's item
+# crosstalk different-relay places two oracle calls of 120 s, and 60 s
+# more for its tries, one through relay-1 on worker-a and one through
+# relay-2 on worker-b. Once both sides' media reach both relays,
+# Kamailio's dialogs are listed, its process on the VM of its node gets
+# SIGTERM or SIGKILL, which restarts its container in the same Pod and
+# keeps the Pod's database, and once the Pod is Ready again the dialogs
+# are listed again; marks.tsv has the times. A Pod that is not Ready
+# within M07_READY_WITHIN seconds, 120 by default, is recorded as it is,
+# without the second listing. With M07_CALL=new, on an install with
+# load-uas and 256 media ports a block, no call runs at the kill. Once
+# the old process is gone, SIPp on ua-1 places 5 calls a second until
+# the Pod is Ready and a call has completed, whose time new-call.json
+# has, and an oracle call of 20 s follows on a Ready Pod. M07_CALL=api
+# is that with the API server on cp stopped before the kill, and started
+# once 50 of SIPp's calls got 503 or 120 s are over. With
+# M07_CALL=ringing or bye, scripted UAs of sipcase lab have a call
+# through relay-1, the only relay, at the kill. Its callee holds the 200
+# to the INVITE or the BYE until the Pod is Ready, and the oracle call
+# follows once Kamailio admits calls again.
 # OUT_DIR, named for the variant, gets what go run ./test/e2e/g3/cmd/judge M07 OUT_DIR reads.
 
 set -o errexit -o nounset -o pipefail
@@ -43,6 +44,7 @@ set -o errexit -o nounset -o pipefail
 out=$(realpath -e "$1") stage=${STAGE:?}
 # shellcheck source=hack/lab/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/../../../hack/lab/lib.sh"
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
 variant=${M07_VARIANT:-}
 case $variant in
 sigterm | sigkill) ;;
@@ -139,16 +141,21 @@ finish() {
 trap finish EXIT
 
 g2_relay voip-ns1 relay-1 worker-a
-case $M07_CALL in
-new | api) sipp_vms ;;
-ringing | bye) held_call ;;
-*)
-  g2_call call 120s &
+if [[ $M07_CALL == ringing || $M07_CALL == bye ]]; then
+  held_call
+else
+  g2_relay voip-ns2 relay-2 worker-b
+fi
+if with_sipp; then
+  sipp_vms
+elif [[ -z $held ]]; then
+  g2_call call 120s -case crosstalk -variant different-relay -purpose check -oracle "$root/test/media/oracle-v1.json" &
   call=$!
-  wait_for 120 'relay_media voip-ns1 relay-1'
-  ;;
-esac
-[[ -n $held ]] || g2_relay voip-ns2 relay-2 worker-b
+  # The second call is placed again, for up to 50 s, until its relay is not
+  # the first's, and has its To tag once answered.
+  # shellcheck disable=SC2016 # wait_for evaluates it
+  wait_for 240 'jq -e .toTag "$out/call/lab/second-call.json" && relay_media voip-ns1 relay-1 && relay_media voip-ns2 relay-2'
+fi
 
 log "the restart of Kamailio, $variant"
 kamailio >"$out/kamailio-before.json"
