@@ -239,7 +239,7 @@ func TestX04LabNetem(t *testing.T) {
 		{"X04_VARIANT=main G3_PURPOSE=formal", false},
 	} {
 		calls, _, ok := driver(t, `mkdir "$out/lab"; `+tc.env+` test/e2e/g2/x04lab.sh "$out/lab"`)
-		if !ok || strings.Contains(calls, "/ssh -netem ua-a,ua-b -netem-rtp 4100\n") != tc.want || strings.Contains(calls, "-netem") != tc.want {
+		if !ok || strings.Contains(calls, "/ssh -netem ua-a,ua-b,ua-a:4100,ua-b:4100\n") != tc.want || strings.Contains(calls, "-netem") != tc.want {
 			t.Errorf("%s: ok %t, calls\n%s\nwant netem from labcap: %t", tc.env, ok, calls, tc.want)
 		}
 	}

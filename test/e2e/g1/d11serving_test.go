@@ -240,7 +240,7 @@ func TestJudgeServing(t *testing.T) {
 	restore(t, &analyzeCall)
 	analyzeCall = func(string, oracle.Params) (baseline.RunResult, error) { return baseline.RunResult{}, nil }
 	restore(t, &netemChecks)
-	netemChecks = func(dir string, uas []string, _ ...uint16) []runjson.Reason {
+	netemChecks = func(dir string, uas []string) []runjson.Reason {
 		if !slices.Equal(uas, []string{"ua-a", "ua-b"}) {
 			t.Errorf("the netem of %s is checked for %q, want ua-a and ua-b", dir, uas)
 		}

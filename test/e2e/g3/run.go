@@ -34,7 +34,6 @@ import (
 	"github.com/thc1006/dra-voip/internal/proc/proctest"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/media/g0b"
-	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
@@ -301,9 +300,9 @@ func judgeOf(id string, r g1.VariantRun) func(dir string) ([]g1.Observation, err
 	judge := Judges[id]
 	switch id {
 	case "M06", "M08", "M09", "M09-MVP", "M13", "M14", "M19", "NG12", "NG13", "NG14": // sipcaselab.sh runs them
-		judge = withNetem(id, r.Purpose == "formal", judge)
+		judge = withNetem(id, r.Purpose == "formal", judge, "ua-a", "ua-b")
 	case "M12": // x04lab.sh runs it, with its second call on a port of its own
-		judge = withNetem(id, r.Purpose == "formal", judge, lab.SecondRTPPort)
+		judge = withNetem(id, r.Purpose == "formal", judge, "ua-a", "ua-b", "ua-a:4100", "ua-b:4100")
 	}
 	if !slices.ContainsFunc(r.Observations, func(o g1.Observation) bool { return o.Kind == guardsKind && o.Result == "fail" }) {
 		return judge
@@ -320,17 +319,16 @@ func judgeOf(id string, r g1.VariantRun) func(dir string) ([]g1.Observation, err
 }
 
 // withNetem adds to what judge observes in a run of case id whether the
-// call between ua-a and ua-b, and one on each of ports, ran under the netem of
-// the formal runs: always in a formal run, and in a check that has netem
-// records.
-func withNetem(id string, formal bool, judge func(dir string) ([]g1.Observation, error), ports ...uint16) func(dir string) ([]g1.Observation, error) {
+// calls of uas, as g0b.StartUANetem takes them, ran under the netem of the
+// formal runs: always in a formal run, and in a check that has netem records.
+func withNetem(id string, formal bool, judge func(dir string) ([]g1.Observation, error), uas ...string) func(dir string) ([]g1.Observation, error) {
 	return func(dir string) ([]g1.Observation, error) {
 		obs, err := judge(dir)
 		if !formal && !exists(dir, "lab", "netem") {
 			return obs, err
 		}
 		o := g1.Observation{Kind: strings.ToLower(id) + "-netem", Result: "holds"}
-		if o.Reasons = netemChecks(dir, []string{"ua-a", "ua-b"}, ports...); len(o.Reasons) > 0 {
+		if o.Reasons = netemChecks(dir, uas); len(o.Reasons) > 0 {
 			o.Result = "void"
 		}
 		return append(obs, o), err

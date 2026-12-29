@@ -32,6 +32,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/runjson"
+	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
 // loadedModules has checkLoaded find all but missing.
@@ -55,7 +56,7 @@ func TestStartUANetem(t *testing.T) {
 	loadedModules(t, "")
 	l, f := calibrationLab(t, formalDelay)
 	dir := t.TempDir()
-	stop, err := StartUANetem(t.Context(), testDeps(t, f), dir, "20261228T000000Z-a1b2", []string{"ua-a", "ua-b"}, lab.SecondRTPPort)
+	stop, err := StartUANetem(t.Context(), testDeps(t, f), dir, "20261228T000000Z-a1b2", []string{"ua-a", "ua-b", "ua-a:4100", "ua-b:4100"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -243,6 +244,24 @@ func TestUANetemChecks(t *testing.T) {
 	}
 }
 
+// Only the UAs named with a port have netem there, also beside another UA of
+// the same tap.
+func TestUATaps(t *testing.T) {
+	taps, err := uaTaps(topology.G0b(), []string{"ua-a", "ua-c", "ua-a:4100"})
+	var got []string
+	for _, tp := range taps {
+		got = append(got, fmt.Sprintf("%s %s:%d", tp.Tap, tp.Dst, tp.Port))
+	}
+	if want := []string{"lm-ua-1 10.77.0.21:4000", "lm-ua-1 10.77.0.23:4000", "lm-ua-1 10.77.0.21:4100"}; err != nil || !slices.Equal(got, want) {
+		t.Errorf("uaTaps() = %q, %v; want %q", got, err, want)
+	}
+	for _, ua := range []string{"ua-a:", "ua-a:0", "ua-a:69636", "ua-a:4100:1", "ua-x"} {
+		if taps, err := uaTaps(topology.G0b(), []string{ua}); err == nil {
+			t.Errorf("uaTaps(%q) = %v, want an error", ua, taps)
+		}
+	}
+}
+
 // Two calls of the same UAs, the second at lab.SecondRTPPort, are each held
 // to the netem.
 func TestUANetemChecksSecondPort(t *testing.T) {
@@ -278,7 +297,7 @@ func TestUANetemChecksSecondPort(t *testing.T) {
 				}
 				return all, st, err
 			}
-			got := fmt.Sprint(UANetemChecks(dir, []string{"ua-a", "ua-b"}, lab.SecondRTPPort))
+			got := fmt.Sprint(UANetemChecks(dir, []string{"ua-a", "ua-b", "ua-a:4100", "ua-b:4100"}))
 			if (got == "[]") != (tc.want == "") || !strings.Contains(got, tc.want) {
 				t.Errorf("UANetemChecks() = %s, want %q", got, tc.want)
 			}
