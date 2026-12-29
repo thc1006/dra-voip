@@ -53,7 +53,15 @@ func ReadM09P2(dir, sha, env, variant string) ([]g1.Observation, []string, error
 	if _, ok := m09P2Codes[variant]; !ok {
 		return nil, nil, fmt.Errorf("M09 has no variant %q", variant)
 	}
-	return readQueried(dir, sha, env, func(r Run, queries []Query) ([]g1.Observation, []string) { return M09P2(r, variant, queries) })
+	return readQueried(dir, sha, env, func(r Run, queries []Query) ([]g1.Observation, []string) {
+		obs, notes := M09P2(r, variant, queries)
+		if variant == "restart" {
+			var x restart
+			evidence{dir, r.Unread}.read("restart.json", parse(&x))
+			obs = append(obs, r.restarted(x))
+		}
+		return obs, notes
+	})
 }
 
 // ReadNG14 judges NG14's variant cancel as ReadM13 does M13.
@@ -145,15 +153,6 @@ func readRun(dir, uas, caller, callee, sha, env string) (Run, error) {
 		return Run{}, err
 	}
 	read := evidence{dir, r.Unread}.read
-	parse := func(v any) func(string) error {
-		return func(path string) error {
-			b, err := os.ReadFile(path)
-			if err != nil {
-				return err
-			}
-			return json.Unmarshal(b, v)
-		}
-	}
 	read("topology.json", func(path string) error {
 		err := parse(&r.Topology)(path)
 		_, aerr := r.Topology.UA(caller)
@@ -229,6 +228,17 @@ func readRun(dir, uas, caller, callee, sha, env string) (Run, error) {
 		r.Clock += off
 	}
 	return r, nil
+}
+
+// parse returns a reader of the JSON file at a path into v.
+func parse(v any) func(path string) error {
+	return func(path string) error {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		return json.Unmarshal(b, v)
+	}
 }
 
 // evidence is a directory of evidence, and why files of it could not be

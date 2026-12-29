@@ -140,10 +140,10 @@ func byCode(cs []uint32, codes []int) (accepted, refused []uint32) {
 // m13SIP returns why a and b, ua-a's and ua-b's sip.log, do not show M13
 // from t0 with re-INVITEs cs: each reached ua-b, which refused it with
 // its code of codes, and ua-a got that code; then the call ended with
-// ua-a's BYE at t0 plus m13Length, and no CANCEL, 408 or 481 before it.
+// ua-a's BYE at t0 plus length, and no CANCEL, 408 or 481 before it.
 // eps is how far the UAs' clocks may be apart. lacksA and lacksB say what
 // is not in a and b.
-func m13SIP(a, b []SIPLine, t0 time.Time, cs []uint32, codes []int, eps time.Duration) (fails, lacksA, lacksB []string) {
+func m13SIP(a, b []SIPLine, t0 time.Time, length time.Duration, cs []uint32, codes []int, eps time.Duration) (fails, lacksA, lacksB []string) {
 	switch why := fmt.Sprintf("ua-a sent re-INVITEs %v, want %d", cs, len(codes)); {
 	case len(cs) < len(codes):
 		lacksA = append(lacksA, why)
@@ -171,10 +171,10 @@ func m13SIP(a, b []SIPLine, t0 time.Time, cs []uint32, codes []int, eps time.Dur
 		}
 	}
 	// A log without a BYE may be cut short, which cut voids.
-	if err := byeFirst(a, true, t0.Add(m13Length)); err != nil && !errors.Is(err, errNoBYE) {
+	if err := byeFirst(a, true, t0.Add(length)); err != nil && !errors.Is(err, errNoBYE) {
 		fails = append(fails, "ua-a: "+err.Error())
 	}
-	if err := byeFirst(b, false, t0.Add(m13Length-eps)); err != nil && !errors.Is(err, errNoBYE) {
+	if err := byeFirst(b, false, t0.Add(length-eps)); err != nil && !errors.Is(err, errNoBYE) {
 		fails = append(fails, "ua-b: "+err.Error())
 	}
 	return fails, lacksA, lacksB
@@ -419,22 +419,22 @@ func (r Run) due(c call, reqs []ngstream.Message, cs, accepted []uint32, kam, b,
 // queries are the driver's queries that a relay answered. notes are what
 // the case records and does not judge.
 func M13(r Run, queries []Query) (obs []g1.Observation, notes []string) {
-	return r.reinvited("m13", m13Codes, nil, queries, restored)
+	return r.reinvited("m13", m13Length, m13Codes, nil, queries, restored)
 }
 
 // undo is restored, or what a case checks in its place, or nil to check
 // neither that nor the replies to restores.
 type undo func(reqs []ngstream.Message, callID string, cs, accepted []uint32) (fails, missing, notes []string)
 
-// reinvited judges case kase, a call like M13's whose re-INVITEs end with
-// codes, and the refused ones are undone at the relay as undone checks. ua-a
-// cancels each that ends with 487. codecs has the codec that both UAs send
-// after each, or is nil if none changes it.
-func (r Run) reinvited(kase string, codes []int, codecs []string, queries []Query, undone undo) (obs []g1.Observation, notes []string) {
+// reinvited judges case kase, a call like M13's but of length, whose
+// re-INVITEs end with codes, and the refused ones are undone at the relay as
+// undone checks. ua-a cancels each that ends with 487. codecs has the codec
+// that both UAs send after each, or is nil if none changes it.
+func (r Run) reinvited(kase string, length time.Duration, codes []int, codecs []string, queries []Query, undone undo) (obs []g1.Observation, notes []string) {
 	recorded := r
 	r, noCancelA, noCancelB := r.canceled(codes)
-	r = r.untilStop(m13Length)
-	t0, cs, c := r.setUp(m13Length)
+	r = r.untilStop(length)
+	t0, cs, c := r.setUp(length)
 	t := r.Topology
 	a, _ := t.UA(r.A.Name)
 	b, _ := t.UA(r.B.Name)
@@ -556,18 +556,18 @@ func (r Run) reinvited(kase string, codes []int, codecs []string, queries []Quer
 			judge.Transcoding(judge.Direction{CallID: c.ID, From: r.A.Name, To: r.B.Name}, groups, "bridge", c.Legs.RelayForCaller.RTP, c.Legs.Callee.RTP, codec, q, "bridge", "query"),
 			judge.Transcoding(judge.Direction{CallID: c.ID, From: r.B.Name, To: r.A.Name}, groups, "bridge", c.Legs.RelayForCallee.RTP, c.Legs.Caller.RTP, codec, q, "bridge", "query"))
 	}
-	media, mediaVoids, mediaNotes := r.callMedia(c, t0, m13Length)
+	media, mediaVoids, mediaNotes := r.callMedia(c, t0, length)
 	if codecs != nil {
 		failsA, lacksA := sentCodecs(r.A, false, cs, codecs)
 		failsB, lacksB := sentCodecs(r.B, true, cs, codecs)
 		media, mediaVoids = slices.Concat(media, failsA, failsB), slices.Concat(mediaVoids, lacksA, lacksB)
 	}
-	sip, lacksA, lacksB := m13SIP(r.answers(c.ID, cs), r.B.SIP, t0, cs, codes, r.Clock)
+	sip, lacksA, lacksB := m13SIP(r.answers(c.ID, cs), r.B.SIP, t0, length, cs, codes, r.Clock)
 	sip, sipVoids := r.logged(sip, append(lacksA, noCancelA...), append(lacksB, noCancelB...))
 	if codecs != nil {
 		sipVoids = append(sipVoids, notOffered(r.Bridge, aSIP, kam, c.ID, cs, len(codecs))...)
 	}
-	early, unclocked := r.ownBYE(m13Length)
+	early, unclocked := r.ownBYE(length)
 	sip, sipVoids = append(sip, early...), append(sipVoids, unclocked...)
 	for _, why := range []string{c.Refused, c.Early} {
 		if why != "" {

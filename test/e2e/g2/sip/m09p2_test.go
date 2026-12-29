@@ -60,7 +60,11 @@ func m09P2Run(t *testing.T, variant string) (Run, []Query) {
 		u.At = at
 		added = append(added, u)
 	}
-	scripted(&r, t0, 31)
+	length := m13Length
+	if variant == "restart" {
+		length = m09RestartLength
+	}
+	scripted(&r, t0, int(length.Seconds())+1)
 	var reA, reB []SIPLine
 	var queries []Query
 	journaled := []journal.Record{{Kind: journal.Request, ID: "d1", CallID: c.ID}, {Kind: journal.Reply, ID: "d1", CallID: c.ID, Result: "ok"}}
@@ -135,11 +139,14 @@ func m09P2Run(t *testing.T, variant string) (Run, []Query) {
 		first := slices.IndexFunc(*ua.lines, func(l SIPLine) bool { return l.CSeq == 2 })
 		bye := slices.IndexFunc(*ua.lines, func(l SIPLine) bool { return l.Method == "BYE" })
 		*ua.lines = slices.Concat((*ua.lines)[:first], ua.re, (*ua.lines)[bye:])
+		for k := first + len(ua.re); k < len(*ua.lines); k++ {
+			(*ua.lines)[k].At = (*ua.lines)[k].At.Add(length - m13Length)
+		}
 	}
 	bridged(&r, c.Legs)
 	r.Epochs = []v1alpha1.RelayEpoch{{}}
-	r = byeAfter(answeredAt(r, t0), m13Length)
-	ng(t0.Add(m13Length+time.Second), "delete", "d1", "")
+	r = byeAfter(answeredAt(r, t0), length)
+	ng(t0.Add(length+time.Second), "delete", "d1", "")
 	r.Bridge = append(r.Bridge, added...)
 	slices.SortStableFunc(r.Bridge, func(x, y capture.UDP) int { return x.At.Compare(y.At) })
 	r.Journals = map[string][]journal.Record{c.Relay.Name: journaled}
@@ -149,6 +156,63 @@ func m09P2Run(t *testing.T, variant string) (Run, []Query) {
 func TestReadM09P2Variant(t *testing.T) {
 	if _, _, err := ReadM09P2(t.TempDir(), "", "", "run-2"); err == nil || err.Error() != `M09 has no variant "run-2"` {
 		t.Errorf("ReadM09P2 of run-2 = %v, want no such variant", err)
+	}
+}
+
+// Without a whole restart.json and a capture, m09-restart is void.
+func TestReadM09P2Restart(t *testing.T) {
+	const whole = `{"before": "1-a", "after": "2-b", "from": "2026-12-25T00:00:15Z", "to": "2026-12-25T00:00:25Z"}`
+	for _, tc := range []struct{ name, file, want string }{
+		{"empty", "", "restart.json: missing or empty"},
+		{"cut", whole[:40], "restart.json: unexpected end of JSON input"},
+		{"whole, but no capture", whole, "capture/bridge.pcap: missing or empty"},
+	} {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "restart.json"), []byte(tc.file), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		obs, _, err := ReadM09P2(dir, "d2de695de4a5453244f0b9bd6043477b045462daa900ecf7db15f9327bb42fae", "g0b", "restart")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := obs[len(obs)-1]; got.Kind != "m09-restart" || got.Result != "void" || !strings.Contains(fmt.Sprint(got.Reasons), tc.want) {
+			t.Errorf("%s: %s %s %q, want m09-restart void with %q", tc.name, got.Kind, got.Result, got.Reasons, tc.want)
+		}
+	}
+}
+
+// Only a restart between the end of the first re-INVITE and the second
+// counts.
+func TestRestarted(t *testing.T) {
+	r, _ := m09P2Run(t, "restart")
+	t0, _, _ := established(r.A.SIP)
+	good := restart{"1-a", "2-b", t0.Add(5 * time.Second), t0.Add(7 * time.Second)}
+	for _, tc := range []struct {
+		name string
+		edit func(r *Run, x *restart)
+		want string
+	}{
+		{"in the call", func(*Run, *restart) {}, ""},
+		{"the same incarnation", func(_ *Run, x *restart) { x.After = x.Before }, `was "1-a" before the restart and "1-a" after it`},
+		{"no incarnation before", func(_ *Run, x *restart) { x.Before = "" }, `was "" before`},
+		{"not seen open again", func(_ *Run, x *restart) { x.After, x.To = "", time.Time{} }, `and "" after it`},
+		{"no time of its end", func(_ *Run, x *restart) { x.To = time.Time{} }, "incarnation was"},
+		{"before the first re-INVITE ended", func(_ *Run, x *restart) { x.From = t0.Add(4 * time.Second) }, "no end of re-INVITE 2 before the restart"},
+		{"still going on at the second re-INVITE", func(_ *Run, x *restart) { x.To = t0.Add(9 * time.Second) }, "no re-INVITE 3 after the restart"},
+		{"no second re-INVITE", func(r *Run, _ *restart) {
+			drop(r, func(u capture.UDP) bool { return bytes.Contains(u.Payload, []byte("3 INVITE")) })
+		}, "no re-INVITE 3 after the restart"},
+		{"no topology", func(r *Run, _ *restart) { r.Unread = map[string]string{"topology.json": "missing or empty"} }, "topology.json: missing"},
+	} {
+		r, x := r, good
+		tc.edit(&r, &x)
+		want := "void"
+		if tc.want == "" {
+			want = "holds"
+		}
+		if got := r.restarted(x); string(got.Result) != want || !strings.Contains(fmt.Sprint(got.Reasons), tc.want) {
+			t.Errorf("%s: %s %q, want %s with %q", tc.name, got.Result, got.Reasons, want, tc.want)
+		}
 	}
 }
 
@@ -177,6 +241,24 @@ func TestM09P2(t *testing.T) {
 	}{
 		{"the change", "change", func(*Run, *[]Query) {}, 0, "holds", ""},
 		{"the refusals", "refused", func(*Run, *[]Query) {}, 0, "holds", ""},
+		{"the restart", "restart", func(*Run, *[]Query) {}, 0, "holds", ""},
+		{"491 after the restart", "restart", func(r *Run, _ *[]Query) {
+			r.B.SIP = slices.Clone(r.B.SIP)
+			r.B.SIP[slices.Index(r.B.SIP, final(r.B.SIP, true, 3))].Status = 491
+		}, 0, "fail", "ua-b answered re-INVITE 3 with 491, want 488"},
+		{"no restore after the restart", "restart", func(r *Run, _ *[]Query) { drop(r, request("-3-c-v2-xo")) }, 1, "fail", "re-INVITE 3: no offer"},
+		{"no audio for a second, a minute into the restart's call", "restart", func(r *Run, _ *[]Query) {
+			from := r.B.In[0].At.Add(time.Minute)
+			r.B.In = slices.DeleteFunc(slices.Clone(r.B.In), func(p Packet) bool { return p.At.After(from) && p.At.Before(from.Add(time.Second)) })
+		}, 2, "fail", "no packet for 1"},
+		{"the restart's call over after 30 s", "restart", func(r *Run, _ *[]Query) {
+			r.A.SIP = slices.Clone(r.A.SIP)
+			for i, l := range r.A.SIP {
+				if l.Method == "BYE" {
+					r.A.SIP[i].At = l.At.Add(m13Length - m09RestartLength)
+				}
+			}
+		}, 0, "fail", "ua-a: the BYE at"},
 		{"no query after the first change", "change", func(_ *Run, qs *[]Query) { *qs = (*qs)[1:] }, 3, "void", "end of re-INVITE 2"},
 		{"the second re-INVITE not captured, no query before it", "change", func(r *Run, qs *[]Query) {
 			drop(r, func(u capture.UDP) bool { return u.Src == uaASIP && bytes.Contains(u.Payload, []byte("3 INVITE")) })
