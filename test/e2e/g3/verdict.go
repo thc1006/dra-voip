@@ -48,8 +48,11 @@ var Judges = map[string]func(dir string) ([]g1.Observation, error){
 	"K05":     g2.K05,
 	"K06":     g2.K06,
 	"M03":     g2.M03,
+	"M06":     M06,
 	"M07":     M07,
+	"M08":     M08,
 	"M09":     M09P2,
+	"M09-MVP": M09,
 	"M10":     gatefault.M10,
 	"M11":     withCalls(gatefault.M11),
 	"M12":     x04.JudgeM12,
@@ -109,10 +112,35 @@ func NG11(dir string) ([]g1.Observation, error) {
 // oracleG0b is the approved oracle, whose g0b batch is the lab's.
 const oracleG0b = "d2de695de4a5453244f0b9bd6043477b045462daa900ecf7db15f9327bb42fae"
 
+// M06 judges a run of the variant of M06 that dir is named after.
+func M06(dir string) (obs []g1.Observation, err error) {
+	switch v := filepath.Base(dir); v {
+	case "long":
+		obs, _, err = sip.ReadM06Long(dir, oracleG0b, "g0b")
+	case "hold":
+		obs, _, err = sip.ReadM06Hold(dir, oracleG0b, "g0b")
+	default:
+		err = fmt.Errorf("M06 has no variant %q", v)
+	}
+	return obs, err
+}
+
+// M08 judges a run of sipcaselab.sh's m08.
+func M08(dir string) ([]g1.Observation, error) {
+	obs, _, err := sip.ReadM08(dir, oracleG0b, "g0b")
+	return obs, err
+}
+
 // M09P2 judges a run of sipcaselab.sh's m09-change, m09-refused or
 // m09-restart.
 func M09P2(dir string) ([]g1.Observation, error) {
 	obs, _, err := sip.ReadM09P2(dir, oracleG0b, "g0b", filepath.Base(dir))
+	return obs, err
+}
+
+// M09 judges a run of sipcaselab.sh's m09.
+func M09(dir string) ([]g1.Observation, error) {
+	obs, _, err := sip.ReadM09(dir, oracleG0b, "g0b")
 	return obs, err
 }
 

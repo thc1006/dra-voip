@@ -2657,9 +2657,13 @@ func TestX03LabFilesWhole(t *testing.T) {
 // and M09 codec changes on.
 func TestLabDryRunSIP(t *testing.T) {
 	for _, tc := range []struct{ id, variant, install string }{
+		{"M06", "m06-long", "blocks=2"},
+		{"M06", "m06-hold", "blocks=2 hash-table-tout=300"},
+		{"M08", "m08", "blocks=2"},
 		{"M09", "m09-change", "blocks=2 codec-change"},
 		{"M09", "m09-refused", "blocks=2 codec-change"},
 		{"M09", "m09-restart", "blocks=2 codec-change"},
+		{"M09-MVP", "m09", "blocks=2"},
 		{"M13", "m13-refuse", "blocks=2"},
 		{"M14", "m14-retransmit", "blocks=2 relay-faults"},
 		{"M14", "m14-cancel-in-offer", "blocks=2 relay-faults"},
@@ -2672,6 +2676,7 @@ func TestLabDryRunSIP(t *testing.T) {
 		{"NG14", "ng14-cancel", "blocks=2"},
 	} {
 		_, name, _ := strings.Cut(tc.variant, "-")
+		name = cmp.Or(name, "run")
 		ev := t.TempDir()
 		var out bytes.Buffer
 		args := []string{"-env=lab", "-evidence=" + ev, "-stage=/stage", "-lab-state=" + t.TempDir(), "-dry-run", "-seed=7", tc.id, name}
