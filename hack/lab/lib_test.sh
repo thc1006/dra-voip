@@ -15,7 +15,7 @@
 # limitations under the License.
 
 # lib_test.sh checks lib.sh's log, node_restart against a fake kubectl,
-# state_db and sipp_load against a fake ssh, g2cfg_sha256, take_block,
+# state_db, sipp_load and media_flags against a fake ssh, g2cfg_sha256, take_block,
 # g2_call's exit status, and clock_probes with a probe that TERM does not
 # stop, with a fake of uutils' timeout, with a probe that ends early and in
 # a stopped run.
@@ -124,6 +124,42 @@ restart "" "$(event register b1 '{"attempt":1}'; event register-result b1 '{"att
 ((rc == 1)) || fail "a register without error and a register-result with one: exit $rc"
 restart "" "$(event register-result b2 '{"attempt":1}')"
 ((rc == 1)) || fail "a new process registered in another boot: exit $rc"
+
+# media_flags reads the arguments of a relay's RTPengine, here a child of a
+# process that crictl names, and Kamailio's flags. FAKE_MEDIA relay makes
+# the relay's container have no RTPengine, kamailio Kamailio not answer.
+# shellcheck disable=SC2016 # the scripts expand them
+{
+  printf '#!/bin/bash\nread -r -t 60 <>"$FIFO"\n' >"$T/rtpengine"
+  printf '#!/bin/bash\necho "$RELAY_PID"\n' >"$T/bin/crictl"
+}
+chmod +x "$T/rtpengine" "$T/bin/crictl"
+mkfifo "$T/fifo"
+FIFO=$T/fifo bash -c '"$T/rtpengine" --foreground --endpoint-learning=delayed & wait' &
+relay=$!
+until pgrep -P "$relay" -x rtpengine >/dev/null; do sleep 0.1; done
+media() (
+  on() { RELAY_PID=$([[ ${FAKE_MEDIA:-} == relay ]] && echo $$ || echo "$relay") bash -s; }
+  node_ip() { echo 10.78.0.11; }
+  kamailio_restarts() { echo "u9 0 c9 -"; }
+  k() {
+    case $* in
+      "get pods -A -o json") echo '{"items": [{"metadata": {"namespace": "ns", "name": "relay-1", "uid": "u1"}, "spec": {"nodeName": "worker-a"}, "status":
+        {"containerStatuses": [{"name": "relay", "imageID": "sha256:e1", "containerID": "containerd://c1", "state": {"running": {}}}]}},
+        {"metadata": {"namespace": "ns", "name": "relay-0"}, "status": {"containerStatuses": [{"name": "relay", "state": {"terminated": {}}}]}}]}' ;;
+      *"kamcmd pv.shvGet ngf") [[ ${FAKE_MEDIA:-} != kamailio ]] && echo "value: replace-origin strict-source" ;;
+    esac
+  }
+  media_flags "$1" 2>/dev/null
+)
+export RELAY_PID=
+media upgrade || fail "media_flags: exit $?"
+[[ $(cat "$T/out/media-upgrade/argv.txt") =~ ^"ns/relay-1 u1 sha256:e1 "[^$'\n']*"rtpengine --foreground --endpoint-learning=delayed "?$ ]] ||
+  fail "media_flags wrote argv.txt: $(cat "$T/out/media-upgrade/argv.txt")"
+[[ $(cat "$T/out/media-upgrade/offer-flags.txt") == $'u9 0 c9 -\nvalue: replace-origin strict-source' ]] || fail "offer-flags.txt: $(cat "$T/out/media-upgrade/offer-flags.txt")"
+for f in relay kamailio; do if FAKE_MEDIA=$f media "$f"; then fail "media_flags succeeded without what $f gives"; fi; done
+pkill -P "$relay" -x rtpengine
+wait "$relay" || true
 
 # The fake ssh logs each VM it reaches; state.db changes on every read
 # before read $T/same, then stays "same".
