@@ -455,6 +455,12 @@ func TestM07OracleCallNotOK(t *testing.T) {
 // is void when the checks have nothing to go by.
 func TestM07OracleCallSmoke(t *testing.T) {
 	run, verdict := okCall(t)
+	var r runjson.Run
+	if err := json.Unmarshal(run, &r); err != nil {
+		t.Fatal(err)
+	}
+	answer, _ := callTimes(r)
+	at := map[string]time.Time{"kill": answer.Add(-42500 * time.Millisecond), "ready": answer.Add(-9 * time.Second)}
 	silent, noFile := errors.New("1031 Hz magnitude 0"), errors.New("open rec.wav: no such file or directory")
 	noDelete, unread := g0a.Check{Name: "ng delete", Err: errors.New("no delete to relay-1")}, errors.New("capture not read")
 	for _, tc := range []struct {
@@ -476,8 +482,15 @@ func TestM07OracleCallSmoke(t *testing.T) {
 			filepath.Join(dir, "call", "lab", "verdict.json"): string(verdict)}
 		delete(files, filepath.Join(dir, "call", tc.lost))
 		labfake.WriteFiles(t, files)
-		if o := m07OracleAfter(dir, map[string]time.Time{"ready": time.Unix(1030, 0)}); o.Result != tc.want {
-			t.Errorf("%s: %+v, want %s", tc.name, o, tc.want)
+		o := m07OracleAfter(dir, at)
+		if o.Result != tc.want || (o.Result == "holds") != strings.Contains(fmt.Sprint(o.Reasons), "answered 42.5 s after the kill") {
+			t.Errorf("%s: %+v, want %s, and the time of the answer if it holds", tc.name, o, tc.want)
+		}
+		if o := m07OracleAfter(dir, map[string]time.Time{"ready": at["ready"]}); o.Result == "holds" {
+			t.Errorf("%s, without the kill's mark: %+v, want no holds", tc.name, o)
+		}
+		if o := m07OracleAfter(dir, map[string]time.Time{"kill": at["kill"], "ready": answer}); o.Result == "holds" {
+			t.Errorf("%s, answered before Ready: %+v, want no holds", tc.name, o)
 		}
 	}
 }
@@ -629,7 +642,8 @@ func TestM07HeldCall(t *testing.T) {
 // for its callee's 200 from before the kill until Ready.
 func TestM07Lab(t *testing.T) {
 	first, last := t.TempDir(), t.TempDir()
-	run, verdict := okCall(t)
+	// The oracle call comes after Ready.
+	run, verdict := okCallAt(t, time.Now().Add(time.Hour).UTC().Truncate(time.Second))
 	labfake.WriteFiles(t, map[string]string{filepath.Join(first, "lab", "second-call.json"): `{"toTag": "t"}`,
 		filepath.Join(last, "run.json"): m07Judged(t, run, "holds"), filepath.Join(last, "lab", "verdict.json"): string(verdict),
 		filepath.Join(last, "topology.json"): stubCall(t, g0a.Check{Name: "ng delete"})})
