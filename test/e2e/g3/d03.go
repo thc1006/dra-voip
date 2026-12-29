@@ -452,8 +452,12 @@ func watchedIn[T any](dir, name string) ([]T, error) {
 	return out, err
 }
 
-// D03 judges the run of test/e2e/g3/d03.sh or d03lab.sh in dir.
+// D03 judges the run of test/e2e/g3/d03.sh, d03lab.sh or, whose runs have a
+// file variant, d03keptlab.sh in dir.
 func D03(dir string) ([]g1.Observation, error) {
+	if _, err := os.Stat(filepath.Join(dir, "variant")); err == nil {
+		return d03Kept(dir)
+	}
 	c := Crashed{Lost: lostFiles(dir)}
 	var faults []struct{ Point string }
 	var nodes corev1.PodList
