@@ -76,7 +76,7 @@ refuses a late Prepare, and `EndpointOwnership` names the machine.
 
 | Component | Runs as | Writes |
 |---|---|---|
-| `dra-voip-node` | DaemonSet with host network and host PID | its local state and its node's ResourceSlices; the status of `EndpointOwnership` while it is the owner; `RelayEpoch`; `BlockQuarantine`; planned for G1: a conflict on an `EndpointOwnership` it finds foreign |
+| `dra-voip-node` | DaemonSet with host network and host PID | its local state and its node's ResourceSlices; the status of `EndpointOwnership` while it is the owner; `RelayEpoch`; `BlockQuarantine`; a conflict on an `EndpointOwnership` that names another machine |
 | `voip-controller` | Deployment, one replica, `Recreate` strategy | relay Pods, the claim template of each managed namespace, the ledger and the status of each `Relay`; with the witness source `none`, the witness in `EndpointOwnership`; with `kamailio`, its leader's Lease, the term in `ControlTerm` and the registration in each relay's `SetAuthority`; from G2: drain requests in `RelayEpoch` |
 | Kamailio executor ([`internal/executor`](internal/executor)) | a container of the Kamailio Pod, which the chart installs with the witness source `kamailio` | the witness in `EndpointOwnership` and the status of `ControlTerm` and `SetAuthority`; from G2: Kamailio status in `RelayEpoch` |
 | `voip-relay` | PID 1 of each relay container | nothing in the API; it asks `dra-voip-node` to authorize its start, and runs RTPengine and the gate in the demo, or under protocol 2 once `ConfirmStart` is answered |
@@ -186,10 +186,10 @@ earlier boot has ended. A Serving or Draining block is quarantined when its
 relay ends before ReportDrainComplete or a forced drain stops it. A Draining
 block is also quarantined when a second, different ReportDrainComplete arrives
 or the relay's journal contradicts the first. Each of these four states is also
-quarantined when the local state cannot be trusted (rows 9, 10 and 13 of the
-reconcile table), when a witness shows a Kamailio dialog that the state does not
-expect, when a foreign socket holds a port of the block, and when one claim is
-used by two Pods.
+quarantined when the record names another machine (row 3 of the reconcile
+table), when the local state cannot be trusted (rows 9, 10 and 13), when a
+witness shows a Kamailio dialog that the state does not expect, when a foreign
+socket holds a port of the block, and when one claim is used by two Pods.
 
 [Mermaid source](docs/diagrams/block-states-quarantine-held.mmd)
 
@@ -202,9 +202,10 @@ block never authorized may still have one on its gate port), when its media
 counter moves in the quiet window, or when Kamailio's cleaning evidence cannot
 be trusted. A Cooling block is quarantined when packets arrive, its counter
 resets, a socket is found on its ports, or its relay's RelayEpoch has
-`status.kamailio.candidate`. An Available block is quarantined when
-the local state cannot be trusted (rows 9, 10 and 13 of the reconcile table) or
-a witness shows a Kamailio dialog that the state does not expect. So are
+`status.kamailio.candidate`. An Available block is quarantined when the record
+names another machine (row 3 of the reconcile table), when the local state
+cannot be trusted (rows 9, 10 and 13) or when a witness shows a Kamailio dialog
+that the state does not expect. So are
 Cleaning and Cooling blocks, which are also quarantined when one claim is used
 by two Pods.
 
@@ -246,11 +247,12 @@ gate port is never given to another block, even after its own block retires
 
 ## EndpointOwnership
 
-Built: the CRD and its rules, `Evaluate`, the conditional writes, what rows 6,
-7, 9, 10, 12 and 13 of the table do and part of rows 4, 5 and 11, and the
-`dra-voip-plan` commands `enroll`, `reenroll`, `add-block`, `retire`,
-`ack-conflicts` and `transfer`. Planned for G1: the rest of the table, including
-what `dra-voip-node` does after a retirement.
+Built: the CRD and its rules, `Evaluate`, the conditional writes, what rows 3,
+6, 7, 9, 10, 12 and 13 of the table do and part of rows 1, 2, 4, 5, 11 and 14,
+the retirement of a block, and the `dra-voip-plan` commands `enroll`,
+`reenroll`, `add-block`, `retire`, `ack-conflicts` and `transfer`. Rows 1, 2, 4
+and 14 freeze the record: its Available blocks are published with the taint
+`Frozen`. Row 8 so far only stops a start.
 
 ### A second machine under the same node name
 
@@ -260,16 +262,15 @@ address. Without `EndpointOwnership`, B's driver starts with an empty local
 state, finds no socket on the ports and publishes every block as free, and two
 machines offer the same address and ports. With it, B finds that the owner's
 machine UUID is not its own, so `Evaluate` returns row 3 and B's `dra-voip-node`
-stops with an error before it registers or publishes anything. This needs B to
-report a machine UUID other than A's. In the design B also appends a conflict,
-and A, when it next reads `EndpointOwnership` before a Prepare, sees the
-unacknowledged conflict and stops making blocks more available while its relays
-keep running. A's side is built: a change that makes a block more available
-fails on a record with an unacknowledged conflict. B does not append the
-conflict yet: on `main` a node appends one only to its own record, in rows 9
-and 10. To check: `Evaluate` returns row 3 for a foreign owner and row 4 for an
-unacknowledged conflict (`TestRows1To4` in
-[`internal/reconcile`](internal/reconcile)).
+appends a `ForeignMachine` conflict and stops with an error before it registers
+or publishes anything. This needs B to report a machine UUID other than A's. A,
+when it next reads `EndpointOwnership`, sees the unacknowledged conflict and
+stops making blocks more available while its relays keep running. To check:
+`Evaluate` returns row 3 for a foreign owner and row 4 for an unacknowledged
+conflict (`TestRows1To4` in [`internal/reconcile`](internal/reconcile)), and row
+3 appends one conflict (`TestReconcileStartRefusesOtherMachine` in
+[`internal/node`](internal/node)). D13 runs this on the lab
+([case](docs/cases/g3.md#d13)).
 
 ### How it works
 
@@ -314,11 +315,11 @@ current owner names its node; if its first look finds more than one, it stops
 with an error. Until there is one, it registers with no blocks and looks again
 in each round, and its start goes on once the record appears. The table runs at
 start and in each periodic round. The quarantine for a local state that looks
-older or foreign (rows 9, 10 and 13) is built, and so is the start of a new
+older or foreign (rows 3, 9, 10 and 13) is built, and so is the start of a new
 owner after a transfer (row 7). At start, rows 1, 2, 3, 8 and 14, and a few
 cases of rows 4, 5 and 11, stop `dra-voip-node` with an error before it
 publishes a block; row 4 with no other row under it leaves the record frozen. A
-periodic round acts only on rows 5 (an open initialization), 7, 9, 10 and 13,
+periodic round acts only on rows 3, 5 (an open initialization), 7, 9, 10 and 13,
 and on row 12, where it writes this boot's `bootNonce` back.
 
 On every update, the CRD keeps `realm` and `localIP` fixed, lets blocks and
