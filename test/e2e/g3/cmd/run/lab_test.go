@@ -1290,6 +1290,11 @@ func TestLabInstall(t *testing.T) {
 		{[]string{"g2", "seed=7", "ten-uas"}, "{}", []string{"path lab-ualist -ten\n", "--set-file kamailio.uaList="}, nil},
 		{[]string{"g2", "seed=7", "relay-faults"}, "{}", []string{"images.node=localhost/dra-voip/dra-voip-node@sha256:aa",
 			"relay.image=localhost/dra-voip/voip-relay-faults@sha256:rf"}, nil},
+		// NG15's late, race and past-drain.
+		{[]string{"g2", "seed=7", "blocks=2", "rollback", "relay-faults"}, "{}, {}", []string{
+			"images-rollback/rtpengine-26.3.oci.tar dravoip@10.78.0.11:/tmp/", "images-rollback/rtpengine-26.3.oci.tar dravoip@10.78.0.12:/tmp/",
+			"relay.image=localhost/dra-voip/voip-relay-faults@sha256:rf", "relay.rtpengineImage=localhost/dra-voip/rtpengine-26.3@sha256:e3",
+			"--set kamailio.rollback=true"}, nil},
 	} {
 		ssh := `case "$*" in
 *"images ls"*) printf 'localhost/dra-voip/dra-voip-node:dev sha256:aa\nlocalhost/dra-voip/dra-voip-node:faults sha256:ff\n'
