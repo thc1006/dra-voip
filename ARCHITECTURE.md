@@ -473,16 +473,17 @@ silence, gave a longest gap of 4.1 to 5.0 seconds between the packets one UA
 sent to the relay's media ports: RTP came every 5.0 seconds and RTCP every 4.5
 to 5.5 seconds. With `--no-vad`, as the lab's UAs run, the longest gap was 29 to
 40 ms. `g0run vad` runs such a call and `g0run send-gaps` measures it. Two
-runs stay for the lab, where dra-voip-node holds the blocks: a UA cut off with
-its BYE and media dropped until after the block would reach Available, which
-must end Quarantined, and `nft reset counters` on a node during a window.
+runs stay for the lab, where dra-voip-node holds the blocks: a call with both
+UAs on VAD, and a UA cut off with its BYE and media dropped until after the
+block would reach Available, which must end Quarantined.
 
 A counter can also be reset in place, as `nft reset counters` does, which keeps
 its handle. `dra-voip-node` quarantines the block when it reads a count other
-than the window's base, but a reset that reads 0 at both ends of a window looks
-like silence. Linux has audit events for these resets; the lab's workers run
-without audit (auditd inactive, no `audit=` on the kernel command line) and do
-not receive them, so v1 does not see such a reset there.
+than the window's base, as it did in three
+[lab runs](docs/baselines/g3.md#q01) that reset the counters during a window. A
+reset that reads 0 at both ends of a window looks like silence. Linux has audit
+events for these resets, but v1 does not read them, and audit is off on the
+lab's workers, where `resetprobe` got none.
 
 v1 does not fully isolate media between calls that one relay serves within one
 epoch. RTPengine gives a deleted call's ports to a later call, and a sender of
