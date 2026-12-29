@@ -77,10 +77,16 @@ func twoCalls(dir string, run runjson.Run, length time.Duration) ([]runjson.Run,
 		if r.NGRequests, err = g0a.CallNGRequests(udps, t, id); err != nil {
 			return nil, err
 		}
-		r.CaptureHealth = nil
-		if _, _, bye, _ := g0a.CallTimes(udps, t, c); !bye.IsZero() {
-			r.CaptureHealth = []runjson.CaptureHealth{{Stop: runjson.StopHealth{IntervalEnd: &bye}}}
+		// The bridge's capture is of both calls, but each has its own end.
+		var bridge runjson.CaptureHealth
+		if i := slices.IndexFunc(run.CaptureHealth, isBridge); i >= 0 {
+			bridge = run.CaptureHealth[i]
 		}
+		bridge.Stop.IntervalEnd = nil
+		if _, _, bye, _ := g0a.CallTimes(udps, t, c); !bye.IsZero() {
+			bridge.Stop.IntervalEnd = &bye
+		}
+		r.CaptureHealth = []runjson.CaptureHealth{bridge}
 		runs = append(runs, r)
 	}
 	return runs, nil

@@ -59,6 +59,7 @@ func wholeRun(t *testing.T, call runjson.Run) []byte {
 	r, err = runjson.Decode(bytes.NewReader(bytes.Replace(b, []byte(r.RunID), []byte(call.Start.UTC().Format("20060102T150405Z")+"-1a2b"), 1)))
 	fatal(err)
 	if name == "g0b-baseline.json" {
+		r.Captures[0].ID, r.CaptureHealth[0].Capture = "bridge", "bridge"
 		r.CaseID, r.Variant, r.Purpose, r.OracleSHA256 = "M01", "", "smoke", ""
 		r.Outcome, r.Judgments, r.Injections, r.Events.FaultInjections = nil, nil, nil, 0
 		// Without the stopped relay, its worker is not in the clock set.
@@ -81,11 +82,19 @@ func wholeRun(t *testing.T, call runjson.Run) []byte {
 		r.NGRequests = append(r.NGRequests, runjson.NGRequest{At: q.At.UTC(), Relay: "relay-1", Command: q.Command, Bytes: 100})
 	}
 	r.Events.NGCommands = len(r.NGRequests)
+	var bad []runjson.ID // the captures that are not whole
 	for _, h := range call.CaptureHealth {
 		bye := h.Stop.IntervalEnd.UTC()
 		r.CaptureHealth = []runjson.CaptureHealth{{Capture: r.Captures[0].ID,
 			Ready:      runjson.Ready{ListeningAt: &r.Start, CallStartAt: r.Start.Add(time.Second), RTPBothWays: true, OK: true},
-			Continuity: runjson.Continuity{Control: "ua-b rtp"}, Stop: runjson.StopHealth{IntervalEnd: &bye, OK: true}, Drops: runjson.Drops{OK: true}}}
+			Continuity: runjson.Continuity{Control: "ua-b rtp"}, Stop: runjson.StopHealth{IntervalEnd: &bye, OK: true}, Drops: h.Drops}}
+		if cp := &r.Captures[0]; !cp.LastPacketAt.After(bye) { // a call longer than the testdata's
+			last := bye.Add(time.Second)
+			cp.LastPacketAt, cp.Stop.At, cp.End = &last, &last, last
+		}
+		if !h.Drops.OK {
+			*r.Captures[0].KernelDrops, bad = 1, []runjson.ID{r.Captures[0].ID}
+		}
 	}
 	r.Smoke = slices.Clone(call.Smoke)
 	if !slices.ContainsFunc(r.Smoke, func(c runjson.SmokeCheck) bool { return c.Name == "run" }) {
@@ -97,8 +106,8 @@ func wholeRun(t *testing.T, call runjson.Run) []byte {
 		}
 	}
 	for i, d := range r.Directions {
-		one := runjson.LossResult{Unestimable: "one capture point"}
-		l := runjson.LossResult{Denominator: 3000, Segments: 1}
+		one := runjson.LossResult{Unestimable: "one capture point", CaptureIncomplete: bad}
+		l := runjson.LossResult{Denominator: 3000, Segments: 1, CaptureIncomplete: bad}
 		for _, c := range call.Directions {
 			if e := c.Loss.EndToEnd; c.From == d.From && c.To == d.To {
 				l.Denominator, l.Lost = e.Denominator, e.Lost
@@ -127,4 +136,11 @@ func withoutLost(t *testing.T, file string) {
 	if err := os.WriteFile(file, cut, 0o644); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// wholeBridge is the health of a bridge capture that is whole and saw the
+// first BYE at bye.
+func wholeBridge(bye time.Time) runjson.CaptureHealth {
+	return runjson.CaptureHealth{Capture: "bridge", Ready: runjson.Ready{OK: true},
+		Stop: runjson.StopHealth{IntervalEnd: &bye, OK: true}, Drops: runjson.Drops{OK: true}}
 }

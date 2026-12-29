@@ -32,6 +32,7 @@ import (
 // its node.
 func o01Files() map[string]string {
 	const call = `{"start": "1970-01-01T00:06:00Z", "smoke": [{"name": "tone", "ok": true}],
+  "captureHealth": [{"capture": "bridge", "ready": {"ok": true}, "stop": {"ok": true}, "drops": {"ok": true}}],
   "ngRequests": [{"command": "answer", "at": "1970-01-01T00:01:40Z"}, {"command": "delete", "at": "1970-01-01T00:03:40Z"}],
   "directions": [{"loss": {"endToEnd": {"denominator": 10, "lost": 0}}}, {"loss": {"endToEnd": {"denominator": 10, "lost": 0}}}]}`
 	return map[string]string{
@@ -89,7 +90,7 @@ func judgeO01(t *testing.T, variant string, files, change map[string]string) map
 func TestO01(t *testing.T) {
 	const cut = `{"items": [`
 	lossyFirst := strings.Replace(o01Files()["call/run.json"], `"lost": 0`, `"lost": 1`, 1)
-	lossy := `{"start": "1970-01-01T00:06:00Z", "smoke": [{"name": "tone", "ok": true}], "directions": [{"loss": {"endToEnd": {"denominator": 10, "lost": 1}}}, {"loss": {"endToEnd": {"denominator": 10, "lost": 0}}}]}`
+	lossy := strings.Replace(o01Files()["call-after/run.json"], `"lost": 0`, `"lost": 1`, 1)
 	for _, tt := range []struct {
 		name  string
 		files map[string]string

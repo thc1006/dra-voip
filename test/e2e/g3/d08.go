@@ -265,15 +265,27 @@ func lossless(kind string, call runjson.Run) g1.Observation {
 	if len(lostEvidence(call)) > 0 {
 		return g1.NewObservation(kind, fails, voids)
 	}
-	f, v := lostPackets(call)
+	f, v := lostPackets(call, 2)
 	return g1.NewObservation(kind, append(fails, f...), append(voids, v...))
 }
 
-// lostPackets says which direction of call lost RTP end to end, and which
-// loss is not known.
-func lostPackets(call runjson.Run) (fails, voids []string) {
-	if len(call.Directions) != 2 {
-		voids = append(voids, fmt.Sprintf("the call has %d directions, not 2", len(call.Directions)))
+// LastCall judges d08-call-after: the call through relay-b on relay-a's
+// block passed as lossless asks, or, when relay-c had one beside it, neither
+// of the two, whose run has no smoke checks, lost RTP.
+func LastCall(call runjson.Run) g1.Observation {
+	const kind = "d08-call-after"
+	if call.CaseID != "crosstalk" {
+		return lossless(kind, call)
+	}
+	fails, voids := lostPackets(call, 4)
+	return g1.NewObservation(kind, fails, voids)
+}
+
+// lostPackets says which of call's n directions lost RTP end to end, and
+// which loss is not known. None is with a bridge capture that is not whole.
+func lostPackets(call runjson.Run, n int) (fails, voids []string) {
+	if len(call.Directions) != n {
+		voids = append(voids, fmt.Sprintf("the call has %d directions, not %d", len(call.Directions), n))
 	}
 	for _, d := range call.Directions {
 		l := d.Loss.EndToEnd
@@ -283,6 +295,9 @@ func lostPackets(call runjson.Run) (fails, voids []string) {
 		case l.Lost > 0:
 			fails = append(fails, fmt.Sprintf("%s to %s lost %d of %d packets", d.From, d.To, l.Lost, l.Denominator))
 		}
+	}
+	if why := lossUnknown(call); why != nil {
+		return nil, slices.Concat(voids, fails, why)
 	}
 	return fails, voids
 }
@@ -393,8 +408,8 @@ func D08(dir string) ([]g1.Observation, error) {
 			obs[i] = worse(obs[i], o)
 		}
 		// Without its calls, run.json still shows the packets they lost.
-		if err != nil && lossUnknown(r.Call) == nil {
-			lost, _ := lostPackets(r.Call)
+		if err != nil {
+			lost, _ := lostPackets(r.Call, 4)
 			obs[1] = worse(obs[1], g1.NewObservation(obs[1].Kind, lost, nil))
 		}
 		// The oracle judges the run of both calls, also when it cannot be split.
@@ -402,6 +417,7 @@ func D08(dir string) ([]g1.Observation, error) {
 	} else {
 		obs = r.judge(dir, unread)
 	}
+	obs = append(obs, LastCall(callRun(filepath.Join(dir, "call-b", "run.json"))))
 	obs[0] = besideFail(obs[0], "d08-during-call", obs[1:])
 	return obs, nil
 }

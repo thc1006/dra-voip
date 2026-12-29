@@ -87,6 +87,7 @@ func restart() Restart {
 		Return: nodeSeen()}
 	r.Call.Start, r.Call.End = start, start.Add(65*time.Second)
 	r.Call.NGRequests = []runjson.NGRequest{{At: start.Add(time.Second), Command: "answer"}, {At: start.Add(60 * time.Second), Command: "delete"}}
+	r.Call.CaptureHealth = []runjson.CaptureHealth{wholeBridge(start.Add(60 * time.Second))}
 	r.Call.Smoke = []runjson.SmokeCheck{{Name: "run", OK: true}}
 	r.Log = `level=WARN msg="witness source none: witnesses cover no Kamailio dialogs, so production must not use it"` + "\n"
 	return r

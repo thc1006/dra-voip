@@ -56,6 +56,7 @@ func replacement() Replacement {
 		Before: identity, After: identity, Kept: true}
 	r.Call.Start, r.Call.End = start, start.Add(65*time.Second)
 	r.Call.NGRequests = []runjson.NGRequest{{At: start.Add(time.Second), Command: "answer"}, {At: start.Add(60 * time.Second), Command: "delete"}}
+	r.Call.CaptureHealth = []runjson.CaptureHealth{wholeBridge(start.Add(60 * time.Second))}
 	r.Call.Smoke = []runjson.SmokeCheck{{Name: "run", OK: true}}
 	r.Call.Directions = []runjson.Direction{dir("ua-a", "ua-b"), dir("ua-b", "ua-a")}
 	return r
@@ -98,7 +99,7 @@ var uaOutputChecks = []runjson.SmokeCheck{{Name: "ua-a pjsua exit"}, {Name: "ua-
 func byeOnly(r Replacement) Replacement {
 	bye := r.Call.NGRequests[1].At
 	r.Call.NGRequests = r.Call.NGRequests[:1]
-	r.Call.CaptureHealth = []runjson.CaptureHealth{{Stop: runjson.StopHealth{IntervalEnd: &bye}}}
+	r.Call.CaptureHealth = []runjson.CaptureHealth{wholeBridge(bye)}
 	return r
 }
 
@@ -211,7 +212,7 @@ func TestD08Precondition(t *testing.T) {
 	between.Marks["node-ready"] = time.Unix(1063, 0)
 	between.Call.CaptureHealth = append([]runjson.CaptureHealth{{Stop: runjson.StopHealth{IntervalEnd: &later}}}, between.Call.CaptureHealth...)
 	unended := replacement()
-	unended.Call.NGRequests = unended.Call.NGRequests[:1]
+	unended.Call.NGRequests, unended.Call.CaptureHealth = unended.Call.NGRequests[:1], nil
 	unseen := failed(runjson.SmokeCheck{Name: "capture drops"})
 	unseen.Call.NGRequests = nil
 	lateLost := failed(runjson.SmokeCheck{Name: "capture drops"})
@@ -362,7 +363,7 @@ func writeD08(t *testing.T, r Replacement, steps string) string {
 	for name, at := range r.Marks {
 		fmt.Fprintf(&marks, "%s\t%d.%09d\n", name, at.Unix(), at.Nanosecond())
 	}
-	files := map[string]string{"call-a/run.json": string(wholeRun(t, r.Call)), "marks.tsv": marks.String(), "steps.txt": steps,
+	files := map[string]string{"call-a/run.json": string(wholeRun(t, r.Call)), "call-b/run.json": string(wholeRun(t, replacement().Call)), "marks.tsv": marks.String(), "steps.txt": steps,
 		"identity-before.txt": strings.Join(r.Before, "\n") + "\n", "identity-after.txt": strings.Join(r.After, "\n") + "\n"}
 	if r.Kept {
 		conflicts := strings.Repeat(`{"reason":"LocalStateUntrusted"},`, r.Conflicts)
@@ -435,6 +436,9 @@ func TestD08(t *testing.T) {
 	cut.Call.Directions[0].Loss.EndToEnd.Lost = 2900
 	cutShort := byeOnly(cut)
 	cutShort.Call.Smoke = append(slices.Clone(cut.Call.Smoke), noDelete)
+	lossy, lossyDrops := replacement(), replacement()
+	lossy.Call.Directions[0].Loss.EndToEnd.Lost, lossyDrops.Call.Directions[0].Loss.EndToEnd.Lost = 1, 1
+	lossyDrops.Call.CaptureHealth[0].Drops.OK = false
 	cutWatch, away := neverReady8(), neverReady8()
 	cutWatch.Return.Whole = false
 	away.Return.Nodes[0].Status.Conditions[0].Status = corev1.ConditionUnknown
@@ -454,6 +458,8 @@ func TestD08(t *testing.T) {
 		{name: "a smoke check failed and the script stopped", r: smokeGone, steps: stopped, want: "INVALID"},
 		{name: "a smoke check failed, every file there", r: smoke, steps: done, want: "INVALID"},
 		{name: "the capture's read failed, every file there", r: failed(unread), steps: done, want: "INVALID"},
+		{name: "a packet lost", r: lossy, steps: done, want: "FAIL"},
+		{name: "a packet lost in a bad capture", r: lossyDrops, steps: done, want: "INVALID"},
 		{name: "the callee heard no tone", r: tone, steps: done, want: "FAIL"},
 		{name: "Kamailio's log not read, every file there", r: failed(unreadLog), steps: done, want: "INVALID"},
 		{name: "a UA's recording failed, every file there", r: failed(runjson.SmokeCheck{Name: "ua-b recording"}), steps: done, want: "INVALID"},
@@ -517,6 +523,7 @@ func TestD08TwoRelays(t *testing.T) {
 		{"a packet lost, no topology", "call-a/topology.json", identity, 1060, loss, "holds", "FAIL", "ua-d to ua-c lost 1 of 3000 packets"},
 		{"a packet lost, no verdict", "call-a/lab/verdict.json", identity, 1060, loss, "holds", "FAIL", "ua-d to ua-c lost 1 of 3000 packets"},
 		{"a packet lost, no capture", "call-a/capture/bridge.pcap", identity, 1060, loss, "holds", "FAIL", "ua-d to ua-c lost 1 of 3000 packets"},
+		{"a packet lost in a bad capture", "", identity, 1060, loss, "holds", "INVALID", "ua-d to ua-c lost 1 of 3000 packets"},
 		{"a packet lost in a bad capture, no topology", "call-a/topology.json", identity, 1060, loss, "holds", "INVALID", "topology.json"},
 		{"the calls cannot be split", "call-a/topology.json", identity, 1060, nil, "holds", "INVALID", "topology.json"},
 		{"ua-c's call ended first", "", identity, 1022, nil, "holds", "INVALID", "node-ready at "},
@@ -577,7 +584,6 @@ func writeWholeCalls(t *testing.T, file string, r runjson.Run, oracle runjson.Ju
 	if err := readJSON(file, &two); err != nil {
 		t.Fatal(err)
 	}
-	r.Captures[0].ID, r.CaptureHealth[0].Capture = "bridge", "bridge"
 	second := r.Relays[0]
 	second.Name = "relay-2"
 	r.Relays = append(r.Relays, second)
@@ -785,4 +791,96 @@ func cancelTry(t *testing.T, dir string) {
 		t.Fatal(err)
 	}
 	pcaptest.WriteUDP(t, pcap, udps)
+}
+
+// The call through relay-b, alone or beside one through relay-c, fails for a
+// packet it lost, unless the bridge capture is not whole.
+func TestD08LastCall(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		two         bool // relay-c had a call too
+		lost, drops int
+		directions  int
+		want        string
+		why         string // in a reason
+	}{
+		{"one call", false, 0, 0, 2, "PASS", ""},
+		{"one call, a packet lost", false, 1, 0, 2, "FAIL", "lost 1 of 3000 packets"},
+		{"one call, a packet lost in a bad capture", false, 1, 1, 2, "INVALID", "lost 1 of 3000 packets"},
+		{"one call, one direction", false, 0, 0, 1, "INVALID", "is listed, but not"},
+		{"one call, no direction", false, 0, 0, 0, "INVALID", "the call has 0 directions, not 2"},
+		{"two calls", true, 0, 0, 4, "PASS", ""},
+		{"two calls, a packet lost", true, 1, 0, 4, "FAIL", "lost 1 of 3000 packets"},
+		{"two calls, a packet lost in a bad capture", true, 1, 1, 4, "INVALID", "lost 1 of 3000 packets"},
+		{"two calls, a bad capture", true, 0, 1, 4, "INVALID", ""},
+		{"two calls, two directions", true, 0, 0, 2, "INVALID", "the call has 2 directions, not 4"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := writeD08(t, replacement(), "demo: done\n")
+			file := filepath.Join(dir, "call-b", "run.json")
+			call := replacement().Call
+			call.CaptureHealth[0].Drops.OK = tc.drops == 0
+			if tc.two {
+				call.Environment = "g0b"
+			}
+			call.Directions[1].Loss.EndToEnd.Lost = tc.lost
+			if err := os.WriteFile(file, wholeRun(t, call), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if tc.two {
+				whole := callRun(file)
+				writeTwoCalls(t, filepath.Dir(file), 1001, [2]int64{1060, 1060}, func(r *runjson.Run, _ *lab.FinalVerdict, _ *topology.Topology) {
+					r.Directions[3].Loss.EndToEnd.Lost = tc.lost
+				})
+				writeWholeCalls(t, file, whole, "holds")
+			}
+			r := callRun(file)
+			r.Directions = r.Directions[:tc.directions]
+			b, err := json.Marshal(r) // Encode refuses one direction
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(file, b, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if obs, err := D08(dir); err != nil || verdict(obs) != tc.want || !strings.Contains(fmt.Sprint(obs), tc.why) {
+				t.Errorf("D08() = %s %+v, %v, want %s for %q", verdict(obs), obs, err, tc.want, tc.why)
+			}
+		})
+	}
+}
+
+// Without a last call that can be read the run is void, and a packet that it
+// lost fails the run also when the replacement came outside the first call.
+func TestD08LastCallFile(t *testing.T) {
+	late := replacement()
+	late.Marks["node-ready"] = time.Unix(1062, 0)
+	lossy := replacement().Call
+	lossy.Directions[0].Loss.EndToEnd.Lost = 1
+	whole := string(wholeRun(t, replacement().Call))
+	for _, tc := range []struct {
+		name string
+		r    Replacement
+		file string // "-" is none
+		want string
+	}{
+		{"none", replacement(), "-", "INVALID"},
+		{"empty", replacement(), "", "INVALID"},
+		{"cut", replacement(), whole[:len(whole)/2], "INVALID"},
+		{"replaced outside the first call", late, whole, "INVALID"},
+		{"replaced outside the first call, a packet lost", late, string(wholeRun(t, lossy)), "FAIL"},
+	} {
+		dir := writeD08(t, tc.r, "demo: done\n")
+		file := filepath.Join(dir, "call-b", "run.json")
+		err := os.Remove(file)
+		if tc.file != "-" {
+			err = os.WriteFile(file, []byte(tc.file), 0o644)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if obs, err := D08(dir); err != nil || verdict(obs) != tc.want {
+			t.Errorf("%s: D08() = %s %+v, %v, want %s", tc.name, verdict(obs), obs, err, tc.want)
+		}
+	}
 }
