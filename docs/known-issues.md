@@ -52,13 +52,26 @@ A relay records the requests of its calls in a journal of 64 MiB, allocated when
 starts. An answered call takes 1,832 bytes of it, and each re-INVITE that is answered 864
 more, when the Call-ID and the tags have 32 characters each. That is room for about 36,600
 answered calls in the relay's life, or about 24,900 with one re-INVITE each. A call that is
-not answered takes less. Longer Call-IDs or tags, and failed re-INVITEs, take more. These
-sizes come from a test of the gate, not from real traffic.
+not answered takes less. Longer Call-IDs or tags, and failed re-INVITEs, take more. While a
+call is up, each of its answered re-INVITEs takes 5,040 bytes; all but the 864 are free
+again when the call ends. These sizes come from a test of the gate, not from real traffic.
 
-When a new call no longer fits, the relay stops taking calls and drains. A re-INVITE that
-finds no room left can fail: Kamailio answers 500, and the call keeps the media it had, so a
-call on hold stays on hold. Under [RFC 5057](https://www.rfc-editor.org/rfc/rfc5057) such a
-500 affects only that request; the user agent may try again later or end the call.
+To estimate how many days a relay lasts, divide 67,108,864 by the bytes that its own calls
+take in a day: 1,832 for each answered call and 864 for each answered re-INVITE. With 10,000
+answered calls a day on one relay, one re-INVITE in each, and a Call-ID and tags of 32
+characters, that is about two and a half days. The journal is full somewhat sooner than
+that, since the calls that are up hold more: 6,368 bytes each, and 5,040 for each of their
+re-INVITEs.
+
+When a new call no longer fits, the relay stops taking calls and drains. voip-controller
+starts no other relay in its place: create a `Relay` object with a new name. New calls get
+503 while no other relay can take them. A re-INVITE that finds no room left can fail:
+Kamailio answers 500, and the call keeps the media it had, so a call on hold stays on hold.
+Under [RFC 5057](https://www.rfc-editor.org/rfc/rfc5057) such a 500 affects only that
+request; the user agent may try again later or end the call.
+
+The journal stays in `/var/lib/dra-voip/journal` on the relay's node after the relay ends.
+Nothing removes it yet, so each relay that kept a journal takes 64 MiB of that disk.
 
 ## Kamailio's dialogs live in one Pod's emptyDir
 

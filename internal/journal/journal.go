@@ -49,8 +49,10 @@ var (
 	errTerminated = errors.New("journal: terminated")
 )
 
-// Size is the size of a relay's journal, provisional until the lab sizes
-// it. A reader takes no larger file.
+// Size is the size of a relay's journal; docs/known-issues.md has the room
+// a call takes in a test. No lab has counted a relay's calls yet. A reader
+// refuses a larger file: to raise Size, release a dra-voip-node that reads
+// the new size before a relay writes it.
 const Size = 64 << 20
 
 // epochRoom is kept for the epoch's termination and seal records, which
