@@ -49,8 +49,8 @@ const confirmBudget = 25 * time.Second
 // barrierPoll is how often a draining relay checks the gate's barrier.
 const barrierPoll = time.Second
 
-// rStop is kept of the grace period after SIGTERM for the seal, the
-// report and RTPengine's stop, a guess until the lab measures it.
+// rStop of the grace period is kept for the termination record and
+// RTPengine's stop, a guess until the lab measures it.
 const rStop = 30 * time.Second
 
 // registerWait is how long a relay waits for Registered before it is ready
