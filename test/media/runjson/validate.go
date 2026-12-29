@@ -51,7 +51,7 @@ var (
 	legs            = []string{"senderToRelay", "relayToReceiver"}
 	// pre-block is T5's rule loaded before the call; it is not an injection.
 	confBackends   = []string{"PJMEDIA_CONF_SWITCH_BOARD_BACKEND", "PJMEDIA_CONF_SERIAL_BRIDGE_BACKEND", "PJMEDIA_CONF_PARALLEL_BRIDGE_BACKEND"}
-	injectionKinds = []string{"port-block", "stop-relay", "pre-block", "unblock", "half-block", "pause", "forged-rtp", "foreign-rtp", "node-restart", "api-write"}
+	injectionKinds = []string{"port-block", "stop-relay", "pre-block", "unblock", "half-block", "pause", "forged-rtp", "replayed-srtp", "wrong-key-srtp", "foreign-rtp", "node-restart", "api-write"}
 	fileKinds      = []string{
 		// Media.
 		"wav", "tone", "pcap", "analysis", "pjsua-log", "pjsua-stdout", "wav-poll", "wrapper-log",
