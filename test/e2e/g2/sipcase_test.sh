@@ -28,6 +28,7 @@ trap 'rm -rf "$T"' EXIT
 fails=0
 fail() {
   echo "FAIL: $*" >&2
+  tail -n 5 "$T"/out/capture/*.stderr >&2 2>/dev/null || true
   fails=$((fails + 1))
 }
 
@@ -228,7 +229,11 @@ if "-r" in sys.argv:
     sys.exit(0)
 ng = sys.argv[2] != "lo" and "10.89.0.221" not in sys.argv[-1]
 log("tcpdump " + " ".join(sys.argv[1:]))
-signal.signal(signal.SIGUSR1, lambda *_: print("tcpdump: 0 packets captured, 3 packets received by filter, 0 packets dropped by kernel", file=sys.stderr, flush=True))
+# SIGUSR1 can come while sys.stderr writes "listening on", when Python lets
+# nothing else write to it, or before the exit of TCPDUMP_GONE.
+def counts(*_):
+    os.write(2, b"tcpdump: 0 packets captured, 3 packets received by filter, 0 packets dropped by kernel\n")
+signal.signal(signal.SIGUSR1, signal.SIG_IGN if os.environ.get("TCPDUMP_GONE") else counts)
 signal.signal(signal.SIGINT, signal.SIG_IGN if ng and os.environ.get("TCPDUMP_STUCK") else stop)
 if ng:
     with open(os.environ["T"] + "/pid", "w") as f:
