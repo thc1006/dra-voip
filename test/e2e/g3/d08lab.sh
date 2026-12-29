@@ -18,20 +18,23 @@
 #
 # D08_VARIANT of D08 on the lab, node-pod-deleted by default, as
 # hack/demo/handover.sh runs it on kind, on the G2 path that
-# hack/lab/g3.sh installed with one block on each worker. relay-a on worker-a is the only candidate, and relay-b,
-# which only worker-a may run, waits Pending for its block. During
-# relay-a's call of 60 s, once both sides' media reach it,
-# dra-voip-node's Pod on worker-a is replaced, or with node-sigkill its
-# process killed, or with kubelet-restarted or containerd-restarted that
-# service restarted. node-upgraded, in a call of 180 s, upgrades the
-# base's dra-voip-node, which g3.sh installed with base-node, to the
-# stage's; node-rolled-back, in one of 300 s, also goes back to the base's
-# and upgrades it again. helm rollback cannot go back to the install, whose
-# revision has the ControlTerm (docs/operations.md), so helm upgrade does.
-# dra-voip-node is Ready again, and relay-a's identity
-# and the blocks are read before and after. Then relay-a's Pod is
-# deleted, relay-b gets its block on worker-a, and a call of 20 s goes
-# through relay-b; voip-controller must not make relay-a again for
+# hack/lab/g3.sh installed with two blocks on each worker, and with two
+# relays: relay-a and relay-c on worker-a are the only candidates, and
+# relay-b, which only worker-a may run, waits Pending for a block. g0run's
+# crosstalk different-relay places one oracle call through each, 60 s
+# longer than its -duration of 60 s. Once both sides' media reach both
+# relays, dra-voip-node's Pod on worker-a is replaced, or with
+# node-sigkill its process killed, or with kubelet-restarted or
+# containerd-restarted that service restarted. node-upgraded, with a
+# -duration of 180 s, upgrades the base's dra-voip-node, which g3.sh
+# installed with base-node, to the stage's; node-rolled-back, with 300 s,
+# also goes back to the base's and upgrades it again. helm rollback cannot
+# go back to the install, whose revision has the ControlTerm
+# (docs/operations.md), so helm upgrade does. dra-voip-node is Ready again,
+# and the identity of both relays and the blocks are read before and
+# after. Then relay-a's Pod is deleted, relay-b gets its block on worker-a,
+# and two more calls of 20 s go through relay-b and relay-c;
+# voip-controller must not make relay-a again for
 # D08_SETTLE seconds, 30 by default, as on kind. OUT_DIR gets what go run
 # ./test/e2e/g3/cmd/judge D08 OUT_DIR reads; steps.txt has demo.sh's step
 # lines, and on a failure the reason and the step it stopped at, as
@@ -70,14 +73,19 @@ fail() {
   exit 1
 }
 mark() { printf '%s\t%s\n' "$1" "$(date +%s.%N)" >>"$out/marks.tsv"; }
-media() { (($(k logs -n voip-ns1 relay-a -c relay | grep -c 'Confirmed peer address') >= 4)); }
 unschedulable() {
   k get -n voip-ns2 pod relay-b -o json | jq -e '.spec.nodeName == null and any(.status.conditions[]?;
     .type == "PodScheduled" and .reason == "Unschedulable" and (.message | contains("cannot allocate all claims")))'
 }
-# heard FILE: in run.json FILE, every RTP packet each side sent reached
-# the other side through the relay.
-heard() { jq -e '[.directions[].loss.endToEnd | .denominator > 0 and .lost == 0] | length == 2 and all' "$1" >/dev/null; }
+# heard FILE N: in run.json FILE, of N directions, every RTP packet each
+# side sent reached the other side through the relay.
+heard() { jq -e --argjson n "$2" '[.directions[].loss.endToEnd | .denominator > 0 and .lost == 0] | length == $n and all' "$1" >/dev/null; }
+
+# identities WHEN writes the identity of both relays.
+identities() {
+  relay_identity voip-ns1 relay-a >"$out/identity-$1.txt"
+  relay_identity voip-ns1 relay-c >"$out/identity-$1-relay-c.txt"
+}
 
 # nodes_of WHEN writes dra-voip-node's Pods on worker-a.
 nodes_of() { keep "$out/node-$1.json" k get pods -n dra-voip-system -l app.kubernetes.io/name=dra-voip-node --field-selector spec.nodeName=worker-a -o json; }
@@ -135,12 +143,14 @@ act() {
   esac
 }
 
-# connected: relay-a has connected to the dra-voip-node of Pod $new, which
-# records it with the relay's epoch.
+# connected: both relays have connected to the dra-voip-node of Pod $new,
+# which records each with the relay's epoch.
 connected() {
-  k logs -n dra-voip-system "$new" | sed -n 's/^dravoip-event //p' | jq -s -e --arg e "$(awk '$1 == "epoch" { print $3 }' "$out/identity-before.txt")" \
-    'any(.[]; .kind == "relay-connected" and .data.epoch == $e)'
+  k logs -n dra-voip-system "$new" | sed -n 's/^dravoip-event //p' | jq -s -e --args \
+    '[.[] | select(.kind == "relay-connected").data.epoch] as $got | $ARGS.positional | length == 2 and all(IN($got[]))' \
+    "$(epoch before)" "$(epoch before-relay-c)"
 }
+epoch() { awk '$1 == "epoch" { print $3 }' "$out/identity-$1.txt"; }
 
 # placed: relay-b's claim has a device and its Pod a node.
 placed() {
@@ -149,7 +159,7 @@ placed() {
 }
 
 # g2_call runs in a subshell; its g0run holds the lab lock on fd 3.
-call=
+relays=(relay-a relay-c) call=
 # shellcheck disable=SC2329 # the trap calls it
 finish() {
   local rc=$?
@@ -176,22 +186,26 @@ step "relay-a"
 g2_relay voip-ns1 relay-a worker-a
 device=$(claim voip-ns1 relay-a | jq -er '.status.allocation.devices.results[0].device')
 
+step "relay-c"
+g2_relay voip-ns1 relay-c worker-a
+
 step "relay-b waits"
 g2_relay voip-ns2 relay-b worker-a nowait
 wait_for 60 unschedulable || fail "relay-b is not Pending for want of a block"
 claim voip-ns2 relay-b | jq -e '.status.allocation == null' >/dev/null || fail "relay-b's claim is allocated"
 mark relay-b-pending
-# relay-b waits for relay-a's block alone: worker-b's is free.
+# relay-b waits for a block of worker-a alone: worker-b's are free.
 k get resourceslices -o json | jq -e 'all(.items[] | select(.spec.nodeName == "worker-b") | .spec.devices[]; (.taints // []) == [])' >/dev/null ||
-  fail "the block of worker-b is not free"
+  fail "a block of worker-b is not free"
 
-step "the call through relay-a and the restart of dra-voip-node"
+step "the calls through both relays and the restart of dra-voip-node"
 old=$(node_pod worker-a)
 nodes_watch "$(k get -n dra-voip-system "$old" -o jsonpath='{.spec.containers[0].image}')" worker-a || fail "the watch of worker-a gave nothing"
-g2_call call-a "$length" &
+g2_call call-a "$length" -case crosstalk -variant different-relay -purpose check -oracle "$approved_oracle" &
 call=$!
-wait_for 120 media || fail "the media of both sides did not reach relay-a"
-relay_identity voip-ns1 relay-a >"$out/identity-before.txt"
+# The second call is placed again until it goes through the other relay.
+wait_for 240 'relay_media voip-ns1 relay-a && relay_media voip-ns1 relay-c' || fail "the media of both sides did not reach both relays"
+identities before
 mark identity-before
 cluster before
 mark node-delete
@@ -206,7 +220,7 @@ nodes_unwatch
 new=$(node_pod worker-a)
 [[ -n $new && ($variant != node-pod-deleted || $new != "$old") ]] || fail "dra-voip-node's Pod on worker-a was not replaced"
 k get -n dra-voip-system "$new" -o json >"$out/node-pod-after.json" || true
-relay_identity voip-ns1 relay-a >"$out/identity-after.txt"
+identities after
 mark identity-after
 cluster after
 # The judge fails a relay that had 60 s for it and did not connect.
@@ -214,17 +228,20 @@ if [[ $variant != *-restarted ]]; then wait_for "${D08_CONNECT:-65}" connected |
 keep "$out/node-after.log" k logs -n dra-voip-system "$new" || true
 wait "$call"
 call=
+"$stage/bin/g0run" judge -dir "$out/call-a" -oracle "$approved_oracle" >"$out/call-a.judge" 2>&1 || log "g0run judge exited $?"
 grep -q ^node-ready "$out/marks.tsv" || fail "dra-voip-node's Pod on worker-a is not Ready"
 if upgrades && grep -qvx 0 "$out/helm-rc.txt"; then fail "helm failed; see $out/helm.log"; fi
-! grep -q ^connect-wait "$out/marks.tsv" || fail "relay-a did not connect to dra-voip-node again"
-heard "$out/call-a/run.json" || fail "packets of the call through relay-a were lost; see $out/call-a/run.json"
-for f in epoch taints relay rtpengine gate; do
-  (($(grep -c "^$f " "$out/identity-before.txt") == 1)) || fail "relay-a has not one $f; see $out/identity-before.txt"
+! grep -q ^connect-wait "$out/marks.tsv" || fail "a relay did not connect to dra-voip-node again"
+heard "$out/call-a/run.json" 4 || fail "packets of the calls through relay-a and relay-c were lost; see $out/call-a/run.json"
+for r in "" -relay-c; do
+  for f in epoch taints relay rtpengine gate; do
+    (($(grep -c "^$f " "$out/identity-before$r.txt") == 1)) || fail "a relay has not one $f; see $out/identity-before$r.txt"
+  done
+  diff "$out/identity-before$r.txt" "$out/identity-after$r.txt" >&2 || fail "a relay changed in the restart of dra-voip-node; see $out/identity-after$r.txt"
 done
-diff "$out/identity-before.txt" "$out/identity-after.txt" >&2 || fail "relay-a changed in the restart of dra-voip-node"
 
 step "relay-a's end"
-k logs -n voip-ns1 relay-a -c relay >"$out/relay-a.log"
+for r in "${relays[@]}"; do k logs -n voip-ns1 "$r" -c relay >"$out/$r.log"; done
 mark relay-a-delete
 k delete -n voip-ns1 pod/relay-a --wait=false
 wait_for 180 placed || fail "relay-b has no device and node within 180 s"
@@ -243,12 +260,12 @@ got=$(jq -r '.status.allocation.devices.results[0].device' <<<"$claimb")
 mkdir -p "$out/summary"
 k get endpointownerships,relayepochs,resourceslices -o json >"$out/summary/4-relay-b.json"
 
-step "the call through relay-b"
+step "the calls through relay-b and relay-c"
 # shellcheck disable=SC2034 # wait_for reads it
 uid=$(jq -r .metadata.uid <<<"$claimb")
 # shellcheck disable=SC2016 # wait_for evaluates it
 wait_for 120 'candidate "$uid"' || fail "relay-b's set is not a candidate"
-g2_call call-b 20s
-heard "$out/call-b/run.json" || fail "packets of the call through relay-b were lost; see $out/call-b/run.json"
+g2_call call-b 20s -case crosstalk -variant different-relay -purpose check -oracle "$approved_oracle"
+heard "$out/call-b/run.json" 4 || fail "packets of the calls through relay-b and relay-c were lost; see $out/call-b/run.json"
 k logs -n voip-ns2 relay-b -c relay >"$out/relay-b.log"
 step "done"
