@@ -36,7 +36,6 @@ out=$(realpath -e "$1") stage=${STAGE:?}
 # shellcheck source=hack/lab/lib.sh
 . "$root/hack/lab/lib.sh"
 c=10.78.0.13 ns=voip-ns1
-oracle=$root/test/media/oracle/approved/d2de695de4a5453244f0b9bd6043477b045462daa900ecf7db15f9327bb42fae.json
 rtpengine=localhost/dra-voip/rtpengine:mr26.0.1.33
 
 lab() { "$state/bin/current/labctl" "$@" -state "$state" -lock-fd 3; }
@@ -124,5 +123,5 @@ record >"$out/record-end.json"
 k get -n "$ns" pod relay-2 -o json >"$out/pod.json"
 
 log "the call"
-g2_call call 20s -case M01 -purpose check -oracle "$oracle" -worker-c "$out/worker-c.json"
+g2_call call 20s -case M01 -purpose check -oracle "$approved_oracle" -worker-c "$out/worker-c.json"
 log "done"
