@@ -17,6 +17,7 @@ limitations under the License.
 package g3
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -42,7 +43,8 @@ import (
 // writeTwoCalls writes a run to dir in which ua-a's call c1 through relay-1
 // and ua-c's c2 through relay-2 are answered at start and end with their
 // BYEs, in seconds since the epoch, after edits of its run.json, verdict
-// and topology.
+// and topology. Its NG requests, in run.json and the capture, are these
+// calls' and the delete of a call beside them at each relay, 35 s after start.
 func writeTwoCalls(t *testing.T, dir string, start int64, byes [2]int64, edit func(*runjson.Run, *lab.FinalVerdict, *topology.Topology)) {
 	t.Helper()
 	old := analyzeCalls
@@ -87,6 +89,22 @@ func writeTwoCalls(t *testing.T, dir string, start int64, byes [2]int64, edit fu
 	if edit != nil {
 		edit(&r, &v, &top)
 	}
+	ng := func(n runjson.NGRequest, id string) {
+		for _, relay := range topology.G0b().Relays {
+			if relay.Name == n.Relay {
+				udps = append(udps, capture.UDP{At: n.At, Src: netip.AddrPortFrom(top.Kamailio.IP, 40000), Dst: netip.AddrPortFrom(relay.IP, relay.NGPort),
+					Payload: fmt.Appendf(nil, "1_1 d7:call-id%d:%s7:command%d:%se", len(id), id, len(n.Command), n.Command)})
+			}
+		}
+	}
+	for _, n := range r.NGRequests {
+		ng(n, strings.Replace(n.Relay, "relay-", "c", 1))
+	}
+	for _, relay := range []string{"relay-1", "relay-2"} {
+		other := runjson.NGRequest{At: time.Unix(start+35, 0), Relay: relay, Command: "delete"}
+		r.NGRequests = append(r.NGRequests, other)
+		ng(other, "other")
+	}
 	files := map[string]string{}
 	for name, x := range map[string]any{"run.json": r, "lab/verdict.json": v, "topology.json": top} {
 		b, err := json.Marshal(x)
@@ -112,8 +130,8 @@ func failPart(v *lab.FinalVerdict, part, reason string) {
 	}
 }
 
-// Each call of a run gets its own relay's NG requests, its directions, its
-// BYE and the run's errors, but not the other call's wait for its BYE.
+// Each call of a run gets its own NG requests, its directions, its BYE and
+// the run's errors, but not the other call's wait for its BYE.
 func TestTwoCalls(t *testing.T) {
 	const wait = "%s:5060 got no 200 for the BYE: not within 3m30s"
 	a, c := fmt.Sprintf(wait, "10.77.0.21"), fmt.Sprintf(wait, "10.77.0.23")
@@ -222,6 +240,17 @@ func TestTwoCallsUnread(t *testing.T) {
 	whole := func(string) error { return nil }
 	unread("one relay", func(_ *runjson.Run, _ *lab.FinalVerdict, top *topology.Topology) { top.Sets["ua-c"] = 1 }, whole)
 	unread("another run's verdict", func(_ *runjson.Run, v *lab.FinalVerdict, _ *topology.Topology) { v.RunID = "20261227T100000Z-ffff" }, whole)
+	unread("an NG request cut", nil, func(dir string) error {
+		pcap := filepath.Join(dir, "capture", "bridge.pcap")
+		udps, _, err := capture.ReadUDP(pcap)
+		i := slices.IndexFunc(udps, func(u capture.UDP) bool { return bytes.Contains(u.Payload, []byte("7:command")) })
+		if err != nil || i < 0 {
+			return fmt.Errorf("no NG request in the capture: %v", err)
+		}
+		udps[i].Payload = udps[i].Payload[:20]
+		pcaptest.WriteUDP(t, pcap, udps)
+		return nil
+	})
 	for _, file := range []string{"topology.json", "lab/verdict.json", "capture/bridge.pcap"} {
 		unread(file+" cut", nil, func(dir string) error { return os.Truncate(filepath.Join(dir, file), 10) })
 		unread(file+" missing", nil, func(dir string) error { return os.Remove(filepath.Join(dir, file)) })
