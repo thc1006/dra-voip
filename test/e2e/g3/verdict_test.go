@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -31,8 +32,24 @@ import (
 	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g2/gatefault"
+	"github.com/thc1006/dra-voip/test/e2e/g2/m05"
+	"github.com/thc1006/dra-voip/test/media/oracle"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
+
+// The G3 runner judges M05 with m05.Judge and the lab's batch of the oracle.
+func TestM05Judge(t *testing.T) {
+	if reflect.ValueOf(judgeM05).Pointer() != reflect.ValueOf(m05.Judge).Pointer() {
+		t.Error("judgeM05 is not m05.Judge")
+	}
+	t.Cleanup(func() { judgeM05 = m05.Judge })
+	judgeM05 = func(dir string, b oracle.Batch) ([]g1.Observation, error) {
+		return []g1.Observation{{Kind: dir + " " + b.Name}}, nil
+	}
+	if obs, err := Judges["M05"]("run"); err != nil || len(obs) != 1 || obs[0].Kind != "run g0b" {
+		t.Errorf("Judges[M05](run) = %+v, %v, want m05.Judge's rows of run with g0b", obs, err)
+	}
+}
 
 // M17's replaced and before-child variants are each judged by their gate
 // fault judge, which fails here on the relay's binary, the first file it
