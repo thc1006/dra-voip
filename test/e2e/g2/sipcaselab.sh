@@ -71,8 +71,11 @@ keep_objects() {
 restart_layer() {
   local ns pod node
   mkdir -p "$out/restart"
-  layer_pods "$1" >"$out/restart/before.json" || step "no Pod of the $1 before its restart"
-  read -r ns pod node < <(jq -r '.items[0] | "\(.metadata.namespace) \(.metadata.name) \(.spec.nodeName)"' "$out/restart/before.json")
+  if ! layer_pods "$1" >"$out/restart/before.json" ||
+    ! read -r ns pod node < <(jq -r '.items[] | "\(.metadata.namespace) \(.metadata.name) \(.spec.nodeName)"' "$out/restart/before.json"); then
+    step "no Pod of the $1, so no restart"
+    return
+  fi
   date +%s.%N >"$out/restart/deleted-at.txt"
   if [[ $1 == kamailio ]]; then
     # The oldest kamailio process is the container's first, which ends last.
