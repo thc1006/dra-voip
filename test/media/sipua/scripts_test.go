@@ -284,6 +284,7 @@ func TestM05Scripts(t *testing.T) {
 		{"c1", []string{ok, ok, ok, ok}, nil, []string{"a=sendonly", "a=sendrecv"}},
 		{"c2", []string{ok, ok}, []string{ok}, nil},
 		{"c3", []string{ok}, nil, nil},
+		{"c4", []string{ok}, nil, nil},
 		{"c5", []string{ok, ok}, nil, nil},
 		{"n1", []string{ok}, nil, nil},
 	} {

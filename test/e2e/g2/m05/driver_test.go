@@ -61,7 +61,7 @@ func TestDriverMark(t *testing.T) {
 }
 
 // place gives sipcase the call's scripts and UAs, and each caller a
-// Call-ID, c3's one that Kamailio offers to R first.
+// Call-ID, c3 and c4 one that Kamailio offers to R first.
 func TestDriverPlace(t *testing.T) {
 	out := t.TempDir()
 	driver(t, out, authorities+`name=net subnet=10.89.0.0/24 cp_ip=10.89.0.2
@@ -70,7 +70,8 @@ printf '#!/bin/sh\nfor a; do [ "$p" != -out ] || d=$a; p=$a; done\nprintf "%%s\\
 chmod +x "$out/bin/sipcase"
 place c2 1 ua-c ua-d
 place c3 1 ua-g ua-h
-[[ $(starts_at "$(call_id c3-1)" 2) == 1 ]]
+place c4 1 ua-i ua-j
+[[ $(starts_at "$(call_id c3-1)" 2) == 1 && $(starts_at "$(call_id c4-1)" 2) == 1 ]]
 wait`)
 	for _, tc := range []struct {
 		dir, want string
@@ -84,7 +85,7 @@ wait`)
 		}
 	}
 	for _, tc := range []struct{ script, prefix string }{
-		{"c2-1/scripts/ua-a.json", "m05c2-1-"}, {"c3-1/scripts/ua-a.json", "m05c3-1-"}, {"c2-1/scripts/ua-b.json", ""},
+		{"c2-1/scripts/ua-a.json", "m05c2-1-"}, {"c3-1/scripts/ua-a.json", "m05c3-1-"}, {"c4-1/scripts/ua-a.json", "m05c4-1-"}, {"c2-1/scripts/ua-b.json", ""},
 	} {
 		f, err := os.Open(filepath.Join(out, tc.script))
 		if err != nil {
@@ -116,8 +117,8 @@ wait "$!"
 }
 
 // The schedule places and fires the calls in the order of its steps, waits
-// for c3's caller before c5's BYE and for the end of c5 before n1 takes its
-// UAs, and logs the steps before the end of R.
+// for the callers of c3 and c4 before c5's BYE and for the end of c5 before
+// n1 takes its UAs, and logs the steps before the end of R.
 func TestDriverSchedule(t *testing.T) {
 	out := t.TempDir()
 	driver(t, out, `log() { echo "$*" >>"$out/calls"; }
@@ -127,7 +128,7 @@ place() {
   mkdir -p "$out/$1-$2/scripts" "$out/$1-$2/$3/out"
   echo '[{"callid": "m05'"$1-$2"'-x"}]' >"$out/$1-$2/scripts/ua-a.json"
   case $1 in
-  c3) (command sleep 0.3; log up "$@"; : >"$out/c3-1/ua-g/out/steps.jsonl"; command sleep 30) & ;;
+  c3 | c4) (command sleep "0.${1#c}"; log up "$@"; : >"$out/$1-1/$3/out/steps.jsonl"; command sleep 30) & ;;
   n1) command sleep 30 & ;;
   c5) (logged 'after_td 3' || exit; command sleep 0.3; log end "$@") & ;;
   *) command sleep 0.1 & ;;
@@ -157,9 +158,12 @@ fire c2-1 c2-invite
 fire c5-1 c5-invite
 r2_add
 place c3 1 ua-g ua-h
+place c4 1 ua-i ua-j
 up c3 1 ua-g ua-h
+up c4 1 ua-i ua-j
 fire c5-1 c5-bye
 to_round 7
+fire c4-1 c4-invite
 fire c3-1 c3-invite
 m10_drain
 after_td 3
@@ -290,17 +294,17 @@ got=$(round_at 2>&1) && exit 1
 [[ $got == *"dra-voip-node on w1 logged no block that went to Draining" ]]`)
 }
 
-// to_round sleeps to 1 s after a round of every 5 s, and not from 1 to
-// 1.5 s after one.
+// to_round sleeps to 0.8 s after a round of every 5 s, and not from 0.8 to
+// 1.3 s after one.
 func TestToRound(t *testing.T) {
 	for _, tc := range []struct{ now, sleep string }{
-		{"10000000000", "1.000000000"},
-		{"10250000000", "0.750000000"},
-		{"11000000000", "0.000000000"},
-		{"11400000000", ""},
-		{"11600000000", "4.400000000"},
-		{"14999999999", "1.000000001"},
-		{"70250000000", "0.750000000"},
+		{"10000000000", "0.800000000"},
+		{"10250000000", "0.550000000"},
+		{"10800000000", "0.000000000"},
+		{"11200000000", ""},
+		{"11400000000", "4.400000000"},
+		{"14999999999", "0.800000001"},
+		{"70250000000", "0.550000000"},
 	} {
 		out := t.TempDir()
 		driver(t, out, `date() { echo `+tc.now+`; }
@@ -420,8 +424,8 @@ calls_after() { echo calls_after >>"$out/calls"; }
 r_ends() { echo r_ends >>"$out/calls"; }
 steps_5_on
 echo "$late" >"$out/late"`)
-	if b, err := os.ReadFile(filepath.Join(out, "calls")); err != nil || string(b) != "fire c3-1 c3-invite\n" {
-		t.Errorf("driver calls = %q, %v; want c3's INVITE only", b, err)
+	if b, err := os.ReadFile(filepath.Join(out, "calls")); err != nil || string(b) != "fire c4-1 c4-invite\nfire c3-1 c3-invite\n" {
+		t.Errorf("driver calls = %q, %v; want the INVITEs of c4 and c3 only", b, err)
 	}
 	if b, err := os.ReadFile(filepath.Join(out, "late")); err != nil || string(b) != "c3 did not land on R\n" {
 		t.Errorf("late = %q, %v", b, err)
