@@ -786,3 +786,14 @@ samples_stop() { echo "samples_stop $*" >>"$calls"; }
 		t.Errorf("row 2 without the replay: ok %t, calls\n%s\nwant no capture", ok, calls)
 	}
 }
+
+// A command that fails leaves no file of what it wrote until then.
+func TestX04Keep(t *testing.T) {
+	_, out, ok := driver(t, `keep "$out/kept" echo whole; keep "$out/torn" sh -c "echo part; exit 3" && exit 1; true`)
+	if b, err := os.ReadFile(filepath.Join(out, "kept")); !ok || err != nil || string(b) != "whole\n" {
+		t.Errorf("keep of a command that succeeds: ok %t, kept %q, %v", ok, b, err)
+	}
+	if torn, _ := filepath.Glob(filepath.Join(out, "torn*")); len(torn) != 0 {
+		t.Errorf("keep of a command that fails left %q", torn)
+	}
+}
