@@ -58,11 +58,10 @@ func MeasureNGSizes(dir string, t topology.Topology) (NGSizes, error) {
 	var s NGSizes
 	cookies := map[string]bool{}
 	for i, u := range udps {
-		r := slices.IndexFunc(t.Relays, func(r topology.Relay) bool { return u.Dst == netip.AddrPortFrom(r.IP, r.NGPort) })
-		if r < 0 || u.Src.Addr() != t.Kamailio.IP {
+		relay := ngRelay(u, t)
+		if relay == "" {
 			continue
 		}
-		relay := t.Relays[r].Name
 		m, err := parseNG(u.Payload)
 		if err != nil {
 			// Not err: it may quote the payload.
@@ -81,6 +80,35 @@ func MeasureNGSizes(dir string, t topology.Topology) (NGSizes, error) {
 	}
 	s.NGCommands = len(cookies)
 	return s, nil
+}
+
+// ngRelay names the relay whose NG port Kamailio sent u to, if any.
+func ngRelay(u capture.UDP, t topology.Topology) string {
+	for _, r := range t.Relays {
+		if u.Src.Addr() == t.Kamailio.IP && u.Dst == netip.AddrPortFrom(r.IP, r.NGPort) {
+			return r.Name
+		}
+	}
+	return ""
+}
+
+// CallNGRequests returns the NG requests of call callID in udps. It fails
+// when one that does not parse could be the call's.
+func CallNGRequests(udps []capture.UDP, t topology.Topology, callID string) (rs []NGRequest, err error) {
+	for _, u := range udps {
+		relay := ngRelay(u, t)
+		if relay == "" {
+			continue
+		}
+		m, err := parseNG(u.Payload)
+		if err != nil {
+			return nil, fmt.Errorf("a UDP datagram to %s at %s is not an NG message", relay, u.At)
+		}
+		if m.dict["call-id"] == callID {
+			rs = append(rs, NGRequest{At: u.At, Relay: relay, Command: m.dict["command"], Bytes: len(u.Payload)})
+		}
+	}
+	return rs, nil
 }
 
 // ReadBridgeCapture returns the datagrams of bridge.pcap of the finished

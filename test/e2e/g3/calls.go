@@ -32,9 +32,9 @@ import (
 )
 
 // twoCalls returns run, a crosstalk different-relay run in dir whose two
-// calls last length, as one run for each call: with the NG requests of the
-// call's relay, its own Call-ID, directions and BYE, and the smoke checks that
-// run.json has only for a run of one call.
+// calls last length, as one run for each call: with the call's own Call-ID,
+// NG requests, directions and BYE, and the smoke checks that run.json has only
+// for a run of one call. Other calls may have run beside them.
 func twoCalls(dir string, run runjson.Run, length time.Duration) ([]runjson.Run, error) {
 	var t topology.Topology
 	var v lab.FinalVerdict
@@ -69,12 +69,14 @@ func twoCalls(dir string, run runjson.Run, length time.Duration) ([]runjson.Run,
 		}
 		r := run
 		r.Smoke = append(runChecks(v, netip.AddrPortFrom(caller.IP, t.SIPPort)), g0a.SmokeChecks(callChecks(dir, t, c, calls[1-i]))...)
-		r.NGRequests = slices.DeleteFunc(slices.Clone(run.NGRequests), func(n runjson.NGRequest) bool { return n.Relay != relay.Name })
 		r.Directions = slices.DeleteFunc(slices.Clone(run.Directions), func(d runjson.Direction) bool {
 			return string(d.From) != c.Caller && string(d.To) != c.Caller
 		})
 		id, _, _ := g0a.SIPCall(udps, t, c)
 		r.Resolved.CallIDs = []string{id}
+		if r.NGRequests, err = g0a.CallNGRequests(udps, t, id); err != nil {
+			return nil, err
+		}
 		r.CaptureHealth = nil
 		if _, _, bye, _ := g0a.CallTimes(udps, t, c); !bye.IsZero() {
 			r.CaptureHealth = []runjson.CaptureHealth{{Stop: runjson.StopHealth{IntervalEnd: &bye}}}

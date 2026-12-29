@@ -26,6 +26,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
@@ -216,6 +217,24 @@ func TestMeasureNGSizesBadRequest(t *testing.T) {
 				t.Errorf("got %+v, %v", got, err)
 			}
 		})
+	}
+}
+
+// The requests are the call's own, to any relay, and one that cannot be
+// read may be the call's.
+func TestCallNGRequests(t *testing.T) {
+	to := func(relay netip.AddrPort, id, cmd string) capture.UDP {
+		return ng(ngKam, relay, "c1", fmt.Sprintf("d7:call-id%d:%s7:command%d:%se", len(id), id, len(cmd), cmd))
+	}
+	udps := []capture.UDP{to(ngRelay1, "a", "offer"), to(ngRelay1, "b", "delete"), ng(ngKam, ngRelay1, "p1", "d7:command4:pinge"),
+		ng(ngRelay1, ngKam, "c1", "d7:call-id1:a6:result2:oke"), to(ngRelay2, "a", "delete")}
+	got, err := CallNGRequests(udps, topology.G0a(), "a")
+	if err != nil || len(got) != 2 || got[0].Relay+got[0].Command != "relay-1offer" || got[1].Relay+got[1].Command != "relay-2delete" {
+		t.Errorf("CallNGRequests() = %+v, %v; want relay-1's offer and relay-2's delete", got, err)
+	}
+	udps = append(udps, capture.UDP{Src: ngKam, Dst: ngRelay1, Payload: []byte("cut d7:call-id1:a")})
+	if got, err := CallNGRequests(udps, topology.G0a(), "a"); err == nil {
+		t.Errorf("CallNGRequests() with a cut request = %+v, want an error", got)
 	}
 }
 
