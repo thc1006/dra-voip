@@ -134,6 +134,12 @@ func (a *fakeAPI) UpdateStatus(ctx context.Context, eo *v1alpha1.EndpointOwnersh
 	if rv != a.eo.ResourceVersion {
 		return nil, apierrors.NewConflict(schema.GroupResource{Resource: "endpointownerships"}, eo.Name, nil)
 	}
+	// A rule of the CRD.
+	for _, r := range eo.Status.RetiredBlocks {
+		if !retires(&a.eo, r.Name) {
+			return nil, errors.New("status.retiredBlocks names " + r.Name + ", which the spec does not retire")
+		}
+	}
 	cas := eo.Status.TxnID != a.eo.Status.TxnID
 	if cas && a.onCAS != nil {
 		a.onCAS()
@@ -289,7 +295,7 @@ func newTestNode(t *testing.T) *testNode {
 	}
 	tn.api.eo = testEO()
 	tn.api.eo.Spec.Owners = []v1alpha1.Owner{{MachineUUID: machine, Incarnation: 1}}
-	tn.api.put(v1alpha1.EndpointOwnershipStatus{BootNonce: boot.String(), WriteID: w.String()})
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{WriterIncarnation: 1, BootNonce: boot.String(), WriteID: w.String()})
 	tn.Node = n
 	t.Cleanup(n.stopServingAll)
 	return tn
