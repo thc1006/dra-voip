@@ -18,10 +18,12 @@ package g3
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -32,6 +34,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 
 	"github.com/thc1006/dra-voip/test/e2e/g1"
+	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
@@ -44,6 +47,7 @@ import (
 // Next is dra-voip-node's next Pod after the wait for it, nil if not read,
 // and Return what was seen of its node meanwhile.
 type Replacement struct {
+	Relay           string // "" is relay-a
 	Call            runjson.Run
 	Marks           map[string]time.Time
 	Before, After   []string
@@ -240,7 +244,7 @@ func stateRetained(kind string, r Replacement) g1.Observation {
 		case len(after) == 0 && (!whole || k == "taints" && r.neverReady()):
 			voids = append(voids, fmt.Sprintf("no %s line was read after the replacement", k))
 		case !slices.Equal(before, after):
-			fails = append(fails, fmt.Sprintf("relay-a had %q before the replacement and %q after", before, after))
+			fails = append(fails, fmt.Sprintf("%s had %q before the replacement and %q after", cmp.Or(r.Relay, "relay-a"), before, after))
 		}
 	}
 	return g1.NewObservation(kind, fails, voids)
@@ -346,15 +350,6 @@ func D08(dir string) ([]g1.Observation, error) {
 	var err error
 	r.Marks, err = marks(filepath.Join(dir, "marks.tsv"))
 	unread.Note("marks.tsv", err)
-	for _, f := range []struct {
-		name  string
-		lines *[]string
-	}{{"identity-before.txt", &r.Before}, {"identity-after.txt", &r.After}} {
-		b, err := os.ReadFile(filepath.Join(dir, f.name))
-		unread.Note(f.name, err)
-		// A script that was stopped may leave part of a line.
-		*f.lines = strings.Split(string(b[:bytes.LastIndexByte(b, '\n')+1]), "\n")
-	}
 	var next corev1.Pod
 	if err := readJSON(filepath.Join(dir, "node-pod-after.json"), &next); err == nil && next.Name != "" {
 		r.Next = &next
@@ -389,14 +384,81 @@ func D08(dir string) ([]g1.Observation, error) {
 		last = l
 	}
 	r.Act = readAct(dir, r.Marks, unread)
-	// None of these depends on when the replacement came.
-	rest := []g1.Observation{MediaUnaffected(r), NodeReady(r), StateRetained(r), BlockKept(r)}
-	if r.Act != nil {
-		rest = append(rest, r.Act.observations(r.Before, r.Marks)...)
+	var obs []g1.Observation
+	// One of the two is enough: the other may be what the run lost.
+	if exists(dir, "identity-before-relay-c.txt") || r.Call.CaseID == "crosstalk" {
+		a, c, err := r.split(filepath.Join(dir, "call-a"))
+		obs = a.judge(dir, unread)
+		for i, o := range c.judge(dir, unread) {
+			obs[i] = worse(obs[i], o)
+		}
+		// Without its calls, run.json still shows the packets they lost.
+		if err != nil && lossUnknown(r.Call) == nil {
+			lost, _ := lostPackets(r.Call)
+			obs[1] = worse(obs[1], g1.NewObservation(obs[1].Kind, lost, nil))
+		}
+		// The oracle judges the run of both calls, also when it cannot be split.
+		obs = append(obs, byOracle("d08-oracle", r.Call))
+	} else {
+		obs = r.judge(dir, unread)
 	}
-	obs := unread.Judge(d08Files, append([]g1.Observation{D08Precondition(r)}, rest...)...)
 	obs[0] = besideFail(obs[0], "d08-during-call", obs[1:])
 	return obs, nil
+}
+
+// judge reads the identity of r's relay in dir and judges r, with unread
+// the other files that could not be read. A file of relay-c stands under
+// relay-a's name, which d08Files has.
+func (r Replacement) judge(dir string, unread g1.Unread) []g1.Observation {
+	unread = maps.Clone(unread)
+	suffix := ".txt"
+	if r.Relay != "" {
+		suffix = "-" + r.Relay + suffix
+	}
+	for name, lines := range map[string]*[]string{"identity-before": &r.Before, "identity-after": &r.After} {
+		b, err := os.ReadFile(filepath.Join(dir, name+suffix))
+		unread.Note(name+".txt", err)
+		// A script that was stopped may leave part of a line.
+		*lines = strings.Split(string(b[:bytes.LastIndexByte(b, '\n')+1]), "\n")
+	}
+	// Only the first of these depends on when the replacement came.
+	obs := []g1.Observation{D08Precondition(r), MediaUnaffected(r), NodeReady(r), StateRetained(r), BlockKept(r)}
+	if r.Act != nil {
+		obs = append(obs, r.Act.observations(r.Before, r.Marks)...)
+	}
+	return unread.Judge(d08Files, obs...)
+}
+
+// split returns r, whose run in dir had a call through relay-a and one
+// through relay-c, as one replacement for each. Which call is whose does
+// not matter: both must hold.
+func (r Replacement) split(dir string) (a, c Replacement, err error) {
+	a, c = r, r
+	c.Relay = "relay-c"
+	call, err := g0a.ReadCall(dir)
+	var calls []runjson.Run
+	if err == nil {
+		calls, err = twoCalls(dir, r.Call, call.Duration)
+	}
+	if err != nil {
+		calls = slices.Repeat([]runjson.Run{{Smoke: []runjson.SmokeCheck{{Name: "run", Error: err.Error()}}}}, 2)
+	}
+	a.Call, c.Call = calls[0], calls[1]
+	return a, c, err
+}
+
+// worse is the worse of a and b, two observations of one kind, with the
+// reasons of both.
+func worse(a, b g1.Observation) g1.Observation {
+	if a.Result == "holds" || b.Result == "fail" {
+		a.Result = b.Result
+	}
+	for _, why := range b.Reasons {
+		if !slices.Contains(a.Reasons, why) {
+			a.Reasons = append(a.Reasons, why)
+		}
+	}
+	return a
 }
 
 // marks reads handover.sh's marks.tsv: a name and seconds since the
