@@ -68,7 +68,7 @@ limitations under the License.
 //	sipcase lab -ssh SSH_DIR -sipua BIN -out DIR [-a SCRIPT] [-b SCRIPT] [-calls FILE] [-a-ua ua-a] [-b-ua ua-b] [-rtp PORT] [-run ID] [-beside ID]... [-limit 3m]
 //	            [-registrar IP -realm REALM -password PASSWORD -number NUMBER]
 //	sipcase query -capture PCAP -relay IP:PORT -claim UID -epoch EPOCH -call ID -out DIR NGQUERY [ARG]...
-//	sipcase judge -oracle SHA256 -env ENV m08|m13|m14|ng13|ng14 DIR
+//	sipcase judge -oracle SHA256 -env ENV m08|m13|m14|m19|ng13|ng14 DIR
 package main
 
 import (
@@ -92,7 +92,7 @@ const usage = `usage: sipcase kind -network NAME -subnet CIDR -kamailio IP -sipu
        sipcase lab -ssh SSH_DIR -sipua BIN -out DIR [-a SCRIPT] [-b SCRIPT] [-calls FILE] [-a-ua ua-a] [-b-ua ua-b] [-rtp PORT] [-run ID] [-beside ID]... [-limit 3m]
                    [-registrar IP -realm REALM -password PASSWORD -number NUMBER]
        sipcase query -capture PCAP -relay IP:PORT -claim UID -epoch EPOCH -call ID -out DIR NGQUERY [ARG]...
-       sipcase judge -oracle SHA256 -env ENV m08|m13|m14|ng13|ng14 DIR
+       sipcase judge -oracle SHA256 -env ENV m08|m13|m14|m19|ng13|ng14 DIR
 SSH_DIR is an absolute path.`
 
 func main() {

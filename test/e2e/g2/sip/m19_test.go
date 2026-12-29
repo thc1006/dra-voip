@@ -21,6 +21,7 @@ import (
 	"cmp"
 	"crypto/md5"
 	"fmt"
+	"maps"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -89,9 +90,47 @@ func TestM19RolledBack(t *testing.T) {
 	}
 }
 
-// m19Run returns M13's run with each refused re-INVITE rolled back, and its
-// query.
-func m19Run(t *testing.T) (Run, []Query) {
+// m19Log is the relay's log of a run that rolled re-INVITEs 2 and 3 of call
+// id back with these values of rolled-back.
+func m19Log(id string, rolledBack ...string) string {
+	log := "time=2026-12-12T12:55:00.000Z level=INFO msg=\"holding an epoch\" claim=c device=d epoch=ep-1\n"
+	for i, n := range rolledBack {
+		log += fmt.Sprintf("time=2026-12-12T12:56:00.000Z level=INFO msg=\"NG rollback\" request=%x-%d-c-rb rolled-back=%s rtt=310.5µs\n", md5.Sum([]byte(id)), i+2, n)
+	}
+	return log
+}
+
+func TestM19Gate(t *testing.T) {
+	good := m19Log("m13", "1", "1")
+	for _, tc := range []struct {
+		name, log             string
+		fails, missing, voids string
+	}{
+		{"both rolled back", good, "", "", ""},
+		{"nothing to roll back", m19Log("m13", "1", "0"), "re-INVITE 3: RTPengine replied rolled-back 0", "", ""},
+		{"no such key", m19Log("m13", "<nil>", "1"), "re-INVITE 2: RTPengine replied rolled-back <nil>", "", ""},
+		{"one only", m19Log("m13", "1"), "", "the gate logged no rollback of re-INVITE 3", ""},
+		{"another call's", good + m19Log("x", "0")[len(m19Log("x")):], "", "", ""},
+		{"twice", good + m19Log("m13", "1")[len(m19Log("m13")):], "re-INVITE 2: the gate sent a second rollback", "", ""},
+		{"cut", good[:len(good)-1], "", "", "without a newline"},
+		{"rotated", good[len(m19Log("m13")):], "", "", "does not begin with the call's epoch ep-1"},
+		{"another epoch", strings.Replace(good, "ep-1", "ep-2", 1), "", "", "does not begin with the call's epoch ep-1"},
+	} {
+		fails, missing, voids, _ := RelayLog{Log: tc.log}.rollbacks("m13", "ep-1", []uint32{2, 3})
+		got := strings.Join(voids, "; ")
+		if strings.Join(fails, "; ") != tc.fails || strings.Join(missing, "; ") != tc.missing || !strings.Contains(got, tc.voids) || (got == "") != (tc.voids == "") {
+			t.Errorf("%s: fails %q, missing %q, voids %q; want %q, %q, %q", tc.name, fails, missing, voids, tc.fails, tc.missing, tc.voids)
+		}
+	}
+	_, _, _, notes := RelayLog{Log: m19Log("m13", "1", "0")}.rollbacks("m13", "ep-1", []uint32{2, 3})
+	if want := []string{"re-INVITE 2: rolled-back 1 in 310.5µs", "re-INVITE 3: rolled-back 0 in 310.5µs", "the relay's rollbacks: 1 with rolled-back 1, 1 with 0"}; !slices.Equal(notes, want) {
+		t.Errorf("notes %q, want %q", notes, want)
+	}
+}
+
+// m19Run returns M13's run with each refused re-INVITE rolled back, its
+// query and its relay's image and log.
+func m19Run(t *testing.T) (Run, []Query, RelayLog) {
 	t.Helper()
 	r, c := m01Run(t)
 	r.A.SIP, r.B.SIP = m13Logs(t)
@@ -130,17 +169,65 @@ func m19Run(t *testing.T) (Run, []Query) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return r, []Query{{relay.String(), c.ID, reply}}
+	return r, []Query{{relay.String(), c.ID, reply}}, RelayLog{Image: "localhost/dra-voip/rtpengine-26.3@sha256:e3", Log: m19Log(c.ID, "1", "1")}
 }
 
 func TestM19(t *testing.T) {
-	good, queries := m19Run(t)
-	if obs, _ := M19(good, queries); kinds(obs) != "m19-sip holds, m19-ng holds, m19-media holds, m19-query holds, m19-block holds" {
-		t.Errorf("both rolled back: M19 %q, want every row to hold", obs)
+	good, queries, relay := m19Run(t)
+	id := queries[0].CallID
+	for _, tc := range []struct {
+		name string
+		edit func(*Run, *RelayLog)
+		want string // m19-ng, m19-gate and m19-image
+	}{
+		{"both rolled back", func(*Run, *RelayLog) {}, "holds holds holds"},
+		{"nothing to roll back", func(_ *Run, l *RelayLog) { l.Log = m19Log(id, "1", "0") }, "holds fail holds"},
+		{"a rollback not logged", func(_ *Run, l *RelayLog) { l.Log = m19Log(id, "1") }, "holds fail holds"},
+		{"no rollback", func(r *Run, l *RelayLog) {
+			drop(r, func(u capture.UDP) bool { return bytes.Contains(u.Payload, []byte(rollbackCall)) })
+			l.Log = m19Log(id)
+		}, "fail fail holds"},
+		{"no log", func(r *Run, l *RelayLog) { l.Log, r.Unread = "", map[string]string{"relay.log": "missing or empty"} }, "holds void holds"},
+		{"a cut log with a failed rollback", func(_ *Run, l *RelayLog) { l.Log = m19Log(id, "0") + "time=" }, "holds fail holds"},
+		{"no Pod", func(r *Run, l *RelayLog) {
+			l.Image, r.Unread = "", map[string]string{"relay-pod.json": "missing or empty"}
+		}, "holds holds void"},
+	} {
+		r, l := good, relay
+		r.Bridge = slices.Clone(good.Bridge)
+		tc.edit(&r, &l)
+		obs, _ := M19(r, queries, l)
+		if got := fmt.Sprint(obs[1].Result, " ", obs[5].Result, " ", obs[6].Result); got != tc.want {
+			t.Errorf("%s: M19 %s, want %s: %q", tc.name, got, tc.want, obs)
+		}
+		if obs[0].Result != "holds" || obs[2].Result != "holds" || obs[3].Result != "holds" || obs[4].Result != "holds" {
+			t.Errorf("%s: M19 %s, want the call's other rows to hold", tc.name, kinds(obs))
+		}
 	}
-	drop(&good, func(u capture.UDP) bool { return bytes.Contains(u.Payload, []byte(rollbackCall)) })
-	if obs, _ := M19(good, queries); kinds(obs) != "m19-sip holds, m19-ng fail, m19-media holds, m19-query holds, m19-block holds" {
-		t.Errorf("no rollback: M19 %q, want only m19-ng to fail", obs)
+	// RTPengine 26.0 has no rollback, and the rest is judged all the same.
+	relay.Image, relay.Log = "localhost/dra-voip/rtpengine@sha256:ee", m19Log(id, "0")
+	restored, early, quarantined := good, good, good
+	restored.Bridge = slices.Clone(good.Bridge)
+	drop(&restored, func(u capture.UDP) bool { return bytes.Contains(u.Payload, []byte(rollbackCall)) })
+	del := good.Bridge[slices.IndexFunc(good.Bridge, func(u capture.UDP) bool { return bytes.Contains(u.Payload, []byte("7:command6:delete")) })]
+	del.At, del.Payload = del.At.Add(-15*time.Second), append([]byte("x"), del.Payload...)
+	early.Bridge = append(slices.Clone(good.Bridge), del)
+	slices.SortStableFunc(early.Bridge, func(x, y capture.UDP) int { return x.At.Compare(y.At) })
+	quarantined.Epochs = []v1alpha1.RelayEpoch{{Spec: v1alpha1.RelayEpochSpec{Epoch: "ep-1", Block: "block-1"}}}
+	quarantined.Quarantines = []v1alpha1.BlockQuarantine{{Spec: v1alpha1.BlockQuarantineSpec{Block: "block-1"}}}
+	for _, tc := range []struct {
+		name string
+		run  Run
+		want string
+	}{
+		{"a refused rollback", good, "holds void holds holds holds void void"},
+		{"no rollback", restored, "holds void holds holds holds void void"},
+		{"a delete before the BYE", early, "holds fail holds holds holds void void"},
+		{"a quarantined block", quarantined, "holds void holds holds fail void void"},
+	} {
+		if obs, _ := M19(tc.run, queries, relay); resultsOf(obs) != tc.want {
+			t.Errorf("RTPengine 26.0, %s: M19 %s, want %s: %q", tc.name, resultsOf(obs), tc.want, obs)
+		}
 	}
 }
 
@@ -157,6 +244,31 @@ func TestM19Due(t *testing.T) {
 		}
 		if got := r.due(call{ID: "m13", Lacks: "no legs"}, offer, []uint32{2}, kamSIP, uaBSIP, relayNG, rolledBack); !slices.Equal(got, want) {
 			t.Errorf("stopped %d ms after the offer: due %q, want %q", stop, got, want)
+		}
+	}
+}
+
+func TestReadRelay(t *testing.T) {
+	const pod = `{"spec": {"containers": [{"name": "x", "image": "other"}, {"name": "relay", "image": "localhost/dra-voip/rtpengine-26.3@sha256:e3"}]}}`
+	for _, tc := range []struct {
+		name, pod, log string
+		want           RelayLog
+		unread         string // what is unread, sorted
+	}{
+		{"both", pod, "a\n", RelayLog{Image: "localhost/dra-voip/rtpengine-26.3@sha256:e3", Log: "a\n"}, ""},
+		{"neither", "", "", RelayLog{}, "relay-pod.json relay.log"},
+		{"a cut Pod", pod[:40], "a\n", RelayLog{Log: "a\n"}, "relay-pod.json"},
+		{"another Pod", `{"spec": {"containers": [{"name": "x"}]}}`, "a\n", RelayLog{Log: "a\n"}, "relay-pod.json"},
+	} {
+		dir, unread := t.TempDir(), map[string]string{}
+		for name, s := range map[string]string{"relay-pod.json": tc.pod, "relay.log": tc.log} {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(s), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		got := readRelay(dir, unread)
+		if names := strings.Join(slices.Sorted(maps.Keys(unread)), " "); got != tc.want || names != tc.unread {
+			t.Errorf("%s: %+v, unread %q; want %+v, %q", tc.name, got, names, tc.want, tc.unread)
 		}
 	}
 }
