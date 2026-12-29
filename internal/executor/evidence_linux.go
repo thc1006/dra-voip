@@ -43,7 +43,8 @@ const (
 
 // Evidence answers, in status.kamailio, each evidence request that a node
 // wrote for a RelayEpoch and that has no answer yet, from one read of
-// Kamailio after them.
+// Kamailio after them. It marks the unmarked RelayEpochs of the record's
+// relays first, and answers those in the next tick.
 func (e *Executor) Evidence(ctx context.Context) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -53,24 +54,31 @@ func (e *Executor) Evidence(ctx context.Context) error {
 	}
 	var asked []v1alpha1.RelayEpoch
 	var sets []int32
+	var errs []error
+	// The first steps report a record that does not load or is lost.
+	last, lerr := e.load()
 	for _, re := range l.Items {
+		if lerr == nil && unmarked(&re) && last.hasRelay(&re) {
+			// The next tick answers it.
+			errs = append(errs, e.mark(ctx, &re))
+			continue
+		}
 		if n := re.Status.Node.EvidenceRequest; n != "" && n != re.Status.Kamailio.Evidence.Nonce {
 			asked = append(asked, re)
 			sets = append(sets, re.Spec.SetID)
 		}
 	}
 	if len(asked) == 0 {
-		return nil
+		return errors.Join(errs...)
 	}
 	// As for a witness, a lost record gives no answer.
 	if _, err := e.record(ctx); err != nil {
-		return err
+		return errors.Join(append(errs, err)...)
 	}
 	r, err := e.read(ctx, sets)
 	if err != nil {
-		return err
+		return errors.Join(append(errs, err)...)
 	}
-	var errs []error
 	for _, re := range asked {
 		ev, err := r.evidence(&re)
 		if err == nil {

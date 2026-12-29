@@ -52,26 +52,37 @@ func (e *Executor) Mark(ctx context.Context, sets []v1alpha1.SetAuthority, whole
 	}
 	var errs []error
 	for _, re := range l.Items {
-		// A set can be a candidate from Registrable on. A Quarantined
-		// block stays so.
-		if k := re.Status.Kamailio; k.Registered || k.Candidate || !slices.Contains([]string{"Registrable", "Draining", "DrainComplete", "Ended"}, re.Status.Node.Phase) {
+		if !unmarked(&re) {
 			continue
 		}
-		id, relay := re.Spec.SetID, relayOf(v1alpha1.SetAuthoritySpec{ClaimUID: re.Spec.ClaimUID, Epoch: re.Spec.Epoch})
 		// The SetAuthority of a relay in the record may be gone.
-		recorded := r.Past[id] == relay || relayOf(applied(r, id)) == relay && !r.Sets[id].Unregistered
-		if !recorded && !slices.ContainsFunc(sets, func(sa v1alpha1.SetAuthority) bool {
-			return sa.Spec.SetID == id && relayOf(sa.Spec) == relay && !neverCandidate(&sa, r)
+		if !r.hasRelay(&re) && !slices.ContainsFunc(sets, func(sa v1alpha1.SetAuthority) bool {
+			return sa.Spec.SetID == re.Spec.SetID && relayOf(sa.Spec) == relayOfEpoch(&re) && !neverCandidate(&sa, r)
 		}) {
 			continue
 		}
-		re.Status.Kamailio.Candidate = true
-		if _, err := e.kube.RelayEpochs.UpdateStatus(ctx, &re); err != nil {
-			errs = append(errs, fmt.Errorf("mark of RelayEpoch %s: %w", re.Name, err))
-		}
+		errs = append(errs, e.mark(ctx, &re))
 	}
-	e.marked = whole && len(errs) == 0
-	return errors.Join(errs...)
+	err = errors.Join(errs...)
+	e.marked = whole && err == nil
+	return err
+}
+
+// unmarked reports whether re is neither registered nor marked, although
+// its set can have been a candidate, as from Registrable on. A Quarantined
+// block stays so.
+func unmarked(re *v1alpha1.RelayEpoch) bool {
+	k := re.Status.Kamailio
+	return !k.Registered && !k.Candidate && slices.Contains([]string{"Registrable", "Draining", "DrainComplete", "Ended"}, re.Status.Node.Phase)
+}
+
+// mark writes to re that its set may have been a candidate.
+func (e *Executor) mark(ctx context.Context, re *v1alpha1.RelayEpoch) error {
+	re.Status.Kamailio.Candidate = true
+	if _, err := e.kube.RelayEpochs.UpdateStatus(ctx, re); err != nil {
+		return fmt.Errorf("mark of RelayEpoch %s: %w", re.Name, err)
+	}
+	return nil
 }
 
 // Register registers the RelayEpoch of each of sets whose tuple Kamailio
@@ -132,6 +143,10 @@ func (e *Executor) Register(ctx context.Context, sets []v1alpha1.SetAuthority) e
 			}
 			if err != nil {
 				errs = append(errs, fmt.Errorf("registration of set %d: %w", id, err))
+				continue
+			}
+			// Not newer than its SetAuthority, it is still no candidate.
+			if !re.Status.Kamailio.Registered {
 				continue
 			}
 		}
