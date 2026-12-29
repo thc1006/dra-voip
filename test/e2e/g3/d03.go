@@ -36,7 +36,8 @@ import (
 // of the worker that a watch saw (Whole when the first two ran
 // throughout). Early is fault-hits.log just before relay-1 was deleted.
 // Unread says why Early or Nodes is not wholly known; only a relay-1 that
-// was never Ready or that died needs them.
+// was never Ready or that died needs them. Lost says why the lab driver's
+// files for the record are not whole.
 type Crashed struct {
 	Points   []string
 	Hits     []string
@@ -47,6 +48,7 @@ type Crashed struct {
 	Nodes    []corev1.Node
 	Whole    bool
 	Unread   []string
+	Lost     []string
 }
 
 // rv is the resourceVersion of an object as a number, which orders the
@@ -379,7 +381,27 @@ func readHits(file string) ([]string, error) {
 	return hits, nil
 }
 
-// D03 judges the run of test/e2e/g3/d03.sh in dir.
+// lostFiles says which of the lab driver's files for the record in dir
+// are not whole. d03.sh on kind keeps neither, and ends with a snapshot.
+func lostFiles(dir string) (lost []string) {
+	if _, err := os.Stat(filepath.Join(dir, "summary", "2-end.json")); err == nil {
+		return nil
+	}
+	log, err := os.ReadFile(filepath.Join(dir, "node-killed.log"))
+	if err == nil {
+		err = g1.LogCut(log)
+	}
+	if err != nil {
+		lost = append(lost, "node-killed.log: "+err.Error())
+	}
+	var records any
+	if err := readJSON(filepath.Join(dir, "endpointownerships-after.json"), &records); err != nil {
+		lost = append(lost, err.Error())
+	}
+	return lost
+}
+
+// D03 judges the run of test/e2e/g3/d03.sh or d03lab.sh in dir.
 func D03(dir string) ([]g1.Observation, error) {
 	var c Crashed
 	var faults []struct{ Point string }
@@ -419,5 +441,6 @@ func D03(dir string) ([]g1.Observation, error) {
 	}
 	_, err = os.Stat(filepath.Join(dir, "watch-whole"))
 	c.Whole = err == nil
-	return []g1.Observation{D03Precondition(c), RelayReady(c), NotFreed(c), OneHolder(c)}, nil
+	c.Lost = lostFiles(dir)
+	return []g1.Observation{D03Precondition(c), RelayReady(c), NotFreed(c), OneHolder(c), g1.NewObservation("d03-files", nil, c.Lost)}, nil
 }

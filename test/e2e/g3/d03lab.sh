@@ -24,10 +24,10 @@
 # are listed on worker-a; once relay-1 is Ready and its block tainted, or
 # after 600 s and 30 s, it is deleted, and the run waits up to 600 s for
 # relay-2 to be Ready. OUT_DIR gets the files for
-# go run ./test/e2e/g3/cmd/judge D03 OUT_DIR, as on kind, and for the
-# record the EndpointOwnerships before relay-1 and at the end, and
-# node-killed.log, the log of the last dra-voip-node container that
-# worker-a restarted.
+# go run ./test/e2e/g3/cmd/judge D03 OUT_DIR, as on kind and the
+# EndpointOwnerships at the end and node-killed.log, the log of the last
+# dra-voip-node container that worker-a restarted, and for the record the
+# EndpointOwnerships before relay-1.
 
 set -o errexit -o nounset -o pipefail
 
@@ -107,6 +107,7 @@ fault_hits >"$out/fault-hits.log"
 k get pods -n dra-voip-system -l app.kubernetes.io/name=dra-voip-node --field-selector spec.nodeName=worker-a -o json >"$out/node-pods.json"
 k get blockquarantines -o json >"$out/blockquarantines.json"
 k get endpointownerships -o json >"$out/endpointownerships-after.json"
-# A run with no kill has no such container; the judge voids it.
-node_log worker-a --previous >"$out/node-killed.log" || true
+# The judge voids a run with an empty log, as of a read that failed or
+# of a run with no kill.
+node_log worker-a --previous >"$out/node-killed.log" || : >"$out/node-killed.log"
 log "done"
