@@ -356,9 +356,14 @@ func (l *labRun) readRecord(r *g1.VariantRun, dir string) error {
 }
 
 // noteDrops adds to r the drops and releases that g0run faults recorded
-// in dir, and lists their records and nftclock's readings.
+// in dir, or in dir/cut for a driver with cut_ua, and lists their records
+// and nftclock's readings.
 func noteDrops(r *g1.VariantRun, dir string) error {
-	const file = "injections/faults.json"
+	sub := "injections/"
+	if _, err := os.Stat(filepath.Join(dir, "cut", "injections")); err == nil {
+		sub = "cut/injections/"
+	}
+	file := sub + "faults.json"
 	b, err := os.ReadFile(filepath.Join(dir, file))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
@@ -376,7 +381,7 @@ func noteDrops(r *g1.VariantRun, dir string) error {
 	r.Injections = append(r.Injections, ins...)
 	var errs []error
 	for _, in := range ins {
-		name := "injections/" + string(in.ID) + ".readings.txt"
+		name := sub + string(in.ID) + ".readings.txt"
 		b, err := os.ReadFile(filepath.Join(dir, name))
 		if err == nil {
 			err = r.Save(dir, in.Readings, "observer-readings", name, b)
