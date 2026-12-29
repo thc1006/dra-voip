@@ -42,13 +42,15 @@ import (
 
 // Judge judges an M05 run from the files its driver left in dir. R's files
 // are named as in a gate fault run: fault-hits.log, hold.log, r-epoch,
-// relay-R.log, relay-pod.json, backend.pcap, ng.journal, commit,
-// leaked-faults and image/. The others are bridge.pcap, kamailio.log,
-// kamailio.log.whole, trigger.log, topology.json, gates.json (each relay's
-// gate by relay), relayepoch.json (R's), relayepochs-watch.json,
-// blockquarantines.json and node-events.jsonl (R's node). Each capture has
-// its tcpdump's stderr in FILE.stderr. c1's media are in rtp.pcap and in the
-// UAs' directories under c1-1; b's transit bounds apply to them.
+// relay-R.log, relay-pod.json, backend.pcap, gate.pcap, ng.journal, commit,
+// leaked-faults and image/. What R's gate got and sent is read from
+// gate.pcap, whose clock is that of hold.log and R's log. The others are
+// bridge.pcap, kamailio.log, kamailio.log.whole, trigger.log, topology.json,
+// gates.json (each relay's gate by relay), relayepoch.json (R's),
+// relayepochs-watch.json, blockquarantines.json and node-events.jsonl (R's
+// node). Each capture has its tcpdump's stderr in FILE.stderr. c1's media
+// are in rtp.pcap and in the UAs' directories under c1-1; b's transit bounds
+// apply to them.
 func Judge(dir string, b oracle.Batch) ([]g1.Observation, error) {
 	path := func(name string) string { return filepath.Join(dir, name) }
 	var t topology.Topology
@@ -95,18 +97,25 @@ func Judge(dir string, b oracle.Batch) ([]g1.Observation, error) {
 		return nil, err
 	}
 	l := gatefault.Late{Hold: hold, Closed: closed, Drained: gatefault.DrainedAt(relayLog, epoch), Journal: records, JournalCut: cut}
-	l.Gate, l.GateErr = g2.ReadCapture(dir, "bridge.pcap", "bridge.pcap.stderr")
-	if lost := unseen(l.Gate, t.Kamailio.IP, gates["R"], records); l.GateErr == nil && lost != nil {
-		l.GateErr = fmt.Errorf("bridge.pcap %w", lost)
+	read := func(name string) ([]capture.UDP, error) {
+		udps, err := g2.ReadCapture(dir, name, name+".stderr")
+		if lost := unseen(udps, t.Kamailio.IP, gates["R"], records); err == nil && lost != nil {
+			err = fmt.Errorf("%s %w", name, lost)
+		}
+		return udps, err
+	}
+	ofR := func(u capture.UDP) bool { return u.Src == gates["R"] || u.Dst == gates["R"] }
+	bridge, berr := read("bridge.pcap")
+	gate, gerr := read("gate.pcap")
+	l.Gate = slices.DeleteFunc(gate, func(u capture.UDP) bool { return !ofR(u) })
+	if l.GateErr = cmp.Or(berr, gerr); berr != nil && gerr != nil {
+		l.GateErr = fmt.Errorf("%w; %w", berr, gerr)
 	}
 	l.Backend, l.BackendErr = gatefault.CountedBackend(dir)
-	cs, err := calls(l.Gate, t, gates)
+	cs, err := calls(slices.Concat(slices.DeleteFunc(slices.Clone(bridge), ofR), l.Gate), t, gates)
 	if err != nil {
 		return nil, err
 	}
-	// The rows of M10 judge one relay's gate, here R's.
-	bridge := l.Gate
-	l.Gate = slices.DeleteFunc(slices.Clone(bridge), func(u capture.UDP) bool { return u.Src != gates["R"] && u.Dst != gates["R"] })
 	if !g2.ReadToEnd(records, cut) {
 		for name, c := range cs {
 			c.taken = answeredOK(c, l.Gate, gates["R"])
@@ -141,7 +150,8 @@ func Judge(dir string, b oracle.Batch) ([]g1.Observation, error) {
 		}
 	}
 	lost, c2 := l.GateErr != nil, cs["c2"].ids
-	n, reqs := timeouts(kamailioLog, gates["R"]), unansweredBy(gates["R"], l.Gate)
+	// Compared with what Kamailio sent R2, which the bridge capture has.
+	n, reqs := timeouts(kamailioLog, gates["R"]), unansweredBy(gates["R"], bridge)
 	gave := firstGiveUp(n, reqs)
 	if kerr != nil { // each request that R left unanswered may be a time-out
 		if gave = firstGiveUp(max(n, len(reqs)), reqs); l.GateErr != nil {
@@ -166,12 +176,14 @@ func Judge(dir string, b oracle.Batch) ([]g1.Observation, error) {
 	if err := unended(trigger, l, waited); ended != nil && err != nil {
 		void, ended = errors.Join(void, err, ended), misdrained(re, record, bqs.Items, records, l.Drained, unsealed)
 	}
+	atGate := l // for the rows that judge by gate.pcap alone
+	atGate.GateErr = gerr
 	obs := []g1.Observation{
 		gatefault.Hits(dir, fault.GateRequestRead+" pause"), captures(l), schedule(steps(trigger), cs, records, after, lost),
 		files(dir, perr, xerr, rerr, werr, eerr, oerr, terr, kerr, qerr), stall(n, reqs, l, kerr), placement(cs, l, gates["R"]), cutoff(hold, td), refusedN1(n1, after, records, cut, l.Backend), dialog(cs["c1"], after, gave, l),
-		c1Media(dir, t, bridge, l.GateErr, cs["c1"].ids, b), answered(cs["c2"], after, gave, l), journaled(l, gates["R"]),
-		gatefault.UntilDelete("m05-kept", l, c2...), gatefault.Refused("m05-c3-refused", l),
-		gatefault.Barrier("m05-barrier", l, waited...), dropped(cs["c5"].on(records), relayLog, epoch, drained),
+		c1Media(dir, t, bridge, berr, cs["c1"].ids, b), answered(cs["c2"], after, gave, l), journaled(l, gates["R"]),
+		gatefault.UntilDelete("m05-kept", l, c2...), gatefault.Refused("m05-c3-refused", atGate),
+		gatefault.Barrier("m05-barrier", atGate, waited...), dropped(cs["c5"].on(records), relayLog, epoch, drained),
 		drain(errors.Join(cut, void), ended, ordered, served(cs, records, cleaned), g2.PhaseQuarantined(re, watch)),
 	}
 	common, err := gatefault.Common(dir, gatefault.Installed(pod))
