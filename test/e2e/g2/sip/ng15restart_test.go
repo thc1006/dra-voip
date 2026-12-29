@@ -80,7 +80,10 @@ func TestNG15Restart(t *testing.T) {
 
 // The relay's Pod drains, and Kamailio's container restarts in its Pod.
 func TestRestartInPlace(t *testing.T) {
-	r, queries, relay := m19Run(t)
+	r, queries, notDrained := m19Run(t)
+	const drainLine = "time=2026-12-12T12:55:01.000Z level=INFO msg=\"drain requested\" epoch=ep-1\n"
+	relay, late := notDrained, notDrained
+	relay.Log, late.Log = strings.Replace(relay.Log, "\n", "\n"+drainLine, 1), late.Log+drainLine
 	call, reinvite := r.offers()
 	between := call.Add(reinvite.Sub(call) / 2)
 	pod := func(name string, restarts int32) (p corev1.Pod) {
@@ -120,6 +123,11 @@ func TestRestartInPlace(t *testing.T) {
 		obs, _ := NG15Restart(r, queries, relay, s)
 		if got, want := resultsOf(obs), strings.Repeat("holds ", 7)+tc.want; got != want {
 			t.Errorf("%s: %s, want %s: %+v", tc.name, got, want, obs[len(obs)-1])
+		}
+	}
+	for _, l := range []RelayLog{notDrained, late} {
+		if obs, _ := NG15Restart(r, queries, l, drain); obs[len(obs)-1].Result != "void" {
+			t.Errorf("no drain before the first rollback: %+v, want it void", obs[len(obs)-1])
 		}
 	}
 }
