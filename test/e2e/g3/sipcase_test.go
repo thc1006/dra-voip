@@ -74,6 +74,7 @@ func TestRunnerNetem(t *testing.T) {
 		{"formal without netem", "M13", "formal", false, "", "holds", "INVALID", true},
 		{"M12 under netem", "M12", "formal", true, "", "holds", "PASS", true},
 		{"M12 without netem", "M12", "formal", false, "", "holds", "INVALID", true},
+		{"M12 check without netem", "M12", "check", false, "", "holds", "PASS", false},
 		{"M14 without netem", "M14", "formal", false, "", "holds", "INVALID", true},
 		{"NG13 without netem", "NG13", "formal", false, "", "holds", "INVALID", true},
 		{"M09 without netem", "M09", "formal", false, "", "holds", "INVALID", true},
