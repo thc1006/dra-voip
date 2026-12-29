@@ -17,6 +17,8 @@ limitations under the License.
 package g3
 
 import (
+	"bytes"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -95,12 +97,27 @@ esac
 	})
 	out = t.TempDir()
 	cmd := exec.Command(filepath.Join("..", "..", "..", "test", "e2e", "g3", "b02lab.sh"), out)
-	cmd.Env = append(os.Environ(), append(env, "B02_BEFORE=2", "B02_PERIOD=1", "B02_AFTER=1", "candidate_s=2")...)
+	cmd.Env = append(os.Environ(), append(env, "B02_BEFORE=2", "B02_PERIOD=1", "B02_AFTER=1", "pod_s=3", "ready_s=4", "candidate_s=2")...)
 	cmd.Env = append(cmd.Env, more...)
 	b, err := cmd.CombinedOutput()
 	t.Logf("b02lab.sh:\n%s", b)
 	c, _ := os.ReadFile(log)
 	return out, string(c), err
+}
+
+// checkPlan wants out/plan.json to be the plan of arm in runB02Lab.
+func checkPlan(t *testing.T, out, arm string) {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(out, "plan.json"))
+	var got bytes.Buffer
+	if err == nil {
+		err = json.Compact(&got, b)
+	}
+	want := `{"arm":"` + arm + `","relays":2,"blocks":2,"before":2,"period":1,"after":1,` +
+		`"deadlines":{"pod":3,"ready":4,"candidate":2,"probing":780,"probes":30},"load":{"calls":1,"probes":1,"probeSeconds":2}}`
+	if s := strings.TrimSpace(got.String()); err != nil || s != want {
+		t.Errorf("plan.json is %s, %v, want %s", s, err, want)
+	}
 }
 
 // b02lab.sh places the call and then the probes beside it, adds relay-3
@@ -113,10 +130,15 @@ func TestB02Lab(t *testing.T) {
 	}
 	probe := "sipcase lab -ssh "
 	want := []string{"-out " + out + "/call -limit 30m\n", probe, "-a-ua ua-c -b-ua ua-d", " -beside run-1 -limit 45s\n", "create -f -\n",
-		"wait -n voip-ns1 --for=condition=Ready pod/relay-3", probe, "-a-ua ua-c", "sipcase ended the call\n",
+		"wait -n voip-ns1 --for=condition=Ready pod/relay-3 --timeout=4s\n", probe, "-a-ua ua-c", "sipcase ended the call\n",
 		"go run ./test/e2e/g3/cmd/expansion -media 10.77.0.11:20256-20511 -call call " + out + " relay-3\n"}
 	if !labfake.InOrder(calls, want) {
 		t.Errorf("b02lab.sh's calls are not %q in order:\n%s", want, calls)
+	}
+	checkPlan(t, out, "dra")
+	script, err := os.ReadFile(filepath.Join(out, "probe-script.json"))
+	if want := `[{"id": "call", "action": "invite"}, {"id": "end", "action": "bye", "delay": "2s"}]` + "\n"; err != nil || string(script) != want {
+		t.Errorf("probe-script.json is %q, %v, want %q", script, err, want)
 	}
 	list, err := os.ReadFile(filepath.Join(out, "probes.tsv"))
 	if n := strings.Count(calls, "-a-ua ua-c"); err != nil || n < 8 || strings.Count(string(list), "\n") != n {
@@ -239,9 +261,7 @@ func TestB01LabBaseline(t *testing.T) {
 	if want := "cmd/expansion -baseline -media 10.77.0.11:20256-20511 -call call " + out + " relay-3\n"; !strings.Contains(calls, want) || strings.Contains(calls, "resourceclaim") {
 		t.Errorf("b02lab.sh's calls lack %q or read a claim:\n%s", want, calls)
 	}
-	if b, err := os.ReadFile(filepath.Join(out, "plan.json")); err != nil || !strings.Contains(string(b), `"arm": "baseline"`) {
-		t.Errorf("plan.json is %q, %v, want the arm baseline", b, err)
-	}
+	checkPlan(t, out, "baseline")
 	if _, _, err := runB02Lab(t, true, true, "B01_ARM=other"); err == nil {
 		t.Error("b02lab.sh ran the arm other")
 	}
