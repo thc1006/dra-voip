@@ -413,14 +413,16 @@ func KamailioGuards(kind string, g *runjson.G2) Observation {
 	return NewObservation(kind, nil, nil)
 }
 
-// kamailioPod returns the one Kamailio Pod in snapshot, whose items may
-// be of other kinds too.
+// kamailioPod returns the chart's one Kamailio Pod in snapshot, whose items
+// may be of other kinds too. KubeVoIP's Kamailio has the same name label.
 func kamailioPod(snapshot []byte) (corev1.Pod, error) {
 	var list struct{ Items []corev1.Pod }
 	if err := json.Unmarshal(snapshot, &list); err != nil {
 		return corev1.Pod{}, err
 	}
-	pods := slices.DeleteFunc(list.Items, func(p corev1.Pod) bool { return p.Labels["app.kubernetes.io/name"] != "kamailio" })
+	pods := slices.DeleteFunc(list.Items, func(p corev1.Pod) bool {
+		return p.Labels["app.kubernetes.io/name"] != "kamailio" || p.Labels["app.kubernetes.io/part-of"] != "dra-voip"
+	})
 	if len(pods) != 1 {
 		return corev1.Pod{}, fmt.Errorf("the snapshot has %d Kamailio Pods, want 1", len(pods))
 	}
