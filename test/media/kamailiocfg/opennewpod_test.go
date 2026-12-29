@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -61,24 +62,48 @@ func (k *g2) opened(dir string, kube executor.Kube, l *lockedAPI) (*executor.Exe
 	return e, err
 }
 
-// TestOpenNewPod opens a Kamailio with an empty set database and five
-// SetAuthorities, and then adds set 12. Kamailio cannot connect to the
-// member of set 9.
-func TestOpenNewPod(t *testing.T) {
+// oneCut returns an API with sets 7 to 11. Kamailio cannot connect to the
+// member of set cut.
+func oneCut(t *testing.T, cut int32) (executor.Kube, *authorities, *lockedAPI) {
+	t.Helper()
 	sas := &authorities{}
-	b := newNGBackend(t, false)
-	_, l := seqAPI(b)
+	_, l := seqAPI(newNGBackend(t, false))
 	for id := int32(7); id < 12; id++ {
 		sa := l.a.set
 		sa.Name, sa.Spec.SetID, sa.Spec.Member = fmt.Sprintf("set-%d", id), id, "udp:"+newNGBackend(t, false).addr
-		if id == 9 {
+		if id == cut {
 			sa.Spec.Member, sa.Spec.Available = "udp:255.255.255.255:2223", false
 		}
 		*sas = append(*sas, sa)
 	}
-	k := startSerial(t, kamailio.G2, uaList, "")
 	kube := l.kube()
 	kube.SetAuthorities, kube.RelayEpochs, kube.EndpointOwnerships = sas, registrable(*sas...), owned("127.0.0.1", *sas)
+	return kube, sas, l
+}
+
+// TestOpenHeldCut opens a Kamailio that started with sets 7 and 8 of five
+// in its set database and cannot connect to the member of set 8, so that
+// it refuses each reload. One row at most may wait for the next.
+func TestOpenHeldCut(t *testing.T) {
+	kube, sas, l := oneCut(t, 8)
+	var held strings.Builder
+	for _, sa := range (*sas)[:2] {
+		fmt.Fprintf(&held, "INSERT INTO rtpengine (setid, url) VALUES (%d, '%s');\n", sa.Spec.SetID, sa.Spec.Member)
+	}
+	k := startSerial(t, kamailio.G2, uaList, held.String())
+	_, err := k.opened(t.TempDir(), kube, l)
+	n, rows := len(rpcStructs(k.kamcmd("rtpengine.show", "all"))), k.psql("kamailio", "SELECT count(*) FROM rtpengine")
+	if err != nil || n != 2 || rows != "3" {
+		t.Errorf("Kamailio did not open: %v, with %d sets and %s rows; want sets 7 and 8, and 3 rows", err, n, rows)
+	}
+}
+
+// TestOpenNewPod opens a Kamailio with an empty set database and five
+// SetAuthorities, and then adds set 12. Kamailio cannot connect to the
+// member of set 9.
+func TestOpenNewPod(t *testing.T) {
+	kube, sas, l := oneCut(t, 9)
+	k := startSerial(t, kamailio.G2, uaList, "")
 	sets := func() int { return len(rpcStructs(k.kamcmd("rtpengine.show", "all"))) }
 	start := time.Now()
 	e, err := k.opened(t.TempDir(), kube, l)
