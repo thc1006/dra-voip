@@ -140,7 +140,9 @@ func TestRunNAT(t *testing.T) {
 
 // With ctevents, the router runs it and the run waits until it listens.
 func TestRunNATCtevents(t *testing.T) {
+	const loaded = natModules + "nf_conntrack_netlink 1 0 - Live 0x0\n"
 	f := natHost(t).on("logs dravoip-g0a-nat", fixed("listening\n", nil))
+	modules(t, loaded)
 	d := natDeps(t, f, 5060, 4000)
 	d.ctevents = "/bin/ctevents"
 	if _, err := runNAT(t.Context(), d, runDir(t), "r1", m01, nat.Preserve, false); err != nil {
@@ -152,6 +154,7 @@ func TestRunNATCtevents(t *testing.T) {
 		t.Errorf("the ruleset loaded before ctevents listened; calls %q", c)
 	}
 	f = natHost(t).on("logs dravoip-g0a-nat", fixed("ctevents: permission denied\n", nil))
+	modules(t, loaded)
 	d = natDeps(t, f, 5060, 4000)
 	d.ctevents, d.logWait = "/bin/ctevents", 100*time.Millisecond
 	_, err := runNAT(t.Context(), d, runDir(t), "r1", m01, nat.Preserve, false)
@@ -188,12 +191,21 @@ func TestRunNATNoConntrackFile(t *testing.T) {
 }
 
 func TestRunNATModules(t *testing.T) {
-	f := natHost(t)
-	modules(t, "nf_tables 1 0 - Live 0x0\n")
-	s, err := runNAT(t.Context(), natDeps(t, f, 5060, 4000), runDir(t), "r1", m01, nat.Preserve, false)
-	wantErr(t, err, "nf_conntrack and nf_nat and nft_chain_nat and nft_nat not loaded")
-	if len(s.NotStarted) != 1 {
-		t.Errorf("NotStarted %q, want the modules", s.NotStarted)
+	for _, tc := range []struct {
+		name, loaded, ctevents, want string
+	}{
+		{"no NAT", "nf_tables 1 0 - Live 0x0\n", "", "nf_conntrack and nf_nat and nft_chain_nat and nft_nat not loaded"},
+		{"no conntrack events", natModules, "/bin/ctevents", "kernel-module: nf_conntrack_netlink not loaded"},
+	} {
+		f := natHost(t)
+		modules(t, tc.loaded)
+		d := natDeps(t, f, 5060, 4000)
+		d.ctevents = tc.ctevents
+		s, err := runNAT(t.Context(), d, runDir(t), "r1", m01, nat.Preserve, false)
+		wantErr(t, err, tc.want)
+		if len(s.NotStarted) != 1 {
+			t.Errorf("%s: NotStarted %q, want the modules", tc.name, s.NotStarted)
+		}
 	}
 }
 

@@ -37,13 +37,18 @@ var (
 	libModules = "/lib/modules"
 )
 
-// checkModules stops the run, as not started, when a module r.d.rules
-// need is not loaded. The record then has the tool versions too.
+// checkModules stops the run, as not started, when a module that r.d.rules
+// or ctevents need is not loaded. The record then has the tool versions too.
 func (r *runner) checkModules(ctx context.Context) error {
 	if len(r.d.rules) == 0 {
 		return nil
 	}
-	why, err := CheckModules(r.d.rules...)
+	need := ruleModules(r.d.rules...)
+	if r.d.ctevents != "" {
+		// The kernel would load it when ctevents joins its groups.
+		need = append(need, "nf_conntrack_netlink")
+	}
+	why, err := MissingModules(need...)
 	if err != nil || why == "" {
 		return r.step("check kernel modules", err)
 	}
@@ -76,10 +81,15 @@ func (r *runner) notStarted(ctx context.Context, step string, why runjson.Reason
 }
 
 // CheckModules returns a precondition/kernel-module reason naming the
-// modules rules need that are neither loaded nor built in, or "" if none:
-// nf_tables, nft_numgen for numgen, and conntrack and NAT for snat. G0a
-// never loads a module, and nft would.
+// modules rules need that are neither loaded nor built in, or "" if none.
+// G0a never loads a module, and nft would.
 func CheckModules(rules ...string) (runjson.Reason, error) {
+	return MissingModules(ruleModules(rules...)...)
+}
+
+// ruleModules returns the modules rules need: nf_tables, nft_numgen for
+// numgen, and conntrack and NAT for snat.
+func ruleModules(rules ...string) []string {
 	need := []string{"nf_tables"}
 	if slices.ContainsFunc(rules, func(r string) bool { return strings.Contains(r, " numgen ") }) {
 		need = append(need, "nft_numgen")
@@ -87,7 +97,7 @@ func CheckModules(rules ...string) (runjson.Reason, error) {
 	if slices.ContainsFunc(rules, func(r string) bool { return strings.Contains(r, " snat to ") }) {
 		need = append(need, "nf_conntrack", "nf_nat", "nft_chain_nat", "nft_nat")
 	}
-	return MissingModules(need...)
+	return need
 }
 
 // MissingModules returns a precondition/kernel-module reason naming the
