@@ -353,7 +353,12 @@ func Run(ctx context.Context, n *Node, cfg Config) (err error) {
 	}
 	unready := func() string { return notStarted(ctx, &concluded) }
 	if dra {
-		unready = pb.p.Unready
+		unready = func() string {
+			if why := pb.p.Unready(); why != "" || !n.unread.Load() {
+				return why
+			}
+			return "an AddressPartition not read yet"
+		}
 	}
 	if ho != nil {
 		var handing sync.WaitGroup

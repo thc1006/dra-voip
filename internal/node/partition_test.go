@@ -21,9 +21,14 @@ package node
 import (
 	"context"
 	"errors"
+	"io"
+	"maps"
+	"net/http"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -108,28 +113,37 @@ func (p partitionsByName) Get(ctx context.Context, name string) (*v1alpha1.Addre
 	return p[name].Get(ctx, name)
 }
 
-// A record's blocks can have two advertised addresses. A failed read of one
-// adds no block.
-func TestAddBlocksReadsEachAddress(t *testing.T) {
+// twoAddresses is partitioned with the second block at an advertised address
+// of its own, whose AddressPartition it returns too.
+func twoAddresses(t *testing.T) (*testNode, *fakePartitions, string) {
+	t.Helper()
 	tn, f, _ := partitioned(t)
 	e := &tn.api.eo.Spec.Blocks[1]
 	e.AdvertisedIP = "192.0.2.10"
 	b, _ := endpoint.ParseBlockEntry(tn.api.eo.Spec, *e)
 	e.Name = endpoint.DeviceName(b)
-	second := &fakePartitions{name: "lab.192.0.2.10", ranges: f.ranges[1:], err: errors.New("no answer")}
+	second := &fakePartitions{name: "lab.192.0.2.10", ranges: f.ranges[1:]}
 	f.ranges = f.ranges[:1]
 	tn.AddressPartitions = partitionsByName{f.name: f, second.name: second}
+	return tn, second, e.Name
+}
+
+// A record's blocks can have two advertised addresses. A failed read of one
+// adds no block.
+func TestAddBlocksReadsEachAddress(t *testing.T) {
+	tn, second, block := twoAddresses(t)
+	second.err = errors.New("no answer")
 	if err := tn.AddBlocks(t.Context()); err == nil {
 		t.Error("a failed read is no error")
 	}
-	if _, ok := tn.stored(t, e.Name); ok {
+	if _, ok := tn.stored(t, block); ok {
 		t.Error("added a block after a failed read")
 	}
 	second.err = nil
 	if err := tn.AddBlocks(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := tn.stored(t, e.Name); !ok {
+	if _, ok := tn.stored(t, block); !ok {
 		t.Error("did not add the block at the second address")
 	}
 }
@@ -161,8 +175,11 @@ func TestPublishNeedsRange(t *testing.T) {
 		return errors.Join(tn.AddBlocks(t.Context()), pb.publish(t.Context(), kube, tn.Node, tn.NodeName))
 	}
 	f.err = errors.New("no answer")
-	if err := round(); err == nil || len(plugin.published) != 0 {
-		t.Errorf("before the first read: %v, published %q; want an error and nothing published", err, plugin.published)
+	if err := round(); err == nil || len(plugin.published) != 1 {
+		t.Errorf("before the first read: %v, published %q; want an error and one publication", err, plugin.published)
+	}
+	if got := tn.publishedDevices(t)[0].Taints; len(got) != 1 || got[0].Value != "Frozen" {
+		t.Errorf("before the first read: taints %+v, want Frozen", got)
 	}
 	f.err = nil
 	if err := round(); err != nil {
@@ -188,9 +205,84 @@ func TestPublishNeedsRange(t *testing.T) {
 	if err := round(); err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{testBlock, "", testBlock}; !slices.Equal(plugin.published, want) {
+	if want := []string{testBlock, testBlock, "", testBlock}; !slices.Equal(plugin.published, want) {
 		t.Errorf("published devices %q, want %q", plugin.published, want)
 	}
+}
+
+// After a restart, an AddressPartition that cannot be read freezes the
+// Available block at its address. The other blocks are published with
+// their own taints.
+func TestPublishUnreadPartition(t *testing.T) {
+	tn, second, block := twoAddresses(t)
+	if err := tn.AddBlocks(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := tn.commitBlockState(t.Context(), testBlock, to("Quarantined")); err != nil {
+		t.Fatal(err)
+	}
+	tn.ranges.Store(nil)
+	plugin := &devicesPlugin{}
+	pb, kube := publisher(t, tn, plugin)
+	for i, c := range []struct {
+		read error
+		want map[string]string // the taint of each block
+	}{
+		{errors.New("no answer"), map[string]string{testBlock: "Quarantined", block: "Frozen"}},
+		{nil, map[string]string{testBlock: "Quarantined", block: ""}},
+	} {
+		second.err = c.read
+		if err := tn.AddBlocks(t.Context()); (err != nil) != (c.read != nil) {
+			t.Errorf("read %v: AddBlocks: %v", c.read, err)
+		}
+		if err := pb.publish(t.Context(), kube, tn.Node, tn.NodeName); err != nil || len(plugin.published) != i+1 {
+			t.Errorf("read %v: publish: %v, published %q; want %d publications", c.read, err, plugin.published, i+1)
+		}
+		got := map[string]string{}
+		for _, d := range tn.publishedDevices(t) {
+			got[d.Name] = ""
+			for _, taint := range d.Taints {
+				got[d.Name] = taint.Value
+			}
+		}
+		if !maps.Equal(got, c.want) {
+			t.Errorf("read %v: taints %v, want %v", c.read, got, c.want)
+		}
+	}
+}
+
+// /readyz answers 503 while an Available block's AddressPartition is not
+// read yet, though its slices are published.
+func TestRunNotReadyUnreadPartition(t *testing.T) {
+	t.Parallel()
+	tn, f, _ := partitioned(t)
+	tn.api.eo.Spec = testEO().Spec
+	var answers atomic.Bool
+	f.err = errors.New("no answer")
+	f.onGet = func() {
+		if answers.Load() {
+			f.err = nil
+		}
+	}
+	r := startRun(t, tn)
+	if d := r.devices(t, 1); len(d[0].Taints) != 1 || d[0].Taints[0].Value != "Frozen" {
+		t.Errorf("device %+v, want it Frozen", d[0])
+	}
+	why := ""
+	for deadline := time.Now().Add(publishWait); !strings.Contains(why, "AddressPartition"); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("/readyz says %q after %s, want an AddressPartition not read yet", why, publishWait)
+		}
+		resp, err := http.Get(r.readyz)
+		if err != nil {
+			continue
+		}
+		b, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		why = string(b)
+	}
+	answers.Store(true)
+	r.waitReadyz(t, http.StatusOK, publishWait)
 }
 
 // A claim can be allocated before its block is withdrawn.
