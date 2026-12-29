@@ -24,7 +24,8 @@
 # again. With upgrade a helm upgrade changes the Pod's template. With
 # node the Pod's node is stopped until the Pod is evicted, about 6
 # minutes, and started again. Once the ControlTerm says Open again, ua-a
-# hangs up and ua-d answers. Then the relay is drained. tcpdump records
+# hangs up and ua-d answers. Then the relay is drained, and the run waits
+# NEWPOD_DRAIN_SECONDS, 900 by default, for it to end. tcpdump records
 # the packets of ua-a and ua-b on the network's bridge in
 # capture/bridge.pcap, through podman unshare, so CONTAINER_RUNTIME must
 # be podman. OUT_DIR gets what go run ./test/e2e/g2/newpod OUT_DIR
@@ -229,13 +230,30 @@ placing=()
 
 step "the drain of relay-1"
 "${kubectl[@]}" get relayepochs -o json >"$out/relayepochs-before-drain.json"
+# voip-controller deletes relay-1's Pod, and its log, once the relay ends.
+"${kubectl[@]}" logs -f -n "$ns" relay-1 -c relay >"$out/summary/relay-relay-1.log" &
+watcher+=("$!")
 mark drain
 drain "$ns" relay-1
-for ((i = 0; i < 90; i++)); do
-  ! relay_ended "$uid" >/dev/null 2>&1 || break
+ended=
+for ((i = 0; i < ${NEWPOD_DRAIN_SECONDS:-900} / 10; i++)); do
+  ! relay_ended "$uid" >/dev/null 2>&1 || { ended=1; break; }
   sleep 10
 done
+# The relay may have ended during the last sleep.
+[[ -n $ended ]] || ! relay_ended "$uid" >/dev/null 2>&1 || ended=1
 mark drained
+# A follower cut short lacks the end of the log; a Pod still there has it all.
+# kubectl logs may exit 0 with only an error of kubelet, so the whole log has
+# to begin with what was followed.
+followed=$out/summary/relay-relay-1.log whole=$out/relay-1.log.part
+if "${kubectl[@]}" logs -n "$ns" relay-1 -c relay >"$whole" 2>/dev/null &&
+  cmp -s -n "$(stat -c %s "$followed")" "$followed" "$whole"; then
+  mv "$whole" "$followed"
+fi
+rm -f "$whole"
+# Cleaning ends within 120 s; only then is the block's state after the drain.
+[[ -z $ended ]] || sleep 150
 kill "${watcher[@]}" 2>/dev/null || true
 watcher=()
 relay_epoch "$uid" >"$out/relayepoch.json"
