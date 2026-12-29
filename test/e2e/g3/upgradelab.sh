@@ -26,8 +26,9 @@
 # (docs/operations.md). Each step runs during a call of 180 s through relay-1
 # or relay-2.2, as its Call-ID picks, and the next waits until Kamailio's
 # executor has set each relay again: a step that changes the executor's
-# image also replaces Kamailio, which shares its Pod.
-# OUT_DIR gets what go run
+# image also replaces Kamailio, which shares its Pod. After the last step
+# relay-4, a relay of the new build, starts on worker-a, and up to 20 calls
+# of 20 s follow until one goes through it or fails. OUT_DIR gets what go run
 # ./test/e2e/g3/cmd/judge UPGRADE OUT_DIR reads, as on kind, at each step
 # media_flags's media-WHEN and helm's values in values-WHEN.json, and the log
 # of each Kamailio Pod that a step replaced in kamailio-pods/, with
@@ -69,6 +70,12 @@ set_again() {
   inc=$(k get controlterm kamailio-0 -o jsonpath='{.status.incarnation}') && fenced &&
     k get setauthorities -o json | jq -e --arg i "$inc" '$i != "" and (.items | length > 0 and
       all(.status.revision >= .spec.revision and .status.readBack == "Matched" and .status.incarnation == $i))'
+}
+
+relay4_ready() { k get -n voip-ns1 pod relay-4 -o json | jq -e 'any(.status.conditions[]?; .type == "Ready" and .status == "True")'; }
+relay4_candidate() {
+  local uid
+  uid=$(claim voip-ns1 relay-4 | jq -er .metadata.uid) && candidate "$uid"
 }
 
 # state WHEN writes the cluster as the judge reads it, and what the media
@@ -155,6 +162,7 @@ frozen=
 finish() {
   [[ -z $call ]] || { pkill -TERM -P "$call"; wait "$call"; } 2>/dev/null || true
   stop_follower
+  [[ -z ${nodes_pid:-} ]] || kill "$nodes_pid" 2>/dev/null || true
   [[ -z $frozen ]] || on "$b" 'sudo systemctl kill --signal CONT kubelet' || true
 }
 trap finish EXIT
@@ -213,6 +221,32 @@ during rollback upgrade dra-voip "$stage/chart-base" --reset-values -f "$out/bas
 during upgrade-2 "${upgrade[@]}"
 keep "$out/history.json" helm_dra history dra-voip -o json
 
+log "relay-4, of the new build"
+nodes_watch "${new[2]}" worker-a || fail "the watch of worker-a gave nothing"
+# A voip-controller that makes no Pod is late too.
+g2_relay voip-ns1 relay-4 worker-a nowait || k get -n voip-ns1 relays relay-4 >/dev/null || fail "relay-4 could not be created"
+ready=1
+wait_for "${UPGRADE_WAIT:-300}" relay4_ready || ready=
+nodes_unwatch
+[[ -n $ready ]] || late relay-4-ready "relay-4 is not Ready"
+wait_for "${UPGRADE_WAIT:-120}" relay4_candidate || late relay-4-candidate "relay-4 is no candidate"
+media_flags relay-4 || fail "RTPengine's arguments or the offer flags could not be read with relay-4"
+# Kamailio picks one of the three relays by the Call-ID: that 20 calls miss
+# relay-4 has a chance of 1 in 3000. A call that failed is the last one too,
+# whichever took it, so that the judge sees it.
+for i in {1..20}; do
+  g2_call "call-last-$i" 20s
+  if [[ $(<"$out/call-last-$i.exit") != 0 ]] || relay_media voip-ns1 relay-4; then
+    echo "last-$i" >"$out/last-call"
+    break
+  fi
+done
+if [[ ! -e $out/last-call ]]; then
+  # relay_media also fails when the log cannot be read.
+  k logs -n voip-ns1 relay-4 -c relay >"$out/relay-4.log" || fail "relay-4's log cannot be read"
+  (($(grep -c 'Confirmed peer address' "$out/relay-4.log") < 4)) || fail "a call went through relay-4 unseen"
+  late relay-4-calls "none of $i calls went through relay-4"
+fi
 # A step back past HEAD's schema is meant to fail, and the judge checks
 # that it did.
 rcs=("$out"/helm-*-rc.txt)
