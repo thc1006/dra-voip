@@ -1899,23 +1899,30 @@ func callUntil(cond string) string {
 }
 
 // d08Kubectl is the fake cluster of D08's lab driver: relay-a on block b1
-// of worker-a with claim u1, relay-b Pending in voip-ns2 until relay-a's
-// Pod is deleted, for want of a block from the second read on, and then
-// on b1 of worker-a with claim u2, dra-voip-node's Pod on worker-a replaced by pod/new, which registers in
-// boot b1, and worker-b's block, also named b1, free.
+// of worker-a with claim u1, relay-c on b2 with u3, relay-b Pending in
+// voip-ns2 until relay-a's Pod is deleted, for want of a block from the
+// second read on, and then on b1 of worker-a with claim u2, dra-voip-node's
+// Pod on worker-a replaced by pod/new, which registers in boot b1, and
+// worker-b's block, also named b1, free.
 const d08Kubectl = `count() { echo >>"$LAB_STATE/$1"; wc -l <"$LAB_STATE/$1"; }
 case "$*" in
+*"-n voip-ns1 resourceclaim -o json claim-c"*)
+  echo '{"metadata": {"uid": "u3"}, "status": {"allocation": {"devices": {"results": [{"device": "b2"}]}}}}' ;;
 *"-n voip-ns1 resourceclaim -o json claim"*)
   echo '{"metadata": {"uid": "u1"}, "status": {"allocation": {"devices": {"results": [{"device": "b1"}]}}}}' ;;
 *"-n voip-ns2 resourceclaim -o json claim"*)
   if [ -e "$LAB_STATE/relay-a-gone" ]; then
     echo '{"metadata": {"uid": "u2"}, "status": {"allocation": {"devices": {"results": [{"device": "b1"}]}}}}'
   else echo '{"metadata": {"uid": "u2"}, "status": {}}'; fi ;;
+*"pod relay-c "*resourceClaimStatuses*) echo claim-c ;;
 *resourceClaimStatuses*) echo claim ;;
-*"get relayepochs -o json"*) echo '{"items": [{"metadata": {"name": "re-1"}, "spec": {"claimUID": "u1", "epoch": "e1"}}]}' ;;
-*"get resourceslices -o json"*) echo '{"items": [{"spec": {"nodeName": "worker-a", "devices": [{"name": "b1", "taints": [{"key": "dra.voip/state", "value": "Serving"}]}]}},
+*"get relayepochs -o json"*) echo '{"items": [{"metadata": {"name": "re-1"}, "spec": {"claimUID": "u1", "epoch": "e1"}},
+  {"metadata": {"name": "re-3"}, "spec": {"claimUID": "u3", "epoch": "e3"}}]}' ;;
+*"get resourceslices -o json"*) echo '{"items": [{"spec": {"nodeName": "worker-a", "devices": [{"name": "b1", "taints": [{"key": "dra.voip/state", "value": "Serving"}]}, {"name": "b2"}]}},
   {"spec": {"nodeName": "worker-b", "devices": [{"name": "b1"}]}}]}' ;;
-*setauthorities*) echo '{"items": [{"spec": {"claimUID": "u1", "candidate": true, "revision": 1}, "status": {"revision": 1, "readBack": "Matched"}},
+*setauthorities*)
+  echo '{"items": [{"spec": {"claimUID": "u3", "candidate": true, "revision": 1}, "status": {"revision": 1, "readBack": "Matched"}},
+  {"spec": {"claimUID": "u1", "candidate": true, "revision": 1}, "status": {"revision": 1, "readBack": "Matched"}},
   {"spec": {"claimUID": "u2", "candidate": true, "revision": 1}, "status": {"revision": 1, "readBack": "Matched"}}]}' ;;
 *"delete -n voip-ns1 pod/relay-a"*) touch "$LAB_STATE/relay-a-gone" ;;
 *"pod relay-a --ignore-not-found -o name"*) [ -e "$LAB_STATE/relay-a-gone" ] || echo pod/relay-a ;;
@@ -1926,7 +1933,8 @@ case "$*" in
   [ "$(count pending)" -gt 1 ] || why="3 Insufficient cpu"
   echo '{"spec": {}, "status": {"conditions": [{"type": "PodScheduled", "status": "False", "reason": "Unschedulable",
   "message": "0/3 nodes are available: '"$why"'."}]}}' ;;
-*"pod relay-a -o jsonpath={.status.containerStatuses"*) echo containerd://cid ;;
+*"pod relay-"[ac]" -o jsonpath={.status.containerStatuses"*) echo containerd://cid ;;
+*"logs -n voip-ns1 relay-c -c relay"*) printf 'Confirmed peer address\n%.0s' 1 2 3 4 ;;
 *"logs -n voip-ns1 relay-a -c relay"*) [ "$(count media)" -lt 2 ] || printf 'Confirmed peer address\n%.0s' 1 2 3 4 ;;
 *"get node worker-a -o jsonpath={.status.nodeInfo.bootID}"*) echo b1 ;;
 *"get node worker-a -o jsonpath={.status.addresses"*) echo 10.78.0.11 ;;
@@ -1939,8 +1947,11 @@ case "$*" in
 *"--field-selector spec.nodeName=worker-a -o name"*) if [ -e "$LAB_STATE/deleted" ]; then echo pod/new; else echo pod/old; fi ;;
 *"delete -n dra-voip-system pod/old"*) touch "$LAB_STATE/deleted" ;;
 *"logs -n dra-voip-system pod/new"*) echo 'dravoip-event {"kind": "register-result", "bootID": "b1", "data": {"attempt": 1}}'
-  echo 'dravoip-event {"kind": "relay-connected", "data": {"claim": "u1", "epoch": "e1"}}' ;;
-*"logs -n dra-voip-system pod/old"*) echo 'dravoip-event {"kind": "relay-connected", "data": {"claim": "u1", "epoch": "e1"}}' ;;
+  echo 'dravoip-event {"kind": "relay-connected", "data": {"claim": "u1", "epoch": "e1"}}'
+  echo 'dravoip-event {"kind": "relay-connected", "data": {"claim": "u3", "epoch": "e3"}}' ;;
+*"logs -n dra-voip-system pod/old"*)
+  echo 'dravoip-event {"kind": "relay-connected", "data": {"claim": "u1", "epoch": "e1"}}'
+  echo 'dravoip-event {"kind": "relay-connected", "data": {"claim": "u3", "epoch": "e3"}}' ;;
 *"get -n dra-voip-system pod/old -o json"*)
   n=0
   [ ! -e "$LAB_STATE/acted" ] || n=1
@@ -1970,9 +1981,10 @@ func d08Lab(t *testing.T, first string, files ...string) (env []string, calls, o
 	}
 	labfake.WriteFiles(t, map[string]string{
 		filepath.Join(state, "builds", "b1", "needs-revert"): `{"schema": 1, "runID": "g3-d08"}`,
-		filepath.Join(stage, "bin", "g0run"): "#!/bin/sh\necho \"g0run $*\" >>" + calls + "\nwhile [ $# -gt 0 ]; do [ \"$1\" != -out ] || o=$2; shift; done\n" +
+		filepath.Join(stage, "bin", "g0run"): "#!/bin/sh\necho \"g0run $*\" >>" + calls + "\n[ \"$1\" != judge ] || exit 0\nwhile [ $# -gt 0 ]; do [ \"$1\" != -out ] || o=$2; shift; done\n" +
 			"lost=0\n[ ! -e \"$LAB_STATE/lost-${o##*/}\" ] || lost=1\nmkdir -p \"$o\"\n" +
-			"echo '{\"directions\": [{\"loss\": {\"endToEnd\": {\"denominator\": 10, \"lost\": '$lost'}}}, {\"loss\": {\"endToEnd\": {\"denominator\": 10, \"lost\": 0}}}]}' >\"$o/run.json\"\n" +
+			"more=', {\"loss\": {\"endToEnd\": {\"denominator\": 10, \"lost\": 0}}}, {\"loss\": {\"endToEnd\": {\"denominator\": 10, \"lost\": 0}}}'\n" +
+			"echo '{\"directions\": [{\"loss\": {\"endToEnd\": {\"denominator\": 10, \"lost\": '$lost'}}}, {\"loss\": {\"endToEnd\": {\"denominator\": 10, \"lost\": 0}}}'\"$more\"']}' >\"$o/run.json\"\n" +
 			callUntil(`[ -e "$LAB_STATE/identity-after" ]`),
 		filepath.Join(out, "x"): "",
 		filepath.Join(bin, "ssh"): "#!/bin/bash\nfor a; do case $a in dravoip@*) h=$a ;; esac; done\necho \"ssh $h ${@: -1}\" >>" + calls + "\nin=$(cat)\n" +
@@ -2000,11 +2012,11 @@ func runD08(t *testing.T, env []string, out string) ([]byte, error) {
 	return b, err
 }
 
-// d08lab.sh lists relay-a, then relay-b Pending for want of a block, and
-// during relay-a's call replaces dra-voip-node's Pod on worker-a, waits for
-// the new one to be Ready, and reads relay-a's identity before and after;
-// then it deletes relay-a, and once relay-b runs on relay-a's block, calls
-// through it.
+// d08lab.sh lists relay-a and relay-c, then relay-b Pending for want of a
+// block, and during the calls through both replaces dra-voip-node's Pod on
+// worker-a, waits for the new one to be Ready, and reads both relays'
+// identity before and after; then it deletes relay-a, and once relay-b runs
+// on relay-a's block, calls through relay-b and relay-c, which stays.
 func TestD08LabDriver(t *testing.T) {
 	t.Parallel()
 	env, calls, out := d08Lab(t, "")
@@ -2013,26 +2025,31 @@ func TestD08LabDriver(t *testing.T) {
 	}
 	b, _ := os.ReadFile(calls)
 	want := []string{`{"name":"relay-a","namespace":"voip-ns1"},"spec":{"nodeNames":["worker-a"]}}`, "wait -n voip-ns1 --for=condition=Ready pod/relay-a",
+		`{"name":"relay-c","namespace":"voip-ns1"},"spec":{"nodeNames":["worker-a"]}}`, "wait -n voip-ns1 --for=condition=Ready pod/relay-c",
 		`{"name":"relay-b","namespace":"voip-ns2"},"spec":{"nodeNames":["worker-a"]}}`, "pod relay-b -o json\n", "pod relay-b -o json\n",
 		"ssh dravoip@10.78.0.11 sudo crictl inspecti -q 'dra-voip-node:t'", "get nodes worker-a --watch",
 		"logs -n voip-ns1 relay-a -c relay", "ssh dravoip@10.78.0.11 sudo bash -s", "delete -n dra-voip-system pod/old", "logs -n dra-voip-system pod/new",
 		"wait -n dra-voip-system --for=condition=Ready pod/new", "ssh dravoip@10.78.0.11 sudo bash -s",
-		"delete -n voip-ns1 pod/relay-a", "-n voip-ns2 resourceclaim -o json claim", "pod relay-a --ignore-not-found -o name",
-		"wait -n voip-ns2 --for=condition=Ready pod/relay-b", "get endpointownerships,relayepochs,resourceslices -o json", "-out " + out + "/call-b "}
-	if !labfake.InOrder(string(b), want) || !strings.Contains(string(b), " -out "+out+"/call-a ") || strings.Count(string(b), "pod/relay-b") != 1 {
-		t.Errorf("d08lab.sh's steps are not %q in order with relay-a's call and one wait for relay-b to be Ready:\n%s", want, b)
+		"g0run judge -dir " + out + "/call-a -oracle ", "delete -n voip-ns1 pod/relay-a", "-n voip-ns2 resourceclaim -o json claim", "pod relay-a --ignore-not-found -o name",
+		"wait -n voip-ns2 --for=condition=Ready pod/relay-b", "get endpointownerships,relayepochs,resourceslices -o json",
+		"get setauthorities -o json", "-out " + out + "/call-b "}
+	if !labfake.InOrder(string(b), want) || !strings.Contains(string(b), " -out "+out+"/call-a ") || strings.Count(string(b), "pod/relay-b") != 1 || strings.Contains(string(b), "delete -n voip-ns1 pod/relay-c") {
+		t.Errorf("d08lab.sh's steps are not %q in order with the first calls, one wait for relay-b to be Ready and relay-c kept:\n%s", want, b)
 	}
-	for call, d := range map[string]string{"call-a": "60s", "call-b": "20s"} {
+	for call, args := range map[string]string{"call-a": " -duration 60s\n", "call-b": " -duration 20s\n"} {
 		if !slices.ContainsFunc(slices.Collect(strings.Lines(string(b))), func(l string) bool {
-			return strings.Contains(l, " -out "+out+"/"+call+" ") && strings.HasSuffix(l, " -duration "+d+"\n")
+			return strings.Contains(l, " -out "+out+"/"+call+" ") && strings.HasSuffix(l, args) &&
+				strings.Contains(l, "g0run lab variant -case crosstalk -variant different-relay -purpose check -oracle ")
 		}) {
-			t.Errorf("d08lab.sh ran no %s of %s:\n%s", call, d, b)
+			t.Errorf("d08lab.sh ran no %s with%s:\n%s", call, args, b)
 		}
 	}
-	before, _ := os.ReadFile(filepath.Join(out, "identity-before.txt"))
-	after, _ := os.ReadFile(filepath.Join(out, "identity-after.txt"))
-	if string(before) != "epoch re-1 e1\ntaints dra.voip/state=Serving\nrelay 100 5\nrtpengine 101 6\ngate 777\n" || string(after) != string(before) {
-		t.Errorf("identity before %q, after %q, want relay-a's five lines twice", before, after)
+	for relay, want := range map[string]string{"": "epoch re-1 e1\ntaints dra.voip/state=Serving\n", "-relay-c": "epoch re-3 e3\ntaints \n"} {
+		before, _ := os.ReadFile(filepath.Join(out, "identity-before"+relay+".txt"))
+		after, _ := os.ReadFile(filepath.Join(out, "identity-after"+relay+".txt"))
+		if string(before) != want+"relay 100 5\nrtpengine 101 6\ngate 777\n" || string(after) != string(before) {
+			t.Errorf("identity before%s %q, after %q, want the relay's five lines twice", relay, before, after)
+		}
 	}
 	m, _ := os.ReadFile(filepath.Join(out, "marks.tsv"))
 	if !labfake.InOrder(string(m), []string{"relay-b-pending\t", "identity-before\t", "node-delete\t", "node-ready\t", "identity-after\t"}) {
@@ -2167,7 +2184,7 @@ func TestD08LabUpgrades(t *testing.T) {
 // on to its end.
 func TestD08LabDriverStops(t *testing.T) {
 	t.Parallel()
-	const restart = "the call through relay-a and the restart of dra-voip-node"
+	const restart = "the calls through both relays and the restart of dra-voip-node"
 	for _, tc := range []struct {
 		first, reason, step string
 		files               []string
@@ -2177,17 +2194,23 @@ func TestD08LabDriverStops(t *testing.T) {
 		{first: `*"-n voip-ns2 resourceclaim -o json claim"*) echo '{"status": {"allocation": {}}}'; exit 0 ;;`,
 			reason: "relay-b's claim is allocated", step: "relay-b waits"},
 		{first: `*"get resourceslices -o json"*) echo '{"items": [{"spec": {"nodeName": "worker-b", "devices": [{"name": "b1", "taints": [{}]}]}}]}'; exit 0 ;;`,
-			reason: "the block of worker-b is not free", step: "relay-b waits"},
+			reason: "a block of worker-b is not free", step: "relay-b waits"},
 		{first: `*"wait -n dra-voip-system --for=condition=Ready pod/new"*) exit 1 ;;
   *"get -n dra-voip-system pod/new -o json"*) echo '{"metadata": {"name": "node-new"}}'; exit 0 ;;`,
 			reason: "dra-voip-node's Pod on worker-a is not Ready", step: restart, unmarked: "node-ready"},
 		{first: `*"delete -n dra-voip-system pod/old"*) exit 1 ;;`,
 			reason: "dra-voip-node's Pod on worker-a was not replaced", step: restart, unmarked: "node-ready"},
 		{first: `*"logs -n dra-voip-system pod/new"*) echo 'dravoip-event {"kind": "register-result", "bootID": "b1", "data": {"attempt": 1}}'; exit 0 ;;`,
-			reason: "relay-a did not connect to dra-voip-node again", step: restart},
-		{files: []string{"nogate"}, reason: "relay-a has not one gate", step: restart},
-		{files: []string{"changed"}, reason: "relay-a changed in the restart of dra-voip-node", step: restart},
-		{files: []string{"lost-call-a"}, reason: "packets of the call through relay-a were lost", step: restart},
+			reason: "a relay did not connect to dra-voip-node again", step: restart},
+		{first: `*"logs -n dra-voip-system pod/new"*) echo 'dravoip-event {"kind": "register-result", "bootID": "b1", "data": {"attempt": 1}}'
+  echo 'dravoip-event {"kind": "relay-connected", "data": {"claim": "u1", "epoch": "e1"}}'; exit 0 ;;`,
+			reason: "a relay did not connect to dra-voip-node again", step: restart},
+		{files: []string{"nogate"}, reason: "a relay has not one gate", step: restart},
+		{files: []string{"changed"}, reason: "a relay changed in the restart of dra-voip-node", step: restart},
+		{first: `*"get resourceslices -o json"*) t='[]'; [ ! -e "$LAB_STATE/deleted" ] || t='[{"key": "k", "value": "v"}]'
+  echo '{"items": [{"spec": {"nodeName": "worker-a", "devices": [{"name": "b1"}, {"name": "b2", "taints": '"$t"'}]}}, {"spec": {"nodeName": "worker-b", "devices": [{"name": "b1"}]}}]}'; exit 0 ;;`,
+			reason: "a relay changed in the restart of dra-voip-node", step: restart},
+		{files: []string{"lost-call-a"}, reason: "packets of the calls through relay-a and relay-c were lost", step: restart},
 		{first: `*"pod relay-a --ignore-not-found -o name"*) echo pod/relay-a; exit 0 ;;`,
 			reason: "voip-controller created relay-a again", step: "relay-a's end"},
 		// The D08 judge reads relay-b as kept on the block when summary/4-relay-b.json exists.
@@ -2198,7 +2221,7 @@ func TestD08LabDriverStops(t *testing.T) {
 		{first: `*"-n voip-ns2 resourceclaim -o json claim"*) [ -e "$LAB_STATE/relay-a-gone" ] || { echo '{"metadata": {"uid": "u2"}, "status": {}}'; exit 0; }
   echo '{"metadata": {"uid": "u2"}, "status": {"allocation": {"devices": {"results": [{"device": "b2"}]}}}}'; exit 0 ;;`,
 			reason: "relay-b runs on worker-a with b2, not on worker-a with b1", step: "relay-b takes the block", absent: "summary/4-relay-b.json"},
-		{files: []string{"lost-call-b"}, reason: "packets of the call through relay-b were lost", step: "the call through relay-b"},
+		{files: []string{"lost-call-b"}, reason: "packets of the calls through relay-b and relay-c were lost", step: "the calls through relay-b and relay-c"},
 	} {
 		t.Run(tc.reason, func(t *testing.T) {
 			t.Parallel()
@@ -2690,7 +2713,7 @@ func TestLabDryRunD08(t *testing.T) {
 		t.Fatalf("run(%q) = %d, want 0", args, got)
 	}
 	dir := filepath.Join(ev, "D08", "node-pod-deleted")
-	for _, want := range []string{"hack/lab/g3.sh install /stage " + dir + " g2 blocks=1 seed=7\n", "test/e2e/g3/d08lab.sh " + dir + "\n"} {
+	for _, want := range []string{"hack/lab/g3.sh install /stage " + dir + " g2 blocks=2 seed=7\n", "test/e2e/g3/d08lab.sh " + dir + "\n"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("dry run printed\n%s\nwithout %q", out.String(), want)
 		}
