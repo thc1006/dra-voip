@@ -443,6 +443,7 @@ func TestTaggedUAList(t *testing.T) {
 	const both = "%q needs the tag proxy too, as %q has it"
 	const network = "the network of %q has the address of %q: add the line %q"
 	const inside = "the network of %q is inside that of %q: give each user agent in it a line with mask 32 instead"
+	const every = "%q needs the tag proxy too, as %q has it and %q is for every port"
 	const proxy = "1 192.0.2.9 32 5060 proxy"
 	bad := func(line string) [2]string { return [2]string{proxy + "\n" + line, fmt.Sprintf(form, line)} }
 	// untagged is refused beside the proxy.
@@ -500,6 +501,10 @@ func TestTaggedUAList(t *testing.T) {
 		{"1 192.0.2.0 24 5060 proxy\n1 192.0.2.8 29 5060", fmt.Sprintf(inside, "1 192.0.2.8 29 5060", "1 192.0.2.0 24 5060 proxy")},
 		{"1 192.0.2.8 29 0\n2 192.0.2.0 24 0 proxy", fmt.Sprintf(inside, "1 192.0.2.8 29 0", "2 192.0.2.0 24 0 proxy")},
 		{"2 192.0.2.8 29 0\n2 192.0.2.0 24 0 proxy", fmt.Sprintf(inside, "2 192.0.2.8 29 0", "2 192.0.2.0 24 0 proxy")},
+		// An address in group 2 is known without its port.
+		{proxy + "\n1 192.0.2.9 32 5070\n2 192.0.2.0 24 0 proxy", fmt.Sprintf(every, "1 192.0.2.9 32 5070", proxy, "2 192.0.2.0 24 0 proxy")},
+		{"1 192.0.2.8 29 5060 proxy\n1 192.0.2.9 32 5070\n2 192.0.2.8 29 0 proxy", fmt.Sprintf(every, "1 192.0.2.9 32 5070", "1 192.0.2.8 29 5060 proxy", "2 192.0.2.8 29 0 proxy")},
+		{"1 192.0.2.8 29 0 proxy\n1 192.0.2.9 32 5070\n2 192.0.2.9", fmt.Sprintf(every, "1 192.0.2.9 32 5070", "1 192.0.2.8 29 0 proxy", "2 192.0.2.9")},
 	} {
 		_, err := render(t, "--set", "kamailio.intermediaries=true", "--set", "kamailio.uaList="+c[0])
 		if want := "kamailio.uaList: " + c[1]; err == nil || !strings.Contains(err.Error(), want) {
@@ -518,7 +523,12 @@ func TestTaggedUAList(t *testing.T) {
 		"1 192.0.2.0 24 5060 proxy\n2 192.0.2.8 29 5070",
 		proxy + "\n1 192.0.2.8\n2 192.0.2.8 32\n2 198.51.100.0 24 0\n1 192.0.2.12 30 5060",
 		"1 192.0.2.0 28 0 proxy\n1 192.0.2.16 29 0",
+		proxy + "\n1 192.0.2.9 24 5070\n1 192.0.2.9 32 0 proxy\n2 192.0.2.9 32 0 proxy",
+		proxy + "\n1 192.0.2.9 32 5070\n2 192.0.2.16 28 0 proxy\n2 192.0.2.9 32 5060 proxy",
 		// Or an address of its own in a network of proxies.
+		"1 192.0.2.8 29 5060 proxy\n1 192.0.2.9 32 0\n2 192.0.2.8 29 0 proxy\n2 192.0.2.9 32 5070",
+		"1 192.0.2.8 29 5060 proxy\n1 192.0.2.9 32 5060\n2 192.0.2.8 29 0 proxy",
+		"1 192.0.2.9 32 5060\n1 192.0.2.10 32 5070 proxy\n2 192.0.2.8 29 0 proxy",
 		"1 192.0.2.8 29 0 proxy\n1 192.0.2.8 32 5060 ua",
 		"1 192.0.2.8 29 0 proxy\n2 192.0.2.9 32 0",
 		"1 192.0.2.8 29 5060 proxy\n1 192.0.2.9 32 0\n2 192.0.2.10 32 5060\n2 192.0.2.16 32 0",
