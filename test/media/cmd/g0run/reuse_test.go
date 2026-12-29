@@ -108,6 +108,21 @@ func TestReuse(t *testing.T) {
 		t.Errorf("reuse.json %s, %v; want c2 reusing c1's port, 1 stale, 2 forwarded, ua-b's tone heard at ua-c only, the flags", b, err)
 	}
 
+	// The same run on the lab, read by -dir.
+	lab := t.TempDir()
+	labUDPs := reuseUDPs("10.77.0.")
+	writeCapture(t, lab, pcapOf(t, labUDPs), len(labUDPs), 0)
+	for _, ua := range []string{"ua-c", "ua-d"} {
+		if err := os.CopyFS(filepath.Join(lab, ua), os.DirFS(filepath.Join(dir, ua))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	code, stdout, stderr = run2("reuse", "-dir", lab, "-g2", pairG2(t))
+	var l reuseOut
+	if err := json.Unmarshal([]byte(stdout), &l); code != 0 || err != nil || l.Reuse == nil || l.Stale != 1 || l.Forwarded != 2 || !l.Heard || l.OldPort.Addr().String() != "10.77.0.11" {
+		t.Errorf("the lab run: exit %d, stdout %q, stderr %q, %v; want the reuse on 10.77.0.11, heard", code, stdout, stderr, err)
+	}
+
 	pcap = pcap[:len(pcap)-3]
 	code, stdout, stderr = run2("reuse", "-out-root", root)
 	dir, _, _ = strings.Cut(stdout, "\n")
@@ -118,7 +133,8 @@ func TestReuse(t *testing.T) {
 	if code, _, stderr := run2("reuse", "-out-root", root); code != 1 || !strings.Contains(stderr, "g0run reuse: no capture") || got[2] != "" || got[3] != "" || got[4] != "80ns" {
 		t.Errorf("failed run: exit %d, stderr %q, ran %q; want 1, the error, no flags and 80 calls", code, stderr, got)
 	}
-	for _, args := range [][]string{{"reuse"}, {"reuse", "-out-root", root, "extra"}, {"reuse", "-out-root", root, "-max", "0"}} {
+	for _, args := range [][]string{{"reuse"}, {"reuse", "-out-root", root, "extra"}, {"reuse", "-out-root", root, "-max", "0"},
+		{"reuse", "-dir", lab}, {"reuse", "-out-root", root, "-g2", lab}, {"reuse", "-out-root", root, "-dir", lab, "-g2", lab}, {"reuse", "-dir", lab, "-g2", lab, "-max", "80"}} {
 		if code, _, stderr := run2(args...); code != 2 || !strings.Contains(stderr, "usage: g0run reuse -out-root DIR") {
 			t.Errorf("g0run %q: exit %d, stderr %q; want 2 and the usage", args, code, stderr)
 		}
