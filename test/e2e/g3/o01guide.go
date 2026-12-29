@@ -24,6 +24,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/thc1006/dra-voip/test/e2e/g1"
@@ -39,14 +40,24 @@ type GuideCommand struct {
 	Output, Stderr string
 }
 
-// guideSteps has, for each variant of O01, how the guide's commands that a
-// run has to follow begin, in the guide's order.
-var guideSteps = map[string][]string{
-	"maintenance": {
+// The guide's commands that a maintenance follows, as they begin, before
+// and after what the node was drained for.
+var (
+	drainSteps = []string{
 		"kubectl cordon ", "kubectl get node ", "dra-voip-plan drain -node ", "kubectl get relayepochs ", "kubectl get pods -A ",
-		"kubectl get resourceslices ", "kubectl drain ", "kubectl get pods -n dra-voip-system ", "kubectl get resourceslices ",
-		"kubectl get blockquarantines ", "kubectl get relaydrains ", "kubectl delete relaydrain ", "kubectl uncordon ",
-	},
+		"kubectl get resourceslices ", "kubectl drain ",
+	}
+	uncordonSteps = []string{
+		"kubectl get pods -n dra-voip-system ", "kubectl get resourceslices ", "kubectl get blockquarantines ",
+		"kubectl get relaydrains ", "kubectl delete relaydrain ", "kubectl uncordon ",
+	}
+)
+
+// guideSteps has the steps that a run of each variant of O01 follows, in
+// the guide's order.
+var guideSteps = map[string][]string{
+	"maintenance": slices.Concat(drainSteps, uncordonSteps),
+	"reboot":      slices.Concat(drainSteps, []string{"kubectl get endpointownership <record> -o json | nftrules "}, uncordonSteps),
 }
 
 // readRecords decodes the JSON objects of dir's file name. One that was cut
