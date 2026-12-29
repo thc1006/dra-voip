@@ -25,14 +25,14 @@
 # of ua-a's call only there. sipcase lab places the variant's scripted UAs
 # on the UA VMs, labcap captures the media bridge, and the queries, which
 # NG13 and a killed relay do not get, go out from cp. M08's calls beside ua-a's run in calls/NAME, and tcpdump on
-# worker-a records the gate's connection to RTPengine for that case and for
-# ng15-resend, which sends the call's rollbacks again from cp. For M14
-# one call runs there, and tcpdump records the gate's NG too; in retransmit
+# worker-a records the gate's connection to RTPengine for that case, for
+# ng15-race and for ng15-resend, which sends the call's rollbacks again from
+# cp. For M14 one call runs there, and tcpdump records the gate's NG too; in retransmit
 # and cancel-in-offer the gate, whose test build the runner installs then,
-# holds the call's offer; in ng15-late and ng15-past-drain it holds the reply
-# to a rollback. The second call of m06-hold runs in second. M19 and NG15 need
-# an install with rollback, and ng15-untracked one with untracked. OUT_DIR
-# gets what the runner's judges read.
+# holds the call's offer; in ng15-late, ng15-race and ng15-past-drain it holds
+# the reply to a rollback. The second call of m06-hold runs in second. M19 and
+# NG15 need an install with rollback, and ng15-untracked one with untracked.
+# OUT_DIR gets what the runner's judges read.
 # In a formal run, or a check with SIPCASE_NETEM=1, labcap puts the formal
 # runs' netem on the RTP ports of ua-a and ua-b for the whole call.
 # The driver fails at once if relay-1, the start of the captures or the
@@ -168,7 +168,7 @@ sip_scripts
 probes_start worker-a
 
 captures=()
-if [[ $kase == m08 || $kase == m14 || $SIPCASE_VARIANT == ng15-resend ]]; then
+if [[ $kase == m08 || $kase == m14 || $SIPCASE_VARIANT =~ ^ng15-(resend|race)$ ]]; then
   # shellcheck disable=SC2034 # capture's
   worker=$(jq -r .node "$out/relay.json")
   backend=$(kc get resourceslices -o json | jq -r --arg b "$(jq -r .block.name "$out/relay.json")" \

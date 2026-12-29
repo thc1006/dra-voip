@@ -212,6 +212,8 @@ func NG15(dir string) ([]g1.Observation, error) {
 		read = sip.ReadNG15Resend
 	case "late":
 		read = sip.ReadNG15Late
+	case "race":
+		read = sip.ReadNG15Race
 	case "past-drain":
 		read = sip.ReadNG15PastDrain
 	case "rtpengine", "gate":
