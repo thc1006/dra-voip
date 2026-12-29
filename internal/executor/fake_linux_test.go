@@ -34,7 +34,8 @@ import (
 )
 
 // fakeCtl answers the RPCs of the executor as Kamailio does, from tables
-// of string values and the nodes of its sets, which it loads from db; a
+// of string values and the nodes of its sets, which it loads from db, but
+// not while it has one whose URL is cut, for which connect fails too. A
 // node whose URL is down answers no ping, and one that is idle Kamailio
 // disabled for a while. fail makes a method fail, reply replaces its
 // answer, lose makes writes succeed without a change, calls lists each
@@ -44,6 +45,7 @@ type fakeCtl struct {
 	shv    map[string]int
 	db     *fakeDB
 	nodes  []Row
+	cut    map[string]bool
 	down   map[string]bool
 	idle   map[string]bool
 	fail   map[string]error
@@ -162,6 +164,9 @@ func (f *fakeCtl) Call(_ context.Context, method string, params ...any) ([]binrp
 		}
 		return nil, nil
 	case "rtpengine.reload":
+		if slices.ContainsFunc(f.nodes, func(n Row) bool { return f.cut[n.URL] }) {
+			return nil, &binrpc.Fault{Code: 500, Message: "Too short reload interval - try later"}
+		}
 		f.nodes = slices.Clone(f.db.rows)
 		return nil, nil
 	case "rtpengine.enable":

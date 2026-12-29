@@ -40,6 +40,8 @@ type Executor struct {
 	ctl  Ctl
 	db   Database
 	kube Kube
+	// connect fails if this host cannot connect to a member's URL.
+	connect func(member string) error
 	// lost is the error that found the record lost, at term lostTerm of the
 	// ControlTerm lostUID, whose recovery nonce was lostNonce, if any. Once
 	// set, the executor applies nothing until Kamailio restarts or an
@@ -94,7 +96,7 @@ func Open(dir string, ctl Ctl, db Database, k Kube) (*Executor, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Executor{dir: dir, lock: l, ctl: ctl, db: db, kube: k, retries: map[Row]retry{}, refused: map[string]string{}}, nil
+	return &Executor{dir: dir, lock: l, ctl: ctl, db: db, kube: k, connect: connectUDP, retries: map[Row]retry{}, refused: map[string]string{}}, nil
 }
 
 // Close releases the flock.

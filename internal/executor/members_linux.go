@@ -79,16 +79,14 @@ func (e *Executor) Reenable(ctx context.Context, list []v1alpha1.SetAuthority) e
 	if err != nil && !errors.Is(err, ErrRecordLost) {
 		return err
 	}
+	// Without nodes, writeRows takes every set for one that Kamailio lacks.
+	nodes, showErr := e.show(ctx)
 	rows, rowsErr := e.db.Rows(ctx)
 	if rowsErr == nil {
-		_, rowsErr = e.writeRows(ctx, rec, rows, list)
+		_, rowsErr = e.writeRows(ctx, rec, rows, nodes, list)
 	}
-	if err != nil {
+	if err := errors.Join(err, showErr); err != nil {
 		return errors.Join(err, rowsErr)
-	}
-	nodes, err := e.show(ctx)
-	if err != nil {
-		return errors.Join(rowsErr, err)
 	}
 	if rowsErr == nil {
 		reloaded, err := e.dropRows(ctx, rec, missed, rows, nodes, list)

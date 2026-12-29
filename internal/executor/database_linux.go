@@ -21,8 +21,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
+	"os"
 	"slices"
+	"strings"
 
+	"golang.org/x/sys/unix"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
@@ -33,7 +37,8 @@ import (
 // availability waits for the term check. When Kamailio does not hold the
 // set, it writes the rows and then reloads. Without a write it reloads at
 // most once in an incarnation, as for a Kamailio that started before its
-// database.
+// database. It refuses a set that Kamailio lacks while connect fails for
+// its member.
 func (e *Executor) loadSet(ctx context.Context, r Record, s v1alpha1.SetAuthoritySpec) error {
 	nodes, err := e.show(ctx)
 	if err != nil {
@@ -43,6 +48,11 @@ func (e *Executor) loadSet(ctx context.Context, r Record, s v1alpha1.SetAuthorit
 	if notShown == nil {
 		return nil
 	}
+	if lacks(nodes, Row{SetID: s.SetID, URL: s.Member}) {
+		if err := e.connect(s.Member); err != nil {
+			return fmt.Errorf("%w: member %s: %w", errRefused, s.Member, err)
+		}
+	}
 	l, err := e.kube.SetAuthorities.List(ctx, metav1.ListOptions{})
 	if err != nil {
 		return err
@@ -51,7 +61,7 @@ func (e *Executor) loadSet(ctx context.Context, r Record, s v1alpha1.SetAuthorit
 	if err != nil {
 		return err
 	}
-	written, err := e.writeRows(ctx, r, rows, l.Items)
+	written, err := e.writeRows(ctx, r, rows, nodes, l.Items)
 	if err != nil {
 		return err
 	}
@@ -76,13 +86,36 @@ func (e *Executor) reload(ctx context.Context, r Record) error {
 	return err
 }
 
+// lacks reports whether nodes, Kamailio's, have none of row.
+func lacks(nodes []node, row Row) bool {
+	return !slices.ContainsFunc(nodes, func(n node) bool { return n.SetID == row.SetID && n.URL == row.URL })
+}
+
+// connectUDP connects a UDP socket to member, udp:IPV4:PORT, as Kamailio
+// does, which has the executor's network. It sends nothing.
+func connectUDP(member string) error {
+	addr, ok := strings.CutPrefix(member, "udp:")
+	a, err := netip.ParseAddrPort(addr)
+	if !ok || err != nil || !a.Addr().Is4() {
+		return errors.New("its URL is not udp:IPV4:PORT")
+	}
+	fd, err := unix.Socket(unix.AF_INET, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return os.NewSyscallError("socket", err)
+	}
+	defer func() { _ = unix.Close(fd) }()
+	// net.Dial would set SO_BROADCAST and connect to a broadcast address.
+	return os.NewSyscallError("connect", unix.Connect(fd, &unix.SockaddrInet4{Addr: a.Addr().As4(), Port: int(a.Port())}))
+}
+
 // writeRows adds to old, the rows of the set database, the one of each
 // SetAuthority of list and of each available set without one, unless the
-// set has another row, which dropRows removes first. It disables each row
-// but those of the members that r makes available, so that Kamailio loads
-// every set, and the member of an unavailable one disabled. It reports
-// whether it wrote any row.
-func (e *Executor) writeRows(ctx context.Context, r Record, old []Row, list []v1alpha1.SetAuthority) (bool, error) {
+// set has another row, which dropRows removes first, or Kamailio, which
+// holds nodes, lacks the set and connect fails for its member. It disables
+// each row but those of the members that r makes available, so that
+// Kamailio loads every set, and the member of an unavailable one disabled.
+// It reports whether it wrote any row.
+func (e *Executor) writeRows(ctx context.Context, r Record, old []Row, nodes []node, list []v1alpha1.SetAuthority) (bool, error) {
 	rows := slices.Clone(old)
 	for i := range rows {
 		rows[i].Disabled = false
@@ -104,11 +137,14 @@ func (e *Executor) writeRows(ctx context.Context, r Record, old []Row, list []v1
 		}
 	}
 	written := false
-	for _, row := range rows {
+	for i, row := range rows {
 		// The record, not the API, says which sets are available: a spec
 		// may be an older leader's.
 		row.Disabled = retired[row] || !available(r, row.SetID, row.URL)
 		if slices.Contains(old, row) {
+			continue
+		}
+		if i >= len(old) && lacks(nodes, row) && e.connect(row.URL) != nil {
 			continue
 		}
 		e.loaded, written = "", true
@@ -184,7 +220,7 @@ func (e *Executor) dropRows(ctx context.Context, r Record, missed map[Row]bool, 
 		rows, err = e.db.Rows(ctx)
 	}
 	if err == nil {
-		_, err = e.writeRows(ctx, r, rows, list)
+		_, err = e.writeRows(ctx, r, rows, nodes, list)
 	}
 	if err != nil {
 		return false, errors.Join(stays, err)
