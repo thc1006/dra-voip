@@ -471,11 +471,13 @@ containers (pjsua 2.18, RTPengine mr26.0.1.30), three
 calls of 120 seconds with both UAs on VAD, two seconds of tone and then
 silence, gave a longest gap of 4.1 to 5.0 seconds between the packets one UA
 sent to the relay's media ports: RTP came every 5.0 seconds and RTCP every 4.5
-to 5.5 seconds. With `--no-vad`, as the lab's UAs run, the longest gap was 29 to
-40 ms. `g0run vad` runs such a call and `g0run send-gaps` measures it. Two
-runs stay for the lab, where dra-voip-node holds the blocks: a call with both
-UAs on VAD, and a UA cut off with its BYE and media dropped until after the
-block would reach Available, which must end Quarantined.
+to 5.5 seconds. With `--no-vad`, as in the lab's other calls with pjsua, the
+longest gap was 29 to 40 ms. `g0run vad` runs such a call and `g0run send-gaps`
+measures it. In three such calls with VAD
+[on the lab](docs/baselines/g3.md#q03), where dra-voip-node holds the blocks,
+the longest gap was 2.8 to 5.0 seconds. One run stays for the lab: a UA cut off
+with its BYE and media dropped until after the block would reach Available,
+which must end Quarantined.
 
 A counter can also be reset in place, as `nft reset counters` does, which keeps
 its handle. `dra-voip-node` quarantines the block when it reads a count other
