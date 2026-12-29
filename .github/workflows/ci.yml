@@ -429,7 +429,9 @@ jobs:
       # stricter than govulncheck: it fails on any advisory for those
       # versions, in gopacket, x/net and x/sys too, whether or not the code
       # calls the affected functions. The standard library is left to
-      # govulncheck.
+      # govulncheck. The one hit that is skipped names a module version that
+      # GitHub's advisory excludes: OSV keeps that upper bound only in
+      # database_specific, so it matches every later version.
       - name: Check every module of the build and tests with OSV
         run: |
           sets=$(make -s print-build-tags)
@@ -452,18 +454,23 @@ jobs:
           curl -fsS --proto '=https' --connect-timeout 10 --max-time 60 --retry 3 --retry-delay 10 \
             -H 'Content-Type: application/json' --data-binary @"$dir/query.json" \
             -o "$dir/osv.json" https://api.osv.dev/v1/querybatch
-          jq -r --slurpfile q "$dir/query.json" '$q[0].queries as $qs |
+          # GHSA-fjhj-hvgg-j937 affects this module below 1.3.0 only.
+          skip='["go.opentelemetry.io/otel/exporters/otlp/otlptrace@1.48.0 GHSA-fjhj-hvgg-j937"]'
+          jq -r --slurpfile q "$dir/query.json" --argjson skip "$skip" '$q[0].queries as $qs |
             if (.results | length) != ($qs | length) then
               error("OSV answered \(.results | length) of \($qs | length) queries")
             else . end |
-            .results | to_entries[] | select((.value.vulns // []) | length > 0) |
-            "::error::\($qs[.key].package.name)@v\($qs[.key].version): \([.value.vulns[].id] | join(" "))"' \
+            .results | to_entries[] | $qs[.key] as $m |
+            [.value.vulns[]?.id |
+              select("\($m.package.name)@\($m.version) \(.)" as $hit | $skip | index([$hit]) | not)] |
+            select(length > 0) |
+            "::error::\($m.package.name)@v\($m.version): \(join(" "))"' \
             "$dir/osv.json" >"$dir/advisories"
           if [[ -s $dir/advisories ]]; then
             cat "$dir/advisories"
             exit 1
           fi
-          echo "OSV lists no advisories for these modules."
+          echo "OSV lists no advisories for these modules beyond the skipped one."
       - name: Prune the build caches
         if: github.event_name != 'pull_request' && runner.environment == 'github-hosted' && steps.go-cache.outputs.cache-hit != 'true'
         run: find ~/.cache/go-build -type f -name '*-[ad]' -mmin +90 -delete
