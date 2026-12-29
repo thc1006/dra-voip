@@ -67,7 +67,7 @@ func wantItems(t *testing.T, rec map[string]string, with, without []string) {
 }
 
 // Neither a BYE nor a reply to one counts from a caller whose INVITE came
-// through a proxy; the callee's still do.
+// through a proxy, or whose BYE alone shows one; the callee's still do.
 func TestG2CallerIntermediary(t *testing.T) {
 	const id = "caller-proxy"
 	b := newNGBackend(t, false)
@@ -89,6 +89,17 @@ func TestG2CallerIntermediary(t *testing.T) {
 	caller.next(t, "SIP/2.0 200")
 	wantItems(t, k.recordWith(id, "eb", "er"), []string{"cm", "eb", "er"}, []string{"cb", "cr", "em"})
 	k.wantIntermediary("c", id)
+
+	c = k.dialFrom(caller, "caller-bye-proxy", u)
+	c.ack()
+	u.next(t, "ACK")
+	wantItems(t, k.recordWith(c.id, "ak"), []string{"ak"}, []string{"cm"})
+	c.cseq++
+	c.post(phoneVia(c.in("BYE", caller.addr, "")))
+	caller.next(t, "SIP/2.0 200")
+	calleeBye(t, c, caller, "200")
+	wantItems(t, k.recordWith(c.id, "eb", "er"), []string{"cm", "eb", "er"}, []string{"cb", "cr", "em"})
+	k.wantIntermediary("c", c.id)
 }
 
 // The same for a callee whose 200 has another proxy's Record-Route, and for
