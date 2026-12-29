@@ -21,8 +21,10 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"syscall"
@@ -76,7 +78,7 @@ func TestSendRefused(t *testing.T) {
 		want error
 		sent int
 	}{
-		{name: "one EPERM", errs: []error{syscall.EPERM}, sent: 2},
+		{name: "one EPERM", errs: []error{syscall.EPERM}, sent: 50},
 		{name: "two EPERMs", errs: []error{syscall.EPERM, syscall.EPERM}, want: syscall.EPERM},
 		{name: "another error", errs: []error{syscall.ENETUNREACH}, want: syscall.ENETUNREACH},
 	} {
@@ -84,11 +86,12 @@ func TestSendRefused(t *testing.T) {
 			conn := &refusingConn{errs: tc.errs}
 			var log strings.Builder
 			s := newSender(conn, playfile.Spec{UA: "ua-a", Freq: 400, Amplitude: 8000, Seconds: 1}, &log)
-			s.frames = s.frames[:2]
 			seq := s.seq
-			if err := s.send(t.Context(), &net.UDPAddr{}, 0, time.Now()); !errors.Is(err, tc.want) {
-				t.Errorf("send() = %v, want %v", err, tc.want)
-			}
+			synctest.Test(t, func(t *testing.T) {
+				if err := s.send(t.Context(), &net.UDPAddr{}, 0, time.Now()); !errors.Is(err, tc.want) {
+					t.Errorf("send() = %v, want %v", err, tc.want)
+				}
+			})
 			lines := slices.Collect(strings.Lines(log.String()))
 			if len(conn.sent) != tc.sent || len(lines) != tc.sent {
 				t.Fatalf("%d packets sent and %d logged, want %d of each", len(conn.sent), len(lines), tc.sent)
@@ -104,6 +107,25 @@ func TestSendRefused(t *testing.T) {
 	}
 }
 
+// A UA of many calls has a sender for each, most of which wait or end long
+// before their play file does.
+func TestSenderMemory(t *testing.T) {
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	s := newSender(&refusingConn{}, playfile.Spec{UA: "ua-a", Freq: 400, Amplitude: 8000, Seconds: 3900}, io.Discard)
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 1500*time.Millisecond)
+		defer cancel()
+		if err := s.send(ctx, &net.UDPAddr{}, 0, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	})
+	runtime.ReadMemStats(&after)
+	if got := after.TotalAlloc - before.TotalAlloc; got > 1<<20 {
+		t.Errorf("1.5 s of a play file of 3900 s took %d bytes, want at most 1 MiB", got)
+	}
+}
+
 func TestSendPlayFile(t *testing.T) {
 	rx, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
@@ -115,7 +137,7 @@ func TestSendPlayFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Close() }()
-	play := playfile.Spec{UA: "ua-a", Freq: 400, Amplitude: 8000, Seconds: 1}
+	play := playfile.Spec{UA: "ua-a", Freq: 400, Amplitude: 8000, Seconds: 2}
 	// Each line takes 5 ms to write, which must not delay the next packet,
 	// and each packet 1 ms, which must not delay its line's time.
 	var log slowLog
@@ -137,7 +159,7 @@ func TestSendPlayFile(t *testing.T) {
 	lines := strings.Split(strings.TrimSuffix(log.String(), "\n"), "\n")
 	buf := make([]byte, 2048)
 	var first rtp.Header
-	for i := range 50 {
+	for i := range 100 {
 		_ = rx.SetReadDeadline(time.Now().Add(30 * time.Second))
 		n, err := rx.Read(buf)
 		if err != nil {
@@ -172,7 +194,7 @@ func TestSendPlayFile(t *testing.T) {
 			t.Errorf("rtp-out.tsv line %d = %q, want it sent at %v with the packet's header and payload hash", i, lines[i], at)
 		}
 	}
-	if len(lines) != 50 {
-		t.Errorf("rtp-out.tsv has %d lines, want 50", len(lines))
+	if len(lines) != 100 {
+		t.Errorf("rtp-out.tsv has %d lines, want 100", len(lines))
 	}
 }

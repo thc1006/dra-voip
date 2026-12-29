@@ -25,7 +25,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"slices"
 	"syscall"
 	"time"
 
@@ -55,7 +54,8 @@ var codecs = map[int]codec{0: {g711.EncodeULaw, g711.DecodeULaw}, 8: {g711.Encod
 // marker bit and the payload's SHA-256.
 type sender struct {
 	conn   packetConn
-	frames [][]int16
+	play   playfile.Spec
+	second []int16 // the second of play that next is in
 	ssrc   uint32
 	seq    uint16
 	ts     uint32
@@ -64,10 +64,7 @@ type sender struct {
 }
 
 func newSender(conn packetConn, play playfile.Spec, log io.Writer) *sender {
-	s := &sender{conn: conn, log: log}
-	for f := range slices.Chunk(playfile.Build(play), inject.Samples) {
-		s.frames = append(s.frames, f)
-	}
+	s := &sender{conn: conn, play: play, log: log}
 	var b [10]byte
 	_, _ = rand.Read(b[:]) // never fails
 	s.ssrc, s.seq, s.ts = binary.BigEndian.Uint32(b[:]), binary.BigEndian.Uint16(b[4:]), binary.BigEndian.Uint32(b[6:])
@@ -81,14 +78,19 @@ func (s *sender) send(ctx context.Context, to *net.UDPAddr, pt int, start time.T
 	encode := codecs[pt].encode
 	t := time.NewTimer(time.Until(start))
 	defer t.Stop()
-	for k := 0; s.next < len(s.frames); k++ {
+	const perSecond = playfile.PeriodSamples / inject.Samples
+	for k := 0; s.next < s.play.Seconds*perSecond; k++ {
+		i := s.next % perSecond
+		if i == 0 {
+			s.second = playfile.Second(s.play, s.next/perSecond)
+		}
 		select {
 		case <-t.C:
 		case <-ctx.Done():
 			return nil
 		}
 		f := make([]byte, 0, inject.Samples)
-		for _, x := range s.frames[s.next] {
+		for _, x := range s.second[i*inject.Samples : (i+1)*inject.Samples] {
 			f = append(f, encode(x))
 		}
 		p := inject.Packet(k == 0, s.seq, s.ts, s.ssrc, f)

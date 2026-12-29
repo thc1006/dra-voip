@@ -33,7 +33,8 @@ func sine(freq, amp, phase float64, i int) int {
 }
 
 func TestBuildMarkersInPlace(t *testing.T) {
-	spec := playfile.Spec{UA: "ua-a", Freq: 643, Amplitude: 8192, Phase: 0.3, Seconds: 3}
+	// 643.4 Hz has no whole number of periods in a second, so the three seconds differ.
+	spec := playfile.Spec{UA: "ua-a", Freq: 643.4, Amplitude: 8192, Phase: 0.3, Seconds: 3}
 	b := playfile.Build(spec)
 	if len(b) != 3*8000 {
 		t.Fatalf("%d samples, want %d", len(b), 3*8000)
@@ -52,8 +53,8 @@ func TestBuildMarkersInPlace(t *testing.T) {
 		}
 	}
 	for i, v := range b {
-		if i%8000 >= 160 && int(v) != sine(643, 8192, 0.3, i) {
-			t.Fatalf("sample %d is %d, want the tone's %d", i, v, sine(643, 8192, 0.3, i))
+		if i%8000 >= 160 && int(v) != sine(643.4, 8192, 0.3, i) {
+			t.Fatalf("sample %d is %d, want the tone's %d", i, v, sine(643.4, 8192, 0.3, i))
 		}
 	}
 }

@@ -52,13 +52,18 @@ func Magnitude(x []float64, freq, sampleRate float64, w Window) float64 {
 	return cmplx.Abs(sum)
 }
 
-// Sine returns n samples of amplitude*sin(2*pi*freq*t/sampleRate + phase), rounded half to even
+// Sample returns amplitude*sin(2*pi*freq*t/sampleRate + phase), rounded half to even
 // and clamped to the int16 range.
+func Sample(freq, amplitude, phase, sampleRate float64, t int) int16 {
+	v := math.RoundToEven(amplitude * math.Sin(2*math.Pi*freq*float64(t)/sampleRate+phase))
+	return int16(min(max(v, math.MinInt16), math.MaxInt16))
+}
+
+// Sine returns the first n samples of the tone that Sample gives.
 func Sine(freq, amplitude, phase, sampleRate float64, n int) []int16 {
 	out := make([]int16, n)
 	for t := range out {
-		v := math.RoundToEven(amplitude * math.Sin(2*math.Pi*freq*float64(t)/sampleRate+phase))
-		out[t] = int16(min(max(v, math.MinInt16), math.MaxInt16))
+		out[t] = Sample(freq, amplitude, phase, sampleRate, t)
 	}
 	return out
 }
