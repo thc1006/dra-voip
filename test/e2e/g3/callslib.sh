@@ -24,6 +24,8 @@ held='' probing=''
 # A driver may set further options of sipcase lab for the call that runs on
 # and for the probes, such as a login.
 call_to=() probe_to=()
+# A probe call lasts probe_s seconds; the other two limit probes_through.
+probe_s=2 probes_most=${B02_PROBES:-30} probes_limit=${B02_LIMIT:-780}
 
 sipcase() { "$stage/bin/sipcase" lab -ssh "$build/ssh" -sipua "$stage/bin/sipua" "$@"; }
 
@@ -49,11 +51,11 @@ call_end() {
   echo "$rc" >"$out/call.exit"
 }
 
-# probes_start PERIOD places a call of 2 s into OUT/probes/N every PERIOD
+# probes_start PERIOD places a call of probe_s into OUT/probes/N every PERIOD
 # seconds, or as soon as the one before it has ended when that took
 # longer, until probes_end. OUT/probes.tsv lists each by N and its start.
 probes_start() {
-  echo '[{"id": "call", "action": "invite"}, {"id": "end", "action": "bye", "delay": "2s"}]' >"$out/probe-script.json"
+  printf '[{"id": "call", "action": "invite"}, {"id": "end", "action": "bye", "delay": "%ds"}]\n' "$probe_s" >"$out/probe-script.json"
   : >"$out/probes.tsv"
   (
     n=0 next=$SECONDS
@@ -78,9 +80,9 @@ probes_start() {
 # and stop one.
 # expansion exits with 1 while a probe is under way.
 probes_through() {
-  local most end=$((SECONDS + ${B02_LIMIT:-780})) after=$1
+  local most end=$((SECONDS + probes_limit)) after=$1
   shift
-  most=$(($(wc -l <"$out/probes.tsv") + ${B02_PROBES:-30}))
+  most=$(($(wc -l <"$out/probes.tsv") + probes_most))
   sleep "$after"
   until (cd "$root" && go run ./test/e2e/g3/cmd/expansion "$@" 2>/dev/null || true) | jq -e .first >/dev/null; do
     if (($(wc -l <"$out/probes.tsv") >= most || SECONDS >= end)); then

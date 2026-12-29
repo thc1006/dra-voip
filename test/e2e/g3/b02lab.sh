@@ -26,8 +26,10 @@
 # is a candidate, or was Ready and no candidate within 120 s, and then
 # until one went through it, as probes_through in callslib.sh. When it was
 # not Ready, OUT_DIR/gave-up has the time at which the driver stopped
-# waiting. OUT_DIR/plan.json has the planned times, and OUT_DIR/expansion.json
-# when the watches saw each step, the probes and the call's media gaps.
+# waiting. OUT_DIR/plan.json has the relays, blocks and calls at the start,
+# the planned times and the driver's deadlines, all times in seconds, and
+# OUT_DIR/expansion.json when the watches saw each step, the probes and the
+# call's media gaps.
 # OUT_DIR gets what go run ./test/e2e/g3/cmd/judge B02 OUT_DIR, or B01,
 # reads.
 
@@ -78,8 +80,14 @@ media() {
 
 relay_ready() { k get -n "$ns" pod relay-3 -o json | jq -e 'any(.status.conditions[]?; .type == "Ready" and .status == "True")' >/dev/null; }
 
-jq -n --arg arm "$arm" --argjson before "$before" --argjson period "$period" --argjson after "$after" \
-  '{arm: $arm, relays: 2, before: $before, period: $period, after: $after}' >"$out/plan.json"
+# g2_relay waits these times.
+pod_s=${pod_s:-60} ready_s=${ready_s:-300} candidate_s=${candidate_s:-120}
+k get endpointownerships -o json | jq --arg arm "$arm" --argjson before "$before" --argjson period "$period" --argjson after "$after" \
+  --argjson pod "$pod_s" --argjson ready "$ready_s" --argjson candidate "$candidate_s" \
+  --argjson probing "$probes_limit" --argjson probes "$probes_most" --argjson length "$probe_s" \
+  '{arm: $arm, relays: 2, blocks: ([.items[].spec.blocks[]] | length), before: $before, period: $period, after: $after,
+    deadlines: {pod: $pod, ready: $ready, candidate: $candidate, probing: $probing, probes: $probes},
+    load: {calls: 1, probes: 1, probeSeconds: $length}}' >"$out/plan.json"
 f02_timed "$out/relays-watch.json" relays -n "$ns"
 f02_timed "$out/pods-watch.json" pods -n "$ns"
 [[ $arm == baseline ]] || f02_timed "$out/claims-watch.json" resourceclaims -n "$ns"
