@@ -22,6 +22,7 @@ import (
 	"bytes"
 	"crypto/md5"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -97,8 +98,52 @@ func TestG2Rollback(t *testing.T) {
 			t.Error(err)
 		}
 	}
+	// A rollback that was sent and got no reply is an error of its own first.
+	if log := k.settledLog("ERROR: "); !regexp.MustCompile(`(?s)send_rtpp_command\(\): .* no available proxies\n[^\n]* G2-RESTORE-UNKNOWN `).MatchString(log) {
+		t.Errorf("log:\n%s\nwant the error of the query with no reply before the unknown outcome", log)
+	}
 	if log := k.settledLog("G4-ROLLBACK", "G2-RESTORE", "G2-PENDING"); strings.Count(log, "\n") != 2 {
 		t.Errorf("log:\n%s\nwant one refused rollback and one without a reply", log)
+	}
+}
+
+// A rejection that finds the relay disabled, as the executor leaves one that
+// ended, sends no rollback: Kamailio logs that it has no relay to ask, and
+// the outcome as unknown.
+func TestG2RollbackRelayDisabled(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startCfg(t, rollbackCfg, uaList, b.sock(1)+shortTries)
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u := newUA(t, "callee", answerSDP)
+	c := k.dial("rollback-disabled", offer, u)
+	u.re.Store(0)
+	k.sent = func() {
+		select {
+		case reject := <-u.later:
+			k.kamcmd("rtpengine.enable", "udp:"+b.addr, "0")
+			reject(488)
+		case <-time.After(5 * time.Second):
+			t.Error("the re-INVITE did not reach the callee")
+		}
+	}
+	if _, m := c.send("INVITE", hold); m.Status != 488 {
+		t.Errorf("re-INVITE: final response %d, want the callee's 488", m.Status)
+	}
+	k.sent = nil
+	if err := g0a.WaitLog(t.Context(), k.rt, k.name, "G2-RESTORE-UNKNOWN rc=-6 set=1 ci=rollback-disabled\n", 10*time.Second); err != nil {
+		t.Error(err)
+	}
+	for len(b.got) > 0 {
+		if req := <-b.got; bytes.Contains(req, []byte("6:dra-op")) {
+			t.Errorf("the disabled relay got a rollback:\n%s", req)
+		}
+	}
+	// test/e2e/g2/sip reads these two lines, which follow each other in the
+	// errors of one process.
+	log := k.settledLog("ERROR: ")
+	m := regexp.MustCompile(`(\d+\(\d+\)) ERROR: rtpengine .*: rtpp_function_call\(\): no available proxies\n *(\d+\(\d+\)) ERROR: <script>: G2-RESTORE-UNKNOWN `).FindStringSubmatch(log)
+	if m == nil || m[1] != m[2] || strings.Contains(log, "send_rtpp_command(): ") {
+		t.Errorf("log:\n%s\nwant no available proxies and then the unknown outcome, with nothing sent", log)
 	}
 }
 
