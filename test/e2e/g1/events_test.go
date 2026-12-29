@@ -204,6 +204,11 @@ dravoip-event {"seq":2,"bootID":"b","boottime":7,"realtime":8,"kind":"block-stat
 	}{
 		{"kubelet's error", `failed to open log file "0.log"`, 0},
 		{"kubelet's error after two events", log + `failed to open log file "0.log"`, 2},
+		{"no container's log, as on 2026-12-11", unread, 0},
+		{"no container's log, after two events", log + unread, 2},
+		{"another container's log after kubelet's error", log + unread + "time=x level=INFO msg=start\n" + log, 4},
+		{"another container's event after kubelet's error", log + unread + "dravoip-event {\"seq\":1}\n" + log, 4},
+		{"a cut event after kubelet's error", log + unread + "\n" + log + "dravoip-event {\n" + log, 4},
 		{"killed while it wrote an event", log + `dravoip-event {"seq":3,"bootID":"b","ki`, 2},
 		{"killed before it wrote the newline", log + `dravoip-event {"seq":3,"bootID":"b","kind":"stop"}`, 2},
 	} {

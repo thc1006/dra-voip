@@ -34,19 +34,24 @@ import (
 // ReadEvents returns the event record in the log of dra-voip-node or of
 // D11-G1's observer. A hard reset can leave zeros where the last lines of
 // the boot before were, and the next boot's first line follows them;
-// that line is read without the zeros. When kubelet cannot read a log, or
-// the rest of it, kubectl logs can exit 0 with a last line that says so.
-// Only that line, or one that a kill cut, has no newline. With an error
-// come the events before the line that it is about.
+// that line is read without the zeros. A line that LogCut refuses, or an
+// event that a kill cut, is an error. With an error come the events before
+// that line, and after an error of kubelet those of the lines that follow
+// it too.
 func ReadEvents(log io.Reader) ([]events.Event, error) {
 	var out []events.Event
+	var unread error
 	for e, err := range eventLines(log) {
-		if err != nil {
-			return out, err
+		switch {
+		case err == nil:
+			out = append(out, e)
+		case errors.Is(err, errKubelet):
+			unread = cmp.Or(unread, err)
+		default:
+			return out, cmp.Or(unread, err)
 		}
-		out = append(out, e)
 	}
-	return out, nil
+	return out, unread
 }
 
 // eventLines yields what ReadEvents reads, goes on after an event line it
@@ -59,12 +64,15 @@ func eventLines(log io.Reader) iter.Seq2[events.Event, error] {
 			switch {
 			case errors.Is(err, io.EOF) && text == "":
 				return
-			case errors.Is(err, io.EOF):
-				yield(events.Event{}, fmt.Errorf("the log ends at line %d in %q without a newline", n, text))
-				return
-			case err != nil:
+			case err != nil && !errors.Is(err, io.EOF):
 				yield(events.Event{}, err)
 				return
+			}
+			if cut := LogCut([]byte(text)); cut != nil {
+				if !yield(events.Event{}, fmt.Errorf("line %d: %w", n, cut)) {
+					return
+				}
+				continue
 			}
 			line, ok := strings.CutPrefix(strings.TrimLeft(text, "\x00"), events.Prefix)
 			if !ok {
