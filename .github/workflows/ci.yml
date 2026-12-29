@@ -180,11 +180,14 @@ jobs:
               # go.mod also sets the toolchain the tagged tests build with;
               # kamailiocfg tests call Kamailio with internal/binrpc and
               # internal/executor, which takes a lock file with internal/state
-              # and reads the dra.voip API types, and one runs RTPengine.
+              # and reads the dra.voip API types, one runs RTPengine, and one
+              # installs the chart on kube-apiserver.
               case $f in
                 test/media/* | config/* | internal/binrpc/* | internal/executor/* | internal/state/* | \
                   pkg/apis/dravoip/* | go.mod | go.sum | images/rtpengine/* | hack/build-images.sh | \
-                  hack/build-inputs_test.sh | hack/pull-image.sh) media=true ;;
+                  hack/build-inputs_test.sh | hack/pull-image.sh | \
+                  deployments/helm/dra-voip/templates/* | deployments/helm/dra-voip/crds/* | \
+                  deployments/helm/dra-voip/values.yaml | hack/fetch-control-plane.sh | hack/fetch-helm.sh) media=true ;;
               esac
               # The rollback job builds RTPengine 26.3 and runs it with the
               # gate, g2.cfg and pjsua-dtls; its Go files are listed below.
@@ -737,15 +740,15 @@ jobs:
   # Runs the tests behind build tags: the G.711 encoder against pjproject's
   # tables, which it downloads, kamailio -c on the G0 config, the binrpc
   # client and the G2 config against Kamailio and PostgreSQL in the pinned
-  # images and the RTPengine image it builds, which it runs with podman, the
-  # check of every pair of markers, and the g0a unit tests as the smoke run
-  # builds them.
+  # images and the RTPengine image it builds, which it runs with podman,
+  # voip-controller on kube-apiserver, the check of every pair of markers, and
+  # the g0a unit tests as the smoke run builds them.
   media:
     needs: changes
     if: needs.changes.outputs.media == 'true' && needs.changes.outputs.superseded != 'true' && needs.changes.outputs.stack-top != 'false'
     runs-on: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && vars.CI_RUNNER_CONTAINER || 'ubuntu-24.04' }}
-    # Above the kamailiocfg step's 12m, so that its own timeout names a hung test.
-    timeout-minutes: 20
+    # Above the kamailiocfg step's 20m, so that its own timeout names a hung test.
+    timeout-minutes: 35
     permissions:
       contents: read
     steps:
@@ -792,14 +795,23 @@ jobs:
             exit 1
           fi
           hack/pull-image.sh podman "$image"
+      # TestControllerHandover runs kube-apiserver with the chart; with
+      # CI=true it fails without them.
+      - name: Fetch kube-apiserver and etcd
+        timeout-minutes: 5
+        run: hack/fetch-control-plane.sh
+      - name: Fetch Helm
+        timeout-minutes: 5
+        run: hack/fetch-helm.sh
       # The timeout is a hang guard, not a speed check: a hung test fails
-      # with its name. The step takes up to 363 s on the hosted 4 CPU runner,
-      # of which only the tests' 273 s count toward -timeout; on a 6 CPU host
-      # with a rotational disk the tests took 435 s. The package also passes
-      # without the named test, so that one must report it passed.
+      # with its name. Without TestControllerHandover the step took up to about
+      # 560 s on the hosted 4 CPU runner, of which up to about 480 s, the tests'
+      # own time, count toward -timeout. That test takes about 200 s and can be
+      # the last to end. The package also passes without the named test, so that
+      # one must report it passed.
       - name: Test the Kamailio configs
         run: |
-          go test -tags g0a -timeout 12m -v ./test/media/kamailiocfg/ 2>&1 | tee "$RUNNER_TEMP/kamailiocfg.log"
+          go test -tags g0a -timeout 20m -v ./test/media/kamailiocfg/ 2>&1 | tee "$RUNNER_TEMP/kamailiocfg.log"
           grep -q '^--- PASS: TestG2RejectedReinviteKeepsNoPorts ' "$RUNNER_TEMP/kamailiocfg.log"
       # TestMarkerDistinctAll compares every pair of 7280 markers. Under the
       # -race of make test that takes minutes, so it sits behind the
