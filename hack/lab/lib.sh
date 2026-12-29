@@ -519,6 +519,21 @@ g2_relays() {
 # sides' RTP and RTCP.
 relay_media() { (($(k logs -n "$1" "$2" -c relay | grep -c 'Confirmed peer address') >= 4)); }
 
+# relay_identity NS POD prints what relay POD on worker-a keeps while it runs,
+# as handover.sh reads it on kind: its RelayEpoch, the taints its block
+# is published with, and what relay_ident prints of it.
+relay_identity() {
+  local c id
+  c=$(claim "$1" "$2")
+  k get relayepochs -o json | jq -r --arg c "$(jq -r .metadata.uid <<<"$c")" \
+    '.items[] | select(.spec.claimUID == $c) | "epoch \(.metadata.name) \(.spec.epoch)"'
+  k get resourceslices -o json | jq -r --arg d "$(jq -r '.status.allocation.devices.results[0].device' <<<"$c")" \
+    '.items[] | select(.spec.nodeName == "worker-a") | .spec.devices[] | select(.name == $d) |
+      "taints \([.taints[]? | "\(.key)=\(.value)"] | join(","))"'
+  id=$(k get -n "$1" pod "$2" -o jsonpath='{.status.containerStatuses[?(@.name=="relay")].containerID}')
+  on "$a" 'sudo bash -s' <<<"$(declare -f relay_ident)"$'\n'"relay_ident ${id#containerd://}"
+}
+
 # mark_id prints the run ID of the lab's mark to revert.
 mark_id() { jq -r .runID "$build/needs-revert"; }
 

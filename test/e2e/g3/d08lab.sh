@@ -79,21 +79,6 @@ unschedulable() {
 # the other side through the relay.
 heard() { jq -e '[.directions[].loss.endToEnd | .denominator > 0 and .lost == 0] | length == 2 and all' "$1" >/dev/null; }
 
-# identity NS POD prints what relay POD on worker-a keeps while it runs,
-# as handover.sh reads it on kind: its RelayEpoch, the taints its block
-# is published with, and what relay_ident prints of it.
-identity() {
-  local c id
-  c=$(claim "$1" "$2")
-  k get relayepochs -o json | jq -r --arg c "$(jq -r .metadata.uid <<<"$c")" \
-    '.items[] | select(.spec.claimUID == $c) | "epoch \(.metadata.name) \(.spec.epoch)"'
-  k get resourceslices -o json | jq -r --arg d "$(jq -r '.status.allocation.devices.results[0].device' <<<"$c")" \
-    '.items[] | select(.spec.nodeName == "worker-a") | .spec.devices[] | select(.name == $d) |
-      "taints \([.taints[]? | "\(.key)=\(.value)"] | join(","))"'
-  id=$(k get -n "$1" pod "$2" -o jsonpath='{.status.containerStatuses[?(@.name=="relay")].containerID}')
-  on "$a" 'sudo bash -s' <<<"$(declare -f relay_ident)"$'\n'"relay_ident ${id#containerd://}"
-}
-
 # nodes_of WHEN writes dra-voip-node's Pods on worker-a.
 nodes_of() { keep "$out/node-$1.json" k get pods -n dra-voip-system -l app.kubernetes.io/name=dra-voip-node --field-selector spec.nodeName=worker-a -o json; }
 
@@ -206,7 +191,7 @@ nodes_watch "$(k get -n dra-voip-system "$old" -o jsonpath='{.spec.containers[0]
 g2_call call-a "$length" &
 call=$!
 wait_for 120 media || fail "the media of both sides did not reach relay-a"
-identity voip-ns1 relay-a >"$out/identity-before.txt"
+relay_identity voip-ns1 relay-a >"$out/identity-before.txt"
 mark identity-before
 cluster before
 mark node-delete
@@ -221,7 +206,7 @@ nodes_unwatch
 new=$(node_pod worker-a)
 [[ -n $new && ($variant != node-pod-deleted || $new != "$old") ]] || fail "dra-voip-node's Pod on worker-a was not replaced"
 k get -n dra-voip-system "$new" -o json >"$out/node-pod-after.json" || true
-identity voip-ns1 relay-a >"$out/identity-after.txt"
+relay_identity voip-ns1 relay-a >"$out/identity-after.txt"
 mark identity-after
 cluster after
 # The judge fails a relay that had 60 s for it and did not connect.
