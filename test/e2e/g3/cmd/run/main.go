@@ -143,15 +143,15 @@ var cases = []g3.Case{
 	{ID: "M03", Driver: "test/e2e/g2/m03.sh", LabDriver: "test/e2e/g2/m03.sh", G2: true, Blocks: 2, BlocksOn: "worker-a",
 		Variants: []g3.Variant{{Name: "run"}}},
 	{ID: "M07", LabDriver: "test/e2e/g3/m07lab.sh", G2: true, Variants: []g3.Variant{
-		{Name: "sigterm", Env: []string{"M07_VARIANT=sigterm"}},
-		{Name: "sigkill", Env: []string{"M07_VARIANT=sigkill"}},
-		{Name: "new-sigterm", Env: []string{"M07_VARIANT=sigterm", "M07_CALL=new"}, Install: []string{"media-ports=256", "load-uas"}},
-		{Name: "new-sigkill", Env: []string{"M07_VARIANT=sigkill", "M07_CALL=new"}, Install: []string{"media-ports=256", "load-uas"}},
-		{Name: "api-sigkill", Env: []string{"M07_VARIANT=sigkill", "M07_CALL=api"}, Install: []string{"media-ports=256", "load-uas"}},
-		{Name: "ringing-sigterm", Env: []string{"M07_VARIANT=sigterm", "M07_CALL=ringing"}},
-		{Name: "ringing-sigkill", Env: []string{"M07_VARIANT=sigkill", "M07_CALL=ringing"}},
-		{Name: "bye-sigterm", Env: []string{"M07_VARIANT=sigterm", "M07_CALL=bye"}},
-		{Name: "bye-sigkill", Env: []string{"M07_VARIANT=sigkill", "M07_CALL=bye"}},
+		{Name: "sigterm", Env: []string{"M07_VARIANT=sigterm"}, Install: withSIPp},
+		{Name: "sigkill", Env: []string{"M07_VARIANT=sigkill"}, Install: withSIPp},
+		{Name: "new-sigterm", Env: []string{"M07_VARIANT=sigterm", "M07_CALL=new"}, Install: withSIPp},
+		{Name: "new-sigkill", Env: []string{"M07_VARIANT=sigkill", "M07_CALL=new"}, Install: withSIPp},
+		{Name: "api-sigkill", Env: []string{"M07_VARIANT=sigkill", "M07_CALL=api"}, Install: withSIPp},
+		{Name: "ringing-sigterm", Env: []string{"M07_VARIANT=sigterm", "M07_CALL=ringing"}, Install: withSIPp},
+		{Name: "ringing-sigkill", Env: []string{"M07_VARIANT=sigkill", "M07_CALL=ringing"}, Install: withSIPp},
+		{Name: "bye-sigterm", Env: []string{"M07_VARIANT=sigterm", "M07_CALL=bye"}, Install: withSIPp},
+		{Name: "bye-sigkill", Env: []string{"M07_VARIANT=sigkill", "M07_CALL=bye"}, Install: withSIPp},
 	}},
 	// M10's driver starts the relays itself.
 	{ID: "M10", LabDriver: "test/e2e/g2/gatefault-lab.sh", G2: true, RelayFaults: true, Blocks: 2, Variants: []g3.Variant{
@@ -226,6 +226,9 @@ var cases = []g3.Case{
 		{Name: "sigkill", Env: []string{"X03_VARIANT=sigkill"}},
 	}},
 }
+
+// withSIPp installs the lab for a driver that has SIPp place calls.
+var withSIPp = []string{"media-ports=256", "load-uas"}
 
 // d03Groups are D03's groups of fault points, as on kind.
 var d03Groups = []g3.Variant{

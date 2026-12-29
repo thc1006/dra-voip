@@ -219,6 +219,9 @@ func TestCasesAsDocumented(t *testing.T) {
 				if !slices.Equal(v.Env, w) {
 					t.Errorf("%s %s has %q, want %q", c.ID, v.Name, v.Env, w)
 				}
+				if c.ID == "M07" && !slices.Equal(v.Install, []string{"media-ports=256", "load-uas"}) {
+					t.Errorf("M07 %s installs %q, and its driver has SIPp place calls", v.Name, v.Install)
+				}
 			}
 		}
 	}
