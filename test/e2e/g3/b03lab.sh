@@ -101,9 +101,12 @@ no_pods() { k get -n "$kv_ns" pods -l "app.kubernetes.io/instance=relay-$1" -o j
 
 # shrink gives KubeVoIP as many relays as before. KubeVoIP keeps the
 # Deployment and the Service of a relay that its MediaRelay no longer has,
-# so shrink deletes them once the gateway has let go of that relay.
+# so shrink deletes them once the gateway has let go of that relay. The
+# gateway starts again then. In hostnetwork it gets no reply from a relay on
+# its own worker, so a taint keeps it off worker-a, where relay 0 runs.
 shrink() {
   local i
+  [[ $mode != hostnetwork ]] || k taint node worker-a "$kv_taint"
   resize "$had"
   wait_for 300 "kv_gateway $had"
   for ((i = had; i < 3; i++)); do
@@ -111,6 +114,15 @@ shrink() {
     wait_for 180 "no_pods $i"
   done
   wait_for 300 "kv_replicas $had"
+  [[ $mode != hostnetwork ]] || k taint node worker-a "$kv_taint-"
+}
+
+# answered holds when each relay of KubeVoIP has replied to its gateway.
+# shellcheck disable=SC2329 # wait_for calls it
+answered() {
+  local pod
+  pod=$(k get -n "$kv_ns" pods -l app.kubernetes.io/name=kamailio -o json | jq -r '.items[] | select(.metadata.deletionTimestamp == null).metadata.name')
+  (($(k logs -n "$kv_ns" "$pod" | grep -c 'relay-rtpengine-.* found, support for it enabled') == had))
 }
 
 # kubevoip_changes has KubeVoIP add a relay on worker-b, and removes it.
@@ -170,6 +182,7 @@ uid=$(claim_uid "$ns" relay-1)
 k delete -n "$ns" pod relay-1 --wait=false
 wait_for 180 "relay_ended $uid"
 beside ours kubevoip_changes
+wait_for 60 answered
 kv_login
 # shellcheck disable=SC2034 # callslib.sh reads it
 call_to=("${login[@]}" -number 102)
