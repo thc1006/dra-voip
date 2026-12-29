@@ -94,10 +94,118 @@ func exchanged(reqs []ngstream.Message, records []journal.Record, kept bool, cal
 	return fails, missing
 }
 
+// quiet returns why ua-b sent media, out, while it was on hold: from its
+// 200 to ua-a's hold, in b, its sip.log, until it got the resume.
+func quiet(b []SIPLine, out []Packet) (fails, voids []string) {
+	hold, resume := m09Moved[0], m09Moved[1]
+	from := final(b, true, hold).At
+	i := slices.IndexFunc(b, func(l SIPLine) bool { return !l.Sent && l.Status == 0 && l.Method == "INVITE" && l.CSeq == resume })
+	if from.IsZero() || i < 0 {
+		return nil, []string{"ua-b's sip.log does not show when its hold began and ended"}
+	}
+	n := 0
+	for _, p := range out {
+		if p.At.After(from) && p.At.Before(b[i].At) {
+			n++
+		}
+	}
+	if n > 0 {
+		fails = []string{fmt.Sprintf("ua-b sent %d packets while it was on hold", n)}
+	}
+	return fails, nil
+}
+
+// aroundHold returns the parts of w in which ua-a hears ua-b, by the clock of
+// a, ua-a's messages: until early before it sent the hold, if a is known to
+// have the first copy of that, and from a second after the 200 to the resume.
+// why says what of w is not judged.
+func aroundHold(w window, a []SIPLine, known bool, early time.Duration) (until, after window, why []string) {
+	part := func(from, to time.Time) window {
+		if w.from.IsZero() || !from.Before(to) {
+			why = append(why, "no time to judge ua-b's media in")
+			return window{}
+		}
+		return window{from, to}
+	}
+	if i := slices.IndexFunc(a, func(l SIPLine) bool { return l.Sent && l.Status == 0 && l.Method == "INVITE" && l.CSeq == m09Moved[0] }); i < 0 || !known {
+		why = append(why, "it is not known when ua-a sent the hold")
+	} else {
+		until = part(w.from, a[i].At.Add(-early))
+	}
+	if got := final(a, false, m09Moved[1]); got.Status != 200 {
+		why = append(why, "ua-a got no 200 to the resume, so no window follows it")
+	} else {
+		after = part(got.At.Add(time.Second), w.to)
+	}
+	if slices.ContainsFunc(a, func(l SIPLine) bool { return l.Sent && l.Method == "INVITE" && l.At.After(w.to.Add(-2*time.Second)) }) {
+		why = append(why, "ua-a sent a re-INVITE too late for the media after it to be judged")
+	}
+	return until, after, why
+}
+
+// m09Media returns why the media of r's call c, from t0 on, did not
+// follow the hold and the resume: ua-b hears ua-a throughout, and ua-a
+// hears ua-b but for the hold.
+func (r Run) m09Media(c call, t0 time.Time) (fails, voids, notes []string) {
+	fails, voids = quiet(r.B.SIP, r.B.Out)
+	w, unsure := r.span(c, t0, m09Length)
+	voids = append(voids, unsure...)
+	var until, after windows
+	bridge, aLog, bLog := r.bridgeLost() == "", r.Unread[r.A.Name+"/out/sip.log"] == "", r.Unread[r.B.Name+"/out/sip.log"] == ""
+	if r.own() == nil {
+		a, known := r.A.SIP, true
+		if r.cut(r.A) != nil {
+			// Its first copy of a message may be a later one.
+			a = slices.Concat(a, r.onBridge(c.ID), peerOf(r.B.SIP))
+			slices.SortStableFunc(a, func(x, y SIPLine) int { return x.At.Compare(y.At) })
+			known = bridge || bLog && reached(r.B.SIP, m09Moved[0])
+		}
+		u, f, why := aroundHold(w.a, a, known, r.Clock)
+		until, after, voids = windows{u, u, u}, windows{f, f, f}, append(voids, why...)
+	} else {
+		for _, p := range []struct {
+			by     string
+			w      window
+			a      []SIPLine
+			known  bool
+			before *window
+			behind *window
+		}{
+			{"ua-a's sip.log", w.a, r.A.SIP, aLog, &until.a, &after.a},
+			{"ua-b's sip.log", w.b, peerOf(r.B.SIP), bLog, &until.b, &after.b},
+			{"the bridge capture", w.bridge, r.onBridge(c.ID), bridge, &until.bridge, &after.bridge},
+		} {
+			var why []string
+			whole := p.known && !slices.ContainsFunc(p.a, func(l SIPLine) bool { return l.Missing > 0 })
+			*p.before, *p.behind, why = aroundHold(p.w, p.a, whole, 0)
+			for _, s := range why {
+				voids = append(voids, "by "+p.by+": "+s)
+			}
+		}
+	}
+	var ds []direction
+	if w != (windows{}) {
+		ds = append(ds, direction{r.A.Name, w})
+	}
+	for _, w := range []windows{until, after} {
+		if w != (windows{}) {
+			ds = append(ds, direction{r.B.Name, w})
+		}
+	}
+	// The windows leave the hold out, which apartGaps could not place.
+	if r.unclocked() == nil {
+		c.Holds = m09Moved[:1]
+	}
+	f, v, notes := r.mediaIn(c, ds...)
+	return append(fails, f...), append(voids, v...), notes
+}
+
 // M09 judges a run of M09-MVP: ua-a's hold and resume succeed, each with
 // an offer and an answer at the relay, and its codec change and added
-// video get 488 before any NG request. The call stays on its relay.
-func M09(r Run) []g1.Observation {
+// video get 488 before any NG request. The media follows the hold and
+// stays on the relay the call started with. notes are what the case
+// records and does not judge.
+func M09(r Run) (obs []g1.Observation, notes []string) {
 	t0, cs, c := r.setUp(m09Length)
 	t := r.Topology
 	a, _ := t.UA(r.A.Name)
@@ -141,11 +249,13 @@ func M09(r Run) []g1.Observation {
 	if lost != "" {
 		refusedVoids, ngVoids = append(refusedVoids, lost), append(ngVoids, lost)
 	}
+	media, mediaVoids, notes := r.m09Media(c, t0)
 	block, blockVoids := r.kept(c)
 	return []g1.Observation{
 		g1.NewObservation("m09-direction", fails, voids),
 		g1.NewObservation("m09-refused", refusals, refusedVoids),
 		g1.NewObservation("m09-ng", ng, ngVoids),
+		g1.NewObservation("m09-media", media, mediaVoids),
 		g1.NewObservation("m09-block", block, blockVoids),
-	}
+	}, notes
 }
