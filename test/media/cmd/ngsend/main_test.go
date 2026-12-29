@@ -32,6 +32,7 @@ import (
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/capture/pcaptest"
 )
 
 // epoch is a relay epoch as the gate writes it: 32 lowercase hex digits.
@@ -206,7 +207,7 @@ func TestUsage(t *testing.T) {
 	for _, args := range [][]string{nil, with("-ng", "nohost"), with("-requests", "/nonexistent"), with("-timeout", "0s"),
 		append(with("-claim", "2b56ae6c-a273-4b82-a384-a0d5e5449128"), "-epoch", "bd84b48c13d892e0dfbd4010cffde4df", "-replay", g2Capture),
 		append(with("-claim", "2b56ae6c-a273-4b82-a384-a0d5e5449128"), "-epoch", "bd84b48c13d892e0dfbd4010cffde4df", "-requests", "", "-replay", g2Capture, "-ng", "nohost"),
-		with("-claim", ""), with("-epoch", ""), with("-epoch", strings.ToUpper(epoch))} {
+		append(with("-claim", "u"), "-call", "c"), with("-claim", ""), with("-epoch", ""), with("-epoch", strings.ToUpper(epoch))} {
 		if code := run(t.Context(), args, &strings.Builder{}, &strings.Builder{}); code != 2 {
 			t.Errorf("ngsend %q: exit status %d, want 2", args, code)
 		}
@@ -311,5 +312,37 @@ func TestReplay(t *testing.T) {
 	errOut.Reset()
 	if code := run(t.Context(), args, &out, &errOut); code != 2 || out.Len() != 0 || !strings.Contains(errOut.String(), "two different requests with the cookie \""+cookie) {
 		t.Errorf("replay of two requests with one cookie: exit status %d, records %q, stderr %q; want 2, none and the cookie", code, out.String(), errOut.String())
+	}
+}
+
+// With -call only the requests of that call-id are sent.
+func TestReplayCall(t *testing.T) {
+	addr := gate(t, func(cookie string) []string { return []string{cookie + " d6:result2:oke"} })
+	request := func(cookie, call string) []byte {
+		return encode(cookie, []entry{{"call-id", call}, {"dra-claim-uid", "u"}, {"dra-relay-epoch", epoch}})
+	}
+	pcap := filepath.Join(t.TempDir(), "ng.pcap")
+	to := netip.MustParseAddrPort("10.77.0.11:16450")
+	var udps []capture.UDP
+	for i, call := range []string{"c1", "dra-rollback:c1", "c2", "dra-rollback:c1"} {
+		udps = append(udps, capture.UDP{At: time.Unix(int64(i), 0), Src: netip.MustParseAddrPort("10.77.0.10:2000"), Dst: to, Payload: request(strconv.Itoa(i), call)})
+	}
+	pcaptest.WriteUDP(t, pcap, udps)
+	args := []string{"-ng", addr, "-replay", pcap, "-claim", "u", "-epoch", epoch, "-timeout", "30s", "-call"}
+	for call, want := range map[string][]string{"dra-rollback:c1": {"1", "3"}, "c2": {"2"}, "c": nil} {
+		var out, errOut strings.Builder
+		code := run(t.Context(), append(args, call), &out, &errOut)
+		var got []string
+		for l := range strings.Lines(out.String()) {
+			var r record
+			if err := json.Unmarshal([]byte(l), &r); err != nil {
+				t.Fatal(err)
+			}
+			cookie, _, _ := strings.Cut(string(r.Sent), " ")
+			got = append(got, cookie)
+		}
+		if !slices.Equal(got, want) || (code == 0) != (want != nil) {
+			t.Errorf("-call %s: exit status %d, sent cookies %q, want %q; stderr %q", call, code, got, want, errOut.String())
+		}
 	}
 }

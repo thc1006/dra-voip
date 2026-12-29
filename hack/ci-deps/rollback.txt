@@ -29,6 +29,7 @@ test/media/baseline
 test/media/bridgenf
 test/media/calib
 test/media/capture
+test/media/capture/pcaptest
 test/media/cmd/ngsend
 test/media/containers
 test/media/containers/containertest

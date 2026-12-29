@@ -32,6 +32,7 @@ import (
 	"net/netip"
 	"os"
 	"os/signal"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -42,7 +43,7 @@ import (
 )
 
 const usage = `usage: ngsend -ng IP:PORT -requests FILE -claim UID -epoch EPOCH [-known CALL-ID,...] [-timeout 1s]
-       ngsend -ng IP:PORT -replay PCAP -claim UID -epoch EPOCH [-timeout 1s]
+       ngsend -ng IP:PORT -replay PCAP -claim UID -epoch EPOCH [-call CALL-ID] [-timeout 1s]
        ngsend -template ng02 -claim UID -epoch EPOCH -other-claim UID -other-epoch EPOCH
 
 ngsend sends, in order, the NG requests of FILE, each a JSON object
@@ -63,8 +64,9 @@ command it allows, so ngsend also refuses some requests the gate would
 refuse.
 
 With -replay, ngsend sends instead each datagram of the capture PCAP that
-carries the Claim UID and epoch, unchanged, in the order captured, one
-after the other. A request that repeats an earlier one is not sent again,
+carries the Claim UID and epoch, and with -call the call-id, unchanged, in
+the order captured, one after the other. A request that repeats an earlier
+one is not sent again,
 and stderr says how many do. The guard passes them, as each has already
 gone to the gate of those keys. ngsend refuses, with exit status 2, a
 capture with frames cut short, that ends inside a record, or that has two
@@ -107,6 +109,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	claim := f.String("claim", "", "")
 	epoch := f.String("epoch", "", "")
 	known := f.String("known", "", "")
+	call := f.String("call", "", "")
 	tmpl := f.String("template", "", "")
 	otherClaim := f.String("other-claim", "", "")
 	otherEpoch := f.String("other-epoch", "", "")
@@ -120,6 +123,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		err = errors.New("no -claim")
 	case *file != "" && *replay != "":
 		err = errors.New("both -requests and -replay")
+	case *call != "" && *replay == "":
+		err = errors.New("-call without -replay")
 	case *timeout <= 0:
 		err = fmt.Errorf("timeout %v", *timeout)
 	case f.NArg() > 0:
@@ -148,7 +153,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			addr, err = netip.ParseAddrPort(*ng)
 		}
 		if err == nil && *replay != "" {
-			reqs, err = captured(*replay, *claim, ep, stderr)
+			reqs, err = captured(*replay, *claim, ep, *call, stderr)
 		} else if err == nil {
 			var b []byte
 			if b, err = os.ReadFile(*file); err == nil {
@@ -252,11 +257,11 @@ func exchange(ctx context.Context, c *net.UDPConn, r request, timeout time.Durat
 }
 
 // captured returns the requests of the capture at path that carry claim and
-// epoch, each a datagram as captured, and says on stderr if it has fragments
+// epoch, and call unless it is "", each a datagram as captured, and says on stderr if it has fragments
 // that were not put together or requests that repeat an earlier one, as
 // retransmissions do. A repeat is left out, and a cookie on two different
 // requests is an error, as exchange tells replies apart by the cookie.
-func captured(path, claim string, epoch ids.EpochID, stderr io.Writer) ([]request, error) {
+func captured(path, claim string, epoch ids.EpochID, call string, stderr io.Writer) ([]request, error) {
 	udps, st, err := capture.ReadUDP(path)
 	if err != nil {
 		return nil, err
@@ -269,12 +274,15 @@ func captured(path, claim string, epoch ids.EpochID, stderr io.Writer) ([]reques
 		_, _ = fmt.Fprintf(stderr, "ngsend: %s has %d fragments not put together; a request among them is not sent\n", path, st.FragmentsDropped)
 	}
 	keys := [][]byte{appendValue(appendValue(nil, "dra-claim-uid"), claim), appendValue(appendValue(nil, "dra-relay-epoch"), epoch.String())}
+	if call != "" {
+		keys = append(keys, appendValue(appendValue(nil, "call-id"), call))
+	}
 	var reqs []request
 	repeats := 0
 	seen := map[string][]byte{}
 	for _, u := range udps {
 		cookie, body, ok := bytes.Cut(u.Payload, []byte(" "))
-		if !ok || !bytes.Contains(body, keys[0]) || !bytes.Contains(body, keys[1]) {
+		if !ok || slices.ContainsFunc(keys, func(k []byte) bool { return !bytes.Contains(body, k) }) {
 			continue
 		}
 		if first, ok := seen[string(cookie)]; ok {
@@ -291,7 +299,7 @@ func captured(path, claim string, epoch ids.EpochID, stderr io.Writer) ([]reques
 		_, _ = fmt.Fprintf(stderr, "ngsend: %s has %d repeated requests; each request is sent once\n", path, repeats)
 	}
 	if len(reqs) == 0 {
-		return nil, fmt.Errorf("no NG request of Claim UID %s and epoch %s in %s", claim, epoch, path)
+		return nil, fmt.Errorf("no NG request of Claim UID %s, epoch %s and call-id %q in %s", claim, epoch, call, path)
 	}
 	return reqs, nil
 }
