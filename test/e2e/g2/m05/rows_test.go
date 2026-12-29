@@ -22,6 +22,7 @@ import (
 	"maps"
 	"net/netip"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -261,5 +262,49 @@ func TestM05Journal(t *testing.T) {
 	l.Journal = []journal.Record{{Kind: journal.Seal}}
 	if o := journaled(l, testGates["R"]); o.Result != "fail" {
 		t.Errorf("no record, the journal cut after its seal: %s %v, want fail", o.Result, o.Reasons)
+	}
+}
+
+// Admission closes at 40 s and c3 is released at 41 s.
+func TestM05C4(t *testing.T) {
+	kamailio := netip.AddrPortFrom(testTopology.Kamailio.IP, 40000)
+	c4 := call{ids: []string{"m05c4-a"}, ng: map[string][]ngstream.Message{"R": {{At: sec(29), Cookie: "4_1", Value: map[string]any{"command": "offer", "call-id": "m05c4-a"}}}}}
+	gate := func(answer ...string) []capture.UDP {
+		return []capture.UDP{datagram(30, testGates["R"], kamailio, "4_1 "+dict(answer...))}
+	}
+	late := gate("error-reason", "no NG reply within 500ms, outcome unknown", "result", "error")
+	records := append(unknownOffer("r10", "m05c4-a"), journal.Record{Kind: journal.TombstoneClear, CallID: "m05c4-a"}, journal.Record{Kind: journal.Seal})
+	taken := []journal.Record{records[0], records[2], records[5]} // as if the reply had come in time
+	deleted := func(at float64) []ngstream.Direction {
+		return []ngstream.Direction{{Messages: []ngstream.Message{{At: sec(at), Value: map[string]any{"command": "delete", "call-id": "m05c4-a"}}}}}
+	}
+	for _, tc := range []struct {
+		name           string
+		held           bool
+		gate           []capture.UDP
+		backend        []ngstream.Direction
+		journal        []journal.Record
+		cut            error
+		result, reason string
+	}{
+		{"settled after the cutoff", true, late, deleted(42), records, nil, "holds", ""},
+		{"settled before the cutoff", true, late, deleted(39), records, nil, "void", "sent m05c4-a's delete at 10:00:39"},
+		{"answered ok", true, gate("result", "ok"), deleted(42), records, nil, "fail", "ok after its deadline"},
+		{"answered ok, the journal cut", true, gate("result", "ok"), deleted(42), records[:4], errors.New("cut"), "fail", "ok after its deadline"},
+		{"taken as in time", true, late, deleted(42), taken, nil, "fail", "does not say that the outcome"},
+		{"taken as in time, and c2's outcome unknown", true, late, deleted(42), append(slices.Clone(taken), journal.Record{Kind: journal.Unknown, CallID: "m05c2-a"}), nil, "fail", "does not say that the outcome"},
+		{"taken as in time, its delete's outcome unknown", true, late, deleted(42), append(slices.Clone(taken[:2]), journal.Record{Kind: journal.Request, ID: "r11", CallID: "m05c4-a"},
+			journal.Record{Kind: journal.Unknown, ID: "r11", CallID: "m05c4-a"}, journal.Record{Kind: journal.Seal}), nil, "fail", "does not say that the outcome"},
+		{"taken as in time, no seal", true, late, deleted(42), taken[:2], nil, "void", "no tombstone of m05c4-a"},
+		{"not held", false, gate("result", "ok"), deleted(42), taken, nil, "void", "no tombstone of m05c4-a"},
+		{"sealed before it was settled", true, late, deleted(42), slices.Delete(slices.Clone(records), 4, 5), nil, "fail", "sealed with m05c4-a's tombstone open"},
+		{"the journal cut", true, late, deleted(42), records[:5], errors.New("cut"), "void", "cut"},
+		{"not on R", true, nil, nil, nil, nil, "void", "R passed no offer of c4"},
+	} {
+		l := gatefault.Late{Closed: gatefault.Closed{At: sec(40)}, Gate: tc.gate, Backend: tc.backend, Journal: tc.journal, JournalCut: tc.cut,
+			Hold: []gatefault.HoldEvent{{At: sec(30), What: "hit gate/request-read"}, {At: sec(41), What: "released gate/request-read"}}}
+		if o := unsettled(c4, l, testGates["R"], tc.held); string(o.Result) != tc.result || !strings.Contains(fmt.Sprint(o.Reasons), tc.reason) {
+			t.Errorf("%s: %s %q, want %s with %q", tc.name, o.Result, o.Reasons, tc.result, tc.reason)
+		}
 	}
 }

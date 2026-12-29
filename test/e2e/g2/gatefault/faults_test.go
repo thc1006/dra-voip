@@ -24,7 +24,9 @@ import (
 
 func TestFaultsJSON(t *testing.T) {
 	for _, tc := range []struct{ caseID, want string }{
-		{"M05", `[{"point":"gate/request-read","command":"offer","call":"m05c3-","action":"pause","file":"/var/lib/dra-voip/journal/release-gate-request-read","count":1}]`},
+		{"M05", `[{"point":"gate/request-read","command":"offer","call":"m05c3-","action":"pause","file":"/var/lib/dra-voip/journal/release-gate-request-read","count":1},` +
+			`{"point":"gate/offer-reply-held","call":"m05c4-","action":"delay","delay":"1s","count":1},` +
+			`{"point":"gate/own-delete-held","call":"m05c4-","action":"hold","file":"/var/lib/dra-voip/journal/release-gate-own-delete-held","count":1}]`},
 		{"M10", `[{"point":"gate/request-read","command":"offer","action":"pause","file":"/var/lib/dra-voip/journal/release-gate-request-read","count":1}]`},
 		{"M11", `[{"point":"drain/before-close","action":"pause","file":"/var/lib/dra-voip/journal/release-drain-before-close","count":1},` +
 			`{"point":"gate/offer-admitted","action":"pause","file":"/var/lib/dra-voip/journal/release-gate-offer-admitted","count":1}]`},

@@ -84,6 +84,7 @@ func Judge(dir string, b oracle.Batch) ([]g1.Observation, error) {
 	}
 	hold, oerr := gatefault.ReadHold(path("hold.log"))
 	trigger, terr := gatefault.ReadHold(path("trigger.log"))
+	hits, _ := gatefault.ReadHits(path("fault-hits.log")) // an error voids gatefault-hits
 	records, cut := g2.WholeJournal(path("ng.journal"))
 	record, nerr := g2.NodeRecord(path("node-events.jsonl"))
 	if err := errors.Join(err, nerr); err != nil {
@@ -164,7 +165,7 @@ func Judge(dir string, b oracle.Batch) ([]g1.Observation, error) {
 	// whole may have lost its seal.
 	drained := unsealed == nil || !cleaned.IsZero()
 	var waited []string
-	for _, name := range []string{"c1", "c2", "c3", "c5"} {
+	for _, name := range []string{"c1", "c2", "c3", "c4", "c5"} {
 		waited = append(waited, owed(cs[name], l, gates["R"])...)
 	}
 	void, ended := errors.Join(unread, qerr, g2.Ended(re, watch)), g2.Drained(re, record, bqs.Items)
@@ -179,10 +180,10 @@ func Judge(dir string, b oracle.Batch) ([]g1.Observation, error) {
 	atGate := l // for the rows that judge by gate.pcap alone
 	atGate.GateErr = gerr
 	obs := []g1.Observation{
-		gatefault.Hits(dir, fault.GateRequestRead+" pause"), captures(l), schedule(steps(trigger), cs, records, after, lost),
+		gatefault.Hits(dir, replyHeld, fault.GateRequestRead+" pause", fault.GateOwnDeleteHeld+" hold"), captures(l), schedule(steps(trigger), cs, records, after, lost),
 		files(dir, perr, xerr, rerr, werr, eerr, oerr, terr, kerr, qerr), stall(n, reqs, l, kerr), placement(cs, l, gates["R"]), cutoff(hold, td), refusedN1(n1, after, records, cut, l.Backend), dialog(cs["c1"], after, gave, l),
 		c1Media(dir, t, bridge, berr, cs["c1"].ids, b), answered(cs["c2"], after, gave, l), journaled(l, gates["R"]),
-		gatefault.UntilDelete("m05-kept", l, c2...), gatefault.Refused("m05-c3-refused", atGate),
+		gatefault.UntilDelete("m05-kept", l, c2...), gatefault.Refused("m05-c3-refused", atGate), unsettled(cs["c4"], l, gates["R"], slices.Contains(hits, replyHeld)),
 		gatefault.Barrier("m05-barrier", atGate, waited...), dropped(cs["c5"].on(records), relayLog, epoch, drained),
 		drain(errors.Join(cut, void), ended, ordered, served(cs, records, cleaned), g2.PhaseQuarantined(re, watch)),
 	}
