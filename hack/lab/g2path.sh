@@ -40,8 +40,8 @@
 # variant with its words and -seed with the blocks' seed, as that item's
 # run; for X01 Kamailio forks the call to ua-b also to ua-d, for N01 and
 # N02 ua-a is behind a NAT on ua-1 and Kamailio adds its alias, for N02 it
-# takes ua-a's calls from any port, and for
-# M15-P2 Kamailio relays UPDATEs without SDP. OUT gets what
+# takes ua-a's calls from any port, for M15-P2 Kamailio relays UPDATEs
+# without SDP, and for F05 the call is over SRTP. OUT gets what
 # path judge reads, with each setting of g2.cfg read back before and after
 # the call in record/g2/cfg-reads.json, the other relay's journal as ng-RELAY.journal,
 # Kamailio's Pod after the call, verdict.txt and run.json, whose purpose
@@ -192,8 +192,10 @@ nat=()
 # M15-P2's UAs refresh the session by UPDATE.
 refresh=()
 [[ " ${G0RUN_VARIANT:-} " != *" -case M15-P2 "* ]] || refresh=(--set kamailio.updateRefresh=true)
+srtp=()
+[[ " ${G0RUN_VARIANT:-} " != *" -case F05 "* ]] || srtp=(--set kamailio.srtp=true)
 # shellcheck disable=SC2153 # images.env sets NODE
-g2_chart "$NODE" "${fork[@]}" "${nat[@]}" "${refresh[@]}"
+g2_chart "$NODE" "${fork[@]}" "${nat[@]}" "${refresh[@]}" "${srtp[@]}"
 g2_kamailio
 g2_config "$out/record/g2-start"
 if ((${#fork[@]})); then
