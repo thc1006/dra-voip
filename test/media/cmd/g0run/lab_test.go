@@ -334,14 +334,14 @@ func TestLabVariantM15P2(t *testing.T) {
 
 // These items run in the lab only formally, on the G2 path.
 func TestLabVariantFormalOnly(t *testing.T) {
-	for id, variant := range map[string]string{"N01": "preserve", "N02": "return-dropped", "M04": "main", "M10": "sigterm", "M16": "", "M17": "replaced", "NG05": ""} {
+	for id, variant := range map[string]string{"N01": "preserve", "N02": "return-dropped", "M04": "main", "M10": "sigterm", "M11": "", "M16": "", "M17": "replaced", "NG05": ""} {
 		testFormalOnly(t, id, variant)
 	}
 }
 
 func testFormalOnly(t *testing.T, id, variant string) {
 	args := func(purpose string, more ...string) []string {
-		if id == "M10" {
+		if id == "M10" || id == "M11" {
 			more = append(more, "-ready", "r")
 		}
 		return append([]string{"variant", "-case", id, "-variant", variant, "-purpose", purpose, "-oracle", "f", "-state", "s", "-out", "o"}, more...)
@@ -362,12 +362,14 @@ func testFormalOnly(t *testing.T, id, variant string) {
 	}
 }
 
-// Only M10 waits for its driver, and it always does.
+// Only M10 and M11 wait for their driver, and they always do.
 func TestLabVariantReady(t *testing.T) {
 	for _, tc := range []struct{ id, variant, ready, why string }{
 		{"M10", "planned", "r", ""},
-		{"M10", "planned", "", "M10 needs -ready"},
-		{"M16", "", "r", "M10 needs -ready"},
+		{"M11", "", "r", ""},
+		{"M10", "planned", "", "needs -ready"},
+		{"M11", "", "", "needs -ready"},
+		{"M16", "", "r", "needs -ready"},
 	} {
 		a, err := parseLab([]string{"variant", "-case", tc.id, "-variant", tc.variant, "-purpose", "formal", "-g2", "g", "-plan", "p", "-oracle", "f",
 			"-netem-delay-ms", "150", "-netem-jitter-ms", "70", "-ready", tc.ready, "-state", "s", "-out", "o"})

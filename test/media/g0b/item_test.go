@@ -401,7 +401,7 @@ func TestItemJudged(t *testing.T) {
 
 func TestSetupOfEveryItem(t *testing.T) {
 	items := baseline.Items("g0b")
-	for _, id := range [][2]string{{"M04", "main"}, {"M10", "planned"}, {"M10", "sigterm"}, {"M16", ""}, {"M17", "replaced"}, {"NG05", ""}} {
+	for _, id := range [][2]string{{"M04", "main"}, {"M10", "planned"}, {"M10", "sigterm"}, {"M11", ""}, {"M16", ""}, {"M17", "replaced"}, {"NG05", ""}} {
 		it, ok := baseline.Find("g0b", id[0], id[1])
 		if !ok {
 			t.Fatalf("no lab item %s %s", id[0], id[1])
