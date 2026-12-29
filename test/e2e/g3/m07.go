@@ -23,6 +23,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -51,15 +52,20 @@ import (
 // The new-* variants kill it with no call running. m07-new-call holds
 // when one of SIPp's calls then completed, whose time the driver
 // recorded, and m07-oracle-call when the oracle call after that is ok.
+// api-sigkill does that with the API server stopped until SIPp's calls got
+// 503, and m07-refused fails when one completed before.
 func M07(dir string) ([]g1.Observation, error) {
 	// The marks that could be read may still show a failure.
 	at, unmarked := marks(filepath.Join(dir, "marks.tsv"))
 	pre, ready := kamailioBack(dir, at, unmarked == nil)
-	if strings.HasPrefix(filepath.Base(dir), "new-") {
-		first, oracle := newCall(dir, at)
-		return []g1.Observation{g1.NewObservation("m07-precondition", nil, pre), ready, first, oracle}, unmarked
-	}
 	obs := []g1.Observation{g1.NewObservation("m07-precondition", nil, pre), ready}
+	if kind, _, ok := strings.Cut(filepath.Base(dir), "-"); ok {
+		if kind == "api" {
+			obs = append(obs, refusedUntil(dir, at))
+		}
+		first, oracle := newCall(dir, at)
+		return append(obs, first, oracle), unmarked
+	}
 	var call runjson.Run
 	if err := readJSON(filepath.Join(dir, "call", "run.json"), &call); err != nil {
 		return obs, errors.Join(unmarked, err)
@@ -161,14 +167,56 @@ func byeLost(call runjson.Run) (lost []string) {
 	return lost
 }
 
-// newCall judges m07-new-call and m07-oracle-call of a new-* variant. The
-// driver places the oracle call only once Kamailio's Pod is Ready again.
-func newCall(dir string, at map[string]time.Time) (first, oracle g1.Observation) {
-	var c struct {
-		Placed         int
-		FirstCompleted *float64
+// newCalls is new-call.json: how many calls SIPp placed and when its
+// statistics first had a completed one, in seconds since the epoch.
+type newCalls struct {
+	Placed         int
+	FirstCompleted *float64
+}
+
+func readNewCall(dir string) (c newCalls, err error) {
+	return c, readJSON(filepath.Join(dir, "new-call.json"), &c)
+}
+
+// gateShut is SIPp's error for a call that g2.cfg refused while its gate
+// was shut, with its time.
+var gateShut = regexp.MustCompile(`(?m)\t([0-9]+\.[0-9]+): Aborting call .* received 'SIP/2\.0 503 Not Ready`)
+
+// refusedUntil judges m07-refused: no call completed before the API server was
+// started again, and SIPp's errors, which the driver copied before that,
+// have a refusal by the restarted Kamailio.
+func refusedUntil(dir string, at map[string]time.Time) g1.Observation {
+	const kind = "m07-refused"
+	down, up := at["api-down"], at["api-up"]
+	if down.IsZero() || !at["kill"].After(down) || !up.After(at["kill"]) {
+		return g1.NewObservation(kind, nil, []string{"marks.tsv has no kill while the API server was stopped"})
 	}
-	err := readJSON(filepath.Join(dir, "new-call.json"), &c)
+	c, err := readNewCall(dir)
+	if err != nil {
+		return g1.NewObservation(kind, nil, []string{err.Error()})
+	}
+	if c.FirstCompleted != nil {
+		if first := time.UnixMicro(int64(*c.FirstCompleted * 1e6)); first.Before(up) {
+			return g1.NewObservation(kind, []string{fmt.Sprintf("a call completed by %s, before the API server's start at %s", first.UTC(), up)}, nil)
+		}
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "uac-new.err"))
+	if err != nil {
+		return g1.NewObservation(kind, nil, []string{err.Error()})
+	}
+	for _, m := range gateShut.FindAllSubmatch(b, -1) {
+		if sec, err := strconv.ParseFloat(string(m[1]), 64); err == nil && time.UnixMicro(int64(sec*1e6)).After(at["kill"]) {
+			return g1.NewObservation(kind, nil, nil)
+		}
+	}
+	return g1.NewObservation(kind, nil, []string{"no call got 503 Not Ready before the API server's start"})
+}
+
+// newCall judges m07-new-call and m07-oracle-call of a new-* or api-*
+// variant. The driver places the oracle call only once Kamailio's Pod is
+// Ready again.
+func newCall(dir string, at map[string]time.Time) (first, oracle g1.Observation) {
+	c, err := readNewCall(dir)
 	var fails, voids []string
 	switch {
 	case err != nil:
@@ -213,7 +261,8 @@ func kamailioBack(dir string, at map[string]time.Time, whole bool) (pre []string
 	case restarts(after.Items[0]) <= restarts(before.Items[0]):
 		pre = []string{"Kamailio's containers did not restart"}
 	}
-	signal := strings.TrimPrefix(filepath.Base(dir), "new-")
+	signal := filepath.Base(dir)
+	signal = signal[strings.LastIndex(signal, "-")+1:]
 	if _, ok := at[signal]; !ok && whole {
 		pre = append(pre, "the driver did not send "+signal)
 	}

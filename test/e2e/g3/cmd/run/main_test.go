@@ -207,11 +207,12 @@ func TestCasesAsDocumented(t *testing.T) {
 				}
 				delete(want, v.Name)
 			case "M07", "X03":
-				// M07's new-* variants differ from the others in the call.
-				signal, isNew := strings.CutPrefix(v.Name, "new-")
-				w := []string{c.ID + "_VARIANT=" + signal}
-				if isNew {
-					w = append(w, "M07_CALL=new")
+				// M07's new-sigterm differs from sigterm in the call, as
+				// do the others with a prefix.
+				call, signal, ok := strings.Cut(v.Name, "-")
+				w := []string{c.ID + "_VARIANT=" + v.Name}
+				if ok {
+					w = []string{c.ID + "_VARIANT=" + signal, "M07_CALL=" + call}
 				}
 				if !slices.Equal(v.Env, w) {
 					t.Errorf("%s %s has %q, want %q", c.ID, v.Name, v.Env, w)
