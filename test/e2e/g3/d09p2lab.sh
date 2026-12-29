@@ -48,6 +48,7 @@ rolled_out() {
     node_pods | jq -e '.items | length == 2 and all(any(.status.conditions[]?; .type == "Ready" and .status == "True"))'
 }
 
+start=$(date +%s)
 call=
 # g2_call runs in a subshell; its g0run holds the lab lock on fd 3.
 # shellcheck disable=SC2329 # the trap calls it
@@ -83,6 +84,8 @@ wait "$call"
 call=
 # The copies must go on past the marks above, whose clock is this host's.
 sleep 3
+keep "$out/kubelet-worker-a.log" on "$a" "sudo journalctl -u kubelet --no-pager -o short-iso-precise --since @$start" || true
+keep "$out/kubelet-worker-b.log" on "$b" "sudo journalctl -u kubelet --no-pager -o short-iso-precise --since @$start" || true
 keep "$out/node-log-worker-a.txt" on "$a" 'sudo cat /var/tmp/g3-nodelog.txt'
 keep "$out/node-log-worker-b.txt" on "$b" 'sudo cat /var/tmp/g3-nodelog.txt'
 log "done"
