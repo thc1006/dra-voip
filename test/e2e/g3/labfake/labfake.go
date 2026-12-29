@@ -63,6 +63,20 @@ func Lab(t testing.TB, kubectl string) (env []string, calls string) {
 		"STAGE=" + filepath.Join(state, "stage"), "KUBECONFIG=" + filepath.Join(state, "builds", "b1", "kubeconfig")}, calls
 }
 
+// FastSleep is a driver's environment in which its bash sleeps a tenth of
+// each second, which SECONDS then counts whole. wait_for's limits stay real
+// seconds, so that a busy host does not miss one.
+func FastSleep(t testing.TB) string {
+	t.Helper()
+	env := filepath.Join(t.TempDir(), "sleep.sh")
+	WriteFiles(t, map[string]string{env: `sleep() {
+  command sleep "$(($1 / 10)).$(($1 % 10))"
+  [[ ${FUNCNAME[1]-} == wait_for ]] || SECONDS=$((SECONDS + $1))
+}
+`})
+	return "BASH_ENV=" + env
+}
+
 // InOrder reports whether each of want is in s after the one before it.
 func InOrder(s string, want []string) bool {
 	for _, w := range want {

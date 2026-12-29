@@ -70,7 +70,7 @@ esac
 		})
 		out := t.TempDir()
 		cmd := exec.Command("./b02kvlab.sh", out)
-		cmd.Env = append(append(os.Environ(), env...), "B02_ARM="+tc.arm, "B02_BEFORE=2", "B02_PERIOD=1", "B02_AFTER=2", "B02_WAIT=3")
+		cmd.Env = append(append(os.Environ(), env...), "B02_ARM="+tc.arm, "B02_BEFORE=2", "B02_PERIOD=1", "B02_AFTER=2", "B02_WAIT=1", labfake.FastSleep(t))
 		if b, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("b02kvlab.sh for %s: %v\n%s", tc.arm, err, b)
 		}

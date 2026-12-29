@@ -80,7 +80,7 @@ esac
 			})
 			out := t.TempDir()
 			cmd := exec.Command("./b03lab.sh", out)
-			cmd.Env = append(append(os.Environ(), env...), "B03_MODE="+tc.mode, "B03_BEFORE=1", "B03_AFTER=1")
+			cmd.Env = append(append(os.Environ(), env...), "B03_MODE="+tc.mode, "B03_BEFORE=1", "B03_AFTER=1", labfake.FastSleep(t))
 			if b, err := cmd.CombinedOutput(); err != nil {
 				t.Fatalf("b03lab.sh: %v\n%s", err, b)
 			}
