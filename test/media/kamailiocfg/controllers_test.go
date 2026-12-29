@@ -56,8 +56,8 @@ type cluster struct {
 }
 
 // startCluster builds voip-controller and starts the cluster, whose set 7
-// has member.
-func startCluster(t *testing.T, member string) *cluster {
+// has member, with relays to drain.
+func startCluster(t *testing.T, member string, drains int) *cluster {
 	t.Helper()
 	dir, root := t.TempDir(), filepath.Join("..", "..", "..")
 	c := &cluster{bin: filepath.Join(dir, "voip-controller")}
@@ -76,7 +76,7 @@ func startCluster(t *testing.T, member string) *cluster {
 	defer func() { _ = r.Close() }()
 	cmd := exec.Command(tests, "-test.run=^TestServe$", "-test.v")
 	cmd.Dir = filepath.Join(root, "test", "admission")
-	cmd.Env = append(os.Environ(), "DRAVOIP_SERVE_MEMBER="+member)
+	cmd.Env = append(os.Environ(), "DRAVOIP_SERVE_MEMBER="+member, fmt.Sprint("DRAVOIP_SERVE_DRAINS=", drains))
 	cmd.ExtraFiles = []*os.File{w}
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out

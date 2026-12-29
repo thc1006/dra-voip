@@ -671,7 +671,7 @@ func TestMainDrains(t *testing.T) {
 // process.
 type interruptDrains struct{ got v1alpha1.Drain }
 
-func (f *interruptDrains) Patch(_ context.Context, _ string, d v1alpha1.Drain) (*v1alpha1.RelayEpoch, error) {
+func (f *interruptDrains) Patch(_ context.Context, _ *v1alpha1.RelayEpoch, d v1alpha1.Drain) (*v1alpha1.RelayEpoch, error) {
 	f.got = d
 	return &v1alpha1.RelayEpoch{}, syscall.Kill(os.Getpid(), syscall.SIGINT)
 }

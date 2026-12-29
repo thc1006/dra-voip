@@ -31,6 +31,7 @@ import (
 
 func TestDrainPaths(t *testing.T) {
 	rd := &v1alpha1.RelayDrain{ObjectMeta: metav1.ObjectMeta{Name: "rd-1", ResourceVersion: "42"}}
+	re := &v1alpha1.RelayEpoch{ObjectMeta: metav1.ObjectMeta{Name: "re-1", ResourceVersion: "42"}}
 	drain := v1alpha1.Drain{Requested: true, Deadline: "2026-12-14T20:00:00Z"}
 	for _, c := range []struct {
 		name, method, path, kind string
@@ -64,9 +65,9 @@ func TestDrainPaths(t *testing.T) {
 		}, nil},
 		{"drain", "PATCH", base + "relayepochs/re-1", "RelayEpoch", func(cfg *rest.Config) error {
 			c, _ := NewEpochDrains(cfg)
-			_, err := c.Patch(t.Context(), "re-1", drain)
+			_, err := c.Patch(t.Context(), re, drain)
 			return err
-		}, map[string]any{"spec": map[string]any{"drain": map[string]any{"requested": true, "deadline": "2026-12-14T20:00:00Z"}}}},
+		}, map[string]any{"metadata": map[string]any{"resourceVersion": "42"}, "spec": map[string]any{"drain": map[string]any{"requested": true, "deadline": "2026-12-14T20:00:00Z"}}}},
 	} {
 		cfg, got := server(t, http.StatusOK, map[string]any{"apiVersion": "dra.voip/v1alpha1", "kind": c.kind})
 		if err := c.call(cfg); err != nil {
@@ -91,7 +92,7 @@ func TestDrainPaths(t *testing.T) {
 	}))
 	defer srv.Close()
 	c, _ := NewEpochDrains(&rest.Config{Host: srv.URL})
-	if _, err := c.Patch(t.Context(), "re-1", drain); err != nil || ctype != "application/merge-patch+json" {
+	if _, err := c.Patch(t.Context(), re, drain); err != nil || ctype != "application/merge-patch+json" {
 		t.Errorf("drain: %v, Content-Type %q; want a merge patch", err, ctype)
 	}
 	// Neither user deletes a RelayDrain, and voip-controller writes of a

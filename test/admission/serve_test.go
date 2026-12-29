@@ -18,6 +18,7 @@ package admission
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -25,6 +26,7 @@ import (
 	"net/url"
 	"os"
 	"slices"
+	"strconv"
 	"testing"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -32,8 +34,10 @@ import (
 
 // TestServe serves a kube-apiserver with the chart to a test of another
 // package until its stdin ends. Set 7 has the member DRAVOIP_SERVE_MEMBER, an
-// IP:port, and a Ready relay on worker-a. File descriptor 3 gets the URL,
-// where every client is an administrator, and voip-controller's arguments.
+// IP:port, and a Ready relay on worker-a, where the DRAVOIP_SERVE_DRAINS
+// relays drain-<i> have the RelayEpochs re-<100+i>. File descriptor 3 gets
+// the URL, where every client is an administrator, and voip-controller's
+// arguments.
 func TestServe(t *testing.T) {
 	member, err := netip.ParseAddrPort(os.Getenv("DRAVOIP_SERVE_MEMBER"))
 	if err != nil {
@@ -59,6 +63,11 @@ func TestServe(t *testing.T) {
 	relay, uid := runningRelay(t, e, "relay-7")
 	registrable(t, e, 7, uid)
 	relayStatus(t, e, relay, true)
+	drains, _ := strconv.Atoi(os.Getenv("DRAVOIP_SERVE_DRAINS"))
+	for i := range drains {
+		_, uid := runningRelay(t, e, fmt.Sprintf("drain-%d", i))
+		registrable(t, e, 100+i, uid)
+	}
 
 	var d appsv1.Deployment
 	fromObject(t, getObject(t, admin, collection("apps/v1", "Deployment", system)+"/voip-controller"), &d)

@@ -46,7 +46,7 @@ type RelayDrains interface {
 // EpochDrains writes the spec.drain of a RelayEpoch; *kube.EpochDrains is
 // one.
 type EpochDrains interface {
-	Patch(ctx context.Context, name string, d v1alpha1.Drain) (*v1alpha1.RelayEpoch, error)
+	Patch(ctx context.Context, re *v1alpha1.RelayEpoch, d v1alpha1.Drain) (*v1alpha1.RelayEpoch, error)
 }
 
 var (
@@ -565,16 +565,26 @@ func (d *Drainer) retired(re *v1alpha1.RelayEpoch) bool {
 func (d *Drainer) askDrain(ctx context.Context, re *v1alpha1.RelayEpoch, force bool, set conditionFunc) (bool, error) {
 	now := time.Now()
 	drain := v1alpha1.Drain{Requested: true, Deadline: now.Add(d.CallLimit + drainMargin).UTC().Format(time.RFC3339), Force: force}
-	if _, err := d.Drains.Patch(ctx, re.Name, drain); err != nil {
+	// Another request for the relay finds it asked in this pass.
+	if err := d.writeDrain(ctx, re, drain); err != nil {
 		return false, err
 	}
 	if d.asked == nil {
 		d.asked = map[string]time.Time{}
 	}
 	d.asked[re.Name] = now
-	// Another request for the relay finds it asked in this pass.
-	re.Spec.Drain = drain
 	return set(condDraining, metav1.ConditionTrue, "DrainRequested", "RelayEpoch %s drains by %s", re.Name, drain.Deadline), nil
+}
+
+// writeDrain writes drain into the version of re that this pass read, and
+// into re. After a conflict the next pass reads re again.
+func (d *Drainer) writeDrain(ctx context.Context, re *v1alpha1.RelayEpoch, drain v1alpha1.Drain) error {
+	got, err := d.Drains.Patch(ctx, re, drain)
+	if err != nil {
+		return err
+	}
+	re.Spec.Drain, re.ResourceVersion = drain, got.ResourceVersion
+	return nil
 }
 
 // stepNode takes the drain of every relay on the node that rd names one
@@ -680,7 +690,7 @@ func (d *Drainer) escalate(ctx context.Context, term int64, rd *v1alpha1.RelayDr
 	if rd.Spec.Force && !re.Spec.Drain.Force {
 		drain := re.Spec.Drain
 		drain.Force = true
-		if _, err := d.Drains.Patch(ctx, re.Name, drain); err != nil {
+		if err := d.writeDrain(ctx, re, drain); err != nil {
 			return false, err
 		}
 	}
