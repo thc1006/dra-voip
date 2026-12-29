@@ -21,10 +21,12 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"slices"
+	"syscall"
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/g711"
@@ -32,7 +34,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/playfile"
 )
 
-// A packetConn sends UDP datagrams: a *net.UDPConn, or a test's slow one.
+// A packetConn sends UDP datagrams: a *net.UDPConn, or a test's fake.
 type packetConn interface {
 	WriteToUDP(b []byte, addr *net.UDPAddr) (int, error)
 	LocalAddr() net.Addr
@@ -93,7 +95,12 @@ func (s *sender) send(ctx context.Context, to *net.UDPAddr, pt int, start time.T
 		p[1] |= byte(pt)
 		// Taken before the write, so that no receiver logs the packet earlier.
 		at := time.Now()
-		if _, err := s.conn.WriteToUDP(p, to); err != nil {
+		_, err := s.conn.WriteToUDP(p, to)
+		if errors.Is(err, syscall.EPERM) {
+			// conntrack can refuse a first packet that crosses the peer's.
+			_, err = s.conn.WriteToUDP(p, to)
+		}
+		if err != nil {
 			return err
 		}
 		sum := sha256.Sum256(f)
