@@ -135,8 +135,9 @@ func uri(t topology.Topology, ua topology.UA) string {
 	return "sip:" + ua.Name + "@" + ua.IP.String()
 }
 
-// SRTPArgs make pjsua require SDES SRTP with SIP over UDP (pjsua.h L333).
-var SRTPArgs = []string{"--use-srtp=2", "--srtp-secure=0"}
+// SRTPArgs make pjsua require SDES SRTP with SIP over UDP (pjsua.h L333),
+// of G2's suite alone.
+var SRTPArgs = []string{"--use-srtp=2", "--srtp-secure=0", "--srtp-suite=AES_CM_128_HMAC_SHA1_80"}
 
 // CallerArgs returns the caller's pjsua arguments.
 func CallerArgs(t topology.Topology, c Call) ([]string, error) {

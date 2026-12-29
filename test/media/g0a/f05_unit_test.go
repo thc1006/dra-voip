@@ -60,8 +60,8 @@ func TestRunItemF05(t *testing.T) {
 			}
 			c := f.calls()
 			callsInOrder(t, c, run("ua-b "), run("ua-a "), "connected", "sleep 5s", "run --rm --pull=never --name dravoip-g0a-injector ", "call ended")
-			argvHas(t, c, run("ua-a "), "pjsua-wrapper /out --use-srtp=2 --srtp-secure=0 --null-audio ")
-			argvHas(t, c, run("ua-b "), "pjsua-wrapper /out --use-srtp=2 --srtp-secure=0 --null-audio ")
+			argvHas(t, c, run("ua-a "), "pjsua-wrapper /out --use-srtp=2 --srtp-secure=0 --srtp-suite=AES_CM_128_HMAC_SHA1_80 --null-audio ")
+			argvHas(t, c, run("ua-b "), "pjsua-wrapper /out --use-srtp=2 --srtp-secure=0 --srtp-suite=AES_CM_128_HMAC_SHA1_80 --null-audio ")
 			argvHas(t, c, "run --rm --pull=never --name dravoip-g0a-injector ", "--cap-add NET_RAW ",
 				"-v "+filepath.Join(dir, "capture")+":/capture:ro ", tc.args)
 			if in := s.Call.Injections; len(in) != 1 || !in[0].Observed || string(in[0].ID) != tc.variant || in[0].Kind != "forged-rtp" {
