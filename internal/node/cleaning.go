@@ -81,7 +81,8 @@ func (n *Node) WatchEpochs(ctx context.Context) error {
 // and names the seal its journal ends with, goes to Cleaning, also after
 // a boot change; a Serving or Draining block without one goes to
 // Quarantined (L707, L708). One that a forced drain
-// quarantined ends as ForcedStop, report or not. The claim's config
+// quarantined ends as ForcedStop, report or not. A quarantine of the block
+// that was not stored is stored first, for its reason. The claim's config
 // directory and stored files go once nothing holds the block for the
 // claim, under the claim's per-UID lock.
 func (n *Node) relayEnded(ctx context.Context, epoch ids.EpochID) error {
@@ -102,7 +103,7 @@ func (n *Node) relayEnded(ctx context.Context, epoch ids.EpochID) error {
 		return err
 	}
 	n.mu.Lock()
-	conflict := n.conflicts[epoch]
+	conflict, unstored := n.conflicts[epoch], n.unstored[epoch]
 	n.mu.Unlock()
 	// A report written before the end makes it planned, whatever the exit
 	// code (design L287), unless another report or the journal contradicted it.
@@ -122,7 +123,7 @@ func (n *Node) relayEnded(ctx context.Context, epoch ids.EpochID) error {
 	}
 	end := "UnplannedEnd"
 	switch {
-	case forced:
+	case forced || unstored == "ForcedStop":
 		end = "ForcedStop"
 	case planned:
 		end = "PlannedEnd"
@@ -134,7 +135,8 @@ func (n *Node) relayEnded(ctx context.Context, epoch ids.EpochID) error {
 		end = "BootChange"
 	}
 	// Until the end is recorded below, a restart watches the epoch again.
-	if b.Epoch == epoch && (b.State == "Serving" || b.State == "Draining") && !planned {
+	served := b.State == "Serving" || b.State == "Draining"
+	if b.Epoch == epoch && (served && !planned || unstored != "" && (served || b.State == "Starting")) {
 		if err := n.quarantine(ctx, e.Block, b.State, end); err != nil {
 			return err
 		}
@@ -182,6 +184,7 @@ func (n *Node) relayEnded(ctx context.Context, epoch ids.EpochID) error {
 	delete(n.relays, epoch)
 	delete(n.drains, epoch)
 	delete(n.conflicts, epoch)
+	delete(n.unstored, epoch)
 	delete(n.stats, epoch)
 	if r := n.rtp[e.Block]; r.epoch == epoch {
 		r.ended = n.Boottime()

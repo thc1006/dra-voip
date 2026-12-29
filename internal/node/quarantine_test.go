@@ -468,10 +468,125 @@ func TestQuarantineKillsWhateverCommit(t *testing.T) {
 	}
 }
 
+// When a quarantine is not stored, the end of the relay it kills stores it
+// for the first reason, whatever the drain report says.
+func TestRelayEndStoresQuarantine(t *testing.T) {
+	for _, c := range []struct {
+		state  string
+		report bool
+		reason string
+		end    string
+	}{
+		{"Starting", false, "ForeignSocket", "RelayEnded"},
+		{"Serving", false, "ForeignSocket", "UnplannedEnd"},
+		{"Draining", false, "ForcedStop", "ForcedStop"},
+		{"Draining", true, "ForeignSocket", "PlannedEnd"},
+		{"Draining", true, "ForcedStop", "ForcedStop"},
+	} {
+		t.Run(fmt.Sprintf("%s report=%t %s", c.state, c.report, c.reason), func(t *testing.T) {
+			tn := newTestNode(t)
+			relay := sleeper(t)
+			pid := relay.Process.Pid
+			tn.Caller = func(int, int, string) (proc.Identity, error) {
+				return proc.Identity{PID: pid, StartTicks: 7, BootID: testUID}, nil
+			}
+			alive := true
+			epoch := tn.started(t, &alive)
+			tn.setProto(t, epoch, 2)
+			if c.state != "Starting" && tn.confirm(pid, epoch).Result != authority.OK {
+				t.Fatal("confirm refused")
+			}
+			if c.report && tn.reportDrainComplete(pid, epoch, tn.sealed(t, testUID, epoch)).Result != authority.OK {
+				t.Fatal("drain report refused")
+			}
+			if c.state == "Draining" && !c.report && tn.reportDraining(pid, epoch).Result != authority.OK {
+				t.Fatal("ReportDraining refused")
+			}
+			tn.Ledger.frozen = time.Now().Add(time.Hour)
+			for _, reason := range []string{c.reason, "SharedClaim"} {
+				if err := tn.quarantine(t.Context(), testBlock, c.state, reason); !errors.Is(err, reconcile.ErrRetry) {
+					t.Fatalf("quarantine for %s: %v, want ErrRetry", reason, err)
+				}
+			}
+			checkKilled(t, relay)
+			alive = false
+			if err := tn.WatchEpochs(t.Context()); !errors.Is(err, reconcile.ErrRetry) || tn.block(t).State != c.state {
+				t.Errorf("end while commits fail: %v, block %s; want ErrRetry, %s", err, tn.block(t).State, c.state)
+			}
+			tn.Ledger.frozen = time.Time{}
+			if err := tn.WatchEpochs(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if b, end := tn.block(t), tn.ended(t, epoch); b.State != "Quarantined" || end != c.end || len(tn.bqs.objs) != 1 || len(tn.unstored) != 0 {
+				t.Errorf("block %s, end %q, %d BlockQuarantines, %d reasons kept; want Quarantined, %s, 1 and 0",
+					b.State, end, len(tn.bqs.objs), len(tn.unstored), c.end)
+			}
+			for _, bq := range tn.bqs.objs {
+				if s := bq.Spec; s.Reason != c.reason || s.BlockState != c.state {
+					t.Errorf("BlockQuarantine for %s from %s, want %s from %s", s.Reason, s.BlockState, c.reason, c.state)
+				}
+			}
+		})
+	}
+}
+
+// A block Quarantined before keeps its reason and its epoch's end when a
+// forced stop is not stored.
+func TestRelayEndKeepsStoredQuarantine(t *testing.T) {
+	tn, relay := startedRelay(t)
+	if err := tn.quarantine(t.Context(), testBlock, "Starting", "WitnessMismatch"); err != nil {
+		t.Fatal(err)
+	}
+	epoch := tn.block(t).Epoch
+	tn.Ledger.frozen = time.Now().Add(time.Hour)
+	if err := tn.quarantine(t.Context(), testBlock, "Starting", "ForcedStop"); !errors.Is(err, reconcile.ErrRetry) {
+		t.Fatalf("second quarantine: %v, want ErrRetry", err)
+	}
+	tn.Ledger.frozen = time.Time{}
+	checkKilled(t, relay)
+	tn.Alive = func(proc.Identity) (bool, error) { return false, nil }
+	if err := tn.WatchEpochs(t.Context()); err != nil || tn.ended(t, epoch) != "RelayEnded" || tn.reason(t) != "WitnessMismatch" {
+		t.Errorf("%v, end %q, reason %s; want RelayEnded, WitnessMismatch", err, tn.ended(t, epoch), tn.reason(t))
+	}
+}
+
+// A quarantine stored after one that was not, while the relay has not
+// ended, is for the first reason.
+func TestLaterQuarantineKeepsFirstReason(t *testing.T) {
+	for _, first := range []string{"ForcedStop", "DrainReportConflict"} {
+		tn, relay, epoch, report := drainReported(t)
+		tn.Ledger.frozen = time.Now().Add(time.Hour)
+		if first == "ForcedStop" {
+			if err := tn.quarantine(t.Context(), testBlock, "Draining", first); !errors.Is(err, reconcile.ErrRetry) {
+				t.Fatalf("%s: %v, want ErrRetry", first, err)
+			}
+		} else {
+			report.Seq++
+			if r := tn.reportDrainComplete(relay.Process.Pid, epoch, report); r.Result != authority.Unavailable {
+				t.Fatalf("%s: second report: %+v, want %s", first, r, authority.Unavailable)
+			}
+		}
+		checkKilled(t, relay)
+		tn.Ledger.frozen = time.Time{}
+		if err := tn.quarantine(t.Context(), testBlock, "Draining", "SharedClaim"); err != nil {
+			t.Fatal(err)
+		}
+		tn.Alive = func(proc.Identity) (bool, error) { return false, nil }
+		if err := tn.WatchEpochs(t.Context()); err != nil || tn.reason(t) != first || tn.ended(t, epoch) != first {
+			t.Errorf("%v, reason %s, end %s; want both %s", err, tn.reason(t), tn.ended(t, epoch), first)
+		}
+		for _, bq := range tn.bqs.objs {
+			if bq.Spec.Reason != first {
+				t.Errorf("BlockQuarantine for %s, want %s", bq.Spec.Reason, first)
+			}
+		}
+	}
+}
+
 // The relay of another epoch than the one asked for gets no signal.
 func TestKillBlockRelaySparesOtherEpoch(t *testing.T) {
 	tn, relay := startedRelay(t)
-	if err := tn.killBlockRelay(testBlock, "Starting", &ids.EpochID{1}); err != nil {
+	if err := tn.killBlockRelay(testBlock, "Starting", "ForeignSocket", &ids.EpochID{1}); err != nil {
 		t.Fatal(err)
 	}
 	err := waitKilled(relay)
