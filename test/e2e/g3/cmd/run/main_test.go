@@ -243,14 +243,16 @@ func TestCasesAsDocumented(t *testing.T) {
 		points = append(points, "D03_POINTS="+m[1])
 	}
 	lab := cases[slices.IndexFunc(cases, func(c g3.Case) bool { return c.ID == "D03" })].OnLab()
-	// Then come two that need another point first, or relays of protocol 2.
+	// Then come two that need another point first, or relays of protocol 2,
+	// and the groups whose block has to end Quarantined.
 	last := []g3.Variant{
 		{Name: "reconcile-row5-files", Env: []string{"D03_POINTS=prepare/after-cas reconcile/row5-files"}},
 		{Name: "confirm-before-write", Env: []string{"D03_POINTS=confirm/before-write"}, Install: []string{"g2"}},
+		{Name: "create", Driver: "test/e2e/g3/d03keptlab.sh", Env: []string{"D03_GROUP=create"}},
 	}
 	n := len(lab.Variants) - len(last)
-	if !reflect.DeepEqual(lab.Variants[n:], last) || !strings.Contains(doc, "`"+last[0].Name+"`") || !strings.Contains(doc, "`"+last[1].Name+"`") {
-		t.Errorf("D03 on the lab ends with %v, want %v, both in docs/cases/g3.md", lab.Variants[n:], last)
+	if !reflect.DeepEqual(lab.Variants[n:], last) || slices.ContainsFunc(last, func(v g3.Variant) bool { return !strings.Contains(doc, "`"+v.Name+"`") }) {
+		t.Errorf("D03 on the lab ends with %v, want %v, each in docs/cases/g3.md", lab.Variants[n:], last)
 	}
 	var got []string
 	for _, v := range lab.Variants[len(d03Groups):n] {
