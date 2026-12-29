@@ -257,9 +257,13 @@ verdict() {
 }
 
 # bridge starts bridge.pcap: the UDP of the control plane's node but
-# DNS, which has the calls' SIP and Kamailio's NG to each gate. capture
-# enters the network namespace of $worker.
-bridge() { worker=$name-control-plane capture bridge.pcap any -w - udp and not port 53; }
+# DNS, which has the calls' SIP and Kamailio's NG to each gate, and
+# rtp.pcap: the UAs' media on R's node, by their RTP port. capture enters
+# the network namespace of $worker, R's node.
+bridge() {
+  worker=$name-control-plane capture bridge.pcap any -w - udp and not port 53
+  capture rtp.pcap any -w - udp port 4000
+}
 
 # gates writes gates.json, R's and relay-2's gates by relay, from their
 # SetAuthorities' members.
@@ -274,6 +278,7 @@ gates() {
 # once its log is no longer followed.
 m05_files() {
   capture_stop bridge.pcap
+  capture_stop rtp.pcap
   end_watches
   stop "$log_pid"
   wait "$log_pid" || true
