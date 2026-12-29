@@ -70,6 +70,11 @@ import (
 // Kamailio does not know the call, and m07-bye-delete when relay-1 got no
 // delete after the BYE.
 //
+// In the ack-* variants the caller holds its ACK of the 200 until then, and
+// ends the call with a BYE. m07-ack-relayed fails when the callee got no
+// ACK, and m07-delete-after when the BYE got no 200, or when relay-1 got a
+// delete before the BYE or none after it.
+//
 // These variants also have m07-dialogs-kept, of every dialog listed before
 // the restart, which for bye-* is before the BYE. It notes a call that was
 // not yet answered, and so not written, and one that ended by that BYE.
@@ -87,6 +92,8 @@ func M07(dir string) ([]g1.Observation, error) {
 	switch kind {
 	case "ringing", "bye":
 		obs = append(obs, heldCall(dir, at, kind == "bye"))
+	case "ack":
+		obs = append(obs, heldACK(dir, at)...)
 	case "api":
 		obs = append(obs, refusedUntil(dir, at))
 	}
@@ -381,7 +388,7 @@ func heldCall(dir string, at map[string]time.Time, bye bool) g1.Observation {
 		voids = append(voids, "the callee sent no 200 to the "+method+" once Kamailio was Ready again")
 	}
 	if bye {
-		deleted, err := deletedSince(dir)
+		_, deleted, err := heldDeletes(dir)
 		if err != nil {
 			voids = append(voids, err.Error())
 		} else if !deleted {
@@ -412,27 +419,128 @@ func sipSince(dir, ua string) (before, after []sip.SIPLine, err error) {
 // heldNG matches the held call's commands in the log of its RTPengine.
 var heldNG = regexp.MustCompile(`: \[m07-held[^]]*\]: \[control\] Received command '(offer|delete)'`)
 
-// deletedSince reports whether relay-1 got a delete of the held call after
-// the driver's copy of its log before the BYE. The driver ends a log that
-// it read whole with "# end".
-func deletedSince(dir string) (bool, error) {
-	before, err := os.ReadFile(filepath.Join(dir, "relay-1-before.log"))
-	if err != nil {
-		return false, err
+// noACK is g2.cfg's noack_timeout: Kamailio ends a call whose 200 gets no
+// ACK for longer.
+const noACK = 60 * time.Second
+
+// heldACK judges m07-ack-relayed and m07-delete-after of the call whose
+// caller held its ACK of the 200 from before the kill until Kamailio was
+// Ready again, and then sent its BYE.
+func heldACK(dir string, at map[string]time.Time) []g1.Observation {
+	aBefore, aAfter, aErr := sipSince(dir, "ua-a")
+	bBefore, bAfter, bErr := sipSince(dir, "ua-b")
+	kill, ready := at["kill"], at["ready"]
+	ack := func(l sip.SIPLine) bool { return l.Method == "ACK" }
+	early := func(l sip.SIPLine) bool { return ack(l) && !l.At.After(ready) }
+	ok := slices.IndexFunc(aBefore, func(l sip.SIPLine) bool {
+		return !l.Sent && l.Method == "INVITE" && l.Status/100 == 2 && l.At.Before(kill)
+	})
+	sent := slices.IndexFunc(aAfter, ack)
+	var unset string
+	switch {
+	case ok < 0 || ready.IsZero() || slices.ContainsFunc(slices.Concat(aBefore, bBefore), ack) || slices.ContainsFunc(slices.Concat(aAfter, bAfter), early):
+		unset = "the call did not wait for the caller's ACK from before the kill until Kamailio was Ready again"
+	case sent < 0:
+		unset = "the caller sent no ACK once Kamailio was Ready again"
+	case aAfter[sent].At.Sub(aBefore[ok].At) > noACK:
+		unset = fmt.Sprintf("the caller sent its ACK %s after the 200, and Kamailio waits %s", aAfter[sent].At.Sub(aBefore[ok].At), noACK)
 	}
+	var cut []string
+	for _, err := range []error{aErr, bErr} {
+		if err != nil {
+			cut = append(cut, err.Error())
+		}
+	}
+	if unset != "" {
+		cut = append(cut, unset)
+		return []g1.Observation{g1.NewObservation("m07-ack-relayed", nil, cut), g1.NewObservation("m07-delete-after", nil, cut)}
+	}
+	var lost, deletes []string
+	unheard := slices.Clone(cut)
+	if !slices.ContainsFunc(bAfter, ack) {
+		// The callee's log shows that only if it goes on after the ACK.
+		if len(bAfter) > 0 && bAfter[len(bAfter)-1].At.After(aAfter[sent].At.Add(5*time.Second)) && bErr == nil {
+			lost = []string{fmt.Sprintf("the callee got no ACK, which the caller sent at %s", aAfter[sent].At)}
+		} else {
+			unheard = append(unheard, "the callee's log does not go on for 5 s after the caller's ACK")
+		}
+	}
+	before, after, err := heldDeletes(dir)
+	if before {
+		deletes = append(deletes, "relay-1 got a delete of the call before its BYE")
+	}
+	hungUp := slices.IndexFunc(aAfter, func(l sip.SIPLine) bool { return l.Sent && l.Method == "BYE" && l.Status == 0 })
+	if hungUp < 0 || !aAfter[hungUp].At.Before(at["logged"]) {
+		// One that sipcase's end made the caller send does not count.
+		return []g1.Observation{g1.NewObservation("m07-ack-relayed", lost, unheard),
+			g1.NewObservation("m07-delete-after", deletes, append(cut, "the caller sent no BYE before the last copy of relay-1's log"))}
+	}
+	fails, voids := byeAnswered(aAfter[hungUp:], bAfter, aErr, bErr)
+	deletes, cut = append(deletes, fails...), append(cut, voids...)
+	switch waited := at["logged"].Sub(aAfter[hungUp].At); {
+	case err != nil:
+		cut = append(cut, err.Error())
+	case !after && waited < deleteWait:
+		cut = append(cut, fmt.Sprintf("the last copy of relay-1's log came %s after the BYE and has no delete", waited))
+	case !after:
+		deletes = append(deletes, "relay-1 got no delete of the call after its BYE")
+	}
+	return []g1.Observation{g1.NewObservation("m07-ack-relayed", lost, unheard), g1.NewObservation("m07-delete-after", deletes, cut)}
+}
+
+// deleteWait is how long after the BYE relay-1's log must go on to show that
+// no delete came. The driver waits 60 s for one.
+const deleteWait = 30 * time.Second
+
+// byeAnswered judges by the UAs' logs, the caller's from its BYE on, that
+// Kamailio relayed the BYE and its 200. aErr and bErr are why a log cannot be
+// used whole. A callee that got the BYE and did not answer it leaves that
+// void, also when the caller then got Kamailio's 408.
+func byeAnswered(caller, callee []sip.SIPLine, aErr, bErr error) (fails, voids []string) {
+	i := slices.IndexFunc(caller, func(l sip.SIPLine) bool { return !l.Sent && l.Method == "BYE" && l.Status >= 200 })
+	got := slices.ContainsFunc(callee, func(l sip.SIPLine) bool { return !l.Sent && l.Method == "BYE" && l.Status == 0 })
+	answered := slices.ContainsFunc(callee, func(l sip.SIPLine) bool { return l.Sent && l.Method == "BYE" && l.Status/100 == 2 })
+	switch {
+	case i >= 0 && caller[i].Status/100 == 2:
+	case i >= 0 && caller[i].Status != 408:
+		fails = []string{fmt.Sprintf("the caller's BYE got a %d", caller[i].Status)}
+	case i < 0 && (aErr != nil || !caller[len(caller)-1].At.After(caller[0].At.Add(5*time.Second))):
+		voids = []string{"the caller's log does not show for 5 s that its BYE got no 200"}
+	case !answered && bErr != nil:
+		voids = []string{"the callee's log does not show whether it answered the BYE"}
+	case !answered && got:
+		voids = []string{"the callee did not answer the BYE"}
+	default:
+		fails = []string{"the caller's BYE got no 200"}
+	}
+	return fails, voids
+}
+
+// heldDeletes reports whether relay-1 got a delete of the held call before
+// the driver's copy of its log from before the BYE, and after it. The driver
+// ends a log that it read whole with "# end".
+func heldDeletes(dir string) (before, after bool, err error) {
+	first, err := os.ReadFile(filepath.Join(dir, "relay-1-before.log"))
+	if err != nil {
+		return false, false, err
+	}
+	deleted := func(log []byte) bool {
+		return slices.ContainsFunc(heldNG.FindAllSubmatch(log, -1), func(m [][]byte) bool { return string(m[1]) == "delete" })
+	}
+	before = deleted(first)
 	all, err := os.ReadFile(filepath.Join(dir, "relay-1-after.log"))
 	if err != nil {
-		return false, err
+		return before, false, err
 	}
 	log, ended := bytes.CutSuffix(all, []byte("# end\n"))
-	after, ok := bytes.CutPrefix(log, before)
-	if !ended || !ok || !heldNG.Match(before) {
-		return false, errors.New("relay-1's log is cut, or has no offer of the call before its BYE")
+	rest, ok := bytes.CutPrefix(log, first)
+	if !ended || !ok || !heldNG.Match(first) {
+		return before, false, errors.New("relay-1's log is cut, or has no offer of the call before its BYE")
 	}
 	if err := g1.LogCut(log); err != nil {
-		return false, fmt.Errorf("relay-1's log: %w", err)
+		return before, false, fmt.Errorf("relay-1's log: %w", err)
 	}
-	return slices.ContainsFunc(heldNG.FindAllSubmatch(after, -1), func(m [][]byte) bool { return string(m[1]) == "delete" }), nil
+	return before, deleted(rest), nil
 }
 
 // kamailioBack judges m07-ready from Kamailio's Pods before the kill and
@@ -501,11 +609,12 @@ func dialogsKept(dir, id string, byeLost []string) g1.Observation {
 }
 
 // variantDialogs judges m07-dialogs-kept of the variants kind-*, by every
-// dialog before the restart. The ringing-* and bye-* variants have a held call.
+// dialog before the restart. The ringing-*, bye-* and ack-* variants have a
+// held call.
 func variantDialogs(dir, kind string) g1.Observation {
 	const held = "m07-held"
 	before, err := dialogs(filepath.Join(dir, "dialogs-before.txt"))
-	if _, ok := before[held]; err == nil && !ok && (kind == "ringing" || kind == "bye") {
+	if _, ok := before[held]; err == nil && !ok && slices.Contains([]string{"ringing", "bye", "ack"}, kind) {
 		err = errors.New(held + " has no dialog before the restart")
 	}
 	if err != nil {
