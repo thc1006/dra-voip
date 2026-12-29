@@ -1365,6 +1365,7 @@ pjsua_run() { # ATTEMPT [UNSET LABEL [NAME]]
 }
 pjsua_run pjone
 check "pjsua: exit 0" rc_is 0
+check "pjsua: links no OpenSSL" grep -qF '&& ! grep libssl /tmp/ldd &&' "$FAKE_STORE.smoke"
 check "pjsua: record names main" grep -qxF '  "main": "dra-voip.pjsua.main",' "$tmp/pjsua/_output/images/pjsua.json"
 check "pjsua: record names its hash" \
   grep -qxF '  "mainSHA256": "dra-voip.pjsua.main.sha256",' "$tmp/pjsua/_output/images/pjsua.json"
@@ -1373,9 +1374,10 @@ for key in pjsua.main pjsua.main.sha256; do
   check "pjsua without $key: exit 1" rc_is 1
   check "pjsua without $key: names it" says "label dra-voip.$key is empty"
 done
-# pjsua-dtls builds pjsua's Containerfile with OpenSSL and its own sbom.txt.
+# pjsua-dtls builds pjsua's Containerfile with DTLS=1.
 FAKE_COMMIT=24abb0677caced2713848078e24611a7ce6d1692 pjsua_run pjdtls "" pjsua-dtls
 check "pjsua-dtls: exit 0" rc_is 0
+check "pjsua-dtls: links OpenSSL" grep -qE '&& +grep libssl /tmp/ldd &&' "$FAKE_STORE.smoke"
 check "pjsua-dtls: pjsua's Containerfile" \
   grep -qF -- "-f $tmp/pjsua/images/pjsua/Containerfile $tmp/pjsua/images/pjsua" "$FAKE_STORE.build"
 check "pjsua-dtls: its arguments" grep -qE -- '--build-arg DTLS=1 --build-arg SBOM_SHA256=[0-9a-f]{64}' "$FAKE_STORE.build"

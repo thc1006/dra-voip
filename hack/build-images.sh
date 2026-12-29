@@ -104,10 +104,14 @@ check_shared_inputs() {
 # one at a time. CTR is unique to the attempt, so trees that test the same image at
 # once do not collide.
 verify() {
-  local cmd out
+  local cmd out ssl='!'
   # shellcheck disable=SC2016 # expanded by the container's shell
   case $1 in
-    pjsua | pjsua-dtls) cmd=(sh -c 'ldd /usr/local/bin/pjsua > /tmp/ldd && ! grep "not found" /tmp/ldd && test -x /usr/local/bin/pjsua-wrapper && test "$(id -u)" = 10001') ;;
+    pjsua | pjsua-dtls)
+      # Only pjsua-dtls links OpenSSL.
+      [[ $1 != pjsua-dtls ]] || ssl=
+      cmd=(sh -c 'ldd /usr/local/bin/pjsua > /tmp/ldd && ! grep "not found" /tmp/ldd && '"$ssl"' grep libssl /tmp/ldd && test -x /usr/local/bin/pjsua-wrapper && test "$(id -u)" = 10001')
+      ;;
     rtpengine | rtpengine-26.3) cmd=(sh -c 'rtpengine --version && ldd /usr/local/bin/rtpengine > /tmp/ldd && ! grep "not found" /tmp/ldd && grep libavcodec /tmp/ldd && test "$(id -u)" = 10001') ;;
     nft-helper) cmd=(sh -c 'nft --version && ip -V') ;;
     # sipp -v exits 99 (EXIT_OTHER), so only grep decides.
