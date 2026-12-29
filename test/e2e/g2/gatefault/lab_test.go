@@ -592,10 +592,18 @@ fail "an early way out"`
 	}
 }
 
-// M11 runs on the lab, M12 has no driver, and M10 needs its variant.
+// M11 runs on the lab, M12 has no driver, and M10 needs its variant. M05's
+// driver sources the file.
 func TestLabCases(t *testing.T) {
-	if b, _, err := labRun(t, t.TempDir(), "", "GATEFAULT_CASE=M11"); err != nil {
-		t.Errorf("M11: %v, want it accepted:\n%s", err, b)
+	for _, c := range []string{"M05", "M11"} {
+		if b, _, err := labRun(t, t.TempDir(), "", "GATEFAULT_CASE="+c); err != nil {
+			t.Errorf("%s: %v, want it accepted:\n%s", c, err, b)
+		}
+	}
+	direct := exec.Command("../gatefault-lab.sh", t.TempDir())
+	direct.Env = append(os.Environ(), "STAGE="+t.TempDir(), "GATEFAULT_CASE=M05")
+	if b, err := direct.CombinedOutput(); err == nil || !strings.Contains(string(b), "usage:") {
+		t.Errorf("gatefault-lab.sh run for M05: %v, want its usage:\n%s", err, b)
 	}
 	b, _, err := labRun(t, t.TempDir(), "", "GATEFAULT_CASE=M10")
 	var exit *exec.ExitError
