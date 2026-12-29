@@ -45,6 +45,8 @@ out=$(realpath -e "$1") stage=${STAGE:?}
 # shellcheck source=hack/lab/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/../../../hack/lab/lib.sh"
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
+# The approved oracle with G0b's batch.
+oracle=$root/test/media/oracle/approved/d2de695de4a5453244f0b9bd6043477b045462daa900ecf7db15f9327bb42fae.json
 variant=${M07_VARIANT:-}
 case $variant in
 sigterm | sigkill) ;;
@@ -149,7 +151,7 @@ fi
 if with_sipp; then
   sipp_vms
 elif [[ -z $held ]]; then
-  g2_call call 120s -case crosstalk -variant different-relay -purpose check -oracle "$root/test/media/oracle-v1.json" &
+  g2_call call 120s -case crosstalk -variant different-relay -purpose check -oracle "$oracle" &
   call=$!
   # The second call is placed again, for up to 50 s, until its relay is not
   # the first's, and has its To tag once answered.
@@ -232,5 +234,7 @@ elif with_sipp; then
 else
   wait "$call"
   call=
+  # The judge reads what this writes to run.json.
+  "$stage/bin/g0run" judge -dir "$out/call" -oracle "$oracle" >"$out/call.judge" 2>&1 || log "g0run judge exited $?"
 fi
 log "done"

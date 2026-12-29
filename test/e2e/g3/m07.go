@@ -52,6 +52,7 @@ import (
 // m07-dialogs-kept that listing, came within the call, by evidence that
 // can be used, but what a UA heard counts as for D08. A run with a call
 // through each relay is judged so for each, and holds when both do.
+// m07-oracle then holds when the oracle's judgment of that run does.
 //
 // The new-* variants kill it with no call running. m07-new-call holds
 // when one of SIPp's calls then completed, whose time the driver
@@ -86,6 +87,7 @@ func M07(dir string) ([]g1.Observation, error) {
 	if call.CaseID != "crosstalk" {
 		return append(obs, keptCall(dir, at, call, "", m07Call)...), unmarked
 	}
+	obs = append(obs, byOracle(call))
 	calls, err := twoCalls(filepath.Join(dir, "call"), call, m07Call+m07Redial)
 	if err != nil {
 		return obs, errors.Join(unmarked, err)
@@ -98,6 +100,20 @@ func M07(dir string) ([]g1.Observation, error) {
 		both[i].Reasons = append(both[i].Reasons, o.Reasons...)
 	}
 	return append(obs, both...), unmarked
+}
+
+// byOracle judges m07-oracle from what g0run judge wrote to run, that of
+// the calls that ran at the kill.
+func byOracle(run runjson.Run) g1.Observation {
+	switch o := run.Outcome; {
+	case judgmentFailed(run):
+		return g1.NewObservation("m07-oracle", []string{fmt.Sprintf("the oracle failed the calls: %q", o.Reasons)}, nil)
+	case o == nil:
+		return g1.NewObservation("m07-oracle", nil, []string{"g0run judge did not judge the calls"})
+	case !o.Holds:
+		return g1.NewObservation("m07-oracle", nil, []string{fmt.Sprintf("the oracle's judgment of the calls does not hold, but none that counts failed: %q", o.Reasons)})
+	}
+	return g1.NewObservation("m07-oracle", nil, nil)
 }
 
 // keptCall judges the call that ran at the kill for length: m07-call-kept,

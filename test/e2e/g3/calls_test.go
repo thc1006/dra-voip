@@ -52,7 +52,7 @@ func writeTwoCalls(t *testing.T, dir string, start int64, byes [2]int64, edit fu
 	t.Cleanup(func() { analyzeCalls = old })
 	top := topology.G0b()
 	top.Sets = map[string]int{"ua-a": 1, "ua-c": 2}
-	r := runjson.Run{CaseID: "crosstalk", RunID: "20261227T100000Z-a1b2"}
+	r := runjson.Run{CaseID: "crosstalk", RunID: "20261227T100000Z-a1b2", Outcome: &runjson.Outcome{Holds: true}}
 	v := lab.FinalVerdict{Schema: lab.VerdictSchema, RunID: string(r.RunID), OK: true}
 	for _, p := range lab.VerdictParts {
 		v.Parts = append(v.Parts, lab.VerdictPart{Name: p, OK: true})
