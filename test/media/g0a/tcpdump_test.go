@@ -426,12 +426,11 @@ func TestCaptureWriteError(t *testing.T) {
 	if err := os.Symlink("/dev/full", filepath.Join(dir, "capture/bridge.pcap")); err != nil {
 		t.Fatal(err)
 	}
-	td := fakeTcpdump(`trap 'exit 0' INT; echo "pid $$" >&2;` + listening + `while :; do printf abc; sleep 0.01; done`)
+	td := fakeTcpdump(`trap 'exit 0' INT; echo "pid $$" >&2; printf abc;` + listening + `while :; do sleep 0.01; done`)
 	c, err := td.Start(t.Context(), "fake0", dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(50 * time.Millisecond) //nolint:forbidigo // lets the fake hit the write error
 	if _, err := c.Stop(); err == nil || !strings.Contains(err.Error(), "no space left on device") {
 		t.Errorf("Stop error = %v, want the write error", err)
 	}
