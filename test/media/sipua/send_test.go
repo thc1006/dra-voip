@@ -19,9 +19,13 @@ package sipua
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"net"
+	"os"
+	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -45,6 +49,59 @@ type slowConn struct{ *net.UDPConn }
 func (c slowConn) WriteToUDP(b []byte, to *net.UDPAddr) (int, error) {
 	time.Sleep(time.Millisecond) //nolint:forbidigo // the write's length is the fake's point
 	return c.UDPConn.WriteToUDP(b, to)
+}
+
+// refusingConn fails its first writes with errs and keeps the packets of the rest.
+type refusingConn struct {
+	errs []error
+	sent [][]byte
+}
+
+func (c *refusingConn) LocalAddr() net.Addr { return &net.UDPAddr{} }
+
+func (c *refusingConn) WriteToUDP(b []byte, _ *net.UDPAddr) (int, error) {
+	if len(c.errs) > 0 {
+		err := c.errs[0]
+		c.errs = c.errs[1:]
+		return 0, &net.OpError{Op: "write", Net: "udp", Err: os.NewSyscallError("sendto", err)}
+	}
+	c.sent = append(c.sent, b)
+	return len(b), nil
+}
+
+func TestSendRefused(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		errs []error
+		want error
+		sent int
+	}{
+		{name: "one EPERM", errs: []error{syscall.EPERM}, sent: 2},
+		{name: "two EPERMs", errs: []error{syscall.EPERM, syscall.EPERM}, want: syscall.EPERM},
+		{name: "another error", errs: []error{syscall.ENETUNREACH}, want: syscall.ENETUNREACH},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conn := &refusingConn{errs: tc.errs}
+			var log strings.Builder
+			s := newSender(conn, playfile.Spec{UA: "ua-a", Freq: 400, Amplitude: 8000, Seconds: 1}, &log)
+			s.frames = s.frames[:2]
+			seq := s.seq
+			if err := s.send(t.Context(), &net.UDPAddr{}, 0, time.Now()); !errors.Is(err, tc.want) {
+				t.Errorf("send() = %v, want %v", err, tc.want)
+			}
+			lines := slices.Collect(strings.Lines(log.String()))
+			if len(conn.sent) != tc.sent || len(lines) != tc.sent {
+				t.Fatalf("%d packets sent and %d logged, want %d of each", len(conn.sent), len(lines), tc.sent)
+			}
+			for i, p := range conn.sent {
+				h, _, err := rtp.Parse(p)
+				logged := strings.Split(lines[i], "\t")[4]
+				if want := seq + uint16(i); err != nil || h.Seq != want || logged != fmt.Sprint(want) {
+					t.Errorf("packet %d has sequence %d, logged as %s, %v; want %d", i, h.Seq, logged, err, want)
+				}
+			}
+		})
+	}
 }
 
 func TestSendPlayFile(t *testing.T) {
