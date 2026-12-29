@@ -113,6 +113,7 @@ kubectl get pods -A --field-selector spec.nodeName=<node> -o json |
     "\(.metadata.namespace)/\(.metadata.name)"'
 ```
 
+[Reasons of a quarantine](#reasons-of-a-quarantine) says what each reason means.
 `.spec.openCallIDs` of a BlockQuarantine has the call-ids that the relay's journal left
 open when the object was written, at most 256: RTPengine got an offer for them and
 neither accepted their delete nor was found without them.
@@ -260,6 +261,38 @@ On the disk of one lab host, a virtual machine, 500 small writes, each synced, t
 at the median and 1.6 s at the 99th percentile, and more than one in ten took over 500 ms.
 Another 500 right after took 6 ms at the median and 134 ms at the 99th percentile: the same
 disk can meet the deadline at one time and miss it at another.
+
+## Reasons of a quarantine
+
+`.spec.reason` of a BlockQuarantine is one of the reasons below. The first five quarantine
+every block of the record that is not Retired. Of these, `TransferInit` also gives a new
+BlockQuarantine to a block that is Quarantined already, and so does `LocalStateUntrusted`
+when `state.db` has no entry for the record. The other reasons quarantine one block. A
+quarantined block does not come back: unless the table says otherwise, [retire
+it](#retiring-a-block) and add a new one. The last column has what else to do.
+
+| Reason | When dra-voip-node sets it | What to do |
+|---|---|---|
+| `ForeignMachine` | The node's `state.db` holds the record, and its current owner is another machine. | Retire nothing: the blocks belong to the other machine. Acknowledge the conflict as [Transferring an address to a new machine](#transferring-an-address-to-a-new-machine) says at its end. |
+| `TransferInit` | A transfer made this machine the owner. | Go on with step 5 of [Transferring an address to a new machine](#transferring-an-address-to-a-new-machine): add no block before the two numbers there are the same. |
+| `LocalStateUntrusted` | `state.db` has no entry for the record, or one from before its current owner, and neither a first start with free ports nor a transfer explains that. | [Transfer the record](#transferring-an-address-to-a-new-machine), to the same machine or another. |
+| `DuplicateIdentity` | The record has a `bootNonce` or `writeID` that this node did not write. | If another copy of the machine exists, fence it. Then [transfer the record](#transferring-an-address-to-a-new-machine). |
+| `LocalStateStale` | `state.db` is older than the record or than the node's last commit, or may have lost that commit. | [Transfer the record](#transferring-an-address-to-a-new-machine), to the same machine or another. |
+| `StartingAcrossBoot` | The node rebooted while the block's relay was starting. A relay of protocol 1 counts as starting until it ends. | Before a reboot, drain the node as [Maintenance of a node with relays](#maintenance-of-a-node-with-relays) says. |
+| `BootChange` | The node rebooted while a relay served or drained, before the relay reported that its drain was complete. | As for `StartingAcrossBoot`. |
+| `UnplannedEnd` | A serving or draining relay ended, in the same boot, before it reported that its drain was complete. | Read the relay container's log, if its Pod is still there, for the cause. |
+| `ForcedStop` | `dra-voip-plan force-stop` stopped the relay. | Read the relay's log, then delete its Pod. |
+| `DrainReportConflict` | A draining relay sent a second, different report that its drain was complete, or its journal does not match the report. | Read the logs of the relay and dra-voip-node. |
+| `SharedClaim` | The block's claim is reserved for more than one consumer. | Give each relay Pod a claim of its own. |
+| `ForeignSocket` | A socket that is not the relay's holds a port of the block, in any state from Prepared to Draining, or in Cooling. | Find the process on the node, with `ss -uanp` or `ss -tanp`, and keep it off the ports of blocks. |
+| `CleaningEvidenceConflict` | In Cleaning, a socket held a port of the block, or its media counter moved while it had to stay still, which is 10 seconds or more. | Look for the process as for `ForeignSocket`, or for the sender of the packets. |
+| `CleaningDeadline` | The block was in Cleaning for more than 120 seconds. | See [Replacing blocks after a restart of Kamailio](#replacing-blocks-after-a-restart-of-kamailio) for the evidence that a registered relay's block waits for. |
+| `CoolingInbound` | The media ports got packets while the block cooled. | Look for the sender, which may be a user agent that never got its BYE. |
+| `CounterReset` | While the block cooled, its media counter went back, or the counter or its nftables table was made again. | Find what did it, such as `nft reset counters` or `nft flush ruleset`. |
+| `WitnessDialog` | A read of Kamailio's dialogs showed one on the block that was about to be granted, started, added or put back in service. | List the dialogs with `kamcmd dlg.list` in Kamailio's container, and find the call. |
+| `WitnessMismatch` | Such a read, for another block, showed a dialog on this one that is not a call of the relay that holds it. | As for `WitnessDialog`. |
+| `KamailioDistrusted` | The relay ended, and Kamailio's evidence that its calls ended cannot be used. | See [Replacing blocks after a restart of Kamailio](#replacing-blocks-after-a-restart-of-kamailio). |
+| `EpochRollback` | Never: the schema takes this reason, but no code sets it. | Nothing. |
 
 ## Retiring a block
 

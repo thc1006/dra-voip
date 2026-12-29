@@ -17,6 +17,9 @@ limitations under the License.
 package v1alpha1
 
 import (
+	"os"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -82,6 +85,37 @@ func TestBlockQuarantineReasonEnum(t *testing.T) {
 		cases = append(cases, fieldCase{r, "spec.reason", r, field.ErrorTypeNotSupported, ""})
 	}
 	checkFields(t, bqCRD, blockQuarantine, cases)
+}
+
+// docs/operations.md has one row for each reason of the CRD, and no other.
+func TestDocsListQuarantineReasons(t *testing.T) {
+	b, err := os.ReadFile(bqCRD)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := parseCRD(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want []string
+	for _, r := range c.s.Properties["spec"].Properties["reason"].ValueValidation.Enum {
+		want = append(want, r.Object.(string))
+	}
+	doc, err := os.ReadFile("../../../../docs/operations.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, section, _ := strings.Cut(string(doc), "\n## Reasons of a quarantine\n")
+	section, _, _ = strings.Cut(section, "\n## ")
+	var got []string
+	for _, m := range regexp.MustCompile("(?m)^\\| `(\\w+)` \\|").FindAllStringSubmatch(section, -1) {
+		got = append(got, m[1])
+	}
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("docs/operations.md has rows for the reasons\n%q, the CRD has\n%q", got, want)
+	}
 }
 
 func TestBlockQuarantineImmutable(t *testing.T) {
