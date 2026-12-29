@@ -35,6 +35,8 @@ limitations under the License.
 // sends Kamailio INVITEs until one gets through and prints each answer.
 // lab-ualist and lab-call do the same in the lab, where SSH is the build's
 // ssh directory; -load adds SIPp's UAs.
+// run-json writes DIR/record/run.json of a run on kind, with its seed and
+// the blocks of DIR/manifests.yaml.
 // judge -formal judges DIR/call, a formal G0b-format run, by the oracle
 // its run.json names and by the checks of the run but heard, which go
 // into its run.json with their files, copied to DIR/call/g2, and for an
@@ -51,6 +53,7 @@ limitations under the License.
 //	path lab-call -ssh SSH -out DIR [-call path|active|new] [-duration D]
 //	path cfg-reads DIR
 //	path probe -addr IP:PORT -callee IP:PORT -kamailio IP:PORT [-limit 1m]
+//	path run-json -case NAME -seed SEED -commit SHA DIR
 //	path judge [-drain|-transfer|-control|-forced|-stopped|-blocked|-refreshed|-formal|-callee UA] DIR
 package main
 
@@ -90,6 +93,7 @@ const usage = `usage: path ualist -subnet CIDR -kamailio IP [-uas N] [-extra LAS
        path lab-call -ssh SSH -out DIR [-call path|active|new] [-duration D]
        path cfg-reads DIR
        path probe -addr IP:PORT -callee IP:PORT -kamailio IP:PORT [-limit 1m]
+       path run-json -case NAME -seed SEED -commit SHA DIR
        path judge [-drain|-transfer|-control|-forced|-stopped|-blocked|-refreshed|-formal|-callee UA] DIR`
 
 var calls = map[string]g0a.Call{"path": g2.PathCall, "active": g2.ActiveCall, "new": g2.NewCall}
@@ -165,6 +169,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) > 0 && args[0] == "lab-call" {
 		return labCall(ctx, args[1:], stderr)
 	}
+	if len(args) > 0 && args[0] == "run-json" {
+		return runJSON(args[1:], stderr)
+	}
 	if len(args) == 0 || args[0] != "ualist" && args[0] != "call" {
 		_, _ = fmt.Fprintln(stderr, usage)
 		return 2
@@ -232,6 +239,24 @@ func probe(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		err = errors.Join(sipua.Probe(ctx, from, to, k, stdout), from.Close(), to.Close())
 	}
 	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "path: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+// runJSON writes the run.json of the kind run in the directory args name.
+func runJSON(args []string, stderr io.Writer) int {
+	fs := flag.NewFlagSet("run-json", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	name := fs.String("case", "", "")
+	seed := fs.Uint64("seed", 0, "")
+	commit := fs.String("commit", "", "")
+	if err := fs.Parse(args); err != nil || fs.NArg() != 1 || *name == "" || *seed == 0 || *commit == "" {
+		_, _ = fmt.Fprintln(stderr, usage)
+		return 2
+	}
+	if err := g2.WriteKindRun(fs.Arg(0), *name, *seed, *commit); err != nil {
 		_, _ = fmt.Fprintf(stderr, "path: %v\n", err)
 		return 1
 	}

@@ -99,6 +99,10 @@ func TestRun(t *testing.T) {
 		{name: "call of no length", args: []string{"call", "-network", "dravoip-g1-x", "-out", "x", "-duration", "0s"},
 			code: 2, stderr: "usage: path ualist"},
 		{name: "unknown flag", args: []string{"ualist", "-seed", "1"}, code: 2, stderr: "usage: path ualist"},
+		{name: "run-json without a seed", args: []string{"run-json", "-case", "path", "-commit", "c0ffee", "d"}, code: 2, stderr: "usage: path ualist"},
+		{name: "run-json without a directory", args: []string{"run-json", "-case", "path", "-seed", "7", "-commit", "c0ffee"}, code: 2, stderr: "usage: path ualist"},
+		{name: "run-json without manifests.yaml", args: []string{"run-json", "-case", "path", "-seed", "7", "-commit", "c0ffee", t.TempDir()},
+			code: 1, stderr: "path: open "},
 		{name: "lab ualist", args: []string{"lab-ualist"},
 			stdout: "1 10.77.0.21 32 5060\n1 10.77.0.22 32 5060\n1 10.77.0.23 32 5060\n1 10.77.0.24 32 5060\n"},
 		{name: "lab ualist with the load's UAs", args: []string{"lab-ualist", "-load"},
@@ -150,6 +154,30 @@ func TestRun(t *testing.T) {
 				t.Errorf("run(%q) = %d, stdout %q, stderr %q; want %d, %q and %q", tc.args, code, stdout.String(), stderr.String(), tc.code, tc.stdout, tc.stderr)
 			}
 		})
+	}
+}
+
+func TestRunJSON(t *testing.T) {
+	manifests, err := os.ReadFile("../../testdata/m21/manifests.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "manifests.yaml"), manifests, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	if code := run(t.Context(), []string{"run-json", "-case", "path", "-seed", "7", "-commit", "c0ffee", dir}, io.Discard, &stderr); code != 0 {
+		t.Fatalf("run-json exits %d: %s", code, &stderr)
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "record/run.json"))
+	if want := `"case": "path",
+  "purpose": "check",
+  "environment": "kind",
+  "seed": 7,
+  "commit": "c0ffee",
+  "blocks": [`; err != nil || !strings.Contains(string(b), want) {
+		t.Errorf("run.json is %s, %v; want %s in it", b, err, want)
 	}
 }
 

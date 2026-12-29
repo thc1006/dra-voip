@@ -262,6 +262,28 @@ func TestG2UpExtraUAs(t *testing.T) {
 	}
 }
 
+// With a seed, g2_up records the run under its script's name before the
+// UAs, which come after the cluster; without one it records none.
+func TestG2UpRunJSON(t *testing.T) {
+	for vars, want := range map[string]string{"": "", "DEMO_SEED=0": "", "DEMO_SEED=7": "path run-json -case g2up -seed 7 -commit c0ffee @out\npath ualist "} {
+		out := g2Up(t, "head=c0ffee "+vars)
+		b, err := os.ReadFile(filepath.Join(out, "path-calls"))
+		if got := strings.ReplaceAll(string(b), out, "@out"); err != nil || !strings.HasPrefix(got, want) || strings.Contains(got, "run-json") != (want != "") {
+			t.Errorf("g2_up after %q called %q, %v; want %q first", vars, got, err, want)
+		}
+	}
+}
+
+// g2_up removes the run.json of an earlier run before it makes the cluster,
+// so that a run which stops there does not leave it.
+func TestG2UpOldRunJSON(t *testing.T) {
+	out := g2Up(t, `mkdir "$out/record"; echo old >"$out/record/run.json"
+cluster_up() { ls "$out/record" >"$out/left"; }`)
+	if b, err := os.ReadFile(filepath.Join(out, "left")); err != nil || len(b) > 0 {
+		t.Errorf("record holds %q, %v, when the cluster is made; want nothing", b, err)
+	}
+}
+
 // journal keeps a journal's zero blocks as holes, gives it its name once
 // it is whole, and keeps nothing of a read that fails, nor the file of an
 // earlier run.
