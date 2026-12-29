@@ -204,6 +204,8 @@ func CheckTapName(name string) error {
 var hostOf = map[string]string{
 	"kamailio": "cp", "relay-1": "worker-a", "relay-2": "worker-b",
 	"ua-a": "ua-1", "ua-c": "ua-1", "ua-b": "ua-2", "ua-d": "ua-2",
+	"ua-e": "ua-1", "ua-g": "ua-1", "ua-f": "ua-2", "ua-h": "ua-2",
+	"ua-i": "ua-1", "ua-j": "ua-2",
 }
 
 // HostOf returns the VM that runs the topology host topologyName, whose

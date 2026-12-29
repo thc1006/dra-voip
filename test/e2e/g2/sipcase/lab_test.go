@@ -195,6 +195,31 @@ func TestLabLogin(t *testing.T) {
 	}
 }
 
+// ua-e to ua-j call each other on ports of their own, beside G0b's UAs,
+// whose calls keep G0b's topology.
+func TestLabMoreUAs(t *testing.T) {
+	for _, tc := range []struct{ caller, callee, called, args string }{
+		{"ua-g", "ua-h", "sip:ua-h@10.77.0.24:5070", " -addr 10.77.0.23:5070 -proxy 10.77.0.10:5060 -rtp 4010 "},
+		{"ua-i", "ua-j", "sip:ua-j@10.77.0.22:5080", " -addr 10.77.0.21:5080 -proxy 10.77.0.10:5060 -rtp 4020 "},
+	} {
+		top, called, err := labOptions{caller: tc.caller, callee: tc.callee}.topology()
+		if err != nil || called != tc.called {
+			t.Fatalf("%s calls %q, %v; want %s", tc.caller, called, err, tc.called)
+		}
+		ua, err := top.UA(tc.caller)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := labSpec(top, ua, "r1", false, false)
+		if args := strings.Join(s.Args, " "); s.Name != "dravoip-g0b-"+tc.caller || !strings.Contains(args, tc.args) {
+			t.Errorf("%s runs %q, want %q", s.Name, args, tc.args)
+		}
+	}
+	if top, called, err := (labOptions{caller: "ua-a", callee: "ua-b"}).topology(); err != nil || called != "sip:ua-b@10.77.0.22" || len(top.UAs) != 4 {
+		t.Errorf("ua-a calls %q among %d UAs, %v; want sip:ua-b@10.77.0.22 among 4", called, len(top.UAs), err)
+	}
+}
+
 func TestLabUsage(t *testing.T) {
 	login := []string{"-ssh", "/s", "-sipua", "/sipua", "-out", t.TempDir(), "-registrar", "10.77.0.200", "-realm", "voip.test", "-password", "zq-secret", "-number", "1004"}
 	for _, k := range []string{"-registrar", "-realm", "-password", "-number"} {

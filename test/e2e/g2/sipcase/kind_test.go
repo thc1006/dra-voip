@@ -241,7 +241,7 @@ func TestRunKindPair(t *testing.T) {
 		caller, callee string
 	}{
 		{nil, "ua-a", "ua-b"},
-		{[]string{"-a-ua", "ua-g", "-b-ua", "ua-h"}, "ua-g", "ua-h"},
+		{[]string{"-a-ua", "ua-i", "-b-ua", "ua-j"}, "ua-i", "ua-j"},
 	} {
 		if err := os.RemoveAll(calls); err != nil {
 			t.Fatal(err)

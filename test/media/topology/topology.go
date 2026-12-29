@@ -56,6 +56,8 @@ type UA struct {
 	Tone int
 	// Auth, if set, is the UA's login at the topology's Registrar.
 	Auth *Auth
+	// SIPPort, if set, is the UA's in place of the topology's.
+	SIPPort uint16 `json:",omitempty"`
 }
 
 // Auth is a SIP user's digest credentials. A pointer to it prints as

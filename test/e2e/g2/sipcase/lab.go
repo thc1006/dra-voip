@@ -34,6 +34,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/thc1006/dra-voip/test/e2e/g2"
 	e2ekind "github.com/thc1006/dra-voip/test/e2e/kind"
 	"github.com/thc1006/dra-voip/test/media/containers"
 	"github.com/thc1006/dra-voip/test/media/g0a"
@@ -116,10 +117,14 @@ type labLogin struct {
 	realm, password, number string
 }
 
-// topology is G0b's with the RTP port and the login of o, without relays, as
-// Kamailio or the registrar picks the relay. called is the URI to call.
+// topology is G0b's, or for a call of ua-e to ua-j g2.LabTopology, with the
+// RTP port and the login of o, without relays, as Kamailio or the registrar
+// picks the relay. called is the URI to call.
 func (o labOptions) topology() (t topology.Topology, called string, err error) {
 	t = topology.G0b()
+	if _, err := t.UA(o.caller); err != nil {
+		t = g2.LabTopology()
+	}
 	t.Relays, t.Sets = nil, nil
 	for i, ua := range t.UAs {
 		if o.rtp != 0 && (ua.Name == o.caller || ua.Name == o.callee) {
