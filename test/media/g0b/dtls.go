@@ -85,6 +85,29 @@ func (s *srtpCheck) dtls() {
 		s.void(err)
 		s.channel(udps, l.ua, log, "RTP", l.at.RTP, l.relay.RTP, whole)
 		s.channel(udps, l.ua, log, "RTCP", l.at.RTCP, l.relay.RTCP, false)
+		s.otherPorts(udps, l.ua, l.at, l.relay)
+	}
+}
+
+// otherPorts checks that all RTP and RTCP between the addresses of ua and the
+// relay goes between the RTP ports or between the RTCP ports of their SDPs.
+// Unless these give all four, it cannot tell.
+func (s *srtpCheck) otherPorts(udps []capture.UDP, ua string, at, relay judge.Endpoint) {
+	if !at.RTP.IsValid() || !at.RTCP.IsValid() || !relay.RTP.IsValid() || !relay.RTCP.IsValid() {
+		return
+	}
+	for _, u := range udps {
+		a, b := u.Src, u.Dst
+		if a.Addr() == relay.RTP.Addr() {
+			a, b = b, a
+		}
+		if a.Addr() != at.RTP.Addr() || b.Addr() != relay.RTP.Addr() {
+			continue
+		}
+		if (a != at.RTP || b != relay.RTP) && (a != at.RTCP || b != relay.RTCP) {
+			s.fail("RTP or RTCP from %v to %v, not between the RTP ports or the RTCP ports in the SDPs of %s's leg", u.Src, u.Dst, ua)
+			return
+		}
 	}
 }
 

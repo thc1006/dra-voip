@@ -166,6 +166,15 @@ func TestDTLSJudgment(t *testing.T) {
 		{"RTCP in the clear", func(_ *testing.T, s *srtpRun, l g0a.Legs) {
 			inClear(s, rtcpOf(l.RelayForCallee), rtcpOf(l.Callee), 200)
 		}, "fail", []string{"1 RTCP packets from 10.77.0.1", "not under the key of ua-b"}},
+		{"RTP from another port of the relay", func(_ *testing.T, s *srtpRun, l g0a.Legs) {
+			inClear(s, netip.AddrPortFrom(l.RelayForCallee.Addr(), 4000), l.Callee, 0)
+		}, "fail", []string{"RTP or RTCP from 10.77.0.11:4000 to 10.77.0.22", "the SDPs of ua-b's leg"}},
+		{"RTP of ua-b to the relay's RTCP port", func(_ *testing.T, s *srtpRun, l g0a.Legs) {
+			inClear(s, l.Callee, rtcpOf(l.RelayForCallee), 0)
+		}, "fail", []string{"RTP or RTCP from 10.77.0.22", "the SDPs of ua-b's leg"}},
+		{"RTP from the relay's RTP port to the RTCP port of ua-a", func(_ *testing.T, s *srtpRun, l g0a.Legs) {
+			inClear(s, l.RelayForCaller, rtcpOf(l.Caller), 0)
+		}, "fail", []string{"RTP or RTCP from 10.77.0.11", "the SDPs of ua-a's leg"}},
 		{"RTCP under the RTP key", func(t *testing.T, s *srtpRun, l g0a.Legs) {
 			// The RTCP in s.relay stays, now under the key logged for RTP.
 			s.keys[l.Callee], s.keys[rtcpOf(l.Callee)] = s.keys[rtcpOf(l.Callee)], s.keys[l.Callee]
