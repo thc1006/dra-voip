@@ -129,9 +129,12 @@ func ReadCall(dir, call, caller, callee, sha, env string) (Run, error) {
 	if err != nil {
 		return Run{}, err
 	}
-	// sipua marks each call's play file with the call's name too.
-	for _, ua := range []*UA{&r.A, &r.B} {
-		ua.Play.UA += "/" + filepath.Base(call)
+	// With several calls, which splitCalls puts into calls, sipua marks each
+	// play file with the call's name too.
+	if filepath.Base(filepath.Dir(call)) == "calls" {
+		for _, ua := range []*UA{&r.A, &r.B} {
+			ua.Play.UA += "/" + filepath.Base(call)
+		}
 	}
 	id, err := placed(filepath.Join(dir, call, caller, "out", "steps.jsonl"))
 	if err != nil {

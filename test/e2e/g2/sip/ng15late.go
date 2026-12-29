@@ -43,7 +43,7 @@ func ReadNG15Late(dir, sha, env string) ([]g1.Observation, []string, error) {
 // M19. A relay's log without the late reply voids the row.
 func NG15Late(r Run, queries []Query, relay RelayLog) (obs []g1.Observation, notes []string) {
 	const kase = "ng15"
-	obs, notes = r.rollbacks(kase, queries, relay, rolledBack, "1")
+	obs, notes = r.rollbacks(kase, m13Length, queries, relay, rolledBack, "1")
 	_, _, c := r.setUp(m13Length)
 	kam, gate := r.Topology.Kamailio.IP, netip.AddrPortFrom(c.Relay.IP, c.Relay.NGPort)
 	voids := r.unread("relay.log")

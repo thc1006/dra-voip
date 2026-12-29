@@ -52,7 +52,7 @@ func ReadNG15Race(dir, sha, env string) ([]g1.Observation, []string, error) {
 // not whole.
 func NG15Race(r Run, queries []Query, relay RelayLog, backend []ngstream.Direction, backendErr error) (obs []g1.Observation, notes []string) {
 	const kase = "ng15"
-	obs, notes = r.rollbacks(kase, queries, relay, rolledBack, "1")
+	obs, notes = r.rollbacks(kase, m13Length, queries, relay, rolledBack, "1")
 	_, _, c := r.setUp(m13Length)
 	b, _ := r.Topology.UA(r.B.Name)
 	gate := netip.AddrPortFrom(c.Relay.IP, c.Relay.NGPort)

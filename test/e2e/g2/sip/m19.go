@@ -24,6 +24,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 
@@ -88,7 +89,7 @@ func readRelay(dir string, unread map[string]string) RelayLog {
 func M19Mixed(r Run, queries []Query, relay RelayLog) (obs []g1.Observation, notes []string) {
 	unread := r.unread("relay-pod.json")
 	if len(unread) == 0 && !strings.Contains(relay.Image, "/rtpengine@") {
-		obs, notes = r.otherImage("m19", queries, fmt.Sprintf("the relay ran the image %q, not RTPengine 26.0", relay.Image))
+		obs, notes = r.otherImage("m19", m13Length, queries, fmt.Sprintf("the relay ran the image %q, not RTPengine 26.0", relay.Image))
 		return slices.DeleteFunc(obs, func(o g1.Observation) bool { return o.Kind == "m19-gate" }), notes
 	}
 	obs, notes = r.reinvited("m19", m13Length, m13Codes, nil, queries, trackedBack)
@@ -113,20 +114,20 @@ func trackedBack(reqs []ngstream.Message, callID string, cs, accepted []uint32) 
 // relay, with RTPengine 26.3, to roll each refused re-INVITE back. relay
 // is the relay's image and log.
 func M19(r Run, queries []Query, relay RelayLog) (obs []g1.Observation, notes []string) {
-	return r.rollbacks("m19", queries, relay, rolledBack, "1")
+	return r.rollbacks("m19", m13Length, queries, relay, rolledBack, "1")
 }
 
-// rollbacks judges case kase, M13's call with a rollback of each refused
-// re-INVITE, which undone checks, and to which RTPengine must reply
+// rollbacks judges case kase, M13's call of length with a rollback of each
+// refused re-INVITE, which undone checks, and to which RTPengine must reply
 // rolled-back want.
-func (r Run) rollbacks(kase string, queries []Query, relay RelayLog, undone undo, want string) (obs []g1.Observation, notes []string) {
+func (r Run) rollbacks(kase string, length time.Duration, queries []Query, relay RelayLog, undone undo, want string) (obs []g1.Observation, notes []string) {
 	unread := r.unread("relay-pod.json")
 	if len(unread) == 0 && !strings.Contains(relay.Image, "/rtpengine-26.3") {
-		return r.otherImage(kase, queries, fmt.Sprintf("the relay ran the image %q, not RTPengine 26.3", relay.Image))
+		return r.otherImage(kase, length, queries, fmt.Sprintf("the relay ran the image %q, not RTPengine 26.3", relay.Image))
 	}
-	obs, notes = r.reinvited(kase, m13Length, m13Codes, nil, queries, undone)
-	r = r.untilStop(m13Length)
-	_, cs, c := r.setUp(m13Length)
+	obs, notes = r.reinvited(kase, length, m13Codes, nil, queries, undone)
+	r = r.untilStop(length)
+	_, cs, c := r.setUp(length)
 	gate, missing, voids, logged := relay.rollbacks(c.ID, c.Keys["dra-relay-epoch"], cs, want)
 	voids = append(voids, r.unread("relay.log")...)
 	if r.Stopped != "" {
@@ -141,10 +142,11 @@ func (r Run) rollbacks(kase string, queries []Query, relay RelayLog, undone undo
 	return obs, slices.Concat(notes, logged)
 }
 
-// otherImage judges case kase when, as why says, its run did not have the
-// rollbacks it is about: all but how the re-INVITEs were undone.
-func (r Run) otherImage(kase string, queries []Query, why string) (obs []g1.Observation, notes []string) {
-	obs, notes = r.reinvited(kase, m13Length, m13Codes, nil, queries, nil)
+// otherImage judges case kase, whose call is of length, when, as why says,
+// its run did not have the rollbacks it is about: all but how the re-INVITEs
+// were undone.
+func (r Run) otherImage(kase string, length time.Duration, queries []Query, why string) (obs []g1.Observation, notes []string) {
+	obs, notes = r.reinvited(kase, length, m13Codes, nil, queries, nil)
 	for i, o := range obs {
 		if o.Kind == kase+"-ng" && o.Result == "holds" {
 			obs[i] = g1.NewObservation(o.Kind, nil, []string{why})
