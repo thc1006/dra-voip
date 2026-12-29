@@ -4,7 +4,7 @@ The lab is the `lab` environment of [docs/acceptance.md](acceptance.md): five li
 virtual machines on one Linux host, the lab host. `labctl` builds, checks, snapshots,
 reverts and removes it, and [hack/lab/lab.sh](../hack/lab/lab.sh) runs `labctl` there from
 the development host, where the repository is checked out. This guide takes a clean lab
-host through a build of the lab, the G0b and G1 runs, and back.
+host through a build of the lab, the G0b and G1 runs and core cases of G2, and back.
 
 `<lab-host>` stands for the lab host as `ssh <lab-host>` reaches it from the development
 host. Paths in commands that run on the lab host are relative to the home directory there.
@@ -13,7 +13,9 @@ The guide follows the code on main at
 `a60691dfc9d1a417505850ea5c8c82559665a34fc5c26fb2b70efe108b1b521b`. A step marked *Not
 yet run from this guide* has not been followed from this text, most because it needs a
 lab host; where some of its lines were run as written at that commit, the step says
-which. Build the lab from main, not from that commit.
+which. Build the lab from main, not from that commit. [The core cases on the
+lab](#the-core-cases-on-the-lab) follows main at
+`45e0e06f5e0fae5b62987144a81fdc508ee4ef0b83210e2904c1a00dd14e2b88`, which has the scripts it names.
 [#2970](https://github.com/thc1006/dra-voip/issues/2970) tracks an automated run that
 follows this guide on a clean host, using only the public documentation, and keeps the
 output of each command.
@@ -85,7 +87,10 @@ hold; its message names the item.
 - A user in the groups `libvirt` and `kvm`, so that `virsh -c qemu:///system` works
   without sudo, and who may run with `sudo -n` the root commands that
   [test/media/lab/sudo.go](../test/media/lab/sudo.go) allows. The G0b block also runs
-  `sudo modprobe` over ssh, where sudo cannot ask for a password.
+  `sudo modprobe` over ssh, where sudo cannot ask for a password. `sudo.go` names `nftclock`
+  and `injector` by the directory of the tool that runs them: `bin/` of the lab tools, and `bin/`
+  of the stage for the stage's own tools. D11-G1 and D11 also run `nft -j list ruleset bridge`
+  as root, which `sudo.go` does not list.
 - `firewall_backend = "nftables"` in `/etc/libvirt/network.conf`
   (`precondition/firewall-backend`). libvirtd reads it when it starts, so restart libvirtd
   after the change while no libvirt network is active.
@@ -717,6 +722,88 @@ netem delay and jitter: load `sch_netem` on the lab host before it, besides the 
 `cls_u32` that `up` loads, or the calls do not start. Unload it after the run, as after a
 suite. The run's evidence is in `<dir>/D11/`.
 
+## The core cases on the lab
+
+These are core cases that [docs/acceptance.md](acceptance.md) judges on the lab, with what runs
+each. The verdict of a case comes from the three attempts of a formal series. A run made
+to follow this guide changes no row of that table.
+
+| Runs with | Cases |
+|---|---|
+| `go test` on the development host, as in [the G1 lab run](#the-run) | D11-G1, D11 |
+| `g2path.sh` of the stage, on the lab host | M01, and from its formal runs also M02, M21 and NG01; M20 |
+| `m04lab.sh` of the stage, on the lab host | M04 |
+
+### M01, M20 and M04
+
+*Not yet run from this guide.* [hack/lab/g2path.sh](../hack/lab/g2path.sh) and
+[test/e2e/g2/m04/m04lab.sh](../test/e2e/g2/m04/m04lab.sh) are in [the stage](#the-stage) and run
+on the lab host, with `kubectl`, `helm` and `jq` on `PATH`. `lab.sh run` does not start them. Run
+them in a session that goes on when ssh drops, such as one of `tmux`, which
+`sudo apt-get install -y tmux` installs. Each reverts the lab first, takes the lab lock, holds
+`dra-voip-remote/QUIET` while it runs and writes into a new directory, its last argument. At the
+end the lab still has the chart: revert it from the development host.
+
+A check of M01 and of each variant of M04 needs only the stage:
+
+```
+d11-stage/g2path.sh d11-stage m01-check
+d11-stage/m04lab.sh d11-stage m04-check
+M04_WORKERB=1 d11-stage/m04lab.sh d11-stage m04-workerb-check
+M04_LOAD=1 d11-stage/m04lab.sh d11-stage m04-load-check
+```
+
+The verdict is the first line of `verdict.txt` in that directory, and `verdict` in its
+`run.json`. Both scripts exit 0 when the run passed and 1 when it did not, and 75 when the lab is
+locked or the project's remote jobs on the host did not end in time.
+
+A formal run has netem delay and jitter and is judged by an approved oracle. It needs `sch_netem`
+loaded, as D11 does, the oracle file that [the G0b runs](#g0b-runs) copy to `dra-voip-suites`,
+and a plan: a file that you write before the first formal run, with each case and variant, its
+series and its attempts. Nothing checks what it says. The `run.json` of each formal call records
+its SHA-256, in `call/` for M01 and M20 and in `call-a/` and each `call-n<i>/` for M04, so keep it
+unchanged with the evidence. The blocks below share `$O` and `$F`, so run them in one shell.
+This is attempt 1 of series 1 of M01, on the lab host:
+
+```
+O=$HOME/dra-voip-suites/d2de695de4a5453244f0b9bd6043477b045462daa900ecf7db15f9327bb42fae.json
+F="-purpose formal -oracle $O -plan $HOME/plan.json -series 1 -attempt 1 -netem-delay-ms 150 -netem-jitter-ms 70"
+sudo modprobe sch_netem
+G0RUN_VARIANT="-case M01 $F" d11-stage/g2path.sh d11-stage m01-1
+d11-stage/bin/path judge -formal m01-1
+```
+
+The verdict of a formal run comes only from `path judge -formal`, which `g2path.sh` does not run.
+Run it whatever `g2path.sh` exited with, as neither that status nor `verdict.txt` uses the oracle.
+Without `m01-1/call/run.json`, as after 75, there is no run to judge. The judge prints M01's
+verdict, writes it to `m01-1/call/run.json` and exits 0 only for PASS. From the same call it writes
+the runs of M02, M21 and NG01 to `run.json` in `m01-1/m02`, `m01-1/m21` and `m01-1/ng01`. Read
+their verdicts there, as the exit status is M01's alone:
+
+```
+jq -r '[.caseID, .verdict.value] | join(" ")' m01-1/call/run.json m01-1/{m02,m21,ng01}/run.json
+```
+
+M20 has two variants, each a run of its own, judged into `call/run.json` in the same way:
+
+```
+G0RUN_VARIANT="-case M20 -variant port-block $F" d11-stage/g2path.sh d11-stage m20-port-block-1
+d11-stage/bin/path judge -formal m20-port-block-1
+G0RUN_VARIANT="-case M20 -variant stop-relay $F" d11-stage/g2path.sh d11-stage m20-stop-relay-1
+d11-stage/bin/path judge -formal m20-stop-relay-1
+```
+
+A formal run of M04 is judged by `m04lab.sh` itself, into `verdict.txt` and `run.json` as a check
+is. `M04_WORKERB=1` or `M04_LOAD=1` before the line gives the other variants:
+
+```
+M04_PURPOSE=formal M04_ORACLE=$O M04_PLAN=$HOME/plan.json M04_SERIES=1 M04_ATTEMPT=1 \
+  d11-stage/m04lab.sh d11-stage m04-1
+```
+
+After the last run, `sudo modprobe -r sch_netem` on the lab host, and on the development host
+`lab.sh run revert` and `lab.sh run check`.
+
 ## Restoring the host
 
 `revert` leaves the lab at its base snapshot, and `down` removes it. What `down` leaves
@@ -726,7 +813,8 @@ below. *Not yet run from this guide.*
 - `dra-voip-lab`: the pushed tools in `bin/`, the image archives, the jobs' logs, each
   build's records in `builds/`, and `persistent/`. `.cache/dra-voip-lab` holds the base
   image, `dra-voip-evidence` the evidence, and `dra-voip-suites`, `d11-stage` and
-  `dra-voip-remote` what the runs above used. Remove what is not kept.
+  `dra-voip-remote` what the runs above used, besides `plan.json` and the directories you
+  named for the runs' output. Remove what is not kept.
 - libvirt's AppArmor profile of each lab VM, `/etc/apparmor.d/libvirt/libvirt-<UUID>`,
   which libvirt keeps after the VM ends and `down` leaves. Each VM has a fixed UUID, so a
   later build reuses its profile, and `dra-voip-lab/persistent` records each profile's
@@ -740,6 +828,8 @@ below. *Not yet run from this guide.*
 - Kernel modules loaded for a suite: `sudo modprobe -r` each, and compare `lsmod` with its
   list from before. `up` also loads `cls_u32` and `sch_htb`, so a list saved after `up` has
   them: after `down`, remove them too, unless the host had them before the lab.
+- The packages that the blocks above installed and the host did not have before, `tmux`
+  among them.
 - The host settings made for the lab, in reverse: the chrony files, the `pool` line of
   `/etc/chrony/chrony.conf` if you commented it out, and a restart,
   `ptp_kvm`, `net.ipv4.ip_forward`, `firewall_backend` and the libvirtd restart, the bridge
