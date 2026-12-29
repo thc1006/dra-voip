@@ -93,6 +93,16 @@ kubectl get endpointownerships -o json |
      retiredBlocks: .status.retiredBlocks}'
 ```
 
+A `BlockNotInRecord` Event about a Node names a block that dra-voip-node has and its record
+does not list. To see these Events:
+
+```
+kubectl get events -n default --field-selector reason=BlockNotInRecord
+```
+
+[After a restore of the API server's data](#after-a-restore-of-the-api-servers-data) says how
+to list such a block again.
+
 The quarantines on the node, one per block and reason, and the relay Pods on it:
 
 ```
