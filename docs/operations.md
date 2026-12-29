@@ -436,8 +436,20 @@ when a callee behind a proxy refuses a call or does not answer, or the call is c
 the block still goes to Quarantined. In a call that `kamailio.fork` sends to two
 callees, such a failure is enough if it comes before the other callee answers.
 
-An address that also has a line of group 2 needs the tag on both lines. As with any change
-to the list, restart Kamailio afterwards.
+Every line then has the form `<group> <IPv4> [<mask> [<port>]] [<tag>]`, with group 1 or 2,
+a mask from 1 to 32, the tag `ua` or `proxy`, and no leading zeros. A line without a mask has
+mask 32. Port 0, or none, is every port. Give the tag `proxy` to
+
+- each line of the proxy's address for its port or for every port, also in group 2,
+- each line of group 2 for every port inside a network that has the tag for one port in
+  group 1,
+- one more line, `<group> <address> 32 0 proxy`, in each group with a network line that has
+  the address and not the tag.
+
+The chart refuses a list without them and names the line. A user agent may have a line of
+its own for another port of the address. One inside a network with the tag `proxy` needs a
+line in the same group as the network's, with mask 32; Kamailio may not reach any other. As
+with any change to the list, restart Kamailio afterwards.
 
 ## Clearing a claim that kubelet never unprepares
 
