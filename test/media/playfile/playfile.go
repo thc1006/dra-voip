@@ -85,21 +85,29 @@ type Spec struct {
 // sampleRate is the rate of every play file.
 const sampleRate = 8000
 
-// Build returns s's samples: the tone plus the mix, clamped to int16, with
-// UA's marker over the start of each second. It panics if s has a second
-// and Marker refuses its amplitude.
+// Build returns s's samples, those of each Second in turn.
 func Build(s Spec) []int16 {
-	n := max(s.Seconds, 0) * PeriodSamples
-	out := tone.Sine(s.Freq, float64(s.Amplitude), s.Phase, sampleRate, n)
-	if s.Mix != nil {
-		mix := tone.Sine(s.Mix.Freq, float64(s.Amplitude), s.Phase, sampleRate, n)
-		for i := max(s.Mix.FromSecond, 0) * PeriodSamples; i < n; i++ {
-			out[i] = int16(min(max(int(out[i])+int(mix[i]), math.MinInt16), math.MaxInt16))
-		}
-	}
+	out := make([]int16, 0, max(s.Seconds, 0)*PeriodSamples)
 	for sec := range s.Seconds {
-		copy(out[MarkerStart(s, sec):], Marker(s.UA, sec, s.Amplitude))
+		out = append(out, Second(s, sec)...)
 	}
+	return out
+}
+
+// Second returns the PeriodSamples samples of second sec of s: the tone plus
+// the mix, clamped to int16, with UA's marker over the start. It panics if
+// Marker refuses s's amplitude.
+func Second(s Spec, sec int) []int16 {
+	out := make([]int16, PeriodSamples)
+	for i := range out {
+		t := sec*PeriodSamples + i
+		v := int(tone.Sample(s.Freq, float64(s.Amplitude), s.Phase, sampleRate, t))
+		if s.Mix != nil && sec >= s.Mix.FromSecond {
+			v += int(tone.Sample(s.Mix.Freq, float64(s.Amplitude), s.Phase, sampleRate, t))
+		}
+		out[i] = int16(min(max(v, math.MinInt16), math.MaxInt16))
+	}
+	copy(out, Marker(s.UA, sec, s.Amplitude))
 	return out
 }
 
