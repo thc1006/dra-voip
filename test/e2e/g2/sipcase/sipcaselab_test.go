@@ -45,7 +45,8 @@ case "$*" in
   *"get setauthorities -o json") echo '{"items": [{"spec": {"claimUID": "claim-relay-1", "candidate": true, "revision": 1}, "status": {"revision": 1, "readBack": "Matched", "incarnation": "2-b"}}]}' ;;
   *"get relayepochs -o json") echo '{"items": [{"spec": {"claimUID": "claim-relay-1", "epoch": "e1", "node": "worker-a", "block": "b1"}}]}' ;;
   *"kamcmd rtpengine.get_hash_total") if [ -e "$OUT/total-after.txt" ]; then echo 0; else echo 1; fi ;;
-  *"get pod -n dra-voip-system -l "*) echo '{"items": [{"metadata": {"name": "layer-1", "namespace": "dra-voip-system"}}]}' ;;
+  *"get pod -n dra-voip-system -l "*) [ -z "$NO_LAYER" ] || exit 1
+    echo '{"items": [{"metadata": {"name": "layer-1", "namespace": "dra-voip-system"}}]}' ;;
   *"get pod -n voip-ns1 --field-selector metadata.name=relay-1 -o json") echo '{"items": [{"metadata": {"name": "relay-1", "namespace": "voip-ns1"}}]}' ;;
   *"get pod -n kamailio -l "*) n=0; ! grep -q 'pgrep -o -x kamailio' "$CALLS" || { n=1; echo 2026-12-25T00:00:20Z >"$OUT/now"; }
     echo "{\"items\": [{\"metadata\": {\"name\": \"kamailio-1\", \"namespace\": \"kamailio\"}, \"spec\": {\"nodeName\": \"cp\"}, \"status\": {
@@ -345,6 +346,17 @@ func TestSipcaseLabRestart(t *testing.T) {
 				t.Errorf("%s: restart/%s = %q, %v; want %q in it", variant, f, b, err, want)
 			}
 		}
+	}
+}
+
+// Without the layer's Pod nothing restarts, and the call and its evidence go on.
+func TestSipcaseLabNoLayer(t *testing.T) {
+	out, calls, err := sipcaseLab(t, "ng15-node", "NO_LAYER=1")
+	if want := []string{"sleep 2.000\n", "sleep 30.000\n", "/ng.journal\n"}; err != nil || !labfake.InOrder(calls, want) || strings.Contains(calls, "delete pod ") {
+		t.Errorf("%v, calls\n%s\nwant in order %q and no Pod deleted", err, calls, want)
+	}
+	if b, _ := os.ReadFile(filepath.Join(out, "steps.txt")); !strings.Contains(string(b), "no Pod of the node, so no restart") || !strings.Contains(string(b), "done") {
+		t.Errorf("steps\n%s\nwant the missing Pod noted and the end", b)
 	}
 }
 
