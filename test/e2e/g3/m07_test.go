@@ -816,6 +816,10 @@ func TestM07Lab(t *testing.T) {
   echo '{"status": {"admission": "Open", "fenceAck": {"incarnation": "i'$i'"}}}' ;;
 *"logs -n voip-ns2 relay-2 -c relay"*) for i in 1 2 3 4; do echo "Confirmed peer address"; done ;;
 *"logs -n voip-ns1 relay-1 -c relay"*)
+  # No delete follows a lost BYE, so the log waits for the BYE itself.
+  if [ `+tc.name+` = ack-bye-lost ] && [ -e `+out+`/held/triggers/bye ]; then
+    until grep -q "send BYE" `+fake+`/ua-a.log; do sleep 0.05; done
+  fi
   printf "%s" "`+offerLine+`"
   for i in 1 2 3 4; do echo "Confirmed peer address"; done
   [ ! -e `+fake+`/deleted ] || printf "%s" "`+deleteLine+`" ;;
@@ -912,7 +916,10 @@ while :; do sleep 0.05; done
 				filepath.Join(state, "builds", "b1", "needs-revert"): `{"runID": "g3-m07"}`,
 			})
 			cmd := exec.Command(filepath.Join("..", "..", "..", "test", "e2e", "g3", "m07lab.sh"), out)
-			cmd.Env = append(append(os.Environ(), env...), "M07_VARIANT="+tc.variant, "M07_CALL="+tc.call, "M07_READY_WITHIN=1", "M07_DELETE_WITHIN=1")
+			cmd.Env = append(append(os.Environ(), env...), "M07_VARIANT="+tc.variant, "M07_CALL="+tc.call, "M07_READY_WITHIN=1")
+			if tc.name == "ack-bye-lost" {
+				cmd.Env = append(cmd.Env, "M07_DELETE_WITHIN=1") // no delete comes
+			}
 			b, err := cmd.CombinedOutput()
 			c, _ := os.ReadFile(calls)
 			held := slices.Contains([]string{"ringing", "bye", "ack"}, tc.call)
