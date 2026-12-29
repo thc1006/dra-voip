@@ -280,7 +280,7 @@ func run(args []string, stderr io.Writer) int {
 		r := &controller.Registrar{Owners: cl.owners, Epochs: cl.epochs, Sets: cl.sets, Pods: cl.kc.CoreV1(), Nodes: cl.kc.CoreV1(),
 			Namespaces: managed, Log: log, WarnEpoch: cl.warnEpoch}
 		d := &controller.Drainer{Requests: cl.requests, Owners: cl.owners, Epochs: cl.epochs, Sets: cl.sets, Drains: cl.drains, Pods: cl.kc.CoreV1(),
-			Nodes: cl.kc.CoreV1(), Namespaces: managed, CallLimit: *callLimit, Log: log, Note: cl.note}
+			Nodes: cl.kc.CoreV1(), Namespaces: managed, CallLimit: *callLimit, Log: log, Note: cl.note, WarnEpoch: cl.warnEpoch}
 		// The leader registers sets and drains relays at once.
 		work := func(ctx context.Context, term int64) error {
 			var wg sync.WaitGroup

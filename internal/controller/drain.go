@@ -100,6 +100,8 @@ type Drainer struct {
 	Log       *slog.Logger
 	// Note records a Normal Event about the controller's Pod.
 	Note func(ctx context.Context, reason, message string) error
+	// WarnEpoch records a Warning Event about a RelayEpoch.
+	WarnEpoch func(ctx context.Context, re *v1alpha1.RelayEpoch, reason, message string) error
 
 	// The error of each request and RelayEpoch in the last pass.
 	failed map[string]string
@@ -414,18 +416,27 @@ func (d *Drainer) callsEnded(ctx context.Context, rd *v1alpha1.RelayDrain, re *v
 }
 
 // deadlineReached records with set that re did not drain by its
-// deadline, and records an Event unless the condition said so already or,
-// without a request, this process saw the deadline pass before.
+// deadline, and an Event unless the condition said so already.
 func (d *Drainer) deadlineReached(ctx context.Context, rd *v1alpha1.RelayDrain, re *v1alpha1.RelayEpoch, set conditionFunc) bool {
-	msg := fmt.Sprintf("RelayEpoch %s did not drain by %s", re.Name, re.Spec.Drain.Deadline)
-	again := d.late[re.Name]
+	msg := lateMessage(re)
+	said := false
 	if rd != nil {
 		prev := meta.FindStatusCondition(rd.Status.Conditions, condDeadlineReached)
-		again = prev != nil && prev.Status == metav1.ConditionTrue && prev.Reason == "DeadlinePassed" && prev.Message == msg
+		said = prev != nil && prev.Status == metav1.ConditionTrue && prev.Message == msg
 	}
-	changed := set(condDeadlineReached, metav1.ConditionTrue, "DeadlinePassed", "%s", msg)
-	if (changed || rd == nil) && !again {
-		if err := d.Note(ctx, "DrainDeadlineReached", msg); err != nil {
+	d.warnLate(ctx, re, said)
+	return set(condDeadlineReached, metav1.ConditionTrue, "DeadlinePassed", "%s", msg)
+}
+
+func lateMessage(re *v1alpha1.RelayEpoch) string {
+	return fmt.Sprintf("RelayEpoch %s did not drain by %s", re.Name, re.Spec.Drain.Deadline)
+}
+
+// warnLate records an Event about re, which is past its deadline, unless
+// one was recorded before: said, or by this process.
+func (d *Drainer) warnLate(ctx context.Context, re *v1alpha1.RelayEpoch, said bool) {
+	if !said && !d.late[re.Name] {
+		if err := d.WarnEpoch(ctx, re, "DrainDeadlineReached", lateMessage(re)); err != nil {
 			d.Log.Warn("event not recorded", "reason", "DrainDeadlineReached", "err", err)
 		}
 	}
@@ -433,7 +444,6 @@ func (d *Drainer) deadlineReached(ctx context.Context, rd *v1alpha1.RelayDrain, 
 		d.late = map[string]bool{}
 	}
 	d.late[re.Name] = true
-	return changed
 }
 
 // pastDeadline reports whether re was asked to drain and has not by its
@@ -614,19 +624,11 @@ func (d *Drainer) stepNode(ctx context.Context, term int64, rd *v1alpha1.RelayDr
 		}
 		if pastDeadline(re) {
 			late++
+			d.warnLate(ctx, re, false)
 		}
 	}
 	if late > 0 {
-		before := meta.IsStatusConditionTrue(rd.Status.Conditions, condDeadlineReached)
-		msg := fmt.Sprintf("%d of the relays on node %s did not drain by their deadline", late, name)
-		if set(condDeadlineReached, metav1.ConditionTrue, "DeadlinePassed", "%s", msg) {
-			changed = true
-			if !before {
-				if err := d.Note(ctx, "DrainDeadlineReached", msg); err != nil {
-					d.Log.Warn("event not recorded", "reason", "DrainDeadlineReached", "err", err)
-				}
-			}
-		}
+		changed = set(condDeadlineReached, metav1.ConditionTrue, "DeadlinePassed", "%d of the relays on node %s did not drain by their deadline", late, name) || changed
 	}
 	if live == 0 {
 		return set(condDraining, metav1.ConditionFalse, "NoRelays", "no relay runs on node %s", name) || changed, nil

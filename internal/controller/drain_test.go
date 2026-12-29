@@ -101,7 +101,7 @@ func newDrainer(phase string, edit func(*v1alpha1.SetAuthoritySpec)) (*Drainer, 
 	sets := &fakeSets{sets: map[string]*v1alpha1.SetAuthority{"set-7": set7(edit)}}
 	d := &Drainer{Requests: reqs, Owners: ownedBy("worker-a"), Epochs: epochs, Sets: sets, Drains: &fakeDrains{epochs: epochs}, Pods: fake.NewClientset(runningPod()).CoreV1(),
 		Namespaces: []string{"voip-ns1"}, CallLimit: CallLimit, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
-	d.Note = func(context.Context, string, string) error { return nil }
+	notes(d)
 	return d, reqs, epochs, sets
 }
 
@@ -231,11 +231,16 @@ func TestDrainDeletesPastUnreadNamespace(t *testing.T) {
 	}
 }
 
-// notes records the Normal Events of d, reason and message.
+// notes records the Events of d, reason and message, after the name of
+// the RelayEpoch that one is about.
 func notes(d *Drainer) *[]string {
 	var got []string
 	d.Note = func(_ context.Context, reason, message string) error {
 		got = append(got, reason+": "+message)
+		return nil
+	}
+	d.WarnEpoch = func(_ context.Context, re *v1alpha1.RelayEpoch, reason, message string) error {
+		got = append(got, re.Name+" "+reason+": "+message)
 		return nil
 	}
 	return &got
@@ -621,7 +626,7 @@ func TestDrainNewLeader(t *testing.T) {
 	d.sync(t.Context(), 5)
 	onNode(epochs, v1alpha1.RelayNodeStatus{Phase: "Ended", EndReason: "PlannedEnd"})
 	next := &Drainer{Requests: reqs, Owners: ownedBy("worker-a"), Epochs: epochs, Sets: sets, Drains: d.Drains, Pods: fake.NewClientset().CoreV1(),
-		Namespaces: d.Namespaces, Log: d.Log, Note: d.Note}
+		Namespaces: d.Namespaces, Log: d.Log, Note: d.Note, WarnEpoch: d.WarnEpoch}
 	next.sync(t.Context(), 6)
 	sa := sets.sets["set-7"]
 	sa.Status = v1alpha1.SetAuthorityStatus{Term: sa.Spec.Term, Revision: sa.Spec.Revision, ReadBack: "Matched"}
@@ -1097,7 +1102,10 @@ func TestDrainDeadlineReached(t *testing.T) {
 		reqs.items[0].Spec.Force = true
 		reqs.items[0].Generation++
 		d.sync(t.Context(), 5)
-		want := []string{"DrainDeadlineReached: RelayEpoch re-1 did not drain by " + deadline.Format(time.RFC3339)}
+		// After a restart the condition says that the Event was recorded.
+		d.late = nil
+		d.sync(t.Context(), 5)
+		want := []string{"re-1 DrainDeadlineReached: RelayEpoch re-1 did not drain by " + deadline.Format(time.RFC3339)}
 		if !slices.Equal(*events, want) {
 			t.Errorf("Events %q, want %q", *events, want)
 		}
@@ -1355,9 +1363,9 @@ func TestDrainEndedReadsReport(t *testing.T) {
 }
 
 // A node's request that passes the deadline gets DeadlineReached, counting
-// the relays not drained, and one Event, also when the count drops. A
-// drain that no request asks for records one that names its RelayEpoch,
-// but none after a request that is gone recorded it.
+// the relays not drained, and one Event about each, with none more when
+// the count drops. A drain that no request asks for records one too, but
+// none after a request that is gone recorded it.
 func TestDrainDeadlineNodeRequest(t *testing.T) {
 	past := v1alpha1.Drain{Requested: true, Deadline: "2026-01-01T00:00:00Z"}
 	node, nodeReqs, nodeEpochs, _ := nodeDrainer(false, "Draining", "Draining", "DrainComplete")
@@ -1370,8 +1378,8 @@ func TestDrainDeadlineNodeRequest(t *testing.T) {
 		*s = registered(5, 6)
 		s.Drained = true
 	})
-	const msg = "2 of the relays on node worker-a did not drain by their deadline"
-	const relayMsg = "DrainDeadlineReached: RelayEpoch re-1 did not drain by 2026-01-01T00:00:00Z"
+	const re1 = "re-1 DrainDeadlineReached: RelayEpoch re-1 did not drain by 2026-01-01T00:00:00Z"
+	const re2 = "re-2 DrainDeadlineReached: RelayEpoch re-2 did not drain by 2026-01-01T00:00:00Z"
 	for name, c := range map[string]struct {
 		d      *Drainer
 		epochs *fakeEpochs
@@ -1379,9 +1387,9 @@ func TestDrainDeadlineNodeRequest(t *testing.T) {
 		want   []string
 	}{
 		// One late relay drains: the condition's count changes, with no second Event.
-		"node request": {node, nodeEpochs, func() { nodeEpochs.items[0].Status.Node.Phase = "DrainComplete" }, []string{"DrainDeadlineReached: " + msg}},
-		"no request":   {alone, aloneEpochs, func() {}, []string{relayMsg}},
-		"request gone": {left, leftEpochs, func() { leftReqs.items = nil }, []string{relayMsg}},
+		"node request": {node, nodeEpochs, func() { nodeEpochs.items[0].Status.Node.Phase = "DrainComplete" }, []string{re1, re2}},
+		"no request":   {alone, aloneEpochs, func() {}, []string{re1}},
+		"request gone": {left, leftEpochs, func() { leftReqs.items = nil }, []string{re1}},
 	} {
 		for i := range c.epochs.items {
 			c.epochs.items[i].Spec.Drain = past

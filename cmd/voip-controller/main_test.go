@@ -702,6 +702,36 @@ func TestMainPassesCallLimit(t *testing.T) {
 	}
 }
 
+// The leader records an Event about a relay that did not drain by its
+// deadline.
+func TestMainWarnsLateDrain(t *testing.T) {
+	re := v1alpha1.RelayEpoch{ObjectMeta: metav1.ObjectMeta{Name: "re-1"},
+		Spec: v1alpha1.RelayEpochSpec{Node: "worker-a", Block: "ep-1", Incarnation: 1, ClaimUID: "claim-1", PodUID: "pod-1", Epoch: strings.Repeat("e", 32), SetID: 7,
+			Drain: v1alpha1.Drain{Requested: true, Deadline: "2026-12-01T00:00:00Z"}},
+		Status: v1alpha1.RelayEpochStatus{Node: v1alpha1.RelayNodeStatus{Phase: "Draining"}}}
+	set := v1alpha1.SetAuthority{ObjectMeta: metav1.ObjectMeta{Name: "set-7"},
+		Spec: v1alpha1.SetAuthoritySpec{SetID: 7, Member: "udp:192.0.2.10:25001", Revision: 3, Term: 5,
+			ClaimUID: "claim-1", Epoch: strings.Repeat("e", 32), Registered: true, Available: true, Drained: true},
+		Status: v1alpha1.SetAuthorityStatus{Term: 5, Revision: 3, ReadBack: "Matched"}}
+	var got []string
+	warn := func(_ context.Context, re *v1alpha1.RelayEpoch, reason, _ string) error {
+		got = append(got, reason+" "+re.Name)
+		return syscall.Kill(os.Getpid(), syscall.SIGINT)
+	}
+	connect(t, &clients{c: &watchless{t: t}, terms: &ackTerms{ct: v1alpha1.ControlTerm{Spec: v1alpha1.ControlTermSpec{Term: 4}}},
+		owners: oneOwner{}, epochs: oneEpoch{re}, sets: &interruptSets{sa: set}, requests: drainRequests{}, warnEpoch: warn})
+	t.Setenv("POD_NAME", "voip-controller-a")
+	// Without an Event, the process ends in 30 s.
+	timer := time.AfterFunc(30*time.Second, func() { _ = syscall.Kill(os.Getpid(), syscall.SIGINT) })
+	defer timer.Stop()
+	var stderr bytes.Buffer
+	rc := run([]string{"--witness-source=kamailio", "--control-term=kamailio-0", "--managed-namespaces=voip-ns1",
+		"--relay-image=r", "--rtpengine-image=e", "--relay-rules=h", "--relay-protocol=2"}, &stderr)
+	if want := []string{"DrainDeadlineReached re-1"}; rc != 0 || !slices.Equal(got, want) {
+		t.Errorf("exit %d, Events %q, stderr %q; want 0 and %q", rc, got, stderr.String(), want)
+	}
+}
+
 // scrapeClient's watch scrapes url and then ends.
 type scrapeClient struct {
 	fakeClient
