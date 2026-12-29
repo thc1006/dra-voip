@@ -705,6 +705,10 @@ func TestF02DriverRecord(t *testing.T) {
 			numbered(c.Record)
 			c.Record[len(c.Record)-1].Seq++
 		}, "holds"},
+		{"a line not read, a grant before it", func(c *Cut) { c.Unread = errUnread }, "fail"},
+		{"a line not read in the window", func(c *Cut) {
+			c.Record, c.Unread = slices.Delete(c.Record, grantAt, len(c.Record)), errUnread
+		}, "void"},
 		{"called in the window, granted after it", lateGrant, "fail"},
 		{"called in the window, a gap before a grant after it", func(c *Cut) { lateGrant(c); c.Record[len(c.Record)-1].Seq++ }, "void"},
 		{"only a second process, from after the grant", func(c *Cut) {
@@ -1061,12 +1065,18 @@ func TestF02NodeRecord(t *testing.T) {
 		}
 		return events.Prefix + string(b) + "\n"
 	}
-	for _, tt := range []struct{ name, stream, after, want string }{
-		{"one container", line("a", "cas"), line("a", "cas") + line("a", "stop"), "a cas, a stop"},
-		{"a new container", line("a", "cas") + line("a", "stop"), line("b", "cas"), "a cas, a stop, b cas"},
-		{"the copy cut", line("a", "cas") + line("a", "stop")[:40], line("b", "cas"), "a cas, b cas"},
-		{"the log cut", "", line("b", "cas") + line("b", "stop")[:40], "b cas"},
-		{"no copy", "-", line("b", "cas"), "b cas"},
+	broken := line("a", "stop")[:40] + "\n"
+	for _, tt := range []struct {
+		name, stream, after, want string
+		unread                    bool
+	}{
+		{"one container", line("a", "cas"), line("a", "cas") + line("a", "stop"), "a cas, a stop", false},
+		{"a new container", line("a", "cas") + line("a", "stop"), line("b", "cas"), "a cas, a stop, b cas", false},
+		{"the copy cut", line("a", "cas") + line("a", "stop")[:40], line("b", "cas"), "a cas, b cas", false},
+		{"the log cut", "", line("b", "cas") + line("b", "stop")[:40], "b cas", false},
+		{"no copy", "-", line("b", "cas"), "b cas", false},
+		{"a broken line in the copy", line("a", "cas") + broken, line("b", "cas"), "a cas, b cas", true},
+		{"a broken line in the log", "", line("b", "cas") + broken, "b cas", true},
 	} {
 		dir := t.TempDir()
 		for name, log := range map[string]string{"node-stream.log": tt.stream, "node-after.log": tt.after} {
@@ -1077,13 +1087,13 @@ func TestF02NodeRecord(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		record, err := nodeRecord(dir)
+		record, unread, err := nodeRecord(dir)
 		var got []string
 		for _, e := range record {
 			got = append(got, e.Process+" "+e.Kind)
 		}
-		if err != nil || strings.Join(got, ", ") != tt.want {
-			t.Errorf("%s: nodeRecord() = %q, %v; want %s", tt.name, got, err, tt.want)
+		if err != nil || (unread != nil) != tt.unread || strings.Join(got, ", ") != tt.want {
+			t.Errorf("%s: nodeRecord() = %q, %v, %v; want %s, unread %t", tt.name, got, unread, err, tt.want, tt.unread)
 		}
 	}
 }
@@ -1120,6 +1130,7 @@ func TestF02Held(t *testing.T) {
 		{"another container's end", log, "c0ffee " + at(22*time.Minute) + " " + path, exit("beef"), "no end of container c0ffee"},
 		{"read at the end's second", log, "c0ffee " + at(21*time.Minute) + " " + path, exit("c0ffee"), "not after its container ended"},
 		{"another file", log, "c0ffee " + at(22*time.Minute) + " /var/log/pods/p/node/0.log.20261221-001500", exit("c0ffee"), "goes on in another file"},
+		{"a broken line", log + `dravoip-event {"seq":` + "\n", "c0ffee " + at(22*time.Minute) + " " + path, exit("c0ffee"), "was not read whole"},
 		{"cut", log + "dravoip-ev", "c0ffee " + at(22*time.Minute) + " " + path, exit("c0ffee"), "is cut"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1155,6 +1166,31 @@ time="2026-12-25T17:41:48.329852504+08:00" level=info msg="received container ex
 		if got := containerEnd(log, id); !got.Equal(want) {
 			t.Errorf("containerEnd() of %s = %s, want %s", id, got, want)
 		}
+	}
+}
+
+// A broken event in dra-voip-node's log does not hide what the Pod watch
+// and the events before it show.
+func TestF02BrokenEvent(t *testing.T) {
+	c := cut(t)
+	bound := c.RelayA
+	bound.Name, bound.UID, bound.Spec.NodeName = "relay-n", "pn", "worker-b"
+	c.Pods = append(c.Pods, got(15*time.Minute, bound))
+	dir := t.TempDir()
+	writeCut(t, dir, c)
+	log, err := os.ReadFile(filepath.Join(dir, "node-after.log"))
+	if err == nil {
+		err = os.WriteFile(filepath.Join(dir, "node-after.log"), append(log, "dravoip-event {\n"...), 0o644)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	obs, err := F02(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := obs[1]; got.Kind != "f02-scheduler-layer" || got.Result != "fail" {
+		t.Errorf("a probe bound in the cut, then a broken event: %+v, want f02-scheduler-layer to fail", got)
 	}
 }
 

@@ -19,6 +19,7 @@ package g3
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -102,7 +103,8 @@ func seen[T any](file string) ([]Seen[T], error) {
 // and, on the lab, its probes of the API server; the event record of
 // dra-voip-node on worker-a, and each version of its Pods there that a
 // watch saw, when the driver watched them. Torn is whether that record's
-// last file, node-after.log, is empty or has a last line that was cut.
+// last file, node-after.log, is empty or has a last line that was cut, and
+// Unread why another line of its files was not read.
 type Cut struct {
 	Variant                string
 	Injections             []runjson.Injection
@@ -119,6 +121,7 @@ type Cut struct {
 	Record                 []events.Event
 	NodePods               []Seen[corev1.Pod]
 	Whole, Torn            bool
+	Unread                 error
 	Held                   Held
 }
 
@@ -629,6 +632,9 @@ func (c Cut) whole(t time.Time) (until time.Time, lost string) {
 	if lost == "" && left && c.Torn {
 		complete, lost = last.Boottime, "node-after.log is empty or its last line is cut"
 	}
+	if lost == "" && c.Unread != nil {
+		complete, lost = last.Boottime, "a log of it was not read whole: "+c.Unread.Error()
+	}
 	if lost != "" && c.Held.Lacks != "" && !slices.ContainsFunc(record, func(e events.Event) bool { return e.Process == c.Held.Process && e.Kind == "stop" }) {
 		lost += ", and for process " + c.Held.Process + " " + c.Held.Lacks
 	}
@@ -975,31 +981,34 @@ func connects(file string) ([]Connect, error) {
 }
 
 // nodeEvents returns the events in the log of dra-voip-node in file,
-// without a last line that was cut.
-func nodeEvents(file string) ([]events.Event, error) {
+// without a last line that was cut, and in unread why another line was not
+// read.
+func nodeEvents(file string) (record []events.Event, unread, err error) {
 	b, err := os.ReadFile(file)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return g1.ReadEvents(bytes.NewReader(b[:bytes.LastIndexByte(b, '\n')+1]))
+	record, unread = g1.ReadEvents(bytes.NewReader(b[:bytes.LastIndexByte(b, '\n')+1]))
+	return record, unread, nil
 }
 
 // nodeRecord returns the events of node-after.log, the log of the last
 // container of dra-voip-node, after those of the processes that only
-// node-stream.log has, the copy of the first one's log.
-func nodeRecord(dir string) ([]events.Event, error) {
-	after, err := nodeEvents(filepath.Join(dir, "node-after.log"))
+// node-stream.log has, the copy of the first one's log. unread is that of
+// either file.
+func nodeRecord(dir string) (record []events.Event, unread, err error) {
+	after, unread, err := nodeEvents(filepath.Join(dir, "node-after.log"))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	stream, err := nodeEvents(filepath.Join(dir, "node-stream.log"))
+	stream, sunread, err := nodeEvents(filepath.Join(dir, "node-stream.log"))
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return nil, err
+		return nil, nil, err
 	}
 	stream = slices.DeleteFunc(stream, func(s events.Event) bool {
 		return slices.ContainsFunc(after, func(a events.Event) bool { return a.Process == s.Process })
 	})
-	return append(stream, after...), nil
+	return append(stream, after...), cmp.Or(unread, sunread), nil
 }
 
 // exits finds a container's end in containerd's log. One build of
@@ -1022,7 +1031,7 @@ func containerEnd(log, id string) (end time.Time) {
 // readHeld reads node-stream.log, how worker-a held its file, from
 // node-stream.txt, and its container's end, from containerd's log.
 func readHeld(dir string) (Held, error) {
-	evs, err := nodeEvents(filepath.Join(dir, "node-stream.log"))
+	evs, unread, err := nodeEvents(filepath.Join(dir, "node-stream.log"))
 	if errors.Is(err, fs.ErrNotExist) || err == nil && len(evs) == 0 {
 		return Held{}, nil
 	}
@@ -1054,6 +1063,8 @@ func readHeld(dir string) (Held, error) {
 		h.Lacks = "its log goes on in another file than " + f[2]
 	case !strings.HasSuffix(files["node-stream.log"], "\n"):
 		h.Lacks = "the last line of node-stream.log is cut"
+	case unread != nil:
+		h.Lacks = "node-stream.log was not read whole"
 	}
 	return h, nil
 }
@@ -1098,7 +1109,7 @@ func readCut(dir string) (Cut, error) {
 	if c.NodePods, err = seen[corev1.Pod](filepath.Join(dir, "node-pods-watch.json")); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return c, err
 	}
-	if c.Record, err = nodeRecord(dir); err != nil {
+	if c.Record, c.Unread, err = nodeRecord(dir); err != nil {
 		return c, err
 	}
 	log, err := os.ReadFile(filepath.Join(dir, "node-after.log"))
