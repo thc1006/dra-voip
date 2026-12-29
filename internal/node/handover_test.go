@@ -135,7 +135,8 @@ func (l *failingListener) Accept() (net.Conn, error) {
 	return l.Listener.Accept()
 }
 
-// A holder whose Accept failed still yields to the next Pod that asks.
+// A holder whose Accept failed waits before each new try, and still yields
+// to the next Pod that asks.
 func TestHandoverAcceptFails(t *testing.T) {
 	socket := handoverSocket(t)
 	l, err := net.Listen("unix", socket)
@@ -145,9 +146,13 @@ func TestHandoverAcceptFails(t *testing.T) {
 	defer func() { _ = l.Close() }()
 	h := opened(t, testHandover(t, "old", socket))
 	yielded := make(chan string, 1)
+	start := time.Now()
 	go h.accept(t.Context(), &failingListener{l, []error{syscall.EMFILE, syscall.EMFILE}}, func(pod string) { yielded <- pod })
 	if got := (&handover{Handover: Handover{PodUID: "new", Socket: socket}}).ask(); got != "yield" {
 		t.Fatalf("answer %q after two failed Accepts, want yield", got)
+	}
+	if d := time.Since(start); d < 2*handoverTimes.poll {
+		t.Errorf("yielded %v after two failed Accepts, want at least %v", d, 2*handoverTimes.poll)
 	}
 	if pod := <-yielded; pod != "new" {
 		t.Errorf("yielded to %q, want new", pod)
