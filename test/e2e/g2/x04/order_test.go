@@ -65,6 +65,7 @@ func TestOrder(t *testing.T) {
 	before := append(slices.Clone(unstopped), ev{"p1", 11, "stop", nil})
 	after := []ev{refused, authorize("p2", 45, "c", "Unavailable"), state("p2", 50, "b-1", "Available"), prepare("p2", 60, "c"), authorize("p2", 70, "c", "OK"),
 		prepare("p2", 75, "c"), state("p2", 85, "b-1", "Cleaning"), state("p2", 90, "b-1", "Available")}
+	earlier := []ev{state("p1", 1, "b-1", "Cleaning"), state("p1", 2, "b-1", "Cooling"), state("p1", 3, "b-1", "Available")}
 	otherBoot := record(slices.Concat(before, after)...)
 	otherBoot[0].BootID = "b0"
 	// lose drops the event at index i, as a failed write loses it.
@@ -108,6 +109,9 @@ func TestOrder(t *testing.T) {
 		{"no stop, authorized early before its last event", record(slices.Concat(unstopped, []ev{authorize("p1", 45, "c", "OK"), state("p1", 50, "b-1", "Available"),
 			prepare("p2", 60, "c"), authorize("p2", 70, "c", "OK")})...), "fail"},
 		{"other boot", otherBoot, "void"},
+		{"an earlier turn", record(slices.Concat(earlier, before, after)...), "holds"},
+		{"an earlier turn, prepared early", record(slices.Concat(earlier, before, []ev{prepare("p2", 44, "c"), state("p2", 50, "b-1", "Available"), authorize("p2", 70, "c", "OK")})...), "fail"},
+		{"an earlier turn, A's Prepare not in the record", record(slices.Concat(earlier, []ev{state("p1", 10, "b-1", "Cleaning"), {"p1", 11, "stop", nil}}, after)...), "void"},
 		{"boot change after an early Prepare", earlyBoot, "void"},
 		{"early Prepare lost", lose(record(slices.Concat(before, []ev{refused, prepare("p2", 45, "c"), state("p2", 50, "b-1", "Available"), prepare("p2", 60, "c"), authorize("p2", 70, "c", "OK")})...), 7), "void"},
 		{"head lost", rotated, "void"},

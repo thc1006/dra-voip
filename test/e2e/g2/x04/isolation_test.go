@@ -45,10 +45,15 @@ func event(seq uint64, sec float64, kind, data string) events.Event {
 	return events.Event{Seq: seq, Process: "p1", BootID: "b1", Boottime: ns, Realtime: t0.UnixNano() + ns, Kind: kind, Data: []byte(data)}
 }
 
-// cleaningAt and windowAt are A's block entering Cleaning, and its quiet
-// window, of A's epoch, which starts a second before the event.
+// cleaningAt, prepareA and windowAt are A's block entering Cleaning, A's
+// Prepare, and the block's quiet window, of A's epoch, which starts a
+// second before the event.
 func cleaningAt(seq uint64, sec float64) events.Event {
 	return event(seq, sec, "block-state", `{"block": "b-1", "from": "Draining", "to": "Cleaning"}`)
+}
+
+func prepareA(seq uint64, sec float64) events.Event {
+	return event(seq, sec, "prepare-result", `{"claim": "`+claimA+`", "cdiID": "dra.voip/endpoint=a"}`)
 }
 
 func windowAt(seq uint64, sec float64, epoch string) events.Event {
@@ -135,8 +140,16 @@ func TestIsolationPackets(t *testing.T) {
 		{"forged from ua-b", "stale-sender", run, udp(120, "10.77.0.22:4000", "10.77.0.11:20000"), "holds"},
 		{"to ua-a after a forge", "stale-sender", run, udp(120, "10.77.0.11:20000", "10.77.0.21:4001"), "fail"},
 		{"after the first window", "main", append(run, windowAt(3, 130, epochA)), udp(120, "10.77.0.21:4000", "10.77.0.11:20000"), "fail"},
-		{"after the first Cleaning", "main", []events.Event{cleaningAt(1, 100), windowAt(2, 110, epochA), cleaningAt(3, 140)},
+		{"after the first Cleaning", "main", []events.Event{prepareA(1, 50), cleaningAt(2, 100), windowAt(3, 110, epochA), cleaningAt(4, 140)},
 			udp(120, "10.77.0.11:20000", "10.77.0.21:4000"), "fail"},
+		{"after a Cleaning before A's Prepare", "main", []events.Event{cleaningAt(1, 40), prepareA(2, 50), cleaningAt(3, 100), windowAt(4, 110, epochA)},
+			udp(60, "10.77.0.11:20000", "10.77.0.21:4000"), "holds"},
+		{"after A's Cleaning, then a failed Prepare of A", "main", []events.Event{prepareA(1, 50), cleaningAt(2, 100), event(3, 105, "prepare-result", `{"claim": "`+claimA+`", "error": "gone"}`), windowAt(4, 110, epochA)},
+			udp(120, "10.77.0.11:20000", "10.77.0.21:4000"), "fail"},
+		{"after a Cleaning before A's second Prepare", "main", []events.Event{prepareA(1, 20), cleaningAt(2, 40), prepareA(3, 50), cleaningAt(4, 100), windowAt(5, 110, epochA)},
+			udp(60, "10.77.0.11:20000", "10.77.0.21:4000"), "holds"},
+		{"after one of two Cleanings, no Prepare of A", "main", []events.Event{cleaningAt(1, 40), cleaningAt(2, 100), windowAt(3, 110, epochA)},
+			udp(60, "10.77.0.11:20000", "10.77.0.21:4000"), "void"},
 		{"another epoch's window", "main", []events.Event{cleaningAt(1, 100), windowAt(2, 110, "fedcba9876543210fedcba9876543210")}, quiet[0], "void"},
 		{"another block's Cleaning", "main", []events.Event{event(1, 50, "block-state", `{"block": "b-2", "to": "Cleaning"}`), cleaningAt(2, 100), windowAt(3, 110, epochA)},
 			udp(60, "10.77.0.11:20000", "10.77.0.21:4000"), "holds"},

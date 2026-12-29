@@ -89,7 +89,11 @@ func RefuseLayers(dir, variant string) (g1.Observation, error) {
 		}
 	}
 
-	_, _, until := afterCleaning(record, h.Block)
+	turn, doubt := turnOf(record, h.Block, h.Old)
+	if doubt != "" {
+		voids = append(voids, doubt)
+	}
+	_, _, until := afterCleaning(turn, h.Block)
 	if until == 0 {
 		until = math.MaxInt64 // no start may succeed
 	}
@@ -102,7 +106,7 @@ func RefuseLayers(dir, variant string) (g1.Observation, error) {
 	} else if until == math.MaxInt64 {
 		// In stale-sender the wait ends with row 20.
 		end, holes := waits(dir, h.New)
-		if voids = append(voids, holes...); !time.Unix(0, lastOfCleaner(record, h.Block).Realtime).After(end) {
+		if voids = append(voids, holes...); !time.Unix(0, lastOfCleaner(turn, h.Block).Realtime).After(end) {
 			voids = append(voids, fmt.Sprintf("the process that logged Cleaning has no event later than %s, when the wait of claim %s ended", end.Format(time.RFC3339Nano), h.New))
 		}
 	}
