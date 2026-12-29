@@ -30,7 +30,7 @@ import (
 // cancels each of its two re-INVITEs, which ua-b then ends with 487, and
 // the call and its media stay.
 func NG14(r Run, queries []Query) (obs []g1.Observation, notes []string) {
-	return r.refusals("ng14", []int{487, 487}, queries, restored)
+	return r.reinvited("ng14", []int{487, 487}, nil, queries, restored)
 }
 
 // canceled returns r without the CANCELs of the re-INVITEs that end with
