@@ -220,9 +220,14 @@ func (r Run) callID() string {
 func (r Run) setUp(length time.Duration) (t0 time.Time, cs []uint32, c call) {
 	const repeat = 500 * time.Millisecond // sipua's T1, after which its timer repeats a 200
 	c, err := r.open(length)
-	t0, _, ok := established(r.A.SIP)
+	t0, first, ok := established(r.A.SIP)
+	// A log that lost its first lines may start with a re-INVITE. sipua's
+	// first INVITE has CSeq 1.
+	if first != 1 {
+		t0, ok = time.Time{}, false
+	}
 	c.Refused = refused(r.A.SIP)
-	cs = reinvites(r.A.SIP, 1) // sipua's first INVITE has CSeq 1
+	cs = reinvites(r.A.SIP, 1)
 	if r.cut(r.A) != nil {
 		seen := r.onBridge(c.ID)
 		if len(seen) > 0 {

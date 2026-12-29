@@ -352,6 +352,25 @@ func ng13Run(t *testing.T) (Run, call) {
 
 var toHeader = regexp.MustCompile(`(?m)^(To: [^\r]*)\r\n`)
 
+// A re-INVITE's 200 is not the start of the call.
+func TestSetUpReINVITE(t *testing.T) {
+	r, c := ng13Run(t)
+	r.A.SIP = slices.Clone(r.A.SIP)
+	r.A.SIP[6].Status = 200 // to re-INVITE 2
+	r.Unread = map[string]string{"ua-a/out/sip.log": "line 3 is broken"}
+	want, _, _ := established(r.onBridge(c.ID))
+	for name, log := range map[string][]SIPLine{
+		"no 200 to the first INVITE": slices.Delete(slices.Clone(r.A.SIP), 3, 4),
+		"no line of the first":       r.A.SIP[5:],
+	} {
+		run := r
+		run.A.SIP = log
+		if t0, _, _ := run.setUp(ng13Length); !t0.Equal(want) {
+			t.Errorf("%s: t0 is %v, want the capture's %v", name, t0, want)
+		}
+	}
+}
+
 // byeKept returns r with ua-a's BYE at Kamailio only, and ua-b's log
 // without it.
 func byeKept(r Run) Run {
