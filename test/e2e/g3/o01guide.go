@@ -53,11 +53,17 @@ var (
 	}
 )
 
+const countersStep = "kubectl get endpointownership <record> -o json | nftrules "
+
 // guideSteps has the steps that a run of each variant of O01 follows, in
 // the guide's order.
 var guideSteps = map[string][]string{
 	"maintenance": slices.Concat(drainSteps, uncordonSteps),
-	"reboot":      slices.Concat(drainSteps, []string{"kubectl get endpointownership <record> -o json | nftrules "}, uncordonSteps),
+	"reboot":      slices.Concat(drainSteps, []string{countersStep}, uncordonSteps),
+	"retire": {
+		"kubectl delete pod ", "dra-voip-plan retire ", "kubectl get endpointownership <record> -o json | jq ", "kubectl get resourceslices ",
+		"dra-voip-plan retire ", "dra-voip-plan add-block ", countersStep, "kubectl get resourceslices ",
+	},
 }
 
 // readRecords decodes the JSON objects of dir's file name. One that was cut
