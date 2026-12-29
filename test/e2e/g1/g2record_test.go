@@ -17,6 +17,7 @@ limitations under the License.
 package g1
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -104,6 +105,13 @@ func TestNoteG2(t *testing.T) {
 	)
 	none := func(string) string { return `{"items": []}` }
 	skipped := func(string) string { return "worker-a 10.78.0.11\n" }
+	b, err := os.ReadFile(filepath.Join("testdata", "g2record", cfg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	older := strings.TrimRight(string(b), "\n") + "\n# older"
+	unlogged := func(string) string { return "815903035b24a488322122d6db2a7b950d19965e1475250bfdf16d0d6d6ac991\n" }
+	olderSum := func(string) string { return fmt.Sprintf("%x\n", sha256.Sum256([]byte(older))) }
 	for _, tc := range []struct {
 		name  string
 		edits map[string]func(string) string
@@ -116,6 +124,11 @@ func TestNoteG2(t *testing.T) {
 			want: " at the end, the stage's "},
 		{name: "another g2.cfg at the start", edits: map[string]func(string) string{"record/g2-start/kamailio/g2.cfg": replace("use_dns_failover=0", "use_dns_failover=1")},
 			want: " at the start, the stage's "},
+		{name: "an older chart's g2.cfg at the start", edits: map[string]func(string) string{"record/g2-start/kamailio/g2.cfg": func(string) string { return older },
+			"record/g2-start/stage-g2.cfg.sha256": olderSum}},
+		{name: "neither chart's g2.cfg at the start", edits: map[string]func(string) string{"record/g2-start/kamailio/g2.cfg": func(string) string { return older + "#" },
+			"record/g2-start/stage-g2.cfg.sha256": olderSum},
+			want: " at the start, the stage's "},
 		{name: "no read at the start", edits: map[string]func(string) string{"record/g2-start/kamailio/g2.cfg": nil}, want: "g2-start/kamailio/g2.cfg: no such file"},
 		{name: "refused by kamailio -c", edits: map[string]func(string) string{"record/g2/logs/kamailio-check.log": replace("config file ok", "bad config file")},
 			want: "at the end: core.use_dns_failover: logs/kamailio-check.log has no \"config file ok\""},
@@ -124,7 +137,7 @@ func TestNoteG2(t *testing.T) {
 		{name: "no settings read at the start", edits: map[string]func(string) string{"record/g2-start/kamailio/cfg-get.txt": nil}, want: "g2-start/kamailio/cfg-get.txt: no such file"},
 		// A stage from before g2.cfg logged its 403 replies.
 		{name: "no G2-FORBIDDEN line", edits: map[string]func(string) string{cfg: replace(forbidden, ""), "record/g2-start/kamailio/g2.cfg": replace(forbidden, ""),
-			"record/g2/stage-g2.cfg.sha256": func(string) string { return "815903035b24a488322122d6db2a7b950d19965e1475250bfdf16d0d6d6ac991\n" }},
+			"record/g2/stage-g2.cfg.sha256": unlogged, "record/g2-start/stage-g2.cfg.sha256": unlogged},
 			want: "the Kamailio Pod's g2.cfg logs no G2-FORBIDDEN line"},
 		{name: "no Kamailio Pod", edits: map[string]func(string) string{"pods.json": replace(`"app.kubernetes.io/name": "kamailio"`, `"app.kubernetes.io/name": "other"`)},
 			want: "the snapshot has 0 Kamailio Pods, want 1"},

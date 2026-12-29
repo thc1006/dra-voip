@@ -1300,6 +1300,7 @@ esac
 			filepath.Join(stage, "images-base.env"): "NODE=localhost/dra-voip/dra-voip-node:base\nCONTROLLER=localhost/dra-voip/voip-controller:base\n" +
 				"RELAY=localhost/dra-voip/voip-relay:base\nEXECUTOR=localhost/dra-voip/voip-kamailio-executor:base\nPOSTGRES=localhost/dra-voip/postgres:dev\n",
 			filepath.Join(stage, "images-base", "base-dra-voip-node.oci.tar"):    "tar",
+			filepath.Join(stage, "chart-base", "files", "g2.cfg"):                "a base g2.cfg\n",
 			filepath.Join(stage, "commit-base"):                                  "def\n",
 			filepath.Join(stage, "images-kubevoip", "kubevoip-kubevoip.oci.tar"): "tar",
 			filepath.Join(stage, "kubevoip", "metallb-native.yaml"):              "        image: quay.io/metallb/speaker:v0.16.2\n",
@@ -1342,6 +1343,13 @@ esac
 		if slices.Contains(tc.opts, "g2") {
 			if b, err := os.ReadFile(filepath.Join(out, "record", "g2-start", "kamailio", "g2.cfg")); string(b) != "a g2.cfg\n" {
 				t.Errorf("g3.sh install %q wrote g2.cfg %q at the start, %v", tc.opts, b, err)
+			}
+			want := ""
+			if slices.Contains(tc.opts, "base") {
+				want = fmt.Sprintf("%x\n", sha256.Sum256([]byte("a base g2.cfg")))
+			}
+			if b, _ := os.ReadFile(filepath.Join(out, "record", "g2-start", "stage-g2.cfg.sha256")); string(b) != want {
+				t.Errorf("g3.sh install %q wrote the hash %q of its chart's g2.cfg, want %q", tc.opts, b, want)
 			}
 		}
 		charts := 1
