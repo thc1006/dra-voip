@@ -41,6 +41,8 @@
 # active, and adds relay-2 once R carries A. X is then -call new, 10 s.
 # Its formal run of g0run, call-a, has both calls and needs both relays from
 # its start: it calls A until R takes it, and X once x-ready is there.
+# Kamailio waits 5 s for the reply to an offer, and R's node reads a drain
+# every 5 s, so in the planned variant X's offer comes 4.2 s before that.
 #
 # M17's before-child variant arms R before it starts, so R is relay-3,
 # which the driver adds beside relay-1 on worker-a, and its install has
@@ -92,6 +94,17 @@ call_await() {
   done
 }
 
+# round_wait waits until an X that starts now has its offer at R's gate
+# 4.2 s before a round of R's node, which logs external-lock in each. The
+# offer came 2.7 s after x-ready in two runs.
+round_wait() {
+  local at left
+  at=$(node_log "$worker" --tail=200 | sed -n 's/.*"realtime":\([0-9]*\),"kind":"external-lock".*/\1/p' | tail -n 1)
+  [[ -n $at ]] || fail "$worker's node logged no round"
+  left=$((5000000000 - ($(date +%s%N) - at + 6900000000) % 5000000000))
+  sleep "$(printf '%d.%09d' $((left / 1000000000)) $((left % 1000000000)))"
+}
+
 x_start() {
   local call=() scripts=$here/../../media/sipua/testdata
   if [[ $judged == NG11/early ]]; then
@@ -102,6 +115,7 @@ x_start() {
   fi
   if ((${#x_formal[@]})) && [[ $case_id == @(M10|M11) ]]; then
     if [[ $case_id == M10 ]]; then placing=("$placing_a"); elif ((${#placing[@]} == 0)); then x_ahead; fi
+    [[ $case_id != M10 || $GATEFAULT_VARIANT != planned ]] || round_wait
     touch "$out/x-ready"
     return
   fi
