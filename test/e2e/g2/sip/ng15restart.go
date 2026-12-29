@@ -41,7 +41,7 @@ var restartFiles = []string{"restart/before.json", "restart/after.json", "restar
 type Restart struct {
 	Before, After corev1.Pod
 	Deleted       time.Time // by the host's clock, which is the bridge capture's
-	Check         func(s Restart, reinvite time.Time) error
+	Check         func(s Restart, relay RelayLog, reinvite time.Time) error
 }
 
 // ReadNG15Restart judges NG15's variants node and controller as ReadM19
@@ -62,7 +62,7 @@ func ReadNG15Kamailio(dir, sha, env string) ([]g1.Observation, []string, error) 
 	return readRestarted(dir, sha, env, restarted)
 }
 
-func readRestarted(dir, sha, env string, check func(Restart, time.Time) error) ([]g1.Observation, []string, error) {
+func readRestarted(dir, sha, env string, check func(Restart, RelayLog, time.Time) error) ([]g1.Observation, []string, error) {
 	return readQueried(dir, sha, env, func(r Run, queries []Query) ([]g1.Observation, []string) {
 		s := readRestart(dir, r.Unread)
 		s.Check = check
@@ -117,7 +117,7 @@ func NG15Restart(r Run, queries []Query, relay RelayLog, s Restart) (obs []g1.Ob
 	voids := r.unread(restartFiles...)
 	if len(voids) == 0 {
 		call, reinvite := r.offers()
-		if err := s.Check(s, reinvite); err != nil {
+		if err := s.Check(s, relay, reinvite); err != nil {
 			voids = append(voids, err.Error())
 		}
 		if call.IsZero() || reinvite.IsZero() || !call.Before(s.Deleted) || !s.Deleted.Before(reinvite) {
@@ -130,7 +130,7 @@ func NG15Restart(r Run, queries []Query, relay RelayLog, s Restart) (obs []g1.Ob
 }
 
 // replaced says why s does not show that a new Pod took over.
-func replaced(s Restart, _ time.Time) error {
+func replaced(s Restart, _ RelayLog, _ time.Time) error {
 	if s.Before.UID == s.After.UID {
 		return errors.New("the layer's Pod is the one from before the restart")
 	}
@@ -140,8 +140,9 @@ func replaced(s Restart, _ time.Time) error {
 	return nil
 }
 
-// draining says why s does not show that the call kept the relay's deleted Pod.
-func draining(s Restart, _ time.Time) error {
+// draining says why s and the relay's log do not show that the call kept the
+// relay's deleted Pod, which drained before its first rollback.
+func draining(s Restart, relay RelayLog, _ time.Time) error {
 	i := container(s.After, "relay")
 	switch {
 	case s.Before.UID != s.After.UID:
@@ -151,12 +152,16 @@ func draining(s Restart, _ time.Time) error {
 	case i < 0 || s.After.Status.ContainerStatuses[i].State.Running == nil:
 		return errors.New("the relay's container did not run until the call's end")
 	}
+	before, _, _ := strings.Cut(relay.Log, `msg="NG rollback"`)
+	if !strings.Contains(before, `msg="drain requested"`) {
+		return errors.New("the relay's log shows no drain before the first rollback")
+	}
 	return nil
 }
 
 // restarted says why s does not show that Kamailio's container restarted
 // once in its Pod, before the first re-INVITE.
-func restarted(s Restart, reinvite time.Time) error {
+func restarted(s Restart, _ RelayLog, reinvite time.Time) error {
 	if err := restartedOnce(s); err != nil {
 		return err
 	}
