@@ -199,7 +199,8 @@ refused_psql() {
 # With g2_kamailio_node Kamailio runs on that worker, not the control plane
 # node, relay-1 on the other one, also with g2_relays=1, and relay-2 beside
 # Kamailio. With g2_relay_faults=1 the relays run the faults image, which
-# gatefault-image.sh builds.
+# gatefault-image.sh builds. With a DEMO_SEED, OUT_DIR/record/run.json gets
+# it with the blocks that it drew.
 g2_up() {
   local count=${g2_blocks:-2} media_ports=${g2_media_ports:-} extra=() u at=() first=$worker second=$worker2
   local kamailio_node=${g2_kamailio_node:-$name-control-plane} faults
@@ -208,7 +209,11 @@ g2_up() {
     "$name-control-plane" | "$worker" | "$worker2") ;;
     *) fail "g2_kamailio_node $kamailio_node is not one of $name-control-plane, $worker and $worker2" ;;
   esac
+  # An earlier run in OUT_DIR may have left it.
+  rm -f "$out/record/run.json"
   cluster_up "$count"
+  # Without a seed the inventory is the fixed one.
+  [[ ${DEMO_SEED:-0} == 0 ]] || path run-json -case "$(basename "$0" .sh)" -seed "$DEMO_SEED" -commit "$head" "$out"
 
   step "the Kamailio images"
   built voip-kamailio-executor

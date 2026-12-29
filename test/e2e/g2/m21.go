@@ -174,18 +174,9 @@ func seeded(dir string, seed *runjson.Seed, eos []v1alpha1.EndpointOwnership) er
 	if err != nil {
 		return err
 	}
-	var applied []v1alpha1.EndpointOwnership
-	d := yaml.NewYAMLOrJSONDecoder(bytes.NewReader(b), 4096)
-	for {
-		var eo v1alpha1.EndpointOwnership
-		err := d.Decode(&eo)
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return fmt.Errorf("manifests.yaml: %w", err)
-		}
-		applied = append(applied, eo)
+	applied, err := manifestRecords(b)
+	if err != nil {
+		return err
 	}
 	var errs []error
 	if seed == nil {
@@ -209,6 +200,23 @@ func seeded(dir string, seed *runjson.Seed, eos []v1alpha1.EndpointOwnership) er
 		errs = append(errs, fmt.Errorf("the cluster has no EndpointOwnership %s, which manifests.yaml drew", name))
 	}
 	return errors.Join(append(errs, Drawn(eos))...)
+}
+
+// manifestRecords returns the EndpointOwnerships of b, a manifests.yaml.
+func manifestRecords(b []byte) ([]v1alpha1.EndpointOwnership, error) {
+	var eos []v1alpha1.EndpointOwnership
+	d := yaml.NewYAMLOrJSONDecoder(bytes.NewReader(b), 4096)
+	for {
+		var eo v1alpha1.EndpointOwnership
+		err := d.Decode(&eo)
+		if err == io.EOF {
+			return eos, nil
+		}
+		if err != nil {
+			return nil, fmt.Errorf("manifests.yaml: %w", err)
+		}
+		eos = append(eos, eo)
+	}
 }
 
 // drawAgain returns the manifests.yaml that seed draws for the workers of
