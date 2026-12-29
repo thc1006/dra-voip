@@ -440,8 +440,8 @@ if ((rc != 0)) || ! grep -q 'remote jobs drained' "$T/held/steps.txt"; then
   fails=$((fails + 1))
 fi
 
-# serving: call 1, with G0RUN_VARIANT's words, runs to its end, and call 2
-# is in progress at the reset, which comes after relay-r's steps; both
+# serving: both calls have G0RUN_VARIANT's words; call 1 runs to its end, and
+# call 2 is in progress at the reset, which comes after relay-r's steps; both
 # hold the lab lock on fd 9. A run that stops stops call 2's g0run before
 # it removes QUIET. Only call 2 moves the counter. $2 is the directory of
 # d11.sh, hack/lab when unset.
@@ -462,11 +462,12 @@ inspected serving
 grep -q '^manifests -seed 7 ' "$T/calls" || { echo "FAIL: serving: no manifests -seed 7" >&2; fails=$((fails + 1)); }
 w="-state $T/s2 -out $T/serving/call-%s -lock-fd 9 -g2 $T/serving -g2-mark d11-serving -duration %s"
 # shellcheck disable=SC2059 # w is the format
-for c in "variant -case M01 -purpose formal -oracle /o.json -seed 7 $(printf -- "$w" 1 20s)" "m01 $(printf -- "$w" 2 3m)"; do
+for c in "$(printf -- "$w" 1 20s)" "$(printf -- "$w" 2 3m)"; do
+  c="variant -case M01 -purpose formal -oracle /o.json -seed 7 $c"
   grep -q -x -F "g0run lab $c" "$T/calls" || { echo "FAIL: serving: no g0run lab $c: exit $rc, $(tail -3 "$T/out")" >&2; fails=$((fails + 1)); }
 done
-order=$(grep -E -o '^(g0run lab variant|g0run lab m01|media|create relay-r|virsh|record/g2, call 2 ended)' "$T/calls" | tr '\n' '|')
-[[ $order == "g0run lab variant|g0run lab m01|media|create relay-r|virsh|record/g2, call 2 ended|" ]] || { echo "FAIL: serving: steps $order" >&2; fails=$((fails + 1)); }
+order=$(grep -E -o '^(g0run lab variant|media|create relay-r|virsh|record/g2, call 2 ended)' "$T/calls" | tr '\n' '|')
+[[ $order == "g0run lab variant|g0run lab variant|media|create relay-r|virsh|record/g2, call 2 ended|" ]] || { echo "FAIL: serving: steps $order" >&2; fails=$((fails + 1)); }
 [[ $(cat "$T/serving/before/call-2.txt" 2>/dev/null) == running ]] || { echo "FAIL: serving: call 2 not in progress at the reset" >&2; fails=$((fails + 1)); }
 cmp -s "$T/s2/builds/b1/images.json" "$T/serving/lab-images.json" || { echo "FAIL: serving: no lab-images.json" >&2; fails=$((fails + 1)); }
 [[ $(jq -r .reset "$T/serving/record/pods.json") == "done" ]] || { echo "FAIL: serving: no Pods from after the reset" >&2; fails=$((fails + 1)); }

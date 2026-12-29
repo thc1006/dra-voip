@@ -96,7 +96,7 @@ describes.
 | [K05](cases/g2.md#k05) | G2 | Yes | lab | PASS | [G2 baseline](baselines/g2.md#k05) | |
 | [K06](cases/g2.md#k06) | G2 | Yes | lab | PASS | [G2 baseline](baselines/g2.md#k06) | |
 | [F06](cases/g2.md#f06) | G2 | Yes | lab | PASS | [G2 baseline](baselines/g2.md#f06) | |
-| [D11](cases/g2.md#d11) | G2 | Yes | lab | PASS | [G2 baseline](baselines/g2.md#d11) | |
+| [D11](cases/g2.md#d11) | G2 | Yes | lab | PENDING | | |
 | [NG01](cases/g2.md#ng01) | G2 | Yes | lab | PASS | [G2 baseline](baselines/g2.md#ng01) | |
 | [NG02](cases/g2.md#ng02) | G2 | Yes | lab | PASS | [G2 baseline](baselines/g2.md#ng02) | |
 | [NG03](cases/g2.md#ng03) | G2 | Yes | lab | PASS | [G2 baseline](baselines/g2.md#ng03) | |

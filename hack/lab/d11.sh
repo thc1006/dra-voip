@@ -34,12 +34,13 @@
 # the default, keep other work off the host. Once it holds the lock the
 # lab is marked to revert; at its end QUIET goes if this run set it.
 # serving installs the G2 path from g2stage.sh's stage with seed
-# DEMO_SEED and makes relay-1 the only candidate. Call 1, lab variant
-# with the words in G0RUN_VARIANT and -seed DEMO_SEED, runs to its end;
-# call 2, lab m01, is in progress at the reset, or the run stops before
-# it, and relay-r's steps come after its offer. Then it goes on as
-# starting, and at its end lib.sh's g2_record writes OUT/record/g2. The
-# install writes Kamailio's g2.cfg and Pod to OUT/record/g2-start.
+# DEMO_SEED and makes relay-1 the only candidate. Calls 1 and 2 are lab
+# variant with the words in G0RUN_VARIANT, which give those of a formal
+# run their netem, and -seed DEMO_SEED. Call 1 runs to its end; call 2 is
+# in progress at the reset, or the run stops before it, and relay-r's
+# steps come after its offer. Then it goes on as starting, and at its end
+# lib.sh's g2_record writes OUT/record/g2. The install writes Kamailio's
+# g2.cfg and Pod to OUT/record/g2-start.
 # A boot variant counts a media packet of relay-1's block, deletes relay-1,
 # resets worker-a while the block cools and, in the new boot, loads table
 # inet dravoip again: at once, or in boot-table-late 45 s after
@@ -381,7 +382,7 @@ if [[ $variant == serving ]]; then
   read -ra words <<<"$G0RUN_VARIANT -seed $seed"
   g2_call call-1 20s "${words[@]}"
   wait_for 30 'packets >"$out/packets-call-1.txt"' || true
-  g2_call call-2 3m </dev/null &
+  g2_call call-2 3m "${words[@]}" </dev/null &
   call2=$!
   # Before the call g0run waits up to 15 min for the VMs' clocks, and its
   # other setup takes about 100 s.
