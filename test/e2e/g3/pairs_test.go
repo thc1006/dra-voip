@@ -1,0 +1,117 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g3
+
+import (
+	"fmt"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+)
+
+// Three attempts of an arm make two pairs, one of each order: the third
+// has a run that is INVALID. A step that one run did not see is in no
+// difference.
+func TestReadPairs(t *testing.T) {
+	// expansion is a run whose relay was Ready ready seconds after the
+	// request, or never if 0, and whose call had a gap of gap seconds: a
+	// sum of powers of 2, which at does not round.
+	expansion := func(ready, gap float64) string {
+		stamp := func(s float64) string { return at(s).Format(time.RFC3339Nano) }
+		s := fmt.Sprintf(`{"accepted": %q, "gaps": [{"start": %q, "end": %q}, {"start": %q, "end": %q}]`, stamp(1), stamp(1), stamp(1.0078125), stamp(2), stamp(2+gap))
+		if ready > 0 {
+			s += fmt.Sprintf(`, "ready": %q`, stamp(1+ready))
+		}
+		return s + "}"
+	}
+	run := func(purpose, verdict string) string {
+		return fmt.Sprintf(`{"purpose": %q, "verdict": {"value": %q}}`, purpose, verdict)
+	}
+	root := t.TempDir()
+	for f, s := range map[string]string{
+		"1/plan.json": `{"variants": ["dra", "baseline"]}`, "2/plan.json": `{"variants": ["baseline", "dra"]}`, "3/plan.json": `{"variants": ["dra", "baseline"]}`,
+		"1/dra/run.json": run("formal", "PASS"), "1/dra/expansion.json": expansion(3, 0.046875),
+		"1/baseline/run.json": run("formal", "PASS"), "1/baseline/expansion.json": expansion(2, 0.03125),
+		"2/dra/run.json": run("formal", "PASS"), "2/dra/expansion.json": expansion(5, 0.0625),
+		"2/baseline/run.json": run("formal", "FAIL"), "2/baseline/expansion.json": expansion(0, 0.5), "2/baseline/gave-up": "x",
+		"3/dra/run.json": run("formal", "PASS"), "3/dra/expansion.json": expansion(50, 0.046875),
+		"3/baseline/run.json": run("formal", "INVALID"), "3/baseline/expansion.json": expansion(2, 0.03125),
+	} {
+		writeFile(t, filepath.Join(root, f), s)
+	}
+	dirs := []string{filepath.Join(root, "1"), filepath.Join(root, "2"), filepath.Join(root, "3")}
+	got, err := ReadPairs(dirs, true)
+	if err != nil || len(got) != 1 {
+		t.Fatalf("ReadPairs = %+v, %v, want one arm", got, err)
+	}
+	if l := got[0].Left; len(l) != 1 || !strings.Contains(l[0], filepath.Join("3", "baseline")) {
+		t.Errorf("Left = %q, want the third attempt's baseline", l)
+	}
+	got[0].Left = nil
+	want := Pairs{Arm: "baseline", Pairs: 2, First: map[string]int{"dra": 1, "baseline": 1}, GaveUp: map[string]int{"baseline": 1}, Failed: map[string]int{"baseline": 1},
+		Steps: []Step{
+			{"ready", &Spread{2, 4000, 3000, 5000}, &Spread{1, 2000, 2000, 2000}, &Spread{1, -1000, -1000, -1000}},
+			{"gap", &Spread{2, 54.6875, 46.875, 62.5}, &Spread{2, 265.625, 31.25, 500}, &Spread{2, 210.9375, -15.625, 437.5}},
+		}}
+	if !reflect.DeepEqual(got[0], want) {
+		t.Errorf("ReadPairs = %+v, want %+v", got[0], want)
+	}
+
+	writeFile(t, filepath.Join(root, "1", "dra", "run.json"), run("check", "PASS"))
+	if got, err := ReadPairs(dirs[:1], true); err != nil || got[0].Pairs != 0 || len(got[0].Left) != 1 {
+		t.Errorf("ReadPairs of formal runs with a check = %+v, %v, want no pair", got, err)
+	}
+	if got, err := ReadPairs(dirs[:1], false); err != nil || got[0].Pairs != 1 {
+		t.Errorf("ReadPairs with a check = %+v, %v, want a pair", got, err)
+	}
+	writeFile(t, filepath.Join(root, "1", "plan.json"), `{"variants": ["baseline"]}`)
+	if got, err := ReadPairs(dirs[:1], false); err == nil {
+		t.Errorf("ReadPairs of an attempt without dra = %+v, want an error", got)
+	}
+}
+
+// An attempt of three arms makes a pair of each other arm with dra, whose
+// first is the one of the two that ran first. A step that dra did not see
+// is in no difference either.
+func TestReadPairsOfThree(t *testing.T) {
+	dir := t.TempDir()
+	stamp := func(s float64) string { return at(s).Format(time.RFC3339Nano) }
+	accepted := fmt.Sprintf(`{"accepted": %q`, stamp(1))
+	for f, s := range map[string]string{
+		"plan.json":                        `{"variants": ["kubevoip-widen", "kubevoip-replicas", "dra"]}`,
+		"dra/expansion.json":               accepted + "}",
+		"kubevoip-widen/expansion.json":    accepted + fmt.Sprintf(`, "ready": %q}`, stamp(3)),
+		"kubevoip-replicas/expansion.json": accepted + "}",
+	} {
+		writeFile(t, filepath.Join(dir, f), s)
+	}
+	for _, arm := range []string{"dra", "kubevoip-widen", "kubevoip-replicas"} {
+		writeFile(t, filepath.Join(dir, arm, "run.json"), `{"purpose": "check", "verdict": {"value": "PASS"}}`)
+	}
+	got, err := ReadPairs([]string{dir}, false)
+	none := map[string]int{}
+	want := []Pairs{
+		{Arm: "kubevoip-replicas", Pairs: 1, First: map[string]int{"kubevoip-replicas": 1}, GaveUp: none, Failed: none},
+		{Arm: "kubevoip-widen", Pairs: 1, First: map[string]int{"kubevoip-widen": 1}, GaveUp: none, Failed: none,
+			Steps: []Step{{Name: "ready", Arm: &Spread{1, 2000, 2000, 2000}}}},
+	}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("ReadPairs = %+v, %v, want %+v", got, err, want)
+	}
+}
