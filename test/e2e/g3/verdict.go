@@ -102,7 +102,8 @@ func NG11(dir string) ([]g1.Observation, error) {
 // oracleG0b is the approved oracle, whose g0b batch is the lab's.
 const oracleG0b = "d2de695de4a5453244f0b9bd6043477b045462daa900ecf7db15f9327bb42fae"
 
-// M09P2 judges a run of sipcaselab.sh's m09-change or m09-refused.
+// M09P2 judges a run of sipcaselab.sh's m09-change, m09-refused or
+// m09-restart.
 func M09P2(dir string) ([]g1.Observation, error) {
 	obs, _, err := sip.ReadM09P2(dir, oracleG0b, "g0b", filepath.Base(dir))
 	return obs, err

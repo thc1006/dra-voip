@@ -167,6 +167,7 @@ var cases = []g3.Case{
 	{ID: "M09", LabDriver: "test/e2e/g2/sipcaselab.sh", G2: true, Blocks: 2, Variants: []g3.Variant{
 		{Name: "change", Env: []string{"SIPCASE_VARIANT=m09-change"}, Install: []string{"codec-change"}},
 		{Name: "refused", Env: []string{"SIPCASE_VARIANT=m09-refused"}, Install: []string{"codec-change"}},
+		{Name: "restart", Env: []string{"SIPCASE_VARIANT=m09-restart"}, Install: []string{"codec-change"}},
 	}},
 	// M10's driver starts the relays itself.
 	{ID: "M10", LabDriver: "test/e2e/g2/gatefault-lab.sh", G2: true, RelayFaults: true, Blocks: 2, Variants: []g3.Variant{
