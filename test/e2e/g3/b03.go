@@ -31,14 +31,18 @@ import (
 	"github.com/thc1006/dra-voip/test/e2e/g2/sip"
 )
 
+// kubevoipPool has the addresses that MetalLB gives KubeVoIP's relays on
+// the lab, kv_pool of hack/lab/kubevoip.sh.
+var kubevoipPool = netip.MustParsePrefix("10.77.0.240/29")
+
 // b03Modes are B03's variants, with the option that installs KubeVoIP for
-// each and the addresses of KubeVoIP's relays in its call: MetalLB's pool of
-// hack/lab/kubevoip.sh, or worker-a's on lab-mgmt.
+// each and the addresses of KubeVoIP's relays in its call: those of
+// kubevoipPool, or worker-a's on lab-mgmt.
 var b03Modes = map[string]struct {
 	option string
 	relays netip.Prefix
 }{
-	"service":     {"kubevoip", netip.MustParsePrefix("10.77.0.240/29")},
+	"service":     {"kubevoip", kubevoipPool},
 	"hostnetwork": {"kubevoip=hostnetwork", netip.MustParsePrefix("10.78.0.11/32")},
 }
 

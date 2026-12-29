@@ -65,7 +65,8 @@ func B01(dir string) ([]g1.Observation, error) {
 // b02-call-kept when the call that ran had no gap over sip.MaxGap from
 // the request on. The times themselves are not judged. The arms with
 // KubeVoIP measure it: there each of the three holds once the run shows
-// what came of it, and its reasons say what KubeVoIP did not do.
+// what came of it, and its reasons say what KubeVoIP did not do. The call's
+// media has to have gone to KubeVoIP's relays.
 func B02(dir string) ([]g1.Observation, error) {
 	arm, err := readArm(dir, "kubevoip")
 	if err != nil {
@@ -76,7 +77,7 @@ func B02(dir string) ([]g1.Observation, error) {
 		return relayAdded(dir, addition{"b02", "relay-3", ReadExpansion, false}), nil
 	case "kubevoip-widen", "kubevoip-replicas":
 		read := func(dir, _ string) (Expansion, error) { return ReadKubeVoIPExpansion(dir, "relay", 2) }
-		return relayAdded(dir, addition{"b02", "replica 2", read, true}), nil
+		return relayAdded(dir, addition{"b02", "replica 2", read, true}, offRelays(filepath.Join(dir, "call"), kubevoipPool)...), nil
 	}
 	return nil, fmt.Errorf("plan.json: B02 has no arm %q", arm)
 }
@@ -130,8 +131,9 @@ func (a addition) observe(kind string, fails, voids []string) g1.Observation {
 	return o
 }
 
-// relayAdded judges a run that adds a relay as a says.
-func relayAdded(dir string, a addition) []g1.Observation {
+// relayAdded judges a run that adds a relay as a says. call is what voids
+// the call that ran, as voids do in callKept.
+func relayAdded(dir string, a addition, call ...string) []g1.Observation {
 	e, err := a.read(dir, a.relay)
 	_, werr := os.Stat(filepath.Join(dir, "watch-whole"))
 	var fails, voids []string
@@ -155,7 +157,7 @@ func relayAdded(dir string, a addition) []g1.Observation {
 	if a.measures && len(fails) > 0 && e.Ready.IsZero() {
 		first = a.observe(first.Kind, []string{a.relay + " was not Ready, so no call went through it"}, nil)
 	}
-	return []g1.Observation{a.observe(a.id+"-added", fails, voids), first, a.callKept(dir, a.id+"-call-kept", e.Accepted)}
+	return []g1.Observation{a.observe(a.id+"-added", fails, voids), first, a.callKept(dir, a.id+"-call-kept", e.Accepted, call...)}
 }
 
 // gaveUp fails unless the relay was Ready or had b02Given to become so, by
