@@ -489,7 +489,8 @@ cat "$out/reuse-missed.txt"`
 }
 
 // run_case gets to "done" for M10, armed and as a control run, which the
-// judge must not pass, for M17's before-child variant, which kind_r armed
+// judge must not pass, for M11, whose X may have to be prepared before R's
+// drain is held, for M17's before-child variant, which kind_r armed
 // and which places no call X, and for NG11, which arms R in its tombstone
 // variant alone. An armed run that the judge does not pass fails. Each
 // leaves R disarmed.
@@ -539,6 +540,16 @@ x_start 2
 m10_drain
 await 300 Ended RelayEpoch of relay-3
 ` + left + "gatefault judge M10\n", false},
+		{"M11", "GATEFAULT_CASE=M11 GATEFAULT_ARM=1", "", "leaks\n" + captures + `gatefault faults M11
+x_ahead
+start_helper  race /var/log/pods/ns_relay-3_p1/relay/0.log
+m11_drain
+await 30 the hold of R's drain
+x_start 1
+x_start 2
+await 30 the fault's hit
+await 300 Ended RelayEpoch of relay-3
+` + left + "gatefault judge M11\n", false},
 		{"M17 before-child", "GATEFAULT_CASE=M17 GATEFAULT_VARIANT=before-child GATEFAULT_ARM=1", `: >"$out/leaked-faults"; gatefault faults >"$out/faults.json"; cp "$out/faults.json" "$j"; : >"$out/calls"`,
 			captures + `squatter connected squat
 await 10 the squatter's start
@@ -560,7 +571,7 @@ echo hit >"$j/fault-hits.log"
 echo journal >"$j/ng.journal"
 echo socket >"$j/ss-backend-squat.txt"
 log() { echo "$*" >>"$out/calls"; }
-for f in leaks capture capture_stop m10_a m10_drain start_helper squatter kept samples_stop watch_to dialogs ng11_drain dialogs_stop end_watches relay_epoch; do eval "$f() { log $f \"\$@\"; }"; done
+for f in leaks capture capture_stop m10_a m10_drain m11_drain x_ahead start_helper squatter kept samples_stop watch_to dialogs ng11_drain dialogs_stop end_watches relay_epoch; do eval "$f() { log $f \"\$@\"; }"; done
 await() { log await "$1" "$2"; }
 node_sh() { bash -c "${2//\/var\/lib\/dra-voip\/journal/$out/journal}"; }
 runtime=fake_runtime

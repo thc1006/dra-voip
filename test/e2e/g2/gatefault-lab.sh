@@ -27,10 +27,13 @@
 # X is path lab-call's call, and in NG11's early variant sipcase lab's.
 #
 # With G3_PURPOSE=formal, as the G3 runner sets it with the rest of G3_*,
-# M16, NG05 and M17's replaced variant place X in one formal run of g0run,
+# M11, M16, NG05 and M17's replaced variant place X in one formal run of g0run,
 # x-1, which calls until the first offer goes to R, with a netem delay of
-# 150 ms and a jitter of 70 ms. G0's oracle then judges it. A check with
+# 150 ms and a jitter of 70 ms, and G0's oracle judges it. A check with
 # GATEFAULT_NETEM=1 does the same.
+#
+# M11's run of g0run starts before R's drain is held, and calls once x-ready
+# is there.
 #
 # M10 needs R as the only candidate while call A lands, so its install
 # has no relays: the driver starts R, places A with lab-call -call
@@ -55,11 +58,12 @@ source "$(dirname "${BASH_SOURCE[0]}")/gatefault.sh"
 ns=voip-ns1 ns2=voip-ns2 worker=worker-a worker2=worker-b r_pod=relay-1 cp_ip=10.77.0.10
 helper=$(<"$STAGE/gatefault-hold.sh")
 x_formal=()
-if [[ $case_id == @(M10|M16|NG05|M17) && -z $bc && (${G3_PURPOSE:-} == formal || -n ${GATEFAULT_NETEM:-}) ]]; then
+if [[ $case_id == @(M10|M11|M16|NG05|M17) && -z $bc && (${G3_PURPOSE:-} == formal || -n ${GATEFAULT_NETEM:-}) ]]; then
   x_formal=(-case "$case_id" -purpose formal -oracle "$here/../../media/oracle-v1.json" -plan "$(dirname "$out")/plan.json"
     -seed "${G3_SEED:?}" -series "${G3_SERIES:?}" -attempt "${G3_ATTEMPT:?}" -netem-delay-ms 150 -netem-jitter-ms 70)
   [[ $case_id != M17 ]] || x_formal+=(-variant replaced)
-  [[ $case_id != M10 ]] || x_formal+=(-variant "$GATEFAULT_VARIANT" -ready "$out/x-ready")
+  [[ $case_id != M10 ]] || x_formal+=(-variant "$GATEFAULT_VARIANT")
+  [[ $case_id != @(M10|M11) ]] || x_formal+=(-ready "$out/x-ready")
   # g0run calls up to 8 times itself, after it set up its captures and netem.
   x_tries=1 hit_limit=900
 fi
@@ -95,9 +99,9 @@ x_start() {
     placing=("$!")
     return
   fi
-  if ((${#x_formal[@]})) && [[ $case_id == M10 ]]; then
+  if ((${#x_formal[@]})) && [[ $case_id == @(M10|M11) ]]; then
+    if [[ $case_id == M10 ]]; then placing=("$placing_a"); elif ((${#placing[@]} == 0)); then x_ahead; fi
     touch "$out/x-ready"
-    placing=("$placing_a")
     return
   fi
   if ((${#x_formal[@]})); then
@@ -108,6 +112,13 @@ x_start() {
   [[ $case_id != M10 ]] || call=(-call new)
   "$STAGE/bin/path" lab-call -ssh "$build/ssh" "${call[@]}" -duration 10s -out "$out/x-$1" >"$out/x-$1.log" 2>&1 &
   placing=("$!")
+}
+
+x_ahead() {
+  [[ $case_id == M11 ]] && ((${#x_formal[@]})) || return 0
+  formal_call x-1 20s
+  placing=("$!")
+  call_await "${placing[0]}" x-ready.wait test -e "$out/x-ready.wait"
 }
 
 a_start() {

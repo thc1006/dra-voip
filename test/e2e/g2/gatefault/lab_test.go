@@ -146,7 +146,7 @@ func TestLabFormalCall(t *testing.T) {
 		{"M17", "-variant replaced -state", " 1 900", formal},
 		{"M16", "-case M16 -purpose formal", " 1 900", append([]string{"GATEFAULT_NETEM=1", "G3_PURPOSE=check"}, formal[1:]...)},
 		{"M16", path, kind, append([]string{"G3_PURPOSE=check"}, formal[1:]...)},
-		{"M11", path, kind, formal},
+		{"M11", "-case M11 -purpose formal", " 1 900", formal},
 	} {
 		out := filepath.Join(t.TempDir(), "run")
 		if err := os.Mkdir(out, 0o755); err != nil {
@@ -154,11 +154,15 @@ func TestLabFormalCall(t *testing.T) {
 		}
 		b, _, err := labRun(t, out, `echo '{"runID": "g3-run"}' >"$build/needs-revert"
 for c in path g0run; do
-  printf '#!/bin/sh\necho %s "$@"\n' "$c" >"$STAGE/bin/$c"
+  printf '#!/bin/sh\necho %s "$@"\necho %s >>%s/started\nsleep 0.3\ntouch %s/x-ready.wait\n' "$c" "$c" "$out" "$out" >"$STAGE/bin/$c"
   chmod +x "$STAGE/bin/$c"
 done
+x_ahead
+[[ ! -e $out/x-ready && (${#placing[@]} == 0 || -e $out/x-ready.wait) ]] || exit 1
 x_start 1
+[[ $GATEFAULT_CASE != M11 || -e $out/x-ready ]] || exit 1
 wait "${placing[0]}"
+[[ $(wc -l <"$out/started") == 1 ]] || exit 1
 echo "$x_tries $hit_limit"`, append(tc.env, "GATEFAULT_CASE="+tc.name)...)
 		if err != nil || !strings.HasSuffix(" "+strings.TrimSpace(b), tc.waits) {
 			t.Errorf("%s %q: x_start = %v, want the waits%s:\n%s", tc.name, tc.env, err, tc.waits, b)
@@ -191,6 +195,7 @@ func TestLabFormalCallStopped(t *testing.T) {
 		{"M16", "x_start 1", slow, `(sleep 1; kill $$) & fail "an early way out"`},
 		{"M16", "x_start 1", never, `group_limit=1; fail "an early way out"`},
 		{"M10", "g2_relay() { :; }; echo 'Confirmed peer address' >\"$out/relay-R.log\"; a_start", slow, `fail "an early way out"`},
+		{"M11", `: >"$out/x-ready.wait"; x_ahead`, slow, `fail "an early way out"`},
 	} {
 		out := filepath.Join(t.TempDir(), "run")
 		if err := os.Mkdir(out, 0o755); err != nil {
@@ -400,12 +405,13 @@ wait "$placing_a"`, "GATEFAULT_CASE=M10", "GATEFAULT_VARIANT=sigterm", "G3_PURPO
 	}
 }
 
-// The driver of a formal run of M10 waits for call A's media until hit_limit,
-// and no longer than g0run runs.
-func TestLabM10FormalNoMedia(t *testing.T) {
-	for _, tc := range []struct{ g0run, limit, want string }{
-		{"exit 1", "15", "g0run ended without relay-1's media of call A"},
-		{"exec sleep 30", "1", "no relay-1's media of call A within 1 s"},
+// The driver of a formal run waits for M10's media of call A, and for M11's
+// g0run to be ready, until hit_limit, and no longer than g0run runs.
+func TestLabFormalCallWait(t *testing.T) {
+	for _, tc := range []struct{ name, start, g0run, limit, want string }{
+		{"M10", "a_start", "exit 1", "15", "g0run ended without relay-1's media of call A"},
+		{"M10", "a_start", "exec sleep 30", "1", "no relay-1's media of call A within 1 s"},
+		{"M11", "x_ahead", "exit 1", "15", "g0run ended without x-ready.wait"},
 	} {
 		out := filepath.Join(t.TempDir(), "run")
 		if err := os.Mkdir(out, 0o755); err != nil {
@@ -418,9 +424,9 @@ chmod +x "$STAGE/bin/g0run"
 : >"$out/relay-R.log"
 trap calls_stop EXIT
 hit_limit=$LIMIT
-a_start`, "GATEFAULT_CASE=M10", "GATEFAULT_VARIANT=planned", "G3_PURPOSE=formal", "G3_SERIES=2", "G3_ATTEMPT=3", "G3_SEED=5", "G0RUN="+tc.g0run, "LIMIT="+tc.limit)
+`+tc.start, "GATEFAULT_CASE="+tc.name, "GATEFAULT_VARIANT=planned", "G3_PURPOSE=formal", "G3_SERIES=2", "G3_ATTEMPT=3", "G3_SEED=5", "G0RUN="+tc.g0run, "LIMIT="+tc.limit)
 		if err == nil || !strings.Contains(b, tc.want) {
-			t.Errorf("%s: a_start = %v, want %q:\n%s", tc.g0run, err, tc.want, b)
+			t.Errorf("%s %s: %s = %v, want %q:\n%s", tc.name, tc.g0run, tc.start, err, tc.want, b)
 		}
 	}
 }
