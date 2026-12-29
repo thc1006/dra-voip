@@ -287,14 +287,16 @@ func (e BesideCall) noBYE() bool {
 // m14NG judges that the NG requests of call e at the bystander's relay go
 // with m, what became of the call: a pending delete of a call that
 // failed, and else no delete of the call before a UA's BYE, with the last
-// exchange restored after the re-INVITE's 487.
+// exchange restored after the re-INVITE's 487 and the relay's ok to that.
 func (r BesideRun) m14NG(e BesideCall, m m14Variant, c call, whole bool) (v verdict, notes []string) {
 	if m.cseq == 1 && m.status >= 300 {
 		return r.endedDelete(e, c.Relay, m.status, whole), nil
 	}
 	kam, a := r.kamailio(e.A.Name)
+	relay := netip.AddrPortFrom(c.Relay.IP, c.Relay.NGPort)
+	records, kept := r.Journals[c.Relay.Name]
 	// offered says why a request cannot be read.
-	reqs, err := requests(r.Bridge, kam.Addr(), netip.AddrPortFrom(c.Relay.IP, c.Relay.NGPort), e.ID)
+	reqs, err := requests(r.Bridge, kam.Addr(), relay, e.ID)
 	whole = whole && err == nil
 	var missing []string
 	_, b := r.kamailio(e.B.Name)
@@ -310,7 +312,6 @@ func (r BesideRun) m14NG(e BesideCall, m m14Variant, c call, whole bool) (v verd
 	ok, answered := firstSIP(r.Bridge, kam, a, e.ID, responseOf(200))
 	switch i := slices.IndexFunc(reqs, wholeDelete); {
 	case ended:
-		records, kept := r.Journals[c.Relay.Name]
 		if !kept {
 			v.void("no journal of %s", c.Relay.Name)
 		}
@@ -321,7 +322,11 @@ func (r BesideRun) m14NG(e BesideCall, m m14Variant, c call, whole bool) (v verd
 	}
 	if m.cseq == 2 {
 		wrong, lacks, stood := restored(reqs, e.ID, []uint32{m.cseq}, nil)
-		v.fails, missing, notes = append(v.fails, wrong...), append(missing, lacks...), append(notes, stood...)
+		denied, noReply := restoreReplies(reqs, records, r.Bridge, relay)
+		v.fails, missing, notes = slices.Concat(v.fails, wrong, denied), append(missing, lacks...), append(notes, stood...)
+		if kept {
+			missing = append(missing, noReply...)
+		}
 	}
 	for _, why := range missing {
 		v.lack(whole, "%s", why)

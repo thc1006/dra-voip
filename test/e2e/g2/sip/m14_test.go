@@ -234,6 +234,16 @@ func TestM14(t *testing.T) {
 		u.At = start.Add(750 * time.Millisecond)
 		r.Gate = append(r.Gate, u)
 	}
+	// restore puts result in the journal as the relay's reply to the answer
+	// of the restore, or no reply if result is empty.
+	restore := func(r *BesideRun, result string) {
+		js := r.Journals[r.Topology.Relays[0].Name]
+		i := slices.IndexFunc(js, func(j journal.Record) bool { return j.Kind == journal.Reply && strings.HasSuffix(j.ID, "-xa") })
+		js[i].Result = result
+		if result == "" {
+			r.Journals[r.Topology.Relays[0].Name] = slices.Delete(js, i, i+1)
+		}
+	}
 	noACK := func(r *BesideRun) {
 		at(r, 15000, drop)
 		at(r, 1005, drop)
@@ -443,6 +453,18 @@ func TestM14(t *testing.T) {
 		}, "m14-placed holds, m14-sip holds, m14-ng void"},
 		{"no restore", "reinvite-cancel", func(r *BesideRun) { at(r, 5503, func(u *capture.UDP) { u.Dst = kamNG }) },
 			"m14-placed holds, m14-sip holds, m14-ng fail"},
+		{"an error reply to the restore", "reinvite-cancel", func(r *BesideRun) { restore(r, "error") },
+			"m14-placed holds, m14-sip holds, m14-ng fail"},
+		{"the same, a frame cut short", "reinvite-cancel", func(r *BesideRun) { restore(r, "error"); cut(r) },
+			"m14-placed void, m14-sip void, m14-ng fail"},
+		{"no reply to the restore", "reinvite-cancel", func(r *BesideRun) { restore(r, ""); r.edit(drop, "result", "c5505 ") },
+			"m14-placed holds, m14-sip holds, m14-ng fail"},
+		{"the same, a frame cut short", "reinvite-cancel", func(r *BesideRun) { restore(r, ""); r.edit(drop, "result", "c5505 "); cut(r) }, void},
+		{"no reply to the restore in the capture, and no journal", "reinvite-cancel", func(r *BesideRun) {
+			r.edit(drop, "result", "c5505 ")
+			delete(r.Journals, r.Topology.Relays[0].Name)
+		}, "m14-placed void, m14-sip holds, m14-ng void"},
+		{"a reply to the restore in the capture only", "reinvite-cancel", func(r *BesideRun) { restore(r, "") }, holds},
 		{"a delete of another call", "retransmit", func(r *BesideRun) { at(r, 15001, replace("3:m14", "3:x14")) },
 			"m14-placed holds, m14-sip holds, m14-ng fail"},
 
