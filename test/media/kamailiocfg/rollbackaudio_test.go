@@ -37,6 +37,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/inject"
 	"github.com/thc1006/dra-voip/test/media/rtp"
+	"github.com/thc1006/dra-voip/test/media/srtp"
 )
 
 // rtpLeg is the PCMU one UA sends the relay and what the other UA gets.
@@ -44,6 +45,8 @@ type rtpLeg struct {
 	name      string
 	sent, got []rtp.Packet
 	n         atomic.Int64 // len(got)
+	// seal and open are the contexts of a leg over SRTP.
+	seal, open *srtp.Context
 }
 
 // run sends PCMU of ssrc from `from` to the relay at `at` until ctx ends.
@@ -62,7 +65,13 @@ func (l *rtpLeg) run(ctx context.Context, from, to *net.UDPConn, at netip.AddrPo
 			if err != nil {
 				return
 			}
-			h, payload, err := rtp.Parse(buf[:n])
+			pkt := buf[:n]
+			if l.open != nil {
+				if pkt, err = l.open.Unprotect(pkt, 0); err != nil {
+					continue
+				}
+			}
+			h, payload, err := rtp.Parse(pkt)
 			if err != nil || h.SSRC != ssrc {
 				continue
 			}
@@ -70,16 +79,40 @@ func (l *rtpLeg) run(ctx context.Context, from, to *net.UDPConn, at netip.AddrPo
 			l.n.Add(1)
 		}
 	})
-	payloads := inject.PCMU(1000, g0a.ToneAmplitude, 3000)
+	payloads := inject.PCMU(1000, g0a.ToneAmplitude, 15000)
 	pkts := make([][]byte, len(payloads))
 	for i, p := range payloads {
 		pkts[i] = inject.Packet(false, uint16(i), uint32(i*inject.Samples), ssrc, p)
 	}
-	send := func(p []byte) error { _, err := from.WriteToUDPAddrPort(p, at); return err }
+	send := func(p []byte) error {
+		if l.seal != nil {
+			var err error
+			if p, err = l.seal.Protect(p, 0); err != nil {
+				return err
+			}
+		}
+		_, err := from.WriteToUDPAddrPort(p, at)
+		return err
+	}
 	_ = inject.NewSender(send).Stream(ctx, pkts, func(i int, at time.Time) {
 		l.sent = append(l.sent, rtp.Packet{At: at, Seq: uint16(i), Timestamp: uint32(i * inject.Samples), Payload: payloads[i]})
 	})
 	wg.Wait()
+}
+
+// flowing waits for a second more of media on both legs.
+func flowing(ab, ba *rtpLeg) bool {
+	na, nb := ab.n.Load()+50, ba.n.Load()+50
+	return eventually(func() bool { return ab.n.Load() >= na && ba.n.Load() >= nb })
+}
+
+// wantAll checks that each packet the leg sent arrived once and unchanged.
+func (l *rtpLeg) wantAll(t *testing.T) {
+	t.Helper()
+	res := rtp.Compare(l.sent, l.got, rtp.G0)
+	if res.Unestimable != "" || res.Lost != 0 || res.Extra != 0 || res.Receiver.Duplicates != 0 || res.Receiver.Conflicts != 0 {
+		t.Errorf("%s: %+v, want no packet lost, extra, duplicated or changed", l.name, res)
+	}
 }
 
 // With WITH_ROLLBACK and the relay's gate in front of RTPengine 26.3, PCMU
@@ -108,15 +141,10 @@ func TestG2RollbackAudio(t *testing.T) {
 	var wg sync.WaitGroup
 	wg.Go(func() { ab.run(ctx, a, b, fromA, 1) })
 	wg.Go(func() { ba.run(ctx, b, a, fromB, 2) })
-	// flowing waits for a second more of media each way.
-	flowing := func() bool {
-		na, nb := ab.n.Load()+50, ba.n.Load()+50
-		return eventually(func() bool { return ab.n.Load() >= na && ba.n.Load() >= nb })
-	}
 	hold := strings.Replace(caller, "a=sendrecv", "a=sendonly", 1)
 	var open [][2]time.Time // of each re-INVITE, to its final response
 	for _, status := range []int{488, 491} {
-		if !flowing() {
+		if !flowing(ab, ba) {
 			t.Errorf("media stopped before the re-INVITE the callee rejects with %d", status)
 		}
 		u.re.Store(int32(status))
@@ -126,7 +154,7 @@ func TestG2RollbackAudio(t *testing.T) {
 		}
 		open = append(open, [2]time.Time{start, time.Now()})
 	}
-	if !flowing() {
+	if !flowing(ab, ba) {
 		t.Error("media stopped after the rollbacks")
 	}
 	stop()
@@ -142,10 +170,6 @@ func TestG2RollbackAudio(t *testing.T) {
 	}
 	ba.sent = slices.DeleteFunc(ba.sent, func(p rtp.Packet) bool { return skip[p.Seq] })
 	ba.got = slices.DeleteFunc(ba.got, func(p rtp.Packet) bool { return skip[p.Seq] })
-	for _, l := range []*rtpLeg{ab, ba} {
-		res := rtp.Compare(l.sent, l.got, rtp.G0)
-		if res.Unestimable != "" || res.Lost != 0 || res.Extra != 0 || res.Receiver.Conflicts != 0 {
-			t.Errorf("%s: %+v, want no packet lost, extra or changed", l.name, res)
-		}
-	}
+	ab.wantAll(t)
+	ba.wantAll(t)
 }
