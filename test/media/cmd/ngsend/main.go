@@ -63,17 +63,17 @@ call-id and from-tag. The gate checks more, such as the keys, flags and
 command it allows, so ngsend also refuses some requests the gate would
 refuse.
 
-With -replay, ngsend sends instead each datagram of the capture PCAP that
-carries the Claim UID and epoch, and with -call the call-id, unchanged, in
-the order captured, one after the other. A request that repeats an earlier
-one is not sent again,
-and stderr says how many do. The guard passes them, as each has already
-gone to the gate of those keys. ngsend refuses, with exit status 2, a
-capture with frames cut short, that ends inside a record, or that has two
-different requests with one cookie. It cannot tell that whole records are
-missing at the end, as a stopped tcpdump -U can leave a capture. It does
-not send a request whose fragments could not be put together; stderr says
-how many fragments, of requests or not, were left out.
+With -replay, ngsend sends instead each datagram of the capture PCAP
+that carries the Claim UID and epoch, and with -call the call-id,
+unchanged, in the order captured, one after the other. A request that
+repeats an earlier one is not sent again, and stderr says how many do.
+The guard passes them, as each has already gone to the gate of those
+keys. ngsend refuses, with exit status 2, a capture with frames cut
+short, that ends inside a record, or that has two different requests
+with one cookie. It cannot tell that whole records are missing at the
+end, as a stopped tcpdump -U can leave a capture. It does not send a
+request whose fragments could not be put together; stderr says how many
+fragments, of requests or not, were left out.
 
 With -template ng02, ngsend writes to stdout, as a requests file, the
 offers of the NG02 case that the gate of Claim UID and epoch refuses at its
