@@ -21,7 +21,7 @@
 # ua-a calls ua-b for 150 s through relay-1; 20 s after relay-1 carries
 # it, dra-voip-plan add-block adds a block to relay-1's record. Once the
 # block is Available, relay-3 takes it and ua-c calls ua-d for 15 s, at
-# most eight times, until relay-3 carries a call. From call A's start to
+# most 30 times, until relay-3 carries a call. From call A's start to
 # its end, OUT_DIR gets the record's watch (eo-watch.jsonl), call A's items
 # a second (samples.jsonl) and block 1's counter (counts.txt). The verdict
 # of go run ./test/e2e/g2/m04/cmd/m04 judge OUT_DIR goes to verdict.txt.
@@ -154,8 +154,9 @@ add_relay "$tn" relay-3 "$tnode"
 uid3=$(claim "$tn" relay-3 | jq -r .metadata.uid)
 wait_for 120 "candidate set of relay-3 in Kamailio" candidate "$uid3"
 relays+=("$tn relay-3")
-# A failed call stays in its directory for the judge.
-for k in {1..8}; do
+# A failed call stays in its directory for the judge. The limit of
+# 30 is m04lab.sh's.
+for k in {1..30}; do
   fresh_neighbors "call-n$k" 223 224
   "$bin/g2-path" call -network "$name" -subnet "$subnet" -kamailio "$cp_ip" -uas 4 -call new -duration 15s \
     -out "$out/call-n$k" || echo "call-n$k: g2-path exited $?" >>"$out/summary/calls-n.txt"

@@ -31,7 +31,7 @@
 # With M04_LOAD=1 each block has 3072 media ports, and from the first
 # records to 5 s after the block is Available the stage's SIPp on ua-1, at
 # ua-c's address, places 30 calls a second through Kamailio to one on ua-2,
-# at ua-d's. After call A, ua-a calls ua-b for 15 s, at most eight times, until
+# at ua-d's. After call A, ua-a calls ua-b for 15 s, at most 30 times, until
 # relay-3 carries a call. OUT gets what m04 judge reads, with each setting of
 # g2.cfg, read back before the blocks and after the calls, in
 # record/g2/cfg-reads.json, verdict.txt and run.json, which has M04_PURPOSE,
@@ -439,7 +439,9 @@ stop_samplers
 # ua-a and ua-b place the new calls: the lab's g0run lab m01 places no
 # other pair beside a call, so they come after call A.
 log "the new calls"
-for i in {1..8}; do
+# Kamailio picks one of up to three relays by the Call-ID: the odds that
+# none of 30 calls goes to relay-3 are about 1 in 190,000.
+for i in {1..30}; do
   g2_call "call-n$i" 15s "${call[@]}"
   if carried "$tn" relay-3; then break; fi
 done
