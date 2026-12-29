@@ -30,6 +30,7 @@ import (
 
 // emptied returns the executor of an empty Kamailio with an empty set
 // database. The API has sets 7 to 9, the record sets 9 to 11 as available.
+// A reload fails the test unless the sets are listed right before it.
 func emptied(t *testing.T) (*Executor, *fakeCtl, *fakeAPI) {
 	t.Helper()
 	e, ctl, api := applier(t)
@@ -41,6 +42,18 @@ func emptied(t *testing.T) (*Executor, *fakeCtl, *fakeAPI) {
 	}
 	store(t, e, Record{Term: 3, TermUID: "uid-1", Incarnation: "tok-1", Sets: map[int32]Applied{9: serving(url(9)), 10: serving(url(10)), 11: serving(url(11))}})
 	ctl.db.rows, ctl.nodes = nil, nil
+	listed := false
+	ctl.db.wrote = func() { listed = false }
+	ctl.hook = func() {
+		switch c := ctl.calls[len(ctl.calls)-1]; {
+		case c == "rtpengine.show all":
+			listed = true
+		case c == "rtpengine.reload" && !listed:
+			t.Error("a reload without rtpengine.show all since the last write or reload")
+		case c == "rtpengine.reload":
+			listed = false
+		}
+	}
 	return e, ctl, api
 }
 

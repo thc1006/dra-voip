@@ -75,10 +75,14 @@ func (e *Executor) loadSet(ctx context.Context, r Record, s v1alpha1.SetAuthorit
 	}
 }
 
-// reload makes Kamailio of incarnation r.Incarnation load the set database.
+// reload has Kamailio of incarnation r.Incarnation load the set database,
+// once rtpengine.show all has answered.
 func (e *Executor) reload(ctx context.Context, r Record) error {
-	_, err := e.ctl.Call(ctx, "rtpengine.reload")
-	if err == nil {
+	_, err := e.show(ctx)
+	if err != nil {
+		return err
+	}
+	if _, err = e.ctl.Call(ctx, "rtpengine.reload"); err == nil {
 		e.loaded = r.Incarnation
 	}
 	return err

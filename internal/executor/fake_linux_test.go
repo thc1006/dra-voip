@@ -65,11 +65,12 @@ func newCtl() *fakeCtl {
 }
 
 // fakeDB is the set database of the tests; Put and Delete fail for the URL
-// fail, and every call while down.
+// fail, and every call while down. Put calls wrote, if set.
 type fakeDB struct {
-	rows []Row
-	fail string
-	down bool
+	rows  []Row
+	fail  string
+	down  bool
+	wrote func()
 }
 
 var errDB = errors.New("the set database is down")
@@ -84,6 +85,9 @@ func (d *fakeDB) Rows(context.Context) ([]Row, error) {
 func (d *fakeDB) Put(_ context.Context, row Row) error {
 	if d.down || row.URL == d.fail {
 		return errDB
+	}
+	if d.wrote != nil {
+		d.wrote()
 	}
 	for i, r := range d.rows {
 		if r.SetID == row.SetID && r.URL == row.URL {
