@@ -14,14 +14,15 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Usage: KUBECONFIG=FILE LAB_STATE=DIR STAGE=DIR D03_GROUP=create test/e2e/g3/d03keptlab.sh OUT_DIR
+# Usage: KUBECONFIG=FILE LAB_STATE=DIR STAGE=DIR D03_GROUP=create|corrupt test/e2e/g3/d03keptlab.sh OUT_DIR
 #
 # D03's crashes that leave no proof, on the chart that hack/lab/g3.sh
 # installed with dra-voip-node's fault build and one block on each worker.
-# relay-1 runs on worker-a. In create, state.db is removed there while
-# dra-voip-node is stopped, and faults.json kills it at each fault point as
-# it makes state.db again. The run waits up to 300 s for the block's
-# BlockQuarantine. OUT_DIR gets the files for
+# relay-1 runs on worker-a and, but in create, relay-2 on worker-b. While
+# dra-voip-node is stopped, create removes state.db and corrupt overwrites
+# the root page of its buckets, and faults.json kills dra-voip-node at each
+# fault point as it makes a new state.db. The run waits up to 300 s for each
+# block's BlockQuarantine. OUT_DIR gets the files for
 # go run ./test/e2e/g3/cmd/judge D03 OUT_DIR, those of a worker in a
 # directory named for it, and state-WORKER.db, state.db from before.
 
@@ -36,12 +37,13 @@ out=$(realpath -e "$1") stage=${STAGE:?}
 # shellcheck source=test/e2e/g3/watchlib.sh
 . "$root/test/e2e/g3/watchlib.sh"
 ns=voip-ns1 group=${D03_GROUP:-} db=/var/lib/dra-voip/state.db
-declare -A ip=([worker-a]=$a) relay=([worker-a]=relay-1) points
+declare -A ip=([worker-a]=$a [worker-b]=$b) relay=([worker-a]=relay-1 [worker-b]=relay-2) points
+workers=(worker-a worker-b)
 case $group in
-create) points[worker-a]="create/after-open create/before-rename" ;;
-*) echo "d03keptlab.sh: D03_GROUP is $group, not create" >&2 && exit 2 ;;
+create) points[worker-a]="create/after-open create/before-rename" workers=(worker-a) ;;
+corrupt) points=([worker-a]="corrupt/after-new-db corrupt/after-swap" [worker-b]="corrupt/after-archive-rename") ;;
+*) echo "d03keptlab.sh: D03_GROUP is $group, not create or corrupt" >&2 && exit 2 ;;
 esac
-workers=(worker-a)
 
 tainted() {
   k get resourceslices -o json | jq -e --arg w "$1" --arg d "$(cat "$out/$1/block")" \
@@ -51,14 +53,27 @@ quarantined() {
   k get blockquarantines -o json |
     jq -e --arg w "$1" --arg d "$(cat "$out/$1/block")" 'any(.items[].spec; .node == $w and .block == $d)'
 }
+# root_page prints the page of the root bucket of bbolt file $1, as the later
+# of its two meta pages has it: the root is at byte 32 and the txid at 64.
+root_page() {
+  local o
+  for o in 0 4096; do
+    echo "$(od -An -tu8 -j$((o + 64)) -N8 "$1") $(od -An -tu8 -j$((o + 32)) -N8 "$1")"
+  done | sort -n | awk 'END {print $2}'
+}
 # lose_state changes state.db of worker $1 while kubelet and dra-voip-node
 # are stopped, and starts kubelet again. The file set says that it did.
 lose_state() {
-  local w=$1
+  local w=$1 page
   # dra-voip-node may read faults.json at any time.
   on "${ip[$w]}" 'sudo tee /var/lib/dra-voip/faults.json.tmp >/dev/null && sudo mv /var/lib/dra-voip/faults.json.tmp /var/lib/dra-voip/faults.json' <"$out/$w/faults.json"
   node_state "${ip[$w]}" "$w"
-  on "${ip[$w]}" "sudo rm $db" && touch "$out/$w/set"
+  if [[ $group == create ]]; then
+    on "${ip[$w]}" "sudo rm $db" && touch "$out/$w/set"
+  else
+    page=$(root_page "$out/state-$w.db")
+    on "${ip[$w]}" "sudo dd if=/dev/urandom of=$db bs=4096 seek=$page count=1 conv=notrunc status=none" && touch "$out/$w/set"
+  fi
   on "${ip[$w]}" 'sudo systemctl start kubelet'
 }
 watcher=()
