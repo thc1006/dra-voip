@@ -471,14 +471,14 @@ func TestM13(t *testing.T) {
 		t.Fatal(err)
 	}
 	const gate = "10.77.0.11:25001"
-	query := []Query{{gate, c.ID, reply}}
+	query := []Query{{Relay: gate, CallID: c.ID, Reply: reply}}
 	obs, notes := M13(r, query)
 	// m01 has no re-INVITEs, restores or gate journal.
 	want := "m13-sip holds, m13-ng fail, m13-media holds, m13-query holds, m13-block holds"
 	if got := kinds(obs); got != want || len(obs[1].Reasons) != 10 || !strings.Contains(string(obs[1].Reasons[0]), "re-INVITE 2: no offer") || notes != nil {
 		t.Fatalf("M13 of m01 = %s, m13-ng %q, m13-query %q, notes %q; want %s, ten NG reasons", got, obs[1].Reasons, obs[3].Reasons, notes, want)
 	}
-	pcma := []Query{{gate, c.ID, bytes.Replace(reply, []byte("9:PCMU/8000"), []byte("9:PCMA/8000"), 1)}}
+	pcma := []Query{{Relay: gate, CallID: c.ID, Reply: bytes.Replace(reply, []byte("9:PCMU/8000"), []byte("9:PCMA/8000"), 1)}}
 	if obs, _ := M13(r, pcma); obs[2].Result != "fail" || obs[3].Result != "holds" {
 		t.Errorf("a PCMA media in the query: got %s, want m13-media fail and m13-query holds", kinds(obs))
 	}
@@ -590,9 +590,9 @@ func TestM13(t *testing.T) {
 		want    string
 	}{
 		{"no reply", nil, "void"},
-		{"a reply about another call", []Query{{gate, "c2", reply}}, "void"},
-		{"the other relay's reply", []Query{{"10.77.0.12:25001", c.ID, reply}}, "void"},
-		{"a reply without tags", []Query{{gate, c.ID, []byte("de")}}, "fail"},
+		{"a reply about another call", []Query{{Relay: gate, CallID: "c2", Reply: reply}}, "void"},
+		{"the other relay's reply", []Query{{Relay: "10.77.0.12:25001", CallID: c.ID, Reply: reply}}, "void"},
+		{"a reply without tags", []Query{{Relay: gate, CallID: c.ID, Reply: []byte("de")}}, "fail"},
 	} {
 		if obs, _ := M13(r, q.queries); string(obs[3].Result) != q.want {
 			t.Errorf("%s: m13-query %s %q, want %s", q.name, obs[3].Result, obs[3].Reasons, q.want)

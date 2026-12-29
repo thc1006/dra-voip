@@ -292,6 +292,7 @@ func answered(dir string) ([]Query, error) {
 		var rec struct {
 			Relay, CallID, Refused, Error string
 			Reply                         []byte
+			At                            time.Time
 		}
 		if err := json.Unmarshal([]byte(line), &rec); err != nil || !strings.HasSuffix(line, "\n") {
 			err = cmp.Or(err, errors.New("no newline"))
@@ -299,7 +300,7 @@ func answered(dir string) ([]Query, error) {
 			continue
 		}
 		if rec.Refused == "" && rec.Error == "" && len(rec.Reply) > 0 {
-			qs = append(qs, Query{Relay: rec.Relay, CallID: rec.CallID, Reply: rec.Reply})
+			qs = append(qs, Query{Relay: rec.Relay, CallID: rec.CallID, Reply: rec.Reply, At: rec.At})
 		}
 	}
 	return qs, errors.Join(bad...)
