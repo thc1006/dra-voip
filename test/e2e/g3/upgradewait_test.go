@@ -68,6 +68,8 @@ func TestJudgeUpgradeWaits(t *testing.T) {
 			set: "fail", relay: "void", want: "FAIL"},
 		{name: "a relay not set after a refused rollback", files: map[string]string{"late.txt": "set-rollback\n", "last-call": no}, unset: []string{"rollback", "upgrade-2"},
 			schemas: [2]uint32{1, 2}, set: "void", relay: "void", want: "FAIL"}, // helm of the rollback passed
+		{name: "strict-source not in Kamailio's flags", files: map[string]string{"media-upgrade/offer-flags.txt": flagFiles(false, false, false, false)["media-upgrade/offer-flags.txt"]},
+			set: "holds", relay: "holds", want: "FAIL"},
 		{name: "a step without the mark", unset: []string{"upgrade-2"}, set: "void", relay: "holds", want: "INVALID"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -81,7 +83,8 @@ func TestJudgeUpgradeWaits(t *testing.T) {
 				}
 			}
 			dir := writeUpgrade(t, u)
-			files := map[string]string{"base-values.yaml": "{}\n", "last-call": "last-2\n", "call-last-2/run.json": whole}
+			files := flagFiles(true, true, true, true)
+			maps.Copy(files, map[string]string{"base-values.yaml": "{}\n", "last-call": "last-2\n", "call-last-2/run.json": whole})
 			maps.Copy(files, tc.files)
 			for name, b := range files {
 				if b != no {
