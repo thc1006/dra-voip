@@ -138,7 +138,9 @@ func (n *Node) drainAsked(epoch ids.EpochID, d v1alpha1.Drain) error {
 
 // registered records Kamailio's token at the first registration of epoch
 // that k reports, before the relay gets Registered (design L505), or that
-// its set was a candidate without one, also if it was registered since.
+// its set was a candidate without one, also if it was registered since. A
+// registration first read while the block is Cooling has no cleaning
+// evidence, so it is recorded as Unregistered.
 func (n *Node) registered(ctx context.Context, epoch ids.EpochID, k v1alpha1.RelayKamailioStatus) error {
 	token := k.Token
 	if k.Candidate {
@@ -155,6 +157,13 @@ func (n *Node) registered(ctx context.Context, epoch ids.EpochID, k v1alpha1.Rel
 		return err
 	}
 	err = n.Ledger.update(ctx, func(tx *ledgerTx) error {
+		b, _, err := tx.tx.Block(n.Record, e.Block)
+		if err != nil {
+			return err
+		}
+		if b.State == "Cooling" {
+			token = state.Unregistered
+		}
 		return tx.tx.ChangeEpoch(n.Record, epoch, func(e *state.Epoch) error {
 			e.RegisteredToken = token
 			return nil
