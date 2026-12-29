@@ -17,6 +17,7 @@ limitations under the License.
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -47,8 +48,12 @@ case "$*" in
   *"get setauthorities -o json") echo '{"items": [{"spec": {"claimUID": "claim-relay-1", "candidate": true, "revision": 1}, "status": {"revision": 1, "readBack": "Matched", "incarnation": "2-b"}}]}' ;;
   *"get relayepochs -o json") echo '{"items": [{"spec": {"claimUID": "claim-relay-1", "epoch": "e1", "node": "worker-a", "block": "b1"}}]}' ;;
   *"kamcmd rtpengine.get_hash_total") if [ -e "$OUT/total-after.txt" ]; then echo 0; else echo 1; fi ;;
-  *"get pod -n dra-voip-system -l "*) [ -z "$NO_LAYER" ] || exit 1
-    echo '{"items": [{"metadata": {"name": "layer-1", "namespace": "dra-voip-system"}}]}' ;;
+  *"get pod -n dra-voip-system -l "*)
+    case $NO_LAYER in
+      error) exit 1 ;;
+      empty) echo '{"items": []}' ;;
+      *) echo '{"items": [{"metadata": {"name": "layer-1", "namespace": "dra-voip-system"}}]}' ;;
+    esac ;;
   *"get pod -n voip-ns1 --field-selector metadata.name=relay-1 -o json") echo '{"items": [{"metadata": {"name": "relay-1", "namespace": "voip-ns1"}}]}' ;;
   *"get pod -n kamailio -l "*) n=0 ready=True
     if grep -q 'pgrep -o -x kamailio' "$CALLS"; then
@@ -201,6 +206,23 @@ done
 	}
 	b, _ := os.ReadFile(log)
 	return out, string(b), err
+}
+
+// sameScripts checks that ua-a and ua-b got sipua's scripts a and b.
+func sameScripts(t *testing.T, variant, out, a, b string) {
+	t.Helper()
+	for ua, script := range map[string]string{"ua-a": a, "ua-b": b} {
+		want, err := os.ReadFile(filepath.Join("..", "..", "..", "media", "sipua", "testdata", script))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := os.ReadFile(filepath.Join(out, "scripts", ua+".json"))
+		if err != nil {
+			t.Errorf("%s: %v", variant, err)
+		} else if !bytes.Equal(got, want) {
+			t.Errorf("%s: scripts/%s.json is not %s:\n%s", variant, ua, script, got)
+		}
+	}
 }
 
 // sleeps returns how long the driver waited before each trigger and query,
@@ -368,12 +390,14 @@ func TestSipcaseLabRestart(t *testing.T) {
 
 // Without the layer's Pod nothing restarts, and the call and its evidence go on.
 func TestSipcaseLabNoLayer(t *testing.T) {
-	out, calls, err := sipcaseLab(t, "ng15-node", "NO_LAYER=1")
-	if want := []string{"sleep 2.000\n", "sleep 30.000\n", "/ng.journal\n"}; err != nil || !labfake.InOrder(calls, want) || strings.Contains(calls, "delete pod ") {
-		t.Errorf("%v, calls\n%s\nwant in order %q and no Pod deleted", err, calls, want)
-	}
-	if b, _ := os.ReadFile(filepath.Join(out, "steps.txt")); !strings.Contains(string(b), "no Pod of the node, so no restart") || !strings.Contains(string(b), "done") {
-		t.Errorf("steps\n%s\nwant the missing Pod noted and the end", b)
+	for _, answer := range []string{"error", "empty"} {
+		out, calls, err := sipcaseLab(t, "ng15-node", "NO_LAYER="+answer)
+		if want := []string{"sleep 2.000\n", "sleep 30.000\n", "/ng.journal\n"}; err != nil || !labfake.InOrder(calls, want) || strings.Contains(calls, "delete pod ") {
+			t.Errorf("%s: %v, calls\n%s\nwant in order %q and no Pod deleted", answer, err, calls, want)
+		}
+		if b, _ := os.ReadFile(filepath.Join(out, "steps.txt")); !strings.Contains(string(b), "no Pod of the node, so no restart") || !strings.Contains(string(b), "done") {
+			t.Errorf("%s: steps\n%s\nwant the missing Pod noted and the end", answer, b)
+		}
 	}
 }
 
@@ -402,6 +426,7 @@ func TestSipcaseLabKamailioLost(t *testing.T) {
 	if err != nil || !labfake.InOrder(calls, want) || strings.Contains(calls, "sipcase query") {
 		t.Errorf("%v, calls\n%s\nwant in order %q and no query", err, calls, want)
 	}
+	sameScripts(t, "ng15-kamailio-lost", out, "ng15-killed-ua-a.json", "ng15-killed-ua-b.json")
 	for f, want := range map[string]string{"restart/after.json": `"restartCount": 1`, "restart/ended-at.txt": "1798156800.000000000\n", "kamailio.log": "G2-READY\n"} {
 		if b, err := os.ReadFile(filepath.Join(out, f)); err != nil || !strings.Contains(string(b), want) {
 			t.Errorf("%s = %q, %v; want %q in it", f, b, err, want)
@@ -419,15 +444,19 @@ func TestSipcaseLabKamailioLost(t *testing.T) {
 // ng15-late, ng15-race and ng15-past-drain arm the gate before the call and keep its
 // hits. Past the drain no relay is left to ask, and the quarantine is due.
 func TestSipcaseLabHeldRollback(t *testing.T) {
-	for variant, want := range map[string][]string{
-		"ng15-late":       {"8.000", "10.000", "15.000", "20.000", "25.000", "26.000", "30.000"},
-		"ng15-race":       {"8.000", "10.000", "15.000", "20.000", "25.000", "26.000", "30.000"},
-		"ng15-past-drain": {"10.000", "30.000"},
+	for variant, tc := range map[string]struct {
+		waits            []string
+		scriptA, scriptB string
+	}{
+		"ng15-late":       {[]string{"8.000", "10.000", "15.000", "20.000", "25.000", "26.000", "30.000"}, "ng15-late-ua-a.json", "m13-refuse-ua-b.json"},
+		"ng15-race":       {[]string{"8.000", "10.000", "15.000", "20.000", "25.000", "26.000", "30.000"}, "ng15-late-ua-a.json", "ng15-race-ua-b.json"},
+		"ng15-past-drain": {[]string{"10.000", "30.000"}, "ng15-past-drain-ua-a.json", "ng15-killed-ua-b.json"},
 	} {
 		out, calls, err := sipcaseLab(t, variant, `QUARANTINE={"spec": {}}`)
-		if got := sleeps(calls); err != nil || !slices.Equal(got, want) {
-			t.Errorf("%s: %v, waits %q, want %q", variant, err, got, want)
+		if got := sleeps(calls); err != nil || !slices.Equal(got, tc.waits) {
+			t.Errorf("%s: %v, waits %q, want %q", variant, err, got, tc.waits)
 		}
+		sameScripts(t, variant, out, tc.scriptA, tc.scriptB)
 		arm := "printf %s 'faults NG15/" + strings.TrimPrefix(variant, "ng15-") + "' >faults.json.tmp"
 		if want := []string{arm, "sipcase lab ", "sleep 10.000\n", "/fault-hits.log\n"}; !labfake.InOrder(calls, want) || strings.Contains(calls, "sipcase query") == (variant == "ng15-past-drain") {
 			t.Errorf("%s: calls\n%s\nwant in order %q, and no query past the drain", variant, calls, want)
@@ -472,6 +501,7 @@ func TestSipcaseLabKill(t *testing.T) {
 		if want := []string{"sleep 8.000\n", "ssh dravoip@10.78.0.11 procs() {\n", "sleep 11.000\n", "ssh dravoip@10.78.0.11 read -r up _ ", "sleep 30.000\n"}; !labfake.InOrder(calls, want) || strings.Count(calls, "read -r up _ ") != 1 || strings.Contains(calls, "sipcase query") {
 			t.Errorf("%s: calls\n%s\nwant in order %q, one kill and no query", variant, calls, want)
 		}
+		sameScripts(t, variant, out, "ng15-killed-ua-a.json", "ng15-killed-ua-b.json")
 		var k struct {
 			PID   int
 			Alive bool
