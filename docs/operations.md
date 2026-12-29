@@ -636,9 +636,10 @@ candidate for that relay.
 The deadline of 14,734 seconds is longer than the 14,400 seconds after its ACK at which
 Kamailio ends a call. With `kamailio.callLimitSeconds` set, Kamailio ends a call after
 that many seconds, and the deadline is 334 seconds more than that. When a relay has not
-drained by the deadline, voip-controller records the Event `DrainDeadlineReached` in its
-own namespace, also for a drain without a request, such as a retired block's. It does
-not stop the relay. A relay Pod of protocol 2 has a grace period of
+drained by the deadline, voip-controller records a Warning Event `DrainDeadlineReached`
+about its RelayEpoch, in the namespace `default`, also for a drain without a request, such
+as a retired block's. It can record it again after a restart. It does not stop the relay.
+A relay Pod of protocol 2 has a grace period of
 `relay.terminationGracePeriodSeconds`, 600 seconds by default, and the relay keeps the
 last 30 of them to stop. The 570 seconds in the steps below are what the default leaves.
 
