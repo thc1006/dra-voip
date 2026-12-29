@@ -640,6 +640,100 @@ func TestRetireForeignThenRestored(t *testing.T) {
 	}
 }
 
+// A block of a retired address, held while another node's writeID was in the
+// record, with a conflict or not, is listed not clean once it has cooled,
+// though the record went back to this node's last write.
+func TestRetireHeldUntrusted(t *testing.T) {
+	for _, c := range []struct{ foreign, conflict, clean bool }{{false, false, true}, {false, true, true}, {true, false, false}, {true, true, false}} {
+		tn := newServedNode(t)
+		tn.mustPrepare(t)
+		last := tn.record()
+		last.Spec.Retired = true
+		eo := last.DeepCopy()
+		if c.foreign {
+			eo.Status.WriteID = ids.WriteID{7: 9, 8: 0xab}.String()
+		}
+		if c.conflict {
+			eo.Status.Conflicts = []v1alpha1.Conflict{{NodeName: "worker-b", MachineUUID: testUID, Reason: "DuplicateIdentity"}}
+		}
+		tn.restore(eo)
+		tn.round(t)
+		if got := tn.block(t).State; got != "Prepared" {
+			t.Errorf("%+v: block %s after a round, want Prepared", c, got)
+		}
+		tn.restore(last)
+		if err := tn.reconcileStart(t.Context(), tn.record()); err != nil {
+			t.Fatal(err)
+		}
+		tn.release(t)
+		tn.checkRetired(t, fmt.Sprintf("%+v", c), c.clean)
+	}
+}
+
+// A row that isolates and is there only while the node starts keeps the
+// blocks of a retired address from retiring clean, held or not.
+func TestStartRetiredAddressUntrusted(t *testing.T) {
+	for _, c := range []struct {
+		row  int
+		held bool
+		node string // of row 3's owner
+	}{{3, true, "worker-a"}, {3, false, "worker-a"}, {3, true, "worker-b"}, {10, true, ""}, {10, false, ""}} {
+		tn := newServedNode(t)
+		if c.held {
+			tn.mustPrepare(t)
+		}
+		last := tn.record()
+		last.Spec.Retired = true
+		eo := last.DeepCopy()
+		if c.row == 3 {
+			eo.Spec.Owners[0].MachineUUID, eo.Spec.Owners[0].NodeName = testUID, c.node
+		} else {
+			eo.Status.WriteID = ids.WriteID{7: 9, 8: 0xab}.String()
+		}
+		tn.restore(eo)
+		err := tn.reconcileStart(t.Context(), tn.record())
+		if _, refused := errors.AsType[*RowError](err); refused != (c.row == 3) || !refused && err != nil {
+			t.Errorf("%+v: start: %v", c, err)
+		}
+		tn.restore(last)
+		if err := tn.reconcileStart(t.Context(), tn.record()); err != nil {
+			t.Fatal(err)
+		}
+		if c.held {
+			tn.release(t)
+		}
+		tn.checkRetired(t, fmt.Sprintf("%+v", c), false)
+	}
+}
+
+// release ends the claim on testBlock and has the block cool.
+func (tn *testNode) release(t *testing.T) {
+	t.Helper()
+	if err := tn.unprepare(t, testUID); err != nil {
+		t.Fatal(err)
+	}
+	tn.Media = media(5)
+	if err := tn.Clean(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	tn.Boottime = func() int64 { return 42 + int64(CoolingTime) }
+	if err := tn.FinishCooling(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// checkRetired fails t unless two rounds list testBlock retired, clean or
+// not.
+func (tn *testNode) checkRetired(t *testing.T, name string, clean bool) {
+	t.Helper()
+	for range 2 {
+		tn.round(t)
+	}
+	if got, want := tn.record().Status.RetiredBlocks, []v1alpha1.RetiredBlock{{Name: testBlock, Clean: clean}}; !slices.Equal(got, want) {
+		t.Errorf("%s: retiredBlocks %+v, want %+v", name, got, want)
+	}
+}
+
 // toRow brings n's record to row of the reconcile table, after a first
 // start except on row 9, where state.db does not hold it.
 func (tn *testNode) toRow(t *testing.T, row int) {

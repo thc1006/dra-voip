@@ -1366,10 +1366,11 @@ A rollback also stops this way when the older release does not know a field that
 dra-voip-node wrote under the same schema, as `journalSeq`, a relay's last journal sequence
 number. The newer dra-voip-node writes that field with every record of a relay's epoch, so
 the rollback stops at a node where a relay started, began to drain or ended since the
-upgrade. The older dra-voip-node then exits with status 82, and its message names the unknown
-field. Upgrade again here too. Do not run `dra-voip-node state archive-unreadable`, the way
-out that the message names: the node would lose its record of its blocks and relays. *Not yet
-run from this guide.*
+upgrade. Any write of a block since the upgrade stops it too, as each writes the field
+`untrusted`. The older dra-voip-node then exits with status 82, and its message names the
+unknown field. Upgrade again here too. Do not run
+`dra-voip-node state archive-unreadable`, the way out that the message names: the node
+would lose its record of its blocks and relays. *Not yet run from this guide.*
 
 After a rollback, the block of a relay that the newer dra-voip-node recorded as a candidate
 without a registration still goes to Quarantined once the relay ends. *Not yet run from

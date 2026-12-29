@@ -101,6 +101,9 @@ type BlockRecord struct {
 	QuietBootID   string `json:"quietBootID" max:"36" added:"true"`
 	QuietBoottime int64  `json:"quietBoottime" added:"true"`
 	QuietFloor    int64  `json:"quietFloor" added:"true"`
+	// Retired by the record while a row that isolates applied: the block
+	// does not retire clean.
+	Untrusted bool `json:"untrusted" added:"true"`
 }
 
 func (b *BlockRecord) def() []byte { return []byte(strings.Join(b.Def, "\n") + "\n") }

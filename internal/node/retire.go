@@ -29,6 +29,7 @@ import (
 
 	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/state"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
 // RetireBlocks moves the Available and Quarantined blocks that n's record
@@ -36,8 +37,10 @@ import (
 // is committed: trying that again takes localGen back, which a tightening
 // must not see. An Available block retires clean, and only on rows 8, 12 and
 // 14 of the reconcile table. On the rows that isolate, also below row 4, it
-// retires not clean, as does a Cooling one, and on any other row it waits. A
-// block that the record does not list gets a BlockNotInRecord Event.
+// retires not clean, as does a Cooling one, and on any other row it waits.
+// On a row that isolates each block is marked Untrusted too, so that one
+// still held does not retire clean later. A block that the record does not
+// list gets a BlockNotInRecord Event.
 func (n *Node) RetireBlocks(ctx context.Context) error {
 	eo, err := n.readRecord(ctx)
 	if err != nil {
@@ -49,7 +52,7 @@ func (n *Node) RetireBlocks(ctx context.Context) error {
 	}
 	var blocks []state.NamedBlock
 	var unlisted []string
-	var clean bool
+	var clean, isolates, mark bool
 	err = n.Ledger.view(func(tx *ledgerTx) error {
 		_, acked, err := tx.Gens()
 		if err != nil || acked == 0 {
@@ -64,7 +67,8 @@ func (n *Node) RetireBlocks(ctx context.Context) error {
 		case slices.Contains([]int{8, 12, 14}, row):
 			clean = true
 			states = append(states, "Available")
-		case isolation(reconcile.Decision{Row: row, Under4: d.Under4}) != 0:
+		case untrusted(d):
+			isolates = true
 			states = append(states, "Available", "Cooling")
 		}
 		all, err := tx.tx.Blocks(n.Record)
@@ -72,9 +76,13 @@ func (n *Node) RetireBlocks(ctx context.Context) error {
 			if !listed(eo, b.Name) {
 				unlisted = append(unlisted, b.Name)
 			}
-			if slices.Contains(states, b.State) && retires(eo, b.Name) {
+			if !retires(eo, b.Name) {
+				continue
+			}
+			if slices.Contains(states, b.State) {
 				blocks = append(blocks, b)
 			}
+			mark = mark || isolates && unmarked(b)
 		}
 		return err
 	})
@@ -82,8 +90,30 @@ func (n *Node) RetireBlocks(ctx context.Context) error {
 		n.kubeEvents.Send(ctx, corev1.EventTypeWarning, "BlockNotInRecord", name, fmt.Sprintf(
 			"record %s does not list block %s, which this node has; see After a restore of the API server's data in docs/operations.md", n.Record, name))
 	}
+	if mark {
+		err = errors.Join(err, n.Ledger.update(ctx, func(tx *ledgerTx) error { return n.markUntrusted(tx, eo) }))
+	}
 	for _, b := range blocks {
 		err = errors.Join(err, n.retire(ctx, b.Name, b.State, clean && b.State == "Available"))
+	}
+	return err
+}
+
+// untrusted reports whether d has a row that isolates, also as the row the
+// record of a retired address goes on to.
+func untrusted(d reconcile.Decision) bool {
+	return isolation(reconcile.Decision{Row: cmp.Or(d.Then, d.Row), Under4: d.Under4}) != 0
+}
+
+func unmarked(b state.NamedBlock) bool { return !b.Untrusted && b.State != "Retired" }
+
+// markUntrusted marks each block that eo retires Untrusted.
+func (n *Node) markUntrusted(tx *ledgerTx, eo *v1alpha1.EndpointOwnership) error {
+	blocks, err := tx.tx.Blocks(n.Record)
+	for _, b := range blocks {
+		if unmarked(b) && retires(eo, b.Name) {
+			err = errors.Join(err, tx.tx.ChangeBlock(n.Record, b.Name, func(r *state.BlockRecord) error { r.Untrusted = true; return nil }))
+		}
 	}
 	return err
 }
@@ -92,7 +122,8 @@ func (n *Node) RetireBlocks(ctx context.Context) error {
 // relaxation keeps it, as a grant whose CAS went out first does. A holder
 // also keeps a cleaned block. A Quarantined one retires once its relay has
 // ended and no intent is open. clean is false when calls through the block
-// may not have ended, or state.db is not trusted.
+// may not have ended, or state.db is not trusted; an Untrusted block never
+// retires clean.
 func (n *Node) retire(ctx context.Context, block, from string, clean bool) error {
 	return n.commitBlockState(ctx, block, func(tx *ledgerTx, b state.BlockRecord) (string, error) {
 		open, err := tx.Intents()
@@ -113,7 +144,7 @@ func (n *Node) retire(ctx context.Context, block, from string, clean bool) error
 			return b.State, nil
 		}
 		err = tx.tx.ChangeBlock(n.Record, block, func(r *state.BlockRecord) error {
-			r.State, r.RetiredFrom, r.RetiredClean = "Retired", from, clean
+			r.State, r.RetiredFrom, r.RetiredClean = "Retired", from, clean && !r.Untrusted
 			return nil
 		})
 		if err != nil {
