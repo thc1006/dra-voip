@@ -34,6 +34,8 @@ set -o errexit -o nounset -o pipefail
 out=$(realpath -e "$1") stage=${STAGE:?}
 # shellcheck source=hack/lab/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/../../../hack/lab/lib.sh"
+# shellcheck source=test/e2e/g3/watchlib.sh
+. "$(dirname "${BASH_SOURCE[0]}")/watchlib.sh"
 # shellcheck source=hack/keep.sh
 . "$(dirname "${BASH_SOURCE[0]}")/../../../hack/keep.sh"
 variant=${X03_VARIANT:-} settle=${X03_SETTLE:-20} ready=${X03_READY:-120}

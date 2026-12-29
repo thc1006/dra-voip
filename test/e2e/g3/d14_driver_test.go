@@ -27,7 +27,8 @@ import (
 )
 
 // d14Demo stands in for hack/demo/demo.sh: a cluster that is there, waits
-// of 2 s, and node_logs with its one call of kubectl logs.
+// of 2 s, node_logs with its one call of kubectl logs, and nodes_watch and
+// nodes_unwatch as they are in the demo.sh that DEMO names.
 const d14Demo = `out=$1 runtime=true worker=w ns=n kubectl=(kubectl)
 step() { echo "$1" >>"$out/steps.txt"; }
 fail() { echo "$*" >&2; exit 1; }
@@ -38,8 +39,7 @@ blocks() { :; }
 add_relay() { :; }
 epoch() { :; }
 snapshot() { :; }
-nodes_watch() { :; }
-nodes_unwatch() { :; }
+eval "$(sed -n '/^nodes_.*() {/,/^}/p' "$DEMO")"
 slice() { echo '{"spec":{"devices":[{"name":"b1","taints":[{}]}]}}'; }
 claim() { echo '{"status":{"allocation":{"devices":{"results":[{"device":"b1"}]}}}}'; }
 node_logs() { kubectl logs all >/dev/null; }
@@ -49,7 +49,7 @@ node_logs() { kubectl logs all >/dev/null; }
 // FAKE_NOT_BACK its container waits from the second time it is let back
 // on. The calls of logs that FAKE_LOG_FAIL numbers fail after a line, or
 // after nothing with FAKE_LOG_NONE. A get of the slices returns version
-// FAKE_VERSION, 1 by default.
+// FAKE_VERSION and one of the Node FAKE_NODE_VERSION, both 1 by default.
 const d14Kubectl = `#!/bin/bash
 nth() { echo >>"$FAKE/$1"; wc -l <"$FAKE/$1"; }
 case "$*" in
@@ -63,6 +63,7 @@ case "$*" in
   fi ;;
 *--watch*) echo '{"type":"ADDED","object":{"metadata":{"uid":"u","resourceVersion":"1"}}}'; exec sleep 30 ;;
 *"get resourceslices --field-selector spec.nodeName=w -o json --request-timeout=10s"*) echo '{"items":[{"metadata":{"uid":"u","resourceVersion":"'"${FAKE_VERSION:-1}"'"}}]}' ;;
+*"get nodes w -o json --request-timeout=10s"*) echo '{"metadata":{"uid":"u","resourceVersion":"'"${FAKE_NODE_VERSION:-1}"'"}}' ;;
 *"get endpointownerships"*) echo '{"items":[{"spec":{"owners":[{"nodeName":"w"}],"blocks":[{"name":"b1"}]}}]}' ;;
 *"pod relay-1 -o json"*) echo '{"status":{"phase":"Failed"}}' ;;
 logs*) [[ -n ${FAKE_LOG_NONE:-} ]] || echo line; [[ " ${FAKE_LOG_FAIL:-} " != *" $(nth logs) "* ]] ;;
@@ -81,15 +82,21 @@ func TestD14Driver(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	demo, err := filepath.Abs("../../../hack/demo/demo.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		name     string
 		env      []string
 		log      string // which of node-after.log and its part there is
 		back, ok bool
 		behind   bool // the watch lacks the slice's last version
+		nodeLate bool // the Node's watch lacks its last version
 	}{
 		{name: "back", log: "node-after.log", back: true, ok: true},
 		{name: "back, the watch behind", env: []string{"FAKE_VERSION=2"}, log: "node-after.log", back: true, ok: true, behind: true},
+		{name: "back, the Node's watch behind", env: []string{"FAKE_NODE_VERSION=2"}, log: "node-after.log", back: true, ok: true, nodeLate: true},
 		{name: "back, its log cut", env: []string{"FAKE_LOG_FAIL=1"}, log: "node-after.log.part", back: true},
 		{name: "back, no log", env: []string{"FAKE_LOG_FAIL=1", "FAKE_LOG_NONE=1"}, log: "node-after.log.part", back: true},
 		{name: "back, the nodes' logs cut", env: []string{"FAKE_LOG_FAIL=2"}, log: "node-after.log", back: true},
@@ -107,7 +114,7 @@ func TestD14Driver(t *testing.T) {
 			d14 := filepath.Join(root, "test/e2e/g3/d14.sh")
 			labfake.WriteFiles(t, map[string]string{d14: string(driver), filepath.Join(root, "hack/demo/demo.sh"): d14Demo, filepath.Join(root, "bin/kubectl"): d14Kubectl, filepath.Join(root, "test/e2e/g3/watchlib.sh"): string(watchlib)})
 			cmd := exec.Command(d14, out)
-			cmd.Env = append(append(os.Environ(), "FAKE="+fake, "PATH="+filepath.Join(root, "bin")+string(os.PathListSeparator)+os.Getenv("PATH")), tc.env...)
+			cmd.Env = append(append(os.Environ(), "FAKE="+fake, "DEMO="+demo, "PATH="+filepath.Join(root, "bin")+string(os.PathListSeparator)+os.Getenv("PATH")), tc.env...)
 			b, err := cmd.CombinedOutput()
 			steps, _ := os.ReadFile(filepath.Join(out, "steps.txt"))
 			if done := strings.HasSuffix(string(steps), "done\n"); (err == nil) != tc.ok || done != tc.ok {
@@ -129,6 +136,9 @@ func TestD14Driver(t *testing.T) {
 			}
 			if _, err := os.Stat(filepath.Join(out, "watch-whole")); (err == nil) == tc.behind {
 				t.Errorf("watch-whole: %v, want it there %t", err, !tc.behind)
+			}
+			if _, err := os.Stat(filepath.Join(out, "nodes-whole")); (err == nil) == tc.nodeLate {
+				t.Errorf("nodes-whole: %v, want it there %t", err, !tc.nodeLate)
 			}
 			if b, err := os.ReadFile(filepath.Join(out, "variant")); err != nil || string(b) != "before-grant\n" {
 				t.Errorf("variant holds %q, %v; want before-grant", b, err)
