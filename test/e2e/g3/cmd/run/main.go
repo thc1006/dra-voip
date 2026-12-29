@@ -67,6 +67,10 @@ var cases = []g3.Case{
 		{Name: "kubevoip-widen", Driver: "test/e2e/g3/b02kvlab.sh", Env: []string{"B02_ARM=kubevoip-widen"}, Install: []string{"kubevoip"}},
 		{Name: "kubevoip-replicas", Driver: "test/e2e/g3/b02kvlab.sh", Env: []string{"B02_ARM=kubevoip-replicas"}, Install: []string{"kubevoip"}},
 	}},
+	{ID: "B03", LabDriver: "test/e2e/g3/b03lab.sh", G2: true, Relays: true, Blocks: 2, MediaPorts: 256, Variants: []g3.Variant{
+		{Name: "service", Env: []string{"B03_MODE=service"}, Install: []string{"kubevoip"}},
+		{Name: "hostnetwork", Env: []string{"B03_MODE=hostnetwork"}, Install: []string{"kubevoip=hostnetwork"}},
+	}},
 	{ID: "D03", Driver: "test/e2e/g3/d03.sh", LabDriver: "test/e2e/g3/d03lab.sh", HoldsRelay: true, Faults: true, Variants: d03Groups,
 		Lab: &g3.Case{HoldsRelay: true, Faults: true, Variants: slices.Concat(d03Groups, []g3.Variant{
 			d03Point("prepare/config-write"), d03Point("prepare/cdi-write"), d03Point("prepare/readback"), d03Point("prepare/before-commit"),
