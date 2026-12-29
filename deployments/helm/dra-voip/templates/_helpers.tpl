@@ -83,6 +83,26 @@ true
 {{- end -}}
 {{- end -}}
 
+{{/*
+A whole number, or the default when it has no value, as after an upgrade
+with --reuse-values from a chart without it: include "dra-voip.wholeNumber"
+(list "relay.maxStarts" $v 3).
+*/}}
+{{- define "dra-voip.wholeNumber" -}}
+{{- $v := index . 1 -}}
+{{- if kindIs "invalid" $v -}}
+{{- $v = index . 2 -}}
+{{- end -}}
+{{- /* A values file gives a number as float64, which toString prints as 1e+06. */ -}}
+{{- if and (kindIs "float64" $v) (eq $v (float64 (int64 $v))) -}}
+{{- $v = int64 $v -}}
+{{- end -}}
+{{- if not (regexMatch "^(0|[1-9][0-9]{0,8})$" (toString $v)) -}}
+{{- fail (printf "%s must be a whole number from 0 to 999999999, not %q" (index . 0) (toString $v)) -}}
+{{- end -}}
+{{- $v -}}
+{{- end -}}
+
 {{/* A metrics port, "" for none: include "dra-voip.metricsPort" (list $ "node"). */}}
 {{- define "dra-voip.metricsPort" -}}
 {{- $name := index . 1 -}}
