@@ -123,7 +123,8 @@ record's conflictAck to its number of conflicts.
 
 release-range takes the media ports that start at PORT of the advertised
 address IP from the record NAME, once the node reports that the record's
-blocks on them retired clean, so that another record can have them.
+blocks on them retired clean, so that another record can have them. It fails
+and names the ports if the record has some of them in effect again.
 
 transfer hands the record REALM.IP to NODE on the machine UUID after the old
 machine was fenced: REF names the record of its fencing, such as the

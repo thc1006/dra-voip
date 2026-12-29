@@ -419,6 +419,11 @@ To move a range from record A to record B, in this order. *Not yet run from this
    dra-voip-plan release-range -record <A> -advertised-ip <public address> -first <first port>
    ```
 
+   Go on only when it prints `released the range of <A> ...` or
+   `was released already: the range of <A> ...`. When A has a range in effect on some of
+   these ports, also one that it claimed again while the command ran, the command fails and
+   names them: leave their forwarding as it is.
+
 2. This step is for an ingress that only rewrites the destination address (DNAT). Make its
    rule of the range drop the packets, then delete the connections that still forward to A's
    local address, as a new rule does not reach a connection the kernel tracks already:
