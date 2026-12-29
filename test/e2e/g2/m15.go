@@ -198,16 +198,27 @@ func M15(call string, r runjson.Run) (runjson.Run, error) {
 	if len(r.NotStarted) > 0 {
 		return m, nil
 	}
-	o := callTimers(call, r)
-	j := runjson.Judgment{ID: runjson.ID(o.Kind), Kind: "packets", Result: o.Result, EvidenceFrom: &r.Start, EvidenceTo: &r.End}
-	for _, why := range o.Reasons {
-		key, text, _ := strings.Cut(string(why), ": ")
-		j.Reasons = append(j.Reasons, reason(key, errors.New(text)))
-	}
-	if slices.ContainsFunc(r.Files, func(f runjson.File) bool { return f.ID == "bridge-pcap" }) {
-		j.Evidence = []runjson.ID{"bridge-pcap"}
-	}
-	m.Judgments = []runjson.Judgment{j}
+	m.Judgments = []runjson.Judgment{observed(callTimers(call, r), "packets", r, "bridge-pcap")}
 	m.Verdict = mediag2.Derived(m, r.Verdict, "M15-MVP judgment")
 	return m, nil
+}
+
+// observed is o as a judgment of kind kind over run r, on those of the files
+// evidence that r has. run.json takes each reason once, and a message that
+// was sent again gives the same one.
+func observed(o g1.Observation, kind runjson.JudgmentKind, r runjson.Run, evidence ...runjson.ID) runjson.Judgment {
+	j := runjson.Judgment{ID: runjson.ID(o.Kind), Kind: kind, Result: o.Result, EvidenceFrom: &r.Start, EvidenceTo: &r.End}
+	for _, why := range o.Reasons {
+		key, text, _ := strings.Cut(string(why), ": ")
+		if n := reason(key, errors.New(text)); !slices.Contains(j.Reasons, n) {
+			j.Reasons = append(j.Reasons, n)
+		}
+	}
+	for _, id := range evidence {
+		if slices.ContainsFunc(r.Files, func(f runjson.File) bool { return f.ID == id }) {
+			j.Evidence = append(j.Evidence, id)
+		}
+	}
+	j.MaintenanceSensitive = runjson.Sensitive(j)
+	return j
 }

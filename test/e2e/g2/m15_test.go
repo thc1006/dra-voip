@@ -25,6 +25,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/capture/pcaptest"
 	"github.com/thc1006/dra-voip/test/media/runjson"
@@ -173,6 +174,18 @@ func TestM15(t *testing.T) {
 		if j.ID != "m15-session-timers" || j.Result != tc.result || m.Verdict.Value != tc.verdict || !slices.Equal(j.Evidence, []runjson.ID{"bridge-pcap"}) {
 			t.Errorf("%s: judgment %+v, verdict %+v; want m15-session-timers %s on bridge-pcap, %s", tc.name, j, m.Verdict, tc.result, tc.verdict)
 		}
+	}
+}
+
+// run.json takes a reason once. A UA that sends an INVITE again gives the
+// same one twice.
+func TestObservedReasons(t *testing.T) {
+	invite := `"INVITE sip:ua-b@10.77.0.22 SIP/2.0" from 10.77.0.21:5060 on hop 1 has min-se "90"`
+	o := g1.NewObservation("m15-session-timers", []string{invite, invite}, []string{"the capture ends inside a record"})
+	j := observed(o, "packets", m15Run(runjson.Verdict{}, 0), "bridge-pcap", "ua-a-wav")
+	want := []runjson.Reason{runjson.Reason("acceptance-limit/m15-session-timers: " + invite), "observation-requirement/m15-session-timers: the capture ends inside a record"}
+	if !slices.Equal(j.Reasons, want) || !slices.Equal(j.Evidence, []runjson.ID{"bridge-pcap"}) {
+		t.Errorf("observed() = %+v, want the reasons %q and the one file the run has", j, want)
 	}
 }
 
