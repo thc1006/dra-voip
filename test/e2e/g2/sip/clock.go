@@ -60,9 +60,9 @@ func clockOff(path string, at []time.Time) (time.Duration, error) {
 	if len(at) == 0 {
 		return anyClock, errors.New("no time in its logs to check")
 	}
-	most := 0.0
+	most, near := 0.0, clock.Nearby(rec.Probes)
 	for _, t := range at {
-		_, _, eps, err := clock.Epsilon(rec.Probes, t.UnixNano(), lab.BuildRateBound)
+		_, _, eps, err := clock.Epsilon(near(t.UnixNano()), t.UnixNano(), lab.BuildRateBound)
 		if err != nil {
 			return anyClock, fmt.Errorf("at %s: %w", t.Format("15:04:05.000"), err)
 		}
