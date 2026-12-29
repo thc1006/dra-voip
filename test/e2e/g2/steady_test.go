@@ -276,6 +276,45 @@ func TestThroughoutSlack(t *testing.T) {
 	}
 }
 
+// Throughout names each gap once, in order.
+func TestThroughoutGaps(t *testing.T) {
+	c := g0a.Call{Caller: "ua-a", Callee: "ua-b", Duration: 30 * time.Second}
+	dir := passing().write(t)
+	for _, tc := range []struct {
+		name   string
+		change func(s []int16)
+		want   string // the gaps of ua-a
+	}{
+		{"none", func([]int16) {}, "[]"},
+		{"two", func(s []int16) { clear(s[25*8000:][:3200]); clear(s[12*8000:][:3200]) }, "[12s to 12.4s 25s to 25.4s]"},
+		{"a long one", func(s []int16) { clear(s[5*8000+1600 : 9*8000+4000]) }, "[5.2s to 9.5s]"},
+		{"to the end", func(s []int16) { clear(s[20*8000:]) }, "[20s to 29s]"},
+		{"the tone turned over in the middle", func(s []int16) {
+			for k := range s[15*8000:] {
+				s[15*8000+k] *= -1
+			}
+		}, "[14.5s to 15.5s]"},
+	} {
+		for ua, peer := range map[string]string{"ua-a": "ua-b", "ua-b": "ua-a"} {
+			s := recording(t, topology.G0a(), peer, 30, -1)
+			if ua == "ua-a" {
+				tc.change(s)
+			}
+			if err := wav.Write(filepath.Join(dir, "call", ua, "out/rec.wav"), 8000, s); err != nil {
+				t.Fatal(err)
+			}
+		}
+		gaps, heard, _ := throughout(filepath.Join(dir, "call"), topology.G0a(), c)
+		got := []string{}
+		for _, g := range gaps["ua-a"] {
+			got = append(got, fmt.Sprintf("%v to %v", g.from, g.to))
+		}
+		if fmt.Sprint(got) != tc.want || len(gaps["ua-b"]) > 0 || len(heard.Reasons) != len(got) {
+			t.Errorf("%s: gaps %v and %v, reasons %q; want %s of ua-a alone, with a reason each", tc.name, got, gaps["ua-b"], heard.Reasons, tc.want)
+		}
+	}
+}
+
 // counts returns a count a second from from to to, of the drain of the
 // tests, at rate packets a second, and at 0 in the second after stall.
 func counts(from, to, stall time.Duration, rate int64) []byte {

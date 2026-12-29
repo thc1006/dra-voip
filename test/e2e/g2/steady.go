@@ -165,9 +165,16 @@ func steady(out string, t topology.Topology, peer string, d, until time.Time) er
 // recording that cannot be read or lacks more than recordSlack of the call
 // voids both. The times in the reasons count from the recording's start.
 func Throughout(dir string, t topology.Topology, c g0a.Call) (heard, own g1.Observation) {
+	_, heard, own = throughout(dir, t, c)
+	return heard, own
+}
+
+// throughout is Throughout with the gaps that heard fails for, by UA.
+func throughout(dir string, t topology.Topology, c g0a.Call) (gaps map[string][]gap, heard, own g1.Observation) {
 	// A shorter recording has no second between its first and its last.
 	const judged = 3 * time.Second
-	var gaps, echoes, voids []string
+	gaps = map[string][]gap{}
+	var unheard, echoes, voids []string
 	for _, p := range [][2]string{{c.Caller, c.Callee}, {c.Callee, c.Caller}} {
 		ua, err := t.UA(p[0])
 		peer, perr := t.UA(p[1])
@@ -187,14 +194,19 @@ func Throughout(dir string, t topology.Topology, c g0a.Call) (heard, own g1.Obse
 		if d < judged {
 			continue
 		}
-		if err := cmp.Or(unbroken(s, rate, hz, time.Time{}), g0a.CheckToneFloor(s, hz, g0a.ToneAmplitude)); err != nil {
-			gaps = append(gaps, fmt.Sprintf("%s does not hear %s throughout: %v", p[0], p[1], err))
+		found := gapsIn(s, rate, hz, time.Time{})
+		if err := g0a.CheckToneFloor(s, hz, g0a.ToneAmplitude); err != nil {
+			found = append(found, gap{d/2 - time.Second/2, d/2 + time.Second/2, err.Error()})
+		}
+		gaps[p[0]] = joined(found)
+		for _, g := range gaps[p[0]] {
+			unheard = append(unheard, fmt.Sprintf("%s does not hear %s throughout: %s", p[0], p[1], g.why))
 		}
 		if err := echoed(s, rate, hz, tone.Frequencies[ua.Tone]); err != nil {
 			echoes = append(echoes, fmt.Sprintf("%s hears itself: %v", p[0], err))
 		}
 	}
-	return g1.NewObservation("m15-heard-throughout", gaps, voids), g1.NewObservation("m15-own-tone", echoes, voids)
+	return gaps, g1.NewObservation("m15-heard-throughout", unheard, voids), g1.NewObservation("m15-own-tone", echoes, voids)
 }
 
 // echoed returns an error if the recorder's own tone is over a hundredth of
@@ -219,6 +231,36 @@ func echoed(s []int16, rate int, peer, own float64) error {
 // w0, has the tone hz in every whole second but the first and the last,
 // with no silence of more than maxQuiet frames there.
 func unbroken(s []int16, rate int, hz float64, w0 time.Time) error {
+	if gs := gapsIn(s, rate, hz, w0); len(gs) > 0 {
+		return errors.New(gs[0].why)
+	}
+	return nil
+}
+
+// gap is a part of a recording, by the time from its start, that lacks the
+// peer's tone.
+type gap struct {
+	from, to time.Duration
+	why      string
+}
+
+// joined are gs in order, with those that overlap or touch as one.
+func joined(gs []gap) []gap {
+	var out []gap
+	for _, g := range slices.SortedStableFunc(slices.Values(gs), func(a, b gap) int { return cmp.Compare(a.from, b.from) }) {
+		if n := len(out); n > 0 && g.from <= out[n-1].to {
+			out[n-1].to = max(out[n-1].to, g.to)
+			continue
+		}
+		out = append(out, g)
+	}
+	return out
+}
+
+// gapsIn returns the seconds of s that lack the tone, as unbroken wants
+// it, and then the silences.
+func gapsIn(s []int16, rate int, hz float64, w0 time.Time) []gap {
+	var gs []gap
 	n := len(s) / max(rate, 1)
 	// G0a's CheckTone floor alone: its bound on the own tone fails on a
 	// frame the jitter buffer conceals, which is no gap.
@@ -229,12 +271,14 @@ func unbroken(s []int16, rate int, hz float64, w0 time.Time) error {
 			x[k] = float64(v)
 		}
 		if m := tone.Magnitude(x, hz, float64(rate), tone.Rect); !(m >= floor) {
-			return fmt.Errorf("second %d of the recording, %s: %g Hz magnitude %.3g, under %.3g",
-				i, w0.Add(time.Duration(i)*time.Second).Format(time.TimeOnly), hz, m, floor)
+			at := time.Duration(i) * time.Second
+			gs = append(gs, gap{at, at + time.Second, fmt.Sprintf("second %d of the recording, %s: %g Hz magnitude %.3g, under %.3g",
+				i, w0.Add(at).Format(time.TimeOnly), hz, m, floor)})
 		}
 	}
 	// A silence across two seconds can pass both: no more than maxQuiet
 	// frames of 20 ms under a quarter of the tone's RMS.
+	const length = 20 * time.Millisecond
 	frame, quiet, run := rate/50, float64(g0a.ToneAmplitude)/math.Sqrt2/4, 0
 	for k := rate; k+frame <= (n-1)*rate; k += frame {
 		var sum float64
@@ -244,12 +288,15 @@ func unbroken(s []int16, rate int, hz float64, w0 time.Time) error {
 		if run = run + 1; math.Sqrt(sum/float64(frame)) >= quiet {
 			run = 0
 		}
-		if run > maxQuiet {
-			from := w0.Add(time.Duration(k-maxQuiet*frame) * time.Second / time.Duration(rate))
-			return fmt.Errorf("more than %d frames of 20 ms under a quarter of the tone from %s", maxQuiet, from.Format("15:04:05.000"))
+		to := time.Duration(k/frame+1) * length
+		switch from := to - time.Duration(run)*length; {
+		case run == maxQuiet+1:
+			gs = append(gs, gap{from, to, fmt.Sprintf("more than %d frames of 20 ms under a quarter of the tone from %s", maxQuiet, w0.Add(from).Format("15:04:05.000"))})
+		case run > maxQuiet:
+			gs[len(gs)-1].to = to
 		}
 	}
-	return nil
+	return gs
 }
 
 // Count is a reading of a block's media counter: the packets to its
