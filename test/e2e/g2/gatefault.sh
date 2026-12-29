@@ -339,33 +339,6 @@ p=\$(procs $sandbox | awk '\$3 == \"rtpengine\" {print \$1; exit}') && [[ -n \$p
   kc delete -n "$ns" pod "$r_pod" --wait=false >/dev/null
 }
 
-# dialogs samples Kamailio's dialogs into dialogs.log each second: "at"
-# with the time, dlg.list, and "end" once kamcmd exited 0 within 5 s. It
-# runs on Kamailio's node, as the image's date has no nanoseconds. A TERM
-# ends it after the sample in progress.
-dialogs() {
-  knode=$(kc get pods -n kamailio -l app.kubernetes.io/name=kamailio -o jsonpath='{.items[0].spec.nodeName}')
-  bg node_sh "$knode" 'end=$((SECONDS + 900)); trap "end=0" TERM
-read -r st <"/proc/$$/stat"
-read -ra f <<<"${st##*) }"
-echo "# pid $$ ${f[19]}" >&2
-c=$(crictl ps --name "^kamailio$" --state running -q | head -n 1)
-while ((SECONDS < end)); do
-  echo "at $(date +%s%N)" || exit
-  timeout 5 crictl exec "$c" kamcmd dlg.list </dev/null && echo end
-  sleep 1
-done' >"$out/dialogs.log" 2>"$out/dialogs.stderr"
-  dialogs_pid=$!
-  at_exit "samples_stop $knode dialogs.stderr"
-  await 10 "a sample of Kamailio's dialogs" grep -qx end "$out/dialogs.log"
-}
-
-# dialogs_stop ends the samples and waits for the last one.
-dialogs_stop() {
-  samples_stop "$knode" dialogs.stderr
-  wait "$dialogs_pid" || true
-}
-
 # ng11_drain drains R 5 s after X's offer in the early variant, 3 s after
 # Kamailio's delete of X was held in the tombstone variant, else 2 s after
 # that delete reached R's gate. In the tombstone variant it releases both

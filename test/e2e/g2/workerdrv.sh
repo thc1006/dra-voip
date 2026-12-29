@@ -440,6 +440,34 @@ samples_stop() {
   node_sh "$1" "read -r st </proc/$pid/stat && f=(\${st##*) }) && [[ \${f[19]} == $ticks ]] && kill $pid" || true
 }
 
+# dialogs samples Kamailio's dialogs into dialogs.log each second: "at"
+# with the time, dlg.list, and "end" once kamcmd exited 0 within 5 s. It
+# runs on Kamailio's node, as the image's date has no nanoseconds. A TERM
+# ends it after the sample in progress.
+# shellcheck disable=SC2016 # the node's shell expands it
+dialogs() {
+  knode=$(kc get pods -n kamailio -l app.kubernetes.io/name=kamailio -o jsonpath='{.items[0].spec.nodeName}')
+  bg node_sh "$knode" 'end=$((SECONDS + 900)); trap "end=0" TERM
+read -r st <"/proc/$$/stat"
+read -ra f <<<"${st##*) }"
+echo "# pid $$ ${f[19]}" >&2
+c=$(crictl ps --name "^kamailio$" --state running -q | head -n 1)
+while ((SECONDS < end)); do
+  echo "at $(date +%s%N)" || exit
+  timeout 5 crictl exec "$c" kamcmd dlg.list </dev/null && echo end
+  sleep 1
+done' >"$out/dialogs.log" 2>"$out/dialogs.stderr"
+  dialogs_pid=$!
+  at_exit "samples_stop $knode dialogs.stderr"
+  await 10 "a sample of Kamailio's dialogs" grep -qx end "$out/dialogs.log"
+}
+
+# dialogs_stop ends the samples and waits for the last one.
+dialogs_stop() {
+  samples_stop "$knode" dialogs.stderr
+  wait "$dialogs_pid" || true
+}
+
 # The node's shell function connect PORT [USER] connects as USER, or as
 # root, to 127.0.0.1:PORT, sends an NG ping and prints how it ended:
 # "connected" and the reply, if one came within 2 s; "refused";
