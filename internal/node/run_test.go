@@ -917,8 +917,8 @@ func TestRunRefusalAfterAck(t *testing.T) {
 }
 
 // A record that another machine enrolled again on this node, with a lower
-// incarnation, is row 2: the start stops, the block stays Available and no
-// conflict is added.
+// incarnation, is row 2: the start stops, the block stays Available and
+// one conflict is added.
 func TestRunRecordEnrolledAgainOnThisNode(t *testing.T) {
 	t.Parallel()
 	tn := newTestNode(t)
@@ -959,8 +959,8 @@ func TestRunRecordEnrolledAgainOnThisNode(t *testing.T) {
 	}
 	tn.api.mu.Lock()
 	defer tn.api.mu.Unlock()
-	if c := tn.api.eo.Status.Conflicts; len(c) != 0 {
-		t.Errorf("conflicts %+v, want none", c)
+	if c := tn.api.eo.Status.Conflicts; len(c) != 1 || c[0].Reason != "OlderOwner" {
+		t.Errorf("conflicts %+v, want one OlderOwner", c)
 	}
 }
 

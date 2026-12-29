@@ -35,9 +35,9 @@ import (
 // L407). It acts only on rows no relaxation in flight leads to, so that
 // it never races one: row 7 initializes the record after a transfer, row
 // 5 completes an initialization, which only a round or the start runs,
-// and rows 3, 9, 10 and 13 isolate the record's blocks as at start. A
-// frozen record has its Available blocks published Frozen; a record the
-// API server does not have is row 1.
+// rows 3, 9, 10 and 13 isolate the record's blocks as at start, and row 2
+// adds a conflict. A frozen record has its Available blocks published
+// Frozen; a record the API server does not have is row 1.
 func (n *Node) reconcileRound(ctx context.Context) error {
 	eo, e, l, d, err := n.judge(ctx)
 	if err != nil {
@@ -46,7 +46,7 @@ func (n *Node) reconcileRound(ctx context.Context) error {
 	gone := eo == nil
 	switch {
 	case d.Row == 2:
-		n.reportOwner(ctx, l, endpoint.ReenrollReport)
+		return n.refuseOlder(ctx, eo, l)
 	case gone && l.HasRecord:
 		n.reportOwner(ctx, l, endpoint.EnrollReport)
 	}

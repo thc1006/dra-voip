@@ -957,7 +957,9 @@ from this guide.*
 
 1. Create each record that the snapshot does not have with `dra-voip-plan enroll`, with the
    incarnation that its node reports in a `ReenrollNeeded` Event. When the Event says that a
-   record has an older owner than the node, run this with the values of the Event:
+   record has an older owner than the node, the node has added an `OlderOwner` conflict to
+   the record, which freezes it. Run this with the values of the Event; it also acknowledges
+   the record's conflicts:
 
    ```
    dra-voip-plan reenroll -realm <realm> -ip <localIP> -node <node> -machine-uuid <UUID> -incarnation <n>
