@@ -287,8 +287,9 @@ func (e *RowError) Error() string {
 // on to row 12 or 14, and row 12 is the normal case, where the first start
 // of a boot writes its bootNonce once the intents an earlier boot left are
 // abandoned, as rows 8 and 14 write the record back. The record of a
-// retired address stays frozen and goes on to rows 8, 12 and 14 as well. A
-// round without a conclusion is retried.
+// retired address stays frozen and goes on to rows 5, 8, 12 and 14 as well;
+// on row 3 it is refused, and on any other row left as it is. A round
+// without a conclusion is retried.
 func (n *Node) reconcileStart(ctx context.Context, eo *v1alpha1.EndpointOwnership) error {
 	blocks, err := specBlocks(eo)
 	if err != nil {
@@ -351,12 +352,13 @@ func (n *Node) reconcileStart(ctx context.Context, eo *v1alpha1.EndpointOwnershi
 			slog.Warn("record frozen: its address is retired", "record", n.Record)
 		}
 	}
+	row := cmp.Or(d.Then, d.Row)
 	switch {
 	case err != nil:
 		return err
 	case d.Row == reconcile.NoConclusion:
 		return fmt.Errorf("%w: record %s: the socket scan is not complete", reconcile.ErrRetry, n.Record)
-	case d.Row == 5 && (d.KeepInit || e.BootNonce == n.Reconcile.BootNonce):
+	case row == 5 && (d.KeepInit || e.BootNonce == n.Reconcile.BootNonce):
 		i := slices.IndexFunc(l.OpenIntents, func(in reconcile.Intent) bool { return in.TxnID == e.TxnID })
 		if err := n.complete(ctx, l.OpenIntents[i]); err != nil {
 			return err
@@ -398,8 +400,11 @@ func (n *Node) reconcileStart(ctx context.Context, eo *v1alpha1.EndpointOwnershi
 		return nil
 	case d.Row == 2:
 		return errors.Join(n.refuseOlder(ctx, eo, l), &RowError{n.Record, d.Row})
-	case d.Row != 5 && !slices.Contains([]int{8, 12, 14}, cmp.Or(d.Then, d.Row)):
-		return &RowError{n.Record, d.Row}
+	case d.Row == 1 && !slices.Contains([]int{3, 5, 8, 12, 14}, row):
+		// Neither initialized nor isolated.
+		return nil
+	case !slices.Contains([]int{5, 8, 12, 14}, row):
+		return &RowError{n.Record, row}
 	}
 	left, err := n.leaveBoot(ctx, e.BootNonce, l.OpenIntents)
 	switch {
@@ -408,8 +413,8 @@ func (n *Node) reconcileStart(ctx context.Context, eo *v1alpha1.EndpointOwnershi
 	case left:
 		// Row 11 for a CAS of an abandoned intent.
 		return n.reconcileStart(ctx, eo)
-	case d.Row == 5:
-		return &RowError{n.Record, d.Row}
+	case row == 5:
+		return &RowError{n.Record, row}
 	}
 	open, err := n.settleLeft(ctx, l.OpenIntents)
 	if err != nil || open {

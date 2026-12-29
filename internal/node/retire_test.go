@@ -230,6 +230,28 @@ func TestRunRetiredAddress(t *testing.T) {
 	r.devices(t, 0)
 }
 
+// A node that never served its record before the address retired runs,
+// publishes no block, adds none and answers Unprepare.
+func TestRunRetiredAddressNeverServed(t *testing.T) {
+	t.Parallel()
+	tn := newTestNode(t)
+	tn.api.eo = testEO()
+	tn.api.eo.Spec.Retired = true
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+	before := tn.record()
+	r := startRun(t, tn)
+	r.devices(t, 0)
+	if err := tn.unprepare(t, testUID); err != nil {
+		t.Errorf("Unprepare: %v", err)
+	}
+	if _, err := tn.prepare(t); err == nil {
+		t.Error("Prepare succeeded")
+	}
+	if err := r.stop(); err != nil || tn.record().ResourceVersion != before.ResourceVersion {
+		t.Errorf("Run %v, record %+v; want no error and the record as it was", err, tn.record().Status)
+	}
+}
+
 // A block the record retires while Cooling cools on, and is Retired,
 // clean, where it would be Available (design L699).
 func TestRetireCooling(t *testing.T) {
@@ -381,8 +403,9 @@ func TestAddBlockAddressRetired(t *testing.T) {
 	}
 }
 
-// A start isolates the blocks of a retired address as it does others: in
-// row 13, and in row 3 when the last owner is another machine elsewhere.
+// What a start checks before the table isolates the blocks of a retired
+// address as it does others: a lost last commit, taken as row 13, and a last
+// owner that is another machine on another node, taken as row 3.
 func TestStartIsolatesRetiredAddress(t *testing.T) {
 	for _, row := range []int{3, 13} {
 		tn := newStartNode(t)
@@ -403,6 +426,47 @@ func TestStartIsolatesRetiredAddress(t *testing.T) {
 		if got := tn.block(t).State; got != "Quarantined" {
 			t.Errorf("row %d: block %s, want Quarantined", row, got)
 		}
+	}
+}
+
+// On the record of a retired address no row of the table isolates the
+// blocks or initializes the record, at a start or in a round. A start ends
+// only if another machine owns the record.
+func TestStartRetiredAddressRows(t *testing.T) {
+	for _, row := range []int{2, 3, 4, 6, 7, 9, 10, 13} {
+		t.Run(fmt.Sprintf("row %d", row), func(t *testing.T) {
+			tn := newStartNode(t)
+			if row != 6 {
+				tn.toRow(t, row)
+			}
+			switch row {
+			case 2:
+				tn.api.eo.Spec.Owners[0].Incarnation = 0
+			case 4:
+				tn.api.eo.Status.Conflicts = []v1alpha1.Conflict{{NodeName: "worker-b", MachineUUID: testUID, Reason: "OlderOwner"}}
+			}
+			tn.api.eo.Spec.Retired = true
+			tn.api.put(tn.api.eo.Status)
+			before, relay := tn.record(), tn.relayOnGate(t)
+			err := tn.reconcileStart(t.Context(), tn.record())
+			if refused, ok := errors.AsType[*RowError](err); ok != (row == 3) || ok && refused.Row != 3 || !ok && err != nil {
+				t.Errorf("start: %v", err)
+			}
+			if err := tn.reconcileRound(t.Context()); err != nil {
+				t.Errorf("round: %v", err)
+			}
+			if got := tn.record(); got.ResourceVersion != before.ResourceVersion || !tn.frozen.Load() {
+				t.Errorf("record %+v, frozen %t; want %+v, frozen", got.Status, tn.frozen.Load(), before.Status)
+			}
+			held := row != 6 && row != 9
+			if b, ok := tn.stored(t, testBlock); ok != held || held && b.State != "Available" {
+				t.Errorf("block %q, stored %t; want it left as it was", b.State, ok)
+			}
+			err = waitKilled(relay)
+			if st, ok := relay.ProcessState.Sys().(syscall.WaitStatus); !ok || st.Signal() != syscall.SIGTERM {
+				t.Errorf("relay ended with %v, want this test's SIGTERM", err)
+			}
+		})
 	}
 }
 
