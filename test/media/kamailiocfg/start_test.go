@@ -401,7 +401,13 @@ func (k *g2) restartWithout(name string) {
 	if !ok {
 		k.t.Fatalf("%s does not start with the define of %s", cfg, name)
 	}
-	if err := os.WriteFile(cfg, text, 0o644); err != nil {
+	k.restartWith(text)
+}
+
+// restartWith restarts Kamailio on cfg.
+func (k *g2) restartWith(cfg []byte) {
+	k.t.Helper()
+	if err := os.WriteFile(filepath.Join(k.spec.Mounts[0].Host, "g2.cfg"), cfg, 0o644); err != nil {
 		k.t.Fatal(err)
 	}
 	k.restart()
