@@ -1672,7 +1672,7 @@ esac
 			t.Fatal(err)
 		}
 		cmd := exec.Command(filepath.Join("..", "..", "..", "..", "..", "test", "e2e", "g3", "x03lab.sh"), out)
-		cmd.Env = append(os.Environ(), append(env, "X03_VARIANT="+tc.variant, "X03_SETTLE=0", "X03_READY="+ready)...)
+		cmd.Env = append(os.Environ(), append(env, "X03_VARIANT="+tc.variant, "X03_SETTLE=0", "X03_READY="+ready, labfake.FastSleep(t))...)
 		cmd.Stdout, cmd.Stderr = log, log
 		err = errors.Join(cmd.Run(), log.Close())
 		if rc := cmd.ProcessState.ExitCode(); rc != tc.rc {
@@ -1865,7 +1865,7 @@ func d08Lab(t *testing.T, first string, files ...string) (env []string, calls, o
 			"if [[ ${@: -1} == 'sudo bash -s' && $in == 'relay_ident ()'*$'\\n''relay_ident cid' ]]; then\n  pid=100\n  [ ! -e \"$LAB_STATE/deleted\" ] || [ ! -e \"$LAB_STATE/unread\" ] || exit 1\n  [ ! -e \"$LAB_STATE/deleted\" ] || [ ! -e \"$LAB_STATE/changed\" ] || pid=200\n" +
 			"  printf 'relay %s 5\\nrtpengine 101 6\\n' $pid\n  [ -e \"$LAB_STATE/nogate\" ] || echo 'gate 777'\n  [ ! -e \"$LAB_STATE/deleted\" ] && [ ! -e \"$LAB_STATE/acted\" ] || touch \"$LAB_STATE/identity-after\"\nfi\n",
 	})
-	return append(env, "D08_SETTLE=2", "D08_KUBELET=0", "D08_CONNECT=1"), calls, out
+	return append(env, "D08_SETTLE=2", "D08_KUBELET=0", "D08_CONNECT=1", labfake.FastSleep(t)), calls, out
 }
 
 // runD08 runs d08lab.sh on env into out, with its output in a file, not a
