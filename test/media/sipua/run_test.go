@@ -1608,6 +1608,41 @@ func TestInviteDelay(t *testing.T) {
 	}
 }
 
+// An ack step holds the ACK of the 200 until its file exists, also from a
+// copy of the 200. Without the file in time the step is not met, and the
+// ACK goes out before the BYE that ends the call.
+func TestAckStep(t *testing.T) {
+	for _, tc := range []struct {
+		timeout time.Duration
+		met     bool
+	}{{time.Minute, true}, {300 * time.Millisecond, false}} {
+		file := filepath.Join(t.TempDir(), "ack")
+		p := startCaller(t, []Step{{ID: "call", Action: "invite", To: "sip:ua-b@127.0.0.1"},
+			{ID: "ack", Action: "ack", File: file, Timeout: tc.timeout}, {ID: "end", Action: "bye"}}, 0)
+		ok := p.answer(t, p.next(t, "INVITE ", "1 INVITE"), "200 OK")
+		if tc.met {
+			if err := p.Send(ok, p.caller); err != nil {
+				t.Fatal(err)
+			}
+			if m, _, err := p.Recv(300*time.Millisecond, func(Msg) bool { return true }); err == nil {
+				t.Errorf("the caller sent %s before the file", m.Summary())
+			}
+			if err := os.WriteFile(file, nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		m, _, err := p.Recv(30*time.Second, func(Msg) bool { return true })
+		if err != nil || !strings.HasPrefix(m.Start, "ACK ") || m.Get("cseq") != "1 ACK" {
+			t.Fatalf("timeout %v: first message after the INVITE is %q, %v; want its ACK", tc.timeout, m.Start, err)
+		}
+		p.answer(t, p.next(t, "BYE ", "2 BYE"), "200 OK")
+		err = p.wait(t)
+		if got := steps(t, p.out); (err == nil) != tc.met || len(got) < 2 || (got[1].Result == "sent") != tc.met {
+			t.Errorf("timeout %v: run = %v, steps %+v; want the ack step met %t", tc.timeout, err, got, tc.met)
+		}
+	}
+}
+
 func TestOfferCodecAndVideo(t *testing.T) {
 	c := startCall(t, []Step{
 		{ID: "call", Action: "invite", To: "sip:ua-b@127.0.0.1"},

@@ -36,6 +36,8 @@ import (
 //   - reinvite: offers audio in the direction Dir with payload type
 //     Payload, and video on port Video if set. Each UA sends the codec
 //     of the last SDP it got.
+//   - ack: sends the ACK of the 200 to the first INVITE, held until File
+//     exists. It comes right after the invite.
 //   - bye: ends the call, Delay after the step before it.
 //   - answerbye: sends the 200 to the peer's BYE, held until File exists.
 //   - answer: sends the 200 to the first INVITE, held after its 180 until
@@ -117,8 +119,10 @@ func check(steps []Step) error {
 		return fmt.Errorf("%s after a step that leaves no call", s.Action)
 	case s.File != "" && slices.Contains([]string{"cross", "reject", "ring", "silent"}, s.Action):
 		return fmt.Errorf("%s waits for file %q", s.Action, s.File)
-	case s.File == "" && s.Action == "answerbye":
+	case s.File == "" && (s.Action == "answerbye" || s.Action == "ack"):
 		return fmt.Errorf("%s waits for no file", s.Action)
+	case s.Action == "ack" && (len(steps) != 2 || steps[0].Action != "invite" || steps[0].Cancel != ""):
+		return fmt.Errorf("%s not right after an invite without a cancel", s.Action)
 	case s.CallID != "" && s.Action != "invite":
 		return fmt.Errorf("Call-ID %q of action %q", s.CallID, s.Action)
 	case s.Cancel != "" && !slices.Contains([]string{"invite ringing 487", "invite ringing 0", "invite early 487", "invite answered 0", "reinvite pending 487"},
@@ -140,7 +144,7 @@ func check(steps []Step) error {
 		return fmt.Errorf("payload type %d or video port %d of action %q", s.Payload, s.Video, s.Action)
 	case !slices.Contains([]int{0, 8}, s.Payload) || s.Video < 0 || s.Video > 65535:
 		return fmt.Errorf("payload type %d or video port %d", s.Payload, s.Video)
-	case !slices.Contains([]string{"invite", "reinvite", "bye", "answerbye", "refuse", "answer", "cross", "reject", "ring", "silent"}, s.Action):
+	case !slices.Contains([]string{"invite", "ack", "reinvite", "bye", "answerbye", "refuse", "answer", "cross", "reject", "ring", "silent"}, s.Action):
 		return fmt.Errorf("action %q", s.Action)
 	}
 	return nil

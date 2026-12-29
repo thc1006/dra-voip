@@ -100,6 +100,7 @@ type runner struct {
 	server  *serverTxn // the last INVITE we answered
 	peer    *net.UDPAddr
 	ack     Msg      // the ACK of the last 2xx we got
+	holds   bool     // an ack step has not sent it yet
 	bye     received // the peer's BYE, whose 200 an answerbye step may hold
 	media   *media
 	refuse  time.Time // when tick sends the held response, if set
@@ -251,6 +252,9 @@ func (r *runner) begin() {
 		if r.bye.from != nil {
 			r.answerBye()
 		}
+	case s.Action == "ack":
+		r.sendAck()
+		r.end("sent", true)
 	case slices.Contains([]string{"refuse", "cross", "reject", "ring", "silent"}, s.Action):
 		// It waits for an INVITE, a CANCEL or its delay.
 	case s.Action == "answer":
@@ -310,8 +314,17 @@ func (r *runner) hangUp() {
 		r.ending, r.done = true, true
 	default:
 		r.ending = true
+		if r.holds {
+			r.sendAck()
+		}
 		r.request(r.dlg.request("BYE", newBranch()))
 	}
+}
+
+// sendAck sends the ACK of the last 2xx we got.
+func (r *runner) sendAck() {
+	r.holds = false
+	_ = r.ua.Send(r.ack, r.proxy)
 }
 
 // unanswered reports whether a step holds the answer to the first INVITE.
@@ -454,7 +467,11 @@ func (r *runner) final(req, resp Msg) {
 		}
 		n, _ := strconv.Atoi(cseqNum(req))
 		r.ack = r.dlg.ack(n, newBranch())
-		_ = r.ua.Send(r.ack, r.proxy)
+		if next := r.step + 1; r.running && next < len(r.Steps) && r.Steps[next].Action == "ack" {
+			r.holds = true
+		} else {
+			r.sendAck()
+		}
 		r.answered(resp.Body)
 	case cseqMethod(req) == "INVITE":
 		// The next offer gets a new version, even one like the refused offer.
@@ -488,9 +505,10 @@ func (r *runner) final(req, resp Msg) {
 // 2xx we acknowledged last with the same ACK, another 2xx, such as one to
 // a re-INVITE given up when the call began to end, with an ACK of its
 // own, and a refusal of a re-INVITE with the ACK of its transaction (RFC
-// 3261 sections 13.2.2.4 and 17.1.1.2).
+// 3261 sections 13.2.2.4 and 17.1.1.2). While an ack step holds the ACK,
+// it sends none.
 func (r *runner) resendAck(m Msg) {
-	if cseqMethod(m) != "INVITE" || strings.HasPrefix(m.Start, "SIP/2.0 1") || r.dlg == nil || m.Get("call-id") != r.dlg.callID {
+	if r.holds || cseqMethod(m) != "INVITE" || strings.HasPrefix(m.Start, "SIP/2.0 1") || r.dlg == nil || m.Get("call-id") != r.dlg.callID {
 		return
 	}
 	n, _ := strconv.Atoi(cseqNum(m))

@@ -67,6 +67,10 @@ func TestReadScript(t *testing.T) {
 			t.Errorf("ReadScript(%s) = %+v, %v; want one step", s, got, err)
 		}
 	}
+	held := `[{"id": "a", "action": "invite", "to": "sip:b@x"}, {"id": "b", "action": "ack", "file": "/f", "timeout": "1s"}, {"id": "c", "action": "bye"}]`
+	if got, err := ReadScript(strings.NewReader(held)); err != nil || len(got) != 3 {
+		t.Errorf("ReadScript(%s) = %+v, %v; want three steps", held, got, err)
+	}
 	for _, bad := range []string{
 		`[{"id": "a", "action": "bye"}, {"id": "a", "action": "bye"}]`,
 		`[{"action": "bye"}]`,
@@ -103,6 +107,11 @@ func TestReadScript(t *testing.T) {
 		`[{"id": "a", "action": "silent"}]`,
 		`[{"id": "a", "action": "bye"}, {"id": "b", "action": "silent", "delay": "1s"}]`,
 		`[{"id": "a", "action": "answerbye"}]`,
+		`[{"id": "a", "action": "invite", "to": "sip:b@x"}, {"id": "b", "action": "ack"}]`,
+		`[{"id": "a", "action": "ack", "file": "/f", "timeout": "1s"}]`,
+		`[{"id": "a", "action": "answer"}, {"id": "b", "action": "ack", "file": "/f", "timeout": "1s"}]`,
+		`[{"id": "a", "action": "invite", "to": "sip:b@x", "cancel": "answered"}, {"id": "b", "action": "ack", "file": "/f", "timeout": "1s"}]`,
+		`[{"id": "a", "action": "invite", "to": "sip:b@x"}, {"id": "b", "action": "bye"}, {"id": "c", "action": "ack", "file": "/f", "timeout": "1s"}]`,
 		`[{"id": "a", "action": "answerbye", "file": "/f", "timeout": "1s"}, {"id": "b", "action": "bye"}]`,
 		`[{"id": "a", "action": "answer"}, {"id": "b", "action": "answerbye", "file": "/f", "timeout": "1s"}, {"id": "c", "action": "bye"}]`,
 		`[{"id": "a", "action": "reinvite"}]`,
