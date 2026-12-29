@@ -1580,6 +1580,49 @@ func TestNFTClockStep(t *testing.T) {
 	}
 }
 
+// The ingress step takes a skip for a missing nf_conntrack_netlink on a
+// self-hosted runner only, and warns of it.
+func TestIngressStep(t *testing.T) {
+	const name = "Check that a port range moves at the ingress"
+	j := load(t, "ci.yml").Jobs["unit"]
+	for _, s := range j.Steps {
+		if s.Name == name && (s.If != "steps.superseded.outputs.superseded != 'true'" || s.ContinueOnError) {
+			t.Errorf("step %q: if %q, continue-on-error %v; want it on every runner", name, s.If, s.ContinueOnError)
+		}
+	}
+	run := step(t, j, name)
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "go"), []byte("#!/bin/sh\nprintf '%s' \"$GO_OUT\"\nexit \"$GO_RC\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const (
+		passed    = "--- PASS: TestIngressInNetns (0.01s)\nPASS\n"
+		skipped   = "--- SKIP: TestIngressInNetns (0.00s)\nPASS\n"
+		noNetlink = "    ingress_linux_test.go:56: precondition/kernel-module: nf_conntrack_netlink not loaded\n"
+	)
+	for _, tc := range []struct {
+		runner, out, rc string
+		pass, warn      bool
+	}{
+		{runner: "github-hosted", out: passed, rc: "0", pass: true},
+		{runner: "self-hosted", out: passed, rc: "0", pass: true},
+		{runner: "github-hosted", out: noNetlink + skipped, rc: "0"},
+		{runner: "self-hosted", out: noNetlink + skipped, rc: "0", pass: true, warn: true},
+		{runner: "self-hosted", out: noNetlink + skipped, rc: "1"},
+		{runner: "self-hosted", out: skipped, rc: "0"},
+		{runner: "self-hosted", out: noNetlink + "PASS\n", rc: "0"},
+		{runner: "self-hosted", out: passed, rc: "1"},
+	} {
+		cmd := exec.Command("bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", run)
+		cmd.Env = append(os.Environ(), "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"),
+			"RUNNER_ENVIRONMENT="+tc.runner, "GO_OUT="+tc.out, "GO_RC="+tc.rc)
+		out, err := cmd.CombinedOutput()
+		if (err == nil) != tc.pass || strings.Contains(string(out), "::warning::") != tc.warn {
+			t.Errorf("%s, go exit %s: passed %v, want %v and a warning %v:\n%s", tc.runner, tc.rc, err == nil, tc.pass, tc.warn, out)
+		}
+	}
+}
+
 // A failed make test names its failed tests and packages, each once, and
 // the marks of a race, a timeout, a full disk, a kill or files a test left
 // behind, on the run's page, and keeps make's exit status.
