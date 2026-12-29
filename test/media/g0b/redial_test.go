@@ -62,7 +62,7 @@ func TestPlaceApart(t *testing.T) {
 		}
 		var tries []pick
 		var dropped []int
-		kept, err := placeApart(dir, first, func(last string) (pick, error) {
+		kept, err := placeApart(dir, first, false, func(last string) (pick, error) {
 			n := len(tries)
 			if n > 0 && last != tries[n-1].CallID {
 				t.Errorf("%s: try %d replaces %q, want %q", tc.name, n+1, last, tries[n-1].CallID)
@@ -100,14 +100,20 @@ func TestUnprepared(t *testing.T) {
 		{"ended between tries", "stop-relay", []pick{try("relay-1", time.Second)}, "", "ended after try 1 of the second call"},
 		{"no tries", "stop-relay", nil, "", ""},
 		{"port-block", "port-block", []pick{try("relay-1", time.Second)}, "", ""},
+		{"never offered to the draining relay", "sigterm", slices.Repeat([]pick{try("relay-2", 51*time.Second)}, 8), "", "none of the second call's 8 tries was offered to relay-1"},
+		{"refused by both relays", "sigterm", []pick{try("relay-1", time.Second)}, "", "ended after try 1 of the second call"},
 	} {
 		dir := t.TempDir()
-		b, err := json.Marshal(secondCall{First: pick{"a", "relay-1", t0}, Tries: tc.tries, ToTag: tc.tag})
+		r := runjson.Run{CaseID: "M20", Variant: runjson.Variant(tc.variant)}
+		if tc.variant == "sigterm" {
+			r.CaseID = "M10"
+		}
+		b, err := json.Marshal(secondCall{First: pick{"a", "relay-1", t0}, Same: r.CaseID == "M10", Tries: tc.tries, ToTag: tc.tag})
 		if err != nil {
 			t.Fatal(err)
 		}
 		writeFile(t, filepath.Join(dir, secondCallFile), string(b))
-		v := Unprepared(dir, runjson.Run{CaseID: "M20", Variant: runjson.Variant(tc.variant)})
+		v := Unprepared(dir, r)
 		if (v == nil) != (tc.want == "") || v != nil && (v.Value != "INVALID" || !strings.Contains(string(v.Reasons[0]), tc.want)) {
 			t.Errorf("%s: %+v, want %q", tc.name, v, tc.want)
 		}
@@ -139,6 +145,7 @@ func TestPlaceFirst(t *testing.T) {
 		picks  []string
 		noACK  bool  // the call never connects
 		over   bool  // relay-1 does not answer, and relay-2 takes the call
+		drains bool  // the run is M10's
 		redo   error // of new captures
 		ended  int   // tries ended
 		redone int   // captures set aside
@@ -151,12 +158,16 @@ func TestPlaceFirst(t *testing.T) {
 		{name: "never", picks: slices.Repeat([]string{"relay-2"}, redials), ended: 8, redone: 7,
 			want: errOtherRelay, say: "relay-1: Kamailio picked relay-2 in each of 8"},
 		{name: "no new captures", picks: []string{"relay-2"}, redo: errRedo, ended: 1, redone: 1, want: errRedo, say: "after try 1"},
+		{name: "no new captures for M10", picks: []string{"relay-2"}, drains: true, redo: errRedo, ended: 1, redone: 1, want: errRedo, say: "after try 1"},
 		{name: "not connected", picks: []string{"relay-2"}, noACK: true, say: "got no ACK"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rc := RunContext{RunID: testRunID, Dir: t.TempDir(), Item: &Item{Item: baseline.Item{CaseID: "M20", Variant: "port-block"}}}
 			if tc.over {
 				rc.Item = &Item{Item: baseline.Item{CaseID: "M16"}}
+			}
+			if tc.drains {
+				rc.Item = &Item{Item: baseline.Item{CaseID: "M10", Variant: "planned"}}
 			}
 			pcap := filepath.Join(rc.Dir, "capture", "bridge.pcap")
 			if err := errors.Join(os.Mkdir(filepath.Join(rc.Dir, "capture"), 0o755), os.Mkdir(filepath.Join(rc.Dir, "lab"), 0o755)); err != nil {
@@ -248,8 +259,8 @@ func TestPlaceFirst(t *testing.T) {
 				t.Errorf("the run did %q, want %q", did, want)
 			}
 			for i := range tc.ended {
-				for _, u := range uas {
-					log := filepath.Join(rc.Dir, u.name, fmt.Sprintf("out-%d", i+1), "pjsua.log")
+				for _, ua := range []string{"ua-a", "ua-b"} {
+					log := filepath.Join(rc.Dir, ua, fmt.Sprintf("out-%d", i+1), "pjsua.log")
 					if b, err := os.ReadFile(log); err != nil || string(b) != fmt.Sprintf("a%d", i+1) {
 						t.Errorf("%s = %q, %v; want the log of try %d", log, b, err, i+1)
 					}
@@ -286,23 +297,29 @@ func TestPlaceFirst(t *testing.T) {
 	}
 }
 
-// On the G2 path only M20's cuts need the relay of their call, and only
-// stop-relay and different-relay a second relay.
-func TestCutAndApart(t *testing.T) {
+// On the G2 path M20's cuts, a call that fails over and M10's call A need the
+// relay that they have in G0b, and only stop-relay, different-relay and M10 a
+// second relay.
+func TestPinnedAndApart(t *testing.T) {
 	for _, tc := range []struct {
-		id, variant string
-		cut, apart  bool
+		id, variant   string
+		pinned, apart bool
 	}{
 		{"M20", "port-block", true, false}, {"M20", "stop-relay", true, true}, {"M20", "wrong-advertised-ip", false, false},
 		{"crosstalk", "different-relay", false, true}, {"crosstalk", "same-relay", false, false}, {"M01", "", false, false}, {"X01", "first", false, false},
+		{"M16", "", true, false}, {"M10", "planned", true, true},
 	} {
 		it := &Item{Item: baseline.Item{CaseID: tc.id, Variant: tc.variant}}
-		if it.cut() != tc.cut || it.apart() != tc.apart {
-			t.Errorf("%s %s: cut %t, apart %t, want %t, %t", tc.id, tc.variant, it.cut(), it.apart(), tc.cut, tc.apart)
+		if it.pinned() != tc.pinned || it.apart() != tc.apart {
+			t.Errorf("%s %s: pinned %t, apart %t, want %t, %t", tc.id, tc.variant, it.pinned(), it.apart(), tc.pinned, tc.apart)
 		}
 	}
-	if it := (*Item)(nil); it.cut() || it.apart() {
-		t.Error("the smoke M01 cuts its call or needs two relays")
+	// M10's second call is shorter than its first.
+	if got := (&Item{Item: baseline.Item{CaseID: "M10", Variant: "planned"}}).calls(g0a.Call{Duration: time.Minute}); len(got) != 2 || got[1].Duration != 20*time.Second {
+		t.Errorf("M10's calls %+v, want a second one of 20 s", got)
+	}
+	if it := (*Item)(nil); it.pinned() || it.apart() {
+		t.Error("the smoke M01 pins its call or needs two relays")
 	}
 }
 
@@ -352,21 +369,35 @@ func TestOtherRelay(t *testing.T) {
 
 // ua-c places its call until Kamailio picks relay-2 for it, and only then
 // is ua-d, which rings for each try, told to answer. Each try has its own
-// UAs and output.
+// UAs and output. In M10 it does so once the driver is ready, until the call
+// is first offered to relay-1, whose refusal gives it to relay-2.
 func TestStartApart(t *testing.T) {
+	for _, tc := range []struct {
+		name, variant string
+		picks         []string
+	}{
+		{"M20", "stop-relay", []string{"relay-1", "relay-1", "relay-2"}},
+		{"M10", "sigterm", []string{"relay-2", "relay-2", "relay-1"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) { testStartApart(t, tc.name, tc.variant, tc.picks) })
+	}
+}
+
+func testStartApart(t *testing.T, id, variant string, picks []string) {
 	gt := g2Topology()
 	relay := map[string]topology.Relay{}
 	for _, r := range gt.Relays {
 		relay[r.Name] = r
 	}
-	rc := RunContext{RunID: testRunID, Dir: t.TempDir(), Item: &Item{Item: baseline.Item{CaseID: "M20", Variant: "stop-relay"}}}
+	rc := RunContext{RunID: testRunID, Dir: t.TempDir(), Item: &Item{Item: baseline.Item{CaseID: id, Variant: variant}, Ready: filepath.Join(t.TempDir(), "ready")}}
 	pcap := filepath.Join(rc.Dir, "capture", "bridge.pcap")
 	if err := errors.Join(os.Mkdir(filepath.Join(rc.Dir, "capture"), 0o755), os.Mkdir(filepath.Join(rc.Dir, "lab"), 0o755)); err != nil {
 		t.Fatal(err)
 	}
-	picks := []string{"relay-1", "relay-1", "relay-2"}
 	var did []string // what the UAs were told, in order
 	var udps []capture.UDP
+	var later []capture.UDP // sent after what udps has
+	shown := 0              // how many of udps the capture shows
 	try := func() string { return fmt.Sprintf("ua-c-%d", strings.Count(strings.Join(did, " "), "start ua-c")) }
 	f := newLabFake(t)
 	f.fs = newFSVMs(t)
@@ -374,6 +405,9 @@ func TestStartApart(t *testing.T) {
 		cmd := strings.Join(argv, " ")
 		if strings.Contains(cmd, "dravoip-g0b-ua-d") && strings.Contains(cmd, `a\n200\n`) {
 			did = append(did, "answer ua-d")
+			if shown < len(udps) {
+				t.Error("ua-d was told to answer before the capture showed who took the call")
+			}
 			udps = append(udps, response(t, gt, "ua-c", try(), "200 OK", "d1"))
 		}
 		return "", nil, strings.Contains(cmd, "podman")
@@ -381,7 +415,16 @@ func TestStartApart(t *testing.T) {
 	d := testDeps(t, f)
 	d.Topology, d.G2 = gt, true
 	// The capture shows a message only a little after it was sent.
-	d.Sleep = func(context.Context, time.Duration) error { pcaptest.WriteUDP(t, pcap, udps); return nil }
+	d.Sleep = func(context.Context, time.Duration) error {
+		pcaptest.WriteUDP(t, pcap, udps)
+		shown = len(udps)
+		udps, later = append(udps, later...), nil
+		if _, err := os.Stat(rc.Item.Ready); err == nil || !rc.Item.drains() {
+			return nil
+		}
+		did = append(did, "ready")
+		return os.WriteFile(rc.Item.Ready, nil, 0o644)
+	}
 	out := map[string]string{}
 	for _, ua := range []string{"ua-c", "ua-d"} {
 		vm, err := d.Lab.HostOf(ua)
@@ -397,7 +440,12 @@ func TestStartApart(t *testing.T) {
 		did = append(did, "start "+ua.name)
 		pcaptest.WriteUDP(t, pcap, udps)
 		if ua.name == "ua-c" {
-			udps = append(udps, offered(t, gt, ua.name, try(), relay[picks[strings.Count(strings.Join(did, " "), "start ua-c")-1]])...)
+			to := picks[strings.Count(strings.Join(did, " "), "start ua-c")-1]
+			offer := offered(t, gt, ua.name, try(), relay[to])
+			if rc.Item.drains() && to == "relay-1" {
+				offer, later = offer[:2], offered(t, gt, ua.name, try(), relay["relay-2"])[1:]
+			}
+			udps = append(udps, offer...)
 		}
 		dir := out[ua.name]
 		if dir == "" {
@@ -423,7 +471,11 @@ func TestStartApart(t *testing.T) {
 		t.Fatal(err)
 	}
 	giveUp := []string{"start ua-d", "start ua-c", "stop ua-c", "stop ua-d"}
-	if want := slices.Concat(giveUp, giveUp, giveUp[:2], []string{"answer ua-d"}); !slices.Equal(did, want) {
+	want := slices.Concat(giveUp, giveUp, giveUp[:2], []string{"answer ua-d"})
+	if rc.Item.drains() {
+		want = slices.Insert(want, 0, "ready")
+	}
+	if !slices.Equal(did, want) {
 		t.Errorf("the UAs did %q, want %q", did, want)
 	}
 	for file, want := range map[string]string{out["ua-c"] + "-1": "ua-c-1", out["ua-c"] + "-2": "ua-c-2", out["ua-c"]: "ua-c-3"} {
@@ -433,13 +485,23 @@ func TestStartApart(t *testing.T) {
 	}
 	var got secondCall
 	b, err := os.ReadFile(filepath.Join(rc.Dir, secondCallFile))
-	if err = errors.Join(err, json.Unmarshal(b, &got)); err != nil || len(got.Tries) != 3 || got.First.CallID != "ua-a-1" || got.Tries[2].Relay != "relay-2" || got.Tries[2].CallID != "ua-c-3" || got.ToTag != "d1" {
+	if err = errors.Join(err, json.Unmarshal(b, &got)); err != nil || len(got.Tries) != 3 || got.First.CallID != "ua-a-1" || got.Tries[2].Relay != picks[2] || got.Tries[2].CallID != "ua-c-3" || got.ToTag != "d1" {
 		t.Errorf("recorded %+v, %v", got, err)
 	}
 	for _, ua := range []string{"ua-c", "ua-d"} {
 		if n := len(f.called("rm -f dravoip-g0b-" + ua)); n != 2 {
 			t.Errorf("%s's container removed %d times, want 2", ua, n)
 		}
+	}
+}
+
+// A driver that never gets ready ends the run before its second call.
+func TestStartApartNotReady(t *testing.T) {
+	d := testDeps(t, newLabFake(t))
+	rc := RunContext{RunID: testRunID, Dir: t.TempDir(), Item: &Item{Item: baseline.Item{CaseID: "M10", Variant: "planned"}, Ready: filepath.Join(t.TempDir(), "ready")}}
+	err := (labOps{d}).startApart(t.Context(), rc, rc.Item.calls(m01), pick{}, uaRun{}, uaRun{}, "", func(uaRun) error { t.Error("a UA started"); return nil })
+	if err == nil || !strings.Contains(err.Error(), "within 1m0s of the first call") {
+		t.Errorf("startApart = %v", err)
 	}
 }
 
@@ -623,7 +685,7 @@ func TestSecondCallJudgment(t *testing.T) {
 		ends  []string // of c1 and c2 at ua-c
 		tag   string   // added to the recorded To tag there
 		want  string   // in the reason of a void
-		item  string   // stop-relay when empty
+		item  string   // stop-relay when empty; M10 planned has relay-1 refuse c2
 	}{
 		{"holds", set2, 12 * time.Second, []string{"c1", "c2"}, &stop, ended, "", "", ""},
 		{"same relay", set1, 12 * time.Second, []string{"c1", "c2"}, &stop, ended, "", "both calls went through relay-1", ""},
@@ -639,6 +701,8 @@ func TestSecondCallJudgment(t *testing.T) {
 		{"no stop", set2, 12 * time.Second, []string{"c1", "c2"}, nil, ended, "", "no time", ""},
 		{"no stop, different-relay", set2, 12 * time.Second, []string{"c1", "c2"}, nil, ended, "", "", "different-relay"},
 		{"no offers", set2, 12 * time.Second, []string{"c1", "c2"}, &stop, ended, "", "an offer of call a1; no relay", ""},
+		{"drained", set2, 12 * time.Second, []string{"c1", "c2"}, nil, ended, "", "", "M10 planned"},
+		{"drained, never offered to relay-1", set2, 12 * time.Second, []string{"c1", "c2"}, nil, ended, "", "offered to relay-2 first, not to relay-1", "M10 not offered"},
 	} {
 		dir := t.TempDir()
 		var udps []capture.UDP
@@ -647,7 +711,11 @@ func TestSecondCallJudgment(t *testing.T) {
 			relay  topology.Relay
 			after  time.Duration
 		}{{"ua-a", "a1", set1, 0}, {"ua-c", "c1", set1, 5 * time.Second}, {"ua-c", "c2", tc.last, tc.at}} {
-			for _, u := range offered(t, gt, o.ua, o.id, o.relay) {
+			offer := offered(t, gt, o.ua, o.id, o.relay)
+			if tc.item == "M10 planned" && o.id == "c2" {
+				offer = append(offered(t, gt, o.ua, o.id, set1)[:2], offer[1:]...)
+			}
+			for _, u := range offer {
 				u.At = t0.Add(o.after)
 				udps = append(udps, u)
 			}
@@ -680,6 +748,9 @@ func TestSecondCallJudgment(t *testing.T) {
 		r := runjson.Run{CaseID: "M20", Variant: "stop-relay", Injections: []runjson.Injection{{ID: g0a.StopID, EMinMain: tc.stop}}}
 		if tc.item != "" {
 			r = runjson.Run{CaseID: "crosstalk", Variant: runjson.Variant(tc.item), End: t0.Add(time.Minute)}
+		}
+		if strings.HasPrefix(tc.item, "M10") {
+			r.CaseID, r.Variant = "M10", "planned"
 		}
 		j := secondCallJudgment(dir, r)
 		if tc.want == "" && j.Result != "holds" || tc.want != "" && (j.Result != "void" || !strings.Contains(string(j.Reasons[0]), tc.want)) {

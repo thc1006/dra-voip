@@ -72,9 +72,11 @@ type pick struct {
 
 // secondCall is the pick of a run's first call and those of each try of
 // its second, the last of which is the call once its caller got a 2xx,
-// with To tag ToTag.
+// with To tag ToTag. With Same that is the first try that the first call's
+// relay was offered, else the first that another relay took.
 type secondCall struct {
 	First pick   `json:"first"`
+	Same  bool   `json:"same,omitempty"`
 	Tries []pick `json:"tries"`
 	ToTag string `json:"toTag,omitempty"`
 }
@@ -88,6 +90,12 @@ func (s secondCall) write(dir string) error {
 func (s secondCall) failed() error {
 	n := len(s.Tries)
 	p := s.Tries[n-1]
+	if s.Same {
+		if p.Relay != s.First.Relay && n >= redials {
+			return fmt.Errorf("none of the second call's %d tries was offered to %s, the relay of the first call", n, s.First.Relay)
+		}
+		return nil
+	}
 	switch after := p.At.Sub(s.First.At); {
 	case after > redialFor:
 		return fmt.Errorf("the second call's try %d came %v after the first call, over %v", n, after, redialFor)
@@ -126,10 +134,11 @@ func readSecondCall(dir string) (secondCall, error) {
 }
 
 // placeApart places the second call of the run in dir with place until its
-// relay is not first's, and gives up each other try n with drop. It keeps
-// each try in secondCallFile as it is placed, and returns them.
-func placeApart(dir string, first pick, place func(last string) (pick, error), drop func(n int) error) (secondCall, error) {
-	s := secondCall{First: first}
+// relay is not first's, or with same until it is, and gives up each other
+// try n with drop. It keeps each try in secondCallFile as it is placed, and
+// returns them.
+func placeApart(dir string, first pick, same bool, place func(last string) (pick, error), drop func(n int) error) (secondCall, error) {
+	s := secondCall{First: first, Same: same}
 	last := ""
 	for n := 1; ; n++ {
 		p, err := place(last)
@@ -137,7 +146,7 @@ func placeApart(dir string, first pick, place func(last string) (pick, error), d
 			return s, err
 		}
 		s.Tries = append(s.Tries, p)
-		if err := errors.Join(s.write(dir), s.failed()); err != nil || p.Relay != first.Relay {
+		if err := errors.Join(s.write(dir), s.failed()); err != nil || (p.Relay == first.Relay) == same {
 			return s, err
 		}
 		if err := drop(n); err != nil {
@@ -147,14 +156,14 @@ func placeApart(dir string, first pick, place func(last string) (pick, error), d
 	}
 }
 
-// placeByPick places the calls of a run of an item that is cut or apart or
-// fails over on the G2 path, with uas, their callees and then their callers, as
+// placeByPick places the calls of a run of an item that is pinned or apart
+// on the G2 path, with uas, their callees and then their callers, as
 // placeFirst and startApart do. It returns the end of the bridge capture.
 func (o labOps) placeByPick(ctx context.Context, rc RunContext, c g0a.Call, uas []uaRun, start func(uaRun) error, redo again, ended <-chan struct{}) (<-chan struct{}, error) {
 	calls, pcap := rc.Item.calls(c), filepath.Join(rc.Dir, "capture", "bridge.pcap")
 	var first pick
 	var err error
-	if rc.Item.cut() || rc.Item.failsOver() {
+	if rc.Item.pinned() {
 		first, ended, err = o.placeFirst(ctx, rc, c, uas[0], uas[len(calls)], start, redo, ended)
 	} else if err = errors.Join(start(uas[0]), start(uas[len(calls)])); err == nil {
 		first, err = o.waitPick(ctx, pcap, o.d.Topology, c, "", g0a.ChosenRelay)
@@ -228,19 +237,33 @@ func (o labOps) placeFirst(ctx context.Context, rc RunContext, c g0a.Call, calle
 // with start as placeApart does, after first, the pick of the first. The
 // callee only rings, so a try has a pick but no media, and one given up
 // ends at once: Kamailio would go on sending the INVITE of a canceled call
-// to a callee that sent no response. The last try is then answered.
+// to a callee that sent no response. The last try is then answered. In an
+// item that drains, the driver first readies the first call's relay, the
+// last try is the one that relay is offered, and the other relay takes it.
 func (o labOps) startApart(ctx context.Context, rc RunContext, calls []g0a.Call, first pick, callee, caller uaRun, pcap string, start func(uaRun) error) error {
-	t := o.d.Topology
-	s, err := placeApart(rc.Dir, first, func(last string) (pick, error) {
+	t, relayOf := o.d.Topology, g0a.ChosenRelay
+	if rc.Item.drains() {
+		relayOf = g0a.OfferedRelay
+		if err := o.waitReady(ctx, rc.Item.Ready); err != nil {
+			return err
+		}
+	}
+	last := ""
+	s, err := placeApart(rc.Dir, first, rc.Item.drains(), func(given string) (pick, error) {
+		last = given
 		if err := errors.Join(start(callee), start(caller)); err != nil {
 			return pick{}, err
 		}
-		return o.waitPick(ctx, pcap, t, calls[1], last, g0a.ChosenRelay)
+		return o.waitPick(ctx, pcap, t, calls[1], last, relayOf)
 	}, func(n int) error {
 		// The caller first: its hang-up ends the call at the callee too.
 		return errors.Join(o.dropUA(ctx, rc, caller, n), o.dropUA(ctx, rc, callee, n))
 	})
 	if err != nil {
+		return err
+	}
+	// The callee rings only once a relay took the offer.
+	if _, err := o.waitPick(ctx, pcap, t, calls[1], last, g0a.ChosenRelay); err != nil {
 		return err
 	}
 	vm, err := o.d.Lab.HostOf(callee.name)
@@ -254,6 +277,24 @@ func (o labOps) startApart(ctx context.Context, rc RunContext, calls []g0a.Call,
 		return err
 	}
 	return s.write(rc.Dir)
+}
+
+// readyWait is how long a run waits for the file Ready of its item.
+const readyWait = time.Minute
+
+// waitReady waits until file exists.
+func (o labOps) waitReady(ctx context.Context, file string) error {
+	for end := o.d.Now().Add(readyWait); ; {
+		if _, err := os.Stat(file); err == nil {
+			return nil
+		}
+		if o.d.Now().After(end) {
+			return fmt.Errorf("the driver did not write %s within %v of the first call", file, readyWait)
+		}
+		if err := o.d.Sleep(ctx, 200*time.Millisecond); err != nil {
+			return err
+		}
+	}
 }
 
 // waitPick waits up to 10 s for Kamailio's pick for call c, whose Call-ID
@@ -364,7 +405,8 @@ func (o labOps) pullTry(ctx context.Context, rc RunContext, n int, uas ...string
 // apart, how its second call was placed: the bridge capture has the tries
 // of secondCallFile and no other call of its caller, each was placed before
 // M20's stop, or the end of a run without one, and Kamailio picked another
-// relay for the last than for the first call. Each try but the last was
+// relay for the last than for the first call, but offered the last to that
+// call's relay first in an item that drains. Each try but the last was
 // refused, and the last answered under the recorded To tag. What does not
 // hold voids, as the premises of M20 do.
 func secondCallJudgment(dir string, r runjson.Run) runjson.Judgment {
@@ -444,6 +486,12 @@ func checkSecondCall(dir string, r runjson.Run) error {
 	}
 	if first.Name == second.Name {
 		return fmt.Errorf("both calls went through %s", first.Name)
+	}
+	if itemOf(r).drains() {
+		// An offer that a relay took is one that it got.
+		if offered, _, _ := g0a.OfferedRelay(udps, t, calls[1]); offered.Name != first.Name {
+			return fmt.Errorf("the second call was offered to %s first, not to %s, the relay of the first call", offered.Name, first.Name)
+		}
 	}
 	return nil
 }

@@ -53,6 +53,9 @@ type Item struct {
 	// plan.
 	Series, Attempt int
 	PlanSHA256      string
+	// Ready is the file that the driver of an item that drains writes once
+	// the relay of the first call is ready for the second.
+	Ready string
 }
 
 // netem is the netem of a robustness run of it.
@@ -191,7 +194,7 @@ func setupOf(it *Item, t topology.Topology, c g0a.Call) (setup, error) {
 // differ from M01 in their setup alone.
 func itemSetup(it *Item, t topology.Topology, c g0a.Call) (setup, error) {
 	switch {
-	case it == nil, it.CaseID == "M01", it.CaseID == "M04", it.failsOver():
+	case it == nil, it.CaseID == "M01", it.CaseID == "M04", it.failsOver(), it.drains():
 		return setup{}, nil
 	case it.CaseID == "T1":
 		// The callee's media is held back from before the call until delay
@@ -305,9 +308,12 @@ func (it *Item) Topology(t topology.Topology) topology.Topology {
 	return t
 }
 
-// calls are the calls of a run of it: c and, in a crosstalk item and M20
-// stop-relay, ua-c's call of ua-d beside it.
+// calls are the calls of a run of it: c and, in a crosstalk item, M20
+// stop-relay and M10, ua-c's call of ua-d beside it.
 func (it *Item) calls(c g0a.Call) []g0a.Call {
+	if it.drains() {
+		return []g0a.Call{c, {Caller: "ua-c", Callee: "ua-d", Duration: drainedCall}}
+	}
 	if it != nil && (it.CaseID == "crosstalk" || it.stops()) {
 		return []g0a.Call{c, {Caller: "ua-c", Callee: "ua-d", Duration: c.Duration}}
 	}
@@ -315,9 +321,10 @@ func (it *Item) calls(c g0a.Call) []g0a.Call {
 }
 
 // apart reports whether a run of it on the G2 path needs its two calls on
-// two relays: M20's stop-relay stops the relay of the first.
+// two relays: M20's stop-relay stops the relay of the first, and that of M10
+// refuses the second.
 func (it *Item) apart() bool {
-	return it.stops() || it != nil && it.CaseID == "crosstalk" && it.Variant == "different-relay"
+	return it.stops() || it.drains() || it != nil && it.CaseID == "crosstalk" && it.Variant == "different-relay"
 }
 
 // stops reports whether it is M20's stop-relay.
@@ -337,6 +344,21 @@ func (it *Item) cut() bool {
 func (it *Item) failsOver() bool {
 	return it != nil && (it.CaseID == "M16" || it.CaseID == "NG05" || it.CaseID == "M17" && it.Variant == "replaced")
 }
+
+// drainedCall is how long the second call of an item that drains lasts,
+// within the first.
+const drainedCall = 20 * time.Second
+
+// drains reports whether the driver of a run of it drains the first call's
+// relay while that holds the offer of the second, which the other relay then
+// takes.
+func (it *Item) drains() bool {
+	return it != nil && it.CaseID == "M10"
+}
+
+// pinned reports whether the first call of a run of it on the G2 path has to
+// go to the relay that it has in G0b.
+func (it *Item) pinned() bool { return it.cut() || it.failsOver() || it.drains() }
 
 // uaNames are the UAs of calls, each caller before its callee.
 func uaNames(calls []g0a.Call) []string {
