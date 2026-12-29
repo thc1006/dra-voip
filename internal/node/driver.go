@@ -115,6 +115,7 @@ func (d *Driver) WatchHealthStatus(context.Context, chan<- kubeletplugin.DeviceH
 // granted through DRA.
 func (n *Node) entries(tx *ledgerTx, onHost func(netip.Addr) bool) (out, absent, other []publish.Entry, err error) {
 	if n.notMine.Load() || endpoint.BuildAuthority != endpoint.AuthorityDRA {
+		n.unread.Store(false)
 		return nil, nil, nil, nil
 	}
 	blocks, err := tx.tx.Blocks(n.Record)
