@@ -36,6 +36,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 
@@ -67,17 +68,20 @@ func (f *fakeRequests) UpdateStatus(_ context.Context, rd *v1alpha1.RelayDrain) 
 	return f.items[i].DeepCopy(), nil
 }
 
-// fakeDrains writes spec.drain into the RelayEpochs of epochs and counts
-// the writes.
+// fakeDrains writes spec.drain into the RelayEpochs of epochs, each a new
+// version, and counts the writes.
 type fakeDrains struct {
 	epochs  *fakeEpochs
 	patches int
 }
 
-func (f *fakeDrains) Patch(_ context.Context, name string, d v1alpha1.Drain) (*v1alpha1.RelayEpoch, error) {
-	i := slices.IndexFunc(f.epochs.items, func(re v1alpha1.RelayEpoch) bool { return re.Name == name })
-	f.epochs.items[i].Spec.Drain = d
+func (f *fakeDrains) Patch(_ context.Context, re *v1alpha1.RelayEpoch, d v1alpha1.Drain) (*v1alpha1.RelayEpoch, error) {
+	i := slices.IndexFunc(f.epochs.items, func(o v1alpha1.RelayEpoch) bool { return o.Name == re.Name })
+	if f.epochs.items[i].ResourceVersion != re.ResourceVersion {
+		return nil, apierrors.NewConflict(schema.GroupResource{Group: "dra.voip", Resource: "relayepochs"}, re.Name, errors.New("changed"))
+	}
 	f.patches++
+	f.epochs.items[i].Spec.Drain, f.epochs.items[i].ResourceVersion = d, fmt.Sprintf("patch-%d", f.patches)
 	return f.epochs.items[i].DeepCopy(), nil
 }
 
@@ -1440,6 +1444,43 @@ func TestDrainEndCallsNextEpoch(t *testing.T) {
 	}
 }
 
+// A spec.drain is written on the version that the pass read. Once the
+// RelayEpoch changed after that, the next pass reads it again. Two requests
+// of one pass, the second with force, write one after the other.
+func TestDrainVersion(t *testing.T) {
+	d, reqs, epochs, sets := newDrainer("Registrable", nil)
+	delete(sets.sets, "set-7")
+	reqs.items[0].Spec.Force = true
+	epochs.listed = []v1alpha1.RelayEpoch{*epochs.items[0].DeepCopy()}
+	theirs := v1alpha1.Drain{Requested: true, Deadline: "2026-12-14T20:00:00Z"}
+	epochs.items[0].Spec.Drain, epochs.items[0].ResourceVersion = theirs, "2"
+	d.sync(t.Context(), 5)
+	if got := epochs.items[0].Spec.Drain; got != theirs {
+		t.Fatalf("spec.drain %+v, want %+v as written since the read", got, theirs)
+	}
+	if got := conditions(reqs); strings.Contains(got, "Draining") || len(d.asked) != 0 {
+		t.Errorf("conditions %q, asked %v; want no drain asked", got, d.asked)
+	}
+	epochs.listed = nil
+	d.sync(t.Context(), 5)
+	theirs.Force = true
+	if got := epochs.items[0].Spec.Drain; got != theirs {
+		t.Errorf("spec.drain %+v after the next pass, want %+v", got, theirs)
+	}
+
+	d, reqs, epochs, sets = newDrainer("Registrable", func(s *v1alpha1.SetAuthoritySpec) {
+		*s = registered(5, 5)
+		s.Drained = true
+	})
+	sets.sets["set-7"].Status = v1alpha1.SetAuthorityStatus{Term: 5, Revision: 5, ReadBack: "Matched"}
+	reqs.items = append(reqs.items, *reqs.items[0].DeepCopy())
+	reqs.items[1].Name, reqs.items[1].Spec.Force = "rd-2", true
+	d.sync(t.Context(), 5)
+	if got := epochs.items[0].Spec.Drain; !got.Requested || !got.Force {
+		t.Errorf("spec.drain %+v after both requests, want force", got)
+	}
+}
+
 // Force goes into the spec.drain of a draining relay, once and with the
 // deadline kept, also for every relay on the node of a node's request.
 func TestDrainForce(t *testing.T) {
@@ -1484,11 +1525,11 @@ type drainsAfter struct {
 	sets *fakeSets
 }
 
-func (f *drainsAfter) Patch(ctx context.Context, name string, d v1alpha1.Drain) (*v1alpha1.RelayEpoch, error) {
+func (f *drainsAfter) Patch(ctx context.Context, re *v1alpha1.RelayEpoch, d v1alpha1.Drain) (*v1alpha1.RelayEpoch, error) {
 	if sa := f.sets.sets["set-7"]; sa != nil && sa.Spec.Candidate {
 		f.t.Errorf("spec.drain %+v written while the set is a candidate", d)
 	}
-	return f.fakeDrains.Patch(ctx, name, d)
+	return f.fakeDrains.Patch(ctx, re, d)
 }
 
 // Without an executor that applies the set, a forced drain takes the set

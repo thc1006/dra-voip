@@ -86,11 +86,12 @@ func NewEpochDrains(cfg *rest.Config) (*EpochDrains, error) {
 	return &EpochDrains{c}, nil
 }
 
-// Patch merges d into the spec.drain of the RelayEpoch name.
-func (e *EpochDrains) Patch(ctx context.Context, name string, d v1alpha1.Drain) (*v1alpha1.RelayEpoch, error) {
-	body, err := json.Marshal(map[string]any{"spec": map[string]any{"drain": d}})
+// Patch merges d into the spec.drain of re, conditional on its
+// resourceVersion.
+func (e *EpochDrains) Patch(ctx context.Context, re *v1alpha1.RelayEpoch, d v1alpha1.Drain) (*v1alpha1.RelayEpoch, error) {
+	body, err := json.Marshal(map[string]any{"metadata": map[string]any{"resourceVersion": re.ResourceVersion}, "spec": map[string]any{"drain": d}})
 	if err != nil {
 		return nil, err
 	}
-	return do(ctx, e.c.Patch(types.MergePatchType).Resource(reResource).Name(name).Body(body), &v1alpha1.RelayEpoch{})
+	return do(ctx, e.c.Patch(types.MergePatchType).Resource(reResource).Name(re.Name).Body(body), &v1alpha1.RelayEpoch{})
 }

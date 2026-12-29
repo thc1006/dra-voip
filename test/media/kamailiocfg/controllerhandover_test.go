@@ -50,6 +50,8 @@ const (
 	orderBefore = "before"
 	// As orderAfter, with Kamailio restarted before the new leader's write.
 	orderKamailioRestart = "kamailio-restart"
+	// The write is a relay's spec.drain, and the new leader wrote first.
+	orderDrain = "drain"
 )
 
 // handoverTest has one voip-controller that leads and one that stands by.
@@ -61,6 +63,8 @@ type handoverTest struct {
 	kc      kubernetes.Interface
 	terms   *kube.ControlTerms
 	sets    *kube.SetAuthorities
+	epochs  *kube.RelayEpochs
+	drains  *kube.RelayDrains
 	leader  *controllerProcess
 	started int
 }
@@ -245,9 +249,7 @@ func (h *handoverTest) run(t *testing.T, order string, rng *rand.Rand) {
 	if order != orderResumed {
 		h.signal(t, old, syscall.SIGCONT)
 	}
-	if err := receive(t, old.exited, "end of the old leader"); err == nil || !strings.Contains(logged(old.log), "lost the Lease") {
-		t.Errorf("the old leader ended with %v, want it to end as it lost the Lease", err)
-	}
+	h.lost(t, old)
 
 	h.kamailioHas(t)
 	if s, ack := h.set(t).Spec, h.term(t).Status.FenceAck; s.Term != term || s.Candidate != want || ack.Term != term {
@@ -269,16 +271,66 @@ func (h *handoverTest) run(t *testing.T, order string, rng *rand.Rand) {
 	h.kamailioHas(t)
 }
 
+// lost waits until the old leader ends as it lost the Lease.
+func (h *handoverTest) lost(t *testing.T, old *controllerProcess) {
+	t.Helper()
+	if err := receive(t, old.exited, "end of the old leader"); err == nil || !strings.Contains(logged(old.log), "lost the Lease") {
+		t.Errorf("the old leader ended with %v, want it to end as it lost the Lease", err)
+	}
+}
+
+// drain stops the leader while its spec.drain of the relay drain-<i> is on
+// its way, which arrives after the new leader's.
+func (h *handoverTest) drain(t *testing.T, i int, rng *rand.Rand) {
+	t.Helper()
+	old, name := h.leader, fmt.Sprintf("re-%d", 100+i)
+	h.leader = h.start()
+	epoch := func() *v1alpha1.RelayEpoch {
+		re, err := h.epochs.Get(t.Context(), name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return re
+	}
+	// worker-a does not own the relay's block, so a drain begins without a set.
+	rd := &v1alpha1.RelayDrain{TypeMeta: metav1.TypeMeta{APIVersion: "dra.voip/v1alpha1", Kind: "RelayDrain"},
+		ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("drain-%d", i)},
+		Spec: v1alpha1.RelayDrainSpec{Requester: "kubernetes-admin",
+			Target: v1alpha1.DrainTarget{Relay: v1alpha1.RelayRef{Namespace: "relay-a", Name: fmt.Sprintf("drain-%d", i), UID: epoch().Spec.PodUID}}}}
+
+	call := old.link.hold(http.MethodPatch, "/relayepochs/"+name)
+	if _, err := h.drains.Create(t.Context(), rd); err != nil {
+		t.Fatal(err)
+	}
+	receive(t, call.held, "spec.drain of the old leader")
+	h.signal(t, old, syscall.SIGSTOP)
+	if !eventuallyWithin(time.Minute, func() bool { return epoch().Spec.Drain.Requested }) {
+		t.Fatal("no spec.drain of a new leader in a minute")
+	}
+	want := epoch().Spec.Drain
+	time.Sleep(pause(rng, time.Second)) //nolint:forbidigo // the run's random timing
+	call.send <- true
+	if got := receive(t, call.code, "answer to the old leader's spec.drain"); got != http.StatusConflict {
+		t.Errorf("the old leader's spec.drain got %d, want %d", got, http.StatusConflict)
+	}
+	h.signal(t, old, syscall.SIGCONT)
+	h.lost(t, old)
+	if got := epoch().Spec.Drain; got != want {
+		t.Errorf("spec.drain %+v, want the new leader's %+v", got, want)
+	}
+}
+
 // TestControllerHandover hands Kamailio over between two voip-controller
 // processes, in sequence 1 of #2948 and in the four orders of X03, against
 // kube-apiserver with the chart's RBAC and policies. Kamailio takes no
 // write of the old leader once the executor read the new term, and ends with
-// the new leader's membership.
+// the new leader's membership. The spec.drain of a relay stays the new
+// leader's.
 func TestControllerHandover(t *testing.T) {
 	t.Parallel()
 	runs, seed := seqRuns(t, 1)
 	b := newNGBackend(t, false)
-	c := startCluster(t, b.addr)
+	c := startCluster(t, b.addr, runs)
 	k, _, db := seqKamailio(t, b.sock(7))
 	h := &handoverTest{cluster: c, t: t, k: k, tr: c.runExecutor(t, k, db)}
 	cfg := &rest.Config{Host: c.URL}
@@ -292,6 +344,14 @@ func TestControllerHandover(t *testing.T) {
 	if h.sets, err = kube.NewSetAuthorities(cfg); err != nil {
 		t.Fatal(err)
 	}
+	if h.epochs, err = kube.NewRelayEpochs(cfg); err != nil {
+		t.Fatal(err)
+	}
+	// Only a member of the chart's adminGroup creates a RelayDrain.
+	cfg.Impersonate = rest.ImpersonationConfig{UserName: "kubernetes-admin", Groups: []string{"kubeadm:cluster-admins"}}
+	if h.drains, err = kube.NewRelayDrains(cfg); err != nil {
+		t.Fatal(err)
+	}
 	h.nodeReady(t, true)
 	h.leader = h.start()
 	if !eventuallyWithin(30*time.Second, func() bool { return h.set(t).Spec.Candidate }) {
@@ -299,10 +359,15 @@ func TestControllerHandover(t *testing.T) {
 	}
 	h.kamailioHas(t)
 
-	for i, order := range []string{orderResumed, orderAfter, orderReplyLost, orderBefore, orderKamailioRestart} {
+	for i, order := range []string{orderResumed, orderAfter, orderReplyLost, orderBefore, orderKamailioRestart, orderDrain} {
 		ok := t.Run(order, func(t *testing.T) {
 			for run := range runs {
-				h.run(t, order, rand.New(rand.NewPCG(seed, uint64(i*runs+run))))
+				rng := rand.New(rand.NewPCG(seed, uint64(i*runs+run)))
+				if order == orderDrain {
+					h.drain(t, run, rng)
+				} else {
+					h.run(t, order, rng)
+				}
 				if t.Failed() {
 					t.Fatalf("run %d failed", run)
 				}
