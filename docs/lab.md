@@ -661,9 +661,9 @@ lab.sh.
 `-run 'TestD11G2$'` runs [D11](cases/g2.md#d11), whose one variant `serving` installs the G2 path
 and has a Serving relay that carries a call at the reset. It takes the same arguments and
 `-oracle=<sha256>`, the approved oracle in `test/media/oracle/approved/` that judges the first
-call, and a formal run also checks the executor's image record. A formal run's first call has
+call, and a formal run also checks the executor's image record. Both calls of a formal run have
 netem delay and jitter: load `sch_netem` on the lab host before it, besides the `sch_htb` and
-`cls_u32` that `up` loads, or the call does not start. Unload it after the run, as after a
+`cls_u32` that `up` loads, or the calls do not start. Unload it after the run, as after a
 suite. The run's evidence is in `<dir>/D11/`.
 
 ## Restoring the host

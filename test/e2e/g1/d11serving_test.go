@@ -57,7 +57,7 @@ func TestD11G2(t *testing.T) {
 }
 
 // servingInputs copies the attempt's plan in dir and the approved oracle
-// to host, for call 1. A formal call has the netem of a cell that G0
+// to host, for both calls. A formal call has the netem of a cell that G0
 // judged; g0run gives a check none.
 func servingInputs(t *testing.T, host, dir string, r *runjson.Run) []string {
 	approved, err := filepath.Abs(filepath.Join("..", "..", "media", "oracle", "approved"))
@@ -181,8 +181,12 @@ func judgeServing(raw labRaw, device string) []Observation {
 		CallCarried(running, packets("before/packets-first.txt"), packets("before/packets.txt")),
 		KamailioGuards("d11-kamailio-guards", raw.r.G2),
 	}
+	if raw.r.Purpose == "formal" {
+		obs = append(obs, CallsNetem(filepath.Join(raw.dir, "raw")))
+	}
 	// FirstCall writes call 1's judgments to it when it judges the call.
 	raw.read("call-1-run", "lab-record", "call-1/run.json")
+	raw.read("call-2-run", "lab-record", "call-2/run.json")
 	return obs
 }
 
@@ -218,7 +222,7 @@ func blockQuarantines(snapshot []byte) ([]v1alpha1.BlockQuarantine, error) {
 }
 
 // TestJudgeServing changes one record of a serving run at a time, in three
-// cases steps.txt too, and wants, of the five observations only serving
+// cases steps.txt too, and wants, of the six observations only serving
 // has, just those that read it to change. A check that fails makes the run
 // FAIL.
 func TestJudgeServing(t *testing.T) {
@@ -235,6 +239,16 @@ func TestJudgeServing(t *testing.T) {
 	}
 	restore(t, &analyzeCall)
 	analyzeCall = func(string, oracle.Params) (baseline.RunResult, error) { return baseline.RunResult{}, nil }
+	restore(t, &netemChecks)
+	netemChecks = func(dir string, uas []string, _ ...uint16) []runjson.Reason {
+		if !slices.Equal(uas, []string{"ua-a", "ua-b"}) {
+			t.Errorf("the netem of %s is checked for %q, want ua-a and ua-b", dir, uas)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "no-netem")); err == nil {
+			return []runjson.Reason{"execution/netem: none"}
+		}
+		return nil
+	}
 	checkCall := func(r *runjson.Run) {
 		r.Purpose, r.CaseID, r.Variant, r.Outcome = "check", "M01", "", &runjson.Outcome{Declared: "pass", Holds: true}
 		r.Judgments[1].Result, r.Judgments[1].Reasons = "holds", nil
@@ -280,6 +294,9 @@ func TestJudgeServing(t *testing.T) {
 		{"no media of call 2", "before/packets.txt", "100 2\n", "d11-call-carried", "void"},
 		{"only the time of the packets", "before/packets.txt", "1798319309468025432\n", "d11-call-carried", "void"},
 		{"first packets not read", "before/packets-first.txt", "", "d11-call-carried", "void"},
+		{"call 1 without netem", "call-1/no-netem", "", "d11-netem", "void"},
+		{"call 2 without netem", "call-2/no-netem", "", "d11-netem", "void"},
+		{"check run without netem", "call-2/no-netem", "", "", ""},
 		{"a 403", kamailioLog, ready + reply403, "d11-kamailio-guards", "fail"},
 		{"a guard line", kamailioLog, ready + shared, "d11-kamailio-guards", "fail"},
 		{"a 403 in a log without its start", kamailioLog, reply403, "d11-kamailio-guards", "fail"},
@@ -298,7 +315,7 @@ func TestJudgeServing(t *testing.T) {
 		files := map[string]string{"relay-1.txt": "claim c1\n", "lab-images.json": string(images), "record/pods.json": string(pods),
 			"before/claims.json":  `{"kind":"List","items":[{"metadata":{"uid":"c1"},"status":{"allocation":{"devices":{"results":[{"pool":"p","device":"b0"}]}}}}]}`,
 			"after/snapshot.json": `{"kind":"List","items":[` + pod + "," + quarantined + `]}`, "before/relay-1-containers.txt": "2\n", "after/relay-1-containers.txt": "0\n", "record/relay-1-containers.txt": "0\n",
-			"steps.txt": "2026-12-27T04:10:31.201Z dra-voip-node registered\n", "before/call-2.txt": "running\n", "before/packets-first.txt": "100 1\n", "before/packets.txt": "150 2\n"}
+			"steps.txt": "2026-12-27T04:10:31.201Z dra-voip-node registered\n", "before/call-2.txt": "running\n", "before/packets-first.txt": "100 1\n", "before/packets.txt": "150 2\n", "call-2/run.json": "{}"}
 		if tc.file != "" {
 			files[tc.file] = tc.data
 		}
@@ -315,9 +332,15 @@ func TestJudgeServing(t *testing.T) {
 		}
 		noRecord = tc.name == "no G2 record" || tc.name == "no Pods with the G2 record"
 		r := VariantRun{Run: runjson.Run{Variant: "serving", Purpose: "formal"}}
+		kinds := []string{"d11-boot-change", "d11-relay-not-restarted", "d11-call-1", "d11-call-carried", "d11-kamailio-guards"}
+		if strings.HasPrefix(tc.name, "check run") {
+			r.Purpose = "check"
+		} else {
+			kinds = append(kinds, "d11-netem")
+		}
 		judgeD11(t, &r, dir)
 		obs := r.Observations
-		for _, kind := range []string{"d11-boot-change", "d11-relay-not-restarted", "d11-call-1", "d11-call-carried", "d11-kamailio-guards"} {
+		for _, kind := range kinds {
 			want := runjson.JudgmentResult("holds")
 			if slices.Contains(strings.Fields(tc.kinds), kind) {
 				want = tc.want
@@ -340,8 +363,13 @@ func TestJudgeServing(t *testing.T) {
 		if !slices.ContainsFunc(obs, func(o Observation) bool { return o.Kind == "d11-quarantined-new-uid-rejected" }) {
 			t.Errorf("%s: no d11-quarantined-new-uid-rejected in %+v", tc.name, obs)
 		}
-		if !slices.ContainsFunc(r.Files, func(f runjson.File) bool { return f.Path == "raw/call-1/run.json" }) {
-			t.Errorf("%s: call 1's run.json is not in the run's files", tc.name)
+		if r.Purpose == "check" && slices.ContainsFunc(obs, func(o Observation) bool { return o.Kind == "d11-netem" }) {
+			t.Errorf("%s: d11-netem in %+v", tc.name, obs)
+		}
+		for _, call := range []runjson.RelPath{"raw/call-1/run.json", "raw/call-2/run.json"} {
+			if !slices.ContainsFunc(r.Files, func(f runjson.File) bool { return f.Path == call }) {
+				t.Errorf("%s: %s is not in the run's files", tc.name, call)
+			}
 		}
 	}
 }

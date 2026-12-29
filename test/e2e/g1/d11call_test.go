@@ -129,6 +129,24 @@ func TestFirstCallFormal(t *testing.T) {
 	}
 }
 
+// Without netem records a run is void for each of its calls.
+func TestCallsNetem(t *testing.T) {
+	o := CallsNetem(t.TempDir())
+	if o.Kind != "d11-netem" || o.Result != "void" || len(o.Reasons) != 2 ||
+		!strings.Contains(string(o.Reasons[0]), "call-1: ") || !strings.Contains(string(o.Reasons[1]), "call-2: ") {
+		t.Errorf("CallsNetem() of no calls = %+v, want d11-netem void, for call-1 and call-2", o)
+	}
+	// A failed check still fails the run.
+	v := VariantRun{Observations: []Observation{o, BootQuarantined("b0", []v1alpha1.BlockQuarantine{})}}
+	if v.JudgeD11(); v.Verdict.Value != "FAIL" {
+		t.Errorf("with no quarantine the run is %+v, want FAIL", v.Verdict)
+	}
+	v = VariantRun{Observations: []Observation{o}}
+	if v.JudgeD11(); v.Verdict.Value != "INVALID" {
+		t.Errorf("the run is %+v, want INVALID", v.Verdict)
+	}
+}
+
 // TestFirstCallUncounted: without the guards' counts, run.json needs
 // path-kamailio-guards void.
 func TestFirstCallUncounted(t *testing.T) {

@@ -28,14 +28,26 @@ import (
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
-// judgeFormal and analyzeCall are g0b's judges; tests replace them, since
-// they analyze a run's captures.
-var judgeFormal, analyzeCall = g0b.JudgeFormal, g0b.Analyze
+// judgeFormal, analyzeCall and netemChecks are g0b's judges; tests replace
+// them, since they analyze a run's captures.
+var judgeFormal, analyzeCall, netemChecks = g0b.JudgeFormal, g0b.Analyze, g0b.UANetemChecks
 
 // FirstCall judges d11-call-1, in D11's serving: the media of call 1,
 // which ended before the reset, as PlacedCall does.
 func FirstCall(raw string, rec *runjson.G2, recErr error) Observation {
 	return PlacedCall("d11-call-1", raw, "call-1", rec, recErr)
+}
+
+// CallsNetem judges d11-netem, in a formal run of D11's serving: calls 1
+// and 2 in raw both ran under the netem of the formal runs.
+func CallsNetem(raw string) Observation {
+	c := check{kind: "d11-netem"}
+	for _, call := range []string{"call-1", "call-2"} {
+		for _, why := range netemChecks(filepath.Join(raw, call), []string{"ua-a", "ua-b"}) {
+			c.voidf("execution", "%s: %s", call, why)
+		}
+	}
+	return c.done()
 }
 
 // PlacedCall is the observation kind of the media of the call that lib.sh's
