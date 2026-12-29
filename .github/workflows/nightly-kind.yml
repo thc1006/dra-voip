@@ -200,7 +200,7 @@ jobs:
   handover:
     runs-on: ubuntu-24.04
     # 30 for the kind node image, 6 for the images and go test's -timeouts.
-    timeout-minutes: 220
+    timeout-minutes: 250
     permissions:
       contents: read
     steps:
@@ -263,6 +263,13 @@ jobs:
           go test ./test/e2e/g1 -tags e2e -count=1 -timeout 20m -v -run '^TestNodeHandoverAPIAway$' -args -env=kind 2>&1 |
             tee "$RUNNER_TEMP/handover-api-away.log" || rc=$?
           ((rc == 0)) && grep -q '^--- PASS: TestNodeHandoverAPIAway ' "$RUNNER_TEMP/handover-api-away.log"
+      - name: Run TestNodeHandoverAPIAwayLong
+        if: ${{ !cancelled() }}
+        run: |
+          rc=0
+          go test ./test/e2e/g1 -tags e2e -count=1 -timeout 30m -v -run '^TestNodeHandoverAPIAwayLong$' -args -env=kind 2>&1 |
+            tee "$RUNNER_TEMP/handover-api-away-long.log" || rc=$?
+          ((rc == 0)) && grep -q '^--- PASS: TestNodeHandoverAPIAwayLong ' "$RUNNER_TEMP/handover-api-away-long.log"
       - name: Run TestNodeRolloutAPIAway
         if: ${{ !cancelled() }}
         run: |
