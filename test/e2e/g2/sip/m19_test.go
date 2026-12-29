@@ -247,6 +247,73 @@ func TestM19(t *testing.T) {
 	}
 }
 
+// m19MixedRun is ng15Run with the flag track-state, on a relay with
+// RTPengine 26.0.
+func m19MixedRun(t *testing.T) (Run, []Query, RelayLog) {
+	t.Helper()
+	r, queries, _ := ng15Run(t)
+	for i, u := range r.Bridge {
+		r.Bridge[i].Payload = bytes.Replace(u.Payload, []byte("5:other"), []byte("11:track-state"), 1)
+	}
+	return r, queries, RelayLog{Image: "localhost/dra-voip/rtpengine@sha256:ee"}
+}
+
+func TestM19Mixed(t *testing.T) {
+	good, queries, relay := m19MixedRun(t)
+	has := func(s string) func(capture.UDP) bool {
+		return func(u capture.UDP) bool { return bytes.Contains(u.Payload, []byte(s)) }
+	}
+	const other = "localhost/dra-voip/rtpengine-26.3@sha256:e3"
+	for _, tc := range []struct {
+		name string
+		edit func(*Run, *RelayLog)
+		ng   string
+		why  string // of m19-ng
+		img  string
+	}{
+		{"refused and restored", func(*Run, *RelayLog) {}, "holds", "", "holds"},
+		{"no restore", func(r *Run, _ *RelayLog) { drop(r, has("-v1-x")) }, "fail", "re-INVITE 2: no offer ", "holds"},
+		{"no rollback", func(r *Run, _ *RelayLog) { drop(r, has("-rbe")) }, "fail", "re-INVITE 2: no query ", "holds"},
+		{"no track-state", func(r *Run, _ *RelayLog) {
+			for i, u := range r.Bridge {
+				r.Bridge[i].Payload = bytes.Replace(u.Payload, []byte("track-state"), []byte("other-state"), 1)
+			}
+		}, "fail", "re-INVITE 2: its offer has no flag track-state", "holds"},
+		{"the restore first", func(r *Run, _ *RelayLog) {
+			for i, u := range r.Bridge {
+				if has("-rbe")(u) {
+					r.Bridge[i].At = u.At.Add(25 * time.Millisecond)
+				}
+			}
+			slices.SortStableFunc(r.Bridge, func(x, y capture.UDP) int { return x.At.Compare(y.At) })
+		}, "fail", "re-INVITE 2: the restore came before the rollback", "holds"},
+		{"another SDP restored", func(r *Run, _ *RelayLog) {
+			i := slices.IndexFunc(r.Bridge, has("-v1-xo"))
+			r.Bridge[i].Payload = bytes.Replace(r.Bridge[i].Payload, []byte("m=audio"), []byte("m=video"), 1)
+		}, "fail", "the restore's offer has not the SDP", "holds"},
+		{"RTPengine 26.3", func(_ *Run, l *RelayLog) { l.Image = other }, "void", "not RTPengine 26.0", "void"},
+		{"RTPengine 26.3, a delete before the BYE", func(r *Run, l *RelayLog) {
+			del := r.Bridge[slices.IndexFunc(r.Bridge, has("7:command6:delete"))]
+			del.At, del.Payload = del.At.Add(-15*time.Second), append([]byte("x"), del.Payload...)
+			r.Bridge = append(r.Bridge, del)
+			slices.SortStableFunc(r.Bridge, func(x, y capture.UDP) int { return x.At.Compare(y.At) })
+			l.Image = other
+		}, "fail", "delete", "void"},
+		{"no Pod, no restore", func(r *Run, l *RelayLog) {
+			drop(r, has("-v1-x"))
+			l.Image, r.Unread = "", map[string]string{"relay-pod.json": "missing or empty"}
+		}, "fail", "re-INVITE 2: no offer ", "void"},
+	} {
+		r, l := good, relay
+		r.Bridge = slices.Clone(good.Bridge)
+		tc.edit(&r, &l)
+		obs, _ := M19Mixed(r, queries, l)
+		if want := fmt.Sprintf("holds %s holds holds holds %s", tc.ng, tc.img); resultsOf(obs) != want || !strings.Contains(fmt.Sprint(obs[1].Reasons), tc.why) {
+			t.Errorf("%s: M19Mixed %s, want %s for %q: %q", tc.name, resultsOf(obs), want, tc.why, obs)
+		}
+	}
+}
+
 // A rollback is due within a second of ua-b's refusal.
 func TestM19Due(t *testing.T) {
 	reqs := m19Reqs("m13", "11:track-state", kamNG, relayNG, testTime)
