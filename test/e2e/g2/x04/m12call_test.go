@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"maps"
 	"net/netip"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -80,6 +81,9 @@ func TestJudgeM12Call(t *testing.T) {
 		{"a keep-alive", "holds", "", []capture.UDP{replayed, at(6*time.Second, "10.77.0.21:5060", "10.77.0.10:5060", "\r\n\r\n")}, nil},
 		{"a BYE", "fail", "call c had the request BYE", []capture.UDP{replayed, sip(11*time.Second, "BYE", "call-c")}, nil},
 		{"a re-INVITE, labcap failed", "fail", "call c had the request INVITE", []capture.UDP{replayed, sip(6*time.Second, "INVITE", "call-c")}, map[string]string{"labcap.exit": "1\n"}},
+		{"the last step cut", "void", "steps.txt: ", []capture.UDP{replayed}, map[string]string{"steps.txt": steps(replayStart, replayEnd) + "2026-"}},
+		{"a re-INVITE, the last step cut", "fail", "call c had the request INVITE", []capture.UDP{replayed, sip(6*time.Second, "INVITE", "call-c")},
+			map[string]string{"steps.txt": steps(replayStart, replayEnd) + "2026-"}},
 		{"no answer of call c", "void", "does not show call c answered", []capture.UDP{replayed}, nil},
 		{"no answer of call c but a BYE", "fail", "a BYE before the replay", []capture.UDP{replayed, sip(-2*time.Second, "BYE", "call-c")}, nil},
 		{"no answer of call c but to an UPDATE", "void", "does not show call c answered", []capture.UDP{replayed, ok(-9*time.Second, "UPDATE")}, nil},
@@ -122,9 +126,95 @@ func TestJudgeM12Call(t *testing.T) {
 			slices.SortStableFunc(tc.udps, func(a, b capture.UDP) int { return a.At.Compare(b.At) })
 			pcaptest.WriteUDP(t, filepath.Join(dir, "capture", "bridge.pcap"), tc.udps)
 			obs, err := JudgeM12(dir)
-			if err != nil || len(obs) != 8 || obs[6].Kind != "m12-c-unaffected" || string(obs[6].Result) != tc.want ||
+			if err != nil || len(obs) != 9 || obs[6].Kind != "m12-c-unaffected" || string(obs[6].Result) != tc.want ||
 				!strings.Contains(fmt.Sprint(obs[6].Reasons), tc.reason) {
 				t.Errorf("JudgeM12() = %+v, %v; want m12-c-unaffected %s with %q", obs, err, tc.want, tc.reason)
+			}
+		})
+	}
+}
+
+// In crosstalkRun each UA sends without a pause from 33 s to 39 s.
+func TestCallHeard(t *testing.T) {
+	steps := func(replay, end float64) string {
+		s := at(12).Format(time.RFC3339Nano) + " row 19\n" + at(replay).Format(time.RFC3339Nano) + " row replay\n"
+		if end > 0 {
+			s += at(end).Format(time.RFC3339Nano) + " row 20\n"
+		}
+		return s
+	}
+	// lacks has ua-a hear nothing in call c from second from to to.
+	lacks := func(from, to int) func(*testing.T, string) {
+		return func(t *testing.T, dir string) {
+			pcm := spoken("b")
+			clear(pcm[(from-31)*8000 : (to-31)*8000])
+			writeWAV(t, filepath.Join(dir, "ua", "c-caller"), pcm)
+		}
+	}
+	// with has the file at name of the run end with more.
+	with := func(name, more string, change func(*testing.T, string)) func(*testing.T, string) {
+		return func(t *testing.T, dir string) {
+			change(t, dir)
+			b, _ := os.ReadFile(filepath.Join(dir, name))
+			labfake.WriteFiles(t, map[string]string{filepath.Join(dir, name): string(b) + more})
+		}
+	}
+	same := func(*testing.T, string) {}
+	// put has the file at name of the run be content.
+	put := func(name, content string, change func(*testing.T, string)) func(*testing.T, string) {
+		return func(t *testing.T, dir string) {
+			change(t, dir)
+			labfake.WriteFiles(t, map[string]string{filepath.Join(dir, name): content})
+		}
+	}
+	noClocks := func(t *testing.T, dir string) {
+		if err := os.Remove(filepath.Join(dir, "clocks.txt")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	line := func(ip string, ahead float64) string {
+		return fmt.Sprintf("%s %d %d %d\n", ip, at(5).UnixNano(), at(5+ahead).UnixNano(), at(5).UnixNano())
+	}
+	clocks := func(ahead float64) string {
+		return strings.Repeat(line("10.78.0.21", ahead)+line("10.78.0.22", 0), 2)
+	}
+	for _, tc := range []struct {
+		name, want  string
+		replay, end float64
+		change      func(*testing.T, string)
+		beside      string // what the reasons have
+	}{
+		{"both hear", "holds", 34, 38.9, same, ""},
+		{"ua-a hears nothing", "fail ua-a in call c from ", 34, 38.9, lacks(31, 39), ""},
+		{"ua-a hears nothing for a second", "fail ua-a in call c from ", 34, 38.9, lacks(35, 36), ""},
+		{"a hold in the replay", "void ua-b did not send throughout the replay", 12, 38.9, same, "ua-a did not send"},
+		{"the sending began half a second before the replay", "void ua-b did not send throughout the replay", 33.5, 38.9, same, ""},
+		{"the sending ended in the replay", "void ua-b did not send throughout the replay", 34, 39.5, same, ""},
+		{"no row 20", "void steps.txt has no replay row before row 20", 34, 0, same, ""},
+		{"no row 20, and ua-a hears nothing", "fail ua-a in call c from ", 34, 0, lacks(31, 39), "no replay row before row 20"},
+		{"the last step cut", "void ", 34, 38.9, with("steps.txt", "2026-", same), "steps.txt: "},
+		{"the last step cut, and ua-a hears nothing", "fail ua-a in call c from ", 34, 38.9, with("steps.txt", "2026-", lacks(31, 39)), "observation-requirement/"},
+		{"ua-a paused alone", "void ua-a did not send throughout the replay", 34, 38.9, func(t *testing.T, dir string) {
+			ps := strings.SplitAfter(packets(400), "\n")
+			labfake.WriteFiles(t, map[string]string{filepath.Join(dir, "ua", "c-caller", "rtp-out.tsv"): strings.Join(slices.Delete(ps, 200, 220), "")})
+		}, ""},
+		{"clocks half a second apart", "holds", 34, 38.9, with("clocks.txt", clocks(0.5), same), ""},
+		{"no clocks.txt", "void clocks.txt does not show", 34, 38.9, noClocks, ""},
+		{"no clocks.txt, and ua-a hears nothing", "fail ua-a in call c from ", 34, 38.9, func(t *testing.T, dir string) {
+			noClocks(t, dir)
+			lacks(31, 39)(t, dir)
+		}, "clocks.txt does not show"},
+		{"an empty clocks.txt", "void clocks.txt does not show", 34, 38.9, put("clocks.txt", "", same), ""},
+		{"an empty clocks.txt, and ua-a hears nothing", "fail ua-a in call c from ", 34, 38.9, put("clocks.txt", "", lacks(31, 39)), "clocks.txt does not show"},
+		{"the clock of one UA only", "void clocks.txt does not show", 34, 38.9, put("clocks.txt", line("10.78.0.21", 0)+line("10.78.0.21", 0), same), ""},
+		{"no row 20, and the beats end before the silence", "void ", 34, 0, put("heartbeat.txt", beats(36, 301), lacks(36, 39)), "ua-a in call c from "},
+		{"a UA's clock 5 s ahead", "void the clocks of the UAs", 34, 38.9, with("clocks.txt", clocks(5), same), ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := crosstalkRun(t, threeCalls(), map[string]string{"heartbeat.txt": beats(0, 0), "clocks.txt": clocks(0), "steps.txt": steps(tc.replay, tc.end)})
+			tc.change(t, dir)
+			if o := callHeard(dir); !first(o, "m12-c-audio", tc.want) || !strings.Contains(fmt.Sprint(o.Reasons), tc.beside) {
+				t.Errorf("callHeard() = %+v; want %q with %q", o, tc.want, tc.beside)
 			}
 		})
 	}
