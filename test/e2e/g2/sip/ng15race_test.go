@@ -19,6 +19,7 @@ package sip
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -97,6 +98,11 @@ func TestNG15Race(t *testing.T) {
 		if last := obs[len(obs)-1]; last.Kind != "ng15-race" || string(last.Result) != tc.want {
 			t.Errorf("%s: %+v, want ng15-race %s", tc.name, last, tc.want)
 		}
+	}
+	noReply := run(5, "200 OK")
+	drop(&noReply, func(u capture.UDP) bool { return u.At.Equal(ms(300)) })
+	if obs, _ := NG15Race(noReply, queries, relay, backend, nil); !strings.Contains(fmt.Sprint(obs[len(obs)-1]), "the gate sent no reply") {
+		t.Errorf("no reply to the rollback: %+v, want it named", obs[len(obs)-1])
 	}
 	if obs, _ := NG15Race(run(5, "200 OK"), queries, relay, backend, nil); resultsOf(obs) != strings.Repeat("holds ", 7)+"holds" {
 		t.Errorf("after the rollback: %s, want M19's rows to hold too", kinds(obs))

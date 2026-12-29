@@ -72,6 +72,10 @@ func NG15Race(r Run, queries []Query, relay RelayLog, backend []ngstream.Directi
 			return u.Src == gate && strings.HasPrefix(string(u.Payload), rollbacks[0].Cookie+" ")
 		})
 	}
+	if invited && len(rollbacks) > 0 && replied < 0 {
+		voids = append(voids, "the gate sent no reply to the first rollback")
+		return append(obs, judged(kase+"-race", nil, nil, voids)), notes
+	}
 	if !invited || replied < 0 || !rollbacks[0].At.Before(invite.At) || !invite.At.Before(r.Bridge[replied].At) {
 		voids = append(voids, "ua-b sent no re-INVITE between the first rollback and its reply")
 		return append(obs, judged(kase+"-race", nil, nil, voids)), notes
