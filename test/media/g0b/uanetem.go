@@ -60,7 +60,7 @@ func StartUANetem(ctx context.Context, d Deps, dir, runID string, uas []string, 
 	if err != nil {
 		return nil, err
 	}
-	n, whys, err := labOps{d}.startNetem(ctx, RunContext{Dir: dir, RunID: runID, Item: &Item{Netem: &formalNetem}}, taps)
+	n, whys, err := labOps{d}.startNetem(ctx, RunContext{Dir: dir, RunID: runID, Item: &Item{Netem: &FormalNetem}}, taps)
 	if len(whys) > 0 {
 		err = errors.Join(err, errors.New(strings.Join(whys, "; ")))
 	}
@@ -102,8 +102,8 @@ func UANetemChecks(dir string, uas []string, more ...uint16) []runjson.Reason {
 		return []runjson.Reason{why("%v", err)}
 	}
 	var out []runjson.Reason
-	if nm := (lab.Netem{DelayMs: c.DelayMs, JitterMs: c.JitterMs}); !c.Accepted || nm != formalNetem {
-		out = append(out, why("the calibration of %+v did not hold, or a formal run needs %+v", nm, formalNetem))
+	if nm := (lab.Netem{DelayMs: c.DelayMs, JitterMs: c.JitterMs}); !c.Accepted || nm != FormalNetem {
+		out = append(out, why("the calibration of %+v did not hold, or a formal run needs %+v", nm, FormalNetem))
 	}
 	out = append(out, tapChecks(dir, reads, taps, why)...)
 	bridge, err := allCaptured(dir, lab.MediaBridge)
@@ -146,12 +146,12 @@ func rtpTo(udps []capture.UDP, dst netip.AddrPort) int {
 }
 
 // offRange says why the delays ds, in ms, of a call's RTP are not those of
-// formalNetem, or is "": the lab host may send a packet in 100 late.
+// FormalNetem, or is "": the lab host may send a packet in 100 late.
 func offRange(ds []float64) string {
 	if len(ds) == 0 {
 		return "no RTP is on the bridge and the tap"
 	}
-	lo, hi := float64(formalNetem.DelayMs-formalNetem.JitterMs), float64(formalNetem.Hold()/time.Millisecond)+1
+	lo, hi := float64(FormalNetem.DelayMs-FormalNetem.JitterMs), float64(FormalNetem.Hold()/time.Millisecond)+1
 	off := 0
 	for _, d := range ds {
 		if d < lo || d > hi {
