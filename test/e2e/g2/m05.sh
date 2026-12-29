@@ -41,14 +41,16 @@ mark() { echo "$(date +%s%N) $1 $2" >>"$out/trigger.log"; }
 # place CALL TRY CALLER CALLEE places try TRY of CALL from UA CALLER to
 # UA CALLEE with sipcase in the background, in OUT_DIR/CALL-TRY, until the
 # exit stops it. The invite step gets a Call-ID of its own that starts
-# "m05CALL-", so that each try may land on another relay.
+# "m05CALL-", for c3 one that r_first chose.
 place() {
-  local d=$out/$1-$2 side scripts=()
+  local d=$out/$1-$2 id side scripts=()
   mkdir -p "$d/scripts"
+  id=m05$1-$2-$(date +%s%N)
+  [[ $1 != c3 ]] || id=$(r_first "m05$1-$2-")
   for side in a b; do
     scripts+=("-$side" "")
     [[ -e $root/test/media/sipua/testdata/m05-$1-ua-$side.json ]] || continue
-    jq --arg id "m05$1-$2-$(date +%s%N)" 'map(if .action == "invite" then .callid = $id else . end)' \
+    jq --arg id "$id" 'map(if .action == "invite" then .callid = $id else . end)' \
       "$root/test/media/sipua/testdata/m05-$1-ua-$side.json" >"$d/scripts/ua-$side.json"
     scripts[-1]=$d/scripts/ua-$side.json
   done
@@ -57,6 +59,33 @@ place() {
   placed[$1-$2]=$!
 }
 declare -A placed=()
+
+# starts_at ID N prints which of N candidate sets, in the order of their
+# IDs, Kamailio tries first for Call-ID ID: SELECT_SET of g2.cfg goes by
+# core_hash.
+starts_at() {
+  local i j c v h=0
+  for ((i = 0; i < ${#1}; i += 4)); do
+    v=0
+    for ((j = i; j < i + 4 && j < ${#1}; j++)); do
+      printf -v c %d "'${1:j:1}"
+      v=$((v << 8 | c))
+    done
+    h=$((h + (v ^ v >> 3) & 0xffffffff))
+  done
+  echo "$(((h + (h >> 11) + (h >> 13) + (h >> 23)) % 1024 % $2))"
+}
+
+# r_first PREFIX prints a Call-ID that starts with PREFIX and that
+# Kamailio, with its candidates as they are now, offers to R first.
+r_first() {
+  local at n id=$1
+  read -r at n < <(kc get setauthorities -o json | jq -r --arg r "$uid" \
+    '[.items[].spec | select(.candidate)] | sort_by(.setID) | "\(map(.claimUID) | index($r)) \(length)"')
+  [[ $at == [0-9]* ]] || fail "R is not a candidate"
+  until [[ $id != "$1" && $(starts_at "$id" "$n") == "$at" ]]; do id=$1$(date +%s%N); done
+  echo "$id"
+}
 
 # fire DIR NAME creates the trigger file m05-NAME that the scripts placed
 # in OUT_DIR/DIR wait for. The directory is sipcase's, which refuses one
@@ -84,14 +113,13 @@ r2_bound=60
 
 # calls_up runs steps 1 to 4: c1 placed on R, the only candidate; on its
 # media c2's INVITE and c5's call; on c2's 180 and c5's 200 relay-2
-# added; once it is a candidate, c5's BYE.
+# added; once it is a candidate and c3's UAs are up, c5's BYE.
 calls_up() {
   local t
   mark trigger 1
   place c1 1 ua-a ua-b
   place c2 1 ua-c ua-d
   place c5 1 ua-e ua-f
-  place c3 1 ua-g ua-h
   mark action 1
   await 60 "$r_pod's media of c1" carried "$ns" "$r_pod"
   mark trigger 2
@@ -105,6 +133,9 @@ calls_up() {
   r2_add
   relays+=("$ns2 relay-2")
   ((SECONDS - t <= r2_bound)) || fail "relay-2 became a candidate after $((SECONDS - t)) s, over $r2_bound s"
+  place c3 1 ua-g ua-h
+  # sipua makes the file once it is up.
+  await 30 "c3's caller" test -e "$out/c3-1/ua-g/out/steps.jsonl"
   mark trigger 4
   fire c5-1 c5-bye
   mark action 4
@@ -131,44 +162,26 @@ to_round() {
   ((w >= 4500000000)) || sleep "$((w / 1000000000)).$(printf %09d $((w % 1000000000)))"
 }
 
-# c3_lands runs step 5: once RTPengine in R answered c5's delete, c3 is
-# placed until its offer reaches R, at most 4 times. A UA pair takes
-# seconds to start, so tries alternate between two: the first try's is up
-# since step 1, and later ones start as soon as a pair is free, the
-# second's once c5 ended. A try that the UA saw end elsewhere is stopped.
-# A planned drain needs to_round once the caller is up, which is when
-# sipua makes its steps.jsonl. If no try lands, late says so.
+# c3_lands runs step 5: once RTPengine in R answered c5's delete, c3's
+# INVITE goes out, for a planned drain after to_round. If its offer does
+# not reach R, late says so.
 c3_lands() {
-  local i caller id='' round=''
+  local id round=''
   [[ $GATEFAULT_VARIANT == sigterm ]] || round=$(round_at)
   await 30 "RTPengine's reply to c5's delete" grep -qF "[$(call_id c5-1)]: [control] Replying to 'delete'" "$out/relay-R.log"
   mark trigger 5
-  wait "${placed[c5-1]}" || true
-  place c3 2 ua-e ua-f
-  for i in {1..4}; do
-    caller=ua-g
-    ((i % 2)) || caller=ua-e
-    if [[ -n $round ]]; then
-      until [[ -e $out/c3-$i/$caller/out/steps.jsonl ]] || ! kill -0 "${placed[c3-$i]}" 2>/dev/null; do sleep 0.1; done
-      to_round "$round"
+  id=$(call_id c3-1)
+  [[ -z $round ]] || to_round "$round"
+  fire c3-1 c3-invite
+  mark action 5
+  for _ in {1..50}; do
+    if on_r "$id"; then
+      echo "$id" >"$out/c3-call-id"
+      return
     fi
-    fire "c3-$i" c3-invite
-    ((i > 1)) || mark action 5
-    id=$(call_id "c3-$i")
-    until on_r "$id" || [[ -s $out/c3-$i/$caller/out/steps.jsonl ]] || ! kill -0 "${placed[c3-$i]}" 2>/dev/null; do sleep 0.2; done
-    on_r "$id" && break
-    stop "${placed[c3-$i]}"
-    wait "${placed[c3-$i]}" || true
-    case $i in
-    1) place c3 3 ua-g ua-h ;;
-    2) place c3 4 ua-e ua-f ;;
-    esac
+    sleep 0.2
   done
-  if ! on_r "$id"; then
-    late="c3 did not land on R in 4 tries"
-    return
-  fi
-  echo "$id" >"$out/c3-call-id"
+  late="c3 did not land on R"
 }
 
 # r_drains runs steps 6 and 7: on the hit of c3's offer, or in a control
@@ -197,15 +210,13 @@ after_td() {
   ((w <= 0)) || sleep "$w"
 }
 
-# calls_after runs the calls after td: n1 at 3 s, once c3's UAs are
-# gone; c2 answered at 5 s and ended at 15 s; c1 held at 5 s, resumed at
+# calls_after runs the calls after td: n1 at 3 s, on the UAs of c5, once
+# c3 is stopped; c2 answered at 5 s and ended at 15 s; c1 held at 5 s, resumed at
 # 10 s and ended at 40 s. It stops n1 once c1 and c2 have ended.
 calls_after() {
-  local k c3=()
-  for k in "${!placed[@]}"; do [[ $k != c3-* ]] || c3+=("${placed[$k]}"); done
   after_td 3
-  stop "${c3[@]}"
-  wait "${c3[@]}" || true
+  stop "${placed[c3-1]}"
+  wait "${placed[c3-1]}" "${placed[c5-1]}" || true
   place n1 1 ua-e ua-f
   fire n1-1 n1-invite
   after_td 5

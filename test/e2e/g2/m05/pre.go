@@ -36,13 +36,11 @@ import (
 	"github.com/thc1006/dra-voip/test/media/ngstream"
 )
 
-// The bounds of the schedule: c3 is placed at most c3Tries times. c5's
-// BYE comes at most byeBound before the cutoff, inside RTPengine's 30 s
-// delete delay; this bounds the time c3 takes to land too, which has no
-// bound of its own. c2's INVITE gets its final response within c2Bound, 20 s
-// less than tm's fr_inv_timer in g2.cfg, which ends it with a 408.
+// The bounds of the schedule: c5's BYE comes at most byeBound before the
+// cutoff, inside RTPengine's 30 s delete delay. c2's INVITE gets its final
+// response within c2Bound, 20 s less than tm's fr_inv_timer in g2.cfg,
+// which ends it with a 408.
 const (
-	c3Tries  = 4
 	byeBound = 25 * time.Second
 	c2Bound  = 100 * time.Second
 )
@@ -131,10 +129,10 @@ func timeC2(c2 call, td time.Time, lost bool) (voids []string) {
 	return voids
 }
 
-// timeC3 returns why c3 did not land on R in c3Tries, if so.
+// timeC3 returns why c3 did not land on R, if so.
 func timeC3(c3 call, lost bool) []string {
-	if !c3.landed() && !lost || len(c3.ids) > c3Tries {
-		return []string{fmt.Sprintf("c3 did not land on R in %d tries: Call-IDs %q", c3Tries, c3.ids)}
+	if !c3.landed() && !lost {
+		return []string{fmt.Sprintf("c3 did not land on R: Call-IDs %q", c3.ids)}
 	}
 	return nil
 }
