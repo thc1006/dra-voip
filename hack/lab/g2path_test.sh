@@ -510,6 +510,24 @@ DEMO_SEED=42 G0RUN_VARIANT='-case M01-DTLS -purpose formal' g2path "$T/stage" "$
 ((rc == 0)) || fail "M01-DTLS: exit $rc, $(tail -5 "$T/out")"
 [[ $(cat "$T/helm.args") == *" --set kamailio.dtls=true" && $(cat "$T/helm.args") != *kamailio.srtp* ]] || fail "M01-DTLS: helm $(cat "$T/helm.args")"
 [[ $(cat "$T/judge.args") == "judge $T/dtls" ]] || fail "M01-DTLS: path $(cat "$T/judge.args")"
+# The flags in the other forms that g0run takes.
+for w in "-case=M15-P2 -variant=update -purpose=formal|updateRefresh|judge -refreshed" \
+  "--purpose=formal --variant second --case  X01|fork|judge -callee ua-d" \
+  "-case=N02 -variant=return-dropped -purpose=formal|natAlias|judge -blocked" \
+  "-case=F05 -variant=replay -purpose=formal|srtp|judge" \
+  "-case=M01-DTLS -purpose=formal|dtls|judge"; do
+  IFS='|' read -r words set want <<<"$w"
+  : >"$T/helm.args"
+  dir=$T/form-$set
+  DEMO_SEED=32 G0RUN_VARIANT=$words g2path "$T/stage" "$dir"
+  ((rc == 0)) || fail "$words: exit $rc, $(tail -5 "$T/out")"
+  [[ $(cat "$T/helm.args") == *" --set kamailio.$set=true" ]] || fail "$words: helm $(cat "$T/helm.args")"
+  [[ $(cat "$T/judge.args") == "$want $dir" ]] || fail "$words: path $(cat "$T/judge.args")"
+  list="1 10.77.0.21 32 5060"
+  [[ $set != natAlias ]] || list+=$'\n'"1 10.77.0.21 32 0"
+  [[ $(cat "$dir/ua.list") == "$list" ]] || fail "$words: UA list $(cat "$dir/ua.list")"
+  jq -e '.purpose == "formal"' "$dir/run.json" >/dev/null || fail "$words: run.json $(cat "$dir/run.json")"
+done
 rm "$T/stage/bin/g0run"
 # Every case's run has the settings of both reads.
 for d in ok m01 variant stop block x01 n01 m15p2; do

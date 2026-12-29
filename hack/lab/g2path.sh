@@ -78,9 +78,12 @@ seed=${DEMO_SEED:-$(date +%s)}
   echo "g2path.sh: DEMO_SEED $seed is not a positive integer" >&2
   exit 2
 }
+# variant is G0RUN_VARIANT with each flag as " -flag value": g0run also takes
+# --flag and -flag=value.
+variant=" $(sed -E 's/(^|[[:space:]]+)--?([a-z][a-z0-9-]*)(=|[[:space:]]+)/ -\2 /g' <<<"${G0RUN_VARIANT:-}") "
 # path judge does not check what these cases add to the path case.
-[[ ! " ${G0RUN_VARIANT:-} " =~ [[:space:]]--?case(=|[[:space:]]+)(M04|M10|M11|M16|M17|NG05)[[:space:]] ]] || {
-  echo "g2path.sh: ${BASH_REMATCH[2]} has another driver" >&2
+[[ ! $variant =~ " -case "(M04|M10|M11|M16|M17|NG05)[[:space:]] ]] || {
+  echo "g2path.sh: ${BASH_REMATCH[1]} has another driver" >&2
   exit 2
 }
 stage=$(realpath -e "$1") out=$2
@@ -173,23 +176,23 @@ drained
 g2_images
 g2_manifests
 # The port that N02's NAT gives ua-a's SIP is not known here: 0 is any.
-[[ " ${G0RUN_VARIANT:-} " != *" -case N02 "* ]] || echo "1 10.77.0.21 32 0" >>"$out/ua.list"
+[[ $variant != *" -case N02 "* ]] || echo "1 10.77.0.21 32 0" >>"$out/ua.list"
 purpose=check
-[[ ! " ${G0RUN_VARIANT:-} " =~ " -purpose "([a-z]+)" " ]] || purpose=${BASH_REMATCH[1]}
+[[ ! $variant =~ " -purpose "([a-z]+)" " ]] || purpose=${BASH_REMATCH[1]}
 jq -n --arg seed "$seed" --arg commit "$(cat "$stage/commit")" --arg purpose "$purpose" \
   '{case: "M01", purpose: $purpose, judge: "path judge", seed: ($seed | tonumber), commit: $commit}' >"$out/run.json"
 # X01 forks the call to ua-b also to ua-d: Kamailio runs with WITH_FORK,
 # and the call's R-URI gets an entry in its htable fork, read back here.
 fork=()
-[[ " ${G0RUN_VARIANT:-} " != *" -case X01 "* ]] || fork=(--set kamailio.fork=true)
+[[ $variant != *" -case X01 "* ]] || fork=(--set kamailio.fork=true)
 nat=()
-[[ ! " ${G0RUN_VARIANT:-} " =~ " -case N0"[12]" " ]] || nat=(--set kamailio.natAlias=true)
+[[ ! $variant =~ " -case N0"[12]" " ]] || nat=(--set kamailio.natAlias=true)
 # M15-P2's UAs refresh the session by UPDATE.
 refresh=()
-[[ " ${G0RUN_VARIANT:-} " != *" -case M15-P2 "* ]] || refresh=(--set kamailio.updateRefresh=true)
+[[ $variant != *" -case M15-P2 "* ]] || refresh=(--set kamailio.updateRefresh=true)
 srtp=()
-[[ " ${G0RUN_VARIANT:-} " != *" -case F05 "* ]] || srtp=(--set kamailio.srtp=true)
-[[ " ${G0RUN_VARIANT:-} " != *" -case M01-DTLS "* ]] || srtp=(--set kamailio.dtls=true)
+[[ $variant != *" -case F05 "* ]] || srtp=(--set kamailio.srtp=true)
+[[ $variant != *" -case M01-DTLS "* ]] || srtp=(--set kamailio.dtls=true)
 # shellcheck disable=SC2153 # images.env sets NODE
 g2_chart "$NODE" "${fork[@]}" "${nat[@]}" "${refresh[@]}" "${srtp[@]}"
 g2_kamailio
@@ -253,7 +256,7 @@ uid=${uids[$p]}
 # quarantine, which v1 does not release in place, so there is no drain. A
 # run whose second call did not connect stopped no relay.
 stopped=
-if [[ " ${G0RUN_VARIANT:-} " == *" -case M20 "* && " ${G0RUN_VARIANT:-} " == *" -variant stop-relay "* ]] &&
+if [[ $variant == *" -case M20 "* && $variant == *" -variant stop-relay "* ]] &&
   { jq -e 'any(.[]; .kind == "stop-relay" and .observed)' "$out/m01/injections/injections.json" || relay_ended "$uid"; } >/dev/null 2>&1; then
   stopped=1
 fi
@@ -312,12 +315,12 @@ rc=0
 judge=(judge)
 [[ -z $stopped ]] || judge=(judge -stopped)
 # M20's port-block drops ua-a's media, so ua-b does not hear it.
-[[ " ${G0RUN_VARIANT:-} " != *" -case M20 "* || " ${G0RUN_VARIANT:-} " != *" -variant port-block "* ]] || judge=(judge -blocked)
+[[ $variant != *" -case M20 "* || $variant != *" -variant port-block "* ]] || judge=(judge -blocked)
 # In N02's return-dropped ua-a's NAT drops ua-b's.
-[[ " ${G0RUN_VARIANT:-} " != *" -case N02 "* || " ${G0RUN_VARIANT:-} " != *" -variant return-dropped "* ]] || judge=(judge -blocked)
+[[ $variant != *" -case N02 "* || $variant != *" -variant return-dropped "* ]] || judge=(judge -blocked)
 ((${#refresh[@]} == 0)) || judge=(judge -refreshed)
 # In X01's variant second ua-d answers the forked call; ua-b only rings.
-[[ " ${G0RUN_VARIANT:-} " != *" -case X01 "* || " ${G0RUN_VARIANT:-} " != *" -variant second "* ]] || judge=(judge -callee ua-d)
+[[ $variant != *" -case X01 "* || $variant != *" -variant second "* ]] || judge=(judge -callee ua-d)
 "$stage/bin/path" "${judge[@]}" "$out" >"$out/verdict.txt" || rc=$?
 jq -n --arg seed "$seed" --arg commit "$(cat "$stage/commit")" --arg relay "$p" --arg uid "$uid" \
   --arg g2cfg "$(g2cfg_sha256 "$stage/chart/files/g2.cfg")" --arg verdict "$(head -1 "$out/verdict.txt")" \
