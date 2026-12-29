@@ -20,9 +20,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
@@ -96,5 +98,34 @@ func TestRejudgeRenamed(t *testing.T) {
 	edit(t, dir, "run.json", `{"variant":"one","observations":[{"kind":"g3-driver","result":"holds"}]}`)
 	if _, err := Rejudge("T00", dir); err == nil || !strings.Contains(err.Error(), `variant "one"`) {
 		t.Errorf("Rejudge() of variant one in %s = %v, want an error that names it", dir, err)
+	}
+}
+
+// The missing variant is one void with one reason, beside what the case's
+// judge finds.
+func TestRejudgeNoVariant(t *testing.T) {
+	old := Judges["M12"]
+	t.Cleanup(func() { Judges["M12"] = old })
+	for _, tc := range []struct {
+		id    string
+		found g1.Observation // by M12's judge
+		want  runjson.VerdictValue
+	}{
+		{"M12", g1.Observation{Kind: "call", Result: "fail", Reasons: []runjson.Reason{"acceptance-limit/call: silent"}}, "FAIL"},
+		{"M12", g1.Observation{Kind: "call", Result: "holds"}, "INVALID"},
+		{"X04", g1.Observation{}, "INVALID"},
+	} {
+		Judges["M12"] = func(string) ([]g1.Observation, error) { return []g1.Observation{tc.found}, nil }
+		dir := t.TempDir()
+		edit(t, dir, "run.json", `{"observations":[{"kind":"g3-driver","result":"holds"}]}`)
+		r, err := Rejudge(tc.id, dir)
+		kind := strings.ToLower(tc.id) + "-evidence"
+		why := fmt.Sprintf("observation-requirement/%s: no variant %q", kind, filepath.Base(dir))
+		void := slices.ContainsFunc(r.Observations, func(o g1.Observation) bool {
+			return o.Kind == kind && o.Result == "void" && slices.Equal(o.Reasons, []runjson.Reason{runjson.Reason(why)})
+		})
+		if err != nil || r.Verdict.Value != tc.want || !void {
+			t.Errorf("Rejudge() of %s with %+v = %+v of %+v, %v; want %s and %q", tc.id, tc.found, r.Verdict, r.Observations, err, tc.want, why)
+		}
 	}
 }
