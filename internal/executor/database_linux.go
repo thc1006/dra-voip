@@ -34,47 +34,45 @@ import (
 
 // loadSet makes Kamailio of incarnation r.Incarnation hold set s.SetID:
 // its member alone, disabled for good when s retires the set; the
-// availability waits for the term check. When Kamailio does not hold the
-// set, it writes the rows and then reloads. Without a write it reloads at
+// availability waits for the term check. Until Kamailio holds the set, it
+// writes the rows and reloads, once for each step of writeRows; Kamailio
+// refuses a reload within 10 s of the last. Without a write it reloads at
 // most once in an incarnation, as for a Kamailio that started before its
 // database. It refuses a set that Kamailio lacks while connect fails for
 // its member.
 func (e *Executor) loadSet(ctx context.Context, r Record, s v1alpha1.SetAuthoritySpec) error {
-	nodes, err := e.show(ctx)
-	if err != nil {
-		return err
-	}
-	notShown := shown(nodes, s)
-	if notShown == nil {
-		return nil
-	}
-	if lacks(nodes, Row{SetID: s.SetID, URL: s.Member}) {
-		if err := e.connect(s.Member); err != nil {
-			return fmt.Errorf("%w: member %s: %w", errRefused, s.Member, err)
+	for {
+		nodes, err := e.show(ctx)
+		if err != nil {
+			return err
+		}
+		notShown := shown(nodes, s)
+		if notShown == nil {
+			return nil
+		}
+		if lacks(nodes, Row{SetID: s.SetID, URL: s.Member}) {
+			if err := e.connect(s.Member); err != nil {
+				return fmt.Errorf("%w: member %s: %w", errRefused, s.Member, err)
+			}
+		}
+		l, err := e.kube.SetAuthorities.List(ctx, metav1.ListOptions{})
+		if err != nil {
+			return err
+		}
+		rows, err := e.db.Rows(ctx)
+		if err != nil {
+			return err
+		}
+		if _, err := e.writeRows(ctx, r, rows, nodes, l.Items, r.Closed); err != nil {
+			return err
+		}
+		if e.loaded == r.Incarnation {
+			return notShown
+		}
+		if err := e.reload(ctx, r); err != nil {
+			return err
 		}
 	}
-	l, err := e.kube.SetAuthorities.List(ctx, metav1.ListOptions{})
-	if err != nil {
-		return err
-	}
-	rows, err := e.db.Rows(ctx)
-	if err != nil {
-		return err
-	}
-	written, err := e.writeRows(ctx, r, rows, nodes, l.Items)
-	if err != nil {
-		return err
-	}
-	if !written && e.loaded == r.Incarnation {
-		return notShown
-	}
-	if err := e.reload(ctx, r); err != nil {
-		return err
-	}
-	if nodes, err = e.show(ctx); err != nil {
-		return err
-	}
-	return shown(nodes, s)
 }
 
 // reload makes Kamailio of incarnation r.Incarnation load the set database.
@@ -84,6 +82,11 @@ func (e *Executor) reload(ctx context.Context, r Record) error {
 		e.loaded = r.Incarnation
 	}
 	return err
+}
+
+// lacks reports whether nodes, Kamailio's, have none of row.
+func lacks(nodes []node, row Row) bool {
+	return !slices.ContainsFunc(nodes, func(n node) bool { return n.SetID == row.SetID && n.URL == row.URL })
 }
 
 // loadWritten reloads Kamailio if it lacks a row written since its last
@@ -101,11 +104,6 @@ func (e *Executor) loadWritten(ctx context.Context, r Record) error {
 		return err
 	}
 	return e.reload(ctx, r)
-}
-
-// lacks reports whether nodes, Kamailio's, have none of row.
-func lacks(nodes []node, row Row) bool {
-	return !slices.ContainsFunc(nodes, func(n node) bool { return n.SetID == row.SetID && n.URL == row.URL })
 }
 
 // connectUDP connects a UDP socket to member, udp:IPV4:PORT, as Kamailio
@@ -128,11 +126,13 @@ func connectUDP(member string) error {
 // writeRows adds to old, the rows of the set database, the one of each
 // SetAuthority of list and of each available set without one, unless the
 // set has another row, which dropRows removes first, or Kamailio, which
-// holds nodes, lacks the set and connect fails for its member. It disables
-// each row but those of the members that r makes available, so that
-// Kamailio loads every set, and the member of an unavailable one disabled.
-// It reports whether it wrote any row.
-func (e *Executor) writeRows(ctx context.Context, r Record, old []Row, nodes []node, list []v1alpha1.SetAuthority) (bool, error) {
+// holds nodes, lacks the set and connect fails for its member. Of the rows
+// that Kamailio lacks it adds all, as for a closed Kamailio, or without
+// all one, an available set's if it can, and the next only once a reload
+// loaded that. It disables each row but those of the members that r makes
+// available, so that Kamailio loads every set, and the member of an
+// unavailable one disabled. It reports whether a row waits for a reload.
+func (e *Executor) writeRows(ctx context.Context, r Record, old []Row, nodes []node, list []v1alpha1.SetAuthority, all bool) (bool, error) {
 	rows := slices.Clone(old)
 	for i := range rows {
 		rows[i].Disabled = false
@@ -153,23 +153,40 @@ func (e *Executor) writeRows(ctx context.Context, r Record, old []Row, nodes []n
 			add(Row{SetID: id, URL: url})
 		}
 	}
-	written := false
 	for i, row := range rows {
 		// The record, not the API, says which sets are available: a spec
 		// may be an older leader's.
-		row.Disabled = retired[row] || !available(r, row.SetID, row.URL)
+		rows[i].Disabled = retired[row] || !available(r, row.SetID, row.URL)
+	}
+	// An available set may have calls.
+	slices.SortStableFunc(rows[len(old):], func(a, b Row) int {
+		switch {
+		case a.Disabled == b.Disabled:
+			return 0
+		case b.Disabled:
+			return -1
+		}
+		return 1
+	})
+	lacked := func(row Row) bool { return lacks(nodes, row) }
+	// A row that a reload did not load, as of a bad port, holds up no other.
+	waits := (e.loaded == "" || e.loaded != r.Incarnation) && slices.ContainsFunc(old, lacked)
+	for i, row := range rows {
 		if slices.Contains(old, row) {
 			continue
 		}
-		if i >= len(old) && lacks(nodes, row) && e.connect(row.URL) != nil {
-			continue
+		if i >= len(old) && lacked(row) {
+			if waits && !all || e.connect(row.URL) != nil {
+				continue
+			}
+			waits = true
 		}
-		e.loaded, written = "", true
+		e.loaded = ""
 		if err := e.db.Put(ctx, row); err != nil {
-			return written, err
+			return waits, err
 		}
 	}
-	return written, nil
+	return waits, nil
 }
 
 // dropRows removes each row of rows, the set database's, that no
@@ -237,7 +254,7 @@ func (e *Executor) dropRows(ctx context.Context, r Record, missed map[Row]bool, 
 		rows, err = e.db.Rows(ctx)
 	}
 	if err == nil {
-		_, err = e.writeRows(ctx, r, rows, nodes, list)
+		_, err = e.writeRows(ctx, r, rows, nodes, list, r.Closed)
 	}
 	if err != nil {
 		return false, errors.Join(stays, err)

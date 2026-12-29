@@ -220,7 +220,7 @@ func TestApplyWritesDatabase(t *testing.T) {
 	// Set 9 is retired now, set 10 stays retired.
 	ctl.db.rows = []Row{{SetID: 9, URL: "udp:10.0.0.9:2223"}, {SetID: 10, URL: "udp:10.0.0.10:2223", Disabled: true}}
 	ctl.nodes = nil
-	if err := e.Apply(t.Context(), 7); err != nil {
+	if err := errors.Join(e.Apply(t.Context(), 7), e.Apply(t.Context(), 8)); err != nil {
 		t.Fatal(err)
 	}
 	want := []Row{{SetID: 9, URL: "udp:10.0.0.9:2223", Disabled: true}, {SetID: 10, URL: "udp:10.0.0.10:2223", Disabled: true},
@@ -343,13 +343,14 @@ func TestApplyRowNotWritten(t *testing.T) {
 		t.Run(url, func(t *testing.T) {
 			e, ctl, api := applier(t)
 			api.set.Spec.Member = "udp:10.0.0.7:2223"
-			ctl.db.rows, ctl.nodes = nil, nil
+			ctl.db.rows = nil
 			for _, id := range []int32{8, 9} {
 				name, url := fmt.Sprintf("set-%d", id), fmt.Sprintf("udp:10.0.0.%d:2223", id)
 				api.sets[name] = &v1alpha1.SetAuthority{ObjectMeta: metav1.ObjectMeta{Name: name},
 					Spec: v1alpha1.SetAuthoritySpec{SetID: id, Member: url, Revision: 1}}
 				ctl.db.rows = append(ctl.db.rows, Row{SetID: id, URL: url})
 			}
+			ctl.nodes = slices.Clone(ctl.db.rows)
 			ctl.db.fail = url
 			for range 2 {
 				if err := e.Apply(t.Context(), 7); err == nil || len(ctl.writes()) != 0 {
@@ -374,13 +375,13 @@ func TestApplySharedMember(t *testing.T) {
 	if err := e.Apply(t.Context(), 7); err == nil || errors.Is(err, errRefused) || len(ctl.writes()) != 0 {
 		t.Errorf("Apply: %v, writes %q; want an error that is no refusal, and no write", err, ctl.writes())
 	}
-	// A reload disables it in both sets.
+	// The reloads disable it in both sets.
 	api.sets["set-8"] = &v1alpha1.SetAuthority{ObjectMeta: metav1.ObjectMeta{Name: "set-8"},
 		Spec: v1alpha1.SetAuthoritySpec{SetID: 8, Member: "udp:10.0.0.1:2223", Revision: 1}}
 	ctl.db.rows, ctl.nodes, ctl.calls = nil, nil, nil
 	want := []Row{{SetID: 7, URL: "udp:10.0.0.1:2223", Disabled: true}, {SetID: 8, URL: "udp:10.0.0.1:2223", Disabled: true}}
-	if err := e.Apply(t.Context(), 7); err != nil || !slices.Equal(ctl.nodes, want) {
-		t.Errorf("Apply after a reload: %v, nodes %+v; want %+v", err, ctl.nodes, want)
+	if err := errors.Join(e.Apply(t.Context(), 7), e.Apply(t.Context(), 8)); err != nil || !slices.Equal(ctl.nodes, want) {
+		t.Errorf("Apply after the reloads: %v, nodes %+v; want %+v", err, ctl.nodes, want)
 	}
 }
 
