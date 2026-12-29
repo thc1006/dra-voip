@@ -226,6 +226,25 @@ func TestX04Lab(t *testing.T) {
 	}
 }
 
+// Only a formal run of M12, or a check that asks for it, has netem on the UAs,
+// on the RTP ports of both calls.
+func TestX04LabNetem(t *testing.T) {
+	for _, tc := range []struct {
+		env  string
+		want bool
+	}{
+		{"X04_VARIANT=replay G3_PURPOSE=formal", true},
+		{"X04_VARIANT=replay G3_PURPOSE=check X04_NETEM=1", true},
+		{"X04_VARIANT=replay G3_PURPOSE=check", false},
+		{"X04_VARIANT=main G3_PURPOSE=formal", false},
+	} {
+		calls, _, ok := driver(t, `mkdir "$out/lab"; `+tc.env+` test/e2e/g2/x04lab.sh "$out/lab"`)
+		if !ok || strings.Contains(calls, "/ssh -netem ua-a,ua-b -netem-rtp 4100\n") != tc.want || strings.Contains(calls, "-netem") != tc.want {
+			t.Errorf("%s: ok %t, calls\n%s\nwant netem from labcap: %t", tc.env, ok, calls, tc.want)
+		}
+	}
+}
+
 func TestX04Capture(t *testing.T) {
 	calls, out, ok := driver(t, `echo listening >>"$calls"`)
 	exit, _ := os.ReadFile(filepath.Join(out, "labcap.exit"))

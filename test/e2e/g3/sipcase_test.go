@@ -57,9 +57,9 @@ func TestSIPCaseJudges(t *testing.T) {
 	}
 }
 
-// A formal run of M09, M13, M14, M19, NG13 or NG14 counts only under netem,
-// and a check that has netem is held to it. No other case is, and run.json
-// lists the netem records of a run that has them.
+// A formal run of M09, M12, M13, M14, M19, NG13 or NG14 counts only under
+// netem, and a check that has netem is held to it. No other case is, and
+// run.json lists the netem records of a run that has them.
 func TestRunnerNetem(t *testing.T) {
 	for _, tc := range []struct {
 		name, id string
@@ -72,6 +72,8 @@ func TestRunnerNetem(t *testing.T) {
 	}{
 		{"formal under netem", "M13", "formal", true, "", "holds", "PASS", true},
 		{"formal without netem", "M13", "formal", false, "", "holds", "INVALID", true},
+		{"M12 under netem", "M12", "formal", true, "", "holds", "PASS", true},
+		{"M12 without netem", "M12", "formal", false, "", "holds", "INVALID", true},
 		{"M14 without netem", "M14", "formal", false, "", "holds", "INVALID", true},
 		{"NG13 without netem", "NG13", "formal", false, "", "holds", "INVALID", true},
 		{"M09 without netem", "M09", "formal", false, "", "holds", "INVALID", true},
@@ -105,7 +107,11 @@ func TestRunnerNetem(t *testing.T) {
 				return []g1.Observation{o}, nil
 			}
 			netemChecks = func(d string, uas []string, more ...uint16) []runjson.Reason {
-				if d != filepath.Join(dir, "one") || !slices.Equal(uas, []string{"ua-a", "ua-b"}) || len(more) > 0 {
+				var ports []uint16
+				if tc.id == "M12" {
+					ports = []uint16{4100}
+				}
+				if d != filepath.Join(dir, "one") || !slices.Equal(uas, []string{"ua-a", "ua-b"}) || !slices.Equal(more, ports) {
 					t.Errorf("checked the netem of %q at %d in %s", uas, more, d)
 				}
 				if !exists(d, "lab", "netem", "calibration.json") {
