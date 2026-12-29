@@ -18,8 +18,8 @@ SHELL := bash
 GO ?= go
 TEST_TARGETS := test-plain test-faults test-baseline test-baseline-node test-e2e
 # On a slow hosted runner test/e2e/g2/x04 has taken over go test's default
-# of 10 minutes. With 15, a test-faults package that starts 29 minutes into
-# the unit job times out before the job's cancel at 45, which would lose go
+# of 10 minutes. With 15, a test-faults package that starts 44 minutes into
+# the unit job times out before the job's cancel at 60, which would lose go
 # test's panic dump.
 # -count=1: go test does not see which files a test's child processes read,
 # so it can report the old result of a test whose script changed.
