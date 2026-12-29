@@ -202,6 +202,11 @@ Only an administrator can change those namespaces' `pod-security.kubernetes.io` 
 afterwards
 ([vap-namespaces.yaml](../deployments/helm/dra-voip/templates/vap-namespaces.yaml)).
 
+User 10001 is the relays'. Outside the relay namespaces the chart's policies refuse a new
+Pod on the host network whose spec sets that user for a container. A policy cannot see the
+user an image sets. For every other workload on the host network, set `runAsUser` to
+another user, or check that its image does not run as 10001.
+
 Kamailio's PostgreSQL listens only on a socket in an `emptyDir` of its Pod. Root on the
 Pod's node can still connect to it and change the dialogs and sets it stores, and so can a
 process in the Pod or another Pod on that node that reaches the node's files. Kamailio's

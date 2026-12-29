@@ -1056,6 +1056,9 @@ add new ones. `<chart>` is the chart's directory in the new release's source tre
      "\(.metadata.namespace)/\(.metadata.name)"'
    ```
 
+   The command reads the Pods' specs only. For a workload whose spec sets no user, see
+   [Namespaces exempt from Pod Security](known-issues.md#namespaces-exempt-from-pod-security).
+
    Before it changes anything, `helm upgrade` stops at a DeviceClass other than
    `dra.voip` that the chart's policy would refuse, and names that one class. To find
    such classes before `make apply-crds`, run the `helm upgrade` below with
