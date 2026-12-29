@@ -36,6 +36,7 @@ func TestFaultsJSON(t *testing.T) {
 		{"M17/before-child", `[{"point":"relay/before-child","action":"pause","file":"/var/lib/dra-voip/journal/release-relay-before-child","count":1}]`},
 		{"NG05", `[{"point":"gate/offer-admitted","action":"pause","file":"/var/lib/dra-voip/journal/release-gate-offer-admitted","count":1}]`},
 		{"NG11/tombstone", `[{"point":"gate/offer-reply-held","action":"delay","delay":"1s","count":1},` +
+			`{"point":"drain/before-close","action":"pause","file":"/var/lib/dra-voip/journal/release-drain-before-close","count":1},` +
 			`{"point":"gate/own-delete-held","action":"hold","file":"/var/lib/dra-voip/journal/release-gate-own-delete-held","count":1},` +
 			`{"point":"gate/request-read","command":"delete","action":"pause","file":"/var/lib/dra-voip/journal/release-gate-request-read","count":1}]`},
 	} {

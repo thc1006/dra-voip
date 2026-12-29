@@ -73,8 +73,11 @@ var faults = map[string][]entry{
 	"M14": {{Point: fault.GateRequestRead, Command: "offer", Call: "m14h-", Action: "delay", Delay: "750ms", Count: 1}},
 	// The reply comes after the gate's deadline, so the gate owes a delete.
 	// Kamailio's delete would clear the tombstone too, so it is held as well.
+	// Kamailio pings the held gate and answers no sample meanwhile, so R
+	// closes only after a round of pings.
 	"NG11/tombstone": {
 		{Point: fault.GateOfferReplyHeld, Action: "delay", Delay: "1s", Count: 1},
+		pause(fault.DrainBeforeClose, ""),
 		{Point: fault.GateOwnDeleteHeld, Action: "hold", File: Release(fault.GateOwnDeleteHeld), Count: 1},
 		pause(fault.GateRequestRead, "delete"),
 	},

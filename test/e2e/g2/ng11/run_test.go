@@ -300,10 +300,11 @@ func TestTombstoneDrainedEarly(t *testing.T) {
 // The two deletes may be held in either order. Without one hit, or the
 // file, a run whose drain ended early still fails.
 func TestTombstoneHits(t *testing.T) {
-	const reply, own, kamailio = "gate/offer-reply-held delay\n", "gate/own-delete-held hold\n", "gate/request-read pause\n"
+	const reply, own, kamailio, drain = "gate/offer-reply-held delay\n", "gate/own-delete-held hold\n", "gate/request-read pause\n", "drain/before-close pause\n"
 	for _, tc := range []struct{ hits, want string }{
-		{reply + own + kamailio, "holds"}, {reply + kamailio + own, "holds"},
-		{own + reply + kamailio, "void"}, {reply + kamailio, "void"}, {reply + own + own + kamailio, "void"}, {"", "void"},
+		{reply + own + kamailio + drain, "holds"}, {reply + kamailio + own + drain, "holds"},
+		{own + reply + kamailio + drain, "void"}, {reply + own + drain + kamailio, "void"}, {reply + drain + own + kamailio, "void"},
+		{reply + kamailio + drain, "void"}, {reply + own + kamailio, "void"}, {reply + own + own + kamailio + drain, "void"}, {"", "void"},
 	} {
 		for _, early := range []bool{false, true} {
 			dir := runDir(t, -30*time.Second, "3")
@@ -361,7 +362,7 @@ func TestTombstoneMissingFile(t *testing.T) {
 		mod  func(file string) error
 	}{{"hold.log", os.Remove}, {"ng.journal", os.Remove}, {"ng.journal", cutLast}} {
 		file, dir := tc.file, runDir(t, -30*time.Second, "3")
-		hits := []byte("gate/offer-reply-held delay\ngate/own-delete-held hold\ngate/request-read pause\n")
+		hits := []byte("gate/offer-reply-held delay\ngate/own-delete-held hold\ngate/request-read pause\ndrain/before-close pause\n")
 		if err := errors.Join(os.WriteFile(filepath.Join(dir, "fault-hits.log"), hits, 0o600), tc.mod(filepath.Join(dir, file))); err != nil {
 			t.Fatal(err)
 		}
