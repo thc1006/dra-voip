@@ -49,6 +49,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/judge"
 	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
 	"github.com/thc1006/dra-voip/test/media/lab"
+	"github.com/thc1006/dra-voip/test/media/labctl"
 	"github.com/thc1006/dra-voip/test/media/nat"
 	"github.com/thc1006/dra-voip/test/media/offline"
 	"github.com/thc1006/dra-voip/test/media/runjson"
@@ -1175,6 +1176,60 @@ func TestWriteRunJSONRefusesInvalid(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(rc.Dir, "run.json")); !os.IsNotExist(err) {
 		t.Errorf("an invalid run.json was left: %v", err)
+	}
+}
+
+// A run whose case reverted worker-a does without that VM's steal time
+// samples, and any other run needs those of every machine.
+func TestWriteRunJSONReverted(t *testing.T) {
+	const (
+		revert = `{"vm": "worker-a", "name": "d14", "op": "revert", "started": "2026-12-07T12:00:30Z", "ended": "2026-12-07T12:00:31Z"}`
+		want   = "lab.stealTime: are for"
+	)
+	for _, tc := range []struct {
+		name, record, gone, want string
+	}{
+		{"reverted", revert, "worker-a", ""},
+		{"no revert", "", "worker-a", want},
+		{"another VM", revert, "worker-b", want},
+		{"a revert that goes on", "\n", "worker-a", "lab/reverted.json: unexpected end of JSON input"},
+		{"a snapshot", strings.Replace(revert, `"revert"`, `"snapshot"`, 1), "worker-a", `its step is "snapshot", not a revert`},
+		{"before the run", strings.Replace(revert, "12:00:30", "11:00:30", 1), "worker-a", "lab.reverted.at: lies outside the run"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, d, rc := evidenceRun(t)
+			rc.Reverted = filepath.Join(t.TempDir(), "revert.json")
+			if tc.record != "" {
+				writeFile(t, rc.Reverted, tc.record)
+			}
+			if err := os.Remove(filepath.Join(rc.Dir, "lab", "steal-"+tc.gone+".txt")); err != nil {
+				t.Fatal(err)
+			}
+			err := fmt.Sprint(labOps{d}.writeRunJSON(rc, s, evidenceCall))
+			if tc.want == "" && regexp.MustCompile(`lab\.(stealTime|reverted)|reverted\.json`).MatchString(err) || !strings.Contains(err, tc.want) {
+				t.Errorf("writeRunJSON() = %s, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// run.json names the VM, the time and the record of the case's revert.
+func TestEvidenceReverted(t *testing.T) {
+	s, d, rc := evidenceRun(t)
+	rc.Reverted = "revert.json"
+	at := s.Start.Add(25 * time.Second)
+	if err := lab.WriteRecord(filepath.Join(rc.Dir, revertedFile), labctl.WorkerStep{VM: "worker-a", Op: "revert", Started: at}); err != nil {
+		t.Fatal(err)
+	}
+	r, err := Evidence(s, d, rc, evidenceCall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (runjson.Reverted{VM: "worker-a", At: at, Record: "reverted"}); r.Lab.Reverted == nil || *r.Lab.Reverted != want {
+		t.Errorf("reverted %+v, want %+v", r.Lab.Reverted, want)
+	}
+	if !slices.ContainsFunc(r.Files, func(f runjson.File) bool { return f.ID == "reverted" && f.Path == revertedFile }) {
+		t.Errorf("no %s in the files", revertedFile)
 	}
 }
 
