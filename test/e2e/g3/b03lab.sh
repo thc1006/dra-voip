@@ -150,10 +150,10 @@ our_changes() {
 }
 
 # beside NAME CHANGES places a call into OUT_DIR/NAME and runs CHANGES
-# while it goes on.
+# while it goes on. The install has made OUT_DIR/kubevoip for its own files.
 beside() {
   local out=$top/$1
-  mkdir "$out"
+  mkdir -p "$out"
   log "a call through $1"
   sockets before
   call_start

@@ -81,6 +81,10 @@ esac
 				filepath.Join(stage, "bin", "sipcase"): fakeSipcase(log),
 			})
 			out := t.TempDir()
+			// The install keeps its files of KubeVoIP there.
+			if err := os.Mkdir(filepath.Join(out, "kubevoip"), 0o755); err != nil {
+				t.Fatal(err)
+			}
 			cmd := exec.Command("./b03lab.sh", out)
 			cmd.Env = append(append(os.Environ(), env...), "B03_MODE="+tc.mode, "B03_BEFORE=1", "B03_AFTER=1", labfake.FastSleep(t))
 			if b, err := cmd.CombinedOutput(); err != nil {
