@@ -627,6 +627,8 @@ var upgradeFiles = map[string]g1.Files{
 	"upgrade-media-rollback":  {},
 	"upgrade-media-upgrade-2": {},
 	upgradeEnded:              {},
+	upgradeSet:                {Reads: []string{"marks.tsv"}},
+	upgradeRelay:              {},
 	"upgrade-relays-kept":     {Reads: []string{"relays-before.json", "ledgers-before.json"}},
 	"upgrade-blocks-kept": {Reads: []string{"schemas.txt", "relayepochs-before.json", "resourceslices-before.json",
 		"blockquarantines-before.json", "resourceclaims-before.json"}},
@@ -686,6 +688,7 @@ func JudgeUpgrade(dir string) ([]g1.Observation, error) {
 	if len(ended.Reasons) > 0 {
 		kept = append(kept, ended)
 	}
+	kept = append(kept, upgradeWaits(dir, u)...)
 	// None of these depends on when the steps ran.
 	kept = append(kept, UpgradeRelaysKept(u), UpgradeBlocksKept(u), UpgradePodsRunning(u), UpgradeAbortedKept(u))
 	// relay-2.2 was Ready before the first step, and the log was read then.
