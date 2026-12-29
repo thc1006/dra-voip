@@ -178,6 +178,7 @@ func judgeRuns(t *testing.T, judge func(string) error, passing func() controlRun
 	t.Helper()
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			r := passing()
 			r.files = maps.Clone(r.files)
 			tc.change(&r)

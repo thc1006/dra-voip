@@ -34,6 +34,7 @@ import (
 // TestRelayLog judges the relay logs of the lab check run whose call
 // relay-1 carried.
 func TestRelayLog(t *testing.T) {
+	t.Parallel()
 	const offer = "[1797482077.152058] INFO: [PZODb5GaK8rBClTtsWhQaAj8GMOc.xyi]: [control] Received command 'offer' from 127.0.0.1:35548\n"
 	cut := func(relay, line string) func(*run) {
 		return func(r *run) {

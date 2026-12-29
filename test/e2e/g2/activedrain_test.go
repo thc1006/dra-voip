@@ -218,6 +218,7 @@ func TestActiveDrain(t *testing.T) {
 		}, want: []string{"RelayEpoch re-1 went from Draining back to Registrable", "block b0 went to Cleaning at 12:02:05, not after the drain complete at 12:02:06"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			r := passingDrain()
 			tc.change(&r)
 			err := ActiveDrain(r.write(t))

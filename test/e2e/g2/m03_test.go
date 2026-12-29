@@ -642,6 +642,7 @@ func TestM03ObjectsOnly(t *testing.T) {
 // Without a file of relay-2, or with a part of it, a good run is void and
 // one with a second rtpengine on relay-1 still fails.
 func TestM03LostFiles(t *testing.T) {
+	t.Parallel()
 	second := sharedRun()
 	second.Relays[0].After = append(second.Relays[0].After, Process{PID: 13, Ticks: 12, Comm: "rtpengine"})
 	addSocket(&second, "offers", `udp UNCONN 0 0 0.0.0.0:2223 0.0.0.0:* users:(("rtpengine",pid=13,fd=6))`)

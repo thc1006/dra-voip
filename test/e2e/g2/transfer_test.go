@@ -94,6 +94,7 @@ func (r transferRun) write(t *testing.T) string {
 }
 
 func TestTransfer(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name string
 		edit func(r *transferRun)
@@ -134,6 +135,7 @@ func TestTransfer(t *testing.T) {
 // A file that is missing, empty or cut fails the setup and hides nothing
 // that the path's files show.
 func TestTransferEvidence(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"record-before.json", "endpointownerships.json", "relayepoch-old.json", "relayepoch-old-after.json", "events.json", "transfer-time.txt", "sets-watch.jsonl"} {
 		r := passingTransfer()
 		r.path.heard["ua-a"] = "ua-a"

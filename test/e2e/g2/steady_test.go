@@ -133,6 +133,7 @@ func TestSteady(t *testing.T) {
 // Throughout looks at each second and Heard at the middle one, which is
 // from 14.5 s to 15.5 s here. path judge -refreshed wants Throughout alone.
 func TestThroughout(t *testing.T) {
+	t.Parallel()
 	top := topology.G0a()
 	c := g0a.Call{Caller: "ua-a", Callee: "ua-b", Duration: 30 * time.Second}
 	for _, tc := range []struct {
