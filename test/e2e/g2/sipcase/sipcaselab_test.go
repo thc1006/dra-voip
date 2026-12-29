@@ -39,6 +39,8 @@ esac
 case "$*" in
   *" create -f -") jq -r '"relay \(.metadata.namespace)/\(.metadata.name) on \(.spec.nodeNames)"' >>"$CALLS" ;;
   *"get -n voip-ns1 pod relay-1 -o jsonpath"*) echo claim-relay-1 ;;
+  *"get -n voip-ns1 pod relay-1 -o json") echo '{"kind": "Pod"}'; exit ${POD_EXIT:-0} ;;
+  *"logs -n voip-ns1 relay-1 -c relay") echo "holding an epoch"; exit ${LOG_EXIT:-0} ;;
   *" resourceclaim -o json claim-relay-1") echo '{"metadata": {"uid": "claim-relay-1"}}' ;;
   *"get setauthorities -o json") echo '{"items": [{"spec": {"claimUID": "claim-relay-1", "candidate": true, "revision": 1}, "status": {"revision": 1, "readBack": "Matched"}}]}' ;;
   *"get relayepochs -o json") echo '{"items": [{"spec": {"claimUID": "claim-relay-1", "epoch": "e1", "node": "worker-a", "block": "b1"}}]}' ;;
@@ -67,6 +69,10 @@ func sipcaseLab(t *testing.T, variant string, env ...string) (out, calls string,
 		filepath.Join(bin, "ssh"): `#!/bin/bash
 read -r cmd
 echo "ssh ${*: -3:1} $cmd" >>"$CALLS"
+if [[ $cmd == "ss "* ]]; then
+  printf 'UNCONN 0 0 10.77.0.11:%d 0.0.0.0:*\n' 25101 30000 30099 30100
+  exit
+fi
 if [[ $cmd == *"exec tcpdump"* ]]; then
   echo "listening on it" >&2
   counted=
@@ -194,6 +200,7 @@ func TestSipcaseLab(t *testing.T) {
 		queried          bool
 	}{
 		{"m13-refuse", " -a OUT/scripts/ua-a.json -b OUT/scripts/ua-b.json", []string{"m13-bye", "m13-reinvite-1", "m13-reinvite-2"}, true},
+		{"m19-refuse", " -a OUT/scripts/ua-a.json -b OUT/scripts/ua-b.json", []string{"m13-bye", "m13-reinvite-1", "m13-reinvite-2"}, true},
 		{"ng14-cancel", " -a OUT/scripts/ua-a.json -b OUT/scripts/ua-b.json", []string{"ng14-bye", "ng14-reinvite-1", "ng14-reinvite-2"}, true},
 		{"ng13-refused", " -a OUT/scripts/ua-a.json", []string{"ng13-bye", "ng13-reinvite-1", "ng13-reinvite-2"}, false},
 	} {
@@ -230,6 +237,15 @@ func TestSipcaseLab(t *testing.T) {
 			waits := []string{"10.000", "20.000", "25.000", "30.000"}
 			if !c.queried {
 				waits = slices.Delete(waits, 2, 3)
+			}
+			if c.variant == "m19-refuse" {
+				waits = []string{"8.000", "10.000", "15.000", "20.000", "25.000", "26.000", "30.000"}
+				for f, want := range map[string]string{"relay-pod.json": `{"kind": "Pod"}`, "relay.log": "holding an epoch", "sockets/after-2.txt": "10.77.0.11:30100",
+					"steps.txt": "media sockets of the relay before: 2\nmedia sockets of the relay after-1: 2\n"} {
+					if b, err := os.ReadFile(filepath.Join(out, f)); err != nil || !strings.Contains(string(b), want) {
+						t.Errorf("%s = %q, %v; want %q in it", f, b, err, want)
+					}
+				}
 			}
 			if got := sleeps(calls); !slices.Equal(got, waits) {
 				t.Errorf("waits %q, want %q", got, waits)
@@ -373,6 +389,13 @@ func TestSipcaseLabFails(t *testing.T) {
 		steps, _ := os.ReadFile(filepath.Join(out, "steps.txt"))
 		if err != nil || !strings.Contains(string(steps), want) {
 			t.Errorf("%s: %v, steps\n%s\nwant %q in them and no error", env, err, steps, want)
+		}
+	}
+	// What was only partly read is not the relay's Pod or log.
+	for env, f := range map[string]string{"POD_EXIT=1": "relay-pod.json", "LOG_EXIT=1": "relay.log"} {
+		out, _, err := sipcaseLab(t, "m19-refuse", env)
+		if _, serr := os.Stat(filepath.Join(out, f)); err != nil || !os.IsNotExist(serr) {
+			t.Errorf("%s: %v, %s: %v; want no such file and no error", env, err, f, serr)
 		}
 	}
 	for _, c := range []struct {
