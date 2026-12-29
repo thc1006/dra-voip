@@ -457,11 +457,11 @@ func (o labOps) wantImages() []WantImage {
 	return w
 }
 
-// pjsuaDigest is the config digest of the pjsua image the build loaded,
-// empty when it loaded none.
-func (o labOps) pjsuaDigest() string {
+// pjsuaDigest is the config digest of pjsua image ref in the build, empty
+// when it loaded none.
+func (o labOps) pjsuaDigest(ref string) string {
 	for _, w := range o.wantImages() {
-		if w.Ref == g0a.PjsuaImage {
+		if w.Ref == ref {
 			return w.ConfigDigest
 		}
 	}
@@ -513,10 +513,11 @@ func (o labOps) checkImages(ctx context.Context, rc RunContext, c g0a.Call) []st
 	} else {
 		bad = append(bad, CheckRunningImages(got, o.wantImages(), rc.RunID)...)
 	}
-	want := o.pjsuaDigest()
+	_, ref := rc.Item.pjsua()
+	want := o.pjsuaDigest(ref)
 	for _, vm := range []string{"ua-1", "ua-2"} {
 		v, _ := o.d.Lab.VM(vm)
-		if err := CheckUAImage(ctx, RemoteRuntime(o.d.Exec, o.d.SSH, v.Mgmt), g0a.PjsuaImage, want); err != nil {
+		if err := CheckUAImage(ctx, RemoteRuntime(o.d.Exec, o.d.SSH, v.Mgmt), ref, want); err != nil {
 			bad = append(bad, fmt.Sprintf("%s: %v", vm, err))
 		}
 	}
@@ -684,7 +685,8 @@ func (o labOps) call(ctx context.Context, rc RunContext, c g0a.Call, ended <-cha
 			return time.Time{}, err
 		}
 	}
-	want := o.pjsuaDigest()
+	_, ref := rc.Item.pjsua()
+	want := o.pjsuaDigest(ref)
 	start := func(ua uaRun) error {
 		vm, err := o.d.Lab.HostOf(ua.name)
 		if err != nil {
@@ -946,6 +948,9 @@ func uaRuns(t topology.Topology, rc RunContext, c g0a.Call) ([]uaRun, error) {
 		s.HostNetwork, s.Netns = false, lab.UANatNetns
 	}
 	uas := append(callees, callers...)
+	for i := range uas {
+		_, uas[i].spec.Image = rc.Item.pjsua()
+	}
 	uas[0].spec.Env = su.wrapperEnv()
 	if su.killed {
 		// SIGKILL, in place of q.

@@ -228,6 +228,24 @@ func TestEvidenceImages(t *testing.T) {
 	}
 }
 
+// run.json has the build of the pjsua that the item's UAs run.
+func TestEvidencePjsuaDTLS(t *testing.T) {
+	s, d, rc := evidenceRun(t)
+	rc.Item = &Item{Item: baseline.Item{CaseID: "M01-DTLS"}}
+	writePjsuaBuild(t, rc.Dir)
+	for name, body := range map[string]string{"configure-args.txt": "--with-ssl\n", "conf-backend.txt": "PJMEDIA_CONF_SWITCH_BOARD_BACKEND\n",
+		"config-site.sha256": strings.Repeat("d", 64) + "  config_site.h\n"} {
+		writeFile(t, filepath.Join(rc.Dir, "images", "pjsua-dtls", name), body)
+	}
+	r, err := Evidence(s, d, rc, evidenceCall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := r.Build.Pjsua; p == nil || p.ConfigSiteSHA256 != runjson.SHA256(strings.Repeat("d", 64)) {
+		t.Errorf("pjsua build %+v, want pjsua-dtls's", p)
+	}
+}
+
 func TestEvidenceProcesses(t *testing.T) {
 	s, d, rc := evidenceRun(t)
 	// A call that never ended, as when a UA did not start, ran no process.

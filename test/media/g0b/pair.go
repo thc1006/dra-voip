@@ -146,7 +146,7 @@ func RunPair(ctx context.Context, d Deps, dir, runID string, p Pair) (err error)
 		_, cerr := caps.Stop(sctx)
 		err = errors.Join(err, perr, cerr)
 	}()
-	want := labOps{d}.pjsuaDigest()
+	want := labOps{d}.pjsuaDigest(g0a.PjsuaImage)
 	start := func(uas []uaRun) error {
 		for _, ua := range uas {
 			vm, _ := d.Lab.HostOf(ua.name)

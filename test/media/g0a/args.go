@@ -32,6 +32,7 @@ import (
 const (
 	// Built by hack/build-images.sh.
 	PjsuaImage     = "localhost/dra-voip/pjsua:2.18-35-g24abb067"
+	PjsuaDTLSImage = "localhost/dra-voip/pjsua-dtls:2.18-35-g24abb067" // PjsuaImage with OpenSSL
 	RTPengineImage = "localhost/dra-voip/rtpengine:mr26.0.1.33"
 	// RTPengine263Image has rollback; only tests with the rtpengine263 tag run it.
 	RTPengine263Image = "localhost/dra-voip/rtpengine-26.3:mr26.3.1.8"
@@ -138,6 +139,10 @@ func uri(t topology.Topology, ua topology.UA) string {
 // SRTPArgs make pjsua require SDES SRTP with SIP over UDP (pjsua.h L333),
 // of G2's suite alone.
 var SRTPArgs = []string{"--use-srtp=2", "--srtp-secure=0", "--srtp-suite=AES_CM_128_HMAC_SHA1_80"}
+
+// DTLSArgs make the pjsua of PjsuaDTLSImage require DTLS-SRTP with SIP over
+// UDP.
+var DTLSArgs = []string{"--use-srtp=2", "--srtp-secure=0", "--srtp-keying=1"}
 
 // CallerArgs returns the caller's pjsua arguments.
 func CallerArgs(t topology.Topology, c Call) ([]string, error) {
