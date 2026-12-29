@@ -209,7 +209,8 @@ lines for an address before networks.
 {{- if hasSuffix "proxy" $l -}}
 {{- $proxies = append $proxies $line -}}
 {{- $_ := set $own (join " " $n) true -}}
-{{- else -}}
+{{- /* Kamailio uses no line of group 2 for one port. */ -}}
+{{- else if or (eq $line.group "1") (eq $line.port "0") -}}
 {{- $uas = append $uas $line -}}
 {{- end -}}
 {{- end -}}
@@ -217,10 +218,14 @@ lines for an address before networks.
 {{- range $u := $uas -}}
 {{- range $p := $proxies -}}
 {{- $size := max $u.size $p.size -}}
-{{- $clash := or (eq $u.port $p.port) (eq $u.port "0") (eq $p.port "0") -}}
+{{- /* A network line names no single user agent, so its port does not matter. */ -}}
+{{- $clash := or (gt $u.size 1) (eq $u.port $p.port) (eq $u.port "0") (eq $p.port "0") -}}
 {{- if lt $u.size $p.size -}}
 {{- /* A user agent in a network of proxies, but group 2 must not widen one port to all. */ -}}
-{{- $clash = and (eq $u.group "2") (eq $u.port "0") (eq $p.group "1") (ne $p.port "0") -}}
+{{- $clash = and (eq $u.group "2") (eq $p.group "1") (ne $p.port "0") -}}
+{{- if and (not $clash) (gt $u.size 1) (eq (div $u.ip $size) (div $p.ip $size)) -}}
+{{- fail (printf "kamailio.uaList: the network of %q is inside that of %q: give each user agent in it a line with mask 32 instead" $u.text $p.text) -}}
+{{- end -}}
 {{- end -}}
 {{- if and $clash (eq (div $u.ip $size) (div $p.ip $size)) -}}
 {{- $want := printf "%s %s 32 0" $u.group $p.address -}}

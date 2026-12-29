@@ -471,7 +471,10 @@ callees, such a failure is enough if it comes before the other callee answers.
 
 Every line then has the form `<group> <IPv4> [<mask> [<port>]] [<tag>]`, with group 1 or 2,
 a mask from 1 to 32, the tag `ua` or `proxy`, and no leading zeros. A line without a mask has
-mask 32. Port 0, or none, is every port. Give the tag `proxy` to
+mask 32. Port 0, or none, is every port. A line of group 2 for one port without the tag does
+not count below: Kamailio does not use it.
+
+Give the tag `proxy` to
 
 - each line of the proxy's address for its port or for every port, also in group 2,
 - each line of group 2 for every port inside a network that has the tag for one port in
@@ -480,9 +483,11 @@ mask 32. Port 0, or none, is every port. Give the tag `proxy` to
   the address and not the tag.
 
 The chart refuses a list without them and names the line. A user agent may have a line of
-its own for another port of the address. One inside a network with the tag `proxy` needs a
-line in the same group as the network's, with mask 32; Kamailio may not reach any other. As
-with any change to the list, restart Kamailio afterwards.
+its own for another port of the address.
+
+If proxies are listed as a network, no other network line may share an address with it without
+the tag. A user agent inside it needs a line in the same group, with mask 32; Kamailio may
+not reach any other. As with any change to the list, restart Kamailio afterwards.
 
 ## Clearing a claim that kubelet never unprepares
 
