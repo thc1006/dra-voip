@@ -165,9 +165,9 @@ type link struct {
 // API server.
 type heldCall struct {
 	method, object string
-	held           chan []byte   // gets its body
-	send           chan struct{} // closed to send it on
-	code           chan int      // the API server's status
+	held           chan []byte // gets its body
+	send           chan bool   // sends it on; false loses its reply
+	code           chan int    // the API server's status
 }
 
 func (c *cluster) newLink(t *testing.T) *link {
@@ -193,8 +193,9 @@ func (c *cluster) newLink(t *testing.T) *link {
 		}
 		body, _ := io.ReadAll(r.Body)
 		h.held <- body
+		var reply bool
 		select {
-		case <-h.send:
+		case reply = <-h.send:
 		case <-t.Context().Done():
 			return
 		}
@@ -204,6 +205,9 @@ func (c *cluster) newLink(t *testing.T) *link {
 		rec := httptest.NewRecorder()
 		proxy.ServeHTTP(rec, r)
 		h.code <- rec.Code
+		if !reply {
+			panic(http.ErrAbortHandler)
+		}
 		maps.Copy(w.Header(), rec.Header())
 		w.WriteHeader(rec.Code)
 		_, _ = w.Write(rec.Body.Bytes())
@@ -215,7 +219,7 @@ func (c *cluster) newLink(t *testing.T) *link {
 
 // hold holds the next request of method whose path ends with object.
 func (l *link) hold(method, object string) *heldCall {
-	h := &heldCall{method: method, object: object, held: make(chan []byte, 1), send: make(chan struct{}), code: make(chan int, 1)}
+	h := &heldCall{method: method, object: object, held: make(chan []byte, 1), send: make(chan bool, 1), code: make(chan int, 1)}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.next = h
