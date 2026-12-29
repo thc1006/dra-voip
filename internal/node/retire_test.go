@@ -28,6 +28,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	resourceapi "k8s.io/api/resource/v1"
@@ -203,6 +204,29 @@ func TestRunRetiresBlock(t *testing.T) {
 	r := startRun(t, tn)
 	r.devices(t, 1)
 	tn.retireSpec()
+	r.devices(t, 0)
+}
+
+// A node whose address is retired runs on after a restart in a new boot,
+// and its block is retired and listed.
+func TestRunRetiredAddress(t *testing.T) {
+	t.Parallel()
+	tn, dir := newTestNode(t), t.TempDir()
+	tn.api.eo = testEO()
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+	r := startRunIn(t, tn, dir)
+	r.devices(t, 1)
+	if err := r.stop(); err != nil {
+		t.Fatal(err)
+	}
+	tn.retireAddress()
+	tn.BootID = otherUID
+	r = startRunIn(t, tn, dir)
+	for deadline := time.Now().Add(publishWait); len(tn.record().Status.RetiredBlocks) != 1; time.Sleep(20 * time.Millisecond) {
+		if len(r.done) > 0 || time.Now().After(deadline) {
+			t.Fatalf("record %+v, Run %v; want its block retired and Run running", tn.record().Status, r.stop())
+		}
+	}
 	r.devices(t, 0)
 }
 

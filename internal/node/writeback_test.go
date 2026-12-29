@@ -99,6 +99,58 @@ func TestWriteBackRetired(t *testing.T) {
 	}
 }
 
+// The record of a retired address is written back in a round and at a
+// start, which lists its retired block. The record stays frozen.
+func TestWriteBackRetiredAddress(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		setup func(*testing.T, *testNode)
+	}{
+		{"row 8", func(_ *testing.T, tn *testNode) { tn.restore(&v1alpha1.EndpointOwnership{Spec: testEO().Spec}) }},
+		{"row 12, a new boot", func(t *testing.T, tn *testNode) { tn.reboot(t) }},
+		{"row 14", func(t *testing.T, tn *testNode) {
+			before := tn.record()
+			err := tn.Ledger.Update(func(tx reconcile.Tx) error {
+				return tn.Reconcile.Tighten(tx, reconcile.Change{Block: testBlock, ToState: "Available", Reason: "Test"})
+			})
+			if err := errors.Join(err, tn.Reconcile.SyncTightenings(t.Context())); err != nil {
+				t.Fatal(err)
+			}
+			tn.restore(before)
+		}},
+		{"row 12, the block Retired before", func(t *testing.T, tn *testNode) {
+			before := tn.record()
+			tn.retireSpec()
+			tn.round(t)
+			if tn.syncedRetired(t) == nil {
+				t.Fatal("the block was not retired")
+			}
+			tn.restore(before)
+			tn.round(t)
+		}},
+	} {
+		for _, start := range []bool{false, true} {
+			tn := newServedNode(t)
+			c.setup(t, tn)
+			tn.retireAddress()
+			if start {
+				if err := tn.reconcileStart(t.Context(), tn.record()); err != nil {
+					t.Errorf("%s: start: %v", c.name, err)
+				}
+			}
+			tn.round(t)
+			tn.round(t)
+			st := tn.record().Status
+			if g, err := tn.gen(t); err != nil || st.Generation != int64(g.LocalGen) || g.LocalGen != g.AckedGen || st.BootNonce != tn.Reconcile.BootNonce.String() {
+				t.Errorf("%s, start %t: record %+v at local generations %+v, %v; want it at both, of this boot", c.name, start, st, g, err)
+			}
+			if want := []v1alpha1.RetiredBlock{{Name: testBlock, Clean: true}}; !slices.Equal(st.RetiredBlocks, want) || !tn.frozen.Load() {
+				t.Errorf("%s, start %t: retiredBlocks %+v, frozen %t; want %+v, frozen", c.name, start, st.RetiredBlocks, tn.frozen.Load(), want)
+			}
+		}
+	}
+}
+
 // A record that went back to before a grant leaves the block with its
 // claim, and no other claim gets it.
 func TestWriteBackHeld(t *testing.T) {

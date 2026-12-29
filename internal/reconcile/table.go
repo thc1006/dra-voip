@@ -19,6 +19,7 @@ limitations under the License.
 package reconcile
 
 import (
+	"cmp"
 	"slices"
 
 	"github.com/thc1006/dra-voip/internal/ids"
@@ -105,7 +106,8 @@ const NoConclusion = 0
 // Decision is the row of the table that applies. Below row 4, Under4 has
 // the one of rows 5, 10, 11 and 13 that also applies. KeepInit says the
 // intent of row 5 is an initialization; below row 4 it is the only kind
-// completed, not abandoned. Row 11 goes on down the table to row Then.
+// completed, not abandoned. Row 11, and row 1 of a retired address, go on
+// down the table to row Then.
 type Decision struct {
 	Row      int
 	Under4   []int
@@ -116,8 +118,13 @@ type Decision struct {
 // Evaluate returns the first row of the reconcile table that matches.
 func Evaluate(l Local, e External) Decision {
 	// The CRD requires an owner; without one there is no O to compare.
-	if !e.Exists || e.RetiredIP || len(e.Owners) == 0 {
+	if !e.Exists || len(e.Owners) == 0 {
 		return Decision{Row: 1}
+	}
+	if e.RetiredIP {
+		e.RetiredIP = false
+		d := Evaluate(l, e)
+		return Decision{Row: 1, KeepInit: d.KeepInit, Then: cmp.Or(d.Then, d.Row)}
 	}
 	o := e.Owners[len(e.Owners)-1]
 	switch {

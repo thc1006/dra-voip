@@ -17,6 +17,7 @@ limitations under the License.
 package reconcile
 
 import (
+	"reflect"
 	"slices"
 	"testing"
 
@@ -121,6 +122,33 @@ func fresh(l *Local, e *External) {
 	e.Owners = e.Owners[1:]
 	e.Generation, e.WriterIncarnation = 0, 0
 	e.TxnID, e.WriteID, e.BootNonce = ids.TxnID{}, ids.WriteID{}, ids.Nonce{}
+}
+
+// The record of a retired address is row 1 whatever else it shows, and
+// Then is the row it would have in service.
+func TestRetiredIPThen(t *testing.T) {
+	init := Intent{TxnID: ids.TxnID{1}, Init: true, Attempts: []ids.WriteID{{7: 9, 8: 1}}}
+	for _, c := range []struct {
+		name string
+		edit func(*Local, *External)
+		want Decision
+	}{
+		{"no local record", func(l *Local, e *External) { l.HasRecord = false }, Decision{Row: 1, Then: 9}},
+		{"owner on another machine", func(l *Local, e *External) { e.Owners[1].MachineUUID = otherMachine }, Decision{Row: 1, Then: 3}},
+		{"unacknowledged conflict", func(l *Local, e *External) { e.UnackedConflicts = 1 }, Decision{Row: 1, Then: 4}},
+		{"initialization took effect", func(l *Local, e *External) { l.OpenIntents = []Intent{init} }, Decision{Row: 1, KeepInit: true, Then: 5}},
+		{"never written", func(l *Local, e *External) { e.WriterIncarnation = 0 }, Decision{Row: 1, Then: 8}},
+		{"abandoned CAS ahead", func(l *Local, e *External) { l.Abandoned[e.TxnID], e.Generation = true, 6 }, Decision{Row: 1, Then: 12}},
+		{"normal", func(l *Local, e *External) {}, Decision{Row: 1, Then: 12}},
+		{"generation went back", func(l *Local, e *External) { e.Generation = 4 }, Decision{Row: 1, Then: 14}},
+	} {
+		l, e := normal()
+		c.edit(&l, &e)
+		e.RetiredIP = true
+		if got := Evaluate(l, e); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: %+v, want %+v", c.name, got, c.want)
+		}
+	}
 }
 
 func TestRows5To7(t *testing.T) {
