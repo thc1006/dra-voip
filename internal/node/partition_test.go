@@ -31,6 +31,7 @@ import (
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/thc1006/dra-voip/internal/locks"
@@ -295,6 +296,39 @@ func TestRunNotReadyUnreadPartition(t *testing.T) {
 	}
 	answers.Store(true)
 	r.waitReadyz(t, http.StatusOK, publishWait)
+}
+
+// The error of a block without a range names the CRDs only while the API
+// server does not serve AddressPartitions.
+func TestPartitionWithoutCRD(t *testing.T) {
+	tn, f, block := partitioned(t)
+	ranges := f.ranges
+	missing := &apierrors.StatusError{ErrStatus: metav1.Status{Status: metav1.StatusFailure, Code: http.StatusNotFound,
+		Reason: metav1.StatusReasonNotFound, Message: "404 page not found"}}
+	plain := apierrors.NewGenericServerResponse(http.StatusNotFound, "GET", schema.GroupResource{Group: "dra.voip", Resource: "addresspartitions"},
+		f.name, "404 page not found", 0, true)
+	for _, c := range []struct {
+		name   string
+		err    error
+		ranges []v1alpha1.AddressRange
+		hint   bool
+	}{
+		{"no CRD", missing, nil, true},
+		{"no object", nil, nil, false},
+		{"no CRD, a plain 404", plain, nil, true},
+		{"another range", nil, ranges[:1], false},
+	} {
+		f.err, f.ranges = c.err, c.ranges
+		if err := tn.AddBlocks(t.Context()); !errors.Is(err, errNoRange) || strings.Contains(err.Error(), "apply the CRDs") != c.hint {
+			t.Errorf("%s: AddBlocks: %v, want %v, with the CRDs named: %v", c.name, err, errNoRange, c.hint)
+		}
+		if _, ok := tn.stored(t, block); ok {
+			t.Errorf("%s: added a block without a range", c.name)
+		}
+	}
+	if events := strings.Join(tn.nodeEvents(t, "BlockNotPublished"), "\n"); !strings.Contains(events, "apply the CRDs") {
+		t.Errorf("BlockNotPublished Events %q, want one that names the CRDs", events)
+	}
 }
 
 // A claim can be allocated before its block is withdrawn.
