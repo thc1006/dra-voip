@@ -190,6 +190,20 @@ relays a call uses. It takes SIP only over UDP, and a new call only from the add
 stand in for a session border controller: put one in front of it when calls come from
 outside the cluster.
 
+## No registrations, and forking only for tests
+
+Kamailio keeps no registrations: it answers 405 to a REGISTER, and sends a call to the user
+agent in the INVITE's Request-URI. A proxy in front of it cannot make several user agents
+ring at once by sending it one INVITE for each: while Kamailio has a call, a second INVITE
+with the same Call-ID gets 400.
+
+`kamailio.fork`, off by default, is there for tests. With it, Kamailio also sends an initial
+INVITE to a second user agent when the htable `fork` has an entry for the INVITE's
+Request-URI ([values.yaml](../deployments/helm/dra-voip/values.yaml)). The whole Request-URI
+has to match, parameters included, and an entry adds one user agent at most. Nothing in the
+chart writes the table; a test writes it over RPC. It is only in Kamailio's memory, so it is
+empty after a restart of Kamailio until it is written again.
+
 ## A SIP proxy next to Kamailio gives no evidence
 
 A BYE, or a reply to one, counts as the end of a side's media only when it comes from the
