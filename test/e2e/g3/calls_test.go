@@ -18,10 +18,12 @@ package g3
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -32,7 +34,9 @@ import (
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/runjson"
+	"github.com/thc1006/dra-voip/test/media/tone"
 	"github.com/thc1006/dra-voip/test/media/topology"
+	"github.com/thc1006/dra-voip/test/media/wav"
 )
 
 // writeTwoCalls writes a run to dir in which ua-a's call c1 through relay-1
@@ -41,9 +45,11 @@ import (
 // and topology.
 func writeTwoCalls(t *testing.T, dir string, start int64, byes [2]int64, edit func(*runjson.Run, *lab.FinalVerdict, *topology.Topology)) {
 	t.Helper()
-	old := analyzeCall
-	analyzeCall = func(string, topology.Topology, g0a.Call) []g0a.Check { return []g0a.Check{{Name: "sip caller user"}} }
-	t.Cleanup(func() { analyzeCall = old })
+	old := analyzeCalls
+	analyzeCalls = func(_ string, _ topology.Topology, c, other g0a.Call) []g0a.Check {
+		return []g0a.Check{{Name: "sip caller user"}, {Name: c.Caller + " crosstalk"}, {Name: other.Caller + " crosstalk", Err: errors.New("not this call's")}}
+	}
+	t.Cleanup(func() { analyzeCalls = old })
 	top := topology.G0b()
 	top.Sets = map[string]int{"ua-a": 1, "ua-c": 2}
 	r := runjson.Run{CaseID: "crosstalk", RunID: "20261227T100000Z-a1b2"}
@@ -148,12 +154,49 @@ func TestTwoCalls(t *testing.T) {
 					failed = append(failed, s.Name+": "+s.Error)
 				}
 			}
+			if own := []string{"ua-a", "ua-c"}[i] + " crosstalk"; !slices.ContainsFunc(call.Smoke, func(s runjson.SmokeCheck) bool { return s.Name == own }) {
+				t.Errorf("%s: call %d has no check %q: %+v", tc.name, i, own, call.Smoke)
+			}
 			relay, deletes := relayDeletes(call)
 			if got := strings.Join(failed, ", "); got != tc.want[i] || call.Resolved.CallIDs[0] != fmt.Sprintf("c%d", i+1) || len(call.Directions) != 2 ||
 				firstBYE(call).Unix() != []int64{1180, 1190}[i] || relay != fmt.Sprintf("relay-%d", i+1) || len(call.NGRequests) != 2 || len(deletes) != 1 {
 				t.Errorf("%s: call %d is %q at %q, BYE %v, %d directions, NG %+v, failed %q; want its own, failed %q",
 					tc.name, i, call.Resolved.CallIDs[0], relay, firstBYE(call), len(call.Directions), call.NGRequests, got, tc.want[i])
 			}
+		}
+	}
+}
+
+// A tone of the other call in a UA's recording fails that UA's call alone.
+func TestCallChecksCrosstalk(t *testing.T) {
+	dir, f := t.TempDir(), tone.Frequencies
+	for ua, peer := range map[string]float64{"ua-a": f[1], "ua-b": f[0], "ua-c": f[3], "ua-d": f[2]} {
+		s := tone.Sine(peer, g0a.ToneAmplitude, 0, 8000, 3*8000)
+		if ua == "ua-a" {
+			for i, v := range tone.Sine(f[3], g0a.ToneAmplitude/10, 0, 8000, len(s)) {
+				s[i] += v
+			}
+		}
+		if err := os.MkdirAll(filepath.Join(dir, ua, "out"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := wav.Write(filepath.Join(dir, ua, "out", "rec.wav"), 8000, s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first, second := g0a.Call{Caller: "ua-a", Callee: "ua-b"}, g0a.Call{Caller: "ua-c", Callee: "ua-d"}
+	for _, tc := range []struct {
+		call, other g0a.Call
+		want        string
+	}{{first, second, "ua-a crosstalk false, ua-b crosstalk true"}, {second, first, "ua-c crosstalk true, ua-d crosstalk true"}} {
+		var got []string
+		for _, c := range callChecks(dir, topology.G0b(), tc.call, tc.other) {
+			if strings.HasSuffix(c.Name, " crosstalk") {
+				got = append(got, fmt.Sprintf("%s %t", c.Name, c.Err == nil))
+			}
+		}
+		if s := strings.Join(got, ", "); s != tc.want {
+			t.Errorf("crosstalk checks of %s's call: %s; want %s", tc.call.Caller, s, tc.want)
 		}
 	}
 }
