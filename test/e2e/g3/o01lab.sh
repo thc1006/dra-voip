@@ -74,8 +74,9 @@ if [[ $variant == reboot ]]; then
 fi
 load_counters() { on "$a" 'sudo nft -f -' <"$out/guide/counters.nft"; }
 new_plan() {
-  k get endpointownerships -o json >"$out/records.json"
-  m04 plan "$out/records.json" "${words[record]}" | jq '.records[0].blocks[-1].retired = false' >"${words[plan]}"
+  # errexit is off inside $( ).
+  k get endpointownerships -o json >"$out/records.json" || return
+  m04 plan "$out/records.json" "${words[record]}" | jq '.records[0].blocks[-1].retired = false' >"${words[plan]}" || return
   jq -r '.records[0].blocks[-1].name' "${words[plan]}"
 }
 quarantined() {
