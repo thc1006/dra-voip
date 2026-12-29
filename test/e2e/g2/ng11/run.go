@@ -83,7 +83,8 @@ func tombstone(dir, call string, l gatefault.Late) []g1.Observation {
 	l.Hold, oerr = gatefault.ReadHold(filepath.Join(dir, "hold.log"))
 	l.Journal, jerr = g2.WholeJournal(filepath.Join(dir, "ng.journal"))
 	held := slices.Contains(hits, own) && slices.Contains(hits, kamailio)
-	return []g1.Observation{read("ng11-faults", dir, errors.Join(herr, err, oerr, jerr)), tombstoned(call, l, held)}
+	fails, voids := gatefault.Tombstoned(call, "released deletes", l, held)
+	return []g1.Observation{read("ng11-faults", dir, errors.Join(herr, err, oerr, jerr)), g1.NewObservation("ng11-tombstone", fails, voids)}
 }
 
 // dialogs returns the samples of R's calls in dir's dialogs.log.

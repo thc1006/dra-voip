@@ -21,7 +21,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g2/gatefault"
 )
@@ -72,66 +71,6 @@ func held(variant, call string, samples []sample, l gatefault.Late) g1.Observati
 		voids = append(voids, fmt.Sprintf("%s was not established on another relay before the drain ended", call))
 	}
 	return g1.NewObservation("ng11-held", nil, voids)
-}
-
-// tombstoned judges ng11-tombstone: the gate set a tombstone when call's
-// first offer had an unknown outcome, no delete of call reached RTPengine
-// before the driver released both, which was after admission closed, and
-// neither the journal's seal nor the end of the drain came before the
-// tombstone was cleared. held says that both deletes were held, which a
-// whole backend.pcap without one shows too: else the one that was not may
-// have ended the drain early.
-func tombstoned(call string, l gatefault.Late, held bool) g1.Observation {
-	var set, open, unknown, sealed bool
-	var first string // the ID of call's first offer
-	for _, r := range l.Journal {
-		if sealed = r.Kind == journal.Seal; sealed {
-			break
-		}
-		if r.CallID != call {
-			continue
-		}
-		switch r.Kind {
-		case journal.Request:
-			if first == "" {
-				first = r.ID
-			}
-		case journal.Unknown:
-			unknown = unknown || r.ID == first
-		case journal.TombstoneSet:
-			set, open = true, true
-		case journal.TombstoneClear:
-			open = false
-		}
-	}
-	var fails, voids []string
-	switch {
-	case sealed && open:
-		fails = append(fails, "the journal was sealed with "+call+"'s tombstone open")
-	case sealed && unknown && !set:
-		fails = append(fails, "the journal has no tombstone of "+call+", whose first offer had an unknown outcome")
-	case !set:
-		voids = append(voids, "the journal has no tombstone of "+call)
-	case open:
-		voids = append(voids, call+"'s tombstone was not cleared")
-	}
-	freed, ok := gatefault.At(l.Hold, "released deletes")
-	if !ok || l.Closed.At.IsZero() || !l.Closed.At.Before(freed) {
-		return g1.NewObservation("ng11-tombstone", fails, append(voids, "admission did not close before the driver released the deletes"))
-	}
-	held = held || set && l.BackendErr == nil
-	for _, d := range l.Backend {
-		for _, m := range d.Messages {
-			if m.Value["command"] == "delete" && m.Value["call-id"] == call && m.At.Before(freed) {
-				held = false
-				voids = append(voids, fmt.Sprintf("the gate sent %s's delete at %s, before the driver released it", call, m.At.UTC().Format(time.TimeOnly)))
-			}
-		}
-	}
-	if held && !l.Drained.IsZero() && l.Drained.Before(freed) {
-		fails = append(fails, fmt.Sprintf("the drain ended at %s, before the driver released the deletes", l.Drained.UTC().Format(time.TimeOnly)))
-	}
-	return g1.NewObservation("ng11-tombstone", fails, voids)
 }
 
 // released judges ng11-released: the drain did not end while Kamailio had
