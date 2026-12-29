@@ -152,6 +152,8 @@ var cases = []g3.Case{
 		{Name: "ringing-sigkill", Env: []string{"M07_VARIANT=sigkill", "M07_CALL=ringing"}, Install: withSIPp},
 		{Name: "bye-sigterm", Env: []string{"M07_VARIANT=sigterm", "M07_CALL=bye"}, Install: withSIPp},
 		{Name: "bye-sigkill", Env: []string{"M07_VARIANT=sigkill", "M07_CALL=bye"}, Install: withSIPp},
+		{Name: "ack-sigterm", Env: []string{"M07_VARIANT=sigterm", "M07_CALL=ack"}, Install: withSIPp},
+		{Name: "ack-sigkill", Env: []string{"M07_VARIANT=sigkill", "M07_CALL=ack"}, Install: withSIPp},
 	}},
 	// M10's driver starts the relays itself.
 	{ID: "M10", LabDriver: "test/e2e/g2/gatefault-lab.sh", G2: true, RelayFaults: true, Blocks: 2, Variants: []g3.Variant{

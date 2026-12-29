@@ -14,7 +14,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Usage: M07_VARIANT=sigterm|sigkill [M07_CALL=new|api|ringing|bye] KUBECONFIG=FILE LAB_STATE=DIR STAGE=DIR test/e2e/g3/m07lab.sh OUT_DIR 3<LAB_LOCK
+# Usage: M07_VARIANT=sigterm|sigkill [M07_CALL=new|api|ringing|bye|ack] KUBECONFIG=FILE LAB_STATE=DIR STAGE=DIR test/e2e/g3/m07lab.sh OUT_DIR 3<LAB_LOCK
 #
 # M07 on the lab, on the G2 path that hack/lab/g3.sh installed with one
 # block on each worker: Kamailio restarted while calls run. g0run's item
@@ -33,9 +33,12 @@
 # oracle call of 20 s follows on a Ready Pod. With M07_CALL=new, no call
 # runs at the kill. M07_CALL=api is that with the API server on cp stopped
 # before the kill, and started once 50 of SIPp's calls got 503 or 120 s are
-# over. With M07_CALL=ringing or bye, scripted UAs of sipcase lab have a
-# call through relay-1, the only relay, at the kill. Its callee holds the
-# 200 to the INVITE or the BYE until the Pod is Ready.
+# over. With M07_CALL=ringing, bye or ack, scripted UAs of sipcase lab have
+# a call through relay-1, the only relay, at the kill. Its callee holds the
+# 200 to the INVITE or the BYE, or its caller the ACK, until the Pod is
+# Ready. The call of ack ends with a BYE 10 s or more after its ACK, and
+# relay-1's log is copied once it has a delete, or after M07_DELETE_WITHIN
+# seconds, 60 by default.
 # OUT_DIR, named for the variant, gets what go run ./test/e2e/g3/cmd/judge M07 OUT_DIR reads.
 
 set -o errexit -o nounset -o pipefail
@@ -53,8 +56,8 @@ sigterm | sigkill) ;;
 esac
 
 case ${M07_CALL:=} in
-'' | new | api | ringing | bye) ;;
-*) echo "m07lab.sh: M07_CALL is $M07_CALL, not new, api, ringing or bye" >&2 && exit 2 ;;
+'' | new | api | ringing | bye | ack) ;;
+*) echo "m07lab.sh: M07_CALL is $M07_CALL, not new, api, ringing, bye or ack" >&2 && exit 2 ;;
 esac
 
 kamailio() { k get pods -n kamailio -l app.kubernetes.io/name=kamailio -o json; }
@@ -123,21 +126,29 @@ oracle_call() {
   by_oracle "$1"
 }
 
-# held_call places the call whose 200 to the INVITE, or with bye to the BYE,
-# ua-b holds until the trigger file 200 is there.
+# held_call places the call in which ua-b holds its 200 to the INVITE, with
+# bye its 200 to the BYE, or with ack ua-a its ACK, until the trigger file
+# release is there.
 # shellcheck disable=SC2016 # wait_for evaluates it
 held_call() {
-  local a='{"id": "call", "action": "invite", "to": "sip:ua-b", "callid": "m07-held"}' held200=answer
-  if [[ $M07_CALL == bye ]]; then
+  local a='{"id": "call", "action": "invite", "to": "sip:ua-b", "callid": "m07-held"}' held200=answer b=()
+  [[ $M07_CALL != ack ]] || a+=', {"id": "ack", "action": "ack", "file": "/triggers/release", "timeout": "10m"}'
+  if [[ $M07_CALL != ringing ]]; then
     a+=', {"id": "end", "action": "bye", "file": "/triggers/bye", "timeout": "10m"}' held200=answerbye
   fi
   echo "[$a]" >"$out/ua-a.json"
-  echo '[{"id": "200", "action": "'$held200'", "file": "/triggers/200", "timeout": "10m"}]' >"$out/ua-b.json"
+  if [[ $M07_CALL != ack ]]; then
+    echo '[{"id": "200", "action": "'$held200'", "file": "/triggers/release", "timeout": "10m"}]' >"$out/ua-b.json"
+    b=(-b "$out/ua-b.json")
+  fi
   "$stage/bin/sipcase" lab -ssh "$build/ssh" -sipua "$stage/bin/sipua" -out "$out/held" \
-    -a "$out/ua-a.json" -b "$out/ua-b.json" -limit 15m >"$out/sipcase.txt" 2>&1 &
+    -a "$out/ua-a.json" "${b[@]}" -limit 15m >"$out/sipcase.txt" 2>&1 &
   held=$!
   if [[ $M07_CALL == ringing ]]; then
     wait_for 120 'sip_logs && grep "recv SIP/2.0 180 " "$out/ua-a-before.log"'
+    return
+  elif [[ $M07_CALL == ack ]]; then
+    wait_for 120 'sip_logs && grep "recv SIP/2.0 200 " "$out/ua-a-before.log"'
     return
   fi
   wait_for 120 'sip_logs && grep "recv ACK " "$out/ua-b-before.log"'
@@ -177,7 +188,7 @@ trap finish EXIT
 
 sipp_vms
 g2_relay voip-ns1 relay-1 worker-a
-if [[ $M07_CALL == ringing || $M07_CALL == bye ]]; then
+if [[ $M07_CALL == @(ringing|bye|ack) ]]; then
   held_call
 else
   g2_relay voip-ns2 relay-2 worker-b
@@ -242,13 +253,23 @@ if wait_for "${M07_READY_WITHIN:-120}" 'restarted "$old"'; then
 fi
 kamailio >"$out/kamailio-after.json"
 
-[[ -z $held || -z $back ]] || touch "$out/held/triggers/200"
+[[ -z $held || -z $back ]] || touch "$out/held/triggers/release"
 first_call || log "no statistics of SIPp's calls"
 if [[ -n $held ]]; then
-  # The judge wants 5 s of the caller's log after that 200.
+  # The judge wants 5 s of the UAs' logs after what was held.
   [[ -z $back ]] || sleep 10
-  held_stop
+  if [[ -n $back && $M07_CALL == ack ]]; then
+    # Without the copy, no delete could be told from one before the BYE.
+    k logs -n voip-ns1 relay-1 -c relay >"$out/relay-1-before.log" && touch "$out/held/triggers/bye"
+    # shellcheck disable=SC2016 # wait_for evaluates it
+    wait_for "${M07_DELETE_WITHIN:-60}" 'k logs -n voip-ns1 relay-1 -c relay | grep "\[m07-held.* command .delete"' || true
+  fi
+  # A UA that is stopped may send a BYE of its own, which brings a delete too.
+  mark logged
   k logs -n voip-ns1 relay-1 -c relay >"$out/relay-1-after.log" && echo '# end' >>"$out/relay-1-after.log"
+  # shellcheck disable=SC2016 # wait_for evaluates it
+  [[ -z $back || $M07_CALL != ack ]] || wait_for 10 '! kill -0 "$held"' || true
+  held_stop
 elif [[ -n $call ]]; then
   wait "$call"
   call=

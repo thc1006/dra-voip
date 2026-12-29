@@ -225,6 +225,14 @@ func TestCasesAsDocumented(t *testing.T) {
 			}
 		}
 	}
+	m07 := cases[slices.IndexFunc(cases, func(c g3.Case) bool { return c.ID == "M07" })]
+	for _, name := range []string{"sigterm", "new-sigterm", "ringing-sigterm", "bye-sigterm", "ack-sigterm"} {
+		for _, name := range []string{name, strings.Replace(name, "sigterm", "sigkill", 1)} {
+			if !slices.ContainsFunc(m07.Variants, func(v g3.Variant) bool { return v.Name == name }) {
+				t.Errorf("M07 has no variant %s", name)
+			}
+		}
+	}
 	if len(want) != 0 {
 		t.Errorf("docs/cases/g3.md's D03 groups %q are not in the table", want)
 	}
