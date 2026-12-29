@@ -17,6 +17,8 @@ limitations under the License.
 package g3
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -96,5 +98,144 @@ func TestJudgeKept(t *testing.T) {
 	}
 	if v := verdict(JudgeKept(nil)); v != "INVALID" {
 		t.Errorf("a run with no worker is %s, want INVALID", v)
+	}
+}
+
+// writeKept writes the files of d03keptlab.sh for a good run of create.
+func writeKept(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	keptFiles(t, dir, map[string]string{
+		"variant": "create\n", "watch-whole": "", "worker-a/set": "", "worker-a/block": "b\n", "worker-a/killed.log": "killed\n",
+		"worker-a/faults.json":           `[{"point": "create/after-open", "action": "kill", "count": 1}, {"point": "create/before-rename", "action": "kill", "count": 1}]`,
+		"worker-a/fault-hits.log":        "create/after-open kill\ncreate/before-rename kill\n",
+		"node-pods.json":                 `{"items": [{"spec": {"nodeName": "worker-a"}, "status": {"containerStatuses": [{"restartCount": 3}]}}]}`,
+		"blockquarantines.json":          `{"kind": "List", "items": [{"spec": {"node": "worker-a", "block": "b"}}]}`,
+		"endpointownerships-before.json": `{"kind": "List", "items": []}`,
+		"endpointownerships-after.json":  `{"kind": "List", "items": []}`,
+	})
+	var versions []any
+	for _, s := range kept()[0].Slices {
+		s.Spec.NodeName = new("worker-a")
+		versions = append(versions, s)
+	}
+	watchFile(t, filepath.Join(dir, "slices-watch.json"), versions...)
+	watchFile(t, filepath.Join(dir, "pods-watch.json"), pod("relay-1", "40", "worker-a", false))
+	return dir
+}
+
+// keptFiles writes files by their names in dir.
+func keptFiles(t *testing.T, dir string, files map[string]string) {
+	t.Helper()
+	for name, text := range files {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func keptVerdict(t *testing.T, dir string) string {
+	t.Helper()
+	obs, err := D03(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(obs) != 3 || obs[1].Kind != "d03-kept" {
+		t.Fatalf("D03 judged %v, want d03-kills, d03-kept and d03-files", obs)
+	}
+	return verdict(obs)
+}
+
+// A run is PASS with each file whole, and INVALID with one of them missing
+// or cut. A block published free is FAIL all the same.
+func TestD03KeptFiles(t *testing.T) {
+	if v := keptVerdict(t, writeKept(t)); v != "PASS" {
+		t.Errorf("a good run is %s, want PASS", v)
+	}
+	for _, f := range []string{"watch-whole", "worker-a/set", "worker-a/block", "worker-a/killed.log", "worker-a/faults.json", "worker-a/fault-hits.log", "node-pods.json",
+		"blockquarantines.json", "endpointownerships-before.json", "endpointownerships-after.json", "slices-watch.json", "pods-watch.json"} {
+		dir := writeKept(t)
+		if err := os.Remove(filepath.Join(dir, f)); err != nil {
+			t.Fatal(err)
+		}
+		if v := keptVerdict(t, dir); v != "INVALID" {
+			t.Errorf("without %s the run is %s, want INVALID", f, v)
+		}
+		if f == "watch-whole" || f == "worker-a/set" {
+			continue // they are empty
+		}
+		if err := os.WriteFile(filepath.Join(dir, f), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if v := keptVerdict(t, dir); v != "INVALID" {
+			t.Errorf("with %s empty the run is %s, want INVALID", f, v)
+		}
+	}
+	for f, text := range map[string]string{"variant": "other\n", "worker-a/faults.json": `[{"point": "create/after-open", "action": "kill", "count": 1}]`} {
+		dir := writeKept(t)
+		keptFiles(t, dir, map[string]string{f: text})
+		if v := keptVerdict(t, dir); v != "INVALID" {
+			t.Errorf("with %q in %s the run is %s, want INVALID", text, f, v)
+		}
+	}
+	dir := writeKept(t)
+	other := `{"items": [{"spec": {"nodeName": "worker-b"}, "status": {"containerStatuses": [{"restartCount": 3}]}}]}`
+	keptFiles(t, dir, map[string]string{"node-pods.json": other})
+	if v := keptVerdict(t, dir); v != "INVALID" {
+		t.Errorf("with the restarts on the other worker the run is %s, want INVALID", v)
+	}
+	dir = writeKept(t)
+	free := slice("60", "")
+	free.Spec.NodeName = new("worker-a")
+	held := kept()[0].Slices[2]
+	held.Spec.NodeName = new("worker-a")
+	watchFile(t, filepath.Join(dir, "slices-watch.json"), held, free)
+	if err := os.Remove(filepath.Join(dir, "node-pods.json")); err != nil {
+		t.Fatal(err)
+	}
+	if v := keptVerdict(t, dir); v != "FAIL" {
+		t.Errorf("with the block published free and node-pods.json missing the run is %s, want FAIL", v)
+	}
+}
+
+// journal needs the files of both workers, and each worker's own relay
+// killed.
+func TestD03KeptFilesOfBothWorkers(t *testing.T) {
+	journal := func(relays ...any) string {
+		dir := writeKept(t)
+		keptFiles(t, dir, map[string]string{
+			"variant": "journal\n", "worker-b/set": "", "worker-b/block": "b\n", "worker-b/killed.log": "killed\n",
+			"worker-a/faults.json": `[{"point": "journal/write", "action": "pause"}]`, "worker-a/fault-hits.log": "journal/write pause\n",
+			"worker-b/faults.json": `[{"point": "journal/sync", "action": "pause"}]`, "worker-b/fault-hits.log": "journal/sync pause\n",
+			"blockquarantines.json": `{"kind": "List", "items": [{"spec": {"node": "worker-a", "block": "b"}}, {"spec": {"node": "worker-b", "block": "b"}}]}`,
+		})
+		var versions []any
+		for _, w := range []string{"worker-a", "worker-b"} {
+			for _, s := range kept()[0].Slices {
+				s.Spec.NodeName = &w
+				versions = append(versions, s)
+			}
+		}
+		watchFile(t, filepath.Join(dir, "slices-watch.json"), versions...)
+		watchFile(t, filepath.Join(dir, "pods-watch.json"), relays...)
+		return dir
+	}
+	relay1 := killedRelay()
+	relay1.Name, relay1.Spec.NodeName = "relay-1", "worker-a"
+	if v := keptVerdict(t, journal(relay1, killedRelay())); v != "PASS" {
+		t.Errorf("a good run is %s, want PASS", v)
+	}
+	if v := keptVerdict(t, journal(relay1, pod("relay-2", "40", "worker-b", true))); v != "INVALID" {
+		t.Errorf("with only relay-1 killed the run is %s, want INVALID", v)
+	}
+	dir := journal(relay1, killedRelay())
+	if err := os.RemoveAll(filepath.Join(dir, "worker-b")); err != nil {
+		t.Fatal(err)
+	}
+	if v := keptVerdict(t, dir); v != "INVALID" {
+		t.Errorf("without worker-b's files the run is %s, want INVALID", v)
 	}
 }

@@ -18,7 +18,10 @@ package g3
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	resourceapi "k8s.io/api/resource/v1"
@@ -142,4 +145,88 @@ func JudgeKept(ks []Kept) []g1.Observation {
 		voids = kills
 	}
 	return []g1.Observation{g1.NewObservation("d03-kills", nil, kills), g1.NewObservation("d03-kept", fails, voids)}
+}
+
+// keptFaults has the faults.json of each worker in each group of
+// d03keptlab.sh.
+var keptFaults = map[string]map[string][]faultEntry{
+	"create":  {"worker-a": {{"create/after-open", "kill"}, {"create/before-rename", "kill"}}},
+	"corrupt": {"worker-a": {{"corrupt/after-new-db", "kill"}, {"corrupt/after-swap", "kill"}}, "worker-b": {{"corrupt/after-archive-rename", "kill"}}},
+	"journal": {"worker-a": {{"journal/write", "pause"}}, "worker-b": {{"journal/sync", "pause"}}},
+}
+
+// d03Kept judges the run of test/e2e/g3/d03keptlab.sh in dir, which has the
+// group in the file variant and a directory for each of its workers.
+func d03Kept(dir string) ([]g1.Observation, error) {
+	var lost []string
+	keep := func(err error) bool {
+		if err != nil {
+			lost = append(lost, err.Error())
+		}
+		return err == nil
+	}
+	versions, err := watchedIn[resourceapi.ResourceSlice](dir, "slices-watch.json")
+	whole := keep(err)
+	pods, err := watchedIn[corev1.Pod](dir, "pods-watch.json")
+	keep(err)
+	_, err = os.Stat(filepath.Join(dir, "watch-whole"))
+	whole = keep(err) && whole
+	var quarantines v1alpha1.BlockQuarantineList
+	keep(readList(filepath.Join(dir, "blockquarantines.json"), &quarantines))
+	var nodes corev1.PodList
+	keep(readJSON(filepath.Join(dir, "node-pods.json"), &nodes))
+	for _, f := range []string{"endpointownerships-before.json", "endpointownerships-after.json"} {
+		var records v1alpha1.EndpointOwnershipList
+		keep(readList(filepath.Join(dir, f), &records))
+	}
+	variant, err := os.ReadFile(filepath.Join(dir, "variant"))
+	keep(err)
+	faults, ok := keptFaults[strings.TrimSpace(string(variant))]
+	if !ok {
+		lost = append(lost, fmt.Sprintf("variant is %q, no group of D03", variant))
+	}
+	var ks []Kept
+	for _, w := range []string{"worker-a", "worker-b"} {
+		of := filepath.Join(dir, w)
+		if _, err := os.Stat(of); err != nil {
+			if faults[w] != nil {
+				keep(err)
+			}
+			continue
+		}
+		k := Kept{Worker: w, Whole: whole, Quarantines: quarantines.Items}
+		block, err := os.ReadFile(filepath.Join(of, "block"))
+		keep(err)
+		k.Block = strings.TrimSpace(string(block))
+		if keep(readJSON(filepath.Join(of, "faults.json"), &k.Faults)) && !slices.Equal(k.Faults, faults[w]) {
+			lost = append(lost, fmt.Sprintf("%s/faults.json has %v, not the group's %v", w, k.Faults, faults[w]))
+		}
+		k.Hits, err = readHits(filepath.Join(of, "fault-hits.log"))
+		keep(err)
+		_, err = os.Stat(filepath.Join(of, "set"))
+		k.Set = err == nil
+		log, err := os.ReadFile(filepath.Join(of, "killed.log"))
+		if keep(err) {
+			keep(g1.LogCut(log))
+		}
+		for _, p := range nodes.Items {
+			for _, s := range p.Status.ContainerStatuses {
+				if p.Spec.NodeName == w {
+					k.Restarts += int(s.RestartCount)
+				}
+			}
+		}
+		for _, p := range pods {
+			if p.Spec.NodeName == w {
+				k.Relay = append(k.Relay, p)
+			}
+		}
+		for _, s := range versions {
+			if s.Spec.NodeName != nil && *s.Spec.NodeName == w {
+				k.Slices = append(k.Slices, s)
+			}
+		}
+		ks = append(ks, k)
+	}
+	return append(JudgeKept(ks), g1.NewObservation("d03-files", nil, lost)), nil
 }
