@@ -26,19 +26,8 @@ set -o errexit -o nounset -o pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-fails=0 passes=0
-
-check() { # NAME COMMAND...
-  local name=$1
-  shift
-  if "$@"; then
-    passes=$((passes + 1))
-    if [[ ${VERBOSE:-} == 1 ]]; then echo "PASS $name"; fi
-  else
-    fails=$((fails + 1))
-    echo "FAIL $name"
-  fi
-}
+# shellcheck source=hack/lib/selftest.sh
+source "$here/../../../hack/lib/selftest.sh"
 
 # d03 SCRIPT runs SCRIPT after sourcing d03.sh in a new OUT_DIR, with a
 # runtime that writes its calls to OUT_DIR/calls and prints the ID id-1

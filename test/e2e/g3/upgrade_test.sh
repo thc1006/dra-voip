@@ -31,19 +31,8 @@ set -o errexit -o nounset -o pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-fails=0 passes=0
-
-check() { # NAME COMMAND...
-  local name=$1
-  shift
-  if "$@"; then
-    passes=$((passes + 1))
-    if [[ ${VERBOSE:-} == 1 ]]; then echo "PASS $name"; fi
-  else
-    fails=$((fails + 1))
-    echo "FAIL $name"
-  fi
-}
+# shellcheck source=hack/lib/selftest.sh
+source "$here/../../../hack/lib/selftest.sh"
 
 # steps SCHEMAS FAILING: the steps of a run whose schemas.txt is SCHEMAS,
 # with a helm that fails in step FAILING, 1 to 3, or 0 for none. It sets rc

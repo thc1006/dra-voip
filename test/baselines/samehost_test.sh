@@ -30,7 +30,8 @@ set -o errexit -o nounset -o pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-fails=0 passes=0
+# shellcheck source=hack/lib/selftest.sh
+source "$here/../../hack/lib/selftest.sh"
 mkdir -p "$tmp/bin" "$tmp/out"
 c=dravoip-g1-samehost
 
@@ -55,18 +56,6 @@ case \$* in
 esac
 EOF
 chmod +x "$tmp/bin/podman" "$tmp/bin/kubectl"
-
-check() { # NAME COMMAND...
-  local name=$1
-  shift
-  if "$@"; then
-    passes=$((passes + 1))
-    if [[ ${VERBOSE:-} == 1 ]]; then echo "PASS $name"; fi
-  else
-    fails=$((fails + 1))
-    echo "FAIL $name"
-  fi
-}
 
 rc=0
 env -u CONTAINER_RUNTIME -u DRAVOIP_DEMO_CLUSTER PATH="$tmp/bin:$PATH" FAKE_LOG="$tmp/podman.log" \

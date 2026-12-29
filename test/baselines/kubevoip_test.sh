@@ -49,16 +49,12 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 src=${here%/test/baselines}
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-fails=0 passes=0 rc=0 err=
+# shellcheck source=hack/lib/selftest.sh
+source "$src/hack/lib/selftest.sh"
+rc=0 err=
 export FAKE_LOG=$tmp/log FAKE_FAIL='' FAKE_LINE=''
 # The script reads these, and gate.sh sets DRAVOIP_DEMO_CLUSTER for kind jobs.
 unset DRAVOIP_DEMO_CLUSTER CONTAINER_RUNTIME DEMO_KEEP
-
-fake() { # DIR NAME BODY
-  printf '#!/usr/bin/env bash\necho "$*" >>"$FAKE_LOG/%s"\necho "%s $*" >>"$FAKE_LOG/all"\n%s\n' \
-    "${2##*/}" "${2##*/}" "$3" >"$1/$2"
-  chmod +x "$1/$2"
-}
 
 manifest='  image: quay.io/metallb/controller:v0.16.2
   image: quay.io/metallb/speaker:v0.16.2'
@@ -176,26 +172,7 @@ run() {
     "$r/test/baselines/kubevoip.sh" "$tmp/out" >/dev/null 2>"$tmp/err" || rc=$?
   err=$(<"$tmp/err")
 }
-check() { # NAME COMMAND...
-  local name=$1
-  shift
-  if "$@"; then
-    passes=$((passes + 1))
-    if [[ ${VERBOSE:-} == 1 ]]; then echo "PASS $name"; fi
-  else
-    fails=$((fails + 1))
-    echo "FAIL $name (rc=$rc)"
-    printf '%s\n' "$err" | sed 's/^/    /'
-  fi
-}
-logged() { grep -qF -- "$2" "$tmp/log/$1" 2>/dev/null; }
-# before A B: a fake logged A before B.
-before() {
-  local a b
-  a=$(grep -nF -- "$1" "$tmp/log/all" | head -n 1 | cut -d: -f1)
-  b=$(grep -nF -- "$2" "$tmp/log/all" | head -n 1 | cut -d: -f1)
-  [[ -n $a && -n $b ]] && ((a < b))
-}
+detail() { printf 'rc=%s\n%s\n' "$rc" "$err"; }
 
 run
 check "kubevoip passes on both tones though g0run fails the run" test "$rc" -eq 0
