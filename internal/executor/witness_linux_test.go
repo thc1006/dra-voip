@@ -359,13 +359,16 @@ func TestWitness(t *testing.T) {
 }
 
 // A set of no record counts in the witness of the record on its member's
-// IP, nowhere on another IP, and as unattributed when rtpengine.show all
-// lists no member of it with an address. A set of another record counts
-// there, even with its member on this record's IP.
+// IP, nowhere on another IP while the executor's record has its relay, and as
+// unattributed when rtpengine.show all lists no member of it with an address.
+// A set of another record counts there, even with its member on this
+// record's IP.
 func TestWitnessShowAll(t *testing.T) {
 	e, ctl, api := applier(t)
 	api.eos = []v1alpha1.EndpointOwnership{record("eo-a", 8), record("eo-b", 23)}
 	api.eos[0].Spec.LocalIP = "10.0.0.1"
+	relay := Applied{Content: `{"claimUID":"claim-1","epoch":"` + epoch + `"}`}
+	store(t, e, Record{Term: 3, TermUID: "uid-1", Incarnation: "tok-1", Sets: map[int32]Applied{20: relay, 21: relay, 22: relay}})
 	// Set 7 is on 10.0.0.1 already, set 24 too, by an IPv4-mapped address;
 	// set 22 is listed nowhere.
 	ctl.nodes = append(ctl.nodes, Row{SetID: 20, URL: "udp:10.0.0.9:2223"}, Row{SetID: 21, URL: "udp:relay-21:2223"},
@@ -381,6 +384,48 @@ func TestWitnessShowAll(t *testing.T) {
 	if !slices.Equal(w.Counts, want) || w.Unattributed != 3 {
 		t.Errorf("witness %+v; want %+v and 3 unattributed", w, want)
 	}
+}
+
+// The calls of an unowned set are its member's only as far as the record
+// has their relay as the set's. Others may be on the address of a member
+// that the set had before, so they count as unattributed.
+func TestWitnessOldMember(t *testing.T) {
+	e, ctl, api := applier(t)
+	if err := e.reconcile(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	ctl.reply["dlg.list"] = []binrpc.Value{dialog(4, "dra", call(7))}
+	eo := &api.eos[0]
+	eo.Spec.LocalIP, eo.Spec.Blocks = "10.0.0.1", nil
+	check := func(name string, count bool, unattributed int64) {
+		t.Helper()
+		eo.Status.Witness, eo.Status.WitnessRequest = v1alpha1.Witness{}, v1alpha1.WitnessRequest{Nonce: nonce}
+		if err := e.Witness(t.Context(), "eo-1"); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if w := eo.Status.Witness; (len(w.Counts) == 1) != count || w.Unattributed != unattributed {
+			t.Errorf("%s: witness %+v; want its call counted: %t, %d unattributed", name, w, count, unattributed)
+		}
+	}
+	check("the member's record", true, 0)
+	eo.Spec.LocalIP = "10.0.0.2"
+	check("another record", false, 0)
+
+	// The set's next SetAuthority has another member.
+	eo.Spec.LocalIP = "10.0.0.1"
+	next := &v1alpha1.SetAuthority{ObjectMeta: metav1.ObjectMeta{Name: "set-7", UID: "uid-2"},
+		Spec: v1alpha1.SetAuthoritySpec{SetID: 7, Member: "udp:10.0.0.9:2223", Revision: 1}}
+	api.sets["set-7"] = next
+	for range 4 {
+		_ = e.reconcile(t.Context())
+	}
+	if len(ctl.nodes) != 1 || ctl.nodes[0].URL != next.Spec.Member {
+		t.Fatalf("Kamailio lists %+v, want the next member alone", ctl.nodes)
+	}
+	check("the last member's record", false, 1)
+	next.Spec = v1alpha1.SetAuthoritySpec{SetID: 7, Member: next.Spec.Member, Revision: 2, Term: 3, ClaimUID: "claim-1", Epoch: "f" + epoch[1:], Available: true}
+	_ = e.reconcile(t.Context())
+	check("the last member's record, once the set has a relay", false, 1)
 }
 
 func TestWitnessCounterFault(t *testing.T) {
