@@ -235,3 +235,34 @@ func TestReadNG15Killed(t *testing.T) {
 		t.Errorf("a kill that found no process: %+v, %v", last, err)
 	}
 }
+
+// The times of the kill are two in order and a newline.
+func TestReadNG15KillTimes(t *testing.T) {
+	const sha = "d2de695de4a5453244f0b9bd6043477b045462daa900ecf7db15f9327bb42fae"
+	for _, tc := range []struct {
+		name, times string
+		read        bool
+	}{
+		{"whole", "1798300800.250000000 1798300800.500000000\n", true},
+		{"at once", "1798300800.250000000 1798300800.250000000\n", true},
+		{"cut in the second", "1798300800.250000000 17983", false},
+		{"cut at the newline", "1798300800.250000000 1798300800.500000000", false},
+		{"cut after the first", "1798300800.250000000 ", false},
+		{"not in order", "1798300800.500000000 1798300800.250000000\n", false},
+		{"empty", "", false},
+	} {
+		dir := t.TempDir()
+		for f, s := range map[string]string{killFile: `{"comm": "voip-relay", "alive": true}`, killTimesFile: tc.times} {
+			if err := os.WriteFile(filepath.Join(dir, f), []byte(s), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		obs, _, err := ReadNG15Killed(dir, sha, "g0b")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := !strings.Contains(fmt.Sprint(obs[len(obs)-1].Reasons), killTimesFile); got != tc.read {
+			t.Errorf("%s: read %t, want %t: %+v", tc.name, got, tc.read, obs[len(obs)-1])
+		}
+	}
+}
