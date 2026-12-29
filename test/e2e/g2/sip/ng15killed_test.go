@@ -61,6 +61,14 @@ func unknownLine(set int, id string) string {
 	return fmt.Sprintf(" 7(12) ERROR: <script>: G2-RESTORE-UNKNOWN rc=-6 set=%d ci=%s\n", set, id)
 }
 
+// Kamailio's line before its unknown one, of the same process or another.
+const (
+	noneLeft     = " 7(12) ERROR: rtpengine [rtpengine.c:4751]: select_rtpp_node(): rtpengine failed to select new for calllen=4\n"
+	noProxies    = " 7(12) ERROR: rtpengine [rtpengine.c:3872]: rtpp_function_call(): no available proxies\n"
+	noReply      = " 7(12) ERROR: rtpengine [rtpengine.c:4485]: send_rtpp_command(): timeout waiting reply for command \"query\" from RTPEngine <udp:10.77.0.11:16450>\n"
+	otherProxies = " 8(13) ERROR: rtpengine [rtpengine.c:3872]: rtpp_function_call(): no available proxies\n"
+)
+
 func TestNG15Killed(t *testing.T) {
 	good, kill, log, id := ng15KilledRun(t)
 	_, _, c := good.setUp(m13Length)
@@ -74,23 +82,72 @@ func TestNG15Killed(t *testing.T) {
 			}
 		}
 	}
+	noRollback := func(edit func(*Run, *string)) func(*Run, *Kill, *string) {
+		return func(r *Run, _ *Kill, log *string) {
+			drop(r, func(u capture.UDP) bool { return bytes.Contains(u.Payload, []byte(rollbackCall)) })
+			edit(r, log)
+		}
+	}
+	noLogB := func(r *Run, _ *string) {
+		r.B.SIP, r.Unread = nil, map[string]string{"ua-b/out/sip.log": "missing"}
+	}
 	for _, tc := range []struct {
 		name string
 		edit func(*Run, *Kill, *string)
 		want string // ng, unknown, sip, block and precondition
 	}{
 		{"no reply", func(*Run, *Kill, *string) {}, "holds holds holds holds holds"},
-		{"no rollback", func(r *Run, _ *Kill, _ *string) {
-			drop(r, func(u capture.UDP) bool { return bytes.Contains(u.Payload, []byte(rollbackCall)) })
-		}, "fail holds holds holds holds"},
-		{"no rollback in a cut capture", func(r *Run, _ *Kill, _ *string) {
-			drop(r, func(u capture.UDP) bool { return bytes.Contains(u.Payload, []byte(rollbackCall)) })
+		{"no rollback", noRollback(func(*Run, *string) {}), "fail holds holds holds holds"},
+		{"no rollback in a cut capture", noRollback(func(r *Run, _ *string) {
+			drop(r, func(u capture.UDP) bool { return bytes.Contains(u.Payload, []byte("SIP/2.0 488")) })
 			r.BridgeStderr = ""
-		}, "void holds holds holds holds"},
-		{"no rollback due", func(r *Run, _ *Kill, _ *string) {
-			drop(r, func(u capture.UDP) bool { return bytes.Contains(u.Payload, []byte(rollbackCall)) })
+		}), "void holds holds holds holds"},
+		{"another INVITE refused", noRollback(func(r *Run, _ *string) {
+			for i, u := range r.Bridge {
+				if bytes.HasPrefix(u.Payload, []byte("SIP/2.0 488")) {
+					r.Bridge[i].Payload = bytes.Replace(u.Payload, []byte("CSeq: 2 INVITE"), []byte("CSeq: 1 INVITE"), 1)
+				}
+			}
 			r.B.SIP = slices.DeleteFunc(slices.Clone(r.B.SIP), func(l SIPLine) bool { return l.Status == 488 })
-		}, "fail holds fail holds void"},
+		}), "fail holds fail holds void"},
+		{"re-INVITE accepted", noRollback(func(r *Run, _ *string) {
+			drop(r, func(u capture.UDP) bool { return bytes.Contains(u.Payload, []byte("SIP/2.0 488")) })
+			r.B.SIP = slices.Clone(r.B.SIP)
+			for i, l := range r.B.SIP {
+				if l.Status == 488 {
+					r.B.SIP[i].Status = 200
+				}
+			}
+		}), "fail holds fail holds void"},
+		{"no rollback and no sip.log of ua-b", noRollback(noLogB), "fail holds void holds holds"},
+		{"no rollback due and no sip.log of ua-b", noRollback(func(r *Run, log *string) {
+			drop(r, func(u capture.UDP) bool { return bytes.Contains(u.Payload, []byte("SIP/2.0 488")) })
+			noLogB(r, log)
+		}), "fail holds void holds void"},
+		{"the relay disabled", noRollback(func(_ *Run, log *string) { *log = noneLeft + noProxies + *log }), "void holds holds holds holds"},
+		{"no relay after a query with no reply", noRollback(func(_ *Run, log *string) { *log = noReply + noneLeft + noProxies + *log }), "fail holds holds holds holds"},
+		{"no reply in an earlier call", noRollback(func(_ *Run, log *string) {
+			*log = noReply + noneLeft + noProxies + unknownLine(c.Relay.SetID, "other") + noneLeft + noProxies + *log
+		}), "void holds holds holds holds"},
+		{"no reply in another process", noRollback(func(_ *Run, log *string) {
+			*log = strings.Replace(noReply, "7(12)", "8(13)", 1) + noneLeft + noProxies + *log
+		}), "void holds holds holds holds"},
+		{"no relay in another process", noRollback(func(_ *Run, log *string) { *log = otherProxies + *log }), "fail holds holds holds holds"},
+		{"no relay earlier", noRollback(func(_ *Run, log *string) {
+			*log = noProxies + " 7(12) ERROR: <script>: other\n" + *log
+		}), "fail holds holds holds holds"},
+		{"no relay after", noRollback(func(_ *Run, log *string) { *log += noProxies }), "fail holds holds holds holds"},
+		{"no rollback and a cut log", noRollback(func(r *Run, _ *string) {
+			r.Unread = map[string]string{kamailioLog: "cut"}
+		}), "void void holds holds holds"},
+		{"another epoch and the relay disabled", func(r *Run, _ *Kill, log *string) {
+			for i, u := range r.Bridge {
+				if bytes.Contains(u.Payload, []byte(rollbackCall)) {
+					r.Bridge[i].Payload = bytes.Replace(u.Payload, []byte("4:ep-1"), []byte("4:ep-2"), 1)
+				}
+			}
+			*log = noProxies + *log
+		}, "fail holds holds holds holds"},
 		{"another epoch", func(r *Run, _ *Kill, _ *string) {
 			for i, u := range r.Bridge {
 				if bytes.Contains(u.Payload, []byte(rollbackCall)) {
