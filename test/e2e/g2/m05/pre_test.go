@@ -191,18 +191,6 @@ func TestM05Schedule(t *testing.T) {
 			cs["c3"].ng["R"][0].Value["command"] = "delete"
 			return steps
 		}, "c3 did not land"},
-		{"c3 in a fourth try", func(steps []step, cs map[string]call) []step {
-			c := cs["c3"]
-			c.ids = append([]string{"m05c3-1", "m05c3-2"}, c.ids...)
-			cs["c3"] = c
-			return steps
-		}, ""},
-		{"c3 in a fifth try", func(steps []step, cs map[string]call) []step {
-			c := cs["c3"]
-			c.ids = append([]string{"m05c3-1", "m05c3-2", "m05c3-3"}, c.ids...)
-			cs["c3"] = c
-			return steps
-		}, "c3 did not land"},
 		{"c3 landed 12 s after its trigger, c5's BYE 25 s before the cutoff", func(steps []step, cs map[string]call) []step {
 			cs["c3"].sip[1].at, cs["c5"].sip[1].at = sec(32), sec(15)
 			return steps

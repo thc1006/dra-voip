@@ -60,32 +60,31 @@ func TestDriverMark(t *testing.T) {
 	}
 }
 
-// place gives sipcase the call's scripts and UAs, and each try of a call
-// its own Call-ID.
+// place gives sipcase the call's scripts and UAs, and each caller a
+// Call-ID, c3's one that Kamailio offers to R first.
 func TestDriverPlace(t *testing.T) {
 	out := t.TempDir()
-	driver(t, out, `name=net subnet=10.89.0.0/24 cp_ip=10.89.0.2
+	driver(t, out, authorities+`name=net subnet=10.89.0.0/24 cp_ip=10.89.0.2
 mkdir "$out/bin"
 printf '#!/bin/sh\nfor a; do [ "$p" != -out ] || d=$a; p=$a; done\nprintf "%%s\\n" "$@" >"$d/args"\n' >"$out/bin/sipcase"
 chmod +x "$out/bin/sipcase"
 place c2 1 ua-c ua-d
-place c3 1 ua-e ua-f
-place c3 2 ua-e ua-f
+place c3 1 ua-g ua-h
+[[ $(starts_at "$(call_id c3-1)" 2) == 1 ]]
 wait`)
 	for _, tc := range []struct {
 		dir, want string
 	}{
 		{"c2-1", "-a\n" + out + "/c2-1/scripts/ua-a.json\n-b\n" + out + "/c2-1/scripts/ua-b.json\n-a-ua\nua-c\n-b-ua\nua-d\n"},
-		{"c3-1", "-a\n" + out + "/c3-1/scripts/ua-a.json\n-b\n\n-a-ua\nua-e\n-b-ua\nua-f\n"},
+		{"c3-1", "-a\n" + out + "/c3-1/scripts/ua-a.json\n-b\n\n-a-ua\nua-g\n-b-ua\nua-h\n"},
 	} {
 		b, err := os.ReadFile(filepath.Join(out, tc.dir, "args"))
 		if err != nil || !strings.Contains(string(b), tc.want) {
 			t.Errorf("sipcase args of %s = %q, %v; want them to contain %q", tc.dir, b, err, tc.want)
 		}
 	}
-	ids := map[string]bool{}
 	for _, tc := range []struct{ script, prefix string }{
-		{"c2-1/scripts/ua-a.json", "m05c2-1-"}, {"c3-1/scripts/ua-a.json", "m05c3-1-"}, {"c3-2/scripts/ua-a.json", "m05c3-2-"}, {"c2-1/scripts/ua-b.json", ""},
+		{"c2-1/scripts/ua-a.json", "m05c2-1-"}, {"c3-1/scripts/ua-a.json", "m05c3-1-"}, {"c2-1/scripts/ua-b.json", ""},
 	} {
 		f, err := os.Open(filepath.Join(out, tc.script))
 		if err != nil {
@@ -99,10 +98,6 @@ wait`)
 		if id := s[0].CallID; !strings.HasPrefix(id, tc.prefix) || (tc.prefix == "") != (id == "") {
 			t.Errorf("%s: Call-ID %q, want one that starts %q", tc.script, id, tc.prefix)
 		}
-		ids[s[0].CallID] = true
-	}
-	if len(ids) != 4 {
-		t.Errorf("Call-IDs %v, want three different ones and none", ids)
 	}
 }
 
@@ -120,9 +115,9 @@ wait "$!"
 [[ -e $out/n1-1/triggers/m05-n1-invite ]]`)
 }
 
-// The schedule places and fires the calls in the order of its steps,
-// places c3's UAs before the try, waits for them, places c3 again after a
-// try that ended elsewhere, and logs the steps before the end of R.
+// The schedule places and fires the calls in the order of its steps, waits
+// for c3's caller before c5's BYE and for the end of c5 before n1 takes its
+// UAs, and logs the steps before the end of R.
 func TestDriverSchedule(t *testing.T) {
 	out := t.TempDir()
 	driver(t, out, `log() { echo "$*" >>"$out/calls"; }
@@ -131,24 +126,21 @@ place() {
   log place "$@"
   mkdir -p "$out/$1-$2/scripts" "$out/$1-$2/$3/out"
   echo '[{"callid": "m05'"$1-$2"'-x"}]' >"$out/$1-$2/scripts/ua-a.json"
-  case $1-$2 in
-  c3-1) echo '{}' >"$out/c3-1/ua-g/out/steps.jsonl" ;;
-  c3-2) (logged 'place c3 3' || exit; command sleep 0.3; log up "$@"; : >"$out/c3-2/ua-e/out/steps.jsonl") & ;;
-  esac
   case $1 in
-  c3 | n1) command sleep 30 & ;;
-  c5) (logged c5-bye || exit; command sleep 0.3; log end "$@") & ;;
+  c3) (command sleep 0.3; log up "$@"; : >"$out/c3-1/ua-g/out/steps.jsonl"; command sleep 30) & ;;
+  n1) command sleep 30 & ;;
+  c5) (logged 'after_td 3' || exit; command sleep 0.3; log end "$@") & ;;
   *) command sleep 0.1 & ;;
   esac
   placed[$1-$2]=$!
 }
 fire() { log fire "$@"; }
-await() { :; }
+await() { [[ $3 != test ]] || until "${@:3}"; do command sleep 0.1; done; }
 r2_add() { log r2_add; }
 round_at() { echo 7; }
-to_round() { log to_round "$@" "$caller"; }
+to_round() { log to_round "$@"; }
 m10_drain() { log m10_drain; }
-on_r() { [[ $1 == m05c3-2-x ]]; }
+on_r() { [[ $1 == m05c3-1-x ]]; }
 after_td() { log after_td "$1"; }
 calls_up
 c3_lands
@@ -161,21 +153,17 @@ calls_after`)
 	want := `place c1 1 ua-a ua-b
 place c2 1 ua-c ua-d
 place c5 1 ua-e ua-f
-place c3 1 ua-g ua-h
 fire c2-1 c2-invite
 fire c5-1 c5-invite
 r2_add
+place c3 1 ua-g ua-h
+up c3 1 ua-g ua-h
 fire c5-1 c5-bye
-end c5 1 ua-e ua-f
-place c3 2 ua-e ua-f
-to_round 7 ua-g
+to_round 7
 fire c3-1 c3-invite
-place c3 3 ua-g ua-h
-up c3 2 ua-e ua-f
-to_round 7 ua-e
-fire c3-2 c3-invite
 m10_drain
 after_td 3
+end c5 1 ua-e ua-f
 place n1 1 ua-e ua-f
 fire n1-1 n1-invite
 after_td 5
@@ -198,8 +186,8 @@ fire c1-1 c1-bye
 	if s := steps(log); len(s) != scheduleSteps-1 {
 		t.Errorf("steps = %v, want %d", s, scheduleSteps-1)
 	}
-	if b, err := os.ReadFile(filepath.Join(out, "c3-call-id")); err != nil || string(b) != "m05c3-2-x\n" {
-		t.Errorf("c3-call-id = %q, %v; want the second try's", b, err)
+	if b, err := os.ReadFile(filepath.Join(out, "c3-call-id")); err != nil || string(b) != "m05c3-1-x\n" {
+		t.Errorf("c3-call-id = %q, %v", b, err)
 	}
 }
 
@@ -358,26 +346,9 @@ echo "$late" >"$out/late"`)
 	}
 }
 
-// A try whose sipcase ended before the caller was up is not waited for.
-func TestDeadCaller(t *testing.T) {
-	driver(t, t.TempDir(), `place() { :; }
-true & placed[c5-1]=$! placed[c3-1]=$!
-round_at() { echo 7; }
-to_round() { :; }
-await() { :; }
-fire() { :; }
-call_id() { echo x; }
-on_r() { :; }
-sleep() { ((++n < 100)) || { echo "still waits"; exit 1; }; command sleep 0.05; }
-n=0
-c3_lands`)
-}
-
 // A drain by SIGTERM waits for no round.
 func TestSigtermNoRound(t *testing.T) {
 	driver(t, t.TempDir(), `GATEFAULT_VARIANT=sigterm
-place() { :; }
-true & placed[c5-1]=$!
 await() { :; }
 fire() { :; }
 call_id() { echo x; }
@@ -433,17 +404,15 @@ echo "$late" >"$out/late"`)
 	}
 }
 
-// A run whose c3 does not land on R in four tries skips the rest of the
-// schedule, and late says why.
+// A run whose c3 does not land on R skips the rest of the schedule, and
+// late says why.
 func TestDriverC3NotOnR(t *testing.T) {
 	out := t.TempDir()
 	driver(t, out, `GATEFAULT_VARIANT=sigterm late=
 step() { :; }
-place() { echo "place $*" >>"$out/calls"; command sleep 30 & placed[$1-$2]=$!; }
-true & placed[c5-1]=$!
-place c3 1 ua-g ua-h
+sleep() { :; }
 await() { :; }
-fire() { mkdir -p "$out/$1/ua-e/out" "$out/$1/ua-g/out"; echo '{}' | tee "$out/$1/ua-e/out/steps.jsonl" >"$out/$1/ua-g/out/steps.jsonl"; }
+fire() { echo "fire $*" >>"$out/calls"; }
 call_id() { echo x; }
 on_r() { false; }
 r_drains() { echo r_drains >>"$out/calls"; }
@@ -451,14 +420,51 @@ calls_after() { echo calls_after >>"$out/calls"; }
 r_ends() { echo r_ends >>"$out/calls"; }
 steps_5_on
 echo "$late" >"$out/late"`)
-	want := "place c3 1 ua-g ua-h\nplace c3 2 ua-e ua-f\nplace c3 3 ua-g ua-h\nplace c3 4 ua-e ua-f\n"
-	if b, err := os.ReadFile(filepath.Join(out, "calls")); err != nil || string(b) != want {
-		t.Errorf("driver calls = %q, %v; want %q", b, err, want)
+	if b, err := os.ReadFile(filepath.Join(out, "calls")); err != nil || string(b) != "fire c3-1 c3-invite\n" {
+		t.Errorf("driver calls = %q, %v; want c3's INVITE only", b, err)
 	}
-	if b, err := os.ReadFile(filepath.Join(out, "late")); err != nil || string(b) != "c3 did not land on R in 4 tries\n" {
+	if b, err := os.ReadFile(filepath.Join(out, "late")); err != nil || string(b) != "c3 did not land on R\n" {
 		t.Errorf("late = %q, %v", b, err)
 	}
 	if _, err := os.Stat(filepath.Join(out, "c3-call-id")); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("c3-call-id is there, %v", err)
 	}
+}
+
+// authorities is a kc whose Kamailio has relay-2's set 7 and R's 12 as
+// candidates, and one more that is none.
+const authorities = `uid=r
+kc() {
+  [[ $* == "get setauthorities -o json" ]] || return 1
+  echo '{"items": [{"spec": {"setID": 12, "claimUID": "r", "candidate": true}}, {"spec": {"setID": 3, "claimUID": "old"}},
+    {"spec": {"setID": 7, "claimUID": "r2", "candidate": true}}]}'
+}
+`
+
+// The wanted places are core_hash of Kamailio 6.1.6 with 1024 slots.
+func TestDriverStartsAt(t *testing.T) {
+	driver(t, t.TempDir(), `while read -r id want; do
+  got=$(starts_at "$id" 1024)
+  [[ $got == "$want" && $(starts_at "$id" 2) == $((want % 2)) ]] || { echo "$id: $got, want $want"; exit 1; }
+done <<'EOF'
+a 109
+ab 350
+abc 834
+abcd 24
+m05c3-1-1766999999123456789 123
+m05c4-1-1766999999123456780 878
+m05c3-1-17669999991234567 418
+zz(~}|{ 154
+EOF`)
+}
+
+// R's set is the second of two, so r_first wants a Call-ID that starts
+// there. Without R among the candidates it fails.
+func TestDriverRFirst(t *testing.T) {
+	driver(t, t.TempDir(), authorities+`for _ in {1..5}; do
+  id=$(r_first m05c3-1-)
+  [[ $id == m05c3-1-[0-9]* && $(starts_at "$id" 2) == 1 ]] || { echo "Call-ID $id"; exit 1; }
+done
+uid=other
+if id=$(r_first m05c3-1-) || [[ -n $id ]]; then echo "Call-ID $id without R"; exit 1; fi`)
 }
