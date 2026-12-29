@@ -250,6 +250,14 @@ func Records(path string) ([]Record, error) {
 	return rs, err
 }
 
+// LastSeq returns the sequence number of the last record that Records
+// would return, 0 when there is none, with the error of Records.
+func LastSeq(path string) (uint64, error) {
+	var last uint64
+	_, err := scan(path, func(r Record) { last = r.Seq })
+	return last, err
+}
+
 // OpenCalls returns the call-ids that the journal at path leaves open, in
 // the order of their first offers: RTPengine got an offer, and then neither
 // accepted a delete nor was found without the call. It returns none for an

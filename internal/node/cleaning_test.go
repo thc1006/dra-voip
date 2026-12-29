@@ -24,6 +24,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -32,6 +33,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/authority"
 	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/internal/ids"
+	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/internal/proc"
 	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/sockdiag"
@@ -240,6 +242,36 @@ func TestDrainedRelayEnd(t *testing.T) {
 				t.Errorf("%s: reason %s from %s, want %s from Draining", c.name, s.Reason, s.BlockState, c.end)
 			}
 		}
+	}
+}
+
+// The end of a relay does not hold the records of its journal in memory.
+func TestJournalSeqMemory(t *testing.T) {
+	n := &Node{Journal: t.TempDir()}
+	dir := filepath.Join(n.Journal, testUID)
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	j, err := journal.Create(filepath.Join(dir, files.JournalName), 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = j.Close() }()
+	want := uint64(0)
+	for ; j.Reserve(1) == nil; want++ {
+		if err := j.Append(journal.Record{Kind: journal.Request}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	seq := n.journalSeq(testUID)
+	runtime.ReadMemStats(&after)
+	if seq != want {
+		t.Errorf("last sequence number %d, want %d", seq, want)
+	}
+	if b := after.TotalAlloc - before.TotalAlloc; b > 1<<20 {
+		t.Errorf("journalSeq allocated %d bytes for %d records", b, want)
 	}
 }
 
