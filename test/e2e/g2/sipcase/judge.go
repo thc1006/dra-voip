@@ -27,7 +27,7 @@ import (
 
 // judges are the judges of the cases, by the case's name on the command line.
 var judges = map[string]func(dir, sha, env string) ([]g1.Observation, []string, error){
-	"m08": sip.ReadM08, "m13": sip.ReadM13, "m14": sip.ReadM14, "m19": sip.ReadM19,
+	"m08": sip.ReadM08, "m09": sip.ReadM09, "m13": sip.ReadM13, "m14": sip.ReadM14, "m19": sip.ReadM19,
 	"m09-change": m09P2("change"), "m09-refused": m09P2("refused"), "m09-restart": m09P2("restart"),
 	"ng13": sip.ReadNG13, "ng14": sip.ReadNG14,
 }

@@ -429,6 +429,23 @@ t=("$T/out/triggers"/*)
 if grep -q -e '^sipcase query' -e ngquery "$T/calls"; then fail "ng13: a query: $(cat "$T/calls")"; fi
 grep -q " -env g0a-podman ng13 $T/out$" "$T/calls" || fail "ng13: judge: $(cat "$T/calls")"
 
+drive m09 JUDGED="direction: holds"
+((rc == 0)) || fail "m09: exit $rc: $(cat "$T/out/steps.txt")"
+grep -qx "sipcase $kind -a $T/out/scripts/ua-a.json" "$T/calls" || fail "m09: kind: $(cat "$T/calls")"
+cmp -s "$T/scripts/m09-ua-a.json" "$T/out/scripts/ua-a.json" || fail "m09: ua-a's script: $(cat "$T/out/scripts/ua-a.json")"
+sleeps 10 20 30 40 50 || fail "m09: slept $(paste -s "$T/sleeps"), want ends at 10 20 30 40 50"
+triggers "" m09-hold m09-hold,m09-resume m09-hold,m09-reinvite-1,m09-resume m09-hold,m09-reinvite-1,m09-reinvite-2,m09-resume ||
+  fail "m09: triggers before each sleep: $(paste -s "$T/sleeps")"
+# Each file that the script waits for is there at the end.
+for f in $(jq -r '.[].file // empty' "$T/out/scripts/ua-a.json"); do
+  [[ -e $T/out$f ]] || fail "m09: no $f"
+done
+if grep -q -e '^sipcase query' -e ngquery "$T/calls"; then fail "m09: a query: $(cat "$T/calls")"; fi
+grep -q " -env g0a-podman m09 $T/out$" "$T/calls" || fail "m09: judge: $(cat "$T/calls")"
+[[ $(cat "$T/out/verdict.txt") == "m09-direction: holds" ]] || fail "m09: verdict.txt: $(ls "$T/out")"
+drive m09 JUDGE_EXIT=1 JUDGED="direction: void"
+if ((rc != 1)) || [[ -e $T/out/verdict.txt ]]; then fail "m09 not judged: exit $rc, $(ls "$T/out")"; fi
+
 # M08 places its four calls beside the bystander's, then queries all five.
 drive m08
 ((rc == 0)) || fail "m08: exit $rc: $(cat "$T/out/steps.txt")"
