@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	mrand "math/rand/v2"
 	"net"
 	"net/netip"
@@ -51,6 +52,8 @@ type Call struct {
 	Play  playfile.Spec
 	Steps []Step
 	t1    time.Duration // the timers' T1, shorter in tests; 0 means t1
+	// allSteps also gets the lines of steps.jsonl, if set.
+	allSteps io.Writer
 }
 
 // Run runs c on its SIP address and its RTP port at the same IP; see run.
@@ -60,6 +63,11 @@ func (c Call) Run(ctx context.Context, out string) error {
 		return err
 	}
 	defer func() { _ = sip.Close() }()
+	return c.runOn(ctx, sip, out)
+}
+
+// runOn runs c on the SIP socket sip and on its RTP port at the same IP.
+func (c Call) runOn(ctx context.Context, sip Conn, out string) error {
 	rtp, err := net.ListenUDP("udp4", net.UDPAddrFromAddrPort(netip.AddrPortFrom(c.SIP.Addr(), c.RTP)))
 	if err != nil {
 		return err
@@ -116,7 +124,7 @@ type runner struct {
 // writes sip.log, rtp-out.tsv, rtp-in.tsv, recv.wav and steps.jsonl into
 // out. With a Login it also makes Registered once it has registered. It
 // fails when the registration, a step or a write did.
-func (c Call) run(ctx context.Context, sip, rtp *net.UDPConn, out string) (err error) {
+func (c Call) run(ctx context.Context, sip Conn, rtp *net.UDPConn, out string) (err error) {
 	logs := map[string]*logQueue{}
 	defer func() { err = errors.Join(err, closeLogs(logs)) }()
 	for _, name := range []string{"sip.log", "rtp-out.tsv", "rtp-in.tsv", "steps.jsonl"} {
@@ -127,7 +135,7 @@ func (c Call) run(ctx context.Context, sip, rtp *net.UDPConn, out string) (err e
 		logs[name] = newLogQueue(f, queueLines)
 	}
 	r := &runner{Call: c, ua: UA{sip, logs["sip.log"]}, self: sip.LocalAddr().(*net.UDPAddr).AddrPort(),
-		proxy: net.UDPAddrFromAddrPort(c.Proxy), steps: json.NewEncoder(logs["steps.jsonl"]), arm: len(c.Steps) > 0}
+		proxy: net.UDPAddrFromAddrPort(c.Proxy), steps: json.NewEncoder(io.MultiWriter(logs["steps.jsonl"], cmp.Or(c.allSteps, io.Discard))), arm: len(c.Steps) > 0}
 	r.t1 = cmp.Or(r.t1, t1)
 	r.sdp = sdpSession{ip: r.self.Addr().String(), id: strconv.FormatInt(time.Now().Unix(), 10)}
 	r.media = newMedia(rtp, c.Play, logs["rtp-out.tsv"], logs["rtp-in.tsv"])
