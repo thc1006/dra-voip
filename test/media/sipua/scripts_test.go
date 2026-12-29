@@ -416,6 +416,15 @@ func TestM08Scripts(t *testing.T) {
 	}
 }
 
+// The gate holds the rollbacks of calls with the prefix ng15h- only.
+func TestNG15CallIDs(t *testing.T) {
+	for script, held := range map[string]bool{"late": true, "past-drain": true, "killed": false} {
+		if id := readTestdata(t, t.TempDir(), "ng15-"+script+"-ua-a.json")[0].CallID; strings.HasPrefix(id, "ng15h-") != held {
+			t.Errorf("ng15-%s: Call-ID %q, want prefix ng15h- %v", script, id, held)
+		}
+	}
+}
+
 // TestM14Scripts runs the scripts in testdata of each variant of the case
 // M14 across the fake proxy, with every trigger file there from the start.
 func TestM14Scripts(t *testing.T) {

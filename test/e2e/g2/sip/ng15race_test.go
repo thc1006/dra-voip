@@ -54,6 +54,8 @@ func TestNG15Race(t *testing.T) {
 	}
 	noFinal := run(5, "200 OK")
 	drop(&noFinal, func(u capture.UDP) bool { return u.At.Equal(ms(405)) })
+	cut := noFinal
+	cut.BridgeStderr = ""
 	// sent has RTPengine get the commands at their ms after the rollback.
 	type cmd struct {
 		at        int
@@ -81,9 +83,12 @@ func TestNG15Race(t *testing.T) {
 		{"undone, a cut capture", run(5, "200 OK"), sent(cmd{0, "offer", tag}, rollback, answer), errors.New("cut"), "fail"},
 		{"not offered", run(5, "200 OK"), sent(cmd{0, "offer", "fa"}, rollback, answer), nil, "fail"},
 		{"not answered", run(5, "200 OK"), sent(rollback, offer), nil, "fail"},
+		{"answered only before", run(5, "200 OK"), sent(cmd{-10000, "answer", tag}, rollback, offer), nil, "fail"},
+		{"ua-a's next offer", run(5, "200 OK"), sent(rollback, offer, answer, cmd{10000, "offer", "fa"}), nil, "holds"},
 		{"not answered, a cut capture", run(5, "200 OK"), sent(rollback, offer), errors.New("cut"), "void"},
 		{"refused", run(5, "500 Media Relay Failed"), backend, nil, "fail"},
 		{"no final response", noFinal, backend, nil, "fail"},
+		{"no final response in a cut bridge capture", cut, backend, nil, "void"},
 		{"after the reply", run(301, "200 OK"), backend, nil, "void"},
 		{"before the rollback", run(-5, "200 OK"), backend, nil, "void"},
 		{"no re-INVITE of ua-b", good, backend, nil, "void"},
