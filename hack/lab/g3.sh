@@ -17,7 +17,7 @@
 # g3.sh runs the lab steps of a G3 run for test/e2e/g3/cmd/run -env=lab, on
 # the lab host, with the lab lock held by the caller:
 #
-#   g3.sh install STAGE OUT [g2 seed=N [relays | blocks-on=worker-a] [media-ports=N] [hash-table-tout=N] [rollback | baseline | learning-delayed | kubevoip | kubevoip=hostnetwork] [no-strict-source] [codec-change] [base | base-node] [load-uas] [declare-proxy]] [hold-relay] [faults] [relay-faults] [blocks=N]
+#   g3.sh install STAGE OUT [g2 seed=N [relays | blocks-on=worker-a] [media-ports=N] [hash-table-tout=N] [rollback | baseline | learning-delayed | kubevoip | kubevoip=hostnetwork] [no-strict-source] [codec-change] [base | base-node] [load-uas] [declare-proxy] [handover]] [hold-relay] [faults] [relay-faults] [blocks=N]
 #   g3.sh record STAGE OUT
 #   g3.sh preflight STAGE
 #
@@ -52,6 +52,7 @@
 # learning-delayed, kubevoip, faults or relay-faults. kubevoip then also
 # installs KubeVoIP as kubevoip.sh does, from a stage of g2stage.sh
 # -kubevoip, with kubevoip=hostnetwork its relay on the nodes' network.
+# handover sets node.handover and maxSurge 1.
 # install keeps its words in OUT/install.txt.
 # record writes what the run ran on to OUT/record: the lab host's kernel
 # and platform, the cluster, the Pods, the logs of containers that ended
@@ -71,7 +72,7 @@
 set -o errexit -o nounset -o pipefail
 
 usage() {
-  echo "usage: g3.sh install STAGE OUT [g2 seed=N [relays | blocks-on=worker-a] [media-ports=N] [hash-table-tout=N] [rollback | baseline | learning-delayed | kubevoip | kubevoip=hostnetwork] [no-strict-source] [codec-change] [base | base-node] [load-uas] [declare-proxy]] [hold-relay] [faults] [relay-faults] [blocks=N]" \
+  echo "usage: g3.sh install STAGE OUT [g2 seed=N [relays | blocks-on=worker-a] [media-ports=N] [hash-table-tout=N] [rollback | baseline | learning-delayed | kubevoip | kubevoip=hostnetwork] [no-strict-source] [codec-change] [base | base-node] [load-uas] [declare-proxy] [handover]] [hold-relay] [faults] [relay-faults] [blocks=N]" \
     "| g3.sh record STAGE OUT | g3.sh preflight STAGE" >&2
   exit 2
 }
@@ -84,7 +85,7 @@ install)
     baseline) baseline=1 ;;
     kubevoip) kubevoip=service ;;
     kubevoip=hostnetwork) kubevoip=hostnetwork ;;
-    g2 | relays | rollback | learning-delayed | no-strict-source | codec-change | base | base-node | hold-relay | faults | relay-faults | blocks=[1-8]) ;;
+    g2 | relays | rollback | learning-delayed | no-strict-source | codec-change | handover | base | base-node | hold-relay | faults | relay-faults | blocks=[1-8]) ;;
     load-uas) load_uas=1 ;;
     declare-proxy) declare_proxy=1 ;;
     seed=*) seed=${opt#seed=} ;;
@@ -110,7 +111,7 @@ install)
       for opt in rollback baseline learning-delayed faults relay-faults; do [[ " $* " != *" $opt "* ]] || usage; done
       [[ " $* " != *" base "* || " $* " != *" base-node "* ]] || usage
     fi
-  elif [[ -n ${baseline:-}${kubevoip:-}${seed:-}${blocks_on:-}${media_ports:-}${hash_table_tout:-}${load_uas:-}${declare_proxy:-} ]] || grep -qE ' (relays|rollback|learning-delayed|no-strict-source|codec-change|base|base-node) ' <<<" $* "; then
+  elif [[ -n ${baseline:-}${kubevoip:-}${seed:-}${blocks_on:-}${media_ports:-}${hash_table_tout:-}${load_uas:-}${declare_proxy:-} ]] || grep -qE ' (relays|rollback|learning-delayed|no-strict-source|codec-change|handover|base|base-node) ' <<<" $* "; then
     usage
   fi
   ;;
@@ -159,6 +160,8 @@ install() {
   fi
   [[ " $* " != *" no-strict-source "* ]] || sets+=(--set kamailio.strictSource=false)
   [[ " $* " != *" codec-change "* ]] || sets+=(--set kamailio.codecChange=true)
+  [[ " $* " != *" handover "* ]] || sets+=(--set node.handover=true --set node.metricsPort=0
+    --set node.updateStrategy.maxSurge=1 --set node.updateStrategy.maxUnavailable=0)
   if [[ " $* " == *" base "* || " $* " == *" base-node "* ]]; then
     [[ -f $stage/images-base.env ]] || { echo "g3.sh: $stage has no images-base.env; g2stage.sh -base makes a stage with it" >&2; exit 1; }
     more_images=images-base

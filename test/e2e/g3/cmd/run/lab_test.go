@@ -961,7 +961,7 @@ func TestLabScriptUsage(t *testing.T) {
 		{"install", "/s", "/o", "g2"}, {"install", "/s", "/o", "g2", "seed=0"}, {"install", "/s", "/o", "seed=7"}, {"install", "/s", "/o", "relays"},
 		{"install", "/s", "/o", "blocks-on=worker-a"}, {"install", "/s", "/o", "media-ports=4"}, {"install", "/s", "/o", "g2", "seed=7", "blocks-on=worker-c"},
 		{"install", "/s", "/o", "g2", "seed=7", "media-ports=6"}, {"install", "/s", "/o", "g2", "seed=7", "relays", "blocks-on=worker-a"},
-		{"install", "/s", "/o", "g2", "seed=7", "media-ports=516"}, {"install", "/s", "/o", "hash-table-tout=300"}, {"install", "/s", "/o", "rollback"}, {"install", "/s", "/o", "baseline"}, {"install", "/s", "/o", "g2", "seed=7", "baseline", "faults"}, {"install", "/s", "/o", "codec-change"},
+		{"install", "/s", "/o", "g2", "seed=7", "media-ports=516"}, {"install", "/s", "/o", "hash-table-tout=300"}, {"install", "/s", "/o", "rollback"}, {"install", "/s", "/o", "baseline"}, {"install", "/s", "/o", "g2", "seed=7", "baseline", "faults"}, {"install", "/s", "/o", "codec-change"}, {"install", "/s", "/o", "handover"},
 		{"install", "/s", "/o", "load-uas"},
 		{"install", "/s", "/o", "declare-proxy"},
 		{"install", "/s", "/o", "learning-delayed"}, {"install", "/s", "/o", "no-strict-source"}, {"install", "/s", "/o", "g2", "seed=7", "rollback", "learning-delayed"}, {"install", "/s", "/o", "g2", "seed=7", "baseline", "learning-delayed"},
@@ -1184,9 +1184,9 @@ const kamailioPods = `*"get pods -n kamailio"*) echo '{"items": [{"metadata": {"
 // g2path.sh for the seed and records Kamailio's Pod, with blocks-on and
 // media-ports only on worker-a and of that width, with hash-table-tout
 // the chart's value, with load-uas SIPp's UAs, with codec-change
-// Kamailio's switch for codec changes, and with rollback RTPengine 26.3
-// or with learning-delayed the one with delayed learning,
-// which no other install loads. With kubevoip it then installs MetalLB and
+// Kamailio's switch for codec changes, with handover the node's values
+// for it, and with rollback RTPengine 26.3 or with learning-delayed the one
+// with delayed learning, which no other install loads. With kubevoip it then installs MetalLB and
 // KubeVoIP from the stage.
 func TestLabInstall(t *testing.T) {
 	for _, tc := range []struct {
@@ -1214,7 +1214,9 @@ func TestLabInstall(t *testing.T) {
 		{[]string{"g2", "seed=7", "learning-delayed", "no-strict-source"}, "{}", []string{
 			"images-delayed/rtpengine-delayed.oci.tar dravoip@10.78.0.11:/tmp/", "images-delayed/rtpengine-delayed.oci.tar dravoip@10.78.0.12:/tmp/",
 			"relay.rtpengineImage=localhost/dra-voip/rtpengine-delayed@sha256:de", "--set kamailio.strictSource=false"}, []string{"rtpengine@sha256:ee", "kamailio.rollback"}},
-		{[]string{"g2", "seed=7", "codec-change"}, "{}", []string{"--set relay.protocol=2", "--set kamailio.codecChange=true"}, []string{"kamailio.rollback"}},
+		{[]string{"g2", "seed=7", "codec-change"}, "{}", []string{"--set relay.protocol=2", "--set kamailio.codecChange=true"}, []string{"kamailio.rollback", "node.handover"}},
+		{[]string{"g2", "seed=7", "handover"}, "{}", []string{"--set relay.protocol=2", "--set node.handover=true --set node.metricsPort=0",
+			"--set node.updateStrategy.maxSurge=1 --set node.updateStrategy.maxUnavailable=0"}, nil},
 		{[]string{"g2", "seed=7", "relays", "baseline"}, "", []string{
 			"images-baseline/dra-voip-node.oci.tar dravoip@10.78.0.10:/tmp/", "images-baseline/dra-voip-node.oci.tar dravoip@10.78.0.11:/tmp/",
 			"manifests -seed 7 -blocks 1 -node worker-a,worker-b -ip 10.77.0.11,10.77.0.12 -machine-uuid uuid-a,uuid-b -baseline\n", "-baseline -sets",
