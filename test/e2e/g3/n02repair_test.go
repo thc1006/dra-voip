@@ -19,6 +19,7 @@ package g3
 import (
 	"crypto/sha256"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -26,6 +27,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/capture/pcaptest"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/playfile"
 	"github.com/thc1006/dra-voip/test/media/tone"
@@ -37,7 +40,7 @@ import (
 const repairRevoked = `{"Forward":{"First":20016,"Last":20019,"To":""},"Deleted":[],"Left":null}`
 
 // repairKinds are the kinds of N02Repair's observations.
-var repairKinds = []string{"n02-repair-steps", "n02-repair-first-call", "n02-repair-new-call"}
+var repairKinds = []string{"n02-repair-steps", "n02-repair-old-flow", "n02-repair-first-call", "n02-repair-new-call"}
 
 // ingressRTP is the port at the ingress that the calls' media goes to.
 const ingressRTP = "10.77.0.9:20016"
@@ -64,9 +67,24 @@ func spokenBy(t *testing.T, ua string) []int16 {
 	return playfile.Reference(playfile.Build(playfile.Spec{UA: ua, Freq: tone.Frequencies[u.Tone], Amplitude: g0a.ToneAmplitude, Seconds: 15}))
 }
 
-// n02Run is the files of a run of n02repair.sh.
+// repairFlow is the old flow each half second in from to to, to dst.
+func repairFlow(dst string, from, to float64) (udps []capture.UDP) {
+	for s := from; s < to; s += 0.5 {
+		udps = append(udps, capture.UDP{At: at(s), Src: netip.MustParseAddrPort("10.77.0.21:4000"), Dst: netip.MustParseAddrPort(dst), Payload: []byte("old")})
+	}
+	return udps
+}
+
+// udpsBefore is what of udps came before s.
+func udpsBefore(udps []capture.UDP, s float64) []capture.UDP {
+	return slices.DeleteFunc(slices.Clone(udps), func(u capture.UDP) bool { return !u.At.Before(at(s)) })
+}
+
+// n02Run is a run of n02repair.sh: its files, and the old flow on the
+// bridge and at worker-a.
 type n02Run struct {
-	files map[string]string
+	files     map[string]string
+	bridge, a []capture.UDP
 }
 
 // revoked puts what the ingress printed in r's file and worker-b's range.
@@ -76,17 +94,27 @@ func (r *n02Run) revoked(did string) {
 		fmt.Sprintf("%x", sha256.Sum256([]byte(did))), 1)
 }
 
-// writeN02Repair writes the run of a good repair as edit changes it, with
-// calls at 1 s and 200 s.
+// writeN02Repair writes the run of a good repair as edit changes it: calls
+// at 1 s and 200 s, the ingress's rule changed at 103 s, the range revoked
+// at 106 s and at worker-b at 120 s, and the old flow from 100 s to 123 s.
 func writeN02Repair(t *testing.T, edit func(r *n02Run)) string {
 	t.Helper()
 	ranges := fmt.Sprintf(`{"first":20016,"last":20019,"record":"ra","retired":true},{"first":20016,"last":20019,"record":"rb","revocationRef":"%x"}`,
 		sha256.Sum256([]byte(repairRevoked)))
 	r := n02Run{files: map[string]string{
-		"revoked.json":     repairRevoked,
-		"partitions.json":  `{"kind":"List","items":[{"spec":{"advertisedIP":"10.77.0.11","ranges":[]}},{"spec":{"advertisedIP":"10.77.0.9","ranges":[` + ranges + `]}}]}`,
-		"records-end.json": `{"kind":"List","items":[{"metadata":{"name":"ra"},"spec":{"owners":[{"nodeName":"worker-b"},{"nodeName":"worker-a"}]}},{"metadata":{"name":"rb"},"spec":{"owners":[{"nodeName":"worker-b"}]}}]}`,
+		"revoked.json":                 repairRevoked,
+		"partitions.json":              `{"kind":"List","items":[{"spec":{"advertisedIP":"10.77.0.11","ranges":[]}},{"spec":{"advertisedIP":"10.77.0.9","ranges":[` + ranges + `]}}]}`,
+		"records-end.json":             `{"kind":"List","items":[{"metadata":{"name":"ra"},"spec":{"owners":[{"nodeName":"worker-b"},{"nodeName":"worker-a"}]}},{"metadata":{"name":"rb"},"spec":{"owners":[{"nodeName":"worker-b"}]}}]}`,
+		"labcap.exit":                  "0\n",
+		"capture/bridge.json":          `{"Stop": {"Signaled": true, "DropsKnown": true}}`,
+		"capture/tap-lm-worker-a.json": `{"Stop": {"Signaled": true, "DropsKnown": true}}`,
 	}}
+	for _, m := range []struct {
+		name string
+		s    float64
+	}{{"rule-only", 103}, {"revoke", 106}, {"revoked", 106.2}, {"forwarded", 120}, {"late-end", 123}} {
+		r.files["marks.tsv"] += fmt.Sprintf("%s\t%.3f\n", m.name, float64(at(m.s).UnixMilli())/1000)
+	}
 	calls := map[string]struct {
 		s   float64
 		uas [2]string
@@ -99,6 +127,8 @@ func writeN02Repair(t *testing.T, edit func(r *n02Run)) string {
 			r.files[d+"exit-status"] = "0\n"
 		}
 	}
+	r.bridge = append(repairFlow(ingressRTP, 1, 16), repairFlow(ingressRTP, 100, 123)...)
+	r.a = append(repairFlow("10.77.0.11:20016", 1, 16), repairFlow("10.77.0.11:20016", 100, 106)...)
 	if edit != nil {
 		edit(&r)
 	}
@@ -119,6 +149,8 @@ func writeN02Repair(t *testing.T, edit func(r *n02Run)) string {
 			}
 		}
 	}
+	pcaptest.WriteUDP(t, filepath.Join(dir, "capture", "bridge.pcap"), r.bridge)
+	pcaptest.WriteUDP(t, filepath.Join(dir, "capture", "tap-lm-worker-a.pcap"), r.a)
 	return dir
 }
 
@@ -148,7 +180,7 @@ func repairIs(t *testing.T, dir string, want map[string][2]string) {
 }
 
 func TestN02Repair(t *testing.T) {
-	const steps, second = "n02-repair-steps", "n02-repair-new-call"
+	const steps, flow, first, second = "n02-repair-steps", "n02-repair-old-flow", "n02-repair-first-call", "n02-repair-new-call"
 	cut := func(files map[string]string, name string) { files[name] = files[name][:len(files[name])-9] }
 	// viaWorkerB puts worker-b's address in place of the ingress's in a middle line of log name.
 	viaWorkerB := func(r *n02Run, name string) {
@@ -156,6 +188,7 @@ func TestN02Repair(t *testing.T) {
 		l[400] = strings.Replace(l[400], ingressRTP, "10.77.0.12:20016", 1)
 		r.files[name] = strings.Join(l, "")
 	}
+	late := repairFlow("10.77.0.11:20016", 110, 111)
 	for name, tc := range map[string]struct {
 		edit func(r *n02Run)
 		want map[string][2]string
@@ -210,6 +243,54 @@ func TestN02Repair(t *testing.T) {
 		"revoked.json is cut":     {func(r *n02Run) { cut(r.files, "revoked.json") }, map[string][2]string{steps: {"void", "revoked.json"}}},
 		"partitions are cut":      {func(r *n02Run) { cut(r.files, "partitions.json") }, map[string][2]string{steps: {"void", "partitions.json"}}},
 		"records are empty":       {func(r *n02Run) { r.files["records-end.json"] = "" }, map[string][2]string{steps: {"void", "records-end.json"}}},
+		"worker-a got the old flow": {func(r *n02Run) { r.a = append(r.a, late...) },
+			map[string][2]string{flow: {"fail", "2 packets of the old flow after the revocation"}}},
+		"worker-a got the old flow, and the sender's capture is gone": {func(r *n02Run) {
+			r.a = append(r.a, late...)
+			delete(r.files, "capture/bridge.json")
+		}, map[string][2]string{flow: {"fail", "bridge"}}},
+		"worker-a got the old flow, and its capture lost packets": {func(r *n02Run) {
+			r.a = append(r.a, late...)
+			r.files["capture/tap-lm-worker-a.json"] = `{"Stop": {"Signaled": true, "DropsKnown": true, "KernelDrops": 3}}`
+		}, map[string][2]string{flow: {"fail", "kernel drops 3"}}},
+		"worker-a's capture lost packets": {func(r *n02Run) {
+			r.files["capture/tap-lm-worker-a.json"] = `{"Stop": {"Signaled": true, "DropsKnown": true, "KernelDrops": 3}}`
+		}, map[string][2]string{flow: {"void", "kernel drops 3"}}},
+		"another flow to worker-a": {func(r *n02Run) {
+			late := repairFlow("10.77.0.11:20018", 110, 111.5)
+			late[0].Src, late[1].Src = netip.MustParseAddrPort("10.77.0.23:4000"), netip.MustParseAddrPort("10.77.0.21:4001")
+			late[0].Dst, late[1].Dst = netip.MustParseAddrPort("10.77.0.11:20016"), netip.MustParseAddrPort("10.77.0.11:20016")
+			r.a = append(r.a, late...)
+		}, nil},
+		"the rule alone stopped the old flow": {func(r *n02Run) { r.a = udpsBefore(r.a, 103) }, map[string][2]string{flow: {"void", "only the ingress's rule"}}},
+		"the old flow ended early":            {func(r *n02Run) { r.bridge = udpsBefore(r.bridge, 115) }, map[string][2]string{flow: {"void", "was not sent"}}},
+		"the old flow was not sent under the revocation": {func(r *n02Run) {
+			r.bridge = append(udpsBefore(r.bridge, 106), repairFlow(ingressRTP, 121, 123)...)
+		}, map[string][2]string{flow: {"void", "was not sent"}}},
+		"the old flow paused": {func(r *n02Run) {
+			r.files["marks.tsv"] = strings.Replace(r.files["marks.tsv"], fmt.Sprint(at(120).Unix()), fmt.Sprint(at(135).Unix()), 1)
+			r.bridge = append(udpsBefore(r.bridge, 103.5), repairFlow(ingressRTP, 133.5, 138)...)
+		}, map[string][2]string{flow: {"void", "paused for 30.5s"}}},
+		"the range was dropped for long": {func(r *n02Run) {
+			r.files["marks.tsv"] = strings.Replace(r.files["marks.tsv"], fmt.Sprint(at(120).Unix()), fmt.Sprint(at(136).Unix()), 1)
+			r.bridge = append(r.bridge, repairFlow(ingressRTP, 123, 139)...)
+		}, map[string][2]string{flow: {"void", "dropped for 30s"}}},
+		"worker-a got the old flow after a long drop": {func(r *n02Run) {
+			r.files["marks.tsv"] = strings.Replace(r.files["marks.tsv"], fmt.Sprint(at(120).Unix()), fmt.Sprint(at(136).Unix()), 1)
+			r.bridge = append(r.bridge, repairFlow(ingressRTP, 123, 139)...)
+			r.a = append(r.a, late...)
+		}, map[string][2]string{flow: {"fail", "dropped for 30s"}}},
+		"no mark of the revocation": {func(r *n02Run) {
+			r.files["marks.tsv"] = strings.Replace(r.files["marks.tsv"], "revoked\t", "other\t", 1)
+		}, map[string][2]string{flow: {"void", "no revoked"}}},
+		"marks are cut":  {func(r *n02Run) { cut(r.files, "marks.tsv") }, map[string][2]string{flow: {"void", "marks.tsv"}}},
+		"no labcap.exit": {func(r *n02Run) { delete(r.files, "labcap.exit") }, map[string][2]string{flow: {"void", "labcap's exit"}}},
+		"worker-a got the old flow, and the marks are cut": {func(r *n02Run) {
+			r.a = append(r.a, late...)
+			cut(r.files, "marks.tsv")
+		}, map[string][2]string{flow: {"fail", "marks.tsv"}}},
+		"ua-a's log is gone": {func(r *n02Run) { delete(r.files, "first/ua-a/out/rtp-out.tsv") },
+			map[string][2]string{flow: {"void", "rtp-out.tsv"}, first: {"void", "ua-a to ua-b"}}},
 		"ua-d heard nothing, and ua-c's log is cut": {func(r *n02Run) {
 			r.files["new/ua-d/out/rtp-in.tsv"] = ""
 			cut(r.files, "new/ua-c/out/rtp-in.tsv")
@@ -251,9 +332,9 @@ func TestN02Repair(t *testing.T) {
 	}
 }
 
-// The recordings are not whole, or have another UA's tone.
+// The recordings and captures are not whole, or have another UA's tone.
 func TestN02RepairRecordings(t *testing.T) {
-	const second = "n02-repair-new-call"
+	const flow, second = "n02-repair-old-flow", "n02-repair-new-call"
 	truncate := func(name string, keep int64) func(dir string) error {
 		return func(dir string) error {
 			st, err := os.Stat(filepath.Join(dir, name))
@@ -277,6 +358,9 @@ func TestN02RepairRecordings(t *testing.T) {
 			map[string][2]string{second: {"fail", "ua-c to ua-d: content/pass"}}},
 		"silence": {func(dir string) error { return wav.Write(filepath.Join(dir, recv), 8000, make([]int16, 120000)) },
 			map[string][2]string{second: {"fail", "ua-c to ua-d: acceptance-limit/p-percent"}}},
+		"worker-a's capture is empty":  {truncate("capture/tap-lm-worker-a.pcap", 0), map[string][2]string{flow: {"void", "tap-lm-worker-a"}}},
+		"worker-a's capture is cut":    {truncate("capture/tap-lm-worker-a.pcap", -5), map[string][2]string{flow: {"void", "tap-lm-worker-a"}}},
+		"the bridge's capture is gone": {func(dir string) error { return os.Remove(filepath.Join(dir, "capture/bridge.pcap")) }, map[string][2]string{flow: {"void", "bridge.pcap"}}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := writeN02Repair(t, nil)
