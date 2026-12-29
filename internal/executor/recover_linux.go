@@ -85,7 +85,7 @@ func (e *Executor) Recover(ctx context.Context) error {
 	for id := range r.Sets {
 		r.retire(id)
 	}
-	if err := e.save(Record{Term: ct.Spec.Term, TermUID: ct.UID, Incarnation: inc, Closed: true, Sets: sets, Past: r.Past}); err != nil {
+	if err := e.save(Record{Term: ct.Spec.Term, TermUID: ct.UID, Incarnation: inc, Closed: true, Sets: sets, Past: r.Past, Unmarked: r.Unmarked}); err != nil {
 		return err
 	}
 	e.lost, e.foundLost, e.behind = nil, nil, nil

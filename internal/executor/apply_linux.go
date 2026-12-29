@@ -215,7 +215,7 @@ func (e *Executor) apply(ctx context.Context, id int32) error {
 // may have run on another node, with a record of its own. The revision of
 // another SetAuthority does not compare. The relay of any other set can be a
 // candidate without a token, and its node then asks for no evidence. So can
-// the relay that Past has of the set.
+// a relay that the record says the set had.
 func neverCandidate(sa *v1alpha1.SetAuthority, r Record) bool {
 	s := sa.Spec
 	a := r.Sets[s.SetID]
@@ -225,7 +225,7 @@ func neverCandidate(sa *v1alpha1.SetAuthority, r Record) bool {
 	if prev.ClaimUID == s.ClaimUID && prev.Epoch == s.Epoch {
 		known = known && a.Unregistered
 	} else {
-		known = known && r.Past[s.SetID] != relayOf(s)
+		known = known && !r.had(s.SetID, relayOf(s))
 	}
 	return s.ClaimUID != "" && known
 }

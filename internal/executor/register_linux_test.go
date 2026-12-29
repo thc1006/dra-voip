@@ -19,6 +19,7 @@ package executor
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -323,6 +324,100 @@ func TestMarkPastFirst(t *testing.T) {
 		}
 		if r, err := e.Load(); err != nil || r.Past[7] != "claim-1:"+epoch {
 			t.Errorf("%s: %v, Past %v; want claim-1", name, err, r.Past)
+		}
+	}
+}
+
+// While the mark of the relay in Past fails, the record keeps the relay past
+// the set's next ones, or a recovery, until it is marked.
+func TestMarkPastKept(t *testing.T) {
+	down := errors.New("etcdserver: request timed out")
+	for _, recovery := range []bool{false, true} {
+		e, _, api := applier(t)
+		tuple := `{"setID":7,"claimUID":"claim-1","epoch":"` + epoch + `"}`
+		r := Record{Term: 3, TermUID: "uid-1", Incarnation: "tok-1", Sets: map[int32]Applied{7: {Term: 3, Revision: 4, Content: tuple}},
+			Past: map[int32]string{7: "claim-0:" + epoch}}
+		api.epochs[0].Status.Node.Phase = "Draining"
+		past := api.epochs[0]
+		past.Name, past.Spec.ClaimUID = "re-0", "claim-0"
+		api.epochs = append(api.epochs, past)
+		if recovery {
+			r.TermBehind, r.BehindTerm = true, 2
+			api.term.Spec.Term, api.term.Spec.Recovery = 4, v1alpha1.Recovery{UID: "uid-1", Term: 3, Nonce: "n-1"}
+			api.set.Spec.Term = 4
+		}
+		store(t, e, r)
+		e.kube.RelayEpochs = oneFails{fakeEpochs{api}, "re-0", down}
+		for _, claim := range []string{"claim-2", "claim-3"} {
+			api.set.Spec.ClaimUID = claim
+			api.set.Spec.Revision++
+			if err := e.reconcile(t.Context()); !errors.Is(err, down) {
+				t.Errorf("recovery %t, %s: reconcile = %v, want %v", recovery, claim, err, down)
+			}
+		}
+		r, err := e.Load()
+		if err != nil || r.Sets[7].Revision != 6 || api.epochs[1].Status.Kamailio.Candidate {
+			t.Fatalf("recovery %t: %v, record %+v, claim-0 marked %t; want revision 6 and no mark", recovery, err, r, api.epochs[1].Status.Kamailio.Candidate)
+		}
+		// Named again, claim-0 is not one that had no call.
+		again := v1alpha1.SetAuthority{Spec: v1alpha1.SetAuthoritySpec{SetID: 7, ClaimUID: "claim-0", Epoch: epoch}}
+		if neverCandidate(&again, r) {
+			t.Errorf("recovery %t: claim-0 taken for never a candidate by %+v", recovery, r)
+		}
+		e.kube.RelayEpochs = fakeEpochs{api}
+		if err := e.reconcile(t.Context()); err != nil || !api.epochs[1].Status.Kamailio.Candidate {
+			t.Errorf("recovery %t: then %v, status.kamailio %+v; want claim-0 marked", recovery, err, api.epochs[1].Status.Kamailio)
+		}
+	}
+}
+
+// The record keeps each relay that left Past until a tick finds its
+// RelayEpoch registered, marked, quarantined or gone.
+func TestUnmarkedDropped(t *testing.T) {
+	down := errors.New("etcdserver: request timed out")
+	for _, c := range []struct {
+		name   string
+		status v1alpha1.RelayEpochStatus
+		gone   bool
+		fail   func(*fakeAPI)
+		keep   bool
+	}{
+		{name: "registered", status: v1alpha1.RelayEpochStatus{Kamailio: v1alpha1.RelayKamailioStatus{Registered: true}}},
+		{name: "marked", status: v1alpha1.RelayEpochStatus{Kamailio: v1alpha1.RelayKamailioStatus{Candidate: true}}},
+		{name: "quarantined", status: v1alpha1.RelayEpochStatus{Node: v1alpha1.RelayNodeStatus{Phase: "Quarantined"}}},
+		{name: "gone", gone: true},
+		{name: "not registrable yet", status: v1alpha1.RelayEpochStatus{Node: v1alpha1.RelayNodeStatus{Phase: "Serving"}}, keep: true},
+		{name: "mark fails", status: v1alpha1.RelayEpochStatus{Node: v1alpha1.RelayNodeStatus{Phase: "Ended"}},
+			fail: func(api *fakeAPI) { api.epochErr = down }, keep: true},
+		{name: "list fails", gone: true, fail: func(api *fakeAPI) { api.listErr = down }, keep: true},
+	} {
+		e, _, api := applier(t)
+		r := Record{Term: 3, TermUID: "uid-1", Incarnation: "tok-1"}
+		for _, claim := range []string{"claim-a", "claim-0", "claim-b", "claim-b", "claim-1"} {
+			r.retire(7)
+			r.Sets = map[int32]Applied{7: {Content: `{"setID":7,"claimUID":"` + claim + `","epoch":"` + epoch + `"}`}}
+		}
+		store(t, e, r)
+		for i, claim := range []string{"claim-a", "claim-0"} {
+			re := api.epochs[0]
+			re.Name, re.Spec.ClaimUID, re.Status = "re-"+claim, claim, v1alpha1.RelayEpochStatus{Node: v1alpha1.RelayNodeStatus{Phase: "Serving"}}
+			if i == 1 {
+				re.Status = c.status
+			}
+			if i == 0 || !c.gone {
+				api.epochs = append(api.epochs, re)
+			}
+		}
+		if c.fail != nil {
+			c.fail(api)
+		}
+		_ = e.Evidence(t.Context())
+		want := []string{"claim-a:" + epoch}
+		if c.keep {
+			want = append(want, "claim-0:"+epoch)
+		}
+		if r, err := e.Load(); err != nil || !slices.Equal(r.Unmarked, want) || r.Past[7] != "claim-b:"+epoch {
+			t.Errorf("%s: %v, Unmarked %q, Past %q; want %q and claim-b", c.name, err, r.Unmarked, r.Past, want)
 		}
 	}
 }
