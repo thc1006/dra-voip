@@ -127,20 +127,30 @@ func (r track) end() time.Time {
 // readTrack reads the recording of peer in out, of a log written around ref.
 func readTrack(out string, t topology.Topology, peer string, ref time.Time) (track, error) {
 	p, err := t.UA(peer)
-	log, lerr := os.ReadFile(filepath.Join(out, "pjsua.log"))
+	w0, end, lerr := playback(out, ref)
 	info, s, rerr := wav.Read(filepath.Join(out, filepath.Base(g0a.RecFile)))
 	if err := errors.Join(err, lerr, rerr); err != nil {
 		return track{}, err
 	}
+	return track{w0: w0, logEnd: end, rate: int(info.SampleRate), s: s, hz: tone.Frequencies[p.Tone]}, nil
+}
+
+// playback returns when the recording in out starts and when its log, of a
+// call around ref, ends.
+func playback(out string, ref time.Time) (w0, end time.Time, err error) {
+	log, err := os.ReadFile(filepath.Join(out, "pjsua.log"))
+	if err != nil {
+		return w0, end, err
+	}
 	lines, err := pjlog.Parse(bytes.NewReader(log), ref.UTC())
 	if err != nil {
-		return track{}, err
+		return w0, end, err
 	}
 	w0, ok := pjlog.W0(lines)
 	if !ok {
-		return track{}, ErrNoStart
+		return w0, end, ErrNoStart
 	}
-	return track{w0: w0, logEnd: lines[len(lines)-1].At, rate: int(info.SampleRate), s: s, hz: tone.Frequencies[p.Tone]}, nil
+	return w0, lines[len(lines)-1].At, nil
 }
 
 func steady(out string, t topology.Topology, peer string, d, until time.Time) error {

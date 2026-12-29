@@ -38,12 +38,12 @@ limitations under the License.
 // run-json writes DIR/record/run.json of a run on kind, with its seed and
 // the blocks of DIR/manifests.yaml.
 // judge -formal judges DIR/call, a formal G0b-format run, by the oracle
-// its run.json names and by the checks of the run but heard, which go
-// into its run.json with their files, copied to DIR/call/g2, and for an
-// M01 run writes M02's run of the call to DIR/m02/run.json, M15-MVP's to
-// DIR/m15/run.json, M21's to DIR/m21/run.json and NG01's to
-// DIR/ng01/run.json, with the gate's other messages to RTPengine in
-// DIR/ng01/notes.txt.
+// its run.json names and by the checks of the run but heard, with those
+// of -refreshed for M15-P2, which go into its run.json with their files,
+// copied to DIR/call/g2, and for an M01 run writes M02's run of the call
+// to DIR/m02/run.json, M15-MVP's to DIR/m15/run.json, M21's to
+// DIR/m21/run.json and NG01's to DIR/ng01/run.json, with the gate's other
+// messages to RTPengine in DIR/ng01/notes.txt.
 //
 // Usage:
 //
@@ -410,6 +410,11 @@ func formal(dir, call string) (runjson.Run, error) {
 	if c := g0b.Answered(r, g2.PathCall); c != g2.PathCall {
 		judgments = func(dir, call string, from, to time.Time) ([]runjson.Judgment, []runjson.File, error) {
 			return g2.AnsweredJudgments(dir, call, c.Callee, from, to)
+		}
+	}
+	if r.CaseID == "M15-P2" {
+		judgments = func(dir, call string, _, _ time.Time) ([]runjson.Judgment, []runjson.File, error) {
+			return g2.RefreshedJudgments(dir, call, r)
 		}
 	}
 	js, files, err := judgments(dir, call, r.Start, r.End)
