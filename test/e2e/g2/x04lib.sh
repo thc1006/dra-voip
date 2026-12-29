@@ -82,11 +82,12 @@ declare -A uids=() # g2_relay's
 
 # seen FILTER [JQ_ARGS...]: the jq condition FILTER holds for the events
 # dra-voip-node on worker-a logged so far, a list in boottime order. A
-# line that is cut short does not count.
+# line that is cut short does not count, and one that node_seen read again
+# counts once.
 seen() {
   local f=$1
   shift
-  sed -n 's/^dravoip-event //p' "$out"/node-worker-a-*.log | jq -R 'fromjson?' | jq -s -e "$@" "sort_by(.boottime) | $f" >/dev/null
+  sed -n 's/^dravoip-event //p' "$out"/node-worker-a-*.log | jq -R 'fromjson?' | jq -s -e "$@" "unique | sort_by(.boottime, .seq) | $f" >/dev/null
 }
 
 # node_stream keeps the log of dra-voip-node's Pod on worker-a in
@@ -437,6 +438,65 @@ row_10() {
   call_end a
 }
 
+# Row forge: at least 1 s after call a's BYE, injector on ua-2 goes on with ua-b's
+# RTP to A's port, from ua-b's address and port, for at most 15 min. The
+# target must be a media port of block 1, which must not be Cleaning yet:
+# RTPengine drops the call 30 s after its delete, and A's drain ends then.
+# forge.txt has a line "# pid PID TICKS", then one for each packet.
+row_forge() {
+  local to ssrc seq ts ip first last
+  read -r to ssrc seq ts <<<"$(tail -n 1 "$out/ua/a-callee/rtp-out.tsv" | cut -f 3-6 --output-delimiter=' ')"
+  [[ -n ${ts:-} ]] || fail "ua-b sent no RTP in call a"
+  read -r ip first last <<<"$(jq -r --arg b "$block1" 'first(.items[].spec.blocks[] | select(.name == $b)) |
+    "\(.advertisedIP) \(.mediaFirst) \(.mediaLast)"' "$out/endpointownerships.json")"
+  if ! [[ $to =~ ^"$ip":([1-9][0-9]*)$ ]] || ((BASH_REMATCH[1] < first || BASH_REMATCH[1] > last)); then
+    fail "ua-b sent to $to, not to $block1 at $ip, ports $first to $last"
+  fi
+  [[ "$ssrc $seq $ts" =~ ^[0-9]+\ [0-9]+\ [0-9]+$ ]] || fail "ua-b's last packet has SSRC, sequence number and timestamp $ssrc $seq $ts"
+  node_put ua-2 "$STAGE/bin/injector" /var/tmp/x04-injector
+  sleep 1
+  bg node_sh ua-2 'read -r st <"/proc/$$/stat"
+read -ra f <<<"${st##*) }"
+echo "# pid $$ ${f[19]}"
+exec /var/tmp/x04-injector forge -from 10.77.0.22:4000 -to '"$to -ssrc $ssrc -seq $seq -ts $ts"' -duration 15m' >"$out/forge.txt" 2>"$out/forge.stderr"
+  forge=${drv_pids[-1]}
+  at_exit "samples_stop ua-2 forge.txt"
+  try_await "$cap" grep -q '^sent ' "$out/forge.txt" || fail "injector sent nothing within $cap s"
+  ! seen "any(.[]; $block1_state == \"Cleaning\")" --arg b "$block1" || fail "$block1 went to Cleaning before injector sent"
+}
+
+# block1_state is the state that an event of seen's gives block $b, if any.
+block1_state='(select(.kind == "block-state" and .data.block == $b) | .data.to)'
+
+# Row quarantine: block 1 leaves Cleaning, and only then injector stops.
+# Where the block went, or that it did not, is the judges' to weigh.
+row_quarantine() {
+  node_seen "[.[] | $block1_state] | index([\"Cleaning\"]) as \$i | \$i != null and length > \$i + 1" --arg b "$block1" ||
+    step "$block1 did not leave Cleaning within $cap s"
+  forging || fail "injector ended before it was stopped: $(tail -n 1 "$out/forge.stderr")"
+  samples_stop ua-2 forge.txt
+  try_await "$cap" forge_over || fail "injector was not stopped"
+}
+
+# forging holds while injector's ssh runs, forge_over once it ended.
+forging() { kill -0 "$forge" 2>/dev/null; }
+forge_over() { ! forging; }
+
+# Row observe: C is watched until at least 150 s after the start of block
+# 1's quiet window, which came before the row began. C may get no block
+# while block 1 is Quarantined. One it gets otherwise is the judges' to
+# weigh.
+row_observe() {
+  local b had=
+  for _ in {1..31}; do
+    sleep 5
+    b=$(device_of voip-ns2 relay-c 2>/dev/null) || continue
+    ! seen "[.[] | $block1_state] | last == \"Quarantined\"" --arg b "$block1" || miss cluster "relay-c got $b while $block1 was Quarantined"
+    [[ -n $had ]] || step "relay-c got $b"
+    had=1
+  done
+}
+
 # Row 11 does nothing yet: the driver takes no capture of call a's media.
 row_11() { :; }
 
@@ -512,9 +572,9 @@ row_19() {
   sleep 20
 }
 
-# Row 20: the calls still up end, c's then b's, the UAs' files and B's
-# and C's gate journals come back, and handover.json gets call c's
-# Call-ID if there is a call c.
+# Row 20: the calls still up end, c's then b's. The UAs' files come back,
+# with the gate journals of B and of C, or of A in stale-sender, and
+# handover.json gets call c's Call-ID if there is a call c.
 row_20() {
   local c now
   now=$(date +%s%N)
@@ -524,7 +584,12 @@ row_20() {
   done
   for c in "${up[@]}"; do call_end "$c"; done
   journal "${uids[relay-b]}"
-  journal "$c_claim"
+  if [[ " ${steps[*]} " == *" observe "* ]]; then
+    # C has no gate, and stale-sender has no row 14 to keep A's journal.
+    journal "$a_claim"
+  else
+    journal "$c_claim"
+  fi
   if [[ " ${steps[*]} " == *" 19 "* ]]; then
     call_c || fail "call c has no Call-ID in its steps.jsonl"
   fi

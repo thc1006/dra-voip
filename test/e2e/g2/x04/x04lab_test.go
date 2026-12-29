@@ -33,8 +33,22 @@ import (
 	"testing"
 	"time"
 
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/e2e/g3/labfake"
 )
+
+// ownerships lists the EndpointOwnership of blocks 2 and 1.
+var ownerships = func() string {
+	ip, eo := "10.77.0.11", v1alpha1.EndpointOwnership{}
+	eo.Spec.LocalIP = ip
+	eo.Spec.Blocks = []v1alpha1.BlockEntry{{Name: "b-relay-b", AdvertisedIP: ip, MediaFirst: 20004, MediaLast: 20007},
+		{Name: "b-relay-a", AdvertisedIP: ip, MediaFirst: 20000, MediaLast: 20003, GateIngress: v1alpha1.ListenerSpec{BindIP: ip, Port: 2000}}}
+	b, err := json.Marshal(v1alpha1.EndpointOwnershipList{Items: []v1alpha1.EndpointOwnership{eo}})
+	if err != nil {
+		panic(err)
+	}
+	return string(b)
+}()
 
 // restartKubectl is the part of the clusters below that row 8 restarts
 // dra-voip-node in. FAKE_BOOT is the boot the node's second Pod registers
@@ -65,7 +79,7 @@ const restartKubectl = `
 // FAKE_POD_PHASE relay-a's Pod's, FAKE_NOT_CANDIDATE leaves relay-c's
 // set out, FAKE_WATCH keeps the watches running, and FAKE_C_READY=never
 // or late fails each or the first wait for relay-c's Pod.
-const fakeKubectl = `case "$*" in` + restartKubectl + `
+var fakeKubectl = `case "$*" in` + restartKubectl + `
   *"pod/relay-c --timeout="*) case ${FAKE_C_READY:-} in
       never) exit 1 ;;
       late) [ -e "$LAB_STATE/c-waited" ] || { touch "$LAB_STATE/c-waited"; exit 1; } ;;
@@ -77,8 +91,7 @@ const fakeKubectl = `case "$*" in` + restartKubectl + `
   *"get setauthorities -o json") [ -n "${FAKE_NOT_CANDIDATE:-}" ] && echo '{"items": []}' ||
     echo '{"items": [{"spec": {"claimUID": "u-relay-c", "candidate": true, "revision": 1}, "status": {"revision": 1, "readBack": "Matched"}}]}' ;;
   *"-o jsonpath={.metadata.uid}") echo pa ;;
-  *"get endpointownerships -o json") echo '{"items": [{"spec": {"blocks": [{"name": "b-relay-b"},
-    {"name": "b-relay-a", "gateIngress": {"bindIP": "10.77.0.11", "port": 2000}}]}}]}' ;;
+  *"get endpointownerships -o json") echo '` + ownerships + `' ;;
   *"pod relay-a -o jsonpath={.status.phase}") echo "${FAKE_POD_PHASE-Succeeded}" ;;
   *"auth whoami"*) echo admin ;;
   *"create -f -") cat >>"$LAB_STATE/calls" ;;
@@ -95,7 +108,8 @@ esac`
 // which goes to both UAs' out at the end. A step is in calls before its
 // 200 lets the driver go on. FAKE_CALL is call c's Call-ID, FAKE_STUCK a
 // step it never ends, as CALL-STEP, FAKE_LINGER keeps it running after the
-// last, and FAKE_EXIT is its exit status.
+// last, and FAKE_EXIT is its exit status. The callee's last packet has SSRC
+// 7 and goes to FAKE_TO, unless FAKE_NO_RTP.
 const fakeSipcase = `#!/bin/bash
 echo "sipcase $*" >>"$LAB_STATE/calls"
 trap 'echo "sipcase stopped $name" >>"$LAB_STATE/calls"; exit 1' TERM
@@ -112,6 +126,8 @@ while read -r id file; do
 done < <(jq -r '.[] | "\(.id) \(.file // "")"' "${f[-a]}")
 while [[ -n ${FAKE_LINGER:-} ]]; do sleep 0.02; done
 for u in "$ua" "${f[-b-ua]}"; do cp "$out/live/$ua/steps.jsonl" "$out/$u/out"; done
+[[ -n ${FAKE_NO_RTP:-} ]] || printf '2026-12-25T00:00:00Z\t10.77.0.22:4000\t%s\t7\t%s\t15840\t0\tfalse\tsum\n' "${FAKE_TO:-10.77.0.11:20002}" "${FAKE_SEQ:-99}" >"$out/${f[-b-ua]}/out/rtp-out.tsv"
+[[ -e $out/${f[-b-ua]}/out/rtp-out.tsv ]] || : >"$out/${f[-b-ua]}/out/rtp-out.tsv"
 exit "${FAKE_EXIT:-0}"
 `
 
@@ -270,6 +286,10 @@ seen 'any(.[]; .kind == "block-state" and .data.block == $b and .data.to == "Cle
 ! seen 'any(.[]; .kind == "block-state" and .data.block == $b and .data.to == "Available")' --arg b b-1`)
 	if !ok {
 		t.Error("seen did not find block-state b-1 Cleaning, or found Available")
+	}
+	// node_seen's second copy of the log adds none.
+	if _, _, ok := driver(t, nodeLog("Cleaning", "Cooling")+`cp "$out/node-worker-a-p.log" "$out/node-worker-a-p-again.log"; seen 'length == 2'`); !ok {
+		t.Error("seen counted a line of the log that was read again twice")
 	}
 }
 
