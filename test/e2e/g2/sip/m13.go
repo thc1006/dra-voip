@@ -330,8 +330,10 @@ func M13(r Run, queries []Query) (obs []g1.Observation, notes []string) {
 }
 
 // refusals judges case kase, a call like M13's whose two re-INVITEs end
-// with codes.
+// with codes. ua-a cancels each that ends with 487.
 func (r Run) refusals(kase string, codes []int, queries []Query) (obs []g1.Observation, notes []string) {
+	recorded := r
+	r, noCancelA, noCancelB := r.canceled(codes)
 	r = r.untilStop(m13Length)
 	t0, cs, c := r.setUp(m13Length)
 	t := r.Topology
@@ -415,7 +417,7 @@ func (r Run) refusals(kase string, codes []int, queries []Query) (obs []g1.Obser
 	}
 	media, mediaVoids, mediaNotes := r.callMedia(c, t0, m13Length)
 	sip, lacksA, lacksB := m13SIP(r.answers(c.ID, cs), r.B.SIP, t0, cs, codes, r.Clock)
-	sip, sipVoids := r.logged(sip, lacksA, lacksB)
+	sip, sipVoids := r.logged(sip, append(lacksA, noCancelA...), append(lacksB, noCancelB...))
 	early, unclocked := r.ownBYE(m13Length)
 	sip, sipVoids = append(sip, early...), append(sipVoids, unclocked...)
 	for _, why := range []string{c.Refused, c.Early} {
@@ -423,7 +425,7 @@ func (r Run) refusals(kase string, codes []int, queries []Query) (obs []g1.Obser
 			sip = append(sip, why)
 		}
 	}
-	sip = append(sip, r.byeKept(c)...)
+	sip = slices.Concat(sip, r.byeKept(c), recorded.cancelsKept(c, cs))
 	block, blockVoids := r.kept(c)
 	return []g1.Observation{
 		g1.NewObservation(kase+"-sip", sip, sipVoids),

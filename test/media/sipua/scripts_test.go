@@ -91,6 +91,12 @@ func TestScripts(t *testing.T) {
 			name: "bystander", caller: "bystander-ua-a.json", refuse: func(Msg) string { return "" },
 			callerResults: []string{"SIP/2.0 200 OK", "SIP/2.0 200 OK"},
 		},
+		{
+			name: "ng14 cancel", caller: "ng14-cancel-ua-a.json", callee: "ng14-cancel-ua-b.json", refuse: func(Msg) string { return "" },
+			callerResults: []string{"SIP/2.0 200 OK", "SIP/2.0 487 Request Terminated", "SIP/2.0 487 Request Terminated", "SIP/2.0 200 OK"},
+			calleeResults: []string{"canceled", "canceled"},
+			offers:        []string{"a=sendonly", "a=sendonly"},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			triggers := t.TempDir()
