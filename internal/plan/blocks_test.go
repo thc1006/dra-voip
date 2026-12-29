@@ -161,6 +161,26 @@ func TestAddBlockRefuses(t *testing.T) {
 	}
 }
 
+// Of two add-blocks at once that give their records the same public ports,
+// the one that writes last fails.
+func TestAddBlockLooksAfterWrite(t *testing.T) {
+	out, f := sharedCluster(t)
+	a, b := out.Records[0].Blocks[0], out.Records[1].Blocks[0]
+	f.meddle = func(f *fakeClient) {
+		f.meddle = nil
+		if _, err := AddBlock(t.Context(), f, nil, nil, out, recB); err != nil {
+			t.Errorf("recB, which writes first: %v", err)
+		}
+	}
+	added, err := AddBlock(t.Context(), f, nil, nil, out, recA)
+	if want := "publicTuple: media: " + a.Name + " with " + b.Name + " media"; err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("recA, which writes last: %v, want %q", err, want)
+	}
+	if want := out.Records[0].Blocks; !slices.Equal(added, want) || !slices.Equal(f.records[recA].Blocks, want) {
+		t.Errorf("added %+v, record has %+v; want %+v", added, f.records[recA].Blocks, want)
+	}
+}
+
 func TestRetireSetsFlag(t *testing.T) {
 	out, f := labCluster(t)
 	f.records[recA].Blocks = out.Records[0].Blocks

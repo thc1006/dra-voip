@@ -350,6 +350,12 @@ ended with neither a registration nor a mark.
    kubectl get endpointownership <record> -o json | nftrules -node <node> >counters.nft
    ```
 
+   Run one `add-block` at a time in a cluster, whatever record it is for, and start the next
+   when it has ended. It looks for collisions with the blocks of every record before it
+   writes and once more after. When it fails with
+   `the check for collisions after the write failed: ...`, the new blocks are in the record.
+   If the message names two blocks, retire one of them as in steps 1 and 2 before you go on.
+
    When `add-block` refuses after it created the new blocks' SetAuthorities, after its wait
    for them for example, those sets stay behind, with no block and no candidate. For
    now, do not use the set id of one for another member, not even after a delete. To delete
@@ -1031,14 +1037,19 @@ from this guide.*
    jq -r '.records[] | select(.name == "<record>") | .blocks[] | [.name, .retired // false] | @tsv' <plan>
    ```
 
-4. Run `add-block` with this plan for every record. It puts back the blocks, SetAuthorities
-   and port ranges that the API server does not have. Add `-address-partitions` when the
-   chart has `node.addressPartitions=true`, and `-revocation-ref <reference>` for a record
-   that ports were moved to:
+4. Run `add-block` with this plan for every record, one after the other. It puts back the
+   blocks, SetAuthorities and port ranges that the API server does not have. Add
+   `-address-partitions` when the chart has `node.addressPartitions=true`, and
+   `-revocation-ref <reference>` for a record that ports were moved to:
 
    ```
    dra-voip-plan add-block -plan <plan> -record <record> -witness-source <source>
    ```
+
+   Start with the records that ports were moved from. Before you run it for the record that
+   has the ports now, wait until `status.retiredBlocks` of the earlier one names the retired
+   block with `clean` true. In the other order `add-block` refuses to put the retired block
+   back, with `publicTuple`.
 
    `its <n> blocks are not the first of the <m> the plan has` means that the plan and the
    record differ: go back to step 3.

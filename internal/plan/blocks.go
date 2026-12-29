@@ -34,7 +34,7 @@ import (
 // offers the block. Once the record has every planned block, it disables
 // the sets of the retired blocks that the record's status lists retired.
 // It claims the ports of every planned block before it writes one, and
-// again after.
+// again after, when it also looks for collisions once more.
 func AddBlock(ctx context.Context, c Client, sets Sets, claims *Claimer, out *Output, name string) ([]v1alpha1.BlockEntry, error) {
 	i := slices.IndexFunc(out.Records, func(r OutputRecord) bool { return r.Name == name })
 	if i < 0 {
@@ -77,6 +77,7 @@ func AddBlock(ctx context.Context, c Client, sets Sets, claims *Claimer, out *Ou
 		if err := checkNew(ctx, c, r, add); err != nil {
 			return nil, err
 		}
+		had := *r
 		r.Blocks = append(r.Blocks, add...)
 		err = c.Update(ctx, r)
 		if errors.Is(err, ErrConflict) {
@@ -89,6 +90,10 @@ func AddBlock(ctx context.Context, c Client, sets Sets, claims *Claimer, out *Ou
 		// The record must have a range in effect for its new blocks.
 		if err := claims.claim(ctx, c, r, planned.Blocks); err != nil {
 			return add, fmt.Errorf("the new blocks are in %s, but claiming their ports again failed: %w", name, err)
+		}
+		// Of two add-blocks at once, the last to write sees the other's blocks.
+		if err := checkNew(ctx, c, &had, add); err != nil {
+			return add, fmt.Errorf("the new blocks are in %s, but the check for collisions after the write failed: %w", name, err)
 		}
 		return add, nil
 	}
