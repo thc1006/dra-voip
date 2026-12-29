@@ -392,6 +392,9 @@ To move a range from record A to record B, in this order. *Not yet run from this
    dra-voip-plan add-block -plan <plan> -record <B> -witness-source <source> -address-partitions -revocation-ref <reference>
    ```
 
+   Then load the counters of the new block on B's node, as in step 3 of
+   [Retiring a block](#retiring-a-block).
+
 4. Once B's block is in its node's ResourceSlice, forward the range to B's local address.
 
 ## Declaring a SIP proxy in the UA list
