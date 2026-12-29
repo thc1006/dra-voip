@@ -120,15 +120,16 @@ func (e *Executor) reconcile(ctx context.Context) error {
 
 // steps mark the RelayEpochs of the record's relays, recover, fence and
 // reopen Kamailio, apply each set whose status does not acknowledge its spec
-// in this incarnation, or whose SetAuthority has another UID than the record,
-// write the set database's rows, remove the members that no SetAuthority
-// names, enable again the members that Kamailio disabled for a while, disable
-// those of sets that are not available, carry the ends of calls on, mark and
-// register the RelayEpochs, and answer the nodes' evidence requests. A step
-// that fails stops none of the others, but without the whole list of
-// SetAuthorities only the first four run. The steps skip the sets Apply can
-// only refuse: all while the record is lost or behind, and before the first
-// fence those of more than the inventory's fields.
+// in this incarnation, or whose SetAuthority has another UID or an older
+// revision than the record, write the set database's rows, remove the
+// members that no SetAuthority names, enable again the members that Kamailio
+// disabled for a while, disable those of sets that are not available, carry
+// the ends of calls on, mark and register the RelayEpochs, and answer the
+// nodes' evidence requests. A step that fails stops none of the others, but
+// without the whole list of SetAuthorities only the first four run. The
+// steps skip the sets Apply can only refuse: all while the record is lost or
+// behind, and before the first fence those of more than the inventory's
+// fields.
 func (e *Executor) steps(ctx context.Context) error {
 	// Recover and Apply may take a relay's place in Past.
 	errs := []error{e.Mark(ctx, nil, false), e.Recover(ctx), e.Fence(ctx), e.Reopen(ctx)}
@@ -143,7 +144,7 @@ func (e *Executor) steps(ctx context.Context) error {
 			st := sa.Status
 			a, ok := r.Sets[sa.Spec.SetID]
 			switch {
-			case (!ok || a.UID == sa.UID) && st.Term == sa.Spec.Term && st.Revision == sa.Spec.Revision && st.Incarnation == r.Incarnation && st.ReadBack == "Matched":
+			case (!ok || a.UID == sa.UID) && a.Revision <= sa.Spec.Revision && st.Term == sa.Spec.Term && st.Revision == sa.Spec.Revision && st.Incarnation == r.Incarnation && st.ReadBack == "Matched":
 			case r.Lost || r.TermBehind, r.Term == 0 && !inventory(sa.Spec):
 			default:
 				errs = append(errs, e.Apply(ctx, sa.Spec.SetID))

@@ -325,6 +325,55 @@ func TestReconcileIdle(t *testing.T) {
 	}
 }
 
+// A set whose spec and status are both older than the record, as after a
+// restore of the API server's data, is refused, and no longer Matched, until
+// its revision passes the record's.
+func TestReconcileRestoredSet(t *testing.T) {
+	e, ctl, api := applier(t)
+	api.set.Spec.Candidate, api.set.Spec.Revision = true, 9
+	if err := e.reconcile(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	api.set.Spec.Candidate, api.set.Spec.Revision, api.set.Status.Revision = false, 5, 5
+	api.ackErr = errors.New("etcdserver: request timed out")
+	if err := e.reconcile(t.Context()); !errors.Is(err, errRefused) || !errors.Is(err, api.ackErr) {
+		t.Errorf("no status write: reconcile = %v, want the refusal and %v", err, api.ackErr)
+	}
+	api.ackErr = nil
+	for range 2 {
+		if err := e.reconcile(t.Context()); !errors.Is(err, errRefused) || !strings.Contains(err.Error(), "revision 5, older than the applied 9") {
+			t.Errorf("reconcile: %v, want revision 5 refused", err)
+		}
+		checkAck(t, api, 5, "Mismatched")
+	}
+	if got, want := ctl.tables["cand"]["7"], "9:1:claim-1:"+epoch; got != want {
+		t.Errorf("cand 7 is %q, want %q", got, want)
+	}
+	api.set.Spec.Revision = 10
+	if err := e.reconcile(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	checkAck(t, api, 10, "Matched")
+	if got, want := ctl.tables["cand"]["7"], "10:0:claim-1:"+epoch; got != want {
+		t.Errorf("cand 7 is %q, want %q", got, want)
+	}
+}
+
+// A set of the inventory's fields alone, acknowledged at a later revision
+// than the record's, is not applied again.
+func TestReconcileLaterInventory(t *testing.T) {
+	e, _, api := applier(t)
+	store(t, e, Record{Term: 3, TermUID: "uid-1", Incarnation: "tok-1", Sets: map[int32]Applied{7: {Term: 3, Revision: 3, Content: `{"setID":7}`}}})
+	api.set.Spec = v1alpha1.SetAuthoritySpec{SetID: 7, Member: "udp:10.0.0.1:2223", Revision: 4}
+	if err := e.reconcile(t.Context()); err != nil || api.set.Status.Revision != 4 || api.set.Status.ReadBack != "Matched" {
+		t.Fatalf("reconcile = %v, status %+v; want revision 4 Matched", err, api.set.Status)
+	}
+	api.set.Status.Time = "unchanged"
+	if err := e.reconcile(t.Context()); err != nil || api.set.Status.Time != "unchanged" {
+		t.Errorf("next tick: %v, status %+v; want no new acknowledgement", err, api.set.Status)
+	}
+}
+
 // A tick applies no set Apply can only refuse, so its calls to Kamailio
 // do not grow with the sets: none while the record is lost, and before
 // the first fence none of more than the inventory's fields.
