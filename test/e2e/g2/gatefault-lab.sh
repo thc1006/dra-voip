@@ -27,10 +27,11 @@
 # X is path lab-call's call, and in NG11's early variant sipcase lab's.
 #
 # With G3_PURPOSE=formal, as the G3 runner sets it with the rest of G3_*,
-# M11, M16, NG05 and M17's replaced variant place X in one formal run of g0run,
-# x-1, which calls until the first offer goes to R, with a netem delay of
-# 150 ms and a jitter of 70 ms, and G0's oracle judges it. A check with
-# GATEFAULT_NETEM=1 does the same.
+# M11, M16, NG05, M17's replaced variant and NG11's delete-delay and
+# tombstone place X in one formal run of g0run, x-1, which calls until the
+# first offer goes to R, with a netem delay of 150 ms and a jitter of 70 ms,
+# and G0's oracle judges it. A check with GATEFAULT_NETEM=1 does the same.
+# X of NG11's early variant is never answered, so it has no media to judge.
 #
 # M11's run of g0run starts before R's drain is held, and calls once x-ready
 # is there.
@@ -58,11 +59,11 @@ source "$(dirname "${BASH_SOURCE[0]}")/gatefault.sh"
 ns=voip-ns1 ns2=voip-ns2 worker=worker-a worker2=worker-b r_pod=relay-1 cp_ip=10.77.0.10
 helper=$(<"$STAGE/gatefault-hold.sh")
 x_formal=()
-if [[ $case_id == @(M10|M11|M16|NG05|M17) && -z $bc && (${G3_PURPOSE:-} == formal || -n ${GATEFAULT_NETEM:-}) ]]; then
+if [[ -z $bc && $judged != NG11/early && (${G3_PURPOSE:-} == formal || -n ${GATEFAULT_NETEM:-}) ]]; then
   x_formal=(-case "$case_id" -purpose formal -oracle "$here/../../media/oracle-v1.json" -plan "$(dirname "$out")/plan.json"
     -seed "${G3_SEED:?}" -series "${G3_SERIES:?}" -attempt "${G3_ATTEMPT:?}" -netem-delay-ms 150 -netem-jitter-ms 70)
   [[ $case_id != M17 ]] || x_formal+=(-variant replaced)
-  [[ $case_id != M10 ]] || x_formal+=(-variant "$GATEFAULT_VARIANT")
+  [[ $case_id != @(M10|NG11) ]] || x_formal+=(-variant "$GATEFAULT_VARIANT")
   [[ $case_id != @(M10|M11) ]] || x_formal+=(-ready "$out/x-ready")
   # g0run calls up to 8 times itself, after it set up its captures and netem.
   x_tries=1 hit_limit=900

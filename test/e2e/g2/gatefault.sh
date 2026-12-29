@@ -521,7 +521,7 @@ run_case() {
   NG05) start_helper ;;
   NG11)
     watch_to relayepochs-watch.json relayepochs
-    dialogs
+    dialogs $((hit_limit + 600))
     ;;
   M17)
     if [[ -n $bc ]]; then
