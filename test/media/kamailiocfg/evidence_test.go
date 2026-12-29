@@ -212,6 +212,21 @@ func TestG2CallerAllowList(t *testing.T) {
 	}
 }
 
+// A line of the UA list with port 0 lists every port of its address.
+func TestG2UAListAnyPort(t *testing.T) {
+	b := newNGBackend(t, false)
+	callee, got := newCallee(t, "", 180)
+	caller := newUA(t, "", "")
+	ip, _, _ := strings.Cut(caller.addr, ":")
+	k := startCfg(t, kamailio.G2, listLine(ip+":0"), b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	caller.send(k, inviteRequest(caller.addr, "any-port", "callee@"+callee, offer))
+	caller.next(t, "SIP/2.0 180")
+	if len(got) == 0 {
+		t.Error("the callee got no INVITE")
+	}
+}
+
 // An initial INVITE goes out only to a listed UA other than the caller.
 // Any other gets 477 from tm, and the call's record settles with its
 // delete recorded.
