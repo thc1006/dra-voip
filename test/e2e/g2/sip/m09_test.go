@@ -357,3 +357,68 @@ func TestM09(t *testing.T) {
 		}
 	}
 }
+
+// TestM09Apart: clocks that are not known to agree, or a stop by the driver,
+// fail nothing that the UAs did right, and hide nothing else.
+func TestM09Apart(t *testing.T) {
+	t.Parallel()
+	good, c := m09Run(t, 10*time.Second, 50)
+	t0, _, _ := established(good.A.SIP)
+	dated(&good, t0)
+	good.Unread = map[string]string{"ua-a/out/recv.wav": "not judged", "ua-b/out/recv.wav": "not judged"}
+	apart := lacking(lacking(good, clockRecords["ua-a"]), clockRecords["ua-b"])
+	apart.Clock = 2 * anyClock
+	stopped := func(d time.Duration) Run {
+		r := stops(good, c.ID, "ua-b", "BYE sip:ua@10.77.0.21 SIP/2.0", d)
+		r.B.Stopped, r.B.Exit = r.A.SIP[3].At.Add(d), "1"
+		return r
+	}
+	unread := func(r Run) Run {
+		r = lacking(r, "ua-b/stopped")
+		r.B.Stopped = time.Time{}
+		return r
+	}
+	none := func(*Run) {}
+	deaf := func(u func(r *Run) *UA, from time.Duration) func(*Run) {
+		return func(r *Run) {
+			ps := &u(r).In
+			*ps = slices.DeleteFunc(slices.Clone(*ps), func(p Packet) bool { return p.At.After(t0.Add(from)) && p.At.Before(t0.Add(from+time.Second)) })
+		}
+	}
+	a, b := func(r *Run) *UA { return &r.A }, func(r *Run) *UA { return &r.B }
+	for _, tc := range []struct {
+		name string
+		run  Run
+		edit func(*Run)
+		want string // the results of direction, refused, ng, media and block
+	}{
+		{"apart", apart, none, "void holds holds void holds"},
+		{"apart, ua-b does not hear ua-a on hold", apart, deaf(b, 12*time.Second), "void holds holds fail holds"},
+		{"apart, ua-a does not hear ua-b before the hold", apart, deaf(a, 4*time.Second), "void holds holds fail holds"},
+		{"apart, ua-a does not hear ua-b after the resume", apart, deaf(a, 30*time.Second), "void holds holds fail holds"},
+		{"stopped after the codec change", stopped(35 * time.Second), none, "void void void void holds"},
+		{"the same, ua-a does not hear ua-b before the hold", stopped(35 * time.Second), deaf(a, 4*time.Second), "void void void fail holds"},
+		{"stopped on hold", stopped(15 * time.Second), none, "void void void void holds"},
+		{"the same, ua-b does not hear ua-a", stopped(15 * time.Second), deaf(b, 12*time.Second), "void void void fail holds"},
+		{"stopped at 45 s, no answer for the resume", stopped(45 * time.Second), func(r *Run) { r.dropNG("answer") }, "fail void void void holds"},
+		{"the same, a frame cut short", stopped(45 * time.Second), func(r *Run) {
+			r.dropNG("answer")
+			r.BridgeStats.Truncated = 1
+		}, "void void void void holds"},
+		{"stopped at 45 s, no request for the resume", stopped(45 * time.Second), func(r *Run) {
+			r.dropNG("answer")
+			r.dropNG("offer")
+		}, "fail void void void holds"},
+		{"stopped within a second of the resume, no answer for it", stopped(20500 * time.Millisecond), func(r *Run) { r.dropNG("answer") }, "void void void void holds"},
+		{"stopped, the time not known", unread(stopped(35 * time.Second)), none, "void void void void holds"},
+	} {
+		r := tc.run
+		tc.edit(&r)
+		if tc.run.Clock > time.Hour {
+			shift(&r, time.Hour, -time.Hour)
+		}
+		if obs, _ := M09(r); resultsOf(obs) != tc.want {
+			t.Errorf("%s: got %s, want %s: %v", tc.name, resultsOf(obs), tc.want, obs)
+		}
+	}
+}

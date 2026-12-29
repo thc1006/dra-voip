@@ -185,16 +185,15 @@ func TestUntilEnd(t *testing.T) {
 
 // Without the clocks each place is judged by its own, with the same result
 // however far they are apart, and the SIP and media rows are void too.
-func TestUnclocked(t *testing.T) {
-	r, c := ng13Run(t)
-	t0 := r.A.SIP[3].At
-	// The capture's SIP is m01's, of a week before. So is some media.
+// dated gives the SIP of r's capture, m01's of a week before, the times of the
+// call that began at t0, and drops m01's media.
+func dated(r *Run, t0 time.Time) {
 	r.Bridge = slices.Clone(r.Bridge)
 	i := slices.IndexFunc(r.Bridge, func(u capture.UDP) bool {
 		return u.Dst == uaASIP && strings.HasPrefix(string(u.Payload), "SIP/2.0 200 OK")
 	})
 	late := t0.Sub(r.Bridge[i].At)
-	drop(&r, func(u capture.UDP) bool {
+	drop(r, func(u capture.UDP) bool {
 		_, _, err := rtp.Parse(u.Payload)
 		return err == nil && u.At.Before(t0.Add(-time.Hour))
 	})
@@ -203,6 +202,12 @@ func TestUnclocked(t *testing.T) {
 			r.Bridge[i].At = u.At.Add(late)
 		}
 	}
+}
+
+func TestUnclocked(t *testing.T) {
+	r, c := ng13Run(t)
+	t0 := r.A.SIP[3].At
+	dated(&r, t0)
 	during := func(at time.Time) bool { return at.After(t0.Add(10*time.Second)) && at.Before(t0.Add(20*time.Second)) }
 	since := func(at time.Time) bool { return at.After(t0.Add(10 * time.Second)) }
 	silent := func(u *UA) {
