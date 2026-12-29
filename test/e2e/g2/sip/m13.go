@@ -286,11 +286,12 @@ func relayed(udps []capture.UDP, kam, b netip.AddrPort, callID string, cs []uint
 	return fails, missing
 }
 
-// due returns what restored and relayed miss of each re-INVITE cs that ua-b,
+// due returns what undone and relayed miss of each re-INVITE cs that ua-b,
 // b, refused, and that Kamailio, kam, had to send before the Stop: the offer
-// and the re-INVITE before the refusal, the restore's offer within a second
-// of it, and the restore's answer within a second of relay's reply to that.
-func (r Run) due(c call, reqs []ngstream.Message, cs []uint32, kam, b, relay netip.AddrPort) []string {
+// and the re-INVITE before the refusal, the restore's offer or the rollback
+// within a second of it, and the restore's answer within a second of relay's
+// reply to that.
+func (r Run) due(c call, reqs []ngstream.Message, cs []uint32, kam, b, relay netip.AddrPort, undone undo) []string {
 	early := func(at time.Time) bool { return at.Before(r.Stop.Add(-time.Second)) }
 	var due []string
 	for _, cseq := range cs {
@@ -300,12 +301,12 @@ func (r Run) due(c call, reqs []ngstream.Message, cs []uint32, kam, b, relay net
 		if !ok {
 			continue
 		}
-		_, lacks, _ := restored(reqs, c.ID, []uint32{cseq})
+		_, lacks, _ := undone(reqs, c.ID, []uint32{cseq})
 		if c.Lacks == "" {
 			_, more := relayed(r.Bridge, kam, b, c.ID, []uint32{cseq}, c.Legs.RelayForCallee.RTP)
 			lacks = append(lacks, more...)
 		}
-		restore := early(got.At) && got.Status != 408 && got.Status != 481 // RFC 3261 14.1
+		undoes := early(got.At) && got.Status != 408 && got.Status != 481 // RFC 3261 14.1
 		replied := slices.ContainsFunc(reqs, func(q ngstream.Message) bool {
 			id := ngString(q, "dra-request-id")
 			return strings.HasPrefix(id, requestPrefix(c.ID, cseq)) && strings.HasSuffix(id, "-v1-xo") &&
@@ -314,7 +315,7 @@ func (r Run) due(c call, reqs []ngstream.Message, cs []uint32, kam, b, relay net
 				})
 		})
 		for _, why := range lacks {
-			if (restore || !strings.HasSuffix(why, "-v1-xo")) && (replied || !strings.HasSuffix(why, "-v1-xa")) {
+			if (undoes || !strings.HasSuffix(why, "-v1-xo") && !strings.HasSuffix(why, "-rb")) && (replied || !strings.HasSuffix(why, "-v1-xa")) {
 				due = append(due, why)
 			}
 		}
@@ -327,12 +328,16 @@ func (r Run) due(c call, reqs []ngstream.Message, cs []uint32, kam, b, relay net
 // queries are the driver's queries that a relay answered. notes are what
 // the case records and does not judge.
 func M13(r Run, queries []Query) (obs []g1.Observation, notes []string) {
-	return r.refusals("m13", m13Codes, queries)
+	return r.refusals("m13", m13Codes, queries, restored)
 }
 
+// undo is restored, or what a case checks in its place.
+type undo func(reqs []ngstream.Message, callID string, cs []uint32) (fails, missing, notes []string)
+
 // refusals judges case kase, a call like M13's whose two re-INVITEs end
-// with codes. ua-a cancels each that ends with 487.
-func (r Run) refusals(kase string, codes []int, queries []Query) (obs []g1.Observation, notes []string) {
+// with codes, and are undone at the relay as undone checks. ua-a cancels
+// each that ends with 487.
+func (r Run) refusals(kase string, codes []int, queries []Query, undone undo) (obs []g1.Observation, notes []string) {
 	recorded := r
 	r, noCancelA, noCancelB := r.canceled(codes)
 	r = r.untilStop(m13Length)
@@ -343,7 +348,10 @@ func (r Run) refusals(kase string, codes []int, queries []Query) (obs []g1.Obser
 	kam, aSIP, bSIP := netip.AddrPortFrom(t.Kamailio.IP, t.SIPPort), netip.AddrPortFrom(a.IP, t.SIPPort), netip.AddrPortFrom(b.IP, t.SIPPort)
 	relay := netip.AddrPortFrom(c.Relay.IP, c.Relay.NGPort)
 	reqs, err := requests(r.Bridge, kam.Addr(), relay, c.ID)
-	ng, missing, notes := restored(reqs, c.ID, cs)
+	rollbacks, _ := requests(r.Bridge, kam.Addr(), relay, rollbackCall+c.ID)
+	reqs = append(reqs, rollbacks...)
+	slices.SortStableFunc(reqs, func(x, y ngstream.Message) int { return x.At.Compare(y.At) })
+	ng, missing, notes := undone(reqs, c.ID, cs)
 	var ngVoids, branches []string
 	if err != nil {
 		ngVoids = append(ngVoids, "the bridge capture: "+err.Error())
@@ -382,7 +390,7 @@ func (r Run) refusals(kase string, codes []int, queries []Query) (obs []g1.Obser
 		missing = append(missing, lacks...)
 	}
 	if r.Stopped != "" && c.Lost == "" && err == nil {
-		due := r.due(c, reqs, cs, kam, bSIP, relay)
+		due := r.due(c, reqs, cs, kam, bSIP, relay, undone)
 		ng = append(ng, due...)
 		missing = slices.DeleteFunc(missing, func(why string) bool { return slices.Contains(due, why) })
 	}
