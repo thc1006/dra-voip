@@ -27,7 +27,11 @@ func TestRunSteps(t *testing.T) {
 	if code := run([]string{"steps", "replay"}, nil, &out, &errOut); code != 0 || out.String() != "0\n1\n2\n3\n4\n5\n10\n11\n12\n13\n14\n15\n16\n17\n18\n19\nreplay\n20\n" {
 		t.Errorf("x04 steps replay = %d, %q (%s)", code, out.String(), errOut.String())
 	}
-	for _, args := range [][]string{{"steps", "hold"}, {"steps"}, {"judge"}} {
+	out.Reset()
+	if code := run([]string{"uas", "replay"}, nil, &out, &errOut); code != 0 || out.String() != "ua-a:4000\nua-b:4000\nua-a:4100\nua-b:4100\n" {
+		t.Errorf("x04 uas replay = %d, %q (%s)", code, out.String(), errOut.String())
+	}
+	for _, args := range [][]string{{"steps", "hold"}, {"uas", "hold"}, {"steps"}, {"judge"}} {
 		out.Reset()
 		if code := run(args, nil, &out, &errOut); code != 2 || out.Len() > 0 {
 			t.Errorf("x04 %q = %d, %q; want 2 and no output", args, code, out.String())

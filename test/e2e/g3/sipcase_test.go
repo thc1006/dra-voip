@@ -17,6 +17,7 @@ limitations under the License.
 package g3
 
 import (
+	"cmp"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -68,12 +69,16 @@ func TestSIPCaseJudges(t *testing.T) {
 	}
 }
 
-// A formal run of M06, M08, M09, M09-MVP, M12, M13, M14, M19, NG12, NG13 or
-// NG14 counts only under netem, and a check that has netem is held to it. No
-// other case is, and run.json lists the netem records of a run that has them.
+// A formal run of M06, M08, M09, M09-MVP, M12, M13, M14, M19, NG12, NG13,
+// NG14 or X04 counts only under netem, and a check that has netem is held to
+// it. No other case is, and run.json lists the netem records of a run that
+// has them.
 func TestRunnerNetem(t *testing.T) {
+	ab, second := []string{"ua-a:4000", "ua-b:4000"}, []string{"ua-a:4100", "ua-b:4100"}
+	abcd := slices.Concat(ab, []string{"ua-c:4000", "ua-d:4000"})
+	uasOf := map[string][]string{"M12/replay": slices.Concat(ab, second), "X04/main": slices.Concat(abcd, second), "X04/stale-sender": abcd}
 	for _, tc := range []struct {
-		name, id string
+		name, id string // CASE, or CASE/VARIANT
 		purpose  runjson.Purpose
 		netem    bool   // the driver leaves its records
 		off      string // what the check of them finds
@@ -83,9 +88,13 @@ func TestRunnerNetem(t *testing.T) {
 	}{
 		{"formal under netem", "M13", "formal", true, "", "holds", "PASS", true},
 		{"formal without netem", "M13", "formal", false, "", "holds", "INVALID", true},
-		{"M12 under netem", "M12", "formal", true, "", "holds", "PASS", true},
-		{"M12 without netem", "M12", "formal", false, "", "holds", "INVALID", true},
-		{"M12 check without netem", "M12", "check", false, "", "holds", "PASS", false},
+		{"M12 under netem", "M12/replay", "formal", true, "", "holds", "PASS", true},
+		{"M12 without netem", "M12/replay", "formal", false, "", "holds", "INVALID", true},
+		{"M12 check without netem", "M12/replay", "check", false, "", "holds", "PASS", false},
+		{"X04 under netem", "X04/main", "formal", true, "", "holds", "PASS", true},
+		{"X04 without netem", "X04/main", "formal", false, "", "holds", "INVALID", true},
+		{"an X04 violation without netem", "X04/main", "formal", false, "", "fail", "FAIL", true},
+		{"X04 without call c", "X04/stale-sender", "formal", true, "", "holds", "PASS", true},
 		{"M06 without netem", "M06", "formal", false, "", "holds", "INVALID", true},
 		{"M08 without netem", "M08", "formal", false, "", "holds", "INVALID", true},
 		{"M09-MVP without netem", "M09-MVP", "formal", false, "", "holds", "INVALID", true},
@@ -103,19 +112,21 @@ func TestRunnerNetem(t *testing.T) {
 		{"another case", "T00", "formal", false, "", "holds", "PASS", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			root, dir := t.TempDir(), filepath.Join(t.TempDir(), tc.id)
+			id, variant, _ := strings.Cut(tc.id, "/")
+			variant = cmp.Or(variant, "one")
+			root, dir := t.TempDir(), filepath.Join(t.TempDir(), id)
 			c := fakeCase(t, root)
 			driver := "#!/bin/sh\n[ -z \"$NETEM\" ] || { mkdir -p \"$1/lab/netem\" && echo '{}' | tee \"$1/lab/netem/calibration.json\" >\"$1/lab/netem/tc-qdisc.json\"; }\n"
 			if err := os.WriteFile(filepath.Join(root, "driver.sh"), []byte(driver), 0o755); err != nil {
 				t.Fatal(err)
 			}
-			c.ID, c.Variants = tc.id, []Variant{{Name: "one"}}
+			c.ID, c.Variants = id, []Variant{{Name: variant}}
 			if tc.netem {
 				c.Variants[0].Env = []string{"NETEM=1"}
 			}
-			oldJudge, oldChecks := Judges[tc.id], netemChecks
-			t.Cleanup(func() { Judges[tc.id], netemChecks = oldJudge, oldChecks })
-			Judges[tc.id] = func(string) ([]g1.Observation, error) {
+			oldJudge, oldChecks := Judges[id], netemChecks
+			t.Cleanup(func() { Judges[id], netemChecks = oldJudge, oldChecks })
+			Judges[id] = func(string) ([]g1.Observation, error) {
 				o := g1.Observation{Kind: "call", Result: tc.result}
 				if tc.result != "holds" {
 					o.Reasons = []runjson.Reason{"acceptance-limit/call: silent"}
@@ -123,11 +134,11 @@ func TestRunnerNetem(t *testing.T) {
 				return []g1.Observation{o}, nil
 			}
 			netemChecks = func(d string, uas []string) []runjson.Reason {
-				want := []string{"ua-a", "ua-b"}
-				if tc.id == "M12" {
-					want = append(want, "ua-a:4100", "ua-b:4100")
+				want, ok := uasOf[tc.id]
+				if !ok {
+					want = []string{"ua-a", "ua-b"}
 				}
-				if d != filepath.Join(dir, "one") || !slices.Equal(uas, want) {
+				if d != filepath.Join(dir, variant) || !slices.Equal(uas, want) {
 					t.Errorf("checked the netem of %q in %s, want %q", uas, d, want)
 				}
 				if !exists(d, "lab", "netem", "calibration.json") {
@@ -138,14 +149,14 @@ func TestRunnerNetem(t *testing.T) {
 				}
 				return nil
 			}
-			a := g1.Attempt{CaseID: tc.id, Series: 1, Attempt: 1, Variants: []string{"one"}, Purpose: tc.purpose, Environment: "lab"}
+			a := g1.Attempt{CaseID: id, Series: 1, Attempt: 1, Variants: []string{variant}, Purpose: tc.purpose, Environment: "lab"}
 			if tc.purpose == "formal" {
 				a.Role = "formal"
 			}
 			if _, err := (&Runner{Root: root, Head: "c0ffee", Look: recordAll}).Run(t.Context(), c, a, 5, dir); err != nil {
 				t.Fatal(err)
 			}
-			r := readRun(t, filepath.Join(dir, "one", "run.json"))
+			r := readRun(t, filepath.Join(dir, variant, "run.json"))
 			row := slices.ContainsFunc(r.Observations, func(o g1.Observation) bool { return strings.HasSuffix(o.Kind, "-netem") })
 			if string(r.Verdict.Value) != tc.want || row != tc.row {
 				t.Errorf("verdict %s %q, a netem row %v; want %s, %v", r.Verdict.Value, r.Verdict.Reasons, row, tc.want, tc.row)
@@ -163,7 +174,7 @@ func TestRunnerNetem(t *testing.T) {
 			if !slices.Equal(listed, want) {
 				t.Errorf("run.json lists %q, want %q", listed, want)
 			}
-			if again, err := Rejudge(tc.id, filepath.Join(dir, "one")); err != nil || string(again.Verdict.Value) != tc.want {
+			if again, err := Rejudge(id, filepath.Join(dir, variant)); err != nil || string(again.Verdict.Value) != tc.want {
 				t.Errorf("judged again: %+v, %v; want %s", again.Verdict, err, tc.want)
 			}
 		})

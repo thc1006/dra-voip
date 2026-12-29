@@ -59,6 +59,28 @@ func (c placed) ports() []netip.AddrPort {
 // callCPort is the RTP port of both UAs in call c.
 const callCPort = lab.SecondRTPPort
 
+// callRows are the calls of the variants, each placed in its row.
+var callRows = []struct {
+	name, row, caller, callee string
+	port                      uint16
+}{{"a", "2", "ua-a", "ua-b", 4000}, {"b", "6", "ua-c", "ua-d", 4000}, {"c", "19", "ua-a", "ua-b", callCPort}}
+
+// CallUAs returns the UAs of the calls that variant places, each with its
+// RTP port, as g0b.StartUANetem takes them.
+func CallUAs(variant string) ([]string, error) {
+	steps, err := Steps(variant)
+	if err != nil {
+		return nil, err
+	}
+	var uas []string
+	for _, c := range callRows {
+		if slices.Contains(steps, c.row) {
+			uas = append(uas, fmt.Sprintf("%s:%d", c.caller, c.port), fmt.Sprintf("%s:%d", c.callee, c.port))
+		}
+	}
+	return uas, nil
+}
+
 // placedCalls returns the calls that variant places, in order, with an
 // error for each file it cannot read and each block it cannot find. A
 // call's block has no name then.
@@ -74,10 +96,7 @@ func placedCalls(dir, variant string) ([]placed, error) {
 	errs = append(errs, err, g2.ReadJSON(dir, "endpointownerships.json", &eos))
 	t := topology.G0b()
 	var calls []placed
-	for _, c := range []struct {
-		name, row, caller, callee string
-		port                      uint16
-	}{{"a", "2", "ua-a", "ua-b", 4000}, {"b", "6", "ua-c", "ua-d", 4000}, {"c", "19", "ua-a", "ua-b", callCPort}} {
+	for _, c := range callRows {
 		if !slices.Contains(steps, c.row) {
 			continue
 		}

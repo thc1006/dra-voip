@@ -23,9 +23,9 @@
 # each the function row_STEP of x04lib.sh. Each wait ends after X04_CAP
 # seconds, 120 unless set. The driver gets TERM after X04_LIMIT, 30m, and
 # it and all it started KILL X04_EXIT, 7m, after a TERM, before the
-# runner's 8 min to stop are over. In a formal run of M12, or a check of it
-# with X04_NETEM=1, labcap puts the formal runs' netem on the RTP ports of
-# ua-a and ua-b in calls a and c.
+# runner's 8 min to stop are over. In a formal run, or a check with
+# X04_NETEM=1, labcap puts the formal runs' netem on the RTP ports that
+# x04 uas prints, those of the variant's calls.
 
 set -o errexit -o nounset -o pipefail
 
@@ -40,9 +40,10 @@ source "$(dirname "${BASH_SOURCE[0]}")/x04lib.sh"
 
 list=$("$STAGE/bin/x04" steps "${X04_VARIANT:?}")
 mapfile -t steps <<<"$list"
-if [[ $X04_VARIANT == replay && (${G3_PURPOSE:-} == formal || -n ${X04_NETEM:-}) ]]; then
+if [[ ${G3_PURPOSE:-} == formal || -n ${X04_NETEM:-} ]]; then
+  uas=$("$STAGE/bin/x04" uas "$X04_VARIANT")
   # shellcheck disable=SC2034 # drv_up reads it
-  drv_labcap=(-netem "ua-a,ua-b,ua-a:4100,ua-b:4100")
+  drv_labcap=(-netem "${uas//$'\n'/,}")
 fi
 drv_up
 for s in "${steps[@]}"; do

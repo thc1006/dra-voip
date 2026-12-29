@@ -21,6 +21,18 @@ import (
 	"testing"
 )
 
+func TestCallUAs(t *testing.T) {
+	const ab, cd, c = "ua-a:4000 ua-b:4000", " ua-c:4000 ua-d:4000", " ua-a:4100 ua-b:4100"
+	for variant, want := range map[string]string{"main": ab + cd + c, "restart-before-drain": ab + cd + c, "refuse": ab + cd, "stale-sender": ab + cd, "replay": ab + c} {
+		if got, err := CallUAs(variant); err != nil || strings.Join(got, " ") != want {
+			t.Errorf("CallUAs(%q) = %q, %v; want %q", variant, got, err, want)
+		}
+	}
+	if got, err := CallUAs("hold"); err == nil {
+		t.Errorf("CallUAs(%q) = %q, want an error", "hold", got)
+	}
+}
+
 func TestSteps(t *testing.T) {
 	for _, tc := range []struct {
 		variant, want string
