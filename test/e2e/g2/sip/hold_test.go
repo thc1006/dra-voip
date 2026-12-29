@@ -30,7 +30,7 @@ func TestReadHold(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const pod = `{"spec": {"containers": [{"name": "postgres", "args": ["x"]}, {"name": "kamailio", "args": ["-A", "HASH_TABLE_TOUT=300"]}]},
+	const pod = `{"spec": {"containers": [{"name": "postgres", "args": ["x"]}, {"name": "kamailio", "args": ["-A", "HASH_TABLE_TOUT=300"]}, {"name": "executor", "args": ["y"]}]},
 		"status": {"containerStatuses": [{"name": "postgres", "restartCount": 1}, {"name": "kamailio", "restartCount": 0}]}}`
 	for _, tc := range []struct {
 		name, pods, before string
