@@ -21,6 +21,7 @@ import (
 	"maps"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/thc1006/dra-voip/test/media/runjson"
@@ -69,6 +70,8 @@ func TestJudgeUpgradeWaits(t *testing.T) {
 			schemas: [2]uint32{1, 2}, set: "void", relay: "void", want: "FAIL"}, // helm of the rollback passed
 		{name: "strict-source not in Kamailio's flags", files: map[string]string{"media-upgrade/offer-flags.txt": flagFiles(false, false, false, false)["media-upgrade/offer-flags.txt"]},
 			set: "holds", relay: "holds", want: "FAIL"},
+		{name: "relay-1's arguments changed", files: map[string]string{"media-upgrade/argv.txt": strings.Replace(argvFiles()["media-upgrade/argv.txt"], "--port-max=1003", "--port-max=1007", 1)},
+			set: "holds", relay: "holds", want: "FAIL"},
 		{name: "a step without the mark", unset: []string{"upgrade-2"}, set: "void", relay: "holds", want: "INVALID"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -83,6 +86,7 @@ func TestJudgeUpgradeWaits(t *testing.T) {
 			}
 			dir := writeUpgrade(t, u)
 			files := flagFiles(true, true, true, true)
+			maps.Copy(files, argvFiles())
 			maps.Copy(files, map[string]string{"base-values.yaml": "{}\n", "last-call": "last-2\n", "call-last-2/run.json": whole})
 			maps.Copy(files, tc.files)
 			for name, b := range files {

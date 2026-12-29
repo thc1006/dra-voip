@@ -26,7 +26,10 @@ import (
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 )
 
-const upgradeOffers = "upgrade-offer-flags"
+const (
+	upgradeOffers = "upgrade-offer-flags"
+	upgradeArgs   = "upgrade-rtpengine-args"
+)
 
 // offerFlags judges upgrade-offer-flags of a run of upgradelab.sh in dir:
 // at each step Kamailio's flags for offers and answers have strict-source
@@ -82,4 +85,68 @@ func strictOffered(dir, step string) (bool, error) {
 		return false, fmt.Errorf("%s has no whole offer flags", file)
 	}
 	return slices.Contains(flags, "strict-source"), nil
+}
+
+// rtpengineArgs judges upgrade-rtpengine-args of a run of upgradelab.sh in
+// dir: relay-1 and relay-2.2 have the same arguments of RTPengine at each
+// step, and relay-4 has relay-1's but for addresses and ports.
+func rtpengineArgs(dir string) g1.Observation {
+	const relay1, relay4 = "voip-ns1/relay-1", "voip-ns1/relay-4"
+	var fails, voids []string
+	first := map[string][]string{} // of each relay, where it was first read
+	for _, step := range []string{"before", "upgrade", "rollback", "upgrade-2", "relay-4"} {
+		args, err := relayArgs(dir, step)
+		if err != nil {
+			voids = append(voids, err.Error())
+			continue
+		}
+		relays := []string{relay1, "voip-ns2/relay-2.2"}
+		if step == "relay-4" {
+			relays = append(relays, relay4)
+		}
+		for _, r := range relays {
+			switch {
+			case args[r] == nil:
+				voids = append(voids, fmt.Sprintf("no whole line of %s in argv.txt at %s", r, step))
+			case first[r] == nil:
+				first[r] = args[r]
+			case !slices.Equal(args[r], first[r]):
+				fails = append(fails, fmt.Sprintf("%s's RTPengine has the arguments %q at %s, and had %q", r, args[r], step, first[r]))
+			}
+		}
+	}
+	if a, b := first[relay1], first[relay4]; a != nil && b != nil && !slices.Equal(unaddressed(a), unaddressed(b)) {
+		fails = append(fails, fmt.Sprintf("relay-4's RTPengine has the arguments %q, and relay-1's %q", b, a))
+	}
+	return g1.NewObservation(upgradeArgs, fails, voids)
+}
+
+// relayArgs returns the arguments of each relay's RTPengine at step, by
+// namespace and Pod name, from the whole lines of argv.txt.
+func relayArgs(dir, step string) (map[string][]string, error) {
+	b, err := os.ReadFile(filepath.Join(dir, "media-"+step, "argv.txt"))
+	if err != nil {
+		return nil, err
+	}
+	args := map[string][]string{}
+	for l := range strings.Lines(string(b)) {
+		// The Pod, its UID, its image and the arguments.
+		if f := strings.Fields(l); strings.HasSuffix(l, "\n") && len(f) > 3 {
+			args[f[0]] = f[3:]
+		}
+	}
+	return args, nil
+}
+
+// unaddressed returns args with the names alone of those that give an
+// address or a port.
+func unaddressed(args []string) []string {
+	out := slices.Clone(args)
+	for i, a := range out {
+		name, _, _ := strings.Cut(a, "=")
+		if slices.Contains([]string{"--interface", "--port-min", "--port-max", "--listen-tcp-ng"}, name) {
+			out[i] = name
+		}
+	}
+	return out
 }
