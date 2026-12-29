@@ -28,6 +28,8 @@ kv_deploy=$(dirname "${BASH_SOURCE[0]}")/../../deployments/baselines
 kv_ns=kubevoip
 # Addresses of lab-media that no VM has, for the Services.
 kv_pool=10.77.0.240-10.77.0.247
+# Keeps KubeVoIP's Pods off a worker while others are placed.
+kv_taint=dravoip.test/kubevoip:NoSchedule
 
 # kv_image prints the name on the lab of the image of pins.sh $1, as
 # g2stage.sh gives it.
@@ -51,22 +53,32 @@ kv_metallb() {
   wait_for 120 'k apply -f "$out/kubevoip/l2.yaml"'
 }
 
-# kv_install installs MetalLB and KubeVoIP with two relays of 256 media
-# ports, its gateway and the UAs as its SIP users, and waits until each is
-# Ready.
+# kv_install MODE installs MetalLB and KubeVoIP with its gateway, the UAs
+# as its SIP users and its relays of 256 media ports, and waits until each
+# is Ready. In MODE service that is two relays in KubeVoIP's Service mode,
+# and in hostnetwork one on worker-a's network: worker-b is tainted while
+# it is placed. There RTPengine binds to its node's address, the one on
+# lab-mgmt, so that is the address it advertises.
 kv_install() {
   local op kam rtp
   mkdir -p "$out/kubevoip"
   kv_metallb
-  log "KubeVoIP"
+  log "KubeVoIP, $1"
   op=$(kv_image "${kv_images[0]}") kam=$(kv_image "${kv_images[1]}") rtp=$(kv_image "${kv_images[2]}")
   helm install kubevoip "$stage/kubevoip/kubevoip-$kv_version.tgz" --kubeconfig "$kc" --namespace "$kv_ns" --create-namespace --wait --timeout 5m \
     --set "image.repository=${op%:*},image.tag=${op##*:}" --set "kamailioImage.repository=${kam%:*},kamailioImage.tag=${kam##*:}" \
     --set "rtpengineImage.repository=${rtp%:*},rtpengineImage.tag=${rtp##*:}" >"$out/kubevoip/helm.txt"
-  sed -e "s|image: .*|image: $rtp|" -e 's/end: 22015/end: 22511/' "$kv_deploy/kubevoip/relay.yaml" >"$out/kubevoip/relay.yaml"
+  if [[ $1 == hostnetwork ]]; then
+    k taint node worker-b "$kv_taint"
+    sed -e "s|image: .*|image: $rtp|" -e 's/end: 22007/end: 22255/' -e "s|WORKER|$a|" \
+      "$kv_deploy/kubevoip/relay-hostnetwork.yaml" >"$out/kubevoip/relay.yaml"
+  else
+    sed -e "s|image: .*|image: $rtp|" -e 's/end: 22015/end: 22511/' "$kv_deploy/kubevoip/relay.yaml" >"$out/kubevoip/relay.yaml"
+  fi
   k apply -n "$kv_ns" -f "$out/kubevoip/relay.yaml"
-  k apply -n "$kv_ns" -f "$kv_deploy/kubevoip/gateway.yaml"
   k wait -n "$kv_ns" --for=condition=Ready mediarelay/relay --timeout=300s
+  [[ $1 != hostnetwork ]] || k taint node worker-b "$kv_taint-"
+  k apply -n "$kv_ns" -f "$kv_deploy/kubevoip/gateway.yaml"
   k wait -n "$kv_ns" --for=condition=Ready sipgateways,callscopes,dialpolicies,sipusers,callroutes --all --timeout=300s
 }
 
