@@ -417,6 +417,36 @@ wait "$placing_a"`, "GATEFAULT_CASE=M10", "GATEFAULT_VARIANT=sigterm", "G3_PURPO
 	}
 }
 
+// X of a formal planned run starts 6.9 s before a round of R's node, the
+// last of which node_log has. A relay whose Pod is deleted drains at once.
+func TestLabM10Round(t *testing.T) {
+	formal := []string{"GATEFAULT_CASE=M10", "G3_PURPOSE=formal", "G3_SERIES=2", "G3_ATTEMPT=3", "G3_SEED=5"}
+	for _, tc := range []struct{ variant, now, want string }{
+		{"planned", "1000000002000000000", "sleep 1.100000000\n"},
+		{"planned", "1000000003200000000", "sleep 4.900000000\n"},
+		{"sigterm", "1000000002000000000", ""},
+	} {
+		out := t.TempDir()
+		b, _, err := labRun(t, out, `node_log() {
+  echo 'dravoip-event {"realtime":999999995000000000,"kind":"external-lock"}'
+  echo 'dravoip-event {"realtime":1000000000000000000,"kind":"external-lock"}'
+  echo 'dravoip-event {"realtime":1000000001000000000,"kind":"unprepare"}'
+}
+date() { echo "$NOW"; }
+sleep() { [[ ! -e $out/x-ready ]] && echo "sleep $1"; }
+placing_a=1
+x_start 1
+[[ -e $out/x-ready ]]`, append(formal, "GATEFAULT_VARIANT="+tc.variant, "NOW="+tc.now)...)
+		if err != nil || b != tc.want {
+			t.Errorf("X of %s at %s: %v, printed %q, want %q", tc.variant, tc.now, err, b, tc.want)
+		}
+	}
+	b, _, err := labRun(t, t.TempDir(), "node_log() { :; }\nplacing_a=1\nx_start 1", append(formal, "GATEFAULT_VARIANT=planned")...)
+	if err == nil || !strings.Contains(b, "worker-a's node logged no round") {
+		t.Errorf("X without a round in the node's log: %v, want its fail:\n%s", err, b)
+	}
+}
+
 // The driver of a formal run waits for M10's media of call A, and for M11's
 // g0run to be ready, until hit_limit, and no longer than g0run runs.
 func TestLabFormalCallWait(t *testing.T) {
