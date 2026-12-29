@@ -125,6 +125,15 @@ at_exit 'kill $$; command sleep 0.2'
 `); !strings.Contains(calls, "cleaned\n") {
 		t.Errorf("a TERM within the exit cut it short, calls\n%s", calls)
 	}
+	for name, script := range map[string]string{
+		"as the exit starts":          `trap 'kill $$; drv_exit' EXIT`,
+		"as a pipeline starts":        `s() { command sleep 0.02; false; }; { kill $$; false; } | s | s | s | s | s | s | s || true`,
+		"to a subshell with its trap": `(eval "$(trap -p TERM)"; kill "$BASHPID")`,
+	} {
+		if calls, _, ok := driver(t, `at_exit 'echo cleaned >>"$calls"'`+"\n"+script); ok || strings.Count(calls, "cleaned\n") != 1 {
+			t.Errorf("a TERM %s: ok %t, calls\n%s\nwant a failure and the exit commands run once", name, ok, calls)
+		}
+	}
 	// Nor does the second of two in a row, which timeout sends: one to the
 	// driver and one to its group.
 	if calls, _, _ := driver(t, `for _ in {1..40}; do
