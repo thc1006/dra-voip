@@ -44,6 +44,54 @@ func labCluster(t *testing.T) (*Output, *fakeClient) {
 	return out, f
 }
 
+// A record that lacks its last block, with one retired since its last plan,
+// gets the block back with a plan that has that one retired too.
+func TestAddBlockPutsBack(t *testing.T) {
+	out, f := labCluster(t)
+	planned := out.Records[0].Blocks
+	last := len(planned) - 1
+	f.records[recA].Blocks = slices.Clone(planned[:last])
+	if did, err := Retire(t.Context(), f, recA, planned[0].Name); !did || err != nil {
+		t.Fatalf("Retire = %t, %v", did, err)
+	}
+	if added, err := AddBlock(t.Context(), f, nil, nil, out, recA); err == nil || len(added) != 0 {
+		t.Errorf("the last plan: added %+v, %v; want an error", added, err)
+	}
+	out, err := planLab(t, func(_, b0 map[string]any) { b0["retired"] = true })
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := out.Records[0].Blocks
+	if added, err := AddBlock(t.Context(), f, nil, nil, out, recA); err != nil || !slices.Equal(added, want[last:]) {
+		t.Errorf("the new plan: added %+v, %v; want %+v", added, err, want[last:])
+	}
+	if got := f.records[recA].Blocks; !slices.Equal(got, want) || !got[0].Retired {
+		t.Errorf("record has %+v, want %+v", got, want)
+	}
+}
+
+// A record with an older owner than its plan takes the plan once the owner
+// its node reports is back.
+func TestAddBlockAfterReenroll(t *testing.T) {
+	out, f := labCluster(t)
+	planned := out.Records[0].Blocks
+	r := f.records[recA]
+	node, last := r.Owners[0].NodeName, len(planned)-1
+	r.Owners[0].NodeName, r.Blocks = "w2", slices.Clone(planned[:last])
+	if added, err := AddBlock(t.Context(), f, nil, nil, out, recA); err == nil || len(added) != 0 {
+		t.Errorf("the older owner: added %+v, %v; want an error", added, err)
+	}
+	o := ReenrollOptions{Realm: r.Realm, LocalIP: r.LocalIP, Node: node, MachineUUID: uuidB, Incarnation: 2}
+	f.system[node] = uuidB
+	f.report(o)
+	if a, err := Reenroll(t.Context(), f, o); err != nil || !a.Appended {
+		t.Fatalf("Reenroll = %+v, %v", a, err)
+	}
+	if added, err := AddBlock(t.Context(), f, nil, nil, out, recA); err != nil || !slices.Equal(added, planned[last:]) {
+		t.Errorf("after the reenroll: added %+v, %v; want %+v", added, err, planned[last:])
+	}
+}
+
 func TestAddBlockAppends(t *testing.T) {
 	out, f := labCluster(t)
 	f.meddle = func(f *fakeClient) {
