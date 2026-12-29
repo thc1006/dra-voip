@@ -236,6 +236,7 @@ record() {
     cdi_module "$ip" >"$out/containerd-$w.txt" || rc=1
     on "$ip" 'sudo crictl images -o json' </dev/null >"$out/images-$w.json" || rc=1
     node_log "$w" --all-containers >"$out/dra-voip-node-$w.log" || rc=1
+    [[ " $words " != *" kubevoip"* ]] || kv_proxy "$ip" >"$out/kube-proxy-$w.txt" || rc=1
   done
   # g2_record stops the workers' kubelets, which serve the logs.
   [[ " $words " != *" kubevoip"* ]] || kv_record "$out/kubevoip" || rc=1

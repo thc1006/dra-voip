@@ -738,6 +738,8 @@ func TestLabRecordG2(t *testing.T) {
 		{"failed read of Kamailio's settings", once, "-- sh -c", 0, "", false, false},
 		{"failed read of KubeVoIP's objects", once, "get -n kubevoip", 0, "", false, false},
 		{"failed read of a KubeVoIP log", once, "logs -n kubevoip node", 0, "", false, false},
+		{"failed read of kube-proxy's log", once, "logs -n kube-system", 0, "", false, false},
+		{"failed read of kube-proxy's metrics", once, "", 0, "/metrics", false, false},
 		{"failed probe", once, "", 1, "", false, false},
 		{"failed read of the image IDs", once, "", 0, "sudo crictl images -o json", false, false},
 		{"failed read of dra-voip-node's log", once, "--all-containers", 0, "", false, false},
@@ -805,6 +807,7 @@ func TestLabRecordG2(t *testing.T) {
 *"get pods -n kubevoip -o json") echo '{"items": [{"metadata": {"name": "node"}, "status": {"containerStatuses": [{"containerID": "c1"}]}},
   {"metadata": {"name": "waits"}, "status": {"containerStatuses": [{}]}}]}' ;;
 *"logs -n kubevoip waits") exit 1 ;;
+*"logs -n kube-system -l k8s-app=kube-proxy --prefix --tail=-1") echo synced ;;
 *) echo '{}' ;;
 esac
 `
@@ -836,7 +839,7 @@ esac
 				filepath.Join(bin, "virsh"): "#!/bin/sh\nexit 1\n",
 				filepath.Join(bin, "ssh"): "#!/bin/sh\necho \"ssh $*\" >>" + calls + "\ncase \"$*\" in *dravoip@10.78.0.1[12]\\ *) exit 255 ;; esac\n" +
 					sshFail +
-					"case \"$*\" in *ng.journal) echo \"journal $*\" ;; *\"cat /var/lib/dra-voip/state.db\") printf db ;;\n" +
+					"case \"$*\" in *ng.journal) echo \"journal $*\" ;; *proxyMode*) echo iptables ;; *\"cat /var/lib/dra-voip/state.db\") printf db ;;\n" +
 					"*\"sha256sum /var/lib/dra-voip/state.db\") echo \"" + sum + "  /var/lib/dra-voip/state.db\" ;; esac\ncat >/dev/null\n",
 			})
 			out := t.TempDir()
@@ -870,6 +873,7 @@ esac
 				"clock/probe-ua-1.txt": "host\nfinal\n", "clock/probe-ua-2.txt": "host\nfinal\n",
 				"events.json": "events\n", "logs/relay-voip-ns1-relay-1.log": "relay-1\n", "logs/relay-voip-ns1-relay-4.log": "kept",
 				"../kubevoip/objects.json": "{}\n", "../kubevoip/node.log": "{}\n",
+				"../kubevoip/kube-proxy.log": "synced\n", "../kube-proxy-worker-a.txt": "iptables\n",
 			}
 			switch tc.fail {
 			case "-- sh -c":
@@ -880,6 +884,8 @@ esac
 				delete(want, "../kubevoip/objects.json")
 			case "logs -n kubevoip node":
 				delete(want, "../kubevoip/node.log")
+			case "logs -n kube-system":
+				delete(want, "../kubevoip/kube-proxy.log")
 			case "third get pods -A":
 				delete(want, "logs/relay-voip-ns1-relay-1.log")
 				delete(want, "logs/relay-voip-ns1-relay-4.log")
@@ -894,6 +900,8 @@ esac
 				delete(want, "logs/kamailio-restarts.txt")
 			}
 			switch tc.sshFail {
+			case "/metrics":
+				delete(want, "../kube-proxy-worker-a.txt")
 			case "ng.journal":
 				delete(want, "journal-worker-a-"+uid+".ng.journal")
 				delete(want, "journal-worker-a-"+empty+".ng.journal")
