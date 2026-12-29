@@ -80,6 +80,7 @@ func TestUntil(t *testing.T) {
 // TestStopped: a stop by the driver voids what it caused and what the run
 // then lacks, and hides no failure from before it.
 func TestStopped(t *testing.T) {
+	t.Parallel()
 	const bye, cancel = "BYE sip:ua@10.77.0.21 SIP/2.0", "CANCEL sip:ua-b@10.77.0.22 SIP/2.0"
 	good, c := ng13Run(t)
 	good = byeAfter(answeredAt(good, good.A.SIP[3].At), ng13Length)
@@ -222,23 +223,26 @@ func TestStopped(t *testing.T) {
 		{"a BYE after 27 s, which only the capture has, ua-a stopped after 27.1 s", early, "ua-a", 27100 * time.Millisecond, "fail holds void holds", "fail holds holds holds"},
 		{"a good call, ua-b stopped at 180 s", good, "ua-b", 180 * time.Second, "void holds holds holds", "holds holds holds holds"},
 	} {
-		// ng13-sip, ng13-ng, ng13-media and ng13-block.
-		obs, _ := NG13(tc.run)
-		if got := resultsOf(obs); got != tc.without {
-			t.Errorf("%s, without the record: NG13 %s, want %s: %q", tc.name, got, tc.without, obs)
-		}
-		if tc.ua == "ua-a" {
-			tc.run.A.Stopped = t0.Add(tc.after)
-		} else {
-			tc.run.B.Stopped = t0.Add(tc.after)
-		}
-		obs, _ = NG13(tc.run)
-		if got := resultsOf(obs); got != tc.want {
-			t.Errorf("%s: NG13 %s, want %s: %q", tc.name, got, tc.want, obs)
-		}
-		if why := "the driver stopped " + tc.ua; !strings.Contains(fmt.Sprint(obs[0].Reasons), why) {
-			t.Errorf("%s: ng13-sip %q, want %q in it", tc.name, obs[0].Reasons, why)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			// ng13-sip, ng13-ng, ng13-media and ng13-block.
+			obs, _ := NG13(tc.run)
+			if got := resultsOf(obs); got != tc.without {
+				t.Errorf("without the record: NG13 %s, want %s: %q", got, tc.without, obs)
+			}
+			if tc.ua == "ua-a" {
+				tc.run.A.Stopped = t0.Add(tc.after)
+			} else {
+				tc.run.B.Stopped = t0.Add(tc.after)
+			}
+			obs, _ = NG13(tc.run)
+			if got := resultsOf(obs); got != tc.want {
+				t.Errorf("NG13 %s, want %s: %q", got, tc.want, obs)
+			}
+			if why := "the driver stopped " + tc.ua; !strings.Contains(fmt.Sprint(obs[0].Reasons), why) {
+				t.Errorf("ng13-sip %q, want %q in it", obs[0].Reasons, why)
+			}
+		})
 	}
 	// hung has ua-a stopped at 25 s without a BYE, and ua-b at 180 s.
 	hung := died
@@ -295,10 +299,13 @@ func TestStopped(t *testing.T) {
 		{"ua-b, which sent no BYE, a 500 to re-INVITE 2", wrongOnly, "ua-b", "fail holds void holds"},
 		{"ua-a, no capture", unread(cut), "ua-a", "void void void void"},
 	} {
-		obs, _ := NG13(lacking(tc.run, tc.ua+"/stopped"))
-		if got := resultsOf(obs); got != tc.want || !strings.Contains(fmt.Sprint(obs[0].Reasons), tc.ua+"/stopped: missing or empty") {
-			t.Errorf("an unknown stop of %s: NG13 %s, want %s and the file named: %q", tc.name, got, tc.want, obs)
-		}
+		t.Run("an unknown stop of "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			obs, _ := NG13(lacking(tc.run, tc.ua+"/stopped"))
+			if got := resultsOf(obs); got != tc.want || !strings.Contains(fmt.Sprint(obs[0].Reasons), tc.ua+"/stopped: missing or empty") {
+				t.Errorf("NG13 %s, want %s and the file named: %q", got, tc.want, obs)
+			}
+		})
 	}
 	// The capture lacks what M13 wants of a re-INVITE. refused has ua-b refuse
 	// re-INVITE 2.

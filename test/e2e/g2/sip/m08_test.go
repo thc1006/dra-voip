@@ -198,6 +198,7 @@ func (r *Run) edit(change func(u *capture.UDP), has ...string) {
 func cut(r *BesideRun) { r.BridgeStats.Truncated = 1 }
 
 func TestM08SIP(t *testing.T) {
+	t.Parallel()
 	replace := func(from, to string) func(*capture.UDP) {
 		return func(u *capture.UDP) { u.Payload = []byte(strings.Replace(string(u.Payload), from, to, 1)) }
 	}
@@ -339,6 +340,7 @@ func TestM08SIP(t *testing.T) {
 }
 
 func TestM08Deletes(t *testing.T) {
+	t.Parallel()
 	replace := func(from, to string) func(*capture.UDP) {
 		return func(u *capture.UDP) { u.Payload = []byte(strings.Replace(string(u.Payload), from, to, 1)) }
 	}
@@ -632,20 +634,23 @@ func TestM08Stopped(t *testing.T) {
 			r.B.Stopped = r.A.SIP[3].At.Add(100 * time.Second)
 		}, []string{"m08-sip void", "m08-delete void", "m08-gone holds", "m08-others fail: RTPengine did not have the bystander's call at"}},
 	} {
-		r, c := m08Run(t)
-		r.talking()
-		r.Unread = map[string]string{"ua-a/out/recv.wav": "not judged", "ua-b/out/recv.wav": "not judged"}
-		if strings.HasSuffix(tc.want[len(tc.want)-1], "holds") {
-			r.Unread = nil
-		}
-		tc.edit(&r, c)
-		obs, _ := M08(r)
-		got := said(obs)
-		for i, want := range tc.want {
-			if !strings.HasPrefix(got[i], want) {
-				t.Errorf("%s: got %q, want %q", tc.name, got[i], want)
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r, c := m08Run(t)
+			r.talking()
+			r.Unread = map[string]string{"ua-a/out/recv.wav": "not judged", "ua-b/out/recv.wav": "not judged"}
+			if strings.HasSuffix(tc.want[len(tc.want)-1], "holds") {
+				r.Unread = nil
 			}
-		}
+			tc.edit(&r, c)
+			obs, _ := M08(r)
+			got := said(obs)
+			for i, want := range tc.want {
+				if !strings.HasPrefix(got[i], want) {
+					t.Errorf("got %q, want %q", got[i], want)
+				}
+			}
+		})
 	}
 }
 
@@ -746,16 +751,19 @@ func TestM08Others(t *testing.T) {
 		}, "m08-others fail: RTPengine did not have the bystander's call at"},
 		{"no RelayEpoch at the end", func(r *BesideRun, _ call) { r.Epochs = nil }, "m08-others fail: no RelayEpoch has"},
 	} {
-		r, c := m08Run(t)
-		r.talking()
-		// To judge the tones in each row takes minutes with -race.
-		if tc.want != "m08-others holds" {
-			r.Unread = map[string]string{"ua-a/out/recv.wav": "not judged", "ua-b/out/recv.wav": "not judged"}
-		}
-		tc.edit(&r, c)
-		obs, _ := M08(r)
-		if got := said(obs); len(got) != 4 || !strings.HasPrefix(got[3], tc.want) {
-			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r, c := m08Run(t)
+			r.talking()
+			// To judge the tones in each row takes minutes with -race.
+			if tc.want != "m08-others holds" {
+				r.Unread = map[string]string{"ua-a/out/recv.wav": "not judged", "ua-b/out/recv.wav": "not judged"}
+			}
+			tc.edit(&r, c)
+			obs, _ := M08(r)
+			if got := said(obs); len(got) != 4 || !strings.HasPrefix(got[3], tc.want) {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
