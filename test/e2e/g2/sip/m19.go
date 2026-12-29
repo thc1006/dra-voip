@@ -85,14 +85,21 @@ func readRelay(dir string, unread map[string]string) RelayLog {
 // relay, with RTPengine 26.3, to roll each refused re-INVITE back. relay
 // is the relay's image and log.
 func M19(r Run, queries []Query, relay RelayLog) (obs []g1.Observation, notes []string) {
+	return r.rollbacks("m19", queries, relay, rolledBack, "1")
+}
+
+// rollbacks judges case kase, M13's call with a rollback of each refused
+// re-INVITE, which undone checks, and to which RTPengine must reply
+// rolled-back want.
+func (r Run) rollbacks(kase string, queries []Query, relay RelayLog, undone undo, want string) (obs []g1.Observation, notes []string) {
 	unread := r.unread("relay-pod.json")
 	if len(unread) == 0 && !strings.Contains(relay.Image, "/rtpengine-26.3") {
-		return r.otherImage(queries, fmt.Sprintf("the relay ran the image %q, not RTPengine 26.3", relay.Image))
+		return r.otherImage(kase, queries, fmt.Sprintf("the relay ran the image %q, not RTPengine 26.3", relay.Image))
 	}
-	obs, notes = r.reinvited("m19", m13Length, m13Codes, nil, queries, rolledBack)
+	obs, notes = r.reinvited(kase, m13Length, m13Codes, nil, queries, undone)
 	r = r.untilStop(m13Length)
 	_, cs, c := r.setUp(m13Length)
-	gate, missing, voids, logged := relay.rollbacks(c.ID, c.Keys["dra-relay-epoch"], cs)
+	gate, missing, voids, logged := relay.rollbacks(c.ID, c.Keys["dra-relay-epoch"], cs, want)
 	voids = append(voids, r.unread("relay.log")...)
 	if r.Stopped != "" {
 		voids = append(voids, r.Stopped)
@@ -102,20 +109,20 @@ func M19(r Run, queries []Query, relay RelayLog) (obs []g1.Observation, notes []
 	} else {
 		gate = append(gate, missing...)
 	}
-	obs = append(obs, g1.NewObservation("m19-gate", gate, voids), g1.NewObservation("m19-image", nil, unread))
+	obs = append(obs, g1.NewObservation(kase+"-gate", gate, voids), g1.NewObservation(kase+"-image", nil, unread))
 	return obs, slices.Concat(notes, logged)
 }
 
-// otherImage judges M19 when, as why says, the relay had no RTPengine 26.3
-// to roll back: all but how the re-INVITEs were undone.
-func (r Run) otherImage(queries []Query, why string) (obs []g1.Observation, notes []string) {
-	obs, notes = r.reinvited("m19", m13Length, m13Codes, nil, queries, nil)
+// otherImage judges case kase when, as why says, its run did not have the
+// rollbacks it is about: all but how the re-INVITEs were undone.
+func (r Run) otherImage(kase string, queries []Query, why string) (obs []g1.Observation, notes []string) {
+	obs, notes = r.reinvited(kase, m13Length, m13Codes, nil, queries, nil)
 	for i, o := range obs {
-		if o.Kind == "m19-ng" && o.Result == "holds" {
+		if o.Kind == kase+"-ng" && o.Result == "holds" {
 			obs[i] = g1.NewObservation(o.Kind, nil, []string{why})
 		}
 	}
-	return append(obs, g1.NewObservation("m19-gate", nil, []string{why}), g1.NewObservation("m19-image", nil, []string{why})), notes
+	return append(obs, g1.NewObservation(kase+"-gate", nil, []string{why}), g1.NewObservation(kase+"-image", nil, []string{why})), notes
 }
 
 // rolledBack returns why reqs, the NG requests of call callID to its relay,
@@ -134,7 +141,7 @@ func rolledBack(reqs []ngstream.Message, callID string, cs, _ []uint32) (fails, 
 		offer, rollback := find("offer", "-ro"), find("query", "-rb")
 		if offer < 0 {
 			missing = append(missing, fmt.Sprintf("re-INVITE %d: no offer %s...-ro", c, prefix))
-		} else if flags, _ := reqs[offer].Value["flags"].([]any); !slices.Contains(flags, any("track-state")) {
+		} else if !tracked(reqs[offer]) {
 			fails = append(fails, fmt.Sprintf("re-INVITE %d: its offer has no flag track-state", c))
 		}
 		switch {
@@ -152,11 +159,18 @@ func rolledBack(reqs []ngstream.Message, callID string, cs, _ []uint32) (fails, 
 	return fails, missing, notes
 }
 
+// tracked reports whether offer has the flag track-state.
+func tracked(offer ngstream.Message) bool {
+	flags, _ := offer.Value["flags"].([]any)
+	return slices.Contains(flags, any("track-state"))
+}
+
 // rollbacks returns why the gate's log shows a rollback of a re-INVITE cs of
-// call callID that failed or came twice, and in missing which have none.
+// call callID that came twice or to which RTPengine did not reply
+// rolled-back want, and in missing which have none.
 // voids says why the log may lack one: it is not all of that of the process
 // that held epoch. notes has each round trip and the relay's counts.
-func (l RelayLog) rollbacks(callID, epoch string, cs []uint32) (fails, missing, voids, notes []string) {
+func (l RelayLog) rollbacks(callID, epoch string, cs []uint32, want string) (fails, missing, voids, notes []string) {
 	if epoch == "" {
 		voids = append(voids, "the epoch of the call's relay is not known")
 	}
@@ -180,7 +194,7 @@ func (l RelayLog) rollbacks(callID, epoch string, cs []uint32) (fails, missing, 
 			if !strings.HasPrefix(m[1], requestPrefix(callID, c)) {
 				continue
 			}
-			if m[2] != "1" {
+			if m[2] != want {
 				fails = append(fails, fmt.Sprintf("re-INVITE %d: RTPengine replied rolled-back %s", c, m[2]))
 			}
 			if found {
