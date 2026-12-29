@@ -1593,11 +1593,16 @@ func TestEpochGateJournalFull(t *testing.T) {
 }
 
 // docs/known-issues.md gives the journal room that an answered call takes,
-// 1832 bytes, and each of its answered re-INVITEs, 864. The Call-ID and
-// tags have 32 characters, the request IDs the form of g2.cfg.
+// 1832 bytes, and each of its answered re-INVITEs, 864, or 5040 while the
+// call is up. The Call-ID and tags have 32 characters, the request IDs the
+// form of g2.cfg.
 func TestEpochGateJournalPerCall(t *testing.T) {
-	const size, calls = 1 << 20, 100
-	for reinvites, perCall := range []int{1832, 1832 + 864} {
+	const size, calls = 1 << 20, 90
+	for _, tc := range []struct {
+		reinvites, perCall int
+		up                 bool
+	}{{0, 1832, false}, {1, 1832 + 864, false}, {0, 6368, true}, {1, 6368 + 5040, true}} {
+		reinvites, perCall := tc.reinvites, tc.perCall
 		g, k := udp(t), udp(t)
 		gateSide, backend := net.Pipe()
 		pipeBackend(t, backend, make(chan string, calls*(3+2*reinvites)))
@@ -1623,7 +1628,9 @@ func TestEpochGateJournalPerCall(t *testing.T) {
 				send("offer", cseq+"-1-o", slices.Concat(sdp, toTag)...)
 				send("answer", cseq+"-"+to+"-a", slices.Concat(sdp, toTag)...)
 			}
-			send("delete", "10001-1-d")
+			if !tc.up {
+				send("delete", "10001-1-d")
+			}
 		}
 		_ = g.Close()
 		if err := receive(t, done); !errors.Is(err, net.ErrClosed) {
@@ -1635,7 +1642,7 @@ func TestEpochGateJournalPerCall(t *testing.T) {
 		}
 		// 16 bytes of magic, and the epoch's two records.
 		if want := (size-16-calls*perCall)/journal.MaxRecord - 2; left != want {
-			t.Errorf("%d calls with %d re-INVITEs each left room for %d records, want %d", calls, reinvites, left, want)
+			t.Errorf("%d calls with %d re-INVITEs each, up %t, left room for %d records, want %d", calls, reinvites, tc.up, left, want)
 		}
 	}
 }
