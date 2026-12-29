@@ -9,7 +9,8 @@ metadata:
     app.kubernetes.io/part-of: dra-voip
 spec:
   replicas: 1
-  # One controller at a time: the old Pod stops before the new one starts.
+  # An upgrade starts the new Pod once the old one has stopped. After a Pod is
+  # deleted or its node is lost, both can run.
   strategy:
     type: Recreate
   selector:
