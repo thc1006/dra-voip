@@ -146,9 +146,10 @@ func MediaStopped(k Killed) g1.Observation {
 
 // OtherCall judges f01-other-call: ua-c's call through relay-b lost no
 // packet either way and passed its smoke checks, and relay-b's block
-// kept its state after the kill.
+// kept its state after the kill. A bridge capture that is not whole leaves
+// the loss void.
 func OtherCall(k Killed) g1.Observation {
-	var fails, voids []string
+	var fails, lost, voids []string
 	n := 0
 	for _, d := range k.Calls.Directions {
 		if d.From != "ua-c" && d.From != "ua-d" {
@@ -160,12 +161,16 @@ func OtherCall(k Killed) g1.Observation {
 		case l.Unestimable != "" || l.Denominator == 0:
 			voids = append(voids, fmt.Sprintf("%s to %s: no loss estimate (%q)", d.From, d.To, l.Unestimable))
 		case l.Lost > 0:
-			fails = append(fails, fmt.Sprintf("%s to %s lost %d of %d packets", d.From, d.To, l.Lost, l.Denominator))
+			lost = append(lost, fmt.Sprintf("%s to %s lost %d of %d packets", d.From, d.To, l.Lost, l.Denominator))
 		}
 	}
 	if n != 2 {
 		voids = append(voids, fmt.Sprintf("ua-c's call has %d directions, not 2", n))
 	}
+	if why := lossUnknown(k.Calls); why != nil {
+		lost, voids = nil, slices.Concat(voids, lost, why)
+	}
+	fails = append(fails, lost...)
 	for _, c := range k.Calls.Smoke {
 		own := strings.HasPrefix(c.Name, "ua-c ") || strings.HasPrefix(c.Name, "ua-d ") || strings.HasPrefix(c.Name, "ua-c's call ")
 		switch {

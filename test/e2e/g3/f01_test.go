@@ -75,8 +75,9 @@ func killed() Killed {
 			NGRequests: []runjson.NGRequest{
 				{At: at(10), Relay: "relay-1", Command: "answer"}, {At: at(10), Relay: "relay-2", Command: "answer"},
 				{At: at(40), Relay: "relay-1", Command: "delete"}, {At: at(40), Relay: "relay-2", Command: "delete"}},
-			Directions: []runjson.Direction{loss("ua-a", "ua-b", 1000), loss("ua-b", "ua-a", 1000), loss("ua-c", "ua-d", 0), loss("ua-d", "ua-c", 0)},
-			Smoke:      []runjson.SmokeCheck{{Name: "capture drops", OK: true}, {Name: "rtp relay-1 to ua-b", OK: false}, {Name: "ua-c's call rtp relay-2 to ua-d", OK: true}},
+			Directions:    []runjson.Direction{loss("ua-a", "ua-b", 1000), loss("ua-b", "ua-a", 1000), loss("ua-c", "ua-d", 0), loss("ua-d", "ua-c", 0)},
+			Smoke:         []runjson.SmokeCheck{{Name: "capture drops", OK: true}, {Name: "rtp relay-1 to ua-b", OK: false}, {Name: "ua-c's call rtp relay-2 to ua-d", OK: true}},
+			CaptureHealth: []runjson.CaptureHealth{{Capture: "bridge", Ready: runjson.Ready{OK: true}, Stop: runjson.StopHealth{OK: true}, Drops: runjson.Drops{OK: true}}},
 		},
 		UDPs:       []capture.UDP{fromRelay("ua-a", 11), fromRelay("ua-b", 11), fromRelay("ua-a", 20.1), fromRelay("ua-b", 20.2)},
 		Marks:      map[string]time.Time{"kill": at(20), "killed": at(20.1)},
@@ -109,6 +110,29 @@ func TestF01Calls(t *testing.T) {
 		{name: "media went on", judge: MediaStopped, change: func(k *Killed) { k.UDPs = append(k.UDPs, fromRelay("ua-b", 20.7)) }, want: "fail"},
 		{name: "other call", judge: OtherCall, change: func(*Killed) {}, want: "holds"},
 		{name: "other call lost a packet", judge: OtherCall, change: func(k *Killed) { k.Calls.Directions[3].Loss.EndToEnd.Lost = 1 }, want: "fail"},
+		{name: "other call lost a packet, bridge capture not ready", judge: OtherCall, change: func(k *Killed) {
+			k.Calls.Directions[3].Loss.EndToEnd.Lost, k.Calls.CaptureHealth[0].Ready.OK = 1, false
+		}, want: "void"},
+		{name: "other call lost a packet, bridge capture not stopped well", judge: OtherCall, change: func(k *Killed) {
+			k.Calls.Directions[3].Loss.EndToEnd.Lost, k.Calls.CaptureHealth[0].Stop.OK = 1, false
+		}, want: "void"},
+		{name: "other call lost a packet, bridge capture with drops", judge: OtherCall, change: func(k *Killed) {
+			k.Calls.Directions[3].Loss.EndToEnd.Lost, k.Calls.CaptureHealth[0].Drops.OK = 1, false
+		}, want: "void"},
+		{name: "other call lost a packet, no bridge capture", judge: OtherCall, change: func(k *Killed) {
+			k.Calls.Directions[3].Loss.EndToEnd.Lost, k.Calls.CaptureHealth = 1, nil
+		}, want: "void"},
+		{name: "other call lost nothing, bridge capture with drops", judge: OtherCall, change: func(k *Killed) {
+			k.Calls.CaptureHealth[0].Drops.OK = false
+		}, want: "void"},
+		{name: "relay-b's block moved, bridge capture with drops", judge: OtherCall, change: func(k *Killed) {
+			k.Record = append(k.Record, state("b2", 21, "Starting", "Cleaning"))
+			k.Calls.CaptureHealth[0].Drops.OK = false
+		}, want: "fail"},
+		{name: "ua-c's check failed, bridge capture with drops", judge: OtherCall, change: func(k *Killed) {
+			k.Calls.Smoke = append(k.Calls.Smoke, runjson.SmokeCheck{Name: "ua-c tone", OK: false})
+			k.Calls.CaptureHealth[0].Drops.OK = false
+		}, want: "fail"},
 		{name: "other call's check failed", judge: OtherCall, change: func(k *Killed) { k.Calls.Smoke[2].OK = false }, want: "fail"},
 		{name: "ua-c's check failed", judge: OtherCall, change: func(k *Killed) {
 			k.Calls.Smoke = append(k.Calls.Smoke, runjson.SmokeCheck{Name: "ua-c tone", OK: false})
