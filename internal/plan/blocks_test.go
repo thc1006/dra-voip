@@ -24,6 +24,7 @@ import (
 	"testing"
 
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
 const recA, recB = "lab.10.77.0.11", "lab.10.77.0.12"
@@ -178,6 +179,53 @@ func TestAddBlockLooksAfterWrite(t *testing.T) {
 	}
 	if want := out.Records[0].Blocks; !slices.Equal(added, want) || !slices.Equal(f.records[recA].Blocks, want) {
 		t.Errorf("added %+v, record has %+v; want %+v", added, f.records[recA].Blocks, want)
+	}
+}
+
+// add-block run again names the collisions of the blocks that the record
+// has in service, and claims their ports unless another record has some.
+func TestAddBlockAgainNamesCollisions(t *testing.T) {
+	retire := func(r *Record, clean ...bool) {
+		r.Blocks[0].Retired = true
+		if len(clean) > 0 {
+			r.RetiredClean = map[string]bool{r.Blocks[0].Name: clean[0]}
+		}
+	}
+	for _, tc := range []struct {
+		name    string
+		edit    func(a, b *Record)
+		want    string
+		claimed bool
+	}{
+		{"both in service", func(_, _ *Record) {}, "publicTuple: media: ", false},
+		{"recB's retired, not reported", func(_, b *Record) { retire(b) }, "retiredUnclean: media: ", false},
+		{"recB's retired clean", func(_, b *Record) { retire(b, true) }, "", true},
+		{"recA's retired", func(a, _ *Record) { retire(a) }, "", true},
+		{"recA's second on the first's ports, not clean", func(a, b *Record) {
+			retire(a, false)
+			b.Blocks = nil
+			e := &a.Blocks[1]
+			e.MediaFirst, e.MediaLast = a.Blocks[0].MediaFirst, a.Blocks[0].MediaLast
+			blk, _ := endpoint.ParseBlockEntry(v1alpha1.EndpointOwnershipSpec{Realm: a.Realm, LocalIP: a.LocalIP}, *e)
+			e.Name = endpoint.DeviceName(blk)
+		}, "retiredUnclean: media: ", true},
+	} {
+		out, f := sharedCluster(t)
+		a, b := f.records[recA], f.records[recB]
+		// recA's blocks are the plan's, so an edit is in both.
+		a.Blocks, b.Blocks = out.Records[0].Blocks, slices.Clone(out.Records[1].Blocks[:1])
+		tc.edit(a, b)
+		parts := newPartitions()
+		for _, claims := range []*Claimer{nil, {Partitions: parts, RevocationRef: "ref"}} {
+			added, err := AddBlock(t.Context(), f, nil, claims, out, recA)
+			if len(added) != 0 || (err != nil) != (tc.want != "") || err != nil && !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("%s, claims %t: added %+v, %v; want nothing added and an error with %q", tc.name, claims != nil, added, err, tc.want)
+			}
+		}
+		ap, e := parts.items["lab."+sharedIP], a.Blocks[1]
+		if got := ap != nil && ap.Spec.Has(recA, e.MediaFirst, e.MediaLast); got != tc.claimed {
+			t.Errorf("%s: recA's second block has a range %t, want %t", tc.name, got, tc.claimed)
+		}
 	}
 }
 

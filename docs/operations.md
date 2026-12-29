@@ -355,6 +355,8 @@ ended with neither a registration nor a mark.
    writes and once more after. When it fails with
    `the check for collisions after the write failed: ...`, the new blocks are in the record.
    If the message names two blocks, retire one of them as in steps 1 and 2 before you go on.
+   If it names none, run `add-block` again. Run again on a record that has every block of its
+   plan, `add-block` fails if a block that is not retired collides, and names the collisions.
 
    When `add-block` refuses after it created the new blocks' SetAuthorities, after its wait
    for them for example, those sets stay behind, with no block and no candidate. For
