@@ -134,6 +134,11 @@ resend_rollbacks() {
       >"$out/resend.jsonl" 2>"$out/resend.stderr"; } || step "the rollbacks were not all sent again; see $out/resend.stderr"
 }
 
+# keep_restarted keeps the Pod of the layer that restarted.
+keep_restarted() {
+  layer_pods "${SIPCASE_VARIANT#ng15-}" >"$out/restart/after.json" || step "no Pod after the restart"
+}
+
 quarantined() { kc get blockquarantines -o json | jq -e '.items != []'; }
 
 lab='' beside_pid=''
@@ -199,6 +204,11 @@ rc=0
 wait "$lab" || rc=$?
 lab=
 step "sipcase lab exited with $rc; see $out/lab.log"
+# A relay that drains ends about 30 s after the call.
+if [[ $SIPCASE_VARIANT == ng15-pod ]]; then
+  keep_restarted
+  keep_relay
+fi
 deleted
 probes_stop
 # fail ends only the subshell: a judge misses the counts of a capture that
@@ -210,7 +220,7 @@ cp "$out/capture/tcpdump.stderr" "$out/capture/bridge.stderr" || step "no stderr
 
 sip_topology
 keep_journal
-! rolls || keep_relay
+! rolls || [[ $SIPCASE_VARIANT == ng15-pod ]] || keep_relay
 if [[ -e $out/kill.json || $SIPCASE_VARIANT == ng15-past-drain ]]; then
   try_await 120 quarantined || step "no BlockQuarantine within 120 s"
 fi
@@ -221,7 +231,7 @@ if [[ -e $out/kill.json || $SIPCASE_VARIANT =~ ^ng15-(past-drain|kamailio-lost)$
     step "no log of Kamailio"
   fi
 fi
-[[ ! -e $out/restart ]] || layer_pods "${SIPCASE_VARIANT#ng15-}" >"$out/restart/after.json" || step "no Pod after the restart"
+[[ ! -e $out/restart || $SIPCASE_VARIANT == ng15-pod ]] || keep_restarted
 keep_restores
 keep_objects relayepochs blockquarantines
 [[ $(<"$out/labcap.exit") == 0 ]] || fail "labcap failed; see $out/labcap.stderr"

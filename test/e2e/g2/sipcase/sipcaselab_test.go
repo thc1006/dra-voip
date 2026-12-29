@@ -338,6 +338,11 @@ func TestSipcaseLabRestart(t *testing.T) {
 		if want := []string{"sleep 2.000\n", l.pods, "delete pod -n " + l.name + " --wait=false\n", "sleep 10.000\n", l.pods}; err != nil || !labfake.InOrder(calls, want) {
 			t.Errorf("%s: %v, calls\n%s\nwant in order %q", variant, err, calls, want)
 		}
+		// The relay's records come before the captures stop, as it may end soon.
+		_, after, _ := strings.Cut(calls, "labcap stopped\n")
+		if late := strings.Contains(after, l.pods) || strings.Contains(after, "logs -n voip-ns1 relay-1 "); late == (variant == "ng15-pod") {
+			t.Errorf("%s: calls\n%s\nwant the Pod and the relay's log read after the captures only in the other variants", variant, calls)
+		}
 		if n := strings.Count(calls, "delete pod "); n != 1 {
 			t.Errorf("%s: %d deletes of a Pod, want 1", variant, n)
 		}
