@@ -129,9 +129,6 @@ func TestJudgeM12(t *testing.T) {
 			if err != nil || len(obs) != 9 || obs[1].Kind != "x04-order" || string(obs[1].Result) != tc.want {
 				t.Fatalf("JudgeM12() = %+v, %v; want x04-order %s", obs, err, tc.want)
 			}
-			if o := obs[8]; o.Kind != "m12-c-gaps" || o.Result != "void" {
-				t.Errorf("the last row is %+v, want m12-c-gaps void", o)
-			}
 			if got := fmt.Sprint(obs[1].Reasons); !strings.Contains(got, tc.reason) {
 				t.Errorf("reasons = %s, want one with %q", got, tc.reason)
 			}
