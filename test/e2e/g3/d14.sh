@@ -36,6 +36,8 @@ root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
 DRAVOIP_DEMO_CLUSTER=${DRAVOIP_DEMO_CLUSTER:-dravoip-g1-g3-d14}
 # shellcheck source=hack/demo/demo.sh
 source "$root/hack/demo/demo.sh"
+# shellcheck source=test/e2e/g3/watchlib.sh
+source "$root/test/e2e/g3/watchlib.sh"
 
 # eo prints the EndpointOwnership of the first worker.
 eo() {
@@ -128,7 +130,8 @@ for _ in {1..10}; do
 done
 # Two more slice updates of 10 s each may follow the quarantine.
 sleep 20
-if kill -0 "${watcher[0]}" 2>/dev/null; then touch "$out/watch-whole"; fi
+if kill -0 "${watcher[0]}" 2>/dev/null &&
+  watch_current "$out/slices-watch.json" "${kubectl[@]}" get resourceslices --field-selector "spec.nodeName=$worker" -o json --request-timeout=10s; then touch "$out/watch-whole"; fi
 kill "${watcher[@]}" 2>/dev/null || true
 watcher=()
 "${kubectl[@]}" get blockquarantines -o json >"$out/blockquarantines-after.json"
