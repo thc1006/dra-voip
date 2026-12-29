@@ -189,6 +189,74 @@ func TestScripts(t *testing.T) {
 	}
 }
 
+// TestM09Scripts creates the triggers of M09's scripts one by one, as the
+// driver does: ua-b accepts the change to PCMA and only then starts to
+// refuse.
+func TestM09Scripts(t *testing.T) {
+	ok := "SIP/2.0 200 OK"
+	for _, tc := range []struct {
+		variant, callee              string
+		triggers                     []string // refuse is ua-b's
+		callerResults, calleeResults []string
+		offers                       []string // the payload type of each re-INVITE
+	}{
+		{"change", "", []string{"reinvite-1", "reinvite-2", "bye"}, []string{ok, ok, ok, ok}, nil, []string{"8", "0"}},
+		{"refused", "m09-refused-ua-b.json", []string{"reinvite-1", "refuse", "reinvite-2", "reinvite-3", "reinvite-4", "bye"},
+			[]string{ok, ok, "SIP/2.0 488 Not Acceptable Here", "SIP/2.0 491 Request Pending", "SIP/2.0 487 Request Terminated", ok},
+			[]string{"SIP/2.0 488 Not Acceptable Here", "SIP/2.0 491 Request Pending", "canceled"}, []string{"8", "0", "0", "0"}},
+	} {
+		t.Run(tc.variant, func(t *testing.T) {
+			dir := t.TempDir()
+			caller, callee := readTestdata(t, dir, "m09-"+tc.variant+"-ua-a.json"), readTestdata(t, dir, tc.callee)
+			for _, tr := range tc.triggers {
+				if err := os.Remove(filepath.Join(dir, "m09-"+tc.variant+"-"+tr)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			c := startCall(t, caller, callee, func(Msg) string { return "" })
+			done := 1 // the call step
+			for _, tr := range tc.triggers {
+				waitFor(t, "the step before "+tr, func() bool { return len(steps(t, c.outA)) == done })
+				if tr != "refuse" {
+					done++
+				}
+				if err := os.WriteFile(filepath.Join(dir, "m09-"+tc.variant+"-"+tr), nil, 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if tr == "refuse" {
+					time.Sleep(3 * fileWait) //nolint:forbidigo // no record shows that ua-b's step has begun
+				}
+			}
+			if errA, errB := c.wait(t); errA != nil || errB != nil {
+				t.Fatalf("run = %v at the caller, %v at the callee; want nil", errA, errB)
+			}
+			for _, ua := range []struct {
+				out  string
+				want []string
+			}{{c.outA, tc.callerResults}, {c.outB, tc.calleeResults}} {
+				var got []string
+				for _, s := range steps(t, ua.out) {
+					got = append(got, s.Result)
+				}
+				if !slices.Equal(got, ua.want) {
+					t.Errorf("results in %s %q, want %q", ua.out, got, ua.want)
+				}
+			}
+			var offers []string
+			for _, m := range c.proxy.seen() {
+				if n, _ := strconv.Atoi(cseqNum(m)); strings.HasPrefix(m.Start, "INVITE ") && n == len(offers)+2 {
+					_, pt, _ := strings.Cut(m.Body, " RTP/AVP ")
+					pt, _, _ = strings.Cut(pt, "\r\n")
+					offers = append(offers, pt)
+				}
+			}
+			if !slices.Equal(offers, tc.offers) {
+				t.Errorf("the re-INVITEs offer %q, want %q", offers, tc.offers)
+			}
+		})
+	}
+}
+
 // TestM05Scripts runs the scripts in testdata of each call of the case
 // M05 across the fake proxy, with every trigger file there from the
 // start. A caller whose script has no bye step is stopped after its
