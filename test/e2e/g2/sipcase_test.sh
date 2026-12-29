@@ -82,12 +82,11 @@ fail() {
 }
 # The polls do not wait on the fake sleep.
 wait_for() {
-  local i
-  for i in {1..40}; do
-    "${@:3}" >/dev/null 2>&1 && return
+  local end=$((SECONDS + $1))
+  until "${@:3}" >/dev/null 2>&1; do
+    ((SECONDS < end)) || fail "no $2"
     /bin/sleep 0.05
   done
-  fail "no $2"
 }
 SH
 # The fake go builds each binary as a script that logs its arguments, or
