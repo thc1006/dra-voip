@@ -59,6 +59,12 @@ relay:
   # is deleted, the relay drains for up to 30 s less than this, then ends
   # the calls that are left. A change is for relay Pods created after it.
   terminationGracePeriodSeconds: 600
+  # How long a relay Pod stays on a node that is not ready or cannot be
+  # reached before Kubernetes deletes it; 0 deletes it at once. The relay is
+  # not started again. Once the node's kubelet learns of the delete, the
+  # relay drains, and the calls still up when the drain ends are cut. A
+  # change applies to the Pods created after it.
+  tolerationSeconds: 300
 
 # What a relay Pod's containers, init containers included, may run: each
 # container's image, by digest, command, args and readiness probe command

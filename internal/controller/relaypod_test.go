@@ -19,6 +19,7 @@ package controller
 import (
 	"maps"
 	"path"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -39,7 +40,7 @@ var images = RelayPod{RelayImage: "relay@sha256:01", RTPengineImage: "rtpengine@
 
 func TestRelayPod(t *testing.T) {
 	demo, p2, accept := images, images, images
-	demo.DemoMedia = true
+	demo.DemoMedia, demo.TolerationSeconds = true, 60
 	p2.Protocol, p2.Grace = 2, 600
 	accept.Protocol, accept.AcceptRTPengine, accept.Grace = 2, "12.5.1.31-1+deb13u1", 90
 	for _, tc := range []struct {
@@ -58,6 +59,13 @@ func TestRelayPod(t *testing.T) {
 		// A relay of protocol 2 drains on SIGTERM within its grace period.
 		if g := s.TerminationGracePeriodSeconds; (g != nil) != (tc.p.Protocol == 2) || g != nil && *g != tc.p.Grace {
 			t.Errorf("%v: grace period %v", tc.run, g)
+		}
+		var tol []corev1.Toleration
+		for _, key := range []string{"node.kubernetes.io/not-ready", "node.kubernetes.io/unreachable"} {
+			tol = append(tol, corev1.Toleration{Key: key, Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoExecute, TolerationSeconds: &tc.p.TolerationSeconds})
+		}
+		if !reflect.DeepEqual(s.Tolerations, tol) {
+			t.Errorf("%v: tolerations %+v, want %+v", tc.run, s.Tolerations, tol)
 		}
 		relay, install := s.Containers[0], s.InitContainers[0]
 		switch {

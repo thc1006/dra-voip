@@ -67,6 +67,9 @@ type RelayPod struct {
 	// Grace is the grace period, in seconds, of a relay Pod of protocol 2:
 	// the bound of a drain that starts with SIGTERM.
 	Grace int64
+	// TolerationSeconds is how long the Pods stay on a node that is not
+	// ready or cannot be reached before Kubernetes deletes them.
+	TolerationSeconds int64
 }
 
 // pod is relay name in namespace ns, on one of nodes if any.
@@ -95,6 +98,9 @@ func (p RelayPod) pod(ns, name string, nodes []string, admittedBy string) *corev
 			HostNetwork: true, RestartPolicy: corev1.RestartPolicyNever,
 			SecurityContext: &corev1.PodSecurityContext{RunAsUser: &uid, RunAsGroup: &uid, RunAsNonRoot: new(true),
 				SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault}},
+			Tolerations: []corev1.Toleration{
+				{Key: corev1.TaintNodeNotReady, Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoExecute, TolerationSeconds: &p.TolerationSeconds},
+				{Key: corev1.TaintNodeUnreachable, Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoExecute, TolerationSeconds: &p.TolerationSeconds}},
 			ResourceClaims: []corev1.PodResourceClaim{{Name: requestName, ResourceClaimTemplateName: new(templateName)}},
 			Volumes: []corev1.Volume{{Name: "voip-relay", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
 				{Name: "run", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}},

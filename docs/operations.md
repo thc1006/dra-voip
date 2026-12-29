@@ -495,9 +495,9 @@ Quarantined, so the old blocks are retired and new ones added.
 
 2. Wait until no relay Pod of the record's blocks on the old node is left in the API,
    whatever its phase; the transfer refuses until then. On a node that cannot be reached,
-   the relay Pods stay bound to it until their default toleration of an unreachable node,
-   300 seconds, ends, and then stay there Terminating. A relay Pod can also be left
-   Failed. Delete them only after the fencing, with
+   the relay Pods stay bound to it until their toleration of an unreachable node ends, after
+   the seconds in the Pod's `spec.tolerations`, 300 by default, and then stay there Terminating.
+   A relay Pod can also be left Failed. Delete them only after the fencing, with
    `kubectl delete pod -n <namespace> <pod> --force --grace-period=0`.
    *Followed on kind for Terminating Pods.*
 

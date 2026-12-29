@@ -280,7 +280,7 @@ func TestControllerRelays(t *testing.T) {
 	install := []any{[]any{relayImage}, []any{"voip-relay", "install", bin}, []any{}, []any{}, []any{"init"}}
 	hashes := map[string]string{}
 	// The first case is a regression guard: G1's arguments and command.
-	for _, set := range []string{"", "relay.demoMedia=true", "relay.protocol=2", "relay.protocol=2,relay.terminationGracePeriodSeconds=90", "relay.protocol=2,relay.acceptRTPengineVersion=12.5.1.31-1+deb13u1", "relay.startDeadlineSeconds=0", "relay.startDeadlineSeconds=null", "relay.maxStarts=5", "relay.maxStarts=null"} {
+	for _, set := range []string{"", "relay.demoMedia=true", "relay.protocol=2", "relay.protocol=2,relay.terminationGracePeriodSeconds=90", "relay.protocol=2,relay.acceptRTPengineVersion=12.5.1.31-1+deb13u1", "relay.startDeadlineSeconds=0", "relay.startDeadlineSeconds=null", "relay.maxStarts=5", "relay.maxStarts=null", "relay.tolerationSeconds=0", "relay.tolerationSeconds=null"} {
 		args := []string{"--set-json", `managedNamespaces=["relay-a","relay-b"]`, "--set", "relay.image=" + relayImage,
 			"--set", "relay.rtpengineImage=" + rtpengineImage, "--set", "relay.protocol=1"}
 		wantArgs := []string{"--witness-source=kamailio", "--control-term=kamailio-0", "--health-port=8081",
@@ -300,14 +300,16 @@ func TestControllerRelays(t *testing.T) {
 			wantArgs = append(wantArgs, "--relay-protocol=2", "--relay-termination-grace-period=600", "--relay-accept-rtpengine-version=12.5.1.31-1+deb13u1")
 			run = append(run, "--protocol=2", "--termination-grace-period=600", "--accept-rtpengine-version=12.5.1.31-1+deb13u1")
 		}
-		deadline, starts := "--relay-start-deadline=120s", "--relay-max-starts=3"
+		deadline, starts, stay := "--relay-start-deadline=120s", "--relay-max-starts=3", "--relay-toleration-seconds=300"
 		switch set {
 		case "relay.startDeadlineSeconds=0":
 			deadline = "--relay-start-deadline=0s"
 		case "relay.maxStarts=5":
 			starts = "--relay-max-starts=5"
+		case "relay.tolerationSeconds=0":
+			stay = "--relay-toleration-seconds=0"
 		}
-		wantArgs = append(wantArgs, deadline, starts)
+		wantArgs = append(wantArgs, deadline, starts, stay)
 		if set != "" {
 			args = append(args, "--set", set)
 		}
