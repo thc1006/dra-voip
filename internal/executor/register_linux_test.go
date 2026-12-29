@@ -26,6 +26,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
+	"github.com/thc1006/dra-voip/internal/binrpc"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
@@ -537,8 +538,8 @@ func TestMarkLost(t *testing.T) {
 	}
 }
 
-// While Kamailio's evidence counters cannot be read, the loss is not recorded
-// and a recovery waits, so that no relay is left out.
+// While Kamailio's evidence counters cannot be read, a recovery waits, so that
+// no relay is left out.
 func TestMarkLostUnread(t *testing.T) {
 	e, ctl, api := applier(t)
 	evidence(ctl, "7:claim-1:"+epoch, 0)
@@ -558,6 +559,103 @@ func TestMarkLostUnread(t *testing.T) {
 	ctl.fail["htable.dump"] = unread
 	if err := e.Recover(t.Context()); !errors.Is(err, unread) {
 		t.Errorf("Recover = %v, want %v", err, unread)
+	}
+}
+
+// The relays of the calls that a restarted Kamailio restored are marked while
+// the record is lost, or in the one that starts anew, once the calls are read.
+func TestMarkLostRestored(t *testing.T) {
+	for _, started := range []bool{true, false} {
+		e, ctl, api := applier(t)
+		api.epochs[0].Status.Node.Phase = "Draining"
+		ended := api.epochs[0]
+		ended.Name, ended.Spec.ClaimUID = "re-0", "claim-0"
+		counted := ended
+		counted.Name, counted.Spec.ClaimUID = "re-2", "claim-2"
+		api.epochs = append(api.epochs, ended, counted)
+		delete(api.sets, "set-7")
+		api.term.Status.Admission = "Open"
+		restart(ctl)
+		if started {
+			_ = e.reconcile(t.Context())
+		}
+		lose(t, e)
+		evidence(ctl, "8:claim-2:"+epoch, 0)
+		ctl.reply["dlg.list"] = []binrpc.Value{dialog(4, "dra", call(7)), dialog(5, "dra", "7:claim-0:"+epoch+":1:r")}
+		unread := errors.New("ctl: i/o timeout")
+		ctl.fail["dlg.list"] = unread
+		ctl.shv["auth_ready"] = 1
+		for range 2 {
+			if err := e.reconcile(t.Context()); !errors.Is(err, unread) || ctl.shv["auth_ready"] != 0 {
+				t.Errorf("record started %t: reconcile = %v, auth_ready %d; want %v and Kamailio closed", started, err, ctl.shv["auth_ready"], unread)
+			}
+		}
+		if api.term.Status.Admission != "Closed" || !slices.Equal(api.warnings, []string{"RecordLost"}) {
+			t.Errorf("record started %t: ControlTerm status %+v, warnings %q; want Closed and one RecordLost", started, api.term.Status, api.warnings)
+		}
+		e = reopen(t, e, ctl)
+		delete(ctl.fail, "dlg.list")
+		if err := e.reconcile(t.Context()); errors.Is(err, ErrRecordLost) != started {
+			t.Errorf("record started %t: reconcile = %v, want the record lost: %t", started, err, started)
+		}
+		if a, b := api.epochs[0].Status.Kamailio.Candidate, api.epochs[1].Status.Kamailio.Candidate; !a || b {
+			t.Errorf("record started %t: the call's relay marked %t, the ended call's %t; want true, false", started, a, b)
+		}
+		if !api.epochs[2].Status.Kamailio.Candidate {
+			t.Errorf("record started %t: the relay with evidence counters is not marked", started)
+		}
+	}
+}
+
+// While the calls cannot be listed, a loss still marks the relays with evidence
+// counters. The record keeps them once each, also over a restart of Kamailio,
+// and a recovery waits for the list.
+func TestMarkLostNoList(t *testing.T) {
+	restored := []binrpc.Value{dialog(4, "dra", call(7))}
+	for name, c := range map[string]struct {
+		foreign bool
+		calls   []binrpc.Value // after the restart
+	}{
+		"record of another token, call restored": {true, restored},
+		"no record, call restored":               {false, restored},
+		"no record, call ended":                  {false, nil},
+	} {
+		for _, fails := range []bool{false, true} {
+			e, ctl, api := applier(t)
+			api.epochs[0].Status.Node.Phase = "Draining"
+			delete(api.sets, "set-7")
+			evidence(ctl, "7:claim-1:"+epoch, 1)
+			if c.foreign {
+				store(t, e, Record{Term: 3, TermUID: "uid-1", Incarnation: "tok-0"})
+			} else {
+				lose(t, e)
+			}
+			ctl.reply["dlg.list"] = slices.Repeat(restored, maxDialogs+1)
+			if fails {
+				api.epochErr = errors.New("etcdserver: request timed out")
+			}
+			for range 2 {
+				_ = e.reconcile(t.Context())
+			}
+			if got := api.epochs[0].Status.Kamailio.Candidate; got == fails {
+				t.Errorf("%s: marked %t before the restart, want %t", name, got, !fails)
+			}
+			r, err := e.Load()
+			if err != nil || !r.Lost || fails && !slices.Equal(r.Unmarked, []string{"claim-1:" + epoch}) {
+				t.Errorf("%s: record %+v, %v; want it lost, with the relay once until it is marked", name, r, err)
+			}
+			api.term.Spec.Term, api.term.Spec.Recovery = 4, v1alpha1.Recovery{UID: "uid-1", Term: 3, Nonce: "n-1"}
+			if err := e.Recover(t.Context()); reason(err) != "TooManyDialogs" {
+				t.Errorf("%s: Recover = %v, want a TooManyDialogs refusal", name, err)
+			}
+			api.epochErr = nil
+			restart(ctl)
+			ctl.reply["dlg.list"] = c.calls
+			_ = e.reconcile(t.Context())
+			if !api.epochs[0].Status.Kamailio.Candidate {
+				t.Errorf("%s, marks fail %t: not marked after the restart", name, fails)
+			}
+		}
 	}
 }
 

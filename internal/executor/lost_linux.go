@@ -20,7 +20,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -56,10 +55,17 @@ func (e *Executor) record(ctx context.Context) (Record, error) {
 			err = fmt.Errorf("%w at term %d", ErrRecordLost, r.LostTerm)
 		}
 		if errors.Is(err, ErrRecordLost) && inc == "" {
-			var ct *v1alpha1.ControlTerm
-			if ct, err = e.kube.ControlTerms.Get(ctx, e.kube.Term); err == nil {
-				r, e.behind = Record{FenceAbove: ct.Spec.Term, Unmarked: r.Unmarked}, nil
+			ct, terr := e.kube.ControlTerms.Get(ctx, e.kube.Term)
+			if terr != nil {
+				return Record{}, terr
 			}
+			relays, rerr := e.counted(ctx)
+			if rerr != nil {
+				return Record{}, e.closeAdmission(ctx, errors.Join(err, rerr), "RecordLost",
+					"the local record is lost; new calls get 503 until the executor can read Kamailio's calls and evidence counters",
+					"the local record is lost and auth_ready 0 is not confirmed; Kamailio may still admit new calls")
+			}
+			r, e.behind, err = Record{FenceAbove: ct.Spec.Term, Unmarked: append(r.Unmarked, relays...)}, nil, nil
 		}
 		if err == nil && inc != "" && inc != r.Incarnation {
 			err = fmt.Errorf("%w: Kamailio holds token %s, the record %q", ErrRecordLost, inc, r.Incarnation)
@@ -71,10 +77,7 @@ func (e *Executor) record(ctx context.Context) (Record, error) {
 			}
 			return r, err
 		}
-		var markErr error
-		if !r.Lost {
-			r, markErr = e.markLost(ctx)
-		}
+		r, markErr := e.markLost(ctx, r)
 		cause = errors.Join(err, markErr)
 		if markErr == nil {
 			e.lost, e.lostTerm, e.lostUID, e.lostNonce = err, r.LostTerm, r.TermUID, r.OldNonce
@@ -87,40 +90,51 @@ func (e *Executor) record(ctx context.Context) (Record, error) {
 
 // markLost replaces the record by one that says it is lost at the
 // ControlTerm's term, so that a restarted executor knows that term too,
-// with the relays of counted, and returns it. When the save fails, the next
-// try writes the same.
-func (e *Executor) markLost(ctx context.Context) (Record, error) {
-	if e.foundLost == nil {
-		ct, err := e.kube.ControlTerms.Get(ctx, e.kube.Term)
-		if err != nil {
-			return Record{}, err
+// and returns it. It adds the relays of counted, also to a record that says
+// so already. On an error, the next try writes the same term.
+func (e *Executor) markLost(ctx context.Context, r Record) (Record, error) {
+	if !r.Lost {
+		if e.foundLost == nil {
+			ct, err := e.kube.ControlTerms.Get(ctx, e.kube.Term)
+			if err != nil {
+				return Record{}, err
+			}
+			e.foundLost = ct
 		}
-		e.foundLost = ct
+		ct := e.foundLost
+		r = Record{TermUID: ct.UID, Lost: true, LostTerm: ct.Spec.Term, OldNonce: ct.Spec.Recovery.Nonce}
+		// Kamailio closed when the ControlTerm was found behind, not now.
+		if e.behind != nil {
+			r.OldNonce = e.behind.Spec.Recovery.Nonce
+		}
 	}
-	ct := e.foundLost
 	relays, err := e.counted(ctx)
-	if err != nil {
-		return Record{}, err
-	}
-	r := Record{TermUID: ct.UID, Lost: true, LostTerm: ct.Spec.Term, OldNonce: ct.Spec.Recovery.Nonce, Unmarked: relays}
-	// Kamailio closed when the ControlTerm was found behind, not now.
-	if e.behind != nil {
-		r.OldNonce = e.behind.Spec.Recovery.Nonce
-	}
-	return r, e.save(r)
+	r.Unmarked = append(r.Unmarked, relays...)
+	slices.Sort(r.Unmarked)
+	r.Unmarked = slices.Compact(r.Unmarked)
+	return r, errors.Join(err, e.save(r))
 }
 
-// counted returns the relays that Kamailio has evidence counters of. A set
-// gets them before it is a candidate.
+// counted returns the relays that Kamailio has a live call or evidence
+// counters of, and with an error those it could read. A set gets the
+// counters before it is a candidate. A restart of Kamailio clears them, but
+// restores the calls.
 func (e *Executor) counted(ctx context.Context) ([]string, error) {
 	evo, err := e.dump(ctx, "evo")
+	calls, _, werr := e.walk(ctx)
 	var relays []string
-	for _, k := range slices.Sorted(maps.Keys(evo)) {
+	add := func(t tuple) {
+		relays = append(relays, relayOf(v1alpha1.SetAuthoritySpec{ClaimUID: t.claim, Epoch: t.epoch}))
+	}
+	for k := range evo {
 		if t, ok := parseTuple(strings.Split(k, ":")); ok {
-			relays = append(relays, relayOf(v1alpha1.SetAuthoritySpec{ClaimUID: t.claim, Epoch: t.epoch}))
+			add(t)
 		}
 	}
-	return relays, err
+	for t := range calls {
+		add(t)
+	}
+	return relays, errors.Join(err, werr)
 }
 
 // closeAdmission keeps Kamailio closed to new calls for cause, and says on
