@@ -56,13 +56,14 @@ func TestJudgeX04(t *testing.T) {
 				t.Fatal(err)
 			}
 			obs, err := JudgeX04(dir, "main")
-			if err != nil || len(obs) != 13 || obs[0].Kind != "x04-topology" || string(obs[0].Result) != tc.pre ||
+			if err != nil || len(obs) != 14 || obs[0].Kind != "x04-topology" || string(obs[0].Result) != tc.pre ||
 				obs[1].Kind != "x04-order" || string(obs[1].Result) != tc.order || obs[2].Kind != "x04-records" || obs[2].Result != "holds" ||
 				obs[3].Kind != "x04-route" || obs[4].Kind != "x04-a-planned-end" || obs[5].Kind != "x04-a-c-isolation" ||
 				obs[6].Kind != "x04-crosstalk" || obs[7].Kind != "x04-refuse-layers" ||
 				obs[8].Kind != "x04-audio-presence" || obs[9].Kind != "x04-c-audio" ||
-				obs[10].Kind != "x04-a-restart-identity" || obs[11].Kind != "x04-b-control" || obs[12].Kind != "x04-a-resume-audio" {
-				t.Errorf("JudgeX04() = %+v, %v; want x04-topology %s, x04-order %s, x04-records holds, x04-route, x04-a-planned-end, x04-a-c-isolation, x04-crosstalk, x04-refuse-layers, x04-audio-presence, x04-c-audio, x04-a-restart-identity, x04-b-control, x04-a-resume-audio",
+				obs[10].Kind != "x04-a-restart-identity" || obs[11].Kind != "x04-b-control" || obs[12].Kind != "x04-a-resume-audio" ||
+				obs[13].Kind != "x04-a-hold" {
+				t.Errorf("JudgeX04() = %+v, %v; want x04-topology %s, x04-order %s, x04-records holds, x04-route, x04-a-planned-end, x04-a-c-isolation, x04-crosstalk, x04-refuse-layers, x04-audio-presence, x04-c-audio, x04-a-restart-identity, x04-b-control, x04-a-resume-audio, x04-a-hold",
 					obs, err, tc.pre, tc.order)
 			}
 		})
@@ -74,21 +75,21 @@ func TestJudgeX04(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if obs, err := JudgeX04(dir, "main"); err != nil || len(obs) != 13 || obs[1].Result != "fail" || obs[3].Result != "void" {
+	if obs, err := JudgeX04(dir, "main"); err != nil || len(obs) != 14 || obs[1].Result != "fail" || obs[3].Result != "void" {
 		t.Errorf("JudgeX04() with C's journal torn = %+v, %v; want x04-order fail, x04-route void", obs, err)
 	}
 	// So does a guard timeout with no heartbeat to judge it by.
 	dir = writeRun(t, record(cleaning, early, available, authorized), own("call-c"))
 	labfake.WriteFiles(t, map[string]string{filepath.Join(dir, "steps.txt"): stepsLog(rows(0, 20)...), filepath.Join(dir, "guard-c.txt"): "timeout\n",
 		filepath.Join(dir, "ua", "c-caller", "steps.jsonl"): `{"id": "invite", "callID": "call-c"}` + "\n"})
-	if obs, err := JudgeX04(dir, "main"); err != nil || len(obs) != 13 || obs[1].Result != "fail" || obs[3].Result != "void" {
+	if obs, err := JudgeX04(dir, "main"); err != nil || len(obs) != 14 || obs[1].Result != "fail" || obs[3].Result != "void" {
 		t.Errorf("JudgeX04() with a guard timeout and no heartbeat = %+v, %v; want x04-order fail, x04-route void", obs, err)
 	}
 	dir = writeRun(t, record(cleaning, available, prepared, authorized), nil)
 	if err := os.WriteFile(filepath.Join(dir, "steps.txt"), []byte(stepsLog(rows(0, 19)...)), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if obs, err := JudgeX04(dir, "main"); err != nil || len(obs) != 13 || obs[2].Result != "void" {
+	if obs, err := JudgeX04(dir, "main"); err != nil || len(obs) != 14 || obs[2].Result != "void" {
 		t.Errorf("JudgeX04() without row 20 = %+v, %v; want x04-records void", obs, err)
 	}
 	// stale-sender places no call c, and C still waits at its end.
@@ -100,8 +101,8 @@ func TestJudgeX04(t *testing.T) {
 	labfake.WriteFiles(t, map[string]string{filepath.Join(stale, "handover.json"): `{"block": "b-1", "new": "c", "old": "` + claimA + `", "oldEpoch": "` + epochA + `"}`,
 		filepath.Join(stale, "watch-resourceclaims.json"): claimOf("u-b", "relay-b") + claimOf("c", "relay-c"),
 		filepath.Join(stale, "steps.txt"):                 time.Unix(0, 80).UTC().Format(time.RFC3339Nano) + " row 20\n"})
-	if obs, err := JudgeX04(stale, "stale-sender"); err != nil || len(obs) != 13 || obs[1].Result != "holds" || obs[12].Kind != "x04-stale-quarantine" {
-		t.Errorf("JudgeX04() of stale-sender without call c = %+v, %v; want 13 observations, x04-order holds, x04-stale-quarantine last", obs, err)
+	if obs, err := JudgeX04(stale, "stale-sender"); err != nil || len(obs) != 14 || obs[1].Result != "holds" || obs[13].Kind != "x04-stale-quarantine" {
+		t.Errorf("JudgeX04() of stale-sender without call c = %+v, %v; want 14 observations, x04-order holds, x04-stale-quarantine last", obs, err)
 	}
 	for name, files := range map[string]map[string]string{
 		"no event after row 20":         {"steps.txt": stepsLog("20")},
@@ -121,7 +122,7 @@ func TestJudgeX04(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if obs, err := JudgeX04(dir, "stale-sender"); err != nil || len(obs) != 13 || obs[1].Result != "void" {
+		if obs, err := JudgeX04(dir, "stale-sender"); err != nil || len(obs) != 14 || obs[1].Result != "void" {
 			t.Errorf("JudgeX04() of stale-sender with %s = %+v, %v; want x04-order void", name, obs, err)
 		} else if name == "no claim in handover.json" && !first(obs[1], "x04-order", "void handover.json names no block or claim") {
 			t.Errorf("x04-order with %s = %+v", name, obs[1])
@@ -131,8 +132,8 @@ func TestJudgeX04(t *testing.T) {
 	if obs, err := JudgeX04(stale, "main"); err != nil || obs[1].Result != "void" {
 		t.Errorf("JudgeX04() of main without a Prepare of C = %+v, %v; want x04-order void", obs, err)
 	}
-	if obs, err := JudgeX04(dir, "refuse"); err != nil || len(obs) != 12 {
-		t.Errorf("JudgeX04() of the refuse variant = %+v, %v; want 12 observations", obs, err)
+	if obs, err := JudgeX04(dir, "refuse"); err != nil || len(obs) != 13 {
+		t.Errorf("JudgeX04() of the refuse variant = %+v, %v; want 13 observations", obs, err)
 	}
 	// The replay variant does not restart the node.
 	if obs, err := JudgeX04(dir, "replay"); err != nil || len(obs) != 10 {
@@ -190,7 +191,7 @@ func TestJudgeX04Stopped(t *testing.T) {
 			}
 			i := slices.IndexFunc(r.Observations, func(o g1.Observation) bool { return o.Kind == tc.kind })
 			result := map[string]runjson.JudgmentResult{"FAIL": "fail", "INVALID": "void"}[tc.want]
-			if string(r.Verdict.Value) != tc.want || len(r.Observations) != 13 || i < 0 || r.Observations[i].Result != result {
+			if string(r.Verdict.Value) != tc.want || len(r.Observations) != 14 || i < 0 || r.Observations[i].Result != result {
 				t.Errorf("verdict %+v of %+v, want %s for %s", r.Verdict, r.Observations, tc.want, tc.kind)
 			}
 		})
