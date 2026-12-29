@@ -90,6 +90,20 @@ With the upgrade, the first new call was answered 17 seconds after the old Pod w
 With the stopped node, it was answered 6 minutes 12 seconds after the node stopped; the
 node was started again once the Pod was evicted, after 5 minutes 48 seconds.
 
+## A relay that does not answer can delay other calls
+
+When voip-kamailio-executor enables a relay, Kamailio pings the relay first. If the relay
+does not answer, an offer for a call on another set waits until the ping has failed; in the
+runs of `TestSequenceRPCDelay` in `test/media/kamailiocfg` on 6.1.6 it waited 1.9 to 4.9 s
+([its runs](baselines/g3.md#x03s-handover-sequences)). After the executor has Kamailio reload
+its sets, Kamailio pings the enabled relays one by one, so the waits for several relays that
+do not answer add up, as the upstream issue reports; no test here measures that. This is
+[kamailio/kamailio#5237](https://github.com/kamailio/kamailio/issues/5237) in Kamailio 6.1.6,
+the version in the chart's default image. Kamailio's master has a commit,
+[458445f4b514](https://github.com/kamailio/kamailio/commit/458445f4b514189d13f8f0cb7f515c8379cd68a8),
+that releases the lock such an offer waits for before the ping of an enable. 6.1.6 does not
+have that commit, and no test here has run a Kamailio build with it.
+
 ## Media is plain RTP by default
 
 Kamailio answers 488 to an offer with ICE or rtcp-mux
