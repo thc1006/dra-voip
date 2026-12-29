@@ -233,20 +233,33 @@ func (h *handover) serve(ctx context.Context, yield func(pod string)) error {
 	if err := os.Chmod(h.Socket, 0o600); err != nil {
 		return err
 	}
+	h.accept(ctx, l, yield)
+	return nil
+}
+
+// accept is serve on the listener l. A failed Accept, as when the process
+// has no file descriptor left, is tried again after handoverTimes.poll.
+func (h *handover) accept(ctx context.Context, l net.Listener, yield func(pod string)) {
 	defer context.AfterFunc(ctx, func() { _ = l.Close() })()
 	for {
 		c, err := l.Accept()
 		if ctx.Err() != nil {
-			return nil
+			return
 		}
 		if err != nil {
-			return err
+			slog.Warn("handover request not accepted, retrying", "err", err)
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(handoverTimes.poll):
+			}
+			continue
 		}
 		pod, ok := h.answer(c)
 		_ = c.Close()
 		if ok {
 			yield(pod)
-			return nil
+			return
 		}
 	}
 }
