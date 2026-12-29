@@ -45,7 +45,11 @@ case "$*" in
   *"get setauthorities -o json") echo '{"items": [{"spec": {"claimUID": "claim-relay-1", "candidate": true, "revision": 1}, "status": {"revision": 1, "readBack": "Matched", "incarnation": "2-b"}}]}' ;;
   *"get relayepochs -o json") echo '{"items": [{"spec": {"claimUID": "claim-relay-1", "epoch": "e1", "node": "worker-a", "block": "b1"}}]}' ;;
   *"kamcmd rtpengine.get_hash_total") if [ -e "$OUT/total-after.txt" ]; then echo 0; else echo 1; fi ;;
-  *"get pod -n dra-voip-system -l "*) echo '{"items": [{"metadata": {"name": "layer-1"}}]}' ;;
+  *"get pod -n dra-voip-system -l "*) echo '{"items": [{"metadata": {"name": "layer-1", "namespace": "dra-voip-system"}}]}' ;;
+  *"get pod -n voip-ns1 --field-selector metadata.name=relay-1 -o json") echo '{"items": [{"metadata": {"name": "relay-1", "namespace": "voip-ns1"}}]}' ;;
+  *"get pod -n kamailio -l "*) n=0; ! grep -q 'pkill -TERM -o -x kamailio' "$CALLS" || { n=1; echo 2026-12-25T00:00:20Z >"$OUT/now"; }
+    echo "{\"items\": [{\"metadata\": {\"name\": \"kamailio-1\", \"namespace\": \"kamailio\"}, \"spec\": {\"nodeName\": \"cp\"}, \"status\": {
+      \"containerStatuses\": [{\"restartCount\": $n}], \"conditions\": [{\"type\": \"Ready\", \"status\": \"True\"}]}}]}" ;;
   *"get blockquarantines -o json") echo "{\"items\": [${QUARANTINE:-}]}" ;;
   *"logs -n kamailio deploy/kamailio -c kamailio") echo "G2-READY" ;;
   *"get resourceslices -o json") echo '{"items": [{"spec": {"devices": [
@@ -80,6 +84,7 @@ if [[ $cmd == "ss "* ]]; then
 fi
 case $cmd in
 "crictl pods "*) echo sandbox-1; exit ;;
+"pkill "*) exit ;;
 "procs() {"*) printf '41 900 voip-relay\n42 950 rtpengine\n'; exit ;;
 "read -r up _ "*) echo true 1798156811000000000 1000; exit ;;
 esac
@@ -108,9 +113,10 @@ echo "scp ${*: -2}" >>"$CALLS"
 [[ $1 != 2 && $1 != 0.5 ]] || exec /bin/sleep 0.05
 echo "sleep $1" >>"$CALLS"
 `,
-		// The host's time stands still at NOW.
+		// The host's time stands still at NOW, and at 20 s once Kamailio
+		// restarted.
 		filepath.Join(bin, "date"): `#!/bin/bash
-[[ $1 != +%s.%N ]] || set -- -d "$NOW" "$@"
+[[ $1 != +%s.%N ]] || set -- -d "$(cat "$OUT/now" 2>/dev/null || echo "$NOW")" "$@"
 exec /bin/date "$@"
 `,
 		filepath.Join(bin, "tcpdump"): `#!/bin/bash
@@ -318,24 +324,43 @@ func TestSipcaseLab(t *testing.T) {
 	}
 }
 
-// ng15-node and ng15-controller restart their layer once, 2 s into the
-// call, and keep its Pod from before and after.
+// ng15-node, ng15-controller and ng15-pod restart their layer once, 2 s into
+// the call, and keep its Pod from before and after.
 func TestSipcaseLabRestart(t *testing.T) {
-	for variant, pods := range map[string]string{
-		"ng15-node":       "app.kubernetes.io/name=dra-voip-node --field-selector spec.nodeName=worker-a -o json\n",
-		"ng15-controller": "app.kubernetes.io/name=voip-controller -o json\n",
+	for variant, l := range map[string]struct{ pods, name string }{
+		"ng15-node":       {"app.kubernetes.io/name=dra-voip-node --field-selector spec.nodeName=worker-a -o json\n", "dra-voip-system layer-1"},
+		"ng15-controller": {"app.kubernetes.io/name=voip-controller -o json\n", "dra-voip-system layer-1"},
+		"ng15-pod":        {"get pod -n voip-ns1 --field-selector metadata.name=relay-1 -o json\n", "voip-ns1 relay-1"},
 	} {
+		_, name, _ := strings.Cut(l.name, " ")
 		out, calls, err := sipcaseLab(t, variant)
-		if want := []string{"sleep 2.000\n", pods, "delete pod -n dra-voip-system layer-1 --wait=false\n", "sleep 10.000\n", pods}; err != nil || !labfake.InOrder(calls, want) {
+		if want := []string{"sleep 2.000\n", l.pods, "delete pod -n " + l.name + " --wait=false\n", "sleep 10.000\n", l.pods}; err != nil || !labfake.InOrder(calls, want) {
 			t.Errorf("%s: %v, calls\n%s\nwant in order %q", variant, err, calls, want)
 		}
 		if n := strings.Count(calls, "delete pod "); n != 1 {
 			t.Errorf("%s: %d deletes of a Pod, want 1", variant, n)
 		}
-		for f, want := range map[string]string{"before.json": "layer-1", "after.json": "layer-1", "deleted-at.txt": "1798156800.000000000\n"} {
+		for f, want := range map[string]string{"before.json": name, "after.json": name, "deleted-at.txt": "1798156800.000000000\n"} {
 			if b, err := os.ReadFile(filepath.Join(out, "restart", f)); err != nil || !strings.Contains(string(b), want) {
 				t.Errorf("%s: restart/%s = %q, %v; want %q in it", variant, f, b, err, want)
 			}
+		}
+	}
+}
+
+// ng15-kamailio ends Kamailio's first process, and the next steps wait until
+// its container restarted: the sockets 3 s after that, the re-INVITE 5 s.
+func TestSipcaseLabKamailio(t *testing.T) {
+	out, calls, err := sipcaseLab(t, "ng15-kamailio")
+	if want := []string{"2.000", "3.000", "5.000", "10.000", "15.000", "20.000", "21.000", "25.000"}; err != nil || !slices.Equal(sleeps(calls), want) {
+		t.Errorf("%v, waits %q, want %q", err, sleeps(calls), want)
+	}
+	if n := strings.Count(calls, "ssh dravoip@10.78.0.10 pkill -TERM -o -x kamailio\n"); n != 1 || strings.Contains(calls, "delete pod ") {
+		t.Errorf("calls\n%s\nwant one signal to Kamailio and no Pod deleted", calls)
+	}
+	for f, want := range map[string]string{"before.json": `"restartCount": 0`, "after.json": `"restartCount": 1`, "deleted-at.txt": "1798156800.000000000\n"} {
+		if b, err := os.ReadFile(filepath.Join(out, "restart", f)); err != nil || !strings.Contains(string(b), want) {
+			t.Errorf("restart/%s = %q, %v; want %q in it", f, b, err, want)
 		}
 	}
 }

@@ -2741,6 +2741,8 @@ func TestLabDryRunSIP(t *testing.T) {
 		{"NG15", "ng15-untracked", "blocks=2 rollback untracked"},
 		{"NG15", "ng15-node", "blocks=2 rollback"},
 		{"NG15", "ng15-controller", "blocks=2 rollback"},
+		{"NG15", "ng15-pod", "blocks=2 rollback"},
+		{"NG15", "ng15-kamailio", "blocks=2 rollback"},
 		{"NG15", "ng15-resend", "blocks=2 rollback"},
 		{"NG15", "ng15-rtpengine", "blocks=2 rollback"},
 		{"NG15", "ng15-gate", "blocks=2 rollback"},

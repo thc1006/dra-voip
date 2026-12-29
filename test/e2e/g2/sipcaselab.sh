@@ -63,22 +63,39 @@ keep_objects() {
   done
 }
 
-# restart_layer node|controller deletes the Pod of dra-voip-node on
-# worker-a, the relay's node, or of voip-controller. OUT/restart gets the
+# restart_layer node|controller|pod|kamailio deletes the Pod of dra-voip-node
+# on worker-a, the relay's node, of voip-controller or of relay-1, or ends
+# Kamailio, whose container then restarts in its Pod. OUT/restart gets the
 # Pod before it and the time.
 restart_layer() {
+  local ns pod node
   mkdir -p "$out/restart"
   layer_pods "$1" >"$out/restart/before.json" || step "no Pod of the $1 before its restart"
+  read -r ns pod node < <(jq -r '.items[0] | "\(.metadata.namespace) \(.metadata.name) \(.spec.nodeName)"' "$out/restart/before.json")
   date +%s.%N >"$out/restart/deleted-at.txt"
-  kc delete pod -n dra-voip-system "$(jq -r '.items[0].metadata.name' "$out/restart/before.json")" --wait=false ||
-    step "the $1's Pod was not deleted"
+  if [[ $1 == kamailio ]]; then
+    # The oldest kamailio process is the container's first.
+    if ! node_sh "$node" "pkill -TERM -o -x kamailio" || ! try_await 60 kamailio_back; then step "Kamailio did not restart within 60 s"; fi
+    # The next step is at 8 s, 3 s or more after Kamailio is back.
+    t0=$(awk -v t0="$t0" -v now="$(date +%s.%N)" 'BEGIN { printf "%.9f\n", (now - 5 > t0 ? now - 5 : t0) }')
+    return
+  fi
+  kc delete pod -n "$ns" "$pod" --wait=false || step "the $1's Pod was not deleted"
 }
 
-# layer_pods node|controller prints the layer's Pods.
+# kamailio_back: Kamailio is Ready, and its container restarted.
+kamailio_back() {
+  layer_pods kamailio | jq -e --slurpfile b "$out/restart/before.json" 'def n: [.items[].status.containerStatuses[].restartCount] | add;
+    n > ($b[0] | n) and any(.items[].status.conditions[]; .type == "Ready" and .status == "True")'
+}
+
+# layer_pods node|controller|pod|kamailio prints the layer's Pods.
 layer_pods() {
   case $1 in
   node) kc get pod -n dra-voip-system -l app.kubernetes.io/name=dra-voip-node --field-selector spec.nodeName=worker-a -o json ;;
   controller) kc get pod -n dra-voip-system -l app.kubernetes.io/name=voip-controller -o json ;;
+  pod) kc get pod -n voip-ns1 --field-selector metadata.name=relay-1 -o json ;;
+  kamailio) kc get pod -n kamailio -l app.kubernetes.io/name=kamailio -o json ;;
   esac
 }
 
