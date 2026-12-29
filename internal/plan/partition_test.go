@@ -329,3 +329,32 @@ func TestReleaseRangeRacesAddBlock(t *testing.T) {
 		t.Errorf("ranges %+v, want a second one of %s after add-block ran again", rs, recA)
 	}
 }
+
+// add-block ends with a range for its new block, or with an error that
+// names the record that has the ports.
+func TestAddBlockClaimsAgain(t *testing.T) {
+	for _, taken := range []bool{false, true} {
+		out, f := sharedCluster(t)
+		e := out.Records[0].Blocks[0]
+		out.Records[0].Blocks = out.Records[0].Blocks[:1]
+		parts := newPartitions(rangeOf(e, recA))
+		f.meddle = func(f *fakeClient) {
+			f.meddle = nil
+			if ok, err := ReleaseRange(t.Context(), f, parts, recA, sharedIP, e.MediaFirst); !ok || err != nil {
+				t.Errorf("release-range: %v, %v", ok, err)
+			}
+			if taken {
+				ap := parts.items["lab."+sharedIP]
+				ap.Spec.Ranges = append(ap.Spec.Ranges, rangeOf(e, recB))
+			}
+		}
+		added, err := AddBlock(t.Context(), f, nil, &Claimer{Partitions: parts}, out, recA)
+		has := parts.items["lab."+sharedIP].Spec.Has(recA, e.MediaFirst, e.MediaLast)
+		if taken && (err == nil || !strings.Contains(err.Error(), "of "+recB) || has) {
+			t.Errorf("recB has the ports: %v, claimed %v; want an error that names it", err, has)
+		}
+		if !taken && (len(added) != 1 || err != nil || !has) {
+			t.Errorf("added %d blocks, %v, claimed %v; want the ports claimed again", len(added), err, has)
+		}
+	}
+}
