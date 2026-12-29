@@ -60,7 +60,7 @@ ns=voip-ns1 ns2=voip-ns2 worker=worker-a worker2=worker-b r_pod=relay-1 cp_ip=10
 helper=$(<"$STAGE/gatefault-hold.sh")
 x_formal=()
 if [[ -z $bc && $judged != NG11/early && (${G3_PURPOSE:-} == formal || -n ${GATEFAULT_NETEM:-}) ]]; then
-  x_formal=(-case "$case_id" -purpose formal -oracle "$here/../../media/oracle-v1.json" -plan "$(dirname "$out")/plan.json"
+  x_formal=(-case "$case_id" -purpose formal -oracle "$approved_oracle" -plan "$(dirname "$out")/plan.json"
     -seed "${G3_SEED:?}" -series "${G3_SERIES:?}" -attempt "${G3_ATTEMPT:?}" -netem-delay-ms 150 -netem-jitter-ms 70)
   [[ $case_id != M17 ]] || x_formal+=(-variant replaced)
   [[ $case_id != @(M10|NG11) ]] || x_formal+=(-variant "$GATEFAULT_VARIANT")

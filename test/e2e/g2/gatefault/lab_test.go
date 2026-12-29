@@ -28,6 +28,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/thc1006/dra-voip/test/media/oracle"
 )
 
 // labStubs are the lab's commands for gatefault-lab.sh: ssh runs the
@@ -132,8 +134,8 @@ echo "$build"`, "GATEFAULT_CASE=NG11", "GATEFAULT_VARIANT="+variant)
 }
 
 // In a formal run, and in a check that asks for it, X is one formal run of
-// g0run under netem, for which the hold helper waits longer. X of NG11's
-// early variant is never answered and has none.
+// g0run under netem with an approved oracle, for which the hold helper
+// waits longer. X of NG11's early variant is never answered and has none.
 func TestLabFormalCall(t *testing.T) {
 	formal := []string{"G3_PURPOSE=formal", "G3_SERIES=2", "G3_ATTEMPT=3", "G3_SEED=5"}
 	const path, kind = "path lab-call -ssh", " 8 300"
@@ -173,12 +175,19 @@ echo "$x_tries $hit_limit"`, append(tc.env, "GATEFAULT_CASE="+tc.name)...)
 		got, err := os.ReadFile(filepath.Join(out, "x-1.log"))
 		want := []string{tc.want}
 		if tc.waits != kind {
-			want = append(want, "g0run lab variant ", "/media/oracle-v1.json -plan "+filepath.Dir(out)+"/plan.json -seed 5 -series 2 -attempt 3 -netem-delay-ms 150 -netem-jitter-ms 70",
+			want = append(want, "g0run lab variant ", " -plan "+filepath.Dir(out)+"/plan.json -seed 5 -series 2 -attempt 3 -netem-delay-ms 150 -netem-jitter-ms 70",
 				"-out "+out+"/x-1 -lock-fd 3 -g2 "+out+" -g2-mark g3-run -duration 20s")
 		}
 		for _, w := range want {
 			if err != nil || !strings.Contains(string(got), w) {
 				t.Errorf("%s %q placed\n%s%v; want %q", tc.name, tc.env, got, err, w)
+			}
+		}
+		if tc.waits != kind {
+			_, args, _ := strings.Cut(string(got), " -oracle ")
+			file, _, _ := strings.Cut(args, " ")
+			if _, _, err := oracle.LoadApproved(file); err != nil {
+				t.Errorf("%s %q: g0run got -oracle %q: %v", tc.name, tc.env, file, err)
 			}
 		}
 	}
