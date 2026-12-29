@@ -604,7 +604,6 @@ into a binary too. `-rollback` also builds RTPengine mr26.3.1.8 for the rollback
 `images-rollback/` and as `RTPENGINE_ROLLBACK` in `images.env`, and `-delayed` an image of
 mr26.0.1.33 compiled with delayed endpoint learning as its default for F04, into
 `images-delayed/` and as `RTPENGINE_DELAYED`. Copy the stage to the lab host.
-*d11.sh has not yet run from this stage.*
 
 ```
 hack/lab/g2stage.sh _output/d11-stage
