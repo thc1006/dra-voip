@@ -105,6 +105,7 @@ func TestD14Driver(t *testing.T) {
 		{name: "not back, no log", env: []string{"FAKE_NOT_BACK=1", "FAKE_LOG_FAIL=1 2", "FAKE_LOG_NONE=1"}, log: "node-after.log", ok: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			root, out, fake := t.TempDir(), t.TempDir(), t.TempDir()
 			for _, d := range []string{"bin", "hack/demo", "test/e2e/g3"} {
 				if err := os.MkdirAll(filepath.Join(root, d), 0o755); err != nil {

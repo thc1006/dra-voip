@@ -739,6 +739,7 @@ func TestD13LabOldBack(t *testing.T) {
 // In node-deleted d13lab.sh joins worker-c and runs to its end when PodGC
 // leaves the old dra-voip-node Pod past the wait.
 func TestD13LabPodGCLate(t *testing.T) {
+	t.Parallel()
 	out, calls, err := runD13Lab(t, "D13_VARIANT=node-deleted", "FAKE_OLD_POD=stays", "D13_PODGC_WAIT=3", "FAKE_WAIT_SLEEPS=1")
 	if err != nil || !labfake.InOrder(calls, []string{"delete node worker-a", "labctl join-worker-c", "g0run fence"}) {
 		t.Fatalf("d13lab.sh: %v; want no error, and the join and the fence after Node worker-a's delete\ncalls:\n%s", err, calls)
@@ -790,6 +791,7 @@ func TestD13LabFollowDrop(t *testing.T) {
 		{follow: "timeout-short"},
 	} {
 		t.Run(tc.follow, func(t *testing.T) {
+			t.Parallel()
 			_, calls, err := runD13Lab(t, "D13_VARIANT=node-deleted", "FAKE_FOLLOW="+tc.follow)
 			if (err == nil) != tc.fenced || strings.Contains(calls, "g0run fence") != tc.fenced {
 				t.Errorf("d13lab.sh with FAKE_FOLLOW=%s: error %v, calls\n%s\nwant g0run fence called and no error %t", tc.follow, err, calls, tc.fenced)

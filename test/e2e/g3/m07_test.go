@@ -487,6 +487,7 @@ func TestM07Lab(t *testing.T) {
 		{"bye-sigkill", "sigkill", "bye", "True", last, "holds holds holds holds"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			fake := t.TempDir()
 			env, calls := labfake.Lab(t, `case "$*" in
 *"create -f -"*) cat >/dev/null ;;
