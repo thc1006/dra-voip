@@ -33,6 +33,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/sockdiag"
 	"github.com/thc1006/dra-voip/internal/state"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
@@ -153,6 +154,7 @@ func TestOverlapAcrossAuthorities(t *testing.T) {
 	for _, held := range []bool{true, false} {
 		tn := newTestNode(t)
 		own, other := addBlockOf(t, tn, endpoint.BuildAuthority, 2), addBlockOf(t, tn, otherAuthority, 2)
+		tn.api.eo.Spec.Blocks = append(tn.api.eo.Spec.Blocks, v1alpha1.BlockEntry{Name: own})
 		if held {
 			err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
 				return tx.ChangeBlock(testRecord, other, func(b *state.BlockRecord) error {

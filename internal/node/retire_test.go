@@ -254,6 +254,24 @@ func TestRetireQuarantined(t *testing.T) {
 	}
 }
 
+// A block that the record does not list is granted once the record lists
+// it, and the claim may ask again until then.
+func TestPrepareUnlisted(t *testing.T) {
+	tn := newServedNode(t)
+	blocks := tn.api.eo.Spec.Blocks
+	tn.api.eo.Spec.Blocks = nil
+	if _, err := tn.prepare(t); !errors.Is(err, reconcile.ErrRetry) || !strings.Contains(err.Error(), "does not list block") {
+		t.Errorf("Prepare without the block in the record: %v, want a retry", err)
+	}
+	if b := tn.block(t); b.State != "Available" {
+		t.Errorf("block %s, want Available", b.State)
+	}
+	tn.api.eo.Spec.Blocks = blocks
+	if _, err := tn.prepare(t); err != nil {
+		t.Errorf("Prepare of the listed block: %v", err)
+	}
+}
+
 // A record that retires its address retires each block the node holds,
 // and the node grants none.
 func TestRetireAddress(t *testing.T) {

@@ -28,7 +28,6 @@ import (
 
 	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/state"
-	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
 // RetireBlocks moves each Available or Quarantined block that n's record
@@ -50,7 +49,7 @@ func (n *Node) RetireBlocks(ctx context.Context) error {
 		}
 		all, err := tx.tx.Blocks(n.Record)
 		for _, b := range all {
-			if !slices.ContainsFunc(eo.Spec.Blocks, func(e v1alpha1.BlockEntry) bool { return e.Name == b.Name }) {
+			if !listed(eo, b.Name) {
 				unlisted = append(unlisted, b.Name)
 			}
 			if (b.State == "Available" || b.State == "Quarantined") && retires(eo, b.Name) {

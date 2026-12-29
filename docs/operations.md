@@ -94,7 +94,7 @@ kubectl get endpointownerships -o json |
 ```
 
 A `BlockNotInRecord` Event about a Node names a block that dra-voip-node has and its record
-does not list. To see these Events:
+does not list. No new claim gets such a block until the record lists it. To see these Events:
 
 ```
 kubectl get events -n default --field-selector reason=BlockNotInRecord
