@@ -309,6 +309,10 @@ func TestJudge(t *testing.T) {
 		if code != 1 || strings.Join(got, ", ") != c.want {
 			t.Errorf("%s: exit %d, observations %q, stderr %q; want 1 and %q", c.name, code, got, stderr.String(), c.want)
 		}
+		// Of M09's variants only m09-refused has four re-INVITEs.
+		if why := "ua-a sent re-INVITEs [2 3], want 4\n"; strings.Contains(stdout.String(), why) != (c.kase == "m09-refused") {
+			t.Errorf("%s: %q; want %q of m09-refused alone", c.name, stdout.String(), why)
+		}
 	}
 }
 
