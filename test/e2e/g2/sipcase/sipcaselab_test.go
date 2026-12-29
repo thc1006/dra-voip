@@ -32,10 +32,10 @@ import (
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
-// labKubectl has relay-1 on worker-a, once created, and worker-b's free
-// block b2. After the call it cannot get NO_KIND. Kamailio's container
-// restarts by the second look at its Pod after the signal and is Ready by the
-// third, and QUARANTINE is there from the second look on.
+// labKubectl has relay-1 on worker-a, once created, and worker-b's block b2,
+// which m19-mixed's relay-2 gets. After the call it cannot get NO_KIND.
+// Kamailio's container restarts by the second look at its Pod after the signal
+// and is Ready by the third, and QUARANTINE is there from the second look on.
 const labKubectl = `case "$*" in
   *"get ${NO_KIND:-none} -o json") [ ! -e "$OUT/labcap.exit" ] || exit 1 ;;
 esac
@@ -43,10 +43,18 @@ case "$*" in
   *" create -f -") jq -r '"relay \(.metadata.namespace)/\(.metadata.name) on \(.spec.nodeNames)"' >>"$CALLS" ;;
   *"get -n voip-ns1 pod relay-1 -o jsonpath"*) echo claim-relay-1 ;;
   *"get -n voip-ns1 pod relay-1 -o json") echo '{"kind": "Pod"}'; exit ${POD_EXIT:-0} ;;
-  *"logs -n voip-ns1 relay-1 -c relay") echo "holding an epoch"; exit ${LOG_EXIT:-0} ;;
+  *"get -n voip-ns"*" pod relay-"[23]" -o jsonpath"*) echo "$*" | sed 's/.* pod \(relay-.\) .*/claim-\1/' ;;
+  *"get -n voip-ns"*" pod relay-"[23]" -o json") echo '{"kind": "Pod"}' ;;
+  *"logs -n voip-ns2 relay-2 -c relay") echo "holding epoch e2" ;;
+  *" resourceclaim -o json claim-relay-"[23]) echo "{\"metadata\": {\"uid\": \"${*##* }\"}}" ;;
+  *"get deployment -n dra-voip-system voip-controller -o json") jq -n --arg i "$(cat "$OUT/chart-image" 2>/dev/null || echo first)" '{spec: {template: {spec: {containers: [{args: ["-v=2", "--rtpengine-image=\($i)"]}]}}}}' ;;
+  *"logs -n voip-ns1 relay-1 -c relay") printf 'holding an epoch\n%s\n' "$RELAY_1_LOG"; exit ${LOG_EXIT:-0} ;;
   *" resourceclaim -o json claim-relay-1") echo '{"metadata": {"uid": "claim-relay-1"}}' ;;
-  *"get setauthorities -o json") echo '{"items": [{"spec": {"claimUID": "claim-relay-1", "candidate": true, "revision": 1}, "status": {"revision": 1, "readBack": "Matched", "incarnation": "2-b"}}]}' ;;
-  *"get relayepochs -o json") echo '{"items": [{"spec": {"claimUID": "claim-relay-1", "epoch": "e1", "node": "worker-a", "block": "b1"}}]}' ;;
+  *"get setauthorities -o json") echo '{"items": [{"spec": {"claimUID": "claim-relay-1", "candidate": true, "revision": 1}, "status": {"revision": 1, "readBack": "Matched", "incarnation": "2-b"}},
+    {"spec": {"claimUID": "claim-relay-2", "candidate": true, "revision": 1}, "status": {"revision": 1, "readBack": "Matched", "incarnation": "2-b"}},
+    {"spec": {"claimUID": "claim-relay-3", "candidate": true, "revision": 1}, "status": {"revision": 1, "readBack": "Matched", "incarnation": "2-b"}}]}' ;;
+  *"get relayepochs -o json") echo '{"items": [{"spec": {"claimUID": "claim-relay-1", "epoch": "e1", "node": "worker-a", "block": "b1"}},
+    {"spec": {"claimUID": "claim-relay-2", "epoch": "e2", "node": "worker-b", "block": "b2"}}]}' ;;
   *"kamcmd rtpengine.get_hash_total") if [ -e "$OUT/total-after.txt" ]; then echo 0; else echo 1; fi ;;
   *"get pod -n dra-voip-system -l "*)
     case $NO_LAYER in
@@ -83,7 +91,8 @@ esac`
 // of ua-a's call step by its clock, NOW the host's time, LABCAP_EXIT
 // labcap's exit status, and JOURNAL the relay's journal on worker-a.
 // BESIDE_EXIT is the exit status of a call beside ua-a's, whose Call-ID is its
-// directory's name, or stuck for one that stops the driver, and NO_COUNTS a
+// directory's name, or stuck for one that stops the driver, HELM_FAILS and
+// HELM_HANGS the end of the image that helm does not set, and NO_COUNTS a
 // tcpdump on worker-a that ends without its counts. The fakes end by
 // themselves after a while, so that a driver that leaves one running does
 // not hang the test.
@@ -120,7 +129,21 @@ if [[ $cmd == *"exec tcpdump"* ]]; then
 fi
 [[ $cmd != *"kill -USR1"* ]] || touch "$OUT/asked"
 [[ $cmd != *"kill -INT"* ]] || touch "$OUT/interrupted"
-[[ ${*: -3:1} == dravoip@10.78.0.11 && -n $JOURNAL ]] && echo "$JOURNAL"
+[[ ${*: -3:1} != dravoip@10.78.0.12 ]] || JOURNAL=journal-2
+[[ ${*: -3:1} == dravoip@10.78.0.1[12] && -n $JOURNAL ]] && echo "$JOURNAL"
+`,
+		filepath.Join(bin, "helm"): `#!/bin/bash
+[[ $* =~ rtpengineImage=([^ ]+) ]]
+image=${BASH_REMATCH[1]}
+echo "helm $image" >>"$CALLS"
+[[ $image != *"$HELM_FAILS" ]] || exit 1
+if [[ $image == *"$HELM_HANGS" ]]; then
+  # The driver cannot give ua-a its next trigger.
+  mv "$OUT/triggers" "$OUT/triggers.gone"
+  trap 'echo "helm stopped" >>"$CALLS"; exit 1' TERM
+  for _ in {1..400}; do /bin/sleep 0.05; done
+fi
+echo "$image" >"$OUT/chart-image"
 `,
 		filepath.Join(bin, "scp"): `#!/bin/bash
 echo "scp ${*: -2}" >>"$CALLS"
@@ -156,7 +179,7 @@ echo "$*"
 echo "probe $*" >>"$CALLS"
 [[ ! -e /dev/fd/3 ]] || echo "probe has the lock" >>"$CALLS"
 [[ $1 != "$PROBE_DIES" ]] || exit 1
-trap 'echo "final" >"$4"; exit 0' TERM
+trap 'echo "probe stopped" >>"$CALLS"; echo "final" >"$4"; exit 0' TERM
 for _ in {1..400}; do /bin/sleep 0.05; done
 `,
 		filepath.Join(state, "stage", "bin", "sipcase"): `#!/bin/bash
@@ -166,8 +189,10 @@ while [[ $1 != -out ]]; do shift; done
 if [[ $2 != "$OUT" ]]; then
   trap 'echo "call beside stopped" >>"$CALLS"; exit 1' TERM
   mkdir -p "$2/ua-c/out" "$2/live/ua-c" "$2/triggers"
+  echo run-beside >"$2/run-id"
   echo "{\"id\": \"call\", \"callID\": \"${2##*/}\"}" | tee "$2/live/ua-c/steps.jsonl" >"$2/ua-c/out/steps.jsonl"
   [[ $SIPCASE_VARIANT != m14-* || $2 == */cancel-in-offer ]] || until [[ -e $2/triggers/m14-bye ]]; do /bin/sleep 0.05; done
+  [[ $2 != */held ]] || until [[ -e $2/triggers/m13-bye ]]; do /bin/sleep 0.05; done
   [[ $BESIDE_EXIT != stuck ]] || { kill "$PPID"; for _ in {1..200}; do /bin/sleep 0.05; done; }
   exit "$BESIDE_EXIT"
 fi
@@ -188,9 +213,12 @@ done
 			t.Fatal(err)
 		}
 	}
+	labfake.WriteFiles(t, map[string]string{
+		filepath.Join(out, "images-worker-a.txt"):   "localhost/dra-voip/rtpengine:mr26.0.1.33 sha256:e0\nlocalhost/dra-voip/rtpengine-26.3:mr26.3.1.8 sha256:e3\n",
+		filepath.Join(state, "stage", "images.env"): "RTPENGINE_ROLLBACK=localhost/dra-voip/rtpengine-26.3:mr26.3.1.8\n"})
 	cmd := exec.CommandContext(t.Context(), filepath.Join("..", "sipcaselab.sh"), out)
 	cmd.Env = slices.Concat(os.Environ(), lenv, []string{"CALLS=" + log, "OUT=" + out, "SIPCASE_VARIANT=" + variant,
-		"END=2026-12-25T00:00:00Z", "NOW=2026-12-25T00:00:00Z", "JOURNAL=journal-1", "LABCAP_EXIT=0", "LABCAP_DIES=", "PROBE_DIES=", "LAB_EXIT=0", "QUERY_EXIT=0", "BESIDE_EXIT=0", "NO_COUNTS="}, env)
+		"END=2026-12-25T00:00:00Z", "NOW=2026-12-25T00:00:00Z", "JOURNAL=journal-1", "LABCAP_EXIT=0", "LABCAP_DIES=", "PROBE_DIES=", "LAB_EXIT=0", "QUERY_EXIT=0", "BESIDE_EXIT=0", "NO_COUNTS=", "HELM_FAILS=none", "HELM_HANGS=none", "RELAY_1_LOG=call-1"}, env)
 	lock, err := os.Create(filepath.Join(t.TempDir(), "lock"))
 	if err != nil {
 		t.Fatal(err)
@@ -559,6 +587,60 @@ func TestSipcaseLabM06Hold(t *testing.T) {
 	}
 }
 
+// m19-mixed holds ua-c's call through relay-2 while the chart's image goes to
+// 26.0 for relay-1 and, from ua-a's call on, back for relay-3.
+func TestSipcaseLabMixed(t *testing.T) {
+	const old, back = "localhost/dra-voip/rtpengine@sha256:e0", "localhost/dra-voip/rtpengine-26.3@sha256:e3"
+	out, calls, err := sipcaseLab(t, "m19-mixed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls = regexp.MustCompile(` -ssh \S+ -sipua \S+`).ReplaceAllString(strings.ReplaceAll(calls, out, "OUT"), "")
+	query := "sipcase query -capture OUT/capture/bridge.pcap -relay "
+	want := []string{"relay voip-ns2/relay-2 on [\"worker-b\"]\n", "sipcase lab -out OUT/held -a-ua ua-c -b-ua ua-d -limit 30m -a OUT/scripts/ua-c.json -b OUT/scripts/ua-b.json\n",
+		"helm " + old + "\n", "relay voip-ns1/relay-1 on [\"worker-a\"]\n",
+		"sipcase lab -out OUT -limit 3m -a OUT/scripts/ua-a.json -b OUT/scripts/ua-b.json -beside run-beside\n", "sleep 5.000\n", "sleep 11.000\n",
+		query + "10.77.0.11:25101 -claim claim-relay-1 -epoch e1 -call call-1 -out OUT ssh ", "relay voip-ns1/relay-3 on [\"worker-a\"]\n",
+		query + "10.77.0.12:25202 -claim claim-relay-2 -epoch e2 -call held -out OUT/held ssh ", "labcap stopped\n"}
+	if !labfake.InOrder(calls, want) || strings.Count(calls, "helm "+back+"\n") != 1 {
+		t.Errorf("calls\n%s\nwant in order %q, and helm with %s once", calls, want, back)
+	}
+	// ua-a's Call-ID starts at the first set, 7, which is relay-1's.
+	const at = "\t1798156800.000000000\n"
+	files := map[string]string{"images.tsv": "relay-2\tfirst" + at + "relay-1\t" + old + at + "relay-3\t" + back + at, "marks.tsv": "reinvite-1" + at + "reinvite-2" + at + "bye" + at,
+		"scripts/ua-a.json": `"callID": "m19-mixed-1"`, "scripts/ua-c.json": `"timeout": "20m"`, "held/relay-pod.json": `"Pod"`, "held/relay.log": "epoch e2",
+		"journals/relay-1.journal": "journal-1", "journals/relay-2.journal": "journal-2", "held/triggers/m13-reinvite-1": "", "held/triggers/m13-reinvite-2": ""}
+	for _, relay := range []string{"relay-1", "relay-2", "relay-3"} {
+		files["pods/"+relay+"-ready.json"], files["pods/"+relay+"-end.json"] = `"Pod"`, `"Pod"`
+	}
+	for f, want := range files {
+		if b, err := os.ReadFile(filepath.Join(out, f)); err != nil || !strings.Contains(string(b), want) {
+			t.Errorf("%s = %q, %v; want %q in it", f, b, err, want)
+		}
+	}
+	var top topology.Topology
+	b, _ := os.ReadFile(filepath.Join(out, "topology.json"))
+	if err := json.Unmarshal(b, &top); err != nil || len(top.Relays) != 2 || top.Relays[0].Name != "relay-1" || top.Relays[1].Name != "relay-2" ||
+		top.Relays[1].SetID != 8 || top.Relays[1].MediaMin != 31000 || top.Sets["ua-a"] != 7 || top.Sets["ua-c"] != 8 {
+		t.Errorf("topology.json = %s, %v; want relay-1 for ua-a and relay-2 for ua-c", b, err)
+	}
+}
+
+// A driver that cannot go on stops the calls, each once, and helm.
+func TestSipcaseLabMixedFails(t *testing.T) {
+	for _, tc := range []struct{ env, want, stopped string }{
+		{"HELM_FAILS=:e0", "the chart did not take RTPengine 26.0", "call beside stopped\n"},
+		{"HELM_FAILS=:e3", "the chart did not take RTPengine 26.3 again", "call beside stopped\n"},
+		{"HELM_HANGS=:e3", "", "helm stopped\n"},
+		{"RELAY_1_LOG=call-2", "no sign of ua-a's call on relay-1 within 10 s", "call beside stopped\n"},
+	} {
+		if _, calls, err := sipcaseLab(t, "m19-mixed", tc.env); err == nil || !strings.Contains(err.Error(), tc.want) ||
+			strings.Contains(err.Error(), "No such process") || !strings.Contains(calls, tc.stopped) {
+			t.Errorf("%s: %v, calls\n%s\nwant the error %q and %q", tc.env, err, calls, tc.want, tc.stopped)
+		}
+	}
+}
+
 // The calls beside ua-a's follow each other, and the relay is asked about all
 // after the last.
 func TestSipcaseLabM08(t *testing.T) {
@@ -634,11 +716,21 @@ func TestSipcaseLabM14(t *testing.T) {
 	}
 }
 
-// A driver that is stopped ends the call beside ua-a's too.
+// A driver that is stopped ends the call beside ua-a's too, and both before
+// the captures and the clock probes that they are judged with.
 func TestSipcaseLabStopped(t *testing.T) {
 	_, calls, err := sipcaseLab(t, "m14-retransmit", "BESIDE_EXIT=stuck")
-	if want := []string{"call beside stopped\n", "sipcase lab stopped\n"}; err == nil || !labfake.InOrder(calls, want) {
-		t.Errorf("stopped in the call beside: %v, calls\n%s\nwant an error and %q in order", err, calls, want)
+	for _, after := range []string{"tcpdump stopped\n", "probe stopped\n", "labcap stopped\n"} {
+		if want := []string{"call beside stopped\n", "sipcase lab stopped\n", after}; err == nil || !labfake.InOrder(calls, want) {
+			t.Errorf("stopped in the call beside: %v, calls\n%s\nwant an error and %q in order", err, calls, want)
+		}
+	}
+	// The held call of m19-mixed stands before ua-a's is placed.
+	_, calls, err = sipcaseLab(t, "m19-mixed", "HELM_FAILS=:e0")
+	for _, after := range []string{"probe stopped\n", "labcap stopped\n"} {
+		if want := []string{"call beside stopped\n", after}; err == nil || !labfake.InOrder(calls, want) {
+			t.Errorf("stopped before ua-a's call: %v, calls\n%s\nwant an error and %q in order", err, calls, want)
+		}
 	}
 }
 
