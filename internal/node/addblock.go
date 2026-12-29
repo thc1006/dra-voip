@@ -19,6 +19,7 @@ limitations under the License.
 package node
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -133,7 +134,7 @@ func (n *Node) addBlock(ctx context.Context, b endpoint.Block) error {
 	if err != nil {
 		return err
 	}
-	return n.commitAdd(ctx, in, b, false)
+	return n.commitAdd(ctx, in, n.available(b))
 }
 
 // storeQuarantined stores block b, which its relaxation did not add,
@@ -186,14 +187,9 @@ func (n *Node) fits(tx *state.LocalTx, b endpoint.Block) error {
 	return nil
 }
 
-// commitAdd commits relaxation in, whose CAS took effect: block b is
-// stored Available, or Retired from Available, clean, once the record
-// retires it. A SIGTERM now still commits it (decision 8, T_post).
-func (n *Node) commitAdd(ctx context.Context, in reconcile.Intent, b endpoint.Block, retired bool) error {
-	rec := n.available(b)
-	if retired {
-		rec = n.retired(b, true)
-	}
+// commitAdd commits relaxation in, whose CAS took effect, and stores its
+// block as rec. A SIGTERM now still commits it (decision 8, T_post).
+func (n *Node) commitAdd(ctx context.Context, in reconcile.Intent, rec state.BlockRecord) error {
 	err := n.Ledger.update(context.WithoutCancel(ctx), func(tx *ledgerTx) error {
 		if err := tx.tx.AddBlock(n.Record, rec); err != nil {
 			return err
@@ -208,8 +204,9 @@ func (n *Node) commitAdd(ctx context.Context, in reconcile.Intent, b endpoint.Bl
 }
 
 // completeAdd commits relaxation in, which adds a block and took effect,
-// with the block as n's record lists it (row 5), retired or not. A block
-// the record does not list is not stored.
+// with the block as n's record lists it (row 5): Available, or Retired
+// once the record retires it, clean while the record still shows in's CAS.
+// A block the record does not list is not stored.
 func (n *Node) completeAdd(ctx context.Context, in reconcile.Intent) error {
 	eo, err := n.readRecord(ctx)
 	if err != nil {
@@ -223,5 +220,16 @@ func (n *Node) completeAdd(ctx context.Context, in reconcile.Intent) error {
 	if err != nil {
 		return err
 	}
-	return n.commitAdd(ctx, in, b, retires(eo, in.Body.Block))
+	if !retires(eo, in.Body.Block) {
+		return n.commitAdd(ctx, in, n.available(b))
+	}
+	e, err := external(eo)
+	if err != nil {
+		return err
+	}
+	var d reconcile.Decision
+	if err := n.Ledger.view(func(tx *ledgerTx) (err error) { _, d, err = n.evaluate(tx, e); return err }); err != nil {
+		return err
+	}
+	return n.commitAdd(ctx, in, n.retired(b, cmp.Or(d.Then, d.Row) == 5))
 }

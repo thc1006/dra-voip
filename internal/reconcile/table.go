@@ -103,11 +103,11 @@ type External struct {
 // local record or archive marker, rows 6 and 9 wait for a complete scan.
 const NoConclusion = 0
 
-// Decision is the row of the table that applies. Below row 4, Under4 has
-// the one of rows 5, 10, 11 and 13 that also applies. KeepInit says the
-// intent of row 5 is an initialization; below row 4 it is the only kind
-// completed, not abandoned. Row 11, and row 1 of a retired address, go on
-// down the table to row Then.
+// Decision is the row of the table that applies. Below row 4, also as Then,
+// Under4 has the one of rows 5, 10, 11 and 13 that also applies. KeepInit
+// says the intent of row 5 is an initialization; below row 4 it is the only
+// kind completed, not abandoned. Row 11, and row 1 of a retired address, go
+// on down the table to row Then.
 type Decision struct {
 	Row      int
 	Under4   []int
@@ -124,7 +124,7 @@ func Evaluate(l Local, e External) Decision {
 	if e.RetiredIP {
 		e.RetiredIP = false
 		d := Evaluate(l, e)
-		return Decision{Row: 1, KeepInit: d.KeepInit, Then: cmp.Or(d.Then, d.Row)}
+		return Decision{Row: 1, Under4: d.Under4, KeepInit: d.KeepInit, Then: cmp.Or(d.Then, d.Row)}
 	}
 	o := e.Owners[len(e.Owners)-1]
 	switch {

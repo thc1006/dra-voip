@@ -136,6 +136,10 @@ func TestRetiredIPThen(t *testing.T) {
 		{"no local record", func(l *Local, e *External) { l.HasRecord = false }, Decision{Row: 1, Then: 9}},
 		{"owner on another machine", func(l *Local, e *External) { e.Owners[1].MachineUUID = otherMachine }, Decision{Row: 1, Then: 3}},
 		{"unacknowledged conflict", func(l *Local, e *External) { e.UnackedConflicts = 1 }, Decision{Row: 1, Then: 4}},
+		{"conflict and a foreign writeID", func(l *Local, e *External) {
+			e.UnackedConflicts = 1
+			l.WriteIDSeen = nil
+		}, Decision{Row: 1, Under4: []int{10}, Then: 4}},
 		{"initialization took effect", func(l *Local, e *External) { l.OpenIntents = []Intent{init} }, Decision{Row: 1, KeepInit: true, Then: 5}},
 		{"never written", func(l *Local, e *External) { e.WriterIncarnation = 0 }, Decision{Row: 1, Then: 8}},
 		{"abandoned CAS ahead", func(l *Local, e *External) { l.Abandoned[e.TxnID], e.Generation = true, 6 }, Decision{Row: 1, Then: 12}},

@@ -644,12 +644,10 @@ func (n *Node) writeBack(ctx context.Context) error {
 	st := &out.Status
 	behind := false
 	err = n.Ledger.view(func(tx *ledgerTx) error {
-		// The scan matters only without a local record.
-		l, err := n.local(tx, reconcile.ScanUnknown, e.WriteID)
+		l, d, err := n.evaluate(tx, e)
 		if err != nil || slices.ContainsFunc(l.OpenIntents, func(in reconcile.Intent) bool { return !in.Abandoned }) {
 			return err
 		}
-		d := reconcile.Evaluate(l, e)
 		switch cmp.Or(d.Then, d.Row) {
 		case 8, 14:
 			behind = true

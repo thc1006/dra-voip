@@ -91,19 +91,21 @@ func (n *Node) judge(ctx context.Context) (eo *v1alpha1.EndpointOwnership, e rec
 	} else if e, err = external(eo); err != nil {
 		return nil, e, l, d, err
 	}
-	err = n.Ledger.view(func(tx *ledgerTx) error {
-		// The scan matters only without a local record.
-		if l, err = n.local(tx, reconcile.ScanUnknown, e.WriteID); err != nil {
-			return err
-		}
-		d = reconcile.Evaluate(l, e)
-		return nil
-	})
+	err = n.Ledger.view(func(tx *ledgerTx) (err error) { l, d, err = n.evaluate(tx, e); return err })
 	if err != nil {
 		return nil, e, l, d, err
 	}
 	n.notMine.Store(d.Row == 3)
 	return eo, e, l, d, nil
+}
+
+// evaluate runs the reconcile table on state.db in tx and record e.
+func (n *Node) evaluate(tx *ledgerTx, e reconcile.External) (l reconcile.Local, d reconcile.Decision, err error) {
+	// The scan matters only without a local record.
+	if l, err = n.local(tx, reconcile.ScanUnknown, e.WriteID); err != nil {
+		return l, d, err
+	}
+	return l, reconcile.Evaluate(l, e), nil
 }
 
 // isolateStale isolates the record's blocks on rows 3, 9, 10 and 13, as

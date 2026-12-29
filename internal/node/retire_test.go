@@ -404,6 +404,28 @@ func TestAddBlockAddressRetired(t *testing.T) {
 	}
 }
 
+// An added block whose CAS answer was lost is stored Retired, not clean,
+// once its address retires and the record no longer shows that CAS.
+func TestAddBlockRetiredOverwritten(t *testing.T) {
+	tn := newTestNode(t)
+	eo, b := grownEO(t, 20256)
+	tn.api.eo.Spec = eo.Spec
+	tn.api.lostCAS = 1
+	if err := tn.AddBlocks(t.Context()); !errors.Is(err, reconcile.ErrUnknown) {
+		t.Fatalf("first round: %v, want an unknown CAS outcome", err)
+	}
+	if err := tn.Reconcile.SyncTightenings(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	now := tn.record()
+	now.Spec.Retired, now.Status.WriteID = true, ids.WriteID{7: 9, 8: 0xab}.String()
+	tn.restore(now)
+	err := tn.FinishCooling(t.Context())
+	if got, ok := tn.stored(t, endpoint.DeviceName(b)); err != nil || got.State != "Retired" || got.RetiredClean {
+		t.Errorf("next round: %v, block %+v, stored %v; want Retired, not clean", err, got, ok)
+	}
+}
+
 // What a start checks before the table isolates the blocks of a retired
 // address as it does others: a lost last commit, taken as row 13, and a last
 // owner that is another machine on another node, taken as row 3.
@@ -545,6 +567,79 @@ func TestRetiredAddressRelaxesNothing(t *testing.T) {
 	}
 }
 
+// A block without a holder retires clean from Available on row 12, not clean
+// on a row that isolates, also one a conflict hides, and not yet on row 4
+// alone.
+func TestRetireCleanRows(t *testing.T) {
+	for _, c := range []struct {
+		row                int
+		conflict           bool // unacked: row 4, with row below it
+		available, cooling string
+		clean              bool
+	}{
+		{3, false, "Retired", "Retired", false},
+		{4, true, "Available", "Cooling", false},
+		{7, false, "Retired", "Retired", false},
+		{10, false, "Retired", "Retired", false},
+		{10, true, "Retired", "Retired", false},
+		{12, false, "Retired", "Cooling", true},
+		{13, false, "Retired", "Retired", false},
+		{13, true, "Retired", "Retired", false},
+	} {
+		for i := range 4 {
+			whole, want := i&1 != 0, c.available
+			tn := newServedNode(t)
+			if i&2 != 0 {
+				want = c.cooling
+				tn.cooling(t, 5)
+				if err := tn.Reconcile.SyncTightenings(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			tn.toRow(t, c.row)
+			eo := tn.record()
+			if c.conflict {
+				eo.Status.Conflicts = []v1alpha1.Conflict{{NodeName: "worker-b", MachineUUID: testUID, Reason: "OlderOwner"}}
+			}
+			eo.Spec.Retired, eo.Spec.Blocks[0].Retired = whole, !whole
+			tn.restore(eo)
+			from := tn.block(t).State
+			if err := tn.RetireBlocks(t.Context()); err != nil {
+				t.Errorf("row %d, conflict %t, %s, address %t: %v", c.row, c.conflict, from, whole, err)
+			}
+			if b := tn.block(t); b.State != want || b.RetiredClean != (c.clean && want == "Retired") {
+				t.Errorf("row %d, conflict %t, %s, address %t: block %s, clean %t; want %s, clean %t", c.row, c.conflict, from, whole, b.State, b.RetiredClean, want, c.clean && want == "Retired")
+			}
+		}
+	}
+}
+
+// A block that retired while another node's writeID was in the record, with
+// a conflict or not, is listed not clean once the record goes back to this
+// node's last write.
+func TestRetireForeignThenRestored(t *testing.T) {
+	for i := range 4 {
+		whole, conflict := i&1 != 0, i&2 != 0
+		tn := newServedNode(t)
+		last := tn.record()
+		last.Spec.Retired, last.Spec.Blocks[0].Retired = whole, !whole
+		foreign := last.DeepCopy()
+		foreign.Status.WriteID = ids.WriteID{7: 9, 8: 0xab}.String()
+		if conflict {
+			foreign.Status.Conflicts = []v1alpha1.Conflict{{NodeName: "worker-b", MachineUUID: testUID, Reason: "DuplicateIdentity"}}
+		}
+		tn.restore(foreign)
+		tn.round(t)
+		tn.restore(last)
+		for range 3 {
+			tn.round(t)
+		}
+		if got, want := tn.record().Status.RetiredBlocks, []v1alpha1.RetiredBlock{{Name: testBlock, Clean: false}}; !slices.Equal(got, want) {
+			t.Errorf("address %t, conflict %t: retiredBlocks %+v, want %+v", whole, conflict, got, want)
+		}
+	}
+}
+
 // toRow brings n's record to row of the reconcile table, after a first
 // start except on row 9, where state.db does not hold it.
 func (tn *testNode) toRow(t *testing.T, row int) {
@@ -566,7 +661,7 @@ func (tn *testNode) toRow(t *testing.T, row int) {
 	case 10:
 		st.WriteID = ids.WriteID{7: 9, 8: 0xab}.String()
 	case 13:
-		st.Generation = 5
+		st.Generation += 4
 	}
 	tn.api.put(st)
 }
@@ -644,12 +739,17 @@ func TestIsolateLeavesRetired(t *testing.T) {
 		clean bool
 	}{{13, true}, {9, true}, {9, false}} {
 		tn := newStartNode(t)
+		if c.row != 9 {
+			tn.toRow(t, 12)
+			tn.api.eo.Spec.Blocks[0].Retired = true
+			if err := tn.RetireBlocks(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+		}
 		tn.toRow(t, c.row)
-		tn.api.eo.Spec.Blocks[0].Retired = true
 		if c.row == 9 {
+			tn.api.eo.Spec.Blocks[0].Retired = true
 			tn.api.eo.Status.RetiredBlocks = []v1alpha1.RetiredBlock{{Name: testBlock, Clean: c.clean}}
-		} else if err := tn.RetireBlocks(t.Context()); err != nil {
-			t.Fatal(err)
 		}
 		relay := tn.relayOnGate(t)
 		if err := tn.reconcileRound(t.Context()); err != nil {

@@ -285,6 +285,9 @@ func newTestNode(t *testing.T) *testNode {
 	n.Ledger = &Ledger{DB: db, Record: testRecord, Now: time.Now, GrantFiles: n.grantFiles, StartCheck: n.recheckStart}
 	const machine = "6a2f41a3-c54c-4ce8-b2d2-0324e1c32e22"
 	boot := ids.Nonce{9}
+	if err := state.Update(db, func(tx *state.LocalTx) error { return tx.AddBoot(testUID, state.Boot{Nonce: boot}) }); err != nil {
+		t.Fatal(err)
+	}
 	n.Reconcile = reconcile.New(reconcile.Config{Name: testRecord, MachineUUID: machine, Incarnation: 1, BootNonce: boot,
 		WitnessSource: v1alpha1.WitnessSourceNone, External: &tn.api, Ledger: n.Ledger, Quarantine: n.quarantine,
 		AbandonEnded: n.abandonEnded})

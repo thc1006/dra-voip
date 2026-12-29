@@ -304,10 +304,10 @@ Its ports may go to a new block only when it was retired clean, from Available o
 Cooling. A cooled block whose relay was ready to register, but was not registered, stays
 Cooling while its RelayEpoch does not exist. Marked retired, it moves to Retired once the
 kubelet has unprepared the ended relay's claim, and is then not retired clean.
-dra-voip-node does not create that RelayEpoch again once the relay reported that its drain
-is complete, or ended. A block still in Cleaning then goes to Quarantined with the reason
-`CleaningDeadline`, unless dra-voip-node has read there since its start that the relay
-ended with neither a registration nor a mark.
+dra-voip-node does not create that RelayEpoch again once the relay reported that its
+drain is complete, or ended. A block still in Cleaning then goes to Quarantined with the
+reason `CleaningDeadline`, unless dra-voip-node has read there since its start that the
+relay ended with neither a registration nor a mark.
 
 1. Mark the block retired in its record, with the chart's `witness.source`, `kamailio` or
    `none`, as `<source>`. *Followed on kind with `none`.*
@@ -323,11 +323,13 @@ ended with neither a registration nor a mark.
    blocks are listed above.
 
 2. Wait until the block leaves the node's ResourceSlice and `status.retiredBlocks` of the
-   record names it. dra-voip-node retires an Available or Quarantined block in its next
-   round, every 5 seconds. With `kamailio`, run `retire` again then: it disables the
-   block's set once the node reports the block Retired, and until then the set stays
-   enabled for the calls still on it. `add-block`, run again with a plan that marks the
-   block retired and adds no block, disables it as well. *Followed on kind with `none`.*
+   record names it. The record must have no unacknowledged conflict: with one, an
+   Available block can wait, and no block is named. dra-voip-node retires an Available or
+   Quarantined block in its next round, every 5 seconds. With `kamailio`, run `retire`
+   again then: it disables the block's set once the node reports the block Retired, and
+   until then the set stays enabled for the calls still on it. `add-block`, run again
+   with a plan that marks the block retired and adds no block, disables it as well.
+   *Followed on kind with `none`.*
 
    A Quarantined block whose relay still runs stays Quarantined: the relay Pods list
    above shows it, and deleting the Pod ends the relay. A block in another state goes on
