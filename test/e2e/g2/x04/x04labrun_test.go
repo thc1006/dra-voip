@@ -34,8 +34,7 @@ import (
 // as it is, FAKE_POD_PHASE is relay-a's Pod's phase, FAKE_NOT_GONE keeps
 // that Pod, FAKE_C is relay-c's block, FAKE_C_NOT_READY keeps relay-c's Pod
 // from Ready, and FAKE_NOT_CANDIDATE leaves its set out.
-const runKubectl = `case "$*" in
-  *"get pod -n dra-voip-system"*"-o name") echo pod/node-a ;;
+const runKubectl = `case "$*" in` + restartKubectl + `
   *"--watch"*) exec /bin/sleep 60 ;;
   *"logs -f "*)
     until [ -e "$LAB_STATE/drained" ] && [ -z "${FAKE_NO_CLEANING:-}" ]; do /bin/sleep 0.02; done
@@ -70,13 +69,15 @@ const runKubectl = `case "$*" in
 esac`
 
 // runSSH answers on the VMs: the capture on cp listens unless FAKE_DEAF,
-// ngsend exits with FAKE_NGSEND, and a gate journal is one line.
+// ngsend exits with FAKE_NGSEND, and a gate journal and a relay's
+// identity are one line.
 const runSSH = `#!/bin/bash
 script=$(cat)
 case $script in
 *"exec tcpdump"*) echo "# pid 1 1"; [[ -n ${FAKE_DEAF:-} ]] || echo "listening on any" >&2; exec /bin/sleep 60 ;;
 *"x04-ngsend -ng"*) echo "$script" >>"$LAB_STATE/calls"; echo '{"name": "1"}'; exit "${FAKE_NGSEND:-0}" ;;
 *ng.journal) echo "$script" ;;
+*$'\n'relay_ident*) echo "relay 10 500" ;;
 esac
 `
 
@@ -184,4 +185,52 @@ func wantEnd(t *testing.T, variant, env, why, up, missed string) string {
 		t.Errorf("ok %t, missed.txt %q, calls stopped %q, steps\n%s\ncalls\n%s\nwant missed %q, %q, calls %q and labcap stopped", ok, m, stopped, steps, calls, missed, why, up)
 	}
 	return calls
+}
+
+// TestX04LabMain runs all the rows of the two variants that restart
+// dra-voip-node, and leaves a file for each check of JudgeX04.
+func TestX04LabMain(t *testing.T) {
+	for variant, order := range map[string][]string{
+		"main":                 {"x04-relay-a", "sipcase b invite\n", "sipcase a hold\n", "pod/node-a\n", "sipcase a resume\n", "sipcase a bye\n", "sipcase c invite\n", "sipcase c bye\n"},
+		"restart-before-drain": {"sipcase a hold\n", "pod/node-a\n", "sipcase a resume\n", "x04-relay-a", "sipcase b invite\n", "sipcase a bye\n", "sipcase c invite\n", "sipcase b bye\n"},
+	} {
+		t.Run(variant, func(t *testing.T) {
+			t.Parallel()
+			calls, out, steps, ok := runLab(t, variant, "30")
+			rows, _ := Steps(variant)
+			for i := range rows {
+				rows[i] = " row " + rows[i] + "\n"
+			}
+			if !ok || !labfake.InOrder(steps, append(rows, " done\n")) || !labfake.InOrder(calls, order) || strings.Contains(calls, "sipcase stopped") || strings.Contains(steps, "was not back") {
+				t.Fatalf("ok %t, steps\n%s\ncalls\n%s\nwant in order %q and %q", ok, steps, calls, rows, order)
+			}
+			for _, f := range []string{"slices.json", "endpointownerships.json", "claims.json", "handover.json", "heartbeat.txt", "labcap.exit",
+				"guard-a.txt", "guard-b.txt", "guard-c.txt", "log-relay-a.log", "log-relay-b.log", "state-restarted.db", "state-restarted-again.db",
+				"identity-before-relay-a.txt", "identity-after-relay-a.txt", "identity-before-relay-b.txt", "identity-after-relay-b.txt",
+				"node-worker-a-node-a.log", "node-worker-a-node-b.log", "watch-relayepochs.whole", "watch-blockquarantines.whole",
+				"journal-worker-a-u-relay-a.ng.journal", "journal-worker-a-u-relay-b.ng.journal", "journal-worker-a-u-relay-c.ng.journal",
+				"ua/a-caller/steps.jsonl", "ua/b-caller/steps.jsonl", "ua/c-caller/steps.jsonl"} {
+				if _, err := os.Stat(filepath.Join(out, f)); err != nil {
+					t.Error(err)
+				}
+			}
+		})
+	}
+}
+
+// TestX04LabMainFails has the node's restart fail, and each step of calls
+// a and b that replay lacks.
+func TestX04LabMainFails(t *testing.T) {
+	for _, tc := range []struct{ env, why, up, missed string }{
+		{"FAKE_STUCK=b-invite", "call b was not set up", "ab", "call b-caller invite"},
+		{"FAKE_STUCK=a-hold", "call a was not held", "ab", "call a-caller hold"},
+		{"FAKE_BOOT=boot-2", "dra-voip-node on worker-a did not restart", "ab", ""},
+		{"FAKE_STUCK=a-resume", "call a was not resumed", "ab", "call a-caller resume"},
+		{"FAKE_STUCK=b-bye", "call b did not end", "b", "call b-caller bye"},
+	} {
+		t.Run(tc.env, func(t *testing.T) {
+			t.Parallel()
+			wantEnd(t, "main", tc.env, tc.why, tc.up, tc.missed)
+		})
+	}
 }

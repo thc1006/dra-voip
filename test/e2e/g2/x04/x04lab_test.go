@@ -36,44 +36,47 @@ import (
 	"github.com/thc1006/dra-voip/test/e2e/g3/labfake"
 )
 
-// fakeKubectl answers the reads of the driver's functions on the fake
-// lab; FAKE_FAIL fails the lists, FAKE_PLACED places relay-c, FAKE_WHY
-// says why it is not, FAKE_PHASE is the RelayEpochs' phase,
-// FAKE_POD_PHASE relay-a's Pod's, FAKE_NOT_CANDIDATE leaves relay-c's
-// set out, FAKE_LOGGED is block 1's state in the node's log when read
-// again, which FAKE_NO_LOG=1 fails, FAKE_NOT_READY=1 has a node not
-// Ready, FAKE_BOOT is the boot the node's second Pod registers in,
-// FAKE_CUT a relay that does not connect to that Pod, FAKE_UNSEEN one
-// that Pod does not accept, FAKE_WATCH keeps the watches running, and
-// FAKE_C_READY=never or late fails each or the first wait for relay-c's
-// Pod.
-const fakeKubectl = `case "$*" in
+// restartKubectl is the part of the clusters below that row 8 restarts
+// dra-voip-node in. FAKE_BOOT is the boot the node's second Pod registers
+// in, FAKE_CUT a relay that does not connect to that Pod, and FAKE_UNSEEN
+// one that Pod does not accept. FAKE_LOGGED is block 1's state in the
+// node's log when read again, which FAKE_NO_LOG=1 fails, and
+// FAKE_NOT_READY=1 has a node not Ready.
+const restartKubectl = `
   *"wait node --all"*) exit ${FAKE_NOT_READY:-0} ;;
-  *"pod/relay-c --timeout="*) case ${FAKE_C_READY:-} in
-      never) exit 1 ;;
-      late) [ -e "$LAB_STATE/c-waited" ] || { touch "$LAB_STATE/c-waited"; exit 1; } ;;
-    esac ;;
-  *"--watch"*) [ -z "${FAKE_WATCH:-}" ] || exec sleep 60 ;;
-  *"get resourceclaims,setauthorities -A -o json") [ -z "${FAKE_FAIL:-}" ] || exit 1; echo '{"items": []}' ;;
   *"get pod -n dra-voip-system"*"-o name") [ -e "$LAB_STATE/node-deleted" ] && echo pod/node-b || echo pod/node-a ;;
   *"get node worker-a -o jsonpath={.status.nodeInfo.bootID}") echo boot-1 ;;
   *"delete -n dra-voip-system pod/node-a") touch "$LAB_STATE/node-deleted" ;;
   *"logs -n dra-voip-system pod/node-a") [ -z "${FAKE_NO_LOG:-}" ] || exit 1
     [ -z "${FAKE_LOGGED:-}" ] ||
       echo "dravoip-event {\"kind\": \"block-state\", \"boottime\": 9, \"data\": {\"block\": \"b-relay-a\", \"to\": \"$FAKE_LOGGED\"}}" ;;
+  *"logs -n dra-voip-system pod/node-b") echo "dravoip-event {\"kind\": \"register-result\", \"bootID\": \"${FAKE_BOOT:-boot-1}\", \"data\": {}}" ;;
   *"logs -f -n dra-voip-system pod/node-b") for r in relay-a relay-b; do
       [ "$r" = "${FAKE_UNSEEN:-}" ] || echo "dravoip-event {\"kind\": \"relay-connected\", \"data\": {\"claim\": \"u-$r\"}}"; done ;;
+  *"pod relay-a -o jsonpath={.status.containerStatuses"*) echo containerd://ca ;;
+  *"pod relay-b -o jsonpath={.status.containerStatuses"*) echo containerd://cb ;;
   *"logs -f -n voip-ns"*" -c relay") echo 'level=INFO msg="connected to dra-voip-node"'
     until [ -e "$LAB_STATE/node-deleted" ]; do sleep 0.02; done
-    case "$*" in *" ${FAKE_CUT:-none} "*) ;; *) echo 'level=INFO msg="connected to dra-voip-node"' ;; esac ;;
-  *"logs -n dra-voip-system pod/node-b") echo "dravoip-event {\"kind\": \"register-result\", \"bootID\": \"${FAKE_BOOT:-boot-1}\", \"data\": {}}" ;;
+    case "$*" in *" ${FAKE_CUT:-none} "*) ;; *) echo 'level=INFO msg="connected to dra-voip-node"' ;; esac ;;`
+
+// fakeKubectl answers the reads of the driver's functions on the fake
+// lab; FAKE_FAIL fails the lists, FAKE_PLACED places relay-c, FAKE_WHY
+// says why it is not, FAKE_PHASE is the RelayEpochs' phase,
+// FAKE_POD_PHASE relay-a's Pod's, FAKE_NOT_CANDIDATE leaves relay-c's
+// set out, FAKE_WATCH keeps the watches running, and FAKE_C_READY=never
+// or late fails each or the first wait for relay-c's Pod.
+const fakeKubectl = `case "$*" in` + restartKubectl + `
+  *"pod/relay-c --timeout="*) case ${FAKE_C_READY:-} in
+      never) exit 1 ;;
+      late) [ -e "$LAB_STATE/c-waited" ] || { touch "$LAB_STATE/c-waited"; exit 1; } ;;
+    esac ;;
+  *"--watch"*) [ -z "${FAKE_WATCH:-}" ] || exec sleep 60 ;;
+  *"get resourceclaims,setauthorities -A -o json") [ -z "${FAKE_FAIL:-}" ] || exit 1; echo '{"items": []}' ;;
   *"get relayepochs -o json") for c in a b c; do echo "{\"spec\": {\"claimUID\": \"u-relay-$c\", \"epoch\": \"e$c\"},
     \"status\": {\"node\": {\"phase\": \"${FAKE_PHASE:-Draining}\"}}}"; done | jq -s '{items: .}' ;;
   *"get setauthorities -o json") [ -n "${FAKE_NOT_CANDIDATE:-}" ] && echo '{"items": []}' ||
     echo '{"items": [{"spec": {"claimUID": "u-relay-c", "candidate": true, "revision": 1}, "status": {"revision": 1, "readBack": "Matched"}}]}' ;;
   *"-o jsonpath={.metadata.uid}") echo pa ;;
-  *"pod relay-a -o jsonpath={.status.containerStatuses"*) echo containerd://ca ;;
-  *"pod relay-b -o jsonpath={.status.containerStatuses"*) echo containerd://cb ;;
   *"get endpointownerships -o json") echo '{"items": [{"spec": {"blocks": [{"name": "b-relay-b"},
     {"name": "b-relay-a", "gateIngress": {"bindIP": "10.77.0.11", "port": 2000}}]}}]}' ;;
   *"pod relay-a -o jsonpath={.status.phase}") echo "${FAKE_POD_PHASE-Succeeded}" ;;
