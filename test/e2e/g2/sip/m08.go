@@ -354,7 +354,7 @@ func (r Run) cancelReached(e BesideCall, cseq uint32, whole bool) (v verdict) {
 }
 
 // besideLost returns why r's bridge capture may lack a message of its calls,
-// or "". ua-a's BYE of the bystander's call c comes after all of them.
+// or "". ua-a's BYE of call c comes after all of them.
 func (r Run) besideLost(c call) string {
 	kam, a := r.kamailio(r.A.Name)
 	if _, ok := firstSIP(r.Bridge, a, kam, c.ID, requestOf("BYE")); !ok {
