@@ -2521,6 +2521,10 @@ func TestLabDryRunL5Rows(t *testing.T) {
 		"NG03": {"g2 relays blocks=2", [][2]string{{"run", "M18_PART=ng03 test/e2e/g2/m18.sh"}}},
 		// M03 starts both relays itself, on worker-a.
 		"M03": {"g2 blocks-on=worker-a blocks=2", [][2]string{{"run", "test/e2e/g2/m03.sh"}}},
+		// X04 hands a block over on worker-a and starts its relays itself.
+		"X04": {"g2 blocks-on=worker-a media-ports=4 blocks=2", [][2]string{{"main", "X04_VARIANT=main test/e2e/g2/x04lab.sh"},
+			{"restart-before-drain", "X04_VARIANT=restart-before-drain test/e2e/g2/x04lab.sh"},
+			{"refuse", "X04_VARIANT=refuse test/e2e/g2/x04lab.sh"}, {"stale-sender", "X04_VARIANT=stale-sender test/e2e/g2/x04lab.sh"}}},
 	} {
 		ev, state := t.TempDir(), t.TempDir()
 		var out bytes.Buffer
