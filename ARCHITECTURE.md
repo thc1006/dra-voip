@@ -502,6 +502,15 @@ rang), and it drops all media of a UA behind a NAT whose SDP gives its private
 address: in three such calls neither side heard the other, while with
 `strict-source` alone both did throughout. v1 does not set it.
 
+v1 also gives RTPengine no `--endpoint-learning`, so mr26.0.1.33 learns with its
+default, `heuristic`, which prefers the source that the SDP names. `delayed` has
+no such preference: it keeps the source of the first packet that comes 3 seconds
+after the last signalling. In [F04](docs/cases/g3.md#f04)'s lab runs of `delayed`
+without `strict-source` that was a late sender, and ua-d got 12 to 60 of the 506
+packets sent to it. `delayed` with `strict-source` was not run. By the code, the
+relay would then drop the packets of the real user agent. No learning mode
+closes the window before the answer.
+
 ## Prepare and Unprepare
 
 Both are built. Prepare first stores its intent, with the bytes of both files,
