@@ -35,9 +35,8 @@ const foreignID = "foreign"
 
 // sendForeign sends RTP of the injector's own to the caller at the RTP
 // address of its offer inv, read with error invErr, from the injection
-// point for dur (self-test 4b). It returns the injection, on the lab
-// host's clock, and keeps what the injector printed as its readings. One
-// that could not be sent is recorded, not an error.
+// point for dur (self-test 4b). One that could not be sent is recorded,
+// not an error.
 func sendForeign(ctx context.Context, d Deps, rc RunContext, inv sipmsg.Message, invErr error, dur time.Duration) (runjson.Injection, error) {
 	var sdp sipmsg.SDP
 	err := invErr
@@ -47,15 +46,26 @@ func sendForeign(ctx context.Context, d Deps, rc RunContext, inv sipmsg.Message,
 	if err == nil && sdp.Audio == nil {
 		err = errors.New("no audio in the caller's offer")
 	}
-	var out []byte
+	var args []string
 	if err == nil {
 		to := netip.AddrPortFrom(sdp.ConnAddr, sdp.Audio.Port)
-		out, err = d.injector(ctx, "foreign", "-from", d.Topology.Injector.IP.String(), "-to", to.String(), "-duration", dur.String())
+		args = []string{"foreign", "-from", d.Topology.Injector.IP.String(), "-to", to.String(), "-duration", dur.String()}
 	}
-	in := g0a.InjectorSends(foreignID, "foreign-rtp", out, err, lab.HostRole)
+	return inject(ctx, d, rc, foreignID, "foreign-rtp", args, err)
+}
+
+// inject runs the injector with args in the injection point, unless err
+// says why it cannot, and returns injection id of kind, on the lab host's
+// clock. It keeps what the injector printed as the readings.
+func inject(ctx context.Context, d Deps, rc RunContext, id string, kind runjson.InjectionKind, args []string, err error) (runjson.Injection, error) {
+	var out []byte
+	if err == nil {
+		out, err = d.injector(ctx, args...)
+	}
+	in := g0a.InjectorSends(id, kind, out, err, lab.HostRole)
 	werr := os.MkdirAll(filepath.Join(rc.Dir, "injections"), 0o755)
 	if werr == nil {
-		werr = os.WriteFile(filepath.Join(rc.Dir, "injections", foreignID+".readings.txt"), out, 0o644)
+		werr = os.WriteFile(filepath.Join(rc.Dir, "injections", id+".readings.txt"), out, 0o644)
 	}
 	return in, werr
 }

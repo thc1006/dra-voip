@@ -100,6 +100,9 @@ func (it *Item) behind(t topology.Topology, caller string) (nat.NAT, topology.UA
 // to the caller.
 func (it *Item) dropsReturn() bool { return it.CaseID == "N02" && it.Variant == "return-dropped" }
 
+// overSRTP reports whether the call in a run of it is over SRTP.
+func (it *Item) overSRTP() bool { return it != nil && it.CaseID == "F05" }
+
 // setup is how an item's run differs from M01's: its Kamailio config, a
 // tone mixed into the callee's play file, the environment of the callee's
 // wrapper, whether the callee records, whether its wrapper kills it, the
@@ -112,7 +115,8 @@ func (it *Item) dropsReturn() bool { return it.CaseID == "N02" && it.Variant == 
 // the injector marks the bridge capture before and after the call, the
 // taps of a robustness run's netem, the NAT the caller is behind, with the
 // caller at its address inside, whether both UAs require session timers,
-// and whether every UA's jitter buffer covers the netem of a formal run.
+// or SRTP, and whether every UA's jitter buffer covers the netem of a
+// formal run.
 type setup struct {
 	kamailio  kamailiocfg.Variant
 	mix       *playfile.Mix
@@ -130,6 +134,7 @@ type setup struct {
 	nat       *nat.NAT
 	inner     topology.UA
 	timers    bool
+	srtp      bool
 	formalJB  bool
 }
 
@@ -218,6 +223,10 @@ func itemSetup(it *Item, t topology.Topology, c g0a.Call) (setup, error) {
 		return setup{nat: &n, inner: inner}, err
 	case it.CaseID == "M15-P2" && it.Variant == "update":
 		return setup{timers: true, duration: timerCall}, nil
+	case it.overSRTP() && (it.Variant == g0a.ReplayID || it.Variant == g0a.WrongKeyID):
+		// The query comes once the injector is done.
+		return setup{srtp: true, tool: "ngquery", timed: []g0a.Timed{{After: g0a.F05After, ID: it.Variant, Kind: "forged-rtp"},
+			{After: g0a.InjectAfter, ID: queryID}}}, nil
 	case it.CaseID == "M20" && it.Variant == "wrong-advertised-ip":
 		// No RTP reaches the bridge: the marks show the capture ran.
 		return setup{advertise: g0a.WrongAdvertisedIP, marks: true, tool: "injector"}, nil
@@ -473,6 +482,9 @@ func uaArgs(t topology.Topology, c g0a.Call, su setup) (caller, callee []string,
 	// The caller's last argument is the URI it calls.
 	caller = slices.Insert(caller, len(caller)-1, su.jbArgs()...)
 	callee = append(callee, su.jbArgs()...)
+	if su.srtp {
+		caller, callee = slices.Concat(g0a.SRTPArgs, caller), slices.Concat(g0a.SRTPArgs, callee)
+	}
 	if su.noAutoRec {
 		callee = slices.DeleteFunc(callee, func(a string) bool { return a == "--auto-rec" })
 	}

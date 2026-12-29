@@ -346,29 +346,31 @@ func TestEvidenceHostInjections(t *testing.T) {
 	}
 }
 
-// Self-test 4b's injector runs on the lab host, whose clock is the main
-// timeline, and records no main interval of its own.
+// The injectors of self-test 4b and F05 run on the lab host, whose clock is
+// the main timeline, and record no main interval of their own.
 func TestEvidenceHostInjectorOnMain(t *testing.T) {
-	s, d, rc := evidenceRun(t)
-	lo := s.Start.Add(20 * time.Second)
-	hi := lo.Add(20537299 * time.Nanosecond)
-	in := runjson.Injection{ID: "foreign", Kind: "foreign-rtp", Observer: "injector", Host: lab.HostRole,
-		Clock: "CLOCK_REALTIME@" + lab.HostRole, Observed: true, EMin: &lo, EMax: &hi, Readings: "foreign-readings"}
-	if err := lab.WriteRecord(filepath.Join(rc.Dir, injectionsFile), []runjson.Injection{in}); err != nil {
-		t.Fatal(err)
-	}
-	r, err := Evidence(s, d, rc, evidenceCall)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := r.Injections[0]
-	if got.EMinMain == nil || !got.EMinMain.Equal(lo) || got.EMaxMain == nil || !got.EMaxMain.Equal(hi) ||
-		got.WidthMs == nil || *got.WidthMs != 20.537299 || got.EpsilonRelMs != nil {
-		t.Errorf("main [%v, %v] width %v ε_rel %v, want [%v, %v] width 20.537299 and none", got.EMinMain, got.EMaxMain, got.WidthMs, got.EpsilonRelMs, lo, hi)
-	}
-	// The fake run's files make it invalid, but not in its injections.
-	if err := r.Validate(); err != nil && regexp.MustCompile(`(?m)^injections`).MatchString(err.Error()) {
-		t.Errorf("run.json: %v", err)
+	for id, kind := range map[string]runjson.InjectionKind{foreignID: "foreign-rtp", g0a.ReplayID: "forged-rtp", g0a.WrongKeyID: "forged-rtp"} {
+		s, d, rc := evidenceRun(t)
+		lo := s.Start.Add(20 * time.Second)
+		hi := lo.Add(20537299 * time.Nanosecond)
+		out := fmt.Appendf(nil, "sent 1 160 %d\nsent 2 320 %d\n", lo.UnixNano(), hi.UnixNano())
+		in := g0a.InjectorSends(id, kind, out, nil, lab.HostRole)
+		if err := lab.WriteRecord(filepath.Join(rc.Dir, injectionsFile), []runjson.Injection{in}); err != nil {
+			t.Fatal(err)
+		}
+		r, err := Evidence(s, d, rc, evidenceCall)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := r.Injections[0]
+		if got.EMinMain == nil || !got.EMinMain.Equal(lo) || got.EMaxMain == nil || !got.EMaxMain.Equal(hi) ||
+			got.WidthMs == nil || *got.WidthMs != 20.537299 || got.EpsilonRelMs != nil {
+			t.Errorf("%s: main [%v, %v] width %v ε_rel %v, want [%v, %v] width 20.537299 and none", id, got.EMinMain, got.EMaxMain, got.WidthMs, got.EpsilonRelMs, lo, hi)
+		}
+		// The fake run's files make it invalid, but not in its injections.
+		if err := r.Validate(); err != nil && regexp.MustCompile(`(?m)^injections`).MatchString(err.Error()) {
+			t.Errorf("%s: run.json: %v", id, err)
+		}
 	}
 }
 
