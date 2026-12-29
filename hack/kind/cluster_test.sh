@@ -156,7 +156,8 @@ case "$1 $2" in
           # Of the journals that hang, containerd's ends 1 s after TERM.
           if [[ "$FAKE_FAIL ${*: -1}" == 'logs-hang containerd' ]]; then
             trap '/bin/sleep 1; echo ended >"$FAKE_LOG/slow-exec"; exit 1' TERM
-            touch "$FAKE_LOG/slow-exec-runs"
+            # No program: if the TERM killed it, bash would die of SIGPIPE.
+            : >"$FAKE_LOG/slow-exec-runs"
             /bin/sleep 30 &
             wait
           fi
