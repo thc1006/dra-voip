@@ -62,6 +62,25 @@ keep_objects() {
   done
 }
 
+# restart_layer node|controller deletes the Pod of dra-voip-node on
+# worker-a, the relay's node, or of voip-controller. OUT/restart gets the
+# Pod before it and the time.
+restart_layer() {
+  mkdir -p "$out/restart"
+  layer_pods "$1" >"$out/restart/before.json" || step "no Pod of the $1 before its restart"
+  date +%s.%N >"$out/restart/deleted-at.txt"
+  kc delete pod -n dra-voip-system "$(jq -r '.items[0].metadata.name' "$out/restart/before.json")" --wait=false ||
+    step "the $1's Pod was not deleted"
+}
+
+# layer_pods node|controller prints the layer's Pods.
+layer_pods() {
+  case $1 in
+  node) kc get pod -n dra-voip-system -l app.kubernetes.io/name=dra-voip-node --field-selector spec.nodeName=worker-a -o json ;;
+  controller) kc get pod -n dra-voip-system -l app.kubernetes.io/name=voip-controller -o json ;;
+  esac
+}
+
 lab='' beside_pid=''
 # sip_stop ends each sipcase lab, which stops its UAs first.
 sip_stop() {
@@ -136,6 +155,7 @@ cp "$out/capture/tcpdump.stderr" "$out/capture/bridge.stderr" || step "no stderr
 sip_topology
 keep_journal
 ! rolls || keep_relay
+[[ ! -e $out/restart ]] || layer_pods "${SIPCASE_VARIANT#ng15-}" >"$out/restart/after.json" || step "no Pod after the restart"
 keep_restores
 keep_objects relayepochs blockquarantines
 [[ $(<"$out/labcap.exit") == 0 ]] || fail "labcap failed; see $out/labcap.stderr"

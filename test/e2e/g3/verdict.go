@@ -179,9 +179,14 @@ func NG14(dir string) ([]g1.Observation, error) {
 	return obs, err
 }
 
-// NG15 judges a run of sipcaselab.sh's ng15-untracked.
+// NG15 judges a run of sipcaselab.sh's ng15-untracked, ng15-node or
+// ng15-controller.
 func NG15(dir string) ([]g1.Observation, error) {
-	obs, _, err := sip.ReadNG15(dir, oracleG0b, "g0b")
+	read := sip.ReadNG15Restart
+	if filepath.Base(dir) == "untracked" {
+		read = sip.ReadNG15
+	}
+	obs, _, err := read(dir, oracleG0b, "g0b")
 	return obs, err
 }
 
