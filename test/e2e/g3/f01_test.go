@@ -26,6 +26,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -72,6 +73,7 @@ var errUnread = errors.New("event line 3: unexpected end of JSON input")
 func killed() Killed {
 	return Killed{
 		Calls: runjson.Run{
+			Start: at(8), End: at(45),
 			UAs: []runjson.UA{{Name: "ua-a", Argv: []string{"--ip-addr=10.0.0.2"}}, {Name: "ua-b", Argv: []string{"--ip-addr=10.0.0.3"}}},
 			Resolved: runjson.Resolved{RelayPorts: []runjson.RelayPort{
 				{Relay: "relay-1", UA: "ua-a", Component: "rtp", Port: 20000}, {Relay: "relay-1", UA: "ua-b", Component: "rtp", Port: 20002},
@@ -79,9 +81,9 @@ func killed() Killed {
 			NGRequests: []runjson.NGRequest{
 				{At: at(10), Relay: "relay-1", Command: "answer"}, {At: at(10), Relay: "relay-2", Command: "answer"},
 				{At: at(40), Relay: "relay-1", Command: "delete"}, {At: at(40), Relay: "relay-2", Command: "delete"}},
-			Directions:    []runjson.Direction{loss("ua-a", "ua-b", 1000), loss("ua-b", "ua-a", 1000), loss("ua-c", "ua-d", 0), loss("ua-d", "ua-c", 0)},
+			Directions:    []runjson.Direction{loss("ua-a", "ua-b", 60), loss("ua-b", "ua-a", 60), loss("ua-c", "ua-d", 0), loss("ua-d", "ua-c", 0)},
 			Smoke:         []runjson.SmokeCheck{{Name: "capture drops", OK: true}, {Name: "rtp relay-1 to ua-b", OK: false}, {Name: "ua-c's call rtp relay-2 to ua-d", OK: true}},
-			CaptureHealth: []runjson.CaptureHealth{{Capture: "bridge", Ready: runjson.Ready{OK: true}, Stop: runjson.StopHealth{OK: true}, Drops: runjson.Drops{OK: true}}},
+			CaptureHealth: []runjson.CaptureHealth{wholeBridge(at(40))},
 		},
 		UDPs:       []capture.UDP{fromRelay("ua-a", 11), fromRelay("ua-b", 11), fromRelay("ua-a", 20.1), fromRelay("ua-b", 20.2)},
 		Marks:      map[string]time.Time{"kill": at(20), "killed": at(20.1)},
@@ -371,6 +373,54 @@ func writePcap(t *testing.T, file string, udps []capture.UDP) {
 	}
 }
 
+// bothCalls returns a run.json that Decode takes, of call's two calls. The
+// second is that of wholeRun again, from ua-c to ua-d through relay-2.
+func bothCalls(t *testing.T, call runjson.Run) []byte {
+	t.Helper()
+	r, err := runjson.Decode(bytes.NewReader(wholeRun(t, call)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	second := map[runjson.Name]runjson.Name{"ua-a": "ua-c", "ua-b": "ua-d"}
+	for _, ua := range r.UAs {
+		ua.Name = second[ua.Name]
+		r.UAs = append(r.UAs, ua)
+	}
+	for i, ua := range r.UAs {
+		for _, c := range call.UAs {
+			if c.Name == ua.Name {
+				r.UAs[i].Argv = append(slices.Clone(ua.Argv), c.Argv...)
+			}
+		}
+	}
+	other := r.Relays[0]
+	other.Name = "relay-2"
+	r.Relays = append(r.Relays, other)
+	for i, q := range call.NGRequests {
+		r.NGRequests[i].Relay = q.Relay
+	}
+	id := r.Resolved.CallIDs[0]
+	r.Resolved.RelayPorts = slices.Clone(call.Resolved.RelayPorts)
+	for i := range r.Resolved.RelayPorts {
+		r.Resolved.RelayPorts[i].CallID = id
+	}
+	for _, d := range r.Directions {
+		d.From, d.To = second[d.From], second[d.To]
+		for _, c := range call.Directions {
+			if e := &d.Loss.EndToEnd; c.From == d.From && c.To == d.To {
+				e.Denominator, e.Lost = c.Loss.EndToEnd.Denominator, c.Loss.EndToEnd.Lost
+				e.Sender, e.Receiver = &runjson.Side{Packets: e.Denominator}, &runjson.Side{Packets: e.Denominator - e.Lost}
+			}
+		}
+		r.Directions = append(r.Directions, d)
+	}
+	var b bytes.Buffer
+	if err := r.Encode(&b); err != nil {
+		t.Fatal(err)
+	}
+	return b.Bytes()
+}
+
 // writeF01 writes the files of the run of f01.sh that ended() describes.
 func writeF01(t *testing.T) string {
 	t.Helper()
@@ -383,12 +433,14 @@ func writeF01(t *testing.T) string {
 	}
 	writePcap(t, filepath.Join(dir, "calls/capture/bridge.pcap"), k.UDPs)
 	files := map[string]any{
-		"calls/run.json": k.Calls,
-		"claim-a.json":   map[string]any{"metadata": map[string]string{"uid": "ca"}, "status": map[string]any{"allocation": map[string]any{"devices": map[string]any{"results": []map[string]string{{"device": "b1", "pool": "w"}}}}}},
-		"claim-b.json":   map[string]any{"metadata": map[string]string{"uid": "cb"}, "status": map[string]any{"allocation": map[string]any{"devices": map[string]any{"results": []map[string]string{{"device": "b2", "pool": "w"}}}}}},
+		"claim-a.json": map[string]any{"metadata": map[string]string{"uid": "ca"}, "status": map[string]any{"allocation": map[string]any{"devices": map[string]any{"results": []map[string]string{{"device": "b1", "pool": "w"}}}}}},
+		"claim-b.json": map[string]any{"metadata": map[string]string{"uid": "cb"}, "status": map[string]any{"allocation": map[string]any{"devices": map[string]any{"results": []map[string]string{{"device": "b2", "pool": "w"}}}}}},
 		"relayepochs-after.json": v1alpha1.RelayEpochList{Items: []v1alpha1.RelayEpoch{
 			{Spec: v1alpha1.RelayEpochSpec{ClaimUID: "cb"}}, {Spec: v1alpha1.RelayEpochSpec{ClaimUID: "ca"}, Status: v1alpha1.RelayEpochStatus{Node: v1alpha1.RelayNodeStatus{EndReason: "RelayEnded"}}}}},
 		"blockquarantines.json": v1alpha1.BlockQuarantineList{},
+	}
+	if err := os.WriteFile(filepath.Join(dir, "calls/run.json"), bothCalls(t, k.Calls), 0o644); err != nil {
+		t.Fatal(err)
 	}
 	for name, v := range files {
 		b, err := json.Marshal(v)
@@ -507,8 +559,52 @@ func TestF01Verdict(t *testing.T) {
 	}
 }
 
+// Calls that cannot be read void a run, and what other files show still
+// fails it.
+func TestF01UnreadCalls(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		spoil func(run []byte) []byte
+	}{
+		{"no run.json", func([]byte) []byte { return nil }},
+		{"no lost count", func(run []byte) []byte { return regexp.MustCompile(`"lost": \d+,`).ReplaceAll(run, nil) }},
+	} {
+		for _, processes := range []string{"rtpengine 7\n", "rtpengine 7\nrtpengine 8\n"} {
+			dir := writeF01(t)
+			file := filepath.Join(dir, "calls/run.json")
+			run, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(file); err != nil {
+				t.Fatal(err)
+			}
+			if b := tt.spoil(run); b != nil {
+				if err := os.WriteFile(file, b, 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile(filepath.Join(dir, "processes-a.txt"), []byte(processes), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			obs, err := F01(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := runjson.VerdictValue("INVALID")
+			if strings.Count(processes, "\n") > 1 {
+				want = "FAIL"
+			}
+			r := g1.VariantRun{Observations: obs}
+			if r.Judge(); r.Verdict.Value != want {
+				t.Errorf("%s, processes %q: verdict %s %q, want %s", tt.name, processes, r.Verdict.Value, r.Verdict.Reasons, want)
+			}
+		}
+	}
+}
+
 func TestF01MissingFile(t *testing.T) {
-	for _, f := range []string{"calls/run.json", "calls/capture/bridge.pcap", "marks.tsv", "processes-a.txt", "summary/node-w.log", "pods-watch.json", "relayepochs-after.json"} {
+	for _, f := range []string{"calls/capture/bridge.pcap", "marks.tsv", "processes-a.txt", "summary/node-w.log", "pods-watch.json", "relayepochs-after.json"} {
 		t.Run(f, func(t *testing.T) {
 			dir := writeF01(t)
 			if err := os.Remove(filepath.Join(dir, f)); err != nil {
