@@ -85,6 +85,8 @@ var cases = []g3.Case{
 	}, Lab: &g3.Case{G2: true, Variants: []g3.Variant{
 		{Name: "node-pod-deleted"},
 		{Name: "node-sigkill", Env: []string{"D08_VARIANT=node-sigkill"}},
+		{Name: "node-upgraded", Env: []string{"D08_VARIANT=node-upgraded"}, Install: []string{"base-node"}},
+		{Name: "node-rolled-back", Env: []string{"D08_VARIANT=node-rolled-back"}, Install: []string{"base-node"}},
 		{Name: "kubelet-restarted", Env: []string{"D08_VARIANT=kubelet-restarted"}},
 		{Name: "containerd-restarted", Env: []string{"D08_VARIANT=containerd-restarted"}},
 	}}},

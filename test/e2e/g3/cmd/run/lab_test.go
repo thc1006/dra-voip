@@ -1982,8 +1982,57 @@ func TestD08LabVariants(t *testing.T) {
 		})
 	}
 	env, _, out := d08Lab(t, "")
-	if b, err := runD08(t, append(env, "D08_VARIANT=node-upgraded"), out); err == nil || !strings.Contains(string(b), "is no variant of D08 on the lab") {
+	if b, err := runD08(t, append(env, "D08_VARIANT=node-gone"), out); err == nil || !strings.Contains(string(b), "is no variant of D08 on the lab") {
 		t.Errorf("d08lab.sh with a variant it does not have: %v\n%s", err, b)
+	}
+}
+
+// The upgrades go from the installed dra-voip-node to the stage's during
+// relay-a's call, and back with helm upgrade, as the install's revision has
+// the ControlTerm. Each helm's exit code is kept, also of one that fails.
+func TestD08LabUpgrades(t *testing.T) {
+	t.Parallel()
+	const set = "--reuse-values --set images.node="
+	const upgrade, back = set + "localhost/dra-voip/dra-voip-node@sha256:aa ", set + "dra-voip-node:t "
+	for _, tc := range []struct {
+		variant, length, fails string
+		helm                   []string
+		codes                  string
+	}{
+		{"node-upgraded", "180s", "", []string{upgrade}, "0\n"},
+		{"node-rolled-back", "300s", "", []string{upgrade, back, upgrade}, "0\n0\n0\n"},
+		{"node-rolled-back", "300s", back, []string{upgrade, back, upgrade}, "0\n1\n0\n"},
+	} {
+		t.Run(fmt.Sprintf("%s fails %q", tc.variant, tc.fails), func(t *testing.T) {
+			t.Parallel()
+			env, calls, out := d08Lab(t, "")
+			bin := strings.SplitN(strings.TrimPrefix(env[0], "PATH="), string(os.PathListSeparator), 2)[0]
+			labfake.WriteFiles(t, map[string]string{
+				filepath.Join(strings.TrimPrefix(env[2], "STAGE="), "images.env"): "NODE=localhost/dra-voip/dra-voip-node:new\n",
+				filepath.Join(out, "images-worker-a.txt"):                         "localhost/dra-voip/dra-voip-node:new sha256:aa\n",
+				filepath.Join(bin, "helm"):                                        "#!/bin/sh\necho \"helm $*\" >>" + calls + "\ntouch \"$LAB_STATE/deleted\"\ncase \" $*\" in *'" + cmp.Or(tc.fails, "no such") + "'*) exit 1 ;; esac\n",
+			})
+			b, err := runD08(t, append(env, "D08_VARIANT="+tc.variant), out)
+			if (err != nil) != (tc.fails != "") {
+				t.Fatalf("d08lab.sh: %v\n%s", err, b)
+			}
+			b, _ = os.ReadFile(calls)
+			want := slices.Concat([]string{"ssh dravoip@10.78.0.11 sudo bash -s"}, tc.helm, []string{"wait -n dra-voip-system --for=condition=Ready pod/new"})
+			if !labfake.InOrder(string(b), want) || strings.Count(string(b), "helm ") != len(tc.helm) || !strings.Contains(string(b), " -duration "+tc.length+"\n") {
+				t.Errorf("the steps are not %q in order in a call of %s:\n%s", want, tc.length, b)
+			}
+			if b, _ := os.ReadFile(filepath.Join(out, "helm-rc.txt")); string(b) != tc.codes {
+				t.Errorf("helm-rc.txt is %q, want %q", b, tc.codes)
+			}
+			if b, _ := os.ReadFile(filepath.Join(out, "steps.txt")); tc.fails != "" && !strings.Contains(string(b), "demo: helm failed; see ") {
+				t.Errorf("steps.txt is %q, want that helm failed", b)
+			}
+			for _, step := range []string{"node-step-1.json", "node-step-2.json"} {
+				if _, err := os.Stat(filepath.Join(out, step)); (err == nil) != (len(tc.helm) == 3) {
+					t.Errorf("%s: %v", step, err)
+				}
+			}
+		})
 	}
 }
 
@@ -2510,6 +2559,12 @@ func TestLabDryRunD08(t *testing.T) {
 	}
 	dir := filepath.Join(ev, "D08", "node-pod-deleted")
 	for _, want := range []string{"hack/lab/g3.sh install /stage " + dir + " g2 blocks=1 seed=7\n", "test/e2e/g3/d08lab.sh " + dir + "\n"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("dry run printed\n%s\nwithout %q", out.String(), want)
+		}
+	}
+	dir = filepath.Join(ev, "D08", "node-rolled-back")
+	for _, want := range []string{" base-node seed=7\n", "\nD08_VARIANT=node-rolled-back test/e2e/g3/d08lab.sh " + dir + "\n"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("dry run printed\n%s\nwithout %q", out.String(), want)
 		}
