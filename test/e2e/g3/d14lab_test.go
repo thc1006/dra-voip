@@ -44,13 +44,13 @@ import (
 // the commands that match FAKE_SSH_FAIL from match FAKE_SSH_FAIL_FROM on,
 // 1 by default, and else logs what it reads. The relays are candidates
 // from the second read of the SetAuthorities, relay-1's log shows media
-// once a call was placed, and the stage's g0run leaves the run.json of a
-// call between the snapshot and the revert and ends with FAKE_CALL_EXIT, 0
-// by default. The record has a new writeID at each read, for the first
-// FAKE_WRITES reads when that is set. It returns the output directory, the
-// lab's calls and the driver's error. FAKE_NOT_BACK keeps dra-voip-node
-// from registering after the revert, and FAKE_NOT_READY worker-a from
-// being Ready then.
+// once a call was placed, which the calls show as kubectl media shown, and
+// the stage's g0run leaves the run.json of a call between the snapshot and
+// the revert and ends with FAKE_CALL_EXIT, 0 by default. The record has a
+// new writeID at each read, for the first FAKE_WRITES reads when that is
+// set. It returns the output directory, the lab's calls and the driver's
+// error. FAKE_NOT_BACK keeps dra-voip-node from registering after the
+// revert, and FAKE_NOT_READY worker-a from being Ready then.
 func runD14Lab(t *testing.T, extra ...string) (string, string, error) {
 	t.Helper()
 	fake := t.TempDir()
@@ -86,7 +86,7 @@ func runD14Lab(t *testing.T, extra ...string) (string, string, error) {
   echo '{"status": {"nodeInfo": {"bootID": "boot-'$boot'"}, "conditions": [{"type": "Ready", "status": "'$ready'"}]}}' ;;
 *"get node worker-a -o jsonpath={.status.addresses"*) echo 10.78.0.11 ;;
 *"get node worker-a"*) echo "boot-$boot" ;;
-*"logs -n voip-ns1 "*" -c relay") echo "log $*"; [ -z "${FAKE_LOG_FAIL:-}" ] || exit 1; [ ! -e ` + filepath.Join(fake, "called") + ` ] || printf 'Confirmed peer address\n%.0s' 1 2 3 4 ;;
+*"logs -n voip-ns1 "*" -c relay") echo "log $*"; [ -z "${FAKE_LOG_FAIL:-}" ] || exit 1; [ ! -e ` + filepath.Join(fake, "called") + ` ] || { printf 'Confirmed peer address\n%.0s' 1 2 3 4; kubectl media shown >/dev/null; } ;;
 *"get -n dra-voip-system pod/node-a -o jsonpath"*) echo dra-voip-node:t ;;
 *"get pod -n dra-voip-system"*) echo pod/node-a ;;
 *"get pods -n dra-voip-system -l app.kubernetes.io/name=dra-voip-node"*) echo '{"items": [{"spec": {"nodeName": "worker-a"}}]}' ;;

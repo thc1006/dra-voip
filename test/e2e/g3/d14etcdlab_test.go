@@ -39,8 +39,8 @@ func TestD14EtcdLab(t *testing.T) {
 		release  = "sudo touch /var/lib/dra-voip/d14-release"
 		eo, etcd = "get endpointownerships -o json", "labctl etcd-snapshot -state"
 	)
-	call := []string{"pod/relay-1", "get setauthorities", "g0run lab m01 -reverted ", "/revert.json -state ", " -duration 420s\n", "logs -n voip-ns1 relay-1 -c relay\n",
-		"journal/c1/ng.journal\n", eo, "logs -n dra-voip-system", stop, "labctl etcd-restore -state", " -name d14 -lock-fd 3\n", eo, eo, "get blockquarantines",
+	call := []string{"pod/relay-1", "get setauthorities", "g0run lab m01 -reverted ", "/revert.json -state ", " -duration 420s\n", "media shown\n",
+		"journal/c1/ng.journal\n", "logs -n voip-ns1 relay-1 -c relay\n", eo, "logs -n dra-voip-system", stop, "labctl etcd-restore -state", " -name d14 -lock-fd 3\n", eo, eo, "get blockquarantines",
 		"get resourceslices --field-selector spec.nodeName=worker-a --watch", "get endpointownerships --field-selector metadata.name=r-a --watch", "labctl worker-revert"}
 	end := []string{"get blockquarantines", "get blockquarantines", eo, "logs -n dra-voip-system", "labctl worker-snapshot-delete"}
 	memory := [][]string{{"faults.json", "create -f", "fault-hits.log", "logs -n dra-voip-system", eo, "labctl worker-snapshot -state", "-memory\n", etcd, ssh + release},
