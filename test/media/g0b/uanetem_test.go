@@ -134,28 +134,29 @@ func TestStartUANetemFails(t *testing.T) {
 }
 
 // uaNetemRun writes the netem records of a run to dir: the calibration cal,
-// and netem that sent, on each tap, what the calibration and 1000 packets of
+// and netem that sent, on each tap, what the calibration and n packets of
 // the call make, and more. Each packet reaches its tap delay(i) after the
 // bridge.
-func uaNetemRun(t *testing.T, dir, cal string, more int64, delay func(i int) time.Duration) {
+func uaNetemRun(t *testing.T, dir, cal string, n int, more int64, delay func(i int) time.Duration) {
 	old := readCapture
 	t.Cleanup(func() { readCapture = old })
 	t0 := time.Date(2026, 12, 28, 0, 0, 0, 0, time.UTC)
 	udps := map[string][]capture.UDP{}
 	var reads []tcRead
 	for tap, ua := range map[string]string{"lm-ua-1": "10.77.0.21:4000", "lm-ua-2": "10.77.0.22:4000"} {
-		for i := range 1000 {
+		for i := range n {
 			b := make([]byte, 172)
 			b[0] = 0x80
 			binary.BigEndian.PutUint16(b[2:], uint16(i))
+			binary.BigEndian.PutUint32(b[4:], uint32(160*i))
 			// The relay of the call is not the one that the calibration sent from.
 			u := capture.UDP{At: t0.Add(time.Duration(i) * 20 * time.Millisecond), Src: netip.MustParseAddrPort("10.77.0.12:30000"), Dst: netip.MustParseAddrPort(ua), Payload: b}
 			udps["bridge.pcap"] = append(udps["bridge.pcap"], u)
 			u.At = u.At.Add(delay(i))
 			udps["tap-"+tap+".pcap"] = append(udps["tap-"+tap+".pcap"], u)
 		}
-		for stage, n := range map[string]int64{"calibrated": 250, "after-run": 1250 + more} {
-			reads = append(reads, tcRead{Stage: stage, Tap: tap, Qdisc: fmt.Sprintf(`[{"kind":"netem","packets":%d}]`, n)})
+		for stage, sent := range map[string]int64{"calibrated": 250, "after-run": 250 + int64(n) + more} {
+			reads = append(reads, tcRead{Stage: stage, Tap: tap, Qdisc: fmt.Sprintf(`[{"kind":"netem","packets":%d}]`, sent)})
 		}
 	}
 	readCapture = func(p string) ([]capture.UDP, capture.Stats, error) {
@@ -188,24 +189,26 @@ func TestUANetemChecks(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name, cal string
+		n         int
 		more      int64
 		delay     func(int) time.Duration
 		want      string
 	}{
-		{"held", cal, 0, spread, ""},
-		{"no record", "", 0, spread, "calibration.json: no such file"},
-		{"not accepted", strings.Replace(cal, "true", "false", 1), 0, spread, "did not hold"},
-		{"another delay", strings.Replace(cal, "150", "100", 1), 0, spread, "DelayMs:100"},
-		{"another jitter", strings.Replace(cal, "70", "140", 1), 0, spread, "JitterMs:140"},
-		{"netem sent others", cal, 1, spread, "lm-ua-1: netem sent 1001 datagrams"},
-		{"no delay", cal, 0, func(int) time.Duration { return 50 * time.Microsecond }, "lm-ua-2: to 10.77.0.22:4000, 1000 of 1000 delays are not in 80 to 221 ms"},
-		{"one in 100 late", cal, 0, first(10, 230*time.Millisecond), ""},
-		{"more are late", cal, 0, first(11, 230*time.Millisecond), "11 of 1000 delays"},
-		{"more are early", cal, 0, first(11, 79*time.Millisecond), "11 of 1000 delays"},
+		{"held", cal, 1000, 0, spread, ""},
+		{"M06's 3,700 s", cal, 185000, 0, spread, ""},
+		{"no record", "", 1000, 0, spread, "calibration.json: no such file"},
+		{"not accepted", strings.Replace(cal, "true", "false", 1), 1000, 0, spread, "did not hold"},
+		{"another delay", strings.Replace(cal, "150", "100", 1), 1000, 0, spread, "DelayMs:100"},
+		{"another jitter", strings.Replace(cal, "70", "140", 1), 1000, 0, spread, "JitterMs:140"},
+		{"netem sent others", cal, 1000, 1, spread, "lm-ua-1: netem sent 1001 datagrams"},
+		{"no delay", cal, 1000, 0, func(int) time.Duration { return 50 * time.Microsecond }, "lm-ua-2: to 10.77.0.22:4000, 1000 of 1000 delays are not in 80 to 221 ms"},
+		{"one in 100 late", cal, 1000, 0, first(10, 230*time.Millisecond), ""},
+		{"more are late", cal, 1000, 0, first(11, 230*time.Millisecond), "11 of 1000 delays"},
+		{"more are early", cal, 1000, 0, first(11, 79*time.Millisecond), "11 of 1000 delays"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
-			uaNetemRun(t, dir, tc.cal, tc.more, tc.delay)
+			uaNetemRun(t, dir, tc.cal, tc.n, tc.more, tc.delay)
 			got := fmt.Sprint(UANetemChecks(dir, []string{"ua-a", "ua-b"}))
 			if (got == "[]") != (tc.want == "") || !strings.Contains(got, tc.want) || strings.Contains(got, dir) {
 				t.Errorf("UANetemChecks() = %s, want %q", got, tc.want)
@@ -214,7 +217,7 @@ func TestUANetemChecks(t *testing.T) {
 	}
 	// Without the call's captures, or all RTP in them, nothing shows its delays.
 	dir := t.TempDir()
-	uaNetemRun(t, dir, cal, 0, spread)
+	uaNetemRun(t, dir, cal, 1000, 0, spread)
 	whole := readCapture
 	for _, tc := range []struct {
 		lost string
@@ -255,7 +258,7 @@ func TestUANetemChecksSecondPort(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
-			uaNetemRun(t, dir, `{"delayMs":150,"jitterMs":70,"accepted":true}`, tc.sent, func(i int) time.Duration { return formalDelay("", i%250) })
+			uaNetemRun(t, dir, `{"delayMs":150,"jitterMs":70,"accepted":true}`, 1000, tc.sent, func(i int) time.Duration { return formalDelay("", i%250) })
 			one := readCapture
 			readCapture = func(p string) ([]capture.UDP, capture.Stats, error) {
 				udps, st, err := one(p)

@@ -59,10 +59,16 @@ type Stream struct {
 }
 
 // Delays returns the delay of each RTP datagram from src to dst
-// between the sending tap and the receiving one, matched by sequence
-// number, in ms; a datagram the receiving tap missed has none.
+// between the sending tap and the receiving one, matched by SSRC, sequence
+// number and timestamp, in ms; a datagram the receiving tap missed has none.
 func Delays(send, recv []capture.UDP, src netip.Addr, dst netip.AddrPort) []float64 {
-	at := map[uint16]time.Time{}
+	// The timestamp separates sequence numbers that wrapped.
+	type packetID struct {
+		ssrc uint32
+		seq  uint16
+		ts   uint32
+	}
+	at := map[packetID]time.Time{}
 	var ds []float64
 	for i, us := range [][]capture.UDP{send, recv} {
 		for _, u := range us {
@@ -70,11 +76,12 @@ func Delays(send, recv []capture.UDP, src netip.Addr, dst netip.AddrPort) []floa
 			if err != nil || u.Src.Addr() != src || u.Dst != dst {
 				continue
 			}
-			if t, ok := at[h.Seq]; ok && i == 1 {
+			id := packetID{h.SSRC, h.Seq, h.Timestamp}
+			if t, ok := at[id]; ok && i == 1 {
 				ds = append(ds, msOf(u.At.Sub(t)))
-				delete(at, h.Seq)
+				delete(at, id)
 			} else if i == 0 {
-				at[h.Seq] = u.At
+				at[id] = u.At
 			}
 		}
 	}
