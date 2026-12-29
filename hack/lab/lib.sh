@@ -17,13 +17,15 @@
 # lib.sh holds the helpers of the lab scripts, which source it after
 # setting out, the directory of the run, and stage. It sets the lab's
 # build, its kubeconfig kc, the VMs' addresses and the ssh options, from
-# LAB_STATE or ~/dra-voip-lab.
+# LAB_STATE or ~/dra-voip-lab, and approved_oracle, the file of the
+# oracle that judges a check.
 
 # Commands for the VMs and for wait_for expand there, not here.
 # shellcheck disable=SC2016,SC2034,SC2154
 state=${LAB_STATE:-$HOME/dra-voip-lab}
 build=$state/builds/$(cat "$state/current")
 kc=$build/kubeconfig
+approved_oracle=$(dirname "${BASH_SOURCE[0]}")/../../test/media/oracle/approved/d2de695de4a5453244f0b9bd6043477b045462daa900ecf7db15f9327bb42fae.json
 # cp, worker-a, worker-b, ua-1 and ua-2 on lab-mgmt (lab.G0b()); the workers on lab-media.
 cp=10.78.0.10 a=10.78.0.11 b=10.78.0.12 ua1=10.78.0.21 ua2=10.78.0.22 media_a=10.77.0.11 media_b=10.77.0.12
 ssh_opts=(-F none -o BatchMode=yes -o IdentitiesOnly=yes -i "$build/ssh/id_ed25519" -o "UserKnownHostsFile=$build/ssh/known_hosts"

@@ -154,18 +154,28 @@ func callThroughC(dir, stopped string) g1.Observation {
 	default:
 		return g1.NewObservation(kind, nil, []string{"no call was placed: the transfer stopped at " + stopped})
 	}
+	r, fails, voids := judgeM01(dir)
+	if len(voids) == 0 && !slices.ContainsFunc(r.Files, func(f runjson.File) bool { return f.ID == "tap-lm-worker-c-pcap" }) {
+		fails, voids = nil, []string{"the call has no capture of worker-c's tap"}
+	}
+	return g1.NewObservation(kind, fails, voids)
+}
+
+// judgeM01 judges the call in dir, a check of M01, by the approved oracle
+// that its run.json names. It passes when there are no fails and no voids.
+func judgeM01(dir string) (r runjson.Run, fails, voids []string) {
 	r, err := judgeCheck(dir)
 	switch {
 	case err != nil:
-		return g1.NewObservation(kind, nil, []string{fmt.Sprintf("the call was not judged: %v", err)})
+		voids = []string{fmt.Sprintf("the call was not judged: %v", err)}
 	case len(r.NotStarted) > 0:
-		return g1.NewObservation(kind, nil, []string{fmt.Sprintf("the call did not start: %q", r.NotStarted)})
-	case r.CaseID != "M01" || !slices.ContainsFunc(r.Files, func(f runjson.File) bool { return f.ID == "tap-lm-worker-c-pcap" }):
-		return g1.NewObservation(kind, nil, []string{fmt.Sprintf("the call is %s's, want M01's with a capture of worker-c's tap", r.CaseID)})
+		voids = []string{fmt.Sprintf("the call did not start: %q", r.NotStarted)}
+	case r.CaseID != "M01":
+		voids = []string{fmt.Sprintf("the call is %s's, want M01's", r.CaseID)}
 	case r.Verdict.Value == "FAIL":
-		return g1.NewObservation(kind, []string{fmt.Sprintf("the call failed: %q", r.Verdict.Reasons)}, nil)
+		fails = []string{fmt.Sprintf("the call failed: %q", r.Verdict.Reasons)}
 	case r.Verdict.Value != "PASS":
-		return g1.NewObservation(kind, nil, []string{fmt.Sprintf("the call is %s: %q", r.Verdict.Value, r.Verdict.Reasons)})
+		voids = []string{fmt.Sprintf("the call is %s: %q", r.Verdict.Value, r.Verdict.Reasons)}
 	}
-	return g1.NewObservation(kind, nil, nil)
+	return r, fails, voids
 }

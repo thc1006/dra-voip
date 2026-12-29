@@ -34,7 +34,6 @@ set -o errexit -o nounset -o pipefail
 out=$(realpath -e "$1") stage=${STAGE:?} root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
 # shellcheck source=hack/lab/lib.sh
 . "$root/hack/lab/lib.sh"
-oracle=$root/test/media/oracle/approved/d2de695de4a5453244f0b9bd6043477b045462daa900ecf7db15f9327bb42fae.json
 
 # sipp_stat COLUMN prints COLUMN of the last row of the step's SIPp statistics.
 sipp_stat() {
@@ -78,13 +77,13 @@ step() {
     wait_for 60 '(($(sipp_stat CurrentCall) == load))' || true
     before=$(sipp_stat CurrentCall) || before=
   fi
-  g2_call "step-$n" 30s "$@" -purpose check -oracle "$oracle" </dev/null &
+  g2_call "step-$n" 30s "$@" -purpose check -oracle "$approved_oracle" </dev/null &
   call=$!
   while kill -0 "$call" 2>/dev/null; do look >/dev/null || log "no look at relay-1"; sleep 2; done
   wait "$call"
   call=
   ((load == 0)) || after=$(sipp_stat CurrentCall) || after=
-  "$stage/bin/g0run" judge -dir "$out/step-$n" -oracle "$oracle" >"$out/step-$n.judge" 2>&1 || rc=$?
+  "$stage/bin/g0run" judge -dir "$out/step-$n" -oracle "$approved_oracle" >"$out/step-$n.judge" 2>&1 || rc=$?
   if ((load)); then
     exited=$(on "$ua1" "sudo podman wait dravoip-load-uac-$n" </dev/null) || exited=
     sipp_answers

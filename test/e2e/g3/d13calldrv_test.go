@@ -24,6 +24,7 @@ import (
 	"testing"
 
 	"github.com/thc1006/dra-voip/test/e2e/g3/labfake"
+	"github.com/thc1006/dra-voip/test/media/oracle"
 )
 
 // runD13Call runs d13call.sh on a fake lab where the step stop does not
@@ -139,6 +140,11 @@ func TestD13CallDriver(t *testing.T) {
 		if !strings.Contains(call, w) {
 			t.Errorf("the call lacks %q: %s", w, call)
 		}
+	}
+	_, file, _ := strings.Cut(call, " -oracle ")
+	file, _, _ = strings.Cut(file, " ")
+	if _, _, err := oracle.LoadApproved(file); err != nil {
+		t.Errorf("d13call.sh's oracle: %v", err)
 	}
 	obs, err := D13Call(out)
 	if err != nil || len(obs) != 2 || obs[0].Result != "holds" || obs[1].Result != "void" {

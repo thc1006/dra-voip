@@ -261,6 +261,13 @@ func lossless(kind string, call runjson.Run) g1.Observation {
 	if len(lostEvidence(call)) > 0 {
 		return g1.NewObservation(kind, fails, voids)
 	}
+	f, v := lostPackets(call)
+	return g1.NewObservation(kind, append(fails, f...), append(voids, v...))
+}
+
+// lostPackets says which direction of call lost RTP end to end, and which
+// loss is not known.
+func lostPackets(call runjson.Run) (fails, voids []string) {
 	if len(call.Directions) != 2 {
 		voids = append(voids, fmt.Sprintf("the call has %d directions, not 2", len(call.Directions)))
 	}
@@ -273,7 +280,7 @@ func lossless(kind string, call runjson.Run) g1.Observation {
 			fails = append(fails, fmt.Sprintf("%s to %s lost %d of %d packets", d.From, d.To, l.Lost, l.Denominator))
 		}
 	}
-	return g1.NewObservation(kind, fails, voids)
+	return fails, voids
 }
 
 // judgeSmoke says what call's smoke checks fail it for, and what they leave

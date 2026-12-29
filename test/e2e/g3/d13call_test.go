@@ -160,6 +160,8 @@ func m01Call(verdict string, reasons ...runjson.Reason) runjson.Run {
 func TestD13CallCall(t *testing.T) {
 	noTap, m02, notStarted := m01Call("PASS"), m01Call("PASS"), m01Call("PASS")
 	noTap.Files, m02.CaseID, notStarted.NotStarted = nil, "M02", []runjson.Reason{"precondition/clock"}
+	failNoTap, failM02 := m01Call("FAIL", "content/tone: silence"), m01Call("FAIL", "content/tone: silence")
+	failNoTap.Files, failM02.CaseID = nil, "M02"
 	for _, tc := range []struct {
 		name, stopped string
 		run           runjson.Run
@@ -169,10 +171,12 @@ func TestD13CallCall(t *testing.T) {
 		{name: "passes", run: m01Call("PASS"), want: "holds"},
 		{name: "fails the oracle", run: m01Call("FAIL", "content/tone: silence"), want: "fail"},
 		{name: "void", run: m01Call("INVALID"), want: "void"},
-		{name: "not judged", err: errors.New("no capture"), want: "void"},
+		{name: "not judged", run: m01Call("PASS"), err: errors.New("no capture"), want: "void"},
 		{name: "not started", run: notStarted, want: "void"},
 		{name: "without worker-c's tap", run: noTap, want: "void"},
+		{name: "fails the oracle, without worker-c's tap", run: failNoTap, want: "void"},
 		{name: "of another case", run: m02, want: "void"},
+		{name: "of another case, fails the oracle", run: failM02, want: "void"},
 		{name: "relay-2 no candidate", stopped: "relay", want: "fail"},
 		{name: "stopped at retire", stopped: "retire", want: "void"},
 	} {
