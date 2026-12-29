@@ -271,7 +271,7 @@ func (s claimSocket) ReportDraining(ctx context.Context, c authority.Caller, epo
 // lost, goes to Draining in the same transaction. The same report again
 // gets OK, whatever the block's state and holder are by then. Another one
 // gets BadRequest, is kept as evidence, and puts a Draining block in
-// Quarantined.
+// Quarantined; it ends the relay whatever the commit returns.
 func (s claimSocket) ReportDrainComplete(ctx context.Context, c authority.Caller, req authority.Request) authority.Reply {
 	id, e, r := s.n.callerEpoch(s.uid, c, authority.OpReportDrainComplete, req.Epoch)
 	if r.Result != authority.OK {
@@ -279,9 +279,14 @@ func (s claimSocket) ReportDrainComplete(ctx context.Context, c authority.Caller
 	}
 	sum := sha256.Sum256([]byte(req.Answer))
 	answer := hex.EncodeToString(sum[:])
-	conflict := false
+	report := state.DrainReport{Seq: req.Seq, Digest: req.Digest, Answer: answer, Boottime: s.n.Boottime()}
+	same := func(d state.DrainReport) bool {
+		return d.Seq == report.Seq && d.Digest == report.Digest && d.Answer == report.Answer
+	}
+	conflict := e.DrainReport.Seq != 0 && !same(e.DrainReport)
 	var event ids.EventID
-	err := s.n.commitBlockState(ctx, e.Block, func(tx *ledgerTx, b state.BlockRecord) (string, error) {
+	// A relay that is killed cannot send its report again.
+	err := s.n.commitBlockState(context.WithoutCancel(ctx), e.Block, func(tx *ledgerTx, b state.BlockRecord) (string, error) {
 		if r := s.n.sameCaller(c, e); r.Result != authority.OK {
 			return "", refusal{r}
 		}
@@ -289,12 +294,10 @@ func (s claimSocket) ReportDrainComplete(ctx context.Context, c authority.Caller
 		if err != nil {
 			return "", err
 		}
-		report := state.DrainReport{Seq: req.Seq, Digest: req.Digest, Answer: answer, Boottime: s.n.Boottime()}
-		d := stored.DrainReport
 		switch {
-		case d.Seq == report.Seq && d.Digest == report.Digest && d.Answer == report.Answer:
+		case same(stored.DrainReport):
 			return b.State, nil
-		case d.Seq != 0:
+		case stored.DrainReport.Seq != 0:
 			conflict = true
 			err = tx.tx.ChangeEpoch(s.n.Record, id, func(e *state.Epoch) error {
 				e.DrainConflict = cmp.Or(e.DrainConflict, report)
@@ -323,6 +326,9 @@ func (s claimSocket) ReportDrainComplete(ctx context.Context, c authority.Caller
 	var ref refusal
 	if errors.As(err, &ref) {
 		return ref.Reply
+	}
+	if err != nil && conflict {
+		err = errors.Join(err, s.n.killConflicting(id, e.Block, report))
 	}
 	if err != nil {
 		return authority.Reply{Result: authority.Unavailable, Detail: err.Error()}

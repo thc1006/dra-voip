@@ -42,6 +42,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/ids"
 	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/internal/proc"
+	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/sockdiag"
 	"github.com/thc1006/dra-voip/internal/state"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
@@ -413,8 +414,9 @@ func waitKilled(relay *exec.Cmd) error {
 	return relay.Wait()
 }
 
-// A move to Quarantined kills the block's relay through a pidfd.
-func TestQuarantineKillsRelay(t *testing.T) {
+// startedRelay returns a node with a relay on testBlock, which is Starting.
+func startedRelay(t *testing.T) (*testNode, *exec.Cmd) {
+	t.Helper()
 	tn := newTestNode(t)
 	relay := sleeper(t)
 	tn.Caller = func(int, int, string) (proc.Identity, error) {
@@ -422,12 +424,59 @@ func TestQuarantineKillsRelay(t *testing.T) {
 	}
 	alive := true
 	tn.started(t, &alive)
+	return tn, relay
+}
+
+// A move to Quarantined kills the block's relay through a pidfd.
+func TestQuarantineKillsRelay(t *testing.T) {
+	tn, relay := startedRelay(t)
 	if err := tn.quarantine(context.Background(), testBlock, "Starting", "ForeignSocket"); err != nil {
 		t.Fatal(err)
 	}
 	err := waitKilled(relay)
 	if st, ok := relay.ProcessState.Sys().(syscall.WaitStatus); !ok || st.Signal() != syscall.SIGKILL {
 		t.Errorf("relay ended with %v, want SIGKILL", err)
+	}
+}
+
+// A quarantine kills the relay whatever its commit returns, unless the
+// block is in another state by then.
+func TestQuarantineKillsWhateverCommit(t *testing.T) {
+	for _, c := range []struct {
+		state string // of the block
+		want  syscall.Signal
+	}{
+		{"Starting", syscall.SIGKILL},
+		{"Quarantined", syscall.SIGKILL},
+		{"Serving", syscall.SIGTERM},
+	} {
+		tn, relay := startedRelay(t)
+		err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+			return tx.ChangeBlock(testRecord, testBlock, func(b *state.BlockRecord) error { b.State = c.state; return nil })
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		tn.Ledger.frozen = time.Now().Add(time.Hour)
+		if err := tn.quarantine(t.Context(), testBlock, "Starting", "ForeignSocket"); !errors.Is(err, reconcile.ErrRetry) {
+			t.Errorf("block %s: %v, want ErrRetry", c.state, err)
+		}
+		err = waitKilled(relay)
+		if st, ok := relay.ProcessState.Sys().(syscall.WaitStatus); !ok || st.Signal() != c.want {
+			t.Errorf("block %s: relay ended with %v, want %v", c.state, err, c.want)
+		}
+	}
+}
+
+// The relay of another epoch than the one asked for gets no signal.
+func TestKillBlockRelaySparesOtherEpoch(t *testing.T) {
+	tn, relay := startedRelay(t)
+	if err := tn.killBlockRelay(testBlock, "Starting", &ids.EpochID{1}); err != nil {
+		t.Fatal(err)
+	}
+	err := waitKilled(relay)
+	if st, ok := relay.ProcessState.Sys().(syscall.WaitStatus); !ok || st.Signal() != syscall.SIGTERM {
+		t.Errorf("relay ended with %v, want SIGTERM", err)
 	}
 }
 

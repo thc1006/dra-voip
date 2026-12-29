@@ -20,6 +20,7 @@ package node
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"time"
 
@@ -66,9 +67,10 @@ func (n *Node) transfer(ctx context.Context, eo *v1alpha1.EndpointOwnership) err
 		}
 		return nil
 	})
-	if err == nil {
-		err = n.isolate(ctx, eo, blocks, 7)
+	if err != nil {
+		return errors.Join(err, n.killHolders(ctx, blocks))
 	}
+	err = n.isolate(ctx, eo, blocks, 7)
 	// A holder that could not be read is only warned about (design L438):
 	// every holder that could be read was killed.
 	if err != nil && onlyUnread(err) {
