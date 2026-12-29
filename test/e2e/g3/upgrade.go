@@ -145,12 +145,13 @@ func (c Cluster) runs(when string, images [2]string) []string {
 
 // UpgradeRelaysKept judges upgrade-relays-kept: after each step the relay
 // Pods and relay ledgers are those before the first step, so no relay Pod
-// was made again, and relay-3 is still on no node.
+// was made again, and relay-3, where the run has one, is still on no node.
 func UpgradeRelaysKept(u Upgrade) g1.Observation {
 	var fails, voids []string
+	_, waits := u.Before.relays()["voip-ns1/relay-3"]
 	for _, s := range upgradeSteps {
 		voids = append(voids, u.missing(s.name, "relays", "ledgers")...)
-		f, v := relaysKept(u.Before, u.After[s.name], "the steps up to the "+s.name)
+		f, v := relaysKept(u.Before, u.After[s.name], "the steps up to the "+s.name, waits)
 		fails, voids = append(fails, f...), append(voids, v...)
 	}
 	return g1.NewObservation("upgrade-relays-kept", fails, voids)

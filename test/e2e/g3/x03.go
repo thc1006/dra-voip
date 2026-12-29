@@ -176,7 +176,7 @@ func (c Cluster) relays() map[string]string {
 // RelaysKept judges x03-relays-kept: the relay Pods and the relay ledgers
 // are the same after the restart, and relay-3 is still on no node.
 func RelaysKept(r Restart) g1.Observation {
-	fails, voids := relaysKept(r.Before, r.After, "the restart")
+	fails, voids := relaysKept(r.Before, r.After, "the restart", true)
 	return g1.NewObservation("x03-relays-kept", fails, voids)
 }
 
@@ -184,9 +184,9 @@ func RelaysKept(r Restart) g1.Observation {
 func bothRead(b, a Cluster, kind string) bool { return !b.Unread[kind] && !a.Unread[kind] }
 
 // relaysKept says why the relay Pods or the relay ledgers of cluster a are
-// not those of cluster b before what, or relay-3 is on a node. What was
-// not read of one of them is not compared.
-func relaysKept(b, a Cluster, what string) (fails, voids []string) {
+// not those of cluster b before what, or relay-3 is on a node, or is not
+// there though it waits. What was not read of one of them is not compared.
+func relaysKept(b, a Cluster, what string, waits bool) (fails, voids []string) {
 	before, after := b.relays(), a.relays()
 	if len(before) == 0 && !b.Unread["relays"] {
 		voids = append(voids, "no relay Pod before "+what)
@@ -194,7 +194,7 @@ func relaysKept(b, a Cluster, what string) (fails, voids []string) {
 	if bothRead(b, a, "relays") && !maps.Equal(before, after) {
 		fails = append(fails, fmt.Sprintf("relay Pods %v before %s, %v after", before, what, after))
 	}
-	if d, ok := after["voip-ns1/relay-3"]; !a.Unread["relays"] && (!ok || !strings.Contains(d, `node ""`)) {
+	if d, ok := after["voip-ns1/relay-3"]; !a.Unread["relays"] && (ok || waits) && !strings.Contains(d, `node ""`) {
 		fails = append(fails, fmt.Sprintf("relay-3 after %s: %q, want it Pending on no node", what, d))
 	}
 	ledgers := func(c Cluster) map[string]string {
