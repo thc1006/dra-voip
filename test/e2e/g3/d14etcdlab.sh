@@ -95,7 +95,7 @@ log "relay-1 and its call"
 k wait -n "$ns" --for=condition=Ready pod/relay-1 --timeout=300s
 claim "$ns" relay-1 >"$out/relay-1-claim.json"
 wait_for 120 'candidate "$(jq -er .metadata.uid "$out/relay-1-claim.json")"'
-g2_call call "${D14_CALL:-420s}" &
+call_reverted=$out/revert.json g2_call call "${D14_CALL:-420s}" &
 call=$!
 wait_for 180 'relay_media "$ns" relay-1'
 keep relay-1

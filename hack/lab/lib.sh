@@ -551,9 +551,10 @@ g2_objects() {
 # with the words after $2, over the G2 path with the stage's g0run, under
 # the run's mark and the lab lock on fd lock_fd, 3 when unset. OUT keeps
 # the objects that -g2 reads, copies of them and the objects after the
-# call named for it, and its exit status in $1.exit.
+# call named for it, and its exit status in $1.exit. With call_reverted set,
+# lab m01 reads there the record of the worker reverted during the call.
 g2_call() {
-  local name=$1 rc=0 f how=(m01)
+  local name=$1 rc=0 f how=(m01 ${call_reverted:+-reverted "$call_reverted"})
   (($# == 2)) || how=(variant "${@:3}")
   g2_objects
   for f in relayepochs endpointownerships; do cp "$out/$f.json" "$out/$name-$f.json"; done
