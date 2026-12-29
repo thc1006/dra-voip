@@ -2211,6 +2211,36 @@ func TestNightlyDemo(t *testing.T) {
 	}
 }
 
+// The demos and the G2 cases take one seed: the input, or else the date in
+// Taiwan.
+func TestNightlySeed(t *testing.T) {
+	wf := load(t, "nightly-kind.yml")
+	const picked = "${{ needs.seed.outputs.seed }}"
+	if demo, g2 := wf.Jobs["demo"].Env["DEMO_SEED"], wf.Jobs["g2"].With["seed"]; demo != picked || g2 != picked {
+		t.Errorf("seed of the demos %v and of the G2 cases %v, want %s", demo, g2, picked)
+	}
+	if got, want := wf.Jobs["seed"].Outputs["seed"], "${{ steps.pick.outputs.seed }}"; got != want {
+		t.Errorf("job seed: output seed %q, want %s", got, want)
+	}
+	for _, name := range []string{"demo", "g2"} {
+		if got := string(wf.Jobs[name].Needs); got != `"seed"` {
+			t.Errorf("job %s: needs %s, want seed", name, got)
+		}
+	}
+	pick := step(t, wf.Jobs["seed"], "Pick the seed")
+	for input, want := range map[string]string{"": "seed=108\n", "20261216": "seed=20261216\n", "0": ""} {
+		dir := t.TempDir()
+		out := filepath.Join(dir, "output")
+		cmd := exec.Command("bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", "date() { [[ $TZ == Asia/Taipei && $* == +%m%d ]] && echo 0108; }\n"+pick)
+		cmd.Env = append(os.Environ(), "SEED="+input, "GITHUB_OUTPUT="+out, "GITHUB_STEP_SUMMARY="+filepath.Join(dir, "summary"))
+		b, err := cmd.CombinedOutput()
+		got, _ := os.ReadFile(out)
+		if (err == nil) != (want != "") || string(got) != want {
+			t.Errorf("input %q: output %q, want %q; %v: %s", input, got, want, err, b)
+		}
+	}
+}
+
 // The tests that need a disk run only when TMPDIR is on ext4.
 func TestNightlyDisk(t *testing.T) {
 	j := load(t, "nightly-kind.yml").Jobs["disk"]

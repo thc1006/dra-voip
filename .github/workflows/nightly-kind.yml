@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       seed:
-        description: DEMO_SEED, a positive number; empty takes the date in Taiwan for the demos and 20261216 for the G2 cases
+        description: DEMO_SEED, a positive number; empty takes the date in Taiwan, as month and day, for the demos and the G2 cases
         type: string
         required: false
 
@@ -27,10 +27,32 @@ defaults:
     shell: bash
 
 jobs:
+  # One seed a night for the demos and the G2 cases.
+  seed:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      seed: ${{ steps.pick.outputs.seed }}
+    steps:
+      - name: Pick the seed
+        id: pick
+        env:
+          SEED: ${{ inputs.seed }}
+        run: |
+          if [[ -z $SEED ]]; then SEED=$((10#$(TZ=Asia/Taipei date +%m%d))); fi
+          if [[ ! $SEED =~ ^[1-9][0-9]{0,8}$ ]]; then
+            echo "::error::the seed input is not a positive number"
+            exit 1
+          fi
+          echo "seed=$SEED" | tee -a "$GITHUB_OUTPUT"
+
   # Green only when the demo exits 0 and, for the handover, the judge says
   # PASS. A red run is not retried here. sharedip.sh needs podman, the
   # demos' default.
   demo:
+    needs: seed
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -39,6 +61,7 @@ jobs:
         demo: [handover, sharedip]
     env:
       DEMO: ${{ matrix.demo }}
+      DEMO_SEED: ${{ needs.seed.outputs.seed }}
     # The job took 15 minutes here, twice.
     timeout-minutes: 30
     permissions:
@@ -70,17 +93,8 @@ jobs:
           fi
       - name: Pull the Kamailio image
         run: hack/pull-image.sh podman "$(sed -n 's/^kamailio=//p' hack/demo/demo.sh)"
-      - name: Pick the seed
-        env:
-          SEED: ${{ inputs.seed }}
-        run: |
-          if [[ -z $SEED ]]; then SEED=$((10#$(TZ=Asia/Taipei date +%m%d))); fi
-          if [[ ! $SEED =~ ^[1-9][0-9]{0,8}$ ]]; then
-            echo "::error::the seed input is not a positive number"
-            exit 1
-          fi
-          echo "DEMO_SEED=$SEED" | tee -a "$GITHUB_ENV"
-          echo "$DEMO, seed $SEED, commit $GITHUB_SHA" >>"$GITHUB_STEP_SUMMARY"
+      - name: Record the seed
+        run: echo "$DEMO, seed $DEMO_SEED, commit $GITHUB_SHA" >>"$GITHUB_STEP_SUMMARY"
       # The demo fails a run during which the host loaded kernel modules, and
       # a runner has not loaded these yet. ib_core and xt_tcpudp are for the
       # runners on AWS. The demo's failure names a module missing here.
@@ -130,11 +144,12 @@ jobs:
   # blocks and adds one, and m04 adds one during a call, both with
   # witness.source=kamailio.
   g2:
+    needs: seed
     permissions:
       contents: read
     uses: ./.github/workflows/g2-path-check.yml # zizmor: ignore[self-repository]
     with:
-      seed: ${{ inputs.seed || '20261216' }}
+      seed: ${{ needs.seed.outputs.seed }}
       cases: control forcestop activedrain transfer m04/m04
 
   # Runs TestAddressPartitions, which make test skips and no other job runs.
