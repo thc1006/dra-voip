@@ -30,7 +30,8 @@ limitations under the License.
 // A lab run, one with a run.json, that would pass is INVALID when its
 // record/g2/cfg-reads.json, which cfg-reads writes, lacks a setting of
 // g2.cfg.
-// judge -control judges each case of a run of control.sh, and probe
+// judge -control judges each case of a run of control.sh, judge -forced a
+// run of forcestop.sh, and probe
 // sends Kamailio INVITEs until one gets through and prints each answer.
 // lab-ualist and lab-call do the same in the lab, where SSH is the build's
 // ssh directory; -load adds SIPp's UAs.
@@ -50,7 +51,7 @@ limitations under the License.
 //	path lab-call -ssh SSH -out DIR [-call path|active|new] [-duration D]
 //	path cfg-reads DIR
 //	path probe -addr IP:PORT -callee IP:PORT -kamailio IP:PORT [-limit 1m]
-//	path judge [-drain|-transfer|-control|-stopped|-blocked|-refreshed|-formal|-callee UA] DIR
+//	path judge [-drain|-transfer|-control|-forced|-stopped|-blocked|-refreshed|-formal|-callee UA] DIR
 package main
 
 import (
@@ -89,7 +90,7 @@ const usage = `usage: path ualist -subnet CIDR -kamailio IP [-uas N] [-extra LAS
        path lab-call -ssh SSH -out DIR [-call path|active|new] [-duration D]
        path cfg-reads DIR
        path probe -addr IP:PORT -callee IP:PORT -kamailio IP:PORT [-limit 1m]
-       path judge [-drain|-transfer|-control|-stopped|-blocked|-refreshed|-formal|-callee UA] DIR`
+       path judge [-drain|-transfer|-control|-forced|-stopped|-blocked|-refreshed|-formal|-callee UA] DIR`
 
 var calls = map[string]g0a.Call{"path": g2.PathCall, "active": g2.ActiveCall, "new": g2.NewCall}
 
@@ -104,7 +105,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) == 3 && args[0] == "judge" && args[1] == "-formal" {
 		return judgeFormal(args[2], stdout, stderr)
 	}
-	if len(args) == 2 && args[0] == "judge" || len(args) == 3 && args[0] == "judge" && slices.Contains([]string{"-drain", "-transfer", "-stopped", "-blocked", "-refreshed"}, args[1]) ||
+	if len(args) == 2 && args[0] == "judge" || len(args) == 3 && args[0] == "judge" && slices.Contains([]string{"-drain", "-transfer", "-forced", "-stopped", "-blocked", "-refreshed"}, args[1]) ||
 		len(args) == 4 && args[0] == "judge" && args[1] == "-callee" {
 		name, judge := "path", g2.Path
 		switch {
@@ -114,6 +115,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			name, judge = "active-drain", func(dir string) (fail, void error) { return g2.ActiveDrain(dir), nil }
 		case len(args) == 3 && args[1] == "-transfer":
 			name, judge = "transfer", func(dir string) (fail, void error) { return g2.Transfer(dir), nil }
+		case len(args) == 3 && args[1] == "-forced":
+			name, judge = "force-stop-no-executor", func(dir string) (fail, void error) { return g2.ForceStopNoExecutor(dir), nil }
 		case len(args) == 3 && args[1] == "-blocked":
 			name, judge = "path-blocked", g2.Blocked
 		case len(args) == 3 && args[1] == "-refreshed":

@@ -1830,7 +1830,7 @@ func TestG2PathCases(t *testing.T) {
 func TestG2PathLists(t *testing.T) {
 	for file, tc := range map[string]struct{ job, cases string }{
 		"ci.yml":           {"g2-path", "path"},
-		"nightly-kind.yml": {"g2", "control activedrain transfer m04/m04"},
+		"nightly-kind.yml": {"g2", "control forcestop activedrain transfer m04/m04"},
 	} {
 		got, _ := load(t, file).Jobs[tc.job].With["cases"].(string)
 		if got != tc.cases {

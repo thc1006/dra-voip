@@ -52,6 +52,10 @@ func notStarted(t *testing.T) string {
 }
 
 func TestRun(t *testing.T) {
+	noCase := t.TempDir()
+	if err := os.WriteFile(filepath.Join(noCase, "endpointownerships.json"), []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		name   string
 		args   []string
@@ -111,6 +115,8 @@ func TestRun(t *testing.T) {
 			stdout: "active-drain: FAIL\nsetup: open "},
 		{name: "judge -control of an empty directory", args: []string{"judge", "-control", t.TempDir()}, code: 1,
 			stdout: "term-fence: FAIL\nsetup: open "},
+		{name: "judge -forced of a run without its case", args: []string{"judge", "-forced", noCase}, code: 1,
+			stdout: "force-stop-no-executor: FAIL\nsetup: open " + noCase + "/force-stop-no-executor/relayepoch.json"},
 		{name: "probe without Kamailio", args: []string{"probe", "-addr", "127.0.0.1:0", "-callee", "127.0.0.1:0"}, code: 2, stderr: "usage: path ualist"},
 		{name: "probe without an answer", args: []string{"probe", "-addr", "127.0.0.1:0", "-callee", "127.0.0.1:0", "-kamailio", "127.0.0.1:9", "-limit", "1ms"}, code: 1,
 			stderr: "path: no response but 503"},
