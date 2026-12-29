@@ -53,11 +53,11 @@ import (
 )
 
 // cases are the G3 cases, as docs/cases/g3.md runs them on kind, the trial
-// case T01 and the quiet window's checks Q01 to Q04 on the lab, the G2
-// cases of L5's drivers, which run on kind and on the lab, and on the lab
-// NG02, M05, M12, the gate fault cases M10, M11, M16, NG05 and NG11, M07's
-// restart of Kamailio, X04 and the SIP cases M06, M08, M09, M09-MVP, M13,
-// M14, M19 and NG13 to NG15.
+// case T01, the quiet window's checks Q01 to Q04 and the node maintenance
+// O01 on the lab, the G2 cases of L5's drivers, which run on kind and on
+// the lab, and on the lab NG02, M05, M12, the gate fault cases M10, M11,
+// M16, NG05 and NG11, M07's restart of Kamailio, X04 and the SIP cases M06,
+// M08, M09, M09-MVP, M13, M14, M19 and NG13 to NG15.
 var cases = []g3.Case{
 	{ID: "B01", LabDriver: "test/e2e/g3/b02lab.sh", G2: true, Relays: true, Blocks: 2, MediaPorts: 256, Variants: []g3.Variant{
 		{Name: "dra", Env: []string{"B01_ARM=dra"}},
@@ -265,6 +265,9 @@ var cases = []g3.Case{
 			{Name: "rtpengine", Env: []string{"SIPCASE_VARIANT=ng15-rtpengine"}, Install: []string{"rollback"}},
 			{Name: "gate", Env: []string{"SIPCASE_VARIANT=ng15-gate"}, Install: []string{"rollback"}},
 		}},
+	{ID: "O01", LabDriver: "test/e2e/g3/o01lab.sh", G2: true, Blocks: 2, Variants: []g3.Variant{
+		{Name: "maintenance", Env: []string{"O01_VARIANT=maintenance"}},
+	}},
 	{ID: "PROXY", LabDriver: "test/e2e/g3/proxylab.sh", G2: true, BlocksOn: "worker-a", Variants: []g3.Variant{
 		{Name: "declared", Install: []string{"declare-proxy"}},
 		{Name: "undeclared"},
