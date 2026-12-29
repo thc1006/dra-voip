@@ -57,7 +57,7 @@ func TermRaised(l LabRestart, r Restart) g1.Observation {
 	if len(l.TermsBefore) == 1 {
 		before = l.TermsBefore[0].Spec.Term
 	}
-	ready := len(r.After.Controllers) == 1 && podReady(r.After.Controllers[0]) == corev1.ConditionTrue
+	ready := oneReady(r)
 	var fails, voids []string
 	switch {
 	case len(l.TermsBefore) != 1:
@@ -74,6 +74,11 @@ func TermRaised(l LabRestart, r Restart) g1.Observation {
 		fails = append(fails, fmt.Sprintf("the executor acknowledged term %d after the restart, not %d", a.Status.FenceAck.Term, a.Spec.Term))
 	}
 	return g1.NewObservation("x03-term-raised", fails, voids)
+}
+
+// oneReady reports whether voip-controller has one Pod after r, and it is Ready.
+func oneReady(r Restart) bool {
+	return len(r.After.Controllers) == 1 && podReady(r.After.Controllers[0]) == corev1.ConditionTrue
 }
 
 // FenceFirst judges x03-fence-first: no set was applied at a term above
@@ -113,6 +118,31 @@ func FenceFirst(l LabRestart) g1.Observation {
 		voids = append(voids, fmt.Sprintf("no set was applied at the fenced term %d", ack.Term))
 	}
 	return g1.NewObservation("x03-fence-first", fails, voids)
+}
+
+// SetsCurrent judges x03-sets-current: each set is at the ControlTerm's
+// term, and Kamailio holds its last revision. Unless voip-controller has
+// one Pod, and it is Ready, a set that is behind only voids.
+func SetsCurrent(l LabRestart, r Restart) g1.Observation {
+	const kind = "x03-sets-current"
+	if len(l.TermsAfter) != 1 || len(l.Sets) == 0 {
+		return g1.NewObservation(kind, nil, []string{fmt.Sprintf("%d ControlTerms and %d sets after the restart", len(l.TermsAfter), len(l.Sets))})
+	}
+	var fails, voids []string
+	for _, s := range l.Sets {
+		term, want, got := l.TermsAfter[0].Spec.Term, s.Spec, s.Status
+		applied := want.Term == term && got.Term == term && got.Revision == want.Revision
+		why := fmt.Sprintf("set %s at term %d: spec has term %d, revision %d; status term %d, revision %d, %s",
+			s.Name, term, want.Term, want.Revision, got.Term, got.Revision, got.ReadBack)
+		switch {
+		case applied && got.ReadBack == "Matched":
+		case oneReady(r), applied && got.ReadBack == "Mismatched":
+			fails = append(fails, why)
+		default:
+			voids = append(voids, why)
+		}
+	}
+	return g1.NewObservation(kind, fails, voids)
 }
 
 // KamailioKept judges x03-kamailio-kept: Kamailio lists the same sets and

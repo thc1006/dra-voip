@@ -93,24 +93,6 @@ func oldLeaderEnded(h handover) g1.Observation {
 	return g1.NewObservation("x03-old-leader-ended", fails, voids)
 }
 
-// setsCurrent judges x03-sets-current: each set is at the ControlTerm's
-// term, and Kamailio holds its last revision.
-func setsCurrent(l LabRestart) g1.Observation {
-	const kind = "x03-sets-current"
-	if len(l.TermsAfter) != 1 || len(l.Sets) == 0 {
-		return g1.NewObservation(kind, nil, []string{fmt.Sprintf("%d ControlTerms and %d sets after the handover", len(l.TermsAfter), len(l.Sets))})
-	}
-	var fails []string
-	for _, s := range l.Sets {
-		term, want, got := l.TermsAfter[0].Spec.Term, s.Spec, s.Status
-		if want.Term != term || got.Term != term || got.Revision != want.Revision || got.ReadBack != "Matched" {
-			fails = append(fails, fmt.Sprintf("set %s at term %d: spec has term %d, revision %d; status term %d, revision %d, %s",
-				s.Name, term, want.Term, want.Revision, got.Term, got.Revision, got.ReadBack))
-		}
-	}
-	return g1.NewObservation(kind, fails, nil)
-}
-
 // uaLogs stands for the pjsua.log of both UAs in handoverFiles.
 const uaLogs = "the UAs' logs"
 
@@ -119,7 +101,6 @@ var handoverFiles = func() map[string]g1.Files {
 	files := maps.Clone(x03Files)
 	files["x03-precondition"] = g1.Files{Needs: []string{"marks.tsv", "controller-both.json", "controller-after.json", uaLogs}}
 	files["x03-old-leader-ended"] = g1.Files{Needs: []string{"marks.tsv", "controller-before.json", "controller-after.json"}, Reads: []string{"controller-old.log"}}
-	files["x03-sets-current"] = files["x03-fence-first"]
 	files["x03-call-kept"] = g1.Files{Reads: []string{uaLogs}}
 	files["m15-heard-throughout"] = g1.Files{}
 	return files
@@ -172,7 +153,7 @@ func X03Handover(dir string) ([]g1.Observation, error) {
 	heard, _ := g2.Throughout(call, topology.G0a(), handoverCall)
 
 	obs := unread.Judge(handoverFiles, handoverPrecondition(h), kept, heard, oldLeaderEnded(h), ControllerWorks(h.Restart), RelaysKept(h.Restart),
-		BlocksKept(h.Restart), TermRaised(l, h.Restart), FenceFirst(l), setsCurrent(l), KamailioKept(l))
+		BlocksKept(h.Restart), TermRaised(l, h.Restart), FenceFirst(l), SetsCurrent(l, h.Restart), KamailioKept(l))
 	obs[0] = besideFail(obs[0], "x03-restart", obs[1:])
 	return obs, nil
 }

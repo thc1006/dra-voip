@@ -283,12 +283,13 @@ var x03Files = map[string]g1.Files{
 		"resourceslices-after.json", "blockquarantines-before.json", "blockquarantines-after.json"}},
 	"x03-term-raised": {Needs: []string{"controlterms-after.json"},
 		Reads: []string{"controller-before.json", "controller-after.json", "controlterms-before.json"}},
-	"x03-fence-first": {Needs: []string{"controlterms-after.json", "setauthorities-after.json"}},
+	"x03-fence-first":  {Needs: []string{"controlterms-after.json", "setauthorities-after.json"}},
+	"x03-sets-current": {Needs: []string{"controlterms-after.json", "setauthorities-after.json"}, Reads: []string{"controller-after.json"}},
 	"x03-kamailio-kept": {Reads: []string{"kamailio-sets-before.txt", "kamailio-sets-after.txt", "kamailio-candidates-before.txt",
 		"kamailio-candidates-after.txt"}},
 }
 
-// X03 judges the run of test/e2e/g3/x03.sh or, with the lab's three
+// X03 judges the run of test/e2e/g3/x03.sh or, with the lab's four
 // observations, of x03lab.sh in dir.
 func X03(dir string) ([]g1.Observation, error) {
 	unread := g1.Unread{}
@@ -318,7 +319,7 @@ func X03(dir string) ([]g1.Observation, error) {
 	}
 	if lab {
 		l := readLabRestart(dir, unread)
-		kept = append(kept, TermRaised(l, r), FenceFirst(l), KamailioKept(l))
+		kept = append(kept, TermRaised(l, r), FenceFirst(l), SetsCurrent(l, r), KamailioKept(l))
 	}
 	obs := unread.Judge(x03Files, append([]g1.Observation{X03Precondition(r)}, kept...)...)
 	obs[0] = besideFail(obs[0], "x03-restart", obs[1:])

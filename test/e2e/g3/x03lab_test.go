@@ -40,9 +40,15 @@ func term(term, ack int64, at string) []v1alpha1.ControlTerm {
 		Status: v1alpha1.ControlTermStatus{FenceAck: v1alpha1.FenceAck{Term: ack, Time: at}}}}
 }
 
-// set is SetAuthority name applied at term at the time at.
+// set is SetAuthority name whose revision 5 was applied at term at the time at.
 func set(name string, term int64, at string) v1alpha1.SetAuthority {
-	return v1alpha1.SetAuthority{ObjectMeta: metav1.ObjectMeta{Name: name}, Status: v1alpha1.SetAuthorityStatus{Term: term, Time: at}}
+	return v1alpha1.SetAuthority{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1alpha1.SetAuthoritySpec{Term: term, Revision: 5},
+		Status: v1alpha1.SetAuthorityStatus{Term: term, Revision: 5, ReadBack: "Matched", Time: at}}
+}
+
+// twoSets are set-1 and set-2, applied at term at 10:00:06.
+func twoSets(term int64) []v1alpha1.SetAuthority {
+	return []v1alpha1.SetAuthority{set("set-1", term, "2026-12-19T10:00:06Z"), set("set-2", term, "2026-12-19T10:00:06Z")}
 }
 
 // sets is Kamailio's list of set 1001 as x03lab.sh writes it.
@@ -56,11 +62,11 @@ func cands(rev int, ids string) string {
 }
 
 // labRestart is a restart that raised the term from 1 to 2, fenced at
-// 10:00:05, and applied set-1 after the fence; set-2 kept its term 1.
+// 10:00:05, and applied both sets after the fence.
 // The new term raised set 1001's revision in Kamailio's cand htable.
 func labRestart() LabRestart {
 	return LabRestart{TermsBefore: term(1, 1, "2026-12-19T10:00:00Z"), TermsAfter: term(2, 2, "2026-12-19T10:00:05Z"),
-		Sets:         []v1alpha1.SetAuthority{set("set-1", 2, "2026-12-19T10:00:06Z"), set("set-2", 1, "2026-12-19T10:00:00Z")},
+		Sets:         twoSets(2),
 		KamailioSets: KamailioList{sets, sets}, KamailioCandidates: KamailioList{cands(4, "1001"), cands(5, "1001")}}
 }
 
@@ -80,7 +86,14 @@ func TestX03LabObservations(t *testing.T) {
 		{"applied above the fence", func(l *LabRestart) { l.Sets[1] = set("set-2", 3, "2026-12-19T10:00:06Z") }, "x03-fence-first", "fail"},
 		{"applied as the fence", func(l *LabRestart) { l.Sets[0] = set("set-1", 2, "2026-12-19T10:00:05Z") }, "x03-fence-first", "holds"},
 		{"fence time unread", func(l *LabRestart) { l.TermsAfter = term(2, 2, "") }, "x03-fence-first", "void"},
-		{"no set applied at the fenced term", func(l *LabRestart) { l.Sets = l.Sets[1:] }, "x03-fence-first", "void"},
+		{"no set applied at the fenced term", func(l *LabRestart) { l.Sets = twoSets(1) }, "x03-fence-first", "void"},
+		{"both sets at the new term", func(*LabRestart) {}, "x03-sets-current", "holds"},
+		{"a set wanted at the old term", func(l *LabRestart) { l.Sets[1].Spec.Term = 1 }, "x03-sets-current", "fail"},
+		{"the old term applied after the fence", func(l *LabRestart) { l.Sets[1].Status.Term = 1 }, "x03-sets-current", "fail"},
+		{"an old revision applied", func(l *LabRestart) { l.Sets[1].Status.Revision = 4 }, "x03-sets-current", "fail"},
+		{"a set that Kamailio does not hold", func(l *LabRestart) { l.Sets[1].Status.ReadBack = "Mismatched" }, "x03-sets-current", "fail"},
+		{"a set whose read-back is unknown", func(l *LabRestart) { l.Sets[1].Status.ReadBack = "Unknown" }, "x03-sets-current", "fail"},
+		{"no sets", func(l *LabRestart) { l.Sets = nil }, "x03-sets-current", "void"},
 		{"Kamailio kept", func(*LabRestart) {}, "x03-kamailio-kept", "holds"},
 		{"Kamailio's sets list changed", func(l *LabRestart) { l.KamailioCandidates.After = cands(5, "1001:1002") }, "x03-kamailio-kept", "fail"},
 		{"set 1001's claim changed", func(l *LabRestart) {
@@ -101,6 +114,7 @@ func TestX03LabObservations(t *testing.T) {
 		judge := map[string]func(LabRestart) string{
 			"x03-term-raised":   func(l LabRestart) string { return string(TermRaised(l, restart()).Result) },
 			"x03-fence-first":   func(l LabRestart) string { return string(FenceFirst(l).Result) },
+			"x03-sets-current":  func(l LabRestart) string { return string(SetsCurrent(l, restart()).Result) },
 			"x03-kamailio-kept": func(l LabRestart) string { return string(KamailioKept(l).Result) },
 		}[tc.kind]
 		if got := judge(l); got != tc.result {
@@ -212,7 +226,7 @@ func writeLabRestart(t *testing.T, dir string, l LabRestart) {
 }
 
 // A lab run of X03, a g0b call or a formal lab call, is judged with the
-// lab's three observations too, from the files x03lab.sh writes.
+// lab's four observations too, from the files x03lab.sh writes.
 func TestX03Lab(t *testing.T) {
 	t.Parallel()
 	r := restart()
@@ -226,6 +240,7 @@ func TestX03Lab(t *testing.T) {
 	}{
 		{"g0b", "g0b", func(*LabRestart) {}, "PASS"},
 		{"a set applied before the fence", "g0b", func(l *LabRestart) { l.Sets[0] = set("set-1", 2, "2026-12-19T10:00:04Z") }, "FAIL"},
+		{"a set at the old term", "g0b", func(l *LabRestart) { l.Sets[1] = set("set-2", 1, "2026-12-19T10:00:00Z") }, "FAIL"},
 		{"Kamailio's sets changed", "g0b", func(l *LabRestart) { l.KamailioCandidates.After = cands(5, "") }, "FAIL"},
 	} {
 		r.Call.Environment = tc.env
@@ -234,8 +249,8 @@ func TestX03Lab(t *testing.T) {
 		dir := writeX03(t, r)
 		writeLabRestart(t, dir, l)
 		obs, err := X03(dir)
-		if err != nil || len(obs) != 8 || verdict(obs) != tc.want {
-			t.Errorf("%s: X03() = %d observations, %s, %v; want 8, %s", tc.name, len(obs), verdict(obs), err, tc.want)
+		if err != nil || len(obs) != 9 || verdict(obs) != tc.want {
+			t.Errorf("%s: X03() = %d observations, %s, %v; want 9, %s", tc.name, len(obs), verdict(obs), err, tc.want)
 		}
 	}
 	// The run's files show a lab run when run.json cannot be read.
@@ -245,8 +260,8 @@ func TestX03Lab(t *testing.T) {
 	dir := writeX03(t, r)
 	writeLabRestart(t, dir, l)
 	withoutLost(t, filepath.Join(dir, "call", "run.json"))
-	if obs, err := X03(dir); err != nil || len(obs) != 8 || verdict(obs) != "FAIL" {
-		t.Errorf("X03() without the call's losses, with Kamailio's sets changed = %d observations, %s, %v; want 8, FAIL", len(obs), verdict(obs), err)
+	if obs, err := X03(dir); err != nil || len(obs) != 9 || verdict(obs) != "FAIL" {
+		t.Errorf("X03() without the call's losses, with Kamailio's sets changed = %d observations, %s, %v; want 9, FAIL", len(obs), verdict(obs), err)
 	}
 	// A formal call, which has no smoke checks.
 	formal, err := os.ReadFile("../../media/runjson/testdata/lab-formal.json")
@@ -256,8 +271,8 @@ func TestX03Lab(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if obs, err := X03(dir); err != nil || len(obs) != 8 || verdict(obs) != "FAIL" {
-		t.Errorf("X03() of a formal call, with Kamailio's sets changed = %d observations, %s, %v; want 8, FAIL", len(obs), verdict(obs), err)
+	if obs, err := X03(dir); err != nil || len(obs) != 9 || verdict(obs) != "FAIL" {
+		t.Errorf("X03() of a formal call, with Kamailio's sets changed = %d observations, %s, %v; want 9, FAIL", len(obs), verdict(obs), err)
 	}
 	// Neither the fence, Kamailio's sets nor the term depend on when the
 	// restart came.
@@ -271,7 +286,7 @@ func TestX03Lab(t *testing.T) {
 			l.KamailioCandidates.After = cands(5, "")
 		case 3:
 			l.TermsAfter = l.TermsBefore
-			l.Sets[0] = set("set-1", 1, "2026-12-19T10:00:06Z")
+			l.Sets = twoSets(1)
 		}
 		dir := writeX03(t, r)
 		writeLabRestart(t, dir, l)
@@ -284,7 +299,7 @@ func TestX03Lab(t *testing.T) {
 	again.Variant, again.After.Controllers = "sigterm", []corev1.Pod{controllerPod("d", 0)}
 	l = labRestart()
 	l.TermsAfter = l.TermsBefore
-	l.Sets[0] = set("set-1", 1, "2026-12-19T10:00:06Z")
+	l.Sets = twoSets(1)
 	dir = writeX03(t, again)
 	writeLabRestart(t, dir, l)
 	if obs, err := X03(dir); err != nil || verdict(obs) != "FAIL" {
@@ -295,7 +310,7 @@ func TestX03Lab(t *testing.T) {
 	same.After.Controllers = r.Before.Controllers
 	l = labRestart()
 	l.TermsAfter = l.TermsBefore
-	l.Sets[0] = set("set-1", 1, "2026-12-19T10:00:06Z")
+	l.Sets = twoSets(1)
 	dir = writeX03(t, same)
 	writeLabRestart(t, dir, l)
 	if obs, err := X03(dir); err != nil || verdict(obs) != "INVALID" {
@@ -332,6 +347,21 @@ func TestX03Lab(t *testing.T) {
 			t.Errorf("%s: X03() = %s %v, %v, want %s with x03-term-raised %s", tc.name, verdict(obs), obs, err, tc.all, tc.want)
 		}
 	}
+	// Without a Ready one, only a set at the new term that Kamailio does
+	// not hold fails.
+	for _, tc := range []struct {
+		term           int64
+		readBack, want string
+	}{{2, "Mismatched", "FAIL"}, {2, "Unknown", "INVALID"}, {1, "Mismatched", "INVALID"}} {
+		l := labRestart()
+		l.Sets[0] = set("set-1", tc.term, "2026-12-19T10:00:06Z")
+		l.Sets[0].Status.ReadBack = tc.readBack
+		dir := writeX03(t, away)
+		writeLabRestart(t, dir, l)
+		if obs, err := X03(dir); err != nil || verdict(obs) != tc.want {
+			t.Errorf("X03() of a set at term %d, %s, not Ready on a node that may be why = %s %v, %v, want %s", tc.term, tc.readBack, verdict(obs), obs, err, tc.want)
+		}
+	}
 	l = labRestart()
 	l.KamailioCandidates.After = cands(5, "")
 	dir = writeX03(t, r)
@@ -355,7 +385,7 @@ func TestX03Unread(t *testing.T) {
 		"variant":                        {"x03-precondition"},
 		"marks.tsv":                      {"x03-precondition"},
 		"controller-before.json":         {"x03-precondition", "x03-term-raised"},
-		"controller-after.json":          {"x03-precondition", "x03-controller-works", "x03-term-raised"},
+		"controller-after.json":          {"x03-precondition", "x03-controller-works", "x03-term-raised", "x03-sets-current"},
 		"leases-before.json":             nil,
 		"leases-after.json":              {"x03-controller-works"},
 		"controller-after.log":           {"x03-controller-works"},
@@ -370,8 +400,8 @@ func TestX03Unread(t *testing.T) {
 		"blockquarantines-before.json":   {"x03-blocks-kept"},
 		"blockquarantines-after.json":    {"x03-blocks-kept"},
 		"controlterms-before.json":       {"x03-term-raised"},
-		"controlterms-after.json":        {"x03-term-raised", "x03-fence-first"},
-		"setauthorities-after.json":      {"x03-fence-first"},
+		"controlterms-after.json":        {"x03-term-raised", "x03-fence-first", "x03-sets-current"},
+		"setauthorities-after.json":      {"x03-fence-first", "x03-sets-current"},
 		"kamailio-sets-before.txt":       {"x03-kamailio-kept"},
 		"kamailio-sets-after.txt":        {"x03-kamailio-kept"},
 		"kamailio-candidates-before.txt": {"x03-kamailio-kept"},
@@ -392,7 +422,7 @@ func TestX03Unread(t *testing.T) {
 				}
 			}
 		}
-		if err != nil || len(obs) != 8 || !slices.Equal(got, want) || slices.ContainsFunc(obs, func(o g1.Observation) bool { return o.Result == "fail" }) {
+		if err != nil || len(obs) != 9 || !slices.Equal(got, want) || slices.ContainsFunc(obs, func(o g1.Observation) bool { return o.Result == "fail" }) {
 			t.Errorf("X03() without %s = %v, %v, want only %v void", file, obs, err, want)
 		}
 	}
@@ -417,6 +447,7 @@ func TestX03UnreadBesideFail(t *testing.T) {
 			r.After.Controllers[0].Status.Conditions[0].Status = corev1.ConditionFalse
 		}},
 		{"controller-before.json", "x03-term-raised", func(_ *Restart, l *LabRestart) { l.TermsAfter = term(0, 0, "2026-12-19T10:00:05Z") }},
+		{"controller-after.json", "x03-sets-current", func(_ *Restart, l *LabRestart) { l.Sets[0].Status.ReadBack = "Mismatched" }},
 		{"controller-after.json", "x03-term-raised", func(_ *Restart, l *LabRestart) { l.TermsAfter = term(0, 0, "2026-12-19T10:00:05Z") }},
 		{"controller-before.json", "x03-term-raised", func(_ *Restart, l *LabRestart) { l.TermsAfter = term(2, 1, "2026-12-19T10:00:05Z") }},
 		{"controlterms-before.json", "x03-term-raised", func(_ *Restart, l *LabRestart) { l.TermsAfter = term(2, 1, "2026-12-19T10:00:05Z") }},
