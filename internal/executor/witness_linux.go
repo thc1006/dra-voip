@@ -96,7 +96,7 @@ func (e *Executor) witness(ctx context.Context, name string) error {
 			return &refusal{"SetShared", fmt.Errorf("blocks %s share Kamailio set %d", strings.Join(blocks[s], ", "), s)}
 		}
 	}
-	// Outside read: the first rtpengine RPC after a start or reload waits 5 s per silent node.
+	// Outside read: the first rtpengine RPC after a start or reload waits for each node that does not answer.
 	nodes, err := e.show(ctx)
 	if err != nil {
 		return err
