@@ -595,6 +595,34 @@ func TestFormalAnswered(t *testing.T) {
 	}
 }
 
+// Only M15-P2 is also judged on its refreshes and the sound of its call.
+func TestFormalRefreshed(t *testing.T) {
+	for caseID, want := range map[string][]runjson.ID{"M01": nil, "M15-P2": {"m15-session-refresh", "m15-heard-throughout", "m15-own-tone"}} {
+		dir, call := recordRun(t, "sha256:"+strings.Repeat("7", 64), "1(7) NOTICE: <script>: G2-READY\n")
+		r := readRun(t, call)
+		if r.CaseID = caseID; caseID == "M15-P2" {
+			r.Variant = "update"
+		}
+		if err := errors.Join(g0a.WriteRunJSON(call, r),
+			os.WriteFile(filepath.Join(call, g0a.CallFile), []byte(`{"caller": "ua-a", "callee": "ua-b", "duration": "11m0s"}`), 0o644)); err != nil {
+			t.Fatal(err)
+		}
+		js, _, _ := judged(t)
+		if _, err := formal(dir, call); err != nil {
+			t.Fatal(err)
+		}
+		var got []runjson.ID
+		for _, j := range *js {
+			if strings.HasPrefix(string(j.ID), "m15-") {
+				got = append(got, j.ID)
+			}
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: judgments %q, want %q", caseID, got, want)
+		}
+	}
+}
+
 // With an empty Kamailio log, as g2path.sh keeps when kubectl logs fails,
 // or none, the run is judged with the record but its guard counts, and
 // path-kamailio-guards is void, so the attempt ends INVALID, not

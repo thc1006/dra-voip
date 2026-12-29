@@ -17,8 +17,10 @@ limitations under the License.
 package g2
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
+	"maps"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -68,6 +70,51 @@ func Refreshed(dir string) (fail, void error) {
 	}
 	moved, unseen := failOrVoid(callRefresh(call, r))
 	return errors.Join(fail, moved), errors.Join(void, unseen)
+}
+
+// RefreshedJudgments are Judgments of r, the formal run of M15-P2 in call,
+// with those of callRefresh and Throughout.
+func RefreshedJudgments(dir, call string, r runjson.Run) ([]runjson.Judgment, []runjson.File, error) {
+	js, files, err := Judgments(dir, call, r.Start, r.End)
+	c, cerr := g0a.ReadCall(call)
+	if err := cmp.Or(err, cerr); err != nil {
+		return nil, nil, err
+	}
+	gaps, heard, own := throughout(call, topology.G0a(), c)
+	caller, callee := runjson.ID(c.Caller+"-wav"), runjson.ID(c.Callee+"-wav")
+	return append(js, observed(callRefresh(call, r), "packets", r, "bridge-pcap"),
+		atGap(observed(heard, "pass", r, caller, callee), gaps, call, r), observed(own, "own-frequency", r, caller, callee)), files, nil
+}
+
+// lead is how long before a gap its cause may be: netem holds a packet for
+// up to 220 ms and the jitter buffer for up to 500 ms.
+const lead = time.Second
+
+// atGap is j, which fails if there are gaps, with the span of the start of a
+// gap, one that no maintenance window of r overlaps if there is one. A window
+// more than a second into a gap did not cause it. A gap that pjsua.log gives
+// no time cannot be laid to maintenance: j is of kind path.
+func atGap(j runjson.Judgment, gaps map[string][]gap, call string, r runjson.Run) runjson.Judgment {
+	for _, ua := range slices.Sorted(maps.Keys(gaps)) {
+		if len(gaps[ua]) == 0 {
+			continue
+		}
+		w0, _, err := playback(filepath.Join(call, ua, "out"), r.Start)
+		if err != nil {
+			j.Kind, j.MaintenanceSensitive = "path", false
+			j.Reasons = append(j.Reasons, reason("observation-requirement/m15-heard-throughout", errors.New(g0a.MaskText(call, err.Error()))))
+			return j
+		}
+		for _, g := range gaps[ua] {
+			from, to := w0.Add(g.from-lead), w0.Add(min(g.to, g.from+time.Second))
+			j.EvidenceFrom, j.EvidenceTo = &from, &to
+			r.Judgments = []runjson.Judgment{j}
+			if runjson.SetWindows(&r); len(r.Judgments[0].MaintenanceWindows) == 0 {
+				return j
+			}
+		}
+	}
+	return j
 }
 
 // failOrVoid is o as an error of its result, unless it holds.
