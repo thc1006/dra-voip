@@ -107,6 +107,7 @@ func TestCallB(t *testing.T) {
 		{"across a stall's edge", "void call b, ua-c to ua-d: in the bridge capture, no packet for 5", slices.Concat(cSent, without(dGot, 35.75, 36.25), dSent, cGot), steps, beats(28, 36)},
 		{"no beats", "void the calls' audio is not judged", slices.Concat(cSent, without(dGot, 30, 31), dSent, cGot), steps, ""},
 		{"in another stall", "fail call b, ua-c to ua-d: in the bridge capture, no packet for 1", slices.Concat(cSent, without(dGot, 37, 38), dSent, cGot), steps, beats(22, 30)},
+		{"after the last beat", "void call b, ua-c to ua-d: in the bridge capture, no packet for 4", slices.Concat(cSent, without(dGot, 38, 38.4), dSent, cGot), steps, beats(38, 301)},
 		{"ua-c paused", "void call b, ua-c to ua-d: in the bridge capture, no packet for 1.02s from ", slices.Concat(pause(cSent), pause(dGot), dSent, cGot), steps, beats(0, 0)},
 		{"ua-c paused, but ua-d did not ask", "fail call b, ua-c to ua-d: in the bridge capture, no packet for 1.02s from ", slices.Concat(told, pause(cSent), pause(dGot), dSent, cGot), steps, beats(0, 0)},
 		{"ua-d started late", "void call b, ua-d to ua-c: ua-d sent the relay RTP only from ", slices.Concat(cSent, dGot, without(dSent, 0, 25), without(cGot, 0, 25.001)), steps, beats(0, 0)},
