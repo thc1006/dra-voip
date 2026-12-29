@@ -1,0 +1,186 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g3
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/thc1006/dra-voip/test/e2e/g3/labfake"
+	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/capture/pcaptest"
+	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/lab"
+	"github.com/thc1006/dra-voip/test/media/runjson"
+	"github.com/thc1006/dra-voip/test/media/topology"
+)
+
+// writeTwoCalls writes a run to dir in which ua-a's call c1 through relay-1
+// and ua-c's c2 through relay-2 are answered at start and end with their
+// BYEs, in seconds since the epoch, after edits of its run.json, verdict
+// and topology.
+func writeTwoCalls(t *testing.T, dir string, start int64, byes [2]int64, edit func(*runjson.Run, *lab.FinalVerdict, *topology.Topology)) {
+	t.Helper()
+	old := analyzeCall
+	analyzeCall = func(string, topology.Topology, g0a.Call) []g0a.Check { return []g0a.Check{{Name: "sip caller user"}} }
+	t.Cleanup(func() { analyzeCall = old })
+	top := topology.G0b()
+	top.Sets = map[string]int{"ua-a": 1, "ua-c": 2}
+	r := runjson.Run{CaseID: "crosstalk", RunID: "20261227T100000Z-a1b2"}
+	v := lab.FinalVerdict{Schema: lab.VerdictSchema, RunID: string(r.RunID), OK: true}
+	for _, p := range lab.VerdictParts {
+		v.Parts = append(v.Parts, lab.VerdictPart{Name: p, OK: true})
+	}
+	kam := netip.AddrPortFrom(top.Kamailio.IP, top.SIPPort)
+	var udps []capture.UDP
+	for i, uas := range [][2]string{{"ua-a", "ua-b"}, {"ua-c", "ua-d"}} {
+		id, relay := fmt.Sprintf("c%d", i+1), runjson.NGRequest{Relay: fmt.Sprintf("relay-%d", i+1)}
+		var addrs [2]netip.AddrPort
+		for j, name := range uas {
+			ua, err := top.UA(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			addrs[j] = netip.AddrPortFrom(ua.IP, top.SIPPort)
+			d := replacement().Call.Directions[j]
+			d.CallID, d.From, d.To = id, runjson.Name(name), runjson.Name(uas[1-j])
+			r.Directions = append(r.Directions, d)
+		}
+		send := func(at int64, src, dst netip.AddrPort, first, cseq string) {
+			udps = append(udps, capture.UDP{At: time.Unix(at, 0), Src: src, Dst: dst, Payload: fmt.Appendf(nil,
+				"%s\r\nFrom: <sip:%s@x>;tag=f\r\nTo: <sip:%s@x>;tag=t\r\nCall-ID: %s\r\nCSeq: %s\r\nContent-Length: 0\r\n\r\n", first, uas[0], uas[1], id, cseq)})
+		}
+		send(start, addrs[0], kam, "INVITE sip:x@x SIP/2.0", "1 INVITE")
+		send(start, kam, addrs[0], "SIP/2.0 200 OK", "1 INVITE")
+		send(byes[i], addrs[0], kam, "BYE sip:x@x SIP/2.0", "2 BYE")
+		relay.At, relay.Command = time.Unix(start, 0), "answer"
+		r.NGRequests = append(r.NGRequests, relay)
+		relay.At, relay.Command = time.Unix(byes[i]+1, 0), "delete"
+		r.NGRequests = append(r.NGRequests, relay)
+	}
+	if edit != nil {
+		edit(&r, &v, &top)
+	}
+	files := map[string]string{}
+	for name, x := range map[string]any{"run.json": r, "lab/verdict.json": v, "topology.json": top} {
+		b, err := json.Marshal(x)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[filepath.Join(dir, name)] = string(b)
+	}
+	labfake.WriteFiles(t, files)
+	if err := os.MkdirAll(filepath.Join(dir, "capture"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	pcaptest.WriteUDP(t, filepath.Join(dir, "capture", "bridge.pcap"), udps)
+}
+
+// failPart makes the part of v fail with reason.
+func failPart(v *lab.FinalVerdict, part, reason string) {
+	v.OK = false
+	for i, p := range v.Parts {
+		if p.Name == part {
+			v.Parts[i] = lab.VerdictPart{Name: part, Reasons: []string{reason}}
+		}
+	}
+}
+
+// Each call of a run gets its own relay's NG requests, its directions, its
+// BYE and the run's errors, but not the other call's wait for its BYE.
+func TestTwoCalls(t *testing.T) {
+	const wait = "%s:5060 got no 200 for the BYE: not within 3m30s"
+	a, c := fmt.Sprintf(wait, "10.77.0.21"), fmt.Sprintf(wait, "10.77.0.23")
+	for _, tc := range []struct {
+		name string
+		edit func(*runjson.Run, *lab.FinalVerdict, *topology.Topology)
+		want [2]string // the failed checks of each call
+	}{
+		{"both ran", nil, [2]string{}},
+		{"one BYE without a 200", func(_ *runjson.Run, v *lab.FinalVerdict, _ *topology.Topology) {
+			failPart(v, "smoke", "execution/call: "+c)
+		}, [2]string{"", "run: execution/call: " + c}},
+		{"no BYE with a 200", func(_ *runjson.Run, v *lab.FinalVerdict, _ *topology.Topology) {
+			failPart(v, "smoke", "execution/call: "+a+"\n"+c)
+		}, [2]string{"run: execution/call: " + a, "run: execution/call: " + c}},
+		{"another error of the call", func(_ *runjson.Run, v *lab.FinalVerdict, _ *topology.Topology) {
+			failPart(v, "smoke", "execution/call: "+a+"\nua-d exited 1, want 0")
+		}, [2]string{"run: execution/call: " + a + "; ua-d exited 1, want 0", "run: execution/call: ua-d exited 1, want 0"}},
+		{"the lab's clocks", func(_ *runjson.Run, v *lab.FinalVerdict, _ *topology.Topology) {
+			failPart(v, "clock", "ua-1: x")
+		}, [2]string{"lab clock: not judged", "lab clock: not judged"}},
+	} {
+		dir := t.TempDir()
+		writeTwoCalls(t, dir, 1000, [2]int64{1180, 1190}, tc.edit)
+		var run runjson.Run
+		if err := readJSON(filepath.Join(dir, "run.json"), &run); err != nil {
+			t.Fatal(err)
+		}
+		calls, err := twoCalls(dir, run, 180*time.Second)
+		if err != nil || len(calls) != 2 {
+			t.Errorf("%s: twoCalls() = %d calls, %v; want 2", tc.name, len(calls), err)
+			continue
+		}
+		for i, call := range calls {
+			var failed []string
+			for _, s := range call.Smoke {
+				if !s.OK {
+					failed = append(failed, s.Name+": "+s.Error)
+				}
+			}
+			relay, deletes := relayDeletes(call)
+			if got := strings.Join(failed, ", "); got != tc.want[i] || call.Resolved.CallIDs[0] != fmt.Sprintf("c%d", i+1) || len(call.Directions) != 2 ||
+				firstBYE(call).Unix() != []int64{1180, 1190}[i] || relay != fmt.Sprintf("relay-%d", i+1) || len(call.NGRequests) != 2 || len(deletes) != 1 {
+				t.Errorf("%s: call %d is %q at %q, BYE %v, %d directions, NG %+v, failed %q; want its own, failed %q",
+					tc.name, i, call.Resolved.CallIDs[0], relay, firstBYE(call), len(call.Directions), call.NGRequests, got, tc.want[i])
+			}
+		}
+	}
+}
+
+// Calls on one relay, another run's verdict, or a file that is cut or
+// missing are an error.
+func TestTwoCallsUnread(t *testing.T) {
+	type edit = func(*runjson.Run, *lab.FinalVerdict, *topology.Topology)
+	unread := func(name string, e edit, spoil func(dir string) error) {
+		dir := t.TempDir()
+		writeTwoCalls(t, dir, 1000, [2]int64{1180, 1190}, e)
+		if err := spoil(dir); err != nil {
+			t.Fatal(err)
+		}
+		var run runjson.Run
+		if err := readJSON(filepath.Join(dir, "run.json"), &run); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := twoCalls(dir, run, 180*time.Second); err == nil {
+			t.Errorf("%s: twoCalls() gave no error", name)
+		}
+	}
+	whole := func(string) error { return nil }
+	unread("one relay", func(_ *runjson.Run, _ *lab.FinalVerdict, top *topology.Topology) { top.Sets["ua-c"] = 1 }, whole)
+	unread("another run's verdict", func(_ *runjson.Run, v *lab.FinalVerdict, _ *topology.Topology) { v.RunID = "20261227T100000Z-ffff" }, whole)
+	for _, file := range []string{"topology.json", "lab/verdict.json", "capture/bridge.pcap"} {
+		unread(file+" cut", nil, func(dir string) error { return os.Truncate(filepath.Join(dir, file), 10) })
+		unread(file+" missing", nil, func(dir string) error { return os.Remove(filepath.Join(dir, file)) })
+	}
+}
