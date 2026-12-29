@@ -643,22 +643,25 @@ func TestNoteDrops(t *testing.T) {
 {"id": "bye-b-off", "kind": "unblock", "host": "lab-host", "rule": "count", "observed": true, "readings": "bye-b-off-readings"}]`
 	readings := map[string]string{"bye-b.readings.txt": "1 2\n", "bye-b-off.readings.txt": "3 4\n"}
 	for _, tc := range []struct {
-		name, faults, lost string
-		injections, files  int
-		err                string
+		name, sub, faults, lost string
+		injections, files       int
+		err                     string
 	}{
-		{"none", "", "", 0, 0, ""},
-		{"whole", faults, "", 2, 3, ""},
-		{"cut", faults[:len(faults)-9], "", 0, 0, "injections/faults.json: "},
-		{"no readings of a drop", faults, "bye-b.readings.txt", 2, 2, "bye-b.readings.txt: no such file"},
+		{"none", "", "", "", 0, 0, ""},
+		{"whole", "", faults, "", 2, 3, ""},
+		{"whole, of cut_ua", "cut", faults, "", 2, 3, ""},
+		{"cut", "", faults[:len(faults)-9], "", 0, 0, "injections/faults.json: "},
+		{"cut, of cut_ua", "cut", faults[:len(faults)-9], "", 0, 0, "cut/injections/faults.json: "},
+		{"no readings of a drop", "", faults, "bye-b.readings.txt", 2, 2, "bye-b.readings.txt: no such file"},
+		{"no readings of a drop, of cut_ua", "cut", faults, "bye-b.readings.txt", 2, 2, "bye-b.readings.txt: no such file"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			if tc.faults != "" {
-				files := map[string]string{filepath.Join(dir, "injections", "faults.json"): tc.faults}
+				files := map[string]string{filepath.Join(dir, tc.sub, "injections", "faults.json"): tc.faults}
 				for name, text := range readings {
 					if name != tc.lost {
-						files[filepath.Join(dir, "injections", name)] = text
+						files[filepath.Join(dir, tc.sub, "injections", name)] = text
 					}
 				}
 				labfake.WriteFiles(t, files)
