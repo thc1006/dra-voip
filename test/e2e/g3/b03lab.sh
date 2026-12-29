@@ -144,7 +144,7 @@ our_changes() {
   mark "relay-3 and relay-4 are added"
   sockets added
   mark "relay-3 and relay-4 are deleted"
-  for p in relay-3 relay-4; do k delete -n "$ns" relay "$p"; done
+  k delete -n "$ns" pod relay-3 relay-4 --wait=false
   for p in relay-3 relay-4; do wait_for 180 "relay_ended ${uids[$p]}"; done
   mark removed
 }
@@ -166,7 +166,8 @@ beside() {
 top=$out
 jq -n --arg mode "$mode" --argjson before "$before" --argjson after "$after" '{mode: $mode, before: $before, after: $after}' >"$out/plan.json"
 uid=$(claim_uid "$ns" relay-1)
-k delete -n "$ns" relay relay-1
+# A deleted Relay leaves its Pod, and a deleted Pod is not created again.
+k delete -n "$ns" pod relay-1 --wait=false
 wait_for 180 "relay_ended $uid"
 beside ours kubevoip_changes
 kv_login

@@ -68,7 +68,9 @@ case "$*" in
 *"resourceclaim -o json claim"*) echo '{"metadata": {"uid": "u1"}}' ;;
 *annotations.dra*voip/grant*) echo u1 ;;
 *setauthorities*) echo '{"items": [{"spec": {"claimUID": "u1", "candidate": true, "revision": 1}, "status": {"revision": 1, "readBack": "Matched"}}]}' ;;
-*relayepochs*) echo '{"items": [{"spec": {"claimUID": "u1"}, "status": {"node": {"phase": "Ended"}}}]}' ;;
+# A deleted Relay leaves its Pod, so only the Pod's delete ends the epoch.
+*relayepochs*) p=Registrable; ! grep -q "delete -n voip-ns1 pod relay-" "$LAB_STATE/calls" || p=Ended
+  echo '{"items": [{"spec": {"claimUID": "u1"}, "status": {"node": {"phase": "'$p'"}}}]}' ;;
 *) echo '{"items": []}' ;;
 esac
 `)
@@ -85,11 +87,11 @@ esac
 				t.Fatalf("b03lab.sh: %v\n%s", err, b)
 			}
 			b, _ := os.ReadFile(log)
-			want := []string{"delete -n voip-ns1 relay relay-1\n", "-out " + out + "/ours/call -limit 30m\n", "taint node worker-a dravoip.test/kubevoip:NoSchedule\n"}
+			want := []string{"delete -n voip-ns1 pod relay-1 --wait=false\n", "-out " + out + "/ours/call -limit 30m\n", "taint node worker-a dravoip.test/kubevoip:NoSchedule\n"}
 			want = append(want, tc.add...)
 			want = append(want, tc.back...)
 			want = append(want, "sipcase ended the call\n", "-out "+out+"/kubevoip/call -registrar 10.77.0.240 -realm home -password pw -number 102 -limit 30m\n",
-				"create -f -\n", "create -f -\n", "delete -n voip-ns1 relay relay-3\n", "delete -n voip-ns1 relay relay-4\n", "sipcase ended the call\n",
+				"create -f -\n", "create -f -\n", "delete -n voip-ns1 pod relay-3 relay-4 --wait=false\n", "sipcase ended the call\n",
 				"cmd/expansion -since 20", " -call call "+out+"/ours\n", " -call call "+out+"/kubevoip\n")
 			if !labfake.InOrder(string(b), want) {
 				t.Errorf("b03lab.sh's calls are not %q in order:\n%s", want, b)
