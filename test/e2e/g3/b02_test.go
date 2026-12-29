@@ -35,6 +35,7 @@ func b02Run() map[string]string {
 		return at(s).Format(time.RFC3339Nano) + ` {"type":"MODIFIED","object":` + object + "}\n"
 	}
 	files := map[string]string{
+		"plan.json": `{"arm": "dra"}`, "install.txt": "g2 seed=7 relays blocks=2\n",
 		"watch-whole": "", "call/until": at(7.98).Format(time.RFC3339Nano) + "\n", "added-media": "10.77.0.11:20512-20767\n",
 		"relays-watch.json": line(1, `{"metadata":{"name":"relay-3","uid":"r3","resourceVersion":"1"}}`),
 		"claims-watch.json": line(0, `{"metadata":{"name":"c1","uid":"c1","resourceVersion":"1","ownerReferences":[{"uid":"p1"}]},"status":{"allocation":{}}}`) +
@@ -94,7 +95,7 @@ func TestB01(t *testing.T) {
 		}, "b01-added fail", false},
 		{"baseline, no Pods", "baseline", func(f map[string]string) { named(f); f["pods-watch.json"] = "" }, "b01-added void b01-first-call void", false},
 		{"another arm", "kubevoip", plan("kubevoip"), "", true},
-		{"no plan", "dra", func(map[string]string) {}, "", true},
+		{"no plan", "dra", func(f map[string]string) { delete(f, "plan.json") }, "", true},
 		{"dra in baseline", "baseline", plan("dra"), "", true},
 		{"baseline in dra", "dra", named, "", true},
 		{"dra, baseline installed", "dra", install(plan("dra"), "g2 baseline\n"), "", true},
@@ -338,7 +339,7 @@ func TestB02(t *testing.T) {
 		{"no exit status", []func(map[string]string){drop("call/ua-b/out/exit-status")}, map[string]string{kept: "void"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir, files := t.TempDir(), b02Run()
+			dir, files := filepath.Join(t.TempDir(), "dra"), b02Run()
 			for _, edit := range tc.edits {
 				edit(files)
 			}
@@ -360,6 +361,95 @@ func TestB02(t *testing.T) {
 			}
 			if len(obs) != 3 || fmt.Sprint(got) != fmt.Sprint(tc.want) {
 				t.Errorf("B02 = %+v, want 3 rows and only %v not to hold", obs, tc.want)
+			}
+		})
+	}
+}
+
+// The arms with KubeVoIP measure what came of replica 2: an observation
+// holds with what KubeVoIP did not do as its reasons, and only missing
+// evidence voids it.
+func TestB02KubeVoIP(t *testing.T) {
+	line := func(s float64, object string) string {
+		return at(s).Format(time.RFC3339Nano) + ` {"type":"MODIFIED","object":` + object + "}\n"
+	}
+	kubevoip := func() map[string]string {
+		f := b02Run()
+		f["plan.json"], f["install.txt"] = `{"arm": "kubevoip-widen"}`, "g2 seed=7 blocks=2 kubevoip\n"
+		f["mediarelays-watch.json"] = line(0, `{"metadata":{"name":"relay","uid":"m","resourceVersion":"1"},"spec":{"replicas":2}}`) +
+			line(1, `{"metadata":{"name":"relay","uid":"m","resourceVersion":"2"},"spec":{"replicas":3}}`)
+		f["deployments-watch.json"] = line(0, `{"metadata":{"name":"relay-rtpengine-1","uid":"d1","resourceVersion":"1"}}`) +
+			line(2, `{"metadata":{"name":"relay-rtpengine-2","uid":"d2","resourceVersion":"3"}}`)
+		f["endpointslices-watch.json"] = line(3, `{"metadata":{"name":"e2","uid":"e2","resourceVersion":"5"}}`)
+		f["pods-watch.json"] = line(3, `{"metadata":{"name":"p2","uid":"p2","resourceVersion":"4","labels":{"app.kubernetes.io/instance":"relay-2"}},`+
+			`"status":{"conditions":[{"type":"Ready","status":"True"}]}}`)
+		return f
+	}
+	noReady := func(f map[string]string) {
+		f["pods-watch.json"] = strings.ReplaceAll(f["pods-watch.json"], `"True"`, `"False"`)
+	}
+	silent := func(f map[string]string) {
+		l := strings.SplitAfter(f["call/ua-b/out/rtp-in.tsv"], "\n")
+		f["call/ua-b/out/rtp-in.tsv"] = strings.Join(append(l[:100:100], l[120:]...), "")
+	}
+	// probed has 30 probes after replica 2 was Ready, all as probe 3, which
+	// went through an old replica, and no other.
+	probed := func(f map[string]string) {
+		f["probes.tsv"] = ""
+		for i := 3; i < 33; i++ {
+			f["probes.tsv"] += fmt.Sprintf("%d\t%s\n", i, at(63).Format(time.RFC3339Nano))
+			for _, l := range []string{"ua-c/out/rtp-in.tsv", "ua-c/out/rtp-out.tsv", "ua-c/out/exit-status", "ua-d/out/rtp-in.tsv", "ua-d/out/rtp-out.tsv", "ua-d/out/exit-status"} {
+				f[fmt.Sprintf("probes/%d/%s", i, l)] = f["probes/3/"+l]
+			}
+		}
+	}
+	nonePassed := func(f map[string]string) {
+		for _, l := range []string{"ua-c/out/rtp-in.tsv", "ua-c/out/rtp-out.tsv", "ua-d/out/rtp-in.tsv", "ua-d/out/rtp-out.tsv"} {
+			f["probes/3/"+l] = ""
+		}
+		probed(f)
+	}
+	for _, tc := range []struct {
+		name, dir string
+		edit      func(map[string]string)
+		want      string // each row that has reasons, and its result
+		err       bool
+	}{
+		{"all of it", "kubevoip-widen", func(map[string]string) {}, "", false},
+		{"the other arm", "kubevoip-replicas", func(f map[string]string) { f["plan.json"] = `{"arm": "kubevoip-replicas"}` }, "", false},
+		{"a gap in the call", "kubevoip-widen", silent, "b02-call-kept holds", false},
+		{"a gap in the call, its end not noted", "kubevoip-widen", func(f map[string]string) { silent(f); delete(f, "call/until") }, "b02-call-kept void", false},
+		{"no exit status, so logs that may lack lines", "kubevoip-widen", func(f map[string]string) { silent(f); delete(f, "call/ua-a/out/exit-status") }, "b02-call-kept void", false},
+		{"no probe through replica 2", "kubevoip-widen", probed, "b02-first-call holds", false},
+		{"no probe passed at all", "kubevoip-widen", nonePassed, "b02-first-call void", false},
+		{"never Ready", "kubevoip-widen", func(f map[string]string) { noReady(f); f["gave-up"] = at(301).Format(time.RFC3339Nano) + "\n" },
+			"b02-added holds b02-first-call holds", false},
+		{"not Ready, a wait that broke off", "kubevoip-widen", noReady, "b02-added void b02-first-call void", false},
+		{"an empty watch of Deployments", "kubevoip-widen", func(f map[string]string) { f["deployments-watch.json"] = "" }, "b02-added void", false},
+		{"no request seen", "kubevoip-widen", func(f map[string]string) { f["mediarelays-watch.json"] = "" },
+			"b02-added void b02-first-call void b02-call-kept void", false},
+		{"KubeVoIP not installed", "kubevoip-widen", func(f map[string]string) { f["install.txt"] = "g2 seed=7\n" }, "", true},
+		{"KubeVoIP in dra", "dra", func(f map[string]string) { f["plan.json"] = `{"arm": "dra"}` }, "", true},
+		{"another arm", "kubevoip", func(f map[string]string) { f["plan.json"] = `{"arm": "kubevoip"}` }, "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, files := filepath.Join(t.TempDir(), tc.dir), kubevoip()
+			tc.edit(files)
+			for f, s := range files {
+				writeFile(t, filepath.Join(dir, f), s)
+			}
+			obs, err := B02(dir)
+			var got []string
+			for _, o := range obs {
+				if len(o.Reasons) > 0 {
+					got = append(got, o.Kind+" "+string(o.Result))
+				}
+				if s := fmt.Sprint(o.Reasons); strings.HasPrefix(tc.name, "a gap") && o.Kind == "b02-call-kept" && !strings.Contains(s, "arrived for") {
+					t.Errorf("%s does not give the gap: %q", o.Kind, s)
+				}
+			}
+			if strings.Join(got, " ") != tc.want || (err != nil) != tc.err || err == nil && len(obs) != 3 {
+				t.Errorf("B02 = %+v, %v; want reasons only for %q, an error %v", obs, err, tc.want, tc.err)
 			}
 		})
 	}
