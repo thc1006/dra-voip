@@ -93,12 +93,16 @@ kv_login() {
   login=(-registrar "$ip" -realm home -password "$pw")
 }
 
-# kv_replicas N holds when the gateway's configuration has N relays, and
-# each Deployment of KubeVoIP runs only Pods of its last version, all
-# available.
-kv_replicas() {
+# kv_gateway N holds when the gateway's configuration has N relays.
+kv_gateway() {
   k get -n "$kv_ns" configmap home-sip-gateway-config -o json |
-    jq -e --argjson n "$1" '[.data["kamailio.cfg"] | scan("relay-rtpengine-([0-9]+)\\.")[0]] | unique | length == $n' &&
+    jq -e --argjson n "$1" '[.data["kamailio.cfg"] | scan("relay-rtpengine-([0-9]+)\\.")[0]] | unique | length == $n'
+}
+
+# kv_replicas N holds when kv_gateway N does, and each Deployment of
+# KubeVoIP runs only Pods of its last version, all available.
+kv_replicas() {
+  kv_gateway "$1" &&
     k get -n "$kv_ns" deployments -o json | jq -e --argjson n "$1" '
       ([.items[] | select(.metadata.name | startswith("relay-rtpengine-"))] | length) == $n and
       all(.items[]; .spec.replicas as $r | .metadata.generation as $g | .status |

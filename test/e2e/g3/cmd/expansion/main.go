@@ -23,9 +23,13 @@ limitations under the License.
 // A probe call that could not be judged is marked "unread", its reason
 // goes to stderr, and the exit status is 1. With -call, the directory in DIR of the call in
 // progress between ua-a and ua-b, it also gives the longest gap in the
-// media of each direction from the request to the time in CALL/until.
+// media of each direction from the request to the time in CALL/until. With
+// -since, it gives those gaps from TIME on, in RFC 3339, and reads no
+// watch.
 //
 // Usage: expansion [-baseline | -kubevoip REPLICA] [-media IP:START-END] [-call CALL] DIR NAME
+//
+//	expansion -since TIME -call CALL DIR
 package main
 
 import (
@@ -36,13 +40,14 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/thc1006/dra-voip/test/e2e/g3"
 )
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
-const usage = "usage: expansion [-baseline | -kubevoip REPLICA] [-media IP:START-END] [-call CALL] DIR NAME"
+const usage = "usage: expansion [-baseline | -kubevoip REPLICA] [-media IP:START-END] [-call CALL] DIR NAME\n       expansion -since TIME -call CALL DIR"
 
 func run(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("expansion", flag.ContinueOnError)
@@ -56,10 +61,18 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return err
 	})
 	call := fs.String("call", "", "the call in progress")
+	var since time.Time
+	fs.Func("since", "the time from which the call's gaps count", func(s string) (err error) {
+		since, err = time.Parse(time.RFC3339Nano, s)
+		return err
+	})
 	err := fs.Parse(args)
+	if err == nil && !since.IsZero() && *call != "" && fs.NArg() == 1 && fs.NFlag() == 2 {
+		return gaps(filepath.Join(fs.Arg(0), *call), since, stdout, stderr)
+	}
 	kubevoip := false
 	fs.Visit(func(f *flag.Flag) { kubevoip = kubevoip || f.Name == "kubevoip" })
-	if err != nil || fs.NArg() != 2 || kubevoip && (*baseline || *replica < 0) {
+	if err != nil || fs.NArg() != 2 || !since.IsZero() || kubevoip && (*baseline || *replica < 0) {
 		_, _ = fmt.Fprintln(stderr, usage)
 		return 2
 	}
@@ -92,6 +105,20 @@ func run(args []string, stdout, stderr io.Writer) int {
 		err = json.NewEncoder(stdout).Encode(e)
 	}
 	err = errors.Join(err, perr, gerr)
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, err)
+		return 1
+	}
+	return 0
+}
+
+// gaps writes the gaps of the call in dir from since on.
+func gaps(dir string, since time.Time, stdout, stderr io.Writer) int {
+	g, err := g3.CallGaps(dir, since)
+	err = errors.Join(json.NewEncoder(stdout).Encode(struct {
+		Since time.Time `json:"since"`
+		Gaps  []g3.Gap  `json:"gaps"`
+	}{since, g}), err)
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, err)
 		return 1
