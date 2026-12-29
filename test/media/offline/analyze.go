@@ -367,6 +367,9 @@ func points(in Input) ([]seen, sights, error) {
 	for _, p := range pts {
 		sight.legs[p.ID], _ = rtp.Group(p.ID, p.udps)
 		sight.first = cmp.Or(sight.first, p.ID)
+		if slices.ContainsFunc(p.sealed, func(u capture.UDP) bool { return srtp.IsSRTP(u.Payload) }) {
+			sight.srtp = append(sight.srtp, p.ID)
+		}
 	}
 	for host, id := range in.HostPoints {
 		if _, ok := sight.legs[id]; !ok {
@@ -425,10 +428,12 @@ func uaHealth(r runjson.Run, s sights) []runjson.CaptureHealth {
 
 // sights are the RTP legs each capture point saw, by its ID, and the
 // point that sees each host's own traffic; first for a host not in hosts.
+// srtp are the points that saw SRTP, opened or not.
 // noHost are the points of VMs without a host of the topology.
 // lost has a reason for each flow through in.NAT that its inside lacks.
 type sights struct {
 	legs   map[string][]rtp.Leg
+	srtp   []string
 	hosts  map[string]string
 	noHost []string
 	first  string

@@ -49,14 +49,14 @@ func voidUnseen(hs []runjson.CaptureHealth, js []judge.Judgment, t topology.Topo
 // idle reports whether id is a tap at relays of t that gets no RTP of the
 // call with legs l: the SDPs name relays at other taps, or a variant gives
 // each relay here the wrong address. The tap of a VM without a host of t is
-// idle for a call by other relays only if it saw no RTP at all.
+// idle for a call by other relays only if it saw no RTP or SRTP at all.
 func (s sights) idle(t topology.Topology, id string, l judge.Legs) bool {
 	here := slices.DeleteFunc(slices.Clone(t.Relays), func(r topology.Relay) bool { return s.hosts[r.Name] != id })
 	other := func(e judge.Endpoint) bool {
 		return slices.ContainsFunc(t.Relays, func(r topology.Relay) bool { return s.hosts[r.Name] != "" && s.hosts[r.Name] != id && r.InMedia(e.RTP) })
 	}
 	if slices.Contains(s.noHost, id) {
-		return len(s.legs[id]) == 0 && other(l.RelayForCaller) && other(l.RelayForCallee)
+		return len(s.legs[id]) == 0 && !slices.Contains(s.srtp, id) && other(l.RelayForCaller) && other(l.RelayForCallee)
 	}
 	right := func(r topology.Relay) bool { return r.IP != g0a.WrongAdvertisedIP }
 	return len(here) > 0 && (!slices.ContainsFunc(here, right) || other(l.RelayForCaller) && other(l.RelayForCallee))

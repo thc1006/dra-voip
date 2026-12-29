@@ -504,6 +504,49 @@ func TestVoidUnseenNoHost(t *testing.T) {
 	}
 }
 
+// Over SRTP, the tap of a worker without a relay is idle only if it saw no
+// SRTP packet, opened or not.
+func TestVoidUnseenNoHostSRTP(t *testing.T) {
+	uaA, b := netip.MustParseAddrPort("10.77.0.21:4000"), netip.MustParseAddrPort("10.77.0.12:20000")
+	key, other := make([]byte, srtp.KeyLen), bytes.Repeat([]byte{1}, srtp.KeyLen)
+	pkt := append([]byte{0x80, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 7}, make([]byte, 160)...)
+	padded := protect(t, other, pkt)
+	padded[0] |= 0x20
+	padded[len(padded)-1] = 0
+	at := func(s string) judge.Endpoint { return judge.Endpoint{RTP: netip.MustParseAddrPort(s)} }
+	by1 := callLegs{Legs: judge.Legs{RelayForCaller: at("10.77.0.11:20000"), RelayForCallee: at("10.77.0.11:20002")}}
+	for _, tc := range []struct {
+		name string
+		key  []byte // ua-a's
+		saw  []byte
+		want judge.Result
+	}{
+		{"SRTP", key, protect(t, key, pkt), judge.Void},
+		{"SRTP with a wrong tag", key, protect(t, other, pkt), judge.Void},
+		{"SRTP with a wrong tag and the padding bit", key, padded, judge.Void},
+		{"SRTP with the padding bit, key not known", nil, padded, judge.Void},
+		{"SRTCP with a wrong tag", key, append([]byte{0x80, 200, 0, 1, 0, 0, 0, 7}, make([]byte, 14)...), judge.Holds},
+		{"DTLS", key, append([]byte{22, 0xfe, 0xfd}, make([]byte, 20)...), judge.Holds},
+	} {
+		dir := t.TempDir()
+		writePcap(t, dir, "a.pcap", []capture.UDP{{At: t0, Src: uaA, Dst: b, Payload: protect(t, key, pkt)}})
+		writePcap(t, dir, "b.pcap", []capture.UDP{{At: t0, Src: uaA, Dst: b, Payload: tc.saw}})
+		_, s, err := points(Input{Dir: dir, NoHost: []string{"tap-worker-b"},
+			Points: []Point{{ID: "tap-ua-1", Path: "a.pcap"}, {ID: "tap-worker-b", Path: "b.pcap"}},
+			Keys:   func([]capture.UDP) (srtp.Keys, error) { return srtp.Keys{uaA: tc.key}, nil }})
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.hosts = map[string]string{"relay-1": "tap-worker-a"}
+		hs := []runjson.CaptureHealth{{Capture: "tap-worker-b", Drops: runjson.Drops{OK: true}}}
+		js := []judge.Judgment{{Direction: judge.Direction{CallID: "1"}, Kind: judge.Packets, Result: judge.Holds, Evidence: []string{"tap-worker-b"}}}
+		voidUnseen(hs, js, topology.G0b(), s, func(string) bool { return true }, "1", map[string]judge.Interval{}, map[string]callLegs{"1": by1})
+		if js[0].Result != tc.want {
+			t.Errorf("%s: %s %q, want %s", tc.name, js[0].Result, js[0].Reasons, tc.want)
+		}
+	}
+}
+
 // TestAnalyzeNoHost judges a call by relay-1 with the tap of a worker that
 // has no relay and saw no packet. The checks there hold only if its capture
 // ran from before the INVITE until a second after the BYE and is whole.
