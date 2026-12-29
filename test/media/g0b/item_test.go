@@ -140,6 +140,7 @@ func TestFormalJitterBuffer(t *testing.T) {
 		{"N01", "preserve", "formal", formal, 2, "160"},
 		{"X01", "first", "formal", formal, 3, "160"},
 		{"X01", "second", "formal", formal, 3, "160"},
+		{"M15-P2", "update", "formal", formal, 2, "160"},
 		{"crosstalk", "different-relay", "formal", formal, 4, "160"},
 		{"M20", "stop-relay", "formal", formal, 4, "160"},
 		{"M01", "", "formal", lab.Netem{DelayMs: 150, JitterMs: 20}, 2, "40"},

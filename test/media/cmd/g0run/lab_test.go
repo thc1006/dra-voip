@@ -327,16 +327,32 @@ func TestLabVariantX01(t *testing.T) {
 	}
 }
 
-// Nor is M15-P2.
+// Nor is M15-P2, which runs as X01 does.
 func TestLabVariantM15P2(t *testing.T) {
 	args := []string{"variant", "-case", "M15-P2", "-variant", "update", "-oracle", "f", "-state", "s", "-out", "o", "-purpose"}
 	a, err := parseLab(append(slices.Clone(args), "check", "-g2", "g"))
 	if err != nil || a.item == nil || a.item.CaseID != "M15-P2" || a.item.Declared != "pass" {
 		t.Errorf("parseLab() = %+v, %v; want M15-P2 update, declared pass", a.item, err)
 	}
-	for _, more := range [][]string{{"check"}, {"baseline", "-g2", "g"}, {"formal", "-g2", "g", "-plan", "f"}} {
-		if _, err := parseLab(append(slices.Clone(args), more...)); err == nil || !strings.Contains(err.Error(), "M15-P2 runs only with") {
-			t.Errorf("parseLab(-purpose %q) error %v, want M15-P2 refused", more, err)
+	formal := "formal -g2 g -plan p -series 2 -attempt 3 -netem-delay-ms 150 -netem-jitter-ms 70"
+	a, err = parseLab(append(slices.Clone(args), strings.Fields(formal)...))
+	if err != nil || a.item == nil || a.item.Purpose != "formal" || a.item.Series != 2 || a.item.Attempt != 3 || *a.item.Netem != (lab.Netem{DelayMs: 150, JitterMs: 70}) || a.plan != "p" {
+		t.Errorf("parseLab(-purpose %s) = %+v, %v; want attempt 3 of series 2 under its netem", formal, a.item, err)
+	}
+	for _, tc := range []struct{ more, why string }{
+		{"check", "M15-P2 needs -g2"},
+		{"formal -plan p", "M15-P2 needs -g2"},
+		{"formal -g2 g -netem-jitter-ms 70", "-purpose formal needs -g2 and -plan"},
+		{"formal -g2 g -plan p", "needs -netem-delay-ms 150 and -netem-jitter-ms 70"},
+		{"formal -g2 g -plan p -netem-delay-ms 1 -netem-jitter-ms 0", "needs -netem-delay-ms 150 and -netem-jitter-ms 70"},
+		{"formal -g2 g -plan p -netem-jitter-ms 20", "needs -netem-delay-ms 150 and -netem-jitter-ms 70"},
+		{"check -g2 g -plan p", "-plan, -series and -attempt are for -purpose formal"},
+		{"baseline -g2 g", "M15-P2 runs only with -purpose check or formal"},
+		{"calibration -g2 g", "M15-P2 runs only with -purpose check or formal"},
+		{"robustness -g2 g", "M15-P2 runs only with -purpose check or formal"},
+	} {
+		if _, err := parseLab(append(slices.Clone(args), strings.Fields(tc.more)...)); err == nil || !strings.Contains(err.Error(), tc.why) {
+			t.Errorf("parseLab(-purpose %s) error %v, want %q", tc.more, err, tc.why)
 		}
 	}
 }
