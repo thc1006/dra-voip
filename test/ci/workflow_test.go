@@ -2009,6 +2009,7 @@ func TestG2PathRecord(t *testing.T) {
 		"rt/c/exits.txt":                        "warm exit 1 after 9 s\npath exit 0 after 8 s\n",
 		"rt/c/path.log":                         "100 demo: the call\n101 ok\n",
 		"rt/c/path/verdict.txt":                 "path: PASS\n",
+		"rt/c/path/record/run.json":             "{\"seed\": 7}\n",
 		"rt/c/path/ng.journal":                  "j\n",
 		"rt/c/path/digests.txt":                 "localhost:5000/relay@sha256:3\n",
 		"rt/c/path/cluster/kubeconfig":          "secret\n",
@@ -2030,13 +2031,17 @@ func TestG2PathRecord(t *testing.T) {
 		}
 	}
 	summary := filepath.Join(dir, "summary")
-	cmd := exec.Command("bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", "docker() { echo sha256:9; }\nuname() { echo 6.8.0-1-azure; }\n"+run)
-	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "RUNNER_TEMP="+filepath.Join(dir, "rt"), "CLUSTER=c", "CASES=path", "GITHUB_STEP_SUMMARY="+summary,
-		"GITHUB_SHA=abc", "DEMO_SEED=7", "GITHUB_RUN_ID=9", "GITHUB_RUN_ATTEMPT=2")
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("step failed: %v; output: %s", err, out)
+	record := func() {
+		t.Helper()
+		cmd := exec.Command("bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", "docker() { echo sha256:9; }\nuname() { echo 6.8.0-1-azure; }\n"+run)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "RUNNER_TEMP="+filepath.Join(dir, "rt"), "CLUSTER=c", "CASES=path", "GITHUB_STEP_SUMMARY="+summary,
+			"GITHUB_SHA=abc", "DEMO_SEED=7", "GITHUB_RUN_ID=9", "GITHUB_RUN_ATTEMPT=2")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("step failed: %v; output: %s", err, out)
+		}
 	}
+	record()
 	entries, err := os.ReadDir(filepath.Join(work, "record"))
 	if err != nil {
 		t.Fatal(err)
@@ -2046,7 +2051,7 @@ func TestG2PathRecord(t *testing.T) {
 		got = append(got, e.Name())
 	}
 	want := []string{"images.txt", "modules-path-after.txt", "modules-path-before.txt", "modules-path-diff.txt",
-		"modules-warm-after.txt", "modules-warm-before.txt", "modules-warm-diff.txt", "run.txt", "timings.txt", "verdict-path.txt"}
+		"modules-warm-after.txt", "modules-warm-before.txt", "modules-warm-diff.txt", "run-path.json", "run.txt", "timings.txt", "verdict-path.txt"}
 	if !slices.Equal(got, want) {
 		t.Errorf("record holds %q, want %q", got, want)
 	}
@@ -2055,16 +2060,28 @@ func TestG2PathRecord(t *testing.T) {
 		"timings.txt":            "warm exit 1 after 9 s\npath exit 0 after 8 s\n100 path the call\n",
 		"modules-warm-diff.txt":  "1a2\n> nf_conntrack\n",
 		"modules-warm-after.txt": "bridge\nnf_conntrack\n",
+		"run-path.json":          "{\"seed\": 7}\n",
 	} {
 		if b, _ := os.ReadFile(filepath.Join(work, "record", name)); string(b) != want {
 			t.Errorf("%s: %q, want %q", name, b, want)
 		}
 	}
 	s, _ := os.ReadFile(summary)
-	for _, want := range []string{"Commit abc, seed 7, run 9, attempt 2.", "path: PASS", "  ng.journal\n", "> nf_conntrack\n"} {
+	for _, want := range []string{"Commit abc, seed 7, run 9, attempt 2.", "path: PASS", "warm: no run.json", "  ng.journal\n", "> nf_conntrack\n"} {
 		if !strings.Contains(string(s), want) {
 			t.Errorf("summary %q lacks %q", s, want)
 		}
+	}
+
+	// A warm-up run that got as far as its run.json leaves it too.
+	const warm = "{\"seed\": 8}\n"
+	p := filepath.Join(work, "warm/record/run.json")
+	if err := errors.Join(os.MkdirAll(filepath.Dir(p), 0o755), os.WriteFile(p, []byte(warm), 0o644)); err != nil {
+		t.Fatal(err)
+	}
+	record()
+	if b, err := os.ReadFile(filepath.Join(work, "record/run-warm.json")); err != nil || string(b) != warm {
+		t.Errorf("run-warm.json: %q, %v, want %q", b, err, warm)
 	}
 }
 
