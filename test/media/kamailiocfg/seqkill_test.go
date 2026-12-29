@@ -30,6 +30,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -150,7 +152,12 @@ func TestSequenceKilledApply(t *testing.T) {
 			t.Errorf("seed %d run %d: next executor: %v; record of set 7 %+v, %v; cand 7 %q; want revision %d applied",
 				seed, run, err, r.Sets[7], lerr, k.value("cand", 7), a.set.Spec.Revision)
 		}
-		if errs := k.logErrors(&seen, run == runs-1); len(errs) > 0 {
+		// Kamailio logs these two lines when the kill came before its reply.
+		errs := slices.DeleteFunc(k.logErrors(&seen, run == runs-1), func(l string) bool {
+			return strings.HasSuffix(l, " tsend_datagram_ev: failed to send: (32) Broken pipe\n") ||
+				strings.HasSuffix(l, " rpc_send: send failed\n")
+		})
+		if len(errs) > 0 {
 			t.Errorf("seed %d run %d: kamailio logged %q", seed, run, errs)
 		}
 		if t.Failed() {
