@@ -19,6 +19,7 @@ limitations under the License.
 package node
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding"
@@ -35,6 +36,7 @@ import (
 
 	bolt "go.etcd.io/bbolt"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 
 	"github.com/thc1006/dra-voip/internal/fault"
 	"github.com/thc1006/dra-voip/internal/files"
@@ -282,9 +284,10 @@ func (e *RowError) Error() string {
 // with its blocks Quarantined, rows 3, 9, 10 and 13 isolate its blocks,
 // 3, 9 and 10 with a conflict, as do 10 and 13 below row 4 without one,
 // which is frozen otherwise, row 3 then refuses the record, row 11 goes
-// on to row 12, and row 12 is the normal case, where the first start of a
-// boot writes its bootNonce once the intents an earlier boot left are
-// abandoned. A round without a conclusion is retried.
+// on to row 12 or 14, and row 12 is the normal case, where the first start
+// of a boot writes its bootNonce once the intents an earlier boot left are
+// abandoned, as rows 8 and 14 write the record back. A round without a
+// conclusion is retried.
 func (n *Node) reconcileStart(ctx context.Context, eo *v1alpha1.EndpointOwnership) error {
 	blocks, err := specBlocks(eo)
 	if err != nil {
@@ -394,7 +397,7 @@ func (n *Node) reconcileStart(ctx context.Context, eo *v1alpha1.EndpointOwnershi
 		return nil
 	case d.Row == 2:
 		return errors.Join(n.refuseOlder(ctx, eo, l), &RowError{n.Record, d.Row})
-	case d.Row != 5 && d.Row != 12 && d.Then != 12:
+	case d.Row != 5 && !slices.Contains([]int{8, 12, 14}, cmp.Or(d.Then, d.Row)):
 		return &RowError{n.Record, d.Row}
 	}
 	left, err := n.leaveBoot(ctx, e.BootNonce, l.OpenIntents)
@@ -408,10 +411,10 @@ func (n *Node) reconcileStart(ctx context.Context, eo *v1alpha1.EndpointOwnershi
 		return &RowError{n.Record, d.Row}
 	}
 	open, err := n.settleLeft(ctx, l.OpenIntents)
-	if err != nil || open || e.BootNonce == n.Reconcile.BootNonce {
+	if err != nil || open {
 		return err
 	}
-	return n.writeNonce(ctx, eo)
+	return n.writeBack(ctx)
 }
 
 // local is the reconcile table's view of n's record in tx, with the
@@ -612,30 +615,14 @@ func (n *Node) complete(ctx context.Context, in reconcile.Intent) error {
 	return &RowError{n.Record, 5}
 }
 
-// writeNonce writes this boot's bootNonce into eo, with a new writeID,
-// at eo's resourceVersion (design L393); a failed write is retried at
-// the next round.
-func (n *Node) writeNonce(ctx context.Context, eo *v1alpha1.EndpointOwnership) error {
-	var w ids.WriteID
-	if err := n.Ledger.update(ctx, func(tx *ledgerTx) (err error) { w, err = tx.NextWriteID(); return err }); err != nil {
-		return err
-	}
-	out := eo.DeepCopy()
-	out.Status.BootNonce, out.Status.WriteID = n.Reconcile.BootNonce.String(), w.String()
-	wctx, cancel := context.WithTimeout(ctx, reconcile.TAPI)
-	defer cancel()
-	if _, err := n.Reconcile.External.UpdateStatus(wctx, out, eo.ResourceVersion); err != nil {
-		return fmt.Errorf("%w: bootNonce: %w", reconcile.ErrRetry, err)
-	}
-	return nil
-}
-
-// writeBackNonce writes this boot's bootNonce over an earlier boot's, as
-// a restore of etcd to before the boot leaves it (design L394): until
-// then no relaxation or sync passes its base check. It writes only when
-// the reconcile table finds the record normal (row 12) and no intent is
-// open (design L393).
-func (n *Node) writeBackNonce(ctx context.Context) error {
+// writeBack writes what this node holds over a record that shows less, as
+// a restore of etcd leaves it. This boot's bootNonce goes over an earlier
+// boot's on row 12 (design L394), and rows 8 and 14 also get localGen and
+// the node's incarnation (design L423, L429). Until then no relaxation or
+// sync passes its base check. It adds the Retired blocks that
+// status.retiredBlocks lacks. On any other row, or with an intent open, it
+// writes nothing.
+func (n *Node) writeBack(ctx context.Context) error {
 	gctx, cancel := context.WithTimeout(ctx, reconcile.TAPI)
 	eo, _, err := n.Reconcile.External.Get(gctx, n.Record)
 	cancel()
@@ -643,23 +630,55 @@ func (n *Node) writeBackNonce(ctx context.Context) error {
 		return fmt.Errorf("%w: read record %s: %w", reconcile.ErrRetry, n.Record, err)
 	}
 	e, err := external(eo)
-	if err != nil || e.BootNonce == n.Reconcile.BootNonce || e.BootNonce == (ids.Nonce{}) {
+	if err != nil {
 		return err
 	}
-	var l reconcile.Local
-	var d reconcile.Decision
-	err = n.Ledger.update(ctx, func(tx *ledgerTx) error {
+	out := eo.DeepCopy()
+	st := &out.Status
+	behind := false
+	err = n.Ledger.view(func(tx *ledgerTx) error {
 		// The scan matters only without a local record.
-		if l, err = n.local(tx, reconcile.ScanUnknown, e.WriteID); err != nil {
+		l, err := n.local(tx, reconcile.ScanUnknown, e.WriteID)
+		if err != nil || slices.ContainsFunc(l.OpenIntents, func(in reconcile.Intent) bool { return !in.Abandoned }) {
 			return err
 		}
-		d = reconcile.Evaluate(l, e)
-		return nil
+		d := reconcile.Evaluate(l, e)
+		switch cmp.Or(d.Then, d.Row) {
+		case 8, 14:
+			behind = true
+			st.Generation, st.WriterIncarnation = int64(l.LocalGen), l.Incarnation
+		case 12:
+		default:
+			return nil
+		}
+		st.BootNonce = n.Reconcile.BootNonce.String()
+		// A tightening left to sync lists its block itself.
+		if st.Generation != int64(l.LocalGen) {
+			return nil
+		}
+		held, err := tx.Holdings()
+		st.RetiredBlocks = reconcile.AppendRetired(eo, held)
+		return err
 	})
-	if err != nil || d.Row != 12 || slices.ContainsFunc(l.OpenIntents, func(in reconcile.Intent) bool { return !in.Abandoned }) {
+	if err != nil || equality.Semantic.DeepEqual(out.Status, eo.Status) {
 		return err
 	}
-	return n.writeNonce(ctx, eo)
+	var w ids.WriteID
+	if err := n.Ledger.update(ctx, func(tx *ledgerTx) (err error) { w, err = tx.NextWriteID(); return err }); err != nil {
+		return err
+	}
+	st.WriteID = w.String()
+	wctx, cancel := context.WithTimeout(ctx, reconcile.TAPI)
+	defer cancel()
+	if _, err := n.Reconcile.External.UpdateStatus(wctx, out, eo.ResourceVersion); err != nil {
+		return fmt.Errorf("%w: write back record %s: %w", reconcile.ErrRetry, n.Record, err)
+	}
+	if behind {
+		msg := fmt.Sprintf("record %s was older than this node's state: generation %d written over %d", n.Record, st.Generation, eo.Status.Generation)
+		slog.Warn(msg)
+		n.kubeEvents.Send(ctx, corev1.EventTypeWarning, "RecordWrittenBack", n.Record, msg)
+	}
+	return nil
 }
 
 // initialize is row 6: the record and its blocks, Available, unless an

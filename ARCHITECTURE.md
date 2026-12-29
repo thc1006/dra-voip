@@ -248,11 +248,12 @@ gate port is never given to another block, even after its own block retires
 ## EndpointOwnership
 
 Built: the CRD and its rules, `Evaluate`, the conditional writes, what rows 3,
-6, 7, 9, 10, 12 and 13 of the table do and part of rows 1, 2, 4, 5, 11 and 14,
-the retirement of a block, and the `dra-voip-plan` commands `enroll`,
-`reenroll`, `add-block`, `retire`, `ack-conflicts` and `transfer`. Rows 1, 2, 4
-and 14 freeze the record: its Available blocks are published with the taint
-`Frozen`. Row 8 so far only stops a start.
+6, 7, 8, 9, 10, 12, 13 and 14 of the table do and part of rows 1, 2, 4, 5 and
+11, the retirement of a block, and the `dra-voip-plan` commands `enroll`,
+`reenroll`, `add-block`, `retire`, `ack-conflicts` and `transfer`. Rows 1, 2, 4,
+8 and 14 freeze the record: its Available blocks are published with the taint
+`Frozen`. On rows 8 and 14 that lasts until the node has written its own
+generation back.
 
 ### A second machine under the same node name
 
@@ -316,11 +317,19 @@ with an error. Until there is one, it registers with no blocks and looks again
 in each round, and its start goes on once the record appears. The table runs at
 start and in each periodic round. The quarantine for a local state that looks
 older or foreign (rows 3, 9, 10 and 13) is built, and so is the start of a new
-owner after a transfer (row 7). At start, rows 1, 2, 3, 8 and 14, and a few
-cases of rows 4, 5 and 11, stop `dra-voip-node` with an error before it
-publishes a block; row 4 with no other row under it leaves the record frozen. A
-periodic round acts only on rows 3, 5 (an open initialization), 7, 9, 10 and 13,
-and on row 12, where it writes this boot's `bootNonce` back.
+owner after a transfer (row 7). At start, rows 1, 2 and 3, and a few cases of
+rows 4 and 5, stop `dra-voip-node` with an error before it publishes a
+block; row 4 with no other row under it leaves the record frozen. A periodic
+round acts only on rows 3, 5 (an open initialization), 7, 9, 10 and 13, and on
+these, as a start does:
+
+- row 2: it adds an `OlderOwner` conflict to the record;
+- rows 8 and 14: it writes the node's generation, incarnation and `bootNonce`
+  to the record;
+- row 12: it writes this boot's `bootNonce` back.
+
+On rows 8, 12 and 14 it also adds the Retired blocks that `status.retiredBlocks`
+lacks and the record retires.
 
 On every update, the CRD keeps `realm` and `localIP` fixed, lets blocks and
 owners only be appended, and lets the generation go down only when the writer's

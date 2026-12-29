@@ -422,8 +422,8 @@ func Run(ctx context.Context, n *Node, cfg Config) (err error) {
 		defer cancel()
 		_ = srv.Shutdown(sctx)
 	}()
-	// The work of a round once the record is served. Only the bootNonce
-	// check decides whether Periodic writes a heartbeat after it.
+	// The work of a round once the record is served. Only the write-back
+	// decides whether Periodic writes a heartbeat after it.
 	// SyncEpochStatus comes before FinishCooling.
 	round := func(ctx context.Context) error {
 		err := errors.Join(n.reconcileRound(ctx), n.WatchEpochs(ctx), n.Clean(ctx), n.ScanSockets(ctx), n.SyncBlockQuarantines(ctx),
@@ -432,7 +432,7 @@ func Run(ctx context.Context, n *Node, cfg Config) (err error) {
 		if err != nil {
 			slog.Warn("periodic round failed", "err", err)
 		}
-		return n.writeBackNonce(ctx)
+		return n.writeBack(ctx)
 	}
 	// Before its record is served there is no Reconciler to run
 	// reconcile.Periodic.
