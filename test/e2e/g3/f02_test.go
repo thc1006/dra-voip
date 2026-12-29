@@ -1054,7 +1054,7 @@ func TestF02(t *testing.T) {
 }
 
 // F02's record begins with the processes that only the copy of the log has,
-// and a line that was cut is not read.
+// and an event that was cut is not read.
 func TestF02NodeRecord(t *testing.T) {
 	line := func(process, kind string) string {
 		e := event(t, 1, 0, kind, nil)
@@ -1074,6 +1074,7 @@ func TestF02NodeRecord(t *testing.T) {
 		{"a new container", line("a", "cas") + line("a", "stop"), line("b", "cas"), "a cas, a stop, b cas", false},
 		{"the copy cut", line("a", "cas") + line("a", "stop")[:40], line("b", "cas"), "a cas, b cas", false},
 		{"the log cut", "", line("b", "cas") + line("b", "stop")[:40], "b cas", false},
+		{"the log's last newline missing", "", line("b", "cas") + strings.TrimSpace(line("b", "stop")), "b cas, b stop", false},
 		{"no copy", "-", line("b", "cas"), "b cas", false},
 		{"a broken line in the copy", line("a", "cas") + broken, line("b", "cas"), "a cas, b cas", true},
 		{"a broken line in the log", "", line("b", "cas") + broken, "b cas", true},

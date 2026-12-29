@@ -980,15 +980,15 @@ func connects(file string) ([]Connect, error) {
 	return out, err
 }
 
-// nodeEvents returns the events in the log of dra-voip-node in file,
-// without a last line that was cut, and in unread why another line was not
-// read.
+// nodeEvents returns the events in the log of dra-voip-node in file, and in
+// unread why a line of it other than the last was not read.
 func nodeEvents(file string) (record []events.Event, unread, err error) {
 	b, err := os.ReadFile(file)
 	if err != nil {
 		return nil, nil, err
 	}
-	record, unread = g1.ReadEvents(bytes.NewReader(b[:bytes.LastIndexByte(b, '\n')+1]))
+	record, _ = g1.ReadEvents(bytes.NewReader(b))
+	_, unread = g1.ReadEvents(bytes.NewReader(b[:bytes.LastIndexByte(b, '\n')+1]))
 	return record, unread, nil
 }
 

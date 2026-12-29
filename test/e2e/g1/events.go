@@ -36,8 +36,8 @@ import (
 // the boot before were, and the next boot's first line follows them;
 // that line is read without the zeros. A line that LogCut refuses, or an
 // event that a kill cut, is an error. With an error come the events before
-// that line, and after an error of kubelet those of the lines that follow
-// it too.
+// that line, with its own when only the newline is missing, and after an
+// error of kubelet those of the lines that follow it too.
 func ReadEvents(log io.Reader) ([]events.Event, error) {
 	var out []events.Event
 	var unread error
@@ -68,24 +68,18 @@ func eventLines(log io.Reader) iter.Seq2[events.Event, error] {
 				yield(events.Event{}, err)
 				return
 			}
-			if cut := LogCut([]byte(text)); cut != nil {
-				if !yield(events.Event{}, fmt.Errorf("line %d: %w", n, cut)) {
+			cut := LogCut([]byte(text))
+			if line, ok := strings.CutPrefix(strings.TrimLeft(text, "\x00"), events.Prefix); ok {
+				var e events.Event
+				err := json.Unmarshal([]byte(line), &e)
+				if err != nil && cut == nil {
+					cut = fmt.Errorf("event: %w", err)
+				}
+				if err == nil && !yield(e, nil) {
 					return
 				}
-				continue
 			}
-			line, ok := strings.CutPrefix(strings.TrimLeft(text, "\x00"), events.Prefix)
-			if !ok {
-				continue
-			}
-			var e events.Event
-			if err := json.Unmarshal([]byte(line), &e); err != nil {
-				if !yield(events.Event{}, fmt.Errorf("event line %d: %w", n, err)) {
-					return
-				}
-				continue
-			}
-			if !yield(e, nil) {
+			if cut != nil && !yield(events.Event{}, fmt.Errorf("line %d: %w", n, cut)) {
 				return
 			}
 		}
