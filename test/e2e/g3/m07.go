@@ -293,8 +293,9 @@ func newCall(dir string, at map[string]time.Time) (first, oracle g1.Observation)
 }
 
 // m07OracleAfter judges m07-oracle-call: the call's run is ok, the oracle's
-// judgment of it holds, and none of its smoke checks failed. The driver
-// places it only once Kamailio's Pod is Ready again.
+// judgment of it holds, and none of its smoke checks failed. It then notes
+// when the call was answered, counted from the kill. The driver places it
+// only once Kamailio's Pod is Ready again.
 func m07OracleAfter(dir string, at map[string]time.Time) g1.Observation {
 	if _, ok := at["ready"]; !ok {
 		return g1.NewObservation("m07-oracle-call", nil, []string{"no oracle call without a Ready Kamailio"})
@@ -308,6 +309,11 @@ func m07OracleAfter(dir string, at map[string]time.Time) g1.Observation {
 			return all[i]
 		}
 	}
+	answer, _ := callTimes(run)
+	if !answer.After(at["ready"]) || at["kill"].IsZero() {
+		return g1.NewObservation("m07-oracle-call", nil, []string{"the oracle call's answer after Ready, or the kill, has no time"})
+	}
+	o.Reasons = append(o.Reasons, runjson.Reason(fmt.Sprintf("content/m07-oracle-call: its relay answered %.1f s after the kill", answer.Sub(at["kill"]).Seconds())))
 	return o
 }
 

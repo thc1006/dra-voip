@@ -36,7 +36,13 @@ import (
 // that is ok.
 func okCall(t *testing.T) (run, verdict []byte) {
 	t.Helper()
-	run = wholeRun(t, runjson.Run{Environment: "g0b", Start: time.Date(2026, 12, 17, 3, 47, 41, 0, time.UTC)})
+	return okCallAt(t, time.Date(2026, 12, 17, 3, 47, 41, 0, time.UTC))
+}
+
+// okCallAt is okCall for a run that starts at start.
+func okCallAt(t *testing.T, start time.Time) (run, verdict []byte) {
+	t.Helper()
+	run = wholeRun(t, runjson.Run{Environment: "g0b", Start: start})
 	r, err := runjson.Decode(bytes.NewReader(run))
 	if err != nil {
 		t.Fatal(err)
