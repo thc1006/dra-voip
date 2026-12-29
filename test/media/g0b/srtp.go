@@ -229,7 +229,7 @@ func (s *srtpCheck) replaysRefused(callee string, n int) {
 // that reached its port in caller's call as errors, and logged them.
 func (s *srtpCheck) badTagsCounted(caller, relay string, port uint16, n int) {
 	s.use(runjson.ID(caller + "-ng-query"))
-	errs, err := relayErrors(filepath.Join(s.dir, g0a.QueryFile(caller)), port)
+	errs, err := offline.StreamErrors(filepath.Join(s.dir, g0a.QueryFile(caller)), port)
 	s.void(err)
 	if err == nil && errs < int64(n) {
 		s.fail("%s counted %d errors for %d packets under a wrong key", relay, errs, n)
@@ -247,36 +247,4 @@ func (s *srtpCheck) badTagsCounted(caller, relay string, port uint16, n int) {
 		err = fmt.Errorf("the log of %s has no %q", relay, badTagLine)
 	}
 	s.void(err)
-}
-
-// relayErrors returns how many errors the relay's reply to a query in file
-// counts for the stream on its port.
-func relayErrors(file string, port uint16) (int64, error) {
-	b, err := os.ReadFile(file)
-	if err != nil {
-		return 0, err
-	}
-	v, _, err := offline.DecodeBencode(b, 0)
-	if err != nil {
-		return 0, err
-	}
-	reply, _ := v.(map[string]any)
-	tags, _ := reply["tags"].(map[string]any)
-	for _, tag := range tags {
-		tg, _ := tag.(map[string]any)
-		medias, _ := tg["medias"].([]any)
-		for _, m := range medias {
-			md, _ := m.(map[string]any)
-			streams, _ := md["streams"].([]any)
-			for _, s := range streams {
-				st, _ := s.(map[string]any)
-				stats, _ := st["stats"].(map[string]any)
-				n, ok := stats["errors"].(int64)
-				if ok && st["local port"] == int64(port) {
-					return n, nil
-				}
-			}
-		}
-	}
-	return 0, fmt.Errorf("the relay's reply has no error count of port %d", port)
 }

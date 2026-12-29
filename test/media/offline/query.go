@@ -206,3 +206,35 @@ func relayErrors(dir string, c judge.Direction, relay string) (analysis.RelayErr
 	onRTCP, ok2 := rtcp["errors"].(int64)
 	return analysis.RelayErrors{CallID: c.CallID, Relay: relay, RTP: onRTP, RTCP: onRTCP}, ok && ok2
 }
+
+// StreamErrors returns how many errors a relay's reply to a query in file
+// counts for the stream on its port.
+func StreamErrors(file string, port uint16) (int64, error) {
+	b, err := os.ReadFile(file)
+	if err != nil {
+		return 0, err
+	}
+	v, _, err := DecodeBencode(b, 0)
+	if err != nil {
+		return 0, err
+	}
+	reply, _ := v.(map[string]any)
+	tags, _ := reply["tags"].(map[string]any)
+	for _, tag := range tags {
+		tg, _ := tag.(map[string]any)
+		medias, _ := tg["medias"].([]any)
+		for _, m := range medias {
+			md, _ := m.(map[string]any)
+			streams, _ := md["streams"].([]any)
+			for _, s := range streams {
+				st, _ := s.(map[string]any)
+				stats, _ := st["stats"].(map[string]any)
+				n, ok := stats["errors"].(int64)
+				if ok && st["local port"] == int64(port) {
+					return n, nil
+				}
+			}
+		}
+	}
+	return 0, fmt.Errorf("the relay's reply has no error count of port %d", port)
+}
