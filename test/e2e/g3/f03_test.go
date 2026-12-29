@@ -102,9 +102,10 @@ func TestF03Precondition(t *testing.T) {
 	}
 }
 
-func TestF03(t *testing.T) {
-	d := deleted(t)
-	d.Whole = false
+// writeDeleted writes d as F03's driver leaves its files, and returns their
+// directory.
+func writeDeleted(t *testing.T, d Deleted) string {
+	t.Helper()
 	dir := t.TempDir()
 	writeCut(t, dir, d.Cut)
 	b, err := json.Marshal(v1alpha1.BlockQuarantineList{Items: d.Quarantines})
@@ -116,7 +117,13 @@ func TestF03(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	got, err := F03(dir)
+	return dir
+}
+
+func TestF03(t *testing.T) {
+	d := deleted(t)
+	d.Whole = false
+	got, err := F03(writeDeleted(t, d))
 	if err != nil {
 		t.Fatal(err)
 	}

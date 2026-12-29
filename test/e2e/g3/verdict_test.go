@@ -18,6 +18,7 @@ package g3
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -26,8 +27,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/internal/journal"
+	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g2/gatefault"
+	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
 // M17's replaced and before-child variants are each judged by their gate
@@ -139,5 +143,82 @@ func TestNG11ByVariant(t *testing.T) {
 	}
 	if _, err := Judges["NG11"](filepath.Join(t.TempDir(), "run")); err == nil || !strings.Contains(err.Error(), `no variant "run"`) {
 		t.Errorf("an unknown variant was judged: %v", err)
+	}
+}
+
+// A run that passes is INVALID when kubelet did not read the rest, or
+// any, of dra-voip-node's log, whatever log follows its error, and when
+// the log's last line is cut. A run that the log shows failed stays FAIL,
+// with the void beside it.
+func TestNodeLogNotRead(t *testing.T) {
+	const kubelet = `failed to open log file "/var/log/pods/node/0.log": no such file or directory`
+	line := func(e events.Event) string {
+		b, err := json.Marshal(e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return events.Prefix + string(b) + "\n"
+	}
+	grant := line(event(t, 5, 26*time.Minute, "prepare-result", map[string]string{"claim": "ct", "cdiID": "dra.voip/block=b1"}))
+	for _, tt := range []struct {
+		id, log string
+		write   func(t *testing.T) string
+		wrong   string // an event that fails the run
+	}{
+		{"F01", "summary/node-w.log", writeF01, line(state("b2", 23, "Starting", "Cleaning"))},
+		{"F02", "node-after.log", func(t *testing.T) string {
+			dir := t.TempDir()
+			writeCut(t, dir, cut(t))
+			return dir
+		}, grant},
+		{"F03", "node-after.log", func(t *testing.T) string { return writeDeleted(t, deleted(t)) }, grant},
+		{"F04", "summary/node-w.log", func(t *testing.T) string { return writeF04(t, "103", moved(131, "Cooling", "Quarantined")) },
+			moved(140, "Quarantined", "Available")},
+	} {
+		const next = "another container's log\n"
+		for name, change := range map[string]func(log string) string{
+			"whole":        func(log string) string { return log },
+			"rest unread":  func(log string) string { return log + kubelet },
+			"next one too": func(log string) string { return log + kubelet + next },
+			"all unread":   func(string) string { return kubelet },
+			"cut":          func(log string) string { return log + `dravoip-event {"seq":` },
+			"empty":        func(string) string { return "" },
+
+			"failed":                       func(log string) string { return log + tt.wrong },
+			"failed, rest unread":          func(log string) string { return log + tt.wrong + kubelet },
+			"failed, next one too":         func(log string) string { return log + tt.wrong + kubelet + next },
+			"failed after kubelet's error": func(log string) string { return log + kubelet + next + tt.wrong },
+			"failed, cut":                  func(log string) string { return log + tt.wrong + `dravoip-event {"seq":` },
+			"failed, last newline missing": func(log string) string { return log + strings.TrimSpace(tt.wrong) },
+		} {
+			t.Run(tt.id+" "+name, func(t *testing.T) {
+				dir := tt.write(t)
+				file := filepath.Join(dir, tt.log)
+				log, err := os.ReadFile(file)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(file, []byte(change(string(log))), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				want := runjson.VerdictValue("INVALID")
+				switch {
+				case name == "whole":
+					want = "PASS"
+				case strings.HasPrefix(name, "failed"):
+					want = "FAIL"
+				}
+				var r g1.VariantRun
+				if err := r.JudgeFiles(tt.id, dir, t.TempDir(), Judges[tt.id]); err != nil {
+					t.Fatal(err)
+				}
+				if r.Verdict.Value != want {
+					t.Errorf("verdict %+v with %+v, want %s", r.Verdict, r.Observations, want)
+				}
+				if void := strings.Contains(fmt.Sprint(r.Observations), "observation-requirement/"); want == "FAIL" && void != (name != "failed") {
+					t.Errorf("observations %+v have a void reason: %t", r.Observations, void)
+				}
+			})
+		}
 	}
 }
