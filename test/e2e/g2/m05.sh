@@ -23,6 +23,7 @@
 # scripts in test/media/sipua/testdata. OUT_DIR/trigger.log gets the
 # line "trigger N" when the driver saw the trigger of step N of the
 # schedule and "action N" when it acted, each after the time in ns.
+# m05lab.sh runs the same steps on the lab.
 
 set -o errexit -o nounset -o pipefail
 
@@ -31,7 +32,7 @@ set -o errexit -o nounset -o pipefail
   exit 2
 }
 # shellcheck source=test/e2e/g2/gatefault.sh
-source "$(dirname "${BASH_SOURCE[0]}")/gatefault.sh"
+source "$(dirname "${BASH_SOURCE[0]}")/gatefault${STAGE:+-lab}.sh"
 # Ten UAs: those of c3 and c4 are up beside those of c1, c2 and c5.
 case_id=M05 judged=M05 g2_relays=1 drv_uas=10
 
@@ -165,6 +166,9 @@ round_at() {
     fail "dra-voip-node on $worker logged no block that went to Draining"
 }
 
+# fire_lag is how long, in ns, c4's trigger file takes to reach its UA.
+fire_lag=0
+
 # to_round ROUND sleeps until 0.8 s after a round, or not at all up to 0.5 s
 # later. c3's INVITE goes out 0.2 s after that. The hold of c3's offer sets
 # off R's drain, which took 2 to 3.3 s to reach the API in two runs, and
@@ -194,7 +198,7 @@ c3_lands() {
   await 30 "RTPengine's reply to c5's delete" grep -qF "[$(call_id c5-1)]: [control] Replying to 'delete'" "$out/relay-R.log"
   mark trigger 5
   id=$(call_id c3-1)
-  [[ -z $round ]] || to_round "$round"
+  [[ -z $round ]] || to_round "$((round - fire_lag))"
   fire_c4_c3
   mark action 5
   for _ in {1..50}; do

@@ -52,7 +52,8 @@
 # shellcheck disable=SC2016
 set -o errexit -o nounset -o pipefail
 
-[[ -n ${STAGE:-} && ${GATEFAULT_CASE:-} == @(M10|M11|M16|NG05|M17|NG11) ]] || {
+# M05 has a driver of its own, m05lab.sh, which sources this file.
+[[ -n ${STAGE:-} && (${GATEFAULT_CASE:-} == @(M10|M11|M16|NG05|M17|NG11) || ${GATEFAULT_CASE:-} == M05 && ${BASH_SOURCE[0]} != "$0") ]] || {
   echo "usage: STAGE=DIR GATEFAULT_CASE=M10|M11|M16|NG05|M17|NG11 [GATEFAULT_VARIANT=V] [GATEFAULT_ARM=0] gatefault-lab.sh OUT_DIR" >&2
   exit 2
 }
