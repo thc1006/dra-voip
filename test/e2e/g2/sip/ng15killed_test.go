@@ -216,12 +216,16 @@ func TestNG15Killed(t *testing.T) {
 }
 
 // What Kamailio did wrong whatever the kill did fails the run, also when
-// the kill was misplaced or has no record.
+// the kill was misplaced or has no record. A missing offer counts only when
+// the record puts the kill after the re-INVITE. A block without a quarantine
+// fails the run when kill.json says that a running relay was killed.
 func TestNG15KilledVerdict(t *testing.T) {
 	good, kill, log, _ := ng15KilledRun(t)
 	early := func(_ *Run, k *Kill) { k.From, k.To = k.From.Add(-time.Second), k.To.Add(-time.Second) }
 	late := func(_ *Run, k *Kill) { k.From, k.To = k.From.Add(time.Second), k.To.Add(time.Second) }
-	noRecord := func(r *Run, k *Kill) { *k, r.Unread = Kill{}, map[string]string{killFile: "missing"} }
+	// What was read of a broken file counts for nothing.
+	noRecord := func(r *Run, _ *Kill) { r.Unread = map[string]string{killFile: "broken"} }
+	noTimes := func(r *Run, _ *Kill) { r.Unread = map[string]string{killTimesFile: "not in order"} }
 	gone := func(_ *Run, k *Kill) { k.Alive = false }
 	cut := func(r *Run, _ *Kill) { r.BridgeStderr = "" }
 	earlyRollback := func(r *Run, _ *Kill) {
@@ -231,6 +235,11 @@ func TestNG15KilledVerdict(t *testing.T) {
 	}
 	noOffer := func(r *Run, _ *Kill) {
 		drop(r, func(u capture.UDP) bool { return bytes.Contains(u.Payload, []byte("-2-c-ro")) })
+	}
+	noRelay := func(r *Run, _ *Kill) { r.Topology.Relays = nil }
+	noQuarantine := func(r *Run, _ *Kill) { r.Quarantines = nil }
+	noObjects := func(r *Run, _ *Kill) {
+		r.Quarantines, r.Unread = nil, map[string]string{"blockquarantines.json": "missing"}
 	}
 	noINVITE := func(r *Run, _ *Kill) {
 		drop(r, func(u capture.UDP) bool {
@@ -266,6 +275,14 @@ func TestNG15KilledVerdict(t *testing.T) {
 		{"no offer and killed before the re-INVITE", []func(*Run, *Kill){noOffer, early}, "INVALID", "the kill did not fall between"},
 		{"no offer and the relay gone before the kill", []func(*Run, *Kill){noOffer, gone}, "INVALID", "was gone before the kill"},
 		{"no offer and no re-INVITE at Kamailio", []func(*Run, *Kill){noOffer, noINVITE}, "INVALID", "the kill did not fall between"},
+		{"no offer and no times of the kill", []func(*Run, *Kill){noOffer, noTimes}, "INVALID", "kill-times.txt: not in order"},
+		{"no quarantine and killed late", []func(*Run, *Kill){noQuarantine, late}, "FAIL", "no BlockQuarantine has the call's epoch"},
+		{"no quarantine and killed early", []func(*Run, *Kill){noQuarantine, early}, "FAIL", "the kill did not fall between"},
+		{"no quarantine and no times of the kill", []func(*Run, *Kill){noQuarantine, noTimes}, "FAIL", "no BlockQuarantine has the call's epoch"},
+		{"no quarantine and no record of the kill", []func(*Run, *Kill){noQuarantine, noRecord}, "INVALID", "kill.json: broken"},
+		{"no quarantine and the relay gone before the kill", []func(*Run, *Kill){noQuarantine, gone}, "INVALID", "was gone before the kill"},
+		{"quarantines not read and killed late", []func(*Run, *Kill){noObjects, late}, "INVALID", "the kill did not fall between"},
+		{"no relay in the topology", []func(*Run, *Kill){noRelay}, "INVALID", "neither is where the kill fell"},
 		{"a restore and killed early", []func(*Run, *Kill){restore, early}, "FAIL", "the kill did not fall between"},
 		{"and a cut capture", []func(*Run, *Kill){restore, early, cut}, "FAIL", "Kamailio restored the call's last exchange"},
 		{"another epoch and killed late", []func(*Run, *Kill){otherEpoch, late}, "FAIL", "the rollback has dra-relay-epoch"},
