@@ -304,8 +304,14 @@ func judgeOf(id string, r g1.VariantRun) func(dir string) ([]g1.Observation, err
 		judge = withNetem(id, r.Purpose == "formal", judge, "ua-a", "ua-b")
 	case "M12", "X04": // x04lab.sh runs them
 		uas, err := x04.CallUAs(string(r.Variant))
-		if err != nil {
-			return func(string) ([]g1.Observation, error) { return nil, err }
+		if err != nil { // what the judge finds still fails the run
+			return func(dir string) ([]g1.Observation, error) {
+				obs, errJudge := judge(dir)
+				if errJudge != nil {
+					return obs, errJudge
+				}
+				return obs, err
+			}
 		}
 		judge = withNetem(id, r.Purpose == "formal", judge, uas...)
 	}
