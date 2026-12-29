@@ -54,7 +54,13 @@ func pause(point, command string) entry {
 }
 
 var faults = map[string][]entry{
-	"M05":  {{Point: fault.GateRequestRead, Command: "offer", Call: "m05c3-", Action: "pause", File: Release(fault.GateRequestRead), Count: 1}},
+	// c3's hold keeps Kamailio's delete of c4 waiting until after the cutoff.
+	// The gate's own is held as well, or it would settle c4 before.
+	"M05": {
+		{Point: fault.GateRequestRead, Command: "offer", Call: "m05c3-", Action: "pause", File: Release(fault.GateRequestRead), Count: 1},
+		{Point: fault.GateOfferReplyHeld, Call: "m05c4-", Action: "delay", Delay: "1s", Count: 1},
+		{Point: fault.GateOwnDeleteHeld, Call: "m05c4-", Action: "hold", File: Release(fault.GateOwnDeleteHeld), Count: 1},
+	},
 	"M10":  {pause(fault.GateRequestRead, "offer")},
 	"M11":  {pause(fault.DrainBeforeClose, ""), pause(fault.GateOfferAdmitted, "")},
 	"M16":  {{Point: fault.GateOfferReplyLost, Action: "drop", Count: 1}},

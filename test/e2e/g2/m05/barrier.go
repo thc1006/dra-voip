@@ -114,7 +114,7 @@ func served(cs map[string]call, records []journal.Record, cleaning time.Time) er
 // waits for one of calls. R's gate, whose messages are in l, got no delete
 // of that call and sent RTPengine none, and R's journal does not say that
 // it ended: gone, dropped, deleted by the gate itself, or to be so for its
-// tombstone.
+// tombstone. The driver holds the gate's own delete of c4 beyond step 8.
 func unended(trigger []gatefault.HoldEvent, l gatefault.Late, calls []string) error {
 	if _, waited := gatefault.At(trigger, "action 8"); !waited {
 		return errors.New("the driver did not wait for the end of R's drain")
@@ -127,7 +127,8 @@ func unended(trigger []gatefault.HoldEvent, l gatefault.Late, calls []string) er
 			return m.Value["command"] == "delete"
 		}) || slices.ContainsFunc(l.Journal, func(r journal.Record) bool {
 			own := r.Kind == journal.Reply && r.ID == "" && r.Result == "ok"
-			return r.CallID == id && (own || r.Kind == journal.Gone || r.Kind == journal.Dropped || r.Kind == journal.TombstoneSet)
+			return r.CallID == id && (own || r.Kind == journal.Gone || r.Kind == journal.Dropped ||
+				r.Kind == journal.TombstoneSet && !strings.HasPrefix(id, "m05c4-"))
 		})
 	})
 	if len(waits) == 0 {

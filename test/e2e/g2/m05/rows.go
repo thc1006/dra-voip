@@ -23,6 +23,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/thc1006/dra-voip/internal/fault"
 	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g2"
@@ -227,4 +228,36 @@ func dialog(c1 call, td time.Time, gave giveUp, l gatefault.Late) g1.Observation
 		}
 	}
 	return g1.NewObservation("m05-c1-dialog", fails, append(voids, unread(l.JournalCut)...))
+}
+
+// replyHeld is the hit that holds the reply to c4's offer past the gate's
+// deadline.
+const replyHeld = fault.GateOfferReplyHeld + " delay"
+
+// unsettled judges m05-c4: the outcome of c4's offer was unknown, c4 had an
+// open tombstone at the cutoff, as gatefault.Tombstoned says, and R's drain
+// waited until it was cleared. Kamailio's delete of c4 comes after c3's offer,
+// so the gate reads it only once that is released. When held, the reply came
+// too late, and it also fails if gate, R's gate, answered the offer ok or R's
+// sealed journal does not have the outcome as unknown.
+func unsettled(c4 call, l gatefault.Late, gate netip.AddrPort, held bool) g1.Observation {
+	ids := accepted(l, "c4")
+	if len(ids) == 0 {
+		return g1.NewObservation("m05-c4", nil, append(unread(l.JournalCut), "R passed no offer of c4 to RTPengine"))
+	}
+	id := ids[0]
+	fails, voids := gatefault.Tombstoned(id, "released "+fault.GateRequestRead, l, false)
+	if held {
+		if slices.Contains(answeredOK(c4, l.Gate, gate), id) {
+			fails = append(fails, "R's gate answered the offer of "+id+" ok after its deadline")
+		}
+		offer := slices.IndexFunc(l.Journal, func(r journal.Record) bool { return r.Kind == journal.Request && r.CallID == id })
+		unknown := offer >= 0 && slices.ContainsFunc(l.Journal, func(r journal.Record) bool {
+			return r.Kind == journal.Unknown && r.CallID == id && r.ID == l.Journal[offer].ID
+		})
+		if !unknown && slices.ContainsFunc(l.Journal, func(r journal.Record) bool { return r.Kind == journal.Seal }) {
+			fails = append(fails, "R's journal does not say that the outcome of "+id+"'s offer is unknown")
+		}
+	}
+	return g1.NewObservation("m05-c4", fails, append(voids, unread(l.JournalCut)...))
 }

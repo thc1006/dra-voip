@@ -135,7 +135,7 @@ func TestM05Judge(t *testing.T) {
 		kinds = append(kinds, o.Kind)
 	}
 	if want := []string{"gatefault-hits", "m05-captures", "m05-schedule", "m05-files", "m05-stall",
-		"m05-placement", "m05-cutoff", "m05-n1", "m05-c1-dialog", "m05-c1-media", "m05-c2-answer", "m05-journal", "m05-kept", "m05-c3-refused",
+		"m05-placement", "m05-cutoff", "m05-n1", "m05-c1-dialog", "m05-c1-media", "m05-c2-answer", "m05-journal", "m05-kept", "m05-c3-refused", "m05-c4",
 		"m05-barrier", "m05-c5-dropped", "m05-drain", "gatefault-image", "gatefault-leak"}; !slices.Equal(kinds, want) {
 		t.Errorf("kinds %q, want %q", kinds, want)
 	}
@@ -145,7 +145,7 @@ func TestM05Judge(t *testing.T) {
 }
 
 // backendPcapOf returns a capture of msgs, the gate's NG messages to
-// RTPengine on one connection, a millisecond apart.
+// RTPengine on one connection, a millisecond apart from 80 s.
 func backendPcapOf(t *testing.T, msgs []string) []byte {
 	t.Helper()
 	var b bytes.Buffer
@@ -166,7 +166,7 @@ func backendPcapOf(t *testing.T, msgs []string) []byte {
 		if err := gopacket.SerializeLayers(buf, gopacket.SerializeOptions{FixLengths: true, ComputeChecksums: true}, eth, ip, tcp, gopacket.Payload(m)); err != nil {
 			t.Fatal(err)
 		}
-		ci := gopacket.CaptureInfo{Timestamp: testStart.Add(time.Duration(i) * time.Millisecond), CaptureLength: len(buf.Bytes()), Length: len(buf.Bytes())}
+		ci := gopacket.CaptureInfo{Timestamp: sec(80).Add(time.Duration(i) * time.Millisecond), CaptureLength: len(buf.Bytes()), Length: len(buf.Bytes())}
 		if err := w.WritePacket(ci, buf.Bytes()); err != nil {
 			t.Fatal(err)
 		}
@@ -184,8 +184,9 @@ func dict(kv ...string) string {
 }
 
 // passing is an M05 run in which every row holds, in seconds into the
-// run: c3's second try lands on R at 30 and is held to 41, admission
-// closes at 40, and R drains at 112, after c1's delete at 80.
+// run: c4's offer reaches R at 29 and has no reply in time, c3's second try
+// lands on R at 30 and is held to 41, as is Kamailio's delete of c4,
+// admission closes at 40, and R drains at 112, after c1's delete at 80.
 type passing struct {
 	bridge   []capture.UDP
 	c3Reply  string           // the gate's answer to c3, at 42
@@ -227,6 +228,9 @@ func passingRun() passing {
 			ng(7, "5_1", "offer", "m05c5-a", "r2"), sipDatagram(8, "INVITE", "m05c2-a", 180), sipDatagram(26, "BYE", "m05c5-a", 0),
 			ng(26, "5_2", "delete", "m05c5-a", "r4"), sipDatagram(29, "INVITE", "m05c3-a", 0),
 			ngDatagram(29, "R2", "3_1", "offer", "m05c3-a"), sipDatagram(30, "INVITE", "m05c3-b", 0), ng(30, "3_2", "offer", "m05c3-b", "r0"),
+			sipDatagram(29, "INVITE", "m05c4-a", 0), ng(29, "4_1", "offer", "m05c4-a", "r10"),
+			datagram(30, testGates["R"], netip.AddrPortFrom(testTopology.Kamailio.IP, 40000), "4_1 "+dict("error-reason", "no NG reply within 500ms, outcome unknown", "result", "error")),
+			ngDatagram(31, "R2", "4_1", "offer", "m05c4-a"), ng(41, "4_2", "delete", "m05c4-a", "r11"),
 			ng(42, "3_3", "delete", "m05c3-b", "r12"), datagram(42, testGates["R"], netip.AddrPortFrom(testTopology.Kamailio.IP, 40000), "3_3 "+dict("result", "ok")),
 			sipDatagram(43, "INVITE", "m05n1-a", 0), sipDatagram(45, "INVITE", "m05c2-a", 200), ng(45, "2_2", "answer", "m05c2-a", "r5"),
 			hold(45, 0), ng(45, "1_2", "offer", "m05c1-a", "r6"), hold(46, 200), ng(46, "1_3", "answer", "m05c1-a", "r7"),
@@ -234,7 +238,7 @@ func passingRun() passing {
 			sipDatagram(80, "BYE", "m05c1-a", 0), ng(80, "1_4", "delete", "m05c1-a", "r9")},
 		c3Reply:  dict("error-reason", "admission closed: the relay drains", "result", "error"),
 		hold:     fmt.Sprintf("%d hit gate/request-read\n%d released gate/request-read\n", sec(30).UnixNano(), sec(41).UnixNano()),
-		hits:     "gate/request-read pause\n",
+		hits:     "gate/offer-reply-held delay\ngate/request-read pause\ngate/own-delete-held hold\n",
 		cleaning: 113,
 		drained:  112,
 		cooled:   "Available",
@@ -248,10 +252,23 @@ func passingRun() passing {
 		p.records = append(p.records, journal.Record{Kind: journal.Request, ID: r[0], CallID: r[1]},
 			journal.Record{Kind: journal.Reply, ID: r[0], CallID: r[1], Result: "ok"})
 	}
+	p.records = slices.Insert(p.records, 8, unknownOffer("r10", "m05c4-a")...)
+	p.records = slices.Insert(p.records, 12, journal.Record{Kind: journal.Request, ID: "r11", CallID: "m05c4-a"},
+		journal.Record{Kind: journal.Reply, ID: "r11", CallID: "m05c4-a", Result: "ok"}, journal.Record{Kind: journal.TombstoneClear, CallID: "m05c4-a"})
 	for i, m := range [][2]string{{"answer", "m05c2-a"}, {"offer", "m05c1-a"}, {"answer", "m05c1-a"}, {"delete", "m05c2-a"}, {"delete", "m05c1-a"}} {
 		p.backend = append(p.backend, fmt.Sprintf("%032x-%d %s", 1, i+1, dict("call-id", m[1], "command", m[0])))
 	}
+	for i, command := range []string{"offer", "delete"} {
+		p.backend = slices.Insert(p.backend, 4+i, fmt.Sprintf("%032x-%d %s", 3, i+1, dict("call-id", "m05c4-a", "command", command)))
+	}
 	return p
+}
+
+// unknownOffer is what R's journal has of call's offer id when its reply
+// came after the deadline.
+func unknownOffer(id, call string) []journal.Record {
+	return []journal.Record{{Kind: journal.Request, ID: id, CallID: call}, {Kind: journal.Unknown, ID: id, CallID: call},
+		{Kind: journal.Reply, ID: id, CallID: call, Result: "ok"}, {Kind: journal.TombstoneSet, CallID: call}}
 }
 
 // write lays p out in the files of an unarmed run, as M05's driver would.
@@ -443,10 +460,37 @@ func TestM05JudgeRun(t *testing.T) {
 		{"Kamailio gave up on R", func(p *passing) {
 			p.kamailio += `ERROR: rtpengine: send_rtpp_command(): timeout waiting reply for command "offer" from RTPEngine <udp:10.77.0.11:16450>` + "\n"
 		}, "INVALID", []string{"gatefault-image", "m05-stall"}, "environment, the hold of c3's offer: Kamailio gave up on the offer of m05c3-b"},
+		{"c4's offer answered ok after the deadline", func(p *passing) {
+			i := slices.IndexFunc(p.bridge, func(u capture.UDP) bool { return u.Src == testGates["R"] })
+			p.bridge[i].Payload = []byte("4_1 " + answered)
+		}, "FAIL", []string{"m05-c4"}, "answered the offer of m05c4-a ok after its deadline"},
+		{"c4's reply not held, its offer answered ok", func(p *passing) {
+			p.hits = "gate/request-read pause\ngate/own-delete-held hold\n"
+			i := slices.IndexFunc(p.bridge, func(u capture.UDP) bool { return u.Src == testGates["R"] })
+			p.bridge[i].Payload = []byte("4_1 " + answered)
+		}, "INVALID", []string{"gatefault-hits", "gatefault-image"}, "gate/offer-reply-held"},
+		{"c4's delete refused", func(p *passing) {
+			refuse(p, "r11")
+			p.records = slices.DeleteFunc(p.records, func(r journal.Record) bool { return r.Kind == journal.TombstoneClear })
+		}, "FAIL", []string{"m05-barrier", "m05-c4"}, "sealed with m05c4-a's tombstone open"},
+		{"no delete of c4 at R", func(p *passing) {
+			p.draining, p.unsealed = true, true
+			p.records = slices.DeleteFunc(p.records, func(r journal.Record) bool { return r.ID == "r11" || r.Kind == journal.TombstoneClear })
+			p.bridge = slices.DeleteFunc(p.bridge, func(u capture.UDP) bool { return strings.HasPrefix(string(u.Payload), "4_2 ") })
+			p.backend = slices.DeleteFunc(p.backend, func(m string) bool {
+				return strings.Contains(m, "m05c4-a") && strings.Contains(m, "6:delete")
+			})
+		}, "INVALID", []string{"gatefault-image", "m05-c4", "m05-c5-dropped", "m05-drain"}, `the drain waits for ["m05c4-a"]`},
+		{"c4 on R2 only", func(p *passing) {
+			c4 := func(s string) bool { return strings.Contains(s, "m05c4-a") }
+			p.bridge = slices.DeleteFunc(p.bridge, func(u capture.UDP) bool { return u.Dst == testGates["R"] && c4(string(u.Payload)) })
+			p.records = slices.DeleteFunc(p.records, func(r journal.Record) bool { return c4(r.CallID) })
+			p.backend = slices.DeleteFunc(p.backend, c4)
+		}, "INVALID", []string{"gatefault-image", "m05-c4"}, "R passed no offer of c4 to RTPengine"},
 		{"released before admission closed", func(p *passing) {
 			p.hold = fmt.Sprintf("%d hit gate/request-read\n%d released gate/request-read\n", sec(30).UnixNano(), sec(39).UnixNano())
 			c3Taken(p)
-		}, "INVALID", []string{"gatefault-image", "m05-c3-refused", "m05-cutoff"}, ""},
+		}, "INVALID", []string{"gatefault-image", "m05-c3-refused", "m05-c4", "m05-cutoff"}, ""},
 		{"c3's offer at the cutoff, accepted", func(p *passing) {
 			p.hold = fmt.Sprintf("%d hit gate/request-read\n%d released gate/request-read\n", sec(40).UnixNano(), sec(41).UnixNano())
 			c3Taken(p)
@@ -669,7 +713,7 @@ func TestM05JudgeStall(t *testing.T) {
 		p.records = slices.DeleteFunc(p.records, func(r journal.Record) bool { return r.ID >= "r5" && r.ID <= "r9" })
 		p.backend = nil
 		for i, u := range p.bridge {
-			if u.Dst == testGates["R"] && u.At.After(sec(40)) {
+			if u.Dst == testGates["R"] && u.At.After(sec(40)) && !strings.Contains(string(u.Payload), "m05c4-") {
 				p.bridge[i].Dst = testGates["R2"]
 			}
 		}
@@ -800,7 +844,7 @@ func TestM05JudgeOffSchedule(t *testing.T) {
 			p.bridge = append(p.bridge, sipDatagram(80, "BYE", "m05c1-a", 0))
 			early(p)
 		}), "FAIL", []string{"m05-c1-dialog"}},
-		{"stopped", stopped, "INVALID", []string{"gatefault-image", "m05-c1-dialog", "m05-c1-media", "m05-c2-answer", "m05-c3-refused",
+		{"stopped", stopped, "INVALID", []string{"gatefault-image", "m05-c1-dialog", "m05-c1-media", "m05-c2-answer", "m05-c3-refused", "m05-c4",
 			"m05-c5-dropped", "m05-cutoff", "m05-drain", "m05-n1", "m05-schedule"}},
 		{"stopped, and R sends c1 nothing for 3 s", add(stopped, func(p *passing) { p.c1.relayStops(20, 23) }), "FAIL", []string{"m05-c1-media"}},
 		{"stopped, R sends c1 nothing for 3 s, and rtp.pcap is missing", add(stopped, func(p *passing) {
@@ -810,7 +854,7 @@ func TestM05JudgeOffSchedule(t *testing.T) {
 		{"stopped after c1's resume did not reach ua-b", lostResume, "FAIL", []string{"m05-c1-media"}},
 		{"stopped after the drain, block cleaned early", func(p *passing) { p.steps, p.cleaning = 6, 111 }, "FAIL", []string{"m05-drain"}},
 		{"stopped after the drain", func(p *passing) { p.steps = 7 }, "INVALID", []string{"gatefault-image", "m05-schedule"}},
-		{"stopped in the calls", inCall, "INVALID", []string{"gatefault-image", "m05-c1-dialog", "m05-c1-media", "m05-c2-answer", "m05-c5-dropped", "m05-drain", "m05-schedule"}},
+		{"stopped in the calls", inCall, "INVALID", []string{"gatefault-image", "m05-c1-dialog", "m05-c1-media", "m05-c2-answer", "m05-c4", "m05-c5-dropped", "m05-drain", "m05-schedule"}},
 		{"stopped in the calls, journal ended", add(inCall, func(p *passing) {
 			p.records = append(p.records, journal.Record{Kind: journal.Terminated, ID: "e1", Result: "Lost"})
 		}), "FAIL", []string{"m05-drain"}},
@@ -871,7 +915,7 @@ func TestM05JudgeStoppedWrong(t *testing.T) {
 	}{
 		{"relayepoch.json", `ended for "RelayLost"`, replace("PlannedEnd", "RelayLost")},
 		{"node-events.jsonl", "from Draining to Available", replace(`"from":"Draining","to":"Cleaning"`, `"from":"Draining","to":"Available"`)},
-		{"relay-R.log", "but the journal's seal is at seq 19", replace("seq=19", "seq=18")},
+		{"relay-R.log", "but the journal's seal is at seq 26", replace("seq=26", "seq=25")},
 		{"relayepochs-watch.json", "from Ended back to Registrable", func(b []byte) []byte {
 			first, _, _ := bytes.Cut(b, []byte("}{"))
 			return slices.Concat(b, first, []byte("}"))
@@ -1083,7 +1127,7 @@ func TestM05JudgeStopped(t *testing.T) {
 		kind    string
 		reason  string
 	}{
-		{"no violation", func(*passing) {}, "INVALID", "m05-captures", "bridge.pcap lacks 5 requests that R's journal has: r5 of m05c2-a"},
+		{"no violation", func(*passing) {}, "INVALID", "m05-captures", "bridge.pcap lacks 6 requests that R's journal has: r11 of m05c4-a, r5 of m05c2-a"},
 		{"n1 in the journal", journaled("m05n1-a"), "FAIL", "m05-n1", "R's journal has a record of n1"},
 		{"c3 in the journal", journaled("m05c3-b"), "FAIL", "m05-c3-refused", "the journal has a record of m05c3-b"},
 		{"n1 at RTPengine", func(p *passing) {
@@ -1123,7 +1167,7 @@ func TestM05JudgeNoFault(t *testing.T) {
 		verdict runjson.VerdictValue
 		kinds   []string
 	}{
-		{"no fault", noFault, func(*passing) {}, "INVALID", []string{"gatefault-hits", "gatefault-image", "m05-c3-refused", "m05-cutoff"}},
+		{"no fault", noFault, func(*passing) {}, "INVALID", []string{"gatefault-hits", "gatefault-image", "m05-c3-refused", "m05-c4", "m05-cutoff"}},
 		{"no fault, c1's delete not forwarded", noFault, func(p *passing) { p.backend = p.backend[:4] }, "FAIL", []string{"m05-c1-dialog"}},
 		{"no fault, block cleaned early", noFault, func(p *passing) { p.cleaning = 111 }, "FAIL", []string{"m05-drain"}},
 		{"no fault, n1 in the journal", noFault, func(p *passing) {
@@ -1377,7 +1421,7 @@ func TestM05JudgeMissingFile(t *testing.T) {
 	for file, rows := range map[string][]string{
 		"trigger.log":            {"m05-schedule"},
 		"kamailio.log":           {"m05-stall"},
-		"hold.log":               {"m05-c3-refused", "m05-cutoff"},
+		"hold.log":               {"m05-c3-refused", "m05-c4", "m05-cutoff"},
 		"blockquarantines.json":  {"m05-drain"},
 		"relay-R.log":            {"m05-c5-dropped", "m05-cutoff", "m05-drain"},
 		"relayepochs-watch.json": {"m05-drain"},
@@ -1462,7 +1506,7 @@ func TestM05JudgeNoRelayEpoch(t *testing.T) {
 // lost. What it still has, and the other files, may fail the run.
 func TestM05JudgeJournalCut(t *testing.T) {
 	const missing = -1
-	voids := []string{"gatefault-image", "m05-barrier", "m05-c1-dialog", "m05-c2-answer", "m05-c3-refused", "m05-drain", "m05-journal", "m05-n1"}
+	voids := []string{"gatefault-image", "m05-barrier", "m05-c1-dialog", "m05-c2-answer", "m05-c3-refused", "m05-c4", "m05-drain", "m05-journal", "m05-n1"}
 	notForwarded := func(p *passing) { p.backend = p.backend[1:] } // c2's answer
 	toR2 := func(p *passing) {
 		p.bridge = append(p.bridge, ngDatagram(20, "R2", "1_9", "offer", "m05c1-a"))
@@ -1492,10 +1536,10 @@ func TestM05JudgeJournalCut(t *testing.T) {
 		kinds  []string
 	}{
 		{"missing", missing, nil, "INVALID", voids},
-		{"cut in its seal", 18, nil, "INVALID", voids},
-		{"cut before c2's answer", 9, nil, "INVALID", voids},
-		{"cut before the late reply to c2's answer", 10, func(p *passing) {
-			p.records = slices.Insert(p.records, 9, journal.Record{Kind: journal.Unknown, ID: "r5", CallID: "m05c2-a"})
+		{"cut in its seal", 25, nil, "INVALID", voids},
+		{"cut before c2's answer", 16, nil, "INVALID", voids},
+		{"cut before the late reply to c2's answer", 17, func(p *passing) {
+			p.records = slices.Insert(p.records, 16, journal.Record{Kind: journal.Unknown, ID: "r5", CallID: "m05c2-a"})
 		}, "INVALID", voids},
 		{"n1 at RTPengine", missing, n1, "FAIL", []string{"m05-n1"}},
 		{"n1 taken by R's gate", missing, onBridge(ngDatagram(43, "R", "9_1", "offer", "m05n1-a")), "FAIL", []string{"m05-n1"}},
@@ -1507,14 +1551,14 @@ func TestM05JudgeJournalCut(t *testing.T) {
 		}, "INVALID", voids},
 		{"no reply to c2's answer in time", missing, onBridge(datagram(46, testGates["R"], toKamailio, "2_2 "+dict("error-reason", "no NG reply within 500ms, outcome unknown", "result", "error"))),
 			"INVALID", voids},
-		{"n1 in the journal", 19, violations["m05-n1"], "FAIL", []string{"m05-n1"}},
-		{"c1 to R2", 9, toR2, "FAIL", []string{"m05-c1-dialog"}},
+		{"n1 in the journal", 26, violations["m05-n1"], "FAIL", []string{"m05-n1"}},
+		{"c1 to R2", 16, toR2, "FAIL", []string{"m05-c1-dialog"}},
 		{"c1 to R2, no journal", missing, toR2, "FAIL", []string{"m05-c1-dialog"}},
 		{"c2's answer not forwarded", missing, notForwarded, "FAIL", []string{"m05-c2-answer"}},
 		{"c2 refused by R", missing, func(p *passing) { notOnR(p, "c2", true) }, "INVALID", append(slices.Clone(voids), "m05-placement")},
-		{"c2's answer refused", 18, refused("r5"), "FAIL", []string{"m05-c2-answer", "m05-journal"}},
+		{"c2's answer refused", 25, refused("r5"), "FAIL", []string{"m05-c2-answer", "m05-journal"}},
 		{"cleaned while serving", missing, violations["m05-drain"], "FAIL", []string{"m05-drain"}},
-		{"terminated", 19, func(p *passing) {
+		{"terminated", 26, func(p *passing) {
 			p.records = append(p.records, journal.Record{Kind: journal.Terminated, ID: "e1", Result: "Lost"})
 		}, "FAIL", []string{"m05-drain"}},
 	} {
@@ -1536,7 +1580,7 @@ func TestM05JudgeJournalCut(t *testing.T) {
 		}
 	}
 	// A cut between two records leaves whole records only.
-	for _, n := range []int{0, 9, 18} {
+	for _, n := range []int{0, 16, 25} {
 		dir := passingRun().write(t)
 		cutJournalAt(t, filepath.Join(dir, "ng.journal"), n, true)
 		if v, kinds := verdictOf(t, dir); v.Value != "INVALID" || !slices.Equal(kinds, voids) {
@@ -1550,7 +1594,7 @@ func TestM05JudgeJournalCut(t *testing.T) {
 	changeFile(t, filepath.Join(dir, "relay-R.log"), func(b []byte) []byte {
 		return fmt.Appendf(b, "[%d.000000] INFO: [core] Version 13 shutting down\n", sec(112).Unix())
 	})
-	cutJournal(t, filepath.Join(dir, "ng.journal"), 18)
+	cutJournal(t, filepath.Join(dir, "ng.journal"), 25)
 	if v, kinds := verdictOf(t, dir); v.Value != "INVALID" {
 		t.Errorf("RTPengine shut down, no seal known: verdict %s by %q: %s, want INVALID", v.Value, kinds, v.Reasons)
 	}
@@ -1657,7 +1701,7 @@ func TestM05JudgeNoKamailioLog(t *testing.T) {
 }
 
 func TestM05JudgeCutJournal(t *testing.T) {
-	readers := []string{"gatefault-image", "m05-barrier", "m05-c1-dialog", "m05-c2-answer", "m05-c3-refused", "m05-drain", "m05-journal", "m05-n1"}
+	readers := []string{"gatefault-image", "m05-barrier", "m05-c1-dialog", "m05-c2-answer", "m05-c3-refused", "m05-c4", "m05-drain", "m05-journal", "m05-n1"}
 	for _, tc := range []struct {
 		name string
 		size int64 // of the journal, or -1 for none
