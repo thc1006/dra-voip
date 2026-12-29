@@ -227,6 +227,7 @@ func passingRun() passing {
 			ng(7, "5_1", "offer", "m05c5-a", "r2"), sipDatagram(8, "INVITE", "m05c2-a", 180), sipDatagram(26, "BYE", "m05c5-a", 0),
 			ng(26, "5_2", "delete", "m05c5-a", "r4"), sipDatagram(29, "INVITE", "m05c3-a", 0),
 			ngDatagram(29, "R2", "3_1", "offer", "m05c3-a"), sipDatagram(30, "INVITE", "m05c3-b", 0), ng(30, "3_2", "offer", "m05c3-b", "r0"),
+			ng(42, "3_3", "delete", "m05c3-b", "r12"), datagram(42, testGates["R"], netip.AddrPortFrom(testTopology.Kamailio.IP, 40000), "3_3 "+dict("result", "ok")),
 			sipDatagram(43, "INVITE", "m05n1-a", 0), sipDatagram(45, "INVITE", "m05c2-a", 200), ng(45, "2_2", "answer", "m05c2-a", "r5"),
 			hold(45, 0), ng(45, "1_2", "offer", "m05c1-a", "r6"), hold(46, 200), ng(46, "1_3", "answer", "m05c1-a", "r7"),
 			sipDatagram(55, "BYE", "m05c2-a", 0), ng(55, "2_3", "delete", "m05c2-a", "r8"),
@@ -587,6 +588,7 @@ func notOnR(p *passing, name string, refused bool) {
 // c3Taken has R's gate accept c3's offer and end the call itself.
 func c3Taken(p *passing) {
 	p.c3Reply = dict("result", "ok")
+	p.bridge = slices.DeleteFunc(p.bridge, func(u capture.UDP) bool { return bytes.HasPrefix(u.Payload, []byte("3_3 ")) }) // no delete of it yet
 	p.records = append(p.records, journal.Record{Kind: journal.Request, ID: "r0", CallID: "m05c3-b"}, journal.Record{Kind: journal.Reply, ID: "r0", CallID: "m05c3-b", Result: "ok"},
 		journal.Record{Kind: journal.Request, CallID: "m05c3-b"}, journal.Record{Kind: journal.Reply, CallID: "m05c3-b", Result: "ok"})
 }
