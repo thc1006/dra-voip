@@ -290,6 +290,48 @@ func TestRestoredAfterAccepted(t *testing.T) {
 	}
 }
 
+func TestRestoreReplies(t *testing.T) {
+	udps, h := m13NG()
+	udps = udps[:5] // up to the restore after re-INVITE 2
+	xo, xa := h+"-2-c-v1-xo", h+"-2-c-v1-xa"
+	record := func(id, result string) journal.Record {
+		return journal.Record{Kind: journal.Reply, ID: id, CallID: "m13", Result: result}
+	}
+	reply := func(q capture.UDP, src netip.AddrPort, body string) capture.UDP {
+		cookie, _, _ := bytes.Cut(q.Payload, []byte(" "))
+		return capture.UDP{At: q.At.Add(time.Millisecond), Src: src, Dst: kamNG, Payload: fmt.Appendf(nil, "%s %s", cookie, body)}
+	}
+	const ok, refused = "d6:result2:oke", "d6:result5:errore"
+	both := []journal.Record{record(xo, "ok"), record(xa, "ok")}
+	noXA := "no reply of the relay to the answer " + xa
+	for _, c := range []struct {
+		name          string
+		records       []journal.Record
+		replies       []capture.UDP
+		want, missing string
+	}{
+		{"ok in the journal", both, nil, "", ""},
+		{"ok in the capture", nil, []capture.UDP{reply(udps[3], relayNG, ok), reply(udps[4], relayNG, ok)}, "", ""},
+		{"an error in the journal", []journal.Record{both[0], record(xa, "error")}, nil,
+			"the relay answered the answer " + xa + ` with "error", want ok`, ""},
+		{"an error in the capture only", both, []capture.UDP{reply(udps[3], relayNG, refused)},
+			"the relay answered the offer " + xo + ` with "error", want ok`, ""},
+		{"no reply to the answer", both[:1], nil, "", noXA},
+		{"only its request in the journal", []journal.Record{both[0], {Kind: journal.Request, ID: xa, CallID: "m13"}}, nil, "", noXA},
+		{"another relay's reply", both[:1], []capture.UDP{reply(udps[4], uaBSIP, ok)}, "", noXA},
+		{"a reply that does not decode", both[:1], []capture.UDP{reply(udps[4], relayNG, "d6:res")}, "", noXA},
+	} {
+		reqs, err := g2.KamailioRequests(udps, kamNG.Addr(), relayNG, "m13")
+		if err != nil {
+			t.Fatal(err)
+		}
+		fails, missing := restoreReplies(reqs, c.records, c.replies, relayNG)
+		if got, lacks := strings.Join(fails, "; "), strings.Join(missing, "; "); got != c.want || lacks != c.missing {
+			t.Errorf("%s: got %q and missing %q, want %q and %q", c.name, got, lacks, c.want, c.missing)
+		}
+	}
+}
+
 func TestM13Deleted(t *testing.T) {
 	bye := testTime.Add(30 * time.Second)
 	del := func(s int, kv ...string) capture.UDP {
@@ -499,6 +541,14 @@ func TestM13(t *testing.T) {
 	for _, l := range []*Run{&lossy, &lossyEarly, &gone, &goneEarly, &refused} {
 		l.BridgeStats.FragmentsDropped = 1
 	}
+	restore := ngDatagram(3, kamNG, relayNG, "command", "offer", "call-id", c.ID, "from-tag", "fa", "sdp", "v=0", "dra-request-id", "r-xo")
+	restore.At = bye.Add(-time.Second)
+	unrestored, unanswered, unkept := held, held, held
+	for _, u := range []*Run{&unrestored, &unanswered, &unkept} {
+		u.Bridge = append([]capture.UDP{restore}, held.Bridge...)
+	}
+	unrestored.Journals = map[string][]journal.Record{c.Relay.Name: append([]journal.Record{{Kind: journal.Reply, ID: "r-xo", CallID: c.ID, Result: "error"}}, accepted...)}
+	unkept.Journals = other.Journals
 	lost := "the bridge capture has 1 fragments not put together"
 	for _, h := range []struct {
 		name string
@@ -513,6 +563,9 @@ func TestM13(t *testing.T) {
 		{"that and no delete", noDelete, "fail", nil},
 		{"that and a delete before the BYE", earlyOther, "fail", nil},
 		{"a journal with no record", bare, "fail", nil},
+		{"a restore that the relay refused", unrestored, "fail", nil},
+		{"a restore without a reply", unanswered, "fail", nil},
+		{"that and only the other relay's journal", unkept, "void", []string{"no journal of relay-1"}},
 		{"a capture with a fragment not put together", lossy, "void", []string{lost}},
 		{"a delete before the BYE in that capture", lossyEarly, "fail", nil},
 		{"that capture without the delete after the BYE", gone, "void", []string{"no delete of the call after the BYE that the relay accepted", lost}},
