@@ -751,6 +751,7 @@ func TestLabRecordG2(t *testing.T) {
 		{"claim UID not a UID", once, "", 0, "", true, false},
 		{"no address of cp", once, "get node cp -o jsonpath", 0, "", false, false},
 		{"empty address of cp", once, "", 0, "", false, true},
+		{"untracked", once, "", 0, "", false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const uid, kept, empty = "0f6c2a1e-8b3d-4c5e-9a7f-1d2e3f405162", "1f6c2a1e-8b3d-4c5e-9a7f-1d2e3f405162", "2f6c2a1e-8b3d-4c5e-9a7f-1d2e3f405162"
@@ -850,6 +851,11 @@ esac
 				filepath.Join(out, "record", "journal-worker-a-"+kept+".ng.journal"):  "kept",
 				filepath.Join(out, "record", "journal-worker-a-"+empty+".ng.journal"): "",
 				filepath.Join(out, "record", "relay-voip-ns1-relay-4.log"):            "kept", filepath.Join(out, "record", "relay-voip-ns1-relay-1.log"): ""})
+			if tc.name == "untracked" {
+				// Kamailio's g2.cfg is that of OUT/chart, not the stage's.
+				labfake.WriteFiles(t, map[string]string{filepath.Join(out, "install.txt"): "g2 rollback untracked seed=7\n",
+					filepath.Join(out, "chart", "files", "g2.cfg"): "cfg\n", filepath.Join(stage, "chart", "files", "g2.cfg"): "stage\n"})
+			}
 			if tc.kamailio.counts == "" {
 				if err := os.MkdirAll(filepath.Join(out, "record", "g2", "logs", "kamailio-restarts.txt"), 0o755); err != nil {
 					t.Fatal(err)
@@ -877,6 +883,12 @@ esac
 				"events.json": "events\n", "logs/relay-voip-ns1-relay-1.log": "relay-1\n", "logs/relay-voip-ns1-relay-4.log": "kept",
 				"../kubevoip/objects.json": "{}\n", "../kubevoip/node.log": "{}\n",
 				"../kubevoip/kube-proxy.log": "synced\n", "../kube-proxy-worker-a.txt": "iptables\n",
+			}
+			if tc.name == "untracked" {
+				// The run has no KubeVoIP.
+				for _, f := range []string{"kubevoip/objects.json", "kubevoip/node.log", "kubevoip/kube-proxy.log", "kube-proxy-worker-a.txt"} {
+					delete(want, "../"+f)
+				}
 			}
 			switch tc.fail {
 			case "-- sh -c":
@@ -974,7 +986,7 @@ func TestLabScriptUsage(t *testing.T) {
 		{"install", "/s", "/o", "blocks-on=worker-a"}, {"install", "/s", "/o", "media-ports=4"}, {"install", "/s", "/o", "g2", "seed=7", "blocks-on=worker-c"},
 		{"install", "/s", "/o", "g2", "seed=7", "media-ports=6"}, {"install", "/s", "/o", "g2", "seed=7", "relays", "blocks-on=worker-a"},
 		{"install", "/s", "/o", "g2", "seed=7", "media-ports=516"}, {"install", "/s", "/o", "hash-table-tout=300"}, {"install", "/s", "/o", "rollback"}, {"install", "/s", "/o", "baseline"}, {"install", "/s", "/o", "g2", "seed=7", "baseline", "faults"}, {"install", "/s", "/o", "codec-change"}, {"install", "/s", "/o", "handover"},
-		{"install", "/s", "/o", "load-uas"},
+		{"install", "/s", "/o", "load-uas"}, {"install", "/s", "/o", "untracked"}, {"install", "/s", "/o", "g2", "seed=7", "untracked"},
 		{"install", "/s", "/o", "declare-proxy"},
 		{"install", "/s", "/o", "ten-uas"},
 		{"install", "/s", "/o", "g2", "seed=7", "load-uas", "ten-uas"},
@@ -1206,9 +1218,17 @@ const kamailioPods = `*"get pods -n kamailio"*) echo '{"items": [{"metadata": {"
 // ua-j, with codec-change
 // Kamailio's switch for codec changes, with handover the node's values
 // for it, and with rollback RTPengine 26.3 or with learning-delayed the one
-// with delayed learning, which no other install loads. With kubevoip it then installs MetalLB and
+// with delayed learning, which no other install loads. With untracked it
+// installs a copy of the stage's chart whose g2.cfg differs only in that it
+// does not set track-state. With kubevoip it then installs MetalLB and
 // KubeVoIP from the stage.
 func TestLabInstall(t *testing.T) {
+	const track = `"track-state " + $shv(ngf);`
+	cfg, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "..", "deployments", "helm", "dra-voip", "files", "g2.cfg"))
+	if err != nil || strings.Count(string(cfg), track) != 1 {
+		t.Fatalf("the chart's g2.cfg sets track-state %d times, want once: %v", strings.Count(string(cfg), track), err)
+	}
+	untracked := strings.Replace(string(cfg), track, "$shv(ngf);", 1)
 	for _, tc := range []struct {
 		opts    []string
 		devices string // per worker
@@ -1231,6 +1251,7 @@ func TestLabInstall(t *testing.T) {
 		{[]string{"g2", "seed=7", "rollback"}, "{}", []string{
 			"images-rollback/rtpengine-26.3.oci.tar dravoip@10.78.0.11:/tmp/", "images-rollback/rtpengine-26.3.oci.tar dravoip@10.78.0.12:/tmp/",
 			"relay.rtpengineImage=localhost/dra-voip/rtpengine-26.3@sha256:e3", "--set kamailio.rollback=true"}, []string{"rtpengine@sha256:ee", "strictSource"}},
+		{[]string{"g2", "seed=7", "rollback", "untracked"}, "{}", []string{"--set kamailio.rollback=true"}, nil},
 		{[]string{"g2", "seed=7", "learning-delayed", "no-strict-source"}, "{}", []string{
 			"images-delayed/rtpengine-delayed.oci.tar dravoip@10.78.0.11:/tmp/", "images-delayed/rtpengine-delayed.oci.tar dravoip@10.78.0.12:/tmp/",
 			"relay.rtpengineImage=localhost/dra-voip/rtpengine-delayed@sha256:de", "--set kamailio.strictSource=false"}, []string{"rtpengine@sha256:ee", "kamailio.rollback"}},
@@ -1316,6 +1337,7 @@ esac
 			filepath.Join(stage, "images-baseline", "dra-voip-node.oci.tar"):    "tar",
 			filepath.Join(stage, "images-delayed", "rtpengine-delayed.oci.tar"): "tar",
 			filepath.Join(stage, "images-rollback", "rtpengine-26.3.oci.tar"):   "tar",
+			filepath.Join(stage, "chart", "files", "g2.cfg"):                    string(cfg),
 			filepath.Join(stage, "commit"):                                      "abc\n",
 			filepath.Join(stage, "bin", "manifests"):                            "#!/bin/sh\necho \"manifests $*\" >>" + calls + "\necho manifests\n",
 			filepath.Join(stage, "bin", "nftrules"):                             "#!/bin/sh\necho \"nftrules $*\" >>" + calls + "\necho batch\n",
@@ -1371,9 +1393,28 @@ esac
 			if slices.Contains(tc.opts, "base") {
 				want = fmt.Sprintf("%x\n", sha256.Sum256([]byte("a base g2.cfg")))
 			}
+			if slices.Contains(tc.opts, "untracked") {
+				want = fmt.Sprintf("%x\n", sha256.Sum256([]byte(strings.TrimRight(untracked, "\n"))))
+			}
 			if b, _ := os.ReadFile(filepath.Join(out, "record", "g2-start", "stage-g2.cfg.sha256")); string(b) != want {
 				t.Errorf("g3.sh install %q wrote the hash %q of its chart's g2.cfg, want %q", tc.opts, b, want)
 			}
+		}
+		chart := filepath.Join(stage, "chart")
+		if slices.Contains(tc.opts, "base") {
+			chart += "-base"
+		}
+		if slices.Contains(tc.opts, "untracked") {
+			chart = filepath.Join(out, "chart")
+			if b, err := os.ReadFile(filepath.Join(chart, "files", "g2.cfg")); string(b) != untracked {
+				t.Errorf("g3.sh install %q: %v; want the stage's g2.cfg without track-state, and no other change", tc.opts, err)
+			}
+		}
+		if b, _ := os.ReadFile(filepath.Join(stage, "chart", "files", "g2.cfg")); string(b) != string(cfg) {
+			t.Errorf("g3.sh install %q changed the stage's g2.cfg", tc.opts)
+		}
+		if want := "helm install dra-voip " + chart + " "; !strings.Contains(string(b), want) {
+			t.Errorf("g3.sh install %q did not run %q:\n%s", tc.opts, want, b)
 		}
 		charts := 1
 		if i := slices.IndexFunc(tc.opts, func(o string) bool { return strings.HasPrefix(o, "kubevoip") }); i >= 0 {
@@ -1418,6 +1459,26 @@ func TestLabInstallNoImage(t *testing.T) {
 		if c, _ := os.ReadFile(calls); len(c) != 0 {
 			t.Errorf("g3.sh install %s without %s ran:\n%s", opt, want, c)
 		}
+	}
+}
+
+// g3.sh install with untracked stops before it touches the lab when the
+// stage's g2.cfg does not set track-state.
+func TestLabInstallUntrackedStops(t *testing.T) {
+	env, calls := labfake.Lab(t, "")
+	stage := strings.TrimPrefix(env[2], "STAGE=")
+	labfake.WriteFiles(t, map[string]string{
+		filepath.Join(stage, "images.env"):               "NODE=n\nRELAY=r\nRTPENGINE_ROLLBACK=e\n",
+		filepath.Join(stage, "chart", "files", "g2.cfg"): "$var(ofl) = $shv(ngf);\n",
+	})
+	cmd := exec.Command(filepath.Join("..", "..", "..", "..", "..", "hack", "lab", "g3.sh"), "install", stage, t.TempDir(), "g2", "seed=7", "rollback", "untracked")
+	cmd.Env = append(os.Environ(), env...)
+	b, err := cmd.CombinedOutput()
+	if err == nil || !strings.Contains(string(b), "does not set track-state once") {
+		t.Errorf("g3.sh install: %v, want it to stop:\n%s", err, b)
+	}
+	if c, _ := os.ReadFile(calls); len(c) != 0 {
+		t.Errorf("g3.sh install ran:\n%s", c)
 	}
 }
 
@@ -2674,6 +2735,7 @@ func TestLabDryRunSIP(t *testing.T) {
 		{"NG13", "ng13-refused", "blocks=2"},
 		{"NG14", "m13-refuse", "blocks=2"},
 		{"NG14", "ng14-cancel", "blocks=2"},
+		{"NG15", "ng15-untracked", "blocks=2 rollback untracked"},
 	} {
 		_, name, _ := strings.Cut(tc.variant, "-")
 		name = cmp.Or(name, "run")

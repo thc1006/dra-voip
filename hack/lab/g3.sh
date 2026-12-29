@@ -17,7 +17,7 @@
 # g3.sh runs the lab steps of a G3 run for test/e2e/g3/cmd/run -env=lab, on
 # the lab host, with the lab lock held by the caller:
 #
-#   g3.sh install STAGE OUT [g2 seed=N [relays | blocks-on=worker-a] [media-ports=N] [hash-table-tout=N] [rollback | baseline | learning-delayed | kubevoip | kubevoip=hostnetwork] [no-strict-source] [codec-change] [base | base-node] [load-uas | ten-uas] [declare-proxy] [handover]] [hold-relay] [faults] [relay-faults] [blocks=N]
+#   g3.sh install STAGE OUT [g2 seed=N [relays | blocks-on=worker-a] [media-ports=N] [hash-table-tout=N] [rollback [untracked] | baseline | learning-delayed | kubevoip | kubevoip=hostnetwork] [no-strict-source] [codec-change] [base | base-node] [load-uas | ten-uas] [declare-proxy] [handover]] [hold-relay] [faults] [relay-faults] [blocks=N]
 #   g3.sh record STAGE OUT
 #   g3.sh preflight STAGE
 #
@@ -53,6 +53,8 @@
 # learning-delayed, kubevoip, faults or relay-faults. kubevoip then also
 # installs KubeVoIP as kubevoip.sh does, from a stage of g2stage.sh
 # -kubevoip, with kubevoip=hostnetwork its relay on the nodes' network.
+# untracked installs OUT/chart, a copy of the stage's whose g2.cfg does not
+# set the flag track-state.
 # handover sets node.handover and maxSurge 1.
 # install keeps its words in OUT/install.txt.
 # record writes what the run ran on to OUT/record: the lab host's kernel
@@ -73,7 +75,7 @@
 set -o errexit -o nounset -o pipefail
 
 usage() {
-  echo "usage: g3.sh install STAGE OUT [g2 seed=N [relays | blocks-on=worker-a] [media-ports=N] [hash-table-tout=N] [rollback | baseline | learning-delayed | kubevoip | kubevoip=hostnetwork] [no-strict-source] [codec-change] [base | base-node] [load-uas | ten-uas] [declare-proxy] [handover]] [hold-relay] [faults] [relay-faults] [blocks=N]" \
+  echo "usage: g3.sh install STAGE OUT [g2 seed=N [relays | blocks-on=worker-a] [media-ports=N] [hash-table-tout=N] [rollback [untracked] | baseline | learning-delayed | kubevoip | kubevoip=hostnetwork] [no-strict-source] [codec-change] [base | base-node] [load-uas | ten-uas] [declare-proxy] [handover]] [hold-relay] [faults] [relay-faults] [blocks=N]" \
     "| g3.sh record STAGE OUT | g3.sh preflight STAGE" >&2
   exit 2
 }
@@ -86,7 +88,7 @@ install)
     baseline) baseline=1 ;;
     kubevoip) kubevoip=service ;;
     kubevoip=hostnetwork) kubevoip=hostnetwork ;;
-    g2 | relays | rollback | learning-delayed | no-strict-source | codec-change | handover | base | base-node | hold-relay | faults | relay-faults | blocks=[1-8]) ;;
+    g2 | relays | rollback | untracked | learning-delayed | no-strict-source | codec-change | handover | base | base-node | hold-relay | faults | relay-faults | blocks=[1-8]) ;;
     load-uas) more_uas=-load ;;
     ten-uas) more_uas=-ten ;;
     declare-proxy) declare_proxy=1 ;;
@@ -114,7 +116,8 @@ install)
       for opt in rollback baseline learning-delayed faults relay-faults; do [[ " $* " != *" $opt "* ]] || usage; done
       [[ " $* " != *" base "* || " $* " != *" base-node "* ]] || usage
     fi
-  elif [[ -n ${baseline:-}${kubevoip:-}${seed:-}${blocks_on:-}${media_ports:-}${hash_table_tout:-}${more_uas:-}${declare_proxy:-} ]] || grep -qE ' (relays|rollback|learning-delayed|no-strict-source|codec-change|handover|base|base-node) ' <<<" $* "; then
+    [[ " $* " != *" untracked "* || " $* " == *" rollback "* ]] || usage
+  elif [[ -n ${baseline:-}${kubevoip:-}${seed:-}${blocks_on:-}${media_ports:-}${hash_table_tout:-}${more_uas:-}${declare_proxy:-} ]] || grep -qE ' (relays|rollback|untracked|learning-delayed|no-strict-source|codec-change|handover|base|base-node) ' <<<" $* "; then
     usage
   fi
   ;;
@@ -131,6 +134,17 @@ fi
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 # shellcheck source=hack/lab/kubevoip.sh
 . "$(dirname "${BASH_SOURCE[0]}")/kubevoip.sh"
+
+# untracked_chart copies the stage's chart to OUT/chart and takes the flag
+# track-state out of its offers of a re-INVITE, so that RTPengine keeps no
+# exchange to roll back to.
+untracked_chart() {
+  local cfg on='$var(ofl) = "track-state " + $shv(ngf);' off='$var(ofl) = $shv(ngf);'
+  cp -r --no-preserve=mode "$stage/chart/" "$out/chart"
+  cfg=$(<"$out/chart/files/g2.cfg")
+  [[ $(grep -cF -- "$on" <<<"$cfg") == 1 ]] || { echo "g3.sh: the stage's g2.cfg does not set track-state once" >&2; exit 1; }
+  printf '%s\n' "${cfg/"$on"/"$off"}" >"$out/chart/files/g2.cfg"
+}
 
 install() {
   local hold="" blocks=1 node w ip opt relay_image="" rtpengine_image="" more_images="" chart="" images_env="" sets=()
@@ -171,13 +185,17 @@ install() {
     # shellcheck source=/dev/null
     node=$(. "$stage/images-base.env" && echo "$NODE")
     cp "$stage/images-base.env" "$stage/commit-base" "$out/"
-    [[ " $* " != *" base "* ]] || chart=chart-base images_env=images-base.env
+    [[ " $* " != *" base "* ]] || chart=$stage/chart-base images_env=images-base.env
   fi
   if [[ -n ${kubevoip:-} ]]; then
     [[ -d $stage/images-kubevoip ]] || { echo "g3.sh: $stage has no images-kubevoip; g2stage.sh -kubevoip makes a stage with it" >&2; exit 1; }
     more_images=images-kubevoip
   fi
   [[ -z ${declare_proxy:-} ]] || sets+=(--set kamailio.intermediaries=true)
+  if [[ " $* " == *" untracked "* ]]; then
+    untracked_chart
+    chart=$out/chart
+  fi
   if [[ " $* " == *" g2 "* ]]; then
     g2_images
     # g2_images has read images.env again.
@@ -189,7 +207,7 @@ install() {
     # record reads both again at the end.
     g2_config "$out/record/g2-start"
     kamailio_restarts >"$out/record/g2-start/logs/kamailio-restarts.txt"
-    [[ -z $chart ]] || g2cfg_sha256 "$stage/$chart/files/g2.cfg" >"$out/record/g2-start/stage-g2.cfg.sha256"
+    [[ -z $chart ]] || g2cfg_sha256 "$chart/files/g2.cfg" >"$out/record/g2-start/stage-g2.cfg.sha256"
     g2_blocks
     [[ " $* " != *" relays "* ]] || g2_relays
     [[ -z ${kubevoip:-} ]] || kv_install "$kubevoip"
@@ -226,6 +244,7 @@ install() {
 record() {
   local w ip words rc=0
   words=$(cat "$out/install.txt" 2>/dev/null) || true
+  [[ " $words " != *" untracked "* ]] || chart=$out/chart
   out=$out/record
   # The runner refuses a record without these files.
   host_platform "$out" || log "the lab host's platform not read"

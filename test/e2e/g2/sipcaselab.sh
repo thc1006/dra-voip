@@ -16,8 +16,8 @@
 
 # Usage: SIPCASE_VARIANT=VARIANT LAB_STATE=DIR STAGE=DIR KUBECONFIG=FILE test/e2e/g2/sipcaselab.sh OUT_DIR
 #
-# One variant of the cases M06, M08, M09, M09-MVP, M13, M14, M19, NG13 and
-# NG14 on the lab, as sipcase.sh runs all but M19 on kind, after
+# One variant of the cases M06, M08, M09, M09-MVP, M13, M14, M19 and NG13 to
+# NG15 on the lab, as sipcase.sh runs all but M19 and NG15 on kind, after
 # hack/lab/g3.sh installed the G2 path without relays, and for m06-hold with
 # hash-table-tout=300.
 # The G3 runner starts it and holds the lab lock. The driver starts
@@ -29,7 +29,8 @@
 # one call runs there, and tcpdump records the gate's NG too; in retransmit
 # and cancel-in-offer the gate, whose test build the runner installs then,
 # holds the call's offer. The second call of m06-hold runs in second. M19
-# needs an install with rollback. OUT_DIR gets what the runner's judges read.
+# and NG15 need an install with rollback, and ng15-untracked one with
+# untracked. OUT_DIR gets what the runner's judges read.
 # In a formal run, or a check with SIPCASE_NETEM=1, labcap puts the formal
 # runs' netem on the RTP ports of ua-a and ua-b for the whole call.
 # The driver fails at once if relay-1, the start of the captures or the
@@ -134,7 +135,7 @@ cp "$out/capture/tcpdump.stderr" "$out/capture/bridge.stderr" || step "no stderr
 
 sip_topology
 keep_journal
-[[ $kase != m19 ]] || keep_relay
+! rolls || keep_relay
 keep_restores
 keep_objects relayepochs blockquarantines
 [[ $(<"$out/labcap.exit") == 0 ]] || fail "labcap failed; see $out/labcap.stderr"

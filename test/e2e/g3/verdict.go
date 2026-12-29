@@ -75,6 +75,7 @@ var Judges = map[string]func(dir string) ([]g1.Observation, error){
 	"NG12":    M14,
 	"NG13":    NG13,
 	"NG14":    NG14,
+	"NG15":    NG15,
 	"O01":     O01,
 	"PROXY":   Proxy,
 	"Q01":     Q01,
@@ -175,6 +176,12 @@ func NG14(dir string) ([]g1.Observation, error) {
 		return M13(dir)
 	}
 	obs, _, err := sip.ReadNG14(dir, oracleG0b, "g0b")
+	return obs, err
+}
+
+// NG15 judges a run of sipcaselab.sh's ng15-untracked.
+func NG15(dir string) ([]g1.Observation, error) {
+	obs, _, err := sip.ReadNG15(dir, oracleG0b, "g0b")
 	return obs, err
 }
 

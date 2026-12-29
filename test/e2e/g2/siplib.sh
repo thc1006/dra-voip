@@ -14,12 +14,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# The steps that the drivers of the cases M06, M08, M09, M13, M14, M19, NG13
-# and NG14 share. A driver sources this file first, which sets kase and the UAs' scripts, script_a
-# and script_b, for SIPCASE_VARIANT. The driver then sets out and root;
-# relays, with the relay's namespace and name; bin, where sipcase is;
-# steps, ua-a's steps.jsonl; and ng, a capture of Kamailio's NG to the
-# gate. It has the functions kc, which is kubectl, claim, relay_epoch,
+# The steps that the drivers of the cases M06, M08, M09, M13, M14, M19 and
+# NG13 to NG15 share. A driver sources this file first, which sets kase and the
+# UAs' scripts, script_a and script_b, for SIPCASE_VARIANT. The driver then
+# sets out and root; relays, with the relay's namespace and name; bin, where
+# sipcase is; steps, ua-a's steps.jsonl; and ng, a capture of Kamailio's NG
+# to the gate. It has the functions kc, which is kubectl, claim, relay_epoch,
 # node_cat NODE FILE, node_sh NODE COMMAND, and for M06, M08 and M14 beside DIR
 # ARG..., which places a call from ua-c to ua-d in OUT/DIR in the
 # background, with ARGs for sipcase, and keeps the PID in beside_pid, and
@@ -53,8 +53,8 @@ m09-restart)
   plan=(5:reinvite-1 13:query 14:refuse 15:restart 82:reinvite-2 85:query) chartargs=(--set kamailio.codecChange=true) bye=90
   ;;
 m13-refuse | m13-slow-refusal) kase=m13 script_a=m13-ua-a.json script_b=${SIPCASE_VARIANT}-ua-b.json ;;
-m19-refuse)
-  kase=m19 script_a=m13-ua-a.json script_b=m13-refuse-ua-b.json
+m19-refuse | ng15-untracked)
+  kase=${SIPCASE_VARIANT%%-*} script_a=m13-ua-a.json script_b=m13-refuse-ua-b.json
   plan=(8:sockets-before 10:reinvite-1 15:sockets-after-1 20:reinvite-2 25:query 26:sockets-after-2)
   ;;
 ng13-refused) kase=ng13 script_a=ng13-refused-ua-a.json plan=(10:reinvite-1 20:reinvite-2) ;;
@@ -73,11 +73,14 @@ m14-crossing-cancel-first) kase=m14 script_d=m14-cross-ua-b.json ;;
 m14-crossing-200-first) kase=m14 script_d=m14-answer-ua-b.json ;;
 m14-reinvite-cancel) kase=m14 script_d=m14-reinvite-cancel-ua-b.json ;;
 *)
-  echo "${0##*/}: SIPCASE_VARIANT is m09-change, m09-refused, m09-restart, m13-refuse, m13-slow-refusal, m19-refuse, ng13-refused, ng14-cancel, m06-long, m06-hold, m08, m09 or m14- and a variant of M14" >&2
+  echo "${0##*/}: SIPCASE_VARIANT is m09-change, m09-refused, m09-restart, m13-refuse, m13-slow-refusal, m19-refuse, ng13-refused, ng14-cancel, ng15-untracked, m06-long, m06-hold, m08, m09 or m14- and a variant of M14" >&2
   exit 2
   ;;
 esac
 [[ $kase != m14 ]] || script_a=bystander-ua-a.json uas=4 limit=6m
+
+# rolls: the case is about rollbacks, on an install with rollback.
+rolls() { [[ $kase == m19 || $kase == ng15 ]]; }
 
 # called [FILE]: the call step in the steps.jsonl FILE, or ua-a's, has ended.
 called() {
@@ -233,16 +236,16 @@ m06_second() {
 
 # drive_call COMMAND... reads the Call-ID, creates plan's triggers after t0,
 # which the driver sets, and the BYE's at bye, and queries through COMMAND or
-# restarts Kamailio when plan says so. For M19 it also counts the relay's
-# sockets then. M19 has M13's scripts and so its triggers, and M06's variants
+# restarts Kamailio when plan says so. For M19 and NG15 it also counts the
+# relay's sockets then. M13's scripts have its triggers, and M06's variants
 # share theirs. For M06's held call it places the second one and, after the
 # BYE, keeps Kamailio's Pod. For M08 it runs m08_calls and creates the
 # trigger of the BYE after that, at 125 s or later: the judge wants ua-a's
 # call to last two minutes. For M14 it does so with m14_call and at 45 s, as
 # that judge wants 40 s.
 drive_call() {
-  local e t=${kase/#m19/m13}
-  t=${t/#m06-*/m06}
+  local e t=${kase/#m06-*/m06}
+  [[ $script_a != m13-* ]] || t=m13
   call=$(call_id "$steps")
   if [[ $kase == m08 ]]; then
     m08_calls "$@"
@@ -317,8 +320,8 @@ sockets() {
   fi
 }
 
-# keep_relay keeps the relay's Pod and its container's log, which M19's
-# judge reads.
+# keep_relay keeps the relay's Pod and its container's log, which the
+# judges of M19 and NG15 read.
 keep_relay() {
   local n p
   read -r n p <<<"${relays[0]}"

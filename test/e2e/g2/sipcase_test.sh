@@ -420,8 +420,10 @@ for i in 0 1 2; do
   ((n == want[i])) || fail "filter ${filters[i]} takes $n of the six packets, want ${want[i]}"
 done
 
-drive m19-refuse
-if ((rc != 2)) || [[ -e $T/calls ]]; then fail "m19-refuse on kind: exit $rc, $(cat "$T/stderr")"; fi
+for v in m19-refuse ng15-untracked; do
+  drive "$v"
+  if ((rc != 2)) || [[ -e $T/calls ]]; then fail "$v on kind: exit $rc, $(cat "$T/stderr")"; fi
+done
 
 drive ng13-refused T0_AGO=40
 ((rc == 0)) || fail "ng13: exit $rc: $(cat "$T/out/steps.txt")"

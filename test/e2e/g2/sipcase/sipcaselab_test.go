@@ -209,6 +209,8 @@ func TestSipcaseLab(t *testing.T) {
 		{"m13-refuse", "3m", " -a OUT/scripts/ua-a.json -b OUT/scripts/ua-b.json", []string{"m13-bye", "m13-reinvite-1", "m13-reinvite-2"}, []string{"10.000", "20.000", "25.000", "30.000"}},
 		{"m19-refuse", "3m", " -a OUT/scripts/ua-a.json -b OUT/scripts/ua-b.json", []string{"m13-bye", "m13-reinvite-1", "m13-reinvite-2"},
 			[]string{"8.000", "10.000", "15.000", "20.000", "25.000", "26.000", "30.000"}},
+		{"ng15-untracked", "3m", " -a OUT/scripts/ua-a.json -b OUT/scripts/ua-b.json", []string{"m13-bye", "m13-reinvite-1", "m13-reinvite-2"},
+			[]string{"8.000", "10.000", "15.000", "20.000", "25.000", "26.000", "30.000"}},
 		{"ng14-cancel", "3m", " -a OUT/scripts/ua-a.json -b OUT/scripts/ua-b.json", []string{"ng14-bye", "ng14-reinvite-1", "ng14-reinvite-2"}, []string{"10.000", "20.000", "25.000", "30.000"}},
 		{"ng13-refused", "3m", " -a OUT/scripts/ua-a.json", []string{"ng13-bye", "ng13-reinvite-1", "ng13-reinvite-2"}, []string{"10.000", "20.000", "30.000"}},
 		{"m09-change", "3m", " -a OUT/scripts/ua-a.json", []string{"m09-change-bye", "m09-change-reinvite-1", "m09-change-reinvite-2"},
@@ -248,7 +250,7 @@ func TestSipcaseLab(t *testing.T) {
 			query := "sipcase query -capture OUT/capture/bridge.pcap -relay 10.77.0.11:25101 -claim claim-relay-1 -epoch e1 -call call-1 -out OUT ssh "
 			put := "scp STATE/stage/bin/ngquery dravoip@10.78.0.10:/tmp/ngquery\n"
 			queries := len(c.waits) - len(c.triggers)
-			if c.variant == "m19-refuse" {
+			if c.variant == "m19-refuse" || c.variant == "ng15-untracked" {
 				queries -= 3 // its counts of sockets
 			}
 			if c.variant == "m06-hold" {
@@ -266,7 +268,7 @@ func TestSipcaseLab(t *testing.T) {
 			if strings.Count(calls, query) != queries || strings.Contains(calls, " dravoip@10.78.0.10 /tmp/ngquery\n") != queried || strings.Contains(calls, put) != queried {
 				t.Errorf("calls\n%s\nwant ngquery put on cp if the relay is queried, and %d queries of relay-1 from there", calls, queries)
 			}
-			if c.variant == "m19-refuse" {
+			if c.variant == "m19-refuse" || c.variant == "ng15-untracked" {
 				for f, want := range map[string]string{"relay-pod.json": `{"kind": "Pod"}`, "relay.log": "holding an epoch", "sockets/after-2.txt": "10.77.0.11:30100",
 					"steps.txt": "media sockets of the relay before: 2\nmedia sockets of the relay after-1: 2\n"} {
 					if b, err := os.ReadFile(filepath.Join(out, f)); err != nil || !strings.Contains(string(b), want) {
