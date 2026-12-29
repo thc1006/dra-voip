@@ -31,12 +31,17 @@ import (
 
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/inject"
+	"github.com/thc1006/dra-voip/test/media/srtp"
 )
 
 func TestCaptured(t *testing.T) {
 	ua, relay, other := netip.MustParseAddrPort("10.77.10.21:4000"), netip.MustParseAddrPort("10.77.10.11:20000"), netip.MustParseAddrPort("10.77.10.22:4000")
 	rtcp := []byte{0x80, 200, 0, 6, 1, 2, 3, 4, 5, 6, 7, 8}
-	// A pcap file of the RTP from ua to relay, one RTCP packet and one RTP
+	c, err := srtp.New(bytes.Repeat([]byte{1}, srtp.KeyLen))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A pcap file of the SRTP from ua to relay, one RTCP packet and one SRTP
 	// packet of another flow among them.
 	var b bytes.Buffer
 	w := pcapgo.NewWriter(&b)
@@ -53,11 +58,15 @@ func TestCaptured(t *testing.T) {
 	}
 	for i := range 5 {
 		p := inject.Packet(false, uint16(i), uint32(i*160), 7, []byte{byte(i)})
-		write(ua, relay, p)
+		prot, err := c.Protect(p, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		write(ua, relay, prot)
 		sent = append(sent, p)
 		if i == 1 {
 			write(ua, relay, rtcp)
-			write(other, relay, p)
+			write(other, relay, prot)
 		}
 	}
 	path := filepath.Join(t.TempDir(), "bridge.pcap")
@@ -73,8 +82,8 @@ func TestCaptured(t *testing.T) {
 		t.Fatalf("captured = %d packets, %v; want 3", len(got), err)
 	}
 	for i, p := range got {
-		if !bytes.Equal(p, sent[1+i]) {
-			t.Errorf("packet %d: %x, want %x", i, p, sent[1+i])
+		if rtp, err := c.Unprotect(p, 0); err != nil || !bytes.Equal(rtp, sent[1+i]) {
+			t.Errorf("packet %d decrypts to %x, %v; want %x", i, rtp, err, sent[1+i])
 		}
 	}
 	if got, err := captured(udps, ua, relay, 3, 3); err == nil {
