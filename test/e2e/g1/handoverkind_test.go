@@ -132,6 +132,9 @@ func TestNodeHandoverFromOld(t *testing.T) {
 		t.Fatal("no new Pod ran in 3 minutes")
 	}
 	k.holds(time.Minute, before, hit)
+	if _, p := split(k.nodePods(hit), before[hit]); p == nil || restarts(*p) != 0 {
+		t.Errorf("%s: %s, want a new Pod that waits for the lock without a restart", hit, podState(p))
+	}
 	k.stillServing("the upgrade with maxSurge 1", want)
 
 	k.setValues("no-surge", "node.updateStrategy.maxSurge=0", "node.updateStrategy.maxUnavailable=1")
