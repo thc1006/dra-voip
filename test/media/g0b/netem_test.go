@@ -258,8 +258,9 @@ func TestNetemFails(t *testing.T) {
 
 // calibrationLab is a lab whose injector on worker-a sends 250 datagrams
 // a stream from an unconnected socket, and stops at the second from a
-// connected one, as nothing listens; and whose taps saw them: each probe
-// delayed by delay(tap, i) and each control by 50 µs.
+// connected one, as nothing listens; and whose taps saw them, for the UAs'
+// RTP port and lab.SecondRTPPort: each probe delayed by delay(tap, i) and
+// each control by 50 µs.
 func calibrationLab(t *testing.T, delay func(tap string, i int) time.Duration) (*tcLab, *labFake) {
 	fakeSudo(t, "", 0)
 	oldPush, oldRead := pushTool, readCapture
@@ -288,11 +289,11 @@ func calibrationLab(t *testing.T, delay func(tap string, i int) time.Duration) (
 			b[0] = 0x80
 			binary.BigEndian.PutUint16(b[2:], uint16(i))
 			at := t0.Add(time.Duration(i) * 20 * time.Millisecond)
-			for _, port := range []uint16{tp.Port, tp.Port + 2} {
+			for _, port := range []uint16{tp.Port, tp.Port + 2, lab.SecondRTPPort, lab.SecondRTPPort + 2} {
 				u := capture.UDP{At: at, Src: netip.AddrPortFrom(tp.Src, 40000), Dst: netip.AddrPortFrom(tp.Dst, port), Payload: b}
 				udps["lm-worker-a"] = append(udps["lm-worker-a"], u)
 				u.At = at.Add(50 * time.Microsecond)
-				if port == tp.Port {
+				if port == tp.Port || port == lab.SecondRTPPort {
 					u.At = at.Add(delay(tp.Tap, i))
 				}
 				udps[tp.Tap] = append(udps[tp.Tap], u)

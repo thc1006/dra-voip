@@ -326,7 +326,7 @@ func withNetem(id string, formal bool, judge func(dir string) ([]g1.Observation,
 			return obs, err
 		}
 		o := g1.Observation{Kind: strings.ToLower(id) + "-netem", Result: "holds"}
-		if o.Reasons = netemChecks(dir, "ua-a", "ua-b"); len(o.Reasons) > 0 {
+		if o.Reasons = netemChecks(dir, []string{"ua-a", "ua-b"}); len(o.Reasons) > 0 {
 			o.Result = "void"
 		}
 		return append(obs, o), err

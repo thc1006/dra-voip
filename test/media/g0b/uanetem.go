@@ -42,12 +42,13 @@ var NetemFiles = []runjson.File{
 }
 
 // StartUANetem puts the netem of the formal runs on the taps of uas, UAs
-// of d.Topology, for the RTP and RTCP that any relay sends them, and
-// calibrates it, for a driver that places its own call. Nothing may listen
-// on the UAs' ports yet. The records go to dir/lab/netem as those of a
-// run of g0run do. The caller runs stop after the call; on an error
-// StartUANetem has already tried to take its netem off.
-func StartUANetem(ctx context.Context, d Deps, dir, runID string, uas ...string) (stop func(context.Context) error, err error) {
+// of d.Topology, for the RTP and RTCP that any relay sends them at their
+// RTP port and at each of more, and calibrates it, for a driver that places
+// its own calls. Nothing may listen on those ports yet. The records go to
+// dir/lab/netem as those of a run of g0run do. The caller runs stop after
+// the calls; on an error StartUANetem has already tried to take its netem
+// off.
+func StartUANetem(ctx context.Context, d Deps, dir, runID string, uas []string, more ...uint16) (stop func(context.Context) error, err error) {
 	why, err := checkLoaded(netemModules...)
 	if err == nil && why != "" {
 		err = errors.New(string(why))
@@ -55,7 +56,7 @@ func StartUANetem(ctx context.Context, d Deps, dir, runID string, uas ...string)
 	if err != nil {
 		return nil, err
 	}
-	taps, err := receiverTaps(d.Topology, g0a.Call{Caller: uas[0]}, uas, true)
+	taps, err := uaTaps(d.Topology, uas, more)
 	if err != nil {
 		return nil, err
 	}
@@ -72,17 +73,31 @@ func StartUANetem(ctx context.Context, d Deps, dir, runID string, uas ...string)
 	return n.Stop, nil
 }
 
-// UANetemChecks says why the call in dir did not run under the netem of
-// StartUANetem on the taps of uas: the calibration did not hold or was of
+// uaTaps are the taps of uas on t, once for the RTP port of each UA and
+// once for each of more.
+func uaTaps(t topology.Topology, uas []string, more []uint16) ([]netemTap, error) {
+	taps, err := receiverTaps(t, g0a.Call{Caller: uas[0]}, uas, true)
+	for _, tp := range taps {
+		for _, port := range more {
+			tp.Port = port
+			taps = append(taps, tp)
+		}
+	}
+	return taps, err
+}
+
+// UANetemChecks says why the calls in dir did not run under the netem of
+// StartUANetem with uas and more: the calibration did not hold or was of
 // another netem, a tap's netem and the capture of the tap do not agree on
-// what it delayed, the bridge's capture lacks RTP that a tap's has, or the
-// RTP from the bridge to a tap took another time.
-func UANetemChecks(dir string, uas ...string) []runjson.Reason {
+// what it delayed, or, for a port of a UA, the bridge's capture lacks RTP
+// that the tap's has, there is none, or it took another time from the
+// bridge to the tap.
+func UANetemChecks(dir string, uas []string, more ...uint16) []runjson.Reason {
 	why := netemReason(dir)
 	var c netemCalibration
 	var reads []tcRead
 	err := errors.Join(readJSON(filepath.Join(dir, netemCalibrationFile), &c), readJSON(filepath.Join(dir, tcQdiscFile), &reads))
-	taps, terr := receiverTaps(topology.G0b(), g0a.Call{Caller: uas[0]}, uas, true)
+	taps, terr := uaTaps(topology.G0b(), uas, more)
 	if err = errors.Join(err, terr); err != nil {
 		return []runjson.Reason{why("%v", err)}
 	}
@@ -113,7 +128,7 @@ func UANetemChecks(dir string, uas ...string) []runjson.Reason {
 			out = append(out, why("%s: the bridge's capture has %d RTP packets to %s, the tap's %d", tp.Tap, b, dst, n))
 		}
 		if msg := offRange(ds); msg != "" {
-			out = append(out, why("%s: %s", tp.Tap, msg))
+			out = append(out, why("%s: to %s, %s", tp.Tap, dst, msg))
 		}
 	}
 	return out
