@@ -42,7 +42,8 @@ func okCall(t *testing.T) (run, verdict []byte) {
 // okCallAt is okCall for a run that starts at start.
 func okCallAt(t *testing.T, start time.Time) (run, verdict []byte) {
 	t.Helper()
-	run = wholeRun(t, runjson.Run{Environment: "g0b", Start: start})
+	run = wholeRun(t, runjson.Run{Environment: "g0b", Start: start,
+		CaptureHealth: []runjson.CaptureHealth{wholeBridge(start.Add(60 * time.Second))}})
 	r, err := runjson.Decode(bytes.NewReader(run))
 	if err != nil {
 		t.Fatal(err)

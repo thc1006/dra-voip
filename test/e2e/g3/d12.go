@@ -360,17 +360,17 @@ func NewRelayCall(r Refused, dir string, voids []string) []g1.Observation {
 	}
 	served := g1.NewObservation("d12-served", fails, voids)
 	call, fails, voids = judgeM01(filepath.Join(dir, "call"))
-	lost, unknown := lostPackets(call)
-	if why := lossUnknown(call); why != nil {
-		lost, unknown = nil, slices.Concat(unknown, lost, why)
-	}
+	lost, unknown := lostPackets(call, 2)
 	return []g1.Observation{served, g1.NewObservation("d12-call", append(fails, lost...), append(voids, unknown...))}
 }
+
+// isBridge reports whether h is of the media bridge's capture.
+func isBridge(h runjson.CaptureHealth) bool { return h.Capture == "bridge" }
 
 // lossUnknown says why call's loss counts cannot be used: they come from
 // the bridge's capture alone, and it is not whole.
 func lossUnknown(call runjson.Run) []string {
-	i := slices.IndexFunc(call.CaptureHealth, func(h runjson.CaptureHealth) bool { return h.Capture == "bridge" })
+	i := slices.IndexFunc(call.CaptureHealth, isBridge)
 	if i < 0 {
 		return []string{"the call has no capture of the bridge"}
 	}

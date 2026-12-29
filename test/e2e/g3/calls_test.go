@@ -42,7 +42,7 @@ import (
 
 // writeTwoCalls writes a run to dir in which ua-a's call c1 through relay-1
 // and ua-c's c2 through relay-2 are answered at start and end with their
-// BYEs, in seconds since the epoch, after edits of its run.json, verdict
+// BYEs, in seconds since the epoch or 0 for none, after edits of its run.json, verdict
 // and topology. Its NG requests, in run.json and the capture, are these
 // calls' and the delete of a call beside them at each relay, 35 s after start.
 func writeTwoCalls(t *testing.T, dir string, start int64, byes [2]int64, edit func(*runjson.Run, *lab.FinalVerdict, *topology.Topology)) {
@@ -54,7 +54,8 @@ func writeTwoCalls(t *testing.T, dir string, start int64, byes [2]int64, edit fu
 	t.Cleanup(func() { analyzeCalls = old })
 	top := topology.G0b()
 	top.Sets = map[string]int{"ua-a": 1, "ua-c": 2}
-	r := runjson.Run{CaseID: "crosstalk", RunID: "20261227T100000Z-a1b2", Outcome: &runjson.Outcome{Holds: true}}
+	r := runjson.Run{CaseID: "crosstalk", RunID: "20261227T100000Z-a1b2", Outcome: &runjson.Outcome{Holds: true},
+		CaptureHealth: []runjson.CaptureHealth{wholeBridge(time.Unix(byes[0], 0))}}
 	v := lab.FinalVerdict{Schema: lab.VerdictSchema, RunID: string(r.RunID), OK: true}
 	for _, p := range lab.VerdictParts {
 		v.Parts = append(v.Parts, lab.VerdictPart{Name: p, OK: true})
@@ -80,9 +81,12 @@ func writeTwoCalls(t *testing.T, dir string, start int64, byes [2]int64, edit fu
 		}
 		send(start, addrs[0], kam, "INVITE sip:x@x SIP/2.0", "1 INVITE")
 		send(start, kam, addrs[0], "SIP/2.0 200 OK", "1 INVITE")
-		send(byes[i], addrs[0], kam, "BYE sip:x@x SIP/2.0", "2 BYE")
 		relay.At, relay.Command = time.Unix(start, 0), "answer"
 		r.NGRequests = append(r.NGRequests, relay)
+		if byes[i] == 0 {
+			continue
+		}
+		send(byes[i], addrs[0], kam, "BYE sip:x@x SIP/2.0", "2 BYE")
 		relay.At, relay.Command = time.Unix(byes[i]+1, 0), "delete"
 		r.NGRequests = append(r.NGRequests, relay)
 	}
@@ -182,6 +186,20 @@ func TestTwoCalls(t *testing.T) {
 					tc.name, i, call.Resolved.CallIDs[0], relay, firstBYE(call), len(call.Directions), call.NGRequests, got, tc.want[i])
 			}
 		}
+	}
+}
+
+// A call without a BYE does not get the one of the other call.
+func TestTwoCallsNoBYE(t *testing.T) {
+	dir := t.TempDir()
+	writeTwoCalls(t, dir, 1000, [2]int64{1180, 0}, nil)
+	var run runjson.Run
+	if err := readJSON(filepath.Join(dir, "run.json"), &run); err != nil {
+		t.Fatal(err)
+	}
+	calls, err := twoCalls(dir, run, 180*time.Second)
+	if err != nil || len(calls) != 2 || firstBYE(calls[0]).Unix() != 1180 || !firstBYE(calls[1]).IsZero() {
+		t.Errorf("twoCalls() = %+v, %v; want a BYE at 1180 s in the first call alone", calls, err)
 	}
 }
 

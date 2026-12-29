@@ -87,6 +87,7 @@ func upgraded(base, head [2]string) Upgrade {
 		var c runjson.Run
 		c.Start, c.End = start, start.Add(185*time.Second)
 		c.NGRequests = []runjson.NGRequest{{At: start.Add(time.Second), Command: "answer"}, {At: start.Add(180 * time.Second), Command: "delete"}}
+		c.CaptureHealth = []runjson.CaptureHealth{wholeBridge(start.Add(180 * time.Second))}
 		c.Smoke = []runjson.SmokeCheck{{Name: "run", OK: true}}
 		c.Directions = []runjson.Direction{{From: "ua-a", To: "ua-b", Loss: runjson.DirectionLoss{EndToEnd: runjson.LossResult{Denominator: 9000}}},
 			{From: "ua-b", To: "ua-a", Loss: runjson.DirectionLoss{EndToEnd: runjson.LossResult{Denominator: 9000}}}}

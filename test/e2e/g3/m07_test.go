@@ -61,7 +61,7 @@ func m07Run(t *testing.T, start, end int64, edit func(*runjson.Run)) string {
 	bye := time.Unix(end, 0)
 	r := replacement().Call
 	r.NGRequests = []runjson.NGRequest{{At: time.Unix(start, 0), Relay: "relay-1", Command: "answer"}, {At: bye.Add(time.Second), Relay: "relay-1", Command: "delete"}}
-	r.CaptureHealth = []runjson.CaptureHealth{{}, {Stop: runjson.StopHealth{IntervalEnd: &bye}}}
+	r.CaptureHealth = []runjson.CaptureHealth{{}, wholeBridge(bye)}
 	if edit != nil {
 		edit(&r)
 	}
