@@ -148,7 +148,7 @@ func Analyze(in Input) (Result, error) {
 			// unless a UA or the relay is to refuse what it sends, and a
 			// negative one only in a direction beside one without RTP.
 			beside := len(never) > 0 && !slices.Contains(never, d)
-			whole := !slices.ContainsFunc(r.Injections, func(i runjson.Injection) bool { return !in.SRTP || i.Kind != "forged-rtp" })
+			whole := !slices.ContainsFunc(r.Injections, func(i runjson.Injection) bool { return in.Keys == nil || i.Kind != "forged-rtp" })
 			if err == nil && whole && (in.Item.Declared == "pass" || in.Item.Declared == "fail" || beside) {
 				am, ajs, x := audio(d, h, in.Oracle, bd, spans[d.CallID], open[d.CallID], to.Tone, from.Tone, in.Item.Declared != "fail")
 				m.Frames, m.Coverage, m.Mix = am.Frames, am.Coverage, am.Mix
@@ -322,13 +322,14 @@ func points(in Input) ([]seen, sights, error) {
 		if err != nil {
 			return nil, sights{}, fmt.Errorf("capture %s: %w", p.ID, err)
 		}
-		pts = append(pts, seen{p, udps, st})
+		pts = append(pts, seen{Point: p, udps: udps, st: st})
 	}
-	if in.SRTP && len(pts) > 0 {
-		keys, err := srtp.SDESKeys(pts[0].udps)
+	if in.Keys != nil && len(pts) > 0 {
+		keys, err := in.Keys(pts[0].udps)
 		for i := range pts {
 			if err == nil {
-				pts[i].udps, _, err = srtp.Open(pts[i].udps, keys)
+				pts[i].sealed = pts[i].udps
+				pts[i].udps, _, err = srtp.Open(pts[i].sealed, keys)
 			}
 		}
 		if err != nil {
@@ -443,8 +444,9 @@ func (s sights) of(host string) []rtp.Leg { return s.legs[s.point(host)] }
 // seen is what a capture point saw.
 type seen struct {
 	Point
-	udps []capture.UDP
-	st   capture.Stats
+	udps   []capture.UDP
+	st     capture.Stats
+	sealed []capture.UDP // udps as captured, where in.Keys opened them
 }
 
 // calls returns each call of ds, caller to callee: the first direction
@@ -495,7 +497,12 @@ func network(in Input, cs []judge.Direction, dur time.Duration, pts []seen) (ana
 		for _, p := range pts {
 			rtcp := judge.RTCPDatagrams(l, p.udps)
 			groups, _ := rtp.Group(p.ID, p.udps)
-			js = append(js, judge.JudgePackets(d, l, p.udps, p.ID, false), judge.RTCPSeen(d, l, rtcp, groups, p.ID))
+			// The way of a packet counts also when no key opens it.
+			sent := p.udps
+			if p.sealed != nil {
+				sent = p.sealed
+			}
+			js = append(js, judge.JudgePackets(d, l, sent, p.ID, false), judge.RTCPSeen(d, l, rtcp, groups, p.ID))
 			a.RTCP = append(a.RTCP, analysis.RTCPLegs(p.ID, judge.RTCPRecord(rtcp))...)
 		}
 		a.Judgments = append(a.Judgments, js...)

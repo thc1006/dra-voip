@@ -599,7 +599,7 @@ func TestAnalyzeSRTP(t *testing.T) {
 	}
 	want := judged(openCall(t, p, "ua-a", ""))
 	in := openCall(t, p, "ua-a", "")
-	in.SRTP = true
+	in.Keys = srtp.SDESKeys
 	master := func(at netip.AddrPort) []byte {
 		return bytes.Repeat([]byte{byte(at.Port()), at.Addr().As4()[3]}, srtp.KeyLen/2)
 	}
@@ -655,6 +655,40 @@ func TestAnalyzeSRTP(t *testing.T) {
 	}
 	if got := judged(in); !slices.Equal(got, want) {
 		t.Errorf("over SRTP with an injection:\n%s\nwant, as over RTP:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// A packet straight between the UAs fails the run also when no key opens it.
+func TestAnalyzeSealedDirect(t *testing.T) {
+	p, _, err := oracle.Load("../oracle/testdata/oracle-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := openCall(t, p, "ua-a", "")
+	in.Oracle, in.Item = p, baseline.Item{CaseID: "F05", Declared: "pass"}
+	var ends []netip.AddrPort
+	for _, name := range []string{"tap-ua-1", "tap-ua-2"} {
+		i := slices.IndexFunc(in.Points, func(pt Point) bool { return pt.ID == name })
+		udps, _, err := capture.ReadUDP(filepath.Join(in.Dir, in.Points[i].Path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ends = append(ends, udps[0].Src, udps[0].Dst); name == "tap-ua-2" {
+			direct := capture.UDP{At: udps[len(udps)-1].At, Src: ends[0], Dst: ends[3], Payload: []byte{0x80, 200, 0, 1, 0, 0, 0, 7}}
+			writePcap(t, in.Dir, in.Points[i].Path, append(udps, direct))
+		}
+	}
+	for _, key := range [][]byte{make([]byte, srtp.KeyLen), nil} {
+		in.Keys = func([]capture.UDP) (srtp.Keys, error) { return srtp.Keys{ends[0]: key}, nil }
+		res, err := Analyze(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.ContainsFunc(res.Analysis.Judgments, func(j judge.Judgment) bool {
+			return j.Kind == judge.Packets && j.Result == judge.Fail && strings.Contains(fmt.Sprint(j.Evidence, j.Reasons), "[tap-ua-2] [content/packets: 1 direct between the UAs")
+		}) {
+			t.Errorf("key %x: judgments %+v; want the packet from %v to %v to fail", key, res.Analysis.Judgments, ends[0], ends[3])
+		}
 	}
 }
 
