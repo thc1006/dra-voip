@@ -2012,6 +2012,53 @@ func TestEpochGateDeleteBeforeOffer(t *testing.T) {
 	}
 }
 
+// A call-id whose delete came before any offer is refused for unofferedFor
+// after its last delete and then forgotten: its next offer is a new call's,
+// with a delete of its own.
+func TestEpochGateUnofferedForgotten(t *testing.T) {
+	g, k := udp(t), udp(t)
+	gateSide, backend := net.Pipe()
+	got := make(chan string, 8)
+	pipeBackend(t, backend, got)
+	eg := testEpochGate(t, gateSide)
+	// The gate reads the clock in its own goroutine.
+	start, since := time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC), atomic.Int64{}
+	eg.now = func() time.Time { return start.Add(time.Duration(since.Load())) }
+	go func() { _ = serveNG(g, eg.backend.log, eg.deadline, eg.handle) }()
+
+	del := withKey(withKey(testOffer, "command", "delete"), "dra-request-id", "r2")
+	const again = unofferedFor - time.Second // when the second delete comes
+	const over = again + unofferedFor
+	for _, c := range []struct {
+		name  string
+		after time.Duration // since the start
+		req   dict
+		want  string // the reply's start
+		calls int    // kept after it
+		sent  int    // to RTPengine by then
+	}{
+		{"delete", 0, del, "k1 d6:result2:oke", 1, 0},
+		{"delete again", again, withKey(del, "dra-request-id", "r4"), "k1 d6:result2:oke", 1, 0},
+		{"delete sent again", again, withKey(del, "dra-request-id", "r4"), "k1 d6:result2:oke", 1, 0},
+		{"offer after the first delete's time", unofferedFor, testOffer, refusal("k1", "offer for a call-id already deleted"), 1, 0},
+		{"offer", over - time.Millisecond, testOffer, refusal("k1", "offer for a call-id already deleted"), 1, 0},
+		{"delete of another call", over, withKey(withKey(del, "call-id", "c9"), "dra-request-id", "r9"), "k1 d6:result2:oke", 1, 0},
+		{"offer once forgotten", over, testOffer, "k1 d6:result2:ok", 2, 1},
+		{"its delete", over, withKey(del, "dra-request-id", "r3"), "k1 d6:result2:ok", 2, 2},
+		{"its delete again", over, withKey(del, "dra-request-id", "r5"), "k1 d6:result2:ok", 2, 2},
+		{"offer after it", over + unofferedFor, withKey(testOffer, "dra-request-id", "r6"), refusal("k1", "offer for a call-id already deleted"), 1, 2},
+	} {
+		since.Store(int64(c.after))
+		reply := ask(t, k, g, string(encodeNG("k1", c.req)))
+		eg.mu.Lock()
+		calls := len(eg.calls)
+		eg.mu.Unlock()
+		if !strings.HasPrefix(reply, c.want) || calls != c.calls || len(got) != c.sent {
+			t.Errorf("%s: reply %q, %d calls, %d sent; want %q, %d, %d", c.name, reply, calls, len(got), c.want, c.calls, c.sent)
+		}
+	}
+}
+
 // RTPengine gets one delete per call-id; a later one gets its reply. After
 // the delete, an offer or answer with a new request ID is refused, while a
 // query and a repeat of an earlier request still are answered.
