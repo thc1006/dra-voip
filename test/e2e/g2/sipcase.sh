@@ -18,15 +18,16 @@
 #
 # One variant of the cases M09, M13, NG13, NG14, M08 and M14 on the kind
 # cluster of the path case, which test/e2e/g2/lib.sh makes, in a new OUT_DIR:
-# m09-change, m09-refused, m13-refuse, m13-slow-refusal, ng13-refused,
-# ng14-cancel, m08 or, for M14, m14-retransmit, m14-cancel-in-offer,
-# m14-crossing-cancel-first, m14-crossing-200-first or m14-reinvite-cancel.
-# The first two install the chart with kamailio.codecChange=true. sipcase
-# kind places the variant's scripted UAs, with ua-a's INVITE sent to ua-b's
-# address on the cluster's network. Counted from the end of ua-a's call step
-# in its steps.jsonl, the driver creates the files that start ua-a's
-# re-INVITEs at the times of siplib.sh's plan and its BYE. tcpdump records
-# the network's
+# m09-change, m09-refused, m09-restart, m13-refuse, m13-slow-refusal,
+# ng13-refused, ng14-cancel, m08 or, for M14, m14-retransmit,
+# m14-cancel-in-offer, m14-crossing-cancel-first, m14-crossing-200-first or
+# m14-reinvite-cancel. The first three install the chart with
+# kamailio.codecChange=true. sipcase kind places the variant's scripted UAs,
+# with ua-a's INVITE sent to ua-b's address on the cluster's network. Counted
+# from the end of ua-a's call step in its steps.jsonl, the driver creates the
+# files that start ua-a's re-INVITEs at the times of siplib.sh's plan and its
+# BYE. For m09-restart it stops Kamailio's container between the two
+# re-INVITEs. tcpdump records the network's
 # bridge: SIP, RTP and Kamailio's NG to the gates in
 # capture/bridge.pcap, the NG alone in capture/ng.pcap, and the UAs'
 # packets on the relay's interface, in the network namespace its Pod
@@ -69,6 +70,7 @@ if [[ $runtime != podman ]]; then
   fail "the capture runs through podman unshare; CONTAINER_RUNTIME must be podman"
 fi
 
+kc() { "${kubectl[@]}" "$@"; }
 node_cat() { "$runtime" exec "$1" cat "$2"; }
 node_sh() { "$runtime" exec "$1" sh -c "$2"; }
 
@@ -263,7 +265,7 @@ fi
 step "the verdict"
 sip_topology
 keep_journal
-keep_restores "${kubectl[@]}"
+keep_restores
 # A log that cannot be read does not cost the run its verdict. errexit
 # would be off in evidence on the left of ||.
 collected=1

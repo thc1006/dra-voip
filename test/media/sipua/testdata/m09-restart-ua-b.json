@@ -1,0 +1,3 @@
+[
+  {"id": "refuse-488", "file": "/triggers/m09-restart-refuse", "timeout": "2m", "action": "refuse", "code": 488}
+]

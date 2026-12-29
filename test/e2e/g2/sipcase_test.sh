@@ -153,6 +153,23 @@ case $2 in
 resourceslices)
   jq -n '{items: [{spec: {devices: [{name: "b2", attributes: {relayBackendPort: {int: 26002}}}, {name: "b1", attributes: {relayBackendPort: {int: 26001}}}]}}]}'
   ;;
+# After its container was stopped, Kamailio has the old incarnation for one
+# look more, and its sets have it for two. NOT_OPEN is its admission in place
+# of Open.
+controlterm)
+  new=1-a
+  if grep -q 'crictl stop' "$T/calls"; then
+    echo look >>"$T/out/looks"
+    if [[ $(wc -l <"$T/out/looks") != 1 ]]; then new=2-b; fi
+  fi
+  jq -n --arg i "$new" --arg a "${NOT_OPEN:-Open}" '{status: {admission: $a, incarnation: $i}}'
+  ;;
+setauthorities)
+  new=1-a
+  if [[ -e $T/out/looks && $(wc -l <"$T/out/looks") -ge 3 ]]; then new=2-b; fi
+  jq -n --arg i "$new" '{items: [{spec: {revision: 3}, status: {revision: 3, readBack: "Matched", incarnation: $i}}]}'
+  ;;
+pods) echo '{"items": [{"spec": {"nodeName": "cp-node"}}]}' ;;
 *) echo "{\"kind\": \"$2\"}" ;;
 esac
 SH
@@ -510,6 +527,27 @@ grep -qx "sipcase $kind -a $T/out/scripts/ua-a.json -b $T/out/scripts/ua-b.json"
 sleeps 5 13 14 16 18 20 22 25 28 30 || fail "m09-refused: slept $(paste -s "$T/sleeps"), want ends at 5 13 14 16 18 20 22 25 28 30"
 [[ $(grep -c '^sipcase query' "$T/calls") == 4 ]] || fail "m09-refused: queries: $(cat "$T/calls")"
 grep -q " -env g0a-podman m09-refused $T/out$" "$T/calls" || fail "m09-refused: judge: $(cat "$T/calls")"
+
+# m09-restart stops Kamailio's container between the re-INVITEs, and goes on
+# once every set is in the new incarnation. What a run without that has says so.
+drive m09-restart
+((rc == 0)) || fail "m09-restart: exit $rc: $(cat "$T/out/steps.txt")"
+grep -qx "g2_up 2 --set kamailio.codecChange=true relays 1" "$T/calls" || fail "m09-restart: the chart: $(cat "$T/calls")"
+grep -qx "sipcase $kind -a $T/out/scripts/ua-a.json -b $T/out/scripts/ua-b.json" "$T/calls" || fail "m09-restart: kind: $(cat "$T/calls")"
+[[ $(cut -d' ' -f1 "$T/sleeps" | grep -cx 2) == 2 ]] || fail "m09-restart: slept $(paste -s "$T/sleeps"), want three looks"
+sed -i '/^2 /d' "$T/sleeps"
+sleeps 5 13 14 15 82 85 90 || fail "m09-restart: slept $(paste -s "$T/sleeps"), want ends at 5 13 14 15 82 85 90"
+order=$(grep -o -e 'htable.dump res[fu]' -e 'podman exec cp-node sh -c crictl stop --timeout 10' -e '^sipcase query' "$T/calls" | paste -sd'|')
+[[ $order == "sipcase query|htable.dump resf|htable.dump resu|podman exec cp-node sh -c crictl stop --timeout 10|sipcase query|htable.dump resf|htable.dump resu" ]] ||
+  fail "m09-restart: order: $order"
+jq -e '.before == "1-a" and .after == "2-b" and .from < .to' "$T/out/restart.json" >/dev/null || fail "m09-restart: restart.json: $(cat "$T/out/restart.json")"
+for f in kamailio-res{f,u}{-before,}.txt; do [[ -s $T/out/$f ]] || fail "m09-restart: no $f"; done
+grep -q " -env g0a-podman m09-restart $T/out$" "$T/calls" || fail "m09-restart: judge: $(cat "$T/calls")"
+drive m09-restart NOT_OPEN=Closed
+if ((rc != 0)) || ! jq -e '.before == "1-a" and .from and (has("after") or has("to") | not)' "$T/out/restart.json" >/dev/null ||
+  ! grep -qx "Kamailio was not seen open again with every set" "$T/out/steps.txt" || [[ ! -e $T/out/triggers/m09-restart-bye ]]; then
+  fail "m09-restart, not open again: exit $rc, $(cat "$T/out/restart.json" "$T/out/steps.txt")"
+fi
 
 # A failing judgment fails the run, but not that of the slow refusal,
 # which is only recorded.
