@@ -54,7 +54,7 @@ func (c *reloadCtl) Call(ctx context.Context, method string, params ...any) ([]b
 // member within 1 s, and Kamailio logs no error, but for one offer during
 // the reload: Kamailio 6.1.6 has no set while it reads them again.
 func TestSequencePlanReload(t *testing.T) {
-	runs, seed := seqRuns(t)
+	runs, seed := seqRuns(t, 3)
 	b := newNGBackend(t, false)
 	callee := "callee@" + silentUDP(t)
 	k, c, db := seqKamailio(t, b.sock(7))

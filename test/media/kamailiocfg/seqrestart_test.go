@@ -70,7 +70,7 @@ func executorLoop(t *testing.T, e *executor.Executor, rng *rand.Rand, limit time
 // with that state. Once the executor read the new term it does not make
 // the old state a candidate; it may withdraw it.
 func TestSequenceKamailioRestart(t *testing.T) {
-	runs, seed := seqRuns(t)
+	runs, seed := seqRuns(t, 3)
 	b := newNGBackend(t, false)
 	k, c, db := seqKamailio(t, b.sock(7))
 	a, l := seqAPI(b)
