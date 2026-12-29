@@ -49,7 +49,8 @@ const replayFrom, replayCount = 150, 50
 // runF05 runs call c with SRTP on both legs and RTPengine recrypting it,
 // and F05After after the connect injects the caller's SRTP again
 // (variant replay) or SRTP under a wrong key (wrong-key) towards relay-1,
-// from the caller's address, for 1 s.
+// from the caller's address, for 1 s. At InjectAfter, when that is over, it
+// queries relay-1 for its error counts.
 func runF05(ctx context.Context, d deps, dir, runID string, c Call, bin, variant string) (Session, error) {
 	if variant != ReplayID && variant != WrongKeyID {
 		return Session{}, fmt.Errorf("g0a does not run item F05, variant %q", variant)
@@ -66,7 +67,11 @@ func runF05(ctx context.Context, d deps, dir, runID string, c Call, bin, variant
 				return err
 			}
 			r.until(at.Add(F05After))
-			return r.srtpInject(ctx, c, bin, variant)
+			if err := r.srtpInject(ctx, c, bin, variant); err != nil {
+				return err
+			}
+			r.until(at.Add(InjectAfter))
+			return r.query(ctx, c)
 		})
 	})
 }
