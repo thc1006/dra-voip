@@ -79,9 +79,12 @@ runs:
   admission was `Open` again, reached the other side and got its 200. The relay got no
   delete, and closed the call by its own timeout about 60 seconds after the BYE.
 - The ringing call could not be answered: the caller never got the 200 OK, and the callee's
-  BYE got 408. The relay got no delete for this call either.
-- 15 minutes after a drain of the relay began, its RelayEpoch was still `Draining`. The runs
-  ended there.
+  BYE got 408. The relay got no delete for this call either, and its log shows no end of the
+  call when the runs ended, 17 and 23 minutes after the offer. RTPengine closes a call that
+  got no answer after an hour by default (`--offer-timeout`), and the relay does not set
+  another time. The runs were too short to show that.
+- 15 minutes after a drain of the relay began, its RelayEpoch and its block were still
+  `Draining`, so no other relay could take the block. The runs ended there.
 
 With the upgrade, the first new call was answered 17 seconds after the old Pod was gone.
 With the stopped node, it was answered 6 minutes 12 seconds after the node stopped; the
