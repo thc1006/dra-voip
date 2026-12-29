@@ -107,13 +107,14 @@ func TestTightenQuarantineAbandonsOpenRelax(t *testing.T) {
 	}
 }
 
-// A sync adds each Retired block that status.retiredBlocks lacks, and
-// leaves the ones it lists as they are.
+// A sync adds each Retired block that status.retiredBlocks lacks and the
+// spec retires, and leaves the ones it lists as they are.
 func TestSyncWritesRetiredBlocks(t *testing.T) {
 	r, l, a := withAPI()
 	a.history[0].Status.RetiredBlocks = []v1alpha1.RetiredBlock{{Name: "d", Clean: false}}
+	a.history[0].Spec.Blocks = []v1alpha1.BlockEntry{{Name: "b", Retired: true}, {Name: "c", Retired: true}, {Name: "d", Retired: true}, {Name: "e"}}
 	l.rec.held = map[string]Holding{"a": {State: "Available"}, "b": {State: "Retired", RetiredClean: true},
-		"c": {State: "Retired"}, "d": {State: "Retired", RetiredClean: true}}
+		"c": {State: "Retired"}, "d": {State: "Retired", RetiredClean: true}, "e": {State: "Retired"}, "f": {State: "Retired"}}
 	if err := l.Update(func(tx Tx) error { return r.Tighten(tx, Change{Block: "c", ToState: "Retired", Reason: "Retire"}) }); err != nil {
 		t.Fatal(err)
 	}

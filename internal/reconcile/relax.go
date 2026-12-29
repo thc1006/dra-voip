@@ -320,8 +320,8 @@ func (r *Reconciler) checkBase(tx Tx, kind RelaxKind, eo *v1alpha1.EndpointOwner
 }
 
 // checkWritten is checkBase for a record already written: it must be this
-// machine's and boot's, at ackedGen, last written by this node and
-// without unacked conflicts.
+// machine's and boot's, written at the owner's incarnation and at
+// ackedGen, last by this node, and without unacked conflicts.
 func (r *Reconciler) checkWritten(tx Tx, eo *v1alpha1.EndpointOwnership) error {
 	st := eo.Status
 	if len(eo.Spec.Owners) == 0 {
@@ -339,6 +339,8 @@ func (r *Reconciler) checkWritten(tx Tx, eo *v1alpha1.EndpointOwnership) error {
 		return err
 	case o.MachineUUID != r.MachineUUID || o.Incarnation != r.Incarnation:
 		return fmt.Errorf("%w: owner %s incarnation %d", ErrTable, o.MachineUUID, o.Incarnation)
+	case st.WriterIncarnation != o.Incarnation:
+		return fmt.Errorf("%w: written by incarnation %d, not %d", ErrTable, st.WriterIncarnation, o.Incarnation)
 	case st.BootNonce != r.BootNonce.String():
 		return fmt.Errorf("%w: bootNonce %q is not this boot's", ErrTable, st.BootNonce)
 	case st.Generation < 0 || uint64(st.Generation) != acked:
