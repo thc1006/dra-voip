@@ -43,6 +43,7 @@ import (
 const (
 	badTagLine = "Discarded invalid SRTP packet: authentication failed"
 	replayLine = "err=replay check failed"
+	pjsuaEnd   = "PJSUA destroyed...\n" // a whole log's last line
 )
 
 // srtpJudgment judges, in the run r of F05 in dir, that every leg had an
@@ -227,7 +228,7 @@ func (s *srtpCheck) check() {
 func (s *srtpCheck) replaysRefused(callee string, n int) {
 	s.use(runjson.ID(callee + "-log"))
 	log, err := os.ReadFile(filepath.Join(s.dir, callee, "out", "pjsua.log"))
-	if err == nil && !bytes.HasSuffix(log, []byte("PJSUA destroyed...\n")) {
+	if err == nil && !bytes.HasSuffix(log, []byte(pjsuaEnd)) {
 		err = fmt.Errorf("the pjsua.log of %s is cut", callee)
 	}
 	if err != nil {

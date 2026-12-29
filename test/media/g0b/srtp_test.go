@@ -51,9 +51,6 @@ type srtpRun struct {
 	relay, callee []capture.UDP // at their taps
 }
 
-// uaEnd is the last line of a whole pjsua.log.
-const uaEnd = "PJSUA destroyed...\n"
-
 var mAudio = regexp.MustCompile(`m=audio (\d+) RTP/AVP([^\r]*)\r\n`)
 
 // newSRTPRun writes the run's files in dir, but for the two taps.
@@ -102,7 +99,7 @@ func newSRTPRun(t *testing.T, dir, variant string) *srtpRun {
 	switch variant {
 	case g0a.ReplayID:
 		s.relay, s.callee = append(s.relay, s.relay[:2]...), append(s.callee, s.callee[:2]...)
-		writeFile(t, filepath.Join(s.dir, "ua-b", "out", "pjsua.log"), strings.Repeat("strm "+replayLine+"\n", 2)+uaEnd)
+		writeFile(t, filepath.Join(s.dir, "ua-b", "out", "pjsua.log"), strings.Repeat("strm "+replayLine+"\n", 2)+pjsuaEnd)
 	case g0a.WrongKeyID:
 		errs = 2
 		s.relay = append(s.relay, s.forged(t, legs.Caller, legs.RelayForCaller, 3), s.forged(t, legs.Caller, legs.RelayForCaller, 4))
@@ -173,7 +170,7 @@ func TestSRTPJudgment(t *testing.T) {
 		{"refused", g0a.WrongKeyID, nil, "holds", ""},
 		{"the relay kept the replay", g0a.ReplayID, func(_ *testing.T, s *srtpRun) { s.callee = s.callee[:3] }, "holds", ""},
 		{"ua-b took one", g0a.ReplayID, func(t *testing.T, s *srtpRun) {
-			writeFile(t, filepath.Join(s.dir, "ua-b", "out", "pjsua.log"), replayLine+"\n"+uaEnd)
+			writeFile(t, filepath.Join(s.dir, "ua-b", "out", "pjsua.log"), replayLine+"\n"+pjsuaEnd)
 		}, "fail", "ua-b logged 1 of the 2 replayed packets"},
 		{"no log of ua-b", g0a.ReplayID, func(t *testing.T, s *srtpRun) {
 			if err := os.Remove(filepath.Join(s.dir, "ua-b", "out", "pjsua.log")); err != nil {
