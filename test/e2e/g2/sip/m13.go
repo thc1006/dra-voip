@@ -125,22 +125,22 @@ func byeFirst(lines []SIPLine, sent bool, end time.Time) error {
 
 // m13SIP returns why a and b, ua-a's and ua-b's sip.log, do not show M13
 // from t0 with re-INVITEs cs: each reached ua-b, which refused it with
-// its code of m13Codes, and ua-a got that code; then the call ended with
+// its code of codes, and ua-a got that code; then the call ended with
 // ua-a's BYE at t0 plus m13Length, and no CANCEL, 408 or 481 before it.
 // eps is how far the UAs' clocks may be apart. lacksA and lacksB say what
 // is not in a and b.
-func m13SIP(a, b []SIPLine, t0 time.Time, cs []uint32, eps time.Duration) (fails, lacksA, lacksB []string) {
-	switch why := fmt.Sprintf("ua-a sent re-INVITEs %v, want %d", cs, len(m13Codes)); {
-	case len(cs) < len(m13Codes):
+func m13SIP(a, b []SIPLine, t0 time.Time, cs []uint32, codes []int, eps time.Duration) (fails, lacksA, lacksB []string) {
+	switch why := fmt.Sprintf("ua-a sent re-INVITEs %v, want %d", cs, len(codes)); {
+	case len(cs) < len(codes):
 		lacksA = append(lacksA, why)
-	case len(cs) > len(m13Codes):
+	case len(cs) > len(codes):
 		fails = append(fails, why)
 	}
-	for _, c := range cs[:min(len(cs), len(m13Codes))] {
+	for _, c := range cs[:min(len(cs), len(codes))] {
 		if !reached(b, c) {
 			lacksB = append(lacksB, fmt.Sprintf("re-INVITE %d did not reach ua-b", c))
 		}
-		want := m13Codes[nth(c, 2, len(m13Codes))]
+		want := codes[nth(c, 2, len(codes))]
 		switch sent := final(b, true, c); {
 		case !reached(b, c):
 		case sent.Status == 0:
@@ -326,6 +326,12 @@ func (r Run) due(c call, reqs []ngstream.Message, cs []uint32, kam, b, relay net
 // queries are the driver's queries that a relay answered. notes are what
 // the case records and does not judge.
 func M13(r Run, queries []Query) (obs []g1.Observation, notes []string) {
+	return r.refusals("m13", m13Codes, queries)
+}
+
+// refusals judges case kase, a call like M13's whose two re-INVITEs end
+// with codes.
+func (r Run) refusals(kase string, codes []int, queries []Query) (obs []g1.Observation, notes []string) {
 	r = r.untilStop(m13Length)
 	t0, cs, c := r.setUp(m13Length)
 	t := r.Topology
@@ -408,7 +414,7 @@ func M13(r Run, queries []Query) (obs []g1.Observation, notes []string) {
 			judge.Transcoding(judge.Direction{CallID: c.ID, From: r.B.Name, To: r.A.Name}, groups, "bridge", c.Legs.RelayForCallee.RTP, c.Legs.Caller.RTP, q, "bridge", "query"))
 	}
 	media, mediaVoids, mediaNotes := r.callMedia(c, t0, m13Length)
-	sip, lacksA, lacksB := m13SIP(r.answers(c.ID, cs), r.B.SIP, t0, cs, r.Clock)
+	sip, lacksA, lacksB := m13SIP(r.answers(c.ID, cs), r.B.SIP, t0, cs, codes, r.Clock)
 	sip, sipVoids := r.logged(sip, lacksA, lacksB)
 	early, unclocked := r.ownBYE(m13Length)
 	sip, sipVoids = append(sip, early...), append(sipVoids, unclocked...)
@@ -420,10 +426,10 @@ func M13(r Run, queries []Query) (obs []g1.Observation, notes []string) {
 	sip = append(sip, r.byeKept(c)...)
 	block, blockVoids := r.kept(c)
 	return []g1.Observation{
-		g1.NewObservation("m13-sip", sip, sipVoids),
-		g1.NewObservation("m13-ng", ng, ngVoids),
-		g1.NewObservation("m13-media", media, mediaVoids),
-		g1.NewObservation("m13-query", queryFails, queryVoids),
-		g1.NewObservation("m13-block", block, blockVoids),
+		g1.NewObservation(kase+"-sip", sip, sipVoids),
+		g1.NewObservation(kase+"-ng", ng, ngVoids),
+		g1.NewObservation(kase+"-media", media, mediaVoids),
+		g1.NewObservation(kase+"-query", queryFails, queryVoids),
+		g1.NewObservation(kase+"-block", block, blockVoids),
 	}, slices.Concat(notes, branches, mediaNotes)
 }

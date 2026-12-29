@@ -388,9 +388,7 @@ func BridgeLost(st capture.Stats, stderr string) string {
 }
 
 // byeKept returns that Kamailio did not send ua-a's BYE on to ua-b, if a
-// whole bridge capture goes on for a second after it and shows none. A stop
-// of ua-b after that second shows that it went on, as the driver stops the
-// capture only after the UAs.
+// whole bridge capture shows it.
 func (r Run) byeKept(c call) []string {
 	a, _ := r.Topology.UA(r.A.Name)
 	b, _ := r.Topology.UA(r.B.Name)
@@ -398,14 +396,18 @@ func (r Run) byeKept(c call) []string {
 	kam := netip.AddrPortFrom(r.Topology.Kamailio.IP, r.Topology.SIPPort)
 	isBYE := func(m sipmsg.Message) bool { return m.IsRequest && m.Method == "BYE" }
 	bye, ok := firstSIP(r.Bridge, aSIP, kam, c.ID, isBYE)
-	if _, sent := firstSIP(r.Bridge, kam, bSIP, c.ID, isBYE); !ok || sent || c.Lost != "" {
-		return nil
-	}
-	later := bye.At.Add(time.Second)
-	if !r.B.Stopped.After(later) && !slices.ContainsFunc(r.Bridge, func(u capture.UDP) bool { return u.At.After(later) }) {
+	if _, sent := firstSIP(r.Bridge, kam, bSIP, c.ID, isBYE); !ok || sent || c.Lost != "" || !r.wentOn(bye.At) {
 		return nil
 	}
 	return []string{"Kamailio got ua-a's BYE and sent ua-b none"}
+}
+
+// wentOn reports whether the bridge capture goes on for a second after at. A
+// stop of ua-b after that second shows it too, as the driver stops the
+// capture only after the UAs.
+func (r Run) wentOn(at time.Time) bool {
+	later := at.Add(time.Second)
+	return r.B.Stopped.After(later) || slices.ContainsFunc(r.Bridge, func(u capture.UDP) bool { return u.At.After(later) })
 }
 
 // talk returns the part from a second after both a and b have a packet to a
