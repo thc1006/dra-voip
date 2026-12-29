@@ -309,9 +309,9 @@ func free(block string, b state.BlockRecord) error {
 
 // grant is items 3 to 7 of Prepare (design L245 to L249): with the block
 // free, its ports in a range of the record, no socket on them, its localIP
-// on the host and its media counter readable, a relaxation grants it to the claim, and its files are
-// written before the grant commits. Relax checks the time left, and the
-// base it reads must not retire the block.
+// on the host and its media counter readable, a relaxation grants it to the
+// claim, and its files are written before the grant commits. Relax checks
+// the time left, and the base it reads must not retire the block.
 func (n *Node) grant(ctx context.Context, body reconcile.Body) error {
 	var b endpoint.Block
 	err := n.Ledger.update(ctx, func(tx *ledgerTx) (err error) {
