@@ -47,7 +47,7 @@ case "$*" in
   *"kamcmd rtpengine.get_hash_total") if [ -e "$OUT/total-after.txt" ]; then echo 0; else echo 1; fi ;;
   *"get pod -n dra-voip-system -l "*) echo '{"items": [{"metadata": {"name": "layer-1", "namespace": "dra-voip-system"}}]}' ;;
   *"get pod -n voip-ns1 --field-selector metadata.name=relay-1 -o json") echo '{"items": [{"metadata": {"name": "relay-1", "namespace": "voip-ns1"}}]}' ;;
-  *"get pod -n kamailio -l "*) n=0; ! grep -q 'pkill -TERM -o -x kamailio' "$CALLS" || { n=1; echo 2026-12-25T00:00:20Z >"$OUT/now"; }
+  *"get pod -n kamailio -l "*) n=0; ! grep -q 'pgrep -o -x kamailio' "$CALLS" || { n=1; echo 2026-12-25T00:00:20Z >"$OUT/now"; }
     echo "{\"items\": [{\"metadata\": {\"name\": \"kamailio-1\", \"namespace\": \"kamailio\"}, \"spec\": {\"nodeName\": \"cp\"}, \"status\": {
       \"containerStatuses\": [{\"restartCount\": $n}], \"conditions\": [{\"type\": \"Ready\", \"status\": \"True\"}]}}]}" ;;
   *"get blockquarantines -o json") echo "{\"items\": [${QUARANTINE:-}]}" ;;
@@ -84,7 +84,7 @@ if [[ $cmd == "ss "* ]]; then
 fi
 case $cmd in
 "crictl pods "*) echo sandbox-1; exit ;;
-"pkill "*) exit ;;
+*"pgrep -o -x kamailio"*) exit ${END_EXIT:-0} ;;
 "procs() {"*) printf '41 900 voip-relay\n42 950 rtpengine\n'; exit ;;
 "read -r up _ "*) echo true 1798156811000000000 1000; exit ;;
 esac
@@ -355,13 +355,35 @@ func TestSipcaseLabKamailio(t *testing.T) {
 	if want := []string{"2.000", "3.000", "5.000", "10.000", "15.000", "20.000", "21.000", "25.000"}; err != nil || !slices.Equal(sleeps(calls), want) {
 		t.Errorf("%v, waits %q, want %q", err, sleeps(calls), want)
 	}
-	if n := strings.Count(calls, "ssh dravoip@10.78.0.10 pkill -TERM -o -x kamailio\n"); n != 1 || strings.Contains(calls, "delete pod ") {
+	if n := strings.Count(calls, "ssh dravoip@10.78.0.10 p=$(pgrep -o -x kamailio) && kill -TERM "); n != 1 || strings.Contains(calls, "delete pod ") {
 		t.Errorf("calls\n%s\nwant one signal to Kamailio and no Pod deleted", calls)
 	}
 	for f, want := range map[string]string{"before.json": `"restartCount": 0`, "after.json": `"restartCount": 1`, "deleted-at.txt": "1798156800.000000000\n"} {
 		if b, err := os.ReadFile(filepath.Join(out, "restart", f)); err != nil || !strings.Contains(string(b), want) {
 			t.Errorf("restart/%s = %q, %v; want %q in it", f, b, err, want)
 		}
+	}
+}
+
+// ng15-kamailio-lost ends Kamailio 1 s after the re-INVITE's trigger, while
+// ua-b holds its refusal, and keeps the new Kamailio's log.
+func TestSipcaseLabKamailioLost(t *testing.T) {
+	out, calls, err := sipcaseLab(t, "ng15-kamailio-lost")
+	want := []string{"sleep 10.000\n", "sleep 11.000\n", "ssh dravoip@10.78.0.10 p=$(pgrep -o -x kamailio) && kill -TERM ", "sleep 25.000\n"}
+	if err != nil || !labfake.InOrder(calls, want) || strings.Contains(calls, "sipcase query") {
+		t.Errorf("%v, calls\n%s\nwant in order %q and no query", err, calls, want)
+	}
+	for f, want := range map[string]string{"restart/after.json": `"restartCount": 1`, "restart/ended-at.txt": "1798156800.000000000\n", "kamailio.log": "G2-READY\n"} {
+		if b, err := os.ReadFile(filepath.Join(out, f)); err != nil || !strings.Contains(string(b), want) {
+			t.Errorf("%s = %q, %v; want %q in it", f, b, err, want)
+		}
+	}
+	if b, _ := os.ReadFile(filepath.Join(out, "steps.txt")); strings.Contains(string(b), "BlockQuarantine") {
+		t.Errorf("steps\n%s\nwant no wait for a quarantine", b)
+	}
+	out, _, err = sipcaseLab(t, "ng15-kamailio-lost", "END_EXIT=1")
+	if _, serr := os.Stat(filepath.Join(out, "restart", "ended-at.txt")); err != nil || !os.IsNotExist(serr) {
+		t.Errorf("Kamailio did not end: %v, ended-at.txt: %v; want no such file and no error", err, serr)
 	}
 }
 

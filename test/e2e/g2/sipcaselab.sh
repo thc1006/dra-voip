@@ -67,7 +67,7 @@ keep_objects() {
 # restart_layer node|controller|pod|kamailio deletes the Pod of dra-voip-node
 # on worker-a, the relay's node, of voip-controller or of relay-1, or ends
 # Kamailio, whose container then restarts in its Pod. OUT/restart gets the
-# Pod before it and the time.
+# Pod before it, the time, and the time when Kamailio was seen gone.
 restart_layer() {
   local ns pod node
   mkdir -p "$out/restart"
@@ -75,8 +75,10 @@ restart_layer() {
   read -r ns pod node < <(jq -r '.items[0] | "\(.metadata.namespace) \(.metadata.name) \(.spec.nodeName)"' "$out/restart/before.json")
   date +%s.%N >"$out/restart/deleted-at.txt"
   if [[ $1 == kamailio ]]; then
-    # The oldest kamailio process is the container's first.
-    if ! node_sh "$node" "pkill -TERM -o -x kamailio" || ! try_await 60 kamailio_back; then step "Kamailio did not restart within 60 s"; fi
+    # The oldest kamailio process is the container's first, which ends last.
+    # shellcheck disable=SC2016 # expanded on the node
+    { node_sh "$node" 'p=$(pgrep -o -x kamailio) && kill -TERM "$p" && for _ in {1..600}; do [[ -e /proc/$p ]] || exit 0; sleep 0.05; done; exit 1' &&
+      date +%s.%N >"$out/restart/ended-at.txt" && try_await 60 kamailio_back; } || step "Kamailio did not end within 30 s or was not back 60 s later"
     # The next step is at 8 s, 3 s or more after Kamailio is back.
     t0=$(awk -v t0="$t0" -v now="$(date +%s.%N)" 'BEGIN { printf "%.9f\n", (now - 5 > t0 ? now - 5 : t0) }')
     return
@@ -96,7 +98,7 @@ layer_pods() {
   node) kc get pod -n dra-voip-system -l app.kubernetes.io/name=dra-voip-node --field-selector spec.nodeName=worker-a -o json ;;
   controller) kc get pod -n dra-voip-system -l app.kubernetes.io/name=voip-controller -o json ;;
   pod) kc get pod -n voip-ns1 --field-selector metadata.name=relay-1 -o json ;;
-  kamailio) kc get pod -n kamailio -l app.kubernetes.io/name=kamailio -o json ;;
+  kamailio | kamailio-lost) kc get pod -n kamailio -l app.kubernetes.io/name=kamailio -o json ;;
   esac
 }
 
@@ -208,6 +210,8 @@ keep_journal
 ! rolls || keep_relay
 if [[ -e $out/kill.json || $SIPCASE_VARIANT == ng15-past-drain ]]; then
   try_await 120 quarantined || step "no BlockQuarantine within 120 s"
+fi
+if [[ -e $out/kill.json || $SIPCASE_VARIANT =~ ^ng15-(past-drain|kamailio-lost)$ ]]; then
   if kc logs -n kamailio deploy/kamailio -c kamailio >"$out/kamailio.log.part"; then
     mv "$out/kamailio.log.part" "$out/kamailio.log"
   else
