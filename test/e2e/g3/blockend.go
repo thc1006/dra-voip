@@ -117,15 +117,14 @@ func blockEnd(dir string, at map[string]time.Time, reasons ...string) (fails, vo
 }
 
 // wholeEvents reads the events of dra-voip-node in file, and says when
-// they are not all those of one process from its start.
+// some are missing.
 func wholeEvents(file string) (record []events.Event, lacks string) {
 	b, err := os.ReadFile(file)
 	if err != nil {
 		return nil, err.Error()
 	}
 	// The lines around a bad one still count.
-	lines := b[:bytes.LastIndexByte(b, '\n')+1]
-	for l := range bytes.Lines(lines) {
+	for l := range bytes.Lines(b) {
 		e, err := g1.ReadEvents(bytes.NewReader(l))
 		if err != nil {
 			lacks = err.Error()
@@ -135,13 +134,9 @@ func wholeEvents(file string) (record []events.Event, lacks string) {
 	if lacks != "" {
 		return record, lacks
 	}
-	for i, e := range record {
-		if e.Seq != uint64(i+1) || e.Process != record[0].Process {
-			return record, fmt.Sprintf("%s has event %d of process %q in place %d", filepath.Base(file), e.Seq, e.Process, i+1)
-		}
+	if err := g1.LogCut(b); err != nil {
+		return record, filepath.Base(file) + ": " + err.Error()
 	}
-	if len(lines) < len(b) {
-		return record, filepath.Base(file) + " ends in a cut line"
-	}
-	return record, ""
+	_, lacks = g1.Whole(record)
+	return record, lacks
 }
