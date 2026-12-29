@@ -113,6 +113,7 @@ type epochGate struct {
 	calls           map[string]*callState
 	now             func() time.Time
 	purges          []purge  // in the order of their times
+	unoffered       []purge  // the same, of the calls whose delete came before any offer
 	held            []dict   // its own deletes that a fault point kept back
 	rtp             rtpStats // of the calls whose delete RTPengine accepted
 }
@@ -123,7 +124,11 @@ const sipT1 = 500 * time.Millisecond
 // purgeAfter is 64 times T1, the longest a callee sends a 2xx again.
 const purgeAfter = 64 * sipT1
 
-// A purge drops the results of a call's offers and answers at a time.
+// unofferedFor is twice g2.cfg's delmax, for which Kamailio records no second delete of a call.
+const unofferedFor = 20 * time.Minute
+
+// A purge drops the results of a call's offers and answers at a time, or a
+// call that no offer reached.
 type purge struct {
 	at   time.Time
 	call string
@@ -132,6 +137,7 @@ type purge struct {
 // callState is what the gate keeps of a call-id it has seen.
 type callState struct {
 	offered    bool           // an offer went to RTPengine
+	until      time.Time      // when the gate forgets it, if no offer came before its delete
 	room       int            // journal records reserved for its offers and answers
 	deleteRoom int            // for its delete and "no such call", which nothing else may use
 	deleted    any            // the reply to its delete
@@ -631,8 +637,12 @@ func (g *epochGate) screen(cmd, call, b string) (any, error) {
 	switch {
 	case c == nil && cmd == "delete":
 		g.calls[call] = &callState{deleted: dict{{"result", "ok"}}}
+		g.keepUnoffered(call)
 		return g.calls[call].deleted, nil
 	case (cmd == "delete" || cmd == branchDelete) && c != nil && c.deleted != nil:
+		if !c.offered {
+			g.keepUnoffered(call)
+		}
 		return c.deleted, nil
 	case g.sealed:
 		// Nothing more may reach the journal or RTPengine (design L545).
@@ -651,6 +661,14 @@ func (g *epochGate) screen(cmd, call, b string) (any, error) {
 		return nil, nil
 	}
 	return g.refuse(fmt.Errorf("%s for a call-id already deleted", cmd)), nil
+}
+
+// keepUnoffered keeps call, which no offer reached, for unofferedFor from
+// this delete on.
+func (g *epochGate) keepUnoffered(call string) {
+	until := g.now().Add(unofferedFor)
+	g.calls[call].until = until
+	g.unoffered = append(g.unoffered, purge{until, call})
 }
 
 // screenBranch is screen for a request on via-branch b of the open call c.
@@ -785,7 +803,8 @@ func value(d dict, key string) string {
 
 // purge drops the results that purgeAfter has passed for. A request that
 // comes with one of their IDs later counts as new, and is refused, since
-// its call is deleted. A delete's result stays for the epoch.
+// its call is deleted. A delete's result stays for the epoch, or for
+// unofferedFor after the last one if no offer came before it.
 func (g *epochGate) purge() {
 	for len(g.purges) > 0 && !g.now().Before(g.purges[0].at) {
 		c := g.calls[g.purges[0].call]
@@ -793,6 +812,13 @@ func (g *epochGate) purge() {
 			delete(g.done, id)
 		}
 		c.ids, g.purges = nil, g.purges[1:]
+	}
+	for len(g.unoffered) > 0 && !g.now().Before(g.unoffered[0].at) {
+		// A later delete of the call has an entry of its own.
+		if c := g.calls[g.unoffered[0].call]; c != nil && !g.now().Before(c.until) {
+			delete(g.calls, g.unoffered[0].call)
+		}
+		g.unoffered = g.unoffered[1:]
 	}
 }
 

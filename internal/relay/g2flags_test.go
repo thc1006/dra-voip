@@ -23,6 +23,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/thc1006/dra-voip/config/kamailio"
 )
@@ -156,4 +157,16 @@ func TestEpochGateG2Flags(t *testing.T) {
 		}
 	}
 	t.Logf("%d defines, %d requests: %v", len(defines), len(checked), slices.Sorted(maps.Keys(checked)))
+}
+
+// unofferedFor is twice the delmax that g2.cfg sets, in ms.
+func TestUnofferedForDelmax(t *testing.T) {
+	m := regexp.MustCompile(`(?m)^modparam\("pv", "shvset", "delmax=i:([0-9]+)"\)$`).FindAllSubmatch(kamailio.G2, -1)
+	if len(m) != 1 {
+		t.Fatalf("g2.cfg sets delmax %d times, want once", len(m))
+	}
+	ms, err := time.ParseDuration(string(m[0][1]) + "ms")
+	if err != nil || unofferedFor != 2*ms {
+		t.Errorf("unofferedFor %v, delmax %v, %v; want twice delmax", unofferedFor, ms, err)
+	}
 }
