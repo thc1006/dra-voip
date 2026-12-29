@@ -529,6 +529,7 @@ func TestStopped(t *testing.T) {
 // A UA's log that does not show the call voids the judgments that read it,
 // and hides no fault that the other log shows.
 func TestJudgmentsUnseen(t *testing.T) {
+	t.Parallel()
 	invite, torn := "INVITE sip:ua-b@10.89.0.222 SIP/2.0", "12:00:09.000 "
 	outside := func(r *run) {
 		r.caller = logged("TX", invite, "c1", "2 INVITE", "10.89.0.221", 4000) + logged("RX", "SIP/2.0 200 OK", "c1", "2 INVITE", "10.89.0.9", 1100)
@@ -588,6 +589,7 @@ func TestJudgmentsUnseen(t *testing.T) {
 // A node's log that is not whole voids path-drained alone, and hides no
 // fault that the rest of the run shows.
 func TestJudgmentsNodeLog(t *testing.T) {
+	t.Parallel()
 	const log, record = "summary/node-w1.log", "summary/node-w1-events.jsonl"
 	edit := func(f func([]byte) []byte, names ...string) func(string) error {
 		return func(dir string) error {
@@ -787,6 +789,7 @@ const (
 
 // A file that cannot be read voids the checks that read it and no other.
 func TestChecksUnread(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		file          string
 		void, stopped string // of Checks and of StoppedChecks
@@ -838,6 +841,7 @@ func TestChecksNoEpoch(t *testing.T) {
 // What the files that are left show wrong fails its check, with the void
 // beside it.
 func TestChecksFailUnread(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		change func(*run)
