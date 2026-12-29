@@ -33,6 +33,7 @@ import (
 
 	"github.com/thc1006/dra-voip/internal/kube"
 	"github.com/thc1006/dra-voip/internal/metrics"
+	"github.com/thc1006/dra-voip/internal/node"
 	"github.com/thc1006/dra-voip/internal/state"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
@@ -130,6 +131,9 @@ func exitStatus(err error) int {
 	}
 	if re, ok := errors.AsType[*state.RefusalError](err); ok {
 		return re.Report.Verdict.ExitCode()
+	}
+	if ce, ok := errors.AsType[*node.CorruptError](err); ok {
+		return ce.Err.Verdict.ExitCode()
 	}
 	return 1
 }

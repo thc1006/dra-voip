@@ -48,10 +48,11 @@ type Ledger struct {
 	// /run/dra-voip outside tests; none is written if it is empty.
 	Mirror string
 	// Stop is called, under the local lock, with a commit whose outcome
-	// is unknown. No write follows it (design L403).
-	Stop    func(*state.CommitError)
-	unknown *state.CommitError // under the local lock
-	behind  bool               // the mirror is older than state.db, under the local lock
+	// is unknown, or an error about a value that does not open. No write
+	// follows it (design L403).
+	Stop    func(error)
+	stopped error // under the local lock
+	behind  bool  // the mirror is older than state.db, under the local lock
 	// After a commit that did not happen, no transaction runs before
 	// frozen; backoff doubles with each such commit. Under the local lock.
 	frozen  time.Time
@@ -72,8 +73,8 @@ func (l *Ledger) update(ctx context.Context, f func(*ledgerTx) error) error {
 		return err
 	}
 	defer release()
-	if l.unknown != nil {
-		return l.unknown
+	if l.stopped != nil {
+		return l.stopped
 	}
 	if l.Now().Before(l.frozen) {
 		return fmt.Errorf("%w: record %s: state.db writes wait until %v after a failed commit", reconcile.ErrRetry, l.Record, l.frozen)
@@ -82,6 +83,7 @@ func (l *Ledger) update(ctx context.Context, f func(*ledgerTx) error) error {
 	if l.behind {
 		var g state.Gen
 		if err := state.View(l.DB, func(tx *state.LocalTx) (err error) { g, err = tx.Gen(l.Record); return err }); err != nil {
+			l.stopIfDamaged(err)
 			return err
 		}
 		if err := l.writeMirror(g); err != nil {
@@ -89,17 +91,18 @@ func (l *Ledger) update(ctx context.Context, f func(*ledgerTx) error) error {
 		}
 	}
 	var g state.Gen
-	err = state.Update(l.DB, func(tx *state.LocalTx) error {
-		if err := f(&ledgerTx{l, tx}); err != nil {
-			return err
+	err = state.Update(l.DB, func(tx *state.LocalTx) (err error) {
+		t := &ledgerTx{l, tx}
+		if err = f(t); err == nil {
+			g, _, err = t.gen()
 		}
-		g, _ = tx.Gen(l.Record)
-		return nil
+		return err
 	})
 	switch ce, ok := errors.AsType[*state.CommitError](err); {
 	case ok && ce.Unknown:
-		l.unknown = ce
+		l.stopped = ce
 		l.Stop(ce)
+	case l.stopIfDamaged(err):
 	case ok:
 		// It did not happen: freeze, then try again (design L403).
 		l.backoff = min(max(2*l.backoff, time.Second), maxBackoff)
@@ -116,6 +119,28 @@ func (l *Ledger) update(ctx context.Context, f func(*ledgerTx) error) error {
 		_ = l.writeMirror(g)
 	}
 	return err
+}
+
+// stopIfDamaged stops the ledger at err about a value that does not open:
+// the next start verifies state.db, and archives a corrupt one.
+func (l *Ledger) stopIfDamaged(err error) bool {
+	damaged := state.Damaged(l.DB, err)
+	if damaged {
+		l.stopped = err
+		l.Stop(err)
+	}
+	return damaged
+}
+
+// CorruptError ends a node at Err, a value of the state database at Path
+// that is corrupt by itself.
+type CorruptError struct {
+	Path string
+	Err  *state.ValueError
+}
+
+func (e *CorruptError) Error() string {
+	return fmt.Sprintf("%s: %v; the next start verifies it", e.Path, e.Err)
 }
 
 // writeMirror writes g to the record's generation mirror. Until a write
@@ -153,6 +178,16 @@ var kindsBack = map[string]reconcile.RelaxKind{
 }
 
 var intentStates = []string{state.IntentWritten, state.IntentSent, state.IntentConfirmed}
+
+// gen is the record's gen, and whether there is one. A gen that does not
+// read is an error.
+func (t *ledgerTx) gen() (state.Gen, bool, error) {
+	g, err := t.tx.Gen(t.l.Record)
+	if ve, ok := errors.AsType[*state.ValueError](err); ok {
+		return g, false, ve
+	}
+	return g, err == nil, nil
+}
 
 func (t *ledgerTx) Gens() (uint64, uint64, error) {
 	g, err := t.tx.Gen(t.l.Record)

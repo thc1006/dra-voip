@@ -31,8 +31,8 @@ import (
 // A commit whose outcome is unknown stops the ledger once: every later
 // transaction fails with that commit's error and does not run.
 func TestLedgerStopsAfterUnknownCommit(t *testing.T) {
-	var stops []*state.CommitError
-	l := &Ledger{DB: testDB(t), Record: testRecord, Now: time.Now, Stop: func(ce *state.CommitError) { stops = append(stops, ce) }}
+	var stops []error
+	l := &Ledger{DB: testDB(t), Record: testRecord, Now: time.Now, Stop: func(err error) { stops = append(stops, err) }}
 	faultsIn(t)(fault.StoreCommitErrorAfter, 1)
 	err := l.Update(func(tx reconcile.Tx) error { return tx.SetGens(1, 1) })
 	ce, ok := errors.AsType[*state.CommitError](err)
