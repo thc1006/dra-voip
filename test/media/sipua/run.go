@@ -178,6 +178,9 @@ func (r *runner) loop(ctx context.Context) {
 		defer close(reading)
 		for inner.Err() == nil {
 			m, from, err := r.ua.Recv(100*time.Millisecond, func(Msg) bool { return true })
+			if errors.Is(err, net.ErrClosed) {
+				return
+			}
 			if err != nil {
 				continue
 			}
