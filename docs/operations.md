@@ -942,6 +942,49 @@ If `kubectl replace` fails with a conflict, print the set's relay again, then ru
 command with `kubectl replace` again. The set is applied once its status has the new
 revision and `Matched`. *Not yet run from this guide.*
 
+Then bring the records back to what they were, before you add any new block. *Not yet run
+from this guide.*
+
+1. Create each record that the snapshot does not have with `dra-voip-plan enroll`, with the
+   incarnation that its node reports in a `ReenrollNeeded` Event. When the Event says that a
+   record has an older owner than the node, run this with the values of the Event:
+
+   ```
+   dra-voip-plan reenroll -realm <realm> -ip <localIP> -node <node> -machine-uuid <UUID> -incarnation <n>
+   ```
+
+2. Repeat each retirement since the snapshot of a block that the record lists: run `retire`
+   as in step 1 of [Retiring a block](#retiring-a-block). Do not wait for
+   `status.retiredBlocks` to name a block that its node had retired before the restore. Then
+   repeat each `release-range` since the snapshot, as in
+   [Moving media ports](#moving-media-ports-of-a-shared-public-address), for the blocks that
+   `status.retiredBlocks` has with `clean` true. Leave any other range with its old record,
+   and add no new block while `add-block` refuses the record that the range was moved to.
+
+3. Set `retired` to true in the inventory for every retired block, and run
+   `dra-voip-plan plan`. For every record the plan must start with all blocks that the
+   record has, in the same order and with the same `retired`. Compare them:
+
+   ```
+   kubectl get endpointownership <record> -o json |
+     jq -r '.spec.blocks[] | [.name, .retired // false] | @tsv'
+   jq -r '.records[] | select(.name == "<record>") | .blocks[] | [.name, .retired // false] | @tsv' <plan>
+   ```
+
+4. Run `add-block` with this plan for every record. It puts back the blocks, SetAuthorities
+   and port ranges that the API server does not have. Add `-address-partitions` when the
+   chart has `node.addressPartitions=true`, and `-revocation-ref <reference>` for a record
+   that ports were moved to:
+
+   ```
+   dra-voip-plan add-block -plan <plan> -record <record> -witness-source <source>
+   ```
+
+   `its <n> blocks are not the first of the <m> the plan has` means that the plan and the
+   record differ: go back to step 3.
+
+Add a new block only once `add-block` has succeeded for every record.
+
 ## Replacing blocks after a restart of Kamailio
 
 When the executor registers a relay, it writes Kamailio's incarnation to
