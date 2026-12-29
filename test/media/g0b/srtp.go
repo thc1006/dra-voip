@@ -17,12 +17,16 @@ limitations under the License.
 package g0b
 
 import (
+	"bytes"
 	"cmp"
 	"errors"
 	"fmt"
 	"io/fs"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/g0a"
@@ -32,8 +36,12 @@ import (
 	"github.com/thc1006/dra-voip/test/media/srtp"
 )
 
+// replayLine is in the line that pjsua logs of a replayed packet.
+const replayLine = "err=replay check failed"
+
 // srtpJudgment judges, in the run r of F05 in dir, that every leg had an
-// SDES key. files are those that r does not list yet.
+// SDES key and that the relay or the callee refused the injected SRTP.
+// files has the relays' logs, which r does not list yet.
 func srtpJudgment(dir string, r runjson.Run, files []runjson.File) runjson.Judgment {
 	j := runjson.Judgment{ID: "path-srtp", Kind: "path", Result: "holds"}
 	if len(r.Captures) > 0 {
@@ -80,26 +88,52 @@ func (s *srtpCheck) use(id runjson.ID) {
 	}
 }
 
-// tap returns what the capture at the VM of host saw.
-func (s *srtpCheck) tap(host string) []capture.UDP {
+// tap returns what the capture at the VM of host saw, and whether that is
+// all of it.
+func (s *srtpCheck) tap(host string) (udps []capture.UDP, whole bool) {
 	vm, err := lab.G0b().HostOf(host)
 	if err != nil {
 		s.void(err)
-		return nil
+		return nil, false
 	}
 	id := runjson.ID(tapID(vm.Name))
 	s.use(id)
 	i := slices.IndexFunc(s.r.CaptureHealth, func(h runjson.CaptureHealth) bool { return h.Capture == id })
-	if i < 0 || !s.r.CaptureHealth[i].Whole() {
+	if whole = i >= 0 && s.r.CaptureHealth[i].Whole(); !whole {
 		s.void(fmt.Errorf("%s may lack packets of the call", id))
 	}
 	pcap, _, _, _ := captureFiles(s.dir, lab.MediaTap(vm.Name))
-	udps, _, err := capture.ReadUDP(pcap)
+	udps, _, err = capture.ReadUDP(pcap)
 	s.void(err)
-	return udps
+	return udps, whole && err == nil
 }
 
-// check looks at every leg's key.
+// srtpLeg is the RTP packets of one leg, by how their receiver reads them.
+type srtpLeg struct{ good, replays, badTag int }
+
+func (s *srtpCheck) leg(udps []capture.UDP, keys srtp.Keys, from, to netip.AddrPort) (l srtpLeg) {
+	is := func(u capture.UDP) bool { return u.Src == from && u.Dst == to }
+	good, dropped, err := srtp.Open(udps, keys)
+	s.void(err)
+	for _, u := range good {
+		if is(u) {
+			l.good++
+		}
+	}
+	for _, d := range dropped {
+		switch {
+		case !is(d.UDP):
+		case d.Replay:
+			l.replays++
+		default:
+			l.badTag++
+		}
+	}
+	return l
+}
+
+// check looks at every leg's key and at what the relay and the callee did
+// with the injected packets.
 func (s *srtpCheck) check() {
 	c, err := g0a.ReadCall(s.dir)
 	if err != nil {
@@ -111,7 +145,12 @@ func (s *srtpCheck) check() {
 		s.void(fmt.Errorf("the topology of Kamailio's pick: %w", cmp.Or(err, fs.ErrNotExist)))
 		return
 	}
-	sip := s.tap("kamailio")
+	relay, err := t.Relay(t.Sets[c.Caller])
+	if err != nil {
+		s.void(err)
+		return
+	}
+	sip, _ := s.tap("kamailio")
 	_, legs, all := g0a.SIPCall(sip, t, c)
 	keys, err := srtp.SDESKeys(sip)
 	if err == nil && !all {
@@ -126,5 +165,51 @@ func (s *srtpCheck) check() {
 			s.fail("the SDP of %v has no key of the profile's suite", at)
 		}
 	}
-	s.void(fmt.Errorf("no rule for variant %q", s.r.Variant))
+	udps, whole := s.tap(relay.Name)
+	in := s.leg(udps, keys, legs.Caller, legs.RelayForCaller)
+	udps, _ = s.tap(c.Callee)
+	on := s.leg(udps, keys, legs.RelayForCallee, legs.Callee)
+	if on.badTag > 0 {
+		s.fail("%s sent %s %d packets with a wrong tag", relay.Name, c.Callee, on.badTag)
+	}
+	if on.good == 0 {
+		s.void(fmt.Errorf("the tap of %s has no packet of the call", c.Callee))
+	}
+	if whole && on.good > in.good {
+		s.fail("%s sent %s %d packets of the caller's %d", relay.Name, c.Callee, on.good, in.good)
+	}
+	readings := string(s.r.Variant) + ".readings.txt"
+	s.use(runjson.ID(s.r.Variant) + "-readings")
+	b, err := os.ReadFile(filepath.Join(s.dir, "injections", readings))
+	s.void(err)
+	sent := strings.Count(string(b), "sent ")
+	arrived := func(n int) {
+		if sent == 0 || n != sent {
+			s.void(fmt.Errorf("%d of the %d injected packets reached %s", n, sent, relay.Name))
+		}
+	}
+	switch s.r.Variant {
+	case g0a.ReplayID:
+		arrived(in.replays)
+		s.replaysRefused(c.Callee, on.replays)
+	default:
+		s.void(fmt.Errorf("no rule for variant %q", s.r.Variant))
+	}
+}
+
+// replaysRefused checks that callee logged each of the n replayed packets
+// that reached it as refused. The relay may pass them on.
+func (s *srtpCheck) replaysRefused(callee string, n int) {
+	s.use(runjson.ID(callee + "-log"))
+	log, err := os.ReadFile(filepath.Join(s.dir, callee, "out", "pjsua.log"))
+	if err == nil && !bytes.HasSuffix(log, []byte("PJSUA destroyed...\n")) {
+		err = fmt.Errorf("the pjsua.log of %s is cut", callee)
+	}
+	if err != nil {
+		s.void(err)
+		return
+	}
+	if got := bytes.Count(log, []byte(replayLine)); got < n {
+		s.fail("%s logged %d of the %d replayed packets it got as refused", callee, got, n)
+	}
 }
