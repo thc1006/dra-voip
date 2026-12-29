@@ -25,6 +25,7 @@ pkg/endpoint
 test/media/align
 test/media/analysis
 test/media/anchors
+test/media/baseline
 test/media/bridgenf
 test/media/calib
 test/media/capture
@@ -39,6 +40,7 @@ test/media/inject
 test/media/judge
 test/media/kamailiocfg
 test/media/nat
+test/media/offline
 test/media/oracle
 test/media/pjlog
 test/media/playfile
