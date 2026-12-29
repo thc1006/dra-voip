@@ -392,7 +392,7 @@ DEMO_SEED=12 G0RUN_VARIANT='-case M01 -purpose formal' g2path "$T/stage" "$T/var
 # after the call, path judge -stopped, and OUT keeps the Pod and the
 # block's quarantine.
 : >"$T/created" && : >"$T/kubectl.args"
-DEMO_SEED=13 FAKE_PEER2=10.77.0.23 G0RUN_VARIANT='-case M20 -variant stop-relay -purpose formal' g2path "$T/stage" "$T/stop"
+DEMO_SEED=13 FAKE_PEER2=10.77.0.23 G0RUN_VARIANT='--case=M20 -variant=stop-relay -purpose formal' g2path "$T/stage" "$T/stop"
 ((rc == 0)) || fail "stop-relay: exit $rc, $(tail -5 "$T/out")"
 [[ $(cat "$T/judge.args") == "judge -stopped $T/stop" ]] || fail "stop-relay: path $(cat "$T/judge.args")"
 jq -e --arg uid uid-relay-1 '.allocation.claimUID == $uid and .judge == "path judge -stopped"' "$T/stop/run.json" >/dev/null ||
@@ -426,7 +426,7 @@ jq -e '.judge == "path judge" and .allocation.relay == "relay-1" and (.firstCall
   fail "stop-relay, no stop: run.json $(cat "$T/no-stop/run.json")"
 # M20's port-block leaves the relay running: it drains as after M01.
 : >"$T/created"
-DEMO_SEED=14 G0RUN_VARIANT='-case M20 -variant port-block -purpose formal' g2path "$T/stage" "$T/block"
+DEMO_SEED=14 G0RUN_VARIANT='--case=M20 -variant=port-block -purpose formal' g2path "$T/stage" "$T/block"
 ((rc == 0)) || fail "port-block: exit $rc, $(tail -5 "$T/out")"
 grep -q '"kind": "RelayDrain"' "$T/created" || fail "port-block: no RelayDrain"
 [[ $(cat "$T/judge.args") == "judge -blocked $T/block" ]] || fail "port-block: path $(cat "$T/judge.args")"

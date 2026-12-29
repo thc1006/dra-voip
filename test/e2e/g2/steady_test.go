@@ -153,10 +153,12 @@ func TestThroughout(t *testing.T) {
 		{"echo a little over the bound", 30, 30, [3]int{0, 240000, 90}, false, "holds fail", "ua-a hears itself: second 3"},
 		{"echo a little under the bound", 30, 30, [3]int{0, 240000, 110}, true, "holds holds", ""},
 		{"echo of 200 ms", 30, 30, [3]int{42000, 43600, 1}, true, "holds fail", "second 5 of the recording: its own 643 Hz"},
+		{"echo of 120 ms", 30, 30, [3]int{42000, 42960, 1}, true, "holds fail", "second 5 of the recording: its own 643 Hz"},
 		{"echo of 80 ms", 30, 30, [3]int{42000, 42640, 1}, true, "holds holds", ""},
 		{"echo for two seconds", 30, 30, [3]int{64000, 80000, 50}, true, "holds holds", ""},
 		{"echo for three seconds", 30, 30, [3]int{64000, 88000, 50}, true, "holds fail", "second 10 of the recording: its own 643 Hz"},
 		{"echo of 200 ms in a silence", 30, 5, [3]int{42000, 43600, 1}, false, "fail fail", "second 5 of the recording: its own 643 Hz"},
+		{"echo in a short one", 20, 20, [3]int{42000, 43600, 1}, false, "void fail", "second 5 of the recording: its own 643 Hz"},
 		{"echo in the first second", 30, 30, [3]int{0, 8000, 1}, true, "holds holds", ""},
 		{"echo in the last second", 30, 30, [3]int{232000, 240000, 1}, true, "holds holds", ""},
 	} {
@@ -289,6 +291,7 @@ func TestThroughoutGaps(t *testing.T) {
 		{"two", func(s []int16) { clear(s[25*8000:][:3200]); clear(s[12*8000:][:3200]) }, "[12s to 12.4s 25s to 25.4s]"},
 		{"a long one", func(s []int16) { clear(s[5*8000+1600 : 9*8000+4000]) }, "[5.2s to 9.5s]"},
 		{"to the end", func(s []int16) { clear(s[20*8000:]) }, "[20s to 29s]"},
+		{"its own tone instead", func(s []int16) { copy(s[10*8000:12*8000], recording(t, topology.G0a(), "ua-a", 2, -1)) }, "[10s to 12s]"},
 		{"the tone turned over in the middle", func(s []int16) {
 			for k := range s[15*8000:] {
 				s[15*8000+k] *= -1
