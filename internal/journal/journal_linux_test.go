@@ -279,6 +279,9 @@ func TestRecordsDamage(t *testing.T) {
 		if len(rs) != c.want || errors.Is(err, ErrTorn) != c.torn || (err != nil) != damaged {
 			t.Errorf("%s: read %d records, %v; want %d, torn %v", c.name, len(rs), err, c.want, c.torn)
 		}
+		if seq, err := LastSeq(path); seq != uint64(c.want) || errors.Is(err, ErrTorn) != c.torn || (err != nil) != damaged {
+			t.Errorf("%s: last sequence number %d, %v; want %d, torn %v", c.name, seq, err, c.want, c.torn)
+		}
 	}
 }
 

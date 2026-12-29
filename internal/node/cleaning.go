@@ -202,14 +202,11 @@ func (n *Node) relayEnded(ctx context.Context, epoch ids.EpochID) error {
 // journalSeq returns the last sequence number of the journal of claim
 // uid's relay, of the records that read in order; 0 when none does.
 func (n *Node) journalSeq(uid string) uint64 {
-	rs, err := journal.Records(filepath.Join(n.Journal, uid, files.JournalName))
+	seq, err := journal.LastSeq(filepath.Join(n.Journal, uid, files.JournalName))
 	if err != nil {
-		slog.Warn("the relay's journal is not read to its end", "claim", uid, "records", len(rs), "err", err)
+		slog.Warn("the relay's journal is not read to its end", "claim", uid, "records", seq, "err", err)
 	}
-	if len(rs) == 0 {
-		return 0
-	}
-	return rs[len(rs)-1].Seq
+	return seq
 }
 
 // checkSeal checks that the journal of epoch e, whose relay has ended,
