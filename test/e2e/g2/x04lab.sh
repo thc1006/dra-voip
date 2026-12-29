@@ -42,7 +42,7 @@ list=$("$STAGE/bin/x04" steps "${X04_VARIANT:?}")
 mapfile -t steps <<<"$list"
 if [[ $X04_VARIANT == replay && (${G3_PURPOSE:-} == formal || -n ${X04_NETEM:-}) ]]; then
   # shellcheck disable=SC2034 # drv_up reads it
-  drv_labcap=(-netem "ua-a,ua-b" -netem-rtp 4100)
+  drv_labcap=(-netem "ua-a,ua-b,ua-a:4100,ua-b:4100")
 fi
 drv_up
 for s in "${steps[@]}"; do

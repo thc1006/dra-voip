@@ -120,13 +120,13 @@ func TestRunnerNetem(t *testing.T) {
 				}
 				return []g1.Observation{o}, nil
 			}
-			netemChecks = func(d string, uas []string, more ...uint16) []runjson.Reason {
-				var ports []uint16
+			netemChecks = func(d string, uas []string) []runjson.Reason {
+				want := []string{"ua-a", "ua-b"}
 				if tc.id == "M12" {
-					ports = []uint16{4100}
+					want = append(want, "ua-a:4100", "ua-b:4100")
 				}
-				if d != filepath.Join(dir, "one") || !slices.Equal(uas, []string{"ua-a", "ua-b"}) || !slices.Equal(more, ports) {
-					t.Errorf("checked the netem of %q at %d in %s", uas, more, d)
+				if d != filepath.Join(dir, "one") || !slices.Equal(uas, want) {
+					t.Errorf("checked the netem of %q in %s, want %q", uas, d, want)
 				}
 				if !exists(d, "lab", "netem", "calibration.json") {
 					return []runjson.Reason{"execution/netem: no record"}
