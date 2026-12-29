@@ -29,6 +29,7 @@ import (
 	"github.com/thc1006/dra-voip/test/e2e/g2"
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
@@ -56,7 +57,7 @@ func (c placed) ports() []netip.AddrPort {
 }
 
 // callCPort is the RTP port of both UAs in call c.
-const callCPort = 4100
+const callCPort = lab.SecondRTPPort
 
 // placedCalls returns the calls that variant places, in order, with an
 // error for each file it cannot read and each block it cannot find. A
