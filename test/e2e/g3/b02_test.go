@@ -384,9 +384,21 @@ func stopUA(call string, from, to int) func(map[string]string) {
 	}
 }
 
+// sentTo has a packet of ua in call go to addr.
+func sentTo(call, ua, addr string) func(map[string]string) {
+	return func(f map[string]string) {
+		log := call + "/" + ua + "/out/rtp-out.tsv"
+		l := strings.SplitAfter(f[log], "\n")
+		p := strings.Split(l[200], "\t")
+		p[2] = addr
+		l[200] = strings.Join(p, "\t")
+		f[log] = strings.Join(l, "")
+	}
+}
+
 // The arms with KubeVoIP measure what came of replica 2: an observation
 // holds with what KubeVoIP did not do as its reasons, and only missing
-// evidence voids it.
+// evidence, or a call whose media went elsewhere, voids it.
 func TestB02KubeVoIP(t *testing.T) {
 	t.Parallel()
 	stop := stopUA("call", 200, 220)
@@ -396,6 +408,9 @@ func TestB02KubeVoIP(t *testing.T) {
 	kubevoip := func() map[string]string {
 		f := b02Run()
 		f["plan.json"], f["install.txt"] = `{"arm": "kubevoip-widen"}`, "g2 seed=7 blocks=2 kubevoip\n"
+		for _, l := range []string{"call/ua-a/out/rtp-out.tsv", "call/ua-b/out/rtp-out.tsv"} {
+			f[l] = strings.ReplaceAll(f[l], ourRelay, "10.77.0.241:22000")
+		}
 		f["mediarelays-watch.json"] = line(0, `{"metadata":{"name":"relay","uid":"m","resourceVersion":"1"},"spec":{"replicas":2}}`) +
 			line(1, `{"metadata":{"name":"relay","uid":"m","resourceVersion":"2"},"spec":{"replicas":3}}`)
 		f["deployments-watch.json"] = line(0, `{"metadata":{"name":"relay-rtpengine-1","uid":"d1","resourceVersion":"1"}}`) +
@@ -442,6 +457,14 @@ func TestB02KubeVoIP(t *testing.T) {
 		{"no exit status, so logs that may lack lines", "kubevoip-widen", func(f map[string]string) { silent(f); delete(f, "call/ua-a/out/exit-status") }, "b02-call-kept void", false},
 		{"a gap in the call, and a stop of ua-a", "kubevoip-widen", func(f map[string]string) { stop(f); silent(f) }, "b02-call-kept holds", false},
 		{"a stop of ua-a", "kubevoip-widen", stop, "b02-call-kept void", false},
+		{"the call from UA to UA", "kubevoip-widen", sentTo("call", "ua-a", "10.77.0.22:4000"), "b02-call-kept void", false},
+		{"the call to another address, at a port of KubeVoIP", "kubevoip-widen", sentTo("call", "ua-a", "10.77.0.22:22000"), "b02-call-kept void", false},
+		{"the call below KubeVoIP's ports", "kubevoip-replicas", func(f map[string]string) {
+			f["plan.json"] = `{"arm": "kubevoip-replicas"}`
+			sentTo("call", "ua-b", "10.77.0.241:21998")(f)
+		}, "b02-call-kept void", false},
+		{"a gap in the call from UA to UA", "kubevoip-widen", func(f map[string]string) { silent(f); sentTo("call", "ua-a", "10.77.0.22:4000")(f) },
+			"b02-call-kept void", false},
 		{"no probe through replica 2", "kubevoip-widen", probed, "b02-first-call holds", false},
 		{"no probe passed at all", "kubevoip-widen", nonePassed, "b02-first-call void", false},
 		{"never Ready", "kubevoip-widen", func(f map[string]string) { noReady(f); f["gave-up"] = at(301).Format(time.RFC3339Nano) + "\n" },
