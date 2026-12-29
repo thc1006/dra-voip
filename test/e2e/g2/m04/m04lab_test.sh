@@ -17,8 +17,9 @@
 # m04lab_test.sh checks m04lab.sh's refusals, which come before it
 # touches the lab, that a locked lab exits 75, that a run stopped during
 # call A stops call A's g0run and the samplers, which never hold the lab's
-# lock, that a run stopped early is judged, and that evidence is read
-# again when it fails after the calls.
+# lock, that a run stopped early is judged, that evidence is read again
+# when it fails after the calls, and that new calls are placed until
+# relay-3 carries one, 30 at most.
 
 set -o errexit -o nounset -o pipefail
 
@@ -123,9 +124,11 @@ echo c0ffee >"$T/stage/commit"
 echo '{"items": [{"metadata": {"name": "r1", "namespace": "voip-ns1"}, "spec": {"claimUID": "uid-relay-1", "block": "b1", "blocks": [{"name": "b1", "kamailioSetID": 1}]}},
   {"metadata": {"name": "r2", "namespace": "voip-ns2"}, "spec": {"claimUID": "uid-relay-2", "block": "b3", "blocks": [{"name": "b3", "kamailioSetID": 3}]}},
   {"metadata": {"name": "r3", "namespace": "voip-ns2"}, "spec": {"claimUID": "uid-relay-3", "block": "b2", "blocks": []}}]}' >"$T/k.json"
+# The number of the new call that relay-3 carries.
+echo 1 >"$T/carries"
 cat >>"$T/stage/lib.sh" <<SH
 # The fakes of m04lab_test.sh: a lab that installs nothing.
-k() { case \$* in *"cat /cfg/g2.cfg") echo read >>"$T/seq"; [[ ! -e $T/no-cfg || ! -e \$out/record/g2 ]] && echo debug=2 ;; *"kamcmd cfg.get"*) echo "\${*: -1} 2" ;; *logs*dra-voip-node-1*) echo cut; [[ ! -e $T/no-log ]] ;; *"get relays -n voip-ns1"* | *"get pods -n voip-ns1"*) jq '.items |= map(select(.metadata.namespace == "voip-ns1"))' "$T/k.json" ;; *"get pods -A -o json"*) if [[ -e $T/no-pods ]]; then rm "$T/no-pods"; return 1; fi; cat "$T/k.json" ;; *"get nodes -o json") echo read >>"$T/evidence"; cat "$T/k.json" ;; *jsonpath*) [[ -e $T/g0run.stopped ]] && echo stopped >"$T/at-evidence" || echo running >"$T/at-evidence"; echo dra-voip-node-1 worker-a ;; *"endpointownership r1 "*) jq '.items[0]' "$T/k.json" ;; *) cat "$T/k.json" ;; esac; }
+k() { case \$* in *"logs -n "*" relay-3 "*) [[ ! -e \$out/call-n\$(cat "$T/carries").exit ]] || echo "Confirmed peer address" ;; *"cat /cfg/g2.cfg") echo read >>"$T/seq"; [[ ! -e $T/no-cfg || ! -e \$out/record/g2 ]] && echo debug=2 ;; *"kamcmd cfg.get"*) echo "\${*: -1} 2" ;; *logs*dra-voip-node-1*) echo cut; [[ ! -e $T/no-log ]] ;; *"get relays -n voip-ns1"* | *"get pods -n voip-ns1"*) jq '.items |= map(select(.metadata.namespace == "voip-ns1"))' "$T/k.json" ;; *"get pods -A -o json"*) if [[ -e $T/no-pods ]]; then rm "$T/no-pods"; return 1; fi; cat "$T/k.json" ;; *"get nodes -o json") echo read >>"$T/evidence"; cat "$T/k.json" ;; *jsonpath*) [[ -e $T/g0run.stopped ]] && echo stopped >"$T/at-evidence" || echo running >"$T/at-evidence"; echo dra-voip-node-1 worker-a ;; *"endpointownership r1 "*) jq '.items[0]' "$T/k.json" ;; *) cat "$T/k.json" ;; esac; }
 on() { case \$2 in *"nft list counter"*) kubectl counts ;; *endpoint.json*) [[ ! -e /proc/\$BASHPID/fd/9 ]] || echo sample >>"$T/locked" ;; *journal/uid-relay-3/*) echo cut; return 1 ;; *journal/*) echo "\$2" ;; esac; }
 g2_images() { NODE=n; }
 g2_manifests() { :; }
@@ -248,6 +251,19 @@ for at in g2-start g2; do
 done
 [[ $(cat "$T/evidence") == read ]] || fail "a whole run read its evidence $(wc -l <"$T/evidence") times"
 [[ $(jq -r .variant "$T/whole/run.json") == main && ! -e $T/whole/ng-relay-2.journal ]] || fail "a whole run: run.json $(cat "$T/whole/run.json"), $(ls "$T/whole")"
+
+# The calls end with the one that relay-3 carries, or with the 30th.
+for c in "12 12" "31 30"; do
+  read -r at last <<<"$c"
+  echo "$at" >"$T/carries"
+  d=$T/carries-$at
+  PATH=$T/bin:$PATH m04lab "$T/stage" "$d"
+  exits=("$d"/call-n*.exit)
+  if ((${#exits[@]} != last)) || [[ ! -e $d/call-n$last.exit || ! -s $d/verdict.txt ]]; then
+    fail "relay-3 carries call $at: exit $rc, ${#exits[@]} new calls, want $last: $(cat "$T/out")"
+  fi
+done
+echo 1 >"$T/carries"
 
 # In the worker-b variant the block goes to relay-2's record on worker-b.
 for b in g0run dra-voip-plan; do printf '#!/bin/sh\necho "$@"\n' >"$T/stage/bin/$b"; done
