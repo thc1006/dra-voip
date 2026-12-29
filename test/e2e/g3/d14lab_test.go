@@ -153,7 +153,7 @@ exit "${FAKE_CALL_EXIT:-0}"
 		script = "d14etcdlab.sh"
 	}
 	cmd := exec.Command(filepath.Join("..", "..", "..", "test", "e2e", "g3", script), out)
-	cmd.Env = append(append(os.Environ(), append(env, "D14_SETTLE=0")...), extra...)
+	cmd.Env = append(append(os.Environ(), append(env, "D14_SETTLE=0", labfake.FastSleep(t))...), extra...)
 	// A watch left running holds the output open past the driver's end.
 	cmd.WaitDelay = 5 * time.Second
 	b, err := cmd.CombinedOutput()
@@ -363,6 +363,7 @@ func TestD14LabKeepFails(t *testing.T) {
 // A disk run records worker-a from before the revert until the wait for
 // dra-voip-node ends, and goes on when it did not come back.
 func TestD14LabNode(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		env   []string
@@ -371,11 +372,12 @@ func TestD14LabNode(t *testing.T) {
 		marks []string
 	}{
 		{"back", nil, true, true, []string{"revert\t", "node-ready\t", "wait-end\t"}},
-		{"not back", []string{"FAKE_NOT_BACK=1", "D14_BACK=3"}, false, true, []string{"revert\t", "node-ready\t", "wait-end\t"}},
-		{"worker-a not Ready", []string{"FAKE_NOT_READY=1", "D14_BACK=3"}, false, true, []string{"revert\t", "wait-end\t"}},
-		{"not back, crictl fails", []string{"FAKE_NOT_BACK=1", "D14_BACK=3", "FAKE_SSH_FAIL=sudo crictl ps *"}, false, false, []string{"revert\t", "node-ready\t", "wait-end\t"}},
+		{"not back", []string{"FAKE_NOT_BACK=1", "D14_BACK=1"}, false, true, []string{"revert\t", "node-ready\t", "wait-end\t"}},
+		{"worker-a not Ready", []string{"FAKE_NOT_READY=1", "D14_BACK=1"}, false, true, []string{"revert\t", "wait-end\t"}},
+		{"not back, crictl fails", []string{"FAKE_NOT_BACK=1", "D14_BACK=1", "FAKE_SSH_FAIL=sudo crictl ps *"}, false, false, []string{"revert\t", "node-ready\t", "wait-end\t"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			out, calls, err := runD14Lab(t, append(tc.env, "D14_VARIANT=disk")...)
 			if err != nil {
 				t.Fatalf("d14lab.sh: %v\ncalls:\n%s", err, calls)
@@ -408,6 +410,7 @@ func TestD14LabNode(t *testing.T) {
 // cannot be read. What was printed of the log is then not named as the
 // whole of it.
 func TestD14LabNodeLog(t *testing.T) {
+	t.Parallel()
 	const lines = `dravoip-event {"seq":1,"process":"p1","kind":"lock","bootID":"boot-2","data":{}}` + "\n"
 	for _, tc := range []struct {
 		name, lines, exit string
@@ -415,9 +418,9 @@ func TestD14LabNodeLog(t *testing.T) {
 		file              string // the one that there is
 		ok                bool
 	}{
-		{"read", lines, "0", []string{"D14_VARIANT=disk", "FAKE_NOT_BACK=1", "D14_BACK=3"}, "node-after.log", true},
-		{"cut", lines, "1", []string{"D14_VARIANT=disk", "FAKE_NOT_BACK=1", "D14_BACK=3"}, "node-after.log.part", true},
-		{"no log", "", "1", []string{"D14_VARIANT=disk", "FAKE_NOT_BACK=1", "D14_BACK=3"}, "node-after.log", true},
+		{"read", lines, "0", []string{"D14_VARIANT=disk", "FAKE_NOT_BACK=1", "D14_BACK=1"}, "node-after.log", true},
+		{"cut", lines, "1", []string{"D14_VARIANT=disk", "FAKE_NOT_BACK=1", "D14_BACK=1"}, "node-after.log.part", true},
+		{"no log", "", "1", []string{"D14_VARIANT=disk", "FAKE_NOT_BACK=1", "D14_BACK=1"}, "node-after.log", true},
 		{"back, cut", lines, "1", []string{"D14_VARIANT=disk"}, "node-after.log.part", false},
 		{"back, no log", "", "1", []string{"D14_VARIANT=disk"}, "node-after.log.part", false},
 		{"memory, cut", lines, "1", []string{"D14_VARIANT=memory-after-cas"}, "node-after.log.part", false},
@@ -500,7 +503,7 @@ func TestD14LabWatchBehind(t *testing.T) {
 		for _, kind := range []string{"resourceslices", "endpointownerships"} {
 			t.Run(variant+" "+kind, func(t *testing.T) {
 				t.Parallel()
-				out, calls, err := runD14Lab(t, "D14_VARIANT="+variant, "FAKE_NEWER="+kind, "WATCH_LOOKS=1")
+				out, calls, err := runD14Lab(t, "D14_VARIANT="+variant, "FAKE_NEWER="+kind)
 				if err != nil {
 					t.Fatalf("d14lab.sh: %v\ncalls:\n%s", err, calls)
 				}
@@ -514,7 +517,7 @@ func TestD14LabWatchBehind(t *testing.T) {
 
 func TestD14LabNodeWatchBehind(t *testing.T) {
 	t.Parallel()
-	out, calls, err := runD14Lab(t, "D14_VARIANT=disk", "FAKE_NEWER=nodes", "WATCH_LOOKS=1")
+	out, calls, err := runD14Lab(t, "D14_VARIANT=disk", "FAKE_NEWER=nodes")
 	if err != nil {
 		t.Fatalf("d14lab.sh: %v\ncalls:\n%s", err, calls)
 	}
@@ -586,6 +589,7 @@ func TestD14LabCleanFails(t *testing.T) {
 // A failed load of table inet dravoip, before relay-1 or after the
 // revert, stops the run there, and the snapshot is still deleted.
 func TestD14LabNftFails(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		from, before string
 	}{
