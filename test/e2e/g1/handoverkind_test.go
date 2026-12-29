@@ -147,6 +147,40 @@ func TestNodeHandoverFromOld(t *testing.T) {
 	k.stillServing("the upgrade with maxSurge 0", want)
 }
 
+// TestNodeHandoverUpAndDown upgrades -upgrade-base, a release without
+// node.handover, to HEAD with it and then to another image with maxSurge 1.
+// It sets maxSurge back to 0, rolls back to the base and does both upgrades
+// again. After each step the relays and their blocks are as before.
+func TestNodeHandoverUpAndDown(t *testing.T) {
+	k, want, head := baseRun(t, "node.metricsPort=0")
+	good := k.nodeImage("e2e-handover")
+	step := func(name string, images []string, args ...string) {
+		t.Helper()
+		if out, err := k.c.Helm(args...); err != nil {
+			t.Fatalf("%s: %v: %s", name, err, out)
+		}
+		k.surged()
+		k.podsRan(name, images)
+		k.stillServing("the "+name, want)
+	}
+	up := func(nth string) {
+		t.Helper()
+		step(nth+" upgrade", head, append(upgradeTo(head), "--set", "node.handover=true")...)
+		step(nth+" handover", []string{good, head[1]}, "upgrade", "dra-voip", "deployments/helm/dra-voip", "--reuse-values",
+			"--set", strings.Join(handoverValues, ",")+",images.node="+good)
+		for _, w := range k.c.Workers {
+			log, err := k.podLog(k.nodePods(w)[0].Name)
+			if err != nil || !strings.Contains(string(log), "asked the holder to yield answer=yield") {
+				t.Errorf("%s, %s: the old Pod did not yield (%v): %s", w, nth+" handover", err, log)
+			}
+		}
+	}
+	up("first")
+	k.setValues("no-surge", "node.updateStrategy.maxSurge=0", "node.updateStrategy.maxUnavailable=1")
+	step("rollback", k.c.Images, "rollback", "dra-voip", "1", "--wait", "--timeout", "5m")
+	up("second")
+}
+
 // TestNodeHandoverKilled kills, in a handover, the new Pod while it holds the
 // lock, then the old Pod that serves the node again. The old Pod serves after
 // the first kill. A release that works then replaces every Pod, and no kill
