@@ -157,7 +157,7 @@ func (r *Reconciler) sync(ctx context.Context) error {
 	}
 	rv := eo.ResourceVersion
 	eo.Status.Generation, eo.Status.WriteID = int64(gen), w.String()
-	eo.Status.RetiredBlocks = appendRetired(eo, held)
+	eo.Status.RetiredBlocks = AppendRetired(eo, held)
 	if _, err := r.External.UpdateStatus(sctx, eo, rv); err != nil {
 		return fmt.Errorf("%w: sync: %w", ErrRetry, err)
 	}
@@ -168,10 +168,10 @@ func (r *Reconciler) sync(ctx context.Context) error {
 	return r.Ledger.Update(func(tx Tx) error { return advance(tx, gen) })
 }
 
-// appendRetired returns eo's status.retiredBlocks with each Retired block
+// AppendRetired returns eo's status.retiredBlocks with each Retired block
 // of held added that it does not name yet and that eo's spec retires, as
 // the CRD requires.
-func appendRetired(eo *v1alpha1.EndpointOwnership, held map[string]Holding) []v1alpha1.RetiredBlock {
+func AppendRetired(eo *v1alpha1.EndpointOwnership, held map[string]Holding) []v1alpha1.RetiredBlock {
 	rs := eo.Status.RetiredBlocks
 	for _, name := range slices.Sorted(maps.Keys(held)) {
 		h := held[name]

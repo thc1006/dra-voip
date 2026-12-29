@@ -948,26 +948,29 @@ If `kubectl replace` fails with a conflict, print the set's relay again, then ru
 command with `kubectl replace` again. The set is applied once its status has the new
 revision and `Matched`. *Not yet run from this guide.*
 
+A dra-voip-node whose own state is newer than its record writes the record's generation in
+its next round, after any reenroll of step 1, and sends a `RecordWrittenBack` Event. Until
+then it grants no block. A node whose disk or memory also went back to an earlier state, or
+that lost its `state.db`, needs a [transfer](#transferring-an-address-to-a-new-machine).
+
 Then bring the records back to what they were, before you add any new block. *Not yet run
 from this guide.*
 
 1. Create each record that the snapshot does not have with `dra-voip-plan enroll`, with the
    incarnation that its node reports in a `ReenrollNeeded` Event. When the Event says that a
    record has an older owner than the node, the node has added an `OlderOwner` conflict to
-   the record, which freezes it. Run this with the values of the Event; it also acknowledges
-   the record's conflicts:
+   the record, which freezes it. Keep a machine that a transfer replaced stopped until its
+   record is reenrolled, and do not restart dra-voip-node on the new machine before that.
+   Run this with the values of the Event; it also acknowledges the record's conflicts:
 
    ```
    dra-voip-plan reenroll -realm <realm> -ip <localIP> -node <node> -machine-uuid <UUID> -incarnation <n>
    ```
 
-2. Repeat each retirement since the snapshot of a block that the record lists: run `retire`
-   as in step 1 of [Retiring a block](#retiring-a-block). Do not wait for
-   `status.retiredBlocks` to name a block that its node had retired before the restore. Then
-   repeat each `release-range` since the snapshot, as in
-   [Moving media ports](#moving-media-ports-of-a-shared-public-address), for the blocks that
-   `status.retiredBlocks` has with `clean` true. Leave any other range with its old record,
-   and add no new block while `add-block` refuses the record that the range was moved to.
+2. Repeat each retirement since the snapshot of a block that the record lists, as in
+   [Retiring a block](#retiring-a-block). Then repeat each `release-range` since the snapshot,
+   as in [Moving media ports](#moving-media-ports-of-a-shared-public-address), once
+   `status.retiredBlocks` names its block with `clean` true.
 
 3. Set `retired` to true in the inventory for every retired block, and run
    `dra-voip-plan plan`. For every record the plan must start with all blocks that the

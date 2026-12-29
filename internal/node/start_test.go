@@ -1375,7 +1375,7 @@ func TestWriteBackNonce(t *testing.T) {
 		if err := c.setup(tn); err != nil {
 			t.Fatalf("%s: %v", c.name, err)
 		}
-		if err := tn.writeBackNonce(t.Context()); err != nil {
+		if err := tn.writeBack(t.Context()); err != nil {
 			t.Errorf("%s: %v", c.name, err)
 		}
 		if got := tn.api.eo.Status.BootNonce; got != c.want.String() {
