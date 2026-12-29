@@ -45,12 +45,12 @@ import (
 // and path, the G2 path's judgments, whose evidence files are files, with
 // rec, the G2 record, which a run of g2.cfg needs once judged. The
 // verdict comes from them; the lab's facts, its verdict's failed parts, a
-// netem that did not hold and a missing Kamailio record make a run without
-// failures INVALID, as does a judgment that the item needs and the analyzer
-// did not make. An item that is apart is also judged on its second call's
-// preparation. In a run of M20, premises voids two kinds of failures. RTCP
-// missing on a leg counts for M01 alone, as in baseline.Outcome. A run that
-// did not start keeps its verdict.
+// netem that did not hold, a missing Kamailio record and a call that run.json
+// lacks make a run without failures INVALID, as does a judgment that the item
+// needs and the analyzer did not make. An item that is apart is also judged
+// on its second call's preparation. In a run of M20, premises voids two kinds
+// of failures. RTCP missing on a leg counts for M01 alone, as in
+// baseline.Outcome. A run that did not start keeps its verdict.
 func JudgeFormal(dir string, o oracle.Params, path []runjson.Judgment, files []runjson.File, rec *runjson.G2) (runjson.Run, error) {
 	f, err := os.Open(filepath.Join(dir, "run.json"))
 	if err != nil {
@@ -119,8 +119,8 @@ func JudgeFormal(dir string, o oracle.Params, path []runjson.Judgment, files []r
 }
 
 // environment is why the lab may not count r in dir: its facts, and the
-// failed parts of its verdict with a netem that did not hold and a missing
-// Kamailio record.
+// failed parts of its verdict with a netem that did not hold, a missing
+// Kamailio record and a call that run.json lacks.
 func environment(dir string, r runjson.Run) (facts, parts []runjson.Reason, err error) {
 	v, err := finalVerdict(dir)
 	if err != nil {
@@ -129,11 +129,30 @@ func environment(dir string, r runjson.Run) (facts, parts []runjson.Reason, err 
 	facts, parts = labFacts(r, v)
 	parts = append(parts, netemChecks(dir, r)...)
 	parts = append(parts, natChecks(dir, r)...)
+	parts = append(parts, callChecks(dir, r)...)
 	// run.json needs this record of G0's runs alone.
 	if r.Kamailio == nil {
 		parts = append(parts, "observation-requirement/kamailio-record: run.json has no kamailio record, which comes from logs/kamailio-check.log")
 	}
 	return facts, parts, nil
+}
+
+// callChecks names each call of r that run.json has no directions of, which
+// the analyzer then does not judge. run.json has both of a call or none.
+func callChecks(dir string, r runjson.Run) []runjson.Reason {
+	const key = "observation-requirement/call-directions: "
+	first, err := g0a.ReadCall(dir)
+	if err != nil {
+		return []runjson.Reason{runjson.Reason(key + err.Error())}
+	}
+	var out []runjson.Reason
+	for _, c := range itemOf(r).calls(first) {
+		c = Answered(r, c)
+		if !slices.ContainsFunc(r.Directions, func(d runjson.Direction) bool { return string(d.From) == c.Caller && string(d.To) == c.Callee }) {
+			out = append(out, runjson.Reason(fmt.Sprintf(key+"run.json has no direction from %s to %s", c.Caller, c.Callee)))
+		}
+	}
+	return out
 }
 
 // Environment returns why the environment of the judged formal run r in

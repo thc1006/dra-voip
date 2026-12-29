@@ -39,6 +39,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/analysis"
 	"github.com/thc1006/dra-voip/test/media/baseline"
 	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/capture/pcaptest"
 	"github.com/thc1006/dra-voip/test/media/evidence"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/g2"
@@ -804,6 +805,102 @@ func TestJudgeFormalM20(t *testing.T) {
 		}
 		if got := slices.ContainsFunc(r.Judgments, func(j runjson.Judgment) bool { return j.ID == "path-second-call" }); got != tc.stop {
 			t.Errorf("%s: judged the second call: %v, want %v", tc.name, got, tc.stop)
+		}
+	}
+}
+
+// secondCallFiles lays out in dir, the run r of M10, the evidence of the call
+// that relay-1 refused and relay-2 took beside r's own.
+func secondCallFiles(t *testing.T, dir string, r runjson.Run) {
+	t.Helper()
+	gt := g2Topology()
+	relay1, relay2 := gt.Relays[1], gt.Relays[0]
+	udps := slices.Concat(offered(t, gt, "ua-a", "a1", relay1), offered(t, gt, "ua-c", "c1", relay1)[:2],
+		offered(t, gt, "ua-c", "c1", relay2)[1:], []capture.UDP{response(t, gt, "ua-c", "c1", "200 OK", "d")})
+	for i := range udps {
+		udps[i].At = r.Start.Add(time.Duration(i) * time.Millisecond)
+	}
+	top, err := json.Marshal(gt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tries, err := json.Marshal(secondCall{Tries: []pick{{CallID: "c1"}}, ToTag: "d"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{topologyFile: string(top), secondCallFile: string(tries), "capture/bridge.pcap": ""} {
+		writeFile(t, filepath.Join(dir, name), body)
+	}
+	pcaptest.WriteUDP(t, filepath.Join(dir, "capture", "bridge.pcap"), udps)
+}
+
+// A formal run of M10 passes when both of its calls are judged. It is
+// INVALID when run.json lacks the second, unless the first fails.
+func TestJudgeFormalM10(t *testing.T) {
+	files := []runjson.File{{ID: "g2-relayepoch", Kind: "api-snapshot", Path: "g2/relayepoch.json",
+		SHA256: "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a", Bytes: 2}}
+	offered := runjson.Judgment{ID: "path-offered", Kind: "path", Result: "holds", Evidence: []runjson.ID{"g2-relayepoch"}}
+	for _, tc := range []struct {
+		name   string
+		second bool   // run.json has the second call's directions
+		fail   string // the sender of the direction that fails
+		want   runjson.VerdictValue
+		reason string
+	}{
+		{"both calls", true, "", "PASS", ""},
+		{"the second call fails", true, "ua-d", "FAIL", "content/tone: silence"},
+		{"no second call", false, "", "INVALID", "observation-requirement/call-directions: run.json has no direction from ua-c to ua-d"},
+		{"no second call, the first fails", false, "ua-a", "FAIL", "content/tone: silence"},
+	} {
+		dir := formalDir(t, "", "{}", 0)
+		file := filepath.Join(dir, "run.json")
+		b, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, err := runjson.Decode(bytes.NewReader(b))
+		if err != nil {
+			t.Fatal(err)
+		}
+		secondCallFiles(t, dir, r)
+		r.CaseID, r.Variant = "M10", "planned"
+		r.Resolved.CallIDs, r.Events.Calls = append(r.Resolved.CallIDs, "c1"), 2
+		s, peer := seen(m01Kinds...), map[string]string{"ua-c": "ua-d", "ua-d": "ua-c"}
+		for i, ua := range []string{"ua-c", "ua-d"} {
+			u := r.UAs[i]
+			u.Name = runjson.Name(ua)
+			r.UAs = append(r.UAs, u)
+			if !tc.second {
+				continue
+			}
+			d := r.Directions[0]
+			d.CallID, d.From, d.To = "c1", runjson.Name(ua), runjson.Name(peer[ua])
+			r.Directions = append(r.Directions, d)
+			for _, k := range m01Kinds {
+				j := seen(k).Judgments[0]
+				j.ID, j.Direction = string(k)+"-"+ua, judge.Direction{CallID: "c1", From: ua, To: peer[ua]}
+				s.Judgments = append(s.Judgments, j)
+			}
+		}
+		for i := range s.Judgments {
+			if j := &s.Judgments[i]; j.Kind == judge.Pass && j.Direction.From == tc.fail {
+				j.Result, j.Reasons = judge.Fail, []string{"content/tone: silence"}
+			}
+		}
+		var out bytes.Buffer
+		if err := r.Encode(&out); err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, file, out.String())
+		analyzeRun = func(in offline.Input) (offline.Result, error) {
+			return offline.Result{Seen: s}, analysis.Write(in.Dir, analysis.Analysis{RunID: "r"})
+		}
+		r, err = JudgeFormal(dir, oracle.Params{}, []runjson.Judgment{offered}, files, nil)
+		if err != nil || r.Verdict.Value != tc.want || !strings.Contains(fmt.Sprint(r.Verdict.Reasons), tc.reason) {
+			t.Errorf("%s: verdict %+v, %v; want %s with %q", tc.name, r.Verdict, err, tc.want, tc.reason)
+		}
+		if !slices.ContainsFunc(r.Judgments, func(j runjson.Judgment) bool { return j.ID == "path-second-call" && j.Result == "holds" }) {
+			t.Errorf("%s: the second call's relays do not hold: %+v", tc.name, r.Judgments)
 		}
 	}
 }
