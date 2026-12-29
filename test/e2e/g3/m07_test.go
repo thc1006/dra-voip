@@ -679,6 +679,7 @@ func TestM07HeldACK(t *testing.T) {
 		{"a delete before the BYE, the later log missing", map[string]string{"relay-1-before.log": offerLine + deleteLine, "relay-1-after.log": ""}, "holds fail"},
 		{"relay-1's log cut", map[string]string{"relay-1-after.log": offerLine}, "holds void"},
 		{"no BYE", map[string]string{"held/ua-a/out/sip.log": waitA + ackA, "relay-1-after.log": offerLine + "# end\n"}, "holds void"},
+		{"a 100 before the 200 to the BYE", map[string]string{"held/ua-a/out/sip.log": waitA + ackA + strings.Replace(endA, sentA, sentA+"2026-12-27T10:01:08.05Z recv SIP/2.0 100 trying (2 BYE)\n", 1)}, "holds holds"},
 		{"the BYE lost", map[string]string{"held/ua-a/out/sip.log": waitA + ackA + sentA + again, "held/ua-b/out/sip.log": waitB + ackB + quitB}, "holds fail"},
 		{"the BYE lost, relay-1's log missing", map[string]string{"held/ua-a/out/sip.log": waitA + ackA + sentA + again,
 			"held/ua-b/out/sip.log": waitB + ackB, "relay-1-after.log": ""}, "holds fail"},
