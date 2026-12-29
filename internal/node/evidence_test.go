@@ -463,6 +463,27 @@ func TestCoolingRelayEpochUnread(t *testing.T) {
 	}
 }
 
+// A registration that a round first reads while the block is Cooling
+// quarantines the block, whatever the RelayEpoch's phase.
+func TestCoolingRegistered(t *testing.T) {
+	for _, phase := range []string{"Ended", "Registrable"} {
+		tn := newTestNode(t)
+		epoch := tn.cooledRelay(t, false)
+		re := tn.res.objs[tn.recorded(t, epoch)]
+		re.Status.Node.Phase = phase
+		re.Status.Kamailio = v1alpha1.RelayKamailioStatus{Registered: true, Token: "t1"}
+		if err := errors.Join(tn.SyncEpochStatus(t.Context()), tn.FinishCooling(t.Context())); err != nil {
+			t.Errorf("phase %s: %v", phase, err)
+		}
+		if got := tn.block(t).State; got != "Quarantined" || tn.reason(t) != "KamailioDistrusted" {
+			t.Errorf("phase %s: block %s for %q, want Quarantined for KamailioDistrusted", phase, got, tn.reason(t))
+		}
+		if token := tn.epochOf(t, epoch).RegisteredToken; token != state.Unregistered {
+			t.Errorf("phase %s: token %q, want %s", phase, token, state.Unregistered)
+		}
+	}
+}
+
 // A RelayEpoch that went away once its relay had ended is created again,
 // except one that may have had a mark: the relay was ready to register and
 // state.db has no token. Its block is never offered.
