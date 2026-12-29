@@ -44,6 +44,7 @@ case "$*" in
   *" resourceclaim -o json claim-relay-1") echo '{"metadata": {"uid": "claim-relay-1"}}' ;;
   *"get setauthorities -o json") echo '{"items": [{"spec": {"claimUID": "claim-relay-1", "candidate": true, "revision": 1}, "status": {"revision": 1, "readBack": "Matched", "incarnation": "2-b"}}]}' ;;
   *"get relayepochs -o json") echo '{"items": [{"spec": {"claimUID": "claim-relay-1", "epoch": "e1", "node": "worker-a", "block": "b1"}}]}' ;;
+  *"kamcmd rtpengine.get_hash_total") if [ -e "$OUT/total-after.txt" ]; then echo 0; else echo 1; fi ;;
   *"get blockquarantines -o json") echo '{"items": []}' ;;
   *"get resourceslices -o json") echo '{"items": [{"spec": {"devices": [
     {"name": "b2", "attributes": {"relayBackendPort": {"int": 25212}}}, {"name": "b1", "attributes": {"relayBackendPort": {"int": 25111}}}]}}]}' ;;
@@ -197,21 +198,25 @@ func TestSipcaseLabClock(t *testing.T) {
 
 func TestSipcaseLab(t *testing.T) {
 	for _, c := range []struct {
-		variant, scripts string
-		triggers         []string
-		waits            []string
+		variant, limit, scripts string
+		triggers, waits         []string
 	}{
-		{"m13-refuse", " -a OUT/scripts/ua-a.json -b OUT/scripts/ua-b.json", []string{"m13-bye", "m13-reinvite-1", "m13-reinvite-2"}, []string{"10.000", "20.000", "25.000", "30.000"}},
-		{"m19-refuse", " -a OUT/scripts/ua-a.json -b OUT/scripts/ua-b.json", []string{"m13-bye", "m13-reinvite-1", "m13-reinvite-2"},
+		{"m06-long", "65m", " -a OUT/scripts/ua-a.json", []string{"m06-bye"}, []string{"3700.000"}},
+		{"m06-hold", "15m", " -a OUT/scripts/ua-a.json", []string{"m06-bye", "m06-hold", "m06-resume"},
+			[]string{"10.000", "305.000", "340.000", "600.000"}},
+		{"m09", "3m", " -a OUT/scripts/ua-a.json", []string{"m09-bye", "m09-hold", "m09-reinvite-1", "m09-reinvite-2", "m09-resume"},
+			[]string{"10.000", "20.000", "30.000", "40.000", "50.000"}},
+		{"m13-refuse", "3m", " -a OUT/scripts/ua-a.json -b OUT/scripts/ua-b.json", []string{"m13-bye", "m13-reinvite-1", "m13-reinvite-2"}, []string{"10.000", "20.000", "25.000", "30.000"}},
+		{"m19-refuse", "3m", " -a OUT/scripts/ua-a.json -b OUT/scripts/ua-b.json", []string{"m13-bye", "m13-reinvite-1", "m13-reinvite-2"},
 			[]string{"8.000", "10.000", "15.000", "20.000", "25.000", "26.000", "30.000"}},
-		{"ng14-cancel", " -a OUT/scripts/ua-a.json -b OUT/scripts/ua-b.json", []string{"ng14-bye", "ng14-reinvite-1", "ng14-reinvite-2"}, []string{"10.000", "20.000", "25.000", "30.000"}},
-		{"ng13-refused", " -a OUT/scripts/ua-a.json", []string{"ng13-bye", "ng13-reinvite-1", "ng13-reinvite-2"}, []string{"10.000", "20.000", "30.000"}},
-		{"m09-change", " -a OUT/scripts/ua-a.json", []string{"m09-change-bye", "m09-change-reinvite-1", "m09-change-reinvite-2"},
+		{"ng14-cancel", "3m", " -a OUT/scripts/ua-a.json -b OUT/scripts/ua-b.json", []string{"ng14-bye", "ng14-reinvite-1", "ng14-reinvite-2"}, []string{"10.000", "20.000", "25.000", "30.000"}},
+		{"ng13-refused", "3m", " -a OUT/scripts/ua-a.json", []string{"ng13-bye", "ng13-reinvite-1", "ng13-reinvite-2"}, []string{"10.000", "20.000", "30.000"}},
+		{"m09-change", "3m", " -a OUT/scripts/ua-a.json", []string{"m09-change-bye", "m09-change-reinvite-1", "m09-change-reinvite-2"},
 			[]string{"5.000", "13.000", "15.000", "27.000", "30.000"}},
-		{"m09-refused", " -a OUT/scripts/ua-a.json -b OUT/scripts/ua-b.json",
+		{"m09-refused", "3m", " -a OUT/scripts/ua-a.json -b OUT/scripts/ua-b.json",
 			[]string{"m09-refused-bye", "m09-refused-refuse", "m09-refused-reinvite-1", "m09-refused-reinvite-2", "m09-refused-reinvite-3", "m09-refused-reinvite-4"},
 			[]string{"5.000", "13.000", "14.000", "16.000", "18.000", "20.000", "22.000", "25.000", "28.000", "30.000"}},
-		{"m09-restart", " -a OUT/scripts/ua-a.json -b OUT/scripts/ua-b.json",
+		{"m09-restart", "3m", " -a OUT/scripts/ua-a.json -b OUT/scripts/ua-b.json",
 			[]string{"m09-restart-bye", "m09-restart-refuse", "m09-restart-reinvite-1", "m09-restart-reinvite-2"},
 			[]string{"5.000", "13.000", "14.000", "15.000", "82.000", "85.000", "90.000"}},
 	} {
@@ -225,7 +230,7 @@ func TestSipcaseLab(t *testing.T) {
 			state, _, _ = strings.Cut(state, " ")
 			calls = strings.ReplaceAll(calls, state, "STATE")
 			want := []string{"labcap -state STATE -out OUT -relays OUT/endpointownerships.json -ssh STATE/builds/b1/ssh\n", "relay voip-ns1/relay-1 on [\"worker-a\"]\n",
-				"sipcase lab -ssh STATE/builds/b1/ssh -sipua STATE/stage/bin/sipua -out OUT -limit 3m" + c.scripts + "\n",
+				"sipcase lab -ssh STATE/builds/b1/ssh -sipua STATE/stage/bin/sipua -out OUT -limit " + c.limit + c.scripts + "\n",
 				"labcap stopped\n", "ssh dravoip@10.78.0.11 cat /var/lib/dra-voip/journal/claim-relay-1/ng.journal\n"}
 			if !labfake.InOrder(calls, want) {
 				t.Errorf("calls\n%s\nwant in order %q", calls, want)
@@ -245,6 +250,9 @@ func TestSipcaseLab(t *testing.T) {
 			queries := len(c.waits) - len(c.triggers)
 			if c.variant == "m19-refuse" {
 				queries -= 3 // its counts of sockets
+			}
+			if c.variant == "m06-hold" {
+				queries-- // its second call
 			}
 			if c.variant == "m09-restart" {
 				queries--
@@ -315,6 +323,30 @@ func TestSipcaseLabNetem(t *testing.T) {
 		if err != nil || !strings.Contains(calls, "labcap -state ") || strings.Contains(calls, "/ssh -netem ua-a,ua-b\n") != tc.want || strings.Contains(calls, "-netem") != tc.want {
 			t.Errorf("%q: %v, calls\n%s\nwant netem from labcap: %v", tc.env, err, calls, tc.want)
 		}
+	}
+}
+
+// The second call of M06's variant hold comes between the hold and the
+// resume, with a count of Kamailio's entries before and after it.
+func TestSipcaseLabM06Hold(t *testing.T) {
+	out, calls, err := sipcaseLab(t, "m06-hold")
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls = regexp.MustCompile(` -ssh \S+ -sipua \S+`).ReplaceAllString(strings.ReplaceAll(calls, out, "OUT"), "")
+	want := []string{"sleep 305.000\n", "sipcase lab -out OUT/second -a-ua ua-c -b-ua ua-d -beside run-1 -a OUT/scripts/second.json\n", "sleep 340.000\n"}
+	if !labfake.InOrder(calls, want) {
+		t.Errorf("calls\n%s\nwant in order %q", calls, want)
+	}
+	for f, want := range map[string]string{"total-before.txt": "1\n", "total-after.txt": "0\n", "kamailio-pods.json": `"nodeName": "cp"`, "scripts/second.json": "m06-second-"} {
+		if b, err := os.ReadFile(filepath.Join(out, f)); err != nil || !strings.Contains(string(b), want) {
+			t.Errorf("%s = %q, %v; want %q in it", f, b, err, want)
+		}
+	}
+	out, _, err = sipcaseLab(t, "m06-hold", "BESIDE_EXIT=1")
+	steps, _ := os.ReadFile(filepath.Join(out, "steps.txt"))
+	if want := "sipcase lab of second exited with 1; see "; err != nil || !strings.Contains(string(steps), want) {
+		t.Errorf("%v, steps\n%s\nwant %q in them and no error", err, steps, want)
 	}
 }
 

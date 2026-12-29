@@ -16,8 +16,10 @@
 
 # Usage: SIPCASE_VARIANT=VARIANT LAB_STATE=DIR STAGE=DIR KUBECONFIG=FILE test/e2e/g2/sipcaselab.sh OUT_DIR
 #
-# One variant of the cases M08, M09, M13, M14, M19, NG13 and NG14 on the lab, as sipcase.sh
-# runs all but M19 on kind, after hack/lab/g3.sh installed the G2 path without relays.
+# One variant of the cases M06, M08, M09, M09-MVP, M13, M14, M19, NG13 and
+# NG14 on the lab, as sipcase.sh runs all but M19 on kind, after
+# hack/lab/g3.sh installed the G2 path without relays, and for m06-hold with
+# hash-table-tout=300.
 # The G3 runner starts it and holds the lab lock. The driver starts
 # relay-1 alone, on worker-a, since the approved oracle bounds the transit
 # of ua-a's call only there. sipcase lab places the variant's scripted UAs
@@ -26,8 +28,8 @@
 # worker-a records the gate's connection to RTPengine for that case. For M14
 # one call runs there, and tcpdump records the gate's NG too; in retransmit
 # and cancel-in-offer the gate, whose test build the runner installs then,
-# holds the call's offer. M19 needs an install with rollback. OUT_DIR gets
-# what the runner's judges read.
+# holds the call's offer. The second call of m06-hold runs in second. M19
+# needs an install with rollback. OUT_DIR gets what the runner's judges read.
 # In a formal run, or a check with SIPCASE_NETEM=1, labcap puts the formal
 # runs' netem on the RTP ports of ua-a and ua-b for the whole call.
 # The driver fails at once if relay-1, the start of the captures or the
@@ -86,7 +88,9 @@ step "relay-1"
 g2_relay voip-ns1 relay-1 worker-a || fail "relay-1 is not Ready with a candidate set"
 keep_objects endpointownerships
 relay_block
-[[ $kase == ng13 ]] || node_put cp "$bin/ngquery" /tmp/ngquery
+if [[ $kase == m08 || $kase == m14 || ${plan[*]} == *:query* ]]; then
+  node_put cp "$bin/ngquery" /tmp/ngquery
+fi
 sip_scripts
 [[ -z $held ]] || arm
 
