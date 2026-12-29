@@ -41,11 +41,12 @@ type Sets interface {
 var ErrNotRetired = errors.New("its node has not reported it Retired yet")
 
 // ackWait bounds the wait for the Kamailio executor's acknowledgements,
-// which follow its writes to the set database and a reload; reloads are
-// at least 10 s apart. On kind, 32 new sets took up to 14 s. ackPoll is
-// the time between two reads.
+// with setWait more for each set of add-block: each may need a reload, and
+// the executor's ticks of 1 s try one 10 s after the last. ackPoll is the
+// time between two reads.
 const (
 	ackWait = 2 * time.Minute
+	setWait = 12 * time.Second
 	ackPoll = time.Second
 )
 
@@ -103,7 +104,7 @@ func addSets(ctx context.Context, sets Sets, blocks []v1alpha1.BlockEntry) error
 			revs[name] = sa.Spec.Revision
 		}
 	}
-	ctx, cancel := context.WithTimeout(ctx, ackWait)
+	ctx, cancel := context.WithTimeout(ctx, ackWait+time.Duration(len(revs))*setWait)
 	defer cancel()
 	for _, e := range blocks {
 		name := setName(e.KamailioSetID)

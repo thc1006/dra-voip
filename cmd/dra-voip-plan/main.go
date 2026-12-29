@@ -104,10 +104,11 @@ by plan, has for it after the ones it has, unless one collides with a block
 of any record in the cluster. It checks again after the write and fails on a
 collision. Run one add-block at a time in a cluster. With -witness-source
 kamailio, the cluster's witness source, it first creates the SetAuthority of
-each planned block's set and waits up to two minutes for the Kamailio
-executor to load the set; run it again to finish one that timed out. Run the
-nft install script on the record's node again before relays use the new
-blocks. With -address-partitions, for a cluster with the chart value
+each planned block's set and waits for the Kamailio executor to load the
+sets, one each 10 seconds: up to two minutes, and 12 seconds more for each
+set. Run it again to finish one that timed out. Run the nft install script on
+the record's node again before relays use the new blocks. With
+-address-partitions, for a cluster with the chart value
 node.addressPartitions, it first gives the media ports of each planned block
 that is not retired to the record in the AddressPartition of the block's
 advertised address, and stops if another record has one of them. Run it so
