@@ -252,20 +252,8 @@ func MediaUnaffected(r Replacement) g1.Observation {
 // does evidence that cannot be used, which then fails only for what a UA of
 // a run that worked heard.
 func lossless(kind string, call runjson.Run) g1.Observation {
-	voids := lostEvidence(call)
-	lost := len(voids) > 0
-	ran := !slices.ContainsFunc(call.Smoke, func(c runjson.SmokeCheck) bool { return c.Name == "run" && !c.OK })
-	var fails []string
-	for _, c := range call.Smoke {
-		switch {
-		case unrecorded(c):
-			voids = append(voids, smokeFailed(c))
-		case c.OK || unusable(c):
-		case !lost, ran && named(c, "tone", "crosstalk"):
-			fails = append(fails, smokeFailed(c))
-		}
-	}
-	if lost {
+	fails, voids := judgeSmoke(call)
+	if len(lostEvidence(call)) > 0 {
 		return g1.NewObservation(kind, fails, voids)
 	}
 	if len(call.Directions) != 2 {
@@ -281,6 +269,24 @@ func lossless(kind string, call runjson.Run) g1.Observation {
 		}
 	}
 	return g1.NewObservation(kind, fails, voids)
+}
+
+// judgeSmoke says what call's smoke checks fail it for, and what they leave
+// void, as lossless takes them.
+func judgeSmoke(call runjson.Run) (fails, voids []string) {
+	voids = lostEvidence(call)
+	lost := len(voids) > 0
+	ran := !slices.ContainsFunc(call.Smoke, func(c runjson.SmokeCheck) bool { return c.Name == "run" && !c.OK })
+	for _, c := range call.Smoke {
+		switch {
+		case unrecorded(c):
+			voids = append(voids, smokeFailed(c))
+		case c.OK || unusable(c):
+		case !lost, ran && named(c, "tone", "crosstalk"):
+			fails = append(fails, smokeFailed(c))
+		}
+	}
+	return fails, voids
 }
 
 // BlockKept judges d08-block-kept: once relay-a ended, relay-b got its
