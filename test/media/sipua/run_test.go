@@ -1586,6 +1586,28 @@ func TestAnswerByeStep(t *testing.T) {
 	}
 }
 
+// An invite with a delay goes out that long after the UA's start, or after
+// its trigger.
+func TestInviteDelay(t *testing.T) {
+	const delay = 300 * time.Millisecond
+	file := filepath.Join(t.TempDir(), "go")
+	for _, call := range []Step{
+		{ID: "call", Action: "invite", To: "sip:ua-b@127.0.0.1", Delay: delay},
+		{ID: "call", Action: "invite", To: "sip:ua-b@127.0.0.1", Delay: delay, File: file, Timeout: time.Minute},
+	} {
+		from := time.Now()
+		if call.File != "" {
+			time.AfterFunc(delay, func() { _ = os.WriteFile(file, nil, 0o600) })
+			from = from.Add(delay)
+		}
+		c := startCall(t, []Step{call, {ID: "end", Action: "bye"}}, nil, func(Msg) string { return "" })
+		errA, errB := c.wait(t)
+		if s := steps(t, c.outA); errA != nil || errB != nil || len(s) != 2 || s[0].Start.Sub(from) < delay {
+			t.Errorf("file %q: run = %v at the caller, %v at the callee, steps %+v; want the INVITE %v after %v", call.File, errA, errB, s, delay, from)
+		}
+	}
+}
+
 func TestOfferCodecAndVideo(t *testing.T) {
 	c := startCall(t, []Step{
 		{ID: "call", Action: "invite", To: "sip:ua-b@127.0.0.1"},
