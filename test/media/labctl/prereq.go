@@ -288,7 +288,7 @@ func prereq(ctx context.Context, e Env) (lab.HostState, HostRaw, error) {
 	if err != nil {
 		return hs, raw, err
 	}
-	if why = checkHost(ctx, e, hs, raw); len(why) > 0 {
+	if why = append(checkHost(ctx, e, hs, raw), checkSpace(hs, e.Lab)...); len(why) > 0 {
 		return hs, raw, errors.New(strings.Join(why, "\n"))
 	}
 	return hs, raw, nil
@@ -328,7 +328,8 @@ func waitLibvirtTables(ctx context.Context, e Env) error {
 	}
 }
 
-// checkHost returns every reason the host read in hs and raw is unfit.
+// checkHost returns every reason the host read in hs and raw is unfit,
+// except too little space, some of which a running lab holds.
 func checkHost(ctx context.Context, e Env, hs lab.HostState, raw HostRaw) []string {
 	var why []string
 	bad := func(item, format string, a ...any) {
@@ -365,8 +366,7 @@ func checkHost(ctx context.Context, e Env, hs lab.HostState, raw HostRaw) []stri
 	if over, err := Table52Overlap(raw.Table52, e.Lab); err != nil || len(over) > 0 {
 		bad("table52", "routing table 52 overlaps the lab networks: %v %v", over, err)
 	}
-	why = append(why, checkLibvirtTables(ctx, e, raw.Tables)...)
-	return append(why, checkSpace(hs, e.Lab)...)
+	return append(why, checkLibvirtTables(ctx, e, raw.Tables)...)
 }
 
 // nftBackend reports whether network.conf sets firewall_backend to

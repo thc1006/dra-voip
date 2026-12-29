@@ -237,8 +237,8 @@ prints nothing or `Error: ipv4: FIB table does not exist.` The port range is 327
 
 `labctl up` and `rebuild` compare the two versions that `virsh version` prints with the ones
 in [test/media/labctl/prereq.go](../test/media/labctl/prereq.go), libvirt 11.3.0 and QEMU
-10.0.13. With any other they stop, and no flag changes that. `rebuild` has removed the lab by
-then:
+10.0.13. With any other they stop, and no flag changes that. `rebuild` stops before it takes
+the lab down:
 
 ```
 precondition/libvirt: libvirt <version> and QEMU <version>, want 11.3.0 and 10.0.13
@@ -470,7 +470,9 @@ lab host may wait until the lab is reverted.
 runs N cycles of `down`, a check that nothing of the lab is left, `up` and the base
 snapshot, each with a new build and new host keys. With `-m01` each cycle ends with the
 call of `g0run lab m01`. It writes a record of each cycle to
-`dra-voip-evidence/G0/lab-build/rebuild-<build>.json`.
+`dra-voip-evidence/G0/lab-build/rebuild-<build>.json`. Before each `down` it checks the
+host as `prereq` does, and leaves the lab up if a check fails. Free memory, disk space,
+inodes and the `libvirt_network` tables are checked only after `down`.
 
 `down` removes the build that `current` or a pending build names: its domains, networks,
 nftables table and files in `/var/lib/libvirt/images/dravoip-lab`, then its keys and seeds.

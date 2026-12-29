@@ -29,6 +29,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/lab"
@@ -428,6 +429,50 @@ func TestRebuildNoQEMUGenID(t *testing.T) {
 	recs, err := Rebuild(t.Context(), e, RebuildOptions{Up: UpOptions{VMUser: "dravoip", Snapshot: true}, Times: 2})
 	if err == nil || !strings.Contains(err.Error(), "<genid>") || len(recs) != 0 || len(h.changing()) != 0 {
 		t.Errorf("%d records, %v, changes %q; want none and an error naming <genid>", len(recs), err, h.changing())
+	}
+}
+
+// TestRebuildUnfitHost leaves the lab up on a host up would refuse.
+func TestRebuildUnfitHost(t *testing.T) {
+	for version, want := range map[string]string{
+		strings.ReplaceAll(virshVersion, "libvirt 11.3.0", "libvirt 12.9.0"): "precondition/libvirt: libvirt 12.9.0",
+		"": "virsh version printed no libvirt and QEMU version",
+	} {
+		h, e := rebuildHost(t, "sha256:1111")
+		h.out[virshKey("version")] = version
+		recs, err := Rebuild(t.Context(), e, RebuildOptions{Up: UpOptions{VMUser: "dravoip", Snapshot: true}, Times: 2})
+		if err == nil || !strings.Contains(err.Error(), want) || len(recs) != 0 || len(h.changing()) != 0 {
+			t.Errorf("virsh version %q: %d records, %v, changes %q; want none and %q", version, len(recs), err, h.changing(), want)
+		}
+	}
+}
+
+// TestRebuildHostChangesBetweenCycles leaves up the lab of cycle 1 when
+// libvirt changed during it.
+func TestRebuildHostChangesBetweenCycles(t *testing.T) {
+	h, e := rebuildHost(t, "sha256:1111")
+	next := newBuildID
+	newBuildID = func(now time.Time) (string, error) {
+		h.out[virshKey("version")] = strings.ReplaceAll(virshVersion, "libvirt 11.3.0", "libvirt 12.9.0")
+		return next(now)
+	}
+	recs, err := Rebuild(t.Context(), e, RebuildOptions{Up: UpOptions{VMUser: "dravoip", Snapshot: true}, Times: 2})
+	if err == nil || !strings.Contains(err.Error(), "lab rebuild 2: precondition/libvirt") || len(recs) != 1 || len(h.domains) != 5 {
+		t.Errorf("%d records, %v, %d domains; want 1, a refused cycle 2 and 5", len(recs), err, len(h.domains))
+	}
+}
+
+// TestRebuildSpaceOfOldLab rebuilds on a host that has the memory for a
+// lab only once the old one is down.
+func TestRebuildSpaceOfOldLab(t *testing.T) {
+	h, e := rebuildHost(t, "sha256:1111")
+	root := hostRoot.(fstest.MapFS)
+	roomy := string(root["proc/meminfo"].Data)
+	setFile(root, "proc/meminfo", "MemAvailable:   1048576 kB\n")
+	h.before[sudoKey("iptables-save")] = func() { setFile(root, "proc/meminfo", roomy) }
+	recs, err := Rebuild(t.Context(), e, RebuildOptions{Up: UpOptions{VMUser: "dravoip", Snapshot: true}, Times: 1})
+	if err != nil || len(recs) != 1 {
+		t.Errorf("%d records, %v; want 1", len(recs), err)
 	}
 }
 

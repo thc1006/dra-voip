@@ -190,6 +190,14 @@ func rebuildOnce(ctx context.Context, e Env, o RebuildOptions, n int) (RebuildRe
 	if err := checkQEMUGenID(ctx, e); err != nil {
 		return RebuildRecord{}, err
 	}
+	// Space is for up to check, once the old lab is gone.
+	hs, raw, err := ReadHostState(ctx, e, "before:down")
+	if err != nil {
+		return RebuildRecord{}, err
+	}
+	if why := checkHost(ctx, e, hs, raw); len(why) > 0 {
+		return RebuildRecord{}, errors.New(strings.Join(why, "\n"))
+	}
 	r := RebuildRecord{Schema: rebuildSchema, Attempt: n, PrevBuildID: s.Current.StateFile.BuildID, Commit: commit,
 		HostRole: lab.HostRole, StartInventory: inv}
 	// Down removes the keys; build.json stays.
