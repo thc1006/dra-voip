@@ -297,21 +297,22 @@ func TestPlaceFirst(t *testing.T) {
 	}
 }
 
-// On the G2 path M20's cuts, a call that fails over and M10's call A need the
-// relay that they have in G0b, and only stop-relay, different-relay and M10 a
-// second relay.
+// On the G2 path M20's cuts, a call that fails over, NG11's and M10's call A
+// need the relay that they have in G0b, and only stop-relay, different-relay
+// and M10 a second relay.
 func TestPinnedAndApart(t *testing.T) {
 	for _, tc := range []struct {
-		id, variant   string
-		pinned, apart bool
+		id, variant         string
+		pinned, over, apart bool
 	}{
-		{"M20", "port-block", true, false}, {"M20", "stop-relay", true, true}, {"M20", "wrong-advertised-ip", false, false},
-		{"crosstalk", "different-relay", false, true}, {"crosstalk", "same-relay", false, false}, {"M01", "", false, false}, {"X01", "first", false, false},
-		{"M16", "", true, false}, {"M10", "planned", true, true}, {"M11", "", true, false},
+		{"M20", "port-block", true, false, false}, {"M20", "stop-relay", true, false, true}, {"M20", "wrong-advertised-ip", false, false, false},
+		{"crosstalk", "different-relay", false, false, true}, {"crosstalk", "same-relay", false, false, false}, {"M01", "", false, false, false}, {"X01", "first", false, false, false},
+		{"M16", "", true, true, false}, {"M10", "planned", true, false, true}, {"M11", "", true, true, false},
+		{"NG11", "delete-delay", true, false, false}, {"NG11", "tombstone", true, true, false},
 	} {
 		it := &Item{Item: baseline.Item{CaseID: tc.id, Variant: tc.variant}}
-		if it.pinned() != tc.pinned || it.apart() != tc.apart {
-			t.Errorf("%s %s: pinned %t, apart %t, want %t, %t", tc.id, tc.variant, it.pinned(), it.apart(), tc.pinned, tc.apart)
+		if it.pinned() != tc.pinned || it.failsOver() != tc.over || it.apart() != tc.apart {
+			t.Errorf("%s %s: pinned %t, fails over %t, apart %t, want %t, %t, %t", tc.id, tc.variant, it.pinned(), it.failsOver(), it.apart(), tc.pinned, tc.over, tc.apart)
 		}
 	}
 	// M10's second call is shorter than its first.

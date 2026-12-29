@@ -194,7 +194,7 @@ func setupOf(it *Item, t topology.Topology, c g0a.Call) (setup, error) {
 // differ from M01 in their setup alone.
 func itemSetup(it *Item, t topology.Topology, c g0a.Call) (setup, error) {
 	switch {
-	case it == nil, it.CaseID == "M01", it.CaseID == "M04", it.failsOver(), it.drains():
+	case it == nil, it.CaseID == "M01", it.CaseID == "M04", it.CaseID == "NG11", it.failsOver(), it.drains():
 		return setup{}, nil
 	case it.CaseID == "T1":
 		// The callee's media is held back from before the call until delay
@@ -340,10 +340,11 @@ func (it *Item) cut() bool {
 }
 
 // failsOver reports whether the relay that the call of a run of it is first
-// offered to may not take it: it ends before it answers, or in M11 it drains.
-// Kamailio then tries the other relay.
+// offered to may not take it: it ends before it answers, in M11 it drains, or
+// in NG11's tombstone it answers too late. Kamailio then tries the other relay.
 func (it *Item) failsOver() bool {
-	return it != nil && (it.CaseID == "M11" || it.CaseID == "M16" || it.CaseID == "NG05" || it.CaseID == "M17" && it.Variant == "replaced")
+	return it != nil && (it.CaseID == "M11" || it.CaseID == "M16" || it.CaseID == "NG05" ||
+		it.CaseID == "M17" && it.Variant == "replaced" || it.CaseID == "NG11" && it.Variant == "tombstone")
 }
 
 // drainedCall is how long the second call of an item that drains lasts,
@@ -359,7 +360,9 @@ func (it *Item) drains() bool {
 
 // pinned reports whether the first call of a run of it on the G2 path has to
 // go to the relay that it has in G0b.
-func (it *Item) pinned() bool { return it.cut() || it.failsOver() || it.drains() }
+func (it *Item) pinned() bool {
+	return it.cut() || it.failsOver() || it.drains() || it != nil && it.CaseID == "NG11"
+}
 
 // uaNames are the UAs of calls, each caller before its callee.
 func uaNames(calls []g0a.Call) []string {
