@@ -170,3 +170,43 @@ func TestIsolateKillsShownHolder(t *testing.T) {
 		t.Errorf("relay ended with %v, want SIGKILL", err)
 	}
 }
+
+// Each holder that a scan shows is killed when the scan of another block
+// fails, or when one is incomplete.
+func TestKillHoldersPastFailedScan(t *testing.T) {
+	gate := func(port uint16) endpoint.Block {
+		return endpoint.Block{GateIngress: endpoint.Listener{Transport: "UDP", BindIP: netip.MustParseAddr("10.77.0.11"), Port: port}}
+	}
+	relays, other, failed := gate(25001), gate(25002), errors.New("no dump")
+	for _, c := range []struct {
+		name     string
+		blocks   []endpoint.Block
+		err      error // of the other block's scan
+		complete bool  // the scan of the relay's block
+	}{
+		{"first fails", []endpoint.Block{other, relays}, failed, true},
+		{"last fails", []endpoint.Block{relays, other}, failed, true},
+		{"first incomplete", []endpoint.Block{other, relays}, nil, true},
+		{"last incomplete", []endpoint.Block{relays, other}, nil, true},
+		{"own incomplete", []endpoint.Block{relays}, nil, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			tn := newTestNode(t)
+			relay, inode := heldSocket(t)
+			tn.Dump = func(context.Context, sockdiag.Proto) (sockdiag.Dump, error) { return sockdiag.Dump{}, nil }
+			tn.DumpPorts = func(_ context.Context, _ sockdiag.Proto, _ netip.Addr, first, _ uint16) (sockdiag.Dump, error) {
+				if first == other.GateIngress.Port {
+					return sockdiag.Dump{}, c.err
+				}
+				d := gateDump("10.77.0.11:25001", inode)
+				d.Complete = c.complete
+				return d, nil
+			}
+			setVar(t, &podUIDs, func(int) ([]string, error) { return []string{"8e2ad1f4-1c2b-4f5e-9a7b-3c4d5e6f7a8b"}, nil })
+			if err := tn.killHolders(t.Context(), c.blocks); !errors.Is(err, reconcile.ErrRetry) || c.err != nil && !errors.Is(err, c.err) {
+				t.Errorf("killHolders = %v, want ErrRetry with %v", err, c.err)
+			}
+			checkKilled(t, relay)
+		})
+	}
+}
