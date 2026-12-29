@@ -52,6 +52,7 @@ func labMain(ctx context.Context, args []string, stderr io.Writer) int {
 	out := fs.String("out", "", "")
 	a := fs.String("a", "", "")
 	b := fs.String("b", "", "")
+	calls := fs.String("calls", "", "")
 	limit := fs.Duration("limit", 3*time.Minute, "")
 	caller := fs.String("a-ua", "ua-a", "")
 	callee := fs.String("b-ua", "ua-b", "")
@@ -67,7 +68,7 @@ func labMain(ctx context.Context, args []string, stderr io.Writer) int {
 		return nil
 	})
 	if fs.Parse(args) != nil || fs.NArg() > 0 || *sshDir == "" || *sipua == "" || *out == "" || *limit <= 0 ||
-		*caller == *callee || *rtp > 65534 {
+		*caller == *callee || *rtp > 65534 || *calls != "" && *a+*b+*registrar != "" {
 		_, _ = fmt.Fprintln(stderr, usage)
 		return 2
 	}
@@ -84,7 +85,7 @@ func labMain(ctx context.Context, args []string, stderr io.Writer) int {
 	if err == nil {
 		s := lab.SSH{User: "dravoip", Key: filepath.Join(*sshDir, "id_ed25519"), KnownHosts: filepath.Join(*sshDir, "known_hosts")}
 		err = labCall(ctx, lab.LocalExec(), s, dir, *sipua, labOptions{caller: *caller, callee: *callee,
-			scripts: map[string]string{*caller: *a, *callee: *b}, rtp: uint16(*rtp), runID: *runID, beside: beside, limit: *limit, login: login}, stderr)
+			scripts: map[string]string{*caller: *a, *callee: *b}, calls: *calls, rtp: uint16(*rtp), runID: *runID, beside: beside, limit: *limit, login: login}, stderr)
 	}
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "sipcase: %v\n", err)
@@ -94,11 +95,13 @@ func labMain(ctx context.Context, args []string, stderr io.Writer) int {
 }
 
 // labOptions are the call that lab's flags ask for: each UA's script,
-// empty for none, the RTP port of both UAs, 0 for their own, and the runs
-// whose containers may be on their VMs.
+// empty for none, or the file of the caller's scripts of many calls, the
+// RTP port of both UAs, 0 for their own, and the runs whose containers may
+// be on their VMs.
 type labOptions struct {
 	caller, callee string
 	scripts        map[string]string
+	calls          string
 	rtp            uint16
 	runID          string
 	beside         []string
@@ -160,6 +163,12 @@ func labCall(ctx context.Context, e lab.Exec, s lab.SSH, dir, sipua string, o la
 			return err
 		}
 	}
+	if o.calls != "" {
+		if steps[o.caller], err = readCalls(o.calls, called); err != nil {
+			return err
+		}
+		steps[o.callee] = []byte("{}")
+	}
 	top, err := json.Marshal(t)
 	if err == nil {
 		err = os.MkdirAll(dir, 0o755)
@@ -188,15 +197,61 @@ func labCall(ctx context.Context, e lab.Exec, s lab.SSH, dir, sipua string, o la
 	var merr error
 	var wg sync.WaitGroup
 	wg.Go(func() { merr = m.run(mctx) })
-	err = labRun(ctx, e, s, l, t, dir, runID, calls, slices.Collect(maps.Keys(steps)), o.beside, o.limit)
+	err = labRun(ctx, e, s, l, t, dir, runID, calls, slices.Collect(maps.Keys(steps)), o.calls != "", o.beside, o.limit)
 	cancel()
 	wg.Wait()
+	if o.calls != "" {
+		err = errors.Join(err, splitCalls(dir, o.caller, o.callee))
+	}
 	if err != nil {
 		// A trigger that did not reach a UA may be why the call failed.
 		return errors.Join(err, merr)
 	}
 	if merr != nil {
 		_, _ = fmt.Fprintf(stderr, "sipcase: the call passed, but: %v\n", merr)
+	}
+	return nil
+}
+
+// readCalls reads the scripts of many calls at path, a JSON object by the
+// calls' names, as readScript does one.
+func readCalls(path, to string) ([]byte, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	calls := map[string][]map[string]any{}
+	if err := json.Unmarshal(b, &calls); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	for _, steps := range calls {
+		sendTo(steps, to)
+	}
+	return json.Marshal(calls)
+}
+
+// splitCalls moves what uas wrote of each call in dir/UA/out to
+// dir/calls/CALL/UA/out, so that dir/calls/CALL has the UAs' files where a run
+// of one call has them.
+func splitCalls(dir string, uas ...string) error {
+	for _, ua := range uas {
+		out := filepath.Join(dir, ua, "out")
+		entries, err := os.ReadDir(out)
+		if err != nil {
+			return err
+		}
+		for _, d := range entries {
+			if !d.IsDir() {
+				continue
+			}
+			to := filepath.Join(dir, "calls", d.Name(), ua)
+			if err := os.MkdirAll(to, 0o755); err != nil {
+				return err
+			}
+			if err := os.Rename(filepath.Join(out, d.Name()), filepath.Join(to, "out")); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }
@@ -265,23 +320,29 @@ func labTriggers(runID string) string { return path.Join(g0b.RunsDir, runID, "tr
 
 // labSpec is ua's container on its VM for run runID: G0b's UA container,
 // running sipua as on kind under G0b's SCHED_FIFO priority, with the run's
-// triggers directory as /triggers, read only.
-func labSpec(t topology.Topology, ua topology.UA, runID string, script bool) containers.Spec {
+// triggers directory as /triggers, read only. The script is one of many
+// calls if many.
+func labSpec(t topology.Topology, ua topology.UA, runID string, script, many bool) containers.Spec {
 	s := g0b.UASpec(t, ua, runID, nil)
-	s.Args = append([]string{"chrt", "-f", strconv.Itoa(g0b.MediaPriority)}, sipuaArgs(t, ua, script)...)
+	s.Args = append([]string{"chrt", "-f", strconv.Itoa(g0b.MediaPriority)}, sipuaArgs(t, ua, script && !many)...)
+	if many {
+		s.Args = append(s.Args, "-calls", "/in/script.json")
+	}
 	s.Mounts = append(s.Mounts, containers.Mount{Host: labTriggers(runID), Container: "/triggers", ReadOnly: true})
 	return s
 }
 
 // labRun runs the UAs of calls, pushed by labPush for run runID, on their
 // VMs of l: each callee, then each caller once its callee is up, as
-// labBound says. The UAs in scripted get their script. It stops a UA that
+// labBound says. The UAs in scripted get their script, one of many calls if
+// many: a callee then answers calls until labRun stops it, once each caller
+// has exited. It stops a UA that
 // has not exited within limit of the wait for it, after noteStop, pulls every
 // UA's outputs into dir, also after a UA failed, and removes the containers.
 // It starts nothing on a VM that has a container of a G0b run or of a lab
 // run not in beside, running or not; the caller holds the lab lock, so no
 // other lab run starts one meanwhile.
-func labRun(ctx context.Context, e lab.Exec, s lab.SSH, l lab.Lab, t topology.Topology, dir, runID string, calls []g0a.Call, scripted, beside []string, limit time.Duration) (err error) {
+func labRun(ctx context.Context, e lab.Exec, s lab.SSH, l lab.Lab, t topology.Topology, dir, runID string, calls []g0a.Call, scripted []string, many bool, beside []string, limit time.Duration) (err error) {
 	var callees, callers []string
 	for _, c := range calls {
 		callees, callers = append(callees, c.Callee), append(callers, c.Caller)
@@ -348,7 +409,7 @@ func labRun(ctx context.Context, e lab.Exec, s lab.SSH, l lab.Lab, t topology.To
 		if err != nil {
 			return err
 		}
-		u := labUA{name, g0b.RemoteRuntime(e, s, vm.Mgmt), labSpec(t, ua, runID, slices.Contains(scripted, name))}
+		u := labUA{name, g0b.RemoteRuntime(e, s, vm.Mgmt), labSpec(t, ua, runID, slices.Contains(scripted, name), many)}
 		// Recorded first: a start that fails may leave the container.
 		started = append(started, u)
 		return u.rt.Start(ctx, u.spec)
@@ -375,6 +436,9 @@ func labRun(ctx context.Context, e lab.Exec, s lab.SSH, l lab.Lab, t topology.To
 		if err != nil {
 			errs = append(errs, stop(u))
 			continue
+		}
+		if many && slices.Contains(callees, u.name) {
+			errs = append(errs, end(u, func(ctx context.Context, name string) error { return u.rt.Stop(ctx, name, stopWait) }))
 		}
 		wctx, cancel := context.WithTimeout(ctx, limit)
 		code, werr := u.rt.Wait(wctx, u.spec.Name)

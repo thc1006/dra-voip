@@ -21,6 +21,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"net/netip"
@@ -145,11 +146,15 @@ func TestLabSpec(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := labSpec(top, ua, "r1", true)
+	s := labSpec(top, ua, "r1", true, false)
 	want := []string{"chrt", "-f", "20", "/in/sipua", "-ua", "ua-b", "-addr", "10.77.0.22:5060", "-proxy", "10.77.0.10:5060",
 		"-rtp", "4000", "-tone", strconv.Itoa(ua.Tone), "-out", "/out", "-script", "/in/script.json"}
 	if !slices.Equal(s.Args, want) {
 		t.Errorf("Args = %q, want %q", s.Args, want)
+	}
+	want = append(want[:len(want)-2], "-calls", "/in/script.json")
+	if got := labSpec(top, ua, "r1", true, true).Args; !slices.Equal(got, want) {
+		t.Errorf("Args for many calls = %q, want %q", got, want)
 	}
 	mounts := []containers.Mount{
 		{Host: "/var/lib/dravoip/runs/r1/ua-b/out", Container: "/out"},
@@ -182,7 +187,7 @@ func TestLabLogin(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		s := labSpec(top, ua, "r1", false)
+		s := labSpec(top, ua, "r1", false, false)
 		args := strings.Join(s.Args, " ")
 		if !strings.Contains(args, " -proxy 10.77.0.200:5060 ") || !strings.HasSuffix(args, " -out /out -realm voip.test --password=***") || s.Secrets["--password=***"] != "--password=zq-secret" {
 			t.Errorf("%s runs %q with secrets %v, want its login at the registrar", name, args, s.Secrets)
@@ -197,6 +202,9 @@ func TestLabUsage(t *testing.T) {
 		if code := labMain(t.Context(), slices.Delete(slices.Clone(login), i, i+2), io.Discard); code != 2 {
 			t.Errorf("lab without %s: exit status %d, want 2", k, code)
 		}
+	}
+	if code := labMain(t.Context(), append(login, "-calls", "/calls.json"), io.Discard); code != 2 {
+		t.Errorf("lab with many calls through a registrar: exit status %d, want 2", code)
 	}
 }
 
@@ -375,7 +383,7 @@ func TestLabRun(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			err = labRun(ctx, exec, s, lab.G0b(), top, dir, "r1", labCalls, []string{"ua-a", "ua-d"}, tc.beside, 100*time.Millisecond)
+			err = labRun(ctx, exec, s, lab.G0b(), top, dir, "r1", labCalls, []string{"ua-a", "ua-d"}, false, tc.beside, 100*time.Millisecond)
 			if (err == nil) != (tc.err == "") || err != nil && !strings.Contains(err.Error(), tc.err) {
 				t.Errorf("labRun() = %v, want %q", err, tc.err)
 			}
@@ -537,6 +545,74 @@ func TestLabCallBeside(t *testing.T) {
 	u, uerr := top.UA("ua-a")
 	if err := errors.Join(err, cerr, uerr); err != nil || c.RTPPort != 4100 || u.RTPPort != 4000 {
 		t.Errorf("topology.json: %v, ua-c on port %d and ua-a on %d; want 4100 and 4000", err, c.RTPPort, u.RTPPort)
+	}
+}
+
+// TestLabManyCalls places many calls between two UAs: the callee, which
+// answers until it is stopped, is stopped once the caller has exited, and
+// each call gets its files to itself.
+func TestLabManyCalls(t *testing.T) {
+	s, _ := fakeSSH(t, new([]string), "")
+	push, pull := pushUAs, pullOutputs
+	t.Cleanup(func() { pushUAs, pullOutputs = push, pull })
+	pushed := map[string]string{}
+	pushUAs = func(_ context.Context, _ lab.Exec, _ lab.SSH, _ lab.Lab, d, _ string, _ ...g0a.Call) (map[string]lab.Manifest, error) {
+		for _, ua := range []string{"ua-a", "ua-b"} {
+			b, _ := os.ReadFile(filepath.Join(d, ua, "in", "script.json"))
+			pushed[ua] = string(b)
+		}
+		return nil, nil
+	}
+	pullOutputs = func(_ context.Context, _ lab.Exec, _ lab.SSH, _ lab.Lab, d, _ string, _ ...g0a.Call) (map[string]lab.Manifest, error) {
+		for _, f := range []string{"ua-a/out/new-1/sip.log", "ua-a/out/new-2/sip.log", "ua-b/out/new-2/sip.log", "ua-b/out/sip.log"} {
+			if err := errors.Join(os.MkdirAll(filepath.Join(d, filepath.Dir(f)), 0o755), os.WriteFile(filepath.Join(d, f), []byte(f), 0o644)); err != nil {
+				t.Error(err)
+			}
+		}
+		return nil, nil
+	}
+	dir, in := t.TempDir(), t.TempDir()
+	bin, calls := filepath.Join(in, "sipua"), filepath.Join(in, "calls.json")
+	const script = `[{"action":"invite","id":"call","to":%q}]`
+	if err := errors.Join(os.WriteFile(bin, nil, 0o644),
+		os.WriteFile(calls, fmt.Appendf(nil, `{"new-1":`+script+`,"new-2":`+script+`}`, "sip:x@y", "sip:x@y"), 0o644)); err != nil {
+		t.Fatal(err)
+	}
+	f := &labFake{runs: map[string]string{}}
+	e := func(ctx context.Context, argv []string, in []byte) ([]byte, []byte, error) {
+		switch c := argv[len(argv)-1]; {
+		case strings.HasPrefix(c, "'mkdir'"):
+			return nil, nil, nil
+		case strings.Contains(c, "/out/steps.jsonl"):
+			return nil, nil, &lab.ExitError{Code: 3}
+		}
+		return f.exec(ctx, argv, in)
+	}
+	o := labOptions{caller: "ua-a", callee: "ua-b", calls: calls, runID: "r1", limit: time.Minute}
+	if err := labCall(t.Context(), e, s, dir, bin, o, io.Discard); err != nil {
+		t.Fatalf("labCall() = %v", err)
+	}
+	const to = "sip:ua-b@10.77.0.22"
+	if want := fmt.Sprintf(`{"new-1":`+script+`,"new-2":`+script+`}`, to, to); pushed["ua-a"] != want || pushed["ua-b"] != "{}" {
+		t.Errorf("pushed the scripts %q, want ua-a's %s and ua-b's {}", pushed, want)
+	}
+	for _, ua := range []string{"ua-a", "ua-b"} {
+		if !strings.HasSuffix(f.runs[ua], " -out /out -calls /in/script.json") {
+			t.Errorf("%s ran %q, want it with many calls", ua, f.runs[ua])
+		}
+	}
+	ran := f.ran[slices.Index(f.ran, "ua-1 wait ua-a"):]
+	if want := []string{"ua-1 wait ua-a", "ua-2 stop ua-b", "ua-2 wait ua-b"}; !slices.Equal(ran[:3], want) {
+		t.Errorf("after the start labCall() ran %q, want first %q", ran, want)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "ua-b", "stopped")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("ua-b/stopped is there (%v), as for a UA that did not end", err)
+	}
+	for f, want := range map[string]string{"calls/new-1/ua-a/out/sip.log": "ua-a/out/new-1/sip.log", "calls/new-2/ua-a/out/sip.log": "ua-a/out/new-2/sip.log",
+		"calls/new-2/ua-b/out/sip.log": "ua-b/out/new-2/sip.log", "ua-b/out/sip.log": "ua-b/out/sip.log"} {
+		if b, err := os.ReadFile(filepath.Join(dir, f)); err != nil || string(b) != want {
+			t.Errorf("%s has %q, %v; want what was pulled as %s", f, b, err, want)
+		}
 	}
 }
 

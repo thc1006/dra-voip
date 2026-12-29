@@ -30,18 +30,21 @@ limitations under the License.
 // unless both UAs exited with 0.
 //
 // lab places the call as kind does, in containers on the UAs' VMs of the
-// lab. The caller holds the lab lock; SSH_DIR, an absolute path, has the
-// key id_ed25519 and known_hosts. Both UAs take RTP port -rtp if it is
-// set. The run gets the ID -run, or one of its own; it does not start
-// beside the containers of any run but those of -beside. lab makes OUT's
-// triggers and refuses an OUT that has one. It creates the files put there,
-// empty, on the VMs, and keeps each UA's steps.jsonl so far in live/UA.
-// triggers.tsv has the times of each file by this machine's clock, while
-// steps.jsonl has the VM's. The UAs' outputs come at the end. OUT also gets
-// the run ID in run-id, and the topology in topology.json, without relays,
-// as Kamailio picks the relay. With -registrar both UAs register there by
-// their names and send it their calls in Kamailio's place, and the caller
-// calls -number.
+// lab. With -calls, the caller places many calls at a time, by a JSON file
+// of each call's script by its name, and the callee answers them all; then
+// OUT/calls/NAME has the UAs' files of call NAME, and the steps.jsonl of a
+// UA the steps of all calls. The caller holds the lab lock; SSH_DIR, an
+// absolute path, has the key id_ed25519 and known_hosts. Both UAs take RTP
+// port -rtp if it is set. The run gets the ID -run, or one of its own; it
+// does not start beside the containers of any run but those of -beside. lab
+// makes OUT's triggers and refuses an OUT that has one. It creates the files
+// put there, empty, on the VMs, and keeps each UA's steps.jsonl so far in
+// live/UA. triggers.tsv has the times of each file by this machine's clock,
+// while steps.jsonl has the VM's. The UAs' outputs come at the end. OUT also
+// gets the run ID in run-id, and the topology in topology.json, without
+// relays, as Kamailio picks the relay. With -registrar, which does not go
+// with -calls, both UAs register there by their names and send it their
+// calls in Kamailio's place, and the caller calls -number.
 //
 // query sends the RTPengine query of call -call to the relay whose gate
 // listens at -relay, with the gate's keys -claim and -epoch, by running
@@ -62,7 +65,7 @@ limitations under the License.
 // Usage:
 //
 //	sipcase kind -network NAME -subnet CIDR -kamailio IP -sipua BIN -out DIR [-a SCRIPT] [-b SCRIPT] [-a-ua ua-a] [-b-ua ua-b] [-limit 3m]
-//	sipcase lab -ssh SSH_DIR -sipua BIN -out DIR [-a SCRIPT] [-b SCRIPT] [-a-ua ua-a] [-b-ua ua-b] [-rtp PORT] [-run ID] [-beside ID]... [-limit 3m]
+//	sipcase lab -ssh SSH_DIR -sipua BIN -out DIR [-a SCRIPT] [-b SCRIPT] [-calls FILE] [-a-ua ua-a] [-b-ua ua-b] [-rtp PORT] [-run ID] [-beside ID]... [-limit 3m]
 //	            [-registrar IP -realm REALM -password PASSWORD -number NUMBER]
 //	sipcase query -capture PCAP -relay IP:PORT -claim UID -epoch EPOCH -call ID -out DIR NGQUERY [ARG]...
 //	sipcase judge -oracle SHA256 -env ENV m08|m13|m14|ng13|ng14 DIR
@@ -86,7 +89,7 @@ import (
 )
 
 const usage = `usage: sipcase kind -network NAME -subnet CIDR -kamailio IP -sipua BIN -out DIR [-a SCRIPT] [-b SCRIPT] [-a-ua ua-a] [-b-ua ua-b] [-limit 3m]
-       sipcase lab -ssh SSH_DIR -sipua BIN -out DIR [-a SCRIPT] [-b SCRIPT] [-a-ua ua-a] [-b-ua ua-b] [-rtp PORT] [-run ID] [-beside ID]... [-limit 3m]
+       sipcase lab -ssh SSH_DIR -sipua BIN -out DIR [-a SCRIPT] [-b SCRIPT] [-calls FILE] [-a-ua ua-a] [-b-ua ua-b] [-rtp PORT] [-run ID] [-beside ID]... [-limit 3m]
                    [-registrar IP -realm REALM -password PASSWORD -number NUMBER]
        sipcase query -capture PCAP -relay IP:PORT -claim UID -epoch EPOCH -call ID -out DIR NGQUERY [ARG]...
        sipcase judge -oracle SHA256 -env ENV m08|m13|m14|ng13|ng14 DIR
