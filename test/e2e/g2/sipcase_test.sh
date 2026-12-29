@@ -284,34 +284,36 @@ triggers() {
 }
 
 kind="kind -network dravoip-g1-g2-sipcase -subnet 10.89.0.0/24 -kamailio 10.89.0.4 -sipua $T/out/bin/sipua -out $T/out -limit 3m"
-for v in m13-refuse m13-slow-refusal; do
+for v in ng14-cancel m13-refuse m13-slow-refusal; do
+  kase=${v%%-*} a=m13-ua-a.json
+  [[ $kase == m13 ]] || a=$v-ua-a.json
   drive "$v"
   ((rc == 0)) || fail "$v: exit $rc: $(cat "$T/out/steps.txt")"
   grep -qx "g2_up 2 relays 1" "$T/calls" || fail "$v: not on relay-1 alone: $(cat "$T/calls")"
   grep -qx "sipcase $kind -a $T/out/scripts/ua-a.json -b $T/out/scripts/ua-b.json" "$T/calls" || fail "$v: kind: $(cat "$T/calls")"
   cmp -s "$T/scripts/$v-ua-b.json" "$T/out/scripts/ua-b.json" || fail "$v: ua-b's script: $(cat "$T/out/scripts/ua-b.json")"
-  cmp -s "$T/scripts/m13-ua-a.json" "$T/out/scripts/ua-a.json" || fail "$v: ua-a's script: $(cat "$T/out/scripts/ua-a.json")"
+  cmp -s "$T/scripts/$a" "$T/out/scripts/ua-a.json" || fail "$v: ua-a's script: $(cat "$T/out/scripts/ua-a.json")"
   grep -A1 '^the driver slept 1' "$T/calls" | grep -q '^tcpdump stopped' || fail "$v: no second for the delete's reply before the captures stop: $(cat "$T/calls")"
   sleeps 10 20 25 30 || fail "$v: slept $(paste -s "$T/sleeps"), want ends at 10 20 25 30"
-  triggers "" m13-reinvite-1 m13-reinvite-1,m13-reinvite-2 m13-reinvite-1,m13-reinvite-2 || fail "$v: triggers before each sleep: $(paste -s "$T/sleeps")"
+  triggers "" "$kase-reinvite-1" "$kase-reinvite-1,$kase-reinvite-2" "$kase-reinvite-1,$kase-reinvite-2" || fail "$v: triggers before each sleep: $(paste -s "$T/sleeps")"
   [[ $(grep '^sipcase query' "$T/calls") == "sipcase query -capture $T/out/capture/ng.pcap.part -relay 10.89.0.2:25101 -claim claim-relay-1 -epoch e-claim-relay-1 -call call-1 -out $T/out podman exec dravoip-g1-g2-sipcase-control-plane /usr/local/bin/ngquery" ]] ||
     fail "$v: query: $(cat "$T/calls")"
   jq -e '.G2 and .Network == "n" and .Sets == {"ua-a": 7} and .Relays == [
     {Name: "relay-1", IP: "10.89.0.2", SetID: 7, NGPort: 25101, MediaMin: 30000, MediaMax: 30099}]' "$T/out/topology.json" >/dev/null ||
     fail "$v: topology.json: $(cat "$T/out/topology.json")"
   [[ $(cat "$T/out/journals/relay-1.journal") == /var/lib/dra-voip/journal/claim-relay-1/ng.journal ]] || fail "$v: journals: $(ls "$T/out/journals")"
-  [[ $(grep -e '^evidence' -e '^sipcase judge' "$T/calls" | paste -sd'|') == "evidence|sipcase judge -oracle d2de695de4a5453244f0b9bd6043477b045462daa900ecf7db15f9327bb42fae -env g0a-podman m13 $T/out" ]] ||
+  [[ $(grep -e '^evidence' -e '^sipcase judge' "$T/calls" | paste -sd'|') == "evidence|sipcase judge -oracle d2de695de4a5453244f0b9bd6043477b045462daa900ecf7db15f9327bb42fae -env g0a-podman $kase $T/out" ]] ||
     fail "$v: evidence and judge: $(cat "$T/calls")"
-  [[ $(cat "$T/out/verdict.txt") == "m13-sip: holds" ]] || fail "$v: verdict.txt: $(cat "$T/out/verdict.txt")"
-  for f in m13-reinvite-1 m13-reinvite-2 m13-bye; do
+  [[ $(cat "$T/out/verdict.txt") == "$kase-sip: holds" ]] || fail "$v: verdict.txt: $(cat "$T/out/verdict.txt")"
+  for f in "$kase-reinvite-1" "$kase-reinvite-2" "$kase-bye"; do
     [[ -e $T/out/triggers/$f ]] || fail "$v: no trigger $f"
   done
+  if ! grep -qx "go CGO_ENABLED=0 build -o $T/out/bin/ngquery ./test/media/cmd/ngquery" "$T/calls" ||
+    ! grep -qx "podman cp $T/out/bin/ngquery dravoip-g1-g2-sipcase-control-plane:/usr/local/bin/ngquery" "$T/calls"; then
+    fail "$v: ngquery is not static on the control plane: $(cat "$T/calls")"
+  fi
 done
 grep -qx "go CGO_ENABLED=0 build -o $T/out/bin/sipua ./test/media/cmd/sipua" "$T/calls" || fail "sipua is not static: $(cat "$T/calls")"
-if ! grep -qx "go CGO_ENABLED=0 build -o $T/out/bin/ngquery ./test/media/cmd/ngquery" "$T/calls" ||
-  ! grep -qx "podman cp $T/out/bin/ngquery dravoip-g1-g2-sipcase-control-plane:/usr/local/bin/ngquery" "$T/calls"; then
-  fail "ngquery is not static on the control plane: $(cat "$T/calls")"
-fi
 jq -e '[.name, .claimUID, .epoch, .node, .block.name] == ["relay-1", "claim-relay-1", "e-claim-relay-1", "node-claim-relay-1", "b1"]' \
   "$T/out/relay.json" >/dev/null || fail "relay.json: $(cat "$T/out/relay.json")"
 grep -qx "podman ps --filter network=dravoip-g1-g2-sipcase --filter ancestor=localhost/dra-voip/pjsua:x --format {{.Names}}" \

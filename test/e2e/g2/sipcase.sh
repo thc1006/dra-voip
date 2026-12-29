@@ -16,9 +16,9 @@
 
 # Usage: SIPCASE_VARIANT=VARIANT test/e2e/g2/sipcase.sh OUT_DIR
 #
-# One variant of the G2 cases M13, NG13, M08 and M14 on the kind cluster of
+# One variant of the cases M13, NG13, NG14, M08 and M14 on the kind cluster of
 # the path case, which test/e2e/g2/lib.sh makes, in a new OUT_DIR:
-# m13-refuse, m13-slow-refusal, ng13-refused, m08 or, for M14,
+# m13-refuse, m13-slow-refusal, ng13-refused, ng14-cancel, m08 or, for M14,
 # m14-retransmit, m14-cancel-in-offer, m14-crossing-cancel-first,
 # m14-crossing-200-first or m14-reinvite-cancel. sipcase kind places the
 # variant's scripted UAs, with ua-a's INVITE sent to ua-b's address on
@@ -34,7 +34,7 @@
 # container and its node, and their cpu.stat, every 100 ms; steps.txt
 # says the longest time between two of its rows and when it began.
 # Evidence has the name .part until the command that wrote it
-# succeeded. For M13 the driver queries the call's relay at 25 s
+# succeeded. For M13 and NG14 the driver queries the call's relay at 25 s
 # through sipcase query. For M08 the call has no re-INVITE. siplib.sh places
 # the case's four calls beside it, in calls/NAME, and queries the relay about
 # all five, while capture/backend.pcap gets the connection of the relay's

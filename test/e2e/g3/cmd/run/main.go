@@ -56,7 +56,7 @@ import (
 // trial case T01 and the quiet window's checks Q01 on the lab, the G2
 // cases of L5's drivers, which run on kind and on the lab, and on the lab
 // NG02, M12, the gate fault cases M10, M11, M16, NG05 and NG11, M07's
-// restart of Kamailio and the SIP cases M13, M14 and NG13.
+// restart of Kamailio and the SIP cases M13, M14, NG13 and NG14.
 var cases = []g3.Case{
 	{ID: "B01", LabDriver: "test/e2e/g3/b02lab.sh", G2: true, Relays: true, Blocks: 2, MediaPorts: 256, Variants: []g3.Variant{
 		{Name: "dra", Env: []string{"B01_ARM=dra"}},
@@ -205,6 +205,10 @@ var cases = []g3.Case{
 	}},
 	{ID: "NG13", LabDriver: "test/e2e/g2/sipcaselab.sh", G2: true, Blocks: 2,
 		Variants: []g3.Variant{{Name: "refused", Env: []string{"SIPCASE_VARIANT=ng13-refused"}}}},
+	{ID: "NG14", LabDriver: "test/e2e/g2/sipcaselab.sh", G2: true, Blocks: 2, Variants: []g3.Variant{
+		{Name: "refuse", Env: []string{"SIPCASE_VARIANT=m13-refuse"}},
+		{Name: "cancel", Env: []string{"SIPCASE_VARIANT=ng14-cancel"}},
+	}},
 	{ID: "Q01", LabDriver: "test/e2e/g3/q01lab.sh", G2: true, Variants: []g3.Variant{
 		{Name: "audit", Env: []string{"Q01_VARIANT=audit"}},
 		{Name: "reset", Env: []string{"Q01_VARIANT=reset"}},

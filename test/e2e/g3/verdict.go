@@ -66,6 +66,7 @@ var Judges = map[string]func(dir string) ([]g1.Observation, error){
 	"NG10":    withCalls(gatefault.M16),
 	"NG11":    NG11,
 	"NG13":    NG13,
+	"NG14":    NG14,
 	"O01":     O01,
 	"Q01":     Q01,
 	"T01":     T01,
@@ -108,6 +109,15 @@ func M14(dir string) ([]g1.Observation, error) {
 // NG13 judges a run of sipcaselab.sh's ng13-refused.
 func NG13(dir string) ([]g1.Observation, error) {
 	obs, _, err := sip.ReadNG13(dir, oracleG0b, "g0b")
+	return obs, err
+}
+
+// NG14 judges a run of sipcaselab.sh's m13-refuse or ng14-cancel.
+func NG14(dir string) ([]g1.Observation, error) {
+	if filepath.Base(dir) == "refuse" {
+		return M13(dir)
+	}
+	obs, _, err := sip.ReadNG14(dir, oracleG0b, "g0b")
 	return obs, err
 }
 

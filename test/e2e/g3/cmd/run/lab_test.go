@@ -2443,6 +2443,8 @@ func TestLabDryRunSIP(t *testing.T) {
 		{"M14", "m14-crossing-200-first", "blocks=2"},
 		{"M14", "m14-reinvite-cancel", "blocks=2"},
 		{"NG13", "ng13-refused", "blocks=2"},
+		{"NG14", "m13-refuse", "blocks=2"},
+		{"NG14", "ng14-cancel", "blocks=2"},
 	} {
 		_, name, _ := strings.Cut(tc.variant, "-")
 		ev := t.TempDir()
