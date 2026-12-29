@@ -345,6 +345,7 @@ func TestLabVariantM15P2(t *testing.T) {
 		{"formal -g2 g -netem-jitter-ms 70", "-purpose formal needs -g2 and -plan"},
 		{"formal -g2 g -plan p", "needs -netem-delay-ms 150 and -netem-jitter-ms 70"},
 		{"formal -g2 g -plan p -netem-delay-ms 1 -netem-jitter-ms 0", "needs -netem-delay-ms 150 and -netem-jitter-ms 70"},
+		{"formal -g2 g -plan p -netem-delay-ms 100 -netem-jitter-ms 70", "needs -netem-delay-ms 150 and -netem-jitter-ms 70"},
 		{"formal -g2 g -plan p -netem-jitter-ms 20", "needs -netem-delay-ms 150 and -netem-jitter-ms 70"},
 		{"check -g2 g -plan p", "-plan, -series and -attempt are for -purpose formal"},
 		{"baseline -g2 g", "M15-P2 runs only with -purpose check or formal"},

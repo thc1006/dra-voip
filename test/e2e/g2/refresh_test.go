@@ -304,7 +304,7 @@ func TestRefreshedGaps(t *testing.T) {
 		name    string
 		a, b    []int // the seconds of ua-a's and ua-b's gaps
 		windows []window
-		how     string // "no start" in ua-a's log, or ua-a's recording "silent" from its gap on
+		how     string // the UA whose log has no start, or ua-a's recording "silent" from its gap on
 		value   string // the verdict
 		from    float64
 	}{
@@ -320,7 +320,8 @@ func TestRefreshedGaps(t *testing.T) {
 		{"both", []int{12, 25}, nil, []window{{12, 13}, {25, 26}}, "", "BLOCKED", 24},
 		{"ua-a's alone", []int{12}, []int{20}, []window{{12, 13}}, "", "FAIL", 19},
 		{"ua-b's alone", []int{12}, []int{20}, []window{{20, 21}}, "", "FAIL", 11},
-		{"all the run, no start of the recording", []int{12}, nil, []window{{-31, 660}}, "no start", "FAIL", -31},
+		{"all the run, no start of the recording", []int{12}, nil, []window{{-31, 660}}, "ua-a", "FAIL", -31},
+		{"all the run, no start of ua-b's recording", nil, []int{12}, []window{{-31, 660}}, "ua-b", "FAIL", -31},
 		{"as the sound stops", []int{5}, nil, []window{{5, 5.1}}, "silent", "BLOCKED", 4},
 		{"0.9 s after the sound stopped", []int{5}, nil, []window{{5.9, 6.1}}, "silent", "BLOCKED", 4},
 		{"1.1 s after the sound stopped", []int{5}, nil, []window{{6.1, 6.3}}, "silent", "FAIL", 4},
@@ -330,8 +331,11 @@ func TestRefreshedGaps(t *testing.T) {
 		p.recorded = 30 * time.Second
 		p.caller = "11:54:42.000 " + strings.TrimPrefix(started, "12:00:00.000 ")
 		p.callee = p.caller
-		if tc.how == "no start" {
+		switch tc.how {
+		case "ua-a":
 			p.caller = passing().caller
+		case "ua-b":
+			p.callee = passing().callee
 		}
 		dir := p.write(t)
 		call := filepath.Join(dir, "call")
