@@ -109,10 +109,11 @@ esac`
 // 200 lets the driver go on. FAKE_CALL is call c's Call-ID, FAKE_STUCK a
 // step it never ends, as CALL-STEP, FAKE_LINGER keeps it running after the
 // last, and FAKE_EXIT is its exit status. The callee's last packet has SSRC
-// 7 and goes to FAKE_TO, unless FAKE_NO_RTP.
+// 7 and goes to FAKE_TO, unless FAKE_NO_RTP. FAKE_DEAF_CALL ignores TERM.
 const fakeSipcase = `#!/bin/bash
 echo "sipcase $*" >>"$LAB_STATE/calls"
 trap 'echo "sipcase stopped $name" >>"$LAB_STATE/calls"; exit 1' TERM
+[[ -z ${FAKE_DEAF_CALL:-} ]] || trap '' TERM
 declare -A f=()
 while (($# > 1)); do [[ $1 != -* ]] || f[$1]=$2; shift; done
 out=${f[-out]} name=${f[-out]##*/} ua=${f[-a-ua]}

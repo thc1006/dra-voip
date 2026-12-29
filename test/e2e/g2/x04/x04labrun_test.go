@@ -107,10 +107,10 @@ case $script in
 esac
 `
 
-// runLab runs x04lab.sh's variant with fakes of kubectl, ssh, scp, the
-// stage's programs and sleep, which is short. It returns the fakes' log,
-// OUT_DIR, steps.txt and whether it succeeded.
-func runLab(t *testing.T, variant, limit string, env ...string) (calls, out, steps string, ok bool) {
+// labCmd returns the command of x04lab.sh's variant with fakes of kubectl,
+// ssh, scp, the stage's programs and sleep, which is short. It also
+// returns the fakes' log and OUT_DIR.
+func labCmd(t *testing.T, variant, limit string, env ...string) (cmd *exec.Cmd, log, out string) {
 	t.Helper()
 	lab, log := labfake.Lab(t, runKubectl)
 	writeStage(t, lab, log)
@@ -121,9 +121,17 @@ func runLab(t *testing.T, variant, limit string, env ...string) (calls, out, ste
 		t.Fatal(err)
 	}
 	out = t.TempDir()
-	cmd := exec.Command("test/e2e/g2/x04lab.sh", out)
+	cmd = exec.Command("test/e2e/g2/x04lab.sh", out)
 	cmd.Dir = "../../../.."
 	cmd.Env = slices.Concat(os.Environ(), lab, []string{"X04_VARIANT=" + variant, "X04_CAP=" + limit, "X04_NEW_CAP=" + limit, "LABCAP_WAIT=" + limit, "FAKE_STEPS=" + strings.Join(want, " ")}, env)
+	return cmd, log, out
+}
+
+// runLab runs labCmd's command and returns the fakes' log, OUT_DIR,
+// steps.txt and whether the driver succeeded.
+func runLab(t *testing.T, variant, limit string, env ...string) (calls, out, steps string, ok bool) {
+	t.Helper()
+	cmd, log, out := labCmd(t, variant, limit, env...)
 	b, err := cmd.CombinedOutput()
 	t.Logf("%s", b)
 	c, _ := os.ReadFile(log)

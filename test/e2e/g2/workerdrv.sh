@@ -83,8 +83,11 @@ if [[ -n ${STAGE:-} ]]; then
   # listen within LABCAP_WAIT seconds, 120 unless set. Fd 3, the lab lock,
   # is closed for labcap, so that the lock ends with the driver. labcap gets
   # the driver's drv_labcap flags too.
+  # Without the trap of TERM a second one ends bash before its exit
+  # commands ran.
   drv_up() {
     trap drv_exit EXIT
+    trap 'trap "" TERM; exit 143' TERM
     drv_start=$(date +%s)
     bg bash -c "$load" load qemu-system-x86 $$ >"$out/host-load.txt"
     guest_load worker-a rtpengine
