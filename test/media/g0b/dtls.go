@@ -19,7 +19,9 @@ package g0b
 import (
 	"bytes"
 	"encoding/base64"
+	"errors"
 	"fmt"
+	"io/fs"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -27,10 +29,12 @@ import (
 	"slices"
 
 	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/judge"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/sipmsg"
 	"github.com/thc1006/dra-voip/test/media/srtp"
+	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
 var (
@@ -140,6 +144,28 @@ func fingerprints(udps []capture.UDP) map[netip.AddrPort]string {
 		out[at] = fp
 	}
 	return out
+}
+
+// dtlsMediaKeys returns, for the analysis of the run of call c in dir, the
+// keys that its UAs logged, nil where a log has none: path-srtp judges that.
+func dtlsMediaKeys(dir string, t topology.Topology, c g0a.Call) func([]capture.UDP) (srtp.Keys, error) {
+	return func(sip []capture.UDP) (srtp.Keys, error) {
+		keys := srtp.Keys{}
+		_, legs, ok := g0a.SIPCall(sip, t, c)
+		if !ok {
+			return keys, nil
+		}
+		l, _ := judge.JudgeSDP(judge.Direction{From: c.Caller, To: c.Callee}, legs.SDPs, topology.Relay{})
+		for ua, at := range map[string][2]judge.Endpoint{c.Caller: {l.Caller, l.RelayForCaller}, c.Callee: {l.Callee, l.RelayForCallee}} {
+			log, err := os.ReadFile(filepath.Join(dir, ua, "out", "pjsua.log"))
+			if err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return nil, err
+			}
+			keys[at[0].RTP], keys[at[1].RTP], _ = loggedKeys(log, "RTP")
+			keys[at[0].RTCP], keys[at[1].RTCP], _ = loggedKeys(log, "RTCP")
+		}
+		return keys, nil
+	}
 }
 
 // loggedKeys returns the keys under which the UA of the pjsua.log log sent

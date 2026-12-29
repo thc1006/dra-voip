@@ -34,6 +34,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/offline"
 	"github.com/thc1006/dra-voip/test/media/oracle"
 	"github.com/thc1006/dra-voip/test/media/runjson"
+	"github.com/thc1006/dra-voip/test/media/srtp"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
@@ -181,7 +182,12 @@ func AnalysisInput(dir string, it baseline.Item, o oracle.Params) (offline.Input
 	if g2 {
 		in.NoPick = noPick
 	}
-	in.SRTP = item.overSRTP()
+	switch {
+	case item.overSRTP():
+		in.Keys = srtp.SDESKeys
+	case item.overDTLS():
+		in.Keys = dtlsMediaKeys(dir, t, c)
+	}
 	if cerr == nil {
 		_, in.Fork = item.judged(c)
 		if item.behindNAT() {

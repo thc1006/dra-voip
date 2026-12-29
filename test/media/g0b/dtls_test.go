@@ -30,10 +30,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/thc1006/dra-voip/test/media/baseline"
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/oracle"
 	"github.com/thc1006/dra-voip/test/media/runjson"
+	"github.com/thc1006/dra-voip/test/media/srtp"
 )
 
 // rtcpOf is the RTCP address of the RTP address at.
@@ -315,6 +317,43 @@ func TestDTLSJudgment(t *testing.T) {
 				t.Errorf("result %s, reasons %q; want %s", j.Result, j.Reasons, tc.want)
 			}
 		})
+	}
+}
+
+// The analysis reads M01-DTLS under the keys of both logs, those of RTCP
+// too, which for a UA's RTCP are both of its keys. It has nil for the keys
+// that a log lacks, also where there is no log, and none without all SDPs.
+func TestDTLSMediaKeys(t *testing.T) {
+	s, legs := newDTLSRun(t, t.TempDir())
+	for _, ua := range []netip.AddrPort{legs.Caller, legs.Callee} {
+		s.keys[rtcpOf(ua)] = slices.Concat(s.keys[rtcpOf(ua)], s.keys[ua])
+	}
+	keys := func() srtp.Keys {
+		k, err := analysisInput(t, s.dir, baseline.Item{CaseID: "M01-DTLS"}).Keys(s.sip)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return k
+	}
+	if got := keys(); len(got) != 8 || !maps.EqualFunc(got, s.keys, bytes.Equal) {
+		t.Errorf("keys %x, want %x", got, s.keys)
+	}
+	s.editLog(t, "ua-b", "for RTCP", "for")
+	s.keys[rtcpOf(legs.Callee)], s.keys[rtcpOf(legs.RelayForCallee)] = nil, nil
+	same := func(a, b []byte) bool { return bytes.Equal(a, b) && (a == nil) == (b == nil) }
+	if got := keys(); !maps.EqualFunc(got, s.keys, same) {
+		t.Errorf("without ua-b's RTCP keys %x, want %x", got, s.keys)
+	}
+	if err := os.Remove(filepath.Join(s.dir, "ua-b", "out", "pjsua.log")); err != nil {
+		t.Fatal(err)
+	}
+	s.keys[legs.Callee], s.keys[legs.RelayForCallee] = nil, nil
+	if got := keys(); !maps.EqualFunc(got, s.keys, same) {
+		t.Errorf("without ua-b's log %x, want %x", got, s.keys)
+	}
+	s.sip = s.sip[:1]
+	if got := keys(); len(got) != 0 {
+		t.Errorf("without the answers %x, want none", got)
 	}
 }
 

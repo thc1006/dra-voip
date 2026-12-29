@@ -23,10 +23,12 @@ import (
 
 	"github.com/thc1006/dra-voip/test/media/analysis"
 	"github.com/thc1006/dra-voip/test/media/baseline"
+	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/nat"
 	"github.com/thc1006/dra-voip/test/media/oracle"
 	"github.com/thc1006/dra-voip/test/media/runjson"
+	"github.com/thc1006/dra-voip/test/media/srtp"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
@@ -57,9 +59,9 @@ type Input struct {
 	NAT *nat.NAT
 	// Fork, if set, is the UA whose branch of the call only rang.
 	Fork string
-	// SRTP is whether the media are SRTP, read with the SDES keys that the
-	// first point saw.
-	SRTP bool
+	// Keys, if set, returns the keys of the call's SRTP from what the first
+	// point saw. Without it the media are RTP.
+	Keys func([]capture.UDP) (srtp.Keys, error)
 }
 
 // Point is a capture point: its ID, as run.json's captures name it, and
