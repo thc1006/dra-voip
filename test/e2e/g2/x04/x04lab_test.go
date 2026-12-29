@@ -235,7 +235,7 @@ func TestX04LabNetem(t *testing.T) {
 		{"X04_VARIANT=main G3_PURPOSE=check", "/ssh\n"},
 	} {
 		calls, _, ok := driver(t, `mkdir "$out/lab"; `+tc.env+` test/e2e/g2/x04lab.sh "$out/lab"`)
-		if !ok || !strings.Contains(calls, tc.want) {
+		if !ok || !strings.Contains(calls, tc.want) || strings.Contains(calls, "netem") != strings.Contains(tc.want, "netem") {
 			t.Errorf("%s: ok %t, calls\n%s\nwant labcap's end %q", tc.env, ok, calls, tc.want)
 		}
 	}
