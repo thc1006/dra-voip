@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/media/capture"
 )
 
@@ -48,6 +49,10 @@ func ng15KilledRun(t *testing.T) (r Run, k Kill, log, id string) {
 			r.Bridge[i].Payload = bytes.Replace(u.Payload, []byte("14:dra-request-id"), []byte("15:dra-relay-epoch4:ep-114:dra-request-id"), 1)
 		}
 	}
+	invite := sipDatagram(0, uaASIP, kamSIP, "INVITE sip:ua-b@10.77.0.10:5060 SIP/2.0", "2 INVITE", "")
+	invite.At, invite.Payload = offer.Add(-time.Millisecond), bytes.Replace(invite.Payload, []byte("m13"), []byte(id), 1)
+	r.Bridge = append(r.Bridge, invite)
+	slices.SortStableFunc(r.Bridge, func(a, b capture.UDP) int { return a.At.Compare(b.At) })
 	for _, ua := range []*UA{&r.A, &r.B} {
 		ua.SIP = slices.DeleteFunc(slices.Clone(ua.SIP), func(l SIPLine) bool { return l.CSeq == 3 && l.Method != "BYE" })
 	}
@@ -206,6 +211,75 @@ func TestNG15Killed(t *testing.T) {
 		}
 		if strings.Join(got, " ") != tc.want {
 			t.Errorf("%s: %q, want %s: %q", tc.name, got, tc.want, obs)
+		}
+	}
+}
+
+// What Kamailio did wrong whatever the kill did fails the run, also when
+// the kill was misplaced or has no record.
+func TestNG15KilledVerdict(t *testing.T) {
+	good, kill, log, _ := ng15KilledRun(t)
+	early := func(_ *Run, k *Kill) { k.From, k.To = k.From.Add(-time.Second), k.To.Add(-time.Second) }
+	late := func(_ *Run, k *Kill) { k.From, k.To = k.From.Add(time.Second), k.To.Add(time.Second) }
+	noRecord := func(r *Run, k *Kill) { *k, r.Unread = Kill{}, map[string]string{killFile: "missing"} }
+	gone := func(_ *Run, k *Kill) { k.Alive = false }
+	cut := func(r *Run, _ *Kill) { r.BridgeStderr = "" }
+	earlyRollback := func(r *Run, _ *Kill) {
+		i := slices.IndexFunc(r.Bridge, func(u capture.UDP) bool { return bytes.Contains(u.Payload, []byte(rollbackCall)) })
+		r.Bridge[i].At = kill.From.Add(-2 * time.Millisecond)
+		slices.SortStableFunc(r.Bridge, func(a, b capture.UDP) int { return a.At.Compare(b.At) })
+	}
+	noOffer := func(r *Run, _ *Kill) {
+		drop(r, func(u capture.UDP) bool { return bytes.Contains(u.Payload, []byte("-2-c-ro")) })
+	}
+	noINVITE := func(r *Run, _ *Kill) {
+		drop(r, func(u capture.UDP) bool {
+			return u.Src == uaASIP && bytes.Contains(u.Payload, []byte("CSeq: 2 INVITE"))
+		})
+	}
+	restore := func(r *Run, _ *Kill) {
+		i := slices.IndexFunc(r.Bridge, func(u capture.UDP) bool { return bytes.Contains(u.Payload, []byte("-2-c-ro")) })
+		u := r.Bridge[i]
+		u.Payload = append([]byte("x"), bytes.Replace(u.Payload, []byte("-2-c-ro"), []byte("-2-c-xo"), 1)...)
+		r.Bridge = slices.Insert(r.Bridge, i+1, u)
+	}
+	otherEpoch := func(r *Run, _ *Kill) {
+		for i, u := range r.Bridge {
+			if bytes.Contains(u.Payload, []byte(rollbackCall)) {
+				r.Bridge[i].Payload = bytes.Replace(u.Payload, []byte("4:ep-1"), []byte("4:ep-2"), 1)
+			}
+		}
+	}
+	for _, tc := range []struct {
+		name      string
+		edits     []func(*Run, *Kill)
+		want, why string // the verdict and a part of its reasons
+	}{
+		{"good", nil, "PASS", ""},
+		{"killed early", []func(*Run, *Kill){early}, "INVALID", "the kill did not fall between"},
+		{"killed late", []func(*Run, *Kill){late}, "INVALID", "the kill did not fall between"},
+		{"rollback before the refusal", []func(*Run, *Kill){earlyRollback}, "FAIL", "the rollback came 7ms before ua-b's refusal"},
+		{"and no record of the kill", []func(*Run, *Kill){earlyRollback, noRecord}, "FAIL", "the rollback came 7ms before ua-b's refusal"},
+		{"and a cut capture", []func(*Run, *Kill){earlyRollback, cut}, "INVALID", "the kill did not fall between"},
+		{"no offer", []func(*Run, *Kill){noOffer}, "FAIL", "Kamailio sent no offer for the re-INVITE"},
+		{"no offer in a cut capture", []func(*Run, *Kill){noOffer, cut}, "INVALID", "the kill did not fall between"},
+		{"no offer and killed before the re-INVITE", []func(*Run, *Kill){noOffer, early}, "INVALID", "the kill did not fall between"},
+		{"no offer and the relay gone before the kill", []func(*Run, *Kill){noOffer, gone}, "INVALID", "was gone before the kill"},
+		{"no offer and no re-INVITE at Kamailio", []func(*Run, *Kill){noOffer, noINVITE}, "INVALID", "the kill did not fall between"},
+		{"a restore and killed early", []func(*Run, *Kill){restore, early}, "FAIL", "the kill did not fall between"},
+		{"and a cut capture", []func(*Run, *Kill){restore, early, cut}, "FAIL", "Kamailio restored the call's last exchange"},
+		{"another epoch and killed late", []func(*Run, *Kill){otherEpoch, late}, "FAIL", "the rollback has dra-relay-epoch"},
+	} {
+		r, k := good, kill
+		r.Bridge = slices.Clone(good.Bridge)
+		for _, edit := range tc.edits {
+			edit(&r, &k)
+		}
+		obs, _ := NG15Killed(r, k, log)
+		v := g1.VariantRun{Observations: obs}
+		v.Judge()
+		if string(v.Verdict.Value) != tc.want || !strings.Contains(fmt.Sprint(v.Verdict.Reasons), tc.why) {
+			t.Errorf("%s: %+v, want %s with %q", tc.name, v.Verdict, tc.want, tc.why)
 		}
 	}
 }

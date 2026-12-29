@@ -120,13 +120,15 @@ func relayOff(log, line string) bool {
 // call's claim and epoch, log its outcome as unknown and send no restore,
 // ua-b's refusal must reach ua-a, and the relay's block must be quarantined.
 // If the executor disabled the relay before the refusal, no rollback can go
-// out, and the run does not show one. log is Kamailio's.
+// out, and the run does not show one. A run in which Kamailio went wrong
+// whatever the kill did has no void precondition row, which would hide that.
+// log is Kamailio's.
 func NG15Killed(r Run, k Kill, log string) (obs []g1.Observation, notes []string) {
 	const kase = "ng15"
 	_, cs, c := r.setUp(m13Length)
 	gate := netip.AddrPortFrom(c.Relay.IP, c.Relay.NGPort)
 	reqs, err := requests(r.Bridge, r.Topology.Kamailio.IP, gate, c.ID)
-	var fails, missing, voids []string
+	var wrong, fails, missing, voids []string
 	if err != nil {
 		voids = append(voids, "the bridge capture: "+err.Error())
 	}
@@ -148,9 +150,13 @@ func NG15Killed(r Run, k Kill, log string) (obs []g1.Observation, notes []string
 	offers, rollbacks := at(reqs, "-ro"), at(queries, "-rb")
 	unknown := fmt.Sprintf("G2-RESTORE-UNKNOWN rc=-6 set=%d", c.Relay.SetID)
 
-	b, _ := r.Topology.UA(r.B.Name)
-	_, refused := firstSIP(r.Bridge, netip.AddrPortFrom(b.IP, r.Topology.SIPPort), netip.AddrPortFrom(r.Topology.Kamailio.IP, r.Topology.SIPPort), c.ID,
-		func(m sipmsg.Message) bool { return m.Status >= 300 && m.CSeqMethod == "INVITE" && m.CSeqNum == cs[0] })
+	fromUA := func(name string, is func(sipmsg.Message) bool) (sipMessage, bool) {
+		ua, _ := r.Topology.UA(name)
+		return firstSIP(r.Bridge, netip.AddrPortFrom(ua.IP, r.Topology.SIPPort), netip.AddrPortFrom(r.Topology.Kamailio.IP, r.Topology.SIPPort), c.ID,
+			func(m sipmsg.Message) bool { return m.CSeqMethod == "INVITE" && m.CSeqNum == cs[0] && is(m) })
+	}
+	invite, invited := fromUA(r.A.Name, func(m sipmsg.Message) bool { return m.Method == "INVITE" })
+	refusal, refused := fromUA(r.B.Name, func(m sipmsg.Message) bool { return m.Status >= 300 })
 
 	// The kill is the driver's to place.
 	killed := r.unread(killFile, killTimesFile)
@@ -167,6 +173,13 @@ func NG15Killed(r Run, k Kill, log string) (obs []g1.Observation, notes []string
 		}
 	}
 
+	// What Kamailio did wrong whatever the kill did.
+	if len(voids) == 0 && len(offers) == 0 && k.Alive && invited && invite.At.Before(k.From) {
+		wrong = append(wrong, "Kamailio sent no offer for the re-INVITE")
+	}
+	if len(voids) == 0 && len(rollbacks) > 0 && refused && rollbacks[0].At.Before(refusal.At) {
+		wrong = append(wrong, fmt.Sprintf("the rollback came %v before ua-b's refusal", refusal.At.Sub(rollbacks[0].At)))
+	}
 	switch {
 	case len(rollbacks) == 0:
 		missing = append(missing, "no query "+prefix+"...-rb")
@@ -177,7 +190,7 @@ func NG15Killed(r Run, k Kill, log string) (obs []g1.Observation, notes []string
 	default:
 		for _, key := range []string{"dra-claim-uid", "dra-relay-epoch"} {
 			if got := ngString(rollbacks[0], key); got != c.Keys[key] {
-				fails = append(fails, fmt.Sprintf("the rollback has %s %q, the call's offer %q", key, got, c.Keys[key]))
+				wrong = append(wrong, fmt.Sprintf("the rollback has %s %q, the call's offer %q", key, got, c.Keys[key]))
 			}
 		}
 		if i := slices.IndexFunc(r.Bridge, func(u capture.UDP) bool { return u.Src == gate && u.At.After(rollbacks[0].At) }); i >= 0 {
@@ -185,9 +198,12 @@ func NG15Killed(r Run, k Kill, log string) (obs []g1.Observation, notes []string
 		}
 	}
 	if len(at(reqs, "-xo"))+len(at(reqs, "-xa")) > 0 {
-		fails = append(fails, "Kamailio restored the call's last exchange")
+		wrong = append(wrong, "Kamailio restored the call's last exchange")
 	}
-	obs = append(obs, judged(kase+"-ng", fails, missing, voids))
+	if len(wrong) > 0 {
+		voids = append(voids, killed...)
+	}
+	obs = append(obs, judged(kase+"-ng", slices.Concat(wrong, fails), missing, voids))
 
 	fails, missing = nil, nil
 	var lines []string
@@ -232,7 +248,11 @@ func NG15Killed(r Run, k Kill, log string) (obs []g1.Observation, notes []string
 	if epoch == "" {
 		voids = append(voids, "the epoch of the call's relay is not known")
 	}
-	return append(obs, judged(kase+"-block", nil, missing, voids), g1.NewObservation(kase+"-precondition", nil, killed)), notes
+	obs = append(obs, judged(kase+"-block", nil, missing, voids))
+	if len(wrong) == 0 || len(killed) == 0 {
+		obs = append(obs, g1.NewObservation(kase+"-precondition", nil, killed))
+	}
+	return obs, notes
 }
 
 // judged is the observation of kind for fails and missing, which only voids
