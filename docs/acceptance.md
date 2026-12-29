@@ -53,7 +53,7 @@ is PASS only when every run passes.
 In the environment column, `kind` is a kind cluster and `lab` is the cluster of libvirt
 virtual machines. G4 runs in the lab and on external hosts. Of its cases, N03 needs hosts
 outside the lab. N01's formal runs, and N02's runs behind a NAT, use a NAT inside the lab.
-X01's formal runs need the lab alone.
+The formal runs of F05 and X01 need the lab alone.
 The evidence column links the evidence bundle of the run that set the verdict.
 
 A failure that is a security problem is handled privately as [SECURITY.md](../SECURITY.md)
@@ -130,7 +130,7 @@ describes.
 | M15-P2 | G4 | No | lab and external hosts | PENDING | | |
 | M19 | G4 | No | lab and external hosts | PENDING | | |
 | D09-P2 | G4 | No | lab and external hosts | PENDING | | |
-| F05 | G4 | No | lab and external hosts | PENDING | | |
+| F05 | G4 | No | lab | PENDING | | |
 | N01 | G4 | No | lab | PASS | [G4 baseline](baselines/g4.md#n01) | |
 | N02 | G4 | No | lab and external hosts | PENDING | | |
 | N03 | G4 | No | lab and external hosts | BLOCKED | | [#2969](https://github.com/thc1006/dra-voip/issues/2969) |
