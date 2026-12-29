@@ -155,7 +155,8 @@ func TestL5Judges(t *testing.T) {
 		}
 	}
 	if want := map[string][]string{"M17 listen": {"NG04"}, "M17 bound": {"NG04"}, "K06 second-start": {"NG06"}, "M16 run": {"NG10"},
-		"M10 sigterm": {"NG09"}, "M10 planned": {"NG09"}, "lab M17 listen": {"NG04"}, "lab M17 bound": {"NG04"}}; !maps.EqualFunc(also, want, slices.Equal) {
+		"M10 sigterm": {"NG09"}, "M10 planned": {"NG09"}, "lab M17 listen": {"NG04"}, "lab M17 bound": {"NG04"},
+		"M14 retransmit": {"NG12"}, "M14 cancel-in-offer": {"NG12"}, "M14 crossing-cancel-first": {"NG12"}, "M14 crossing-200-first": {"NG12"}}; !maps.EqualFunc(also, want, slices.Equal) {
 		t.Errorf("variants judged for other cases too: %q, want %q", also, want)
 	}
 	// L5's drivers run on kind as on the lab.

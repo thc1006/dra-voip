@@ -28,8 +28,9 @@ import (
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
-// The SIP cases each have their own judge, which voids every row of a run
-// without its evidence. NG14 judges its refusals as M13 does.
+// Each SIP case has its own judge, except NG12, which has M14's. The
+// judges void every row of a run without its evidence. NG14 judges its
+// refusals as M13 does.
 func TestSIPCaseJudges(t *testing.T) {
 	for id, want := range map[string]string{
 		"M06/long":    "m06-media m06-block",
@@ -42,6 +43,7 @@ func TestSIPCaseJudges(t *testing.T) {
 		"M13":         "m13-sip m13-ng m13-media m13-query m13-block",
 		"M14":         "m14-precondition",
 		"M19":         "m19-sip m19-ng m19-media m19-query m19-block m19-gate m19-image",
+		"NG12":        "m14-precondition",
 		"NG13":        "ng13-sip ng13-ng ng13-media ng13-block",
 		"NG14/cancel": "ng14-sip ng14-ng ng14-media ng14-query ng14-block",
 		"NG14/refuse": "m13-sip m13-ng m13-media m13-query m13-block",
@@ -64,9 +66,9 @@ func TestSIPCaseJudges(t *testing.T) {
 	}
 }
 
-// A formal run of M06, M08, M09, M09-MVP, M12, M13, M14, M19, NG13 or NG14
-// counts only under netem, and a check that has netem is held to it. No other
-// case is, and run.json lists the netem records of a run that has them.
+// A formal run of M06, M08, M09, M09-MVP, M12, M13, M14, M19, NG12, NG13 or
+// NG14 counts only under netem, and a check that has netem is held to it. No
+// other case is, and run.json lists the netem records of a run that has them.
 func TestRunnerNetem(t *testing.T) {
 	for _, tc := range []struct {
 		name, id string
@@ -86,6 +88,7 @@ func TestRunnerNetem(t *testing.T) {
 		{"M08 without netem", "M08", "formal", false, "", "holds", "INVALID", true},
 		{"M09-MVP without netem", "M09-MVP", "formal", false, "", "holds", "INVALID", true},
 		{"M14 without netem", "M14", "formal", false, "", "holds", "INVALID", true},
+		{"NG12 without netem", "NG12", "formal", false, "", "holds", "INVALID", true},
 		{"NG13 without netem", "NG13", "formal", false, "", "holds", "INVALID", true},
 		{"M09 without netem", "M09", "formal", false, "", "holds", "INVALID", true},
 		{"M19 without netem", "M19", "formal", false, "", "holds", "INVALID", true},

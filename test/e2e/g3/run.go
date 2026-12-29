@@ -300,7 +300,7 @@ const guardsKind = "g3-kamailio-guards"
 func judgeOf(id string, r g1.VariantRun) func(dir string) ([]g1.Observation, error) {
 	judge := Judges[id]
 	switch id {
-	case "M06", "M08", "M09", "M09-MVP", "M13", "M14", "M19", "NG13", "NG14": // sipcaselab.sh runs them
+	case "M06", "M08", "M09", "M09-MVP", "M13", "M14", "M19", "NG12", "NG13", "NG14": // sipcaselab.sh runs them
 		judge = withNetem(id, r.Purpose == "formal", judge)
 	case "M12": // x04lab.sh runs it, with its second call on a port of its own
 		judge = withNetem(id, r.Purpose == "formal", judge, lab.SecondRTPPort)
