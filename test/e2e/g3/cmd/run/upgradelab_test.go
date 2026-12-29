@@ -22,6 +22,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -180,6 +181,35 @@ func TestUpgradeLabDriver(t *testing.T) {
 						t.Error(err)
 					}
 				}
+			}
+		})
+	}
+}
+
+// With UPGRADE_STRICT both upgrades turn strict-source on, and the rollback
+// leaves it to the install's values.
+func TestUpgradeLabDriverStrict(t *testing.T) {
+	t.Parallel()
+	for strict, want := range map[string][]bool{"": {false, false, false}, "1": {true, false, true}} {
+		t.Run("UPGRADE_STRICT="+strict, func(t *testing.T) {
+			t.Parallel()
+			_, cmd, log := upgradeLab(t, upgradeKubectl, "")
+			cmd.Env = append(cmd.Env, "UPGRADE_STRICT="+strict)
+			if b, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("upgradelab.sh: %v\n%s", err, b)
+			}
+			b, err := os.ReadFile(log)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []bool
+			for l := range strings.Lines(string(b)) {
+				if strings.HasPrefix(l, "helm upgrade ") {
+					got = append(got, strings.Contains(l, " --set kamailio.strictSource=true "))
+				}
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("the upgrade, rollback and upgrade-2 set strict-source: %v, want %v", got, want)
 			}
 		})
 	}

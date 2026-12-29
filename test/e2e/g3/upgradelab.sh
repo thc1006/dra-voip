@@ -18,7 +18,9 @@
 #
 # The upgrade, rollback and second upgrade of test/e2e/g3/upgrade.sh on the
 # lab's G2 path, from the older chart and images that hack/lab/g3.sh
-# installed from STAGE with base and blocks=2, to STAGE's own. relay-1 runs
+# installed from STAGE with base and blocks=2, to STAGE's own. With
+# UPGRADE_STRICT=1 both upgrades also set kamailio.strictSource, which g3.sh's
+# no-strict-source left off, and the rollback unsets it. relay-1 runs
 # on worker-a, and relay-2 on worker-b, whose first Pod voip-controller
 # aborts as on kind, so that relay-2.2 runs there. The rollback is a helm
 # upgrade to the older chart with the install's values: helm rollback cannot
@@ -216,6 +218,7 @@ state before
 
 upgrade=(upgrade dra-voip "$stage/chart" --reset-then-reuse-values --set "images.node=${new[0]}" --set "images.controller=${new[1]}"
   --set "relay.image=${new[2]}" --set "images.executor=${new[3]}")
+[[ -z ${UPGRADE_STRICT:-} ]] || upgrade+=(--set kamailio.strictSource=true)
 during upgrade "${upgrade[@]}"
 during rollback upgrade dra-voip "$stage/chart-base" --reset-values -f "$out/base-values.yaml"
 during upgrade-2 "${upgrade[@]}"
