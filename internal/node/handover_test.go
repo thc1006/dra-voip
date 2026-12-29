@@ -120,6 +120,40 @@ func TestHandoverAnswers(t *testing.T) {
 	}
 }
 
+// failingListener fails its first Accepts, one with each of errs.
+type failingListener struct {
+	net.Listener
+	errs []error
+}
+
+func (l *failingListener) Accept() (net.Conn, error) {
+	if len(l.errs) > 0 {
+		err := l.errs[0]
+		l.errs = l.errs[1:]
+		return nil, err
+	}
+	return l.Listener.Accept()
+}
+
+// A holder whose Accept failed still yields to the next Pod that asks.
+func TestHandoverAcceptFails(t *testing.T) {
+	socket := handoverSocket(t)
+	l, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = l.Close() }()
+	h := opened(t, testHandover(t, "old", socket))
+	yielded := make(chan string, 1)
+	go h.accept(t.Context(), &failingListener{l, []error{syscall.EMFILE, syscall.EMFILE}}, func(pod string) { yielded <- pod })
+	if got := (&handover{Handover: Handover{PodUID: "new", Socket: socket}}).ask(); got != "yield" {
+		t.Fatalf("answer %q after two failed Accepts, want yield", got)
+	}
+	if pod := <-yielded; pod != "new" {
+		t.Errorf("yielded to %q, want new", pod)
+	}
+}
+
 // recordAt is a connection that keeps the record on disk at the answer.
 type recordAt struct {
 	net.Conn
