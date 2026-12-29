@@ -204,6 +204,8 @@ func NG15(dir string) ([]g1.Observation, error) {
 	switch filepath.Base(dir) {
 	case "untracked":
 		read = sip.ReadNG15
+	case "resend":
+		read = sip.ReadNG15Resend
 	case "rtpengine", "gate":
 		read = sip.ReadNG15Killed
 	}
