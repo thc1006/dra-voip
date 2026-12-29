@@ -23,7 +23,9 @@ TEST_TARGETS := test-plain test-faults test-baseline test-baseline-node test-e2e
 # leave room above that. test-faults, which starts up to 21 minutes into
 # the unit job, still times out before the job's cancel at 45 minutes,
 # which would lose go test's panic dump.
-$(TEST_TARGETS): export GOFLAGS := $(strip $(GOFLAGS) -timeout=12m)
+# -count=1: go test does not see which files a test's child processes read,
+# so it can report the old result of a test whose script changed.
+$(TEST_TARGETS): export GOFLAGS := $(strip -count=1 $(GOFLAGS) -timeout=12m)
 GOFMT ?= $(shell $(GO) env GOROOT)/bin/gofmt
 SHELLCHECK ?= hack/shellcheck.sh
 # Its release binary must be built with a Go at least as new as go.mod's,
@@ -39,34 +41,31 @@ GO_BUILD_TAGS := $(GO_BUILD_TAGS_BASE),g0a,dravoip_faults,rtpengine263
 
 .PHONY: test $(TEST_TARGETS) smoke-g0a lint verify apply-crds verify-boilerplate verify-gofmt verify-govet verify-gomod verify-shellcheck verify-hack verify-endpoint-vectors verify-ci-deps verify-codegen verify-diagrams fetch-codegen clockprobe test-clockprobe lab-tools print-build-tags nftclock test-nftclock demo demo-handover demo-sharedip baselines-kubevoip baselines-samehost baseline-g0a diagrams
 
-# TESTGO=hack/reuse-tests.sh reuses the results of tests that start no process.
-TESTGO ?= $(GO)
-
 # Each fails if it leaves files in its TMPDIR; make -j runs them at once.
 test: $(TEST_TARGETS)
 
 test-plain:
-	hack/fresh-tmp.sh $(TESTGO) test -race ./...
+	hack/fresh-tmp.sh $(GO) test -race ./...
 
 # The fault points under internal/, the commands that a lab builds with
 # them, and the other tests that build with them, except test/admission,
 # which needs kube-apiserver, and test/e2e/g3 and its run command, which
 # take over three minutes each.
 test-faults:
-	hack/fresh-tmp.sh $(TESTGO) test -race -tags dravoip_faults ./internal/... ./cmd/... ./test/e2e/g1/... ./test/e2e/g2/... \
+	hack/fresh-tmp.sh $(GO) test -race -tags dravoip_faults ./internal/... ./cmd/... ./test/e2e/g1/... ./test/e2e/g2/... \
 	  ./test/e2e/g3/cmd/expansion ./test/e2e/g3/cmd/judge ./test/media/cmd/g0run \
 	  ./hack/demo/inventory ./hack/demo/manifests
 
 # The packages that differ in the baseline build of B01.
 test-baseline:
-	hack/fresh-tmp.sh $(TESTGO) test -race -tags dravoip_baseline ./pkg/endpoint/... ./internal/relay/...
-	hack/fresh-tmp.sh $(TESTGO) test -race -tags dravoip_baseline -run '^TestBaseline' ./internal/controller/
+	hack/fresh-tmp.sh $(GO) test -race -tags dravoip_baseline ./pkg/endpoint/... ./internal/relay/...
+	hack/fresh-tmp.sh $(GO) test -race -tags dravoip_baseline -run '^TestBaseline' ./internal/controller/
 
 # The node tests of that build, of which the five named below must report
 # that they passed. Many of the others prepare claims, which that build
 # does not do.
 test-baseline-node:
-	out=$$(hack/fresh-tmp.sh $(TESTGO) test -race -v -tags dravoip_baseline -run '^(TestOtherAuthorityRefused|TestAuthorizeOtherAuthority|TestOverlapAcrossAuthorities|TestBaseline.*)$$' ./internal/node/ 2>&1) || \
+	out=$$(hack/fresh-tmp.sh $(GO) test -race -v -tags dravoip_baseline -run '^(TestOtherAuthorityRefused|TestAuthorizeOtherAuthority|TestOverlapAcrossAuthorities|TestBaseline.*)$$' ./internal/node/ 2>&1) || \
 	  { printf '%s\n' "$$out"; exit 1; }; \
 	printf '%s\n' "$$out"; \
 	grep -q '^--- PASS: TestOtherAuthorityRefused ' <<<"$$out" && grep -q '^--- PASS: TestAuthorizeOtherAuthority ' <<<"$$out" && \
@@ -76,7 +75,7 @@ test-baseline-node:
 # The e2e builds of test/e2e/g1 and test/e2e/kind, without the tests
 # that need kind or the lab.
 test-e2e:
-	hack/fresh-tmp.sh $(TESTGO) test -race -tags e2e -skip '^(TestG1|TestUpgradeRollback|TestRelayRulesUpgrade|TestNodeHandover|TestNodeHandoverFromOld|TestNodeHandoverKilled|TestAddressPartitions|TestD11|TestD11G2|TestCoolingBootLab)$$' ./test/e2e/g1/ ./test/e2e/kind/
+	hack/fresh-tmp.sh $(GO) test -race -tags e2e -skip '^(TestG1|TestUpgradeRollback|TestRelayRulesUpgrade|TestNodeHandover|TestNodeHandoverFromOld|TestNodeHandoverKilled|TestAddressPartitions|TestD11|TestD11G2|TestCoolingBootLab)$$' ./test/e2e/g1/ ./test/e2e/kind/
 
 # The M01 call and the port-block call on rootless podman, with the images
 # of hack/build-images.sh, through g0run, the way CI is to run them; each
@@ -199,7 +198,6 @@ verify-hack: fetch-codegen
 		hack/fetch-timeouts_test.sh \
 		hack/fresh-tmp_test.sh \
 		hack/content-mtimes_test.sh \
-		hack/reuse-tests_test.sh \
 		hack/run-tests_test.sh \
 		hack/lib/selftest_test.sh \
 		hack/go-mod-download_test.sh \
