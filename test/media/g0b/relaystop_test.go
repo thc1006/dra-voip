@@ -330,11 +330,11 @@ func TestSelfTest4b(t *testing.T) {
 // F05's UAs require SRTP, and its run injects at 5 s and asks the relay
 // after that; it runs only on the G2 path.
 func TestSetupF05(t *testing.T) {
-	for _, v := range []string{g0a.ReplayID, g0a.WrongKeyID} {
+	for v, kind := range map[string]runjson.InjectionKind{g0a.ReplayID: "replayed-srtp", g0a.WrongKeyID: "wrong-key-srtp"} {
 		it := &Item{Item: baseline.Item{CaseID: "F05", Variant: v}}
 		su, err := setupOf(it, topology.G0b(), m01)
-		if err != nil || len(su.timed) != 2 || su.timed[0].ID != v || su.timed[1].ID != queryID || su.timed[1].After < su.timed[0].After+time.Second {
-			t.Fatalf("%s: steps %+v, %v; want the injection and then the query", v, su.timed, err)
+		if err != nil || len(su.timed) != 2 || su.timed[0].ID != v || su.timed[0].Kind != kind || su.timed[1].ID != queryID || su.timed[1].After < su.timed[0].After+time.Second {
+			t.Fatalf("%s: steps %+v, %v; want the injection of kind %s and then the query", v, su.timed, err, kind)
 		}
 		uas, err := uaRuns(topology.G0b(), RunContext{RunID: testRunID, Item: it}, m01)
 		if err != nil {
@@ -418,8 +418,8 @@ func TestInjectSRTP(t *testing.T) {
 		}, Lab: lab.G0b(), Topology: top}
 		rc := RunContext{RunID: "r1", Dir: t.TempDir()}
 		args, err := g0a.SRTPInjectArgs(t.Context(), pcap, pcap, top, m01, variant, nil)
-		in, ierr := inject(t.Context(), d, rc, variant, "forged-rtp", args, err)
-		if err != nil || ierr != nil || !in.Observed || in.Kind != "forged-rtp" || in.Host != lab.HostRole {
+		in, ierr := inject(t.Context(), d, rc, variant, g0a.F05Kinds[variant], args, err)
+		if err != nil || ierr != nil || !in.Observed || in.Kind != g0a.F05Kinds[variant] || in.Host != lab.HostRole {
 			t.Errorf("%s: injection %+v, %v, %v; want observed on %s", variant, in, err, ierr, lab.HostRole)
 		}
 		if len(calls) != 1 || !strings.HasPrefix(calls[0], "sudo -n -- ip netns exec dravoip-lab-injector "+bin+want) {

@@ -349,7 +349,7 @@ func TestEvidenceHostInjections(t *testing.T) {
 // The injectors of self-test 4b and F05 run on the lab host, whose clock is
 // the main timeline, and record no main interval of their own.
 func TestEvidenceHostInjectorOnMain(t *testing.T) {
-	for id, kind := range map[string]runjson.InjectionKind{foreignID: "foreign-rtp", g0a.ReplayID: "forged-rtp", g0a.WrongKeyID: "forged-rtp"} {
+	for id, kind := range map[string]runjson.InjectionKind{foreignID: "foreign-rtp", g0a.ReplayID: "replayed-srtp", g0a.WrongKeyID: "wrong-key-srtp"} {
 		s, d, rc := evidenceRun(t)
 		lo := s.Start.Add(20 * time.Second)
 		hi := lo.Add(20537299 * time.Nanosecond)

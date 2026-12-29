@@ -25,6 +25,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/tone"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
@@ -32,10 +33,12 @@ import (
 func TestRunItemF05(t *testing.T) {
 	a, _ := topology.G0a().UA("ua-a")
 	for _, tc := range []struct {
-		variant, args string
+		variant string
+		kind    runjson.InjectionKind
+		args    string
 	}{
-		{variant: "replay", args: " injector replay -pcap /capture/bridge.pcap -from 10.77.10.21:4000 -to 10.77.10.11:20000 -first 150 -count 50"},
-		{variant: "wrong-key", args: fmt.Sprintf(" injector forge -wrong-key -from 10.77.10.21:4000 -to 10.77.10.11:20000 -ssrc 4660 -seq 500 -ts 80000 -duration 1s -freq %v", tone.Frequencies[a.Tone])},
+		{variant: "replay", kind: "replayed-srtp", args: " injector replay -pcap /capture/bridge.pcap -from 10.77.10.21:4000 -to 10.77.10.11:20000 -first 150 -count 50"},
+		{variant: "wrong-key", kind: "wrong-key-srtp", args: fmt.Sprintf(" injector forge -wrong-key -from 10.77.10.21:4000 -to 10.77.10.11:20000 -ssrc 4660 -seq 500 -ts 80000 -duration 1s -freq %v", tone.Frequencies[a.Tone])},
 	} {
 		t.Run(tc.variant, func(t *testing.T) {
 			f := m01Host(t).on("run --rm --pull=never --name dravoip-g0a-injector ", fixed("sent 7 160 1764806405000000000\nsent 8 320 1764806405020000000\n", nil)).
@@ -69,8 +72,8 @@ func TestRunItemF05(t *testing.T) {
 			argvHas(t, c, run("ua-b "), "pjsua-wrapper /out --use-srtp=2 --srtp-secure=0 --srtp-suite=AES_CM_128_HMAC_SHA1_80 --null-audio ")
 			argvHas(t, c, "run --rm --pull=never --name dravoip-g0a-injector ", "--cap-add NET_RAW ",
 				"-v "+filepath.Join(dir, "capture")+":/capture:ro ", tc.args)
-			if in := s.Call.Injections; len(in) != 1 || !in[0].Observed || string(in[0].ID) != tc.variant || in[0].Kind != "forged-rtp" {
-				t.Errorf("injections %+v, want %s observed", in, tc.variant)
+			if in := s.Call.Injections; len(in) != 1 || !in[0].Observed || string(in[0].ID) != tc.variant || in[0].Kind != tc.kind {
+				t.Errorf("injections %+v, want %s observed, of kind %s", in, tc.variant, tc.kind)
 			}
 			want := `"replace-origin recrypt SDES-only-AES_CM_128_HMAC_SHA1_80"`
 			if b, err := os.ReadFile(filepath.Join(dir, "kamailio/g0-variant.cfg")); err != nil || !strings.Contains(string(b), want) {

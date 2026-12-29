@@ -27,6 +27,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
 	"github.com/thc1006/dra-voip/test/media/rtp"
+	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/tone"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
@@ -40,6 +41,9 @@ const (
 	F05After   = 5 * time.Second
 )
 
+// F05Kinds are the kinds of what F05's variants inject.
+var F05Kinds = map[string]runjson.InjectionKind{ReplayID: "replayed-srtp", WrongKeyID: "wrong-key-srtp"}
+
 // onlySuite has relay-1 offer the callee only the profile's crypto suite.
 const onlySuite = "SDES-only-AES_CM_128_HMAC_SHA1_80"
 
@@ -52,7 +56,7 @@ const replayFrom, replayCount = 150, 50
 // from the caller's address, for 1 s. At InjectAfter, when that is over, it
 // queries relay-1 for its error counts.
 func runF05(ctx context.Context, d deps, dir, runID string, c Call, bin, variant string) (Session, error) {
-	if variant != ReplayID && variant != WrongKeyID {
+	if F05Kinds[variant] == "" {
 		return Session{}, fmt.Errorf("g0a does not run item F05, variant %q", variant)
 	}
 	t := topology.G0a()
@@ -79,7 +83,7 @@ func runF05(ctx context.Context, d deps, dir, runID string, c Call, bin, variant
 // srtpInject sends what F05 variant injects.
 func (r *runner) srtpInject(ctx context.Context, c Call, bin, variant string) error {
 	args, err := SRTPInjectArgs(ctx, filepath.Join(r.dir, "capture/bridge.pcap"), "/capture/bridge.pcap", r.t, c, variant, r.captureEnded)
-	return r.injector(ctx, bin, variant, "forged-rtp", []string{"NET_RAW"}, err, args...)
+	return r.injector(ctx, bin, variant, F05Kinds[variant], []string{"NET_RAW"}, err, args...)
 }
 
 // SRTPInjectArgs are the injector's arguments for F05 variant in call c on
