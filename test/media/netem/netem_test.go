@@ -48,12 +48,18 @@ func TestDelays(t *testing.T) {
 	other := netip.MustParseAddrPort("10.77.0.22:4002")
 	send := []capture.UDP{rtpTo(probeDst, 1, t0), rtpTo(probeDst, 2, t0.Add(20*time.Millisecond)), rtpTo(other, 1, t0),
 		{At: t0, Src: netip.AddrPortFrom(probeSrc, 40000), Dst: probeDst, Payload: []byte("not rtp")}}
+	// Seq 1 comes again, with another timestamp and with another SSRC.
+	wrapped, stream := rtpTo(probeDst, 1, t0.Add(time.Second)), rtpTo(probeDst, 1, t0.Add(2*time.Second))
+	wrapped.Payload[7], stream.Payload[11] = 1, 1
+	send = append(send, wrapped, stream)
 	// The receiving tap has them out of order, misses seq 1 to other and
 	// sees seq 3, which the sending tap did not.
 	recv := []capture.UDP{rtpTo(probeDst, 2, t0.Add(30*time.Millisecond)), rtpTo(probeDst, 1, t0.Add(250*time.Millisecond)),
 		rtpTo(probeDst, 3, t0.Add(260*time.Millisecond))}
-	if got := Delays(send, recv, probeSrc, probeDst); !slices.Equal(got, []float64{10, 250}) {
-		t.Errorf("delays %v, want [10 250]", got)
+	wrapped.At, stream.At = wrapped.At.Add(40*time.Millisecond), stream.At.Add(50*time.Millisecond)
+	recv = append(recv, wrapped, stream)
+	if got := Delays(send, recv, probeSrc, probeDst); !slices.Equal(got, []float64{10, 250, 40, 50}) {
+		t.Errorf("delays %v, want [10 250 40 50]", got)
 	}
 	if got := Delays(send, recv, probeSrc, other); len(got) != 0 {
 		t.Errorf("delays to %v: %v, want none", other, got)
