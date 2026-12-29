@@ -442,6 +442,7 @@ func (noTerms) Update(context.Context, *v1alpha1.ControlTerm) (*v1alpha1.Control
 // The Lease and the log line that x03-controller-works wants are those of
 // voip-controller's own leader election.
 func TestControllerWorksAfterLead(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		identity string
 		want     runjson.JudgmentResult

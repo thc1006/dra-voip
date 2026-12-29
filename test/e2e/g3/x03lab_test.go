@@ -112,6 +112,7 @@ func TestX03LabObservations(t *testing.T) {
 // KamailioKept judges the sets and the candidates by the same rules, and
 // each whatever the other list is.
 func TestKamailioKept(t *testing.T) {
+	t.Parallel()
 	const kamcmdError = "error: 500 - Initializing - try later\nlisted\n"
 	blocks := func(list string) string { return strings.TrimSuffix(list, "listed\n") }
 	type kind struct {
@@ -345,6 +346,7 @@ func TestX03Lab(t *testing.T) {
 
 // A file that cannot be read voids what is judged from it, and no more.
 func TestX03Unread(t *testing.T) {
+	t.Parallel()
 	r := restart()
 	r.Call.Environment = "g0b"
 	r.Call.Directions = []runjson.Direction{{From: "ua-a", To: "ua-b", Loss: runjson.DirectionLoss{EndToEnd: runjson.LossResult{Denominator: 3000}}},
@@ -398,6 +400,7 @@ func TestX03Unread(t *testing.T) {
 
 // A violation that the other files show fails the run beside the void.
 func TestX03UnreadBesideFail(t *testing.T) {
+	t.Parallel()
 	remade := func(r *Restart, _ *LabRestart) { r.After.Relays[0].UID = "remade" }
 	for _, tc := range []struct {
 		file, kind string

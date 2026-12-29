@@ -516,6 +516,7 @@ func baseLog(evs ...string) string {
 // upgrade-first-refused is judged alike in a run with steps and in one that
 // ended at relay-2.
 func TestUpgradeFirstRefused(t *testing.T) {
+	t.Parallel()
 	good := baseLog(unprepared1, revoked1, revoked1, unprepared1, prepared2)
 	for _, tc := range []struct {
 		name  string
@@ -559,6 +560,7 @@ func TestUpgradeFirstRefused(t *testing.T) {
 
 // The log of a run with steps has to go on past relay-2's first claim.
 func TestUpgradeFirstRefusedEndsEarly(t *testing.T) {
+	t.Parallel()
 	const prepare1 = `prepare {"claims":["u1"]}`
 	for name, log := range map[string]string{
 		"after a refusal":                      baseLog(unprepared1, revoked1),
@@ -610,6 +612,7 @@ func writeUpgrade(t *testing.T, u Upgrade) string {
 }
 
 func TestJudgeUpgrade(t *testing.T) {
+	t.Parallel()
 	obs, err := JudgeUpgrade(writeUpgrade(t, upgraded(baseImages, headImages)))
 	if err != nil {
 		t.Fatal(err)
@@ -759,6 +762,7 @@ func TestJudgeUpgrade(t *testing.T) {
 // A file that cannot be read voids what is judged from it, and what the
 // other steps show still fails the run.
 func TestJudgeUpgradeUnread(t *testing.T) {
+	t.Parallel()
 	const pre, relays, blocks, pods = "upgrade-precondition", "upgrade-relays-kept", "upgrade-blocks-kept", "upgrade-pods-running"
 	const aborted, first = "upgrade-aborted-kept", "upgrade-first-refused"
 	for file, want := range map[string][]string{
@@ -872,6 +876,7 @@ func TestJudgeUpgradeUnread(t *testing.T) {
 
 // A violation that the other files show fails the run beside the void.
 func TestJudgeUpgradeUnreadBesideFail(t *testing.T) {
+	t.Parallel()
 	const relays, blocks, pods, aborted = "upgrade-relays-kept", "upgrade-blocks-kept", "upgrade-pods-running", "upgrade-aborted-kept"
 	remade := func(c *Cluster) { c.Relays[0].UID = "made-again" }
 	freed := func(c *Cluster) { c.Claims = c.Claims[1:] }
@@ -1151,6 +1156,7 @@ func TestJudgeStopped(t *testing.T) {
 // Kamailio's log of its call, which have an observation of their own; any
 // other step does.
 func TestJudgeUpgradeKamailioReplaced(t *testing.T) {
+	t.Parallel()
 	const upgrade, second = "upgrade-media-upgrade", "upgrade-media-upgrade-2"
 	ends := []runjson.SmokeCheck{{Name: "ng delete", Error: "no delete"}, {Name: "kamailio log", Error: "G2-NO-DELETE"}}
 	for _, tc := range []struct {
