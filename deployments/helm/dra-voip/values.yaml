@@ -115,7 +115,8 @@ kamailio:
   # Their namespace, created before the install and exempt from Pod
   # Security Admission, as the relays' namespaces are.
   namespace: kamailio
-  # Kamailio's SIP listener on its node's network, IP:port. Required.
+  # Kamailio's SIP listener on its node's network, IP:port, with a port of
+  # 1024 or above. Required.
   listen: ""
   # The UA address list of g2.cfg's permissions module: one
   # "1 address mask port" line per UA. Required. The Pod reads it, and

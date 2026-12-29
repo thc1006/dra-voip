@@ -248,6 +248,9 @@ Pod on the host network whose spec sets that user for a container. A policy cann
 user an image sets. For every other workload on the host network, set `runAsUser` to
 another user, or check that its image does not run as 10001.
 
+User and group 10002 are Kamailio's. Give them to no account and no other workload on the
+node of Kamailio's Pod.
+
 Kamailio's PostgreSQL listens only on a socket in an `emptyDir` of its Pod. Root on the
 Pod's node can still connect to it and change the dialogs and sets it stores, and so can a
 process in the Pod or another Pod on that node that reaches the node's files. Kamailio's
@@ -266,8 +269,8 @@ PersistentVolume points to. So limit who can do any of these:
 
 The [CNTi test suite](https://github.com/lfn-cnti/testsuite) has not been run on this
 chart. Its certification asks for 15 of its 19 Essential tests to pass, and the chart
-conflicts with at least seven of them: `non_root_containers` (dra-voip-node, Kamailio and
-the executor run as root), `hostpath_mounts` (dra-voip-node and the executor), `liveness`
+conflicts with at least seven of them: `non_root_containers` (dra-voip-node and the
+executor run as root), `hostpath_mounts` (dra-voip-node and the executor), `liveness`
 (dra-voip-node has none), `cpu_limits` and `memory_limits` (the Kamailio Pod's containers
 set no limits), `specialized_init_system` (each container runs its program as PID 1), and
 `hardcoded_ip_addresses_in_k8s_runtime_configuration` (`kamailio.listen` and
