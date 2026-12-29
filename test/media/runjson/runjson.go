@@ -20,7 +20,7 @@ limitations under the License.
 // Decode is strict: it rejects unknown fields and any version but
 // SchemaVersion. A writer is any program of this repository, Go or script,
 // that writes run.json outside a test; g0run m01 is the first, so
-// versions 1 to 8 are frozen: every new or changed field, enum value or
+// versions 1 to 9 are frozen: every new or changed field, enum value or
 // validation rule bumps SchemaVersion, so that the version tells a reader
 // which rules a file was written under. Older files are read with the
 // commit that froze their version.
@@ -43,7 +43,7 @@ import (
 )
 
 // SchemaVersion is the only version Decode accepts and Encode writes.
-const SchemaVersion = 8
+const SchemaVersion = 9
 
 // RunID is the UTC time the ID was made, to the second, and four random
 // hex digits. That time is not later than Start.
@@ -754,10 +754,12 @@ type Lab struct {
 	// records of the run. StealThreshold is the share of steal
 	// time over which a second of the lab host opens one, copied from the
 	// oracle settings; StealTime are the samples of the lab host and the
-	// five VMs, of which only the host's open windows.
+	// five VMs, of which only the host's open windows. A VM that the case
+	// reverted during the run, Reverted, may have none.
 	Maintenance    []Maintenance `json:"maintenance,omitempty"`
 	StealThreshold float64       `json:"stealThreshold"`
 	StealTime      []StealTime   `json:"stealTime,omitempty"`
+	Reverted       *Reverted     `json:"reverted,omitempty"`
 	// Monitors are the watches on the sources of maintenance windows, and
 	// Measure the period they must cover: the probes from the first to
 	// the last, on the host's clock.
@@ -854,6 +856,15 @@ type Maintenance struct {
 type StealTime struct {
 	Host Name `json:"host"`
 	File ID   `json:"file"`
+}
+
+// Reverted is the lab VM that a case's driver reverted to a snapshot during
+// a smoke run, which takes the VM's own readings away, and when. Record is
+// labctl's record of the step.
+type Reverted struct {
+	VM     Name      `json:"vm"`
+	At     time.Time `json:"at"`
+	Record ID        `json:"record"`
 }
 
 // BootBaseline is how a lab VM booted when the lab was built: the kernel

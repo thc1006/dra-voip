@@ -1,13 +1,13 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/thc1006/dra-voip/test/media/runjson/run-v8.schema.json",
-  "title": "run.json version 8",
+  "$id": "https://github.com/thc1006/dra-voip/test/media/runjson/run-v9.schema.json",
+  "title": "run.json version 9",
   "description": "The record of one test run. This schema checks the shape, enums and patterns; every other rule, such as a count that is not negative or two fields that must agree, is enforced by Validate in the Go package test/media/runjson.",
   "type": "object",
   "additionalProperties": false,
   "required": ["schemaVersion", "caseID", "runID", "attempt", "purpose", "environment", "start", "end", "commits", "resolved", "events", "build"],
   "properties": {
-    "schemaVersion": {"const": 8},
+    "schemaVersion": {"const": 9},
     "caseID": {"type": "string"},
     "variant": {"$ref": "#/$defs/Variant"},
     "runID": {"$ref": "#/$defs/RunID"},
@@ -769,6 +769,7 @@
         "maintenance": {"type": "array", "items": {"$ref": "#/$defs/Maintenance"}, "description": "The maintenance windows a tool worked out from the records of the run."},
         "stealThreshold": {"type": "number", "description": "The share of steal time over which a second of the lab host opens a window."},
         "stealTime": {"type": "array", "items": {"$ref": "#/$defs/StealTime"}},
+        "reverted": {"anyOf": [{"$ref": "#/$defs/Reverted"}, {"type": "null"}], "description": "The VM that the case reverted during a smoke run; it may have no steal time samples."},
         "monitors": {"type": "array", "items": {"$ref": "#/$defs/Monitor"}, "description": "The watches on the sources of maintenance windows."},
         "measure": {"anyOf": [{"$ref": "#/$defs/Interval"}, {"type": "null"}], "description": "The period the monitors must cover: the probes from the first to the last."},
         "kernelState": {"$ref": "#/$defs/KernelState"}
@@ -843,6 +844,14 @@
     "StealTime": {
       "type": "object", "additionalProperties": false, "required": ["host", "file"],
       "properties": {"host": {"$ref": "#/$defs/Name"}, "file": {"$ref": "#/$defs/ID"}}
+    },
+    "Reverted": {
+      "type": "object", "additionalProperties": false, "required": ["vm", "at", "record"],
+      "properties": {
+        "vm": {"$ref": "#/$defs/Name"},
+        "at": {"$ref": "#/$defs/Time"},
+        "record": {"$ref": "#/$defs/ID", "description": "labctl's record of the step."}
+      }
     },
     "BootBaseline": {
       "type": "object", "additionalProperties": false,

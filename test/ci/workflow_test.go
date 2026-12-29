@@ -1429,7 +1429,7 @@ var kindFiles = []string{
 	"test/e2e/g1/k01_test.go", "test/e2e/g1/d01.go", "test/e2e/g1/testdata/k01-rev-add-4-added.json", "test/e2e/g1/cmd/observer/main.go",
 	"test/e2e/kind/cluster.go", "test/media/cmd/g0run/main.go", "test/e2e/g2/path.go",
 	// Built into g0run.
-	"config/kamailio/g0.cfg", "config/kamailio/g2.cfg", "test/media/runjson/run-v8.schema.json",
+	"config/kamailio/g0.cfg", "config/kamailio/g2.cfg", "test/media/runjson/run-v9.schema.json",
 	"test/media/oracle/approved/d2de695de4a5453244f0b9bd6043477b045462daa900ecf7db15f9327bb42fae.json",
 }
 

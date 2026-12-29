@@ -17,6 +17,8 @@ limitations under the License.
 package runjson
 
 import (
+	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -51,6 +53,33 @@ func TestStealThreshold(t *testing.T) {
 	})
 	checkChanges(t, "g0b-not-started", []change{
 		{"none before the monitors", func(r *Run) { r.Lab.StealTime = nil }, "", ""},
+	})
+}
+
+func TestReverted(t *testing.T) {
+	smoke := func(r *Run) {
+		r.CaseID, r.Variant, r.Purpose, r.OracleSHA256, r.Outcome, r.Judgments = "M01", "", "smoke", "", nil, nil
+		r.Smoke = []SmokeCheck{{Name: "run", OK: true}}
+	}
+	revert := func(r *Run) {
+		r.Files = append(r.Files, File{ID: "reverted", Kind: "lab-record", Path: "lab/reverted.json", SHA256: SHA256(strings.Repeat("7", 64)), Bytes: 1})
+		r.Lab.Reverted = &Reverted{VM: "worker-a", At: r.Start.Add(time.Second), Record: "reverted"}
+	}
+	without := func(r *Run, vms ...Name) {
+		r.Lab.StealTime = slices.DeleteFunc(r.Lab.StealTime, func(s StealTime) bool { return slices.Contains(vms, s.Host) })
+	}
+	const all = "want lab-host and the five lab VMs"
+	checkChanges(t, "g0b-baseline", []change{
+		{"without its samples", func(r *Run) { smoke(r); revert(r); without(r, "worker-a") }, "", ""},
+		{"with its samples", func(r *Run) { smoke(r); revert(r) }, "", ""},
+		{"no revert", func(r *Run) { smoke(r); without(r, "worker-a") }, "lab.stealTime", all},
+		{"without another VM's samples", func(r *Run) { smoke(r); revert(r); without(r, "worker-b") }, "lab.stealTime", all},
+		{"without both workers' samples", func(r *Run) { smoke(r); revert(r); without(r, "worker-a", "worker-b") }, "lab.stealTime", all},
+		{"the lab host", func(r *Run) { smoke(r); revert(r); r.Lab.Reverted.VM = "lab-host" }, "lab.reverted.vm", "want one of"},
+		{"before the run", func(r *Run) { smoke(r); revert(r); r.Lab.Reverted.At = r.Start.Add(-1) }, "lab.reverted.at", "outside the run"},
+		{"after the run", func(r *Run) { smoke(r); revert(r); r.Lab.Reverted.At = r.End.Add(1) }, "lab.reverted.at", "outside the run"},
+		{"record kind", func(r *Run) { smoke(r); revert(r); r.Lab.Reverted.Record = r.Captures[0].PCAP }, "lab.reverted.record", "want lab-record"},
+		{"a baseline run", revert, "lab.reverted", "only for a smoke run"},
 	})
 }
 

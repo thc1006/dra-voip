@@ -69,10 +69,30 @@ func (c *checker) maintenance(r *Run) {
 		hosts = append(hosts, s.Host)
 		c.fileRef(r, join(index("lab.stealTime", i), "file"), s.File, "steal-time")
 	}
+	if v := l.Reverted; v != nil {
+		c.reverted(r, v)
+		if !slices.Contains(hosts, v.VM) {
+			hosts = append(hosts, v.VM)
+		}
+	}
 	// The samples start with the monitors, which a gate may stop first.
 	if len(l.StealTime) > 0 || len(r.NotStarted) == 0 {
 		c.machines(r, "lab.stealTime", hosts)
 	}
+}
+
+// reverted checks v, the VM that the case reverted during r.
+func (c *checker) reverted(r *Run, v *Reverted) {
+	if r.Purpose != "smoke" {
+		c.add("lab.reverted", "is only for a smoke run")
+	}
+	if !slices.Contains(r.vms(), v.VM) {
+		c.add("lab.reverted.vm", "is %s, want one of %v", v.VM, r.vms())
+	}
+	if v.At.Before(r.Start) || v.At.After(r.End) {
+		c.add("lab.reverted.at", "lies outside the run")
+	}
+	c.fileRef(r, "lab.reverted.record", v.Record, "lab-record")
 }
 
 // machines reports hosts unless they are exactly the lab host and r's lab
