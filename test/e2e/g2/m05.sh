@@ -55,11 +55,17 @@ place() {
       "$root/test/media/sipua/testdata/m05-$1-ua-$side.json" >"$d/scripts/ua-$side.json"
     scripts[-1]=$d/scripts/ua-$side.json
   done
-  bg "$out/bin/sipcase" kind -network "$name" -subnet "$subnet" -kamailio "$cp_ip" -sipua "$out/bin/sipua" -out "$d" \
-    "${scripts[@]}" -a-ua "$3" -b-ua "$4" -limit 10m >"$d.log" 2>&1
+  uas_call "$1-$2" "${scripts[@]}" -a-ua "$3" -b-ua "$4" -limit 10m
   placed[$1-$2]=$!
 }
 declare -A placed=()
+
+# uas_call DIR ARG... starts sipcase in the background for the call in
+# OUT_DIR/DIR.
+uas_call() {
+  bg "$out/bin/sipcase" kind -network "$name" -subnet "$subnet" -kamailio "$cp_ip" -sipua "$out/bin/sipua" -out "$out/$1" \
+    "${@:2}" >"$out/$1.log" 2>&1
+}
 
 # starts_at ID N prints which of N candidate sets, in the order of their
 # IDs, Kamailio tries first for Call-ID ID: SELECT_SET of g2.cfg goes by
@@ -104,6 +110,10 @@ fire() {
 # INVITE.
 got() { grep -q "recv SIP/2.0 $3 .*INVITE)" "$out/$1/$2/out/sip.log"; }
 
+# steps_file DIR UA prints the path of the steps that UA of DIR did so far.
+# sipua makes the file once it is up.
+steps_file() { echo "$out/$1/$2/out/steps.jsonl"; }
+
 # call_id DIR prints the Call-ID of the invite step placed in DIR.
 call_id() { jq -r '.[0].callid' "$out/$1/scripts/ua-a.json"; }
 
@@ -137,9 +147,8 @@ calls_up() {
   ((SECONDS - t <= r2_bound)) || fail "relay-2 became a candidate after $((SECONDS - t)) s, over $r2_bound s"
   place c3 1 ua-g ua-h
   place c4 1 ua-i ua-j
-  # sipua makes the file once it is up.
-  await 30 "c3's caller" test -e "$out/c3-1/ua-g/out/steps.jsonl"
-  await 30 "c4's caller" test -e "$out/c4-1/ua-i/out/steps.jsonl"
+  await 30 "c3's caller" test -e "$(steps_file c3-1 ua-g)"
+  await 30 "c4's caller" test -e "$(steps_file c4-1 ua-i)"
   mark trigger 4
   fire c5-1 c5-bye
   mark action 4
@@ -344,6 +353,26 @@ kamailio_log() {
   fi
 }
 
+# m05_run runs the schedule on R, once it is up, and keeps what R left.
+m05_run() {
+  r_files
+  bridge
+  watch_to relayepochs-watch.json relayepochs
+  [[ $arm == 0 ]] || r_arm
+  kamailio_was=$(kamailio_run)
+  step "M05 steps 1 to 4: c1, c2 and c5 on R, then relay-2"
+  calls_up
+  gates
+  if [[ -s $out/faults.json ]]; then
+    start_helper "" drain "$(r_log)"
+  else
+    : >"$out/hold.log"
+  fi
+  late=
+  steps_5_on
+  r_left
+}
+
 # A test that sources this file gets the functions and no run.
 [[ ${BASH_SOURCE[0]} == "$0" ]] || return 0
 
@@ -351,22 +380,7 @@ kamailio_log() {
 drv_up
 mkdir -p "$out/image"
 kind_r
-r_files
-bridge
-watch_to relayepochs-watch.json relayepochs
-[[ $arm == 0 ]] || r_arm
-kamailio_was=$(kamailio_run)
-step "M05 steps 1 to 4: c1, c2 and c5 on R, then relay-2"
-calls_up
-gates
-if [[ -s $out/faults.json ]]; then
-  start_helper "" drain "$(r_log)"
-else
-  : >"$out/hold.log"
-fi
-late=
-steps_5_on
-r_left
+m05_run
 m05_files
 verdict
 step "done"
