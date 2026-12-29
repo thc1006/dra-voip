@@ -187,9 +187,9 @@ jobs:
                   hack/build-inputs_test.sh | hack/pull-image.sh) media=true ;;
               esac
               # The rollback job builds RTPengine 26.3 and runs it with the
-              # gate and g2.cfg; its Go files are listed below.
+              # gate, g2.cfg and pjsua-dtls; its Go files are listed below.
               case $f in
-                config/* | images/rtpengine/* | hack/build-images.sh | hack/build-inputs_test.sh | \
+                config/* | images/pjsua/* | images/rtpengine/* | hack/build-images.sh | hack/build-inputs_test.sh | \
                   hack/pull-image.sh | go.mod | go.sum) rollback=true ;;
               esac
               # The smoke calls also need the pjsua, RTPengine and nft-helper
@@ -834,8 +834,8 @@ jobs:
           cache: false
       - name: Download the Go modules
         run: hack/go-mod-download.sh
-      - name: Build the RTPengine images
-        run: hack/build-images.sh rtpengine rtpengine-26.3
+      - name: Build the RTPengine and pjsua images
+        run: hack/build-images.sh rtpengine rtpengine-26.3 pjsua-dtls
       # The test runs the images with --pull=never.
       - name: Pull the Kamailio and PostgreSQL images
         run: |
@@ -852,7 +852,7 @@ jobs:
       # kamailiocfg tests share, five for a test's database and two for the rest.
       - name: Run the rollback tests
         run: |
-          tests='TestEpochGateRollbackRTPengine263 TestEpochGateRollbackRTPengineGone TestEpochGateRollbackKeepsNoPorts TestG2RollbackWithoutGate TestG2RollbackThroughGate TestNG02Gate TestG2RollbackKeepsNoPorts TestG2RollbackSDES TestG2RollbackMixedSets TestG2RollbackAudio TestG2RollbackOfferUnknown TestG2FullJournalDrains'
+          tests='TestEpochGateRollbackRTPengine263 TestEpochGateRollbackRTPengineGone TestEpochGateRollbackKeepsNoPorts TestG2RollbackWithoutGate TestG2RollbackThroughGate TestNG02Gate TestG2RollbackKeepsNoPorts TestG2RollbackSDES TestG2RollbackDTLS TestG2RollbackMixedSets TestG2RollbackAudio TestG2RollbackOfferUnknown TestG2FullJournalDrains'
           out=$(go test -tags 'g0a rtpengine263' -timeout 12m -v -run "^(${tests// /|})\$" \
             ./internal/relay/ ./test/media/kamailiocfg/ ./test/media/cmd/ngsend/ 2>&1) || { printf '%s\n' "$out"; exit 1; }
           printf '%s\n' "$out"
