@@ -153,7 +153,10 @@ var cases = []g3.Case{
 		{Name: "second-start", Also: []string{"NG06"}},
 	}},
 	// Its stage is one of g2stage.sh -base.
-	{ID: "UPGRADE", LabDriver: "test/e2e/g3/upgradelab.sh", G2: true, Blocks: 2, Variants: []g3.Variant{{Name: "run", Install: []string{"base"}}}},
+	{ID: "UPGRADE", LabDriver: "test/e2e/g3/upgradelab.sh", G2: true, Blocks: 2, Variants: []g3.Variant{
+		{Name: "run", Install: []string{"base"}},
+		{Name: "strict-source", Env: []string{"UPGRADE_STRICT=1"}, Install: []string{"base", "no-strict-source"}},
+	}},
 	{ID: "M03", Driver: "test/e2e/g2/m03.sh", LabDriver: "test/e2e/g2/m03.sh", G2: true, Blocks: 2, BlocksOn: "worker-a",
 		Variants: []g3.Variant{{Name: "run"}}},
 	{ID: "M07", LabDriver: "test/e2e/g3/m07lab.sh", G2: true, Variants: []g3.Variant{

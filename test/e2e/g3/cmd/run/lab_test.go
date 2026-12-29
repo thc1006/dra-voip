@@ -2795,6 +2795,28 @@ func TestLabDryRunF04(t *testing.T) {
 	}
 }
 
+// Both variants of UPGRADE install the older build, strict-source without
+// the flag that its upgrades turn on.
+func TestLabDryRunUpgrade(t *testing.T) {
+	ev := t.TempDir()
+	var out bytes.Buffer
+	args := []string{"-env=lab", "-evidence=" + ev, "-stage=/stage", "-lab-state=" + t.TempDir(), "-dry-run", "-seed=7", "UPGRADE"}
+	if got := run(t.Context(), args, &out, os.Stderr); got != 0 {
+		t.Fatalf("run(%q) = %d, want 0", args, got)
+	}
+	for _, v := range []struct{ name, install, driver string }{
+		{"run", "base", "\ntest/e2e/g3/upgradelab.sh "},
+		{"strict-source", "base no-strict-source", "\nUPGRADE_STRICT=1 test/e2e/g3/upgradelab.sh "},
+	} {
+		dir := filepath.Join(ev, "UPGRADE", v.name)
+		for _, want := range []string{"hack/lab/g3.sh install /stage " + dir + " g2 blocks=2 " + v.install + " seed=7\n", v.driver + dir + "\n"} {
+			if !strings.Contains(out.String(), want) {
+				t.Errorf("dry run printed\n%s\nwithout %q", out.String(), want)
+			}
+		}
+	}
+}
+
 // B01 runs both arms with B02's driver and installs the baseline builds for
 // the arm baseline only.
 func TestLabDryRunB01(t *testing.T) {
