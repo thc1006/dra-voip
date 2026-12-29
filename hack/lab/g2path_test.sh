@@ -69,6 +69,18 @@ for v in "-case M04 -variant main" "-variant main -case  M04" "--case M10" -case
     fail "$v: exit $rc, $(cat "$T/out")"
   fi
 done
+# g0run takes the last of two flags, and the script passes it one line.
+while IFS='|' read -r v why; do
+  G0RUN_VARIANT=$(printf '%b' "$v") g2path "$T/stage" "$T/run"
+  if ((rc != 2)) || ! grep -qx "g2path.sh: G0RUN_VARIANT $why" "$T/out" || [[ -e $T/run ]]; then
+    fail "$v: exit $rc, $(cat "$T/out")"
+  fi
+done <<'EOF'
+-case M01 -purpose formal --case=M15-P2|has -case twice
+-variant=first -case X01 -variant second|has -variant twice
+-purpose check -case M01 -purpose=formal|has -purpose twice
+-case M01\n-purpose formal|is more than one line
+EOF
 
 # labctl revert takes the lab lock, as the real one does.
 cat >"$T/state/bin/current/labctl" <<'SH'

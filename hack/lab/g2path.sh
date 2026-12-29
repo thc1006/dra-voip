@@ -50,10 +50,11 @@
 # of ua-a's call. Once it holds the lock the lab is marked to revert, as it
 # will hold the chart; at its end QUIET goes if this run set it. DEMO_SEED
 # must be a positive integer. G0RUN_VARIANT must not name M04, M10, M11, M16,
-# M17 or NG05, which have drivers and judges of their own. When the relay
-# does not end within 180 s, or its block is not free or in quarantine 180 s
-# later, the run goes on, and path judge fails it if OUT does not show them
-# either. G2PATH_WAIT replaces both limits.
+# M17 or NG05, which have drivers and judges of their own, and is one line
+# with -case, -variant and -purpose once at most. When the relay does not
+# end within 180 s, or its block is not free or in quarantine 180 s later,
+# the run goes on, and path judge fails it if OUT does not show them either.
+# G2PATH_WAIT replaces both limits.
 # Exit status: 0 when the run passed (after M20's stop-relay: the call
 # went through the block of the relay Kamailio chose, and the stop ended
 # that relay and quarantined its block; after its port-block and N02's
@@ -78,9 +79,19 @@ seed=${DEMO_SEED:-$(date +%s)}
   echo "g2path.sh: DEMO_SEED $seed is not a positive integer" >&2
   exit 2
 }
+[[ ${G0RUN_VARIANT:-} != *$'\n'* ]] || {
+  echo "g2path.sh: G0RUN_VARIANT is more than one line" >&2
+  exit 2
+}
 # variant is G0RUN_VARIANT with each flag as " -flag value": g0run also takes
 # --flag and -flag=value.
 variant=" $(sed -E 's/(^|[[:space:]]+)--?([a-z][a-z0-9-]*)(=|[[:space:]]+)/ -\2 /g' <<<"${G0RUN_VARIANT:-}") "
+for flag in case variant purpose; do
+  [[ $variant != *" -$flag "*" -$flag "* ]] || {
+    echo "g2path.sh: G0RUN_VARIANT has -$flag twice" >&2
+    exit 2
+  }
+done
 # path judge does not check what these cases add to the path case.
 [[ ! $variant =~ " -case "(M04|M10|M11|M16|M17|NG05)[[:space:]] ]] || {
   echo "g2path.sh: ${BASH_REMATCH[1]} has another driver" >&2
