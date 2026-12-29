@@ -256,3 +256,26 @@ func TestAnalyzeRelayErrors(t *testing.T) {
 		})
 	}
 }
+
+// StreamErrors reads the count of the stream on one port, not another's.
+func TestStreamErrors(t *testing.T) {
+	stream := func(port, stats string) string { return "d10:local porti" + port + "e5:statsd" + stats + "ee" }
+	file := filepath.Join(t.TempDir(), "query.bencode")
+	b := "d4:tagsd1:ad6:mediasld7:streamsl" + stream("2000", "6:errorsi50e") + stream("2001", "6:errorsi3e") + stream("2002", "") + "eeeeee"
+	if err := os.WriteFile(file, []byte(b), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for port, want := range map[uint16]int64{2000: 50, 2001: 3} {
+		if n, err := StreamErrors(file, port); err != nil || n != want {
+			t.Errorf("port %d: %d errors, %v; want %d", port, n, err, want)
+		}
+	}
+	for port, why := range map[uint16]string{2002: "a stream without a count", 2003: "no stream"} {
+		if n, err := StreamErrors(file, port); err == nil {
+			t.Errorf("port %d, %s: %d errors, want an error", port, why, n)
+		}
+	}
+	if n, err := StreamErrors(file+".gone", 2000); err == nil {
+		t.Errorf("no file: %d errors, want an error", n)
+	}
+}
