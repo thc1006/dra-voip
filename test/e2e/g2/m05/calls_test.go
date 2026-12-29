@@ -151,6 +151,10 @@ func TestM05Owed(t *testing.T) {
 			t.Errorf("%s: owed = %q, want %q", tc.name, got, tc.want)
 		}
 	}
+	c1.ng["R"][0].Value["command"] = "delete"
+	if got := owed(c1, gatefault.Late{Gate: reply("R", "ok")}, testGates["R"]); got != nil {
+		t.Errorf("only its delete accepted by the gate: owed = %q, want none", got)
+	}
 }
 
 // Only a message first sent after the cutoff asks for a request after it:

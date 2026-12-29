@@ -174,7 +174,8 @@ func answers(udps []capture.UDP, gate netip.AddrPort, cookie string) []ngstream.
 
 // owed returns the tries of c that R's drain had to wait for: R or its
 // RTPengine answered one ok, or its outcome is unknown: by R's journal, or
-// as RTPengine got the offer and did not answer it, in a whole capture.
+// as RTPengine got the offer and did not answer it, in a whole capture. An
+// ok to a delete is none, as the gate answers that for a call it never took.
 func owed(c call, l gatefault.Late, gate netip.AddrPort) []string {
 	ok := func(m ngstream.Message) bool { return m.Value["result"] == "ok" }
 	var ids []string
@@ -186,7 +187,7 @@ func owed(c call, l gatefault.Late, gate netip.AddrPort) []string {
 		if slices.ContainsFunc(l.Journal, func(r journal.Record) bool {
 			return r.CallID == id && (r.Kind == journal.Unknown || r.Result == "ok")
 		}) || slices.ContainsFunc(backend, ok) || l.BackendErr == nil && slices.ContainsFunc(backend, unanswered) || slices.ContainsFunc(c.ng["R"], func(m ngstream.Message) bool {
-			return m.Value["call-id"] == id && slices.ContainsFunc(answers(l.Gate, gate, m.Cookie), ok)
+			return m.Value["call-id"] == id && m.Value["command"] != "delete" && slices.ContainsFunc(answers(l.Gate, gate, m.Cookie), ok)
 		}) {
 			ids = append(ids, id)
 		}
