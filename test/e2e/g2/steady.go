@@ -192,11 +192,10 @@ func echoed(s []int16, rate int, peer, own float64) error {
 	run := 0
 	for i := 1; i < len(s)/rate-1; i++ {
 		leak := g0a.Leak(s[i*rate:(i+1)*rate], peer, own)
-		// Written so that NaN counts too.
 		if run++; leak <= 0.01 {
 			run = 0
 		}
-		if run == 3 || !(leak <= 0.1) {
+		if run == 3 || leak > 0.1 {
 			return fmt.Errorf("second %d of the recording: its own %g Hz is at %.3g of %g Hz, second %d in a row over 0.01", i, own, leak, peer, run)
 		}
 	}

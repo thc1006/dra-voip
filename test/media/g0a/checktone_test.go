@@ -180,3 +180,27 @@ func TestCheckToneFloorFollowsAmplitude(t *testing.T) {
 		t.Errorf("600 failed the floor of amplitude 4096: %v", err)
 	}
 }
+
+// A second with little or none of want has no leak from it, and still
+// shows the other tone.
+func TestLeak(t *testing.T) {
+	const want, other = 643, 1031
+	short := sine(want, ToneAmplitude, 8000)
+	clear(short[320:])
+	for _, tc := range []struct {
+		name string
+		s    []int16
+		leak bool
+	}{
+		{"want", sine(want, ToneAmplitude, 8000), false},
+		{"silence", make([]int16, 8000), false},
+		// withoutMarker takes out 20 ms of it.
+		{"40 ms of want", short, false},
+		{"other", sine(other, ToneAmplitude, 8000), true},
+	} {
+		// Written so that NaN counts too.
+		if got := Leak(tc.s, want, other); !(got <= 0.01) != tc.leak {
+			t.Errorf("%s: Leak() = %.3g, want over 0.01 %t", tc.name, got, tc.leak)
+		}
+	}
+}
