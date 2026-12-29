@@ -21,22 +21,28 @@ package node
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
+
+	corev1 "k8s.io/api/core/v1"
 
 	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/state"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
 // RetireBlocks moves each Available or Quarantined block that n's record
 // retires to Retired (design L698, L715), once the record's initialization
 // is committed: trying that again takes localGen back, which a tightening
-// must not see.
+// must not see. A block that the record does not list gets a
+// BlockNotInRecord Event.
 func (n *Node) RetireBlocks(ctx context.Context) error {
 	eo, err := n.readRecord(ctx)
 	if err != nil {
 		return err
 	}
 	var blocks []state.NamedBlock
+	var unlisted []string
 	err = n.Ledger.view(func(tx *ledgerTx) error {
 		_, acked, err := tx.Gens()
 		if err != nil || acked == 0 {
@@ -44,12 +50,19 @@ func (n *Node) RetireBlocks(ctx context.Context) error {
 		}
 		all, err := tx.tx.Blocks(n.Record)
 		for _, b := range all {
+			if !slices.ContainsFunc(eo.Spec.Blocks, func(e v1alpha1.BlockEntry) bool { return e.Name == b.Name }) {
+				unlisted = append(unlisted, b.Name)
+			}
 			if (b.State == "Available" || b.State == "Quarantined") && retires(eo, b.Name) {
 				blocks = append(blocks, b)
 			}
 		}
 		return err
 	})
+	for _, name := range unlisted {
+		n.kubeEvents.Send(ctx, corev1.EventTypeWarning, "BlockNotInRecord", name, fmt.Sprintf(
+			"record %s does not list block %s, which this node has; see After a restore of the API server's data in docs/operations.md", n.Record, name))
+	}
 	for _, b := range blocks {
 		err = errors.Join(err, n.retire(ctx, b.Name, b.State, b.State != "Quarantined"))
 	}

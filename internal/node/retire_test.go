@@ -29,7 +29,9 @@ import (
 	"syscall"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
 	resourceapi "k8s.io/api/resource/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/thc1006/dra-voip/internal/ids"
 	"github.com/thc1006/dra-voip/internal/proc"
@@ -115,6 +117,47 @@ func TestRetireAvailable(t *testing.T) {
 	}
 	if _, err := tn.prepare(t); err == nil || errors.Is(err, reconcile.ErrRetry) || !strings.Contains(err.Error(), BlockNotAvailable) {
 		t.Errorf("Prepare = %v, want %s", err, BlockNotAvailable)
+	}
+}
+
+// Each block that the record does not list gets an Event, whatever its
+// state, and stays as it is.
+func TestRetireBlocksUnlisted(t *testing.T) {
+	tn := newTestNode(t)
+	eo, b := grownEO(t, 20256)
+	tn.api.eo.Spec = eo.Spec
+	if err := tn.AddBlocks(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	tn.setBlock(t, "Quarantined", false)
+	if err := tn.RetireBlocks(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := tn.nodeEvents(t, "BlockNotInRecord"); len(got) != 0 {
+		t.Errorf("BlockNotInRecord Events %q for listed blocks, want none", got)
+	}
+	tn.api.mu.Lock()
+	tn.api.eo.Spec.Blocks = nil
+	tn.api.mu.Unlock()
+	if err := tn.RetireBlocks(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	other := endpoint.DeviceName(b)
+	got := strings.Join(tn.nodeEvents(t, "BlockNotInRecord"), "\n")
+	if strings.Count(got, "\n") != 1 || !strings.Contains(got, "block "+testBlock+",") || !strings.Contains(got, "block "+other+",") {
+		t.Errorf("BlockNotInRecord Events %q, want one for %s and one for %s", got, testBlock, other)
+	}
+	list, err := tn.kube.CoreV1().Events(metav1.NamespaceDefault).List(t.Context(), metav1.ListOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ev := range list.Items {
+		if ev.Reason == "BlockNotInRecord" && ev.Type != corev1.EventTypeWarning {
+			t.Errorf("Event of type %s, want Warning", ev.Type)
+		}
+	}
+	if s, _ := tn.stored(t, other); tn.block(t).State != "Quarantined" || s.State != "Available" {
+		t.Errorf("blocks %s and %s, want Quarantined and Available", tn.block(t).State, s.State)
 	}
 }
 
