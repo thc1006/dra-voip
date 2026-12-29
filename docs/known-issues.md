@@ -114,6 +114,17 @@ default, [g2.cfg](../config/kamailio/g2.cfg)'s `WITH_NAT_ALIAS` gives the Contac
 such a user agent an alias of the address it sent from, and Kamailio sends those requests
 there.
 
+## A late sender can be heard while the callee rings
+
+A user agent that never got the BYE of an earlier call can go on sending to a relay port
+that a later call now uses. With `kamailio.strictSource`, on by default, the relay drops
+those packets once the callee has answered and its first packet has come. Until the answer
+RTPengine checks no source, so the caller can hear them. In three lab runs of
+[F04](cases/g3.md#f04) the callee rang for 3 seconds: 147 or 148 such packets reached the
+caller before the answer, and one reached a user agent of the call after it.
+[ARCHITECTURE.md](../ARCHITECTURE.md#what-it-does-not-do-2) says why the relay keeps
+RTPengine's default learning.
+
 ## No quality figures of a single call
 
 dra-voip-node, voip-controller and voip-kamailio-executor export the metrics in
