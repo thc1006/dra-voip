@@ -72,11 +72,7 @@ func readRestarted(dir, sha, env string, check func(Restart, time.Time) error) (
 
 // readRestart reads dir's restartFiles. unread gets why it cannot.
 func readRestart(dir string, unread map[string]string) (s Restart) {
-	for i, parse := range []func([]byte) error{onePod(&s.Before), onePod(&s.After), func(b []byte) error {
-		sec, err := strconv.ParseFloat(strings.TrimSpace(string(b)), 64)
-		s.Deleted = time.UnixMicro(int64(sec * 1e6))
-		return err
-	}} {
+	for i, parse := range []func([]byte) error{onePod(&s.Before), onePod(&s.After), hostTime(&s.Deleted)} {
 		b, err := os.ReadFile(filepath.Join(dir, restartFiles[i]))
 		if err == nil {
 			err = parse(b)
@@ -86,6 +82,15 @@ func readRestart(dir string, unread map[string]string) (s Restart) {
 		}
 	}
 	return s
+}
+
+// hostTime parses the seconds that the driver's date printed into at.
+func hostTime(at *time.Time) func([]byte) error {
+	return func(b []byte) error {
+		sec, err := strconv.ParseFloat(strings.TrimSpace(string(b)), 64)
+		*at = time.UnixMicro(int64(sec * 1e6))
+		return err
+	}
 }
 
 // onePod parses a list of one Pod into pod.
@@ -152,6 +157,16 @@ func draining(s Restart, _ time.Time) error {
 // restarted says why s does not show that Kamailio's container restarted
 // once in its Pod, before the first re-INVITE.
 func restarted(s Restart, reinvite time.Time) error {
+	if err := restartedOnce(s); err != nil {
+		return err
+	}
+	if !s.After.Status.ContainerStatuses[container(s.After, "kamailio")].State.Running.StartedAt.Time.Before(reinvite) {
+		return errors.New("the new container of Kamailio started after the first re-INVITE")
+	}
+	return nil
+}
+
+func restartedOnce(s Restart) error {
 	i, j := container(s.Before, "kamailio"), container(s.After, "kamailio")
 	if s.Before.UID != s.After.UID || i < 0 || j < 0 {
 		return errors.New("the Pod of Kamailio is not the one from before the restart")
@@ -162,8 +177,6 @@ func restarted(s Restart, reinvite time.Time) error {
 		return fmt.Errorf("the container of Kamailio restarted %d times, want once", after.RestartCount-before.RestartCount)
 	case !ready(s.After) || after.State.Running == nil:
 		return errors.New("the new Kamailio is not Ready")
-	case !after.State.Running.StartedAt.Time.Before(reinvite):
-		return errors.New("the new container of Kamailio started after the first re-INVITE")
 	}
 	return nil
 }
