@@ -83,6 +83,7 @@ func TestRun(t *testing.T) {
 		args   []string
 		code   int
 		stdout string // what it starts with
+		has    string // in stdout
 		stderr string // in it
 	}{
 		{args: []string{"judge", t.TempDir()}, code: 1, stdout: "INVALID\nsetup: "},
@@ -91,14 +92,17 @@ func TestRun(t *testing.T) {
 			stdout: `{"apiVersion":"plan.dra.voip/v1alpha1","kind":"Plan","records":[{"name":"demo.10.89.0.3","nodeName":"w1"`},
 		{args: []string{"plan", "../../testdata/pass/before/endpointownerships.json", "demo.10.89.0.4"}, code: 1,
 			stderr: "no owned EndpointOwnership demo.10.89.0.4"},
+		{args: []string{"plan", "../../testdata/pass/before/endpointownerships.json", "demo.10.89.0.3", "10.89.0.9:30000"},
+			has: `"advertisedIP":"10.89.0.9","mediaFirst":30000,`},
+		{args: []string{"plan", "../../testdata/pass/before/endpointownerships.json", "demo.10.89.0.3", "10.89.0.9"}, code: 1, stderr: "10.89.0.9"},
 		{args: []string{"judge"}, code: 2, stderr: "usage: m04"},
 		{args: []string{"judge", dir}, stdout: "PASS\n"},
 		{args: []string{"judge", "-load", dir}, code: 1, stdout: "INVALID\nm04-load-rate: "},
 		{args: []string{"judge", "-x", t.TempDir()}, code: 2, stderr: "usage: m04"},
 	} {
 		var out, errOut bytes.Buffer
-		if code := run(tc.args, &out, &errOut); code != tc.code || !strings.HasPrefix(out.String(), tc.stdout) || !strings.Contains(errOut.String(), tc.stderr) {
-			t.Errorf("m04 %q = %d, %q, %q; want %d, %q, %q", tc.args, code, out.String(), errOut.String(), tc.code, tc.stdout, tc.stderr)
+		if code := run(tc.args, &out, &errOut); code != tc.code || !strings.HasPrefix(out.String(), tc.stdout) || !strings.Contains(out.String(), tc.has) || !strings.Contains(errOut.String(), tc.stderr) {
+			t.Errorf("m04 %q = %d, %q, %q; want %d, %q, %q", tc.args, code, out.String(), errOut.String(), tc.code, tc.stdout+tc.has, tc.stderr)
 		}
 	}
 }
