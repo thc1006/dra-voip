@@ -28,6 +28,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/thc1006/dra-voip/internal/fault"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/media/capture"
@@ -39,10 +40,13 @@ import (
 
 // Kill is the driver's record of the kill of a process of the call's relay,
 // which it asked for at From and knew done at To, by the host's clock, the
-// bridge capture's. Alive says that the process was there until then.
+// bridge capture's. Alive says that the process was there until then. With
+// Held the gate instead held RTPengine's reply to the rollback past its
+// drain, which ends the relay, and Alive says that it did.
 type Kill struct {
 	Comm     string    `json:"comm"`
 	Alive    bool      `json:"alive"`
+	Held     bool      `json:"-"`
 	From, To time.Time `json:"-"`
 }
 
@@ -50,11 +54,30 @@ const (
 	killFile      = "kill.json"
 	killTimesFile = "kill-times.txt"
 	kamailioLog   = "kamailio.log"
+	hitsFile      = "fault-hits.log"
 )
+
+// files are those that k comes from.
+func (k Kill) files() []string {
+	if k.Held {
+		return []string{hitsFile}
+	}
+	return []string{killFile, killTimesFile}
+}
 
 // ReadNG15Killed judges NG15's variants rtpengine and gate in dir, with the
 // kill and Kamailio's log.
 func ReadNG15Killed(dir, sha, env string) ([]g1.Observation, []string, error) {
+	return readKilled(dir, sha, env, false)
+}
+
+// ReadNG15PastDrain judges NG15's variant past-drain in dir as those, with
+// the relay's fault hits in place of a kill.
+func ReadNG15PastDrain(dir, sha, env string) ([]g1.Observation, []string, error) {
+	return readKilled(dir, sha, env, true)
+}
+
+func readKilled(dir, sha, env string, held bool) ([]g1.Observation, []string, error) {
 	r, err := ReadRun(dir, sha, env)
 	if err != nil {
 		return nil, nil, err
@@ -68,17 +91,24 @@ func ReadNG15Killed(dir, sha, env string) ([]g1.Observation, []string, error) {
 			r.Unread[name] = g0a.MaskText(dir, err.Error())
 		}
 	}
-	var k Kill
-	read(killFile, func(b []byte) error { return json.Unmarshal(b, &k) })
-	read(killTimesFile, func(b []byte) error {
-		var from, to float64
-		_, err := fmt.Sscan(string(b), &from, &to)
-		k.From, k.To = time.UnixMicro(int64(from*1e6)), time.UnixMicro(int64(to*1e6))
-		if err == nil && (!strings.HasSuffix(string(b), "\n") || k.To.Before(k.From)) {
-			err = errors.New("not two times in order and a newline")
-		}
-		return err
-	})
+	k := Kill{Held: held}
+	if held {
+		read(hitsFile, func(b []byte) error {
+			k.Alive = slices.Contains(strings.Split(string(b), "\n"), fault.GateRollbackReplyHeld+" delay")
+			return nil
+		})
+	} else {
+		read(killFile, func(b []byte) error { return json.Unmarshal(b, &k) })
+		read(killTimesFile, func(b []byte) error {
+			var from, to float64
+			_, err := fmt.Sscan(string(b), &from, &to)
+			k.From, k.To = time.UnixMicro(int64(from*1e6)), time.UnixMicro(int64(to*1e6))
+			if err == nil && (!strings.HasSuffix(string(b), "\n") || k.To.Before(k.From)) {
+				err = errors.New("not two times in order and a newline")
+			}
+			return err
+		})
+	}
 	var log string
 	read(kamailioLog, func(b []byte) error {
 		log = string(b)
@@ -122,7 +152,9 @@ func relayOff(log, line string) bool {
 // If the executor disabled the relay before the refusal, no rollback can go
 // out, and the run does not show one. A run in which Kamailio went wrong
 // whatever the kill did, or the killed relay's block is not quarantined, has
-// no void precondition row, which would hide that. log is Kamailio's.
+// no void precondition row, which would hide that. log is Kamailio's. A Held
+// reply ends the relay after the rollback, and the rest is the same. If
+// Kamailio sent no rollback, there is no reply to hold, and the run fails.
 func NG15Killed(r Run, k Kill, log string) (obs []g1.Observation, notes []string) {
 	const kase = "ng15"
 	_, cs, c := r.setUp(m13Length)
@@ -162,15 +194,18 @@ func NG15Killed(r Run, k Kill, log string) (obs []g1.Observation, notes []string
 	refusal, refused := fromUA(r.B.Name, func(m sipmsg.Message) bool { return m.Status >= 300 })
 
 	// The kill is the driver's to place.
-	killed := r.unread(killFile, killTimesFile)
+	killed := r.unread(k.files()...)
 	recorded := len(killed) == 0
 	if recorded {
 		switch {
+		case !k.Alive && k.Held:
+			killed = append(killed, "the gate held no reply to a rollback")
 		case !k.Alive:
 			killed = append(killed, "the relay's "+k.Comm+" was gone before the kill")
 		case c.Relay.Name == "":
 			killed = append(killed, "the call's relay is not known, so neither is where the kill fell")
-		case len(offers) == 0 || !offers[0].At.Before(k.From) || len(rollbacks) > 0 && !k.To.Before(rollbacks[0].At):
+		case k.Held && len(rollbacks) > 0:
+		case !k.Held && (len(offers) == 0 || !offers[0].At.Before(k.From) || len(rollbacks) > 0 && !k.To.Before(rollbacks[0].At)):
 			killed = append(killed, "the kill did not fall between the re-INVITE's offer and its rollback")
 		case len(rollbacks) == 0 && !refused && final(r.B.SIP, true, cs[0]).Status < 300:
 			killed = append(killed, "ua-b refused no re-INVITE, so no rollback was due")
@@ -179,8 +214,9 @@ func NG15Killed(r Run, k Kill, log string) (obs []g1.Observation, notes []string
 		}
 	}
 
-	// What Kamailio did wrong whatever the kill did.
-	if len(voids) == 0 && len(offers) == 0 && recorded && k.Alive && invited && invite.At.Before(k.From) {
+	// What Kamailio did wrong whatever the kill did. The gate can hold only
+	// the reply to a rollback that Kamailio sent.
+	if len(voids) == 0 && len(offers) == 0 && invited && (k.Held || recorded && k.Alive && invite.At.Before(k.From)) {
 		wrong = append(wrong, "Kamailio sent no offer for the re-INVITE")
 	}
 	if len(voids) == 0 && len(rollbacks) > 0 && refused && rollbacks[0].At.Before(refusal.At) {
@@ -192,6 +228,9 @@ func NG15Killed(r Run, k Kill, log string) (obs []g1.Observation, notes []string
 		voids = append(voids, r.unread(kamailioLog)...)
 		if relayOff(log, "<script>: "+unknown+" ci="+c.ID) {
 			voids = append(voids, "the relay was disabled in Kamailio before the refusal")
+		}
+		if k.Held && refused && len(voids) == 0 {
+			wrong, missing = append(wrong, missing...), nil
 		}
 	default:
 		for _, key := range []string{"dra-claim-uid", "dra-relay-epoch"} {
@@ -255,7 +294,7 @@ func NG15Killed(r Run, k Kill, log string) (obs []g1.Observation, notes []string
 		voids = append(voids, "the epoch of the call's relay is not known")
 	}
 	// The quarantine is due wherever in the call the kill fell.
-	if len(missing) > 0 && len(voids) == 0 && k.Alive && len(r.unread(killFile)) == 0 {
+	if len(missing) > 0 && len(voids) == 0 && k.Alive && len(r.unread(k.files()[0])) == 0 {
 		wrong = append(wrong, missing...)
 		fails, missing, voids = missing, nil, killed
 	}
