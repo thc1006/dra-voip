@@ -85,6 +85,8 @@ subcommands:
   ua-nat-up    put ua-a's network namespace on ua-1 behind a NAT that
             keeps its port
   ua-nat-down  remove that NAT; revert does too
+            The ua-nat commands take the lab lock, or with -lock-fd N the
+            one their parent holds on fd N
 
 Exit status: 0 on success, 1 on failure, 2 for a usage error.`
 
@@ -138,7 +140,7 @@ func parseFlags(name string, args []string) (flags, error) {
 	if name == "worker-snapshot" {
 		fs.BoolVar(&f.memory, "memory", false, "")
 	}
-	if strings.HasSuffix(name, "-worker-c") {
+	if strings.HasSuffix(name, "-worker-c") || strings.HasPrefix(name, "ua-nat-") {
 		fs.IntVar(&f.lockFD, "lock-fd", -1, "")
 	}
 	if name == "join-worker-c" {
