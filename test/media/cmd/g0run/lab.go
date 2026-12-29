@@ -58,7 +58,7 @@ With -reverted, FILE is where the driver keeps the output of labctl
 worker-revert when it reverts a worker while the call goes on: run.json
 then names that VM, whose own readings go with the revert.
 lab variant runs the call as item C, variant V, of the G0b baseline, X01,
-M15-P2, N01, N02, M04, M10, M11, M16, M17, NG05 or NG11, with FILE's
+M15-P2, N01, N02, M04, M10, M11, M16, M17, NG05, NG11 or F05, with FILE's
 sha256 and the seed N, random by default. X01 needs -g2 and -purpose check
 or formal, M15-P2 -g2 and -purpose check, and the others run only with
 -purpose formal. It writes checks.txt in place of smoke.txt. g0run suite
@@ -155,7 +155,7 @@ func parseLab(args []string) (labArgs, error) {
 			return a, fmt.Errorf("lab variant needs -purpose baseline, check, calibration, robustness or formal, not %q", purpose)
 		case caseID == "X01" && purpose != "check" && purpose != "formal":
 			return a, fmt.Errorf("lab variant -case X01 runs only with -purpose check or formal, not %q: X01 is in no G0b baseline", purpose)
-		case slices.Contains([]string{"N01", "N02", "M04", "M10", "M11", "M16", "M17", "NG05", "NG11"}, caseID) && purpose != "formal":
+		case slices.Contains([]string{"N01", "N02", "M04", "M10", "M11", "M16", "M17", "NG05", "NG11", "F05"}, caseID) && purpose != "formal":
 			return a, fmt.Errorf("lab variant -case %[1]s runs only with -purpose formal, not %[2]q: %[1]s is no G0b item of run.json", caseID, purpose)
 		case (caseID == "M10" || caseID == "M11") != (ready != ""):
 			return a, errors.New("lab variant needs -ready for M10 and M11, and for them alone")
