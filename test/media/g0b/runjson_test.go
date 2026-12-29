@@ -804,12 +804,13 @@ func writeTaps(t *testing.T, dir string, start time.Time, udps map[string][]capt
 // holding udps.
 func writeCapture(t *testing.T, dir, iface string, start time.Time, udps []capture.UDP) {
 	t.Helper()
-	pcap, stderr, _, record := captureFiles(dir, iface)
+	pcap, stderr, exit, record := captureFiles(dir, iface)
 	writeFile(t, pcap, string(pcapOf(t, udps)))
 	writeFile(t, stderr, fmt.Sprintf("tcpdump: listening on %s, link-type EN10MB (Ethernet)\n%d packets captured\n0 packets dropped by kernel\n",
 		iface, len(udps)))
-	writeFile(t, record, fmt.Sprintf(`{"Start":%q,"End":%q,"Argv":["sudo","tcpdump","--immediate-mode"]}`,
-		start.Format(time.RFC3339Nano), start.Add(time.Minute).Format(time.RFC3339Nano)))
+	writeFile(t, exit, "0\n")
+	writeFile(t, record, fmt.Sprintf(`{"Start":%q,"SignalAt":%q,"End":%q,"Argv":["sudo","tcpdump","--immediate-mode"]}`,
+		start.Format(time.RFC3339Nano), start.Add(59*time.Second).Format(time.RFC3339Nano), start.Add(time.Minute).Format(time.RFC3339Nano)))
 }
 
 // tapCall is ua-a calling callee through relay-1 for 2 s from t0, as each

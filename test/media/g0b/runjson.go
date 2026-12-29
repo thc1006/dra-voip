@@ -181,6 +181,9 @@ func Evidence(s Session, d Deps, rc RunContext, c g0a.Call) (runjson.Run, error)
 		if err := relayCaptures(&r, rc.Dir, d.Lab, t, jc, n); err != nil {
 			return r, err
 		}
+		if s.Item.overDTLS() && s.Item.Netem != nil {
+			excuseHandshakes(&r, rc.Dir, d.Lab, t, jc, s.Item.Netem.Hold()+handshakeSlack)
+		}
 	}
 	if r.UAs != nil {
 		recorded := func(ua string) bool {

@@ -29,13 +29,16 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/thc1006/dra-voip/test/media/baseline"
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/oracle"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/srtp"
+	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
 // rtcpOf is the RTCP address of the RTP address at.
@@ -381,5 +384,158 @@ func TestJudgeFormalDTLS(t *testing.T) {
 			t.Errorf("verdict %+v, judgments %+v; want %s", r.Verdict, r.Judgments, want)
 		}
 		writeFile(t, filepath.Join(dir, "ua-b", "out", "pjsua.log"), pjsuaEnd)
+	}
+}
+
+// In M01-DTLS the time that netem held a handshake datagram to a UA is no
+// part of that UA's pause while the captures agree on its leg; any other
+// pause, and any other case, stays.
+func TestEvidenceHandshakePause(t *testing.T) {
+	top := topology.G0b()
+	a, b := netip.AddrPortFrom(top.UAs[0].IP, 4000), netip.AddrPortFrom(top.UAs[1].IP, 4000)
+	forA, forB := netip.AddrPortFrom(top.Relays[0].IP, 20002), netip.AddrPortFrom(top.Relays[0].IP, 20000)
+	t0 := time.Date(2026, 12, 7, 12, 0, 15, 0, time.UTC) // 10 s into evidenceRun's
+	at := func(ms int) time.Time { return t0.Add(time.Duration(ms) * time.Millisecond) }
+	type captures = map[string][]capture.UDP
+	put := func(c captures, ms int, src, dst netip.AddrPort, payload []byte, vms ...string) {
+		for _, vm := range vms {
+			c[vm] = append(c[vm], capture.UDP{At: at(ms), Src: src, Dst: dst, Payload: payload})
+		}
+	}
+	// lose drops what vm's capture has at each of ms.
+	lose := func(vm string, ms ...int) func(captures) {
+		return func(c captures) {
+			c[vm] = slices.DeleteFunc(c[vm], func(u capture.UDP) bool {
+				return slices.ContainsFunc(ms, func(ms int) bool { return u.At.Equal(at(ms)) })
+			})
+		}
+	}
+	// relayRTP is an RTP packet from the relay to ua-b that only vms hold.
+	relayRTP := func(vms ...string) func(captures) {
+		return func(c captures) { put(c, 250, forB, b, []byte{0x80, 2}, vms...) }
+	}
+	const (
+		none   = "bridge 0, tap-lm-worker-a 0, tap-lm-ua-1 0, tap-lm-ua-2 0, incomplete [tap-lm-worker-b]"
+		all    = "incomplete [bridge tap-lm-worker-a tap-lm-worker-b tap-lm-ua-1 tap-lm-ua-2]"
+		every  = "bridge 2, tap-lm-worker-a 2, tap-lm-ua-1 2, tap-lm-ua-2 2, " + all
+		callee = "incomplete [bridge tap-lm-worker-a tap-lm-worker-b tap-lm-ua-2]"
+		ofB    = "bridge 2, tap-lm-worker-a 2, tap-lm-ua-1 0, tap-lm-ua-2 2, " + callee
+		caller = "incomplete [tap-lm-worker-a tap-lm-worker-b tap-lm-ua-1]"
+	)
+	for _, tc := range []struct {
+		name, caseID string
+		netem        *lab.Netem
+		sentB, rtp   int // ms from the INVITE to the first datagram to ua-b and to the RTP
+		edit         func(captures)
+		want         string
+	}{
+		{"handshake", "M01-DTLS", &FormalNetem, 50, 340, nil, none},
+		{"no DTLS case", "F05", &FormalNetem, 50, 340, nil, every},
+		{"no netem", "M01-DTLS", nil, 50, 340, nil, every},
+		{"netem of 10 ms", "M01-DTLS", &lab.Netem{DelayMs: 10}, 50, 340, nil, every},
+		{"RTP 150 ms later", "M01-DTLS", &FormalNetem, 50, 490, nil, "bridge 1, tap-lm-worker-a 1, tap-lm-ua-1 1, tap-lm-ua-2 1, " + all},
+		{"held 225 ms", "M01-DTLS", &FormalNetem, -35, 340, nil, none},
+		{"held 226 ms", "M01-DTLS", &FormalNetem, -36, 340, nil, "bridge 1, tap-lm-worker-a 1, tap-lm-ua-1 0, tap-lm-ua-2 1, " + callee},
+		{"other payloads at ua-a's tap", "M01-DTLS", &FormalNetem, 50, 340, func(c captures) {
+			for i, u := range c["ua-1"] {
+				if u.Src == forA && u.At.Before(at(340)) {
+					c["ua-1"][i].Payload = []byte{22, 9}
+				}
+			}
+		}, "bridge 0, tap-lm-worker-a 2, tap-lm-ua-1 2, tap-lm-ua-2 0, " + caller},
+		{"plain RTP before the handshake", "M01-DTLS", &FormalNetem, 50, 340, func(c captures) {
+			put(c, 100, a, forA, []byte{0x80}, "worker-a", "ua-1", "bridge")
+		}, "bridge 0, tap-lm-worker-a 1, tap-lm-ua-1 2, tap-lm-ua-2 0, " + caller},
+		{"relay's tap lost the UAs' datagrams", "M01-DTLS", &FormalNetem, 50, 340, lose("worker-a", 192, 202),
+			"bridge 2, tap-lm-worker-a 1, tap-lm-ua-1 2, tap-lm-ua-2 2, " + all},
+		{"ua-b's tap lost one", "M01-DTLS", &FormalNetem, 50, 340, lose("ua-2", 192),
+			"bridge 2, tap-lm-worker-a 2, tap-lm-ua-1 0, tap-lm-ua-2 1, " + callee},
+		{"bridge lost one", "M01-DTLS", &FormalNetem, 50, 340, lose("bridge", 192),
+			"bridge 1, tap-lm-worker-a 2, tap-lm-ua-1 0, tap-lm-ua-2 2, " + callee},
+		{"relay's RTP not at its tap", "M01-DTLS", &FormalNetem, 50, 340, relayRTP("ua-2", "bridge"), ofB},
+		{"relay's RTP not at ua-b's tap", "M01-DTLS", &FormalNetem, 50, 340, relayRTP("worker-a", "bridge"), ofB},
+		{"relay's RTP not at the bridge", "M01-DTLS", &FormalNetem, 50, 340, relayRTP("worker-a", "ua-2"), ofB},
+		{"ua-b's RTCP not at the relay's tap", "M01-DTLS", &FormalNetem, 50, 340, func(c captures) {
+			put(c, 250, rtcpOf(b), rtcpOf(forB), []byte{22, 6}, "ua-2", "bridge")
+		}, ofB},
+		{"another port of the relay not at its tap", "M01-DTLS", &FormalNetem, 50, 340, func(c captures) {
+			put(c, 250, netip.AddrPortFrom(forB.Addr(), 30000), b, []byte{22, 6}, "ua-2", "bridge")
+		}, ofB},
+		{"other ports at the relay's tap", "M01-DTLS", &FormalNetem, 50, 340, func(c captures) {
+			put(c, 250, rtcpOf(forB), rtcpOf(b), []byte{22, 6}, "ua-2", "bridge")
+			put(c, 250, forB, rtcpOf(b), []byte{22, 6}, "worker-a")
+		}, ofB},
+		{"handshake on another port", "M01-DTLS", &FormalNetem, 50, 490, func(c captures) {
+			put(c, 330, forB, rtcpOf(b), []byte{22, 6}, "worker-a", "bridge")
+			put(c, 480, forB, rtcpOf(b), []byte{22, 6}, "ua-2")
+			put(c, 330, rtcpOf(forB), b, []byte{22, 7}, "worker-a", "bridge")
+			put(c, 480, rtcpOf(forB), b, []byte{22, 7}, "ua-2")
+		}, "bridge 1, tap-lm-worker-a 1, tap-lm-ua-1 1, tap-lm-ua-2 1, " + all},
+		{"at ua-a's tap before the relay's", "M01-DTLS", &FormalNetem, 50, 340, func(c captures) {
+			lose("ua-1", 200)(c)
+			put(c, 59, forA, a, []byte{22, 1}, "ua-1")
+		}, "bridge 0, tap-lm-worker-a 2, tap-lm-ua-1 2, tap-lm-ua-2 0, " + caller},
+		{"no RTP from ua-b", "M01-DTLS", &FormalNetem, 50, 340, func(c captures) {
+			for vm := range c {
+				c[vm] = slices.DeleteFunc(c[vm], func(u capture.UDP) bool { return u.Src == b && u.Payload[0] == 0x80 })
+			}
+		}, ofB},
+	} {
+		s, d, rc := evidenceRun(t)
+		s.Item = &Item{Item: baseline.Item{CaseID: tc.caseID}, Netem: tc.netem}
+		udps := tapCall(t0, "ua-b")
+		for vm := range udps {
+			udps[vm] = slices.DeleteFunc(udps[vm], func(u capture.UDP) bool { return u.Payload[0] == 0x80 && u.At.Before(at(tc.rtp)) })
+		}
+		for _, f := range []struct {
+			vm         string
+			src, dst   netip.AddrPort
+			sent, seen int
+			payload    []byte
+		}{
+			{"ua-1", forA, a, 60, 200, []byte{22, 1}},
+			{"ua-1", forA, a, 204, 330, []byte{20, 2}},
+			{"ua-2", forB, b, tc.sentB, 190, []byte{22, 1}},
+			{"ua-2", forB, b, 194, 325, []byte{22, 2}},
+			{"ua-2", forB, b, 196, 300, []byte{22, 3}},
+			{"ua-2", forB, b, 330, 480, []byte{0x80, 1}}, // RTP is no handshake
+		} {
+			put(udps, f.sent, f.src, f.dst, f.payload, "worker-a")
+			put(udps, f.seen, f.src, f.dst, f.payload, f.vm)
+		}
+		put(udps, 202, a, forA, []byte{22, 4}, "worker-a", "ua-1")
+		put(udps, 192, b, forB, []byte{22, 5}, "worker-a", "ua-2")
+		for ms := 1000; ms < 1300; ms += 20 { // tapCall's ua-b pauses there
+			put(udps, ms, b, forB, []byte{0x80}, "worker-a", "ua-2")
+		}
+		put(udps, 2010, forA, a, []byte{0x80}, "worker-a") // a whole capture goes on after the BYE
+		udps["bridge"] = slices.Concat(udps["cp"], udps["worker-a"])
+		if tc.edit != nil {
+			tc.edit(udps)
+		}
+		for vm := range udps {
+			slices.SortStableFunc(udps[vm], func(x, y capture.UDP) int { return x.At.Compare(y.At) })
+		}
+		writeTaps(t, rc.Dir, at(-5000), udps)
+		writeCapture(t, rc.Dir, lab.MediaBridge, at(-5000), udps["bridge"])
+		r, err := Evidence(s, d, rc, evidenceCall)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, h := range r.CaptureHealth {
+			if h.Continuity.Control != "" {
+				got = append(got, fmt.Sprintf("%s %d", h.Capture, len(h.Continuity.Gaps)))
+			}
+		}
+		if len(r.Directions) != 2 {
+			t.Errorf("%s: %d directions, want 2", tc.name, len(r.Directions))
+		}
+		for _, dir := range r.Directions {
+			g := fmt.Sprintf("%s, incomplete %v", strings.Join(got, ", "), dir.Loss.EndToEnd.CaptureIncomplete)
+			if g != tc.want {
+				t.Errorf("%s, %s to %s: pauses %s; want %s", tc.name, dir.From, dir.To, g, tc.want)
+			}
+		}
 	}
 }
