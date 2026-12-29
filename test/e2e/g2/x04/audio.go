@@ -63,6 +63,7 @@ func CallCAudio(dir, variant string) (g1.Observation, error) {
 
 // ears are what the UAs of a run's calls heard, with what judges it.
 type ears struct {
+	dir    string
 	calls  map[string]placed
 	sides  map[string][2]side
 	bridge []capture.UDP
@@ -78,7 +79,7 @@ type ears struct {
 // readEars reads the calls of a run of variant in dir. What it cannot
 // read is in voids, or in holes if only silent needs it.
 func readEars(dir, variant string) *ears {
-	e := &ears{calls: map[string]placed{}, sides: map[string][2]side{}}
+	e := &ears{dir: dir, calls: map[string]placed{}, sides: map[string][2]side{}}
 	calls, err := placedCalls(dir, variant)
 	if err != nil {
 		e.holes = append(e.holes, g0a.MaskText(dir, err.Error()))
@@ -112,8 +113,10 @@ func readEars(dir, variant string) *ears {
 // sends for minTalk without a pause, less an edge on each side. What a UA
 // does not hear in a stall of the driver, or when its stalls are unknown,
 // says nothing of the relay, and neither does a recording that may lack a
-// part. The time outside the stalls is judged on its own.
+// part. The time outside the stalls is judged on its own. An exit status
+// of the call other than 0 is a void beside that.
 func (e *ears) hear(name string, w lab.Window) {
+	e.voids = append(e.voids, callExit(e.dir, name)...)
 	for _, s := range e.sides[name] {
 		if len(s.In) == 0 && len(s.Out) > 0 {
 			e.silent(e.calls[name], s)

@@ -81,6 +81,12 @@ func TestAudio(t *testing.T) {
 		{"ua-a recorded no RTP in call c", "c-caller", noRTP, threeCalls(), 0, 0, "void ua-a recorded no RTP in call c", "void ua-a recorded no RTP in call c"},
 		{"call c of 3 s", "c-caller", func(t *testing.T, d string) { writeCall(t, filepath.Dir(filepath.Dir(d)), "c", 250) }, threeCalls(), 0, 0,
 			"void ua-d did not send for 3s in call b", "void ua-b did not send for 3s in call c"},
+		{"call c's UAs ended with 1", "c-caller", func(t *testing.T, d string) {
+			labfake.WriteFiles(t, map[string]string{filepath.Join(d, "..", "..", "calls", "c", "exit"): "1\n"})
+		}, threeCalls(), 0, 0, "void the exit status of call c", "void the exit status of call c"},
+		{"call a's UAs ended with 1", "c-caller", func(t *testing.T, d string) {
+			labfake.WriteFiles(t, map[string]string{filepath.Join(d, "..", "..", "calls", "a", "exit"): "1\n"})
+		}, threeCalls(), 0, 0, "void the exit status of call a", "holds"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := run(tc.udps, tc.skip, tc.until)
@@ -93,7 +99,7 @@ func TestAudio(t *testing.T) {
 			}
 		})
 	}
-	files := []string{"steps.txt", "ua/c-callee/rtp-out.tsv", "ua/c-callee/recv.wav"}
+	files := []string{"steps.txt", "calls/c/exit", "ua/c-callee/rtp-out.tsv", "ua/c-callee/recv.wav"}
 	whole := func() string { return run(threeCalls(), 0, 0) }
 	lackingFiles(t, whole, presence, append(files, "ua/a-callee/rtp-in.tsv")...)
 	lackingFiles(t, whole, callC, files...)
@@ -111,8 +117,8 @@ func TestAudio(t *testing.T) {
 		return dir
 	}
 	lackingFiles(t, stalled, callC, "capture/bridge.pcap", "heartbeat.txt", "steps.txt")
-	stillFails(t, silent, presence, "steps.txt", "ua/b-callee/recv.wav", "ua/c-callee/rtp-out.tsv")
-	stillFails(t, silent, callC, "ua/c-callee/recv.wav")
+	stillFails(t, silent, presence, "steps.txt", "calls/b/exit", "ua/b-callee/recv.wav", "ua/c-callee/rtp-out.tsv")
+	stillFails(t, silent, callC, "calls/c/exit", "ua/c-callee/recv.wav")
 }
 
 // Call c lasts from 11 s to 41 s without a hold, and the driver stalls
