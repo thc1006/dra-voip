@@ -139,7 +139,7 @@ func writeStage(t *testing.T, lab []string, calls string) {
 	for _, e := range lab {
 		if stage, ok := strings.CutPrefix(e, "STAGE="); ok {
 			labfake.WriteFiles(t, map[string]string{filepath.Join(stage, "bin", "x04"): "#!/bin/sh\necho \"x04 $*\" >>" + calls + `
-case $1 in steps) [ "$2" != hold ] || exit 2; printf '%s\n' $FAKE_STEPS ;; guard) cat >/dev/null; exit ${FAKE_GUARD:-0} ;; esac
+case $1 in steps) [ "$2" != hold ] || exit 2; printf '%s\n' $FAKE_STEPS ;; uas) printf '%s\n' "$2-1" "$2-2" ;; guard) cat >/dev/null; exit ${FAKE_GUARD:-0} ;; esac
 `, filepath.Join(stage, "bin", "labcap"): "#!/bin/bash\ntrap 'echo \"labcap stopped\" >>" + calls + `; kill $!; exit 1' TERM
 echo "labcap $*" >>` + calls + `
 [ -n "${FAKE_NO_READY:-}" ] || { mkdir -p "$4/capture" && : >"$4/capture/ready"; }
@@ -226,21 +226,17 @@ func TestX04Lab(t *testing.T) {
 	}
 }
 
-// Only a formal run of M12, or a check that asks for it, has netem on the UAs,
-// on the RTP ports of both calls.
+// Only a formal run, or a check that asks for it, has netem, on what x04 uas
+// prints for the variant.
 func TestX04LabNetem(t *testing.T) {
-	for _, tc := range []struct {
-		env  string
-		want bool
-	}{
-		{"X04_VARIANT=replay G3_PURPOSE=formal", true},
-		{"X04_VARIANT=replay G3_PURPOSE=check X04_NETEM=1", true},
-		{"X04_VARIANT=replay G3_PURPOSE=check", false},
-		{"X04_VARIANT=main G3_PURPOSE=formal", false},
+	for _, tc := range []struct{ env, want string }{
+		{"X04_VARIANT=replay G3_PURPOSE=formal", "/ssh -netem replay-1,replay-2\n"},
+		{"X04_VARIANT=main G3_PURPOSE=check X04_NETEM=1", "/ssh -netem main-1,main-2\n"},
+		{"X04_VARIANT=main G3_PURPOSE=check", "/ssh\n"},
 	} {
 		calls, _, ok := driver(t, `mkdir "$out/lab"; `+tc.env+` test/e2e/g2/x04lab.sh "$out/lab"`)
-		if !ok || strings.Contains(calls, "/ssh -netem ua-a,ua-b,ua-a:4100,ua-b:4100\n") != tc.want || strings.Contains(calls, "-netem") != tc.want {
-			t.Errorf("%s: ok %t, calls\n%s\nwant netem from labcap: %t", tc.env, ok, calls, tc.want)
+		if !ok || !strings.Contains(calls, tc.want) {
+			t.Errorf("%s: ok %t, calls\n%s\nwant labcap's end %q", tc.env, ok, calls, tc.want)
 		}
 	}
 }

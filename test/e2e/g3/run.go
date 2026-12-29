@@ -33,6 +33,7 @@ import (
 
 	"github.com/thc1006/dra-voip/internal/proc/proctest"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
+	"github.com/thc1006/dra-voip/test/e2e/g2/x04"
 	"github.com/thc1006/dra-voip/test/media/g0b"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
@@ -301,8 +302,12 @@ func judgeOf(id string, r g1.VariantRun) func(dir string) ([]g1.Observation, err
 	switch id {
 	case "M06", "M08", "M09", "M09-MVP", "M13", "M14", "M19", "NG12", "NG13", "NG14": // sipcaselab.sh runs them
 		judge = withNetem(id, r.Purpose == "formal", judge, "ua-a", "ua-b")
-	case "M12": // x04lab.sh runs it, with its second call on a port of its own
-		judge = withNetem(id, r.Purpose == "formal", judge, "ua-a", "ua-b", "ua-a:4100", "ua-b:4100")
+	case "M12", "X04": // x04lab.sh runs them
+		uas, err := x04.CallUAs(string(r.Variant))
+		if err != nil {
+			return func(string) ([]g1.Observation, error) { return nil, err }
+		}
+		judge = withNetem(id, r.Purpose == "formal", judge, uas...)
 	}
 	if !slices.ContainsFunc(r.Observations, func(o g1.Observation) bool { return o.Kind == guardsKind && o.Result == "fail" }) {
 		return judge

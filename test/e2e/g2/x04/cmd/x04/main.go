@@ -16,10 +16,12 @@ limitations under the License.
 
 // Command x04 is the Go side of X04's and M12's lab driver,
 // test/e2e/g2/x04lab.sh: steps prints the steps of a variant, one a line;
+// uas the UAs of its calls, each with its RTP port;
 // guard reads a list of every SetAuthority on stdin and exits 0 when
 // x04.Guard holds for CLAIM and EPOCH, else 1 with the reasons.
 //
 //	x04 steps VARIANT
+//	x04 uas VARIANT
 //	x04 guard CLAIM EPOCH
 package main
 
@@ -33,7 +35,7 @@ import (
 	"github.com/thc1006/dra-voip/test/e2e/g2/x04"
 )
 
-const usage = "usage: x04 steps VARIANT | x04 guard CLAIM EPOCH"
+const usage = "usage: x04 steps VARIANT | x04 uas VARIANT | x04 guard CLAIM EPOCH"
 
 func main() { os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr)) }
 
@@ -50,16 +52,17 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 		return 0
 	}
-	if len(args) != 2 || args[0] != "steps" {
+	list := map[string]func(string) ([]string, error){"steps": x04.Steps, "uas": x04.CallUAs}
+	if len(args) != 2 || list[args[0]] == nil {
 		_, _ = fmt.Fprintln(stderr, usage)
 		return 2
 	}
-	steps, err := x04.Steps(args[1])
+	lines, err := list[args[0]](args[1])
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "x04: %v\n%s\n", err, usage)
 		return 2
 	}
-	for _, s := range steps {
+	for _, s := range lines {
 		if _, err := fmt.Fprintln(stdout, s); err != nil {
 			_, _ = fmt.Fprintf(stderr, "x04: %v\n", err)
 			return 1
