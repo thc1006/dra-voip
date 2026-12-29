@@ -32,8 +32,8 @@ set -o errexit -o nounset -o pipefail
 }
 # shellcheck source=test/e2e/g2/gatefault.sh
 source "$(dirname "${BASH_SOURCE[0]}")/gatefault.sh"
-# Eight UAs: c3's are up beside those of c1, c2 and c5.
-case_id=M05 judged=M05 g2_relays=1 drv_uas=8
+# Ten UAs: those of c3 and c4 are up beside those of c1, c2 and c5.
+case_id=M05 judged=M05 g2_relays=1 drv_uas=10
 
 # mark WHAT N writes the line "WHAT N" to OUT_DIR/trigger.log.
 mark() { echo "$(date +%s%N) $1 $2" >>"$out/trigger.log"; }
@@ -41,12 +41,13 @@ mark() { echo "$(date +%s%N) $1 $2" >>"$out/trigger.log"; }
 # place CALL TRY CALLER CALLEE places try TRY of CALL from UA CALLER to
 # UA CALLEE with sipcase in the background, in OUT_DIR/CALL-TRY, until the
 # exit stops it. The invite step gets a Call-ID of its own that starts
-# "m05CALL-", for c3 one that r_first chose.
+# "m05CALL-", for c3 and c4 one that
+# r_first chose.
 place() {
   local d=$out/$1-$2 id side scripts=()
   mkdir -p "$d/scripts"
   id=m05$1-$2-$(date +%s%N)
-  [[ $1 != c3 ]] || id=$(r_first "m05$1-$2-")
+  [[ $1 != c[34] ]] || id=$(r_first "m05$1-$2-")
   for side in a b; do
     scripts+=("-$side" "")
     [[ -e $root/test/media/sipua/testdata/m05-$1-ua-$side.json ]] || continue
@@ -113,7 +114,8 @@ r2_bound=60
 
 # calls_up runs steps 1 to 4: c1 placed on R, the only candidate; on its
 # media c2's INVITE and c5's call; on c2's 180 and c5's 200 relay-2
-# added; once it is a candidate and c3's UAs are up, c5's BYE.
+# added; once it is a candidate and the callers of c3 and c4 are up, c5's
+# BYE.
 calls_up() {
   local t
   mark trigger 1
@@ -134,8 +136,10 @@ calls_up() {
   relays+=("$ns2 relay-2")
   ((SECONDS - t <= r2_bound)) || fail "relay-2 became a candidate after $((SECONDS - t)) s, over $r2_bound s"
   place c3 1 ua-g ua-h
+  place c4 1 ua-i ua-j
   # sipua makes the file once it is up.
   await 30 "c3's caller" test -e "$out/c3-1/ua-g/out/steps.jsonl"
+  await 30 "c4's caller" test -e "$out/c4-1/ua-i/out/steps.jsonl"
   mark trigger 4
   fire c5-1 c5-bye
   mark action 4
@@ -152,19 +156,29 @@ round_at() {
     fail "dra-voip-node on $worker logged no block that went to Draining"
 }
 
-# to_round ROUND sleeps until 1 s after a round, or not at all up to 0.5 s
-# later. The hold of c3's offer sets off R's drain, which took 2 to 3.3 s
-# to reach the API in two runs, and reaches R in the next round. Kamailio
-# gives up on the offer after 5 s, and from here that round comes after 4.
+# to_round ROUND sleeps until 0.8 s after a round, or not at all up to 0.5 s
+# later. c3's INVITE goes out 0.2 s after that. The hold of c3's offer sets
+# off R's drain, which took 2 to 3.3 s to reach the API in two runs, and
+# reaches R in the next round. Kamailio gives up on the offer after 5 s, and
+# from c3's INVITE that round comes after 4.
 to_round() {
-  local w=$((($1 + 1000000000 - $(date +%s%N)) % 5000000000))
+  local w=$((($1 + 800000000 - $(date +%s%N)) % 5000000000))
   ((w >= 0)) || w=$((w + 5000000000))
   ((w >= 4500000000)) || sleep "$((w / 1000000000)).$(printf %09d $((w % 1000000000)))"
 }
 
-# c3_lands runs step 5: once RTPengine in R answered c5's delete, c3's
-# INVITE goes out, for a planned drain after to_round. If its offer does
-# not reach R, late says so.
+# fire_c4_c3 sends c4's INVITE and 0.2 s later c3's. The gate then reads
+# nothing more until c3 is released, so Kamailio's delete of c4, which
+# comes after the gate's deadline of 0.5 s, waits until then.
+fire_c4_c3() {
+  fire c4-1 c4-invite
+  sleep 0.2
+  fire c3-1 c3-invite
+}
+
+# c3_lands runs step 5: once RTPengine in R answered c5's delete, the
+# INVITEs of c4 and c3 go out, for a planned drain after to_round. If c3's
+# offer does not reach R, late says so.
 c3_lands() {
   local id round=''
   [[ $GATEFAULT_VARIANT == sigterm ]] || round=$(round_at)
@@ -172,7 +186,7 @@ c3_lands() {
   mark trigger 5
   id=$(call_id c3-1)
   [[ -z $round ]] || to_round "$round"
-  fire c3-1 c3-invite
+  fire_c4_c3
   mark action 5
   for _ in {1..50}; do
     if on_r "$id"; then
@@ -211,12 +225,12 @@ after_td() {
 }
 
 # calls_after runs the calls after td: n1 at 3 s, on the UAs of c5, once
-# c3 is stopped; c2 answered at 5 s and ended at 15 s; c1 held at 5 s, resumed at
+# c3 and c4 are stopped; c2 answered at 5 s and ended at 15 s; c1 held at 5 s, resumed at
 # 10 s and ended at 40 s. It stops n1 once c1 and c2 have ended.
 calls_after() {
   after_td 3
-  stop "${placed[c3-1]}"
-  wait "${placed[c3-1]}" "${placed[c5-1]}" || true
+  stop "${placed[c3-1]}" "${placed[c4-1]}"
+  wait "${placed[c3-1]}" "${placed[c4-1]}" "${placed[c5-1]}" || true
   place n1 1 ua-e ua-f
   fire n1-1 n1-invite
   after_td 5
