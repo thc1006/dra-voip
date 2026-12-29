@@ -25,6 +25,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -59,6 +60,8 @@ func fromRelay(ua string, s float64) capture.UDP {
 func loss(from, to string, lost int) runjson.Direction {
 	return runjson.Direction{From: runjson.Name(from), To: runjson.Name(to), Loss: runjson.DirectionLoss{EndToEnd: runjson.LossResult{Lost: lost, Denominator: 100}}}
 }
+
+var errUnread = errors.New("event line 3: unexpected end of JSON input")
 
 // killed is an F01 run in which relay-a's RTPengine was killed at 20 s
 // of two calls from 10 s to 40 s, and relay-a's media stopped then.
@@ -118,6 +121,10 @@ func TestF01Calls(t *testing.T) {
 		}, want: "fail"},
 		{name: "relay-b's block moved", judge: OtherCall, change: func(k *Killed) {
 			k.Record = append(k.Record, events.Event{Kind: "block-state", Realtime: at(21).UnixNano(), Data: []byte(`{"block":"b2","from":"Starting","to":"Cleaning"}`)})
+		}, want: "fail"},
+		{name: "node log not read whole", judge: OtherCall, change: func(k *Killed) { k.Unread = errUnread }, want: "void"},
+		{name: "relay-b's block moved, node log not read whole", judge: OtherCall, change: func(k *Killed) {
+			k.Record, k.Unread = append(k.Record, state("b2", 21, "Starting", "Cleaning")), errUnread
 		}, want: "fail"},
 		{name: "ua-c's call's Kamailio log not read", judge: OtherCall, change: func(k *Killed) {
 			k.Calls.Smoke = append(k.Calls.Smoke, runjson.SmokeCheck{Name: "ua-c's call kamailio log", Error: "open out/logs/dravoip-g0a-kamailio.log: no such file or directory"})
@@ -199,6 +206,16 @@ func TestF01End(t *testing.T) {
 		}, want: "fail"},
 		{name: "another end reason", judge: BlockEnd, change: func(k *Killed) { k.EndReason = "PlannedEnd" }, want: "fail"},
 		{name: "never left Starting", judge: BlockEnd, change: func(k *Killed) { k.Record = k.Record[:2] }, want: "fail"},
+		{name: "never left Starting, node log not read whole", judge: BlockEnd, change: func(k *Killed) {
+			k.Record, k.EndReason, k.Unread = k.Record[:2], "PlannedEnd", errUnread
+		}, want: "void"},
+		{name: "a move not read", judge: BlockEnd, change: func(k *Killed) {
+			k.Record[2], k.Unread = state("b1", 21, "Quarantined", "Cleaning"), errUnread
+		}, want: "void"},
+		{name: "Starting block cleaned, the rest not read", judge: BlockEnd, change: func(k *Killed) { k.Unread = errUnread }, want: "holds"},
+		{name: "Starting block quarantined, the rest not read", judge: BlockEnd, change: func(k *Killed) {
+			k.Record[2], k.Unread = state("b1", 21, "Starting", "Quarantined"), errUnread
+		}, want: "fail"},
 		{name: "Draining at the kill", judge: BlockEnd, change: func(k *Killed) {
 			k.Record = []events.Event{state("b1", 5, "Serving", "Draining"), state("b1", 21, "Draining", "Quarantined")}
 		}, want: "void"},
@@ -304,6 +321,17 @@ func TestF01(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, want: []runjson.JudgmentResult{"holds", "holds", "holds", "void", "holds"}},
+		{name: "relay-b's block moved, then a broken event", change: func(t *testing.T, dir string) {
+			file := filepath.Join(dir, "summary", "node-w.log")
+			log, err := os.ReadFile(file)
+			moved, merr := json.Marshal(state("b2", 23, "Starting", "Cleaning"))
+			if err == nil && merr == nil {
+				err = os.WriteFile(file, slices.Concat(log, []byte(events.Prefix), moved, []byte("\n"+events.Prefix+"{\n")), 0o644)
+			}
+			if err != nil || merr != nil {
+				t.Fatal(err, merr)
+			}
+		}, want: []runjson.JudgmentResult{"holds", "holds", "fail", "holds", "holds"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
