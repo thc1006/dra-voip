@@ -3,7 +3,9 @@
 A release vX.Y.Z publishes the images and binaries of one commit of `main`, and a tag
 chart/X.Y.Z publishes the Helm chart. The workflows `.github/workflows/release.yml` and
 `release-chart.yml` build, push and attest them. A maintainer does the steps below.
-The first release, v0.1.0, is also the first run of either workflow.
+A release candidate has the tags vX.Y.Z-rc.N and chart/X.Y.Z-rc.N and a draft named
+vX.Y.Z-rc.N. It goes through steps 1 to 3 and 5 with these names, but `Chart.yaml` stays
+at X.Y.Z. Its draft is never published.
 
 1. On `main`, set `version` and `appVersion` in `deployments/helm/dra-voip/Chart.yaml` to
    X.Y.Z and merge that.
@@ -23,16 +25,18 @@ The first release, v0.1.0, is also the first run of either workflow.
    attests the files and images, and uploads the files to the draft.
 
    Before it builds anything, it stops unless every core case in `docs/acceptance.md` is
-   PASS. This holds for every release, not only the first. It reads only the table of the
-   tagged commit, so it does not notice a PASS that was reached on an older commit.
+   PASS. This holds for every release, not only the first. For a candidate, it only lists
+   the open core cases in the job summary. The check reads only the table of the tagged
+   commit, so it does not notice a PASS that was reached on an older commit.
 
 4. Read `image-vulnerabilities.json` in the draft and bring the section on the images in
    `docs/known-issues.md` up to date: which images have findings, and whether any has a
    fixed version.
 
-5. Push the tag chart/X.Y.Z on a commit whose chart has version X.Y.Z. The chart workflow
-   checks the attestations of the release's images, sets them in the chart, pushes it to
-   oci://ghcr.io/thc1006/dra-voip/charts and adds it to the draft.
+5. When the release workflow has passed, push the tag chart/X.Y.Z on a commit whose chart
+   has version X.Y.Z. The chart workflow checks the attestations of the release's images,
+   sets them in the chart, pushes it to oci://ghcr.io/thc1006/dra-voip/charts and adds it
+   to the draft.
 
 6. For a first release only: a new GHCR package is private. Make the packages
    dra-voip/dra-voip-node, dra-voip/voip-controller, dra-voip/voip-relay,
