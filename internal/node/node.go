@@ -105,6 +105,7 @@ type Node struct {
 	notMine atomic.Bool                   // another machine owned the record at the last reconcile (row 3); as frozen
 
 	ranges atomic.Pointer[map[string]v1alpha1.AddressPartitionSpec] // by advertised address, as last read
+	unread atomic.Bool                                              // an Available block's is not read yet; entries sets it
 
 	drains map[ids.EpochID]v1alpha1.Drain // as each RelayEpoch asked when last read
 	asks   map[ids.EpochID]evidenceAsk    // for Kamailio's cleaning evidence, by epoch

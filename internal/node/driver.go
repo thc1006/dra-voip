@@ -109,9 +109,10 @@ func (d *Driver) WatchHealthStatus(context.Context, chan<- kubeletplugin.DeviceH
 // as onHost says their localIP is on no interface and Prepare would
 // refuse them, and other, as another authority than this build's grants
 // them. An Available block that inRange refuses is left out too; AddBlocks
-// reports it. Every block of another machine's record is left out (design
-// L418). The baseline build publishes none: its blocks are not granted
-// through DRA.
+// reports it. One whose AddressPartition is not read yet is frozen, and
+// unread says so. Every block of another machine's record is left out
+// (design L418). The baseline build publishes none: its blocks are not
+// granted through DRA.
 func (n *Node) entries(tx *ledgerTx, onHost func(netip.Addr) bool) (out, absent, other []publish.Entry, err error) {
 	if n.notMine.Load() || endpoint.BuildAuthority != endpoint.AuthorityDRA {
 		return nil, nil, nil, nil
@@ -120,6 +121,7 @@ func (n *Node) entries(tx *ledgerTx, onHost func(netip.Addr) bool) (out, absent,
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	unread := false
 	for _, b := range blocks {
 		blk, err := n.blockOf(tx.tx, b.Name)
 		if err != nil {
@@ -142,10 +144,11 @@ func (n *Node) entries(tx *ledgerTx, onHost func(netip.Addr) bool) (out, absent,
 				continue
 			}
 			if err != nil {
-				return nil, nil, nil, err
+				e.Frozen, unread = true, true
 			}
 		}
 		out = append(out, e)
 	}
+	n.unread.Store(unread)
 	return out, absent, other, nil
 }

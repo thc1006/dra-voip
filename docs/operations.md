@@ -362,7 +362,8 @@ it has, which only writes its ranges, and upgrade again with the value on. If an
 has a block on some of its ports, `add-block` fails until that block is retired clean, and
 then asks for `-revocation-ref`: do step 2 for those ports first. A block without a range
 gets a `BlockNotPublished` Event, is not published and takes no claim; a relay that has one
-keeps it. An AddressPartition holds at most 256 ranges, and retired ones stay in it.
+keeps it. After a start of dra-voip-node, an Available block is tainted `Frozen`, and
+`/readyz` answers 503, until the AddressPartition of its address is read. An AddressPartition holds at most 256 ranges, and retired ones stay in it.
 
 To move a range from record A to record B, in this order. *Not yet run from this guide.*
 
