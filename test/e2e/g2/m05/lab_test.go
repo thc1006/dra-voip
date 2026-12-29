@@ -28,10 +28,10 @@ import (
 	"github.com/thc1006/dra-voip/test/media/lab"
 )
 
-// labDriver runs script after sourcing m05lab.sh with the output directory
-// out and a stage and lab state of its own. It returns the output, the
-// stage and the directory of the lab's build.
-func labDriver(t *testing.T, out, script string) (output, stage, build string, err error) {
+// labDriver runs script after sourcing m05lab.sh with env, the output
+// directory out and a stage and lab state of its own. It returns the output,
+// the stage and the directory of the lab's build.
+func labDriver(t *testing.T, out, script string, env ...string) (output, stage, build string, err error) {
 	t.Helper()
 	repo, err := filepath.Abs(filepath.Join("..", "..", "..", ".."))
 	if err != nil {
@@ -51,7 +51,7 @@ func labDriver(t *testing.T, out, script string) (output, stage, build string, e
 		}
 	}
 	cmd := exec.Command("bash", "-c", `source "$1/test/e2e/g2/m05lab.sh" "$2"`+"\n"+script, "lab", repo, out)
-	cmd.Env = append(os.Environ(), "GATEFAULT_VARIANT=planned", "STAGE="+stage, "LAB_STATE="+state)
+	cmd.Env = slices.Concat(os.Environ(), []string{"GATEFAULT_VARIANT=planned", "STAGE=" + stage, "LAB_STATE=" + state}, env)
 	b, err := cmd.CombinedOutput()
 	return string(b), stage, build, err
 }
@@ -116,6 +116,14 @@ func TestLabPlace(t *testing.T) {
 		if !slices.Equal(beside, runs) {
 			t.Errorf("%v starts beside %q, want %q", calls[i], beside, runs)
 		}
+	}
+}
+
+// The hold helper waits 300 s for c3's hit in a formal run too.
+func TestLabHitLimit(t *testing.T) {
+	b, _, _, err := labDriver(t, t.TempDir(), `echo "$hit_limit"`, "G3_PURPOSE=formal", "G3_SERIES=2", "G3_ATTEMPT=3", "G3_SEED=5")
+	if err != nil || b != "300\n" {
+		t.Errorf("hit_limit of a formal run = %q, %v, want 300", b, err)
 	}
 }
 
