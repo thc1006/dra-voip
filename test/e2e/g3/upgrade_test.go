@@ -17,6 +17,7 @@ limitations under the License.
 package g3
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -32,6 +33,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
+	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/media/runjson"
@@ -63,6 +65,8 @@ func stepCluster(images [2]string) Cluster {
 		c.Relays[i].Spec.Containers = []corev1.Container{{Name: "relay", Image: "relay@sha256:b"}}
 	}
 	c.Claims = []resourceapi.ResourceClaim{claim("relay-1", "w", "b1"), claim("relay-2", "w2", "b1"), claim("relay-3", "", "")}
+	c.Claims[1].Namespace, c.Claims[1].UID = "voip-ns2", "u2"
+	c.Claims[1].OwnerReferences = []metav1.OwnerReference{{Kind: "Pod", Name: "relay-2.2"}}
 	c.Relays = append(c.Relays, systemPod("dra-voip-node", "node-w", images[0]), systemPod("dra-voip-node", "node-w2", images[0]),
 		systemPod("voip-controller", "vc-c", images[1]))
 	c.Objects = []v1alpha1.Relay{{ObjectMeta: metav1.ObjectMeta{Namespace: "voip-ns2", Name: "relay-2"},
@@ -457,6 +461,94 @@ func TestUpgradeSchemaRefusal(t *testing.T) {
 	}
 }
 
+// relay-2's first claim, made at 100 s, and what dra-voip-node records of it
+// and of relay-2.2's.
+const (
+	firstClaim  = `{"metadata":{"uid":"u1","creationTimestamp":"1970-01-01T00:01:40Z"}}`
+	unprepared1 = `unprepare-result {"claim":"u1"}`
+	revoked1    = `prepare-result {"claim":"u1","error":"ClaimRevoked: claim u1 was unprepared","retry":false}`
+	prepared1   = `prepare-result {"claim":"u1","cdiID":"dra.voip/endpoint=claim-u1"}`
+	prepared2   = `prepare-result {"claim":"u2","cdiID":"dra.voip/endpoint=claim-u2"}`
+)
+
+// baseLog is the log of a base's dra-voip-node that started at 90 s and recorded
+// evs, each a kind and its data. An empty one was lost.
+func baseLog(evs ...string) string {
+	b := "I1229 00:00:00.000000 1 main.go:1] a line of another kind\n"
+	for i, e := range slices.Concat([]string{`self-check {"failed":null}`}, evs) {
+		if kind, data, ok := strings.Cut(e, " "); ok {
+			at := time.Unix(int64(90+i), 0)
+			b += fmt.Sprintf("%s{\"seq\":%d,\"process\":\"P\",\"bootID\":\"B\",\"boottime\":%d,\"realtime\":%d,\"kind\":%q,\"data\":%s}\n",
+				events.Prefix, i+1, at.UnixNano(), at.UnixNano(), kind, data)
+		}
+	}
+	return b
+}
+
+// upgrade-first-refused is judged alike in a run with steps and in one that
+// ended at relay-2.
+func TestUpgradeFirstRefused(t *testing.T) {
+	good := baseLog(unprepared1, revoked1, revoked1, unprepared1, prepared2)
+	for _, tc := range []struct {
+		name  string
+		log   string
+		claim string // firstClaim if empty
+		want  runjson.JudgmentResult
+		why   string
+	}{
+		{name: "refused", log: good, want: "holds"},
+		{name: "prepared after the Unprepare", log: baseLog(unprepared1, prepared1), want: "fail", why: "gave dra.voip/endpoint=claim-u1 after its Unprepare"},
+		{name: "prepared after a refusal", log: baseLog(unprepared1, revoked1, prepared1), want: "fail", why: "after its Unprepare"},
+		{name: "prepared before and after the Unprepare", log: baseLog(prepared1, unprepared1, prepared1), want: "fail", why: "after its Unprepare"},
+		{name: "prepared after the Unprepare, the log cut", log: baseLog(unprepared1, prepared1) + "unable to retrieve", want: "fail", why: "node-before.log: "},
+		{name: "prepared after the Unprepare, an event lost", log: baseLog(unprepared1, "", prepared1), want: "fail", why: "not whole"},
+		{name: "prepared before the Unprepare", log: baseLog(prepared1, unprepared1, revoked1), want: "void", why: "no Unprepare of claim u1 succeeded before"},
+		{name: "the Unprepare failed", log: baseLog(`unprepare-result {"claim":"u1","error":"busy"}`, prepared1), want: "void", why: "no Unprepare of claim u1"},
+		{name: "no Prepare", log: baseLog(unprepared1, prepared2), want: "void", why: "no Prepare of claim u1"},
+		{name: "refused for another reason", log: baseLog(unprepared1, `prepare-result {"claim":"u1","error":"BlockHeld: b1"}`), want: "void", why: "not ClaimRevoked"},
+		{name: "an event lost", log: baseLog(unprepared1, revoked1, "", prepared2), want: "void", why: "not whole"},
+		{name: "a record from after the claim", log: good, claim: strings.Replace(firstClaim, "01:40", "01:20", 1), want: "void", why: "begins after the claim"},
+		{name: "the log empty", want: "void", why: "no events"},
+		{name: "the log cut", log: good[:len(good)-9], want: "void", why: "node-before.log: "},
+		{name: "the claim cut", log: good, claim: firstClaim[:20], want: "void", why: "claim-relay-2.json: "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, dir := range []string{writeUpgrade(t, upgraded(baseImages, headImages)), writeStop(t, nil, nil)} {
+				for name, s := range map[string]string{"node-before.log": tc.log, "claim-relay-2.json": cmp.Or(tc.claim, firstClaim)} {
+					if err := os.WriteFile(filepath.Join(dir, name), []byte(s), 0o644); err != nil {
+						t.Fatal(err)
+					}
+				}
+				obs, err := JudgeUpgrade(dir)
+				i := slices.IndexFunc(obs, func(o g1.Observation) bool { return o.Kind == "upgrade-first-refused" })
+				if err != nil || i < 0 || obs[i].Result != tc.want || !strings.Contains(fmt.Sprint(obs[i].Reasons), tc.why) {
+					t.Errorf("JudgeUpgrade() = %+v, %v, want upgrade-first-refused %s with %q", obs, err, tc.want, tc.why)
+				}
+			}
+		})
+	}
+}
+
+// The log of a run with steps has to go on past relay-2's first claim.
+func TestUpgradeFirstRefusedEndsEarly(t *testing.T) {
+	const prepare1 = `prepare {"claims":["u1"]}`
+	for name, log := range map[string]string{
+		"after a refusal":                      baseLog(unprepared1, revoked1),
+		"after another claim's Prepare":        baseLog(unprepared1, revoked1, `prepare-result {"claim":"u3","cdiID":"dra.voip/endpoint=claim-u3"}`),
+		"after a refusal of relay-2.2":         baseLog(unprepared1, revoked1, `prepare-result {"claim":"u2","error":"BlockHeld: b1"}`),
+		"in a later Prepare of the claim":      baseLog(unprepared1, revoked1, prepared2, prepare1),
+		"after a later Unprepare of the claim": baseLog(unprepared1, revoked1, prepared2, unprepared1),
+	} {
+		dir := writeUpgrade(t, upgraded(baseImages, headImages))
+		if err := os.WriteFile(filepath.Join(dir, "node-before.log"), []byte(log), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if obs, err := JudgeUpgrade(dir); err != nil || verdict(obs) != "INVALID" || !strings.Contains(fmt.Sprint(obs), "no Prepare of relay-2.2's claim after") {
+			t.Errorf("JudgeUpgrade() with a log that ends %s = %s %+v, %v, want INVALID for want of relay-2.2's Prepare", name, verdict(obs), obs, err)
+		}
+	}
+}
+
 // writeUpgrade writes the files of upgrade.sh for u.
 func writeUpgrade(t *testing.T, u Upgrade) string {
 	t.Helper()
@@ -467,8 +559,9 @@ func writeUpgrade(t *testing.T, u Upgrade) string {
 		fmt.Fprintf(&marks, "%s\t%d.%09d\n", name, at.Unix(), at.Nanosecond())
 	}
 	files := map[string]string{"marks.tsv": marks.String(), "schemas.txt": fmt.Sprintf("%d %d\n", u.Schemas[0], u.Schemas[1]),
-		"digests-base.txt": u.Base[0] + "\n" + u.Base[1] + "\nrelay@sha256:b\n",
-		"digests.txt":      u.Head[0] + "\n" + u.Head[1] + "\nrelay@sha256:h\nrtpengine@sha256:r\n"}
+		"digests-base.txt":   u.Base[0] + "\n" + u.Base[1] + "\nrelay@sha256:b\n",
+		"digests.txt":        u.Head[0] + "\n" + u.Head[1] + "\nrelay@sha256:h\nrtpengine@sha256:r\n",
+		"claim-relay-2.json": firstClaim, "node-before.log": baseLog(unprepared1, revoked1, unprepared1, prepared2)}
 	for name, call := range u.Calls {
 		writeCluster(t, dir, name, u.After[name])
 		files["call-"+name+"/run.json"] = string(wholeRun(t, call))
@@ -494,7 +587,7 @@ func TestJudgeUpgrade(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{"upgrade-precondition", "upgrade-media-upgrade", "upgrade-media-rollback", "upgrade-media-upgrade-2",
-		"upgrade-relays-kept", "upgrade-blocks-kept", "upgrade-pods-running", "upgrade-aborted-kept"}
+		"upgrade-relays-kept", "upgrade-blocks-kept", "upgrade-pods-running", "upgrade-aborted-kept", "upgrade-first-refused"}
 	if len(obs) != len(want) {
 		t.Fatalf("JudgeUpgrade() = %d observations %+v, want %q", len(obs), obs, want)
 	}
@@ -638,7 +731,8 @@ func TestJudgeUpgrade(t *testing.T) {
 // A file that cannot be read voids what is judged from it, and what the
 // other steps show still fails the run.
 func TestJudgeUpgradeUnread(t *testing.T) {
-	const pre, relays, blocks, pods, aborted = "upgrade-precondition", "upgrade-relays-kept", "upgrade-blocks-kept", "upgrade-pods-running", "upgrade-aborted-kept"
+	const pre, relays, blocks, pods = "upgrade-precondition", "upgrade-relays-kept", "upgrade-blocks-kept", "upgrade-pods-running"
+	const aborted, first = "upgrade-aborted-kept", "upgrade-first-refused"
 	for file, want := range map[string][]string{
 		"digests-base.txt":                {pre},
 		"digests.txt":                     {pre},
@@ -652,7 +746,7 @@ func TestJudgeUpgradeUnread(t *testing.T) {
 		"relayepochs-before.json":         {blocks},
 		"resourceslices-before.json":      {blocks},
 		"blockquarantines-before.json":    {blocks},
-		"resourceclaims-before.json":      {blocks},
+		"resourceclaims-before.json":      {blocks, first},
 		"relays-rollback.json":            {pre, relays, pods},
 		"ledgers-rollback.json":           {relays},
 		"relayepochs-rollback.json":       {blocks},
@@ -661,6 +755,8 @@ func TestJudgeUpgradeUnread(t *testing.T) {
 		"resourceclaims-upgrade-2.json":   {blocks},
 		"relayobjects-before.json":        {aborted},
 		"relayobjects-rollback.json":      {aborted},
+		"claim-relay-2.json":              {first},
+		"node-before.log":                 {first},
 	} {
 		dir := writeUpgrade(t, upgraded(baseImages, headImages))
 		if err := os.Remove(filepath.Join(dir, file)); err != nil {
@@ -863,7 +959,8 @@ func writeStop(t *testing.T, pods []corev1.Pod, files map[string]string) string 
 	stat := "7 (kubelet) T" + strings.Repeat(" 0", 18) + " 900 0\n"
 	usual := map[string]string{"stopped.txt": "voip-ns2/relay-2: no Pod relay-2.2\n", "nodes-before.json": up, "nodes-stopped.json": up,
 		"digests-base.txt": "node\nvc\nrelay@sha256:b\n", "digests.txt": "node\nvc\nrelay\nrtpengine\n",
-		"kubelet-frozen.txt": stat, "kubelet-unprepared.txt": stat, "pod-relay-2.json": `{"metadata":{"uid":"1"}}`}
+		"kubelet-frozen.txt": stat, "kubelet-unprepared.txt": stat, "pod-relay-2.json": `{"metadata":{"uid":"1"}}`,
+		"claim-relay-2.json": firstClaim, "node-before.log": baseLog(unprepared1, revoked1)}
 	maps.Copy(usual, files)
 	for name, s := range usual {
 		file := filepath.Join(dir, name)
@@ -877,13 +974,13 @@ func writeStop(t *testing.T, pods []corev1.Pod, files map[string]string) string 
 }
 
 // judgeStop checks that the judge's verdict on writeStop's run is want, or
-// an error if empty, with each of why in it, or not in it after a "!".
+// an error if empty, with each of why in either, or not in it after a "!".
 func judgeStop(t *testing.T, pods []corev1.Pod, files map[string]string, want string, why ...string) {
 	t.Helper()
 	obs, err := JudgeUpgrade(writeStop(t, pods, files))
 	got := fmt.Sprint(obs, err)
-	if (want == "") != (err != nil) || want != "" && (len(obs) != 1 || obs[0].Kind != "upgrade-setup" || verdict(obs) != want) {
-		t.Errorf("JudgeUpgrade() with %q = %s, want %q by upgrade-setup alone", files, got, want)
+	if (want == "") != (err != nil) || want != "" && (len(obs) == 0 || obs[len(obs)-1].Kind != "upgrade-setup" || verdict(obs) != want) {
+		t.Errorf("JudgeUpgrade() with %q = %s, want %q ending with upgrade-setup", files, got, want)
 	}
 	for _, w := range why {
 		if text, not := strings.CutPrefix(w, "!"); strings.Contains(got, text) == not {
@@ -996,6 +1093,8 @@ func TestJudgeStopped(t *testing.T) {
 		{name: "prepared, the record of the Pod cut", pods: []corev1.Pod{ready}, files: files{"pod-relay-2.json": frozenPod(refused)[:40]}, want: "INVALID",
 			why: []string{"pod-relay-2.json is missing"}},
 
+		{name: "relay-2 not bound", files: files{"claim-relay-2.json": gone, "node-before.log": gone}, want: "FAIL", why: []string{"!upgrade-first-refused"}},
+		{name: "no log of the base", pods: []corev1.Pod{refused}, files: files{"node-before.log": gone}, want: "FAIL", why: []string{"node-before.log: "}},
 		{name: "files that are not judged", pods: []corev1.Pod{refused}, files: files{"leases-before.json": "{", "resourceclaims-before.json": gone}, want: "FAIL"},
 		{name: "aborted and prepared, no Relays", pods: []corev1.Pod{aborted}, files: files{"relayobjects-before.json": gone}, want: "INVALID",
 			why: []string{"relayobjects-before.json"}},
@@ -1019,7 +1118,8 @@ func TestJudgeStopped(t *testing.T) {
 		}
 	}
 	for _, content := range []string{gone, "", `{"items":[`, `{"items":[]}`} {
-		judgeStop(t, nil, files{"relays-before.json": content}, "", "relays-before.json")
+		judgeStop(t, nil, files{"relays-before.json": content}, "", "relays-before.json", "!after its Unprepare")
+		judgeStop(t, nil, files{"relays-before.json": content, "node-before.log": baseLog(unprepared1, prepared1)}, "", "relays-before.json", "after its Unprepare")
 	}
 	// Without stopped.txt it is judged as a run with steps, which has none
 	// unless marks.tsv has the first.

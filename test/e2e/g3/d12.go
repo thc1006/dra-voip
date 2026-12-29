@@ -90,6 +90,24 @@ func (r Refused) revoked() bool {
 	return false
 }
 
+// unrefused says why r's record does not show that the first Prepare of its
+// claim came after an Unprepare and got ClaimRevoked, or "" when it does or
+// when a Prepare after the Unprepare gave a CDI ID.
+func (r Refused) unrefused() string {
+	res := r.results()
+	switch {
+	case !r.revoked():
+		return "no Unprepare of claim " + string(r.Claim.UID) + " succeeded before its first Prepare"
+	case len(res) == 0:
+		return "no Prepare of claim " + string(r.Claim.UID)
+	case slices.ContainsFunc(res, func(p prepareResult) bool { return p.CDIID != "" }):
+		return ""
+	case !strings.HasPrefix(res[0].Error, "ClaimRevoked:"):
+		return fmt.Sprintf("the first Prepare got %q, not ClaimRevoked", res[0].Error)
+	}
+	return ""
+}
+
 // D12Precondition judges d12-precondition: the Pod was bound with its
 // claim allocated, an Unprepare of the claim succeeded, and then a Prepare
 // was answered, the first with ClaimRevoked. A CDI ID from any Prepare is
@@ -99,15 +117,8 @@ func D12Precondition(r Refused) g1.Observation {
 	if r.Pod.Spec.NodeName == "" || r.Claim.Status.Allocation == nil {
 		voids = append(voids, fmt.Sprintf("relay-x on node %q, its claim allocated %t", r.Pod.Spec.NodeName, r.Claim.Status.Allocation != nil))
 	}
-	res := r.results()
-	switch {
-	case !r.revoked():
-		voids = append(voids, "no Unprepare of claim "+string(r.Claim.UID)+" succeeded before its first Prepare")
-	case len(res) == 0:
-		voids = append(voids, "no Prepare of claim "+string(r.Claim.UID))
-	case slices.ContainsFunc(res, func(p prepareResult) bool { return p.CDIID != "" }):
-	case !strings.HasPrefix(res[0].Error, "ClaimRevoked:"):
-		voids = append(voids, fmt.Sprintf("the first Prepare got %q, not ClaimRevoked", res[0].Error))
+	if why := r.unrefused(); why != "" {
+		voids = append(voids, why)
 	}
 	return g1.NewObservation("d12-precondition", nil, voids)
 }
