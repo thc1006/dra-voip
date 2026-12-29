@@ -471,6 +471,9 @@ func TestG2CalleeHoldAddress(t *testing.T) {
 	if len(b.got) != 0 {
 		t.Errorf("the relay got\n%s", <-b.got)
 	}
+	// Back at its own address.
+	u.send(k, c.fromCalleeAt(caller, 3, answerSDP))
+	u.next(t, "SIP/2.0 200")
 }
 
 // A re-INVITE that would take new relay ports, or whose offer the relay

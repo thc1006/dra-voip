@@ -103,6 +103,15 @@ With the upgrade, the first new call was answered 17 seconds after the old Pod w
 With the stopped node, it was answered 6 minutes 12 seconds after the node stopped; the
 node was started again once the Pod was evicted, after 5 minutes 48 seconds.
 
+## A Kamailio restart cuts off a re-INVITE
+
+When Kamailio's container restarts between a re-INVITE and its final reply, the side that sent
+the re-INVITE never gets that reply. If the other side rejected it, the relay goes back to the
+call's last exchange, except on a 408 or 481, which leaves the new offer there. If the other
+side accepted it, Kamailio drops the 200 OK, and the relay keeps the new offer without its
+answer until the call's next re-INVITE or its end. The relay also keeps the new offer when
+Kamailio is away for longer than the other side repeats its rejection, 32 seconds at most.
+
 ## A relay that does not answer can delay other calls
 
 When voip-kamailio-executor enables a relay, Kamailio pings the relay first. If the relay
