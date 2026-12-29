@@ -45,7 +45,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
-const labUsage = `usage: g0run lab m01 -state DIR -out DIR [-duration 20s] [-lock-fd N] [-run-id ID] [-g2 G2DIR [-g2-mark ID] [-worker-c FILE]]
+const labUsage = `usage: g0run lab m01 -state DIR -out DIR [-duration 20s] [-lock-fd N] [-run-id ID] [-reverted FILE] [-g2 G2DIR [-g2-mark ID] [-worker-c FILE]]
        g0run lab variant -case C [-variant V] -purpose baseline|check|calibration|robustness|formal [-netem-delay-ms N] [-netem-jitter-ms N] [-plan PLAN [-series N] [-attempt N]] [-ready READY] -oracle FILE [-seed N] -state DIR -out DIR [-duration 20s] [-lock-fd N] [-run-id ID] [-g2 G2DIR [-g2-mark ID] [-worker-c FILE]]
 
 lab m01 calls ua-b from ua-a on the G0b lab of the current build in the
@@ -54,6 +54,9 @@ seven parts of the run's verdict to DIR/smoke.txt and stdout, and the
 run's record to DIR/run.json, which the evidence part holds to valid.
 It is a smoke check with the lab's gates, not a design 8.1 verdict. It
 takes the lab lock, or with -lock-fd the one its parent holds on fd N.
+With -reverted, FILE is where the driver keeps the output of labctl
+worker-revert when it reverts a worker while the call goes on: run.json
+then names that VM, whose own readings go with the revert.
 lab variant runs the call as item C, variant V, of the G0b baseline, X01,
 M15-P2, N01, N02, M04, M10, M11, M16, M17 or NG05, with FILE's sha256 and
 the seed N, random by default. X01 needs -g2 and -purpose check or formal,
@@ -91,9 +94,9 @@ var (
 )
 
 type labArgs struct {
-	kind, state, out, runID, g2, g2Mark, workerC string
-	lockFD                                       int
-	call                                         g0a.Call
+	kind, state, out, runID, g2, g2Mark, workerC, reverted string
+	lockFD                                                 int
+	call                                                   g0a.Call
 	// item is lab variant's; its oracle and plan are read before the run.
 	item         *g0b.Item
 	oracle, plan string
@@ -119,7 +122,9 @@ func parseLab(args []string) (labArgs, error) {
 	var seed uint64
 	series, attempt := 1, 1
 	nm := lab.DefaultNetem
-	if a.kind == "variant" {
+	if a.kind == "m01" {
+		f.StringVar(&a.reverted, "reverted", "", "")
+	} else {
 		f.Int64Var(&nm.DelayMs, "netem-delay-ms", nm.DelayMs, "")
 		f.Int64Var(&nm.JitterMs, "netem-jitter-ms", nm.JitterMs, "")
 		f.StringVar(&caseID, "case", "", "")
@@ -305,7 +310,7 @@ func labMain(args []string, stdout, stderr io.Writer) int {
 	defer signal.Stop(sig)
 	ctx, stop := cancelOnSignals(context.Background(), sig)
 	defer stop()
-	s, err := runLab(ctx, d, g0b.RunContext{RunID: a.runID, Dir: dir, Sets: sets, Item: a.item}, a.call)
+	s, err := runLab(ctx, d, g0b.RunContext{RunID: a.runID, Dir: dir, Sets: sets, Item: a.item, Reverted: a.reverted}, a.call)
 	if err != nil {
 		warn(fmt.Errorf("lab %s: %w", a.kind, err))
 		return 1

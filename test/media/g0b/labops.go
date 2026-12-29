@@ -172,10 +172,30 @@ func (o labOps) recordBuild(ctx context.Context, rc RunContext, workload bool) e
 	return errors.Join(err, cerr, werr)
 }
 
+// keepReverted copies rc.Reverted into the run's directory, if the driver
+// has reverted a worker by now.
+func keepReverted(rc RunContext) error {
+	if rc.Reverted == "" {
+		return nil
+	}
+	b, err := os.ReadFile(rc.Reverted)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err == nil {
+		err = os.WriteFile(filepath.Join(rc.Dir, revertedFile), b, 0o600)
+	}
+	return err
+}
+
 // writeRunJSON writes the run.json of run s, which must validate; the
 // error is one line, for the verdict.
 func (o labOps) writeRunJSON(rc RunContext, s Session, c g0a.Call) error {
-	r, err := Evidence(s, o.d, rc, c)
+	err := keepReverted(rc)
+	var r runjson.Run
+	if err == nil {
+		r, err = Evidence(s, o.d, rc, c)
+	}
 	if err == nil {
 		err = judgeUnobserved(&r, rc)
 	}

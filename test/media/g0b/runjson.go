@@ -44,6 +44,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/judge"
 	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
 	"github.com/thc1006/dra-voip/test/media/lab"
+	"github.com/thc1006/dra-voip/test/media/labctl"
 	"github.com/thc1006/dra-voip/test/media/nat"
 	"github.com/thc1006/dra-voip/test/media/offline"
 	"github.com/thc1006/dra-voip/test/media/runjson"
@@ -684,6 +685,11 @@ func labRecord(s Session, d Deps, rc RunContext, ref func(string) runjson.ID) (*
 			l.StealTime = append(l.StealTime, runjson.StealTime{Host: runjson.Name(m), File: id})
 		}
 	}
+	if id := ref("reverted"); id != "" {
+		if l.Reverted, err = reverted(rc.Dir, id); err != nil {
+			return nil, err
+		}
+	}
 	for i, w := range s.After.StealWindows {
 		if w.To.Before(s.Start) || w.From.After(s.End) {
 			continue
@@ -700,6 +706,22 @@ func labRecord(s Session, d Deps, rc RunContext, ref func(string) runjson.ID) (*
 		k.TaintAdded = s.After.TaintAdded != 0
 	}
 	return l, nil
+}
+
+// revertedFile is labctl's record of the worker that the case reverted
+// during the run, in the run's directory.
+const revertedFile = "lab/reverted.json"
+
+// reverted reads revertedFile in dir, whose ID is id.
+func reverted(dir string, id runjson.ID) (*runjson.Reverted, error) {
+	var w labctl.WorkerStep
+	if err := readJSON(filepath.Join(dir, revertedFile), &w); err != nil {
+		return nil, fmt.Errorf("%s: %w", revertedFile, err)
+	}
+	if w.Op != "revert" {
+		return nil, fmt.Errorf("%s: its step is %q, not a revert", revertedFile, w.Op)
+	}
+	return &runjson.Reverted{VM: runjson.Name(w.VM), At: w.Started.UTC(), Record: id}, nil
 }
 
 // runWindows are the maintenance windows of the sources other than steal
@@ -1354,6 +1376,9 @@ func evidenceFiles(rc RunContext, c g0a.Call, g2 bool) []fileEntry {
 		fileEntry{"bridge-netfilter-after", "bridge-netfilter", "lab/after/host.json"},
 		fileEntry{"nft-ruleset", "nft-ruleset", "lab/before/nft-ruleset.txt"}, fileEntry{"lab-monitors", "maintenance-monitor", "lab/monitors.json"},
 		fileEntry{"netem-calibration", "netem-calibration", netemCalibrationFile}, fileEntry{"tc-qdisc", "tc-qdisc", tcQdiscFile})
+	if rc.Reverted != "" {
+		list = append(list, fileEntry{"reverted", "lab-record", revertedFile})
+	}
 	// The records that tie the gates and the verdict to this run.
 	for _, name := range []string{"gates.json", "verdict.json", "before/revert.json", "before/runs-since-revert.json",
 		"before/routes.json", "before/meminfo.txt", "after/after.json", "after/routes.json", "scheduling.json", filepath.Base(firstCallFile), filepath.Base(secondCallFile)} {

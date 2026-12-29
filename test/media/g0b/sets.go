@@ -43,6 +43,9 @@ type RunContext struct {
 	Sets       Sets
 	// Item is the baseline item the run runs; nil for the smoke M01.
 	Item *Item
+	// Reverted, if set, is the file in which the case's driver keeps
+	// labctl's record of the worker it reverts while the call goes on.
+	Reverted string
 }
 
 // MachineSets returns the Sets of a run of item it, nil for the smoke M01,

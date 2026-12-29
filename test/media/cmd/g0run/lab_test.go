@@ -72,11 +72,20 @@ func TestLabM01Usage(t *testing.T) {
 		{"lab", "m01", "-state", "s", "-out", "x", "-run-id", "20261207T120000Z-XYZ1"},
 		{"lab", "m01", "-state", "s", "-out", "x", "extra"},
 		{"lab", "m01", "-state", "s", "-out", "x", "-worker-c", "f"},
+		{"lab", "variant", "-case", "M01", "-purpose", "check", "-oracle", "f", "-state", "s", "-out", "x", "-reverted", "f"},
 	} {
 		var stderr bytes.Buffer
 		if code := run(args, &bytes.Buffer{}, &stderr); code != 2 || !strings.Contains(stderr.String(), "usage: g0run lab m01") {
 			t.Errorf("%q: exit %d, %s", args, code, stderr.String())
 		}
+	}
+}
+
+func TestLabReverted(t *testing.T) {
+	got := fakeLab(t, "")
+	args := []string{"lab", "m01", "-state", t.TempDir(), "-out", filepath.Join(t.TempDir(), "run"), "-reverted", "revert.json"}
+	if code := run(args, &bytes.Buffer{}, &bytes.Buffer{}); code != 0 || got.Reverted != "revert.json" {
+		t.Errorf("exit %d, Reverted %q, want 0 and revert.json", code, got.Reverted)
 	}
 }
 
