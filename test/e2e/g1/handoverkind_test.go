@@ -107,6 +107,7 @@ func TestNodeHandover(t *testing.T) {
 	k.setNodeImage(good)
 	k.surged()
 	k.stillServing("the return to the good release", want)
+	k.pluginBack()
 }
 
 // TestNodeHandoverFromOld upgrades a dra-voip-node that runs without
@@ -179,6 +180,7 @@ func TestNodeHandoverUpAndDown(t *testing.T) {
 	k.setValues("no-surge", "node.updateStrategy.maxSurge=0", "node.updateStrategy.maxUnavailable=1")
 	step("rollback", k.c.Images, "rollback", "dra-voip", "1", "--wait", "--timeout", "5m")
 	up("second")
+	k.pluginBack()
 }
 
 // TestNodeHandoverKilled kills, in a handover, the new Pod while it holds the
@@ -237,6 +239,7 @@ func TestNodeHandoverAPIAway(t *testing.T) {
 		t.Errorf("%s: %s, want %s without a restart", hit, podState(&now), p.Name)
 	}
 	k.stillServing("the return of the API server", want)
+	k.pluginAway()
 }
 
 // TestNodeRolloutAPIAway has no API server for 4 minutes while a release that
@@ -447,6 +450,35 @@ func (k *caseRun) holds(d time.Duration, before map[string]corev1.Pod, hit strin
 				k.t.Fatalf("%s: /readyz passes: %v, for Pod %q; want the old Pod %s", w, ok, by, old.UID)
 			}
 		}
+	}
+}
+
+// pluginAway logs and returns the longest time that kubelet on a worker had no
+// connected plugin of dra-voip-node, and whether one deleted the node's
+// ResourceSlices. Each worker's plugin must have gone and come back.
+func (k *caseRun) pluginAway() (longest time.Duration, wiped bool) {
+	k.t.Helper()
+	for _, w := range k.c.Workers {
+		r := ReadPlugin(k.kubeletJournal(w, time.Now()))
+		var away time.Duration
+		for _, g := range r.Gaps {
+			away = max(away, g.To.Sub(g.From))
+		}
+		k.t.Logf("%s was without its plugin for %s, slices deleted: %t", w, away, len(r.Deleted) > 0)
+		if n := len(r.Gaps); n == 0 || !r.Gaps[n-1].Back || len(r.Voids) > 0 {
+			k.t.Errorf("%s: gaps %v, voids %q; want a plugin that went and came back in a whole journal", w, r.Gaps, r.Voids)
+		}
+		longest, wiped = max(longest, away), wiped || len(r.Deleted) > 0
+	}
+	return longest, wiped
+}
+
+// pluginBack fails the test if a worker was without its plugin for 30 s,
+// after which kubelet deletes the node's ResourceSlices, or if one did that.
+func (k *caseRun) pluginBack() {
+	k.t.Helper()
+	if away, wiped := k.pluginAway(); away >= 30*time.Second || wiped {
+		k.t.Errorf("a worker was without its plugin for %s, slices deleted: %t; want less than 30 s and none", away, wiped)
 	}
 }
 
