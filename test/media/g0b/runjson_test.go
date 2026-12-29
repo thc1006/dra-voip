@@ -796,13 +796,20 @@ func writeTaps(t *testing.T, dir string, start time.Time, udps map[string][]capt
 	t.Helper()
 	writeFile(t, filepath.Join(dir, "lab/tcpdump-version.txt"), "tcpdump version 4.99.5\nlibpcap version 1.10.5\n")
 	for _, vm := range lab.G0b().Names() {
-		pcap, stderr, _, record := captureFiles(dir, lab.MediaTap(vm))
-		writeFile(t, pcap, string(pcapOf(t, udps[vm])))
-		writeFile(t, stderr, fmt.Sprintf("tcpdump: listening on %s, link-type EN10MB (Ethernet)\n%d packets captured\n0 packets dropped by kernel\n",
-			lab.MediaTap(vm), len(udps[vm])))
-		writeFile(t, record, fmt.Sprintf(`{"Start":%q,"End":%q,"Argv":["sudo","tcpdump","--immediate-mode"]}`,
-			start.Format(time.RFC3339Nano), start.Add(time.Minute).Format(time.RFC3339Nano)))
+		writeCapture(t, dir, lab.MediaTap(vm), start, udps[vm])
 	}
+}
+
+// writeCapture writes the capture on iface in dir, a minute from start,
+// holding udps.
+func writeCapture(t *testing.T, dir, iface string, start time.Time, udps []capture.UDP) {
+	t.Helper()
+	pcap, stderr, _, record := captureFiles(dir, iface)
+	writeFile(t, pcap, string(pcapOf(t, udps)))
+	writeFile(t, stderr, fmt.Sprintf("tcpdump: listening on %s, link-type EN10MB (Ethernet)\n%d packets captured\n0 packets dropped by kernel\n",
+		iface, len(udps)))
+	writeFile(t, record, fmt.Sprintf(`{"Start":%q,"End":%q,"Argv":["sudo","tcpdump","--immediate-mode"]}`,
+		start.Format(time.RFC3339Nano), start.Add(time.Minute).Format(time.RFC3339Nano)))
 }
 
 // tapCall is ua-a calling callee through relay-1 for 2 s from t0, as each
