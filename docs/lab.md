@@ -76,6 +76,8 @@ hold; its message names the item.
 - libvirt 11.3.0 and QEMU 10.0.13, from the Debian 13 packages `libvirt-daemon-system`,
   `libvirt-clients`, `qemu-system-x86` and `qemu-utils` (`precondition/libvirt`). An
   upgrade can move them; `apt-mark hold` keeps them.
+  [Another libvirt or QEMU version](#another-libvirt-or-qemu-version) says what to do when the
+  host has others.
 - The tools labctl runs: `cloud-image-utils` for `cloud-localds`, `fdisk` for `sfdisk`,
   `e2fsprogs` for `debugfs`, `nftables`, `tcpdump`, `iproute2`, `chrony`, `curl` and
   `openssh-client`. The G0b archive and the G1 run also need `jq`, and the G1 run `kubectl`
@@ -223,6 +225,54 @@ when the source is the PTP device. On a host without Tailscale, `ip route show t
 prints nothing or `Error: ipv4: FIB table does not exist.` The port range is 32768 to
 60999, or no rule that drops by destination port reaches into it, and a chain with
 `policy drop` has a `lab-mgmt` accept.
+
+### Another libvirt or QEMU version
+
+`labctl up` and `rebuild` compare the two versions that `virsh version` prints with the ones
+in [test/media/labctl/prereq.go](../test/media/labctl/prereq.go), libvirt 11.3.0 and QEMU
+10.0.13. With any other they stop, and no flag changes that. `rebuild` has removed the lab by
+then:
+
+```
+precondition/libvirt: libvirt <version> and QEMU <version>, want 11.3.0 and 10.0.13
+```
+
+A new Debian revision of the same version, such as `11.3.0-3+deb13u3` after `11.3.0-3`,
+passes. What counts is what `virsh version` prints on the lab host, not what Debian 13 ships: a
+host whose held packages are still these two needs nothing from this section, and its lab
+stays.
+
+When it prints another version, install the two from Debian's snapshot archive at the time that
+the lab VMs' packages come from. The pin puts that archive first for the packages of libvirt and
+QEMU alone, also when a newer version is installed. If a lab is built on that host, first remove
+it with `LAB_HOST=<lab-host> hack/lab/lab.sh run down` on the development host. After the block,
+run `up`, `check` and `snapshot` again, as in [Building the lab](#building-the-lab). *Not yet run
+from this guide.*
+
+```
+echo 'deb [check-valid-until=no signed-by=/usr/share/keyrings/debian-archive-keyring.gpg]' \
+  'https://snapshot.debian.org/archive/debian/20261201T000000Z trixie main' |
+  sudo tee /etc/apt/sources.list.d/dra-voip-lab.list &&
+printf 'Package: src:libvirt src:qemu\nPin: origin snapshot.debian.org\nPin-Priority: 1001\n' |
+  sudo tee /etc/apt/preferences.d/dra-voip-lab &&
+sudo apt-get update &&
+sudo apt-mark unhold libvirt-daemon-system libvirt-clients qemu-system-x86 qemu-utils &&
+sudo apt-get install -y --allow-downgrades libvirt-daemon-system libvirt-clients qemu-system-x86 qemu-utils &&
+sudo apt-mark hold libvirt-daemon-system libvirt-clients qemu-system-x86 qemu-utils &&
+sudo systemctl restart libvirtd
+```
+
+On 2026-12-30 `apt-get -s install --allow-downgrades` with this source and pin chose
+`11.3.0-3+deb13u3` and `1:10.0.13+ds-0+deb13u1` over the installed versions of Debian
+unstable. It only simulates the install. These packages get no security updates while they
+are held.
+
+Each build records its versions, and `g0run` holds back a call on a host with others, with a
+`libvirt-version` reason.
+
+To move the lab itself to newer versions, change `wantLibvirt` and `wantQEMU` in `prereq.go`
+in a pull request. That changes the platform of every later lab run, so propose it in an
+issue first.
 
 ## Versions
 
@@ -373,6 +423,7 @@ labctl prints `labctl: ` and the error, and exits 1. A step that failed can be r
 |---|---|
 | `precondition/not-clean: ... holds lab build ...; run labctl down first` | `lab.sh run down`, then `up` again. |
 | `precondition/not-clean: the host holds lab resources` | A domain, network, file or nftables table of a lab that this state directory does not hold. `virsh list --all`, `virsh net-list --all`, `ls /var/lib/libvirt/images/dravoip-lab` and `sudo nft list tables` show it. |
+| `precondition/libvirt: libvirt ... and QEMU ..., want ...` | [Another libvirt or QEMU version](#another-libvirt-or-qemu-version). |
 | `precondition/<item>: ...` for another item | Set the item as [the lab host](#the-lab-host) describes; every failed item has its own line. |
 | `base image ... has SHA-512 ..., not the pinned ...` | The file given with `-base-image` is not the pinned image. Give the right one, or leave the flag out: labctl then uses its cached copy, or downloads the image. |
 | `<archive> has SHA-256 ..., not the pinned ...` | An archive in `dra-voip-lab/images` does not have the SHA-256 that `images.json` gives for it. Copy the archives and `images.json` to the lab host again, as in [Image archives](#image-archives). |
@@ -692,4 +743,6 @@ below. *Not yet run from this guide.*
 - The host settings made for the lab, in reverse: the chrony files, the `pool` line of
   `/etc/chrony/chrony.conf` if you commented it out, and a restart,
   `ptp_kvm`, `net.ipv4.ip_forward`, `firewall_backend` and the libvirtd restart, the bridge
-  netfilter settings, the sudo rule, the group memberships and `apt-mark unhold`.
+  netfilter settings, the sudo rule, the group memberships, `apt-mark unhold`, and
+  `/etc/apt/sources.list.d/dra-voip-lab.list` and `/etc/apt/preferences.d/dra-voip-lab` if
+  you made them.
