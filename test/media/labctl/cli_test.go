@@ -22,6 +22,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -41,6 +42,33 @@ func TestMainUsage(t *testing.T) {
 		if code, _, stderr := mainRun(args...); code != 2 || !strings.Contains(stderr, "usage: labctl") {
 			t.Errorf("%q: exit %d, %s", args, code, stderr)
 		}
+	}
+}
+
+// labctl takes the flags of every script line that quotes its path and names a subcommand.
+func TestScriptArgs(t *testing.T) {
+	call := regexp.MustCompile(`labctl" ([a-z-]+)([^>|&;\n]*)`)
+	n := 0
+	for _, dir := range []string{"../../../hack/lab", "../../e2e/*", "../../e2e/*/*"} {
+		files, err := filepath.Glob(dir + "/*.sh")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, file := range files {
+			b, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, m := range call.FindAllStringSubmatch(string(b), -1) {
+				n++
+				if _, err := parseFlags(m[1], strings.Fields(m[2])); err != nil {
+					t.Errorf("%s: labctl %s%s: %v", file, m[1], m[2], err)
+				}
+			}
+		}
+	}
+	if n == 0 {
+		t.Error("no script runs labctl")
 	}
 }
 

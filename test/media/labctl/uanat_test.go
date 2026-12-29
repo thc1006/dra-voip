@@ -20,7 +20,9 @@ import (
 	"context"
 	"io"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/thc1006/dra-voip/test/media/lab"
@@ -113,6 +115,34 @@ func TestMainUANat(t *testing.T) {
 	} {
 		if code, _, stderr := mainRun(tc.cmd, "-state", e.StateDir); code != 0 {
 			t.Fatalf("%s: exit %d, %s", tc.cmd, code, stderr)
+		}
+		if got := h.changes(); !slices.Equal(got, tc.want) {
+			t.Errorf("%s ran %q, want %q", tc.cmd, got, tc.want)
+		}
+	}
+}
+
+// The NAT commands run under the lab lock their parent holds on -lock-fd.
+func TestMainUANatLockFD(t *testing.T) {
+	h, e, up, down := uaNatLab(t)
+	lock, err := Lock("proxy", e.StateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lock.Close() }()
+	for _, tc := range []struct {
+		cmd  string
+		want []string
+	}{{"ua-nat-up", up}, {"ua-nat-down", down}} {
+		if code, _, stderr := mainRun(tc.cmd, "-state", e.StateDir); code != 1 || !strings.Contains(stderr, "locked") {
+			t.Errorf("%s without -lock-fd while locked: exit %d, %s", tc.cmd, code, stderr)
+		}
+		fd, err := syscall.Dup(int(lock.Fd()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if code, _, stderr := mainRun(tc.cmd, "-state", e.StateDir, "-lock-fd", strconv.Itoa(fd)); code != 0 {
+			t.Errorf("%s with -lock-fd: exit %d, %s", tc.cmd, code, stderr)
 		}
 		if got := h.changes(); !slices.Equal(got, tc.want) {
 			t.Errorf("%s ran %q, want %q", tc.cmd, got, tc.want)

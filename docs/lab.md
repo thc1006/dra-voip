@@ -498,8 +498,8 @@ it. `remove-worker-c` removes the domain and its files and leaves the Node to th
 *Not yet run from this guide.*
 
 ```
-labctl ua-nat-up
-labctl ua-nat-down
+labctl ua-nat-up [-lock-fd N]
+labctl ua-nat-down [-lock-fd N]
 ```
 
 `ua-nat-up` makes ua-1 the NAT of case N01, which keeps the port. It makes the network
@@ -508,7 +508,8 @@ the UDP sent from it to 10.77.0.21. A run of N01 or N02 through `hack/lab/g2path
 removes its NAT by itself, N02's one that rewrites the port, and starts ua-a in the
 namespace. `ua-nat-down` removes the
 namespace, its veth and the nft table. It leaves IP forwarding on and conntrack's UDP timeouts
-set in ua-1; `revert` undoes them.
+set in ua-1; `revert` undoes them. A runner that holds the lab lock passes it to either
+command with `-lock-fd`.
 
 ## G0b runs
 
