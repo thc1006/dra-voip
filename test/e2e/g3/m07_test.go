@@ -445,7 +445,7 @@ func TestM07OracleCallNotOK(t *testing.T) {
 		dir := t.TempDir()
 		labfake.WriteFiles(t, map[string]string{filepath.Join(dir, "call", "run.json"): run,
 			filepath.Join(dir, "call", "lab", "verdict.json"): bad})
-		if o := m07OracleAfter(dir, map[string]time.Time{"ready": time.Unix(1030, 0)}); o.Result != "fail" || !strings.Contains(fmt.Sprint(o.Reasons), "not ok: smoke") {
+		if o := m07OracleAfter(filepath.Join(dir, "call"), map[string]time.Time{"ready": time.Unix(1030, 0)}); o.Result != "fail" || !strings.Contains(fmt.Sprint(o.Reasons), "not ok: smoke") {
 			t.Errorf("%s: %+v, want fail by smoke", name, o)
 		}
 	}
@@ -482,14 +482,14 @@ func TestM07OracleCallSmoke(t *testing.T) {
 			filepath.Join(dir, "call", "lab", "verdict.json"): string(verdict)}
 		delete(files, filepath.Join(dir, "call", tc.lost))
 		labfake.WriteFiles(t, files)
-		o := m07OracleAfter(dir, at)
+		o := m07OracleAfter(filepath.Join(dir, "call"), at)
 		if o.Result != tc.want || (o.Result == "holds") != strings.Contains(fmt.Sprint(o.Reasons), "answered 42.5 s after the kill") {
 			t.Errorf("%s: %+v, want %s, and the time of the answer if it holds", tc.name, o, tc.want)
 		}
-		if o := m07OracleAfter(dir, map[string]time.Time{"ready": at["ready"]}); o.Result == "holds" {
+		if o := m07OracleAfter(filepath.Join(dir, "call"), map[string]time.Time{"ready": at["ready"]}); o.Result == "holds" {
 			t.Errorf("%s, without the kill's mark: %+v, want no holds", tc.name, o)
 		}
-		if o := m07OracleAfter(dir, map[string]time.Time{"kill": at["kill"], "ready": answer}); o.Result == "holds" {
+		if o := m07OracleAfter(filepath.Join(dir, "call"), map[string]time.Time{"kill": at["kill"], "ready": answer}); o.Result == "holds" {
 			t.Errorf("%s, answered before Ready: %+v, want no holds", tc.name, o)
 		}
 	}

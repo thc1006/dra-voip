@@ -77,28 +77,34 @@ func M07(dir string) ([]g1.Observation, error) {
 	at, unmarked := marks(filepath.Join(dir, "marks.tsv"))
 	pre, ready := kamailioBack(dir, at, unmarked == nil)
 	obs := []g1.Observation{g1.NewObservation("m07-precondition", nil, pre), ready}
-	if kind, _, ok := strings.Cut(filepath.Base(dir), "-"); ok {
-		obs = append(obs, variantDialogs(dir, kind))
-		if kind == "ringing" || kind == "bye" {
-			return append(obs, heldCall(dir, at, kind == "bye"), m07OracleAfter(dir, at)), unmarked
-		}
-		if kind == "api" {
-			obs = append(obs, refusedUntil(dir, at))
-		}
-		first, oracle := newCall(dir, at)
-		return append(obs, first, oracle), unmarked
+	kind, _, ok := strings.Cut(filepath.Base(dir), "-")
+	if !ok {
+		kept, err := keptCalls(dir, at)
+		return append(obs, kept...), errors.Join(unmarked, err)
 	}
+	obs = append(obs, variantDialogs(dir, kind))
+	switch kind {
+	case "ringing", "bye":
+		return append(obs, heldCall(dir, at, kind == "bye"), m07OracleAfter(filepath.Join(dir, "call"), at)), unmarked
+	case "api":
+		obs = append(obs, refusedUntil(dir, at))
+	}
+	return append(obs, newCall(dir, "call", at)...), unmarked
+}
+
+// keptCalls judges the calls that ran at the kill, in dir's call.
+func keptCalls(dir string, at map[string]time.Time) ([]g1.Observation, error) {
 	var call runjson.Run
 	if err := readJSON(filepath.Join(dir, "call", "run.json"), &call); err != nil {
-		return obs, errors.Join(unmarked, err)
+		return nil, err
 	}
 	if call.CaseID != "crosstalk" {
-		return append(obs, keptCall(dir, at, call, "", m07Call)...), unmarked
+		return keptCall(dir, at, call, "", m07Call), nil
 	}
-	obs = append(obs, byOracle("m07-oracle", call))
+	oracle := byOracle("m07-oracle", call)
 	calls, err := twoCalls(filepath.Join(dir, "call"), call, m07Call+m07Redial)
 	if err != nil {
-		return obs, errors.Join(unmarked, err)
+		return []g1.Observation{oracle}, err
 	}
 	both := keptCall(dir, at, calls[0], calls[0].Resolved.CallIDs[0], m07Call+m07Redial)
 	for i, o := range keptCall(dir, at, calls[1], calls[1].Resolved.CallIDs[0], m07Call+m07Redial) {
@@ -107,7 +113,7 @@ func M07(dir string) ([]g1.Observation, error) {
 		}
 		both[i].Reasons = append(both[i].Reasons, o.Reasons...)
 	}
-	return append(obs, both...), unmarked
+	return append([]g1.Observation{oracle}, both...), nil
 }
 
 // byOracle is an observation of kind by what g0run judge wrote to run.
@@ -275,10 +281,9 @@ func refusedUntil(dir string, at map[string]time.Time) g1.Observation {
 	return g1.NewObservation(kind, nil, []string{"no call got 503 Not Ready before the API server's start"})
 }
 
-// newCall judges m07-new-call and m07-oracle-call of a new-* or api-*
-// variant. The driver places the oracle call only once Kamailio's Pod is
-// Ready again.
-func newCall(dir string, at map[string]time.Time) (first, oracle g1.Observation) {
+// newCall judges m07-new-call, and m07-oracle-call by the run of the oracle
+// call in dir's call.
+func newCall(dir, call string, at map[string]time.Time) []g1.Observation {
 	c, err := readNewCall(dir)
 	var fails, voids []string
 	switch {
@@ -289,21 +294,21 @@ func newCall(dir string, at map[string]time.Time) (first, oracle g1.Observation)
 	case c.FirstCompleted == nil:
 		fails = []string{fmt.Sprintf("none of SIPp's %d calls completed", c.Placed)}
 	}
-	return g1.NewObservation("m07-new-call", fails, voids), m07OracleAfter(dir, at)
+	return []g1.Observation{g1.NewObservation("m07-new-call", fails, voids), m07OracleAfter(filepath.Join(dir, call), at)}
 }
 
-// m07OracleAfter judges m07-oracle-call: the call's run is ok, the oracle's
-// judgment of it holds, and none of its smoke checks failed. It then notes
-// when the call was answered, counted from the kill. The driver places it
-// only once Kamailio's Pod is Ready again.
+// m07OracleAfter judges m07-oracle-call: the call's run in dir is ok, the
+// oracle's judgment of it holds, and none of its smoke checks failed. It
+// then notes when the call was answered, counted from the kill. The driver
+// places it only once Kamailio's Pod is Ready again.
 func m07OracleAfter(dir string, at map[string]time.Time) g1.Observation {
 	if _, ok := at["ready"]; !ok {
 		return g1.NewObservation("m07-oracle-call", nil, []string{"no oracle call without a Ready Kamailio"})
 	}
-	o := callOK("m07-oracle-call", filepath.Join(dir, "call"))
+	o := callOK("m07-oracle-call", dir)
 	// callOK has the error of a run.json that cannot be used.
-	run, _ := decodeCall(filepath.Join(dir, "call", "run.json"))
-	all := []g1.Observation{o, byOracle("m07-oracle-call", run), smokeOK("m07-oracle-call", filepath.Join(dir, "call"))}
+	run, _ := decodeCall(filepath.Join(dir, "run.json"))
+	all := []g1.Observation{o, byOracle("m07-oracle-call", run), smokeOK("m07-oracle-call", dir)}
 	for _, worst := range []runjson.JudgmentResult{"fail", "void"} {
 		if i := slices.IndexFunc(all, func(o g1.Observation) bool { return o.Result == worst }); i >= 0 {
 			return all[i]
