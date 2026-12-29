@@ -109,12 +109,19 @@ kv_replicas() {
         .observedGeneration == $g and .replicas == $r and .updatedReplicas == $r and .availableReplicas == $r)'
 }
 
-# kv_record writes KubeVoIP's objects and the logs of its Pods into $1. A
-# Pod whose container has not started has no log.
+# kv_proxy prints the mode of kube-proxy on the worker at $1 and its
+# metrics, which count and time its syncs of the Services.
+kv_proxy() {
+  on "$1" 'm=http://127.0.0.1:10249 && curl -fsS -m 10 $m/proxyMode && echo && curl -fsS -m 10 $m/metrics' </dev/null
+}
+
+# kv_record writes KubeVoIP's objects and the logs of its Pods and of
+# kube-proxy into $1. A Pod whose container has not started has no log.
 kv_record() {
   local p pods rc=0
   mkdir -p "$1"
   k get -n "$kv_ns" mediarelays,sipgateways,sipusers,callroutes,deployments,services,endpointslices,pods,events -o json >"$1/objects.json" || rc=1
+  k logs -n kube-system -l k8s-app=kube-proxy --prefix --tail=-1 >"$1/kube-proxy.log" || rc=1
   pods=$(k get pods -n "$kv_ns" -o json) || rc=1
   for p in $(jq -r '.items[] | select(any(.status.containerStatuses[]?; .containerID)) | .metadata.name' <<<"$pods"); do
     k logs -n "$kv_ns" "$p" >"$1/$p.log" || rc=1
