@@ -1,7 +1,7 @@
 name: nightly-kind
 
 # The handover demo with judge D08 and the shared address demo, one after
-# the other, the G2 kind cases and handovers of dra-voip-node that pull
+# the other, the G2 kind cases and rollouts of dra-voip-node that pull
 # requests do not run, TestAddressPartitions, and the tests that need a disk:
 # every night on main's newest commit and by hand on any ref. Each job has a
 # GitHub-hosted runner and takes none of the maintainers' from a pull request.
@@ -180,12 +180,12 @@ jobs:
             tee "$RUNNER_TEMP/partitions.log" || rc=$?
           ((rc == 0)) && grep -q '^--- PASS: TestAddressPartitions ' "$RUNNER_TEMP/partitions.log"
 
-  # Handovers of dra-voip-node that pull requests do not run; the job
+  # Rollouts of dra-voip-node that pull requests do not run; the job
   # relay-rules of e2e-kind.yml runs TestNodeHandover.
   handover:
     runs-on: ubuntu-24.04
     # 30 for the kind node image, 6 for the images and go test's -timeouts.
-    timeout-minutes: 130
+    timeout-minutes: 170
     permissions:
       contents: read
     steps:
@@ -236,6 +236,13 @@ jobs:
           go test ./test/e2e/g1 -tags e2e -count=1 -timeout 20m -v -run '^TestNodeHandoverAPIAway$' -args -env=kind 2>&1 |
             tee "$RUNNER_TEMP/handover-api-away.log" || rc=$?
           ((rc == 0)) && grep -q '^--- PASS: TestNodeHandoverAPIAway ' "$RUNNER_TEMP/handover-api-away.log"
+      - name: Run TestNodeRolloutAPIAway
+        if: ${{ !cancelled() }}
+        run: |
+          rc=0
+          go test ./test/e2e/g1 -tags e2e -count=1 -timeout 40m -v -run '^TestNodeRolloutAPIAway$' -args -env=kind 2>&1 |
+            tee "$RUNNER_TEMP/rollout-api-away.log" || rc=$?
+          ((rc == 0)) && grep -q '^--- PASS: TestNodeRolloutAPIAway ' "$RUNNER_TEMP/rollout-api-away.log"
       - name: Run TestNodeHandoverPartitions
         if: ${{ !cancelled() }}
         run: |

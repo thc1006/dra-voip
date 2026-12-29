@@ -22,10 +22,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -36,8 +40,11 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"k8s.io/apimachinery/pkg/watch"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
+	"k8s.io/client-go/rest"
 	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/thc1006/dra-voip/internal/events"
@@ -663,4 +670,129 @@ func TestWaitTaintListOptions(t *testing.T) {
 			t.Errorf("WaitTaint listed with %+v, want %+v", got, want)
 		}
 	})
+}
+
+// TestReadyWhileNoAPIServerAnswers ends the first watch, and has each later
+// request fail in one way. /readyz stays 200 for 10 minutes if no API server
+// answers, and turns to 503 if one does, or if the watch stays open and
+// brings nothing. The deadline of a read for WaitTaint does not count.
+func TestReadyWhileNoAPIServerAnswers(t *testing.T) {
+	// One of them spaces errors by a time from outside the bubble.
+	handlers := utilruntime.ErrorHandlers
+	utilruntime.ErrorHandlers = nil
+	t.Cleanup(func() { utilruntime.ErrorHandlers = handlers })
+	fails := func(err error) roundTrip {
+		return func(*http.Request) (*http.Response, error) { return nil, err }
+	}
+	answers := func(code int) roundTrip {
+		return func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: code, Header: http.Header{"Retry-After": {"30"}}, Body: http.NoBody}, nil
+		}
+	}
+	for _, c := range []struct {
+		name  string
+		later roundTrip
+		open  bool // the first watch does not end
+		ready bool
+	}{
+		{name: "connection refused", later: fails(&net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}), ready: true},
+		{name: "unknown host", later: fails(&net.DNSError{Err: "no such host", IsNotFound: true}), ready: true},
+		{name: "dial timeout", later: func(r *http.Request) (*http.Response, error) {
+			select {
+			case <-r.Context().Done():
+			case <-time.After(30 * time.Second):
+			}
+			return nil, &net.OpError{Op: "dial", Net: "tcp", Err: os.ErrDeadlineExceeded}
+		}, ready: true},
+		{name: "EOF", later: fails(io.EOF), ready: true},
+		{name: "503", later: answers(http.StatusServiceUnavailable), ready: true},
+		{name: "429", later: answers(http.StatusTooManyRequests)},
+		{name: "403", later: answers(http.StatusForbidden)},
+		{name: "200 without a slice", later: func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"text/html"}}, Body: io.NopCloser(strings.NewReader("<html>"))}, nil
+		}},
+		{name: "silent watch", open: true, later: func(r *http.Request) (*http.Response, error) {
+			<-r.Context().Done()
+			return nil, r.Context().Err()
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				entries := []Entry{entry(t, 0, "Available")}
+				slices := watchList(t, published(entries, 1))
+				away := make(chan struct{})
+				cfg := &rest.Config{Host: "http://api.invalid", Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+					select {
+					case <-away:
+						return c.later(r)
+					default:
+					}
+					body, w := io.Pipe()
+					go func() {
+						_, _ = w.Write(slices)
+						select {
+						case <-away:
+						case <-r.Context().Done():
+						}
+						if c.open {
+							<-r.Context().Done()
+						}
+						_ = w.Close()
+					}()
+					return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: body}, nil
+				})}
+				kube, err := kubernetes.NewForConfig(cfg)
+				if err != nil {
+					t.Fatal(err)
+				}
+				p := NewPublisher(t.Context(), node, discard, func(context.Context, types.UID) (Plugin, error) { return &fakePlugin{}, nil })
+				if err := p.WatchClient(cfg); err != nil {
+					t.Fatal(err)
+				}
+				if err := p.Publish(t.Context(), "uid-1", entries); err != nil {
+					t.Fatal(err)
+				}
+				go p.Watch(t.Context(), kube, NewNodeEvents(publishtest.EventsClient().CoreV1(), node))
+				time.Sleep(5 * time.Second)
+				synctest.Wait()
+				if why := p.Unready(); why != "" {
+					t.Fatalf("with the slices listed: unready %q, want ready", why)
+				}
+				close(away)
+				ready := true
+				for range 60 {
+					ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+					_, _ = p.read(ctx)
+					<-ctx.Done()
+					cancel()
+					synctest.Wait()
+					ready = ready && p.Unready() == ""
+				}
+				if ready != c.ready {
+					t.Errorf("ready for 10 minutes: %v, unready then %q; want %v", ready, p.Unready(), c.ready)
+				}
+			})
+		})
+	}
+}
+
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// watchList returns the events of a watch that begins with slices.
+func watchList(t *testing.T, slices []*resourceapi.ResourceSlice) []byte {
+	var b bytes.Buffer
+	add := func(typ watch.EventType, s *resourceapi.ResourceSlice) {
+		s.SetGroupVersionKind(resourceapi.SchemeGroupVersion.WithKind("ResourceSlice"))
+		s.ResourceVersion = "5"
+		if err := json.NewEncoder(&b).Encode(map[string]any{"type": typ, "object": s}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, s := range slices {
+		add(watch.Added, s)
+	}
+	add(watch.Bookmark, &resourceapi.ResourceSlice{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{metav1.InitialEventsAnnotationKey: "true"}}})
+	return b.Bytes()
 }

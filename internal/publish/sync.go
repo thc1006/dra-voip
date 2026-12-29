@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -36,6 +37,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/dynamic-resource-allocation/resourceslice"
 
@@ -63,7 +65,11 @@ const (
 // Publish. Each list and each watch event, bookmarks included, is noted
 // for Unready.
 func (p *Publisher) Watch(ctx context.Context, kube kubernetes.Interface, events *NodeEvents) {
-	rs := kube.ResourceV1().ResourceSlices()
+	client := kube
+	if p.client != nil {
+		client = p.client
+	}
+	rs := client.ResourceV1().ResourceSlices()
 	selector := fields.Set{"spec.nodeName": p.node, "spec.driver": endpoint.DriverName}.String()
 	inf := cache.NewSharedIndexInformer(cache.ToListWatcherWithWatchListSemantics(&cache.ListWatch{
 		ListWithContextFunc: func(ctx context.Context, o metav1.ListOptions) (runtime.Object, error) {
@@ -82,11 +88,11 @@ func (p *Publisher) Watch(ctx context.Context, kube kubernetes.Interface, events
 			}
 			return p.listen(w), nil
 		},
-	}, kube), &resourceapi.ResourceSlice{}, 0, cache.Indexers{})
+	}, client), &resourceapi.ResourceSlice{}, 0, cache.Indexers{})
 	p.storeMu.Lock()
 	p.store = inf.GetStore()
 	p.read = func(ctx context.Context) ([]*resourceapi.ResourceSlice, error) {
-		l, err := rs.List(ctx, metav1.ListOptions{FieldSelector: selector})
+		l, err := kube.ResourceV1().ResourceSlices().List(ctx, metav1.ListOptions{FieldSelector: selector})
 		if err != nil {
 			return nil, err
 		}
@@ -135,6 +141,33 @@ func (p *Publisher) Watch(ctx context.Context, kube kubernetes.Interface, events
 		}
 		p.check(ctx, stored(inf.GetStore()), events)
 	}
+}
+
+// WatchClient has Watch list and watch the slices with a client of its own,
+// made from cfg, and note for Unready each request of it that no API server
+// answers. Call it before Watch.
+func (p *Publisher) WatchClient(cfg *rest.Config) error {
+	cfg = rest.CopyConfig(cfg)
+	cfg.Wrap(func(rt http.RoundTripper) http.RoundTripper { return unanswered{rt, &p.heard} })
+	var err error
+	p.client, err = kubernetes.NewForConfig(cfg)
+	return err
+}
+
+// unanswered sets at to the time of each request that gets no HTTP response,
+// or a 5xx, as from a proxy in front of the API server. client-go does not
+// return an error for each of these: a watch that times out is an empty one.
+type unanswered struct {
+	http.RoundTripper
+	at *atomic.Int64
+}
+
+func (u unanswered) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := u.RoundTripper.RoundTrip(req)
+	if err != nil || resp.StatusCode >= http.StatusInternalServerError {
+		u.at.Store(time.Now().UnixNano())
+	}
+	return resp, err
 }
 
 // listen passes on the events of w and notes when each comes in, until w

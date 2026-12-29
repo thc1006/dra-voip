@@ -39,6 +39,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 	"k8s.io/dynamic-resource-allocation/kubeletplugin"
 
 	"github.com/thc1006/dra-voip/internal/fault"
@@ -79,6 +80,7 @@ type Config struct {
 	WitnessSource string
 	Store         Store
 	Kube          kubernetes.Interface
+	KubeConfig    *rest.Config // makes the client that watches the ResourceSlices, Kube does if nil
 	// The kubelet's directories for the plugin's socket and its registration.
 	PluginDir, RegistrarDir string
 	// Listen binds /readyz once Run holds the lock; Run closes it.
@@ -238,6 +240,11 @@ func Run(ctx context.Context, n *Node, cfg Config) (err error) {
 			_ = n.Events.Record("register-result", result)
 			return h, err
 		})
+		if cfg.KubeConfig != nil {
+			if err := pb.p.WatchClient(cfg.KubeConfig); err != nil {
+				return err
+			}
+		}
 		n.publishTainted = func(ctx context.Context, block string) error { return pb.prepared(ctx, n, block) }
 	}
 	// Before state.db closes, no kubelet call or socket request is left
