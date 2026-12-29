@@ -109,6 +109,7 @@ kind)
   if [[ $* == *" -a-ua ua-c "* ]]; then
     mkdir -p "$out/ua-c/out" "$out/triggers"
     echo "{\"id\": \"call\", \"callID\": \"id-${out##*/}\"}" >"$out/ua-c/out/steps.jsonl"
+    ls "${out%/*}/triggers" >"$T/beside" 2>/dev/null
     if [[ ${out##*/} == "${HANG:-}" ]]; then
       trap 'echo "stopped ${out##*/}" >>"$T/calls"; exit 1' TERM
       echo "$PPID" >"$T/driver"
@@ -149,6 +150,11 @@ echo 'echo "[\"$*\"]"' >"$T/fake/gatefault"
 cat >"$T/bin/kubectl" <<'SH'
 #!/bin/bash
 echo "kubectl $*" >>"$T/calls"
+# Kamailio counts the held call's entry until the second call went.
+if [[ $1 == exec ]]; then
+  if [[ -e $T/out/second ]]; then echo 0; else echo 1; fi
+  exit
+fi
 case $2 in
 -n) if [[ -z ${NO_CONTAINER:-} ]]; then echo containerd://abc123; fi ;;
 resourceslices)
@@ -579,6 +585,36 @@ drive m09-restart STOP_EXIT=1
 if ((rc != 0)) || ! grep -qx "Kamailio's container was not stopped" "$T/out/steps.txt" || [[ ! -e $T/out/triggers/m09-restart-bye ]]; then
   fail "m09-restart, no stop: exit $rc, $(cat "$T/out/steps.txt")"
 fi
+
+# M06's held call has a second one beside it, in the same row as its own.
+drive m06-hold JUDGED="resume: holds"
+((rc == 0)) || fail "m06-hold: exit $rc: $(cat "$T/out/steps.txt")"
+grep -qx "g2_up 4 --set kamailio.hashTableTout=300 relays 1" "$T/calls" || fail "m06-hold: the chart: $(cat "$T/calls")"
+sleeps 10 305 340 600 || fail "m06-hold: slept $(paste -s "$T/sleeps"), want ends at 10 305 340 600"
+triggers "" m06-hold m06-hold m06-hold,m06-resume || fail "m06-hold: triggers before each sleep: $(paste -s "$T/sleeps")"
+for f in $(jq -r '.[].file // empty' "$T/out/scripts/ua-a.json"); do
+  [[ -e $T/out$f ]] || fail "m06-hold: no $f"
+done
+grep -qx "sipcase $n/second -a-ua ua-c -b-ua ua-d -a $s/second.json" <(sed 's/^sipcase kind/sipcase/' "$T/calls") || fail "m06-hold: the second call: $(cat "$T/calls")"
+# The rows are those of M06Row's test and of call-1, the held call.
+eval "$(sed -n '/^row() {/,/^}/p' "$here/siplib.sh")"
+[[ "$(row a) $(row m06-held) $(row dra-voip-01@10.77.0.21)" == "6 2 161" ]] || fail "row: $(row a) $(row m06-held) $(row dra-voip-01@10.77.0.21)"
+second=$(jq -r '.[0].callID' "$s/second.json")
+[[ $second == m06-second-* && $(row "$second") == "$(row call-1)" ]] || fail "m06-hold: the second Call-ID is $second"
+[[ $(cat "$T/out/total-before.txt" "$T/out/total-after.txt" | paste -sd' ') == "1 0" ]] || fail "m06-hold: the counts: $(cat "$T/out/total-"*)"
+[[ -s $T/out/kamailio-pods.json && $(cat "$T/out/verdict.txt") == "m06-resume: holds" ]] || fail "m06-hold: $(ls "$T/out")"
+[[ $(cat "$T/beside") == m06-hold ]] || fail "m06-hold: triggers at the second call: $(cat "$T/beside")"
+drive m06-hold CALL_FAILS=second
+if ((rc != 1)) || ! grep -q "sipcase kind of second exited with 1" "$T/out/steps.txt"; then
+  fail "m06-hold, a second call that failed: exit $rc, $(cat "$T/out/steps.txt")"
+fi
+stops m06-hold second || fail "m06-hold, a SIGTERM: $(cat "$T/calls")"
+
+drive m06-long JUDGED="media: holds"
+((rc == 0)) || fail "m06-long: exit $rc: $(cat "$T/out/steps.txt")"
+sleeps 3700 || fail "m06-long: slept $(paste -s "$T/sleeps"), want an end at 3700"
+grep -qx "sipcase $n -limit 65m -a $s/ua-a.json" <(sed 's/^sipcase kind/sipcase/' "$T/calls") || fail "m06-long: kind: $(cat "$T/calls")"
+[[ -e $T/out/triggers/m06-bye ]] || fail "m06-long: no trigger of the BYE"
 
 # A failing judgment fails the run, but not that of the slow refusal,
 # which is only recorded.

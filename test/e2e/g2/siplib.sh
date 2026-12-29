@@ -14,13 +14,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# The steps that the drivers of the cases M08, M09, M13, M14, M19, NG13 and
-# NG14 share. A driver sources this file first, which sets kase and the UAs' scripts, script_a
+# The steps that the drivers of the cases M06, M08, M09, M13, M14, M19, NG13
+# and NG14 share. A driver sources this file first, which sets kase and the UAs' scripts, script_a
 # and script_b, for SIPCASE_VARIANT. The driver then sets out and root;
 # relays, with the relay's namespace and name; bin, where sipcase is;
 # steps, ua-a's steps.jsonl; and ng, a capture of Kamailio's NG to the
 # gate. It has the functions kc, which is kubectl, claim, relay_epoch,
-# node_cat NODE FILE, node_sh NODE COMMAND, and for M08 and M14 beside DIR
+# node_cat NODE FILE, node_sh NODE COMMAND, and for M06, M08 and M14 beside DIR
 # ARG..., which places a call from ua-c to ua-d in OUT/DIR in the
 # background, with ARGs for sipcase, and keeps the PID in beside_pid, and
 # beside_end DIR, which waits for its end and notes a failure. M14 also wants
@@ -59,6 +59,12 @@ m19-refuse)
   ;;
 ng13-refused) kase=ng13 script_a=ng13-refused-ua-a.json plan=(10:reinvite-1 20:reinvite-2) ;;
 ng14-cancel) kase=ng14 script_a=ng14-cancel-ua-a.json script_b=ng14-cancel-ua-b.json ;;
+m06-long) kase=m06-long script_a=m06-long-ua-a.json main=media limit=65m plan=() bye=3700 ;;
+m06-hold)
+  kase=m06-hold script_a=m06-hold-ua-a.json main=resume uas=4 limit=15m
+  # The held call's entry has expired by 301 s after the reply to its offer.
+  plan=(10:hold 305:second 340:resume) chartargs=(--set kamailio.hashTableTout=300) bye=600
+  ;;
 m09) kase=m09 script_a=m09-ua-a.json main=direction plan=(10:hold 20:resume 30:reinvite-1 40:reinvite-2) bye=50 ;;
 m08) kase=m08 script_a=bystander-ua-a.json uas=4 limit=6m ;;
 m14-retransmit) kase=m14 script_d=m14-answer-ua-b.json held=1 ;;
@@ -67,7 +73,7 @@ m14-crossing-cancel-first) kase=m14 script_d=m14-cross-ua-b.json ;;
 m14-crossing-200-first) kase=m14 script_d=m14-answer-ua-b.json ;;
 m14-reinvite-cancel) kase=m14 script_d=m14-reinvite-cancel-ua-b.json ;;
 *)
-  echo "${0##*/}: SIPCASE_VARIANT is m09-change, m09-refused, m09-restart, m13-refuse, m13-slow-refusal, m19-refuse, ng13-refused, ng14-cancel, m08, m09 or m14- and a variant of M14" >&2
+  echo "${0##*/}: SIPCASE_VARIANT is m09-change, m09-refused, m09-restart, m13-refuse, m13-slow-refusal, m19-refuse, ng13-refused, ng14-cancel, m06-long, m06-hold, m08, m09 or m14- and a variant of M14" >&2
   exit 2
   ;;
 esac
@@ -192,15 +198,51 @@ m14_triggers() {
   [[ $1 == */cancel-in-offer ]] || at $((s + 10)) touch "$out/$1/triggers/m14-bye"
 }
 
+# row CALL_ID prints CALL_ID's row in the rtpengine module's hash table of
+# 256 rows (str_hash in rtpengine_hash.c at Kamailio 6.1.6).
+row() {
+  local h=5381 c i
+  for ((i = 0; i < ${#1}; i++)); do
+    printf -v c %d "'${1:i:1}"
+    h=$(((h * 33 + c) & 0xffffffff))
+  done
+  echo $((h % 256))
+}
+
+# total FILE keeps the module's count of entries in FILE.
+total() {
+  kc exec -n kamailio deploy/kamailio -c kamailio -- kamcmd rtpengine.get_hash_total >"$1"
+}
+
+# m06_second places M06's second call, whose Call-ID is in the row of the
+# held call's.
+m06_second() {
+  local want n=0
+  want=$(row "$call")
+  until [[ $(row "m06-second-$n") == "$want" ]]; do n=$((n + 1)); done
+  jq -n --arg id "m06-second-$n" '[{id: "call", action: "invite", to: "sip:ua-d", callID: $id}, {id: "end", action: "bye"}]' >"$out/scripts/second.json"
+  total "$out/total-before.txt" || true
+  beside second -a "$out/scripts/second.json"
+  beside_end second
+  # Kamailio deletes the call on its relay soon after the BYE.
+  for _ in {1..20}; do
+    if total "$out/total-after.txt" && [[ $(<"$out/total-after.txt") == 0 ]]; then break; fi
+    sleep 0.5
+  done
+}
+
 # drive_call COMMAND... reads the Call-ID, creates plan's triggers after t0,
 # which the driver sets, and the BYE's at bye, and queries through COMMAND or
 # restarts Kamailio when plan says so. For M19 it also counts the relay's
-# sockets then. M19 has M13's scripts and so its triggers. For M08 it runs
-# m08_calls and creates the trigger of the BYE after that, at 125 s or later:
-# the judge wants ua-a's call to last two minutes. For M14 it does so with
-# m14_call and at 45 s, as that judge wants 40 s.
+# sockets then. M19 has M13's scripts and so its triggers, and M06's variants
+# share theirs. For M06's held call it places the second one and, after the
+# BYE, keeps Kamailio's Pod. For M08 it runs m08_calls and creates the
+# trigger of the BYE after that, at 125 s or later: the judge wants ua-a's
+# call to last two minutes. For M14 it does so with m14_call and at 45 s, as
+# that judge wants 40 s.
 drive_call() {
   local e t=${kase/#m19/m13}
+  t=${t/#m06-*/m06}
   call=$(call_id "$steps")
   if [[ $kase == m08 ]]; then
     m08_calls "$@"
@@ -216,11 +258,13 @@ drive_call() {
     case ${e#*:} in
     query) at "${e%%:*}" query "$call" "$@" ;;
     restart) at "${e%%:*}" restart_kamailio ;;
+    second) at "${e%%:*}" m06_second ;;
     sockets-*) at "${e%%:*}" sockets "${e#*:sockets-}" ;;
     *) at "${e%%:*}" trigger "$t-${e#*:}" ;;
     esac
   done
   at "$bye" trigger "$t-bye"
+  [[ $kase != m06-hold ]] || kc get pods -n kamailio -l app.kubernetes.io/name=kamailio -o json >"$out/kamailio-pods.json" || true
 }
 
 # reopened OLD prints Kamailio's incarnation once that is not OLD, the
