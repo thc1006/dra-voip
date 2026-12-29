@@ -126,6 +126,30 @@ func TestRunnerRun(t *testing.T) {
 	}
 }
 
+// run.json has the plan.json that the driver left, unless it is cut.
+func TestRunnerDriverPlan(t *testing.T) {
+	root, dir := t.TempDir(), filepath.Join(t.TempDir(), "T00")
+	c := fakeCase(t, root)
+	driver := "#!/bin/sh\necho \"$PLAN\" >\"$1/plan.json\"\n"
+	if err := os.WriteFile(filepath.Join(root, "driver.sh"), []byte(driver), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	c.Variants = []Variant{{Name: "whole", Env: []string{`PLAN={"before": 30}`}}, {Name: "cut", Env: []string{`PLAN={"before":`}}}
+	rn := &Runner{Root: root, Head: "c0ffee", Look: recordAll}
+	a := g1.Attempt{CaseID: "T00", Series: 1, Attempt: 1, Variants: []string{"whole", "cut"}, Purpose: "check", Environment: "kind"}
+	if _, err := rn.Run(t.Context(), c, a, 5, dir); err != nil {
+		t.Fatal(err)
+	}
+	var plan struct{ Before int }
+	r := readRun(t, filepath.Join(dir, "whole", "run.json"))
+	if err := json.Unmarshal(r.DriverPlan, &plan); err != nil || plan.Before != 30 {
+		t.Errorf("whole/run.json has the driver's plan %q, %v, want before 30", r.DriverPlan, err)
+	}
+	if r := readRun(t, filepath.Join(dir, "cut", "run.json")); r.DriverPlan != nil {
+		t.Errorf("cut/run.json has the driver's plan %q, want none", r.DriverPlan)
+	}
+}
+
 // With StopFailed the variants after a failed one do not run, and a case
 // that only those list in Also has a summary without runs.
 func TestRunnerStopFailed(t *testing.T) {

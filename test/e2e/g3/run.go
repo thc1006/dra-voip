@@ -19,6 +19,7 @@ package g3
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -231,6 +232,10 @@ func (rn *Runner) variant(ctx context.Context, c Case, v Variant, r g1.VariantRu
 	}
 	if err != nil {
 		return r, err
+	}
+	// A driver that failed may have left it cut.
+	if b, err := os.ReadFile(filepath.Join(dir, "plan.json")); err == nil && json.Valid(b) {
+		r.DriverPlan = b
 	}
 	if rn.Look != nil {
 		r.Observations = append(r.Observations, held("g3-record", "", rn.Look(ctx, &r, dir)))

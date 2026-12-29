@@ -61,6 +61,9 @@ type VariantRun struct {
 	// BootIDs holds, by node, the boot IDs of a lab VM before and after
 	// its reset.
 	BootIDs map[string][2]string `json:"bootIDs,omitempty"`
+	// DriverPlan is the plan.json that a G3 driver left in the run's
+	// directory.
+	DriverPlan json.RawMessage `json:"driverPlan,omitempty"`
 }
 
 // CDI holds, by node, the version of the CDI module that its running
