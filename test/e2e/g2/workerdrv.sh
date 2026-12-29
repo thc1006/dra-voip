@@ -445,9 +445,10 @@ samples_stop() {
 
 # dialogs [SECONDS] samples Kamailio's dialogs into dialogs.log each second
 # for SECONDS, 900 unless given: "at" with the time, dlg.list, and "end"
-# once kamcmd exited 0 within 5 s. It runs on Kamailio's node, as the
-# image's date has no nanoseconds. A TERM ends it after the sample in
-# progress.
+# once kamcmd exited 0 within 15 s: Kamailio answers none while it pings a
+# relay, 5 s for one that does not reply, and two pings can come in a row.
+# It runs on Kamailio's node, as the image's date has no nanoseconds. A
+# TERM ends it after the sample in progress.
 # shellcheck disable=SC2016,SC2120 # the node's shell expands it; SECONDS may be left out
 dialogs() {
   knode=$(kc get pods -n kamailio -l app.kubernetes.io/name=kamailio -o jsonpath='{.items[0].spec.nodeName}')
@@ -458,7 +459,7 @@ echo "# pid $$ ${f[19]}" >&2
 c=$(crictl ps --name "^kamailio$" --state running -q | head -n 1)
 while ((SECONDS < end)); do
   echo "at $(date +%s%N)" || exit
-  timeout 5 crictl exec "$c" kamcmd dlg.list </dev/null && echo end
+  timeout 15 crictl exec "$c" kamcmd dlg.list </dev/null && echo end
   sleep 1
 done' >"$out/dialogs.log" 2>"$out/dialogs.stderr"
   dialogs_pid=$!

@@ -746,8 +746,9 @@ m11_drain`
 	}
 }
 
-// dialogs ends a kamcmd that hangs and leaves no end after it, and
-// dialogs_stop waits for the sample in progress.
+// dialogs ends a kamcmd that hangs for longer than two pings of a relay take
+// and leaves no end after it, and dialogs_stop waits for the sample in
+// progress.
 func TestDialogs(t *testing.T) {
 	repo, err := filepath.Abs(filepath.Join("..", "..", "..", ".."))
 	if err != nil {
@@ -766,6 +767,11 @@ echo "$*"
 	if err := os.WriteFile(filepath.Join(bin, "crictl"), []byte(crictl), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	// It keeps the limit in OUT/limits and ends the command after 3 s.
+	const timeout = "#!/bin/bash\necho $1 >>$OUT/limits\nexec /usr/bin/timeout 3 \"${@:2}\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "timeout"), []byte(timeout), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	script := `source "$1/test/e2e/g2/gatefault.sh" "$2"
 kc() { echo cp; }
 node_sh() { bash -c "$2"; }
@@ -779,6 +785,9 @@ sed 's/^at [0-9]\{19\}$/at/' "$out/dialogs.log"`
 	const whole = "at\nexec c1 kamcmd dlg.list\nend\n"
 	if want := whole + "at\n" + whole; err != nil || string(b) != want {
 		t.Errorf("dialogs.log = %q, %v; want %q", b, err, want)
+	}
+	if b, err := os.ReadFile(filepath.Join(out, "limits")); err != nil || string(b) != "15\n15\n15\n" {
+		t.Errorf("kamcmd's limits %q, %v; want 15 s for each of 3 samples", b, err)
 	}
 }
 
