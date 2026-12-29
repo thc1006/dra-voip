@@ -28,6 +28,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -862,6 +863,32 @@ func TestSilentStep(t *testing.T) {
 		t.Errorf("the callee's sip.log\n%s\nwant the INVITE and no answer", log)
 	}
 	c.stopCaller()
+}
+
+// recvConn is a UDP socket that counts the calls of UA.Recv, each of which
+// sets the deadline once.
+type recvConn struct {
+	*net.UDPConn
+	recvs atomic.Int32
+}
+
+func (c *recvConn) SetReadDeadline(t time.Time) error {
+	c.recvs.Add(1)
+	return c.UDPConn.SetReadDeadline(t)
+}
+
+// A UA stops receiving once its SIP socket is closed.
+func TestRecvEndsWithSocket(t *testing.T) {
+	sip := &recvConn{UDPConn: listen(t)}
+	_ = sip.Close()
+	c := Call{User: "ua-b", Play: playfile.Spec{UA: "ua-b", Freq: 1031, Amplitude: 8192, Seconds: 60},
+		Steps: []Step{{ID: "none", Action: "silent", Delay: 100 * time.Millisecond}}}
+	if err := c.run(t.Context(), sip, listen(t), t.TempDir()); err != nil {
+		t.Error(err)
+	}
+	if n := sip.recvs.Load(); n != 1 {
+		t.Errorf("the UA received %d times on a closed socket, want once", n)
+	}
 }
 
 func TestCancelStep(t *testing.T) {
