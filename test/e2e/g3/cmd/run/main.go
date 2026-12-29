@@ -216,6 +216,10 @@ var cases = []g3.Case{
 		{Name: "refuse", Env: []string{"SIPCASE_VARIANT=m13-refuse"}},
 		{Name: "cancel", Env: []string{"SIPCASE_VARIANT=ng14-cancel"}},
 	}},
+	{ID: "PROXY", LabDriver: "test/e2e/g3/proxylab.sh", G2: true, BlocksOn: "worker-a", Variants: []g3.Variant{
+		{Name: "declared", Install: []string{"declare-proxy"}},
+		{Name: "undeclared"},
+	}},
 	{ID: "Q01", LabDriver: "test/e2e/g3/q01lab.sh", G2: true, Variants: []g3.Variant{
 		{Name: "audit", Env: []string{"Q01_VARIANT=audit"}},
 		{Name: "reset", Env: []string{"Q01_VARIANT=reset"}},

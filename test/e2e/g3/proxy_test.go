@@ -18,6 +18,7 @@ package g3
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -108,5 +109,86 @@ func TestProxy(t *testing.T) {
 		if _, err := Proxy(dir); err == nil {
 			t.Errorf("Proxy() without %s = nil error, want one", name)
 		}
+	}
+}
+
+// proxylab.sh puts ua-a behind the NAT, starts proxy.cfg on ua-1 in the
+// image of cp's Kamailio, has ua-a and then ua-b end a call, and deletes
+// relay-1's Pod after both. What it keeps is what Proxy reads.
+func TestProxyLab(t *testing.T) {
+	fake := t.TempDir()
+	files := proxyFiles("")
+	tree := map[string]string{}
+	for name, text := range files {
+		if dir, base := filepath.Split(name); dir != "" {
+			tree[filepath.Join(fake, strings.Replace(filepath.Clean(dir), "/", "-", 1), base)] = text
+		}
+	}
+	taken := proxyMoved("Draining", "Cleaning")
+	env, calls := labfake.Lab(t, `case "$*" in
+*"create -f -"*) cat >/dev/null ;;
+*"pod relay-1 -o jsonpath"*) echo claim-1 ;;
+*"resourceclaim -o json claim-1"*) echo '{"metadata": {"uid": "u1"}, "status": {"allocation": {"devices": {"results": [{"device": "b1"}]}}}}' ;;
+*"get setauthorities"*) echo '{"items": [{"spec": {"claimUID": "u1", "candidate": true, "revision": 1}, "status": {"revision": 1, "readBack": "Matched"}}]}' ;;
+*"get -n kamailio pod"*) echo '{"items": [{"spec": {"containers": [{"name": "executor", "image": "x"}, {"name": "kamailio", "image": "localhost/dra-voip/kamailio:6.1@sha256:1"}]}}]}' ;;
+*"delete -n voip-ns1 pod/relay-1"*) touch `+fake+`/deleted ;;
+*"get pod -n dra-voip-system"*) echo pod/node-a ;;
+*"logs -n dra-voip-system pod/node-a"*) [ ! -e `+fake+`/deleted ] || printf '%s' '`+taken+proxyMoved("Cleaning", "Quarantined")+`' ;;
+*"logs -n kamailio deploy/kamailio -c kamailio"*) cat `+fake+`/kamailio.log ;;
+*"get blockquarantines"*) echo '`+files["blockquarantines.json"]+`' ;;
+*) echo '{}' ;;
+esac
+`)
+	bin := strings.TrimPrefix(strings.SplitN(env[0], string(os.PathListSeparator), 2)[0], "PATH=")
+	state := strings.TrimPrefix(env[1], "LAB_STATE=")
+	tree[filepath.Join(fake, "proxy.log")], tree[filepath.Join(fake, "kamailio.log")] = files["proxy.log"], files["kamailio.log"]
+	tree[filepath.Join(bin, "sudo")] = "#!/bin/sh\nexec \"$@\"\n"
+	// containerd keeps no name with both a tag and a digest.
+	tree[filepath.Join(bin, "ctr")] = `#!/bin/sh
+case "$*" in *:*@sha256:*) echo "ctr: image not found" >&2; exit 1 ;; esac
+`
+	tree[filepath.Join(bin, "ssh")] = `#!/bin/sh
+for x; do [ "$x" = -- ] && break; h=$x; done
+shift $(($# - 1))
+echo "ssh $h $1" >>` + calls + `
+case "$1" in
+"sudo ctr "*) sh -c "$1" ;;
+*" && cat >/tmp/"*) echo "script ${1#*>} $(cat)" >>` + calls + ` ;;
+*"podman logs"*) cat ` + fake + `/proxy.log ;;
+*"tar -C /tmp/"*) d=${1#*"tar -C /tmp/"}; tar -C "` + fake + `/${d%% *}" -c . ;;
+*) cat >/dev/null ;;
+esac
+`
+	tree[filepath.Join(bin, "scp")] = "#!/bin/sh\nshift $(($# - 2))\necho \"scp $*\" >>" + calls + "\n"
+	tree[filepath.Join(state, "bin", "current", "labctl")] = "#!/bin/sh\necho \"labctl $*\" >>" + calls + "\n"
+	labfake.WriteFiles(t, tree)
+	out := filepath.Join(t.TempDir(), "undeclared")
+	if err := os.Mkdir(out, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(filepath.Join("..", "..", "..", "test", "e2e", "g3", "proxylab.sh"), out)
+	cmd.Env = append(os.Environ(), env...)
+	if b, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("proxylab.sh: %v\n%s", err, b)
+	}
+	b, _ := os.ReadFile(calls)
+	const inside = "ssh dravoip@10.78.0.21 sudo ip netns exec dravoip-lab-uanat timeout 120 /tmp/sipua -ua ua-a -out /tmp/"
+	if want := []string{"resourceclaim -o json claim-1", "labctl ua-nat-up", "ssh dravoip@10.78.0.10 sudo ctr -n k8s.io images tag --force localhost/dra-voip/kamailio@sha256:1 ",
+		"proxy.cfg dravoip@10.78.0.21:/tmp/proxy.cfg", "ssh dravoip@10.78.0.21 sudo podman run -d --name dravoip-proxy",
+		"bin/sipua dravoip@10.78.0.21:/tmp/sipua", inside + "caller-bye-ua-a",
+		inside + "callee-bye-ua-a", "podman logs dravoip-proxy", "logs -n kamailio deploy/kamailio", "delete -n voip-ns1 pod/relay-1"}; !labfake.InOrder(string(b), want) {
+		t.Errorf("proxylab.sh made calls\n%s\nwant %q in order", b, want)
+	}
+	const invite, bye = `{"id": "call", "action": "invite", "to": "sip:ua-b@10.77.0.22"}`, `{"id": "end", "action": "bye", "delay": "5s"}`
+	for _, want := range []string{"script /tmp/caller-bye-ua-a.json [" + invite + ", " + bye + "]\n", "script /tmp/caller-bye-ua-b.json \n",
+		"script /tmp/callee-bye-ua-a.json [" + invite + "]\n", `script /tmp/callee-bye-ua-b.json [{"id": "answer", "action": "answer"}, ` + bye + "]\n",
+		"sudo  timeout 120 /tmp/sipua -ua ua-b -out /tmp/caller-bye-ua-b  -addr 10.77.0.22:5060",
+		"-script /tmp/caller-bye-ua-a.json -addr 10.77.1.21:5060 -proxy 10.77.1.2:5060"} {
+		if !strings.Contains(string(b), want) {
+			t.Errorf("proxylab.sh made calls\n%s\nwithout %q", b, want)
+		}
+	}
+	if obs, err := Proxy(out); err != nil || len(obs) != 1 || obs[0].Result != "holds" {
+		t.Errorf("Proxy() of proxylab.sh's run = %+v, %v; want holds", obs, err)
 	}
 }

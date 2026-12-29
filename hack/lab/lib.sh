@@ -367,11 +367,16 @@ g2_inventory() {
   "$stage/bin/manifests" -seed "$seed" -blocks "${blocks:-2}" -node "$n" -ip "$ip" -machine-uuid "$u" ${media_ports:+-media-ports "$media_ports"} ${baseline:+-baseline} "$@"
 }
 
-# g2_manifests writes the UA list, with SIPp's UAs when load_uas is set,
-# and the seed's EndpointOwnerships.
+# g2_manifests writes the UA list, with SIPp's UAs when load_uas is set
+# and ua-a's address tagged proxy when declare_proxy is, and the seed's
+# EndpointOwnerships.
 g2_manifests() {
   log "the chart, seed $seed"
   "$stage/bin/path" lab-ualist ${load_uas:+-load} >"$out/ua.list"
+  if [[ -n ${declare_proxy:-} ]]; then
+    sed -i 's/^1 10\.77\.0\.21 32 5060$/& proxy/' "$out/ua.list"
+    grep -q ' proxy$' "$out/ua.list" || { log "no line of ua-a to declare a proxy in $out/ua.list"; return 1; }
+  fi
   uuids=$(k get node worker-a -o 'jsonpath={.status.nodeInfo.systemUUID}'),$(k get node worker-b -o 'jsonpath={.status.nodeInfo.systemUUID}')
   g2_inventory >"$out/manifests.yaml"
 }

@@ -963,6 +963,7 @@ func TestLabScriptUsage(t *testing.T) {
 		{"install", "/s", "/o", "g2", "seed=7", "media-ports=6"}, {"install", "/s", "/o", "g2", "seed=7", "relays", "blocks-on=worker-a"},
 		{"install", "/s", "/o", "g2", "seed=7", "media-ports=516"}, {"install", "/s", "/o", "hash-table-tout=300"}, {"install", "/s", "/o", "rollback"}, {"install", "/s", "/o", "baseline"}, {"install", "/s", "/o", "g2", "seed=7", "baseline", "faults"}, {"install", "/s", "/o", "codec-change"},
 		{"install", "/s", "/o", "load-uas"},
+		{"install", "/s", "/o", "declare-proxy"},
 		{"install", "/s", "/o", "learning-delayed"}, {"install", "/s", "/o", "no-strict-source"}, {"install", "/s", "/o", "g2", "seed=7", "rollback", "learning-delayed"}, {"install", "/s", "/o", "g2", "seed=7", "baseline", "learning-delayed"},
 		{"install", "/s", "/o", "base"}, {"install", "/s", "/o", "g2", "seed=7", "base", "base-node"}, {"install", "/s", "/o", "g2", "seed=7", "base", "rollback"}, {"install", "/s", "/o", "g2", "seed=7", "base", "baseline"}, {"install", "/s", "/o", "g2", "seed=7", "base", "learning-delayed"},
 		{"install", "/s", "/o", "g2", "seed=7", "base-node", "faults"},
@@ -1241,7 +1242,8 @@ func TestLabInstall(t *testing.T) {
 			[]string{"manifests -seed 7 -blocks 2 -node worker-a -ip 10.77.0.11 -machine-uuid uuid-a -media-ports 4\n", "-media-ports 4 -sets",
 				"nftrules -node worker-a"}, []string{"nftrules -node worker-b"}},
 		{[]string{"g2", "seed=7", "hash-table-tout=300"}, "{}", []string{"path lab-ualist\n", "--set relay.protocol=2", "--set kamailio.hashTableTout=300"}, nil},
-		{[]string{"g2", "seed=7", "load-uas"}, "{}", []string{"path lab-ualist -load\n", "--set-file kamailio.uaList="}, nil},
+		{[]string{"g2", "seed=7", "load-uas"}, "{}", []string{"path lab-ualist -load\n", "--set-file kamailio.uaList="}, []string{"intermediaries"}},
+		{[]string{"g2", "seed=7", "declare-proxy"}, "{}", []string{"path lab-ualist\n", "--set kamailio.intermediaries=true"}, nil},
 		{[]string{"g2", "seed=7", "relay-faults"}, "{}", []string{"images.node=localhost/dra-voip/dra-voip-node@sha256:aa",
 			"relay.image=localhost/dra-voip/voip-relay-faults@sha256:rf"}, nil},
 	} {
@@ -1294,7 +1296,7 @@ esac
 			filepath.Join(stage, "commit"):                                      "abc\n",
 			filepath.Join(stage, "bin", "manifests"):                            "#!/bin/sh\necho \"manifests $*\" >>" + calls + "\necho manifests\n",
 			filepath.Join(stage, "bin", "nftrules"):                             "#!/bin/sh\necho \"nftrules $*\" >>" + calls + "\necho batch\n",
-			filepath.Join(stage, "bin", "path"):                                 "#!/bin/sh\necho \"path $*\" >>" + calls + "\necho \"1 10.77.0.21 32 5060\"\n",
+			filepath.Join(stage, "bin", "path"):                                 "#!/bin/sh\necho \"path $*\" >>" + calls + "\necho \"1 10.77.0.21 32 5060\"\necho \"1 10.77.0.22 32 5060\"\n",
 			filepath.Join(stage, "images-base.env"): "NODE=localhost/dra-voip/dra-voip-node:base\nCONTROLLER=localhost/dra-voip/voip-controller:base\n" +
 				"RELAY=localhost/dra-voip/voip-relay:base\nEXECUTOR=localhost/dra-voip/voip-kamailio-executor:base\nPOSTGRES=localhost/dra-voip/postgres:dev\n",
 			filepath.Join(stage, "images-base", "base-dra-voip-node.oci.tar"):    "tar",
@@ -1319,6 +1321,13 @@ esac
 		}
 		if b, _ := os.ReadFile(filepath.Join(out, "record", "g2-start", "logs", "kamailio-restarts.txt")); tc.opts[0] == "g2" && string(b) != "u1 0 c1 -\n" {
 			t.Errorf("g3.sh install %q wrote %q of Kamailio's Pod", tc.opts, b)
+		}
+		tag := ""
+		if slices.Contains(tc.opts, "declare-proxy") {
+			tag = " proxy"
+		}
+		if b, _ := os.ReadFile(filepath.Join(out, "ua.list")); tc.opts[0] == "g2" && string(b) != "1 10.77.0.21 32 5060"+tag+"\n1 10.77.0.22 32 5060\n" {
+			t.Errorf("g3.sh install %q wrote ua.list %q", tc.opts, b)
 		}
 		b, _ := os.ReadFile(calls)
 		if !labfake.InOrder(string(b), tc.want) {
