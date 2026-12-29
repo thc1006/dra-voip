@@ -23,6 +23,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -89,19 +90,25 @@ func (k Killed) lastFromRelay(ua string, t time.Time) (time.Time, bool) {
 	return last, before
 }
 
-// F01Precondition judges f01-precondition: relay-a had one RTPengine,
-// killed after both relays answered and before either deleted a call,
-// while relay-a sent media to both sides, and the calls' evidence can be
-// used.
+// F01Precondition judges f01-precondition: the driver found an RTPengine
+// in relay-a and killed it.
 func F01Precondition(k Killed) g1.Observation {
 	var voids []string
-	kill, killed := k.Marks["kill"], k.Marks["killed"]
-	if kill.IsZero() || killed.IsZero() {
+	if k.Marks["kill"].IsZero() || k.Marks["killed"].IsZero() {
 		voids = append(voids, "no kill and killed marks")
 	}
-	if k.RTPengines != 1 {
-		voids = append(voids, fmt.Sprintf("relay-a had %d RTPengine processes, not 1", k.RTPengines))
+	if k.RTPengines == 0 {
+		voids = append(voids, "relay-a had no RTPengine process to kill")
 	}
+	return g1.NewObservation("f01-precondition", nil, voids)
+}
+
+// KillInCalls judges f01-kill: the kill came after both relays answered
+// and before either deleted a call. A capture that is not whole gives no
+// NG requests and voids it.
+func KillInCalls(k Killed) g1.Observation {
+	var voids []string
+	kill, killed := k.Marks["kill"], k.Marks["killed"]
 	answered := map[string]bool{}
 	for _, n := range k.Calls.NGRequests {
 		switch {
@@ -116,40 +123,76 @@ func F01Precondition(k Killed) g1.Observation {
 			voids = append(voids, r+" answered no call before the kill")
 		}
 	}
-	for _, ua := range []string{"ua-a", "ua-b"} {
-		if _, ok := k.lastFromRelay(ua, kill); !ok {
-			voids = append(voids, "relay-a sent no RTP to "+ua+" before the kill")
-		}
-	}
-	if len(k.Calls.Smoke) == 0 {
-		voids = append(voids, "run.json has no smoke check")
-	}
-	for _, c := range k.Calls.Smoke {
-		if unusable(c) {
-			voids = append(voids, smokeFailed(c))
-		}
-	}
-	return g1.NewObservation("f01-precondition", nil, voids)
+	return g1.NewObservation("f01-kill", nil, voids)
 }
 
-// MediaStopped judges f01-media-stopped: relay-a sent no RTP to either
-// side later than stopWait after the kill returned.
+// OneRTPengine judges f01-one-rtpengine: relay-a had one RTPengine before
+// the kill.
+func OneRTPengine(k Killed) g1.Observation {
+	var fails, voids []string
+	switch {
+	case k.RTPengines == 0:
+		voids = append(voids, "relay-a had no RTPengine process before the kill")
+	case k.RTPengines > 1:
+		fails = append(fails, fmt.Sprintf("relay-a had %d RTPengine processes before the kill, not 1", k.RTPengines))
+	}
+	return g1.NewObservation("f01-one-rtpengine", fails, voids)
+}
+
+// MediaStopped judges f01-media-stopped: relay-a sent RTP to both sides
+// before the kill, and to neither later than stopWait after the kill
+// returned.
 func MediaStopped(k Killed) g1.Observation {
 	var fails []string
+	voids := lostEvidence(k.Calls)
 	for _, ua := range []string{"ua-a", "ua-b"} {
-		if last, _ := k.lastFromRelay(ua, k.Marks["kill"]); last.After(k.Marks["killed"].Add(stopWait)) {
+		last, before := k.lastFromRelay(ua, k.Marks["kill"])
+		if !before {
+			voids = append(voids, "the capture has no RTP from relay-a to "+ua+" before the kill")
+		}
+		if last.After(k.Marks["killed"].Add(stopWait)) {
 			fails = append(fails, fmt.Sprintf("relay-a sent RTP to %s at %s, after the kill ended at %s", ua, last, k.Marks["killed"]))
 		}
 	}
-	return g1.NewObservation("f01-media-stopped", fails, nil)
+	return g1.NewObservation("f01-media-stopped", fails, voids)
+}
+
+// wrongPacket matches the errors of the smoke checks that name a wrong
+// packet in the capture, which no packet that it lacks can undo.
+var wrongPacket = regexp.MustCompile(` datagrams (between|to or from the media ports of) | SSRCs on | with (no payload|payload type )|` +
+	`the SDP named | has c=| has port |the caller got |another INVITE transaction| is on no hop of the call|[1-9]\d* offers to |commands to other relays: | names \S+, want |From user is |: no SDP: |: no audio stream in the SDP`)
+
+// shows reports whether the failed check c of ua-c's call shows a fault
+// even if the calls' evidence cannot be used: in a packet that it saw, in
+// Kamailio's log, or, if the run check passed, in a recording.
+func (k Killed) shows(c runjson.SmokeCheck) bool {
+	has := func(name string, ok bool) bool {
+		return slices.ContainsFunc(k.Calls.Smoke, func(c runjson.SmokeCheck) bool { return c.Name == name && c.OK == ok })
+	}
+	switch {
+	case named(c, "tone", "crosstalk"):
+		return !has("run", false)
+	case named(c, "kamailio log"):
+		// Without the call's INVITE a line may be of the other call.
+		return strings.Contains(c.Error, "kamailio logged ") && has("ua-c's call sip caller user", true)
+	}
+	return wrongPacket.MatchString(c.Error)
 }
 
 // OtherCall judges f01-other-call: ua-c's call through relay-b lost no
 // packet either way and passed its smoke checks, and relay-b's block
-// kept its state after the kill. A bridge capture that is not whole leaves
-// the loss void.
+// kept its state after the kill. A UA's failed checks of its own outputs
+// void it, and a recording whose own check failed is not judged. Calls
+// whose evidence cannot be used, or a bridge capture that is not whole, void
+// it too, but what shows a fault still fails it.
 func OtherCall(k Killed) g1.Observation {
-	var fails, lost, voids []string
+	var fails, lost []string
+	voids := lostEvidence(k.Calls)
+	whole := len(voids) == 0
+	unheard := func(c runjson.SmokeCheck) bool {
+		ua, _, _ := strings.Cut(c.Name, " ")
+		return named(c, "tone", "crosstalk") && slices.ContainsFunc(k.Calls.Smoke, func(r runjson.SmokeCheck) bool { return r.Name == ua+" recording" && !r.OK })
+	}
 	n := 0
 	for _, d := range k.Calls.Directions {
 		if d.From != "ua-c" && d.From != "ua-d" {
@@ -167,17 +210,17 @@ func OtherCall(k Killed) g1.Observation {
 	if n != 2 {
 		voids = append(voids, fmt.Sprintf("ua-c's call has %d directions, not 2", n))
 	}
-	if why := lossUnknown(k.Calls); why != nil {
+	if why := lossUnknown(k.Calls); !whole || why != nil {
 		lost, voids = nil, slices.Concat(voids, lost, why)
 	}
 	fails = append(fails, lost...)
 	for _, c := range k.Calls.Smoke {
 		own := strings.HasPrefix(c.Name, "ua-c ") || strings.HasPrefix(c.Name, "ua-d ") || strings.HasPrefix(c.Name, "ua-c's call ")
 		switch {
-		case !own:
+		case !own || unheard(c):
 		case unrecorded(c):
 			voids = append(voids, smokeFailed(c))
-		case !c.OK && !unusable(c):
+		case !c.OK && !unusable(c) && (whole || k.shows(c)):
 			fails = append(fails, smokeFailed(c))
 		}
 	}
@@ -268,6 +311,10 @@ func BlockEnd(k Killed) g1.Observation {
 	return g1.NewObservation("f01-block-end", fails, voids)
 }
 
+func (k Killed) judge() []g1.Observation {
+	return []g1.Observation{F01Precondition(k), OneRTPengine(k), KillInCalls(k), MediaStopped(k), OtherCall(k), RelayEnd(k), BlockEnd(k)}
+}
+
 // F01 judges the run of test/e2e/g3/f01.sh in dir, or of f01lab.sh, which
 // alone writes held.json.
 func F01(dir string) ([]g1.Observation, error) {
@@ -302,11 +349,13 @@ func F01(dir string) ([]g1.Observation, error) {
 	if err != nil {
 		return nil, err
 	}
+	pids := map[string]bool{}
 	for l := range strings.Lines(string(ps)) {
-		if strings.HasPrefix(l, "rtpengine ") {
-			k.RTPengines++
+		if pid, ok := strings.CutPrefix(l, "rtpengine "); ok {
+			pids[strings.TrimSpace(pid)] = true
 		}
 	}
+	k.RTPengines = len(pids)
 	// The pool of a block is its node.
 	log, err := os.ReadFile(filepath.Join(dir, "summary", "node-"+ra.Pool+".log"))
 	if err != nil {
@@ -322,5 +371,5 @@ func F01(dir string) ([]g1.Observation, error) {
 		k.EndReason = epochs.Items[i].Status.Node.EndReason
 	}
 	k.Quarantines = quarantines.Items
-	return []g1.Observation{F01Precondition(k), MediaStopped(k), OtherCall(k), RelayEnd(k), BlockEnd(k)}, nil
+	return k.judge(), nil
 }
