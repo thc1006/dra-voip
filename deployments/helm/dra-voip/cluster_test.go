@@ -91,8 +91,7 @@ func TestManagedNamespacesChecked(t *testing.T) {
 	}
 }
 
-// With G2's values voip-controller is still one Recreate replica, which
-// the ledger's three steps assume.
+// With G2's values voip-controller is still one Recreate replica.
 func TestControllerRecreate(t *testing.T) {
 	var d appsv1.Deployment
 	get(t, mustRender(t, "--set", "managedNamespaces={relay-a,relay-b}"), "Deployment", "voip-controller", &d)

@@ -188,7 +188,7 @@ func TestControllerDeployment(t *testing.T) {
 	if ns := get(t, mustRender(t, "--set", "witness.source=none"), "Deployment", "voip-controller", &d); ns != namespace {
 		t.Errorf("Deployment in %q, want %s", ns, namespace)
 	}
-	// One controller at a time: Recreate stops the old Pod first.
+	// With Recreate, an upgrade stops the old Pod first.
 	if d.Spec.Replicas == nil || *d.Spec.Replicas != 1 || d.Spec.Strategy.Type != appsv1.RecreateDeploymentStrategyType {
 		t.Errorf("replicas %v, strategy %+v, want 1 and Recreate", d.Spec.Replicas, d.Spec.Strategy)
 	}
