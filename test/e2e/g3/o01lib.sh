@@ -173,8 +173,16 @@ published() { guide "$list_blocks" | grep -qxF "$1"$'\tAvailable'; }
 
 # gone: the block that is retired left the slice, and the record names it.
 gone() {
-  ! guide "$list_blocks" | cut -f1 | grep -qxF "${words[block]}" &&
+  local got
+  got=$(guide "$list_blocks") || return
+  ! cut -f1 <<<"$got" | grep -qxF "${words[block]}" &&
     kubectl get endpointownership "${words[record]}" -o json | jq -e --arg b "${words[block]}" 'any(.status.retiredBlocks[]?; .name == $b)'
+}
+
+# left: the watch has seen the block that is retired leave the slices.
+left() {
+  jq -es --arg b "${words[block]}" 'group_by(.event.object.metadata.name) |
+    all(.[]; last.event | .type == "DELETED" or all(.object.spec.devices[]?; .name != $b))' "$out/resourceslices-watch.jsonl"
 }
 
 # retire follows "Retiring a block" for words[block]: new_plan writes the
@@ -188,6 +196,8 @@ retire() {
 
   step "step 2, the block out of the slice and its set disabled"
   expect 60 "record and slice that show the block retired" gone
+  # Not expect: a watch that misses it says nothing of the guide.
+  wait_for 30 left || true
   mark retired
   guide 'dra-voip-plan retire -record <record> -block <block> -witness-source <source>'
 

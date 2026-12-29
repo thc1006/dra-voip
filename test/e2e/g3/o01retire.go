@@ -19,6 +19,7 @@ package g3
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -54,8 +55,9 @@ func Quarantined(block string, l v1alpha1.BlockQuarantineList, err error) g1.Obs
 	return g1.NewObservation("o01-precondition", nil, voids)
 }
 
-// RetiredForGood judges o01-retired: the record marks block retired and its
-// node reports it so, and the block's Kamailio set is disabled.
+// RetiredForGood judges o01-retired: the record marks block retired, its
+// node reports it so and not as clean, as it was quarantined, and the
+// block's Kamailio set is disabled.
 func RetiredForGood(block string, eo v1alpha1.EndpointOwnership, eerr error, sets v1alpha1.SetAuthorityList, serr error) g1.Observation {
 	var fails, voids []string
 	for _, err := range []error{eerr, serr} {
@@ -72,8 +74,10 @@ func RetiredForGood(block string, eo v1alpha1.EndpointOwnership, eerr error, set
 		if !eo.Spec.Blocks[i].Retired {
 			fails = append(fails, fmt.Sprintf("the record does not mark block %s retired", block))
 		}
-		if !slices.ContainsFunc(eo.Status.RetiredBlocks, func(b v1alpha1.RetiredBlock) bool { return b.Name == block }) {
+		if r := slices.IndexFunc(eo.Status.RetiredBlocks, func(b v1alpha1.RetiredBlock) bool { return b.Name == block }); r < 0 {
 			fails = append(fails, fmt.Sprintf("status.retiredBlocks does not name block %s", block))
+		} else if eo.Status.RetiredBlocks[r].Clean {
+			fails = append(fails, fmt.Sprintf("status.retiredBlocks says that quarantined block %s was retired clean", block))
 		}
 		id := eo.Spec.Blocks[i].KamailioSetID
 		j := slices.IndexFunc(sets.Items, func(s v1alpha1.SetAuthority) bool { return s.Spec.SetID == id })
@@ -88,17 +92,40 @@ func RetiredForGood(block string, eo v1alpha1.EndpointOwnership, eerr error, set
 	return g1.NewObservation("o01-retired", fails, voids)
 }
 
-// StaysOut judges o01-not-published: no ResourceSlice had block after
-// retired, when the node had taken it out.
+// NewBlock judges o01-new-block: claim, relay-w's, has a block of the record
+// that is not retired.
+func NewBlock(claim resourceapi.ResourceClaim, cerr error, eo v1alpha1.EndpointOwnership, eerr error) g1.Observation {
+	if err := errors.Join(cerr, eerr); err != nil {
+		return g1.NewObservation("o01-new-block", nil, []string{err.Error()})
+	}
+	if claim.Status.Allocation == nil || len(claim.Status.Allocation.Devices.Results) == 0 {
+		return g1.NewObservation("o01-new-block", nil, []string{"relay-w's claim has no block"})
+	}
+	name := claim.Status.Allocation.Devices.Results[0].Device
+	var fails []string
+	if !slices.ContainsFunc(eo.Spec.Blocks, func(b v1alpha1.BlockEntry) bool { return b.Name == name && !b.Retired }) {
+		fails = append(fails, fmt.Sprintf("relay-w's block %s is retired or not in the record", name))
+	}
+	return g1.NewObservation("o01-new-block", fails, nil)
+}
+
+// StaysOut judges o01-not-published: the watch saw block leave the
+// ResourceSlice by retired, and no ResourceSlice had it after that.
 func StaysOut(block string, events []sliceEvent, retired time.Time, whole bool, err error) g1.Observation {
 	var fails, voids []string
 	seen := false
+	there := map[string]bool{} // by the name of the slice
 	for _, e := range events {
-		if e.Event.Type == "DELETED" || !slices.ContainsFunc(e.Event.Object.Spec.Devices, func(d resourceapi.Device) bool { return d.Name == block }) {
+		at := seconds(e.At)
+		published := e.Event.Type != "DELETED" && slices.ContainsFunc(e.Event.Object.Spec.Devices, func(d resourceapi.Device) bool { return d.Name == block })
+		if !at.After(retired) {
+			there[e.Event.Object.Name] = published
+		}
+		if !published {
 			continue
 		}
 		seen = true
-		if at := seconds(e.At); !retired.IsZero() && at.After(retired) {
+		if !retired.IsZero() && at.After(retired) {
 			fails = append(fails, fmt.Sprintf("block %s was published at %s, after it was retired at %s", block, at, retired))
 		}
 	}
@@ -113,6 +140,9 @@ func StaysOut(block string, events []sliceEvent, retired time.Time, whole bool, 
 	}
 	if !seen {
 		voids = append(voids, fmt.Sprintf("the watch never saw block %q", block))
+	}
+	if slices.Contains(slices.Collect(maps.Values(there)), true) {
+		voids = append(voids, fmt.Sprintf("the watch did not see block %q leave before its retirement was marked", block))
 	}
 	return g1.NewObservation("o01-not-published", fails, voids)
 }
@@ -131,8 +161,11 @@ func o01Retire(dir string) []g1.Observation {
 	serr := readJSON(filepath.Join(dir, "call-after-setauthorities.json"), &sets)
 	events, werr := readRecords[sliceEvent](dir, "resourceslices-watch.jsonl")
 	after, _ := oracleCall(dir, "call-after", "o01-call-after")
+	var claim resourceapi.ResourceClaim
+	cerr := readJSON(filepath.Join(dir, "claim-w.json"), &claim)
 	obs := []g1.Observation{guideWorks(dir), RetiredForGood(block, eo, eerr, sets, serr),
 		StaysOut(block, events, at["retired"], ran(dir, "resourceslices"), errors.Join(merr, werr)), after,
+		NewBlock(claim, cerr, eo, eerr),
 		throughRelays(dir, "worker-a", map[string]string{"call-after": "claim-w.json"}, at["retired"])}
 	return append([]g1.Observation{besideFail(pre, "o01-setup", obs)}, obs...)
 }
