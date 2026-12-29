@@ -1308,8 +1308,10 @@ func refusingCallee(t *testing.T, code int, crossing bool) (next func(func(Msg) 
 	re = d.request("INVITE", "z9hG4bKr")
 	re.Body = SDP("127.0.0.1")
 	send(re)
-	waitFor(t, "re-INVITE at the callee", func() bool {
-		return strings.Contains(strings.Join(fileLines(t, filepath.Join(out, "sip.log")), "\n"), "(2 INVITE)")
+	// The callee ignores an OPTIONS, and logs it once it has taken the re-INVITE.
+	send(d.request("OPTIONS", "z9hG4bKo"))
+	waitFor(t, "OPTIONS at the callee", func() bool {
+		return strings.Contains(strings.Join(fileLines(t, filepath.Join(out, "sip.log")), "\n"), "(3 OPTIONS)")
 	})
 	return next, send, re, out, stop, done
 }
