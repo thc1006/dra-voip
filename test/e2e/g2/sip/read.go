@@ -48,6 +48,14 @@ func ReadM13(dir, sha, env string) ([]g1.Observation, []string, error) {
 	return readQueried(dir, sha, env, M13)
 }
 
+// ReadM09P2 judges variant of M09's codec change as ReadM13 does M13.
+func ReadM09P2(dir, sha, env, variant string) ([]g1.Observation, []string, error) {
+	if _, ok := m09P2Codes[variant]; !ok {
+		return nil, nil, fmt.Errorf("M09 has no variant %q", variant)
+	}
+	return readQueried(dir, sha, env, func(r Run, queries []Query) ([]g1.Observation, []string) { return M09P2(r, variant, queries) })
+}
+
 // ReadNG14 judges NG14's variant cancel as ReadM13 does M13.
 func ReadNG14(dir, sha, env string) ([]g1.Observation, []string, error) {
 	return readQueried(dir, sha, env, NG14)

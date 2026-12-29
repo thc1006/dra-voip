@@ -28,7 +28,15 @@ import (
 // judges are the judges of the cases, by the case's name on the command line.
 var judges = map[string]func(dir, sha, env string) ([]g1.Observation, []string, error){
 	"m08": sip.ReadM08, "m13": sip.ReadM13, "m14": sip.ReadM14, "m19": sip.ReadM19,
+	"m09-change": m09P2("change"), "m09-refused": m09P2("refused"),
 	"ng13": sip.ReadNG13, "ng14": sip.ReadNG14,
+}
+
+// m09P2 is the judge of M09's variant.
+func m09P2(variant string) func(dir, sha, env string) ([]g1.Observation, []string, error) {
+	return func(dir, sha, env string) ([]g1.Observation, []string, error) {
+		return sip.ReadM09P2(dir, sha, env, variant)
+	}
 }
 
 // judge is the judge subcommand of the package comment.

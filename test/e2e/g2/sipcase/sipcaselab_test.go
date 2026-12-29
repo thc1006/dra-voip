@@ -197,12 +197,18 @@ func TestSipcaseLab(t *testing.T) {
 	for _, c := range []struct {
 		variant, scripts string
 		triggers         []string
-		queried          bool
+		waits            []string
 	}{
-		{"m13-refuse", " -a OUT/scripts/ua-a.json -b OUT/scripts/ua-b.json", []string{"m13-bye", "m13-reinvite-1", "m13-reinvite-2"}, true},
-		{"m19-refuse", " -a OUT/scripts/ua-a.json -b OUT/scripts/ua-b.json", []string{"m13-bye", "m13-reinvite-1", "m13-reinvite-2"}, true},
-		{"ng14-cancel", " -a OUT/scripts/ua-a.json -b OUT/scripts/ua-b.json", []string{"ng14-bye", "ng14-reinvite-1", "ng14-reinvite-2"}, true},
-		{"ng13-refused", " -a OUT/scripts/ua-a.json", []string{"ng13-bye", "ng13-reinvite-1", "ng13-reinvite-2"}, false},
+		{"m13-refuse", " -a OUT/scripts/ua-a.json -b OUT/scripts/ua-b.json", []string{"m13-bye", "m13-reinvite-1", "m13-reinvite-2"}, []string{"10.000", "20.000", "25.000", "30.000"}},
+		{"m19-refuse", " -a OUT/scripts/ua-a.json -b OUT/scripts/ua-b.json", []string{"m13-bye", "m13-reinvite-1", "m13-reinvite-2"},
+			[]string{"8.000", "10.000", "15.000", "20.000", "25.000", "26.000", "30.000"}},
+		{"ng14-cancel", " -a OUT/scripts/ua-a.json -b OUT/scripts/ua-b.json", []string{"ng14-bye", "ng14-reinvite-1", "ng14-reinvite-2"}, []string{"10.000", "20.000", "25.000", "30.000"}},
+		{"ng13-refused", " -a OUT/scripts/ua-a.json", []string{"ng13-bye", "ng13-reinvite-1", "ng13-reinvite-2"}, []string{"10.000", "20.000", "30.000"}},
+		{"m09-change", " -a OUT/scripts/ua-a.json", []string{"m09-change-bye", "m09-change-reinvite-1", "m09-change-reinvite-2"},
+			[]string{"5.000", "13.000", "15.000", "27.000", "30.000"}},
+		{"m09-refused", " -a OUT/scripts/ua-a.json -b OUT/scripts/ua-b.json",
+			[]string{"m09-refused-bye", "m09-refused-refuse", "m09-refused-reinvite-1", "m09-refused-reinvite-2", "m09-refused-reinvite-3", "m09-refused-reinvite-4"},
+			[]string{"5.000", "13.000", "14.000", "16.000", "18.000", "20.000", "22.000", "25.000", "28.000", "30.000"}},
 	} {
 		t.Run(c.variant, func(t *testing.T) {
 			out, calls, err := sipcaseLab(t, c.variant)
@@ -231,15 +237,15 @@ func TestSipcaseLab(t *testing.T) {
 			}
 			query := "sipcase query -capture OUT/capture/bridge.pcap -relay 10.77.0.11:25101 -claim claim-relay-1 -epoch e1 -call call-1 -out OUT ssh "
 			put := "scp STATE/stage/bin/ngquery dravoip@10.78.0.10:/tmp/ngquery\n"
-			if strings.Contains(calls, query) != c.queried || strings.Contains(calls, " dravoip@10.78.0.10 /tmp/ngquery\n") != c.queried || strings.Contains(calls, put) != c.queried {
-				t.Errorf("calls\n%s\nwant ngquery put on cp and the query of relay-1 from there: %t", calls, c.queried)
+			queries := len(c.waits) - len(c.triggers)
+			if c.variant == "m19-refuse" {
+				queries -= 3 // its counts of sockets
 			}
-			waits := []string{"10.000", "20.000", "25.000", "30.000"}
-			if !c.queried {
-				waits = slices.Delete(waits, 2, 3)
+			queried := queries > 0
+			if strings.Count(calls, query) != queries || strings.Contains(calls, " dravoip@10.78.0.10 /tmp/ngquery\n") != queried || strings.Contains(calls, put) != queried {
+				t.Errorf("calls\n%s\nwant ngquery put on cp if the relay is queried, and %d queries of relay-1 from there", calls, queries)
 			}
 			if c.variant == "m19-refuse" {
-				waits = []string{"8.000", "10.000", "15.000", "20.000", "25.000", "26.000", "30.000"}
 				for f, want := range map[string]string{"relay-pod.json": `{"kind": "Pod"}`, "relay.log": "holding an epoch", "sockets/after-2.txt": "10.77.0.11:30100",
 					"steps.txt": "media sockets of the relay before: 2\nmedia sockets of the relay after-1: 2\n"} {
 					if b, err := os.ReadFile(filepath.Join(out, f)); err != nil || !strings.Contains(string(b), want) {
@@ -247,8 +253,8 @@ func TestSipcaseLab(t *testing.T) {
 					}
 				}
 			}
-			if got := sleeps(calls); !slices.Equal(got, waits) {
-				t.Errorf("waits %q, want %q", got, waits)
+			if got := sleeps(calls); !slices.Equal(got, c.waits) {
+				t.Errorf("waits %q, want %q", got, c.waits)
 			}
 			var got []string
 			ents, _ := os.ReadDir(filepath.Join(out, "triggers"))

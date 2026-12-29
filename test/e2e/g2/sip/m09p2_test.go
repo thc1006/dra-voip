@@ -146,6 +146,12 @@ func m09P2Run(t *testing.T, variant string) (Run, []Query) {
 	return r, queries
 }
 
+func TestReadM09P2Variant(t *testing.T) {
+	if _, _, err := ReadM09P2(t.TempDir(), "", "", "run-2"); err == nil || err.Error() != `M09 has no variant "run-2"` {
+		t.Errorf("ReadM09P2 of run-2 = %v, want no such variant", err)
+	}
+}
+
 func TestM09P2(t *testing.T) {
 	const good = "m09-sip holds, m09-ng holds, m09-media holds, m09-query holds, m09-block holds"
 	request := func(suffix string) func(capture.UDP) bool {
