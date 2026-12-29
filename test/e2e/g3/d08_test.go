@@ -17,9 +17,11 @@ limitations under the License.
 package g3
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"maps"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -31,7 +33,11 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/thc1006/dra-voip/test/e2e/g1"
+	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/capture/pcaptest"
+	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/runjson"
+	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
 var identity = []string{"epoch e1 1", "taints dra.voip/state=Starting", "relay 100 5", "rtpengine 101 6", "gate 77"}
@@ -481,6 +487,141 @@ func TestD08(t *testing.T) {
 	}
 }
 
+// A run with relay-c is judged for each relay and its call, and the worse
+// counts.
+func TestD08TwoRelays(t *testing.T) {
+	changed := slices.Clone(identity)
+	changed[0] = "epoch e3 2"
+	loss := func(r *runjson.Run, _ *lab.FinalVerdict, _ *topology.Topology) {
+		r.Directions[3].Loss.EndToEnd.Lost = 1
+	}
+	for _, tc := range []struct {
+		name  string
+		lost  string   // a file of relay-c that is not there
+		after []string // relay-c's lines
+		bye   int64    // of ua-c's call
+		edit  func(*runjson.Run, *lab.FinalVerdict, *topology.Topology)
+		// oracle is the result of g0run judge's judgment.
+		oracle runjson.JudgmentResult
+		want   string
+		why    string // in a reason
+	}{
+		{"good", "", identity, 1060, nil, "holds", "PASS", ""},
+		{"relay-c changed", "", changed, 1060, nil, "holds", "FAIL", "relay-c had "},
+		{"relay-c's lines after not read", "identity-after-relay-c.txt", identity, 1060, nil, "holds", "INVALID", "identity-after-relay-c.txt"},
+		{"relay-c's lines before not read", "identity-before-relay-c.txt", identity, 1060, nil, "holds", "INVALID", "identity-before-relay-c.txt"},
+		{"relay-a changed, relay-c's lines not read", "identity-after-relay-c.txt", identity, 1060, nil, "holds", "FAIL", "relay-a had "},
+		{"relay-c changed, relay-a's lines not read", "identity-after.txt", changed, 1060, nil, "holds", "FAIL", "relay-c had "},
+		{"relay-c changed, the calls not read", "call-a/run.json", changed, 1060, nil, "holds", "FAIL", "relay-c had "},
+		{"ua-c's call lost a packet", "", identity, 1060, loss, "holds", "FAIL", "ua-d to ua-c lost 1 of 3000 packets"},
+		{"a packet lost, no topology", "call-a/topology.json", identity, 1060, loss, "holds", "FAIL", "ua-d to ua-c lost 1 of 3000 packets"},
+		{"a packet lost, no verdict", "call-a/lab/verdict.json", identity, 1060, loss, "holds", "FAIL", "ua-d to ua-c lost 1 of 3000 packets"},
+		{"a packet lost, no capture", "call-a/capture/bridge.pcap", identity, 1060, loss, "holds", "FAIL", "ua-d to ua-c lost 1 of 3000 packets"},
+		{"a packet lost in a bad capture, no topology", "call-a/topology.json", identity, 1060, loss, "holds", "INVALID", "topology.json"},
+		{"the calls cannot be split", "call-a/topology.json", identity, 1060, nil, "holds", "INVALID", "topology.json"},
+		{"ua-c's call ended first", "", identity, 1022, nil, "holds", "INVALID", "node-ready at "},
+		{"one relay for both calls", "", identity, 1060, func(_ *runjson.Run, _ *lab.FinalVerdict, top *topology.Topology) { top.Sets["ua-c"] = 1 }, "holds", "INVALID", "both calls went through relay-1"},
+		{"the oracle failed the calls", "", identity, 1060, nil, "fail", "FAIL", "the oracle failed the run"},
+		{"the oracle failed the calls, which cannot be split", "call-a/topology.json", identity, 1060, nil, "fail", "FAIL", "the oracle failed the run"},
+		{"the oracle could not judge the calls", "", identity, 1060, nil, "void", "INVALID", "does not hold"},
+		{"ua-c called again, off relay-1", "", identity, 1060, nil, "holds", "PASS", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := replacement()
+			r.Call.Environment = "g0b"
+			if strings.HasPrefix(tc.name, "relay-a changed") {
+				r.After = changed
+			}
+			dir := writeD08(t, r, "demo: done\n")
+			file := filepath.Join(dir, "call-a", "run.json")
+			whole := callRun(file)
+			writeTwoCalls(t, filepath.Join(dir, "call-a"), 1001, [2]int64{1060, tc.bye}, func(r *runjson.Run, v *lab.FinalVerdict, top *topology.Topology) {
+				v.RunID = string(whole.RunID)
+				if tc.edit != nil {
+					tc.edit(r, v, top)
+				}
+			})
+			if strings.HasPrefix(tc.name, "ua-c called again") {
+				cancelTry(t, filepath.Join(dir, "call-a"))
+			}
+			if strings.Contains(tc.name, "bad capture") {
+				whole.CaptureHealth[0].Drops.OK, *whole.Captures[0].KernelDrops = false, 1
+			}
+			writeWholeCalls(t, file, whole, tc.oracle)
+			lines := strings.Join(identity, "\n") + "\n"
+			files := map[string]string{"call-a/call.json": `{"caller": "ua-a", "callee": "ua-b", "duration": "2m0s"}`,
+				"identity-before-relay-c.txt": lines, "identity-after-relay-c.txt": strings.Join(tc.after, "\n") + "\n"}
+			for name, s := range files {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(s), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.lost != "" {
+				if err := os.Remove(filepath.Join(dir, tc.lost)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			obs, err := D08(dir)
+			if err != nil || verdict(obs) != tc.want || !strings.Contains(fmt.Sprint(obs), tc.why) {
+				t.Errorf("D08() = %s %+v, %v, want %s for %q", verdict(obs), obs, err, tc.want, tc.why)
+			}
+		})
+	}
+}
+
+// writeWholeCalls gives writeTwoCalls's run.json, file, what Decode asks for
+// from r, a whole run of one call through relay-1.
+func writeWholeCalls(t *testing.T, file string, r runjson.Run, oracle runjson.JudgmentResult) {
+	t.Helper()
+	var two runjson.Run
+	if err := readJSON(file, &two); err != nil {
+		t.Fatal(err)
+	}
+	r.Captures[0].ID, r.CaptureHealth[0].Capture = "bridge", "bridge"
+	second := r.Relays[0]
+	second.Name = "relay-2"
+	r.Relays = append(r.Relays, second)
+	for i, name := range []runjson.Name{"ua-c", "ua-d"} {
+		ua := r.UAs[i]
+		ua.Name = name
+		r.UAs = append(r.UAs, ua)
+	}
+	r.Resolved.CallIDs, r.Resolved.RelayPorts = []string{"c1", "c2"}, nil
+	r.NGRequests, r.Directions = two.NGRequests, two.Directions
+	r.Events.Calls, r.Events.NGCommands = 2, len(r.NGRequests)
+	for i := range r.NGRequests {
+		r.NGRequests[i].At, r.NGRequests[i].Bytes = r.NGRequests[i].At.UTC(), 100
+	}
+	var bad []runjson.ID
+	if !r.CaptureHealth[0].Drops.OK {
+		bad = []runjson.ID{"bridge"}
+	}
+	one := runjson.LossResult{Unestimable: "one capture point", CaptureIncomplete: bad}
+	for i := range r.Directions {
+		l := &r.Directions[i].Loss
+		l.SenderToRelay, l.RelayToReceiver = one, one
+		e := &l.EndToEnd
+		e.CaptureIncomplete = bad
+		e.Segments, e.Sender, e.Receiver = 1, &runjson.Side{Packets: e.Denominator}, &runjson.Side{Packets: e.Denominator - e.Lost}
+	}
+	var b bytes.Buffer
+	if err := r.Encode(&b); err != nil {
+		t.Fatal(err)
+	}
+	r, err := runjson.Decode(strings.NewReader(m07Judged(t, b.Bytes(), oracle)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.CaseID, r.Variant = "crosstalk", "different-relay"
+	b.Reset()
+	if err := r.Encode(&b); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, b.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // A script that was stopped may leave part of a line of relay-a's identity.
 func TestD08CutIdentity(t *testing.T) {
 	r := replacement()
@@ -607,4 +748,41 @@ func TestMarks(t *testing.T) {
 	if m, err := marks(file); err == nil || len(m) != 2 || m["ready"].Unix() != 1020 {
 		t.Errorf("marks() of a bad and a cut line = %v, %v; want kill, ready and an error", m, err)
 	}
+}
+
+// cancelTry puts a first try of ua-c, answered on relay-1 like ua-a's call
+// and canceled, before the NG requests of writeTwoCalls's run in dir and in
+// its capture.
+func cancelTry(t *testing.T, dir string) {
+	t.Helper()
+	file, pcap := filepath.Join(dir, "run.json"), filepath.Join(dir, "capture", "bridge.pcap")
+	var r runjson.Run
+	if err := readJSON(file, &r); err != nil {
+		t.Fatal(err)
+	}
+	udps, _, err := capture.ReadUDP(pcap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	top := topology.G0b()
+	relay, err := top.Relay(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var try []runjson.NGRequest
+	for i, command := range []string{"offer", "delete"} {
+		at := time.Unix(int64(1002+2*i), 0)
+		try = append(try, runjson.NGRequest{At: at, Relay: relay.Name, Command: command})
+		udps = append(udps, capture.UDP{At: at, Src: netip.AddrPortFrom(top.Kamailio.IP, 40000), Dst: netip.AddrPortFrom(relay.IP, relay.NGPort),
+			Payload: fmt.Appendf(nil, "1_1 d7:call-id8:canceled7:command%d:%se", len(command), command)})
+	}
+	r.NGRequests = append(try, r.NGRequests...)
+	b, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	pcaptest.WriteUDP(t, pcap, udps)
 }

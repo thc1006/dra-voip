@@ -168,7 +168,7 @@ func BlocksUnchanged(a NodeAct) g1.Observation {
 func RelayAnswered(a NodeAct, epoch string, act time.Time) g1.Observation {
 	const kind = "d08-relay-answered"
 	if epoch == "" || act.IsZero() {
-		return g1.NewObservation(kind, nil, []string{"relay-a's epoch or the time of the act is not known"})
+		return g1.NewObservation(kind, nil, []string{"the relay's epoch or the time of the act is not known"})
 	}
 	for _, e := range a.Events {
 		var d struct{ Epoch string }
@@ -176,7 +176,7 @@ func RelayAnswered(a NodeAct, epoch string, act time.Time) g1.Observation {
 			return g1.NewObservation(kind, nil, nil)
 		}
 	}
-	why := []string{fmt.Sprintf("dra-voip-node's log has no connection of relay-a's epoch %s after the act", epoch)}
+	why := []string{fmt.Sprintf("dra-voip-node's log has no connection of the relay's epoch %s after the act", epoch)}
 	if !a.ConnectDeadline {
 		return g1.NewObservation(kind, nil, append(why, fmt.Sprintf("the driver did not wait %s for one", connectWait)))
 	}
