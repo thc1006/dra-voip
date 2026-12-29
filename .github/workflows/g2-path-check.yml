@@ -185,6 +185,7 @@ jobs:
               [[ -d $dir/$phase ]] || continue
               cp "$dir/$phase/verdict.txt" "$rec/verdict-$phase.txt" || echo "$phase: no verdict"
               cat "$rec/verdict-$phase.txt" || true
+              cp "$dir/$phase/record/run.json" "$rec/run-$phase.json" || echo "$phase: no run.json"
               # The host's modules, as demo.sh lists them before and after a run.
               for f in before after diff; do
                 cp "$dir/$phase/modules-$f.txt" "$rec/modules-$phase-$f.txt" || echo "$phase: no modules-$f.txt"
