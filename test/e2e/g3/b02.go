@@ -241,7 +241,8 @@ func (a addition) callKept(dir, kind string, since time.Time, voids ...string) g
 			continue
 		}
 		s := fmt.Sprintf("nothing from %s arrived for %v from %s", g.From, d, g.Start.Format(time.RFC3339Nano))
-		if d-g.idle <= sip.MaxGap {
+		// The network lost that much, whoever stopped meanwhile.
+		if g.lost <= sip.MaxGap && d-g.idle <= sip.MaxGap {
 			stops = append(stops, fmt.Sprintf("%s, but %s did not run for %v of it", s, g.by, g.idle))
 		} else {
 			fails = append(fails, s)
