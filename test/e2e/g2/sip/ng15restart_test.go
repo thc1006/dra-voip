@@ -108,6 +108,7 @@ func TestRestartInPlace(t *testing.T) {
 		{"no restart", again, func(s *Restart) { s.After.Status.ContainerStatuses[0].RestartCount = 1 }, "void"},
 		{"two restarts", again, func(s *Restart) { s.After.Status.ContainerStatuses[0].RestartCount = 3 }, "void"},
 		{"not Ready", again, func(s *Restart) { s.After.Status.Conditions = nil }, "void"},
+		{"not running", again, func(s *Restart) { s.After.Status.ContainerStatuses[0].State = corev1.ContainerState{} }, "void"},
 		{"no container", again, func(s *Restart) { s.After.Status.ContainerStatuses = nil }, "void"},
 		{"started after the re-INVITE", again, func(s *Restart) {
 			s.After.Status.ContainerStatuses[0].State.Running.StartedAt = metav1.NewTime(reinvite.Add(time.Second))

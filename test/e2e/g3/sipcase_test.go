@@ -78,6 +78,33 @@ func TestSIPCaseJudges(t *testing.T) {
 	}
 }
 
+// The variants of NG15 with the same rows differ in the evidence they want.
+func TestNG15Judges(t *testing.T) {
+	for variant, want := range map[string]string{
+		"node":       "the layer's Pod is the one from before the restart",
+		"controller": "the layer's Pod is the one from before the restart",
+		"pod":        "the relay's Pod was not deleted during the call",
+		"kamailio":   "the Pod of Kamailio is not the one from before the restart",
+		"gate":       "kill.json",
+		"rtpengine":  "kill.json",
+		"past-drain": "fault-hits.log",
+	} {
+		dir := filepath.Join(t.TempDir(), variant)
+		if err := os.MkdirAll(filepath.Join(dir, "restart"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for f, s := range map[string]string{"before.json": `{"items": [{}]}`, "after.json": `{"items": [{}]}`, "deleted-at.txt": "1"} {
+			if err := os.WriteFile(filepath.Join(dir, "restart", f), []byte(s), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		obs, err := Judges["NG15"](dir)
+		if err != nil || !strings.Contains(fmt.Sprint(obs[len(obs)-1].Reasons), want) {
+			t.Errorf("%s: %+v, %v; want a reason with %q", variant, obs, err, want)
+		}
+	}
+}
+
 // A formal run of M05, M06, M08, M09, M09-MVP, M12, M13, M14, M19, NG12 to NG15
 // or X04 counts only under netem, and a check that has netem is held to it. No
 // other case is, and run.json lists the netem records of a run that has them.
