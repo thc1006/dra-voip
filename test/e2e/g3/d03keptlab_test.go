@@ -17,20 +17,25 @@ limitations under the License.
 package g3
 
 import (
+	"bytes"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	statedb "github.com/thc1006/dra-voip/internal/state"
 	"github.com/thc1006/dra-voip/test/e2e/g3/labfake"
 )
 
 // runD03Kept runs d03keptlab.sh for group on a fake lab where each relay is
 // Ready on its worker with its block b tainted, and each block gets a
-// BlockQuarantine. ssh fails the commands that match failing. It returns
-// the output directory and the lab's calls.
+// BlockQuarantine. ssh fails the commands that match failing, and state.db is
+// a new database. It returns the output directory and the lab's calls.
 func runD03Kept(t *testing.T, group, failing string) (string, string) {
 	t.Helper()
 	const at1, at2 = `{"metadata": {"uid": "u1", "resourceVersion": "1"}`, `{"metadata": {"uid": "u2", "resourceVersion": "2"}`
@@ -49,6 +54,10 @@ func runD03Kept(t *testing.T, group, failing string) (string, string) {
 *) echo '{}' ;;
 esac
 `)
+	db := t.TempDir()
+	if err := statedb.CreateDB(db, "01234567-89ab-cdef-0123-456789abcdef"); err != nil {
+		t.Fatal(err)
+	}
 	bin := strings.SplitN(strings.TrimPrefix(env[0], "PATH="), string(os.PathListSeparator), 2)[0]
 	quick := filepath.Join(t.TempDir(), "quick.sh")
 	failed := filepath.Join(t.TempDir(), "failed")
@@ -63,8 +72,8 @@ case "$1" in
 ` + failing + `) touch ` + failed + `; exit 1 ;;
 *tee*) cat >>` + calls + ` ;;
 *fault-hits.log*) echo 'some/point kill' ;;
-*"cat /var/lib/dra-voip/state.db"*) printf old ;;
-*sha256sum*) echo "new  state.db" ;;
+*"cat /var/lib/dra-voip/state.db"*) cat ` + filepath.Join(db, statedb.DBName) + ` ;;
+*sha256sum*) echo "sum  state.db" ;;
 esac
 `})
 	out := t.TempDir()
@@ -116,5 +125,37 @@ func TestD03KeptLabCreateNotRemoved(t *testing.T) {
 	}
 	if !labfake.InOrder(calls, []string{"rm /var/lib/dra-voip/state.db", "start kubelet"}) {
 		t.Errorf("kubelet was not started again:\n%s", calls)
+	}
+}
+
+// Each worker has its own points, and the page that is overwritten is the
+// one that holds the names of state.db's buckets.
+func TestD03KeptLabCorrupt(t *testing.T) {
+	t.Parallel()
+	out, calls := runD03Kept(t, "corrupt", "none")
+	for w, points := range map[string][]faultEntry{"worker-a": {{"corrupt/after-new-db", "kill"}, {"corrupt/after-swap", "kill"}}, "worker-b": {{"corrupt/after-archive-rename", "kill"}}} {
+		var got []faultEntry
+		if err := readJSON(filepath.Join(out, w, "faults.json"), &got); err != nil || !slices.Equal(got, points) {
+			t.Errorf("%s has the faults %v, %v, want %v", w, got, err, points)
+		}
+		if _, err := os.Stat(filepath.Join(out, w, "set")); err != nil {
+			t.Errorf("the scene on %s does not count as set: %v", w, err)
+		}
+	}
+	keptFilesHold(t, out)
+	m := regexp.MustCompile(`dd if=/dev/urandom of=/var/lib/dra-voip/state.db bs=4096 seek=([0-9]+) count=1 conv=notrunc`).FindAllStringSubmatch(calls, -1)
+	if len(m) != 2 {
+		t.Fatalf("%d pages of state.db were overwritten, want one on each worker:\n%s", len(m), calls)
+	}
+	page, err := strconv.Atoi(m[0][1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(out, "state-worker-a.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(b) < (page+1)*4096 || !bytes.Contains(b[page*4096:(page+1)*4096], []byte("claims.granted")) {
+		t.Errorf("page %d of %d bytes does not hold the names of the buckets", page, len(b))
 	}
 }
