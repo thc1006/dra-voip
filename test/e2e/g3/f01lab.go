@@ -1,0 +1,228 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g3
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/thc1006/dra-voip/test/e2e/g1"
+	"github.com/thc1006/dra-voip/test/e2e/g2"
+	"github.com/thc1006/dra-voip/test/e2e/g2/sip"
+	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/topology"
+)
+
+// f01Held are the calls through relay-a by their directories in the run's.
+var f01Held = []string{"held/calls/held-1", "held/calls/held-2"}
+
+// labKilled is what F01's run on the lab saw: Killed, whose kill mark is
+// by worker-a's clock, and the host's times around the kill and of the
+// callers' hanging up; the relays; and each held call.
+type labKilled struct {
+	Killed
+	kill, killed, hangup time.Time
+	relays               []topology.Relay // relay-a and relay-b
+	alive                bool             // the kill hit a running RTPengine
+	held                 []labHeld
+	unread               map[string]error // files by name
+}
+
+// labHeld is one of the calls through relay-a: where its UAs take media,
+// and its caller's steps.
+type labHeld struct {
+	name  string
+	at    [2]netip.AddrPort
+	steps []labStep
+}
+
+// labStep is a line of steps.jsonl.
+type labStep struct {
+	ID, Result, CallID string
+	Start, End         time.Time
+}
+
+// lost returns why files could not be read.
+func (k labKilled) lost(files ...string) (whys []string) {
+	for _, f := range files {
+		if err := k.unread[f]; err != nil {
+			whys = append(whys, f+": "+err.Error())
+		}
+	}
+	return whys
+}
+
+// media returns when relay's media to addr came first and last, zero for
+// none.
+func (k labKilled) media(relay int, addr netip.AddrPort) (first, last time.Time) {
+	for _, u := range k.UDPs {
+		if u.Dst == addr && relay < len(k.relays) && fromMedia(u, k.relays[relay]) {
+			if first.IsZero() {
+				first = u.At
+			}
+			last = u.At
+		}
+	}
+	return first, last
+}
+
+// fromMedia reports whether r's media ports sent u.
+func fromMedia(u capture.UDP, r topology.Relay) bool {
+	return u.Src.Addr() == r.IP && u.Src.Port() >= r.MediaMin && u.Src.Port() <= r.MediaMax
+}
+
+// precondition judges f01-precondition: the kill hit a running RTPengine. A
+// kill.json that was not read is for f01-kill, as this row alone would decide
+// the run.
+func (k labKilled) precondition() g1.Observation {
+	var voids []string
+	if k.unread["kill.json"] == nil && !k.alive {
+		voids = append(voids, "the kill found no RTPengine running")
+	}
+	return g1.NewObservation("f01-precondition", nil, voids)
+}
+
+// inCalls judges f01-kill: relay-a sent media to both sides of both held
+// calls up to the kill.
+func (k labKilled) inCalls() g1.Observation {
+	voids := k.lost("marks.tsv", "kill.json", "topology.json", "capture/bridge.pcap")
+	for _, c := range k.held {
+		for _, addr := range c.at {
+			if first, last := k.media(0, addr); first.IsZero() || !first.Before(k.kill) || last.Before(k.kill.Add(-stopWait)) {
+				voids = append(voids, fmt.Sprintf("%s: relay-a sent no media to %s up to the kill", c.name, addr))
+			}
+		}
+		voids = append(voids, k.lost(c.name)...)
+	}
+	return g1.NewObservation("f01-kill", nil, voids)
+}
+
+// oneRTPengine judges f01-one-rtpengine: relay-a had one before the kill.
+func (k labKilled) oneRTPengine() g1.Observation {
+	var fails []string
+	voids := k.lost("procs-before.txt")
+	switch {
+	case k.RTPengines > 1:
+		fails = append(fails, fmt.Sprintf("relay-a had %d RTPengine processes, not 1", k.RTPengines))
+	case k.RTPengines == 0:
+		voids = append(voids, "procs-before.txt has no RTPengine of relay-a")
+	}
+	return g1.NewObservation("f01-one-rtpengine", fails, voids)
+}
+
+// mediaStopped judges f01-media-stopped: relay-a sent no media later than
+// stopWait after the kill returned.
+func (k labKilled) mediaStopped() g1.Observation {
+	const kind = "f01-media-stopped"
+	voids := k.lost("marks.tsv", "topology.json", "capture/bridge.pcap")
+	if len(voids) > 0 || k.killed.IsZero() {
+		return g1.NewObservation(kind, nil, append(voids, "no media of relay-a after the kill can be told"))
+	}
+	var fails []string
+	if i := slices.IndexFunc(k.UDPs, func(u capture.UDP) bool { return u.At.After(k.killed.Add(stopWait)) && fromMedia(u, k.relays[0]) }); i >= 0 {
+		fails = append(fails, fmt.Sprintf("relay-a sent media to %s at %s, after the kill ended at %s", k.UDPs[i].Dst, k.UDPs[i].At, k.killed))
+	}
+	return g1.NewObservation(kind, fails, k.lost("capture"))
+}
+
+// readF01Lab reads the run of test/e2e/g3/f01lab.sh in dir.
+func readF01Lab(dir string) labKilled {
+	k := labKilled{unread: map[string]error{}}
+	read := func(name string, f func(file string) error) {
+		if err := f(filepath.Join(dir, name)); err != nil {
+			k.unread[name] = err
+		}
+	}
+	into := func(v any) func(string) error { return func(file string) error { return readJSON(file, v) } }
+	read("marks.tsv", func(file string) (err error) {
+		k.Marks, err = marks(file)
+		k.kill, k.killed, k.hangup = k.Marks["kill"], k.Marks["killed"], k.Marks["hangup"]
+		if err == nil && (k.kill.IsZero() || k.killed.IsZero() || k.hangup.IsZero()) {
+			err = errors.New("a mark is missing")
+		}
+		return err
+	})
+	var kill struct {
+		Alive bool
+		At    int64
+	}
+	read("kill.json", into(&kill))
+	k.alive, k.Marks = kill.Alive, map[string]time.Time{"kill": time.Unix(0, kill.At)}
+	read("procs-before.txt", func(file string) error {
+		b, err := os.ReadFile(file)
+		k.RTPengines = strings.Count(string(b), " rtpengine\n")
+		return err
+	})
+	var top topology.Topology
+	read("topology.json", into(&top))
+	if k.relays = top.Relays; len(k.relays) != 2 && k.unread["topology.json"] == nil {
+		k.unread["topology.json"] = fmt.Errorf("%d relays, not 2", len(k.relays))
+	}
+	read("capture/bridge.pcap", func(file string) (err error) {
+		var st capture.Stats
+		k.UDPs, st, err = capture.ReadUDP(file)
+		if _, why := g2.CaptureHoles(dir, "bridge", st); len(why) > 0 {
+			k.unread["capture"] = errors.New(strings.Join(why, "; "))
+		}
+		return err
+	})
+	for _, name := range f01Held {
+		c := labHeld{name: name}
+		read(name, func(call string) (err error) {
+			c.steps, err = labSteps(filepath.Join(call, "ua-a"))
+			for i, ua := range []string{"ua-a", "ua-b"} {
+				in, ierr := sip.ReadPackets(filepath.Join(call, ua, "out", "rtp-in.tsv"))
+				if len(in) > 0 {
+					c.at[i] = in[0].To
+				}
+				err = errors.Join(err, ierr)
+			}
+			return err
+		})
+		k.held = append(k.held, c)
+	}
+	return k
+}
+
+// labSteps reads the steps that the UA of directory dir ran in a call.
+func labSteps(dir string) (steps []labStep, err error) {
+	b, err := os.ReadFile(filepath.Join(dir, "out", "steps.jsonl"))
+	if err != nil {
+		return nil, err
+	}
+	for line := range strings.Lines(string(b)) {
+		var s labStep
+		if err := json.Unmarshal([]byte(line), &s); err != nil {
+			return steps, fmt.Errorf("steps.jsonl: %w", err)
+		}
+		steps = append(steps, s)
+	}
+	return steps, nil
+}
+
+// f01Lab judges the run of test/e2e/g3/f01lab.sh in dir.
+func f01Lab(dir string) ([]g1.Observation, error) {
+	k := readF01Lab(dir)
+	return []g1.Observation{k.precondition(), k.inCalls(), k.oneRTPengine(), k.mediaStopped()}, nil
+}
