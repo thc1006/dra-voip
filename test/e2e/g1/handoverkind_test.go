@@ -205,6 +205,47 @@ func TestNodeHandoverAPIAway(t *testing.T) {
 	k.stillServing("the return of the API server", want)
 }
 
+// TestNodeRolloutAPIAway has no API server for 4 minutes while a release that
+// never gets ready is on one worker, with the chart's update strategy. The
+// other worker's /readyz stays 200 all that time. It keeps its old Pod, also
+// once the controllers lead again.
+func TestNodeRolloutAPIAway(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		away func(*caseRun) (start func())
+		curl string // the exit code of curl to the API server then
+	}{{"stopped", (*caseRun).stopAPIServer, "7"}, {"dropped", (*caseRun).dropAPIServer, "28"}} {
+		t.Run(c.name, func(t *testing.T) {
+			k, _ := handoverRun(t)
+			before, hit, _ := k.pausedRollout()
+			other := k.c.Workers[0]
+			if other == hit {
+				other = k.c.Workers[1]
+			}
+			if code := k.curlAPIServer(other); code != "0" {
+				t.Fatalf("curl to the API server on %s: exit code %s, want 0", other, code)
+			}
+			start := c.away(k)
+			if code := k.curlAPIServer(other); code != c.curl {
+				t.Fatalf("curl to the API server on %s with it away: exit code %s, want %s", other, code, c.curl)
+			}
+			// Longer than silentAfter of internal/publish.
+			for begin := time.Now(); time.Since(begin) < 4*time.Minute; time.Sleep(time.Second) { //nolint:forbidigo // poll interval
+				if _, status := k.readyz(other); status != "200" {
+					t.Fatalf("/readyz on %s answers %q %v after the API server went, want 200", other, status, time.Since(begin).Round(time.Second))
+				}
+			}
+			start()
+			k.controllersBack()
+			for end := time.Now().Add(90 * time.Second); time.Now().Before(end); time.Sleep(time.Second) { //nolint:forbidigo // poll interval
+				if old, p := split(k.nodePods(other), before[other]); old == nil || old.DeletionTimestamp != nil || p != nil {
+					t.Fatalf("%s: old Pod %s, new Pod %s; want the old one, and a new one only on %s", other, podState(old), podState(p), hit)
+				}
+			}
+		})
+	}
+}
+
 // pausedRollout rolls out a release whose Pods stop in their first commit,
 // with the lock, until a worker has /var/lib/dra-voip/go. It returns the Pods
 // from before, the worker where a new Pod stopped, and that Pod.
@@ -251,7 +292,7 @@ func (k *caseRun) handoverWithoutAPI() (before map[string]corev1.Pod, hit string
 }
 
 // stopAPIServer stops the API server, and returns a func that starts it
-// again and waits until it answers. The end of the test calls it too.
+// again as apiServerBack does.
 func (k *caseRun) stopAPIServer() (start func()) {
 	k.t.Helper()
 	const manifest, away = "/etc/kubernetes/manifests/kube-apiserver.yaml", "/root/kube-apiserver.yaml"
@@ -259,21 +300,48 @@ func (k *caseRun) stopAPIServer() (start func()) {
 	if _, err := k.c.Exec(node, "mv", manifest, away); err != nil {
 		k.t.Fatal(err)
 	}
-	start = sync.OnceFunc(func() {
-		if _, err := k.c.Exec(node, "mv", away, manifest); err != nil {
-			k.t.Error(err)
-		}
-		if _, ok := kind.WaitFor(3*time.Minute, func() bool { _, err := k.c.Kubectl("get", "--raw=/readyz"); return err == nil }); !ok {
-			k.t.Error("the API server does not answer 3 minutes after its start")
-		}
-	})
-	k.t.Cleanup(start)
+	start = k.apiServerBack(node, "mv", away, manifest)
 	if _, ok := kind.WaitFor(2*time.Minute, func() bool {
 		id, err := k.c.Exec(node, "crictl", "ps", "-q", "--name", "^kube-apiserver$")
 		return err == nil && len(id) == 0
 	}); !ok {
 		k.t.Fatal("the API server runs 2 minutes after its manifest went")
 	}
+	return start
+}
+
+// dropAPIServer drops each packet to the API server, so that a call to it
+// times out, and returns a func that ends this as stopAPIServer's does. IPv6
+// goes off on the node and stays so: ip6tables may need a kernel module.
+func (k *caseRun) dropAPIServer() (start func()) {
+	k.t.Helper()
+	const rule = " INPUT -p tcp --dport 6443 -j DROP"
+	const noIPv6 = " && { [ ! -e /proc/sys/net/ipv6 ] || sysctl -qw net.ipv6.conf.eth0.disable_ipv6=1; }"
+	node := k.c.Name + "-control-plane"
+	if _, err := k.c.Exec(node, "sh", "-c", "iptables -w -I"+rule+noIPv6); err != nil {
+		k.t.Fatal(err)
+	}
+	return k.apiServerBack(node, "sh", "-c", "iptables -w -D"+rule)
+}
+
+// curlAPIServer returns the exit code of a curl from worker to the API server.
+func (k *caseRun) curlAPIServer(worker string) string {
+	out, _ := k.c.Exec(worker, "sh", "-c", `curl -sk -m 5 -o /dev/null "$0"; echo $?`, "https://"+k.c.Name+"-control-plane:6443/livez")
+	return strings.TrimSpace(string(out))
+}
+
+// apiServerBack returns a func that runs cmd on node once and then waits
+// until the API server answers. The end of the test calls it too.
+func (k *caseRun) apiServerBack(node string, cmd ...string) func() {
+	start := sync.OnceFunc(func() {
+		if _, err := k.c.Exec(node, cmd...); err != nil {
+			k.t.Error(err)
+		}
+		if _, ok := kind.WaitFor(3*time.Minute, func() bool { _, err := k.c.Kubectl("get", "--raw=/readyz"); return err == nil }); !ok {
+			k.t.Errorf("the API server does not answer 3 minutes after %q", cmd)
+		}
+	})
+	k.t.Cleanup(start)
 	return start
 }
 

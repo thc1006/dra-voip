@@ -25,6 +25,7 @@ import (
 
 	resourceapi "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/dynamic-resource-allocation/resourceslice"
 
@@ -56,6 +57,8 @@ type Publisher struct {
 	rec   *events.Recorder
 	start func(ctx context.Context, uid types.UID) (Plugin, error)
 
+	client kubernetes.Interface // see WatchClient
+
 	mu          sync.Mutex
 	uid         types.UID
 	plugin      Plugin
@@ -65,7 +68,7 @@ type Publisher struct {
 	published   atomic.Bool
 	seen        atomic.Bool  // check found the slices match since the plugin started
 	checked     atomic.Int64 // when check last compared them, in Unix nanoseconds
-	heard       atomic.Int64 // when Watch last got a list or a watch event, in Unix nanoseconds
+	heard       atomic.Int64 // when Watch last got a list, a watch event or no answer, in Unix nanoseconds
 	silent      atomic.Bool  // Watch found heard over silentAfter ago
 	outOfSync   atomic.Bool  // see check
 	since       time.Time    // when check found the slices begin to differ; check's own
@@ -135,9 +138,9 @@ func (p *Publisher) record(pool resourceslice.Pool) {
 
 // Unready returns "" once Watch found the slices of the running plugin as
 // published. Before, it says why not, as it does while they are out of sync
-// or Watch got no list or watch event for over silentAfter, when Watch has
-// not compared them for over staleAfter, and once the node process's ctx
-// ends, which stops the plugin.
+// or Watch got no list or watch event for over silentAfter from an API
+// server that answers, when Watch has not compared them for over
+// staleAfter, and once the node process's ctx ends, which stops the plugin.
 func (p *Publisher) Unready() string {
 	switch {
 	case p.ctx.Err() != nil:

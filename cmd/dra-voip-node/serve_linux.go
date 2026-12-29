@@ -177,7 +177,7 @@ var newHost = func(o options, n *node.Node) (node.Config, error) {
 	}
 	return node.Config{StateDir: filepath.Dir(state.LockPath), RunDir: filepath.Dir(state.CommitErrorPath),
 		Socket: state.SocketName, MachineUUID: machine,
-		Store: store, Kube: kc, PluginDir: filepath.Join(kubeletplugin.KubeletPluginsDir, endpoint.DriverName),
+		Store: store, Kube: kc, KubeConfig: cfg, PluginDir: filepath.Join(kubeletplugin.KubeletPluginsDir, endpoint.DriverName),
 		RegistrarDir: kubeletplugin.KubeletRegistryDir,
 		Listen:       func() (net.Listener, error) { return listen(publish.ReadyzAddr, "/readyz") }}, nil
 }

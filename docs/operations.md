@@ -1183,17 +1183,6 @@ add new ones. `<chart>` is the chart's directory in the new release's source tre
    `maxSurge` 1 in a later one. Set `maxSurge` back to 0 before a downgrade to a release
    without `node.handover`. It needs `node.metricsPort` 0. *Not yet run from this guide.*
 
-   When the API server was away, the rollout can go on past that node. A dra-voip-node that
-   serves its node is not Ready once it has heard nothing of its ResourceSlices for 2 minutes
-   and 10 seconds. *Seen on kind with two workers, in two runs:* the API server was away for
-   over 5 minutes, from just after the new Pod started on the first worker. The second
-   worker's old Pod was not Ready before the API server was back. The DaemonSet controller
-   deleted it 23 and 24 seconds after the API server's container had started again, while the
-   first worker's new Pod was not Ready either. Its replacement waited for kube-scheduler to
-   lead again, and registered 25 seconds after the deletion in one run and 42 seconds after it
-   in the other. In that one kubelet deleted the worker's ResourceSlice, which the replacement
-   published again with the block's state from before.
-
    Outside the relay namespaces the chart's policies refuse a new Pod on the host network
    whose spec sets user 10001, the relays' user, for a container. Pods that already run
    stay, but their workload gets no new ones. This lists them; put the namespaces of
@@ -1280,6 +1269,15 @@ add new ones. `<chart>` is the chart's directory in the new release's source tre
    seconds later, so the rollout may reach another node first. A reconcile round that
    fails without ending the process (`periodic round failed` in its log) does not stop
    the rollout. *Not yet run from this guide.*
+
+   A dra-voip-node that has published its ResourceSlices is not Ready once it has heard
+   nothing of them for 2 minutes and 10 seconds while an API server answers. Each request
+   for them that gets no HTTP response, or a 5xx, starts that time again. There is no
+   response when the API server's name does not resolve, or when the connection or the TLS
+   handshake fails or times out. So a node whose DNS or TLS setting is wrong stays Ready
+   too, and its log has `periodic round failed` with the error. A 4xx, 429 included, does
+   not start the time again. A dra-voip-node that starts while no API server answers is not
+   Ready until it has published.
 
 2. Check that each dra-voip-node Pod runs the new image and has not restarted, and that
    the blocks and relays are as before, as [What to look at](#what-to-look-at) shows.
