@@ -49,7 +49,7 @@ limitations under the License.
 //
 //	path ualist -subnet CIDR -kamailio IP [-uas N] [-extra LAST_OCTET:PORT]...
 //	path call -network NAME -subnet CIDR -kamailio IP -out DIR [-uas N] [-call path|active|new] [-duration D]
-//	path lab-ualist [-load]
+//	path lab-ualist [-load|-ten]
 //	path lab-call -ssh SSH -out DIR [-call path|active|new] [-duration D]
 //	path cfg-reads DIR
 //	path probe -addr IP:PORT -callee IP:PORT -kamailio IP:PORT [-limit 1m]
@@ -89,7 +89,7 @@ import (
 
 const usage = `usage: path ualist -subnet CIDR -kamailio IP [-uas N] [-extra LAST_OCTET:PORT]...
        path call -network NAME -subnet CIDR -kamailio IP -out DIR [-uas N] [-call path|active|new] [-duration D]
-       path lab-ualist [-load]
+       path lab-ualist [-load|-ten]
        path lab-call -ssh SSH -out DIR [-call path|active|new] [-duration D]
        path cfg-reads DIR
        path probe -addr IP:PORT -callee IP:PORT -kamailio IP:PORT [-limit 1m]
@@ -159,11 +159,15 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 		return 0
 	}
-	if len(args) == 1 && args[0] == "lab-ualist" || len(args) == 2 && args[0] == "lab-ualist" && args[1] == "-load" {
+	switch strings.Join(args, " ") {
+	case "lab-ualist":
 		_, _ = io.WriteString(stdout, g2.UAList(topology.G0b()))
-		if len(args) == 2 {
-			_, _ = io.WriteString(stdout, g2.LabLoadUAs)
-		}
+		return 0
+	case "lab-ualist -load":
+		_, _ = io.WriteString(stdout, g2.UAList(topology.G0b())+g2.LabLoadUAs)
+		return 0
+	case "lab-ualist -ten":
+		_, _ = io.WriteString(stdout, g2.UAList(g2.LabTopology()))
 		return 0
 	}
 	if len(args) > 0 && args[0] == "lab-call" {

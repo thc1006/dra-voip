@@ -107,6 +107,8 @@ func TestRun(t *testing.T) {
 			stdout: "1 10.77.0.21 32 5060\n1 10.77.0.22 32 5060\n1 10.77.0.23 32 5060\n1 10.77.0.24 32 5060\n"},
 		{name: "lab ualist with the load's UAs", args: []string{"lab-ualist", "-load"},
 			stdout: "1 10.77.0.21 32 5060\n1 10.77.0.22 32 5060\n1 10.77.0.23 32 5060\n1 10.77.0.24 32 5060\n1 10.77.0.21 32 5070\n1 10.77.0.22 32 5070\n"},
+		{name: "lab ualist of ten", args: []string{"lab-ualist", "-ten"},
+			stdout: "1 10.77.0.21 32 5060\n1 10.77.0.22 32 5060\n1 10.77.0.23 32 5060\n1 10.77.0.24 32 5060\n1 10.77.0.21 32 5070\n1 10.77.0.22 32 5070\n1 10.77.0.23 32 5070\n1 10.77.0.24 32 5070\n1 10.77.0.21 32 5080\n1 10.77.0.22 32 5080\n"},
 		{name: "lab ualist with another flag", args: []string{"lab-ualist", "-uas"}, code: 2, stderr: "usage: path ualist"},
 		{name: "lab call without ssh", args: []string{"lab-call", "-out", "x"}, code: 2, stderr: "usage: path ualist"},
 		{name: "lab call without out", args: []string{"lab-call", "-ssh", "x"}, code: 2, stderr: "usage: path ualist"},

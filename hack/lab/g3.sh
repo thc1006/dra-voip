@@ -17,7 +17,7 @@
 # g3.sh runs the lab steps of a G3 run for test/e2e/g3/cmd/run -env=lab, on
 # the lab host, with the lab lock held by the caller:
 #
-#   g3.sh install STAGE OUT [g2 seed=N [relays | blocks-on=worker-a] [media-ports=N] [hash-table-tout=N] [rollback | baseline | learning-delayed | kubevoip | kubevoip=hostnetwork] [no-strict-source] [codec-change] [base | base-node] [load-uas] [declare-proxy] [handover]] [hold-relay] [faults] [relay-faults] [blocks=N]
+#   g3.sh install STAGE OUT [g2 seed=N [relays | blocks-on=worker-a] [media-ports=N] [hash-table-tout=N] [rollback | baseline | learning-delayed | kubevoip | kubevoip=hostnetwork] [no-strict-source] [codec-change] [base | base-node] [load-uas | ten-uas] [declare-proxy] [handover]] [hold-relay] [faults] [relay-faults] [blocks=N]
 #   g3.sh record STAGE OUT
 #   g3.sh preflight STAGE
 #
@@ -36,6 +36,7 @@
 # the blocks on worker-a only, media-ports=N gives each N media ports,
 # hash-table-tout=N sets the chart's kamailio.hashTableTout to N s, and
 # load-uas lists SIPp's UAs on ua-1 and ua-2 in Kamailio's UA list, and
+# ten-uas sipcase lab's ua-e to ua-j, some of them on the same ports;
 # declare-proxy tags ua-a's address there as a proxy's and sets
 # kamailio.intermediaries;
 # rollback sets kamailio.rollback and gives the relays images.env's
@@ -72,7 +73,7 @@
 set -o errexit -o nounset -o pipefail
 
 usage() {
-  echo "usage: g3.sh install STAGE OUT [g2 seed=N [relays | blocks-on=worker-a] [media-ports=N] [hash-table-tout=N] [rollback | baseline | learning-delayed | kubevoip | kubevoip=hostnetwork] [no-strict-source] [codec-change] [base | base-node] [load-uas] [declare-proxy] [handover]] [hold-relay] [faults] [relay-faults] [blocks=N]" \
+  echo "usage: g3.sh install STAGE OUT [g2 seed=N [relays | blocks-on=worker-a] [media-ports=N] [hash-table-tout=N] [rollback | baseline | learning-delayed | kubevoip | kubevoip=hostnetwork] [no-strict-source] [codec-change] [base | base-node] [load-uas | ten-uas] [declare-proxy] [handover]] [hold-relay] [faults] [relay-faults] [blocks=N]" \
     "| g3.sh record STAGE OUT | g3.sh preflight STAGE" >&2
   exit 2
 }
@@ -86,7 +87,8 @@ install)
     kubevoip) kubevoip=service ;;
     kubevoip=hostnetwork) kubevoip=hostnetwork ;;
     g2 | relays | rollback | learning-delayed | no-strict-source | codec-change | handover | base | base-node | hold-relay | faults | relay-faults | blocks=[1-8]) ;;
-    load-uas) load_uas=1 ;;
+    load-uas) more_uas=-load ;;
+    ten-uas) more_uas=-ten ;;
     declare-proxy) declare_proxy=1 ;;
     seed=*) seed=${opt#seed=} ;;
     blocks-on=worker-a) blocks_on=worker-a ;;
@@ -106,12 +108,13 @@ install)
     # Each of these brings images of its own.
     [[ -z ${baseline:-} || ! " $* " =~ " "(rollback|learning-delayed|faults|relay-faults)" " ]] || usage
     [[ " $* " != *" rollback "* || " $* " != *" learning-delayed "* ]] || usage
+    [[ " $* " != *" load-uas "* || " $* " != *" ten-uas "* ]] || usage
     [[ -z ${kubevoip:-} || ! " $* " =~ " "(rollback|baseline|learning-delayed|base|base-node)" " ]] || usage
     if [[ " $* " == *" base "* || " $* " == *" base-node "* ]]; then
       for opt in rollback baseline learning-delayed faults relay-faults; do [[ " $* " != *" $opt "* ]] || usage; done
       [[ " $* " != *" base "* || " $* " != *" base-node "* ]] || usage
     fi
-  elif [[ -n ${baseline:-}${kubevoip:-}${seed:-}${blocks_on:-}${media_ports:-}${hash_table_tout:-}${load_uas:-}${declare_proxy:-} ]] || grep -qE ' (relays|rollback|learning-delayed|no-strict-source|codec-change|handover|base|base-node) ' <<<" $* "; then
+  elif [[ -n ${baseline:-}${kubevoip:-}${seed:-}${blocks_on:-}${media_ports:-}${hash_table_tout:-}${more_uas:-}${declare_proxy:-} ]] || grep -qE ' (relays|rollback|learning-delayed|no-strict-source|codec-change|handover|base|base-node) ' <<<" $* "; then
     usage
   fi
   ;;
