@@ -130,7 +130,7 @@ describes.
 | M15-P2 | G4 | No | lab and external hosts | PENDING | | |
 | M19 | G4 | No | lab and external hosts | PENDING | | |
 | D09-P2 | G4 | No | lab and external hosts | PENDING | | |
-| F05 | G4 | No | lab | PENDING | | |
+| [F05](cases/g4.md#f05) | G4 | No | lab | PASS | [G4 baseline](baselines/g4.md#f05) | |
 | N01 | G4 | No | lab | PASS | [G4 baseline](baselines/g4.md#n01) | |
 | N02 | G4 | No | lab and external hosts | PENDING | | |
 | N03 | G4 | No | lab and external hosts | BLOCKED | | [#2969](https://github.com/thc1006/dra-voip/issues/2969) |
