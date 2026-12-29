@@ -30,6 +30,7 @@ import (
 // through our Kamailio, and our relays beside one through KubeVoIP. In the
 // mode hostnetwork it keeps what the scheduler says of a third relay.
 func TestB03Lab(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		mode      string
 		had       string

@@ -364,6 +364,7 @@ func TestF02Step(t *testing.T) {
 // Pod, and waits until that Pod is gone (the fake has it for one look,
 // then fails one), not only until a look fails.
 func TestF02Unprobe(t *testing.T) {
+	t.Parallel()
 	calls, ok := driverShell(t, `f02_unprobe`, "")
 	look := "kubectl get -n voip-ns1 pod relay-n --ignore-not-found -o name --request-timeout=30s\n"
 	want := []string{"kubectl delete -n voip-ns1 relay relay-n --ignore-not-found --wait=false",

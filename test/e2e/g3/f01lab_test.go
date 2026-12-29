@@ -116,6 +116,7 @@ func runF01Lab(t *testing.T, alive string) (out, sipcase string, err error) {
 }
 
 func TestF01Lab(t *testing.T) {
+	t.Parallel()
 	out, sipcase, err := runF01Lab(t, "true")
 	if err != nil {
 		t.Fatalf("f01lab.sh: %v", err)
@@ -147,6 +148,7 @@ func TestF01Lab(t *testing.T) {
 
 // A run whose kill found no RTPengine fails, and ends its calls.
 func TestF01LabNoKill(t *testing.T) {
+	t.Parallel()
 	out, _, err := runF01Lab(t, "false")
 	if err == nil {
 		t.Error("f01lab.sh passed without a kill")

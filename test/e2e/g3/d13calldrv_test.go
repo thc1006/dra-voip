@@ -155,6 +155,7 @@ func TestD13CallDriver(t *testing.T) {
 // A step that does not succeed ends the run with its name, no call and the
 // evidence for a verdict of FAIL.
 func TestD13CallDriverStops(t *testing.T) {
+	t.Parallel()
 	for _, stop := range []string{"transfer", "takeover", "retire", "add-block", "slice", "relay"} {
 		out, calls, rerr := runD13Call(t, stop)
 		if b, err := os.ReadFile(filepath.Join(out, "stopped-at")); string(b) != stop+"\n" || rerr != nil {
@@ -175,6 +176,7 @@ func TestD13CallDriverStops(t *testing.T) {
 
 // Without worker-c's conflict, which D13 judges, the transfer still runs.
 func TestD13CallDriverNoConflict(t *testing.T) {
+	t.Parallel()
 	out, calls, err := runD13Call(t, "conflict")
 	if _, serr := os.Stat(filepath.Join(out, "stopped-at")); err != nil || !os.IsNotExist(serr) || !strings.Contains(calls, "g0run lab variant ") {
 		t.Errorf("the driver ended with %v, stopped-at %v:\n%s", err, serr, calls)
