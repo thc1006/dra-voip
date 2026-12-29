@@ -142,8 +142,10 @@ func TestNoteG2(t *testing.T) {
 		{name: "no Kamailio Pod", edits: map[string]func(string) string{"pods.json": replace(`"app.kubernetes.io/name": "kamailio"`, `"app.kubernetes.io/name": "other"`)},
 			want: "the snapshot has 0 Kamailio Pods, want 1"},
 		{name: "two Kamailio Pods", edits: map[string]func(string) string{"pods.json": replace(`"name": "relay-1",`,
-			`"name": "relay-1", "labels": {"app.kubernetes.io/name": "kamailio"},`)},
+			`"name": "relay-1", "labels": {"app.kubernetes.io/name": "kamailio", "app.kubernetes.io/part-of": "dra-voip"},`)},
 			want: "the snapshot has 2 Kamailio Pods, want 1"},
+		{name: "KubeVoIP's Kamailio Pod too", edits: map[string]func(string) string{"pods.json": replace(`"items": [`, `"items": [{"kind": "Pod", "metadata": {
+			"name": "home-sip-gateway", "namespace": "kubevoip", "labels": {"app.kubernetes.io/name": "kamailio", "app.kubernetes.io/part-of": "kubevoip"}}},`)}},
 		{name: "another Kamailio image", edits: map[string]func(string) string{"pods.json": replace(`"image": "ghcr.io/kamailio/kamailio-ci:6.1.6@`,
 			`"image": "ghcr.io/kamailio/kamailio-ci:6.1.7@`)},
 			want: "the build has no record of Kamailio's image ghcr.io/kamailio/kamailio-ci:6.1.7@" + kamailio},
