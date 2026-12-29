@@ -334,13 +334,16 @@ func TestLabVariantM15P2(t *testing.T) {
 
 // These items run in the lab only formally, on the G2 path.
 func TestLabVariantFormalOnly(t *testing.T) {
-	for id, variant := range map[string]string{"N01": "preserve", "N02": "return-dropped", "M04": "main", "M16": "", "M17": "replaced", "NG05": ""} {
+	for id, variant := range map[string]string{"N01": "preserve", "N02": "return-dropped", "M04": "main", "M10": "sigterm", "M16": "", "M17": "replaced", "NG05": ""} {
 		testFormalOnly(t, id, variant)
 	}
 }
 
 func testFormalOnly(t *testing.T, id, variant string) {
 	args := func(purpose string, more ...string) []string {
+		if id == "M10" {
+			more = append(more, "-ready", "r")
+		}
 		return append([]string{"variant", "-case", id, "-variant", variant, "-purpose", purpose, "-oracle", "f", "-state", "s", "-out", "o"}, more...)
 	}
 	for _, tc := range []struct {
@@ -355,6 +358,21 @@ func testFormalOnly(t *testing.T, id, variant string) {
 		a, err := parseLab(tc.args)
 		if tc.why == "" && (err != nil || a.item == nil || a.item.CaseID != id) || tc.why != "" && (err == nil || !strings.Contains(err.Error(), tc.why)) {
 			t.Errorf("parseLab(%q) = %+v, %v; want %q", tc.args, a.item, err, tc.why)
+		}
+	}
+}
+
+// Only M10 waits for its driver, and it always does.
+func TestLabVariantReady(t *testing.T) {
+	for _, tc := range []struct{ id, variant, ready, why string }{
+		{"M10", "planned", "r", ""},
+		{"M10", "planned", "", "M10 needs -ready"},
+		{"M16", "", "r", "M10 needs -ready"},
+	} {
+		a, err := parseLab([]string{"variant", "-case", tc.id, "-variant", tc.variant, "-purpose", "formal", "-g2", "g", "-plan", "p", "-oracle", "f",
+			"-netem-delay-ms", "150", "-netem-jitter-ms", "70", "-ready", tc.ready, "-state", "s", "-out", "o"})
+		if tc.why == "" && (err != nil || a.item.Ready != tc.ready) || tc.why != "" && (err == nil || !strings.Contains(err.Error(), tc.why)) {
+			t.Errorf("%s -ready %q: %+v, %v; want %q", tc.id, tc.ready, a.item, err, tc.why)
 		}
 	}
 }

@@ -128,8 +128,9 @@ func netemTaps(t topology.Topology, c g0a.Call, su setup) ([]netemTap, error) {
 }
 
 // formalNetemTaps are the taps a formal run of it puts the netem of its
-// plan on: those of c's caller and of the UA that answers, for what any relay
-// sends them, since on the G2 path Kamailio picks the relay. Its plan must give a netem of a judged cell.
+// plan on: those of c's caller and of the UA that answers, and in an item that
+// drains those of its second call, for what any relay sends them, since on the
+// G2 path Kamailio picks the relay. Its plan must give a netem of a judged cell.
 func formalNetemTaps(t topology.Topology, c g0a.Call, it *Item) ([]netemTap, error) {
 	switch {
 	case it.Netem == nil:
@@ -137,8 +138,13 @@ func formalNetemTaps(t topology.Topology, c g0a.Call, it *Item) ([]netemTap, err
 	case it.Netem.Stress():
 		return nil, fmt.Errorf("netem jitter %d ms is a stress run's, over %d ms", it.Netem.JitterMs, lab.StressJitterMs)
 	}
+	calls := it.calls(c)
 	c, _ = it.judged(c)
-	taps, err := receiverTaps(t, c, []string{c.Callee, c.Caller}, true)
+	uas := []string{c.Callee, c.Caller}
+	if it.drains() {
+		uas = append(uas, calls[1].Callee, calls[1].Caller)
+	}
+	taps, err := receiverTaps(t, c, uas, true)
 	if err == nil && g0a.NATModes[it.CaseID] == nat.Rewrite {
 		tp := &taps[1]
 		tp.Port, tp.AnySrc = nat.RewriteMin, false
