@@ -59,6 +59,9 @@ func TestCaptureJudges(t *testing.T) {
 	if _, _, err := CaptureJudges(udps[:1], "bridge", top, d, 20*time.Second, relay); err == nil {
 		t.Error("one datagram: got no error")
 	}
+	if _, _, err := CaptureJudges(udps, "bridge", top, d, m06Length, relay); err != nil {
+		t.Errorf("a call of %v: got error %v", m06Length, err)
+	}
 	a, aerr := top.UA("ua-a")
 	b, berr := top.UA("ua-b")
 	if err := errors.Join(aerr, berr); err != nil {
