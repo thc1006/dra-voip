@@ -155,7 +155,7 @@ resourceslices)
   ;;
 # After its container was stopped, Kamailio has the old incarnation for one
 # look more, and its sets have it for two. NOT_OPEN is its admission in place
-# of Open.
+# of Open, and SETS a jq filter that changes the sets.
 controlterm)
   new=1-a
   if grep -q 'crictl stop' "$T/calls"; then
@@ -167,7 +167,7 @@ controlterm)
 setauthorities)
   new=1-a
   if [[ -e $T/out/looks && $(wc -l <"$T/out/looks") -ge 3 ]]; then new=2-b; fi
-  jq -n --arg i "$new" '{items: [{spec: {revision: 3}, status: {revision: 3, readBack: "Matched", incarnation: $i}}]}'
+  jq -n --arg i "$new" '{items: [{spec: {revision: 3}, status: {revision: 3, readBack: "Matched", incarnation: $i}}]}' | jq "${SETS:-.}"
   ;;
 pods) echo '{"items": [{"spec": {"nodeName": "cp-node"}}]}' ;;
 *) echo "{\"kind\": \"$2\"}" ;;
@@ -181,6 +181,7 @@ ps) cat "$T/ps" 2>/dev/null || true ;;
 network) echo podman9 ;;
 exec)
   echo "$4"
+  [[ $* != *"crictl stop"* ]] || exit "${STOP_EXIT:-0}"
   exit "${JOURNAL_EXIT:-0}"
   ;;
 inspect) if [[ $* == *CgroupPath* ]]; then echo /node; else echo 4242; fi ;;
@@ -525,6 +526,7 @@ drive m09-refused
 ((rc == 0)) || fail "m09-refused: exit $rc: $(cat "$T/out/steps.txt")"
 grep -qx "sipcase $kind -a $T/out/scripts/ua-a.json -b $T/out/scripts/ua-b.json" "$T/calls" || fail "m09-refused: kind: $(cat "$T/calls")"
 sleeps 5 13 14 16 18 20 22 25 28 30 || fail "m09-refused: slept $(paste -s "$T/sleeps"), want ends at 5 13 14 16 18 20 22 25 28 30"
+[[ $(awk 'NR == 4 { print $2 }' "$T/sleeps") == m09-refused-refuse,m09-refused-reinvite-1 ]] || fail "m09-refused: triggers before each sleep: $(paste -s "$T/sleeps"), want the one to refuse before the fourth"
 [[ $(grep -c '^sipcase query' "$T/calls") == 4 ]] || fail "m09-refused: queries: $(cat "$T/calls")"
 grep -q " -env g0a-podman m09-refused $T/out$" "$T/calls" || fail "m09-refused: judge: $(cat "$T/calls")"
 
@@ -537,16 +539,23 @@ grep -qx "sipcase $kind -a $T/out/scripts/ua-a.json -b $T/out/scripts/ua-b.json"
 [[ $(cut -d' ' -f1 "$T/sleeps" | grep -cx 2) == 2 ]] || fail "m09-restart: slept $(paste -s "$T/sleeps"), want three looks"
 sed -i '/^2 /d' "$T/sleeps"
 sleeps 5 13 14 15 82 85 90 || fail "m09-restart: slept $(paste -s "$T/sleeps"), want ends at 5 13 14 15 82 85 90"
+[[ $(awk 'NR == 4 { print $2 }' "$T/sleeps") == m09-restart-refuse,m09-restart-reinvite-1 ]] || fail "m09-restart: triggers before each sleep: $(paste -s "$T/sleeps"), want the one to refuse before the fourth"
 order=$(grep -o -e 'htable.dump res[fu]' -e 'podman exec cp-node sh -c crictl stop --timeout 10' -e '^sipcase query' "$T/calls" | paste -sd'|')
 [[ $order == "sipcase query|htable.dump resf|htable.dump resu|podman exec cp-node sh -c crictl stop --timeout 10|sipcase query|htable.dump resf|htable.dump resu" ]] ||
   fail "m09-restart: order: $order"
 jq -e '.before == "1-a" and .after == "2-b" and .from < .to' "$T/out/restart.json" >/dev/null || fail "m09-restart: restart.json: $(cat "$T/out/restart.json")"
 for f in kamailio-res{f,u}{-before,}.txt; do [[ -s $T/out/$f ]] || fail "m09-restart: no $f"; done
 grep -q " -env g0a-podman m09-restart $T/out$" "$T/calls" || fail "m09-restart: judge: $(cat "$T/calls")"
-drive m09-restart NOT_OPEN=Closed
-if ((rc != 0)) || ! jq -e '.before == "1-a" and .from and (has("after") or has("to") | not)' "$T/out/restart.json" >/dev/null ||
-  ! grep -qx "Kamailio was not seen open again with every set" "$T/out/steps.txt" || [[ ! -e $T/out/triggers/m09-restart-bye ]]; then
-  fail "m09-restart, not open again: exit $rc, $(cat "$T/out/restart.json" "$T/out/steps.txt")"
+for e in NOT_OPEN=Closed SETS='.items[].status.revision = 2' SETS='.items[].status.readBack = "Mismatched"' SETS='.items = []'; do
+  drive m09-restart "$e"
+  if ((rc != 0)) || ! jq -e '.before == "1-a" and .from and (has("after") or has("to") | not)' "$T/out/restart.json" >/dev/null ||
+    ! grep -qx "Kamailio was not seen open again with every set" "$T/out/steps.txt" || [[ ! -e $T/out/triggers/m09-restart-bye ]]; then
+    fail "m09-restart, $e: exit $rc, $(cat "$T/out/restart.json" "$T/out/steps.txt")"
+  fi
+done
+drive m09-restart STOP_EXIT=1
+if ((rc != 0)) || ! grep -qx "Kamailio's container was not stopped" "$T/out/steps.txt" || [[ ! -e $T/out/triggers/m09-restart-bye ]]; then
+  fail "m09-restart, no stop: exit $rc, $(cat "$T/out/steps.txt")"
 fi
 
 # A failing judgment fails the run, but not that of the slow refusal,

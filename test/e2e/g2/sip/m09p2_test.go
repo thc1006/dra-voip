@@ -181,6 +181,13 @@ func TestReadM09P2Restart(t *testing.T) {
 	}
 }
 
+// dropEnd leaves the 200 to ua-a's first re-INVITE out of the capture.
+func dropEnd(r *Run) {
+	drop(r, func(u capture.UDP) bool {
+		return bytes.HasPrefix(u.Payload, []byte("SIP/2.0 200")) && bytes.Contains(u.Payload, []byte(": 2 INVITE"))
+	})
+}
+
 // Only a restart between the end of the first re-INVITE and the second
 // counts.
 func TestRestarted(t *testing.T) {
@@ -202,6 +209,7 @@ func TestRestarted(t *testing.T) {
 		{"no second re-INVITE", func(r *Run, _ *restart) {
 			drop(r, func(u capture.UDP) bool { return bytes.Contains(u.Payload, []byte("3 INVITE")) })
 		}, "no re-INVITE 3 after the restart"},
+		{"the first re-INVITE's end not captured", func(r *Run, _ *restart) { dropEnd(r) }, "no end of re-INVITE 2 before the restart"},
 		{"no topology", func(r *Run, _ *restart) { r.Unread = map[string]string{"topology.json": "missing or empty"} }, "topology.json: missing"},
 	} {
 		r, x := r, good
@@ -229,6 +237,17 @@ func TestM09P2(t *testing.T) {
 		u.Payload = []byte("x" + strings.NewReplacer("6:answer", "5:offer", "id39:", "id42:", answer, id).Replace(string(u.Payload)))
 		r.Bridge = slices.Insert(slices.Clone(r.Bridge), i+1, u)
 	}
+	// refuse adds ua-b's 488 to re-INVITE cseq to the capture and stops ua-a
+	// 5 s later.
+	refuse := func(r *Run, cseq string) {
+		i := slices.IndexFunc(r.Bridge, func(u capture.UDP) bool {
+			return bytes.HasPrefix(u.Payload, []byte("SIP/2.0 100")) && bytes.Contains(u.Payload, []byte(": "+cseq+" INVITE"))
+		})
+		u := r.Bridge[i]
+		u.Payload = bytes.Replace(u.Payload, []byte("100 Trying"), []byte("488 Not Acceptable Here"), 1)
+		r.Bridge = slices.Insert(slices.Clone(r.Bridge), i+1, u)
+		r.A.Stopped = u.At.Add(5 * time.Second)
+	}
 	// logUntil ends a UA's sip.log with ua-b's final response to re-INVITE 3.
 	logUntil := func(u *UA, sent bool) {
 		u.SIP = u.SIP[:1+slices.IndexFunc(u.SIP, func(l SIPLine) bool { return l.Sent == sent && l.Status == 488 })]
@@ -247,6 +266,16 @@ func TestM09P2(t *testing.T) {
 			r.B.SIP[slices.Index(r.B.SIP, final(r.B.SIP, true, 3))].Status = 491
 		}, 0, "fail", "ua-b answered re-INVITE 3 with 491, want 488"},
 		{"no restore after the restart", "restart", func(r *Run, _ *[]Query) { drop(r, request("-3-c-v2-xo")) }, 1, "fail", "re-INVITE 3: no offer"},
+		{"that, and ua-a stopped 5 s after the refusal", "restart", func(r *Run, _ *[]Query) {
+			drop(r, request("-3-c-v2-xo"))
+			refuse(r, "3")
+		}, 1, "fail", "acceptance-limit/m09-ng: re-INVITE 3: no offer 6e78368c2bcc94d8394aa0000445096f-3-...-v2-xo"},
+		{"ua-a stopped 5 s after a refusal of the change", "change", func(r *Run, _ *[]Query) { refuse(r, "2") }, 1, "void", ""},
+		{"the legs not known", "refused", func(r *Run, _ *[]Query) {
+			drop(r, func(u capture.UDP) bool {
+				return u.Src == uaBSIP && bytes.HasPrefix(u.Payload, []byte("SIP/2.0 200")) && bytes.Contains(u.Payload, []byte("m=audio"))
+			})
+		}, 3, "void", "the capture lacks an SDP"},
 		{"no audio for a second, a minute into the restart's call", "restart", func(r *Run, _ *[]Query) {
 			from := r.B.In[0].At.Add(time.Minute)
 			r.B.In = slices.DeleteFunc(slices.Clone(r.B.In), func(p Packet) bool { return p.At.After(from) && p.At.Before(from.Add(time.Second)) })
@@ -264,6 +293,7 @@ func TestM09P2(t *testing.T) {
 			drop(r, func(u capture.UDP) bool { return u.Src == uaASIP && bytes.Contains(u.Payload, []byte("3 INVITE")) })
 			*qs = (*qs)[1:]
 		}, 3, "void", "end of re-INVITE 2"},
+		{"the end of the first re-INVITE not captured", "change", func(r *Run, _ *[]Query) { dropEnd(r) }, 3, "void", "end of re-INVITE 2"},
 		{"no query after the last", "refused", func(_ *Run, qs *[]Query) { *qs = (*qs)[:3] }, 3, "void", "end of re-INVITE 5"},
 		{"PCMU at the relay after a refusal", "refused", func(_ *Run, qs *[]Query) {
 			(*qs)[1].Reply = bytes.ReplaceAll((*qs)[1].Reply, []byte("PCMA"), []byte("PCMU"))
@@ -302,6 +332,7 @@ func TestM09P2(t *testing.T) {
 		}, 0, "void", "no re-INVITE 3 from ua-a that offers only payload type 0"},
 		{"a reply without media after a refusal", "refused", func(_ *Run, qs *[]Query) { (*qs)[1].Reply = []byte("d6:result2:ok4:tagsdee") },
 			3, "fail", "after re-INVITE 3 tag "},
+		{"a broken reply after a refusal", "refused", func(_ *Run, qs *[]Query) { (*qs)[1].Reply = []byte("d6:result") }, 3, "fail", "the reply after re-INVITE 3: "},
 		{"another port of the relay after a refusal", "refused", func(_ *Run, qs *[]Query) {
 			(*qs)[1].Reply = bytes.ReplaceAll((*qs)[1].Reply, []byte("local porti2"), []byte("local porti3"))
 		}, 3, "fail", "after re-INVITE 3 tag "},
