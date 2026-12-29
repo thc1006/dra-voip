@@ -46,13 +46,14 @@ const stateDB = "record/g2/state-worker-a.db"
 // block was never Quarantined, in worker-a's record or as a
 // BlockQuarantine. In stale-sender the block goes from Cleaning to
 // Quarantined for CleaningEvidenceConflict instead, and a whole watch
-// without that BlockQuarantine fails if a forged packet reached the
-// block in A's quiet window and the driver watched for staleWatch from
-// its start. No such packet or a shorter watch voids it, as does a
-// record that is missing, lost an event or does not go on past the
-// start of row 20, or of the last step without one, a steps.txt that
-// cannot be read, a state.db that does not match its .sha256 or lacks
-// the epoch of A's claim, or a BlockQuarantine watch that did not run
+// without that BlockQuarantine fails if a forged packet reached the block
+// in A's quiet window and the driver watched for staleWatch from its
+// start. No such packet or a shorter watch voids it, as does a record
+// that is missing, lost an event or does not go on past the start of row
+// 20, or of the last step without one, a steps.txt that cannot be read, a
+// state.db that does not match its .sha256 or lacks the epoch of A's
+// claim, an epoch still open in a run that stopped by row 12, where the
+// driver waits for its end, or a BlockQuarantine watch that did not run
 // to the end; a fail that the others show stands.
 func PlannedEnd(dir, variant string) (g1.Observation, error) {
 	var h struct{ Block, Old, OldEpoch string }
@@ -67,12 +68,20 @@ func PlannedEnd(dir, variant string) (g1.Observation, error) {
 	if errR != nil {
 		voids = append(voids, g0a.MaskText(dir, errR.Error()))
 	}
+	plan, err := Steps(variant)
+	if err != nil {
+		return g1.Observation{}, err
+	}
+	steps, at, errSteps := stepTimes(dir)
+	past12 := slices.ContainsFunc(plan[slices.Index(plan, "12")+1:], func(r string) bool { return slices.Contains(steps, "row "+r) })
 	ep, err := stateEpoch(filepath.Join(dir, stateDB), h.OldEpoch)
 	switch {
 	case err != nil:
 		voids = append(voids, fmt.Sprintf("A's epoch's end is not judged: %v", g0a.MaskText(dir, err.Error())))
 	case ep.ClaimUID != h.Old:
 		voids = append(voids, fmt.Sprintf("epoch %s is of claim %s, not of A's %s", h.OldEpoch, ep.ClaimUID, h.Old))
+	case ep.End == "" && !past12:
+		voids = append(voids, "A's epoch did not end, but the run stopped before it had to, in row 12")
 	case ep.End != "PlannedEnd":
 		fails = append(fails, fmt.Sprintf("A's epoch %s ended %q, not PlannedEnd", h.OldEpoch, ep.End))
 	}
@@ -90,9 +99,8 @@ func PlannedEnd(dir, variant string) (g1.Observation, error) {
 	if lost != "" {
 		voids = append(voids, fmt.Sprintf("the record of %s may lack an event: %s", h.Block, lost))
 	}
-	steps, at, err := stepTimes(dir)
-	if err != nil {
-		voids = append(voids, g0a.MaskText(dir, err.Error()))
+	if errSteps != nil {
+		voids = append(voids, g0a.MaskText(dir, errSteps.Error()))
 	}
 	row20 := slices.Index(steps, "row 20")
 	if row20 >= 0 {
