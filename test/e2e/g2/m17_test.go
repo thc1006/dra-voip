@@ -18,6 +18,7 @@ package g2
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -119,11 +120,15 @@ func TestHeld(t *testing.T) {
 // heldFiles returns the files m17.sh leaves for h.
 func heldFiles(t *testing.T, h Held) map[string]any {
 	t.Helper()
+	log := logFile(t, h.Record)
+	if h.Unread != nil {
+		log += events.Prefix + "{\n"
+	}
 	other := corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "relay-1", UID: "p1"}}
 	files := map[string]any{"holder-alive.txt": fmt.Sprintln(h.Alive[1]), "events-relay-m17.json": corev1.EventList{Items: h.Events},
 		"holder.json": map[string]any{"pid": h.Holder[0].PID, "startTicks": h.Holder[0].Ticks, "comm": "perl", "mode": "listen",
 			"port": h.Port, "block": h.Block, "at": h.HeldAt.UnixNano()},
-		"claim-relay-m17.json": h.Claim, "mark.json": h.Mark, "node-end.log": logFile(t, h.Record),
+		"claim-relay-m17.json": h.Claim, "mark.json": h.Mark, "node-end.log": log,
 		"watch-pods-voip-ns1.json": watchFile(t, append([]corev1.Pod{other}, h.Pods...))}
 	if h.Whole {
 		files["watch-pods-voip-ns1.whole"] = ""
@@ -162,6 +167,8 @@ func TestM17(t *testing.T) {
 			h.Record = append(h.Record[:1], events.Event{Seq: 2, Kind: "authorize-result", Data: json.RawMessage(`{"claim":"c1","result":"OK"}`)})
 		}, "FAIL"},
 		{"no Prepare", func(h *Held) { h.Record = h.Record[:1] }, "INVALID"},
+		{"a broken event after the refusal", func(h *Held) { h.Unread = errors.ErrUnsupported }, "INVALID"},
+		{"a broken event after a Prepare that worked", func(h *Held) { worked(h); h.Unread = errors.ErrUnsupported }, "FAIL"},
 		{"Prepare worked, holder gone", func(h *Held) { worked(h); gone(h) }, "INVALID"},
 		{"claim on another block", moved, "FAIL"},
 		{"claim on another block, holder gone", func(h *Held) { moved(h); gone(h) }, "FAIL"},

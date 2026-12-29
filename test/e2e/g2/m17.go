@@ -38,7 +38,7 @@ import (
 // Holder[0] when it started and Holder[1] at the end of the window,
 // alive or not as Alive. Pods are the versions of relay-m17's Pods a
 // watch saw, without a break if Whole, Events the Pod's events, Claim its claim, and Record
-// dra-voip-node's record from Mark.
+// dra-voip-node's record from Mark, with why it may lack events in Unread.
 type Held struct {
 	Holder [2]Process
 	Alive  [2]bool
@@ -50,6 +50,7 @@ type Held struct {
 	Events []corev1.Event
 	Claim  resourceapi.ResourceClaim
 	Record []events.Event
+	Unread error
 	Mark   events.Event
 }
 
@@ -131,6 +132,9 @@ func SamePort(kind string, h Held) g1.Observation {
 	}
 	if _, ok := g1.Since(h.Record, h.Mark); !ok {
 		voids = append(voids, fmt.Sprintf("dra-voip-node's record has a gap or is not the one of event %d", h.Mark.Seq))
+	}
+	if h.Unread != nil {
+		voids = append(voids, "node-end.log was not read whole: "+h.Unread.Error())
 	}
 	for _, e := range h.Record {
 		var d struct{ Claim, Result string }
@@ -215,6 +219,6 @@ func readHeld(dir string) (Held, error) {
 		}
 	}
 	h.Whole = Whole(dir, "watch-pods-voip-ns1")
-	h.Record, err = readRecord(dir, "node-end.log")
-	return h, err
+	h.Record, h.Unread = readRecord(dir, "node-end.log")
+	return h, nil
 }
