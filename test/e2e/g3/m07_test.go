@@ -25,6 +25,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -188,7 +189,7 @@ func TestM07(t *testing.T) {
 				filepath.Join(dir, "kamailio-after.json"): tc.pods, filepath.Join(dir, "dialogs-before.txt"): tc.before + "# end\n",
 				filepath.Join(dir, "dialogs-after.txt"): tc.after + "# end\n", filepath.Join(dir, "marks.tsv"): tc.marks,
 				filepath.Join(dir, "call", "run.json"): m07Run(t, 1000, tc.end, tc.edit)})
-			wantM07(t, dir, tc.want)
+			wantM07(t, dir, tc.want+" void void") // no call after the kill
 		})
 	}
 }
@@ -239,7 +240,7 @@ func TestM07TwoCalls(t *testing.T) {
 					tc.edit(r)
 				}
 			})
-			wantM07(t, dir, tc.want)
+			wantM07(t, dir, tc.want+" void void") // no call after the kill
 		})
 	}
 }
@@ -252,8 +253,8 @@ func TestM07OracleUnsplit(t *testing.T) {
 		top.Sets["ua-c"] = 1
 	})
 	obs, err := M07(dir)
-	if err == nil || len(obs) != 3 || obs[2].Kind != "m07-oracle" || obs[2].Result != "fail" {
-		t.Errorf("M07() = %+v, %v; want m07-oracle's fail last, and an error", obs, err)
+	if err == nil || len(obs) != 5 || obs[2].Kind != "m07-oracle" || obs[2].Result != "fail" {
+		t.Errorf("M07() = %+v, %v; want m07-oracle's fail before the calls after the kill, and an error", obs, err)
 	}
 }
 
@@ -409,6 +410,8 @@ func TestM07NewCall(t *testing.T) {
 		{"completed", "True", `{"placed": 9, "firstCompleted": 1700000003.5}`, "", holds, "holds holds holds holds holds"},
 		{"none completed", "True", `{"placed": 9, "firstCompleted": null}`, "", holds, "holds holds holds fail holds"},
 		{"none placed", "True", `{"placed": 0, "firstCompleted": null}`, "", holds, "holds holds holds void holds"},
+		{"none completed and SIPp ended", "True", `{"placed": 9, "firstCompleted": null, "ended": true}`, "", holds, "holds holds holds void holds"},
+		{"completed and SIPp ended", "True", `{"placed": 9, "firstCompleted": 1700000003.5, "ended": true}`, "", holds, "holds holds holds holds holds"},
 		{"never Ready again", "False", `{"placed": 9, "firstCompleted": null}`, "", holds, "holds fail holds fail void"},
 		{"new-call.json cut", "True", `{"placed": 9`, "", holds, "holds holds holds void holds"},
 		{"oracle call that the oracle failed", "True", `{"placed": 9, "firstCompleted": 1700000003.5}`, "", failed, "holds holds holds holds fail"},
@@ -516,6 +519,8 @@ func TestM07Refused(t *testing.T) {
 		{"refused before the kill", marked, refusal("1009.5", "503 Not Ready"), "1050", "void"},
 		{"refused by the relays", marked, refusal("1020.5", "503 No Relay"), "1050", "void"},
 		{"new-call.json cut", marked, ready, "", "void"},
+		{"refused and SIPp ended", marked, ready, `null, "ended": true`, "void"},
+		{"a call completed and SIPp ended", marked, ready, `1039.5, "ended": true`, "fail"},
 		{"killed before the stop", "kill\t1010\napi-down\t1015\napi-up\t1040\n", ready, "1050", "void"},
 		{"no start", "api-down\t1005\nkill\t1010\n", ready, "1050", "void"},
 		{"no stop", "kill\t1010\napi-up\t1040\n", ready, "1050", "void"},
@@ -635,11 +640,12 @@ func TestM07HeldCall(t *testing.T) {
 // variant's signal once each relay carries its call, and lists the dialogs
 // before the kill and after the Pod is Ready again. On the fake lab,
 // Kamailio runs on cp, and its Pod has restarted once after the kill, or
-// is not Ready again. The new-* variant times SIPp's first completed call
-// and places the oracle call last. The api-* variant stops the API server
-// before the kill and starts it once SIPp's calls were refused, without a
-// read of it in between. The call of a ringing-* or bye-* variant waits
-// for its callee's 200 from before the kill until Ready.
+// is not Ready again. SIPp's first completed call is timed, also when its
+// UAS had ended, and the oracle call placed last. The api-* variant stops
+// the API server before the kill and starts it once SIPp's calls were
+// refused, without a read of it in between. The call of a ringing-* or
+// bye-* variant waits for its callee's 200 from before the kill until
+// Ready.
 func TestM07Lab(t *testing.T) {
 	first, last := t.TempDir(), t.TempDir()
 	// The oracle call comes after Ready.
@@ -648,19 +654,23 @@ func TestM07Lab(t *testing.T) {
 		filepath.Join(last, "run.json"): m07Judged(t, run, "holds"), filepath.Join(last, "lab", "verdict.json"): string(verdict),
 		filepath.Join(last, "topology.json"): stubCall(t, g0a.Check{Name: "ng delete"})})
 	writeTwoCalls(t, first, 0, [2]int64{4e9, 4e9}, nil)
-	for _, tc := range []struct{ name, variant, call, ready, run, want string }{
-		{"sigterm", "sigterm", "", "True", first, "holds holds holds holds holds holds holds"},
-		{"sigkill", "sigkill", "", "True", first, "holds holds holds holds holds holds holds"},
-		{"never-ready", "sigkill", "", "False", first, "holds fail holds holds void void void"},
-		{"still-there", "sigterm", "", "False", first, "holds fail holds holds void void void"},
-		{"new-sigkill", "sigkill", "new", "True", last, "holds holds holds holds holds"},
-		{"new-still-there", "sigterm", "new", "True", last, "holds holds holds void holds"},
-		{"new-never-ready", "sigkill", "new", "False", last, "holds fail void holds void"},
-		{"api-sigkill", "sigkill", "api", "True", last, "holds holds holds holds holds holds"},
-		{"api-still-there", "sigkill", "api", "True", last, "holds holds holds void void holds"},
-		{"ringing-sigterm", "sigterm", "ringing", "True", last, "holds holds holds holds holds"},
-		{"ringing-never-ready", "sigterm", "ringing", "False", last, "holds fail void void void"},
-		{"bye-sigkill", "sigkill", "bye", "True", last, "holds holds holds holds holds"},
+	for _, tc := range []struct{ name, variant, call, ready, want string }{
+		{"sigterm", "sigterm", "", "True", "holds holds holds holds holds holds holds holds holds"},
+		{"sigkill", "sigkill", "", "True", "holds holds holds holds holds holds holds holds holds"},
+		{"uas-ended", "sigkill", "", "True", "holds holds holds holds holds holds holds holds holds"},
+		{"never-ready", "sigkill", "", "False", "holds fail holds holds void void void holds void"},
+		{"still-there", "sigterm", "", "False", "holds fail holds holds void void void void void"},
+		{"new-sigkill", "sigkill", "new", "True", "holds holds holds holds holds"},
+		{"sipp-ended", "sigkill", "new", "True", "holds holds holds holds holds"},
+		{"start-failed-ended", "sigkill", "new", "True", "holds holds holds holds holds"},
+		{"sipp-not-started", "sigkill", "new", "True", "holds holds holds void holds"},
+		{"new-still-there", "sigterm", "new", "True", "holds holds holds void holds"},
+		{"new-never-ready", "sigkill", "new", "False", "holds fail void holds void"},
+		{"api-sigkill", "sigkill", "api", "True", "holds holds holds holds holds holds"},
+		{"api-still-there", "sigkill", "api", "True", "holds holds holds void void holds"},
+		{"ringing-sigterm", "sigterm", "ringing", "True", "holds holds holds holds holds holds"},
+		{"ringing-never-ready", "sigterm", "ringing", "False", "holds fail void void holds void"},
+		{"bye-sigkill", "sigkill", "bye", "True", "holds holds holds holds holds holds"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -713,6 +723,10 @@ esac
 			if stays {
 				status = "1" // Kamailio's process did not end in time
 			}
+			sippDone := "podman kill --signal USR1"
+			if stays {
+				sippDone = "sudo sh -s"
+			}
 			bin := strings.TrimPrefix(strings.SplitN(env[0], string(os.PathListSeparator), 2)[0], "PATH=")
 			state, stage := strings.TrimPrefix(env[1], "LAB_STATE="), strings.TrimPrefix(env[2], "STAGE=")
 			labfake.WriteFiles(t, map[string]string{
@@ -723,15 +737,20 @@ echo "ssh $h $1" >>` + calls + `
 case "$1" in
 *"sudo sh -s"*) cat >/dev/null; touch ` + fake + `/killed; exit ` + status + ` ;;
 *"podman load"*) echo aa11 ;;
-*State.Running*) echo true ;;
+*"--name dravoip-load-uac-new"*) case ` + tc.name + ` in start-failed-ended | sipp-not-started) exit 125 ;; esac ;;
+*"--signal USR1"*) case ` + tc.name + ` in sipp-ended | sipp-not-started) exit 125 ;; esac ;;
+*State.Running*) [ ` + tc.name + ` = uas-ended ] || echo true ;;
 *"cat /var/lib/dravoip/runs/r1/"*) f=${1#*/r1/}; cat ` + fake + `/$(dirname "$(dirname "$f")").log ;;
 *uac-new.err*) for i in $(seq 50); do printf "d\tt\t%s.5: Aborting call on unexpected message for Call-Id 'x': while expecting '100' (index 1), received 'SIP/2.0 503 Not Ready\n" "$(($(date +%s) + 1))"; done ;;
-*new.csv*) printf 'CurrentTime;TotalCallCreated;SuccessfulCall(C)\nd\tt\t%s;1;0\nd\tt\t%s;5;2\nd\tt\t9;9;3\n' "$(date +%s)" "$(($(date +%s) + 100))" ;;
+*new.csv*) [ ` + tc.name + ` != sipp-not-started ] || exit 1
+  printf 'CurrentTime;TotalCallCreated;SuccessfulCall(C)\nd\tt\t%s;1;0\nd\tt\t%s;5;2\nd\tt\t9;9;3\n' "$(date +%s)" "$(($(date +%s) + 100))" ;;
 esac
 `,
 				filepath.Join(stage, "bin", "g0run"): "#!/bin/sh\necho \"g0run $*\" >>" + calls + "\n" +
 					"for x; do [ \"$last\" != -oracle ] || echo \"oracle $(sha256sum \"$x\")\" >>" + calls + "; last=$x; done\n[ \"$1\" = lab ] || exit 0\n" +
-					"while [ $# -gt 1 ]; do [ \"$1\" = -out ] && o=$2; shift; done\ncp -r " + tc.run + " \"$o\"\n",
+					"r=" + last + "\ncase \"$*\" in *crosstalk*) r=" + first + " ;; esac\n" +
+					"while [ $# -gt 1 ]; do [ \"$1\" = -out ] && o=$2; shift; done\ncp -r \"$r\" \"$o\"\n" +
+					"[ \"$r\" = " + last + " ] || { for i in $(seq 300); do ! grep -q \"" + sippDone + "\" " + calls + " || break; sleep 0.1; done; sleep 1; echo \"the two calls ended\" >>" + calls + "; }\n",
 				// The UAs log what they do at each trigger, and sipcase copies that once stopped.
 				filepath.Join(stage, "bin", "sipcase"): `#!/bin/sh
 for x; do [ "$last" = -out ] && out=$x; last=$x; done
@@ -774,25 +793,27 @@ while :; do sleep 0.05; done
 				if tc.call == "bye" {
 					want[2], want[3] = want[3], want[2] // listed before the BYE
 				}
-			} else if !stays {
+			}
+			if !stays {
 				want = append(want, "ssh dravoip@10.78.0.21 sudo podman run -d --name dravoip-load-uac-new")
+				if !strings.Contains(string(c), " -r 2 -rp 1000 ") {
+					t.Errorf("SIPp does not place 2 calls a second, which relay-1's ports allow:\n%s", c)
+				}
 			}
 			want = append(want, "get pods -n kamailio")
 			if tc.ready == "True" {
 				want = append(want, "kamcmd dlg.list")
 			}
-			switch {
-			case held && tc.ready == "True":
-				want = append(want, "released", "get controlterm", "logs -n voip-ns1 relay-1 -c relay", "g0run lab variant -case M01 ")
-			case tc.call != "" && !held && !stays:
-				want = append(want, "podman kill --signal USR1")
+			if !stays {
+				want = append(want, sippDone)
 			}
-			if tc.call == "" || tc.ready == "True" {
-				want = append(want, "g0run judge -dir "+out+"/call -oracle ")
+			after := "call"
+			if tc.call == "" {
+				after = "after"
+				want = append(want, "the two calls ended", "g0run judge -dir "+out+"/call -oracle ")
 			}
-			how, length := "g0run lab variant -case crosstalk -variant different-relay -purpose check", "-duration 120s"
-			if tc.call != "" {
-				how, length = "g0run lab variant -case M01 -purpose check", "-duration 20s"
+			if tc.ready == "True" {
+				want = append(want, "get controlterm", "g0run lab variant -case M01 -purpose check", "g0run judge -dir "+out+"/"+after+" -oracle ")
 			}
 			if tc.call == "api" {
 				_, down, _ := strings.Cut(string(c), "g0run apiserver stop -state "+state+" -lock-fd 3\n")
@@ -807,15 +828,20 @@ while :; do sleep 0.05; done
 					t.Errorf("g0run got an oracle that is not approved: %q", h)
 				}
 			}
-			placed := strings.Contains(string(c), how) && strings.Contains(string(c), length)
-			if err != nil || !labfake.InOrder(string(c), want) || placed != (tc.call == "" || tc.ready == "True") || stays && strings.Contains(string(c), "uac-new") {
-				t.Errorf("m07lab.sh: %v\n%s\ncalls:\n%s\nwant %q in order, and the call unless it comes last on a Pod that is not Ready", err, b, c, want)
+			// two is the run of two calls at the kill, last the oracle call after it.
+			two := regexp.MustCompile("g0run lab variant -case crosstalk -variant different-relay -purpose check .* -duration 120s\n").Match(c)
+			last := regexp.MustCompile("g0run lab variant -case M01 -purpose check .* -out " + out + "/" + after + " .* -duration 20s\n").Match(c)
+			if err != nil || !labfake.InOrder(string(c), want) || two != (tc.call == "") || last != (tc.ready == "True") || stays && strings.Contains(string(c), "uac-new") {
+				t.Errorf("m07lab.sh: %v\n%s\ncalls:\n%s\nwant %q in order, two calls at the kill %t and an oracle call after it %t", err, b, c, want, tc.call == "", tc.ready == "True")
 			}
 			wantM07(t, out, tc.want)
-			var timed struct{ SecondsFromKill float64 }
-			if tc.name == "new-sigkill" {
-				if err := readJSON(filepath.Join(out, "new-call.json"), &timed); err != nil || timed.SecondsFromKill < 90 || timed.SecondsFromKill > 200 {
-					t.Errorf("new-call.json has %v s from the kill (%v), want about 100", timed.SecondsFromKill, err)
+			var timed struct {
+				SecondsFromKill float64
+				Ended           bool
+			}
+			if tc.ready == "True" && !stays && tc.name != "sipp-not-started" {
+				if err := readJSON(filepath.Join(out, "new-call.json"), &timed); err != nil || timed.SecondsFromKill < 90 || timed.SecondsFromKill > 200 || timed.Ended != strings.HasSuffix(tc.name, "-ended") {
+					t.Errorf("new-call.json has %+v (%v), want about 100 s from the kill, and ended as in the case", timed, err)
 				}
 			}
 		})

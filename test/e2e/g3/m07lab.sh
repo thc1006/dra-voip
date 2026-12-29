@@ -26,17 +26,16 @@
 # keeps the Pod's database, and once the Pod is Ready again the dialogs
 # are listed again; marks.tsv has the times. A Pod that is not Ready
 # within M07_READY_WITHIN seconds, 120 by default, is recorded as it is,
-# without the second listing. With M07_CALL=new, on an install with
-# load-uas and 256 media ports a block, no call runs at the kill. Once
-# the old process is gone, SIPp on ua-1 places 5 calls a second until
-# the Pod is Ready and a call has completed, whose time new-call.json
-# has, and an oracle call of 20 s follows on a Ready Pod. M07_CALL=api
-# is that with the API server on cp stopped before the kill, and started
-# once 50 of SIPp's calls got 503 or 120 s are over. With
-# M07_CALL=ringing or bye, scripted UAs of sipcase lab have a call
-# through relay-1, the only relay, at the kill. Its callee holds the 200
-# to the INVITE or the BYE until the Pod is Ready, and the oracle call
-# follows once Kamailio admits calls again.
+# without the second listing. The install has load-uas and 256 media ports
+# a block: once the old process is gone, SIPp on ua-1 places 2 calls a
+# second until the Pod is Ready and a call has completed, whose time
+# new-call.json has. When the calls from before the kill have ended, an
+# oracle call of 20 s follows on a Ready Pod. With M07_CALL=new, no call
+# runs at the kill. M07_CALL=api is that with the API server on cp stopped
+# before the kill, and started once 50 of SIPp's calls got 503 or 120 s are
+# over. With M07_CALL=ringing or bye, scripted UAs of sipcase lab have a
+# call through relay-1, the only relay, at the kill. Its callee holds the
+# 200 to the INVITE or the BYE until the Pod is Ready.
 # OUT_DIR, named for the variant, gets what go run ./test/e2e/g3/cmd/judge M07 OUT_DIR reads.
 
 set -o errexit -o nounset -o pipefail
@@ -68,12 +67,13 @@ restarted() {
     ([.status.containerStatuses[].restartCount] | add) > $old and any(.status.conditions[]; .type == "Ready" and .status == "True"))'
 }
 
-with_sipp() { [[ $M07_CALL == new || $M07_CALL == api ]]; }
 # new_calls has SIPp place calls until it gets USR1. Its statistics have
-# a row a second.
+# a row a second. RTPengine keeps a call's 4 ports for about 30 s after its
+# delete. With 2 calls a second it had up to 248 ports in use, and relay-1
+# has 256.
 new_calls() {
   sipp_ua "$ua1" uac-new 10.77.0.21 10.77.0.10:5060 -sf uac.xml -key callee 10.77.0.22:5070 -set media 0 \
-    -cid_str "m07-new-%u@%s" -r 5 -rp 1000 -l 200 -d 0 -trace_stat -stf new.csv -fd 1
+    -cid_str "m07-new-%u@%s" -r 2 -rp 1000 -l 200 -d 0 -trace_stat -stf new.csv -fd 1
 }
 new_csv() { on "$ua1" 'cat /tmp/load/new.csv' </dev/null >"$out/new.csv"; }
 # completed prints the time of new.csv's first row with a successful call.
@@ -84,6 +84,27 @@ completed() {
 # placed prints how many calls SIPp placed, by new.csv's last row.
 placed() { awk -F';' 'NR == 1 { for (i = 1; i <= NF; i++) if ($i == "TotalCallCreated") k = i } END { print $k + 0 }' "$out/new.csv"; }
 
+# first_call ends SIPp's calls once one has completed on a Ready Pod, and
+# writes new-call.json, which also says whether SIPp or its UAS had ended
+# before. It fails, without that file, when SIPp's statistics are missing.
+first_call() {
+  local first ended=false
+  if [[ -z $gone ]]; then
+    # The old process could have completed SIPp's calls, so it placed none.
+    echo '{"placed": 0, "firstCompleted": null}' >"$out/new-call.json"
+    return
+  fi
+  [[ -z $back || -z $placing ]] || wait_for 120 'new_csv && completed' || true
+  [[ -n $placing ]] || ended=true
+  sipp_answers || ended=true
+  on "$ua1" 'sudo podman kill --signal USR1 dravoip-load-uac-new && sudo podman wait dravoip-load-uac-new' >/dev/null || ended=true
+  new_csv || return
+  first=$(completed) || first=null
+  jq -Rn --argjson first "$first" --argjson ended "$ended" --argjson placed "$(placed)" '[inputs / "\t" | {(.[0]): (.[1] | tonumber)}] | add |
+    {placed: $placed, firstCompleted: $first, ended: $ended} + if $first and .ready then {secondsFromKill: ($first - .kill), secondsFromReady: ($first - .ready)} else {} end' \
+    "$out/marks.tsv" >"$out/new-call.json"
+}
+
 # refused: 50 of SIPp's calls got the 503 of a shut gate.
 refused() {
   on "$ua1" 'cat /tmp/load/uac-new.err' </dev/null >"$out/uac-new.err" &&
@@ -92,12 +113,14 @@ refused() {
 # api_server stops or starts the API server on cp.
 api_server() { "$stage/bin/g0run" apiserver "$1" -state "$state" -lock-fd 3 >"$out/api-$1.json"; }
 
-# by_oracle judges the run in call/ by the oracle, in its run.json.
-by_oracle() { "$stage/bin/g0run" judge -dir "$out/call" -oracle "$oracle" >"$out/call.judge" 2>&1 || log "g0run judge exited $?"; }
-# oracle_call places the call after the restart and judges it.
+# by_oracle DIR judges the run in DIR of OUT by the oracle, in its run.json.
+by_oracle() { "$stage/bin/g0run" judge -dir "$out/$1" -oracle "$oracle" >"$out/$1.judge" 2>&1 || log "g0run judge exited $?"; }
+# oracle_call DIR places the call after the restart, once Kamailio admits
+# calls, and judges it.
 oracle_call() {
-  g2_call call 20s -case M01 -purpose check -oracle "$oracle"
-  by_oracle
+  wait_for 120 reopened || true
+  g2_call "$1" 20s -case M01 -purpose check -oracle "$oracle"
+  by_oracle "$1"
 }
 
 # held_call places the call whose 200 to the INVITE, or with bye to the BYE,
@@ -142,7 +165,7 @@ reopened() {
     jq -e --arg old "$old_inc" '.status | .admission == "Open" and .fenceAck.incarnation != $old'
 }
 
-call='' held='' api_stopped=''
+call='' held='' api_stopped='' after=call
 # g2_call runs in a subshell; its g0run holds the lab lock on fd 3.
 # shellcheck disable=SC2329 # the trap calls it
 finish() {
@@ -152,15 +175,15 @@ finish() {
 }
 trap finish EXIT
 
+sipp_vms
 g2_relay voip-ns1 relay-1 worker-a
 if [[ $M07_CALL == ringing || $M07_CALL == bye ]]; then
   held_call
 else
   g2_relay voip-ns2 relay-2 worker-b
 fi
-if with_sipp; then
-  sipp_vms
-elif [[ -z $held ]]; then
+if [[ -z $M07_CALL ]]; then
+  after=after
   g2_call call 120s -case crosstalk -variant different-relay -purpose check -oracle "$oracle" &
   call=$!
   # The second call is placed again, for up to 50 s, until its relay is not
@@ -177,7 +200,7 @@ old=$(jq '[.items[0].status.containerStatuses[].restartCount] | add' "$out/kamai
 node=$(jq -r '.items[0].spec.nodeName' "$out/kamailio-before.json")
 ip=$(node_ip "$node")
 # shellcheck disable=SC2034 # reopened reads it
-[[ -z $held ]] || old_inc=$(k get controlterm kamailio-0 -o json | jq -re .status.fenceAck.incarnation)
+old_inc=$(k get controlterm kamailio-0 -o json | jq -re .status.fenceAck.incarnation)
 if [[ $M07_CALL == api ]]; then
   api_stopped=1
   api_server stop
@@ -197,7 +220,10 @@ for _ in $(seq 700); do [ -e "/proc/$pid" ] || exit 0; sleep 0.1; done
 echo "kamailio $pid is still there 70 s after $1" >&2
 exit 1
 EOS
-[[ -z $gone ]] || ! with_sipp || new_calls
+placing=
+if [[ -n $gone ]]; then
+  if new_calls; then placing=1; else log "SIPp did not start"; fi
+fi
 if [[ $M07_CALL == api ]]; then
   [[ -z $gone ]] || wait_for 120 refused || true
   mark api-up
@@ -216,34 +242,17 @@ if wait_for "${M07_READY_WITHIN:-120}" 'restarted "$old"'; then
 fi
 kamailio >"$out/kamailio-after.json"
 
+[[ -z $held || -z $back ]] || touch "$out/held/triggers/200"
+first_call || log "no statistics of SIPp's calls"
 if [[ -n $held ]]; then
-  if [[ -n $back ]]; then
-    touch "$out/held/triggers/200"
-    # The judge wants 5 s of the caller's log after that 200.
-    sleep 10
-    wait_for 120 reopened || true
-  fi
+  # The judge wants 5 s of the caller's log after that 200.
+  [[ -z $back ]] || sleep 10
   held_stop
   k logs -n voip-ns1 relay-1 -c relay >"$out/relay-1-after.log" && echo '# end' >>"$out/relay-1-after.log"
-  [[ -z $back ]] || oracle_call
-elif with_sipp && [[ -z $gone ]]; then
-  # The old process could have completed SIPp's calls, so it placed none.
-  echo '{"placed": 0, "firstCompleted": null}' >"$out/new-call.json"
-  [[ -z $back ]] || oracle_call
-elif with_sipp; then
-  [[ -z $back ]] || wait_for 120 'new_csv && completed' || true
-  sipp_answers
-  # This fails when SIPp ended before, and with it the run.
-  on "$ua1" 'sudo podman kill --signal USR1 dravoip-load-uac-new && sudo podman wait dravoip-load-uac-new' >/dev/null
-  new_csv
-  first=$(completed) || first=null
-  jq -Rn --argjson first "$first" --argjson placed "$(placed)" '[inputs / "\t" | {(.[0]): (.[1] | tonumber)}] | add |
-    {placed: $placed, firstCompleted: $first} + if $first and .ready then {secondsFromKill: ($first - .kill), secondsFromReady: ($first - .ready)} else {} end' \
-    "$out/marks.tsv" >"$out/new-call.json"
-  [[ -z $back ]] || oracle_call
-else
+elif [[ -n $call ]]; then
   wait "$call"
   call=
-  by_oracle
+  by_oracle call
 fi
+[[ -z $back ]] || oracle_call "$after"
 log "done"

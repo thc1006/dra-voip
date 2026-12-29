@@ -56,10 +56,11 @@ import (
 // through each relay is judged so for each, and holds when both do.
 // m07-oracle then holds when the oracle's judgment of that run does.
 //
-// The new-* variants kill it with no call running. m07-new-call holds
-// when one of SIPp's calls then completed, whose time the driver
-// recorded, and m07-oracle-call when the oracle call after that is ok
-// and passes the oracle.
+// In every variant SIPp places calls once the old process is gone.
+// m07-new-call holds when one completed, whose time the driver
+// recorded, and m07-oracle-call when the oracle call after that, and
+// after the calls that ran at the kill, is ok and passes the oracle.
+// The new-* variants kill Kamailio with no call running.
 // api-sigkill does that with the API server stopped until SIPp's calls got
 // 503, and m07-refused fails when one completed before.
 //
@@ -67,7 +68,7 @@ import (
 // to the INVITE or the BYE, which it sends once the Pod is Ready.
 // m07-ringing-dropped fails when the caller got a 2xx, as the restarted
 // Kamailio does not know the call, and m07-bye-delete when relay-1 got no
-// delete after the BYE. An oracle call follows, as above.
+// delete after the BYE.
 //
 // These variants also have m07-dialogs-kept, of every dialog listed before
 // the restart, which for bye-* is before the BYE. It notes a call that was
@@ -80,12 +81,12 @@ func M07(dir string) ([]g1.Observation, error) {
 	kind, _, ok := strings.Cut(filepath.Base(dir), "-")
 	if !ok {
 		kept, err := keptCalls(dir, at)
-		return append(obs, kept...), errors.Join(unmarked, err)
+		return slices.Concat(obs, kept, newCall(dir, "after", at)), errors.Join(unmarked, err)
 	}
 	obs = append(obs, variantDialogs(dir, kind))
 	switch kind {
 	case "ringing", "bye":
-		return append(obs, heldCall(dir, at, kind == "bye"), m07OracleAfter(filepath.Join(dir, "call"), at)), unmarked
+		obs = append(obs, heldCall(dir, at, kind == "bye"))
 	case "api":
 		obs = append(obs, refusedUntil(dir, at))
 	}
@@ -241,6 +242,7 @@ func byeLost(call runjson.Run) (lost []string) {
 type newCalls struct {
 	Placed         int
 	FirstCompleted *float64
+	Ended          bool // SIPp or its UAS, before the driver stopped the calls
 }
 
 func readNewCall(dir string) (c newCalls, err error) {
@@ -269,6 +271,9 @@ func refusedUntil(dir string, at map[string]time.Time) g1.Observation {
 			return g1.NewObservation(kind, []string{fmt.Sprintf("a call completed by %s, before the API server's start at %s", first.UTC(), up)}, nil)
 		}
 	}
+	if c.Ended {
+		return g1.NewObservation(kind, nil, []string{"SIPp or its UAS ended early"})
+	}
 	b, err := os.ReadFile(filepath.Join(dir, "uac-new.err"))
 	if err != nil {
 		return g1.NewObservation(kind, nil, []string{err.Error()})
@@ -291,6 +296,8 @@ func newCall(dir, call string, at map[string]time.Time) []g1.Observation {
 		voids = []string{err.Error()}
 	case c.Placed == 0:
 		voids = []string{"SIPp placed no call"}
+	case c.FirstCompleted == nil && c.Ended:
+		voids = []string{"no call completed, and SIPp or its UAS ended early"}
 	case c.FirstCompleted == nil:
 		fails = []string{fmt.Sprintf("none of SIPp's %d calls completed", c.Placed)}
 	}
