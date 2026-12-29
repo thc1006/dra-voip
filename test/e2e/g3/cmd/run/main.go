@@ -81,6 +81,7 @@ var cases = []g3.Case{
 			{Name: "confirm-before-write", Env: []string{"D03_POINTS=confirm/before-write"}, Install: []string{"g2"}},
 			{Name: "create", Driver: "test/e2e/g3/d03keptlab.sh", Env: []string{"D03_GROUP=create"}},
 			{Name: "corrupt", Driver: "test/e2e/g3/d03keptlab.sh", Env: []string{"D03_GROUP=corrupt"}},
+			{Name: "journal", Driver: "test/e2e/g3/d03keptlab.sh", Env: []string{"D03_GROUP=journal"}, Install: []string{"g2", "relay-faults"}},
 		})}},
 	{ID: "D08", Driver: "hack/demo/handover.sh", LabDriver: "test/e2e/g3/d08lab.sh", Variants: []g3.Variant{
 		{Name: "node-pod-deleted"},

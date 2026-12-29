@@ -250,6 +250,7 @@ func TestCasesAsDocumented(t *testing.T) {
 		{Name: "confirm-before-write", Env: []string{"D03_POINTS=confirm/before-write"}, Install: []string{"g2"}},
 		{Name: "create", Driver: "test/e2e/g3/d03keptlab.sh", Env: []string{"D03_GROUP=create"}},
 		{Name: "corrupt", Driver: "test/e2e/g3/d03keptlab.sh", Env: []string{"D03_GROUP=corrupt"}},
+		{Name: "journal", Driver: "test/e2e/g3/d03keptlab.sh", Env: []string{"D03_GROUP=journal"}, Install: []string{"g2", "relay-faults"}},
 	}
 	n := len(lab.Variants) - len(last)
 	if !reflect.DeepEqual(lab.Variants[n:], last) || slices.ContainsFunc(last, func(v g3.Variant) bool { return !strings.Contains(doc, "`"+v.Name+"`") }) {
