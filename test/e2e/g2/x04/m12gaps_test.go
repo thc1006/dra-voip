@@ -113,6 +113,8 @@ func TestCallGaps(t *testing.T) {
 	const pcap = "capture/bridge.pcap"
 	lost := map[string]string{"labcap.exit": "1\n"}
 	a := steady(10.6, 20)
+	_, whole := gapsCall(a, a, 0)
+	const inA = "ua/c-caller/rtp-in.tsv"
 	told := invite(14.9, 2, "sendrecv", callCPort) // and ua-b gets another direction
 	told[1].Payload = []byte(strings.Replace(string(told[1].Payload), "sendrecv", "inactive", 1))
 	for i, u := range told {
@@ -154,6 +156,8 @@ func TestCallGaps(t *testing.T) {
 		{"clocks 5 s apart", a, a, "", nil, 0, map[string]string{"clocks.txt": clocks(5)}, "void no time of call c is known", ""},
 		{"the UAs' clocks 0.4 s behind", a, a, "", nil, 400 * time.Millisecond, map[string]string{"clocks.txt": clocks(-0.4)}, "holds", ""},
 		{"clocks 0.4 s apart, late in the last 0.4 s", a, tardy(a, 19.65, 20), "", nil, 0, map[string]string{"clocks.txt": clocks(0.4)}, "fail ua-b to ua-a: in the bridge capture, no packet for", ""},
+		{"clocks 0.4 s apart, ua-b paused in the last 0.6 s", a, paused(a, 19.4, 19.95), "", nil, 0, map[string]string{"clocks.txt": clocks(0.4)}, "void ua-b to ua-a: in the bridge capture, no packet for", "but ua-b sent the relay no packet"},
+		{"and ua-a logged more than the capture has", a, paused(a, 19.4, 19.95), "", nil, 0, map[string]string{"clocks.txt": clocks(0.4), inA: whole[inA]}, "void ua-b to ua-a: in the bridge capture, no packet for", "but the UA logged packets there that the capture lacks"},
 		{"clocks 0.4 s ahead, late in the first second", a, tardy(a, 10.7, 11.45), "", nil, -400 * time.Millisecond, map[string]string{"clocks.txt": clocks(0.4)}, "holds", ""},
 		{"clocks 0.4 s behind, no 200, late in the first second", a, tardy(a, 10.95, 11.45), "200", nil, 400 * time.Millisecond, map[string]string{"clocks.txt": clocks(-0.4)}, "void the bridge capture lacks the 200", ""},
 	} {
