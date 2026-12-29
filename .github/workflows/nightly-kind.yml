@@ -135,7 +135,7 @@ jobs:
     uses: ./.github/workflows/g2-path-check.yml # zizmor: ignore[self-repository]
     with:
       seed: ${{ inputs.seed || '20261216' }}
-      cases: control activedrain transfer m04/m04
+      cases: control forcestop activedrain transfer m04/m04
 
   # Runs TestAddressPartitions, which make test skips and no other job runs.
   address-partitions:

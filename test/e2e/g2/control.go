@@ -22,10 +22,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/internal/journal"
@@ -189,7 +192,86 @@ var ForcedCall = g0a.Call{Caller: "ua-a", Callee: "ua-b", Duration: 60 * time.Se
 // earlier second, and until then each UA heard the other and none had ended
 // the call.
 func ForceStop(dir string) error {
-	const name = "force-stop"
+	return forcedStop(dir, "force-stop", func(c carrier, q time.Time) (time.Time, error) {
+		d, ok := wentTo(c.record, c.epoch, "Draining")
+		if !ok || q.Before(d) {
+			return time.Time{}, fmt.Errorf("block %s went to Draining at %s and to Quarantined at %s, want both in that order",
+				c.block.Name, d.Format(time.TimeOnly), q.Format(time.TimeOnly))
+		}
+		return d, nil
+	})
+}
+
+// ForceStopNoExecutor judges force-stop-no-executor as ForceStop, with the
+// executor stopped before the drain: until it was forced, the drain waited
+// for the executor and the relay did not drain, and when the relay had ended
+// its set was still not applied.
+func ForceStopNoExecutor(dir string) error {
+	const name = "force-stop-no-executor"
+	return forcedStop(dir, name, func(c carrier, _ time.Time) (time.Time, error) {
+		var waiting v1alpha1.RelayEpoch
+		var drains v1alpha1.RelayDrainList
+		var sets v1alpha1.SetAuthorityList
+		stopped, err := readTime(dir, name+"/executor-stopped.txt")
+		err = errors.Join(err, ReadJSON(dir, name+"/relayepoch-waiting.json", &waiting),
+			ReadJSON(dir, "relaydrains.json", &drains), ReadJSON(dir, name+"/sets-stopped.json", &sets))
+		if err != nil {
+			return stopped, fmt.Errorf("setup: %w", err)
+		}
+		return stopped, errors.Join(notDraining(waiting, c.epoch), waitedForExecutor(drains.Items, c.epoch), notApplied(sets.Items, c.epoch))
+	})
+}
+
+// notDraining returns an error unless waiting is re before its relay drained.
+func notDraining(waiting, re v1alpha1.RelayEpoch) error {
+	if waiting.Spec.ClaimUID != re.Spec.ClaimUID || waiting.Spec.Epoch != re.Spec.Epoch {
+		return fmt.Errorf("setup: relayepoch-waiting.json is of epoch %q of claim %q, not %q of %q",
+			waiting.Spec.Epoch, waiting.Spec.ClaimUID, re.Spec.Epoch, re.Spec.ClaimUID)
+	}
+	if waiting.Spec.Drain.Requested || waiting.Status.Node.Phase != "Registrable" {
+		return fmt.Errorf("epoch %s was %q before the force, its drain requested %v, want Registrable and no drain requested",
+			re.Spec.Epoch, waiting.Status.Node.Phase, waiting.Spec.Drain.Requested)
+	}
+	return nil
+}
+
+// waitedForExecutor returns an error unless the drain of re's relay waited
+// at least around for the executor to apply the relay's set. The force
+// leaves CandidateRemoved as it was and adds Draining.
+func waitedForExecutor(drains []v1alpha1.RelayDrain, re v1alpha1.RelayEpoch) error {
+	i := slices.IndexFunc(drains, func(d v1alpha1.RelayDrain) bool { return d.Spec.Target.Relay.UID == re.Spec.PodUID })
+	if i < 0 {
+		return fmt.Errorf("setup: no RelayDrain of Pod UID %q", re.Spec.PodUID)
+	}
+	removed := meta.FindStatusCondition(drains[i].Status.Conditions, "CandidateRemoved")
+	draining := meta.FindStatusCondition(drains[i].Status.Conditions, "Draining")
+	if removed == nil || removed.Status != metav1.ConditionFalse || removed.Reason != "NotApplied" {
+		return fmt.Errorf("setup: the RelayDrain has CandidateRemoved %+v, want False for NotApplied", removed)
+	}
+	if draining == nil || draining.LastTransitionTime.Sub(removed.LastTransitionTime.Time) < around {
+		return fmt.Errorf("setup: the RelayDrain has CandidateRemoved %+v and Draining %+v, want Draining at least %v later", removed, draining, around)
+	}
+	return nil
+}
+
+// notApplied returns an error unless the drain took the set of re's claim
+// out of the candidates and the executor had not applied that.
+func notApplied(sets []v1alpha1.SetAuthority, re v1alpha1.RelayEpoch) error {
+	i := slices.IndexFunc(sets, func(s v1alpha1.SetAuthority) bool { return s.Spec.ClaimUID == re.Spec.ClaimUID })
+	if i < 0 {
+		return fmt.Errorf("setup: no set of claim %s in sets-stopped.json", re.Spec.ClaimUID)
+	}
+	if s := sets[i]; s.Spec.Candidate || !s.Spec.Drained || s.Status.Revision >= s.Spec.Revision {
+		return fmt.Errorf("setup: set %d, candidate %v and drained %v, has revision %d of %d applied, want a drained set that is no candidate and an older revision: the executor was not stopped",
+			s.Spec.SetID, s.Spec.Candidate, s.Spec.Drained, s.Status.Revision, s.Spec.Revision)
+	}
+	return nil
+}
+
+// forcedStop judges the forced stop of case name at the block's quarantine,
+// given to from, the zero time when there was none. from returns the time from
+// which the call must be steady, the zero time when it is not known.
+func forcedStop(dir, name string, from func(c carrier, q time.Time) (time.Time, error)) error {
 	c, err := readCarrier(dir, name)
 	var pod corev1.Pod
 	var bqs v1alpha1.BlockQuarantineList
@@ -203,11 +285,14 @@ func ForceStop(dir string) error {
 	call := filepath.Join(dir, name, "call")
 	caller, callee, _, err := c.carried(call, ForcedCall)
 	errs := []error{err, quarantinedFor("ForcedStop", c.epoch, bqs.Items)}
-	d, drains := wentTo(c.record, c.epoch, "Draining")
 	q, ok := wentTo(c.record, c.epoch, "Quarantined")
-	if !drains || !ok || q.Before(d) {
-		return errors.Join(append(errs, fmt.Errorf("block %s went to Draining at %s and to Quarantined at %s, want both in that order",
-			c.block.Name, d.Format(time.TimeOnly), q.Format(time.TimeOnly)))...)
+	d, err := from(c, q)
+	if err == nil && !ok {
+		err = fmt.Errorf("block %s never went to Quarantined", c.block.Name)
+	}
+	errs = append(errs, err)
+	if !ok {
+		return errors.Join(errs...)
 	}
 	// Kubernetes gives the end in whole seconds.
 	if t := relayStatus(pod).State.Terminated; t == nil {
@@ -215,8 +300,10 @@ func ForceStop(dir string) error {
 	} else if t.FinishedAt.Time.Before(q.Truncate(time.Second)) {
 		errs = append(errs, fmt.Errorf("%s ended at %s, before its block was quarantined at %s", pod.Name, t.FinishedAt.UTC().Format(time.TimeOnly), q.Format(time.TimeOnly)))
 	}
-	if err := steadyUntil(call, topology.G0a(), ForcedCall, d, q); err != nil {
-		errs = append(errs, fmt.Errorf("setup: %w", err))
+	if !d.IsZero() {
+		if err := steadyUntil(call, topology.G0a(), ForcedCall, d, q); err != nil {
+			errs = append(errs, fmt.Errorf("setup: %w", err))
+		}
 	}
 	for ua, log := range map[string][]byte{ForcedCall.Caller: caller, ForcedCall.Callee: callee} {
 		for _, bye := range []func([]byte, time.Time, string) (time.Time, error){SentAt, GotAt} {

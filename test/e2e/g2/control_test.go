@@ -23,6 +23,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -286,28 +287,34 @@ func TestEndCalls(t *testing.T) {
 	})
 }
 
+// stoppedAt is relay-3's Pod, whose relay container ended at at.
+func stoppedAt(at time.Time) corev1.Pod {
+	return corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "relay-3", UID: "p1"}, Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{
+		Name: "relay", State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{FinishedAt: metav1.NewTime(at)}}}}}}
+}
+
+// forcedRun is the run of case name whose relay was forced to stop 2.5 s
+// after drainAt.
+func forcedRun(name string) controlRun {
+	r := controlled(name, ForcedCall, 60)
+	re := r.files[name+"/relayepoch.json"].(v1alpha1.RelayEpoch)
+	re.Status.Node.EndReason, re.Spec.PodUID = "ForcedStop", "p1"
+	r.files[name+"/relayepoch.json"] = re
+	r.files["blockquarantines.json"] = v1alpha1.BlockQuarantineList{Items: []v1alpha1.BlockQuarantine{{Spec: v1alpha1.BlockQuarantineSpec{Block: "b0", Node: "w1", Reason: "ForcedStop"}}}}
+	r.files[name+"/pod.json"] = stoppedAt(drainAt.Add(3 * time.Second))
+	r.record = append(r.record[:2], at(moved("b0", "Draining", "Quarantined"), 2500*time.Millisecond))
+	r.change(name+"/call", func(c *placedCall) {
+		c.caller, c.callee = request("TX", "BYE", "c1", "12:01:00"), request("RX", "BYE", "c1", "12:01:00")
+	})
+	return r
+}
+
 func TestForceStop(t *testing.T) {
-	ended := func(at time.Time) corev1.Pod {
-		return corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "relay-3", UID: "p1"}, Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{
-			Name: "relay", State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{FinishedAt: metav1.NewTime(at)}}}}}}
-	}
-	passing := func() controlRun {
-		r := controlled("force-stop", ForcedCall, 60)
-		re := r.files["force-stop/relayepoch.json"].(v1alpha1.RelayEpoch)
-		re.Status.Node.EndReason, re.Spec.PodUID = "ForcedStop", "p1"
-		r.files["force-stop/relayepoch.json"] = re
-		r.files["blockquarantines.json"] = v1alpha1.BlockQuarantineList{Items: []v1alpha1.BlockQuarantine{{Spec: v1alpha1.BlockQuarantineSpec{Block: "b0", Node: "w1", Reason: "ForcedStop"}}}}
-		r.files["force-stop/pod.json"] = ended(drainAt.Add(3 * time.Second))
-		r.record = append(r.record[:2], at(moved("b0", "Draining", "Quarantined"), 2500*time.Millisecond))
-		r.change("force-stop/call", func(c *placedCall) {
-			c.caller, c.callee = request("TX", "BYE", "c1", "12:01:00"), request("RX", "BYE", "c1", "12:01:00")
-		})
-		return r
-	}
+	passing := func() controlRun { return forcedRun("force-stop") }
 	judgeRuns(t, ForceStop, passing, []controlCase{
 		{"passes", func(*controlRun) {}, nil},
-		{"ended in the second of the quarantine", func(r *controlRun) { r.files["force-stop/pod.json"] = ended(drainAt.Add(2 * time.Second)) }, nil},
-		{"ended before the quarantine", func(r *controlRun) { r.files["force-stop/pod.json"] = ended(drainAt.Add(time.Second)) }, []string{"ended at 12:00:11, before its block was quarantined at 12:00:12"}},
+		{"ended in the second of the quarantine", func(r *controlRun) { r.files["force-stop/pod.json"] = stoppedAt(drainAt.Add(2 * time.Second)) }, nil},
+		{"ended before the quarantine", func(r *controlRun) { r.files["force-stop/pod.json"] = stoppedAt(drainAt.Add(time.Second)) }, []string{"ended at 12:00:11, before its block was quarantined at 12:00:12"}},
 		{"still running", func(r *controlRun) {
 			r.files["force-stop/pod.json"] = corev1.Pod{ObjectMeta: metav1.ObjectMeta{UID: "p1"}}
 		}, []string{"did not end"}},
@@ -345,6 +352,87 @@ func TestForceStop(t *testing.T) {
 		{"call over before", func(r *controlRun) {
 			r.change("force-stop/call", func(c *placedCall) { c.callee = request("RX", "BYE", "c1", "12:00:11") })
 		}, []string{"setup: ua-b's call ended at 12:00:11"}},
+	})
+}
+
+func TestForceStopNoExecutor(t *testing.T) {
+	const name = "force-stop-no-executor"
+	// Another claim's set comes first, with its last revision applied.
+	sets := func(candidate, drained bool, applied int64) v1alpha1.SetAuthorityList {
+		set := func(claim string, candidate, drained bool, applied int64) v1alpha1.SetAuthority {
+			return v1alpha1.SetAuthority{Spec: v1alpha1.SetAuthoritySpec{ClaimUID: claim, Revision: 4, Candidate: candidate, Drained: drained},
+				Status: v1alpha1.SetAuthorityStatus{Revision: applied}}
+		}
+		return v1alpha1.SetAuthorityList{Items: []v1alpha1.SetAuthority{set("u2", true, false, 4), set("u1", candidate, drained, applied)}}
+	}
+	// The drain of relay p1, forced wait after the executor had not applied
+	// its set, comes after another relay's, which waited for nothing.
+	drains := func(status metav1.ConditionStatus, reason string, wait time.Duration) v1alpha1.RelayDrainList {
+		drain := func(pod string, status metav1.ConditionStatus, reason string, wait time.Duration) v1alpha1.RelayDrain {
+			return v1alpha1.RelayDrain{Spec: v1alpha1.RelayDrainSpec{Target: v1alpha1.DrainTarget{Relay: v1alpha1.RelayRef{UID: pod}}},
+				Status: v1alpha1.RelayDrainStatus{Conditions: []metav1.Condition{
+					{Type: "CandidateRemoved", Status: status, Reason: reason, LastTransitionTime: metav1.NewTime(drainAt)},
+					{Type: "Draining", Status: metav1.ConditionTrue, LastTransitionTime: metav1.NewTime(drainAt.Add(wait))}}}}
+		}
+		return v1alpha1.RelayDrainList{Items: []v1alpha1.RelayDrain{drain("p2", metav1.ConditionTrue, "Applied", 0), drain("p1", status, reason, wait)}}
+	}
+	// conditions keeps those conditions of relay p1's drain that keep names.
+	conditions := func(keep string) v1alpha1.RelayDrainList {
+		ds := drains(metav1.ConditionFalse, "NotApplied", 9*time.Second)
+		s := &ds.Items[1].Status
+		s.Conditions = slices.DeleteFunc(s.Conditions, func(c metav1.Condition) bool { return c.Type != keep })
+		return ds
+	}
+	file := func(path string, v any) func(*controlRun) {
+		return func(r *controlRun) { r.files[path] = v }
+	}
+	waiting := func(claim, epoch, phase string) func(*controlRun) {
+		return file(name+"/relayepoch-waiting.json", epochOf("re-1", claim, epoch, phase))
+	}
+	passing := func() controlRun {
+		r := forcedRun(name)
+		waiting("u1", "e1", "Registrable")(&r)
+		r.files[name+"/executor-stopped.txt"] = fmt.Append(nil, drainAt.UnixNano())
+		r.files["relaydrains.json"] = drains(metav1.ConditionFalse, "NotApplied", 5*time.Second)
+		r.files[name+"/sets-stopped.json"] = sets(false, true, 3)
+		return r
+	}
+	judgeRuns(t, ForceStopNoExecutor, passing, []controlCase{
+		{"passes", func(*controlRun) {}, nil},
+		{"quarantined from Serving", func(r *controlRun) {
+			r.record = append(r.record[:1], at(moved("b0", "Serving", "Quarantined"), 2500*time.Millisecond))
+		}, nil},
+		{"never quarantined", func(r *controlRun) { r.record = r.record[:2] }, []string{"never went to Quarantined"}},
+		{"ended before the quarantine", file(name+"/pod.json", stoppedAt(drainAt.Add(time.Second))),
+			[]string{"ended at 12:00:11, before its block was quarantined at 12:00:12"}},
+		{"asked to drain without force", func(r *controlRun) {
+			re := epochOf("re-1", "u1", "e1", "Registrable")
+			re.Spec.Drain.Requested = true
+			r.files[name+"/relayepoch-waiting.json"] = re
+		}, []string{`epoch e1 was "Registrable" before the force, its drain requested true`}},
+		{"drained without force", waiting("u1", "e1", "Draining"), []string{`epoch e1 was "Draining" before the force`}},
+		{"ended before the force", waiting("u1", "e1", "Ended"), []string{`epoch e1 was "Ended" before the force`}},
+		{"no epoch before the force", func(r *controlRun) { delete(r.files, name+"/relayepoch-waiting.json") }, []string{"setup: ", "relayepoch-waiting.json: no such file"}},
+		{"an empty epoch", file(name+"/relayepoch-waiting.json", []byte("{}")), []string{`setup: relayepoch-waiting.json is of epoch "" of claim ""`}},
+		{"another relay's epoch", waiting("u2", "e1", "Registrable"), []string{`setup: relayepoch-waiting.json is of epoch "e1" of claim "u2"`}},
+		{"another epoch of the claim", waiting("u1", "e2", "Registrable"), []string{`setup: relayepoch-waiting.json is of epoch "e2" of claim "u1"`}},
+		{"no drain", file("relaydrains.json", v1alpha1.RelayDrainList{}), []string{`setup: no RelayDrain of Pod UID "p1"`}},
+		{"the drain waited 4 s", file("relaydrains.json", drains(metav1.ConditionFalse, "NotApplied", 4*time.Second)), []string{"setup: ", "want Draining at least 5s later"}},
+		{"the drain did not wait", file("relaydrains.json", drains(metav1.ConditionFalse, "NotApplied", 0)), []string{"setup: ", "want Draining at least 5s later"}},
+		{"the drain waited for something else", file("relaydrains.json", drains(metav1.ConditionFalse, "Mismatch", 9*time.Second)), []string{"setup: ", "want False for NotApplied"}},
+		{"CandidateRemoved is True", file("relaydrains.json", drains(metav1.ConditionTrue, "NotApplied", 9*time.Second)), []string{"setup: ", "want False for NotApplied"}},
+		{"no CandidateRemoved", file("relaydrains.json", conditions("Draining")), []string{"setup: ", "want False for NotApplied"}},
+		{"no Draining", file("relaydrains.json", conditions("CandidateRemoved")), []string{"setup: ", "want Draining at least 5s later"}},
+		{"the set was applied", file(name+"/sets-stopped.json", sets(false, true, 4)), []string{"setup: ", "has revision 4 of 4 applied"}},
+		{"the set is a candidate", file(name+"/sets-stopped.json", sets(true, true, 3)), []string{"setup: ", "candidate true"}},
+		{"the set is not marked drained", file(name+"/sets-stopped.json", sets(false, false, 3)), []string{"setup: ", "drained false"}},
+		{"no set", file(name+"/sets-stopped.json", v1alpha1.SetAuthorityList{}), []string{"setup: no set of claim u1"}},
+		{"no time, and ended before the quarantine", func(r *controlRun) {
+			delete(r.files, name+"/executor-stopped.txt")
+			r.files[name+"/pod.json"] = stoppedAt(drainAt.Add(time.Second))
+		}, []string{"executor-stopped.txt: no such file", "ended at 12:00:11, before its block was quarantined at 12:00:12"}},
+		{"silence after the executor stopped", func(r *controlRun) { r.change(name+"/call", func(c *placedCall) { c.gap = 11 }) },
+			[]string{"setup: ua-b does not hear ua-a"}},
 	})
 }
 

@@ -247,10 +247,10 @@ kamailio_restart() {
   keep_relay "$uid" kamailio-restart
 }
 
-# stopped: relay p's container ended; its Pod is in force-stop.
+# stopped CASE: relay p's container ended; its Pod is in CASE's directory.
 stopped() {
-  "${kubectl[@]}" get pod -n "$n" "$p" -o json >"$out/force-stop/pod.json" &&
-    jq -e 'any(.status.containerStatuses[]; .name == "relay" and .state.terminated != null)' "$out/force-stop/pod.json"
+  "${kubectl[@]}" get pod -n "$n" "$p" -o json >"$out/$1/pod.json" &&
+    jq -e 'any(.status.containerStatuses[]; .name == "relay" and .state.terminated != null)' "$out/$1/pod.json"
 }
 
 force_stop() {
@@ -258,7 +258,7 @@ force_stop() {
   plan drain -relay "$n/$p"
   wait_for 60 "Draining RelayEpoch of $p" draining "$uid"
   plan force-stop -relay "$n/$p"
-  wait_for 60 "end of $p's relay container" stopped
+  wait_for 60 "end of $p's relay container" stopped force-stop
   end_of force-stop
   call_end force-stop
 }
@@ -312,6 +312,9 @@ all_draining() {
   keep_relay "$uid2" all-draining/other
   blocks_back all-draining all-draining/other
 }
+
+# A script that sources this file gets the functions above and no run.
+[[ ${BASH_SOURCE[0]} == "$0" ]] || return 0
 
 g2_extra_uas="225:5060 225:5070" g2_up 4
 (cd "$root" && CGO_ENABLED=0 go build -o "$bin/g2-path" ./test/e2e/g2/cmd/path && go build -o "$bin/dra-voip-plan" ./cmd/dra-voip-plan)
