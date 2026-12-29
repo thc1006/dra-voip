@@ -1162,7 +1162,10 @@ media. With `kamailio`, the executor and Kamailio share one Pod of a `Recreate` 
 so a new executor image, a new default of `images.kamailio` or `images.postgres`, or any
 other change to that Pod's template ends the Pod and starts Kamailio again; the
 [known issues](known-issues.md#kamailios-dialogs-live-in-one-pods-emptydir) say what that
-did to the calls on kind. A relay that was registered before such a restart, or whose
+did to the calls on kind. The new Pod's set database is empty: the executor writes the rows
+of all sets and reloads Kamailio once, at the earliest 10 seconds after its start. New calls
+get 503 until Kamailio has every set, which takes longer with a relay that does not answer.
+A relay that was registered before such a restart, or whose
 RelayEpoch has `status.kamailio.candidate` after it, keeps running, but its block goes to
 Quarantined when it ends and never comes back. Read
 [Replacing blocks after a restart of Kamailio](#replacing-blocks-after-a-restart-of-kamailio)

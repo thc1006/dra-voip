@@ -77,7 +77,9 @@ type Executor struct {
 	// gateClosed is when setGate first confirmed auth_ready 0 since its last 1.
 	gateClosed time.Time
 	// loaded is the incarnation that reloaded the set database since it changed.
-	loaded  string
+	loaded string
+	// used is the incarnation that unused found with a dialog.
+	used    string
 	retries map[Row]retry
 	// marked says that Mark is done since the executor's start.
 	marked bool

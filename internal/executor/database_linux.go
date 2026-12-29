@@ -63,7 +63,7 @@ func (e *Executor) loadSet(ctx context.Context, r Record, s v1alpha1.SetAuthorit
 		if err != nil {
 			return err
 		}
-		if _, err := e.writeRows(ctx, r, rows, nodes, l.Items, r.Closed); err != nil {
+		if _, err := e.writeRows(ctx, r, rows, nodes, l.Items, e.unused(ctx, r)); err != nil {
 			return err
 		}
 		if e.loaded == r.Incarnation {
@@ -106,6 +106,41 @@ func (e *Executor) loadWritten(ctx context.Context, r Record) error {
 	return e.reload(ctx, r)
 }
 
+// unused reports whether Kamailio of incarnation r.Incarnation has never
+// opened and has no dialog, no delete to send and no sweep for deletes to
+// do. A read that fails counts as a no.
+func (e *Executor) unused(ctx context.Context, r Record) bool {
+	if e.used != "" && e.used == r.Incarnation {
+		return false
+	}
+	if _, opened, err := e.get(ctx, "tok", "token"); err != nil || opened {
+		return false
+	}
+	if gate, err := e.shv(ctx, "auth_ready"); err != nil || gate != 0 {
+		return false
+	}
+	dialogs, err := e.dialogs(ctx)
+	if len(dialogs) > 0 {
+		e.used = r.Incarnation
+	}
+	if err != nil || len(dialogs) > 0 {
+		return false
+	}
+	// The sweep adds deletes until it is done.
+	if swept, err := e.shv(ctx, "swept"); err != nil || swept != 1 {
+		return false
+	}
+	deletes, err := e.dump(ctx, "dels")
+	for _, v := range deletes {
+		// The low three bits are 3 for a delete that is done and 4 for one
+		// given up.
+		if s := v.Int % 8; s != 3 && s != 4 {
+			return false
+		}
+	}
+	return err == nil
+}
+
 // connectUDP connects a UDP socket to member, udp:IPV4:PORT, as Kamailio
 // does, which has the executor's network. It sends nothing.
 func connectUDP(member string) error {
@@ -127,7 +162,7 @@ func connectUDP(member string) error {
 // SetAuthority of list and of each available set without one, unless the
 // set has another row, which dropRows removes first, or Kamailio, which
 // holds nodes, lacks the set and connect fails for its member. Of the rows
-// that Kamailio lacks it adds all, as for a closed Kamailio, or without
+// that Kamailio lacks it adds all, as for an unused Kamailio, or without
 // all one, an available set's if it can, and the next only once a reload
 // loaded that. It disables each row but those of the members that r makes
 // available, so that Kamailio loads every set, and the member of an
@@ -254,7 +289,7 @@ func (e *Executor) dropRows(ctx context.Context, r Record, missed map[Row]bool, 
 		rows, err = e.db.Rows(ctx)
 	}
 	if err == nil {
-		_, err = e.writeRows(ctx, r, rows, nodes, list, r.Closed)
+		_, err = e.writeRows(ctx, r, rows, nodes, list, e.unused(ctx, r))
 	}
 	if err != nil {
 		return false, errors.Join(stays, err)
