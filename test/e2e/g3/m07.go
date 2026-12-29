@@ -17,6 +17,7 @@ limitations under the License.
 package g3
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -30,6 +31,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 
 	"github.com/thc1006/dra-voip/test/e2e/g1"
+	"github.com/thc1006/dra-voip/test/e2e/g2/sip"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
@@ -54,12 +56,21 @@ import (
 // recorded, and m07-oracle-call when the oracle call after that is ok.
 // api-sigkill does that with the API server stopped until SIPp's calls got
 // 503, and m07-refused fails when one completed before.
+//
+// The ringing-* and bye-* variants kill it while the callee holds its 200
+// to the INVITE or the BYE, which it sends once the Pod is Ready.
+// m07-ringing-dropped fails when the caller got a 2xx, as the restarted
+// Kamailio does not know the call, and m07-bye-delete when relay-1 got no
+// delete after the BYE. An oracle call follows, as above.
 func M07(dir string) ([]g1.Observation, error) {
 	// The marks that could be read may still show a failure.
 	at, unmarked := marks(filepath.Join(dir, "marks.tsv"))
 	pre, ready := kamailioBack(dir, at, unmarked == nil)
 	obs := []g1.Observation{g1.NewObservation("m07-precondition", nil, pre), ready}
 	if kind, _, ok := strings.Cut(filepath.Base(dir), "-"); ok {
+		if kind == "ringing" || kind == "bye" {
+			return append(obs, heldCall(dir, at, kind == "bye"), m07OracleAfter(dir, at)), unmarked
+		}
 		if kind == "api" {
 			obs = append(obs, refusedUntil(dir, at))
 		}
@@ -226,11 +237,100 @@ func newCall(dir string, at map[string]time.Time) (first, oracle g1.Observation)
 	case c.FirstCompleted == nil:
 		fails = []string{fmt.Sprintf("none of SIPp's %d calls completed", c.Placed)}
 	}
-	first = g1.NewObservation("m07-new-call", fails, voids)
+	return g1.NewObservation("m07-new-call", fails, voids), m07OracleAfter(dir, at)
+}
+
+// m07OracleAfter judges m07-oracle-call. The driver places it only once
+// Kamailio's Pod is Ready again.
+func m07OracleAfter(dir string, at map[string]time.Time) g1.Observation {
 	if _, ok := at["ready"]; !ok {
-		return first, g1.NewObservation("m07-oracle-call", nil, []string{"no oracle call without a Ready Kamailio"})
+		return g1.NewObservation("m07-oracle-call", nil, []string{"no oracle call without a Ready Kamailio"})
 	}
-	return first, callOK("m07-oracle-call", filepath.Join(dir, "call"))
+	return callOK("m07-oracle-call", filepath.Join(dir, "call"))
+}
+
+// heldCall judges the call whose callee held its 200 to the INVITE, or
+// with bye to the BYE, from before the kill until Kamailio was Ready again,
+// by what the UAs and relay-1 logged.
+func heldCall(dir string, at map[string]time.Time, bye bool) g1.Observation {
+	kind, method := "m07-ringing-dropped", "INVITE"
+	if bye {
+		kind, method = "m07-bye-delete", "BYE"
+	}
+	aBefore, aAfter, aErr := sipSince(dir, "ua-a")
+	bBefore, bAfter, bErr := sipSince(dir, "ua-b")
+	var fails, voids []string
+	for _, err := range []error{aErr, bErr} {
+		if err != nil {
+			voids = append(voids, err.Error())
+		}
+	}
+	got := func(l sip.SIPLine) bool { return !l.Sent && l.Method == method && l.Status/100 == 2 }
+	sent := func(l sip.SIPLine) bool { return l.Sent && l.Method == method && l.Status/100 == 2 }
+	kill, ready := at["kill"], at["ready"]
+	asked := func(l sip.SIPLine) bool { return !l.Sent && l.Method == method && l.Status == 0 && l.At.Before(kill) }
+	early := func(l sip.SIPLine) bool { return (sent(l) || got(l)) && !l.At.After(kill) }
+	if !slices.ContainsFunc(bBefore, asked) || slices.ContainsFunc(bBefore, sent) || slices.ContainsFunc(aBefore, got) ||
+		slices.ContainsFunc(bAfter, early) || slices.ContainsFunc(aAfter, early) {
+		return g1.NewObservation(kind, nil, append(voids, "the call did not wait for the callee's 200 to the "+method+" at the kill"))
+	}
+	answered := slices.IndexFunc(bAfter, func(l sip.SIPLine) bool { return sent(l) && !ready.IsZero() && l.At.After(ready) })
+	if answered < 0 {
+		voids = append(voids, "the callee sent no 200 to the "+method+" once Kamailio was Ready again")
+	}
+	if bye {
+		deleted, err := deletedSince(dir)
+		if err != nil {
+			voids = append(voids, err.Error())
+		} else if !deleted {
+			fails = []string{"relay-1 got no delete of the call after its BYE"}
+		}
+		return g1.NewObservation(kind, fails, voids)
+	}
+	if i := slices.IndexFunc(aAfter, got); i >= 0 {
+		fails = []string{fmt.Sprintf("the caller got %q at %s, after the kill", aAfter[i].Start, aAfter[i].At)}
+	} else if answered >= 0 && (len(aAfter) == 0 || aAfter[len(aAfter)-1].At.Before(bAfter[answered].At.Add(5*time.Second))) {
+		voids = append(voids, "the caller's log does not go on for 5 s after the callee's 200")
+	}
+	return g1.NewObservation(kind, fails, voids)
+}
+
+// sipSince reads ua's SIP log up to the driver's last copy of it before
+// the kill, and what came after that.
+func sipSince(dir, ua string) (before, after []sip.SIPLine, err error) {
+	before, err = sip.ReadSIPLog(filepath.Join(dir, ua+"-before.log"))
+	all, aerr := sip.ReadSIPLog(filepath.Join(dir, "held", ua, "out", "sip.log"))
+	err = errors.Join(err, aerr)
+	if len(all) < len(before) || !slices.Equal(all[:len(before)], before) {
+		return before, nil, errors.Join(err, fmt.Errorf("%s's SIP log does not go on from its copy before the kill", ua))
+	}
+	return before, all[len(before):], err
+}
+
+// heldNG matches the held call's commands in the log of its RTPengine.
+var heldNG = regexp.MustCompile(`: \[m07-held[^]]*\]: \[control\] Received command '(offer|delete)'`)
+
+// deletedSince reports whether relay-1 got a delete of the held call after
+// the driver's copy of its log before the BYE. The driver ends a log that
+// it read whole with "# end".
+func deletedSince(dir string) (bool, error) {
+	before, err := os.ReadFile(filepath.Join(dir, "relay-1-before.log"))
+	if err != nil {
+		return false, err
+	}
+	all, err := os.ReadFile(filepath.Join(dir, "relay-1-after.log"))
+	if err != nil {
+		return false, err
+	}
+	log, ended := bytes.CutSuffix(all, []byte("# end\n"))
+	after, ok := bytes.CutPrefix(log, before)
+	if !ended || !ok || !heldNG.Match(before) {
+		return false, errors.New("relay-1's log is cut, or has no offer of the call before its BYE")
+	}
+	if err := g1.LogCut(log); err != nil {
+		return false, fmt.Errorf("relay-1's log: %w", err)
+	}
+	return slices.ContainsFunc(heldNG.FindAllSubmatch(after, -1), func(m [][]byte) bool { return string(m[1]) == "delete" }), nil
 }
 
 // kamailioBack judges m07-ready from Kamailio's Pods before the kill and
