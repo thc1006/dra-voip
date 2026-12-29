@@ -27,10 +27,13 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"time"
 
 	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/evidence"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/judge"
+	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/sipmsg"
 	"github.com/thc1006/dra-voip/test/media/srtp"
@@ -226,4 +229,130 @@ func loggedKeys(log []byte, channel string) (tx, rx []byte, err error) {
 		}
 	}
 	return slices.Concat(keys[0], early), keys[1], nil
+}
+
+// handshakeSlack is what a datagram may take beyond netem's longest delay.
+const handshakeSlack = 5 * time.Millisecond
+
+// excuseHandshakes drops from the health of r's captures, of call c on t in
+// dir, each pause that is not over the limit once the time its UA waited
+// for a handshake, up to hold for a datagram, is taken out. A pause at the
+// relay's tap is one of both UAs, so each must have waited.
+func excuseHandshakes(r *runjson.Run, dir string, l lab.Lab, t topology.Topology, c g0a.Call, hold time.Duration) {
+	read := func(iface string) []capture.UDP {
+		pcap, _, _, _ := captureFiles(dir, iface)
+		udps, _, _ := capture.ReadUDP(pcap)
+		return udps
+	}
+	tap := func(host string) (runjson.ID, []capture.UDP) {
+		vm, _ := l.HostOf(host)
+		return runjson.ID(tapID(vm.Name)), read(lab.MediaTap(vm.Name))
+	}
+	_, sip := tap("kamailio")
+	_, legs, ok := g0a.SIPCall(sip, t, c)
+	relay, err := t.Relay(t.Sets[c.Caller])
+	if !ok || err != nil {
+		return
+	}
+	relayTap, atRelay := tap(relay.Name)
+	callerTap, atCaller := tap(c.Caller)
+	calleeTap, atCallee := tap(c.Callee)
+	caller := handshakeWaits(atRelay, atCaller, legs.RelayForCaller, legs.Caller, hold)
+	// The bridge's control traffic is the callee's.
+	callee := handshakeWaits(atRelay, atCallee, legs.RelayForCallee, legs.Callee, hold, read(lab.MediaBridge))
+	waits := map[runjson.ID][][]runjson.Interval{"bridge": {callee}, relayTap: {caller, callee}, callerTap: {caller}, calleeTap: {callee}}
+	for i := range r.Directions {
+		loss := &r.Directions[i].Loss
+		loss.SenderToRelay.CaptureIncomplete, loss.RelayToReceiver.CaptureIncomplete, loss.EndToEnd.CaptureIncomplete = nil, nil, nil
+	}
+	for i := range r.CaptureHealth {
+		h := &r.CaptureHealth[i]
+		if uas, ok := waits[h.Capture]; ok {
+			h.Continuity.Gaps = slices.DeleteFunc(h.Continuity.Gaps, func(g runjson.Gap) bool {
+				return !slices.ContainsFunc(uas, func(ua []runjson.Interval) bool {
+					return evidence.ControlGaps(nil, g.From, g.From.Add(outsideWaits(g, ua))) != nil
+				})
+			})
+		}
+		if !h.Whole() {
+			g0a.AddIncomplete(r, h.Capture)
+		}
+	}
+}
+
+// handshakeWaits returns when netem held a handshake datagram from relay to
+// ua, up to hold: from its time at the relay's tap to that at the UA's. A
+// UA waits for none once it sent RTP. There are none if one of the taps and
+// others lacks a datagram between the two hosts that another has until then.
+func handshakeWaits(atRelay, atUA []capture.UDP, relay, ua netip.AddrPort, hold time.Duration, others ...[]capture.UDP) []runjson.Interval {
+	i := slices.IndexFunc(atUA, func(u capture.UDP) bool {
+		return u.Src == ua && u.Dst == relay && len(u.Payload) > 0 && u.Payload[0]>>6 == 2
+	})
+	if i < 0 {
+		return nil
+	}
+	end := atUA[i].At
+	passed, same := pairs(atRelay, atUA, relay.Addr(), ua.Addr(), end)
+	_, back := pairs(atUA, atRelay, ua.Addr(), relay.Addr(), end)
+	same = same && back
+	for _, o := range others {
+		_, there := pairs(atRelay, o, relay.Addr(), ua.Addr(), end)
+		_, back := pairs(atUA, o, ua.Addr(), relay.Addr(), end)
+		same = same && there && back
+	}
+	if !same {
+		return nil
+	}
+	var out []runjson.Interval
+	for _, p := range passed {
+		from, to := p[0].At, p[1].At
+		// A flight starts with a handshake record or a change of cipher.
+		handshake := bytes.HasPrefix(p[0].Payload, []byte{22}) || bytes.HasPrefix(p[0].Payload, []byte{20})
+		if handshake && p[0].Src == relay && p[0].Dst == ua && !to.After(end) && to.Sub(from) <= hold {
+			out = append(out, runjson.Interval{From: from, To: to})
+		}
+	}
+	return out
+}
+
+// pairs returns each datagram from src to dst, whatever the ports, that sent
+// has until end with the same one in got, which may be later, and whether
+// neither capture lacks one that the other has until end.
+func pairs(sent, got []capture.UDP, src, dst netip.Addr, end time.Time) ([][2]capture.UDP, bool) {
+	other := func(u capture.UDP) bool { return u.Src.Addr() != src || u.Dst.Addr() != dst }
+	left := slices.DeleteFunc(slices.Clone(got), other)
+	var out [][2]capture.UDP
+	for _, s := range sent {
+		if other(s) || s.At.After(end) {
+			continue
+		}
+		i := slices.IndexFunc(left, func(u capture.UDP) bool {
+			return u.Src == s.Src && u.Dst == s.Dst && !u.At.Before(s.At) && bytes.Equal(u.Payload, s.Payload)
+		})
+		if i < 0 {
+			return nil, false
+		}
+		out = append(out, [2]capture.UDP{s, left[i]})
+		left = slices.Delete(left, i, i+1)
+	}
+	return out, !slices.ContainsFunc(left, func(u capture.UDP) bool { return !u.At.After(end) })
+}
+
+// outsideWaits returns how much of g is outside waits, which may overlap.
+func outsideWaits(g runjson.Gap, waits []runjson.Interval) time.Duration {
+	left, at := g.To.Sub(g.From), g.From
+	for _, w := range waits {
+		if w.From.After(at) {
+			at = w.From
+		}
+		to := w.To
+		if to.After(g.To) {
+			to = g.To
+		}
+		if to.After(at) {
+			left -= to.Sub(at)
+			at = to
+		}
+	}
+	return left
 }
