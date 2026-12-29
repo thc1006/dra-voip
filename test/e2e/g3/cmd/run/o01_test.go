@@ -29,25 +29,34 @@ import (
 )
 
 // o01Kubectl answers for a cluster where relay-w gets worker-a once it is
-// uncordoned, and worker-a boots again once it is asked to.
+// uncordoned or has a new block, worker-a boots again once it is asked to,
+// and b1 leaves the slice once it is retired.
 const o01Kubectl = `did() { grep -q "$1" "$LAB_STATE/calls"; }
 pod() { echo '{"metadata": {"name": "relay-w"}, "spec": {'$1'}, "status": {"conditions": [{"type": "PodScheduled", "reason": "Unschedulable"}]}}'; }
+retired() { grep -q "dra-voip-plan retire" "$LAB_STATE/calls"; }
+record='{"metadata": {"name": "rec-a"}, "spec": {"owners": [{"nodeName": "worker-a"}], "blocks": [{"name": "b1", "retired": true, "kamailioSetID": 1}]}, "status": {"retiredBlocks": [{"name": "b1"}]}}'
 case "$*" in
+*resourceslices*--watch*) echo '{"type": "ADDED", "object": {"spec": {"devices": [{"name": "b1"}]}}}'
+  until retired; do sleep 0.1; done
+  echo '{"type": "MODIFIED", "object": {"spec": {"devices": []}}}'; exec sleep 60 ;;
 *"create -f -"*) cat >/dev/null ;;
 *--watch*) echo '{"type": "ADDED", "object": '"$(pod)"'}'
   until did "kubectl uncordon"; do sleep 0.1; done
   echo '{"type": "MODIFIED", "object": '"$(pod '"nodeName": "worker-a"')"'}'; exec sleep 60 ;;
-*"pod relay-w -o json") if did "kubectl uncordon"; then pod '"nodeName": "worker-a"'; else pod; fi ;;
+*"pod relay-w -o json") if did "kubectl uncordon\|add-block"; then pod '"nodeName": "worker-a"'; else pod; fi ;;
 *"-o jsonpath={.status.resourceClaimStatuses"*) echo claim ;;
-*"resourceclaim -o json claim") echo '{"metadata": {"uid": "u1"}}' ;;
-*"get setauthorities -o json") echo '{"items": [{"spec": {"claimUID": "u1", "candidate": true, "revision": 1}, "status": {"revision": 1, "readBack": "Matched"}}]}' ;;
+*"resourceclaim -o json claim") echo '{"metadata": {"uid": "u1"}, "status": {"allocation": {"devices": {"results": [{"device": "b1"}]}}}}' ;;
+*"get setauthorities -o json") echo '{"items": [{"spec": {"claimUID": "u1", "candidate": true, "revision": 1}, "status": {"revision": 1, "readBack": "Matched"}}, {"spec": {"setID": 1, "disabled": true}}]}' ;;
 *"logs -n voip-ns1 relay-1"*) [ ! -e "$LAB_STATE/answered" ] || yes "Confirmed peer address" | head -4 ;;
-*"get endpointownerships -o json") echo '{"items": [{"metadata": {"name": "rec-a"}, "spec": {"owners": [{"nodeName": "worker-a"}]}}]}' ;;
+*"get endpointownerships -o json") echo '{"items": ['"$record"']}' ;;
+*"get endpointownership rec-a -o json") echo "$record" ;;
+*"get blockquarantines -o json") if did "force-stop"; then echo '{"kind": "List", "items": [{"spec": {"node": "worker-a", "block": "b1", "reason": "ForcedStop"}}]}'; else echo '{"kind": "List", "items": []}'; fi ;;
 *unschedulable*) echo true ;;
 *bootID*) echo boot-1 ;;
 *"get node worker-a -o json") did "systemctl reboot" && echo '{"status": {"nodeInfo": {"bootID": "boot-2"}, "conditions": [{"type": "Ready", "status": "True"}]}}' ;;
 *"get relayepochs -o json") echo '{"items": [{"metadata": {"name": "re-1"}, "spec": {"node": "worker-a", "claimUID": "u1", "setID": 1}, "status": {"node": {"phase": "Ended"}}}]}' ;;
-*resourceslices*) echo '{"items": [{"spec": {"driver": "dra.voip", "devices": [{"name": "b1"}, {"name": "b2"}]}}]}' ;;
+*resourceslices*) if did "add-block"; then echo '{"items": [{"spec": {"driver": "dra.voip", "devices": [{"name": "b3"}]}}]}'; elif retired; then echo '{"items": []}'; else
+  echo '{"items": [{"spec": {"driver": "dra.voip", "devices": [{"name": "b1"}, {"name": "b2"}]}}]}'; fi ;;
 *relaydrains*) echo '{"items": [{"metadata": {"name": "rd-1"}, "spec": {"target": {"node": "worker-a"}}}]}' ;;
 *"-o wide"*) echo "dra-voip-node-x 1/1 Running 0 1m" ;;
 *"get pod -n dra-voip-system"*) echo pod/node-a ;;
@@ -79,6 +88,7 @@ func o01Lab(t *testing.T, variant, kubectl string, more ...string) (out, calls s
 		filepath.Join(state, "builds", "b1", "needs-revert"): `{"schema": 1, "runID": "g3-o01"}`,
 		filepath.Join(stage, "bin", "g0run"):                 o01Call,
 		filepath.Join(stage, "bin", "dra-voip-plan"):         "#!/bin/sh\necho \"dra-voip-plan $*\" >>" + calls + "\n",
+		filepath.Join(stage, "bin", "m04"):                   "#!/bin/sh\necho \"m04 $*\" >>" + calls + "\necho '{\"records\": [{\"blocks\": [{\"name\": \"b3\"}]}]}'\n",
 		filepath.Join(stage, "bin", "nftrules"):              "#!/bin/sh\ncat >/dev/null\necho \"nftrules $*\" >>" + calls + "\n",
 	})
 	out = filepath.Join(t.TempDir(), variant)
@@ -96,7 +106,7 @@ func o01Lab(t *testing.T, variant, kubectl string, more ...string) (out, calls s
 // has it, and leaves a run that the judge holds. Only reboot reboots
 // worker-a and loads its counters.
 func TestO01LabDriver(t *testing.T) {
-	for _, variant := range []string{"maintenance", "reboot"} {
+	for _, variant := range []string{"maintenance", "reboot", "retire"} {
 		t.Run(variant, func(t *testing.T) {
 			t.Parallel()
 			out, calls, b, err := o01Lab(t, variant, o01Kubectl)
@@ -106,18 +116,26 @@ func TestO01LabDriver(t *testing.T) {
 			b, _ = os.ReadFile(calls)
 			want := []string{"-duration 120s\n", "kubectl cordon worker-a", "dra-voip-plan drain -node worker-a", "get relayepochs", "kubectl drain worker-a --ignore-daemonsets"}
 			reboot := []string{"sudo systemctl reboot", "get endpointownership rec-a", "nftrules -node worker-a", "sudo nft -f -"}
-			if variant == "reboot" {
+			switch {
+			case variant == "reboot":
 				want = append(want, reboot...)
-			} else if strings.Contains(string(b), "systemctl reboot") {
+			case strings.Contains(string(b), "systemctl reboot"):
 				t.Errorf("o01lab.sh rebooted worker-a in %s", variant)
 			}
 			want = append(want, "delete relaydrain rd-1", "kubectl uncordon worker-a", "-duration 20s\n")
+			observations := 7
+			if variant == "retire" {
+				observations = 6
+				want = []string{"dra-voip-plan drain -relay voip-ns1/relay-1", "dra-voip-plan force-stop -relay voip-ns1/relay-1", "delete pod -n voip-ns1 relay-1",
+					"dra-voip-plan retire -record rec-a -block b1 -witness-source kamailio", "dra-voip-plan retire -record rec-a -block b1 -witness-source kamailio",
+					"m04 plan", "dra-voip-plan add-block -plan " + out + "/plan.json -record rec-a -witness-source kamailio", "nftrules -node worker-a", "sudo nft -f -", "-duration 20s\n"}
+			}
 			if !labfake.InOrder(string(b), want) {
 				t.Errorf("o01lab.sh's steps are not in the order %q:\n%s", want, b)
 			}
 			obs, err := g3.O01(out)
-			if err != nil || len(obs) != 7 {
-				t.Fatalf("O01() = %+v, %v; want 7 observations", obs, err)
+			if err != nil || len(obs) != observations {
+				t.Fatalf("O01() = %+v, %v; want %d observations", obs, err, observations)
 			}
 			for _, o := range obs {
 				if o.Result != "holds" {
@@ -128,10 +146,11 @@ func TestO01LabDriver(t *testing.T) {
 	}
 }
 
-// A set-up that does not come, as a worker-a that stays down after its
-// reboot, ends the run, which is then void and not a fail of the guide.
+// A set-up that does not come, a worker-a that stays down after its reboot
+// or a block that the forced stop does not quarantine, ends the run, which is
+// then void and not a fail of the guide.
 func TestO01LabSetup(t *testing.T) {
-	for variant, never := range map[string]string{"reboot": `did "systemctl reboot"`} {
+	for variant, never := range map[string]string{"reboot": `did "systemctl reboot"`, "retire": `did "force-stop"`} {
 		t.Run(variant, func(t *testing.T) {
 			t.Parallel()
 			out, _, b, err := o01Lab(t, variant, strings.Replace(o01Kubectl, never, "false", 1), "O01_SETUP=1")

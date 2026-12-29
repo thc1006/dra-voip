@@ -107,6 +107,15 @@ waits() {
     any(.status.conditions[]?; .type == "PodScheduled" and .reason == "Unschedulable")'
 }
 
+# watch RESOURCE ARG... keeps the events of RESOURCE in RESOURCE-watch.jsonl
+# until unwatch.
+watch() {
+  watched_file=$1-watch.jsonl
+  # Not a pipe: $! must be kubectl's PID.
+  kubectl get "$@" --watch --output-watch-events -o json > >(jq -c --unbuffered '{at: now, event: .}' >"$out/$watched_file" 3>&-) 3>&- &
+  watcher=$!
+}
+
 # maintain follows "Maintenance of a node with relays" while a call goes
 # through the node's relay: ask_waiting asks for relay-w, which only this
 # node may run, call_end waits for the call, and maintenance, if the
@@ -117,9 +126,7 @@ maintain() {
   mark cordon
   guide 'kubectl cordon <node>'
   expect 30 "unschedulable node" cordoned
-  # Not a pipe: $! must be kubectl's PID.
-  kubectl get pods -n voip-ns2 --watch --output-watch-events -o json > >(jq -c --unbuffered '{at: now, event: .}' >"$out/pods-watch.jsonl" 3>&-) 3>&- &
-  watcher=$!
+  watch pods -n voip-ns2
   ask_waiting
   expect 60 "relay-w that waits for the node" waits
 
@@ -153,10 +160,41 @@ maintain() {
 # watched: the watch has seen relay-w get a node.
 watched() { jq -es 'any(.[]; .event.object | .metadata.name == "relay-w" and .spec.nodeName != null)' "$out/pods-watch.jsonl"; }
 
-# unwatch ends the watch of relay-w; pods-whole says that it ran until then.
+# unwatch ends the watch; RESOURCE-whole says that it ran until then.
 unwatch() {
   [[ -n ${watcher:-} ]] || return 0
-  if kill -0 "$watcher" 2>/dev/null; then touch "$out/pods-whole"; fi
+  if kill -0 "$watcher" 2>/dev/null; then touch "$out/${watched_file%-watch.jsonl}-whole"; fi
   kill "$watcher" 2>/dev/null || true
   watcher=
+}
+
+# published BLOCK: the node's ResourceSlice has BLOCK as Available.
+published() { guide "$list_blocks" | grep -qxF "$1"$'\tAvailable'; }
+
+# gone: the block that is retired left the slice, and the record names it.
+gone() {
+  ! guide "$list_blocks" | cut -f1 | grep -qxF "${words[block]}" &&
+    kubectl get endpointownership "${words[record]}" -o json | jq -e --arg b "${words[block]}" 'any(.status.retiredBlocks[]?; .name == $b)'
+}
+
+# retire follows "Retiring a block" for words[block]: new_plan writes the
+# plan with one more block to words[plan] and prints that block, and
+# load_counters loads OUT_DIR/guide/counters.nft on the node.
+retire() {
+  local b
+  step "step 1, the block retired in the record"
+  guide 'dra-voip-plan retire -record <record> -block <block> -witness-source <source>'
+  guide "kubectl get endpointownership <record> -o json | jq '.spec.blocks[] | select(.name == \"<block>\")'"
+
+  step "step 2, the block out of the slice and its set disabled"
+  expect 60 "record and slice that show the block retired" gone
+  mark retired
+  guide 'dra-voip-plan retire -record <record> -block <block> -witness-source <source>'
+
+  step "step 3, a new block"
+  b=$(new_plan)
+  guide 'dra-voip-plan add-block -plan <plan> -record <record> -witness-source <source>'
+  guide 'kubectl get endpointownership <record> -o json | nftrules -node <node> >counters.nft'
+  load_counters
+  expect 180 "new block that is Available" published "$b"
 }
