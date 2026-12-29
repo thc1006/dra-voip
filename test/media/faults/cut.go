@@ -29,7 +29,8 @@ import (
 // CutUA are the steps of a run that cut ua of t off on the bridge of l
 // from the start until off: the BYEs that Kamailio sends it, those that
 // its VM sends Kamailio, which are its own only while no other UA there
-// has a call, and with media the RTP and RTCP it sends from its ports.
+// has a call, and with media the RTP and RTCP it sends from its ports. A
+// BYE of any call of ua is dropped, so a run gives ua one call at a time.
 func CutUA(t topology.Topology, l lab.Lab, ua string, media bool, off time.Duration) ([]Step, error) {
 	u, uerr := t.UA(ua)
 	vm, verr := l.HostOf(ua)

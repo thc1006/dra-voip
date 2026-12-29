@@ -60,7 +60,8 @@ directory without a current build.
 
 With -cut it prints a plan that cuts UA of the lab off from the start
 until DURATION: it drops the BYEs between Kamailio and the UA, both ways,
-and with -media also the RTP and RTCP that the UA sends.
+and with -media also the RTP and RTCP that the UA sends. The drops cannot
+tell calls apart, so give the UA one call at a time.
 Exit status: 0 when nft took every step, 1 otherwise, 2 for a usage error.
 After exit 1, as after SIGINT, faults.json holds only what was done until
 then: a drop may have no release, and later steps are missing.`
