@@ -153,15 +153,16 @@ func newM01Host(t *testing.T, killCheck func()) *fake {
 		on("network ls --filter label=io.dravoip.run=r1", fixed("", nil))
 }
 
-// m01Deps runs M01 against f with a fake tcpdump that plays a canned call,
-// a waitCallEnd that returns at once and a sleep that only logs.
+// m01Deps runs M01 against f with a fake tcpdump that plays a canned call
+// before it listens, as it can be stopped at once after that, a waitCallEnd
+// that returns at once and a sleep that only logs.
 func m01Deps(t *testing.T, f *fake) deps {
 	p := newPcapFile(t)
 	p.call()
 	p.byeOK()
 	script := `trap 'echo "0 packets dropped by kernel" >&2; exit 0' INT
-		echo "pid $$" >&2; echo "tcpdump: listening on $1, link-type EN10MB (Ethernet)" >&2
-		cat "$2"; while :; do sleep 0.05; done`
+		echo "pid $$" >&2; cat "$2"
+		echo "tcpdump: listening on $1, link-type EN10MB (Ethernet)" >&2; while :; do sleep 0.05; done`
 	return deps{
 		rt:   f.runtime(),
 		tone: DefaultTone,
