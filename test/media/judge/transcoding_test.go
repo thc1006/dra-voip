@@ -43,6 +43,18 @@ func pcmu() judge.Query {
 	}}
 }
 
+// After a change to PCMA the query must name PCMA for each media.
+func TestTranscodingAfterCodecChange(t *testing.T) {
+	q := pcmu()
+	q.Medias[0].Codec = judge.PCMA
+	for _, want := range []judge.Result{judge.Fail, judge.Holds} {
+		if j := judge.Transcoding(call, relayed(), "bridge", relayA, bRTP, judge.PCMA, q, "", ""); j.Result != want {
+			t.Errorf("medias %v: %s for %v, want %s", q.Medias, j.Result, j.Reasons, want)
+		}
+		q.Medias[1].Codec = judge.PCMA
+	}
+}
+
 func TestTranscoding(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -76,7 +88,7 @@ func TestTranscoding(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			legs, q := relayed(), pcmu()
 			tc.edit(legs, &q)
-			j := judge.Transcoding(call, legs, "bridge", relayA, bRTP, q, "capture/bridge.pcap", "ng/query.json")
+			j := judge.Transcoding(call, legs, "bridge", relayA, bRTP, judge.PCMU, q, "capture/bridge.pcap", "ng/query.json")
 			if j.Kind != judge.NoTranscoding || j.Result != tc.result || len(j.Reasons) != len(tc.why) {
 				t.Fatalf("judgment %+v, want %s for %v", j, tc.result, tc.why)
 			}

@@ -170,7 +170,7 @@ func queried(dir string, cs []judge.Direction, legs map[string]callLegs, groups 
 			dir      judge.Direction
 			up, down netip.AddrPort
 		}{{c, l.RelayForCaller.RTP, l.Callee.RTP}, {back, l.RelayForCallee.RTP, l.Caller.RTP}} {
-			j := judge.Transcoding(d.dir, groups, point, d.up, d.down, q, point, c.From+"-ng-query")
+			j := judge.Transcoding(d.dir, groups, point, d.up, d.down, judge.PCMU, q, point, c.From+"-ng-query")
 			if missing {
 				j.Evidence = []string{point}
 			}

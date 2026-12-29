@@ -421,8 +421,8 @@ func (r Run) refusals(kase string, codes []int, queries []Query, undone undo) (o
 	if c.Lacks == "" {
 		groups, _ := rtp.Group("bridge", r.Bridge)
 		c.Captured = append(c.Captured,
-			judge.Transcoding(judge.Direction{CallID: c.ID, From: r.A.Name, To: r.B.Name}, groups, "bridge", c.Legs.RelayForCaller.RTP, c.Legs.Callee.RTP, q, "bridge", "query"),
-			judge.Transcoding(judge.Direction{CallID: c.ID, From: r.B.Name, To: r.A.Name}, groups, "bridge", c.Legs.RelayForCallee.RTP, c.Legs.Caller.RTP, q, "bridge", "query"))
+			judge.Transcoding(judge.Direction{CallID: c.ID, From: r.A.Name, To: r.B.Name}, groups, "bridge", c.Legs.RelayForCaller.RTP, c.Legs.Callee.RTP, judge.PCMU, q, "bridge", "query"),
+			judge.Transcoding(judge.Direction{CallID: c.ID, From: r.B.Name, To: r.A.Name}, groups, "bridge", c.Legs.RelayForCallee.RTP, c.Legs.Caller.RTP, judge.PCMU, q, "bridge", "query"))
 	}
 	media, mediaVoids, mediaNotes := r.callMedia(c, t0, m13Length)
 	sip, lacksA, lacksB := m13SIP(r.answers(c.ID, cs), r.B.SIP, t0, cs, codes, r.Clock)
