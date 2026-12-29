@@ -267,6 +267,19 @@ sip_topology() {
   mv "$out/topology.json.part" "$out/topology.json"
 }
 
+# keep_restores KUBECTL... keeps Kamailio's tables resf and resu, counts by
+# set of restores and re-INVITEs whose media may be wrong; see g2.cfg.
+keep_restores() {
+  local t
+  for t in resf resu; do
+    if "$@" exec -n kamailio deploy/kamailio -c kamailio -- kamcmd htable.dump "$t" >"$out/kamailio-$t.txt.part"; then
+      mv "$out/kamailio-$t.txt.part" "$out/kamailio-$t.txt"
+    else
+      echo "no $t of Kamailio" >>"$out/steps.txt"
+    fi
+  done
+}
+
 # keep_journal keeps the relay's NG journal in OUT/journals.
 keep_journal() {
   local p node uid

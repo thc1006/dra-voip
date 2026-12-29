@@ -36,17 +36,18 @@
 # container and its node, and their cpu.stat, every 100 ms; steps.txt
 # says the longest time between two of its rows and when it began.
 # Evidence has the name .part until the command that wrote it
-# succeeded. For M09, M13 and NG14 the driver queries the call's relay by the
-# plan too, through sipcase query. For M08 the call has no re-INVITE. siplib.sh places
-# the case's four calls beside it, in calls/NAME, and queries the relay about
-# all five, while capture/backend.pcap gets the connection of the relay's
-# gate to RTPengine. For M14 it places the variant's one call there, and
-# capture/gate.pcap gets the NG at the gate, on the relay's node; in the first
-# two variants the gate's test build holds the call's offer. Then the driver keeps the relay's journal, the
-# cluster's objects and logs, and sipcase judge's observations in
-# verdict.txt, and exits 1 unless the UAs met every step and all hold,
-# or for m13-slow-refusal unless the run could be judged. The capture
-# runs through podman unshare, so CONTAINER_RUNTIME must be podman.
+# succeeded. For M09, M13 and NG14 the driver queries the call's relay by
+# the plan too, through sipcase query. For M08 the call has no re-INVITE. siplib.sh
+# places the case's four calls beside it, in calls/NAME, and queries the
+# relay about all five, while capture/backend.pcap gets the connection of
+# the relay's gate to RTPengine. For M14 it places the variant's one call
+# there, and capture/gate.pcap gets the NG at the gate, on the relay's node;
+# in M14's first two variants the gate's test build holds the call's offer.
+# Then the driver keeps the relay's journal, Kamailio's counts of failed
+# restores, the cluster's objects and logs, and sipcase judge's observations
+# in verdict.txt, and exits 1 unless the UAs met every step and all hold, or
+# for m13-slow-refusal unless the run could be judged. The capture runs
+# through podman unshare, so CONTAINER_RUNTIME must be podman.
 
 set -o errexit -o nounset -o pipefail
 
@@ -262,6 +263,7 @@ fi
 step "the verdict"
 sip_topology
 keep_journal
+keep_restores "${kubectl[@]}"
 # A log that cannot be read does not cost the run its verdict. errexit
 # would be off in evidence on the left of ||.
 collected=1

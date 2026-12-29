@@ -131,6 +131,7 @@ cp "$out/capture/tcpdump.stderr" "$out/capture/bridge.stderr" || step "no stderr
 sip_topology
 keep_journal
 [[ $kase != m19 ]] || keep_relay
+keep_restores kc
 keep_objects relayepochs blockquarantines
 [[ $(<"$out/labcap.exit") == 0 ]] || fail "labcap failed; see $out/labcap.stderr"
 step "done"
