@@ -95,14 +95,8 @@ relay_log() { k logs -n "$1" "$2" -c relay >"$out/summary/relay-$2.log"; }
 # carried looks for ua-a, the caller: M20's stop-relay also has ua-c call
 # ua-d, by either relay.
 carried() { relay_log "$1" "$2" && grep -qF 'Confirmed peer address as 10.77.0.21:' "$out/summary/relay-$2.log"; }
-node_pod() { k get pods -n dra-voip-system -l app.kubernetes.io/name=dra-voip-node --field-selector "spec.nodeName=$1" -o name; }
 quarantine() {
   k get blockquarantines -o json | jq -e --arg n "$1" --arg b "$2" 'first(.items[] | select(.spec.node == $n and .spec.block == $b))'
-}
-freed() {
-  k logs -n dra-voip-system "$(node_pod "$1")" --all-containers | sed -n 's/^dravoip-event //p' |
-    jq -e -s --arg b "$2" '[.[] | select(.kind == "block-state" and .data.block == $b) | .data] |
-      (map(.to) | index("Draining")) as $d | $d != null and any(.[$d:][]; .from == "Cooling" and .to == "Available")'
 }
 
 # journal IP UID FILE copies the gate journal of Claim UID UID from the VM
