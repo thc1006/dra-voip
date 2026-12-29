@@ -681,7 +681,10 @@ func TestPrepareOverlap(t *testing.T) {
 // Item 4 of Prepare (design L246): only an Available block is granted, so
 // a second Prepare after a forced delete finds the block taken.
 func TestPrepareNotAvailable(t *testing.T) {
-	for _, st := range []string{"Starting", "Cleaning", "Cooling", "Quarantined", "Retired"} {
+	for _, st := range state.BlockStates {
+		if st == "Available" {
+			continue
+		}
 		tn := newTestNode(t)
 		err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
 			return tx.ChangeBlock(testRecord, testBlock, func(b *state.BlockRecord) error {
