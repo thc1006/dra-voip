@@ -48,6 +48,11 @@ const (
 	redialExtra = 60 * time.Second
 )
 
+// drainedTry is how long after a try of the second call the next one starts in
+// an item that drains: two rounds of a node, longer than a try, so that each
+// reaches the relay at the same point of a round.
+const drainedTry = 10 * time.Second
+
 // secondCallFile is where such a run keeps its secondCall.
 const secondCallFile = "lab/second-call.json"
 
@@ -254,9 +259,14 @@ func (o labOps) startApart(ctx context.Context, rc RunContext, calls []g0a.Call,
 			return err
 		}
 	}
-	last := ""
+	last, begun := "", o.d.Now()
 	s, err := placeApart(rc.Dir, first, rc.Item.drains(), func(given string) (pick, error) {
 		last = given
+		if rc.Item.drains() && last != "" {
+			if err := o.d.Sleep(ctx, drainedTry-o.d.Now().Sub(begun)%drainedTry); err != nil {
+				return pick{}, err
+			}
+		}
 		if err := errors.Join(start(callee), start(caller)); err != nil {
 			return pick{}, err
 		}

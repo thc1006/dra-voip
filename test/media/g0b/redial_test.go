@@ -371,7 +371,8 @@ func TestOtherRelay(t *testing.T) {
 // ua-c places its call until Kamailio picks relay-2 for it, and only then
 // is ua-d, which rings for each try, told to answer. Each try has its own
 // UAs and output. In M10 it does so once the driver is ready, until the call
-// is first offered to relay-1, whose refusal gives it to relay-2.
+// is first offered to relay-1, whose refusal gives it to relay-2, and starts a
+// try every 10 s.
 func TestStartApart(t *testing.T) {
 	for _, tc := range []struct {
 		name, variant string
@@ -416,7 +417,10 @@ func testStartApart(t *testing.T, id, variant string, picks []string) {
 	d := testDeps(t, f)
 	d.Topology, d.G2 = gt, true
 	// The capture shows a message only a little after it was sent.
-	d.Sleep = func(context.Context, time.Duration) error {
+	now, started := time.Unix(0, 0), []time.Time{}
+	d.Now = func() time.Time { return now }
+	d.Sleep = func(_ context.Context, dur time.Duration) error {
+		now = now.Add(dur)
 		pcaptest.WriteUDP(t, pcap, udps)
 		shown = len(udps)
 		udps, later = append(udps, later...), nil
@@ -441,6 +445,7 @@ func testStartApart(t *testing.T, id, variant string, picks []string) {
 		did = append(did, "start "+ua.name)
 		pcaptest.WriteUDP(t, pcap, udps)
 		if ua.name == "ua-c" {
+			started = append(started, now)
 			to := picks[strings.Count(strings.Join(did, " "), "start ua-c")-1]
 			offer := offered(t, gt, ua.name, try(), relay[to])
 			if rc.Item.drains() && to == "relay-1" {
@@ -464,6 +469,7 @@ func testStartApart(t *testing.T, id, variant string, picks []string) {
 	for i, ua := range uas {
 		uas[i].stop = func(context.Context, *containers.Runtime, string) (int, error) {
 			did = append(did, "stop "+ua.name)
+			now = now.Add(3 * time.Second)
 			return 0, nil
 		}
 	}
@@ -478,6 +484,11 @@ func testStartApart(t *testing.T, id, variant string, picks []string) {
 	}
 	if !slices.Equal(did, want) {
 		t.Errorf("the UAs did %q, want %q", did, want)
+	}
+	for n, at := range started {
+		if after := at.Sub(started[0]); rc.Item.drains() && after != time.Duration(n)*10*time.Second {
+			t.Errorf("try %d started %v after the first", n+1, after)
+		}
 	}
 	for file, want := range map[string]string{out["ua-c"] + "-1": "ua-c-1", out["ua-c"] + "-2": "ua-c-2", out["ua-c"]: "ua-c-3"} {
 		if _, err := os.Stat(filepath.Join(file, want)); err != nil {
