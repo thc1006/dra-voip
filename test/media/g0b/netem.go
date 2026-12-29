@@ -236,12 +236,11 @@ func startNetem(ctx context.Context, d Deps, dir string, taps []netemTap, nm lab
 		if !n.on(tp.Tap) { // a further UA of the tap needs its filters alone
 			cmds = slices.Concat(lab.NetemAdd(tp.Tap, tp.Src, tp.Dst, tp.Port, nm)[:3], cmds)
 		}
-		for i, cmd := range cmds {
+		// A command that ends with an error may have taken effect.
+		n.taps = append(n.taps, tp)
+		for _, cmd := range cmds {
 			if _, err := d.sudo(ctx, cmd...); err != nil {
 				return n, nil, err
-			}
-			if i == 0 {
-				n.taps = append(n.taps, tp)
 			}
 		}
 	}

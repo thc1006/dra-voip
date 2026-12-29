@@ -17,6 +17,7 @@ limitations under the License.
 package g0b
 
 import (
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -86,6 +87,7 @@ func TestStartUANetem(t *testing.T) {
 func TestStartUANetemFails(t *testing.T) {
 	for _, tc := range []struct {
 		name, missing, want string
+		cut                 string // the context ends in this command, after its effect
 		lab                 func(*tcLab)
 		delay               func(string, int) time.Duration
 	}{
@@ -94,6 +96,7 @@ func TestStartUANetemFails(t *testing.T) {
 		{name: "tc fails", want: "RTNETLINK answers", lab: func(l *tcLab) {
 			l.fail = "sudo -n -- tc qdisc add dev lm-ua-1 parent 1:2 handle 20: netem limit 1000 delay 150ms 70ms"
 		}},
+		{name: "canceled in the first command", want: "context canceled", cut: "sudo -n -- tc qdisc replace dev lm-ua-1 root handle 1: htb"},
 		{name: "no jitter", want: "from uniform in 80 to 220 ms", delay: func(string, int) time.Duration { return 150 * time.Millisecond }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -105,7 +108,21 @@ func TestStartUANetemFails(t *testing.T) {
 			if tc.lab != nil {
 				tc.lab(l)
 			}
-			stop, err := StartUANetem(t.Context(), testDeps(t, f), t.TempDir(), "20261228T000000Z-a1b2", []string{"ua-a"})
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			d := testDeps(t, f)
+			d.Exec = func(ctx context.Context, argv []string, stdin []byte) ([]byte, []byte, error) {
+				if ctx.Err() != nil {
+					return nil, nil, ctx.Err()
+				}
+				out, stderr, err := f.exec(ctx, argv, stdin)
+				if strings.Join(argv, " ") == tc.cut {
+					cancel()
+					err = ctx.Err()
+				}
+				return out, stderr, err
+			}
+			stop, err := StartUANetem(ctx, d, t.TempDir(), "20261228T000000Z-a1b2", []string{"ua-a"})
 			if stop != nil || err == nil || !strings.Contains(err.Error(), tc.want) || l.attached["lm-ua-1"] {
 				t.Errorf("StartUANetem() = %v, attached %v; want an error with %q and nothing attached", err, l.attached, tc.want)
 			}
