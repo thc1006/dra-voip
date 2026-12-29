@@ -37,9 +37,16 @@ import (
 	"github.com/thc1006/dra-voip/test/media/tone"
 )
 
+// aCall is a -calls file of one call, whose trigger never comes.
+const aCall = `{"one": [{"id": "call", "action": "invite", "to": "sip:ua-b@127.0.0.1", "file": "/none", "timeout": "10ms"}]}`
+
 func TestUsage(t *testing.T) {
 	script := filepath.Join(t.TempDir(), "script.json")
 	if err := os.WriteFile(script, []byte(`[{"id": "end", "action": "bye"}]`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	calls := filepath.Join(t.TempDir(), "calls.json")
+	if err := os.WriteFile(calls, []byte(aCall), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	// with is a good command line with flag k set to v.
@@ -50,7 +57,9 @@ func TestUsage(t *testing.T) {
 	}
 	for _, args := range [][]string{nil, with("-ua", ""), with("-out", ""), with("-addr", "nohost"), with("-proxy", "nohost"),
 		with("-tone", "4"), with("-tone", "-1"), with("-rtp", "65536"), with("-script", "/nonexistent"), append(with("-ua", "ua-a"), "extra"),
-		append(with("-ua", "ua-a"), "-realm", "voip.test"), append(with("-ua", "ua-a"), "-password", "zq-secret")} {
+		append(with("-ua", "ua-a"), "-realm", "voip.test"), append(with("-ua", "ua-a"), "-password", "zq-secret"),
+		append(with("-script", ""), "-calls", "/nonexistent"), append(with("-ua", "ua-a"), "-calls", calls),
+		append(with("-script", ""), "-calls", calls, "-realm", "voip.test", "-password", "zq-secret")} {
 		if code := run(t.Context(), args, &strings.Builder{}); code != 2 {
 			t.Errorf("sipua %q: exit status %d, want 2", args, code)
 		}
@@ -78,6 +87,22 @@ func TestExitStatus(t *testing.T) {
 	}
 	if code := run(t.Context(), args(full, "-script", script), &strings.Builder{}); code != 3 {
 		t.Errorf("sipua with a log that lacks a line: exit status %d, want 3", code)
+	}
+	// With -calls each call has its files in a directory of its own.
+	many, calls := t.TempDir(), filepath.Join(t.TempDir(), "calls.json")
+	if err := os.WriteFile(calls, []byte(aCall), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code := run(t.Context(), args(many, "-calls", calls), &strings.Builder{}); code != 1 {
+		t.Errorf("sipua with a call's step not met: exit status %d, want 1", code)
+	}
+	if b, err := os.ReadFile(filepath.Join(many, "one", "steps.jsonl")); err != nil || !strings.Contains(string(b), "/none not there") {
+		t.Errorf("steps.jsonl of the call %q, %v; want its trigger not there", b, err)
+	}
+	for _, dir := range []string{many, filepath.Join(many, "one")} {
+		if b, err := os.ReadFile(filepath.Join(dir, "exit-status")); err != nil || string(b) != "1\n" {
+			t.Errorf("%s/exit-status %q, %v; want 1", dir, b, err)
+		}
 	}
 	// A UA without a script waits for a call until it is stopped.
 	ctx, cancel := context.WithCancel(t.Context())

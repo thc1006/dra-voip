@@ -28,7 +28,6 @@ import (
 	"net/netip"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"syscall"
 
 	"github.com/thc1006/dra-voip/test/media/g0a"
@@ -37,7 +36,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/tone"
 )
 
-const usage = `usage: sipua -ua NAME -addr IP:PORT -proxy IP:PORT -tone N -out DIR [-rtp 4000] [-script FILE]
+const usage = `usage: sipua -ua NAME -addr IP:PORT -proxy IP:PORT -tone N -out DIR [-rtp 4000] [-script FILE | -calls FILE]
              [-realm REALM -password PASSWORD]
 
 sipua runs one UA of a call as SIP user NAME on the SIP address and the
@@ -55,6 +54,14 @@ ends the call with a BYE first, or with a CANCEL once its INVITE has a
 provisional response. An INVITE with none ends 32 s after it was sent.
 An INVITE it got whose 200 is still held gets a 480, or a 487 when the
 caller cancels it.
+With -calls it has many calls at a time on its SIP address, each with an
+RTP port of its own from -rtp on, and the play file's markers of
+UA/CALL. FILE is a JSON object of the calls it places, each call's
+script by the call's name; with none in it, the UA answers every call
+that comes until it is stopped. Each call's files go to DIR/CALL, with
+an exit-status of the call. DIR's own steps.jsonl has the steps of all
+calls, and its exit-status is for all of them. -calls does not go with a
+realm, as each call would register.
 It writes sip.log, steps.jsonl, rtp-out.tsv, rtp-in.tsv and recv.wav into
 DIR, and exit-status last.
 Exit status: 0 when every step was met, 1 when one was not, 2 for a
@@ -81,10 +88,12 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 	n := f.Int("tone", -1, "")
 	out := f.String("out", "", "")
 	script := f.String("script", "", "")
+	calls := f.String("calls", "", "")
 	realm := f.String("realm", "", "")
 	password := f.String("password", "", "")
 	err := f.Parse(args)
 	c := sipua.Call{User: *ua, RTP: uint16(*rtp), Login: sipua.Login{Realm: *realm, Password: *password}}
+	var many sipua.Calls
 	switch {
 	case err != nil:
 	case *ua == "" || *out == "":
@@ -95,6 +104,8 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 		err = fmt.Errorf("RTP port %d", *rtp)
 	case *n < 0 || *n >= len(tone.Frequencies):
 		err = fmt.Errorf("tone %d is not one of the %d", *n, len(tone.Frequencies))
+	case *calls != "" && (*script != "" || *realm != ""):
+		err = errors.New("-calls with -script or -realm")
 	case f.NArg() > 0:
 		err = fmt.Errorf("unexpected %q", f.Args())
 	default:
@@ -107,23 +118,30 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 				c.Steps, err = sipua.ReadScript(bytes.NewReader(b))
 			}
 		}
+		if err == nil && *calls != "" {
+			var b []byte
+			if b, err = os.ReadFile(*calls); err == nil {
+				many.Scripts, err = sipua.ReadCalls(bytes.NewReader(b))
+			}
+		}
 	}
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "sipua: %v\n%s\n", err, usage)
 		return 2
 	}
 	c.Play = playfile.Spec{UA: *ua, Freq: tone.Frequencies[*n], Amplitude: g0a.ToneAmplitude, Seconds: playSeconds}
-	code := 0
-	if err := c.Run(ctx, *out); err != nil {
-		_, _ = fmt.Fprintf(stderr, "sipua: %v\n", err)
-		code = 1
-		if errors.Is(err, sipua.ErrLog) {
-			code = 3
-		}
+	do := c.Run
+	if *calls != "" {
+		many.Call = c
+		do = many.Run
 	}
-	if err := os.WriteFile(filepath.Join(*out, "exit-status"), fmt.Appendf(nil, "%d\n", code), 0o644); err != nil {
+	err = do(ctx, *out)
+	code := sipua.ExitCode(err)
+	if werr := sipua.WriteExit(*out, err); werr != nil {
+		err, code = errors.Join(err, werr), 1
+	}
+	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "sipua: %v\n", err)
-		return 1
 	}
 	return code
 }
