@@ -630,6 +630,7 @@ var upgradeFiles = map[string]g1.Files{
 	upgradeSet:                {Reads: []string{"marks.tsv"}},
 	upgradeRelay:              {},
 	upgradeOffers:             {},
+	upgradeArgs:               {},
 	"upgrade-relays-kept":     {Reads: []string{"relays-before.json", "ledgers-before.json"}},
 	"upgrade-blocks-kept": {Reads: []string{"schemas.txt", "relayepochs-before.json", "resourceslices-before.json",
 		"blockquarantines-before.json", "resourceclaims-before.json"}},

@@ -103,3 +103,75 @@ func TestOfferFlagsUnread(t *testing.T) {
 		}
 	}
 }
+
+// argvFiles returns media_flags's argv.txt of each step, with relay-4 in
+// the last.
+func argvFiles() map[string]string {
+	line := func(pod string, n int) string {
+		return fmt.Sprintf("%s u%d sha256:e1 rtpengine --config-file=none --foreground --log-stderr --table=-1 --interface=10.78.0.%d!10.78.0.%d"+
+			" --port-min=%d --port-max=%d --listen-tcp-ng=127.0.0.1:%d \n", pod, n, n, n, 1000*n, 1000*n+3, 100+n)
+	}
+	files := map[string]string{}
+	for _, step := range []string{"before", "upgrade", "rollback", "upgrade-2", "relay-4"} {
+		files["media-"+step+"/argv.txt"] = line("voip-ns1/relay-1", 1) + line("voip-ns2/relay-2.2", 2)
+	}
+	files["media-relay-4/argv.txt"] += line("voip-ns1/relay-4", 4)
+	return files
+}
+
+func TestRTPengineArgs(t *testing.T) {
+	for _, tc := range []struct {
+		name, step, old, new string // an edit of the step's argv.txt
+		want                 runjson.JudgmentResult
+	}{
+		{"whole", "before", "", "", "holds"},
+		{"relay-1's port changed", "rollback", "--port-max=1003", "--port-max=1007", "fail"},
+		{"relay-2.2's changed with relay-4", "relay-4", "--port-max=2003", "--port-max=2007", "fail"},
+		{"relay-4 learns otherwise", "relay-4", "--port-min=4000", "--endpoint-learning=delayed --port-min=4000", "fail"},
+		{"relay-4 has another table", "relay-4", "--table=-1 --interface=10.78.0.4", "--table=0 --interface=10.78.0.4", "fail"},
+		{"no relay-2.2", "upgrade", "relay-2.2", "relay-2", "void"},
+		{"no relay-4", "relay-4", "relay-4", "relay-5", "void"},
+		{"no arguments", "before", argvFiles()["media-before/argv.txt"], "voip-ns1/relay-1 u1 sha256:e1 \nvoip-ns2/relay-2.2 u2 sha256:e1 \n", "void"},
+	} {
+		dir := t.TempDir()
+		for name, s := range argvFiles() {
+			if name == "media-"+tc.step+"/argv.txt" {
+				if tc.old != "" && strings.Count(s, tc.old) != 1 {
+					t.Fatalf("%s: %s does not have %q once", tc.name, name, tc.old)
+				}
+				s = strings.Replace(s, tc.old, tc.new, 1)
+			}
+			writeFile(t, filepath.Join(dir, name), s)
+		}
+		if o := rtpengineArgs(dir); o.Result != tc.want {
+			t.Errorf("%s: rtpengineArgs() = %+v, want %s", tc.name, o, tc.want)
+		}
+	}
+}
+
+// An argv.txt that is missing, empty or cut voids what it would show, and
+// hides no change that the other steps show.
+func TestRTPengineArgsUnread(t *testing.T) {
+	for name, s := range argvFiles() {
+		for how, left := range map[string]string{"missing": "", "empty": "", "cut": s[:strings.LastIndex(s, " ")]} {
+			dir, files := t.TempDir(), argvFiles()
+			if files[name] = left; how == "missing" {
+				delete(files, name)
+			}
+			for file, s := range files {
+				writeFile(t, filepath.Join(dir, file), s)
+			}
+			if o := rtpengineArgs(dir); o.Result != "void" {
+				t.Errorf("%s %s: rtpengineArgs() = %+v, want void", name, how, o)
+			}
+			changed := "media-rollback/argv.txt"
+			if name == changed {
+				changed = "media-upgrade/argv.txt"
+			}
+			writeFile(t, filepath.Join(dir, changed), strings.Replace(files[changed], "--port-max=1003", "--port-max=1007", 1))
+			if o := rtpengineArgs(dir); o.Result != "fail" || len(o.Reasons) < 2 {
+				t.Errorf("%s %s, and relay-1's changed: rtpengineArgs() = %+v, want fail with both reasons", name, how, o)
+			}
+		}
+	}
+}
