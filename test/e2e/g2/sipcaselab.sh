@@ -29,9 +29,10 @@
 # ng15-resend, which sends the call's rollbacks again from cp. For M14
 # one call runs there, and tcpdump records the gate's NG too; in retransmit
 # and cancel-in-offer the gate, whose test build the runner installs then,
-# holds the call's offer. The second call of m06-hold runs in second. M19
-# and NG15 need an install with rollback, and ng15-untracked one with
-# untracked. OUT_DIR gets what the runner's judges read.
+# holds the call's offer; in ng15-late and ng15-past-drain it holds the reply
+# to a rollback. The second call of m06-hold runs in second. M19 and NG15 need
+# an install with rollback, and ng15-untracked one with untracked. OUT_DIR
+# gets what the runner's judges read.
 # In a formal run, or a check with SIPCASE_NETEM=1, labcap puts the formal
 # runs' netem on the RTP ports of ua-a and ua-b for the whole call.
 # The driver fails at once if relay-1, the start of the captures or the
@@ -205,7 +206,7 @@ cp "$out/capture/tcpdump.stderr" "$out/capture/bridge.stderr" || step "no stderr
 sip_topology
 keep_journal
 ! rolls || keep_relay
-if [[ -e $out/kill.json ]]; then
+if [[ -e $out/kill.json || $SIPCASE_VARIANT == ng15-past-drain ]]; then
   try_await 120 quarantined || step "no BlockQuarantine within 120 s"
   if kc logs -n kamailio deploy/kamailio -c kamailio >"$out/kamailio.log.part"; then
     mv "$out/kamailio.log.part" "$out/kamailio.log"

@@ -100,6 +100,19 @@ func TestScripts(t *testing.T) {
 			late:          2 * time.Second,
 		},
 		{
+			name: "ng15 late", caller: "ng15-late-ua-a.json", callee: "m13-refuse-ua-b.json", refuse: func(Msg) string { return "" },
+			callerResults: []string{"SIP/2.0 200 OK", "SIP/2.0 488 Not Acceptable Here", "SIP/2.0 491 Request Pending", "SIP/2.0 200 OK"},
+			calleeResults: []string{"SIP/2.0 488 Not Acceptable Here", "SIP/2.0 491 Request Pending"},
+			offers:        []string{"a=sendonly", "a=sendonly"},
+		},
+		{
+			name: "ng15 past-drain", caller: "ng15-past-drain-ua-a.json", callee: "ng15-killed-ua-b.json", refuse: func(Msg) string { return "" },
+			callerResults: []string{"SIP/2.0 200 OK", "SIP/2.0 488 Not Acceptable Here", "SIP/2.0 200 OK"},
+			calleeResults: []string{"SIP/2.0 488 Not Acceptable Here"},
+			offers:        []string{"a=sendonly"},
+			late:          2 * time.Second,
+		},
+		{
 			name: "ng13 refused", caller: "ng13-refused-ua-a.json", refuse: reinvites488,
 			callerResults: []string{"SIP/2.0 200 OK", "SIP/2.0 488 Not Acceptable Here", "SIP/2.0 488 Not Acceptable Here", "SIP/2.0 200 OK"},
 			offers:        []string{"RTP/AVP 8\r\na=rtpmap:8 PCMA/8000\r\n", "m=video 4002 RTP/AVP 96\r\n"},

@@ -16,7 +16,7 @@ limitations under the License.
 
 // Package gatefault holds the faults.json and the judges of the gate's
 // fault cases: M10, M11, M16 and NG05, and NG09 and NG10 from the same runs.
-// It also holds the faults.json of M05, M14 and NG11, whose judges are in
+// It also holds the faults.json of M05, M14, NG11 and NG15, whose judges are in
 // their own packages.
 package gatefault
 
@@ -71,6 +71,9 @@ var faults = map[string][]entry{
 	// Longer than T1, after which the caller sends the INVITE again, and
 	// shorter than Kamailio's rtpengine_tout_ms.
 	"M14": {{Point: fault.GateRequestRead, Command: "offer", Call: "m14h-", Action: "delay", Delay: "750ms", Count: 1}},
+	// Past the gate's deadline of 500 ms, and past its drain of 2 s more.
+	"NG15/late":       {{Point: fault.GateRollbackReplyHeld, Call: "ng15h-", Action: "delay", Delay: "1s", Count: 1}},
+	"NG15/past-drain": {{Point: fault.GateRollbackReplyHeld, Call: "ng15h-", Action: "delay", Delay: "3s", Count: 1}},
 	// The reply comes after the gate's deadline, so the gate owes a delete.
 	// Kamailio's delete would clear the tombstone too, so it is held as well.
 	// Kamailio pings the held gate and answers no sample meanwhile, so R

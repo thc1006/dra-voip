@@ -30,8 +30,8 @@
 # shellcheck disable=SC2034,SC2154 # the driver sets and reads them
 
 # limit is how long ua-a and ua-b may run, main the check that shows that the
-# run was judged. held says that the gate of the relay, its test build, holds
-# the offer of M14's call.
+# run was judged. held is the case whose faults the gate of the relay, its
+# test build, is armed with.
 script_b='' uas=2 limit=3m main=sip held=''
 # The seconds after t0 of the triggers and queries, with the BYE's in bye,
 # and what the variant needs of the chart. A query names the codec with the
@@ -53,12 +53,13 @@ m09-restart)
   plan=(5:reinvite-1 13:query 14:refuse 15:restart 82:reinvite-2 85:query) chartargs=(--set kamailio.codecChange=true) bye=90
   ;;
 m13-refuse | m13-slow-refusal) kase=m13 script_a=m13-ua-a.json script_b=${SIPCASE_VARIANT}-ua-b.json ;;
-m19-refuse | ng15-untracked | ng15-node | ng15-controller | ng15-pod | ng15-kamailio | ng15-resend)
+m19-refuse | ng15-untracked | ng15-node | ng15-controller | ng15-pod | ng15-kamailio | ng15-resend | ng15-late)
   kase=${SIPCASE_VARIANT%%-*} script_a=m13-ua-a.json script_b=m13-refuse-ua-b.json
   plan=(8:sockets-before 10:reinvite-1 15:sockets-after-1 20:reinvite-2 25:query 26:sockets-after-2)
   case $SIPCASE_VARIANT in
   ng15-node | ng15-controller | ng15-pod | ng15-kamailio) plan=("2:restart-${SIPCASE_VARIANT#ng15-}" "${plan[@]}") ;;
   ng15-resend) plan+=(27:resend) ;;
+  ng15-late) script_a=ng15-late-ua-a.json held=NG15/late ;;
   esac
   ;;
 ng13-refused) kase=ng13 script_a=ng13-refused-ua-a.json plan=(10:reinvite-1 20:reinvite-2) ;;
@@ -71,18 +72,23 @@ m06-hold)
   ;;
 m09) kase=m09 script_a=m09-ua-a.json main=direction plan=(10:hold 20:resume 30:reinvite-1 40:reinvite-2) bye=50 ;;
 m08) kase=m08 script_a=bystander-ua-a.json uas=4 limit=6m ;;
-m14-retransmit) kase=m14 script_d=m14-answer-ua-b.json held=1 ;;
-m14-cancel-in-offer) kase=m14 script_d=m08-ring-ua-b.json held=1 ;;
+m14-retransmit) kase=m14 script_d=m14-answer-ua-b.json held=M14 ;;
+m14-cancel-in-offer) kase=m14 script_d=m08-ring-ua-b.json held=M14 ;;
 m14-crossing-cancel-first) kase=m14 script_d=m14-cross-ua-b.json ;;
 m14-crossing-200-first) kase=m14 script_d=m14-answer-ua-b.json ;;
 m14-reinvite-cancel) kase=m14 script_d=m14-reinvite-cancel-ua-b.json ;;
+ng15-past-drain)
+  # The gate ends on the rollback, so no relay is left to query.
+  kase=ng15 script_a=ng15-past-drain-ua-a.json script_b=ng15-killed-ua-b.json held=NG15/past-drain
+  plan=(10:reinvite-1)
+  ;;
 ng15-rtpengine | ng15-gate)
   # The kill comes while ua-b holds its refusal. No relay is left to query.
   kase=ng15 script_a=ng15-killed-ua-a.json script_b=ng15-killed-ua-b.json
   plan=(8:procs 10:reinvite-1 "11:kill-${SIPCASE_VARIANT#ng15-}")
   ;;
 *)
-  echo "${0##*/}: SIPCASE_VARIANT is m09-change, m09-refused, m09-restart, m13-refuse, m13-slow-refusal, m19-refuse, ng13-refused, ng14-cancel, ng15-untracked, ng15-node, ng15-controller, ng15-pod, ng15-kamailio, ng15-resend, ng15-rtpengine, ng15-gate, m06-long, m06-hold, m08, m09 or m14- and a variant of M14" >&2
+  echo "${0##*/}: SIPCASE_VARIANT is m09-change, m09-refused, m09-restart, m13-refuse, m13-slow-refusal, m19-refuse, ng13-refused, ng14-cancel, ng15-untracked, ng15-node, ng15-controller, ng15-pod, ng15-kamailio, ng15-resend, ng15-late, ng15-past-drain, ng15-rtpengine, ng15-gate, m06-long, m06-hold, m08, m09 or m14- and a variant of M14" >&2
   exit 2
   ;;
 esac
@@ -154,12 +160,13 @@ sip_scripts() {
   fi
 }
 
-# arm has the relay's gate hold the first offer of M14's call. The hold ends
-# by itself and comes once, so nothing disarms it.
+# arm has the relay's gate hold the first offer of M14's call, or RTPengine's
+# reply to the first rollback of NG15's. The hold ends by itself and comes
+# once, so nothing disarms it.
 arm() {
   local node uid
   read -r node uid < <(jq -r '"\(.node) \(.claimUID)"' "$out/relay.json")
-  "$bin/gatefault" faults M14 >"$out/faults.json"
+  "$bin/gatefault" faults "$held" >"$out/faults.json"
   node_sh "$node" "cd /var/lib/dra-voip/journal/$uid && printf %s '$(<"$out/faults.json")' >faults.json.tmp &&
     chown --reference=. faults.json.tmp && chmod 0600 faults.json.tmp && mv faults.json.tmp faults.json"
 }
@@ -398,5 +405,5 @@ keep_journal() {
     echo "no journal of $p" >>"$out/steps.txt"
   fi
   [[ -z $held ]] || node_cat "$node" "/var/lib/dra-voip/journal/$uid/fault-hits.log" >"$out/fault-hits.log" ||
-    echo "the gate held no offer" >>"$out/steps.txt"
+    echo "the gate held nothing" >>"$out/steps.txt"
 }
