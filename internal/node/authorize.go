@@ -684,6 +684,11 @@ func retires(eo *v1alpha1.EndpointOwnership, block string) bool {
 	return i >= 0 && (eo.Spec.Retired || eo.Spec.Blocks[i].Retired)
 }
 
+// listed reports whether eo has block.
+func listed(eo *v1alpha1.EndpointOwnership, block string) bool {
+	return slices.ContainsFunc(eo.Spec.Blocks, func(e v1alpha1.BlockEntry) bool { return e.Name == block })
+}
+
 // commitAuthorize commits authorization intent in, whose CAS took effect:
 // the block is Starting under the intent's epoch, kept for good. A
 // tightening of the block abandoned the intent meanwhile, so Commit fails.

@@ -287,7 +287,7 @@ func newTestNode(t *testing.T) *testNode {
 	if err := n.Ledger.Update(func(tx reconcile.Tx) (err error) { w, err = tx.NextWriteID(); return err }); err != nil {
 		t.Fatal(err)
 	}
-	tn.api.eo.Name = testRecord
+	tn.api.eo = testEO()
 	tn.api.eo.Spec.Owners = []v1alpha1.Owner{{MachineUUID: machine, Incarnation: 1}}
 	tn.api.put(v1alpha1.EndpointOwnershipStatus{BootNonce: boot.String(), WriteID: w.String()})
 	tn.Node = n

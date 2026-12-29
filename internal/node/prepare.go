@@ -311,7 +311,7 @@ func free(block string, b state.BlockRecord) error {
 // free, its ports in a range of the record, no socket on them, its localIP
 // on the host and its media counter readable, a relaxation grants it to the
 // claim, and its files are written before the grant commits. Relax checks
-// the time left, and the base it reads must not retire the block.
+// the time left, and the base it reads must list the block unretired.
 func (n *Node) grant(ctx context.Context, body reconcile.Body) error {
 	var b endpoint.Block
 	err := n.Ledger.update(ctx, func(tx *ledgerTx) (err error) {
@@ -350,6 +350,9 @@ func (n *Node) grant(ctx context.Context, body reconcile.Body) error {
 		return fmt.Errorf("%w: counter %s in table inet %s: %w", reconcile.ErrRetry, nftcount.MediaCounter(body.Block), nftcount.Table, err)
 	}
 	in, err := n.Reconcile.Relax(ctx, reconcile.Grant, body, func(eo *v1alpha1.EndpointOwnership) error {
+		if !listed(eo, body.Block) {
+			return fmt.Errorf("%w: %s: record %s does not list block %s", reconcile.ErrRetry, BlockNotAvailable, eo.Name, body.Block)
+		}
 		if retires(eo, body.Block) {
 			return fmt.Errorf("%s: block %s is retired", BlockNotAvailable, body.Block)
 		}
