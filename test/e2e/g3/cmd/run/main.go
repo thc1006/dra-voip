@@ -55,7 +55,7 @@ import (
 // cases are the G3 cases, as docs/cases/g3.md runs them on kind, the trial
 // case T01 and the quiet window's checks Q01 to Q04 on the lab, the G2
 // cases of L5's drivers, which run on kind and on the lab, and on the lab
-// NG02, M12, the gate fault cases M10, M11, M16, NG05 and NG11, M07's
+// NG02, M05, M12, the gate fault cases M10, M11, M16, NG05 and NG11, M07's
 // restart of Kamailio, X04 and the SIP cases M06, M08, M09, M09-MVP, M13,
 // M14, M19 and NG13 to NG15.
 var cases = []g3.Case{
@@ -185,7 +185,11 @@ var cases = []g3.Case{
 	}},
 	{ID: "M09-MVP", LabDriver: "test/e2e/g2/sipcaselab.sh", G2: true, Blocks: 2,
 		Variants: []g3.Variant{{Name: "run", Env: []string{"SIPCASE_VARIANT=m09"}}}},
-	// M10's driver starts the relays itself.
+	// M05's and M10's drivers start the relays themselves.
+	{ID: "M05", LabDriver: "test/e2e/g2/m05lab.sh", G2: true, RelayFaults: true, Blocks: 2, Variants: []g3.Variant{
+		{Name: "planned", Env: []string{"GATEFAULT_VARIANT=planned"}, Install: []string{"ten-uas"}},
+		{Name: "sigterm", Env: []string{"GATEFAULT_VARIANT=sigterm"}, Install: []string{"ten-uas"}},
+	}},
 	{ID: "M10", LabDriver: "test/e2e/g2/gatefault-lab.sh", G2: true, RelayFaults: true, Blocks: 2, Variants: []g3.Variant{
 		{Name: "sigterm", Env: []string{"GATEFAULT_CASE=M10", "GATEFAULT_VARIANT=sigterm"}, Also: []string{"NG09"}, OracleCall: "call-a"},
 		{Name: "planned", Env: []string{"GATEFAULT_CASE=M10", "GATEFAULT_VARIANT=planned"}, Also: []string{"NG09"}, OracleCall: "call-a"},
