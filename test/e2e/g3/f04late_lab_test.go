@@ -100,6 +100,7 @@ exit 1
 }
 
 func TestF04LateLab(t *testing.T) {
+	t.Parallel()
 	out, log, err := runF04LateLab(t, "delayed strict")
 	if err != nil {
 		t.Fatalf("f04late.sh: %v", err)
@@ -128,6 +129,7 @@ func TestF04LateLab(t *testing.T) {
 // An install with other media settings than the variant's ends the run
 // before its first call.
 func TestF04LateLabMedia(t *testing.T) {
+	t.Parallel()
 	if _, log, err := runF04LateLab(t, "delayed"); err == nil || strings.Contains(log, "sipcase") {
 		t.Errorf("f04late.sh = %v on an install with strict source, want it to fail before a call:\n%s", err, log)
 	}
@@ -150,6 +152,7 @@ func TestF04LateLabMedia(t *testing.T) {
 // A run that fails during the second call has sipcase stop the UAs and waits
 // for it.
 func TestF04LateLabStops(t *testing.T) {
+	t.Parallel()
 	if _, log, err := runF04LateLab(t, "delayed strict", "NO_TRIGGERS=1"); err == nil || !labfake.InOrder(log, []string{"sipcase stopped\n", "labcap stopped\n"}) {
 		t.Errorf("f04late.sh = %v without the second call's triggers, want it to fail and sipcase stopped before labcap:\n%s", err, log)
 	}

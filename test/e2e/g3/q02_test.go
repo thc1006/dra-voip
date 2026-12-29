@@ -169,6 +169,7 @@ esac
 // relay-1 once it got the call's delete, and reads the node's log after
 // the drops ended.
 func TestQ02Lab(t *testing.T) {
+	t.Parallel()
 	env, calls := cutLab(t, t.TempDir(), "1030\n1040\n1330\n")
 	out := t.TempDir()
 	cmd := exec.Command(filepath.Join("..", "..", "..", "test", "e2e", "g3", "q02lab.sh"), out)
@@ -214,5 +215,6 @@ func failSteps(t *testing.T, driver, variant string, files map[string]string, ju
 }
 
 func TestQ02LabFailed(t *testing.T) {
+	t.Parallel()
 	failSteps(t, "q02lab.sh", "one-sided", nil, Q02, "wait", "pair", "cut")
 }

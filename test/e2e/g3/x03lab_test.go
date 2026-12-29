@@ -213,6 +213,7 @@ func writeLabRestart(t *testing.T, dir string, l LabRestart) {
 // A lab run of X03, a g0b call or a formal lab call, is judged with the
 // lab's three observations too, from the files x03lab.sh writes.
 func TestX03Lab(t *testing.T) {
+	t.Parallel()
 	r := restart()
 	r.Call.Directions = []runjson.Direction{{From: "ua-a", To: "ua-b", Loss: runjson.DirectionLoss{EndToEnd: runjson.LossResult{Denominator: 3000}}},
 		{From: "ua-b", To: "ua-a", Loss: runjson.DirectionLoss{EndToEnd: runjson.LossResult{Denominator: 3000}}}}

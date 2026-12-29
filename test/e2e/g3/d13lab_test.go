@@ -284,6 +284,7 @@ if ` + gone + `; then echo "transferred x"; else echo "x: Pods still use the cla
 // neighbor after, also when the send fails. worker-c then sends worker-a
 // one. Without worker-c's MAC it stops before the cuts.
 func TestD13LabProbe(t *testing.T) {
+	t.Parallel()
 	b, err := os.ReadFile(filepath.Join("testdata", "d13lab-faults.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -322,6 +323,7 @@ func TestD13LabProbe(t *testing.T) {
 // before the cuts, and the D13 judge reads them: a grant on worker-a in
 // T2, before the fence, fails the run.
 func TestD13LabConsole(t *testing.T) {
+	t.Parallel()
 	fixture, err := filepath.Abs(filepath.Join("testdata", "d13lab-faults.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -373,6 +375,7 @@ func TestD13LabConsole(t *testing.T) {
 // d13lab.sh makes worker-c before the cuts, runs every cut of the run as
 // one g0run faults plan, and joins worker-c as worker-a inside T1.
 func TestD13LabJoin(t *testing.T) {
+	t.Parallel()
 	out, calls, err := runD13Lab(t, "D13_VARIANT=node-kept")
 	if err != nil {
 		t.Fatalf("d13lab.sh: %v\ncalls:\n%s", err, calls)
@@ -436,6 +439,7 @@ func TestD13LabFenceFails(t *testing.T) {
 // record before and after relay-1's Pod is deleted with force, and leaves
 // what the D13 judge reads.
 func TestD13LabFence(t *testing.T) {
+	t.Parallel()
 	out, calls, err := runD13Lab(t, "D13_VARIANT=node-kept")
 	if err != nil {
 		t.Fatalf("d13lab.sh: %v\ncalls:\n%s", err, calls)
@@ -478,6 +482,7 @@ func TestD13LabFence(t *testing.T) {
 // A watch that ended early leaves no watch-whole, also after the exit
 // trap stops the watches a second time.
 func TestD13LabWatchEnded(t *testing.T) {
+	t.Parallel()
 	out, calls, err := runD13Lab(t, "D13_VARIANT=node-kept", "FAKE_WATCH_ENDS=1")
 	if err != nil {
 		t.Fatalf("d13lab.sh: %v\ncalls:\n%s", err, calls)
@@ -550,6 +555,7 @@ func TestD13LabTouchFails(t *testing.T) {
 // With relay-1's Pod gone after the fence, d13lab.sh transfers only once,
 // and the D13 judge voids d13-transfer.
 func TestD13LabRelayGone(t *testing.T) {
+	t.Parallel()
 	out, calls, err := runD13Lab(t, "D13_VARIANT=node-kept", "FAKE_RELAY_GONE=1")
 	if err != nil {
 		t.Fatalf("d13lab.sh: %v\ncalls:\n%s", err, calls)
@@ -575,6 +581,7 @@ func TestD13LabRelayUnread(t *testing.T) {
 // Without a second conflict after the join d13lab.sh goes on to the
 // fence and the transfers, with one conflict in eo-after-join.json.
 func TestD13LabOneConflict(t *testing.T) {
+	t.Parallel()
 	out, calls, err := runD13Lab(t, "D13_VARIANT=node-kept", "FAKE_ONE_CONFLICT=1", "D13_CONFLICT_WAIT=3", "FAKE_WAIT_SLEEPS=1")
 	if err != nil || strings.Count(calls, "dra-voip-plan transfer") != 2 {
 		t.Fatalf("d13lab.sh: %v; want no error and two transfers\ncalls:\n%s", err, calls)
@@ -606,6 +613,7 @@ func TestD13LabWaits(t *testing.T) {
 // d13lab.sh transfers the second time only once a get of relay-1's Pod
 // finds it gone after the delete, not when the get fails or finds it.
 func TestD13LabDeleteErr(t *testing.T) {
+	t.Parallel()
 	_, calls, err := runD13Lab(t, "D13_VARIANT=node-kept", "FAKE_DELETE_ERR=1")
 	if err != nil {
 		t.Fatalf("d13lab.sh: %v\ncalls:\n%s", err, calls)
@@ -621,6 +629,7 @@ func TestD13LabDeleteErr(t *testing.T) {
 // dra-voip-node Pod is gone, which the D13 judge reads as such, and fails
 // when the get fails.
 func TestD13LabOldPod(t *testing.T) {
+	t.Parallel()
 	out, calls, err := runD13Lab(t, "D13_VARIANT=node-kept", "FAKE_OLD_POD=gone")
 	if b, rerr := os.ReadFile(filepath.Join(out, "old-node-pod.json")); err != nil || rerr != nil || len(b) != 0 {
 		t.Errorf("d13lab.sh with the old Pod gone: error %v, old-node-pod.json %q, %v; want no error and an empty file\ncalls:\n%s", err, b, rerr, calls)
@@ -649,6 +658,7 @@ func TestD13LabOldPod(t *testing.T) {
 // d13lab.sh fails when ssh gives no list of dra-voip-node containers, on
 // worker-a before the fence or on worker-c at the end.
 func TestD13LabNoNodeLogs(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, env string
 		fenced    bool
@@ -669,6 +679,7 @@ func TestD13LabNoNodeLogs(t *testing.T) {
 // In node-deleted d13lab.sh deletes Node worker-a in T1 and waits for
 // PodGC to delete the old dra-voip-node Pod before the join.
 func TestD13LabNodeDeleted(t *testing.T) {
+	t.Parallel()
 	out, calls, err := runD13Lab(t, "D13_VARIANT=node-deleted")
 	if err != nil {
 		t.Fatalf("d13lab.sh: %v\ncalls:\n%s", err, calls)
@@ -701,6 +712,7 @@ func TestD13LabNodeDeleted(t *testing.T) {
 // In fast-rejoin d13lab.sh deletes Node worker-a in T1 and worker-c joins
 // at once.
 func TestD13LabFastRejoin(t *testing.T) {
+	t.Parallel()
 	out, calls, err := runD13Lab(t, "D13_VARIANT=fast-rejoin")
 	if err != nil {
 		t.Fatalf("d13lab.sh: %v\ncalls:\n%s", err, calls)
@@ -716,6 +728,7 @@ func TestD13LabFastRejoin(t *testing.T) {
 
 // In old-back d13lab.sh has no T2 and fences worker-a at 900 s.
 func TestD13LabOldBack(t *testing.T) {
+	t.Parallel()
 	out, calls, err := runD13Lab(t, "D13_VARIANT=old-back")
 	if err != nil {
 		t.Fatalf("d13lab.sh: %v\ncalls:\n%s", err, calls)
@@ -761,6 +774,7 @@ func TestD13LabPodGCLate(t *testing.T) {
 // A dra-voip-node container that starts on the old machine after the
 // follows began is read at 720 s.
 func TestD13LabNewOldPod(t *testing.T) {
+	t.Parallel()
 	out, calls, err := runD13Lab(t, "D13_VARIANT=node-deleted", "FAKE_NEW_POD=1")
 	if err != nil {
 		t.Fatalf("d13lab.sh: %v\ncalls:\n%s", err, calls)
@@ -808,6 +822,7 @@ func TestD13LabFollowDrop(t *testing.T) {
 // The follows of two containers of one Pod that write at once each go to
 // that container's log.
 func TestD13LabTwoContainers(t *testing.T) {
+	t.Parallel()
 	out, calls, err := runD13Lab(t, "D13_VARIANT=node-kept", "FAKE_FOLLOW=two")
 	if err != nil {
 		t.Fatalf("d13lab.sh: %v\ncalls:\n%s", err, calls)
@@ -847,6 +862,7 @@ func TestD13LabFollowStopped(t *testing.T) {
 // After a follow that ended at its timeout, the Pod's log holds what
 // crictl logs without -f printed.
 func TestD13LabFollowTimeout(t *testing.T) {
+	t.Parallel()
 	out, calls, err := runD13Lab(t, "D13_VARIANT=node-kept", "FAKE_FOLLOW=timeout")
 	if err != nil {
 		t.Fatalf("d13lab.sh: %v\ncalls:\n%s", err, calls)
@@ -858,6 +874,7 @@ func TestD13LabFollowTimeout(t *testing.T) {
 
 // When worker-a answers only after 720 s, d13lab.sh follows for 1 s.
 func TestD13LabFollowLate(t *testing.T) {
+	t.Parallel()
 	_, calls, err := runD13Lab(t, "D13_VARIANT=node-kept", "FAKE_LATE=1")
 	if err != nil || !strings.Contains(calls, "sudo timeout 1 crictl logs -f c1 2>&1\n") {
 		t.Errorf("d13lab.sh after 720 s: error %v, calls\n%s\nwant no error and a follow of 1 s", err, calls)

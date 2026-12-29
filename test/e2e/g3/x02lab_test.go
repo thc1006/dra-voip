@@ -104,6 +104,7 @@ until grep -q "\"step\":$n,\"sessions\":$n," "${o%/*}/looks.jsonl" || [ $i = 100
 }
 
 func TestX02Lab(t *testing.T) {
+	t.Parallel()
 	out, calls, err := runX02Lab(t)
 	want := []string{"ssh dravoip@10.78.0.21 sudo podman load", "ssh dravoip@10.78.0.22 sudo podman load",
 		"ssh dravoip@10.78.0.22 sudo podman run -d --name dravoip-load-uas", "create -f -", "g0run lab variant -case M01 -purpose check",
@@ -153,6 +154,7 @@ func TestX02Lab(t *testing.T) {
 
 // A failed call fails X02 also when the reads after it failed.
 func TestX02LabUnread(t *testing.T) {
+	t.Parallel()
 	out, _, err := runX02Lab(t, "unread")
 	if err != nil {
 		t.Fatal(err)
@@ -168,6 +170,7 @@ func TestX02LabUnread(t *testing.T) {
 
 // A run whose UAS on ua-2 has ended stops before it records a step.
 func TestX02LabUASEnded(t *testing.T) {
+	t.Parallel()
 	out, _, err := runX02Lab(t, "uas-ended")
 	if _, serr := os.Stat(filepath.Join(out, "step-10.json")); err == nil || serr == nil {
 		t.Errorf("x02lab.sh without a UAS: %v, step-10.json: %v; want both to fail", err, serr)

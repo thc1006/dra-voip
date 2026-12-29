@@ -285,6 +285,7 @@ func TestF02LabCut(t *testing.T) {
 // their status and wherever it is, and says so when there was none or no
 // probe at all.
 func TestF02LabProbes(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ name, probes, want string }{
 		{name: "longest first", probes: "0 124 124 0 1", want: "API server unreachable in 2 probes, 2026-12-21T00:00:01Z to 2026-12-21T00:00:02Z"},
 		{name: "longest last", probes: "0 124 0 1 124", want: "API server unreachable in 2 probes, 2026-12-21T00:00:03Z to 2026-12-21T00:00:04Z"},
@@ -387,6 +388,7 @@ func TestF02LabNoAPIServer(t *testing.T) {
 // out-of-service taint evicted it; F02's driver layer then holds as a
 // declared limit.
 func TestF02LabVariants(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ variant, step, nodeLog string }{
 		{variant: "force-delete", step: "delete -n voip-ns1 pod relay-a --grace-period=0 --force", nodeLog: "log of pod/node-a\n"},
 		{variant: "out-of-service", step: "taint node worker-a node.kubernetes.io/out-of-service=nodeshutdown:NoExecute", nodeLog: nodeCopy + "two parts\n"},
@@ -453,6 +455,7 @@ func TestF02LabWatchEnded(t *testing.T) {
 // worker-a, and stops before the cut when it finds none or two, no file, or
 // a file that worker-a does not hold open.
 func TestF02LabNodeContainer(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ name, env, want string }{
 		{"none", "FAKE_NODE_CONTAINERS=", "not one dra-voip-node container on worker-a"},
 		{"two", "FAKE_NODE_CONTAINERS=c0ffee\nbeef", "not one dra-voip-node container on worker-a"},
@@ -493,6 +496,7 @@ func TestF02LabCopyFails(t *testing.T) {
 // Node worker-a again. A failed restart and an INT, TERM or HUP during it
 // stop neither, nor does an API server that no longer answers.
 func TestF02LabCutFailed(t *testing.T) {
+	t.Parallel()
 	stop := "ssh sudo systemctl stop g3-heartbeat g3-api; sudo systemctl stop g3-node-log\n"
 	restarted := []string{"ssh true\n", "ssh true\n", "ssh sudo systemctl restart kubelet",
 		"ssh sudo systemctl kill --signal CONT kubelet", "out-of-service-", "f02-binder.yaml", stop}
@@ -631,6 +635,7 @@ const endRelayA = "delete -n voip-ns1 pod relay-a --wait=false"
 // force inside the cut, and in claim it deletes relay-a's claim there and
 // its Pod after the window, and waits for relay-a's end.
 func TestF03Lab(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		variant string
 		want    []string

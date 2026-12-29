@@ -33,6 +33,7 @@ import (
 // replica 2, it notes when it stopped waiting, and probes on only if
 // replica 2 is Ready.
 func TestB02KubeVoIPLab(t *testing.T) {
+	t.Parallel()
 	const login = " -registrar 10.77.0.240 -realm home -password pw -number "
 	for _, tc := range []struct {
 		arm, patch string

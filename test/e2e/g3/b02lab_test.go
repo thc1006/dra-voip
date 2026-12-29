@@ -124,6 +124,7 @@ func checkPlan(t *testing.T, out, arm string) {
 // on worker-a, probes on until one went through it, here once eight are
 // listed, and ends the call before it reads the times.
 func TestB02Lab(t *testing.T) {
+	t.Parallel()
 	out, calls, err := runB02Lab(t, true, true, "B02_FIRST=8")
 	if err != nil {
 		t.Fatalf("b02lab.sh: %v", err)
@@ -161,6 +162,7 @@ func TestB02Lab(t *testing.T) {
 // A relay-3 that got a block and did not come still leaves the evidence
 // for the judge, with the time at which the driver gave up.
 func TestB02LabNotReady(t *testing.T) {
+	t.Parallel()
 	out, calls, err := runB02Lab(t, false, false)
 	if err != nil {
 		t.Fatalf("b02lab.sh: %v", err)
@@ -187,6 +189,7 @@ func TestB02LabNotReady(t *testing.T) {
 // once relay-3 is up, or probes for B02_LIMIT seconds, and still leaves the
 // evidence.
 func TestB02LabNoneThrough(t *testing.T) {
+	t.Parallel()
 	for _, limit := range []string{"B02_PROBES=12", "B02_LIMIT=8"} {
 		out, calls, err := runB02Lab(t, true, true, "B02_FIRST=99", "B02_BEFORE=6", limit)
 		if err != nil {
@@ -254,6 +257,7 @@ func TestB02LabNoCandidate(t *testing.T) {
 // With B01_ARM=baseline the driver takes relay-3's grant and block from its
 // Pod and asks for no claim.
 func TestB01LabBaseline(t *testing.T) {
+	t.Parallel()
 	out, calls, err := runB02Lab(t, true, true, "B01_ARM=baseline")
 	if err != nil {
 		t.Fatalf("b02lab.sh: %v", err)
