@@ -23,12 +23,14 @@ import (
 	"fmt"
 	"net/netip"
 	"regexp"
+	"slices"
 
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/sipmsg"
 )
 
-// Keys are master keys by the address whose SRTP and SRTCP they protect.
+// Keys are master keys by the address whose SRTP and SRTCP they protect. An
+// address may have several, one after the other, which Open tries in turn.
 type Keys map[netip.AddrPort][]byte
 
 var sdesKey = regexp.MustCompile(`(?im)^a=crypto:\d+ AES_CM_128_HMAC_SHA1_80 inline:([A-Za-z0-9+/]{40})`)
@@ -84,17 +86,23 @@ type stream struct {
 }
 
 // Open returns udps with each packet from an address of keys decrypted,
-// and apart from them those with a wrong tag and the replays.
+// and apart from them those with a wrong tag and the replays. A DTLS record
+// has no tag. From an address whose key is nil, not known, it returns the
+// SRTP as it is, whose headers are in the clear, and nothing else.
 func Open(udps []capture.UDP, keys Keys) ([]capture.UDP, []Dropped, error) {
-	ctxs := map[netip.AddrPort]*Context{}
+	ctxs := map[netip.AddrPort][]*Context{}
 	for at, k := range keys {
-		c, err := New(k)
-		if err != nil {
-			return nil, nil, err
+		ctxs[at] = nil
+		for master := range slices.Chunk(k, KeyLen) {
+			c, err := New(master)
+			if err != nil {
+				return nil, nil, err
+			}
+			ctxs[at] = append(ctxs[at], c)
 		}
-		ctxs[at] = c
 	}
 	type key struct {
+		c        *Context
 		src, dst netip.AddrPort
 		ssrc     string
 		rtcp     bool
@@ -103,32 +111,40 @@ func Open(udps []capture.UDP, keys Keys) ([]capture.UDP, []Dropped, error) {
 	var out []capture.UDP
 	var dropped []Dropped
 	for _, u := range udps {
-		c := ctxs[u.Src]
-		if c == nil {
-			out = append(out, u)
+		cs, ok := ctxs[u.Src]
+		if len(cs) == 0 {
+			// RFC 7983: a first byte of 128 to 191 is SRTP or SRTCP.
+			if !ok || len(u.Payload) > 0 && u.Payload[0]>>6 == 2 && !isRTCP(u.Payload) {
+				out = append(out, u)
+			}
 			continue
 		}
 		if len(u.Payload) < 12 {
 			dropped = append(dropped, Dropped{UDP: u})
 			continue
 		}
-		k := key{u.Src, u.Dst, string(u.Payload[8:12]), isRTCP(u.Payload)}
+		k := key{src: u.Src, dst: u.Dst, ssrc: string(u.Payload[8:12]), rtcp: isRTCP(u.Payload)}
 		if k.rtcp {
 			k.ssrc = string(u.Payload[4:8])
 		}
-		s := streams[k]
-		if s == nil {
-			s = &stream{seen: map[uint64]bool{}}
-			streams[k] = s
-		}
+		var s *stream
 		var pkt []byte
 		var index uint64
 		var err error
-		if k.rtcp {
-			pkt, index, err = c.unprotectRTCP(u.Payload)
-		} else {
-			index = s.index(binary.BigEndian.Uint16(u.Payload[2:]))
-			pkt, err = c.Unprotect(u.Payload, uint32(index>>16))
+		for _, k.c = range cs {
+			if s = streams[k]; s == nil {
+				s = &stream{seen: map[uint64]bool{}}
+				streams[k] = s
+			}
+			if k.rtcp {
+				pkt, index, err = k.c.unprotectRTCP(u.Payload)
+			} else {
+				index = s.index(binary.BigEndian.Uint16(u.Payload[2:]))
+				pkt, err = k.c.Unprotect(u.Payload, uint32(index>>16))
+			}
+			if err == nil {
+				break
+			}
 		}
 		if err != nil || s.seen[index] {
 			dropped = append(dropped, Dropped{u, err == nil})

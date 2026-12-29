@@ -88,6 +88,47 @@ func TestOpen(t *testing.T) {
 	}
 }
 
+// Open reads an address's packets under each of its keys, and takes the same
+// index under another key for no copy.
+func TestOpenTwoKeys(t *testing.T) {
+	first := unhex(t, libsrtpKey)
+	second := append([]byte{1}, first[1:]...)
+	var udps []capture.UDP
+	for i, master := range [][]byte{second, first, first, second, append([]byte{2}, first[1:]...)} {
+		c, err := New(master)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, err := c.Protect(rtpPkt(1, byte(i)), 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		udps = append(udps, capture.UDP{Src: uaAddr, Dst: relayAddr, Payload: p})
+	}
+	out, dropped, err := Open(udps, Keys{uaAddr: slices.Concat(first, second)})
+	if err != nil || len(out) != 2 || !bytes.Equal(out[0].Payload, rtpPkt(1, 0)) || !bytes.Equal(out[1].Payload, rtpPkt(1, 1)) {
+		t.Errorf("Open = %v, %v; want the first packet of each key", out, err)
+	}
+	if len(dropped) != 3 || !dropped[0].Replay || !dropped[1].Replay || dropped[2].Replay {
+		t.Errorf("dropped %+v, want two copies and one of another key", dropped)
+	}
+	if _, _, err := Open(udps, Keys{uaAddr: first[1:]}); err == nil {
+		t.Error("Open took a key of 29 bytes")
+	}
+}
+
+// Of an address whose key is not known, Open keeps the SRTP alone.
+func TestOpenUnknownKey(t *testing.T) {
+	var udps []capture.UDP
+	for _, p := range [][]byte{{22, 254, 253, 0}, rtpPkt(1, 5), unhex(t, libsrtcpProt), {}} {
+		udps = append(udps, capture.UDP{Src: uaAddr, Dst: relayAddr, Payload: p})
+	}
+	out, dropped, err := Open(udps, Keys{uaAddr: nil})
+	if err != nil || len(dropped) > 0 || len(out) != 1 || !bytes.Equal(out[0].Payload, udps[1].Payload) {
+		t.Errorf("Open = %v, %v, %v; want the SRTP packet", out, dropped, err)
+	}
+}
+
 func TestSDESKeys(t *testing.T) {
 	a, b := bytes.Repeat([]byte{1}, KeyLen), bytes.Repeat([]byte{2}, KeyLen)
 	invite := func(master []byte, more string) capture.UDP {
