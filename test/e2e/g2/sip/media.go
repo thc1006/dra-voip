@@ -152,6 +152,7 @@ type Way struct {
 	Pauses       bool          // Sender sends nothing in the hold: see unseenHold
 	HoldLog      []SIPLine     // ua-a's log, as far as it can be read
 	Covers       time.Time     // the SIP capture's last packet, or zero if its file or tcpdump shows a loss
+	NoEnd        bool          // the capture lacks the call's end, so the sender or a hold may have gone on or not
 	held         []gap         // the planned holds, which Gaps sets
 	apart        bool          // the times of a log and the capture cannot be compared
 	unseen       gap           // where the hold may be if the capture does not prove it, which Gaps sets
@@ -202,15 +203,19 @@ func (w Way) lastSeen(ps []Packet, dst netip.AddrPort) time.Time {
 // from to to, and in in, the receiving UA's log, from from to end, where
 // the log ends. Each counts: a late read can shorten the relay's gap in
 // the log. The time of a planned hold is not judged, only the way of the
-// SDP that ends it.
+// SDP that ends it, up to to. Gaps count only up to LastSent.
 func (w Way) Gaps(in []Packet, from, end, to time.Time) (fails, voids []string) {
+	last := w.LastSent(to)
 	w.held, fails, voids = w.holds(to)
 	w.unseen, w.doubt = w.unseenHold(to)
 	known := w.Up.IsValid() && w.Down.IsValid()
 	if !known {
 		voids = append(voids, "the relay's address is not known")
 	}
-	for _, h := range append(slices.Clone(w.held), gap{to, to}) {
+	for _, h := range append(slices.Clone(w.held), gap{last, last}) {
+		if h.from.After(last) {
+			h.from = last
+		}
 		if from.Before(h.from) {
 			if known {
 				f, v := w.relayGaps(in, from, h.from)
@@ -312,8 +317,9 @@ const holdSlack = 500 * time.Millisecond
 // that HoldLog lacks is that of the capture's first message of the hold, or
 // of the sender's 200 to the resume. Without that either, h starts before
 // the call, or ends at to. h is empty if the sender does not pause, if the
-// capture covers h or shows that the hold or its resume reached the sender
-// changed, or if HoldLog or the capture shows that one of them was refused.
+// capture is whole up to the call's end, covers h, or shows that the hold or
+// its resume reached the sender changed, or if HoldLog or the capture shows
+// that one of them was refused.
 func (w Way) unseenHold(to time.Time) (h gap, why string) {
 	if !w.Pauses {
 		return gap{}, ""
@@ -369,13 +375,43 @@ func (w Way) unseenHold(to time.Time) (h gap, why string) {
 	if !end.IsZero() {
 		h.to = end.Add(holdSlack)
 	}
+	open := w.NoEnd && !start.IsZero() && end.IsZero() // to is not its end
 	switch {
-	case w.Covers.After(h.to):
+	case w.Lost == "" && !w.NoEnd, w.Covers.After(h.to) && !open:
 		return gap{}, ""
 	case missing != nil:
 		return h, where + ", and the bridge capture lacks " + strings.Join(missing, ", ")
 	}
 	return h, where + ", and the bridge capture may not cover it"
+}
+
+// inUnseenHold reports whether g may be the silence of a hold that the
+// capture does not prove: the sender has one over MaxGap in g that is at
+// most MaxGap shorter.
+func (w Way) inUnseenHold(up []Packet, g gap) bool {
+	return !g.from.Before(w.unseen.from) && !g.to.After(w.unseen.to) && slices.ContainsFunc(gaps(up, g.from, g.to), func(p gap) bool {
+		return g.to.Sub(g.from)-p.to.Sub(p.from) <= MaxGap
+	})
+}
+
+// LastSent returns when the sender sent the relay its last packet until to,
+// if the capture is whole but for the call's end: the sender may have ended
+// the call then. It returns to if not, or if the sender sent none, or if a
+// message told it to stop that the peer had not sent so.
+func (w Way) LastSent(to time.Time) time.Time {
+	if !w.NoEnd || w.Lost != "" {
+		return to
+	}
+	last := to
+	for _, p := range w.packets(w.Up) {
+		if !p.At.After(to) {
+			last = p.At
+		}
+	}
+	if told, _ := w.told(gap{last, to}); told != "" {
+		return to
+	}
+	return last
 }
 
 // sends returns when the sender first sent media between from and to, or
@@ -450,6 +486,9 @@ func (w Way) resumed(m sipmsg.Message, sent string, at time.Time) (end time.Time
 	if w.Lost != "" {
 		return end, nil, []string{why + ", which did not reach it, but " + w.Lost}
 	}
+	if !w.Covers.IsZero() && !w.Covers.After(at.Add(MaxGap)) {
+		return end, nil, []string{why + ", which did not reach it, but the capture ends there"}
+	}
 	return end, []string{why + ", which did not reach it"}, nil
 }
 
@@ -486,7 +525,8 @@ func (w Way) unchanged(m sipmsg.Message, got string, at time.Time) bool {
 }
 
 // relayGaps fails each gap in what the relay sent, unless the sender sent
-// nothing either, untold, or the capture is not whole; the gap is then void.
+// nothing either, untold, or in a hold that the capture does not prove, or
+// the capture is not whole; the gap is then void.
 func (w Way) relayGaps(in []Packet, from, to time.Time) (fails, voids []string) {
 	up, down := w.packets(w.Up), w.packets(w.Down)
 	relayed := sent(down)
@@ -514,6 +554,8 @@ func (w Way) relayGaps(in []Packet, from, to time.Time) (fails, voids []string) 
 				continue
 			}
 			voids = append(voids, fmt.Sprintf("%s, but %s sent the relay %v%s", why, w.Sender, pause, note))
+		case w.inUnseenHold(up, g):
+			voids = append(voids, why+", "+w.doubt)
 		default:
 			fails = append(fails, why)
 		}
@@ -551,11 +593,8 @@ func (w Way) logGaps(in []Packet, from, end time.Time) (fails, voids []string) {
 				}
 			}
 		}
-		silent := slices.ContainsFunc(gaps(up, g.from, g.to), func(p gap) bool {
-			return g.to.Sub(g.from)-p.to.Sub(p.from) <= MaxGap
-		})
 		switch {
-		case !g.from.Before(w.unseen.from) && !g.to.After(w.unseen.to) && silent:
+		case w.inUnseenHold(up, g):
 			voids = append(voids, fmt.Sprintf("%v, %s", g, w.doubt))
 		case w.Lost != "" || between == nil || relayGap:
 			fails = append(fails, g.String()+w.unproven(up, g))
