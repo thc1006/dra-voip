@@ -322,8 +322,8 @@ func callSet(dir, name string) (int, error) {
 
 // NewRelayCall judges what d12lab.sh left in dir of the call after the
 // window: d12-served, the call went to the set of the relay that took
-// relay-x's place, and d12-call, the call lost nothing. voids are why
-// install.txt cannot be read.
+// relay-x's place, and d12-call, the call passes M01's oracle and lost
+// nothing. voids are why install.txt cannot be read.
 func NewRelayCall(r Refused, dir string, voids []string) []g1.Observation {
 	if _, err := os.Stat(filepath.Join(dir, "relay.exit")); err == nil {
 		fails, why := noCandidate(r, dir)
@@ -359,10 +359,25 @@ func NewRelayCall(r Refused, dir string, voids []string) []g1.Observation {
 		voids = append(voids, fmt.Sprintf("the call of run.json began at %s, before the window's end at %s", call.Start, end))
 	}
 	served := g1.NewObservation("d12-served", fails, voids)
-	if cerr != nil {
-		return []g1.Observation{served, g1.NewObservation("d12-call", nil, []string{cerr.Error()})}
+	call, fails, voids = judgeM01(filepath.Join(dir, "call"))
+	lost, unknown := lostPackets(call)
+	if why := lossUnknown(call); why != nil {
+		lost, unknown = nil, slices.Concat(unknown, lost, why)
 	}
-	return []g1.Observation{served, lossless("d12-call", call)}
+	return []g1.Observation{served, g1.NewObservation("d12-call", append(fails, lost...), append(voids, unknown...))}
+}
+
+// lossUnknown says why call's loss counts cannot be used: they come from
+// the bridge's capture alone, and it is not whole.
+func lossUnknown(call runjson.Run) []string {
+	i := slices.IndexFunc(call.CaptureHealth, func(h runjson.CaptureHealth) bool { return h.Capture == "bridge" })
+	if i < 0 {
+		return []string{"the call has no capture of the bridge"}
+	}
+	if h := call.CaptureHealth[i]; !h.Ready.OK || !h.Stop.OK || !h.Drops.OK {
+		return []string{"the capture of the bridge is not whole"}
+	}
+	return nil
 }
 
 // callDue reports whether the run in dir had to call: hack/lab/g3.sh

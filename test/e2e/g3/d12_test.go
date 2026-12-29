@@ -423,18 +423,26 @@ func TestSafeRefusalFailedAndCut(t *testing.T) {
 }
 
 // On the G2 path of the lab D12 is judged by the call after the window too,
-// whose files say which set was a candidate and what the call lost.
+// whose files say which set was a candidate, what M01's oracle says of the
+// call and what it lost.
 const (
-	d12Call = `{"start": "%s", "smoke": [{"name": "tone", "ok": true}], "directions": [{"loss": {"endToEnd": {"denominator": 10, "lost": %d}}}, {"loss": {"endToEnd": {"denominator": 10, "lost": 0}}}]}`
+	d12Call = `{"caseID": "M01", "start": "%s", "verdict": {"value": "PASS"}, "captureHealth": [{"capture": "tap-lm-worker-a"}, {"capture": "bridge", "ready": {"ok": true}, "stop": {"ok": true}, "drops": {"ok": true}}, {"capture": "tap-lm-ua-2", "ready": {"ok": true}, "stop": {"ok": true}, "drops": {"ok": true}}], "directions": [{"loss": {"endToEnd": {"denominator": 10, "lost": %d}}}, {"loss": {"endToEnd": {"denominator": 10, "lost": 0}}}]}`
 	d12Set  = `{"spec": {"setID": %d, "claimUID": "%s", "candidate": %t}}`
 )
 
 func d12Sets(items ...string) string { return `{"items": [` + strings.Join(items, ",") + `]}` }
 
 // writeD12Call writes a run of d12lab.sh with r, and with a call through
-// relay-x.2 that lost nothing, but for files.
+// relay-x.2 that passes and lost nothing, but for files. Until the test
+// ends, the oracle's judgment of the call is what its run.json has.
 func writeD12Call(t *testing.T, r Refused, files map[string]string) string {
 	t.Helper()
+	old := judgeCheck
+	t.Cleanup(func() { judgeCheck = old })
+	judgeCheck = func(dir string) (run runjson.Run, err error) {
+		err = readJSON(filepath.Join(dir, "run.json"), &run)
+		return run, err
+	}
 	c2, c3 := "c2", "c3"
 	next := corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "relay-x.2", UID: "p2"}}
 	next.Status.ResourceClaimStatuses = []corev1.PodResourceClaimStatus{{ResourceClaimName: &c2}}
@@ -519,6 +527,12 @@ func TestD12ServedCutWatch(t *testing.T) {
 func TestD12Call(t *testing.T) {
 	const call, set, after = d12Call, d12Set, "1970-01-01T00:05:00Z"
 	whole, lossy := fmt.Sprintf(call, after, 0), fmt.Sprintf(call, after, 1)
+	judged := func(verdict string) string { return strings.Replace(whole, "PASS", verdict, 1) }
+	// cut is run with the health check of the capture failed.
+	cut := func(run, capture, check string) string {
+		head, tail, _ := strings.Cut(run, `"`+capture+`"`)
+		return head + `"` + capture + `"` + strings.Replace(tail, `"`+check+`": {"ok": true}`, `"`+check+`": {"ok": false}`, 1)
+	}
 	sets := d12Sets
 	served := sets(fmt.Sprintf(set, 1, "u2", true), fmt.Sprintf(set, 2, "", false))
 	refusedSet := sets(fmt.Sprintf(set, 1, "u2", true), fmt.Sprintf(set, 2, "u1", false))
@@ -531,6 +545,22 @@ func TestD12Call(t *testing.T) {
 	}{
 		{"a call through the new relay", nil, results{"holds", "holds"}},
 		{"a lost packet", map[string]string{"call/run.json": lossy}, results{"holds", "fail"}},
+		{"a call that fails the oracle", map[string]string{"call/run.json": judged("FAIL")}, results{"holds", "fail"}},
+		{"a call that fails the oracle, the sets cut", map[string]string{"call-setauthorities.json": served[:20], "call/run.json": judged("FAIL")}, results{"void", "fail"}},
+		{"a call that the oracle cannot judge", map[string]string{"call/run.json": judged("INVALID")}, results{"holds", "void"}},
+		{"a lost packet, no verdict of the oracle", map[string]string{"call/run.json": strings.Replace(lossy, "PASS", "INVALID", 1)}, results{"holds", "fail"}},
+		{"a call without a loss count", map[string]string{"call/run.json": strings.Replace(whole, `"denominator": 10`, `"denominator": 0`, 1)}, results{"holds", "void"}},
+		{"a lost packet, the bridge's capture with drops", map[string]string{"call/run.json": cut(lossy, "bridge", "drops")}, results{"holds", "void"}},
+		{"a lost packet, the bridge's capture with drops, no verdict of the oracle", map[string]string{"call/run.json": strings.Replace(cut(lossy, "bridge", "drops"), "PASS", "INVALID", 1)}, results{"holds", "void"}},
+		{"a lost packet, the bridge's capture not ready", map[string]string{"call/run.json": cut(lossy, "bridge", "ready")}, results{"holds", "void"}},
+		{"a lost packet, the bridge's capture stopped early", map[string]string{"call/run.json": cut(lossy, "bridge", "stop")}, results{"holds", "void"}},
+		{"a lost packet, a UA's tap with drops", map[string]string{"call/run.json": cut(lossy, "tap-lm-ua-2", "drops")}, results{"holds", "fail"}},
+		{"a lost packet, a UA's tap with drops, no verdict of the oracle", map[string]string{"call/run.json": strings.Replace(cut(lossy, "tap-lm-ua-2", "drops"), "PASS", "INVALID", 1)}, results{"holds", "fail"}},
+		{"no lost packet, the bridge's capture with drops", map[string]string{"call/run.json": cut(whole, "bridge", "drops")}, results{"holds", "void"}},
+		{"no lost packet, no capture of the bridge", map[string]string{"call/run.json": strings.Replace(whole, `"bridge"`, `"tap-lm-cp"`, 1)}, results{"holds", "void"}},
+		{"a call that fails the oracle, the bridge's capture with drops", map[string]string{"call/run.json": cut(judged("FAIL"), "bridge", "drops")}, results{"holds", "fail"}},
+		{"a call of another case that fails the oracle", map[string]string{"call/run.json": strings.Replace(judged("FAIL"), "M01", "M02", 1)}, results{"holds", "void"}},
+		{"a call of another case", map[string]string{"call/run.json": strings.Replace(whole, "M01", "M02", 1)}, results{"holds", "void"}},
 		{"a lost packet, the sets cut", map[string]string{"call-setauthorities.json": served[:20], "call/run.json": lossy}, results{"void", "fail"}},
 		{"a set of the refused claim", map[string]string{"call-setauthorities.json": refusedSet}, results{"fail", "holds"}},
 		{"a set of the refused claim, the call cut", map[string]string{"call-setauthorities.json": refusedSet, "call/run.json": whole[:20]}, results{"fail", "void"}},

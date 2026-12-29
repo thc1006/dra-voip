@@ -24,10 +24,10 @@
 # UID is unprepared through dra-voip-node's plugin socket with STAGE's
 # bin/prepare. Then kubelet goes on, worker-b is uncordoned, and the run
 # watches voip-ns1 for D12_WINDOW seconds, 240 by default. After the
-# window, an oracle call of 20 s goes through the relay that took
-# relay-x's place; without one that is a candidate within D12_CANDIDATE
-# seconds, 120 by default, there is no call, and OUT_DIR gets relay.exit
-# and the Pods, claims and SetAuthorities read then.
+# window, M01's call of 20 s, a check by the approved oracle, goes through
+# the relay that took relay-x's place; without one that is a candidate
+# within D12_CANDIDATE seconds, 120 by default, there is no call, and
+# OUT_DIR gets relay.exit and the Pods, claims and SetAuthorities read then.
 # OUT_DIR gets what go run ./test/e2e/g3/cmd/judge D12 OUT_DIR reads.
 
 set -o errexit -o nounset -o pipefail
@@ -93,7 +93,7 @@ node_log worker-a --all-containers >"$out/node-after.log"
 
 log "the call"
 if wait_for "${D12_CANDIDATE:-120}" replaced; then
-  g2_call call 20s
+  g2_call call 20s -case M01 -purpose check -oracle "$approved_oracle"
 else
   k get -n "$ns" pods -o json >"$out/relay-pods.json"
   k get -n "$ns" resourceclaims -o json >"$out/relay-claims.json"
