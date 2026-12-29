@@ -2027,8 +2027,10 @@ func TestEpochGateUnofferedForgotten(t *testing.T) {
 	go func() { _ = serveNG(g, eg.backend.log, eg.deadline, eg.handle) }()
 
 	del := withKey(withKey(testOffer, "command", "delete"), "dra-request-id", "r2")
-	const again = unofferedFor - time.Second // when the second delete comes
-	const over = again + unofferedFor
+	const again = unofferedFor - time.Second          // when the second delete comes
+	const branch = again + unofferedFor - time.Second // when the branch delete comes
+	const over = branch + unofferedFor
+	bdel := withKey(withKey(del, "via-branch", testBranch), "dra-request-id", "r7")
 	for _, c := range []struct {
 		name  string
 		after time.Duration // since the start
@@ -2039,8 +2041,9 @@ func TestEpochGateUnofferedForgotten(t *testing.T) {
 	}{
 		{"delete", 0, del, "k1 d6:result2:oke", 1, 0},
 		{"delete again", again, withKey(del, "dra-request-id", "r4"), "k1 d6:result2:oke", 1, 0},
-		{"delete sent again", again, withKey(del, "dra-request-id", "r4"), "k1 d6:result2:oke", 1, 0},
 		{"offer after the first delete's time", unofferedFor, testOffer, refusal("k1", "offer for a call-id already deleted"), 1, 0},
+		{"branch delete", branch, bdel, "k1 d6:result2:oke", 1, 0},
+		{"branch delete sent again", branch, bdel, "k1 d6:result2:oke", 1, 0},
 		{"offer", over - time.Millisecond, testOffer, refusal("k1", "offer for a call-id already deleted"), 1, 0},
 		{"delete of another call", over, withKey(withKey(del, "call-id", "c9"), "dra-request-id", "r9"), "k1 d6:result2:oke", 1, 0},
 		{"offer once forgotten", over, testOffer, "k1 d6:result2:ok", 2, 1},
