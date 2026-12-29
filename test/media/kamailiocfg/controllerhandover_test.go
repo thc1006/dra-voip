@@ -44,8 +44,12 @@ const (
 	orderResumed = "resumed"
 	// The new leader wrote first.
 	orderAfter = "after"
+	// The API server took the write before the new term, and its reply is lost.
+	orderReplyLost = "reply-lost"
 	// The new leader has its term and has written nothing.
 	orderBefore = "before"
+	// As orderAfter, with Kamailio restarted before the new leader's write.
+	orderKamailioRestart = "kamailio-restart"
 )
 
 // handoverTest has one voip-controller that leads and one that stands by.
@@ -184,12 +188,15 @@ func (h *handoverTest) run(t *testing.T, order string, rng *rand.Rand) {
 		t.Fatalf("the old leader writes %+v, want candidate %t", stale.Spec, !want)
 	}
 	h.signal(t, old, syscall.SIGSTOP)
-	release := func(code int) {
+	release := func(reply bool, code int) {
 		t.Helper()
-		close(call.send)
+		call.send <- reply
 		if got := receive(t, call.code, "answer to the old leader's write"); got != code {
 			t.Errorf("the old leader's write of term %d got %d, want %d", stale.Spec.Term, got, code)
 		}
+	}
+	if order == orderReplyLost {
+		release(false, http.StatusOK)
 	}
 	if order != orderResumed {
 		h.nodeReady(t, want)
@@ -199,8 +206,21 @@ func (h *handoverTest) run(t *testing.T, order string, rng *rand.Rand) {
 		t.Fatalf("no voip-controller raised the term to %d in a minute", term)
 	}
 	time.Sleep(pause(rng, 3*time.Second)) //nolint:forbidigo // the run's random timing
-	if order == orderBefore {
-		release(http.StatusOK)
+	switch order {
+	case orderKamailioRestart:
+		h.k.restart()
+		h.tr.mu.Lock()
+		h.tr.spec = v1alpha1.SetAuthoritySpec{}
+		h.tr.mu.Unlock()
+		if !eventuallyWithin(30*time.Second, func() bool {
+			h.tr.mu.Lock()
+			defer h.tr.mu.Unlock()
+			return h.tr.term == term && h.tr.spec == before
+		}) {
+			t.Fatalf("the executor did not read %+v again after the restart", before)
+		}
+	case orderBefore:
+		release(true, http.StatusOK)
 		refused := fmt.Sprintf("set 7: refused term %d: the ControlTerm has %d", stale.Spec.Term, term)
 		if !eventuallyWithin(30*time.Second, func() bool {
 			h.tr.mu.Lock()
@@ -211,7 +231,7 @@ func (h *handoverTest) run(t *testing.T, order string, rng *rand.Rand) {
 		}
 	}
 	receive(t, first.held, "write of the new leader")
-	close(first.send)
+	first.send <- true
 	h.waitSet(t, term, want != (order == orderResumed))
 	if order == orderResumed {
 		h.nodeReady(t, want)
@@ -219,8 +239,8 @@ func (h *handoverTest) run(t *testing.T, order string, rng *rand.Rand) {
 		h.signal(t, old, syscall.SIGCONT)
 	}
 	time.Sleep(pause(rng, time.Second)) //nolint:forbidigo // the run's random timing
-	if order != orderBefore {
-		release(http.StatusConflict)
+	if order != orderReplyLost && order != orderBefore {
+		release(true, http.StatusConflict)
 	}
 	if order != orderResumed {
 		h.signal(t, old, syscall.SIGCONT)
@@ -235,7 +255,9 @@ func (h *handoverTest) run(t *testing.T, order string, rng *rand.Rand) {
 	}
 	h.tr.mu.Lock()
 	for _, w := range h.tr.wrote {
-		if w.term == term && w.spec.Term < term && w.value == candKey(stale.Spec) {
+		// After a restart the executor may write an old state that is no
+		// candidate, but not make the set a candidate with one.
+		if w.term == term && w.spec.Term < term && (w.value == candKey(stale.Spec) || before.Candidate && w.value == candKey(before)) {
 			t.Errorf("the executor wrote %q of term %d after it read term %d", w.value, w.spec.Term, w.term)
 		}
 	}
@@ -248,7 +270,7 @@ func (h *handoverTest) run(t *testing.T, order string, rng *rand.Rand) {
 }
 
 // TestControllerHandover hands Kamailio over between two voip-controller
-// processes, in sequence 1 of #2948 and in orders of X03, against
+// processes, in sequence 1 of #2948 and in the four orders of X03, against
 // kube-apiserver with the chart's RBAC and policies. Kamailio takes no
 // write of the old leader once the executor read the new term, and ends with
 // the new leader's membership.
@@ -277,7 +299,7 @@ func TestControllerHandover(t *testing.T) {
 	}
 	h.kamailioHas(t)
 
-	for i, order := range []string{orderResumed, orderAfter, orderBefore} {
+	for i, order := range []string{orderResumed, orderAfter, orderReplyLost, orderBefore, orderKamailioRestart} {
 		ok := t.Run(order, func(t *testing.T) {
 			for run := range runs {
 				h.run(t, order, rand.New(rand.NewPCG(seed, uint64(i*runs+run))))
