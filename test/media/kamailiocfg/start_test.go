@@ -158,18 +158,25 @@ var readSchema = sync.OnceValues(func() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	args := []string{"run", "--rm", "--pull=never", "--network", "none",
-		"--name", fmt.Sprintf("%sg2cfg-schema-%d", containers.Prefix, os.Getpid()),
+	name := fmt.Sprintf("%sg2cfg-schema-%d", containers.Prefix, os.Getpid())
+	args := []string{"run", "--rm", "--pull=never", "--network", "none", "--name", name,
 		"--label", "io.dravoip.tool=g2cfg-test", "--entrypoint", "cat", kamailiocfg.Image}
 	for _, f := range []string{"standard", "rtpengine", "dialog"} {
 		args = append(args, "/usr/share/kamailio/postgres/"+f+"-create.sql")
 	}
-	out, _, err := rt.Cmd(context.Background(), args...)
+	ctx, cancel := context.WithTimeout(context.Background(), dbLimit)
+	defer cancel()
+	out, stderr, err := rt.Cmd(ctx, args...)
+	if err != nil && ctx.Err() != nil {
+		// The container outlives a podman that was killed.
+		err = errors.Join(fmt.Errorf("no tables from the Kamailio image within %v: %w\n%s", dbLimit, err, stderr),
+			rt.Remove(context.Background(), name))
+	}
 	return out, err
 })
 
-// dbLimit bounds dataDir's run and the wait for a database to be ready,
-// which can each take over a minute on a busy host.
+// dbLimit bounds the runs of readSchema and dataDir and the wait for a
+// database to be ready, which can each take over a minute on a busy host.
 const dbLimit = 5 * time.Minute
 
 // dataDir makes a PostgreSQL data directory with the tables of g2.cfg, from
