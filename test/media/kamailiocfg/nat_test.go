@@ -193,7 +193,7 @@ func TestG2NatAliasReinvite(t *testing.T) {
 		k.settled(id)
 	}
 
-	caller, callee, id := newUA(t, "", ""), newRawUA(t), "nat-reinvite-callee"
+	caller, callee, id := newUA(t, "", offer), newRawUA(t), "nat-reinvite-callee"
 	caller.re.Store(200)
 	caller.send(k, inviteRequest(caller.addr, id, "callee@"+callee.addr, offer))
 	callee.reply(callee.next(t, "INVITE "), "200 OK", answerSDP)
@@ -238,7 +238,7 @@ func TestG2NatAliasReinvite(t *testing.T) {
 		}
 	}
 	c.post(msg + "Contact: <sip:caller@10.255.255.2:5060>\r\nContent-Type: application/sdp\r\n" +
-		"Content-Length: " + strconv.Itoa(len(held)) + "\r\n\r\n" + held)
+		"Content-Length: " + strconv.Itoa(len(offer)) + "\r\n\r\n" + offer)
 	uri = string(contactURI.FindSubmatch(ne.next(t, "SIP/2.0 200").b)[1])
 	if rec := k.record(c.id); !strings.Contains(uri, ";alias=") || rec["caal"] != "1" || rec["eaal"] != "" {
 		t.Errorf("caller's 200 to the callee's re-INVITE from behind a NAT: Contact at the callee %q, record %v; want an alias, caal 1 and no eaal", uri, rec)

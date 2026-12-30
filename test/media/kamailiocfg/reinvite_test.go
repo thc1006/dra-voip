@@ -20,6 +20,7 @@ package kamailiocfg_test
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/md5"
 	"crypto/sha256"
 	"encoding/base64"
@@ -127,7 +128,7 @@ type ua struct {
 	sdp   string
 	got   chan []byte
 	re    atomic.Int32
-	reSDP atomic.Pointer[string] // the SDP of a 2xx to a re-INVITE; held if nil
+	reSDP atomic.Pointer[string] // the SDP of a 2xx to a re-INVITE; if nil, sdp in recvonly, or held
 	bye   atomic.Int32
 	later chan func(status int)
 }
@@ -170,7 +171,7 @@ func newUAOn(t *testing.T, ip net.IP, tag, sdp string) *ua {
 					resp += l + "\r\n"
 				case "to":
 					if strings.Contains(l, ";tag=") {
-						status, sdp = int(u.re.Load()), held
+						status, sdp = int(u.re.Load()), cmp.Or(strings.Replace(u.sdp, "a=sendrecv", "a=recvonly", 1), held)
 						if s := u.reSDP.Load(); s != nil {
 							sdp = *s
 						}
@@ -427,7 +428,7 @@ func TestG2ReinviteSameAddress(t *testing.T) {
 		recv(t, b.got, "answer of "+step.name)
 	}
 
-	e, caller := newUA(t, "callee", answerSDP), newUA(t, "", "")
+	e, caller := newUA(t, "callee", answerSDP), newUA(t, "", offer)
 	caller.re.Store(200)
 	c = k.dial("callee-same-address", offer, e)
 	recv(t, b.got, "offer")
