@@ -53,7 +53,7 @@ type imageEntry struct {
 var (
 	digestRE  = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 	archiveRE = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*\.tar$`)
-	nameRE    = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
+	nameRE    = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]*$`)
 )
 
 // imagesDir holds images.json and the image archives.

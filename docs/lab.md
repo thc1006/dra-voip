@@ -298,7 +298,7 @@ them in its `build.json` and `images.json`.
 | cri-tools and kubernetes-cni | `1.38.0-1.1` and `1.9.1-1.1` |
 | flannel | v0.28.11 |
 | Kamailio | `ghcr.io/kamailio/kamailio-ci:6.1.6` |
-| RTPengine | mr26.0.1.33 |
+| RTPengine | mr26.0.1.33 and mr26.3.1.8 |
 | pjsua and pjsua-dtls | 2.18-35-g24abb067 |
 
 Each VM installs them on its first boot with
@@ -333,7 +333,7 @@ lab; another fails with `the lab is locked`.
 
 ### Image archives
 
-`labctl up` loads RTPengine into the workers, and pjsua and pjsua-dtls, the same with
+`labctl up` loads both RTPengines into the workers, and pjsua and pjsua-dtls, the same with
 OpenSSL, into the UA VMs, from archives in `dra-voip-lab/images` listed in `images.json`
 there.
 [hack/lab/images.sh](../hack/lab/images.sh) builds and saves the images on the
@@ -343,7 +343,7 @@ outside the clone, here `~/lab-images`. *Not yet run from this guide.*
 
 ```
 hack/lab/images.sh ~/lab-images
-scp ~/lab-images/rtpengine.tar ~/lab-images/pjsua.tar ~/lab-images/pjsua-dtls.tar ~/lab-images/images.json <lab-host>:dra-voip-lab/images/
+scp ~/lab-images/*.tar ~/lab-images/images.json <lab-host>:dra-voip-lab/images/
 ```
 
 Kamailio needs no archive: the build pulls it on `cp` by its digest.
