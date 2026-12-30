@@ -1359,6 +1359,33 @@ func TestRefusalAfterStop(t *testing.T) {
 	}
 }
 
+// A re-INVITE that the callee takes after its BYE gets 481.
+func TestReinviteAfterStop(t *testing.T) {
+	next, send, re, _, stop, done := refusingCallee(t, 488, false)
+	stop()
+	bye := next(Is("BYE", false))
+	next(Is("INVITE", true)) // the held 488
+	late := Msg{Start: re.Start, Hdrs: slices.Clone(re.Hdrs), Body: re.Body}
+	for i, h := range late.Hdrs {
+		switch h[0] {
+		case "via":
+			late.Hdrs[i][1] = strings.Replace(h[1], "z9hG4bKr", "z9hG4bKl", 1)
+		case "cseq":
+			late.Hdrs[i][1] = "4 INVITE"
+		}
+	}
+	for range 2 { // the second is a copy
+		send(late)
+		if got := next(func(m Msg) bool { return Is("INVITE", true)(m) && cseqNum(m) == "4" }); got.Start != "SIP/2.0 481 Call/Transaction Does Not Exist" {
+			t.Errorf("re-INVITE after the BYE answered %q, want 481", got.Start)
+		}
+	}
+	send(Reply(bye, "200 OK", "", "", ""))
+	if err := <-done; err == nil {
+		t.Error("run = nil, want an error for the stopped refuse step")
+	}
+}
+
 // A CANCEL that crosses the 200 leaves the refuse step running.
 func TestCancelCrossingAnswer(t *testing.T) {
 	next, send, re, out, stop, done := refusingCallee(t, 488, true)
