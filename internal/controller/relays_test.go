@@ -573,6 +573,43 @@ func TestConfirmationSurvivesRestart(t *testing.T) {
 	}
 }
 
+// TestConfirmationNeedsPods confirms a ledger that lacks relay-1's Pod while
+// the Pods cannot be listed: it stays to be confirmed until they can.
+func TestConfirmationNeedsPods(t *testing.T) {
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "relay-1", Namespace: "voip-ns1", UID: "uid-9"}}
+	c := cluster(ledger(nil), claimTemplate("voip-ns1", "ledger-0"), pod)
+	fail := false
+	c.PrependReactor("list", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return fail, nil, apierrors.NewTooManyRequests("refused", 0)
+	})
+	var ev events
+	r := NewRelays(c, relaysOf(nil), images, ev.warn, quiet)
+	if err := r.sync(t.Context(), "voip-ns1"); err != nil {
+		t.Fatal(err)
+	}
+	want := edit(t, c, ledgerName, func(l *corev1.ConfigMap) { l.Annotations[replacesAnnotation] = l.Data[tokenKey] })
+
+	fail = true
+	if err := r.sync(t.Context(), "voip-ns1"); err == nil {
+		t.Error("no error while the Pods cannot be listed")
+	}
+	got, err := c.CoreV1().ConfigMaps("voip-ns1").Get(t.Context(), ledgerName, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !maps.Equal(got.Data, want.Data) || !maps.Equal(got.Annotations, want.Annotations) {
+		t.Errorf("ledger %q, annotations %q; want them as they were, %q and %q", got.Data, got.Annotations, want.Data, want.Annotations)
+	}
+
+	fail = false
+	if err := r.sync(t.Context(), "voip-ns1"); err != nil {
+		t.Fatal(err)
+	}
+	if l := ledgerData(t, c); l["relay-1"] != "uid-9" || l[markerKey] == "" || l[tokenKey] != "" {
+		t.Errorf("ledger %q once the Pods are listed; want it confirmed with relay-1", l)
+	}
+}
+
 // TestRestartRebuildsFromLedgerAndPods starts with relay-1's Pod, uid-9,
 // and relay-2 new in the input.
 func TestRestartRebuildsFromLedgerAndPods(t *testing.T) {
