@@ -133,7 +133,8 @@ func checks(dir string, c g0a.Call, stopped bool) []Check {
 	if drawn == nil {
 		drawn = Drawn(eos.Items)
 	}
-	block, noBlock := v1alpha1.BlockEntry{}, errors.Join(noEOs, noEpoch)
+	noName := cmp.Or(noEpoch, unset("spec.block", re.Spec.Block))
+	block, noBlock := v1alpha1.BlockEntry{}, errors.Join(noEOs, noName)
 	if noBlock == nil {
 		block, noBlock = BlockOf(eos.Items, re)
 	}
@@ -156,22 +157,23 @@ func checks(dir string, c g0a.Call, stopped bool) []Check {
 	checks := []Check{checkOf("drawn", drawn), inBlock(c.Caller, sides.Caller, sides.gotCaller, noCaller),
 		inBlock(c.Callee, sides.Callee, sides.gotCallee, noCallee),
 		checkOf("offered", offer...)}
+	noName = cmp.Or(noName, unset("spec.node", re.Spec.Node))
 	if stopped {
 		var err error
-		// The relay's end shows without the BlockQuarantines.
-		if noEpoch == nil && (noBQs == nil || re.Status.Node.EndReason != "UnplannedEnd") {
+		// The relay's end shows without its names and the BlockQuarantines.
+		if noEpoch == nil && (noName == nil && noBQs == nil || re.Status.Node.EndReason != "UnplannedEnd") {
 			err = Quarantined(re, bqs)
 		}
-		return append(checks, checkOf("quarantined", noEpoch, noBQs, err))
+		return append(checks, checkOf("quarantined", noName, noBQs, err))
 	}
-	drained := []error{noEpoch, noBQs}
-	if noEpoch == nil {
+	drained := []error{noName, noBQs}
+	if noName == nil {
 		node := filepath.Join(dir, "summary", "node-"+re.Spec.Node)
 		record, err := NodeRecord(node + "-events.jsonl")
 		log, lerr := os.ReadFile(node + ".log")
 		drained = append(drained, drainedBy(log, unseenFile(dir, cmp.Or(err, lerr)), re, record, bqs))
-	} else if re.Status.Node.EndReason != "" {
-		// The relay's end and a quarantine show without the epoch.
+	} else if noEpoch == nil || re.Status.Node.EndReason != "" {
+		// The relay's end shows without its names, and a quarantine without the epoch.
 		wrong, _ := drain(re, nil, bqs)
 		drained = append(drained, wrong...)
 	}
@@ -188,6 +190,14 @@ func readEpoch(dir string) (v1alpha1.RelayEpoch, error) {
 		err = errors.New("relayepoch.json has no spec.epoch")
 	}
 	return re, unseenFile(dir, err)
+}
+
+// unset is an unseenError if v, the value of field in relayepoch.json, is "".
+func unset(field, v string) error {
+	if v != "" {
+		return nil
+	}
+	return unseenError{fmt.Errorf("relayepoch.json has no %s", field)}
 }
 
 // readQuarantines reads the BlockQuarantines of the run in dir. A list
