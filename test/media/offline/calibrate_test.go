@@ -513,7 +513,7 @@ func TestNegativeOtherRelay(t *testing.T) {
 }
 
 // TestNoPick analyzes the call of portBlockG0b when its relay may not be
-// the topology's. What is read at the relay's tap or by its delay bound is
+// the topology's. The SDPs, and what is read by the relay's delay bound, are
 // void, the sender's own packets are judged, and Calibrate leaves it out. It
 // is the same when the topology has no set for the caller.
 func TestNoPick(t *testing.T) {
@@ -550,9 +550,13 @@ func checkPickVoids(t *testing.T, res Result) {
 	void := map[judge.Kind]bool{}
 	for _, j := range res.Seen.Judgments {
 		void[j.Kind] = void[j.Kind] || slices.Contains(j.Reasons, noPick)
+		// The run has no reply to the NG query.
+		if j.Kind == judge.NoTranscoding && j.Result != judge.Void {
+			t.Errorf("no-transcoding without a reply: %+v, want void", j)
+		}
 	}
 	for k, want := range map[judge.Kind]bool{judge.SDP: true, judge.InjectionPreconditions: true, judge.NegativeArrival: true, judge.NegativeDelivery: true,
-		judge.NoTranscoding: true, judge.NegativeAudio: true, judge.SenderEvidence: false, judge.Packets: false} {
+		judge.NegativeAudio: true, judge.NoTranscoding: false, judge.SenderEvidence: false, judge.Packets: false} {
 		if got, ok := void[k]; !ok || got != want {
 			t.Errorf("%s: judged %v, void for the pick %v; want %v", k, ok, got, want)
 		}
