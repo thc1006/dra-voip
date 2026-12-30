@@ -383,6 +383,51 @@ func TestG2ValueTooLong(t *testing.T) {
 	}
 }
 
+// A re-INVITE with a longer Contact than an INVITE may have gets 500 before
+// it changes the call's row, and the relay no offer. One at the limit is
+// answered, and the row has its Contact and CSeq.
+func TestG2ReinviteContactTooLong(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u := newUA(t, "callee", answerSDP)
+	u.re.Store(200)
+	c := k.dial("long-reinvite", offer, u)
+	u.next(t, "ACK")
+	recv(t, b.got, "offer")
+	recv(t, b.got, "answer")
+	me := c.from.LocalAddr().String()
+	for _, n := range []int{225, 226} {
+		contact := "sip:" + strings.Repeat("x", n-len("sip:@"+me)) + "@" + me
+		c.cseq++
+		raw, m := k.requestFrom(c.from, "re-INVITE", func(me string) string {
+			return strings.Replace(c.in("INVITE", me, offer), "Contact: <sip:caller@"+me+">", "Contact: <"+contact+">", 1)
+		})
+		if want := map[int]int{225: 200, 226: 500}[n]; m.Status != want {
+			t.Errorf("Contact of %d: got\n%s\nwant %d", n, raw, want)
+		}
+		if n > 225 {
+			break
+		}
+		c.ack()
+		recv(t, b.got, "offer")
+		recv(t, b.got, "answer")
+		row := func() string {
+			return k.psql("kamailio", "SELECT caller_cseq, caller_contact FROM dialog WHERE callid = 'long-reinvite'")
+		}
+		if want := "2|" + contact; !eventually(func() bool { return row() == want }) {
+			t.Errorf("the row has %s, want %s", row(), want)
+		}
+	}
+	if len(b.got) != 0 {
+		t.Errorf("the relay got\n%s", <-b.got)
+	}
+	c.send("INVITE", offer)
+	if got := k.psql("kamailio", "SELECT caller_cseq FROM dialog WHERE callid = 'long-reinvite'"); got != "4" {
+		t.Errorf("the row has CSeq %s after the next re-INVITE, want 4", got)
+	}
+}
+
 // sipID returns the Call-ID of SIP message msg.
 func sipID(msg string) string {
 	m, _ := sipmsg.Parse([]byte(msg))
