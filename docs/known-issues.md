@@ -92,16 +92,22 @@ runs:
   admission was `Open` again, reached the other side and got its 200. The relay got no
   delete, and closed the call by its own timeout about 60 seconds after the BYE.
 - The ringing call could not be answered: the caller never got the 200 OK, and the callee's
-  BYE got 408. The relay got no delete for this call either, and its log shows no end of the
-  call when the runs ended, 17 and 23 minutes after the offer. RTPengine closes a call that
-  got no answer after an hour by default (`--offer-timeout`), and the relay does not set
-  another time. The runs were too short to show that.
-- 15 minutes after a drain of the relay began, its RelayEpoch and its block were still
-  `Draining`, so no other relay could take the block. The runs ended there.
+  BYE got 408. The relay got no delete for this call either. It closed the call one hour
+  after the last RTP packet from the callee, which had sent audio since its 200 OK. That was
+  62 minutes after the offer with the upgrade and 68 minutes with the stopped node. An hour
+  is RTPengine's default for a call whose answer it never got (`--offer-timeout`), and the
+  relay does not set another time.
+- A drain of the relay that began as the callee stopped sending ended an hour later, once
+  the relay had closed the call. The RelayEpoch was then `Ended`, and the block went through
+  `Cleaning` to `Quarantined`, with reason `KamailioDistrusted`. This happens to the block
+  of every relay that was registered before
+  [Kamailio started again](operations.md#replacing-blocks-after-a-restart-of-kamailio) and
+  ends after that, and
+  [a quarantined block does not come back](#a-quarantined-block-does-not-come-back).
 
-With the upgrade, the first new call was answered 17 seconds after the old Pod was gone.
-With the stopped node, it was answered 6 minutes 12 seconds after the node stopped; the
-node was started again once the Pod was evicted, after 5 minutes 48 seconds.
+With the upgrade, the first new call was answered 12 seconds after the old Pod was gone.
+With the stopped node, it was answered 6 minutes 17 seconds after the node stopped; the
+node was started again once the Pod was evicted, after 5 minutes 52 seconds.
 
 ## A relay that does not answer can delay other calls
 
