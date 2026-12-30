@@ -2279,6 +2279,35 @@ func TestEpochGateLostState(t *testing.T) {
 	}
 }
 
+// An answer for a call-id whose delete came before any offer is refused, and
+// once the gate has forgotten the call-id it ends the gate too: no offer of
+// it was accepted here, unless the gate lost its state.
+func TestEpochGateAnswerOfForgotten(t *testing.T) {
+	gateSide, backend := net.Pipe()
+	got := commandBackend(t, backend, nil)
+	eg := testEpochGate(t, gateSide)
+	now := time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC)
+	eg.now = func() time.Time { return now }
+	handle := func(cmd string) (reply any, err error) {
+		err = eg.handle(&ngRequest{v: withKey(withKey(testOffer, "command", cmd), "dra-request-id", cmd), send: func(v any) { reply = v }})
+		return reply, err
+	}
+	if reply, err := handle("delete"); err != nil || !accepted(reply) {
+		t.Fatalf("delete: %v, %v", reply, err)
+	}
+	now = now.Add(unofferedFor - time.Millisecond)
+	if reply, err := handle("answer"); err != nil || !reflect.DeepEqual(reply, errorReply(errors.New("answer for a call-id already deleted"))) {
+		t.Errorf("answer: %v, %v; want a refusal", reply, err)
+	}
+	now = now.Add(time.Millisecond)
+	if _, err := handle("answer"); err == nil || !strings.Contains(err.Error(), "state is lost") {
+		t.Errorf("answer once forgotten: %v, want the end of the gate", err)
+	}
+	if len(got) != 0 {
+		t.Errorf("backend got %v", <-got)
+	}
+}
+
 // An answer's reply stays for 64 x T1 after its call's delete, for the
 // callee's 2xx sent again; after that the answer counts as new and is
 // refused. The delete's reply stays.
