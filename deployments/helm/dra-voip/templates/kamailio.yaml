@@ -28,11 +28,10 @@
 {{- end }}
 # Kamailio with g2.cfg, its PostgreSQL and the executor, the only user of
 # its ctl socket (design 7.5): one Pod on the host network of a control
-# plane node. Kamailio runs as user 10002 without capabilities. The executor
-# runs as root, which owns its record on the node, also without capabilities,
-# so it opens the ctl socket, mode 0660, through its group, 10002. No other
-# container is in that group. PostgreSQL has no TCP listener: on the host
-# network one would be the node's.
+# plane node. Kamailio runs as user 10002 and the executor as 10003, without
+# capabilities. The executor opens the ctl socket, mode 0660, through its
+# group, 10002, which only Kamailio and the init container state share.
+# PostgreSQL has no TCP listener: on the host network one would be the node's.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -46,6 +45,7 @@ data:
     root:x:0:0::/:/sbin/nologin
     postgres:x:70:70::/var/lib/postgresql:/sbin/nologin
     kamailio:x:10002:10002::/:/sbin/nologin
+    executor:x:10003:10002::/:/sbin/nologin
   ua.list: |
 {{ .Values.kamailio.uaList | trimSuffix "\n" | indent 4 }}
 {{- $term := .Values.kamailio.controlTerm }}
@@ -102,6 +102,33 @@ spec:
         seccompProfile:
           type: RuntimeDefault
       initContainers:
+        # Opens the executor's directory, root's on the node, to its group.
+        # Files that an older chart's executor left are root's too, so this
+        # needs no capability. It waits for an executor that still runs.
+        - name: state
+          image: {{ include "dra-voip.image" (list . "kamailio") }}
+          command:
+            - flock
+            - /var/lib/dra-voip-executor/lock
+            - sh
+            - -ec
+            - |
+              cd /var/lib/dra-voip-executor
+              chgrp 10002 . lock
+              chmod 770 .
+              chmod 660 lock
+              [ "$(stat -c %u state.json 2>/dev/null)" != 0 ] || chmod 644 state.json
+          securityContext:
+            runAsUser: 0
+            runAsGroup: 10002
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: state
+              mountPath: /var/lib/dra-voip-executor
         # The tables of g2.cfg, from the Kamailio image's own schema files.
         - name: schema
           image: {{ include "dra-voip.image" (list . "kamailio") }}
@@ -120,8 +147,8 @@ spec:
           volumeMounts:
             - name: schema
               mountPath: /schema
-        # A new database that only Kamailio, the executor (root) and
-        # postgres reach, over the socket, as kamailio.
+        # A new database that only Kamailio, the executor and postgres
+        # reach, over the socket, as kamailio.
         - name: database
           image: {{ include "dra-voip.image" (list . "postgres") }}
           command:
@@ -133,7 +160,7 @@ spec:
               rm -rf $d/new
               initdb -D $d/new -U kamailio -A reject
               echo 'local all kamailio peer map=pod' > $d/new/pg_hba.conf
-              printf 'pod kamailio kamailio\npod root kamailio\npod postgres kamailio\n' > $d/new/pg_ident.conf
+              printf 'pod kamailio kamailio\npod executor kamailio\npod postgres kamailio\n' > $d/new/pg_ident.conf
               pg_ctl -D $d/new -w -o "-c listen_addresses='' -k $d" start
               createdb -h $d -U kamailio kamailio
               psql -h $d -U kamailio -v ON_ERROR_STOP=1 -q -f /schema/g2.sql kamailio
@@ -321,8 +348,9 @@ spec:
               containerPort: {{ . }}
           {{- end }}
           securityContext:
-            runAsUser: 0
+            runAsUser: 10003
             runAsGroup: 10002
+            runAsNonRoot: true
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
             capabilities:
