@@ -45,7 +45,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
-const labUsage = `usage: g0run lab m01 -state DIR -out DIR [-duration 20s] [-lock-fd N] [-run-id ID] [-reverted FILE] [-g2 G2DIR [-g2-mark ID] [-worker-c FILE]]
+const labUsage = `usage: g0run lab m01 -state DIR -out DIR [-duration 20s] [-lock-fd N] [-run-id ID] [-reverted FILE] [-g2 G2DIR [-g2-mark ID] [-worker-c FILE] [-g2cfg-from FILE | -g2cfg-to FILE]]
        g0run lab variant -case C [-variant V] -purpose baseline|check|calibration|robustness|formal [-netem-delay-ms N] [-netem-jitter-ms N] [-plan PLAN [-series N] [-attempt N]] [-ready READY] -oracle FILE [-seed N] -state DIR -out DIR [-duration 20s] [-lock-fd N] [-run-id ID] [-g2 G2DIR [-g2-mark ID] [-worker-c FILE]]
 
 lab m01 calls ua-b from ua-a on the G0b lab of the current build in the
@@ -57,6 +57,10 @@ takes the lab lock, or with -lock-fd the one its parent holds on fd N.
 With -reverted, FILE is where the driver keeps the output of labctl
 worker-revert when it reverts a worker while the call goes on: run.json
 then names that VM, whose own readings go with the revert.
+With -g2cfg-from the driver upgrades the chart while the call goes on:
+Kamailio must have the older chart's g2.cfg, FILE, at the start, and at
+the end this build's or, when the upgrade did not run, still FILE.
+-g2cfg-to is for a rollback, the other way round.
 lab variant runs the call as item C, variant V, of the G0b baseline, X01,
 M15-P2, N01, N02, M04, M10, M11, M16, M17, M19, NG05, NG11, F05 or M01-DTLS,
 with FILE's sha256 and the seed N, random by default. X01 and M15-P2 need
@@ -95,9 +99,9 @@ var (
 )
 
 type labArgs struct {
-	kind, state, out, runID, g2, g2Mark, workerC, reverted string
-	lockFD                                                 int
-	call                                                   g0a.Call
+	kind, state, out, runID, g2, g2Mark, workerC, reverted, cfgFrom, cfgTo string
+	lockFD                                                                 int
+	call                                                                   g0a.Call
 	// item is lab variant's; its oracle and plan are read before the run.
 	item         *g0b.Item
 	oracle, plan string
@@ -125,6 +129,8 @@ func parseLab(args []string) (labArgs, error) {
 	nm := lab.DefaultNetem
 	if a.kind == "m01" {
 		f.StringVar(&a.reverted, "reverted", "", "")
+		f.StringVar(&a.cfgFrom, "g2cfg-from", "", "")
+		f.StringVar(&a.cfgTo, "g2cfg-to", "", "")
 	} else {
 		f.Int64Var(&nm.DelayMs, "netem-delay-ms", nm.DelayMs, "")
 		f.Int64Var(&nm.JitterMs, "netem-jitter-ms", nm.JitterMs, "")
@@ -185,6 +191,8 @@ func parseLab(args []string) (labArgs, error) {
 		return a, fmt.Errorf("lab %s needs -state and -out", a.kind)
 	case a.workerC != "" && a.g2 == "":
 		return a, errors.New("-worker-c needs -g2")
+	case a.g2 == "" && a.cfgFrom+a.cfgTo != "" || a.cfgFrom != "" && a.cfgTo != "":
+		return a, errors.New("-g2cfg-from and -g2cfg-to need -g2, and exclude each other")
 	case f.NArg() > 0:
 		return a, fmt.Errorf("unexpected %q", f.Args())
 	case a.runID != "" && !lab.RunIDForm.MatchString(a.runID):
@@ -313,7 +321,8 @@ func labMain(args []string, stdout, stderr io.Writer) int {
 	defer signal.Stop(sig)
 	ctx, stop := cancelOnSignals(context.Background(), sig)
 	defer stop()
-	s, err := runLab(ctx, d, g0b.RunContext{RunID: a.runID, Dir: dir, Sets: sets, Item: a.item, Reverted: a.reverted}, a.call)
+	s, err := runLab(ctx, d, g0b.RunContext{RunID: a.runID, Dir: dir, Sets: sets, Item: a.item, Reverted: a.reverted,
+		G2CfgFrom: a.cfgFrom, G2CfgTo: a.cfgTo}, a.call)
 	if err != nil {
 		warn(fmt.Errorf("lab %s: %w", a.kind, err))
 		return 1

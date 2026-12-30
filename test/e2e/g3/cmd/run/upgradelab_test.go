@@ -154,6 +154,18 @@ func TestUpgradeLabDriver(t *testing.T) {
 			if n := strings.Count(r.calls, "--field-manager=dra-voip-crds"); n != 2 {
 				t.Errorf("the CRDs were applied %d times, want once for each upgrade", n)
 			}
+			// Only the calls that a step crosses name the older g2.cfg.
+			var sides []string
+			for l := range strings.Lines(r.calls) {
+				if side, ok := strings.CutPrefix(l, "g0run lab m01 -g2cfg-"); ok {
+					side, rest, _ := strings.Cut(side, " "+r.stage+"/chart-base/files/g2.cfg ")
+					_, name, _ := strings.Cut(rest, "/call-")
+					sides = append(sides, side+" "+strings.Fields(name)[0])
+				}
+			}
+			if want := []string{"from upgrade", "to rollback", "from upgrade-2"}; !slices.Equal(sides, want) {
+				t.Errorf("the calls with the older g2.cfg: %q, want %q", sides, want)
+			}
 			pods := "k0 k1 whole\nk1 k2 whole\nk2 k3 whole\n"
 			if fails != "" {
 				pods = "k0 k1 whole\nk1 k2 whole\n" // the step that failed kept k1

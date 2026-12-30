@@ -348,8 +348,9 @@ type VMBoot struct {
 // CfgReadAt says whether a value was read at the start or end of a run.
 type CfgReadAt string
 
-// Kamailio records the Kamailio of a run. Modparams holds the effective
-// values, as numbers in strings.
+// Kamailio records the Kamailio of a run, by its config at the end; the
+// CfgReads at the start name that one's file. Modparams holds the
+// effective values, as numbers in strings.
 type Kamailio struct {
 	Image      ImageID           `json:"image"`
 	CfgSHA256  SHA256            `json:"cfgSHA256"`

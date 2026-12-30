@@ -1655,6 +1655,62 @@ func TestEvidenceG2Kamailio(t *testing.T) {
 	}
 }
 
+// A call that a helm step crosses has the older chart's g2.cfg on one side
+// and this build's on the other, or keeps the first when the step did not
+// run, and run.json names both.
+func TestEvidenceG2CfgChange(t *testing.T) {
+	s, d, rc := evidenceRun(t)
+	d.G2 = true
+	build := writeG2Kamailio(t, rc.Dir)
+	older := build + "\n# older"
+	file := filepath.Join(t.TempDir(), "g2.cfg")
+	writeFile(t, file, older+"\n")
+	const ok = "config file ok, exiting...\n"
+	for _, tc := range []struct {
+		name                  string
+		from, to              string
+		start, end, kept, log string // kept is g2.cfg
+		want                  string // in the error
+	}{
+		{"an upgrade", file, "", older, build, build, ok, ""},
+		{"a rollback", "", file, build, older, older, ok, ""},
+		{"an upgrade, the first or the second, that did not run", file, "", older, older, older, ok, ""},
+		{"a rollback that did not run", "", file, build, build, build, ok, ""},
+		{"no step told of", "", "", older, build, build, ok, "did not have the run's config"},
+		{"an upgrade from another config", file, "", older + "x", build, build, ok, "read-start.cfg: not the g2.cfg"},
+		{"an upgrade to another config", file, "", older, build + "x", build + "x", ok, "read-end.cfg: not the g2.cfg"},
+		{"a second upgrade after a rollback that changed nothing", file, "", build, build, build, ok, "read-start.cfg: not the g2.cfg"},
+		{"another g2.cfg kept than at the end", file, "", older, build, older, ok, "kamailio/g2.cfg: not the g2.cfg at the end"},
+		{"a rollback the wrong way round", "", file, older, build, build, ok, "read-start.cfg: not the g2.cfg"},
+		{"no kamailio -c at the start", file, "", older, build, build, "ERROR: bad config file\n", g0a.KamailioStartCheckLog},
+		{"no older g2.cfg", file + "x", "", older, build, build, ok, "no such file"},
+	} {
+		rc.G2CfgFrom, rc.G2CfgTo = tc.from, tc.to
+		for name, content := range map[string]string{g0a.G2StartCfg: tc.start, kamailioReadFile("end"): tc.end, g0a.G2Cfg: tc.kept, g0a.KamailioStartCheckLog: tc.log} {
+			writeFile(t, filepath.Join(rc.Dir, name), content)
+		}
+		r, err := Evidence(s, d, rc, evidenceCall)
+		if tc.want != "" {
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("%s: %v, want %q", tc.name, err, tc.want)
+			}
+			continue
+		}
+		if err != nil || r.Kamailio == nil || len(r.Kamailio.CfgReads) != 4 {
+			t.Errorf("%s: %+v, %v; want 4 reads", tc.name, r.Kamailio, err)
+			continue
+		}
+		if k := r.Kamailio; k.CfgSHA256 != runjson.SHA256(sha([]byte(tc.end))) ||
+			!strings.Contains(k.CfgReads[0].Reason, g0a.G2StartCfg+" sha256 "+sha([]byte(tc.start))) || !strings.Contains(k.CfgReads[0].Reason, g0a.KamailioStartCheckLog) ||
+			!strings.Contains(k.CfgReads[3].Reason, g0a.G2Cfg+" sha256 "+sha([]byte(tc.end))) || !strings.Contains(k.CfgReads[3].Reason, g0a.KamailioCheckLog) {
+			t.Errorf("%s: %+v, want the config of each side", tc.name, k)
+		}
+		if !slices.ContainsFunc(r.Files, func(f runjson.File) bool { return string(f.Path) == g0a.KamailioStartCheckLog }) {
+			t.Errorf("%s: run.json does not list %s", tc.name, g0a.KamailioStartCheckLog)
+		}
+	}
+}
+
 // run.json records each relay VM's capture of lo, with its health by the
 // call Kamailio's tap saw: ready if tcpdump listened before the INVITE.
 func TestRelayCaptures(t *testing.T) {

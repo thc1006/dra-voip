@@ -46,20 +46,34 @@ type kamailioVar struct {
 // kamailioCfg are the settings read back; both have a fixup in 6.1.6.
 var kamailioCfg = []kamailioVar{{"core", "use_dns_failover", true, "0"}, {"tm", "cancel_b_method", true, "1"}}
 
-// KamailioCheckLog holds what kamailio -c printed of the run's config.
-const KamailioCheckLog = "logs/kamailio-check.log"
+// KamailioCheckLog holds what kamailio -c printed of the run's config, and
+// KamailioStartCheckLog of G2StartCfg.
+const (
+	KamailioCheckLog      = "logs/kamailio-check.log"
+	KamailioStartCheckLog = "logs/kamailio-check-start.log"
+)
 
 // The main Kamailio config of a run directory: G0's, which Prepare
-// writes, or the g2.cfg the chart's Kamailio runs on the G2 path.
+// writes, or the g2.cfg the chart's Kamailio runs on the G2 path, as at the
+// end of the run. G2StartCfg is that at the start.
 const (
-	G0Cfg = "kamailio/g0.cfg"
-	G2Cfg = "kamailio/g2.cfg"
+	G0Cfg      = "kamailio/g0.cfg"
+	G2Cfg      = "kamailio/g2.cfg"
+	G2StartCfg = "kamailio/read-start.cfg"
 )
+
+// checkLog is the log of kamailio -c of the config cfg.
+func checkLog(cfg string) string {
+	if cfg == G2StartCfg {
+		return KamailioStartCheckLog
+	}
+	return KamailioCheckLog
+}
 
 // configReason is why a value comes from the config cfg with SHA-256 sum.
 func configReason(cfg, sum string) string {
 	return "Kamailio 6.1.6 cfg.get refuses a variable with a fixup; value of the config files, " + cfg + " sha256 " +
-		sum + ", which kamailio -c accepted (" + KamailioCheckLog + ")"
+		sum + ", which kamailio -c accepted (" + checkLog(cfg) + ")"
 }
 
 // configEvidence returns the SHA-256 of the run's config cfg if it is the
@@ -89,9 +103,9 @@ func acceptedConfig(dir, cfg string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	check, err := os.ReadFile(filepath.Join(dir, KamailioCheckLog))
+	check, err := os.ReadFile(filepath.Join(dir, checkLog(cfg)))
 	if err == nil && !bytes.Contains(check, []byte("config file ok")) {
-		err = fmt.Errorf("%s has no \"config file ok\"", KamailioCheckLog)
+		err = fmt.Errorf("%s has no \"config file ok\"", checkLog(cfg))
 	}
 	if err != nil {
 		return "", err

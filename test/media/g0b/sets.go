@@ -46,7 +46,14 @@ type RunContext struct {
 	// Reverted, if set, is the file in which the case's driver keeps
 	// labctl's record of the worker it reverts while the call goes on.
 	Reverted string
+	// The older chart's g2.cfg, when a helm step takes Kamailio from it to
+	// this build's, or back to it, while the call goes on.
+	G2CfgFrom string
+	G2CfgTo   string
 }
+
+// g2CfgChanges reports whether a helm step crosses the run's call.
+func (rc RunContext) g2CfgChanges() bool { return rc.G2CfgFrom != "" || rc.G2CfgTo != "" }
 
 // MachineSets returns the Sets of a run of item it, nil for the smoke M01,
 // with call c on l.

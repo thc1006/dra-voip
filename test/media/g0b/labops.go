@@ -147,15 +147,9 @@ func (o labOps) recordBuild(ctx context.Context, rc RunContext, workload bool) e
 	if !workload {
 		return err
 	}
-	cp, cerr := o.cp()
-	if cerr != nil {
-		return errors.Join(err, cerr)
-	}
 	cfg, gerr := o.readKamailioCfg(ctx, rc, "end")
 	err = errors.Join(err, gerr)
-	argv := slices.Concat(kubectl, []string{"exec", "-n", "kube-system", "kamailio-cp", "-c", "kamailio", "--", "kamailio"}, g0a.KamailioArgs(true))
 	if o.d.G2 {
-		argv = slices.Concat(kubectl, []string{"exec", "-n", "kamailio", "deploy/kamailio", "-c", "kamailio", "--", "kamailio", "-c", "-f", g2Cfg, "-M", "16"})
 		// The run keeps the g2.cfg that the chart's Kamailio runs.
 		if gerr == nil {
 			err = errors.Join(err, os.WriteFile(filepath.Join(rc.Dir, g0a.G2Cfg), cfg, 0o600))
@@ -167,9 +161,23 @@ func (o labOps) recordBuild(ctx context.Context, rc RunContext, workload bool) e
 		}
 		err = errors.Join(err, serr, lab.WriteRecord(filepath.Join(rc.Dir, ownTopologyFile), o.d.Topology))
 	}
-	stdout, stderr, cerr := onVM(ctx, o.d.Exec, o.d.SSH, cp.Mgmt, nil, argv...)
-	werr := os.WriteFile(filepath.Join(rc.Dir, g0a.KamailioCheckLog), []byte(g0a.MaskText(rc.Dir, string(stdout)+string(stderr))), 0o600)
-	return errors.Join(err, cerr, werr)
+	return errors.Join(err, o.checkKamailioCfg(ctx, rc, g0a.KamailioCheckLog))
+}
+
+// checkKamailioCfg writes to log what kamailio -c says of the config in the
+// running Kamailio.
+func (o labOps) checkKamailioCfg(ctx context.Context, rc RunContext, log string) error {
+	cp, err := o.cp()
+	if err != nil {
+		return err
+	}
+	argv := slices.Concat(kubectl, []string{"exec", "-n", "kube-system", "kamailio-cp", "-c", "kamailio", "--", "kamailio"}, g0a.KamailioArgs(true))
+	if o.d.G2 {
+		argv = slices.Concat(kubectl, []string{"exec", "-n", "kamailio", "deploy/kamailio", "-c", "kamailio", "--", "kamailio", "-c", "-f", g2Cfg, "-M", "16"})
+	}
+	stdout, stderr, err := onVM(ctx, o.d.Exec, o.d.SSH, cp.Mgmt, nil, argv...)
+	werr := os.WriteFile(filepath.Join(rc.Dir, log), []byte(g0a.MaskText(rc.Dir, string(stdout)+string(stderr))), 0o600)
+	return errors.Join(err, werr)
 }
 
 // keepReverted copies rc.Reverted into the run's directory, if the driver
@@ -366,6 +374,9 @@ func (o labOps) startWorkload(ctx context.Context, rc RunContext, c g0a.Call) er
 		}
 		if err == nil {
 			_, err = o.readKamailioCfg(ctx, rc, "start")
+		}
+		if err == nil && rc.g2CfgChanges() {
+			err = o.checkKamailioCfg(ctx, rc, g0a.KamailioStartCheckLog)
 		}
 		return err
 	}
