@@ -415,3 +415,48 @@ func TestReconcileGoesOn(t *testing.T) {
 		t.Errorf("reconcile before the fence: %v, set status %+v; want the wait for the fence and the set matched", err, api.set.Status)
 	}
 }
+
+// A member is disabled before the executor or Kamailio waits for the relay
+// of another set, wherever that is in the list.
+func TestStepsDisableFirst(t *testing.T) {
+	const member6, disable7 = "udp:10.0.0.6:2223", "rtpengine.enable " + member7 + " 0"
+	for name, change := range map[string]func(*v1alpha1.SetAuthoritySpec){
+		"not available":      off,
+		"retired, available": func(s *v1alpha1.SetAuthoritySpec) { s.Disabled = true },
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, ctl, api := applier(t)
+			runTick(t, e)
+			e.loaded = "tok-1"
+			api.sets["set-6"] = &v1alpha1.SetAuthority{ObjectMeta: metav1.ObjectMeta{Name: "set-6"},
+				Spec: v1alpha1.SetAuthoritySpec{SetID: 6, Member: member6, Revision: 1, Term: 3, Available: true}}
+			row := Row{SetID: 6, URL: member6, Disabled: true}
+			ctl.db.rows, ctl.nodes = append(ctl.db.rows, row), append(ctl.nodes, row)
+			change(&api.set.Spec)
+			api.set.Spec.Revision, ctl.calls = 5, nil
+			pinged := false
+			ping := e.ping
+			e.ping = func(ctx context.Context, member string) error {
+				if member == member6 && !pinged && !slices.Contains(ctl.writes(), disable7) {
+					t.Errorf("writes %q before the ping of set 6, want %q", ctl.writes(), disable7)
+				}
+				pinged = pinged || member == member6
+				return ping(ctx, member)
+			}
+			runTick(t, e)
+			if !pinged {
+				t.Error("the executor did not ping set 6")
+			}
+			// Reloaded by hand, set 7 is enabled, and Kamailio disabled set 6 for a while.
+			runTick(t, e)
+			for i := range ctl.nodes {
+				ctl.nodes[i].Disabled = false
+			}
+			ctl.idle[member6], ctl.calls = true, nil
+			runTick(t, e)
+			if want := []string{disable7, "rtpengine.enable " + member6 + " 1"}; !slices.Equal(ctl.writes(), want) {
+				t.Errorf("writes %q, want %q", ctl.writes(), want)
+			}
+		})
+	}
+}

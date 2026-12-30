@@ -21,6 +21,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -139,6 +140,10 @@ func (e *Executor) steps(ctx context.Context) error {
 	if lerr != nil {
 		return errors.Join(errs...)
 	}
+	// The sets to disable come first: an enable may wait for a relay.
+	slices.SortStableFunc(l.Items, func(a, b v1alpha1.SetAuthority) int {
+		return cmp.Compare(serves(a.Spec), serves(b.Spec))
+	})
 	if err == nil {
 		for _, sa := range l.Items {
 			st := sa.Status
@@ -152,6 +157,14 @@ func (e *Executor) steps(ctx context.Context) error {
 		}
 	}
 	return errors.Join(append(errs, e.Reenable(ctx, l.Items), e.EndCalls(ctx), e.Mark(ctx, l.Items, true), e.Register(ctx, l.Items), e.Evidence(ctx), e.Ping(ctx))...)
+}
+
+// serves is 1 for a set that s makes available, and 0 for any other.
+func serves(s v1alpha1.SetAuthoritySpec) int {
+	if s.Available && !s.Disabled {
+		return 1
+	}
+	return 0
 }
 
 // allSets lists the SetAuthorities, or fails when they are not all in the
