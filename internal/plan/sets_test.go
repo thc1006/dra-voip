@@ -162,6 +162,31 @@ func TestAddBlockAddsMissingSets(t *testing.T) {
 	})
 }
 
+// They get them too when a block collides, and the retired block's set is
+// disabled. add-block reports the collision also when the executor does not
+// acknowledge the sets.
+func TestAddBlockSetsDespiteCollision(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for _, read := range []func(*v1alpha1.SetAuthority){ackOnRead(), nil} {
+			out, f := sharedCluster(t)
+			n := len(out.Records[0].Blocks)
+			f.records[recA].Blocks, f.records[recB].Blocks = out.Records[0].Blocks, out.Records[1].Blocks
+			second := &out.Records[0].Blocks[1]
+			second.Retired = true
+			f.records[recA].RetiredClean = map[string]bool{second.Name: true}
+			sets := &fakeSets{items: map[string]*v1alpha1.SetAuthority{}, read: read}
+			if _, err := AddBlock(t.Context(), f, sets, nil, out, recA); err == nil || !strings.Contains(err.Error(), "publicTuple") || len(sets.items) != n {
+				t.Errorf("acknowledged %t: %v and %d sets; want the collision and a set for each of the %d blocks", read != nil, err, len(sets.items), n)
+			}
+			for name, sa := range sets.items {
+				if want := read != nil && name == setName(second.KamailioSetID); sa.Spec.Disabled != want {
+					t.Errorf("acknowledged %t: %s disabled %t, want %t", read != nil, name, sa.Spec.Disabled, want)
+				}
+			}
+		}
+	})
+}
+
 func TestAddBlockRefusesSet(t *testing.T) {
 	for name, tc := range map[string]struct {
 		have func(e v1alpha1.BlockEntry) v1alpha1.SetAuthoritySpec
