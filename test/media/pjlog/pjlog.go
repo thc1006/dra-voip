@@ -48,16 +48,26 @@ const (
 // Parse reads a log that pjsua wrote with TZ=UTC. The log has no date, so
 // each line takes the UTC date of ref, moved by a day when that leaves it
 // more than 12 hours from ref; ref should be the last captured packet of
-// the call. At a line that does not parse it returns the lines before it
-// with the error.
+// the call. At a line that does not parse, or a last one cut inside its time,
+// it returns the lines before it with the error.
 func Parse(r io.Reader, ref time.Time) ([]Line, error) {
 	y, mo, d := ref.UTC().Date()
 	day := time.Date(y, mo, d, 0, 0, 0, 0, time.UTC)
 	var out []Line
 	sc := bufio.NewScanner(r)
 	sc.Buffer(nil, 1<<20)
+	ended := true // whether the line has its newline
+	sc.Split(func(data []byte, atEOF bool) (int, []byte, error) {
+		n, token, err := bufio.ScanLines(data, atEOF)
+		ended = n == 0 || data[n-1] == '\n'
+		return n, token, err
+	})
 	for n := 1; sc.Scan(); n++ {
 		s := sc.Text()
+		// A shorter line is the start of a time if the rest of one completes it.
+		if zero := "00:00:00.000 "; !ended && len(s) < senderAt && timed(s+zero[len(s):]) {
+			return out, fmt.Errorf("line %d: cut inside its time", n)
+		}
 		if !timed(s) {
 			if len(out) == 0 {
 				return nil, fmt.Errorf("line %d: continuation before any timed line", n)
