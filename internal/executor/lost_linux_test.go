@@ -605,3 +605,58 @@ func TestRecordUnreadBehind(t *testing.T) {
 		}
 	}
 }
+
+// A ControlTerm seen without the fenceAck of the committed term only while the
+// record cannot be read needs a recovery, also once its term is higher.
+func TestRecordUnreadAckBack(t *testing.T) {
+	for _, seen := range []bool{false, true} { // with the fenceAck first
+		for _, restarted := range []bool{false, true} {
+			e, ctl, api, _ := fencer(t)
+			back := api.term
+			back.Status.FenceAck.Incarnation = "tok-1"
+			if err := e.reconcile(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			readable := unreadable(t, e)
+			if seen {
+				_ = e.reconcile(t.Context())
+			}
+			for _, ct := range []struct{ term, ack int64 }{{3, 2}, {4, 1}} {
+				back.Spec.Term, back.Status.FenceAck.Term = ct.term, ct.ack
+				api.term = back
+				_ = e.reconcile(t.Context())
+				if restarted {
+					e = reopen(t, e, ctl)
+				}
+			}
+			readable()
+			_ = e.reconcile(t.Context())
+			if r, err := e.Load(); err != nil || !r.TermBehind || r.BehindTerm != 3 || ctl.shv["auth_ready"] != 0 {
+				t.Errorf("seen before %t, executor restarted %t: record %+v, %v, auth_ready %d; want it behind at 3 and Kamailio closed", seen, restarted, r, err, ctl.shv["auth_ready"])
+			}
+		}
+	}
+}
+
+// A ControlTerm that keeps its fenceAck is not behind the record once that can
+// be read, also for the next executor.
+func TestRecordUnreadAckKept(t *testing.T) {
+	for _, restarted := range []bool{false, true} {
+		e, ctl, api, _ := fencer(t)
+		if err := e.reconcile(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		readable := unreadable(t, e)
+		_ = e.reconcile(t.Context())
+		if restarted {
+			e = reopen(t, e, ctl)
+		}
+		readable()
+		for range 2 {
+			_ = e.reconcile(t.Context())
+		}
+		if r, err := e.Load(); err != nil || !r.Acked || r.TermBehind || ctl.shv["auth_ready"] != 1 {
+			t.Errorf("executor restarted %t: record %+v, %v, auth_ready %d, ControlTerm status %+v; want Kamailio open", restarted, r, err, ctl.shv["auth_ready"], api.term.Status)
+		}
+	}
+}

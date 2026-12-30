@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -94,9 +95,16 @@ func TestFence(t *testing.T) {
 	if err := e.Apply(t.Context(), 7); err != nil || api.set.Status.Term != 4 {
 		t.Errorf("Apply of term 4: %v, status %+v", err, api.set.Status)
 	}
-	// The same term is not acknowledged again.
+	// The same term is not acknowledged again, nor the record written.
+	saved, err := os.Stat(filepath.Join(e.dir, recordFile))
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := e.Fence(t.Context()); err != nil || acks.acks != 1 {
 		t.Errorf("Fence again: %v after %d updates, want none more", err, acks.acks)
+	}
+	if fi, err := os.Stat(filepath.Join(e.dir, recordFile)); err != nil || !os.SameFile(saved, fi) {
+		t.Errorf("Fence again wrote the record: %v", err)
 	}
 }
 
@@ -382,5 +390,102 @@ func TestFenceAckAfterCrash(t *testing.T) {
 	}
 	if a := api.term.Status.FenceAck; a.Term != 4 || a.Incarnation != "tok-1" || acks.acks != 1 {
 		t.Errorf("fenceAck %+v after %d updates, want term 4 once", a, acks.acks)
+	}
+}
+
+// A ControlTerm at the committed term without the fenceAck written for it gets
+// none, and keeps Kamailio closed until a recovery.
+func TestFenceTermAgain(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		setup func(*testing.T, *Executor, *fakeCtl) *Executor
+	}{
+		{"running", func(_ *testing.T, e *Executor, _ *fakeCtl) *Executor { return e }},
+		{"executor restarted", reopen},
+		{"Kamailio restarted", func(_ *testing.T, e *Executor, ctl *fakeCtl) *Executor {
+			restart(ctl)
+			return e
+		}},
+		{"record of an older executor", func(t *testing.T, e *Executor, _ *fakeCtl) *Executor {
+			r, err := e.Load()
+			r.Acked = false
+			store(t, e, r)
+			if err := errors.Join(err, e.reconcile(t.Context())); err != nil {
+				t.Fatal(err)
+			}
+			return e
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e, ctl, api, acks := fencer(t)
+			before := api.term
+			before.Status.FenceAck = v1alpha1.FenceAck{Term: 2, Incarnation: "tok-1"}
+			if err := e.reconcile(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			e = c.setup(t, e, ctl)
+			api.term, acks.acks = before, 0
+			for range 3 {
+				_ = e.reconcile(t.Context())
+			}
+			st := api.term.Status
+			if r, err := e.Load(); err != nil || !r.TermBehind || acks.acks != 0 || ctl.shv["auth_ready"] != 0 || st.Admission != "Closed" || st.CommittedTerm != 3 {
+				t.Errorf("record %+v, %v, %d fenceAcks, auth_ready %d, status %+v; want it behind, none, 0, Closed, committed 3", r, err, acks.acks, ctl.shv["auth_ready"], st)
+			}
+			api.term.Spec.Term, api.term.Spec.Recovery = 4, v1alpha1.Recovery{UID: string(api.term.UID), Term: 3, Nonce: "n-1"}
+			for range 3 {
+				_ = e.reconcile(t.Context())
+			}
+			if st := api.term.Status; st.FenceAck.Term != 4 || ctl.shv["auth_ready"] != 1 || st.Admission != "Open" {
+				t.Errorf("recovered at term 4: auth_ready %d, status %+v; want 1, Open", ctl.shv["auth_ready"], st)
+			}
+		})
+	}
+}
+
+// A fenceAck that could not be written is written later, also when the one of
+// the term before was.
+func TestFenceAckNotWritten(t *testing.T) {
+	e, ctl, api := applier(t)
+	fail := 0
+	e.kube.ControlTerms = failedStatus{fakeTerms{api}, &fail, errDenied}
+	if err := e.reconcile(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	api.term.Spec.Term, fail = 4, 1
+	if err := e.Fence(t.Context()); !errors.Is(err, errDenied) {
+		t.Errorf("Fence: %v, want %v", err, errDenied)
+	}
+	err := e.Fence(t.Context())
+	if r, rerr := e.Load(); err != nil || rerr != nil || !r.Acked || r.TermBehind || api.term.Status.FenceAck.Term != 4 || ctl.shv["auth_ready"] != 1 {
+		t.Errorf("Fence again: %v, record %+v, %v, status %+v; want term 4 acknowledged and Kamailio open", err, r, rerr, api.term.Status)
+	}
+}
+
+// The executor knows the fenceAck that it wrote while the record cannot be
+// saved, and saves it once it can.
+func TestFenceAckedNotSaved(t *testing.T) {
+	for _, back := range []bool{false, true} {
+		e, ctl, api, acks := fencer(t)
+		before := api.term
+		before.Status.FenceAck = v1alpha1.FenceAck{Term: 2, Incarnation: "tok-1"}
+		if err := os.Chmod(e.dir, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.Fence(t.Context()); !errors.Is(err, os.ErrPermission) || acks.acks != 1 {
+			t.Errorf("Fence: %v, %d fenceAcks; want the error of the save and 1", err, acks.acks)
+		}
+		if back {
+			api.term = before
+			_ = e.Fence(t.Context())
+		}
+		if err := os.Chmod(e.dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		_ = e.Fence(t.Context())
+		r, err := ReadRecord(e.dir)
+		if err != nil || !r.Acked || r.TermBehind != back || acks.acks != 1 || (ctl.shv["auth_ready"] == 0) != back {
+			t.Errorf("ControlTerm back %t: record %+v, %v, %d fenceAcks, auth_ready %d; want 1 fenceAck, behind %t", back, r, err, acks.acks, ctl.shv["auth_ready"], back)
+		}
 	}
 }

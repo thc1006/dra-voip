@@ -404,9 +404,10 @@ type Recovery struct {
 // CommittedTerm is the term the executor committed to, shown while it
 // keeps Kamailio closed because the ControlTerm is behind it: the term is
 // lower, or it is not higher and the ControlTerm is not the one the
-// executor committed to. Incarnation is the lifecycle token of the
-// Kamailio the executor runs; while it is not the fenceAck's, the executor
-// waits for voip-controller to fence it.
+// executor committed to or no longer has the fenceAck written for that
+// term. Incarnation is the lifecycle token of the Kamailio the executor
+// runs; while it is not the fenceAck's, the executor waits for
+// voip-controller to fence it.
 type ControlTermStatus struct {
 	FenceAck        FenceAck `json:"fenceAck,omitzero"`
 	Admission       string   `json:"admission,omitempty"`

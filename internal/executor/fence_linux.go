@@ -58,13 +58,13 @@ func (e *Executor) Fence(ctx context.Context) error {
 	}
 	raised := ct.Spec.Term > r.Term
 	if raised || r.TermUID == "" {
-		r.Term, r.TermUID = ct.Spec.Term, ct.UID
+		r.Term, r.TermUID, r.Acked = ct.Spec.Term, ct.UID, false
 		if err := e.save(r); err != nil {
 			return err
 		}
 	}
 	if a := ct.Status.FenceAck; !raised && a.Term >= r.Term && a.Incarnation == r.Incarnation {
-		return nil
+		return e.saveAcked(r)
 	}
 	if err := fault.Point(fault.ExecutorFenceBeforeAck); err != nil {
 		return err
@@ -73,8 +73,24 @@ func (e *Executor) Fence(ctx context.Context) error {
 	ct.Status.Incarnation = r.Incarnation
 	// The term is no longer behind, if a recovery ended that.
 	ct.Status.CommittedTerm = 0
-	_, err = e.kube.ControlTerms.UpdateStatus(ctx, ct)
-	return err
+	if _, err := e.kube.ControlTerms.UpdateStatus(ctx, ct); err != nil {
+		return err
+	}
+	return e.saveAcked(r)
+}
+
+// saveAcked records that the ControlTerm has the fenceAck of r's term. The
+// executor knows it also if the save fails, and the next Fence saves it.
+func (e *Executor) saveAcked(r Record) error {
+	if r.Acked && e.acked == 0 {
+		return nil
+	}
+	e.acked, e.ackedUID, r.Acked = r.Term, r.TermUID, true
+	if err := e.save(r); err != nil {
+		return err
+	}
+	e.acked, e.ackedUID = 0, ""
+	return nil
 }
 
 // checkTerm keeps Kamailio closed to new calls once the ControlTerm is

@@ -122,7 +122,7 @@ func (e *Executor) closeUnread(ctx context.Context, inc string, err error) error
 	write := func(state string) error {
 		mark := state + "::"
 		if l := e.lowest; l != nil {
-			mark = fmt.Sprintf("%s%d:%s:%s", state, l.Spec.Term, l.UID, l.Spec.Recovery.Nonce)
+			mark = fmt.Sprintf("%s%d:%d:%s:%s", state, l.Spec.Term, l.Status.FenceAck.Term, l.UID, l.Spec.Recovery.Nonce)
 		}
 		// A mark that was not read may be unreadOpen or have a lower term.
 		if mark == was || readErr != nil && (state == unreadClosed || !e.lowRead) {
@@ -159,25 +159,32 @@ func (e *Executor) readUnread(ctx context.Context) (string, error) {
 		return v.Str, err
 	}
 	e.lowRead = true
-	if f := strings.SplitN(v.Str, ":", 4); len(f) == 4 {
-		// Without a ControlTerm the mark has no term.
-		if term, err := strconv.ParseInt(f[1], 10, 64); err == nil {
-			ct := &v1alpha1.ControlTerm{Spec: v1alpha1.ControlTermSpec{Term: term, Recovery: v1alpha1.Recovery{Nonce: f[3]}}}
-			ct.UID = types.UID(f[2])
+	// Without a ControlTerm the mark has no terms.
+	if f := strings.SplitN(v.Str, ":", 5); len(f) == 5 {
+		term, terr := strconv.ParseInt(f[1], 10, 64)
+		ack, aerr := strconv.ParseInt(f[2], 10, 64)
+		if terr == nil && aerr == nil {
+			ct := &v1alpha1.ControlTerm{Spec: v1alpha1.ControlTermSpec{Term: term, Recovery: v1alpha1.Recovery{Nonce: f[4]}}}
+			ct.UID, ct.Status.FenceAck.Term = types.UID(f[3]), ack
 			e.keepLowest(ct)
 		}
 	}
 	return v.Str, nil
 }
 
-// keepLowest takes ct for lowest if its term is lower. Of two ControlTerms of
-// one term, one is not the record's: lowest then has no UID.
+// keepLowest takes ct for lowest if its term is lower, or its fenceAck at the
+// same term. Of two ControlTerms of one term, one is not the record's: lowest
+// then has no UID.
 func (e *Executor) keepLowest(ct *v1alpha1.ControlTerm) {
 	l := e.lowest
-	if l == nil || ct.Spec.Term < l.Spec.Term {
+	switch {
+	case l == nil || ct.Spec.Term < l.Spec.Term:
 		e.lowest = ct
-	} else if ct.Spec.Term == l.Spec.Term && l.UID != "" && ct.UID != l.UID {
+	case ct.Spec.Term > l.Spec.Term || l.UID == "":
+	case ct.UID != l.UID:
 		ct.UID = ""
+		e.lowest = ct
+	case ct.Status.FenceAck.Term < l.Status.FenceAck.Term:
 		e.lowest = ct
 	}
 }
