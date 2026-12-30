@@ -116,7 +116,7 @@ func Analyze(in Input) (Result, error) {
 			bc := netemBatch(b, in, cs, c, judge.Direction{CallID: c.CallID, From: c.To, To: c.From})
 			relay, _ := in.Topology.Relay(in.Topology.Sets[c.From])
 			evs = in.eventsByPick(r.Injections, c.From, events(r.Injections, c, l.Legs, relay.Name, sight, bc, rules, call))
-			evs = append(evs, in.byPick(c.From, negative(r.Injections, r.CaptureHealth, c, l.Legs, relay.Name, sight, bc, call.To))...)
+			evs = append(evs, in.byPick(c.From, negative(r.Injections, r.CaptureHealth, c, l.Legs, relay.Name, sight, bc, call.To, r.End))...)
 			evs = append(evs, wholeNegative(in.Dir, c, never, l.Legs, r.CaptureHealth, sight, bc, spans[c.CallID], open[c.CallID])...)
 			// What only the NAT is to stop must have reached it.
 			if len(never) == 1 {
