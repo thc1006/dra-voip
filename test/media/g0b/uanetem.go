@@ -99,10 +99,10 @@ func uaTaps(t topology.Topology, uas []string) ([]netemTap, error) {
 
 // UANetemChecks says why the calls in dir did not run under the netem of
 // StartUANetem with uas: the calibration did not hold or was of
-// another netem, a tap's netem and the capture of the tap do not agree on
-// what it delayed, or, for a port of a UA, the bridge's capture lacks RTP
-// that the tap's has, there is none, or it took another time from the
-// bridge to the tap.
+// another netem, tc printed another netem for a tap, a tap's netem and the
+// capture of the tap do not agree on what it delayed, or, for a port of a
+// UA, the bridge's capture lacks RTP that the tap's has, there is none, or
+// it took another time from the bridge to the tap.
 func UANetemChecks(dir string, uas []string) []runjson.Reason {
 	why := netemReason(dir)
 	var c netemCalibration
@@ -116,7 +116,7 @@ func UANetemChecks(dir string, uas []string) []runjson.Reason {
 	if nm := (lab.Netem{DelayMs: c.DelayMs, JitterMs: c.JitterMs}); !c.Accepted || nm != FormalNetem {
 		out = append(out, why("the calibration of %+v did not hold, or a formal run needs %+v", nm, FormalNetem))
 	}
-	out = append(out, tapChecks(dir, reads, taps, why)...)
+	out = append(out, tapChecks(dir, FormalNetem, reads, taps, why)...)
 	bridge, err := allCaptured(dir, lab.MediaBridge)
 	if err != nil {
 		return append(out, why("%v", err))
