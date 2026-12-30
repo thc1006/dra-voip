@@ -19,6 +19,7 @@ limitations under the License.
 package node
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -53,7 +54,8 @@ type BlockQuarantines interface {
 
 // quarantine moves block from state from to Quarantined for reason, with
 // a new quarantine event. It then kills the block's relay and creates the
-// event's BlockQuarantine. The relay is killed whatever the commit returns.
+// event's BlockQuarantine. The relay is killed whatever the commit returns;
+// after a failed one, relayEnded stores the quarantine.
 func (n *Node) quarantine(ctx context.Context, block, from, reason string) error {
 	var event ids.EventID
 	var epoch ids.EpochID
@@ -67,7 +69,7 @@ func (n *Node) quarantine(ctx context.Context, block, from, reason string) error
 		return "Quarantined", err
 	})
 	if err != nil {
-		return errors.Join(err, n.killBlockRelay(block, from, nil))
+		return errors.Join(err, n.killBlockRelay(block, from, reason, nil))
 	}
 	if event == (ids.EventID{}) {
 		return nil
@@ -85,12 +87,13 @@ func (n *Node) killConflicting(epoch ids.EpochID, block string, report state.Dra
 	}
 	n.conflicts[epoch] = report
 	n.mu.Unlock()
-	return n.killBlockRelay(block, "Draining", &epoch)
+	return n.killBlockRelay(block, "Draining", "DrainReportConflict", &epoch)
 }
 
 // killBlockRelay kills the relay of block while the block is in state from
-// or Quarantined, and under epoch unless that is nil.
-func (n *Node) killBlockRelay(block, from string, epoch *ids.EpochID) error {
+// or Quarantined, and under epoch unless that is nil. A block in state from
+// has its first reason kept for the quarantine that is stored.
+func (n *Node) killBlockRelay(block, from, reason string, epoch *ids.EpochID) error {
 	var b state.BlockRecord
 	err := n.Ledger.view(func(tx *ledgerTx) (err error) {
 		b, _, err = tx.tx.Block(n.Record, block)
@@ -99,6 +102,14 @@ func (n *Node) killBlockRelay(block, from string, epoch *ids.EpochID) error {
 	if err != nil || b.State != from && b.State != "Quarantined" || epoch != nil && b.Epoch != *epoch {
 		return err
 	}
+	n.mu.Lock()
+	if _, runs := n.relays[b.Epoch]; runs && b.State == from {
+		if n.unstored == nil {
+			n.unstored = map[ids.EpochID]string{}
+		}
+		n.unstored[b.Epoch] = cmp.Or(n.unstored[b.Epoch], reason)
+	}
+	n.mu.Unlock()
 	return n.killRelay(b.Epoch)
 }
 
@@ -141,11 +152,15 @@ func (n *Node) forced(tx *ledgerTx, epoch ids.EpochID) (bool, error) {
 }
 
 // addQuarantine records quarantine event e, observed now, in tx and
-// tightens its block to Quarantined for claim uid.
+// tightens its block to Quarantined for claim uid. The first reason of a
+// quarantine of its epoch that was not stored replaces e's.
 func (n *Node) addQuarantine(tx *ledgerTx, e state.Event, uid string) (ids.EventID, error) {
 	var event ids.EventID
 	rand.Read(event[:])
 	e.ObservedAt = time.Now().UnixNano()
+	n.mu.Lock()
+	e.Reason = cmp.Or(n.unstored[e.Epoch], e.Reason)
+	n.mu.Unlock()
 	if err := tx.tx.AddEvent(n.Record, event, e); err != nil {
 		return event, err
 	}
