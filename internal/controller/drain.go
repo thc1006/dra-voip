@@ -24,6 +24,7 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -446,10 +447,18 @@ func (d *Drainer) endedReport(ctx context.Context, rd *v1alpha1.RelayDrain, re *
 // reports whether the condition changed.
 func (d *Drainer) callsEnded(ctx context.Context, rd *v1alpha1.RelayDrain, re *v1alpha1.RelayEpoch, st v1alpha1.EndCallsStatus, set conditionFunc) bool {
 	want := cmp.Or(askOf(rd, re).EndCalls, rd.Spec.EndCalls)
+	prev := meta.FindStatusCondition(rd.Status.Conditions, condCallsEnded)
 	switch {
-	// A later end of calls, another request's, is not this one's report.
-	case st.Epoch != re.Spec.Epoch || st.EndCalls == 0 || st.EndCalls > want:
+	case st.Epoch != re.Spec.Epoch || st.EndCalls == 0:
 		return false
+	// The executor reports this one no more. A result that rd has of it
+	// stays.
+	case st.EndCalls > want:
+		if prev != nil && prev.Status != metav1.ConditionUnknown && strings.HasPrefix(prev.Message, fmt.Sprintf("end of calls %d:", want)) {
+			return false
+		}
+		return set(condCallsEnded, metav1.ConditionFalse, "Superseded",
+			"RelayEpoch %s: another request's later end of calls came before the result of end of calls %d", re.Name, want)
 	case st.EndCalls < want:
 		return set(condCallsEnded, metav1.ConditionUnknown, "NotReported", "RelayEpoch %s: no report yet of end of calls %d, the last was %d",
 			re.Name, want, st.EndCalls)
@@ -465,7 +474,6 @@ func (d *Drainer) callsEnded(ctx context.Context, rd *v1alpha1.RelayDrain, re *v
 	msg := fmt.Sprintf("end of calls %d: %d calls of RelayEpoch %s ended, %d up, %d callers not told",
 		st.EndCalls, st.Ended, re.Name, st.Accepted+st.Establishing+st.Established+st.Early, st.CallerNotTold)
 	// A spec edit changes the condition's generation only.
-	prev := meta.FindStatusCondition(rd.Status.Conditions, condCallsEnded)
 	again := prev != nil && prev.Status == status && prev.Reason == reason && prev.Message == msg
 	changed := set(condCallsEnded, status, reason, "%s", msg)
 	if changed && !again && status != metav1.ConditionUnknown {

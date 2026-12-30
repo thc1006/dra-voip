@@ -1050,8 +1050,9 @@ func TestDrainNodeEndCallsLater(t *testing.T) {
 // A request that asked to end the relay's calls says what the executor
 // last reported for it, also when only that changed, when the relay ended
 // before the request read the report, and whatever the set's spec; it
-// says nothing for an end of calls of another epoch or none reported, and
-// NotReported once it asks for more than the report covers.
+// says nothing for an end of calls of another epoch or none reported,
+// NotReported once it asks for more than the report covers, and Superseded
+// when a later one takes the place of its own.
 func TestDrainCallsEnded(t *testing.T) {
 	inProgress := v1alpha1.EndCallsStatus{EndCalls: 1, Result: "InProgress", Established: 2}
 	done := v1alpha1.EndCallsStatus{EndCalls: 1, Result: "Done", Ended: 2}
@@ -1061,12 +1062,12 @@ func TestDrainCallsEnded(t *testing.T) {
 		reports                    []v1alpha1.EndCallsStatus
 		events                     []string
 		spec                       func(*v1alpha1.SetAuthoritySpec)
-		raise                      bool // ask for one more after the reports
-		raiseLost                  bool // and lose the status write of that raise, then report it done
-		edit                       bool // change the request's spec after the reports
-		gone                       bool // the set is deleted before the reports
-		noEndCalls                 bool // the request asks for no end of calls
-		old                        bool // the release before accepted the request
+		raise                      bool  // ask for one more after the reports
+		raiseLost                  int64 // and lose the condition of that raise, then report this one done
+		edit                       bool  // change the request's spec after the reports
+		gone                       bool  // the set is deleted before the reports
+		noEndCalls                 bool  // the request asks for no end of calls
+		old                        bool  // the release before accepted the request
 	}{
 		{name: "in progress", reports: []v1alpha1.EndCallsStatus{inProgress}, want: "CallsEnded=Unknown InProgress"},
 		{name: "then done", reports: []v1alpha1.EndCallsStatus{inProgress, done}, want: "CallsEnded=True Done", events: doneEvent},
@@ -1086,8 +1087,10 @@ func TestDrainCallsEnded(t *testing.T) {
 			want: "CallsEnded=True Done", events: doneEvent},
 		// A deleted set has no report; the drain still completes.
 		// The stored Done is of end of calls 1: the Done of 2 is news.
-		{name: "asked for more, its status write lost, then done", reports: []v1alpha1.EndCallsStatus{done}, raiseLost: true,
+		{name: "asked for more, its status write lost, then done", reports: []v1alpha1.EndCallsStatus{done}, raiseLost: 2,
 			want: "CallsEnded=True Done", events: []string{doneEvent[0], doneEvent[0]}},
+		{name: "asked for more, then a later report", reports: []v1alpha1.EndCallsStatus{done}, raiseLost: 3, want: "CallsEnded=False Superseded",
+			message: "RelayEpoch re-1: another request's later end of calls came before the result of end of calls 2", events: doneEvent},
 		{name: "a failure with another reason", reports: []v1alpha1.EndCallsStatus{
 			{EndCalls: 1, Result: "Incomplete", Reason: "KamailioRestart", Ended: 1},
 			{EndCalls: 1, Result: "Incomplete", Reason: "TimedOut", Ended: 1}}, want: "CallsEnded=False TimedOut",
@@ -1096,7 +1099,13 @@ func TestDrainCallsEnded(t *testing.T) {
 		{name: "ended, the set gone", phase: "Ended", gone: true, reports: []v1alpha1.EndCallsStatus{done}, want: "Completed=True PlannedEnd"},
 		{name: "a spec edit after done", reports: []v1alpha1.EndCallsStatus{done}, edit: true, want: "CallsEnded=True Done", events: doneEvent},
 		// A later end of calls than the request asks for is not its report.
-		{name: "a later report", reports: []v1alpha1.EndCallsStatus{{EndCalls: 2, Result: "Done", Ended: 2}}},
+		{name: "a later report", reports: []v1alpha1.EndCallsStatus{{EndCalls: 2, Result: "Done", Ended: 2}}, want: "CallsEnded=False Superseded"},
+		{name: "a later report, ended first", phase: "Ended", reports: []v1alpha1.EndCallsStatus{{EndCalls: 2, Result: "Done", Ended: 2}},
+			want: "CallsEnded=False Superseded"},
+		{name: "a later report while in progress", reports: []v1alpha1.EndCallsStatus{inProgress, {EndCalls: 2, Result: "InProgress"}},
+			want: "CallsEnded=False Superseded", message: "RelayEpoch re-1: another request's later end of calls came before the result of end of calls 1"},
+		{name: "a later report after done", reports: []v1alpha1.EndCallsStatus{done, {EndCalls: 2, Result: "InProgress"}},
+			want: "CallsEnded=True Done", events: doneEvent},
 		{name: "asked before an upgrade, ended first", phase: "Ended", old: true, reports: []v1alpha1.EndCallsStatus{inProgress, done},
 			want: "CallsEnded=True Done", events: doneEvent},
 		{name: "ended, no end of calls asked", phase: "Ended", noEndCalls: true, reports: []v1alpha1.EndCallsStatus{done},
@@ -1131,16 +1140,16 @@ func TestDrainCallsEnded(t *testing.T) {
 				d.sync(t.Context(), 5)
 				d.sync(t.Context(), 5)
 			}
-			if c.raise || c.raiseLost {
+			if c.raise || c.raiseLost > 0 {
 				reqs.items[0].Spec.EndCalls = 2
 				conds := reqs.items[0].Status.Conditions
 				d.sync(t.Context(), 5)
-				if c.raiseLost {
+				if c.raiseLost > 0 {
 					reqs.items[0].Status.Conditions = conds
 				}
 			}
-			if c.raiseLost {
-				sets.sets["set-7"].Status.EndCalls = v1alpha1.EndCallsStatus{EndCalls: 2, Result: "Done", Ended: 2, Epoch: epochs.items[0].Spec.Epoch}
+			if c.raiseLost > 0 {
+				sets.sets["set-7"].Status.EndCalls = v1alpha1.EndCallsStatus{EndCalls: c.raiseLost, Result: "Done", Ended: 2, Epoch: epochs.items[0].Spec.Epoch}
 				d.sync(t.Context(), 5)
 				d.sync(t.Context(), 5)
 			}
