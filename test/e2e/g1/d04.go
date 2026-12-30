@@ -35,7 +35,7 @@ import (
 // events of the Pod, what the node held while paused and once relay-1
 // was Ready, the number of the Pod's containers on the node while
 // paused, and the CDI ID kubelet's checkpoint, read at Last after relay-1
-// was Ready, holds for the claim.
+// was Ready, holds for the claim, unless it was not read whole (Unread).
 type Faulted struct {
 	UID, Point, Action string
 	Hits, Pauses       int
@@ -44,6 +44,7 @@ type Faulted struct {
 	Paused, After      Held
 	Containers         int
 	Checkpoint         string
+	Unread             bool
 	Last               time.Time
 }
 
@@ -55,7 +56,8 @@ type Faulted struct {
 // already had the hashes of the grant intent and the block was not
 // Prepared for the claim. A fault point not hit voids all three, a first
 // error that does not name the fault voids the first, and a record that
-// shows no Prepare that succeeded and ends before Last voids the second.
+// shows no Prepare that succeeded and ends before Last voids the second, as
+// does a checkpoint not read whole.
 func FilesFirst(f Faulted) []Observation {
 	early, final, order := check{kind: "d04-no-early-success"}, check{kind: "d04-final-cdi"}, check{kind: "d04-commit-after-files"}
 	all := []*check{&early, &final, &order}
@@ -99,8 +101,11 @@ func FilesFirst(f Faulted) []Observation {
 	other := func(id string) bool { return id != "" && id != want }
 	got := slices.Contains(results, want)
 	ended := got || whole && final.covers(f.Record, f.Last)
-	if slices.ContainsFunc(append(results, f.Checkpoint), other) || ended && (!got || f.Checkpoint == "") {
+	if slices.ContainsFunc(append(results, f.Checkpoint), other) || ended && (!got || f.Checkpoint == "" && !f.Unread) {
 		final.fail("claim %s was prepared as %q, and kubelet's checkpoint holds %q, not %s", f.UID, results, f.Checkpoint, want)
+	}
+	if f.Unread {
+		final.voidf("observation-requirement", "kubelet's DRA checkpoint was not read whole")
 	}
 	spec, config := path.Join(files.CDIDir, files.CDIFileName(f.UID)), path.Join(files.ClaimsDir, f.UID, files.EndpointName)
 	block := f.After.Blocks[f.After.Granted[f.UID].Block]

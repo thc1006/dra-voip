@@ -84,6 +84,11 @@ func TestFilesFirst(t *testing.T) {
 		{"an empty record", func(f *Faulted) { f.Record = nil }, []r{"void", "void", "holds"}},
 		{"an empty record, nothing in the checkpoint", func(f *Faulted) { f.Record, f.Checkpoint = nil, "" }, []r{"void", "void", "holds"}},
 		{"nothing in the checkpoint", func(f *Faulted) { f.Checkpoint = "" }, []r{"holds", "fail", "holds"}},
+		{"a checkpoint not read whole", func(f *Faulted) { f.Checkpoint, f.Unread = "", true }, []r{"holds", "void", "holds"}},
+		{"a checkpoint not read whole, never prepared", func(f *Faulted) {
+			f.Checkpoint, f.Unread = "", true
+			f.Record[1] = events.Event{Seq: 2, Realtime: int64(3 * time.Second), Kind: "external-lock", Data: []byte("{}")}
+		}, []r{"holds", "fail", "holds"}},
 		{"an empty record, checkpoint of another claim", func(f *Faulted) {
 			f.Record, f.Checkpoint = nil, "dra.voip/endpoint=claim-v"
 		}, []r{"void", "fail", "holds"}},
