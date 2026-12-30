@@ -431,13 +431,16 @@ func TestInjectSRTP(t *testing.T) {
 	}
 }
 
-// M19's dtls runs as M01-DTLS does, and 8 s after the connect its caller
-// offers PCMA alone; some 20 s of the call are left then.
+// The dtls of M19 and of NG15 runs as M01-DTLS does, and 8 s after the connect
+// its caller offers PCMA alone; some 20 s of the call are left then.
 func TestCallReoffers(t *testing.T) {
-	rc := RunContext{RunID: testRunID, Dir: t.TempDir(), Item: &Item{Item: baseline.Item{CaseID: "M19", Variant: "dtls"}}}
-	su, err := setupOf(rc.Item, topology.G0b(), m01)
-	if err != nil || !slices.Equal(su.srtp, g0a.DTLSArgs) || su.duration != 30*time.Second || len(su.timed) != 1 || su.timed[0].After != 8*time.Second {
-		t.Fatalf("setup %+v, %v; want DTLS-SRTP, 30 s and one step at 8 s", su, err)
+	rc := RunContext{RunID: testRunID, Dir: t.TempDir()}
+	for _, id := range []string{"M19", "NG15"} {
+		rc.Item = &Item{Item: baseline.Item{CaseID: id, Variant: "dtls"}}
+		su, err := setupOf(rc.Item, topology.G0b(), m01)
+		if err != nil || !slices.Equal(su.srtp, g0a.DTLSArgs) || su.duration != 30*time.Second || len(su.timed) != 1 || su.timed[0].After != 8*time.Second {
+			t.Fatalf("%s: setup %+v, %v; want DTLS-SRTP, 30 s and one step at 8 s", id, su, err)
+		}
 	}
 	udps, _, err := capture.ReadUDP(g2SIPNG)
 	if err != nil {

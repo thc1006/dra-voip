@@ -332,9 +332,9 @@ func TestDTLSJudgment(t *testing.T) {
 	}
 }
 
-// The analysis reads M01-DTLS and M19 under the keys of both logs, those of RTCP
-// too, which for a UA's RTCP are both of its keys. It has nil for the keys
-// that a log lacks, also where there is no log, and none without all SDPs.
+// The analysis reads M01-DTLS, M19 and NG15 under the keys of both logs, those
+// of RTCP too, which for a UA's RTCP are both of its keys. It has nil for the
+// keys that a log lacks, also where there is no log, and none without all SDPs.
 func TestDTLSMediaKeys(t *testing.T) {
 	s, legs := newDTLSRun(t, t.TempDir())
 	for _, ua := range []netip.AddrPort{legs.Caller, legs.Callee} {
@@ -348,7 +348,7 @@ func TestDTLSMediaKeys(t *testing.T) {
 		}
 		return k
 	}
-	for _, item = range []baseline.Item{item, {CaseID: "M19", Variant: "dtls"}} {
+	for _, item = range []baseline.Item{item, {CaseID: "M19", Variant: "dtls"}, {CaseID: "NG15", Variant: "dtls"}} {
 		if got := keys(); len(got) != 8 || !maps.EqualFunc(got, s.keys, bytes.Equal) {
 			t.Errorf("%s: keys %x, want %x", item.CaseID, got, s.keys)
 		}

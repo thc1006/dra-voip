@@ -463,7 +463,7 @@ func TestNetemChecks(t *testing.T) {
 	}
 }
 
-// A formal run of M15-P2 or M19 needs the netem of the formal runs.
+// A formal run of M15-P2, M19 or NG15 needs the netem of the formal runs.
 func TestNetemChecksM15P2(t *testing.T) {
 	for _, tc := range []struct {
 		caseID, variant string
@@ -476,6 +476,7 @@ func TestNetemChecksM15P2(t *testing.T) {
 		{"M15-P2", "update", 150, 20, "execution/netem: 150 ms with 20 ms of jitter, want 150 ms with 70 ms"},
 		{"M19", "dtls", 150, 70, ""},
 		{"M19", "dtls", 20, 0, "execution/netem: 20 ms with 0 ms of jitter, want 150 ms with 70 ms"},
+		{"NG15", "dtls", 20, 0, "execution/netem: 20 ms with 0 ms of jitter, want 150 ms with 70 ms"},
 		{"M01", "", 150, 20, ""},
 	} {
 		dir := t.TempDir()
