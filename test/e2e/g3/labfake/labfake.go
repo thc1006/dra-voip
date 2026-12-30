@@ -45,9 +45,9 @@ func WriteFiles(t testing.TB, files map[string]string) {
 
 // Lab is a state whose build is b1, and kubectl, ssh and scp that log
 // their arguments to calls, kubectl running the shell code kubectl after
-// that, such as a case on its arguments that answers a read. env is a
-// driver's environment on it: PATH first, then LAB_STATE, STAGE and
-// KUBECONFIG.
+// that, such as a case on its arguments that answers a read. The host's
+// journal and its qemu processes are fakes too. env is a driver's
+// environment on it: PATH first, then LAB_STATE, STAGE and KUBECONFIG.
 func Lab(t testing.TB, kubectl string) (env []string, calls string) {
 	t.Helper()
 	state, bin := t.TempDir(), t.TempDir()
@@ -58,6 +58,12 @@ func Lab(t testing.TB, kubectl string) (env []string, calls string) {
 		filepath.Join(bin, "ssh"):          "#!/bin/sh\nshift $(($# - 1))\necho \"ssh $1\" >>" + calls + "\ncat >/dev/null\n",
 		filepath.Join(bin, "scp"):          "#!/bin/sh\necho \"scp\" >>" + calls + "\n",
 		filepath.Join(state, "stage", "x"): "",
+		filepath.Join(bin, "journalctl"):   "#!/bin/sh\necho \"journalctl $*\" | tee -a " + calls + "\n",
+		filepath.Join(bin, "ps"): `#!/bin/sh
+case "$*" in *"-C qemu-system-x86") echo "ps $*" | tee -a ` + calls + `; exit ;; esac
+PATH=${PATH#*:}
+exec ps "$@"
+`,
 	})
 	return []string{"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH"), "LAB_STATE=" + state,
 		"STAGE=" + filepath.Join(state, "stage"), "KUBECONFIG=" + filepath.Join(state, "builds", "b1", "kubeconfig")}, calls

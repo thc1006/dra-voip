@@ -216,7 +216,7 @@ func TestX04Lab(t *testing.T) {
 	out = filepath.Join(out, "lab")
 	log, _ := os.ReadFile(filepath.Join(out, "steps.txt"))
 	want := []string{"x04 steps main", "get endpointownerships -o json", "labcap -state /", " -out " + out + " -relays " + out + "/endpointownerships.json -ssh /",
-		"/builds/b1/ssh\n", "get resourceslices -o json", "labcap stopped"}
+		"/builds/b1/ssh\n", "get resourceslices -o json", "labcap stopped", "journalctl -k --since @", "ps -ww -o pid,lstart,args -C qemu-system-x86"}
 	if _, err := os.Stat(filepath.Join(out, "node-worker-a-node-a.log")); !ok || err != nil || !labfake.InOrder(calls, want) ||
 		!labfake.InOrder(string(log), []string{"row 0", "done"}) {
 		t.Errorf("x04lab.sh main: ok %t, node log %v, calls\n%s\nsteps\n%s\nwant calls %q, steps row 0 and done", ok, err, calls, log, want)
