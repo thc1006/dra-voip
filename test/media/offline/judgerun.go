@@ -26,14 +26,34 @@ import (
 	"github.com/thc1006/dra-voip/test/media/analysis"
 	"github.com/thc1006/dra-voip/test/media/baseline"
 	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/judge"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
+
+// Unhold writes to dir's run.json that the run r of it, which held or
+// passed, has not been judged: a judgment that ends in an error must not
+// leave the result of an earlier one.
+func Unhold(dir string, r runjson.Run) error {
+	why := []runjson.Reason{runjson.Reason(judge.ExecutionNotJudged.Reason("the run was to be judged again"))}
+	switch {
+	case r.Outcome != nil && r.Outcome.Holds:
+		o := *r.Outcome
+		// The judgments stay, and so do their reasons, which run.json needs.
+		o.Holds, o.Reasons, o.NotCounted = false, slices.Concat(why, o.Reasons), why
+		r.Outcome = &o
+	case r.Verdict != nil && r.Verdict.Value == "PASS":
+		r.Verdict = &runjson.Verdict{Value: "INVALID", Cause: "unknown", Reasons: why}
+	default:
+		return nil
+	}
+	return g0a.WriteRunJSON(dir, r)
+}
 
 // JudgeRun judges the baseline run in dir with analyze, given the run's
 // item, and writes to its run.json the judgments, the analysis file and
 // the outcome. amend, if set, gives the outcome in place of the
-// analyzer's and may change the run's record. A run that did not start
-// is not judged.
+// analyzer's and may change the run's record. After an error the run does
+// not hold. A run that did not start is not judged.
 func JudgeRun(dir string, analyze func(baseline.Item) (Result, error), amend func(*runjson.Run, Result) (runjson.Outcome, error)) (baseline.RunResult, error) {
 	f, err := os.Open(filepath.Join(dir, "run.json"))
 	if err != nil {
@@ -49,6 +69,9 @@ func JudgeRun(dir string, analyze func(baseline.Item) (Result, error), amend fun
 		return baseline.RunResult{}, fmt.Errorf("run %s is not of a baseline item of %s", r.RunID, r.Environment)
 	case len(r.NotStarted) > 0:
 		return baseline.RunResult{NotCounted: reasonStrings(r.Outcome.NotCounted)}, nil
+	}
+	if err := Unhold(dir, r); err != nil {
+		return baseline.RunResult{}, err
 	}
 	res, err := analyze(it)
 	if err != nil {

@@ -691,6 +691,13 @@ func TestFormalEmptyKamailioLog(t *testing.T) {
 	if _, err := formal(dir, call); err == nil {
 		t.Error("formal() without the Kamailio Pod: no error")
 	}
+	b, err := os.ReadFile(filepath.Join(call, "run.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, err := runjson.Decode(bytes.NewReader(b)); err != nil || r.Verdict == nil || r.Verdict.Value != "INVALID" {
+		t.Errorf("run.json after the error: verdict %+v, %v; want INVALID", r.Verdict, err)
+	}
 }
 
 // fakeJudge makes the judge return lab-formal.json with an rtcp judgment,
@@ -742,6 +749,47 @@ func TestJudgeFormalEnvironment(t *testing.T) {
 		if v := readRun(t, filepath.Join(dir, "m02")).Verdict; v.Value != tc.m02 || v.Cause != tc.cause || !slices.Equal(v.Reasons, tc.why) {
 			t.Errorf("environment %q: M02's verdict %+v, want %s", tc.why, v, tc.m02)
 		}
+	}
+}
+
+// After a judgment of M01's call that ends in an error, no run of an
+// earlier one that passed does.
+func TestJudgeFormalAgain(t *testing.T) {
+	dir, call := recordRun(t, "sha256:"+strings.Repeat("7", 64), "1(7) NOTICE: <script>: G2-READY\n")
+	fakeJudge(t, func([]runjson.Judgment) *runjson.Verdict { return &runjson.Verdict{Value: "PASS"} }, nil)
+	var stdout, stderr bytes.Buffer
+	if code := judgeFormal(dir, &stdout, &stderr); code != 0 {
+		t.Fatalf("judge -formal = %d, stdout %q, stderr %q; want 0", code, stdout.String(), stderr.String())
+	}
+	if v := readRun(t, filepath.Join(dir, "m02")).Verdict; v.Value != "PASS" {
+		t.Fatalf("m02: verdict %+v, want PASS", v)
+	}
+	judgeRun = func(string, oracle.Params, []runjson.Judgment, []runjson.File, *runjson.G2) (runjson.Run, error) {
+		return runjson.Run{}, errors.New("no capture")
+	}
+	if code := judgeFormal(dir, &stdout, &stderr); code != 1 || !strings.Contains(stderr.String(), "no capture") {
+		t.Errorf("judge -formal again = %d, stderr %q; want 1 and no capture", code, stderr.String())
+	}
+	for _, sub := range []string{"m02", "m15", "m21", "ng01"} {
+		if v := readRun(t, filepath.Join(dir, sub)).Verdict; v.Value == "PASS" || sub == "m02" && v.Value != "INVALID" {
+			t.Errorf("%s: verdict %+v, want INVALID for m02 and no PASS", sub, v)
+		}
+	}
+
+	// A run.json of M02 that is cut does not leave M01's run as passed.
+	r := readRun(t, call)
+	r.Verdict = &runjson.Verdict{Value: "PASS"}
+	if err := g0a.WriteRunJSON(call, r); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "m02", "run.json"), []byte("{"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code := judgeFormal(dir, &stdout, &stderr); code != 1 {
+		t.Errorf("judge -formal with a cut m02/run.json = %d, want 1", code)
+	}
+	if v := readRun(t, call).Verdict; v.Value != "INVALID" {
+		t.Errorf("call: verdict %+v, want INVALID", v)
 	}
 }
 

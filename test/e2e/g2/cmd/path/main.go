@@ -84,6 +84,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/g0b"
 	mediag2 "github.com/thc1006/dra-voip/test/media/g2"
 	"github.com/thc1006/dra-voip/test/media/lab"
+	"github.com/thc1006/dra-voip/test/media/offline"
 	"github.com/thc1006/dra-voip/test/media/oracle"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/sipua"
@@ -360,6 +361,7 @@ var placeLab = g2.PlaceLab
 // Another case's call, such as M20's, may be meant to fail its RTCP.
 func judgeFormal(dir string, stdout, stderr io.Writer) int {
 	call := filepath.Join(dir, "call")
+	unmarked := unholdDerived(dir)
 	r, err := formal(dir, call)
 	if err == nil && r.CaseID == "M01" {
 		err = writeDerived(dir, call, r)
@@ -368,7 +370,7 @@ func judgeFormal(dir string, stdout, stderr io.Writer) int {
 		err = writeDTLS(dir, call, r)
 	}
 	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "path: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "path: %v\n", errors.Join(err, unmarked))
 		return 1
 	}
 	v := r.Verdict
@@ -389,12 +391,8 @@ var judgeRun = g0b.JudgeFormal
 // formal judges the formal run in call by the oracle its run.json names
 // and the checks of the path run in dir, and returns the judged run.
 func formal(dir, call string) (runjson.Run, error) {
-	f, err := os.Open(filepath.Join(call, "run.json"))
+	r, err := decodeRun(call)
 	if err != nil {
-		return runjson.Run{}, err
-	}
-	r, err := runjson.Decode(f)
-	if err = errors.Join(err, f.Close()); err != nil {
 		return runjson.Run{}, err
 	}
 	if r.Purpose != "formal" {
@@ -408,6 +406,9 @@ func formal(dir, call string) (runjson.Run, error) {
 	if v := g0b.Unprepared(call, r); v != nil {
 		r.Verdict = v
 		return r, nil
+	}
+	if err := offline.Unhold(call, r); err != nil {
+		return runjson.Run{}, err
 	}
 	o, err := oracle.LoadByHash(string(r.OracleSHA256))
 	if err != nil {
@@ -524,6 +525,35 @@ func writeNG01(dir string, r runjson.Run) error {
 
 // environmentOf is g0b.Environment; tests replace it, as judgeRun.
 var environmentOf = g0b.Environment
+
+// decodeRun reads the run.json in dir.
+func decodeRun(dir string) (runjson.Run, error) {
+	f, err := os.Open(filepath.Join(dir, "run.json"))
+	if err != nil {
+		return runjson.Run{}, err
+	}
+	r, err := runjson.Decode(f)
+	return r, errors.Join(err, f.Close())
+}
+
+// unholdDerived marks the runs that writeDerived wrote to dir before as not
+// judged, as offline.Unhold does.
+func unholdDerived(dir string) error {
+	var errs []error
+	for _, sub := range []string{"m02", "m15", "m21", "ng01"} {
+		r, err := decodeRun(filepath.Join(dir, sub))
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err == nil {
+			err = offline.Unhold(filepath.Join(dir, sub), r)
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", sub, err))
+		}
+	}
+	return errors.Join(errs...)
+}
 
 // writeDerived writes the runs that the call of r, a judged formal run of
 // M01 in call, also makes. They get r as INVALID when its environment did
