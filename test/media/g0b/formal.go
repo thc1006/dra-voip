@@ -437,6 +437,9 @@ func emptyLost(dir string, r runjson.Run, c runjson.Capture) string {
 	if !r.CaptureHealth[i].Whole() {
 		return "is empty and the bridge capture is not whole from the connect to the BYE"
 	}
+	if len(frames) == 0 {
+		return "is empty and so is the bridge capture, which had the call"
+	}
 	mac := lab.MediaMAC(vm)
 	for _, f := range frames {
 		// The low bit of the first byte marks a group address.
