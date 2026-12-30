@@ -39,9 +39,10 @@ import (
 // read of Kamailio, unless its witness has the request's nonce already. It
 // counts the dialogs of the record's sets and of unowned sets whose member
 // is on the record's IP, and as unattributed those of unowned sets whose
-// member has no address. It writes none while the record is lost or a set
-// has two blocks or two members. A refusal records a Warning Event once
-// for each record and reason, until the record's witness is written.
+// member has no address, or whose relay is not the one that the executor's
+// record has. It writes none while the record is lost or a set has two blocks
+// or two members. A refusal records a Warning Event once for each record and
+// reason, until the record's witness is written.
 func (e *Executor) Witness(ctx context.Context, name string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -65,7 +66,8 @@ func (e *Executor) Witness(ctx context.Context, name string) error {
 func (e *Executor) witness(ctx context.Context, name string) error {
 	// A ControlTerm's term below the committed one keeps Kamailio closed to
 	// new calls, but the witness still answers: it is Kamailio's own state.
-	if _, err := e.record(ctx); err != nil {
+	rec, err := e.record(ctx)
+	if err != nil {
 		return err
 	}
 	l, err := e.kube.EndpointOwnerships.List(ctx, metav1.ListOptions{})
@@ -128,9 +130,10 @@ func (e *Executor) witness(ctx context.Context, name string) error {
 		a, ok := addrs[c.SetID]
 		switch o := owner[c.SetID]; {
 		case o == name, o == "" && ok && a == ip:
-			// Set IDs are never reused: an unowned set is its member's.
 			w.Counts = append(w.Counts, *c)
-		case o == "" && !ok:
+		// Of a relay that the record does not have, a call may be on the
+		// address of a member that the set had before.
+		case o == "" && (!ok || relayOf(applied(rec, c.SetID)) != relayOf(v1alpha1.SetAuthoritySpec{ClaimUID: c.ClaimUID, Epoch: c.Epoch})):
 			// A live call may count in both.
 			w.Unattributed += max(c.Dialogs, c.TerminalOutstanding)
 		}
