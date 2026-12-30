@@ -67,6 +67,14 @@ func (s Squatted) held() bool {
 	})
 }
 
+// hit reports whether the point held R while the squatter had its socket, by
+// gatefault-hits and hold.log. Without the socket RTPengine can take the port,
+// and R may serve.
+func (s Squatted) hit() bool {
+	_, ok := At(s.Hold, "squatting")
+	return ok && s.Kept.hit()
+}
+
 // M17Squatted judges m17bc-squatter: while relay/before-child held R, a
 // socket of the squatter that does not listen was on RTPengine's port.
 func M17Squatted(s Squatted) g1.Observation {
