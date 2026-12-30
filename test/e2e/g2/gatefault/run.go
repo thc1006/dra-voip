@@ -62,12 +62,16 @@ func readPort(dir string) (uint16, error) {
 
 // CountedBackend returns the NG messages of the gate's connection to
 // RTPengine in dir's backend.pcap. A capture cut or that lost packets is
-// an error beside the messages it does have. In M05, M10 and M11 all are of
-// one epoch: R's Pod never restarts, and no relay starts on its node after it.
+// an error, without dir's path, beside the messages it does have. In M05,
+// M10 and M11 all are of one epoch: R's Pod never restarts, and no relay
+// starts on its node after it.
 func CountedBackend(dir string) ([]ngstream.Direction, error) {
 	segs, err := readSegments(dir)
 	dirs, serr := ngstream.Split(segs, ngstream.GateCookie)
-	return dirs, errors.Join(err, serr)
+	if err = errors.Join(err, serr); err != nil {
+		err = errors.New(g0a.MaskText(dir, err.Error()))
+	}
+	return dirs, err
 }
 
 // readSegments returns the TCP segments of backend.pcap in dir, and an
