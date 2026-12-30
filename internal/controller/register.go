@@ -272,10 +272,9 @@ func (r *Registrar) markAvailable(ctx context.Context, term int64, epochs []v1al
 
 // stoppedRelays returns the Pod UIDs of epochs whose relay has stopped for
 // good: its container has terminated, or its Pod is gone. A Pod that is
-// not Ready or is being deleted may still run the relay. One that no pass
-// has listed may be in a namespace that is not managed, so it does not
-// count as gone, nor does one whose namespace could not be listed in this
-// pass.
+// not Ready or is being deleted may still run the relay. One that is not
+// found counts as gone only when its namespace, or every namespace if no
+// pass has found it before, was listed in this pass.
 func (r *Registrar) stoppedRelays(ctx context.Context, epochs []v1alpha1.RelayEpoch, failed map[string]string) map[string]bool {
 	pods, listed := map[string]corev1.Pod{}, map[string]bool{}
 	for _, ns := range r.Namespaces {
@@ -304,6 +303,8 @@ func (r *Registrar) stoppedRelays(ctx context.Context, epochs []v1alpha1.RelayEp
 		} else if ns, ok := r.podNS[uid]; ok {
 			podNS[uid] = ns
 			stopped[uid] = listed[ns]
+		} else {
+			stopped[uid] = len(listed) == len(r.Namespaces)
 		}
 	}
 	r.podNS = podNS
