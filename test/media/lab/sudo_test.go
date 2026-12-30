@@ -184,6 +184,7 @@ func TestSudoRefused(t *testing.T) {
 		call("tcpdump -i eth0 --immediate-mode -B 16384 -s 0 -U -w -"),
 		call("tcpdump -i lm-other --immediate-mode -B 16384 -s 0 -U -w -"),
 		call("tcpdump -i lm-ua-1 -s 0 -U -w -"),
+		call("tcpdump -i lm-ua-1 --immediate-mode -s 0 -U -w -"),
 		call("nft flush ruleset"),
 		call("nft delete table inet host_firewall"),
 		call("nft -f " + state + "/table.nft"),
