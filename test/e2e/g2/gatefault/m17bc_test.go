@@ -203,6 +203,29 @@ func TestM17BeforeChildKindRun(t *testing.T) {
 	}
 }
 
+// A cut r-epoch voids m17bc-refused, and is an error beside the rows. R's
+// log has no other relay's lines, so checks that passed still fail the run.
+func TestM17BeforeChildCutEpoch(t *testing.T) {
+	dir := kindRun(t, "m17bc")
+	want := []string{"gatefault-hits holds", "m17bc-squatter holds", "m17bc-refused void", "m17bc-quarantined holds",
+		"gatefault-image void", "gatefault-leak holds"}
+	epoch := filepath.Join(dir, "r-epoch")
+	for _, text := range []string{"184e15a46916c576cd38d58ec21a8544", "184e15a46916c576cd38d58ec21a854", ""} {
+		if err := os.WriteFile(epoch, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		obs, err := M17BeforeChild(dir)
+		if got := kinds(obs); !slices.Equal(got, want) || err == nil || !strings.Contains(err.Error(), "r-epoch is cut") {
+			t.Errorf("r-epoch %q: %q, %v; want %q and an error that it is cut", text, got, err, want)
+		}
+	}
+	rewrite(t, filepath.Join(dir, "relay-R.log"), "\nvoip-relay run: ", "\n"+
+		`time=2026-12-21T14:14:28.869Z level=INFO msg="rtpengine passed its checks" epoch=184e15a46916c576cd38d58ec21a8544`+"\nvoip-relay run: ")
+	if obs, _ := M17BeforeChild(dir); !slices.Contains(kinds(obs), "m17bc-refused fail") {
+		t.Errorf("r-epoch cut and checks passed: %q, want m17bc-refused fail", kinds(obs))
+	}
+}
+
 // A node log that was not read whole voids what the run needs it not to
 // show. What it shows still fails the run.
 func TestM17BeforeChildNodeLogCut(t *testing.T) {

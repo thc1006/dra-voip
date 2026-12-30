@@ -39,9 +39,9 @@ var checkedLine = regexp.MustCompile(`^time=\S+ level=INFO msg="rtpengine passed
 
 // Squatted is what a run of M17's before-child variant left: hold.log,
 // RTPengine's port, the PID of the socket that took the port before
-// RTPengine started and the ss listing of the port taken then, R's epoch,
-// whether R's relay logged that RTPengine passed its checks, R's journal,
-// and what the reuse check kept.
+// RTPengine started and the ss listing of the port taken then, R's epoch, or
+// "" if it was not read whole, whether R's relay logged that RTPengine passed
+// its checks, R's journal, and what the reuse check kept.
 type Squatted struct {
 	Hold     []HoldEvent
 	Port     uint16
@@ -92,7 +92,7 @@ func M17Squatted(s Squatted) g1.Observation {
 // never ready to register, and its journal has only the termination,
 // whose cause is the squatter's socket. A termination for another cause
 // leaves the run void, and so does no termination when the node's socket
-// scan quarantined R's block first.
+// scan quarantined R's block first, or an epoch that is not known.
 func M17Refused(s Squatted) g1.Observation {
 	var f findings
 	shown := s.hit() || s.held()
@@ -112,6 +112,9 @@ func M17Refused(s Squatted) g1.Observation {
 		f.fails = append(f.fails, fmt.Sprintf("RTPengine passed its checks with the squatter on port %d", s.Port))
 	} else if s.Cut != nil {
 		f.voids = append(f.voids, "relay-R.log: "+s.Cut.Error())
+	}
+	if s.Epoch == "" {
+		f.voids = append(f.voids, "r-epoch does not name R's epoch")
 	}
 	ready := slices.ContainsFunc(s.Events, func(e events.Event) bool {
 		var d struct{ Epoch string }
@@ -153,16 +156,15 @@ func M17BeforeChild(dir string) ([]g1.Observation, error) {
 	if s.Squatter, _, err = readSquatter(filepath.Join(dir, "squatter.log"), "connected"); err != nil {
 		return nil, err
 	}
-	if s.Epoch, err = ReadLine(filepath.Join(dir, "r-epoch")); err != nil {
-		return nil, err
-	}
+	var errEpoch error
+	s.Epoch, errEpoch = readWholeLine(filepath.Join(dir, "r-epoch"))
 	relayLog, err := os.ReadFile(filepath.Join(dir, "relay-R.log"))
 	if err != nil {
 		return nil, err
 	}
 	s.Cut = relayLogCut(relayLog)
 	for line := range bytes.Lines(relayLog) {
-		if m := checkedLine.FindSubmatch(bytes.TrimSpace(line)); m != nil && string(m[1]) == s.Epoch {
+		if m := checkedLine.FindSubmatch(bytes.TrimSpace(line)); m != nil && (s.Epoch == "" || string(m[1]) == s.Epoch) {
 			s.Checked = true
 		}
 	}
@@ -180,7 +182,7 @@ func M17BeforeChild(dir string) ([]g1.Observation, error) {
 		return nil, err
 	}
 	s.Hit = Hits(dir, fault.RelayBeforeChild+" pause")
-	return append(s.rows(), obs...), nil
+	return append(s.rows(), obs...), errEpoch
 }
 
 // rows are the observations of M17's before-child variant but Common's. R
