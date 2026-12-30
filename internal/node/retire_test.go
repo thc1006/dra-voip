@@ -34,6 +34,7 @@ import (
 	resourceapi "k8s.io/api/resource/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/thc1006/dra-voip/internal/authority"
 	"github.com/thc1006/dra-voip/internal/ids"
 	"github.com/thc1006/dra-voip/internal/proc"
 	"github.com/thc1006/dra-voip/internal/publish"
@@ -467,6 +468,80 @@ func TestStartRetiredAddressRows(t *testing.T) {
 				t.Errorf("relay ended with %v, want this test's SIGTERM", err)
 			}
 		})
+	}
+}
+
+// Nothing relaxes a block of a retired address, whether the record lists
+// the block or not, was written back or not, or the node started since: a
+// free block is not granted, a held one neither authorized nor granted to
+// another claim, a cooled one not offered, and a listed one not added.
+func TestRetiredAddressRelaxesNothing(t *testing.T) {
+	grown, second := grownEO(t, 20256)
+	grown.Spec.Retired = true
+	for _, c := range []struct {
+		from, to, refusal string
+		setup             func(*testing.T, *testNode)
+	}{
+		{"Available", "Retired", "is retired", func(*testing.T, *testNode) {}},
+		{"Prepared", "Prepared", BlockHeld, func(t *testing.T, tn *testNode) { tn.mustPrepare(t) }},
+		{"Cooling", "Retired", BlockNotAvailable, func(t *testing.T, tn *testNode) { tn.cooling(t, 5) }},
+	} {
+		for i := range 8 {
+			behind, unlisted, start := i&1 != 0, i&2 != 0, i&4 != 0
+			t.Run(fmt.Sprintf("%s, behind %t, unlisted %t, start %t", c.from, behind, unlisted, start), func(t *testing.T) {
+				tn := newServedNode(t)
+				eo, old := grown.DeepCopy(), tn.record().Status
+				c.setup(t, tn)
+				if err := tn.Reconcile.SyncTightenings(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				eo.Status = tn.record().Status
+				if behind {
+					eo.Status = old
+				}
+				refusal := c.refusal
+				if unlisted {
+					eo.Spec.Blocks = eo.Spec.Blocks[1:]
+					if c.from == "Available" {
+						refusal = "does not list"
+					}
+				}
+				tn.restore(eo)
+				var err error
+				if start {
+					err = tn.reconcileStart(t.Context(), tn.record())
+				} else {
+					err = errors.Join(tn.reconcileRound(t.Context()), tn.writeBack(t.Context()))
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := tn.prepareClaim(t, testClaim(otherUID)); err == nil || !strings.Contains(err.Error(), refusal) {
+					t.Errorf("Prepare = %v, want %q", err, refusal)
+				}
+				tn.setDumps(map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: gateDump("10.77.0.11:25001", ownSocket(t))})
+				if r := tn.authorize(t); r.Result != authority.Retired && (c.from == "Prepared" || r.Result == authority.OK) {
+					t.Errorf("AuthorizeStart = %+v, want it refused", r)
+				}
+				if err := tn.addBlock(t.Context(), second); err == nil || !strings.Contains(err.Error(), "unretired") {
+					t.Errorf("addBlock = %v, want refused as retired", err)
+				}
+				tn.Boottime = func() int64 { return 42 + int64(CoolingTime) }
+				for range 2 {
+					if err := errors.Join(tn.FinishCooling(t.Context()), tn.AddBlocks(t.Context())); err != nil {
+						t.Error(err)
+					}
+					tn.round(t)
+				}
+				// Each relaxation writes a txnID of its own.
+				if got := tn.record().Status.TxnID; got != eo.Status.TxnID || !tn.frozen.Load() {
+					t.Errorf("txnID %s, frozen %t; want %s, frozen", got, tn.frozen.Load(), eo.Status.TxnID)
+				}
+				if _, ok := tn.stored(t, endpoint.DeviceName(second)); ok || tn.block(t).State != c.to {
+					t.Errorf("block %s, second block stored %t; want %s, not stored", tn.block(t).State, ok, c.to)
+				}
+			})
+		}
 	}
 }
 

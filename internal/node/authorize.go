@@ -678,10 +678,11 @@ func (n *Node) startable(ctx context.Context, block string, pid int) authority.R
 	return authority.Reply{Result: authority.OK}
 }
 
-// retires reports whether eo retires block, alone or with its address.
+// retires reports whether eo retires block, alone or with its address; a
+// retired address also retires a block that eo does not list.
 func retires(eo *v1alpha1.EndpointOwnership, block string) bool {
 	i := slices.IndexFunc(eo.Spec.Blocks, func(e v1alpha1.BlockEntry) bool { return e.Name == block })
-	return i >= 0 && (eo.Spec.Retired || eo.Spec.Blocks[i].Retired)
+	return eo.Spec.Retired || i >= 0 && eo.Spec.Blocks[i].Retired
 }
 
 // listed reports whether eo has block.
