@@ -429,6 +429,61 @@ func TestG2RestartBeforeAck(t *testing.T) {
 	}
 }
 
+// After a restart, a second INVITE with the Call-ID of a call from before it
+// gets 400 as long as the call has its row. Once no such call is left,
+// Kamailio no longer looks for one.
+func TestG2RestartCallIDInUse(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1)+b.sock(2))
+	cands := map[int]string{1: "1:1:claim-1:ep-1", 2: "1:1:claim-2:ep-2"}
+	k.open(cands)
+	kept := func() string { return rpcStructs(k.kamcmd("pv.shvGet", "kept"))[0]["value"] }
+	if got := kept(); got != "0" {
+		t.Errorf("kept is %s with an empty database, want 0", got)
+	}
+	callee := newUA(t, "callee", answerSDP)
+	var calls []*call
+	for _, id := range []string{"in-use", "in-use-other"} {
+		calls = append(calls, k.dial(id, offer, callee))
+	}
+	k.restart()
+	k.open(cands)
+	// A call in the second of the start counts as one from before it.
+	time.Sleep(time.Second) //nolint:forbidigo // that second has to pass
+	again := func(tag string) int {
+		_, r := k.request("INVITE "+tag, func(me string) string {
+			return strings.NewReplacer("branch=z9hG4bK-", "branch=z9hG4bK-"+tag, "tag=f-", "tag="+tag).Replace(
+				inviteRequest(me, "in-use", "callee@"+callee.addr, offer))
+		})
+		return r.Status
+	}
+	if got := again("second"); got != 400 {
+		t.Errorf("INVITE with the Call-ID of a call that is up: %d, want 400", got)
+	}
+	if _, r := k.invite("in-use-new", "callee@"+callee.addr); r.Status != 200 {
+		t.Errorf("INVITE of a new call: %d, want 200", r.Status)
+	}
+	// The dialog module removes a call's row up to minutes after its BYE.
+	end := func(c *call) {
+		c.send("BYE", "")
+		k.psql("kamailio", "DELETE FROM dialog WHERE callid = '"+c.id+"'")
+	}
+	end(calls[0])
+	if got := again("third"); got != 200 {
+		t.Errorf("INVITE with the Call-ID of a call without a row: %d, want 200", got)
+	}
+	if got := kept(); got != "1" {
+		t.Errorf("kept is %s with a call from before the restart, want 1", got)
+	}
+	end(calls[1])
+	if _, r := k.invite("in-use-last", "callee@"+callee.addr); r.Status != 200 {
+		t.Errorf("INVITE of a new call: %d, want 200", r.Status)
+	}
+	if got := kept(); got != "0" {
+		t.Errorf("kept is %s with no call from before the restart, want 0", got)
+	}
+}
+
 // M07: a call whose BYE was relayed and whose delete was recorded but not
 // sent yet when Kamailio is killed gets that delete after the restart,
 // though its caller sends nothing more; a call still answered gets none.
