@@ -18,7 +18,6 @@ package sip
 
 import (
 	"bytes"
-	"fmt"
 	"net/netip"
 	"regexp"
 	"slices"
@@ -55,23 +54,32 @@ func silentCallee(r Run, c call) Run {
 	return r
 }
 
-// A delete of the bystander's call before a 408 that only ua-a's sip.log has
-// fails M08, also when that log lacks the INVITE.
+// A delete of the bystander's call before a 408 that only ua-a's sip.log
+// has, without the INVITE, fails M08. One after the 408 does not.
 func TestSilentBystander(t *testing.T) {
-	r, c := m08Run(t)
-	r.Run = silentCallee(r.Run, c)
-	n := len(r.Bridge) - 1 // the 408
-	at := r.Bridge[n-1].At.Add(time.Second)
-	r.Bridge = r.Bridge[:n]
-	r.A.SIP = r.A.SIP[1:]
-	del := ngDatagram(99999, kamNG, netip.AddrPortFrom(c.Relay.IP, c.Relay.NGPort), "command", "delete", "call-id", c.ID)
-	del.At = at
-	r.add(del)
-	r.BridgeStats.Frames-- // not whole
-	obs, _ := M08(r)
-	i := slices.IndexFunc(obs, func(o g1.Observation) bool { return o.Kind == "m08-others" })
-	if i < 0 || obs[i].Result != "fail" || !strings.Contains(fmt.Sprint(obs[i].Reasons), "a delete of call "+c.ID) {
-		t.Errorf("M08: %v, want m08-others to fail for the delete", obs)
+	for _, tc := range []struct {
+		after time.Duration // from the 408 to the delete
+		want  string        // the start of m08-others
+	}{
+		{-time.Second, "m08-others fail: a delete of call "},
+		{time.Millisecond, "m08-others void: "},
+	} {
+		r, c := m08Run(t)
+		r.Run = silentCallee(r.Run, c)
+		n := len(r.Bridge) - 1 // the 408
+		at := r.Bridge[n].At
+		r.Bridge = r.Bridge[:n]
+		r.Clock = 20 * time.Millisecond
+		r.A.SIP = r.A.SIP[1:]
+		r.A.SIP[0].At = at.Add(r.Clock / 2)
+		del := ngDatagram(99999, kamNG, netip.AddrPortFrom(c.Relay.IP, c.Relay.NGPort), "command", "delete", "call-id", c.ID)
+		del.At = at.Add(tc.after)
+		r.add(del)
+		r.BridgeStats.Frames-- // not whole
+		obs, _ := M08(r)
+		if got := said(obs); len(got) != 4 || !strings.HasPrefix(got[3], tc.want) {
+			t.Errorf("a delete %s after the 408: got %q, want %q", tc.after, got, tc.want)
+		}
 	}
 }
 
@@ -126,6 +134,16 @@ func TestSilentCallee(t *testing.T) {
 			r.BridgeStats.Frames--
 		}) {
 			t.Errorf("%s: ua-b silent, the 408 not captured: fails, want void", name)
+		}
+		if !failed(func(r *Run) {
+			r.Bridge = r.Bridge[:len(r.Bridge)-1]
+			r.BridgeStats.Frames--
+			r.BridgeStderr = tcpdumpStderr(r.BridgeStats.Frames, r.BridgeStats.Frames, 0)
+		}) {
+			t.Errorf("%s: a 408 that a whole capture lacks: does not fail", name)
+		}
+		if failed(func(r *Run) { r.BridgeStats.Frames--; r.A.SIP = r.A.SIP[:1] }) {
+			t.Errorf("%s: ua-b silent, the 408 only captured, the capture short of a frame: fails, want void", name)
 		}
 		if failed(func(r *Run) {
 			r.Bridge, r.Unread = nil, map[string]string{"capture/bridge.pcap": "missing"}
