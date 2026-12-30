@@ -22,18 +22,21 @@ import (
 	"sync/atomic"
 
 	corev1 "k8s.io/api/core/v1"
+	resourceapi "k8s.io/api/resource/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
 	corev1client "k8s.io/client-go/kubernetes/typed/core/v1"
+	resourcev1client "k8s.io/client-go/kubernetes/typed/resource/v1"
 )
 
 // HungClient is a fake clientset whose Node Gets wait until their ctx ends
-// while HangGets is set, and whose Event creates do so once they stored the
-// Event while HangEvents is, as against an API server that does not answer.
+// while HangGets is set, whose ResourceSlice lists do while HangSlices is,
+// and whose Event creates do so once they stored the Event while HangEvents
+// is, as against an API server that does not answer.
 type HungClient struct {
 	*fake.Clientset
-	HangGets, HangEvents atomic.Bool
+	HangGets, HangEvents, HangSlices atomic.Bool
 }
 
 // NewHungClient returns a HungClient of objects.
@@ -44,6 +47,33 @@ func NewHungClient(objects ...runtime.Object) *HungClient {
 // CoreV1 is the clientset's, with the Node Gets and Event creates above.
 func (c *HungClient) CoreV1() corev1client.CoreV1Interface {
 	return hungCore{c.Clientset.CoreV1(), c}
+}
+
+// ResourceV1 is the clientset's, with the ResourceSlice lists above.
+func (c *HungClient) ResourceV1() resourcev1client.ResourceV1Interface {
+	return hungResource{c.Clientset.ResourceV1(), c}
+}
+
+type hungResource struct {
+	resourcev1client.ResourceV1Interface
+	c *HungClient
+}
+
+func (h hungResource) ResourceSlices() resourcev1client.ResourceSliceInterface {
+	return hungSlices{h.ResourceV1Interface.ResourceSlices(), h.c}
+}
+
+type hungSlices struct {
+	resourcev1client.ResourceSliceInterface
+	c *HungClient
+}
+
+func (s hungSlices) List(ctx context.Context, opts metav1.ListOptions) (*resourceapi.ResourceSliceList, error) {
+	if s.c.HangSlices.Load() {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return s.ResourceSliceInterface.List(ctx, opts)
 }
 
 type hungCore struct {
