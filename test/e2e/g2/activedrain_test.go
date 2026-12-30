@@ -240,6 +240,30 @@ func TestActiveDrain(t *testing.T) {
 	}
 }
 
+// The draining relay gets no offer of the calls B, also none that it refuses.
+func TestActiveDrainRefusedOffer(t *testing.T) {
+	for _, tc := range []struct{ why, want string }{
+		{"admission closed: the relay drains", "the draining relay got an offer and refused it"},
+		{"journal sealed: the relay drained", "the draining relay got an offer and refused it"},
+		{"answer for a call-id already deleted", ""},
+	} {
+		r := passingDrain()
+		dir := r.write(t)
+		name := filepath.Join(dir, "summary", "relay-drained.log")
+		b, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		line := `time=2026-12-17T12:00:20.050Z level=WARN msg="NG request refused" err="` + tc.why + `"` + "\n"
+		if err := os.WriteFile(name, append([]byte(line), b...), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err, _ := ActiveDrain(dir); (err != nil) != (tc.want != "") || err != nil && !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("ActiveDrain() with %q refused = %v, want %q", tc.why, err, tc.want)
+		}
+	}
+}
+
 func TestActiveDrainCutJournal(t *testing.T) {
 	for _, name := range []string{"ng.journal", "ng-other.journal"} {
 		r := passingDrain()
