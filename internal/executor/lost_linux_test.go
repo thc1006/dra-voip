@@ -113,10 +113,13 @@ func TestRecordLostWithoutToken(t *testing.T) {
 	clear(ctl.tables["tok"])
 	name := api.term.Name
 	api.term.Name = "another"
-	if err := e.Apply(t.Context(), 7); err == nil || errors.Is(err, ErrRecordLost) || len(ctl.writes()) != 0 {
-		t.Errorf("Apply without the ControlTerm: %v after %q, want an error and no write", err, ctl.writes())
+	if err := e.Apply(t.Context(), 7); err == nil || errors.Is(err, ErrRecordLost) || !slices.Equal(ctl.writes(), []string{"pv.shvSet auth_ready int 0"}) {
+		t.Errorf("Apply without the ControlTerm: %v after %q, want an error and only auth_ready 0", err, ctl.writes())
 	}
-	api.term.Name = name
+	if _, err := e.Load(); !errors.Is(err, ErrRecordLost) {
+		t.Errorf("record without the ControlTerm: %v, want none", err)
+	}
+	api.term.Name, ctl.calls = name, nil
 	// A new record commits to no term, so the set of term 3 is refused.
 	if err := e.Apply(t.Context(), 7); err == nil || errors.Is(err, ErrRecordLost) {
 		t.Errorf("Apply: %v, want a refusal of term 3", err)
@@ -128,6 +131,22 @@ func TestRecordLostWithoutToken(t *testing.T) {
 	want := []string{"pv.shvSet auth_ready int 0", "htable.sets cand sets", "htable.flush cand", "htable.delete tok token", "htable.sets tok boot " + r.Incarnation}
 	if st := api.term.Status; !slices.Equal(ctl.writes(), want) || st.Admission != "Closed" || !strings.Contains(st.AdmissionReason, r.Incarnation) || len(api.warnings) != 0 {
 		t.Errorf("writes %q, ControlTerm status %+v, warnings %q; want %q only, Closed in incarnation %s", ctl.writes(), st, api.warnings, want, r.Incarnation)
+	}
+}
+
+// A Kamailio that has its token without boot is closed too once the record is
+// lost, also while the ControlTerm cannot be read.
+func TestRecordLostNoBoot(t *testing.T) {
+	for _, away := range []bool{true, false} {
+		e, ctl, api := applier(t)
+		lose(t, e)
+		delete(ctl.tables["tok"], "boot")
+		if away {
+			api.term.Name = "away"
+		}
+		if err := e.reconcile(t.Context()); err == nil || ctl.shv["auth_ready"] != 0 {
+			t.Errorf("ControlTerm away %t: reconcile = %v, auth_ready %d; want an error and Kamailio closed", away, err, ctl.shv["auth_ready"])
+		}
 	}
 }
 

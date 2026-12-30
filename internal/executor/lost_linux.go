@@ -77,7 +77,8 @@ func (e *Executor) record(ctx context.Context) (Record, error) {
 		if errors.Is(err, ErrRecordLost) && inc == "" {
 			ct, terr := e.kube.ControlTerms.Get(ctx, e.kube.Term)
 			if terr != nil {
-				return Record{}, terr
+				// Without the record, Kamailio stays closed.
+				return Record{}, errors.Join(terr, e.setGate(ctx, 0))
 			}
 			relays, rerr := e.counted(ctx)
 			if rerr != nil {
