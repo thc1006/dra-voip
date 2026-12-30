@@ -42,7 +42,7 @@ func remove(name string) func(files) { return func(f files) { delete(f, name) } 
 // added.
 func goodRun(t *testing.T) files {
 	f := files{"stuck.txt": "", "rounds.jsonl": `{"round":1,"fault":"pod-delete","start":"2026-12-17T12:00:00Z","struck":"2026-12-17T12:00:01Z"}` + "\n"}
-	for _, add := range []func(*testing.T, files){ownerFiles, staleFiles, callFiles} {
+	for _, add := range []func(*testing.T, files){ownerFiles, staleFiles, callFiles, drainFiles} {
 		add(t, f)
 	}
 	return f
@@ -95,7 +95,7 @@ func TestSettled(t *testing.T) {
 		{name: "good"},
 		{name: "a wait ran out", change: func(f files) { f["stuck.txt"] = "round 3, node-drain: no Ended RelayEpoch of relay-4 within 300 s\n" },
 			kind: "soak-settled", result: "fail", want: "round 3, node-drain"},
-		{name: "no rounds", change: remove("rounds.jsonl"), kind: "soak-settled", result: "void", want: "rounds.jsonl"},
+		{name: "no rounds", change: remove("rounds.jsonl"), kind: "soak-quarantines soak-settled", result: "void", want: "rounds.jsonl"},
 	} {
 		t.Run(tc.name, tc.run)
 	}
