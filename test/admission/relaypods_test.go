@@ -175,6 +175,17 @@ func TestManagedPodAdmission(t *testing.T) {
 			spec["hostUsers"] = false
 			delete(spec, "hostNetwork")
 		}, "every container of a relay Pod has the Default procMount"},
+		{set("Unconfined", "securityContext", "appArmorProfile", "type"), "no container of a relay Pod is AppArmor Unconfined"},
+		{set("Unconfined", "relay", "securityContext", "appArmorProfile", "type"), "no container of a relay Pod is AppArmor Unconfined"},
+		{set("spc_t", "securityContext", "seLinuxOptions", "type"), "a relay Pod sets no SELinux type, user or role"},
+		{set("spc_t", "relay", "securityContext", "seLinuxOptions", "type"), "a relay Pod sets no SELinux type, user or role"},
+		{set("system_u", "install", "securityContext", "seLinuxOptions", "user"), "a relay Pod sets no SELinux type, user or role"},
+		{set("system_u", "securityContext", "seLinuxOptions", "user"), "a relay Pod sets no SELinux type, user or role"},
+		{set("system_r", "securityContext", "seLinuxOptions", "role"), "a relay Pod sets no SELinux type, user or role"},
+		{set("system_r", "relay", "securityContext", "seLinuxOptions", "role"), "a relay Pod sets no SELinux type, user or role"},
+		{set([]any{10001, 10002}, "securityContext", "supplementalGroups"), "a relay Pod has no group but 10001"},
+		{set(0, "securityContext", "fsGroup"), "a relay Pod has no group but 10001"},
+		{set([]any{map[string]any{"name": "kernel.shm_rmid_forced", "value": "1"}}, "securityContext", "sysctls"), "a relay Pod sets no sysctls"},
 	} {
 		denied(t, ctl, http.MethodPost, list, relayPod(t, managed, c.edit), c.msg)
 	}
