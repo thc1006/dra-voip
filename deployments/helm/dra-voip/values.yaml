@@ -143,7 +143,8 @@ kamailio:
   rollback: false
   # g2.cfg's WITH_CODEC_CHANGE: a re-INVITE may change the call's audio
   # formats. Without it, Kamailio answers 488 to one that does. A new media
-  # address or port gets 488 either way.
+  # address, port or transport, as from RTP/SAVP to RTP/AVP, gets 488 either
+  # way.
   codecChange: false
   # g2.cfg's WITH_FORK, for tests: an initial INVITE whose R-URI has an
   # entry in the htable fork goes to that second user agent too. Nothing in
