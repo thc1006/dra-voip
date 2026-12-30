@@ -184,6 +184,33 @@ func TestRelayLogCutJournal(t *testing.T) {
 	}
 }
 
+// A run that needs no RTCP wants the RTP peers alone.
+func TestRTPJudgments(t *testing.T) {
+	for _, tc := range []struct{ name, peer, rtp, all string }{
+		{"no RTCP of the caller", "10.77.0.21:4001", "holds", "fail"},
+		{"no RTCP of the callee", "10.77.0.22:4001", "holds", "fail"},
+		{"no RTP of the caller", "10.77.0.21:4000", "fail", "fail"},
+	} {
+		r, tp := lab5a(t)
+		r.relayLogs["relay-1"] = strings.ReplaceAll(r.relayLogs["relay-1"], "as "+tc.peer+"\n", "as 10.77.0.9:9\n")
+		dir, call := writeFormal(t, r, tp, true)
+		result := func(js []runjson.Judgment, _ []runjson.File, err error) string {
+			if err != nil {
+				t.Fatal(err)
+			}
+			return string(js[slices.IndexFunc(js, func(j runjson.Judgment) bool { return j.ID == "path-relay-log" })].Result)
+		}
+		for _, j := range []struct {
+			name, want string
+			judge      func(string, string, time.Time, time.Time) ([]runjson.Judgment, []runjson.File, error)
+		}{{"RTPJudgments", tc.rtp, RTPJudgments}, {"StoppedJudgments", tc.rtp, StoppedJudgments}, {"Judgments", tc.all, Judgments}} {
+			if got := result(j.judge(dir, call, time.Time{}, time.Time{})); got != j.want {
+				t.Errorf("%s: path-relay-log of %s = %s, want %s", tc.name, j.name, got, j.want)
+			}
+		}
+	}
+}
+
 // A caller behind a NAT is confirmed at the address its NAT gives it.
 func TestRelayLogNAT(t *testing.T) {
 	const why = "observation-requirement/path-relay-log: the capture inside the NAT shows no flow of 10.77.1.21:4001 to relay-1"

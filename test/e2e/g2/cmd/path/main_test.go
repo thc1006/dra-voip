@@ -33,10 +33,12 @@ import (
 
 	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/test/e2e/g2"
+	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/oracle"
 	"github.com/thc1006/dra-voip/test/media/runjson"
+	"github.com/thc1006/dra-voip/test/media/sipmsg"
 	"github.com/thc1006/dra-voip/test/media/tone"
 	"github.com/thc1006/dra-voip/test/media/topology"
 	"github.com/thc1006/dra-voip/test/media/wav"
@@ -630,6 +632,51 @@ func TestFormalStopped(t *testing.T) {
 		}
 		if !has(tc.want) || has(tc.not) {
 			t.Errorf("%s %s, %s: judgments %+v; want %s, not %s", tc.caseID, tc.variant, tc.end, *js, tc.want, tc.not)
+		}
+	}
+}
+
+// M20 is judged without the call's RTCP, another case with it.
+func TestFormalRTCP(t *testing.T) {
+	const pcap = "../../../../media/g0b/testdata/g2-sip-ng.pcap" // a call to relay-1
+	b, err := os.ReadFile(pcap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	top := topology.G0b()
+	top.G2 = true
+	for i, r := range top.Relays {
+		top.Relays[i].NGPort = map[string]uint16{"relay-1": 16450, "relay-2": 16439}[r.Name]
+	}
+	var id string
+	udps, _, err := capture.ReadUDP(pcap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, u := range udps {
+		if m, err := sipmsg.Parse(u.Payload); err == nil && id == "" {
+			id = m.CallID
+		}
+	}
+	line := "[1797482077.152058] INFO: [" + id + "]: "
+	for caseID, want := range map[string]runjson.JudgmentResult{"M20": "holds", "M01": "fail"} {
+		dir, call := recordRun(t, "sha256:"+strings.Repeat("7", 64), "1(7) NOTICE: <script>: G2-READY\n")
+		r := readRun(t, call)
+		r.CaseID, r.Variant = caseID, "port-block"
+		if err := errors.Join(g0a.WriteRunJSON(call, r), lab.WriteRecord(filepath.Join(call, "topology.json"), top), os.MkdirAll(filepath.Join(call, "capture"), 0o755),
+			os.WriteFile(filepath.Join(call, "capture", "bridge.pcap"), b, 0o644),
+			os.WriteFile(filepath.Join(dir, "summary", "relay-relay-2.log"), []byte("[1797482077.1] INFO: started\n"), 0o644),
+			os.WriteFile(filepath.Join(dir, "summary", "relay-relay-1.log"), []byte(line+"[core] Creating new call\n"+
+				line+"[core] Confirmed peer address as 10.77.0.21:4000\n"+line+"[core] Confirmed peer address as 10.77.0.22:4000\n"), 0o644)); err != nil {
+			t.Fatal(err)
+		}
+		js, _, _ := judged(t)
+		if _, err := formal(dir, call); err != nil {
+			t.Fatal(err)
+		}
+		i := slices.IndexFunc(*js, func(j runjson.Judgment) bool { return j.ID == "path-relay-log" })
+		if j := (*js)[i]; j.Result != want {
+			t.Errorf("%s: %+v, want %s", caseID, j, want)
 		}
 	}
 }

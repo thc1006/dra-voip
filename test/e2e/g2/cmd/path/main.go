@@ -430,6 +430,9 @@ func formal(dir, call string) (runjson.Run, error) {
 		return runjson.Run{}, err
 	}
 	judgments := g2.Judgments
+	if r.CaseID == "M20" {
+		judgments = g2.RTPJudgments
+	}
 	if r.CaseID == "M20" && r.Variant == "stop-relay" {
 		stopped, err := relayStopped(dir, r)
 		if err != nil {
