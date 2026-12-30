@@ -356,6 +356,8 @@ func TestCheckKamailioLogG2(t *testing.T) {
 			want: "G2 pending delete not recorded set=5 ci=c1"},
 		{name: "another script's alert", log: g2Log + " 7(14) ALERT: <script>: G2X n=1\n", g2: true},
 		{name: "an error of another call", log: g2Log + " 7(14) ERROR: <script>: G2-RESTORE-FAILED rc=-1 set=5 ci=c2\n", g2: true},
+		{name: "an error of the call", log: g2Log + " 7(14) ERROR: <script>: G2-RESTORE-FAILED rc=-1 set=5 ci=c1\n", g2: true, want: "G2-RESTORE-FAILED rc=-1"},
+		{name: "a short line", log: g2Log + "\n", g2: true},
 		{name: "no G2-READY", log: " 7(14) NOTICE: <script>: G2-DROP ci=c1\n", g2: true, want: "no G2-READY"},
 		{name: "g0.cfg's ready line", log: kamLog, g2: true, want: "no G2-READY"},
 		{name: "g2.cfg's log for g0.cfg", log: g2Log, want: "no G0-READY"},
