@@ -215,7 +215,7 @@ func TestWrapperReads(t *testing.T) {
 		wrapper string
 		ok      bool
 	}{{"", false}, {`after "$PJSUA_PAUSE_AT_MS"`, false}, {`after "$PJSUA_KILL_AT_MS" && send KILL`, true}} {
-		pj.Kind, pj.Archive, pj.ConfigDigest = "archive", "pjsua.tar", pjsuaArchive(t, d.StateDir, nil, tc.wrapper)
+		pj.Kind, pj.Archive, pj.ConfigDigest = "archive", "pjsua.tar", pjsuaArchive(t, d, nil, tc.wrapper)
 		if err := wrapperReads(d, kill); (err == nil) != tc.ok {
 			t.Errorf("wrapper %q: %v, want ok %v", tc.wrapper, err, tc.ok)
 		}
