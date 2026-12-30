@@ -70,6 +70,8 @@ type RelayPod struct {
 	// TolerationSeconds is how long the Pods stay on a node that is not
 	// ready or cannot be reached before Kubernetes deletes them.
 	TolerationSeconds int64
+	// Tolerations are the Pods' further tolerations.
+	Tolerations []corev1.Toleration
 	// Resources are those of the container that runs RTPengine; its claim is
 	// added to them.
 	Resources corev1.ResourceRequirements
@@ -103,9 +105,10 @@ func (p RelayPod) pod(ns, name string, nodes []string, admittedBy string) *corev
 			HostNetwork: true, RestartPolicy: corev1.RestartPolicyNever,
 			SecurityContext: &corev1.PodSecurityContext{RunAsUser: &uid, RunAsGroup: &uid, RunAsNonRoot: new(true),
 				SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault}},
-			Tolerations: []corev1.Toleration{
+			// Of two that match a taint Kubernetes takes the first.
+			Tolerations: append([]corev1.Toleration{
 				{Key: corev1.TaintNodeNotReady, Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoExecute, TolerationSeconds: &p.TolerationSeconds},
-				{Key: corev1.TaintNodeUnreachable, Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoExecute, TolerationSeconds: &p.TolerationSeconds}},
+				{Key: corev1.TaintNodeUnreachable, Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoExecute, TolerationSeconds: &p.TolerationSeconds}}, p.Tolerations...),
 			ResourceClaims: []corev1.PodResourceClaim{{Name: requestName, ResourceClaimTemplateName: new(templateName)}},
 			Volumes: []corev1.Volume{{Name: "voip-relay", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
 				{Name: "run", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}},

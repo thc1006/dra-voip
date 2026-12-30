@@ -172,6 +172,7 @@ func TestMainWitnessSourceRequired(t *testing.T) {
 		{[]string{"--witness-source=none", "--metrics-address=0.0.0.0:8080"}, `--metrics-address "0.0.0.0:8080": not one address and port`},
 		{[]string{"--witness-source=none", "--metrics-address=[::]:8080"}, `--metrics-address "[::]:8080": not one address and port`},
 		{[]string{"--witness-source=none", "--relay-toleration-seconds=-1"}, "--relay-toleration-seconds -1: 0 or more"},
+		{[]string{"--witness-source=none", `--relay-tolerations=[{"taint":"media"}]`}, `unknown field "taint"`},
 		{[]string{"--witness-source=none", `--relay-resources={"request":{"cpu":1}}`}, `unknown field "request"`},
 		{[]string{"--witness-source=none", `--relay-resources={"requests":{"cpu":"1 core"}}`}, "for flag -relay-resources: "},
 		{[]string{"--witness-source=none", `--relay-resources={"claims":[{"name":"gpu"}]}`}, "a relay's only claim is its block's"},
@@ -331,15 +332,17 @@ func TestMainPassesRelayFlags(t *testing.T) {
 		want  []string
 		stay  int64
 		cpu   string
+		taint string
 	}{
-		{"", []string{bin, "run"}, 300, "0"},
-		{"--relay-demo-media", []string{bin, "run", "--demo-media"}, 300, "0"},
-		{"--relay-protocol=2", []string{bin, "run", "--protocol=2", "--termination-grace-period=600"}, 300, "0"},
-		{"--relay-protocol=2 --relay-termination-grace-period=90", []string{bin, "run", "--protocol=2", "--termination-grace-period=90"}, 300, "0"},
-		{"--relay-accept-rtpengine-version=mr12.5.1.31", []string{bin, "run", "--accept-rtpengine-version=mr12.5.1.31"}, 300, "0"},
-		{"--relay-toleration-seconds=60", []string{bin, "run"}, 60, "0"},
-		{"--relay-toleration-seconds=0", []string{bin, "run"}, 0, "0"},
-		{`--relay-resources={"requests":{"cpu":"250m"}}`, []string{bin, "run"}, 300, "250m"},
+		{"", []string{bin, "run"}, 300, "0", ""},
+		{"--relay-demo-media", []string{bin, "run", "--demo-media"}, 300, "0", ""},
+		{"--relay-protocol=2", []string{bin, "run", "--protocol=2", "--termination-grace-period=600"}, 300, "0", ""},
+		{"--relay-protocol=2 --relay-termination-grace-period=90", []string{bin, "run", "--protocol=2", "--termination-grace-period=90"}, 300, "0", ""},
+		{"--relay-accept-rtpengine-version=mr12.5.1.31", []string{bin, "run", "--accept-rtpengine-version=mr12.5.1.31"}, 300, "0", ""},
+		{"--relay-toleration-seconds=60", []string{bin, "run"}, 60, "0", ""},
+		{"--relay-toleration-seconds=0", []string{bin, "run"}, 0, "0", ""},
+		{`--relay-resources={"requests":{"cpu":"250m"}}`, []string{bin, "run"}, 300, "250m", ""},
+		{`--relay-tolerations=[{"key":"media","operator":"Exists"}]`, []string{bin, "run"}, 300, "0", "media"},
 	} {
 		relays := fakeRelays{{ObjectMeta: metav1.ObjectMeta{Name: "relay-1", Namespace: "voip-ns1"}}}
 		kc := connect(t, &clients{c: &watchless{t: t}, relays: relays, terms: &ackTerms{held: true}})
@@ -363,7 +366,14 @@ func TestMainPassesRelayFlags(t *testing.T) {
 		if cpu := pod.Spec.Containers[0].Resources.Requests.Cpu(); cpu.String() != c.cpu {
 			t.Errorf("%q: CPU request %v, want %s", c.flags, cpu, c.cpu)
 		}
-		if tol := pod.Spec.Tolerations; len(tol) != 2 || *tol[0].TolerationSeconds != c.stay || *tol[1].TolerationSeconds != c.stay {
+		tol := pod.Spec.Tolerations
+		if c.taint != "" {
+			if last := tol[len(tol)-1]; last.Key != c.taint || last.Operator != corev1.TolerationOpExists {
+				t.Errorf("%q: tolerations %+v, want one of the taint %s last", c.flags, tol, c.taint)
+			}
+			tol = tol[:len(tol)-1]
+		}
+		if len(tol) != 2 || *tol[0].TolerationSeconds != c.stay || *tol[1].TolerationSeconds != c.stay {
 			t.Errorf("%q: tolerations %+v, want two of %d s", c.flags, tol, c.stay)
 		}
 		l, err := kc.CoreV1().ConfigMaps("voip-ns1").Get(t.Context(), "voip-relays-ledger", metav1.GetOptions{})

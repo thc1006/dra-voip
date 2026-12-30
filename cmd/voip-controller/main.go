@@ -139,6 +139,8 @@ func run(args []string, stderr io.Writer) int {
 	f.StringVar(&relay.AcceptRTPengine, "relay-accept-rtpengine-version", "", "an RTPengine version the relays run without the check for CVE-2025-53399")
 	f.Int64Var(&relay.Grace, "relay-termination-grace-period", 600, "the grace period, in seconds, of a relay Pod of protocol 2, 60 at least")
 	f.Int64Var(&relay.TolerationSeconds, "relay-toleration-seconds", 300, "how many seconds a relay Pod stays on a node that is not ready or cannot be reached before Kubernetes deletes it, 0 or more")
+	f.Func("relay-tolerations", "the relay Pods' tolerations besides those of a node that is not ready or cannot be reached, as a Pod's tolerations in JSON; none if empty",
+		func(s string) error { return yaml.UnmarshalStrict([]byte(s), &relay.Tolerations) })
 	f.Func("relay-resources", "the CPU and memory requests and limits of the relays' RTPengine container, as a container's resources in JSON; none if empty",
 		func(s string) error { return yaml.UnmarshalStrict([]byte(s), &relay.Resources) })
 	metricsAddr := f.String("metrics-address", "", "IP:port of the metrics listener, one of the Pod's addresses; none if empty")

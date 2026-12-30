@@ -63,6 +63,9 @@ spec:
             - --relay-start-deadline={{ include "dra-voip.wholeNumber" (list "relay.startDeadlineSeconds" $.Values.relay.startDeadlineSeconds 120) }}s
             - --relay-max-starts={{ include "dra-voip.wholeNumber" (list "relay.maxStarts" $.Values.relay.maxStarts 3) }}
             - --relay-toleration-seconds={{ include "dra-voip.wholeNumber" (list "relay.tolerationSeconds" $.Values.relay.tolerationSeconds 300) }}
+            {{- with $.Values.relay.tolerations }}
+            - {{ printf "--relay-tolerations=%s" (toJson .) | quote }}
+            {{- end }}
             {{- with $.Values.relay.resources }}
             - {{ printf "--relay-resources=%s" (toJson .) | quote }}
             {{- end }}

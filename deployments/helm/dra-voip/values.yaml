@@ -65,6 +65,11 @@ relay:
   # relay drains, and the calls still up when the drain ends are cut. A
   # change applies to the Pods created after it.
   tolerationSeconds: 300
+  # The relay Pods' further tolerations, such as of the taint of nodes kept
+  # for media, which node.tolerations needs too. Name the taint's key: one
+  # that tolerates every taint lets relays start on a cordoned node too. A
+  # change applies to the Pods created after it.
+  tolerations: []
   # The resources of the container that runs RTPengine. When a node runs
   # short of memory, the kubelet evicts first the Pods that use more than
   # they request, and an eviction ends the relay's calls. Set the requests

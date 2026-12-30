@@ -291,7 +291,7 @@ func TestControllerRelays(t *testing.T) {
 	install := []any{[]any{relayImage}, []any{"voip-relay", "install", bin}, []any{}, []any{}, []any{"init"}}
 	hashes := map[string]string{}
 	// The first case is a regression guard: G1's arguments and command.
-	for _, set := range []string{"", "relay.demoMedia=true", "relay.protocol=2", "relay.protocol=2,relay.terminationGracePeriodSeconds=90", "relay.protocol=2,relay.acceptRTPengineVersion=12.5.1.31-1+deb13u1", "relay.startDeadlineSeconds=0", "relay.startDeadlineSeconds=null", "relay.maxStarts=5", "relay.maxStarts=null", "relay.tolerationSeconds=0", "relay.tolerationSeconds=null", "relay.resources=null", "relay.resources.requests.cpu=2"} {
+	for _, set := range []string{"", "relay.demoMedia=true", "relay.protocol=2", "relay.protocol=2,relay.terminationGracePeriodSeconds=90", "relay.protocol=2,relay.acceptRTPengineVersion=12.5.1.31-1+deb13u1", "relay.startDeadlineSeconds=0", "relay.startDeadlineSeconds=null", "relay.maxStarts=5", "relay.maxStarts=null", "relay.tolerationSeconds=0", "relay.tolerationSeconds=null", "relay.tolerations[0].key=media", "relay.resources=null", "relay.resources.requests.cpu=2"} {
 		args := []string{"--set-json", `managedNamespaces=["relay-a","relay-b"]`, "--set", "relay.image=" + relayImage,
 			"--set", "relay.rtpengineImage=" + rtpengineImage, "--set", "relay.protocol=1"}
 		wantArgs := []string{"--witness-source=kamailio", "--control-term=kamailio-0", "--health-port=8081",
@@ -320,6 +320,8 @@ func TestControllerRelays(t *testing.T) {
 			starts = "--relay-max-starts=5"
 		case "relay.tolerationSeconds=0":
 			stay = "--relay-toleration-seconds=0"
+		case "relay.tolerations[0].key=media":
+			res = append([]string{`--relay-tolerations=[{"key":"media"}]`}, res...)
 		case "relay.resources=null":
 			res = nil
 		case "relay.resources.requests.cpu=2":
