@@ -55,7 +55,9 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
+	"k8s.io/client-go/rest"
 	k8stesting "k8s.io/client-go/testing"
 	"k8s.io/dynamic-resource-allocation/resourceslice"
 	registerapi "k8s.io/kubelet/pkg/apis/pluginregistration/v1"
@@ -65,6 +67,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/internal/hostcheck"
 	"github.com/thc1006/dra-voip/internal/ids"
+	"github.com/thc1006/dra-voip/internal/kube"
 	"github.com/thc1006/dra-voip/internal/proc"
 	"github.com/thc1006/dra-voip/internal/publish"
 	"github.com/thc1006/dra-voip/internal/publish/publishtest"
@@ -1332,8 +1335,8 @@ func TestRunPublishesAddedBlock(t *testing.T) {
 
 // The kubelet deletes the node's slices while the API server answers no
 // Node Get: /readyz turns to 503 once they have differed for over 10 s,
-// and back to 200 once they are back, while the republication's Get
-// still waits.
+// and back to 200 once they are back, while the republication still
+// gets no answer.
 func TestRunReadyzWhileNodeGetWaits(t *testing.T) {
 	t.Parallel()
 	tn := newTestNode(t)
@@ -1362,6 +1365,44 @@ func TestRunReadyzWhileNodeGetWaits(t *testing.T) {
 		}
 	}
 	r.waitReadyz(t, http.StatusOK, 5*time.Second)
+}
+
+// Each of these calls of a round lasts TAPI, not longer, while the API
+// server accepts the connection and does not answer.
+func TestRoundCallsUnanswered(t *testing.T) {
+	t.Parallel()
+	silent, err := net.Listen("tcp4", "127.0.0.1:0") // never accepts, but the kernel does
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = silent.Close() })
+	cfg := &rest.Config{Host: "http://" + silent.Addr().String()}
+	client, err := kubernetes.NewForConfig(cfg)
+	releases, err1 := kube.NewHolderReleases(cfg)
+	if err := errors.Join(err, err1); err != nil {
+		t.Fatal(err)
+	}
+	tn := newTestNode(t)
+	tn.HolderReleases = releases
+	pb, _ := publisher(t, tn, nil)
+	for name, call := range map[string]func(context.Context){
+		"Node read":          func(ctx context.Context) { _ = pb.publish(ctx, client, nil, tn.NodeName) },
+		"HolderRelease list": func(ctx context.Context) { _ = tn.AnswerHolderReleases(ctx, client) },
+		"Event post": func(ctx context.Context) {
+			publish.NewNodeEvents(client.CoreV1(), tn.NodeName).Send(ctx, corev1.EventTypeWarning, "BlockNotInRecord", testBlock, "")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithTimeout(t.Context(), 2*reconcile.TAPI)
+			defer cancel()
+			start := time.Now()
+			call(ctx)
+			if d := time.Since(start); d < reconcile.TAPI || d >= 2*reconcile.TAPI {
+				t.Errorf("ended after %s, want %s", d, reconcile.TAPI)
+			}
+		})
+	}
 }
 
 // waitReadyz waits up to d for Run's /readyz to answer code.

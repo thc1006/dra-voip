@@ -190,9 +190,7 @@ func Run(ctx context.Context, n *Node, cfg Config) (err error) {
 		err = *stopped
 		if ve, ok := errors.AsType[*state.ValueError](err); ok {
 			err = &CorruptError{db.Path(), ve}
-			ectx, cancel := context.WithTimeout(context.WithoutCancel(ctx), reconcile.TAPI)
-			defer cancel()
-			n.kubeEvents.Send(ectx, corev1.EventTypeWarning, "StateCorrupt", db.Path(), err.Error())
+			n.kubeEvents.Send(context.WithoutCancel(ctx), corev1.EventTypeWarning, "StateCorrupt", db.Path(), err.Error())
 		}
 	}()
 	stop := func(err error) {
@@ -578,7 +576,9 @@ func (pb *publication) publish(ctx context.Context, kube kubernetes.Interface, n
 	if pb.p == nil {
 		return nil
 	}
-	nd, err := kube.CoreV1().Nodes().Get(ctx, node, metav1.GetOptions{})
+	gctx, cancel := context.WithTimeout(ctx, reconcile.TAPI)
+	nd, err := kube.CoreV1().Nodes().Get(gctx, node, metav1.GetOptions{})
+	cancel()
 	if err != nil {
 		return err
 	}

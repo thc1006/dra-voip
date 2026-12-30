@@ -311,8 +311,6 @@ func (p *Publisher) check(ctx context.Context, got []*resourceapi.ResourceSlice,
 	if p.unsent.reason == "" {
 		return
 	}
-	ctx, cancel := context.WithTimeout(ctx, reconcile.TAPI)
-	defer cancel()
 	if events.Send(ctx, p.unsent.typ, p.unsent.reason, "", p.unsent.message) {
 		p.unsent = event{}
 	}
