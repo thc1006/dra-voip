@@ -48,6 +48,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/thc1006/dra-voip/deployments/helm/dra-voip/helmtest"
+	"github.com/thc1006/dra-voip/internal/proc/proctest"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g3"
 	"github.com/thc1006/dra-voip/test/e2e/g3/labfake"
@@ -1772,7 +1773,7 @@ esac
 			// A signal to PID 0 would reach the test's own process group.
 			if n, err := strconv.Atoi(strings.TrimSpace(string(p))); err != nil || n <= 1 {
 				t.Errorf("%s: g0run.pid holds %q, not a PID", name, p)
-			} else if syscall.Kill(n, 0) == nil {
+			} else if !proctest.Exited(n) {
 				_ = syscall.Kill(n, syscall.SIGKILL)
 				t.Errorf("%s: g0run %d still runs after x03lab.sh exited", name, n)
 			}

@@ -27,6 +27,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/thc1006/dra-voip/internal/proc/proctest"
 )
 
 // stubs are commands on the driver's PATH. podman unshare runs its
@@ -77,7 +79,7 @@ fail "an early way out"`
 	}
 	tick, deadline := time.NewTicker(10*time.Millisecond), time.After(5*time.Second)
 	defer tick.Stop()
-	for !exited(pid) {
+	for !proctest.Exited(pid) {
 		select {
 		case <-deadline:
 			_ = syscall.Kill(pid, syscall.SIGKILL)
@@ -255,7 +257,7 @@ capture_stop c.txt`
 	// tcpdump exits after its counts, and its parent reaps it later.
 	tick, deadline := time.NewTicker(10*time.Millisecond), time.After(5*time.Second)
 	defer tick.Stop()
-	for !exited(pid) {
+	for !proctest.Exited(pid) {
 		select {
 		case <-deadline:
 			_ = syscall.Kill(pid, syscall.SIGKILL)
@@ -307,7 +309,7 @@ ns=ns worker=w uid=u1 backend=2223
 			}
 			tick, deadline := time.NewTicker(10*time.Millisecond), time.After(5*time.Second)
 			defer tick.Stop()
-			for !exited(pid) {
+			for !proctest.Exited(pid) {
 				select {
 				case <-deadline:
 					_ = syscall.Kill(pid, syscall.SIGKILL)
@@ -388,7 +390,7 @@ fail "an early way out"`
 	}
 	for _, p := range others {
 		pid, _ := strconv.Atoi(p)
-		if exited(pid) {
+		if proctest.Exited(pid) {
 			t.Errorf("process %d, not the driver's, was stopped at the exit", pid)
 		}
 	}
@@ -450,22 +452,11 @@ held_r`
 	}
 }
 
-// exited reports whether pid is gone or a zombie: an orphan that has ended
-// waits for its reaper.
-func exited(pid int) bool {
-	b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
-	if errors.Is(err, os.ErrNotExist) {
-		return true
-	}
-	_, state, _ := strings.Cut(string(b), ") ")
-	return strings.HasPrefix(state, "Z")
-}
-
 // exitsWithin reports whether pid is gone, or is after d.
 func exitsWithin(pid int, d time.Duration) bool {
 	tick, end := time.NewTicker(10*time.Millisecond), time.After(d)
 	defer tick.Stop()
-	for !exited(pid) {
+	for !proctest.Exited(pid) {
 		select {
 		case <-end:
 			return false
