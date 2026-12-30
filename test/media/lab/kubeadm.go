@@ -97,9 +97,10 @@ func register(v VM) nodeRegistration {
 // InitConfiguration, ClusterConfiguration and KubeletConfiguration as JSON
 // documents between YAML document separators. Every node uses its lab-mgmt
 // address. The API call timeout is 5 minutes, as one minute was too short
-// on a host under IO load. kubelet logs at verbosity 4, set in its config
-// file so that the hash of that file records it. The Kubernetes version is
-// v.Kubernetes.
+// on a host under IO load. The API server keeps an Event for 24 hours, so
+// that a run can read its Events after a call of over an hour. kubelet logs
+// at verbosity 4, set in its config file so that the hash of that file
+// records it. The Kubernetes version is v.Kubernetes.
 func KubeadmInit(l Lab, v Versions, token string) ([]byte, error) {
 	if !bootstrapToken.MatchString(token) {
 		return nil, errors.New("bootstrap token is not [a-z0-9]{6}.[a-z0-9]{16}")
@@ -127,6 +128,7 @@ func KubeadmInit(l Lab, v Versions, token string) ([]byte, error) {
 			"kind":                 "ClusterConfiguration",
 			"kubernetesVersion":    v.Kubernetes,
 			"controlPlaneEndpoint": endpoint,
+			"apiServer":            map[string]any{"extraArgs": []map[string]string{{"name": "event-ttl", "value": "24h"}}},
 			"networking":           map[string]string{"podSubnet": "10.244.0.0/16", "serviceSubnet": "10.96.0.0/12"},
 		},
 		map[string]any{

@@ -93,6 +93,7 @@ func TestKubeadmInit(t *testing.T) {
 		"kind":                 `"ClusterConfiguration"`,
 		"kubernetesVersion":    `"v1.38.0"`,
 		"controlPlaneEndpoint": `"10.78.0.10:6443"`,
+		"apiServer":            `{"extraArgs":[{"name":"event-ttl","value":"24h"}]}`,
 		"networking":           `{"podSubnet":"10.244.0.0/16","serviceSubnet":"10.96.0.0/12"}`,
 	}, {
 		"apiVersion":   `"kubelet.config.k8s.io/v1beta1"`,
