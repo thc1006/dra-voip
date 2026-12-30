@@ -17,6 +17,7 @@ limitations under the License.
 package executor
 
 import (
+	"context"
 	"errors"
 	"os"
 	"slices"
@@ -315,7 +316,7 @@ func TestSilentRowEnableFails(t *testing.T) {
 // has answered it.
 func TestSilentRowRestart(t *testing.T) {
 	e, ctl, _ := silenced(t)
-	e.relays, e.rows = nil, nil
+	e.relays, e.rows = map[string]heard{}, nil
 	runTick(t, e)
 	if !ctl.nodes[0].Disabled || !ctl.db.rows[0].Disabled || len(ctl.writes()) != 0 {
 		t.Errorf("before a pong: nodes %+v, rows %+v, writes %q; want both disabled and no write", ctl.nodes, ctl.db.rows, ctl.writes())
@@ -340,5 +341,61 @@ func TestDisabledByHand(t *testing.T) {
 	}
 	if !ctl.nodes[0].Disabled || ctl.db.rows[0].Disabled {
 		t.Errorf("nodes %+v, rows %+v; want the member disabled and its row enabled", ctl.nodes, ctl.db.rows)
+	}
+}
+
+// A set becomes available while its relay does not answer: its member is
+// enabled once it does, also when only Kamailio has it disabled and when the
+// set database fails.
+func TestAvailableUnanswered(t *testing.T) {
+	for name, row := range map[string]bool{"row disabled": true, "row enabled": false} {
+		t.Run(name, func(t *testing.T) {
+			e, ctl, api := unavailable(t, off)
+			api.set.Spec.Available, api.set.Spec.Revision = true, 6
+			ctl.db.rows[0].Disabled = row
+			ctl.calls, ctl.down = nil, map[string]bool{member7: true}
+			if err := e.Apply(t.Context(), 7); err != nil {
+				t.Fatal(err)
+			}
+			checkAck(t, api, 6, "Matched")
+			runTick(t, e)
+			if slices.Contains(ctl.writes(), enable7) || !ctl.nodes[0].Disabled || !ctl.db.rows[0].Disabled {
+				t.Errorf("no answer: writes %q, nodes %+v, rows %+v; want both disabled", ctl.writes(), ctl.nodes, ctl.db.rows)
+			}
+			delete(ctl.down, member7)
+			for range 3 {
+				runTick(t, e)
+			}
+			if ctl.nodes[0].Disabled || ctl.db.rows[0].Disabled {
+				t.Errorf("once it answers: nodes %+v, rows %+v; want both enabled", ctl.nodes, ctl.db.rows)
+			}
+		})
+	}
+	e, ctl, api := unavailable(t, off)
+	api.set.Spec.Available, api.set.Spec.Revision, ctl.db.down = true, 6, true
+	if err := e.Apply(t.Context(), 7); err != nil || ctl.nodes[0].Disabled {
+		t.Errorf("Apply without the database: %v, nodes %+v; want the member enabled", err, ctl.nodes)
+	}
+	ctl.db.down = false
+	runTick(t, e)
+	if ctl.db.rows[0].Disabled {
+		t.Error("the row stays disabled once the database answers")
+	}
+}
+
+// Apply does not ping a silent relay: the next round does.
+func TestAvailableSilent(t *testing.T) {
+	e, ctl, api := silenced(t)
+	e.ping = func(context.Context, string) error {
+		t.Error("Apply pings the relay")
+		return nil
+	}
+	api.set.Spec.Revision = 5
+	if err := e.Apply(t.Context(), 7); err != nil {
+		t.Fatal(err)
+	}
+	checkAck(t, api, 5, "Matched")
+	if !ctl.nodes[0].Disabled || !ctl.db.rows[0].Disabled {
+		t.Errorf("nodes %+v, rows %+v; want both disabled", ctl.nodes, ctl.db.rows)
 	}
 }

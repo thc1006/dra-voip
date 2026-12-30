@@ -399,8 +399,8 @@ func TestApplyActiveDoesNotWait(t *testing.T) {
 }
 
 // Another revision of the set and another incarnation of Kamailio end the
-// wait. A restarted Kamailio loads the member disabled, so Apply enables it
-// first for the set and then for the candidate, and the wait starts at 5 s.
+// wait. A restarted Kamailio loads the member disabled, and Apply enables it
+// once, for the candidate; the wait starts at 5 s.
 func TestApplyEnableWaitEnds(t *testing.T) {
 	const url = "udp:10.0.0.1:2223"
 	for name, c := range map[string]struct {
@@ -419,7 +419,7 @@ func TestApplyEnableWaitEnds(t *testing.T) {
 			hook, down := ctl.hook, ctl.down
 			restart(ctl)
 			ctl.hook, ctl.down = hook, down
-		}, []int{56, 57, 63}},
+		}, []int{56, 62}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {

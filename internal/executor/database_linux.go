@@ -414,8 +414,10 @@ func available(r Record, id int32, member string) bool {
 }
 
 // setAvailable disables the member of set s for good unless s makes it
-// available, and enables it otherwise. rtpengine.enable changes every node
-// of the URL, so a URL that another set lists is an error.
+// available, and enables it otherwise, if its relay answers a ping: else
+// it leaves that to Reenable, for which it disables the row. writeRows
+// enables the row. rtpengine.enable changes every node of the URL, so a URL
+// that another set lists is an error.
 func (e *Executor) setAvailable(ctx context.Context, s v1alpha1.SetAuthoritySpec) error {
 	off := s.Disabled || !s.Available
 	// state returns whether Kamailio disables the member, and the other
@@ -445,9 +447,10 @@ func (e *Executor) setAvailable(ctx context.Context, s v1alpha1.SetAuthoritySpec
 	enable := 0
 	if !off {
 		enable = 1
-		if err := e.db.Put(ctx, Row{SetID: s.SetID, URL: s.Member}); err != nil {
-			return err
+		if e.relays[s.Member].silent() || e.ping(ctx, s.Member) != nil {
+			return e.db.Put(ctx, Row{SetID: s.SetID, URL: s.Member, Disabled: true})
 		}
+		e.relays[s.Member] = heard{answered: true}
 	}
 	if _, err := e.ctl.Call(ctx, "rtpengine.enable", s.Member, enable); err != nil {
 		return err
