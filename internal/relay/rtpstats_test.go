@@ -147,12 +147,14 @@ func TestEpochGateRTPStatsOwnDelete(t *testing.T) {
 	// An offer's reply over maxReply has the gate delete the call.
 	over := "d6:result2:ok3:sdp" + strconv.Itoa(maxReply) + ":" + strings.Repeat("x", maxReply) + "e"
 	reply := deleteReply(ssrcReported)
+	warned := strings.TrimSuffix(reply, "e") + "7:warning12:no such calle"
 	for _, tc := range []struct {
 		name, offer, del string
+		reply            string // to Kamailio's delete
 		want             rtpStats
 	}{
-		{"the gate's own", over, reply, rtpStats{60, 7, 10, 4}},
-		{"with a warning", "d6:result2:oke", strings.TrimSuffix(reply, "e") + "7:warning12:no such calle", rtpStats{}},
+		{"the gate's own", over, reply, "d6:result2:oke", rtpStats{60, 7, 10, 4}},
+		{"with a warning", "d6:result2:oke", warned, warned, rtpStats{}},
 	} {
 		g, k := udp(t), udp(t)
 		gateSide, backend := net.Pipe()
@@ -160,9 +162,9 @@ func TestEpochGateRTPStatsOwnDelete(t *testing.T) {
 		eg := testEpochGate(t, gateSide)
 		go func() { _ = serveNG(g, eg.backend.log, eg.deadline, eg.handle) }()
 		ask(t, k, g, string(encodeNG("k1", testOffer)))
-		// After the gate's own delete this one gets that one's reply.
+		// After the gate's own delete this one gets that one's outcome.
 		del := withKey(withKey(testOffer, "command", "delete"), "dra-request-id", "r2")
-		if got, want := ask(t, k, g, string(encodeNG("k2", del))), "k2 "+tc.del; got != want {
+		if got, want := ask(t, k, g, string(encodeNG("k2", del))), "k2 "+tc.reply; got != want {
 			t.Fatalf("%s: delete: reply %q, want %q", tc.name, got, want)
 		}
 		eg.mu.Lock()
