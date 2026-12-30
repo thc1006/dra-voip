@@ -98,9 +98,9 @@ type Direction struct {
 	// ReceivingVM is "not covered" in G0a, which has no capture there.
 	ReceivingVM string `json:"receivingVM"`
 	// EndMarker, nil where the recording may end in silence or cannot be
-	// placed, is the marker at the end; FirstSample is T1's first real
-	// sample and Mix self-test 4a's assertions, each nil where the run has
-	// none.
+	// placed, or the BYE is not known, is the marker at the end;
+	// FirstSample is T1's first real sample and Mix self-test 4a's
+	// assertions, each nil where the run has none.
 	EndMarker   *EndMarker   `json:"endMarker,omitempty"`
 	FirstSample *FirstSample `json:"firstSample,omitempty"`
 	Mix         *Mix         `json:"mix,omitempty"`

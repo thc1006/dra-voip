@@ -85,7 +85,7 @@ func Analyze(in Input) (Result, error) {
 		if len(pts) > 0 {
 			var start time.Time
 			start, connects[c.CallID], byes[c.CallID], _ = g0a.CallTimes(pts[0].udps, in.Topology, g0a.Call{Caller: c.From, Callee: c.To, Duration: call.Duration})
-			spans[c.CallID], open[c.CallID] = callSpan(start, connects[c.CallID], byes[c.CallID])
+			spans[c.CallID], open[c.CallID] = callSpan(start, connects[c.CallID], byes[c.CallID], r.End)
 			relay, _ := in.Topology.Relay(in.Topology.Sets[c.From])
 			byPick := func(js []judge.Judgment) []judge.Judgment { return in.byPick(c.From, js) }
 			p := sight.point(relay.Name)
@@ -241,13 +241,23 @@ func Analyze(in Input) (Result, error) {
 	return Result{a, s, o, why}, nil
 }
 
+// noACK and noBYE say which end of a call a capture does not show.
+var (
+	noACK = judge.ObservationInput.Reason("the capture has no ACK, so the start of the call is not known")
+	noBYE = judge.ObservationInput.Reason("the capture has no BYE, so the end of the call is not known")
+)
+
 // callSpan returns a call's span, from connect to bye. Without a connect
-// it starts at the call's INVITE, at start, and open says why.
-func callSpan(start, connect, bye time.Time) (span judge.Interval, open []string) {
+// it starts at the call's INVITE, at start, and without a bye it ends
+// with the run, at end; open says why.
+func callSpan(start, connect, bye, end time.Time) (span judge.Interval, open []string) {
 	if connect.IsZero() {
-		open = append(open, judge.ObservationInput.Reason("the capture has no ACK, so the start of the call is not known"))
+		open = append(open, noACK)
 	}
-	return judge.CallInterval(cmp.Or(connect, start), bye), open
+	if bye.IsZero() {
+		open = append(open, noBYE)
+	}
+	return judge.CallInterval(cmp.Or(connect, start), cmp.Or(bye, end)), open
 }
 
 // netemBatch returns b with the delay in.Netem gives the receiver of each

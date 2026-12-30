@@ -47,9 +47,9 @@ import (
 )
 
 // TestAnalyzeOpenCall judges ua-a's media toward ua-b in a call of 6 s
-// whose capture may lack the ACK. What needs the start of the call is void;
-// RTP at a wrong address's UA and a tone that should not be there still
-// fail.
+// whose capture may lack the ACK, the BYE or both. What needs the missing
+// end of the call is void; RTP at a wrong address's UA and a tone that
+// should not be there still fail.
 func TestAnalyzeOpenCall(t *testing.T) {
 	p, _, err := oracle.Load("../oracle/testdata/oracle-v1.json")
 	if err != nil {
@@ -60,6 +60,7 @@ func TestAnalyzeOpenCall(t *testing.T) {
 	const input = " void observation-requirement/input"
 	const gaps = "capture-completeness void observation-requirement/capture-continuity"
 	const short = "pass fail acceptance-limit/p-percent"
+	const stop = "capture-completeness void observation-requirement/capture-stop"
 	void := []string{gaps, "pass" + input, "own-frequency" + input, "crosstalk" + input}
 	echo := []string{gaps, short, "own-frequency fail content/own-frequency", "crosstalk" + input}
 	leak := []string{"negative-arrival fail acceptance-limit/d-dir", "negative-audio fail content/negative-audio"}
@@ -74,16 +75,26 @@ func TestAnalyzeOpenCall(t *testing.T) {
 	}{
 		{"M01", m01, "ua-a", "", [2]int{}, []string{"pass holds", "own-frequency holds", "crosstalk holds"}},
 		{"M01, no ACK", m01, "ua-a", "ACK", [2]int{}, void},
+		{"M01, no BYE", m01, "ua-a", "BYE", [2]int{}, append([]string{stop}, void[1:]...)},
+		{"M01, neither", m01, "ua-a", "ACK BYE", [2]int{}, append([]string{stop}, void[1:]...)},
 		{"silent from 3 s", m01, "ua-a", "", [2]int{3, 7}, []string{short, "own-frequency holds", "crosstalk holds"}},
 		{"silent from 3 s, no ACK", m01, "ua-a", "ACK", [2]int{3, 7}, []string{gaps, short, "own-frequency" + input, "crosstalk" + input}},
+		{"silent from 3 s, no BYE", m01, "ua-a", "BYE", [2]int{3, 7}, append([]string{stop}, void[1:]...)},
 		{"silent up to 3 s", m01, "ua-a", "", [2]int{0, 3}, []string{short, "own-frequency holds", "crosstalk holds"}},
 		{"silent up to 3 s, no ACK", m01, "ua-a", "ACK", [2]int{0, 3}, void},
+		{"silent up to 3 s, no BYE", m01, "ua-a", "BYE", [2]int{0, 3}, []string{stop, short, "own-frequency" + input, "crosstalk" + input}},
+		{"silent from 3 s, neither", m01, "ua-a", "ACK BYE", [2]int{3, 7}, append([]string{stop}, void[1:]...)},
+		{"silent, neither", m01, "ua-a", "ACK BYE", [2]int{0, 7}, []string{stop, short, "own-frequency" + input, "crosstalk" + input}},
 		{"echo", m01, "ua-b", "", [2]int{}, []string{short, "own-frequency fail content/own-frequency", "crosstalk holds"}},
 		{"echo, no ACK", m01, "ua-b", "ACK", [2]int{}, echo},
+		{"echo, no BYE", m01, "ua-b", "BYE", [2]int{}, append([]string{stop}, echo[1:]...)},
+		{"echo, neither", m01, "ua-b", "ACK BYE", [2]int{}, append([]string{stop}, echo[1:]...)},
 		{"wrong address", wrongIP, "", "", [2]int{}, []string{"negative-arrival holds", "negative-audio" + input, "sender-evidence holds"}},
 		{"wrong address, no ACK", wrongIP, "", "ACK", [2]int{}, []string{"negative-audio" + input, "sender-evidence" + input, gaps}},
+		{"wrong address, no BYE", wrongIP, "", "BYE", [2]int{}, []string{"negative-audio" + input, "sender-evidence" + input, stop}},
 		{"leak", wrongIP, "ua-a", "", [2]int{}, append(slices.Clone(leak), "sender-evidence holds")},
 		{"leak, no ACK", wrongIP, "ua-a", "ACK", [2]int{}, append(slices.Clone(leak), "sender-evidence"+input, gaps)},
+		{"leak, no BYE", wrongIP, "ua-a", "BYE", [2]int{}, append(slices.Clone(leak), "sender-evidence"+input, stop)},
 	} {
 		in := openCall(t, p, tc.hears, tc.lacks)
 		if tc.silent != [2]int{} {
@@ -123,6 +134,30 @@ func TestAnalyzeOpenCall(t *testing.T) {
 		if tc.lacks != "" && res.Outcome.Holds {
 			t.Errorf("%s: the item holds", tc.name)
 		}
+	}
+}
+
+// run.json takes the judgments of a call whose capture has no BYE.
+func TestJudgeRunNoBYE(t *testing.T) {
+	p, _, err := oracle.Load("../oracle/testdata/oracle-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := openCall(t, p, "ua-a", "BYE")
+	in.Oracle, in.Item = p, baseline.Item{CaseID: "M01", Declared: "pass"}
+	r, _, _, _, err := load(Input{Dir: in.Dir, Topology: in.Topology})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, h := r.Captures[0], r.CaptureHealth[0]
+	c.ID, h.Capture = "tap-cp", "tap-cp"
+	r.Captures, r.CaptureHealth = append(r.Captures, c), append(r.CaptureHealth, h)
+	g0a.AddIncomplete(&r, h.Capture)
+	if err := g0a.WriteRunJSON(in.Dir, r); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := JudgeRun(in.Dir, func(baseline.Item) (Result, error) { return Analyze(in) }, nil); err != nil {
+		t.Error(err)
 	}
 }
 
@@ -753,30 +788,41 @@ func protect(t *testing.T, master, pkt []byte) []byte {
 	return pkt
 }
 
-// openCall writes the run directory of a G0b call without the SIP request
-// lacks. ua-a sends its tone all through; ua-b gets and records the tone of
-// the UA hears, or gets nothing.
+// openCall writes the run directory of a G0b call without the SIP requests
+// that lacks names. ua-a sends its tone all through; ua-b gets and records
+// the tone of the UA hears, or gets nothing.
 func openCall(t *testing.T, p oracle.Params, hears, lacks string) Input {
 	t.Helper()
 	run, pcaps, udps := portBlockG0b(t)
 	run.CaseID, run.Variant, run.Injections, run.Outcome.Declared = "M01", "", nil, "pass"
 	run.Events.FaultInjections = 0
 	c, h := run.Captures[0], run.CaptureHealth[0]
-	if lacks == "ACK" {
+	lacksACK, lacksBYE := strings.Contains(lacks, "ACK"), strings.Contains(lacks, "BYE")
+	if lacksACK {
 		h.Ready.ConnectAt = nil
+	}
+	if lacksBYE {
+		h.Stop.OK, h.Stop.IntervalEnd = false, nil
 	}
 	run.CaptureHealth[0] = h
 	for _, id := range []runjson.ID{"tap-ua-1", "tap-ua-2", "tap-worker-a"} {
 		c.ID, h.Capture = id, id
 		run.Captures, run.CaptureHealth = append(run.Captures, c), append(run.CaptureHealth, h)
 	}
+	if lacksBYE {
+		for _, h := range run.CaptureHealth {
+			g0a.AddIncomplete(&run, h.Capture)
+		}
+	}
 	const ack = 1100 * time.Millisecond
 	sip := udps["tap-cp"]
 	start := sip[0].At.Add(ack)
-	if lacks != "ACK" {
+	if !lacksACK {
 		udps["tap-cp"] = append(udps["tap-cp"], inDialog(sip, "ACK", "1 ACK", ack))
 	}
-	udps["tap-cp"] = append(udps["tap-cp"], inDialog(sip, "BYE", "2 BYE", ack+6*time.Second))
+	if !lacksBYE {
+		udps["tap-cp"] = append(udps["tap-cp"], inDialog(sip, "BYE", "2 BYE", ack+6*time.Second))
+	}
 	stream := func(ua string, like capture.UDP) (heard, []capture.UDP) {
 		spec, err := g0a.PlaySpec(topology.G0b(), ua, g0a.Call{Caller: "ua-a", Callee: "ua-b", Duration: 20 * time.Second}, run.Seed.Value, g0a.OracleTone(p))
 		if err != nil {

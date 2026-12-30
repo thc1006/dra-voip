@@ -151,8 +151,8 @@ func neverCarried(in Input, c judge.Direction) []judge.Direction {
 // over the whole call, from the connect to the BYE: no RTP reaches the
 // receiver at its capture point in s, and the sender's evidence, its
 // packets or the Error sending RTP lines in its out directory under dir,
-// covers the call. hs is the run's capture health. If open says why the
-// start of the call is not known, only RTP seen at a UA is judged.
+// covers the call. hs is the run's capture health. If open says an end of
+// the call is not known, only RTP seen at a UA is judged.
 func wholeNegative(dir string, c judge.Direction, ds []judge.Direction, l judge.Legs, hs []runjson.CaptureHealth, s sights, b oracle.Batch, call judge.Interval, open []string) []judge.Judgment {
 	var out []judge.Judgment
 	for _, d := range ds {
