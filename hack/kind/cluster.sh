@@ -169,8 +169,16 @@ stop_create() {
   exit "$1"
 }
 
+# holders FILE prints the PID and command of each of the user's processes
+# that has FILE open.
+holders() {
+  local p
+  { find -L /proc/[0-9]*/fd -maxdepth 1 -samefile "$1" 2>/dev/null || true; } |
+    sed 's|^/proc/\([0-9]*\)/.*|\1|' | sort -u | while read -r p; do ps -o pid=,args= -p "$p" || true; done
+}
+
 create() { # NAME DIR
-  local kind left
+  local kind left lock
   # cluster.yaml relies on how kind v0.33.0 resolves hostPath and merges
   # node patches.
   kind=$(kind version)
@@ -186,9 +194,17 @@ create() { # NAME DIR
   # A failed create deletes the cluster, so never start over one that is
   # there or that another create of the name is making: it may be another
   # run's. Nothing create runs gets a copy of the lock's descriptor.
-  exec 7>"${XDG_RUNTIME_DIR:-/tmp}/dravoip-kind-$1.lock"
+  # A signal before the network ends create once the running step has ended:
+  # a step it left behind could hold the lock.
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  lock=${XDG_RUNTIME_DIR:-/tmp}/dravoip-kind-$1.lock
+  exec 7>"$lock"
   if ! flock -n 7; then
+    exec 7>&-
     echo "cluster.sh: another create of $1 runs" >&2
+    holders "$lock" >&2
     return 1
   fi
   if ! left=$(residue "$1" 7>&-); then
