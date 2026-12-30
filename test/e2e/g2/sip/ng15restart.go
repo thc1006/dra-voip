@@ -113,7 +113,7 @@ func onePod(pod *corev1.Pod) func([]byte) error {
 // as in M19.
 func NG15Restart(r Run, queries []Query, relay RelayLog, s Restart) (obs []g1.Observation, notes []string) {
 	const kase = "ng15"
-	obs, notes = r.rollbacks(kase, queries, relay, rolledBack, "1")
+	obs, notes = r.rollbacks(kase, m13Length, queries, relay, rolledBack, "1")
 	voids := r.unread(restartFiles...)
 	if len(voids) == 0 {
 		call, reinvite := r.offers()

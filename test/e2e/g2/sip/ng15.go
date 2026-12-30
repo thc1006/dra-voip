@@ -42,9 +42,9 @@ func NG15(r Run, queries []Query, relay RelayLog) (obs []g1.Observation, notes [
 	_, _, c := r.setUp(m13Length)
 	reqs, _ := requests(r.Bridge, r.Topology.Kamailio.IP, netip.AddrPortFrom(c.Relay.IP, c.Relay.NGPort), c.ID)
 	if slices.ContainsFunc(reqs, tracked) {
-		return r.otherImage(kase, queries, "Kamailio's offers have the flag track-state")
+		return r.otherImage(kase, m13Length, queries, "Kamailio's offers have the flag track-state")
 	}
-	return r.rollbacks(kase, queries, relay, fellBack, "0")
+	return r.rollbacks(kase, m13Length, queries, relay, fellBack, "0")
 }
 
 // fellBack returns why reqs do not hold, after the offer of each re-INVITE

@@ -27,14 +27,7 @@ import (
 // or why its UAs did not hear each other by the oracle from a second after
 // the 200 to a second before end. notes are as M13's.
 func Steady(r Run, end time.Time) (fails, voids, notes []string) {
-	start, _, ok := established(r.A.SIP)
-	if at, _, seen := established(r.onBridge(r.callID())); seen {
-		start, ok = at, true
-	}
-	if !ok {
-		start = end // not answered, which setUp finds too
-	}
-	length := end.Sub(start)
+	length := r.lasted(end)
 	r = r.untilStop(length)
 	t0, _, c := r.setUp(length)
 	for _, why := range []string{c.Refused, c.Early} {
@@ -56,4 +49,17 @@ func Steady(r Run, end time.Time) (fails, voids, notes []string) {
 	}
 	media, mediaVoids, notes := r.callMedia(c, t0, length)
 	return append(fails, media...), slices.Compact(append(voids, mediaVoids...)), notes
+}
+
+// lasted returns the time from the 200 to the INVITE of r's caller to end, by
+// the capture's clock, or 0 without that 200, which setUp finds too.
+func (r Run) lasted(end time.Time) time.Duration {
+	start, _, ok := established(r.A.SIP)
+	if at, _, seen := established(r.onBridge(r.callID())); seen {
+		start, ok = at, true
+	}
+	if !ok {
+		return 0
+	}
+	return end.Sub(start)
 }

@@ -50,7 +50,7 @@ func ReadNG15Resend(dir, sha, env string) ([]g1.Observation, []string, error) {
 // why backend, what the gate and RTPengine sent, is not whole.
 func NG15Resend(r Run, queries []Query, relay RelayLog, backend []ngstream.Direction, backendErr error) (obs []g1.Observation, notes []string) {
 	const kase = "ng15"
-	obs, notes = r.rollbacks(kase, queries, relay, rolledBack, "1")
+	obs, notes = r.rollbacks(kase, m13Length, queries, relay, rolledBack, "1")
 	_, cs, c := r.setUp(m13Length)
 	kam, gate := r.Topology.Kamailio.IP, netip.AddrPortFrom(c.Relay.IP, c.Relay.NGPort)
 	a, _ := r.Topology.UA(r.A.Name)

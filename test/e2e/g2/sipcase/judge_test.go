@@ -447,6 +447,10 @@ func TestReadCall(t *testing.T) {
 			t.Errorf("ReadCall() has %d lines of ua-a's sip.log, %d packets to ua-b and clock %v, want those of the call", len(r.A.SIP), len(r.B.In), r.Clock)
 		}
 	}
+	// sipcase lab without -calls leaves its one call in its own directory.
+	if r, err := sip.ReadCall(dir, "held", "ua-a", "ua-b", approved, "g0b"); err != nil || r.A.Play.UA != "ua-a" || r.B.Play.UA != "ua-b" {
+		t.Errorf("ReadCall() of a run's one call has the play files of %s and %s, %v; want ua-a and ua-b", r.A.Play.UA, r.B.Play.UA, err)
+	}
 }
 
 // sipOf counts the SIP messages in udps.
