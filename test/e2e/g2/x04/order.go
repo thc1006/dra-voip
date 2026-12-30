@@ -17,6 +17,7 @@ limitations under the License.
 package x04
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"time"
@@ -62,6 +63,24 @@ func turnOf(record []events.Event, block, holder string) (turn []events.Event, d
 		doubt = fmt.Sprintf("%s went to Cleaning %d times, and the record has no Prepare of claim %s to tell which was its", block, cleaned, holder)
 	}
 	return record[held:], doubt
+}
+
+// unlogged returns why turn may lack a state of block, or "": one that it
+// has did not start from the last one before it in the same boot, as when
+// the log of a process in between is missing.
+func unlogged(turn []events.Event, block string) string {
+	var last, boot string
+	for _, e := range turn {
+		var d struct{ Block, From, To string }
+		if e.Kind != "block-state" || json.Unmarshal(e.Data, &d) != nil || d.Block != block {
+			continue
+		}
+		if e.BootID == boot && d.From != "" && d.From != last {
+			return fmt.Sprintf("the record may lack a state of %s before event %d of process %s, or a whole log: it went from %s, and was last %s", block, e.Seq, e.Process, d.From, last)
+		}
+		last, boot = d.To, e.BootID
+	}
+	return ""
 }
 
 // lastOfCleaner returns the last event of the process that logged block's
@@ -115,8 +134,8 @@ func endedBefore(record []events.Event, at time.Time) bool {
 // first event without a lost one, and up to the last event of a process
 // that wrote no stop before the next; a step after that part, or not in
 // the record, voids it. A record of two boots voids it, and so does one
-// that may lack a process or for which turnOf has a doubt. A step too
-// early fails it if tooEarly finds proof, and voids it otherwise. When
+// that may lack a process or for which turnOf or unlogged has a doubt. A
+// step too early fails it if tooEarly finds proof, and voids it otherwise. When
 // New must still wait, any step that succeeded after one process logged
 // Block go straight from Cleaning to Quarantined fails it. It is void if
 // no process did, if that one has no event later than Until, or if the
@@ -145,7 +164,7 @@ func Order(h Handover) g1.Observation {
 	}
 	complete, lost := g1.Whole(h.Record)
 	turn, doubt := turnOf(h.Record, h.Block, h.Old)
-	if doubt != "" {
+	if doubt = cmp.Or(doubt, unlogged(turn, h.Block)); doubt != "" {
 		voids = append(voids, doubt)
 	}
 	next, nextAt, available := afterCleaning(turn, h.Block)
