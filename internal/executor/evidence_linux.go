@@ -41,6 +41,9 @@ const (
 	byeTime    = 32 * time.Second * 1000 / 891
 )
 
+// clockLate is the age of evt's now, written each second, that gets a Warning.
+const clockLate = 10 * time.Second
+
 // Evidence answers, in status.kamailio, each evidence request that a node
 // wrote for a RelayEpoch and that has no answer yet, from one read of
 // Kamailio after them. It marks the unmarked RelayEpochs of the record's
@@ -90,6 +93,7 @@ func (e *Executor) Evidence(ctx context.Context) error {
 	if err != nil {
 		return errors.Join(append(errs, err)...)
 	}
+	e.warnClock(ctx, r)
 	enabled, err := e.enabledSets(ctx, rec)
 	if err != nil {
 		return errors.Join(append(errs, err)...)
@@ -107,6 +111,23 @@ func (e *Executor) Evidence(ctx context.Context) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// warnClock records a Warning Event when the now of r's evt is late, once
+// until a reading finds it on time: while now stands still, so does the
+// wait of the blocks being cleaned.
+func (e *Executor) warnClock(ctx context.Context, r reading) {
+	_, wall, _ := strings.Cut(r.evt["now"].Str, ":")
+	s, err := strconv.ParseInt(wall, 10, 64)
+	// waitLeft reports a now that cannot be read.
+	if err != nil {
+		return
+	}
+	late := r.time.Sub(time.Unix(s, 0))
+	if late > clockLate && !e.clockWarned {
+		_ = e.kube.Warn(ctx, "EvidenceClock", fmt.Sprintf("Kamailio last wrote the clock of its evidence %v ago, and does so each second when it runs well", late.Round(time.Second)))
+	}
+	e.clockWarned = late > clockLate
 }
 
 // enabledSets returns the sets that rec makes available, or whose member

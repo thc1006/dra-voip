@@ -19,9 +19,11 @@ package executor
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -205,6 +207,28 @@ func TestEvidenceRecordLost(t *testing.T) {
 	lose(t, e)
 	if err := e.Evidence(t.Context()); err == nil || api.answers != 0 {
 		t.Errorf("%v and %d answers, want an error and none", err, api.answers)
+	}
+}
+
+// A clock of the evidence that Kamailio stopped writing gets one Warning
+// Event until it runs again.
+func TestEvidenceClockLate(t *testing.T) {
+	e, ctl, api := asker(t)
+	for i, c := range []struct {
+		old  time.Duration
+		want []string
+	}{
+		{5 * time.Second, nil},
+		{time.Minute, []string{"EvidenceClock"}},
+		{time.Minute, []string{"EvidenceClock"}},
+		{0, []string{"EvidenceClock"}},
+		{time.Minute, []string{"EvidenceClock", "EvidenceClock"}},
+	} {
+		ctl.tables["evt"]["now"] = fmt.Sprintf("1000000000000:%d", time.Now().Add(-c.old).Unix())
+		api.epochs[0].Status.Node.EvidenceRequest = fmt.Sprintf("%032d", i)
+		if err := e.Evidence(t.Context()); err != nil || api.answers != i+1 || !slices.Equal(api.warnings, c.want) {
+			t.Errorf("round %d, clock %v old: %v, %d answers, Warnings %q; want %d and %q", i, c.old, err, api.answers, api.warnings, i+1, c.want)
+		}
 	}
 }
 
