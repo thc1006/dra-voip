@@ -59,6 +59,7 @@ func goodHandover() handoverRun {
 	const invite, bye = "INVITE sip:ua-b@10.89.0.222 SIP/2.0", "BYE sip:ua-b@10.89.0.222 SIP/2.0"
 	at := func(s int) time.Time { return time.Date(2026, 12, 17, 12, 0, s, 0, time.UTC) }
 	first, second := controllerPod("a", 0), controllerPod("b", 0)
+	first.Status.Phase, second.Status.Phase = corev1.PodRunning, corev1.PodRunning
 	r := handoverRun{lab: labRestart(), seconds: 120, both: []corev1.Pod{first, second}, oldLog: "voip-controller: lost the Lease dra-voip-system/voip-controller\n",
 		logs: [2]string{
 			sipLine("12:00:01", "TX", invite, "1 INVITE") + sipLine("12:00:01", "RX", "SIP/2.0 200 OK", "1 INVITE") + sipLine("12:02:01", "TX", bye, "2 BYE"),
@@ -144,6 +145,8 @@ func TestX03Handover(t *testing.T) {
 		{"a set that Kamailio does not hold", func(r *handoverRun) { r.lab.Sets[1].Status.ReadBack = "Mismatched" }, []string{"x03-sets-current fail"}, "FAIL"},
 		{"another candidate", func(r *handoverRun) { r.lab.KamailioCandidates.After = cands(5, "1001:1002") }, []string{"x03-kamailio-kept fail"}, "FAIL"},
 		{"one voip-controller", func(r *handoverRun) { r.both = r.both[:1] }, []string{"x03-precondition void"}, "INVALID"},
+		{"the second one not running", func(r *handoverRun) { r.both[1].Status.Phase = corev1.PodPending }, []string{"x03-precondition void"}, "INVALID"},
+		{"a third one takes over", func(r *handoverRun) { r.After.Controllers[0].UID = "u-c" }, []string{"x03-precondition void"}, "INVALID"},
 		{"resumed after the call", func(r *handoverRun) { r.Marks["resume"] = r.Marks["stop"].Add(111 * time.Second) }, []string{"x03-precondition void"}, "INVALID"},
 		{"resumed without a fence", func(r *handoverRun) { delete(r.Marks, "fenced") }, []string{"x03-precondition void"}, "INVALID"},
 		{"resumed before the fence", func(r *handoverRun) { r.Marks["fenced"] = r.Marks["resume"].Add(time.Second) }, []string{"x03-precondition void"}, "INVALID"},
@@ -170,7 +173,7 @@ func TestX03HandoverUnread(t *testing.T) {
 		"marks.tsv":                        {"x03-old-leader-ended", "x03-restart"},
 		"controller-both.json":             {"x03-restart"},
 		"controller-before.json":           {"x03-controller-works", "x03-old-leader-ended", "x03-term-raised"},
-		"controller-after.json":            {"x03-controller-works", "x03-old-leader-ended", "x03-term-raised"},
+		"controller-after.json":            {"x03-controller-works", "x03-old-leader-ended", "x03-restart", "x03-term-raised"},
 		"controller-old.log":               {"x03-old-leader-ended"},
 		"controller-after.log":             {"x03-controller-works"},
 		"handover/call/ua-a/out/pjsua.log": {"x03-call-kept", "x03-restart"},

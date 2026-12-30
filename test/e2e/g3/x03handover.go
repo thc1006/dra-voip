@@ -39,24 +39,29 @@ import (
 var handoverCall = g0a.Call{Caller: "ua-a", Callee: "ua-b", Duration: 120 * time.Second}
 
 // handover is what x03handover.sh left: a Restart whose voip-controller
-// after it is the second one, how many Pods voip-controller had before it,
+// after it is the second one, voip-controller's Pods that ran before it,
 // the first leader's Pod after it and its log until it ended, and until when
 // the caller's log shows the call up.
 type handover struct {
 	Restart
-	Pods   int
+	Pods   []corev1.Pod
 	Old    *corev1.Pod
 	OldLog []byte
 	UpTo   time.Time
 }
 
 // handoverPrecondition judges x03-precondition: two voip-controllers ran,
-// and then the first one was stopped until the fence to the second one's
-// term, and went on within the call.
+// one of them the one that took over, and then the first one was stopped
+// until the fence to the second one's term, and went on within the call.
 func handoverPrecondition(h handover) g1.Observation {
 	var voids []string
-	if h.Pods != 2 {
-		voids = append(voids, fmt.Sprintf("voip-controller had %d Pods before the handover, not two", h.Pods))
+	if len(h.Pods) != 2 {
+		voids = append(voids, fmt.Sprintf("%d Pods of voip-controller ran before the handover, not two", len(h.Pods)))
+	}
+	for _, p := range h.After.Controllers {
+		if !slices.ContainsFunc(h.Pods, func(b corev1.Pod) bool { return b.UID == p.UID }) {
+			voids = append(voids, fmt.Sprintf("voip-controller's Pod %s after the handover did not run before it", p.Name))
+		}
 	}
 	var last time.Time
 	for _, m := range []string{"side-by-side", "stop", "fenced", "resume"} {
@@ -112,7 +117,7 @@ const uaLogs = "the UAs' logs"
 // handoverFiles is x03Files for x03handover.sh.
 var handoverFiles = func() map[string]g1.Files {
 	files := maps.Clone(x03Files)
-	files["x03-precondition"] = g1.Files{Needs: []string{"marks.tsv", "controller-both.json", uaLogs}}
+	files["x03-precondition"] = g1.Files{Needs: []string{"marks.tsv", "controller-both.json", "controller-after.json", uaLogs}}
 	files["x03-old-leader-ended"] = g1.Files{Needs: []string{"marks.tsv", "controller-before.json", "controller-after.json"}, Reads: []string{"controller-old.log"}}
 	files["x03-sets-current"] = files["x03-fence-first"]
 	files["x03-call-kept"] = g1.Files{Reads: []string{uaLogs}}
@@ -129,7 +134,7 @@ func X03Handover(dir string) ([]g1.Observation, error) {
 	unread.Note("marks.tsv", err)
 	var both corev1.PodList
 	unread.Note("controller-both.json", readJSON(filepath.Join(dir, "controller-both.json"), &both))
-	h.Pods = len(both.Items)
+	h.Pods = slices.DeleteFunc(both.Items, func(p corev1.Pod) bool { return p.Status.Phase != corev1.PodRunning })
 	log, err := os.ReadFile(filepath.Join(dir, "controller-after.log"))
 	unread.Note("controller-after.log", err)
 	h.Log = string(log)
