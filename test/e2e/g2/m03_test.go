@@ -108,8 +108,34 @@ func TestM03Rows(t *testing.T) {
 			addSocket(s, "offers", `udp UNCONN 0 0 0.0.0.0:2223 0.0.0.0:* users:(("rtpengine",pid=99,fd=5))`)
 		}, SharedScans, "fail"},
 		{"an rtpengine of neither relay, a listing cut", func(s *Shared) {
-			s.Relays[0].Unlisted = []string{"procs-relay-1-after.txt was cut"}
+			s.Relays[0].Unlisted, s.Relays[0].Cut = []string{"procs-relay-1-after.txt was cut"}, true
 			addSocket(s, "offers", `udp UNCONN 0 0 0.0.0.0:2223 0.0.0.0:* users:(("rtpengine",pid=99,fd=5))`)
+		}, SharedScans, "void"},
+		{"no voip-relay, an rtpengine without its argv", func(s *Shared) {
+			s.Relays[0].After, s.Relays[0].Unlisted = s.Relays[0].After[1:2], []string{"no argv"}
+		}, SharedScans, "fail"},
+		{"the first listing's rtpengine without its argv", func(s *Shared) {
+			s.Relays[0].Before, s.Relays[0].Unlisted = s.Relays[0].Before[:1], []string{"no argv"}
+		}, SharedScans, "void"},
+		{"no socket of an rtpengine, another without its argv", func(s *Shared) {
+			s.Relays[1].Unlisted, s.Scans["idle"].Sockets[1].Holders = []string{"no argv"}, nil
+			s.Relays[0].Unlisted = []string{"no argv"}
+		}, SharedScans, "fail"},
+		{"media above the range, an rtpengine without its argv", func(s *Shared) {
+			s.Relays[0].Unlisted, s.Relays[1].Unlisted = []string{"no argv"}, []string{"no argv"}
+			s.Scans["offers"].Sockets[5].Local = "10.77.0.31:30012"
+		}, SharedScans, "fail"},
+		{"no socket of an rtpengine, the second listing cut", func(s *Shared) {
+			s.Scans["idle"].Sockets[1].Holders = nil
+			for i := range s.Relays {
+				s.Relays[i].After, s.Relays[i].Unlisted, s.Relays[i].Cut = nil, []string{"cut"}, true
+			}
+		}, SharedScans, "fail"},
+		{"no socket of an rtpengine, no listing read", func(s *Shared) {
+			s.Scans["idle"].Sockets[1].Holders = nil
+			for i := range s.Relays {
+				s.Relays[i].Before, s.Relays[i].After, s.Relays[i].Unlisted, s.Relays[i].Cut = nil, nil, []string{"cut"}, true
+			}
 		}, SharedScans, "void"},
 		{"ss failed", func(s *Shared) { s.Scans["idle"] = Scan{Sockets: s.Scans["idle"].Sockets, RC: 1} }, SharedScans, "void"},
 		{"scan missing", func(s *Shared) { delete(s.Scans, "offers") }, SharedScans, "void"},
@@ -409,6 +435,7 @@ func TestM03CutFiles(t *testing.T) {
 		{"a cut listing", "procs-relay-2-after.txt", "# at 100 rc 0\n", ""},
 		{"a failed listing", "procs-relay-1-before.txt", "rc 0", "rc 4"},
 		{"an empty listing", "procs-relay-1-after.txt", "", ""},
+		{"an rtpengine without its argv", "procs-relay-1-after.txt", "# at 100 rc 0\n", "100 13 12 rtpengine?Z\n# at 100 rc 0\n"},
 		{"an argv cut inside an argument", "cmdline-relay-1", "26003\x00end\n", "26"},
 		{"an argv cut between arguments", "cmdline-relay-1", "--listen-tcp-ng=127.0.0.1:26003\x00end\n", ""},
 		{"no argv", "cmdline-relay-1", "", ""},
@@ -457,6 +484,45 @@ func TestM03SecondRTPengine(t *testing.T) {
 		}
 		if string(o.Result) != want {
 			t.Errorf("%s is %s, want %s: %v", o.Kind, o.Result, want, o.Reasons)
+		}
+	}
+}
+
+// An RTPengine of relay-1 that ended between the lists fails m03-scan,
+// when the second list has it without its argv, and beside a new one that
+// has none. So does a socket of an rtpengine that no list has with its argv.
+func TestM03EndedRTPengine(t *testing.T) {
+	for _, tc := range []struct {
+		name, to string
+		holder   int // of a socket in the offers scan, or 0
+	}{
+		{"not started again", "100 11 8 rtpengine?Z\n", 0},
+		{"started again", "100 11 8 rtpengine?Z\n100 13 12 rtpengine\n", 0},
+		{"both without an argv", "100 11 8 rtpengine?Z\n100 13 12 rtpengine?Z\n", 0},
+		{"gone, the new one's unknown", "100 13 12 rtpengine?Z\n", 0},
+		{"a socket of the new one", "100 11 8 rtpengine\n100 13 12 rtpengine?Z\n", 13},
+		{"a socket of neither relay's", "100 11 8 rtpengine\n100 13 12 rtpengine?Z\n", 99},
+	} {
+		s := sharedRun()
+		if tc.holder > 0 {
+			addSocket(&s, "offers", fmt.Sprintf(`udp UNCONN 0 0 0.0.0.0:2223 0.0.0.0:* users:(("rtpengine",pid=%d,fd=5))`, tc.holder))
+		}
+		dir := sharedDir(t, s, "", "ok")
+		file := filepath.Join(dir, "procs-relay-1-after.txt")
+		b, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte(strings.Replace(string(b), "100 11 8 rtpengine\n", tc.to, 1)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		obs, err := M03(dir)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		r := g1.VariantRun{Observations: obs}
+		if r.Judge(); obs[1].Result != "fail" || r.Verdict.Value != "FAIL" {
+			t.Errorf("%s: m03-scan is %s, the run %+v, want both to fail", tc.name, obs[1].Result, r.Verdict)
 		}
 	}
 }

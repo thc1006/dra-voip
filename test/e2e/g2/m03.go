@@ -38,8 +38,9 @@ import (
 // SharedRelay is one of M03's two relays on one worker: its Pod and
 // claim, its block and the block's local address, the processes of its
 // container listed before and after the scans, the listings that are not
-// whole, RTPengine's argv, and its offer: why nothing shows whether the
-// gate replied ok, or that it did not.
+// whole, with Cut if one lacks more than an RTPengine's argv, RTPengine's
+// argv, and its offer: why nothing shows whether the gate replied ok, or
+// that it did not.
 type SharedRelay struct {
 	Pod           corev1.Pod
 	Claim         resourceapi.ResourceClaim
@@ -47,6 +48,7 @@ type SharedRelay struct {
 	LocalIP       string
 	Before, After []Process
 	Unlisted      []string
+	Cut           bool
 	Argv          []string
 	Unknown       string
 	Refused       string
@@ -237,6 +239,12 @@ func SharedScans(s Shared) g1.Observation {
 		}
 		if len(r.Unlisted) > 0 {
 			voids = append(voids, r.Unlisted...)
+			for _, c := range []string{"rtpengine", "voip-relay"} {
+				ran := slices.ContainsFunc(r.Before, func(p Process) bool { return p.Comm == c })
+				if ran && !r.Cut && !slices.Contains(comms, c) {
+					fails = append(fails, fmt.Sprintf("%s's %s did not run until after the scans", r.Pod.Name, c))
+				}
+			}
 		} else if slices.Sort(comms); !slices.Equal(comms, []string{"rtpengine", "voip-relay"}) {
 			fails = append(fails, fmt.Sprintf("%s ran %q before and after the scans, not one rtpengine and one voip-relay", r.Pod.Name, comms))
 		}
@@ -255,7 +263,7 @@ func SharedScans(s Shared) g1.Observation {
 		for _, k := range sc.Sockets {
 			if slices.ContainsFunc(k.Holders, func(p Process) bool { return p.Comm == "rtpengine" }) &&
 				!s.Relays[0].holds(k, "rtpengine") && !s.Relays[1].holds(k, "rtpengine") &&
-				len(s.Relays[0].Unlisted)+len(s.Relays[1].Unlisted) == 0 {
+				!s.Relays[0].Cut && !s.Relays[1].Cut {
 				fails = append(fails, fmt.Sprintf("scan %s shows %s %s of an rtpengine that neither relay's listings have", name, k.Netid, k.Local))
 			}
 		}
@@ -278,10 +286,12 @@ func SharedScans(s Shared) g1.Observation {
 				}
 			}
 			held := r.held(sc, "rtpengine")
-			if len(held) == 0 && len(r.Unlisted) == 0 {
+			// An rtpengine in the first list is judged also when a list is not whole.
+			listed := len(r.Unlisted) == 0 || rtpengines(r.Before) > 0
+			if len(held) == 0 && listed {
 				fails = append(fails, fmt.Sprintf("scan %s shows no socket of %s's rtpengine", name, r.Pod.Name))
 			}
-			if name == "offers" && r.Unknown == "" && r.Block.Name != "" && len(r.Unlisted) == 0 && !slices.ContainsFunc(held, r.inMedia) {
+			if name == "offers" && r.Unknown == "" && r.Block.Name != "" && listed && !slices.ContainsFunc(held, r.inMedia) {
 				fails = append(fails, fmt.Sprintf("scan offers shows no media socket of %s", r.Pod.Name))
 			}
 		}
@@ -411,10 +421,11 @@ func readShared(dir string) (Shared, error) {
 				err = errors.New(file + " does not end with an exit status of 0")
 			}
 			if err == nil {
-				*ps, _, err = readSamples(filepath.Join(dir, file))
+				*ps, _, err = readSamples(filepath.Join(dir, file), r.Before...)
 			}
 			if err != nil {
 				r.Unlisted = append(r.Unlisted, err.Error())
+				r.Cut = r.Cut || !errors.Is(err, errNoArgv)
 			}
 		}
 		b, err := os.ReadFile(filepath.Join(dir, "cmdline-"+name))

@@ -266,7 +266,9 @@ node_mark() {
 # also one that an exec started beside its first process, a line each:
 # PID, start time in clock ticks after boot, and comm. It leaves out an
 # rtpengine --version, which voip-relay runs before it binds gateIngress.
-# A failing crictl is its status.
+# An rtpengine without an argv, such as one that ended and is not reaped,
+# may be that or a relay's: its comm is "rtpengine?" and its state, or
+# "gone". A failing crictl is its status.
 # shellcheck disable=SC2016 # the node's shell expands it
 procs='procs() {
   local c p q st f comm args
@@ -278,12 +280,17 @@ procs='procs() {
   for q in /proc/[0-9]*; do
     [[ $q/ns/pid -ef /proc/$p/ns/pid ]] || continue
     { read -r st <"$q/stat" && read -r comm <"$q/comm"; } 2>/dev/null || continue
+    read -ra f <<<"${st##*) }"
     if [[ $comm == rtpengine ]]; then
       args=()
-      { mapfile -d "" -t args <"$q/cmdline"; } 2>/dev/null || continue
+      { mapfile -d "" -t args <"$q/cmdline"; } 2>/dev/null || true
       [[ " ${args[*]} " != *" --version "* ]] || continue
+      if ((${#args[@]} == 0)); then
+        { read -r st <"$q/stat"; } 2>/dev/null || st=") gone"
+        st=${st##*) }
+        comm="rtpengine?${st%% *}"
+      fi
     fi
-    read -ra f <<<"${st##*) }"
     echo "${q#/proc/} ${f[19]} $comm"
   done
 }'

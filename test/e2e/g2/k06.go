@@ -19,6 +19,7 @@ package g2
 import (
 	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -522,18 +523,22 @@ func Whole(dir, name string) bool {
 	return err == nil
 }
 
+var errNoArgv = errors.New("no argv")
+
 // readSamples reads what samples wrote to file. Each line: the time in
 // ns, PID, start ticks and comm. Each pass ends with "# at TIME rc
 // STATUS"; other comments are skipped. A pass that failed may miss a
 // process, and a line that is no process may stand for one: until is the
 // last pass before either, but the processes after it count too. The
-// error is about the first such line.
-func readSamples(file string) (ps []Process, until time.Time, err error) {
+// error is about the first such line, or else about an rtpengine listed
+// without its argv, which ps leaves out, that ps and known do not have.
+func readSamples(file string, known ...Process) (ps []Process, until time.Time, err error) {
 	b, err := os.ReadFile(file)
 	if err != nil {
 		return nil, until, err
 	}
 	failed := false
+	var unknown []Process
 	for l := range strings.Lines(string(b)) {
 		var p Process
 		var at int64
@@ -553,7 +558,18 @@ func readSamples(file string) (ps []Process, until time.Time, err error) {
 			err = cmp.Or(err, fmt.Errorf("%s: %q: %w", filepath.Base(file), l, lerr))
 			continue
 		}
+		if strings.HasPrefix(p.Comm, "rtpengine?") {
+			unknown = append(unknown, p)
+			continue
+		}
 		ps = append(ps, p)
+	}
+	known = slices.Concat(ps, known)
+	for _, p := range unknown {
+		if !slices.Contains(known, Process{PID: p.PID, Ticks: p.Ticks, Comm: "rtpengine"}) {
+			err = cmp.Or(err, fmt.Errorf("%s: %w of %s %d, started at tick %d: it may be a relay's or an rtpengine --version",
+				filepath.Base(file), errNoArgv, p.Comm, p.PID, p.Ticks))
+		}
 	}
 	return ps, until, err
 }
