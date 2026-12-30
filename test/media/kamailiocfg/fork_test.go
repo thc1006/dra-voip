@@ -350,6 +350,9 @@ func TestG2ForkSecondTag(t *testing.T) {
 	noFinal(t, caller)
 	first.replyAs(a, "tag-a", "200 OK", answerSDP)
 	caller.next(t, "SIP/2.0 200")
+	if log := k.settledLog("G2-DROP"); strings.Count(log, "\n") != 2 {
+		t.Errorf("want one G2-DROP for each 2xx of the second To tag; Kamailio logged:\n%s", log)
+	}
 }
 
 // endForkCall acknowledges resp, the 2xx of call id that u answered, and ends

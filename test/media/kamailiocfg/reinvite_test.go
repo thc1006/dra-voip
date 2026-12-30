@@ -523,11 +523,8 @@ func TestG2ReinviteRefused(t *testing.T) {
 	if n := k.value("resu", 1); n != "1" {
 		t.Errorf("unknown outcomes of set 1: %s, want 1", n)
 	}
-	// The container's log may not have the line yet.
-	if !eventually(func() bool {
-		return strings.Contains(k.logLines("G2-RESTORE"), "G2-RESTORE-UNKNOWN rc=-7 set=1 ci=refused-offer-fails\n")
-	}) {
-		t.Errorf("log:\n%s\nwant the failed offer's unknown outcome", k.logLines("G2-RESTORE"))
+	if log := k.settledLog("ci=refused-offer-fails"); !strings.Contains(log, "G2-RESTORE-UNKNOWN rc=-7 set=1 ci=refused-offer-fails\n") || strings.Count(log, "G2-RESTORE") != 1 {
+		t.Errorf("log:\n%s\nwant only the failed offer's unknown outcome", log)
 	}
 	// An offer with no reply at all has an unknown outcome too. The module
 	// then leaves the relay out for a while, so an offer of another call
@@ -551,10 +548,8 @@ func TestG2ReinviteRefused(t *testing.T) {
 	if n := k.value("resu", 1); n != "2" {
 		t.Errorf("unknown outcomes of set 1 after an offer with no reply: %s, want 2", n)
 	}
-	if !eventually(func() bool {
-		return strings.Contains(k.logLines("G2-RESTORE"), "G2-RESTORE-UNKNOWN rc=-8 set=1 ci=refused-offer-no-reply\n")
-	}) {
-		t.Errorf("log:\n%s\nwant the offer's unknown outcome", k.logLines("G2-RESTORE"))
+	if log := k.settledLog("ci=refused-offer-no-reply"); !strings.Contains(log, "G2-RESTORE-UNKNOWN rc=-8 set=1 ci=refused-offer-no-reply\n") || strings.Count(log, "G2-RESTORE") != 1 {
+		t.Errorf("log:\n%s\nwant only the offer's unknown outcome", log)
 	}
 	if _, m := other.send("INVITE", hold); m.Status != 500 {
 		t.Errorf("re-INVITE while the relay is left out: final response %d, want 500", m.Status)

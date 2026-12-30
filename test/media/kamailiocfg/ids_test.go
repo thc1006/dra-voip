@@ -226,6 +226,9 @@ func TestG2ProvisionalIDsDiffer(t *testing.T) {
 			}
 		}
 	}
+	if log := k.settledLog("G2-DROP"); strings.Count(log, "\n") != 2 {
+		t.Errorf("want one G2-DROP for each 183; Kamailio logged:\n%s", log)
+	}
 }
 
 // A final failure whose To tag is no token goes on to the caller without
