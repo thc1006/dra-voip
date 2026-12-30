@@ -29,6 +29,7 @@ import (
 	"strings"
 
 	"github.com/thc1006/dra-voip/internal/events"
+	"github.com/thc1006/dra-voip/test/media/g0a"
 )
 
 // ReadEvents returns the event record in the log of dra-voip-node or of
@@ -45,7 +46,7 @@ func ReadEvents(log io.Reader) ([]events.Event, error) {
 		switch {
 		case err == nil:
 			out = append(out, e)
-		case errors.Is(err, errKubelet):
+		case errors.Is(err, g0a.ErrKubelet):
 			unread = cmp.Or(unread, err)
 		default:
 			return out, cmp.Or(unread, err)

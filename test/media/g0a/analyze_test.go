@@ -169,6 +169,32 @@ func TestAnalyzeKamailioLog(t *testing.T) {
 	wantOnly(t, failed(analyze(dir)), "kamailio log")
 }
 
+// A log of g2.cfg that kubelet did not read whole is void, but a line in it
+// that fails the check still does.
+func TestAnalyzeKamailioLogG2(t *testing.T) {
+	const log = " 6(13) NOTICE: <script>: G2-READY\n"
+	const warning = " 7(14) WARNING: <script>: G2-EVIDENCE-SOURCE item=cb ci=c1\n"
+	const unread = `failed to read log file "/var/log/pods/x/0.log": input/output error`
+	top := topology.G0a()
+	top.G2 = true
+	for _, tc := range []struct{ log, err, detail string }{
+		{log, "", ""},
+		{log + unread, "not judged", "void: kubelet did not read all of the log"},
+		{log + " 7(14) WARN", "not judged", "void: the log ends in"},
+		{log + warning + unread, "G2-EVIDENCE-SOURCE item=cb", ""},
+		{unread, "not judged", "void: kubelet did not read all of the log"},
+		{" 0(1) INFO: start\n", "no G2-READY", ""},
+	} {
+		dir := goodRunDir(t, plainReply)
+		writeFile(t, dir, "logs/"+containerName(top, "kamailio")+".log", tc.log)
+		checks := Analyze(dir, top, m01)
+		c := checks[slices.IndexFunc(checks, func(c Check) bool { return c.Name == "kamailio log" })]
+		if (c.Err == nil) != (tc.err == "") || c.Err != nil && !strings.Contains(c.Err.Error(), tc.err) || !strings.HasPrefix(c.Detail, tc.detail) {
+			t.Errorf("log %q: %+v, want %q, %q", tc.log, c, tc.err, tc.detail)
+		}
+	}
+}
+
 func TestAnalyzeDeleteError(t *testing.T) {
 	for _, body := range []string{
 		// ok only inside another value.

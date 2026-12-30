@@ -103,6 +103,9 @@ func callChecks(dir string, t topology.Topology, c Call, udps []capture.UDP, st 
 		case seen[i].Name == kamailioLogCheck:
 			if logErr != nil {
 				seen[i].Err = logErr
+			} else if cut := LogCut(klog); t.G2 && cut != nil && (seen[i].Err == nil || !strings.Contains(seen[i].Err.Error(), "kamailio logged ")) {
+				// The lost part may have G2-READY, or a line that fails it.
+				seen[i].Err, seen[i].Detail = errors.New("not judged"), "void: "+cut.Error()
 			}
 		case readErr != nil:
 			seen[i].Err = fmt.Errorf("capture not read: %w", readErr)

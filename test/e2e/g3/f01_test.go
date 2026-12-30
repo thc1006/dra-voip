@@ -192,6 +192,13 @@ func TestF01Calls(t *testing.T) {
 		{name: "ua-c's check not judged", judge: OtherCall, change: func(k *Killed) {
 			k.Calls.Smoke = append(k.Calls.Smoke, runjson.SmokeCheck{Name: "ua-c tone", Error: "not judged"})
 		}, want: "void"},
+		{name: "ua-c's call's Kamailio log cut", judge: OtherCall, change: func(k *Killed) {
+			k.Calls.Smoke = append(k.Calls.Smoke, runjson.SmokeCheck{Name: "ua-c's call kamailio log", Error: "not judged"})
+		}, want: "void"},
+		{name: "other call lost a packet, its Kamailio log cut", judge: OtherCall, change: func(k *Killed) {
+			k.Calls.Smoke = append(k.Calls.Smoke, runjson.SmokeCheck{Name: "ua-c's call kamailio log", Error: "not judged"})
+			k.Calls.Directions[3].Loss.EndToEnd.Lost = 1
+		}, want: "fail"},
 		{name: "other call not estimated", judge: OtherCall, change: func(k *Killed) { k.Calls.Directions[2].Loss.EndToEnd.Denominator = 0 }, want: "void"},
 		{name: "other call missing", judge: OtherCall, change: func(k *Killed) { k.Calls.Directions = k.Calls.Directions[:2] }, want: "void"},
 	}
