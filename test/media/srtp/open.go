@@ -113,8 +113,7 @@ func Open(udps []capture.UDP, keys Keys) ([]capture.UDP, []Dropped, error) {
 	for _, u := range udps {
 		cs, ok := ctxs[u.Src]
 		if len(cs) == 0 {
-			// RFC 7983: a first byte of 128 to 191 is SRTP or SRTCP.
-			if !ok || len(u.Payload) > 0 && u.Payload[0]>>6 == 2 && !isRTCP(u.Payload) {
+			if !ok || IsSRTP(u.Payload) {
 				out = append(out, u)
 			}
 			continue
@@ -171,6 +170,12 @@ func (s *stream) index(seq uint16) uint64 {
 		roc++
 	}
 	return roc<<16 | uint64(seq)
+}
+
+// IsSRTP reports whether pkt is SRTP by its first two bytes, which are in
+// the clear. RFC 7983: a first byte of 128 to 191 is SRTP or SRTCP.
+func IsSRTP(pkt []byte) bool {
+	return len(pkt) > 0 && pkt[0]>>6 == 2 && !isRTCP(pkt)
 }
 
 // isRTCP tells RTCP from RTP by its packet type (RFC 5761 section 4).
