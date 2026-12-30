@@ -223,7 +223,7 @@ func execFiles(t *testing.T, e Exec) map[string]any {
 	return map[string]any{"relay-1-before.json": e.Before, "relay-1.json": e.After, "claim-relay-1.json": e.Claim,
 		"exec.json": map[string]any{"container": e.ExecContainer, "rc": e.ExecRC, "output": e.ExecOutput},
 		"kill.json": map[string]any{"pid": e.Killed.PID, "startTicks": e.Killed.Ticks, "comm": e.Killed.Comm, "alive": e.Alive, "at": e.KilledAt.UnixNano(), "atTicks": e.KillTicks},
-		"mark.json": e.Mark, "objects/blockquarantines.json": v1alpha1.BlockQuarantineList{Items: e.Quarantines},
+		"mark.json": e.Mark, "objects/blockquarantines.json": quarantineList(e.Quarantines),
 		"samples-relay-1.tsv": samplesFile(e.Samples, e.SampledUntil), "node-end.log": logFile(t, e.Record)}
 }
 
@@ -330,12 +330,12 @@ func TestF06Hidden(t *testing.T) {
 			e.Mark = e.Record[0]
 		}
 	}
-	const samples, record = "samples-relay-1.tsv", "node-end.log"
+	const samples, record, list = "samples-relay-1.tsv", "node-end.log", "objects/blockquarantines.json"
 	for _, tc := range []struct {
 		name   string
 		change func(*Exec)
 		file   string
-		cut    string // added to file, which is left out if this is empty
+		cut    string // added to file, or list's text; file is left out if this is empty
 		want   runjson.VerdictValue
 	}{
 		{"as it should", func(*Exec) {}, "", "", "PASS"},
@@ -379,6 +379,18 @@ func TestF06Hidden(t *testing.T) {
 		{"second rtpengine before the kill, cut samples", func(e *Exec) {
 			e.Samples = append(e.Samples, Process{41, 99, "rtpengine"})
 		}, samples, "399 4", "FAIL"},
+		{"no list of BlockQuarantines", func(*Exec) {}, list, "", "INVALID"},
+		{"cut list of BlockQuarantines", func(*Exec) {}, list, "{", "INVALID"},
+		{"BlockQuarantines without items", func(e *Exec) { e.Quarantines = nil }, list, "{}", "INVALID"},
+		{"record ends early, not Quarantined, no list", func(e *Exec) { e.Record = e.Record[:1] }, list, "", "INVALID"},
+		{"record whole, not Quarantined, no list", func(e *Exec) {
+			e.Record = e.Record[:1]
+			e.Record[0].Realtime = e.KilledAt.Add(quarantineWait).UnixNano()
+			e.Mark = e.Record[0]
+		}, list, "", "FAIL"},
+		{"rtpengine started after the kill, no list", func(e *Exec) {
+			e.Samples = append(e.Samples, Process{50, 5001, "rtpengine"})
+		}, list, "", "FAIL"},
 		{"out of Quarantined, cut record", func(e *Exec) {
 			e.Record = append(e.Record, events.Event{Seq: 3, Kind: "block-state", Data: json.RawMessage(`{"block":"b1","from":"Quarantined","to":"Cleaning"}`)})
 		}, record, events.Prefix + `{"seq":`, "FAIL"},
@@ -386,7 +398,7 @@ func TestF06Hidden(t *testing.T) {
 		e := execRun()
 		tc.change(&e)
 		files := execFiles(t, e)
-		if s, ok := files[tc.file].(string); ok && tc.cut != "" {
+		if s, _ := files[tc.file].(string); tc.cut != "" {
 			files[tc.file] = s + tc.cut
 		} else {
 			delete(files, tc.file)
