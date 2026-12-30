@@ -140,7 +140,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-  # control runs six cases on one cluster. transfer retires a worker's
+  # control runs seven cases on one cluster. transfer retires a worker's
   # blocks and adds one, and m04 adds one during a call, both with
   # witness.source=kamailio.
   g2:
