@@ -225,7 +225,7 @@ func TestEpochGateRequestIDs(t *testing.T) {
 		{"offer, keys reordered", reordered, "k3" + ok},
 		{"offer, other SDP", withKey(testOffer, "sdp", "v=1\r\n"), refusal("k4", `request ID "r1" reused with other content`)},
 		{"delete", del, "k5" + ok},
-		{"delete from a reply", withKey(del, "sip-message-type", "sip_reply"), "k6" + ok},
+		{"delete from a reply", withKey(del, "sip-message-type", "sip_reply"), "k6 d6:result2:oke"},
 		{"delete, other from-tag", withKey(del, "from-tag", "f2"), refusal("k7", `request ID "r2" reused with other content`)},
 	} {
 		if reply := ask(t, k, g, string(encodeNG(c.want[:2], c.req))); reply != c.want {
@@ -1744,7 +1744,7 @@ func forkRequests() (offers []dict, answer, del dict) {
 func TestEpochGateBranchDelete(t *testing.T) {
 	g, got := startEpochGate(t)
 	k := udp(t)
-	const ok = " d6:result2:ok3:sdp10:v=0\r\ne=1\r\ne"
+	const ok, outcome = " d6:result2:ok3:sdp10:v=0\r\ne=1\r\ne", " d6:result2:oke"
 	offers, answer, del := forkRequests()
 	reinvite := withKey(withKey(testOffer, "to-tag", "t1"), "dra-request-id", "r6")
 	for _, c := range []struct {
@@ -1763,8 +1763,12 @@ func TestEpochGateBranchDelete(t *testing.T) {
 		{"delete", withKey(withKey(del, "via-branch", nil), "dra-request-id", "r8"), true},
 		{"branch delete after it", withKey(del, "dra-request-id", "r9"), false},
 	} {
-		if reply := ask(t, k, g, string(encodeNG("k1", c.req))); reply != "k1"+ok {
-			t.Errorf("%s: reply %q, want %q", c.name, reply, "k1"+ok)
+		want := "k1" + ok
+		if !c.sent {
+			want = "k1" + outcome
+		}
+		if reply := ask(t, k, g, string(encodeNG("k1", c.req))); reply != want {
+			t.Errorf("%s: reply %q, want %q", c.name, reply, want)
 		}
 		if !c.sent {
 			continue
@@ -1776,6 +1780,44 @@ func TestEpochGateBranchDelete(t *testing.T) {
 	}
 	if len(got) != 0 {
 		t.Errorf("backend got %q too", <-got)
+	}
+}
+
+// Kamailio gets RTPengine's whole reply to a delete once. For a later copy
+// the gate keeps the outcome alone, as a reply with the call's statistics
+// for each ended call would fill the memory.
+func TestEpochGateDeleteOutcome(t *testing.T) {
+	offers, answer, bdel := forkRequests()
+	del := withKey(bdel, "via-branch", nil)
+	for _, tc := range []struct{ name, reply, outcome string }{
+		{"accepted", deleteReply(ssrcReported), "d6:result2:oke"},
+		{"warning", "d6:result2:ok4:tagsde7:warning7:no calle", "d6:result2:ok7:warning7:no calle"},
+		{"refused", "d12:error-reason4:busy6:result5:error4:tagsdee", "d12:error-reason4:busy6:result5:errore"},
+	} {
+		g, k := udp(t), udp(t)
+		gateSide, backend := net.Pipe()
+		commandBackend(t, backend, map[string]string{"offer": "d6:result2:oke", "answer": "d6:result2:oke", "delete": tc.reply})
+		eg := testEpochGate(t, gateSide)
+		go func() { _ = serveNG(g, eg.backend.log, eg.deadline, eg.handle) }()
+		for _, req := range []dict{offers[0], offers[1], answer} {
+			ask(t, k, g, string(encodeNG("k1", req)))
+		}
+		for _, c := range []struct {
+			name string
+			req  dict
+			want string
+		}{
+			{"branch delete", bdel, tc.reply},
+			{"its copy", bdel, tc.outcome},
+			{"branch delete with another ID", withKey(bdel, "dra-request-id", "r5"), tc.outcome},
+			{"delete", withKey(del, "dra-request-id", "r6"), tc.reply},
+			{"its copy", withKey(del, "dra-request-id", "r6"), tc.outcome},
+			{"delete with another ID", withKey(del, "dra-request-id", "r7"), tc.outcome},
+		} {
+			if reply := ask(t, k, g, string(encodeNG("k1", c.req))); reply != "k1 "+c.want {
+				t.Errorf("%s: %s: reply %q, want %q", tc.name, c.name, reply, "k1 "+c.want)
+			}
+		}
 	}
 }
 
@@ -2069,7 +2111,7 @@ func TestEpochGateUnofferedForgotten(t *testing.T) {
 	}
 }
 
-// RTPengine gets one delete per call-id; a later one gets its reply. After
+// RTPengine gets one delete per call-id; a later one gets its outcome. After
 // the delete, an offer or answer with a new request ID is refused, while a
 // query and a repeat of an earlier request still are answered.
 func TestEpochGateOneDelete(t *testing.T) {
@@ -2084,7 +2126,7 @@ func TestEpochGateOneDelete(t *testing.T) {
 	}{
 		{"offer", testOffer, "k1" + ok},
 		{"delete", del, "k1" + ok},
-		{"delete from the timer", withKey(del, "dra-request-id", "r3"), "k1" + ok},
+		{"delete from the timer", withKey(del, "dra-request-id", "r3"), "k1 d6:result2:oke"},
 		{"answer", withKey(withKey(testOffer, "command", "answer"), "dra-request-id", "r4"), refusal("k1", "answer for a call-id already deleted")},
 		{"re-INVITE offer", withKey(testOffer, "dra-request-id", "r5"), refusal("k1", "offer for a call-id already deleted")},
 		{"offer again", testOffer, "k1" + ok},
@@ -2135,7 +2177,7 @@ func TestEpochGateLostState(t *testing.T) {
 
 // An answer's reply stays for 64 x T1 after its call's delete, for the
 // callee's 2xx sent again; after that the answer counts as new and is
-// refused. The delete's reply stays.
+// refused. The delete's outcome stays.
 func TestEpochGatePurge(t *testing.T) {
 	g, k := udp(t), udp(t)
 	gateSide, backend := net.Pipe()
@@ -2161,7 +2203,7 @@ func TestEpochGatePurge(t *testing.T) {
 		{"delete", 0, del, "k1" + ok},
 		{"answer again", purgeAfter - time.Millisecond, answer, "k1" + ok},
 		{"answer after the purge", purgeAfter, answer, refusal("k1", "answer for a call-id already deleted")},
-		{"delete again", time.Hour, del, "k1" + ok},
+		{"delete again", time.Hour, del, "k1 d6:result2:oke"},
 	} {
 		since.Store(int64(c.after))
 		if reply := ask(t, k, g, string(encodeNG("k1", c.req))); reply != c.want {

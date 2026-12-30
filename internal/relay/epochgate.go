@@ -90,7 +90,8 @@ const rollbackPrefix = "dra-rollback:"
 // epochGate is the gate of one epoch under protocol 2. It answers ping
 // itself, checks the dra-* keys of each other request against its Claim
 // UID and epoch, and sends the request on without them, under a cookie of
-// its own. A request ID is sent once; the gate answers it again from done.
+// its own. A request ID is sent once; the gate answers it again from done,
+// a delete with its outcome alone.
 // A request still queued at its deadline is not sent, but a delete is owed
 // and the gate sends it itself, and so is a rollback, unless an offer of the
 // other side waits for its answer; past the deadline a request in the
@@ -140,13 +141,13 @@ type callState struct {
 	until      time.Time      // when the gate forgets it, if no offer came before its delete
 	room       int            // journal records reserved for its offers and answers
 	deleteRoom int            // for its delete and "no such call", which nothing else may use
-	deleted    any            // the reply to its delete
+	deleted    any            // the outcome of its delete
 	gone       bool           // a query after the delete found no such call
 	tombstone  bool           // its first offer's outcome is unknown, and no delete settled it yet
 	answering  bool           // the last of its offers and answers sent on is an offer
 	pending    []string       // from-tags of its offers that wait for an answer
 	ids        []string       // of its offers and answers in done
-	branches   map[string]any // via-branches its offers reached, to the reply to each one's delete
+	branches   map[string]any // via-branches its offers reached, to the outcome of each one's delete
 	answered   []string       // via-branches of its answers
 }
 
@@ -358,12 +359,16 @@ func (g *epochGate) forward(req *ngRequest, cmd, id string, d dict) error {
 	if cmd == "rollback" {
 		r = g.rolledBack(id, r, time.Since(sent))
 	}
+	kept := r
+	if cmd == "delete" || cmd == branchDelete {
+		kept = outcome(r)
+	}
 	if journaled && id != "" {
-		g.done[id] = result{payloadHash(cmd, d), r}
+		g.done[id] = result{payloadHash(cmd, d), kept}
 	}
 	switch c := g.calls[call]; {
 	case cmd == "delete":
-		c.deleted = r
+		c.deleted = kept
 		// A branch's delete is not added: this reply has its streams too.
 		if accepted(r) {
 			g.rtp.add(r)
@@ -394,7 +399,7 @@ func (g *epochGate) forward(req *ngRequest, cmd, id string, d dict) error {
 		case (cmd == "answer" || cmd == "rollback") && accepted(r):
 			c.pending = nil
 		}
-		c.branch(cmd, value(d, "via-branch"), r)
+		c.branch(cmd, value(d, "via-branch"), kept)
 	case c.deleted != nil:
 		if err := g.gone(rec, r); err != nil {
 			return err
@@ -589,6 +594,19 @@ func (g *epochGate) rolledBack(id string, r any, rtt time.Duration) any {
 func accepted(reply any) bool {
 	d, _ := reply.(dict)
 	return value(d, "result") == "ok" && value(d, "warning") == ""
+}
+
+// outcome returns what the gate keeps of RTPengine's reply to a delete for
+// the rest of the epoch: not the call's statistics, which take kilobytes.
+func outcome(reply any) dict {
+	d, _ := reply.(dict)
+	var kept dict
+	for _, e := range d {
+		if slices.Contains([]string{"error-reason", "result", "warning"}, e.key) {
+			kept = append(kept, e)
+		}
+	}
+	return kept
 }
 
 // reserve keeps journal room for a request's records. A first offer takes
