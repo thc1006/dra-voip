@@ -839,6 +839,11 @@ func TestMedia(t *testing.T) {
 			"ua-a/relay-1/ua-b: ua-b/out/rtp-in.tsv ends at 04:00:02.045, and the bridge capture has a packet at 04:00:02.361", ""},
 		{"ua-a's log cut in the window", func(r *Run, _ *call) { r.A.Out = r.A.Out[:100] }, "",
 			"ua-a/relay-1/ua-b: ua-a/out/rtp-out.tsv ends at 04:00:01.980, and the bridge capture has a packet at 04:00:02.300", ""},
+		{"the same, and a packet never sent before the cut", func(r *Run, _ *call) { r.A.Out, r.B.In[60].SSRC = r.A.Out[:100], 9 },
+			"ua-a/relay-1/ua-b: packet 63 of SSRC 9, timestamp 10080, was never sent",
+			"ua-a/relay-1/ua-b: ua-a/out/rtp-out.tsv ends at 04:00:01.980, and the bridge capture has a packet at 04:00:02.300", ""},
+		{"the same, after the cut", func(r *Run, _ *call) { r.A.Out, r.B.In[110].SSRC = r.A.Out[:100], 9 }, "",
+			"ua-a/relay-1/ua-b: ua-a/out/rtp-out.tsv ends at 04:00:01.980, and the bridge capture has a packet at 04:00:02.300", ""},
 		{"ua-b killed, no relayed packet captured after", func(r *Run, c *call) {
 			r.B.In, r.B.Exit = r.B.In[:100], "137"
 			r.Bridge = slices.DeleteFunc(r.Bridge, func(u capture.UDP) bool { return u.Dst == c.Legs.Callee.RTP && u.At.After(r.B.In[99].At) })
