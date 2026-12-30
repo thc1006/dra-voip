@@ -208,7 +208,7 @@ func Serve(ctx context.Context, e files.Endpoint, gate *net.UDPConn, j *journal.
 	case sctx.Err() != nil:
 		return end()
 	case err != nil:
-		return fmt.Errorf("ReadyToRegister: %w", err)
+		return withRecord(fmt.Errorf("ReadyToRegister: %w", err), g.terminate)
 	}
 	if !drain {
 		st.start(sctx)
@@ -259,7 +259,7 @@ func Serve(ctx context.Context, e files.Endpoint, gate *net.UDPConn, j *journal.
 	case sctx.Err() != nil:
 		return end()
 	case err != nil:
-		return err
+		return withRecord(err, g.terminate)
 	}
 	// The last totals, with the deletes answered during the drain.
 	st.report(sctx)
