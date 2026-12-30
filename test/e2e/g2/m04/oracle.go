@@ -89,10 +89,12 @@ func (r Run) hears(dir string, c g0a.Call) error {
 
 // Judged returns an error unless G0's oracle passes the call name, a run of
 // r's purpose, whose run.json gets rec. A call that it cannot judge is
-// ErrVoid.
+// ErrVoid, but a formal one that failed fails without rec or a snapshot too.
 func (r Run) Judged(name string, rec *runjson.G2) error {
 	call, err := judgeCall(r.Dir, name, rec)
 	switch {
+	case err != nil && r.Purpose == "formal" && call.Purpose == r.Purpose && call.Verdict != nil && call.Verdict.Value == "FAIL":
+		return fmt.Errorf("failed: %q; its record is not whole: %v", call.Verdict.Reasons, err)
 	case err != nil:
 		return fmt.Errorf("not judged: %w: %w", err, ErrVoid)
 	case call.Purpose != r.Purpose:
