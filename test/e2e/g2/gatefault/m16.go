@@ -36,6 +36,7 @@ import (
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g2"
+	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/ngstream"
 )
 
@@ -54,8 +55,9 @@ type Lost struct {
 // ended: R's relay container and claim at the end, R's block on its node,
 // the event record of dra-voip-node there, the BlockQuarantines, each
 // version of the slices and claims that a watch saw from R's quarantine
-// on, both without a break if Whole, and why the reuse check was not made
-// as planned, if it was not.
+// on, both without a break if Whole, when relay-5's wait ended by the
+// node's clock, and why the reuse check was not made as planned, if it was
+// not.
 type Kept struct {
 	Hit         g1.Observation
 	Relay       corev1.ContainerStatus
@@ -70,6 +72,7 @@ type Kept struct {
 	Slices      []resourceapi.ResourceSlice
 	Claims      []resourceapi.ResourceClaim
 	Whole       bool
+	WaitEnd     time.Time
 	Missed      string
 }
 
@@ -230,16 +233,20 @@ func quarantined(kind string, l Kept, shown bool) g1.Observation {
 	return g1.NewObservation(kind, f.fails, f.voids)
 }
 
-// reuseWait is how long dra-voip-node's record has to go on after relay-4's
-// block went to Serving: the 180 s that relay-5 waits, less two rounds of
-// dra-voip-node, which records an event each 5 s.
-const reuseWait = 170 * time.Second
+// relay-5 waits for reuseWait, which starts after relay-4's block went to
+// Serving. dra-voip-node records an event each round of 5 s; two may be
+// missing at the end of the wait.
+const (
+	reuseWait = 180 * time.Second
+	twoRounds = 10 * time.Second
+)
 
 // unseen returns what the files of a reuse check made as planned do not
 // show: relay-4's block Serving, in the slices and in the event record,
-// and relay-5's claim. An event record with a gap, or one that ends less
-// than reuseWait after that Serving, does not count. relay-4's block may
-// have served before R's was Quarantined.
+// and relay-5's claim. A wait of relay-5 that ends less than reuseWait after
+// that Serving does not count, nor does an event record with a gap, or one
+// that ends more than twoRounds before the wait. relay-4's block may have
+// served before R's was Quarantined.
 func unseen(l Kept) []string {
 	var out []string
 	if !l.Whole {
@@ -280,8 +287,11 @@ func unseen(l Kept) []string {
 	if served == 0 {
 		return append(out, "dra-voip-node's record does not show relay-4's block go to Serving after R's to Quarantined")
 	}
-	if d := time.Duration(end - served); d < reuseWait {
-		out = append(out, fmt.Sprintf("dra-voip-node's record ends %s after relay-4's block went to Serving, before relay-5's wait does", d))
+	if d := l.WaitEnd.Sub(time.Unix(0, served)); d < reuseWait {
+		out = append(out, fmt.Sprintf("relay-5's wait ended %s after relay-4's block went to Serving, want %s", d, reuseWait))
+	}
+	if d := l.WaitEnd.Sub(time.Unix(0, end)); d > twoRounds {
+		out = append(out, fmt.Sprintf("dra-voip-node's record ends %s before relay-5's wait does", d))
 	}
 	return out
 }
@@ -365,6 +375,10 @@ func readKept(dir string) (Kept, error) {
 		k.Missed = ""
 	case "":
 		k.Missed = "reuse-missed.txt is empty"
+	}
+	var errEnd error
+	if k.WaitEnd, errEnd = g2.ReadWindowEnd(dir); errEnd != nil && k.Missed == "" {
+		k.Missed = g0a.MaskText(dir, errEnd.Error())
 	}
 	return k, nil
 }

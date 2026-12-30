@@ -199,6 +199,19 @@ func ReadJSON(dir, name string, v any) error {
 	return nil
 }
 
+// ReadWindowEnd returns the end that a driver wrote to dir's window.json, by
+// the node's clock. A file without one is an error.
+func ReadWindowEnd(dir string) (time.Time, error) {
+	var window struct{ End int64 }
+	if err := ReadJSON(dir, "window.json", &window); err != nil {
+		return time.Time{}, err
+	}
+	if window.End == 0 {
+		return time.Time{}, errors.New("window.json has no end")
+	}
+	return time.Unix(0, window.End), nil
+}
+
 // BlockOf returns the block of re's relay from the inventory.
 func BlockOf(eos []v1alpha1.EndpointOwnership, re v1alpha1.RelayEpoch) (v1alpha1.BlockEntry, error) {
 	for _, eo := range eos {

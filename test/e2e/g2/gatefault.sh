@@ -179,7 +179,8 @@ tainted() {
 # check then takes R's worker's other block with relay-4 and leaves
 # relay-5 waiting for 180 s. If one of them does otherwise, the run goes
 # on, and reuse-missed.txt tells the judge; it says none when both did
-# as planned.
+# as planned. window.json has the end of the wait by the node's clock, as
+# dra-voip-node's events have it.
 kept() {
   local end=$((SECONDS + 120)) missed=
   until quarantined >/dev/null 2>&1 || ((SECONDS >= end)); do sleep 2; done
@@ -193,6 +194,7 @@ kept() {
   try_await 60 unschedulable "$ns" relay-5 || missed=${missed:-"relay-5 did not stay without a block"}
   relays+=("$ns relay-4" "$ns relay-5")
   sleep 180
+  jq -n --argjson end "$(node_sh "$worker" 'date +%s%N')" '{end: $end}' >"$out/window.json" || step "no time of the end of relay-5's wait"
   end_watches
   echo "${missed:-none}" >"$out/reuse-missed.txt"
 }
