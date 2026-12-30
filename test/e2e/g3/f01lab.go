@@ -417,12 +417,13 @@ func readTried(dir string, ends map[string]time.Time) (map[relayed]time.Time, er
 		}
 		var out [2][]sip.Packet
 		for i, ua := range []string{"ua-c", "ua-d"} {
-			log := filepath.Join(run, "calls", "call", ua, "out", "rtp-out.tsv")
+			files := filepath.Join(run, "calls", "call", ua, "out")
+			log := filepath.Join(files, "rtp-out.tsv")
 			ps, err := sip.ReadPackets(filepath.Join(dir, log))
 			if err == nil && len(ps) == 0 {
 				err = fmt.Errorf("%s is empty", log)
 			}
-			out[i], errs = ps, append(errs, err)
+			out[i], errs = ps, append(errs, err, wholeLogs(filepath.Join(dir, files)))
 		}
 		for i, sent := range out {
 			if peer := out[1-i]; len(peer) > 0 {
