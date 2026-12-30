@@ -25,8 +25,6 @@ import (
 	"slices"
 	"time"
 
-	corev1 "k8s.io/api/core/v1"
-
 	"github.com/thc1006/dra-voip/internal/fault"
 	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
@@ -352,8 +350,8 @@ func M10(dir string) ([]g1.Observation, error) {
 	l.Gate, l.GateErr = g2.ReadCapture(dir, "gate.pcap", "gate.pcap.stderr")
 	l.Backend, l.BackendErr = CountedBackend(dir)
 	l.Journal, l.JournalCut = g2.WholeJournal(filepath.Join(dir, "ng.journal"))
-	var pod corev1.Pod
-	if err := g2.ReadJSON(dir, "relay-pod.json", &pod); err != nil {
+	pod, owner, err := readPod(dir)
+	if err != nil {
 		return nil, err
 	}
 	obs, err := Common(dir, Installed(pod))
@@ -366,5 +364,5 @@ func M10(dir string) ([]g1.Observation, error) {
 		barrier = g1.NewObservation(barrier.Kind, nil, []string{unknownX})
 	}
 	return append([]g1.Observation{Hits(dir, fault.GateRequestRead+" pause"), M10Held(l),
-		UntilDelete("m10-kept", l, l.A), Refused("m10-refused", l, l.A), barrier}, obs...), errors.Join(errCall, errEpoch)
+		UntilDelete("m10-kept", l, l.A), Refused("m10-refused", l, l.A), barrier}, append(obs, owner)...), errors.Join(errCall, errEpoch)
 }

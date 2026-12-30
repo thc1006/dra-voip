@@ -198,7 +198,7 @@ func TestM17BeforeChildKindRun(t *testing.T) {
 				t.Fatal(err)
 			}
 			want := []string{"gatefault-hits holds", "m17bc-squatter holds", tc.refused, "m17bc-quarantined holds",
-				"gatefault-image void", "gatefault-leak holds"}
+				"gatefault-image void", "gatefault-leak holds", "gatefault-pod holds"}
 			if got := kinds(obs); !slices.Equal(got, want) {
 				t.Errorf("observations %q, want %q", got, want)
 			}
@@ -218,7 +218,7 @@ func TestM17BeforeChildKindRun(t *testing.T) {
 func TestM17BeforeChildCutEpoch(t *testing.T) {
 	dir := kindRun(t, "m17bc")
 	want := []string{"gatefault-hits holds", "m17bc-squatter holds", "m17bc-refused void", "m17bc-quarantined holds",
-		"gatefault-image void", "gatefault-leak holds"}
+		"gatefault-image void", "gatefault-leak holds", "gatefault-pod holds"}
 	epoch := filepath.Join(dir, "r-epoch")
 	for _, text := range []string{"184e15a46916c576cd38d58ec21a8544", "184e15a46916c576cd38d58ec21a854", ""} {
 		if err := os.WriteFile(epoch, []byte(text), 0o600); err != nil {

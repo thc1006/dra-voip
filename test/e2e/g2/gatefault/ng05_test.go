@@ -236,7 +236,7 @@ func TestNG05KindRun(t *testing.T) {
 			t.Fatal(err)
 		}
 		want := []string{"gatefault-hits holds", "ng05-held holds", "ng05-written holds", "ng05-no-stale-command holds",
-			"ng05-ended " + ended, "ng05-quarantined holds", "gatefault-image void", "gatefault-leak holds"}
+			"ng05-ended " + ended, "ng05-quarantined holds", "gatefault-image void", "gatefault-leak holds", "gatefault-pod holds"}
 		if got := kinds(obs); !slices.Equal(got, want) {
 			t.Errorf("observations %q, want %q", got, want)
 		}

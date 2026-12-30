@@ -30,6 +30,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	resourceapi "k8s.io/api/resource/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/internal/fault"
@@ -54,8 +55,8 @@ type Lost struct {
 	Kept
 }
 
-// Kept is gatefault-hits and what a run shows of R and its block once R
-// ended: R's relay container and claim at the end, R's block on its node,
+// Kept is gatefault-hits, gatefault-pod and what a run shows of R and its block
+// once R ended: R's relay container and claim at the end, R's block on its node,
 // the event record of dra-voip-node there, the BlockQuarantines, each
 // version of the slices and claims that a watch saw from R's quarantine
 // on, both without a break if Whole, when relay-5's wait ended by the
@@ -63,6 +64,7 @@ type Lost struct {
 // not.
 type Kept struct {
 	Hit         g1.Observation
+	Pod         g1.Observation
 	Relay       corev1.ContainerStatus
 	Installed   string
 	Claim       string
@@ -104,6 +106,16 @@ func (f *findings) add(shown bool, msg string) {
 	}
 }
 
+// runsOn adds to f that R's relay container did not end, or that no status of
+// it was read.
+func (k Kept) runsOn(f *findings, shown bool) {
+	if k.Relay.Name == "" {
+		f.voids = append(f.voids, "relay-pod.json has no status of R's relay container")
+		return
+	}
+	f.add(shown, "R's relay container did not end")
+}
+
 // endBound is how soon after RTPengine's reply the gate must end: its
 // deadline and drain, 2.5 s, with room; finishedAt has whole seconds.
 const endBound = 5*time.Second + time.Second
@@ -139,7 +151,7 @@ func M16Ended(l Lost) g1.Observation {
 	t := l.Relay.State.Terminated
 	switch {
 	case t == nil:
-		f.add(l.Fired || len(open) > 0 || hasKind(l.Journal, journal.Terminated), "R's relay container did not end")
+		l.runsOn(&f, l.Fired || len(open) > 0 || hasKind(l.Journal, journal.Terminated))
 	case ok && t.FinishedAt.After(r.At.Add(endBound)):
 		f.add(l.hit() || slices.Contains(open, firstOfferID(l.Journal, l.Call)), fmt.Sprintf("R's relay container ended at %s, more than %v after RTPengine's reply at %s",
 			t.FinishedAt.UTC().Format(time.RFC3339), endBound, r.At.UTC().Format(time.RFC3339Nano)))
@@ -328,7 +340,7 @@ func M16(dir string) ([]g1.Observation, error) {
 	l.Hit = Hits(dir, fault.GateOfferReplyLost+" drop")
 	l.Fired = l.hit()
 	l.Hit = hitFirst(l.Hit, l.Journal, l.JournalCut, l.Call)
-	return append(l.rows(), obs...), errors.Join(errCall, l.BlockErr)
+	return append(append(l.rows(), obs...), l.Pod), errors.Join(errCall, l.BlockErr)
 }
 
 // rows are the observations of M16 but Common's.
@@ -339,11 +351,11 @@ func (l Lost) rows() []g1.Observation {
 // readKept reads what became of R and its block from the files in dir.
 func readKept(dir string) (Kept, error) {
 	var k Kept
-	var pod corev1.Pod
-	err := g2.ReadJSON(dir, "relay-pod.json", &pod)
+	pod, owner, err := readPod(dir)
 	if err != nil {
 		return Kept{}, err
 	}
+	k.Pod = owner
 	k.Node, k.Relay, k.Installed = pod.Spec.NodeName, relay(pod), Installed(pod)
 	for _, s := range pod.Status.ResourceClaimStatuses {
 		if s.ResourceClaimName != nil {
@@ -414,6 +426,31 @@ func startsBefore(record []events.Event, t time.Time) error {
 		return fmt.Errorf("the log starts at %s, not before R's Pod was made at %s", at.UTC().Format(time.RFC3339Nano), t.UTC().Format(time.RFC3339))
 	}
 	return nil
+}
+
+// readPod returns R's Pod from relay-pod.json in dir, and gatefault-pod, void
+// unless that Pod owns R's claim, which the driver keeps in r-claim.json before
+// the fault. In place of another Pod it returns what the claim has of R's.
+func readPod(dir string) (corev1.Pod, g1.Observation, error) {
+	var pod corev1.Pod
+	if err := g2.ReadJSON(dir, "relay-pod.json", &pod); err != nil {
+		return corev1.Pod{}, g1.Observation{}, err
+	}
+	var claim resourceapi.ResourceClaim
+	err := g2.ReadJSON(dir, "r-claim.json", &claim)
+	owner, a := metav1.GetControllerOf(&claim), claim.Status.Allocation
+	var voids []string
+	switch {
+	case err != nil:
+		voids = append(voids, g0a.MaskText(dir, err.Error()))
+	case owner == nil || a == nil || len(a.Devices.Results) == 0:
+		voids = append(voids, "r-claim.json has no owner or no device")
+	case owner.UID != pod.UID:
+		voids = append(voids, fmt.Sprintf("relay-pod.json has Pod %q, and R's claim %s is of Pod %s", pod.UID, claim.Name, owner.UID))
+		pod = corev1.Pod{ObjectMeta: metav1.ObjectMeta{CreationTimestamp: claim.CreationTimestamp}, Spec: corev1.PodSpec{NodeName: a.Devices.Results[0].Pool},
+			Status: corev1.PodStatus{ResourceClaimStatuses: []corev1.PodResourceClaimStatus{{ResourceClaimName: &claim.Name}}}}
+	}
+	return pod, g1.NewObservation("gatefault-pod", nil, voids), nil
 }
 
 // Installed returns the image ID that the install container of R's Pod p

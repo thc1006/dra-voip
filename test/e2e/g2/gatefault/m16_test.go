@@ -368,7 +368,7 @@ func TestM16KindRun(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := []string{"gatefault-hits holds", tc.ends, "m16-journal holds", tc.quarantined, "gatefault-image void", "gatefault-leak holds"}
+			want := []string{"gatefault-hits holds", tc.ends, "m16-journal holds", tc.quarantined, "gatefault-image void", "gatefault-leak holds", "gatefault-pod holds"}
 			if got := kinds(obs); !slices.Equal(got, want) {
 				t.Errorf("observations %q, want %q", got, want)
 			}

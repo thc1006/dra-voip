@@ -26,8 +26,6 @@ import (
 	"strings"
 	"time"
 
-	corev1 "k8s.io/api/core/v1"
-
 	"github.com/thc1006/dra-voip/internal/fault"
 	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
@@ -241,8 +239,8 @@ func M11(dir string) ([]g1.Observation, error) {
 	r.Argv = strings.Fields(string(argv))
 	var errBlock error
 	r.Block, errBlock = readWholeLine(filepath.Join(dir, "r-block"))
-	var pod corev1.Pod
-	if err := g2.ReadJSON(dir, "relay-pod.json", &pod); err != nil {
+	pod, owner, err := readPod(dir)
+	if err != nil {
 		return nil, err
 	}
 	r.Node = pod.Spec.NodeName
@@ -251,5 +249,5 @@ func M11(dir string) ([]g1.Observation, error) {
 	if err != nil {
 		return nil, err
 	}
-	return append([]g1.Observation{Hits(dir, fault.DrainBeforeClose+" pause", fault.GateOfferAdmitted+" pause"), M11Held(r), M11OnePoint(r)}, obs...), errors.Join(errCall, errBlock)
+	return append([]g1.Observation{Hits(dir, fault.DrainBeforeClose+" pause", fault.GateOfferAdmitted+" pause"), M11Held(r), M11OnePoint(r)}, append(obs, owner)...), errors.Join(errCall, errBlock)
 }
