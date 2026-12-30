@@ -321,11 +321,11 @@ func F01(dir string) ([]g1.Observation, error) {
 	if _, err := os.Stat(filepath.Join(dir, "held.json")); err == nil {
 		return f01Lab(dir)
 	}
-	var k Killed
+	k := Killed{Calls: callRun(filepath.Join(dir, "calls", "run.json"))}
 	var a, b resourceapi.ResourceClaim
 	var epochs v1alpha1.RelayEpochList
 	var quarantines v1alpha1.BlockQuarantineList
-	for name, v := range map[string]any{"calls/run.json": &k.Calls, "claim-a.json": &a, "claim-b.json": &b,
+	for name, v := range map[string]any{"claim-a.json": &a, "claim-b.json": &b,
 		"relayepochs-after.json": &epochs, "blockquarantines.json": &quarantines} {
 		if err := readJSON(filepath.Join(dir, name), v); err != nil {
 			return nil, err
