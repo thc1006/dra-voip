@@ -196,9 +196,10 @@ type result struct {
 func (g *epochGate) handle(req *ngRequest) (err error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	// The gate ends on an error; what it has journaled must reach the disk.
+	// The gate ends on any other error than errOverRequest, which comes before
+	// the journal; what it has journaled must reach the disk.
 	defer func() {
-		if err != nil {
+		if err != nil && !errors.Is(err, errOverRequest) {
 			err = errors.Join(err, g.journal.Sync())
 		}
 	}()
