@@ -136,6 +136,16 @@ func TestJudgeX04(t *testing.T) {
 	if obs, err := JudgeX04(dir, "refuse"); err != nil || len(obs) != 14 {
 		t.Errorf("JudgeX04() of the refuse variant = %+v, %v; want 14 observations", obs, err)
 	}
+	// With one block another relay may take it before C, which fails no row.
+	other := writeRun(t, record(cleaning, available, ev{"p1", 60, "prepare-result", map[string]string{"claim": "d", "cdiID": "dra.voip/endpoint=d"}},
+		ev{"p1", 70, "authorize-result", map[string]string{"claim": "d", "result": "OK"}}), nil)
+	labfake.WriteFiles(t, map[string]string{filepath.Join(other, "slices.json"): `{"items": [` + slice("dra.voip", "worker-a", "10.77.0.11", 4) + `]}`})
+	for _, variant := range []string{"refuse", "stale-sender"} {
+		obs, err := JudgeX04(other, variant)
+		if err != nil || obs[0].Result != "void" || slices.ContainsFunc(obs, func(o g1.Observation) bool { return o.Result == "fail" }) {
+			t.Errorf("JudgeX04() of %s with one block, taken by another claim = %+v, %v; want x04-topology void and no failure", variant, obs, err)
+		}
+	}
 	// The replay variant does not restart the node.
 	if obs, err := JudgeX04(dir, "replay"); err != nil || len(obs) != 11 {
 		t.Errorf("JudgeX04() of the replay variant = %+v, %v; want 11 observations", obs, err)
