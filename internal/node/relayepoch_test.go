@@ -28,10 +28,12 @@ import (
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/thc1006/dra-voip/internal/authority"
 	"github.com/thc1006/dra-voip/internal/ids"
+	"github.com/thc1006/dra-voip/internal/kube"
 	"github.com/thc1006/dra-voip/internal/proc"
 	"github.com/thc1006/dra-voip/internal/sockdiag"
 	"github.com/thc1006/dra-voip/internal/state"
@@ -357,5 +359,35 @@ func TestRelayEpochLost(t *testing.T) {
 		case !c.want && there == nil && got != nil:
 			t.Errorf("%s: %s created again", c.name, name)
 		}
+	}
+}
+
+// Each read and write of a round's RelayEpoch syncs lasts TAPI, not longer,
+// while the API server does not answer it.
+func TestRelayEpochSyncUnanswered(t *testing.T) {
+	tn := newTestNode(t)
+	alive := true
+	re := tn.res.objs[tn.recorded(t, tn.started(t, &alive))]
+	for _, c := range []struct {
+		name string
+		get  runtime.Object // the answer to a read, if any
+		sync func(context.Context) error
+	}{
+		{"status read", nil, tn.SyncEpochStatus},
+		{"status write", re, tn.SyncEpochStatus},
+		{"read", nil, tn.SyncRelayEpochs},
+		{"create", &metav1.Status{Code: 404}, tn.SyncRelayEpochs},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			answers := map[string]runtime.Object{}
+			if c.get != nil {
+				answers["GET"] = c.get
+			}
+			var err error
+			if tn.RelayEpochs, err = kube.NewRelayEpochs(unanswered(t, answers)); err != nil {
+				t.Fatal(err)
+			}
+			lastsTAPI(t, func(ctx context.Context) { _ = c.sync(ctx) })
+		})
 	}
 }
