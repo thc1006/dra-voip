@@ -35,7 +35,7 @@ func nodePods(uid, image string, restarts, last int) string {
 	if last != 0 {
 		ended = fmt.Sprintf(`,"lastState":{"terminated":{"exitCode":%d,"reason":"Error"}}`, last)
 	}
-	return fmt.Sprintf(`{"items":[{"metadata":{"name":"node-%s","uid":%q},"spec":{"containers":[{"name":"node","image":%q}]},`+
+	return fmt.Sprintf(`{"kind":"List","items":[{"metadata":{"name":"node-%s","uid":%q},"spec":{"containers":[{"name":"node","image":%q}]},`+
 		`"status":{"containerStatuses":[{"name":"node","restartCount":%d%s}]}}]}`, uid, uid, image, restarts, ended)
 }
 
@@ -52,12 +52,12 @@ func actRun(t *testing.T, variant string) string {
 	r.Before = append([]string{"epoch re-1 " + actEpoch}, identity[1:]...)
 	r.After = r.Before
 	dir := writeD08(t, r, "")
-	slices := `{"items":[{"spec":{"devices":[{"name":"block-1","taints":[{"key":"dra.voip/state","value":"Starting"}]}]}}]}`
+	slices := `{"kind":"List","items":[{"spec":{"devices":[{"name":"block-1","taints":[{"key":"dra.voip/state","value":"Starting"}]}]}}]}`
 	files := map[string]string{"variant": variant + "\n", "relay-protocol": "2\n", "node-after.log": "started\n" + connected(actEpoch, 1031),
 		"node-before.json": nodePods("u1", "node:old", 0, 0), "node-after.json": nodePods("u2", "node:old", 0, 0)}
 	for _, when := range []string{"before", "after"} {
 		files["resourceslices-"+when+".json"] = slices
-		files["relayepochs-"+when+".json"] = `{"items":[{"metadata":{"name":"re-1"},"spec":{"epoch":"` + actEpoch + `"}}]}`
+		files["relayepochs-"+when+".json"] = `{"kind":"List","items":[{"metadata":{"name":"re-1"},"spec":{"epoch":"` + actEpoch + `"}}]}`
 		files["blockquarantines-"+when+".json"] = `{"kind":"List","items":[]}`
 	}
 	switch variant {
@@ -126,8 +126,11 @@ func TestD08Act(t *testing.T) {
 		{"no list before", "containerd-restarted", map[string]string{"blockquarantines-before.json": "{}"}, "d08-blocks-unchanged", "INVALID"},
 		{"no list before, a quarantine after", "containerd-restarted", map[string]string{"blockquarantines-before.json": "{}", "blockquarantines-after.json": quarantine}, "d08-blocks-unchanged", "INVALID"},
 		{"no items after", "node-sigkill", map[string]string{"blockquarantines-after.json": `{"kind":"List","items":null}`}, "d08-blocks-unchanged", "INVALID"},
-		{"another epoch", "kubelet-restarted", map[string]string{"relayepochs-after.json": `{"items":[{"metadata":{"name":"re-1"},"spec":{"epoch":"e2"}}]}`}, "d08-blocks-unchanged", "FAIL"},
-		{"a device gone", "node-sigkill", map[string]string{"resourceslices-after.json": `{"items":[]}`}, "d08-blocks-unchanged", "FAIL"},
+		{"no Pods after", "node-upgraded", map[string]string{"node-after.json": "{}"}, "d08-node-upgraded", "INVALID"},
+		{"no epochs after", "kubelet-restarted", map[string]string{"relayepochs-before.json": `{"kind":"List","items":[]}`, "relayepochs-after.json": "{}"}, "d08-blocks-unchanged", "INVALID"},
+		{"no slices before", "node-upgraded", map[string]string{"resourceslices-before.json": "{}", "resourceslices-after.json": `{"kind":"List","items":[]}`}, "d08-blocks-unchanged", "INVALID"},
+		{"another epoch", "kubelet-restarted", map[string]string{"relayepochs-after.json": `{"kind":"List","items":[{"metadata":{"name":"re-1"},"spec":{"epoch":"e2"}}]}`}, "d08-blocks-unchanged", "FAIL"},
+		{"a device gone", "node-sigkill", map[string]string{"resourceslices-after.json": `{"kind":"List","items":[]}`}, "d08-blocks-unchanged", "FAIL"},
 		{"no connection", "node-sigkill", map[string]string{"node-after.log": "started\n"}, "d08-relay-answered", "FAIL"},
 		{"another epoch", "node-pod-deleted", map[string]string{"node-after.log": connected(strings.Repeat("0", 32), 1031)}, "d08-relay-answered", "FAIL"},
 		{"before the act", "node-upgraded", map[string]string{"node-after.log": connected(actEpoch, 1019)}, "d08-relay-answered", "FAIL"},
@@ -146,6 +149,11 @@ func TestD08Act(t *testing.T) {
 			o, got := judged(t, dir, tc.kind)
 			if got != tc.want || tc.kind != "" && o.Result == "holds" {
 				t.Errorf("%s with %+v, want %s by %s", got, o, tc.want, tc.kind)
+			}
+			for name, s := range tc.files {
+				if s == "{}" && !strings.Contains(fmt.Sprint(o.Reasons), name) {
+					t.Errorf("%+v does not name %s", o, name)
+				}
 			}
 		})
 	}

@@ -718,7 +718,7 @@ func readStep(dir, when string, unread g1.Unread) Cluster {
 	var relays v1alpha1.RelayList
 	for name, v := range map[string]any{"resourceclaims": &claims, "relayobjects": &relays} {
 		file := name + "-" + when + ".json"
-		err := readJSON(filepath.Join(dir, file), v)
+		err := readList(filepath.Join(dir, file), v)
 		unread.Note(file, err)
 		c.Unread[name] = err != nil
 	}

@@ -338,11 +338,8 @@ func readCluster(dir, when string, unread g1.Unread) Cluster {
 	var quarantines v1alpha1.BlockQuarantineList
 	for name, v := range map[string]any{"controller": &controllers, "leases": &leases, "relays": &relays, "ledgers": &ledgers,
 		"relayepochs": &epochs, "resourceslices": &slices, "blockquarantines": &quarantines} {
-		file, read := name+"-"+when+".json", readJSON
-		if name == "blockquarantines" {
-			read = readList
-		}
-		err := read(filepath.Join(dir, file), v)
+		file := name + "-" + when + ".json"
+		err := readList(filepath.Join(dir, file), v)
 		unread.Note(file, err)
 		c.Unread[name] = err != nil
 	}
