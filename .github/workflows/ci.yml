@@ -134,8 +134,9 @@ jobs:
                 *.md | LICENSE | docs/*) ;;
                 hack/lab/previous-logs.sh) code=true kind=true ;;
                 hack/lab/*) code=true ;;
-                # They use no scripts of G2 or G3 and no scripts' tests but the
-                # one that build-images.sh runs.
+                # They use no other scripts of G2 or G3 and no scripts' tests
+                # but the one that build-images.sh runs.
+                test/e2e/g2/lib.sh | test/e2e/g2/gatefault-image.sh) code=true kind=true ;;
                 test/e2e/g[23]/*) code=true ;;
                 hack/build-inputs_test.sh) code=true kind=true ;;
                 hack/*_test.sh) code=true ;;

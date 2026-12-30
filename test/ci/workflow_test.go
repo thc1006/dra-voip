@@ -1423,16 +1423,17 @@ func TestImageScriptPaths(t *testing.T) {
 // builds, runs or reads.
 var kindFiles = []string{
 	".github/workflows/ci.yml", ".github/workflows/e2e-kind.yml", "Makefile", "go.mod", "go.sum",
-	// Read by "Pull the Kamailio image", and run by the images' build.
+	// Built into g0run, and run by the images' build.
 	"test/media/kamailiocfg/kamailiocfg.go", "hack/build-inputs_test.sh",
 	"hack/build-images.sh", "hack/ci-stack.sh", "hack/ci-superseded.sh", "hack/fetch-helm.sh", "hack/go-mod-download.sh", "hack/keep.sh", "hack/pull-image.sh",
 	"hack/demo/demo.sh", "hack/demo/failures.sh", "hack/demo/inventory/inventory.go", "hack/demo/manifests/main.go", "hack/demo/prepare/main.go",
 	"hack/kind/build-node-image.sh", "hack/kind/cluster.sh", "hack/kind/cluster.yaml", "hack/kind/kept-images.sh",
 	"hack/kind/nft.sh", "hack/kind/nftrules/main.go", "hack/kind/pod-security.yaml",
 	"images/dra-voip-node/Containerfile", "images/pjsua/Containerfile", "images/rtpengine/Containerfile",
-	"images/voip-controller/Containerfile", "images/voip-relay/Containerfile",
+	"images/voip-controller/Containerfile", "images/voip-kamailio-executor/Containerfile", "images/voip-relay/Containerfile",
 	"deployments/helm/dra-voip/values.yaml", "deployments/helm/dra-voip/templates/daemonset.yaml", "deployments/helm/dra-voip/crds/relays.yaml",
 	"cmd/dra-voip-node/main.go", "cmd/dra-voip-plan/main.go", "cmd/voip-controller/main.go", "cmd/voip-relay/main.go",
+	"cmd/voip-kamailio-executor/main.go", "test/e2e/g2/lib.sh", "test/e2e/g2/gatefault-image.sh", "test/e2e/g2/cmd/path/main.go",
 	"internal/node/node.go", "internal/state/validate.go", "pkg/endpoint/collision.go",
 	"test/e2e/g1/k01_test.go", "test/e2e/g1/d01.go", "test/e2e/g1/testdata/k01-rev-add-4-added.json", "test/e2e/g1/cmd/observer/main.go",
 	"test/e2e/kind/cluster.go", "test/media/cmd/g0run/main.go", "test/e2e/g2/path.go",
