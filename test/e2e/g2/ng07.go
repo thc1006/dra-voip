@@ -48,8 +48,8 @@ import (
 // until SampledUntil, by the node's clock, while the run watched until
 // WindowEnd, NoSamples why they are not whole, Record dra-voip-node's
 // record from Mark, Cut why that is not whole, Quarantines the
-// BlockQuarantines at the end, and Slices the slice versions a watch saw,
-// without a break if SlicesWhole.
+// BlockQuarantines at the end, NoList why they were not read, and Slices the
+// slice versions a watch saw, without a break if SlicesWhole.
 type Crash struct {
 	Before, Failed, Last    corev1.Pod
 	Killed                  Process
@@ -70,6 +70,7 @@ type Crash struct {
 	Cut                     string
 	Mark                    events.Event
 	Quarantines             []v1alpha1.BlockQuarantine
+	NoList                  string
 	Slices                  []resourceapi.ResourceSlice
 	SlicesWhole             bool
 }
@@ -118,12 +119,12 @@ func (c Crash) controllerRan() bool {
 // it; dra-voip-node neither prepared the claim again nor AuthorizeStart
 // answered OK for it; no RTPengine started after the crash; and the
 // slices kept the block tainted. A record with a gap or a cut end, or
-// samples that are not whole, void it, and so do samples that end before
-// the window, or a record that ends more than 10 s before it. Another
-// claim cannot get the block without it leaving Quarantined, which fails.
-// A block that did not go to Quarantined voids it when relay-1 did not end
-// before its deletion, or when the kill found voip-relay gone and
-// plannedEnd voids that.
+// samples or BlockQuarantines that are not whole, void it, and so do samples
+// that end before the window, or a record that ends more than 10 s before
+// it. Another claim cannot get the block without it leaving Quarantined,
+// which fails. A block that did not go to Quarantined voids it when relay-1
+// did not end before its deletion, or when the kill found voip-relay gone
+// and plannedEnd voids that.
 func StaysQuarantined(c Crash) g1.Observation {
 	var fails, voids []string
 	pool, block := claimDevice(c.Claim)
@@ -184,7 +185,9 @@ func StaysQuarantined(c Crash) g1.Observation {
 	if whole && !quarantined {
 		fails = append(fails, fmt.Sprintf("dra-voip-node did not move %s to Quarantined", block))
 	}
-	if !named {
+	if c.NoList != "" {
+		voids = append(voids, c.NoList)
+	} else if !named {
 		fails = append(fails, fmt.Sprintf("no BlockQuarantine names %s", block))
 	}
 	f, v := keptTaint(c.Slices, pool, block, c.SlicesWhole)
@@ -285,18 +288,17 @@ func readCrash(dir string) (Crash, error) {
 	var controllers [2]corev1.PodList
 	var terms [2]v1alpha1.ControlTerm
 	var before corev1.PodList
-	var quarantines v1alpha1.BlockQuarantineList
 	var window struct{ End int64 }
 	for name, v := range map[string]any{"crash.json": &killed, "relay-1-before.json": &c.Before, "relay-1-failed.json": &c.Failed,
 		"relay-1-last.json": &c.Last, "window.json": &window,
 		"controller-before.json": &controllers[0], "controller-after.json": &controllers[1],
 		"controlterm-before.json": &terms[0], "controlterm-after.json": &terms[1], "pods-voip-ns1-before.json": &before,
-		"ledger-voip-ns1.json": &c.Ledger, "claim-relay-1.json": &c.Claim, "mark.json": &c.Mark, "objects/blockquarantines.json": &quarantines} {
+		"ledger-voip-ns1.json": &c.Ledger, "claim-relay-1.json": &c.Claim, "mark.json": &c.Mark} {
 		if err := ReadJSON(dir, name, v); err != nil {
 			return c, err
 		}
 	}
-	c.Killed, c.Alive, c.KillTicks, c.Quarantines = killed.Process, killed.Alive, killed.AtTicks, quarantines.Items
+	c.Killed, c.Alive, c.KillTicks = killed.Process, killed.Alive, killed.AtTicks
 	c.WindowEnd = time.Unix(0, window.End)
 	for i := range 2 {
 		c.Controllers[i], c.Terms[i] = newest(controllers[i].Items), terms[i].Spec.Term
@@ -317,6 +319,9 @@ func readCrash(dir string) (Crash, error) {
 	// ng07.sh deletes relay-1 120 s before the window's end.
 	deleted := slices.ContainsFunc(watched, func(p corev1.Pod) bool { return p.UID == c.Before.UID && p.DeletionTimestamp != nil })
 	var err, serr error
+	if c.Quarantines, err = ReadQuarantines(filepath.Join(dir, "objects")); err != nil {
+		c.NoList = inRun(dir, err)
+	}
 	if c.Samples, c.SampledUntil, err = readSamples(filepath.Join(dir, "samples-relay-1.tsv")); err != nil {
 		c.NoSamples = strings.ReplaceAll(err.Error(), dir+"/", "")
 	}

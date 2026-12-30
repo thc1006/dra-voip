@@ -259,7 +259,7 @@ func crashFiles(t *testing.T, c Crash) map[string]any {
 		"controlterm-before.json":   v1alpha1.ControlTerm{Spec: v1alpha1.ControlTermSpec{Term: c.Terms[0]}},
 		"controlterm-after.json":    v1alpha1.ControlTerm{Spec: v1alpha1.ControlTermSpec{Term: c.Terms[1]}},
 		"pods-voip-ns1-before.json": corev1.PodList{Items: []corev1.Pod{c.Before}}, "ledger-voip-ns1.json": c.Ledger, "claim-relay-1.json": c.Claim,
-		"mark.json": c.Mark, "objects/blockquarantines.json": v1alpha1.BlockQuarantineList{Items: c.Quarantines},
+		"mark.json": c.Mark, "objects/blockquarantines.json": quarantineList(c.Quarantines),
 		"kubelet-invocation.txt": c.Kubelet[0] + "\n" + c.Kubelet[1] + "\n", "crictl-start.txt": c.CrictlStart,
 		"watch-pods-voip-ns1.json": watchFile(t, append([]corev1.Pod{c.Failed, deleted}, c.Added...)), "watch-slices.json": watchFile(t, c.Slices),
 		"samples-relay-1.tsv": samplesFile(c.Samples, c.SampledUntil), "node-end.log": logFile(t, c.Record)}
@@ -404,12 +404,14 @@ func TestNG07CutFile(t *testing.T) {
 	early.Record = early.Record[:1]
 	once := crashRun()
 	once.Kubelet[1] = ""
-	const object = `{"type":"MOD`
+	never := crashRun()
+	never.Record[1].Data = json.RawMessage(`{"block":"b2","to":"Quarantined"}`)
+	const object, list = `{"type":"MOD`, "objects/blockquarantines.json"
 	for _, tc := range []struct {
 		name string
 		c    Crash
 		file string
-		cut  string // added to the file, which is removed if this is empty
+		cut  string // added to the file, or list's text; the file is removed if this is empty
 		want []string
 	}{
 		{"no record", crashRun(), "node-end.log", "", []string{"holds", "void", "holds"}},
@@ -430,6 +432,12 @@ func TestNG07CutFile(t *testing.T) {
 		{"relay-1 created again, then the Pods cut", recreated, "watch-pods-voip-ns1.json", object, []string{"holds", "holds", "fail"}},
 		{"rtpengine started again, then the samples cut", restarted, "samples-relay-1.tsv", "400 4", []string{"holds", "fail", "holds"}},
 		{"out of Quarantined, then the record cut", moved, "node-end.log", events.Prefix + `{"seq":`, []string{"holds", "fail", "holds"}},
+		{"no BlockQuarantines", crashRun(), list, "", []string{"holds", "void", "holds"}},
+		{"cut BlockQuarantines", crashRun(), list, `{"items": [`, []string{"holds", "void", "holds"}},
+		{"BlockQuarantines without items", crashRun(), list, "{}", []string{"holds", "void", "holds"}},
+		{"BlockQuarantines with null items", crashRun(), list, `{"items": null}`, []string{"holds", "void", "holds"}},
+		{"never Quarantined, no BlockQuarantines", never, list, "", []string{"holds", "fail", "holds"}},
+		{"rtpengine started again, no BlockQuarantines", restarted, list, "", []string{"holds", "fail", "holds"}},
 		{"rtpengine started again, no Pods", restarted, "watch-pods-voip-ns1.json", "", []string{"holds", "fail", "void"}},
 		{"rtpengine started again, no slices", restarted, "watch-slices.json", "", []string{"holds", "fail", "holds"}},
 	} {
@@ -438,6 +446,9 @@ func TestNG07CutFile(t *testing.T) {
 		b, err := os.ReadFile(file)
 		if err != nil {
 			t.Fatal(err)
+		}
+		if tc.file == list {
+			b = nil
 		}
 		if err = os.Remove(file); tc.cut != "" {
 			err = os.WriteFile(file, append(b, tc.cut...), 0o644)
