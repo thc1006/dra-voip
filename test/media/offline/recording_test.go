@@ -123,6 +123,17 @@ func TestRecordingRestart(t *testing.T) {
 	}
 }
 
+// TestRecordingDiscards reads from pjsua's log how many frames the jitter
+// buffer discarded.
+func TestRecordingDiscards(t *testing.T) {
+	dir := uaOut(t, 20, 20500*time.Millisecond)
+	appendLog(t, dir, fmt.Sprintf("%s %22s  .JB summary:\n  lost=38 discard=6 empty=31\n", t0.Add(20*time.Second).Format("15:04:05.000"), "stream.c"))
+	_, _, h := recording(dir, judge.Direction{From: "ua-a", To: "ua-b"}, oracle.Batch{}, t0.Add(20*time.Second))
+	if h.discards != 6 {
+		t.Errorf("%d frames discarded, want 6", h.discards)
+	}
+}
+
 // TestRecordingExtraFrame reads from pjsua's log how long before the
 // disconnect the stream of a recording one frame long was destroyed.
 func TestRecordingExtraFrame(t *testing.T) {

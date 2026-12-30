@@ -175,3 +175,47 @@ func Early(wav []int16, recv Stream, ps []Placed, r anchors.Result, epsilon int6
 	}
 	return out
 }
+
+// Skipped returns the packets of bad that pjmedia's jitter buffer, holding
+// maxDropped packets, removed when it was full (jbuf.c L1097 to L1116). The
+// exact frames on both sides of such a packet touch in the recording. The
+// first packet maxDropped or more ahead of it arrived in the two bridge
+// periods before the later frame was recorded, at the nominal rate from the
+// last anchor of r before it. If the packets have more frames than discarded,
+// the buffer's count, Skipped returns none. epsilon is as for Early.
+func Skipped(recv Stream, ps []Placed, bad []int, r anchors.Result, epsilon int64, maxDropped, discarded int) []int {
+	content, exact := map[int]int64{}, map[int64]int64{}
+	for _, p := range ps {
+		content[p.Pkt] = p.Content - int64(p.Frame)*frameSamples
+		if p.Method == Exact {
+			exact[p.Content] = p.Pos
+		}
+	}
+	var out []int
+	for _, i := range bad {
+		c, whole := content[i]
+		before, ok := exact[c-frameSamples]
+		after, ok2 := exact[c+2*frameSamples]
+		if !whole || !ok || !ok2 || after != before+frameSamples {
+			continue
+		}
+		q := slices.IndexFunc(recv.Pkts, func(q Pkt) bool { return int(int32(q.TS-recv.Pkts[i].TS)) >= maxDropped*2*frameSamples })
+		var a anchors.Anchor
+		for _, o := range r.Ordinary {
+			if o.Frames <= after {
+				a = o
+			}
+		}
+		if q < 0 {
+			continue
+		}
+		since := recv.Pkts[q].At.UnixNano() - (after-a.Frames)*int64(sampleTime)
+		if since >= a.Prev.Start-int64(2*frame)-epsilon && since <= a.At.End+epsilon {
+			out = append(out, i)
+		}
+	}
+	if 2*len(out) > discarded {
+		return nil
+	}
+	return out
+}

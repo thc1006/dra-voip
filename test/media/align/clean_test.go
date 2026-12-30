@@ -415,3 +415,59 @@ func TestEarly(t *testing.T) {
 		})
 	}
 }
+
+// A full jitter buffer of 500 ms plays each packet 500 ms after it arrived,
+// so the packet that removes packet 101 arrives as 101 would be played.
+func TestSkipped(t *testing.T) {
+	const full = 500 * time.Millisecond
+	for _, tc := range []struct {
+		name      string
+		cut       [][2]int64 // content the recording skips
+		silent    bool       // it has silence there instead
+		delay     time.Duration
+		discarded int
+		epsilon   time.Duration
+		want      []int
+	}{
+		{"one packet", [][2]int64{{16160, 16320}}, false, full, 2, 0, []int{101}},
+		{"fewer frames discarded", [][2]int64{{16160, 16320}}, false, full, 1, 0, nil},
+		{"two packets apart", [][2]int64{{16160, 16320}, {24160, 24320}}, false, full, 4, 0, []int{101, 151}},
+		{"two apart, frames of one discarded", [][2]int64{{16160, 16320}, {24160, 24320}}, false, full, 3, 0, nil},
+		{"two in a row", [][2]int64{{16160, 16480}}, false, full, 4, 0, nil},
+		{"half a packet", [][2]int64{{16160, 16240}}, false, full, 2, 0, nil},
+		{"a packet and a half", [][2]int64{{16160, 16400}}, false, full, 4, 0, nil},
+		{"concealed", [][2]int64{{16160, 16320}}, true, full, 2, 0, nil},
+		{"the packet ahead 40 ms before", [][2]int64{{16160, 16320}}, false, full + 40*time.Millisecond, 2, 0, []int{101}},
+		{"60 ms before", [][2]int64{{16160, 16320}}, false, full + 60*time.Millisecond, 2, 0, nil},
+		{"after the place", [][2]int64{{16160, 16320}}, false, full - 20*time.Millisecond, 2, 0, nil},
+		{"60 ms before, clocks 20 ms apart", [][2]int64{{16160, 16320}}, false, full + 60*time.Millisecond, 2, 20 * time.Millisecond, []int{101}},
+		{"after the place, clocks 20 ms apart", [][2]int64{{16160, 16320}}, false, full - 20*time.Millisecond, 2, 20 * time.Millisecond, []int{101}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spec, st, cm, wav := call()
+			r := polled(int64(len(wav)), tc.delay)
+			// Only the last anchor before the skip gives the time.
+			r.Ordinary[0].Prev.Start, r.Ordinary[0].At.End = 0, 0
+			for k, c := range slices.Backward(tc.cut) {
+				// The first skip leaves the buffer 20 ms less full, so only
+				// packets that come that much sooner fill it again.
+				for i := int(c[0] / 160); k == 1 && i < len(st.Pkts); i++ {
+					st.Pkts[i].At = st.Pkts[i].At.Add(-20 * time.Millisecond)
+				}
+				if tc.silent {
+					clear(wav[lead+c[0] : lead+c[1]])
+				} else {
+					wav = cut(wav, c[0], c[1])
+				}
+			}
+			ps := align.Place(wav, st, cm, align.LocateMarkers(wav, st, cm, spec, align.Method2{}), spec, align.Method2{})
+			bad := align.CleanMismatch(st, ps, r, nil, 0, int64(len(wav)), jbPackets)
+			if len(bad) == 0 {
+				t.Fatal("no mismatched packet")
+			}
+			if got := align.Skipped(st, ps, bad, r, int64(tc.epsilon), jbPackets, tc.discarded); !slices.Equal(got, tc.want) {
+				t.Errorf("of %v: %v, want %v", bad, got, tc.want)
+			}
+		})
+	}
+}

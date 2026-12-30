@@ -154,6 +154,38 @@ func TestCleanMismatch(t *testing.T) {
 	}
 }
 
+// Each packet is played 560 ms after it arrived by clocks 20 ms apart, so
+// the jitter buffer can be full. The recording skips packet 125, which
+// counts as removed only if pjsua logged as many discarded frames.
+func TestCleanMismatchFullBuffer(t *testing.T) {
+	p, _, err := oracle.Load("../oracle/testdata/oracle-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := p.Batch("g0a-podman")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := playfile.Spec{UA: "ua-a", Freq: p.Tone.Frequencies[0], Amplitude: p.Tone.Amplitude, Seconds: 6}
+	h := played(p, src)
+	h.play = src
+	h.wav = slices.Delete(h.wav, 125*160, 126*160)
+	for i := range h.recv.Pkts {
+		h.recv.Pkts[i].At = h.recv.Pkts[i].At.Add(-560 * time.Millisecond)
+	}
+	h.clk.EpsilonRel = int64(20 * time.Millisecond)
+	_, _, placed, err := place(h, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for discards, want := range map[int][]int{0: {125}, 2: nil} {
+		h.discards = discards
+		if got := cleanMismatch(h, placed, p, b); !slices.Equal(got, want) {
+			t.Errorf("%d frames discarded: mismatched packets %v, want %v", discards, got, want)
+		}
+	}
+}
+
 // TestAudioSilenceAtMarkers silences a 20 s recording around markers, which
 // are then not located: the sound missing there is in no cell, so only as
 // much of it as may be missing elsewhere leaves a PASS. A recorder that may
