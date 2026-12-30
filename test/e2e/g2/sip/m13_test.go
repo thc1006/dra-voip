@@ -549,6 +549,11 @@ func TestM13(t *testing.T) {
 	}
 	unrestored.Journals = map[string][]journal.Record{c.Relay.Name: append([]journal.Record{{Kind: journal.Reply, ID: "r-xo", CallID: c.ID, Result: "error"}}, accepted...)}
 	unkept.Journals = other.Journals
+	// The driver stopped a UA after the BYE, before or after a second of it.
+	stoppedSoon := bare
+	stoppedSoon.Bridge = r.Bridge
+	stoppedLater := stoppedSoon
+	stoppedSoon.A.Stopped, stoppedLater.B.Stopped = bye.Add(10*time.Millisecond), bye.Add(2*time.Second)
 	lost := "the bridge capture has 1 fragments not put together"
 	for _, h := range []struct {
 		name string
@@ -563,6 +568,8 @@ func TestM13(t *testing.T) {
 		{"that and no delete", noDelete, "fail", nil},
 		{"that and a delete before the BYE", earlyOther, "fail", nil},
 		{"a journal with no record", bare, "fail", nil},
+		{"no delete, ua-a stopped 10 ms after the BYE", stoppedSoon, "void", []string{"no delete of the call after the BYE that the relay accepted"}},
+		{"no delete, ua-b stopped 2 s after the BYE", stoppedLater, "fail", nil},
 		{"a restore that the relay refused", unrestored, "fail", nil},
 		{"a restore without a reply", unanswered, "fail", nil},
 		{"that and only the other relay's journal", unkept, "void", []string{"no journal of relay-1"}},

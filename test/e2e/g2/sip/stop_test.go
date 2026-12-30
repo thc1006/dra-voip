@@ -350,6 +350,16 @@ func TestStopped(t *testing.T) {
 			t.Errorf("both stopped, the first before the end: NG13 %s, m13-sip %q; want void void void holds and no BYE", got, m[0].Reasons)
 		}
 	}
+	// A stop within a second of ua-a's BYE may have cut the delete off.
+	done := good
+	drop(&done, func(u capture.UDP) bool { return bytes.Contains(u.Payload, []byte("7:command6:delete")) })
+	for after, want := range map[time.Duration]string{10 * time.Millisecond: "observation-requirement", 2 * time.Second: "acceptance-limit"} {
+		done.A.Stopped = t0.Add(ng13Length + after)
+		m, _ := M13(done, nil)
+		if want += "/m13-ng: no delete of the call after the BYE"; !strings.Contains(fmt.Sprint(m[1].Reasons), want) {
+			t.Errorf("ua-a stopped %v after its BYE: m13-ng %q, want %q", after, m[1].Reasons, want)
+		}
+	}
 	// A delete before the stop came too early.
 	del := ngDatagram(0, kamNG, relayNG, "command", "delete", "call-id", c.ID, "from-tag", "fa")
 	del.At = t0.Add(12 * time.Second)
