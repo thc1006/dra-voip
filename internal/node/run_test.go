@@ -69,6 +69,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/hostcheck"
 	"github.com/thc1006/dra-voip/internal/ids"
 	"github.com/thc1006/dra-voip/internal/kube"
+	"github.com/thc1006/dra-voip/internal/locks"
 	"github.com/thc1006/dra-voip/internal/proc"
 	"github.com/thc1006/dra-voip/internal/publish"
 	"github.com/thc1006/dra-voip/internal/publish/publishtest"
@@ -1749,6 +1750,35 @@ func TestRunEndsAtDamagedValue(t *testing.T) {
 		t.Errorf("StateCorrupt Events %q, want one naming the value of %s", got, testBlock)
 	}
 	startRunIn(t, tn, dir).archivedRow9(t, dir)
+}
+
+// freeze has tn's state.db writes wait until at, also while the node runs.
+func (tn *testNode) freeze(t *testing.T, at time.Time) {
+	t.Helper()
+	_, release, err := locks.Acquire(t.Context(), locks.Local, localLock, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	tn.Ledger.frozen = at
+}
+
+// A round of a node that runs stores a quarantine that was not stored.
+func TestRunRetriesQuarantine(t *testing.T) {
+	t.Parallel()
+	tn := newTestNode(t)
+	tn.api.eo = testEO()
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+	r := startRun(t, tn)
+	r.waitTaint(t, "Available")
+	tn.freeze(t, time.Now().Add(time.Hour))
+	if err := tn.quarantine(t.Context(), testBlock, "Available", "WitnessMismatch"); !errors.Is(err, reconcile.ErrRetry) {
+		t.Fatalf("quarantine: %v, want ErrRetry", err)
+	}
+	tn.freeze(t, time.Time{})
+	if got := r.waitTaint(t, "Quarantined"); got != "Quarantined" {
+		t.Errorf("block %s, want Quarantined", got)
+	}
 }
 
 // Stored files that differ from their recorded SHA-256 end a start with an

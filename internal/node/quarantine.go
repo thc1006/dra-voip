@@ -26,6 +26,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"path/filepath"
 	"time"
 
@@ -55,7 +56,7 @@ type BlockQuarantines interface {
 // quarantine moves block from state from to Quarantined for reason, with
 // a new quarantine event. It then kills the block's relay and creates the
 // event's BlockQuarantine. The relay is killed whatever the commit returns;
-// after a failed one, relayEnded stores the quarantine.
+// after a failed one, relayEnded or RetryQuarantines stores the quarantine.
 func (n *Node) quarantine(ctx context.Context, block, from, reason string) error {
 	var event ids.EventID
 	var epoch ids.EpochID
@@ -109,14 +110,35 @@ func (n *Node) killBlockRelay(block, from, reason string, epoch *ids.EpochID) er
 		n.mu.Unlock()
 		return err
 	}
-	if _, runs := n.relays[b.Epoch]; runs && b.State == from {
+	if b.State == from {
 		if n.unstored == nil {
-			n.unstored = map[ids.EpochID]string{}
+			n.unstored = map[string]string{}
 		}
-		n.unstored[b.Epoch] = cmp.Or(n.unstored[b.Epoch], reason)
+		n.unstored[block] = cmp.Or(n.unstored[block], reason)
 	}
 	n.mu.Unlock()
 	return errors.Join(err, n.killRelay(b.Epoch))
+}
+
+// RetryQuarantines stores each quarantine whose commit failed, for its
+// first reason, from the state its block is in by then. What was seen on
+// the block may be gone, so nothing else would quarantine it.
+func (n *Node) RetryQuarantines(ctx context.Context) error {
+	n.mu.Lock()
+	unstored := maps.Clone(n.unstored)
+	n.mu.Unlock()
+	var errs []error
+	for block, reason := range unstored {
+		var b state.BlockRecord
+		err := n.Ledger.view(func(tx *ledgerTx) (err error) { b, _, err = tx.tx.Block(n.Record, block); return err })
+		if err == nil && b.State != "Quarantined" && b.State != "Retired" {
+			err = n.quarantine(ctx, block, b.State, reason)
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("quarantine of %s for %s: %w", block, reason, err))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // forceStop quarantines the block of epoch, Serving or Draining under it,
@@ -159,13 +181,13 @@ func (n *Node) forced(tx *ledgerTx, epoch ids.EpochID) (bool, error) {
 
 // addQuarantine records quarantine event e, observed now, in tx and
 // tightens its block to Quarantined for claim uid. The first reason of a
-// quarantine of its epoch that was not stored replaces e's.
+// quarantine of the block that was not stored replaces e's.
 func (n *Node) addQuarantine(tx *ledgerTx, e state.Event, uid string) (ids.EventID, error) {
 	var event ids.EventID
 	rand.Read(event[:])
 	e.ObservedAt = time.Now().UnixNano()
 	n.mu.Lock()
-	e.Reason = cmp.Or(n.unstored[e.Epoch], e.Reason)
+	e.Reason = cmp.Or(n.unstored[e.Block], e.Reason)
 	n.mu.Unlock()
 	if err := tx.tx.AddEvent(n.Record, event, e); err != nil {
 		return event, err

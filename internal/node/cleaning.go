@@ -102,8 +102,12 @@ func (n *Node) relayEnded(ctx context.Context, epoch ids.EpochID) error {
 	if err != nil {
 		return err
 	}
+	unstored := ""
 	n.mu.Lock()
-	conflict, unstored := n.conflicts[epoch], n.unstored[epoch]
+	conflict := n.conflicts[epoch]
+	if b.Epoch == epoch {
+		unstored = n.unstored[e.Block]
+	}
 	n.mu.Unlock()
 	// A report written before the end makes it planned, whatever the exit
 	// code (design L287), unless another report or the journal contradicted it.
@@ -136,7 +140,7 @@ func (n *Node) relayEnded(ctx context.Context, epoch ids.EpochID) error {
 	}
 	// Until the end is recorded below, a restart watches the epoch again.
 	served := b.State == "Serving" || b.State == "Draining"
-	if b.Epoch == epoch && (served && !planned || unstored != "" && (served || b.State == "Starting")) {
+	if b.Epoch == epoch && (served && !planned || unstored != "" && b.State != "Quarantined" && b.State != "Retired") {
 		if err := n.quarantine(ctx, e.Block, b.State, end); err != nil {
 			return err
 		}
@@ -184,7 +188,9 @@ func (n *Node) relayEnded(ctx context.Context, epoch ids.EpochID) error {
 	delete(n.relays, epoch)
 	delete(n.drains, epoch)
 	delete(n.conflicts, epoch)
-	delete(n.unstored, epoch)
+	if unstored != "" {
+		delete(n.unstored, e.Block)
+	}
 	delete(n.stats, epoch)
 	if r := n.rtp[e.Block]; r.epoch == epoch {
 		r.ended = n.Boottime()
