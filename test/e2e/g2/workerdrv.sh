@@ -83,11 +83,13 @@ if [[ -n ${STAGE:-} ]]; then
   # listen within LABCAP_WAIT seconds, 120 unless set. Fd 3, the lab lock,
   # is closed for labcap, so that the lock ends with the driver. labcap gets
   # the driver's drv_labcap flags too.
-  # Without the trap of TERM a second one ends bash before its exit
-  # commands ran.
+  # The trap of TERM runs the exit commands itself: TERM can arrive in the
+  # trap of EXIT before drv_exit ignores it, and an exit there skips them.
+  # A pipeline that TERM interrupts can end the trap early under errexit.
   drv_up() {
+    drv_pid=$BASHPID
     trap drv_exit EXIT
-    trap 'trap "" TERM; exit 143' TERM
+    trap 'set +e; trap - EXIT; drv_exit; exit 143' TERM
     drv_start=$(date +%s)
     bg bash -c "$load" load qemu-system-x86 $$ >"$out/host-load.txt"
     guest_load worker-a rtpengine
@@ -179,7 +181,7 @@ else
   }
 fi
 
-drv_pids=() drv_exits=() drv_chart=() drv_labcap=()
+drv_pid=$BASHPID drv_pids=() drv_exits=() drv_chart=() drv_labcap=()
 declare -A drv_watches=()
 
 # at_exit CMD runs the command line CMD when the driver exits, the last
@@ -207,10 +209,14 @@ stop() {
 
 # drv_exit runs the exit commands, stops the background PIDs and, on the
 # lab, keeps the logs; it returns the status it was called with. A
-# TERM does not cut it short on the lab.
+# TERM does not cut it short on the lab, where a subshell that still has the
+# driver's traps, forked as a TERM arrived, runs nothing.
 drv_exit() {
   local rc=$? c
-  [[ -z ${STAGE:-} ]] || trap '' TERM
+  if [[ -n ${STAGE:-} ]]; then
+    [[ $BASHPID == "$drv_pid" ]] || return "$rc"
+    trap '' TERM
+  fi
   for c in "${drv_exits[@]}"; do eval "$c" || true; done
   stop "${drv_pids[@]}"
   [[ -z ${STAGE:-} ]] || lab_logs || true
