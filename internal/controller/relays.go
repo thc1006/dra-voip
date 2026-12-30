@@ -675,7 +675,7 @@ func (r *Relays) find(ctx context.Context, pods []*corev1.Pod, ns string, o v1al
 	if i := slices.IndexFunc(pods, func(p *corev1.Pod) bool { return isPod(p, name, uid) }); i >= 0 {
 		return pods[i], nil
 	}
-	if _, ok := r.pods[ns]; !ok || keepsStopped(o.Status, uid, true) {
+	if _, ok := r.pods[ns]; !ok || keepsStopped(o.Status, uid, false) {
 		return nil, nil
 	}
 	return r.get(ctx, ns, name, uid)
@@ -762,8 +762,8 @@ func (r *Relays) deletePod(ctx context.Context, p *corev1.Pod) error {
 func podGone(uid string) string { return "Pod " + uid + " is gone" }
 
 // keepsStopped is true when st has a Stopped that relayStatus keeps for the
-// ledger's Pod UID uid, whose Pod was found or not.
-func keepsStopped(st v1alpha1.RelayStatus, uid string, found bool) bool {
+// ledger's Pod UID uid. other says that the Pod found has another UID.
+func keepsStopped(st v1alpha1.RelayStatus, uid string, other bool) bool {
 	c := meta.FindStatusCondition(st.Conditions, v1alpha1.RelayStopped)
 	switch {
 	case c == nil:
@@ -774,8 +774,8 @@ func keepsStopped(st v1alpha1.RelayStatus, uid string, found bool) bool {
 	case c.Reason == "NotCreated":
 		return false
 	// An earlier controller took create-refused for a Pod UID that is
-	// gone; the relay was admitted again since, and runs as the Pod found.
-	case c.Reason == "PodGone" && found:
+	// gone; the relay was admitted again since, with uid.
+	case c.Reason == "PodGone" && !other:
 		return c.Message == podGone(uid)
 	}
 	return true
@@ -797,10 +797,9 @@ func relayStatus(old v1alpha1.RelayStatus, uid string, pod *corev1.Pod) v1alpha1
 			}
 		}
 	}
-	if keepsStopped(st, uid, pod != nil && string(pod.UID) == uid) {
+	if keepsStopped(st, uid, pod != nil && string(pod.UID) != uid) {
 		return st
 	}
-	meta.RemoveStatusCondition(&st.Conditions, v1alpha1.RelayStopped)
 	var reason, msg string
 	switch {
 	case pod == nil && uid == "":
@@ -810,6 +809,7 @@ func relayStatus(old v1alpha1.RelayStatus, uid string, pod *corev1.Pod) v1alpha1
 	case pod.Status.Phase == corev1.PodFailed || pod.Status.Phase == corev1.PodSucceeded:
 		reason, msg = "Pod"+string(pod.Status.Phase), pod.Status.Message
 	default:
+		meta.RemoveStatusCondition(&st.Conditions, v1alpha1.RelayStopped)
 		return st
 	}
 	meta.SetStatusCondition(&st.Conditions, metav1.Condition{Type: v1alpha1.RelayStopped, Status: metav1.ConditionTrue, Reason: reason, Message: msg})
