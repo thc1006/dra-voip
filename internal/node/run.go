@@ -566,7 +566,8 @@ type publication struct {
 	entries []publish.Entry
 	addrs   []netip.Addr // the host's addresses as last read
 	read    bool         // addrs were read once
-	started chan error   // gets the result of a start that still runs
+	running bool         // a start still runs
+	started chan error   // gets the result of the last start
 	starts  sync.WaitGroup
 }
 
@@ -634,7 +635,15 @@ func (pb *publication) start(ctx context.Context, n *Node, uid types.UID) error 
 		pb.mu.Unlock()
 		return nil
 	}
-	if pb.started == nil {
+	if !pb.running {
+		select {
+		case err := <-pb.started:
+			// It ended after its round gave up.
+			if err != nil {
+				slog.Warn("first publication failed, trying again", "err", err)
+			}
+		default:
+		}
 		pb.done = false
 		var entries []publish.Entry
 		if n != nil {
@@ -645,7 +654,7 @@ func (pb *publication) start(ctx context.Context, n *Node, uid types.UID) error 
 			}
 		}
 		started := make(chan error, 1)
-		pb.started = started
+		pb.started, pb.running = started, true
 		pb.starts.Go(func() {
 			err := pb.p.Publish(ctx, uid, entries)
 			pb.mu.Lock()
@@ -659,7 +668,7 @@ func (pb *publication) start(ctx context.Context, n *Node, uid types.UID) error 
 					}
 				}
 			}
-			pb.started = nil
+			pb.running = false
 			started <- err
 		})
 	}
