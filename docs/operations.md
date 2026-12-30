@@ -920,7 +920,9 @@ enum value taken out of its ControlTerm CRD, not a newer release.*
 The Kamailio executor keeps Kamailio closed to new calls when its local record is lost,
 when the ControlTerm's term went below the term it committed to, as after a restore of
 the API server's data from an old snapshot, and when the ControlTerm is not the one it
-committed to and its term is not higher. The ControlTerm's `status.admissionReason` then
+committed to and its term is not higher. It does the same as for a lower term when the
+ControlTerm is at the committed term but its `status.fenceAck` is of an older one, though
+the executor wrote that term's. The ControlTerm's `status.admissionReason` then
 starts with `the local record is lost`,
 `the ControlTerm's term went below the committed` or
 `the ControlTerm is not the one of the committed term`, and except in the first case

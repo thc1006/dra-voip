@@ -57,6 +57,10 @@ type Executor struct {
 	// behind is the ControlTerm when checkTerm first found it behind this
 	// record.
 	behind *v1alpha1.ControlTerm
+	// acked and ackedUID are the term and ControlTerm of a fenceAck that the
+	// record does not say yet.
+	acked    int64
+	ackedUID types.UID
 	// admission is the reason the ControlTerm's status last gave, and
 	// warned the reason of the last Warning Event.
 	admission, warned string

@@ -46,9 +46,11 @@ import (
 // Past holds, by relayOf, the relay that a set had before its next one or
 // before it left Sets, unless it was Unregistered. Unmarked holds those that
 // left Past, or that a loss found, until their RelayEpoch needs no mark.
+// Acked says that the ControlTerm got the fenceAck of Term.
 type Record struct {
 	Term        int64             `json:"term"`
 	TermUID     types.UID         `json:"termUID,omitempty"`
+	Acked       bool              `json:"acked,omitzero"`
 	Incarnation string            `json:"incarnation"`
 	Sets        map[int32]Applied `json:"sets"`
 	Counted     []int32           `json:"counted,omitempty"`
@@ -65,11 +67,14 @@ type Record struct {
 }
 
 // behind reports whether ct is behind the committed term: its term is
-// lower, or it is another ControlTerm and its term is not higher. A record
-// without a UID, as an older executor wrote it, takes any ControlTerm
-// whose term is not lower.
+// lower, or not higher while it is another ControlTerm or lacks the fenceAck
+// written for that term. A record without a UID, as an older executor wrote
+// it, takes any ControlTerm whose term is not lower.
 func (r *Record) behind(ct *v1alpha1.ControlTerm) bool {
-	return ct.Spec.Term < r.Term || ct.Spec.Term == r.Term && r.TermUID != "" && ct.UID != r.TermUID
+	if ct.Spec.Term != r.Term {
+		return ct.Spec.Term < r.Term
+	}
+	return r.TermUID != "" && ct.UID != r.TermUID || r.Acked && ct.Status.FenceAck.Term < r.Term
 }
 
 // at reports whether ct is the ControlTerm of the committed term, at it.
@@ -151,14 +156,18 @@ func (e *Executor) Load() (Record, error) {
 }
 
 // load removes the temporary files of a save that a crash cut short, if it
-// can, and reads the record.
+// can, and reads the record, with a fenceAck that it does not say yet.
 func (e *Executor) load() (Record, error) {
 	// The pattern is valid, so Glob returns no error.
 	tmps, _ := filepath.Glob(filepath.Join(e.dir, recordFile+".*.tmp"))
 	for _, name := range tmps {
 		_ = os.Remove(name)
 	}
-	return ReadRecord(e.dir)
+	r, err := ReadRecord(e.dir)
+	if e.acked != 0 && r.Term == e.acked && r.TermUID == e.ackedUID {
+		r.Acked = true
+	}
+	return r, err
 }
 
 // ReadRecord reads the record in dir without the executor's lock, as a
