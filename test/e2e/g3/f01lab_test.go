@@ -125,7 +125,7 @@ func TestF01Lab(t *testing.T) {
 		t.Errorf("sipcase ran\n%s\nwant %q in order", sipcase, want)
 	}
 	for f, want := range map[string][]string{
-		"held.exit": {"1\n"}, "other.exit": {"1\n"}, "marks.tsv": {"kill\t", "killed\t", "hangup\t"}, "kill.json": {`"alive": true`},
+		"held.exit": {"1\n"}, "other.exit": {"1\n"}, "marks.tsv": {"other-1\t", "kill\t", "killed\t", "hangup\t"}, "kill.json": {`"alive": true`},
 		"dialogs.log": {"at ", "end\n"}, "labcap.exit": {"0\n"}, "claim-a.json": {`"u1"`}, "claim-b.json": {`"u2"`},
 		"setauthorities-watch.json": {"Z {", "\n"}, "blockquarantines.json": {"UnplannedEnd"},
 		"topology.json": {`"Network": "dravoip-g0b"`, `"Name": "relay-1"`, `"10.77.0.11"`, `"Name": "relay-2"`, `"10.77.0.12"`, `"ua-c": 2`}, "capture/bridge.stderr": nil,

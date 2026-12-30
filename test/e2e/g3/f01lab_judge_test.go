@@ -17,6 +17,7 @@ limitations under the License.
 package g3
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"net/netip"
@@ -33,6 +34,7 @@ import (
 	"github.com/thc1006/dra-voip/test/e2e/g2/sip"
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/capture/pcaptest"
+	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
 // labMedia is a packet of relay-a's to a UA's port at second s.
@@ -242,6 +244,131 @@ func TestF01LabOtherBlock(t *testing.T) {
 		if tc.want == "" && strings.Contains(got, "node-worker-b.log") || !strings.Contains(got, tc.want) {
 			t.Errorf("a log %s: %s, want %q in it", tc.name, got, tc.want)
 		}
+	}
+}
+
+// f01-other-call fails on media from outside the call, but for what a relay
+// sent on in a run of ua-c's calls that the driver gave up. If that run was
+// not read, a relay's media before the call's INVITE leaves it void.
+func TestF01LabTried(t *testing.T) {
+	// G0b's call from ua-a to ua-b stands for the one judged.
+	call, _, err := capture.ReadUDP("../../media/g0b/testdata/m01-20261212T125517Z-5ade/capture/bridge.pcap")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var invite time.Time
+	var toRelay netip.AddrPort // where ua-a sends its media
+	end := call[len(call)-1].At
+	for i, u := range call {
+		call[i].At = at(80).Add(u.At.Sub(end)) // to the hangup
+		if invite.IsZero() && strings.HasPrefix(string(u.Payload), "INVITE ") {
+			invite = call[i].At
+		}
+		if u.Src == netip.MustParseAddrPort("10.77.0.21:4000") {
+			toRelay = u.Dst
+		}
+	}
+	const (
+		caller, callee  = "10.77.0.21:4000", "10.77.0.22:4000"
+		toCaller, relay = "10.77.0.11:30012", "10.77.0.11:30010"
+		cLog, dLog      = "other-1/calls/call/ua-c/out/rtp-out.tsv", "other-1/calls/call/ua-d/out/rtp-out.tsv"
+		marks           = "kill\t1020.0\nkilled\t1020.1\nhangup\t1080.0\n"
+		outside, noMark = "1 from outside the call", "other-N: no mark of the end of other-1"
+		relayB          = "10.77.0.12:30010"
+	)
+	// sent is the log of a UA at from that sent packet 5 with payload s.
+	sent := func(from, to, s string) string {
+		return fmt.Sprintf("%s\t%s\t%s\t7\t5\t800\t0\tfalse\t%x\n", at(8).Format(time.RFC3339Nano), from, to, sha256.Sum256([]byte(s)))
+	}
+	media := func(from, to, payload string) capture.UDP {
+		return capture.UDP{At: at(8.1), Src: netip.MustParseAddrPort(from), Dst: netip.MustParseAddrPort(to),
+			Payload: append([]byte{0x80, 0, 0, 5, 0, 0, 3, 32, 0, 0, 0, 7}, payload...)}
+	}
+	good := media(relay, callee, "caller")
+	// other is good with another byte i.
+	other := func(i int) capture.UDP {
+		u := good
+		u.Payload = slices.Clone(u.Payload)
+		u.Payload[i]++
+		return u
+	}
+	late := func(at time.Time) capture.UDP {
+		u := good
+		u.At = at
+		return u
+	}
+	file := func(name, s string) func(*testing.T, string) {
+		return func(t *testing.T, dir string) { writeFile(t, filepath.Join(dir, name), s) }
+	}
+	gone := func(t *testing.T, dir string) {
+		if err := os.RemoveAll(filepath.Join(dir, "other-1")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	type row struct {
+		name       string
+		edit       func(t *testing.T, dir string)
+		seen       []capture.UDP
+		fail, void string // a reason of each, "" for none
+	}
+	rows := []row{
+		{name: "both directions", seen: []capture.UDP{good, media(toCaller, caller, "callee")}},
+		{name: "through relay-b, whose media came too late", edit: file(dLog, sent(callee, relayB, "callee")), seen: []capture.UDP{media(relayB, callee, "caller")}},
+		{name: "after the run's end", seen: []capture.UDP{good, late(at(9.1))}, fail: outside},
+		{name: "another payload type", seen: []capture.UDP{other(1)}, fail: outside},
+		{name: "another sequence number", seen: []capture.UDP{good, other(3)}, fail: outside},
+		{name: "another timestamp", seen: []capture.UDP{other(7)}, fail: outside},
+		{name: "another SSRC", seen: []capture.UDP{other(11)}, fail: outside},
+		{name: "another payload", seen: []capture.UDP{other(12)}, fail: outside},
+		{name: "not RTP", seen: []capture.UDP{{At: at(8.1), Src: good.Src, Dst: good.Dst, Payload: []byte("x")}}, fail: outside},
+		{name: "to the other UA", seen: []capture.UDP{media(relay, caller, "caller")}, fail: outside},
+		{name: "from another port of relay-a", seen: []capture.UDP{media("10.77.0.11:30014", callee, "caller")}, fail: outside},
+		{name: "straight from the other UA", edit: file(dLog, sent(callee, caller, "callee")),
+			seen: []capture.UDP{media(caller, callee, "caller")}, fail: "1 direct between the UAs"},
+	}
+	for _, r := range []row{
+		{name: "a cut log", edit: file(cLog, strings.TrimSuffix(sent(caller, toCaller, "caller"), "\n")), void: "rtp-out.tsv line 1 is cut short"},
+		{name: "an empty log of ua-c", edit: file(cLog, ""), void: cLog + " is empty"},
+		{name: "an empty log of ua-d", edit: file(dLog, ""), void: dLog + " is empty"},
+		{name: "no directory of the run", edit: gone, void: dLog + ": no such file"},
+		{name: "no mark of the run's end", edit: file("marks.tsv", marks), void: noMark},
+		{name: "a later run alone", edit: func(t *testing.T, dir string) {
+			gone(t, dir)
+			writeFile(t, filepath.Join(dir, "marks.tsv"), "other-2\t1009.5\n"+marks)
+		}, void: noMark},
+	} {
+		r.seen = []capture.UDP{good}
+		rows = append(rows, r)
+		for _, stray := range []struct {
+			name, fail string
+			u          capture.UDP
+		}{
+			{"a stray at the INVITE", outside, late(invite)},
+			{"a stray in the call", outside, late(at(70))},
+			{"one straight from the other UA", "1 direct between the UAs", media(caller, callee, "caller")},
+			{"one from no media port", outside, media("10.77.0.11:40000", callee, "caller")},
+			{"one to the call's relay", outside, media(relay, toRelay.String(), "caller")},
+		} {
+			rows = append(rows, row{r.name + ", and " + stray.name, r.edit, []capture.UDP{good, stray.u}, stray.fail, r.void})
+		}
+	}
+	for _, tc := range rows {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeF01Lab(t, dir)
+			writeFile(t, filepath.Join(dir, "marks.tsv"), "other-1\t1009.0\n"+marks)
+			writeFile(t, filepath.Join(dir, cLog), sent(caller, toCaller, "caller"))
+			writeFile(t, filepath.Join(dir, dLog), sent(callee, relay, "callee"))
+			if tc.edit != nil {
+				tc.edit(t, dir)
+			}
+			r := sip.Run{Topology: topology.G0b(), A: sip.UA{Name: "ua-a"}, B: sip.UA{Name: "ua-b"}, Bridge: slices.Concat(call, tc.seen)}
+			o := readF01Lab(dir).otherCall(r)
+			got := strings.Join(reasons(o), "\n")
+			if (o.Result == "fail") != (tc.fail != "") || !strings.Contains(got, tc.fail) || !strings.Contains(got, tc.void) || tc.void == "" && strings.Contains(got, "other-N") {
+				t.Errorf("otherCall() = %s %s, want the failure %q and the void %q", o.Result, got, tc.fail, tc.void)
+			}
+		})
 	}
 }
 
