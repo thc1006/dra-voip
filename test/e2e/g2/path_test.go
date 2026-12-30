@@ -840,6 +840,35 @@ func TestChecksNoEpoch(t *testing.T) {
 	}
 }
 
+// A RelayEpoch without its block or node voids what reads that, and an end
+// that it shows wrong still fails.
+func TestChecksNoName(t *testing.T) {
+	noBlock, noNode := func(r *run) { r.re.Spec.Block = "" }, func(r *run) { r.re.Spec.Node = "" }
+	for _, tc := range []struct {
+		name       string
+		judge      func(string) []Check
+		run        run
+		lose       func(*run)
+		end        string
+		fail, void string
+	}{
+		{"no block", Checks, passing(), noBlock, "PlannedEnd", "", "in-block-ua-a in-block-ua-b drained"},
+		{"no block, unplanned end", Checks, passing(), noBlock, "UnplannedEnd", "drained", "in-block-ua-a in-block-ua-b drained"},
+		{"no block, no end", Checks, passing(), noBlock, "", "drained", "in-block-ua-a in-block-ua-b drained"},
+		{"no node", Checks, passing(), noNode, "PlannedEnd", "", "drained"},
+		{"no node, unplanned end", Checks, passing(), noNode, "UnplannedEnd", "drained", "drained"},
+		{"no block, stopped", StoppedChecks, stopped(), noBlock, "UnplannedEnd", "", "in-block-ua-a in-block-ua-b quarantined"},
+		{"no node, stopped", StoppedChecks, stopped(), noNode, "UnplannedEnd", "", "quarantined"},
+		{"no node, stopped, planned end", StoppedChecks, stopped(), noNode, "PlannedEnd", "quarantined", "quarantined"},
+	} {
+		tc.lose(&tc.run)
+		tc.run.re.Status.Node.EndReason = tc.end
+		if fail, void := results(tc.judge(tc.run.write(t))); strings.Join(fail, " ") != tc.fail || strings.Join(void, " ") != tc.void {
+			t.Errorf("%s: fail %q, void %q; want %q and %q", tc.name, fail, void, tc.fail, tc.void)
+		}
+	}
+}
+
 // What a RelayEpoch without its epoch shows wrong fails the drain, with the
 // void beside it.
 func TestChecksFailNoEpoch(t *testing.T) {
