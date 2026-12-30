@@ -86,10 +86,12 @@ func TestMediaPausesStream(t *testing.T) {
 	for range 2 {
 		got = append(got, next())
 	}
-	// The peer's packets, frame 1 after frame 0, are the recording.
+	// The peer's packets, the first and the last frame of the 10 s that the
+	// recording may hold, are in it.
+	const last = 10*8000 - 160
 	frame := func(n int) []byte { return slices.Repeat([]byte{byte(0x10 + n)}, 160) }
 	for i := range 2 {
-		if _, err := b.WriteTo(inject.Packet(i == 0, uint16(i), uint32(160*i), 9, frame(i)), a.LocalAddr()); err != nil {
+		if _, err := b.WriteTo(inject.Packet(i == 0, uint16(i), uint32(last*i), 9, frame(i)), a.LocalAddr()); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -102,8 +104,10 @@ func TestMediaPausesStream(t *testing.T) {
 	}
 	pcm, err := m.close()
 	stopped("close")
-	if want := g711.Decode(g711.Decode(nil, frame(0)), frame(1)); err != nil || !slices.Equal(pcm, want) {
-		t.Errorf("close = %d samples, %v; want frames 0 and 1", len(pcm), err)
+	want := g711.Decode(nil, frame(0))
+	want = g711.Decode(append(want, make([]int16, last-160)...), frame(1))
+	if err != nil || !slices.Equal(pcm, want) {
+		t.Errorf("close = %d samples, %v; want 10 s, silent between the two frames", len(pcm), err)
 	}
 	for i, h := range got {
 		if h.SSRC != got[0].SSRC || h.Seq != got[0].Seq+uint16(i) || h.Timestamp != got[0].Timestamp+uint32(160*i) || h.Marker != (i == 0 || i == restart) {
