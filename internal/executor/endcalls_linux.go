@@ -17,6 +17,7 @@ limitations under the License.
 package executor
 
 import (
+	"cmp"
 	"context"
 	"crypto/md5"
 	"errors"
@@ -25,6 +26,8 @@ import (
 	"slices"
 	"strconv"
 	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/thc1006/dra-voip/internal/binrpc"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
@@ -102,22 +105,23 @@ func (e *Executor) beginEnd(ctx context.Context, r *Record, s v1alpha1.SetAuthor
 // the set in the End's incarnation. It cancels the INVITE of each call of
 // the tuple not yet answered, ends by RPC each that stays unanswered or is
 // answered, and leaves alone those that ended. It stops at the first RPC
-// without an answer. A restart repeats at most the RPCs of the round it
-// cut short, which do no harm to a live dialog.
-func (e *Executor) endRound(ctx context.Context, r *Record, id int32) error {
+// without an answer, and reports whether one had none. A restart repeats
+// at most the RPCs of the round it cut short, which do no harm to a live
+// dialog.
+func (e *Executor) endRound(ctx context.Context, r *Record, id int32) (bool, error) {
 	end := r.Ends[id]
 	t := tuple{id, end.ClaimUID, end.Epoch}
 	key := fmt.Sprintf("%d:%s:%s", id, t.claim, t.epoch)
 	// The mark goes to the request's incarnation only.
 	if tok, ok, err := e.get(ctx, "tok", "token"); err != nil || !ok || tok.Str != end.Incarnation {
-		return err
+		return noAnswer(err), err
 	}
 	if err := e.writeKey(ctx, "endc", key, strconv.FormatInt(end.EndCalls, 10)); err != nil {
-		return err
+		return noAnswer(err), err
 	}
 	dialogs, ok, err := e.endRead(ctx, t, end.Incarnation, end.Dialogs)
 	if err != nil || !ok {
-		return err
+		return noAnswer(err), err
 	}
 	if end.Dialogs == nil {
 		end.Dialogs = map[string]Ending{}
@@ -182,7 +186,7 @@ func (e *Executor) endRound(ctx context.Context, r *Record, id int32) error {
 	}
 	if cut {
 		r.Ends[id] = end
-		return errors.Join(append(errs, e.save(*r))...)
+		return true, errors.Join(append(errs, e.save(*r))...)
 	}
 	for _, k := range slices.Sorted(maps.Keys(end.Dialogs)) {
 		p := end.Dialogs[k]
@@ -201,17 +205,52 @@ func (e *Executor) endRound(ctx context.Context, r *Record, id int32) error {
 	// What the checks read counts only under the token of the read.
 	if tok, ok, err := e.get(ctx, "tok", "token"); err != nil || !ok || tok.Str != end.Incarnation {
 		r.Ends[id] = end
-		return errors.Join(append(errs, err, e.save(*r))...)
+		errs = append(errs, err)
+		return noAnswer(errors.Join(errs...)), errors.Join(append(errs, e.save(*r))...)
 	}
-	if !settle(&end, dialogs, now) && end.Status.Result != "InProgress" {
+	old := end.Status
+	up := settle(&end, dialogs, now)
+	var unread error
+	if end.Status.Result == "Done" {
+		// Kamailio does not list the calls that a restart lost.
+		var drained bool
+		if drained, unread = e.relayDrained(ctx, t, end.Incarnation); unread != nil || !drained {
+			end.Status.Result, end.Status.Reason = "InProgress", "RelayNotDrained"
+		}
+	}
+	if !up && end.Status.Result != "InProgress" {
 		// The route needs the mark no longer; fault 404 means it is gone.
 		if _, err := e.ctl.Call(ctx, "htable.delete", "endc", key); unless(err, 404) != nil {
 			end.Status.Result, end.Status.Reason = "InProgress", ""
 			errs = append(errs, err)
 		}
 	}
+	if end.Status != old {
+		end.Status.Time = now.UTC().Format(time.RFC3339)
+	}
 	r.Ends[id] = end
-	return errors.Join(append(errs, e.save(*r))...)
+	return noAnswer(errors.Join(errs...)), errors.Join(append(errs, unread, e.save(*r))...)
+}
+
+// relayDrained reports whether the relay of t has no call that Kamailio
+// lost: Kamailio is still inc, the incarnation that registered the relay,
+// or the relay drained or ended. Each RelayEpoch of t must say so.
+func (e *Executor) relayDrained(ctx context.Context, t tuple, inc string) (bool, error) {
+	l, err := e.kube.RelayEpochs.List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return false, err
+	}
+	found := false
+	for _, re := range l.Items {
+		if t != (tuple{re.Spec.SetID, re.Spec.ClaimUID, re.Spec.Epoch}) {
+			continue
+		}
+		found = true
+		if re.Status.Kamailio.Token != inc && !slices.Contains([]string{"DrainComplete", "Ended"}, re.Status.Node.Phase) {
+			return false, nil
+		}
+	}
+	return found, nil
 }
 
 // EndCalls carries each end of calls in progress one round on, while its
@@ -258,17 +297,17 @@ func (e *Executor) EndCalls(ctx context.Context) error {
 		case time.Since(end.Begun) >= endBound:
 			// Also when no round read the set, or Apply never acknowledged
 			// the request's revision.
-			end.Status.Result, end.Status.Reason = "Incomplete", "TimedOut"
+			end.Status.Result, end.Status.Reason = "Incomplete", cmp.Or(end.Status.Reason, "TimedOut")
 		case s.EndCalls != end.EndCalls || s.Term != r.Term || st.Term != s.Term || st.Revision != s.Revision ||
 			st.Incarnation != r.Incarnation || st.ReadBack != "Matched":
 			// Apply has the set's revision, or a newer request, to do first.
 			continue
 		default:
-			err := e.endRound(ctx, &r, id)
+			lost, err := e.endRound(ctx, &r, id)
 			errs = append(errs, err)
 			// Kamailio may have restarted: the next set's round would
 			// write the new incarnation.
-			if noAnswer(err) {
+			if lost {
 				return errors.Join(errs...)
 			}
 			end = r.Ends[id]
@@ -302,7 +341,8 @@ const endBound = 110 * time.Second
 // or Incomplete if a caller got a 2xx but no BYE; else Incomplete once
 // endBound passed.
 func settle(end *End, dialogs map[string]binrpc.Value, now time.Time) bool {
-	st, old := &end.Status, end.Status
+	st := &end.Status
+	st.Reason = ""
 	st.Ended, st.Accepted, st.Establishing, st.Established, st.Early = 0, 0, 0, 0, 0
 	for _, d := range dialogs {
 		switch member(d, "state").Int {
@@ -341,9 +381,6 @@ func settle(end *End, dialogs map[string]binrpc.Value, now time.Time) bool {
 		st.Result, st.Reason = "Incomplete", "CallerNotTold"
 	default:
 		st.Result = "Done"
-	}
-	if *st != old {
-		st.Time = now.UTC().Format(time.RFC3339)
 	}
 	return up
 }
