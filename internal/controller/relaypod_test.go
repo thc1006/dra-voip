@@ -76,6 +76,8 @@ func TestRelayPod(t *testing.T) {
 		// schedulerName of its own.
 		case s.NodeName != "" || s.SchedulerName != "" || !s.HostNetwork || s.RestartPolicy != corev1.RestartPolicyNever:
 			t.Errorf("%v: spec %+v", tc.run, s)
+		case s.AutomountServiceAccountToken == nil || *s.AutomountServiceAccountToken:
+			t.Errorf("%v: automountServiceAccountToken %v, want false", tc.run, s.AutomountServiceAccountToken)
 		case *s.SecurityContext.RunAsUser != 10001 || *s.SecurityContext.RunAsGroup != 10001:
 			t.Errorf("%v: security %+v", tc.run, s.SecurityContext)
 		case *s.ResourceClaims[0].ResourceClaimTemplateName != templateName || relay.Resources.Claims[0].Name != s.ResourceClaims[0].Name:
