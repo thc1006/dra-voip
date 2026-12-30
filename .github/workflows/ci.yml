@@ -835,7 +835,8 @@ jobs:
 
   # Runs the rollback's tests against RTPengine mr26.3.1.8, and against
   # mr26.0.1.33 for the set of TestG2RollbackMixedSets, and with the latter
-  # the drain of a relay whose journal is full; both are built here.
+  # the drain of a relay whose journal is full and an SRTP call across
+  # Kamailio restarts; both are built here.
   rollback:
     needs: changes
     if: needs.changes.outputs.rollback == 'true' && needs.changes.outputs.superseded != 'true' && needs.changes.outputs.stack-top != 'false'
@@ -871,7 +872,7 @@ jobs:
       # kamailiocfg tests share, five for a test's database and two for the rest.
       - name: Run the rollback tests
         run: |
-          tests='TestEpochGateRollbackRTPengine263 TestEpochGateRollbackRTPengineGone TestEpochGateRollbackKeepsNoPorts TestG2RollbackWithoutGate TestG2RollbackThroughGate TestNG02Gate TestG2RollbackKeepsNoPorts TestG2RollbackSDES TestG2RollbackDTLS TestG2RollbackMixedSets TestG2RollbackAudio TestG2RollbackOfferUnknown TestG2FullJournalDrains'
+          tests='TestEpochGateRollbackRTPengine263 TestEpochGateRollbackRTPengineGone TestEpochGateRollbackKeepsNoPorts TestG2RollbackWithoutGate TestG2RollbackThroughGate TestNG02Gate TestG2RollbackKeepsNoPorts TestG2RollbackSDES TestG2RollbackDTLS TestG2RollbackMixedSets TestG2RollbackAudio TestG2RollbackOfferUnknown TestG2FullJournalDrains TestG2SRTPRestart'
           out=$(go test -tags 'g0a rtpengine263' -timeout 12m -v -run "^(${tests// /|})\$" \
             ./internal/relay/ ./test/media/kamailiocfg/ ./test/media/cmd/ngsend/ 2>&1) || { printf '%s\n' "$out"; exit 1; }
           printf '%s\n' "$out"
