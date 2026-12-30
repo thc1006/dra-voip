@@ -319,6 +319,13 @@ func nodeLog(states ...string) string {
 	return s + ` >"$out/node-worker-a-p.log"; `
 }
 
+// prepared adds A's Prepare to nodeLog's, and loggedLater a later state.
+const prepared = `echo 'dravoip-event {"seq": 50, "process": "p", "bootID": "b", "kind": "prepare-result", "boottime": 50, "data": {"claim": "u-relay-a", "cdiID": "x"}}' >>"$out/node-worker-a-p.log"; `
+
+func loggedLater(state string) string {
+	return `echo 'dravoip-event {"seq": 60, "process": "p", "bootID": "b", "kind": "block-state", "boottime": 60, "data": {"block": "b-relay-a", "to": "` + state + `"}}' >>"$out/node-worker-a-p.log"; `
+}
+
 // identSh stubs node_sh to log the last line of its script, which
 // calls relay_ident, and print it with before or after, as the node's
 // Pod was deleted or not. It fails unless the script starts with
@@ -640,6 +647,18 @@ func TestX04Drained(t *testing.T) {
 	}
 }
 
+// A sample that worker-a did not give is said to be missing, whether its
+// first or its second reading failed.
+func TestX04SampleMissing(t *testing.T) {
+	for _, fails := range []string{"cut", "*cdi*"} {
+		_, out, ok := driver(t, `c_waits=c; state_db() { :; }; node_sh() { [[ $2 != `+fails+`* ]] && echo 1; }; node_sample held`)
+		steps, _ := os.ReadFile(filepath.Join(out, "steps.txt"))
+		if !ok || !strings.Contains(string(steps), "refused/held.json was not written") {
+			t.Errorf("a sample whose %s failed: ok %t, steps.txt %q; want it said", fails, ok, steps)
+		}
+	}
+}
+
 // TestX04RowsMissed wants the driver to end in order, with the reason in
 // missed.txt and no later step, when the product does not do its part,
 // and to fail when a node is not Ready.
@@ -649,6 +668,8 @@ func TestX04RowsMissed(t *testing.T) {
 		{"call a not resumed", "steps=(7); cap=60; row_1; row_2; row_7; cap=0; row_9", "FAKE_STUCK=a-resume", "call a-caller resume: call a was not resumed within 0 s\n"},
 		{"no Cleaning", "row_1; " + nodeLog("Available") + "row_12", "", "cluster: b-relay-a did not go to Cleaning within 0 s\n"},
 		{"Available only before Cleaning", "row_1; " + nodeLog("Available", "Cleaning", "Cooling") + "row_13", "", "cluster: b-relay-a was not Available again within 0 s\n"},
+		{"Cleaning only before A's Prepare", "row_1; " + nodeLog("Cleaning", "Cooling", "Available") + prepared + "row_12", "", "cluster: b-relay-a did not go to Cleaning within 0 s\n"},
+		{"Available after another's Cleaning only", "row_1; " + nodeLog("Cleaning", "Cooling", "Available") + prepared + loggedLater("Cleaning") + "row_13", "", "cluster: b-relay-a was not Available again within 0 s\n"},
 		{"A not ended", "row_1; row_14", "FAKE_POD_PHASE=Running", "cluster: relay-a did not end within 0 s\n"},
 		{"B on block 1", "row_1; row_3", "FAKE_DEVICE=b-relay-a", "cluster: relay-b took block 1, b-relay-a, which relay-a holds\n"},
 		{"C on block 2", "row_1; row_15", "FAKE_C=b-relay-b", "cluster: relay-c did not take block 1, b-relay-a\n"},

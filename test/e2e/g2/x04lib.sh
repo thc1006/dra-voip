@@ -316,12 +316,12 @@ row_refuse() {
 node_sample() {
   local f=$out/refused/$1 s from
   mkdir -p "$out/refused"
-  from=$(node_sh worker-a "cut -d ' ' -f 1 /proc/uptime") || return 0
+  from=$(node_sh worker-a "cut -d ' ' -f 1 /proc/uptime") || { step "refused/$1.json was not written"; return 0; }
   state_db "$a" "$f" || step "worker-a's state.db was not copied"
   cmp -s "$f.db" "$f-again.db" || rm -f "$f.db"
   s=$(node_sh worker-a "[[ -e /var/run/cdi/dra.voip-claim-$c_waits.json ]] && echo true || echo false
 [[ -d /var/lib/dra-voip/claims/$c_waits ]] && echo true || echo false
-cut -d ' ' -f 1 /proc/uptime") || return 0
+cut -d ' ' -f 1 /proc/uptime") || { step "refused/$1.json was not written"; return 0; }
   # /proc/uptime is cut to 10 ms.
   keep "$f.json" jq -Rn --arg from "$from" '[inputs] | {from: (($from | tonumber) * 1e9 | floor), spec: (.[0] == "true"), config: (.[1] == "true"), boottime: ((.[2] | tonumber) * 1e9 + 1e7 | floor)}' <<<"$s" ||
     step "refused/$1.json was not written"
@@ -462,16 +462,19 @@ exec /var/tmp/x04-injector forge -from 10.77.0.22:4000 -to '"$to -ssrc $ssrc -se
   forge=${drv_pids[-1]}
   at_exit "samples_stop ua-2 forge.txt"
   try_await "$cap" grep -q '^sent ' "$out/forge.txt" || fail "injector sent nothing within $cap s"
-  ! seen "any(.[]; $block1_state == \"Cleaning\")" --arg b "$block1" || fail "$block1 went to Cleaning before injector sent"
+  ! seen "any(${a_turn}[]; $block1_state == \"Cleaning\")" --arg a "$a_claim" --arg b "$block1" || fail "$block1 went to Cleaning before injector sent"
 }
 
 # block1_state is the state that an event of seen's gives block $b, if any.
 block1_state='(select(.kind == "block-state" and .data.block == $b) | .data.to)'
+# a_turn is seen's events after the last Prepare of claim $a, A's, that
+# succeeded: before it another claim may have had block 1.
+a_turn='.[([.[] | .kind == "prepare-result" and .data.claim == $a and .data.cdiID != null] | rindex(true) // -1) + 1:]'
 
 # Row quarantine: block 1 leaves Cleaning, and only then injector stops.
 # Where the block went, or that it did not, is the judges' to weigh.
 row_quarantine() {
-  node_seen "[.[] | $block1_state] | index([\"Cleaning\"]) as \$i | \$i != null and length > \$i + 1" --arg b "$block1" ||
+  node_seen "[${a_turn}[] | $block1_state] | index([\"Cleaning\"]) as \$i | \$i != null and length > \$i + 1" --arg a "$a_claim" --arg b "$block1" ||
     step "$block1 did not leave Cleaning within $cap s"
   forging || fail "injector ended before it was stopped: $(tail -n 1 "$out/forge.stderr")"
   samples_stop ua-2 forge.txt
@@ -503,15 +506,15 @@ row_11() { :; }
 # Row 12: A's drain ends and block 1 goes to Cleaning. In refuse
 # worker-a is sampled again.
 row_12() {
-  node_seen 'any(.[]; .kind == "block-state" and .data.block == $b and .data.to == "Cleaning")' --arg b "$block1" ||
+  node_seen "any(${a_turn}[]; $block1_state == \"Cleaning\")" --arg a "$a_claim" --arg b "$block1" ||
     miss cluster "$block1 did not go to Cleaning within $cap s"
   [[ " ${steps[*]} " != *" refuse "* ]] || node_sample cleaning
 }
 
 # Row 13: block 1 is Available again after its Cleaning.
 row_13() {
-  node_seen '[.[] | select(.kind == "block-state" and .data.block == $b) | .data.to] | index(["Cleaning"]) as $i |
-    $i != null and (.[$i:] | index(["Available"])) != null' --arg b "$block1" || miss cluster "$block1 was not Available again within $cap s"
+  node_seen "[${a_turn}[] | $block1_state] | index([\"Cleaning\"]) as \$i |
+    \$i != null and (.[\$i:] | index([\"Available\"])) != null" --arg a "$a_claim" --arg b "$block1" || miss cluster "$block1 was not Available again within $cap s"
 }
 
 # Row 14: A's relay ended, so A's gate journal is kept and its Pod is
