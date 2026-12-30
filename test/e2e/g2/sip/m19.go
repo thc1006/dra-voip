@@ -81,6 +81,34 @@ func readRelay(dir string, unread map[string]string) RelayLog {
 	return l
 }
 
+// M19Mixed judges the refused re-INVITEs of a call whose relay has
+// RTPengine 26.0, which refuses the rollback that Kamailio asks for, so that
+// Kamailio restores the call's last exchange as in M13. relay is the relay's
+// image; there is no m19-gate, which is about RTPengine 26.3's replies.
+func M19Mixed(r Run, queries []Query, relay RelayLog) (obs []g1.Observation, notes []string) {
+	unread := r.unread("relay-pod.json")
+	if len(unread) == 0 && !strings.Contains(relay.Image, "/rtpengine@") {
+		obs, notes = r.otherImage("m19", queries, fmt.Sprintf("the relay ran the image %q, not RTPengine 26.0", relay.Image))
+		return slices.DeleteFunc(obs, func(o g1.Observation) bool { return o.Kind == "m19-gate" }), notes
+	}
+	obs, notes = r.reinvited("m19", m13Length, m13Codes, nil, queries, trackedBack)
+	return append(obs, g1.NewObservation("m19-image", nil, unread)), notes
+}
+
+// trackedBack is fellBack, and fails for an offer without track-state too.
+func trackedBack(reqs []ngstream.Message, callID string, cs, accepted []uint32) (fails, missing, notes []string) {
+	fails, missing, notes = fellBack(reqs, callID, cs, accepted)
+	for _, c := range cs {
+		if slices.ContainsFunc(reqs, func(r ngstream.Message) bool {
+			id := ngString(r, "dra-request-id")
+			return strings.HasPrefix(id, requestPrefix(callID, c)) && strings.HasSuffix(id, "-ro") && !tracked(r)
+		}) {
+			fails = append(fails, fmt.Sprintf("re-INVITE %d: its offer has no flag track-state", c))
+		}
+	}
+	return fails, missing, notes
+}
+
 // M19 judges a run of M13's variant refuse in which Kamailio asks the
 // relay, with RTPengine 26.3, to roll each refused re-INVITE back. relay
 // is the relay's image and log.
