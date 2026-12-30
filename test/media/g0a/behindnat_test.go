@@ -234,7 +234,7 @@ func natRunDir(t *testing.T, lost func(capture.UDP) bool) string {
 }
 
 // natCaptures replaces the bridge capture in dir by natRunDir's and adds
-// the capture inside the NAT.
+// the capture inside the NAT, with a tcpdump stderr that counts its frames.
 func natCaptures(t *testing.T, dir string, lost func(capture.UDP) bool) {
 	t.Helper()
 	bridge := filepath.Join(dir, "capture/bridge.pcap")
@@ -272,6 +272,11 @@ func natCaptures(t *testing.T, dir string, lost func(capture.UDP) bool) {
 			out.udp(u.Src, u.Dst, u.Payload)
 		}
 	}
+	_, st, err := capture.ReadUDP(filepath.Join(dir, natInsidePcap))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, dir, natInsideStderr, evidenceStderr(st.Frames, 0))
 }
 
 func TestAnalyzeNAT(t *testing.T) {
@@ -390,7 +395,7 @@ func natRun(t *testing.T, edit func(dir string, in *EvidenceInput)) (runjson.Run
 	t.Helper()
 	return smokeRunIn(t, func(dir string, in *EvidenceInput) {
 		natCaptures(t, dir, nil)
-		for name, s := range map[string]string{natInsideStderr: tcpdumpStderr, natInsideExit: "0\n",
+		for name, s := range map[string]string{natInsideExit: "0\n",
 			natPromiscFile: "2025-12-04T00:00:00Z on\n", natLinkStatsFiles[0]: linkStats("0"), natLinkStatsFiles[1]: linkStats("0")} {
 			writeFile(t, dir, name, s)
 		}
@@ -431,6 +436,11 @@ func TestEvidenceNAT(t *testing.T) {
 	if len(r.Captures) != 2 || r.Captures[1].ID != NATInsideID || r.Captures[1].Interface != "podman10" ||
 		!slices.Equal(ids, []runjson.ID{"bridge", NATInsideID}) || len(r.Directions) != 2 {
 		t.Errorf("captures %+v, health of %q, %d directions; want bridge and %s with health, 2 directions", r.Captures, ids, len(r.Directions), NATInsideID)
+	}
+	for _, h := range r.CaptureHealth {
+		if !h.Whole() {
+			t.Errorf("%s is not whole: %+v", h.Capture, h)
+		}
 	}
 	// The callee's ACK does not pass the NAT: the connect is the bridge's.
 	if h := r.CaptureHealth[1]; !h.Ready.OK || h.Ready.ConnectAt == nil || *h.Ready.ConnectAt != *r.CaptureHealth[0].Ready.ConnectAt ||
