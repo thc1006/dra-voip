@@ -131,6 +131,26 @@ func TestControlTermWriters(t *testing.T) {
 	}
 }
 
+// A ControlTerm goes only while its term is 0, by name or with the rest.
+func TestControlTermDelete(t *testing.T) {
+	e := startEnv(t)
+	install(t, e)
+	admin, ctl := kubeadmAdmin(e), ctlClient(e)
+	path := objectPath(controlTerm(0))
+	mustCreate(t, e.Admin(), controlTerm(0))
+	untilAuthorized(t, ctl, path)
+	allowed(t, admin, http.MethodDelete, path+"?dryRun=All", nil)
+	var c v1alpha1.ControlTerm
+	fromObject(t, getObject(t, ctl, path), &c)
+	c.Spec.Term = 1
+	allowed(t, ctl, http.MethodPut, path, &c)
+	const msg = "a ControlTerm whose term was raised cannot be deleted"
+	untilDenied(t, admin, http.MethodDelete, path, nil, msg)
+	gc := e.As("system:serviceaccount:kube-system:generic-garbage-collector", []string{"system:masters"}, nil)
+	denied(t, gc, http.MethodDelete, path, nil, msg)
+	denied(t, admin, http.MethodDelete, collection("dra.voip/v1alpha1", "ControlTerm", ""), nil, msg)
+}
+
 // staleTerms runs before once, ahead of its first Update.
 type staleTerms struct {
 	*kube.ControlTerms
