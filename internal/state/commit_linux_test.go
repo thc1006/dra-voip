@@ -25,6 +25,7 @@ import (
 	"testing"
 
 	bolt "go.etcd.io/bbolt"
+	"golang.org/x/sys/unix"
 )
 
 // The marker's transaction happened when the newest meta on the disk
@@ -40,13 +41,20 @@ func TestSettleCommit(t *testing.T) {
 	_ = db.View(func(tx *bolt.Tx) error { last = uint64(tx.ID()); return nil })
 	_ = db.Close()
 	marker := filepath.Join(t.TempDir(), "commit-error")
-	for _, tc := range []struct{ txid, want uint64 }{{last, 0}, {last + 1, last + 1}, {last - 1, 0}} {
+	synced, serr := 0, error(nil)
+	defer func(f func(int) error) { fdatasync = f }(fdatasync)
+	fdatasync = func(int) error { synced++; return serr }
+	for _, tc := range []struct {
+		txid, want uint64
+		syncs      int
+	}{{last, 0, 1}, {last + 1, last + 1, 0}, {last - 1, 0, 0}} {
+		synced = 0
 		if err := NoteCommitError(marker, testBootID, &CommitError{TxID: tc.txid}, testNow); err != nil {
 			t.Fatal(err)
 		}
 		got, err := SettleCommit(path, marker, testBootID)
-		if got != tc.want || err != nil {
-			t.Errorf("marker of %d, newest %d: %d, %v; want %d", tc.txid, last, got, err, tc.want)
+		if got != tc.want || err != nil || synced != tc.syncs {
+			t.Errorf("marker of %d, newest %d: %d, %v after %d syncs; want %d after %d", tc.txid, last, got, err, synced, tc.want, tc.syncs)
 		}
 	}
 	if err := os.WriteFile(marker, []byte("v1\n"), 0o600); err != nil {
@@ -54,6 +62,13 @@ func TestSettleCommit(t *testing.T) {
 	}
 	if _, err := SettleCommit(path, marker, testBootID); err == nil {
 		t.Error("settled a commit with a marker it cannot read")
+	}
+	if err := NoteCommitError(marker, testBootID, &CommitError{TxID: last}, testNow); err != nil {
+		t.Fatal(err)
+	}
+	serr = unix.EIO
+	if _, err := SettleCommit(path, marker, testBootID); !errors.Is(err, unix.EIO) {
+		t.Errorf("SettleCommit = %v, want the sync's error", err)
 	}
 }
 
