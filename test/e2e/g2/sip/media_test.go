@@ -448,6 +448,13 @@ func TestHolds(t *testing.T) {
 	resume, resumed := ask(900, 3, "sendrecv"), answer(910, 3, "sendrecv")
 	bad := ask(900, 3, "sendrecv")
 	bad[1].Payload = bytes.Replace(bad[1].Payload, []byte("IN IP4"), []byte("IN IP6"), 1)
+	badOK := answer(910, 3, "sendrecv")
+	badOK[1].Payload = bytes.Replace(badOK[1].Payload, []byte("IN IP4"), []byte("IN IP6"), 1)
+	ack := msg(915, a, b, "ACK sip:ua SIP/2.0", 3, "", "")
+	for i := range ack {
+		ack[i].Payload = []byte("ACK sip:ua SIP/2.0\r\nCall-ID: c\r\nCSeq: 3 ACK\r\n\r\n")
+	}
+	const badWhy = "ua-b sent ua-a a resume with a=sendrecv at 04:00:00.910, and what ua-a got at 04:00:00.910 cannot be read: sdp: unsupported address type \"IP6\", IPv4 only"
 	badSent := capture.UDP{At: bad[0].At, Src: a, Dst: proxy, Payload: bad[1].Payload}
 	plain := answer(905, 3, "sendrecv")[0]
 	plain.Payload = bytes.Replace(plain.Payload, []byte("application/sdp"), []byte("text/plain"), 1)
@@ -502,6 +509,8 @@ func TestHolds(t *testing.T) {
 		{"a resume that did not arrive, and others that do not count", [][]capture.UDP{{{At: hold[0].At, Dst: b, Payload: garbled}}, hold, held, resume[:1], {keepalive, {At: keepalive.At, Dst: a, Payload: garbled}}},
 			"", "100-3000", sent + "900, which did not reach it", ""},
 		{"ua-b's 200 to the resume did not arrive", [][]capture.UDP{hold, held, resume, resumed[:1]}, "110-910", "100-900", "ua-b sent ua-a a resume with a=sendrecv at 04:00:00.910, which did not reach it", ""},
+		{"ua-b's 200 to the resume arrived unreadable", [][]capture.UDP{hold, held, resume, badOK}, "110-3000", "100-900", "", badWhy},
+		{"the same, and ua-a sent an ACK", [][]capture.UDP{hold, held, resume, badOK, ack}, "110-910", "100-900", "", badWhy},
 		{"a resume that did not arrive, and one that did", [][]capture.UDP{hold, held, ask(500, 3, "sendrecv")[:1], ask(900, 4, "sendrecv"), answer(910, 4, "sendrecv")},
 			"110-910", "100-900", sent + "500, which did not reach it", ""},
 		{"a resume that changed on its way, and one that did not", [][]capture.UDP{hold, held, msg(500, a, b, invite, 3, "sendrecv", "inactive"), answer(510, 3, "inactive"),

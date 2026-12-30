@@ -352,7 +352,7 @@ func (w Way) holds(to time.Time) (hs []gap, fails, voids []string) {
 			if w.took(m) {
 				from, asked = time.Time{}, time.Time{}
 			}
-		case w.took(m) && !w.unchanged(m, got, u.At):
+		case w.followed(m, err) && !w.unchanged(m, got, u.At):
 			from, asked = time.Time{}, time.Time{}
 		}
 	}
@@ -505,7 +505,8 @@ func (w Way) unsent(m sipmsg.Message, got string, at time.Time) (fails, voids []
 // resumed judges the way of the resume m to the sender. The peer sent it
 // at at with the direction sent, and it must arrive so within MaxGap. end
 // is when the hold ended: at, when m arrived if that took longer, or zero
-// if the sender did not accept m.
+// if the sender did not accept m, or got a 200 that cannot be read and sent
+// no ACK to it.
 func (w Way) resumed(m sipmsg.Message, sent string, at time.Time) (end time.Time, fails, voids []string) {
 	if w.took(m) {
 		end = at
@@ -523,6 +524,9 @@ func (w Way) resumed(m sipmsg.Message, sent string, at time.Time) (end time.Time
 		got, _, err := media(g)
 		switch late := u.At.Sub(at); {
 		case err != nil:
+			if !w.followed(m, err) {
+				end = time.Time{}
+			}
 			return end, nil, []string{fmt.Sprintf("%s, and what %s got at %s cannot be read: %v", why, w.Sender, u.At.Format(clock), err)}
 		case got != sent:
 			return end, []string{fmt.Sprintf("%s, and %s got it with %s", why, w.Sender, got)}, nil
@@ -834,6 +838,15 @@ func (w Way) final(m sipmsg.Message) int {
 // took reports whether the sender follows m: a response, or a request that
 // it accepted.
 func (w Way) took(m sipmsg.Message) bool { return !m.IsRequest || w.final(m)/100 == 2 }
+
+// followed is took for a message whose SDP was read with err: a 200 that
+// cannot be read counts only if the capture has the sender's ACK to it.
+func (w Way) followed(m sipmsg.Message, err error) bool {
+	return w.took(m) && (err == nil || m.IsRequest || slices.ContainsFunc(w.Bridge, func(u capture.UDP) bool {
+		a, err := sipmsg.Parse(u.Payload)
+		return err == nil && u.Src == w.SIP && a.CallID == w.Call && a.Method == "ACK" && a.CSeqNum == m.CSeqNum
+	}))
+}
 
 // none says that the capture lacks a message as the peer sent it until at.
 // It is proven that the peer sent none if the capture lost nothing, has the
