@@ -251,7 +251,7 @@ func TestM11KindRun(t *testing.T) {
 		held, onePoint string
 	}{
 		{"passed", func(string) error { return nil }, "m11-held holds", "m11-one-point holds"},
-		{"quarantined", write("quarantines.json", `{"items": [{"spec": {"node": "dravoip-g1-g2-gatefault-worker", "block": "ep-8ba580594128211b027558a1"}}]}`),
+		{"quarantined", write("quarantines.json", `{"kind": "List", "items": [{"spec": {"node": "dravoip-g1-g2-gatefault-worker", "block": "ep-8ba580594128211b027558a1"}}]}`),
 			"m11-held void", "m11-one-point holds"},
 		{"no quarantines.json", remove("quarantines.json"), "m11-held void", "m11-one-point holds"},
 		{"quarantines.json without items", write("quarantines.json", "{}"), "m11-held void", "m11-one-point holds"},

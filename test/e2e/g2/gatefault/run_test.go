@@ -235,7 +235,7 @@ func TestCutCallID(t *testing.T) {
 // A cut r-block voids the row that needs R's block, and is an error beside
 // the rows. It hides no violation that another file shows, in tc.file.
 func TestCutBlock(t *testing.T) {
-	const none = `{"items":[]}`
+	const none = `{"kind": "List", "items":[]}`
 	for _, tc := range []struct {
 		run              string
 		judge            func(string) ([]g1.Observation, error)
@@ -483,10 +483,10 @@ func TestCutJournal(t *testing.T) {
 	}{
 		{"m10", M10, []string{"m10-refused", "m10-barrier"}, "gate.pcap", "the relay drain?", "m10-refused"},
 		{"m11", M11, []string{"m11-held", "m11-one-point"}, "rtpengine-argv", "rtpengine --max-sessions=1", "m11-one-point"},
-		{"m16", M16, []string{"m16-gate-ends", "m16-journal"}, "quarantines.json", `{"items":[]}`, "m16-quarantined"},
-		{"m17", M17, []string{"m17v2-ends"}, "quarantines.json", `{"items":[]}`, "m17v2-quarantined"},
-		{"m17bc", M17BeforeChild, []string{"m17bc-refused"}, "quarantines.json", `{"items":[]}`, "m17bc-quarantined"},
-		{"ng05", NG05, []string{"ng05-ended"}, "quarantines.json", `{"items":[]}`, "ng05-quarantined"},
+		{"m16", M16, []string{"m16-gate-ends", "m16-journal"}, "quarantines.json", `{"kind": "List", "items":[]}`, "m16-quarantined"},
+		{"m17", M17, []string{"m17v2-ends"}, "quarantines.json", `{"kind": "List", "items":[]}`, "m17v2-quarantined"},
+		{"m17bc", M17BeforeChild, []string{"m17bc-refused"}, "quarantines.json", `{"kind": "List", "items":[]}`, "m17bc-quarantined"},
+		{"ng05", NG05, []string{"ng05-ended"}, "quarantines.json", `{"kind": "List", "items":[]}`, "ng05-quarantined"},
 	} {
 		dir := kindRun(t, tc.name)
 		file := filepath.Join(dir, "ng.journal")
@@ -604,7 +604,7 @@ var kindJudges = map[string]func(string) ([]g1.Observation, error){"m16": M16, "
 func TestUnquarantined(t *testing.T) {
 	for run, judge := range kindJudges {
 		dir := kindRun(t, run)
-		for name, text := range map[string]string{"fault-hits.log": "", "hold.log": "", "ss-backend-squat.txt": "", "quarantines.json": `{"items":[]}`} {
+		for name, text := range map[string]string{"fault-hits.log": "", "hold.log": "", "ss-backend-squat.txt": "", "quarantines.json": `{"kind": "List", "items":[]}`} {
 			if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
 				t.Fatal(err)
 			}
@@ -643,7 +643,15 @@ func TestNoQuarantineList(t *testing.T) {
 				t.Errorf("%s, %s: the reasons name the run's directory: %s", run, name, s)
 			}
 		}
-		for _, text := range []string{"{}", `{"items": null}`, `{"items": [`, ""} {
+		whole, err := os.ReadFile(list)
+		if err != nil {
+			t.Fatal(err)
+		}
+		noKind := strings.Replace(string(whole), `"kind": "List"`, `"kind": ""`, 1)
+		if noKind == string(whole) {
+			t.Fatalf("%s: quarantines.json has no kind List", run)
+		}
+		for _, text := range []string{noKind, "{}", `{"items": null}`, `{"items": [`, ""} {
 			if err := os.WriteFile(list, []byte(text), 0o600); err != nil {
 				t.Fatal(err)
 			}

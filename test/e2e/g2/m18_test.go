@@ -169,7 +169,7 @@ func accessFiles(a Access) map[string]any {
 	files := map[string]any{"relay-1-block.json": map[string]any{"device": "b1", "worker": a.Worker},
 		"kamailio.json": map[string]any{"spec": map[string]any{"template": map[string]any{"spec": map[string]any{
 			"containers": []map[string]any{{"name": "kamailio", "args": []string{"-f", "/cfg/g2.cfg", "-l", "udp:" + a.KamailioIP + ":5060"}}}}}}},
-		"objects/blockquarantines.json": v1alpha1.BlockQuarantineList{Items: append([]v1alpha1.BlockQuarantine{}, a.Quarantines...)},
+		"objects/blockquarantines.json": quarantineList(a.Quarantines),
 		"ping-control.txt":              a.Pings["control"] + "\n", "ping-foreign.txt": a.Pings["foreign"] + "\n",
 		"connect-root.txt": a.Connects["root"] + "\n", "connect-nobody.txt": a.Connects["nobody"] + "\n",
 		"connect-port-forward.txt": a.Connects["port-forward"] + "\n", "echo.txt": a.Echo + "\n"}
@@ -301,10 +301,10 @@ func TestM18NoBlock(t *testing.T) {
 	}
 }
 
-// A list of BlockQuarantines without items voids m18-setup, and hides no
+// A list of BlockQuarantines without items or a kind voids m18-setup, and hides no
 // request that got through.
 func TestM18NoQuarantineItems(t *testing.T) {
-	for _, list := range []string{`{}`, `{"items": null}`} {
+	for _, list := range []string{`{}`, `{"items": null}`, `{"items": []}`} {
 		a := accessRun()
 		a.Connects["nobody"] = "connected"
 		dir := writeFiles(t, accessFiles(a))

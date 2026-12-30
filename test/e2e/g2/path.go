@@ -25,6 +25,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/thc1006/dra-voip/internal/events"
@@ -203,15 +204,26 @@ func unset(field, v string) error {
 	return unseenError{fmt.Errorf("relayepoch.json has no %s", field)}
 }
 
-// ReadQuarantines reads the BlockQuarantines of the run in dir. A list
-// without items, which kubectl never prints, is an error.
+// ReadQuarantines reads the BlockQuarantines of the run in dir.
 func ReadQuarantines(dir string) ([]v1alpha1.BlockQuarantine, error) {
+	return ReadQuarantineList(dir, "blockquarantines.json")
+}
+
+// ReadQuarantineList reads the list of BlockQuarantines that kubectl left in
+// dir's file name. One without items or a list's kind, which kubectl never
+// prints, is an error, beside the items it has.
+func ReadQuarantineList(dir, name string) ([]v1alpha1.BlockQuarantine, error) {
 	var l v1alpha1.BlockQuarantineList
-	err := ReadJSON(dir, "blockquarantines.json", &l)
-	if err == nil && l.Items == nil {
-		err = errors.New("blockquarantines.json has no items")
+	err := ReadJSON(dir, name, &l)
+	switch {
+	case err != nil:
+		return nil, err
+	case l.Items == nil:
+		return nil, fmt.Errorf("%s has no items", name)
+	case !strings.HasSuffix(l.Kind, "List"):
+		return l.Items, fmt.Errorf("%s has the kind %q, not a list's", name, l.Kind)
 	}
-	return l.Items, err
+	return l.Items, nil
 }
 
 // ReadJSON decodes dir's file name into v.

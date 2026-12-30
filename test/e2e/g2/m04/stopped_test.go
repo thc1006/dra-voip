@@ -231,7 +231,7 @@ func TestJudgeStoppedAfterAdd(t *testing.T) {
 		{"held back, add-block failed", heldBack, []string{"after"}, Fail, "m04-not-held: "},
 		{"the same without the samples", heldBack, []string{"after", "samples.jsonl"}, Fail, "m04-not-held: "},
 		{"block 1 quarantined", func(t *testing.T, dir string) {
-			write(t, dir, map[string]string{"blockquarantines.json": `{"items": [{"metadata": {"name": "q1"}, "spec": {"block": "ep-902432758676033840c9ab3f"}}]}`})
+			write(t, dir, map[string]string{"blockquarantines.json": `{"kind": "List", "items": [{"metadata": {"name": "q1"}, "spec": {"block": "ep-902432758676033840c9ab3f"}}]}`})
 		}, []string{"after"}, Fail, "m04-not-held: "},
 		{"relay-1 not Registrable before the addition", func(t *testing.T, dir string) {
 			rewritten(t, dir)

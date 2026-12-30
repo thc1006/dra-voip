@@ -376,7 +376,7 @@ func secondStartFiles(t *testing.T, u Setup, s SecondStart) map[string]any {
 
 // quarantineList returns the list that kubectl prints of qs.
 func quarantineList(qs []v1alpha1.BlockQuarantine) v1alpha1.BlockQuarantineList {
-	return v1alpha1.BlockQuarantineList{Items: append([]v1alpha1.BlockQuarantine{}, qs...)}
+	return v1alpha1.BlockQuarantineList{TypeMeta: metav1.TypeMeta{Kind: "List"}, Items: append([]v1alpha1.BlockQuarantine{}, qs...)}
 }
 
 // watchFile returns what a watch writes when it sees objs modified.
@@ -573,6 +573,9 @@ func TestSecondStartCut(t *testing.T) {
 		{"record ends early, no list of BlockQuarantines", func(_ *Setup, s *SecondStart) { s.Record = s.Record[:2] },
 			func(f map[string]any) { delete(f, quarantinesFile) }, "INVALID"},
 		{"list of BlockQuarantines without items", asPlanned, func(f map[string]any) { f[quarantinesFile] = "{}" }, "INVALID"},
+		{"list of BlockQuarantines without a kind", asPlanned, func(f map[string]any) {
+			f[quarantinesFile] = v1alpha1.BlockQuarantineList{Items: f[quarantinesFile].(v1alpha1.BlockQuarantineList).Items}
+		}, "INVALID"},
 		{"list of BlockQuarantines with null items", asPlanned, func(f map[string]any) { f[quarantinesFile] = `{"items": null}` }, "INVALID"},
 		{"never quarantined, no list of BlockQuarantines", func(_ *Setup, s *SecondStart) {
 			s.Record[2].Data = json.RawMessage(`{"block":"b0","to":"Quarantined"}`)
