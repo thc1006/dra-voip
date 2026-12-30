@@ -216,7 +216,7 @@ placed() {
 }
 
 : >"$out/marks.tsv"
-up
+up 1
 echo "$variant" >"$out/variant"
 echo 1 >"$out/relay-protocol" # install_chart sets it
 if upgrades; then

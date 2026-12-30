@@ -15,11 +15,12 @@
 # limitations under the License.
 
 # The functions of the kind job's G2 cases, after those of
-# hack/demo/demo.sh, which this file sources with the caller's arguments.
+# hack/demo/demo.sh, which this file sources with the caller's arguments
+# unless demo.sh itself sources this file.
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
 # shellcheck source=hack/demo/demo.sh
-source "$root/hack/demo/demo.sh"
+declare -F cluster_up >/dev/null || source "$root/hack/demo/demo.sh"
 
 bin=$root/_output/bin
 
