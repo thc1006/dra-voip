@@ -131,8 +131,8 @@ func TestAddressPartitions(t *testing.T) {
 // TestNodeHandoverPartitions turns node.addressPartitions on in a handover.
 // Each node then publishes an Available block only if its record has the
 // range, and no relay ends. The next new Pod cannot read the
-// AddressPartitions: it is not ready and does not publish its node's block
-// without a range, and the rollout ends once it can read them.
+// AddressPartitions: it is not ready and publishes its node's block without
+// a range Frozen, and the rollout ends once it can read them.
 func TestNodeHandoverPartitions(t *testing.T) {
 	k, want := handoverRun(t, handoverValues...)
 	p := newPartitionRun(t, k.c)
@@ -189,11 +189,17 @@ func TestNodeHandoverPartitions(t *testing.T) {
 		t.Fatal("no new Pod took the lock in 2 minutes")
 	}
 	t.Logf("the new Pod on %s, the node of %s, has the lock", hit, bare[hit])
+	frozen := false
 	for end := time.Now().Add(45 * time.Second); time.Now().Before(end); time.Sleep(time.Second) { //nolint:forbidigo // poll interval
 		by, ok := k.servedBy(hit)
-		if _, published := k.serving().blocks[bare[hit]]; ok || published {
-			t.Fatalf("without the AddressPartitions: /readyz on %s passes: %v, for Pod %q; %s published: %v; want neither", hit, ok, by, bare[hit], published)
+		state, published := k.serving().blocks[bare[hit]]
+		frozen = state == "Frozen"
+		if ok || published && !frozen {
+			t.Fatalf("without the AddressPartitions: /readyz on %s passes: %v, for Pod %q; %s published: %v, state %q; want not ready and Frozen", hit, ok, by, bare[hit], published, state)
 		}
+	}
+	if !frozen {
+		t.Errorf("without the AddressPartitions: %s is not published after 45 s, want it Frozen", bare[hit])
 	}
 	k.partitionsVerb("get")
 	k.surged()
