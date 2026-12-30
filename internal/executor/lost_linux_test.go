@@ -251,7 +251,8 @@ func unreadable(t *testing.T, e *Executor) (readable func()) {
 }
 
 // While the record cannot be read, Kamailio stays closed and the file as it
-// is. Once it can be read, its relays are marked and Kamailio opens.
+// is, but the relays that Kamailio has are marked. Once it can be read, its
+// relays are marked too and Kamailio opens.
 func TestRecordUnread(t *testing.T) {
 	for name, then := range map[string]func(*Executor, *fakeCtl) *Executor{
 		"read again":         func(e *Executor, _ *fakeCtl) *Executor { return e },
@@ -260,9 +261,12 @@ func TestRecordUnread(t *testing.T) {
 	} {
 		e, ctl, api := applier(t)
 		store(t, e, Record{Term: 3, TermUID: "uid-1", Incarnation: "tok-1", Unmarked: []string{"claim-0:" + epoch}})
-		re := api.epochs[0]
-		re.Name, re.Spec.ClaimUID, re.Status.Node.Phase = "re-0", "claim-0", "Draining"
-		api.epochs = append(api.epochs, re)
+		evidence(ctl, "8:claim-2:"+epoch, 0)
+		for _, claim := range []string{"claim-0", "claim-2"} {
+			re := api.epochs[0]
+			re.Name, re.Spec.ClaimUID, re.Status.Node.Phase = "re-"+claim, claim, "Draining"
+			api.epochs = append(api.epochs, re)
+		}
 		readable := unreadable(t, e)
 		for range 2 {
 			if err := e.reconcile(t.Context()); err == nil || errors.Is(err, ErrRecordLost) || ctl.shv["auth_ready"] != 0 {
@@ -271,6 +275,9 @@ func TestRecordUnread(t *testing.T) {
 		}
 		if st := api.term.Status; st.Admission != "Closed" || !strings.HasPrefix(st.AdmissionReason, unreadReason) || !slices.Equal(api.warnings, []string{"RecordUnread"}) {
 			t.Errorf("%s: ControlTerm status %+v, warnings %q; want Closed for the unread record and one RecordUnread", name, st, api.warnings)
+		}
+		if a, b := api.epochs[1].Status.Kamailio.Candidate, api.epochs[2].Status.Kamailio.Candidate; a || !b {
+			t.Errorf("%s: the file's relay marked %t, Kamailio's %t; want false, true", name, a, b)
 		}
 		e = then(e, ctl)
 		_ = e.reconcile(t.Context())
