@@ -27,6 +27,10 @@ on:
         description: The scripts to run, without .sh and test/e2e/g2/
         required: true
         type: string
+      node:
+        description: A kindest/node image by digest to run on; empty builds the default node image
+        required: false
+        type: string
 
 permissions: {}
 
@@ -92,7 +96,17 @@ jobs:
           echo "$RUNNER_TEMP/bin" >>"$GITHUB_PATH"
       # Where the demo looks for it.
       - name: Build the kind node image
+        if: ${{ !inputs.node }}
         run: hack/kind/build-node-image.sh _output/kind-node
+      - name: Pull the kind node image
+        if: inputs.node
+        env:
+          NODE: ${{ inputs.node }}
+        run: |
+          hack/pull-image.sh docker "$NODE"
+          id=$(docker image inspect --format '{{.Id}}' "$NODE")
+          mkdir -p _output/kind-node
+          jq -n --arg image "$NODE" --arg imageID "${id#sha256:}" '$ARGS.named' >_output/kind-node/node-image.json
       - name: Build the pjsua and RTPengine images
         run: hack/build-images.sh pjsua rtpengine
       - name: Build the Go images
@@ -201,7 +215,7 @@ jobs:
         if: ${{ !cancelled() && steps.warm.outcome != 'skipped' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: g2-path-${{ github.run_id }}-${{ github.run_attempt }}
+          name: g2-path${{ inputs.node && '-floor' }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/${{ env.CLUSTER }}/record/
           if-no-files-found: error
           retention-days: 14
@@ -228,7 +242,7 @@ jobs:
         if: ${{ failure() && steps.mask.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: g2-path-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          name: g2-path${{ inputs.node && '-floor' }}-evidence-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/${{ env.CLUSTER }}/evidence/
           if-no-files-found: warn
           retention-days: 14
