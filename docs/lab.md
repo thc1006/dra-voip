@@ -783,11 +783,11 @@ The verdict of a formal run comes only from `path judge -formal`, which `g2path.
 Run it whatever `g2path.sh` exited with, as neither that status nor `verdict.txt` uses the oracle.
 Without `m01-1/call/run.json`, as after 75, there is no run to judge. The judge prints M01's
 verdict, writes it to `m01-1/call/run.json` and exits 0 only for PASS. From the same call it writes
-the runs of M02, M21 and NG01 to `run.json` in `m01-1/m02`, `m01-1/m21` and `m01-1/ng01`. Read
-their verdicts there, as the exit status is M01's alone:
+the runs of M02, M15-MVP, M21 and NG01 to `run.json` in `m01-1/m02`, `m01-1/m15`, `m01-1/m21` and
+`m01-1/ng01`. Read their verdicts there, as the exit status is M01's alone:
 
 ```
-jq -r '[.caseID, .verdict.value] | join(" ")' m01-1/call/run.json m01-1/{m02,m21,ng01}/run.json
+jq -r '[.caseID, .verdict.value] | join(" ")' m01-1/call/run.json m01-1/{m02,m15,m21,ng01}/run.json
 ```
 
 M20 has two variants, each a run of its own, judged into `call/run.json` in the same way:
