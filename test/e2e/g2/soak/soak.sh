@@ -45,7 +45,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/../lib.sh"
 # shellcheck source=test/e2e/g3/watchlib.sh
 source "$root/test/e2e/g3/watchlib.sh"
 
-fault=start round=0 calls=0 relay_n=2
+fault=start round=0 calls=0 relay_n=2 adds=0
 live=()            # "NS POD UID NODE BLOCK" of each relay that takes calls
 going=()           # the same of each relay that ends
 declare -A prior=() # "UID EPOCH" of the last relay that ended on a block
@@ -67,6 +67,15 @@ quarantined() {
 }
 
 back() { available "$1" "$2" || quarantined "$1" "$2"; }
+
+record_of() {
+  "${kubectl[@]}" get endpointownerships -o json |
+    jq -r --arg b "$1" '.items[] | select(any(.spec.blocks[]; .name == $b)) | .metadata.name'
+}
+
+retired() {
+  "${kubectl[@]}" get endpointownership "$1" -o json | jq -e --arg b "$2" 'any(.status.retiredBlocks[]?; .name == $b)'
+}
 
 # take NS POD waits until relay POD takes calls, keeps its log and adds it
 # to live.
@@ -122,6 +131,38 @@ gone() {
 # A subshell has a RANDOM of its own, so the seed's draws are all made here.
 any_worker() { if ((RANDOM % 2)); then node=$worker; else node=$worker2; fi; }
 
+# state DIR keeps in OUT_DIR/DIR what an added block must not change.
+state() {
+  local k n
+  mkdir -p "$out/$1"
+  for k in endpointownerships resourceslices relayepochs; do
+    "${kubectl[@]}" get "$k" -o json >"$out/$1/$k.json"
+  done
+  "${kubectl[@]}" get pods -A -o json | jq '.items |= map(select(.metadata.namespace | startswith("voip-ns")))' >"$out/$1/pods.json"
+  for n in "$worker" "$worker2"; do
+    # shellcheck disable=SC2016 # the node's shell expands it
+    "$runtime" exec "$n" sh -c 'for f in /var/lib/dra-voip/claims/*/endpoint.json; do [ ! -e "$f" ] || sha256sum "$f"; done'
+  done >"$out/$1/endpoints.txt"
+}
+
+# add_block NODE has the planner add a block to NODE's record, twice, as an
+# administrator who runs it again would.
+add_block() {
+  local d=additions/$((++adds)) record block i
+  record=$("${kubectl[@]}" get endpointownerships -o json | jq -r --arg n "$1" '.items[] | select(.spec.owners[-1].nodeName == $n) | .metadata.name')
+  state "$d/before"
+  "$bin/m04" plan "$out/$d/before/endpointownerships.json" "$record" >"$out/$d/plan.json"
+  block=$(jq -r '.records[0].blocks[-1].name' "$out/$d/plan.json")
+  echo "$block" >"$out/$d/block.txt"
+  for i in 1 2; do
+    plan add-block -plan "$out/$d/plan.json" -record "$record" -witness-source kamailio || stuck "run $i of add-block failed"
+  done
+  try 60 "Available block $block" available "$1" "$block"
+  "${kubectl[@]}" get endpointownership "$record" -o json >"$out/$d/record.json"
+  "$root/hack/kind/nft.sh" "$1" "$out/$d/record.json" >/dev/null
+  state "$d/after"
+}
+
 # Each fault_F puts fault F on; each heal_F brings the cluster back after it.
 fault_pod_delete() { end delete "$RANDOM"; }
 fault_pod_evict() { end evict "$RANDOM"; }
@@ -147,6 +188,50 @@ heal_node_drain() {
     xargs -r "${kubectl[@]}" delete relaydrain
   "${kubectl[@]}" uncordon "$drained"
   start "$drained"
+}
+
+reopened() {
+  "${kubectl[@]}" get controlterm kamailio-0 -o json |
+    jq -e --arg i "$incarnation" '.status.incarnation != $i and .status.admission == "Open"'
+}
+fault_kamailio_restart() {
+  incarnation=$("${kubectl[@]}" get controlterm kamailio-0 -o jsonpath='{.status.incarnation}')
+  # shellcheck disable=SC2016 # the node's shell expands it
+  "$runtime" exec "$name-control-plane" sh -c 'crictl stop --timeout 10 "$(crictl ps -q --name "^kamailio$")"'
+}
+# heal_kamailio_restart replaces every relay and its block, which no
+# evidence of the new Kamailio can free.
+heal_kamailio_restart() {
+  local old=("${live[@]}") r node block record
+  try 120 "Kamailio that is open again" reopened
+  try 60 "read-back of every set" acked
+  for r in "${old[@]}"; do
+    read -r _ _ _ node _ <<<"$r"
+    add_block "$node"
+    start "$node"
+  done
+  for r in "${old[@]}"; do end drain 0; done
+  gone
+  for r in "${old[@]}"; do
+    read -r _ _ _ node block <<<"$r"
+    quarantined "$node" "$block" >/dev/null || continue
+    record=$(record_of "$block")
+    plan retire -record "$record" -block "$block" -witness-source kamailio || stuck "retire of $block failed"
+    try 60 "Retired block $block" retired "$record" "$block"
+  done
+}
+
+fault_block_add() {
+  local node
+  any_worker
+  grown=$node
+  add_block "$grown"
+}
+heal_block_add() {
+  local n=$RANDOM # drawn in any case, as the scheduler decides how many relays there are
+  start "$grown"
+  if ((${#live[@]} > 3)); then end drain "$n"; fi
+  gone
 }
 
 # place PAIR SECONDS SETTLED has pair PAIR of the UAs call in the background.
@@ -266,10 +351,10 @@ leftovers() {
 
 g2_up 6
 (cd "$root" && CGO_ENABLED=0 go build -o "$bin/ngquery" ./test/media/cmd/ngquery && go build -o "$bin/g2-path" ./test/e2e/g2/cmd/path &&
-  go build -o "$bin/soak" ./test/e2e/g2/soak/cmd/soak &&
+  go build -o "$bin/m04" ./test/e2e/g2/m04/cmd/m04 && go build -o "$bin/soak" ./test/e2e/g2/soak/cmd/soak &&
   go build -o "$bin/dra-voip-plan" ./cmd/dra-voip-plan)
 "$runtime" cp "$bin/ngquery" "$name-control-plane:/usr/local/bin/ngquery"
-mkdir -p "$out"/{calls,relays,node-logs}
+mkdir -p "$out"/{calls,relays,node-logs,additions}
 : >"$out/stuck.txt"
 "${kubectl[@]}" get relayepochs --watch --output-watch-events -o json >"$out/epochs-watch.json" &
 watcher=("$!")
@@ -286,7 +371,7 @@ done
 relays=()
 
 RANDOM=$DEMO_SEED
-faults=(pod-delete pod-evict node-drain)
+faults=(pod-delete pod-evict node-drain kamailio-restart block-add)
 end=$((SECONDS + soak))
 while ((SECONDS < end)); do
   for ((i = ${#faults[@]} - 1; i > 0; i--)); do
