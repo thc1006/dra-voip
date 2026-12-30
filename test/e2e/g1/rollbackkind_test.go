@@ -32,7 +32,7 @@ import (
 	resourceapi "k8s.io/api/resource/v1"
 )
 
-var upgradeBase = flag.String("upgrade-base", "", "the commit whose chart and images TestUpgradeRollback installs first")
+var upgradeBase = flag.String("upgrade-base", "", "the commit whose chart and images the tests of an upgrade install first")
 
 // TestUpgradeRollback installs the chart and images of -upgrade-base on
 // kind with a relay on each worker, then applies HEAD's CRDs, upgrades to
@@ -42,6 +42,40 @@ var upgradeBase = flag.String("upgrade-base", "", "the commit whose chart and im
 // ended. A failed run keeps its snapshots, logs and helm history in
 // -evidence, if set.
 func TestUpgradeRollback(t *testing.T) {
+	k, want, head := baseRun(t)
+	for _, s := range []struct {
+		name   string
+		args   []string
+		images []string
+	}{
+		{"upgrade", upgradeTo(head), head},
+		{"rollback", []string{"rollback", "dra-voip", "1", "--wait", "--timeout", "5m"}, k.c.Images},
+		{"second upgrade", upgradeTo(head), head},
+	} {
+		if out, err := k.c.Helm(s.args...); err != nil {
+			t.Fatalf("%s: %v: %s", s.name, err, out)
+		}
+		var got served
+		if _, ok := kind.WaitFor(180*time.Second, func() bool { got = k.serving(); return got.equal(want) }); !ok {
+			k.snapshot(s.name)
+			t.Errorf("after the %s: relays %v and blocks %v, want %v and %v", s.name, got.relays, got.blocks, want.relays, want.blocks)
+		}
+		k.podsRan(s.name, s.images)
+	}
+}
+
+// upgradeTo returns the arguments of a helm upgrade to HEAD's chart with images.
+func upgradeTo(images []string) []string {
+	return []string{"upgrade", "dra-voip", "deployments/helm/dra-voip", "--reset-then-reuse-values", "--wait", "--timeout", "5m",
+		"--set", "images.node=" + images[0], "--set", "images.controller=" + images[1],
+		"--set", "relay.image=" + images[2], "--set", "relay.rtpengineImage=" + images[3]}
+}
+
+// baseRun installs the chart and images of -upgrade-base with values on kind,
+// runs a relay on each worker, and then applies HEAD's CRDs. It returns what
+// the cluster serves and HEAD's images there. The run's Root is HEAD's.
+func baseRun(t *testing.T, values ...string) (k *caseRun, want served, head []string) {
+	t.Helper()
 	if *upgradeBase == "" {
 		t.Fatal("no -upgrade-base")
 	}
@@ -64,7 +98,7 @@ func TestUpgradeRollback(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	head := images(t, root)
+	recs := images(t, root)
 	// The base runs HEAD's RTPengine image, which its record names.
 	rec, err := os.ReadFile(filepath.Join(root, "_output", "images", "rtpengine.json"))
 	if err == nil {
@@ -78,10 +112,10 @@ func TestUpgradeRollback(t *testing.T) {
 	}
 	dir := t.TempDir()
 	if *evidence != "" {
-		dir = filepath.Join(*evidence, "TestUpgradeRollback")
+		dir = filepath.Join(*evidence, t.Name())
 	}
-	c := kind.NewCluster(t, base, t.TempDir(), images(t, base), *inventorySeed)
-	k := &caseRun{t: t, c: c, r: &VariantRun{}, dir: dir}
+	c := kind.NewCluster(t, base, t.TempDir(), images(t, base), *inventorySeed, values...)
+	k = &caseRun{t: t, c: c, r: &VariantRun{}, dir: dir}
 	// Cleanups run last first, so this one runs before the cluster's delete.
 	t.Cleanup(func() {
 		if t.Failed() {
@@ -89,11 +123,11 @@ func TestUpgradeRollback(t *testing.T) {
 		}
 	})
 	k.inventory()
-	want := k.relayOnEach()
+	want = k.relayOnEach()
 	t.Logf("before the upgrade: relays %v, blocks %v", want.relays, want.blocks)
 
-	d, err := kind.LoadImages(t.Context(), root, c.Runtime, c.Name, head)
-	if err != nil {
+	c.Root = root
+	if head, err = kind.LoadImages(t.Context(), root, c.Runtime, c.Name, recs); err != nil {
 		t.Fatal(err)
 	}
 	// Helm upgrades no CRDs, so the rollback keeps HEAD's.
@@ -102,28 +136,7 @@ func TestUpgradeRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("make apply-crds: %s", out)
-	upgrade := []string{"upgrade", "dra-voip", filepath.Join(root, "deployments", "helm", "dra-voip"), "--reset-then-reuse-values",
-		"--wait", "--timeout", "5m", "--set", "images.node=" + d[0], "--set", "images.controller=" + d[1],
-		"--set", "relay.image=" + d[2], "--set", "relay.rtpengineImage=" + d[3]}
-	for _, s := range []struct {
-		name   string
-		args   []string
-		images []string
-	}{
-		{"upgrade", upgrade, d},
-		{"rollback", []string{"rollback", "dra-voip", "1", "--wait", "--timeout", "5m"}, c.Images},
-		{"second upgrade", upgrade, d},
-	} {
-		if out, err := c.Helm(s.args...); err != nil {
-			t.Fatalf("%s: %v: %s", s.name, err, out)
-		}
-		var got served
-		if _, ok := kind.WaitFor(180*time.Second, func() bool { got = k.serving(); return got.equal(want) }); !ok {
-			k.snapshot(s.name)
-			t.Errorf("after the %s: relays %v and blocks %v, want %v and %v", s.name, got.relays, got.blocks, want.relays, want.blocks)
-		}
-		k.podsRan(s.name, s.images)
-	}
+	return k, want, head
 }
 
 // relayOnEach runs relay-1 and relay-2 in voip-ns1, one on each worker, and
