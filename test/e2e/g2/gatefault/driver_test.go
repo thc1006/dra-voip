@@ -560,6 +560,9 @@ relay_epoch u9
 	}{
 		{"M10", "GATEFAULT_CASE=M10 GATEFAULT_VARIANT=planned GATEFAULT_ARM=1", "", m10, false},
 		{"M10 not passed", "GATEFAULT_CASE=M10 GATEFAULT_VARIANT=planned GATEFAULT_ARM=1", "judged_rc=1", m10, true},
+		// What was read of R's journal is not kept as the whole.
+		{"M10 with a cut read of R's journal", "GATEFAULT_CASE=M10 GATEFAULT_VARIANT=planned GATEFAULT_ARM=1",
+			`fake_runtime() { [[ $* != *ng.journal ]] || { printf jour; return 1; }; node_sh "$2" "${*:3}"; }`, strings.TrimSuffix(m10, "gatefault judge M10\n"), true},
 		{"M10 control", "GATEFAULT_CASE=M10 GATEFAULT_VARIANT=planned GATEFAULT_ARM=0", "judged_rc=1", "leaks\n" + captures + `m10_a
 x_start 1
 x_start 2
@@ -637,7 +640,14 @@ run_case`
 			if done := strings.HasSuffix(string(b), "done\n"); done == tc.fails || (err != nil) != tc.fails {
 				t.Fatalf("run_case = %v, want it to fail: %t, and else to end with done:\n%s", err, tc.fails, b)
 			}
-			for name, want := range map[string]string{"calls": tc.want, "fault-hits.log": "hit\n", "ng.journal": "journal\n"} {
+			files := map[string]string{"calls": tc.want, "fault-hits.log": "hit\n", "ng.journal": "journal\n"}
+			if strings.Contains(tc.setup, "fake_runtime()") {
+				delete(files, "ng.journal")
+				if kept, _ := filepath.Glob(filepath.Join(out, "ng.journal*")); kept != nil {
+					t.Errorf("a cut read of R's journal left %q", kept)
+				}
+			}
+			for name, want := range files {
 				if b, err := os.ReadFile(filepath.Join(out, name)); err != nil || string(b) != want {
 					t.Errorf("%s = %v\n%swant\n%s", name, err, b, want)
 				}
