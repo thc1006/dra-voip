@@ -66,9 +66,10 @@ func (e *Executor) putOff(s v1alpha1.SetAuthoritySpec, incarnation string) {
 // not answer a command: with ping_interval 0 nothing else enables it for
 // the calls it already carries. It disables for good an enabled member when
 // neither the record nor a spec that Apply would take makes its set
-// available. It first writes the rows of the set database and removes the
-// members that no SetAuthority of list, all there are, names. While the
-// record is lost it only writes the rows, with no set available.
+// available. It first writes the rows of the set database, removes the
+// members that no SetAuthority of list, all there are, names, and reloads
+// an open Kamailio for a row it lacks. While the record is lost it only
+// writes the rows, with no set available.
 func (e *Executor) Reenable(ctx context.Context, list []v1alpha1.SetAuthority) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -82,14 +83,20 @@ func (e *Executor) Reenable(ctx context.Context, list []v1alpha1.SetAuthority) e
 	// Without nodes, writeRows takes every set for one that Kamailio lacks.
 	nodes, showErr := e.show(ctx)
 	rows, rowsErr := e.db.Rows(ctx)
+	waits := false
 	if rowsErr == nil {
-		_, rowsErr = e.writeRows(ctx, rec, rows, nodes, list)
+		waits, rowsErr = e.writeRows(ctx, rec, rows, nodes, list, false)
 	}
 	if err := errors.Join(err, showErr); err != nil {
 		return errors.Join(err, rowsErr)
 	}
 	if rowsErr == nil {
 		reloaded, err := e.dropRows(ctx, rec, missed, rows, nodes, list)
+		// Apply reloads for no set without a SetAuthority.
+		if !reloaded && waits && !rec.Closed && !rec.TermBehind {
+			rerr := e.reload(ctx, rec)
+			reloaded, err = rerr == nil, errors.Join(err, rerr)
+		}
 		if reloaded {
 			// Kamailio may have reloaded, so nodes is out of date.
 			return err
