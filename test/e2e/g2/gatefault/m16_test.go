@@ -117,7 +117,8 @@ func (k *Kept) given() {
 }
 
 func m16(l Lost) []g1.Observation {
-	l.Hit = hitFirst(l.Hit, l.Journal, l.Call)
+	l.Fired = l.hit()
+	l.Hit = hitFirst(l.Hit, l.Journal, l.JournalCut, l.Call)
 	return l.rows()
 }
 
@@ -153,9 +154,21 @@ func TestM16(t *testing.T) {
 			l.Journal = append(l.Journal, journal.Record{Seq: 5, Kind: journal.Request, CallID: "x2"})
 		}},
 		{"journal cut", "INVALID", "journal cut", func(l *Lost) { l.Journal, l.JournalCut = l.Journal[:1], errJournalCut }},
-		{"reply journaled, journal cut", "FAIL", "Reply for x1: true", func(l *Lost) {
+		{"reply journaled, journal cut", "INVALID", "may have hit an offer after the first of call x1", func(l *Lost) {
 			l.Journal, l.JournalCut = l.Journal[:2], errJournalCut
 			l.Journal[1].Kind = journal.Reply
+		}},
+		{"reply journaled, journal cut, block given out", "FAIL", "claim relay-4-claim got b1", func(l *Lost) {
+			l.Journal, l.JournalCut = l.Journal[:2], errJournalCut
+			l.Journal[1].Kind = journal.Reply
+			l.given()
+		}},
+		{"reply journaled, journal cut, container not ended", "FAIL", "R's relay container did not end", func(l *Lost) {
+			l.Journal, l.JournalCut, l.Relay.State.Terminated = l.Journal[:2], errJournalCut, nil
+			l.Journal[1].Kind = journal.Reply
+		}},
+		{"reply journaled before its Unknown, journal cut", "FAIL", "Reply for x1: true", func(l *Lost) {
+			l.Journal, l.JournalCut = slices.Insert(l.Journal[:2], 1, journal.Record{Kind: journal.Reply, ID: "h-2-11-o", CallID: "x1"}), errJournalCut
 		}},
 		{"no unknown, journal cut after its end", "FAIL", "Unknown for x1: false", func(l *Lost) {
 			l.Journal[1].Kind, l.JournalCut = journal.NotSent, errJournalCut

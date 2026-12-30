@@ -44,7 +44,7 @@ func replaced() Replaced {
 }
 
 func m17(r Replaced) []g1.Observation {
-	r.Hit = hitFirst(r.Hit, r.Journal, r.Call)
+	r.Hit = hitFirst(r.Hit, r.Journal, r.JournalCut, r.Call)
 	return r.rows()
 }
 
@@ -78,6 +78,9 @@ func TestM17(t *testing.T) {
 		{"not ended", "FAIL", "does not end with", func(r *Replaced) { r.Journal = r.Journal[:3] }},
 		{"another call", "FAIL", "does not end with", func(r *Replaced) { r.Journal[2].CallID = "x2" }},
 		{"journal cut", "INVALID", "journal cut", func(r *Replaced) { r.Journal, r.JournalCut = r.Journal[:3], errJournalCut }},
+		{"reply journaled, journal cut", "INVALID", "may have hit an offer after the first of call x1", func(r *Replaced) {
+			r.Journal[1].Kind, r.Journal, r.JournalCut = journal.Reply, r.Journal[:2], errJournalCut
+		}},
 		{"another call, journal cut after its end", "FAIL", "does not end with", func(r *Replaced) { r.Journal[2].CallID, r.JournalCut = "x2", errJournalCut }},
 		{"container running", "FAIL", "did not end", func(r *Replaced) { r.Relay.State.Terminated = nil }},
 		{"second RTPengine", "FAIL", "2 rtpengine started", func(r *Replaced) { r.Started = 2 }},

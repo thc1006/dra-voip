@@ -89,7 +89,7 @@ func (k *Killed) unkilled() {
 }
 
 func ng05(k Killed) []g1.Observation {
-	k.Hit = hitFirst(k.Hit, k.Journal, k.Call)
+	k.Hit = hitFirst(k.Hit, k.Journal, k.JournalCut, k.Call)
 	return k.rows()
 }
 
@@ -126,7 +126,14 @@ func TestNG05(t *testing.T) {
 		{"other connection", "FAIL", "another connection", func(k *Killed) { k.Segments[3].Src = netip.MustParseAddrPort("127.0.0.1:40001") }},
 		{"reply journaled", "FAIL", "Reply for x1", func(k *Killed) { k.Journal[1].Kind = journal.Reply }},
 		{"journal cut", "INVALID", "journal cut", func(k *Killed) { k.JournalCut = errJournalCut }},
-		{"reply journaled, journal cut", "FAIL", "Reply for x1", func(k *Killed) { k.Journal[1].Kind, k.JournalCut = journal.Reply, errJournalCut }},
+		{"reply journaled, journal cut", "INVALID", "may have hit an offer after the first of call x1", func(k *Killed) {
+			k.Journal[1].Kind, k.Journal, k.JournalCut = journal.Reply, k.Journal[:2], errJournalCut
+		}},
+		{"reply journaled, journal cut, container running", "FAIL", "R's relay container did not end", func(k *Killed) {
+			k.Journal[1].Kind, k.Journal, k.JournalCut = journal.Reply, k.Journal[:2], errJournalCut
+			k.Relay.State.Terminated = nil
+		}},
+		{"reply journaled, journal cut after its end", "FAIL", "Reply for x1", func(k *Killed) { k.Journal[1].Kind, k.JournalCut = journal.Reply, errJournalCut }},
 		{"X unknown", "INVALID", unknownX, func(k *Killed) { k.Call = "" }},
 		{"X unknown, second RTPengine", "FAIL", "2 rtpengine started", func(k *Killed) { k.Call, k.Started = "", 2 }},
 		{"journal without X", "INVALID", "no request of x1", func(k *Killed) {

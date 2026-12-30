@@ -162,7 +162,7 @@ func writeJournal(t *testing.T, name string, size int64, records ...journal.Reco
 }
 
 // Each case reads its journal for that: a kind run whose journal has X
-// answered before a later offer is Unknown.
+// answered before a later offer is Unknown, or before it is cut.
 func TestAnsweredByRKindRun(t *testing.T) {
 	for run, judge := range map[string]func(string) ([]g1.Observation, error){"m16": M16, "ng05": NG05, "m17": M17} {
 		dir := kindRun(t, run)
@@ -171,14 +171,25 @@ func TestAnsweredByRKindRun(t *testing.T) {
 			t.Fatal(err)
 		}
 		name := filepath.Join(dir, "ng.journal")
-		if err := os.Remove(name); err != nil {
-			t.Fatal(err)
+		records := []journal.Record{{Kind: journal.Request, ID: "h-2-1-o", CallID: x},
+			{Kind: journal.Reply, ID: "h-2-1-o", CallID: x, Result: "ok"}, {Kind: journal.Unknown, ID: "h-3-1-o", CallID: x}}
+		for n, want := range map[int]string{3: "the fault did not hit the first offer of call " + x, 2: "the fault may have hit an offer after the first of call " + x} {
+			if err := os.Remove(name); err != nil {
+				t.Fatal(err)
+			}
+			writeJournal(t, name, 1<<14, records[:n]...)
+			obs, err := judge(dir)
+			if err != nil || obs[0].Result != "void" || !strings.Contains(fmt.Sprint(obs[0].Reasons), want) {
+				t.Errorf("%s, %d records: %+v, %v; want gatefault-hits void with %q", run, n, obs, err, want)
+			}
 		}
-		writeJournal(t, name, 1<<14, journal.Record{Kind: journal.Request, ID: "h-2-1-o", CallID: x},
-			journal.Record{Kind: journal.Reply, ID: "h-2-1-o", CallID: x, Result: "ok"}, journal.Record{Kind: journal.Unknown, ID: "h-3-1-o", CallID: x})
-		obs, err := judge(dir)
-		if err != nil || obs[0].Result != "void" || !strings.Contains(fmt.Sprint(obs[0].Reasons), "the fault did not hit the first offer of call "+x) {
-			t.Errorf("%s: %+v, %v; want gatefault-hits void, as the fault did not hit the first offer of %s", run, obs, err, x)
+		if run != "m16" {
+			continue
+		}
+		// The lost reply ends R whichever offer it was of.
+		rewrite(t, filepath.Join(dir, "node.log"), `"from":"Serving","to":"Quarantined"`, `"from":"Serving","to":"Cleaning"`)
+		if obs, _ := judge(dir); !slices.Contains(kinds(obs), "m16-quarantined fail") {
+			t.Errorf("m16, R's block cleaned: %q, want m16-quarantined fail", kinds(obs))
 		}
 	}
 }

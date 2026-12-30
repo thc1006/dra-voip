@@ -123,28 +123,40 @@ func misfired(hits, want []string) []string {
 }
 
 // hitFirst is o, gatefault-hits, of a fault that must hit the first offer
-// of call. It is void when the fault hit a later one.
-func hitFirst(o g1.Observation, records []journal.Record, call string) g1.Observation {
-	if why := answeredFirst(records, call); o.Result == "holds" && why != "" {
+// of call. It is void when the fault hit a later one, or may have.
+func hitFirst(o g1.Observation, records []journal.Record, cut error, call string) g1.Observation {
+	if why := answeredFirst(records, cut, call); o.Result == "holds" && why != "" {
 		return g1.NewObservation(o.Kind, nil, []string{why})
 	}
 	return o
 }
 
-// answeredFirst says that R, whose journal is records, had answered the
-// first offer of call, ok or not, before a later offer was Unknown, or
-// returns "". The journal has the order; its records have no time.
-func answeredFirst(records []journal.Record, call string) string {
+// answeredFirst says why the fault did not hit the first offer of call, or
+// may not have: R answered that offer, ok or not, and then a later one is
+// Unknown, or records, whole if cut is nil, are cut. Else it returns "". The
+// journal has the order; its records have no time.
+func answeredFirst(records []journal.Record, cut error, call string) string {
 	first := firstOfferID(records, call)
 	i := slices.IndexFunc(records, func(r journal.Record) bool {
 		return (r.Kind == journal.Reply || r.Kind == journal.Unknown) && r.ID == first
 	})
-	if first == "" || i < 0 || records[i].Kind == journal.Unknown || !slices.ContainsFunc(records[i:], func(r journal.Record) bool {
-		return r.Kind == journal.Unknown && r.ID != first && strings.HasSuffix(r.ID, "-o")
-	}) {
+	if first == "" || i < 0 || records[i].Kind == journal.Unknown {
 		return ""
 	}
-	return fmt.Sprintf("the fault did not hit the first offer of call %s, which R had answered with %q", call, records[i].Result)
+	var own, later bool
+	for _, r := range records[i:] {
+		if r.Kind == journal.Unknown {
+			own = own || r.ID == first
+			later = later || r.ID != first && strings.HasSuffix(r.ID, "-o")
+		}
+	}
+	switch {
+	case later:
+		return fmt.Sprintf("the fault did not hit the first offer of call %s, which R had answered with %q", call, records[i].Result)
+	case !own && !g2.ReadToEnd(records, cut):
+		return fmt.Sprintf("the fault may have hit an offer after the first of call %s, which R had answered with %q: %v", call, records[i].Result, cut)
+	}
+	return ""
 }
 
 // firstOfferID returns the ID of the first request of call in records, or "".

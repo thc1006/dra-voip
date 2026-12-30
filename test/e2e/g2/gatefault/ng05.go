@@ -163,7 +163,7 @@ func (k Killed) hit() bool {
 		return false
 	}
 	_, held := At(k.Hold, "hit "+k.Point)
-	return k.Kept.hit() || held && g2.ReadToEnd(k.Journal, k.JournalCut) && answeredFirst(k.Journal, k.Call) == ""
+	return k.Kept.hit() || held && g2.ReadToEnd(k.Journal, k.JournalCut) && answeredFirst(k.Journal, k.JournalCut, k.Call) == ""
 }
 
 // replied adds a Reply for X in R's journal to f, and why the journal may
@@ -260,6 +260,6 @@ func readKilled(dir, point string) (Killed, error) {
 	if k.Kept, err = readKept(dir); err != nil {
 		return Killed{}, err
 	}
-	k.Hit = hitFirst(Hits(dir, point+" pause"), k.Journal, k.Call)
+	k.Hit = hitFirst(Hits(dir, point+" pause"), k.Journal, k.JournalCut, k.Call)
 	return k, nil
 }
