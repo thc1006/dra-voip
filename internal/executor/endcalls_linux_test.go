@@ -217,6 +217,35 @@ func TestEndCallsWaits(t *testing.T) {
 	})
 }
 
+// A call ended by RPC before an answer is Done once it leaves the list,
+// 128 s after the RPC.
+func TestEndCallsRPCLingers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e, ctl, api := ender(t)
+		ctl.reply["dlg.list"] = []binrpc.Value{endDialog(2, 2, tuple7)}
+		api.set.Spec.Revision, api.set.Spec.EndCalls = 5, 1
+		if err := e.Apply(t.Context(), 7); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(8 * time.Second)
+		round(t, e)
+		checkEnds(t, ctl, "tm.cancel c2 007", "dlg.end_dlg 1 2")
+		ctl.reply["dlg.list"] = []binrpc.Value{endDialog(5, 2, tuple7)}
+		for range 128 {
+			time.Sleep(time.Second)
+			round(t, e)
+		}
+		if st := status(t, e); st.Result != "InProgress" {
+			t.Errorf("status %+v with the call listed, want InProgress", st)
+		}
+		ctl.reply["dlg.list"] = nil
+		round(t, e)
+		if st := status(t, e); st.Result != "Done" || st.Ended != 1 {
+			t.Errorf("status %+v, want Done with one ended", st)
+		}
+	})
+}
+
 // A dlg.end_dlg that failed is sent again; a tm.cancel whose transaction
 // is gone is done, and one with another fault 400 is sent again.
 func TestEndCallsRetry(t *testing.T) {
@@ -298,7 +327,7 @@ func TestEndCallsMarkStays(t *testing.T) {
 	}
 }
 
-// A call still up 110 s on makes the request Incomplete, and the mark
+// A call still up at endBound makes the request Incomplete, and the mark
 // stays for Kamailio's short timeout.
 func TestEndCallsTimedOut(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -308,15 +337,15 @@ func TestEndCallsTimedOut(t *testing.T) {
 		if err := e.Apply(t.Context(), 7); err != nil {
 			t.Fatal(err)
 		}
-		time.Sleep(109 * time.Second)
+		time.Sleep(endBound - time.Second)
 		round(t, e)
 		if st := status(t, e); st.Result != "InProgress" {
-			t.Errorf("status at 109 s %+v, want InProgress", st)
+			t.Errorf("status a second before endBound %+v, want InProgress", st)
 		}
 		time.Sleep(time.Second)
 		round(t, e)
 		if st := status(t, e); st.Result != "Incomplete" || st.Reason != "TimedOut" || st.Established != 1 || ctl.tables["endc"][tuple7] != "1" {
-			t.Errorf("status at 110 s %+v, endc %v; want Incomplete, TimedOut, one established, and the mark", st, ctl.tables["endc"])
+			t.Errorf("status at endBound %+v, endc %v; want Incomplete, TimedOut, one established, and the mark", st, ctl.tables["endc"])
 		}
 	})
 }
@@ -348,7 +377,7 @@ func endedUnread(t *testing.T) (*Executor, *fakeCtl) {
 func TestEndCallsTimedOutNoneUp(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		e, ctl := endedUnread(t)
-		time.Sleep(110 * time.Second)
+		time.Sleep(endBound)
 		e.mu.Lock()
 		r, _ := e.load()
 		_, err := e.endRound(t.Context(), &r, 7)
@@ -364,7 +393,7 @@ func TestEndCallsTimedOutNoneUp(t *testing.T) {
 func TestEndCallsBoundKeepsMark(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		e, ctl := endedUnread(t)
-		for range 110 {
+		for range endBound / time.Second {
 			time.Sleep(time.Second)
 			_ = e.EndCalls(t.Context())
 		}
@@ -502,7 +531,7 @@ func TestEndCallsLaterRounds(t *testing.T) {
 	})
 }
 
-// A request whose set never closes for a read is Incomplete 110 s on.
+// A request whose set never closes for a read is Incomplete at endBound.
 func TestEndCallsUnreadTimedOut(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		e, ctl, api := ender(t)
@@ -511,7 +540,7 @@ func TestEndCallsUnreadTimedOut(t *testing.T) {
 		if err := e.Apply(t.Context(), 7); err != nil {
 			t.Fatal(err)
 		}
-		for range 110 {
+		for range endBound / time.Second {
 			time.Sleep(time.Second)
 			if err := e.reconcile(t.Context()); err != nil {
 				t.Fatal(err)
@@ -719,14 +748,14 @@ func TestEndCallsMarkOnlyInIncarnation(t *testing.T) {
 }
 
 // A request whose mark never reads back, so that Apply never acknowledges
-// its revision, is Incomplete 110 s on.
+// its revision, is Incomplete at endBound.
 func TestEndCallsUnackedTimedOut(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		e, ctl, api := ender(t)
 		onCall(ctl, "htable.sets endc", func() { ctl.lose = true })
 		api.set.Spec.Revision, api.set.Spec.EndCalls = 5, 1
 		// The first tick begins it.
-		for range 111 {
+		for range endBound/time.Second + 1 {
 			time.Sleep(time.Second)
 			_ = e.reconcile(t.Context())
 		}
@@ -919,12 +948,12 @@ func TestEndCallsRelayHoldsBound(t *testing.T) {
 			t.Fatal(err)
 		}
 		begun := api.set.Status.EndCalls
-		time.Sleep(109 * time.Second)
+		time.Sleep(endBound - time.Second)
 		if err := e.reconcile(t.Context()); err != nil {
 			t.Fatal(err)
 		}
 		if st := api.set.Status.EndCalls; st != begun {
-			t.Errorf("status at 109 s %+v, want %+v as at the first round", st, begun)
+			t.Errorf("status a second before endBound %+v, want %+v as at the first round", st, begun)
 		}
 		time.Sleep(time.Second)
 		if err := e.reconcile(t.Context()); err != nil {

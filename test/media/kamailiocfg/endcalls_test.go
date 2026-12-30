@@ -20,6 +20,8 @@ package kamailiocfg_test
 
 import (
 	"bytes"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -137,5 +139,65 @@ func TestG2ExecutorEndCalls(t *testing.T) {
 		if r := <-otherCallee.got; bytes.HasPrefix(r.b, []byte("BYE ")) {
 			t.Errorf("the callee of the call through set 8 got\n%s", r.b)
 		}
+	}
+}
+
+// TestG2ExecutorEndCallsSilent ends calls whose callees do not cooperate.
+// A forked call whose second branch answered neither the INVITE nor the
+// CANCEL ends by RPC, 8 s after the cancel: the caller gets 480 and a 2xx
+// of that branch after it is dropped. A callee that never answers its BYE
+// does not keep the request from Done.
+func TestG2ExecutorEndCallsSilent(t *testing.T) {
+	m := newNGModel(t)
+	k := startCfg(t, forkCfg, uaList, m.sock(7))
+	sas := authorities{endSet(7, m, "claim-7", testEpoch)}
+	sas[0].Spec.Candidate = true
+	epochs := registrable(sas...)
+	e := k.executor(executor.Kube{SetAuthorities: sas, RelayEpochs: epochs, EndpointOwnerships: owned("127.0.0.1", sas), Warn: event, Note: event})
+	r, err := e.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	epochs[0].Status.Kamailio = v1alpha1.RelayKamailioStatus{Registered: true, Token: r.Incarnation}
+
+	caller, first, second := newUA(t, "", ""), newRawUA(t), newRawUA(t)
+	k.kamcmd("htable.sets", "fork", "s:sip:callee@"+first.addr, "s:sip:callee@"+second.addr)
+	ring := ringing(t, k, "silent-branch", caller, first)
+	silent := second.next(t, "INVITE ")
+	upCaller, upCallee := newUA(t, "", ""), newRawUA(t)
+	answered(t, k, "silent-bye", upCaller, upCallee)
+
+	apply(t, e, sas, 0, func(s *v1alpha1.SetAuthoritySpec) { s.Candidate, s.Drained, s.EndCalls = false, true, 1 })
+	upCallee.next(t, "BYE ")
+	upCaller.next(t, "BYE")
+	first.reply(first.next(t, "CANCEL "), "200 OK", "")
+	first.reply(ring, "487 Request Terminated", "")
+
+	told := false
+	for deadline := time.Now().Add(3 * time.Minute); sas[0].Status.EndCalls.Result == "InProgress"; time.Sleep(time.Second) { //nolint:forbidigo // poll interval
+		if time.Now().After(deadline) {
+			t.Fatalf("end of calls still in progress after 3 minutes: %+v", sas[0].Status.EndCalls)
+		}
+		if err := e.EndCalls(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if r, err := e.Load(); err != nil {
+			t.Fatal(err)
+		} else if !told && slices.ContainsFunc(slices.Collect(maps.Values(r.Ends[7].Dialogs)), func(d executor.Ending) bool { return d.Unanswered }) {
+			caller.next(t, "SIP/2.0 480")
+			second.reply(silent, "200 OK", answerSDP)
+			k.dropped("silent-branch")
+			told = true
+		}
+	}
+	if !told {
+		t.Error("the forked call ended without the RPC")
+	}
+	if st := sas[0].Status.EndCalls; st.Result != "Done" || st.Ended != 2 || st.CallerNotTold != 0 {
+		t.Errorf("status %+v, want Done with 2 calls ended", st)
+	}
+	noFinal(t, caller)
+	for _, call := range []string{"silent-branch", "silent-bye"} {
+		m.noSession(t, call, 5*time.Second)
 	}
 }

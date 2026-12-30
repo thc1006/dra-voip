@@ -329,11 +329,10 @@ func (e *Executor) EndCalls(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// endBound is how long an end of calls may take: the INVITE transaction of
-// a call ended before an answer outlives its dialog by up to 64 s, and one
-// revived then gets 4 s and a BYE transaction of up to 32 s, after the 8 s
-// a callee may ignore the cancel; two rounds more.
-const endBound = 110 * time.Second
+// endBound is how long an end of calls may take. A callee may ignore the
+// cancel for 8 s, and Kamailio 6.1 lists a call that dlg.end_dlg then ends
+// for 128 s more. The rest is for rounds that fail.
+const endBound = 150 * time.Second
 
 // settle counts end's calls in dialogs, the tuple's read at now, gives the
 // result and reports whether a call is up. Once each call it acted on has
