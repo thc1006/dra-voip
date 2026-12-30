@@ -697,7 +697,9 @@ func (n *Node) writeBack(ctx context.Context) error {
 // earlier start stored them, then the initialization's relaxation.
 func (n *Node) initialize(ctx context.Context, incarnation int64, blocks []endpoint.Block) error {
 	err := n.Ledger.update(ctx, func(tx *ledgerTx) error {
-		if _, err := tx.tx.Gen(n.Record); err == nil {
+		if _, ok, err := tx.gen(); err != nil {
+			return err
+		} else if ok {
 			// Initializations that failed before their CAS took
 			// generations that were never written.
 			return tx.dropUnsynced()

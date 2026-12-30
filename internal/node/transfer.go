@@ -42,13 +42,15 @@ func (n *Node) transfer(ctx context.Context, eo *v1alpha1.EndpointOwnership) err
 	}
 	inc := eo.Spec.Owners[len(eo.Spec.Owners)-1].Incarnation
 	err = n.Ledger.update(ctx, func(tx *ledgerTx) error {
-		g, err := tx.tx.Gen(n.Record)
+		g, ok, err := tx.gen()
 		switch {
-		case err == nil && g.Incarnation == uint64(inc):
+		case err != nil:
+			return err
+		case ok && g.Incarnation == uint64(inc):
 			// An earlier start made it; its failed initializations took
 			// generations that were never written.
 			return tx.dropUnsynced()
-		case err == nil:
+		case ok:
 			if err := tx.tx.ArchiveRecord(n.Record); err != nil {
 				return err
 			}
