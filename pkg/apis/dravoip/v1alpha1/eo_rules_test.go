@@ -17,6 +17,7 @@ limitations under the License.
 package v1alpha1
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -38,6 +39,7 @@ const (
 	msgOwners    = "owners can only be appended"
 	msgUnretire  = "retired cannot be undone"
 	msgAckDown   = "conflictAck cannot decrease"
+	msgClaims    = "the owners hold at most 4096 retiredClaimUIDs in all"
 	msgOwnerList = "owners must start with enroll or reenroll and never go down in incarnation; " +
 		"a transfer adds 1 to the incarnation and has a fencingRef; a reenroll at the same incarnation keeps the machine and node"
 )
@@ -113,6 +115,17 @@ func transfer(incarnation int64, ref string) Owner {
 	return o
 }
 
+// retire256 appends n transfers, each with 256 retired claims.
+func retire256(n int) func(*EndpointOwnership) {
+	return func(e *EndpointOwnership) {
+		for range n {
+			o := transfer(int64(len(e.Spec.Owners))+1, "case-1")
+			o.RetiredClaimUIDs = slices.Repeat([]string{uid}, 256)
+			e.Spec.Owners = append(e.Spec.Owners, o)
+		}
+	}
+}
+
 func TestEORootRules(t *testing.T) {
 	none := func(*EndpointOwnership) {}
 	runRules(t, eoCRD, lab, []ruleCase[EndpointOwnership]{
@@ -184,6 +197,13 @@ func TestEOSpecRules(t *testing.T) {
 		{"record unretired", func(e *EndpointOwnership) { e.Spec.Retired = true }, func(e *EndpointOwnership) { e.Spec.Retired = false }, msgUnretire, true},
 		{"ack raised", none, func(e *EndpointOwnership) { e.Spec.ConflictAck = 1 }, msgAckDown, false},
 		{"ack lowered", func(e *EndpointOwnership) { e.Spec.ConflictAck = 1 }, func(e *EndpointOwnership) { e.Spec.ConflictAck = 0 }, msgAckDown, true},
+		{"no retired claims", nil, none, msgClaims, false},
+		{"4096 retired claims in all", retire256(15), retire256(1), msgClaims, false},
+		{"more than 4096 retired claims in all", retire256(16), func(e *EndpointOwnership) {
+			o := transfer(18, "case-1")
+			o.RetiredClaimUIDs = []string{uid}
+			e.Spec.Owners = append(e.Spec.Owners, o)
+		}, msgClaims, true},
 		{"enroll", nil, none, msgOwnerList, false},
 		{"transfer", nil, addOwner(transfer(2, "case-1")), msgOwnerList, false},
 		{"transfer skips one", nil, addOwner(transfer(3, "case-1")), msgOwnerList, true},

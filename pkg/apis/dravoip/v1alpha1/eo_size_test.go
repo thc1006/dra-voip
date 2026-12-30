@@ -141,7 +141,13 @@ func TestEOWorstCaseSize(t *testing.T) {
 		t.Fatal(err)
 	}
 	spec, status := c.s.Properties["spec"], c.s.Properties["status"]
-	out, err := json.Marshal(map[string]any{"spec": worstCase(t, "spec", &spec), "status": worstCase(t, "status", &status)})
+	largest := worstCase(t, "spec", &spec).(map[string]any)
+	// A rule limits the retiredClaimUIDs of all 64 owners to 4096.
+	for _, o := range largest["owners"].([]any) {
+		o := o.(map[string]any)
+		o["retiredClaimUIDs"] = o["retiredClaimUIDs"].([]any)[:4096/64]
+	}
+	out, err := json.Marshal(map[string]any{"spec": largest, "status": worstCase(t, "status", &status)})
 	if err != nil {
 		t.Fatal(err)
 	}

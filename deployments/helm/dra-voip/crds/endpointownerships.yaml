@@ -60,6 +60,8 @@ spec:
               message: owners can only be appended
             - rule: '!oldSelf.retired || self.retired'
               message: retired cannot be undone
+            - rule: 'self.owners.map(o, has(o.retiredClaimUIDs) ? o.retiredClaimUIDs.size() : 0).sum() <= 4096'
+              message: the owners hold at most 4096 retiredClaimUIDs in all
             - rule: self.conflictAck >= oldSelf.conflictAck
               message: conflictAck cannot decrease
             - rule: >-
@@ -128,7 +130,7 @@ spec:
                     retiredClaimUIDs:
                       type: array
                       minItems: 1
-                      maxItems: 64
+                      maxItems: 256
                       items: {type: string, maxLength: 36, pattern: '^[ !#-%''-;=?-\[\]-~]*$'}
               retired: {type: boolean, default: false}
               conflictAck: {type: integer, minimum: 0, default: 0}
