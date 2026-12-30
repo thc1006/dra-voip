@@ -111,18 +111,25 @@ func (n *Node) killBlockRelay(block, from, reason string, epoch *ids.EpochID) er
 		return err
 	}
 	if b.State == from {
-		if n.unstored == nil {
-			n.unstored = map[string]string{}
-		}
-		n.unstored[block] = cmp.Or(n.unstored[block], reason)
+		n.keepUnstored(block, reason)
 	}
 	n.mu.Unlock()
 	return errors.Join(err, n.killRelay(b.Epoch))
 }
 
+// keepUnstored keeps reason for block, whose quarantine was not stored,
+// unless an earlier one is kept. n.mu is held.
+func (n *Node) keepUnstored(block, reason string) {
+	if n.unstored == nil {
+		n.unstored = map[string]string{}
+	}
+	n.unstored[block] = cmp.Or(n.unstored[block], reason)
+}
+
 // RetryQuarantines stores each quarantine whose commit failed, for its
 // first reason, from the state its block is in by then. What was seen on
-// the block may be gone, so nothing else would quarantine it.
+// the block may be gone, so nothing else would quarantine it. One of a
+// block that state.db does not hold is left to AddBlocks.
 func (n *Node) RetryQuarantines(ctx context.Context) error {
 	n.mu.Lock()
 	unstored := maps.Clone(n.unstored)
@@ -130,8 +137,9 @@ func (n *Node) RetryQuarantines(ctx context.Context) error {
 	var errs []error
 	for block, reason := range unstored {
 		var b state.BlockRecord
-		err := n.Ledger.view(func(tx *ledgerTx) (err error) { b, _, err = tx.tx.Block(n.Record, block); return err })
-		if err == nil && b.State != "Quarantined" && b.State != "Retired" {
+		var ok bool
+		err := n.Ledger.view(func(tx *ledgerTx) (err error) { b, ok, err = tx.tx.Block(n.Record, block); return err })
+		if ok && b.State != "Quarantined" && b.State != "Retired" {
 			err = n.quarantine(ctx, block, b.State, reason)
 		}
 		if err != nil {
