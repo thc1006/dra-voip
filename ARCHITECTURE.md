@@ -80,7 +80,7 @@ refuses a late Prepare, and `EndpointOwnership` names the machine.
 | `voip-controller` | Deployment, one replica, `Recreate` strategy | relay Pods, the claim template of each managed namespace, the ledger and the status of each `Relay`; with the witness source `none`, the witness in `EndpointOwnership`; with `kamailio`, its leader's Lease, the term in `ControlTerm`, the registration in each relay's `SetAuthority`, drain requests in `RelayEpoch` and the status of `RelayDrain` |
 | Kamailio executor ([`internal/executor`](internal/executor)) | a container of the Kamailio Pod, which the chart installs with the witness source `kamailio` | the witness in `EndpointOwnership` and the status of `ControlTerm` and `SetAuthority`, and Kamailio's status in `RelayEpoch` |
 | `voip-relay` | PID 1 of each relay container | nothing in the API; it asks `dra-voip-node` to authorize its start, and runs RTPengine and the gate in the demo, or under protocol 2 once `ConfirmStart` is answered |
-| administrator | the `dra-voip-plan` tool, and `kubectl` for `Relay` | the spec of `EndpointOwnership`; `Relay` objects |
+| administrator | the `dra-voip-plan` tool, and `kubectl` for `Relay`, `ControlTerm`, repairs of a `SetAuthority`, and deletes | the spec of `EndpointOwnership`, `AddressPartition`, `RelayDrain` and `HolderRelease`; `Relay` objects; with the witness source `kamailio`, `setID`, `member`, `disabled` and `revision` in each `SetAuthority` and `spec.recovery` in `ControlTerm` |
 
 An administrator asks for a relay with a `Relay` object in a managed
 namespace, one per relay, with the name of the relay's first Pod
