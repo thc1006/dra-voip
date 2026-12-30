@@ -262,6 +262,17 @@ func TestControllerPlacement(t *testing.T) {
 	}
 }
 
+func TestNodeTolerations(t *testing.T) {
+	taint := corev1.Toleration{Key: "media", Operator: corev1.TolerationOpExists}
+	for set, want := range map[string][]corev1.Toleration{"[]": nil, "null": nil, `[{"key": "media", "operator": "Exists"}]`: {taint}} {
+		var ds appsv1.DaemonSet
+		get(t, mustRender(t, "--set-json", "node.tolerations="+set), "DaemonSet", "dra-voip-node", &ds)
+		if got := ds.Spec.Template.Spec.Tolerations; !slices.Equal(got, want) {
+			t.Errorf("node.tolerations %s: tolerations %+v, want %+v", set, got, want)
+		}
+	}
+}
+
 func TestWitnessSourceDefault(t *testing.T) {
 	objs := mustRender(t)
 	var ds appsv1.DaemonSet
