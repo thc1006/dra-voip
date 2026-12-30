@@ -26,7 +26,9 @@
 # marks.tsv with the host's time around the kill, the captures of labcap,
 # topology.json with relay-a as relay-1 and relay-b as relay-2,
 # dialogs.log with Kamailio's dialogs each second, and the watches and
-# logs of the end of relay-a's block and set.
+# logs of the end of relay-a's block and set. A run of ua-c's calls that was
+# given up, as relay-b had no media of its first call, is in other-1, other-2
+# and so on, with the time of its end in marks.tsv.
 
 set -o errexit -o nounset -o pipefail
 
@@ -103,6 +105,7 @@ other_start() {
     try_await 30 grep -q '"id":"bye"' "$out/other/live/ua-c/steps.jsonl" || true
     calls_stop other
     mv "$out/other" "$out/other-$n"
+    mark "other-$n"
   done
   fail "none of $n calls landed on relay-b"
 }

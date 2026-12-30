@@ -18,13 +18,16 @@ package g3
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -36,6 +39,8 @@ import (
 	"github.com/thc1006/dra-voip/test/e2e/g2"
 	"github.com/thc1006/dra-voip/test/e2e/g2/sip"
 	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/rtp"
+	"github.com/thc1006/dra-voip/test/media/sipmsg"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
@@ -54,9 +59,10 @@ type labKilled struct {
 	relays               []topology.Relay // relay-a and relay-b
 	alive                bool             // the kill hit a running RTPengine
 	held                 []labHeld
-	claimA               string           // the UID of relay-a's claim
-	lostA, lostB         string           // why the node's log may lack an event, or ""
-	unread               map[string]error // files by name
+	claimA               string                // the UID of relay-a's claim
+	lostA, lostB         string                // why the node's log may lack an event, or ""
+	tried                map[relayed]time.Time // by readTried
+	unread               map[string]error      // files by name
 }
 
 // labHeld is one of the calls through relay-a: where its UAs take media,
@@ -65,6 +71,15 @@ type labHeld struct {
 	name  string
 	at    [2]netip.AddrPort
 	steps []labStep
+}
+
+// relayed is an RTP packet that a relay sent on to a UA.
+type relayed struct {
+	from, to netip.AddrPort
+	ssrc, ts uint32
+	seq      uint16
+	pt       uint8
+	sum      string // the payload's SHA-256, in hex
 }
 
 // labStep is a line of steps.jsonl.
@@ -156,10 +171,38 @@ func (k labKilled) mediaStopped() g1.Observation {
 	return g1.NewObservation(kind, fails, k.lost("capture"))
 }
 
+// earlier returns a check of whether a packet of r's capture is one that a
+// relay sent on in a run of ua-c's calls that the driver gave up, before that
+// run ended. If such a run was not read, the check takes any packet from a
+// relay's media ports to r's UAs before r's INVITE for one.
+func (k labKilled) earlier(r sip.Run) func(capture.UDP) bool {
+	var invite time.Time
+	if i := slices.IndexFunc(r.Bridge, func(u capture.UDP) bool {
+		m, err := sipmsg.Parse(u.Payload)
+		return err == nil && m.IsRequest && m.Method == "INVITE"
+	}); i >= 0 {
+		invite = r.Bridge[i].At
+	}
+	a, _ := r.Topology.UA(r.A.Name)
+	b, _ := r.Topology.UA(r.B.Name)
+	return func(u capture.UDP) bool {
+		if !slices.ContainsFunc(k.relays, func(r topology.Relay) bool { return fromMedia(u, r) }) {
+			return false
+		}
+		if to := u.Dst.Addr(); k.unread[triedRuns] != nil && (to == a.IP || to == b.IP) && u.At.Before(invite) {
+			return true
+		}
+		h, payload, err := rtp.Parse(u.Payload)
+		return err == nil && u.At.Before(k.tried[relayed{u.Src, u.Dst, h.SSRC, h.Timestamp, h.Seq, h.PayloadType, fmt.Sprintf("%x", sha256.Sum256(payload))}])
+	}
+}
+
 // otherCall judges f01-other-call: the call r through relay-b passes the
-// oracle until its caller hung up, and relay-b's block kept its state.
+// oracle until its caller hung up, and relay-b's block kept its state. The
+// media of the runs given up before r's is not from outside r.
 func (k labKilled) otherCall(r sip.Run) g1.Observation {
-	voids := k.lost("marks.tsv", "claim-b.json", "node-worker-b.log")
+	voids := k.lost("marks.tsv", "claim-b.json", "node-worker-b.log", triedRuns)
+	r.Bridge = slices.DeleteFunc(slices.Clone(r.Bridge), k.earlier(r))
 	var fails []string
 	if !k.hangup.IsZero() {
 		f, v, _ := sip.Steady(r, k.hangup)
@@ -243,6 +286,7 @@ func readF01Lab(dir string) labKilled {
 	read("marks.tsv", func(file string) (err error) {
 		k.Marks, err = marks(file)
 		k.kill, k.killed, k.hangup = k.Marks["kill"], k.Marks["killed"], k.Marks["hangup"]
+		k.tried, k.unread[triedRuns] = readTried(dir, k.Marks)
 		if err == nil && (k.kill.IsZero() || k.killed.IsZero() || k.hangup.IsZero()) {
 			err = errors.New("a mark is missing")
 		}
@@ -337,6 +381,54 @@ func readF01Lab(dir string) labKilled {
 		k.held = append(k.held, c)
 	}
 	return k
+}
+
+// triedRuns names the files of readTried in labKilled.unread.
+const triedRuns = "other-N"
+
+// readTried reads the runs of ua-c's calls that the driver gave up as relay-b
+// had no media of their first call: other-1, other-2 and so on, by the
+// directories in dir and the marks in ends. It returns the packets that ua-c
+// and ua-d sent each other in those calls, as the relay that they sent to
+// sends them on, with the end of the run.
+func readTried(dir string, ends map[string]time.Time) (map[relayed]time.Time, error) {
+	tried := map[relayed]time.Time{}
+	entries, err := os.ReadDir(dir)
+	errs := []error{err}
+	names := slices.Collect(maps.Keys(ends))
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	last := 0
+	for _, name := range names {
+		if s, ok := strings.CutPrefix(name, "other-"); ok {
+			n, _ := strconv.Atoi(s)
+			last = max(last, n)
+		}
+	}
+	for n := 1; n <= last; n++ {
+		run := fmt.Sprintf("other-%d", n)
+		if ends[run].IsZero() {
+			errs = append(errs, fmt.Errorf("no mark of the end of %s", run))
+		}
+		var out [2][]sip.Packet
+		for i, ua := range []string{"ua-c", "ua-d"} {
+			log := filepath.Join(run, "calls", "call", ua, "out", "rtp-out.tsv")
+			ps, err := sip.ReadPackets(filepath.Join(dir, log))
+			if err == nil && len(ps) == 0 {
+				err = fmt.Errorf("%s is empty", log)
+			}
+			out[i], errs = ps, append(errs, err)
+		}
+		for i, sent := range out {
+			if peer := out[1-i]; len(peer) > 0 {
+				for _, p := range sent {
+					tried[relayed{peer[0].To, peer[0].From, p.SSRC, p.TS, p.Seq, p.PT, p.Sum}] = ends[run]
+				}
+			}
+		}
+	}
+	return tried, errors.Join(errs...)
 }
 
 // allocatedBlock returns the UID of the claim in file and its block, whose
