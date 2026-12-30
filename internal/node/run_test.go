@@ -2977,12 +2977,28 @@ func TestFirstPublicationThenUnderLock(t *testing.T) {
 // waitingPlugin is a Plugin whose publications wait until synced is closed.
 type waitingPlugin struct {
 	synced chan struct{}
+	fails  int32 // the number of the one that fails, 0 for none
 	calls  atomic.Int32
+	taints []string // each device's first in each publication, "" for none
 }
 
-func (p *waitingPlugin) PublishResources(context.Context, resourceslice.DriverResources) error {
-	p.calls.Add(1)
+func (p *waitingPlugin) PublishResources(_ context.Context, r resourceslice.DriverResources) error {
+	call := p.calls.Add(1)
 	<-p.synced
+	if call == p.fails {
+		return errors.New("not published")
+	}
+	for _, pool := range r.Pools {
+		for _, s := range pool.Slices {
+			for _, d := range s.Devices {
+				taint := ""
+				if len(d.Taints) > 0 {
+					taint = d.Taints[0].Value
+				}
+				p.taints = append(p.taints, taint)
+			}
+		}
+	}
 	return nil
 }
 
@@ -3037,6 +3053,50 @@ func TestFirstPublicationOfEarlierUID(t *testing.T) {
 	}
 	if plugin.err != nil {
 		t.Errorf("commit during the publication for the new UID: %v; want it outside the local lock", plugin.err)
+	}
+}
+
+// A block that moves while the first publication waits, after its round
+// gave up, is published with its new state without another round.
+func TestFirstPublicationThenUpdate(t *testing.T) {
+	t.Parallel()
+	tn := newTestNode(t)
+	plugin := &waitingPlugin{synced: make(chan struct{})}
+	pb, kube := publisher(t, tn, plugin)
+	if err := pb.publish(t.Context(), kube, tn.Node, tn.NodeName); !errors.Is(err, reconcile.ErrRetry) {
+		t.Fatalf("round without the slices = %v, want %v", err, reconcile.ErrRetry)
+	}
+	if err := tn.commitBlockState(t.Context(), testBlock, to("Quarantined")); err != nil {
+		t.Fatal(err)
+	}
+	close(plugin.synced)
+	pb.starts.Wait()
+	if want := []string{"", "Quarantined"}; !slices.Equal(plugin.taints, want) {
+		t.Errorf("published taints %q, want %q", plugin.taints, want)
+	}
+}
+
+// When the publication of the new state fails, that is logged at once, and
+// the next round publishes it.
+func TestFirstPublicationThenUpdateFails(t *testing.T) {
+	logged := captureLog(t)
+	tn := newTestNode(t)
+	plugin := &waitingPlugin{synced: make(chan struct{}), fails: 2}
+	pb, kube := publisher(t, tn, plugin)
+	if err := pb.publish(t.Context(), kube, tn.Node, tn.NodeName); !errors.Is(err, reconcile.ErrRetry) {
+		t.Fatalf("round without the slices = %v, want %v", err, reconcile.ErrRetry)
+	}
+	if err := tn.commitBlockState(t.Context(), testBlock, to("Quarantined")); err != nil {
+		t.Fatal(err)
+	}
+	close(plugin.synced)
+	pb.starts.Wait()
+	if !strings.Contains(logged.String(), `err="not published"`) {
+		t.Errorf("log %q, want the second publication's error", logged)
+	}
+	err := pb.publish(t.Context(), kube, tn.Node, tn.NodeName)
+	if want := []string{"", "Quarantined"}; err != nil || !slices.Equal(plugin.taints, want) {
+		t.Errorf("next round = %v, published taints %q, want %q", err, plugin.taints, want)
 	}
 }
 
