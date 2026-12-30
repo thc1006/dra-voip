@@ -463,8 +463,9 @@ func TestG2EarlyEvidence(t *testing.T) {
 
 	b.failAnswer.Store(true)
 	callee, _ = newCallee(t, "", 200)
-	k.untilEarly = true
-	k.invite("early-confirmed", "callee@"+callee)
+	if raw, m := k.invite("early-confirmed", "callee@"+callee); m.Status != 500 {
+		t.Errorf("INVITE whose answer fails: got\n%s\nwant 500", raw)
+	}
 	if err := g0a.WaitLog(t.Context(), k.rt, k.name, "G2-DROP 2xx-first-answer-failed tt=callee ci=early-confirmed", 10*time.Second); err != nil {
 		t.Fatal(err)
 	}
