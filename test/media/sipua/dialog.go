@@ -32,7 +32,7 @@ type dialog struct {
 	route   []string // the route set, in the order requests carry it
 	cseq    int      // the CSeq number of our last request
 	rcseq   int      // the CSeq number of the peer's last INVITE
-	via     string   // our Via, without its branch
+	via     string   // our Via, without its parameters
 	contact string
 	auth    [][2]string // the INVITE's credentials, for the ACK of its 2xx
 }
@@ -76,7 +76,7 @@ func (d *dialog) ack(n int, br string) Msg {
 }
 
 func (d *dialog) build(method, br string, n int) Msg {
-	m := Msg{Start: method + " " + d.target + " SIP/2.0", Hdrs: [][2]string{{"via", d.via + ";branch=" + br}, {"max-forwards", "70"}}}
+	m := Msg{Start: method + " " + d.target + " SIP/2.0", Hdrs: [][2]string{{"via", d.via + ";rport;branch=" + br}, {"max-forwards", "70"}}}
 	for _, r := range d.route {
 		m.Hdrs = append(m.Hdrs, [2]string{"route", r})
 	}

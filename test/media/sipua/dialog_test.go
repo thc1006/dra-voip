@@ -25,7 +25,7 @@ const dialogInvite = "INVITE sip:b@10.77.0.22 SIP/2.0\r\nVia: SIP/2.0/UDP 10.77.
 func TestDialogRoute(t *testing.T) {
 	inv := request(t, dialogInvite)
 	// The caller's own INVITE has only its Via; the 200 carries the Record-Route back.
-	own := request(t, "INVITE sip:b@10.77.0.22 SIP/2.0\r\nVia: SIP/2.0/UDP 10.77.0.21:5060;branch=z9hG4bKa\r\n"+
+	own := request(t, "INVITE sip:b@10.77.0.22 SIP/2.0\r\nVia: SIP/2.0/UDP 10.77.0.21:5060;rport;branch=z9hG4bKa\r\n"+
 		"From: <sip:a@x>;tag=1\r\nTo: <sip:b@x>\r\nCall-ID: c1\r\nCSeq: 7 INVITE\r\nContact: <sip:a@10.77.0.21:5060>\r\n\r\n")
 	ok := request(t, "SIP/2.0 200 OK\r\nVia: SIP/2.0/UDP 10.77.0.21:5060;branch=z9hG4bKa\r\nRecord-Route: <sip:p2;lr>\r\n"+
 		"Record-Route: <sip:p1;lr>\r\nTo: <sip:b@x>;tag=2\r\nCSeq: 7 INVITE\r\nContact: <sip:b@10.77.0.22:5060>;expires=60\r\n\r\n")
@@ -34,11 +34,11 @@ func TestDialogRoute(t *testing.T) {
 		d    *dialog
 		want string
 	}{
-		{"caller", uacDialog(own, ok), "BYE sip:b@10.77.0.22:5060 SIP/2.0\r\nVia: SIP/2.0/UDP 10.77.0.21:5060;branch=z9hG4bKn\r\n" +
+		{"caller", uacDialog(own, ok), "BYE sip:b@10.77.0.22:5060 SIP/2.0\r\nVia: SIP/2.0/UDP 10.77.0.21:5060;rport;branch=z9hG4bKn\r\n" +
 			"Max-Forwards: 70\r\nRoute: <sip:p1;lr>\r\nRoute: <sip:p2;lr>\r\nFrom: <sip:a@x>;tag=1\r\nTo: <sip:b@x>;tag=2\r\n" +
 			"Call-ID: c1\r\nCSeq: 8 BYE\r\nContent-Length: 0\r\n\r\n"},
 		{"callee", uasDialog(inv, "2", "<sip:b@10.77.0.22:5060>", "SIP/2.0/UDP 10.77.0.22:5060"),
-			"BYE sip:a@10.77.0.21:5060 SIP/2.0\r\nVia: SIP/2.0/UDP 10.77.0.22:5060;branch=z9hG4bKn\r\nMax-Forwards: 70\r\n" +
+			"BYE sip:a@10.77.0.21:5060 SIP/2.0\r\nVia: SIP/2.0/UDP 10.77.0.22:5060;rport;branch=z9hG4bKn\r\nMax-Forwards: 70\r\n" +
 				"Route: <sip:p2;lr>\r\nRoute: <sip:p1;lr>\r\nFrom: <sip:b@x>;tag=2\r\nTo: <sip:a@x>;tag=1\r\n" +
 				"Call-ID: c1\r\nCSeq: 1 BYE\r\nContent-Length: 0\r\n\r\n"},
 	} {
