@@ -655,11 +655,15 @@ func JudgeUpgrade(dir string) ([]g1.Observation, error) {
 		return nil, err
 	}
 	u := Upgrade{Calls: map[string]runjson.Run{}, Failed: map[string]string{}, After: map[string]Cluster{}, Unread: g1.Unread{}}
+	base := 3 // the node's, the controller's and the relay's
+	if onLab(dir) {
+		base = 4 // the executor's too
+	}
 	for _, d := range []struct {
 		file string
 		n    int
 		to   *[2]string
-	}{{"digests-base.txt", 3, &u.Base}, {"digests.txt", 4, &u.Head}} {
+	}{{"digests-base.txt", base, &u.Base}, {"digests.txt", 4, &u.Head}} {
 		images, err := digests(filepath.Join(dir, d.file), d.n)
 		if err == nil {
 			*d.to = [2]string(images)
@@ -740,8 +744,8 @@ func helmFailed(dir, step string) (string, error) {
 	return fmt.Sprintf("exit %d, %s", rc, strings.Join(strings.Fields(string(out)), " ")), nil
 }
 
-// digests reads a file of the n digests that upgrade.sh loaded, one a line,
-// dra-voip-node's and voip-controller's first.
+// digests reads a file of the n digests of a build that the run used, one a
+// line, dra-voip-node's and voip-controller's first.
 func digests(file string, n int) ([]string, error) {
 	b, err := os.ReadFile(file)
 	if err != nil {
