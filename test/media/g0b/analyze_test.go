@@ -272,6 +272,43 @@ func TestAnalyzeFiles(t *testing.T) {
 	}
 }
 
+// A run that held does not in run.json once a later judgment ends in an
+// error, and does again after one that ends well.
+func TestAnalyzeAgain(t *testing.T) {
+	for _, name := range []string{"g0b-baseline.json", "g0b-t3-no-stop.json"} {
+		dir := t.TempDir()
+		b, err := os.ReadFile(filepath.Join("../runjson/testdata", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, filepath.Join(dir, "run.json"), string(b))
+		first := readRun(t, dir)
+		errRead := errors.New("no capture")
+		if _, err := offline.JudgeRun(dir, func(baseline.Item) (offline.Result, error) { return offline.Result{}, errRead }, nil); !errors.Is(err, errRead) {
+			t.Errorf("%s: JudgeRun() = %v, want %v", name, err, errRead)
+		}
+		if o := readRun(t, dir).Outcome; o.Holds || len(o.NotCounted) == 0 {
+			t.Errorf("%s: outcome %+v in run.json, want one that does not hold or count", name, o)
+		}
+		res := offline.Result{Outcome: *first.Outcome}
+		for _, j := range first.Judgments {
+			k := judge.Judgment{ID: string(j.ID), Kind: judge.Kind(j.Kind), Result: judge.Result(j.Result)}
+			for _, why := range j.Reasons {
+				k.Reasons = append(k.Reasons, string(why))
+			}
+			res.Seen.Judgments = append(res.Seen.Judgments, k)
+		}
+		if _, err := offline.JudgeRun(dir, func(baseline.Item) (offline.Result, error) {
+			return res, analysis.Write(dir, analysis.Analysis{RunID: string(first.RunID)})
+		}, nil); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		if o := readRun(t, dir).Outcome; !reflect.DeepEqual(o, first.Outcome) {
+			t.Errorf("%s: outcome %+v after the last judgment, want %+v", name, o, first.Outcome)
+		}
+	}
+}
+
 // TestAnalyzeStealWindow judges a run with a window of the lab host's
 // steal: the judgment whose evidence spans it names it, a failure in it
 // that maintenance could cause keeps the run from counting, another does

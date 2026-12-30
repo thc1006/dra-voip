@@ -392,6 +392,20 @@ func TestJudgeFormalNotWritten(t *testing.T) {
 	if r, err = JudgeFormal(dir, oracle.Params{}, nil, nil, nil); !errors.Is(err, errRead) || r.Verdict != nil {
 		t.Errorf("not analyzed: verdict %+v, %v; want none and %v", r.Verdict, err, errRead)
 	}
+	if v := readRun(t, dir).Verdict; v.Value != "FAIL" {
+		t.Errorf("run.json of a run that failed before = %+v, want FAIL", v)
+	}
+	dir = formalDir(t, "", "{}", 0)
+	if r, err = JudgeFormal(dir, oracle.Params{}, nil, nil, nil); err != nil || r.Verdict.Value != "PASS" {
+		t.Fatalf("verdict %+v, %v; want PASS", r.Verdict, err)
+	}
+	analyzeRun = func(offline.Input) (offline.Result, error) { return offline.Result{}, errRead }
+	if _, err = JudgeFormal(dir, oracle.Params{}, nil, nil, nil); !errors.Is(err, errRead) {
+		t.Errorf("JudgeFormal() = %v, want %v", err, errRead)
+	}
+	if v := readRun(t, dir).Verdict; v.Value != "INVALID" {
+		t.Errorf("run.json of a run that passed before = %+v, want INVALID", v)
+	}
 }
 
 // A run that failed for its content still says that its netem did not hold

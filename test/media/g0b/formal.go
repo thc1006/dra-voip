@@ -51,7 +51,8 @@ import (
 // needs and the analyzer did not make. An item that is apart is also judged
 // on its second call's preparation. In a run of M20, premises voids two
 // kinds of failures. RTCP missing on a leg counts for M01 alone, as in
-// baseline.Outcome. A run that did not start keeps its verdict.
+// baseline.Outcome. A run that did not start keeps its verdict, and one
+// that passed before is INVALID in run.json after an error.
 func JudgeFormal(dir string, o oracle.Params, path []runjson.Judgment, files []runjson.File, rec *runjson.G2) (runjson.Run, error) {
 	f, err := os.Open(filepath.Join(dir, "run.json"))
 	if err != nil {
@@ -70,6 +71,9 @@ func JudgeFormal(dir string, o oracle.Params, path []runjson.Judgment, files []r
 	it, ok := baseline.Find("g0b", r.CaseID, string(r.Variant))
 	if !ok {
 		return r, fmt.Errorf("run %s: G0b has no item of case %s, variant %q", r.RunID, r.CaseID, r.Variant)
+	}
+	if err := offline.Unhold(dir, r); err != nil {
+		return r, err
 	}
 	r.Judgments, r.Verdict = nil, nil
 	res, err := analyzeItem(dir, it, o)
