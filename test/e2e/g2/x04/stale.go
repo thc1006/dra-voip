@@ -49,9 +49,10 @@ const staleWatch = 150 * time.Second
 // counter had moved, never to Cooling or Available, and the relay C got
 // no allocation, Prepare or set in the whole run. Once such a packet or a
 // moved counter is shown, another state of the block or what C got fails
-// it. No such packet, a quarantine without the moved counter, incomplete
-// evidence, or a row 20 or last event of the quiet window's process that
-// does not come staleWatch after the window's start voids it.
+// it, and badGrants fails it by itself. No such packet, a quarantine
+// without the moved counter, incomplete evidence, or a row 20 or last event
+// of the quiet window's process that does not come staleWatch after the
+// window's start voids it.
 func StaleQuarantine(dir string) (g1.Observation, error) {
 	const kind = "x04-stale-quarantine"
 	var h struct{ Block, New, OldEpoch string }
@@ -62,7 +63,8 @@ func StaleQuarantine(dir string) (g1.Observation, error) {
 		return g1.Observation{}, errors.New("handover.json names no block, no claim of C or no epoch of A")
 	}
 	record, errR := workerRecord(dir)
-	var fails, voids, got []string // got is what C got
+	fails := badGrants(record, h.Block)
+	var voids, got []string // got is what C got
 	var moved time.Time
 	for _, e := range record {
 		var d struct{ Block, Epoch, Claim string }

@@ -142,6 +142,15 @@ func TestOrder(t *testing.T) {
 	}
 	otherBlock := grant("Cooling")
 	otherBlock.data = map[string]string{"block": "b-2", "from": "Cooling", "to": "Prepared"}
+	// No relay has a block between its Cleaning and its next grant.
+	for _, from := range []string{"Cleaning", "Cooling", "Quarantined"} {
+		for _, to := range inUse {
+			again := ev{"p1", 20, "block-state", map[string]string{"block": "b-1", "from": from, "to": to}}
+			if o := Order(Handover{Record: record(append(slices.Clone(before), again)...), Unread: "a log is missing", Block: "b-1", Old: "a", New: "c"}); o.Result != "fail" {
+				t.Errorf("Order() of a move from %s to %s = %+v, want fail", from, to, o)
+			}
+		}
+	}
 	twoBoots := record(append(slices.Clone(before), grant("Cooling"))...)
 	twoBoots[0].BootID = "00000000-1111-2222-3333-444444444444"
 	for name, tc := range map[string]struct {

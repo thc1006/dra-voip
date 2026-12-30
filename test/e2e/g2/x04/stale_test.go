@@ -117,6 +117,8 @@ func TestStaleQuarantine(t *testing.T) {
 		{"an earlier cycle, the Cleaning lost", slices.Delete(again(run), 4, 5), packet, nil, "void the record may lack an event"},
 		{"Cooling and Cleaning again before the window", number(window[0], state(0, 103, "Cooling"), state(0, 105, "Cleaning"), moves[1], moves[2], state(0, 115.1, "Quarantined")), packet, nil, "fail after 1 forged packets"},
 		{"Cooling and Cleaning again before the window, then Available", number(window[0], state(0, 103, "Cooling"), state(0, 105, "Cleaning"), moves[1], state(0, 140, "Cooling"), state(0, 170, "Available")), packet, nil, "fail after 1 forged packets"},
+		{"in use again before the window", number(window[0], left(103, "Serving"), state(0, 104, "Draining"), state(0, 105, "Cleaning"), moves[1], moves[2], state(0, 115.1, "Quarantined")), packet, nil,
+			"fail b-1 went from Cleaning to Serving in event 2"},
 		{"the window again after the packet", number(window[0], window[1], restartAt(0, 114, epochA, "counter"), moves[2], state(0, 115.1, "Quarantined")), packet, nil, "holds"},
 		{"no Cleaning", number(moves[1], moves[2], left(115.1, "Quarantined")), packet, nil, "holds"},
 		{"no Cleaning, then Cooling", number(moves[1], moves[2], left(140, "Cooling")), packet, nil, "fail after 1 forged packets"},

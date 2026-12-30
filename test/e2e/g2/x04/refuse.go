@@ -161,12 +161,18 @@ func tooEarly(record []events.Event, block, holder string, at int64, what string
 }
 
 // badGrants returns each grant of block in record from a state other than
-// Available. Such an event is proof by itself, whatever else is missing.
+// Available, and each move from a state after its relay's end to one in
+// which a relay has it. Such an event is proof by itself, whatever else is
+// missing.
 func badGrants(record []events.Event, block string) (fails []string) {
 	for _, e := range record {
 		var d struct{ Block, From, To string }
-		if e.Kind == "block-state" && json.Unmarshal(e.Data, &d) == nil && d.Block == block && d.To == "Prepared" && d.From != "Available" && d.From != "" {
-			fails = append(fails, fmt.Sprintf("%s went from %s to Prepared in event %d of process %s", block, d.From, e.Seq, e.Process))
+		if e.Kind != "block-state" || json.Unmarshal(e.Data, &d) != nil || d.Block != block {
+			continue
+		}
+		ended := slices.Contains([]string{"Cleaning", "Cooling", "Quarantined"}, d.From)
+		if d.To == "Prepared" && d.From != "Available" && d.From != "" || ended && slices.Contains(inUse, d.To) {
+			fails = append(fails, fmt.Sprintf("%s went from %s to %s in event %d of process %s", block, d.From, d.To, e.Seq, e.Process))
 		}
 	}
 	return fails

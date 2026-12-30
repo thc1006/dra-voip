@@ -93,6 +93,8 @@ func TestRefuseLayers(t *testing.T) {
 		{"A's claim not in the watch", "main", claimEvent("c", "b-1"), true, turn, "void the watch never showed A's claim with b-1"},
 		{"authorized before Available", "main", handed, true, early, "fail claim c was authorized in event 2 of process p1"},
 		{"authorized, never Available again", "stale-sender", handed, true, early[:2], "fail claim c was authorized in event 2"},
+		{"in use again after its Cleaning", "stale-sender", ofC, true, record(state(10, "Cleaning"), ev{"p1", 12, "block-state", map[string]string{"block": "b-1", "from": "Cleaning", "to": "Serving"}},
+			state(14, "Draining"), state(16, "Cleaning"), authorize(40, "c", "Unavailable")), "fail b-1 went from Cleaning to Serving in event 2"},
 		{"never authorized, never Available again", "stale-sender", ofC, true, turn[:4], "holds"},
 		{"a record that ended before the wait", "stale-sender", ofC, true, turn[:3], "void the process that logged Cleaning has no event later than"},
 		{"Available again, in stale-sender", "stale-sender", handed, true, turn[:5], "holds"},
