@@ -151,7 +151,7 @@ func Analyze(in Input) (Result, error) {
 			whole := !slices.ContainsFunc(r.Injections, func(i runjson.Injection) bool { return i.Kind != "replayed-srtp" && i.Kind != "wrong-key-srtp" })
 			if err == nil && whole && (in.Item.Declared == "pass" || in.Item.Declared == "fail" || beside) {
 				am, ajs, x := audio(d, h, in.Oracle, bd, spans[d.CallID], open[d.CallID], to.Tone, from.Tone, in.Item.Declared != "fail")
-				m.Frames, m.Coverage, m.Mix = am.Frames, am.Coverage, am.Mix
+				m.Frames, m.Coverage, m.Mix, m.EndMarker = am.Frames, am.Coverage, am.Mix, am.EndMarker
 				mix = cmp.Or(mix, x)
 				js = append(js, ajs...)
 			}

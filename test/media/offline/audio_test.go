@@ -20,12 +20,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/align"
+	"github.com/thc1006/dra-voip/test/media/analysis"
 	"github.com/thc1006/dra-voip/test/media/anchors"
 	"github.com/thc1006/dra-voip/test/media/baseline"
 	"github.com/thc1006/dra-voip/test/media/g711"
@@ -113,6 +115,46 @@ func TestAudio(t *testing.T) {
 		}
 		if tc.name == "clean" && (len(m.Frames) != 2*len(h.recv.Pkts) || m.Coverage == nil) {
 			t.Errorf("clean: %d frames, coverage %v, want %d frames and a coverage", len(m.Frames), m.Coverage, 2*len(h.recv.Pkts))
+		}
+	}
+}
+
+// TestAudioEndMarker looks for the last marker before the BYE in a call of
+// 6 s whose recording may end in silence if it is not clean.
+func TestAudioEndMarker(t *testing.T) {
+	p, _, err := oracle.Load("../oracle/testdata/oracle-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := p.Batch("g0a-podman")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := playfile.Spec{UA: "ua-a", Freq: p.Tone.Frequencies[0], Amplitude: p.Tone.Amplitude, Seconds: 6}
+	own := playfile.Spec{UA: "ua-b", Freq: p.Tone.Frequencies[1], Amplitude: p.Tone.Amplitude, Seconds: 6}
+	at := playfile.MarkerStart(a, 5)
+	for _, tc := range []struct {
+		name  string
+		edit  func(h *heard)
+		bye   time.Duration
+		clean bool
+		want  *analysis.EndMarker
+	}{
+		{"found", func(*heard) {}, 5500 * time.Millisecond, true, &analysis.EndMarker{Status: judge.EndLocated, Second: 5, Pos: at}},
+		{"overwritten", func(h *heard) { copy(h.wav[at:], h.wav[at-800:at-640]) }, 5500 * time.Millisecond, true, &analysis.EndMarker{Status: judge.EndNotLocated, Second: 5, Pos: -1}},
+		{"an earlier BYE", func(*heard) {}, 4500 * time.Millisecond, true, &analysis.EndMarker{Status: judge.EndLocated, Second: 4, Pos: playfile.MarkerStart(a, 4)}},
+		{"not clean", func(*heard) {}, 5500 * time.Millisecond, false, nil},
+	} {
+		h := played(p, a)
+		h.play, h.own = a, own
+		tc.edit(&h)
+		m, js, _ := audio(judge.Direction{CallID: "c1", From: "ua-a", To: "ua-b"}, h, p, b, judge.Interval{From: t0, To: t0.Add(tc.bye)}, nil, 1, 0, tc.clean)
+		if !reflect.DeepEqual(m.EndMarker, tc.want) {
+			t.Errorf("%s: end marker %+v, want %+v", tc.name, m.EndMarker, tc.want)
+		}
+		// A marker that is not there is not judged beside the lost samples.
+		if slices.ContainsFunc(js, func(j judge.Judgment) bool { return j.Result == judge.Fail }) {
+			t.Errorf("%s: judgments %+v, want no violation", tc.name, js)
 		}
 	}
 }
