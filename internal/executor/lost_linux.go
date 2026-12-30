@@ -90,8 +90,9 @@ func (e *Executor) record(ctx context.Context) (Record, error) {
 
 // markLost replaces the record by one that says it is lost at the
 // ControlTerm's term, so that a restarted executor knows that term too,
-// and returns it. It adds the relays of counted, also to a record that says
-// so already. On an error, the next try writes the same term.
+// and returns it. It keeps the relays of r, which is empty if the record does
+// not load, and adds those of counted, also to a record that says so already.
+// On an error, the next try writes the same term.
 func (e *Executor) markLost(ctx context.Context, r Record) (Record, error) {
 	if !r.Lost {
 		if e.foundLost == nil {
@@ -102,7 +103,7 @@ func (e *Executor) markLost(ctx context.Context, r Record) (Record, error) {
 			e.foundLost = ct
 		}
 		ct := e.foundLost
-		r = Record{TermUID: ct.UID, Lost: true, LostTerm: ct.Spec.Term, OldNonce: ct.Spec.Recovery.Nonce}
+		r = Record{TermUID: ct.UID, Lost: true, LostTerm: ct.Spec.Term, OldNonce: ct.Spec.Recovery.Nonce, Unmarked: r.relays()}
 		// Kamailio closed when the ControlTerm was found behind, not now.
 		if e.behind != nil {
 			r.OldNonce = e.behind.Spec.Recovery.Nonce
