@@ -87,13 +87,17 @@ func Analyze(in Input) (Result, error) {
 			start, connects[c.CallID], byes[c.CallID], _ = g0a.CallTimes(pts[0].udps, in.Topology, g0a.Call{Caller: c.From, Callee: c.To, Duration: call.Duration})
 			spans[c.CallID], open[c.CallID] = callSpan(start, connects[c.CallID], byes[c.CallID])
 			relay, _ := in.Topology.Relay(in.Topology.Sets[c.From])
+			byPick := func(js []judge.Judgment) []judge.Judgment { return in.byPick(c.From, js) }
 			p := sight.point(relay.Name)
-			a.Judgments = append(a.Judgments, in.byPick(c.From, queried(in.Dir, []judge.Direction{c}, legs, sight.legs[p], p, in.Item.Query))...)
+			if name := in.named(legs[c.CallID].Legs); name != "" && slices.Contains(in.NoPick, c.From) {
+				p, byPick = sight.point(name), func(js []judge.Judgment) []judge.Judgment { return js }
+			}
+			a.Judgments = append(a.Judgments, byPick(queried(in.Dir, []judge.Direction{c}, legs, sight.legs[p], p, in.Item.Query))...)
 			if e, ok := relayErrors(in.Dir, c, relay.Name); ok && !slices.Contains(in.NoPick, c.From) {
 				a.RelayErrors = append(a.RelayErrors, e)
 			}
 			if l, ok := legs[c.CallID]; ok && in.Item.CaseID == "M01" {
-				a.Judgments = append(a.Judgments, in.byPick(c.From, everyLeg(c, l.Legs, pts, judge.Point{ID: p, Health: pointHealth(r.CaptureHealth, p), Need: spans[c.CallID]}))...)
+				a.Judgments = append(a.Judgments, byPick(everyLeg(c, l.Legs, pts, judge.Point{ID: p, Health: pointHealth(r.CaptureHealth, p), Need: spans[c.CallID]}))...)
 			}
 		}
 	}
@@ -562,6 +566,17 @@ func everyLeg(c judge.Direction, l judge.Legs, pts []seen, p judge.Point) []judg
 		return u.At.Before(p.Need.From) || u.At.After(p.Need.To)
 	})
 	return judge.RTCPLegs(c, l, []judge.RTCPPoint{{Point: p, RTCP: rtcp}})
+}
+
+// named returns the relay that both SDPs of the call with legs l name, or
+// "". Every leg of the call passes its tap, whichever relay Kamailio chose.
+func (in Input) named(l judge.Legs) string {
+	for _, r := range in.Topology.Relays {
+		if r.InMedia(l.RelayForCaller.RTP) && r.InMedia(l.RelayForCallee.RTP) {
+			return r.Name
+		}
+	}
+	return ""
 }
 
 // noPick is why a judgment that needs the relay Kamailio chose is void.

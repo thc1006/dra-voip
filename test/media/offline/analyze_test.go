@@ -611,6 +611,15 @@ func TestAnalyzeRTCPLegs(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", tc.name, err)
 		}
+		// The SDPs name relay-1, so its tap shows the legs without the pick too.
+		in.NoPick = []string{"ua-a"}
+		unpicked, err := Analyze(in)
+		if err != nil {
+			t.Fatalf("%s, no pick: %v", tc.name, err)
+		}
+		if got, want := rtcpOf(unpicked), rtcpOf(res); !slices.Equal(got, want) {
+			t.Errorf("%s, no pick: rtcp judgments %q, want %q", tc.name, got, want)
+		}
 		var got []string
 		for _, j := range res.Analysis.Judgments {
 			for _, r := range j.Reasons {
@@ -626,23 +635,75 @@ func TestAnalyzeRTCPLegs(t *testing.T) {
 		if !slices.Equal(got, tc.want) {
 			t.Errorf("%s: judgments %q, want %q", tc.name, got, tc.want)
 		}
+	}
+}
 
-		// The call may have run through the relay that this tap does not see.
-		in.NoPick = []string{"ua-a"}
-		if res, err = Analyze(in); err != nil {
-			t.Fatalf("%s, no pick: %v", tc.name, err)
+// rtcpOf returns the rtcp judgments of res.
+func rtcpOf(res Result) []string {
+	var out []string
+	for _, j := range res.Analysis.Judgments {
+		if j.Kind == judge.RTCP {
+			out = append(out, fmt.Sprintf("%s %q %q", j.Result, j.Evidence, j.Reasons))
 		}
-		void := 0
-		for _, j := range res.Analysis.Judgments {
-			if j.Kind == judge.RTCP && j.Result == judge.Void && slices.Contains(j.Reasons, noPick) {
-				void++
-			}
-			if strings.Contains(strings.Join(j.Reasons, " "), string(judge.ContentRTCPMissing)) {
-				t.Errorf("%s, no pick: %+v, want no leg said to lack RTCP", tc.name, j)
+	}
+	return out
+}
+
+// Without Kamailio's pick, the tap of the relay that both SDPs name shows
+// whether each leg has RTCP. With SDPs of two relays, no tap does.
+func TestAnalyzeRTCPLegsNoPick(t *testing.T) {
+	p, _, err := oracle.Load("../oracle/testdata/oracle-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const uaA, uaB, forA, forB = "10.77.0.21:4001", "10.77.0.22:4001", "10.77.0.12:20001", "10.77.0.12:20003"
+	legs := [][2]string{{uaA, forA}, {forA, uaA}, {uaB, forB}, {forB, uaB}}
+	for _, tc := range []struct {
+		name string
+		legs [][2]string
+		both bool // both SDPs name relay-2, or only that to ua-b
+		want string
+	}{
+		{"four legs through relay-2", legs, true, `holds ["tap-worker-b"] []`},
+		{"three legs through relay-2", legs[:3], true, `fail ["tap-worker-b"] ["content/rtcp-missing: tap-worker-b: no RTCP from 10.77.0.12 to 10.77.0.22"]`},
+		{"SDPs of two relays", legs[:3], false, fmt.Sprintf(`void ["tap-worker-a"] [%q]`, noPick)},
+	} {
+		run, pcaps, udps := portBlockG0b(t)
+		run.CaseID, run.Variant, run.Injections, run.Outcome.Declared = "M01", "", nil, "pass"
+		run.Events.FaultInjections = 0
+		c, h := run.Captures[0], run.CaptureHealth[0]
+		for _, id := range []runjson.ID{"tap-worker-a", "tap-worker-b"} {
+			c.ID, h.Capture = id, id
+			run.Captures, run.CaptureHealth = append(run.Captures, c), append(run.CaptureHealth, h)
+		}
+		sip := udps["tap-cp"]
+		for i := range sip {
+			if tc.both || i < 2 {
+				sip[i].Payload = bytes.ReplaceAll(sip[i].Payload, []byte("10.77.0.11"), []byte("10.77.0.12"))
 			}
 		}
-		if want := map[string]int{"M01": 1}[tc.caseID]; void != want {
-			t.Errorf("%s, no pick: %d rtcp judgments void for it, want %d", tc.name, void, want)
+		udps["tap-cp"] = append(sip, inDialog(sip, "ACK", "1 ACK", 1100*time.Millisecond), inDialog(sip, "BYE", "2 BYE", 30*time.Second))
+		for _, l := range tc.legs {
+			udps["tap-worker-b"] = append(udps["tap-worker-b"], capture.UDP{At: sip[0].At.Add(25 * time.Second),
+				Src: netip.MustParseAddrPort(l[0]), Dst: netip.MustParseAddrPort(l[1]), Payload: []byte{0x80, 201, 0, 1, 0, 0, 0, 7}})
+		}
+		in := g0bRunDir(t, run, append(pcaps, Point{ID: "tap-worker-b", Path: "capture/worker-b.pcap"}), udps)
+		in.HostPoints["relay-2"], in.NoPick = "tap-worker-b", []string{"ua-a"}
+		in.Oracle, in.Item = p, baseline.Item{CaseID: "M01"}
+		if err := errors.Join(os.MkdirAll(filepath.Join(in.Dir, "ng"), 0o755), os.WriteFile(filepath.Join(in.Dir, g0a.QueryFile("ua-a")), []byte(reply), 0o644)); err != nil {
+			t.Fatal(err)
+		}
+		res, err := Analyze(in)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if got := rtcpOf(res); !slices.Contains(got, tc.want) {
+			t.Errorf("%s: rtcp judgments %q, want %s", tc.name, got, tc.want)
+		}
+		// The reply says that the relay transcodes.
+		transcoded := slices.ContainsFunc(res.Analysis.Judgments, func(j judge.Judgment) bool { return j.Kind == judge.NoTranscoding && j.Result == judge.Fail })
+		if transcoded != tc.both {
+			t.Errorf("%s: transcoding by the NG query failed %t, want %t", tc.name, transcoded, tc.both)
 		}
 	}
 }
