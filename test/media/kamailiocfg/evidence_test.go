@@ -359,6 +359,27 @@ func TestG2PortZeroOwnBye(t *testing.T) {
 	}
 }
 
+// A callee known by its IP alone may answer from another port of it once
+// its call was ended: the 2xx confirms the call, and its BYE settles it.
+func TestG2PortZeroLateAnswer(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startCfg(t, kamailio.G2, uaList+"2 127.0.0.2 32 0\n", b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	id, ip2 := "port-zero-late", net.IPv4(127, 0, 0, 2)
+	caller, callee, other := newUA(t, "", ""), newRawUAOn(t, ip2), newRawUAOn(t, ip2)
+	inv := ringing(t, k, id, caller, callee)
+	k.kamcmd("tm.cancel", "s:"+id, "s:1")
+	callee.next(t, "CANCEL ")
+	k.endDialog(id)
+	caller.next(t, "SIP/2.0 480")
+	other.reply(inv, "200 OK", answerSDP)
+	k.dropped(id)
+	if rec := k.record(id); rec["cf"] == "" {
+		t.Errorf("record after a 200 from the callee's other port: %v, want cf", rec)
+	}
+	k.calleeEnds(other.c, inv.b, id)
+}
+
 // Two sides on one IP are one when it is on the list's group 2: the INVITE
 // is never sent.
 func TestG2PortZeroShared(t *testing.T) {

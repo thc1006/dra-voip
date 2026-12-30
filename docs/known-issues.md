@@ -239,6 +239,11 @@ own. List one in `kamailio.uaList` only if the media goes through it too.
 A proxy can be [declared](operations.md#declaring-a-sip-proxy-in-the-ua-list), and then
 some of what it relays counts. Other kinds of intermediary have no support yet.
 
+Kamailio knows a user agent by its address and port, or by its address alone if the list has
+the line `2 <address> 32 0` too. Then a BYE or a reply from any port of the address counts as
+the user agent's. Add such a line only for a user agent that sends from more than one port,
+and only if everything on the address and behind it is trusted as much as the user agent.
+
 ## dra-voip-node has no liveness probe
 
 dra-voip-node has a readiness probe but no liveness or startup probe
