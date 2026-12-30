@@ -387,7 +387,7 @@ func openCtlDir(t *testing.T, dir string) {
 }
 
 // g2Args are the first arguments of the chart's Kamailio.
-var g2Args = []string{"-f", "/cfg/g2.cfg", "-M", "16"}
+var g2Args = []string{"-f", "/cfg/g2.cfg", "-M", "16", "-m", "512"}
 
 // listMount mounts list where g2.cfg reads the UA address list.
 func listMount(t *testing.T, list string) containers.Mount {
