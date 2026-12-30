@@ -909,6 +909,37 @@ func TestReservePointInCheck(t *testing.T) {
 	}
 }
 
+// A relay whose ReadyToRegister or ReportDraining the node refuses ends
+// with the refusal as its termination record.
+func TestReportRefusedTerminates(t *testing.T) {
+	for _, tc := range []struct{ line, want string }{
+		{readyLine, "ReadyToRegister: BadRequest: why"},
+		{drainingLine, "ReportDraining: BadRequest: why"},
+	} {
+		t.Run(strings.TrimSuffix(tc.want, ": BadRequest: why"), func(t *testing.T) {
+			c, _, conn, r := authorized(t)
+			path := filepath.Join(t.TempDir(), "journal")
+			starts, done := serveGate(t, t.Context(), c, demoEndpoint(t), udp(t), newJournal(t, path, 1<<20), io.Discard)
+			if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			answer(t, conn, r, authority.OK)
+			if tc.line == drainingLine {
+				answer(t, conn, r, authority.OK, drainRequest(30000))
+			}
+			if line := answer(t, conn, r, authority.BadRequest); line != tc.line {
+				t.Fatalf("request %q, want %q", line, tc.line)
+			}
+			if err := receive(t, done); err == nil || err.Error() != tc.want || !gone(t, starts) {
+				t.Errorf("Serve: %v, want %s and RTPengine gone", err, tc.want)
+			}
+			if rs, err := journal.Records(path); err != nil || len(rs) != 1 || rs[0].Kind != journal.Terminated || rs[0].Result != tc.want {
+				t.Errorf("journal %+v, %v; want the termination for %q alone", rs, err, tc.want)
+			}
+		})
+	}
+}
+
 func TestDrainReportRefused(t *testing.T) {
 	c, _, conn, r := authorized(t)
 	starts, done := serve(t, t.Context(), c, demoEndpoint(t), io.Discard)
