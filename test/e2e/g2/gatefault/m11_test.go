@@ -222,7 +222,8 @@ func TestM11NoClose(t *testing.T) {
 // voids m11-held. RTPengine with a session limit fails m11-one-point, and
 // an argv that is not RTPengine's voids it.
 // Without gate.pcap, its counts or backend.pcap, or with a gate.pcap that
-// is cut or lost packets, m11-held voids. Without another file M11 reads,
+// is cut or lost packets, m11-held voids, as it does without a whole list
+// in quarantines.json. Without another file M11 reads,
 // or with R's admission closed line unreadable, it returns an error.
 func TestM11KindRun(t *testing.T) {
 	write := func(name, s string) func(string) error {
@@ -252,6 +253,13 @@ func TestM11KindRun(t *testing.T) {
 		{"passed", func(string) error { return nil }, "m11-held holds", "m11-one-point holds"},
 		{"quarantined", write("quarantines.json", `{"items": [{"spec": {"node": "dravoip-g1-g2-gatefault-worker", "block": "ep-8ba580594128211b027558a1"}}]}`),
 			"m11-held void", "m11-one-point holds"},
+		{"no quarantines.json", remove("quarantines.json"), "m11-held void", "m11-one-point holds"},
+		{"quarantines.json without items", write("quarantines.json", "{}"), "m11-held void", "m11-one-point holds"},
+		{"quarantines.json with null items", write("quarantines.json", `{"items": null}`), "m11-held void", "m11-one-point holds"},
+		{"new call after the close, quarantines.json without items", func(dir string) error {
+			rewrite(t, filepath.Join(dir, "relay-R.log"), "sent=1 ", "sent=0 ")
+			return write("quarantines.json", "{}")(dir)
+		}, "m11-held void", "m11-one-point fail"},
 		{"session limit", write("rtpengine-argv", "rtpengine --max-sessions=10\n"), "m11-held holds", "m11-one-point fail"},
 		{"empty argv", write("rtpengine-argv", ""), "m11-held holds", "m11-one-point void"},
 		{"another argv", write("rtpengine-argv", "voip-relay --node=worker-a\n"), "m11-held holds", "m11-one-point void"},
@@ -279,10 +287,12 @@ func TestM11KindRun(t *testing.T) {
 			if got := kinds(obs); !slices.Equal(got, want) {
 				t.Errorf("observations %q, want %q", got, want)
 			}
+			if s := fmt.Sprint(obs[1].Reasons); strings.Contains(s, filepath.Join(dir, "quarantines.json")) {
+				t.Errorf("m11-held names the run's directory: %s", s)
+			}
 		})
 	}
-	for _, f := range []string{"x-call-id", "hold.log", "r-epoch", "relay-R.log", "rtpengine-argv", "r-block", "relay-pod.json", "quarantines.json",
-		"leaked-faults"} {
+	for _, f := range []string{"x-call-id", "hold.log", "r-epoch", "relay-R.log", "rtpengine-argv", "r-block", "relay-pod.json", "leaked-faults"} {
 		dir := kindRun(t, "m11")
 		if err := os.Remove(filepath.Join(dir, f)); err != nil {
 			t.Fatal(err)

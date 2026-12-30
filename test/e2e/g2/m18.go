@@ -323,19 +323,17 @@ func readAccess(dir string) (Access, error) {
 			}
 		}
 	}
-	var quarantines v1alpha1.BlockQuarantineList
 	if err := ReadJSON(dir, "relay-1-block.json", &block); err != nil {
 		return a, err
 	}
-	for _, f := range []struct {
-		name string
-		v    any
-	}{{"kamailio.json", &kamailio}, {"objects/blockquarantines.json", &quarantines}} {
-		if err := ReadJSON(dir, f.name, f.v); err != nil {
-			a.Unread = append(a.Unread, inRun(dir, err))
-		}
+	if err := ReadJSON(dir, "kamailio.json", &kamailio); err != nil {
+		a.Unread = append(a.Unread, inRun(dir, err))
 	}
-	a.Worker, a.Gate, a.Quarantines = block.Worker, nftcount.GateCounter(block.Device), quarantines.Items
+	var err error
+	if a.Quarantines, err = ReadQuarantines(filepath.Join(dir, "objects")); err != nil {
+		a.Unread = append(a.Unread, inRun(dir, err))
+	}
+	a.Worker, a.Gate = block.Worker, nftcount.GateCounter(block.Device)
 	for _, c := range kamailio.Spec.Template.Spec.Containers {
 		for _, arg := range c.Args {
 			if listen, ok := strings.CutPrefix(arg, "udp:"); ok && c.Name == "kamailio" {

@@ -169,7 +169,7 @@ func accessFiles(a Access) map[string]any {
 	files := map[string]any{"relay-1-block.json": map[string]any{"device": "b1", "worker": a.Worker},
 		"kamailio.json": map[string]any{"spec": map[string]any{"template": map[string]any{"spec": map[string]any{
 			"containers": []map[string]any{{"name": "kamailio", "args": []string{"-f", "/cfg/g2.cfg", "-l", "udp:" + a.KamailioIP + ":5060"}}}}}}},
-		"objects/blockquarantines.json": v1alpha1.BlockQuarantineList{Items: a.Quarantines},
+		"objects/blockquarantines.json": v1alpha1.BlockQuarantineList{Items: append([]v1alpha1.BlockQuarantine{}, a.Quarantines...)},
 		"ping-control.txt":              a.Pings["control"] + "\n", "ping-foreign.txt": a.Pings["foreign"] + "\n",
 		"connect-root.txt": a.Connects["root"] + "\n", "connect-nobody.txt": a.Connects["nobody"] + "\n",
 		"connect-port-forward.txt": a.Connects["port-forward"] + "\n", "echo.txt": a.Echo + "\n"}
@@ -298,6 +298,23 @@ func TestM18NoBlock(t *testing.T) {
 	delete(files, "relay-1-block.json")
 	if _, err := M18(writeFiles(t, files)); err == nil || !strings.Contains(err.Error(), "relay-1-block.json") {
 		t.Errorf("M18() without relay-1-block.json = %v, want an error naming it", err)
+	}
+}
+
+// A list of BlockQuarantines without items voids m18-setup, and hides no
+// request that got through.
+func TestM18NoQuarantineItems(t *testing.T) {
+	for _, list := range []string{`{}`, `{"items": null}`} {
+		a := accessRun()
+		a.Connects["nobody"] = "connected"
+		dir := writeFiles(t, accessFiles(a))
+		if err := os.WriteFile(filepath.Join(dir, "objects/blockquarantines.json"), []byte(list), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		obs, err := M18(dir)
+		if err != nil || obs[1].Result != "void" || obs[3].Result != "fail" {
+			t.Errorf("M18() with the list %s = %+v, %v, want m18-setup void and m18-backend-uid fail", list, obs, err)
+		}
 	}
 }
 
