@@ -42,7 +42,8 @@ import (
 // --version until SampledUntil, ListedAt and LastPass what lastListed
 // gives for them, Record dra-voip-node's record from Mark, its last event
 // before the faults, and Quarantines the BlockQuarantines at the end. Cut
-// says why Record is not whole, and NoSamples why Samples is not.
+// says why Record is not whole, NoSamples why Samples is not, and NoList
+// why Quarantines were not read.
 type Exec struct {
 	Before, After corev1.Pod
 	Claim         resourceapi.ResourceClaim
@@ -61,7 +62,7 @@ type Exec struct {
 	Mark          events.Event
 	Quarantines   []v1alpha1.BlockQuarantine
 
-	Cut, NoSamples string
+	Cut, NoSamples, NoList string
 }
 
 // inRelay1 reports whether the exec ran in relay-1's relay container.
@@ -147,12 +148,13 @@ const quarantineWait = 110 * time.Second
 // for UnplannedEnd, and stayed there. A container whose end the API does
 // not show ran on only if a sample exitWait after the kill or later lists
 // it and no good pass after that lists nothing. A record with a gap or
-// that ends before the BlockQuarantine, samples that end before the
-// container did, or a kill that hit no live RTPengine void it. When the
-// kill named another process, or the exec ran in another container than
-// relay-1's before the faults, neither the container nor the block had to
-// end. When it found RTPengine gone and plannedEnd voids that, neither the
-// exit code nor a block that did not go to Quarantined fails it.
+// that ends before the BlockQuarantine, a list of the BlockQuarantines that
+// was not read, samples that end before the container did, or a kill that
+// hit no live RTPengine void it. When the kill named another process, or
+// the exec ran in another container than relay-1's before the faults,
+// neither the container nor the block had to end. When it found RTPengine
+// gone and plannedEnd voids that, neither the exit code nor a block that
+// did not go to Quarantined fails it.
 func NoChildRestart(e Exec) g1.Observation {
 	var voids []string
 	_, block := claimDevice(e.Claim)
@@ -204,11 +206,16 @@ func NoChildRestart(e Exec) g1.Observation {
 	if len(v) > 0 {
 		return g1.NewObservation("f06-no-child-restart", append(fails, f...), append(voids, v...))
 	}
-	if ok && !quarantined && e.Cut == "" {
+	if e.NoList != "" {
+		voids = append(voids, e.NoList)
+	}
+	// Without the BlockQuarantines, a short record may lack the block's move.
+	short := lastEvent(e.Record).Before(e.KilledAt.Add(quarantineWait))
+	if ok && !quarantined && e.Cut == "" && (e.NoList == "" || !short) {
 		f, v := notQuarantined(e.Record, e.Quarantines, block)
 		fails, voids = append(fails, f...), append(voids, v...)
 	}
-	if !named {
+	if !named && e.NoList == "" {
 		fails = append(fails, fmt.Sprintf("no BlockQuarantine names %s for UnplannedEnd", block))
 	}
 	return g1.NewObservation("f06-no-child-restart", fails, voids)
@@ -283,17 +290,19 @@ func readExec(dir string) (Exec, error) {
 		At      int64  `json:"at"`
 		AtTicks uint64 `json:"atTicks"`
 	}
-	var quarantines v1alpha1.BlockQuarantineList
 	for name, v := range map[string]any{"relay-1-before.json": &e.Before, "relay-1.json": &e.After, "claim-relay-1.json": &e.Claim,
-		"exec.json": &exec, "kill.json": &killed, "mark.json": &e.Mark, "objects/blockquarantines.json": &quarantines} {
+		"exec.json": &exec, "kill.json": &killed, "mark.json": &e.Mark} {
 		if err := ReadJSON(dir, name, v); err != nil {
 			return e, err
 		}
 	}
 	e.ExecContainer, e.ExecRC, e.ExecOutput = exec.Container, exec.RC, exec.Output
-	e.Killed, e.Alive, e.KillTicks, e.Quarantines = killed.Process, killed.Alive, killed.AtTicks, quarantines.Items
+	e.Killed, e.Alive, e.KillTicks = killed.Process, killed.Alive, killed.AtTicks
 	e.KilledAt = time.Unix(0, killed.At)
 	var err error
+	if e.Quarantines, err = ReadQuarantines(filepath.Join(dir, "objects")); err != nil {
+		e.NoList = inRun(dir, err)
+	}
 	samples := filepath.Join(dir, "samples-relay-1.tsv")
 	if e.Samples, e.SampledUntil, err = readSamples(samples); err != nil {
 		e.NoSamples = strings.ReplaceAll(err.Error(), dir+"/", "")

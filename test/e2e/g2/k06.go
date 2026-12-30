@@ -480,11 +480,10 @@ func readSecondStart(dir string) (Setup, SecondStart) {
 		End     int64
 	}
 	var epochs v1alpha1.RelayEpochList
-	var quarantines v1alpha1.BlockQuarantineList
 	for name, v := range map[string]any{"binding-before.json": &u.Before, "binding-narrowed.json": &u.Narrowed, "binding-restored.json": &u.Restored,
 		"relay-2-before.json": &u.Relay2[0], "relay-2-after.json": &u.Relay2[1], "scratch-1-before.json": &u.Scratch[0], "scratch-1.json": &u.Scratch[1],
 		"kill.json": &killed, "window.json": &window, "mark.json": &s.Mark, "claim-scratch-1.json": &s.Claim,
-		epochsFile: &epochs, quarantinesFile: &quarantines} {
+		epochsFile: &epochs} {
 		u.Unread.add(dir, name, ReadJSON(dir, name, v))
 	}
 	for _, name := range []string{"marker-ns2", "marker-ns1", "marker-ns2-restored"} {
@@ -501,8 +500,10 @@ func readSecondStart(dir string) (Setup, SecondStart) {
 	}
 	u.Alive, u.Window = killed.Alive, time.Duration(window.Seconds*float64(time.Second))
 	s.WindowEnd = time.Unix(0, window.End)
-	s.Killed, s.Epochs, s.Quarantines = killed.Process, epochs.Items, quarantines.Items
+	s.Killed, s.Epochs = killed.Process, epochs.Items
 	var err error
+	s.Quarantines, err = ReadQuarantines(filepath.Join(dir, "objects"))
+	u.Unread.add(dir, quarantinesFile, err)
 	s.Samples, s.SampledUntil, err = readSamples(filepath.Join(dir, "samples-scratch-1.tsv"))
 	u.Unread.add(dir, "samples-scratch-1.tsv", err)
 	if s.Record, err = readRecord(dir, "node-end.log"); err != nil {

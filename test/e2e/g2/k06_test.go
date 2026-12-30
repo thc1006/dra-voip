@@ -365,13 +365,18 @@ func secondStartFiles(t *testing.T, u Setup, s SecondStart) map[string]any {
 		"kill.json":   map[string]any{"pid": s.Killed.PID, "startTicks": s.Killed.Ticks, "comm": s.Killed.Comm, "alive": u.Alive},
 		"window.json": map[string]any{"seconds": u.Window.Seconds(), "end": s.WindowEnd.UnixNano()}, "mark.json": s.Mark, "claim-scratch-1.json": s.Claim,
 		"objects/relayepochs.json":      v1alpha1.RelayEpochList{Items: s.Epochs},
-		"objects/blockquarantines.json": v1alpha1.BlockQuarantineList{Items: s.Quarantines},
+		"objects/blockquarantines.json": quarantineList(s.Quarantines),
 		"sandbox-before.txt":            u.Sandbox[0] + "\n", "sandbox-after.txt": u.Sandbox[1] + "\n", "watch-slices.whole": ""}
 	for name, r := range u.Markers {
 		files["replies/"+name+".txt"] = r
 	}
 	files["samples-scratch-1.tsv"], files["node-end.log"], files["watch-slices.json"] = samplesFile(s.Samples, s.SampledUntil), logFile(t, s.Record), watchFile(t, s.Slices)
 	return files
+}
+
+// quarantineList returns the list that kubectl prints of qs.
+func quarantineList(qs []v1alpha1.BlockQuarantine) v1alpha1.BlockQuarantineList {
+	return v1alpha1.BlockQuarantineList{Items: append([]v1alpha1.BlockQuarantine{}, qs...)}
 }
 
 // watchFile returns what a watch writes when it sees objs modified.
@@ -567,6 +572,8 @@ func TestSecondStartCut(t *testing.T) {
 		{"bad sample line, then a new rtpengine", asPlanned, add(samples, "1766000000000000001\t60\n1766000000000000002\t60\t310\trtpengine\n"), "FAIL"},
 		{"record ends early, no list of BlockQuarantines", func(_ *Setup, s *SecondStart) { s.Record = s.Record[:2] },
 			func(f map[string]any) { delete(f, quarantinesFile) }, "INVALID"},
+		{"list of BlockQuarantines without items", asPlanned, func(f map[string]any) { f[quarantinesFile] = "{}" }, "INVALID"},
+		{"list of BlockQuarantines with null items", asPlanned, func(f map[string]any) { f[quarantinesFile] = `{"items": null}` }, "INVALID"},
 		{"never quarantined, no list of BlockQuarantines", func(_ *Setup, s *SecondStart) {
 			s.Record[2].Data = json.RawMessage(`{"block":"b0","to":"Quarantined"}`)
 		}, func(f map[string]any) { delete(f, quarantinesFile) }, "FAIL"},
