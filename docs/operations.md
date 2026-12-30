@@ -770,10 +770,11 @@ calls, or `drain` and `force-stop` with `-relay` to stop it.
 The condition `CallsEnded` says how the end of calls went. For a node it sums up the relays,
 and `status.relays` of the request has the report of each. For one relay it is `Unknown` with
 the reason `NotReported` until the executor reports, also after the relay ended. It is `False`
-with that reason once no report can come: the relay ended before the executor was asked, or
-its set has another relay now.
-`end-calls` does nothing for a relay whose node does not own its block, and a request for
-such a relay gets no `CallsEnded` condition.
+with that reason once no report can come: the relay ended before the executor was asked, or its
+set has another relay now. If it is still `Unknown` after the relay ended, it also turns
+`False` with that reason when the set is gone or the relay's node no longer owns the block.
+`end-calls` does nothing for a relay whose node does not own its block, and a request for such
+a relay gets no `CallsEnded` condition if it has none yet.
 If Kamailio restarted after the relay was registered, `end-calls` is `Done` only once the
 relay has drained too. The relay keeps a call that was not answered before the restart until
 its own timeout, an hour after the call's last packet. While only the drain is missing, the

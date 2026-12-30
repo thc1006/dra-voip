@@ -452,13 +452,20 @@ func (d *Drainer) lastReport(ctx context.Context, _ int64, rd *v1alpha1.RelayDra
 func (d *Drainer) endedReport(ctx context.Context, rd *v1alpha1.RelayDrain, re *v1alpha1.RelayEpoch, set conditionFunc) (bool, error) {
 	// A request of the release before has only the condition, no record.
 	old := rd.Status.EndCalls == 0 && meta.IsStatusConditionPresentAndEqual(rd.Status.Conditions, condCallsEnded, metav1.ConditionUnknown)
-	if askOf(rd, re).EndCalls == 0 && !old || kube.EpochOwned(d.records, re) != nil {
+	if askOf(rd, re).EndCalls == 0 && !old {
 		return false, nil
 	}
+	// A deleted set has no report, and none is read once the node lost the block.
+	noReport := func() bool {
+		return meta.IsStatusConditionPresentAndEqual(rd.Status.Conditions, condCallsEnded, metav1.ConditionUnknown) &&
+			set(condCallsEnded, metav1.ConditionFalse, "NotReported", "RelayEpoch %s ended without a result of its end of calls", re.Name)
+	}
+	if kube.EpochOwned(d.records, re) != nil {
+		return noReport(), nil
+	}
 	sa, err := d.Sets.Get(ctx, v1alpha1.SetAuthorityName(re.Spec.SetID))
-	// A deleted set has no report.
 	if apierrors.IsNotFound(err) {
-		return false, nil
+		return noReport(), nil
 	}
 	if err != nil {
 		return false, err
