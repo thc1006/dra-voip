@@ -185,6 +185,7 @@ func TestCtlDownUnknownEnds(t *testing.T) {
 	}{
 		{"closed", closed, false, 0, "Closed", "new calls get 503 until every set is applied in incarnation tok-1"},
 		{"closed, auth_ready 1", closed, false, 1, "Unknown", "the reads of Kamailio's incarnation began to fail at"},
+		{"open, auth_ready 0", nil, false, 0, "Unknown", "the reads of Kamailio's incarnation began to fail at"},
 		{"lost", nil, true, 0, "Closed", "the local record is lost;"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
