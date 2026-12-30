@@ -451,19 +451,24 @@ func TestPastSameRelay(t *testing.T) {
 	}
 }
 
-// While the SetAuthorities cannot be read or the ControlTerm is behind the
-// record, the relays of the record are marked, and the others after that.
+// While the SetAuthorities cannot be read, the relays of the record are marked,
+// and the others after that. While the ControlTerm is behind the record, the
+// others are marked too, except one that was never a candidate.
 func TestMarkRecordFirst(t *testing.T) {
-	for name, c := range map[string]struct{ fail, mend func(*fakeAPI) }{
+	for name, c := range map[string]struct {
+		fail, mend func(*fakeAPI)
+		listed     bool
+	}{
 		"no list": {
-			func(api *fakeAPI) { api.setsErr = errors.New("not found") },
-			func(api *fakeAPI) { api.setsErr = nil },
+			fail: func(api *fakeAPI) { api.setsErr = errors.New("not found") },
+			mend: func(api *fakeAPI) { api.setsErr = nil },
 		},
 		"behind": {
-			func(api *fakeAPI) { api.term.Spec.Term = 2 },
-			func(api *fakeAPI) {
+			fail: func(api *fakeAPI) { api.term.Spec.Term = 2 },
+			mend: func(api *fakeAPI) {
 				api.term.Spec.Term, api.term.Spec.Recovery = 4, v1alpha1.Recovery{UID: "uid-1", Term: 3, Nonce: "n-1"}
 			},
+			listed: true,
 		},
 	} {
 		e, _, api := applier(t)
@@ -474,11 +479,14 @@ func TestMarkRecordFirst(t *testing.T) {
 		other, set8 := api.epochs[0], *api.set
 		other.Name, other.Spec.SetID = "re-8", 8
 		set8.Name, set8.Spec.SetID, set8.Status.Term = "set-8", 8, 2
-		api.epochs, api.sets["set-8"] = append(api.epochs, other), &set8
+		never, set9 := other, set8
+		never.Name, never.Spec.SetID, never.Spec.ClaimUID = "re-9", 9, "claim-9"
+		set9.Name, set9.Spec.SetID, set9.Spec.ClaimUID, set9.Status.Term = "set-9", 9, "claim-9", 0
+		api.epochs, api.sets["set-8"], api.sets["set-9"] = append(api.epochs, other, never), &set8, &set9
 		c.fail(api)
 		_ = e.reconcile(t.Context())
-		if a, b := api.epochs[0].Status.Kamailio.Candidate, api.epochs[1].Status.Kamailio.Candidate; !a || b || e.marked {
-			t.Errorf("%s: the record's relay marked %t, the other %t, done %t; want true, false, false", name, a, b, e.marked)
+		if a, b := api.epochs[0].Status.Kamailio.Candidate, api.epochs[1].Status.Kamailio.Candidate; !a || b != c.listed || e.marked {
+			t.Errorf("%s: the record's relay marked %t, the other %t, done %t; want true, %t, false", name, a, b, e.marked, c.listed)
 		}
 		c.mend(api)
 		for range 2 {
@@ -486,6 +494,9 @@ func TestMarkRecordFirst(t *testing.T) {
 		}
 		if !api.epochs[1].Status.Kamailio.Candidate || !e.marked {
 			t.Errorf("%s: then the other marked %t, done %t; want both", name, api.epochs[1].Status.Kamailio.Candidate, e.marked)
+		}
+		if api.epochs[2].Status.Kamailio.Candidate {
+			t.Errorf("%s: the relay that was never a candidate is marked", name)
 		}
 	}
 }
