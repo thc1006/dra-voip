@@ -43,8 +43,9 @@ import (
 // in call, made, with the path run in dir: r with case ID NG01, no
 // variant, no G2 record, which belongs to r's run with its path
 // judgments, and the judgments of ng01Checks, of kind ng-forward, with
-// the verdict mediag2.Derived gives, and the notes of those checks. A run
-// that did not start or has no UAs keeps r's verdict.
+// what mediag2.KeepGuards adds, the verdict mediag2.Derived gives, and the
+// notes of those checks. A run that did not start or has no UAs keeps r's
+// verdict.
 func NG01(dir, call string, r runjson.Run) (runjson.Run, []string, error) {
 	if r.CaseID != "M01" || r.Purpose != "formal" || r.Verdict == nil {
 		return runjson.Run{}, nil, fmt.Errorf("run %s is not a judged formal run of M01", r.RunID)
@@ -77,6 +78,7 @@ func NG01(dir, call string, r runjson.Run) (runjson.Run, []string, error) {
 		}
 		m.Judgments = append(m.Judgments, j)
 	}
+	mediag2.KeepGuards(&m, r)
 	m.Verdict = mediag2.Derived(m, r.Verdict, "NG01 judgment")
 	return m, notes, nil
 }
