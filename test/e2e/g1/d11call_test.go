@@ -32,6 +32,12 @@ import (
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
+// The snapshots of callRun's call.
+const (
+	callAuthorities = `{"kind": "List", "items": [{"kind": "SetAuthority"}]}`
+	callTerms       = `{"kind": "List", "items": [{"kind": "ControlTerm"}]}`
+)
+
 // callRun writes the run of fixture, a testdata file of runjson, as call 1
 // in a new directory, by an approved oracle, after change, with the
 // snapshots g2_call takes after the call.
@@ -41,8 +47,8 @@ func callRun(t *testing.T, fixture string, change func(*runjson.Run)) string {
 	dir := filepath.Join(raw, "call-1")
 	b, err := os.ReadFile(filepath.Join("..", "..", "media", "runjson", "testdata", fixture))
 	if err := errors.Join(err, os.Mkdir(dir, 0o755), os.WriteFile(filepath.Join(dir, "run.json"), b, 0o644),
-		os.WriteFile(filepath.Join(raw, "call-1-setauthorities.json"), []byte("{}"), 0o644),
-		os.WriteFile(filepath.Join(raw, "call-1-controlterms.json"), []byte("[]"), 0o644)); err != nil {
+		os.WriteFile(filepath.Join(raw, "call-1-setauthorities.json"), []byte(callAuthorities), 0o644),
+		os.WriteFile(filepath.Join(raw, "call-1-controlterms.json"), []byte(callTerms), 0o644)); err != nil {
 		t.Fatal(err)
 	}
 	r, err := readRun(dir)
@@ -93,7 +99,7 @@ func TestFirstCallFormal(t *testing.T) {
 				t.Errorf("%s: judged %s with judgments %+v", tc.name, dir, path)
 			}
 			// Each ID names a file of the call's directory that holds the snapshot.
-			for id, want := range map[runjson.ID]string{g.SetAuthority: "{}", g.ControlTerm: "[]"} {
+			for id, want := range map[runjson.ID]string{g.SetAuthority: callAuthorities, g.ControlTerm: callTerms} {
 				i := slices.IndexFunc(files, func(f runjson.File) bool { return f.ID == id && f.Kind == "api-snapshot" })
 				if i < 0 {
 					t.Fatalf("%s: %q is not in the files %+v", tc.name, id, files)
@@ -193,6 +199,13 @@ func TestFirstCallNotJudged(t *testing.T) {
 	if err := os.Remove(filepath.Join(noTerms, "call-1-controlterms.json")); err != nil {
 		t.Fatal(err)
 	}
+	listing := func(file, list string) string {
+		raw := formal(func(*runjson.Run) {})
+		if err := os.WriteFile(filepath.Join(raw, file), []byte(list), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
 	for _, tc := range []struct {
 		name, raw string
 		rec       *runjson.G2
@@ -202,6 +215,11 @@ func TestFirstCallNotJudged(t *testing.T) {
 		{"an oracle not approved", formal(func(r *runjson.Run) { r.OracleSHA256 = runjson.SHA256(strings.Repeat("a", 64)) }), countedG2(), "is not approved"},
 		{"no G2 record", formal(func(*runjson.Run) {}), nil, "no G2 record"},
 		{"no ControlTerms", noTerms, countedG2(), "controlterms"},
+		{"an empty list of SetAuthorities", listing("call-1-setauthorities.json", `{"items":[]}`), countedG2(), "call-1-setauthorities.json: want one or more objects, all of kind SetAuthority"},
+		{"an empty list of ControlTerms", listing("call-1-controlterms.json", `{"items":[]}`), countedG2(), "call-1-controlterms.json: want one or more objects, all of kind ControlTerm"},
+		{"Pods as SetAuthorities", listing("call-1-setauthorities.json", `{"items":[{"kind":"Pod"}]}`), countedG2(), "all of kind SetAuthority"},
+		{"cut ControlTerms", listing("call-1-controlterms.json", `{"items":[{"kind":`), countedG2(), "call-1-controlterms.json: unexpected end of JSON input"},
+		{"a file of no bytes", listing("call-1-setauthorities.json", ""), countedG2(), "call-1-setauthorities.json: unexpected end of JSON input"},
 		{"not started", callRun(t, "g0b-not-started.json", func(r *runjson.Run) { r.OracleSHA256 = "" }), countedG2(), "did not start"},
 	} {
 		if o := FirstCall(tc.raw, tc.rec, nil); o.Result != "void" || !strings.Contains(string(o.Reasons[0]), tc.want) {
@@ -218,19 +236,25 @@ func TestFirstCallFailedIncomplete(t *testing.T) {
 		return runjson.Run{Purpose: "formal", Verdict: &runjson.Verdict{Value: "FAIL", Reasons: []runjson.Reason{"content/tone: silence"}}}, errors.New("not written")
 	}
 	for _, tc := range []struct {
-		name, lost string
-		rec        *runjson.G2
-		want       string
+		name, file, list string // file gets list, or is removed without one
+		rec              *runjson.G2
+		want             string
 	}{
-		{"no G2 record", "", nil, "the record of call-1 is not whole: the run has no G2 record"},
-		{"no ControlTerms", "call-1-controlterms.json", countedG2(), "controlterms"},
-		{"no SetAuthorities", "call-1-setauthorities.json", countedG2(), "setauthorities"},
+		{"no G2 record", "", "", nil, "the record of call-1 is not whole: the run has no G2 record"},
+		{"no ControlTerms", "call-1-controlterms.json", "", countedG2(), "controlterms"},
+		{"no SetAuthorities", "call-1-setauthorities.json", "", countedG2(), "setauthorities"},
+		{"an empty list of ControlTerms", "call-1-controlterms.json", `{"items":[]}`, countedG2(), "all of kind ControlTerm"},
+		{"cut SetAuthorities", "call-1-setauthorities.json", `{"items":[{"kind":`, countedG2(), "call-1-setauthorities.json: unexpected end of JSON input"},
 	} {
 		raw := callRun(t, "lab-formal.json", func(*runjson.Run) {})
-		if tc.lost != "" {
-			if err := os.Remove(filepath.Join(raw, tc.lost)); err != nil {
-				t.Fatal(err)
-			}
+		var err error
+		if tc.list != "" {
+			err = os.WriteFile(filepath.Join(raw, tc.file), []byte(tc.list), 0o644)
+		} else if tc.file != "" {
+			err = os.Remove(filepath.Join(raw, tc.file))
+		}
+		if err != nil {
+			t.Fatal(err)
 		}
 		o := FirstCall(raw, tc.rec, nil)
 		if o.Result != "fail" || !strings.Contains(string(o.Reasons[0]), "silence") || !strings.Contains(string(o.Reasons[len(o.Reasons)-1]), tc.want) {

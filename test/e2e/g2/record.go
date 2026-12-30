@@ -102,16 +102,18 @@ func KamailioRecord(dir string) (*runjson.G2, error) {
 var controlFiles = []pathFile{{"g2-setauthorities", "api-snapshot", "setauthorities-at-call.json"}, {"g2-controlterms", "api-snapshot", "controlterms-at-call.json"}}
 
 // controlObjects returns which of controlFiles in dir cannot be read or
-// lists nothing.
+// does not list objects of its kind alone.
 func controlObjects(dir string) error {
 	var errs []error
-	for _, p := range controlFiles {
-		var l struct{ Items []json.RawMessage }
-		err := ReadJSON(dir, p.path, &l)
-		if err == nil && len(l.Items) == 0 {
-			err = fmt.Errorf("%s has no items", p.path)
+	for i, kind := range []string{"SetAuthority", "ControlTerm"} {
+		name := controlFiles[i].path
+		b, err := os.ReadFile(filepath.Join(dir, name))
+		if err == nil {
+			err = g1.HasKind(b, kind)
 		}
-		errs = append(errs, err)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", name, err))
+		}
 	}
 	return errors.Join(errs...)
 }
