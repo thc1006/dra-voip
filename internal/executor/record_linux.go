@@ -149,15 +149,13 @@ func (e *Executor) Load() (Record, error) {
 	return e.load()
 }
 
-// load removes the temporary files of a save that a crash cut short, and
-// reads the record.
+// load removes the temporary files of a save that a crash cut short, if it
+// can, and reads the record.
 func (e *Executor) load() (Record, error) {
 	// The pattern is valid, so Glob returns no error.
 	tmps, _ := filepath.Glob(filepath.Join(e.dir, recordFile+".*.tmp"))
 	for _, name := range tmps {
-		if err := os.Remove(name); err != nil {
-			return Record{}, err
-		}
+		_ = os.Remove(name)
 	}
 	return ReadRecord(e.dir)
 }

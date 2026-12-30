@@ -953,29 +953,26 @@ func TestRecoverRecordGone(t *testing.T) {
 // A recovery waits while the record that the loss wrote cannot be read, and
 // then keeps its relays.
 func TestRecoverRecordUnread(t *testing.T) {
-	for _, dir := range []string{recordFile, recordFile + ".1.tmp/x"} {
-		e, _, api := applier(t)
-		store(t, e, Record{Term: 3, TermUID: "uid-1", Incarnation: "tok-0", Unmarked: []string{"claim-1:" + epoch}})
-		api.epochErr = errors.New("etcdserver: request timed out")
-		_ = e.reconcile(t.Context())
-		api.term.Spec.Term, api.term.Spec.Recovery = 4, v1alpha1.Recovery{UID: "uid-1", Term: 3, Nonce: "n-1"}
+	e, _, api := applier(t)
+	store(t, e, Record{Term: 3, TermUID: "uid-1", Incarnation: "tok-0", Unmarked: []string{"claim-1:" + epoch}})
+	api.epochErr = errors.New("etcdserver: request timed out")
+	_ = e.reconcile(t.Context())
+	api.term.Spec.Term, api.term.Spec.Recovery = 4, v1alpha1.Recovery{UID: "uid-1", Term: 3, Nonce: "n-1"}
 
-		file, kept := filepath.Join(e.dir, recordFile), filepath.Join(e.dir, "kept")
-		block := filepath.Join(e.dir, dir)
-		if err := errors.Join(os.Rename(file, kept), os.MkdirAll(block, 0o700)); err != nil {
-			t.Fatal(err)
-		}
-		if _, ok := errors.AsType[*fs.PathError](e.Recover(t.Context())); !ok {
-			t.Errorf("%s: Recover does not return the read error", dir)
-		}
-		if err := errors.Join(os.RemoveAll(file), os.RemoveAll(file+".1.tmp"), os.Rename(kept, file)); err != nil {
-			t.Fatal(err)
-		}
-		if err := e.Recover(t.Context()); err != nil {
-			t.Fatal(err)
-		}
-		if r, err := e.Load(); err != nil || r.Term != 4 || !slices.Contains(r.Unmarked, "claim-1:"+epoch) {
-			t.Errorf("%s: record %+v, %v; want term 4 and the relay kept", dir, r, err)
-		}
+	file, kept := filepath.Join(e.dir, recordFile), filepath.Join(e.dir, "kept")
+	if err := errors.Join(os.Rename(file, kept), os.Mkdir(file, 0o700)); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := errors.AsType[*fs.PathError](e.Recover(t.Context())); !ok {
+		t.Error("Recover does not return the read error")
+	}
+	if err := errors.Join(os.Remove(file), os.Rename(kept, file)); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Recover(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := e.Load(); err != nil || r.Term != 4 || !slices.Contains(r.Unmarked, "claim-1:"+epoch) {
+		t.Errorf("record %+v, %v; want term 4 and the relay kept", r, err)
 	}
 }
