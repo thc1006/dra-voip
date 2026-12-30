@@ -71,7 +71,10 @@ func (n *Node) AnswerHolderReleases(ctx context.Context, kube kubernetes.Interfa
 		if refusal != "" {
 			hr.Status = v1alpha1.HolderReleaseStatus{Result: "Refused", Reason: refusal}
 		}
-		if _, err := n.HolderReleases.UpdateStatus(ctx, &hr); err != nil {
+		wctx, cancel := context.WithTimeout(ctx, reconcile.TAPI)
+		_, err = n.HolderReleases.UpdateStatus(wctx, &hr)
+		cancel()
+		if err != nil {
 			errs = append(errs, fmt.Errorf("HolderRelease %s: %w", hr.Name, err))
 			continue
 		}
@@ -113,7 +116,9 @@ func (n *Node) releaseHolder(ctx context.Context, kube kubernetes.Interface, s v
 		return refusal, nil
 	}
 	for _, ns := range n.Namespaces {
-		l, err := kube.ResourceV1().ResourceClaims(ns).List(ctx, metav1.ListOptions{})
+		lctx, cancel := context.WithTimeout(ctx, reconcile.TAPI)
+		l, err := kube.ResourceV1().ResourceClaims(ns).List(lctx, metav1.ListOptions{})
+		cancel()
 		if err != nil {
 			return "", fmt.Errorf("list claims in %s: %w", ns, err)
 		}

@@ -256,7 +256,9 @@ func (n *Node) reportPodsGone(ctx context.Context, kube kubernetes.Interface) er
 	n.listed = now
 	reserved := map[string]bool{} // claim UID/Pod UID
 	for _, ns := range n.Namespaces {
-		l, err := kube.ResourceV1().ResourceClaims(ns).List(ctx, metav1.ListOptions{})
+		lctx, cancel := context.WithTimeout(ctx, reconcile.TAPI)
+		l, err := kube.ResourceV1().ResourceClaims(ns).List(lctx, metav1.ListOptions{})
+		cancel()
 		if err != nil {
 			return err
 		}

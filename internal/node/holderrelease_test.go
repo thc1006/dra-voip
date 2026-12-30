@@ -32,9 +32,11 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 
+	"github.com/thc1006/dra-voip/internal/kube"
 	"github.com/thc1006/dra-voip/internal/sockdiag"
 	"github.com/thc1006/dra-voip/internal/state"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
@@ -327,6 +329,31 @@ func TestAnswerHolderReleaseRetries(t *testing.T) {
 	}
 	if got := tn.hrs.status(name); got != (v1alpha1.HolderReleaseStatus{Result: "Cleared"}) {
 		t.Errorf("status %+v, want Cleared", got)
+	}
+}
+
+// The list of claims and the status write for a HolderRelease each last
+// TAPI, not longer, while the API server does not answer them.
+func TestAnswerHolderReleaseUnanswered(t *testing.T) {
+	t.Parallel()
+	tn := newTestNode(t)
+	tn.mustPrepare(t)
+	tn.hrs.ask("worker-a", testUID)
+	refused := v1alpha1.HolderRelease{ObjectMeta: metav1.ObjectMeta{Name: "hr-1"}, Spec: v1alpha1.HolderReleaseSpec{Node: "worker-a", Block: "ep-none", ClaimUID: testUID}}
+	cfg := unanswered(t, map[string]runtime.Object{"GET": &v1alpha1.HolderReleaseList{Items: []v1alpha1.HolderRelease{refused}}})
+	releases, err := kube.NewHolderReleases(cfg)
+	client, err1 := kubernetes.NewForConfig(unanswered(t, nil))
+	if err := errors.Join(err, err1); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name     string
+		releases HolderReleases
+	}{{"claim list", &tn.hrs}, {"status write", releases}} {
+		t.Run(c.name, func(t *testing.T) {
+			tn.HolderReleases = c.releases
+			lastsTAPI(t, func(ctx context.Context) { _ = tn.AnswerHolderReleases(ctx, client) })
+		})
 	}
 }
 
