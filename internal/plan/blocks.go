@@ -35,7 +35,8 @@ import (
 // the sets of the retired blocks that the record's status lists retired,
 // and fails if a block that is not retired collides. It claims the ports
 // of every planned block before it writes one, and again after, when it
-// also looks for collisions once more. It stops before a block that has
+// also looks for collisions once more. It adds none while a relay runs on a
+// block that neither a record nor out has. It stops before a block that has
 // ports of a retired one it adds, which that one's node must first report
 // clean, and fails.
 func AddBlock(ctx context.Context, c Client, sets Sets, claims *Claimer, out *Output, name string) ([]v1alpha1.BlockEntry, error) {
@@ -65,6 +66,9 @@ func AddBlock(ctx context.Context, c Client, sets Sets, claims *Claimer, out *Ou
 				return nil, errors.Join(hit, err)
 			}
 			return nil, errors.Join(hit, disableRetired(ctx, c, sets, r))
+		}
+		if err := checkRelays(ctx, c, out); err != nil {
+			return nil, err
 		}
 		add, reused, err := beforeReuse(r, planned.Blocks[n:])
 		if err != nil {
@@ -129,6 +133,37 @@ func beforeReuse(r *Record, add []v1alpha1.BlockEntry) ([]v1alpha1.BlockEntry, s
 		before = append(before, cand)
 	}
 	return add, "", nil
+}
+
+// checkRelays fails for each relay that has not ended on a block that neither
+// a record nor out has.
+func checkRelays(ctx context.Context, c Client, out *Output) error {
+	relays, err := c.Relays(ctx)
+	if err != nil {
+		return err
+	}
+	rs, err := c.List(ctx)
+	if err != nil {
+		return err
+	}
+	known := map[string]bool{}
+	for _, r := range rs {
+		for _, b := range r.Blocks {
+			known[b.Name] = true
+		}
+	}
+	for _, r := range out.Records {
+		for _, b := range r.Blocks {
+			known[b.Name] = true
+		}
+	}
+	var errs []error
+	for _, re := range relays {
+		if !known[re.Spec.Block] && re.Status.Node.Phase != "Ended" {
+			errs = append(errs, fmt.Errorf("RelayEpoch %s: node %s has a relay on block %s, which neither a record nor the plan has", re.Name, re.Spec.Node, re.Spec.Block))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // disableRetired disables the set of each block of r that r's status

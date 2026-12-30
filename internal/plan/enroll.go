@@ -80,6 +80,8 @@ type Client interface {
 	Reports(ctx context.Context, node, reason string) ([]string, error)
 	// Claims returns the UIDs of the relay claims on node in blocks, and their Pods.
 	Claims(ctx context.Context, node string, blocks []string) (uids, pods []string, err error)
+	// Relays returns the RelayEpochs of every node.
+	Relays(ctx context.Context) ([]v1alpha1.RelayEpoch, error)
 }
 
 // The form the kernel writes product_uuid in, which the node compares.
