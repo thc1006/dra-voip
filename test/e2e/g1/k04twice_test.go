@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"slices"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -73,6 +74,16 @@ func (w *Twice) loseFirst() {
 	w.Mark, w.Record = w.Record[0], w.Record[1:]
 }
 
+// runBoth has both of w's containers Ready and still running after first
+// and second.
+func (w *Twice) runBoth(first, second time.Duration) {
+	w.At = time.Unix(1000, 0)
+	for i, ran := range []time.Duration{first, second} {
+		s := &w.Pod.Status.ContainerStatuses[i]
+		s.Ready, s.State = true, corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: metav1.NewTime(w.At.Add(-ran))}}
+	}
+}
+
 func TestTwoContainers(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -91,6 +102,21 @@ func TestTwoContainers(t *testing.T) {
 		{"binding still there", func(w *Twice) { w.Unbound = false }, "void"},
 		{"second never started", func(w *Twice) { w.Pod.Status.ContainerStatuses[1].ContainerID = "" }, "void"},
 		{"no sign of the second", func(w *Twice) { w.Pod.Status.ContainerStatuses[1].State = corev1.ContainerState{} }, "void"},
+		{"both run past the budget", func(w *Twice) { w.runBoth(131*time.Second, 131*time.Second) }, "fail"},
+		{"both run past the budget, record with a gap", func(w *Twice) {
+			w.runBoth(170*time.Second, 131*time.Second)
+			w.Record = w.Record[1:]
+		}, "fail"},
+		{"the second started late", func(w *Twice) { w.runBoth(170*time.Second, 5*time.Second) }, "void"},
+		{"the second within the budget", func(w *Twice) { w.runBoth(170*time.Second, 130*time.Second) }, "void"},
+		{"both run, the time not read", func(w *Twice) {
+			w.runBoth(170*time.Second, 170*time.Second)
+			w.At = time.Time{}
+		}, "void"},
+		{"both run past the budget, the second refused", func(w *Twice) {
+			w.runBoth(170*time.Second, 170*time.Second)
+			w.add("authorize-result", `{"claim":"c4","result":"AlreadyAuthorized"}`)
+		}, "holds"},
 		{"only the first retried", func(w *Twice) {
 			w.Pod.Status.ContainerStatuses[1].State = corev1.ContainerState{}
 			w.add("authorize-result", `{"claim":"c4","result":"Unavailable"}`)

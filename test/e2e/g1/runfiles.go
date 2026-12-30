@@ -19,11 +19,14 @@ package g1
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	resourceapi "k8s.io/api/resource/v1"
@@ -55,6 +58,18 @@ func (f *runFiles) decode(path string, v any) {
 			f.err = fmt.Errorf("%s: %w", path, err)
 		}
 	}
+}
+
+// at returns the time in path, or zero when the run has no such file.
+func (f *runFiles) at(path string) time.Time {
+	if _, err := os.Stat(filepath.Join(f.dir, path)); errors.Is(err, fs.ErrNotExist) {
+		return time.Time{}
+	}
+	t, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(string(f.read(path))))
+	if f.err == nil {
+		f.err = err
+	}
+	return t
 }
 
 // unbound reports whether name is gone from the policy bindings that the

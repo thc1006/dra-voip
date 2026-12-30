@@ -30,7 +30,7 @@ import (
 
 // judgedVersion is the version of the files in judged/. It goes up when
 // the input of a judge changes.
-const judgedVersion = 2
+const judgedVersion = 3
 
 type judgedFile struct {
 	Version int             `json:"version"`

@@ -24,6 +24,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -211,13 +212,26 @@ func TestTwiceInput(t *testing.T) {
 	relay := named(Relay{Pod: want.Pod, Claim: want.Claim}, "voip-ns1", "worker2")
 	want.Pod, want.Claim, want.Gate = relay.Pod, relay.Claim, gate
 	want.Quarantines = quarantined().Quarantines
-	readsBack(t, map[string]string{
+	content := map[string]string{
 		"bindings-left.txt":                   "validatingadmissionpolicybinding.admissionregistration.k8s.io/other.dra.voip\n",
 		"snapshots/2-twice.json":              list(t, want.Pod, want.Claim, want.Epochs, want.Quarantines),
 		"logs/dra-voip-node-worker2.log":      logOf(t, want.Record),
 		"logs/dra-voip-node-before-twice.log": logOf(t, want.Record[:want.Mark.Seq]),
 		"containers/twice-endpoint.json":      endpointJSON,
-	}, twiceInput, want)
+	}
+	readsBack(t, content, twiceInput, want)
+	want.At, content["twice-at.txt"] = time.Unix(1000, 5).UTC(), "1970-01-01T00:16:40.000000005Z\n"
+	reads(t, saveAll(t, content), twiceInput, want)
+}
+
+func TestAt(t *testing.T) {
+	f := &runFiles{dir: saveAll(t, map[string]string{"cut.txt": "1970-01-01T00:16"})}
+	if at := f.at("none.txt"); !at.IsZero() || f.err != nil {
+		t.Errorf("no file: %v, %v, want no time and no error", at, f.err)
+	}
+	if at := f.at("cut.txt"); !at.IsZero() || f.err == nil {
+		t.Errorf("a cut time: %v, %v, want no time and an error", at, f.err)
+	}
 }
 
 func TestAddedInput(t *testing.T) {
