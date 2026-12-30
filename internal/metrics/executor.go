@@ -29,7 +29,12 @@ var NewCallRecoverySeconds = prometheus.NewHistogram(prometheus.HistogramOpts{Na
 	Help:    "Time from the executor's first auth_ready 0 since its last 1 to its next auth_ready 1, each set and read back.",
 	Buckets: []float64{0.5, 1, 2, 5, 10, 20, 30, 60, 120, 300, 600, 1800}})
 
+// ReinviteFailures is Kamailio's resf (failed) and resu (unknown), each
+// summed over the sets, since Kamailio started.
+var ReinviteFailures = &ValueMap{kind: prometheus.CounterValue, desc: prometheus.NewDesc(prometheus.BuildFQName(namespace, "executor", "reinvite_failures_total"),
+	"Failures since Kamailio started that may have left a call's media on an offer that its dialog does not have, by result.", []string{"result"}, nil)}
+
 // Executor returns voip-kamailio-executor's metrics.
 func Executor() []prometheus.Collector {
-	return []prometheus.Collector{ExecutorClockOffsetSeconds, NewCallRecoverySeconds}
+	return []prometheus.Collector{ExecutorClockOffsetSeconds, NewCallRecoverySeconds, ReinviteFailures}
 }
