@@ -33,7 +33,7 @@ func faulted() Faulted {
 	in := state.Intent{Kind: state.IntentGrant, Body: state.IntentBody{Block: "b", ClaimUID: "u"}, CDISHA256: "s", EndpointSHA256: "e"}
 	return Faulted{UID: "u", Point: "prepare/cdi-write", Action: "error", Failed: 1, Checkpoint: "dra.voip/endpoint=claim-u",
 		Hits: 1, Pauses: 1, Last: time.Unix(3, 0),
-		Record: []events.Event{{Seq: 1, Kind: "prepare-result", Data: []byte(`{"claim":"u","error":"cdi: input/output error"}`)},
+		Record: []events.Event{{Seq: 1, Kind: "prepare-result", Data: []byte(`{"claim":"u","error":"fault at prepare/cdi-write: input/output error"}`)},
 			{Seq: 2, Kind: "prepare-result", Data: []byte(`{"claim":"u","cdiID":"dra.voip/endpoint=claim-u"}`)}},
 		Paused: Held{Files: map[string]string{spec: "s", config: "e"}, Grants: map[string]state.Intent{"u": in},
 			Blocks: map[string]state.BlockRecord{"b": {State: "Available"}}},
@@ -44,6 +44,7 @@ func faulted() Faulted {
 
 func TestFilesFirst(t *testing.T) {
 	type r = runjson.JudgmentResult
+	other := []byte(`{"claim":"u","error":"BlockNotAvailable: block b is Cooling"}`)
 	for _, tc := range []struct {
 		name   string
 		change func(*Faulted)
@@ -55,6 +56,18 @@ func TestFilesFirst(t *testing.T) {
 			f.Record, f.Failed = f.Record[1:], 0
 			f.Record[0].Seq = 1
 		}, []r{"fail", "holds", "holds"}},
+		{"first Prepare refused for another reason", func(f *Faulted) { f.Record[0].Data = other }, []r{"void", "holds", "holds"}},
+		{"first Prepare refused for another reason, a container while paused", func(f *Faulted) {
+			f.Record[0].Data, f.Containers = other, 1
+		}, []r{"fail", "holds", "holds"}},
+		{"a byte changed in the read back", func(f *Faulted) {
+			f.Point, f.Action = "prepare/readback", "corrupt"
+			f.Record[0].Data = []byte(`{"claim":"u","error":"/var/run/cdi/dra.voip-claim-u.json: read back SHA-256 a, want s"}`)
+		}, []r{"holds", "holds", "holds"}},
+		{"nothing read back to change", func(f *Faulted) {
+			f.Point, f.Action = "prepare/readback", "corrupt"
+			f.Record[0].Data = []byte(`{"claim":"u","error":"fault at prepare/readback: nothing read to corrupt"}`)
+		}, []r{"void", "holds", "holds"}},
 		{"kubelet saw no failure", func(f *Faulted) { f.Failed = 0 }, []r{"void", "holds", "holds"}},
 		{"checkpoint of another claim", func(f *Faulted) { f.Checkpoint = "dra.voip/endpoint=claim-v" }, []r{"holds", "fail", "holds"}},
 		{"never prepared", func(f *Faulted) {
@@ -128,5 +141,10 @@ func TestD04Verdict(t *testing.T) {
 	granted.Hits = 0
 	if got := verdict(FilesFirst(granted)...); got != "INVALID" {
 		t.Errorf("the fault point not hit: %s, want INVALID", got)
+	}
+	refused := faulted()
+	refused.Record[0].Data = []byte(`{"claim":"u","error":"BlockNotAvailable: block b is Cooling"}`)
+	if got := verdict(FilesFirst(refused)...); got != "INVALID" {
+		t.Errorf("the first Prepare was refused for another reason: %s, want INVALID", got)
 	}
 }
