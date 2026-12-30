@@ -34,8 +34,8 @@ import (
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
-// RolledBackJudgments are g2.Judgments of r, the formal run of M19's dtls in
-// call, with path-rollback.
+// RolledBackJudgments are g2.Judgments of r, the formal run of M19's or
+// NG15's dtls in call, with path-rollback.
 func RolledBackJudgments(dir, call string, r runjson.Run) ([]runjson.Judgment, []runjson.File, error) {
 	js, files, err := g2.Judgments(dir, call, r.Start, r.End)
 	if err != nil {

@@ -48,8 +48,8 @@ const (
 
 // srtpJudgment judges, in the run r of F05 in dir, that every leg had an
 // SDES key and that the relay or the callee refused the injected SRTP, and
-// in one of M01-DTLS or M19 what dtls checks. files has the relays' logs, which r
-// does not list yet.
+// in one over DTLS-SRTP what dtls checks. files has the relays' logs, which
+// r does not list yet.
 func srtpJudgment(dir string, r runjson.Run, files []runjson.File) runjson.Judgment {
 	s := srtpCheck{dir: dir, r: r, files: files}
 	if itemOf(r).overDTLS() {
