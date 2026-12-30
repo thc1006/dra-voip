@@ -128,11 +128,11 @@ func seqKamailio(t *testing.T, rows string) (*g2, *binrpc.Client, *executor.Post
 
 // logErrors returns the ERROR, CRITICAL and ALERT lines of Kamailio's log
 // past the first seen lines, and moves seen past them. After the last run
-// it first waits for late lines, which an earlier run leaves to the next.
+// it first settles the log, which an earlier run leaves to the next.
 func (k *g2) logErrors(seen *int, last bool) []string {
 	k.t.Helper()
 	if last {
-		time.Sleep(500 * time.Millisecond) //nolint:forbidigo // nothing tells that the log is complete
+		k.settleLog()
 	}
 	b, ok := k.rt.Followed(k.name)
 	if !ok {
