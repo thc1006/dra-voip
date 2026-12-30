@@ -32,7 +32,8 @@ import (
 	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
-// errCollides says that a block collides with another one of its record.
+// errCollides says that a block collides with another one of its record or
+// with the node's metrics listener.
 var errCollides = errors.New("collides")
 
 // AddBlocks makes each unretired block of n's record that state.db does
@@ -41,7 +42,7 @@ var errCollides = errors.New("collides")
 // an earlier one not added waits for it (design L233). With
 // AddressPartitions, so does a block whose ports no range in effect gives
 // to the record. A block held back for either gets a BlockNotPublished
-// Event, as does an Available one without a range.
+// Event, as does one that publishable refuses, Available or not added.
 func (n *Node) AddBlocks(ctx context.Context) error {
 	eo, err := n.readRecord(ctx)
 	if err != nil || eo.Spec.Retired {
@@ -74,7 +75,7 @@ func (n *Node) AddBlocks(ctx context.Context) error {
 		return err
 	}
 	for _, b := range idle {
-		if err := n.inRange(b); err != nil {
+		if err := n.publishable(b); err != nil {
 			n.reportNotPublished(ctx, endpoint.DeviceName(b), err)
 		}
 	}
@@ -84,7 +85,7 @@ func (n *Node) AddBlocks(ctx context.Context) error {
 		p := endpoint.Placed{Name: endpoint.DeviceName(b), Block: b}
 		if cs := endpoint.Collisions(held, nil, p); len(cs) > 0 {
 			err = fmt.Errorf("block %s waits, as it %w: %v", p.Name, errCollides, cs)
-		} else if err = n.inRange(b); err == nil {
+		} else if err = n.publishable(b); err == nil {
 			err = n.addBlock(ctx, b)
 		}
 		if errors.Is(err, errCollides) || errors.Is(err, errNoRange) {
@@ -96,6 +97,16 @@ func (n *Node) AddBlocks(ctx context.Context) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// publishable fails with errCollides when n's metrics listener takes a port
+// of b, so that no relay could bind it, and else as inRange does.
+func (n *Node) publishable(b endpoint.Block) error {
+	name := endpoint.DeviceName(b)
+	if cs := endpoint.Collisions(nil, n.Metrics, endpoint.Placed{Name: name, Block: b}); len(cs) > 0 {
+		return fmt.Errorf("block %s %w: %v", name, errCollides, cs)
+	}
+	return n.inRange(b)
 }
 
 // readRecord reads n's record.

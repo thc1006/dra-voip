@@ -60,6 +60,7 @@ type Node struct {
 	RelayUID             int
 	Namespaces           []string                     // where relay Pods run
 	Addresses            func() ([]netip.Addr, error) // the host's IPv4 addresses
+	Metrics              []endpoint.HostListener      // this process's metrics listener, if any
 	// Dump scans the host's network namespace: sockdiag.Read outside tests.
 	Dump func(ctx context.Context, p sockdiag.Proto) (sockdiag.Dump, error)
 	// DumpPorts scans ports first to last for a listener on bind only:

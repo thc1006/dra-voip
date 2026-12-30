@@ -21,6 +21,7 @@ package node
 import (
 	"context"
 	"errors"
+	"net/netip"
 	"slices"
 	"strings"
 	"testing"
@@ -279,6 +280,41 @@ func TestAddBlockHeldBack(t *testing.T) {
 		}
 		if got := tn.nodeEvents(t, "BlockNotPublished"); c.collides != (len(got) == 1 && strings.Contains(got[0], endpoint.DeviceName(b))) {
 			t.Errorf("%s: BlockNotPublished Events %q, want one naming %s: %v", c.name, got, endpoint.DeviceName(b), c.collides)
+		}
+	}
+}
+
+// A block with a port that the node's metrics listener holds is neither
+// added nor published, and the other blocks are.
+func TestMetricsListenerHoldsBlock(t *testing.T) {
+	eo, b := grownEO(t, 20256)
+	added := endpoint.DeviceName(b)
+	for _, c := range []struct {
+		name, addr, held string
+	}{
+		{"an Available block's relayBackend", "127.0.0.1:26001", testBlock},
+		{"a new block's relayBackend", "127.0.0.1:26002", added},
+		{"TCP on a media port", "10.77.0.11:20100", ""},
+	} {
+		tn := newTestNode(t)
+		tn.api.eo.Spec = eo.Spec
+		a := netip.MustParseAddrPort(c.addr)
+		tn.Metrics = []endpoint.HostListener{{Name: "metrics", Transport: "TCP", BindIP: a.Addr(), Port: a.Port()}}
+		if err := tn.AddBlocks(t.Context()); errors.Is(err, errCollides) != (c.held == added) {
+			t.Errorf("%s: AddBlocks: %v", c.name, err)
+		}
+		var got []string
+		for _, d := range tn.publishedDevices(t) {
+			got = append(got, d.Name)
+		}
+		for _, name := range []string{testBlock, added} {
+			if slices.Contains(got, name) != (name != c.held) {
+				t.Errorf("%s: published %q, want all but %q", c.name, got, c.held)
+			}
+		}
+		events := tn.nodeEvents(t, "BlockNotPublished")
+		if want := c.held != ""; want != (len(events) == 1 && strings.Contains(events[0], c.held+" collides")) {
+			t.Errorf("%s: BlockNotPublished Events %q, want one naming %q: %v", c.name, events, c.held, want)
 		}
 	}
 }
