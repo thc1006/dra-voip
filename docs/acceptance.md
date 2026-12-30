@@ -120,7 +120,7 @@ describes.
 | [F02](cases/g3.md#f02) | G3 | Yes | lab | PASS | [G3 baseline](baselines/g3.md#f02) | |
 | [F03](cases/g3.md#f03) | G3 | Yes | lab | PASS | [G3 baseline](baselines/g3.md#f03) | |
 | [F04](cases/g3.md#f04) | G3 | No | lab | PASS | [G3 baseline](baselines/g3.md#f04) | |
-| M07 | G3 | No | lab | PENDING | | |
+| [M07](cases/g3.md#m07) | G3 | No | lab | PASS | [G3 baseline](baselines/g3.md#m07) | |
 | [B01](cases/g3.md#b01) | G3 | No | lab | PASS | [G3 baseline](baselines/g3.md#b01) | |
 | B02 | G3 | No | lab | PENDING | | |
 | [B03](cases/g3.md#b03) | G3 | No | lab | PASS | [G3 baseline](baselines/g3.md#b03) | |
