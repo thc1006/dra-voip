@@ -23,6 +23,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"net/netip"
 	"os"
@@ -98,9 +99,10 @@ func waitRTPEngine(t *testing.T, c *binrpc.Client) {
 
 // TestExecutor applies a set to g2.cfg in the pinned image over its ctl
 // socket, starts a record when there is none and no token, fences it to
-// term 1, removes the evidence counters of the set's ended relays, closes
-// the gate for good once the ControlTerm's term went below 1, and closes it
-// when the record is lost while the token remains.
+// term 1, removes the evidence counters of the set's ended relays, closes the
+// gate while the record cannot be read, closes it for good once the
+// ControlTerm's term went below 1, and closes it when the record is lost while
+// the token remains.
 func TestExecutor(t *testing.T) {
 	t.Parallel()
 	if _, err := exec.LookPath("podman"); err != nil {
@@ -163,9 +165,10 @@ func TestExecutor(t *testing.T) {
 			SetID: 7, Member: "udp:" + b.addr, Revision: 1, Term: 1, ClaimUID: "claim-1", Epoch: testEpoch, Available: true, Candidate: true}},
 	}
 	dir := t.TempDir()
-	e, err := executor.Open(dir, c, db, executor.Kube{Term: "kamailio-0", ControlTerms: terms{a}, SetAuthorities: sets{a},
+	kube := executor.Kube{Term: "kamailio-0", ControlTerms: terms{a}, SetAuthorities: sets{a},
 		RelayEpochs:        registrable(relay("claim-1"), relay("claim-2")),
-		EndpointOwnerships: owned("127.0.0.1", authorities{a.set}), Warn: event, Note: event})
+		EndpointOwnerships: owned("127.0.0.1", authorities{a.set}), Warn: event, Note: event}
+	e, err := executor.Open(dir, c, db, kube)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -214,6 +217,34 @@ func TestExecutor(t *testing.T) {
 		return e.Apply(t.Context(), 7)
 	})
 
+	// A record that cannot be read closes the open gate, and the next executor
+	// opens it.
+	if err := e.Reopen(t.Context()); err != nil || get("pv.shvGet", "auth_ready").Int != 1 {
+		t.Fatalf("Reopen: %v, want auth_ready 1", err)
+	}
+	file := filepath.Join(dir, "state.json")
+	if err := os.Chmod(file, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Fence(t.Context()); !errors.Is(err, fs.ErrPermission) || get("pv.shvGet", "auth_ready").Int != 0 {
+		t.Errorf("Fence with the record unreadable: %v, want the read error and auth_ready 0", err)
+	}
+	if v, err := c.Call(t.Context(), "htable.get", "tok", "unread"); err != nil || !strings.Contains(fmt.Sprint(v), "open:1:") {
+		t.Errorf("tok unread %+v, %v; want it open at term 1", v, err)
+	}
+	if err := errors.Join(e.Close(), os.Chmod(file, 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	if e, err = executor.Open(dir, c, db, kube); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Reopen(t.Context()); err != nil || get("pv.shvGet", "auth_ready").Int != 1 {
+		t.Errorf("Reopen by the next executor: %v, want auth_ready 1", err)
+	}
+	if v, err := c.Call(t.Context(), "htable.get", "tok", "unread"); err == nil {
+		t.Errorf("tok unread %+v once open, want none", v)
+	}
+
 	// A ControlTerm term below the committed one closes the gate, which
 	// stays closed when the term is back.
 	for _, term := range []int64{0, 1} {
@@ -235,7 +266,7 @@ func TestExecutor(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := os.Remove(filepath.Join(dir, "state.json")); err != nil {
+	if err := os.Remove(file); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.Apply(t.Context(), 7); !errors.Is(err, executor.ErrRecordLost) {
