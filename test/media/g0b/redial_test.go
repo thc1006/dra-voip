@@ -597,9 +597,11 @@ func TestCallPlacesByPick(t *testing.T) {
 	}
 }
 
-// On the G2 path different-relay queries the relays QueryAfter after its
-// second call connected, however long its tries took.
-func TestQueryCountsFromSecondCall(t *testing.T) {
+// apartLab is a fake lab of the G2 path for run rc, whose bridge capture has
+// both calls of its item: the first through relays[0], connected at 1 s, and
+// the other through relays[1], at 21 s.
+func apartLab(t *testing.T, rc RunContext, relays ...topology.Relay) (Deps, *labFake) {
+	t.Helper()
 	old := pushTool
 	pushTool = func(context.Context, Deps, string, lab.VM, string, string) error { return nil }
 	t.Cleanup(func() { pushTool = old })
@@ -618,13 +620,12 @@ func TestQueryCountsFromSecondCall(t *testing.T) {
 	d := testDeps(t, f)
 	d.Topology, d.G2 = gt, true
 	d.Build.Images = []lab.ImageRef{{Ref: g0a.PjsuaImage, ConfigDigest: cfgRelay}}
-	rc := RunContext{RunID: testRunID, Dir: t.TempDir(), Item: &Item{Item: baseline.Item{CaseID: "crosstalk", Variant: "different-relay", Query: true}, Purpose: "check"}}
 	if err := errors.Join(os.Mkdir(filepath.Join(rc.Dir, "capture"), 0o755), os.Mkdir(filepath.Join(rc.Dir, "lab"), 0o755)); err != nil {
 		t.Fatal(err)
 	}
 	var udps []capture.UDP
 	for i, c := range rc.Item.calls(m01) {
-		call := append(offered(t, gt, c.Caller, c.Caller, gt.Relays[i]), response(t, gt, c.Caller, c.Caller, "200 OK", "d1"))
+		call := append(offered(t, gt, c.Caller, c.Caller, relays[i]), response(t, gt, c.Caller, c.Caller, "200 OK", "d1"))
 		callee, err := gt.UA(c.Callee)
 		if err != nil {
 			t.Fatal(err)
@@ -639,6 +640,14 @@ func TestQueryCountsFromSecondCall(t *testing.T) {
 		}
 	}
 	pcaptest.WriteUDP(t, filepath.Join(rc.Dir, "capture", "bridge.pcap"), udps)
+	return d, f
+}
+
+// On the G2 path different-relay queries the relays QueryAfter after its
+// second call connected, however long its tries took.
+func TestQueryCountsFromSecondCall(t *testing.T) {
+	rc := RunContext{RunID: testRunID, Dir: t.TempDir(), Item: &Item{Item: baseline.Item{CaseID: "crosstalk", Variant: "different-relay", Query: true}, Purpose: "check"}}
+	d, _ := apartLab(t, rc, g2Topology().Relays...)
 	errQuery := errors.New("the query is due")
 	var due time.Duration
 	ctx, cancel := context.WithCancel(t.Context()) // or call waits for the calls' ends
