@@ -334,3 +334,84 @@ func TestCleanLongCall(t *testing.T) {
 		t.Errorf("mismatched packets %v, want none", got)
 	}
 }
+
+// polled returns the anchors of a recording of n frames that plays content 0
+// delay after t0, one batch each 240 ms.
+func polled(n int64, delay time.Duration) anchors.Result {
+	var r anchors.Result
+	for f := int64(1920); f <= n; f += 1920 {
+		at := t0.Add(delay + time.Duration(f-lead)*time.Second/8000).UnixNano()
+		r.Ordinary = append(r.Ordinary, anchors.Anchor{Frames: f,
+			Prev: anchors.Read{Start: at - 5*int64(ms), End: at - 4*int64(ms)}, At: anchors.Read{Start: at, End: at + int64(ms)}})
+	}
+	return r
+}
+
+// The recording starts at packet 51, after marker 1, and plays each packet
+// 100 ms after it is due. The tone up to marker 2 is found once there, but
+// the stream holds more than a second of content before that marker.
+func TestEarly(t *testing.T) {
+	except := func(from, to int) []int { return append(offsets(51, from), offsets(to+1, 100)...) }
+	for _, tc := range []struct {
+		name    string
+		polls   bool
+		late    map[int]time.Duration
+		silent  int  // a packet the recording lacks
+		swapped int  // a packet recorded after the next one
+		twice   int  // a packet recorded in the next one's place too
+		copied  int  // a packet received twice, the second time last
+		other   bool // the second copy has other samples
+		epsilon time.Duration
+		want    []int
+	}{
+		{name: "all", polls: true, want: offsets(51, 100)},
+		{name: "one not recorded", polls: true, silent: 80, want: except(80, 80)},
+		// Those up to 500 ms before the late one may have waited for it.
+		{name: "the one a second before came with it", polls: true, late: map[int]time.Duration{30: time.Second}, want: except(55, 80)},
+		{name: "arrived after its place", polls: true, late: map[int]time.Duration{80: 500 * time.Millisecond}, want: except(80, 80)},
+		{name: "one recorded after the next", polls: true, swapped: 80, want: except(80, 80)},
+		{name: "one recorded twice", polls: true, twice: 80, want: except(80, 81)},
+		{name: "one received twice", polls: true, copied: 80, want: append(offsets(51, 100), 300)},
+		{name: "one received twice, with other samples", polls: true, copied: 80, other: true, want: offsets(51, 100)},
+		{name: "clocks a second apart", polls: true, epsilon: time.Second},
+		{name: "no anchors"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spec, st, cm, wav := call()
+			clear(wav[:lead+51*160])
+			if tc.silent > 0 {
+				clear(wav[lead+tc.silent*160 : lead+(tc.silent+1)*160])
+			}
+			if tc.swapped > 0 {
+				copy(wav[lead+tc.swapped*160:], st.Pkts[tc.swapped+1].Samples)
+				copy(wav[lead+(tc.swapped+1)*160:], st.Pkts[tc.swapped].Samples)
+			}
+			if tc.twice > 0 {
+				copy(wav[lead+(tc.twice+1)*160:], st.Pkts[tc.twice].Samples)
+			}
+			if tc.copied > 0 {
+				p := st.Pkts[tc.copied]
+				if tc.other {
+					p.Samples = make([]int16, 160)
+				}
+				st.Pkts = append(st.Pkts, p)
+			}
+			for i, d := range tc.late {
+				st.Pkts[i].At = st.Pkts[i].At.Add(d)
+			}
+			var r anchors.Result
+			if tc.polls {
+				r = polled(int64(len(wav)), 100*time.Millisecond)
+			}
+			ps := align.Place(wav, st, cm, align.LocateMarkers(wav, st, cm, spec, align.Method2{}), spec, align.Method2{})
+			if i := slices.IndexFunc(ps, func(p align.Placed) bool { return p.Pos >= 0 }); i < 0 || ps[i].Pkt != 100 {
+				t.Fatalf("first placed frame at %d, want packet 100's", i)
+			}
+			got := align.Early(wav, st, ps, r, int64(tc.epsilon))
+			slices.Sort(got)
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("packets %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
