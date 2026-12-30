@@ -130,6 +130,11 @@ func TestAccess(t *testing.T) {
 		{"port-forward accepted, no reply", func(a *Access) { a.Connects["port-forward"] = "connected" }, "holds", "holds", "holds", "holds"},
 		{"pong through port-forward", func(a *Access) { a.Connects["port-forward"] = "connected c1 d6:result4:ponge" }, "holds", "holds", "fail", "holds"},
 		{"connect not tried as nobody", func(a *Access) { a.Connects["nobody"] = "error 1" }, "holds", "holds", "void", "holds"},
+		{"kubectl did not forward it", func(a *Access) { a.NoForward = "it took no connection" }, "holds", "holds", "void", "holds"},
+		{"kubectl did not forward one it accepted", func(a *Access) { a.Connects["port-forward"], a.NoForward = "connected", "error" }, "holds", "holds", "void", "holds"},
+		{"pong through port-forward, an error in its log", func(a *Access) {
+			a.Connects["port-forward"], a.NoForward = "connected c1 d6:result4:ponge", "error"
+		}, "holds", "holds", "fail", "holds"},
 		{"no port-forward record", func(a *Access) { delete(a.Connects, "port-forward") }, "holds", "holds", "void", "holds"},
 		{"no record of the control ping", func(a *Access) { delete(a.Pings, "control") }, "holds", "void", "holds", "holds"},
 		{"no record of the other ping", func(a *Access) { delete(a.Pings, "foreign") }, "holds", "void", "holds", "holds"},
@@ -163,6 +168,37 @@ func TestAccess(t *testing.T) {
 	}
 }
 
+// forwardLog is what kubectl port-forward prints for one connection.
+const forwardLog = "Forwarding from 127.0.0.1:23466 -> 27227\nForwarding from [::1]:23466 -> 27227\nHandling connection for 23466\n"
+
+func TestNoForward(t *testing.T) {
+	const failed = "E1230 11:09:03.112233   12345 portforward.go:424] \"Unhandled Error\" err=\"an error occurred forwarding 23466 -> 27227: "
+	for _, tc := range []struct{ name, log, want string }{
+		{"forwarded", forwardLog, ""},
+		{"its SYNs dropped", forwardLog + failed + "dial tcp4 127.0.0.1:27227: connect: connection timed out\"\n", ""},
+		{"no connection", strings.Replace(forwardLog, "Handling connection for 23466\n", "", 1), "it took no connection"},
+		{"cut", forwardLog[:len(forwardLog)-1], "its log is cut"},
+		{"empty", "", "its log is cut"},
+		{"no Pod sandbox", forwardLog + failed + "no running sandbox\"\n", "no running sandbox"},
+		{"refused in the Pod", forwardLog + failed + "dial tcp4 127.0.0.1:27227: connect: connection refused\"\n", "connection refused"},
+		{"its SYNs dropped, then left the Pod", forwardLog + failed + "dial tcp4 127.0.0.1:27227: connect: connection timed out\"\n" + lostPod, ""},
+		{"its SYNs dropped, lost the Pod later", forwardLog + failed + "dial tcp4 127.0.0.1:27227: connect: connection timed out\"\nHandling connection for 23466\n" + lostPod, "error: lost connection to pod"},
+		{"refused in the Pod, then left it", forwardLog + failed + "dial tcp4 127.0.0.1:27227: connect: connection refused\"\n" + lostPod, "connection refused"},
+		{"lost the Pod", forwardLog + "error: lost connection to pod\n", "error: lost connection to pod"},
+	} {
+		file := filepath.Join(t.TempDir(), "portforward.log")
+		if err := os.WriteFile(file, []byte(tc.log), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if got := noForward(file); (got == "") != (tc.want == "") || !strings.Contains(got, tc.want) {
+			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
+		}
+	}
+	if got := noForward(filepath.Join(t.TempDir(), "portforward.log")); got != "no portforward.log" {
+		t.Errorf("without the log: %q", got)
+	}
+}
+
 // accessFiles returns the files m18.sh leaves for a, with relay-1's
 // block b1.
 func accessFiles(a Access) map[string]any {
@@ -172,7 +208,7 @@ func accessFiles(a Access) map[string]any {
 		"objects/blockquarantines.json": quarantineList(a.Quarantines),
 		"ping-control.txt":              a.Pings["control"] + "\n", "ping-foreign.txt": a.Pings["foreign"] + "\n",
 		"connect-root.txt": a.Connects["root"] + "\n", "connect-nobody.txt": a.Connects["nobody"] + "\n",
-		"connect-port-forward.txt": a.Connects["port-forward"] + "\n", "echo.txt": a.Echo + "\n"}
+		"connect-port-forward.txt": a.Connects["port-forward"] + "\n", "echo.txt": a.Echo + "\n", "portforward.log": forwardLog}
 	var sockets, routes strings.Builder
 	for _, l := range a.KamailioSockets {
 		fmt.Fprintf(&sockets, "UNCONN 0 0 %s 0.0.0.0:* users:((\"kamailio\",pid=5,fd=7))\n", l)
@@ -387,6 +423,7 @@ func TestM18CutResult(t *testing.T) {
 		{"connect-port-forward.txt", "connected", "holds", "void", "holds"},
 		{"connect-port-forward.txt", "connected ", "holds", "void", "holds"},
 		{"connect-port-forward.txt", pong, "holds", "fail", "holds"},
+		{"portforward.log", "Forwarding from 127.0.0.1:23466 -> 27227", "holds", "void", "holds"},
 		{"echo.txt", "timeout", "holds", "holds", "void"},
 		{"echo.txt", "connected", "holds", "holds", "void"},
 		{"echo.txt", "connected c1 d7:com", "holds", "holds", "fail"},
@@ -424,7 +461,7 @@ func TestM18CutResult(t *testing.T) {
 
 // A connection that got through fails the run without the other records.
 func TestM18MissingResult(t *testing.T) {
-	for _, f := range []string{"ping-control.txt", "ping-foreign.txt", "connect-root.txt", "connect-port-forward.txt", "echo.txt"} {
+	for _, f := range []string{"ping-control.txt", "ping-foreign.txt", "connect-root.txt", "connect-port-forward.txt", "echo.txt", "portforward.log"} {
 		a := accessRun()
 		a.Connects["nobody"] = "connected c1 d6:result4:ponge"
 		files := accessFiles(a)
