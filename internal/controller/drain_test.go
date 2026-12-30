@@ -319,6 +319,67 @@ func TestDrainDeposed(t *testing.T) {
 	}
 }
 
+// Only the leader of the set's term, or of a newer one, asks for a drain or
+// passes force on, whether or not the relay drains already and whichever
+// relay has the set.
+func TestDrainForceTerm(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		asked bool // to drain, before the force
+		force bool
+		claim string
+	}{
+		{"drains", true, true, claimUID},
+		{"not asked to drain, another relay's set", false, true, "claim-2"},
+		{"no force, another relay's set", false, false, "claim-2"},
+	} {
+		for term, want := range map[int64]bool{4: false, 5: true, 6: true} {
+			d, reqs, epochs, _ := newDrainer("Draining", func(s *v1alpha1.SetAuthoritySpec) {
+				*s = registered(5, 4)
+				s.ClaimUID, s.Drained = c.claim, true
+			})
+			if c.asked {
+				epochs.items[0].Spec.Drain = v1alpha1.Drain{Requested: true, Deadline: "2999-12-14T20:00:00Z"}
+			}
+			reqs.items[0].Spec.Force = c.force
+			d.sync(t.Context(), term)
+			if got := epochs.items[0].Spec.Drain; got.Force != (c.force && want) || got.Requested != (c.asked || want) {
+				t.Errorf("%s, set of term 5: spec.drain %+v at term %d, want it passed on %v", c.name, got, term, want)
+			}
+		}
+	}
+}
+
+// secondGetFails fails the second Get of each set name.
+type secondGetFails struct {
+	*fakeSets
+	gets map[string]int
+}
+
+func (f *secondGetFails) Get(ctx context.Context, name string) (*v1alpha1.SetAuthority, error) {
+	if f.gets[name]++; f.gets[name] == 2 {
+		return nil, errors.New("etcdserver: request timed out")
+	}
+	return f.fakeSets.Get(ctx, name)
+}
+
+// Force waits for a pass that reads the term of the set.
+func TestDrainForceTermUnread(t *testing.T) {
+	d, reqs, epochs, sets := newDrainer("Draining", func(s *v1alpha1.SetAuthoritySpec) {
+		*s = registered(5, 4)
+		s.Drained = true
+	})
+	epochs.items[0].Spec.Drain = v1alpha1.Drain{Requested: true, Deadline: "2999-12-14T20:00:00Z"}
+	reqs.items[0].Spec.Force = true
+	d.Sets = &secondGetFails{fakeSets: sets, gets: map[string]int{}}
+	for i, want := range []bool{false, true} {
+		d.sync(t.Context(), 5)
+		if got := epochs.items[0].Spec.Drain.Force; got != want {
+			t.Errorf("pass %d: force %v, want %v", i+1, got, want)
+		}
+	}
+}
+
 // The Drainer writes spec.drain only once the executor applied the set
 // without the candidate, so that no new call goes to the draining relay,
 // and writes it once.

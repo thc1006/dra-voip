@@ -684,6 +684,9 @@ func (d *Drainer) drainEpoch(ctx context.Context, term int64, rd *v1alpha1.Relay
 	changed := false
 	same := sa.Spec.ClaimUID == re.Spec.ClaimUID && sa.Spec.Epoch == re.Spec.Epoch
 	switch s, st := sa.Spec, sa.Status; {
+	// The newer leader carries out the drain, and writes the set.
+	case s.Term > term:
+		return false, nil
 	// Only a registered set can be a candidate. The Registrar registers
 	// a Registrable epoch of a block its node owns, so until then a drain
 	// without force waits. A Draining epoch whose tuple is not in the set
@@ -694,9 +697,6 @@ func (d *Drainer) drainEpoch(ctx context.Context, term int64, rd *v1alpha1.Relay
 		}
 	// Only the drained mark shows that a drain began.
 	case !begin && !s.Drained:
-		return false, nil
-	// The set is the newer leader's to write.
-	case s.Term > term:
 		return false, nil
 	// The Registrar takes the set out of the candidates.
 	case !owned && same && s.Candidate:
@@ -868,6 +868,16 @@ func (d *Drainer) outOfCandidates(ctx context.Context, term int64, re *v1alpha1.
 	return false, err
 }
 
+// newerLeader reports whether the set of re has a term above term, which
+// only a newer leader writes.
+func (d *Drainer) newerLeader(ctx context.Context, term int64, re *v1alpha1.RelayEpoch) (bool, error) {
+	sa, err := d.Sets.Get(ctx, v1alpha1.SetAuthorityName(re.Spec.SetID))
+	if apierrors.IsNotFound(err) {
+		return false, nil
+	}
+	return err == nil && sa.Spec.Term > term, err
+}
+
 // escalate passes on to the draining relay of re what rd asks for
 // beyond the drain: force into spec.drain, which stops the relay, and
 // each increase of endCalls into its set, which ends the remaining calls
@@ -877,6 +887,9 @@ func (d *Drainer) escalate(ctx context.Context, term int64, rd *v1alpha1.RelayDr
 	if forced(rd, re) && !re.Spec.Drain.Force {
 		drain := re.Spec.Drain
 		drain.Force = true
+		if newer, err := d.newerLeader(ctx, term, re); newer || err != nil {
+			return false, err
+		}
 		if err := d.writeDrain(ctx, re, drain); err != nil {
 			return false, err
 		}
