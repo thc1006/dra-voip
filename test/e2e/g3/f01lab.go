@@ -297,7 +297,11 @@ func readF01Lab(dir string) labKilled {
 		At    int64
 	}
 	read("kill.json", into(&kill))
-	k.alive, k.Marks = kill.Alive, map[string]time.Time{"kill": time.Unix(0, kill.At), "killed": k.killed}
+	k.alive = kill.Alive
+	if !k.alive && k.unread["kill.json"] == nil {
+		k.killed = time.Time{} // what followed is not the kill's doing
+	}
+	k.Marks = map[string]time.Time{"kill": time.Unix(0, kill.At), "killed": k.killed}
 	read("procs-before.txt", func(file string) error {
 		b, err := os.ReadFile(file)
 		k.RTPengines = strings.Count(string(b), " rtpengine\n")
@@ -467,5 +471,7 @@ func f01Lab(dir string) ([]g1.Observation, error) {
 	if err != nil {
 		return nil, err
 	}
-	return []g1.Observation{k.precondition(), k.inCalls(), k.oneRTPengine(), k.mediaStopped(), k.otherCall(other), RelayEnd(k.Killed), k.blockEnd(), k.record(dir)}, nil
+	obs := []g1.Observation{k.precondition(), k.inCalls(), k.oneRTPengine(), k.mediaStopped(), k.otherCall(other), RelayEnd(k.Killed), k.blockEnd(), k.record(dir)}
+	obs[0] = besideFail(obs[0], "f01-killed", obs[1:])
+	return obs, nil
 }

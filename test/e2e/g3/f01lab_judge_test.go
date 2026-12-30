@@ -152,8 +152,6 @@ func TestF01LabJudge(t *testing.T) {
 		{name: "labcap failed", edit: file("labcap.exit", "1\n"), want: noRecord(with("f01-media-stopped", "void"))},
 		{name: "relay-a goes on, and packets dropped", edit: file("capture/bridge.json", `{"Stop": {"Signaled": true, "DropsKnown": true, "KernelDrops": 3}}`), more: []capture.UDP{late},
 			want: noRecord(with("f01-media-stopped", "fail"))},
-		{name: "relay-a goes on with no RTPengine killed", edit: file("kill.json", `{"alive": false, "at": 1020050000000}`), more: []capture.UDP{late},
-			want: strings.Replace(with("f01-media-stopped", "fail"), "f01-precondition holds", "f01-precondition void", 1)},
 		{name: "media only from the kill on", edit: file("marks.tsv", "kill\t1010.0\nkilled\t1010.1\nhangup\t1080.0\n"),
 			want: noRecord(strings.Replace(with("f01-media-stopped", "fail"), "f01-kill holds", "f01-kill void", 1))},
 		{name: "two RTPengines", edit: file("procs-before.txt", "11 6 rtpengine\n12 7 rtpengine\n"), want: with("f01-one-rtpengine", "fail")},
@@ -190,6 +188,42 @@ func TestF01LabJudge(t *testing.T) {
 				t.Errorf("F01() = %s, want %s\n%+v", got, tc.want, obs)
 			}
 		})
+	}
+}
+
+// A run whose kill hit no RTPengine, and whose relay-a runs on, is INVALID,
+// and a fault that no kill explains still fails it.
+func TestF01LabNoKillVerdict(t *testing.T) {
+	const rest = "f01-media-stopped void, f01-other-call %s, f01-relay-end void, f01-block-end void, f01-record holds"
+	for _, tc := range []struct{ name, file, s, want, verdict string }{
+		{"no fault", "", "", "f01-precondition void, f01-kill holds, f01-one-rtpengine holds, " + fmt.Sprintf(rest, "void"), "INVALID"},
+		{"two RTPengines", "procs-before.txt", "11 6 rtpengine\n12 7 rtpengine\n", "f01-killed void, f01-kill holds, f01-one-rtpengine fail, " + fmt.Sprintf(rest, "void"), "FAIL"},
+		{"relay-b's block moves", "node-worker-b.log", labEvents(t, "b2", "6 Starting Serving", "30 Serving Quarantined"),
+			"f01-killed void, f01-kill holds, f01-one-rtpengine holds, " + fmt.Sprintf(rest, "fail"), "FAIL"},
+	} {
+		dir := t.TempDir()
+		udps := append(writeF01Lab(t, dir), labMedia("10.77.0.21:4000", 20.7))
+		pcaptest.WriteUDP(t, filepath.Join(dir, "capture", "bridge.pcap"), udps)
+		p := relayA("p1", corev1.PodRunning, nil)
+		p.Namespace, p.ResourceVersion = "voip-ns1", "1"
+		running, err := json.Marshal(map[string]any{"type": "MODIFIED", "object": p})
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, filepath.Join(dir, "pods-watch.json"), at(21).Format(time.RFC3339Nano)+" "+string(running)+"\n")
+		writeFile(t, filepath.Join(dir, "kill.json"), fmt.Sprintf(`{"alive": false, "at": %d}`, at(20.05).UnixNano()))
+		writeFile(t, filepath.Join(dir, "node-worker-a.log"), labEvents(t, "b1", "5 Starting Serving"))
+		writeFile(t, filepath.Join(dir, "blockquarantines.json"), `{"items": []}`)
+		if tc.file != "" {
+			writeFile(t, filepath.Join(dir, tc.file), tc.s)
+		}
+		obs, err := F01(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := labKinds(obs); got != tc.want || verdict(obs) != tc.verdict {
+			t.Errorf("%s: F01() = %s %s, want %s %s\n%+v", tc.name, verdict(obs), got, tc.verdict, tc.want, obs)
+		}
 	}
 }
 
