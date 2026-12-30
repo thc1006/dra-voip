@@ -136,6 +136,7 @@ func TestG2ConfigSRTP(t *testing.T) {
 	inOrder(t, "onreply_route", block(t, cfg, "onreply_route {"), "#!ifdef WITH_SRTP", "route(ANSWER_KEYS);", "$var(keys) = $rc;", "#!endif",
 		"#!ifdef WITH_DTLS", "if ($var(keys) == 1) {", "route(ANSWER_DTLS);", "$var(keys) = $rc;", "#!endif", "if ($var(keys) != 1) {",
 		"G2-DROP 2xx-answer-keys", "route(RECORD_DELETE);", "route(NO_ANSWER);", "drop;", `rtpengine_answer("$var(afl) `)
+	inOrder(t, "route[ANSWER_KEYS]", block(t, cfg, "route[ANSWER_KEYS]"), "$var(an_key) = 0;", "$var(an_savp) = 0;", "while (")
 }
 
 // Only with WITH_UPDATE_REFRESH does an UPDATE go on, and only without a

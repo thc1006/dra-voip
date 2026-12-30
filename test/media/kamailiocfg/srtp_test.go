@@ -48,6 +48,7 @@ func TestG2SRTP(t *testing.T) {
 	u := newUA(t, "callee", strings.Replace(sdes, "o=- 1 1", "o=- 2 1", 1))
 	c := k.dial("srtp", sdes, u)
 	u.re.Store(200)
+	u.reSDP.Store(new(strings.Replace(u.sdp, "a=sendrecv", "a=recvonly", 1)))
 	if _, m := c.send("INVITE", strings.Replace(sdes, "a=sendrecv", "a=sendonly", 1)); m.Status != 200 {
 		t.Errorf("SRTP re-INVITE: final response %d, want 200", m.Status)
 	}
@@ -99,6 +100,41 @@ func TestG2SRTP(t *testing.T) {
 		}
 	}
 	wantDelete(t, k.deletes(), "srtp-answer", 1)
+}
+
+// With WITH_SRTP, a 2xx to an SDES offer needs a key over RTP/SAVP, in its
+// only media section: any other gets no answer, and the call's delete is
+// recorded. An RTP/AVP offer needs no key.
+func TestG2SRTPAnswerRefused(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startCfg(t, srtpCfg, uaList, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	k.dial("no-key-avp-offer", offer, newUA(t, "callee", answerSDP))
+	recv(t, b.got, "offer")
+	recv(t, b.got, "answer")
+	savp := strings.Replace(answerSDP, "RTP/AVP", "RTP/SAVP", 1)
+	keyed := strings.Replace(sdes, "o=- 1 1", "o=- 2 1", 1)
+	k.untilEarly = true
+	for id, answer := range map[string]string{
+		"no-key-avp":         answerSDP,
+		"no-key-savp":        savp,
+		"no-key-fingerprint": savp + fingerprint + "a=setup:active\r\n",
+		"key-avp":            strings.Replace(keyed, "RTP/SAVP", "RTP/AVP", 1),
+		"key-two-sections":   keyed + "m=audio 50002 RTP/AVP 0\r\n",
+	} {
+		if raw, m := k.inviteSDP(id, "callee@"+newUA(t, "callee", answer).addr, sdes); m.Status >= 200 {
+			t.Errorf("the caller got a final response to a 2xx without a key over RTP/SAVP:\n%s", raw)
+		}
+		if err := g0a.WaitLog(t.Context(), k.rt, k.name, "G2-DROP 2xx-answer-keys tt=callee ci="+id+"\n", 10*time.Second); err != nil {
+			t.Error(err)
+		}
+		wantDelete(t, k.deletes(), id, 1)
+	}
+	for len(b.got) > 0 {
+		if r := <-b.got; ngField(r, "command") == "answer" {
+			t.Errorf("a 2xx without a key over RTP/SAVP got an answer:\n%s", r)
+		}
+	}
 }
 
 // dtlsCfg is g2.cfg with WITH_DTLS defined.
