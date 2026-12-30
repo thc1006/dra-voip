@@ -21,6 +21,7 @@ package node
 import (
 	"context"
 	"errors"
+	"maps"
 	"net"
 	"net/netip"
 	"os/exec"
@@ -36,6 +37,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/proc"
 	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/sockdiag"
+	"github.com/thc1006/dra-voip/internal/state"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
@@ -134,8 +136,8 @@ func TestIsolateKillsWhateverCommit(t *testing.T) {
 }
 
 // An isolation also stores the quarantine of a block that was not stored,
-// as an event of its own, once its commit works. A forced stop stored so
-// still ends the relay's epoch.
+// as an event of its own before the row's, once its commit works. A forced
+// stop stored so still ends the relay's epoch. Another block's stays kept.
 func TestIsolateStoresKeptReason(t *testing.T) {
 	tn, relay := startedRelay(t)
 	epoch, gen := tn.block(t).Epoch, tn.localGen(t)
@@ -145,6 +147,8 @@ func TestIsolateStoresKeptReason(t *testing.T) {
 		t.Fatalf("quarantine: %v, want ErrRetry", err)
 	}
 	checkKilled(t, relay)
+	const other = "ep-0123456789abcdef01234567"
+	tn.unstored[other] = "SharedClaim"
 	blocks, err := allBlocks(&tn.api.eo)
 	if err != nil {
 		t.Fatal(err)
@@ -153,15 +157,22 @@ func TestIsolateStoresKeptReason(t *testing.T) {
 		t.Errorf("isolation while commits fail: %v, reason kept %q; want ErrRetry, ForcedStop", err, tn.unstored[testBlock])
 	}
 	tn.Ledger.frozen = time.Time{}
-	if err := tn.isolate(t.Context(), &tn.api.eo, blocks, 10); err != nil || len(tn.unstored) != 0 || tn.localGen(t) != gen {
-		t.Errorf("isolation: %v, reasons kept %v, gen %d; want none and gen %d", err, tn.unstored, tn.localGen(t), gen)
+	if err := tn.isolate(t.Context(), &tn.api.eo, blocks, 10); err != nil || tn.localGen(t) != gen {
+		t.Errorf("isolation: %v, gen %d; want gen %d", err, tn.localGen(t), gen)
 	}
-	if left := tn.noted(t); len(left) != 0 {
-		t.Errorf("note after the isolation: %v, want none", left)
+	if left, want := tn.noted(t), map[string]string{other: "SharedClaim"}; !maps.Equal(left, want) || !maps.Equal(tn.unstored, want) {
+		t.Errorf("after the isolation: reasons kept %v, noted %v; want %v", tn.unstored, left, want)
 	}
 	var got []string
+	var last state.Event
 	for _, bq := range tn.bqs.objs {
 		got = append(got, bq.Spec.Reason+" from "+bq.Spec.BlockState)
+		if e := tn.event(t, bq); e.ObservedAt > last.ObservedAt {
+			last = e
+		}
+	}
+	if last.Reason != "DuplicateIdentity" {
+		t.Errorf("last event for %s, want DuplicateIdentity", last.Reason)
 	}
 	slices.Sort(got)
 	if want := []string{"DuplicateIdentity from Starting", "ForcedStop from Starting"}; !slices.Equal(got, want) {
