@@ -171,7 +171,7 @@ func TestCallFails(t *testing.T) {
 		is     error
 	}{
 		{"other cookie", func(cookie uint32) []byte { return message(reply, cookie+1) }, "reply to cookie 0x2, want 0x1", nil},
-		{"too long", func(cookie uint32) []byte { return appendHeader(nil, reply, maxReply+1, cookie) }, "more than 16777216", ErrReplyTooLarge},
+		{"too long", func(cookie uint32) []byte { return appendHeader(nil, reply, maxReply+1, cookie) }, "more than 67108864", ErrReplyTooLarge},
 		{"cut short", func(cookie uint32) []byte { return appendHeader(nil, reply, 10, cookie)[:3] }, "unexpected EOF", nil},
 		{"body cut short", func(cookie uint32) []byte { return append(appendHeader(nil, reply, 3, cookie), 0x10) }, "unexpected EOF", nil},
 		{"bad body", func(cookie uint32) []byte { return append(appendHeader(nil, reply, 1, cookie), structEnd) }, "record 0x83", nil},
@@ -211,12 +211,13 @@ func TestCallTimesOut(t *testing.T) {
 	}
 }
 
-// dlg.list of 6,400 dialogs is about 4.4 MB.
+// dlg.list of 12,000 dialogs takes about 2,120 bytes for each when the two
+// sides' SDP have 382.
 func TestCallLongReply(t *testing.T) {
 	dialogs := slices.Repeat([]Value{{Kind: Struct, Members: []Value{
 		{Kind: Int, Name: "h_entry", Int: 1},
-		{Kind: Str, Name: "call-id", Str: strings.Repeat("c", 640)},
-	}}}, 6400)
+		{Kind: Str, Name: "call-id", Str: strings.Repeat("c", 2100)},
+	}}}, 12000)
 	path, _ := fakeCtl(t, 1, func(cookie uint32, _ []Value) []byte { return message(reply, cookie, dialogs...) })
 	got, err := dial(t, path).Call(t.Context(), "dlg.list")
 	if err != nil || !reflect.DeepEqual(got, dialogs) {

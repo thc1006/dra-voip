@@ -318,8 +318,8 @@ func (e *Executor) dialogs(ctx context.Context) ([]binrpc.Value, error) {
 	if err == nil && len(dialogs) > maxDialogs {
 		err = fmt.Errorf("%d dialogs", len(dialogs))
 	}
-	// More dialogs give a reply too large for the client, and from 16,385
-	// on a fault of Kamailio's ctl buffer.
+	// Long dialogs can give a reply too large for the client, and more than
+	// 16,384 dialogs a fault of Kamailio's ctl buffer.
 	f, _ := errors.AsType[*binrpc.Fault](err)
 	if len(dialogs) > maxDialogs || errors.Is(err, binrpc.ErrReplyTooLarge) || f != nil && f.Code == 500 && strings.Contains(f.Message, "buffer too small") {
 		return nil, &refusal{"TooManyDialogs", fmt.Errorf("dlg.list: %w, more than the %d dialogs a Kamailio supports", err, maxDialogs)}

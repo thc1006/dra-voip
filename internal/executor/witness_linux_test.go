@@ -569,8 +569,8 @@ func TestWalkTooManyDialogs(t *testing.T) {
 		t.Errorf("walk of %d dialogs: %v; want a TooManyDialogs refusal", maxDialogs+1, err)
 	}
 
-	// Beyond that the reply is too large for the client, and then a fault.
-	for _, err := range []error{fmt.Errorf("binrpc: dlg.list: %w: 16777300 bytes, more than 16777216", binrpc.ErrReplyTooLarge),
+	// So do a reply too large for the client and a fault of Kamailio's.
+	for _, err := range []error{fmt.Errorf("binrpc: dlg.list: %w: 67108900 bytes, more than 67108864", binrpc.ErrReplyTooLarge),
 		&binrpc.Fault{Code: 500, Message: "Internal server error processing '{': buffer too small (overflow) (-2)"}} {
 		ctl.fail["dlg.list"] = err
 		if _, _, werr := e.walk(t.Context()); reason(werr) != "TooManyDialogs" {

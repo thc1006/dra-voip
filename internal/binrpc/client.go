@@ -27,7 +27,7 @@ import (
 )
 
 const (
-	maxReply    = 16 << 20         // dlg.list of 6,400 dialogs is 4.4 MB
+	maxReply    = 64 << 20         // dlg.list of 12,000 dialogs with SDP of 382 bytes is 25 MB
 	callTimeout = 10 * time.Second // twice the 5 s an RPC waits after a reload
 )
 
