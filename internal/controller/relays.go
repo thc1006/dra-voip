@@ -87,6 +87,9 @@ type Relays struct {
 	// namespace and UID, and when each namespace was last reported.
 	waiting  map[string]map[types.UID]time.Duration
 	reported map[string]time.Time
+	// The Pods that abort deleted and no Relay's status records yet, by
+	// namespace/name.
+	aborted map[string]*corev1.Pod
 	// Start's informers, and the Pod store of each namespace.
 	informers []cache.SharedIndexInformer
 	pods      map[string]cache.Store
@@ -102,7 +105,7 @@ func NewRelays(c kubernetes.Interface, objects RelayObjects, pod RelayPod, warn 
 	return &Relays{client: c, objects: objects, pod: pod, warn: warn, log: log,
 		admitted: map[string]*corev1.Pod{}, logged: map[string]bool{},
 		stopped: map[string]time.Time{}, tokens: map[string]token{}, seen: map[string]ledgerNames{},
-		waiting: map[string]map[types.UID]time.Duration{}, reported: map[string]time.Time{}, pods: map[string]cache.Store{}, ready: map[types.UID]bool{}}
+		waiting: map[string]map[types.UID]time.Duration{}, reported: map[string]time.Time{}, aborted: map[string]*corev1.Pod{}, pods: map[string]cache.Store{}, ready: map[types.UID]bool{}}
 }
 
 // event logs msg and records it as a Warning Event.
@@ -603,6 +606,10 @@ func (r *Relays) report(ctx context.Context, l *corev1.ConfigMap) error {
 		if !ok || uid == createRefused || r.admitted[ns+"/"+name] != nil {
 			continue
 		}
+		if p := r.aborted[ns+"/"+name]; p != nil && isPod(p, name, uid) {
+			errs = append(errs, r.recordAbort(ctx, o, p))
+			continue
+		}
 		pod, err := r.find(ctx, pods, ns, o, uid)
 		if err != nil {
 			errs = append(errs, err)
@@ -701,10 +708,28 @@ func unprepared(p *corev1.Pod) bool {
 	})
 }
 
-// abort records in Relay o's status that its Pod pod did not start in
-// time, which makes the Relay's next Pod current, or stops the Relay after
-// MaxStarts Pods, and then deletes pod.
+// abort deletes the Pod pod of Relay o and records that it did not start in
+// time. A pod that changed since it was read may be prepared: it is kept,
+// for the next sync to read again.
 func (r *Relays) abort(ctx context.Context, o v1alpha1.Relay, pod *corev1.Pod) error {
+	// A cancel between the two would leave the delete unrecorded.
+	ctx = context.WithoutCancel(ctx)
+	asRead := &metav1.Preconditions{UID: &pod.UID, ResourceVersion: &pod.ResourceVersion}
+	err := r.client.CoreV1().Pods(pod.Namespace).Delete(ctx, pod.Name, metav1.DeleteOptions{Preconditions: asRead})
+	if apierrors.IsNotFound(err) || apierrors.IsConflict(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	r.aborted[pod.Namespace+"/"+pod.Name] = pod
+	return r.recordAbort(ctx, o, pod)
+}
+
+// recordAbort records in Relay o's status that abort deleted its Pod pod,
+// which makes the Relay's next Pod current, or stops the Relay after
+// MaxStarts Pods.
+func (r *Relays) recordAbort(ctx context.Context, o v1alpha1.Relay, pod *corev1.Pod) error {
 	o.Status.AbortedPodUIDs = append(slices.Clone(o.Status.AbortedPodUIDs), string(pod.UID))
 	o.Status.PodUID, o.Status.ClaimName = "", ""
 	next := podName(o) + " is created next"
@@ -716,10 +741,11 @@ func (r *Relays) abort(ctx context.Context, o v1alpha1.Relay, pod *corev1.Pod) e
 	if _, err := r.objects.UpdateStatus(ctx, &o); err != nil {
 		return err
 	}
+	delete(r.aborted, pod.Namespace+"/"+pod.Name)
 	metrics.RelayStartsTimedOut.Inc()
 	r.event(ctx, "RelayStartAborted", fmt.Sprintf("%s/%s, bound to %s, was not prepared within %s: it is deleted, and %s",
 		pod.Namespace, pod.Name, pod.Spec.NodeName, r.StartDeadline, next))
-	return r.deletePod(ctx, pod)
+	return nil
 }
 
 // deletePod deletes p, if it still has its UID.
