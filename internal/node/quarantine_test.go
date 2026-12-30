@@ -37,12 +37,15 @@ import (
 
 	bolt "go.etcd.io/bbolt"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/thc1006/dra-voip/internal/authority"
 	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/internal/ids"
 	"github.com/thc1006/dra-voip/internal/journal"
+	"github.com/thc1006/dra-voip/internal/kube"
 	"github.com/thc1006/dra-voip/internal/proc"
 	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/sockdiag"
@@ -829,5 +832,38 @@ func TestForcedStopKeepsBlock(t *testing.T) {
 		if b := tn.block(t); b.State != "Quarantined" {
 			t.Fatalf("block %s after the forced stop, want Quarantined", b.State)
 		}
+	}
+}
+
+// Each call for a BlockQuarantine, new or recorded, lasts TAPI, not longer,
+// while the API server does not answer it.
+func TestBlockQuarantineUnanswered(t *testing.T) {
+	t.Parallel()
+	tn := newTestNode(t)
+	tn.mustPrepare(t)
+	tn.bqs.err = errors.New("refused")
+	if err := tn.quarantine(t.Context(), testBlock, "Prepared", "ForeignSocket"); !errors.Is(err, tn.bqs.err) {
+		t.Fatalf("quarantine = %v, want %v", err, tn.bqs.err)
+	}
+	restore := func(ctx context.Context) error {
+		return tn.restoreBlockQuarantine(ctx, "bq-1", v1alpha1.BlockQuarantineSpec{}, "")
+	}
+	for _, c := range []struct {
+		name    string
+		answers map[string]runtime.Object
+		call    func(context.Context) error
+	}{
+		{"create", nil, tn.SyncBlockQuarantines},
+		{"read of a taken name", map[string]runtime.Object{"POST": &metav1.Status{Code: 409, Reason: metav1.StatusReasonAlreadyExists}}, tn.SyncBlockQuarantines},
+		{"read of a recorded one", nil, restore},
+		{"create of a recorded one", map[string]runtime.Object{"GET": &metav1.Status{Code: 404}}, restore},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var err error
+			if tn.BlockQuarantines, err = kube.NewBlockQuarantines(unanswered(t, c.answers)); err != nil {
+				t.Fatal(err)
+			}
+			lastsTAPI(t, func(ctx context.Context) { _ = c.call(ctx) })
+		})
 	}
 }

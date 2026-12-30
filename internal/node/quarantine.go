@@ -263,9 +263,13 @@ func (n *Node) blockQuarantine(ctx context.Context, event ids.EventID) error {
 	spec.OpenCallIDs = n.openCalls(relay.ClaimUID)
 	for _, long := range []bool{false, true} {
 		name := v1alpha1.BlockQuarantineName(spec.Node, spec.Block, spec.EventID, long)
-		_, err := n.BlockQuarantines.Create(ctx, &v1alpha1.BlockQuarantine{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: spec})
+		cctx, cancel := context.WithTimeout(ctx, reconcile.TAPI)
+		_, err := n.BlockQuarantines.Create(cctx, &v1alpha1.BlockQuarantine{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: spec})
+		cancel()
 		if apierrors.IsAlreadyExists(err) {
-			got, err := n.BlockQuarantines.Get(ctx, name)
+			gctx, cancel := context.WithTimeout(ctx, reconcile.TAPI)
+			got, err := n.BlockQuarantines.Get(gctx, name)
+			cancel()
 			if err != nil {
 				return err
 			}
@@ -314,7 +318,9 @@ func (n *Node) openCalls(uid string) []string {
 // of that name with another spec stays and is reported; its open calls may
 // differ, since the relay of claim uid may have run on.
 func (n *Node) restoreBlockQuarantine(ctx context.Context, name string, spec v1alpha1.BlockQuarantineSpec, uid string) error {
-	got, err := n.BlockQuarantines.Get(ctx, name)
+	gctx, cancel := context.WithTimeout(ctx, reconcile.TAPI)
+	got, err := n.BlockQuarantines.Get(gctx, name)
+	cancel()
 	if err == nil {
 		spec.OpenCallIDs = got.Spec.OpenCallIDs
 		if !equality.Semantic.DeepEqual(got.Spec, spec) {
@@ -326,7 +332,9 @@ func (n *Node) restoreBlockQuarantine(ctx context.Context, name string, spec v1a
 		return err
 	}
 	spec.OpenCallIDs = n.openCalls(uid)
-	if _, err := n.BlockQuarantines.Create(ctx, &v1alpha1.BlockQuarantine{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: spec}); err != nil {
+	cctx, cancel := context.WithTimeout(ctx, reconcile.TAPI)
+	defer cancel()
+	if _, err := n.BlockQuarantines.Create(cctx, &v1alpha1.BlockQuarantine{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: spec}); err != nil {
 		return err
 	}
 	slog.Warn("BlockQuarantine created again", "name", name, "block", spec.Block, "event", spec.EventID)
