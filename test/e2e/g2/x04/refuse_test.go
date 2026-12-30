@@ -292,8 +292,10 @@ func TestRefuseLayersRefused(t *testing.T) {
 	refused := append([]ev{held, state(10, "Cleaning"), cooling}, again...)
 	written := claimEvent(claimA, refusedBlock) + claimEvent(claimC, refusedBlock) + claimEvent(claimA, "")
 	const clean = `{"from": 44, "boottime": 45, "spec": false, "config": false}`
+	driverSamples := []string{"held", "cleaning"}
 	type sample struct{ files, holder, grantee string }
 	before := sample{clean, claimA, ""}
+	after := sample{`{"from": 51, "boottime": 52}`, claimA, ""} // in place of one that a row lacks
 	for _, tc := range []struct {
 		name, watch string
 		record      []ev
@@ -312,17 +314,18 @@ func TestRefuseLayersRefused(t *testing.T) {
 			"void claim " + claimC + `, with the allocation {"devices":{"results":[{"request":"endpoint","driver":"dra.voip","pool":"worker-a","device":"` + refusedBlock + `"`},
 		{"no Prepare before Available", written, append([]ev{state(10, "Cleaning")}, again...), []sample{before}, "void no Prepare of claim " + claimC},
 		{"the Available lost", written, refused, []sample{before}, "void an AuthorizeStart of claim " + claimC + " may be missing"},
-		{"a CDI spec", written, refused, []sample{{`{"boottime": 45, "spec": true}`, claimA, ""}}, "fail sample 0 shows"},
-		{"a config directory", written, refused, []sample{{`{"boottime": 45, "config": true}`, claimA, ""}}, "fail sample 0 shows"},
-		{"a hold", written, refused, []sample{{clean, claimC, ""}}, "fail sample 0 shows"},
-		{"a grant intent", written, refused, []sample{before, {clean, claimA, claimC}}, "fail sample 1 shows"},
-		{"a grant intent for another block", written, refused, []sample{before, {clean, claimA, claimC + " on ep-0123456789abcdef01234567"}}, "fail sample 1 shows"},
+		{"a CDI spec", written, refused, []sample{{`{"boottime": 45, "spec": true}`, claimA, ""}}, "fail sample held shows"},
+		{"a config directory", written, refused, []sample{{`{"boottime": 45, "config": true}`, claimA, ""}}, "fail sample held shows"},
+		{"a hold", written, refused, []sample{{clean, claimC, ""}}, "fail sample held shows"},
+		{"a grant intent", written, refused, []sample{before, {clean, claimA, claimC}}, "fail sample cleaning shows"},
+		{"a grant intent for another block", written, refused, []sample{before, {clean, claimA, claimC + " on ep-0123456789abcdef01234567"}}, "fail sample cleaning shows"},
 		{"A's own grant intent", written, refused, []sample{{clean, claimA, claimA}}, "holds"},
-		{"no block in state.db", written, refused, []sample{before, {clean, "", ""}}, "void sample 1 is not whole: no block"},
+		{"no block in state.db", written, refused, []sample{before, {clean, "", ""}}, "void sample cleaning is not whole: no block"},
 		{"a sample begun before the first refusal", written, refused, []sample{{`{"from": 4, "boottime": 45}`, claimA, ""}}, "void no whole sample of worker-a"},
 		{"a sample between the refusals only", written, refused, []sample{{`{"from": 20, "boottime": 30}`, claimA, ""}}, "holds"},
 		{"a hold before the first refusal", written, append([]ev{{"p1", 1, "prepare-result", map[string]string{"claim": claimA, "cdiID": "x"}}}, refused...),
-			[]sample{{`{"boottime": 4}`, claimC, ""}, before}, "fail sample 0 shows"},
+			[]sample{{`{"boottime": 4}`, claimC, ""}, before}, "fail sample held shows"},
+		{"a sample without its times", written, refused, []sample{before, {`{}`, claimA, ""}}, "void sample cleaning is not whole: it has no boottime"},
 		{"no sample", written, refused, nil, "void no whole sample of worker-a"},
 		{"a sample after Available only", written, refused, []sample{{`{"from": 44, "boottime": 50}`, claimA, ""}}, "void no whole sample of worker-a"},
 	} {
@@ -337,20 +340,39 @@ func TestRefuseLayersRefused(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(dir, "handover.json"), []byte(handover), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			for i, s := range tc.samples {
-				writeSample(t, dir, fmt.Sprint(i), s.files, s.holder, s.grantee)
+			for i, name := range driverSamples {
+				s := after
+				if i < len(tc.samples) {
+					s = tc.samples[i]
+				}
+				writeSample(t, dir, name, s.files, s.holder, s.grantee)
 			}
 			if o, err := RefuseLayers(dir, "refuse"); err != nil || !first(o, "x04-refuse-layers", tc.want) {
 				t.Errorf("RefuseLayers() = %+v, %v; want %q", o, err, tc.want)
 			}
 		})
 	}
-	// Without its state.db a sample is not whole, but its files still count.
-	for files, want := range map[string]string{clean: "void sample 0 is not whole", `{"boottime": 45, "spec": true}`: "fail sample 0 shows"} {
+	// Each sample of the driver must be there, even beside a whole one.
+	for _, name := range driverSamples {
 		dir := writeRun(t, record(refused...), nil)
 		writeWatch(t, dir, written, true)
-		writeSample(t, dir, "0", files, claimA, "")
-		if err := errors.Join(os.Remove(filepath.Join(dir, "refused", "0.db")),
+		for _, n := range driverSamples {
+			writeSample(t, dir, n, clean, claimA, "")
+		}
+		labfake.WriteFiles(t, map[string]string{filepath.Join(dir, "handover.json"): fmt.Sprintf(`{"block": %q, "new": %q, "old": %q}`, refusedBlock, claimC, claimA)})
+		if err := os.Remove(filepath.Join(dir, "refused", name+".json")); err != nil {
+			t.Fatal(err)
+		}
+		if o, err := RefuseLayers(dir, "refuse"); err != nil || !first(o, "x04-refuse-layers", "void sample "+name+" was not kept") {
+			t.Errorf("RefuseLayers() without refused/%s.json = %+v, %v; want void", name, o, err)
+		}
+	}
+	// Without its state.db a sample is not whole, but its files still count.
+	for files, want := range map[string]string{clean: "void sample held is not whole", `{"boottime": 45, "spec": true}`: "fail sample held shows"} {
+		dir := writeRun(t, record(refused...), nil)
+		writeWatch(t, dir, written, true)
+		writeSample(t, dir, "held", files, claimA, "")
+		if err := errors.Join(os.Remove(filepath.Join(dir, "refused", "held.db")),
 			os.WriteFile(filepath.Join(dir, "handover.json"), fmt.Appendf(nil, `{"block": %q, "new": %q, "old": %q}`, refusedBlock, claimC, claimA), 0o644)); err != nil {
 			t.Fatal(err)
 		}

@@ -19,6 +19,7 @@ package x04
 import (
 	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -206,13 +207,16 @@ func beside(record []events.Event, at int64) string {
 	return "after process " + last
 }
 
+// samples are what the driver keeps of worker-a, in rows refuse and 12.
+var samples = []string{"held", "cleaning"}
+
 // refusals judges the Prepares of claim up to boottime until, when block
 // was Available again or an event was lost: each was refused because
 // block was held or not Available, and no sample from before then shows a
 // CDI spec, config directory, hold or grant intent of claim. The driver
 // reads a sample between its boottimes from and boottime. No Prepare,
-// another refusal, a sample that cannot be read or none begun after the
-// first refusal voids it.
+// another refusal, one of samples that is missing, a sample that cannot
+// be read or none begun after the first refusal voids it.
 func refusals(dir string, record []events.Event, block, holder, claim string, until int64) (fails, voids []string) {
 	early := func(at int64, what string) {
 		f, v := tooEarly(record, block, holder, at, what)
@@ -237,7 +241,7 @@ func refusals(dir string, record []events.Event, block, holder, claim string, un
 		voids = append(voids, fmt.Sprintf("no Prepare of claim %s was refused before %s was Available again", claim, block))
 	}
 	files, _ := filepath.Glob(filepath.Join(dir, "refused", "*.json")) // the pattern is valid
-	samples := 0
+	whole := 0
 	for _, f := range files {
 		var s struct {
 			From, Boottime int64
@@ -245,6 +249,9 @@ func refusals(dir string, record []events.Event, block, holder, claim string, un
 		}
 		name := strings.TrimSuffix(filepath.Base(f), ".json")
 		err := g2.ReadJSON(filepath.Dir(f), filepath.Base(f), &s)
+		if err == nil && s.Boottime == 0 {
+			err = errors.New("it has no boottime")
+		}
 		if err == nil && s.Boottime >= until {
 			continue
 		}
@@ -255,13 +262,18 @@ func refusals(dir string, record []events.Event, block, holder, claim string, un
 		if err != nil {
 			voids = append(voids, fmt.Sprintf("sample %s is not whole: %v", name, g0a.MaskText(dir, err.Error())))
 		} else if s.From > refused {
-			samples++
+			whole++
 		}
 		if s.Spec || s.Config || held || granted {
 			early(s.Boottime, fmt.Sprintf("sample %s shows of claim %s: spec %v, config %v, hold %v, grant intent %v", name, claim, s.Spec, s.Config, held, granted))
 		}
 	}
-	if samples == 0 {
+	for _, name := range samples {
+		if _, err := os.Stat(filepath.Join(dir, "refused", name+".json")); err != nil {
+			voids = append(voids, fmt.Sprintf("sample %s was not kept: %v", name, g0a.MaskText(dir, err.Error())))
+		}
+	}
+	if whole == 0 {
 		voids = append(voids, fmt.Sprintf("no whole sample of worker-a begun after the first refusal and before %s was Available again", block))
 	}
 	return fails, voids
