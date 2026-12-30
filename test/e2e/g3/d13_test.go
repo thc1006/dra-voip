@@ -462,6 +462,7 @@ func TestD13Transfer(t *testing.T) {
 		noStep      bool // no transfer-after step on record
 		transfer    [2]string
 		quarantines []v1alpha1.BlockQuarantine
+		listErr     error
 		slices      []Seen[resourceapi.ResourceSlice]
 		want        runjson.JudgmentResult
 	}{
@@ -476,6 +477,9 @@ func TestD13Transfer(t *testing.T) {
 		{name: "node-deleted, relay-1's Pod gone without PodGC", gone: true, deleted: true, transfer: [2]string{"", accepted}, quarantines: quarantined, want: "void"},
 		{name: "refused after", transfer: [2]string{refused, "dra-voip-plan: the fencing ref is used\n"}, quarantines: quarantined, want: "fail"},
 		{name: "a block not quarantined", transfer: [2]string{refused, accepted}, quarantines: quarantined[:1], want: "fail"},
+		{name: "no list of BlockQuarantines", transfer: [2]string{refused, accepted}, listErr: fs.ErrNotExist, want: "void"},
+		{name: "refused after, no list of BlockQuarantines", transfer: [2]string{refused, refused}, listErr: fs.ErrNotExist, want: "fail"},
+		{name: "published untainted after, no list of BlockQuarantines", transfer: [2]string{refused, accepted}, listErr: fs.ErrNotExist, slices: []Seen[resourceapi.ResourceSlice]{published(21 * time.Minute)}, want: "fail"},
 		{name: "published untainted after", transfer: [2]string{refused, accepted}, quarantines: quarantined, slices: []Seen[resourceapi.ResourceSlice]{published(21 * time.Minute)}, want: "fail"},
 		{name: "published untainted before", transfer: [2]string{refused, accepted}, quarantines: quarantined, slices: []Seen[resourceapi.ResourceSlice]{published(-time.Minute)}, want: "holds"},
 		{name: "another node's BlockQuarantine", transfer: [2]string{refused, accepted}, quarantines: []v1alpha1.BlockQuarantine{quarantined[0], bq("q2", "worker-c", "b2", "TransferInit")}, want: "fail"},
@@ -487,7 +491,7 @@ func TestD13Transfer(t *testing.T) {
 				delete(r.Steps, "transfer-after")
 			}
 			r.Applied.Spec.Blocks = []v1alpha1.BlockEntry{{Name: "b1"}, {Name: "b2"}}
-			r.Transfer, r.Quarantines, r.Slices, r.RelayBefore = tt.transfer, tt.quarantines, tt.slices, !tt.gone
+			r.Transfer, r.Quarantines, r.ListErr, r.Slices, r.RelayBefore = tt.transfer, tt.quarantines, tt.listErr, tt.slices, !tt.gone
 			if tt.deleted {
 				r.Variant = "node-deleted"
 			}
@@ -683,7 +687,7 @@ func labDir(t *testing.T, r Rejoined) string {
 	}
 	files := map[string]any{"injections/faults.json": r.Injections, "node-before.json": r.Before, "node-after-join.json": r.Joined,
 		"worker-c.json": []map[string]string{{"uuid": r.WorkerC}}, "node-pod-before.json": r.OldPod, "fence.json": map[string]time.Time{"stopped": r.Fenced},
-		"eo-after-join.json": r.AfterJoin, "eo-after-reconnect.json": r.AfterReconnect, "eo-applied.json": r.Applied, "bq-end.json": v1alpha1.BlockQuarantineList{}}
+		"eo-after-join.json": r.AfterJoin, "eo-after-reconnect.json": r.AfterReconnect, "eo-applied.json": r.Applied, "bq-end.json": json.RawMessage(`{"kind":"List","items":[]}`)}
 	for name, v := range files {
 		b, err := json.Marshal(v)
 		if err != nil {
@@ -742,6 +746,20 @@ func TestD13LabKinds(t *testing.T) {
 	want := []string{"d13-precondition", "d13-conflict", "d13-not-published", "d13-old-side", "d13-no-grant-before-fence", "d13-transfer"}
 	if !slices.Equal(kinds, want) {
 		t.Errorf("D13() of a lab run judged %q, want %q", kinds, want)
+	}
+}
+
+// A list of the BlockQuarantines that is not whole is not taken as empty.
+func TestD13LabNoList(t *testing.T) {
+	dir := labDir(t, rejoined())
+	if r, err := readRejoined(dir); err != nil || r.ListErr != nil {
+		t.Fatalf("a whole list: %v, %v", r.ListErr, err)
+	}
+	for _, list := range []string{"{}", `{"kind":"List","items":null}`, `{"kind":"List","items":[`, ""} {
+		edit(t, dir, "bq-end.json", list)
+		if r, err := readRejoined(dir); err != nil || r.ListErr == nil || !strings.Contains(r.ListErr.Error(), "bq-end.json") {
+			t.Errorf("list %q: %v, %v; want an error beside the run that names bq-end.json", list, r.ListErr, err)
+		}
 	}
 }
 

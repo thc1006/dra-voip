@@ -103,7 +103,9 @@ func callTransfer(dir, stopped string, voids []string) g1.Observation {
 	if hasBefore && len(before.Spec.Blocks) == 0 {
 		voids = append(voids, "record-before.json has no block")
 	}
-	if read("blockquarantines.json", &quarantines) {
+	if err := readList(filepath.Join(dir, "blockquarantines.json"), &quarantines); err != nil {
+		voids = append(voids, err.Error())
+	} else {
 		for _, b := range before.Spec.Blocks {
 			if !slices.ContainsFunc(quarantines.Items, func(q v1alpha1.BlockQuarantine) bool {
 				return q.Spec.Node == "worker-a" && q.Spec.Block == b.Name && q.Spec.Reason == "TransferInit"
