@@ -30,6 +30,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
+	"github.com/thc1006/dra-voip/test/e2e/g2"
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/oracle"
@@ -190,10 +191,12 @@ func readRun(dir, uas, caller, callee, sha, env string) (Run, error) {
 		return cmp.Or(err, aerr, berr)
 	})
 	var epochs v1alpha1.RelayEpochList
-	var bqs v1alpha1.BlockQuarantineList
 	read("relayepochs.json", parse(&epochs))
-	read("blockquarantines.json", parse(&bqs))
-	r.Epochs, r.Quarantines = epochs.Items, bqs.Items
+	r.Epochs = epochs.Items
+	read("blockquarantines.json", func(string) (err error) {
+		r.Quarantines, err = g2.ReadQuarantines(dir)
+		return err
+	})
 	read("capture/bridge.pcap", func(path string) (err error) {
 		r.Bridge, r.BridgeStats, err = capture.ReadUDP(path)
 		return err
