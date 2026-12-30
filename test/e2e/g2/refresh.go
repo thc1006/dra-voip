@@ -82,8 +82,8 @@ func RefreshedJudgments(dir, call string, r runjson.Run) ([]runjson.Judgment, []
 	}
 	gaps, heard, own := throughout(call, topology.G0a(), c)
 	caller, callee := runjson.ID(c.Caller+"-wav"), runjson.ID(c.Callee+"-wav")
-	return append(js, observed(callRefresh(call, r), "packets", r, "bridge-pcap"),
-		atGap(observed(heard, "pass", r, caller, callee), gaps, call, r), observed(own, "own-frequency", r, caller, callee)), files, nil
+	return append(js, Observed(callRefresh(call, r), "packets", r, "bridge-pcap"),
+		atGap(Observed(heard, "pass", r, caller, callee), gaps, call, r), Observed(own, "own-frequency", r, caller, callee)), files, nil
 }
 
 // lead is how long before a gap its cause may be: netem holds a packet for
