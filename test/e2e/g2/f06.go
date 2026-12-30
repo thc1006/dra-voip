@@ -42,8 +42,8 @@ import (
 // --version until SampledUntil, ListedAt and LastPass what lastListed
 // gives for them, Record dra-voip-node's record from Mark, its last event
 // before the faults, and Quarantines the BlockQuarantines at the end. Cut
-// says why Record is not whole, NoSamples why Samples is not, and NoList
-// why Quarantines were not read.
+// says why Record is not whole, NoSamples why Samples is not, NoList why
+// Quarantines were not read, and Missing why the other files were not.
 type Exec struct {
 	Before, After corev1.Pod
 	Claim         resourceapi.ResourceClaim
@@ -63,6 +63,7 @@ type Exec struct {
 	Quarantines   []v1alpha1.BlockQuarantine
 
 	Cut, NoSamples, NoList string
+	Missing                unread
 }
 
 // inRelay1 reports whether the exec ran in relay-1's relay container.
@@ -73,7 +74,10 @@ func (e Exec) inRelay1() bool {
 // ExecSetup judges f06-steps: relay-1 was Ready, and the exec ran in its
 // relay container. It only voids, and hides no failure of the other two.
 func ExecSetup(e Exec) g1.Observation {
-	var voids []string
+	voids := e.Missing.why("relay-1-before.json", "exec.json")
+	if len(voids) > 0 {
+		return g1.NewObservation("f06-steps", nil, voids)
+	}
 	if !podReady(e.Before) {
 		voids = append(voids, "relay-1 was not Ready before the faults")
 	}
@@ -93,8 +97,10 @@ const gateRefused = "voip-relay run: gateIngress: "
 // exec's timeout, or one that ended past its bind, got past it. An exec
 // that could not start, or no sample of the killed RTPengine, voids it.
 func ExecRefused(e Exec) g1.Observation {
-	var fails, voids []string
+	var fails []string
+	voids := e.Missing.why("exec.json", "kill.json")
 	switch {
+	case e.Missing["exec.json"] != "":
 	case strings.Contains(e.ExecOutput, gateRefused) && strings.Contains(e.ExecOutput, "address already in use"):
 	// Exit 124 is the exec's timeout: the second voip-relay still ran.
 	case e.ExecRC == 124 || strings.Contains(e.ExecOutput, "holding an epoch"):
@@ -154,15 +160,21 @@ const quarantineWait = 110 * time.Second
 // the exec ran in another container than relay-1's before the faults,
 // neither the container nor the block had to end. When it found RTPengine
 // gone and plannedEnd voids that, neither the exit code nor a block that
-// did not go to Quarantined fails it.
+// did not go to Quarantined fails it. Without relay-1's claim its block is
+// not known, and nothing of the block fails it.
 func NoChildRestart(e Exec) g1.Observation {
-	var voids []string
+	var fails []string
+	unplaced := e.Missing.why("relay-1-before.json", "exec.json", "kill.json") // the container of the faults is not known
+	voids := append(unplaced, e.Missing.why("relay-1.json", "claim-relay-1.json", "mark.json")...)
+	noClaim := e.Missing["claim-relay-1.json"] != ""
 	_, block := claimDevice(e.Claim)
-	fails := startedAfter(e.Samples, e.KillTicks, "kill")
+	if e.Missing["kill.json"] == "" {
+		fails = startedAfter(e.Samples, e.KillTicks, "kill")
+	}
 	after, ok := g1.Since(e.Record, e.Mark)
 	quarantined, moved := stayedQuarantined(after, block)
 	fails = append(fails, moved...)
-	if !e.Alive || e.Killed.Comm != "rtpengine" {
+	if e.Missing["kill.json"] == "" && (!e.Alive || e.Killed.Comm != "rtpengine") {
 		voids = append(voids, fmt.Sprintf("the kill did not hit a live rtpengine: alive %v, %q", e.Alive, e.Killed.Comm))
 	}
 	id := relayStatus(e.Before).ContainerID
@@ -170,7 +182,7 @@ func NoChildRestart(e Exec) g1.Observation {
 	if elsewhere {
 		voids = append(voids, fmt.Sprintf("the faults were in container %q, not in %q, relay-1's before them", e.ExecContainer, id))
 	}
-	if elsewhere || e.Killed.Comm != "rtpengine" {
+	if elsewhere || len(unplaced) > 0 || e.Killed.Comm != "rtpengine" {
 		return g1.NewObservation("f06-no-child-restart", fails, voids)
 	}
 	named := slices.ContainsFunc(e.Quarantines, unplanned(block))
@@ -188,7 +200,7 @@ func NoChildRestart(e Exec) g1.Observation {
 			fails = append(fails, fmt.Sprintf("relay-1's relay container still ran at %s", e.ListedAt))
 		}
 	} else {
-		if t.ExitCode == 0 && len(v) == 0 {
+		if t.ExitCode == 0 && len(v) == 0 && (e.Alive || !noClaim) {
 			fails = append(fails, "relay-1's relay container ended with exit code 0")
 		}
 		if e.NoSamples != "" {
@@ -208,6 +220,9 @@ func NoChildRestart(e Exec) g1.Observation {
 	}
 	if e.NoList != "" {
 		voids = append(voids, e.NoList)
+	}
+	if noClaim {
+		return g1.NewObservation("f06-no-child-restart", fails, voids)
 	}
 	// Without the BlockQuarantines, a short record may lack the block's move.
 	short := lastEvent(e.Record).Before(e.KilledAt.Add(quarantineWait))
@@ -270,16 +285,14 @@ func F06(dir string) ([]g1.Observation, error) {
 		setup, s := readSecondStart(dir)
 		return judgeSecondStart("f06", "f06-new-process-unauthorized", setup, s), nil
 	}
-	e, err := readExec(dir)
-	if err != nil {
-		return nil, err
-	}
+	e := readExec(dir)
 	return []g1.Observation{ExecSetup(e), ExecRefused(e), NoChildRestart(e)}, nil
 }
 
-// readExec reads what test/e2e/g2/f06.sh left in dir.
-func readExec(dir string) (Exec, error) {
-	var e Exec
+// readExec reads what test/e2e/g2/f06.sh left in dir. A file that is missing
+// or cut leaves its error in Cut, NoSamples, NoList or Missing.
+func readExec(dir string) Exec {
+	e := Exec{Missing: unread{}}
 	var exec struct {
 		Container, Output string
 		RC                int
@@ -292,9 +305,7 @@ func readExec(dir string) (Exec, error) {
 	}
 	for name, v := range map[string]any{"relay-1-before.json": &e.Before, "relay-1.json": &e.After, "claim-relay-1.json": &e.Claim,
 		"exec.json": &exec, "kill.json": &killed, "mark.json": &e.Mark} {
-		if err := ReadJSON(dir, name, v); err != nil {
-			return e, err
-		}
+		e.Missing.add(dir, name, ReadJSON(dir, name, v))
 	}
 	e.ExecContainer, e.ExecRC, e.ExecOutput = exec.Container, exec.RC, exec.Output
 	e.Killed, e.Alive, e.KillTicks = killed.Process, killed.Alive, killed.AtTicks
@@ -311,5 +322,5 @@ func readExec(dir string) (Exec, error) {
 	if e.Record, err = readRecord(dir, "node-end.log"); err != nil {
 		e.Cut = "dra-voip-node's record: " + strings.ReplaceAll(err.Error(), dir+"/", "")
 	}
-	return e, nil
+	return e
 }
