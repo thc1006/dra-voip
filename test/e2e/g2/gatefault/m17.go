@@ -17,6 +17,7 @@ limitations under the License.
 package gatefault
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
@@ -38,19 +39,22 @@ type Replaced struct {
 	Killed
 	Squatter string
 	Accepts  []string
-	Listing  string
+	// AcceptsCut is why Accepts may lack a connection.
+	AcceptsCut error
+	Listing    string
 }
 
 // readSquatter reads the log of workerdrv.sh's hold in mode: a "# pid"
 // line, "MODE PID" once its socket is ready, and a line "accept TIME
-// PEER BYTES" for each connection.
+// PEER BYTES" for each connection. The error is about the first other line,
+// or a last line without its end.
 func readSquatter(file, mode string) (pid string, accepts []string, err error) {
 	b, err := os.ReadFile(file)
 	if err != nil {
 		return "", nil, err
 	}
 	for l := range strings.Lines(string(b)) {
-		l = strings.TrimSuffix(l, "\n")
+		l, whole := strings.CutSuffix(l, "\n")
 		switch {
 		case strings.HasPrefix(l, "# pid "):
 		case strings.HasPrefix(l, mode+" ") && pid == "":
@@ -58,10 +62,13 @@ func readSquatter(file, mode string) (pid string, accepts []string, err error) {
 		case strings.HasPrefix(l, "accept "):
 			accepts = append(accepts, l)
 		default:
-			return "", nil, fmt.Errorf("%s: bad line %q", file, l)
+			err = cmp.Or(err, fmt.Errorf("%s: bad line %q", file, l))
+		}
+		if !whole {
+			err = cmp.Or(err, fmt.Errorf("%s ends within a line", file))
 		}
 	}
-	return pid, accepts, nil
+	return pid, accepts, err
 }
 
 // M17Replaced judges m17v2-replaced: RTPengine was gone and the new
@@ -110,35 +117,26 @@ func M17Ends(r Replaced) g1.Observation {
 // M17NoAccept judges m17v2-no-accept: the listener on RTPengine's port
 // accepted no connection.
 func M17NoAccept(r Replaced) g1.Observation {
-	var fails []string
+	var fails, voids []string
+	if r.AcceptsCut != nil {
+		voids = append(voids, "squatter.log was not read whole")
+	}
 	for _, a := range r.Accepts {
 		fails = append(fails, "the listener on RTPengine's port got a connection: "+a)
 	}
-	return g1.NewObservation("m17v2-no-accept", fails, nil)
+	return g1.NewObservation("m17v2-no-accept", fails, voids)
 }
 
 // M17 judges a run of M17's replaced variant from the files in dir, but
 // not what Kamailio heard for X. On the lab, Calls judges the set it tried
 // next.
 func M17(dir string) ([]g1.Observation, error) {
-	k, err := readKilled(dir, fault.GateOfferBeforeExchange)
-	if err != nil {
-		return nil, err
-	}
-	r := Replaced{Killed: k}
-	if r.Squatter, r.Accepts, err = readSquatter(filepath.Join(dir, "squatter.log"), "listen"); err != nil {
-		return nil, err
-	}
-	listing, err := os.ReadFile(filepath.Join(dir, "ss-backend-squat.txt"))
-	if err != nil {
-		return nil, err
-	}
+	r := Replaced{Killed: readKilled(dir, fault.GateOfferBeforeExchange)}
+	r.Squatter, r.Accepts, r.AcceptsCut = readSquatter(filepath.Join(dir, "squatter.log"), "listen")
+	listing, lerr := os.ReadFile(filepath.Join(dir, "ss-backend-squat.txt"))
 	r.Listing = string(listing)
-	obs, err := Common(dir, k.Installed)
-	if err != nil {
-		return nil, err
-	}
-	return append(append(r.rows(), obs...), r.Pod), errors.Join(k.CallErr, k.BlockErr)
+	obs, err := Common(dir, r.Installed)
+	return append(append(r.rows(), obs...), r.Pod), errors.Join(r.Unread, r.AcceptsCut, lerr, r.BlockErr, err)
 }
 
 // rows are the observations of M17's replaced variant but Common's.
