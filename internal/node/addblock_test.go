@@ -173,7 +173,7 @@ func TestAddBlockWitnessDialogCanceled(t *testing.T) {
 }
 
 // A new block that could not be stored Quarantined is stored so by a later
-// round, also when the next witness shows no dialog.
+// round, also after a restart and when the next witness shows no dialog.
 func TestAddBlockWitnessDialogStoredLater(t *testing.T) {
 	tn := newTestNode(t)
 	eo, b := grownEO(t, 20256)
@@ -181,11 +181,13 @@ func TestAddBlockWitnessDialogStoredLater(t *testing.T) {
 	tn.api.eo.Spec = eo.Spec
 	tn.api.counts = []v1alpha1.WitnessCount{{SetID: eo.Spec.Blocks[1].KamailioSetID, ClaimUID: "claim-x", Epoch: ids.EpochID{9}.String(),
 		Dialogs: 1, Established: 1}}
+	tn.Ledger.Mirror = t.TempDir()
 	tn.api.onRequest = func() { tn.Ledger.frozen = time.Now().Add(time.Hour) }
 	if err := tn.AddBlocks(t.Context()); !errors.Is(err, reconcile.ErrRetry) {
 		t.Fatalf("AddBlocks while commits fail: %v, want ErrRetry", err)
 	}
 	tn.api.onRequest, tn.api.counts, tn.Ledger.frozen = nil, nil, time.Time{}
+	tn.unstored = tn.noted(t)
 	if err := tn.RetryQuarantines(t.Context()); err != nil {
 		t.Errorf("RetryQuarantines before the block is stored: %v", err)
 	}

@@ -24,7 +24,6 @@ import (
 	"net"
 	"net/netip"
 	"os/exec"
-	"path/filepath"
 	"slices"
 	"syscall"
 	"testing"
@@ -37,7 +36,6 @@ import (
 	"github.com/thc1006/dra-voip/internal/proc"
 	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/sockdiag"
-	"github.com/thc1006/dra-voip/internal/state"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
@@ -158,8 +156,8 @@ func TestIsolateStoresKeptReason(t *testing.T) {
 	if err := tn.isolate(t.Context(), &tn.api.eo, blocks, 10); err != nil || len(tn.unstored) != 0 || tn.localGen(t) != gen {
 		t.Errorf("isolation: %v, reasons kept %v, gen %d; want none and gen %d", err, tn.unstored, tn.localGen(t), gen)
 	}
-	if left, err := state.Unstored(filepath.Join(tn.Ledger.Mirror, filepath.Base(state.UnstoredPath)), tn.BootID); err != nil || len(left) != 0 {
-		t.Errorf("note after the isolation: %v, %v; want none", left, err)
+	if left := tn.noted(t); len(left) != 0 {
+		t.Errorf("note after the isolation: %v, want none", left)
 	}
 	var got []string
 	for _, bq := range tn.bqs.objs {

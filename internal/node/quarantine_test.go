@@ -650,6 +650,16 @@ func TestOldRelayEndLeavesReason(t *testing.T) {
 	}
 }
 
+// noted returns the quarantines noted for the next start.
+func (tn *testNode) noted(t *testing.T) map[string]string {
+	t.Helper()
+	reasons, err := state.Unstored(runFile(tn.Ledger.Mirror, state.UnstoredPath), tn.BootID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return reasons
+}
+
 // A second drain report that was not stored before a restart still makes
 // the relay's end a conflict, which also drops it from the note. So does an
 // isolation before the restart.
@@ -679,18 +689,13 @@ func conflictAcrossRestart(t *testing.T, isolation bool) {
 			t.Fatal(err)
 		}
 	}
-	note := filepath.Join(tn.Ledger.Mirror, filepath.Base(state.UnstoredPath))
-	var err error
-	if tn.unstored, err = state.Unstored(note, tn.BootID); err != nil {
-		t.Fatal(err)
-	}
-	tn.conflicts = nil
+	tn.unstored, tn.conflicts = tn.noted(t), nil
 	tn.Alive = func(proc.Identity) (bool, error) { return false, nil }
 	if err := tn.WatchEpochs(t.Context()); err != nil || tn.block(t).State != "Quarantined" || tn.ended(t, epoch) != "DrainReportConflict" {
 		t.Errorf("%v, block %s, end %s; want Quarantined, DrainReportConflict", err, tn.block(t).State, tn.ended(t, epoch))
 	}
-	if left, err := state.Unstored(note, tn.BootID); err != nil || len(left) != 0 {
-		t.Errorf("note after the end: %v, %v; want none", left, err)
+	if left := tn.noted(t); len(left) != 0 {
+		t.Errorf("note after the end: %v, want none", left)
 	}
 }
 
