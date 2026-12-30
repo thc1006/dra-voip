@@ -64,6 +64,12 @@ func (e *Executor) readIncarnation(ctx context.Context) (string, error) {
 // ControlTerm says. Kamailio holds the token under boot from now on, and
 // under token once open.
 func (e *Executor) startIncarnation(ctx context.Context, r *Record) error {
+	// Kamailio started closed. The probe learns it even if a call below fails.
+	var saveErr error
+	if r.Incarnation != "" && !r.Closed {
+		r.Closed = true
+		saveErr = e.save(*r)
+	}
 	if err := e.setGate(ctx, 0); err != nil {
 		// Kamailio starts closed, but the ControlTerm may say the last
 		// incarnation's Open. Only a ctl that answered the incarnation
@@ -71,18 +77,18 @@ func (e *Executor) startIncarnation(ctx context.Context, r *Record) error {
 		reason := "Kamailio started a new incarnation and auth_ready 0 is not confirmed"
 		if reason == e.admission {
 			e.closed = true
-			return err
+			return errors.Join(saveErr, err)
 		}
 		werr := e.writeAdmission(ctx, "ClosedUnconfirmed", reason)
 		if werr == nil {
 			e.admission, e.closed = reason, true
 		}
-		return errors.Join(err, werr)
+		return errors.Join(saveErr, err, werr)
 	}
 	inc := rand.Text()
 	reason := "Kamailio started incarnation " + inc + "; new calls get 503 until every set is applied in it"
 	if err := e.writeAdmission(ctx, "Closed", reason); err != nil {
-		return err
+		return errors.Join(saveErr, err)
 	}
 	e.admission, e.warned, e.closed = reason, "", true
 	r.Incarnation, r.Closed, r.Counted = inc, true, nil
