@@ -178,8 +178,11 @@ func M14(dir string) ([]g1.Observation, error) {
 	return obs, err
 }
 
-// M19 judges a run of sipcaselab.sh's m19-refuse.
+// M19 judges a run of sipcaselab.sh's m19-refuse or m19-mixed.
 func M19(dir string) ([]g1.Observation, error) {
+	if filepath.Base(dir) == "mixed" {
+		return m19Mixed(dir)
+	}
 	obs, _, err := sip.ReadM19(dir, oracleG0b, "g0b")
 	return obs, err
 }

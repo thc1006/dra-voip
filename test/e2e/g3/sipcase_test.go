@@ -34,16 +34,18 @@ import (
 // refusals as M13 does.
 func TestSIPCaseJudges(t *testing.T) {
 	for id, want := range map[string]string{
-		"M06/long":           "m06-media m06-block",
-		"M06/hold":           "m06-resume m06-media m06-block",
-		"M08":                "m08-sip m08-delete m08-gone m08-others",
-		"M09/change":         "m09-sip m09-ng m09-media m09-query m09-block",
-		"M09/refused":        "m09-sip m09-ng m09-media m09-query m09-block",
-		"M09/restart":        "m09-sip m09-ng m09-media m09-query m09-block m09-restart",
-		"M09-MVP":            "m09-direction m09-refused m09-ng m09-media m09-block",
-		"M13":                "m13-sip m13-ng m13-media m13-query m13-block",
-		"M14":                "m14-precondition",
-		"M19":                "m19-sip m19-ng m19-media m19-query m19-block m19-gate m19-image",
+		"M06/long":    "m06-media m06-block",
+		"M06/hold":    "m06-resume m06-media m06-block",
+		"M08":         "m08-sip m08-delete m08-gone m08-others",
+		"M09/change":  "m09-sip m09-ng m09-media m09-query m09-block",
+		"M09/refused": "m09-sip m09-ng m09-media m09-query m09-block",
+		"M09/restart": "m09-sip m09-ng m09-media m09-query m09-block m09-restart",
+		"M09-MVP":     "m09-direction m09-refused m09-ng m09-media m09-block",
+		"M13":         "m13-sip m13-ng m13-media m13-query m13-block",
+		"M14":         "m14-precondition",
+		"M19":         "m19-sip m19-ng m19-media m19-query m19-block m19-gate m19-image",
+		"M19/mixed": "m19-sip m19-ng m19-media m19-query m19-block m19-image" +
+			" m19-held-sip m19-held-ng m19-held-media m19-held-query m19-held-block m19-held-gate m19-held-image m19-held-loss m19-relays m19-precondition",
 		"NG12":               "m14-precondition",
 		"NG13":               "ng13-sip ng13-ng ng13-media ng13-block",
 		"NG14/cancel":        "ng14-sip ng14-ng ng14-media ng14-query ng14-block",
