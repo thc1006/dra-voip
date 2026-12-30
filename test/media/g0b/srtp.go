@@ -119,7 +119,10 @@ func (s *srtpCheck) tap(host string) (udps []capture.UDP, whole bool) {
 		s.void(fmt.Errorf("%s may lack packets of the call", id))
 	}
 	pcap, _, _, _ := captureFiles(s.dir, lab.MediaTap(vm.Name))
-	udps, _, err = capture.ReadUDP(pcap)
+	udps, st, err := capture.ReadUDP(pcap)
+	if lost := st.Lost(); err == nil && lost != nil {
+		err = fmt.Errorf("%s %w", id, lost)
+	}
 	s.void(err)
 	return udps, whole && err == nil
 }

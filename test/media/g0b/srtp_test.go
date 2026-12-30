@@ -153,6 +153,41 @@ func (s *srtpRun) query(t *testing.T, port uint16, errs int) {
 	writeFile(t, filepath.Join(s.dir, g0a.QueryFile("ua-a")), fmt.Sprintf("d4:tagsd1:ad6:mediasld7:streamsld10:local porti%de5:statsd6:errorsi%deeeeeeeee", port, errs))
 }
 
+// A tap's capture that is cut, missing or empty is void, not one without
+// packets.
+func TestTap(t *testing.T) {
+	s := newSRTPRun(t, t.TempDir(), g0a.ReplayID)
+	s.pcap(t, "relay-1", s.relay)
+	file, _, _, _ := captureFiles(s.dir, "lm-worker-a")
+	b, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		file []byte // nil for none
+		why  string
+	}{
+		{"whole", b, ""},
+		{"cut", b[:len(b)-5], "tap-lm-worker-a ends inside a record"},
+		{"cut frame", pcaptest.SnapLast(b), "tap-lm-worker-a has 1 frames cut short"},
+		{"empty", []byte{}, "EOF"},
+		{"missing", nil, "no such file"},
+	} {
+		if err := os.Remove(file); err != nil {
+			t.Fatal(err)
+		}
+		if tc.file != nil {
+			writeFile(t, file, string(tc.file))
+		}
+		c := srtpCheck{dir: s.dir, r: s.r}
+		_, whole := c.tap("relay-1")
+		if got := fmt.Sprint(c.voids); whole != (tc.why == "") || !strings.Contains(got, tc.why) || whole != (c.voids == nil) {
+			t.Errorf("%s: whole %t, voids %s; want %q", tc.name, whole, got, tc.why)
+		}
+	}
+}
+
 func TestSRTPJudgment(t *testing.T) {
 	health := func(vm string) func(*testing.T, *srtpRun) {
 		return func(_ *testing.T, s *srtpRun) {
