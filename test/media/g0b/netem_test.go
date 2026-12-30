@@ -37,6 +37,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/lab"
+	"github.com/thc1006/dra-voip/test/media/nat"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
@@ -362,6 +363,38 @@ func TestNetemCalibrate(t *testing.T) {
 	b, rerr = os.ReadFile(filepath.Join(dir, netemCalibrationFile))
 	if err == nil || rerr != nil || !strings.Contains(string(b), "no route") || !strings.Contains(string(b), `"accepted": false`) {
 		t.Errorf("calibrate = %v; calibration.json %s, %v", err, b, rerr)
+	}
+}
+
+// The tap of a UA behind a NAT that rewrites its ports has a filter for each
+// relay, and the calibration names them.
+func TestNetemRelayFilters(t *testing.T) {
+	_, f := calibrationLab(t, func(_ string, i int) time.Duration {
+		return 10*time.Millisecond + time.Duration(280*(float64(i)+0.5)/250*1e6)
+	})
+	tp := netemTap{Tap: "lm-ua-1", UA: "ua-a", Src: netip.MustParseAddr("10.77.0.11"), Dst: netip.MustParseAddr("10.77.0.21"), Port: nat.RewriteMin}
+	var want []string
+	for _, ip := range []string{"10.77.0.11", "10.77.0.12"} {
+		tp.Relays = append(tp.Relays, netip.MustParseAddr(ip))
+		want = append(want, strings.Join(lab.NetemFilter(tp.Tap, netip.MustParseAddr(ip), tp.Dst, tp.Port, tp.mask()), " "))
+	}
+	dir := t.TempDir()
+	n, _, err := startNetem(t.Context(), testDeps(t, f), dir, []netemTap{tp}, lab.DefaultNetem)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, w := range want {
+		if len(f.called(": sudo -n -- "+w)) != 1 {
+			t.Errorf("%q was not run once: %q", w, f.called("sudo -n -- tc filter"))
+		}
+	}
+	if _, err := n.calibrate(t.Context(), "20261214T000000Z-a1b2"); err != nil {
+		t.Fatal(err)
+	}
+	var c netemCalibration
+	b, err := os.ReadFile(filepath.Join(dir, netemCalibrationFile))
+	if err := errors.Join(err, json.Unmarshal(b, &c)); err != nil || len(c.Taps) != 1 || c.Taps[0].Filter != strings.Join(want, "; ") {
+		t.Errorf("calibration.json has %+v, %v; want the filters %q", c.Taps, err, want)
 	}
 }
 
