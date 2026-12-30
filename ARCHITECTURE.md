@@ -77,8 +77,8 @@ refuses a late Prepare, and `EndpointOwnership` names the machine.
 | Component | Runs as | Writes |
 |---|---|---|
 | `dra-voip-node` | DaemonSet with host network and host PID | its local state and its node's ResourceSlices; the status of `EndpointOwnership` while it is the owner; `RelayEpoch`; `BlockQuarantine`; a conflict on an `EndpointOwnership` that names another machine |
-| `voip-controller` | Deployment, one replica, `Recreate` strategy | relay Pods, the claim template of each managed namespace, the ledger and the status of each `Relay`; with the witness source `none`, the witness in `EndpointOwnership`; with `kamailio`, its leader's Lease, the term in `ControlTerm` and the registration in each relay's `SetAuthority`; from G2: drain requests in `RelayEpoch` |
-| Kamailio executor ([`internal/executor`](internal/executor)) | a container of the Kamailio Pod, which the chart installs with the witness source `kamailio` | the witness in `EndpointOwnership` and the status of `ControlTerm` and `SetAuthority`; from G2: Kamailio status in `RelayEpoch` |
+| `voip-controller` | Deployment, one replica, `Recreate` strategy | relay Pods, the claim template of each managed namespace, the ledger and the status of each `Relay`; with the witness source `none`, the witness in `EndpointOwnership`; with `kamailio`, its leader's Lease, the term in `ControlTerm`, the registration in each relay's `SetAuthority` and drain requests in `RelayEpoch` |
+| Kamailio executor ([`internal/executor`](internal/executor)) | a container of the Kamailio Pod, which the chart installs with the witness source `kamailio` | the witness in `EndpointOwnership` and the status of `ControlTerm` and `SetAuthority`, and Kamailio's status in `RelayEpoch` |
 | `voip-relay` | PID 1 of each relay container | nothing in the API; it asks `dra-voip-node` to authorize its start, and runs RTPengine and the gate in the demo, or under protocol 2 once `ConfirmStart` is answered |
 | administrator | the `dra-voip-plan` tool, and `kubectl` for `Relay` | the spec of `EndpointOwnership`; `Relay` objects |
 
@@ -355,9 +355,9 @@ the demo, the controller answers every request with an empty witness marked
 ## RelayEpoch
 
 Built: the CRD and its rules, `CheckCaller`, start authorization, the objects,
-epoch retirement, and the node driver's answers to `ConfirmStart`, which only
-`voip-relay run --protocol=2` sends, and `RetireEpoch`, which no relay sends yet.
-From G2: the gate's check.
+epoch retirement, the gate's check under protocol 2, and the node driver's
+answers to `ConfirmStart`, which only `voip-relay run --protocol=2` sends, and
+`RetireEpoch`, which no relay sends yet.
 
 ### A second relay on the same block
 
@@ -423,7 +423,8 @@ original VM's (`vmgenid_notify` in
 Numbers drawn before the restore come back with the snapshot. `Recreate` waits
 for the old controller Pod only during a rollout, so a controller that was
 paused while its replacement took over could still send a late change to
-Kamailio; G2 adds a check for that
+Kamailio. The Kamailio executor refuses a change to a set whose term is not that
+of the current `ControlTerm`
 ([#1364](https://github.com/thc1006/dra-voip/issues/1364)).
 
 ## BlockQuarantine
@@ -587,8 +588,7 @@ in [`internal/reconcile`](internal/reconcile) (`TestRowsByOwnership` and the
 run on kind, and D11-G1 in the lab. They need the `e2e` build tag; `make test`
 sets it but skips them. The commands of their formal runs are in
 [`docs/baselines/g1.md`](docs/baselines/g1.md). The cases in
-[`docs/acceptance.md`](docs/acceptance.md) decide when a stage is complete; G1
-is not complete yet.
+[`docs/acceptance.md`](docs/acceptance.md) decide when a stage is complete.
 
 ## Not in this design
 
