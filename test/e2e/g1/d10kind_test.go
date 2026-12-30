@@ -68,10 +68,11 @@ func (k *caseRun) denied() []Observation {
 	block := rl.Claim.Status.Allocation.Devices.Results[0].Device
 	// Decision 11 gives a new taint 10 s to reach the slice.
 	var held string
-	if _, ok := kind.WaitFor(15*time.Second, func() bool {
+	used := func() bool {
 		held = k.taint(worker, block)
 		return held == "Starting" || held == "Serving"
-	}); !ok {
+	}
+	if _, ok := kind.WaitFor(15*time.Second, used); !ok {
 		k.t.Fatalf("relay-1's block %s was published %q, not Starting or Serving, 15 s after relay-1 was Ready", block, held)
 	}
 	rule := admissionv1.NamedRuleWithOperations{RuleWithOperations: admissionv1.RuleWithOperations{
@@ -86,6 +87,10 @@ func (k *caseRun) denied() []Observation {
 			ObjectMeta: metav1.ObjectMeta{Name: denyPolicy}, Spec: admissionv1.ValidatingAdmissionPolicyBindingSpec{
 				PolicyName: denyPolicy, ValidationActions: []admissionv1.ValidationAction{admissionv1.Deny}}})
 	k.untilDenied(worker)
+	// The slice may have changed until the policy denied its writes.
+	if !used() {
+		k.t.Fatalf("relay-1's block %s was published %q, not Starting or Serving, once the policy denied writes", block, held)
+	}
 	before := k.denials()
 	if _, err := k.c.Kubectl("delete", "-n", "voip-ns1", "pod/relay-1", "--wait=false"); err != nil {
 		k.t.Fatal(err)
