@@ -603,7 +603,7 @@ jq -e '.before == "1-a" and .after == "2-b" and .from < .to' "$T/out/restart.jso
 boots 1-a 2-b 1 || fail "m09-restart: incarnations: $(cat "$T/calls" "$T/out/"kamailio-{boot,pods}-*)"
 for f in kamailio-res{f,u}{-before,}.txt; do [[ -s $T/out/$f ]] || fail "m09-restart: no $f"; done
 grep -q " -env g0a-podman m09-restart $T/out$" "$T/calls" || fail "m09-restart: judge: $(cat "$T/calls")"
-for e in NOT_OPEN=Closed SETS='.items[].status.revision = 2' SETS='.items[].status.readBack = "Mismatched"' SETS='.items = []'; do
+for e in NOT_OPEN=Closed SETS='.items[].status.revision = 2' SETS='.items[].status.readBack = "Mismatched"' SETS='.items += [.items[0] | .status.readBack = "Mismatched"]' SETS='.items = []'; do
   drive m09-restart "$e"
   if ((rc != 0)) || ! jq -e '.before == "1-a" and .from and (has("after") or has("to") | not)' "$T/out/restart.json" >/dev/null ||
     ! grep -qx "Kamailio was not seen open again with every set" "$T/out/steps.txt" || [[ ! -e $T/out/triggers/m09-restart-bye ]]; then
