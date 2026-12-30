@@ -17,6 +17,7 @@ limitations under the License.
 package x04
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
@@ -98,6 +99,9 @@ func TestRefuseLayers(t *testing.T) {
 			"void the record may lack a state of b-1 before event 1 of process p3"},
 		{"in use again after its Cleaning", "stale-sender", ofC, true, record(state(10, "Cleaning"), ev{"p1", 12, "block-state", map[string]string{"block": "b-1", "from": "Cleaning", "to": "Serving"}},
 			state(14, "Draining"), state(16, "Cleaning"), authorize(40, "c", "Unavailable")), "fail b-1 went from Cleaning to Serving in event 2"},
+		{"another block that C got granted while Cooling", "main", handed + claimEvent("c", "b-2"), true, append(slices.Clone(turn), event(7, 80, "block-state", `{"block": "b-2", "from": "Cooling", "to": "Prepared"}`)),
+			"fail b-2 went from Cooling to Prepared in event 7"},
+		{"a block that C never had granted while Cooling", "main", handed, true, append(slices.Clone(turn), event(7, 80, "block-state", `{"block": "b-2", "from": "Cooling", "to": "Prepared"}`)), "holds"},
 		{"never authorized, never Available again", "stale-sender", ofC, true, turn[:4], "holds"},
 		{"a record that ended before the wait", "stale-sender", ofC, true, turn[:3], "void the process that logged Cleaning has no event later than"},
 		{"Available again, in stale-sender", "stale-sender", handed, true, turn[:5], "holds"},
@@ -239,7 +243,8 @@ var refusedDef = []string{endpoint.SchemaLine, "realm=lab", "localIP=10.77.0.11"
 
 // writeSample writes sample name into dir as the driver does: files, and
 // a state.db in which holder has the block of refusedDef and grantee a
-// grant intent for it. With "" there is no block, or no intent.
+// grant intent for it, or for block B with "UID on B". With "" there is no
+// block, or no intent.
 func writeSample(t *testing.T, dir, name, files, holder, grantee string) {
 	t.Helper()
 	tmp := t.TempDir()
@@ -260,8 +265,9 @@ func writeSample(t *testing.T, dir, name, files, holder, grantee string) {
 		if err != nil || grantee == "" {
 			return err
 		}
+		uid, block, _ := strings.Cut(grantee, " on ")
 		return tx.WriteGrantIntent(r, ids.TxnID{1}, state.Intent{Kind: state.IntentGrant, State: state.IntentWritten,
-			Body: state.IntentBody{Block: refusedBlock, ToState: "Prepared", ClaimUID: grantee}}, state.GrantFiles{Endpoint: []byte("e"), CDI: []byte("c")})
+			Body: state.IntentBody{Block: cmp.Or(block, refusedBlock), ToState: "Prepared", ClaimUID: uid}}, state.GrantFiles{Endpoint: []byte("e"), CDI: []byte("c")})
 	})
 	to := filepath.Join(dir, "refused", name)
 	if err := errors.Join(err, db.Close(), os.MkdirAll(filepath.Dir(to), 0o755), os.Rename(filepath.Join(tmp, state.DBName), to+".db"),
@@ -310,6 +316,7 @@ func TestRefuseLayersRefused(t *testing.T) {
 		{"a config directory", written, refused, []sample{{`{"boottime": 45, "config": true}`, claimA, ""}}, "fail sample 0 shows"},
 		{"a hold", written, refused, []sample{{clean, claimC, ""}}, "fail sample 0 shows"},
 		{"a grant intent", written, refused, []sample{before, {clean, claimA, claimC}}, "fail sample 1 shows"},
+		{"a grant intent for another block", written, refused, []sample{before, {clean, claimA, claimC + " on ep-0123456789abcdef01234567"}}, "fail sample 1 shows"},
 		{"A's own grant intent", written, refused, []sample{{clean, claimA, claimA}}, "holds"},
 		{"no block in state.db", written, refused, []sample{before, {clean, "", ""}}, "void sample 1 is not whole: no block"},
 		{"a sample begun before the first refusal", written, refused, []sample{{`{"from": 4, "boottime": 45}`, claimA, ""}}, "void no whole sample of worker-a"},

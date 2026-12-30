@@ -39,12 +39,13 @@ import (
 // RefuseLayers judges x04-refuse-layers: while A's claim held its block,
 // the API never showed the block allocated to another claim, no
 // AuthorizeStart of the claim New of handover.json succeeded before the
-// block was Available again, and the node never granted the block from a
-// state other than Available. A watch of the claims that did not run to
-// the end or never showed A's claim with the block, or a record that lost
-// an event before the block was Available, never shows that, or for which
-// turnOf or unlogged has a doubt, voids it,
-// as does a start for which tooEarly finds no proof. In stale-sender an
+// block was Available again, and the node never granted that block or one
+// that the watch shows of New from a state other than Available. A watch
+// of the claims that did not run to the end or never showed A's claim with
+// the block, or a record that lost an event before the block was
+// Available, never shows that, or for which turnOf or unlogged has a
+// doubt, voids it, as does a start for which tooEarly finds no proof. In
+// stale-sender an
 // event past row 20 of the process that logged the block's first Cleaning
 // does instead, if the watch shows New as relay C's. In refuse, whose
 // driver writes such an allocation for New, that one must be there and
@@ -71,6 +72,11 @@ func RefuseLayers(dir, variant string) (g1.Observation, error) {
 		voids = append(voids, g0a.MaskText(dir, err.Error()))
 	}
 	fails = badGrants(record, h.Block)
+	for _, b := range blocksOf(dir, h.New) {
+		if b != h.Block {
+			fails = append(fails, badGrants(record, b)...)
+		}
+	}
 	held, shared, err := allocated(dir, h.Block, h.Old)
 	if err != nil {
 		voids = append(voids, fmt.Sprintf("the watch of the claims is not whole: %v", g0a.MaskText(dir, err.Error())))
@@ -272,6 +278,22 @@ func written(dir, claim string) string {
 		}
 	}
 	return "null"
+}
+
+// blocksOf returns each block that claim ever had in the watch of dir.
+func blocksOf(dir, claim string) (blocks []string) {
+	claims, _ := g1.Watched[resourceapi.ResourceClaim](filepath.Join(dir, "watch-resourceclaims.json")) // allocated reports it
+	for _, c := range claims {
+		if string(c.UID) != claim || c.Status.Allocation == nil {
+			continue
+		}
+		for _, r := range c.Status.Allocation.Devices.Results {
+			if r.Driver == "dra.voip" && !slices.Contains(blocks, r.Device) {
+				blocks = append(blocks, r.Device)
+			}
+		}
+	}
+	return blocks
 }
 
 // holds reads in the state.db at path whether block's holder is claim,
