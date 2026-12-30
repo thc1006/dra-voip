@@ -76,8 +76,8 @@ func (e *Executor) markUnknown(ctx context.Context) error {
 
 // endUnknown replaces an Unknown that no step of the tick replaced, which
 // this executor wrote or found at its start, by the admission the record
-// implies: Open when the record is open in the incarnation Kamailio holds,
-// Closed when it is closed and auth_ready reads 0. The steps close a
+// implies, if auth_ready agrees: Open when the record is open in the
+// incarnation Kamailio holds, Closed when it is closed. The steps close a
 // record lost, behind or of another incarnation.
 func (e *Executor) endUnknown(ctx context.Context) error {
 	if e.checked && (e.unknownWhy == "" || e.admission != e.unknownWhy) {
@@ -99,12 +99,12 @@ func (e *Executor) endUnknown(ctx context.Context) error {
 	if err != nil || r.Lost || r.TermBehind || r.Incarnation != e.readInc || r.behind(ct) {
 		return nil
 	}
+	gate, err := e.shv(ctx, "auth_ready")
+	if err != nil || r.Closed != (gate == 0) {
+		return err
+	}
 	admission, reason := "Open", "every set is applied in incarnation "+r.Incarnation
 	if r.Closed {
-		gate, err := e.shv(ctx, "auth_ready")
-		if err != nil || gate != 0 {
-			return err
-		}
 		admission, reason = "Closed", "new calls get 503 until every set is applied in incarnation "+r.Incarnation
 	}
 	// A write that failed may still have replaced Unknown.
