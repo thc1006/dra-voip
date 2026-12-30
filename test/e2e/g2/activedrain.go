@@ -52,12 +52,12 @@ func ActiveDrain(dir string) error {
 	var eos v1alpha1.EndpointOwnershipList
 	var before, a, other v1alpha1.RelayEpoch
 	var during, after v1alpha1.RelayEpochList
-	var bqs v1alpha1.BlockQuarantineList
 	var pods corev1.PodList
+	bqs, qerr := ReadQuarantines(dir)
 	err := errors.Join(ReadJSON(dir, "endpointownerships.json", &eos), ReadJSON(dir, "relayepoch-before.json", &before),
 		ReadJSON(dir, "relayepoch.json", &a), ReadJSON(dir, "relayepoch-other.json", &other),
 		ReadJSON(dir, "relayepochs-during.json", &during), ReadJSON(dir, "relayepochs.json", &after),
-		ReadJSON(dir, "blockquarantines.json", &bqs), ReadJSON(dir, "during.json", &pods))
+		qerr, ReadJSON(dir, "during.json", &pods))
 	file := func(name string) []byte {
 		b, ferr := os.ReadFile(filepath.Join(dir, name))
 		err = errors.Join(err, ferr)
@@ -117,7 +117,7 @@ func ActiveDrain(dir string) error {
 		fail, void := Ordered(a, seal, relayLog, record, watch)
 		errs = append(errs, fail, void, Ended(a, watch))
 	}
-	return errors.Join(append(errs, Drained(a, record, bqs.Items))...)
+	return errors.Join(append(errs, Drained(a, record, bqs))...)
 }
 
 // wentTo returns when record moved the block of a's epoch to state, the

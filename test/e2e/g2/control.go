@@ -97,8 +97,7 @@ func (c carrier) carried(dir string, call g0a.Call) (caller, callee []byte, id s
 // directory name, ended in a planned drain, in order. A relay log that does
 // not show its drain complete is an error of the setup.
 func (c carrier) drained(dir, name string) error {
-	var bqs v1alpha1.BlockQuarantineList
-	err := ReadJSON(dir, "blockquarantines.json", &bqs)
+	bqs, err := ReadQuarantines(dir)
 	log, lerr := os.ReadFile(filepath.Join(dir, name, "relay.log"))
 	watch, werr := os.ReadFile(filepath.Join(dir, "relayepochs-watch.json"))
 	if err := errors.Join(err, lerr, werr); err != nil {
@@ -109,7 +108,7 @@ func (c carrier) drained(dir, name string) error {
 	if void != nil {
 		void = fmt.Errorf("setup: %w", void)
 	}
-	return errors.Join(err, fail, void, Ended(c.epoch, watch), Drained(c.epoch, c.record, bqs.Items))
+	return errors.Join(err, fail, void, Ended(c.epoch, watch), Drained(c.epoch, c.record, bqs))
 }
 
 // readTime reads the time in ns that the driver wrote to dir's file name.
@@ -274,8 +273,8 @@ func notApplied(sets []v1alpha1.SetAuthority, re v1alpha1.RelayEpoch) error {
 func forcedStop(dir, name string, from func(c carrier, q time.Time) (time.Time, error)) error {
 	c, err := readCarrier(dir, name)
 	var pod corev1.Pod
-	var bqs v1alpha1.BlockQuarantineList
-	err = errors.Join(err, ReadJSON(dir, name+"/pod.json", &pod), ReadJSON(dir, "blockquarantines.json", &bqs))
+	bqs, qerr := ReadQuarantines(dir)
+	err = errors.Join(err, ReadJSON(dir, name+"/pod.json", &pod), qerr)
 	if err != nil {
 		return fmt.Errorf("setup: %w", err)
 	}
@@ -284,7 +283,7 @@ func forcedStop(dir, name string, from func(c carrier, q time.Time) (time.Time, 
 	}
 	call := filepath.Join(dir, name, "call")
 	caller, callee, _, err := c.carried(call, ForcedCall)
-	errs := []error{err, quarantinedFor("ForcedStop", c.epoch, bqs.Items)}
+	errs := []error{err, quarantinedFor("ForcedStop", c.epoch, bqs)}
 	q, ok := wentTo(c.record, c.epoch, "Quarantined")
 	d, err := from(c, q)
 	if err == nil && !ok {

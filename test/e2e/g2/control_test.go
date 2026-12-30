@@ -89,7 +89,7 @@ func controlled(name string, c g0a.Call, seconds int) controlRun {
 	return controlRun{
 		files: map[string]any{
 			"endpointownerships.json":      v1alpha1.EndpointOwnershipList{Items: []v1alpha1.EndpointOwnership{eo("10.89.0.3", block("b0", "10.89.0.3", 1024)), eo("10.89.0.4", block("b2", "10.89.0.4", 2000))}},
-			"blockquarantines.json":        v1alpha1.BlockQuarantineList{},
+			"blockquarantines.json":        v1alpha1.BlockQuarantineList{Items: []v1alpha1.BlockQuarantine{}},
 			"relayepochs-watch.json":       watchOf("Registrable", "Draining", "DrainComplete", "Ended"),
 			name + "/relayepoch.json":      re,
 			"summary/node-w2-events.jsonl": []byte(`{"kind": "epoch-ready"}` + "\n"),
@@ -216,6 +216,7 @@ func TestDrainSigterm(t *testing.T) {
 	}
 	judgeRuns(t, DrainSigterm, passing, []controlCase{
 		{"passes", func(*controlRun) {}, nil},
+		{"no quarantine list", noQuarantineList, []string{"setup: blockquarantines.json has no items"}},
 		{"a gap in the call's media", func(r *controlRun) { r.change("drain-sigterm/call", func(c *placedCall) { c.gap = 30 }) }, []string{"ua-b does not hear ua-a"}},
 		{"the call ended early", func(r *controlRun) { r.change("drain-sigterm/call", func(c *placedCall) { c.seconds = 20 }) }, []string{"recorded 20s of a 1m0s call"}},
 		{"the new call on the draining relay", func(r *controlRun) {
@@ -288,6 +289,9 @@ func TestEndCalls(t *testing.T) {
 	})
 }
 
+// noQuarantineList leaves the run a list of BlockQuarantines without items.
+func noQuarantineList(r *controlRun) { r.files["blockquarantines.json"] = []byte("{}") }
+
 // stoppedAt is relay-3's Pod, whose relay container ended at at.
 func stoppedAt(at time.Time) corev1.Pod {
 	return corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "relay-3", UID: "p1"}, Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{
@@ -320,7 +324,10 @@ func TestForceStop(t *testing.T) {
 			r.files["force-stop/pod.json"] = corev1.Pod{ObjectMeta: metav1.ObjectMeta{UID: "p1"}}
 		}, []string{"did not end"}},
 		{"another Pod", func(r *controlRun) { r.files["force-stop/pod.json"] = corev1.Pod{} }, []string{`setup: pod.json is of Pod UID ""`}},
-		{"no quarantine", func(r *controlRun) { r.files["blockquarantines.json"] = v1alpha1.BlockQuarantineList{} }, []string{"for ForcedStop"}},
+		{"no quarantine", func(r *controlRun) {
+			r.files["blockquarantines.json"] = v1alpha1.BlockQuarantineList{Items: []v1alpha1.BlockQuarantine{}}
+		}, []string{"for ForcedStop"}},
+		{"no quarantine list", noQuarantineList, []string{"setup: blockquarantines.json has no items"}},
 		{"quarantined for another reason", func(r *controlRun) {
 			r.files["blockquarantines.json"].(v1alpha1.BlockQuarantineList).Items[0].Spec.Reason = "UnplannedEnd"
 		}, []string{"for ForcedStop"}},

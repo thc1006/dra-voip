@@ -123,7 +123,8 @@ func checks(dir string, c g0a.Call, stopped bool) []Check {
 	var eos v1alpha1.EndpointOwnershipList
 	noEOs := unseenFile(dir, ReadJSON(dir, "endpointownerships.json", &eos))
 	re, noEpoch := readEpoch(dir)
-	bqs, noBQs := readQuarantines(dir)
+	bqs, err := ReadQuarantines(dir)
+	noBQs := unseenFile(dir, err)
 	caller, aerr := os.ReadFile(filepath.Join(dir, "call", c.Caller, "out/pjsua.log"))
 	callee, berr := os.ReadFile(filepath.Join(dir, "call", c.Callee, "out/pjsua.log"))
 	sides, noCaller, noCallee := readSides(bytes.NewReader(caller), bytes.NewReader(callee))
@@ -202,15 +203,15 @@ func unset(field, v string) error {
 	return unseenError{fmt.Errorf("relayepoch.json has no %s", field)}
 }
 
-// readQuarantines reads the BlockQuarantines of the run in dir. A list
-// without items, which kubectl never prints, is an unseenError too.
-func readQuarantines(dir string) ([]v1alpha1.BlockQuarantine, error) {
+// ReadQuarantines reads the BlockQuarantines of the run in dir. A list
+// without items, which kubectl never prints, is an error.
+func ReadQuarantines(dir string) ([]v1alpha1.BlockQuarantine, error) {
 	var l v1alpha1.BlockQuarantineList
 	err := ReadJSON(dir, "blockquarantines.json", &l)
 	if err == nil && l.Items == nil {
 		err = errors.New("blockquarantines.json has no items")
 	}
-	return l.Items, unseenFile(dir, err)
+	return l.Items, err
 }
 
 // ReadJSON decodes dir's file name into v.
