@@ -1468,6 +1468,9 @@ func TestWriteBackNonce(t *testing.T) {
 		if got := tn.api.eo.Status.BootNonce; got != c.want.String() {
 			t.Errorf("%s: record's bootNonce %s, want %s", c.name, got, c.want)
 		}
+		if got := tn.nodeEvents(t, "RecordWrittenBack"); len(got) != 0 {
+			t.Errorf("%s: RecordWrittenBack Events %q for a record as new as the node's state", c.name, got)
+		}
 		// Only this boot's bootNonce lets the tightening sync.
 		if err := tn.Reconcile.SyncTightenings(t.Context()); c.want == (ids.Nonce{10}) && err != nil {
 			t.Errorf("%s: sync after the write-back: %v", c.name, err)

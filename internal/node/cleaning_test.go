@@ -19,6 +19,7 @@ limitations under the License.
 package node
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net/netip"
@@ -273,6 +274,43 @@ func TestJournalSeqMemory(t *testing.T) {
 	}
 	if b := after.TotalAlloc - before.TotalAlloc; b > 1<<20 {
 		t.Errorf("journalSeq allocated %d bytes for %d records", b, want)
+	}
+}
+
+// The end of a relay is archived with the last record of its journal that
+// reads in order: a damaged last one is left out, and a missing journal has 0.
+func TestJournalSeqDamaged(t *testing.T) {
+	n := &Node{Journal: t.TempDir()}
+	if got := n.journalSeq(testUID); got != 0 {
+		t.Errorf("no journal: last sequence number %d, want 0", got)
+	}
+	path := filepath.Join(n.Journal, testUID, files.JournalName)
+	if err := os.Mkdir(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	j, err := journal.Create(path, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = j.Close() }()
+	for range 3 {
+		if err := errors.Join(j.Reserve(1), j.Append(journal.Record{Kind: journal.Request, CallID: "c1"})); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := n.journalSeq(testUID); got != 3 {
+		t.Errorf("whole journal: last sequence number %d, want 3", got)
+	}
+	b[len(bytes.TrimRight(b, "\x00"))-1] ^= 1
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := n.journalSeq(testUID); got != 2 {
+		t.Errorf("last record damaged: last sequence number %d, want 2", got)
 	}
 }
 
