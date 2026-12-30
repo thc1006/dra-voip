@@ -763,7 +763,8 @@ func TestApplyEvidence(t *testing.T) {
 }
 
 // The evidence counters of a new tuple replace those of the set's tuples
-// that owe none. A tuple that owes evidence and another set's keep theirs.
+// that owe none, whose marks of an end of calls go too. A tuple that owes
+// evidence and another set's keep theirs.
 func TestApplyDropsEndedEvidence(t *testing.T) {
 	e, ctl, api := applier(t)
 	api.set.Spec.Candidate = true
@@ -771,8 +772,14 @@ func TestApplyDropsEndedEvidence(t *testing.T) {
 	evidence(ctl, ended, 0)
 	evidence(ctl, owes, 1)
 	evidence(ctl, other, 0)
+	for _, k := range []string{ended, owes, other} {
+		ctl.tables["endc"][k] = "1"
+	}
 	if err := e.Apply(t.Context(), 7); err != nil {
 		t.Fatal(err)
+	}
+	if got, want := slices.Sorted(maps.Keys(ctl.tables["endc"])), []string{other, owes}; !slices.Equal(got, want) {
+		t.Errorf("endc has %q, want %q", got, want)
 	}
 	t1 := "7:claim-1:" + epoch
 	want := []string{owes, other, t1}
