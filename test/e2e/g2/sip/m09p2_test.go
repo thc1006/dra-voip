@@ -181,6 +181,43 @@ func TestReadM09P2Restart(t *testing.T) {
 	}
 }
 
+// Kamailio has to keep its incarnation but for the driver's restart.
+func TestReadM09P2Incarnation(t *testing.T) {
+	// As kamcmd 6.1.6 prints it.
+	boot := func(inc string) string {
+		return "{\n\titem: {\n\t\tname: boot\n\t\tvalue: " + inc + "\n\t\tflags: 2\n\t\texpire: NEVER\n\t}\n}\n"
+	}
+	const planned = `{"before": "1-a", "after": "2-b", "from": "2026-12-25T00:00:15Z", "to": "2026-12-25T00:00:25Z"}`
+	for _, tc := range []struct{ name, variant, before, after, restart, result, want string }{
+		{"the change", "change", boot("1-a"), boot("1-a"), "", "holds", ""},
+		{"a restart in the change", "change", boot("1-a"), boot("2-b"), "", "fail", `was "1-a" and then "2-b"`},
+		{"a restart in the refusals", "refused", boot("1-a"), boot("2-b"), "", "fail", `was "1-a" and then "2-b"`},
+		{"none read before", "change", "", boot("1-a"), "", "void", "kamailio-boot-before.txt: missing or empty"},
+		{"none read after", "refused", boot("1-a"), "", "", "void", "kamailio-boot-after.txt: missing or empty"},
+		{"cut in the value", "change", boot("1-a"), "{\n\titem: {\n\t\tname: boot\n\t\tvalue: 1", "", "void", "kamailio-boot-after.txt: no incarnation"},
+		{"cut before the value", "change", boot("1-a"), boot("1-a")[:20], "", "void", "kamailio-boot-after.txt: no incarnation"},
+		{"the driver's restart", "restart", boot("1-a"), boot("2-b"), planned, "holds", ""},
+		{"one before the driver's", "restart", boot("0-z"), boot("2-b"), planned, "fail", `was "0-z" and then "1-a"`},
+		{"one after the driver's", "restart", boot("1-a"), boot("3-c"), planned, "fail", `was "2-b" and then "3-c"`},
+		{"one before a restart not seen to end", "restart", boot("0-z"), boot("2-b"), `{"before": "1-a"}`, "fail", `was "" and then "2-b"`},
+		{"no restart.json", "restart", boot("1-a"), boot("2-b"), "", "void", "restart.json: missing or empty"},
+	} {
+		dir := t.TempDir()
+		for name, b := range map[string]string{"kamailio-boot-before.txt": tc.before, "kamailio-boot-after.txt": tc.after, "restart.json": tc.restart} {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(b), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		obs, _, err := ReadM09P2(dir, "d2de695de4a5453244f0b9bd6043477b045462daa900ecf7db15f9327bb42fae", "g0b", tc.variant)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := obs[5]; got.Kind != "m09-incarnation" || string(got.Result) != tc.result || !strings.Contains(fmt.Sprint(got.Reasons), tc.want) {
+			t.Errorf("%s: %s %s %q, want m09-incarnation %s with %q", tc.name, got.Kind, got.Result, got.Reasons, tc.result, tc.want)
+		}
+	}
+}
+
 // dropEnd leaves the 200 to ua-a's first re-INVITE out of the capture.
 func dropEnd(r *Run) {
 	drop(r, func(u capture.UDP) bool {

@@ -233,6 +233,7 @@ step "the call"
 # A pjsua container left on the network would take the UAs' addresses.
 left=$("$runtime" ps --filter "network=$name" --filter "ancestor=$pjsua" --format '{{.Names}}')
 [[ -z $left ]] || fail "pjsua containers run on $name: $left"
+keep_kamailio before
 "$bin/sipcase" kind -network "$name" -subnet "$subnet" -kamailio "$cp_ip" -sipua "$bin/sipua" -out "$out" -limit "$limit" "${scripts[@]}" \
   >"$out/kind.log" 2>&1 &
 placing+=("$!")
@@ -243,6 +244,7 @@ kind=0
 wait "${placing[0]}" || kind=$?
 placing=()
 deleted
+keep_kamailio after
 stopped=$EPOCHREALTIME
 stop_samplers
 stop_captures

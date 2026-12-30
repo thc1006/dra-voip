@@ -19,6 +19,8 @@ package sip
 import (
 	"fmt"
 	"net/netip"
+	"os"
+	"regexp"
 	"slices"
 	"time"
 
@@ -81,6 +83,45 @@ func (r Run) restarted(x restart) g1.Observation {
 		voids = append(voids, fmt.Sprintf("the bridge capture has no re-INVITE 3 after the restart ended at %s", x.To.Format(clock)))
 	}
 	return g1.NewObservation("m09-restart", nil, voids)
+}
+
+// bootValue is the value that kamcmd htable.get prints of a key. Without its
+// newline it may be cut.
+var bootValue = regexp.MustCompile(`(?m)^\s*value: (\S+)\n`)
+
+// boot returns a reader of Kamailio's incarnation into inc, from what
+// kamcmd htable.get printed of the key boot of its table tok.
+func boot(inc *string) func(path string) error {
+	return func(path string) error {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		m := bootValue.FindSubmatch(b)
+		if m == nil {
+			return fmt.Errorf("no incarnation of Kamailio in %q", b)
+		}
+		*inc = string(m[1])
+		return nil
+	}
+}
+
+// unrestarted judges, as m09-incarnation, whether Kamailio kept its
+// incarnation through each of spans, given as the one at its start and the
+// one at its end, or "" if not known.
+func (r Run) unrestarted(spans ...[2]string) g1.Observation {
+	var fails []string
+	voids := r.unread("kamailio-boot-before.txt", "kamailio-boot-after.txt", "restart.json")
+	for _, s := range spans {
+		why := fmt.Sprintf("Kamailio's incarnation was %q and then %q, with no restart by the driver between", s[0], s[1])
+		switch {
+		case s[0] == "" || s[1] == "":
+			voids = append(voids, why)
+		case s[0] != s[1]:
+			fails = append(fails, why)
+		}
+	}
+	return g1.NewObservation("m09-incarnation", fails, voids)
 }
 
 // payloadTypes are the RTP payload types of the codecs (RFC 3551 section 6).

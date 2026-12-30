@@ -208,6 +208,7 @@ fi
 step "the call"
 # The exit runs the last one first: the calls end before what records them.
 at_exit sip_stop
+keep_kamailio before
 "$bin/sipcase" lab -ssh "$build/ssh" -sipua "$bin/sipua" -out "$out" -limit "$limit" "${scripts[@]}" >"$out/lab.log" 2>&1 &
 lab=$!
 await 180 "end of ua-a's call step" called
@@ -224,6 +225,7 @@ if [[ $SIPCASE_VARIANT == ng15-pod ]]; then
   keep_relay
 fi
 deleted
+keep_kamailio after
 [[ $SIPCASE_VARIANT != m19-mixed ]] || held_end ssh "${ssh_opts[@]}" "dravoip@$cp" /tmp/ngquery
 probes_stop
 # fail ends only the subshell: a judge misses the counts of a capture that
