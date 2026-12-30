@@ -44,7 +44,7 @@ func kept() []Kept {
 	q := []v1alpha1.BlockQuarantine{{Spec: v1alpha1.BlockQuarantineSpec{Node: "worker-a", Block: "b"}}, {Spec: v1alpha1.BlockQuarantineSpec{Node: "worker-b", Block: "b"}}}
 	return []Kept{
 		{Worker: "worker-a", Block: "b", Faults: []faultEntry{{"create/after-open", "kill"}, {"create/before-rename", "kill"}},
-			Hits: []string{"create/after-open kill", "create/before-rename kill"}, Set: true, Restarts: 3, Slices: states(), Whole: true, Quarantines: q},
+			Hits: []string{"create/after-open kill", "create/before-rename kill"}, Set: true, Ends: Ends{Restarts: 3, Ended: 3}, Slices: states(), Whole: true, Quarantines: q},
 		{Worker: "worker-b", Block: "b", Faults: []faultEntry{{"journal/sync", "pause"}}, Hits: []string{"journal/sync pause"}, Set: true,
 			Relay: []corev1.Pod{killedRelay()}, Slices: states(), Whole: true, Quarantines: q},
 	}
@@ -62,14 +62,24 @@ func TestJudgeKept(t *testing.T) {
 		{"free after the crash", func(a, _ *Kept) { a.Slices = append(a.Slices, freed) }, "holds", "fail", "published free at resourceVersion 60, after Quarantined"},
 		{"Frozen after the crash", func(a, _ *Kept) { a.Slices[2] = slice("50", "Frozen") }, "holds", "fail", "published free at resourceVersion 50, after Starting"},
 		{"free, watch cut", func(a, _ *Kept) { a.Slices, a.Whole = append(a.Slices, freed), false }, "holds", "fail", "the watch of the slices did not run throughout"},
-		{"free, a point not hit", func(a, _ *Kept) { a.Slices, a.Hits = append(a.Slices, freed), a.Hits[:1] }, "holds", "fail", "published free"},
-		{"a point not hit", func(a, _ *Kept) { a.Hits = a.Hits[:1] }, "void", "holds", ""},
-		{"stops after the first point", func(a, _ *Kept) { a.Slices, a.Hits = a.Slices[:2], a.Hits[:1] }, "holds", "fail", "worker-a: b ends Starting"},
+		{"free, a point not hit", func(a, _ *Kept) {
+			a.Slices, a.Hits, a.Ends = append(a.Slices, freed), a.Hits[:1], Ends{Restarts: 2, Ended: 2}
+		}, "holds", "fail", "published free"},
+		{"a point not hit", func(a, _ *Kept) { a.Hits, a.Ends = a.Hits[:1], Ends{Restarts: 2, Ended: 2} }, "void", "holds", ""},
+		{"stops after the first point", func(a, _ *Kept) { a.Slices, a.Hits, a.Ends = a.Slices[:2], a.Hits[:1], Ends{Restarts: 2, Ended: 2} }, "holds", "fail", "worker-a: b ends Starting"},
 		{"ends Starting, no point hit", func(a, _ *Kept) { a.Slices, a.Hits = a.Slices[:2], nil }, "void", "void", "worker-a: b ends Starting"},
 		{"free, relay not killed by the driver", func(_, b *Kept) { b.Slices, b.Set = append(b.Slices, freed), false }, "void", "void", "a scene that was not set"},
 		{"ends Cooling", func(_, b *Kept) { b.Slices[2] = slice("50", "Cooling") }, "holds", "fail", "worker-b: b ends Cooling"},
 		{"ends Cooling, watch cut", func(_, b *Kept) { b.Slices[2], b.Whole = slice("50", "Cooling"), false }, "holds", "void", "worker-b: b ends Cooling"},
 		{"ends Starting, no restart after the last kill", func(a, _ *Kept) { a.Slices, a.Restarts = a.Slices[:2], 2 }, "void", "void", "worker-a: b ends Starting"},
+		{"ended once more by SIGKILL", func(a, _ *Kept) { a.Ends = Ends{Restarts: 4, Ended: 4} }, "void", "holds", ""},
+		{"ended once more by itself", func(a, _ *Kept) { a.Ends = Ends{Restarts: 4, Ended: 4, Other: "Error, exit code 2"} }, "fail", "holds", ""},
+		{"ended by itself beside a paused relay", func(_, b *Kept) { b.Ends = Ends{Restarts: 1, Ended: 1, Other: "Error, exit code 2"} }, "fail", "holds", ""},
+		{"ended with 0 beside a paused relay", func(_, b *Kept) { b.Ends = Ends{Restarts: 1, Ended: 1, Other: "Completed, exit code 0"} }, "fail", "holds", ""},
+		{"only stopped, no point hit", func(a, _ *Kept) { a.Hits, a.Ends = nil, Ends{Restarts: 1, Ended: 1} }, "void", "holds", ""},
+		{"ended with 0, no point hit", func(a, _ *Kept) { a.Hits, a.Ends = nil, Ends{Restarts: 2, Ended: 2, Other: "Completed, exit code 0"} }, "fail", "holds", ""},
+		{"ended by itself, no point hit", func(a, _ *Kept) { a.Hits, a.Ends = nil, Ends{Restarts: 2, Ended: 2, Other: "Error, exit code 2"} }, "fail", "holds", ""},
+		{"ended with 0 after a kill", func(a, _ *Kept) { a.Ends = Ends{Restarts: 4, Ended: 4, Other: "Completed, exit code 0"} }, "fail", "holds", ""},
 		{"ends Starting, relay not seen killed", func(_, b *Kept) { b.Slices, b.Relay = b.Slices[:2], nil }, "void", "void", "worker-b: b ends Starting"},
 		{"ends Starting, relay ended by itself", func(_, b *Kept) {
 			b.Slices, b.Relay[0].Status.ContainerStatuses[0].State.Terminated.ExitCode = b.Slices[:2], 0
@@ -82,7 +92,7 @@ func TestJudgeKept(t *testing.T) {
 			freed.Spec.Devices[0].Name = "c"
 			a.Slices = append(a.Slices, freed)
 		}, "holds", "holds", ""},
-		{"no point", func(a, _ *Kept) { a.Faults = nil }, "void", "holds", ""},
+		{"no point", func(a, _ *Kept) { a.Faults, a.Other = nil, "Error, exit code 2" }, "fail", "holds", ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			ks := kept()
@@ -207,7 +217,7 @@ func TestD03KeptFilesOfBothWorkers(t *testing.T) {
 	journal := func(relays ...any) string {
 		dir := writeKept(t)
 		keptFiles(t, dir, map[string]string{
-			"variant": "journal\n", "worker-b/set": "", "worker-b/block": "b\n", "worker-b/killed.log": "killed\n",
+			"variant": "journal\n", "node-pods.json": `{"items": [{}]}`, "worker-b/set": "", "worker-b/block": "b\n", "worker-b/killed.log": "killed\n",
 			"worker-a/faults.json": `[{"point": "journal/write", "action": "pause"}]`, "worker-a/fault-hits.log": "journal/write pause\n",
 			"worker-b/faults.json": `[{"point": "journal/sync", "action": "pause"}]`, "worker-b/fault-hits.log": "journal/sync pause\n",
 			"blockquarantines.json": `{"kind": "List", "items": [{"spec": {"node": "worker-a", "block": "b"}}, {"spec": {"node": "worker-b", "block": "b"}}]}`,

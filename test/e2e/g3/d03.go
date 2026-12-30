@@ -17,6 +17,7 @@ limitations under the License.
 package g3
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"math"
@@ -33,7 +34,7 @@ import (
 )
 
 // Crashed is what D03's run saw on the first worker: the fault points of
-// faults.json, the lines of fault-hits.log, the restarts of dra-voip-node
+// faults.json, the lines of fault-hits.log, the ends of dra-voip-node
 // there, and each version of the worker's slices, of the relays' Pods and
 // of the worker that a watch saw (Whole when the first two ran throughout
 // and could be read). Early is fault-hits.log just before relay-1 was
@@ -46,7 +47,7 @@ type Crashed struct {
 	Hits      []string
 	Early     []string
 	EarlyErrs []string
-	Restarts  int
+	Ends
 	Slices    []resourceapi.ResourceSlice
 	Pods      []corev1.Pod
 	Nodes     []corev1.Node
@@ -118,12 +119,54 @@ func D03Precondition(c Crashed) g1.Observation {
 	return g1.NewObservation("d03-precondition", nil, voids)
 }
 
+// Ends says how often dra-voip-node's container ended and was restarted.
+// Other is its last end, unless that was a SIGKILL as at a fault point.
+type Ends struct {
+	Restarts, Ended int
+	Other           string
+}
+
+// add counts the container of dra-voip-node's Pod p. One that waits for its
+// restart has ended once more than it was restarted.
+func (e *Ends) add(p corev1.Pod) {
+	for _, s := range p.Status.ContainerStatuses {
+		e.Restarts += int(s.RestartCount)
+		e.Ended += int(s.RestartCount)
+		last := cmp.Or(s.State.Terminated, s.LastTerminationState.Terminated)
+		if last == nil {
+			continue
+		}
+		if s.State.Running == nil {
+			e.Ended++
+		}
+		if last.ExitCode != 137 || last.Reason == "OOMKilled" {
+			e.Other = fmt.Sprintf("%s, exit code %d", last.Reason, last.ExitCode)
+		}
+	}
+}
+
+// beyond judges the ends of dra-voip-node, n of which the run made, each by
+// SIGKILL.
+func (e Ends) beyond(n int) (fails, voids []string) {
+	switch {
+	case e.Other != "":
+		return []string{fmt.Sprintf("dra-voip-node ended %d times, the last time with %s", e.Ended, e.Other)}, nil
+	case e.Ended > n:
+		return nil, []string{fmt.Sprintf("dra-voip-node ended %d times, and the run is known to have ended it %d times", e.Ended, n)}
+	}
+	return nil, nil
+}
+
 // Kills judges d03-kills: every fault point killed dra-voip-node once, and
-// it restarted at least as often. A point that was not hit does not count
-// when d03-relay-ready fails: a relay-1 that stops may not reach it.
+// it restarted as often. One more end fails it when the last was no SIGKILL,
+// and voids it otherwise. Such a last end also fails it when the kills could
+// not be counted, since only a SIGKILL is the run's. A point that was not hit
+// does not count when d03-relay-ready fails: a relay-1 that stops may not
+// reach it.
 func Kills(c Crashed) g1.Observation {
 	if c.Uncounted {
-		return g1.NewObservation("d03-kills", nil, []string{"the kills could not be counted"})
+		fails, _ := c.beyond(0)
+		return g1.NewObservation("d03-kills", fails, c.killGaps())
 	}
 	var voids []string
 	if len(c.Points) == 0 {
@@ -135,7 +178,8 @@ func Kills(c Crashed) g1.Observation {
 			voids = append(voids, "fault point "+p+" was not hit")
 		}
 	}
-	return g1.NewObservation("d03-kills", nil, append(voids, c.killGaps()...))
+	fails, more := c.beyond(len(c.Hits))
+	return g1.NewObservation("d03-kills", fails, slices.Concat(voids, c.killGaps(), more))
 }
 
 // killGaps says why not every kill is known to have had its restart.
@@ -531,9 +575,7 @@ func D03(dir string) ([]g1.Observation, error) {
 		c.Unread = append(c.Unread, err.Error())
 	}
 	for _, p := range nodes.Items {
-		for _, s := range p.Status.ContainerStatuses {
-			c.Restarts += int(s.RestartCount)
-		}
+		c.add(p)
 	}
 	var sliceErr, podErr error
 	c.Slices, sliceErr = watchedIn[resourceapi.ResourceSlice](dir, "slices-watch.json")

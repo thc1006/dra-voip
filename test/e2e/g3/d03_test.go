@@ -71,10 +71,10 @@ func node(rv string, ready corev1.ConditionStatus) corev1.Node {
 // block after Cooling and was Ready.
 func crashed() Crashed {
 	c := Crashed{
-		Points:   []string{"prepare/after-intent", "prepare/after-cas"},
-		Hits:     []string{"prepare/after-intent kill", "prepare/after-cas kill"},
-		Early:    []string{"prepare/after-intent kill", "prepare/after-cas kill"},
-		Restarts: 2,
+		Points: []string{"prepare/after-intent", "prepare/after-cas"},
+		Hits:   []string{"prepare/after-intent kill", "prepare/after-cas kill"},
+		Early:  []string{"prepare/after-intent kill", "prepare/after-cas kill"},
+		Ends:   Ends{Restarts: 2, Ended: 2},
 		Slices: []resourceapi.ResourceSlice{slice("10", ""), slice("20", "Starting"), slice("40", "Starting"),
 			slice("60", "Cleaning"), slice("70", "Cooling"), slice("80", ""), slice("90", "Starting")},
 		Pods: []corev1.Pod{pod("relay-1", "15", "w", false), pod("relay-2", "16", "", false), ready(pod("relay-1", "45", "w", false)),
@@ -125,13 +125,18 @@ func TestKills(t *testing.T) {
 		want   runjson.JudgmentResult
 	}{
 		{"all hit", crashed, func(*Crashed) {}, "holds"},
-		{"a point not hit", crashed, func(c *Crashed) { c.Hits, c.Restarts = c.Hits[:1], 1 }, "void"},
+		{"a point not hit", crashed, func(c *Crashed) { c.Hits, c.Ends = c.Hits[:1], Ends{Restarts: 1, Ended: 1} }, "void"},
 		{"fewer restarts than kills", crashed, func(c *Crashed) { c.Restarts = 1 }, "void"},
+		{"ended once more by SIGKILL", crashed, func(c *Crashed) { c.Ends = Ends{Restarts: 3, Ended: 3} }, "void"},
+		{"ended once more by itself", crashed, func(c *Crashed) { c.Ends = Ends{Restarts: 3, Ended: 3, Other: "Error, exit code 2"} }, "fail"},
+		{"ended as often as killed, the last time by itself", crashed, func(c *Crashed) { c.Other = "Error, exit code 2" }, "fail"},
+		{"ended by itself, not restarted", crashed, func(c *Crashed) { c.Ends = Ends{Restarts: 2, Ended: 3, Other: "Error, exit code 2"} }, "fail"},
 		{"not counted", crashed, func(c *Crashed) { c.Uncounted = true }, "void"},
-		{"no point", crashed, func(c *Crashed) { c.Points, c.Hits, c.Restarts = nil, nil, 0 }, "void"},
+		{"not counted, ended by itself", crashed, func(c *Crashed) { c.Uncounted, c.Other = true, "Error, exit code 2" }, "fail"},
+		{"no point", crashed, func(c *Crashed) { c.Points, c.Hits, c.Ends = nil, nil, Ends{} }, "void"},
 		{"relay-1 never Ready", stuck, func(*Crashed) {}, "holds"},
-		{"relay-1 never Ready after the first point", stuck, func(c *Crashed) { c.Hits, c.Early, c.Restarts = c.Hits[:1], c.Early[:1], 1 }, "holds"},
-		{"relay-1 never Ready, no point hit", stuck, func(c *Crashed) { c.Hits, c.Early, c.Restarts = nil, nil, 0 }, "void"},
+		{"relay-1 never Ready after the first point", stuck, func(c *Crashed) { c.Hits, c.Early, c.Ends = c.Hits[:1], c.Early[:1], Ends{Restarts: 1, Ended: 1} }, "holds"},
+		{"relay-1 never Ready, no point hit", stuck, func(c *Crashed) { c.Hits, c.Early, c.Ends = nil, nil, Ends{} }, "void"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -141,6 +146,50 @@ func TestKills(t *testing.T) {
 				t.Errorf("Kills() = %s %q, want %s", got.Result, got.Reasons, tt.want)
 			}
 		})
+	}
+}
+
+// A fault-hits.log that is empty or cut does not hide an end of
+// dra-voip-node's own.
+func TestD03KillsUncounted(t *testing.T) {
+	const own = `{"items": [{"status": {"containerStatuses": [{"restartCount": 5, "state": {"running": {}}, "lastState": {"terminated": {"reason": "Error", "exitCode": 2}}}]}}]}`
+	for _, hits := range []string{"", "prepare/after-intent ki"} {
+		dir := writeD03(t, crashed())
+		keptFiles(t, dir, map[string]string{"node-pods.json": own, "fault-hits.log": hits})
+		obs, err := D03(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		why := fmt.Sprint(obs[1].Reasons)
+		if obs[1].Result != "fail" || !strings.Contains(why, "ended 5 times, the last time with Error, exit code 2") || !strings.Contains(why, "the kills could not be counted") {
+			t.Errorf("with fault-hits.log %q %s = %s %s", hits, obs[1].Kind, obs[1].Result, why)
+		}
+	}
+}
+
+// An end that waits for its restart counts, and a SIGKILL is no end of
+// dra-voip-node's own unless the kernel sent it for want of memory.
+func TestEnds(t *testing.T) {
+	const running, killed = `"state": {"running": {}}`, `{"terminated": {"reason": "Error", "exitCode": 137}}`
+	for _, tt := range []struct {
+		name, status string
+		want         Ends
+	}{
+		{"never ended", `"restartCount": 0, ` + running, Ends{}},
+		{"killed", `"restartCount": 2, "lastState": ` + killed + `, ` + running, Ends{Restarts: 2, Ended: 2}},
+		{"killed, waits for its restart", `"restartCount": 1, "lastState": ` + killed + `, "state": {"waiting": {}}`, Ends{Restarts: 1, Ended: 2}},
+		{"ended by itself", `"restartCount": 3, "lastState": {"terminated": {"reason": "Error", "exitCode": 2}}, ` + running, Ends{3, 3, "Error, exit code 2"}},
+		{"ended by itself after a kill", `"restartCount": 2, "lastState": ` + killed + `, "state": {"terminated": {"reason": "Error", "exitCode": 1}}`, Ends{2, 3, "Error, exit code 1"}},
+		{"out of memory", `"restartCount": 3, "lastState": {"terminated": {"reason": "OOMKilled", "exitCode": 137}}, ` + running, Ends{3, 3, "OOMKilled, exit code 137"}},
+	} {
+		var p corev1.Pod
+		if err := json.Unmarshal([]byte(`{"status": {"containerStatuses": [{`+tt.status+`}]}}`), &p); err != nil {
+			t.Fatal(err)
+		}
+		var got Ends
+		if got.add(p); got != tt.want {
+			t.Errorf("%s: ends = %+v, want %+v", tt.name, got, tt.want)
+		}
 	}
 }
 

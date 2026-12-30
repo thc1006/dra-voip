@@ -37,18 +37,18 @@ type faultEntry struct{ Point, Action string }
 // Quarantined. Faults are the entries of its faults.json and Hits the lines
 // of its fault-hits.log. Set says that the driver changed state.db, or
 // killed the paused relay, whose Pod's versions are Relay. Slices are the
-// worker's, Whole when their watch ran throughout. Restarts counts those of
+// worker's, Whole when their watch ran throughout. Ends are those of
 // dra-voip-node there. Quarantines is nil when it was not read.
 type Kept struct {
 	Worker, Block string
 	Faults        []faultEntry
 	Hits          []string
 	Set           bool
-	Restarts      int
-	Relay         []corev1.Pod
-	Slices        []resourceapi.ResourceSlice
-	Whole         bool
-	Quarantines   []v1alpha1.BlockQuarantine
+	Ends
+	Relay       []corev1.Pod
+	Slices      []resourceapi.ResourceSlice
+	Whole       bool
+	Quarantines []v1alpha1.BlockQuarantine
 }
 
 // unproven lists what is missing to say that a crash hit the use of Block,
@@ -57,24 +57,35 @@ func (k Kept) unproven() (missing, unhit []string) {
 	if !k.Set {
 		missing = append(missing, k.Worker+": the driver did not set the scene")
 	}
-	kills := 0
 	for _, f := range k.Faults {
 		if !slices.Contains(k.Hits, f.Point+" "+f.Action) {
 			unhit = append(unhit, k.Worker+": fault point "+f.Point+" was not hit")
-		} else if f.Action == "kill" {
-			kills++
-		} else if !slices.ContainsFunc(k.Relay, func(p corev1.Pod) bool { ok, _ := g1.Killed(p); return ok }) {
+		} else if f.Action != "kill" && !slices.ContainsFunc(k.Relay, func(p corev1.Pod) bool { ok, _ := g1.Killed(p); return ok }) {
 			missing = append(missing, k.Worker+": the relay paused at "+f.Point+" was not seen killed")
 		}
 	}
 	if len(unhit) == len(k.Faults) {
 		missing = append(missing, k.Worker+": no fault point was hit")
 	}
-	// The driver's stop is a restart too.
-	if kills > 0 && k.Restarts <= kills {
+	if kills, stops := k.made(); kills > 0 && k.Restarts < kills+stops {
 		missing = append(missing, fmt.Sprintf("%s: dra-voip-node restarted %d times for a stop and %d kills", k.Worker, k.Restarts, kills))
 	}
 	return missing, unhit
+}
+
+// made counts how often a fault point killed dra-voip-node and the driver
+// stopped it, which it does once before the kills.
+func (k Kept) made() (kills, stops int) {
+	for _, f := range k.Faults {
+		if f.Action != "kill" {
+			continue
+		}
+		stops = 1
+		if slices.Contains(k.Hits, f.Point+" kill") {
+			kills++
+		}
+	}
+	return kills, stops
 }
 
 // judge says why Block was not kept out of use, or why that is not known.
@@ -127,24 +138,28 @@ func (k Kept) judge() (fails, voids []string) {
 	return append(fails, wrong...), voids
 }
 
-// JudgeKept judges d03-kills and d03-kept of the workers ks. A point that
+// JudgeKept judges d03-kills and d03-kept of the workers ks. An end of
+// dra-voip-node that the run did not make counts as in Kills. A point that
 // was not hit does not count on a worker that fails d03-kept: one that
 // stops there may not reach it.
 func JudgeKept(ks []Kept) []g1.Observation {
-	var kills, fails, voids []string
+	var ends, kills, fails, voids []string
 	for _, k := range ks {
 		missing, unhit := k.unproven()
 		f, v := k.judge()
 		if kills = append(kills, missing...); len(f) == 0 {
 			kills = append(kills, unhit...)
 		}
+		killed, stops := k.made()
+		own, unknown := k.beyond(killed + stops)
+		ends, kills = append(ends, own...), append(kills, unknown...)
 		fails, voids = append(fails, f...), append(voids, v...)
 	}
 	if len(ks) == 0 {
 		kills = []string{"the run has no worker's files"}
 		voids = kills
 	}
-	return []g1.Observation{g1.NewObservation("d03-kills", nil, kills), g1.NewObservation("d03-kept", fails, voids)}
+	return []g1.Observation{g1.NewObservation("d03-kills", ends, kills), g1.NewObservation("d03-kept", fails, voids)}
 }
 
 // keptFaults has the faults.json of each worker in each group of
@@ -210,10 +225,8 @@ func d03Kept(dir string) ([]g1.Observation, error) {
 			keep(g1.LogCut(log))
 		}
 		for _, p := range nodes.Items {
-			for _, s := range p.Status.ContainerStatuses {
-				if p.Spec.NodeName == w {
-					k.Restarts += int(s.RestartCount)
-				}
+			if p.Spec.NodeName == w {
+				k.add(p)
 			}
 		}
 		for _, p := range pods {
