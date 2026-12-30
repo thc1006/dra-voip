@@ -223,7 +223,7 @@ func idleJudgments(dir string, r runjson.Run) ([]runjson.Judgment, error) {
 			continue
 		}
 		if h.Expect == "idle" && (!picked || terr != nil) {
-			return nil, fmt.Errorf("the topology of Kamailio's pick: %v", cmp.Or(terr, fs.ErrNotExist))
+			return nil, fmt.Errorf("the topology of Kamailio's pick: %w", cmp.Or(terr, fs.ErrNotExist))
 		}
 		c, path, ok := captureOf(dir, r, h.Capture)
 		if !ok {
