@@ -3037,23 +3037,8 @@ func TestFirstPublicationFailsLate(t *testing.T) {
 func TestRunFirstPublicationWaits(t *testing.T) {
 	t.Parallel()
 	tn := newTestNode(t)
-	tn.api.eo = testEO()
-	tn.api.eo.Spec.Owners[0].Incarnation = 3
-	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
-	dir := t.TempDir()
-	r := startRunIn(t, tn, dir)
-	r.devices(t, 1)
-	if err := r.stop(); err != nil {
-		t.Fatal(err)
-	}
-	set := func(eo v1alpha1.EndpointOwnership) {
-		tn.api.mu.Lock()
-		defer tn.api.mu.Unlock()
-		tn.api.eo = eo
-		tn.api.put(eo.Status)
-	}
-	set(v1alpha1.EndpointOwnership{})
-	r = startRunIn(t, tn, dir, func(cfg *Config) { cfg.Kube.(*publishtest.HungClient).HangSlices.Store(true) })
+	dir := ranBefore(t, tn)
+	r := startRunIn(t, tn, dir, func(cfg *Config) { cfg.Kube.(*publishtest.HungClient).HangSlices.Store(true) })
 	for deadline := time.Now().Add(publishWait); ; time.Sleep(20 * time.Millisecond) {
 		// The plugin that publishes first makes its socket there.
 		if ents, _ := os.ReadDir(r.registrar); len(ents) > 0 {
@@ -3063,9 +3048,36 @@ func TestRunFirstPublicationWaits(t *testing.T) {
 			t.Fatal("no plugin started")
 		}
 	}
+	r.endsOnRow2(t)
+}
+
+// ranBefore runs tn with a record of incarnation 3, then deletes the record,
+// and returns the state directory.
+func ranBefore(t *testing.T, tn *testNode) string {
+	t.Helper()
+	tn.api.eo = testEO()
+	tn.api.eo.Spec.Owners[0].Incarnation = 3
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+	dir := t.TempDir()
+	r := startRunIn(t, tn, dir)
+	r.devices(t, 1)
+	if err := r.stop(); err != nil {
+		t.Fatal(err)
+	}
+	tn.api.eo = v1alpha1.EndpointOwnership{}
+	return dir
+}
+
+// endsOnRow2 checks that r, after ranBefore, ends on row 2 once there is a
+// record of another machine.
+func (r *testRun) endsOnRow2(t *testing.T) {
+	t.Helper()
 	eo := testEO()
 	eo.Spec.Owners[0] = v1alpha1.Owner{MachineUUID: testUID, NodeName: "worker-a", Incarnation: 1}
-	set(eo)
+	r.api.mu.Lock()
+	r.api.eo = eo
+	r.api.put(eo.Status)
+	r.api.mu.Unlock()
 	if row, ok := errors.AsType[*RowError](r.ended(t)); !ok || row.Row != 2 {
 		t.Errorf("Run ended with %v, want row 2", row)
 	}
@@ -3125,6 +3137,38 @@ func TestRunEndsDuringFirstPublication(t *testing.T) {
 	if i := slices.Index(kinds, "register"); !slices.Equal(kinds[i:], want) {
 		t.Errorf("events %q, want them to end with %q", kinds, want)
 	}
+}
+
+// A Run that ends by itself does so also while the watch of the slices
+// waits for a first publication for the Node's new UID that has no answer.
+func TestRunEndsWhileWatchWaits(t *testing.T) {
+	t.Parallel()
+	tn := newTestNode(t)
+	dir := ranBefore(t, tn)
+	again := make(chan struct{})
+	published := 0
+	tn.Events = events.New(eventLog{&tn.log, func(l string) {
+		if strings.Contains(l, `"kind":"publish-resources"`) {
+			if published++; published == 2 {
+				close(again)
+			}
+		}
+	}}, testUID, 0, func() (int64, int64) { return 0, 0 })
+	r := startRunIn(t, tn, dir)
+	r.waitReadyz(t, http.StatusOK, publishWait)
+	// The watch comes to wait while the earlier plugin stops.
+	r.kube.SlowStops.Store(true)
+	r.kube.HangSlices.Store(true)
+	nd := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: tn.NodeName, UID: "5a2d"}}
+	if _, err := r.kube.Clientset.CoreV1().Nodes().Update(t.Context(), nd, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-again:
+	case <-time.After(publishWait):
+		t.Fatal("no publication for the new UID")
+	}
+	r.endsOnRow2(t)
 }
 
 // devicesPlugin is a Plugin that keeps the devices of each publication,

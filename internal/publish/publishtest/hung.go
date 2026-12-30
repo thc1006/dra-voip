@@ -20,11 +20,13 @@ package publishtest
 import (
 	"context"
 	"sync/atomic"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	resourceapi "k8s.io/api/resource/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/kubernetes/fake"
 	corev1client "k8s.io/client-go/kubernetes/typed/core/v1"
 	resourcev1client "k8s.io/client-go/kubernetes/typed/resource/v1"
@@ -33,10 +35,11 @@ import (
 // HungClient is a fake clientset whose Node Gets wait until their ctx ends
 // while HangGets is set, whose ResourceSlice lists do while HangSlices is,
 // and whose Event creates do so once they stored the Event while HangEvents
-// is, as against an API server that does not answer.
+// is, as against an API server that does not answer. While SlowStops is
+// set, the Stop of a ResourceSlice watch takes 2.5 s.
 type HungClient struct {
 	*fake.Clientset
-	HangGets, HangEvents, HangSlices atomic.Bool
+	HangGets, HangEvents, HangSlices, SlowStops atomic.Bool
 }
 
 // NewHungClient returns a HungClient of objects.
@@ -74,6 +77,26 @@ func (s hungSlices) List(ctx context.Context, opts metav1.ListOptions) (*resourc
 		return nil, ctx.Err()
 	}
 	return s.ResourceSliceInterface.List(ctx, opts)
+}
+
+func (s hungSlices) Watch(ctx context.Context, opts metav1.ListOptions) (watch.Interface, error) {
+	w, err := s.ResourceSliceInterface.Watch(ctx, opts)
+	if err != nil {
+		return nil, err
+	}
+	return slowWatch{w, s.c}, nil
+}
+
+type slowWatch struct {
+	watch.Interface
+	c *HungClient
+}
+
+func (w slowWatch) Stop() {
+	if w.c.SlowStops.Load() {
+		time.Sleep(2500 * time.Millisecond)
+	}
+	w.Interface.Stop()
 }
 
 type hungCore struct {
