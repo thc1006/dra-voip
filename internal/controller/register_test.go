@@ -370,6 +370,25 @@ func TestRegisterFirstOwner(t *testing.T) {
 	}
 }
 
+// The set of a retired block is registered and becomes no candidate.
+func TestRegisterRetired(t *testing.T) {
+	for _, whole := range []bool{false, true} {
+		owners := ownedBy("worker-a")
+		owners.items[0].Spec.Retired = whole
+		owners.items[0].Spec.Blocks[0].Retired = !whole
+		kc := fake.NewClientset(readyPod(), workerA(corev1.ConditionTrue))
+		sets := &fakeSets{sets: map[string]*v1alpha1.SetAuthority{"set-7": set7(nil)}}
+		r := &Registrar{Owners: owners, Epochs: &fakeEpochs{items: []v1alpha1.RelayEpoch{relayEpoch("Registrable")}},
+			Sets: sets, Pods: kc.CoreV1(), Nodes: kc.CoreV1(), Namespaces: []string{"voip-ns1"}, Log: quiet}
+		for range 3 {
+			r.sync(t.Context(), 5)
+		}
+		if want := []v1alpha1.SetAuthoritySpec{registered(5, 2)}; !slices.Equal(sets.writes, want) {
+			t.Errorf("whole address %v: writes %+v, want %+v", whole, sets.writes, want)
+		}
+	}
+}
+
 // A set that cannot be registered is logged once, also when the Nodes
 // cannot be read in every other pass.
 func TestRegisterFailureLoggedOnce(t *testing.T) {
@@ -699,7 +718,7 @@ func TestRegisterConflict(t *testing.T) {
 	re := relayEpoch("Registrable")
 	r := &Registrar{Owners: ownedBy("worker-a"), Epochs: &fakeEpochs{items: []v1alpha1.RelayEpoch{re}}, Sets: sets,
 		Pods: fake.NewClientset(runningPod()).CoreV1(), Namespaces: []string{"voip-ns1"}, Log: quiet}
-	if err := r.register(t.Context(), 5, &re); !apierrors.IsConflict(err) || len(sets.writes) != 0 {
+	if err := r.register(t.Context(), 5, &re, false); !apierrors.IsConflict(err) || len(sets.writes) != 0 {
 		t.Errorf("register = %v, writes %+v; want a conflict and no write", err, sets.writes)
 	}
 }

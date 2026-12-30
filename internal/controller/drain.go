@@ -197,7 +197,7 @@ func (d *Drainer) sync(ctx context.Context, term int64) {
 		re := &epochs.Items[i]
 		// Without a request, a drain shows in spec.drain or in a set
 		// marked drained for the epoch.
-		if named[nodePod{re.Spec.Node, re.Spec.PodUID}] || nodes[re.Spec.Node] || !d.retired(re) && !slices.ContainsFunc(sets.Items, func(sa v1alpha1.SetAuthority) bool {
+		if named[nodePod{re.Spec.Node, re.Spec.PodUID}] || nodes[re.Spec.Node] || !retired(d.records, re) && !slices.ContainsFunc(sets.Items, func(sa v1alpha1.SetAuthority) bool {
 			return (sa.Spec.Drained || sa.Spec.Candidate && re.Spec.Drain.Requested) && sa.Spec.ClaimUID == re.Spec.ClaimUID && sa.Spec.Epoch == re.Spec.Epoch
 		}) {
 			continue
@@ -459,7 +459,7 @@ func pastDeadline(re *v1alpha1.RelayEpoch) bool {
 // block's relay.
 func (d *Drainer) drainEpoch(ctx context.Context, term int64, rd *v1alpha1.RelayDrain, re *v1alpha1.RelayEpoch, set conditionFunc) (bool, error) {
 	asked := rd != nil
-	begin := asked || d.retired(re)
+	begin := asked || retired(d.records, re)
 	owned := kube.EpochOwned(d.records, re) == nil
 	switch n := re.Status.Node; n.Phase {
 	case "Ended", "Quarantined":
@@ -550,9 +550,9 @@ func (d *Drainer) drainEpoch(ctx context.Context, term int64, rd *v1alpha1.Relay
 }
 
 // retired reports whether re is of a block that its node owns and that
-// the block's record retires, alone or with its whole address.
-func (d *Drainer) retired(re *v1alpha1.RelayEpoch) bool {
-	return kube.EpochOwned(d.records, re) == nil && slices.ContainsFunc(d.records, func(eo v1alpha1.EndpointOwnership) bool {
+// the block's record in records retires, alone or with its whole address.
+func retired(records []v1alpha1.EndpointOwnership, re *v1alpha1.RelayEpoch) bool {
+	return kube.EpochOwned(records, re) == nil && slices.ContainsFunc(records, func(eo v1alpha1.EndpointOwnership) bool {
 		return slices.ContainsFunc(eo.Spec.Blocks, func(b v1alpha1.BlockEntry) bool {
 			return b.Name == re.Spec.Block && (b.Retired || eo.Spec.Retired)
 		})
