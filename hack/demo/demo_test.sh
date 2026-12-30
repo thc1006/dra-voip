@@ -32,7 +32,7 @@
 # device, FAKE_FAIL=early prepares relay-3's claim before its block is
 # Available, FAKE_FAIL=nocool makes the block Available from another state
 # than Cooling, FAKE_FAIL=recreated shows relay-1 again after it is gone,
-# FAKE_FAIL=kamailio removes the Kamailio image, FAKE_FAIL=exists has
+# FAKE_FAIL=kamailio and FAKE_FAIL=postgres remove that image, FAKE_FAIL=exists has
 # cluster.sh refuse to create the cluster, FAKE_FAIL=modules loads a
 # kernel module, FAKE_FAIL=rdma loads only an Azure VM's RDMA modules,
 # FAKE_FAIL=snapshotter gives docker the containerd image store and
@@ -359,6 +359,12 @@ check "a missing Kamailio image stops demo before the cluster" test ! -e "$tmp/l
 repo
 FAKE_FAIL=kamailio KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
 check "a missing Kamailio image fails demo with a node image recorded" test "$rc" -eq 1
+
+repo
+FAKE_FAIL=postgres KIND_NODE_IMAGE_RECORD=$tmp/no-record/node-image.json run "$tmp/out"
+check "a missing PostgreSQL image fails demo" test "$rc" -eq 1
+check "a missing PostgreSQL image is pulled by hand" has "podman pull $postgres"
+check "a missing PostgreSQL image stops demo before anything is built" test ! -e "$tmp/log/build-node-image.sh" -a ! -e "$tmp/log/build-images.sh"
 
 repo
 FAKE_FAIL=exists KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"

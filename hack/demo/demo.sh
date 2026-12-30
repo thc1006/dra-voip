@@ -31,7 +31,7 @@
 # relay-3's Prepare. At the end test/e2e/g2/cmd/path judges the call and the
 # drain, in OUT_DIR/verdict.txt. A Go image is built again unless
 # _output/images records it for HEAD; uncommitted changes stop the demo, and
-# so does a missing Kamailio image, before anything is built.
+# so does a missing Kamailio or PostgreSQL image, before anything is built.
 # Before the cluster, the call's rtpengine and pjsua are built again unless
 # _output/images records the image the runtime has. Every step goes to
 # OUT_DIR/steps.txt; the cluster is deleted at the end unless DEMO_KEEP=1.
@@ -434,6 +434,10 @@ blocks() {
 
 # shellcheck source=test/e2e/g2/lib.sh
 source "$root/test/e2e/g2/lib.sh"
+
+# start_cluster looks for Kamailio's image.
+postgres=$(sed -n 's/^  postgres: //p' "$root/deployments/helm/dra-voip/values.yaml")
+"$runtime" image inspect "$postgres" >/dev/null 2>&1 || fail "image $postgres is missing; run $runtime pull $postgres"
 
 g2_blocks=1 g2_relays=1 g2_up 2
 uid=$(claim "$ns" relay-1 | jq -er .metadata.uid)
