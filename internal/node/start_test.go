@@ -27,6 +27,7 @@ import (
 	"io/fs"
 	"net/netip"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -572,6 +573,40 @@ func (tn *testNode) gen(t *testing.T) (state.Gen, error) {
 	var g state.Gen
 	err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) (err error) { g, err = tx.Gen(testRecord); return err })
 	return g, err
+}
+
+// The scan of row 6 covers a retired block too. With no socket on it the
+// record is initialized without that block; a relay on it makes row 9,
+// which kills the relay and isolates every block.
+func TestInitializeScansRetiredBlock(t *testing.T) {
+	for _, held := range []bool{false, true} {
+		tn := newStartNode(t)
+		eo, _ := grownEO(t, 20256)
+		eo.Spec.Blocks[1].Retired = true
+		tn.api.eo.Spec = eo.Spec
+		var relay *exec.Cmd
+		if held {
+			var inode uint64
+			relay, inode = heldSocket(t)
+			tn.setDumps(map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: gateDump("10.77.0.11:25002", inode)})
+			setVar(t, &podUIDs, func(int) ([]string, error) { return []string{"8e2ad1f4-1c2b-4f5e-9a7b-3c4d5e6f7a8b"}, nil })
+		}
+		if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil {
+			t.Errorf("held %t: %v", held, err)
+		}
+		want, conflicts := "Available", 0
+		if held {
+			want, conflicts = "Quarantined", 1
+			checkKilled(t, relay)
+		}
+		b, stored := tn.stored(t, eo.Spec.Blocks[1].Name)
+		if got := tn.block(t).State; got != want || stored != held || held && b.State != want {
+			t.Errorf("held %t: block %s, retired one stored %t as %q; want %s, %t", held, got, stored, b.State, want, held)
+		}
+		if got := len(tn.api.eo.Status.Conflicts); got != conflicts {
+			t.Errorf("held %t: %d conflicts, want %d", held, got, conflicts)
+		}
+	}
 }
 
 func TestReconcileStartInitializesThenSyncs(t *testing.T) {

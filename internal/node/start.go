@@ -299,7 +299,11 @@ func (n *Node) reconcileStart(ctx context.Context, eo *v1alpha1.EndpointOwnershi
 	if err != nil {
 		return err
 	}
-	scan := n.scan(ctx, blocks)
+	all, err := allBlocks(eo)
+	if err != nil {
+		return err
+	}
+	scan := n.scan(ctx, all)
 	var l reconcile.Local
 	var d reconcile.Decision
 	archived := false
@@ -380,10 +384,6 @@ func (n *Node) reconcileStart(ctx context.Context, eo *v1alpha1.EndpointOwnershi
 		// Another machine's record is never served. Each step runs, so
 		// that one failing does not keep the others out, and the
 		// BlockQuarantines are synced here: a refused record gets no round.
-		all, err := allBlocks(eo)
-		if err != nil {
-			return err
-		}
 		if l.HasRecord {
 			err = errors.Join(n.isolate(ctx, eo, all, 3), n.SyncBlockQuarantines(ctx))
 		} else {
@@ -775,9 +775,9 @@ func specBlocks(eo *v1alpha1.EndpointOwnership) ([]endpoint.Block, error) {
 	return out, nil
 }
 
-// allBlocks is specBlocks and the retired blocks of eo, for isolation: a
-// relay may still run on one. A retired block that does not parse cannot
-// be served, and is left out.
+// allBlocks is specBlocks and the retired blocks of eo, for isolation and
+// the socket scan: a relay may still run on one. A retired block that does
+// not parse cannot be served, and is left out.
 func allBlocks(eo *v1alpha1.EndpointOwnership) ([]endpoint.Block, error) {
 	out, err := specBlocks(eo)
 	if err != nil {
@@ -789,7 +789,7 @@ func allBlocks(eo *v1alpha1.EndpointOwnership) ([]endpoint.Block, error) {
 		}
 		b, err := endpoint.ParseBlockEntry(eo.Spec, e)
 		if err != nil {
-			slog.Warn("retired block not isolated", "record", eo.Name, "block", e.Name, "err", err)
+			slog.Warn("retired block not scanned or isolated", "record", eo.Name, "block", e.Name, "err", err)
 			continue
 		}
 		out = append(out, b)
