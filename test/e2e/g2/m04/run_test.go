@@ -160,6 +160,23 @@ func TestJudgeMissingFile(t *testing.T) {
 	}
 }
 
+// A list of BlockQuarantines without items is not one that was read.
+func TestJudgeNoQuarantineItems(t *testing.T) {
+	for _, tc := range []struct {
+		run  func(*testing.T) string
+		void []string
+	}{{fullRun, []string{"m04-not-held: "}}, {runB, []string{"m04-not-held: ", "m04-other-record: "}}} {
+		dir := tc.run(t)
+		edit(t, dir, "blockquarantines.json", func(string) string { return "{}" })
+		result, reasons := Judge(dir)
+		for _, c := range tc.void {
+			if result != Invalid || !slices.ContainsFunc(reasons, func(r string) bool { return strings.HasPrefix(r, c+"blockquarantines.json has no items") }) {
+				t.Errorf("Judge() = %s, %q; want INVALID with %sfor the list", result, reasons, c)
+			}
+		}
+	}
+}
+
 // silent makes seconds 30 and 31 of ua-b's recording of call A silent.
 func silent(t *testing.T, dir string) {
 	recorded(t, dir, "call-a", CallA.Callee, func(s []int16) []int16 {
