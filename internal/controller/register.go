@@ -62,10 +62,10 @@ const registrable = "Registrable"
 
 // Registrar registers, with the leader's term, the set of each Registrable
 // RelayEpoch whose relay Pod runs in one of Namespaces, and makes it a
-// candidate once that Pod is Ready. It takes a set out of the candidates
-// when its relay drains or has stopped, and makes a set whose relay ended,
-// or whose node is lost, unavailable as well. It uses only RelayEpochs of
-// blocks their nodes own.
+// candidate once that Pod is Ready, unless the block is retired. It takes
+// a set out of the candidates when its relay drains or has stopped, and
+// makes a set whose relay ended, or whose node is lost, unavailable as
+// well. It uses only RelayEpochs of blocks their nodes own.
 type Registrar struct {
 	Owners     Ownerships
 	Epochs     RelayEpochs
@@ -139,7 +139,7 @@ func (r *Registrar) sync(ctx context.Context, term int64) {
 		if re.Status.Node.Phase != registrable || lost[re.Spec.Node] {
 			continue
 		}
-		err := r.register(ctx, term, &re)
+		err := r.register(ctx, term, &re, retired(records.Items, &re))
 		if err == nil {
 			continue
 		}
@@ -318,9 +318,9 @@ func (r *Registrar) stillRuns(ctx context.Context, name, epoch string) (bool, er
 // finds re still Registrable. The node's projection lags its state, so Registrable
 // alone does not show that the claim still holds; the Pod does. A later
 // pass makes the registered set a candidate once the Pod is Ready, unless
-// the epoch was drained or is asked to drain. A set whose drain is forced
-// does not stay a candidate.
-func (r *Registrar) register(ctx context.Context, term int64, re *v1alpha1.RelayEpoch) error {
+// the epoch was drained, is asked to drain or is to be drained. A set whose
+// drain is forced does not stay a candidate.
+func (r *Registrar) register(ctx context.Context, term int64, re *v1alpha1.RelayEpoch, toDrain bool) error {
 	sa, err := r.Sets.Get(ctx, v1alpha1.SetAuthorityName(re.Spec.SetID))
 	if err != nil {
 		return err
@@ -339,7 +339,7 @@ func (r *Registrar) register(ctx context.Context, term int64, re *v1alpha1.Relay
 	}
 	// A set whose drain is forced is no candidate.
 	want.Candidate = want.Candidate && !re.Spec.Drain.Force
-	waits := same && !sa.Spec.Candidate && !sa.Spec.Drained && !re.Spec.Drain.Requested
+	waits := same && !sa.Spec.Candidate && !sa.Spec.Drained && !re.Spec.Drain.Requested && !toDrain
 	if want == sa.Spec && !waits {
 		return nil
 	}
