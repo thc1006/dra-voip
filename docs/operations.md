@@ -1283,6 +1283,20 @@ add new ones. `<chart>` is the chart's directory in the new release's source tre
    of each block that is marked retired, as [Retiring a block](#retiring-a-block) says. It
    can begin before the upgrade is done.
 
+   The CRD EndpointOwnership takes no new owner in a record that has an owner with an empty
+   `nodeName` or `machineUUID`. In a record with two blocks of the same `kamailioSetID` or
+   gate port, no block can be added or retired alone; the whole address can still be
+   retired. dra-voip-plan writes no such record, but another client could have. This lists
+   them, before or after `make apply-crds`. *Run on example records, not on a cluster.*
+
+   ```
+   kubectl get endpointownerships -o json | jq -r '.items[] |
+     select(any(.spec.owners[]; .nodeName == "" or .machineUUID == "") or
+       (.spec.blocks | (map(.kamailioSetID) | length != (unique | length)) or
+         (map(.gateIngress.port) | length != (unique | length)))) |
+     .metadata.name'
+   ```
+
    Then apply the CRDs and upgrade:
 
    ```
