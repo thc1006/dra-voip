@@ -60,7 +60,7 @@ func writeRun(t *testing.T) string {
 	files := map[string][]byte{
 		"topology.json":         top,
 		"relayepochs.json":      []byte(`{"items": [{}]}`),
-		"blockquarantines.json": []byte(`{"items": []}`),
+		"blockquarantines.json": []byte(`{"kind": "List", "items": []}`),
 		"capture/bridge.pcap":   read("..", "..", "..", "media", "g0b", "testdata", "m01-20261212T125517Z-5ade", "capture", "bridge.pcap"),
 		"capture/bridge.stderr": []byte(tcpdumpStderr),
 		"capture/relay.pcap":    read("..", "..", "..", "media", "g0b", "testdata", "m01-20261212T125517Z-5ade", "capture", "tap-lm-worker-a.pcap"),
@@ -285,21 +285,22 @@ func TestJudge(t *testing.T) {
 	for _, c := range []struct {
 		name, kase, quarantines, want string
 	}{
-		{"m13", "m13", `{"items": []}`, "m13-sip: holds, m13-ng: fail, m13-media: fail, m13-query: holds, m13-block: holds"},
-		{"m13 quarantined", "m13", `{"items": [{}]}`, "m13-sip: holds, m13-ng: fail, m13-media: fail, m13-query: holds, m13-block: fail"},
+		{"m13", "m13", `{"kind": "List", "items": []}`, "m13-sip: holds, m13-ng: fail, m13-media: fail, m13-query: holds, m13-block: holds"},
+		{"m13 quarantined", "m13", `{"kind": "List", "items": [{}]}`, "m13-sip: holds, m13-ng: fail, m13-media: fail, m13-query: holds, m13-block: fail"},
+		{"m13 quarantined, list without a kind", "m13", `{"items": [{}]}`, "m13-sip: holds, m13-ng: fail, m13-media: fail, m13-query: holds, m13-block: fail"},
 		{"m13 no quarantine list", "m13", `{}`, "m13-sip: holds, m13-ng: fail, m13-media: fail, m13-query: holds, m13-block: void"},
-		{"m19", "m19", `{"items": []}`, "m19-sip: holds, m19-ng: fail, m19-media: fail, m19-query: holds, m19-block: holds, m19-gate: void, m19-image: void"},
-		{"ng15", "ng15", `{"items": []}`, "ng15-sip: holds, ng15-ng: fail, ng15-media: fail, ng15-query: holds, ng15-block: holds, ng15-gate: void, ng15-image: void"},
-		{"ng14", "ng14", `{"items": []}`, "ng14-sip: fail, ng14-ng: fail, ng14-media: fail, ng14-query: holds, ng14-block: holds"},
-		{"m09 change", "m09-change", `{"items": []}`, "m09-sip: fail, m09-ng: fail, m09-media: fail, m09-query: void, m09-block: holds, m09-incarnation: void"},
-		{"m09 refused", "m09-refused", `{"items": []}`, "m09-sip: fail, m09-ng: fail, m09-media: fail, m09-query: void, m09-block: holds, m09-incarnation: void"},
+		{"m19", "m19", `{"kind": "List", "items": []}`, "m19-sip: holds, m19-ng: fail, m19-media: fail, m19-query: holds, m19-block: holds, m19-gate: void, m19-image: void"},
+		{"ng15", "ng15", `{"kind": "List", "items": []}`, "ng15-sip: holds, ng15-ng: fail, ng15-media: fail, ng15-query: holds, ng15-block: holds, ng15-gate: void, ng15-image: void"},
+		{"ng14", "ng14", `{"kind": "List", "items": []}`, "ng14-sip: fail, ng14-ng: fail, ng14-media: fail, ng14-query: holds, ng14-block: holds"},
+		{"m09 change", "m09-change", `{"kind": "List", "items": []}`, "m09-sip: fail, m09-ng: fail, m09-media: fail, m09-query: void, m09-block: holds, m09-incarnation: void"},
+		{"m09 refused", "m09-refused", `{"kind": "List", "items": []}`, "m09-sip: fail, m09-ng: fail, m09-media: fail, m09-query: void, m09-block: holds, m09-incarnation: void"},
 		{"m09 refused, no quarantine list", "m09-refused", `{}`, "m09-sip: fail, m09-ng: fail, m09-media: fail, m09-query: void, m09-block: void, m09-incarnation: void"},
-		{"m09 restart", "m09-restart", `{"items": []}`, "m09-sip: fail, m09-ng: fail, m09-media: fail, m09-query: void, m09-block: holds, m09-incarnation: void, m09-restart: void"},
-		{"ng13", "ng13", `{"items": []}`, "ng13-sip: fail, ng13-ng: void, ng13-media: fail, ng13-block: holds"},
-		{"m09", "m09", `{"items": []}`, "m09-direction: fail, m09-refused: fail, m09-ng: void, m09-media: fail, m09-block: holds"},
-		{"m06-long", "m06-long", `{"items": []}`, "m06-media: fail, m06-block: holds"},
-		{"m06-hold", "m06-hold", `{"items": []}`, "m06-resume: fail, m06-media: fail, m06-block: holds"},
-		{"ng13 quarantined", "ng13", `{"items": [{}]}`, "ng13-sip: fail, ng13-ng: void, ng13-media: fail, ng13-block: fail"},
+		{"m09 restart", "m09-restart", `{"kind": "List", "items": []}`, "m09-sip: fail, m09-ng: fail, m09-media: fail, m09-query: void, m09-block: holds, m09-incarnation: void, m09-restart: void"},
+		{"ng13", "ng13", `{"kind": "List", "items": []}`, "ng13-sip: fail, ng13-ng: void, ng13-media: fail, ng13-block: holds"},
+		{"m09", "m09", `{"kind": "List", "items": []}`, "m09-direction: fail, m09-refused: fail, m09-ng: void, m09-media: fail, m09-block: holds"},
+		{"m06-long", "m06-long", `{"kind": "List", "items": []}`, "m06-media: fail, m06-block: holds"},
+		{"m06-hold", "m06-hold", `{"kind": "List", "items": []}`, "m06-resume: fail, m06-media: fail, m06-block: holds"},
+		{"ng13 quarantined", "ng13", `{"kind": "List", "items": [{}]}`, "ng13-sip: fail, ng13-ng: void, ng13-media: fail, ng13-block: fail"},
 	} {
 		if err := os.WriteFile(filepath.Join(dir, "blockquarantines.json"), []byte(c.quarantines), 0o644); err != nil {
 			t.Fatal(err)

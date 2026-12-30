@@ -61,7 +61,7 @@ func unarmed(t *testing.T) string {
 		t.Fatal(err)
 	}
 	pcap := pcapOf(t, nil)
-	files := map[string][]byte{"topology.json": topo, "gates.json": gates, "relayepoch.json": []byte("{}"), "blockquarantines.json": []byte(`{"items": []}`),
+	files := map[string][]byte{"topology.json": topo, "gates.json": gates, "relayepoch.json": []byte("{}"), "blockquarantines.json": []byte(`{"kind": "List", "items": []}`),
 		"relay-pod.json": []byte("{}"), "relay-R.log": nil, "kamailio.log": nil, "kamailio.log.whole": nil, "relayepochs-watch.json": nil, "fault-hits.log": nil,
 		"hold.log": nil, "trigger.log": nil, "r-epoch": []byte("e1\n"), "node-events.jsonl": nil, "bridge.pcap": pcap, "gate.pcap": pcap,
 		"backend.pcap": pcap, "bridge.pcap.stderr": captured(0), "gate.pcap.stderr": captured(0), "backend.pcap.stderr": captured(0),
@@ -242,7 +242,7 @@ func passingRun() passing {
 		cleaning: 113,
 		drained:  112,
 		cooled:   "Available",
-		bqs:      `{"items": []}`,
+		bqs:      `{"kind": "List", "items": []}`,
 	}
 	sips, files := c1Call()
 	p.bridge[0], p.c1 = sips[0], files
@@ -563,7 +563,7 @@ func TestM05JudgeRun(t *testing.T) {
 		{"R's block cleaned before the drain complete", func(p *passing) { p.cleaning = 111 }, "FAIL", []string{"m05-drain"}, "not after the drain complete"},
 		{"R drained before refusing c3", func(p *passing) { p.drained = 41.5 }, "FAIL", []string{"m05-barrier", "m05-c5-dropped"}, "before refusing m05c3-b"},
 		{"R's block quarantined", func(p *passing) {
-			p.bqs = `{"items":[{"metadata":{"name":"bq-1"},"spec":{"block":"b0","reason":"CoolingInbound"}}]}`
+			p.bqs = `{"kind": "List", "items":[{"metadata":{"name":"bq-1"},"spec":{"block":"b0","reason":"CoolingInbound"}}]}`
 			p.cooled = "Quarantined"
 		}, "FAIL", []string{"m05-drain"}, "BlockQuarantine bq-1 names block b0"},
 	} {
@@ -901,7 +901,7 @@ func TestM05JudgeOffSchedule(t *testing.T) {
 		}
 	}
 	for file, b := range map[string]string{
-		"blockquarantines.json": `{"items": [{"metadata": {"name": "q1"}, "spec": {"block": "b0", "reason": "UnplannedEnd"}}]}`,
+		"blockquarantines.json": `{"kind": "List", "items": [{"metadata": {"name": "q1"}, "spec": {"block": "b0", "reason": "UnplannedEnd"}}]}`,
 		"node-events.jsonl": `{"kind": "epoch-ready", "data": {"epoch": "e1", "block": "b0"}}` + "\n" +
 			`{"kind": "block-state", "realtime": 1, "data": {"block": "b0", "from": "Serving", "to": "Quarantined"}}` + "\n",
 	} {
@@ -1476,10 +1476,31 @@ func TestM05JudgeNoQuarantineItems(t *testing.T) {
 	}
 }
 
+// Nor is one without a list's kind, but a BlockQuarantine of R's block in it
+// fails the run.
+func TestM05JudgeNoListKind(t *testing.T) {
+	for _, tc := range []struct {
+		block   string
+		verdict runjson.VerdictValue
+		kinds   []string
+	}{
+		{"b9", "INVALID", []string{"gatefault-image", "m05-drain", "m05-files"}},
+		{"b0", "FAIL", []string{"m05-drain"}},
+	} {
+		p := passingRun()
+		p.bqs = fmt.Sprintf(`{"items": [{"metadata": {"name": "q1"}, "spec": {"block": %q}}]}`, tc.block)
+		if v, kinds := verdictOf(t, p.write(t)); v.Value != tc.verdict || !slices.Equal(kinds, tc.kinds) {
+			t.Errorf("BlockQuarantine of %s: verdict %s by %q: %s, want %s by %q", tc.block, v.Value, kinds, v.Reasons, tc.verdict, tc.kinds)
+		}
+	}
+}
+
 // Without relayepoch.json, R's epoch and block are still known from the
 // watch, or from R's node, and what they did wrong fails the run.
 func TestM05JudgeNoRelayEpoch(t *testing.T) {
-	quarantined := func(p *passing) { p.bqs = `{"items":[{"metadata":{"name":"q1"},"spec":{"block":"b0"}}]}` }
+	quarantined := func(p *passing) {
+		p.bqs = `{"kind": "List", "items":[{"metadata":{"name":"q1"},"spec":{"block":"b0"}}]}`
+	}
 	replace := func(file, old, new string) func(string) {
 		return func(dir string) {
 			changeFile(t, filepath.Join(dir, file), func(b []byte) []byte {

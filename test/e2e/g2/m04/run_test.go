@@ -177,6 +177,27 @@ func TestJudgeNoQuarantineItems(t *testing.T) {
 	}
 }
 
+// Without a list's kind it is not either, but a BlockQuarantine of block 1 in
+// it fails the run.
+func TestJudgeNoListKind(t *testing.T) {
+	for _, tc := range []struct {
+		run    func(*testing.T) string
+		change func(*testing.T, string)
+		fail   string
+	}{{fullRun, quarantined, "m04-not-held: "}, {runB, quarantinedB, "m04-other-record: "}} {
+		dir := tc.run(t)
+		tc.change(t, dir)
+		edit(t, dir, "blockquarantines.json", func(s string) string { return strings.Replace(s, `"kind": "List", `, "", 1) })
+		if result, reasons := Judge(dir); result != Fail || !slices.ContainsFunc(reasons, func(r string) bool { return strings.HasPrefix(r, tc.fail+"BlockQuarantine q1 names") }) {
+			t.Errorf("Judge() = %s, %q; want FAIL with %sfor q1", result, reasons, tc.fail)
+		}
+		edit(t, dir, "blockquarantines.json", func(s string) string { return strings.Replace(s, `"block": "ep-`, `"block": "other-`, 1) })
+		if result, reasons := Judge(dir); result != Invalid || !slices.ContainsFunc(reasons, func(r string) bool { return strings.HasPrefix(r, tc.fail+"blockquarantines.json has the kind") }) {
+			t.Errorf("another block: Judge() = %s, %q; want INVALID with %sfor the list", result, reasons, tc.fail)
+		}
+	}
+}
+
 // silent makes seconds 30 and 31 of ua-b's recording of call A silent.
 func silent(t *testing.T, dir string) {
 	recorded(t, dir, "call-a", CallA.Callee, func(s []int16) []int16 {
@@ -380,7 +401,7 @@ func heldBack(t *testing.T, dir string) {
 // quarantined adds a BlockQuarantine of block 1.
 func quarantined(t *testing.T, dir string) {
 	edit(t, dir, "blockquarantines.json", func(string) string {
-		return `{"items": [{"metadata": {"name": "q1"}, "spec": {"block": "ep-902432758676033840c9ab3f"}}]}`
+		return `{"kind": "List", "items": [{"metadata": {"name": "q1"}, "spec": {"block": "ep-902432758676033840c9ab3f"}}]}`
 	})
 }
 
@@ -411,7 +432,7 @@ func rewritten(t *testing.T, dir string) {
 // quarantinedB is quarantined for the worker-b run's block 1.
 func quarantinedB(t *testing.T, dir string) {
 	edit(t, dir, "blockquarantines.json", func(string) string {
-		return `{"items": [{"metadata": {"name": "q1"}, "spec": {"block": "ep-32b99a39c298d893a2af5411"}}]}`
+		return `{"kind": "List", "items": [{"metadata": {"name": "q1"}, "spec": {"block": "ep-32b99a39c298d893a2af5411"}}]}`
 	})
 }
 

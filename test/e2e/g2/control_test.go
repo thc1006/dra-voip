@@ -89,7 +89,7 @@ func controlled(name string, c g0a.Call, seconds int) controlRun {
 	return controlRun{
 		files: map[string]any{
 			"endpointownerships.json":      v1alpha1.EndpointOwnershipList{Items: []v1alpha1.EndpointOwnership{eo("10.89.0.3", block("b0", "10.89.0.3", 1024)), eo("10.89.0.4", block("b2", "10.89.0.4", 2000))}},
-			"blockquarantines.json":        v1alpha1.BlockQuarantineList{Items: []v1alpha1.BlockQuarantine{}},
+			"blockquarantines.json":        quarantineList(nil),
 			"relayepochs-watch.json":       watchOf("Registrable", "Draining", "DrainComplete", "Ended"),
 			name + "/relayepoch.json":      re,
 			"summary/node-w2-events.jsonl": []byte(`{"kind": "epoch-ready"}` + "\n"),
@@ -305,7 +305,7 @@ func forcedRun(name string) controlRun {
 	re := r.files[name+"/relayepoch.json"].(v1alpha1.RelayEpoch)
 	re.Status.Node.EndReason, re.Spec.PodUID = "ForcedStop", "p1"
 	r.files[name+"/relayepoch.json"] = re
-	r.files["blockquarantines.json"] = v1alpha1.BlockQuarantineList{Items: []v1alpha1.BlockQuarantine{{Spec: v1alpha1.BlockQuarantineSpec{Block: "b0", Node: "w1", Reason: "ForcedStop"}}}}
+	r.files["blockquarantines.json"] = v1alpha1.BlockQuarantineList{TypeMeta: metav1.TypeMeta{Kind: "List"}, Items: []v1alpha1.BlockQuarantine{{Spec: v1alpha1.BlockQuarantineSpec{Block: "b0", Node: "w1", Reason: "ForcedStop"}}}}
 	r.files[name+"/pod.json"] = stoppedAt(drainAt.Add(3 * time.Second))
 	r.record = append(r.record[:2], at(moved("b0", "Draining", "Quarantined"), 2500*time.Millisecond))
 	r.change(name+"/call", func(c *placedCall) {
@@ -325,7 +325,7 @@ func TestForceStop(t *testing.T) {
 		}, []string{"did not end"}},
 		{"another Pod", func(r *controlRun) { r.files["force-stop/pod.json"] = corev1.Pod{} }, []string{`setup: pod.json is of Pod UID ""`}},
 		{"no quarantine", func(r *controlRun) {
-			r.files["blockquarantines.json"] = v1alpha1.BlockQuarantineList{Items: []v1alpha1.BlockQuarantine{}}
+			r.files["blockquarantines.json"] = quarantineList(nil)
 		}, []string{"for ForcedStop"}},
 		{"no quarantine list", noQuarantineList, []string{"setup: blockquarantines.json has no items"}},
 		{"quarantined for another reason", func(r *controlRun) {

@@ -145,7 +145,7 @@ func TestJudgeLoad(t *testing.T) {
 	full := func(int64) (int, bool) { return 0, false }
 	quarantined := func(t *testing.T, dir string) {
 		edit(t, dir, "blockquarantines.json", func(string) string {
-			return `{"items": [{"metadata": {"name": "q1"}, "spec": {"block": "ep-902432758676033840c9ab3f"}}]}`
+			return `{"kind": "List", "items": [{"metadata": {"name": "q1"}, "spec": {"block": "ep-902432758676033840c9ab3f"}}]}`
 		})
 	}
 	// seenEarly has the watch see each version 10 s earlier.

@@ -292,7 +292,7 @@ func TestKeptImage(t *testing.T) {
 	pod := `{"spec": {"nodeName": "worker-a"}, "status": {
   "initContainerStatuses": [{"name": "install", "imageID": "localhost:43747/dra-voip/voip-relay-faults@sha256:2c86"}],
   "containerStatuses": [{"name": "relay", "imageID": "localhost:43747/dra-voip/rtpengine@sha256:f4ca"}]}}`
-	for name, b := range map[string]string{"relay-pod.json": pod, "r-block": "b1\n", "node.log": "", "quarantines.json": `{"items": []}`,
+	for name, b := range map[string]string{"relay-pod.json": pod, "r-block": "b1\n", "node.log": "", "quarantines.json": `{"kind": "List", "items": []}`,
 		"slices-watch.json": "", "claims-watch.json": "", "reuse-missed.txt": "none\n", "image/sbom.txt": "",
 		"image/digest": "sha256:2c86\n", "commit": "eafcf2f30c1d\n", "leaked-faults": ""} {
 		if err := os.MkdirAll(filepath.Join(dir, filepath.Dir(name)), 0o755); err != nil {

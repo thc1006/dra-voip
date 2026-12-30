@@ -173,7 +173,7 @@ func Judge(dir string) (Result, []string) {
 	if r.Variant == WorkerB {
 		checks = append(checks, check("m04-other-record", placed, aerr, func() error {
 			return cmp.Or(Untouched(watch, recordOf(r.Inventory, block1.Name), block2.KamailioSetID), void(werr))
-		}), check("m04-other-record", placed, bqErr, func() error { return Quarantined(bqs, block1.Name) }))
+		}), check("m04-other-record", placed, nil, func() error { return cmp.Or(Quarantined(bqs, block1.Name), void(bqErr)) }))
 	}
 	checks = append(checks, []Check{
 		{"m04-carried", r.Carried(up == nil)},

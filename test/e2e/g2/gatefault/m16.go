@@ -390,18 +390,13 @@ func readKept(dir string) (Kept, error) {
 	return k, nil
 }
 
-// readQuarantines reads the BlockQuarantines at the end of the run in dir. A
-// list without items, which kubectl never prints, is an error.
+// readQuarantines reads the BlockQuarantines at the end of the run in dir.
 func readQuarantines(dir string) ([]v1alpha1.BlockQuarantine, error) {
-	var l v1alpha1.BlockQuarantineList
-	err := g2.ReadJSON(dir, "quarantines.json", &l)
-	if err == nil && l.Items == nil {
-		err = errors.New("quarantines.json has no items")
-	}
+	l, err := g2.ReadQuarantineList(dir, "quarantines.json")
 	if err != nil {
-		return nil, errors.New(g0a.MaskText(dir, err.Error()))
+		err = errors.New(g0a.MaskText(dir, err.Error()))
 	}
-	return l.Items, nil
+	return l, err
 }
 
 // startsBefore returns an error unless record, the events of a node log,

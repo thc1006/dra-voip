@@ -97,7 +97,7 @@ func (r run) write(t *testing.T) string {
 		must(os.WriteFile(filepath.Join(dir, name), b, 0o644))
 	}
 	// kubectl prints an empty list as [].
-	r.bqs.Items = append([]v1alpha1.BlockQuarantine{}, r.bqs.Items...)
+	r.bqs = quarantineList(r.bqs.Items)
 	for name, v := range map[string]any{"endpointownerships.json": r.eos, "relayepoch.json": r.re, "blockquarantines.json": r.bqs} {
 		b, err := json.Marshal(v)
 		must(err)
