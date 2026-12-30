@@ -476,17 +476,19 @@ func exitsWithin(pid int, d time.Duration) bool {
 }
 
 // The reuse check goes on to the watches' end when relay-4 or relay-5
-// does not do as it should, and keeps the first reason for the judge.
+// does not do as it should, and keeps the first reason for the judge and
+// the time the wait ended, if the node gives it.
 func TestKeptMissed(t *testing.T) {
 	repo, err := filepath.Abs(filepath.Join("..", "..", "..", ".."))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, tc := range []struct{ name, relay4, relay5, want string }{
-		{"as it should", "true", "true", "none"},
-		{"relay-4 not Ready", "false", "true", "relay-4 is not Ready"},
-		{"relay-5 allocated", "true", "false", "relay-5 did not stay without a block"},
-		{"both", "false", "false", "relay-4 is not Ready"},
+	for _, tc := range []struct{ name, relay4, relay5, end, want string }{
+		{"as it should", "true", "true", "1797000000000000180", "none"},
+		{"relay-4 not Ready", "false", "true", "1797000000000000180", "relay-4 is not Ready"},
+		{"relay-5 allocated", "true", "false", "1797000000000000180", "relay-5 did not stay without a block"},
+		{"both", "false", "false", "1797000000000000180", "relay-4 is not Ready"},
+		{"no time from the node", "true", "true", "", "none"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			script := `source "$1/test/e2e/g2/gatefault.sh" "$2"
@@ -494,16 +496,18 @@ quarantined() { :; }
 tainted() { :; }
 watch_to() { :; }
 add_relay() { :; }
-sleep() { :; }
+step() { :; }
+sleep() { [[ $1 != 180 ]] || now=$at; }
+node_sh() { [[ -n $now ]] && echo "$now"; }
 kc() { "$relay4"; }
 unschedulable() { "$relay5"; }
-end_watches() { echo "watched to the end"; }
+end_watches() { echo "watched to the end after $(jq .end "$out/window.json")"; }
 try_await() { unschedulable; }
-relay4=$3 relay5=$4 worker=w ns=voip-ns1
+relay4=$3 relay5=$4 at=$5 worker=w ns=voip-ns1 now=0
 kept
 cat "$out/reuse-missed.txt"`
-			b, err := exec.Command("bash", "-c", script, "kept", repo, t.TempDir(), tc.relay4, tc.relay5).CombinedOutput()
-			if want := "watched to the end\n" + tc.want + "\n"; err != nil || string(b) != want {
+			b, err := exec.Command("bash", "-c", script, "kept", repo, t.TempDir(), tc.relay4, tc.relay5, tc.end).Output()
+			if want := "watched to the end after " + tc.end + "\n" + tc.want + "\n"; err != nil || string(b) != want {
 				t.Errorf("kept printed %q, %v; want %q", b, err, want)
 			}
 		})

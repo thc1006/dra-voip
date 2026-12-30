@@ -82,6 +82,7 @@ func lost() Lost {
 			Slices:      []resourceapi.ResourceSlice{slice("b1", "Quarantined"), slice("b2", "Serving")},
 			Claims:      []resourceapi.ResourceClaim{claim("relay-3-claim", "b1"), claim("relay-4-claim", "b2"), waiting},
 			Whole:       true,
+			WaitEnd:     t0.Add(185 * time.Second),
 		},
 	}
 }
@@ -194,7 +195,13 @@ func TestM16(t *testing.T) {
 		{"relay-4's block served only before", "INVALID", "record does not show relay-4's block", func(l *Lost) {
 			l.Events[0].Data, l.Events[1].Data = l.Events[1].Data, l.Events[0].Data
 		}},
-		{"record cut in relay-5's wait", "INVALID", "record ends 0s after", func(l *Lost) { l.Events = l.Events[:2] }},
+		{"record cut in relay-5's wait", "INVALID", "record ends 3m3s before", func(l *Lost) { l.Events = l.Events[:2] }},
+		{"record cut late in a longer wait", "INVALID", "record ends 40s before", func(l *Lost) {
+			l.Events[2].Realtime, l.WaitEnd = t0.Add(200*time.Second).UnixNano(), t0.Add(240*time.Second)
+		}},
+		{"record ends two rounds before the wait", "PASS", "", func(l *Lost) { l.WaitEnd = t0.Add(190 * time.Second) }},
+		{"wait too short", "INVALID", "wait ended 2m59s after", func(l *Lost) { l.WaitEnd = t0.Add(181 * time.Second) }},
+		{"cleaned, record cut in relay-5's wait", "FAIL", "went to Cleaning", func(l *Lost) { l.Events = append(l.Events[:2], state("Cleaning")) }},
 		{"record with a gap", "INVALID", "record has no event 1", func(l *Lost) { l.Events = l.Events[1:] }},
 		{"reuse check missed", "INVALID", "relay-4 is not Ready", func(l *Lost) { l.Missed = "relay-4 is not Ready" }},
 		{"restarted", "FAIL", "restarted 1 times", func(l *Lost) { l.Relay.RestartCount = 1 }},
@@ -313,8 +320,10 @@ func TestKeptImage(t *testing.T) {
 // holds but gatefault-image, which the test binary voids. With R's
 // BlockQuarantine on another node, or R's block cleaned instead of
 // quarantined in the node's events, m16-quarantined fails; an empty
-// reuse-missed.txt voids it. Without one of the files M16 reads, or with
-// an event in node.log that is not JSON, it returns an error.
+// reuse-missed.txt or a window.json that is cut or has no end voids it.
+// window.json of the stored kind runs is written by hand, 181 s after
+// relay-4's block went to Serving. Without one of the other files M16
+// reads, or with an event in node.log that is not JSON, it returns an error.
 func TestM16KindRun(t *testing.T) {
 	for _, tc := range []struct {
 		name, file, old, new, ends, quarantined string
@@ -322,6 +331,8 @@ func TestM16KindRun(t *testing.T) {
 		{"passed", "", "", "", "m16-gate-ends holds", "m16-quarantined holds"},
 		{"quarantined on another node", "quarantines.json", `"node": "dravoip-g1-g2-gatefault-worker"`, `"node": "dravoip-g1-g2-gatefault-worker2"`, "m16-gate-ends holds", "m16-quarantined fail"},
 		{"reuse-missed.txt empty", "reuse-missed.txt", "none\n", "", "m16-gate-ends holds", "m16-quarantined void"},
+		{"window.json cut", "window.json", "}\n", "", "m16-gate-ends holds", "m16-quarantined void"},
+		{"window.json without an end", "window.json", `"end"`, `"start"`, "m16-gate-ends holds", "m16-quarantined void"},
 		{"cleaned", "node.log", `"from":"Serving","to":"Quarantined"`, `"from":"Serving","to":"Cleaning"`, "m16-gate-ends holds", "m16-quarantined fail"},
 		{"a packet dropped", "backend.pcap.stderr", "0 packets dropped", "1 packets dropped", "m16-gate-ends void", "m16-quarantined holds"},
 	} {
