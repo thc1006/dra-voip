@@ -588,6 +588,23 @@ func (j *failingJournal) Sync() error {
 	return j.Journal.Sync()
 }
 
+// A request too long for RTPengine reaches neither it nor the journal, so
+// its error is alone: joined with a failed sync's it would hide that one.
+func TestEpochGateOverRequest(t *testing.T) {
+	gateSide, backend := net.Pipe()
+	got := commandBackend(t, backend, nil)
+	eg := testEpochGate(t, gateSide)
+	eg.journal = &failingJournal{Journal: eg.journal.(*journal.Journal), failSync: true}
+	long := withKey(testOffer, "sdp", strings.Repeat("x", maxRequest))
+	err := eg.handle(&ngRequest{v: long, send: func(any) {}})
+	if !errors.Is(err, errOverRequest) || errors.Is(err, syscall.EIO) {
+		t.Errorf("handle() = %v, want %v alone", err, errOverRequest)
+	}
+	if s := eg.journal.Stats(); len(got) != 0 || s.Writes != 0 {
+		t.Errorf("backend got %d requests and the journal %d writes, want none", len(got), s.Writes)
+	}
+}
+
 // Kamailio gets an error at once for the offer that ends the gate, also
 // when the failure is not in the exchange with RTPengine.
 func TestEpochGateAnswersAtEnd(t *testing.T) {
