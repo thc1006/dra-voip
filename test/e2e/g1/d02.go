@@ -29,11 +29,12 @@ import (
 
 // Renamed is what D02's sequential variant measured on the node: the UID
 // of the claim ep before it was deleted (Old) and after it was made again
-// (New), what the node held once the new claim's relay was Ready, and the
-// node's event record. Unseen is why the old claim and its spec were not
-// seen gone; Left is what was still there 300 s after the claim's delete,
-// and there is then no new claim. Last is when the wait last looked for
-// them; the spec is looked for once more after the record.
+// (New), what the node held once the new claim's relay was Ready or 300 s had
+// passed, and the node's event record. Unseen is why the old claim and
+// its spec were not seen gone; Left is what was still there 300 s after
+// the claim's delete, and there is then no new claim. Last is when the
+// wait last looked for them; the spec is looked for once more after the
+// record.
 type Renamed struct {
 	Old, New string
 	After    Held

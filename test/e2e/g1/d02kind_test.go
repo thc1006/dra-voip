@@ -73,7 +73,11 @@ func (k *caseRun) d02(variant string) []Observation {
 		k.t.Fatal("relay-x was not Ready in 300 s")
 	}
 	k.admissionOff()
-	old := k.claimEP(node, x.Pod.Spec, "relay-ep-1")
+	old, ok := k.claimEP(node, x.Pod.Spec, "relay-ep-1")
+	if !ok {
+		k.logs()
+		k.t.Fatal("relay-ep-1 was not Ready in 300 s")
+	}
 	spec := path.Join(files.CDIDir, files.CDIFileName(string(old.Claim.UID)))
 	if _, err := k.c.Kubectl("delete", "-n", "voip-ns1", "pod/relay-ep-1", "resourceclaim/ep", "--wait=false"); err != nil {
 		k.t.Fatal(err)
@@ -106,17 +110,21 @@ func (k *caseRun) d02(variant string) []Observation {
 		return []Observation{NoInherit(r)}
 	}
 	k.snapshot("2-deleted")
-	r := Renamed{Old: string(old.Claim.UID), New: string(k.claimEP(node, x.Pod.Spec, "relay-ep-2").Claim.UID), Last: last}
+	// The node's record is judged also when relay-ep-2 is never Ready.
+	made, _ := k.claimEP(node, x.Pod.Spec, "relay-ep-2")
+	r := Renamed{Old: string(old.Claim.UID), New: string(made.Claim.UID), Last: last}
+	// Read first: the files of a Prepare in the record are then in After.
+	r.Record = k.logs()[node]
 	r.After = k.measure(node, eos.Items[i].Name, "after", []string{r.Old, r.New})
 	k.snapshot("3-made-again")
-	r.Record = k.logs()[node]
 	return []Observation{NoInherit(r)}
 }
 
 // claimEP makes, in voip-ns1, the claim ep as the resource claim
 // controller makes a Pod's claim, and the relay Pod name on node, with
-// spec but ep for its claim, and waits until the Pod is Ready.
-func (k *caseRun) claimEP(node string, spec corev1.PodSpec, name string) Relay {
+// spec but ep for its claim, and waits up to 300 s until the Pod is Ready;
+// ok is false when it is not.
+func (k *caseRun) claimEP(node string, spec corev1.PodSpec, name string) (r Relay, ok bool) {
 	spec.NodeName, spec.Affinity, spec.NodeSelector = "", nil, map[string]string{corev1.LabelHostname: node}
 	spec.ResourceClaims = []corev1.PodResourceClaim{{Name: "endpoint", ResourceClaimName: new("ep")}}
 	claim := resourceapi.ResourceClaim{TypeMeta: metav1.TypeMeta{APIVersion: "resource.k8s.io/v1", Kind: "ResourceClaim"},
@@ -124,16 +132,13 @@ func (k *caseRun) claimEP(node string, spec corev1.PodSpec, name string) Relay {
 		Spec:       resourceapi.ResourceClaimSpec{Devices: endpointRequest}}
 	k.apply(name, claim, corev1.Pod{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Pod"},
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "voip-ns1"}, Spec: spec})
-	var r Relay
-	if _, ok := kind.WaitFor(300*time.Second, func() bool {
-		return k.get(&r.Pod, "-n", "voip-ns1", "pod", name) == nil && ready(r.Pod) &&
-			k.get(&r.Claim, "-n", "voip-ns1", "resourceclaim", "ep") == nil
+	if _, ok = kind.WaitFor(300*time.Second, func() bool {
+		return k.get(&r.Claim, "-n", "voip-ns1", "resourceclaim", "ep") == nil &&
+			k.get(&r.Pod, "-n", "voip-ns1", "pod", name) == nil && ready(r.Pod)
 	}); !ok {
 		k.snapshot("not-ready-" + name)
-		k.logs()
-		k.t.Fatalf("%s was not Ready in 300 s", name)
 	}
-	return r
+	return r, ok
 }
 
 // forced runs D02's forced-allocation variant on node, whose record is

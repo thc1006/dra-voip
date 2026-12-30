@@ -96,6 +96,7 @@ func TestNoInherit(t *testing.T) {
 		{"the old config left", func(r *Renamed) { r.After.Files["/var/lib/dra-voip/claims/o/endpoint.json"] = "e" }, "fail"},
 		{"no new spec", func(r *Renamed) { delete(r.After.Files, "/var/run/cdi/dra.voip-claim-n.json") }, "fail"},
 		{"old UID not revoked", func(r *Renamed) { r.After.Revoked = nil }, "fail"},
+		{"a record that ends before the epoch of the new UID", func(r *Renamed) { r.Record = r.Record[:5] }, "void"},
 		{"the same UID", func(r *Renamed) { r.New = "o" }, "void"},
 		{"every Unprepare of the old UID failed", unprepareOldFails, "fail"},
 		{"Unprepare of the old UID succeeded, then failed", func(r *Renamed) {
