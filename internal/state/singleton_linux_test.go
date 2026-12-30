@@ -155,6 +155,25 @@ func TestSocketQueueFullFails(t *testing.T) {
 	})
 }
 
+// A full queue whose listener is not found in /proc fails the start too.
+// The child binds the name and does not listen.
+func TestSocketQueueFullNoListener(t *testing.T) {
+	name := socketName(t, "bound")
+	boundChild(t, name)
+	orig := dialUnix
+	t.Cleanup(func() { dialUnix = orig })
+	dialUnix = func(string, *net.UnixAddr, *net.UnixAddr) (*net.UnixConn, error) { return nil, syscall.EAGAIN }
+	synctest.Test(t, func(t *testing.T) {
+		l, err := AcquireLock(name, filepath.Join(t.TempDir(), "lock"))
+		if err == nil {
+			_ = l.Close()
+		}
+		if !errors.Is(err, syscall.EAGAIN) || !strings.Contains(err.Error(), "holder unknown") {
+			t.Errorf("AcquireLock: %v, want EAGAIN and the holder unknown", err)
+		}
+	})
+}
+
 // A queue that drains within the wait shows the holder: here this
 // process, as a node. The holder drains it 200 ms after AcquireLock's
 // first dial, so only a dial after a wait can name it.
@@ -441,6 +460,14 @@ func TestSocketFreedIsBound(t *testing.T) {
 	})
 }
 
+// beOtherUser has AcquireLock take itself for another user than this
+// process's until the test ends.
+func beOtherUser(t *testing.T) {
+	old := euid
+	euid = func() int { return os.Geteuid() + 1 }
+	t.Cleanup(func() { euid = old })
+}
+
 // The lock file decides when the holder is another user's process or,
 // after queueWait, when it never answers. The log has its PID and user,
 // or the error.
@@ -453,10 +480,12 @@ func TestSocketHeldByNoNode(t *testing.T) {
 	}{
 		{"other user", func(t *testing.T, name string) {
 			bind(t, name)
-			old := euid
-			euid = func() int { return os.Geteuid() + 1 }
-			t.Cleanup(func() { euid = old })
+			beOtherUser(t)
 		}, 0, fmt.Sprintf("pid %d, uid %d", os.Getpid(), os.Geteuid())},
+		{"other user, full queue", func(t *testing.T, name string) {
+			fullQueue(t, name)
+			beOtherUser(t)
+		}, queueWait, fmt.Sprintf("pid %d, uid %d", os.Getpid(), os.Geteuid())},
 		{"never listens", func(t *testing.T, name string) { boundChild(t, name) }, queueWait, "connection refused"},
 	} {
 		t.Run(c.name, func(t *testing.T) {

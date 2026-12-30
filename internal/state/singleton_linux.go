@@ -23,6 +23,7 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -53,7 +54,8 @@ type Lock struct {
 // bind the name: a holder that does not answer as this user is not a
 // node, and the flock alone decides. One that refuses the connection is
 // asked again for up to queueWait first. One whose queue stays full for
-// queueWait fails the start instead.
+// queueWait fails the start instead, unless /proc shows that only other
+// users' processes listen on the name.
 func AcquireLock(name, path string) (*Lock, error) {
 	if !strings.HasPrefix(name, "@") {
 		return nil, fmt.Errorf("single-instance socket %q is not an abstract name", name)
@@ -81,6 +83,11 @@ func AcquireLock(name, path string) (*Lock, error) {
 			break
 		}
 		time.Sleep(queueStep)
+	}
+	if errors.Is(err, syscall.EADDRINUSE) && errors.Is(perr, syscall.EAGAIN) {
+		if h, ok := otherListener(name); ok {
+			pid, uid, perr = h.PID, h.UID, nil
+		}
 	}
 	switch {
 	// A queue that stays full may be a node's under a flood of connections:
@@ -159,6 +166,16 @@ func peer(name string) (pid, uid int, err error) {
 		return 0, 0, err
 	}
 	return int(cred.Pid), int(cred.Uid), nil
+}
+
+// otherListener returns a process that listens on the socket name, if
+// there is one and none of them runs as this user.
+func otherListener(name string) (proc.Holder, bool) {
+	hs, err := proc.UnixListeners(name)
+	if err != nil || len(hs) == 0 || slices.ContainsFunc(hs, func(h proc.Holder) bool { return h.UID == euid() }) {
+		return proc.Holder{}, false
+	}
+	return hs[0], true
 }
 
 // hold accepts each connection to l's socket and closes it, until the
