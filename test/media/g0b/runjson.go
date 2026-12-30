@@ -1203,7 +1203,7 @@ func processes(d Deps, c g0a.Call, it *Item, ref func(string) runjson.ID) ([]run
 			return nil, nil, err
 		}
 		relays = append(relays, runjson.Process{Name: runjson.Name(rl.Name), Host: runjson.Name(vm.Name),
-			Image: image[g0a.RTPengineImage], Argv: runjson.Texts(relayArgs(d.Topology, rl, su))})
+			Image: image[it.rtpengine()], Argv: runjson.Texts(relayArgs(d.Topology, rl, su))})
 	}
 	return uas, relays, nil
 }

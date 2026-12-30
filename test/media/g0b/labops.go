@@ -457,9 +457,9 @@ func (o labOps) wantImages() []WantImage {
 	return w
 }
 
-// pjsuaDigest is the config digest of pjsua image ref in the build, empty
-// when it loaded none.
-func (o labOps) pjsuaDigest(ref string) string {
+// imageDigest is the config digest of image ref in the build, empty when it
+// loaded none.
+func (o labOps) imageDigest(ref string) string {
 	for _, w := range o.wantImages() {
 		if w.Ref == ref {
 			return w.ConfigDigest
@@ -472,7 +472,8 @@ func (o labOps) pjsuaDigest(ref string) string {
 // CRI's image_id on its node, and the pjsua image on each ua VM with what
 // the build loaded, and checks that its wrapper reads the settings the
 // callee of item rc.Item's call c needs. On the G2 path the Pods are the
-// chart's, whose images but Kamailio's the stage loaded.
+// chart's, whose images but Kamailio's the stage loaded; M19's relays must
+// run the build's RTPengine 26.3.
 func (o labOps) checkImages(ctx context.Context, rc RunContext, c g0a.Call) []string {
 	var got []RunningImage
 	pods, bad := o.runPods(ctx)
@@ -508,13 +509,17 @@ func (o labOps) checkImages(ctx context.Context, rc RunContext, c g0a.Call) []st
 		chart := slices.DeleteFunc(slices.Clone(got), func(r RunningImage) bool { return r.ImageRef == kamailiocfg.Image })
 		got = slices.DeleteFunc(got, func(r RunningImage) bool { return r.ImageRef != kamailiocfg.Image })
 		bad = append(bad, CheckStageImages(chart, o.d.G2Images)...)
+		// g3.sh may have given the relays of other runs another RTPengine.
+		if ref := rc.Item.rtpengine(); ref != g0a.RTPengineImage {
+			bad = append(bad, o.checkRTPengine(chart, ref)...)
+		}
 		// The chart's Pods are of the install, not of the run.
 		bad = append(bad, CheckRunningImages(got, o.wantImages(), "")...)
 	} else {
 		bad = append(bad, CheckRunningImages(got, o.wantImages(), rc.RunID)...)
 	}
 	_, ref := rc.Item.pjsua()
-	want := o.pjsuaDigest(ref)
+	want := o.imageDigest(ref)
 	for _, vm := range []string{"ua-1", "ua-2"} {
 		v, _ := o.d.Lab.VM(vm)
 		if err := CheckUAImage(ctx, RemoteRuntime(o.d.Exec, o.d.SSH, v.Mgmt), ref, want); err != nil {
@@ -524,6 +529,21 @@ func (o labOps) checkImages(ctx context.Context, rc RunContext, c g0a.Call) []st
 	su, _ := setupOf(rc.Item, o.d.Topology, c) // checked by runM01
 	if err := wrapperReads(o.d, su.wrapperEnv()); err != nil {
 		bad = append(bad, err.Error())
+	}
+	return bad
+}
+
+// checkRTPengine returns a problem for each relay of got that does not run
+// the build's image ref. One that has not started is a problem already.
+func (o labOps) checkRTPengine(got []RunningImage, ref string) []string {
+	var bad []string
+	for _, r := range got {
+		if r.Container != "relay" || r.ImageID == "" {
+			continue
+		}
+		if err := sameConfig(r.Pod+"/relay", r.ImageID, o.imageDigest(ref)); err != nil {
+			bad = append(bad, fmt.Sprintf("%v of %s", err, ref))
+		}
 	}
 	return bad
 }
@@ -686,7 +706,7 @@ func (o labOps) call(ctx context.Context, rc RunContext, c g0a.Call, ended <-cha
 		}
 	}
 	_, ref := rc.Item.pjsua()
-	want := o.pjsuaDigest(ref)
+	want := o.imageDigest(ref)
 	start := func(ua uaRun) error {
 		vm, err := o.d.Lab.HostOf(ua.name)
 		if err != nil {

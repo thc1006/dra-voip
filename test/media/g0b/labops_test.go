@@ -355,6 +355,8 @@ func TestLabOpsG2Images(t *testing.T) {
 			[]string{"voip-ns1/relay-2: relay-2/relay has no container ID yet: ErrImagePull", "relay-2/relay runs image"}},
 		{"another image", "localhost/dra-voip/voip-relay@" + cfgRelay, cfgKam, []string{kam, relay1}, []string{"relay-1/install runs image", "relay-1/relay runs image", "no Pod of relay relay-2"}},
 		{"Kamailio of another build", relay, cfgOld, []string{kam, relay1}, []string{"kamailio/kamailio runs config digest", "no Pod of relay relay-2"}},
+		{"M19, RTPengine 26.3 is " + cfgRelay, relay, cfgKam, []string{kam, relay1, relay2}, nil},
+		{"M19, RTPengine 26.3 is " + cfgOld, relay, cfgKam, []string{kam, relay1, relay2}, []string{"relay-1/relay has config digest", "relay-2/relay has config digest"}},
 	} {
 		f := newLabFake(t)
 		f.answer = func(where string, argv []string) (string, error, bool) {
@@ -386,8 +388,13 @@ func TestLabOpsG2Images(t *testing.T) {
 		d.G2, d.G2Images = true, []string{relay, exec}
 		d.Topology.Relays[0].PodUID, d.Topology.Relays[1].PodUID = "r1", "r2"
 		d.Build.Images = []lab.ImageRef{{Name: "kamailio", Ref: kamailiocfg.Image, ConfigDigest: cfgKam}}
+		rc := RunContext{RunID: testRunID, Dir: t.TempDir()}
+		if want, ok := strings.CutPrefix(tc.name, "M19, RTPengine 26.3 is "); ok {
+			d.Build.Images = append(d.Build.Images, lab.ImageRef{Ref: g0a.RTPengine263Image, ConfigDigest: want})
+			rc.Item = &Item{Item: baseline.Item{CaseID: "M19"}}
+		}
 		var chart []string
-		for _, p := range (labOps{d}).checkImages(t.Context(), RunContext{RunID: testRunID, Dir: t.TempDir()}, m01) {
+		for _, p := range (labOps{d}).checkImages(t.Context(), rc, m01) {
 			if !strings.HasPrefix(p, "ua-") {
 				chart = append(chart, p)
 			}

@@ -106,6 +106,14 @@ func (it *Item) overSRTP() bool { return it != nil && it.CaseID == "F05" }
 // overDTLS reports whether the call in a run of it is over DTLS-SRTP.
 func (it *Item) overDTLS() bool { return it != nil && it.CaseID == "M01-DTLS" }
 
+// rtpengine is the reference of the image its relays run.
+func (it *Item) rtpengine() string {
+	if it != nil && it.CaseID == "M19" {
+		return g0a.RTPengine263Image
+	}
+	return g0a.RTPengineImage
+}
+
 // pjsua returns the name and the reference of the image its UAs run.
 func (it *Item) pjsua() (name, ref string) {
 	if it.overDTLS() {
