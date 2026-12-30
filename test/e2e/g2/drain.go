@@ -107,12 +107,18 @@ func drain(re v1alpha1.RelayEpoch, record []events.Event, quarantines []v1alpha1
 			missing = append(missing, err)
 		}
 	}
+	return append(wrong, quarantinesOf(block, quarantines)...), missing
+}
+
+// quarantinesOf returns an error for each of quarantines that names block.
+func quarantinesOf(block string, quarantines []v1alpha1.BlockQuarantine) []error {
+	var errs []error
 	for _, q := range quarantines {
 		if q.Spec.Block == block {
-			wrong = append(wrong, fmt.Errorf("BlockQuarantine %s names block %s for %s", q.Name, block, q.Spec.Reason))
+			errs = append(errs, fmt.Errorf("BlockQuarantine %s names block %s for %s", q.Name, block, q.Spec.Reason))
 		}
 	}
-	return wrong, missing
+	return errs
 }
 
 // leaves reports whether the first of moves that is not want's starts where

@@ -176,6 +176,8 @@ func checks(dir string, c g0a.Call, stopped bool) []Check {
 		// The relay's end shows without its names, and a quarantine without the epoch.
 		wrong, _ := drain(re, nil, bqs)
 		drained = append(drained, wrong...)
+	} else if re.Spec.Block != "" {
+		drained = append(drained, quarantinesOf(re.Spec.Block, bqs)...)
 	}
 	// Heard takes only the UAs' tones from the topology.
 	return append(checks, checkOf("heard", Heard(filepath.Join(dir, "call"), topology.G0a(), c)), checkOf("drained", drained...))
