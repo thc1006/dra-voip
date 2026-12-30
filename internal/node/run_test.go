@@ -1512,6 +1512,136 @@ func TestRunArchivedWithMirror(t *testing.T) {
 	}
 }
 
+// A value that does not open stops the ledger once: every later
+// transaction fails with that error and does not run. An error about a
+// value that opens, or is not there, stops nothing: a start does not find it.
+func TestLedgerStopsAtDamagedValue(t *testing.T) {
+	var stops []error
+	tn := newTestNode(t)
+	tn.Ledger.Stop = func(err error) { stops = append(stops, err) }
+	for _, key := range []string{testBlock, "ep-none"} {
+		differs := &state.ValueError{Verdict: state.Corrupt, Path: [][]byte{[]byte("rec"), []byte(testRecord), []byte("blocks"), []byte(key)}}
+		if err := tn.Ledger.Update(func(reconcile.Tx) error { return differs }); !errors.Is(err, differs) || len(stops) != 0 {
+			t.Errorf("value at %s: %v, stops %v; want its error and none", key, err, stops)
+		}
+	}
+	tn.spoil(t, "blocks", []byte(testBlock))
+	err := tn.Ledger.Update(func(tx reconcile.Tx) error { _, err := tx.Holdings(); return err })
+	if ve, ok := errors.AsType[*state.ValueError](err); !ok || ve.Verdict != state.Corrupt {
+		t.Fatalf("Update: %v, want a corrupt value", err)
+	}
+	ran := false
+	if again := tn.Ledger.Update(func(reconcile.Tx) error { ran = true; return nil }); ran || !errors.Is(again, err) {
+		t.Errorf("Update after it: ran %t, %v; want %v without running", ran, again, err)
+	}
+	if len(stops) != 1 || !errors.Is(stops[0], err) {
+		t.Errorf("Stop called with %v, want once with %v", stops, err)
+	}
+}
+
+// A gen that does not open stops the ledger at the first transaction, which
+// then stores nothing, also one that waits for the generation mirror.
+func TestLedgerStopsAtDamagedGen(t *testing.T) {
+	for _, behind := range []bool{false, true} {
+		tn := newTestNode(t)
+		tn.unprepared(t)
+		stops := 0
+		tn.Ledger.Stop = func(error) { stops++ }
+		if behind {
+			tn.Ledger.Mirror, tn.Ledger.behind = t.TempDir(), true
+		}
+		tn.spoil(t, "", []byte("gen"))
+		tn.reboot(t) // Clean writes the block's new boot
+		err := tn.Clean(t.Context())
+		if _, ok := errors.AsType[*state.ValueError](err); !ok || stops != 1 {
+			t.Errorf("mirror behind %t: Clean = %v, %d stops; want a corrupt value and 1", behind, err, stops)
+		}
+		if b := tn.block(t); b.State != "Cleaning" || b.StateBootID != testUID {
+			t.Errorf("mirror behind %t: block %s of boot %s, want Cleaning of %s", behind, b.State, b.StateBootID, testUID)
+		}
+	}
+	for _, c := range []struct {
+		name string
+		row  int
+		run  func(*testNode) error
+	}{
+		{"round", 10, func(tn *testNode) error { return tn.reconcileRound(t.Context()) }},
+		{"round", 6, func(tn *testNode) error { return tn.reconcileRound(t.Context()) }},
+		{"start", 10, func(tn *testNode) error { return tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()) }},
+		{"isolation", 10, func(tn *testNode) error { return tn.isolate(t.Context(), tn.api.eo.DeepCopy(), nil, 10) }},
+	} {
+		tn := newStartNode(t)
+		if c.row == 10 {
+			tn, _ = isolating(t, 10)
+		} else if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil {
+			t.Fatal(err)
+		} else {
+			tn.api.put(v1alpha1.EndpointOwnershipStatus{}) // as never written
+		}
+		stops := 0
+		tn.Ledger.Stop = func(error) { stops++ }
+		tn.spoil(t, "", []byte("gen"))
+		if err := c.run(tn); err == nil || stops != 1 {
+			t.Errorf("%s on row %d = %v, %d stops; want an error and 1", c.name, c.row, err, stops)
+		}
+	}
+}
+
+// A value of state.db that does not open ends a node that runs, with an
+// Event and the exit status of a corrupt database. The next start archives
+// the database, and row 9 isolates every block.
+func TestRunEndsAtDamagedValue(t *testing.T) {
+	t.Parallel()
+	tn := newTestNode(t)
+	tn.api.eo = testEO()
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+	dir := t.TempDir()
+	r := startRunIn(t, tn, dir)
+	r.devices(t, 1)
+	r.spoil(t, "blocks", []byte(testBlock))
+	err := r.ended(t)
+	if _, ok := errors.AsType[*CorruptError](err); !ok {
+		t.Errorf("Run = %v, want a CorruptError", err)
+	}
+	if got := nodeEvents(t, r.kube, "StateCorrupt"); len(got) != 1 || !strings.Contains(got[0], testBlock) {
+		t.Errorf("StateCorrupt Events %q, want one naming the value of %s", got, testBlock)
+	}
+	startRunIn(t, tn, dir).archivedRow9(t, dir)
+}
+
+// Stored files that differ from their recorded SHA-256 end a start with an
+// error of its own: no verification finds them, so nothing is archived.
+func TestStartStoredFilesDiffer(t *testing.T) {
+	t.Parallel()
+	tn := newTestNode(t)
+	tn.api.eo = testEO()
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+	dir := t.TempDir()
+	r := startRunIn(t, tn, dir)
+	r.devices(t, 1)
+	if _, err := tn.prepare(t); err != nil {
+		t.Fatal(err)
+	}
+	err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+		return tx.ChangeBlock(testRecord, testBlock, func(b *state.BlockRecord) error { b.EndpointSHA256 = b.CDISHA256; return nil })
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.stop(); err != nil {
+		t.Fatal(err)
+	}
+	r = startRunIn(t, tn, dir)
+	err = r.ended(t)
+	if _, corrupt := errors.AsType[*CorruptError](err); err == nil || corrupt {
+		t.Errorf("Run = %v, want an error that is no CorruptError", err)
+	}
+	arch, _ := filepath.Glob(filepath.Join(dir, "archive", "*"))
+	if got := nodeEvents(t, r.kube, "StateCorrupt"); len(got) != 0 || len(arch) != 0 {
+		t.Errorf("StateCorrupt Events %q, archives %q; want none", got, arch)
+	}
+}
+
 // stopBeforeConflict starts the node in dir and stops it once it tried
 // to write a conflict, which the API server refuses.
 func stopBeforeConflict(t *testing.T, tn *testNode, dir string) {

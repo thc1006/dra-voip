@@ -23,6 +23,8 @@ import (
 	"hash/crc32"
 	"strconv"
 	"strings"
+
+	bolt "go.etcd.io/bbolt"
 )
 
 // An envelope is "DV", version, kind, payload version (2), encoding, 0,
@@ -100,6 +102,26 @@ func (e *ValueError) Error() string {
 		where[i] = strconv.Quote(string(b))
 	}
 	return fmt.Sprintf("%v value at %s: %s", e.Verdict, strings.Join(where, "/"), e.Reason)
+}
+
+// Damaged reports whether err is about a stored value of db that is
+// corrupt by itself, which the verification of a start finds too.
+func Damaged(db *bolt.DB, err error) bool {
+	ve, ok := errors.AsType[*ValueError](err)
+	if !ok || ve.Verdict != Corrupt || len(ve.Path) < 2 {
+		return false
+	}
+	path, key := ve.Path[:len(ve.Path)-1], ve.Path[len(ve.Path)-1]
+	err = View(db, func(l *LocalTx) error {
+		v := getValue(l.tx, path, key)
+		if v == nil {
+			return nil
+		}
+		_, _, err := Open(path, key, v)
+		return err
+	})
+	ve, ok = errors.AsType[*ValueError](err)
+	return ok && ve.Verdict == Corrupt
 }
 
 // Seal wraps payload in the envelope of the value at key in the buckets of

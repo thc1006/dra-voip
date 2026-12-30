@@ -84,7 +84,9 @@ func (n *Node) isolate(ctx context.Context, eo *v1alpha1.EndpointOwnership, bloc
 	err := n.Ledger.update(ctx, func(tx *ledgerTx) error {
 		events, moved, from = nil, nil, nil
 		at = n.Boottime()
-		if _, err := tx.tx.Gen(n.Record); err != nil {
+		if _, ok, err := tx.gen(); err != nil {
+			return err
+		} else if !ok {
 			if err := tx.tx.CreateRecord(n.Record, state.Gen{Incarnation: uint64(incarnation), FirstSeq: 1, NextSeq: 1}); err != nil {
 				return err
 			}

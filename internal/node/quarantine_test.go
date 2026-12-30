@@ -20,6 +20,7 @@ package node
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"maps"
@@ -586,11 +587,14 @@ func TestLaterQuarantineKeepsFirstReason(t *testing.T) {
 }
 
 // spoil changes the last byte, of the checksum, of the value at key in
-// bucket of testRecord.
+// bucket of testRecord, or in the record itself.
 func (tn *testNode) spoil(t *testing.T, bucket string, key []byte) {
 	t.Helper()
 	err := tn.Ledger.DB.Update(func(tx *bolt.Tx) error {
-		b := tx.Bucket([]byte("rec")).Bucket([]byte(testRecord)).Bucket([]byte(bucket))
+		b := tx.Bucket([]byte("rec")).Bucket([]byte(testRecord))
+		if bucket != "" {
+			b = b.Bucket([]byte(bucket))
+		}
 		v := slices.Clone(b.Get(key))
 		v[len(v)-1] ^= 0xff
 		return b.Put(key, v)
@@ -598,6 +602,26 @@ func (tn *testNode) spoil(t *testing.T, bucket string, key []byte) {
 	if err != nil {
 		t.Fatal(err)
 	}
+}
+
+// A quarantine that meets a corrupt tightening kills the relay and stops
+// the ledger, so that the next start isolates the block.
+func TestQuarantineStopsAtDamagedEntry(t *testing.T) {
+	tn, relay := startedRelay(t)
+	stops := 0
+	tn.Ledger.Stop = func(error) { stops++ }
+	next := tn.localGen(t) + 1
+	err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+		return tx.AddSync(testRecord, next, state.Change{Block: testBlock, ToState: "Retired", Reason: "Retire"})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tn.spoil(t, "sync", binary.BigEndian.AppendUint64(nil, next))
+	if err := tn.quarantine(t.Context(), testBlock, "Starting", "ForeignSocket"); err == nil || stops != 1 {
+		t.Errorf("quarantine = %v, %d stops; want an error and 1", err, stops)
+	}
+	checkKilled(t, relay)
 }
 
 // A block whose record does not read has its last relay killed, unless

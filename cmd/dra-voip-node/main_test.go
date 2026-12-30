@@ -24,6 +24,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/thc1006/dra-voip/internal/node"
 	"github.com/thc1006/dra-voip/internal/state"
 )
 
@@ -61,8 +62,8 @@ func TestUsage(t *testing.T) {
 	}
 }
 
-// A commit whose outcome is unknown and each verdict a start refuses have
-// an exit status of their own.
+// A commit whose outcome is unknown, each verdict a start refuses and a
+// corrupt value a node ends at have an exit status of their own.
 func TestExitStatus(t *testing.T) {
 	for _, c := range []struct {
 		err  error
@@ -74,6 +75,8 @@ func TestExitStatus(t *testing.T) {
 		{fmt.Errorf("start: %w", &state.RefusalError{Report: state.Report{Verdict: state.Unreadable}}), state.Unreadable.ExitCode()},
 		{&state.RefusalError{Report: state.Report{Verdict: state.Incomplete}}, state.Incomplete.ExitCode()},
 		{&state.RefusalError{Report: state.Report{Verdict: state.Foreign}}, state.Foreign.ExitCode()},
+		{fmt.Errorf("run: %w", &node.CorruptError{Err: &state.ValueError{Verdict: state.Corrupt}}), state.Corrupt.ExitCode()},
+		{&state.ValueError{Verdict: state.Corrupt}, 1},
 	} {
 		if got := exitStatus(c.err); got != c.want {
 			t.Errorf("exitStatus(%v) = %d, want %d", c.err, got, c.want)

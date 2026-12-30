@@ -44,7 +44,7 @@ func TestKillsRelayOutcomeUnknown(t *testing.T) {
 			tn, relay = isolating(t, row)
 		}
 		ctx, cancel := context.WithCancel(t.Context())
-		tn.Ledger.Stop = func(*state.CommitError) { cancel() }
+		tn.Ledger.Stop = func(error) { cancel() }
 		faultsIn(t)(fault.StoreCommitErrorAfter, 1)
 		var err error
 		if row == 0 {
@@ -69,7 +69,7 @@ func TestDrainReportConflictWhateverCommit(t *testing.T) {
 	for _, point := range []string{"frozen", fault.StoreCommitErrorBefore, fault.StoreCommitErrorAfter} {
 		tn, relay, epoch, report := drainReported(t)
 		pid := relay.Process.Pid
-		tn.Ledger.Stop = func(*state.CommitError) {}
+		tn.Ledger.Stop = func(error) {}
 		if point == "frozen" {
 			tn.Ledger.frozen = time.Now().Add(time.Hour)
 		} else {

@@ -428,9 +428,10 @@ func (n *Node) reconcileStart(ctx context.Context, eo *v1alpha1.EndpointOwnershi
 // writeID.
 func (n *Node) local(tx *ledgerTx, scan reconcile.Scan, w ids.WriteID) (reconcile.Local, error) {
 	l := reconcile.Local{MachineUUID: n.Reconcile.MachineUUID, Scan: scan}
-	// A record that is not there, or does not read, is left to
-	// initialize: CreateRecord refuses to write over one.
-	if g, err := tx.tx.Gen(n.Record); err == nil {
+	// A record that is not there is left to initialize.
+	if g, ok, err := tx.gen(); err != nil {
+		return l, err
+	} else if ok {
 		l.HasRecord = g.AckedGen > 0
 		l.Incarnation, l.LocalGen, l.AckedGen = int64(g.Incarnation), g.LocalGen, g.AckedGen
 		if l.OpenIntents, err = tx.Intents(); err != nil {

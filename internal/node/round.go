@@ -93,7 +93,8 @@ func (n *Node) judge(ctx context.Context) (eo *v1alpha1.EndpointOwnership, e rec
 	}
 	err = n.Ledger.view(func(tx *ledgerTx) (err error) { l, d, err = n.evaluate(tx, e); return err })
 	if err != nil {
-		return nil, e, l, d, err
+		// Only a write transaction stops the ledger at a corrupt value.
+		return nil, e, l, d, n.Ledger.update(ctx, func(*ledgerTx) error { return err })
 	}
 	n.notMine.Store(d.Row == 3)
 	return eo, e, l, d, nil

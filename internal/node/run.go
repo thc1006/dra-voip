@@ -100,7 +100,8 @@ type Config struct {
 // n carries the host probes and the directories; Run sets its record. A
 // row of the reconcile table the node does not handle ends Run with a
 // RowError, and a commit whose outcome is unknown with its
-// *state.CommitError, once the marker of the commit is written. Its last
+// *state.CommitError, once the marker of the commit is written. A corrupt
+// value in state.db ends it with a CorruptError. Its last
 // event is a stop event, with the error Run returns. Its first state.db
 // write migrates the database to this binary's schema.
 func Run(ctx context.Context, n *Node, cfg Config) (err error) {
@@ -177,18 +178,28 @@ func Run(ctx context.Context, n *Node, cfg Config) (err error) {
 	defer func() { _ = readyz.Close() }()
 	n.lostCommit = v.lostCommit
 	ctx, cancel := context.WithCancel(ctx)
-	var unknown atomic.Pointer[state.CommitError]
-	var handed atomic.Pointer[error] // why the handover ended Run
+	var stopErr atomic.Pointer[error] // what the ledger stopped on
+	var handed atomic.Pointer[error]  // why the handover ended Run
 	defer func() {
 		cancel()
 		err = endedBy(handed.Load(), err)
-		if ce := unknown.Load(); ce != nil {
-			err = ce
+		stopped := stopErr.Load()
+		if stopped == nil {
+			return
+		}
+		err = *stopped
+		if ve, ok := errors.AsType[*state.ValueError](err); ok {
+			err = &CorruptError{db.Path(), ve}
+			ectx, cancel := context.WithTimeout(context.WithoutCancel(ctx), reconcile.TAPI)
+			defer cancel()
+			n.kubeEvents.Send(ectx, corev1.EventTypeWarning, "StateCorrupt", db.Path(), err.Error())
 		}
 	}()
-	stop := func(ce *state.CommitError) {
-		unknown.Store(ce)
-		note(ce)
+	stop := func(err error) {
+		if ce, ok := errors.AsType[*state.CommitError](err); ok {
+			note(ce)
+		}
+		stopErr.Store(&err)
 		cancel()
 	}
 	// Root's and 0700, like the state directory.
