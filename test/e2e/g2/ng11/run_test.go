@@ -18,6 +18,7 @@ package ng11
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
@@ -27,8 +28,11 @@ import (
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
+
 	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
+	"github.com/thc1006/dra-voip/test/e2e/g2"
 	"github.com/thc1006/dra-voip/test/e2e/g2/gatefault"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
@@ -77,10 +81,30 @@ func runDir(t *testing.T, gone time.Duration, state string) string {
 		log.WriteString("end\n")
 	}
 	for name, s := range map[string]string{"x-call-id": m10CallA + "\n", "r-claim.json": `{"metadata":{"uid":"` + m10Claim + `"}}`,
-		"image/sbom.txt": "", "image/digest": "sha256:4c2c\n", "commit": "c0ffee\n", "dialogs.log": log.String()} {
+		"node.log": nodeLog(drained, drained.Add(time.Second), "Cleaning"), "image/sbom.txt": "", "image/digest": "sha256:4c2c\n", "commit": "c0ffee\n", "dialogs.log": log.String(),
+		"quarantines.json": `{"kind": "List", "items": []}`} {
 		must(os.WriteFile(filepath.Join(dir, name), []byte(s), 0o600))
 	}
 	return dir
+}
+
+// nodeLog is the log of dra-voip-node for a relay that began to drain 30 s
+// before drained, and whose block went from Draining to state to at moved.
+func nodeLog(drained, moved time.Time, to string) string {
+	var b strings.Builder
+	for i, e := range []struct {
+		at         time.Time
+		kind, data string
+	}{
+		{drained.Add(-time.Hour), "start", "{}"},
+		{drained.Add(-time.Minute), "epoch-ready", `{"block":"ep-1","epoch":"` + m10Epoch + `"}`},
+		{drained.Add(-30 * time.Second), "block-state", `{"block":"ep-1","from":"Serving","to":"Draining"}`},
+		{moved, "block-state", `{"block":"ep-1","from":"Draining","to":"` + to + `"}`},
+	} {
+		fmt.Fprintf(&b, "dravoip-event {\"seq\":%d,\"process\":\"P1\",\"bootID\":\"b1\",\"boottime\":%d,\"realtime\":%d,\"kind\":%q,\"data\":%s}\n",
+			i+1, i+1, e.at.UnixNano(), e.kind, e.data)
+	}
+	return b.String()
 }
 
 // closeAt moves the close of admission in dir's relay-R.log to d before
@@ -156,8 +180,8 @@ func TestJudge(t *testing.T) {
 					t.Errorf("%s %s %q, want %s %s", obs[i].Kind, obs[i].Result, obs[i].Reasons, kind, tc.result[i])
 				}
 			}
-			if len(obs) != 6 {
-				t.Errorf("%d observations, want also gatefault's two and ng11-image-files", len(obs))
+			if len(obs) != 9 {
+				t.Errorf("%d observations, want also ng11-block, ng11-node-log, ng11-quarantines, gatefault's two and ng11-image-files", len(obs))
 			}
 		})
 	}
@@ -166,11 +190,95 @@ func TestJudge(t *testing.T) {
 	}
 }
 
+// R's block must not go to Cleaning before the drain ended, in any variant.
+// A node.log that is empty or cut, or lacks events, voids the run, and hides
+// no early Cleaning that it has.
+func TestJudgeBlock(t *testing.T) {
+	edit := func(from, to string) func(string) string {
+		return func(log string) string { return strings.Replace(log, from, to, 1) }
+	}
+	for _, tc := range []struct {
+		name  string
+		after time.Duration // the move after the drain's end
+		to    string
+		mod   func(log string) string
+		want  string // of ng11-block and ng11-node-log
+		why   string
+	}{
+		{"after the drain", time.Second, "Cleaning", nil, "holds holds", ""},
+		{"during the drain", -27 * time.Second, "Cleaning", nil, "fail holds", "went to Cleaning at"},
+		{"as the drain ended", 0, "Cleaning", nil, "fail holds", "went to Cleaning at"},
+		{"quarantined", time.Second, "Quarantined", nil, "fail holds", "from Draining to Quarantined"},
+		{"quarantined, one broken line", time.Second, "Quarantined", func(log string) string {
+			return strings.Replace(log, "\n", "\ndravoip-event {\"seq\":\n", 1)
+		}, "fail void", "from Draining to Quarantined"},
+		{"empty", time.Second, "Cleaning", func(string) string { return "" }, "void void", "no epoch-ready"},
+		{"cut before the move", time.Second, "Cleaning", func(log string) string { return log[:strings.LastIndex(log, `"to"`)] }, "void void", "does not show"},
+		{"cut after an early move", -time.Second, "Cleaning", func(log string) string { return log + `dravoip-event {"seq":5` }, "fail void", "went to Cleaning at"},
+		{"an event lost", time.Second, "Cleaning", edit(`"seq":4`, `"seq":5`), "void holds", "lost the events"},
+		{"an event lost, an early move", -time.Second, "Cleaning", edit(`"seq":4`, `"seq":5`), "fail holds", "went to Cleaning at"},
+		{"started after R's Pod", time.Second, "Cleaning", func(log string) string { _, rest, _ := strings.Cut(log, "\n"); return rest }, "void void", "lost the events"},
+	} {
+		for _, judge := range []func(string) ([]g1.Observation, error){DeleteDelay, Early, Tombstone} {
+			dir := runDir(t, -30*time.Second, "3")
+			closeAt(t, dir, 28*time.Second)
+			relayLog, err := os.ReadFile(filepath.Join(dir, "relay-R.log"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			drained := gatefault.DrainedAt(relayLog, m10Epoch)
+			log := nodeLog(drained, drained.Add(tc.after), tc.to)
+			if tc.mod != nil {
+				log = tc.mod(log)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "node.log"), []byte(log), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			obs, err := judge(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			i := slices.IndexFunc(obs, func(o g1.Observation) bool { return o.Kind == "ng11-block" })
+			if got := fmt.Sprintf("%s %s", obs[i].Result, obs[i+1].Result); got != tc.want || !strings.Contains(fmt.Sprint(obs[i].Reasons), tc.why) {
+				t.Errorf("%s: ng11-block and %s: %s %q, want %s for %q", tc.name, obs[i+1].Kind, got, obs[i].Reasons, tc.want, tc.why)
+			}
+		}
+	}
+}
+
+// A BlockQuarantine of R's block fails the run. One of another block, or of
+// another node's, does not.
+func TestJudgeQuarantined(t *testing.T) {
+	for _, tc := range []struct{ kind, node, block, want string }{
+		{"List", "", "ep-1", "fail holds"}, {"", "", "ep-1", "fail void"}, {"List", "", "ep-2", "holds holds"},
+		{"List", "other", "ep-1", "holds holds"},
+	} {
+		dir := runDir(t, -30*time.Second, "3")
+		closeAt(t, dir, 28*time.Second)
+		var pod corev1.Pod
+		if err := g2.ReadJSON(dir, "relay-pod.json", &pod); err != nil {
+			t.Fatal(err)
+		}
+		list := fmt.Sprintf(`{"kind": %q, "items": [{"metadata": {"name": "q1"}, "spec": {"node": %q, "block": %q, "reason": "ForcedStop"}}]}`, tc.kind, cmp.Or(tc.node, pod.Spec.NodeName), tc.block)
+		if err := os.WriteFile(filepath.Join(dir, "quarantines.json"), []byte(list), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		obs, err := DeleteDelay(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := fmt.Sprintf("%s %s", obs[3].Result, obs[5].Result); obs[3].Kind != "ng11-block" || obs[5].Kind != "ng11-quarantines" || got != tc.want {
+			t.Errorf("%s: %s and %s: %s %q, want %s", list, obs[3].Kind, obs[5].Kind, got, obs[3].Reasons, tc.want)
+		}
+	}
+}
+
 // Without one of these files a call that outlives the drain still fails
 // the run, and a run without such a call is INVALID.
 func TestJudgeMissingFile(t *testing.T) {
 	for _, tc := range []struct{ file, void string }{
 		{"relay-pod.json", "ng11-image-files"}, {"image/sbom.txt", "ng11-image-files"}, {"r-claim.json", "ng11-dialogs"}, {"dialogs.log", "ng11-dialogs"},
+		{"node.log", "ng11-node-log"}, {"quarantines.json", "ng11-quarantines"}, {"relay-pod.json", "ng11-node-log"},
 	} {
 		for _, listed := range []bool{false, true} {
 			dir := runDir(t, -30*time.Second, "3")
@@ -191,8 +299,8 @@ func TestJudgeMissingFile(t *testing.T) {
 				t.Errorf("without %s, listed %v: %s %q, want %s", tc.file, listed, r.Verdict.Value, r.Verdict.Reasons, want)
 			}
 			i := slices.IndexFunc(obs, func(o g1.Observation) bool { return o.Kind == tc.void })
-			if i < 0 || obs[i].Result != "void" || strings.Contains(fmt.Sprint(obs[i].Reasons), dir) {
-				t.Errorf("without %s: observations %+v, want %s void without the directory's path", tc.file, obs, tc.void)
+			if i < 0 || obs[i].Result != "void" || !strings.Contains(fmt.Sprint(obs[i].Reasons), tc.file) || strings.Contains(fmt.Sprint(obs[i].Reasons), dir) {
+				t.Errorf("without %s: observations %+v, want %s void for it, without the directory's path", tc.file, obs, tc.void)
 			}
 		}
 	}

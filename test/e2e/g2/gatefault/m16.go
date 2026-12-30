@@ -363,23 +363,8 @@ func readKept(dir string) (Kept, error) {
 		}
 	}
 	k.Block, k.BlockErr = readWholeLine(filepath.Join(dir, "r-block"))
-	log, err := os.ReadFile(filepath.Join(dir, "node.log"))
-	if err != nil {
+	if k.Events, k.NodeCut, err = ReadNode(dir, pod); err != nil {
 		return Kept{}, err
-	}
-	k.NodeCut = g1.LogCut(log)
-	if k.NodeCut == nil {
-		if k.Events, err = g1.ReadEvents(bytes.NewReader(log)); err != nil {
-			return Kept{}, err
-		}
-		k.NodeCut = startsBefore(k.Events, pod.CreationTimestamp.Time)
-	} else {
-		// The cut can leave half an event: read the others line by line.
-		for line := range strings.Lines(string(log)) {
-			if evs, err := g1.ReadEvents(strings.NewReader(line + "\n")); err == nil {
-				k.Events = append(k.Events, evs...)
-			}
-		}
 	}
 	k.Quarantines, k.ListErr = readQuarantines(dir)
 	if k.Slices, err = g1.Watched[resourceapi.ResourceSlice](filepath.Join(dir, "slices-watch.json")); err != nil {
@@ -413,6 +398,27 @@ func readQuarantines(dir string) ([]v1alpha1.BlockQuarantine, error) {
 		err = errors.New(g0a.MaskText(dir, err.Error()))
 	}
 	return l, err
+}
+
+// ReadNode returns the events in dir's node.log, of dra-voip-node on the node
+// of R's Pod pod, and why they are not all since before pod was made.
+func ReadNode(dir string, pod corev1.Pod) (record []events.Event, cut, err error) {
+	log, err := os.ReadFile(filepath.Join(dir, "node.log"))
+	if err != nil {
+		return nil, nil, err
+	}
+	record, cut = g1.ReadEvents(bytes.NewReader(log))
+	if cut = cmp.Or(g1.LogCut(log), cut); cut == nil {
+		return record, startsBefore(record, pod.CreationTimestamp.Time), nil
+	}
+	// The cut can leave half an event: read the others line by line.
+	record = nil
+	for line := range strings.Lines(string(log)) {
+		if evs, err := g1.ReadEvents(strings.NewReader(line + "\n")); err == nil {
+			record = append(record, evs...)
+		}
+	}
+	return record, cut, nil
 }
 
 // startsBefore returns an error unless record, the events of a node log,

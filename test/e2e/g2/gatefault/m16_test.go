@@ -336,7 +336,8 @@ func TestKeptImage(t *testing.T) {
 // reuse-missed.txt or a window.json that is cut or has no end voids it.
 // window.json of the stored kind runs is written by hand, 181 s after
 // relay-4's block went to Serving. Without one of the other files M16
-// reads, or with an event in node.log that is not JSON, it returns an error.
+// reads it returns an error. An event in node.log that is not JSON voids
+// m16-quarantined, and hides no move of R's block.
 func TestM16KindRun(t *testing.T) {
 	for _, tc := range []struct {
 		name, file, old, new, ends, quarantined string
@@ -390,10 +391,13 @@ func TestM16KindRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(name, append(b, "dravoip-event {\"seq\":\n"...), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := M16(dir); err == nil {
-		t.Error("M16 with an event in node.log that is not JSON: no error")
+	const moved = `"from":"Serving","to":"`
+	for to, want := range map[string]string{"Quarantined": "m16-quarantined void", "Cleaning": "m16-quarantined fail"} {
+		if err := os.WriteFile(name, []byte("dravoip-event {\"seq\":\n"+strings.Replace(string(b), moved+"Quarantined", moved+to, 1)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if obs, err := M16(dir); err != nil || !slices.Contains(kinds(obs), want) {
+			t.Errorf("an event in node.log that is not JSON: %q, %v; want %s", kinds(obs), err, want)
+		}
 	}
 }

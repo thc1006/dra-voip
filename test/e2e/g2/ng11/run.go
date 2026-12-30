@@ -17,6 +17,7 @@ limitations under the License.
 package ng11
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
@@ -62,6 +63,10 @@ func judge(variant, dir string) ([]g1.Observation, error) {
 	}
 	var pod corev1.Pod
 	perr := g2.ReadJSON(dir, "relay-pod.json", &pod)
+	record, cut, nerr := gatefault.ReadNode(dir, pod)
+	quarantines, qerr := g2.ReadQuarantineList(dir, "quarantines.json")
+	obs = append(obs, block(epoch, pod.Spec.NodeName, record, quarantines, l.Drained),
+		read("ng11-node-log", dir, cmp.Or(perr, nerr, cut)), read("ng11-quarantines", dir, qerr))
 	common, err := gatefault.Common(dir, gatefault.Installed(pod))
 	return append(append(obs, common...), read("ng11-image-files", dir, errors.Join(perr, err))), nil
 }
