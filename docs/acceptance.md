@@ -85,7 +85,7 @@ describes.
 | [M09-MVP](cases/g2.md#m09-mvp) | G2 | No | lab | PENDING | | |
 | [M10](cases/g2.md#m10) | G2 | Yes | lab | PASS | [G2 baseline](baselines/g2.md#m10) | |
 | [M11](cases/g2.md#m11) | G2 | Yes | lab | PASS | [G2 baseline](baselines/g2.md#m11) | |
-| [M12](cases/g2.md#m12) | G2 | Yes | lab | PENDING | | |
+| [M12](cases/g2.md#m12) | G2 | Yes | lab | PASS | [G2 baseline](baselines/g2.md#m12) | |
 | [M13](cases/g2.md#m13) | G2 | Yes | lab | PASS | [G2 baseline](baselines/g2.md#m13) | |
 | [M14](cases/g2.md#m14) | G2 | Yes | lab | PASS | [G2 baseline](baselines/g2.md#m14) | |
 | [M15-MVP](cases/g2.md#m15-mvp) | G2 | No | lab | PASS | [G2 baseline](baselines/g2.md#m15-mvp) | |
