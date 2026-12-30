@@ -49,6 +49,9 @@ const confirmBudget = 25 * time.Second
 // barrierPoll is how often a draining relay checks the gate's barrier.
 const barrierPoll = time.Second
 
+// drainLogEvery is how often a draining relay logs its open calls.
+var drainLogEvery = time.Minute
+
 // rStop of the grace period is kept for the termination record and
 // RTPengine's stop, a guess until the lab measures it.
 const rStop = 30 * time.Second
@@ -298,12 +301,13 @@ func closeLogged(g *epochGate, epoch string, log *slog.Logger) {
 // awaitSeal sends ReportDraining, after st's report, until its OK and
 // checks the barrier of st's gate, every barrierPoll, until it holds and
 // the journal is sealed; it returns the seal and RTPengine's answer. It
-// also reports every statsEvery. Once the barrier holds, ReportDraining is
+// also reports every statsEvery and logs the open calls every
+// drainLogEvery. Once the barrier holds, ReportDraining is
 // not sent again: ReportDrainComplete records Draining too (design L514).
 // A barrier that fails ends the gate, through fail.
 func awaitSeal(ctx context.Context, st *statsReporter, limit int64, fail context.CancelCauseFunc, log *slog.Logger) (journal.Record, string, error) {
 	c, g, epoch := st.c, st.g, st.epoch
-	reported, next := false, time.Time{}
+	reported, next, logged := false, time.Time{}, time.Now()
 	for {
 		if now := time.Now(); !reported || !now.Before(next) {
 			st.report(ctx)
@@ -330,6 +334,11 @@ func awaitSeal(ctx context.Context, st *statsReporter, limit int64, fail context
 		}
 		if ok {
 			return seal, answer, nil
+		}
+		if now := time.Now(); now.Sub(logged) >= drainLogEvery {
+			calls, unanswered := g.openCalls()
+			log.Info("waiting for calls to end", "epoch", epoch, "calls", calls, "unanswered", unanswered)
+			logged = now
 		}
 		select {
 		case <-ctx.Done():

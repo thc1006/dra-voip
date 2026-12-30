@@ -2356,6 +2356,22 @@ func TestEpochGateBarrierLetsRequestsIn(t *testing.T) {
 	}
 }
 
+func TestOpenCalls(t *testing.T) {
+	ok := dict{{"result", "ok"}}
+	g := &epochGate{calls: map[string]*callState{
+		"ringing":      {offered: true, answering: true},
+		"answered":     {offered: true},
+		"not deleted":  {offered: true, deleted: dict{{"result", "error"}}},
+		"deleted":      {offered: true, answering: true, deleted: ok},
+		"gone":         {offered: true, answering: true, gone: true},
+		"only deleted": {deleted: ok},
+		"no offer":     {},
+	}}
+	if calls, unanswered := g.openCalls(); calls != 3 || unanswered != 1 {
+		t.Errorf("openCalls() = %d, %d, want 3, 1", calls, unanswered)
+	}
+}
+
 // A round whose list took longer than barrierHold still asks for one of
 // the calls the list missed.
 func TestEpochGateBarrierSlowList(t *testing.T) {

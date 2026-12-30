@@ -25,6 +25,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -288,11 +289,12 @@ func TestServeReportsStats(t *testing.T) {
 }
 
 // A draining relay reports its gate's totals every statsEvery, and once
-// more after the seal, with a delete answered during the drain.
+// more after the seal, with a delete answered during the drain. It logs the
+// open calls every drainLogEvery.
 func TestServeReportsStatsInDrain(t *testing.T) {
-	old := statsEvery
-	t.Cleanup(func() { statsEvery = old })
-	statsEvery = 10 * time.Millisecond
+	oldStats, oldLog := statsEvery, drainLogEvery
+	t.Cleanup(func() { statsEvery, drainLogEvery = oldStats, oldLog })
+	statsEvery, drainLogEvery = 10*time.Millisecond, 2*time.Second
 	c, l := rawNode(t, 2)
 	authorized := call(c, authority.Request{Op: authority.OpAuthorizeStart})
 	conn, r := acceptRaw(t, l)
@@ -301,7 +303,8 @@ func TestServeReportsStatsInDrain(t *testing.T) {
 		t.Fatal(err)
 	}
 	g, j := udp(t), newJournal(t, filepath.Join(t.TempDir(), "journal"), 1<<20)
-	_, done := serveGate(t, t.Context(), c, demoEndpoint(t), g, j, io.Discard)
+	var log syncBuffer
+	_, done := serveGate(t, t.Context(), c, demoEndpoint(t), g, j, &log)
 	if err := conn.SetReadDeadline(time.Now().Add(20 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
@@ -336,6 +339,21 @@ func TestServeReportsStatsInDrain(t *testing.T) {
 	// The open call holds the barrier.
 	if req := next(); req.Op != authority.OpReportStats {
 		t.Fatalf("request %+v while draining, want ReportStats", req)
+	}
+	// A report comes each barrierPoll, and a line with every second one.
+	line := regexp.MustCompile(`time=(\S+) level=INFO msg="waiting for calls to end" epoch=` + epoch + ` calls=1 unanswered=1\n`)
+	var lines [][]string
+	for n := 0; len(lines) < 2; n++ {
+		if n == 10 {
+			t.Fatalf("no two lines %s in %d reports, log:\n%s", line, n, log.String())
+		}
+		next()
+		lines = line.FindAllStringSubmatch(log.String(), 2)
+	}
+	first, err1 := time.Parse(time.RFC3339, lines[0][1])
+	second, err2 := time.Parse(time.RFC3339, lines[1][1])
+	if gap := second.Sub(first); err1 != nil || err2 != nil || gap < drainLogEvery-barrierPoll/2 {
+		t.Errorf("lines %v apart (%v, %v), want %v", gap, err1, err2, drainLogEvery)
 	}
 	send(t, g, withKey(withKey(offer, "command", "delete"), "dra-request-id", "r2"))
 	var last authority.Request
