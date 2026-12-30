@@ -82,7 +82,8 @@ type Reader struct {
 // bind collides with, from a dump of those sockets only. An incomplete
 // answer is asked again for each half of the range, unless it shows a live
 // socket and r.Every is false. One for a single port is completed by the
-// full dump.
+// full dump, and one without a live socket is Complete only if the port is
+// free.
 func (r Reader) Occupied(ctx context.Context, bind netip.Addr, p Proto, first, last uint16) (Scan, error) {
 	d, err := r.Ports(ctx, p, bind, first, last)
 	if err != nil {
@@ -99,7 +100,13 @@ func (r Reader) Occupied(ctx context.Context, bind netip.Addr, p Proto, first, l
 		}
 		// A socket that either dump shows counts.
 		d = Dump{Sockets: slices.Concat(d.Sockets, full.Sockets), Complete: full.Complete}
-		return Occupied(d, bind, p, first, last), nil
+		s = Occupied(d, bind, p, first, last)
+		if s.Complete && len(s.Live) == 0 {
+			if s.Complete, err = free(ctx, p, bind, first); err != nil {
+				return Scan{}, fmt.Errorf("scan of port %d: %w", first, err)
+			}
+		}
+		return s, nil
 	case len(s.Live) > 0 && !r.Every:
 		return s, nil
 	}

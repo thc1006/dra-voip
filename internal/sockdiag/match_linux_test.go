@@ -280,3 +280,62 @@ func TestReaderOccupied(t *testing.T) {
 		}
 	}
 }
+
+// bound binds a socket of p to addr, on a port the kernel picks, then sets
+// SO_REUSEADDR on it. It returns the port.
+func bound(t *testing.T, p Proto, addr string) uint16 {
+	t.Helper()
+	typ, a := unix.SOCK_DGRAM, netip.MustParseAddr(addr)
+	if p == TCP {
+		typ = unix.SOCK_STREAM
+	}
+	family, sa := unix.AF_INET6, unix.Sockaddr(&unix.SockaddrInet6{Addr: a.As16()})
+	if a.Is4() {
+		family, sa = unix.AF_INET, &unix.SockaddrInet4{Addr: a.As4()}
+	}
+	fd, err := unix.Socket(family, typ|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = unix.Close(fd) })
+	if err := unix.Bind(fd, sa); err != nil {
+		t.Fatal(err)
+	}
+	if err := unix.SetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_REUSEADDR, 1); err != nil {
+		t.Fatal(err)
+	}
+	if sa, err = unix.Getsockname(fd); err != nil {
+		t.Fatal(err)
+	}
+	if sa, ok := sa.(*unix.SockaddrInet4); ok {
+		return uint16(sa.Port)
+	}
+	return uint16(sa.(*unix.SockaddrInet6).Port)
+}
+
+// One port whose answers show no live socket is free only if none is bound
+// to an address that collides. The check leaves the port free.
+func TestReaderOccupiedChecksPort(t *testing.T) {
+	requireModules(t, "inet_diag", "udp_diag", "tcp_diag")
+	r := Reader{
+		All:   func(context.Context, Proto) (Dump, error) { return Dump{Complete: true}, nil },
+		Ports: func(context.Context, Proto, netip.Addr, uint16, uint16) (Dump, error) { return Dump{}, nil },
+	}
+	for addr, free := range map[string]bool{
+		row.String():             false,
+		"::ffff:" + row.String(): false,
+		"0.0.0.0":                false,
+		"::":                     false,
+		"127.77.0.2":             true,
+	} {
+		for _, p := range []Proto{UDP, TCP} {
+			port := bound(t, p, addr)
+			for range 2 {
+				s, err := r.Occupied(t.Context(), row, p, port, port)
+				if ok, retry := s.Grantable(); err != nil || ok != free || retry == free || s.Clear() != free {
+					t.Errorf("proto %d, %s bound: free %t, retry %t, clear %t, %v; want free %t", p, addr, ok, retry, s.Clear(), err, free)
+				}
+			}
+		}
+	}
+}
