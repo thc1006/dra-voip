@@ -51,7 +51,9 @@ var clearable = []string{"Prepared", "Cleaning", "Cooling"}
 // One whose check may still pass, as after an incomplete socket scan, is
 // left for the next round.
 func (n *Node) AnswerHolderReleases(ctx context.Context, kube kubernetes.Interface) error {
-	l, err := n.HolderReleases.List(ctx, metav1.ListOptions{})
+	lctx, cancel := context.WithTimeout(ctx, reconcile.TAPI)
+	l, err := n.HolderReleases.List(lctx, metav1.ListOptions{})
+	cancel()
 	if err != nil {
 		return fmt.Errorf("list HolderReleases: %w", err)
 	}

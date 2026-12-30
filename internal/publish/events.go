@@ -25,6 +25,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	corev1client "k8s.io/client-go/kubernetes/typed/core/v1"
+
+	"github.com/thc1006/dra-voip/internal/reconcile"
 )
 
 // NodeEvents creates Events about a Node in namespace default, each
@@ -43,9 +45,9 @@ func NewNodeEvents(client corev1client.EventsGetter, node string) *NodeEvents {
 }
 
 // Send creates an Event of type typ with reason and message, unless one
-// with reason and subject went out less than a minute ago. It logs a
-// failure to create it, and reports whether the Event went out, now or
-// then.
+// with reason and subject went out less than a minute ago. It gives the
+// API server up to TAPI and logs a failure to create it, and reports
+// whether the Event went out, now or then.
 func (e *NodeEvents) Send(ctx context.Context, typ, reason, subject, message string) bool {
 	key := reason + "/" + subject
 	e.mu.Lock()
@@ -64,6 +66,8 @@ func (e *NodeEvents) Send(ctx context.Context, typ, reason, subject, message str
 		Source:         corev1.EventSource{Component: "dra-voip-node", Host: e.node},
 		FirstTimestamp: now, LastTimestamp: now, Count: 1,
 	}
+	ctx, cancel := context.WithTimeout(ctx, reconcile.TAPI)
+	defer cancel()
 	if _, err := e.client.Events(metav1.NamespaceDefault).Create(ctx, ev, metav1.CreateOptions{}); err != nil {
 		slog.Warn("event not recorded", "reason", reason, "err", err)
 		// A failed Event may go again.
