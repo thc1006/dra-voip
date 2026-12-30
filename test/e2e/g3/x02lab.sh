@@ -55,10 +55,11 @@ sockets() {
 }
 # look prints relay-1's sessions and the block's sockets as JSON.
 look() {
-  local s u
+  local s u at
   s=$(sessions) || return
   u=$(sockets) || return
-  jq -nc --arg at "$(date -u +%FT%T.%3NZ)" --argjson step "$n" --argjson s "$s" --argjson u "$u" \
+  at=$(date -u +%FT%T.%N)
+  jq -nc --arg at "${at:0:23}Z" --argjson step "$n" --argjson s "$s" --argjson u "$u" \
     '{at: $at, step: $step, sessions: $s, mediaSockets: $u}' | tee -a "$out/looks.jsonl"
 }
 
