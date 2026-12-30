@@ -369,6 +369,9 @@ func TestLabOpsG2Images(t *testing.T) {
 					return "", errors.New("crictl: empty container ID"), true
 				}
 				name, _, _ := strings.Cut(id, "-")
+				if want := map[string]string{"kamailio": "cp", "relay": "worker-a"}[name]; where != want {
+					t.Errorf("%s: %s inspected on %s, want its node %s", tc.name, id, where, want)
+				}
 				uid := map[string]string{"kamailio": "k1", "relay": "r1"}[name]
 				if strings.HasPrefix(id, "relay-2") {
 					uid = "r2"
@@ -419,6 +422,21 @@ func TestRunPodsOneWorker(t *testing.T) {
 	pods, bad := labOps{d}.runPods(t.Context())
 	if len(pods) != 1 || !slices.Equal(bad, []string{"no Pod of relay relay-1-set-1101"}) {
 		t.Errorf("runPods() = %d Pods, problems %q; want relay-1's Pod and no Pod of relay-1-set-1101", len(pods), bad)
+	}
+}
+
+// Of the Pods that are no relay's, only the chart's Kamailio is the run's.
+func TestRunPodsKamailio(t *testing.T) {
+	f := newLabFake(t)
+	f.answer = func(_ string, argv []string) (string, error, bool) {
+		return `{"items":[{"metadata":{"name":"kam-1","namespace":"kamailio","labels":{"app.kubernetes.io/name":"kamailio"}},"spec":{"nodeName":"cp"}},
+			{"metadata":{"name":"job","namespace":"kamailio","labels":{"app.kubernetes.io/name":"job"}},"spec":{"nodeName":"cp"}},
+			{"metadata":{"name":"kam-2","namespace":"other","labels":{"app.kubernetes.io/name":"kamailio"}},"spec":{"nodeName":"cp"}}]}`, nil, strings.HasSuffix(strings.Join(argv, " "), "get pods -A -o json")
+	}
+	d := testDeps(t, f)
+	d.G2, d.Topology.Relays = true, nil
+	if pods, bad := (labOps{d}).runPods(t.Context()); len(pods) != 1 || pods[0].vm != "cp" || !strings.Contains(string(pods[0].json), "kam-1") || len(bad) > 0 {
+		t.Errorf("runPods() = %+v, problems %q; want kam-1 alone", pods, bad)
 	}
 }
 
