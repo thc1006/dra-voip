@@ -17,6 +17,7 @@ limitations under the License.
 package pjlog_test
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -145,6 +146,32 @@ func TestJBRestarts(t *testing.T) {
 	want := []time.Time{utc("2026-12-05T12:00:04.001Z")}
 	if !slices.EqualFunc(got, want, time.Time.Equal) {
 		t.Errorf("JBRestarts = %v, want %v", got, want)
+	}
+}
+
+func TestJBDiscards(t *testing.T) {
+	const other = "strm0x7f5710099bb8"
+	start := line("12:00:01.234", strm, '!', 0, "Resetting jitter buffer in stream playback start")
+	summary := func(sender string, discard int) string {
+		return line("12:00:21.001", sender, ' ', 1, "JB summary:") +
+			"  size=44/eff=44 prefetch=16 level=10\n  delay (min/max/avg/dev)=380/500/453/25 ms\n" +
+			"  burst (min/max/avg/dev)=2/14/3/2 frames\n" + fmt.Sprintf("  lost=38 discard=%d empty=31\n", discard)
+	}
+	for _, tc := range []struct {
+		name, log string
+		want      int
+	}{
+		{"its summary", start + summary(strm, 6), 6},
+		{"after another stream's", start + summary(other, 9) + summary(strm, 6), 6},
+		{"a later stream at its address", start + summary(strm, 6) + summary(strm, 9), 6},
+		{"only another stream's", start + summary(other, 9), 0},
+		{"before its playback start", summary(strm, 6) + start, 0},
+		{"no playback start", summary(strm, 6), 0},
+		{"no summary", start, 0},
+	} {
+		if got := pjlog.JBDiscards(parse(t, tc.log)); got != tc.want {
+			t.Errorf("%s: %d, want %d", tc.name, got, tc.want)
+		}
 	}
 }
 

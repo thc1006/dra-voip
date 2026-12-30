@@ -20,6 +20,7 @@ import (
 	"errors"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -111,6 +112,25 @@ func JBRestarts(lines []Line) []time.Time {
 		}
 	}
 	return out
+}
+
+// jbDiscard is the discard count of a jitter buffer's summary (jbuf.c L769 to L782).
+var jbDiscard = regexp.MustCompile(`^JB summary:\n(?:.*\n)*  lost=\d+ discard=(\d+) empty=\d+$`)
+
+// JBDiscards returns how many 10 ms frames the jitter buffer of the stream
+// W0 reads discarded, by its first summary, or 0 without one.
+func JBDiscards(lines []Line) int {
+	start := slices.IndexFunc(lines, func(l Line) bool { return l.Text == playbackStart })
+	if start < 0 {
+		return 0
+	}
+	for _, l := range lines[start:] {
+		if m := jbDiscard.FindStringSubmatch(l.Text); m != nil && l.Sender == lines[start].Sender {
+			n, _ := strconv.Atoi(m[1])
+			return n
+		}
+	}
+	return 0
 }
 
 // FrameLost returns the first line in which a stream conceals a lost
