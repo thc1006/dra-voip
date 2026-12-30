@@ -5,6 +5,9 @@ the chart values `node.metricsPort` and `controller.metricsPort` are set; both
 are 0, off, by default. dra-voip-node listens on its Node's address, the Pod's
 `status.hostIP`, and never on all addresses, so the planner's inventory must
 list that address and port under the node's `metrics` for its collision check.
+dra-voip-node itself compares the listener only with its blocks: an Available or
+new block that needs the same address and TCP port is not published and gets a
+`BlockNotPublished` Event.
 voip-controller listens on its Pod's IP, `status.podIP`. Both refuse a
 wildcard address such as `:8080` or `0.0.0.0:8080`. The Services
 `dra-voip-node-metrics`, headless with one endpoint per node, and

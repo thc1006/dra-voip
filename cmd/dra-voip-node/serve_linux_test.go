@@ -48,6 +48,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/sockdiag"
 	"github.com/thc1006/dra-voip/internal/state"
 	"github.com/thc1006/dra-voip/internal/state/statetest"
+	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
 // TestMain serves `state`, as run does: the node verifies state.db in a
@@ -236,7 +237,9 @@ func TestMetricsServed(t *testing.T) {
 		defer func() { _ = l.Close() }()
 	}
 	var scraped string
-	newHost = func(options, *node.Node) (node.Config, error) {
+	var listeners []endpoint.HostListener
+	newHost = func(_ options, n *node.Node) (node.Config, error) {
+		listeners = n.Metrics
 		resp, err := http.Get("http://" + addr + "/metrics")
 		if err != nil {
 			return node.Config{}, err
@@ -250,6 +253,9 @@ func TestMetricsServed(t *testing.T) {
 	code := run([]string{"--node-name=worker-a", "--witness-source=none", "--managed-namespaces=voip-demo", "--metrics-address=" + addr}, &bytes.Buffer{}, &stderr)
 	if code != 1 || !strings.Contains(stderr.String(), "no cluster") || !strings.Contains(scraped, "\ngo_goroutines ") {
 		t.Errorf("run = %d, %q, scraped %d bytes; want 1, no cluster and the Go metrics served during the start", code, &stderr, len(scraped))
+	}
+	if len(listeners) != 1 || listeners[0].String() != "metrics TCP "+addr {
+		t.Errorf("the node's metrics listeners %v, want TCP %s", listeners, addr)
 	}
 	if c, err := net.Dial("tcp", addr); err == nil {
 		_ = c.Close()

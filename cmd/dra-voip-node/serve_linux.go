@@ -60,11 +60,13 @@ func serve(ctx context.Context, o options, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
+	n := &node.Node{NodeName: o.node, RelayUID: authority.RelayUID, Namespaces: o.namespaces}
 	if o.metrics.IsValid() {
 		l, err := listen(o.metrics, "metrics")
 		if err != nil {
 			return err
 		}
+		n.Metrics = []endpoint.HostListener{{Name: "metrics", Transport: "TCP", BindIP: o.metrics.Addr(), Port: o.metrics.Port()}}
 		mctx, cancel := context.WithCancel(ctx)
 		var served sync.WaitGroup
 		served.Go(func() {
@@ -77,7 +79,6 @@ func serve(ctx context.Context, o options, stdout io.Writer) error {
 			served.Wait()
 		}()
 	}
-	n := &node.Node{NodeName: o.node, RelayUID: authority.RelayUID, Namespaces: o.namespaces}
 	cfg, err := newHost(o, n)
 	if err != nil {
 		return err
