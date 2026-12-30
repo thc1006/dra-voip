@@ -581,10 +581,85 @@ func TestLaterQuarantineKeepsFirstReason(t *testing.T) {
 		if err := tn.WatchEpochs(t.Context()); err != nil || tn.reason(t) != first || tn.ended(t, epoch) != first {
 			t.Errorf("%v, reason %s, end %s; want both %s", err, tn.reason(t), tn.ended(t, epoch), first)
 		}
+		if len(tn.bqs.objs) != 1 {
+			t.Errorf("%s: %d BlockQuarantines, want 1", first, len(tn.bqs.objs))
+		}
 		for _, bq := range tn.bqs.objs {
 			if bq.Spec.Reason != first {
 				t.Errorf("BlockQuarantine for %s, want %s", bq.Spec.Reason, first)
 			}
+		}
+	}
+}
+
+// A relay's end recorded again, after its block went on to Cleaning, stores
+// the quarantine that was not stored.
+func TestRelayEndAgainStoresQuarantine(t *testing.T) {
+	tn, _ := startedRelay(t)
+	epoch := tn.block(t).Epoch
+	if err := tn.relayEnded(t.Context(), epoch); err != nil || tn.block(t).State != "Cleaning" {
+		t.Fatalf("end: %v, block %s; want Cleaning", err, tn.block(t).State)
+	}
+	tn.unstored = map[string]string{testBlock: "ForeignSocket"}
+	if err := tn.relayEnded(t.Context(), epoch); err != nil || tn.block(t).State != "Quarantined" || tn.reason(t) != "ForeignSocket" {
+		t.Errorf("end again: %v, block %s for %s; want Quarantined for ForeignSocket", err, tn.block(t).State, tn.reason(t))
+	}
+}
+
+// The end of an earlier epoch's relay leaves the reason kept for the block.
+func TestOldRelayEndLeavesReason(t *testing.T) {
+	tn, _ := startedRelay(t)
+	epoch := tn.block(t).Epoch
+	if err := tn.relayEnded(t.Context(), epoch); err != nil {
+		t.Fatal(err)
+	}
+	err := tn.Ledger.update(t.Context(), func(tx *ledgerTx) error {
+		return tn.Node.addEpoch(tx, reconcile.Body{Block: testBlock, ClaimUID: otherUID, Epoch: ids.EpochID{9}, CallerBootID: testUID})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tn.unstored = map[string]string{testBlock: "ForeignSocket"}
+	if err := tn.relayEnded(t.Context(), epoch); err != nil || tn.unstored[testBlock] != "ForeignSocket" {
+		t.Errorf("old end: %v, reason kept %q; want ForeignSocket", err, tn.unstored[testBlock])
+	}
+}
+
+// A quarantine that was not stored is stored later, once, for its first
+// reason, whatever state without a relay the block is in. The block can
+// retire then.
+func TestRetryQuarantines(t *testing.T) {
+	for _, st := range []string{"Available", "Prepared", "Cleaning", "Cooling"} {
+		tn := newTestNode(t)
+		tn.setBlock(t, st, false)
+		tn.Ledger.frozen = time.Now().Add(time.Hour)
+		for _, reason := range []string{"ForeignSocket", "SharedClaim"} {
+			if err := tn.quarantine(t.Context(), testBlock, st, reason); !errors.Is(err, reconcile.ErrRetry) {
+				t.Fatalf("%s: quarantine for %s: %v, want ErrRetry", st, reason, err)
+			}
+		}
+		if err := tn.RetryQuarantines(t.Context()); !errors.Is(err, reconcile.ErrRetry) {
+			t.Errorf("%s: retry while commits fail: %v, want ErrRetry", st, err)
+		}
+		tn.Ledger.frozen = time.Time{}
+		for range 2 {
+			if err := tn.RetryQuarantines(t.Context()); err != nil {
+				t.Errorf("%s: %v", st, err)
+			}
+		}
+		if got := tn.block(t).State; got != "Quarantined" || len(tn.bqs.objs) != 1 {
+			t.Errorf("%s: block %s, %d BlockQuarantines; want Quarantined, 1", st, got, len(tn.bqs.objs))
+		}
+		for _, bq := range tn.bqs.objs {
+			if s := bq.Spec; s.Reason != "ForeignSocket" || s.BlockState != st {
+				t.Errorf("BlockQuarantine for %s from %s, want ForeignSocket from %s", s.Reason, s.BlockState, st)
+			}
+		}
+		if err := tn.Node.retire(t.Context(), testBlock, "Quarantined", false); err != nil || tn.block(t).State != "Retired" {
+			t.Errorf("%s: retire: %v, block %s; want Retired", st, err, tn.block(t).State)
+		}
+		if err := tn.RetryQuarantines(t.Context()); err != nil || tn.block(t).State != "Retired" {
+			t.Errorf("%s: retry once retired: %v, block %s; want Retired", st, err, tn.block(t).State)
 		}
 	}
 }
