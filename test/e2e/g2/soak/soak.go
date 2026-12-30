@@ -35,6 +35,7 @@ import (
 // thing that no fault may break.
 func Judge(dir string) []g1.Observation {
 	return []g1.Observation{
+		observe("soak-one-owner", dir, oneOwner),
 		observe("soak-settled", dir, settled),
 	}
 }

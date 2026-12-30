@@ -30,6 +30,11 @@ var noon = time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
 // files are the text files of a run directory, by path.
 type files map[string]string
 
+// replace returns a change of the first old in file name to new.
+func replace(name, old, new string) func(files) {
+	return func(f files) { f[name] = strings.Replace(f[name], old, new, 1) }
+}
+
 func remove(name string) func(files) { return func(f files) { delete(f, name) } }
 
 // goodRun is a run in which relays u1 and u2 had block b1 one after the
@@ -37,7 +42,7 @@ func remove(name string) func(files) { return func(f files) { delete(f, name) } 
 // added.
 func goodRun(t *testing.T) files {
 	f := files{"stuck.txt": "", "rounds.jsonl": `{"round":1,"fault":"pod-delete","start":"2026-12-17T12:00:00Z","struck":"2026-12-17T12:00:01Z"}` + "\n"}
-	for _, add := range []func(*testing.T, files){} {
+	for _, add := range []func(*testing.T, files){ownerFiles} {
 		add(t, f)
 	}
 	return f
