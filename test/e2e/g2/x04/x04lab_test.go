@@ -714,6 +714,9 @@ func TestX04RowsMissed(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(out, "missed.txt")); ok || err == nil {
 			t.Errorf("%s with the Pod's log unreadable: ok %t, missed.txt %v; want a failure", script, ok, err)
 		}
+		if again, _ := filepath.Glob(filepath.Join(out, "*-again.log*")); len(again) > 0 {
+			t.Errorf("%s with the Pod's log unreadable left %q", script, again)
+		}
 	}
 	// The second Pod's log comes first in the glob, its events later.
 	_, _, ok := driver(t, `row_1; printf '%s\n' 'dravoip-event {"kind": "block-state", "boottime": 9, "data": {"block": "b-relay-a", "to": "Available"}}' >"$out/node-worker-a-a.log"

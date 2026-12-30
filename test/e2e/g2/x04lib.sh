@@ -105,7 +105,7 @@ node_seen() {
   local p
   ! try_await "$cap" seen "$@" || return 0
   p=$(node_pod worker-a) || fail "worker-a has no Pod of dra-voip-node"
-  kc logs -n dra-voip-system "$p" >"$out/node-worker-a-${p#pod/}-again.log" || fail "the log of $p cannot be read"
+  keep "$out/node-worker-a-${p#pod/}-again.log" kc logs -n dra-voip-system "$p" || fail "the log of $p cannot be read"
   seen "$@"
 }
 
