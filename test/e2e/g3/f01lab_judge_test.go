@@ -89,7 +89,7 @@ func writeF01Lab(t *testing.T, dir string) []capture.UDP {
 		"node-worker-a.log":     labEvents(t, "b1", "5 Starting Serving", "21 Serving Quarantined"),
 		"node-worker-b.log":     labEvents(t, "b2", "6 Starting Serving"),
 		"relayepochs.json":      `{"items": [{"spec": {"claimUID": "u1"}, "status": {"node": {"endReason": "UnplannedEnd"}}}]}`,
-		"blockquarantines.json": `{"items": [{"spec": {"block": "b1", "reason": "UnplannedEnd"}}]}`,
+		"blockquarantines.json": `{"kind": "List", "items": [{"spec": {"block": "b1", "reason": "UnplannedEnd"}}]}`,
 		"pods-watch.json":       pod(relayA("p1", corev1.PodFailed, &corev1.ContainerStateTerminated{ExitCode: 1, Message: "rtpengine exited: signal: killed"})),
 	}
 	set := func(s float64, version, spec string) string {
@@ -168,7 +168,8 @@ func TestF01LabJudge(t *testing.T) {
 			writeFile(t, filepath.Join(dir, "node-worker-a.log"), labEvents(t, "b1", "5 Starting Serving", "21 Serving Cleaning"))
 			writeFile(t, filepath.Join(dir, "blockquarantines.json"), "{")
 		}, want: with("f01-block-end", "fail")},
-		{name: "no BlockQuarantine", edit: file("blockquarantines.json", `{"items": []}`), want: with("f01-block-end", "fail")},
+		{name: "no BlockQuarantine", edit: file("blockquarantines.json", `{"kind": "List", "items": []}`), want: with("f01-block-end", "fail")},
+		{name: "quarantines without items", edit: file("blockquarantines.json", "{}"), want: with("f01-block-end", "void")},
 		{name: "quarantines not read", edit: file("blockquarantines.json", "{"), want: with("f01-block-end", "void")},
 		{name: "epochs not read", edit: file("relayepochs.json", ""), want: noRecord(with("f01-block-end", "void"))},
 		{name: "another end reason", edit: file("relayepochs.json", `{"items": [{"spec": {"claimUID": "u1"}, "status": {"node": {"endReason": "PlannedEnd"}}}]}`), want: with("f01-block-end", "fail")},
@@ -213,7 +214,7 @@ func TestF01LabNoKillVerdict(t *testing.T) {
 		writeFile(t, filepath.Join(dir, "pods-watch.json"), at(21).Format(time.RFC3339Nano)+" "+string(running)+"\n")
 		writeFile(t, filepath.Join(dir, "kill.json"), fmt.Sprintf(`{"alive": false, "at": %d}`, at(20.05).UnixNano()))
 		writeFile(t, filepath.Join(dir, "node-worker-a.log"), labEvents(t, "b1", "5 Starting Serving"))
-		writeFile(t, filepath.Join(dir, "blockquarantines.json"), `{"items": []}`)
+		writeFile(t, filepath.Join(dir, "blockquarantines.json"), `{"kind": "List", "items": []}`)
 		if tc.file != "" {
 			writeFile(t, filepath.Join(dir, tc.file), tc.s)
 		}

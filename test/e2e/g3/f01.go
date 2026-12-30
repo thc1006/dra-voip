@@ -383,7 +383,7 @@ func F01(dir string) ([]g1.Observation, error) {
 	var epochs v1alpha1.RelayEpochList
 	var quarantines v1alpha1.BlockQuarantineList
 	k.Unread.Note("relayepochs-after.json", readJSON(filepath.Join(dir, "relayepochs-after.json"), &epochs))
-	k.Unread.Note("blockquarantines.json", readJSON(filepath.Join(dir, "blockquarantines.json"), &quarantines))
+	k.Unread.Note("blockquarantines.json", readList(filepath.Join(dir, "blockquarantines.json"), &quarantines))
 	k.Quarantines = quarantines.Items
 	uid, a, err := allocatedBlock(filepath.Join(dir, "claim-a.json"))
 	k.Unread.Note("claim-a.json", err)
