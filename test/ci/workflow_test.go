@@ -130,9 +130,10 @@ func TestAllKindLegs(t *testing.T) {
 	}
 }
 
-// One g1-kind leg runs on the oldest Kubernetes the chart allows, from a
-// node image pinned by digest that a step of the leg records for TestG1.
-func TestKindFloorLeg(t *testing.T) {
+// floorNode matches kind's node image, by digest, of the oldest Kubernetes
+// the chart allows.
+func floorNode(t *testing.T) *regexp.Regexp {
+	t.Helper()
 	b, err := os.ReadFile("../../deployments/helm/dra-voip/Chart.yaml")
 	if err != nil {
 		t.Fatal(err)
@@ -142,7 +143,13 @@ func TestKindFloorLeg(t *testing.T) {
 		t.Fatal("Chart.yaml has no kubeVersion floor")
 	}
 	// Podman on the kind runners resolves no short names.
-	pinned := regexp.MustCompile(`^docker\.io/kindest/node:v` + regexp.QuoteMeta(string(m[1])) + `@sha256:[0-9a-f]{64}$`)
+	return regexp.MustCompile(`^docker\.io/kindest/node:v` + regexp.QuoteMeta(string(m[1])) + `@sha256:[0-9a-f]{64}$`)
+}
+
+// One g1-kind leg runs on the oldest Kubernetes the chart allows, from a
+// node image pinned by digest that a step of the leg records for TestG1.
+func TestKindFloorLeg(t *testing.T) {
+	pinned := floorNode(t)
 	j := load(t, "e2e-kind.yml").Jobs["g1-kind"]
 	floor := false
 	for _, l := range j.Strategy.Matrix.Include {
@@ -1842,6 +1849,51 @@ func TestG2PathLists(t *testing.T) {
 				t.Errorf("%s: case %q is no script in test/e2e/g2: %v", file, c, err)
 			}
 		}
+	}
+}
+
+// Every night path also runs on the oldest Kubernetes the chart allows, whose
+// node image g2-path-check pulls and records where the demo looks for it.
+func TestG2FloorNode(t *testing.T) {
+	floor := load(t, "nightly-kind.yml").Jobs["g2-floor"]
+	node, _ := floor.With["node"].(string)
+	if pinned := floorNode(t); floor.Uses != "./.github/workflows/g2-path-check.yml" || floor.With["cases"] != "path" || !pinned.MatchString(node) {
+		t.Errorf("g2-floor: uses %q with %v, want g2-path-check.yml, case path and a node image matching %s", floor.Uses, floor.With, pinned)
+	}
+	j := load(t, "g2-path-check.yml").Jobs["path"]
+	const build, pull = "Build the kind node image", "Pull the kind node image"
+	ifs := map[string]string{}
+	for _, s := range j.Steps {
+		ifs[s.Name] = s.If
+		if s.Name == pull && s.Env["NODE"] != "${{ inputs.node }}" {
+			t.Errorf("step %q: NODE %q, want the input node", pull, s.Env["NODE"])
+		}
+		// A night's two calls share a run, whose artifact names are unique.
+		if name, _ := s.With["name"].(string); strings.HasPrefix(s.Uses, "actions/upload-artifact@") &&
+			!strings.HasPrefix(name, "g2-path${{ inputs.node && '-floor' }}-") {
+			t.Errorf("step %q uploads %q, the same name with and without a node", s.Name, name)
+		}
+	}
+	if ifs[build] != "${{ !inputs.node }}" || ifs[pull] != "inputs.node" {
+		t.Errorf("step %q if %q, step %q if %q; want one of them for each value of node", build, ifs[build], pull, ifs[pull])
+	}
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "hack"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "hack/pull-image.sh"), []byte("#!/bin/bash\n[[ \"$*\" == \"docker $NODE\" ]]\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", "docker() { echo sha256:ab12; }\n"+step(t, j, pull))
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "NODE="+node)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("step %q: %v; output: %s", pull, err, out)
+	}
+	var got struct{ Image, ImageID string }
+	b, err := os.ReadFile(filepath.Join(dir, "_output/kind-node/node-image.json"))
+	if err := errors.Join(err, json.Unmarshal(b, &got)); err != nil || got.Image != node || got.ImageID != "ab12" {
+		t.Errorf("node-image.json %s (%v), want image %s and imageID ab12", b, err, node)
 	}
 }
 

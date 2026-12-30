@@ -11,8 +11,8 @@ The chart's `kubeVersion` is `>= 1.37.0-0`
 ([Chart.yaml](../deployments/helm/dra-voip/Chart.yaml)), so Helm refuses to install it on
 an older cluster. On 1.37 the `DRADeviceTaints` feature gate must stay on, as it is by
 default ([README.md](../README.md#scope-and-assumptions)). The kind tests in CI run
-Kubernetes v1.38.0, and two of them, [K02](cases/g1.md#k02) and [K03](cases/g1.md#k03),
-also run on v1.37.0.
+Kubernetes v1.38.0, and three of them, [K02](cases/g1.md#k02), [K03](cases/g1.md#k03)
+and G2's [path](cases/g2.md#path), also run on v1.37.0.
 
 ## A call ends with its relay
 

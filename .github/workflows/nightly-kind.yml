@@ -152,6 +152,18 @@ jobs:
       seed: ${{ needs.seed.outputs.seed }}
       cases: control forcestop activedrain transfer m04/m04
 
+  # path on the oldest Kubernetes the chart allows, with the node image that
+  # kind v0.33.0 publishes; e2e-kind.yml's K02 K03 leg pins the same one.
+  g2-floor:
+    needs: seed
+    permissions:
+      contents: read
+    uses: ./.github/workflows/g2-path-check.yml # zizmor: ignore[self-repository]
+    with:
+      seed: ${{ needs.seed.outputs.seed }}
+      cases: path
+      node: docker.io/kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
+
   # Runs TestAddressPartitions, which make test skips and no other job runs.
   address-partitions:
     runs-on: ubuntu-24.04
