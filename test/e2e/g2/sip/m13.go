@@ -120,7 +120,7 @@ func byeFirst(lines []SIPLine, sent bool, end time.Time) error {
 		if lines[i].Status != 0 {
 			what = "answer to the BYE"
 		}
-		return fmt.Errorf("the %s at %s came before %s", what, lines[i].At.Format(time.TimeOnly), end.Format(time.TimeOnly))
+		return fmt.Errorf("the %s at %s came before %s", what, lines[i].At.Format("15:04:05.000"), end.Format("15:04:05.000"))
 	}
 	return nil
 }
