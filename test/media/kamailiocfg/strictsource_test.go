@@ -32,14 +32,14 @@ import (
 	"github.com/thc1006/dra-voip/test/media/g0a"
 )
 
-// strict is cfg with WITH_STRICT_SOURCE defined, as the chart runs it.
+// strict is cfg with WITH_STRICT_SOURCE and WITH_PORT_LATCHING defined.
 func strict(cfg []byte) []byte {
-	return append([]byte("#!define WITH_STRICT_SOURCE\n"), cfg...)
+	return append([]byte("#!define WITH_STRICT_SOURCE\n#!define WITH_PORT_LATCHING\n"), cfg...)
 }
 
-// With WITH_STRICT_SOURCE, every offer and answer of a call sets
-// strict-source, a re-INVITE's and a restore's too, beside WITH_SRTP's or
-// WITH_DTLS's flags; without it none does.
+// With WITH_STRICT_SOURCE and WITH_PORT_LATCHING, every offer and answer of
+// a call sets strict-source and port-latching, a re-INVITE's and a restore's
+// too, beside WITH_SRTP's or WITH_DTLS's flags; without them none does.
 func TestG2StrictSource(t *testing.T) {
 	t.Parallel()
 	for _, v := range []struct {
@@ -69,8 +69,8 @@ func TestG2StrictSource(t *testing.T) {
 				t.Fatalf("second re-INVITE: final response %d, want the callee's 488", m.Status)
 			}
 			for _, what := range []string{"offer", "answer", "re-INVITE's offer", "its answer", "rejected offer", "restore's offer", "restore's answer"} {
-				if req := recv(t, b.got, what); bytes.Contains(req, []byte("13:strict-source")) != v.want || !bytes.Contains(req, []byte(v.also)) {
-					t.Errorf("%s: want strict-source %v and %q:\n%s", what, v.want, v.also, req)
+				if req := recv(t, b.got, what); bytes.Contains(req, []byte("13:strict-source13:port-latching")) != v.want || !bytes.Contains(req, []byte(v.also)) {
+					t.Errorf("%s: want strict-source and port-latching %v and %q:\n%s", what, v.want, v.also, req)
 				}
 			}
 		})
@@ -106,17 +106,17 @@ func TestG2RestoreRecordedFlags(t *testing.T) {
 	}
 }
 
-// ng sends r an offer or answer of call with sdp and flags, and returns
-// where the SDP of its reply sends audio.
+// ng sends r an offer, a re-offer within the dialog or an answer of call with
+// sdp and flags, and returns where the SDP of its reply sends audio.
 func (r *rtpengine) ng(t *testing.T, command, call, sdp string, flags ...string) *net.UDPAddr {
 	t.Helper()
 	b := func(s string) string { return strconv.Itoa(len(s)) + ":" + s }
-	req := b("command") + b(command) + b("call-id") + b(call) + b("from-tag") + b("caller") + b("sdp") + b(sdp) + b("flags") + "l"
+	req := b("command") + b(strings.TrimPrefix(command, "re-")) + b("call-id") + b(call) + b("from-tag") + b("caller") + b("sdp") + b(sdp) + b("flags") + "l"
 	for _, f := range flags {
 		req += b(f)
 	}
 	req += "e"
-	if command == "answer" {
+	if command != "offer" {
 		req += b("to-tag") + b("callee")
 	}
 	c, err := net.Dial("udp4", netip.AddrPortFrom(r.IP, r.NGPort).String())
@@ -125,7 +125,7 @@ func (r *rtpengine) ng(t *testing.T, command, call, sdp string, flags ...string)
 	}
 	defer func() { _ = c.Close() }()
 	// RTPengine answers a cookie it has seen from its cache.
-	if _, err := fmt.Fprintf(c, "%s-%s d%se", call, command, req); err != nil {
+	if _, err := fmt.Fprintf(c, "%d d%se", time.Now().UnixNano(), req); err != nil {
 		t.Fatal(err)
 	}
 	buf := make([]byte, 4096)

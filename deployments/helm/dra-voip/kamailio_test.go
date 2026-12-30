@@ -360,6 +360,7 @@ func TestKamailioStrictSourceOff(t *testing.T) {
 // a boolean, and every define of g2.cfg has a value.
 func TestKamailioDefines(t *testing.T) {
 	defines := map[string]string{
+		"portLatching":   "WITH_PORT_LATCHING",
 		"rollback":       "WITH_ROLLBACK",
 		"codecChange":    "WITH_CODEC_CHANGE",
 		"fork":           "WITH_FORK",

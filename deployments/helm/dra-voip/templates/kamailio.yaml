@@ -11,7 +11,7 @@
 {{- if not .uaList }}
 {{- fail "kamailio.uaList: list the UAs' addresses" }}
 {{- end }}
-{{- range $k := list "strictSource" "rollback" "codecChange" "fork" "natAlias" "srtp" "dtls" "updateRefresh" "intermediaries" }}
+{{- range $k := list "strictSource" "portLatching" "rollback" "codecChange" "fork" "natAlias" "srtp" "dtls" "updateRefresh" "intermediaries" }}
 {{- include "dra-voip.checkBool" (list (print "kamailio." $k) (index $.Values.kamailio $k)) }}
 {{- end }}
 {{- if and .srtp .dtls }}
@@ -234,6 +234,10 @@ spec:
             {{- if .Values.kamailio.strictSource }}
             - -A
             - WITH_STRICT_SOURCE
+            {{- end }}
+            {{- if .Values.kamailio.portLatching }}
+            - -A
+            - WITH_PORT_LATCHING
             {{- end }}
             {{- if .Values.kamailio.rollback }}
             - -A

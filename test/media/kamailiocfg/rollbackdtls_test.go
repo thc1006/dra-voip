@@ -39,16 +39,16 @@ import (
 	"github.com/thc1006/dra-voip/test/media/wav"
 )
 
-// With WITH_DTLS, the SRTP of two pjsuas goes on both ways, and the relay
-// keeps as many media sockets, after a 488 to the caller's hold and after a
-// later re-INVITE that succeeds, with WITH_ROLLBACK and without. The test logs
-// the DTLS datagrams and does not judge them.
+// With WITH_DTLS and the flags of strict, the SRTP of two pjsuas goes on both
+// ways, and the relay keeps as many media sockets, after a 488 to the caller's
+// hold and after a later re-INVITE that succeeds, with WITH_ROLLBACK and
+// without. The test logs the DTLS datagrams and does not judge them.
 func TestG2RollbackDTLS(t *testing.T) {
 	for name, define := range map[string]string{"rollback": "#!define WITH_ROLLBACK\n", "restore": ""} {
 		t.Run(name, func(t *testing.T) {
 			r := startRTPengine(t, g0a.RTPengine263Image)
 			gate := startGate(t, r, "claim-1")
-			k := startCfg(t, append([]byte(define), dtlsCfg...), uaList,
+			k := startCfg(t, strict(append([]byte(define), dtlsCfg...)), uaList,
 				fmt.Sprintf("INSERT INTO rtpengine (setid, url) VALUES (1, 'udp:%s');\n", gate.LocalAddr()))
 			k.open(map[int]string{1: "1:1:claim-1:" + gateEpoch})
 			call := map[string]*between{"ua-a": newBetween(t, k.sip, r.Relay), "ua-b": newBetween(t, k.sip, r.Relay)}
