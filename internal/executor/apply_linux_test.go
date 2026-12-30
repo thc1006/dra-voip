@@ -25,6 +25,7 @@ import (
 	"strings"
 	"testing"
 
+	"golang.org/x/sys/unix"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
@@ -63,6 +64,12 @@ func applier(t *testing.T) (*Executor, *fakeCtl, *fakeAPI) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = e.Close() })
+	e.connect = func(member string) error {
+		if ctl.cut[member] {
+			return unix.ENETUNREACH
+		}
+		return nil
+	}
 	store(t, e, Record{Term: 3, TermUID: "uid-1", Incarnation: "tok-1"})
 	return e, ctl, api
 }
@@ -259,6 +266,52 @@ func TestApplyReloads(t *testing.T) {
 	ctl.calls = nil
 	if err := e.Apply(t.Context(), 7); err != nil || reloads() != 1 {
 		t.Errorf("Apply after a failed reload: %v after %d reloads, want 1", err, reloads())
+	}
+}
+
+// TestApplyUnconnected checks that a set whose member the host cannot
+// connect to is refused until it can, and that the sets added beside and
+// after it are loaded.
+func TestApplyUnconnected(t *testing.T) {
+	e, ctl, api := applier(t)
+	inventory := func(id int32) {
+		name := fmt.Sprintf("set-%d", id)
+		api.sets[name] = &v1alpha1.SetAuthority{ObjectMeta: metav1.ObjectMeta{Name: name},
+			Spec: v1alpha1.SetAuthoritySpec{SetID: id, Member: fmt.Sprintf("udp:10.0.0.%d:2223", id), Revision: 1}}
+	}
+	inventory(8)
+	inventory(9)
+	ctl.cut = map[string]bool{"udp:10.0.0.8:2223": true}
+	if err := e.Apply(t.Context(), 8); !errors.Is(err, errRefused) || !errors.Is(err, unix.ENETUNREACH) || len(ctl.writes()) != 0 {
+		t.Errorf("Apply of set 8: %v, writes %q; want a refusal with the cause, and no write", err, ctl.writes())
+	}
+	for _, id := range []int32{9, 10} {
+		inventory(id)
+		if err := errors.Join(e.Apply(t.Context(), id), e.Reenable(t.Context(), sets(t, api))); err != nil {
+			t.Errorf("set %d: %v", id, err)
+		}
+	}
+	if len(ctl.nodes) != 3 || api.sets["set-8"].Status.ReadBack == "Matched" {
+		t.Errorf("Kamailio %+v, set 8's status %+v; want sets 7, 9 and 10", ctl.nodes, api.sets["set-8"].Status)
+	}
+	// The row of a set that Kamailio holds is written back all the same.
+	ctl.cut["udp:10.0.0.9:2223"] = true
+	ctl.db.rows = slices.DeleteFunc(ctl.db.rows, func(r Row) bool { return r.SetID == 9 })
+	if err := e.Reenable(t.Context(), sets(t, api)); err != nil || len(ctl.db.rows) != 3 {
+		t.Errorf("Reenable: %v, set database %+v; want the rows of sets 7, 9 and 10", err, ctl.db.rows)
+	}
+	ctl.cut = nil
+	if err := e.Apply(t.Context(), 8); err != nil || len(ctl.nodes) != 4 {
+		t.Errorf("Apply once connect succeeds: %v, Kamailio %+v; want sets 7 to 10", err, ctl.nodes)
+	}
+}
+
+func TestConnectUDP(t *testing.T) {
+	for member, ok := range map[string]bool{"udp:127.0.0.1:2223": true, "udp:255.255.255.255:2223": false, "udp:300.0.0.1:2223": false,
+		"udp:127.0.0.1": false, "udp:[::1]:2223": false, "127.0.0.1:2223": false} {
+		if err := connectUDP(member); (err == nil) != ok {
+			t.Errorf("connectUDP(%q): %v, want success %t", member, err, ok)
+		}
 	}
 }
 
