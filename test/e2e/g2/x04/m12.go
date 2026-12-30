@@ -18,10 +18,10 @@ package x04
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -108,27 +108,27 @@ func JudgeM12(dir string) ([]g1.Observation, error) {
 // got, empty when none came.
 type replay struct{ Sent, Reply []byte }
 
-// readReplays reads ngsend's record at path up to what does not parse, none
-// if it does not exist.
+// readReplays reads ngsend's record at path, none if it does not exist. It
+// leaves out a line that does not parse and returns the first one's error.
 func readReplays(path string) ([]replay, error) {
-	f, err := os.Open(path)
+	b, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = f.Close() }() // read-only
 	var rs []replay
-	for d := json.NewDecoder(f); ; {
+	var bad error
+	for line := range bytes.Lines(b) {
 		var r replay
-		if err := d.Decode(&r); errors.Is(err, io.EOF) {
-			return rs, nil
-		} else if err != nil {
-			return rs, fmt.Errorf("replies.jsonl: %w", err)
+		if err := json.Unmarshal(line, &r); err != nil {
+			bad = cmp.Or(bad, fmt.Errorf("replies.jsonl: %w", err))
+			continue
 		}
 		rs = append(rs, r)
 	}
+	return rs, bad
 }
 
 // notReplayed returns the first Call-ID of ids that no request of rs has,
