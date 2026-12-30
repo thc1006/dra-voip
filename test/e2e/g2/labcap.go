@@ -58,12 +58,17 @@ func CaptureHoles(dir, name string, st capture.Stats) (g0a.CaptureRecord, []stri
 	return cr, why
 }
 
-// backendCookie is the form of the cookies RTPengine gets: the gate's,
-// after the ping that the relay sends on the same connection first.
-var backendCookie = regexp.MustCompile(`^(ping|[0-9a-f]{32}-[0-9]+)$`)
+// backendCookie is the form of the cookies that may come to RTPengine: the
+// gate's, after the ping that the relay sends on the same connection first.
+// kamailioCookie is the form of Kamailio's own, which a gate replaces.
+var (
+	backendCookie  = regexp.MustCompile(`^(ping|[0-9a-f]{32}-[0-9]+|[0-9]+_[0-9]+)$`)
+	kamailioCookie = regexp.MustCompile(`^[0-9]+_[0-9]+$`)
+)
 
 // BackendRequests returns the NG messages to block's backend port that
-// worker-a's capture has, by time, and an error for each part it lacks.
+// worker-a's capture has, by time, and an error for each part it lacks
+// and each message with a cookie of Kamailio's own.
 func BackendRequests(dir, block string) (reqs []ngstream.Message, errs []error) {
 	var eos v1alpha1.EndpointOwnershipList
 	if err := ReadJSON(dir, "endpointownerships.json", &eos); err != nil {
@@ -101,6 +106,11 @@ func BackendRequests(dir, block string) (reqs []ngstream.Message, errs []error) 
 			for _, d := range dirs {
 				if d.Skipped > 0 || d.Cut > 0 {
 					errs = append(errs, fmt.Errorf("%d bytes from %v to %v are of no NG message", d.Skipped+d.Cut, d.Src, d.Dst))
+				}
+				for _, m := range d.Messages {
+					if kamailioCookie.MatchString(m.Cookie) {
+						errs = append(errs, fmt.Errorf("a message from %v to %v has the cookie %q, which no gate gives", d.Src, d.Dst, m.Cookie))
+					}
 				}
 				reqs = append(reqs, d.Messages...)
 			}

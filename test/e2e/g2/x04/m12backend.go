@@ -25,6 +25,7 @@ import (
 	"github.com/thc1006/dra-voip/test/e2e/g2"
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/ngstream"
 )
 
 // backendClean judges m12-backend-clean on what came to block's backend
@@ -55,7 +56,7 @@ func backendClean(dir, block, call, oldEpoch string, rs []replay) g1.Observation
 	for _, m := range reqs {
 		cmd, _ := m.Value["command"].(string)
 		old := strings.HasPrefix(m.Cookie, oldEpoch+"-")
-		handedOver = handedOver || !old && m.Cookie != "ping"
+		handedOver = handedOver || !old && ngstream.GateCookie.MatchString(m.Cookie)
 		switch {
 		case old && !handedOver, !old && (cmd == "ping" || cmd == "list"):
 		case !old && m.Value["call-id"] == call:
