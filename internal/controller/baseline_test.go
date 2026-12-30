@@ -20,6 +20,7 @@ package controller
 
 import (
 	"context"
+	"maps"
 	"path"
 	"reflect"
 	"strings"
@@ -27,6 +28,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	k8stesting "k8s.io/client-go/testing"
@@ -86,7 +88,9 @@ func TestBaselineRelays(t *testing.T) {
 	block := func(name string) v1alpha1.BlockEntry { return v1alpha1.BlockEntry{Name: name, Authority: "baseline"} }
 	other := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "relay-9", Namespace: "voip-ns2", Annotations: map[string]string{endpoint.BlockAnnotation: "a1"}}}
 	c := cluster(ledger(nil), other)
-	r := NewRelays(c, relaysOf(map[string]string{"relay-1": "worker-a", "relay-2": "worker-a,worker-b", "relay-3": "worker-a"}), images, new(events).warn, quiet)
+	withRequests := images
+	withRequests.Resources.Requests = corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("128Mi")}
+	r := NewRelays(c, relaysOf(map[string]string{"relay-1": "worker-a", "relay-2": "worker-a,worker-b", "relay-3": "worker-a"}), withRequests, new(events).warn, quiet)
 	r.Records = inventory{record("worker-a", block("a1"), block("a2")), record("worker-b", block("b1"))}
 	r.pods = map[string]cache.Store{"voip-ns2": nil} // the other managed namespace
 	err := r.sync(t.Context(), "voip-ns1")
@@ -113,6 +117,9 @@ func TestBaselineRelays(t *testing.T) {
 		relay := p.Spec.Containers[0]
 		if g := p.Spec.SchedulingGates; len(g) != 1 || g[0].Name != endpoint.GrantGate || p.Spec.ResourceClaims != nil || relay.Resources.Claims != nil {
 			t.Errorf("%s has gates %v and claims %v, %v, want one gate and no claim", name, g, p.Spec.ResourceClaims, relay.Resources.Claims)
+		}
+		if got, want := relay.Resources.Requests, withRequests.Resources.Requests; !maps.Equal(got, want) {
+			t.Errorf("%s requests %v, want %v", name, got, want)
 		}
 		// The relay gets the two directories that a claim's CDI spec mounts.
 		got := map[string]string{}

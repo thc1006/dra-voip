@@ -70,6 +70,9 @@ type RelayPod struct {
 	// TolerationSeconds is how long the Pods stay on a node that is not
 	// ready or cannot be reached before Kubernetes deletes them.
 	TolerationSeconds int64
+	// Resources are those of the container that runs RTPengine; its claim is
+	// added to them.
+	Resources corev1.ResourceRequirements
 }
 
 // pod is relay name in namespace ns, on one of nodes if any.
@@ -89,6 +92,8 @@ func (p RelayPod) pod(ns, name string, nodes []string, admittedBy string) *corev
 		run = append(run, "--accept-rtpengine-version="+p.AcceptRTPengine)
 	}
 	bin := corev1.VolumeMount{Name: "voip-relay", MountPath: path.Dir(relayBin)}
+	res := p.Resources
+	res.Claims = []corev1.ResourceClaim{{Name: requestName}}
 	sc := &corev1.SecurityContext{AllowPrivilegeEscalation: new(false), Capabilities: &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}}}
 	pod := &corev1.Pod{
 		// Cluster autoscalers do not evict a relay Pod to scale a node down.
@@ -107,7 +112,7 @@ func (p RelayPod) pod(ns, name string, nodes []string, admittedBy string) *corev
 			InitContainers: []corev1.Container{{Name: "install", Image: p.RelayImage, Command: []string{"voip-relay", "install", relayBin},
 				VolumeMounts: []corev1.VolumeMount{bin}, SecurityContext: sc}},
 			Containers: []corev1.Container{{Name: relayContainer, Image: p.RTPengineImage, Command: run,
-				Resources:       corev1.ResourceRequirements{Claims: []corev1.ResourceClaim{{Name: requestName}}},
+				Resources:       res,
 				VolumeMounts:    []corev1.VolumeMount{bin, {Name: "run", MountPath: relayRunDir}},
 				ReadinessProbe:  &corev1.Probe{ProbeHandler: corev1.ProbeHandler{Exec: &corev1.ExecAction{Command: []string{relayBin, "probe"}}}, PeriodSeconds: 2},
 				SecurityContext: sc}},
