@@ -1062,6 +1062,28 @@ func TestReconcileStartRow11(t *testing.T) {
 	}
 }
 
+// A start takes on the generation of a CAS that came after its intent was
+// abandoned (row 11), also when the record retires its address.
+func TestStartAbandonedCASAhead(t *testing.T) {
+	for _, retired := range []bool{false, true} {
+		tn := newServedNode(t)
+		in := reconcile.Intent{TxnID: ids.TxnID{1}, Kind: reconcile.AddBlock, Body: reconcile.Body{Block: testBlock, ToState: "Available"}}
+		if err := tn.Ledger.Update(func(tx reconcile.Tx) error { return errors.Join(tx.WriteIntent(in), tx.Abandon(in.TxnID)) }); err != nil {
+			t.Fatal(err)
+		}
+		eo := tn.record()
+		eo.Spec.Retired = retired
+		eo.Status.Generation, eo.Status.TxnID = 2, in.TxnID.String()
+		tn.restore(eo)
+		if err := tn.reconcileStart(t.Context(), tn.record()); err != nil {
+			t.Errorf("retired %t: %v", retired, err)
+		}
+		if g, err := tn.gen(t); err != nil || g.LocalGen != 2 || g.AckedGen != 2 {
+			t.Errorf("retired %t: generations %+v, %v; want both 2", retired, g, err)
+		}
+	}
+}
+
 // reboot moves tn to boot otherUID with nonce 10, after boot testUID with
 // nonce 9, which wrote the record.
 func (tn *testNode) reboot(t *testing.T) {

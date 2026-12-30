@@ -286,8 +286,9 @@ func (e *RowError) Error() string {
 // which is frozen otherwise, row 3 then refuses the record, row 11 goes
 // on to row 12 or 14, and row 12 is the normal case, where the first start
 // of a boot writes its bootNonce once the intents an earlier boot left are
-// abandoned, as rows 8 and 14 write the record back. A round without a
-// conclusion is retried.
+// abandoned, as rows 8 and 14 write the record back. The record of a
+// retired address stays frozen and goes on to rows 8, 12 and 14 as well. A
+// round without a conclusion is retried.
 func (n *Node) reconcileStart(ctx context.Context, eo *v1alpha1.EndpointOwnership) error {
 	blocks, err := specBlocks(eo)
 	if err != nil {
@@ -332,15 +333,12 @@ func (n *Node) reconcileStart(ctx context.Context, eo *v1alpha1.EndpointOwnershi
 				return err
 			}
 		}
-		switch {
-		case d.Row == 11 && d.Then == 12:
-			// A CAS that came after its intent was abandoned: the larger
-			// generations, without its relaxation.
-			return tx.SetGens(max(l.LocalGen, e.Generation), max(l.AckedGen, e.Generation))
-		case d.Row == 12:
-			return tx.SetGens(l.LocalGen, e.Generation)
+		if cmp.Or(d.Then, d.Row) != 12 {
+			return nil
 		}
-		return nil
+		// The record is ahead of localGen when a CAS came after its intent
+		// was abandoned (row 11): its relaxation is left out.
+		return tx.SetGens(max(l.LocalGen, e.Generation), max(l.AckedGen, e.Generation))
 	})
 	if err == nil && (archived || d.Row == 7) {
 		// The history whose last commit was lost is left behind.
@@ -349,6 +347,9 @@ func (n *Node) reconcileStart(ctx context.Context, eo *v1alpha1.EndpointOwnershi
 	if err == nil {
 		n.frozen.Store(frozen(d))
 		n.notMine.Store(d.Row == 3)
+		if d.Row == 1 {
+			slog.Warn("record frozen: its address is retired", "record", n.Record)
+		}
 	}
 	switch {
 	case err != nil:
@@ -621,7 +622,8 @@ func (n *Node) complete(ctx context.Context, in reconcile.Intent) error {
 // the node's incarnation (design L423, L429). Until then no relaxation or
 // sync passes its base check. It adds the Retired blocks that
 // status.retiredBlocks lacks. On any other row, or with an intent open, it
-// writes nothing.
+// writes nothing. The record of a retired address is written too, as each
+// of its blocks is listed like any other Retired one, and stays frozen.
 func (n *Node) writeBack(ctx context.Context) error {
 	gctx, cancel := context.WithTimeout(ctx, reconcile.TAPI)
 	eo, _, err := n.Reconcile.External.Get(gctx, n.Record)

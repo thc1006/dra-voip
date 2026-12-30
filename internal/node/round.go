@@ -125,8 +125,8 @@ func (n *Node) isolateStale(ctx context.Context) (bool, error) {
 	return true, n.isolateRow(ctx, eo, d)
 }
 
-// frozen reports whether d freezes the record: rows 1, 2, 4 and 14, and 8
-// until its write-back (design L416, L417, L419, L423, L429).
+// frozen reports whether d freezes the record: rows 1, 2 and 4, and 8 and
+// 14 until their write-back (design L416, L417, L419, L423, L429).
 func frozen(d reconcile.Decision) bool {
-	return slices.Contains([]int{1, 2, 4, 8, 14}, cmp.Or(d.Then, d.Row))
+	return d.Row == 1 || slices.Contains([]int{2, 4, 8, 14}, cmp.Or(d.Then, d.Row))
 }
