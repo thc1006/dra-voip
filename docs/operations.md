@@ -500,7 +500,14 @@ its own for another port of the address.
 
 If proxies are listed as a network, no other network line may share an address with it without
 the tag. A user agent inside it needs a line in the same group, with mask 32; Kamailio may
-not reach any other. As with any change to the list, restart Kamailio afterwards.
+not reach any other.
+
+Kamailio does not tell the ports of an address apart if a line of group 2 for every port has
+it. The chart then refuses a user agent on another port of a proxy's address. On such an
+address, a user agent's own line inside a group 1 network with the tag needs port 0, or the
+network's port.
+
+As with any change to the list, restart Kamailio afterwards.
 
 ## Clearing a claim that kubelet never unprepares
 

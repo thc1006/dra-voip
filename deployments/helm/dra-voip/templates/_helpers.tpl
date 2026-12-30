@@ -193,6 +193,7 @@ lines for an address before networks.
 {{- $proxies := list -}}
 {{- $uas := list -}}
 {{- $own := dict -}}
+{{- $every := list -}}
 {{- range $text := splitList "\n" . -}}
 {{- $l := trim (regexReplaceAll "#.*" $text "") -}}
 {{- if $l -}}
@@ -206,6 +207,9 @@ lines for an address before networks.
 {{- $size := 1 -}}
 {{- range until (sub 32 (atoi (index $n 2)) | int) -}}{{- $size = mul $size 2 -}}{{- end -}}
 {{- $line := dict "text" $text "group" (index $n 0) "address" (index $n 1) "ip" $ip "size" $size "port" (index $n 3) -}}
+{{- if and (eq $line.group "2") (eq $line.port "0") -}}
+{{- $every = append $every $line -}}
+{{- end -}}
 {{- if hasSuffix "proxy" $l -}}
 {{- $proxies = append $proxies $line -}}
 {{- $_ := set $own (join " " $n) true -}}
@@ -233,6 +237,14 @@ lines for an address before networks.
 {{- fail (printf "kamailio.uaList: %q needs the tag proxy too, as %q has it" $u.text $p.text) -}}
 {{- else if not (hasKey $own $want) -}}
 {{- fail (printf "kamailio.uaList: the network of %q has the address of %q: add the line %q" $u.text $p.text (print $want " proxy")) -}}
+{{- end -}}
+{{- end -}}
+{{- /* An address in group 2 is known without its port, so its ports must not differ on the tag. */ -}}
+{{- if and (eq $p.group "1") (eq $u.size 1) (ne $u.port "0") (ne $u.port $p.port) (eq (div $u.ip $p.size) (div $p.ip $p.size)) -}}
+{{- range $e := $every -}}
+{{- if eq (div $u.ip $e.size) (div $e.ip $e.size) -}}
+{{- fail (printf "kamailio.uaList: %q needs the tag proxy too, as %q has it and %q is for every port" $u.text $p.text $e.text) -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
