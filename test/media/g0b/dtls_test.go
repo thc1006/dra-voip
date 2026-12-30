@@ -332,7 +332,7 @@ func TestDTLSJudgment(t *testing.T) {
 	}
 }
 
-// The analysis reads M01-DTLS under the keys of both logs, those of RTCP
+// The analysis reads M01-DTLS and M19 under the keys of both logs, those of RTCP
 // too, which for a UA's RTCP are both of its keys. It has nil for the keys
 // that a log lacks, also where there is no log, and none without all SDPs.
 func TestDTLSMediaKeys(t *testing.T) {
@@ -340,15 +340,18 @@ func TestDTLSMediaKeys(t *testing.T) {
 	for _, ua := range []netip.AddrPort{legs.Caller, legs.Callee} {
 		s.keys[rtcpOf(ua)] = slices.Concat(s.keys[rtcpOf(ua)], s.keys[ua])
 	}
+	item := baseline.Item{CaseID: "M01-DTLS"}
 	keys := func() srtp.Keys {
-		k, err := analysisInput(t, s.dir, baseline.Item{CaseID: "M01-DTLS"}).Keys(s.sip)
+		k, err := analysisInput(t, s.dir, item).Keys(s.sip)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return k
 	}
-	if got := keys(); len(got) != 8 || !maps.EqualFunc(got, s.keys, bytes.Equal) {
-		t.Errorf("keys %x, want %x", got, s.keys)
+	for _, item = range []baseline.Item{item, {CaseID: "M19", Variant: "dtls"}} {
+		if got := keys(); len(got) != 8 || !maps.EqualFunc(got, s.keys, bytes.Equal) {
+			t.Errorf("%s: keys %x, want %x", item.CaseID, got, s.keys)
+		}
 	}
 	s.editLog(t, "ua-b", "for RTCP", "for")
 	s.keys[rtcpOf(legs.Callee)], s.keys[rtcpOf(legs.RelayForCallee)] = nil, nil
@@ -369,21 +372,23 @@ func TestDTLSMediaKeys(t *testing.T) {
 	}
 }
 
-// A formal run of M01-DTLS passes only with its path-srtp judgment.
+// A formal run of M01-DTLS or M19 passes only with its path-srtp judgment.
 func TestJudgeFormalDTLS(t *testing.T) {
-	dir := formalDir(t, "", "{}", 0)
-	s, _ := newDTLSRun(t, dir)
-	s.pcap(t, "relay-1", s.relay)
-	srtpRunJSON(t, dir, "M01-DTLS", "")
-	for _, want := range []runjson.VerdictValue{"PASS", "FAIL"} {
-		r, err := JudgeFormal(dir, oracle.Params{}, srtpPath, srtpFiles, nil)
-		if err != nil {
-			t.Fatal(err)
+	for caseID, variant := range map[string]string{"M01-DTLS": "", "M19": "dtls"} {
+		dir := formalDir(t, "", "{}", 0)
+		s, _ := newDTLSRun(t, dir)
+		s.pcap(t, "relay-1", s.relay)
+		srtpRunJSON(t, dir, caseID, variant)
+		for _, want := range []runjson.VerdictValue{"PASS", "FAIL"} {
+			r, err := JudgeFormal(dir, oracle.Params{}, srtpPath, srtpFiles, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if r.Verdict.Value != want {
+				t.Errorf("%s: verdict %+v, judgments %+v; want %s", caseID, r.Verdict, r.Judgments, want)
+			}
+			writeFile(t, filepath.Join(dir, "ua-b", "out", "pjsua.log"), pjsuaEnd)
 		}
-		if r.Verdict.Value != want {
-			t.Errorf("verdict %+v, judgments %+v; want %s", r.Verdict, r.Judgments, want)
-		}
-		writeFile(t, filepath.Join(dir, "ua-b", "out", "pjsua.log"), pjsuaEnd)
 	}
 }
 
@@ -430,6 +435,7 @@ func TestEvidenceHandshakePause(t *testing.T) {
 		want         string
 	}{
 		{"handshake", "M01-DTLS", &FormalNetem, 50, 340, nil, none},
+		{"handshake in M19", "M19", &FormalNetem, 50, 340, nil, none},
 		{"no DTLS case", "F05", &FormalNetem, 50, 340, nil, every},
 		{"no netem", "M01-DTLS", nil, 50, 340, nil, every},
 		{"netem of 10 ms", "M01-DTLS", &lab.Netem{DelayMs: 10}, 50, 340, nil, every},

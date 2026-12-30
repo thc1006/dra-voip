@@ -764,6 +764,12 @@ func (o labOps) call(ctx context.Context, rc RunContext, c g0a.Call, ended <-cha
 				in, err := inject(ctx, o.d, rc, tm.ID, tm.Kind, args, err)
 				sent = append(sent, in)
 				return err
+			case tm.ID == reofferID:
+				vm, err := o.d.Lab.HostOf(c.Caller)
+				if err != nil {
+					return err
+				}
+				return g0a.OfferPCMA(ctx, RemoteRuntime(o.d.Exec, o.d.SSH, vm.Mgmt), t.Network+"-"+c.Caller)
 			case tm.ID == queryID:
 				for _, b := range rc.Item.calls(c) {
 					inv, err := g0a.CallerInvite(ctx, pcap, t, b, ended)

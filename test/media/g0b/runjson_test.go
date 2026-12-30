@@ -266,6 +266,12 @@ func TestEvidenceProcesses(t *testing.T) {
 	if len(r.Relays) != 2 || r.Relays[0].Host != "worker-a" || r.Relays[1].Host != "worker-b" || r.Relays[0].Image != rtpengine {
 		t.Errorf("relays: %+v", r.Relays)
 	}
+	// M19's relays run RTPengine 26.3.
+	d.Build.Images = append(d.Build.Images, lab.ImageRef{Name: "rtpengine-26.3", Ref: g0a.RTPengine263Image, ConfigDigest: cfgOld})
+	_, relays, err := processes(d, evidenceCall, &Item{Item: baseline.Item{CaseID: "M19", Variant: "dtls"}}, refs(r.Files))
+	if err != nil || len(relays) != 2 || relays[0].Image != cfgOld || relays[1].Image != cfgOld {
+		t.Errorf("M19's relays: %+v, %v; want RTPengine 26.3", relays, err)
+	}
 	// A UA without its recording is left out.
 	if err := os.Remove(filepath.Join(rc.Dir, "ua-b/out/rec.wav")); err != nil {
 		t.Fatal(err)

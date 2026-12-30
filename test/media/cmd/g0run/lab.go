@@ -58,7 +58,7 @@ With -reverted, FILE is where the driver keeps the output of labctl
 worker-revert when it reverts a worker while the call goes on: run.json
 then names that VM, whose own readings go with the revert.
 lab variant runs the call as item C, variant V, of the G0b baseline, X01,
-M15-P2, N01, N02, M04, M10, M11, M16, M17, NG05, NG11, F05 or M01-DTLS,
+M15-P2, N01, N02, M04, M10, M11, M16, M17, M19, NG05, NG11, F05 or M01-DTLS,
 with FILE's sha256 and the seed N, random by default. X01 and M15-P2 need
 -g2 and -purpose check or formal, and the others run only with -purpose
 formal. It writes checks.txt in place of smoke.txt. g0run suite analyze
@@ -71,7 +71,7 @@ or stop-relay under netem jitter, of a delay of 150 ms and a jitter of
 suite. A formal run is attempt N, 1 by default, of series N of a case on
 the G2 path: it needs -g2 and -plan, whose file's sha256 run.json
 records, and runs under the netem flags, which must not give a stress
-run's jitter, and for M15-P2 must give 150 ms and 70 ms. path judge
+run's jitter, and for M15-P2 and M19 must give 150 ms and 70 ms. path judge
 -formal judges it. M10 and M11 need -ready: the run creates READY.wait and
 places M10's second call, ua-c's to ua-d beside the first, or M11's call
 once the driver wrote the file READY.
@@ -156,7 +156,7 @@ func parseLab(args []string) (labArgs, error) {
 			return a, fmt.Errorf("lab variant needs -purpose baseline, check, calibration, robustness or formal, not %q", purpose)
 		case (caseID == "X01" || caseID == "M15-P2") && purpose != "check" && purpose != "formal":
 			return a, fmt.Errorf("lab variant -case %[1]s runs only with -purpose check or formal, not %[2]q: %[1]s is in no G0b baseline", caseID, purpose)
-		case slices.Contains([]string{"N01", "N02", "M04", "M10", "M11", "M16", "M17", "NG05", "NG11", "F05", "M01-DTLS"}, caseID) && purpose != "formal":
+		case slices.Contains([]string{"N01", "N02", "M04", "M10", "M11", "M16", "M17", "M19", "NG05", "NG11", "F05", "M01-DTLS"}, caseID) && purpose != "formal":
 			return a, fmt.Errorf("lab variant -case %[1]s runs only with -purpose formal, not %[2]q: %[1]s is no G0b item of run.json", caseID, purpose)
 		case (caseID == "M10" || caseID == "M11") != (ready != ""):
 			return a, errors.New("lab variant needs -ready for M10 and M11, and for them alone")
@@ -170,8 +170,8 @@ func parseLab(args []string) (labArgs, error) {
 			return a, errors.New("lab variant -purpose formal needs -g2 and -plan")
 		case purpose == "formal" && (series < 1 || attempt < 1 || attempt > 3):
 			return a, fmt.Errorf("series %d, attempt %d: want a series from 1 and an attempt of 1 to 3", series, attempt)
-		case caseID == "M15-P2" && purpose == "formal" && nm != g0b.FormalNetem:
-			return a, fmt.Errorf("lab variant -case M15-P2 -purpose formal needs -netem-delay-ms %d and -netem-jitter-ms %d", g0b.FormalNetem.DelayMs, g0b.FormalNetem.JitterMs)
+		case g0b.NeedsFormalNetem(caseID) && purpose == "formal" && nm != g0b.FormalNetem:
+			return a, fmt.Errorf("lab variant -case %s -purpose formal needs -netem-delay-ms %d and -netem-jitter-ms %d", caseID, g0b.FormalNetem.DelayMs, g0b.FormalNetem.JitterMs)
 		case purpose == "formal" && nm.Stress():
 			return a, fmt.Errorf("netem jitter %d ms is a stress run's, over %d ms, not a formal run's", nm.JitterMs, lab.StressJitterMs)
 		}

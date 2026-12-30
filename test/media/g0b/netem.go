@@ -516,8 +516,8 @@ func netemReason(dir string) func(format string, a ...any) runjson.Reason {
 // netemChecks says why the robustness run r in dir did not run under the
 // netem it planned: the calibration did not hold, the netem delayed the
 // media to other UAs than the receivers of the directions r's injections
-// cut, as the analyzer has them, a formal run of M15-P2 had another netem
-// than FormalNetem, or a tap's netem did not send, after the calibration,
+// cut, as the analyzer has them, a formal run that needs FormalNetem had
+// another, or a tap's netem did not send, after the calibration,
 // exactly the datagrams the run's captures of that tap hold from the relay
 // to the UA, or it dropped or kept one.
 func netemChecks(dir string, r runjson.Run) []runjson.Reason {
@@ -538,7 +538,7 @@ func netemChecks(dir string, r runjson.Run) []runjson.Reason {
 	if !c.Accepted {
 		out = append(out, why("the calibration did not hold"))
 	}
-	if r.CaseID == "M15-P2" && r.Purpose == "formal" && nm != FormalNetem {
+	if NeedsFormalNetem(r.CaseID) && r.Purpose == "formal" && nm != FormalNetem {
 		out = append(out, why("%d ms with %d ms of jitter, want %d ms with %d ms", nm.DelayMs, nm.JitterMs, FormalNetem.DelayMs, FormalNetem.JitterMs))
 	}
 	i := slices.IndexFunc(r.Directions, func(d runjson.Direction) bool { return string(d.From) == call.Caller && string(d.To) == call.Callee })

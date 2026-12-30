@@ -431,6 +431,48 @@ func TestInjectSRTP(t *testing.T) {
 	}
 }
 
+// M19's dtls runs as M01-DTLS does, and 8 s after the connect its caller
+// offers PCMA alone; some 20 s of the call are left then.
+func TestCallReoffers(t *testing.T) {
+	rc := RunContext{RunID: testRunID, Dir: t.TempDir(), Item: &Item{Item: baseline.Item{CaseID: "M19", Variant: "dtls"}}}
+	su, err := setupOf(rc.Item, topology.G0b(), m01)
+	if err != nil || !slices.Equal(su.srtp, g0a.DTLSArgs) || su.duration != 30*time.Second || len(su.timed) != 1 || su.timed[0].After != 8*time.Second {
+		t.Fatalf("setup %+v, %v; want DTLS-SRTP, 30 s and one step at 8 s", su, err)
+	}
+	udps, _, err := capture.ReadUDP(g2SIPNG)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pcap := filepath.Join(rc.Dir, "capture", "bridge.pcap")
+	if err := os.MkdirAll(filepath.Dir(pcap), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	pcaptest.WriteUDP(t, pcap, udps)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var offered string
+	d := testDeps(t, newLabFake(t))
+	d.G2, d.Topology = true, g2Topology()
+	d.Build.Images = []lab.ImageRef{{Ref: g0a.PjsuaDTLSImage, ConfigDigest: cfgOld}}
+	d.Exec = func(_ context.Context, argv []string, _ []byte) ([]byte, []byte, error) {
+		switch cmd := strings.Join(argv, " "); {
+		case strings.Contains(cmd, "PCMA"):
+			offered = cmd
+			cancel() // the rest of the call is not under test
+		case strings.Contains(cmd, "inspect"):
+			return []byte(cfgOld + "\n"), nil, nil
+		case strings.Contains(cmd, "/stat"):
+			return []byte(statLine(1, "pjsua", 20, 1)), nil, nil
+		}
+		return nil, nil, nil
+	}
+	_, err = labOps{d}.call(ctx, rc, m01, nil, nil)
+	const how = ` 'dravoip-g0b-ua-a' 'sh' '-c' 'printf '\''Cp\nPCMA 255\nCp\nPCMU 0\nv\n'\'' > /run/pjsua/stdin'`
+	if !strings.Contains(offered, " dravoip@10.78.0.21 -- ") || !strings.HasSuffix(offered, how) {
+		t.Errorf("PCMA offered by %q, want on ua-1 %q; call: %v", offered, how, err)
+	}
+}
+
 // TestCallInjectsSRTP drives F05's call up to its injector.
 func TestCallInjectsSRTP(t *testing.T) {
 	push := pushTool
