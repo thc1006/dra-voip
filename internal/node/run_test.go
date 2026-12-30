@@ -2818,7 +2818,7 @@ func to(s string) func(*ledgerTx, state.BlockRecord) (string, error) {
 // publisher returns a publication through plugin and a clientset with
 // tn's Node.
 func publisher(t *testing.T, tn *testNode, plugin publish.Plugin) (*publication, *fake.Clientset) {
-	kube := publishtest.EventsClient(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: tn.NodeName, UID: "node-1"}})
+	kube := fake.NewClientset(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: tn.NodeName, UID: "node-1"}})
 	return &publication{p: publish.NewPublisher(t.Context(), tn.NodeName, tn.Events,
 		func(context.Context, types.UID) (publish.Plugin, error) { return plugin, nil })}, kube
 }

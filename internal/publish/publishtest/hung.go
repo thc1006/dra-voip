@@ -14,6 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
+// Package publishtest has fakes for tests that send Events through publish.
 package publishtest
 
 import (
@@ -27,9 +28,9 @@ import (
 	corev1client "k8s.io/client-go/kubernetes/typed/core/v1"
 )
 
-// HungClient is a clientset of EventsClient whose Node Gets wait until
-// their ctx ends while HangGets is set, and whose Event creates do while
-// HangEvents is, as against an API server that does not answer.
+// HungClient is a fake clientset whose Node Gets wait until their ctx ends
+// while HangGets is set, and whose Event creates do so once they stored the
+// Event while HangEvents is, as against an API server that does not answer.
 type HungClient struct {
 	*fake.Clientset
 	HangGets, HangEvents atomic.Bool
@@ -37,7 +38,7 @@ type HungClient struct {
 
 // NewHungClient returns a HungClient of objects.
 func NewHungClient(objects ...runtime.Object) *HungClient {
-	return &HungClient{Clientset: EventsClient(objects...)}
+	return &HungClient{Clientset: fake.NewClientset(objects...)}
 }
 
 // CoreV1 is the clientset's, with the Node Gets and Event creates above.
@@ -64,11 +65,12 @@ type hungEvents struct {
 }
 
 func (e hungEvents) Create(ctx context.Context, ev *corev1.Event, opts metav1.CreateOptions) (*corev1.Event, error) {
+	ev, err := e.EventInterface.Create(ctx, ev, opts)
 	if e.c.HangEvents.Load() {
 		<-ctx.Done()
 		return nil, ctx.Err()
 	}
-	return e.EventInterface.Create(ctx, ev, opts)
+	return ev, err
 }
 
 type hungNodes struct {
