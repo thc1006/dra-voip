@@ -242,6 +242,45 @@ func TestNodeHandoverAPIAway(t *testing.T) {
 	k.pluginAway()
 }
 
+// TestNodeHandoverAPIAwayLong is TestNodeHandoverAPIAway without an API
+// server for longer than a new Pod has to become ready. The new Pod gives
+// the lock back, and the old one serves the node once the API server is
+// back. The other worker keeps its old Pod. The rollout ends once the new
+// Pod is deleted.
+func TestNodeHandoverAPIAwayLong(t *testing.T) {
+	k, want := handoverRun(t, handoverValues...)
+	before, hit, p, start := k.handoverWithoutAPI()
+	old := string(before[hit].UID)
+	took, ok := kind.WaitFor(6*time.Minute, func() bool {
+		pod, status := k.readyz(hit)
+		if status == "200" {
+			t.Fatalf("/readyz on %s passes for Pod %q without an API server", hit, pod)
+		}
+		return pod == old
+	})
+	if !ok {
+		t.Fatalf("the old Pod on %s does not have the lock again after %s", hit, took)
+	}
+	t.Logf("%s after the start of the new Pod the old one on %s had the lock again", time.Since(containerStartedAt(p)), hit)
+	start()
+	took, ok = kind.WaitFor(2*time.Minute, func() bool { by, _ := k.servedBy(hit); return by == old })
+	if !ok {
+		t.Fatalf("the old Pod on %s does not serve 2 minutes after the API server was back", hit)
+	}
+	t.Logf("%s after the API server was back the old Pod on %s served", took, hit)
+	k.stillServing("the return of the API server", want)
+	k.controllersBack()
+	k.holds(time.Minute, before, hit)
+	k.stillServing("the return of the controllers", want)
+
+	if _, err := k.c.Kubectl("delete", "pod", "-n", "dra-voip-system", p.Name); err != nil {
+		t.Fatal(err)
+	}
+	k.surged()
+	k.stillServing("the deletion of the new Pod", want)
+	k.pluginAway()
+}
+
 // TestNodeRolloutAPIAway has no API server for 4 minutes while a release that
 // never gets ready is on one worker, with the chart's update strategy. The
 // other worker's /readyz stays 200 all that time. It keeps its old Pod, also
