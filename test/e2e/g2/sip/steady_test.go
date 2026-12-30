@@ -36,6 +36,7 @@ func TestSteady(t *testing.T) {
 		fail, void string        // a reason of each, "" for none
 	}{
 		{name: "holds"},
+		{name: "hung up between two whole seconds", late: -300 * time.Millisecond},
 		{name: "hung up 5 s before the end", late: 5 * time.Second, fail: "ua-a: the BYE at", void: "but the capture ends there"},
 		{name: "100 packets lost to ua-b", edit: func(r *Run) { r.B.In = slices.Delete(slices.Clone(r.B.In), 500, 600) }, fail: "ua-a/relay-1/ua-b: "},
 		{name: "ua-b exits with 1", edit: func(r *Run) { r.B.Exit = "1" }, void: `ua-b's sipua exited with "1"`},

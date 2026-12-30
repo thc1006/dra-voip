@@ -41,6 +41,7 @@ func TestM19Held(t *testing.T) {
 		why  string
 	}{
 		{"held to the end", func(*Run, *RelayLog, *time.Time) {}, held, ""},
+		{"held for no whole number of seconds", func(_ *Run, _ *RelayLog, hangup *time.Time) { *hangup = hangup.Add(-300 * time.Millisecond) }, held, ""},
 		{"no hangup", func(_ *Run, _ *RelayLog, hangup *time.Time) { *hangup = time.Time{} }, held, ""},
 		{"a BYE 5 s before the hangup", func(_ *Run, _ *RelayLog, hangup *time.Time) { *hangup = hangup.Add(5 * time.Second) },
 			"fail holds fail holds holds holds holds holds", "ua-a: the BYE at"},
