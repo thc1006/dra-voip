@@ -58,7 +58,7 @@ func actRun(t *testing.T, variant string) string {
 	for _, when := range []string{"before", "after"} {
 		files["resourceslices-"+when+".json"] = slices
 		files["relayepochs-"+when+".json"] = `{"items":[{"metadata":{"name":"re-1"},"spec":{"epoch":"` + actEpoch + `"}}]}`
-		files["blockquarantines-"+when+".json"] = `{"items":[]}`
+		files["blockquarantines-"+when+".json"] = `{"kind":"List","items":[]}`
 	}
 	switch variant {
 	case "node-sigkill":
@@ -99,7 +99,7 @@ var actVariants = []string{"node-pod-deleted", "node-sigkill", "node-upgraded", 
 
 func TestD08Act(t *testing.T) {
 	t.Parallel()
-	quarantine := `{"items":[{"metadata":{"name":"q1"},"spec":{"block":"block-1"}}]}`
+	quarantine := `{"kind":"List","items":[{"metadata":{"name":"q1"},"spec":{"block":"block-1"}}]}`
 	for _, tc := range []struct {
 		name, variant string
 		files         map[string]string
@@ -123,6 +123,9 @@ func TestD08Act(t *testing.T) {
 		{"not rolled back", "node-rolled-back", map[string]string{"node-step-2.json": nodePods("u3", "node:new", 0, 0)}, "d08-node-upgraded", "FAIL"},
 		{"the rollback's Pod", "node-rolled-back", map[string]string{"node-after.json": nodePods("u3", "node:new", 0, 0)}, "d08-node-upgraded", "FAIL"},
 		{"a quarantine", "containerd-restarted", map[string]string{"blockquarantines-after.json": quarantine}, "d08-blocks-unchanged", "FAIL"},
+		{"no list before", "containerd-restarted", map[string]string{"blockquarantines-before.json": "{}"}, "d08-blocks-unchanged", "INVALID"},
+		{"no list before, a quarantine after", "containerd-restarted", map[string]string{"blockquarantines-before.json": "{}", "blockquarantines-after.json": quarantine}, "d08-blocks-unchanged", "INVALID"},
+		{"no items after", "node-sigkill", map[string]string{"blockquarantines-after.json": `{"kind":"List","items":null}`}, "d08-blocks-unchanged", "INVALID"},
 		{"another epoch", "kubelet-restarted", map[string]string{"relayepochs-after.json": `{"items":[{"metadata":{"name":"re-1"},"spec":{"epoch":"e2"}}]}`}, "d08-blocks-unchanged", "FAIL"},
 		{"a device gone", "node-sigkill", map[string]string{"resourceslices-after.json": `{"items":[]}`}, "d08-blocks-unchanged", "FAIL"},
 		{"no connection", "node-sigkill", map[string]string{"node-after.log": "started\n"}, "d08-relay-answered", "FAIL"},
@@ -209,11 +212,11 @@ func TestD08ActUnread(t *testing.T) {
 					t.Errorf("%s, %s %s: %s, %+v; want INVALID", variant, name, how, got, o)
 				}
 				if !strings.HasPrefix(name, "blockquarantines") {
-					writeFile(t, filepath.Join(dir, "blockquarantines-after.json"), `{"items":[{"metadata":{"name":"q1"},"spec":{"block":"b"}}]}`)
+					writeFile(t, filepath.Join(dir, "blockquarantines-after.json"), `{"kind":"List","items":[{"metadata":{"name":"q1"},"spec":{"block":"b"}}]}`)
 					if o, got := judged(t, dir, "d08-blocks-unchanged"); got != "FAIL" {
 						t.Errorf("%s, %s %s, a quarantine: %s, %+v; want FAIL", variant, name, how, got, o)
 					}
-					writeFile(t, filepath.Join(dir, "blockquarantines-after.json"), `{"items":[]}`)
+					writeFile(t, filepath.Join(dir, "blockquarantines-after.json"), `{"kind":"List","items":[]}`)
 				}
 				writeFile(t, file, string(whole))
 			}

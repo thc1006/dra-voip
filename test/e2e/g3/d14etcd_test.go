@@ -91,8 +91,8 @@ func d14EtcdRun(t *testing.T, variant string) map[string]string {
 		"eo-watch.json":      `{"object":` + copied + `}{"object":` + d14Record(1000, gen, end, "n1", d14Dialog) + `}`,
 		"relay-1-claim.json": `{"metadata":{"uid":"c1"},"status":{"allocation":{"devices":{"results":[{"device":"b1"}]}}}}`,
 		"call/run.json":      m07Run(t, 100, 500, nil), "call-relayepochs.json": `{"items":[{"spec":{"claimUID":"c1"}}]}`,
-		"blockquarantines-before.json": `{"items":[]}`,
-		"blockquarantines-after.json":  `{"items":[{"metadata":{"name":"q1"},"spec":{"node":"w","block":"b1","reason":"WitnessDialog"}}]}`,
+		"blockquarantines-before.json": `{"kind":"List","items":[]}`,
+		"blockquarantines-after.json":  `{"kind":"List","items":[{"metadata":{"name":"q1"},"spec":{"node":"w","block":"b1","reason":"WitnessDialog"}}]}`,
 		"slices-watch.json":            d14Slice("") + d14Slice("Quarantined"),
 		"fault-hits.log":               etcdPoints[variant] + " pause\n",
 		"node-before-snapshot.log":     d14Log(before...), "node-granted.log": d14Log(d14Prepare, d14Grant, d14Prepared),
@@ -105,9 +105,9 @@ func TestD14Etcd(t *testing.T) {
 	t.Parallel()
 	const read, witness, cas, disk = "etcd-memory-after-base-read", "etcd-memory-after-witness", "etcd-memory-after-cas", "etcd-disk"
 	all := []string{disk, witness, read, cas}
-	none := `{"items":[]}`
+	none := `{"kind":"List","items":[]}`
 	reason := func(r string) string {
-		return `{"items":[{"metadata":{"name":"q1"},"spec":{"node":"w","block":"b1","reason":"` + r + `"}}]}`
+		return `{"kind":"List","items":[{"metadata":{"name":"q1"},"spec":{"node":"w","block":"b1","reason":"` + r + `"}}]}`
 	}
 	uncounted := func(rv string) string {
 		return `{"object":` + d14Record(10, 1, "t0", "n0", "") + `}{"object":` + strings.Replace(d14Record(1000, 1, "t0", "n1", ""), "00:05:00Z", rv, 1) + `}`
@@ -128,6 +128,16 @@ func TestD14Etcd(t *testing.T) {
 		{"another block quarantined", all, map[string]string{"blockquarantines-after.json": strings.Replace(reason("WitnessDialog"), "b1", "b2", 1)}, "holds fail holds void"},
 		{"quarantined for another reason", all, map[string]string{"blockquarantines-after.json": reason("LocalStateStale")}, "holds void holds holds"},
 		{"quarantined before", all, map[string]string{"blockquarantines-before.json": reason("WitnessDialog")}, "holds fail holds void"},
+		{"no list before", all, map[string]string{"blockquarantines-before.json": "{}"}, "holds void holds void"},
+		{"null items before", all, map[string]string{"blockquarantines-before.json": `{"kind":"List","items":null}`}, "holds void holds void"},
+		{"the list before missing", all, map[string]string{"blockquarantines-before.json": "-"}, "holds void holds void"},
+		{"the list before cut", all, map[string]string{"blockquarantines-before.json": `{"items":[`}, "holds void holds void"},
+		{"the list before missing and no quarantine", all, map[string]string{"blockquarantines-before.json": "-", "blockquarantines-after.json": none}, "holds fail holds void"},
+		{"the list before cut and no quarantine", all, map[string]string{"blockquarantines-before.json": `{"items":[`, "blockquarantines-after.json": none}, "holds fail holds void"},
+		{"no list before, published free again", all, map[string]string{"blockquarantines-before.json": "{}", "slices-watch.json": d14Slice("Quarantined") + d14Slice("")}, "holds void holds fail"},
+		{"no list before, never published as Quarantined", all, map[string]string{"blockquarantines-before.json": "{}", "slices-watch.json": d14Slice("")}, "holds void holds void"},
+		{"no list after", all, map[string]string{"blockquarantines-after.json": "{}"}, "holds void holds void"},
+		{"no list after, a witness without the call", all, map[string]string{"blockquarantines-after.json": "{}", "eo-watch.json": uncounted("00:05:00Z")}, "holds fail holds void"},
 		{"no witness", all, map[string]string{"eo-watch.json": `{"object":` + d14Record(10, 1, "t0", "n0", "") + `}`}, "holds void holds holds"},
 		{"a witness without the call", all, map[string]string{"eo-watch.json": uncounted("00:05:00Z")}, "holds fail holds holds"},
 		{"a witness after the call", all, map[string]string{"eo-watch.json": uncounted("00:09:00Z")}, "holds void holds holds"},
@@ -191,6 +201,11 @@ func TestD14Etcd(t *testing.T) {
 				}
 				if g := strings.Join(got, " "); g != tc.want {
 					t.Errorf("D14() = %s, want %s: %+v", g, tc.want, obs)
+				}
+				for _, list := range []string{"blockquarantines-before.json", "blockquarantines-after.json"} {
+					if why := fmt.Sprint(obs[4].Reasons); tc.edit[list] == "{}" && !strings.Contains(why, list) {
+						t.Errorf("d14-fail-closed without %s: %s, want it named", list, why)
+					}
 				}
 			})
 		}

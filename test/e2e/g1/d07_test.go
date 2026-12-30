@@ -85,6 +85,8 @@ func TestFailClosed(t *testing.T) {
 		{"published without a taint", func(r *Recovery) { r.Slices = append(r.Slices, tainted("11", "")) }, "fail"},
 		{"Available again", func(r *Recovery) { r.Record = append(r.Record, blockState(3, blockA, "Available")) }, "fail"},
 		{"no BlockQuarantine", func(r *Recovery) { r.Quarantines = nil }, "fail"},
+		{"BlockQuarantines not read", func(r *Recovery) { r.Quarantines, r.ListErr = nil, errors.New("no list") }, "void"},
+		{"BlockQuarantines not read, not killed", func(r *Recovery) { r.Quarantines, r.ListErr, r.Killed = nil, errors.New("no list"), false }, "fail"},
 		{"BlockQuarantine of another node", func(r *Recovery) { r.Quarantines[0].Spec.Node = "dravoip-g1-e2e-worker2" }, "fail"},
 		{"not Quarantined", func(r *Recovery) { r.Record = r.Record[:1] }, "fail"},
 		{"not Quarantined, an event missing", func(r *Recovery) { r.Record[1] = events.Event{Seq: 3, Kind: "publish-resources"} }, "void"},

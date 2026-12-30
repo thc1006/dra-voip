@@ -807,6 +807,14 @@ func TestJudgeUpgradeUnread(t *testing.T) {
 		}
 	}
 
+	for _, step := range []string{"before", "upgrade"} {
+		dir := writeUpgrade(t, upgraded(baseImages, headImages))
+		writeFile(t, filepath.Join(dir, "blockquarantines-"+step+".json"), "{}")
+		if obs, err := JudgeUpgrade(dir); err != nil || verdict(obs) != "INVALID" {
+			t.Errorf("JudgeUpgrade() without a list of the BlockQuarantines in %s = %s %+v, %v, want INVALID", step, verdict(obs), obs, err)
+		}
+	}
+
 	// The script stopped after the first step, which made a relay Pod again.
 	u := upgraded(baseImages, headImages)
 	made := u.After["upgrade"]

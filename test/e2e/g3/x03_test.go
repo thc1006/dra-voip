@@ -25,6 +25,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -290,14 +291,45 @@ func TestBlocksKept(t *testing.T) {
 	}
 }
 
+// Without a whole list of the BlockQuarantines on either side,
+// x03-blocks-kept is void, also beside a quarantine in the other list, or
+// fails for what else changed.
+func TestX03NoQuarantineItems(t *testing.T) {
+	found := []v1alpha1.BlockQuarantine{bq("q1", "w", "b1", "UnplannedEnd")}
+	for _, when := range []string{"before", "after"} {
+		for _, tc := range []struct {
+			name   string
+			change func(*Restart)
+			want   runjson.JudgmentResult
+		}{
+			{"nothing else", func(*Restart) {}, "void"},
+			{"a quarantine in the other list", func(r *Restart) { r.Before.Quarantines, r.After.Quarantines = found, found }, "void"},
+			{"no RelayEpoch after", func(r *Restart) { r.After.Epochs = nil }, "fail"},
+		} {
+			for _, list := range []string{"{}", `{"kind":"List","items":null}`} {
+				r := restart()
+				tc.change(&r)
+				dir := writeX03(t, r)
+				writeFile(t, filepath.Join(dir, "blockquarantines-"+when+".json"), list)
+				obs, err := X03(dir)
+				i := slices.IndexFunc(obs, func(o g1.Observation) bool { return o.Kind == "x03-blocks-kept" })
+				if err != nil || i < 0 || obs[i].Result != tc.want || strings.Contains(fmt.Sprint(obs[i].Reasons), dir) {
+					t.Errorf("X03() with the list %s %s, %s = %+v, %v, want x03-blocks-kept %s, without the directory", list, when, tc.name, obs, err, tc.want)
+				}
+			}
+		}
+	}
+}
+
 // writeCluster writes the files of cluster_state in demo.sh for c at when.
 func writeCluster(t *testing.T, dir, when string, c Cluster) {
 	t.Helper()
 	for name, v := range map[string]any{"controller": corev1.PodList{Items: c.Controllers}, "leases": coordinationv1.LeaseList{Items: c.Leases},
 		"relays": corev1.PodList{Items: c.Relays}, "ledgers": corev1.ConfigMapList{Items: c.Ledgers},
 		"relayepochs": v1alpha1.RelayEpochList{Items: c.Epochs}, "resourceslices": resourceapi.ResourceSliceList{Items: c.Slices},
-		"blockquarantines": v1alpha1.BlockQuarantineList{Items: c.Quarantines}, "resourceclaims": resourceapi.ResourceClaimList{Items: c.Claims},
-		"relayobjects": v1alpha1.RelayList{Items: c.Objects}} {
+		"blockquarantines": v1alpha1.BlockQuarantineList{TypeMeta: metav1.TypeMeta{Kind: "List"}, Items: append([]v1alpha1.BlockQuarantine{}, c.Quarantines...)},
+		"resourceclaims":   resourceapi.ResourceClaimList{Items: c.Claims},
+		"relayobjects":     v1alpha1.RelayList{Items: c.Objects}} {
 		b, err := json.Marshal(v)
 		if err != nil {
 			t.Fatal(err)

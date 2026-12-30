@@ -48,7 +48,8 @@ import (
 // when it started again in a run whose Return has no times. Untainted is
 // relay-1's block, if it was not published with its taint 15 s after
 // relay-1 was Ready, and Served whether a dra-voip-node had started there
-// by then. Unread says why Record may lack events, if it may.
+// by then. Unread says why Record may lack events, if it may, and ListErr
+// why Quarantines were not read.
 type Recovery struct {
 	Node, Setup    string
 	Blocks         []string
@@ -58,6 +59,7 @@ type Recovery struct {
 	Unread         string
 	Conflicts      [2]int
 	Quarantines    []v1alpha1.BlockQuarantine
+	ListErr        error
 	Restarted      bool
 	Conflict, Kill bool
 	Killed         bool
@@ -256,6 +258,9 @@ func FailClosed(r Recovery) Observation {
 	if r.Unread != "" {
 		c.voidf("observation-requirement", "%s", r.Unread)
 	}
+	if r.ListErr != nil {
+		c.voidf("observation-requirement", "%v", r.ListErr)
+	}
 	quarantined := map[string]bool{}
 	for _, e := range r.Record {
 		var d struct{ Block, To string }
@@ -265,7 +270,7 @@ func FailClosed(r Recovery) Observation {
 		quarantined[d.Block] = quarantined[d.Block] || d.To == "Quarantined"
 	}
 	for _, b := range r.Blocks {
-		if !slices.ContainsFunc(r.Quarantines, func(q v1alpha1.BlockQuarantine) bool { return q.Spec.Node == r.Node && q.Spec.Block == b }) {
+		if r.ListErr == nil && !slices.ContainsFunc(r.Quarantines, func(q v1alpha1.BlockQuarantine) bool { return q.Spec.Node == r.Node && q.Spec.Block == b }) {
 			c.fail("%s on %s has no BlockQuarantine", b, r.Node)
 		}
 		switch {

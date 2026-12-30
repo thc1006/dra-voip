@@ -61,7 +61,7 @@ type EtcdBack struct {
 	Records                   []v1alpha1.EndpointOwnership
 	Slices                    []resourceapi.ResourceSlice
 	Whole                     bool
-	Old, Quarantines          []v1alpha1.BlockQuarantine
+	Quarantines               QuarantineLists
 }
 
 // restored reports whether etcd and then the worker went back to their
@@ -115,8 +115,8 @@ var witnessReasons = []string{"WitnessDialog", "WitnessMismatch"}
 // revert.
 func (b EtcdBack) found() []string {
 	var out []string
-	for _, q := range b.Quarantines {
-		if q.Spec.Node == b.Node && q.Spec.Block == b.Target && !slices.ContainsFunc(b.Old, func(o v1alpha1.BlockQuarantine) bool { return o.Name == q.Name }) {
+	for _, q := range b.Quarantines.After {
+		if q.Spec.Node == b.Node && q.Spec.Block == b.Target && !slices.ContainsFunc(b.Quarantines.Before, func(o v1alpha1.BlockQuarantine) bool { return o.Name == q.Name }) {
 			out = append(out, q.Spec.Reason)
 		}
 	}
@@ -159,8 +159,12 @@ func WitnessFinds(b EtcdBack) g1.Observation {
 		} else {
 			fails = append(fails, none+", during relay-1's call")
 		}
+	case b.Quarantines.NoAfter != nil:
+		voids = append(voids, b.Quarantines.NoAfter.Error())
 	case len(reasons) == 0:
 		fails = append(fails, fmt.Sprintf("the witness read at %s counts %d dialogs on set %d, and %s has no BlockQuarantine", w.ReadTime, dialogs, set, b.Target))
+	case b.Quarantines.NoBefore != nil:
+		voids = append(voids, b.Quarantines.NoBefore.Error())
 	case !slices.ContainsFunc(reasons, func(r string) bool { return slices.Contains(witnessReasons, r) }):
 		voids = append(voids, fmt.Sprintf("%s was Quarantined for %q, not for a witness", b.Target, reasons))
 	}
@@ -199,8 +203,12 @@ func StaysQuarantined(b EtcdBack) g1.Observation {
 	switch {
 	case !b.Whole || len(b.Slices) == 0:
 		voids = append(voids, fmt.Sprintf("the watch of the slices saw %d versions, whole %t", len(b.Slices), b.Whole))
+	case b.Quarantines.NoAfter != nil:
+		voids = append(voids, b.Quarantines.NoAfter.Error())
 	case len(b.found()) == 0:
 		voids = append(voids, b.Target+" was not Quarantined")
+	case b.Quarantines.NoBefore != nil:
+		voids = append(voids, b.Quarantines.NoBefore.Error())
 	case !in:
 		fails = append(fails, fmt.Sprintf("%s was not published as Quarantined, but last with %q", b.Target, state))
 	}
@@ -235,11 +243,9 @@ func d14Etcd(dir, variant string) ([]g1.Observation, error) {
 	b := EtcdBack{Reverted: Reverted{Variant: strings.TrimPrefix(variant, "etcd-"), Point: etcdPoints[variant], EtcdToo: true}}
 	var granted, after v1alpha1.EndpointOwnership
 	var claim resourceapi.ResourceClaim
-	var before, quarantines v1alpha1.BlockQuarantineList
 	for name, v := range map[string]any{"snapshot.json": &b.Snapshot, "etcd-snapshot.json": &b.EtcdSnapshot, "etcd-restore.json": &b.EtcdRestore,
 		"revert.json": &b.Revert, "eo-copy.json": &b.Copy, "eo-granted.json": &granted, "eo-restored.json": &b.Restored, "eo-after.json": &after,
-		"relay-1-claim.json":           &claim,
-		"blockquarantines-before.json": &before, "blockquarantines-after.json": &quarantines} {
+		"relay-1-claim.json": &claim} {
 		if err := readJSON(filepath.Join(dir, name), v); err != nil {
 			return nil, err
 		}
@@ -251,7 +257,7 @@ func d14Etcd(dir, variant string) ([]g1.Observation, error) {
 		return nil, errors.New("relay-1-claim.json: not one allocated device")
 	}
 	b.Node, b.Target = granted.Spec.Owners[len(granted.Spec.Owners)-1].NodeName, claim.Status.Allocation.Devices.Results[0].Device
-	b.Paused, b.Call, b.Old, b.Quarantines = string(claim.UID), readRelayCall(dir), before.Items, quarantines.Items
+	b.Paused, b.Call, b.Quarantines = string(claim.UID), readRelayCall(dir), readQuarantineLists(dir)
 	b.Generations = [2]int64{b.Copy.Status.Generation, granted.Status.Generation}
 	var err error
 	if b.Records, err = g1.Watched[v1alpha1.EndpointOwnership](filepath.Join(dir, "eo-watch.json")); err != nil {
