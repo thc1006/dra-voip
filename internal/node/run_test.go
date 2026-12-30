@@ -659,6 +659,38 @@ func TestRunEventNamesArchive(t *testing.T) {
 	}
 }
 
+// An Event that the node sends once goes again in a later round after the
+// API server refused it, with a record of the node's own and without one.
+func TestRunResendsEvent(t *testing.T) {
+	t.Parallel()
+	for name, eo := range map[string]v1alpha1.EndpointOwnership{"record": testEO(), "no record": {}} {
+		t.Run(name, func(t *testing.T) {
+			tn := newTestNode(t)
+			tn.api.eo = eo
+			tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, state.DBName), []byte("x"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var refused atomic.Bool
+			r := startRunIn(t, tn, dir, func(cfg *Config) {
+				cfg.Kube.(*publishtest.HungClient).PrependReactor("create", "events", func(a k8stesting.Action) (bool, runtime.Object, error) {
+					ev := a.(k8stesting.CreateAction).GetObject().(*corev1.Event)
+					return ev.Reason == "StateArchived" && refused.CompareAndSwap(false, true), nil, errors.New("no API server")
+				})
+			})
+			for deadline := time.Now().Add(publishWait); len(nodeEvents(t, r.kube, "StateArchived")) == 0; time.Sleep(20 * time.Millisecond) {
+				if time.Now().After(deadline) {
+					t.Fatalf("no StateArchived Event, refused before: %v", refused.Load())
+				}
+			}
+			if !refused.Load() {
+				t.Error("StateArchived was not refused first")
+			}
+		})
+	}
+}
+
 // A state.db whose claimepochs has an epoch's key under another claim is
 // archived at start, so no AuthorizeStart is answered from it: without
 // the key the claim would be authorized a second time.

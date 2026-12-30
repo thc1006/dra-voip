@@ -17,6 +17,7 @@ limitations under the License.
 package publish
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -27,11 +28,14 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/rest"
+	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/thc1006/dra-voip/internal/publish/publishtest"
+	"github.com/thc1006/dra-voip/internal/reconcile"
 )
 
 func TestNodeEventsOncePerMinute(t *testing.T) {
@@ -59,6 +63,57 @@ func TestNodeEventsOncePerMinute(t *testing.T) {
 			t.Errorf("Events %q, want %q", got, want)
 		}
 	})
+}
+
+// Resend creates the Events that failed, and stops at the first that the
+// API server does not answer.
+func TestNodeEventsResend(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client := publishtest.NewHungClient()
+		down := true
+		client.PrependReactor("create", "events", func(k8stesting.Action) (bool, runtime.Object, error) {
+			return down, nil, errors.New("no API server")
+		})
+		e := NewNodeEvents(client.CoreV1(), node)
+		for _, block := range []string{"ep-a", "ep-b"} {
+			e.Send(t.Context(), corev1.EventTypeWarning, "BlockNotPublished", block, block+" collides")
+		}
+		client.HangEvents.Store(true)
+		start := time.Now()
+		e.Resend(t.Context())
+		if d := time.Since(start); d != reconcile.TAPI {
+			t.Errorf("Resend without an answer took %s, want %s", d, reconcile.TAPI)
+		}
+		client.HangEvents.Store(false)
+		down = false
+		e.Resend(t.Context())
+		if got := nodeReasons(t, client.Clientset); len(got) != 2 {
+			t.Errorf("Events %q, want the two that failed", got)
+		}
+	})
+}
+
+// Resend leaves out an Event dropped since it began.
+func TestNodeEventsResendDropped(t *testing.T) {
+	client := fake.NewClientset()
+	e := NewNodeEvents(client.CoreV1(), node)
+	blocks, down := []string{"ep-a", "ep-b"}, true
+	client.PrependReactor("create", "events", func(k8stesting.Action) (bool, runtime.Object, error) {
+		if !down {
+			for _, block := range blocks {
+				e.drop("BlockNotPublished", block)
+			}
+		}
+		return down, nil, errors.New("no API server")
+	})
+	for _, block := range blocks {
+		e.Send(t.Context(), corev1.EventTypeWarning, "BlockNotPublished", block, block+" collides")
+	}
+	down = false
+	e.Resend(t.Context())
+	if got := nodeReasons(t, client); len(got) != 1 {
+		t.Errorf("Events %q, want the first alone", got)
+	}
 }
 
 // An Event that the API server stored without an answer in time is not
