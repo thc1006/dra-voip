@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
@@ -61,15 +62,19 @@ func (e *Executor) putOff(s v1alpha1.SetAuthoritySpec, incarnation string) {
 	e.retries[Row{SetID: s.SetID, URL: s.Member}] = r
 }
 
-// Reenable enables again the member of each set of list that the record
-// makes available and that Kamailio disabled for a while because it did
-// not answer a command: with ping_interval 0 nothing else enables it for
-// the calls it already carries. It leaves out the member of a silent relay.
-// It disables for good an enabled member when neither the record nor a spec
-// that Apply would take makes its set available. It first writes the rows of
-// the set database, removes the members that no SetAuthority of list, all
-// there are, names, and reloads an open Kamailio for a row it lacks. While
-// the record is lost it only writes the rows, with no set available.
+// Reenable enables again the member of each set that the record makes
+// available and that Kamailio disabled for a while because it did not
+// answer a command: with ping_interval 0 nothing else enables it for the
+// calls it already carries. It leaves out the member of a silent relay. A
+// member disabled for good is enabled once its relay answers if its row is
+// disabled too and no spec makes the set unavailable. One that an
+// administrator disabled in Kamailio alone has an enabled row, until its
+// relay is silent. Reenable disables for good an enabled member when neither
+// the record nor a spec that Apply would take makes its set available. It
+// first writes the rows of the set database, removes the members that no
+// SetAuthority of list, all there are, names, and reloads an open Kamailio
+// for a row it lacks. While the record is lost it only writes the rows,
+// with no set available.
 func (e *Executor) Reenable(ctx context.Context, list []v1alpha1.SetAuthority) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -107,9 +112,17 @@ func (e *Executor) Reenable(ctx context.Context, list []v1alpha1.SetAuthority) e
 	for _, n := range nodes {
 		sets[n.URL]++
 		k := Row{SetID: n.SetID, URL: n.URL}
-		enabled[k], inactive[k] = !n.Disabled, !n.Disabled && !n.Active
+		ours := slices.Contains(e.rows, Row{SetID: n.SetID, URL: n.URL, Disabled: true}) && e.relays[n.URL].answers()
+		enabled[k], inactive[k] = !n.Disabled, !n.Active && (!n.Disabled || ours)
 	}
 	errs := []error{rowsErr}
+	// An available set without a SetAuthority may have calls too.
+	for id := range rec.Sets {
+		url := applied(rec, id).Member
+		if available(rec, id, url) && !slices.ContainsFunc(list, func(sa v1alpha1.SetAuthority) bool { return sa.Spec.SetID == id }) {
+			list = append(list, v1alpha1.SetAuthority{Spec: v1alpha1.SetAuthoritySpec{SetID: id, Member: url, Available: true}})
+		}
+	}
 	for _, sa := range list {
 		url := sa.Spec.Member
 		k := Row{SetID: sa.Spec.SetID, URL: url}
@@ -137,7 +150,8 @@ func (e *Executor) Reenable(ctx context.Context, list []v1alpha1.SetAuthority) e
 			errs = append(errs, e.disableUnavailable(ctx, rec, sa))
 			continue
 		}
-		if e.relays[url].silent() || time.Now().Before(e.retryOf(sa.Spec, rec.Incarnation).at) {
+		// The record may be older than the spec.
+		if !enabled[k] && !sa.Spec.Available || e.relays[url].silent() || time.Now().Before(e.retryOf(sa.Spec, rec.Incarnation).at) {
 			continue
 		}
 		_, err := e.ctl.Call(ctx, "rtpengine.enable", url, 1)

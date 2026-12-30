@@ -186,6 +186,7 @@ func TestApplyShown(t *testing.T) {
 		refused  bool
 	}{
 		{"another member", false, []Row{other}, true},
+		{"another member, retired", true, []Row{other}, true},
 		{"two members", false, []Row{{SetID: 7, URL: url}, other}, true},
 		{"disabled", false, []Row{{SetID: 7, URL: url, Disabled: true}}, false},
 		{"disabled now", true, []Row{{SetID: 7, URL: url}}, false},
@@ -195,6 +196,9 @@ func TestApplyShown(t *testing.T) {
 		api.set.Spec.Disabled = c.disabled
 		ctl.db.rows, ctl.nodes = c.rows, slices.Clone(c.rows)
 		err := e.Apply(t.Context(), 7)
+		if slices.Contains(ctl.writes(), "rtpengine.enable "+url+" 0") && c.refused {
+			t.Errorf("%s: writes %q to a member Kamailio lacks", c.name, ctl.writes())
+		}
 		if c.refused && (!errors.Is(err, errRefused) || ctl.tables["cand"]["7"] != "" || api.set.Status != (v1alpha1.SetAuthorityStatus{})) {
 			t.Errorf("%s: %v, cand 7 %q, status %+v; want a refusal and no key", c.name, err, ctl.tables["cand"]["7"], api.set.Status)
 		}
