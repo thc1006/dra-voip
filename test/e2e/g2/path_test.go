@@ -840,6 +840,30 @@ func TestChecksNoEpoch(t *testing.T) {
 	}
 }
 
+// What a RelayEpoch without its epoch shows wrong fails the drain, with the
+// void beside it.
+func TestChecksFailNoEpoch(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*run)
+		want   string
+	}{
+		{"unplanned end", func(r *run) { r.re.Status.Node.EndReason = "UnplannedEnd" }, `for "UnplannedEnd", want Ended for PlannedEnd`},
+		{"quarantined", func(r *run) {
+			r.bqs.Items = []v1alpha1.BlockQuarantine{{ObjectMeta: metav1.ObjectMeta{Name: "q1"}, Spec: v1alpha1.BlockQuarantineSpec{Block: "b0", Reason: "ForcedStop"}}}
+		}, "BlockQuarantine q1 names block b0 for ForcedStop"},
+	} {
+		r := passing()
+		r.re.Spec.Epoch = ""
+		tc.change(&r)
+		cs := Checks(r.write(t))
+		c := cs[len(cs)-1]
+		if c.Name != "drained" || c.Err == nil || !strings.Contains(c.Err.Error(), tc.want) || c.Void == nil || !strings.Contains(c.Void.Error(), "no spec.epoch") {
+			t.Errorf("%s: %s fails for %v, void for %v; want drained to fail for %q and the epoch void", tc.name, c.Name, c.Err, c.Void, tc.want)
+		}
+	}
+}
+
 // A list of BlockQuarantines without items is not one that was read.
 func TestChecksNoQuarantineItems(t *testing.T) {
 	dir, stop := passing().write(t), stopped().write(t)
