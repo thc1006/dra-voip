@@ -196,7 +196,8 @@ func (e *Executor) save(r Record) error {
 		return err
 	}
 	_, err = f.Write(b)
-	err = errors.Join(err, f.Sync(), f.Close())
+	// An older chart's executor reads the record as another user.
+	err = errors.Join(err, f.Chmod(0o644), f.Sync(), f.Close())
 	if err == nil {
 		err = os.Rename(f.Name(), filepath.Join(e.dir, recordFile))
 	}
