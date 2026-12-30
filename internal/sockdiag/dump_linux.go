@@ -263,6 +263,33 @@ func socket(b []byte, p Proto) (Socket, error) {
 	return s, nil
 }
 
+// free reports whether no socket of p on port is bound to bind, nor to
+// 0.0.0.0 or a dual-stack [::], with which a bind to prober collides. A
+// socket on prober is in no scan of bind and in no listener's way.
+func free(ctx context.Context, p Proto, bind netip.Addr, port uint16) (bool, error) {
+	d, err := ReadBound(ctx, p, bind, port, port)
+	if err != nil || !d.Complete || len(d.Sockets) > 0 {
+		return false, err
+	}
+	typ := unix.SOCK_DGRAM
+	if p == TCP {
+		typ = unix.SOCK_STREAM
+	}
+	fd, err := unix.Socket(unix.AF_INET, typ|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = unix.Close(fd) }()
+	err = unix.Bind(fd, &unix.SockaddrInet4{Addr: prober, Port: int(port)})
+	if errors.Is(err, unix.EADDRINUSE) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// prober is a loopback address that no listener of a block uses.
+var prober = [4]byte{127, 255, 255, 254}
+
 type nlConn struct {
 	f    *os.File
 	rc   syscall.RawConn
