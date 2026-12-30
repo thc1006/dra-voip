@@ -43,11 +43,12 @@ func TestM05Judge(t *testing.T) {
 		t.Error("judgeM05 is not m05.Judge")
 	}
 	t.Cleanup(func() { judgeM05 = m05.Judge })
+	cut := errors.New("cut")
 	judgeM05 = func(dir string, b oracle.Batch) ([]g1.Observation, error) {
-		return []g1.Observation{{Kind: dir + " " + b.Name}}, nil
+		return []g1.Observation{{Kind: dir + " " + b.Name}}, cut
 	}
-	if obs, err := Judges["M05"]("run"); err != nil || len(obs) != 1 || obs[0].Kind != "run g0b" {
-		t.Errorf("Judges[M05](run) = %+v, %v, want m05.Judge's rows of run with g0b", obs, err)
+	if obs, err := Judges["M05"]("lab/run"); !errors.Is(err, cut) || len(obs) != 1 || obs[0].Kind != "lab/run g0b" {
+		t.Errorf("Judges[M05](lab/run) = %+v, %v, want m05.Judge's rows of lab/run with g0b, and its error", obs, err)
 	}
 }
 
