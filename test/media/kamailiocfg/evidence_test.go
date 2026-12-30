@@ -1028,21 +1028,25 @@ func TestG2CallStateReleased(t *testing.T) {
 }
 
 // A delete recorded again once the first one of its key was removed is
-// recorded anew and sent: the callee's first 2xx, whose answer fails,
-// records one, and the 487 after the caller's CANCEL another.
+// recorded anew and sent: that of a second call with the same Call-ID, which
+// fails as the first one did.
 func TestG2DeleteRecordedAgain(t *testing.T) {
 	m := newNGModel(t)
 	k := startG2(t, m.sock(1))
 	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
 	callee, caller := newRawUA(t), newUA(t, "", "")
-	inv := ringing(t, k, "again", caller, callee)
-	m.failOn.Store(new("7:command6:answer"))
-	callee.reply(inv, "200 OK", answerSDP)
-	m.next(t, "delete", "5:again")
-	d := k.deletes()
-	wantDelete(t, d, "again", 1)
-	key := fmt.Sprintf("%x:1:ep-1", md5.Sum([]byte("again")))
-	first := d[key]
+	failed := func(branch string) string {
+		t.Helper()
+		inv := inviteRequest(caller.addr, "again", "callee@"+callee.addr, offer)
+		caller.send(k, strings.Replace(inv, "branch=z9hG4bK-", "branch=z9hG4bK-"+branch, 1))
+		callee.reply(callee.next(t, "INVITE "), "486 Busy Here", "")
+		m.next(t, "delete", "5:again")
+		d := k.deletes()
+		wantDelete(t, d, "again", 1)
+		return d[fmt.Sprintf("%x:1:ep-1", md5.Sum([]byte("again")))]
+	}
+	first := failed("first-")
+	k.settled("again")
 	// delmax and three rounds; then delmax is long again, so that the
 	// second delete stays to be read.
 	k.kamcmd("pv.shvSet", "delmax", "int", "1000")
@@ -1051,21 +1055,7 @@ func TestG2DeleteRecordedAgain(t *testing.T) {
 		t.Fatalf("deletes after delmax: %v, want none", got)
 	}
 	k.kamcmd("pv.shvSet", "delmax", "int", "600000")
-	caller.send(k, cancelRequest(caller.addr, "again", "callee@"+callee.addr))
-	callee.reply(callee.next(t, "CANCEL "), "200 OK", "")
-	callee.reply(inv, "487 Request Terminated", "")
-	// A failed run also shows what the caller got in place of the 487.
-	for {
-		msg := recv(t, caller.got, "SIP/2.0 487 at the callee")
-		t.Logf("the caller got %.300q", msg)
-		if bytes.HasPrefix(msg, []byte("SIP/2.0 487 ")) {
-			break
-		}
-	}
-	m.next(t, "delete", "5:again")
-	d = k.deletes()
-	wantDelete(t, d, "again", 1)
-	if again := d[key]; again == first {
+	if again := failed("second-"); again == first {
 		t.Errorf("the second delete has the first one's parameters %q", again)
 	}
 }

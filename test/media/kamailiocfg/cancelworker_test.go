@@ -25,12 +25,23 @@ import (
 	"time"
 
 	"github.com/thc1006/dra-voip/config/kamailio"
+	"github.com/thc1006/dra-voip/test/media/g0a"
 )
 
+// dropReply has callee answer call's INVITE inv with a reliable 183, which
+// onreply_route drops, and leaves the INVITE ringing.
+func dropReply(k *g2, call string, callee *rawUA, inv rawMsg) {
+	k.t.Helper()
+	callee.reply(inv, "183 Session Progress\r\nRequire: 100rel\r\nRSeq: 1", answerSDP)
+	if err := g0a.WaitLog(k.t.Context(), k.rt, k.name, "G2-DROP reliable-18x rs=183 ci="+call+"\n", 10*time.Second); err != nil {
+		k.t.Fatal(err)
+	}
+}
+
 // With one SIP worker, the CANCEL comes to the worker whose onreply_route
-// dropped the callee's 2xx. The caller still gets the callee's 487, also
+// dropped a reply of the callee. The caller still gets the callee's 487, also
 // when it sends its CANCEL again.
-func TestG2CancelAfterDropped2xx(t *testing.T) {
+func TestG2CancelAfterDroppedReply(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		call  string
@@ -45,9 +56,7 @@ func TestG2CancelAfterDropped2xx(t *testing.T) {
 			k.open(map[int]string{1: "1:1:claim-1:ep-1"})
 			callee, caller := newRawUA(t), newUA(t, "", "")
 			inv := ringing(t, k, tc.call, caller, callee)
-			m.failOn.Store(new("7:command6:answer"))
-			callee.reply(inv, "200 OK", answerSDP)
-			m.next(t, "delete", fmt.Sprintf("%d:%s", len(tc.call), tc.call))
+			dropReply(k, tc.call, callee, inv)
 
 			// Every message the caller gets from here on, in order.
 			next := func(want string) []byte {
@@ -74,10 +83,10 @@ func TestG2CancelAfterDropped2xx(t *testing.T) {
 	}
 }
 
-// A request answered statelessly after a dropped 2xx releases no other
+// A request answered statelessly after a dropped reply releases no other
 // transaction: the ringing INVITE still ends with 408 at fr_inv_timer.
 // That holds for an initial request and for one in a dialog.
-func TestG2StatelessAfterDropped2xx(t *testing.T) {
+func TestG2StatelessAfterDroppedReply(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, req, want string
@@ -96,9 +105,7 @@ func TestG2StatelessAfterDropped2xx(t *testing.T) {
 			k.open(map[int]string{1: "1:1:claim-1:ep-1"})
 			callee, caller := newRawUA(t), newUA(t, "", "")
 			inv := ringing(t, k, "stale-request", caller, callee)
-			m.failOn.Store(new("7:command6:answer"))
-			callee.reply(inv, "200 OK", answerSDP)
-			m.next(t, "delete", "13:stale-request")
+			dropReply(k, "stale-request", callee, inv)
 			other := newUA(t, "", "")
 			other.send(k, fmt.Sprintf(tc.req, other.addr))
 			if r := recv(t, other.got, "reply to the request"); !bytes.HasPrefix(r, []byte(tc.want)) {
