@@ -36,7 +36,7 @@ import (
 // heard is what a direction's receiver recorded and how to place it: the
 // recording, the stream it played, the sender's and its own play files,
 // the recording's anchors and the polls they come from, the jitter buffer
-// events and restarts pjsua logged, the recorder disconnect, w0, the recording's
+// events, restarts and discards pjsua logged, the recorder disconnect, w0, the recording's
 // length, how its clock relates to the main time line, the probe file
 // that says so, and why that is void.
 type heard struct {
@@ -47,6 +47,7 @@ type heard struct {
 	reads     []anchors.Read
 	jb        []time.Time
 	restarts  []time.Time
+	discards  int
 	lost      pjlog.Line
 	disc, w0  time.Time
 	length    align.Length
@@ -177,7 +178,8 @@ func reaches(cells []grid.Cell, l grid.Levels, peer int, cellDb, p float64) bool
 // does not hold sample for sample, as placed. A packet that comes within
 // the playout tail bound of the recorder disconnect, on the recording's
 // clock, may still sit in the jitter buffer when it stops, so it is not
-// checked. One found before the first placed frame is held.
+// checked. One found before the first placed frame is held, and one that the
+// full jitter buffer removed is not required.
 func cleanMismatch(h heard, placed []align.Placed, p oracle.Params, b oracle.Batch) []int {
 	cut := h.disc.Add(-ms(tailMs(b)) - time.Duration(h.clk.EpsilonRel))
 	recv := h.recv
@@ -187,12 +189,14 @@ func cleanMismatch(h heard, placed []align.Placed, p oracle.Params, b oracle.Bat
 		recv.Pkts = recv.Pkts[:k]
 		kept = slices.DeleteFunc(slices.Clone(placed), func(p align.Placed) bool { return p.Pkt >= k })
 	}
-	bad := align.CleanMismatch(recv, kept, h.r, h.jb, 0, int64(len(h.wav)), p.BatchPjmedia(b).JBMaxMs.Value/20)
+	maxDropped := p.BatchPjmedia(b).JBMaxMs.Value / 20
+	bad := align.CleanMismatch(recv, kept, h.r, h.jb, 0, int64(len(h.wav)), maxDropped)
 	if len(bad) == 0 {
 		return nil
 	}
-	held := align.Early(h.wav, h.recv, placed, h.r, h.clk.EpsilonRel)
-	return slices.DeleteFunc(bad, func(i int) bool { return slices.Contains(held, i) })
+	excused := slices.Concat(align.Early(h.wav, h.recv, placed, h.r, h.clk.EpsilonRel),
+		align.Skipped(h.recv, placed, bad, h.r, h.clk.EpsilonRel, maxDropped, h.discards))
+	return slices.DeleteFunc(bad, func(i int) bool { return slices.Contains(excused, i) })
 }
 
 // tailMs is b's playout tail bound: its derivation's total, or the sum
