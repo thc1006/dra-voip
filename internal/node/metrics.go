@@ -36,18 +36,18 @@ import (
 func (n *Node) countBlocks() error {
 	states := map[string]float64{}
 	reasons := map[string]float64{}
-	err := state.View(n.Ledger.DB, func(tx *state.LocalTx) error {
-		blocks, err := tx.Blocks(n.Record)
+	err := n.Ledger.view(func(tx *ledgerTx) error {
+		blocks, err := tx.tx.Blocks(n.Record)
 		if err != nil {
 			return err
 		}
-		events, err := tx.Events(n.Record)
+		events, err := tx.tx.Events(n.Record)
 		if err != nil {
 			return err
 		}
 		last := map[string]state.Event{}
 		for _, id := range events {
-			e, _, err := tx.Event(n.Record, id)
+			e, _, err := tx.tx.Event(n.Record, id)
 			if err != nil {
 				return err
 			}

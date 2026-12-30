@@ -1587,6 +1587,50 @@ func TestLedgerStopsAtDamagedGen(t *testing.T) {
 	}
 }
 
+// A read-only transaction that meets a value that does not open stops the
+// ledger too, once, also while writes are frozen.
+func TestReadStopsAtDamagedValue(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		bucket string // of the value, "" for gen
+		read   func(*testNode) error
+	}{
+		{"events", "events", func(tn *testNode) error { return tn.SyncBlockQuarantines(t.Context()) }},
+		{"metrics", "events", func(tn *testNode) error { return tn.countBlocks() }},
+		{"round", "", func(tn *testNode) error { return tn.reconcileRound(t.Context()) }},
+	} {
+		for _, frozen := range []bool{false, true} {
+			tn := newTestNode(t)
+			tn.quarantineLate(t)
+			stops := 0
+			tn.Ledger.Stop = func(error) { stops++ }
+			key := []byte("gen")
+			for _, bq := range tn.bqs.objs {
+				if c.bucket == "events" {
+					id, err := ids.ParseEventID(bq.Spec.EventID)
+					if err != nil {
+						t.Fatal(err)
+					}
+					key = id[:]
+				}
+			}
+			tn.spoil(t, c.bucket, key)
+			if frozen {
+				tn.Ledger.frozen = time.Now().Add(time.Hour)
+			}
+			for range 2 {
+				err := c.read(tn)
+				if _, ok := errors.AsType[*state.ValueError](err); !ok || stops != 1 {
+					t.Errorf("%s, frozen %t: %v, %d stops; want a corrupt value and 1", c.name, frozen, err, stops)
+				}
+			}
+			if err := tn.Ledger.Update(func(reconcile.Tx) error { return nil }); err == nil || errors.Is(err, reconcile.ErrRetry) {
+				t.Errorf("%s, frozen %t: Update after it: %v, want the corrupt value", c.name, frozen, err)
+			}
+		}
+	}
+}
+
 // A value of state.db that does not open ends a node that runs, with an
 // Event and the exit status of a corrupt database. The next start archives
 // the database, and row 9 isolates every block.
