@@ -108,8 +108,13 @@ func (req *ngRequest) expire(deadline time.Duration) {
 	case taken:
 		req.send(errorReply(fmt.Errorf("NG request not sent within %v", deadline)))
 	default:
-		req.send(errorReply(fmt.Errorf("no NG reply within %v, outcome unknown", deadline)))
+		req.send(unknownReply(deadline))
 	}
+}
+
+// unknownReply is the reply at deadline to a request the gate took to send.
+func unknownReply(deadline time.Duration) dict {
+	return errorReply(fmt.Errorf("no NG reply within %v, outcome unknown", deadline))
 }
 
 // stop keeps req's deadline from passing and reports whether the gate may

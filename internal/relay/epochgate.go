@@ -355,6 +355,10 @@ func (g *epochGate) forward(req *ngRequest, cmd, id string, d dict) error {
 	if err != nil {
 		return err
 	}
+	// The gate deletes the call, so a copy of the offer must not get its SDP.
+	if initial && late {
+		r = unknownReply(g.deadline)
+	}
 	if cmd == "rollback" {
 		r = g.rolledBack(id, r, time.Since(sent))
 	}

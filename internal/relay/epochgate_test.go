@@ -386,9 +386,9 @@ func holdBackend(t *testing.T, backend net.Conn, cookie string, release <-chan s
 	return got
 }
 
-// Past the deadline Kamailio hears that the outcome is unknown. A reply
-// within the drain is recorded for the request ID, the gate deletes the
-// call that the first offer may have left, and it goes on.
+// Past the deadline Kamailio hears that the outcome is unknown. After a
+// reply within the drain the gate deletes the call that the first offer may
+// have left and goes on, and a copy of the offer hears the same as the first.
 func TestEpochGateLateReply(t *testing.T) {
 	g, k := udp(t), udp(t)
 	gateSide, backend := net.Pipe()
@@ -415,15 +415,17 @@ func TestEpochGateLateReply(t *testing.T) {
 	g, eg.deadline = udp(t), time.Minute
 	go func() { _ = serveNG(g, eg.backend.log, eg.deadline, eg.handle) }()
 	for _, c := range []struct {
-		cookie string
-		req    dict
-	}{{"k2", testOffer}, {"k3", withKey(withKey(testOffer, "call-id", "c2"), "dra-request-id", "r2")}} {
-		if reply := ask(t, k, g, string(encodeNG(c.cookie, c.req))); reply != c.cookie+" d6:result4:ponge" {
-			t.Errorf("%s: reply %q", c.cookie, reply)
+		want string
+		req  dict
+	}{
+		{refusal("k2", "no NG reply within "+testDeadline.String()+", outcome unknown"), testOffer},
+		{"k3 d6:result4:ponge", withKey(withKey(testOffer, "call-id", "c2"), "dra-request-id", "r2")},
+	} {
+		if reply := ask(t, k, g, string(encodeNG(c.want[:2], c.req))); reply != c.want {
+			t.Errorf("reply %q, want %q", reply, c.want)
 		}
 	}
-	// The late reply answered r1 again; only the gate's delete and r2 went
-	// to RTPengine after it.
+	// Only the gate's delete and r2 went to RTPengine after the late reply.
 	for _, want := range []string{testEpoch + "-2 d7:command6:delete7:call-id2:c1", testEpoch + "-3 d7:command5:offer7:call-id2:c2"} {
 		if sent := receive(t, got); !strings.HasPrefix(sent, want) {
 			t.Errorf("backend got %q, want %q", sent, want)
@@ -431,6 +433,41 @@ func TestEpochGateLateReply(t *testing.T) {
 	}
 	if len(got) != 0 {
 		t.Errorf("backend got %q too", <-got)
+	}
+}
+
+// The call of a re-INVITE goes on when the reply to its offer is late, so a
+// copy of the offer gets RTPengine's reply.
+func TestEpochGateLateReinvite(t *testing.T) {
+	gateSide, backend := net.Pipe()
+	t.Cleanup(func() { _ = backend.Close() })
+	eg := testEpochGate(t, gateSide)
+	var replies []any
+	send := func(v any) { replies = append(replies, v) }
+	reinvite := withKey(testOffer, "dra-request-id", "r2")
+	late := newRequest("k2", reinvite, send, time.Hour)
+	go func() {
+		r := bufio.NewReader(backend)
+		for i := range 2 {
+			cookie, _, err := readNG(r)
+			if err != nil {
+				return
+			}
+			// The re-INVITE's deadline passes before its reply.
+			if i == 1 {
+				late.timer.Stop()
+				late.expire(time.Second)
+			}
+			_, _ = io.WriteString(backend, cookie+" d6:result2:oke")
+		}
+	}()
+	for _, req := range []*ngRequest{newRequest("k1", testOffer, func(any) {}, 0), late, newRequest("k3", reinvite, send, 0)} {
+		if err := eg.handle(req); err != nil {
+			t.Fatalf("%s: %v", req.cookie, err)
+		}
+	}
+	if want := []any{unknownReply(time.Second), dict{{"result", "ok"}}}; !reflect.DeepEqual(replies, want) || eg.sent != 2 {
+		t.Errorf("replies %v after %d requests, want %v after 2", replies, eg.sent, want)
 	}
 }
 
