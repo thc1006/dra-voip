@@ -51,26 +51,13 @@ const (
 // in one of M01-DTLS or M19 what dtls checks. files has the relays' logs, which r
 // does not list yet.
 func srtpJudgment(dir string, r runjson.Run, files []runjson.File) runjson.Judgment {
-	j := runjson.Judgment{ID: "path-srtp", Kind: "path", Result: "holds"}
-	if len(r.Captures) > 0 {
-		j.EvidenceFrom, j.EvidenceTo = &r.Captures[0].Start, &r.Captures[0].End
-	}
 	s := srtpCheck{dir: dir, r: r, files: files}
 	if itemOf(r).overDTLS() {
 		s.dtls()
 	} else {
 		s.check()
 	}
-	j.Evidence = s.used
-	for _, why := range s.voids {
-		j.Result = "void"
-		j.Reasons = append(j.Reasons, runjson.Reason(judge.ObservationInput.Reason(g0a.MaskText(dir, why.Error()))))
-	}
-	for _, why := range s.fails {
-		j.Result = "fail"
-		j.Reasons = append(j.Reasons, runjson.Reason("content/path-srtp: "+why.Error()))
-	}
-	return j
+	return s.judgment("path-srtp")
 }
 
 // srtpCheck is what check finds in the run r in dir, and what it read.
@@ -80,6 +67,23 @@ type srtpCheck struct {
 	files        []runjson.File
 	used         []runjson.ID
 	fails, voids []error
+}
+
+// judgment is the path judgment id of what s found.
+func (s *srtpCheck) judgment(id runjson.ID) runjson.Judgment {
+	j := runjson.Judgment{ID: id, Kind: "path", Result: "holds", Evidence: s.used}
+	if len(s.r.Captures) > 0 {
+		j.EvidenceFrom, j.EvidenceTo = &s.r.Captures[0].Start, &s.r.Captures[0].End
+	}
+	for _, why := range s.voids {
+		j.Result = "void"
+		j.Reasons = append(j.Reasons, runjson.Reason(judge.ObservationInput.Reason(g0a.MaskText(s.dir, why.Error()))))
+	}
+	for _, why := range s.fails {
+		j.Result = "fail"
+		j.Reasons = append(j.Reasons, runjson.Reason(fmt.Sprintf("content/%s: %v", id, why)))
+	}
+	return j
 }
 
 func (s *srtpCheck) fail(format string, a ...any) {
@@ -226,18 +230,20 @@ func (s *srtpCheck) check() {
 // replaysRefused checks that callee logged each of the n replayed packets
 // that reached it as refused. The relay may pass them on.
 func (s *srtpCheck) replaysRefused(callee string, n int) {
-	s.use(runjson.ID(callee + "-log"))
-	log, err := os.ReadFile(filepath.Join(s.dir, callee, "out", "pjsua.log"))
-	if err == nil && !bytes.HasSuffix(log, []byte(pjsuaEnd)) {
-		err = fmt.Errorf("the pjsua.log of %s is cut", callee)
-	}
-	if err != nil {
-		s.void(err)
-		return
-	}
-	if got := bytes.Count(log, []byte(replayLine)); got < n {
+	if got, ok := s.logged(callee, replayLine); ok && got < n {
 		s.fail("%s logged %d of the %d replayed packets it got as refused", callee, got, n)
 	}
+}
+
+// logged counts line in the pjsua.log of ua; ok is false without a whole log.
+func (s *srtpCheck) logged(ua, line string) (n int, ok bool) {
+	s.use(runjson.ID(ua + "-log"))
+	log, err := os.ReadFile(filepath.Join(s.dir, ua, "out", "pjsua.log"))
+	if err == nil && !bytes.HasSuffix(log, []byte(pjsuaEnd)) {
+		err = fmt.Errorf("the pjsua.log of %s is cut", ua)
+	}
+	s.void(err)
+	return bytes.Count(log, []byte(line)), err == nil
 }
 
 // badTagsCounted checks that relay counted the n packets under a wrong key
