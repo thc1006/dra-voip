@@ -118,6 +118,20 @@ func TestSyncRetriesUnknownCAS(t *testing.T) {
 	}
 }
 
+// An intent whose CAS was never sent, left open when its abandoning failed
+// too, is abandoned, and its generation synced.
+func TestSyncAbandonsUnsentIntent(t *testing.T) {
+	for _, kind := range []RelaxKind{AuthorizeStart, CoolingToAvailable, AddBlock, Grant} {
+		r, l, a := withAPI()
+		l.rec.local = 6
+		l.rec.intents = []Intent{{TxnID: ids.TxnID{1}, Kind: kind, TargetGen: 6, Body: Body{Block: "b"}}}
+		err := r.SyncTightenings(t.Context())
+		if rec := l.record(); err != nil || !rec.intents[0].Abandoned || rec.acked != 6 || a.latest().Status.Generation != 6 {
+			t.Errorf("%v: %v, record %+v at generation %d; want the intent abandoned at 6", kind, err, rec, a.latest().Status.Generation)
+		}
+	}
+}
+
 func TestRetryCAS(t *testing.T) {
 	// Not taken: the CAS goes out again on the same base and txnID.
 	r, l, a := withAPI()
