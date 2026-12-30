@@ -144,6 +144,11 @@ echo j >"$lead/ y"
 (cd "$lead" && sha256sum " y" >>SHA256SUMS)
 check "suite file with a space" 1 "$lead" " y is not a suite file to archive"
 
+escaped=$(suite escaped .)
+echo k >"$escaped/$r1/a\\b"
+(cd "$escaped" && sha256sum "$r1/a\\b" >>SHA256SUMS)
+check "escaped name" 1 "$escaped" "SHA256SUMS escapes the name $r1/a\\\\b"
+
 # The host's check fails on a copy that differs, and the suite's index,
 # its mark of an archived suite, is not written.
 check "far copy differs" 1 "$ok" "lab: a file does not match" FAKE_CORRUPT="$r1/run.json"

@@ -59,6 +59,10 @@ for n in "$id" "${runs[@]}"; do
 done
 [[ $env =~ ^g0a-(podman|docker)$|^g0b$ ]] || fail "$suite: $env is not a G0 environment"
 (cd "$dir" && sha256sum --check --quiet --strict SHA256SUMS) || fail "$dir: a file does not match SHA256SUMS"
+# sha256sum starts the line of a name with a backslash or a line break with
+# a backslash and escapes the name, which the reads below would take wrong.
+esc=$(grep -m 1 '^[\]' "$dir/SHA256SUMS" || true)
+[[ -z $esc ]] || fail "$dir: SHA256SUMS escapes the name ${esc:67}"
 # Only listed files are archived: anything else in a run directory, a
 # file added after the analysis or a link, is refused.
 declare -A listed
