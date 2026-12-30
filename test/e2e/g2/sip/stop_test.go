@@ -340,6 +340,19 @@ func TestStopped(t *testing.T) {
 			t.Errorf("%s of re-INVITE 2, ua-a stopped after 15 s: m13-ng %s %q, want %s for what re-INVITE 2 lacks", tc.name, obs[1].Result, obs[1].Reasons, tc.want)
 		}
 	}
+	// So does a capture without a BYE that goes on after the refusal.
+	noBYE := without(refused, "BYE ")
+	for _, tc := range []struct {
+		end  time.Duration
+		want string
+	}{{11500 * time.Millisecond, "acceptance-limit"}, {10500 * time.Millisecond, "observation-requirement"}} {
+		run := noBYE
+		drop(&run, func(u capture.UDP) bool { return u.At.After(t0.Add(tc.end)) })
+		obs, _ := M13(run, nil)
+		if why := tc.want + "/m13-ng: re-INVITE 2: no offer " + requestPrefix(c.ID, 2) + "...-v1-xo"; !strings.Contains(fmt.Sprint(obs[1].Reasons), why) {
+			t.Errorf("a refusal at 10 s and a capture without a BYE until %v: m13-ng %q, want %q", tc.end, obs[1].Reasons, why)
+		}
+	}
 	// The first stop counts, and M13 is judged the same way.
 	cut.A.Stopped, cut.B.Stopped = t0.Add(15*time.Second), t0.Add(16*time.Second)
 	b.A.Stopped, b.B.Stopped = cut.B.Stopped, cut.A.Stopped
