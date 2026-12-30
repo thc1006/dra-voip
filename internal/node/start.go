@@ -288,8 +288,9 @@ func (e *RowError) Error() string {
 // of a boot writes its bootNonce once the intents an earlier boot left are
 // abandoned, as rows 8 and 14 write the record back. The record of a
 // retired address stays frozen and goes on to rows 5, 8, 12 and 14 as well;
-// on row 3 it is refused, and on any other row left as it is. A round
-// without a conclusion is retried.
+// on row 3 it is refused, and on any other row left as it is; a row that
+// isolates marks its blocks Untrusted. A round without a conclusion is
+// retried.
 func (n *Node) reconcileStart(ctx context.Context, eo *v1alpha1.EndpointOwnership) error {
 	blocks, err := specBlocks(eo)
 	if err != nil {
@@ -337,6 +338,11 @@ func (n *Node) reconcileStart(ctx context.Context, eo *v1alpha1.EndpointOwnershi
 				d = reconcile.Decision{Row: 13}
 				return err
 			}
+		}
+		if d.Row == 1 && untrusted(d) {
+			// Row 3 ends the node, and the record may be another by the
+			// next round.
+			return n.markUntrusted(tx, eo)
 		}
 		if cmp.Or(d.Then, d.Row) != 12 {
 			return nil

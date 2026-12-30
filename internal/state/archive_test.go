@@ -129,7 +129,7 @@ func TestEpochsEventsSyncs(t *testing.T) {
 // before them lack.
 var addedFields = []string{"proto", "confirmed", "confirmedBoottime", "readyToRegister", "registeredToken",
 	"draining", "drainReport", "drainConflict", "journalSeq", "recreated", "coolingTable", "coolingCounter", "quietBootID", "quietBoottime",
-	"quietFloor"}
+	"quietFloor", "untrusted"}
 
 // withoutAdded encodes v, a pointer to an epoch or a block, as a writer
 // before addedFields did.
