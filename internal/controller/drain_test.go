@@ -48,7 +48,7 @@ import (
 type fakeRequests struct {
 	items      []v1alpha1.RelayDrain
 	statusErrs int  // UpdateStatus fails this many times first
-	oldCRD     bool // it drops status.relayNode
+	oldCRD     bool // it keeps only the conditions of a status
 }
 
 func (f *fakeRequests) List(context.Context, metav1.ListOptions) (*v1alpha1.RelayDrainList, error) {
@@ -61,11 +61,21 @@ func (f *fakeRequests) UpdateStatus(_ context.Context, rd *v1alpha1.RelayDrain) 
 		return nil, errors.New("etcdserver: request timed out")
 	}
 	i := slices.IndexFunc(f.items, func(o v1alpha1.RelayDrain) bool { return o.Name == rd.Name })
+	if f.items[i].ResourceVersion != rd.ResourceVersion {
+		return nil, apierrors.NewConflict(schema.GroupResource{Group: "dra.voip", Resource: "relaydrains"}, rd.Name, errors.New("changed"))
+	}
 	f.items[i].Status = *rd.Status.DeepCopy()
+	f.items[i].ResourceVersion += "1"
 	if f.oldCRD {
-		f.items[i].Status.RelayNode = ""
+		f.items[i].Status = v1alpha1.RelayDrainStatus{Conditions: f.items[i].Status.Conditions}
 	}
 	return f.items[i].DeepCopy(), nil
+}
+
+// asked is the status of a request whose first end of calls set 7 gets as
+// n for re-1.
+func asked(n int64) v1alpha1.RelayDrainStatus {
+	return v1alpha1.RelayDrainStatus{EndCalls: 1, Relays: []v1alpha1.AskedRelay{{RelayEpoch: "re-1", EndCalls: n}}}
 }
 
 // fakeDrains writes spec.drain into the RelayEpochs of epochs, each a new
@@ -918,9 +928,9 @@ func TestDrainNodeLogsOnce(t *testing.T) {
 	}
 }
 
-// Once the relay drains, each increase of endCalls goes to its set with
-// the leader's term, but not to a set that is a candidate or holds
-// another claim or epoch.
+// Once the relay drains, each increase of endCalls raises that of its
+// set, whatever the set has, with the leader's term, but not that of a set
+// that is a candidate or holds another claim or epoch.
 func TestDrainEndCalls(t *testing.T) {
 	out := func(term, revision, endCalls int64) v1alpha1.SetAuthoritySpec {
 		s := registered(term, revision)
@@ -935,13 +945,16 @@ func TestDrainEndCalls(t *testing.T) {
 		name   string
 		set    v1alpha1.SetAuthoritySpec
 		asks   []int64
+		before int64 // what an earlier pass recorded for the set
 		writes []v1alpha1.SetAuthoritySpec
 	}{
 		{name: "each increase once", set: out(5, 5, 0), asks: []int64{0, 1, 1, 2}, writes: []v1alpha1.SetAuthoritySpec{out(5, 6, 1), out(5, 7, 2)}},
 		// The executor refuses term 4, so its endCalls never applied.
-		{name: "written by a deposed leader", set: out(4, 6, 1), asks: []int64{1, 1}, writes: []v1alpha1.SetAuthoritySpec{out(5, 7, 1)}},
-		{name: "another request asked for more", set: out(5, 6, 2), asks: []int64{1}},
-		{name: "more, by a deposed leader", set: out(4, 6, 2), asks: []int64{1}, writes: []v1alpha1.SetAuthoritySpec{out(5, 7, 2)}},
+		{name: "written by a deposed leader", set: out(4, 6, 1), before: 1, asks: []int64{1, 1}, writes: []v1alpha1.SetAuthoritySpec{out(5, 7, 1)}},
+		{name: "another request asked for as many", set: out(5, 6, 1), asks: []int64{1, 1}, writes: []v1alpha1.SetAuthoritySpec{out(5, 7, 2)}},
+		{name: "another request asked for more", set: out(5, 6, 2), asks: []int64{1, 1}, writes: []v1alpha1.SetAuthoritySpec{out(5, 7, 3)}},
+		{name: "another request asked after it", set: out(5, 6, 2), before: 1, asks: []int64{1}},
+		{name: "after it, by a deposed leader", set: out(4, 6, 2), before: 1, asks: []int64{1}, writes: []v1alpha1.SetAuthoritySpec{out(5, 7, 2)}},
 		{name: "written by a newer leader", set: out(6, 6, 0), asks: []int64{1}},
 		// A request that asks no end of calls writes no set.
 		{name: "none asked, set of a deposed leader", set: out(4, 6, 0), asks: []int64{0}},
@@ -953,6 +966,9 @@ func TestDrainEndCalls(t *testing.T) {
 			d, reqs, epochs, sets := newDrainer("Draining", func(s *v1alpha1.SetAuthoritySpec) { *s = c.set })
 			drain := v1alpha1.Drain{Requested: true, Deadline: "2026-12-14T20:00:00Z"}
 			epochs.items[0].Spec.Drain = drain
+			if c.before > 0 {
+				reqs.items[0].Status = asked(c.before)
+			}
 			for _, n := range c.asks {
 				reqs.items[0].Spec.EndCalls = n
 				d.sync(t.Context(), 5)
@@ -961,6 +977,73 @@ func TestDrainEndCalls(t *testing.T) {
 				t.Errorf("set writes %+v, spec.drain %+v; want %+v and %+v", sets.writes, got, c.writes, drain)
 			}
 		})
+	}
+}
+
+// An end of calls is recorded in the request before it goes to the set, so
+// each goes there once, also when a write fails or the CRD of the release
+// before drops the record.
+func TestDrainEndCallsOnce(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		fail   func(*fakeRequests, *fakeSets)
+		writes []int64 // of endCalls, after each pass
+	}{
+		{"status not written", func(f *fakeRequests, _ *fakeSets) { f.statusErrs = 1 }, []int64{0, 1, 1}},
+		{"status not kept", func(f *fakeRequests, _ *fakeSets) { f.oldCRD = true }, []int64{0, 1, 1}},
+		{"set not written", func(_ *fakeRequests, s *fakeSets) {
+			s.before = func(sa *v1alpha1.SetAuthority) { sa.ResourceVersion += "1" }
+		}, []int64{0, 1, 1}},
+	} {
+		d, reqs, epochs, sets := newDrainer("Draining", func(s *v1alpha1.SetAuthoritySpec) { *s = registered(5, 6) })
+		epochs.items[0].Spec.Drain = v1alpha1.Drain{Requested: true, Deadline: "2999-12-14T20:00:00Z"}
+		d.sync(t.Context(), 5)
+		reqs.items[0].Spec.EndCalls = 1
+		c.fail(reqs, sets)
+		for i, want := range c.writes {
+			d.sync(t.Context(), 5)
+			if got := sets.sets["set-7"].Spec.EndCalls; got != want || int64(len(sets.writes)) != want {
+				t.Errorf("%s, pass %d: endCalls %d after %d writes, want %d", c.name, i+1, got, len(sets.writes), want)
+			}
+			reqs.oldCRD = false
+		}
+	}
+
+	// A set that is not there yet starts from 0.
+	d, reqs, _, sets := newDrainer("Draining", nil)
+	delete(sets.sets, "set-7")
+	reqs.items[0].Spec.EndCalls = 1
+	d.sync(t.Context(), 5)
+	if got := reqs.items[0].Status.Relays; !slices.Equal(got, asked(1).Relays) {
+		t.Errorf("no set: recorded %+v, want %+v", got, asked(1).Relays)
+	}
+}
+
+// Each end-calls of a node's request ends the calls of the relays that are
+// there then, and not those of one that starts later.
+func TestDrainNodeEndCallsLater(t *testing.T) {
+	d, reqs, epochs, sets := nodeDrainer(true, "Draining")
+	drain := v1alpha1.Drain{Requested: true, Deadline: "2999-12-14T20:00:00Z"}
+	epochs.items[0].Spec.Drain = drain
+	sets.sets["set-7"].Spec.Candidate = false
+	later := unregistered(2, "worker-a", "Draining")
+	later.Spec.Block, later.Spec.SetID, later.Spec.Drain = "ep-8", 8, drain
+	set8 := registered(5, 1)
+	set8.SetID, set8.ClaimUID = 8, later.Spec.ClaimUID
+	sets.sets["set-8"] = &v1alpha1.SetAuthority{ObjectMeta: metav1.ObjectMeta{Name: "set-8", ResourceVersion: "1"}, Spec: set8}
+	owners := ownedBy("worker-a")
+	owners.items[0].Spec.Blocks = append(owners.items[0].Spec.Blocks, v1alpha1.BlockEntry{Name: "ep-8", KamailioSetID: 8})
+	d.Owners = owners
+	for i, want := range [][2]int64{{1, 0}, {2, 1}} {
+		reqs.items[0].Spec.EndCalls++
+		d.sync(t.Context(), 5)
+		if i == 0 {
+			epochs.items = append(epochs.items, later)
+		}
+		d.sync(t.Context(), 5)
+		if got := [2]int64{sets.sets["set-7"].Spec.EndCalls, sets.sets["set-8"].Spec.EndCalls}; got != want {
+			t.Errorf("end-calls %d: endCalls of the sets %v, want %v", i+1, got, want)
+		}
 	}
 }
 
@@ -983,6 +1066,7 @@ func TestDrainCallsEnded(t *testing.T) {
 		edit                       bool // change the request's spec after the reports
 		gone                       bool // the set is deleted before the reports
 		noEndCalls                 bool // the request asks for no end of calls
+		old                        bool // the release before accepted the request
 	}{
 		{name: "in progress", reports: []v1alpha1.EndCallsStatus{inProgress}, want: "CallsEnded=Unknown InProgress"},
 		{name: "then done", reports: []v1alpha1.EndCallsStatus{inProgress, done}, want: "CallsEnded=True Done", events: doneEvent},
@@ -1013,6 +1097,8 @@ func TestDrainCallsEnded(t *testing.T) {
 		{name: "a spec edit after done", reports: []v1alpha1.EndCallsStatus{done}, edit: true, want: "CallsEnded=True Done", events: doneEvent},
 		// A later end of calls than the request asks for is not its report.
 		{name: "a later report", reports: []v1alpha1.EndCallsStatus{{EndCalls: 2, Result: "Done", Ended: 2}}},
+		{name: "asked before an upgrade, ended first", phase: "Ended", old: true, reports: []v1alpha1.EndCallsStatus{inProgress, done},
+			want: "CallsEnded=True Done", events: doneEvent},
 		{name: "ended, no end of calls asked", phase: "Ended", noEndCalls: true, reports: []v1alpha1.EndCallsStatus{done},
 			want: "Completed=True PlannedEnd"},
 	} {
@@ -1025,9 +1111,11 @@ func TestDrainCallsEnded(t *testing.T) {
 				}
 			})
 			epochs.items[0].Spec.Drain = v1alpha1.Drain{Requested: true, Deadline: "2999-12-14T20:00:00Z"}
-			reqs.items[0].Spec.EndCalls = 1
-			if c.noEndCalls {
-				reqs.items[0].Spec.EndCalls = 0
+			if !c.noEndCalls {
+				reqs.items[0].Spec.EndCalls, reqs.items[0].Status = 1, asked(1)
+			}
+			if c.old {
+				reqs.items[0].Status = v1alpha1.RelayDrainStatus{Conditions: []metav1.Condition{{Type: condCallsEnded, Status: metav1.ConditionUnknown, Reason: "NotReported"}}}
 			}
 			events := notes(d)
 			for _, st := range c.reports {
@@ -1045,10 +1133,11 @@ func TestDrainCallsEnded(t *testing.T) {
 			}
 			if c.raise || c.raiseLost {
 				reqs.items[0].Spec.EndCalls = 2
-				if c.raiseLost {
-					reqs.statusErrs = 1
-				}
+				conds := reqs.items[0].Status.Conditions
 				d.sync(t.Context(), 5)
+				if c.raiseLost {
+					reqs.items[0].Status.Conditions = conds
+				}
 			}
 			if c.raiseLost {
 				sets.sets["set-7"].Status.EndCalls = v1alpha1.EndCallsStatus{EndCalls: 2, Result: "Done", Ended: 2, Epoch: epochs.items[0].Spec.Epoch}
@@ -1081,7 +1170,7 @@ func TestDrainEpochCreatedAgain(t *testing.T) {
 		s.Drained, s.EndCalls = true, 1
 	})
 	epochs.items[0].Spec.Drain = v1alpha1.Drain{Requested: true, Deadline: "2999-12-14T20:00:00Z"}
-	reqs.items[0].Spec.EndCalls = 1
+	reqs.items[0].Spec.EndCalls, reqs.items[0].Status = 1, asked(1)
 	st := &sets.sets["set-7"].Status
 	st.Term, st.Revision, st.ReadBack = 5, 6, "Matched"
 	st.EndCalls = v1alpha1.EndCallsStatus{EndCalls: 1, Epoch: epoch, Result: "InProgress", Established: 2}
@@ -1351,22 +1440,25 @@ func (f *failingSets) Get(ctx context.Context, name string) (*v1alpha1.SetAuthor
 	return f.fakeSets.Get(ctx, name)
 }
 
-// Once the epoch ended, only a request that asked to end calls reads the
-// set, and a set that cannot be read holds its completion back for a
-// later pass.
+// Once the epoch ended, only a request that asked to end calls before that
+// reads the set, and a set that cannot be read holds its completion back
+// for a later pass.
 func TestDrainEndedReadsReport(t *testing.T) {
 	timeout := errors.New("etcdserver: request timed out")
-	d, reqs, epochs, sets := newDrainer("Ended", nil)
-	epochs.items[0].Status.Node.EndReason = "PlannedEnd"
-	d.Sets = &failingSets{fakeSets: sets, err: timeout}
-	d.sync(t.Context(), 5)
-	if got := conditions(reqs); got != "Accepted=True RelayEpochFound, Completed=True PlannedEnd" {
-		t.Errorf("not asked: conditions %q, want Completed without a read of the set", got)
+	for _, asks := range []int64{0, 1} {
+		d, reqs, epochs, sets := newDrainer("Ended", nil)
+		epochs.items[0].Status.Node.EndReason = "PlannedEnd"
+		reqs.items[0].Spec.EndCalls = asks
+		d.Sets = &failingSets{fakeSets: sets, err: timeout}
+		d.sync(t.Context(), 5)
+		if got := conditions(reqs); got != "Accepted=True RelayEpochFound, Completed=True PlannedEnd" || d.failed["relayDrain/rd-1"] != "" {
+			t.Errorf("%d asked after the end: conditions %q, errors %q; want Completed without a read of the set", asks, got, d.failed)
+		}
 	}
 
-	d, reqs, epochs, sets = newDrainer("Ended", nil)
+	d, reqs, epochs, sets := newDrainer("Ended", nil)
 	epochs.items[0].Status.Node.EndReason = "PlannedEnd"
-	reqs.items[0].Spec.EndCalls = 1
+	reqs.items[0].Spec.EndCalls, reqs.items[0].Status = 1, asked(1)
 	sets.sets["set-7"].Status.EndCalls = v1alpha1.EndCallsStatus{EndCalls: 1, Epoch: epoch, Result: "Done", Ended: 2}
 	fs := &failingSets{fakeSets: sets, err: timeout}
 	d.Sets = fs
@@ -1457,8 +1549,9 @@ func TestDrainEndCallsNextEpoch(t *testing.T) {
 	kc := fake.NewClientset(readyPod(), workerA(corev1.ConditionTrue)).CoreV1()
 	r := &Registrar{Owners: ownedBy("worker-a"), Epochs: epochs, Sets: sets, Pods: kc, Nodes: kc, Namespaces: []string{"voip-ns1"}, Log: d.Log}
 	for range 5 {
-		r.sync(t.Context(), 5)
+		// The request asks before the set is the relay's.
 		d.sync(t.Context(), 5)
+		r.sync(t.Context(), 5)
 		// The executor applies each revision.
 		sa := sets.sets["set-7"]
 		sa.Status = v1alpha1.SetAuthorityStatus{Term: sa.Spec.Term, Revision: sa.Spec.Revision, ReadBack: "Matched"}

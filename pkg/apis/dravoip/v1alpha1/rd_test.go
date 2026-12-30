@@ -33,7 +33,7 @@ func relayDrain() RelayDrain {
 		Name: "drain-1",
 		Spec: RelayDrainSpec{Target: DrainTarget{Relay: RelayRef{Namespace: "relay-a", Name: "relay-1", UID: uid}},
 			Requester: "kubernetes-admin", EndCalls: 1},
-		Status: RelayDrainStatus{RelayNode: "worker-a", Conditions: []metav1.Condition{{Type: "Accepted", Status: metav1.ConditionTrue,
+		Status: RelayDrainStatus{RelayNode: "worker-a", EndCalls: 1, Relays: []AskedRelay{{RelayEpoch: "re-1", EndCalls: 2}}, Conditions: []metav1.Condition{{Type: "Accepted", Status: metav1.ConditionTrue,
 			LastTransitionTime: metav1.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC), Reason: "Managed", Message: ""}}},
 	}
 }
@@ -56,6 +56,11 @@ func TestRelayDrainStructure(t *testing.T) {
 		{"no status", "status", nil, ok, ""},
 		{"no relay node", "status.relayNode", nil, ok, ""},
 		{"relay node of 254", "status.relayNode", strings.Repeat("n", 254), field.ErrorTypeTooLong, ""},
+		{"end calls recorded -1", "status.endCalls", int64(-1), invalid, ""},
+		{"no relay asked", "status.relays", nil, ok, ""},
+		{"asked relay without RelayEpoch", "status.relays.0.relayEpoch", nil, field.ErrorTypeRequired, ""},
+		{"asked relay with an empty RelayEpoch", "status.relays.0.relayEpoch", "", field.ErrorTypeTooShort, ""},
+		{"asked relay with end calls 0", "status.relays.0.endCalls", int64(0), invalid, ""},
 		{"condition without reason", "status.conditions.0.reason", nil, field.ErrorTypeRequired, ""},
 		{"condition status other", "status.conditions.0.status", "Maybe", field.ErrorTypeNotSupported, ""},
 	})
