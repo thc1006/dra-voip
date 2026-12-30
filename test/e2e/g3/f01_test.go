@@ -111,6 +111,7 @@ func TestF01Calls(t *testing.T) {
 		{name: "one RTPengine", judge: OneRTPengine, change: func(*Killed) {}, want: "holds"},
 		{name: "two RTPengines", judge: OneRTPengine, change: func(k *Killed) { k.RTPengines = 2 }, want: "fail"},
 		{name: "no RTPengine listed", judge: OneRTPengine, change: func(k *Killed) { k.RTPengines = 0 }, want: "void"},
+		{name: "no killed mark", judge: MediaStopped, change: func(k *Killed) { delete(k.Marks, "killed") }, want: "void"},
 		{name: "media stopped", judge: MediaStopped, change: func(*Killed) {}, want: "holds"},
 		{name: "media went on", judge: MediaStopped, change: func(k *Killed) { k.UDPs = append(k.UDPs, fromRelay("ua-b", 20.7)) }, want: "fail"},
 		{name: "media went on, capture check failed", judge: MediaStopped, change: func(k *Killed) {
@@ -157,9 +158,9 @@ func TestF01Calls(t *testing.T) {
 		{name: "relay-b's block moved", judge: OtherCall, change: func(k *Killed) {
 			k.Record = append(k.Record, events.Event{Kind: "block-state", Realtime: at(21).UnixNano(), Data: []byte(`{"block":"b2","from":"Starting","to":"Cleaning"}`)})
 		}, want: "fail"},
-		{name: "node log not read whole", judge: OtherCall, change: func(k *Killed) { k.Unread = errUnread }, want: "void"},
+		{name: "node log not read whole", judge: OtherCall, change: func(k *Killed) { k.Unread = g1.Unread{nodeLogFile: errUnread} }, want: "void"},
 		{name: "relay-b's block moved, node log not read whole", judge: OtherCall, change: func(k *Killed) {
-			k.Record, k.Unread = append(k.Record, state("b2", 21, "Starting", "Cleaning")), errUnread
+			k.Record, k.Unread = append(k.Record, state("b2", 21, "Starting", "Cleaning")), g1.Unread{nodeLogFile: errUnread}
 		}, want: "fail"},
 		{name: "ua-c's call's Kamailio log not read", judge: OtherCall, change: func(k *Killed) {
 			k.Calls.Smoke = append(k.Calls.Smoke, runjson.SmokeCheck{Name: "ua-c's call kamailio log", Error: "open out/logs/dravoip-g0a-kamailio.log: no such file or directory"})
@@ -304,6 +305,9 @@ func TestF01End(t *testing.T) {
 	}{
 		{name: "relay ended", judge: RelayEnd, change: func(*Killed) {}, want: "holds"},
 		{name: "watch cut", judge: RelayEnd, change: func(k *Killed) { k.Whole = false }, want: "void"},
+		{name: "watch cut, restarted", judge: RelayEnd, change: func(k *Killed) {
+			k.Whole, k.Pods[1].Status.ContainerStatuses[0].RestartCount = false, 1
+		}, want: "fail"},
 		{name: "no relay-a", judge: RelayEnd, change: func(k *Killed) { k.Pods = nil }, want: "void"},
 		{name: "still running", judge: RelayEnd, change: func(k *Killed) { k.Pods = k.Pods[:1] }, want: "fail"},
 		{name: "container ended, Pod not failed", judge: RelayEnd, change: func(k *Killed) { k.Pods[1].Status.Phase = corev1.PodRunning }, want: "fail"},
@@ -322,14 +326,14 @@ func TestF01End(t *testing.T) {
 		{name: "another end reason", judge: BlockEnd, change: func(k *Killed) { k.EndReason = "PlannedEnd" }, want: "fail"},
 		{name: "never left Starting", judge: BlockEnd, change: func(k *Killed) { k.Record = k.Record[:2] }, want: "fail"},
 		{name: "never left Starting, node log not read whole", judge: BlockEnd, change: func(k *Killed) {
-			k.Record, k.EndReason, k.Unread = k.Record[:2], "PlannedEnd", errUnread
+			k.Record, k.EndReason, k.Unread = k.Record[:2], "PlannedEnd", g1.Unread{nodeLogFile: errUnread}
 		}, want: "void"},
 		{name: "a move not read", judge: BlockEnd, change: func(k *Killed) {
-			k.Record[2], k.Unread = state("b1", 21, "Quarantined", "Cleaning"), errUnread
+			k.Record[2], k.Unread = state("b1", 21, "Quarantined", "Cleaning"), g1.Unread{nodeLogFile: errUnread}
 		}, want: "void"},
-		{name: "Starting block cleaned, the rest not read", judge: BlockEnd, change: func(k *Killed) { k.Unread = errUnread }, want: "holds"},
+		{name: "Starting block cleaned, the rest not read", judge: BlockEnd, change: func(k *Killed) { k.Unread = g1.Unread{nodeLogFile: errUnread} }, want: "holds"},
 		{name: "Starting block quarantined, the rest not read", judge: BlockEnd, change: func(k *Killed) {
-			k.Record[2], k.Unread = state("b1", 21, "Starting", "Quarantined"), errUnread
+			k.Record[2], k.Unread = state("b1", 21, "Starting", "Quarantined"), g1.Unread{nodeLogFile: errUnread}
 		}, want: "fail"},
 		{name: "Draining at the kill", judge: BlockEnd, change: func(k *Killed) {
 			k.Record = []events.Event{state("b1", 5, "Serving", "Draining"), state("b1", 21, "Draining", "Quarantined")}
@@ -486,6 +490,16 @@ func TestF01(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, want: []runjson.JudgmentResult{"holds", "holds", "holds", "holds", "holds", "holds", "holds"}},
+		{name: "last event of the watch cut", change: func(t *testing.T, dir string) {
+			file := filepath.Join(dir, "pods-watch.json")
+			info, err := os.Stat(file)
+			if err == nil {
+				err = os.Truncate(file, info.Size()-9)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+		}, want: []runjson.JudgmentResult{"holds", "holds", "holds", "holds", "holds", "void", "holds"}},
 		{name: "watch cut", change: func(t *testing.T, dir string) {
 			if err := os.Remove(filepath.Join(dir, "watch-whole")); err != nil {
 				t.Fatal(err)
@@ -546,7 +560,6 @@ func TestF01Verdict(t *testing.T) {
 		{"late kill", []func(*Killed){late}, "INVALID"},
 		{"late kill, two RTPengines", []func(*Killed){late, func(k *Killed) { k.RTPengines = 2 }}, "FAIL"},
 		{"late kill, ua-c's media past the relay", []func(*Killed){late, direct}, "FAIL"},
-		{"no kill, two RTPengines", []func(*Killed){func(k *Killed) { k.Marks, k.RTPengines = nil, 2 }}, "INVALID"},
 	} {
 		k := ended()
 		for _, change := range tt.changes {
@@ -603,16 +616,186 @@ func TestF01UnreadCalls(t *testing.T) {
 	}
 }
 
-func TestF01MissingFile(t *testing.T) {
-	for _, f := range []string{"calls/capture/bridge.pcap", "marks.tsv", "processes-a.txt", "summary/node-w.log", "pods-watch.json", "relayepochs-after.json"} {
-		t.Run(f, func(t *testing.T) {
-			dir := writeF01(t)
-			if err := os.Remove(filepath.Join(dir, f)); err != nil {
+// A file that cannot be read voids what is judged from it, and a fault
+// that another file shows still fails the run.
+func TestF01UnreadFile(t *testing.T) {
+	twoRTPengines := func(t *testing.T, dir string) {
+		if err := os.WriteFile(filepath.Join(dir, "processes-a.txt"), []byte("rtpengine 11\nrtpengine 12\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	threeRTPengines := func(t *testing.T, dir string) {
+		if err := os.WriteFile(filepath.Join(dir, "processes-a.txt"), []byte("rtpengine 11\nrtpengine 12\nrtpengine 13\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	otherBlock := func(t *testing.T, dir string) {
+		b, err := json.Marshal(state("b2", 21, "Serving", "Quarantined"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		f, err := os.OpenFile(filepath.Join(dir, "summary/node-w.log"), os.O_APPEND|os.O_WRONLY, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = f.Close() }()
+		if _, err := fmt.Fprintf(f, "%s%s\n", events.Prefix, b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The next two have their fault before what the cut takes away.
+	lateRTP := func(t *testing.T, dir string) {
+		writePcap(t, filepath.Join(dir, "calls/capture/bridge.pcap"), append(ended().UDPs, fromRelay("ua-b", 20.7), fromRelay("ua-b", 20.8)))
+	}
+	secondPod := func(t *testing.T, dir string) {
+		var watch []byte
+		for _, p := range append(ended().Pods, relayA("p2", corev1.PodPending, nil), relayA("p2", corev1.PodRunning, nil)) {
+			b, err := json.Marshal(map[string]any{"type": "MODIFIED", "object": p})
+			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := F01(dir); !errors.Is(err, fs.ErrNotExist) {
-				t.Errorf("F01() of a run without %s = %v, want %v", f, err, fs.ErrNotExist)
+			watch = append(append(watch, b...), '\n')
+		}
+		if err := os.WriteFile(filepath.Join(dir, "pods-watch.json"), watch, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lostPacket := func(t *testing.T, dir string) {
+		k := ended()
+		k.Calls.Directions[3].Loss.EndToEnd.Lost = 1
+		if err := os.WriteFile(filepath.Join(dir, "calls/run.json"), bothCalls(t, k.Calls), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	marks := []string{"f01-precondition", "f01-kill", "f01-media-stopped", "f01-other-call", "f01-relay-end", "f01-block-end"}
+	processes := []string{"f01-precondition", "f01-one-rtpengine"}
+	cut := func(b []byte) []byte { return b[:len(b)-2] }
+	empty := func([]byte) []byte { return []byte{} }
+	for _, tt := range []struct {
+		file  string
+		spoil func([]byte) []byte // nil takes the file away
+		void  []string
+		fault func(t *testing.T, dir string)
+	}{
+		{"marks.tsv", nil, marks, twoRTPengines},
+		{"marks.tsv", cut, marks, otherBlock},
+		{"marks.tsv", empty, marks, twoRTPengines},
+		{"processes-a.txt", nil, processes, otherBlock},
+		{"processes-a.txt", cut, processes, otherBlock},
+		{"processes-a.txt", empty, processes, otherBlock},
+		{"processes-a.txt", cut, processes, threeRTPengines},
+		{"calls/capture/bridge.pcap", nil, []string{"f01-media-stopped"}, twoRTPengines},
+		{"calls/capture/bridge.pcap", cut, []string{"f01-media-stopped"}, lateRTP},
+		{"claim-a.json", nil, []string{"f01-block-end"}, otherBlock},
+		{"claim-b.json", nil, []string{"f01-other-call"}, twoRTPengines},
+		{"summary/node-w.log", nil, []string{"f01-other-call", "f01-block-end"}, lostPacket},
+		{"pods-watch.json", nil, []string{"f01-relay-end"}, otherBlock},
+		{"pods-watch.json", cut, []string{"f01-relay-end"}, secondPod},
+		{"relayepochs-after.json", nil, []string{"f01-block-end"}, otherBlock},
+		{"blockquarantines.json", nil, []string{"f01-block-end"}, otherBlock},
+	} {
+		t.Run(tt.file, func(t *testing.T) {
+			for _, faulty := range []bool{false, true} {
+				dir := writeF01(t)
+				want := "INVALID"
+				if faulty {
+					tt.fault(t, dir)
+					want = "FAIL"
+				}
+				file := filepath.Join(dir, tt.file)
+				b, err := os.ReadFile(file)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if tt.spoil == nil {
+					err = os.Remove(file)
+				} else {
+					err = os.WriteFile(file, tt.spoil(b), 0o644)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				obs, err := F01(dir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := verdict(obs); got != want {
+					t.Errorf("with a fault %t: F01() = %s %v, want %s", faulty, got, obs, want)
+				}
+				var void []string
+				for _, o := range obs {
+					if o.Result == "void" {
+						void = append(void, o.Kind)
+					}
+				}
+				if !faulty && !slices.Equal(void, tt.void) {
+					t.Errorf("void are %v, want %v", void, tt.void)
+				}
 			}
 		})
+	}
+}
+
+// A run without a kill, whose relay-a runs on, is INVALID, and a fault
+// that no kill explains still fails it.
+func TestF01NoKill(t *testing.T) {
+	for _, marks := range []string{"", "kill\t1020.0\n"} {
+		for processes, want := range map[string]string{"relay 10\nrtpengine 11\n": "INVALID", "rtpengine 11\nrtpengine 12\n": "FAIL"} {
+			dir := writeF01(t)
+			k := ended()
+			running, err := json.Marshal(map[string]any{"type": "ADDED", "object": k.Pods[0]})
+			if err != nil {
+				t.Fatal(err)
+			}
+			starting, err := json.Marshal(k.Record[1])
+			if err != nil {
+				t.Fatal(err)
+			}
+			for name, s := range map[string]string{"marks.tsv": marks, "processes-a.txt": processes, "pods-watch.json": string(running) + "\n",
+				"summary/node-w.log": events.Prefix + string(starting) + "\n", "relayepochs-after.json": "{}"} {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(s), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			obs, err := F01(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := verdict(obs); got != want {
+				t.Errorf("marks %q, processes %q: F01() = %s %v, want %s", marks, processes, got, obs, want)
+			}
+		}
+	}
+}
+
+// What was read of relay-a's block's end still fails it.
+func TestF01BlockEndUnread(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		unread string
+		change func(*Killed)
+		want   runjson.JudgmentResult
+	}{
+		{"a move not read", nodeLogFile, func(k *Killed) { k.Record = append(k.Record[:2:2], k.Record[3]) }, "void"},
+		{"a wrong move", nodeLogFile, func(k *Killed) { k.Record = append(k.Record[:2:2], state("b1", 21, "Starting", "Available")) }, "fail"},
+		{"a wrong move, the killed mark not read", "marks.tsv", func(k *Killed) {
+			delete(k.Marks, "killed")
+			k.Record = append(k.Record[:2:2], state("b1", 21, "Starting", "Available"))
+		}, "fail"},
+		{"end reason not read", "relayepochs-after.json", func(k *Killed) { k.EndReason = "" }, "void"},
+		{"quarantines of a Serving block not read", "blockquarantines.json", func(k *Killed) {
+			k.Record = []events.Event{state("b1", 5, "Starting", "Serving"), state("b1", 21, "Serving", "Quarantined")}
+			k.EndReason = "UnplannedEnd"
+		}, "void"},
+		{"a wrong move without the end reason", "relayepochs-after.json", func(k *Killed) {
+			k.EndReason, k.Record = "", append(k.Record[:2:2], state("b1", 21, "Starting", "Available"))
+		}, "fail"},
+	} {
+		k := ended()
+		tt.change(&k)
+		k.Unread = g1.Unread{tt.unread: fs.ErrNotExist}
+		if o := k.Unread.Judge(f01KindFiles, BlockEnd(k))[0]; o.Result != tt.want {
+			t.Errorf("%s: %s %q, want %s", tt.name, o.Result, o.Reasons, tt.want)
+		}
 	}
 }

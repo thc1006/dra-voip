@@ -253,7 +253,7 @@ func readF01Lab(dir string) labKilled {
 		At    int64
 	}
 	read("kill.json", into(&kill))
-	k.alive, k.Marks = kill.Alive, map[string]time.Time{"kill": time.Unix(0, kill.At)}
+	k.alive, k.Marks = kill.Alive, map[string]time.Time{"kill": time.Unix(0, kill.At), "killed": k.killed}
 	read("procs-before.txt", func(file string) error {
 		b, err := os.ReadFile(file)
 		k.RTPengines = strings.Count(string(b), " rtpengine\n")
@@ -272,12 +272,14 @@ func readF01Lab(dir string) labKilled {
 		}
 		return err
 	})
-	read("claim-a.json", func(file string) (err error) {
-		k.claimA, k.BlockA, err = allocatedBlock(file)
+	read("claim-a.json", func(file string) error {
+		uid, a, err := allocatedBlock(file)
+		k.claimA, k.BlockA = uid, a.Device
 		return err
 	})
-	read("claim-b.json", func(file string) (err error) {
-		_, k.BlockB, err = allocatedBlock(file)
+	read("claim-b.json", func(file string) error {
+		_, b, err := allocatedBlock(file)
+		k.BlockB = b.Device
 		return err
 	})
 	for _, name := range []string{"node-worker-a.log", "node-worker-b.log"} {
@@ -337,16 +339,17 @@ func readF01Lab(dir string) labKilled {
 	return k
 }
 
-// allocatedBlock returns the UID of the claim in file and its block.
-func allocatedBlock(file string) (uid, block string, err error) {
+// allocatedBlock returns the UID of the claim in file and its block, whose
+// pool is its node.
+func allocatedBlock(file string) (uid string, block resourceapi.DeviceRequestAllocationResult, err error) {
 	var c resourceapi.ResourceClaim
 	if err := readJSON(file, &c); err != nil {
-		return "", "", err
+		return "", block, err
 	}
 	if c.Status.Allocation == nil || len(c.Status.Allocation.Devices.Results) != 1 {
-		return "", "", errors.New("not one allocated device")
+		return "", block, errors.New("not one allocated device")
 	}
-	return string(c.UID), c.Status.Allocation.Devices.Results[0].Device, nil
+	return string(c.UID), c.Status.Allocation.Devices.Results[0], nil
 }
 
 // labSteps reads the steps that the UA of directory dir ran in a call.

@@ -18,7 +18,9 @@ package g3
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/netip"
 	"os"
@@ -29,7 +31,6 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	resourceapi "k8s.io/api/resource/v1"
 
 	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
@@ -41,23 +42,23 @@ import (
 // Killed is what F01's run saw: the calls of ua-a through relay-1, which
 // is relay-a, and of ua-c through relay-2, which is relay-b, with their
 // capture; the marks before and after the kill of relay-a's RTPengine;
-// the RTPengine PIDs found in relay-a; the event record of their node, and
-// in Unread why it may lack events; the blocks of relay-a and relay-b; each version of relay-a's
+// the RTPengine PIDs found in relay-a; the event record of their node;
+// the blocks of relay-a and relay-b; each version of relay-a's
 // namespace's Pods from before the calls (Whole when the watch ran
 // throughout); and at the end, the end reason of relay-a's RelayEpoch
-// and the BlockQuarantines.
+// and the BlockQuarantines. Unread are the files that could not be read.
 type Killed struct {
 	Calls          runjson.Run
 	UDPs           []capture.UDP
 	Marks          map[string]time.Time
 	RTPengines     int
 	Record         []events.Event
-	Unread         error
 	BlockA, BlockB string
 	Pods           []corev1.Pod
 	Whole          bool
 	EndReason      string
 	Quarantines    []v1alpha1.BlockQuarantine
+	Unread         g1.Unread
 }
 
 // stopWait is how long relay-a's media may go on after the kill returned.
@@ -145,13 +146,17 @@ func OneRTPengine(k Killed) g1.Observation {
 func MediaStopped(k Killed) g1.Observation {
 	var fails []string
 	voids := lostEvidence(k.Calls)
+	killed := k.Marks["killed"]
+	if killed.IsZero() {
+		voids = append(voids, "no killed mark")
+	}
 	for _, ua := range []string{"ua-a", "ua-b"} {
 		last, before := k.lastFromRelay(ua, k.Marks["kill"])
 		if !before {
 			voids = append(voids, "the capture has no RTP from relay-a to "+ua+" before the kill")
 		}
-		if last.After(k.Marks["killed"].Add(stopWait)) {
-			fails = append(fails, fmt.Sprintf("relay-a sent RTP to %s at %s, after the kill ended at %s", ua, last, k.Marks["killed"]))
+		if !killed.IsZero() && last.After(killed.Add(stopWait)) {
+			fails = append(fails, fmt.Sprintf("relay-a sent RTP to %s at %s, after the kill ended at %s", ua, last, killed))
 		}
 	}
 	return g1.NewObservation("f01-media-stopped", fails, voids)
@@ -224,14 +229,18 @@ func OtherCall(k Killed) g1.Observation {
 			fails = append(fails, smokeFailed(c))
 		}
 	}
+	kill := k.Marks["kill"]
+	if kill.IsZero() {
+		voids = append(voids, "no kill mark")
+	}
 	for _, e := range k.Record {
 		var d struct{ Block, From, To string }
-		if e.Kind == "block-state" && json.Unmarshal(e.Data, &d) == nil && d.Block == k.BlockB && e.Realtime >= k.Marks["kill"].UnixNano() {
+		if !kill.IsZero() && e.Kind == "block-state" && json.Unmarshal(e.Data, &d) == nil && d.Block == k.BlockB && e.Realtime >= kill.UnixNano() {
 			fails = append(fails, fmt.Sprintf("relay-b's block %s went from %s to %s after the kill", d.Block, d.From, d.To))
 		}
 	}
-	if k.Unread != nil {
-		voids = append(voids, "the node's log was not read whole: "+k.Unread.Error())
+	if err := k.Unread[nodeLogFile]; err != nil {
+		voids = append(voids, "the node's log was not read whole: "+err.Error())
 	}
 	return g1.NewObservation("f01-other-call", fails, voids)
 }
@@ -242,6 +251,7 @@ func OtherCall(k Killed) g1.Observation {
 func RelayEnd(k Killed) g1.Observation {
 	var fails, voids []string
 	var last *corev1.Pod
+	restarts := int32(0)
 	for i, p := range k.Pods {
 		switch {
 		case p.Name != "relay-a":
@@ -250,9 +260,22 @@ func RelayEnd(k Killed) g1.Observation {
 		default:
 			fails = append(fails, fmt.Sprintf("relay-a of UID %s followed relay-a of UID %s", p.UID, last.UID))
 		}
+		for _, c := range p.Status.ContainerStatuses {
+			if p.Name == "relay-a" && c.Name == "relay" {
+				restarts = max(restarts, c.RestartCount)
+			}
+		}
+	}
+	if restarts > 0 {
+		fails = append(fails, fmt.Sprintf("relay-a's container restarted %d times", restarts))
 	}
 	if !k.Whole || last == nil {
 		voids = append(voids, "the watch of relay-a did not run throughout")
+	}
+	if k.Marks["killed"].IsZero() {
+		voids = append(voids, "no killed mark")
+	}
+	if len(voids) > 0 {
 		return g1.NewObservation("f01-relay-end", fails, voids)
 	}
 	if last.Status.Phase != corev1.PodFailed {
@@ -261,9 +284,7 @@ func RelayEnd(k Killed) g1.Observation {
 	for _, c := range last.Status.ContainerStatuses {
 		t := c.State.Terminated
 		switch {
-		case c.Name != "relay":
-		case c.RestartCount != 0:
-			fails = append(fails, fmt.Sprintf("relay-a's container restarted %d times", c.RestartCount))
+		case c.Name != "relay" || restarts > 0:
 		case t == nil || t.ExitCode == 0 || !strings.Contains(t.Message, "rtpengine exited"):
 			fails = append(fails, fmt.Sprintf("relay-a's container did not end with RTPengine's exit: %+v", c.State))
 		}
@@ -293,17 +314,21 @@ func BlockEnd(k Killed) g1.Observation {
 	}
 	want, ok := endOf[state]
 	switch {
-	case k.Unread != nil && from != state:
-		return g1.NewObservation("f01-block-end", nil, []string{fmt.Sprintf("the record does not show how relay-a's block %s left %q after the kill: %v", k.BlockA, state, k.Unread)})
+	case k.Marks["kill"].IsZero():
+		return g1.NewObservation("f01-block-end", nil, []string{"no kill mark"})
+	case k.Unread[nodeLogFile] != nil && from != state:
+		return g1.NewObservation("f01-block-end", nil, []string{fmt.Sprintf("the record does not show how relay-a's block %s left %q after the kill: %v", k.BlockA, state, k.Unread[nodeLogFile])})
 	case !ok:
 		voids = append(voids, fmt.Sprintf("relay-a's block %s was %q at the kill, not Starting or Serving", k.BlockA, state))
+	case to == "" && k.Marks["killed"].IsZero():
+		return g1.NewObservation("f01-block-end", nil, []string{"no killed mark"})
 	case from != state || to != want[0]:
 		fails = append(fails, fmt.Sprintf("relay-a's block %s went from %q to %q after the kill, want %s to %s", k.BlockA, from, to, state, want[0]))
 	}
-	if ok && k.EndReason != want[1] {
+	if ok && k.EndReason != want[1] && k.Unread["relayepochs-after.json"] == nil {
 		fails = append(fails, fmt.Sprintf("relay-a's RelayEpoch ended with %q, want %s", k.EndReason, want[1]))
 	}
-	if state == "Serving" && !slices.ContainsFunc(k.Quarantines, func(q v1alpha1.BlockQuarantine) bool {
+	if state == "Serving" && k.Unread["blockquarantines.json"] == nil && !slices.ContainsFunc(k.Quarantines, func(q v1alpha1.BlockQuarantine) bool {
 		return q.Spec.Block == k.BlockA && q.Spec.Reason == want[1]
 	}) {
 		fails = append(fails, fmt.Sprintf("no BlockQuarantine of %s for %s", k.BlockA, want[1]))
@@ -315,40 +340,56 @@ func (k Killed) judge() []g1.Observation {
 	return []g1.Observation{F01Precondition(k), OneRTPengine(k), KillInCalls(k), MediaStopped(k), OtherCall(k), RelayEnd(k), BlockEnd(k)}
 }
 
+// nodeLogFile names the log of the relays' node in Killed.Unread.
+const nodeLogFile = "node log"
+
+// f01KindFiles are the files that each observation of f01.sh is judged from.
+// OtherCall and BlockEnd judge the part of the node's log that was read. A
+// run.json of the calls that cannot be read voids what is judged from it.
+var f01KindFiles = map[string]g1.Files{
+	"f01-precondition":  {Needs: []string{"marks.tsv", "processes-a.txt"}},
+	"f01-one-rtpengine": {Reads: []string{"processes-a.txt"}},
+	"f01-kill":          {Needs: []string{"marks.tsv"}},
+	"f01-media-stopped": {Needs: []string{"marks.tsv"}, Reads: []string{"calls/capture/bridge.pcap"}},
+	"f01-other-call":    {Reads: []string{"marks.tsv", "claim-b.json"}},
+	"f01-relay-end":     {Reads: []string{"marks.tsv", "pods-watch.json"}},
+	"f01-block-end": {Needs: []string{"claim-a.json"},
+		Reads: []string{"marks.tsv", "relayepochs-after.json", "blockquarantines.json"}},
+}
+
 // F01 judges the run of test/e2e/g3/f01.sh in dir, or of f01lab.sh, which
 // alone writes held.json.
 func F01(dir string) ([]g1.Observation, error) {
 	if _, err := os.Stat(filepath.Join(dir, "held.json")); err == nil {
 		return f01Lab(dir)
 	}
-	k := Killed{Calls: callRun(filepath.Join(dir, "calls", "run.json"))}
-	var a, b resourceapi.ResourceClaim
+	k := Killed{Calls: callRun(filepath.Join(dir, "calls", "run.json")), Unread: g1.Unread{}}
 	var epochs v1alpha1.RelayEpochList
 	var quarantines v1alpha1.BlockQuarantineList
-	for name, v := range map[string]any{"claim-a.json": &a, "claim-b.json": &b,
-		"relayepochs-after.json": &epochs, "blockquarantines.json": &quarantines} {
-		if err := readJSON(filepath.Join(dir, name), v); err != nil {
-			return nil, err
-		}
+	k.Unread.Note("relayepochs-after.json", readJSON(filepath.Join(dir, "relayepochs-after.json"), &epochs))
+	k.Unread.Note("blockquarantines.json", readJSON(filepath.Join(dir, "blockquarantines.json"), &quarantines))
+	k.Quarantines = quarantines.Items
+	uid, a, err := allocatedBlock(filepath.Join(dir, "claim-a.json"))
+	k.Unread.Note("claim-a.json", err)
+	_, b, err := allocatedBlock(filepath.Join(dir, "claim-b.json"))
+	k.Unread.Note("claim-b.json", err)
+	k.BlockA, k.BlockB = a.Device, b.Device
+	if i := slices.IndexFunc(epochs.Items, func(e v1alpha1.RelayEpoch) bool { return e.Spec.ClaimUID == uid }); i >= 0 {
+		k.EndReason = epochs.Items[i].Status.Node.EndReason
 	}
-	for _, c := range []*resourceapi.ResourceClaim{&a, &b} {
-		if c.Status.Allocation == nil || len(c.Status.Allocation.Devices.Results) != 1 {
-			return nil, fmt.Errorf("claim %s has not one allocated device", c.Name)
-		}
+	var stats capture.Stats
+	k.UDPs, stats, err = capture.ReadUDP(filepath.Join(dir, "calls", "capture", "bridge.pcap"))
+	if stats.IncompleteTail {
+		err = errors.New("the capture ends inside a packet")
 	}
-	ra := a.Status.Allocation.Devices.Results[0]
-	k.BlockA, k.BlockB = ra.Device, b.Status.Allocation.Devices.Results[0].Device
-	var err error
-	if k.UDPs, _, err = capture.ReadUDP(filepath.Join(dir, "calls", "capture", "bridge.pcap")); err != nil {
-		return nil, err
-	}
-	if k.Marks, err = marks(filepath.Join(dir, "marks.tsv")); err != nil {
-		return nil, err
-	}
+	k.Unread.Note("calls/capture/bridge.pcap", err)
+	k.Marks, err = marks(filepath.Join(dir, "marks.tsv"))
+	k.Unread.Note("marks.tsv", err)
 	ps, err := os.ReadFile(filepath.Join(dir, "processes-a.txt"))
-	if err != nil {
-		return nil, err
+	if len(ps) > 0 && !bytes.HasSuffix(ps, []byte("\n")) {
+		err = errors.New("the last line is cut")
 	}
+	k.Unread.Note("processes-a.txt", err)
 	pids := map[string]bool{}
 	for l := range strings.Lines(string(ps)) {
 		if pid, ok := strings.CutPrefix(l, "rtpengine "); ok {
@@ -356,20 +397,18 @@ func F01(dir string) ([]g1.Observation, error) {
 		}
 	}
 	k.RTPengines = len(pids)
-	// The pool of a block is its node.
-	log, err := os.ReadFile(filepath.Join(dir, "summary", "node-"+ra.Pool+".log"))
-	if err != nil {
-		return nil, err
+	// The pool of a block is its node, and the blocks are of one node.
+	log, err := os.ReadFile(filepath.Join(dir, "summary", "node-"+cmp.Or(a.Pool, b.Pool)+".log"))
+	if err == nil {
+		k.Record, err = g1.ReadEvents(bytes.NewReader(log))
 	}
-	k.Record, k.Unread = g1.ReadEvents(bytes.NewReader(log))
-	if k.Pods, err = g1.Watched[corev1.Pod](filepath.Join(dir, "pods-watch.json")); err != nil {
-		return nil, err
-	}
-	_, err = os.Stat(filepath.Join(dir, "watch-whole"))
-	k.Whole = err == nil
-	if i := slices.IndexFunc(epochs.Items, func(e v1alpha1.RelayEpoch) bool { return e.Spec.ClaimUID == string(a.UID) }); i >= 0 {
-		k.EndReason = epochs.Items[i].Status.Node.EndReason
-	}
-	k.Quarantines = quarantines.Items
-	return k.judge(), nil
+	k.Unread.Note(nodeLogFile, err)
+	k.Pods, err = g1.Watched[corev1.Pod](filepath.Join(dir, "pods-watch.json"))
+	k.Unread.Note("pods-watch.json", err)
+	_, werr := os.Stat(filepath.Join(dir, "watch-whole"))
+	k.Whole = err == nil && werr == nil
+
+	obs := k.Unread.Judge(f01KindFiles, k.judge()...)
+	obs[0] = besideFail(obs[0], "f01-killed", obs[1:])
+	return obs, nil
 }
