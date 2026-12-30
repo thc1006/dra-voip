@@ -32,15 +32,16 @@ import (
 
 // coolingVariants are the variants of the Cooling check: one UDP packet
 // to the media range of a cooling block, a reset of its counter below
-// the base, and neither. A new boot while Cooling needs the lab: a kind
-// node keeps the host's boot ID.
-var coolingVariants = []string{"inbound", "counter-reset", "quiet"}
+// the base, a new table with the counter at the base, and none of these. A
+// new boot while Cooling needs the lab: a kind node keeps the host's boot ID.
+var coolingVariants = []string{"inbound", "counter-reset", "table-remade", "quiet"}
 
 // cooling runs the Cooling check on the first worker: relay-1 runs there
 // and is deleted, and once the slice shows its block Cooling, the other
 // worker sends one UDP packet to the block's first media port in
-// inbound, and counter-reset resets the block's counter, which a packet
-// sent before the delete raised above zero.
+// inbound, counter-reset resets the block's counter, which a packet sent
+// before the delete raised above zero, and table-remade deletes the nft
+// table and loads its rules again, with the counter at 0 as before.
 func (k *caseRun) cooling(variant string) []Observation {
 	node := k.c.Workers[0]
 	k.inventory()
@@ -82,6 +83,14 @@ func (k *caseRun) cooling(variant string) []Observation {
 		if _, err := k.c.Exec(node, "nft", "reset", "counter", "inet", nftcount.Table, nftcount.MediaCounter(c.Block)); err != nil {
 			k.t.Fatal(err)
 		}
+	case "table-remade":
+		table := k.table(node)
+		c.Sent, c.Reason = time.Now(), "CounterReset"
+		script := `rules=$(nft -s list table inet "$1") && nft delete table inet "$1" && printf '%s\n' "$rules" | nft -f -`
+		if _, err := k.c.Exec(node, "bash", "-c", script, "bash", nftcount.Table); err != nil {
+			k.t.Fatal(err)
+		}
+		c.Remade = k.table(node) != table
 	}
 	kind.WaitFor(90*time.Second, func() bool { t := k.taint(node, c.Block); return t == "" || t == "Quarantined" })
 	c.After = k.packets(node, c.Block)
@@ -106,6 +115,17 @@ func (k *caseRun) availableBlocks(node string) Observation {
 		k.t.Logf("%s after 30 s: %q, scrapes: %v", node, o.Reasons, err)
 	}
 	return o
+}
+
+// table returns the first line of the media counters' table on node, which
+// has the table's handle.
+func (k *caseRun) table(node string) string {
+	out, err := k.c.Exec(node, "nft", "-a", "list", "table", "inet", nftcount.Table)
+	line, _, _ := strings.Cut(string(out), "\n")
+	if err != nil || !strings.Contains(line, "# handle ") {
+		k.t.Fatalf("the table of the media counters on %s: %v in %q", node, err, line)
+	}
+	return line
 }
 
 // packets returns the packets that the media counter of block on node

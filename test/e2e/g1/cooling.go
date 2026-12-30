@@ -32,11 +32,12 @@ import (
 // deleted: its media counter before and after the injection, when it
 // was made (zero in quiet), the quarantine reason it is to cause, the
 // event record of its node and the BlockQuarantines at the end. The
-// injection is a packet for CoolingInbound and a reset of the counter
-// below its base for CounterReset.
+// injection is a packet for CoolingInbound, and for CounterReset a reset of
+// the counter below its base or, if Remade, a new table with the same count.
 type Cooled struct {
 	Block         string
 	Before, After uint64
+	Remade        bool
 	// Seen is how many packets to the injection's address and port a
 	// counter of the run's own saw on the node, 0 without one.
 	Seen        uint64
@@ -47,10 +48,10 @@ type Cooled struct {
 }
 
 // CoolingInbound judges cooling-inbound. An injection that took effect
-// on the counter, made while the record shows the block Cooling, moves
-// it to Quarantined with a BlockQuarantine of c's reason; without one
-// the block goes on to Available, never quarantined. A counter that did
-// not move while c.Seen shows packets on the node fails.
+// on the counter or its table, made while the record shows the block
+// Cooling, moves it to Quarantined with a BlockQuarantine of c's reason;
+// without one the block goes on to Available, never quarantined. A counter
+// that did not move while c.Seen shows packets on the node fails.
 func CoolingInbound(c Cooled) Observation {
 	o := check{kind: "cooling-inbound"}
 	var cooling, left int64
@@ -85,7 +86,7 @@ func CoolingInbound(c Cooled) Observation {
 		o.voidf("precondition", "the injection was made at %d, outside %s's Cooling from %d to %d", sent, c.Block, cooling, left)
 	case c.Reason == "CoolingInbound" && c.After == c.Before && c.Seen > 0:
 		o.fail("%d packets for %s reached the node, and its counter stayed at %d", c.Seen, c.Block, c.After)
-	case c.Reason == "CoolingInbound" && c.After <= c.Before, c.Reason == "CounterReset" && c.After >= c.Before:
+	case c.Reason == "CoolingInbound" && c.After <= c.Before, c.Reason == "CounterReset" && (c.After > c.Before || (c.After == c.Before) != c.Remade):
 		o.voidf("precondition", "the counter of %s went from %d to %d, which %s does not", c.Block, c.Before, c.After, c.Reason)
 	default:
 		if to != "Quarantined" || !slices.Contains(reasons, c.Reason) {
