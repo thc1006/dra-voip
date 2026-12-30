@@ -382,6 +382,55 @@ func TestG2ForkRingingBetweenFailures(t *testing.T) {
 	k.wantOpen(1)
 }
 
+// So does a callee that changes its To tag before its failure, whichever
+// callee it is and whichever fails last.
+func TestG2ForkTagBeforeFailure(t *testing.T) {
+	k, _, caller, first, second := forkCall(t, "fork-one-tag")
+	open := 0
+	for _, c := range []struct {
+		id             string
+		ring           *rawUA
+		firstFailsLast bool
+	}{
+		{id: "fork-one-tag"},
+		{id: "fork-first-tag", ring: first},
+		{id: "fork-second-tag", ring: second},
+		{id: "fork-first-last", ring: first, firstFailsLast: true},
+		{id: "fork-second-first", ring: second, firstFailsLast: true},
+	} {
+		if c.id != "fork-one-tag" {
+			caller = newUA(t, "", "")
+			caller.send(k, inviteRequest(caller.addr, c.id, "callee@"+first.addr, offer))
+		}
+		inv := map[*rawUA]rawMsg{first: first.next(t, "INVITE "), second: second.next(t, "INVITE ")}
+		for u, m := range inv {
+			u.replyAs(m, "trying", "100 Trying", "")
+			tag := u.tag
+			if u == c.ring {
+				tag = "other"
+			}
+			u.replyAs(m, tag, "180 Ringing", "")
+			caller.next(t, "SIP/2.0 180")
+		}
+		x, y := first, second
+		if c.firstFailsLast {
+			x, y = second, first
+		}
+		x.reply(inv[x], "408 Request Timeout", "")
+		x.next(t, "ACK ")
+		y.reply(inv[y], "486 Busy Here", "")
+		finalFailure(t, caller)
+		if c.ring == nil {
+			k.settled(c.id)
+		} else {
+			wantItems(t, k.recordWith(c.id, "tt"), []string{"em", "tt"}, []string{"ee"})
+			k.wantIntermediary("e", c.id)
+			open++
+		}
+		k.wantOpen(open)
+	}
+}
+
 // The callee that failed first may be known by its IP alone too.
 func TestG2ForkRingingAfterFailureIPOnly(t *testing.T) {
 	const id = "fork-late-ip"
