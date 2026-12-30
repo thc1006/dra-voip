@@ -17,6 +17,7 @@ limitations under the License.
 package gatefault
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -50,6 +51,7 @@ type Raced struct {
 	Journal     []journal.Record
 	JournalCut  error // why Journal is not whole
 	Argv        []string
+	ArgvCut     bool
 	Node, Block string
 	Quarantines []v1alpha1.BlockQuarantine
 	ListErr     error // why Quarantines were not read
@@ -188,6 +190,8 @@ func M11OnePoint(r Raced) g1.Observation {
 	}
 	if len(r.Argv) == 0 || r.Argv[0] != "rtpengine" {
 		voids = append(voids, "rtpengine-argv is not RTPengine's command line")
+	} else if r.ArgvCut {
+		voids = append(voids, "rtpengine-argv is cut: its last argument does not end")
 	}
 	for _, a := range r.Argv {
 		if strings.HasPrefix(a, "--max-sessions") || strings.HasPrefix(a, "--listen-cli") {
@@ -236,7 +240,8 @@ func M11(dir string) ([]g1.Observation, error) {
 	if err != nil {
 		return nil, err
 	}
-	r.Argv = strings.Fields(string(argv))
+	// The driver ends each argument with a space.
+	r.Argv, r.ArgvCut = strings.Fields(string(argv)), !bytes.HasSuffix(argv, []byte(" "))
 	var errBlock error
 	r.Block, errBlock = readWholeLine(filepath.Join(dir, "r-block"))
 	pod, owner, err := readPod(dir)
