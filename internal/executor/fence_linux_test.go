@@ -63,6 +63,7 @@ func reopen(t *testing.T, e *Executor, ctl *fakeCtl) *Executor {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = n.Close() })
+	n.ping = e.ping
 	if a, ok := n.kube.ControlTerms.(*ackTerms); ok {
 		a.e = n
 	}
