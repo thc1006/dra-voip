@@ -33,6 +33,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/authority"
 	"github.com/thc1006/dra-voip/internal/fault"
 	"github.com/thc1006/dra-voip/internal/ids"
+	"github.com/thc1006/dra-voip/internal/locks"
 	"github.com/thc1006/dra-voip/internal/proc"
 	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/sockdiag"
@@ -47,10 +48,23 @@ type claimSocket struct {
 	uid string
 }
 
-// view runs f in one read-only state.db transaction, which needs no lock
-// and writes nothing.
+// view runs f in one read-only state.db transaction, which writes nothing.
+// It takes the local lock only to stop the ledger at a value that does not
+// open, also while writes are frozen.
 func (l *Ledger) view(f func(*ledgerTx) error) error {
-	return state.View(l.DB, func(tx *state.LocalTx) error { return f(&ledgerTx{l, tx}) })
+	err := state.View(l.DB, func(tx *state.LocalTx) error { return f(&ledgerTx{l, tx}) })
+	if _, ok := errors.AsType[*state.ValueError](err); !ok {
+		return err
+	}
+	_, release, lerr := locks.Acquire(context.Background(), locks.Local, localLock, 0)
+	if lerr != nil {
+		return errors.Join(err, lerr)
+	}
+	defer release()
+	if l.stopped == nil {
+		l.stopIfDamaged(err)
+	}
+	return err
 }
 
 // CheckCaller refuses, before any op and in a read-only transaction, a
