@@ -303,6 +303,23 @@ func TestContradictedRelayEnd(t *testing.T) {
 	}
 }
 
+// A second drain report that the epoch holds is told by the block's
+// quarantine, not by the end.
+func TestStoredConflictEnd(t *testing.T) {
+	tn, relay, epoch, report := drainReported(t)
+	report.Seq++
+	if r := tn.reportDrainComplete(relay.Process.Pid, epoch, report); r.Result != authority.BadRequest {
+		t.Fatalf("second report: %+v, want %s", r, authority.BadRequest)
+	}
+	tn.Alive = func(proc.Identity) (bool, error) { return false, nil }
+	if err := tn.WatchEpochs(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if reason, end := tn.reason(t), tn.ended(t, epoch); reason != "DrainReportConflict" || end != "UnplannedEnd" {
+		t.Errorf("quarantine %s, end %s; want DrainReportConflict, UnplannedEnd", reason, end)
+	}
+}
+
 // The end of a relay whose second drain report was not stored stays a
 // conflict when it is recorded again.
 func TestRelayEndAgainKeepsEnd(t *testing.T) {
