@@ -26,6 +26,7 @@ import (
 	"os/exec"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -189,23 +190,29 @@ func TestKillHoldersPastFailedScan(t *testing.T) {
 		{"first incomplete", []endpoint.Block{other, relays}, nil, true},
 		{"last incomplete", []endpoint.Block{relays, other}, nil, true},
 		{"own incomplete", []endpoint.Block{relays}, nil, false},
+		{"first at its deadline", []endpoint.Block{other, relays}, context.DeadlineExceeded, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			tn := newTestNode(t)
 			relay, inode := heldSocket(t)
 			tn.Dump = func(context.Context, sockdiag.Proto) (sockdiag.Dump, error) { return sockdiag.Dump{}, nil }
-			tn.DumpPorts = func(_ context.Context, _ sockdiag.Proto, _ netip.Addr, first, _ uint16) (sockdiag.Dump, error) {
+			tn.DumpPorts = func(ctx context.Context, _ sockdiag.Proto, _ netip.Addr, first, _ uint16) (sockdiag.Dump, error) {
 				if first == other.GateIngress.Port {
+					if c.err == context.DeadlineExceeded {
+						<-ctx.Done()
+					}
 					return sockdiag.Dump{}, c.err
 				}
 				d := gateDump("10.77.0.11:25001", inode)
 				d.Complete = c.complete
-				return d, nil
+				return d, ctx.Err()
 			}
 			setVar(t, &podUIDs, func(int) ([]string, error) { return []string{"8e2ad1f4-1c2b-4f5e-9a7b-3c4d5e6f7a8b"}, nil })
-			if err := tn.killHolders(t.Context(), c.blocks); !errors.Is(err, reconcile.ErrRetry) || c.err != nil && !errors.Is(err, c.err) {
-				t.Errorf("killHolders = %v, want ErrRetry with %v", err, c.err)
-			}
+			synctest.Test(t, func(t *testing.T) {
+				if err := tn.killHolders(t.Context(), c.blocks); !errors.Is(err, reconcile.ErrRetry) || c.err != nil && !errors.Is(err, c.err) {
+					t.Errorf("killHolders = %v, want ErrRetry with %v", err, c.err)
+				}
+			})
 			checkKilled(t, relay)
 		})
 	}

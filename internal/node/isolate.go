@@ -27,6 +27,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -183,22 +184,29 @@ var podUIDs = func(pid int) ([]string, error) {
 // killHolders kills, with SIGKILL, each process that holds gateIngress of
 // a block of blocks and passes the caller check for the one Pod its cgroup
 // names, as a relay does; it does not need state.db (design L438). Any
-// other holder is only logged. The socket scan has 5 s, also once ctx has
-// ended; when it fails for a block or is incomplete, the holders it shows
-// are killed all the same.
+// other holder is only logged. The socket scans of the blocks run at the
+// same time and have 5 s, also once ctx has ended; when one fails or is
+// incomplete, the holders they show are killed all the same.
 func (n *Node) killHolders(ctx context.Context, blocks []endpoint.Block) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
+	scans, errs := make([]sockdiag.Scan, len(blocks)), make([]error, len(blocks))
+	var wg sync.WaitGroup
+	for i, b := range blocks {
+		wg.Go(func() {
+			s, err := n.occupied(ctx, b.GateIngress.BindIP, sockdiag.UDP, b.GateIngress.Port, b.GateIngress.Port)
+			if err == nil && !s.Complete {
+				err = fmt.Errorf("%w: socket scan incomplete", reconcile.ErrRetry)
+			}
+			if err != nil {
+				errs[i] = fmt.Errorf("holders of %s: %w", endpoint.DeviceName(b), err)
+			}
+			scans[i] = s
+		})
+	}
+	wg.Wait()
 	var inodes []uint64
-	var errs []error
-	for _, b := range blocks {
-		s, err := n.occupied(ctx, b.GateIngress.BindIP, sockdiag.UDP, b.GateIngress.Port, b.GateIngress.Port)
-		if err == nil && !s.Complete {
-			err = fmt.Errorf("%w: socket scan incomplete", reconcile.ErrRetry)
-		}
-		if err != nil {
-			errs = append(errs, fmt.Errorf("holders of %s: %w", endpoint.DeviceName(b), err))
-		}
+	for _, s := range scans {
 		for _, l := range s.Live {
 			inodes = append(inodes, l.Inode)
 		}
