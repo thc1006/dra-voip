@@ -238,9 +238,16 @@ chart's policies refuse a new Pod on the host network whose spec sets user
 
 Each node with blocks needs the nftables table `inet dravoip`, which counts the
 packets sent to each block. [hack/kind/nft.sh](hack/kind/nft.sh) creates it on
-kind nodes; the Helm chart does not. The table drops nothing. dra-voip-node
+kind nodes; the Helm chart does not. These counters drop nothing. dra-voip-node
 does not prepare a block whose counter it cannot read there, and the kubelet
 reports the error in a `FailedPrepareDynamicResources` Event on the relay Pod.
+
+With `witness.source` kamailio, load the access rules into the same table before
+the first relay starts. They let only Kamailio's address send to a relay's gate
+and only the relays' user connect to RTPengine's control port. Neither the chart
+nor `nft.sh` loads them:
+[docs/operations.md](docs/operations.md#the-access-rules-of-the-relays) shows
+how.
 
 Nodes, `hostNetwork` workloads and cluster administrators are trusted. Hostile
 tenants are out of scope. [docs/known-issues.md](docs/known-issues.md) lists the

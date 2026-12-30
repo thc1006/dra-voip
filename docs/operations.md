@@ -241,6 +241,46 @@ kubectl logs -n kamailio deploy/kamailio -c executor | grep 'differs from the AP
 synchronized with the API server's node, from the same time source, and check that
 node's time service.
 
+## The access rules of the relays
+
+With `witness.source` kamailio, rules in the nftables table `inet dravoip` of each node
+with blocks say who may reach its relays' control ports:
+
+- Only Kamailio's address may send to a block's `gateIngress` port, where the relay's gate
+  takes requests. The counter `gate-<block>` counts the packets of others, which are
+  dropped.
+- Only the relays' user, 10001, may open a connection on the loopback to a block's
+  `relayBackend` port, where RTPengine listens, or send TCP from that port. The counters
+  `backend-syn` and `backend-listener` count what is dropped.
+- A packet to `127.0.0.0/8` from another interface is dropped.
+
+The chart does not load them. Load them on each node that has blocks, after the
+[counters](../README.md#scope-and-assumptions) and before the first relay starts. Write the
+batch with the address of `kamailio.listen`, without the port, and load it on the node with
+`nft -f access.nft`. *Not yet run from this guide.*
+
+```
+kubectl get endpointownership <record> -o json |
+  nftrules -node <node> -access <address> >access.nft
+```
+
+The batch puts the rules of all the node's blocks in place of those it loaded before, and
+keeps the counters' values. It fails while the table is missing. Load the rules again after
+a reboot of the node, after `add-block`, and when Kamailio's address changes.
+
+dra-voip-node looks for the rules once a minute. While some are missing it sends an Event
+about the Node that names their counters, when they change and then once an hour. It does
+not see which address the rules admit: with a wrong one, Kamailio gets no reply from the
+relays, and `gate-<block>` grows.
+
+```
+kubectl get events -n default --field-selector reason=AccessRulesMissing
+```
+
+The rules check an address and a user, no more. They guard against mistakes, not against a
+hostile workload, which is [out of scope](../README.md#scope-and-assumptions). Filter forged
+source addresses in the network.
+
 ## The disk of the relay journals
 
 A relay's gate writes each request that can change RTPengine's state to its journal and
@@ -350,8 +390,9 @@ relay ended with neither a registration nor a mark.
    `add-block` ends, about 10 seconds for each new block. `add-block` cannot finish until
    Kamailio's node has a route to the address of every relay and new block. Then load the
    counters of the new blocks on the node, as `add-block` says: write the batch, and load it
-   there with `nft -f counters.nft`. A counter that is there keeps its value. *Not yet run
-   from this guide.*
+   there with `nft -f counters.nft`. A counter that is there keeps its value. With
+   `witness.source` kamailio, load [the access rules](#the-access-rules-of-the-relays) again
+   after them. *Not yet run from this guide.*
 
    ```
    kubectl get endpointownership <record> -o json | nftrules -node <node> >counters.nft
@@ -639,6 +680,9 @@ Quarantined, so the old blocks are retired and new ones added.
    `Relay` objects. *Followed on kind: a call through a relay on the new block passed the
    checks of g0run m01.*
 
+   With `witness.source` kamailio, load [the access rules](#the-access-rules-of-the-relays)
+   on the new node too, after the counters and before you ask for relays. *Not yet run from
+   this guide.*
 7. After a transfer to another machine, remove `/var/lib/dra-voip` from the old machine's
    disk before that machine starts again, or reinstall it. If it is to run dra-voip-node
    again, create the directory empty, owned by root with mode 0700. *Not yet run from this
@@ -836,8 +880,9 @@ names.
 
 5. After a reboot, load the counters of the node's blocks again: the table `inet dravoip`
    went with it, and without it no block that cools returns to Available and no relay
-   starts. Write the batch, and load it on the node with `nft -f counters.nft`. *Not yet run
-   from this guide.*
+   starts. Write the batch, and load it on the node with `nft -f counters.nft`. With
+   `witness.source` kamailio, load [the access rules](#the-access-rules-of-the-relays) after
+   it. *Not yet run from this guide.*
 
    ```
    kubectl get endpointownership <record> -o json | nftrules -node <node> >counters.nft
