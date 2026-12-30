@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"path"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/thc1006/dra-voip/internal/events"
@@ -52,8 +53,9 @@ type Faulted struct {
 // succeeded gave the claim's own CDI ID, and its files have the hashes
 // its block's record holds; and while the commit was paused the files
 // already had the hashes of the grant intent and the block was not
-// Prepared for the claim. A fault point not hit voids all three, and a
-// record that shows no such Prepare and ends before Last voids the second.
+// Prepared for the claim. A fault point not hit voids all three, a first
+// error that does not name the fault voids the first, and a record that
+// shows no Prepare that succeeded and ends before Last voids the second.
 func FilesFirst(f Faulted) []Observation {
 	early, final, order := check{kind: "d04-no-early-success"}, check{kind: "d04-final-cdi"}, check{kind: "d04-commit-after-files"}
 	all := []*check{&early, &final, &order}
@@ -64,25 +66,32 @@ func FilesFirst(f Faulted) []Observation {
 		}
 		return done()
 	}
-	answers := func(record []events.Event) (ids []string) {
+	answers := func(record []events.Event) (ids, errs []string) {
 		for _, e := range record {
 			var d struct{ Claim, CDIID, Error string }
 			if e.Kind == "prepare-result" && json.Unmarshal(e.Data, &d) == nil && d.Claim == f.UID {
-				ids = append(ids, d.CDIID)
+				ids, errs = append(ids, d.CDIID), append(errs, d.Error)
 			}
 		}
-		return ids
+		return ids, errs
 	}
 	// An answer after a gap may not be the first.
 	before, whole := early.untilGap(f.Record, ofClaim(f.UID))
 	final.untilGap(f.Record, ofClaim(f.UID))
-	first, results := answers(before), answers(f.Record)
+	first, errs := answers(before)
+	results, _ := answers(f.Record)
 	want := files.CDIID(f.UID)
+	cause := "fault at " + f.Point + ":"
+	if f.Action == "corrupt" {
+		cause = "read back SHA-256"
+	}
 	switch {
 	case len(first) > 0 && first[0] != "":
 		early.fail("the first Prepare of claim %s gave %s while %s did %s", f.UID, first[0], f.Point, f.Action)
 	case len(first) == 0 || f.Failed == 0:
 		early.voidf("observation-requirement", "%d Prepares of claim %s answered, %d failed for kubelet", len(results), f.UID, f.Failed)
+	case !strings.Contains(errs[0], cause):
+		early.voidf("observation-requirement", "the first Prepare of claim %s failed with %q, which does not have %q", f.UID, errs[0], cause)
 	}
 	if f.Containers > 0 {
 		early.fail("the Pod had %d containers while the commit of claim %s was paused", f.Containers, f.UID)
