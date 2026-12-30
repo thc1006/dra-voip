@@ -164,6 +164,7 @@ case \$* in
 *"images import"*) printf '%s sha256:0123\\n' c one:1 two:2 ;;
 *boot_id) if [[ -e $T/reset ]]; then echo b2; else echo b1; fi ;;
 *state.db) echo db ;;
+*"stat -f"*) echo tmpfs ;;
 *journalctl*) touch "$T/journal" ;;
 *"crictl inspecti"* | *"crictl pods"* | *"nft list counter"*) PATH=$T/vm:\$PATH bash -c "\${@: -1}" || exit ;;
 esac
@@ -333,7 +334,7 @@ rc=0
 HOME=$T/h2 LAB_STATE=$T/s2 PATH=$F:$PATH "$root/hack/lab/d11.sh" starting "$T/stage2" "$T/stopped" >"$T/out" 2>&1 </dev/null || rc=$?
 printf '#!/bin/sh\n' >"$F/scp"
 if ((rc != 7)) || [[ $(tail -1 "$T/stopped/steps.txt") != *"Z stopped, exit 7, after: relay-r's Prepare again" ]] ||
-  [[ ! -s $T/stopped/after/dra-voip-node.log || ! -s $T/stopped/after/claims.json || ! -e $T/stopped/after/observer.txt || ! -e $T/stopped/after/journal.txt ]]; then
+  [[ $(cat "$T/stopped/before/cdi-fs.txt") != tmpfs || ! -s $T/stopped/after/dra-voip-node.log || ! -s $T/stopped/after/claims.json || ! -e $T/stopped/after/observer.txt || ! -e $T/stopped/after/journal.txt ]]; then
   echo "FAIL: a run stopped in the new boot: exit $rc, $(tail -2 "$T/stopped/steps.txt"), $(ls "$T/stopped/after")" >&2
   fails=$((fails + 1))
 fi

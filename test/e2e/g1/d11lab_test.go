@@ -253,6 +253,7 @@ func judgeD11(t *testing.T, r *VariantRun, dir string) []Observation {
 		NodeBoots:  [2]string{field("harness-log", "before/node-boot-id.txt", 0), field("harness-log", "after/node-boot-id.txt", 0)},
 		Node:       joinLogs(previous, record("dra-voip-node-after", "component-log", nodeLogs[1])),
 		Observer:   record("observer-readings", "observer-readings", "after/observer.txt"),
+		CDIFS:      field("harness-log", "before/cdi-fs.txt", 0),
 		Journal:    string(read("journal-after", "component-log", "after/journal.txt")),
 		Containers: int(raw.count("before/relay-1-containers.txt")),
 		Container:  containerSum(field("harness-log", "after/container-endpoint-sha256.txt", 0))}

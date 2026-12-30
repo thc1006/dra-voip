@@ -196,6 +196,7 @@ EOF
   save "$d/claims.json" k get resourceclaims -A -o json
   save "$d/snapshot.json" k get pods,resourceslices,endpointownerships,blockquarantines -A -o json
   save "$d/stat.txt" on "$a" 'exec 2>&1; sudo stat -c "%i %W %n" /var/lib/kubelet/plugins_registry/*; sudo ls -la /var/run/cdi /var/lib/dra-voip/claims' || true
+  save "$d/cdi-fs.txt" on "$a" 'stat -f -c %T /var/run/cdi' || true
   state_db "$a" "$d/state"
   save "$d/relay-1-containers.txt" containers || true
 }
