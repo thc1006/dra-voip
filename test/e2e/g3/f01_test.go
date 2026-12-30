@@ -265,6 +265,45 @@ func TestF01CutCapture(t *testing.T) {
 	}
 }
 
+// TestF01DroppedCapture has a failed check of ua-c's call beside a bridge
+// capture that is not whole, though each capture check passed: a message that
+// was not seen may have been lost, and any other fault fails the run.
+func TestF01DroppedCapture(t *testing.T) {
+	for _, tt := range []struct {
+		check, err string
+		invite     bool
+		want       runjson.JudgmentResult
+	}{
+		{"sip bye answered", "no 200 from a to b for the caller's BYE", true, "void"},
+		{"sip bye answered", "the callee did not answer the caller's BYE that a relayed", true, "void"},
+		{"ng answer", "no answer to relay-2", true, "void"},
+		{"ng delete", "delete 7_1: no ok reply from relay-2", true, "void"},
+		{"ng offer", "2 offers to relay-2, want 1", true, "fail"},
+		{"sip no failure response", "the caller got 503 to its INVITE", true, "fail"},
+		{"rtp ua-c to relay-2", "9 distinct packets on UDP a to b, want at least 50", true, "void"},
+		{"rtp ua-c to relay-2", "RTP timestamps on UDP a to b span 160, want at least 7840", true, "fail"},
+		{"sip no stray message", "SIP datagrams that did not parse: 1", true, "fail"},
+		{"ng answer", "no answer to relay-2\nNG datagrams that did not parse: 1", true, "fail"},
+		{"sip offer to callee", `INVITE from a to b: sdp: bad c= line "IN"`, true, "fail"},
+		{"kamailio log", "kamailio logged G0-FAIL ci=c", true, "fail"},
+		{"kamailio log", "kamailio logged G0-FAIL ci=a", false, "void"},
+		{"kamailio log", "the kamailio log has no G0-READY", true, "fail"},
+	} {
+		for _, dropped := range []bool{false, true} {
+			k := killed()
+			k.Calls.CaptureHealth[0].Drops.OK = !dropped
+			k.Calls.Smoke = []runjson.SmokeCheck{{Name: "capture drops", OK: true}, {Name: "ua-c's call sip caller user", OK: tt.invite}, {Name: "ua-c's call " + tt.check, Error: tt.err}}
+			want := tt.want
+			if !dropped {
+				want = "fail"
+			}
+			if got := OtherCall(k); got.Result != want || !strings.Contains(fmt.Sprint(got.Reasons), tt.err) {
+				t.Errorf("OtherCall() with %s: %s, dropped %t = %s %q, want %s", tt.check, tt.err, dropped, got.Result, got.Reasons, want)
+			}
+		}
+	}
+}
+
 // state is the event line of block b going from one state to another at
 // second s of F01's test run.
 func state(b string, s float64, from, to string) events.Event {
