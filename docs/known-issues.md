@@ -40,6 +40,15 @@ the relay. Dropping the 2xx departs from
 [RFC 3261 section 16.7](https://www.rfc-editor.org/rfc/rfc3261#section-16.7), which has a
 proxy forward such a 2xx.
 
+## A retry after 401 or 407 needs another relay
+
+When a callee answers an INVITE with 401 or 407, Kamailio deletes the call's session on the
+relay, as after any other failure. The caller then sends the INVITE again with credentials
+and usually the same Call-ID
+([RFC 3261 section 8.1.3.5](https://www.rfc-editor.org/rfc/rfc3261#section-8.1.3.5)). A
+relay takes no offer for a Call-ID after its delete, so the new INVITE goes to another relay.
+With one relay it gets 503. With two, a second challenge, as for a stale nonce, leads to 503.
+
 ## A re-INVITE cannot move the media
 
 A re-INVITE must keep the media address and port that its side used before. Its list of
