@@ -71,6 +71,8 @@ func TestM17(t *testing.T) {
 		{"reconnected", "FAIL", "a SYN from", func(r *Replaced) {
 			r.Segments[4].SYN, r.Segments[4].Src, r.Segments[4].Dst = true, r.Segments[4].Dst, r.Segments[4].Src
 		}},
+		{"X unknown", "INVALID", unknownX, func(r *Replaced) { r.Call = "" }},
+		{"X unknown, no termination record", "FAIL", "does not end with", func(r *Replaced) { r.Call, r.Journal = "", r.Journal[:3] }},
 		{"reply journaled", "FAIL", "does not end with", func(r *Replaced) { r.Journal[1].Kind = journal.Reply }},
 		{"no Unknown", "FAIL", "does not end with", func(r *Replaced) { r.Journal[1].Kind = journal.Request }},
 		{"not ended", "FAIL", "does not end with", func(r *Replaced) { r.Journal = r.Journal[:3] }},

@@ -84,6 +84,9 @@ func M11Held(r Raced) g1.Observation {
 	if r.Closed.waited < minWait {
 		voids = append(voids, fmt.Sprintf("closing admission waited %v for the lock, under %v", r.Closed.waited, minWait))
 	}
+	if r.X == "" {
+		voids = append(voids, unknownX)
+	}
 	_, cookie, _ := firstOffer(r.Gate, r.X)
 	for _, u := range r.Gate {
 		if c, d, ok := Datagram(u.Payload); ok && c == cookie && d["command"] == nil {
@@ -186,7 +189,9 @@ func M11OnePoint(r Raced) g1.Observation {
 	}
 	// The gate owes no delete for an offer that it did not take.
 	taken := seen[r.X] || slices.ContainsFunc(r.Journal, func(j journal.Record) bool { return j.CallID == r.X })
-	if taken && sealedEarly(r.Gate, r.GateErr == nil, r.Journal, r.X) {
+	if r.X == "" {
+		voids = append(voids, unknownX)
+	} else if taken && sealedEarly(r.Gate, r.GateErr == nil, r.Journal, r.X) {
 		fails = append(fails, "the journal is sealed before "+r.X+" ended")
 	}
 	if r.JournalCut != nil {
@@ -201,10 +206,8 @@ func M11OnePoint(r Raced) g1.Observation {
 // M11 judges an M11 run from the files in dir.
 func M11(dir string) ([]g1.Observation, error) {
 	var r Raced
-	var err error
-	if r.X, err = ReadLine(filepath.Join(dir, "x-call-id")); err != nil {
-		return nil, err
-	}
+	var errCall, err error
+	r.X, errCall = readWholeLine(filepath.Join(dir, "x-call-id"))
 	if r.Hold, err = ReadHold(filepath.Join(dir, "hold.log")); err != nil {
 		return nil, err
 	}
@@ -244,5 +247,5 @@ func M11(dir string) ([]g1.Observation, error) {
 	if err != nil {
 		return nil, err
 	}
-	return append([]g1.Observation{Hits(dir, fault.DrainBeforeClose+" pause", fault.GateOfferAdmitted+" pause"), M11Held(r), M11OnePoint(r)}, obs...), nil
+	return append([]g1.Observation{Hits(dir, fault.DrainBeforeClose+" pause", fault.GateOfferAdmitted+" pause"), M11Held(r), M11OnePoint(r)}, obs...), errCall
 }

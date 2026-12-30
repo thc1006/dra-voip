@@ -183,6 +183,55 @@ func TestAnsweredByRKindRun(t *testing.T) {
 	}
 }
 
+// A cut x-call-id voids the rows that need X, and is an error beside the
+// rows. It hides no violation that another file shows, from from to to.
+func TestCutCallID(t *testing.T) {
+	const cleaned = `"from":"Serving","to":"Cleaning"`
+	for _, tc := range []struct {
+		run            string
+		judge          func(string) ([]g1.Observation, error)
+		rows           []string // that need X
+		file, from, to string
+		failed         string
+	}{
+		{"m10", M10, []string{"m10-held", "m10-refused"}, "gate.pcap", "-18626-2-d13:", "-18626-2-x13:", "m10-barrier"},
+		{"m11", M11, []string{"m11-held", "m11-one-point"}, "rtpengine-argv", "rtpengine", "rtpengine --max-sessions=1", "m11-one-point"},
+		{"m16", M16, []string{"m16-gate-ends", "m16-journal"}, "node.log", `"from":"Serving","to":"Quarantined"`, cleaned, "m16-quarantined"},
+		{"m17", M17, []string{"m17v2-ends"}, "node.log", `"from":"Serving","to":"Quarantined"`, cleaned, "m17v2-quarantined"},
+		{"ng05", NG05, []string{"ng05-ended"}, "node.log", `"from":"Serving","to":"Quarantined"`, cleaned, "ng05-quarantined"},
+	} {
+		dir := kindRun(t, tc.run)
+		obs, err := tc.judge(dir)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.run, err)
+		}
+		want := kinds(obs)
+		for i, w := range want {
+			if kind, _, _ := strings.Cut(w, " "); slices.Contains(tc.rows, kind) {
+				want[i] = kind + " void"
+			}
+		}
+		file := filepath.Join(dir, "x-call-id")
+		b, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, size := range []int{len(b) - 1, len(b) - 2, 0} {
+			if err := os.Truncate(file, int64(size)); err != nil {
+				t.Fatal(err)
+			}
+			obs, err := tc.judge(dir)
+			if got := kinds(obs); !slices.Equal(got, want) || err == nil || !strings.Contains(err.Error(), "x-call-id is cut") {
+				t.Errorf("%s, %d of the %d bytes of x-call-id: %q, %v; want %q and an error that it is cut", tc.run, size, len(b), got, err, want)
+			}
+		}
+		rewrite(t, filepath.Join(dir, tc.file), tc.from, tc.to)
+		if obs, _ := tc.judge(dir); !slices.Contains(kinds(obs), tc.failed+" fail") {
+			t.Errorf("%s, x-call-id cut and %s changed: %q, want %s fail", tc.run, tc.file, kinds(obs), tc.failed)
+		}
+	}
+}
+
 // Common reads the files the driver took out of the image.
 func TestCommon(t *testing.T) {
 	dir := t.TempDir()

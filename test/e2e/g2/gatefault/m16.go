@@ -110,6 +110,8 @@ func M16Ended(l Lost) g1.Observation {
 	switch {
 	case l.BackendErr != nil:
 		f.voids = append(f.voids, "the gate's NG connection: "+l.BackendErr.Error())
+	case l.Call == "":
+		f.voids = append(f.voids, unknownX)
 	case !ok:
 		f.voids = append(f.voids, "backend.pcap has no reply of RTPengine to "+l.Call+"'s offer")
 	case r.Value["result"] != "ok":
@@ -157,6 +159,9 @@ func M16Journal(l Lost) g1.Observation {
 			kinds[r.Kind] = true
 			ofFirst[r.Kind] = ofFirst[r.Kind] || r.ID == first
 		}
+	}
+	if l.Call == "" {
+		return g1.NewObservation("m16-journal", f.fails, append(f.voids, unknownX))
 	}
 	lost := slices.Contains(unanswered(l.Journal, l.JournalCut), first)
 	for _, k := range []struct {
@@ -284,10 +289,8 @@ func unseen(l Kept) []string {
 // M16 judges an M16 run, and NG10 from the same run, from the files in dir.
 func M16(dir string) ([]g1.Observation, error) {
 	var l Lost
-	var err error
-	if l.Call, err = ReadLine(filepath.Join(dir, "x-call-id")); err != nil {
-		return nil, err
-	}
+	var errCall, err error
+	l.Call, errCall = readWholeLine(filepath.Join(dir, "x-call-id"))
 	l.Backend, l.BackendErr = CountedBackend(dir)
 	l.Journal, l.JournalCut = g2.WholeJournal(filepath.Join(dir, "ng.journal"))
 	if l.Kept, err = readKept(dir); err != nil {
@@ -298,7 +301,7 @@ func M16(dir string) ([]g1.Observation, error) {
 		return nil, err
 	}
 	l.Hit = hitFirst(Hits(dir, fault.GateOfferReplyLost+" drop"), l.Journal, l.Call)
-	return append(l.rows(), obs...), nil
+	return append(l.rows(), obs...), errCall
 }
 
 // rows are the observations of M16 but Common's.

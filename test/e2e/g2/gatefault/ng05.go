@@ -38,6 +38,7 @@ import (
 type Killed struct {
 	Point       string
 	Call        string
+	CallErr     error // why Call is empty
 	Segments    []capture.TCP
 	SegmentsErr error
 	Port        uint16
@@ -171,6 +172,10 @@ func (k Killed) replied(f *findings) {
 	if k.JournalCut != nil {
 		f.voids = append(f.voids, k.JournalCut.Error())
 	}
+	if k.Call == "" {
+		f.voids = append(f.voids, unknownX)
+		return
+	}
 	if slices.ContainsFunc(k.Journal, func(r journal.Record) bool { return r.Kind == journal.Reply && r.CallID == k.Call }) {
 		f.add(k.hit() || slices.Contains(unanswered(k.Journal, k.JournalCut), firstOfferID(k.Journal, k.Call)), "the journal has a Reply for "+k.Call)
 	}
@@ -220,7 +225,7 @@ func NG05(dir string) ([]g1.Observation, error) {
 	if err != nil {
 		return nil, err
 	}
-	return append(k.rows(), obs...), nil
+	return append(k.rows(), obs...), k.CallErr
 }
 
 // rows are the observations of NG05 but Common's.
@@ -233,10 +238,8 @@ func (k Killed) rows() []g1.Observation {
 // while point held X's offer.
 func readKilled(dir, point string) (Killed, error) {
 	k := Killed{Point: point}
+	k.Call, k.CallErr = readWholeLine(filepath.Join(dir, "x-call-id"))
 	var err error
-	if k.Call, err = ReadLine(filepath.Join(dir, "x-call-id")); err != nil {
-		return Killed{}, err
-	}
 	if k.Port, err = readPort(dir); err != nil {
 		return Killed{}, err
 	}
