@@ -30,7 +30,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
-// DrainingCall is the call of all-draining, up while every relay drains.
+// DrainingCall is up while every relay of all-draining or node-drain drains.
 var DrainingCall = g0a.Call{Caller: "ua-a", Callee: "ua-b", Duration: 90 * time.Second}
 
 // AllDraining judges all-draining, in which one of the two relays is idle.
