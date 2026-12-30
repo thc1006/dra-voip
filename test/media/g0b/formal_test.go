@@ -459,6 +459,7 @@ func TestJudgeFormalIdleTap(t *testing.T) {
 		{"no pcap header", "", asIs, "cannot be read"},
 		{"cut inside its record", whole[:len(whole)-1], asIs, "is empty"},
 		{"a frame cut short", string(short), asIs, "cut short"},
+		{"cut after its record", whole + "\x00", asIs, "ends inside a record"},
 		{"a frame lost", whole, stderr("1 packet ", "2 packets "), "holds 1 frames of the 2 tcpdump captured"},
 		{"a fragment without the rest", fragment, asIs, "fragments not put together"},
 		{"no counts", whole, stderr("1 packet captured\n", ""), "no usable packet counts"},
