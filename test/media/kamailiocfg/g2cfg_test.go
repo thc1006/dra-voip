@@ -128,7 +128,7 @@ func TestG2ConfigSRTP(t *testing.T) {
 		}
 	}
 	inOrder(t, "route[PROFILE]", block(t, cfg, "route[PROFILE]"), `"^a=crypto")`, "#!ifdef WITH_SRTP",
-		`$var(m) == 1 && $var(l) =~ "^a=crypto:[0-9]+ aes_cm_128_hmac_sha1_80 inline:[^[:space:]]+$"`, "$var(key) = $var(key) + 1;",
+		"$var(kl) = $sdpitval(p);", "route(SDES_KEY);", "$rc == 1 && $var(m) == 1", "$var(key) = $var(key) + 1;",
 		"$var(ok) = 0;", "#!endif", "#!ifndef WITH_SRTP", "$var(ok) = 0;", "#!endif", `"^a=fingerprint:"`, "$var(fp) = $var(fp) + 1;",
 		"$var(srtp) = 0;", "#!ifdef WITH_SRTP", `$var(rtp) == "rtp/savp" && $var(key) > 0 && $var(fp) == 0`, "$var(srtp) = 1;", "#!endif",
 		`$var(srtp) == 0 && ($var(rtp) != "rtp/avp" || $var(key) > 0)`, `t_reply("488", "Outside Profile");`)
@@ -136,7 +136,7 @@ func TestG2ConfigSRTP(t *testing.T) {
 	inOrder(t, "onreply_route", block(t, cfg, "onreply_route {"), "#!ifdef WITH_SRTP", "route(ANSWER_KEYS);", "$var(keys) = $rc;", "#!endif",
 		"#!ifdef WITH_DTLS", "if ($var(keys) == 1) {", "route(ANSWER_DTLS);", "$var(keys) = $rc;", "#!endif", "if ($var(keys) != 1) {",
 		"G2-DROP 2xx-answer-keys", "route(RECORD_DELETE);", "route(NO_ANSWER);", "drop;", `rtpengine_answer("$var(afl) `)
-	inOrder(t, "route[ANSWER_KEYS]", block(t, cfg, "route[ANSWER_KEYS]"), "$var(an_key) = 0;", "$var(an_savp) = 0;", "while (")
+	inOrder(t, "route[ANSWER_KEYS]", block(t, cfg, "route[ANSWER_KEYS]"), "$var(an_key) = 0;", "$var(an_savp) = 0;", "$var(an_form) = 1;", "while (")
 }
 
 // Only with WITH_UPDATE_REFRESH does an UPDATE go on, and only without a
@@ -565,7 +565,7 @@ func TestG2ConfigProfile(t *testing.T) {
 	cfg := code(kamailio.G2)
 	inOrder(t, "route[INITIAL_INVITE]", block(t, cfg, "route[INITIAL_INVITE]"),
 		"t_newtran()", "if ($shv(auth_ready) != 1)", "route(PROFILE)", "route(SELECT_SET)")
-	prof := block(t, cfg, "route[PROFILE]")
+	prof := strings.Replace(block(t, cfg, "route[PROFILE]"), "route(SDES_KEY);", block(t, cfg, "route[SDES_KEY]"), 1)
 	if n := strings.Count(prof, `t_reply("488"`); n != 3 {
 		t.Errorf("route[PROFILE] has %d 488 replies, want 3", n)
 	}

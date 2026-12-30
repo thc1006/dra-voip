@@ -170,9 +170,10 @@ encryption or integrity protection, so the media network has to be one the admin
 trusts. Kamailio answers 488 to SDES as well, unless `kamailio.srtp` is set: then it also
 takes an RTP/SAVP offer with one or more SDES keys, all of AES_CM_128_HMAC_SHA1_80 with
 no session parameter, and no DTLS fingerprint, and the relay checks the authentication of
-every SRTP packet ([g2.cfg](../config/kamailio/g2.cfg), `WITH_SRTP`). The 2xx to such an
-offer needs such a key too, over RTP/SAVP and in its only media section: without one the call
-is not set up, and a re-INVITE's 2xx without one ends it.
+every SRTP packet ([g2.cfg](../config/kamailio/g2.cfg), `WITH_SRTP`). Each key has to be one
+RTPengine takes: 40 base64 characters, then a lifetime, an MKI of up to 128 bytes, both or
+neither. The 2xx to such an offer needs such a key too, over RTP/SAVP and in its only media
+section: without one the call is not set up, and a re-INVITE's 2xx without one ends it.
 Kamailio takes SIP only over UDP, so the keys cross the network in clear: whoever can
 read the SIP traffic and capture the media can decrypt it. With `kamailio.dtls` in place of
 `kamailio.srtp` it takes DTLS-SRTP offers over UDP/TLS/RTP/SAVP, whose fingerprints cross
