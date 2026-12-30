@@ -19,8 +19,10 @@ package executor
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"math"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -359,8 +361,44 @@ func TestRestartAdmissionNotWritten(t *testing.T) {
 	if tok := ctl.tables["tok"]; len(tok) != 0 || ctl.shv["auth_ready"] != 0 {
 		t.Errorf("tok %q, auth_ready %d; want no boot, closed", tok, ctl.shv["auth_ready"])
 	}
-	if r, err := e.Load(); err != nil || r.Incarnation != "tok-1" {
-		t.Errorf("record %+v, %v; want incarnation tok-1 kept", r, err)
+	// The probe reads the record, and Kamailio is closed.
+	if r, err := e.Load(); err != nil || r.Incarnation != "tok-1" || !r.Closed {
+		t.Errorf("record %+v, %v; want incarnation tok-1 kept, closed", r, err)
+	}
+}
+
+// A new record is not saved before Closed is written: the next tick starts it
+// anew, at the ControlTerm's term by then.
+func TestNewRecordAdmissionNotWritten(t *testing.T) {
+	e, ctl, api := applier(t)
+	restart(ctl)
+	if err := os.Remove(filepath.Join(e.dir, recordFile)); err != nil {
+		t.Fatal(err)
+	}
+	e.kube.ControlTerms = statusDenied{fakeTerms{api}}
+	if err := e.Apply(t.Context(), 7); !errors.Is(err, errDenied) {
+		t.Errorf("Apply: %v, want %v", err, errDenied)
+	}
+	if r, err := e.Load(); !errors.Is(err, ErrRecordLost) {
+		t.Errorf("record %+v, %v; want none", r, err)
+	}
+}
+
+// A tick that cannot save the record as closed says so also when it cannot
+// write the ControlTerm's status.
+func TestRestartNotSavedOrWritten(t *testing.T) {
+	e, ctl, api := applier(t)
+	e.kube.ControlTerms = statusDenied{fakeTerms{api}}
+	if err := os.Chmod(e.dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(e.dir, 0o700) })
+	for _, gate := range []error{nil, errors.New("ctl: connection refused")} {
+		restart(ctl)
+		ctl.fail["pv.shvSet"] = gate
+		if err := e.Apply(t.Context(), 7); !errors.Is(err, fs.ErrPermission) || !errors.Is(err, errDenied) {
+			t.Errorf("Apply with auth_ready's write %v: %v, want %v and %v", gate, err, fs.ErrPermission, errDenied)
+		}
 	}
 }
 
