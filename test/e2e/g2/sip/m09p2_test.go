@@ -390,6 +390,7 @@ func TestSentCodecs(t *testing.T) {
 		{"the change and back", uaOf("ua-a", a, packets(change, back)), "", ""},
 		{"ua-b, by the responses it sent", uaOf("ua-b", b, packets(at(b, true, 2), at(b, true, 3))), "", ""},
 		{"PCMU for half a second more", uaOf("ua-a", a, packets(change.Add(500*time.Millisecond), back.Add(500*time.Millisecond))), "", ""},
+		{"PCMU for a second and a half more", uaOf("ua-a", a, packets(change.Add(1500*time.Millisecond), back)), "ua-a sent payload type 0 at ", ""},
 		{"no change", uaOf("ua-a", a, packets(back, back)), "ua-a sent payload type 0 at ", ""},
 		{"no change back", uaOf("ua-a", a, packets(change, back.Add(time.Minute))), "ua-a sent payload type 8 at ", ""},
 		{"no packet", uaOf("ua-a", a, nil), "", "ua-a's rtp-out.tsv has no packet after re-INVITE 2; ua-a's rtp-out.tsv has no packet after re-INVITE 3"},
