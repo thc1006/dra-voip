@@ -769,6 +769,13 @@ The condition `CallsEnded` says how the end of calls went. For a node it sums up
 and `status.relays` of the request has the report of each.
 `end-calls` does nothing for a relay whose node does not own its block, and a request for
 such a relay gets no `CallsEnded` condition.
+If Kamailio restarted after the relay was registered, `end-calls` is `Done` only once the
+relay has drained too. The relay keeps a call that was not answered before the restart until
+its own timeout, an hour after the call's last packet. While only the drain is missing, the
+`CallsEnded` condition of a request for one relay has the reason `RelayNotDrained`. After
+110 seconds it turns from `Unknown` to `False` with the same reason, and the end of the
+drain does not change it: `Completed` shows that. To stop the relay sooner, use
+`force-stop`.
 voip-controller leaves the Pod of a relay that `force-stop` stopped: read its log, then delete it
 with `kubectl delete pod -n <namespace> <pod>`.
 
