@@ -208,9 +208,11 @@ func readRun(dir, uas, caller, callee, sha, env string) (Run, error) {
 	})
 	// Only the kind driver captures on the relay's own interface.
 	if kept(filepath.Join(dir, "capture/relay.pcap")) {
-		read("capture/relay.pcap", func(path string) (err error) {
-			r.OnRelay, _, err = capture.ReadUDP(path)
-			return err
+		read("capture/relay.pcap", func(path string) error {
+			var st capture.Stats
+			var err error
+			r.OnRelay, st, err = capture.ReadUDP(path)
+			return cmp.Or(err, st.Lost())
 		})
 	}
 	for _, relay := range r.Topology.Relays {

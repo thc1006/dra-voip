@@ -155,6 +155,23 @@ func TestReadRun(t *testing.T) {
 	}
 }
 
+// A relay's capture cut inside a record is read up to there and named.
+func TestReadRunCutRelay(t *testing.T) {
+	dir := writeRun(t)
+	path := filepath.Join(dir, "capture", "relay.pcap")
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(path, fi.Size()-1); err != nil {
+		t.Fatal(err)
+	}
+	r, err := sip.ReadRun(dir, approved, "g0b")
+	if err != nil || len(r.OnRelay) == 0 || len(r.Unread) != 1 || r.Unread["capture/relay.pcap"] != "ends inside a record" {
+		t.Errorf("ReadRun() = %d datagrams on the relay, unread %q, %v; want some and relay.pcap cut", len(r.OnRelay), r.Unread, err)
+	}
+}
+
 func TestReadRunStopped(t *testing.T) {
 	dir := writeRun(t)
 	if err := noteStop(dir, "ua-b"); err != nil {
