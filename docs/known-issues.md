@@ -73,6 +73,34 @@ request; the user agent may try again later or end the call.
 The journal stays in `/var/lib/dra-voip/journal` on the relay's node after the relay ends.
 Nothing removes it yet, so each relay that kept a journal takes 64 MiB of that disk.
 
+## One Kamailio carries at most 12,000 calls
+
+The executor reads all of Kamailio's dialogs at once, with `dlg.list`, and takes at most
+12,000 of them ([witness_linux.go](../internal/executor/witness_linux.go), `maxDialogs`).
+Kamailio does not refuse calls above that. While there are more, the executor gives
+dra-voip-node no witness and no evidence, and records a Warning Event about its Pod with the
+reason `TooManyDialogs`: no new relay can start, and a block in Cleaning goes to
+Quarantined after 120 seconds. `dra-voip-plan end-calls` then does not end the calls that
+are up.
+
+The figures below come from a Kamailio 6.1.6 in a container on a virtual machine, with the
+chart's `g2.cfg` and `-m 512`, real calls whose SDP had 382 bytes on each side, and the
+executor's own code. With 6,400 calls, new calls were answered as fast during the reads as
+without them.
+
+| | 6,400 calls | 12,000 calls |
+|---|---|---|
+| One read by the executor, median and longest of 20 | 465 ms, 512 ms | 859 ms, 1,073 ms |
+| Size of the `dlg.list` reply | 13.6 MB | 25.5 MB |
+| Most memory of Kamailio's container, during a read | 593 MB | 979 MB |
+
+The chart requests 128 MiB for that container and sets no limit. A read with 1,000 calls
+already took it to 116 MB. For more calls than that, raise
+`kamailio.resources.kamailio.requests.memory` to what the table shows: on a node short of
+memory, the kubelet evicts first the Pods that use more than they request. The executor's
+container, for which the chart requests 64 MiB, needs more too: the test process that ran its
+code took up to 198 MB with 6,400 calls and 311 MB with 12,000.
+
 ## Kamailio's dialogs live in one Pod's emptyDir
 
 With `witness.source` kamailio, the chart's default, Kamailio, its PostgreSQL and the
