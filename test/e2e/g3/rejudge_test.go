@@ -17,12 +17,16 @@ limitations under the License.
 package g3
 
 import (
+	"crypto/sha256"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	corev1 "k8s.io/api/core/v1"
 
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/media/runjson"
@@ -87,6 +91,90 @@ func TestRejudge(t *testing.T) {
 				t.Errorf("Rejudge() = %+v, %v; want %s with %q", r.Verdict, err, tc.want, tc.reason)
 			}
 		})
+	}
+}
+
+// A run holds only when its files, and those of its calls, are as their
+// run.json lists them.
+func TestRejudgeFiles(t *testing.T) {
+	list := func(path, content string) string {
+		return fmt.Sprintf(`"files":[{"path":%q,"sha256":"%x"}]`, path, sha256.Sum256([]byte(content)))
+	}
+	for _, tc := range []struct{ file, content, want, reason string }{
+		{"driver.log", "log\n", "PASS", ""},
+		{"driver.log", "", "INVALID", "driver.log has SHA-256 "},
+		{"call/capture/bridge.pcap", "part", "INVALID", "call/run.json: capture/bridge.pcap has SHA-256 "},
+		{"call/run.json", "{", "INVALID", "call/run.json: unexpected end of JSON input"},
+		{"call/run.json", "{" + list("ua-a/out/rec.wav", "x") + "}", "INVALID", "call/run.json: open call/ua-a/out/rec.wav: no such file"},
+	} {
+		fakeCase(t, t.TempDir())
+		dir := filepath.Join(t.TempDir(), "one")
+		for name, content := range map[string]string{"seen": "one", "driver.log": "log\n", "call/capture/bridge.pcap": "whole",
+			"call/run.json": "{" + list("capture/bridge.pcap", "whole") + "}",
+			"run.json":      `{"observations":[{"kind":"g3-driver","result":"holds"}],` + list("driver.log", "log\n") + "}"} {
+			writeFile(t, filepath.Join(dir, name), content)
+		}
+		writeFile(t, filepath.Join(dir, tc.file), tc.content)
+		r, err := Rejudge("T00", dir)
+		if err != nil || r.Verdict.Value != runjson.VerdictValue(tc.want) || !strings.Contains(fmt.Sprint(r.Verdict.Reasons), tc.reason) {
+			t.Errorf("%s as %q: %+v, %v; want %s with %q", tc.file, tc.content, r.Verdict, err, tc.want, tc.reason)
+		}
+	}
+}
+
+// A run that plans no call holds without one, and a run that lacks its
+// planned call is void.
+func TestRejudgeNoCall(t *testing.T) {
+	r := refused(t)
+	failed := r.Pods[0]
+	failed.Status.Phase = corev1.PodFailed
+	r.Pods = append(r.Pods, failed, relayY("relay-y-claim", true))
+	planned := writeD12(t, r)
+	writeFile(t, filepath.Join(planned, "install.txt"), "g2 blocks=1 seed=7\n")
+	for _, tc := range []struct{ name, id, dir, want, reason string }{
+		{"D12 without G2", "D12", writeD12(t, r), "PASS", ""},
+		{"D13", "D13", writeD13(t), "PASS", ""},
+		{"D14 before the grant", "D14", writeD14(t, ""), "PASS", ""},
+		{"D12 with G2, its call missing", "D12", planned, "INVALID", "call/run.json: no such file"},
+	} {
+		edit(t, tc.dir, "run.json", `{"observations":[{"kind":"g3-driver","result":"holds"}]}`)
+		r, err := Rejudge(tc.id, tc.dir)
+		if err != nil || r.Verdict.Value != runjson.VerdictValue(tc.want) || !strings.Contains(fmt.Sprint(r.Verdict.Reasons), tc.reason) {
+			t.Errorf("%s: %+v, %v; want %s with %q", tc.name, r.Verdict, err, tc.want, tc.reason)
+		}
+	}
+}
+
+// A run in also/ is judged again from the files of its variant, into its own
+// verdict.json, and as strictly.
+func TestRejudgeAlso(t *testing.T) {
+	for _, tc := range []struct{ file, content, want, reason string }{
+		{"driver.log", "driven\n", "PASS", ""},
+		{"driver.log", "", "INVALID", "driver.log has SHA-256 "},
+		{"x-1/run.json", `{"files":[{"path":"rec.wav"}]}`, "INVALID", "x-1/run.json: open x-1/rec.wav: no such file"},
+		{"seen", "two", "FAIL", "acceptance-limit/t00-seen: two"},
+	} {
+		root, dir := t.TempDir(), filepath.Join(t.TempDir(), "T00")
+		c := fakeCase(t, root)
+		c.Variants[0].Also = []string{"T98"}
+		Judges["T98"] = Judges["T00"]
+		t.Cleanup(func() { delete(Judges, "T98") })
+		a := g1.Attempt{CaseID: "T00", Series: 1, Attempt: 1, Variants: []string{"one"}, Purpose: "check", Environment: "kind"}
+		if _, err := (&Runner{Root: root, Head: "c0ffee", Look: recordAll}).Run(t.Context(), c, a, 5, dir); err != nil {
+			t.Fatal(err)
+		}
+		also, own := filepath.Join(dir, "also", "T98", "one"), filepath.Join(dir, "one", "verdict.json")
+		if err := errors.Join(os.Remove(filepath.Join(also, "verdict.json")), os.Remove(own)); err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, filepath.Join(dir, "one", tc.file), tc.content)
+		r, err := Rejudge("T98", also)
+		if err != nil || r.Verdict.Value != runjson.VerdictValue(tc.want) || !strings.Contains(fmt.Sprint(r.Verdict.Reasons), tc.reason) {
+			t.Errorf("%s as %q: %+v, %v; want %s with %q", tc.file, tc.content, r.Verdict, err, tc.want, tc.reason)
+		}
+		if !exists(also, "verdict.json") || exists(own) {
+			t.Errorf("%s as %q: verdict.json is not in %s alone", tc.file, tc.content, also)
+		}
 	}
 }
 
