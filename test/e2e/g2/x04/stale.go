@@ -148,14 +148,20 @@ var inUse = []string{"Prepared", "Starting", "Serving", "Draining"}
 // leftCleaning returns the states that block took after the Cleaning of
 // epoch, and when it took the first one after epoch's first quiet window
 // or moved counter in record. That Cleaning is the first since a relay
-// last had block before that window or counter. If record lacks it, the
-// state after it still shows it.
+// last had block, or block was last Available, before that window or counter.
+// If record lacks it, the state after it still shows it.
 func leftCleaning(record []events.Event, block, epoch string) (after []string, at time.Time) {
-	cleaned, quiet := false, false
+	cleaned, quiet, last := false, false, ""
 	for _, e := range record {
 		var d struct{ Block, Epoch, From, To string }
 		if json.Unmarshal(e.Data, &d) != nil || d.Block != block {
 			continue
+		}
+		if quiet && at.IsZero() && last == "Available" && d.From == "Cleaning" {
+			after = nil // of an earlier cycle: the record lacks how this one began
+		}
+		if e.Kind == "block-state" {
+			last = d.To
 		}
 		switch {
 		case e.Kind == "quiet-window" || e.Kind == "quiet-moved":
