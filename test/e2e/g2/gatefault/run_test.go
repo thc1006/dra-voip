@@ -545,6 +545,15 @@ func TestCutJournal(t *testing.T) {
 	}
 }
 
+// cutLast takes the last byte off file.
+func cutLast(file string) error {
+	fi, err := os.Stat(file)
+	if err != nil {
+		return err
+	}
+	return os.Truncate(file, fi.Size()-1)
+}
+
 // Without its hits a run of M10 or M11 is INVALID, unless it has a
 // violation, which fails it.
 func TestHits(t *testing.T) {
@@ -571,6 +580,7 @@ func TestHits(t *testing.T) {
 			{"no file", os.Remove, "gatefault-hits: open ./fault-hits.log: no such file"},
 			{"another hit", func(f string) error { return os.WriteFile(f, []byte("gate/offer-reply-lost drop\n"), 0o600) },
 				`gatefault-hits: fault-hits.log has ["gate/offer-reply-lost drop"], want [`},
+			{"cut", cutLast, "gatefault-hits: ./fault-hits.log is cut"},
 		} {
 			for _, want := range []string{"INVALID", "FAIL"} {
 				t.Run(c.name+" "+tc.name+" "+want, func(t *testing.T) {
@@ -677,6 +687,7 @@ func TestHitsBesideCalls(t *testing.T) {
 		}{
 			{"no file", "gatefault-hits: open ./fault-hits.log: no such file", os.Remove},
 			{"no hit", "gatefault-hits: fault-hits.log has [], want [", func(f string) error { return os.Truncate(f, 0) }},
+			{"cut", "gatefault-hits: ./fault-hits.log is cut", cutLast},
 			{"another hit", `gatefault-hits: fault-hits.log has ["drain/before-close pause"], want [`, func(f string) error {
 				return os.WriteFile(f, []byte("drain/before-close pause\n"), 0o600)
 			}},

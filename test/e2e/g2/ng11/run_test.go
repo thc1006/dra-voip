@@ -304,7 +304,8 @@ func TestTombstoneHits(t *testing.T) {
 	for _, tc := range []struct{ hits, want string }{
 		{reply + own + kamailio + drain, "holds"}, {reply + kamailio + own + drain, "holds"},
 		{own + reply + kamailio + drain, "void"}, {reply + own + drain + kamailio, "void"}, {reply + drain + own + kamailio, "void"},
-		{reply + kamailio + drain, "void"}, {reply + own + kamailio, "void"}, {reply + own + own + kamailio + drain, "void"}, {"", "void"},
+		{reply + kamailio + drain, "void"}, {reply + own + kamailio, "void"}, {reply + own + own + kamailio + drain, "void"},
+		{reply + own + kamailio + strings.TrimSuffix(drain, "\n"), "void"}, {"", "void"},
 	} {
 		for _, early := range []bool{false, true} {
 			dir := runDir(t, -30*time.Second, "3")

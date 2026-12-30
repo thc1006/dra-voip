@@ -42,7 +42,8 @@ func relayLogCut(relayLog []byte) error {
 	return nil
 }
 
-// ReadHits returns the lines of a copy of the relay's fault-hits.log.
+// ReadHits returns the lines of a copy of the relay's fault-hits.log, with an
+// error when the last does not end.
 func ReadHits(file string) ([]string, error) {
 	b, err := os.ReadFile(file)
 	if err != nil {
@@ -51,6 +52,9 @@ func ReadHits(file string) ([]string, error) {
 	var hits []string
 	for l := range strings.Lines(string(b)) {
 		hits = append(hits, strings.TrimSuffix(l, "\n"))
+	}
+	if len(b) > 0 && !bytes.HasSuffix(b, []byte("\n")) {
+		return hits, fmt.Errorf("%s is cut: its last line does not end", file)
 	}
 	return hits, nil
 }
