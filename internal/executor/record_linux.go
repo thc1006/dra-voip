@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -38,12 +39,12 @@ import (
 // Kamailio closed. A record started anew commits to no term until the
 // ControlTerm's passes FenceAbove, the one it read then. A record with
 // Lost holds only LostTerm and TermUID, the ControlTerm's term and UID
-// when the executor found its record lost, Unmarked and OldNonce. OldNonce is the
-// nonce of the recovery request that the ControlTerm held when TermBehind
-// or Lost began. Ends holds the last end of calls of each set. Past holds,
-// by relayOf, the relay that a set had before its next one or before it left
-// Sets, unless it was Unregistered. Unmarked holds those that left Past, or
-// that Kamailio counted for at a loss, until their RelayEpoch needs no mark.
+// when the executor found its record lost, Unmarked and OldNonce. OldNonce
+// is the nonce of the recovery request that the ControlTerm held when
+// TermBehind or Lost began. Ends holds the last end of calls of each set.
+// Past holds, by relayOf, the relay that a set had before its next one or
+// before it left Sets, unless it was Unregistered. Unmarked holds those that
+// left Past, or that a loss found, until their RelayEpoch needs no mark.
 type Record struct {
 	Term        int64             `json:"term"`
 	TermUID     types.UID         `json:"termUID,omitempty"`
@@ -125,6 +126,15 @@ func (r *Record) retire(id int32) {
 		r.Unmarked = append(r.Unmarked, last)
 	}
 	r.Past[id] = relayOf(s)
+}
+
+// relays returns each relay that a set of r had, once it retired those that
+// the sets still have.
+func (r *Record) relays() []string {
+	for id := range r.Sets {
+		r.retire(id)
+	}
+	return slices.AppendSeq(r.Unmarked, maps.Values(r.Past))
 }
 
 // ErrRecordLost means the record is missing or unreadable; stay closed while Kamailio's token remains.

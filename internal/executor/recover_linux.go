@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 )
 
 // Recover ends the record loss or TermBehind state on an administrator's
@@ -33,7 +34,7 @@ import (
 // candidates, keeps the admission counters, and starts a closed record of
 // the new term, which Fence and Reopen then fence, apply and open. That
 // record has the available sets without a SetAuthority, and the relays that
-// retire keeps or, after a loss, those of counted.
+// retire keeps or, after a loss, those of the lost record and of counted.
 func (e *Executor) Recover(ctx context.Context) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -86,9 +87,16 @@ func (e *Executor) Recover(ctx context.Context) error {
 		r.retire(id)
 	}
 	if e.lost != nil {
-		if r.Unmarked, err = e.counted(ctx); err != nil {
+		relays, err := e.counted(ctx)
+		if err != nil {
 			return err
 		}
+		// A record that is missing or does not decode has no relays.
+		last, err := e.load()
+		if _, ok := errors.AsType[*fs.PathError](err); ok && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		r.Unmarked = append(last.relays(), relays...)
 	}
 	if err := e.save(Record{Term: ct.Spec.Term, TermUID: ct.UID, Incarnation: inc, Closed: true, Sets: sets, Past: r.Past, Unmarked: r.Unmarked}); err != nil {
 		return err

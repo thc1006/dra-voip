@@ -19,6 +19,10 @@ package executor
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 
@@ -659,6 +663,69 @@ func TestMarkLostNoList(t *testing.T) {
 	}
 }
 
+// A record of another token is lost, but the relays that its sets have or left
+// are marked, also after a recovery or a restart of Kamailio, except one that
+// was never a candidate.
+func TestMarkAnotherToken(t *testing.T) {
+	for name, end := range map[string]func(*Executor, *fakeCtl, *fakeAPI){
+		"lost": func(*Executor, *fakeCtl, *fakeAPI) {},
+		"recovery": func(e *Executor, _ *fakeCtl, api *fakeAPI) {
+			api.term.Spec.Term, api.term.Spec.Recovery = 4, v1alpha1.Recovery{UID: "uid-1", Term: 3, Nonce: "n-1"}
+			if err := e.Recover(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"restart": func(_ *Executor, ctl *fakeCtl, _ *fakeAPI) { restart(ctl) },
+		"restart, no list before": func(_ *Executor, ctl *fakeCtl, _ *fakeAPI) {
+			delete(ctl.fail, "dlg.list")
+			restart(ctl)
+		},
+	} {
+		e, ctl, api := applier(t)
+		content := `{"claimUID":"%s","epoch":"` + epoch + `"}`
+		store(t, e, Record{Term: 3, TermUID: "uid-1", Incarnation: "tok-0", Unmarked: []string{"claim-a:" + epoch}, Past: map[int32]string{7: "claim-b:" + epoch},
+			Sets: map[int32]Applied{7: {Content: fmt.Sprintf(content, "claim-c")}, 8: {Content: fmt.Sprintf(content, "claim-d"), Unregistered: true}, 9: {Content: fmt.Sprintf(content, "claim-e")}}})
+		evidence(ctl, "10:claim-f:"+epoch, 0)
+		re := api.epochs[0]
+		re.Status.Node.Phase = "Draining"
+		api.epochs = nil
+		for _, claim := range []string{"claim-a", "claim-b", "claim-c", "claim-d", "claim-e", "claim-f"} {
+			re.Name, re.Spec.ClaimUID = "re-"+claim, claim
+			api.epochs = append(api.epochs, re)
+		}
+		delete(api.sets, "set-7")
+		api.epochErr = errors.New("etcdserver: request timed out")
+		if name == "restart, no list before" {
+			ctl.fail["dlg.list"] = errors.New("ctl: i/o timeout")
+		}
+		if err := e.reconcile(t.Context()); !errors.Is(err, ErrRecordLost) {
+			t.Errorf("%s: reconcile = %v, want the record lost", name, err)
+		}
+		end(e, ctl, api)
+		api.epochErr = nil
+		_ = e.reconcile(t.Context())
+		for i, want := range []bool{true, true, true, false, true, true} {
+			if got := api.epochs[i]; got.Status.Kamailio.Candidate != want {
+				t.Errorf("%s: %s marked %t, want %t", name, got.Name, !want, want)
+			}
+		}
+	}
+}
+
+// A record that an older executor marked lost has no relays: a recovery takes
+// those that Kamailio counts for.
+func TestMarkLostOlder(t *testing.T) {
+	e, ctl, api := applier(t)
+	evidence(ctl, "7:claim-1:"+epoch, 0)
+	api.epochs[0].Status.Node.Phase = "Draining"
+	delete(api.sets, "set-7")
+	store(t, e, Record{Lost: true, LostTerm: 3, TermUID: "uid-1"})
+	api.term.Spec.Term, api.term.Spec.Recovery = 4, v1alpha1.Recovery{UID: "uid-1", Term: 3, Nonce: "n-1"}
+	if err := e.reconcile(t.Context()); err != nil || !api.epochs[0].Status.Kamailio.Candidate {
+		t.Errorf("reconcile = %v, status.kamailio %+v; want it marked", err, api.epochs[0].Status.Kamailio)
+	}
+}
+
 // Another node's RelayEpoch of the same tuple does not keep the owner's
 // from its registration.
 func TestRegisterOwnedEpoch(t *testing.T) {
@@ -865,5 +932,48 @@ func TestRegisterNotAfterRestart(t *testing.T) {
 	api.ackErr = errors.New("etcdserver: request timed out")
 	if err := e.reconcile(t.Context()); !errors.Is(err, api.ackErr) || ctl.tables["cand"]["sets"] != "7" {
 		t.Errorf("reconcile = %v, cand sets %q; want set 7 a candidate and the status not written", err, ctl.tables["cand"]["sets"])
+	}
+}
+
+// A recovery does not need the record that the loss wrote.
+func TestRecoverRecordGone(t *testing.T) {
+	e, ctl, api := lostCandidate(t)
+	lose(t, e)
+	api.term.Spec.Term, api.term.Spec.Recovery = 4, v1alpha1.Recovery{UID: "uid-1", Term: 3, Nonce: "n-1"}
+	if err := e.Recover(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := e.Load(); err != nil || r.Term != 4 || !slices.Contains(r.Unmarked, "claim-1:"+epoch) {
+		t.Errorf("record %+v, %v, evo %q; want term 4 and the relay counted", r, err, ctl.tables["evo"])
+	}
+}
+
+// A recovery waits while the record that the loss wrote cannot be read, and
+// then keeps its relays.
+func TestRecoverRecordUnread(t *testing.T) {
+	for _, dir := range []string{recordFile, recordFile + ".1.tmp/x"} {
+		e, _, api := applier(t)
+		store(t, e, Record{Term: 3, TermUID: "uid-1", Incarnation: "tok-0", Unmarked: []string{"claim-1:" + epoch}})
+		api.epochErr = errors.New("etcdserver: request timed out")
+		_ = e.reconcile(t.Context())
+		api.term.Spec.Term, api.term.Spec.Recovery = 4, v1alpha1.Recovery{UID: "uid-1", Term: 3, Nonce: "n-1"}
+
+		file, kept := filepath.Join(e.dir, recordFile), filepath.Join(e.dir, "kept")
+		block := filepath.Join(e.dir, dir)
+		if err := errors.Join(os.Rename(file, kept), os.MkdirAll(block, 0o700)); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := errors.AsType[*fs.PathError](e.Recover(t.Context())); !ok {
+			t.Errorf("%s: Recover does not return the read error", dir)
+		}
+		if err := errors.Join(os.RemoveAll(file), os.RemoveAll(file+".1.tmp"), os.Rename(kept, file)); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.Recover(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if r, err := e.Load(); err != nil || r.Term != 4 || !slices.Contains(r.Unmarked, "claim-1:"+epoch) {
+			t.Errorf("%s: record %+v, %v; want term 4 and the relay kept", dir, r, err)
+		}
 	}
 }
