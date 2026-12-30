@@ -74,6 +74,10 @@ func TestSIPCaseJudges(t *testing.T) {
 		if err != nil || strings.Join(got, " ") != want {
 			t.Errorf("%s of an empty directory: rows %q, %v; want %s", id, got, err, want)
 		}
+		// Media is judged with the clocks of the lab's VMs; on kind the UAs share one.
+		if strings.Contains(want, "-media") && !strings.Contains(fmt.Sprint(obs), "clock/probe-ua-1.txt") {
+			t.Errorf("%s of an empty directory: %+v; want ua-1's clock missing", id, obs)
+		}
 	}
 	if obs, err := Judges["M06"](t.TempDir()); err == nil || len(obs) > 0 {
 		t.Errorf("M06 of a directory that no variant is named after: %+v, %v; want an error", obs, err)
