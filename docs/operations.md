@@ -1163,9 +1163,10 @@ kubectl get relayepochs -o json |
 evidence is not complete within 120 seconds goes to Quarantined with the reason
 `CleaningDeadline`. Then `profiles` above 0 means dialogs that Kamailio still had,
 `unterminated` above 0 calls without evidence of their end, and `outOfCandidates` `false`
-that the relay's set was still a candidate, or that Kamailio's counts of the set's
-admissions did not match. Without `evidence`, the executor did not answer: read its log.
-Replace such a block as in step 4.
+that the relay's set was still a candidate, that Kamailio's counts of the set's admissions
+did not match, or that the set's member was not disabled yet in Kamailio and in the set
+database, which needs voip-controller and that database. Without `evidence`, the executor
+did not answer: read its log. Replace such a block as in step 4.
 
 If the API server goes away halfway, wait until it answers before you end more relays,
 then run the `kubectl` step again: a block in Cleaning needs the evidence within the 120

@@ -20,6 +20,7 @@ package kamailiocfg_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"slices"
@@ -53,7 +54,8 @@ func (l records) UpdateStatus(_ context.Context, eo *v1alpha1.EndpointOwnership)
 // with the set, its relay's IP address, the Claim UID, the epoch and the
 // revision drawn from the seed: while the set is a candidate, once it
 // left the candidates, and once the call ended. Then the executor answers
-// a request for the cleaning evidence of the epoch.
+// requests for the cleaning evidence of the epoch, with the set's member
+// enabled and disabled.
 func TestG2Witness(t *testing.T) {
 	s := *seed
 	if s == 0 {
@@ -113,6 +115,19 @@ func TestG2Witness(t *testing.T) {
 	}
 	nonce := strings.Repeat("c", 32)
 	res[0].Status.Node.EvidenceRequest, res[0].Status.Kamailio.Token = nonce, token
+	if err := e.Evidence(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if ev := res[0].Status.Kamailio.Evidence; ev.Nonce != nonce || ev.OutOfCandidates {
+		t.Errorf("evidence %+v with the member enabled, want an answer not out of the candidates", ev)
+	}
+	sas[0].Spec.Available = false
+	sas[0].Spec.Revision++
+	if err := errors.Join(e.Apply(t.Context(), id), e.Reenable(t.Context(), sas)); err != nil {
+		t.Fatal(err)
+	}
+	nonce = strings.Repeat("d", 32)
+	res[0].Status.Node.EvidenceRequest = nonce
 	if err := e.Evidence(t.Context()); err != nil {
 		t.Fatal(err)
 	}

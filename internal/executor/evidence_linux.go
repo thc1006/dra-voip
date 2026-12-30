@@ -77,13 +77,19 @@ func (e *Executor) Evidence(ctx context.Context) error {
 		return errors.Join(errs...)
 	}
 	// As for a witness, a lost record gives no answer.
-	if _, err := e.record(ctx); err != nil {
+	rec, err := e.record(ctx)
+	if err != nil {
 		return errors.Join(append(errs, err)...)
 	}
 	r, err := e.read(ctx, sets)
 	if err != nil {
 		return errors.Join(append(errs, err)...)
 	}
+	enabled, err := e.enabledSets(ctx, rec)
+	if err != nil {
+		return errors.Join(append(errs, err)...)
+	}
+	r.closed = slices.DeleteFunc(r.closed, func(id int32) bool { return enabled[id] })
 	for _, re := range asked {
 		ev, err := r.evidence(&re)
 		if err == nil {
@@ -96,6 +102,32 @@ func (e *Executor) Evidence(ctx context.Context) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// enabledSets returns the sets that rec makes available, or whose member
+// the set database or Kamailio has enabled. The member of any other set
+// stays disabled over a reload.
+func (e *Executor) enabledSets(ctx context.Context, rec Record) (map[int32]bool, error) {
+	// Read first: Kamailio may load the rows at any time.
+	rows, err := e.db.Rows(ctx)
+	if err != nil {
+		return nil, err
+	}
+	nodes, err := e.show(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, n := range nodes {
+		rows = append(rows, n.Row)
+	}
+	enabled := map[int32]bool{}
+	for id := range rec.Sets {
+		enabled[id] = available(rec, id, applied(rec, id).Member)
+	}
+	for _, row := range rows {
+		enabled[row.SetID] = enabled[row.SetID] || !row.Disabled
+	}
+	return enabled, nil
 }
 
 // needMark returns those of relays whose RelayEpoch in epochs has neither a
