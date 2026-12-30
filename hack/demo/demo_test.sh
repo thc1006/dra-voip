@@ -355,6 +355,10 @@ check "a missing Kamailio image stops demo before the call's images" test ! -e "
 check "a missing Kamailio image stops demo before the cluster" test ! -e "$tmp/log/cluster.sh"
 
 repo
+FAKE_FAIL=kamailio KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
+check "a missing Kamailio image fails demo with a node image recorded" test "$rc" -eq 1
+
+repo
 FAKE_FAIL=exists KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
 check "a cluster create refused fails demo" test "$rc" -eq 1
 check "a cluster create refused deletes no cluster" test "$(grep -c delete "$tmp/log/cluster.sh")" -eq 0
