@@ -63,6 +63,20 @@ func cluster(objs ...runtime.Object) *fake.Clientset {
 		cm.ResourceVersion = strconv.Itoa(n)
 		return true, cm, c.Tracker().Update(a.GetResource(), cm, cm.Namespace)
 	})
+	// The fake ignores a delete's preconditions.
+	c.PrependReactor("delete", "pods", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		d := a.(k8stesting.DeleteAction)
+		o, err := c.Tracker().Get(a.GetResource(), a.GetNamespace(), d.GetName())
+		pre := d.GetDeleteOptions().Preconditions
+		if err != nil || pre == nil {
+			return err != nil, nil, err
+		}
+		p := o.(*corev1.Pod)
+		if pre.UID != nil && *pre.UID != p.UID || pre.ResourceVersion != nil && *pre.ResourceVersion != p.ResourceVersion {
+			return true, nil, apierrors.NewConflict(a.GetResource().GroupResource(), p.Name, errors.New("changed"))
+		}
+		return false, nil, nil
+	})
 	return c
 }
 

@@ -1561,6 +1561,23 @@ func TestStartAbortedInSteps(t *testing.T) {
 	})
 }
 
+// A Pod that its Relay's status records as aborted is deleted.
+func TestRecordedAbortDeletesPod(t *testing.T) {
+	c := cluster(ledger(nil))
+	objs := relaysOf(map[string]string{"relay-1": ""})
+	r := NewRelays(c, objs, images, new(events).warn, quiet)
+	if err := r.sync(t.Context(), "voip-ns1"); err != nil {
+		t.Fatal(err)
+	}
+	objs.items[0].Status = v1alpha1.RelayStatus{AbortedPodUIDs: []string{ledgerData(t, c)["relay-1"]}}
+	if err := r.sync(t.Context(), "voip-ns1"); err != nil {
+		t.Fatal(err)
+	}
+	if got := pods(t, c); len(got) != 1 || got["relay-1.2"] == "" {
+		t.Errorf("Pods %q, want relay-1.2 alone", got)
+	}
+}
+
 // A Relay whose every Pod stays unprepared is started MaxStarts times and
 // then stopped: its next name is never admitted.
 func TestStartAbortedStops(t *testing.T) {
