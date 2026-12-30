@@ -108,12 +108,16 @@ func TestCatchUp(t *testing.T) {
 		for i := range m.cb {
 			most = max(most, m.cb[i]-on.cb[i])
 		}
-		got := anchors.CatchUp(anchors.Find(m.polls(-200e6), 0))
+		r := anchors.Find(m.polls(-200e6), 0)
+		got, upto := anchors.CatchUp(r)
+		if last := r.Ordinary[len(r.Ordinary)-1].Frames; upto != last {
+			t.Errorf("%s: known up to frame %d, want the last anchor's %d", c.name, upto, last)
+		}
 		if got != c.want || float64(got) < most {
 			t.Errorf("%s: %v, want %v, at least the %v made up for", c.name, got, c.want, time.Duration(most))
 		}
 	}
-	if got := anchors.CatchUp(anchors.Result{Ordinary: []anchors.Anchor{{Frames: 1920}}}); got != 0 {
-		t.Errorf("one anchor: %v, want 0", got)
+	if got, upto := anchors.CatchUp(anchors.Result{Ordinary: []anchors.Anchor{{Frames: 1920}}}); got != 0 || upto != 0 {
+		t.Errorf("one anchor: %v up to frame %d, want 0 and 0", got, upto)
 	}
 }

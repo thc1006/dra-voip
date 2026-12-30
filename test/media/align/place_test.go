@@ -283,7 +283,7 @@ func TestExactToneAroundLostMarker(t *testing.T) {
 	spec, st, cm, wav := call()
 	clear(wav[lead+16000 : lead+16160])
 	clear(wav[lead+9600 : lead+9760])
-	ps := align.PlaceTimed(wav, st, cm, align.LocateMarkers(wav, st, cm, spec, align.Method2{}), spec, align.Method2{}, catchUp)
+	ps := align.PlaceTimed(wav, st, cm, align.LocateMarkers(wav, st, cm, spec, align.Method2{}), spec, align.Method2{}, catchUp, lead+24080)
 	lost := map[int64][2]int64{9600: {9520, 9760}, 9680: {9520, 9760}, 16000: {15920, 16160}, 16080: {15920, 16160}}
 	for _, p := range ps {
 		if b, ok := lost[p.Content]; ok {
@@ -297,6 +297,11 @@ func TestExactToneAroundLostMarker(t *testing.T) {
 	ps = align.Place(wav, st, cm, align.LocateMarkers(wav, st, cm, spec, align.Method2{}), spec, align.Method2{})
 	if p := frameAt(t, ps, 12000, 0); p.Method == align.Exact {
 		t.Errorf("frame %+v, want it not placed without a known catch-up", p)
+	}
+	// Marker 3's first frame ends past the frames whose catch-up is known.
+	ps = align.PlaceTimed(wav, st, cm, align.LocateMarkers(wav, st, cm, spec, align.Method2{}), spec, align.Method2{}, catchUp, lead+24079)
+	if p := frameAt(t, ps, 12000, 0); p.Method == align.Exact {
+		t.Errorf("frame %+v, want it not placed before a frame after the last anchor", p)
 	}
 }
 
@@ -352,7 +357,7 @@ func TestExactOnlyInTime(t *testing.T) {
 				copy(w[lead+at:], p.Samples)
 			}
 		}
-		ps := align.PlaceTimed(w, one, cm, []align.MarkerHit{markers[1], markers[3]}, spec, align.Method2{}, catchUp)
+		ps := align.PlaceTimed(w, one, cm, []align.MarkerHit{markers[1], markers[3]}, spec, align.Method2{}, catchUp, int64(len(w)))
 		for _, content := range []int64{at60, at110} {
 			p := frameAt(t, ps, content, 0)
 			if (p.Method == align.Exact) != (content == c.found) || content == c.found && p.Pos != lead+c.pos {
@@ -373,7 +378,7 @@ func TestExactSecondCopy(t *testing.T) {
 		again := st.Pkts[pkt]
 		again.At = again.At.Add(late)
 		one.Pkts = append(one.Pkts, st.Pkts[60], st.Pkts[110], again)
-		ps := align.PlaceTimed(w, one, cm, []align.MarkerHit{markers[1], markers[3]}, spec, align.Method2{}, catchUp)
+		ps := align.PlaceTimed(w, one, cm, []align.MarkerHit{markers[1], markers[3]}, spec, align.Method2{}, catchUp, int64(len(w)))
 		for _, content := range []int64{9600, 17600} {
 			if p := frameAt(t, ps, content, 0); p.Method == align.Exact {
 				t.Errorf("packet %d twice: %+v, want it not placed", pkt, p)
@@ -389,7 +394,7 @@ func TestExactAfterLastMarker(t *testing.T) {
 	markers := align.LocateMarkers(wav, st, cm, spec, align.Method2{})
 	one, w := only(st, wav, 50, 60)
 	one.Pkts = append(one.Pkts, st.Pkts[110])
-	ps := align.PlaceTimed(w, one, cm, markers[1:2], spec, align.Method2{}, catchUp)
+	ps := align.PlaceTimed(w, one, cm, markers[1:2], spec, align.Method2{}, catchUp, int64(len(w)))
 	if p := frameAt(t, ps, 9600, 0); p.Method == align.Exact {
 		t.Errorf("frame 0 = %+v, want it not placed", p)
 	}
