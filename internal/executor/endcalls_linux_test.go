@@ -35,6 +35,7 @@ func ender(t *testing.T) (*Executor, *fakeCtl, *fakeAPI) {
 	t.Helper()
 	e, ctl, api := applier(t)
 	api.set.Spec.Registered, api.set.Spec.Drained = true, true
+	api.epochs[0].Status.Kamailio = v1alpha1.RelayKamailioStatus{Registered: true, Token: "tok-1"}
 	if err := e.Apply(t.Context(), 7); err != nil {
 		t.Fatal(err)
 	}
@@ -141,7 +142,7 @@ func round(t *testing.T, e *Executor) {
 	defer e.mu.Unlock()
 	r, err := e.load()
 	if err == nil {
-		err = e.endRound(t.Context(), &r, 7)
+		_, err = e.endRound(t.Context(), &r, 7)
 	}
 	if err != nil {
 		t.Fatal(err)
@@ -350,7 +351,7 @@ func TestEndCallsTimedOutNoneUp(t *testing.T) {
 		time.Sleep(110 * time.Second)
 		e.mu.Lock()
 		r, _ := e.load()
-		err := e.endRound(t.Context(), &r, 7)
+		_, err := e.endRound(t.Context(), &r, 7)
 		e.mu.Unlock()
 		if st := status(t, e); err == nil || st.Result != "Incomplete" || st.Reason != "TimedOut" || st.Ended != 1 || len(ctl.tables["endc"]) != 0 {
 			t.Errorf("round: %v, status %+v, endc %v; want the read's error, Incomplete, TimedOut, one ended, and no mark", err, st, ctl.tables["endc"])
@@ -467,6 +468,16 @@ func TestEndCallsKamailioRestart(t *testing.T) {
 	checkEnds(t, ctl, "dlg.end_dlg 1 9")
 	if got := ctl.tables["endc"][tuple7]; got != "2" {
 		t.Errorf("endc of the tuple is %q, want 2", got)
+	}
+	ctl.reply["dlg.list"] = nil
+	for _, c := range []struct{ phase, result, reason string }{{"Draining", "InProgress", "RelayNotDrained"}, {"DrainComplete", "Done", ""}} {
+		api.epochs[0].Status.Node.Phase = c.phase
+		if err := e.reconcile(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if st := api.set.Status.EndCalls; st.Result != c.result || st.Reason != c.reason || st.Ended != 1 {
+			t.Errorf("%s relay: status %+v, want %s %q with one ended", c.phase, st, c.result, c.reason)
+		}
 	}
 }
 
@@ -810,7 +821,7 @@ func TestEndCallsCallerNotTold(t *testing.T) {
 	}
 	e.mu.Lock()
 	r, _ := e.load()
-	err := e.endRound(t.Context(), &r, 7)
+	_, err := e.endRound(t.Context(), &r, 7)
 	e.mu.Unlock()
 	if st := status(t, e); err == nil || st.Result != "InProgress" {
 		t.Errorf("round with the caller's side unread: %v, status %+v; want an error and InProgress", err, st)
@@ -846,5 +857,110 @@ func TestEndCallsCallerReadRestart(t *testing.T) {
 	round(t, e)
 	if st := status(t, e); st.Result != "InProgress" || len(ctl.tables["endc"]) == 0 {
 		t.Errorf("status %+v, endc %v; want InProgress and the mark", st, ctl.tables["endc"])
+	}
+}
+
+// A request begun after Kamailio restarted since the relay's registration
+// is not Done before the relay has drained: Kamailio lost the calls that
+// were not answered.
+func TestEndCallsRelayHolds(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		change func(*fakeAPI)
+		result string
+	}{
+		{"same incarnation", func(*fakeAPI) {}, "Done"},
+		{"restarted, draining", func(a *fakeAPI) { a.epochs[0].Status.Kamailio.Token = "tok-0" }, "InProgress"},
+		{"token not known", func(a *fakeAPI) { a.epochs[0].Status.Kamailio.Token = "" }, "InProgress"},
+		{"restarted, drained", func(a *fakeAPI) {
+			a.epochs[0].Status.Kamailio.Token, a.epochs[0].Status.Node.Phase = "tok-0", "DrainComplete"
+		}, "Done"},
+		{"restarted, ended", func(a *fakeAPI) {
+			a.epochs[0].Status.Kamailio.Token, a.epochs[0].Status.Node.Phase = "tok-0", "Ended"
+		}, "Done"},
+		{"restarted, quarantined", func(a *fakeAPI) {
+			a.epochs[0].Status.Kamailio.Token, a.epochs[0].Status.Node.Phase = "tok-0", "Quarantined"
+		}, "InProgress"},
+		{"restarted, drained on one of two nodes", func(a *fakeAPI) {
+			a.epochs[0].Status.Kamailio.Token = "tok-0"
+			a.epochs = append(a.epochs, a.epochs[0])
+			a.epochs[0].Status.Node.Phase, a.epochs[1].Spec.Node = "DrainComplete", "worker-b"
+		}, "InProgress"},
+		{"RelayEpoch of another epoch", func(a *fakeAPI) { a.epochs[0].Spec.Epoch = strings.Repeat("f", 32) }, "InProgress"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e, ctl, api := ender(t)
+			api.epochs[0].Status.Node.Phase = "Draining"
+			c.change(api)
+			api.set.Spec.Revision, api.set.Spec.EndCalls = 5, 1
+			if err := e.reconcile(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			reason := ""
+			if c.result == "InProgress" {
+				reason = "RelayNotDrained"
+			}
+			checkEnd(t, api, c.result, reason)
+			if marked := ctl.tables["endc"][tuple7] != ""; marked != (c.result == "InProgress") {
+				t.Errorf("endc %v with %s", ctl.tables["endc"], c.result)
+			}
+		})
+	}
+}
+
+// A request whose relay has not drained by the bound says so, and its
+// status changes only then.
+func TestEndCallsRelayHoldsBound(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e, _, api := ender(t)
+		api.epochs[0].Status.Kamailio.Token = "tok-0"
+		api.set.Spec.Revision, api.set.Spec.EndCalls = 5, 1
+		if err := e.reconcile(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		begun := api.set.Status.EndCalls
+		time.Sleep(109 * time.Second)
+		if err := e.reconcile(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if st := api.set.Status.EndCalls; st != begun {
+			t.Errorf("status at 109 s %+v, want %+v as at the first round", st, begun)
+		}
+		time.Sleep(time.Second)
+		if err := e.reconcile(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		checkEnd(t, api, "Incomplete", "RelayNotDrained")
+	})
+}
+
+// A request whose RelayEpochs cannot be read is not Done.
+func TestEndCallsRelayUnread(t *testing.T) {
+	e, _, api := ender(t)
+	api.listErr = errors.New("the API server is away")
+	api.set.Spec.Revision, api.set.Spec.EndCalls = 5, 1
+	if err := e.Apply(t.Context(), 7); !errors.Is(err, api.listErr) {
+		t.Errorf("Apply = %v, want %v", err, api.listErr)
+	}
+	checkEnd(t, api, "InProgress", "RelayNotDrained")
+	api.listErr = nil
+	round(t, e)
+	if st := status(t, e); st.Result != "Done" {
+		t.Errorf("status %+v, want Done", st)
+	}
+}
+
+// RelayEpochs that cannot be read stop no tick: the request that waits for
+// its relay reports so, and the next set gets its round.
+func TestEndCallsRelayUnreadNextSet(t *testing.T) {
+	e, ctl := twoEnds(t)
+	api := e.kube.RelayEpochs.(fakeEpochs).fakeAPI
+	ctl.reply["dlg.list"], api.listErr = nil, errors.New("the API server is away")
+	if err := e.EndCalls(t.Context()); !errors.Is(err, api.listErr) {
+		t.Errorf("EndCalls = %v, want %v", err, api.listErr)
+	}
+	checkEnd(t, api, "InProgress", "RelayNotDrained")
+	if got := ctl.tables["endc"]["8:claim-1:"+epoch]; got != "1" {
+		t.Errorf("endc of set 8 is %q, want 1", got)
 	}
 }

@@ -204,7 +204,7 @@ func (e *Executor) apply(ctx context.Context, id int32) error {
 	}
 	// The first round of an end of calls goes before the acknowledgement.
 	if end, ok := r.Ends[id]; ok && end.EndCalls == s.EndCalls && end.Status.Result == "InProgress" && end.Incarnation == r.Incarnation {
-		err = e.endRound(ctx, &r, id)
+		_, err = e.endRound(ctx, &r, id)
 	}
 	return errors.Join(err, e.ack(ctx, sa, r, "Matched"))
 }

@@ -213,6 +213,7 @@ func TestReopenKeepsPending(t *testing.T) {
 	e, ctl, api := reopening(t)
 	s := &api.set.Spec
 	s.Revision, s.Candidate, s.Drained, s.EndCalls = 5, false, true, 1
+	api.epochs[0].Status.Node.Phase = "DrainComplete"
 	ctl.fail["htable.sets"] = errors.New("ctl: i/o timeout")
 	_ = e.Reopen(t.Context())
 	delete(ctl.fail, "htable.sets")
