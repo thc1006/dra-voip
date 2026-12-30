@@ -121,10 +121,9 @@ func StoppedChecks(dir string) []Check {
 
 func checks(dir string, c g0a.Call, stopped bool) []Check {
 	var eos v1alpha1.EndpointOwnershipList
-	var bqs v1alpha1.BlockQuarantineList
 	noEOs := unseenFile(dir, ReadJSON(dir, "endpointownerships.json", &eos))
 	re, noEpoch := readEpoch(dir)
-	noBQs := unseenFile(dir, ReadJSON(dir, "blockquarantines.json", &bqs))
+	bqs, noBQs := readQuarantines(dir)
 	caller, aerr := os.ReadFile(filepath.Join(dir, "call", c.Caller, "out/pjsua.log"))
 	callee, berr := os.ReadFile(filepath.Join(dir, "call", c.Callee, "out/pjsua.log"))
 	sides, noCaller, noCallee := readSides(bytes.NewReader(caller), bytes.NewReader(callee))
@@ -161,7 +160,7 @@ func checks(dir string, c g0a.Call, stopped bool) []Check {
 		var err error
 		// The relay's end shows without the BlockQuarantines.
 		if noEpoch == nil && (noBQs == nil || re.Status.Node.EndReason != "UnplannedEnd") {
-			err = Quarantined(re, bqs.Items)
+			err = Quarantined(re, bqs)
 		}
 		return append(checks, checkOf("quarantined", noEpoch, noBQs, err))
 	}
@@ -170,7 +169,7 @@ func checks(dir string, c g0a.Call, stopped bool) []Check {
 		node := filepath.Join(dir, "summary", "node-"+re.Spec.Node)
 		record, err := NodeRecord(node + "-events.jsonl")
 		log, lerr := os.ReadFile(node + ".log")
-		drained = drainedBy(log, unseenFile(dir, cmp.Or(err, lerr)), re, record, bqs.Items)
+		drained = drainedBy(log, unseenFile(dir, cmp.Or(err, lerr)), re, record, bqs)
 	}
 	// Heard takes only the UAs' tones from the topology.
 	return append(checks, checkOf("heard", Heard(filepath.Join(dir, "call"), topology.G0a(), c)), checkOf("drained", drained, noBQs))
@@ -185,6 +184,17 @@ func readEpoch(dir string) (v1alpha1.RelayEpoch, error) {
 		err = errors.New("relayepoch.json has no spec.epoch")
 	}
 	return re, unseenFile(dir, err)
+}
+
+// readQuarantines reads the BlockQuarantines of the run in dir. A list
+// without items, which kubectl never prints, is an unseenError too.
+func readQuarantines(dir string) ([]v1alpha1.BlockQuarantine, error) {
+	var l v1alpha1.BlockQuarantineList
+	err := ReadJSON(dir, "blockquarantines.json", &l)
+	if err == nil && l.Items == nil {
+		err = errors.New("blockquarantines.json has no items")
+	}
+	return l.Items, unseenFile(dir, err)
 }
 
 // ReadJSON decodes dir's file name into v.
