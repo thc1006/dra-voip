@@ -42,7 +42,9 @@
 # N02 ua-a is behind a NAT on ua-1 and Kamailio adds its alias, for N02 it
 # takes ua-a's calls from any port, for M15-P2 Kamailio relays UPDATEs
 # without SDP, for F05 the call is over SRTP, and for M01-DTLS over
-# DTLS-SRTP. OUT gets what
+# DTLS-SRTP. M19's dtls is such a call too, but Kamailio lets a re-INVITE
+# change the codec and rolls a rejected one back, on relays with the lab
+# build's RTPengine 26.3. OUT gets what
 # path judge reads, with each setting of g2.cfg read back before and after
 # the call in record/g2/cfg-reads.json, the other relay's journal as ng-RELAY.journal,
 # Kamailio's Pod after the call, verdict.txt and run.json, whose purpose
@@ -103,6 +105,14 @@ out=$(realpath -e "$out")
 exec 2> >(tee -a "$out/stderr.txt" >&2)
 # shellcheck source=hack/lab/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+srtp=()
+if [[ $variant == *" -case M19 "* ]]; then
+  rtpengine_image=$(jq -er 'first(.images[] | select(.name == "rtpengine-26.3")).ref' "$build/images.json" 2>/dev/null) || {
+    log "the lab build has no rtpengine-26.3"
+    exit 1
+  }
+  srtp=(--set kamailio.dtls=true --set kamailio.rollback=true --set kamailio.codecChange=true)
+fi
 
 # The waits of test/e2e/g2/path.sh, beside lib.sh's.
 relay_log() { k logs -n "$1" "$2" -c relay >"$out/summary/relay-$2.log"; }
@@ -201,7 +211,6 @@ nat=()
 # M15-P2's UAs refresh the session by UPDATE.
 refresh=()
 [[ $variant != *" -case M15-P2 "* ]] || refresh=(--set kamailio.updateRefresh=true)
-srtp=()
 [[ $variant != *" -case F05 "* ]] || srtp=(--set kamailio.srtp=true)
 [[ $variant != *" -case M01-DTLS "* ]] || srtp=(--set kamailio.dtls=true)
 # shellcheck disable=SC2153 # images.env sets NODE
