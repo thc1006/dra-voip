@@ -480,7 +480,7 @@ func writeF01(t *testing.T) string {
 		"claim-b.json": map[string]any{"metadata": map[string]string{"uid": "cb"}, "status": map[string]any{"allocation": map[string]any{"devices": map[string]any{"results": []map[string]string{{"device": "b2", "pool": "w"}}}}}},
 		"relayepochs-after.json": v1alpha1.RelayEpochList{Items: []v1alpha1.RelayEpoch{
 			{Spec: v1alpha1.RelayEpochSpec{ClaimUID: "cb"}}, {Spec: v1alpha1.RelayEpochSpec{ClaimUID: "ca"}, Status: v1alpha1.RelayEpochStatus{Node: v1alpha1.RelayNodeStatus{EndReason: "RelayEnded"}}}}},
-		"blockquarantines.json": v1alpha1.BlockQuarantineList{},
+		"blockquarantines.json": json.RawMessage(`{"kind":"List","items":[]}`),
 	}
 	if err := os.WriteFile(filepath.Join(dir, "calls/run.json"), bothCalls(t, k.Calls), 0o644); err != nil {
 		t.Fatal(err)
@@ -732,6 +732,8 @@ func TestF01UnreadFile(t *testing.T) {
 		{"pods-watch.json", cut, []string{"f01-relay-end"}, secondPod},
 		{"relayepochs-after.json", nil, []string{"f01-block-end"}, otherBlock},
 		{"blockquarantines.json", nil, []string{"f01-block-end"}, otherBlock},
+		{"blockquarantines.json", cut, []string{"f01-block-end"}, otherBlock},
+		{"blockquarantines.json", func([]byte) []byte { return []byte("{}") }, []string{"f01-block-end"}, otherBlock},
 	} {
 		t.Run(tt.file, func(t *testing.T) {
 			for _, faulty := range []bool{false, true} {

@@ -42,7 +42,7 @@ const f01Kubectl = `case "$*" in
   [ ! -e "$RUN/killed" ] || c=false
   echo '{"items": [{"spec": {"claimUID": "u1", "candidate": '$c', "revision": 1}, "status": {"revision": 1, "readBack": "Matched"}},
     {"spec": {"claimUID": "u2", "candidate": true, "revision": 1}, "status": {"revision": 1, "readBack": "Matched"}}]}' ;;
-*"get blockquarantines"*) echo '{"items": [{"spec": {"node": "worker-a", "block": "b1", "reason": "UnplannedEnd"}}]}' ;;
+*"get blockquarantines"*) echo '{"kind": "List", "items": [{"spec": {"node": "worker-a", "block": "b1", "reason": "UnplannedEnd"}}]}' ;;
 *"logs -n voip-ns2 relay-b"*) echo 'Confirmed peer address'; [ ! -e "$RUN/out/other-1" ] || [ ! -e "$RUN/out/other" ] || printf 'Confirmed peer address\n%.0s' 1 2 ;;
 *"logs -n voip-ns1 relay-a"*) printf 'Confirmed peer address\n%.0s' 1 2 3 4 ;;
 *"get pods -n kamailio"*) echo cp ;;

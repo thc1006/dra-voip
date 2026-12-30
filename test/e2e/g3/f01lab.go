@@ -356,7 +356,7 @@ func readF01Lab(dir string) labKilled {
 		k.EndReason = epochs.Items[i].Status.Node.EndReason
 	}
 	var quarantines v1alpha1.BlockQuarantineList
-	read("blockquarantines.json", into(&quarantines))
+	read("blockquarantines.json", func(file string) error { return readList(file, &quarantines) })
 	k.Quarantines = quarantines.Items
 	read("pods-watch.json", func(file string) error {
 		ps, err := seen[corev1.Pod](file)

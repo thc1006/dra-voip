@@ -48,8 +48,9 @@ const coolingLimit = time.Minute
 // shows it Available or in use, whatever the injection did, and holds only
 // if the slice last showed it Quarantined. One that the record has
 // Available more than a second before its cooling time ended fails it too.
-// A log of dra-voip-node that was not read whole voids the run, unless
-// what it still shows or the other files fail it.
+// A log of dra-voip-node or a list of the BlockQuarantines that was not read
+// whole voids the run, unless what it still shows or the other files fail
+// it.
 //
 // A run of f04late.sh, which has the calls first and new, is judged by
 // f04Late.
@@ -58,17 +59,16 @@ func F04(dir string) ([]g1.Observation, error) {
 		return []g1.Observation{f04Late(dir)}, nil
 	}
 	var claim resourceapi.ResourceClaim
-	var quarantines v1alpha1.BlockQuarantineList
-	for name, v := range map[string]any{"claim-1.json": &claim, "blockquarantines.json": &quarantines} {
-		if err := readJSON(filepath.Join(dir, name), v); err != nil {
-			return nil, err
-		}
+	if err := readJSON(filepath.Join(dir, "claim-1.json"), &claim); err != nil {
+		return nil, err
 	}
 	if claim.Status.Allocation == nil || len(claim.Status.Allocation.Devices.Results) != 1 {
 		return nil, errors.New("claim-1.json: the claim has not one allocated device")
 	}
 	r := claim.Status.Allocation.Devices.Results[0]
 	c := g1.Cooled{Block: r.Device, Reason: "CoolingInbound"}
+	var quarantines v1alpha1.BlockQuarantineList
+	unlisted := readList(filepath.Join(dir, "blockquarantines.json"), &quarantines)
 	// The pool of a block is its node.
 	for _, q := range quarantines.Items {
 		if q.Spec.Node == r.Pool {
@@ -102,6 +102,9 @@ func F04(dir string) ([]g1.Observation, error) {
 	_, _ = fmt.Sscan(string(b), &state, &from, &to)
 	_, _ = fmt.Sscan(string(read), &record)
 	h := historyOf(c)
+	if unlisted != nil && h.quarantined { // only the list has the reason
+		c.Quarantines = []v1alpha1.BlockQuarantine{{Spec: v1alpha1.BlockQuarantineSpec{Block: c.Block, Reason: c.Reason}}}
+	}
 	after := h.cooling.UnixNano() < from && from <= to
 	offered := after && slices.Contains([]string{"Available", "Prepared", "Starting", "Serving", "Draining"}, state)
 	last := strings.TrimSpace(string(b))
@@ -131,6 +134,9 @@ func F04(dir string) ([]g1.Observation, error) {
 	}
 	if cut != nil {
 		voids = append(voids, "dra-voip-node's log was not read whole: "+cut.Error())
+	}
+	if unlisted != nil {
+		voids = append(voids, unlisted.Error())
 	}
 	if len(fails)+len(voids) > 0 {
 		more := g1.NewObservation(o.Kind, fails, voids)

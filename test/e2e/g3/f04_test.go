@@ -42,7 +42,7 @@ func writeF04(t *testing.T, after, log string) string {
 	dir := t.TempDir()
 	files := map[string]string{
 		"claim-1.json":          `{"status":{"allocation":{"devices":{"results":[{"device":"b1","pool":"w"}]}}}}`,
-		"blockquarantines.json": `{"items":[{"spec":{"node":"w","block":"b1","reason":"CoolingInbound"}}]}`,
+		"blockquarantines.json": `{"kind":"List","items":[{"spec":{"node":"w","block":"b1","reason":"CoolingInbound"}}]}`,
 		"counter-before.txt":    "3\n",
 		"counter-after.txt":     after + "\n",
 		"node-seen.txt":         "0\n",
@@ -147,7 +147,7 @@ func TestF04StillCooling(t *testing.T) {
 		t.Errorf("F04() of a quarantined block that the slice shows Available, not counted = %+v, %v; want fail, also naming the counter", obs, err)
 	}
 	dir = writeF04(t, "103", moved(131, "Cooling", "Quarantined"))
-	if err := os.WriteFile(filepath.Join(dir, "blockquarantines.json"), []byte(`{"items":[{"spec":{"node":"w2","block":"b1","reason":"CoolingInbound"}}]}`), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "blockquarantines.json"), []byte(`{"kind":"List","items":[{"spec":{"node":"w2","block":"b1","reason":"CoolingInbound"}}]}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if obs, err := F04(dir); err != nil || len(obs) != 1 || obs[0].Result != "fail" {
@@ -225,6 +225,32 @@ func TestF04CutLog(t *testing.T) {
 			t.Errorf("%s: F04() = %+v, %v; want %s", tt.name, obs, err, tt.want)
 		} else if !slices.ContainsFunc(obs[0].Reasons, func(r runjson.Reason) bool { return strings.Contains(string(r), "log was not read whole") }) {
 			t.Errorf("%s: F04() = %+v, want a reason for the cut log", tt.name, obs)
+		}
+	}
+}
+
+// Without a whole list of the BlockQuarantines a block that went to
+// Quarantined voids the run, and what the record and the slice show wrong
+// still fails it.
+func TestF04NoList(t *testing.T) {
+	quarantined := moved(131, "Cooling", "Quarantined")
+	for _, list := range []string{"{}", `{"kind":"List","items":null}`, `{"kind":"List","items":[`, ""} {
+		for _, tt := range []struct {
+			name, state, log string
+			want             runjson.JudgmentResult
+		}{
+			{"quarantined", "Quarantined", quarantined, "void"},
+			{"offered again", "Quarantined", moved(131, "Cooling", "Available"), "fail"},
+			{"offered again after Quarantined", "Quarantined", quarantined + moved(140, "Quarantined", "Available"), "fail"},
+			{"quarantined, the slice Available", "Available", quarantined, "fail"},
+		} {
+			dir := writeF04(t, "103", tt.log)
+			edit(t, dir, "blockquarantines.json", list)
+			edit(t, dir, "last-state.txt", tt.state+" 132000000000 132500000000\n")
+			obs, err := F04(dir)
+			if err != nil || len(obs) != 1 || obs[0].Result != tt.want || !strings.Contains(fmt.Sprint(obs[0].Reasons), "blockquarantines.json") {
+				t.Errorf("%s, list %q: F04() = %+v, %v; want %s, naming the list", tt.name, list, obs, err, tt.want)
+			}
 		}
 	}
 }
