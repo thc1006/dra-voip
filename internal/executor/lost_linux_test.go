@@ -489,25 +489,86 @@ func TestRecordUnreadAgain(t *testing.T) {
 	}
 }
 
-// A read error does not change the term and the nonce that Kamailio was closed
-// at for a ControlTerm behind the record.
-func TestRecordUnreadBehindFirst(t *testing.T) {
+// Once the record is read, it says that a ControlTerm was behind it, also if
+// the ControlTerm is away or the executor ends as it starts a new incarnation.
+func TestRecordUnreadBehindSaved(t *testing.T) {
+	for _, away := range []bool{true, false} {
+		e, ctl, api := applier(t)
+		readable := unreadable(t, e)
+		name := api.term.Name
+		api.term.Spec.Term, api.term.Spec.Recovery.Nonce = 2, "n-0"
+		_ = e.reconcile(t.Context())
+		readable()
+		if away {
+			api.term.Name = "away"
+			_ = e.reconcile(t.Context())
+			restart(ctl)
+		} else {
+			restart(ctl)
+			onCall(ctl, "htable.sets tok boot", func() { panic(killed{}) })
+			if !tickKilled(t, e) {
+				t.Fatal("the tick wrote no boot")
+			}
+			ctl.hook = nil
+		}
+		e = reopen(t, e, ctl)
+		api.term.Name, api.term.Spec.Term = name, 4
+		for range 2 {
+			_ = e.reconcile(t.Context())
+		}
+		if r, err := e.Load(); err != nil || !r.TermBehind || r.BehindTerm != 2 || r.OldNonce != "n-0" || ctl.shv["auth_ready"] != 0 {
+			t.Errorf("away %t: record %+v, %v, auth_ready %d; want it behind since term 2 and Kamailio closed", away, r, err, ctl.shv["auth_ready"])
+		}
+	}
+}
+
+// A record that could not be saved as behind does not say so to the caller,
+// which then saves it.
+func TestJudgeLowestNotSaved(t *testing.T) {
 	e, _, api := applier(t)
+	r, err := e.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Chmod(e.dir, 0o500); err != nil {
 		t.Fatal(err)
 	}
+	defer func() { _ = os.Chmod(e.dir, 0o700) }()
 	api.term.Spec.Term = 2
-	_ = e.reconcile(t.Context())
-	readable := unreadable(t, e)
-	api.term.Spec.Term, api.term.Spec.Recovery = 1, v1alpha1.Recovery{UID: "uid-1", Term: 1, Nonce: "n-1"}
-	_ = e.reconcile(t.Context())
-	readable()
-	if err := os.Chmod(e.dir, 0o700); err != nil {
-		t.Fatal(err)
+	e.lowest = &api.term
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if err := e.judgeLowest(t.Context(), &r); err != nil || r.TermBehind || e.behind != &api.term {
+		t.Errorf("judgeLowest = %v, record %+v, behind %v; want the record as it was and the ControlTerm kept", err, r, e.behind)
 	}
-	_ = e.reconcile(t.Context())
-	if r, err := e.Load(); err != nil || r.BehindTerm != 2 || r.OldNonce != "" {
-		t.Errorf("record %+v, %v; want it behind since term 2, without a nonce", r, err)
+}
+
+// A read error does not change the term and the nonce that Kamailio was closed
+// at for a ControlTerm behind the record, also if only the record has them.
+func TestRecordUnreadBehindFirst(t *testing.T) {
+	for _, saved := range []bool{true, false} {
+		e, ctl, api := applier(t)
+		if !saved {
+			if err := os.Chmod(e.dir, 0o500); err != nil {
+				t.Fatal(err)
+			}
+		}
+		api.term.Spec.Term = 2
+		_ = e.reconcile(t.Context())
+		if saved {
+			e = reopen(t, e, ctl)
+		}
+		readable := unreadable(t, e)
+		api.term.Spec.Term, api.term.Spec.Recovery = 1, v1alpha1.Recovery{UID: "uid-1", Term: 1, Nonce: "n-1"}
+		_ = e.reconcile(t.Context())
+		readable()
+		if err := os.Chmod(e.dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		_ = e.reconcile(t.Context())
+		if r, err := e.Load(); err != nil || r.BehindTerm != 2 || r.OldNonce != "" {
+			t.Errorf("saved %t: record %+v, %v; want it behind since term 2, without a nonce", saved, r, err)
+		}
 	}
 }
 

@@ -71,7 +71,7 @@ func (e *Executor) record(ctx context.Context) (Record, error) {
 		if err != nil && !errors.Is(err, ErrRecordLost) {
 			return Record{}, e.closeUnread(ctx, inc, err)
 		}
-		if lerr := e.judgeLowest(ctx, r); lerr != nil && err == nil {
+		if lerr := e.judgeLowest(ctx, &r); lerr != nil && err == nil {
 			return Record{}, lerr
 		}
 		if err == nil && r.Lost {
@@ -194,8 +194,9 @@ func (e *Executor) keepLowest(ct *v1alpha1.ControlTerm) {
 }
 
 // judgeLowest takes lowest for behind if it is behind r, the record that can
-// be read again. Else it removes it from Kamailio too: the term of r may rise.
-func (e *Executor) judgeLowest(ctx context.Context, r Record) error {
+// be read again, and saves that. Else it removes it from Kamailio too: the
+// term of r may rise.
+func (e *Executor) judgeLowest(ctx context.Context, r *Record) error {
 	if e.lowRead && e.lowest == nil {
 		return nil
 	}
@@ -208,6 +209,10 @@ func (e *Executor) judgeLowest(ctx context.Context, r Record) error {
 	case r.behind(e.lowest):
 		if e.behind == nil {
 			e.behind = e.lowest
+		}
+		// If the save fails, checkTerm tries it again.
+		if b := *r; !r.TermBehind && e.saveBehind(&b) == nil {
+			*r = b
 		}
 	case e.unread || strings.HasPrefix(was, unreadOpen):
 		err = e.writeKey(ctx, "tok", "unread", unreadOpen+"::")
