@@ -201,3 +201,67 @@ func TestG2ExecutorEndCallsSilent(t *testing.T) {
 		m.noSession(t, call, 5*time.Second)
 	}
 }
+
+// TestG2ExecutorEndCallsRestart kills Kamailio after it sent the BYEs of an
+// end of calls and before either side ended the call. The call is back after
+// the restart, and the request is Incomplete. A new request ends the call.
+func TestG2ExecutorEndCallsRestart(t *testing.T) {
+	m := newNGModel(t)
+	k := startG2(t, m.sock(7))
+	sas := authorities{endSet(7, m, "claim-7", testEpoch)}
+	sas[0].Spec.Candidate = true
+	epochs := registrable(sas...)
+	_, l := seqAPI(newNGBackend(t, false))
+	kube, dir := l.kube(), t.TempDir()
+	kube.SetAuthorities, kube.RelayEpochs, kube.EndpointOwnerships = sas, epochs, owned("127.0.0.1", sas)
+	e, err := k.opened(dir, kube, l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := e.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	epochs[0].Status.Kamailio = v1alpha1.RelayKamailioStatus{Registered: true, Token: r.Incarnation}
+	caller, callee := newUA(t, "", ""), newRawUA(t)
+	answered(t, k, "end-restart", caller, callee)
+	caller.bye.Store(100)
+	apply(t, e, sas, 0, func(s *v1alpha1.SetAuthoritySpec) { s.Candidate, s.Drained, s.EndCalls = false, true, 1 })
+	callee.next(t, "BYE ")
+
+	k.stop("KILL")
+	if err := e.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for len(callee.got) > 0 {
+		<-callee.got
+	}
+	k.restart()
+	if e, err = k.opened(dir, kube, l); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.EndCalls(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if st := sas[0].Status.EndCalls; st.Result != "Incomplete" || st.Reason != "KamailioRestart" {
+		t.Errorf("status %+v after the restart, want Incomplete for KamailioRestart", st)
+	}
+	k.dialog("end-restart")
+	if n := len(callee.got); n != 0 {
+		t.Errorf("the callee got %d messages from the restarted Kamailio before the new request", n)
+	}
+
+	caller.bye.Store(200)
+	epochs[0].Status.Node.Phase = "DrainComplete"
+	apply(t, e, sas, 0, func(s *v1alpha1.SetAuthoritySpec) { s.EndCalls = 2 })
+	callee.reply(callee.next(t, "BYE "), "200 OK", "")
+	if !eventually(func() bool {
+		if err := e.EndCalls(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		return sas[0].Status.EndCalls.Result != "InProgress"
+	}) || sas[0].Status.EndCalls.Result != "Done" || sas[0].Status.EndCalls.Ended != 1 {
+		t.Errorf("status %+v, want Done with 1 call ended", sas[0].Status.EndCalls)
+	}
+	m.noSession(t, "end-restart", 5*time.Second)
+}
