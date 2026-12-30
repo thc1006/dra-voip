@@ -95,8 +95,9 @@ type WitnessRequest struct {
 }
 
 // Witness answers the request with the same nonce. ClosedSetIDs are the
-// requested sets that the read found out of Kamailio's candidates and with
-// no admission in flight, so their counts are exact. CounterFault says
+// requested sets that the read found out of Kamailio's candidates, with no
+// admission in flight, so their counts are exact, and with no user agent of
+// an ended call that may still send media. CounterFault says
 // that Kamailio failed to count an admission, so no set is closed until it
 // restarts.
 type Witness struct {

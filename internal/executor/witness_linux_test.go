@@ -331,6 +331,7 @@ func TestWitness(t *testing.T) {
 	evidence(ctl, "9:claim-1:"+epoch, 1)
 	evidence(ctl, "11:claim-1:"+epoch, 1)
 	evidence(ctl, "12:claim-1:"+epoch, 3)
+	ctl.tables["evt"]["now"] = "1765560010000000000:1765560010"
 	if err := e.Witness(t.Context(), "eo-a"); err != nil {
 		t.Fatal(err)
 	}
@@ -355,6 +356,44 @@ func TestWitness(t *testing.T) {
 	ctl.calls = nil
 	if err := e.Witness(t.Context(), "eo-a"); err != nil || slices.Contains(ctl.calls, "dlg.list") {
 		t.Errorf("Witness of an answered request: %v after %q", err, ctl.calls)
+	}
+}
+
+// A set is not closed while a UA of its last calls may still send media,
+// which takes 5 s from a reply that ended a call and 41 s from a BYE.
+func TestWitnessWaitsForMedia(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		b, r int // seconds before evt's now
+		want []int32
+	}{
+		{"answered 1 s ago", 100, 1, []int32{9}},
+		{"answered 6 s ago", 100, 6, []int32{8, 9}},
+		{"BYE 40 s ago", 40, 100, []int32{9}},
+		{"BYE 42 s ago", 42, 100, []int32{8, 9}},
+	} {
+		e, ctl, api := applier(t)
+		api.eos = []v1alpha1.EndpointOwnership{record("eo-a", 8, 9)}
+		k := "8:claim-1:" + epoch
+		evidence(ctl, k, 0)
+		evt := ctl.tables["evt"]
+		evt["now"], evt[k+":b"], evt[k+":r"] = "1000000000000:1765560000", strconv.Itoa(1000-c.b), strconv.Itoa(1000-c.r)
+		if err := e.Witness(t.Context(), "eo-a"); err != nil {
+			t.Errorf("%s: %v", c.name, err)
+		}
+		if w := api.eos[0].Status.Witness; w.Nonce != nonce || !slices.Equal(w.ClosedSetIDs, c.want) {
+			t.Errorf("%s: witness %+v, want sets %v closed", c.name, w, c.want)
+		}
+	}
+}
+
+// Without evt's now there is no witness of a closed set that had calls.
+func TestWitnessWithoutNow(t *testing.T) {
+	e, ctl, api := applier(t)
+	api.eos = []v1alpha1.EndpointOwnership{record("eo-a", 8)}
+	evidence(ctl, "8:claim-1:"+epoch, 0)
+	if err := e.Witness(t.Context(), "eo-a"); err == nil || api.eos[0].Status.Witness.Nonce != "" {
+		t.Errorf("Witness: %v, wrote %+v; want an error and none", err, api.eos[0].Status.Witness)
 	}
 }
 

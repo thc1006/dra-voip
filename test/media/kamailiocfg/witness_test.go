@@ -53,9 +53,10 @@ func (l records) UpdateStatus(_ context.Context, eo *v1alpha1.EndpointOwnership)
 // TestG2Witness reads witnesses of a call that the executor's set admits,
 // with the set, its relay's IP address, the Claim UID, the epoch and the
 // revision drawn from the seed: while the set is a candidate, with a
-// snapshot of its dialogs, once it left the candidates, and once the call
-// ended. Then the executor answers requests for the cleaning evidence of
-// the epoch, with the set's member enabled and disabled.
+// snapshot of its dialogs, once it left the candidates, once the call
+// ended, and once its media has. Before the last, the executor answers
+// requests for the cleaning evidence of the epoch, with the set's member
+// enabled and disabled.
 func TestG2Witness(t *testing.T) {
 	s := *seed
 	if s == 0 {
@@ -81,14 +82,18 @@ func TestG2Witness(t *testing.T) {
 		t.Fatalf("tok token: %v, want a value", tok)
 	}
 	token := tok[0]["value"]
-	witness := func(when string, closed []int32, counts ...v1alpha1.WitnessCount) {
+	ask := func(when string) (string, v1alpha1.Witness) {
 		t.Helper()
 		nonce := fmt.Sprintf("%016x%016x", r.Uint64(), r.Uint64())
 		recs[0].Status.WitnessRequest = v1alpha1.WitnessRequest{Nonce: nonce, SetIDs: []int32{id}}
 		if err := e.Witness(t.Context(), "eo-a"); err != nil {
 			t.Fatalf("%s: %v", when, err)
 		}
-		w := recs[0].Status.Witness
+		return nonce, recs[0].Status.Witness
+	}
+	witness := func(when string, closed []int32, counts ...v1alpha1.WitnessCount) {
+		t.Helper()
+		nonce, w := ask(when)
 		if w.Nonce != nonce || w.Source != "kamailio" || w.KamailioToken != token || w.CounterFault || w.Unattributed != 0 ||
 			!slices.Equal(w.ClosedSetIDs, closed) || !slices.Equal(w.Counts, counts) {
 			t.Errorf("%s: witness %+v; want token %s, sets %v closed and counts %+v", when, w, token, closed, counts)
@@ -109,17 +114,18 @@ func TestG2Witness(t *testing.T) {
 	if err := e.Apply(t.Context(), id); err != nil {
 		t.Fatal(err)
 	}
+	// Kamailio writes evt's now for the first time a second after its start.
+	if !eventually(func() bool { _, err := k.call("htable.get", "evt", "s:now"); return err == nil }) {
+		t.Fatal("evt has no now")
+	}
 	witness("out of the candidates", []int32{id}, row)
 
 	ending := time.Now()
 	k.kamcmd("dlg.terminate_dlg", "s:witness", "s:f-witness", "s:callee")
 	k.settled("witness")
-	witness("after the call", []int32{id})
+	// The callee may send media for 5 s more.
+	witness("after the call", nil)
 
-	// Kamailio writes evt's now for the first time a second after its start.
-	if !eventually(func() bool { _, err := k.call("htable.get", "evt", "s:now"); return err == nil }) {
-		t.Fatal("evt has no now")
-	}
 	nonce := strings.Repeat("c", 32)
 	res[0].Status.Node.EvidenceRequest, res[0].Status.Kamailio.Token = nonce, token
 	if err := e.Evidence(t.Context()); err != nil {
@@ -148,5 +154,8 @@ func TestG2Witness(t *testing.T) {
 	ev.ReadTime, ev.RemainingWaitMillis = "", 0
 	if want := (v1alpha1.CleaningEvidence{Nonce: nonce, FirstToken: token, TokenStable: true, OutOfCandidates: true}); ev != want || left < least || left > 10000 {
 		t.Errorf("evidence %+v with %d ms left, want %+v and %d to 10000 ms", ev, left, want, least)
+	}
+	if !eventually(func() bool { _, w := ask("after the media"); return slices.Equal(w.ClosedSetIDs, []int32{id}) }) {
+		t.Errorf("after the media: witness %+v, want set %d closed", recs[0].Status.Witness, id)
 	}
 }
