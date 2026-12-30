@@ -273,16 +273,43 @@ blocks_back() {
   done
 }
 
+# new_relay POD NODE starts relay POD on NODE and waits until it serves.
+new_relay() {
+  add_relay "$ns" "$1" "$2"
+  relays+=("$ns $1")
+  live+=("$ns $1")
+  serves "$1"
+}
+
+# none_left CASE POD: once Kamailio has neither the relay of p nor that of
+# p2, which both drain, the probe calls it until relay POD, started then,
+# takes an INVITE. CASE's directory gets what each relay saw.
+none_left() {
+  local d=$out/$1 pid
+  wait_for 60 "Draining RelayEpoch of $p" draining "$uid"
+  wait_for 30 "withdrawal of $p's set" withdrawn "$uid"
+  wait_for 30 "withdrawal of $p2's set" withdrawn "$uid2"
+  journal "$(relay_epoch "$uid" | jq -r .spec.node)" "$uid" "$1/ng-before.journal"
+  journal "$(relay_epoch "$uid2" | jq -r .spec.node)" "$uid2" "$1/other/ng-before.journal"
+  fresh_neighbors "$1-probe" 225
+  make_probe 2m
+  "$runtime" start -a "$probe" >"$d/probe.jsonl" 2>"$d/probe.err" &
+  pid=$!
+  placing+=("$pid")
+  wait_for 30 "answer to the probe" test -s "$d/probe.jsonl"
+  add_relay "$ns" "$2" ""
+  relays+=("$ns $2")
+  wait "$pid" || echo "the probe failed; see $d/probe.err" >>"$out/steps.txt"
+  serves "$2"
+  keep_relay "$(claim "$ns" "$2" | jq -r .metadata.uid)" "$1/new"
+}
+
 all_draining() {
   local d=$out/all-draining r n2 p2 uid2
   # Of the four blocks force-stop keeps one; the new relays need the others.
   blocks_back drain-sigterm end-calls
-  for p in relay-4 relay-5; do
-    add_relay "$ns" "$p" ""
-    relays+=("$ns $p")
-    live+=("$ns $p")
-    serves "$p"
-  done
+  new_relay relay-4 ""
+  new_relay relay-5 ""
   call_up all-draining 90
   for r in "${live[@]}"; do [[ $r == "$n $p" ]] || read -r n2 p2 <<<"$r"; done
   uid2=$(claim "$n2" "$p2" | jq -r .metadata.uid)
@@ -291,21 +318,7 @@ all_draining() {
   watcher+=("$!")
   plan drain -relay "$n/$p"
   plan drain -relay "$n2/$p2"
-  wait_for 60 "Draining RelayEpoch of $p" draining "$uid"
-  wait_for 30 "withdrawal of $p's set" withdrawn "$uid"
-  wait_for 30 "withdrawal of $p2's set" withdrawn "$uid2"
-  journal "$(relay_epoch "$uid" | jq -r .spec.node)" "$uid" all-draining/ng-before.journal
-  journal "$(relay_epoch "$uid2" | jq -r .spec.node)" "$uid2" all-draining/other/ng-before.journal
-  fresh_neighbors all-draining-probe 225
-  make_probe 2m
-  "$runtime" start -a "$probe" >"$d/probe.jsonl" 2>"$d/probe.err" &
-  placing+=("$!")
-  wait_for 30 "answer to the probe" test -s "$d/probe.jsonl"
-  add_relay "$ns" relay-6 ""
-  relays+=("$ns relay-6")
-  wait "${placing[1]}" || echo "the probe failed; see $d/probe.err" >>"$out/steps.txt"
-  serves relay-6
-  keep_relay "$(claim "$ns" relay-6 | jq -r .metadata.uid)" all-draining/new
+  none_left all-draining relay-6
   call_end all-draining
   end_of all-draining
   wait_for 180 "Ended RelayEpoch of $p2" relay_ended "$uid2"
