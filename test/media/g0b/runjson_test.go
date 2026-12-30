@@ -929,7 +929,13 @@ func TestTapHealthG2(t *testing.T) {
 			t.Errorf("set %d: worker-a and worker-b expect %q, want %q", set, g, want)
 		}
 	}
-	top.Sets = nil
+	top.G2 = false
+	for _, h := range tapHealth(tapsAt(t0), tapCall(t0, "ua-b"), lab.G0b(), top, evidenceCall, time.Time{}, nil, nil) {
+		if h.Expect != "" {
+			t.Errorf("on the G0b path %s is expected to be %s, want none", h.Capture, h.Expect)
+		}
+	}
+	top.G2, top.Sets = true, nil
 	pause := &runjson.Interval{From: t0.Add(time.Second), To: t0.Add(1290 * time.Millisecond)}
 	for _, tc := range []struct {
 		pause         *runjson.Interval
@@ -973,6 +979,10 @@ func TestCallTopology(t *testing.T) {
 	got, err := callTopology(d, t.TempDir(), []g0a.Call{m01})
 	if want := map[string]int{"ua-c": 2}; err != nil || !maps.Equal(got.Sets, want) || d.Topology.Sets["ua-a"] != 1 {
 		t.Errorf("no topology.json: sets %v, %v; want %v, and the run's as they were", got.Sets, err, want)
+	}
+	writeFile(t, filepath.Join(dir, topologyFile), string(b[:len(b)-1]))
+	if got, err := callTopology(d, dir, []g0a.Call{m01}); err == nil {
+		t.Errorf("a topology.json cut short: sets %v, want an error", got.Sets)
 	}
 }
 
@@ -1530,8 +1540,8 @@ func TestEvidenceFormal(t *testing.T) {
 		t.Errorf("verdict %+v, want INVALID, not judged", v)
 	}
 	s.Gates.NotStarted = []string{"precondition/clocksource: tsc"}
-	if r, _ = Evidence(s, d, rc, evidenceCall); r.Verdict == nil || r.Verdict.Value != "BLOCKED" || !slices.Equal(r.Verdict.Reasons, r.NotStarted) {
-		t.Errorf("not started: verdict %+v, want BLOCKED for %q", r.Verdict, r.NotStarted)
+	if r, _ = Evidence(s, d, rc, evidenceCall); r.Verdict == nil || r.Verdict.Value != "BLOCKED" || r.Verdict.Cause != "environment" || !slices.Equal(r.Verdict.Reasons, r.NotStarted) {
+		t.Errorf("not started: verdict %+v, want BLOCKED by the environment for %q", r.Verdict, r.NotStarted)
 	}
 }
 
