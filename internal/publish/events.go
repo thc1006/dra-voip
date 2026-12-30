@@ -92,8 +92,8 @@ func (e *NodeEvents) Resend(ctx context.Context) {
 	}
 }
 
-// drop forgets the Event with reason and subject that failed, if any.
-func (e *NodeEvents) drop(reason, subject string) {
+// Drop forgets the Event with reason and subject that failed, if any.
+func (e *NodeEvents) Drop(reason, subject string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	delete(e.unsent, reason+"/"+subject)

@@ -17,6 +17,7 @@ limitations under the License.
 package main
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"strings"
@@ -90,6 +91,12 @@ func batchesInNetns(t *testing.T) {
 	if !strings.Contains(listed, "chain input") || !strings.Contains(listed, `counter name "backend-syn"`) {
 		t.Errorf("the access rules are not in the table:\n%s", listed)
 	}
+	counters := accessCounters([]owned{{name: e.Name}})
+	for _, c := range counters {
+		if _, err := nftcount.Read(t.Context(), nftcount.Table, c); err != nil {
+			t.Errorf("counter %s with the access rules: %v", c, err)
+		}
+	}
 	removal := batch(func(b *strings.Builder) error { return remove(b, strings.NewReader(in), "worker") })
 	for i := range 2 {
 		if out, err := nft(removal, "-f", "-"); err != nil {
@@ -99,6 +106,11 @@ func batchesInNetns(t *testing.T) {
 	listed, _ = nft("", "list", "table", "inet", nftcount.Table)
 	if strings.Contains(listed, "chain input") || strings.Contains(listed, "chain output") || strings.Contains(listed, "gate-") {
 		t.Errorf("the access rules are still in the table:\n%s", listed)
+	}
+	for _, c := range counters {
+		if _, err := nftcount.Read(t.Context(), nftcount.Table, c); !errors.Is(err, nftcount.ErrNotFound) {
+			t.Errorf("counter %s after the removal: %v, want %v", c, err, nftcount.ErrNotFound)
+		}
 	}
 	if h, err := nftcount.TableHandle(t.Context(), nftcount.Table); err != nil || h != table {
 		t.Errorf("table handle %d, %v after the removal, want %d", h, err, table)

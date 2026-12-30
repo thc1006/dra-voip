@@ -51,6 +51,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/publish"
 	"github.com/thc1006/dra-voip/internal/sockdiag"
 	"github.com/thc1006/dra-voip/internal/state"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
@@ -175,6 +176,13 @@ var newHost = func(o options, n *node.Node) (node.Config, error) {
 			err = fmt.Errorf("table %s made again during the read of %s", nftcount.Table, nftcount.MediaCounter(block))
 		}
 		return node.MediaCount{Packets: c.Packets, Handle: c.Handle, Table: t}, err
+	}
+	// The access rules admit Kamailio's address.
+	if o.source == v1alpha1.WitnessSourceKamailio {
+		n.Access = func(ctx context.Context, counter string) error {
+			_, err := nftcount.Read(ctx, nftcount.Table, counter)
+			return err
+		}
 	}
 	return node.Config{StateDir: filepath.Dir(state.LockPath), RunDir: filepath.Dir(state.CommitErrorPath),
 		Socket: state.SocketName, MachineUUID: machine,
