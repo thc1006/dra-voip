@@ -265,7 +265,7 @@ func TestRegister(t *testing.T) {
 			kc = fake.NewClientset(workerA(corev1.ConditionTrue), c.pod)
 		}
 		var log bytes.Buffer
-		r := &Registrar{Owners: ownedBy("worker-a"), Epochs: epochs, Sets: sets, Pods: kc.CoreV1(), Nodes: kc.CoreV1(), Namespaces: []string{"voip-ns1"},
+		r := &Registrar{Requests: &fakeRequests{}, Owners: ownedBy("worker-a"), Epochs: epochs, Sets: sets, Pods: kc.CoreV1(), Nodes: kc.CoreV1(), Namespaces: []string{"voip-ns1"},
 			Log: slog.New(slog.NewTextHandler(&log, nil))}
 		r.sync(t.Context(), 5)
 		if !slices.Equal(sets.writes, c.writes) || !strings.Contains(log.String(), c.log) || (c.log == "") != (log.Len() == 0) {
@@ -325,7 +325,7 @@ func TestRegisterNotOwned(t *testing.T) {
 			})
 		}
 		var events []string
-		r := &Registrar{Owners: ownedBy("worker-a"), Epochs: &fakeEpochs{items: []v1alpha1.RelayEpoch{c.other, c.own}}, Sets: sets,
+		r := &Registrar{Requests: &fakeRequests{}, Owners: ownedBy("worker-a"), Epochs: &fakeEpochs{items: []v1alpha1.RelayEpoch{c.other, c.own}}, Sets: sets,
 			Pods: kc.CoreV1(), Nodes: kc.CoreV1(), Namespaces: []string{"voip-ns1"}, Log: quiet,
 			WarnEpoch: func(_ context.Context, re *v1alpha1.RelayEpoch, reason, message string) error {
 				events = append(events, re.Name+" "+reason+": "+message)
@@ -345,7 +345,7 @@ func TestRegisterNotOwned(t *testing.T) {
 func TestRegisterOwnersUnread(t *testing.T) {
 	kc := fake.NewClientset(readyPod(), workerA(corev1.ConditionTrue))
 	sets := &fakeSets{sets: map[string]*v1alpha1.SetAuthority{"set-7": set7(nil)}}
-	r := &Registrar{Owners: &fakeOwners{err: errors.New("etcdserver: request timed out")}, Epochs: &fakeEpochs{items: []v1alpha1.RelayEpoch{relayEpoch("Registrable")}},
+	r := &Registrar{Requests: &fakeRequests{}, Owners: &fakeOwners{err: errors.New("etcdserver: request timed out")}, Epochs: &fakeEpochs{items: []v1alpha1.RelayEpoch{relayEpoch("Registrable")}},
 		Sets: sets, Pods: kc.CoreV1(), Nodes: kc.CoreV1(), Namespaces: []string{"voip-ns1"}, Log: quiet}
 	r.sync(t.Context(), 5)
 	if len(sets.writes) != 0 {
@@ -360,7 +360,7 @@ func TestRegisterFirstOwner(t *testing.T) {
 	owners.items[0].Status = v1alpha1.EndpointOwnershipStatus{}
 	kc := fake.NewClientset(readyPod(), workerA(corev1.ConditionTrue))
 	sets := &fakeSets{sets: map[string]*v1alpha1.SetAuthority{"set-7": set7(nil)}}
-	r := &Registrar{Owners: owners, Epochs: &fakeEpochs{items: []v1alpha1.RelayEpoch{relayEpoch("Registrable")}},
+	r := &Registrar{Requests: &fakeRequests{}, Owners: owners, Epochs: &fakeEpochs{items: []v1alpha1.RelayEpoch{relayEpoch("Registrable")}},
 		Sets: sets, Pods: kc.CoreV1(), Nodes: kc.CoreV1(), Namespaces: []string{"voip-ns1"}, Log: quiet}
 	for range 2 {
 		r.sync(t.Context(), 5)
@@ -378,13 +378,53 @@ func TestRegisterRetired(t *testing.T) {
 		owners.items[0].Spec.Blocks[0].Retired = !whole
 		kc := fake.NewClientset(readyPod(), workerA(corev1.ConditionTrue))
 		sets := &fakeSets{sets: map[string]*v1alpha1.SetAuthority{"set-7": set7(nil)}}
-		r := &Registrar{Owners: owners, Epochs: &fakeEpochs{items: []v1alpha1.RelayEpoch{relayEpoch("Registrable")}},
+		r := &Registrar{Requests: &fakeRequests{}, Owners: owners, Epochs: &fakeEpochs{items: []v1alpha1.RelayEpoch{relayEpoch("Registrable")}},
 			Sets: sets, Pods: kc.CoreV1(), Nodes: kc.CoreV1(), Namespaces: []string{"voip-ns1"}, Log: quiet}
 		for range 3 {
 			r.sync(t.Context(), 5)
 		}
 		if want := []v1alpha1.SetAuthoritySpec{registered(5, 2)}; !slices.Equal(sets.writes, want) {
 			t.Errorf("whole address %v: writes %+v, want %+v", whole, sets.writes, want)
+		}
+	}
+}
+
+// A registered set becomes no candidate while an open request asks to
+// drain its relay or the relay's node, or while the requests are not read.
+func TestRegisterRequested(t *testing.T) {
+	relay := v1alpha1.DrainTarget{Relay: v1alpha1.RelayRef{Namespace: "voip-ns1", Name: "relay-1", UID: podUID}}
+	other := relay
+	other.Relay.UID = "pod-b"
+	for _, c := range []struct {
+		name      string
+		target    v1alpha1.DrainTarget
+		cond      string // of the request, True
+		listErr   error
+		candidate bool
+	}{
+		{name: "relay, not seen yet", target: relay},
+		{name: "relay, accepted", target: relay, cond: condAccepted},
+		{name: "node", target: v1alpha1.DrainTarget{Node: "worker-a"}, cond: condAccepted},
+		{name: "not read", target: other, listErr: errors.New("etcdserver: request timed out")},
+		{name: "refused", target: relay, cond: condRefused, candidate: true},
+		{name: "completed", target: relay, cond: condCompleted, candidate: true},
+		{name: "another relay", target: other, candidate: true},
+		{name: "another node", target: v1alpha1.DrainTarget{Node: "worker-b"}, candidate: true},
+	} {
+		rd := v1alpha1.RelayDrain{Spec: v1alpha1.RelayDrainSpec{Target: c.target}}
+		if c.cond != "" {
+			rd.Status.Conditions = []metav1.Condition{{Type: c.cond, Status: metav1.ConditionTrue}}
+		}
+		kc := fake.NewClientset(readyPod(), workerA(corev1.ConditionTrue))
+		sets := &fakeSets{sets: map[string]*v1alpha1.SetAuthority{"set-7": set7(nil)}}
+		r := &Registrar{Requests: &fakeRequests{items: []v1alpha1.RelayDrain{rd}, listErr: c.listErr}, Owners: ownedBy("worker-a"),
+			Epochs: &fakeEpochs{items: []v1alpha1.RelayEpoch{relayEpoch("Registrable")}}, Sets: sets,
+			Pods: kc.CoreV1(), Nodes: kc.CoreV1(), Namespaces: []string{"voip-ns1"}, Log: quiet}
+		for range 3 {
+			r.sync(t.Context(), 5)
+		}
+		if s := sets.sets["set-7"].Spec; !s.Registered || s.Candidate != c.candidate {
+			t.Errorf("%s: set %+v, want it registered and candidate %v", c.name, s, c.candidate)
 		}
 	}
 }
@@ -398,7 +438,7 @@ func TestRegisterFailureLoggedOnce(t *testing.T) {
 	kc.PrependReactor("*", "nodes", func(k8stesting.Action) (bool, runtime.Object, error) {
 		return noNodes, nil, errors.New("etcdserver: request timed out")
 	})
-	r := &Registrar{Owners: ownedBy("worker-a"), Epochs: &fakeEpochs{items: []v1alpha1.RelayEpoch{relayEpoch("Registrable")}}, Sets: &fakeSets{},
+	r := &Registrar{Requests: &fakeRequests{}, Owners: ownedBy("worker-a"), Epochs: &fakeEpochs{items: []v1alpha1.RelayEpoch{relayEpoch("Registrable")}}, Sets: &fakeSets{},
 		Pods: kc.CoreV1(), Nodes: kc.CoreV1(), Namespaces: []string{"voip-ns1"}, Log: slog.New(slog.NewTextHandler(&log, nil))}
 	for range 6 {
 		r.sync(t.Context(), 5)
@@ -418,7 +458,7 @@ func TestRegisterOwnerChange(t *testing.T) {
 	kc := fake.NewClientset(workerA(corev1.ConditionTrue), nodeB(), readyPod(), podB)
 	sets := &fakeSets{sets: map[string]*v1alpha1.SetAuthority{"set-7": set7(nil)}}
 	owners := ownedBy("worker-a")
-	r := &Registrar{Owners: owners, Epochs: &fakeEpochs{items: []v1alpha1.RelayEpoch{relayEpoch("Registrable"), re}}, Sets: sets,
+	r := &Registrar{Requests: &fakeRequests{}, Owners: owners, Epochs: &fakeEpochs{items: []v1alpha1.RelayEpoch{relayEpoch("Registrable"), re}}, Sets: sets,
 		Pods: kc.CoreV1(), Nodes: kc.CoreV1(), Namespaces: []string{"voip-ns1"}, Log: quiet,
 		WarnEpoch: func(context.Context, *v1alpha1.RelayEpoch, string, string) error { return nil }}
 	changed := ownedBy("worker-a", "worker-b").items
@@ -516,7 +556,7 @@ func TestUnavailable(t *testing.T) {
 			kc = fake.NewClientset(runningPod(), node)
 		}
 		var log bytes.Buffer
-		r := &Registrar{Owners: ownedBy("worker-a"), Epochs: &fakeEpochs{items: c.epochs}, Sets: sets, Pods: kc.CoreV1(), Nodes: kc.CoreV1(),
+		r := &Registrar{Requests: &fakeRequests{}, Owners: ownedBy("worker-a"), Epochs: &fakeEpochs{items: c.epochs}, Sets: sets, Pods: kc.CoreV1(), Nodes: kc.CoreV1(),
 			Namespaces: []string{"voip-ns1"}, Log: slog.New(slog.NewTextHandler(&log, nil))}
 		r.sync(t.Context(), 5)
 		if !slices.Equal(sets.writes, c.writes) || log.Len() != 0 {
@@ -531,7 +571,7 @@ func TestUnavailableLogsOnce(t *testing.T) {
 	sets := &fakeSets{sets: map[string]*v1alpha1.SetAuthority{"set-7": set7(func(s *v1alpha1.SetAuthoritySpec) { *s = registered(4, 3) })}}
 	kc := fake.NewClientset(runningPod()).CoreV1()
 	var log bytes.Buffer
-	r := &Registrar{Owners: ownedBy("worker-a"), Epochs: &fakeEpochs{items: []v1alpha1.RelayEpoch{relayEpoch("Ended")}}, Sets: sets, Pods: kc, Nodes: kc,
+	r := &Registrar{Requests: &fakeRequests{}, Owners: ownedBy("worker-a"), Epochs: &fakeEpochs{items: []v1alpha1.RelayEpoch{relayEpoch("Ended")}}, Sets: sets, Pods: kc, Nodes: kc,
 		Namespaces: []string{"voip-ns1"}, Log: slog.New(slog.NewTextHandler(&log, nil))}
 	for range 2 {
 		// Another writer changes the set between the list and the write.
@@ -556,7 +596,7 @@ func TestAvailableAgain(t *testing.T) {
 			s.Available = false
 		})}}
 		kc := fake.NewClientset(readyPod(), workerA(corev1.ConditionTrue))
-		r := &Registrar{Owners: ownedBy("worker-a"), Epochs: &fakeEpochs{items: []v1alpha1.RelayEpoch{relayEpoch(c.phase)}}, Sets: sets,
+		r := &Registrar{Requests: &fakeRequests{}, Owners: ownedBy("worker-a"), Epochs: &fakeEpochs{items: []v1alpha1.RelayEpoch{relayEpoch(c.phase)}}, Sets: sets,
 			Pods: kc.CoreV1(), Nodes: kc.CoreV1(), Namespaces: []string{"voip-ns1"}, Log: quiet}
 		r.sync(t.Context(), 5)
 		want := registered(5, 5)
@@ -615,7 +655,7 @@ func TestAvailableAgainRead(t *testing.T) {
 		}
 		var log bytes.Buffer
 		epochs := &fakeEpochs{items: c.read, listed: []v1alpha1.RelayEpoch{relayEpoch("Draining")}, getErr: c.getErr}
-		r := &Registrar{Owners: ownedBy("worker-a"), Epochs: epochs, Sets: sets, Pods: kc.CoreV1(), Nodes: kc.CoreV1(), Namespaces: []string{"voip-ns1"},
+		r := &Registrar{Requests: &fakeRequests{}, Owners: ownedBy("worker-a"), Epochs: epochs, Sets: sets, Pods: kc.CoreV1(), Nodes: kc.CoreV1(), Namespaces: []string{"voip-ns1"},
 			Log: slog.New(slog.NewTextHandler(&log, nil))}
 		r.sync(t.Context(), 5)
 		if !slices.Equal(sets.writes, c.writes) || (c.log == "") != (log.Len() == 0) || !strings.Contains(log.String(), c.log) {
@@ -651,7 +691,7 @@ func TestMarkAvailableTerm(t *testing.T) {
 			}
 		})}}
 		kc := fake.NewClientset(workerA(corev1.ConditionTrue))
-		r := &Registrar{Owners: ownedBy("worker-a"), Epochs: &fakeEpochs{items: []v1alpha1.RelayEpoch{relayEpoch(c.phase)}}, Sets: sets,
+		r := &Registrar{Requests: &fakeRequests{}, Owners: ownedBy("worker-a"), Epochs: &fakeEpochs{items: []v1alpha1.RelayEpoch{relayEpoch(c.phase)}}, Sets: sets,
 			Pods: kc.CoreV1(), Nodes: kc.CoreV1(), Namespaces: []string{"voip-ns1"}, Log: quiet}
 		r.sync(t.Context(), 5)
 		var want []v1alpha1.SetAuthoritySpec
@@ -674,7 +714,7 @@ func TestRegisterNodeUnread(t *testing.T) {
 	})
 	sets := &fakeSets{sets: map[string]*v1alpha1.SetAuthority{"set-7": set7(nil)}}
 	var log bytes.Buffer
-	r := &Registrar{Owners: ownedBy("worker-a"), Epochs: &fakeEpochs{items: []v1alpha1.RelayEpoch{relayEpoch("Registrable")}}, Sets: sets,
+	r := &Registrar{Requests: &fakeRequests{}, Owners: ownedBy("worker-a"), Epochs: &fakeEpochs{items: []v1alpha1.RelayEpoch{relayEpoch("Registrable")}}, Sets: sets,
 		Pods: kc.CoreV1(), Nodes: kc.CoreV1(), Namespaces: []string{"voip-ns1"}, Log: slog.New(slog.NewTextHandler(&log, nil))}
 	r.sync(t.Context(), 5)
 	if len(sets.writes) != 0 || !strings.Contains(log.String(), "Nodes not read") {
@@ -688,7 +728,7 @@ func TestRegisterLogsOnce(t *testing.T) {
 	kc := fake.NewClientset(workerA(corev1.ConditionTrue))
 	sets := &fakeSets{sets: map[string]*v1alpha1.SetAuthority{"set-7": set7(nil)}}
 	var log bytes.Buffer
-	r := &Registrar{Owners: ownedBy("worker-a"), Epochs: &fakeEpochs{items: []v1alpha1.RelayEpoch{relayEpoch("Registrable")}}, Sets: sets,
+	r := &Registrar{Requests: &fakeRequests{}, Owners: ownedBy("worker-a"), Epochs: &fakeEpochs{items: []v1alpha1.RelayEpoch{relayEpoch("Registrable")}}, Sets: sets,
 		Pods: kc.CoreV1(), Nodes: kc.CoreV1(), Namespaces: []string{"voip-ns1"}, Log: slog.New(slog.NewTextHandler(&log, nil))}
 	r.sync(t.Context(), 5)
 	r.sync(t.Context(), 5)
@@ -716,7 +756,7 @@ func TestRegisterConflict(t *testing.T) {
 	sets := &fakeSets{sets: map[string]*v1alpha1.SetAuthority{"set-7": set7(nil)},
 		before: func(sa *v1alpha1.SetAuthority) { sa.ResourceVersion = "2" }}
 	re := relayEpoch("Registrable")
-	r := &Registrar{Owners: ownedBy("worker-a"), Epochs: &fakeEpochs{items: []v1alpha1.RelayEpoch{re}}, Sets: sets,
+	r := &Registrar{Requests: &fakeRequests{}, Owners: ownedBy("worker-a"), Epochs: &fakeEpochs{items: []v1alpha1.RelayEpoch{re}}, Sets: sets,
 		Pods: fake.NewClientset(runningPod()).CoreV1(), Namespaces: []string{"voip-ns1"}, Log: quiet}
 	if err := r.register(t.Context(), 5, &re, false); !apierrors.IsConflict(err) || len(sets.writes) != 0 {
 		t.Errorf("register = %v, writes %+v; want a conflict and no write", err, sets.writes)
@@ -733,7 +773,7 @@ func TestRegisterForcedCandidate(t *testing.T) {
 		s.Candidate = true
 	})}}
 	kc := fake.NewClientset(workerA(corev1.ConditionTrue), readyPod())
-	r := &Registrar{Owners: ownedBy("worker-a"), Epochs: epochs, Sets: sets, Pods: kc.CoreV1(), Nodes: kc.CoreV1(), Namespaces: []string{"voip-ns1"}, Log: quiet}
+	r := &Registrar{Requests: &fakeRequests{}, Owners: ownedBy("worker-a"), Epochs: epochs, Sets: sets, Pods: kc.CoreV1(), Nodes: kc.CoreV1(), Namespaces: []string{"voip-ns1"}, Log: quiet}
 	for range 3 {
 		r.sync(t.Context(), 5)
 	}
@@ -793,7 +833,7 @@ func TestStoppedCandidate(t *testing.T) {
 			}
 			return true, l, nil
 		})
-		r := &Registrar{Owners: ownedBy("worker-a"), Epochs: epochs, Sets: sets, Pods: kc.CoreV1(), Nodes: kc.CoreV1(), Namespaces: []string{"voip-ns0", "voip-ns1"}, Log: quiet}
+		r := &Registrar{Requests: &fakeRequests{}, Owners: ownedBy("worker-a"), Epochs: epochs, Sets: sets, Pods: kc.CoreV1(), Nodes: kc.CoreV1(), Namespaces: []string{"voip-ns0", "voip-ns1"}, Log: quiet}
 		r.sync(t.Context(), 5)
 		pod, fails, epochs.items[0].Spec.Drain.Force = c.pod, c.fails, c.force
 		for _, term := range []int64{5, 5, 6, 6} {
@@ -842,7 +882,7 @@ func TestRegisterBeforeReady(t *testing.T) {
 		})
 		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 		defer cancel()
-		r := &Registrar{Owners: ownedBy("worker-a"), Epochs: epochs, Sets: sets, Pods: kc.CoreV1(), Nodes: kc.CoreV1(), Namespaces: []string{"voip-ns1"}, Log: quiet}
+		r := &Registrar{Requests: &fakeRequests{}, Owners: ownedBy("worker-a"), Epochs: epochs, Sets: sets, Pods: kc.CoreV1(), Nodes: kc.CoreV1(), Namespaces: []string{"voip-ns1"}, Log: quiet}
 		err := r.Run(ctx, 5)
 		candidate := registered(5, 3)
 		candidate.Candidate = true

@@ -132,6 +132,10 @@ func TestRegistrar(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	requests, err := kube.NewRelayDrains(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
 	kc, err := kubernetes.NewForConfig(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -154,7 +158,7 @@ func TestRegistrar(t *testing.T) {
 		t.Fatal(err)
 	}
 	var log bytes.Buffer
-	r := &controller.Registrar{Owners: eo, WarnEpoch: k.WarnEpoch, Epochs: epochs, Sets: sets, Pods: kc.CoreV1(), Nodes: kc.CoreV1(), Namespaces: []string{managed},
+	r := &controller.Registrar{Requests: requests, Owners: eo, WarnEpoch: k.WarnEpoch, Epochs: epochs, Sets: sets, Pods: kc.CoreV1(), Nodes: kc.CoreV1(), Namespaces: []string{managed},
 		Log: slog.New(slog.NewTextHandler(&log, nil))}
 	// The context also ends with the test, should a wait below fail.
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
