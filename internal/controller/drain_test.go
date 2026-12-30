@@ -1645,6 +1645,33 @@ func TestDrainForce(t *testing.T) {
 	}
 }
 
+// The force of a node's request stops each relay that was there when it was
+// asked, one Starting then once it is Serving, and only drains one that
+// starts later, also after end-calls recorded the relays again.
+func TestDrainNodeForceLater(t *testing.T) {
+	d, reqs, epochs, _ := nodeDrainer(false, "Draining", "Starting")
+	reqs.items[0].Spec.Force = true
+	// Nothing is stopped before the record of who was there is kept.
+	reqs.oldCRD = true
+	d.sync(t.Context(), 5)
+	if got := epochs.items[0].Spec.Drain; got.Force {
+		t.Errorf("status not kept: spec.drain %+v, want no force", got)
+	}
+	reqs.oldCRD = false
+	d.sync(t.Context(), 5)
+	epochs.items[1].Status.Node.Phase = "Serving"
+	epochs.items = append(epochs.items, unregistered(3, "worker-a", "Draining"))
+	reqs.items[0].Spec.EndCalls = 1
+	for range 2 {
+		d.sync(t.Context(), 5)
+	}
+	for i, force := range []bool{true, true, false} {
+		if got := epochs.items[i].Spec.Drain; !got.Requested || got.Force != force {
+			t.Errorf("%s: spec.drain %+v, want force %v", epochs.items[i].Name, got, force)
+		}
+	}
+}
+
 // drainsAfter fails the test when spec.drain is written while the set is a
 // candidate.
 type drainsAfter struct {
