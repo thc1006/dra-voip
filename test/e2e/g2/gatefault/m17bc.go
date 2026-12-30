@@ -19,6 +19,7 @@ package gatefault
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -127,7 +128,7 @@ func M17Refused(s Squatted) g1.Observation {
 		f.voids = append(f.voids, "node.log: "+s.NodeCut.Error())
 	}
 	scanned := slices.ContainsFunc(s.Quarantines, func(q v1alpha1.BlockQuarantine) bool {
-		return q.Spec.Node == s.Node && q.Spec.Block == s.Block && q.Spec.Reason == "ForeignSocket"
+		return q.Spec.Node == s.Node && (s.Block == "" || q.Spec.Block == s.Block) && q.Spec.Reason == "ForeignSocket"
 	})
 	switch {
 	case slices.ContainsFunc(s.Journal, func(r journal.Record) bool { return r.Kind == journal.Terminated }):
@@ -185,7 +186,7 @@ func M17BeforeChild(dir string) ([]g1.Observation, error) {
 		return nil, err
 	}
 	s.Hit = Hits(dir, fault.RelayBeforeChild+" pause")
-	return append(s.rows(), obs...), errEpoch
+	return append(s.rows(), obs...), errors.Join(errEpoch, s.BlockErr)
 }
 
 // rows are the observations of M17's before-child variant but Common's. R

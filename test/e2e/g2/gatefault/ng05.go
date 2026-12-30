@@ -17,6 +17,7 @@ limitations under the License.
 package gatefault
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -228,7 +229,7 @@ func NG05(dir string) ([]g1.Observation, error) {
 	if err != nil {
 		return nil, err
 	}
-	return append(k.rows(), obs...), k.CallErr
+	return append(k.rows(), obs...), errors.Join(k.CallErr, k.BlockErr)
 }
 
 // rows are the observations of NG05 but Common's.

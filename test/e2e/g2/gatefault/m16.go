@@ -18,6 +18,7 @@ package gatefault
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -64,6 +65,7 @@ type Kept struct {
 	Installed   string
 	Claim       string
 	Node, Block string
+	BlockErr    error // why Block is empty
 	Events      []events.Event
 	// NodeCut is why the log that Events are from is not whole, or does not
 	// start before R's Pod was made.
@@ -192,18 +194,25 @@ func M16Journal(l Lost) g1.Observation {
 // block only stays R's own while R runs. A reuse check not made as
 // planned, or not whole in the files, voids it, and so do a list of the
 // BlockQuarantines that was not read, and a node log that is not whole or
-// starts after R's Pod was made, which can lack such a move.
+// starts after R's Pod was made, which can lack such a move. Without R's
+// block the row is void too, unless its node has no BlockQuarantine at all
+// or R's container restarted.
 func quarantined(kind string, l Kept, shown bool) g1.Observation {
 	var f findings
-	if l.Missed != "" {
+	switch {
+	case l.Block == "":
+		f.voids = append(f.voids, unknownBlock)
+	case l.Missed != "":
 		f.voids = append(f.voids, "the reuse check: "+l.Missed)
-	} else {
+	default:
 		f.voids = unseen(l)
 	}
 	if l.ListErr != nil {
 		f.voids = append(f.voids, l.ListErr.Error())
-	} else if !slices.ContainsFunc(l.Quarantines, func(q v1alpha1.BlockQuarantine) bool { return q.Spec.Node == l.Node && q.Spec.Block == l.Block }) {
-		f.add(shown, fmt.Sprintf("%s on %s has no BlockQuarantine", l.Block, l.Node))
+	} else if !slices.ContainsFunc(l.Quarantines, func(q v1alpha1.BlockQuarantine) bool {
+		return q.Spec.Node == l.Node && (l.Block == "" || q.Spec.Block == l.Block)
+	}) {
+		f.add(shown, fmt.Sprintf("%s on %s has no BlockQuarantine", cmp.Or(l.Block, "R's block"), l.Node))
 	}
 	for _, e := range l.Events {
 		var d struct{ Block, To string }
@@ -315,7 +324,7 @@ func M16(dir string) ([]g1.Observation, error) {
 		return nil, err
 	}
 	l.Hit = hitFirst(Hits(dir, fault.GateOfferReplyLost+" drop"), l.Journal, l.Call)
-	return append(l.rows(), obs...), errCall
+	return append(l.rows(), obs...), errors.Join(errCall, l.BlockErr)
 }
 
 // rows are the observations of M16 but Common's.
@@ -337,9 +346,7 @@ func readKept(dir string) (Kept, error) {
 			k.Claim = *s.ResourceClaimName
 		}
 	}
-	if k.Block, err = ReadLine(filepath.Join(dir, "r-block")); err != nil {
-		return Kept{}, err
-	}
+	k.Block, k.BlockErr = readWholeLine(filepath.Join(dir, "r-block"))
 	log, err := os.ReadFile(filepath.Join(dir, "node.log"))
 	if err != nil {
 		return Kept{}, err
