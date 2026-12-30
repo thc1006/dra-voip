@@ -19,9 +19,11 @@ package files
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -105,6 +107,50 @@ func TestRemoveFile(t *testing.T) {
 		if err := RemoveFile(dir, "a"); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if es := entries(t, dir); len(es) != 0 {
+		t.Errorf("dir holds %q", es)
+	}
+}
+
+// A removed CDI spec or config directory is gone when its parent is
+// synced, and the error of that sync is returned.
+func TestRemoveSyncsParent(t *testing.T) {
+	old := syncDir
+	t.Cleanup(func() { syncDir = old })
+	for name, remove := range map[string]func(dir, name string) error{"RemoveFile": RemoveFile, "RemoveConfigDir": RemoveConfigDir} {
+		dir := t.TempDir()
+		if err := os.Mkdir(filepath.Join(dir, testUID), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		var calls []string
+		syncDir = func(d string) error {
+			calls = append(calls, fmt.Sprintf("%s with %q", d, entries(t, d)))
+			return syscall.EIO
+		}
+		if err := remove(dir, testUID); !errors.Is(err, syscall.EIO) {
+			t.Errorf("%s = %v, want the sync's error", name, err)
+		}
+		if want := []string{dir + " with []"}; !slices.Equal(calls, want) {
+			t.Errorf("%s: syncs %q, want %q", name, calls, want)
+		}
+	}
+}
+
+// The bytes of a new file are synced before it gets its name; when that
+// fails, no file is left.
+func TestWriteFileSyncsBeforeRename(t *testing.T) {
+	dir := t.TempDir()
+	old := fsync
+	t.Cleanup(func() { fsync = old })
+	fsync = func(f *os.File) error {
+		if got, err := os.ReadFile(f.Name()); string(got) != "x\n" || filepath.Base(f.Name()) == EndpointName {
+			t.Errorf("synced %s with %q, %v; want a temporary file with the bytes", f.Name(), got, err)
+		}
+		return syscall.EIO
+	}
+	if _, err := WriteFile(discard, dir, EndpointName, EndpointName, []byte("x\n"), EndpointMode); !errors.Is(err, syscall.EIO) {
+		t.Errorf("WriteFile = %v, want the sync's error", err)
 	}
 	if es := entries(t, dir); len(es) != 0 {
 		t.Errorf("dir holds %q", es)

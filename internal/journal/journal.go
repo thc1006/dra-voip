@@ -103,6 +103,9 @@ func Create(path string, size int64) (*Journal, error) {
 	return j, nil
 }
 
+// fsync is swapped in tests to see when Create syncs.
+var fsync = (*os.File).Sync
+
 // start allocates the file, writes magic and syncs the file and dir.
 func (j *Journal) start(dir string) error {
 	if err := allocate(j.f, j.size); err != nil {
@@ -111,14 +114,14 @@ func (j *Journal) start(dir string) error {
 	if _, err := j.f.WriteAt([]byte(magic), 0); err != nil {
 		return err
 	}
-	if err := j.f.Sync(); err != nil {
+	if err := fsync(j.f); err != nil {
 		return err
 	}
 	d, err := os.Open(dir)
 	if err != nil {
 		return err
 	}
-	return errors.Join(d.Sync(), d.Close())
+	return errors.Join(fsync(d), d.Close())
 }
 
 // Reserve keeps room for n more records, or returns ErrFull.

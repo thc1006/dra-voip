@@ -80,7 +80,7 @@ func WriteFile(rec *events.Recorder, dir, final, tmp string, data []byte, mode o
 		err = f.Chmod(mode) // not the umask's
 	}
 	if err == nil {
-		err = f.Sync()
+		err = fsync(f)
 	}
 	if err := errors.Join(err, f.Close()); err != nil {
 		return nil, err
@@ -121,6 +121,9 @@ func RemoveFile(dir, name string) error {
 	}
 	return syncDir(dir)
 }
+
+// fsync is swapped in tests to see when a new file is synced.
+var fsync = (*os.File).Sync
 
 var syncDir = func(dir string) error {
 	f, err := os.Open(dir)
