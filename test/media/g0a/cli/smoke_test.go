@@ -54,7 +54,11 @@ func smoke(t *testing.T, cmd string) {
 	// go test -timeout ends the binary without g0run's teardown; a SIGINT
 	// before it lets g0run tear down as on a Ctrl-C.
 	if deadline, ok := t.Deadline(); ok {
-		timer := time.AfterFunc(time.Until(deadline)-smokeBudget, func() { _ = syscall.Kill(os.Getpid(), syscall.SIGINT) })
+		left := time.Until(deadline)
+		if left <= smokeBudget {
+			t.Fatalf("go test -timeout leaves %v, not over the %v that g0run may need to tear a run down", left.Round(time.Second), smokeBudget)
+		}
+		timer := time.AfterFunc(left-smokeBudget, func() { _ = syscall.Kill(os.Getpid(), syscall.SIGINT) })
 		defer timer.Stop()
 	}
 	// From the repository root, as make smoke-g0a runs g0run: it reads the
