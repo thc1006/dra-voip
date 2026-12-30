@@ -18,8 +18,10 @@ package g2
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	admissionv1 "k8s.io/api/admissionregistration/v1"
@@ -177,12 +179,54 @@ func TestK05RelayNotReady(t *testing.T) {
 	}
 }
 
-// A run without a reply has nothing to judge, which voids it.
-func TestK05MissingReply(t *testing.T) {
-	files := admissionFiles(k05Requests)
-	delete(files, "replies/image-update.txt")
-	if _, err := K05(writeFiles(t, files)); err == nil {
-		t.Errorf("K05() with no reply of image-update = nil, want an error")
+// A run without one of its files is void and names the file. What the
+// others show still fails it.
+func TestAdmissionMissingFile(t *testing.T) {
+	admit := func(name string) func(map[string]any) {
+		return func(f map[string]any) { f[name] = `{"kind": "Pod"}` }
+	}
+	unbound := func(f map[string]any) { f["bindings.json"] = admissionv1.ValidatingAdmissionPolicyBindingList{} }
+	k05 := func() map[string]any { return admissionFiles(k05Requests) }
+	k06 := func() map[string]any { return admissionFiles(k06Overrides) }
+	for _, tc := range []struct {
+		name   string // of the case
+		judge  func(string) ([]g1.Observation, error)
+		files  func() map[string]any
+		file   string
+		change func(map[string]any) // shown by another file
+		want   string
+	}{
+		{"K05", K05, k05, "policies.json", unbound, "FAIL"},
+		{"K05", K05, k05, "bindings.json", func(f map[string]any) { f["policies.json"] = admissionv1.ValidatingAdmissionPolicyList{} }, "FAIL"},
+		{"K05", K05, k05, "relay-1.json", admit("replies/sidecar-restart.txt"), "FAIL"},
+		{"K05", K05, k05, "marker.txt", unbound, "FAIL"},
+		{"K05", K05, k05, "replies/image-update.txt", admit("replies/sidecar-restart.txt"), "FAIL"},
+		{"NG08", NG08, ng08Files, "relay-1.json", admit("replies/restart-all.txt"), "FAIL"},
+		{"NG08", NG08, ng08Files, "relay-2.json", admit("replies/restart-all.txt"), "FAIL"},
+		{"NG08", NG08, ng08Files, "replies/restart-rules.txt", admit("replies/restart-all.txt"), "FAIL"},
+		{"NG08", NG08, ng08Files, "replies/control-restart-rules.txt", admit("replies/restart-all.txt"), "FAIL"},
+		{"NG08", NG08, ng08Files, "replies/control-restart-all.txt", admit("replies/restart-all.txt"), "INVALID"},
+		{"NG08", NG08, ng08Files, "replies/control-restart-all.txt", func(f map[string]any) { f["replies/restart-all.txt"] = f["replies/control-restart-all.txt"] }, "FAIL"},
+		{"NG08", NG08, ng08Files, "replies/replay-relay-1.txt", func(f map[string]any) { f["replies/replay-relay-2.txt"] = denied(relayPods, restartRule) }, "FAIL"},
+		{"K06", K06, k06, "marker.txt", admit("replies/override-pod-on-failure.txt"), "FAIL"},
+		{"K06", K06, k06, "replies/override-container-always.txt", admit("replies/override-pod-on-failure.txt"), "FAIL"},
+	} {
+		for i, change := range []func(map[string]any){func(map[string]any) {}, tc.change} {
+			files := tc.files()
+			change(files)
+			delete(files, tc.file)
+			var r g1.VariantRun
+			if err := r.JudgeFiles(tc.name, variantDir(t, "override", files), t.TempDir(), tc.judge); err != nil {
+				t.Fatalf("%s without %s: %v", tc.name, tc.file, err)
+			}
+			want := "INVALID"
+			if i == 1 {
+				want = tc.want
+			}
+			if string(r.Verdict.Value) != want || want == "INVALID" && !strings.Contains(fmt.Sprint(r.Observations), tc.file) {
+				t.Errorf("%s without %s, change %d: verdict %s of %v; want %s, and the file's name if void", tc.name, tc.file, i, r.Verdict.Value, r.Observations, want)
+			}
+		}
 	}
 }
 
