@@ -18,6 +18,7 @@ package offline
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"maps"
 	"net"
@@ -34,6 +35,7 @@ import (
 	"github.com/gopacket/gopacket/pcapgo"
 
 	"github.com/thc1006/dra-voip/test/media/baseline"
+	"github.com/thc1006/dra-voip/test/media/calib"
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/judge"
@@ -641,6 +643,91 @@ func TestAnalyzeRTCPLegs(t *testing.T) {
 		}
 		if want := map[string]int{"M01": 1}[tc.caseID]; void != want {
 			t.Errorf("%s, no pick: %d rtcp judgments void for it, want %d", tc.name, void, want)
+		}
+	}
+}
+
+// A capture that cannot be read is void, and nothing holds by what it does
+// not show, while a violation in another capture still fails.
+func TestAnalyzeNoCapture(t *testing.T) {
+	p, _, err := oracle.Load("../oracle/testdata/oracle-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	direct := capture.UDP{Src: netip.MustParseAddrPort("10.77.0.21:4000"), Dst: netip.MustParseAddrPort("10.77.0.22:4000"), Payload: append([]byte{0x80, 0, 0, 1, 0, 0, 0, 160, 0, 0, 0, 7}, make([]byte, 160)...)}
+	plain := strings.NewReplacer("9:PCMA/8000", "9:PCMU/8000", "11:transcoding", "4:recv").Replace(reply)
+	for _, tc := range []struct {
+		name, tap string
+		empty     bool
+		direct    bool // a packet between the UAs at ua-1's tap
+	}{
+		{"a UA's tap missing", "tap-ua-2", false, false},
+		{"a UA's tap empty", "tap-ua-2", true, false},
+		{"a UA's tap missing, a direct packet at the other", "tap-ua-2", false, true},
+		{"the relay's tap missing, a direct packet at a UA's", "tap-worker-a", false, true},
+		{"Kamailio's tap missing", "tap-cp", false, false},
+	} {
+		run, pcaps, udps := portBlockG0b(t)
+		run.CaseID, run.Variant, run.Injections, run.Outcome.Declared = "M01", "", nil, "pass"
+		run.Events.FaultInjections = 0
+		c, h := run.Captures[0], run.CaptureHealth[0]
+		for _, id := range []runjson.ID{"tap-worker-a", "tap-ua-1", "tap-ua-2"} {
+			if !slices.ContainsFunc(run.Captures, func(c runjson.Capture) bool { return c.ID == id }) {
+				c.ID, h.Capture = id, id
+				run.Captures, run.CaptureHealth = append(run.Captures, c), append(run.CaptureHealth, h)
+			}
+		}
+		sip := udps["tap-cp"]
+		udps["tap-cp"] = append(sip, inDialog(sip, "ACK", "1 ACK", 1100*time.Millisecond), inDialog(sip, "BYE", "2 BYE", 30*time.Second))
+		if tc.direct {
+			direct.At = sip[0].At.Add(10 * time.Second)
+			udps["tap-ua-1"] = append(udps["tap-ua-1"], direct)
+		}
+		in := g0bRunDir(t, run, pcaps, udps)
+		in.Oracle, in.Item = p, baseline.Item{CaseID: "M01"}
+		// The relay says that it does not transcode.
+		if err := errors.Join(os.MkdirAll(filepath.Join(in.Dir, "ng"), 0o755), os.WriteFile(filepath.Join(in.Dir, g0a.QueryFile("ua-a")), []byte(plain), 0o644)); err != nil {
+			t.Fatal(err)
+		}
+		file := filepath.Join(in.Dir, pcaps[slices.IndexFunc(pcaps, func(p Point) bool { return p.ID == tc.tap })].Path)
+		if tc.empty {
+			err = os.WriteFile(file, nil, 0o644)
+		} else {
+			err = os.Remove(file)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := Analyze(in)
+		if err != nil {
+			t.Errorf("%s: Analyze() = %v, want it judged", tc.name, err)
+			continue
+		}
+		void, failed := false, false
+		for _, j := range res.Analysis.Judgments {
+			void = void || j.Kind == judge.CaptureCompleteness && j.Result == judge.Void && slices.Contains(j.Evidence, tc.tap) && strings.Contains(j.Reasons[0], "capture "+tc.tap)
+			failed = failed || j.Kind == judge.Packets && j.Result == judge.Fail && slices.Contains(j.Evidence, "tap-ua-1")
+			if slices.Contains(j.Evidence, tc.tap) && j.Result == judge.Holds {
+				t.Errorf("%s: %+v, want it void", tc.name, j)
+			}
+		}
+		if !void || failed != tc.direct {
+			t.Errorf("%s: void for the capture %t, packets failed %t; want true, %t", tc.name, void, failed, tc.direct)
+		}
+		// An item that lacks a judgment for it is no fault of the oracle.
+		in.Item = baseline.Item{CaseID: "M20", Declared: "negative"}
+		if res, err = Analyze(in); err != nil {
+			t.Fatal(err)
+		}
+		want := baseline.Uncounted
+		if tc.direct {
+			want = baseline.Keep
+		}
+		if a := baseline.Next(in.Item, baseline.RunResult{Judgments: res.Seen.Judgments, NotCounted: reasonStrings(res.Outcome.NotCounted)}, nil); a.Decision != want {
+			t.Errorf("%s: M20 not counted for %q, then %v (%s), want %v", tc.name, res.Outcome.NotCounted, a.Decision, a.Why, want)
+		}
+		if _, _, err := Calibrate(in, nil, calib.Gate{}); err == nil || !strings.Contains(err.Error(), "capture "+tc.tap) {
+			t.Errorf("%s: Calibrate() = %v, want the capture named", tc.name, err)
 		}
 	}
 }
