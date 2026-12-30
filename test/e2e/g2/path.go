@@ -164,15 +164,19 @@ func checks(dir string, c g0a.Call, stopped bool) []Check {
 		}
 		return append(checks, checkOf("quarantined", noEpoch, noBQs, err))
 	}
-	drained := noEpoch
+	drained := []error{noEpoch, noBQs}
 	if noEpoch == nil {
 		node := filepath.Join(dir, "summary", "node-"+re.Spec.Node)
 		record, err := NodeRecord(node + "-events.jsonl")
 		log, lerr := os.ReadFile(node + ".log")
-		drained = drainedBy(log, unseenFile(dir, cmp.Or(err, lerr)), re, record, bqs)
+		drained = append(drained, drainedBy(log, unseenFile(dir, cmp.Or(err, lerr)), re, record, bqs))
+	} else if re.Status.Node.EndReason != "" {
+		// The relay's end and a quarantine show without the epoch.
+		wrong, _ := drain(re, nil, bqs)
+		drained = append(drained, wrong...)
 	}
 	// Heard takes only the UAs' tones from the topology.
-	return append(checks, checkOf("heard", Heard(filepath.Join(dir, "call"), topology.G0a(), c)), checkOf("drained", drained, noBQs))
+	return append(checks, checkOf("heard", Heard(filepath.Join(dir, "call"), topology.G0a(), c)), checkOf("drained", drained...))
 }
 
 // readEpoch reads the RelayEpoch of the run in dir. One without its epoch
