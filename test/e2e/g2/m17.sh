@@ -37,6 +37,18 @@ refused() {
     jq -e '[.items[] | select(.reason == "FailedPrepareDynamicResources") | .count // 1] | add >= 2' "$out/events-relay-m17.json" >/dev/null
 }
 
+# recorded keeps dra-voip-node's record, and wants an event after the last
+# look at relay-m17. A read that failed, or a new container's log, which lacks
+# the mark's event, does not replace a read that has it.
+recorded() {
+  local log=$out/node-end.log mark
+  mark="dravoip-event $(<"$out/mark.json")"
+  node_log "$node" >"$log.part" || return
+  if grep -qsxF "$mark" "$log" && ! grep -qxF "$mark" "$log.part"; then return 1; fi
+  mv "$log.part" "$log"
+  sed -n 's/^dravoip-event //p' "$log" | tail -n 1 | jq -e --slurpfile w "$out/window.json" '.realtime > $w[0].end' >/dev/null
+}
+
 gone() { ! kc get -n voip-ns1 pod relay-m17 -o name >/dev/null 2>&1; }
 
 # No PROC_ROOT: /proc/net/tcp lacks a TCP socket that is only bound, as in mode bound.
@@ -76,7 +88,10 @@ kc get -n voip-ns1 pod relay-m17 -o json >"$out/relay-m17.json"
 claim=$(jq -r '.status.resourceClaimStatuses[0].resourceClaimName // empty' "$out/relay-m17.json")
 [[ -z $claim ]] || kc get -n voip-ns1 resourceclaim "$claim" -o json >"$out/claim-relay-m17.json"
 node_sh "$node" "read -r st </proc/$pid/stat && f=(\${st##*) }) && [[ \${f[19]} == $ticks ]] && echo true || echo false" >"$out/holder-alive.txt"
-node_log "$node" >"$out/node-end.log"
+jq -n --argjson end "$(node_sh "$node" 'date +%s%N')" '{end: $end}' >"$out/window.json" || step "no time of the last look at relay-m17"
+# dra-voip-node records an event each round of 5 s.
+try_await 30 recorded || step "no event of dra-voip-node within 30 s after the last look at relay-m17"
+rm -f "$out/node-end.log.part"
 mkdir -p "$out/objects"
 kc get blockquarantines -o json >"$out/objects/blockquarantines.json"
 
