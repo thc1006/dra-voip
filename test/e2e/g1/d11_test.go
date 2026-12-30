@@ -18,10 +18,12 @@ package g1
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
@@ -100,6 +102,29 @@ func restarted(r *Reset) {
 		seen[i].Seq = uint64(len(r.Observer) + i + 1)
 	}
 	r.Observer = append(r.Observer, seen...)
+}
+
+// rebuiltAgain has r's process end as its rebuild fails, and a second one
+// rebuild and register.
+func rebuiltAgain(r *Reset) {
+	restarted(r)
+	second := slices.Clone(r.Node[7:])
+	r.Node = r.Node[:7]
+	stops(r, rebuildError)
+	r.Node = append(r.Node, second...)
+}
+
+// rebuildError is the error of a rebuild that could not write c1's spec.
+const rebuildError = "claim c1 of block ep-1: write /var/run/cdi/dra.voip-claim-c1.json: input/output error"
+
+// stops has r's process end at 15:33:52 with err before it registers, and
+// kubelet's journal go on to 15:33:54.
+func stops(r *Reset, err string) {
+	last := len(r.Node) - 1
+	r.Node[last].Kind, r.Node[last].Data = "stop", json.RawMessage(`{"error":"`+err+`"}`)
+	r.Node[last].Realtime = time.Date(2026, 12, 10, 15, 33, 52, 0, time.UTC).UnixNano()
+	r.Observer = r.Observer[:6]
+	r.Journal += strings.ReplaceAll(started(54), "{node}", "{kube-proxy}")
 }
 
 // registerFirst swaps the spec's rename and the register event of r.
@@ -227,6 +252,24 @@ func TestRebuildBeforeRegister(t *testing.T) {
 			}
 		}, "void"},
 		{"restarted before registering", func(r *Reset) { restarted(r); r.Node = slices.Delete(r.Node, 6, 7) }, "void"},
+		{"the rebuild failed, no register", func(r *Reset) { stops(r, rebuildError) }, "fail"},
+		{"the rebuild failed, a start after the stop", func(r *Reset) {
+			stops(r, rebuildError)
+			r.Journal += started(53)
+		}, "void"},
+		{"the rebuild failed, the journal ends before the stop", func(r *Reset) { stops(r, rebuildError); r.Journal = started(51) }, "void"},
+		{"the rebuild failed, no journal", func(r *Reset) { stops(r, rebuildError); r.Journal = "" }, "void"},
+		{"the rebuild failed, an event lost", func(r *Reset) {
+			stops(r, rebuildError)
+			r.Node = slices.Delete(r.Node, 3, 4)
+		}, "void"},
+		{"the rebuild failed, then rebuilt by a second process", rebuiltAgain, "void"},
+		{"the rebuild failed, a second process whose start the journal lacks", func(r *Reset) {
+			rebuiltAgain(r)
+			r.Journal = strings.Replace(r.Journal, started(53), "", 1)
+		}, "void"},
+		{"a stop for another reason", func(r *Reset) { stops(r, "list nodes: connection refused") }, "void"},
+		{"a stop for another claim's rebuild", func(r *Reset) { stops(r, strings.ReplaceAll(rebuildError, "c1", "c2")) }, "void"},
 		{"register first, then a gap", func(r *Reset) { registerFirst(r); r.Node = slices.Delete(r.Node, 3, 4) }, "fail"},
 		{"a gap before register first", func(r *Reset) { registerFirst(r); r.Node = r.Node[1:] }, "void"},
 		{"register first, then a process without a register event", func(r *Reset) {
@@ -670,6 +713,8 @@ func TestJudgeRegisterEarlyResults(t *testing.T) {
 		want runjson.VerdictValue
 	}{
 		{"fail", []Observation{{Kind: "d11-rebuild-before-register", Result: "fail"}}, "PASS"},
+		{"a process that never registered", []Observation{{Kind: "d11-rebuild-before-register", Result: "fail",
+			Reasons: []runjson.Reason{"acceptance-limit/d11-rebuild-before-register: process 1 " + neverRegistered}}}, "INVALID"},
 		{"empty", []Observation{{Kind: "d11-rebuild-before-register"}}, "INVALID"},
 		{"misspelled", []Observation{{Kind: "d11-rebuild-before-register", Result: "failed"}}, "INVALID"},
 		{"void without a reason", []Observation{{Kind: "d11-rebuild-before-register", Result: "void"}}, "INVALID"},

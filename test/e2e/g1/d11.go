@@ -23,6 +23,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"time"
 
 	"k8s.io/dynamic-resource-allocation/kubeletplugin"
 	drapb "k8s.io/kubelet/pkg/apis/dra/v1"
@@ -69,7 +70,10 @@ type Reset struct {
 // dra-voip-node's container in kubelet's journal, and an observer that
 // was not ready first, lost a watch or events, or restarted. A process
 // whose record is whole up to its register event and shows the wrong order
-// fails, whatever the other records show.
+// fails, whatever the other records show, and so does the boot's last
+// process that stopped before that event with an error of rebuilding
+// the claim, when kubelet's journal goes on past that stop and shows no
+// later start.
 func RebuildBeforeRegister(r Reset) Observation {
 	c := check{kind: "d11-rebuild-before-register"}
 	if r.UID == "" {
@@ -84,8 +88,9 @@ func RebuildBeforeRegister(r Reset) Observation {
 	// Without a process for each start, judging goes on: each process is to
 	// rebuild the files itself before it registers, so one that the log
 	// lacks does not excuse another that registered first.
-	switch starts, _, _ := kubeletLines(r.Journal, `"Event occurred" object="dra-voip-system/dra-voip-node-`,
-		`fieldPath="spec.containers{node}"`, `reason="Started"`); {
+	starts, _, last := kubeletLines(r.Journal, `"Event occurred" object="dra-voip-system/dra-voip-node-`,
+		`fieldPath="spec.containers{node}"`, `reason="Started"`)
+	switch {
 	case len(starts) == 0:
 		c.voidf("observation-requirement", "kubelet's journal of boot %s shows no start of dra-voip-node's container", r.Boots[1])
 	case len(starts) != len(procs):
@@ -101,6 +106,8 @@ func RebuildBeforeRegister(r Reset) Observation {
 		switch {
 		case whole < len(node):
 			c.voidf("observation-requirement", "event %d of dra-voip-node's process %d in boot %s is missing", whole+1, n+1, r.Boots[1])
+		case register < 0 && n == len(procs)-1 && gaveUp(node[len(node)-1], r.UID, starts, last):
+			c.fail("dra-voip-node's process %d, the last in boot %s, %s: %s", n+1, r.Boots[1], neverRegistered, node[len(node)-1].Data)
 		case register < 0:
 			c.voidf("observation-requirement", "dra-voip-node's process %d in boot %s ends at event %d, before the register event", n+1, r.Boots[1], len(node))
 		}
@@ -129,6 +136,16 @@ func RebuildBeforeRegister(r Reset) Observation {
 		c.voidf("observation-requirement", "the hashes of %d files, not of the CDI spec and endpoint.json", len(r.Files))
 	}
 	return c.done()
+}
+
+// gaveUp reports whether e is the stop of a dra-voip-node process with an
+// error of claim uid, after which no container of it started. starts are the
+// starts in kubelet's journal and last its last line, which must come later.
+func gaveUp(e events.Event, uid string, starts []time.Time, last time.Time) bool {
+	var d struct{ Error string }
+	at := time.Unix(0, e.Realtime)
+	return e.Kind == "stop" && json.Unmarshal(e.Data, &d) == nil && strings.Contains(d.Error, "claim "+uid+" of block ") &&
+		len(starts) > 0 && last.After(at) && !slices.ContainsFunc(starts, func(t time.Time) bool { return t.After(at) })
 }
 
 // byProcess splits record by the dra-voip-node process that wrote each
@@ -214,8 +231,12 @@ func watched(c *check, record []events.Event, first int64, spec string, had bool
 }
 
 // neverIn is in the reason for a spec that was not written back, which
-// says nothing of the order that register-early is to show.
-const neverIn = "never renamed in"
+// says nothing of the order that register-early is to show, and
+// neverRegistered in that for a process that stopped before.
+const (
+	neverIn         = "never renamed in"
+	neverRegistered = "stopped before the register event"
+)
 
 // registrar is dra-voip-node's socket in the kubelet's plugin registry.
 const registrar = endpoint.DriverName + "-reg.sock"
@@ -547,8 +568,8 @@ func (r *VariantRun) JudgeD11() {
 // fault point, if hit, makes dra-voip-node register before the rebuild:
 // PASS only when d11-rebuild-before-register fails. It is INVALID when the
 // point was not hit, when the observation is missing, has another result or
-// fails for a spec never written back, as the check then did not see the
-// order, or when anything is void. What else fails is recorded only.
+// fails for a spec never written back or a process that never registered, as
+// the check then did not see the order, or when anything is void. What else fails is recorded only.
 func (r *VariantRun) JudgeRegisterEarly(hit bool) {
 	voids := d11Voids(r.Observations)
 	if !hit {
@@ -560,7 +581,9 @@ func (r *VariantRun) JudgeRegisterEarly(hit bool) {
 			continue
 		}
 		judged = true
-		if o.Result != "fail" || slices.ContainsFunc(o.Reasons, func(r runjson.Reason) bool { return strings.Contains(string(r), neverIn) }) {
+		if o.Result != "fail" || slices.ContainsFunc(o.Reasons, func(r runjson.Reason) bool {
+			return strings.Contains(string(r), neverIn) || strings.Contains(string(r), neverRegistered)
+		}) {
 			voids = append(voids, runjson.Reason(fmt.Sprintf("observation-requirement/d11-rebuild-before-register: the check did not see dra-voip-node register before the rebuild: its result is %+q", o.Result)))
 		}
 	}

@@ -746,6 +746,7 @@ func TestJudgeD11LogTwice(t *testing.T) {
 		{"rebuilt and registered", func(*Reset) {}, 0, "holds"},
 		{"register first", registerFirst, 0, "fail"},
 		{"register first, the current log one event short", registerFirst, 1, "fail"},
+		{"the rebuild failed", func(r *Reset) { stops(r, rebuildError) }, 0, "fail"},
 	} {
 		x := d11Reset()
 		tc.change(&x)
