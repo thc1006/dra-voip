@@ -30,8 +30,11 @@ import (
 // epoch and hold the initial offer of call callID with RTPengine's ok
 // reply in time. A gate journals only requests whose dra-* keys carry
 // its own Claim UID and epoch, so this shows that Kamailio sent the
-// call's offer to that relay under them.
+// call's offer to that relay under them. An epoch of "" is an error.
 func Offered(records []journal.Record, epoch, callID string) error {
+	if epoch == "" {
+		return errors.New("no epoch to compare the journal's seal with")
+	}
 	if err := sealed(records, epoch); err != nil {
 		return err
 	}
