@@ -19,8 +19,10 @@ limitations under the License.
 package node
 
 import (
+	"context"
 	"errors"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -187,5 +189,49 @@ func TestEpochStatusEvent(t *testing.T) {
 	want := `"kind":"epoch-status","data":{"epoch":"` + epoch.String() + `","from":"Serving","relayEpoch":"` + name + `","to":"Registrable"}`
 	if !strings.Contains(tn.log.String(), want) || count() != 2 {
 		t.Errorf("%d epoch-status events, want two, the last %s", count(), want)
+	}
+}
+
+// A write that took effect but returned an error is recorded once, when the
+// next round reads it, also when the phase moved on since. It is forgotten
+// once the block has a new claim.
+func TestEpochStatusEventLate(t *testing.T) {
+	for _, name := range []string{"same phase", "next phase", "new claim"} {
+		tn := newTestNode(t)
+		alive := true
+		epoch := tn.serving(t, &alive)
+		if err := tn.Reconcile.SyncTightenings(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		re := tn.recorded(t, epoch)
+		tn.res.late = true
+		if got, err := tn.syncedStatus(t, epoch); !errors.Is(err, context.DeadlineExceeded) || got.Phase != "Serving" {
+			t.Fatalf("%s: status %+v, %v; want Serving and the write's error", name, got, err)
+		}
+		want := []string{`{"epoch":"` + epoch.String() + `","from":"","relayEpoch":"` + re + `","to":"Serving"}`}
+		switch name {
+		case "next phase":
+			if r := tn.readyToRegister(t.Context(), os.Getpid(), epoch); r.Result != authority.OK {
+				t.Fatalf("%s: ReadyToRegister: %+v", name, r)
+			}
+			want = append(want, `{"epoch":"`+epoch.String()+`","from":"Serving","relayEpoch":"`+re+`","to":"Registrable"}`)
+		case "new claim":
+			tn.addEpoch(t, "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d")
+			want = nil
+		}
+		for range 2 {
+			if _, err := tn.syncedStatus(t, epoch); err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+		}
+		var got []string
+		for l := range strings.Lines(tn.log.String()) {
+			if _, data, ok := strings.Cut(l, `"kind":"epoch-status","data":`); ok {
+				got = append(got, strings.TrimSuffix(data, "}\n"))
+			}
+		}
+		if !slices.Equal(got, want) || len(tn.lateStatus) != 0 {
+			t.Errorf("%s: epoch-status events %q, %d writes kept; want %q, none", name, got, len(tn.lateStatus), want)
+		}
 	}
 }

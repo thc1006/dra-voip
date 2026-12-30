@@ -116,6 +116,8 @@ type Node struct {
 	asks   map[ids.EpochID]evidenceAsk    // for Kamailio's cleaning evidence, by epoch
 	never  map[ids.EpochID]bool           // Cleaning epochs whose ended RelayEpoch is not registered
 
+	lateStatus map[string]statusWrite // by RelayEpoch, the last write that returned an error; the round's own
+
 	conflicts map[ids.EpochID]state.DrainReport // second drain reports whose commit failed, for relayEnded
 	unstored  map[string]string                 // by block, the first reason of a quarantine whose commit failed; noted at state.UnstoredPath
 

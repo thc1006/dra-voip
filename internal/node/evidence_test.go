@@ -103,8 +103,15 @@ func TestCleaningEvidence(t *testing.T) {
 	tn.Boottime = func() int64 { return boot }
 	tn.Monotonic = tn.Boottime
 	epoch := tn.drained(t, "t1")
-	if req := tn.evidenceRound(t, epoch, nil); tn.cleaned(t) != "Cleaning" {
-		t.Fatalf("Cooling before an answer to %q", req)
+	first := tn.evidenceRound(t, epoch, nil)
+	if tn.cleaned(t) != "Cleaning" {
+		t.Fatalf("Cooling before an answer to %q", first)
+	}
+	tn.evidenceRound(t, epoch, &v1alpha1.CleaningEvidence{Nonce: first, FirstToken: "t2", TokenStable: true, OutOfCandidates: true})
+	boot += int64(evidenceRetry)
+	tn.res.late = true
+	if err := tn.SyncEpochStatus(t.Context()); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("write of the next request = %v, want %v", err, context.DeadlineExceeded)
 	}
 	for _, c := range []struct {
 		name   string
@@ -129,6 +136,9 @@ func TestCleaningEvidence(t *testing.T) {
 		if next := tn.evidenceRound(t, epoch, nil); (next == req) != (c.name == "another nonce") {
 			t.Errorf("%s: request %q after %v, then %q", c.name, req, evidenceRetry, next)
 		}
+	}
+	if n := strings.Count(tn.log.String(), `"kind":"epoch-status"`); n != 1 {
+		t.Errorf("%d epoch-status events, want one: a request is no move of the phase", n)
 	}
 	// A packet in the time rule's wait comes before the quiet window.
 	tn.Media = media(1)

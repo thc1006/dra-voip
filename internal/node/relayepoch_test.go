@@ -49,6 +49,7 @@ type fakeRelayEpochs struct {
 	onGet    func()
 	lists    int
 	updates  int
+	late     bool // the next status write takes effect and returns an error
 }
 
 func (f *fakeRelayEpochs) Create(_ context.Context, re *v1alpha1.RelayEpoch) (*v1alpha1.RelayEpoch, error) {
@@ -96,6 +97,10 @@ func (f *fakeRelayEpochs) UpdateStatus(_ context.Context, re *v1alpha1.RelayEpoc
 	}
 	got.Status = re.Status
 	got.ResourceVersion = strconv.Itoa(f.updates)
+	if f.late {
+		f.late = false
+		return nil, context.DeadlineExceeded
+	}
 	return got.DeepCopy(), nil
 }
 

@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -247,6 +248,7 @@ func (n *Node) SyncEpochStatus(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	maps.DeleteFunc(n.lateStatus, func(name string, _ statusWrite) bool { _, ok := due[name]; return !ok })
 	locks.NoAPI(ctx)
 	var errs []error
 	for name, epoch := range due {
@@ -274,9 +276,20 @@ func (n *Node) relayEpochNames(e state.Epoch, epoch ids.EpochID) []string {
 	return []string{v1alpha1.RelayEpochName(n.NodeName, e.Block, epoch.String(), false), v1alpha1.RelayEpochName(n.NodeName, e.Block, epoch.String(), true)}
 }
 
+// statusWrite is a move of a RelayEpoch's phase.
+type statusWrite struct{ from, to string }
+
 // syncEpochStatus writes the phase of epoch, and its request for cleaning
-// evidence, to re at the resourceVersion read.
+// evidence, to re at the resourceVersion read. A write that returned an
+// error and yet took effect is recorded once re shows it.
 func (n *Node) syncEpochStatus(ctx context.Context, re *v1alpha1.RelayEpoch, epoch ids.EpochID) error {
+	record := func(w statusWrite) {
+		delete(n.lateStatus, re.Name)
+		_ = n.Events.Record("epoch-status", map[string]string{"relayEpoch": re.Name, "epoch": epoch.String(), "from": w.from, "to": w.to})
+	}
+	if w, ok := n.lateStatus[re.Name]; ok && w.to == re.Status.Node.Phase {
+		record(w)
+	}
 	// Read after the object, so that a revocation before the read counts.
 	var phase, reason string
 	err := n.Ledger.view(func(tx *ledgerTx) (err error) {
@@ -291,7 +304,7 @@ func (n *Node) syncEpochStatus(ctx context.Context, re *v1alpha1.RelayEpoch, epo
 	if !moved && (!asked || re.Status.Node.EvidenceRequest == ask.nonce.String()) {
 		return nil
 	}
-	from := re.Status.Node.Phase
+	w := statusWrite{re.Status.Node.Phase, phase}
 	if moved {
 		re.Status.Node.Phase, re.Status.Node.EndReason = phase, reason
 	}
@@ -300,10 +313,17 @@ func (n *Node) syncEpochStatus(ctx context.Context, re *v1alpha1.RelayEpoch, epo
 	}
 	ctx, cancel := context.WithTimeout(ctx, reconcile.TAPI)
 	defer cancel()
-	if _, err = n.RelayEpochs.UpdateStatus(ctx, re); err != nil || !moved {
+	if _, err = n.RelayEpochs.UpdateStatus(ctx, re); !moved {
 		return err
 	}
-	_ = n.Events.Record("epoch-status", map[string]string{"relayEpoch": re.Name, "epoch": epoch.String(), "from": from, "to": phase})
+	if err != nil {
+		if n.lateStatus == nil {
+			n.lateStatus = map[string]statusWrite{}
+		}
+		n.lateStatus[re.Name] = w
+		return err
+	}
+	record(w)
 	return nil
 }
 
