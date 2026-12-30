@@ -171,7 +171,8 @@ func runNode(t *testing.T, e *env, link *apiLink, log *nodeLog) {
 		DumpPorts: func(context.Context, sockdiag.Proto, netip.Addr, uint16, uint16) (sockdiag.Dump, error) {
 			return none, nil
 		},
-		SelfCheck: func(context.Context) hostcheck.Report { return hostcheck.Report{} }}
+		PortLimits: func() (endpoint.NodeFacts, error) { return endpoint.NodeFacts{}, nil },
+		SelfCheck:  func(context.Context) hostcheck.Report { return hostcheck.Report{} }}
 	host := node.Config{StateDir: sub(statetest.DiskTemp(t), "state"), RunDir: sub(dir, "run"), Socket: "@" + dir,
 		MachineUUID: "4c4c4544-0000-1000-8000-000000000001", WitnessSource: v1alpha1.WitnessSourceNone,
 		Store: store, Kube: kc, KubeConfig: cfg, PluginDir: sub(dir, "plugin"), RegistrarDir: sub(dir, "registry"),

@@ -61,6 +61,8 @@ type Node struct {
 	Namespaces           []string                     // where relay Pods run
 	Addresses            func() ([]netip.Addr, error) // the host's IPv4 addresses
 	Metrics              []endpoint.HostListener      // this process's metrics listener, if any
+	// PortLimits reads the host's port sysctls.
+	PortLimits func() (endpoint.NodeFacts, error)
 	// Dump scans the host's network namespace: sockdiag.Read outside tests.
 	Dump func(ctx context.Context, p sockdiag.Proto) (sockdiag.Dump, error)
 	// DumpPorts scans ports first to last for a listener on bind only:
@@ -109,8 +111,10 @@ type Node struct {
 	notMine atomic.Bool                   // another machine owned the record at the last reconcile (row 3); as frozen
 
 	ranges atomic.Pointer[map[string]v1alpha1.AddressPartitionSpec] // by advertised address, as last read
-	unread atomic.Bool                                              // an Available block's is not read yet; entries sets it
-	noCRD  atomic.Bool                                              // the API server does not serve AddressPartitions
+	// unread is set by entries while an AddressPartition of an Available
+	// block, or a port sysctl, is not read.
+	unread atomic.Bool
+	noCRD  atomic.Bool // the API server does not serve AddressPartitions
 
 	unlisted atomic.Pointer[[]string] // blocks the record did not list when RetireBlocks last read it
 

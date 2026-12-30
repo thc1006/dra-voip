@@ -77,9 +77,14 @@ procedure as written.
 A node's blocks and their states, from its ResourceSlices. dra-voip-node publishes each
 block of its record as a device of the driver `dra.voip`, with a taint `dra.voip/state`
 that names the state. An Available block has no taint, or `Frozen` while its record is
-frozen, while its record does not list the block or, after a start with
-`node.addressPartitions=true`, until its AddressPartition is read. A Retired block is not
-published.
+frozen, while its record does not list the block, while the node's port sysctls cannot be
+read or, after a start with `node.addressPartitions=true`, until its AddressPartition is
+read. A Retired block is not published. Nor is an Available one with a port in the node's
+`net.ipv4.ip_local_port_range` or `net.ipv4.ip_local_reserved_ports`, or below its
+`net.ipv4.ip_unprivileged_port_start`, where a relay may not be able to bind. A
+`BlockNotPublished` Event on the Node names the block and the sysctl. dra-voip-node reads
+the sysctls in each round, so the block is published once they leave its ports free. Do not
+reserve a block's ports in `ip_local_reserved_ports`: that keeps the block out too.
 
 ```
 kubectl get resourceslices --field-selector spec.nodeName=<node> -o json |

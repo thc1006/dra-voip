@@ -380,7 +380,7 @@ func Run(ctx context.Context, n *Node, cfg Config) (err error) {
 			if why := pb.p.Unready(); why != "" || !n.unread.Load() {
 				return why
 			}
-			return "an AddressPartition not read yet"
+			return "an AddressPartition or the port sysctls not read yet"
 		}
 	}
 	if ho != nil {

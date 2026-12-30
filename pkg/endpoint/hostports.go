@@ -117,14 +117,21 @@ func (f NodeFacts) ranges() []hostRange {
 }
 
 // HostCollisions returns why block name, b, cannot be published on a node
-// with the facts f: a port of b in one of the host's ranges or below
-// UnprivilegedPortStart, where the relay cannot bind, or a localIP that is
-// not among the node's addresses.
+// with the facts f: a localIP that is not among the node's addresses, or
+// what PortCollisions returns.
 func HostCollisions(name string, b Block, f NodeFacts) []Collision {
 	var cs []Collision
 	if !slices.Contains(f.Addresses, b.LocalIP) {
 		cs = append(cs, Collision{Rule: RuleLocalIPAbsent, Subject: name, Field: "localIP", Other: "node addresses"})
 	}
+	return append(cs, PortCollisions(name, b, f)...)
+}
+
+// PortCollisions returns the ports of block name, b, that lie in one of the
+// host's ranges in f or below UnprivilegedPortStart, where the relay cannot
+// bind.
+func PortCollisions(name string, b Block, f NodeFacts) []Collision {
+	var cs []Collision
 	for _, s := range spans(b) {
 		for _, r := range f.ranges() {
 			if s.overlaps(span{first: r.First, last: r.Last}) {

@@ -347,6 +347,15 @@ func TestProbesDumpPorts(t *testing.T) {
 	}
 }
 
+// The node reads the port sysctls of its own network namespace.
+func TestProbesPortLimits(t *testing.T) {
+	var n node.Node
+	probes(&n)
+	if l, err := n.PortLimits(); err != nil || l.Ephemeral.Last == 0 {
+		t.Errorf("PortLimits() = %+v, %v, want the host's ip_local_port_range", l, err)
+	}
+}
+
 func TestClaimGetsRecorded(t *testing.T) {
 	srv := httptest.NewServer(http.NotFoundHandler())
 	defer srv.Close()

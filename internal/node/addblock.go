@@ -32,8 +32,8 @@ import (
 	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
-// errCollides says that a block collides with another one of its record or
-// with the node's metrics listener.
+// errCollides says that a block collides with another one of its record,
+// with the node's metrics listener or with the host's port sysctls.
 var errCollides = errors.New("collides")
 
 // AddBlocks makes each unretired block of n's record that state.db does
@@ -43,9 +43,10 @@ var errCollides = errors.New("collides")
 // AddressPartitions, so does a block whose ports no range in effect gives
 // to the record. A block held back for either gets a BlockNotPublished
 // Event, as does one that publishable refuses, Available or not added. A
-// block retired before it was added goes straight to Retired, clean, unless
-// the record has had another owner, which may have had the block, or an
-// unretired block would collide with it even then.
+// read that fails there gives an error and no Event. A block retired before
+// it was added goes straight to Retired, clean, unless the record has had
+// another owner, which may have had the block, or an unretired block would
+// collide with it even then.
 func (n *Node) AddBlocks(ctx context.Context) error {
 	eo, err := n.readRecord(ctx)
 	if err != nil || eo.Spec.Retired {
@@ -92,13 +93,16 @@ func (n *Node) AddBlocks(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	var errs []error
 	for _, b := range idle {
-		if err := n.publishable(b); err != nil {
+		err := n.publishable(b)
+		if keptOut(err) {
 			n.reportNotPublished(ctx, endpoint.DeviceName(b), err)
+			continue
 		}
+		errs = append(errs, err)
 	}
 	var held []endpoint.Placed
-	var errs []error
 	for _, b := range retired {
 		if err := n.relaxNew(ctx, b, true); err != nil {
 			errs = append(errs, fmt.Errorf("retire block %s, not added before: %w", endpoint.DeviceName(b), err))
@@ -111,7 +115,7 @@ func (n *Node) AddBlocks(ctx context.Context) error {
 		} else if err = n.publishable(b); err == nil {
 			err = n.addBlock(ctx, b)
 		}
-		if errors.Is(err, errCollides) || errors.Is(err, errNoRange) {
+		if keptOut(err) {
 			n.reportNotPublished(ctx, p.Name, err)
 		}
 		if err != nil {
@@ -122,11 +126,23 @@ func (n *Node) AddBlocks(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
+// keptOut reports whether err keeps its block unpublished. A read that
+// failed does not: an Available block is Frozen then.
+func keptOut(err error) bool { return errors.Is(err, errCollides) || errors.Is(err, errNoRange) }
+
 // publishable fails with errCollides when n's metrics listener takes a port
-// of b, so that no relay could bind it, and else as inRange does.
+// of b, or a port sysctl of the host keeps one from the relays, and else as
+// inRange does.
 func (n *Node) publishable(b endpoint.Block) error {
 	name := endpoint.DeviceName(b)
 	if cs := endpoint.Collisions(nil, n.Metrics, endpoint.Placed{Name: name, Block: b}); len(cs) > 0 {
+		return fmt.Errorf("block %s %w: %v", name, errCollides, cs)
+	}
+	limits, err := n.PortLimits()
+	if err != nil {
+		return fmt.Errorf("block %s: port sysctls: %w", name, err)
+	}
+	if cs := endpoint.PortCollisions(name, b, limits); len(cs) > 0 {
 		return fmt.Errorf("block %s %w: %v", name, errCollides, cs)
 	}
 	return n.inRange(b)

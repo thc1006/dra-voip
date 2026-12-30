@@ -358,6 +358,67 @@ func TestMetricsListenerHoldsBlock(t *testing.T) {
 	}
 }
 
+// linuxLimits are the port sysctls of a host that nobody configured.
+var linuxLimits = endpoint.NodeFacts{Ephemeral: endpoint.PortRange{First: 32768, Last: 60999}, UnprivilegedPortStart: 1024}
+
+// A block with a port that a sysctl of the host keeps from the relays is
+// neither published nor added, and a BlockNotPublished Event names the
+// block, the sysctl and its value. The other block is published.
+func TestPortSysctlHoldsBlock(t *testing.T) {
+	eo, b := grownEO(t, 20256)
+	added := endpoint.DeviceName(b)
+	port := func(p uint16) []endpoint.PortRange { return []endpoint.PortRange{{First: p, Last: p}} }
+	for _, c := range []struct {
+		name   string
+		limits endpoint.NodeFacts
+		held   string
+		want   string
+	}{
+		{"defaults", linuxLimits, "", ""},
+		{"new block's media", endpoint.NodeFacts{Ephemeral: endpoint.PortRange{First: 20511, Last: 25000}}, added, "media: " + added + " with ip_local_port_range 20511-25000"},
+		{"new block's relayBackend", endpoint.NodeFacts{Reserved: port(26002)}, added, "relayBackend: " + added + " with ip_local_reserved_ports 26002-26002"},
+		{"Available block's gateIngress", endpoint.NodeFacts{Reserved: port(25001)}, testBlock, "gateIngress: " + testBlock + " with ip_local_reserved_ports 25001-25001"},
+		{"Available block's media", endpoint.NodeFacts{UnprivilegedPortStart: 20001}, testBlock, "media: " + testBlock + " with ip_unprivileged_port_start 20001"},
+	} {
+		tn := newTestNode(t)
+		tn.api.eo.Spec = eo.Spec
+		tn.PortLimits = func() (endpoint.NodeFacts, error) { return c.limits, nil }
+		if err := tn.AddBlocks(t.Context()); errors.Is(err, errCollides) != (c.held == added) {
+			t.Errorf("%s: AddBlocks: %v", c.name, err)
+		}
+		var got []string
+		for _, d := range tn.publishedDevices(t) {
+			got = append(got, d.Name)
+		}
+		for _, name := range []string{testBlock, added} {
+			if slices.Contains(got, name) != (name != c.held) {
+				t.Errorf("%s: published %q, want all but %q", c.name, got, c.held)
+			}
+		}
+		events := tn.nodeEvents(t, "BlockNotPublished")
+		if (c.held != "") != (len(events) == 1) || len(events) == 1 && !strings.Contains(events[0], c.want) {
+			t.Errorf("%s: BlockNotPublished Events %q, want %q", c.name, events, c.want)
+		}
+	}
+}
+
+// An Available block is Frozen while the port sysctls cannot be read, and
+// AddBlocks returns why, without a BlockNotPublished Event.
+func TestPortSysctlsUnread(t *testing.T) {
+	tn := newTestNode(t)
+	tn.PortLimits = func() (endpoint.NodeFacts, error) { return endpoint.NodeFacts{}, errors.New("too many open files") }
+	d := tn.publishedDevices(t)
+	if len(d) != 1 || len(d[0].Taints) == 0 || d[0].Taints[0].Value != "Frozen" || !tn.unread.Load() {
+		t.Errorf("published %+v, unread %v; want one Frozen device and true", d, tn.unread.Load())
+	}
+	if err := tn.AddBlocks(t.Context()); err == nil || !strings.Contains(err.Error(), "too many open files") {
+		t.Errorf("AddBlocks: %v, want the failed read", err)
+	}
+	if got := tn.nodeEvents(t, "BlockNotPublished"); len(got) != 0 {
+		t.Errorf("BlockNotPublished Events %q for a block that is published", got)
+	}
+}
+
 // nodeEvents returns the messages of the Events with reason on tn's Node.
 func (tn *testNode) nodeEvents(t *testing.T, reason string) []string {
 	t.Helper()
