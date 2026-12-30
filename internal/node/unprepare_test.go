@@ -31,6 +31,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 	"k8s.io/dynamic-resource-allocation/kubeletplugin"
@@ -391,6 +392,19 @@ func TestReportPodsGoneListFails(t *testing.T) {
 			t.Errorf("after %v: %d lists of claims, error %v; want %d lists, an error %v", s.after, got, err, s.lists, s.failed)
 		}
 	}
+}
+
+// The list of claims lasts TAPI, not longer, while the API server does not
+// answer it.
+func TestReportPodsGoneUnanswered(t *testing.T) {
+	t.Parallel()
+	tn := newTestNode(t)
+	tn.mustPrepare(t)
+	client, err := kubernetes.NewForConfig(unanswered(t, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lastsTAPI(t, func(ctx context.Context) { _ = tn.reportPodsGone(ctx, client) })
 }
 
 // Only a core Pod of the block's Pod UID in its claim's reservedFor keeps
