@@ -276,6 +276,7 @@ func (k *g2) executor(kube executor.Kube) *executor.Executor {
 	if err := e.Fence(k.t.Context()); err != nil {
 		k.t.Fatal(err)
 	}
+	waitRTPEngine(k.t, c)
 	if err := e.Reopen(k.t.Context()); err != nil {
 		k.t.Fatal(err)
 	}
