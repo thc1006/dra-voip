@@ -17,6 +17,7 @@ limitations under the License.
 package x04
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -28,8 +29,10 @@ import (
 	"strings"
 
 	"github.com/thc1006/dra-voip/internal/journal"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g2"
+	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 )
 
@@ -45,7 +48,8 @@ const noCall = "handover.json names no call"
 // and replies.jsonl ngsend's record of the replay, with its exit status in
 // replay.exit. x04-topology and x04-order judge the handover, as in X04.
 // endpointownerships.json and labcap's capture of worker-a,
-// capture/relay-worker-a.pcap, give what the block's gates sent RTPengine.
+// capture/relay-worker-a.pcap, give what the block's gates sent RTPengine,
+// and with the bridge capture whether the replay went to the block's gate.
 // callUnaffected reads the bridge capture, steps.txt,
 // watch-relayepochs.json and watch-pods-voip-ns2.json. callHeard reads
 // what the UAs of call c recorded, with heartbeat.txt, and callGaps their
@@ -96,7 +100,7 @@ func JudgeM12(dir string) ([]g1.Observation, error) {
 		return unnamed(Order(h), errNoA)
 	}
 	return append([]g1.Observation{topology, Order(h), g1.NewObservation("m12-journal-clean", jf, jv),
-		replaySent(replayed, cut), replayRefused(replayed, cut, h.Old, h.OldEpoch), backendClean(dir, h.Block, call, h.OldEpoch, replayed),
+		replaySent(dir, h.Block, replayed, cut), replayRefused(replayed, cut, h.Old, h.OldEpoch), backendClean(dir, h.Block, call, h.OldEpoch, replayed),
 		callUnaffected(dir, h, call, replayed, cut), callHeard(dir), callGaps(dir, call)}, missed...), nil
 }
 
@@ -141,16 +145,49 @@ func notReplayed(ids []string, rs []replay) string {
 
 // replaySent judges m12-replay-sent: void unless an offer, an answer and a
 // delete each got a reply, as ngsend records a request also when its write
-// failed, and without a reply the gate was not shown tried. cut says why rs
+// failed, and without a reply the gate was not shown tried, and unless the
+// bridge capture shows each request go to block's gate from the replay row
+// on. Another gate refuses A's requests in the same words. cut says why rs
 // may not be all, as below.
-func replaySent(rs []replay, cut []string) g1.Observation {
+func replaySent(dir, block string, rs []replay, cut []string) g1.Observation {
 	voids := slices.Clone(cut)
+	if err := sentToGate(dir, block, rs); err != nil {
+		voids = append(voids, fmt.Sprintf("the replay is not shown at %s's gate: %v", block, g0a.MaskText(dir, err.Error())))
+	}
 	for _, cmd := range []string{"offer", "answer", "delete"} {
 		if !slices.ContainsFunc(rs, func(r replay) bool { return len(r.Reply) > 0 && g2.NGDict(r.Sent)["command"] == cmd }) {
 			voids = append(voids, fmt.Sprintf("replies.jsonl records no %s with a reply", cmd))
 		}
 	}
 	return g1.NewObservation("m12-replay-sent", nil, voids)
+}
+
+// sentToGate is an error unless the bridge capture shows each of rs sent to
+// block's gate from the start of the replay row on: A's first sending of
+// them came before.
+func sentToGate(dir, block string, rs []replay) error {
+	var eos v1alpha1.EndpointOwnershipList
+	if err := g2.ReadJSON(dir, "endpointownerships.json", &eos); err != nil {
+		return err
+	}
+	b, err := g2.BlockOf(eos.Items, v1alpha1.RelayEpoch{Spec: v1alpha1.RelayEpochSpec{Block: block}})
+	if err != nil {
+		return err
+	}
+	gate := fmt.Sprintf("%s:%d", b.GateIngress.BindIP, b.GateIngress.Port)
+	in, err := replayTime(dir)
+	if in.From.IsZero() {
+		return err
+	}
+	udps, _, err := capture.ReadUDP(filepath.Join(dir, "capture", "bridge.pcap"))
+	for i, r := range rs {
+		if !slices.ContainsFunc(udps, func(u capture.UDP) bool {
+			return !u.At.Before(in.From) && u.Dst.String() == gate && bytes.Equal(u.Payload, r.Sent)
+		}) {
+			return errors.Join(err, fmt.Errorf("the bridge capture has no request %d to %s", i+1, gate))
+		}
+	}
+	return nil
 }
 
 // replayRefused judges m12-refused: the gate refused each request for its

@@ -27,12 +27,14 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g3/labfake"
 	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/capture/pcaptest"
 )
 
 // writeRun writes a run directory of M12's driver with the node's event
@@ -343,10 +345,61 @@ func TestJudgeM12Replay(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			sendReplay(t, dir, 1, 0, "10.77.0.11:16560")
 			obs, err := JudgeM12(dir)
 			if err != nil || len(obs) != 9 || obs[3].Kind != "m12-replay-sent" || string(obs[3].Result) != tc.sent ||
 				obs[4].Kind != "m12-refused" || string(obs[4].Result) != tc.refused {
 				t.Errorf("JudgeM12() = %+v, %v; want m12-replay-sent %s, m12-refused %s", obs, err, tc.sent, tc.refused)
+			}
+		})
+	}
+}
+
+// sendReplay writes the bridge capture of the requests in dir's
+// replies.jsonl, sent to gate sec seconds after the replay row began but
+// for the first skip, with that row and the gates of blocks b-1 and b-2.
+func sendReplay(t *testing.T, dir string, sec float64, skip int, gate string) {
+	t.Helper()
+	rs, _ := readReplays(filepath.Join(dir, "replies.jsonl"))
+	var udps []capture.UDP
+	for _, r := range rs[min(skip, len(rs)):] {
+		u := udp(100+sec, "10.77.0.10:40000", gate)
+		u.Payload = r.Sent
+		udps = append(udps, u)
+	}
+	labfake.WriteFiles(t, map[string]string{filepath.Join(dir, "steps.txt"): at(100).Format(time.RFC3339Nano) + " row replay\n",
+		filepath.Join(dir, "capture", "bridge.pcap"): "",
+		filepath.Join(dir, "endpointownerships.json"): `{"items": [{"spec": {"blocks": [{"name": "b-1", "gateIngress": {"bindIP": "10.77.0.11", "port": 16560}},
+			{"name": "b-2", "gateIngress": {"bindIP": "10.77.0.11", "port": 16617}}]}}]}`})
+	pcaptest.WriteUDP(t, filepath.Join(dir, "capture", "bridge.pcap"), udps)
+}
+
+// TestJudgeM12Gate has each request refused as A's block's gate would, but
+// not shown to have gone there.
+func TestJudgeM12Gate(t *testing.T) {
+	for _, tc := range []struct {
+		name, gate, lack, want string
+		sec                    float64
+		skip                   int
+	}{
+		{name: "at the gate", gate: "10.77.0.11:16560", want: "holds"},
+		{name: "at the other block's gate", gate: "10.77.0.11:16617", want: "void the replay is not shown at b-1's gate"},
+		{name: "one request at no gate", gate: "10.77.0.11:16560", skip: 1, want: "void the replay is not shown at b-1's gate: the bridge capture has no request 1"},
+		{name: "before the replay row", gate: "10.77.0.11:16560", sec: -1, want: "void the replay is not shown at b-1's gate"},
+		{name: "no bridge capture", gate: "10.77.0.11:16560", lack: "capture/bridge.pcap", want: "void the replay is not shown at b-1's gate"},
+		{name: "no steps.txt", gate: "10.77.0.11:16560", lack: "steps.txt", want: "void the replay is not shown at b-1's gate"},
+		{name: "no gates", gate: "10.77.0.11:16560", lack: "endpointownerships.json", want: "void the replay is not shown at b-1's gate"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := writeRun(t, nil, callC)
+			sendReplay(t, dir, tc.sec, tc.skip, tc.gate)
+			if tc.lack != "" {
+				if err := os.Remove(filepath.Join(dir, tc.lack)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if obs, err := JudgeM12(dir); err != nil || !first(obs[3], "m12-replay-sent", tc.want) {
+				t.Errorf("JudgeM12() = %+v, %v; want m12-replay-sent %q", obs, err, tc.want)
 			}
 		})
 	}
