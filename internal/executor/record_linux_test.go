@@ -92,6 +92,10 @@ func TestSaveReplacesFile(t *testing.T) {
 	if os.SameFile(files[0], files[1]) {
 		t.Error("the second Save wrote into the first file")
 	}
+	// Executors of other charts run as other users and read it.
+	if m := files[1].Mode().Perm(); m != 0o644 {
+		t.Errorf("the record has mode %o, want 644", m)
+	}
 }
 
 func TestLoadRemovesTemporaryFile(t *testing.T) {
