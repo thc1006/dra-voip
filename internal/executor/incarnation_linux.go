@@ -138,6 +138,10 @@ func (e *Executor) Reopen(ctx context.Context) error {
 			return err
 		}
 	}
+	// Apply may refuse a set before it loads its row.
+	if err := e.loadWritten(ctx, r); err != nil {
+		return err
+	}
 	inc := r.Incarnation
 	if r, err = e.record(ctx); err != nil {
 		return err

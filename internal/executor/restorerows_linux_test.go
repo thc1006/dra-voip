@@ -42,6 +42,40 @@ func emptied(t *testing.T) (*Executor, *fakeCtl, *fakeAPI) {
 	return e, ctl, api
 }
 
+// started gives ctl the state of a Kamailio that just started.
+func started(ctl *fakeCtl) {
+	delete(ctl.tables["tok"], "boot")
+	delete(ctl.tables["tok"], "token")
+	ctl.shv["auth_ready"] = 0
+}
+
+// Kamailio opens only once it has every row written before, also those of
+// sets whose SetAuthority is refused.
+func TestReopenLoadsWritten(t *testing.T) {
+	e, ctl, api := emptied(t)
+	rec := Record{Term: 3, TermUID: "uid-1", Incarnation: "tok-1", Sets: map[int32]Applied{}}
+	for id := int32(7); id < 10; id++ {
+		row := Row{SetID: id, URL: fmt.Sprintf("udp:10.0.0.%d:2223", id), Disabled: id < 9}
+		ctl.db.rows = append(ctl.db.rows, row)
+		if id == 9 {
+			ctl.nodes = []Row{row}
+			rec.Sets[id] = serving(row.URL)
+			continue
+		}
+		rec.Sets[id] = Applied{Term: 3, Revision: 5}
+	}
+	store(t, e, rec)
+	started(ctl)
+	held := 0 // the sets of Kamailio as it opens
+	onCall(ctl, "pv.shvSet auth_ready int 1", func() { held = len(ctl.nodes) })
+	for range 3 {
+		_ = e.reconcile(t.Context())
+	}
+	if held != 3 || api.sets["set-7"].Status.ReadBack == "Matched" {
+		t.Errorf("opened with %d sets, set-7's status %+v; want 3 sets, set 7 refused", held, api.sets["set-7"].Status)
+	}
+}
+
 // The rows of the sets that Kamailio holds are written back in one tick,
 // before it is reloaded, also while the record is lost.
 func TestRestoreHeldRows(t *testing.T) {

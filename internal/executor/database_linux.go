@@ -86,6 +86,23 @@ func (e *Executor) reload(ctx context.Context, r Record) error {
 	return err
 }
 
+// loadWritten reloads Kamailio if it lacks a row written since its last
+// reload.
+func (e *Executor) loadWritten(ctx context.Context, r Record) error {
+	if e.loaded == r.Incarnation {
+		return nil
+	}
+	nodes, err := e.show(ctx)
+	if err != nil {
+		return err
+	}
+	rows, err := e.db.Rows(ctx)
+	if err != nil || !slices.ContainsFunc(rows, func(row Row) bool { return lacks(nodes, row) }) {
+		return err
+	}
+	return e.reload(ctx, r)
+}
+
 // lacks reports whether nodes, Kamailio's, have none of row.
 func lacks(nodes []node, row Row) bool {
 	return !slices.ContainsFunc(nodes, func(n node) bool { return n.SetID == row.SetID && n.URL == row.URL })
