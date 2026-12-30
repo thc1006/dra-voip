@@ -156,6 +156,9 @@ func TestUnpickedIdle(t *testing.T) {
 			if noPick := slices.Equal(j.Reasons, []runjson.Reason{"observation-requirement/input: the relay that Kamailio chose is not known"}); noPick != (j.Result == "void") {
 				t.Errorf("%s: %s is %s for %q", tc.name, j.ID, j.Result, j.Reasons)
 			}
+			if j.Result == "fail" && !strings.Contains(string(j.Reasons[0]), "; the first at ") {
+				t.Errorf("%s: %s fails for %q, which has no time", tc.name, j.ID, j.Reasons)
+			}
 		}
 		if !slices.Equal(got, tc.want) {
 			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)

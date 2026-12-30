@@ -293,25 +293,29 @@ func idleJudgments(dir string, r runjson.Run) ([]runjson.Judgment, error) {
 			rerr = errors.New(g0a.MaskText(dir, rerr.Error()))
 		}
 		n := 0
+		var first time.Time
 		for _, u := range udps {
 			for _, ua := range t.UAs {
 				if slices.Contains(uas, ua.Name) && (u.Src.Addr() == ua.IP || u.Dst.Addr() == ua.IP) {
-					n++
+					if n++; n == 1 {
+						first = u.At
+					}
 				}
 			}
 		}
 		j := runjson.Judgment{ID: runjson.ID("path-idle-" + strings.TrimPrefix(string(h.Capture), "tap-lm-")), Kind: "path", Result: "holds",
 			Evidence: []runjson.ID{h.Capture}, EvidenceFrom: &c.Start, EvidenceTo: &c.End}
 		carried := fmt.Sprintf("content/path-idle: %s saw %d datagrams of the call's UAs", h.Capture, n)
+		at := "; the first at " + first.UTC().Format(time.RFC3339Nano)
 		if n > 0 {
-			saw[len(out)] = runjson.Reason(carried)
+			saw[len(out)] = runjson.Reason(carried + at)
 		}
 		if n > 0 && (picked || named != "") {
 			j.Result = "fail"
 			if !picked {
 				carried += ", whose SDPs name " + named
 			}
-			j.Reasons = []runjson.Reason{runjson.Reason(carried)}
+			j.Reasons = []runjson.Reason{runjson.Reason(carried + at)}
 			out = append(out, j)
 			continue
 		}
