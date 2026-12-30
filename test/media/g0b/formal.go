@@ -177,7 +177,8 @@ func callChecks(dir string, r runjson.Run) []runjson.Reason {
 const callSlack = time.Second
 
 // lengthChecks names each call of the run r in dir that was shorter than
-// planned, or whose ACK or BYE cp's tap does not show.
+// planned, or whose ACK or BYE cp's tap does not show. A tap that cannot
+// be read is the one reason then.
 func lengthChecks(dir string, r runjson.Run) []runjson.Reason {
 	const key = "execution/call-length: "
 	it := itemOf(r)
@@ -186,7 +187,11 @@ func lengthChecks(dir string, r runjson.Run) []runjson.Reason {
 	if err := cmp.Or(err, ierr); err != nil {
 		return []runjson.Reason{runjson.Reason(key + g0a.MaskText(dir, err.Error()))}
 	}
-	udps := readTap(dir, filepath.Join(dir, in.Points[0].Path), in.NAT)
+	pcap := filepath.Join(dir, in.Points[0].Path)
+	if _, _, err := capture.ReadUDP(pcap); err != nil {
+		return []runjson.Reason{runjson.Reason(judge.ObservationInput.Reason(fmt.Sprintf("capture %s: %s", in.Points[0].ID, g0a.MaskText(dir, err.Error()))))}
+	}
+	udps := readTap(dir, pcap, in.NAT)
 	var out []runjson.Reason
 	for _, c := range it.calls(first) {
 		c = Answered(r, c)

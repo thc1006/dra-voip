@@ -267,7 +267,12 @@ func robustnessOutcome(o runjson.Outcome, js []judge.Judgment) runjson.Outcome {
 func outcome(r runjson.Run, res offline.Result, v lab.FinalVerdict, why []runjson.Reason) runjson.Outcome {
 	o := res.Outcome
 	facts, parts := labFacts(r, v)
-	parts = append(parts, why...)
+	for _, n := range why {
+		// The analyzer names a capture that it cannot read too.
+		if !slices.Contains(o.Reasons, n) {
+			parts = append(parts, n)
+		}
+	}
 	if !slices.ContainsFunc(res.Seen.Judgments, func(j judge.Judgment) bool { return j.Result == judge.Fail }) {
 		facts = append(facts, parts...)
 		parts = nil

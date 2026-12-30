@@ -102,6 +102,13 @@ func (s Seen) PauseMissed(it Item) bool {
 	return i >= 0 && it.Premises[i] == PremisePauseInCheck
 }
 
+// Overturned reports whether a judgment of js undoes a run of it, whatever
+// else the run showed.
+func Overturned(it Item, js []judge.Judgment) bool {
+	failure, _, _, _ := decide(it, js, nil)
+	return failure
+}
+
 // decide says how a run of it came out apart from its premises: failure
 // when a judgment undoes it, otherwise whether it holds, with seen false
 // when the declared result is missing. Outcome and Next both use it.

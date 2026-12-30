@@ -325,3 +325,37 @@ func TestStoppedBeforeCall(t *testing.T) {
 		})
 	}
 }
+
+// A run with a capture that could not be read is run again once.
+func TestNextUnreadCapture(t *testing.T) {
+	r := RunResult{NotCounted: []string{judge.ObservationInput.Reason("capture tap-ua-2: EOF")}}
+	if a := Next(itemT3NoStop, r, nil); a.Decision != Rerun || a.Category != "environment" {
+		t.Errorf("%+v, want an environment rerun", a)
+	}
+	if a := Next(itemT3NoStop, r, []runjson.RerunCategory{"environment"}); a.Decision != Uncounted {
+		t.Errorf("after a rerun: %+v, want it uncounted", a)
+	}
+}
+
+func TestOverturned(t *testing.T) {
+	fail := judge.Judgment{Kind: judge.Packets, Result: judge.Fail, Reasons: []string{"content/packets: 1 direct"}}
+	noRTCP := judge.Judgment{Kind: judge.RTCP, Result: judge.Fail, Reasons: []string{judge.ContentRTCPMissing.Reason("no RTCP")}}
+	mismatch := judge.Judgment{Kind: judge.Pass, Result: judge.Void, Reasons: []string{judge.DerivationCleanMatch.Reason("1 packet")}}
+	for _, tc := range []struct {
+		name string
+		it   Item
+		j    judge.Judgment
+		want bool
+	}{
+		{"a failure", Item{CaseID: "M20", Declared: "negative"}, fail, true},
+		{"a failure of an item declared fail", Item{CaseID: "selftest", Declared: "fail"}, fail, false},
+		{"no RTCP in M01", Item{CaseID: "M01", Declared: "pass"}, noRTCP, true},
+		{"no RTCP in M20", Item{CaseID: "M20", Declared: "negative"}, noRTCP, false},
+		{"a clean call that does not match", Item{CaseID: "M01", Declared: "pass"}, mismatch, true},
+		{"the same in M20", Item{CaseID: "M20", Declared: "negative"}, mismatch, false},
+	} {
+		if got := Overturned(tc.it, []judge.Judgment{tc.j}); got != tc.want {
+			t.Errorf("%s: Overturned() = %t, want %t", tc.name, got, tc.want)
+		}
+	}
+}
