@@ -592,6 +592,54 @@ func TestIdleJudgmentsEmptyTap(t *testing.T) {
 	}
 }
 
+// Every frame the bridge carried to or from a VM during the call is in the
+// capture of the VM's tap, or that tap missed some.
+func TestTapsLost(t *testing.T) {
+	const ua1, ua2, worker = "52:54:00:4d:00:15", "52:54:00:4d:00:16", "52:54:00:4d:00:0b"
+	at := time.Date(2026, 12, 10, 8, 1, 0, 0, time.UTC)
+	early, late := at.Add(-time.Hour), at.Add(time.Hour)
+	for _, tc := range []struct{ name, bridge, tap, want string }{
+		{"whole", framesTo(t, at, worker, ua2, ua1), framesTo(t, at, worker, ua1), ""},
+		{"more on the tap", framesTo(t, at, worker, ua2), framesTo(t, at, worker, ua1), ""},
+		{"one of two alike missing", framesTo(t, at, worker, ua1, ua1), framesTo(t, at, worker, ua1), "tap-lm-ua-1 lacks 1 frames"},
+		{"a broadcast missing", framesTo(t, at, worker, ua1, "ff:ff:ff:ff:ff:ff"), framesTo(t, at, worker, ua1), "tap-lm-ua-1 lacks 1 frames"},
+		{"from the VM missing", framesTo(t, at, ua1, worker, worker), framesTo(t, at, ua1, ua2), "tap-lm-ua-1 lacks 2 frames"},
+		{"missing before the call", framesTo(t, early, worker, ua1), framesTo(t, at, worker), ""},
+		{"missing after the BYE", framesTo(t, late, worker, ua1), framesTo(t, at, worker), ""},
+		{"no frame on the bridge", framesTo(t, at, worker), framesTo(t, at, worker, ua1), "a tap is not compared with the bridge: its capture has no frame"},
+		{"bridge not readable", "", framesTo(t, at, worker, ua1), "a tap is not compared with the bridge"},
+		{"tap not readable", framesTo(t, at, worker, ua1), "", "tap-lm-ua-1 is not compared with the bridge"},
+	} {
+		dir := formalDir(t, "", "{}", 0)
+		r := emptyTap(t, dir, tc.bridge, 1)
+		writeFile(t, filepath.Join(dir, "capture/tap-lm-ua-1.pcap"), tc.tap)
+		for i, f := range r.Files {
+			sum, _, err := g0a.HashFile(filepath.Join(dir, string(f.Path)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.Files[i].SHA256 = runjson.SHA256(sum)
+		}
+		facts, parts, err := environment(dir, r)
+		if err != nil || len(facts) > 0 || (len(parts) > 0) != (tc.want != "") || !strings.Contains(fmt.Sprint(parts), tc.want) {
+			t.Errorf("%s: environment() = %q, %q, %v; want %q", tc.name, facts, parts, err, tc.want)
+		}
+	}
+	// worker-c in worker-a's place has a tap too.
+	dir := formalDir(t, "", "{}", 0)
+	r := emptyTap(t, dir, framesTo(t, at, "52:54:00:4d:00:0d", ua2, ua2), 2)
+	r.Captures[0].ID, r.CaptureHealth[0].Capture = "tap-lm-worker-c", "tap-lm-worker-c"
+	writeFile(t, filepath.Join(dir, "capture/tap-lm-ua-1.pcap"), framesTo(t, at, "52:54:00:4d:00:0d", ua2))
+	writeFile(t, filepath.Join(dir, "capture/tap-lm-worker-c.pcap"), "")
+	if got := tapsLost(dir, r); !strings.Contains(fmt.Sprint(got), "tap-lm-worker-c lacks 1 frames") {
+		t.Errorf("tapsLost() with worker-c's tap = %q, want it to lack 1 frame", got)
+	}
+	dir = formalDir(t, "", "{}", 0)
+	if _, parts, err := environment(dir, readRun(t, dir)); err != nil || len(parts) > 0 {
+		t.Errorf("run without a bridge capture: environment() = %q, %v; want no reason", parts, err)
+	}
+}
+
 // In X01's variant second ua-d answers the call to ua-b.
 func TestIdleJudgmentsFork(t *testing.T) {
 	dir := formalDir(t, "ua-d", "{}", 0)

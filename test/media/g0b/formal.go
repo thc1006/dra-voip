@@ -46,13 +46,14 @@ import (
 // rec, the G2 record, which a run of g2.cfg needs once judged. The
 // verdict comes from them; the lab's facts, its verdict's failed parts, a
 // netem that did not hold, a missing Kamailio record, a call that run.json
-// lacks or that was cut short and a file that is not as run.json lists it
-// make a run without failures INVALID, as does a judgment that the item
-// needs and the analyzer did not make. An item that is apart is also judged
-// on its second call's preparation. In a run of M20, premises voids two
-// kinds of failures. RTCP missing on a leg counts for M01 alone, as in
-// baseline.Outcome. A run that did not start keeps its verdict, and one
-// that passed before is INVALID in run.json after an error.
+// lacks or that was cut short, a file that is not as run.json lists it and
+// a tap that lacks frames of the bridge make a run without failures
+// INVALID, as does a judgment that the item needs and the analyzer did not
+// make. An item that is apart is also judged on its second call's
+// preparation. In a run of M20, premises voids two kinds of failures. RTCP
+// missing on a leg counts for M01 alone, as in baseline.Outcome. A run that
+// did not start keeps its verdict, and one that passed before is INVALID in
+// run.json after an error.
 func JudgeFormal(dir string, o oracle.Params, path []runjson.Judgment, files []runjson.File, rec *runjson.G2) (runjson.Run, error) {
 	f, err := os.Open(filepath.Join(dir, "run.json"))
 	if err != nil {
@@ -133,8 +134,8 @@ func JudgeFormal(dir string, o oracle.Params, path []runjson.Judgment, files []r
 
 // environment is why the lab may not count r in dir: its facts, and the
 // failed parts of its verdict with a netem that did not hold, a missing
-// Kamailio record, a call that run.json lacks or that was cut short and a
-// file that is not as it lists it.
+// Kamailio record, a call that run.json lacks or that was cut short, a file
+// that is not as it lists it and a tap that lacks frames of the bridge.
 func environment(dir string, r runjson.Run) (facts, parts []runjson.Reason, err error) {
 	v, err := finalVerdict(dir)
 	if err != nil {
@@ -146,6 +147,7 @@ func environment(dir string, r runjson.Run) (facts, parts []runjson.Reason, err 
 	parts = append(parts, callChecks(dir, r)...)
 	parts = append(parts, fileChecks(dir, r.Files)...)
 	parts = append(parts, lengthChecks(dir, r)...)
+	parts = append(parts, tapsLost(dir, r)...)
 	// run.json needs this record of G0's runs alone.
 	if r.Kamailio == nil {
 		parts = append(parts, "observation-requirement/kamailio-record: run.json has no kamailio record, which comes from logs/kamailio-check.log")
@@ -413,6 +415,65 @@ func captureLost(h runjson.CaptureHealth, c runjson.Capture, n int, rerr error) 
 	return ""
 }
 
+// due reports whether a frame that the media bridge carried crosses vm's
+// tap. The low bit of the first byte marks a group address.
+func due(f capture.Frame, vm lab.VM) bool {
+	mac := lab.MediaMAC(vm)
+	return f.Dst[0]&1 == 1 || f.Dst.String() == mac || f.Src.String() == mac
+}
+
+// tapsLost names each tap capture of r in dir that lacks frames due on it
+// which the bridge's capture has from the call's start to its BYE. A hole
+// in a tap without media, as cp's, shows in nothing else.
+func tapsLost(dir string, r runjson.Run) []runjson.Reason {
+	var out []runjson.Reason
+	why := func(id string, err error) {
+		out = append(out, runjson.Reason(judge.ObservationInput.Reason(fmt.Sprintf("%s is not compared with the bridge: %s", id, g0a.MaskText(dir, err.Error())))))
+	}
+	_, path, ok := captureOf(dir, r, "bridge")
+	if !ok {
+		return nil
+	}
+	bridge, err := capture.ReadFrames(path)
+	if err == nil && len(bridge) == 0 {
+		err = errors.New("its capture has no frame")
+	}
+	if err != nil {
+		why("a tap", err)
+		return out
+	}
+	l := runLab(dir)
+	for _, h := range r.CaptureHealth {
+		vm, err := l.VM(strings.TrimPrefix(string(h.Capture), "tap-lm-"))
+		_, path, ok := captureOf(dir, r, h.Capture)
+		if err != nil || !ok || h.Stop.IntervalEnd == nil {
+			continue
+		}
+		frames, err := capture.ReadFrames(path)
+		if err != nil {
+			why(string(h.Capture), err)
+			continue
+		}
+		has := map[string]int{}
+		for _, f := range frames {
+			has[string(f.Data)]++
+		}
+		n := 0
+		for _, f := range bridge {
+			if !due(f, vm) || f.At.Before(h.Ready.CallStartAt) || f.At.After(*h.Stop.IntervalEnd) {
+				continue
+			}
+			if has[string(f.Data)]--; has[string(f.Data)] < 0 {
+				n++
+			}
+		}
+		if n > 0 {
+			out = append(out, runjson.Reason(judge.ObservationInput.Reason(fmt.Sprintf("%s lacks %d frames that the bridge carried", h.Capture, n))))
+		}
+	}
+	return out
+}
+
 // emptyLost says how the tap capture c of r in dir, which holds no frame,
 // may have missed one, or returns "". A frame to a group address goes to
 // every tap of the media bridge, and one to or from a VM crosses its tap.
@@ -440,11 +501,8 @@ func emptyLost(dir string, r runjson.Run, c runjson.Capture) string {
 	if len(frames) == 0 {
 		return "is empty and so is the bridge capture, which had the call"
 	}
-	mac := lab.MediaMAC(vm)
 	for _, f := range frames {
-		// The low bit of the first byte marks a group address.
-		due := f.Dst[0]&1 == 1 || f.Dst.String() == mac || f.Src.String() == mac
-		if due && !f.At.Before(c.Start) && !f.At.After(*c.Stop.At) {
+		if due(f, vm) && !f.At.Before(c.Start) && !f.At.After(*c.Stop.At) {
 			return fmt.Sprintf("is empty, but the bridge carried a frame from %s to %s at %s", f.Src, f.Dst, f.At.UTC().Format(time.RFC3339Nano))
 		}
 	}
