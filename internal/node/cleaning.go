@@ -89,25 +89,28 @@ func (n *Node) relayEnded(ctx context.Context, epoch ids.EpochID) error {
 	var e state.Epoch
 	var b state.BlockRecord
 	var forced bool
+	unstored := ""
 	err := n.Ledger.update(ctx, func(tx *ledgerTx) (err error) {
 		if e, _, err = tx.tx.Epoch(n.Record, epoch); err != nil {
 			return err
 		}
-		if b, _, err = tx.tx.Block(n.Record, e.Block); err != nil || b.Epoch != epoch || b.State != "Quarantined" {
+		if b, _, err = tx.tx.Block(n.Record, e.Block); err != nil || b.Epoch != epoch {
 			return err
 		}
-		forced, err = n.forced(tx, epoch)
+		// Read with the state: an isolation stores and drops it.
+		n.mu.Lock()
+		unstored = n.unstored[e.Block]
+		n.mu.Unlock()
+		if b.State == "Quarantined" {
+			forced, err = n.forced(tx, epoch)
+		}
 		return err
 	})
 	if err != nil {
 		return err
 	}
-	unstored := ""
 	n.mu.Lock()
 	conflict := n.conflicts[epoch]
-	if b.Epoch == epoch {
-		unstored = n.unstored[e.Block]
-	}
 	n.mu.Unlock()
 	// A report written before the end makes it planned, whatever the exit
 	// code (design L287), unless another report or the journal contradicted it.

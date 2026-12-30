@@ -24,6 +24,7 @@ import (
 	"net"
 	"net/netip"
 	"os/exec"
+	"slices"
 	"syscall"
 	"testing"
 	"testing/synctest"
@@ -32,6 +33,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/thc1006/dra-voip/internal/ids"
+	"github.com/thc1006/dra-voip/internal/proc"
 	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/sockdiag"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
@@ -128,6 +130,42 @@ func TestIsolateKillsWhateverCommit(t *testing.T) {
 		if st, ok := relay.ProcessState.Sys().(syscall.WaitStatus); !ok || st.Signal() != syscall.SIGKILL {
 			t.Errorf("row %d: relay ended with %v, want SIGKILL", row, err)
 		}
+	}
+}
+
+// An isolation also stores the quarantine of a block that was not stored,
+// as an event of its own, once its commit works. A forced stop stored so
+// still ends the relay's epoch.
+func TestIsolateStoresKeptReason(t *testing.T) {
+	tn, relay := startedRelay(t)
+	epoch, gen := tn.block(t).Epoch, tn.localGen(t)
+	tn.Ledger.frozen = time.Now().Add(time.Hour)
+	if err := tn.quarantine(t.Context(), testBlock, "Starting", "ForcedStop"); !errors.Is(err, reconcile.ErrRetry) {
+		t.Fatalf("quarantine: %v, want ErrRetry", err)
+	}
+	checkKilled(t, relay)
+	blocks, err := allBlocks(&tn.api.eo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tn.isolate(t.Context(), &tn.api.eo, blocks, 10); !errors.Is(err, reconcile.ErrRetry) || tn.unstored[testBlock] != "ForcedStop" {
+		t.Errorf("isolation while commits fail: %v, reason kept %q; want ErrRetry, ForcedStop", err, tn.unstored[testBlock])
+	}
+	tn.Ledger.frozen = time.Time{}
+	if err := tn.isolate(t.Context(), &tn.api.eo, blocks, 10); err != nil || len(tn.unstored) != 0 || tn.localGen(t) != gen {
+		t.Errorf("isolation: %v, reasons kept %v, gen %d; want none and gen %d", err, tn.unstored, tn.localGen(t), gen)
+	}
+	var got []string
+	for _, bq := range tn.bqs.objs {
+		got = append(got, bq.Spec.Reason+" from "+bq.Spec.BlockState)
+	}
+	slices.Sort(got)
+	if want := []string{"DuplicateIdentity from Starting", "ForcedStop from Starting"}; !slices.Equal(got, want) {
+		t.Errorf("BlockQuarantines %q, want %q", got, want)
+	}
+	tn.Alive = func(proc.Identity) (bool, error) { return false, nil }
+	if err := tn.WatchEpochs(t.Context()); err != nil || tn.ended(t, epoch) != "ForcedStop" {
+		t.Errorf("%v, end %s; want ForcedStop", err, tn.ended(t, epoch))
 	}
 }
 

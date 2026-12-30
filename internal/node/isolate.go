@@ -19,6 +19,7 @@ limitations under the License.
 package node
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -73,13 +74,14 @@ func onlyUnread(err error) bool {
 // L428 to L432), and part of row 7: the local state is not to be trusted,
 // so each block of blocks moves to Quarantined in state.db only, nothing
 // synced, with a BlockQuarantine each, and each relay on them is killed,
-// whatever the commit returns. A record or block state.db does not hold is
-// added, Quarantined. A Retired block keeps its state, and one that only
-// eo's status lists is added so.
+// whatever the commit returns. A quarantine of the block that was not
+// stored is stored with it, as an event of its own. A record or block
+// state.db does not hold is added, Quarantined. A Retired block keeps its
+// state, and one that only eo's status lists is added so.
 func (n *Node) isolate(ctx context.Context, eo *v1alpha1.EndpointOwnership, blocks []endpoint.Block, row int) error {
 	incarnation := eo.Spec.Owners[len(eo.Spec.Owners)-1].Incarnation
 	var events []ids.EventID
-	var moved []state.Event
+	var moved []string // the blocks, whose records were from
 	var from []state.BlockRecord
 	var at int64
 	err := n.Ledger.update(ctx, func(tx *ledgerTx) error {
@@ -138,29 +140,43 @@ func (n *Node) isolate(ctx context.Context, eo *v1alpha1.EndpointOwnership, bloc
 			default:
 				continue
 			}
-			var event ids.EventID
-			rand.Read(event[:])
-			e := state.Event{Block: name, Reason: isolated[row], BlockState: b.State, Epoch: b.Epoch, ObservedAt: time.Now().UnixNano()}
-			if err == nil {
-				err = tx.tx.AddEvent(n.Record, event, e)
-			}
 			if err != nil {
 				return err
 			}
-			events, moved, from = append(events, event), append(moved, e), append(from, before)
+			n.mu.Lock()
+			kept := n.unstored[name]
+			n.mu.Unlock()
+			// The row's event is the last one, whose reason the metrics show.
+			for _, reason := range slices.Compact([]string{cmp.Or(kept, isolated[row]), isolated[row]}) {
+				var event ids.EventID
+				rand.Read(event[:])
+				e := state.Event{Block: name, Reason: reason, BlockState: b.State, Epoch: b.Epoch, ObservedAt: time.Now().UnixNano()}
+				if err := tx.tx.AddEvent(n.Record, event, e); err != nil {
+					return err
+				}
+				events = append(events, event)
+			}
+			moved, from = append(moved, name), append(from, before)
 		}
 		return nil
 	})
 	if err != nil {
 		return errors.Join(err, n.killHolders(ctx, blocks))
 	}
+	n.mu.Lock()
+	for _, block := range moved {
+		delete(n.unstored, block)
+	}
+	n.mu.Unlock()
 	for _, b := range from {
 		n.observeStateTime(b, "Quarantined", at)
 	}
 	errs := []error{n.killHolders(ctx, blocks)}
-	for i, e := range moved {
-		_ = n.Events.Record("block-state", map[string]string{"block": e.Block, "from": from[i].State, "to": "Quarantined"})
-		errs = append(errs, n.blockQuarantine(ctx, events[i]))
+	for i, block := range moved {
+		_ = n.Events.Record("block-state", map[string]string{"block": block, "from": from[i].State, "to": "Quarantined"})
+	}
+	for _, event := range events {
+		errs = append(errs, n.blockQuarantine(ctx, event))
 	}
 	return errors.Join(errs...)
 }
