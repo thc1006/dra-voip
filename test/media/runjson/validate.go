@@ -759,6 +759,12 @@ func (c *checker) reruns(r *Run) {
 // media reports whether r is a media run, one with UAs.
 func (r *Run) media() bool { return len(r.UAs) > 0 }
 
+// Uncalled reports whether r is INVALID and has no UAs, so that there is no
+// call to judge.
+func (r *Run) Uncalled() bool {
+	return !r.media() && r.Verdict != nil && r.Verdict.Value == "INVALID"
+}
+
 // passes reports whether r is a smoke run whose run check is ok, a PASS
 // or an outcome that holds.
 func (r *Run) passes() bool {

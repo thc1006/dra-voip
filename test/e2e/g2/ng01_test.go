@@ -456,6 +456,7 @@ func ng01Run() (runjson.Run, []v1alpha1.EndpointOwnership) {
 	}
 	bridge := m15Run(runjson.Verdict{}, lab5aFrames)
 	r.Captures, r.CaptureHealth = append(r.Captures, bridge.Captures...), append(r.CaptureHealth, bridge.CaptureHealth...)
+	r.UAs = bridge.UAs
 	return r, eos
 }
 

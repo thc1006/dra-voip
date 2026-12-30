@@ -52,15 +52,15 @@ var m21Kept = []runjson.ID{"path-offered", "path-relay-log", "path-in-block-ua-a
 // inventory and the cluster's allocation, and the judgments of m21Kept and
 // G0's oracle, with the verdict mediag2.Derived gives. M21 keeps r's
 // path-kamailio-guards too unless it holds. Its seed controls the
-// inventory once m21-seeded holds. A run that did not start keeps r's
-// verdict.
+// inventory once m21-seeded holds. A run that did not start or has
+// no UAs keeps r's verdict.
 func M21(dir, call string, r runjson.Run) (runjson.Run, error) {
 	if r.CaseID != "M01" || r.Purpose != "formal" || r.Verdict == nil {
 		return runjson.Run{}, fmt.Errorf("run %s is not a judged formal run of M01", r.RunID)
 	}
 	m := r
 	m.CaseID, m.Variant, m.Judgments = "M21", "", nil
-	if len(r.NotStarted) > 0 {
+	if len(r.NotStarted) > 0 || r.Uncalled() {
 		return m, nil
 	}
 	var eos v1alpha1.EndpointOwnershipList

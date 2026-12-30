@@ -407,6 +407,10 @@ func formal(dir, call string) (runjson.Run, error) {
 		r.Verdict = v
 		return r, nil
 	}
+	// Nor one without UAs: its verdict names the step that failed.
+	if r.Uncalled() {
+		return r, nil
+	}
 	if err := offline.Unhold(call, r); err != nil {
 		return runjson.Run{}, err
 	}
@@ -560,7 +564,7 @@ func unholdDerived(dir string) error {
 // not hold or g2.cfg was not read back, as the failure that r's verdict
 // names may be M01's alone.
 func writeDerived(dir, call string, r runjson.Run) error {
-	if len(r.NotStarted) == 0 {
+	if len(r.NotStarted) == 0 && !r.Uncalled() {
 		why, err := environmentOf(call, r)
 		if err != nil {
 			return err

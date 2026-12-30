@@ -1512,7 +1512,9 @@ func TestWriteRunJSONJudgesUnobserved(t *testing.T) {
 func TestEvidenceFormal(t *testing.T) {
 	s, d, rc := evidenceRun(t)
 	plan, oracle := strings.Repeat("a", 64), strings.Repeat("b", 64)
-	s.Item = &Item{Item: baseline.Item{CaseID: "M01", Declared: "pass"}, Purpose: "formal", Series: 1, Attempt: 2, PlanSHA256: plan, OracleSHA256: oracle}
+	s.Item = &Item{Item: baseline.Item{CaseID: "M01", Declared: "pass"}, Purpose: "formal", Series: 1, Attempt: 2, PlanSHA256: plan, OracleSHA256: oracle,
+		Netem: &lab.Netem{DelayMs: 150, JitterMs: 70}}
+	s.CallEnd = s.End
 	r, err := Evidence(s, d, rc, evidenceCall)
 	if err != nil {
 		t.Fatal(err)

@@ -19,6 +19,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"io/fs"
@@ -234,6 +235,41 @@ func TestJudgeFormalUnprepared(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	if code := run(t.Context(), []string{"judge", "-formal", dir}, &stdout, &stderr); code != 1 || !strings.HasPrefix(stdout.String(), "path: INVALID\nexecution/premise: the run ended after try 1 of the second call") {
 		t.Errorf("run = %d, stdout %q, stderr %q", code, stdout.String(), stderr.String())
+	}
+}
+
+// A formal run whose call left no UAs keeps its verdict, which names the
+// step that failed.
+func TestJudgeFormalNoUAs(t *testing.T) {
+	b, err := os.ReadFile("../../../../media/runjson/testdata/lab-formal.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var r map[string]any
+	if err := json.Unmarshal(b, &r); err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{"uas", "oracleSHA256", "directions", "judgments"} {
+		delete(r, field)
+	}
+	r["resolved"] = map[string]any{"callIDs": []string{}, "relayPorts": []string{}}
+	r["events"].(map[string]any)["calls"] = 0
+	r["verdict"] = map[string]any{"value": "INVALID", "cause": "environment", "reasons": []string{"execution/premise: call: no relay"}}
+	if b, err = json.Marshal(r); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := errors.Join(os.MkdirAll(filepath.Join(dir, "call"), 0o755), os.WriteFile(filepath.Join(dir, "call", "run.json"), b, 0o644)); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	if code := run(t.Context(), []string{"judge", "-formal", dir}, &stdout, &stderr); code != 1 || !strings.HasPrefix(stdout.String(), "path: INVALID\nexecution/premise: call: no relay") {
+		t.Errorf("run = %d, stdout %q, stderr %q", code, stdout.String(), stderr.String())
+	}
+	for _, sub := range []string{"m02", "m15", "m21", "ng01"} {
+		if v := readRun(t, filepath.Join(dir, sub)).Verdict; v.Value != "INVALID" || v.Reasons[0] != "execution/premise: call: no relay" {
+			t.Errorf("%s: verdict %+v, want that of the run", sub, v)
+		}
 	}
 }
 

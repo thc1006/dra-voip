@@ -47,9 +47,13 @@ type formalOps struct {
 	gatedOps
 	bridge bool // the bridge captured, but no call shows there either
 	tries  int  // of the second call, all on the first's relay, if the call fails
+	fails  bool // the first call got no relay
 }
 
 func (o formalOps) call(ctx context.Context, rc RunContext, c g0a.Call, ended <-chan struct{}, redo again) (time.Time, error) {
+	if o.fails {
+		return time.Time{}, errors.New("no relay took the first call")
+	}
 	if o.tries == 0 {
 		return o.fakeOps.call(ctx, rc, c, ended, redo)
 	}
@@ -161,18 +165,20 @@ func lossOf() runjson.DirectionLoss {
 }
 
 // A fake formal run over the G2 path writes a run.json that Encode takes,
-// also when no call shows at the bridge either, or when M20's second call
-// got no relay of its own.
+// also when no call shows at the bridge either, when M20's second call got
+// no relay of its own, or when the first call failed.
 func TestRunM01FormalG2RunJSON(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		bridge bool // an empty bridge capture, which RecordBridgeCalls judges
 		tries  int  // of the second call
+		fails  bool
 		health []string
 	}{
-		{"no call at Kamailio's tap", false, 0, []string{"relay-worker-a ng-backend ready false", "relay-worker-b ng-backend ready false"}},
-		{"no call at the bridge", true, 0, []string{"bridge  ready false", "relay-worker-a ng-backend ready false", "relay-worker-b ng-backend ready false"}},
-		{"no relay of its own", true, 8, []string{"bridge  ready false", "relay-worker-a ng-backend ready false", "relay-worker-b ng-backend ready false"}},
+		{"no call at Kamailio's tap", false, 0, false, []string{"relay-worker-a ng-backend ready false", "relay-worker-b ng-backend ready false"}},
+		{"no call at the bridge", true, 0, false, []string{"bridge  ready false", "relay-worker-a ng-backend ready false", "relay-worker-b ng-backend ready false"}},
+		{"no relay of its own", true, 8, false, []string{"bridge  ready false", "relay-worker-a ng-backend ready false", "relay-worker-b ng-backend ready false"}},
+		{"no relay for the first call", true, 0, true, []string{"bridge  ready false", "relay-worker-a ng-backend ready false", "relay-worker-b ng-backend ready false"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			oldRules, oldLoaded := checkModules, checkLoaded
@@ -202,7 +208,7 @@ func TestRunM01FormalG2RunJSON(t *testing.T) {
 					Last: clock.Tracking{RefID: "0A4E0001", Leap: "Normal", Skew: 1.5, SystemTime: 0.0002}}
 				g.VMs[vm] = f
 			}
-			o := formalOps{gatedOps: gatedOps{fakeOps: &fakeOps{t: t, t0: s.Start}, d: d, gates: g}, bridge: tc.bridge, tries: tc.tries}
+			o := formalOps{gatedOps: gatedOps{fakeOps: &fakeOps{t: t, t0: s.Start}, d: d, gates: g}, bridge: tc.bridge, tries: tc.tries, fails: tc.fails}
 			if !tc.bridge {
 				var calls []string
 				fakeBridgeCalls(t, &calls)
@@ -223,6 +229,9 @@ func TestRunM01FormalG2RunJSON(t *testing.T) {
 			if tc.tries > 0 {
 				rc.Item.CaseID, rc.Item.Variant = "M20", "stop-relay"
 				uas, why = 0, "each of 8 tries of the second"
+			}
+			if tc.fails {
+				uas, why = 0, "call: no relay took the first call"
 			}
 			if _, err := runM01(t.Context(), o, d, rc, evidenceCall); err != nil {
 				t.Fatal(err)
