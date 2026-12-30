@@ -659,9 +659,10 @@ func (g *epochGate) reserve(cmd, call string) error {
 // knows of its call-id and via-branch b; it returns nil for a request to
 // send. RTPengine gets one delete per call-id, none for a call no offer
 // reached, and after it no offer or answer: those would bring the call
-// back. An answer or query for a call-id the epoch never saw means the
-// gate lost its state. After the seal, only a delete of a call that is not
-// open is answered.
+// back. An answer or query for a call-id the epoch never saw, or has
+// forgotten, means the gate lost its state: Kamailio sends one only after an
+// accepted offer. After the seal, only a delete of a call that is not open
+// is answered.
 func (g *epochGate) screen(cmd, call, b string) (any, error) {
 	c := g.calls[call]
 	switch {
