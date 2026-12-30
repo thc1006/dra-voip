@@ -194,6 +194,7 @@ func Judge(dir string) (Result, []string) {
 		Check{"m04-journal", void(errors.Join(r.Cut, r.HolderCut, j3Cut))},
 		Check{"m04-cfg-reads", cfgReads(dir)},
 		check("m04-available", placed, avErr, func() error { return available }),
+		check("m04-relay-3", placed, nil, func() error { return tookOffers(dir, j3) }),
 		check("m04-new-call", placed, nil, func() error {
 			return cmp.Or(NewCall(calls, r.listens(), relay3, errors.Join(r3err, aerr), Served{j3, j3Cut, block2}, served...), lostCall)
 		}))
