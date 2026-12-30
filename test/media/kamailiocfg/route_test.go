@@ -1337,18 +1337,24 @@ func TestG2AnswerFails(t *testing.T) {
 	wantDelete(t, k.deletes(), "answer-fails", 1)
 }
 
-// settledLog is logLines of a log that has all Kamailio wrote before the
-// call: it waits for a line that it writes to the same stderr.
+// settledLog is logLines after settleLog.
 func (k *g2) settledLog(want ...string) string {
+	k.t.Helper()
+	k.settleLog()
+	return k.logLines(want...)
+}
+
+// settleLog waits until the container's log has all Kamailio wrote before
+// the call: it waits for a line that it writes to the same stderr.
+func (k *g2) settleLog() {
 	k.t.Helper()
 	mark := fmt.Sprintf("end of log %d\n", time.Now().UnixNano())
 	if err := k.rt.Exec(k.t.Context(), k.name, "sh", "-c", `printf %s "$1" >/proc/1/fd/2`, "sh", mark); err != nil {
-		k.t.Fatalf("%v\nKamailio logged:\n%s", err, k.logLines(want...))
+		k.t.Fatalf("%v\nKamailio logged:\n%s", err, k.logLines("G2-", "ERROR"))
 	}
 	if err := g0a.WaitLog(k.t.Context(), k.rt, k.name, mark, time.Minute); err != nil {
 		k.t.Fatal(err)
 	}
-	return k.logLines(want...)
 }
 
 // logLines returns the lines of Kamailio's log that hold any of want.
