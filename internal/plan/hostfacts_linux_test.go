@@ -264,6 +264,51 @@ func TestCollectRuntime(t *testing.T) {
 	}
 }
 
+// The level comes from the configuration that the kube-apiserver's flag
+// names, in the process's own root, or from the plugin's own file.
+func TestPodSecurityDefault(t *testing.T) {
+	old := procDir
+	t.Cleanup(func() { procDir = old })
+	const head = "kind: AdmissionConfiguration\nplugins:\n- name: EventRateLimit\n  path: other.yaml\n"
+	inline := head + "- name: PodSecurity\n  configuration: {defaults: {enforce: baseline, audit: restricted}}\n"
+	for _, c := range []struct {
+		name, cmdline string
+		files         map[string]string
+		want          string
+		fails         bool
+	}{
+		{"inline", "kube-apiserver\x00--admission-control-config-file=/etc/ac.yaml\x00", map[string]string{"etc/ac.yaml": inline}, "baseline", false},
+		{"two arguments", "/usr/local/bin/kube-apiserver\x00--admission-control-config-file\x00/etc/ac.yaml\x00", map[string]string{"etc/ac.yaml": inline}, "baseline", false},
+		{"own file", "kube-apiserver\x00--admission-control-config-file=/etc/ac.yaml\x00",
+			map[string]string{"etc/ac.yaml": head + "- name: PodSecurity\n  path: ps.yaml\n", "etc/ps.yaml": "defaults: {enforce: restricted}\n"}, "restricted", false},
+		{"no default", "kube-apiserver\x00--admission-control-config-file=/etc/ac.yaml\x00",
+			map[string]string{"etc/ac.yaml": head + "- name: PodSecurity\n  configuration: {defaults: {warn: baseline}}\n"}, "privileged", false},
+		{"no PodSecurity", "kube-apiserver\x00--admission-control-config-file=/etc/ac.yaml\x00", map[string]string{"etc/ac.yaml": head}, "privileged", false},
+		{"plugin off", "kube-apiserver\x00--admission-control-config-file=/etc/ac.yaml\x00--disable-admission-plugins=DefaultStorageClass,PodSecurity\x00",
+			map[string]string{"etc/ac.yaml": inline}, "privileged", false},
+		{"other plugin off", "kube-apiserver\x00--disable-admission-plugins\x00DefaultStorageClass\x00--admission-control-config-file=/etc/ac.yaml\x00",
+			map[string]string{"etc/ac.yaml": inline}, "baseline", false},
+		{"no flag", "kube-apiserver\x00--v=2\x00", nil, "privileged", false},
+		{"no file", "kube-apiserver\x00--admission-control-config-file=/etc/ac.yaml\x00", nil, "", true},
+		{"no kube-apiserver", "kubelet\x00--v=2\x00", nil, "", true},
+	} {
+		procDir = t.TempDir()
+		files := map[string]string{"1/cmdline": "systemd\x00", "42/cmdline": c.cmdline}
+		for name, body := range c.files {
+			files["42/root/"+name] = body
+		}
+		for name, body := range files {
+			p := filepath.Join(procDir, name)
+			if err := errors.Join(os.MkdirAll(filepath.Dir(p), 0o700), os.WriteFile(p, []byte(body), 0o600)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got, err := podSecurityDefault(); got != c.want || (err != nil) != c.fails {
+			t.Errorf("%s: %q, %v, want %q", c.name, got, err, c.want)
+		}
+	}
+}
+
 func TestOurSpecsSkipsOurDirectory(t *testing.T) {
 	ours, other := t.TempDir(), t.TempDir()
 	for _, d := range []string{ours, other} {
