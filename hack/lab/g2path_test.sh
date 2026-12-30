@@ -523,23 +523,28 @@ DEMO_SEED=42 G0RUN_VARIANT='-case M01-DTLS -purpose formal' g2path "$T/stage" "$
 [[ $(cat "$T/helm.args") == *" --set kamailio.dtls=true" && $(cat "$T/helm.args") != *kamailio.srtp* ]] || fail "M01-DTLS: helm $(cat "$T/helm.args")"
 [[ $(cat "$T/judge.args") == "judge $T/dtls" ]] || fail "M01-DTLS: path $(cat "$T/judge.args")"
 grep -q -e rollback -e codecChange "$T/helm.args" && fail "M01-DTLS: helm $(cat "$T/helm.args")"
-# M19's dtls needs a lab build with RTPengine 26.3, which its relays then run.
-: >"$T/ssh.log"
-for images in "" '{"images": [{"name": "rtpengine", "ref": "localhost/dra-voip/rtpengine:mr26.0.1.33"}]}'; do
-  echo "$images" >"$T/state/builds/b1/images.json"
-  DEMO_SEED=43 G0RUN_VARIANT='-case M19 -variant dtls -purpose formal' g2path "$T/stage" "$T/m19-none"
-  if ((rc != 1)) || ! grep -q 'the lab build has no rtpengine-26.3' "$T/out" || [[ -s $T/ssh.log || -e $T/m19-none/revert.txt ]]; then
-    fail "M19 without RTPengine 26.3: exit $rc, $(tail -5 "$T/out")"
-  fi
+# The dtls of M19 and of NG15 needs a lab build with RTPengine 26.3, which its
+# relays then run.
+seed=43
+for id in M19 NG15; do
+  : >"$T/ssh.log"
+  for images in "" '{"images": [{"name": "rtpengine", "ref": "localhost/dra-voip/rtpengine:mr26.0.1.33"}]}'; do
+    echo "$images" >"$T/state/builds/b1/images.json"
+    DEMO_SEED=$seed G0RUN_VARIANT="-case $id -variant dtls -purpose formal" g2path "$T/stage" "$T/$id-none"
+    if ((rc != 1)) || ! grep -q 'the lab build has no rtpengine-26.3' "$T/out" || [[ -s $T/ssh.log || -e $T/$id-none/revert.txt ]]; then
+      fail "$id without RTPengine 26.3: exit $rc, $(tail -5 "$T/out")"
+    fi
+  done
+  echo '{"images": [{"name": "rtpengine", "ref": "localhost/dra-voip/rtpengine:mr26.0.1.33"}, {"name": "rtpengine-26.3", "ref": "localhost/dra-voip/rtpengine-26.3:t"}]}' \
+    >"$T/state/builds/b1/images.json"
+  : >"$T/helm.args"
+  DEMO_SEED=$((seed + 1)) G0RUN_VARIANT="-case $id -variant dtls -purpose formal" g2path "$T/stage" "$T/$id"
+  ((rc == 0)) || fail "$id: exit $rc, $(tail -5 "$T/out")"
+  [[ $(cat "$T/helm.args") == *"relay.rtpengineImage=localhost/dra-voip/rtpengine-26.3@sha256:0123 "*" --set kamailio.dtls=true --set kamailio.rollback=true --set kamailio.codecChange=true" ]] ||
+    fail "$id: helm $(cat "$T/helm.args")"
+  [[ $(cat "$T/judge.args") == "judge $T/$id" ]] || fail "$id: path $(cat "$T/judge.args")"
+  ((seed += 2))
 done
-echo '{"images": [{"name": "rtpengine", "ref": "localhost/dra-voip/rtpengine:mr26.0.1.33"}, {"name": "rtpengine-26.3", "ref": "localhost/dra-voip/rtpengine-26.3:t"}]}' \
-  >"$T/state/builds/b1/images.json"
-: >"$T/helm.args"
-DEMO_SEED=44 G0RUN_VARIANT='-case M19 -variant dtls -purpose formal' g2path "$T/stage" "$T/m19"
-((rc == 0)) || fail "M19: exit $rc, $(tail -5 "$T/out")"
-[[ $(cat "$T/helm.args") == *"relay.rtpengineImage=localhost/dra-voip/rtpengine-26.3@sha256:0123 "*" --set kamailio.dtls=true --set kamailio.rollback=true --set kamailio.codecChange=true" ]] ||
-  fail "M19: helm $(cat "$T/helm.args")"
-[[ $(cat "$T/judge.args") == "judge $T/m19" ]] || fail "M19: path $(cat "$T/judge.args")"
 # The flags in the other forms that g0run takes.
 for w in "-case=M15-P2 -variant=update -purpose=formal|updateRefresh|judge -refreshed" \
   "--purpose=formal --variant second --case  X01|fork|judge -callee ua-d" \
