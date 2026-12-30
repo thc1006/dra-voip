@@ -65,6 +65,9 @@ type hungEvents struct {
 }
 
 func (e hungEvents) Create(ctx context.Context, ev *corev1.Event, opts metav1.CreateOptions) (*corev1.Event, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err // the fake clientset ignores ctx
+	}
 	ev, err := e.EventInterface.Create(ctx, ev, opts)
 	if e.c.HangEvents.Load() {
 		<-ctx.Done()
