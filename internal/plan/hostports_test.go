@@ -78,23 +78,6 @@ func TestParsePorts(t *testing.T) {
 	}
 }
 
-func TestHostSysctls(t *testing.T) {
-	f := HostFacts{PortRange: "32768\t60999", ReservedPorts: "9440,30000-30010", UnprivilegedPortStart: "1024"}
-	nf, err := nodeFacts(f)
-	if err != nil || fmt.Sprint(nf.Ephemeral, nf.Reserved, nf.UnprivilegedPortStart) != "{32768 60999} [{9440 9440} {30000 30010}] 1024" {
-		t.Errorf("%+v, %v", nf, err)
-	}
-	for _, bad := range []HostFacts{
-		{PortRange: "32768", UnprivilegedPortStart: "1024"},
-		{PortRange: "1 2", ReservedPorts: "9440-", UnprivilegedPortStart: "1024"},
-		{PortRange: "1 2", UnprivilegedPortStart: "65536"},
-	} {
-		if _, err := nodeFacts(bad); err == nil {
-			t.Errorf("%+v parsed", bad)
-		}
-	}
-}
-
 // record is lab.IP with one block, owned by node.
 func record(node, ip string) v1alpha1.EndpointOwnership {
 	l := func(tr, bind string, port int32) v1alpha1.ListenerSpec {

@@ -17,9 +17,12 @@ limitations under the License.
 package endpoint
 
 import (
+	"errors"
 	"fmt"
 	"net/netip"
 	"slices"
+	"strconv"
+	"strings"
 )
 
 const (
@@ -31,6 +34,25 @@ const (
 
 // PortRange is the ports First to Last.
 type PortRange struct{ First, Last uint16 }
+
+// ParsePortRange parses a port, FIRST-LAST or FIRST+COUNT.
+func ParsePortRange(s string) (PortRange, error) {
+	a, b, sep := s, s, ""
+	for _, c := range []string{"-", "+"} {
+		if x, y, ok := strings.Cut(s, c); ok {
+			a, b, sep = x, y, c
+		}
+	}
+	first, err1 := strconv.ParseUint(strings.TrimSpace(a), 10, 16)
+	last, err2 := strconv.ParseUint(strings.TrimSpace(b), 10, 16)
+	if sep == "+" && err2 == nil {
+		last += first - 1
+	}
+	if err := errors.Join(err1, err2); err != nil || last < first || last > 65535 {
+		return PortRange{}, fmt.Errorf("bad port range %q", s)
+	}
+	return PortRange{First: uint16(first), Last: uint16(last)}, nil
+}
 
 // DefaultNodePortRange is the default of kube-apiserver's
 // --service-node-port-range.
@@ -46,6 +68,34 @@ type NodeFacts struct {
 	UnprivilegedPortStart uint16      // net.ipv4.ip_unprivileged_port_start
 	Addresses             []netip.Addr
 	Metrics               []HostListener
+}
+
+// ParsePortSysctls returns the facts that net.ipv4's ip_local_port_range,
+// ip_local_reserved_ports and ip_unprivileged_port_start give, as /proc/sys
+// prints them.
+func ParsePortSysctls(local, reserved, unprivileged string) (NodeFacts, error) {
+	var f NodeFacts
+	first, last, _ := strings.Cut(strings.Join(strings.Fields(local), "-"), "-")
+	var err error
+	if f.Ephemeral, err = ParsePortRange(first + "-" + last); err != nil {
+		return f, fmt.Errorf("ip_local_port_range: %w", err)
+	}
+	for p := range strings.SplitSeq(reserved, ",") {
+		if p == "" {
+			continue
+		}
+		r, err := ParsePortRange(p)
+		if err != nil {
+			return f, fmt.Errorf("ip_local_reserved_ports: %w", err)
+		}
+		f.Reserved = append(f.Reserved, r)
+	}
+	start, err := strconv.ParseUint(unprivileged, 10, 16)
+	if err != nil {
+		return f, fmt.Errorf("ip_unprivileged_port_start: %w", err)
+	}
+	f.UnprivilegedPortStart = uint16(start)
+	return f, nil
 }
 
 // hostRange is one of the port ranges a host keeps for itself.

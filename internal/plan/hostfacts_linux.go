@@ -147,7 +147,7 @@ func directRead(path string) error {
 
 // Seams for tests.
 var (
-	sysctlDir = "/proc/sys/net/ipv4"
+	sysctlDir = hostcheck.SysctlDir
 	procDir   = "/proc"
 	sockets   = sockdiag.Reader{All: sockdiag.Read, Ports: sockdiag.ReadPorts, Every: true}
 )
@@ -156,13 +156,9 @@ var (
 // dra-voip-node's readyz port and on ports, and the commands of the
 // processes that hold them.
 func collectPorts(ctx context.Context, f *HostFacts, ports []Ports) error {
-	for name, dst := range map[string]*string{"ip_local_port_range": &f.PortRange,
-		"ip_local_reserved_ports": &f.ReservedPorts, "ip_unprivileged_port_start": &f.UnprivilegedPortStart} {
-		b, err := os.ReadFile(filepath.Join(sysctlDir, name))
-		if err != nil {
-			return err
-		}
-		*dst = strings.TrimSpace(string(b))
+	var err error
+	if f.PortRange, f.ReservedPorts, f.UnprivilegedPortStart, err = hostcheck.PortSysctls(sysctlDir); err != nil {
+		return err
 	}
 	addrs, err := net.InterfaceAddrs()
 	if err != nil {

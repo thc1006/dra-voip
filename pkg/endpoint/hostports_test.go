@@ -118,6 +118,18 @@ func TestHostRangesAgreed(t *testing.T) {
 	}
 }
 
+func TestParsePortSysctls(t *testing.T) {
+	f, err := ParsePortSysctls("32768\t60999", "9440,30000-30010", "1024")
+	if err != nil || fmt.Sprint(f.Ephemeral, f.Reserved, f.UnprivilegedPortStart) != "{32768 60999} [{9440 9440} {30000 30010}] 1024" {
+		t.Errorf("%+v, %v", f, err)
+	}
+	for _, bad := range [][3]string{{"32768", "", "1024"}, {"1 2", "9440-", "1024"}, {"1 2", "", "65536"}} {
+		if _, err := ParsePortSysctls(bad[0], bad[1], bad[2]); err == nil {
+			t.Errorf("%q parsed", bad)
+		}
+	}
+}
+
 // TestHostRangeNames checks that a collision names the field and the range.
 func TestHostRangeNames(t *testing.T) {
 	f := labFacts()["worker-a"]
