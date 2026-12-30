@@ -3098,6 +3098,10 @@ func TestFirstPublicationThenUpdateFails(t *testing.T) {
 	if want := []string{"", "Quarantined"}; err != nil || !slices.Equal(plugin.taints, want) {
 		t.Errorf("next round = %v, published taints %q, want %q", err, plugin.taints, want)
 	}
+	kube = fake.NewClientset(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: tn.NodeName, UID: "node-2"}})
+	if err := pb.publish(t.Context(), kube, tn.Node, tn.NodeName); err != nil || strings.Contains(logged.String(), "first publication failed") {
+		t.Errorf("round for a new UID = %v, log %q; want no failed first publication", err, logged)
+	}
 }
 
 // failingPlugin is a Plugin whose first publication fails.
@@ -3123,6 +3127,26 @@ func TestFirstPublicationFails(t *testing.T) {
 	}
 	if err := pb.publish(t.Context(), kube, tn.Node, tn.NodeName); err != nil || plugin.calls != 2 {
 		t.Errorf("publish after it = %v, %d publications; want 2", err, plugin.calls)
+	}
+}
+
+// A first publication that fails after its round gave up is logged by the
+// round that tries it again.
+func TestFirstPublicationFailsLate(t *testing.T) {
+	logged := captureLog(t)
+	tn := newTestNode(t)
+	plugin := &waitingPlugin{synced: make(chan struct{}), fails: 1}
+	pb, kube := publisher(t, tn, plugin)
+	if err := pb.publish(t.Context(), kube, tn.Node, tn.NodeName); !errors.Is(err, reconcile.ErrRetry) {
+		t.Fatalf("round without the slices = %v, want %v", err, reconcile.ErrRetry)
+	}
+	close(plugin.synced)
+	pb.starts.Wait()
+	if err := pb.publish(t.Context(), kube, tn.Node, tn.NodeName); err != nil || plugin.calls.Load() != 2 {
+		t.Errorf("publish after it = %v, %d publications; want 2", err, plugin.calls.Load())
+	}
+	if !strings.Contains(logged.String(), `err="not published"`) {
+		t.Errorf("log %q, want the first publication's error", logged)
 	}
 }
 
