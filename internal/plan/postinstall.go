@@ -26,19 +26,22 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
+
+	"github.com/thc1006/dra-voip/internal/controller"
 )
 
 // notCheckedAfter are the postinstall-check items of the G1 design not
 // written yet; until they are, postinstall-check fails. The node checks
 // its state directory at its start and is not Ready when it differs.
 const notCheckedAfter = "the node's O_DIRECT and RENAME_EXCHANGE trials of its state directory, " +
-	"its Pod log directory check, ledgers and their markers"
+	"its Pod log directory check"
 
 // PostinstallCheck runs the checks of a cluster after dra-voip is installed
 // or upgraded and before it is used: the node items of Preflight, with TCP
 // 127.0.0.1:9440 held by dra-voip-node and the state directory left to it,
-// every dra-voip-node of the DaemonSet and a voip-controller Ready, and
-// one --witness-source for these two.
+// every dra-voip-node of the DaemonSet and a voip-controller Ready,
+// one --witness-source for these two, and the relay ledger of each managed
+// namespace.
 func PostinstallCheck(ctx context.Context, kc kubernetes.Interface, rs Records, ex Exec, probe []byte, inv *Inventory) (Report, error) {
 	r, err := checkNodes(ctx, kc, rs, ex, probe, inv, true)
 	if err != nil {
@@ -97,19 +100,30 @@ func PostinstallCheck(ctx context.Context, kc kubernetes.Interface, rs Records, 
 		err = fmt.Errorf("--witness-source differs: %v", sources)
 	}
 	r.add("witness-source", "cluster", err)
+	if len(ds.Items) == 1 {
+		namespaces, _ := podArg(ds.Items[0].Spec.Template.Spec, "--managed-namespaces")
+		for ns := range strings.SplitSeq(namespaces, ",") {
+			if ns != "" {
+				r.add("ledger", ns, controller.CheckLedger(ctx, kc, ns))
+			}
+		}
+	}
 	r.add("not-checked", "cluster", errors.New(notCheckedAfter))
 	return r, nil
 }
 
-// WitnessSource returns the first --witness-source of p's containers, as
-// --witness-source=VALUE or --witness-source VALUE.
-func WitnessSource(p corev1.Pod) (string, bool) {
-	for _, c := range p.Spec.Containers {
+// WitnessSource returns the first --witness-source of p's containers.
+func WitnessSource(p corev1.Pod) (string, bool) { return podArg(p.Spec, "--witness-source") }
+
+// podArg returns the value of the first flag name of s's containers, as
+// NAME=VALUE or NAME VALUE.
+func podArg(s corev1.PodSpec, name string) (string, bool) {
+	for _, c := range s.Containers {
 		for i, a := range c.Args {
-			if v, ok := strings.CutPrefix(a, "--witness-source="); ok {
+			if v, ok := strings.CutPrefix(a, name+"="); ok {
 				return v, true
 			}
-			if a == "--witness-source" && i+1 < len(c.Args) {
+			if a == name && i+1 < len(c.Args) {
 				return c.Args[i+1], true
 			}
 		}

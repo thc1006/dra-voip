@@ -55,6 +55,40 @@ func writeLedger(ctx context.Context, c typedcorev1.ConfigMapInterface, l *corev
 	return c.Update(ctx, l, metav1.UpdateOptions{})
 }
 
+// CheckLedger returns why the controller cannot use the ledger of managed
+// namespace ns as the chart installed it: the ledger is missing or lacks
+// Helm's marks, it was replaced, or its marker is not its UID next to the
+// claim template. It writes nothing.
+func CheckLedger(ctx context.Context, c kubernetes.Interface, ns string) error {
+	// Before the ledger: the controller marks the ledger, then creates the template.
+	_, err := c.ResourceV1().ResourceClaimTemplates(ns).Get(ctx, templateName, metav1.GetOptions{})
+	if err != nil && !apierrors.IsNotFound(err) {
+		return err
+	}
+	template := err == nil
+	l, err := c.CoreV1().ConfigMaps(ns).Get(ctx, ledgerName, metav1.GetOptions{})
+	if err != nil {
+		return err
+	}
+	if v := l.Annotations["helm.sh/resource-policy"]; v != "keep" {
+		return fmt.Errorf("%s has helm.sh/resource-policy %q, not keep", ledgerName, v)
+	}
+	if l.Labels["app.kubernetes.io/managed-by"] != "Helm" || l.Annotations["meta.helm.sh/release-name"] == "" || l.Annotations["meta.helm.sh/release-namespace"] == "" {
+		return fmt.Errorf("%s is not marked as Helm's", ledgerName)
+	}
+	if v, ok := l.Data[tokenKey]; ok {
+		return fmt.Errorf("%s was replaced: voip-controller waits for the annotation %s=%s", ledgerName, replacesAnnotation, v)
+	}
+	marker, marked := l.Data[markerKey]
+	switch {
+	case (template || marked) && marker != string(l.UID):
+		return fmt.Errorf("%s has %s %q, not its UID %s", ledgerName, markerKey, marker, l.UID)
+	case !marked && len(l.Data) > 0:
+		return fmt.Errorf("%s has relays but no %s", ledgerName, markerKey)
+	}
+	return nil
+}
+
 // startTemplate creates the claim template of ns once the ledger l holds
 // the marker; it writes the marker if l has none. A template next to a
 // ledger without the marker shows a ledger replaced since.

@@ -108,6 +108,15 @@ rules:
   - apiGroups: [resource.k8s.io]
     resources: [resourceclaims]
     verbs: [list]
+  # dra-voip-plan postinstall-check reads each managed namespace's ledger.
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [voip-relays-ledger]
+    verbs: [get]
+  - apiGroups: [resource.k8s.io]
+    resources: [resourceclaimtemplates]
+    resourceNames: [relay-endpoint]
+    verbs: [get]
   # dra-voip-plan drain names the administrator as the requester.
   - apiGroups: [authentication.k8s.io]
     resources: [selfsubjectreviews]

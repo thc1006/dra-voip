@@ -212,8 +212,9 @@ func TestRestrictedAdminPlan(t *testing.T) {
 		if !ok {
 			continue
 		}
-		rows[u.Perm] = true
-		if !used[sub][u.Perm] {
+		perm := strings.Join(strings.Fields(u.Perm)[:2], " ") // without the object's name
+		rows[perm] = true
+		if !used[sub][perm] {
 			t.Errorf("helmtest.AdminUses has %s for %s, which sent no such request", u.Perm, sub)
 		}
 	}

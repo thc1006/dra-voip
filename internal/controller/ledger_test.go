@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"maps"
 	"strconv"
+	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -85,6 +86,72 @@ func ledger(data map[string]string) *corev1.ConfigMap {
 	return &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: ledgerName, Namespace: "voip-ns1", UID: "ledger-1", ResourceVersion: "1",
 		Labels:      map[string]string{"app.kubernetes.io/managed-by": "Helm"},
 		Annotations: map[string]string{"helm.sh/resource-policy": "keep", "meta.helm.sh/release-name": "dra-voip"}}, Data: data}
+}
+
+// CheckLedger takes the ledger of a first install, before and after the
+// controller's marker, and one in use, and names what is wrong with another.
+func TestCheckLedger(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		data     map[string]string
+		template bool
+		change   func(*corev1.ConfigMap)
+		want     string
+	}{
+		{"first install", nil, false, nil, ""},
+		{"marked, no template yet", map[string]string{markerKey: "ledger-1"}, false, nil, ""},
+		{"in use", map[string]string{markerKey: "ledger-1", "relay-1": "uid-1"}, true, nil, ""},
+		{"made again next to the template", nil, true, nil, `ledger_initialized "", not its UID ledger-1`},
+		{"another ledger's marker", map[string]string{markerKey: "ledger-0"}, true, nil, `ledger_initialized "ledger-0", not its UID ledger-1`},
+		{"another ledger's marker, no template", map[string]string{markerKey: "ledger-0"}, false, nil, `ledger_initialized "ledger-0", not its UID ledger-1`},
+		{"relays without a marker", map[string]string{"relay-1": ""}, false, nil, "has relays but no ledger_initialized"},
+		{"replaced", map[string]string{markerKey: "ledger-1", tokenKey: "t1"}, true, nil, "waits for the annotation dra.voip/replaces-ledger=t1"},
+		{"not kept", nil, false, func(l *corev1.ConfigMap) { delete(l.Annotations, "helm.sh/resource-policy") }, `helm.sh/resource-policy ""`},
+		{"no Helm label", nil, false, func(l *corev1.ConfigMap) { l.Labels = nil }, "not marked as Helm's"},
+		{"no release", nil, false, func(l *corev1.ConfigMap) { delete(l.Annotations, "meta.helm.sh/release-name") }, "not marked as Helm's"},
+		{"no release namespace", nil, false, func(l *corev1.ConfigMap) { delete(l.Annotations, "meta.helm.sh/release-namespace") }, "not marked as Helm's"},
+		{"missing", nil, true, func(l *corev1.ConfigMap) { l.Namespace = "voip-ns2" }, "not found"},
+	} {
+		l := ledger(c.data)
+		l.Annotations["meta.helm.sh/release-namespace"] = "dra-voip-system"
+		if c.change != nil {
+			c.change(l)
+		}
+		kc := fake.NewClientset(l)
+		if c.template {
+			kc = fake.NewClientset(l, claimTemplate("voip-ns1", "ledger-0"))
+		}
+		err := CheckLedger(t.Context(), kc, "voip-ns1")
+		if c.want == "" && err != nil || c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)) {
+			t.Errorf("%s: %v, want %q", c.name, err, c.want)
+		}
+	}
+}
+
+// A controller that marks the ledger and creates the template between the two
+// reads is no failure.
+func TestCheckLedgerDuringStart(t *testing.T) {
+	l := ledger(nil)
+	l.Annotations["meta.helm.sh/release-namespace"] = "dra-voip-system"
+	kc := fake.NewClientset(l)
+	started := false
+	kc.PrependReactor("get", "*", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		if started {
+			return false, nil, nil
+		}
+		started = true
+		obj, err := kc.Tracker().Get(a.GetResource(), "voip-ns1", a.(k8stesting.GetAction).GetName())
+		marked := l.DeepCopy()
+		marked.Data = map[string]string{markerKey: string(l.UID)}
+		if err := errors.Join(kc.Tracker().Update(corev1.SchemeGroupVersion.WithResource("configmaps"), marked, "voip-ns1"),
+			kc.Tracker().Add(claimTemplate("voip-ns1", string(l.UID)))); err != nil {
+			t.Error(err)
+		}
+		return true, obj, err
+	})
+	if err := CheckLedger(t.Context(), kc, "voip-ns1"); err != nil || !started {
+		t.Errorf("CheckLedger: %v, controller started %v", err, started)
+	}
 }
 
 func TestLedgerWriteKeepsMetadata(t *testing.T) {
