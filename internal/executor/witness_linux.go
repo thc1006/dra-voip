@@ -227,8 +227,7 @@ func (e *Executor) closedSets(ctx context.Context, sets []int32) (closed []int32
 	}
 	var open []int32
 	for _, s := range sets {
-		// As the route reads it: a missing key is no candidate either.
-		if f := strings.Split(cand[strconv.Itoa(int(s))].Str, ":"); len(f) < 2 || f[1] != "1" {
+		if !candidate(cand[strconv.Itoa(int(s))]) {
 			open = append(open, s)
 		}
 	}
