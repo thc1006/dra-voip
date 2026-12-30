@@ -304,6 +304,9 @@ func free(block string, b state.BlockRecord) error {
 	if b.State != "Available" {
 		return fmt.Errorf("%s: block %s is %s", BlockNotAvailable, block, b.State)
 	}
+	if b.Untrusted {
+		return fmt.Errorf("%s: block %s is not trusted", BlockNotAvailable, block)
+	}
 	return nil
 }
 

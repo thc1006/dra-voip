@@ -102,7 +102,8 @@ type BlockRecord struct {
 	QuietBoottime int64  `json:"quietBoottime" added:"true"`
 	QuietFloor    int64  `json:"quietFloor" added:"true"`
 	// Retired by the record while a row that isolates applied: the block
-	// does not retire clean.
+	// does not retire clean, is not granted again, and no new start is
+	// authorized on it.
 	Untrusted bool `json:"untrusted" added:"true"`
 }
 

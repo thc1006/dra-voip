@@ -594,9 +594,9 @@ type refusal struct{ authority.Reply }
 func (r refusal) Error() string { return r.Result + " " + r.Detail }
 
 // recheckStart is Ledger.StartCheck: rows 2 to 4 again, in the
-// transaction of the intent (design L267), and that the block is of the
-// build's authority. A start committed since the read gets Unavailable,
-// and the relay asks again for row 1.
+// transaction of the intent (design L267), and that the block is trusted
+// and of the build's authority. A start committed since the read gets
+// Unavailable, and the relay asks again for row 1.
 func (n *Node) recheckStart(tx *state.LocalTx, body reconcile.Body) error {
 	b, _, err := tx.Block(n.Record, body.Block)
 	if err != nil {
@@ -612,6 +612,8 @@ func (n *Node) recheckStart(tx *state.LocalTx, body reconcile.Body) error {
 		return refusal{authority.Reply{Result: authority.Revoked}}
 	case b.ClaimUID != body.ClaimUID || b.State != "Prepared":
 		return refusal{authority.Reply{Result: authority.NotPrepared, Detail: "block " + body.Block + " is " + b.State}}
+	case b.Untrusted:
+		return notTrusted(body.Block)
 	}
 	blk, err := n.blockOf(tx, body.Block)
 	if err != nil {
@@ -621,6 +623,11 @@ func (n *Node) recheckStart(tx *state.LocalTx, body reconcile.Body) error {
 		return refusal{authority.Reply{Result: authority.NotPrepared, Detail: err.Error()}}
 	}
 	return nil
+}
+
+// notTrusted refuses a start on Untrusted block.
+func notTrusted(block string) error {
+	return refusal{authority.Reply{Result: authority.NotPrepared, Detail: "block " + block + " is not trusted"}}
 }
 
 // started answers a committed start of Pod pod's relay once its RelayEpoch
@@ -707,13 +714,20 @@ func listed(eo *v1alpha1.EndpointOwnership, block string) bool {
 // commitAuthorize commits authorization intent in, whose CAS took effect:
 // the block is Starting under the intent's epoch, kept for good. A
 // tightening of the block abandoned the intent meanwhile, so Commit fails.
+// On an Untrusted block it abandons the intent and returns a refusal.
 func (n *Node) commitAuthorize(ctx context.Context, in reconcile.Intent) error {
-	return n.commitBlockState(ctx, in.Body.Block, func(tx *ledgerTx, _ state.BlockRecord) (string, error) {
+	var refused error
+	err := n.commitBlockState(ctx, in.Body.Block, func(tx *ledgerTx, b state.BlockRecord) (string, error) {
+		if b.Untrusted {
+			refused = notTrusted(in.Body.Block)
+			return b.State, tx.Abandon(in.TxnID)
+		}
 		if err := n.addEpoch(tx, in.Body); err != nil {
 			return "", err
 		}
 		return "Starting", n.Reconcile.Commit(tx, in.TxnID)
 	})
+	return cmp.Or(err, refused)
 }
 
 // addEpoch stores the epoch of AuthorizeStart b as its block's. An intent

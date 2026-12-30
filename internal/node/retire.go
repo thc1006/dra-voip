@@ -39,9 +39,10 @@ import (
 // 14 of the reconcile table. On the rows that isolate, also below row 4, it
 // retires not clean, as does a Cooling one, and on any other row it waits.
 // On a row that isolates each block is marked Untrusted too, so that one
-// still held does not retire clean later. A block that the record does not
-// list gets a BlockNotInRecord Event, and is published Frozen while it is
-// Available.
+// still held does not retire clean later. An Untrusted one that the record
+// no longer retires is Quarantined once it is Available or Cooling, held or
+// not. A block that the record does not list gets a BlockNotInRecord Event,
+// and is published Frozen while it is Available.
 func (n *Node) RetireBlocks(ctx context.Context) error {
 	eo, err := n.readRecord(ctx)
 	if err != nil {
@@ -51,7 +52,7 @@ func (n *Node) RetireBlocks(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	var blocks []state.NamedBlock
+	var blocks, back []state.NamedBlock
 	var unlisted []string
 	var clean, isolates, mark bool
 	err = n.Ledger.view(func(tx *ledgerTx) error {
@@ -78,6 +79,9 @@ func (n *Node) RetireBlocks(ctx context.Context) error {
 				unlisted = append(unlisted, b.Name)
 			}
 			if !retires(eo, b.Name) {
+				if b.Untrusted && (b.State == "Available" || b.State == "Cooling") {
+					back = append(back, b)
+				}
 				continue
 			}
 			if slices.Contains(states, b.State) {
@@ -99,6 +103,9 @@ func (n *Node) RetireBlocks(ctx context.Context) error {
 	}
 	for _, b := range blocks {
 		err = errors.Join(err, n.retire(ctx, b.Name, b.State, clean && b.State == "Available"))
+	}
+	for _, b := range back {
+		err = errors.Join(err, n.quarantine(ctx, b.Name, b.State, isolated[9]))
 	}
 	return err
 }

@@ -571,10 +571,10 @@ func (n *Node) settleLeft(ctx context.Context, intents []reconcile.Intent) (open
 // AuthorizeStart of this boot while its caller runs, a relaxation of a
 // block cooling in this boot makes it Available, or Quarantined if it is
 // Unregistered, and one of a block state.db does not hold adds it. An
-// AuthorizeStart whose caller has ended is abandoned, and so is an offer
-// whose RelayEpoch cannot be read or does not exist. An intent of a block
-// whose quarantine is still to be stored is abandoned, with that quarantine
-// if state.db holds the block.
+// AuthorizeStart whose caller has ended or whose block is Untrusted is
+// abandoned, and so is an offer whose RelayEpoch cannot be read or does not
+// exist. An intent of a block whose quarantine is still to be stored is
+// abandoned, with that quarantine if state.db holds the block.
 // Any other intent, one of an earlier boot, stops the start.
 func (n *Node) complete(ctx context.Context, in reconcile.Intent) error {
 	ctx = context.WithoutCancel(ctx)
@@ -613,7 +613,11 @@ func (n *Node) complete(ctx context.Context, in reconcile.Intent) error {
 		if err != nil || ended {
 			return err
 		}
-		return n.commitAuthorize(ctx, in)
+		err = n.commitAuthorize(ctx, in)
+		if errors.As(err, new(refusal)) {
+			return nil
+		}
+		return err
 	case in.Body.ToState == "Available":
 		var b state.BlockRecord
 		var ok bool
