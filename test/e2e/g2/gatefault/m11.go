@@ -17,7 +17,6 @@ limitations under the License.
 package gatefault
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -34,7 +33,6 @@ import (
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g2"
 	"github.com/thc1006/dra-voip/test/media/capture"
-	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/ngstream"
 )
 
@@ -244,13 +242,7 @@ func M11(dir string) ([]g1.Observation, error) {
 		return nil, err
 	}
 	r.Node = pod.Spec.NodeName
-	var qs v1alpha1.BlockQuarantineList
-	if err := g2.ReadJSON(dir, "quarantines.json", &qs); err != nil {
-		r.ListErr = errors.New(g0a.MaskText(dir, err.Error()))
-	} else if qs.Items == nil {
-		r.ListErr = errors.New("quarantines.json has no items")
-	}
-	r.Quarantines = qs.Items
+	r.Quarantines, r.ListErr = readQuarantines(dir)
 	obs, err := Common(dir, Installed(pod))
 	if err != nil {
 		return nil, err

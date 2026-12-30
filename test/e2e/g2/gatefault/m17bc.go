@@ -92,7 +92,8 @@ func M17Squatted(s Squatted) g1.Observation {
 // never ready to register, and its journal has only the termination,
 // whose cause is the squatter's socket. A termination for another cause
 // leaves the run void, and so does no termination when the node's socket
-// scan quarantined R's block first, or an epoch that is not known.
+// scan quarantined R's block first or the BlockQuarantines were not read,
+// or an epoch that is not known.
 func M17Refused(s Squatted) g1.Observation {
 	var f findings
 	shown := s.hit() || s.held()
@@ -132,6 +133,8 @@ func M17Refused(s Squatted) g1.Observation {
 	case slices.ContainsFunc(s.Journal, func(r journal.Record) bool { return r.Kind == journal.Terminated }):
 	case scanned && !ready:
 		f.voids = append(f.voids, "the node's scan found the squatter first")
+	case s.ListErr != nil && !ready:
+		f.voids = append(f.voids, "the node's scan may have found the squatter first: "+s.ListErr.Error())
 	case s.JournalCut != nil: // void already
 	default:
 		f.add(shown, "the journal has no termination")
