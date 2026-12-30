@@ -36,6 +36,8 @@ const (
 	msgLocalIP   = "localIP must be a canonical IPv4 address other than 0.0.0.0"
 	msgFixed     = "realm, localIP and ipFamily cannot change"
 	msgBlocks    = "blocks can only be appended, and a block can only become retired"
+	msgSetIDs    = "no two blocks may have the same kamailioSetID"
+	msgGatePorts = "no two blocks may have the same gateIngress.port"
 	msgOwners    = "owners can only be appended"
 	msgUnretire  = "retired cannot be undone"
 	msgAckDown   = "conflictAck cannot decrease"
@@ -190,6 +192,24 @@ func TestEOSpecRules(t *testing.T) {
 		{"block backend port changed", none, func(e *EndpointOwnership) { e.Spec.Blocks[0].RelayBackend.Port = 26009 }, msgBlocks, true},
 		{"block set id changed", none, func(e *EndpointOwnership) { e.Spec.Blocks[0].KamailioSetID = 9 }, msgBlocks, true},
 		{"block authority changed", none, func(e *EndpointOwnership) { e.Spec.Blocks[0].Authority = "baseline" }, msgBlocks, true},
+		{"block with a set id of its own", none, func(e *EndpointOwnership) { e.Spec.Blocks = append(e.Spec.Blocks, labBlock(1)) }, msgSetIDs, false},
+		{"block with a retired block's set id", retire, func(e *EndpointOwnership) {
+			b := labBlock(1)
+			b.KamailioSetID = e.Spec.Blocks[0].KamailioSetID
+			e.Spec.Blocks = append(e.Spec.Blocks, b)
+		}, msgSetIDs, true},
+		{"block with a gate port of its own", none, func(e *EndpointOwnership) { e.Spec.Blocks = append(e.Spec.Blocks, labBlock(1)) }, msgGatePorts, false},
+		{"block with a retired block's gate port", retire, func(e *EndpointOwnership) {
+			b := labBlock(1)
+			b.GateIngress.Port = e.Spec.Blocks[0].GateIngress.Port
+			e.Spec.Blocks = append(e.Spec.Blocks, b)
+		}, msgGatePorts, true},
+		// A record stored before the rule still takes a transfer.
+		{"transfer of a record with a set id twice", func(e *EndpointOwnership) {
+			b := labBlock(1)
+			b.KamailioSetID = e.Spec.Blocks[0].KamailioSetID
+			e.Spec.Blocks = append(e.Spec.Blocks, b)
+		}, addOwner(transfer(2, "case-1")), msgSetIDs, false},
 		{"owner appended", none, addOwner(transfer(2, "case-1")), msgOwners, false},
 		{"owner changed", none, func(e *EndpointOwnership) { e.Spec.Owners[0].At = "2026-12-07T09:00:00Z" }, msgOwners, true},
 		{"owner removed", addOwner(transfer(2, "case-1")), func(e *EndpointOwnership) { e.Spec.Owners = e.Spec.Owners[:1] }, msgOwners, true},
