@@ -95,6 +95,9 @@ func JudgeFormal(dir string, o oracle.Params, path []runjson.Judgment, files []r
 	if it := itemOf(r); it.overSRTP() || it.overDTLS() {
 		path = append(path, srtpJudgment(dir, r, files))
 	}
+	if r.CaseID == "NG15" {
+		path = append(path, unansweredJudgment(dir, r))
+	}
 	r.Judgments = append(r.Judgments, path...)
 	runjson.SetWindows(&r)
 	sum, n, err := g0a.HashFile(filepath.Join(dir, analysis.File))
