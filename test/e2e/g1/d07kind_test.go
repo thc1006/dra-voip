@@ -132,9 +132,10 @@ func (k *caseRun) d07(variant string) []Observation {
 	})
 	k.snapshot("3-back")
 	r.Record = k.logsAs("back-")[worker]
-	var obs []Observation
+	var in Recovered
 	if variant == "corrupt" {
-		obs = append(obs, RecoveryEvidence(k.archived(worker, corrupted, string(rl.Claim.UID))))
+		a := k.archived(worker, corrupted, string(rl.Claim.UID))
+		in.Archived = &a
 	}
 	exitFile := filepath.Join(k.dir, "watches", "slices-exit.json")
 	xw, err := k.c.Watch(exitFile, "resourceslices", "--field-selector", "spec.nodeName="+worker)
@@ -155,7 +156,7 @@ func (k *caseRun) d07(variant string) []Observation {
 		ok, unseen = gone(k.get(&p, "-n", "voip-ns1", "pod", "relay-1"), "relay-1")
 		return ok
 	})
-	o := OldClaim{UID: string(rl.Claim.UID), Gone: deleted, Unseen: unseen, Start: back, End: time.Now()}
+	o := OldClaim{UID: string(rl.Claim.UID), Gone: deleted, Unseen: text(unseen), Start: back, End: time.Now()}
 	k.snapshot("4-relay-1-deleted")
 	if variant == "corrupt" {
 		o.Record = k.logsAs("deleted-")[worker]
@@ -170,9 +171,18 @@ func (k *caseRun) d07(variant string) []Observation {
 		// kubelet can be quiet once the Pod is gone; after the exit its
 		// journal runs past End.
 		o.Journal = k.kubeletJournal(worker, o.End)
-		obs = append(obs, UnprepareAfterCorrupt(o))
+		in.Old = &o
 	}
-	return append(JudgeRecovery(r, x), append(obs, TransferExit(x))...)
+	in.Recovery, in.Exit = r, x
+	return judged(k, "d07", in).Judge()
+}
+
+// text returns err's message, or nothing without an error.
+func text(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
 }
 
 // verify runs dra-voip-node state verify, built from this tree, on the
@@ -217,7 +227,7 @@ func (k *caseRun) exit(node string, eo v1alpha1.EndpointOwnership, deleted bool,
 		var p corev1.Pod
 		err := k.get(&p, "-n", "voip-ns1", "pod", "relay-1")
 		if _, err := gone(err, "relay-1"); err != nil {
-			x.Unseen = err
+			x.Unseen = err.Error()
 		}
 		x.Recreated = err == nil
 		return x.Recreated
@@ -290,7 +300,8 @@ func (k *caseRun) exit(node string, eo v1alpha1.EndpointOwnership, deleted bool,
 	kind.WaitFor(300*time.Second, func() bool { x.Relay, _ = k.relay("voip-ns1", "relay-2"); return ready(x.Relay.Pod) })
 	// relay drops its read errors; read the Pod again if it returned none.
 	if x.Relay.Pod.UID == "" {
-		_, x.Unread = gone(k.get(&x.Relay.Pod, "-n", "voip-ns1", "pod", "relay-2"), "relay-2")
+		_, err := gone(k.get(&x.Relay.Pod, "-n", "voip-ns1", "pod", "relay-2"), "relay-2")
+		x.Unread = text(err)
 	}
 	k.snapshot("6-exited")
 	return x
