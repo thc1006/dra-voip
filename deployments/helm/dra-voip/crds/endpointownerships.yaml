@@ -82,6 +82,11 @@ spec:
                 maxItems: 256
                 x-kubernetes-list-type: map
                 x-kubernetes-list-map-keys: [name]
+                x-kubernetes-validations:
+                - rule: self.all(b, self.exists_one(c, c.kamailioSetID == b.kamailioSetID))
+                  message: no two blocks may have the same kamailioSetID
+                - rule: self.all(b, self.exists_one(c, c.gateIngress.port == b.gateIngress.port))
+                  message: no two blocks may have the same gateIngress.port
                 items:
                   type: object
                   required: [name, advertisedIP, mediaFirst, mediaLast, gateIngress, relayBackend, kamailioSetID, authority]
