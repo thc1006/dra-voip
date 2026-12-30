@@ -20,14 +20,20 @@ package node
 
 import (
 	"context"
+	"errors"
 	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 
+	"github.com/thc1006/dra-voip/internal/files"
+	"github.com/thc1006/dra-voip/internal/ids"
 	"github.com/thc1006/dra-voip/internal/kube"
+	"github.com/thc1006/dra-voip/internal/state"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
@@ -58,6 +64,89 @@ func TestCollectEpochsAfterNextGrant(t *testing.T) {
 	want := []string{"re-new", "re-other-block", "re-other-node"}
 	if got := slices.Sorted(maps.Keys(tn.res.objs)); !slices.Equal(got, want) || tn.res.lists != 1 {
 		t.Errorf("after the grant: %v with %d lists, want %v with 1", got, tn.res.lists, want)
+	}
+}
+
+// The journals of the block's earlier claims go once it is granted again,
+// after a delete of a RelayEpoch that failed too. Those of the new claim, of
+// a relay that has not ended, of another block or record and of a claim
+// that state.db never granted stay.
+func TestCollectJournalsAfterNextGrant(t *testing.T) {
+	tn := newTestNode(t)
+	const otherBlock = "ep-111111111111111111111111"
+	uid := func(n string) string { return "9a8b7c6d-5e4f-4a3b-8c2d-00000000000" + n }
+	ended, neverStarted, running, onOther, moved, unknown := uid("1"), uid("2"), uid("3"), uid("4"), uid("5"), uid("6")
+	err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+		var errs []error
+		for id, e := range map[string]state.ClaimEntry{
+			ended:        {Record: testRecord, Block: testBlock},
+			neverStarted: {Record: testRecord, Block: testBlock},
+			running:      {Record: testRecord, Block: testBlock},
+			onOther:      {Record: testRecord, Block: otherBlock},
+			moved:        {Record: "lab.10.77.0.99", Block: testBlock},
+		} {
+			e.Source = state.SourcePrepare
+			_, err := tx.AddClaim(state.Granted, id, e)
+			errs = append(errs, err)
+		}
+		return errors.Join(append(errs,
+			tx.AddEpoch(testRecord, ids.EpochID{1}, state.Epoch{Block: testBlock, ClaimUID: ended, BootID: testUID, End: "exited", RegisteredToken: state.Unregistered}),
+			tx.AddEpoch(testRecord, ids.EpochID{2}, state.Epoch{Block: testBlock, ClaimUID: running, BootID: testUID}))...)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{ended, neverStarted, running, onOther, moved, unknown} {
+		if _, err := files.MakeJournalDir(tn.Journal, id, os.Getuid()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(tn.Journal, ended, files.JournalName), []byte("records"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	journals := func() (names []string) {
+		dirs, err := os.ReadDir(tn.Journal)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range dirs {
+			names = append(names, d.Name())
+		}
+		return names
+	}
+	if err := tn.CollectEpochs(t.Context()); err != nil || len(journals()) != 6 {
+		t.Fatalf("before the grant: %v, journals %q, want all 6", err, journals())
+	}
+	tn.mustPrepare(t)
+	tn.res.objs = map[string]*v1alpha1.RelayEpoch{"re-ended": {ObjectMeta: metav1.ObjectMeta{Name: "re-ended"},
+		Spec: v1alpha1.RelayEpochSpec{Node: "worker-a", Block: testBlock, ClaimUID: ended}}}
+	tn.res.deleteErr = errors.New("no answer")
+	if err := tn.CollectEpochs(t.Context()); err == nil || len(journals()) != 7 {
+		t.Errorf("with a failed delete: %v, journals %q, want an error and all 7", err, journals())
+	}
+	tn.res.deleteErr = nil
+	if err := tn.CollectEpochs(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{running, onOther, moved, unknown, testUID}
+	slices.Sort(want)
+	if got := journals(); !slices.Equal(got, want) {
+		t.Errorf("after the grant: journals %q, want %q", got, want)
+	}
+}
+
+// A journal that could not be removed is tried again in the next round.
+func TestCollectJournalsRetries(t *testing.T) {
+	tn := newTestNode(t)
+	tn.mustPrepare(t)
+	dir := tn.Journal
+	tn.Journal = filepath.Join(t.TempDir(), "none")
+	if err := tn.CollectEpochs(t.Context()); err == nil {
+		t.Error("no error without the journal directory")
+	}
+	tn.Journal = dir
+	if err := tn.CollectEpochs(t.Context()); err != nil || tn.res.lists != 2 {
+		t.Errorf("the next round: %v with %d lists, want 2", err, tn.res.lists)
 	}
 }
 

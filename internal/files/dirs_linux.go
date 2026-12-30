@@ -90,3 +90,20 @@ func RemoveConfigDir(claims, uid string) error {
 	}
 	return syncDir(claims)
 }
+
+// RemoveJournalDir removes uid's journal directory in journal, if there,
+// and syncs journal. It takes the directory from the relay's user first:
+// the node may not write in another user's directory.
+func RemoveJournalDir(journal, uid string) error {
+	if err := ValidUID(uid); err != nil {
+		return err
+	}
+	dir := filepath.Join(journal, uid)
+	if err := lchown(dir, os.Geteuid(), os.Getegid()); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		return err
+	}
+	return syncDir(journal)
+}

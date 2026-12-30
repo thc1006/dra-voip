@@ -41,15 +41,17 @@ import (
 )
 
 // fakeRelayEpochs keeps RelayEpochs by name. onCreate runs first and may
-// fail the Create; onGet runs after a Get has read.
+// fail the Create; onGet runs after a Get has read; Delete fails with
+// deleteErr.
 type fakeRelayEpochs struct {
-	mu       sync.Mutex
-	objs     map[string]*v1alpha1.RelayEpoch
-	onCreate func() error
-	onGet    func()
-	lists    int
-	updates  int
-	late     bool // the next status write takes effect and returns an error
+	mu        sync.Mutex
+	objs      map[string]*v1alpha1.RelayEpoch
+	onCreate  func() error
+	onGet     func()
+	deleteErr error
+	lists     int
+	updates   int
+	late      bool // the next status write takes effect and returns an error
 }
 
 func (f *fakeRelayEpochs) Create(_ context.Context, re *v1alpha1.RelayEpoch) (*v1alpha1.RelayEpoch, error) {
@@ -120,6 +122,9 @@ func (f *fakeRelayEpochs) Delete(_ context.Context, name string, _ metav1.Delete
 	defer f.mu.Unlock()
 	if f.objs[name] == nil {
 		return apierrors.NewNotFound(schema.GroupResource{Group: "dra.voip", Resource: "relayepochs"}, name)
+	}
+	if f.deleteErr != nil {
+		return f.deleteErr
 	}
 	delete(f.objs, name)
 	return nil
