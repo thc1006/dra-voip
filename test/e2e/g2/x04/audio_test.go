@@ -51,7 +51,7 @@ func beats(skip, until int) string {
 // 33 s to 39 s.
 func TestAudio(t *testing.T) {
 	presence := func(dir string) (g1.Observation, error) { return AudioPresence(dir, "main") }
-	callC := func(dir string) (g1.Observation, error) { return CallCAudio(dir, "main") }
+	callC := func(dir string) (g1.Observation, error) { return CallAudio(dir, "main", "c") }
 	run := func(udps []capture.UDP, skip, until int) string {
 		return crosstalkRun(t, udps, map[string]string{"heartbeat.txt": beats(skip, until)})
 	}
@@ -95,7 +95,7 @@ func TestAudio(t *testing.T) {
 				t.Errorf("AudioPresence() = %+v, %v; want %q", o, err, tc.presence)
 			}
 			if o, err := callC(dir); err != nil || !first(o, "x04-c-audio", tc.callC) {
-				t.Errorf("CallCAudio() = %+v, %v; want %q", o, err, tc.callC)
+				t.Errorf("CallAudio() = %+v, %v; want %q", o, err, tc.callC)
 			}
 		})
 	}
@@ -184,8 +184,8 @@ func TestAudioStall(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if o, err := CallCAudio(dir, "main"); err != nil || !first(o, "x04-c-audio", tc.want) || !strings.Contains(fmt.Sprint(o.Reasons), tc.beside) {
-				t.Errorf("CallCAudio() = %+v, %v; want %q with %q", o, err, tc.want, tc.beside)
+			if o, err := CallAudio(dir, "main", "c"); err != nil || !first(o, "x04-c-audio", tc.want) || !strings.Contains(fmt.Sprint(o.Reasons), tc.beside) {
+				t.Errorf("CallAudio() = %+v, %v; want %q with %q", o, err, tc.want, tc.beside)
 			}
 		})
 	}
@@ -201,6 +201,9 @@ func TestAudioPresenceOverlap(t *testing.T) {
 	writeWAV(t, filepath.Join(dir, "ua", "a-caller"), pcm)
 	if o, err := AudioPresence(dir, "main"); err != nil || o.Result != "holds" {
 		t.Errorf("AudioPresence() = %+v, %v; want holds, as call b was over", o, err)
+	}
+	if obs, err := JudgeX04(dir, "main"); err != nil || !first(obs[9], "x04-a-audio", "fail ua-a in call a from ") {
+		t.Errorf("JudgeX04() = %+v, %v; want x04-a-audio to fail", obs, err)
 	}
 }
 

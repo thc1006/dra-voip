@@ -53,12 +53,12 @@ func AudioPresence(dir, variant string) (g1.Observation, error) {
 	return g1.NewObservation("x04-audio-presence", e.fails, e.voids), nil
 }
 
-// CallCAudio judges x04-c-audio: the UAs of call c hear each other as
-// long as both send.
-func CallCAudio(dir, variant string) (g1.Observation, error) {
+// CallAudio judges x04-CALL-audio: the UAs of call hear each other as
+// long as both send, whether another call is up or not.
+func CallAudio(dir, variant, call string) (g1.Observation, error) {
 	e := readEars(dir, variant)
-	e.hear("c", overlap(e.sides["c"], e.sides["c"]))
-	return g1.NewObservation("x04-c-audio", e.fails, e.voids), nil
+	e.hear(call, overlap(e.sides[call], e.sides[call]))
+	return g1.NewObservation("x04-"+call+"-audio", e.fails, e.voids), nil
 }
 
 // ears are what the UAs of a run's calls heard, with what judges it.
