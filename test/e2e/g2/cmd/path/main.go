@@ -43,7 +43,9 @@ limitations under the License.
 // copied to DIR/call/g2, and for an M01 run writes M02's run of the call
 // to DIR/m02/run.json, M15-MVP's to DIR/m15/run.json, M21's to
 // DIR/m21/run.json and NG01's to DIR/ng01/run.json, with the gate's other
-// messages to RTPengine in DIR/ng01/notes.txt.
+// messages to RTPengine in DIR/ng01/notes.txt. For M19 it writes the DTLS and
+// the longest RTP gaps after the refusal, which it does not judge, to
+// DIR/dtls.txt.
 //
 // Usage:
 //
@@ -339,6 +341,16 @@ func labCall(ctx context.Context, args []string, stderr io.Writer) int {
 	return 0
 }
 
+// writeDTLS writes g0b.DTLSNotes of the run r in call, or why there are none,
+// to dir/dtls.txt.
+func writeDTLS(dir, call string, r runjson.Run) error {
+	notes, err := g0b.DTLSNotes(call, r)
+	if err != nil {
+		notes = []string{"not measured: " + g0a.MaskText(call, err.Error())}
+	}
+	return os.WriteFile(filepath.Join(dir, "dtls.txt"), []byte(strings.Join(notes, "\n")+"\n"), 0o600)
+}
+
 // placeLab places a lab call; tests replace it.
 var placeLab = g2.PlaceLab
 
@@ -351,6 +363,9 @@ func judgeFormal(dir string, stdout, stderr io.Writer) int {
 	r, err := formal(dir, call)
 	if err == nil && r.CaseID == "M01" {
 		err = writeDerived(dir, call, r)
+	}
+	if err == nil && r.CaseID == "M19" && len(r.NotStarted) == 0 {
+		err = writeDTLS(dir, call, r)
 	}
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "path: %v\n", err)
