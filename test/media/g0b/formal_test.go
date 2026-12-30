@@ -560,6 +560,7 @@ func TestIdleJudgmentsEmptyTap(t *testing.T) {
 		{"bridge pcap without a header", "", 1, asIs, "the bridge capture cannot be read"},
 		{"bridge pcap cut", other[:len(other)-1], 1, asIs, "the bridge capture cannot be read"},
 		{"bridge pcap empty", framesTo(t, at, worker), 1, asIs, "the bridge capture is empty"},
+		{"bridge without a frame", framesTo(t, at, worker), 0, asIs, "is empty and so is the bridge capture"},
 		{"bridge frame lost", other, 2, asIs, "the bridge capture holds 1 frames of the 2"},
 		{"bridge drops", other, 1, func(r *runjson.Run) { r.CaptureHealth[1].Drops.OK = false }, "the bridge capture dropped packets"},
 		{"bridge started with the call", other, 1, func(r *runjson.Run) { r.Captures[1].Start = r.CaptureHealth[1].Ready.CallStartAt }, "the bridge capture did not run from before the call"},
