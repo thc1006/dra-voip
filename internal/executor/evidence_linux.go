@@ -44,7 +44,8 @@ const (
 // Evidence answers, in status.kamailio, each evidence request that a node
 // wrote for a RelayEpoch and that has no answer yet, from one read of
 // Kamailio after them. It marks the unmarked RelayEpochs of the record's
-// relays first, and answers those in the next tick.
+// relays first, and answers those in the next tick. The record's Unmarked
+// loses the relays that need no mark any more.
 func (e *Executor) Evidence(ctx context.Context) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -57,6 +58,10 @@ func (e *Executor) Evidence(ctx context.Context) error {
 	var errs []error
 	// The first steps report a record that does not load or is lost.
 	last, lerr := e.load()
+	if left := needMark(last.Unmarked, l.Items); len(left) < len(last.Unmarked) {
+		last.Unmarked = left
+		errs = append(errs, e.save(last))
+	}
 	for _, re := range l.Items {
 		if lerr == nil && unmarked(&re) && last.hasRelay(&re) {
 			// The next tick answers it.
@@ -91,6 +96,17 @@ func (e *Executor) Evidence(ctx context.Context) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// needMark returns those of relays whose RelayEpoch in epochs has neither a
+// registration nor a mark yet. A Quarantined block stays so without one.
+func needMark(relays []string, epochs []v1alpha1.RelayEpoch) []string {
+	return slices.DeleteFunc(slices.Clone(relays), func(relay string) bool {
+		return !slices.ContainsFunc(epochs, func(re v1alpha1.RelayEpoch) bool {
+			k := re.Status.Kamailio
+			return relayOfEpoch(&re) == relay && !k.Registered && !k.Candidate && re.Status.Node.Phase != "Quarantined"
+		})
+	})
 }
 
 // evidence is what r says of the calls of re. A dialog without its tuple

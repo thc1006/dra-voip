@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"k8s.io/apimachinery/pkg/types"
 
@@ -41,7 +42,8 @@ import (
 // nonce of the recovery request that the ControlTerm held when TermBehind
 // or Lost began. Ends holds the last end of calls of each set. Past holds,
 // by relayOf, the relay that a set had before its next one or before it left
-// Sets, unless it was Unregistered.
+// Sets, unless it was Unregistered. Unmarked holds those that left Past, until
+// their RelayEpoch needs no mark.
 type Record struct {
 	Term        int64             `json:"term"`
 	TermUID     types.UID         `json:"termUID,omitempty"`
@@ -57,6 +59,7 @@ type Record struct {
 	OldNonce    string            `json:"oldNonce,omitempty"`
 	Ends        map[int32]End     `json:"ends,omitempty"`
 	Past        map[int32]string  `json:"past,omitempty"`
+	Unmarked    []string          `json:"unmarked,omitempty"`
 }
 
 // behind reports whether ct is behind the committed term: its term is
@@ -96,15 +99,20 @@ func relayOfEpoch(re *v1alpha1.RelayEpoch) string {
 	return relayOf(v1alpha1.SetAuthoritySpec{ClaimUID: re.Spec.ClaimUID, Epoch: re.Spec.Epoch})
 }
 
-// hasRelay reports whether r has the relay of re, in Past or as a set's
-// that is not Unregistered.
+// had reports whether r has relay, which set id left, in Past or Unmarked.
+func (r *Record) had(id int32, relay string) bool {
+	return r.Past[id] == relay || slices.Contains(r.Unmarked, relay)
+}
+
+// hasRelay reports whether r has the relay of re, as one that its set left
+// or as a set's that is not Unregistered.
 func (r *Record) hasRelay(re *v1alpha1.RelayEpoch) bool {
 	id, relay := re.Spec.SetID, relayOfEpoch(re)
-	return r.Past[id] == relay || relayOf(applied(*r, id)) == relay && !r.Sets[id].Unregistered
+	return r.had(id, relay) || relayOf(applied(*r, id)) == relay && !r.Sets[id].Unregistered
 }
 
 // retire keeps the relay of set id in Past, before the set takes another
-// or leaves Sets, unless it is Unregistered.
+// or leaves Sets, unless it is Unregistered. The one there goes to Unmarked.
 func (r *Record) retire(id int32) {
 	s := applied(*r, id)
 	if s.ClaimUID == "" || r.Sets[id].Unregistered {
@@ -112,6 +120,9 @@ func (r *Record) retire(id int32) {
 	}
 	if r.Past == nil {
 		r.Past = map[int32]string{}
+	}
+	if last := r.Past[id]; last != "" && last != relayOf(s) {
+		r.Unmarked = append(r.Unmarked, last)
 	}
 	r.Past[id] = relayOf(s)
 }
