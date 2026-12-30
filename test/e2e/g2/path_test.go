@@ -881,6 +881,10 @@ func TestChecksFailNoEpoch(t *testing.T) {
 		{"quarantined", func(r *run) {
 			r.bqs.Items = []v1alpha1.BlockQuarantine{{ObjectMeta: metav1.ObjectMeta{Name: "q1"}, Spec: v1alpha1.BlockQuarantineSpec{Block: "b0", Reason: "ForcedStop"}}}
 		}, "BlockQuarantine q1 names block b0 for ForcedStop"},
+		{"quarantined, no end", func(r *run) {
+			r.re.Status.Node.EndReason = ""
+			r.bqs.Items = []v1alpha1.BlockQuarantine{{ObjectMeta: metav1.ObjectMeta{Name: "q1"}, Spec: v1alpha1.BlockQuarantineSpec{Block: "b0", Reason: "ForcedStop"}}}
+		}, "BlockQuarantine q1 names block b0 for ForcedStop"},
 	} {
 		r := passing()
 		r.re.Spec.Epoch = ""
