@@ -86,7 +86,7 @@ func (n *Node) AnswerHolderReleases(ctx context.Context, kube kubernetes.Interfa
 // releaseHolder clears the holder of s.Block once the checks of design
 // L792 to L794 pass, and otherwise says why not. An error is one to try
 // again. A hold it cleared before counts as cleared, in case the status
-// was not written then.
+// was not written then, once the claim's files are gone too.
 func (n *Node) releaseHolder(ctx context.Context, kube kubernetes.Interface, s v1alpha1.HolderReleaseSpec) (string, error) {
 	var refusal string
 	var cleared bool
@@ -111,7 +111,13 @@ func (n *Node) releaseHolder(ctx context.Context, kube kubernetes.Interface, s v
 	case err != nil:
 		return "", err
 	case cleared:
-		return "", nil
+		// The revocation is stored, but a step after it may have failed.
+		ctx, release, err := locks.Acquire(ctx, locks.PerUID, n.uidLock(s.ClaimUID), locks.PerUIDWait)
+		if err != nil {
+			return "", fmt.Errorf("%w: per-UID lock of %s: %w", reconcile.ErrRetry, s.ClaimUID, err)
+		}
+		defer release()
+		return "", n.dropGrant(ctx, s.ClaimUID, state.SourceClearHolder)
 	case refusal != "":
 		return refusal, nil
 	}
@@ -142,14 +148,23 @@ func (n *Node) releaseHolder(ctx context.Context, kube kubernetes.Interface, s v
 }
 
 // holdRefusal says why clear-holder must not clear uid from block, or ""
-// when uid holds block in a clearable state.
+// when uid holds block in a clearable state, or a grant of block to uid is
+// open, which only uid's next Prepare would settle.
 func (n *Node) holdRefusal(tx *ledgerTx, block, uid string) (string, error) {
 	b, ok, err := tx.tx.Block(n.Record, block)
+	if err != nil {
+		return "", err
+	}
+	open, err := tx.Intents()
 	switch {
 	case err != nil:
 		return "", err
 	case !ok:
 		return fmt.Sprintf("block %s is not on this node", block), nil
+	case slices.ContainsFunc(open, func(in reconcile.Intent) bool {
+		return in.Kind == reconcile.Grant && !in.Abandoned && in.Body.ClaimUID == uid && in.Body.Block == block
+	}):
+		return "", nil
 	case b.ClaimUID != uid:
 		return fmt.Sprintf("claim %s does not hold block %s", uid, block), nil
 	case !slices.Contains(clearable, b.State):
@@ -158,9 +173,10 @@ func (n *Node) holdRefusal(tx *ledgerTx, block, uid string) (string, error) {
 	return "", nil
 }
 
-// clearHolder revokes uid and clears its hold on block in Unprepare's
-// order, under uid's per-UID lock. The revocation checks the hold in the
-// same transaction, so a block that moved on since is refused, with why.
+// clearHolder revokes uid and clears its hold on block, or its open
+// grant, in Unprepare's order, under uid's per-UID lock. The revocation
+// checks the hold in the same transaction, so a block that moved on since
+// is refused, with why.
 func (n *Node) clearHolder(ctx context.Context, block, uid string) (string, error) {
 	ctx, release, err := locks.Acquire(ctx, locks.PerUID, n.uidLock(uid), locks.PerUIDWait)
 	if err != nil {

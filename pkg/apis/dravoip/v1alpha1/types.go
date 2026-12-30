@@ -327,9 +327,9 @@ type BlockQuarantineList struct {
 }
 
 // HolderRelease asks the dra-voip-node of spec.node to clear a claim that
-// holds a block when kubelet will never unprepare it. An administrator
-// creates it, and its spec never changes. dra-voip-plan names it with
-// HolderReleaseName.
+// holds a block, or whose grant of it has no known outcome, when kubelet
+// will never unprepare it. An administrator creates it, and its spec never
+// changes. dra-voip-plan names it with HolderReleaseName.
 //
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 type HolderRelease struct {
@@ -340,7 +340,7 @@ type HolderRelease struct {
 	Status HolderReleaseStatus `json:"status,omitzero"`
 }
 
-// HolderReleaseSpec names the block and the claim that holds it.
+// HolderReleaseSpec names the block and the claim to clear from it.
 type HolderReleaseSpec struct {
 	Node     string `json:"node"`
 	Block    string `json:"block"`

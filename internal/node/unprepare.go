@@ -129,15 +129,12 @@ func (n *Node) revoke(ctx context.Context, uid string) error {
 	return nil
 }
 
-// revokeIn records in tx that source revoked uid, and abandons uid's open
-// grant and AuthorizeStart intents.
+// revokeIn records in tx that source revoked uid, with the block of its
+// grant, committed or open, and abandons uid's open grant and
+// AuthorizeStart intents.
 func (n *Node) revokeIn(tx *ledgerTx, uid, source string) error {
 	g, _, err := tx.tx.Claim(state.Granted, uid)
 	if err != nil {
-		return err
-	}
-	e := state.ClaimEntry{Record: g.Record, Block: g.Block, Time: n.Ledger.Now().UnixNano(), Source: source}
-	if _, err := tx.tx.AddClaim(state.Revoked, uid, e); err != nil {
 		return err
 	}
 	open, err := tx.Intents()
@@ -149,9 +146,12 @@ func (n *Node) revokeIn(tx *ledgerTx, uid, source string) error {
 			if err := tx.Abandon(in.TxnID); err != nil {
 				return err
 			}
+			g.Record, g.Block = n.Record, in.Body.Block
 		}
 	}
-	return nil
+	e := state.ClaimEntry{Record: g.Record, Block: g.Block, Time: n.Ledger.Now().UnixNano(), Source: source}
+	_, err = tx.tx.AddClaim(state.Revoked, uid, e)
+	return err
 }
 
 // relayAlive returns the block uid holds, if any, and whether a relay

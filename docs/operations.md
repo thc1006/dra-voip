@@ -726,6 +726,17 @@ A claim whose relay never started is not in this list. dra-voip-node logs a `pod
 event with the block and the UIDs of the claim and its Pod two to three minutes after the
 claim is gone or no longer names that Pod, if the block is still held.
 
+A claim can also stop in the middle of its Prepare, before it holds the block, when the
+API server did not answer the write that grants it. Until kubelet tries again, the node
+prepares no other claim, and the Prepare of each fails with an error that names this block
+and claim:
+
+```
+intent <ID> is open: Grant of block "<block>" for claim "<claim UID>"
+```
+
+The steps below clear that claim too. Its block was never held, so it is Available at once.
+
 1. Check that the claim and its relay Pod are gone from the API: these print the namespace
    and the name of each that is still there.
 
@@ -736,10 +747,17 @@ claim is gone or no longer names that Pod, if the block is still held.
      jq -r '.items[].metadata | select(.uid == "<Pod UID>") | [.namespace, .name] | @tsv'
    ```
 
-   Delete what they print, the Pod first. Deleting the Pod of a relay that still runs ends
-   its calls, with `relay.protocol` 2 after a drain of up to 570 seconds by default.
-   kubelet must have its checkpoint file again: a restart of kubelet writes one. *Not yet
-   run from this guide.*
+   For a claim that stopped in its Prepare, take the Pod UID from the claim, while it exists:
+
+   ```
+   kubectl get resourceclaims -A -o json |
+     jq -r '.items[].metadata | select(.uid == "<claim UID>") | .ownerReferences[]?.uid'
+   ```
+
+   Delete what the first two print, the Pod first. Deleting the Pod of a relay that still
+   runs ends its calls, with `relay.protocol` 2 after a drain of up to 570 seconds by
+   default. kubelet must have its checkpoint file again: a restart of kubelet writes one.
+   *Not yet run from this guide.*
 
 2. Ask for the claim to be cleared, and run the same command again while it prints
    `no result yet`.
