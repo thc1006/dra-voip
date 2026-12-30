@@ -404,7 +404,12 @@ func TestFrozenRow2(t *testing.T) {
 		tn.api.eo = testEO()
 		tn.api.put(v1alpha1.EndpointOwnershipStatus{Generation: 1, WriterIncarnation: 1,
 			Conflicts: []v1alpha1.Conflict{{NodeName: tn.NodeName, MachineUUID: testMachine, Reason: "DuplicateIdentity"}}})
+		// A conflict that is not written is an error, and is written later.
+		tn.api.statusErrs = 1
 		if start {
+			if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); !errors.Is(err, reconcile.ErrRetry) {
+				t.Errorf("start without the conflict: %v, want ErrRetry", err)
+			}
 			for range 2 {
 				err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy())
 				if row, ok := errors.AsType[*RowError](err); !ok || row.Row != 2 {
@@ -412,6 +417,9 @@ func TestFrozenRow2(t *testing.T) {
 				}
 			}
 		} else {
+			if err := tn.reconcileRound(t.Context()); !errors.Is(err, reconcile.ErrRetry) {
+				t.Errorf("round without the conflict: %v, want ErrRetry", err)
+			}
 			for range 2 {
 				if err := tn.reconcileRound(t.Context()); err != nil {
 					t.Fatal(err)
