@@ -26,6 +26,7 @@ import (
 	"maps"
 	"net/netip"
 	"slices"
+	"strconv"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
@@ -175,12 +176,13 @@ func errOf(s string) error {
 // notChecked are the preflight items of the G1 design not written yet;
 // until they are, preflight fails.
 const notChecked = "device classes, G0b relay Pods, PSA admission configuration, rendered ledgers, " +
-	"cdiSpecDirs, ip_unprivileged_port_start against the inventory, runc SystemdCgroup, nft rules"
+	"cdiSpecDirs, runc SystemdCgroup, nft rules"
 
 // Preflight runs the checks of a cluster before dra-voip is installed or
 // upgraded. probe is the dra-voip-plan binary that ex runs on each node.
-func Preflight(ctx context.Context, kc kubernetes.Interface, rs Records, ex Exec, probe []byte) (Report, error) {
-	r, err := checkNodes(ctx, kc, rs, ex, probe, false)
+// Without an inv, a warning says that no node is compared with it.
+func Preflight(ctx context.Context, kc kubernetes.Interface, rs Records, ex Exec, probe []byte, inv *Inventory) (Report, error) {
+	r, err := checkNodes(ctx, kc, rs, ex, probe, inv, false)
 	if err != nil {
 		return nil, err
 	}
@@ -189,7 +191,7 @@ func Preflight(ctx context.Context, kc kubernetes.Interface, rs Records, ex Exec
 }
 
 // checkNodes runs the node items, before the install or after it.
-func checkNodes(ctx context.Context, kc kubernetes.Interface, rs Records, ex Exec, probe []byte, installed bool) (Report, error) {
+func checkNodes(ctx context.Context, kc kubernetes.Interface, rs Records, ex Exec, probe []byte, inv *Inventory, installed bool) (Report, error) {
 	nodes, err := kc.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
 	if err != nil {
 		return nil, err
@@ -201,6 +203,11 @@ func checkNodes(ctx context.Context, kc kubernetes.Interface, rs Records, ex Exe
 	var r Report
 	nodePort, err := nodePortRange(ctx, kc)
 	r.add("node-port-range", "cluster", err)
+	var l layout
+	var lerr error
+	if inv != nil {
+		l, lerr = inv.layout()
+	}
 	for _, n := range nodes.Items {
 		f, err := readHost(ctx, ex, n.Name, probe, blocks[n.Name], installed)
 		if err != nil {
@@ -209,10 +216,27 @@ func checkNodes(ctx context.Context, kc kubernetes.Interface, rs Records, ex Exe
 		}
 		checkHost(&r, n.Name, f, installed)
 		checkPorts(&r, n.Name, f, nodePort, blocks[n.Name], installed)
+		if want, ok := l.nodes[n.Name]; ok {
+			r.add("unprivileged-port-start", n.Name, sameStart(f, want))
+		}
 		_, cp := n.Labels["node-role.kubernetes.io/control-plane"]
 		checkRuntime(&r, n.Name, f, !cp)
 	}
+	switch {
+	case inv == nil:
+		r.warn("unprivileged-port-start", "inventory", errors.New("not checked: no inventory given"))
+	case lerr != nil:
+		r.add("unprivileged-port-start", "inventory", lerr)
+	}
 	return r, nil
+}
+
+// sameStart fails unless the node's ip_unprivileged_port_start is want's.
+func sameStart(f HostFacts, want endpoint.NodeFacts) error {
+	if f.UnprivilegedPortStart == strconv.Itoa(int(want.UnprivilegedPortStart)) {
+		return nil
+	}
+	return fmt.Errorf("ip_unprivileged_port_start is %s, and %d in the inventory", f.UnprivilegedPortStart, want.UnprivilegedPortStart)
 }
 
 // MetricsAddress checks that inv lists, under the metrics of each of its

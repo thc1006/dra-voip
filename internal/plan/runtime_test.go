@@ -78,7 +78,7 @@ func TestPreflightRuntimeItems(t *testing.T) {
 	off.Containerd.EnableCDI = false
 	cp := map[string]string{"node-role.kubernetes.io/control-plane": ""}
 	kc := fake.NewClientset(node("a", nil), node("b", nil), node("c", cp), apiserver("kube-apiserver-c"))
-	r, err := Preflight(t.Context(), kc, fakeRecords{}, fakeNodes(t, nil, map[string]any{"a": goodHost, "b": bad, "c": off}), nil)
+	r, err := Preflight(t.Context(), kc, fakeRecords{}, fakeNodes(t, nil, map[string]any{"a": goodHost, "b": bad, "c": off}), nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

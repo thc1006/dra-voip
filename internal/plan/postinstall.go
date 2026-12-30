@@ -39,8 +39,8 @@ const notCheckedAfter = "the node's O_DIRECT and RENAME_EXCHANGE trials of its s
 // 127.0.0.1:9440 held by dra-voip-node and the state directory left to it,
 // every dra-voip-node of the DaemonSet and a voip-controller Ready, and
 // one --witness-source for these two.
-func PostinstallCheck(ctx context.Context, kc kubernetes.Interface, rs Records, ex Exec, probe []byte) (Report, error) {
-	r, err := checkNodes(ctx, kc, rs, ex, probe, true)
+func PostinstallCheck(ctx context.Context, kc kubernetes.Interface, rs Records, ex Exec, probe []byte, inv *Inventory) (Report, error) {
+	r, err := checkNodes(ctx, kc, rs, ex, probe, inv, true)
 	if err != nil {
 		return nil, err
 	}

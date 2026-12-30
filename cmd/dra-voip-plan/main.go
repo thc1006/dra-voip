@@ -81,17 +81,19 @@ record's conflicts; run again, it appends nothing.
 
 preflight checks a cluster before dra-voip is installed or upgraded, running
 a copy of itself on each node: with podman exec in the kind node container,
-or with ssh and sudo on the host, of the node's name. With -inventory and
--node-metrics-port, it also checks that the cluster has each node of the
-inventory FILE, and that FILE lists, under the node's metrics, the listener
-of the chart value node.metricsPort N: TCP on the Node's first InternalIP.
+or with ssh and sudo on the host, of the node's name. With -inventory, it
+also checks that ip_unprivileged_port_start on each node of the inventory
+FILE is the one in FILE, and with -node-metrics-port that the cluster has
+each node of FILE, and that FILE lists, under the node's metrics, the
+listener of the chart value node.metricsPort N: TCP on the Node's first
+InternalIP.
 It is partial: its last line lists the items it does not check yet, and it
 fails.
 
 postinstall-check checks the cluster after dra-voip is installed or upgraded
 and before it is used, the same way: the node items of preflight again, with
 /readyz held by dra-voip-node, and that dra-voip-node and voip-controller are
-Ready with one witness source. With -inventory and -node-metrics-port, it
+Ready with one witness source. With -inventory, and -node-metrics-port, it
 checks the inventory as preflight does. It is partial and fails, as
 preflight does.
 
@@ -414,7 +416,7 @@ func postinstallCheck(ctx context.Context, args []string, stdout io.Writer) erro
 // checkCluster runs check, preflight's or postinstall-check's, and prints
 // its report; on a failure dra-voip must not be what.
 func checkCluster(ctx context.Context, name string,
-	check func(context.Context, kubernetes.Interface, plan.Records, plan.Exec, []byte) (plan.Report, error),
+	check func(context.Context, kubernetes.Interface, plan.Records, plan.Exec, []byte, *plan.Inventory) (plan.Report, error),
 	what string, args []string, stdout io.Writer) error {
 	f := flag.NewFlagSet(name, flag.ContinueOnError)
 	via := f.String("exec", "", "")
@@ -445,7 +447,7 @@ func checkCluster(ctx context.Context, name string,
 	if err != nil {
 		return err
 	}
-	r, err := check(ctx, kc, rs, ex, probe)
+	r, err := check(ctx, kc, rs, ex, probe, inv)
 	if err != nil {
 		return err
 	}
