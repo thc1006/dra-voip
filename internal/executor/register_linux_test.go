@@ -49,7 +49,9 @@ func TestRegisterNeverCandidate(t *testing.T) {
 		t.Errorf("once registered: %v, %d lists of RelayEpochs, calls %q; want none", err, api.lists, ctl.calls)
 	}
 
-	api.epochs[0].Status.Node = v1alpha1.RelayNodeStatus{Phase: "Draining", EvidenceRequest: nonce}
+	api.epochs[0].Status.Node = v1alpha1.RelayNodeStatus{Phase: "Ended", EvidenceRequest: nonce}
+	api.set.Spec.Available = false
+	api.set.Spec.Revision++
 	ctl.tables["evt"]["now"] = "1000000000000:1765560000"
 	if err := e.reconcile(t.Context()); err != nil {
 		t.Fatal(err)

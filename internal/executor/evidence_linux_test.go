@@ -17,6 +17,7 @@ limitations under the License.
 package executor
 
 import (
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -30,8 +31,8 @@ import (
 )
 
 // asker is an applier whose RelayEpoch of set 7 was registered under
-// tok-1 and asks for evidence, with set 7 closed, Kamailio's clock at
-// 1000 s and no BYE or answer of its calls yet.
+// tok-1 and asks for evidence, with set 7 closed, its member disabled,
+// Kamailio's clock at 1000 s and no BYE or answer of its calls yet.
 func asker(t *testing.T) (*Executor, *fakeCtl, *fakeAPI) {
 	e, ctl, api := applier(t)
 	api.epochs[0].Status.Node.EvidenceRequest = nonce
@@ -40,6 +41,8 @@ func asker(t *testing.T) (*Executor, *fakeCtl, *fakeAPI) {
 	evidence(ctl, k, 0)
 	ctl.tables["evt"][k+":r"] = "0"
 	ctl.tables["evt"]["now"] = "1000000000000:1765560000"
+	api.set.Spec.Available = false
+	ctl.nodes[0].Disabled, ctl.db.rows[0].Disabled = true, true
 	return e, ctl, api
 }
 
@@ -111,6 +114,53 @@ func TestEvidenceOnce(t *testing.T) {
 	ctl.calls = nil
 	if err := e.Evidence(t.Context()); err != nil || len(ctl.calls) != 0 || api.answers != 1 {
 		t.Errorf("without a request: %v after %q; %d answers in all, want 1", err, ctl.calls, api.answers)
+	}
+}
+
+// The set of a relay that ended is not out of the candidates while its
+// member is enabled, or would be after a reload. Once the executor has
+// applied the unavailable set, a reload leaves the evidence as it is.
+func TestEvidenceMemberEnabled(t *testing.T) {
+	for name, edit := range map[string]func(*Executor, *fakeCtl){
+		"in Kamailio":         func(_ *Executor, c *fakeCtl) { c.nodes[0].Disabled = false },
+		"in the set database": func(_ *Executor, c *fakeCtl) { c.db.rows[0].Disabled = false },
+		"in the record": func(e *Executor, _ *fakeCtl) {
+			store(t, e, Record{Term: 3, TermUID: "uid-1", Incarnation: "tok-1", Sets: map[int32]Applied{
+				7: {Term: 3, Revision: 4, Content: `{"setID":7,"member":"udp:10.0.0.1:2223","available":true}`}}})
+		},
+	} {
+		e, ctl, api := asker(t)
+		edit(e, ctl)
+		if err := e.Evidence(t.Context()); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		if ev := api.epochs[0].Status.Kamailio.Evidence; ev.Nonce != nonce || ev.OutOfCandidates {
+			t.Errorf("enabled %s: evidence %+v, want an answer not out of the candidates", name, ev)
+		}
+
+		api.set.Spec.Revision++
+		if err := e.reconcile(t.Context()); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		if _, err := ctl.Call(t.Context(), "rtpengine.reload"); err != nil {
+			t.Fatal(err)
+		}
+		api.epochs[0].Status.Node.EvidenceRequest = strings.Repeat("d", 32)
+		if err := e.Evidence(t.Context()); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		if ev := api.epochs[0].Status.Kamailio.Evidence; ev.Nonce != strings.Repeat("d", 32) || !ev.OutOfCandidates {
+			t.Errorf("enabled %s, then disabled and reloaded: evidence %+v, want out of the candidates", name, ev)
+		}
+	}
+}
+
+// Without the rows of the set database there is no answer.
+func TestEvidenceNoRows(t *testing.T) {
+	e, ctl, api := asker(t)
+	ctl.db.down = true
+	if err := e.Evidence(t.Context()); !errors.Is(err, errDB) || api.answers != 0 {
+		t.Errorf("%v and %d answers, want %v and none", err, api.answers, errDB)
 	}
 }
 
