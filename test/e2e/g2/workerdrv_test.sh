@@ -1086,6 +1086,7 @@ for sender in yes ""; do
     continue
   fi
   [[ -s $T/out/ng03-unsent.txt && -z $(cat "$T/out/ng03-unsent.txt") ]] || fail "ng03: unsent $(cat "$T/out/ng03-unsent.txt")"
+  [[ -e $T/out/ngsend.jsonl ]] || fail "ng03: no ngsend.jsonl"
   grep -qx "/tmp/ngsend -ng 10.77.0.11:25001 -requests /tmp/ng03-requests.json -claim uid-1 -epoch e1 -known $call" "$T/scripts" ||
     fail "ng03: ngsend: $(grep ngsend "$T/scripts")"
   grep -qx "put 10.78.0.10 $T/stage/bin/ngsend /tmp/ngsend" "$T/calls" || fail "ng03: ngsend not put on cp: $(grep put "$T/calls")"
