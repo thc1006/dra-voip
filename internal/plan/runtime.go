@@ -27,20 +27,31 @@ import (
 
 // ContainerdConfig is what preflight needs of containerd config dump.
 type ContainerdConfig struct {
-	EnableCDI   bool
-	CDISpecDirs []string
+	EnableCDI     bool
+	CDISpecDirs   []string
+	SystemdCgroup bool // of the runtime runc
 }
 
-// parseContainerd reads the CDI settings off the output of containerd
-// config dump, line by line.
+// parseContainerd reads the CDI settings and runc's SystemdCgroup off the
+// output of containerd config dump, line by line.
 func parseContainerd(dump string) ContainerdConfig {
 	var c ContainerdConfig
+	runc := false // in the table of runc's options
 	for line := range strings.Lines(dump) {
-		k, v, _ := strings.Cut(strings.TrimSpace(line), "=")
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "[") {
+			runc = strings.HasSuffix(line, ".containerd.runtimes.runc.options]")
+			continue
+		}
+		k, v, _ := strings.Cut(line, "=")
 		v = strings.TrimSpace(v)
 		switch strings.TrimSpace(k) {
 		case "enable_cdi":
 			c.EnableCDI = v == "true"
+		case "SystemdCgroup":
+			if runc {
+				c.SystemdCgroup = v == "true"
+			}
 		case "cdi_spec_dirs":
 			for d := range strings.SplitSeq(strings.Trim(v, "[]"), ",") {
 				if d = strings.Trim(strings.TrimSpace(d), `'"`); d != "" {
@@ -71,9 +82,10 @@ func kubeletVerbosity(log string) string {
 	return ""
 }
 
-// checkRuntime checks containerd's CDI settings, our CDI specs
-// outside files.CDIDir, the kubelet's log verbosity on a worker and the node's
-// nft table. A probe that could not run fails its item.
+// checkRuntime checks containerd's CDI settings and that runc uses systemd
+// for cgroups, our CDI specs outside files.CDIDir, the kubelet's log
+// verbosity on a worker and the node's nft table. A probe that could not run
+// fails its item.
 func checkRuntime(r *Report, node string, f HostFacts, worker bool) {
 	check := func(item string, err error) {
 		if e := errOf(f.Errs[item]); e != nil {
@@ -90,6 +102,11 @@ func checkRuntime(r *Report, node string, f HostFacts, worker bool) {
 		err = fmt.Errorf("cdi_spec_dirs %q has no %s", c.CDISpecDirs, files.CDIDir)
 	}
 	check("containerd-cdi", err)
+	err = nil
+	if !c.SystemdCgroup {
+		err = errors.New("SystemdCgroup of containerd's runtime runc is not true")
+	}
+	check("systemd-cgroup", err)
 	err = nil
 	if len(f.OurSpecs) > 0 {
 		err = fmt.Errorf("specs of kind %s outside %s: %s", files.CDIKind, files.CDIDir, strings.Join(f.OurSpecs, ", "))
