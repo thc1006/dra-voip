@@ -3190,6 +3190,62 @@ func TestRunFirstPublicationWaits(t *testing.T) {
 	}
 }
 
+// eventLog calls on with each line, then writes the line.
+type eventLog struct {
+	io.Writer
+	on func(line string)
+}
+
+func (l eventLog) Write(b []byte) (int, error) {
+	l.on(string(b))
+	return l.Writer.Write(b)
+}
+
+// A Run that ends while its first publication starts the plugin waits for
+// that, and stops the plugin before it gives up the lock.
+func TestRunEndsDuringFirstPublication(t *testing.T) {
+	t.Parallel()
+	tn := newTestNode(t)
+	tn.api.eo = v1alpha1.EndpointOwnership{}
+	registering, resume := make(chan struct{}), make(chan struct{})
+	tn.Events = events.New(eventLog{&tn.log, func(l string) {
+		if strings.Contains(l, `"kind":"register"`) {
+			close(registering)
+			<-resume
+		}
+	}}, testUID, 0, func() (int64, int64) { return 0, 0 })
+	r := startRunIn(t, tn, t.TempDir())
+	select {
+	case <-registering:
+	case <-time.After(publishWait):
+		t.Fatal("no register event")
+	}
+	go func() { _ = r.stop() }()
+	// Run waits for the publication after it closed /readyz.
+	for deadline := time.Now().Add(publishWait); readyz(r.readyz) != 0; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Error("/readyz still answers")
+			break
+		}
+	}
+	// A Run that does not wait is past the plugin by then.
+	time.Sleep(200 * time.Millisecond)
+	close(resume)
+	if err := r.stop(); err != nil {
+		t.Fatal(err)
+	}
+	var kinds []string
+	for l := range strings.Lines(tn.log.String()) {
+		_, kind, _ := strings.Cut(l, `"kind":"`)
+		kind, _, _ = strings.Cut(kind, `"`)
+		kinds = append(kinds, kind)
+	}
+	want := []string{"register", "register-result", "publish-resources", "unregistered", "unlock", "stop"}
+	if i := slices.Index(kinds, "register"); !slices.Equal(kinds[i:], want) {
+		t.Errorf("events %q, want them to end with %q", kinds, want)
+	}
+}
+
 // devicesPlugin is a Plugin that keeps the devices of each publication,
 // comma-separated.
 type devicesPlugin struct{ published []string }
