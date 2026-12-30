@@ -20,6 +20,7 @@ package kamailiocfg_test
 
 import (
 	"bytes"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -100,6 +101,74 @@ func TestG2SRTP(t *testing.T) {
 		}
 	}
 	wantDelete(t, k.deletes(), "srtp-answer", 1)
+}
+
+// keyParams are the key parameters after inline: of an SDES key, and
+// whether the profile takes them.
+var keyParams = map[string]bool{
+	keyChars:                     true,
+	keyChars + "|2^48":           true,
+	keyChars + "|99999999999999": true,
+	keyChars + "|1:128":          true,
+	keyChars + "|2^20|1:4":       true,
+	keyChars + " ":               true,
+
+	keyChars[1:]:                  false,
+	keyChars[1:] + "=":            false,
+	keyChars[1:] + "-":            false,
+	keyChars + "==":               false,
+	keyChars + "|2^0":             false,
+	keyChars + "|2^49":            false,
+	keyChars + "|0|1:4":           false,
+	keyChars + "|281474976710657": false,
+	keyChars + "|1:0":             false,
+	keyChars + "|1:129":           false,
+	keyChars + "|2^20|1":          false,
+	keyChars + "|1:4\t":           false,
+}
+
+// keyChars is the key and salt of key, in base64.
+var keyChars = strings.TrimSuffix(key[strings.Index(key, "inline:")+len("inline:"):], "\r\n")
+
+// With WITH_SRTP, an offer or a 2xx goes on only with a key whose
+// parameters the relay takes, one on a line. The attribute's name is in
+// lower case, and a blank line, where the relay stops reading, is refused.
+func TestG2SRTPKeyParams(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startCfg(t, srtpCfg, uaList, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	callee, _ := newCallee(t, "", 486)
+	lines := map[string]bool{
+		strings.Replace(key, "crypto", "CRYPTO", 1): false,
+		strings.Replace(key, "a=", "A=", 1):         false,
+		"\r\n" + key:                                false,
+		strings.Replace(key, "\r\n", "|1:4;inline:"+keyChars+"|2:4\r\n", 1): false, // RTPengine reads the first alone
+	}
+	for p, ok := range keyParams {
+		lines[strings.Replace(key, keyChars, p, 1)] = ok
+	}
+	n := 0
+	for line, ok := range lines {
+		n++
+		sdp := strings.Replace(sdes, key, line, 1)
+		want := 488
+		if ok {
+			want = 486
+		}
+		if _, m := k.inviteSDP(fmt.Sprintf("key-offer-%d", n), "callee@"+callee, sdp); m.Status != want {
+			t.Errorf("offer with %q: final response %d, want %d", line, m.Status, want)
+		}
+		id := fmt.Sprintf("key-answer-%d", n)
+		k.untilEarly = !ok
+		_, m := k.inviteSDP(id, "callee@"+newUA(t, "callee", strings.Replace(sdp, "o=- 1 1", "o=- 2 1", 1)).addr, sdes)
+		k.untilEarly = false
+		if ok != (m.Status == 200) {
+			t.Errorf("2xx with %q: final response %d, want a 200 %v", line, m.Status, ok)
+		}
+		if !ok {
+			wantDelete(t, k.deletes(), id, 1)
+		}
+	}
 }
 
 // With WITH_SRTP, a 2xx to an SDES offer needs a key over RTP/SAVP, in its
