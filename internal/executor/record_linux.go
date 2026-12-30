@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -137,7 +138,7 @@ func (r *Record) relays() []string {
 	return slices.AppendSeq(r.Unmarked, maps.Values(r.Past))
 }
 
-// ErrRecordLost means the record is missing or unreadable; stay closed while Kamailio's token remains.
+// ErrRecordLost means the record is missing or does not decode; stay closed while Kamailio's token remains.
 var ErrRecordLost = errors.New("the executor's local record is lost")
 
 const recordFile = "state.json"
@@ -161,10 +162,14 @@ func (e *Executor) load() (Record, error) {
 }
 
 // ReadRecord reads the record in dir without the executor's lock, as a
-// probe does: a save replaces the file whole.
+// probe does: a save replaces the file whole. An error other than
+// ErrRecordLost says nothing about the record.
 func ReadRecord(dir string) (Record, error) {
 	var r Record
 	b, err := os.ReadFile(filepath.Join(dir, recordFile))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return Record{}, err
+	}
 	if err == nil {
 		err = json.Unmarshal(b, &r)
 	}

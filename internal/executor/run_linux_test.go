@@ -319,8 +319,8 @@ func TestReconcileIdle(t *testing.T) {
 		t.Fatal(err)
 	}
 	api.termGets, api.setLists, api.lists, ctl.calls = 0, 0, 0, nil
-	if err := e.reconcile(t.Context()); err != nil || api.termGets != 1 || api.setLists != 1 || api.lists != 1 || len(ctl.calls) > 9 {
-		t.Errorf("idle reconcile: %v, %d gets of the ControlTerm, %d lists of SetAuthorities, %d of RelayEpochs, calls %q; want 1, 1, 1 and at most 9 calls",
+	if err := e.reconcile(t.Context()); err != nil || api.termGets != 1 || api.setLists != 1 || api.lists != 1 || len(ctl.calls) > 10 {
+		t.Errorf("idle reconcile: %v, %d gets of the ControlTerm, %d lists of SetAuthorities, %d of RelayEpochs, calls %q; want 1, 1, 1 and at most 10 calls",
 			err, api.termGets, api.setLists, api.lists, ctl.calls)
 	}
 }

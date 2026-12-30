@@ -81,6 +81,8 @@ type Executor struct {
 	// used is the incarnation that unused found with a dialog.
 	used    string
 	retries map[Row]retry
+	// unread says that closeUnread could not confirm its mark in Kamailio.
+	unread bool
 	// marked says that Mark is done since the executor's start.
 	marked bool
 	// unlisted has the rows without a SetAuthority at the last Reenable.

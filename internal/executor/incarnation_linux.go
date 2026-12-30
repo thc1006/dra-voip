@@ -107,7 +107,8 @@ func (e *Executor) startIncarnation(ctx context.Context, r *Record) error {
 	return e.writeKey(ctx, "tok", "boot", r.Incarnation)
 }
 
-// Reopen opens Kamailio to new calls when its record is closed, once the
+// Reopen opens Kamailio to new calls when its record is closed, or when an
+// error that kept the record from being read closed Kamailio, once the
 // executor is fenced in this incarnation: it applies each SetAuthority
 // again, takes each set that is still pending or of an older term out of the
 // candidates, writes the token and sets auth_ready to 1 last. A ControlTerm
@@ -116,8 +117,13 @@ func (e *Executor) Reopen(ctx context.Context) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	r, err := e.record(ctx)
-	if err != nil || !r.Closed {
+	if err != nil {
 		return err
+	}
+	if !r.Closed && !e.unread {
+		if _, marked, err := e.get(ctx, "tok", "unread"); err != nil || !marked {
+			return err
+		}
 	}
 	ct, err := e.kube.ControlTerms.Get(ctx, e.kube.Term)
 	if err != nil {
@@ -125,6 +131,13 @@ func (e *Executor) Reopen(ctx context.Context) error {
 	}
 	if err := e.checkTerm(ctx, &r, ct); err != nil {
 		return err
+	}
+	// Closed until each set is applied again.
+	if !r.Closed {
+		r.Closed = true
+		if err := e.save(r); err != nil {
+			return err
+		}
 	}
 	if a := ct.Status.FenceAck; r.Term == 0 || !r.at(ct) || a.Term != r.Term || a.Incarnation != r.Incarnation {
 		return fmt.Errorf("incarnation %s waits for a fence of term %d", r.Incarnation, ct.Spec.Term)
@@ -200,6 +213,9 @@ func (e *Executor) Reopen(ctx context.Context) error {
 	e.admission, e.warned = reason, ""
 	r.Closed = false
 	if err := e.save(r); err != nil {
+		return err
+	}
+	if err := e.clearUnread(ctx); err != nil {
 		return err
 	}
 	return e.kube.Note(ctx, "Opened", "Kamailio admits new calls: "+reason)

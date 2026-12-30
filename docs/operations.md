@@ -932,6 +932,12 @@ after the restart. A restart costs the blocks of the relays registered before it
 [Replacing blocks after a restart of Kamailio](#replacing-blocks-after-a-restart-of-kamailio).
 The ControlTerm is the chart's `kamailio.controlTerm`, `kamailio-0` by default.
 
+The executor also closes Kamailio when it cannot read the file of its local record. The
+reason then starts with `the local record cannot be read`, and the `RecordUnread` Event and
+the executor's log have the error. The executor tries the file again every second and opens
+Kamailio once it can read it, without a recovery request. Do not remove the file: the
+record is lost then.
+
 After a restart of Kamailio in the first case, restart voip-controller too, as in step 2:
 the executor waits for a higher term, and voip-controller raises the term only when it
 becomes leader. The sets are back once the admission is `Open` and each SetAuthority with
