@@ -97,7 +97,8 @@ const rollbackPrefix = "dra-rollback:"
 // journal has an unknown outcome, and is still sent. Without its reply
 // within the deadline and the drain from the send, the framing is unknown too.
 // What may change RTPengine's state is in the journal before it is sent.
-// Once its admission is closed, it refuses the first offer of a call.
+// Once its admission is closed, it refuses the first offer of a call, and
+// a later one of a call that RTPengine does not have.
 type epochGate struct {
 	mu              sync.Mutex    // the serialization point: a request, or a step of the drain
 	closed          bool          // admission
@@ -501,11 +502,11 @@ func (g *epochGate) barrier(limit int64) (string, bool, error) {
 			return "", false, fmt.Errorf("query: %w", err)
 		}
 		rec := journal.Record{CallID: call}
-		switch qd, _ := q.(dict); {
+		switch {
 		case c.deleted != nil:
 			err = g.gone(rec, q)
-		case value(qd, "result") == "error" && value(qd, "error-reason") == "Unknown call-id":
-			rec.Kind, rec.Result, rec.Digest = journal.Dropped, "error", sha256.Sum256(appendValue(nil, qd))
+		case unknownCallID(q):
+			rec.Kind, rec.Result, rec.Digest = journal.Dropped, "error", sha256.Sum256(appendValue(nil, q))
 			err = g.record("delete", rec)
 			// Its delete is answered ok, and no offer or answer may bring it back.
 			c.deleted, c.gone = dict{{"result", "ok"}}, true
@@ -660,11 +661,29 @@ func (g *epochGate) screen(cmd, call, b string) (any, error) {
 	case c == nil:
 		return nil, nil
 	case c.deleted == nil:
-		return g.screenBranch(cmd, c, b), nil
+		if r := g.screenBranch(cmd, c, b); r != nil || cmd != "offer" || !g.closed {
+			return r, nil
+		}
+		return g.screenReoffer(call)
 	case cmd == "query" && c.offered:
 		return nil, nil
 	}
 	return g.refuse(fmt.Errorf("%s for a call-id already deleted", cmd)), nil
+}
+
+// screenReoffer is screen for an offer of the open call once admission is
+// closed. RTPengine makes a new session for an offer of a call it refused
+// before or dropped on its own, so it gets one only for a call it has.
+func (g *epochGate) screenReoffer(call string) (any, error) {
+	r, err := g.ask(dict{{"command", "query"}, {"call-id", call}})
+	// A reply too large to keep is a call's.
+	if err != nil && !errors.Is(err, errReplyOver) {
+		return nil, fmt.Errorf("query: %w", err)
+	}
+	if unknownCallID(r) {
+		return g.refuse(errors.New("admission closed: RTPengine has no such call")), nil
+	}
+	return nil, nil
 }
 
 // keepUnoffered keeps call, which no offer reached, for unofferedFor from
@@ -756,16 +775,21 @@ func (g *epochGate) settle(cmd string, rec journal.Record, reply any, unknown bo
 	return g.record(cmd, rec)
 }
 
+// unknownCallID reports whether reply says that RTPengine has no such call.
+func unknownCallID(reply any) bool {
+	d, _ := reply.(dict)
+	return value(d, "result") == "error" && value(d, "error-reason") == "Unknown call-id"
+}
+
 // gone records that RTPengine no longer has a call it got the delete of,
 // once, when a query for the call says so.
 func (g *epochGate) gone(rec journal.Record, reply any) error {
-	d, _ := reply.(dict)
 	c := g.calls[rec.CallID]
-	if c.gone || value(d, "result") != "error" || value(d, "error-reason") != "Unknown call-id" {
+	if c.gone || !unknownCallID(reply) {
 		return nil
 	}
 	c.gone = true
-	rec.Kind, rec.Result, rec.Digest = journal.Gone, value(d, "result"), sha256.Sum256(appendValue(nil, d))
+	rec.Kind, rec.Result, rec.Digest = journal.Gone, "error", sha256.Sum256(appendValue(nil, reply))
 	if err := g.record("delete", rec); err != nil || !c.tombstone {
 		return err
 	}
