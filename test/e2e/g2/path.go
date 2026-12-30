@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"github.com/thc1006/dra-voip/internal/events"
+	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/sipmsg"
@@ -155,7 +156,13 @@ func checks(dir string, c g0a.Call, stopped bool) []Check {
 		return checkOf("in-block-"+ua, noSDP, noBlock, err)
 	}
 	records, jerr := WholeJournal(filepath.Join(dir, "ng.journal"))
-	offer := offerErrs(records, unseenFile(dir, jerr), re.Spec.Epoch, sides.CallID, stopped)
+	cut := unseenFile(dir, jerr)
+	// A planned end needs the seal, and the drivers copy the journal after
+	// they read the end: the record is torn on the node too.
+	if errors.Is(jerr, journal.ErrTorn) && re.Status.Node.EndReason == "PlannedEnd" {
+		cut = jerr
+	}
+	offer := offerErrs(records, cut, re.Spec.Epoch, sides.CallID, stopped)
 	if sides.CallID == "" {
 		offer = append(offer, noCaller)
 	}

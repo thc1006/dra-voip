@@ -712,19 +712,23 @@ func TestJudgmentsNodeLog(t *testing.T) {
 
 // A journal copied while its gate writes the last record ends in a torn one.
 // path-offered is judged by the records before it, and is void when they do
-// not show what it needs.
+// not show what it needs. A relay that ended as planned had sealed its
+// journal before the copy, so there a torn record is a fault.
 func TestJudgmentsTorn(t *testing.T) {
+	running := func(r *run) { r.re.Status.Node = v1alpha1.RelayNodeStatus{Phase: "Registrable"} }
 	for _, tc := range []struct {
 		name   string
 		change func(*run)
 		judge  func(dir, call string, from, to time.Time) ([]runjson.Judgment, []runjson.File, error)
 		want   runjson.JudgmentResult
 	}{
-		{"the seal", func(*run) {}, Judgments, "void"},
-		{"the reply", func(r *run) { r.unsealed = true }, Judgments, "void"},
-		{"the seal of a refused offer", func(r *run) { r.journal[1].Result = "error" }, Judgments, "fail"},
-		{"the seal, stopped", func(*run) {}, StoppedJudgments, "holds"},
-		{"the reply, stopped", func(r *run) { r.unsealed = true }, StoppedJudgments, "void"},
+		{"the seal", running, Judgments, "void"},
+		{"the reply", func(r *run) { running(r); r.unsealed = true }, Judgments, "void"},
+		{"the seal of a refused offer", func(r *run) { running(r); r.journal[1].Result = "error" }, Judgments, "fail"},
+		{"the seal, stopped", running, StoppedJudgments, "holds"},
+		{"the reply, stopped", func(r *run) { running(r); r.unsealed = true }, StoppedJudgments, "void"},
+		{"the seal, ended as planned", func(*run) {}, Judgments, "fail"},
+		{"the reply, ended as planned", func(r *run) { r.unsealed = true }, Judgments, "fail"},
 	} {
 		r := passing()
 		tc.change(&r)
@@ -747,7 +751,7 @@ func TestJudgmentsTorn(t *testing.T) {
 		if js[i].Result != tc.want {
 			t.Errorf("%s: path-offered %s for %q, want %s", tc.name, js[i].Result, js[i].Reasons, tc.want)
 		}
-		if tc.want == "fail" && (len(js[i].Reasons) != 2 || !strings.HasPrefix(string(js[i].Reasons[1]), "observation-requirement/path-offered: ")) {
+		if strings.Contains(tc.name, "refused") && (len(js[i].Reasons) != 2 || !strings.HasPrefix(string(js[i].Reasons[1]), "observation-requirement/path-offered: ")) {
 			t.Errorf("%s: path-offered fails for %q, want the torn record beside it", tc.name, js[i].Reasons)
 		}
 	}
