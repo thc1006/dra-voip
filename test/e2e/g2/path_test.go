@@ -128,7 +128,7 @@ func (r run) write(t *testing.T) string {
 		must(wav.Write(filepath.Join(dir, "call", ua, "out/rec.wav"), 8000, tone.Sine(tone.Frequencies[u.Tone], g0a.ToneAmplitude, 0, 8000, int(r.recorded*8000/time.Second))))
 	}
 	for relay, rs := range r.others {
-		j, err := journal.Create(filepath.Join(dir, "ng-"+relay+".journal"), 1<<16)
+		j, err := journal.Create(filepath.Join(dir, "ng-"+relay+".journal"), journal.Size)
 		must(err)
 		must(j.Reserve(len(rs)))
 		for _, rec := range rs {
