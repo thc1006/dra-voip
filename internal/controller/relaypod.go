@@ -55,7 +55,7 @@ const (
 type RelayPod struct {
 	// RelayImage installs voip-relay, which runs in RTPengineImage.
 	RelayImage, RTPengineImage string
-	// DemoMedia starts RTPengine without ConfirmStart, for the demo only.
+	// DemoMedia starts RTPengine without ConfirmStart, for demos and tests only.
 	DemoMedia bool
 	// Rules is the chart's hash of the admission rules of relay Pods. The
 	// ledger takes a new relay name only with the current hash.

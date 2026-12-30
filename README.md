@@ -78,7 +78,7 @@ records each program writes, listed in the table below.
 
 | Record | Written by |
 |---|---|
-| EndpointOwnership | dra-voip-plan creates it and writes its spec. dra-voip-node writes its status and asks for a witness; with the witness source `none`, as in the demo, voip-controller answers. |
+| EndpointOwnership | dra-voip-plan creates it and writes its spec. dra-voip-node writes its status and asks for a witness; with the witness source `none`, as in `make demo-handover`, voip-controller answers. |
 | RelayEpoch | dra-voip-node creates one for each authorized start, writes its phase and deletes old ones. |
 | BlockQuarantine | dra-voip-node creates one for each quarantine. |
 
@@ -281,24 +281,29 @@ version will not try to keep a call alive when its relay Pod is killed.
 
 ## Running the demo
 
-`make demo` runs [hack/demo/demo.sh](hack/demo/demo.sh) with a new run
-directory under `_output/demo/`. Besides kind v0.33.0, kubectl and jq, it
-needs what the media test below needs. The demo builds the images it uses,
-except Kamailio's: pull the pinned Kamailio image before you start, or the
-demo stops and prints the `podman pull` command. It downloads Helm and what it
-needs to build a kind node image for Kubernetes v1.38.0, so the first run needs
-network access. The images of the DRA VoIP programs are built from HEAD, and
-the demo does not start while the work tree has uncommitted changes.
+`make demo` runs [hack/demo/demo.sh](hack/demo/demo.sh) with a new run directory
+under `_output/demo/`. Besides kind v0.33.0, kubectl and jq, it needs what the
+media test below needs. The demo builds the images it uses, except Kamailio's
+and PostgreSQL's: pull the two images that the chart's
+[values.yaml](deployments/helm/dra-voip/values.yaml) pins before you start, or
+the demo stops and prints the `podman pull` command. It downloads Helm and what
+it needs to build a kind node image for Kubernetes v1.38.0, so the first run
+needs network access. The images of the DRA VoIP programs are built from HEAD,
+and the demo does not start while the work tree has uncommitted changes.
 
 The demo creates the kind cluster `dravoip-g1-demo` on podman with one block
-on each of its two workers, and installs the chart. It asks for three relays
-with `Relay` objects, and voip-controller creates their Pods:
-relay-1 and relay-2 get the two blocks, and relay-3 stays Pending because no
-block is free. The demo places the media test's call through
-relay-1 with g0run. It then deletes relay-1 and waits until relay-3 runs on
-the block that relay-1 held. Each step is logged in `steps.txt` in the run
-directory, and `summary/summary.txt` says what the other files in `summary/`
-show.
+on each of its two workers, and installs the chart, which runs Kamailio, its
+PostgreSQL and the Kamailio executor on the control plane node. It asks for
+three relays with `Relay` objects, and voip-controller creates their Pods. Once
+relay-1 is Ready and a candidate in Kamailio, one SIP user agent calls another
+through Kamailio for 20 seconds, with relay-1 as the only relay. relay-2 then
+gets the other block, and relay-3 stays Pending because no block is free. A
+`RelayDrain` object drains relay-1, voip-controller deletes its Pod, and relay-3
+runs on the block that relay-1 held. At the end the demo checks that each side
+heard the other, that the media went through relay-1's block, and that the block
+was drained and not quarantined, and writes the result to `verdict.txt` in the
+run directory. Each step is logged in `steps.txt` there, and
+`summary/summary.txt` says what most files in `summary/` show.
 
 At the end, even after a failure, the demo deletes the cluster with its local
 registry and podman network. With `DEMO_KEEP=1` they stay: use
@@ -307,47 +312,49 @@ registry and podman network. With `DEMO_KEEP=1` they stay: use
 The run directory and the images the demo built are kept.
 
 `make demo-handover` runs [hack/demo/handover.sh](hack/demo/handover.sh), which
-sets up the cluster `dravoip-g1-handover` as the demo does. relay-a in
-`voip-ns1` holds the first worker's block, and relay-b in `voip-ns2`, which
-only that worker may run, waits Pending for it. During a call through relay-a,
-the script deletes the worker's dra-voip-node Pod. The call must keep its media
-both ways, and relay-a its epoch, its processes and its gate socket. Then
-relay-a is deleted, relay-b gets the block, and a second call goes through
-relay-b. `timeline.tsv` in the run directory gives the time of each step and
-the clock it was read from. nightly-kind.yml runs this script every night.
+sets up the cluster `dravoip-g1-handover` as the demo does, but without Kamailio
+in it: g0run places the media test's calls. relay-a in `voip-ns1` holds the
+first worker's block, and relay-b in `voip-ns2`, which only that worker may run,
+waits Pending for it. During a call through relay-a, the script deletes the
+worker's dra-voip-node Pod. The call must keep its media both ways, and relay-a
+its epoch, its processes and its gate socket. Then relay-a is deleted, relay-b
+gets the block, and a second call goes through relay-b. `timeline.tsv` in the
+run directory gives the time of each step and the clock it was read from.
+nightly-kind.yml runs this script every night.
 
 `make demo-sharedip` runs [hack/demo/sharedip.sh](hack/demo/sharedip.sh), which
-sets up the cluster `dravoip-g1-sharedip` as the demo does, with two blocks on
-each worker. relay-a in `voip-ns1` and relay-b in `voip-ns2` may run only on
-the first worker, and DRA gives each of them one of its blocks, so both relays
-listen on the worker's one IPv4 address. Two calls then run at the same time,
-one through each relay. Each side must hear its peer and neither tone of the
-other call. A capture in the worker must show no packet of either call on the
-other relay's ports, and each relay may hold sockets only on its own block's
+sets up the cluster `dravoip-g1-sharedip` as `make demo-handover` does, with two
+blocks on each worker. relay-a in `voip-ns1` and relay-b in `voip-ns2` may run
+only on the first worker, and DRA gives each of them one of its blocks, so both
+relays listen on the worker's one IPv4 address. Two calls then run at the same
+time, one through each relay. Each side must hear its peer and neither tone of
+the other call. A capture in the worker must show no packet of either call on
+the other relay's ports, and each relay may hold sockets only on its own block's
 ports. The capture runs through `podman unshare`, so the script needs podman.
 nightly-kind.yml runs this script too.
 
-voip-relay starts RTPengine in two ways. With `--demo-media`, which only the
-demo uses, it starts RTPengine without ConfirmStart. With `--protocol=2`, which
-the chart value `relay.protocol=2` sets, it sends ConfirmStart first and starts
-RTPengine once dra-voip-node answers OK; this needs the witness source
-`kamailio`. With that source, the chart's default, the chart runs Kamailio, its
-PostgreSQL and the Kamailio executor, which writes the witnesses, in one Pod on
-a control plane node, and gives voip-controller `--control-term`; it needs
-`kamailio.listen` and `kamailio.uaList`. The demo installs the chart with
-`witness.source=none`, whose witnesses cover no Kamailio dialogs.
-The chart's RBAC rules let dra-voip-node write the ResourceSlices of any node;
-its admission policies limit it to the `dra.voip` slices of its own node.
-Every DeviceClass other than `dra.voip` needs a selector that starts with
-`device.driver ==` and the quoted name of another driver and adds only `&&`
-terms. Such a selector has no `//`, backslash or triple quote, not even inside
-a string, no `?` outside parentheses, and no parentheses more than four deep.
-While the policy and its binding exist, they check a class when it is written.
-Before `helm upgrade` changes anything, and before `helm install` creates
-anything but the chart's CRDs, both commands check the classes that exist; a
-client-side dry run, which is what `helm template` does by default, checks
-none. Classes listed in the value `uncheckedDeviceClasses` are not checked, so
-list only classes that select no `dra.voip` device.
+voip-relay starts RTPengine in two ways. With `--demo-media`, which only `make
+demo-handover`, `make demo-sharedip` and test clusters use, it starts RTPengine
+without ConfirmStart. With `--protocol=2`, which the chart value
+`relay.protocol=2` sets, it sends ConfirmStart first and starts RTPengine once
+dra-voip-node answers OK; this needs the witness source `kamailio`. With that
+source, the chart's default, the chart runs Kamailio, its PostgreSQL and the
+Kamailio executor, which writes the witnesses, in one Pod on a control plane
+node, and gives voip-controller `--control-term`; it needs `kamailio.listen` and
+`kamailio.uaList`. The two demos with `--demo-media` install the chart with
+`witness.source=none`, whose witnesses cover no Kamailio dialogs. The chart's
+RBAC rules let dra-voip-node write the ResourceSlices of any node; its admission
+policies limit it to the `dra.voip` slices of its own node. Every DeviceClass
+other than `dra.voip` needs a selector that starts with `device.driver ==` and
+the quoted name of another driver and adds only `&&` terms. Such a selector has
+no `//`, backslash or triple quote, not even inside a string, no `?` outside
+parentheses, and no parentheses more than four deep. While the policy and its
+binding exist, they check a class when it is written. Before `helm upgrade`
+changes anything, and before `helm install` creates anything but the chart's
+CRDs, both commands check the classes that exist; a client-side dry run, which
+is what `helm template` does by default, checks none. Classes listed in the
+value `uncheckedDeviceClasses` are not checked, so list only classes that select
+no `dra.voip` device.
 
 ## Running the media test
 
