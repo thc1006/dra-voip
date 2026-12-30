@@ -542,6 +542,14 @@ func (r Run) reinvited(kase string, length time.Duration, codes []int, codecs []
 			queries = []Query{last}
 		}
 	}
+	if codecs == nil && len(cs) > 0 && len(queries) > 0 {
+		end := final(r.onBridge(c.ID), false, cs[len(cs)-1]).At
+		if i := slices.IndexFunc(queries, func(q Query) bool { return !q.At.Before(end) }); i >= 0 {
+			queries = queries[i:]
+		} else {
+			queryVoids = append(queryVoids, fmt.Sprintf("no query of the call after re-INVITE %d ended", cs[len(cs)-1]))
+		}
+	}
 	switch {
 	case c.Lacks != "":
 		queryVoids = append(queryVoids, c.Lacks)

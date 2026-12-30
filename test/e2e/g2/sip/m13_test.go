@@ -471,14 +471,14 @@ func TestM13(t *testing.T) {
 		t.Fatal(err)
 	}
 	const gate = "10.77.0.11:25001"
-	query := []Query{{Relay: gate, CallID: c.ID, Reply: reply}}
+	query := []Query{{Relay: gate, CallID: c.ID, Reply: reply, At: t0.Add(25 * time.Second)}}
 	obs, notes := M13(r, query)
 	// m01 has no re-INVITEs, restores or gate journal.
 	want := "m13-sip holds, m13-ng fail, m13-media holds, m13-query holds, m13-block holds"
 	if got := kinds(obs); got != want || len(obs[1].Reasons) != 10 || !strings.Contains(string(obs[1].Reasons[0]), "re-INVITE 2: no offer") || notes != nil {
 		t.Fatalf("M13 of m01 = %s, m13-ng %q, m13-query %q, notes %q; want %s, ten NG reasons", got, obs[1].Reasons, obs[3].Reasons, notes, want)
 	}
-	pcma := []Query{{Relay: gate, CallID: c.ID, Reply: bytes.Replace(reply, []byte("9:PCMU/8000"), []byte("9:PCMA/8000"), 1)}}
+	pcma := []Query{{Relay: gate, CallID: c.ID, Reply: bytes.Replace(reply, []byte("9:PCMU/8000"), []byte("9:PCMA/8000"), 1), At: query[0].At}}
 	if obs, _ := M13(r, pcma); obs[2].Result != "fail" || obs[3].Result != "holds" {
 		t.Errorf("a PCMA media in the query: got %s, want m13-media fail and m13-query holds", kinds(obs))
 	}
@@ -592,7 +592,7 @@ func TestM13(t *testing.T) {
 		{"no reply", nil, "void"},
 		{"a reply about another call", []Query{{Relay: gate, CallID: "c2", Reply: reply}}, "void"},
 		{"the other relay's reply", []Query{{Relay: "10.77.0.12:25001", CallID: c.ID, Reply: reply}}, "void"},
-		{"a reply without tags", []Query{{Relay: gate, CallID: c.ID, Reply: []byte("de")}}, "fail"},
+		{"a reply without tags", []Query{{Relay: gate, CallID: c.ID, Reply: []byte("de"), At: query[0].At}}, "fail"},
 	} {
 		if obs, _ := M13(r, q.queries); string(obs[3].Result) != q.want {
 			t.Errorf("%s: m13-query %s %q, want %s", q.name, obs[3].Result, obs[3].Reasons, q.want)
@@ -673,6 +673,17 @@ func TestM13(t *testing.T) {
 				t.Errorf("M13 %s, want %s: %q", resultsOf(obs), u.want, obs)
 			}
 		})
+	}
+	// Only a query after the last re-INVITE's end shows that the call stayed.
+	soon := []Query{query[0]}
+	soon[0].At = t0.Add(5 * time.Second)
+	for _, tc := range []struct {
+		queries []Query
+		want    string
+	}{{soon, "fail fail holds void holds"}, {append(soon, query...), "fail fail holds holds holds"}} {
+		if obs, _ := M13(refused2, tc.queries); resultsOf(obs) != tc.want {
+			t.Errorf("%d queries, the first at 5 s: M13 %s, want %s: %q", len(tc.queries), resultsOf(obs), tc.want, obs[3].Reasons)
+		}
 	}
 	for _, ua := range []string{"ua-a", "ua-b"} {
 		if obs, _ := M13(byeLost(r, ua), query); obs[0].Result != "void" || !strings.Contains(fmt.Sprint(obs[0].Reasons), ua+"'s sip.log has no BYE") {
