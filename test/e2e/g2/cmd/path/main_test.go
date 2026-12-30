@@ -596,9 +596,9 @@ func TestFormalAnswered(t *testing.T) {
 }
 
 // Only M15-P2 is also judged on its refreshes and the sound of its call, and
-// only M19 on its rollback.
+// only M19 and NG15 on their rollback.
 func TestFormalRefreshed(t *testing.T) {
-	for caseID, want := range map[string][]runjson.ID{"M01": nil, "M15-P2": {"m15-session-refresh", "m15-heard-throughout", "m15-own-tone"}, "M19": {"path-rollback"}} {
+	for caseID, want := range map[string][]runjson.ID{"M01": nil, "M15-P2": {"m15-session-refresh", "m15-heard-throughout", "m15-own-tone"}, "M19": {"path-rollback"}, "NG15": {"path-rollback"}} {
 		dir, call := recordRun(t, "sha256:"+strings.Repeat("7", 64), "1(7) NOTICE: <script>: G2-READY\n")
 		r := readRun(t, call)
 		if r.CaseID = caseID; caseID == "M15-P2" {
@@ -624,7 +624,7 @@ func TestFormalRefreshed(t *testing.T) {
 	}
 }
 
-// judge -formal writes dtls.txt for M19 alone, which says so when the DTLS
+// judge -formal writes dtls.txt for M19 and NG15 alone, which says so when the DTLS
 // cannot be read, and none for a run that did not start.
 func TestWriteDTLS(t *testing.T) {
 	for _, tc := range []struct {
@@ -633,6 +633,7 @@ func TestWriteDTLS(t *testing.T) {
 		want bool
 	}{
 		{"M19", runjson.Run{CaseID: "M19"}, true},
+		{"NG15", runjson.Run{CaseID: "NG15"}, true},
 		{"M19 not started", runjson.Run{CaseID: "M19", NotStarted: []runjson.Reason{"precondition/lab-build: none"}}, false},
 		{"M15-P2", runjson.Run{CaseID: "M15-P2"}, false},
 	} {

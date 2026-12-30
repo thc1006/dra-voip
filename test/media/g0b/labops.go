@@ -483,8 +483,8 @@ func (o labOps) imageDigest(ref string) string {
 // CRI's image_id on its node, and the pjsua image on each ua VM with what
 // the build loaded, and checks that its wrapper reads the settings the
 // callee of item rc.Item's call c needs. On the G2 path the Pods are the
-// chart's, whose images but Kamailio's the stage loaded; M19's relays must
-// run the build's RTPengine 26.3.
+// chart's, whose images but Kamailio's the stage loaded; the relays of M19
+// and NG15 must run the build's RTPengine 26.3.
 func (o labOps) checkImages(ctx context.Context, rc RunContext, c g0a.Call) []string {
 	var got []RunningImage
 	pods, bad := o.runPods(ctx)

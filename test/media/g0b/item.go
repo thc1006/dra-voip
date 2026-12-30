@@ -105,12 +105,15 @@ func (it *Item) overSRTP() bool { return it != nil && it.CaseID == "F05" }
 
 // overDTLS reports whether the call in a run of it is over DTLS-SRTP.
 func (it *Item) overDTLS() bool {
-	return it != nil && (it.CaseID == "M01-DTLS" || it.CaseID == "M19")
+	return it != nil && (it.CaseID == "M01-DTLS" || Reoffers(it.CaseID))
 }
+
+// Reoffers reports whether the callee refuses a re-INVITE in caseID's lab call.
+func Reoffers(caseID string) bool { return caseID == "M19" || caseID == "NG15" }
 
 // rtpengine is the reference of the image its relays run.
 func (it *Item) rtpengine() string {
-	if it != nil && it.CaseID == "M19" {
+	if it != nil && Reoffers(it.CaseID) {
 		return g0a.RTPengine263Image
 	}
 	return g0a.RTPengineImage
@@ -480,7 +483,7 @@ var FormalNetem = lab.Netem{DelayMs: 150, JitterMs: 70}
 
 // NeedsFormalNetem reports whether a formal run of caseID counts only under
 // FormalNetem.
-func NeedsFormalNetem(caseID string) bool { return caseID == "M15-P2" || caseID == "M19" }
+func NeedsFormalNetem(caseID string) bool { return caseID == "M15-P2" || Reoffers(caseID) }
 
 // formalJBArgs are jbArgs with 160 ms: the 140 ms between FormalNetem's
 // shortest and longest delay, and one packet.

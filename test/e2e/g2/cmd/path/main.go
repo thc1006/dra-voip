@@ -39,13 +39,13 @@ limitations under the License.
 // the blocks of DIR/manifests.yaml.
 // judge -formal judges DIR/call, a formal G0b-format run, by the oracle
 // its run.json names and by the checks of the run but heard, with those
-// of -refreshed for M15-P2 and path-rollback for M19, which go into its run.json with their files,
+// of -refreshed for M15-P2 and path-rollback for M19 and NG15, which go into its run.json with their files,
 // copied to DIR/call/g2, and for an M01 run writes M02's run of the call
 // to DIR/m02/run.json, M15-MVP's to DIR/m15/run.json, M21's to
 // DIR/m21/run.json and NG01's to DIR/ng01/run.json, with the gate's other
-// messages to RTPengine in DIR/ng01/notes.txt. For M19 it writes the DTLS and
-// the longest RTP gaps after the refusal, which it does not judge, to
-// DIR/dtls.txt.
+// messages to RTPengine in DIR/ng01/notes.txt. For M19 and NG15 it writes the
+// DTLS and the longest RTP gaps after the refusal, which it does not judge,
+// to DIR/dtls.txt.
 //
 // Usage:
 //
@@ -364,7 +364,7 @@ func judgeFormal(dir string, stdout, stderr io.Writer) int {
 	if err == nil && r.CaseID == "M01" {
 		err = writeDerived(dir, call, r)
 	}
-	if err == nil && r.CaseID == "M19" && len(r.NotStarted) == 0 {
+	if err == nil && g0b.Reoffers(r.CaseID) && len(r.NotStarted) == 0 {
 		err = writeDTLS(dir, call, r)
 	}
 	if err != nil {
@@ -433,7 +433,7 @@ func formal(dir, call string) (runjson.Run, error) {
 			return g2.RefreshedJudgments(dir, call, r)
 		}
 	}
-	if r.CaseID == "M19" {
+	if g0b.Reoffers(r.CaseID) {
 		judgments = func(dir, call string, _, _ time.Time) ([]runjson.Judgment, []runjson.File, error) {
 			return sip.RolledBackJudgments(dir, call, r)
 		}
