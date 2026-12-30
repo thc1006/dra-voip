@@ -21,9 +21,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -176,6 +179,39 @@ func TestPushesBeforeReply(t *testing.T) {
 		if got := <-c.Pushes(); got != want {
 			t.Errorf("push %+v, want %+v", got, want)
 		}
+	}
+}
+
+// A second reply that comes while the first still waits ends the
+// connection, and the client dials again for a later request.
+func TestSecondReplyEndsConnection(t *testing.T) {
+	c, l := rawNode(t, 2)
+	// No Call runs yet, so nothing takes the first reply.
+	if err := c.connect(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	n := c.conn
+	conn, r := accept(t, l)
+	reply := authority.EncodeReply(authority.Reply{V: 2, Op: authority.OpReadyToRegister, Result: authority.OK, Epoch: epoch})
+	if _, err := conn.Write(slices.Concat(reply, reply)); err != nil {
+		t.Fatal(err)
+	}
+	receive(t, n.ended)
+	if n.err == nil || n.err.Error() != "a second reply to one request" {
+		t.Errorf("the reader ended with %v", n.err)
+	}
+	if _, err := r.ReadByte(); !errors.Is(err, io.EOF) {
+		t.Errorf("the node read %v, want the connection's end", err)
+	}
+	req := authority.Request{Op: authority.OpReadyToRegister, Epoch: epoch}
+	if rep, err := c.Call(t.Context(), req); err == nil {
+		t.Errorf("Call on the ended connection: %+v, want an error", rep)
+	}
+	done := call(c, req)
+	conn, r = accept(t, l)
+	answer(t, conn, r, authority.OK)
+	if err := receive(t, done); err != nil {
+		t.Errorf("Call after it: %v", err)
 	}
 }
 
