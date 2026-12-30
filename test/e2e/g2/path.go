@@ -57,6 +57,12 @@ func Blocked(dir string) (fail, void error) {
 	return failed(slices.DeleteFunc(Checks(dir), func(c Check) bool { return c.Name == "heard" }))
 }
 
+// Demo judges, as Path does but for drawn, a run of hack/demo/demo.sh, which
+// gives each worker one block, by default the fixed inventory's.
+func Demo(dir string) (fail, void error) {
+	return failed(slices.DeleteFunc(Checks(dir), func(c Check) bool { return c.Name == "drawn" }))
+}
+
 // Answered judges, as Path does, a run of the path case whose call callee
 // answered in ua-b's place, as ua-d does when Kamailio forks X01's call.
 func Answered(dir, callee string) (fail, void error) {
