@@ -142,6 +142,8 @@ func M17Refused(s Squatted) g1.Observation {
 	case slices.ContainsFunc(s.Journal, func(r journal.Record) bool { return r.Kind == journal.Terminated }):
 	case scanned && !ready:
 		f.voids = append(f.voids, "the node's scan found the squatter first")
+	case s.Node == "" && !ready:
+		f.voids = append(f.voids, "the node's scan may have found the squatter first: "+unknownNode)
 	case s.ListErr != nil && !ready:
 		f.voids = append(f.voids, "the node's scan may have found the squatter first: "+s.ListErr.Error())
 	case s.JournalCut != nil: // void already
@@ -186,9 +188,7 @@ func M17BeforeChild(dir string) ([]g1.Observation, error) {
 	}
 	s.Listing = string(listing)
 	s.Journal, s.JournalCut = g2.WholeJournal(filepath.Join(dir, "ng.journal"))
-	if s.Kept, err = readKept(dir); err != nil {
-		return nil, err
-	}
+	s.Kept = readKept(dir)
 	obs, err := Common(dir, s.Installed)
 	if err != nil {
 		return nil, err

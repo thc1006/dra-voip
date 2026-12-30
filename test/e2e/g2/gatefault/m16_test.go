@@ -132,6 +132,7 @@ func TestM16(t *testing.T) {
 		mod                   func(l *Lost)
 	}{
 		{"lost reply", "PASS", "", func(*Lost) {}},
+		{"R's node unknown", "INVALID", unknownNode, func(l *Lost) { l.Node = "" }},
 		{"no reply", "INVALID", "no reply of RTPengine", func(l *Lost) { l.Backend = l.Backend[:1] }},
 		{"reply not ok", "INVALID", "not ok", func(l *Lost) { l.Backend[1].Messages[0].Value["result"] = "error" }},
 		{"other cause", "INVALID", "not its backend deadline", func(l *Lost) { l.Journal[3].Result = "rtpengine exited: signal: killed" }},
@@ -316,11 +317,7 @@ func TestKeptImage(t *testing.T) {
 		}
 	}
 	linkTestBinary(t, filepath.Join(dir, "image", "voip-relay"))
-	k, err := readKept(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	obs, err := Common(dir, k.Installed)
+	obs, err := Common(dir, readKept(dir).Installed)
 	if err != nil || len(obs) != 2 {
 		t.Fatalf("Common = %+v, %v", obs, err)
 	}
@@ -335,8 +332,8 @@ func TestKeptImage(t *testing.T) {
 // quarantined in the node's events, m16-quarantined fails; an empty
 // reuse-missed.txt or a window.json that is cut or has no end voids it.
 // window.json of the stored kind runs is written by hand, 181 s after
-// relay-4's block went to Serving. Without one of the other files M16
-// reads it returns an error. An event in node.log that is not JSON voids
+// relay-4's block went to Serving. Without x-call-id, r-block or
+// leaked-faults M16 returns an error. An event in node.log that is not JSON voids
 // m16-quarantined, and hides no move of R's block.
 func TestM16KindRun(t *testing.T) {
 	for _, tc := range []struct {
@@ -375,8 +372,7 @@ func TestM16KindRun(t *testing.T) {
 			}
 		})
 	}
-	for _, f := range []string{"x-call-id", "relay-pod.json", "r-block", "node.log", "slices-watch.json", "claims-watch.json",
-		"reuse-missed.txt", "leaked-faults"} {
+	for _, f := range []string{"x-call-id", "r-block", "leaked-faults"} {
 		dir := kindRun(t, "m16")
 		if err := os.Remove(filepath.Join(dir, f)); err != nil {
 			t.Fatal(err)

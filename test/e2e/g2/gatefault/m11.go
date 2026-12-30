@@ -244,10 +244,7 @@ func M11(dir string) ([]g1.Observation, error) {
 	r.Argv, r.ArgvCut = strings.Fields(string(argv)), !bytes.HasSuffix(argv, []byte(" "))
 	var errBlock error
 	r.Block, errBlock = readWholeLine(filepath.Join(dir, "r-block"))
-	pod, owner, err := readPod(dir)
-	if err != nil {
-		return nil, err
-	}
+	pod, owner := readPod(dir)
 	r.Node = pod.Spec.NodeName
 	r.Quarantines, r.ListErr = readQuarantines(dir)
 	obs, err := Common(dir, Installed(pod))

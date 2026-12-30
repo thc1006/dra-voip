@@ -350,10 +350,7 @@ func M10(dir string) ([]g1.Observation, error) {
 	l.Gate, l.GateErr = g2.ReadCapture(dir, "gate.pcap", "gate.pcap.stderr")
 	l.Backend, l.BackendErr = CountedBackend(dir)
 	l.Journal, l.JournalCut = g2.WholeJournal(filepath.Join(dir, "ng.journal"))
-	pod, owner, err := readPod(dir)
-	if err != nil {
-		return nil, err
-	}
+	pod, owner := readPod(dir)
 	obs, err := Common(dir, Installed(pod))
 	if err != nil {
 		return nil, err

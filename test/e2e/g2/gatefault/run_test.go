@@ -748,6 +748,70 @@ func TestNoQuarantineList(t *testing.T) {
 	}
 }
 
+// A file of R's end that is missing or cut voids the rows that need it. What
+// the other files show still fails the run.
+func TestKeptMissing(t *testing.T) {
+	ends := []string{"m16-gate-ends", "ng05-ended", "m17v2-ends", "m17bc-refused"}
+	quarantined := []string{"m16-quarantined", "ng05-quarantined", "m17v2-quarantined", "m17bc-quarantined"}
+	for _, tc := range []struct {
+		files []string
+		rows  []string
+	}{
+		{[]string{"relay-pod.json"}, append(ends, "gatefault-pod")},
+		{[]string{"relay-pod.json", "r-claim.json"}, slices.Concat(ends, quarantined, []string{"gatefault-pod"})},
+		{[]string{"node.log"}, append(quarantined, "m17bc-refused")},
+		{[]string{"slices-watch.json"}, quarantined},
+		{[]string{"claims-watch.json"}, quarantined},
+		{[]string{"reuse-missed.txt"}, quarantined},
+	} {
+		for run, judge := range kindJudges {
+			for _, cut := range []bool{false, true} {
+				dir := kindRun(t, run)
+				obs, err := judge(dir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				want := kinds(obs)
+				for i, w := range want {
+					if kind, _, _ := strings.Cut(w, " "); slices.Contains(tc.rows, kind) {
+						want[i] = kind + " void"
+					}
+				}
+				for _, name := range tc.files {
+					file := filepath.Join(dir, name)
+					fi, err := os.Stat(file)
+					if err == nil && cut {
+						err = os.Truncate(file, fi.Size()/2)
+					} else if err == nil {
+						err = os.Remove(file)
+					}
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				obs, err = judge(dir)
+				if got := kinds(obs); !slices.Equal(got, want) || err != nil {
+					t.Errorf("%s, %q gone, cut %v: %q, %v; want %q", run, tc.files, cut, got, err, want)
+				}
+				if s := fmt.Sprint(obs); strings.Contains(s, dir) {
+					t.Errorf("%s, %q gone, cut %v: the reasons name the run's directory: %s", run, tc.files, cut, s)
+				}
+				if tc.files[0] == "node.log" {
+					err = os.WriteFile(filepath.Join(dir, "quarantines.json"), []byte(`{"kind": "List", "items":[]}`), 0o600)
+				} else {
+					rewrite(t, filepath.Join(dir, "node.log"), `"from":"Serving","to":"Quarantined"`, `"from":"Serving","to":"Cleaning"`)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if obs, _ := judge(dir); !slices.ContainsFunc(kinds(obs), func(k string) bool { return strings.HasSuffix(k, "-quarantined fail") }) {
+					t.Errorf("%s, %q gone, cut %v, and R's block not quarantined: %q, want its row to fail", run, tc.files, cut, kinds(obs))
+				}
+			}
+		}
+	}
+}
+
 // A lab run whose fault did not hit, or whose fault-hits.log is missing, is
 // INVALID, and a violation that needs no fault still fails it.
 func TestHitsBesideCalls(t *testing.T) {

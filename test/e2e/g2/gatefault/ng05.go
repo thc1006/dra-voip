@@ -257,9 +257,7 @@ func readKilled(dir, point string) (Killed, error) {
 		return Killed{}, err
 	}
 	k.Started, k.Cut = strings.Count(string(relayLog), `msg="rtpengine started"`), relayLogCut(relayLog)
-	if k.Kept, err = readKept(dir); err != nil {
-		return Killed{}, err
-	}
+	k.Kept = readKept(dir)
 	k.Hit = hitFirst(Hits(dir, point+" pause"), k.Journal, k.JournalCut, k.Call)
 	return k, nil
 }

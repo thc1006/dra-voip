@@ -163,6 +163,9 @@ const unknownX = "x-call-id does not name call X"
 // unknownBlock voids what needs R's block, as unknownX does for X.
 const unknownBlock = "r-block does not name R's block"
 
+// unknownNode voids what needs R's node.
+const unknownNode = "neither relay-pod.json nor r-claim.json names R's node"
+
 // readWholeLine is ReadLine of a file whose line must end.
 func readWholeLine(file string) (string, error) {
 	b, err := os.ReadFile(file)
