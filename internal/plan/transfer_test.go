@@ -19,6 +19,7 @@ package plan
 import (
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -74,7 +75,7 @@ func TestTransferRefuses(t *testing.T) {
 		want       string
 	}{
 		"Pods bound":          {nil, []string{"ns/relay-0"}, toB(fencing), "Pods still use the claims of node worker-a: ns/relay-0"},
-		"65 claims":           {many, nil, toB(fencing), "65 claims to retire, more than 64: c-0, c-1, "},
+		"257 claims":          {many, nil, toB(fencing), "257 claims to retire, more than 256: c-0, c-1, "},
 		"no fencing":          {nil, nil, toB(""), "needs the reference of the old machine's fencing"},
 		"no statement":        {nil, nil, TransferOptions{Realm: "lab", LocalIP: "10.77.0.11", Node: "worker-b", MachineUUID: uuidB, FencingRef: fencing}, "needs the statement"},
 		"another node's UUID": {nil, nil, TransferOptions{Realm: "lab", LocalIP: "10.77.0.11", Node: "worker-b", MachineUUID: uuidA, FencingRef: fencing, Statement: "s"}, "systemUUID"},
@@ -86,10 +87,27 @@ func TestTransferRefuses(t *testing.T) {
 			t.Errorf("%s: %v after %d updates; want nothing written and an error with %q", name, err, f.updates, tc.want)
 		}
 	}
-	f := transferCluster(t)
-	f.uids = many[:64]
-	if _, err := Transfer(t.Context(), f, toB(fencing)); err != nil {
-		t.Errorf("64 claims: %v", err)
+}
+
+// TestTransferRetiresManyClaims transfers a record whose first owner holds
+// 3840 retired claims: 256 more reach the 4096 of all owners.
+func TestTransferRetiresManyClaims(t *testing.T) {
+	var uids []string
+	for i := range 256 {
+		uids = append(uids, fmt.Sprintf("c-%d", i))
+	}
+	for held, want := range map[int]string{3840: "", 3841: "256 claims to retire besides the 3841 its owners hold, more than 4096 in all"} {
+		f := transferCluster(t)
+		f.uids = uids
+		f.records[recA].Owners[0].RetiredClaimUIDs = make([]string, held)
+		_, err := Transfer(t.Context(), f, toB(fencing))
+		if want == "" {
+			if o := f.records[recA].Owners; err != nil || len(o) != 2 || !slices.Equal(o[1].RetiredClaimUIDs, uids) {
+				t.Errorf("%d held: %v, %d owners; want a second owner with the 256 claims", held, err, len(o))
+			}
+		} else if err == nil || !strings.Contains(err.Error(), want) || f.updates != 0 {
+			t.Errorf("%d held: %v after %d updates; want nothing written and an error with %q", held, err, f.updates, want)
+		}
 	}
 }
 

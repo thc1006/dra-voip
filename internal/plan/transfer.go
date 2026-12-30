@@ -21,10 +21,15 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
-// maxRetiredClaims is the most retiredClaimUIDs an owner holds.
-const maxRetiredClaims = 64
+// The most retiredClaimUIDs an owner holds, and all owners of a record.
+const (
+	maxRetiredClaims    = endpoint.MaxBlocks
+	maxAllRetiredClaims = 4096
+)
 
 // TransferOptions name a record, the machine that takes it over and the
 // fencing of the old one. Statement is the administrator's word that the
@@ -89,6 +94,10 @@ func Transfer(ctx context.Context, c Client, o TransferOptions) (Ack, error) {
 			for _, b := range r.Blocks {
 				blocks = append(blocks, b.Name)
 			}
+			held := 0
+			for _, w := range r.Owners {
+				held += len(w.RetiredClaimUIDs)
+			}
 			uids, pods, err := c.Claims(ctx, last.NodeName, blocks)
 			switch {
 			case err != nil:
@@ -97,6 +106,8 @@ func Transfer(ctx context.Context, c Client, o TransferOptions) (Ack, error) {
 				return Ack{}, fmt.Errorf("%s: Pods still use the claims of node %s: %s", name, last.NodeName, strings.Join(pods, ", "))
 			case len(uids) > maxRetiredClaims:
 				return Ack{}, fmt.Errorf("%s: %d claims to retire, more than %d: %s", name, len(uids), maxRetiredClaims, strings.Join(uids, ", "))
+			case held+len(uids) > maxAllRetiredClaims:
+				return Ack{}, fmt.Errorf("%s: %d claims to retire besides the %d its owners hold, more than %d in all", name, len(uids), held, maxAllRetiredClaims)
 			}
 			mine.At, mine.RetiredClaimUIDs = now(), uids
 			r.Owners = append(r.Owners, mine)
