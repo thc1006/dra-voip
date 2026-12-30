@@ -581,7 +581,8 @@ func (n *Node) complete(ctx context.Context, in reconcile.Intent) error {
 	unstored := n.unstored[in.Body.Block]
 	n.mu.Unlock()
 	if unstored != "" {
-		if err := n.RetryQuarantines(ctx); err != nil {
+		// Other blocks' wait until rewatch, to kill their relays.
+		if err := n.retryQuarantine(ctx, in.Body.Block, unstored); err != nil {
 			return fmt.Errorf("%w: %w", reconcile.ErrRetry, err)
 		}
 		return nil
