@@ -78,8 +78,8 @@ var faults = map[string][]entry{
 	"NG15/past-drain": {{Point: fault.GateRollbackReplyHeld, Call: "ng15h-", Action: "delay", Delay: "3s", Count: 1}},
 	// The reply comes after the gate's deadline, so the gate owes a delete.
 	// Kamailio's delete would clear the tombstone too, so it is held as well.
-	// Kamailio pings the held gate and answers no sample meanwhile, so R
-	// closes only after a round of pings.
+	// Kamailio answers no sample while it pings the held gate, so R closes
+	// only once it pings R no more.
 	"NG11/tombstone": {
 		{Point: fault.GateOfferReplyHeld, Action: "delay", Delay: "1s", Count: 1},
 		pause(fault.DrainBeforeClose, ""),
