@@ -25,6 +25,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/state"
 )
 
@@ -45,7 +46,9 @@ func (n *Node) CollectEpochs(ctx context.Context) error {
 	if err != nil || len(due) == 0 {
 		return err
 	}
-	list, err := n.RelayEpochs.List(ctx, metav1.ListOptions{})
+	lctx, cancel := context.WithTimeout(ctx, reconcile.TAPI)
+	list, err := n.RelayEpochs.List(lctx, metav1.ListOptions{})
+	cancel()
 	if err != nil {
 		return err
 	}
@@ -59,7 +62,9 @@ func (n *Node) CollectEpochs(ctx context.Context) error {
 			if s := re.Spec; s.Node != n.NodeName || s.Block != b.Name || s.ClaimUID == b.ClaimUID {
 				continue
 			}
-			err := n.RelayEpochs.Delete(ctx, re.Name, metav1.DeleteOptions{Preconditions: metav1.NewUIDPreconditions(string(re.UID))})
+			dctx, cancel := context.WithTimeout(ctx, reconcile.TAPI)
+			err := n.RelayEpochs.Delete(dctx, re.Name, metav1.DeleteOptions{Preconditions: metav1.NewUIDPreconditions(string(re.UID))})
+			cancel()
 			if err != nil && !apierrors.IsNotFound(err) {
 				errs = append(errs, err)
 			}
