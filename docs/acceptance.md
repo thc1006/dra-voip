@@ -106,7 +106,7 @@ describes.
 | [NG08](cases/g2.md#ng08) | G2 | Yes | lab | PASS | [G2 baseline](baselines/g2.md#ng08) | |
 | [NG09](cases/g2.md#ng09) | G2 | Yes | lab | PENDING | | |
 | [NG10](cases/g2.md#ng10) | G2 | Yes | lab | PENDING | | |
-| [NG11](cases/g2.md#ng11) | G2 | Yes | lab | PENDING | | |
+| [NG11](cases/g2.md#ng11) | G2 | Yes | lab | PASS | [G2 baseline](baselines/g2.md#ng11) | |
 | [NG12](cases/g2.md#ng12) | G2 | Yes | lab | PASS | [G2 baseline](baselines/g2.md#ng12) | |
 | [NG13](cases/g2.md#ng13) | G2 | Yes | lab | PASS | [G2 baseline](baselines/g2.md#ng13) | |
 | [X04](cases/g2.md#x04) | G2 | No (safety checks) | lab | PASS | [G2 baseline](baselines/g2.md#x04) | |
