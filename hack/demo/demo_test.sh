@@ -347,9 +347,11 @@ KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
 check "demo builds again only the call's image of another ID" test "$(grep -E 'rtpengine|pjsua' "$tmp/log/build-images.sh")" == rtpengine
 
 repo
-FAKE_FAIL=kamailio KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
+FAKE_FAIL=kamailio KIND_NODE_IMAGE_RECORD=$tmp/no-record/node-image.json run "$tmp/out"
 check "a missing Kamailio image fails demo" test "$rc" -eq 1
 check "a missing Kamailio image is pulled by hand" has "podman pull ghcr.io/kamailio/kamailio-ci:6.1.6@sha256:"
+check "a missing Kamailio image stops demo before the node image" test ! -e "$tmp/log/build-node-image.sh"
+check "a missing Kamailio image stops demo before the call's images" test ! -e "$tmp/log/build-images.sh"
 check "a missing Kamailio image stops demo before the cluster" test ! -e "$tmp/log/cluster.sh"
 
 repo

@@ -30,9 +30,9 @@
 # (relay.demoMedia), so a block stays Starting during the call: a
 # demo-only departure from G1, which has no media. A Go image is built
 # again unless _output/images records it for HEAD; uncommitted changes stop
-# the demo first. Before the cluster, the call's rtpengine and pjsua are
-# built again unless _output/images records the image the runtime has, and a
-# missing Kamailio image stops the demo. Every step goes to
+# the demo first, and so does a missing Kamailio image. Before the cluster,
+# the call's rtpengine and pjsua are built again unless _output/images
+# records the image the runtime has. Every step goes to
 # OUT_DIR/steps.txt; the cluster is deleted at the end unless DEMO_KEEP=1.
 # CONTAINER_RUNTIME selects podman (default) or docker, as in hack/kind.
 # DRAVOIP_DEMO_CLUSTER names the cluster, dravoip-g1-demo by default.
@@ -327,6 +327,8 @@ start_cluster() {
     fi
   fi
 
+  "$runtime" image inspect "$kamailio" >/dev/null 2>&1 || fail "image $kamailio is missing; run $runtime pull $kamailio"
+
   step "the node image"
   if [[ ! -f $KIND_NODE_IMAGE_RECORD ]]; then
     "$root/hack/kind/build-node-image.sh" "$(dirname "$KIND_NODE_IMAGE_RECORD")"
@@ -344,7 +346,6 @@ start_cluster() {
     fi
   done
   ((${#missing[@]} == 0)) || "$root/hack/build-images.sh" "${missing[@]}"
-  "$runtime" image inspect "$kamailio" >/dev/null 2>&1 || fail "image $kamailio is missing; run $runtime pull $kamailio"
 
   # A failed create deletes what it made and nothing else: the name may be
   # another run's cluster.
