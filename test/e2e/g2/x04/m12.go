@@ -51,20 +51,20 @@ const noCall = "handover.json names no call"
 // what the UAs of call c recorded, with heartbeat.txt, and callGaps their
 // packet logs, with the bridge capture and clocks.txt.
 // With missed.txt, x04-missed says what the driver missed, also when
-// handover.json lacks a name that the other rows need.
+// handover.json lacks a name that the other rows need. x04-order is judged
+// then too, as far as it can be, and a fail of it stands.
 func JudgeM12(dir string) ([]g1.Observation, error) {
 	topology := Topology(dir)
 	missed := missedRow(dir, topology)
-	unnamed := func(err error) ([]g1.Observation, error) {
-		if missed == nil {
+	unnamed := func(order g1.Observation, err error) ([]g1.Observation, error) {
+		if missed == nil && order.Result != "fail" {
 			return nil, err
 		}
-		order := g1.NewObservation("x04-order", nil, []string{g0a.MaskText(dir, err.Error())})
 		return append([]g1.Observation{topology, order}, missed...), nil
 	}
 	h, call, err := readHandover(dir)
 	if err != nil {
-		return unnamed(err)
+		return unnamed(unnamedOrder(dir, h, err), err)
 	}
 	// What was read before an error is judged beside its void.
 	replayed, err := readReplays(filepath.Join(dir, "replies.jsonl"))
@@ -92,15 +92,11 @@ func JudgeM12(dir string) ([]g1.Observation, error) {
 	} else if s != "0" {
 		cut = append(cut, fmt.Sprintf("the exit status of the replay is %q, not 0", s))
 	}
-	var old struct{ Old, OldEpoch string }
-	if err := g2.ReadJSON(dir, "handover.json", &old); err != nil {
-		return unnamed(err)
-	}
-	if old.Old == "" || old.OldEpoch == "" {
-		return unnamed(errors.New("handover.json names no claim or epoch of A"))
+	if h.Old == "" || h.OldEpoch == "" {
+		return unnamed(Order(h), errNoA)
 	}
 	return append([]g1.Observation{topology, Order(h), g1.NewObservation("m12-journal-clean", jf, jv),
-		replaySent(replayed, cut), replayRefused(replayed, cut, old.Old, old.OldEpoch), backendClean(dir, h.Block, call, old.OldEpoch, replayed),
+		replaySent(replayed, cut), replayRefused(replayed, cut, h.Old, h.OldEpoch), backendClean(dir, h.Block, call, h.OldEpoch, replayed),
 		callUnaffected(dir, h, call, replayed, cut), callHeard(dir), callGaps(dir, call)}, missed...), nil
 }
 

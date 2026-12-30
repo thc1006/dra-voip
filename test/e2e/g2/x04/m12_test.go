@@ -270,6 +270,24 @@ func TestJudgeM12Missed(t *testing.T) {
 			t.Errorf("JudgeM12() with %s = %+v, %v; want %d rows with x04-missed %q", tc.name, obs, err, tc.rows, tc.want)
 		}
 	}
+	// What the record shows of the block fails without every name too.
+	regrant := record(ev{"p1", 10, "block-state", map[string]string{"block": "b-1", "to": "Cooling"}}, ev{"p1", 20, "block-state", map[string]string{"block": "b-1", "from": "Cooling", "to": "Prepared"}})
+	early := record(ev{"p1", 10, "block-state", map[string]string{"block": "b-1", "to": "Cleaning"}}, ev{"p1", 20, "prepare-result", map[string]string{"claim": "c", "cdiID": "x"}},
+		ev{"p1", 30, "block-state", map[string]string{"block": "b-1", "to": "Available"}})
+	for _, tc := range []struct {
+		handover, want string
+		record         []events.Event
+	}{
+		{`{"block": "b-1", "old": "a", "oldEpoch": "e"}`, "fail b-1 went from Cooling to Prepared", regrant},
+		{`{"block": "b-1", "new": "c", "old": "a"}`, "fail b-1 went from Cooling to Prepared", regrant},
+		{`{"block": "b-1", "new": "c", "old": "a"}`, "fail Prepare of claim c succeeded at boottime 20", early},
+	} {
+		dir := writeRun(t, tc.record, callC)
+		labfake.WriteFiles(t, map[string]string{filepath.Join(dir, "handover.json"): tc.handover})
+		if obs, err := JudgeM12(dir); err != nil || len(obs) != 2 || !first(obs[1], "x04-order", tc.want) || !strings.Contains(fmt.Sprint(obs[1].Reasons), "handover.json names no") {
+			t.Errorf("JudgeM12() with %s = %+v, %v; want x04-order %q beside the missing name", tc.handover, obs, err, tc.want)
+		}
+	}
 	// A missed.txt that cannot be read may name a miss.
 	dir := writeRun(t, nil, callC)
 	if err := os.Mkdir(filepath.Join(dir, "missed.txt"), 0o755); err != nil {
