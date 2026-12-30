@@ -229,6 +229,42 @@ func TestAddBlockAgainNamesCollisions(t *testing.T) {
 	}
 }
 
+// A record restored without a retired block and without the one that has its
+// ports since gets those before the latter first, and the rest once its node
+// reports the retired one clean. One that has the retired one's gate gets neither.
+func TestAddBlockReusedPorts(t *testing.T) {
+	out, f := sharedCluster(t)
+	blocks := out.Records[0].Blocks
+	blocks[0].Retired = true
+	e := &blocks[2] // blocks[1] is unrelated
+	named := func() {
+		b, _ := endpoint.ParseBlockEntry(v1alpha1.EndpointOwnershipSpec{Realm: out.Records[0].Realm, LocalIP: out.Records[0].LocalIP}, *e)
+		e.Name = endpoint.DeviceName(b)
+	}
+	gate := e.GateIngress
+	e.GateIngress = blocks[0].GateIngress
+	named()
+	if added, err := AddBlock(t.Context(), f, nil, nil, out, recA); err == nil || !strings.Contains(err.Error(), "gateReuse") || added != nil || f.updates != 0 {
+		t.Errorf("the retired block's gate: added %+v, %v, %d updates; want nothing written", added, err, f.updates)
+	}
+	e.GateIngress, e.MediaFirst, e.MediaLast = gate, blocks[0].MediaFirst, blocks[0].MediaLast
+	named()
+	added, err := AddBlock(t.Context(), f, nil, nil, out, recA)
+	if want := "until status.retiredBlocks names " + blocks[0].Name + " with clean true"; err == nil || !strings.Contains(err.Error(), want) || !slices.Equal(added, blocks[:2]) {
+		t.Errorf("added %+v, %v; want the first two blocks and %q", added, err, want)
+	}
+	for _, clean := range []bool{false, true} {
+		f.records[recA].RetiredClean = map[string]bool{blocks[0].Name: clean}
+		added, err := AddBlock(t.Context(), f, nil, nil, out, recA)
+		if clean != (err == nil && slices.Equal(added, blocks[2:])) || !clean && !strings.Contains(err.Error(), "retiredUnclean") {
+			t.Errorf("reported clean %t: added %+v, %v", clean, added, err)
+		}
+	}
+	if got := f.records[recA].Blocks; !slices.Equal(got, blocks) {
+		t.Errorf("record has %+v, want %+v", got, blocks)
+	}
+}
+
 func TestRetireSetsFlag(t *testing.T) {
 	out, f := labCluster(t)
 	f.records[recA].Blocks = out.Records[0].Blocks

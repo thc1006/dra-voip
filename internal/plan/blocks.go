@@ -35,7 +35,9 @@ import (
 // the sets of the retired blocks that the record's status lists retired,
 // and fails if a block that is not retired collides. It claims the ports
 // of every planned block before it writes one, and again after, when it
-// also looks for collisions once more.
+// also looks for collisions once more. It stops before a block that has
+// ports of a retired one it adds, which that one's node must first report
+// clean, and fails.
 func AddBlock(ctx context.Context, c Client, sets Sets, claims *Claimer, out *Output, name string) ([]v1alpha1.BlockEntry, error) {
 	i := slices.IndexFunc(out.Records, func(r OutputRecord) bool { return r.Name == name })
 	if i < 0 {
@@ -64,7 +66,10 @@ func AddBlock(ctx context.Context, c Client, sets Sets, claims *Claimer, out *Ou
 			}
 			return nil, errors.Join(hit, disableRetired(ctx, c, sets, r))
 		}
-		add := planned.Blocks[n:]
+		add, reused, err := beforeReuse(r, planned.Blocks[n:])
+		if err != nil {
+			return nil, err
+		}
 		if err := checkNew(ctx, c, r, add); err != nil {
 			return nil, err
 		}
@@ -98,8 +103,32 @@ func AddBlock(ctx context.Context, c Client, sets Sets, claims *Claimer, out *Ou
 		if err := checkNew(ctx, c, &had, add); err != nil {
 			return add, fmt.Errorf("the new blocks are in %s, but the check for collisions after the write failed: %w", name, err)
 		}
+		if reused != "" {
+			return add, fmt.Errorf("%d of the %d missing blocks are in %s; the next has ports of the retired block %s: wait until status.retiredBlocks names %s with clean true, then run add-block again",
+				len(add), len(planned.Blocks)-n, name, reused, reused)
+		}
 		return add, nil
 	}
+}
+
+// beforeReuse returns the blocks of add, new to r, that come before the
+// first one with ports of a retired block earlier in add, and that retired
+// block's name; without such a one, all of add.
+func beforeReuse(r *Record, add []v1alpha1.BlockEntry) ([]v1alpha1.BlockEntry, string, error) {
+	var before []endpoint.Placed
+	for i, e := range add {
+		cand, err := placed(r, ownerNode(r), e)
+		if err != nil {
+			return nil, "", fmt.Errorf("planned block %s: %w", e.Name, err)
+		}
+		for _, p := range before {
+			if slices.ContainsFunc(endpoint.Collisions([]endpoint.Placed{p}, nil, cand), func(c endpoint.Collision) bool { return c.Rule == endpoint.RuleRetiredUnclean }) {
+				return add[:i], p.Name, nil
+			}
+		}
+		before = append(before, cand)
+	}
+	return add, "", nil
 }
 
 // disableRetired disables the set of each block of r that r's status

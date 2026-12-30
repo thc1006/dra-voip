@@ -1089,7 +1089,9 @@ from this guide.*
    Start with the records that ports were moved from. Before you run it for the record that
    has the ports now, wait until `status.retiredBlocks` of the earlier one names the retired
    block with `clean` true. In the other order `add-block` refuses to put the retired block
-   back, with `publicTuple`.
+   back, with `publicTuple`. When the record lacks both a retired block and a later one on its
+   ports, `add-block` puts back the blocks before the later one and fails: wait as above and
+   run it again.
 
    `its <n> blocks are not the first of the <m> the plan has` means that the plan and the
    record differ: go back to step 3.
