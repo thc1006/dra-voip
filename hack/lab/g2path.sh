@@ -87,8 +87,8 @@ seed=${DEMO_SEED:-$(date +%s)}
   exit 2
 }
 # variant is G0RUN_VARIANT with each flag as " -flag value": g0run also takes
-# --flag and -flag=value.
-variant=" $(sed -E 's/(^|[[:space:]]+)--?([a-z][a-z0-9-]*)(=|[[:space:]]+)/ -\2 /g' <<<"${G0RUN_VARIANT:-}") "
+# --flag and -flag=value, and gets the words without the blanks around them.
+variant=" $(sed -E 's/(^|[[:space:]]+)--?([a-z][a-z0-9-]*)(=|[[:space:]]+)/ -\2 /g; s/[[:space:]]+/ /g' <<<"${G0RUN_VARIANT:-}") "
 for flag in case variant purpose; do
   [[ $variant != *" -$flag "*" -$flag "* ]] || {
     echo "g2path.sh: G0RUN_VARIANT has -$flag twice" >&2
