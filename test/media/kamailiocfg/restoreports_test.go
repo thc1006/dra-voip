@@ -26,6 +26,7 @@ import (
 	"net/netip"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -42,6 +43,12 @@ type rtpengine struct {
 	name string
 }
 
+// relays counts this binary's relays, whose addresses start at relayBase.
+var (
+	relayBase = rand.Uint32N(1 << 16)
+	relays    atomic.Uint32
+)
+
 // startRTPengine starts RTPengine from image with the 256 media ports of a
 // G0a relay, on a loopback address of its own so that other tests' sockets
 // do not count, and waits until it answers a ping. It also listens for TCP
@@ -52,7 +59,10 @@ func startRTPengine(t *testing.T, image string) *rtpengine {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ip := netip.AddrFrom4([4]byte{127, 77, byte(rand.IntN(256)), byte(1 + rand.IntN(254))})
+	// A relay on a taken address does not start, and its test would talk to
+	// the relay already there.
+	n := relayBase + relays.Add(1)
+	ip := netip.AddrFrom4([4]byte{127, 77, byte(n / 254), byte(1 + n%254)})
 	r := &rtpengine{Relay: topology.Relay{Host: topology.Host{Name: "relay", IP: ip}, NGPort: 2223, MediaMin: 20000, MediaMax: 20255},
 		rt: rt, name: fmt.Sprintf("%sg2cfg-rtpengine-%d-%d", containers.Prefix, os.Getpid(), time.Now().UnixNano())}
 	t.Cleanup(func() { containertest.Remove(t, rt, r.name) })
