@@ -200,15 +200,17 @@ jobs:
   handover:
     runs-on: ubuntu-24.04
     # 30 for the kind node image, 6 for the images and go test's -timeouts.
-    timeout-minutes: 170
+    timeout-minutes: 220
     permissions:
       contents: read
     steps:
       # hack/kind/build-node-image.sh ends its tries by then.
       - name: Set the node image's deadline
         run: echo "KIND_NODE_DEADLINE=$(($(date +%s) + 30 * 60))" >>"$GITHUB_ENV"
+      # With the base of TestNodeHandoverUpAndDown.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -237,6 +239,16 @@ jobs:
           go test ./test/e2e/g1 -tags e2e -count=1 -timeout 20m -v -run '^TestNodeHandoverFromOld$' -args -env=kind 2>&1 |
             tee "$RUNNER_TEMP/handover-from-old.log" || rc=$?
           ((rc == 0)) && grep -q '^--- PASS: TestNodeHandoverFromOld ' "$RUNNER_TEMP/handover-from-old.log"
+      # The base is the last commit of main before node.handover. It stands in
+      # for the previous release, as there is none.
+      - name: Run TestNodeHandoverUpAndDown
+        if: ${{ !cancelled() }}
+        run: |
+          rc=0
+          go test ./test/e2e/g1 -tags e2e -count=1 -timeout 50m -v -run '^TestNodeHandoverUpAndDown$' \
+            -args -env=kind -upgrade-base=586dbeef30fc12831bd88a1aacfa680800878c51b2e564c31d7b6e838f2d18b2 2>&1 |
+            tee "$RUNNER_TEMP/handover-up-and-down.log" || rc=$?
+          ((rc == 0)) && grep -q '^--- PASS: TestNodeHandoverUpAndDown ' "$RUNNER_TEMP/handover-up-and-down.log"
       - name: Run TestNodeHandoverKilled
         if: ${{ !cancelled() }}
         run: |
