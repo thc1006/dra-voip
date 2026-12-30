@@ -91,8 +91,9 @@ var Judges = map[string]func(dir string) ([]g1.Observation, error){
 	"X03":     X03,
 	"X04":     X04,
 
-	"D13-CALL":   D13Call,
-	"N02-REPAIR": N02Repair,
+	"D13-CALL":     D13Call,
+	"N02-REPAIR":   N02Repair,
+	"X03-HANDOVER": X03Handover,
 }
 
 // X04 judges a run of X04's variant that dir is named after.
