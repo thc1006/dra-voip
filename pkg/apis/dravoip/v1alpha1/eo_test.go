@@ -230,6 +230,8 @@ func TestEOStructure(t *testing.T) {
 		{"65 owners", "spec.owners", owners(65), tooMany, ""},
 		{"machineUUID 36", "spec.owners.0.machineUUID", long(36), ok, ""},
 		{"machineUUID 37", "spec.owners.0.machineUUID", long(37), tooLong, ""},
+		{"empty machineUUID", "spec.owners.0.machineUUID", "", field.ErrorTypeTooShort, ""},
+		{"empty nodeName", "spec.owners.0.nodeName", "", field.ErrorTypeTooShort, ""},
 		{"nodeName 253", "spec.owners.0.nodeName", long(253), ok, ""},
 		{"nodeName 254", "spec.owners.0.nodeName", long(254), tooLong, ""},
 		{"incarnation 0", "spec.owners.0.incarnation", int64(0), invalid, ""},
