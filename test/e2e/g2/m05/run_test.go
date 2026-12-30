@@ -1704,6 +1704,35 @@ func TestM05JudgeNodeEventsCut(t *testing.T) {
 	}
 }
 
+// Without a packet of the bridge the run is void, but a drain that went
+// wrong fails it.
+func TestM05JudgeNoBridge(t *testing.T) {
+	none := pcapOf(t, nil)
+	for _, tc := range []struct {
+		name, reason, verdict string
+		pcap                  []byte // nil for no file
+	}{{"missing", "PlannedEnd", "INVALID", nil}, {"empty", "PlannedEnd", "INVALID", none}, {"missing, R lost", "RelayLost", "FAIL", nil}} {
+		p := passingRun()
+		dir := p.write(t)
+		file := filepath.Join(dir, "bridge.pcap")
+		if tc.pcap == nil {
+			if err := os.Remove(file); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			changeFile(t, file, func([]byte) []byte { return tc.pcap })
+			changeFile(t, file+".stderr", func([]byte) []byte { return captured(0) })
+		}
+		changeFile(t, filepath.Join(dir, "relayepoch.json"), func(b []byte) []byte {
+			return bytes.ReplaceAll(b, []byte("PlannedEnd"), []byte(tc.reason))
+		})
+		v, kinds := verdictOf(t, dir)
+		if string(v.Value) != tc.verdict || tc.verdict == "INVALID" && (!slices.Contains(kinds, "m05-c1-media") || !slices.Contains(kinds, "m05-c2-media")) {
+			t.Errorf("bridge.pcap %s: verdict %s by %q: %s, want %s", tc.name, v.Value, kinds, v.Reasons, tc.verdict)
+		}
+	}
+}
+
 // A journal of R that is missing or cut voids the run for what it may have
 // lost. What it still has, and the other files, may fail the run.
 func TestM05JudgeJournalCut(t *testing.T) {
