@@ -715,6 +715,8 @@ draining relays, once more each time it runs, and `dra-voip-plan force-stop` sto
 For a node, both are for the relays there when they run. A relay that has no RelayEpoch yet
 counts as one that starts later. Such a relay is only drained: run `end-calls` again to end its
 calls, or `drain` and `force-stop` with `-relay` to stop it.
+The condition `CallsEnded` says how the end of calls went. For a node it sums up the relays,
+and `status.relays` of the request has the report of each.
 `end-calls` does nothing for a relay whose node does not own its block, and a request for
 such a relay gets no `CallsEnded` condition.
 voip-controller leaves the Pod of a relay that `force-stop` stopped: read its log, then delete it

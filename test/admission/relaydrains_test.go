@@ -59,7 +59,8 @@ func TestRelayDrainRoundTrip(t *testing.T) {
 	allowed(t, e.Admin(), http.MethodPut, path, &d)
 	fromObject(t, getObject(t, e.Admin(), path), &d)
 	d.Status.RelayNode, d.Status.EndCalls, d.Status.Force = "worker-a", 1, true
-	d.Status.Relays = []v1alpha1.AskedRelay{{RelayEpoch: "re-1", EndCalls: 2}, {RelayEpoch: "re-2", Force: true}}
+	d.Status.Relays = []v1alpha1.AskedRelay{{RelayEpoch: "re-1", EndCalls: 2, Report: v1alpha1.EndCallsStatus{EndCalls: 2,
+		Epoch: "00112233445566778899aabbccddeeff", Result: "Done", Ended: 1, Time: "2026-12-12T00:00:00Z"}}, {RelayEpoch: "re-2", Force: true}}
 	d.Status.Conditions = []metav1.Condition{{Type: "Accepted", Status: metav1.ConditionTrue,
 		LastTransitionTime: metav1.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC), Reason: "Managed"}}
 	allowed(t, e.Admin(), http.MethodPut, path+"/status", &d)

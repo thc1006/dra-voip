@@ -566,11 +566,13 @@ type RelayDrainStatus struct {
 
 // AskedRelay names the RelayEpoch of a relay whose calls a request asked
 // to end, and the spec.endCalls that its SetAuthority gets for it, or
-// that a node's request asked to stop.
+// that a node's request asked to stop. In a node's request, Report is what
+// the executor last reported of that end of calls.
 type AskedRelay struct {
-	RelayEpoch string `json:"relayEpoch"`
-	EndCalls   int64  `json:"endCalls,omitzero"`
-	Force      bool   `json:"force,omitzero"`
+	RelayEpoch string         `json:"relayEpoch"`
+	EndCalls   int64          `json:"endCalls,omitzero"`
+	Force      bool           `json:"force,omitzero"`
+	Report     EndCallsStatus `json:"report,omitzero"`
 }
 
 // RelayDrainList is a list of RelayDrain.

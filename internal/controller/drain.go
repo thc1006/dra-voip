@@ -368,10 +368,11 @@ func (d *Drainer) recordAsk(ctx context.Context, rd *v1alpha1.RelayDrain, relays
 		ask := &st.Relays[i]
 		ask.Force = ask.Force || force
 		if more {
-			var err error
-			if ask.EndCalls, err = d.nextEndCalls(ctx, re); err != nil {
+			n, err := d.nextEndCalls(ctx, re)
+			if err != nil {
 				return err
 			}
+			ask.EndCalls, ask.Report = n, v1alpha1.EndCallsStatus{}
 		}
 	}
 	got, err := d.Requests.UpdateStatus(ctx, next)
@@ -500,12 +501,96 @@ func (d *Drainer) callsEnded(ctx context.Context, rd *v1alpha1.RelayDrain, re *v
 	again := prev != nil && prev.Status == status && prev.Reason == reason && prev.Message == msg
 	changed := set(condCallsEnded, status, reason, "%s", msg)
 	if changed && !again && status != metav1.ConditionUnknown {
-		note := fmt.Sprintf("RelayEpoch %s: the administrator's end of calls is %s, %d calls ended", re.Name, reason, st.Ended)
-		if err := d.Note(ctx, "CallsEnded", note); err != nil {
-			d.Log.Warn("event not recorded", "reason", "CallsEnded", "err", err)
-		}
+		d.noteEnded(ctx, re, st)
 	}
 	return changed
+}
+
+// noteEnded records an Event about an end of calls of re that finished
+// with st.
+func (d *Drainer) noteEnded(ctx context.Context, re *v1alpha1.RelayEpoch, st v1alpha1.EndCallsStatus) {
+	note := fmt.Sprintf("RelayEpoch %s: the administrator's end of calls is %s, %d calls ended", re.Name, cmp.Or(st.Reason, st.Result), st.Ended)
+	if err := d.Note(ctx, "CallsEnded", note); err != nil {
+		d.Log.Warn("event not recorded", "reason", "CallsEnded", "err", err)
+	}
+}
+
+// nodeCallsEnded records in the status of rd, a node's request, what the
+// executor last reported of the end of calls rd asks of each relay, with
+// an Event once one finished, and their totals with set. It reports
+// whether any of that changed.
+func (d *Drainer) nodeCallsEnded(ctx context.Context, rd *v1alpha1.RelayDrain, epochs []v1alpha1.RelayEpoch, set conditionFunc) (bool, error) {
+	finished := func(r v1alpha1.AskedRelay) bool { return r.Report.Result != "" && r.Report.Result != "InProgress" }
+	sets := &v1alpha1.SetAuthorityList{}
+	if slices.ContainsFunc(rd.Status.Relays, func(r v1alpha1.AskedRelay) bool { return r.EndCalls > 0 && !finished(r) }) {
+		var err error
+		if sets, err = d.Sets.List(ctx, metav1.ListOptions{}); err != nil {
+			return false, err
+		}
+	}
+	changed := false
+	var relays, done, waits, ended, up, notTold int64
+	for i := range rd.Status.Relays {
+		r := &rd.Status.Relays[i]
+		if r.EndCalls == 0 {
+			continue
+		}
+		j := slices.IndexFunc(epochs, func(re v1alpha1.RelayEpoch) bool { return re.Name == r.RelayEpoch })
+		if j >= 0 && !finished(*r) {
+			re := &epochs[j]
+			// Nothing ends the calls of a relay whose node lost the block.
+			if kube.EpochOwned(d.records, re) != nil {
+				continue
+			}
+			switch st := reportOf(sets.Items, re); {
+			case st.EndCalls == r.EndCalls && st != r.Report:
+				r.Report, changed = st, true
+				if finished(*r) {
+					d.noteEnded(ctx, re, st)
+				}
+			// Another request's, which took its place.
+			case st.EndCalls > r.EndCalls:
+				rep := &r.Report
+				rep.EndCalls, rep.Epoch, rep.Result, rep.Time = r.EndCalls, st.Epoch, "Superseded", st.Time
+				changed = true
+			}
+			if !finished(*r) && (!over(re) || r.Report.Result != "") {
+				waits++
+			}
+		}
+		relays++
+		if r.Report.Result == "Done" {
+			done++
+		}
+		ended += r.Report.Ended
+		up += r.Report.Accepted + r.Report.Establishing + r.Report.Established + r.Report.Early
+		notTold += r.Report.CallerNotTold
+	}
+	status, reason := metav1.ConditionFalse, "Incomplete"
+	switch {
+	case relays == 0 && meta.FindStatusCondition(rd.Status.Conditions, condCallsEnded) == nil:
+		return changed, nil
+	// The condition is of an earlier end of calls.
+	case relays == 0:
+		reason = "NoRelays"
+	case waits > 0:
+		status, reason = metav1.ConditionUnknown, "InProgress"
+	case done == relays:
+		status, reason = metav1.ConditionTrue, "Done"
+	}
+	return set(condCallsEnded, status, reason, "end of calls of %d relays on node %s: %d done, %d in progress; %d calls ended, %d up, %d callers not told",
+		relays, rd.Spec.Target.Node, done, waits, ended, up, notTold) || changed, nil
+}
+
+// reportOf returns what the executor last reported, in one of sets, of an
+// end of re's calls, empty if nothing.
+func reportOf(sets []v1alpha1.SetAuthority, re *v1alpha1.RelayEpoch) v1alpha1.EndCallsStatus {
+	for _, sa := range sets {
+		if st := sa.Status.EndCalls; sa.Spec.SetID == re.Spec.SetID && st.Epoch == re.Spec.Epoch {
+			return st
+		}
+	}
+	return v1alpha1.EndCallsStatus{}
 }
 
 // deadlineReached records with set that re did not drain by its
@@ -734,6 +819,11 @@ func (d *Drainer) stepNode(ctx context.Context, term int64, rd *v1alpha1.RelayDr
 			d.warnLate(ctx, re, false)
 		}
 	}
+	ended, err := d.nodeCallsEnded(ctx, rd, epochs, set)
+	if err != nil {
+		errs = append(errs, err)
+	}
+	changed = ended || changed
 	if late > 0 {
 		changed = set(condDeadlineReached, metav1.ConditionTrue, "DeadlinePassed", "%d of the relays on node %s did not drain by their deadline", late, name) || changed
 	}

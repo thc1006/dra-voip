@@ -1019,21 +1019,31 @@ func TestDrainEndCallsOnce(t *testing.T) {
 	}
 }
 
-// Each end-calls of a node's request ends the calls of the relays that are
-// there then, and not those of one that starts later.
-func TestDrainNodeEndCallsLater(t *testing.T) {
-	d, reqs, epochs, sets := nodeDrainer(true, "Draining")
-	drain := v1alpha1.Drain{Requested: true, Deadline: "2999-12-14T20:00:00Z"}
-	epochs.items[0].Spec.Drain = drain
+// drainingNode has a request to drain worker-a, where re-1 on set 7 and
+// re-2 on set 8 drain.
+func drainingNode() (*Drainer, *fakeRequests, *fakeEpochs, *fakeSets) {
+	d, reqs, epochs, sets := nodeDrainer(true, "Draining", "Draining")
+	for i := range epochs.items {
+		epochs.items[i].Spec.Drain = v1alpha1.Drain{Requested: true, Deadline: "2999-12-14T20:00:00Z"}
+	}
 	sets.sets["set-7"].Spec.Candidate = false
-	later := unregistered(2, "worker-a", "Draining")
-	later.Spec.Block, later.Spec.SetID, later.Spec.Drain = "ep-8", 8, drain
+	re2 := &epochs.items[1].Spec
+	re2.Block, re2.SetID = "ep-8", 8
 	set8 := registered(5, 1)
-	set8.SetID, set8.ClaimUID = 8, later.Spec.ClaimUID
+	set8.SetID, set8.ClaimUID = 8, re2.ClaimUID
 	sets.sets["set-8"] = &v1alpha1.SetAuthority{ObjectMeta: metav1.ObjectMeta{Name: "set-8", ResourceVersion: "1"}, Spec: set8}
 	owners := ownedBy("worker-a")
 	owners.items[0].Spec.Blocks = append(owners.items[0].Spec.Blocks, v1alpha1.BlockEntry{Name: "ep-8", KamailioSetID: 8})
 	d.Owners = owners
+	return d, reqs, epochs, sets
+}
+
+// Each end-calls of a node's request ends the calls of the relays that are
+// there then, and not those of one that starts later.
+func TestDrainNodeEndCallsLater(t *testing.T) {
+	d, reqs, epochs, sets := drainingNode()
+	later := epochs.items[1]
+	epochs.items = epochs.items[:1]
 	for i, want := range [][2]int64{{1, 0}, {2, 1}} {
 		reqs.items[0].Spec.EndCalls++
 		d.sync(t.Context(), 5)
@@ -1043,6 +1053,113 @@ func TestDrainNodeEndCallsLater(t *testing.T) {
 		d.sync(t.Context(), 5)
 		if got := [2]int64{sets.sets["set-7"].Spec.EndCalls, sets.sets["set-8"].Spec.EndCalls}; got != want {
 			t.Errorf("end-calls %d: endCalls of the sets %v, want %v", i+1, got, want)
+		}
+	}
+}
+
+// A node's request that asked to end calls sums up what the executor
+// reported of each relay, keeps a result once it is there, and records an
+// Event about each. A relay that ended with no report is not waited for.
+func TestDrainNodeCallsEnded(t *testing.T) {
+	d, reqs, epochs, sets := drainingNode()
+	events := notes(d)
+	report := func(id string, st v1alpha1.EndCallsStatus) {
+		st.Epoch = epoch
+		sets.sets["set-"+id].Status.EndCalls = st
+	}
+	for _, c := range []struct {
+		name   string
+		before func()
+		want   string // status, reason and message of CallsEnded
+		events int    // so far
+	}{
+		// Set 8 still has the report of the relay before.
+		{"asked", func() {
+			reqs.items[0].Spec.EndCalls = 1
+			sets.sets["set-8"].Status.EndCalls = v1alpha1.EndCallsStatus{EndCalls: 1, Epoch: strings.Repeat("2", 32), Result: "Done", Ended: 5}
+		},
+			"Unknown InProgress: end of calls of 2 relays on node worker-a: 0 done, 2 in progress; 0 calls ended, 0 up, 0 callers not told", 0},
+		{"one done", func() {
+			report("7", v1alpha1.EndCallsStatus{EndCalls: 1, Result: "Done", Ended: 2})
+			report("8", v1alpha1.EndCallsStatus{EndCalls: 1, Result: "InProgress", Accepted: 1, Establishing: 1, Established: 1, Early: 1})
+		}, "Unknown InProgress: end of calls of 2 relays on node worker-a: 1 done, 1 in progress; 2 calls ended, 4 up, 0 callers not told", 1},
+		// Another request asked for re-1 again.
+		{"one incomplete", func() {
+			report("7", v1alpha1.EndCallsStatus{EndCalls: 2, Result: "InProgress"})
+			report("8", v1alpha1.EndCallsStatus{EndCalls: 1, Result: "Incomplete", Reason: "TimedOut", Ended: 1, Established: 3, CallerNotTold: 1})
+		}, "False Incomplete: end of calls of 2 relays on node worker-a: 1 done, 0 in progress; 3 calls ended, 3 up, 1 callers not told", 2},
+		{"asked again", func() { reqs.items[0].Spec.EndCalls = 2 },
+			"Unknown InProgress: end of calls of 2 relays on node worker-a: 0 done, 2 in progress; 0 calls ended, 0 up, 0 callers not told", 2},
+		{"superseded, and ended with no report", func() {
+			report("7", v1alpha1.EndCallsStatus{EndCalls: 2, Result: "InProgress"})
+			d.sync(t.Context(), 5)
+			report("7", v1alpha1.EndCallsStatus{EndCalls: 3, Result: "InProgress"})
+			epochs.items[1].Status.Node.Phase = "Ended"
+		}, "False Incomplete: end of calls of 2 relays on node worker-a: 0 done, 0 in progress; 0 calls ended, 0 up, 0 callers not told", 2},
+		{"a relay ended first", func() {
+			reqs.items[0].Spec.EndCalls = 3
+			d.sync(t.Context(), 5)
+			report("7", v1alpha1.EndCallsStatus{EndCalls: 3, Result: "InProgress"})
+			d.sync(t.Context(), 5)
+			epochs.items[0].Status.Node.Phase = "Ended"
+		}, "Unknown InProgress: end of calls of 1 relays on node worker-a: 0 done, 1 in progress; 0 calls ended, 0 up, 0 callers not told", 2},
+		{"then done", func() { report("7", v1alpha1.EndCallsStatus{EndCalls: 3, Result: "Done", Ended: 1}) },
+			"True Done: end of calls of 1 relays on node worker-a: 1 done, 0 in progress; 1 calls ended, 0 up, 0 callers not told", 3},
+		{"asked again with no relay left", func() { reqs.items[0].Spec.EndCalls = 4 },
+			"False NoRelays: end of calls of 0 relays on node worker-a: 0 done, 0 in progress; 0 calls ended, 0 up, 0 callers not told", 3},
+	} {
+		c.before()
+		for range 2 {
+			d.sync(t.Context(), 5)
+		}
+		got := "none"
+		if cond := meta.FindStatusCondition(reqs.items[0].Status.Conditions, condCallsEnded); cond != nil {
+			got = fmt.Sprintf("%s %s: %s", cond.Status, cond.Reason, cond.Message)
+		}
+		if got != c.want || len(*events) != c.events {
+			t.Errorf("%s: CallsEnded %q, Events %q; want %q and %d", c.name, got, *events, c.want, c.events)
+		}
+	}
+
+	d, reqs, _, _ = drainingNode()
+	d.Owners = ownedBy("worker-a", "worker-b")
+	reqs.items[0].Spec.EndCalls = 1
+	d.sync(t.Context(), 5)
+	if got := conditions(reqs); strings.Contains(got, "CallsEnded") {
+		t.Errorf("not the owner: conditions %q, want no CallsEnded", got)
+	}
+}
+
+// When a relay's and its node's request ask for an end of calls before the
+// executor reports the first, that one is superseded and the other done.
+func TestDrainTwoEndCalls(t *testing.T) {
+	const at = "2026-12-30T12:00:00Z"
+	for _, first := range []string{"node", "relay"} {
+		d, reqs, epochs, sets := drainingNode()
+		epochs.items = epochs.items[:1]
+		relay := reqs.items[0]
+		relay.Name, relay.Spec.Target = "rd-2", v1alpha1.DrainTarget{Relay: v1alpha1.RelayRef{Namespace: "voip-ns1", Name: "relay-1", UID: podUID}}
+		reqs.items = append(reqs.items, relay)
+		want := []string{"CallsEnded=False Incomplete", "CallsEnded=True Done"}
+		if first == "relay" {
+			slices.Reverse(reqs.items)
+			want[0] = "CallsEnded=False Superseded"
+		}
+		for i := range reqs.items {
+			reqs.items[i].Spec.EndCalls = 1
+		}
+		d.sync(t.Context(), 5)
+		sets.sets["set-7"].Status.EndCalls = v1alpha1.EndCallsStatus{EndCalls: 2, Epoch: epoch, Result: "Done", Ended: 2, Time: at}
+		d.sync(t.Context(), 5)
+		for i, rd := range reqs.items {
+			if got := conditions(&fakeRequests{items: []v1alpha1.RelayDrain{rd}}); !strings.Contains(got, want[i]) {
+				t.Errorf("%s first, request %d: conditions %q, want %s", first, i+1, got, want[i])
+			}
+		}
+		// The CRD wants a whole report.
+		whole := v1alpha1.EndCallsStatus{EndCalls: 1, Epoch: epoch, Result: "Superseded", Time: at}
+		if got := reqs.items[0].Status.Relays[0].Report; first == "node" && got != whole {
+			t.Errorf("node first: report %+v, want %+v", got, whole)
 		}
 	}
 }
@@ -1659,6 +1776,9 @@ func TestDrainNodeForceLater(t *testing.T) {
 	}
 	reqs.oldCRD = false
 	d.sync(t.Context(), 5)
+	if got := conditions(reqs); strings.Contains(got, "CallsEnded") {
+		t.Errorf("no end of calls asked: conditions %q, want no CallsEnded", got)
+	}
 	epochs.items[1].Status.Node.Phase = "Serving"
 	epochs.items = append(epochs.items, unregistered(3, "worker-a", "Draining"))
 	reqs.items[0].Spec.EndCalls = 1
