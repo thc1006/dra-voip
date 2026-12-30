@@ -196,7 +196,7 @@ func Judge(dir string) (Result, []string) {
 		check("m04-available", placed, avErr, func() error { return available }),
 		check("m04-relay-3", placed, nil, func() error { return tookOffers(dir, j3) }),
 		check("m04-new-call", placed, nil, func() error {
-			return cmp.Or(NewCall(calls, r.listens(), relay3, errors.Join(r3err, aerr), Served{j3, j3Cut, block2}, served...), lostCall)
+			return cmp.Or(NewCall(calls, r.listens(), relay3, errors.Join(r3err, aerr), Served{j3, j3Cut, block2}, served...), lostCall, unkept(dir, calls, append(served, Served{Journal: j3})))
 		}))
 	if r.Oracle {
 		rec, err := g2.KamailioRecord(dir)
@@ -235,6 +235,29 @@ func newCalls(dir string) ([]string, error) {
 		}
 	}
 	return calls, nil
+}
+
+// unkept returns ErrVoid when a journal of served has a call other than call
+// A, those of calls and the load's: the files of a call N are gone then.
+func unkept(dir string, calls []string, served []Served) error {
+	var kept []string
+	for _, d := range append([]string{filepath.Join(dir, "call-a")}, calls...) {
+		c := callOf(d)
+		caller, _ := os.ReadFile(filepath.Join(d, c.Caller, "out", "pjsua.log"))
+		callee, _ := os.ReadFile(filepath.Join(d, c.Callee, "out", "pjsua.log"))
+		sides, _ := g2.ReadSides(bytes.NewReader(caller), bytes.NewReader(callee))
+		kept = append(kept, sides.CallID)
+	}
+	b, _ := os.ReadFile(filepath.Join(dir, "load", "prefix.txt"))
+	load := string(bytes.TrimSpace(b))
+	for _, s := range served {
+		for _, r := range s.Journal {
+			if id := r.CallID; id != "" && !slices.Contains(kept, id) && (load == "" || !strings.HasPrefix(id, load)) {
+				return fmt.Errorf("a relay's journal has call %s, of which no call's files are left: %w", id, ErrVoid)
+			}
+		}
+	}
+	return nil
 }
 
 // readWith reads file name in dir with parse, but for a last line without
