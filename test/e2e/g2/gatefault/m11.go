@@ -65,9 +65,9 @@ const minWait = 40 * time.Millisecond
 const maxHold = 400 * time.Millisecond
 
 // M11Held judges m11-held: drain requested came between the two
-// releases, the close waited for the gate's lock, the offer was held
-// briefly enough that Kamailio got RTPengine's reply, and R neither ended
-// nor lost its block.
+// releases, the close waited for the gate's lock, the offer held was X's,
+// which RTPengine did not get before the hold, and was held briefly enough
+// that Kamailio got RTPengine's reply, and R neither ended nor lost its block.
 func M11Held(r Raced) g1.Observation {
 	var voids []string
 	drain, ok1 := At(r.Hold, "released "+fault.DrainBeforeClose)
@@ -88,6 +88,8 @@ func M11Held(r Raced) g1.Observation {
 	}
 	if r.X == "" {
 		voids = append(voids, unknownX)
+	} else if sent, _, _ := reply(r.Backend, r.X); ok2 && sent.Value != nil && sent.At.Before(hit) {
+		voids = append(voids, fmt.Sprintf("RTPengine got %s's offer at %s, before the hold: the fault hit another", r.X, sent.At.Format(time.RFC3339Nano)))
 	}
 	_, cookie, _ := firstOffer(r.Gate, r.X)
 	for _, u := range r.Gate {
