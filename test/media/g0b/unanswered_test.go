@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/oracle"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
@@ -156,5 +157,27 @@ func TestUnansweredJudgment(t *testing.T) {
 		if j.ID != "path-handshake" || j.Result != want || !strings.Contains(fmt.Sprint(j.Reasons), tc.why) {
 			t.Errorf("%s: %s %s %q, want %s for %q", tc.name, j.ID, j.Result, j.Reasons, want, tc.why)
 		}
+	}
+}
+
+// A formal run of NG15 passes only with path-handshake.
+func TestJudgeFormalNG15(t *testing.T) {
+	dir := formalDir(t, "", "{}", 0)
+	s, legs := newDTLSRun(t, dir)
+	at := s.refuse()
+	s.pcap(t, "kamailio", s.sip)
+	srtpRunJSON(t, dir, "NG15", "dtls")
+	for _, want := range []runjson.VerdictValue{"INVALID", "PASS"} {
+		s.pcap(t, "relay-1", s.relay)
+		s.pcap(t, "ua-a", s.relay)
+		relist(t, dir)
+		r, err := JudgeFormal(dir, oracle.Params{}, srtpPath, srtpFiles, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.Verdict.Value != want {
+			t.Errorf("verdict %+v, judgments %+v; want %s", r.Verdict, r.Judgments, want)
+		}
+		s.relay = append(s.relay, handshake(at(530), legs.RelayForCaller, legs.Caller, 0, 1))
 	}
 }

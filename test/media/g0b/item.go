@@ -253,7 +253,7 @@ func itemSetup(it *Item, t topology.Topology, c g0a.Call) (setup, error) {
 			{After: g0a.InjectAfter, ID: queryID}}}, nil
 	case it.CaseID == "M01-DTLS" && it.Variant == "":
 		return setup{srtp: g0a.DTLSArgs}, nil
-	case it.CaseID == "M19" && it.Variant == "dtls":
+	case Reoffers(it.CaseID) && it.Variant == "dtls":
 		return setup{srtp: g0a.DTLSArgs, duration: rollbackCall, timed: []g0a.Timed{{After: g0a.InjectAfter, ID: reofferID, Kind: reofferID}}}, nil
 	case it.CaseID == "M20" && it.Variant == "wrong-advertised-ip":
 		// No RTP reaches the bridge: the marks show the capture ran.
@@ -497,8 +497,7 @@ func (su setup) jbArgs() []string {
 	return jbArgs
 }
 
-// reofferID is the step of M19's dtls that has the caller send the re-INVITE
-// that the callee refuses.
+// reofferID is the step in which the caller sends the re-INVITE to refuse.
 const reofferID = "reoffer"
 
 // rollbackCall is how long that call lasts: some 20 s of media after the

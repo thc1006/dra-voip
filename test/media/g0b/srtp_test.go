@@ -319,7 +319,7 @@ func TestJudgeFormalF05(t *testing.T) {
 }
 
 // srtpRunJSON makes the run.json of formalDir in dir one of caseID variant,
-// with the whole captures that path-srtp reads.
+// with the whole captures that path-srtp and path-handshake read.
 func srtpRunJSON(t *testing.T, dir, caseID, variant string) {
 	t.Helper()
 	f, err := os.Open(filepath.Join(dir, "run.json"))
@@ -331,8 +331,14 @@ func srtpRunJSON(t *testing.T, dir, caseID, variant string) {
 		t.Fatal(err)
 	}
 	r.CaseID, r.Variant = caseID, runjson.Variant(variant)
-	for _, vm := range []string{"cp", "worker-a", "ua-2"} {
-		c, h := r.Captures[0], r.CaptureHealth[0]
+	first, health := r.Captures[0], r.CaptureHealth[0]
+	r.Captures, r.CaptureHealth = r.Captures[1:], r.CaptureHealth[1:] // ua-1's is not whole
+	for i := range r.Directions {
+		l := &r.Directions[i].Loss
+		l.SenderToRelay.CaptureIncomplete, l.RelayToReceiver.CaptureIncomplete, l.EndToEnd.CaptureIncomplete = nil, nil, nil
+	}
+	for _, vm := range []string{"cp", "worker-a", "ua-1", "ua-2"} {
+		c, h := first, health
 		c.ID = runjson.ID("tap-lm-" + vm)
 		last := h.Stop.IntervalEnd.Add(250 * time.Millisecond)
 		c.LastPacketAt = &last
