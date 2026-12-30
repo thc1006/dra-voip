@@ -349,6 +349,64 @@ func TestVoidUnseen(t *testing.T) {
 	}
 }
 
+// The health of a tap is about the run's first call. When relay-1 carries
+// that call and its tap was not ready, nothing at the tap holds, though a
+// second call by relay-2 passes it by.
+func TestAnalyzeFirstCall(t *testing.T) {
+	p, _, err := oracle.Load("../oracle/testdata/oracle-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := openCall(t, p, "ua-a", "")
+	in.Oracle, in.Item = p, baseline.Item{CaseID: "crosstalk", Variant: "different-relay"}
+	r, _, _, _, err := load(Input{Dir: in.Dir, Topology: in.Topology})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := &r.CaptureHealth[slices.IndexFunc(r.CaptureHealth, func(h runjson.CaptureHealth) bool { return h.Capture == "tap-worker-a" })]
+	h.Ready.InviteAndOK, h.Ready.RTPBothWays, h.Ready.OK = false, false, false
+	g0a.AddIncomplete(&r, h.Capture)
+	// ua-b calls ua-a back.
+	in.Topology.Sets["ua-b"], in.HostPoints["relay-2"] = 2, "tap-worker-b"
+	in.Points = append(in.Points, Point{ID: "tap-worker-b", Path: "capture/worker-b.pcap"})
+	writePcap(t, in.Dir, "capture/worker-b.pcap", nil)
+	r.Resolved.CallIDs, r.Events.Calls = append(r.Resolved.CallIDs, "second@ua-b"), 2
+	ofSecond := strings.NewReplacer("a19b3c@ua-a", "second@ua-b", "ua-a", "ua-b", "ua-b", "ua-a", "10.77.0.21", "10.77.0.22", "10.77.0.22", "10.77.0.21", "10.77.0.11", "10.77.0.12")
+	for _, d := range r.Directions {
+		d.CallID, d.From, d.To = "second@ua-b", runjson.Name(ofSecond.Replace(string(d.From))), runjson.Name(ofSecond.Replace(string(d.To)))
+		r.Directions = append(r.Directions, d)
+	}
+	sip, _, err := capture.ReadUDP(filepath.Join(in.Dir, in.Points[0].Path))
+	if err := errors.Join(err, g0a.WriteRunJSON(in.Dir, r)); err != nil {
+		t.Fatal(err)
+	}
+	for _, u := range sip {
+		u.Src, u.Dst = netip.MustParseAddrPort(ofSecond.Replace(u.Src.String())), netip.MustParseAddrPort(ofSecond.Replace(u.Dst.String()))
+		u.Payload = []byte(ofSecond.Replace(string(u.Payload)))
+		sip = append(sip, u)
+	}
+	writePcap(t, in.Dir, in.Points[0].Path, sip)
+	answered := sip[3].At // the 200 OK reaches ua-a
+	var media []capture.UDP
+	for from, to := range map[string]string{"10.77.0.21:4000": "10.77.0.11:20000", "10.77.0.22:4000": "10.77.0.11:20002"} {
+		media = append(media, capture.UDP{At: answered.Add(time.Second), Src: netip.MustParseAddrPort(from), Dst: netip.MustParseAddrPort(to), Payload: append([]byte{0x80, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 7}, make([]byte, 160)...)})
+	}
+	writePcap(t, in.Dir, "capture/worker-a.pcap", media)
+	res, err := Analyze(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, j := range res.Analysis.Judgments {
+		if j.Kind == judge.Packets && slices.Contains(j.Evidence, "tap-worker-a") {
+			got = append(got, j.Direction.CallID+" "+string(j.Result))
+		}
+	}
+	if want := []string{"a19b3c@ua-a void", "second@ua-b void"}; !slices.Equal(got, want) {
+		t.Errorf("packets at relay-1's tap: %q, want %q", got, want)
+	}
+}
+
 // TestAnalyzeReturnDropped judges a call whose caller's NAT drops the RTP
 // to it: ua-b hears ua-a, and ua-a hears nothing.
 func TestAnalyzeReturnDropped(t *testing.T) {
