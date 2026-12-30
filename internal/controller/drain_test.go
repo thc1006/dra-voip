@@ -578,7 +578,7 @@ func TestDrainEpochOfPodsNode(t *testing.T) {
 	d, reqs, epochs, _ = newDrainer("Serving", nil)
 	epochs.items[0].Spec.Node = "worker-b"
 	d.sync(t.Context(), 5)
-	if got := conditions(reqs); got != "Refused=True NoRelayEpoch" {
+	if got := conditions(reqs); got != "Accepted=False NoRelayEpoch" {
 		t.Errorf("no RelayEpoch on the Pod's node: conditions %q, want NoRelayEpoch", got)
 	}
 }
@@ -668,8 +668,8 @@ func TestDrainLogsOnce(t *testing.T) {
 	}
 }
 
-// A request is refused when its relay is not managed, is gone, or has no
-// RelayEpoch, and a refused request is left alone.
+// A request is refused when its relay is not managed or is gone, and a
+// refused request is left alone.
 func TestDrainRefused(t *testing.T) {
 	other := runningPod()
 	other.UID = "99999999-2222-4333-8444-555555555555"
@@ -681,7 +681,6 @@ func TestDrainRefused(t *testing.T) {
 		{name: "no Pod", ns: "voip-ns1", uid: podUID, reason: "TargetGone"},
 		{name: "a new Pod of the name", ns: "voip-ns1", uid: podUID, reason: "TargetGone", pod: other},
 		{name: "no UID", ns: "voip-ns1", reason: "TargetGone", pod: runningPod()},
-		{name: "no RelayEpoch", ns: "voip-ns1", uid: podUID, reason: "NoRelayEpoch", pod: runningPod()},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			d, reqs, epochs, sets := newDrainer("Registrable", nil)
@@ -703,6 +702,33 @@ func TestDrainRefused(t *testing.T) {
 				t.Errorf("conditions %q after the RelayEpoch, want %q", got, want)
 			}
 		})
+	}
+}
+
+// A request for a relay that has no RelayEpoch yet waits for it, and is
+// refused once the Pod is gone without one.
+func TestDrainWaitsForEpoch(t *testing.T) {
+	const waits = "Accepted=False NoRelayEpoch"
+	for _, c := range []struct {
+		name, want string
+		then       func(*Drainer, *fakeEpochs)
+	}{
+		{"the RelayEpoch is there", "Accepted=True RelayEpochFound", func(_ *Drainer, f *fakeEpochs) {
+			f.items = []v1alpha1.RelayEpoch{relayEpoch("Registrable")}
+		}},
+		{"the Pod is gone", waits + ", Refused=True TargetGone", func(d *Drainer, _ *fakeEpochs) { d.Pods = fake.NewClientset().CoreV1() }},
+	} {
+		d, reqs, epochs, sets := newDrainer("Registrable", func(s *v1alpha1.SetAuthoritySpec) { *s = registered(5, 4) })
+		epochs.items = nil
+		d.sync(t.Context(), 5)
+		if got := conditions(reqs); got != waits || len(sets.writes) > 0 {
+			t.Errorf("%s: before, conditions %q, set writes %+v; want %q and none", c.name, got, sets.writes, waits)
+		}
+		c.then(d, epochs)
+		d.sync(t.Context(), 5)
+		if got, drains := conditions(reqs), len(sets.writes) == 1; got != c.want || drains != (len(epochs.items) > 0) {
+			t.Errorf("%s: conditions %q, set writes %+v; want %q", c.name, got, sets.writes, c.want)
+		}
 	}
 }
 

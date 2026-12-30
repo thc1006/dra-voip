@@ -321,7 +321,7 @@ func (d *Drainer) step(ctx context.Context, term int64, rd *v1alpha1.RelayDrain,
 		// How the relay ended went with its RelayEpoch.
 		return set(condCompleted, metav1.ConditionUnknown, "RelayEpochGone", "the RelayEpoch of the relay was deleted before its end was seen"), nil
 	case i < 0:
-		return set(condRefused, metav1.ConditionTrue, "NoRelayEpoch", "Pod %s/%s has no RelayEpoch on its node", relay.Namespace, relay.Name), nil
+		return set(condAccepted, metav1.ConditionFalse, "NoRelayEpoch", "Pod %s/%s has no RelayEpoch on its node yet", relay.Namespace, relay.Name), nil
 	}
 	re := &epochs[i]
 	changed := set(condAccepted, metav1.ConditionTrue, "RelayEpochFound", "RelayEpoch %s of set %d", re.Name, re.Spec.SetID)
