@@ -83,7 +83,10 @@ func TestManagedPodAdmission(t *testing.T) {
 	install(t, e, withRelayImage...)
 	admin, ctl := kubeadmAdmin(e), ctlClient(e)
 	list := collection("v1", "Pod", managed) + "?dryRun=All"
-	const consumer = "exactly one container of a relay Pod, init containers included, uses a claim"
+	const (
+		consumer   = "exactly one container of a relay Pod, init containers included, uses a claim"
+		restricted = "every container of a relay Pod sets allowPrivilegeEscalation false, drops ALL capabilities and has runAsNonRoot"
+	)
 	// again shares the relay's claim, as a second process would.
 	again := func(spec map[string]any) {
 		c := map[string]any{}
@@ -158,6 +161,20 @@ func TestManagedPodAdmission(t *testing.T) {
 		{set(0, "relay", "securityContext", "runAsUser"), "every container of a relay Pod runs as user and group 10001"},
 		{set(0, "securityContext", "runAsGroup"), "every container of a relay Pod runs as user and group 10001"},
 		{set("Unconfined", "install", "securityContext", "seccompProfile", "type"), "every container of a relay Pod runs as user and group 10001"},
+		{set(true, "relay", "securityContext", "allowPrivilegeEscalation"), restricted},
+		{func(spec map[string]any) {
+			delete(container(spec, "install")["securityContext"].(map[string]any), "allowPrivilegeEscalation")
+		}, restricted},
+		{set(map[string]any{}, "install", "securityContext", "capabilities"), restricted},
+		{set([]any{"NET_RAW"}, "relay", "securityContext", "capabilities", "drop"), restricted},
+		{set(false, "securityContext", "runAsNonRoot"), restricted},
+		{set(false, "relay", "securityContext", "runAsNonRoot"), restricted},
+		// The API takes Unmasked only with a user namespace.
+		{func(spec map[string]any) {
+			set("Unmasked", "relay", "securityContext", "procMount")(spec)
+			spec["hostUsers"] = false
+			delete(spec, "hostNetwork")
+		}, "every container of a relay Pod has the Default procMount"},
 	} {
 		denied(t, ctl, http.MethodPost, list, relayPod(t, managed, c.edit), c.msg)
 	}
@@ -165,6 +182,9 @@ func TestManagedPodAdmission(t *testing.T) {
 	allowed(t, ctl, http.MethodPost, list, relayPod(t, managed, func(spec map[string]any) {
 		set(10001, "relay", "securityContext", "runAsUser")(spec)
 		set("RuntimeDefault", "install", "securityContext", "seccompProfile", "type")(spec)
+		set(false, "securityContext", "runAsNonRoot")(spec)
+		set(true, "relay", "securityContext", "runAsNonRoot")(spec)
+		set(true, "install", "securityContext", "runAsNonRoot")(spec)
 	}))
 }
 
