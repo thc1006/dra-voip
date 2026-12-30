@@ -64,6 +64,27 @@ func recordDB(t *testing.T) *bolt.DB {
 	return db
 }
 
+// A tightening whose value does not open fails the list of them.
+func TestSyncsCorrupt(t *testing.T) {
+	db := recordDB(t)
+	err := db.Update(func(tx *bolt.Tx) error {
+		b := bucketAt(tx, bs("rec", testRecord, "sync"))
+		k, v := b.Cursor().First()
+		v = bytes.Clone(v)
+		v[len(v)-1] ^= 1
+		return b.Put(k, v)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	localUpdate(t, db, func(tx *LocalTx) error {
+		if gens, err := tx.Syncs(testRecord); err == nil {
+			t.Errorf("Syncs = %v, want an error", gens)
+		}
+		return nil
+	})
+}
+
 func TestEpochsEventsSyncs(t *testing.T) {
 	db := recordDB(t)
 	localUpdate(t, db, func(tx *LocalTx) error {

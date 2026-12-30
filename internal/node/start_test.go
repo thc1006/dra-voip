@@ -673,6 +673,48 @@ func TestReconcileStartCompletesInit(t *testing.T) {
 	}
 }
 
+// An initialization commits in one transaction with the tightenings of the
+// Retired blocks, also once ctx has ended.
+func TestCommitInit(t *testing.T) {
+	for _, bad := range []bool{false, true} {
+		tn := newStartNode(t)
+		try := func() error { return tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()) }
+		tn.api.getErrs = 1
+		if err := try(); !errors.Is(err, reconcile.ErrRetry) {
+			t.Fatalf("first try: %v, want ErrRetry", err)
+		}
+		if err := tn.Node.retire(t.Context(), testBlock, "Available", true); err != nil {
+			t.Fatal(err)
+		}
+		tn.api.lostCAS = 1
+		if err := try(); !errors.Is(err, reconcile.ErrUnknown) {
+			t.Fatalf("second try: %v, want an unknown CAS outcome", err)
+		}
+		txn, err := ids.ParseTxnID(tn.record().Status.TxnID)
+		if err == nil {
+			_, err = tn.Reconcile.RetryCAS(t.Context(), txn)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		acked := uint64(1)
+		if bad {
+			// The tightening cannot take the place of a value that does not open.
+			tn.holdSync(t)
+			tn.spoil(t, "sync", binary.BigEndian.AppendUint64(nil, 2))
+			acked = 0
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		if err := tn.commitInit(ctx, txn); (err != nil) != bad {
+			t.Errorf("commitInit with a bad tightening %v: %v", bad, err)
+		}
+		if g, err := tn.gen(t); err != nil || g.AckedGen != acked || g.LocalGen != 1+acked {
+			t.Errorf("a bad tightening %v: record %+v, %v; want ackedGen %d, localGen %d", bad, g, err, acked, 1+acked)
+		}
+	}
+}
+
 // A crash between an initialization's intent and its CAS leaves the
 // intent open, unsent or sent without effect. Later rounds, also of a new
 // boot, settle it and initialize the record.
