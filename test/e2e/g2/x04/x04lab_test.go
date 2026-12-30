@@ -806,9 +806,18 @@ func TestX04Left(t *testing.T) {
 	if o, err := PlannedEnd(out, "main"); err != nil || o.Result != "fail" {
 		t.Errorf("PlannedEnd() of what is left = %+v, %v; want fail", o, err)
 	}
+	// Two lines of row 0 and two of the exit, each however long ssh took.
 	clocks, _ := os.ReadFile(filepath.Join(out, "clocks.txt"))
-	if d, known := clockDiff(out); !known || strings.Count(string(clocks), "\n") != 4 || d <= 0 || d >= maxClockDiff || !strings.Contains(calls, "on 10.78.0.22 date") {
-		t.Errorf("clocks.txt %q gives %v, want two lines of row 0 and two of the exit that differ by less than %v", clocks, d, maxClockDiff)
+	lines := strings.Split(strings.TrimSuffix(string(clocks), "\n"), "\n")
+	for i, want := range []string{"10.78.0.21", "10.78.0.22", "10.78.0.21", "10.78.0.22"} {
+		var ip string
+		var before, vm, after int64
+		if len(lines) == 4 {
+			_, _ = fmt.Sscanf(lines[i], "%s %d %d %d", &ip, &before, &vm, &after)
+		}
+		if ip != want || before == 0 || vm < before || after < vm || !strings.Contains(calls, "on "+want+" date") {
+			t.Errorf("clocks.txt %q: line %d is not of %s with its time between two of the host's", clocks, i+1, want)
+		}
 	}
 	// Call c is known also when it does not end in row 20, and with a last
 	// line of its steps cut short.
