@@ -30,6 +30,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 
 	"github.com/thc1006/dra-voip/test/e2e/g1"
+	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
@@ -46,19 +47,24 @@ func readJSON(file string, v any) error {
 }
 
 // readList decodes the list that kubectl get -o json left in the file into
-// v. Without a list and its items, as in {} or a Status, it is an error.
+// v. Without a list and its items, as in {} or a Status, it is an error,
+// which leaves the file's directory out.
 func readList(file string, v any) error {
 	var l struct {
 		Kind  string
 		Items []json.RawMessage
 	}
-	if err := readJSON(file, &l); err != nil {
-		return err
+	err := readJSON(file, &l)
+	if err == nil && (!strings.HasSuffix(l.Kind, "List") || l.Items == nil) {
+		err = fmt.Errorf("%s has no list, but kind %q", file, l.Kind)
 	}
-	if !strings.HasSuffix(l.Kind, "List") || l.Items == nil {
-		return fmt.Errorf("%s has no list, but kind %q", file, l.Kind)
+	if err == nil {
+		err = readJSON(file, v)
 	}
-	return readJSON(file, v)
+	if err != nil {
+		return errors.New(g0a.MaskText(filepath.Dir(file), err.Error()))
+	}
+	return nil
 }
 
 // readReturn reads what nodes_watch and nodes_unwatch left in dir of node,

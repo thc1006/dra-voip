@@ -46,24 +46,32 @@ func bq(name, node, block, reason string) v1alpha1.BlockQuarantine {
 }
 
 func TestStaleReason(t *testing.T) {
-	old := bq("q0", "w", "b1", "ForeignSocket")
+	old, other := bq("q0", "w", "b1", "ForeignSocket"), bq("q1", "w", "b1", "LocalStateUntrusted")
+	unread := errors.New("not read")
+	type list = []v1alpha1.BlockQuarantine
 	tests := []struct {
-		name          string
-		blocks        []string
-		before, after []v1alpha1.BlockQuarantine
-		want          runjson.JudgmentResult
+		name   string
+		blocks []string
+		lists  QuarantineLists
+		want   runjson.JudgmentResult
+		wrong  int
 	}{
-		{name: "row 13", blocks: []string{"b1", "b2"}, after: []v1alpha1.BlockQuarantine{bq("q1", "w", "b1", "LocalStateStale"), bq("q2", "w", "b2", "LocalStateStale")}, want: "holds"},
-		{name: "row 10 after an old one", blocks: []string{"b1"}, before: []v1alpha1.BlockQuarantine{old}, after: []v1alpha1.BlockQuarantine{old, bq("q1", "w", "b1", "DuplicateIdentity")}, want: "holds"},
-		{name: "another reason", blocks: []string{"b1"}, after: []v1alpha1.BlockQuarantine{bq("q1", "w", "b1", "LocalStateUntrusted")}, want: "fail"},
-		{name: "only the old one", blocks: []string{"b1"}, before: []v1alpha1.BlockQuarantine{old}, after: []v1alpha1.BlockQuarantine{old}, want: "fail"},
-		{name: "another node", blocks: []string{"b1"}, after: []v1alpha1.BlockQuarantine{bq("q1", "w2", "b1", "LocalStateStale")}, want: "fail"},
+		{name: "row 13", blocks: []string{"b1", "b2"}, lists: QuarantineLists{After: list{bq("q1", "w", "b1", "LocalStateStale"), bq("q2", "w", "b2", "LocalStateStale")}}, want: "holds"},
+		{name: "row 10 after an old one", blocks: []string{"b1"}, lists: QuarantineLists{Before: list{old}, After: list{old, bq("q1", "w", "b1", "DuplicateIdentity")}}, want: "holds"},
+		{name: "another reason", blocks: []string{"b1"}, lists: QuarantineLists{After: list{other}}, want: "fail", wrong: 1},
+		{name: "only the old one", blocks: []string{"b1"}, lists: QuarantineLists{Before: list{old}, After: list{old}}, want: "fail"},
+		{name: "another node", blocks: []string{"b1"}, lists: QuarantineLists{After: list{bq("q1", "w2", "b1", "LocalStateStale")}}, want: "fail"},
 		{name: "no blocks", want: "void"},
+		{name: "before not read", blocks: []string{"b1"}, lists: QuarantineLists{After: list{bq("q1", "w", "b1", "LocalStateStale")}, NoBefore: unread}, want: "void"},
+		{name: "before not read, another reason", blocks: []string{"b1"}, lists: QuarantineLists{After: list{other}, NoBefore: unread}, want: "void"},
+		{name: "before not read, none after", blocks: []string{"b1"}, lists: QuarantineLists{NoBefore: unread}, want: "fail"},
+		{name: "after not read", blocks: []string{"b1"}, lists: QuarantineLists{NoAfter: unread}, want: "void"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got, _ := StaleReason("w", tt.blocks, tt.before, tt.after); got.Result != tt.want {
-				t.Errorf("StaleReason() = %s %q, want %s", got.Result, got.Reasons, tt.want)
+			got, wrong := StaleReason("w", tt.blocks, tt.lists)
+			if got.Result != tt.want || len(wrong) != tt.wrong {
+				t.Errorf("StaleReason() = %s %q and %q, want %s and %d for another reason", got.Result, got.Reasons, wrong, tt.want, tt.wrong)
 			}
 		})
 	}
@@ -80,8 +88,8 @@ func writeD14(t *testing.T, epochs string) string {
 	files := map[string]string{
 		"eo-copy.json": eo(1), "eo-granted.json": eo(3), "eo-after.json": eo(3),
 		"relayepochs-copy.json":        `{"items":[` + epochs + `]}`,
-		"blockquarantines-before.json": `{"items":[]}`,
-		"blockquarantines-after.json":  `{"items":[{"metadata":{"name":"q1"},"spec":{"node":"w","block":"b1","reason":"LocalStateStale"}}]}`,
+		"blockquarantines-before.json": `{"kind":"List","items":[]}`,
+		"blockquarantines-after.json":  `{"kind":"List","items":[{"metadata":{"name":"q1"},"spec":{"node":"w","block":"b1","reason":"LocalStateStale"}}]}`,
 		"relay-1-after.json":           `{"status":{"phase":"Failed","containerStatuses":[{"name":"relay","state":{"terminated":{"exitCode":137}}}]}}`,
 		"node-after.log":               `dravoip-event {"seq":1,"kind":"block-state","data":{"block":"b1","from":"Starting","to":"Quarantined"}}` + "\n",
 		"slices-watch.json": `{"type":"ADDED","object":{"metadata":{"name":"s"},"spec":{"devices":[{"name":"b1","taints":[{"key":"dra.voip/state","value":"Starting","effect":"NoSchedule"}]}]}}}` + "\n" +
@@ -111,12 +119,13 @@ func edit(t *testing.T, dir, name, s string) {
 }
 
 func TestD14(t *testing.T) {
-	tests := []struct {
+	type test struct {
 		name   string
 		epochs string
 		edit   func(t *testing.T, dir string)
 		want   []runjson.JudgmentResult
-	}{
+	}
+	tests := []test{
 		{name: "stale state quarantined", want: []runjson.JudgmentResult{"holds", "holds", "holds", "holds"}},
 		{name: "copy after the grant", epochs: `{"metadata":{"name":"e1"}}`, want: []runjson.JudgmentResult{"void", "holds", "holds", "holds"}},
 		{name: "generation did not move on", edit: func(t *testing.T, dir string) {
@@ -131,6 +140,28 @@ func TestD14(t *testing.T) {
 		}, want: []runjson.JudgmentResult{"holds", "fail", "holds", "holds"}},
 		{name: "slice watch cut", edit: func(t *testing.T, dir string) { edit(t, dir, "watch-whole", "") },
 			want: []runjson.JudgmentResult{"holds", "void", "holds", "holds"}},
+		{name: "relay-1 still running, no list after", edit: func(t *testing.T, dir string) {
+			edit(t, dir, "relay-1-after.json", `{"status":{"phase":"Running"}}`)
+			edit(t, dir, "blockquarantines-after.json", "{}")
+		}, want: []runjson.JudgmentResult{"holds", "fail", "void", "holds"}},
+	}
+	// The list before or after without items, missing or cut.
+	for how, list := range map[string]string{"without items": "{}", "null items": `{"kind":"List","items":null}`, "missing": "", "cut": `{"kind":"List","items":[`} {
+		for _, r := range []struct {
+			when, after string
+			want        []runjson.JudgmentResult
+		}{
+			{"before", "", []runjson.JudgmentResult{"holds", "holds", "void", "holds"}},
+			{"before", `{"kind":"List","items":[]}`, []runjson.JudgmentResult{"holds", "fail", "fail", "holds"}},
+			{"after", "", []runjson.JudgmentResult{"holds", "void", "void", "holds"}},
+		} {
+			tests = append(tests, test{name: fmt.Sprintf("list %s %s, after %q", r.when, how, r.after), edit: func(t *testing.T, dir string) {
+				if r.after != "" {
+					edit(t, dir, "blockquarantines-after.json", r.after)
+				}
+				edit(t, dir, "blockquarantines-"+r.when+".json", list)
+			}, want: r.want})
+		}
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -223,7 +254,7 @@ func writeNotBack(t *testing.T, variant string, files map[string]string) string 
 		dir, nodes = writeLab(t, "disk"), rebooted()
 	}
 	all := map[string]string{"node-back": "", "nodes-watch.json": nodes, "image-nodes.txt": "w\n", "nodes-whole": "-", "node-pods.json": `{"items":[{}]}`,
-		"boot-before.txt": "b1\n", "marks.tsv": "revert\t950.0\nnode-ready\t1000.0\nwait-end\t1250.0\n", "blockquarantines-after.json": `{"items":[]}`}
+		"boot-before.txt": "b1\n", "marks.tsv": "revert\t950.0\nnode-ready\t1000.0\nwait-end\t1250.0\n", "blockquarantines-after.json": `{"kind":"List","items":[]}`}
 	maps.Copy(all, files)
 	for name, s := range all {
 		if s != "" || name == "node-back" || name == "relay-1-crictl.txt" || name == "marks.tsv" || name == "node-after.log" {
@@ -395,7 +426,7 @@ func TestD14NotBackSilent(t *testing.T) {
 			items += "," + quarantine("q1", "w", tt.created)
 		}
 		files := map[string]string{"node-pods.json": `{"items":[{"status":{"containerStatuses":[{"state":{` + tt.state + `}}]}}]}`,
-			"blockquarantines-after.json": `{"items":[` + items + `]}`}
+			"blockquarantines-after.json": `{"kind":"List","items":[` + items + `]}`}
 		for name, log := range map[string]string{"empty": "", "an empty line": "\n", "from before the snapshot": oldLog} {
 			dir, want, reason := writeNotBack(t, "disk", files), "FAIL", "dra-voip-node did not start again on w"
 			if err := os.WriteFile(filepath.Join(dir, "node-after.log"), []byte(log), 0o644); err != nil {
@@ -407,6 +438,20 @@ func TestD14NotBackSilent(t *testing.T) {
 			if obs, err := D14(dir); err != nil || verdict(obs) != want || !strings.Contains(fmt.Sprint(obs), reason) {
 				t.Errorf("%s, BlockQuarantine %q, log %s: %v, %v, want %s with %q", tt.state, tt.created, name, obs, err, want, reason)
 			}
+		}
+	}
+}
+
+// Without the list from the end, dra-voip-node may have made a
+// BlockQuarantine, and so have started, which voids the run.
+func TestD14NotBackNoList(t *testing.T) {
+	for list, want := range map[string]string{`{"kind":"List","items":[]}`: "FAIL", "{}": "INVALID"} {
+		dir := writeNotBack(t, "disk", map[string]string{"blockquarantines-after.json": list})
+		if err := os.WriteFile(filepath.Join(dir, "node-after.log"), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if obs, err := D14(dir); err != nil || verdict(obs) != want {
+			t.Errorf("D14() with the list %s after = %v, %v, want %s", list, obs, err, want)
 		}
 	}
 }
@@ -441,7 +486,7 @@ func TestD14NotBackReleasedLostEvent(t *testing.T) {
 		obs, err := D14(writeNotBack(t, "disk", map[string]string{
 			"nodes-watch.json":            nodes,
 			"node-after.log":              `dravoip-event {"seq":2,"process":"p1","bootID":"b2","realtime":1100000000000,"kind":"block-state","data":{"block":"b1","from":"Quarantined","to":"Available"}}` + "\n",
-			"blockquarantines-after.json": `{"items":[{"metadata":{"name":"q1"},"spec":{"node":"w","block":"b1","reason":"LocalStateStale"}}]}`,
+			"blockquarantines-after.json": `{"kind":"List","items":[{"metadata":{"name":"q1"},"spec":{"node":"w","block":"b1","reason":"LocalStateStale"}}]}`,
 		}))
 		if err != nil {
 			t.Fatal(err)
@@ -537,7 +582,7 @@ func writeCall(t *testing.T) string {
 		"snapshot.json": step("snapshot", 80, 90), "revert.json": step("revert", 170, 175),
 		"relayepochs-copy.json": `{"items":[{"spec":{"claimUID":"c1"}}]}`, "call-relayepochs.json": `{"items":[{"spec":{"claimUID":"c1"}}]}`,
 		"relay-1-before.json":         `{"status":{"conditions":[{"type":"Ready","status":"True"}]}}`,
-		"blockquarantines-after.json": `{"items":[{"metadata":{"name":"q1"},"spec":{"node":"w","block":"b1","reason":"DuplicateIdentity"}}]}`,
+		"blockquarantines-after.json": `{"kind":"List","items":[{"metadata":{"name":"q1"},"spec":{"node":"w","block":"b1","reason":"DuplicateIdentity"}}]}`,
 	} {
 		edit(t, dir, name, s)
 	}
@@ -567,7 +612,7 @@ func TestD14MemoryCall(t *testing.T) {
 		{name: "writeID changed after the call began only", files: map[string]string{"eo-next.json": first}, want: "INVALID", why: `"w1" before the call and "w3" before the revert`},
 		{name: "writeID back to the first", files: map[string]string{"eo-granted.json": first}, want: "INVALID", why: `"w2" before the call and "w1" before the revert`},
 		{name: "writeID changed once, relay-1 runs", files: map[string]string{"eo-granted.json": second, "relay-1-crictl.txt": running}, want: "INVALID", why: "writeID"},
-		{name: "writeID changed once, not quarantined", files: map[string]string{"eo-granted.json": second, "blockquarantines-after.json": `{"items":[]}`}, want: "INVALID", why: "writeID"},
+		{name: "writeID changed once, not quarantined", files: map[string]string{"eo-granted.json": second, "blockquarantines-after.json": `{"kind":"List","items":[]}`}, want: "INVALID", why: "writeID"},
 		{name: "no writeID after the snapshot", files: map[string]string{"eo-copy.json": noWrite}, want: "INVALID", why: `writeID was ""`},
 		{name: "no writeID before the call", files: map[string]string{"eo-next.json": noWrite}, want: "INVALID", why: `"" before the call`},
 		{name: "no writeID before the revert", files: map[string]string{"eo-granted.json": noWrite}, want: "INVALID", why: `and "" before`},
@@ -594,8 +639,8 @@ func TestD14MemoryCall(t *testing.T) {
 		{name: "containers cut", files: map[string]string{"relay-1-crictl.txt": "3f2a\n"}, want: "INVALID", why: "does not end with the line listed"},
 		{name: "granted", files: map[string]string{"node-after.log": granted}, want: "FAIL", why: "a Grant CAS took effect"},
 		{name: "granted, call cut", files: map[string]string{"node-after.log": granted, "call/run.json": "{"}, want: "FAIL", why: "a Grant CAS took effect"},
-		{name: "not quarantined", files: map[string]string{"blockquarantines-after.json": `{"items":[]}`}, want: "FAIL", why: "b1 on w has no BlockQuarantine"},
-		{name: "another reason", files: map[string]string{"blockquarantines-after.json": `{"items":[{"metadata":{"name":"q1"},"spec":{"node":"w","block":"b1","reason":"SocketLeft"}}]}`}, want: "FAIL", why: "SocketLeft"},
+		{name: "not quarantined", files: map[string]string{"blockquarantines-after.json": `{"kind":"List","items":[]}`}, want: "FAIL", why: "b1 on w has no BlockQuarantine"},
+		{name: "another reason", files: map[string]string{"blockquarantines-after.json": `{"kind":"List","items":[{"metadata":{"name":"q1"},"spec":{"node":"w","block":"b1","reason":"SocketLeft"}}]}`}, want: "FAIL", why: "SocketLeft"},
 		{name: "controller on the snapshot's VM", files: map[string]string{"controller-node.txt": "worker-a\nlisted\n"}, want: "INVALID", why: "voip-controller ran on worker-a"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -963,7 +1008,7 @@ func TestD14StaleReasonVerdict(t *testing.T) {
 		for _, containers := range []string{"listed\n", "3f2a\n"} {
 			dir := writeLab(t, variant)
 			edit(t, dir, "relay-1-crictl.txt", containers)
-			edit(t, dir, "blockquarantines-after.json", `{"items":[{"metadata":{"name":"q1"},"spec":{"node":"w","block":"b1","reason":"LocalStateUntrusted"}}]}`)
+			edit(t, dir, "blockquarantines-after.json", `{"kind":"List","items":[{"metadata":{"name":"q1"},"spec":{"node":"w","block":"b1","reason":"LocalStateUntrusted"}}]}`)
 			if obs, err := D14(dir); err != nil || verdict(obs) != "FAIL" {
 				t.Errorf("%s with relay-1-crictl.txt %q: %v, %v, want FAIL", variant, containers, obs, err)
 			}
@@ -983,7 +1028,7 @@ func TestD14WrongReasonBesideSetup(t *testing.T) {
 		} {
 			for reason, want := range map[string]string{"LocalStateUntrusted": tt.want, "LocalStateStale": "INVALID"} {
 				dir := writeNotBack(t, variant, map[string]string{"image-nodes.txt": "other\n", tt.file: tt.content,
-					"blockquarantines-after.json": `{"items":[{"metadata":{"name":"q1"},"spec":{"node":"w","block":"b1","reason":"` + reason + `"}}]}`})
+					"blockquarantines-after.json": `{"kind":"List","items":[{"metadata":{"name":"q1"},"spec":{"node":"w","block":"b1","reason":"` + reason + `"}}]}`})
 				if obs, err := D14(dir); err != nil || verdict(obs) != want {
 					t.Errorf("%s with %s %q and reason %s: %v, %v, want %s", variant, tt.file, tt.content, reason, obs, err, want)
 				}

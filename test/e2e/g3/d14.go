@@ -46,21 +46,40 @@ import (
 // staleReasons are the reasons of reconcile rows 10 and 13.
 var staleReasons = []string{"DuplicateIdentity", "LocalStateStale"}
 
+// QuarantineLists are the BlockQuarantines before the revert and at the
+// end of a run of D14, and why either list was not read.
+type QuarantineLists struct {
+	Before, After     []v1alpha1.BlockQuarantine
+	NoBefore, NoAfter error
+}
+
+func readQuarantineLists(dir string) QuarantineLists {
+	var before, after v1alpha1.BlockQuarantineList
+	noBefore := readList(filepath.Join(dir, "blockquarantines-before.json"), &before)
+	noAfter := readList(filepath.Join(dir, "blockquarantines-after.json"), &after)
+	return QuarantineLists{Before: before.Items, After: after.Items, NoBefore: noBefore, NoAfter: noAfter}
+}
+
 // StaleReason judges d14-stale-reason: each block of node's record has a
-// BlockQuarantine that before did not list, and each such one is for row
-// 10 or 13. wrong lists those that are for another.
-func StaleReason(node string, blocks []string, before, after []v1alpha1.BlockQuarantine) (o g1.Observation, wrong []string) {
+// BlockQuarantine that l.Before does not list, and each such one is for
+// row 10 or 13. wrong lists those that are for another. Without the list
+// from before only a block that has none at the end fails.
+func StaleReason(node string, blocks []string, l QuarantineLists) (o g1.Observation, wrong []string) {
+	const kind = "d14-stale-reason"
 	if len(blocks) == 0 {
-		return g1.NewObservation("d14-stale-reason", nil, []string{"the record has no blocks"}), nil
+		return g1.NewObservation(kind, nil, []string{"the record has no blocks"}), nil
+	}
+	if l.NoAfter != nil {
+		return g1.NewObservation(kind, nil, []string{l.NoAfter.Error()}), nil
 	}
 	old := map[string]bool{}
-	for _, q := range before {
+	for _, q := range l.Before {
 		old[q.Name] = true
 	}
 	var missing []string
 	for _, b := range blocks {
 		found := false
-		for _, q := range after {
+		for _, q := range l.After {
 			if old[q.Name] || q.Spec.Node != node || q.Spec.Block != b {
 				continue
 			}
@@ -73,7 +92,10 @@ func StaleReason(node string, blocks []string, before, after []v1alpha1.BlockQua
 			missing = append(missing, fmt.Sprintf("%s on %s has no new BlockQuarantine", b, node))
 		}
 	}
-	return g1.NewObservation("d14-stale-reason", slices.Concat(wrong, missing), nil), wrong
+	if l.NoBefore != nil {
+		return g1.NewObservation(kind, missing, []string{l.NoBefore.Error()}), nil
+	}
+	return g1.NewObservation(kind, slices.Concat(wrong, missing), nil), wrong
 }
 
 // memoryPoints are the fault points D14's memory variants pause at.
@@ -540,6 +562,9 @@ func maybeRan(r *g1.Recovery, pods []corev1.Pod, revert, end time.Time) string {
 	if at := g1.StartedAfter(pods, revert); !at.IsZero() {
 		return "its log shows nothing of the container that started at " + at.UTC().Format(time.RFC3339)
 	}
+	if r.ListErr != nil {
+		return r.ListErr.Error()
+	}
 	for _, q := range r.Quarantines {
 		// Only dra-voip-node creates one.
 		if at := q.CreationTimestamp; q.Spec.Node == r.Node && at.After(revert) && !at.After(end) {
@@ -710,11 +735,9 @@ func d14State(dir, variant string) ([]g1.Observation, error) {
 	var obs []g1.Observation
 	var copied, granted, after v1alpha1.EndpointOwnership
 	var epochs v1alpha1.RelayEpochList
-	var before, quarantines v1alpha1.BlockQuarantineList
 	var relay corev1.Pod
 	for name, v := range map[string]any{"eo-copy.json": &copied, "eo-granted.json": &granted, "eo-after.json": &after,
-		"relayepochs-copy.json": &epochs, "blockquarantines-before.json": &before,
-		"blockquarantines-after.json": &quarantines, "relay-1-after.json": &relay} {
+		"relayepochs-copy.json": &epochs, "relay-1-after.json": &relay} {
 		if err := readJSON(filepath.Join(dir, name), v); err != nil {
 			return nil, err
 		}
@@ -743,7 +766,8 @@ func d14State(dir, variant string) ([]g1.Observation, error) {
 	case granted.Status.Generation <= copied.Status.Generation:
 		r.Setup = fmt.Sprintf("the record's generation went from %d to %d, not on", copied.Status.Generation, granted.Status.Generation)
 	}
-	r.Quarantines = quarantines.Items
+	lists := readQuarantineLists(dir)
+	r.Quarantines, r.ListErr = lists.After, lists.NoAfter
 	var log []byte
 	var logErr error
 	log, r.Record, logErr = nodeLog(dir, "node-after.log")
@@ -764,7 +788,7 @@ func d14State(dir, variant string) ([]g1.Observation, error) {
 	_, err = os.Stat(filepath.Join(dir, "watch-whole"))
 	r.Whole = err == nil && len(r.Slices) > 0
 	r.Killed, r.Relay = g1.Killed(relay)
-	stale, wrong := StaleReason(node, r.Blocks, before.Items, quarantines.Items)
+	stale, wrong := StaleReason(node, r.Blocks, lists)
 	if !memory {
 		record, boot := r.Record, ""
 		var unknown error
