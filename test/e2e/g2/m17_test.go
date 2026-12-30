@@ -239,11 +239,49 @@ func TestNG04(t *testing.T) {
 	}
 }
 
-// A run with a file missing has nothing to judge, which voids it.
+// A file that is missing or cut voids the run, which names it. What the
+// others show still fails it, unless whether the port was held is not known.
 func TestM17MissingFile(t *testing.T) {
-	files := heldFiles(t, heldRun())
-	delete(files, "holder-alive.txt")
-	if _, err := M17(writeFiles(t, files)); err == nil || !strings.Contains(err.Error(), "holder-alive.txt") {
-		t.Errorf("M17() without holder-alive.txt = %v, want an error naming it", err)
+	ready := func(h *Held) { h.Pods[1].Status.Conditions[0].Status = corev1.ConditionTrue }
+	worked := func(h *Held) {
+		h.Record = append(h.Record, events.Event{Seq: 3, Kind: "prepare-result", Data: json.RawMessage(`{"claim":"c1","cdiID":"dra.voip/relay=c1"}`)})
+	}
+	moved := func(h *Held) { h.Claim.Status.Allocation.Devices.Results[0].Device = "b0" }
+	for _, tc := range []struct {
+		file   string
+		change func(*Held) // shown by another file
+		want   string
+	}{
+		{"holder.json", ready, "INVALID"},
+		{"holder.json", moved, "INVALID"},
+		{"holder-alive.txt", ready, "INVALID"},
+		{"holder-alive.txt", moved, "FAIL"},
+		{"events-relay-m17.json", ready, "FAIL"},
+		{"claim-relay-m17.json", ready, "FAIL"},
+		{"mark.json", worked, "FAIL"},
+		{"watch-pods-voip-ns1.json", worked, "FAIL"},
+		{"node-end.log", ready, "FAIL"},
+	} {
+		for _, cut := range []bool{false, true} {
+			for i, change := range []func(*Held){func(*Held) {}, tc.change} {
+				h := heldRun()
+				change(&h)
+				files := heldFiles(t, h)
+				if delete(files, tc.file); cut && tc.file != "holder-alive.txt" {
+					files[tc.file] = events.Prefix + "{\n"
+				}
+				obs, err := M17(writeFiles(t, files))
+				if err != nil {
+					t.Fatalf("M17() without %s: %v", tc.file, err)
+				}
+				r, want := g1.VariantRun{Observations: obs}, "INVALID"
+				if i == 1 {
+					want = tc.want
+				}
+				if r.Judge(); string(r.Verdict.Value) != want || want == "INVALID" && !strings.Contains(fmt.Sprint(obs), tc.file) {
+					t.Errorf("without %s, cut %v, change %d: verdict %s of %v; want %s, and the file's name if void", tc.file, cut, i, r.Verdict.Value, obs, want)
+				}
+			}
+		}
 	}
 }
