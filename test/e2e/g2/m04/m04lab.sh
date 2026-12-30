@@ -347,6 +347,12 @@ touch ~/dra-voip-remote/QUIET
 log "QUIET set"
 drained
 
+# Loading SIPp's image can unsettle a ua VM's clock, which call A's run waits for.
+if [[ -n $load ]]; then
+  log "SIPp"
+  load_put
+fi
+
 # shellcheck disable=SC2034 # g2_relay's
 candidate_s=600
 blocks=1
@@ -372,10 +378,6 @@ block1=$(relay_epoch "$uid" | jq -r .spec.block)
 record=$(record_of "$block1")
 set1=$(k get endpointownership "$record" -o json | jq -r --arg b "$block1" '.spec.blocks[] | select(.name == $b) | .kamailioSetID')
 
-if [[ -n $load ]]; then
-  log "SIPp"
-  load_put
-fi
 log "the samplers and call A"
 # The samplers do not hold the lab's lock, so none can keep it after the run.
 # k's request timeout would end the watch.
