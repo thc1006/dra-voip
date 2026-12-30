@@ -328,6 +328,28 @@ func TestReconcileIdle(t *testing.T) {
 	}
 }
 
+// While the ControlTerm is behind the record, a tick lists the RelayEpochs
+// for the marks and for the evidence requests, and once more until the relays
+// of the record are marked.
+func TestReconcileBehindLists(t *testing.T) {
+	e, _, api := applier(t)
+	// Snapshot lists them too, every 10 s: not in these ticks.
+	e.snapped = time.Now()
+	api.term.Spec.Term = 2
+	api.epochs[0].Status.Node.Phase = "Draining"
+	store(t, e, Record{Term: 3, TermUID: "uid-1", Incarnation: "tok-1", Past: map[int32]string{7: "claim-1:" + epoch}})
+	for i, want := range []int{3, 3, 2, 2} {
+		api.lists, api.epochErr = 0, nil
+		if i == 0 {
+			api.epochErr = errors.New("etcdserver: request timed out")
+		}
+		_ = e.reconcile(t.Context())
+		if api.lists != want {
+			t.Errorf("tick %d: %d lists of RelayEpochs, want %d", i+1, api.lists, want)
+		}
+	}
+}
+
 // A set whose spec and status are both older than the record, as after a
 // restore of the API server's data, is refused, and no longer Matched, until
 // its revision passes the record's.
