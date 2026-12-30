@@ -166,15 +166,18 @@ func (k Killed) hit() bool {
 }
 
 // replied adds a Reply for X in R's journal to f, and why the journal may
-// lack one. After a request with an unknown outcome and no reply the gate
-// ends, so none may follow.
+// lack one: it is not whole, or has no request of X. After a request with an
+// unknown outcome and no reply the gate ends, so none may follow.
 func (k Killed) replied(f *findings) {
 	if k.JournalCut != nil {
 		f.voids = append(f.voids, k.JournalCut.Error())
 	}
-	if k.Call == "" {
+	switch {
+	case k.Call == "":
 		f.voids = append(f.voids, unknownX)
 		return
+	case k.JournalCut == nil && firstOfferID(k.Journal, k.Call) == "":
+		f.voids = append(f.voids, "the journal has no request of "+k.Call)
 	}
 	if slices.ContainsFunc(k.Journal, func(r journal.Record) bool { return r.Kind == journal.Reply && r.CallID == k.Call }) {
 		f.add(k.hit() || slices.Contains(unanswered(k.Journal, k.JournalCut), firstOfferID(k.Journal, k.Call)), "the journal has a Reply for "+k.Call)
