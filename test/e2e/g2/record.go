@@ -98,6 +98,24 @@ func KamailioRecord(dir string) (*runjson.G2, error) {
 	return g, nil
 }
 
+// controlFiles are the SetAuthorities and the ControlTerms at the call.
+var controlFiles = []pathFile{{"g2-setauthorities", "api-snapshot", "setauthorities-at-call.json"}, {"g2-controlterms", "api-snapshot", "controlterms-at-call.json"}}
+
+// controlObjects returns which of controlFiles in dir cannot be read or
+// lists nothing.
+func controlObjects(dir string) error {
+	var errs []error
+	for _, p := range controlFiles {
+		var l struct{ Items []json.RawMessage }
+		err := ReadJSON(dir, p.path, &l)
+		if err == nil && len(l.Items) == 0 {
+			err = fmt.Errorf("%s has no items", p.path)
+		}
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
+}
+
 // Record is the G2 record of the formal run in call, from the path run in
 // dir, with the files it names, which it copies to call/g2: KamailioRecord's,
 // with the SetAuthorities and ControlTerms at the call. When only Kamailio's
@@ -109,7 +127,7 @@ func Record(dir, call string) (*runjson.G2, []runjson.File, error) {
 		return nil, nil, logErr
 	}
 	var files []runjson.File
-	for _, p := range []pathFile{{"g2-setauthorities", "api-snapshot", "setauthorities-at-call.json"}, {"g2-controlterms", "api-snapshot", "controlterms-at-call.json"}} {
+	for _, p := range controlFiles {
 		b, err := os.ReadFile(filepath.Join(dir, p.path))
 		var f runjson.File
 		if err == nil {
