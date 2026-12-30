@@ -98,6 +98,8 @@ func M10Held(l Late) g1.Observation {
 	switch {
 	case l.GateErr != nil || l.BackendErr != nil:
 		voids = append(voids, fmt.Sprintf("captures: gate %v, backend %v", l.GateErr, l.BackendErr))
+	case l.X == "":
+		voids = append(voids, unknownX)
 	case !l.overCutoff():
 		voids = append(voids, "admission did not close inside the hold: hit, admission closed and release are not in that order")
 	case !ok || !sent.Before(l.Closed.At):
@@ -132,7 +134,7 @@ func M10Held(l Late) g1.Observation {
 // is none.
 func Refused(kind string, l Late, calls ...string) g1.Observation {
 	if l.X == "" {
-		return g1.NewObservation(kind, nil, []string{"no new call reached the gate before the cutoff"})
+		return g1.NewObservation(kind, nil, []string{"no new call is known that reached the gate before the cutoff"})
 	}
 	var fails, voids []string
 	if l.JournalCut != nil {
@@ -322,10 +324,8 @@ func sealedEarly(gate []capture.UDP, whole bool, j []journal.Record, call string
 // from the files in dir.
 func M10(dir string) ([]g1.Observation, error) {
 	var l Late
-	var err error
-	if l.X, err = ReadLine(filepath.Join(dir, "x-call-id")); err != nil {
-		return nil, err
-	}
+	var errCall, err error
+	l.X, errCall = readWholeLine(filepath.Join(dir, "x-call-id"))
 	if l.A, err = ReadLine(filepath.Join(dir, "a-call-id")); err != nil {
 		return nil, err
 	}
@@ -359,5 +359,5 @@ func M10(dir string) ([]g1.Observation, error) {
 		return nil, err
 	}
 	return append([]g1.Observation{Hits(dir, fault.GateRequestRead+" pause"), M10Held(l),
-		UntilDelete("m10-kept", l, l.A), Refused("m10-refused", l, l.A), Barrier("m10-barrier", l, l.A)}, obs...), nil
+		UntilDelete("m10-kept", l, l.A), Refused("m10-refused", l, l.A), Barrier("m10-barrier", l, l.A)}, obs...), errCall
 }

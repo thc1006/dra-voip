@@ -156,6 +156,10 @@ func (p placing) misplaced(call string, sides ...heard) (fails []string) {
 	return fails
 }
 
+// unknownX voids what needs X's Call-ID when x-call-id is not read whole. The
+// judge returns why beside its rows.
+const unknownX = "x-call-id does not name call X"
+
 // readWholeLine is ReadLine of a file whose line must end.
 func readWholeLine(file string) (string, error) {
 	b, err := os.ReadFile(file)

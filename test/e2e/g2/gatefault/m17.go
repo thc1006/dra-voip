@@ -96,7 +96,7 @@ func M17Ends(r Replaced) g1.Observation {
 	want := []journal.Kind{journal.Request, journal.Unknown, journal.TombstoneSet, journal.Terminated}
 	n := len(r.Journal)
 	if g2.ReadToEnd(r.Journal, r.JournalCut) && (n < len(want) || !slices.EqualFunc(r.Journal[n-len(want):], want, func(rec journal.Record, k journal.Kind) bool {
-		return rec.Kind == k && (k == journal.Terminated || rec.CallID == r.Call)
+		return rec.Kind == k && (k == journal.Terminated || r.Call == "" || rec.CallID == r.Call)
 	})) {
 		f.add(r.hit() || r.killed() && !hasKind(r.Journal, journal.Terminated), fmt.Sprintf("the journal does not end with %v of %s", want, r.Call))
 	}
@@ -137,7 +137,7 @@ func M17(dir string) ([]g1.Observation, error) {
 	if err != nil {
 		return nil, err
 	}
-	return append(r.rows(), obs...), nil
+	return append(r.rows(), obs...), k.CallErr
 }
 
 // rows are the observations of M17's replaced variant but Common's.

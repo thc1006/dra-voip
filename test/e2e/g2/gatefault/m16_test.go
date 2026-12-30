@@ -133,6 +133,11 @@ func TestM16(t *testing.T) {
 		{"no reply", "INVALID", "no reply of RTPengine", func(l *Lost) { l.Backend = l.Backend[:1] }},
 		{"reply not ok", "INVALID", "not ok", func(l *Lost) { l.Backend[1].Messages[0].Value["result"] = "error" }},
 		{"other cause", "INVALID", "not its backend deadline", func(l *Lost) { l.Journal[3].Result = "rtpengine exited: signal: killed" }},
+		{"X unknown", "INVALID", unknownX, func(l *Lost) { l.Call = "" }},
+		{"X unknown, record after termination", "FAIL", "follows the termination", func(l *Lost) {
+			l.Call, l.Journal = "", append(l.Journal, journal.Record{Seq: 5, Kind: journal.Request, CallID: "x2"})
+		}},
+		{"X unknown, no termination record", "FAIL", "does not end in a termination record", func(l *Lost) { l.Call, l.Journal = "", l.Journal[:3] }},
 		{"gate did not end", "FAIL", "did not end", func(l *Lost) { l.Journal, l.Relay.State.Terminated = l.Journal[:3], nil }},
 		{"no termination record", "FAIL", "does not end in a termination record", func(l *Lost) { l.Journal = l.Journal[:3] }},
 		{"container not ended", "FAIL", "R's relay container did not end", func(l *Lost) { l.Relay.State.Terminated = nil }},
