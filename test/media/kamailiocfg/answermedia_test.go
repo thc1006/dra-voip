@@ -67,3 +67,78 @@ func TestG2AnswerOneMedia(t *testing.T) {
 		}
 	}
 }
+
+// The 2xx to a re-INVITE of either side keeps the media address and port of
+// its side's last SDP, also after an answer from 0.0.0.0: another address or
+// port gets 500, ends the call, and the relay gets no answer.
+func TestG2ReinviteAnswerKeepsMedia(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	port := strings.NewReplacer("m=audio 40000", "m=audio 40002", "m=audio 50000", "m=audio 50002")
+	addr := strings.NewReplacer("c=IN IP4 127.0.0.1", "c=IN IP4 127.0.0.3")
+	hold0 := strings.NewReplacer("c=IN IP4 127.0.0.1", "c=IN IP4 0.0.0.0")
+	for _, tc := range []struct {
+		name string
+		last *strings.Replacer
+		kept []*strings.Replacer
+	}{
+		{name: "port", last: port},
+		{name: "address", last: addr},
+		{name: "port-at-0", last: strings.NewReplacer("c=IN IP4 127.0.0.1", "c=IN IP4 0.0.0.0", " 40000 ", " 40002 ", " 50000 ", " 50002 ")},
+		{name: "after-0", last: addr, kept: []*strings.Replacer{hold0, hold0, strings.NewReplacer(), hold0}},
+	} {
+		for _, side := range []string{"caller", "callee"} {
+			id := side + "-" + tc.name
+			u, caller := newUA(t, "callee", answerSDP), newUA(t, "f-"+id, offer)
+			u.re.Store(200)
+			caller.re.Store(200)
+			c := k.dialFrom(caller, id, u)
+			c.ack()
+			recv(t, b.got, "offer")
+			recv(t, b.got, "answer")
+			// again sends a re-INVITE of side, whose answer is changed by
+			// answer, and waits for its reply want.
+			n := 1
+			again := func(answer *strings.Replacer, want string) {
+				t.Helper()
+				n++
+				from := caller
+				if side == "caller" {
+					u.reSDP.Store(new(answer.Replace(answerSDP)))
+					c.cseq = n
+					caller.send(k, c.in("INVITE", caller.addr, offer))
+				} else {
+					from = u
+					caller.reSDP.Store(new(answer.Replace(offer)))
+					u.send(k, c.fromCalleeAt(caller, n, answerSDP))
+				}
+				from.next(t, "SIP/2.0 "+want)
+				recv(t, b.got, "offer of "+id)
+			}
+			for _, r := range tc.kept {
+				again(r, "200")
+				recv(t, b.got, "answer of "+id)
+			}
+			again(tc.last, "500")
+			u.next(t, "BYE")
+			caller.next(t, "BYE")
+			if len(b.got) != 0 {
+				t.Errorf("%s: the relay got\n%s", id, <-b.got)
+			}
+		}
+	}
+
+	// With both sides at 0.0.0.0, each side's own address counts after it.
+	far := strings.Replace(answerSDP, "c=IN IP4 127.0.0.1", "c=IN IP4 127.0.0.4", 1)
+	u := newUA(t, "callee", far)
+	u.re.Store(200)
+	c := k.dial("both-at-0", offer, u)
+	for _, sdp := range [][2]string{{hold0.Replace(offer), strings.Replace(far, "127.0.0.4", "0.0.0.0", 1)}, {offer, far}} {
+		u.reSDP.Store(&sdp[1])
+		if raw, m := c.send("INVITE", sdp[0]); m.Status != 200 {
+			t.Errorf("re-INVITE with both sides at 0.0.0.0: got\n%s\nwant 200", raw)
+		}
+		c.ack()
+	}
+}
