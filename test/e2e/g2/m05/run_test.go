@@ -61,7 +61,7 @@ func unarmed(t *testing.T) string {
 		t.Fatal(err)
 	}
 	pcap := pcapOf(t, nil)
-	files := map[string][]byte{"topology.json": topo, "gates.json": gates, "relayepoch.json": []byte("{}"), "blockquarantines.json": []byte("{}"),
+	files := map[string][]byte{"topology.json": topo, "gates.json": gates, "relayepoch.json": []byte("{}"), "blockquarantines.json": []byte(`{"items": []}`),
 		"relay-pod.json": []byte("{}"), "relay-R.log": nil, "kamailio.log": nil, "kamailio.log.whole": nil, "relayepochs-watch.json": nil, "fault-hits.log": nil,
 		"hold.log": nil, "trigger.log": nil, "r-epoch": []byte("e1\n"), "node-events.jsonl": nil, "bridge.pcap": pcap, "gate.pcap": pcap,
 		"backend.pcap": pcap, "bridge.pcap.stderr": captured(0), "gate.pcap.stderr": captured(0), "backend.pcap.stderr": captured(0),
@@ -242,7 +242,7 @@ func passingRun() passing {
 		cleaning: 113,
 		drained:  112,
 		cooled:   "Available",
-		bqs:      "{}",
+		bqs:      `{"items": []}`,
 	}
 	sips, files := c1Call()
 	p.bridge[0], p.c1 = sips[0], files
@@ -1452,6 +1452,16 @@ func TestM05JudgeMissingFile(t *testing.T) {
 		if v, kinds := run(unsealed); v.Value != "FAIL" && file != "trigger.log" || !slices.Contains(kinds, "m05-drain") {
 			t.Errorf("no %s, journal not sealed: verdict %s by %q: %s, want FAIL by m05-drain", file, v.Value, kinds, v.Reasons)
 		}
+	}
+}
+
+// A list of BlockQuarantines without items is not one that was read.
+func TestM05JudgeNoQuarantineItems(t *testing.T) {
+	p := passingRun()
+	p.bqs = "{}"
+	want := []string{"gatefault-image", "m05-drain", "m05-files"}
+	if v, kinds := verdictOf(t, p.write(t)); v.Value != "INVALID" || !slices.Equal(kinds, want) || !strings.Contains(fmt.Sprint(v.Reasons), "blockquarantines.json has no items") {
+		t.Errorf("verdict %s by %q: %s, want INVALID by %q", v.Value, kinds, v.Reasons, want)
 	}
 }
 
