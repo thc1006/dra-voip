@@ -344,9 +344,13 @@ relay ended with neither a registration nor a mark.
    [internal/plan/testdata/base-lab.json](../internal/plan/testdata/base-lab.json) and
    writes a plan, and
    `dra-voip-plan add-block -plan <plan> -record <record> -witness-source <source>` appends
-   its new blocks. Then load the counters of the new blocks on the node, as `add-block` says:
-   write the batch, and load it there with `nft -f counters.nft`. A counter that is there
-   keeps its value. *Not yet run from this guide.*
+   its new blocks. With witness source `kamailio`, first repair or retire every relay that
+   does not answer: with one, calls may wait several seconds for their media until
+   `add-block` ends, about 10 seconds for each new block. `add-block` cannot finish until
+   Kamailio's node has a route to the address of every relay and new block. Then load the
+   counters of the new blocks on the node, as `add-block` says: write the batch, and load it
+   there with `nft -f counters.nft`. A counter that is there keeps its value. *Not yet run
+   from this guide.*
 
    ```
    kubectl get endpointownership <record> -o json | nftrules -node <node> >counters.nft

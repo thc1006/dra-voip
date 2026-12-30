@@ -234,6 +234,34 @@ func TestAddBlockRefusesMemberOfOtherSet(t *testing.T) {
 	})
 }
 
+// add-block waits for 60 new sets that are acknowledged one each 11 s, the
+// last one first, and no longer for the sets that are there already.
+func TestAddSetsOneByOne(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var blocks []v1alpha1.BlockEntry
+		for id := range int32(60) {
+			blocks = append(blocks, v1alpha1.BlockEntry{KamailioSetID: id + 1, GateIngress: v1alpha1.ListenerSpec{BindIP: "10.0.0.1", Port: 2000 + id}})
+		}
+		start := time.Now()
+		sets := &fakeSets{items: map[string]*v1alpha1.SetAuthority{}, read: func(sa *v1alpha1.SetAuthority) {
+			if time.Since(start) >= time.Duration(61-sa.Spec.SetID)*11*time.Second {
+				sa.Status = v1alpha1.SetAuthorityStatus{Revision: 1, ReadBack: "Matched"}
+			}
+		}}
+		if err := addSets(t.Context(), sets, blocks); err != nil {
+			t.Errorf("addSets = %v after %v", err, time.Since(start))
+		}
+
+		sets.read = nil
+		delete(sets.items, "set-60")
+		start = time.Now()
+		err := addSets(t.Context(), sets, blocks)
+		if waited := time.Since(start); err == nil || waited != ackWait+setWait {
+			t.Errorf("one set without an acknowledgement: %v after %v, want an error after %v", err, waited, ackWait+setWait)
+		}
+	})
+}
+
 // Without an acknowledgement, add-block names the executor's last status,
 // also when the reads that the end of the wait cut off failed.
 func TestAddBlockWithoutAck(t *testing.T) {
@@ -257,8 +285,9 @@ func TestAddBlockWithoutAck(t *testing.T) {
 				if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), want) || added != nil || f.updates != 0 {
 					t.Errorf("added %d, %d updates, %v; want nothing written and %q", len(added), f.updates, err, want)
 				}
-				if waited := time.Since(start); waited != ackWait {
-					t.Errorf("waited %v, want %v", waited, ackWait)
+				want4 := ackWait + 4*setWait
+				if waited := time.Since(start); waited != want4 {
+					t.Errorf("waited %v for four sets, want %v", waited, want4)
 				}
 			})
 		})
@@ -277,7 +306,7 @@ func TestAddBlockAckAfterFailedRead(t *testing.T) {
 	}{
 		{name: "one failed read", fail: 1},
 		{name: "every read fails", fail: 1 << 20, want: "set-1: no acknowledgement of revision 1 from the Kamailio executor, the last read failed: Timeout",
-			waited: ackWait},
+			waited: ackWait + 4*setWait},
 		{name: "gone", gone: true, want: "set-1: setauthorities.dra.voip \"set-1\" not found", waited: ackPoll},
 	} {
 		t.Run(c.name, func(t *testing.T) {
