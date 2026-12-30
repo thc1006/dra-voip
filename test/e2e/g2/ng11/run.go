@@ -27,6 +27,7 @@ import (
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
+	resourceapi "k8s.io/api/resource/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/thc1006/dra-voip/internal/fault"
@@ -67,14 +68,27 @@ func judge(variant, dir string) ([]g1.Observation, error) {
 	perr := g2.ReadJSON(dir, "relay-pod.json", &pod)
 	record, cut, nerr := gatefault.ReadNode(dir, pod)
 	quarantines, qerr := g2.ReadQuarantineList(dir, "quarantines.json")
-	var named string
-	if b, err := os.ReadFile(filepath.Join(dir, "r-block")); err == nil && bytes.HasSuffix(b, []byte("\n")) {
+	node, named := allocated(dir)
+	if b, err := os.ReadFile(filepath.Join(dir, "r-block")); named == "" && err == nil && bytes.HasSuffix(b, []byte("\n")) {
 		named = strings.TrimSpace(string(b)) // a line that does not end may be cut
 	}
-	obs = append(obs, block(epoch, pod.Spec.NodeName, named, record, quarantines, l.Drained),
+	obs = append(obs, block(epoch, cmp.Or(node, pod.Spec.NodeName), named, record, quarantines, l.Drained),
 		read("ng11-node-log", dir, cmp.Or(perr, nerr, cut)), read("ng11-quarantines", dir, qerr))
 	common, err := gatefault.Common(dir, gatefault.Installed(pod))
 	return append(append(obs, common...), read("ng11-image-files", dir, errors.Join(perr, err))), nil
+}
+
+// allocated returns R's node and block by dir's r-claim.json, or "" for both.
+func allocated(dir string) (node, block string) {
+	var claim resourceapi.ResourceClaim
+	if err := g2.ReadJSON(dir, "r-claim.json", &claim); err != nil {
+		return "", ""
+	}
+	a := claim.Status.Allocation
+	if a == nil || len(a.Devices.Results) == 0 {
+		return "", ""
+	}
+	return a.Devices.Results[0].Pool, a.Devices.Results[0].Device
 }
 
 // tombstone returns ng11-faults, void when the case's faults did not fire
