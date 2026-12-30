@@ -529,8 +529,8 @@ func (r *runner) resendAck(m Msg) {
 // invite answers an INVITE: the first with 180 and 200, which an answer
 // step holds until it starts, a re-INVITE of our call with 200, each with
 // the answer to its offer in the direction that pairs with the offer's,
-// or with the refusal of the refuse step that runs, and a copy with what
-// we sent last.
+// or with the refusal of the refuse step that runs, one that comes after
+// our BYE with 481, and a copy with what we sent last.
 func (r *runner) invite(m Msg, from *net.UDPAddr) {
 	if r.server != nil {
 		if ok, resend := r.server.take(m); ok {
@@ -561,6 +561,13 @@ func (r *runner) invite(m Msg, from *net.UDPAddr) {
 		return
 	}
 	r.dlg.rcseq = n
+	if r.ending && tag == "" {
+		// Our BYE has ended the call (RFC 5407 section 3.2.2).
+		resp := Reply(m, "481 Call/Transaction Does Not Exist", "", "", "")
+		r.server.respond(resp, now)
+		_ = r.ua.Send(resp, from)
+		return
+	}
 	refuses := "refuse"
 	if tag != "" {
 		refuses = "reject"
