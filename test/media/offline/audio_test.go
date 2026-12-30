@@ -117,6 +117,43 @@ func TestAudio(t *testing.T) {
 	}
 }
 
+// The capture has its first 50 packets in swapped pairs, so pjmedia's
+// source probation ends at packet 50. The recording starts at packet 51 and
+// has the tone before marker 2, whole or without packet 90.
+func TestCleanMismatch(t *testing.T) {
+	p, _, err := oracle.Load("../oracle/testdata/oracle-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := p.Batch("g0a-podman")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := playfile.Spec{UA: "ua-a", Freq: p.Tone.Frequencies[0], Amplitude: p.Tone.Amplitude, Seconds: 6}
+	for _, lost := range []int{0, 90} {
+		h := played(p, src)
+		h.play = src
+		clear(h.wav[:51*160])
+		var want []int
+		if lost > 0 {
+			clear(h.wav[lost*160 : (lost+1)*160])
+			want = []int{lost}
+		}
+		for i := 0; i < 50; i += 2 {
+			x, y := &h.recv.Pkts[i], &h.recv.Pkts[i+1]
+			x.At, y.At = y.At, x.At
+			*x, *y = *y, *x
+		}
+		_, _, placed, err := place(h, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := cleanMismatch(h, placed, p, b); !slices.Equal(got, want) {
+			t.Errorf("without packet %d: mismatched packets %v, want %v", lost, got, want)
+		}
+	}
+}
+
 // TestAudioSilenceAtMarkers silences a 20 s recording around markers, which
 // are then not located: the sound missing there is in no cell, so only as
 // much of it as may be missing elsewhere leaves a PASS. A recorder that may

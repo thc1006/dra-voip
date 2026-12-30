@@ -17,11 +17,13 @@ limitations under the License.
 package align
 
 import (
+	"cmp"
 	"slices"
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/anchors"
 	"github.com/thc1006/dra-voip/test/media/grid"
+	"github.com/thc1006/dra-voip/test/media/playfile"
 )
 
 // CleanMismatch returns, in order, the packets of recv, a direction of a
@@ -123,4 +125,53 @@ func nearEvent(p Placed, spans []grid.Span) bool {
 		}
 	}
 	return false
+}
+
+// Early returns the packets of recv that wav holds whole before the first
+// placed frame of ps, each before the one found after it. By its arrival a
+// packet can have been played there, and no received packet whole seconds
+// away can (see held). r bounds the arrivals in the recording, epsilon ns
+// their clock against the polls'.
+func Early(wav []int16, recv Stream, ps []Placed, r anchors.Result, epsilon int64) []int {
+	sk := placed(ps)
+	if len(sk) == 0 {
+		return nil
+	}
+	recv = firstCopies(recv)
+	cm := ContentMap{TS0: recv.Pkts[sk[0].Pkt].TS, Content0: sk[0].Content - int64(sk[0].Frame)*frameSamples}
+	content := func(k int) int64 { return cm.Content(recv.Pkts[k].TS) }
+	can := func(k int, pos int64) bool {
+		at := recv.Pkts[k].At.UnixNano()
+		lo, hi := anchors.EventBounds(r, at, at+held(recv, cm, k, 0)*int64(sampleTime), epsilon, int64(len(wav)))
+		return lo.Frames <= pos && pos < hi.Frames
+	}
+	order := make([]int, len(recv.Pkts))
+	for i := range order {
+		order[i] = i
+	}
+	slices.SortStableFunc(order, func(i, j int) int { return cmp.Compare(content(j), content(i)) })
+	var out []int
+	next, end := sk[0].Content, sk[0].Pos
+	for _, k := range order {
+		c, x := content(k), recv.Pkts[k].Samples
+		if len(out) > 0 && c == next && slices.Equal(x, recv.Pkts[out[len(out)-1]].Samples) {
+			// Another copy of the packet just found.
+			out = append(out, k)
+			continue
+		}
+		if len(x) != 2*frameSamples || c+2*frameSamples > next {
+			continue
+		}
+		in := slices.DeleteFunc(find(wav, x, 0, end-2*frameSamples), func(pos int64) bool {
+			return !can(k, pos) || slices.ContainsFunc(order, func(o int) bool {
+				d := content(o) - c
+				return d != 0 && d%playfile.PeriodSamples == 0 && can(o, pos)
+			})
+		})
+		if len(in) == 1 {
+			out = append(out, k)
+			next, end = c, in[0]
+		}
+	}
+	return out
 }

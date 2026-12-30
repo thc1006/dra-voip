@@ -177,7 +177,7 @@ func reaches(cells []grid.Cell, l grid.Levels, peer int, cellDb, p float64) bool
 // does not hold sample for sample, as placed. A packet that comes within
 // the playout tail bound of the recorder disconnect, on the recording's
 // clock, may still sit in the jitter buffer when it stops, so it is not
-// checked.
+// checked. One found before the first placed frame is held.
 func cleanMismatch(h heard, placed []align.Placed, p oracle.Params, b oracle.Batch) []int {
 	cut := h.disc.Add(-ms(tailMs(b)) - time.Duration(h.clk.EpsilonRel))
 	recv := h.recv
@@ -187,7 +187,12 @@ func cleanMismatch(h heard, placed []align.Placed, p oracle.Params, b oracle.Bat
 		recv.Pkts = recv.Pkts[:k]
 		kept = slices.DeleteFunc(slices.Clone(placed), func(p align.Placed) bool { return p.Pkt >= k })
 	}
-	return align.CleanMismatch(recv, kept, h.r, h.jb, 0, int64(len(h.wav)), p.BatchPjmedia(b).JBMaxMs.Value/20)
+	bad := align.CleanMismatch(recv, kept, h.r, h.jb, 0, int64(len(h.wav)), p.BatchPjmedia(b).JBMaxMs.Value/20)
+	if len(bad) == 0 {
+		return nil
+	}
+	held := align.Early(h.wav, h.recv, placed, h.r, h.clk.EpsilonRel)
+	return slices.DeleteFunc(bad, func(i int) bool { return slices.Contains(held, i) })
 }
 
 // tailMs is b's playout tail bound: its derivation's total, or the sum
