@@ -56,7 +56,6 @@ func Judge(dir string, b oracle.Batch) ([]g1.Observation, error) {
 	var t topology.Topology
 	var gates map[string]netip.AddrPort
 	var re v1alpha1.RelayEpoch
-	var bqs v1alpha1.BlockQuarantineList
 	var pod corev1.Pod
 	err := errors.Join(g2.ReadJSON(dir, "topology.json", &t), g2.ReadJSON(dir, "gates.json", &gates))
 	// Without one of these, m05-files voids the run, and the rest is judged.
@@ -78,7 +77,7 @@ func Judge(dir string, b oracle.Batch) ([]g1.Observation, error) {
 			kerr = fmt.Errorf("kamailio.log is not whole: %w", err)
 		}
 	}
-	qerr := g2.ReadJSON(dir, "blockquarantines.json", &bqs)
+	bqs, qerr := g2.ReadQuarantines(dir)
 	if qerr != nil {
 		qerr = errors.New(g0a.MaskText(dir, qerr.Error()))
 	}
@@ -168,14 +167,14 @@ func Judge(dir string, b oracle.Batch) ([]g1.Observation, error) {
 	for _, name := range []string{"c1", "c2", "c3", "c4", "c5"} {
 		waited = append(waited, owed(cs[name], l, gates["R"])...)
 	}
-	void, ended := errors.Join(unread, qerr, g2.Ended(re, watch)), g2.Drained(re, record, bqs.Items)
+	void, ended := errors.Join(unread, qerr, g2.Ended(re, watch)), g2.Drained(re, record, bqs)
 	if xerr != nil {
 		void = errors.Join(void, errors.New("no relayepoch.json says how R ended"))
-		ended = misdrained(re, record, bqs.Items, records, l.Drained, nil)
+		ended = misdrained(re, record, bqs, records, l.Drained, nil)
 	}
 	ended = errors.Join(unsealed, ended)
 	if err := unended(trigger, l, waited); ended != nil && err != nil {
-		void, ended = errors.Join(void, err, ended), misdrained(re, record, bqs.Items, records, l.Drained, unsealed)
+		void, ended = errors.Join(void, err, ended), misdrained(re, record, bqs, records, l.Drained, unsealed)
 	}
 	atGate := l // for the rows that judge by gate.pcap alone
 	atGate.GateErr = gerr
