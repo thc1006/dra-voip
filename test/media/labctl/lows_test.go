@@ -17,6 +17,7 @@ limitations under the License.
 package labctl
 
 import (
+	"context"
 	"errors"
 	"reflect"
 	"strings"
@@ -81,21 +82,25 @@ func TestLowsPanic(t *testing.T) {
 // writes its SSH key to.
 func TestLowsDuringSeeds(t *testing.T) {
 	needKeygen(t)
-	h := newFakeHost(t)
-	newHostReads(t, h)
-	e := upEnv(h)
-	e.Exec = newTools(h).exec
-	forUp(t, upPhase{"seeds", seeds})
-	old := sampleEvery
-	t.Cleanup(func() { sampleEvery = old })
-	sampleEvery = time.Millisecond
-	rec, err := Up(t.Context(), e, UpOptions{VMUser: "dravoip"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if l := rec.Phases[len(rec.Phases)-1].Lows; l == nil || l.Samples < 3 {
-		t.Errorf("lows %+v, want samples within the phase", l)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		h := newFakeHost(t)
+		newHostReads(t, h)
+		e := upEnv(h)
+		e.Exec = newTools(h).exec
+		forUp(t, upPhase{"seeds", func(ctx context.Context, u *upRun) error {
+			err := seeds(ctx, u)
+			// A sample after the write, with nothing that orders the two.
+			time.Sleep(sampleEvery + sampleEvery/2) //nolint:forbidigo // synctest's clock
+			return err
+		}})
+		rec, err := Up(t.Context(), e, UpOptions{VMUser: "dravoip"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if l := rec.Phases[len(rec.Phases)-1].Lows; l == nil || l.Samples != 3 {
+			t.Errorf("lows %+v, want 3 samples, one of them within the phase", l)
+		}
+	})
 }
 
 func TestReadHostUse(t *testing.T) {
