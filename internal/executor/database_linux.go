@@ -78,14 +78,26 @@ func (e *Executor) loadSet(ctx context.Context, r Record, s v1alpha1.SetAuthorit
 // reload has Kamailio of incarnation r.Incarnation load the set database,
 // once rtpengine.show all has answered.
 func (e *Executor) reload(ctx context.Context, r Record) error {
-	_, err := e.show(ctx)
+	nodes, err := e.show(ctx)
 	if err != nil {
 		return err
 	}
-	if _, err = e.ctl.Call(ctx, "rtpengine.reload"); err == nil {
-		e.loaded = r.Incarnation
+	if _, err = e.ctl.Call(ctx, "rtpengine.reload"); err != nil {
+		return errors.Join(err, e.connectHeld(nodes))
 	}
-	return err
+	e.loaded = r.Incarnation
+	return nil
+}
+
+// connectHeld returns errRefused if connect fails for a member of nodes,
+// Kamailio's: Kamailio then refuses each reload.
+func (e *Executor) connectHeld(nodes []node) error {
+	for _, n := range nodes {
+		if err := e.connect(n.URL); err != nil {
+			return fmt.Errorf("%w: Kamailio holds member %s: %w", errRefused, n.URL, err)
+		}
+	}
+	return nil
 }
 
 // lacks reports whether nodes, Kamailio's, have none of row.
@@ -94,7 +106,8 @@ func lacks(nodes []node, row Row) bool {
 }
 
 // loadWritten reloads Kamailio if it lacks a row written since its last
-// reload.
+// reload. One such row, but not two, may wait while connect fails for a
+// member that Kamailio holds: a later reload then adds one set.
 func (e *Executor) loadWritten(ctx context.Context, r Record) error {
 	if e.loaded == r.Incarnation {
 		return nil
@@ -104,10 +117,18 @@ func (e *Executor) loadWritten(ctx context.Context, r Record) error {
 		return err
 	}
 	rows, err := e.db.Rows(ctx)
-	if err != nil || !slices.ContainsFunc(rows, func(row Row) bool { return lacks(nodes, row) }) {
+	if err != nil {
 		return err
 	}
-	return e.reload(ctx, r)
+	rows = slices.DeleteFunc(rows, func(row Row) bool { return !lacks(nodes, row) })
+	if len(rows) == 0 {
+		return nil
+	}
+	err = e.reload(ctx, r)
+	if len(rows) == 1 && errors.Is(err, errRefused) {
+		return nil
+	}
+	return err
 }
 
 // unused reports whether Kamailio of incarnation r.Incarnation has never
@@ -167,10 +188,11 @@ func connectUDP(member string) error {
 // set has another row, which dropRows removes first, or Kamailio, which
 // holds nodes, lacks the set and connect fails for its member. Of the rows
 // that Kamailio lacks it adds all, as for an unused Kamailio, or without
-// all one, an available set's if it can, and the next only once a reload
-// loaded that. It disables each row but those of the members that r makes
-// available, so that Kamailio loads every set, and the member of an
-// unavailable one disabled. It reports whether a row waits for a reload.
+// all, or while connect fails for a member of nodes, one, an available
+// set's if it can, and the next only once a reload loaded that. It
+// disables each row but those of the members that r makes available, so
+// that Kamailio loads every set, and the member of an unavailable one
+// disabled. It reports whether a row waits for a reload.
 func (e *Executor) writeRows(ctx context.Context, r Record, old []Row, nodes []node, list []v1alpha1.SetAuthority, all bool) (bool, error) {
 	rows := slices.Clone(old)
 	for i := range rows {
@@ -207,6 +229,7 @@ func (e *Executor) writeRows(ctx context.Context, r Record, old []Row, nodes []n
 		}
 		return 1
 	})
+	all = all && e.connectHeld(nodes) == nil
 	lacked := func(row Row) bool { return lacks(nodes, row) }
 	// A row that a reload did not load, as of a bad port, holds up no other.
 	waits := (e.loaded == "" || e.loaded != r.Incarnation) && slices.ContainsFunc(old, lacked)

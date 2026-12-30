@@ -1181,8 +1181,9 @@ so a new executor image, a new default of `images.kamailio` or `images.postgres`
 other change to that Pod's template ends the Pod and starts Kamailio again; the
 [known issues](known-issues.md#kamailios-dialogs-live-in-one-pods-emptydir) say what that
 did to the calls on kind. The new Pod's set database is empty: the executor writes the rows
-of all sets and reloads Kamailio once, at the earliest 10 seconds after its start. New calls
-get 503 until Kamailio has every set, which takes longer with a relay that does not answer.
+of all sets whose relay Kamailio's node has a route to and reloads Kamailio once, at the
+earliest 10 seconds after its start. New calls get 503 until Kamailio has these sets, which
+takes longer with a relay that does not answer.
 A relay that was registered before such a restart, or whose
 RelayEpoch has `status.kamailio.candidate` after it, keeps running, but its block goes to
 Quarantined when it ends and never comes back. Read

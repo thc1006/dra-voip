@@ -204,8 +204,8 @@ func TestUnused(t *testing.T) {
 	}
 }
 
-// Kamailio opens only once it has every row written before, also those of
-// sets whose SetAuthority is refused.
+// Kamailio opens only once it has every row written before, also that of a
+// set whose SetAuthority is refused, and not when a reload fails.
 func TestReopenLoadsWritten(t *testing.T) {
 	e, ctl, api := emptied(t)
 	rec := Record{Term: 3, TermUID: "uid-1", Incarnation: "tok-1", Sets: map[int32]Applied{}}
@@ -213,16 +213,19 @@ func TestReopenLoadsWritten(t *testing.T) {
 		row := Row{SetID: id, URL: fmt.Sprintf("udp:10.0.0.%d:2223", id), Disabled: id < 9}
 		ctl.db.rows = append(ctl.db.rows, row)
 		if id == 9 {
-			ctl.nodes = []Row{row}
 			rec.Sets[id] = serving(row.URL)
 			continue
 		}
 		rec.Sets[id] = Applied{Term: 3, Revision: 5}
 	}
+	ctl.nodes = slices.Clone(ctl.db.rows[1:])
 	store(t, e, rec)
 	started(ctl)
 	held := 0 // the sets of Kamailio as it opens
 	onCall(ctl, "pv.shvSet auth_ready int 1", func() { held = len(ctl.nodes) })
+	ctl.fail["rtpengine.reload"] = errDB
+	_ = e.reconcile(t.Context())
+	delete(ctl.fail, "rtpengine.reload")
 	for range 3 {
 		_ = e.reconcile(t.Context())
 	}
@@ -254,6 +257,38 @@ func TestRestoreRowsClosed(t *testing.T) {
 		for name, sa := range api.sets {
 			if ctl.shv["auth_ready"] != 1 || (sa.Status.ReadBack == "Matched") != (name != cut) {
 				t.Errorf("cut %q: auth_ready %d, %s's status %+v; want it open and each other set Matched", cut, ctl.shv["auth_ready"], name, sa.Status)
+			}
+		}
+	}
+}
+
+// A Kamailio that holds set 8, whose URL is cut, opens after a start with
+// one row at most that waits for a reload, and stays closed with two. Once
+// the URL is not cut, each reload adds one set to an open Kamailio.
+func TestReopenHeldCut(t *testing.T) {
+	for written, next := range map[int]int{2: 3, 3: 3, 4: 5} { // next is the number of sets after the first reload
+		e, ctl, api := emptied(t)
+		for id := int32(7); id < 7+int32(written); id++ { //nolint:gosec // 4 at most
+			ctl.db.rows = append(ctl.db.rows, Row{SetID: id, URL: fmt.Sprintf("udp:10.0.0.%d:2223", id), Disabled: id < 9})
+		}
+		ctl.nodes = slices.Clone(ctl.db.rows[:2])
+		started(ctl)
+		ctl.cut = map[string]bool{api.sets["set-8"].Spec.Member: true}
+		for range 3 {
+			_ = e.reconcile(t.Context())
+		}
+		if opened := ctl.shv["auth_ready"] == 1; opened != (written < 4) || len(ctl.nodes) != 2 || len(ctl.db.rows) != max(written, 3) {
+			t.Fatalf("%d rows before: opened %t with Kamailio %+v, set database %+v; want 2 sets and %d rows, open below 4", written, opened, ctl.nodes, ctl.db.rows, max(written, 3))
+		}
+
+		ctl.cut, ctl.once = nil, true
+		for want := next; want <= 5; want++ {
+			delete(ctl.fail, "rtpengine.reload")
+			for range 3 {
+				_ = e.reconcile(t.Context())
+			}
+			if len(ctl.nodes) != want || ctl.shv["auth_ready"] != 1 {
+				t.Errorf("%d rows before: Kamailio %+v, auth_ready %d; want it open with %d sets", written, ctl.nodes, ctl.shv["auth_ready"], want)
 			}
 		}
 	}
