@@ -480,7 +480,7 @@ func TestM05JudgeRun(t *testing.T) {
 			p.backend = slices.DeleteFunc(p.backend, func(m string) bool {
 				return strings.Contains(m, "m05c4-a") && strings.Contains(m, "6:delete")
 			})
-		}, "INVALID", []string{"gatefault-image", "m05-c4", "m05-c5-dropped", "m05-drain"}, `the drain waits for ["m05c4-a"]`},
+		}, "INVALID", []string{"gatefault-image", "m05-barrier", "m05-c4", "m05-c5-dropped", "m05-drain"}, `the drain waits for ["m05c4-a"]`},
 		{"c4 on R2 only", func(p *passing) {
 			c4 := func(s string) bool { return strings.Contains(s, "m05c4-a") }
 			p.bridge = slices.DeleteFunc(p.bridge, func(u capture.UDP) bool { return u.Dst == testGates["R"] && c4(string(u.Payload)) })
@@ -855,7 +855,7 @@ func TestM05JudgeOffSchedule(t *testing.T) {
 			p.bridge = append(p.bridge, sipDatagram(80, "BYE", "m05c1-a", 0))
 			early(p)
 		}), "FAIL", []string{"m05-c1-dialog"}},
-		{"stopped", stopped, "INVALID", []string{"gatefault-image", "m05-c1-dialog", "m05-c1-media", "m05-c2-answer", "m05-c3-refused", "m05-c4",
+		{"stopped", stopped, "INVALID", []string{"gatefault-image", "m05-barrier", "m05-c1-dialog", "m05-c1-media", "m05-c2-answer", "m05-c3-refused", "m05-c4",
 			"m05-c5-dropped", "m05-cutoff", "m05-drain", "m05-n1", "m05-schedule"}},
 		{"stopped, and R sends c1 nothing for 3 s", add(stopped, func(p *passing) { p.c1.relayStops(20, 23) }), "FAIL", []string{"m05-c1-media"}},
 		{"stopped, R sends c1 nothing for 3 s, and rtp.pcap is missing", add(stopped, func(p *passing) {
@@ -865,13 +865,13 @@ func TestM05JudgeOffSchedule(t *testing.T) {
 		{"stopped after c1's resume did not reach ua-b", lostResume, "FAIL", []string{"m05-c1-media"}},
 		{"stopped after the drain, block cleaned early", func(p *passing) { p.steps, p.cleaning = 6, 111 }, "FAIL", []string{"m05-drain"}},
 		{"stopped after the drain", func(p *passing) { p.steps = 7 }, "INVALID", []string{"gatefault-image", "m05-schedule"}},
-		{"stopped in the calls", inCall, "INVALID", []string{"gatefault-image", "m05-c1-dialog", "m05-c1-media", "m05-c2-answer", "m05-c4", "m05-c5-dropped", "m05-drain", "m05-schedule"}},
+		{"stopped in the calls", inCall, "INVALID", []string{"gatefault-image", "m05-barrier", "m05-c1-dialog", "m05-c1-media", "m05-c2-answer", "m05-c4", "m05-c5-dropped", "m05-drain", "m05-schedule"}},
 		{"stopped in the calls, journal ended", add(inCall, func(p *passing) {
 			p.records = append(p.records, journal.Record{Kind: journal.Terminated, ID: "e1", Result: "Lost"})
 		}), "FAIL", []string{"m05-drain"}},
 		{"stopped after the drain, journal not sealed", func(p *passing) { p.steps, p.unsealed = 7, true }, "FAIL", []string{"m05-drain"}},
 		{"drain not ended, step 3 not logged", func(p *passing) { p.draining, p.unsealed, p.unlogged = true, true, 3 }, "FAIL", []string{"m05-drain"}},
-		{"no BYE of c1, drain not ended", add(noBye, inDrain), "INVALID", []string{"gatefault-image", "m05-c1-dialog", "m05-c1-media", "m05-c5-dropped", "m05-drain"}},
+		{"no BYE of c1, drain not ended", add(noBye, inDrain), "INVALID", []string{"gatefault-image", "m05-barrier", "m05-c1-dialog", "m05-c1-media", "m05-c5-dropped", "m05-drain"}},
 		{"no BYE of c1, drain not ended, c1 dropped", add(add(noBye, inDrain), func(p *passing) {
 			p.records = append(p.records, journal.Record{Kind: journal.Dropped, CallID: "m05c1-a"})
 		}), "FAIL", []string{"m05-barrier", "m05-drain"}},
@@ -1434,7 +1434,7 @@ func TestM05JudgeMissingFile(t *testing.T) {
 		"kamailio.log":           {"m05-stall"},
 		"hold.log":               {"m05-c3-refused", "m05-c4", "m05-cutoff"},
 		"blockquarantines.json":  {"m05-drain"},
-		"relay-R.log":            {"m05-c5-dropped", "m05-cutoff", "m05-drain"},
+		"relay-R.log":            {"m05-barrier", "m05-c5-dropped", "m05-cutoff", "m05-drain"},
 		"relayepochs-watch.json": {"m05-drain"},
 		"relay-pod.json":         nil,
 		"r-epoch":                nil,
