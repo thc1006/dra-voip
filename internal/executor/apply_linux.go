@@ -62,7 +62,7 @@ func (e *Executor) apply(ctx context.Context, id int32) error {
 	if err := e.checkTerm(ctx, &r, ct); err != nil {
 		return err
 	}
-	sa, err := e.kube.SetAuthorities.Get(ctx, "set-"+strconv.Itoa(int(id)))
+	sa, err := e.kube.SetAuthorities.Get(ctx, v1alpha1.SetAuthorityName(id))
 	if err != nil {
 		return err
 	}
