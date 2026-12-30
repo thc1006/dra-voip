@@ -18,6 +18,7 @@ package g0b
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -105,7 +106,7 @@ func newSRTPRun(t *testing.T, dir, variant string) *srtpRun {
 		s.relay = append(s.relay, s.forged(t, legs.Caller, legs.RelayForCaller, 3), s.forged(t, legs.Caller, legs.RelayForCaller, 4))
 	}
 	s.query(t, legs.RelayForCaller.Port(), errs)
-	writeFile(t, filepath.Join(s.dir, "g2", "relay-1.log"), "[c1]: [srtp] "+badTagLine+"\n")
+	writeFile(t, filepath.Join(s.dir, "g2", "relay-1.log"), badTagLog)
 	s.files = []runjson.File{{ID: "g2-relay-1-log", Path: "g2/relay-1.log"}}
 	for _, vm := range []string{"cp", "worker-a", "ua-2"} {
 		h := runjson.CaptureHealth{Capture: runjson.ID("tap-lm-" + vm)}
@@ -243,12 +244,15 @@ func TestSRTPJudgment(t *testing.T) {
 	}
 }
 
+// badTagLog is relay-1's log of packets with a wrong tag.
+const badTagLog = "[c1]: [srtp] " + badTagLine + "\n"
+
 // srtpFiles and srtpPath are the files and the path judgment that a formal
 // run over SRTP has beside its path-srtp.
 var (
 	srtpFiles = []runjson.File{
 		{ID: "g2-relayepoch", Kind: "api-snapshot", Path: "g2/relayepoch.json", SHA256: "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a", Bytes: 2},
-		{ID: "g2-relay-1-log", Kind: "component-log", Path: "g2/relay-1.log", SHA256: runjson.SHA256(strings.Repeat("a", 64)), Bytes: 1},
+		{ID: "g2-relay-1-log", Kind: "component-log", Path: "g2/relay-1.log", SHA256: runjson.SHA256(fmt.Sprintf("%x", sha256.Sum256([]byte(badTagLog)))), Bytes: int64(len(badTagLog))},
 	}
 	srtpPath = []runjson.Judgment{{ID: "path-offered", Kind: "path", Result: "holds", Evidence: []runjson.ID{"g2-relayepoch"}}}
 )
@@ -305,4 +309,6 @@ func srtpRunJSON(t *testing.T, dir, caseID, variant string) {
 		t.Fatal(err)
 	}
 	writeFile(t, filepath.Join(dir, "run.json"), b.String())
+	writeFile(t, filepath.Join(dir, "g2", "relay-1.log"), badTagLog)
+	relist(t, dir)
 }

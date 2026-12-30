@@ -568,6 +568,22 @@ func evidenceFiles(dir string, calls ...Call) ([]runjson.File, error) {
 	return files, nil
 }
 
+// CheckFiles names each of files, which the run.json in dir lists, that is
+// not there or has another SHA-256.
+func CheckFiles(dir string, files []runjson.File) []error {
+	var errs []error
+	for _, f := range files {
+		sum, _, err := HashFile(filepath.Join(dir, filepath.FromSlash(string(f.Path))))
+		if err == nil && sum != string(f.SHA256) {
+			err = fmt.Errorf("%s has SHA-256 %s, but run.json lists %s", f.Path, sum, f.SHA256)
+		}
+		if err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errs
+}
+
 // HashFile returns the SHA-256 and size of a file.
 func HashFile(name string) (string, int64, error) {
 	f, err := os.Open(name)
