@@ -343,6 +343,7 @@ func startSerial(t *testing.T, cfg []byte, list, extra string) *g2 {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(k.ctl) })
+	openCtlDir(t, k.ctl)
 	t.Cleanup(func() {
 		containertest.Remove(t, rt, k.name)
 		if k.rpc != nil {
@@ -354,8 +355,7 @@ func startSerial(t *testing.T, cfg []byte, list, extra string) *g2 {
 		Image:       kamailiocfg.Image,
 		Labels:      map[string]string{"io.dravoip.tool": "g2cfg-test"},
 		HostNetwork: true,
-		// The test dials the ctl socket, which g2.cfg opens only to Kamailio's user and group.
-		AsCaller: true,
+		User:        kamailioUser,
 		// WaitLog reads the stream: a podman logs call can outlast its wait (#3036).
 		FollowLogs: true,
 		// The second is where the executor's volume holds the ctl socket.
@@ -365,6 +365,18 @@ func startSerial(t *testing.T, cfg []byte, list, extra string) *g2 {
 	}
 	k.start()
 	return k
+}
+
+// kamailioUser is the chart's user for Kamailio. Under rootless podman its
+// group is the test's, which dials the ctl socket through it.
+const kamailioUser = "10002:0"
+
+// openCtlDir lets Kamailio make its ctl socket in dir.
+func openCtlDir(t *testing.T, dir string) {
+	t.Helper()
+	if err := os.Chmod(dir, 0o770); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // g2Args are the first arguments of the chart's Kamailio.

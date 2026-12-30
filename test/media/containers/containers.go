@@ -154,6 +154,7 @@ type Spec struct {
 	MAC         net.HardwareAddr // with IP; empty for one of podman's
 	KeepID      bool             // map the host user to uid and gid 10001
 	AsCaller    bool             // run as the user that runs the runtime
+	User        string           // "uid:gid" in the container; empty for the image's
 	Tmpfs       []string
 	Mounts      []Mount
 	Workdir     string
@@ -319,6 +320,9 @@ func runArgs(s Spec, docker bool, modes ...string) ([]string, error) {
 	// Rootless podman's root already is that user; rootful docker's is not.
 	if s.AsCaller && docker {
 		args = append(args, "--user", fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()))
+	}
+	if s.User != "" {
+		args = append(args, "--user", s.User)
 	}
 	for _, t := range s.Tmpfs {
 		args = append(args, "--tmpfs", t)

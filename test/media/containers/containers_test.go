@@ -91,6 +91,10 @@ func TestStartArgs(t *testing.T) {
 		spec: containers.Spec{Name: "dravoip-x", Image: "img", Network: "dravoip-n", IP: netip.MustParseAddr("10.77.10.5"), MAC: net.HardwareAddr{0x0a, 0x64, 10, 77, 10, 5}},
 		want: "run -d --pull=never --name dravoip-x" + base + " --network dravoip-n --ip 10.77.10.5 --mac-address 0a:64:0a:4d:0a:05 img",
 	}, {
+		name: "user",
+		spec: containers.Spec{Name: "dravoip-x", Image: "img", User: "10002:0"},
+		want: "run -d --pull=never --name dravoip-x" + base + " --network none --user 10002:0 img",
+	}, {
 		name: "no network",
 		spec: containers.Spec{Name: "dravoip-x", Image: "img", IP: netip.MustParseAddr("10.77.10.5"), Args: []string{"a"}},
 		want: "run -d --pull=never --name dravoip-x" + base + " --network none img a",
