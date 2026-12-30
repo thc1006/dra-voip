@@ -82,7 +82,7 @@ func TestQuarantines(t *testing.T) {
 			f["blockquarantines.json"] = quarantine("ForeignSocket")
 			f["rounds.jsonl"] = strings.Replace(f["rounds.jsonl"], "pod-delete", "kamailio-restart", 1)
 		}, kind: "soak-quarantines", result: "fail", want: "to Quarantined for ForeignSocket"},
-		{name: "no quarantines read", change: remove("blockquarantines.json"), kind: "soak-quarantines", result: "void", want: "blockquarantines.json"},
+		{name: "no quarantines read", change: remove("blockquarantines.json"), kind: "soak-quarantines soak-leaks", result: "void", want: "blockquarantines.json"},
 	} {
 		t.Run(tc.name, tc.run)
 	}
