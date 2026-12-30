@@ -256,6 +256,9 @@ func TestReconcile(t *testing.T) {
 	if a, st := api.term.Status.FenceAck, api.set.Status; a.Term != 3 || st.Revision != 4 || st.Incarnation != "tok-1" || st.ReadBack != "Matched" {
 		t.Errorf("fenceAck %+v, set status %+v; want term 3 and revision 4 matched", a, st)
 	}
+	if k := api.epochs[0].Status.Kamailio; !k.Registered || k.SnapshotTime == "" {
+		t.Errorf("RelayEpoch %+v, want it registered with a snapshot", k)
+	}
 	// An apply would write the status's time again.
 	writes := len(ctl.writes())
 	api.set.Status.Time = ""

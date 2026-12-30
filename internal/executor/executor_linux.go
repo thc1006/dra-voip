@@ -105,6 +105,9 @@ type Executor struct {
 	unlisted map[Row]bool
 	// refused is the reason of each record's last refusal Warning.
 	refused map[string]string
+	// snapped is when Snapshot last tried a count, and snapErr its error.
+	snapped time.Time
+	snapErr error
 }
 
 // Open takes the flock on dir/lock for an executor that calls Kamailio

@@ -867,6 +867,18 @@ names.
      jq -r '.items[] | select(.spec.node == "<node>") | [.metadata.name, .status.node.phase] | @tsv'
    ```
 
+   The executor counts the dialogs of each relay every 10 seconds: `status.kamailio` of its
+   RelayEpoch has the count in `dialogs`, which is left out at 0, and the time of the read in
+   `snapshotTime`. Without a `snapshotTime` the relay has not been counted, and one much older
+   than 10 seconds says that the executor is down, or cannot read Kamailio or write the
+   RelayEpoch. A Quarantined or Ended relay keeps its last count.
+
+   ```
+   kubectl get relayepochs -o json |
+     jq -r '.items[] | select(.spec.node == "<node>") | .status.kamailio as $k |
+       [.metadata.name, $k.dialogs // 0, $k.snapshotTime // "not counted"] | @tsv'
+   ```
+
    With `witness.source` kamailio and `relay.image` set, voip-controller deletes the Pod of
    a relay whose `status.node.endReason` is `PlannedEnd`; otherwise it deletes none of these.
    Delete each other relay Pod that the relay Pods list above still shows. If one of protocol 2

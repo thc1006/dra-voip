@@ -52,10 +52,10 @@ func (l records) UpdateStatus(_ context.Context, eo *v1alpha1.EndpointOwnership)
 
 // TestG2Witness reads witnesses of a call that the executor's set admits,
 // with the set, its relay's IP address, the Claim UID, the epoch and the
-// revision drawn from the seed: while the set is a candidate, once it
-// left the candidates, and once the call ended. Then the executor answers
-// requests for the cleaning evidence of the epoch, with the set's member
-// enabled and disabled.
+// revision drawn from the seed: while the set is a candidate, with a
+// snapshot of its dialogs, once it left the candidates, and once the call
+// ended. Then the executor answers requests for the cleaning evidence of
+// the epoch, with the set's member enabled and disabled.
 func TestG2Witness(t *testing.T) {
 	s := *seed
 	if s == 0 {
@@ -96,6 +96,13 @@ func TestG2Witness(t *testing.T) {
 	}
 	row := v1alpha1.WitnessCount{SetID: id, ClaimUID: want.ClaimUID, Epoch: want.Epoch, Dialogs: 1, Established: 1, TerminalOutstanding: 1}
 	witness("a candidate", nil, row)
+	res[0].Status.Kamailio.Registered = true
+	if err := e.Snapshot(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if st := res[0].Status.Kamailio; st.Dialogs != 1 || st.SnapshotTime == "" {
+		t.Errorf("snapshot %+v, want 1 dialog and its time", st)
+	}
 
 	sas[0].Spec.Candidate = false
 	sas[0].Spec.Revision++
