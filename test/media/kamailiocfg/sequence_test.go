@@ -123,7 +123,7 @@ func seqKamailio(t *testing.T, rows string) (*g2, *binrpc.Client, *executor.Post
 	}
 	t.Cleanup(func() { _ = c.Close() })
 	waitRTPEngine(t, c)
-	return k, c, &executor.Postgres{URL: "postgres://kamailio@127.0.0.1:" + k.spec.Env["PGPORT"] + "/kamailio"}
+	return k, c, k.database()
 }
 
 // logErrors returns the ERROR, CRITICAL and ALERT lines of Kamailio's log

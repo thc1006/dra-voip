@@ -41,6 +41,7 @@ import (
 
 	"github.com/thc1006/dra-voip/config/kamailio"
 	"github.com/thc1006/dra-voip/internal/binrpc"
+	"github.com/thc1006/dra-voip/internal/executor"
 	"github.com/thc1006/dra-voip/test/media/containers"
 	"github.com/thc1006/dra-voip/test/media/containers/containertest"
 	"github.com/thc1006/dra-voip/test/media/g0a"
@@ -70,6 +71,7 @@ type g2 struct {
 	rt   *containers.Runtime
 	name string
 	db   string          // its PostgreSQL container
+	sock string          // the host directory of its PostgreSQL's socket
 	spec containers.Spec // how name runs
 	sip  netip.AddrPort  // where it listens for SIP over UDP
 	ctl  string          // the host directory of its ctl socket
@@ -214,9 +216,16 @@ var dataDir = sync.OnceValues(func() ([]byte, error) {
 // leave behind.
 const pgTmpfs = "/var/lib/postgresql/data:rw,size=512m"
 
-// startDB starts the pinned PostgreSQL on 127.0.0.1 on a copy of dataDir,
-// and runs rows, SQL that fills its tables. It returns the server's port.
-func (k *g2) startDB(rows string) string {
+// pgAuth makes the only authentication rule the chart's: peer, with its map.
+// The test, which runs as the container's root, is the executor.
+const pgAuth = `echo 'local all kamailio peer map=pod' > "$PGDATA/pg_hba.conf"
+printf 'pod kamailio kamailio\npod executor kamailio\npod postgres kamailio\n' > "$PGDATA/pg_ident.conf"
+printf 'executor:x:0:0::/:\npostgres:x:70:70::/:\nkamailio:x:10002:10002::/:\n' > /etc/passwd
+`
+
+// startDB starts the pinned PostgreSQL on a copy of dataDir, on a socket in
+// k.sock and without a network, and runs rows, SQL that fills its tables.
+func (k *g2) startDB(rows string) {
 	t := k.t
 	t.Helper()
 	data, err := dataDir()
@@ -229,40 +238,56 @@ func (k *g2) startDB(rows string) string {
 			t.Fatal(err)
 		}
 	}
-	port := strconv.Itoa(int(freePort(t)))
+	if k.sock == "" {
+		// Not under t.TempDir: the socket's path must fit in 108 bytes.
+		if k.sock, err = os.MkdirTemp("", "g2pg"); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(k.sock) })
+		// As an emptyDir, for the postgres user.
+		if err := os.Chmod(k.sock, 0o777); err != nil {
+			t.Fatal(err)
+		}
+	}
 	k.db = k.name + "-db"
 	t.Cleanup(func() { containertest.Remove(t, k.rt, k.db) })
 	err = k.rt.Start(t.Context(), containers.Spec{
-		Name:        k.db,
-		Image:       kamailiocfg.PostgresImage,
-		Labels:      map[string]string{"io.dravoip.tool": "g2cfg-test"},
-		HostNetwork: true,
-		Mounts:      []containers.Mount{{Host: dir, Container: "/start", ReadOnly: true}},
-		Tmpfs:       []string{pgTmpfs},
-		// The server takes its port from PGPORT, as psql in the container does.
-		Env:  map[string]string{"PGPORT": port},
-		Args: []string{"sh", "-c", `tar -xz -f /start/data.tar.gz -C "$PGDATA" && exec docker-entrypoint.sh postgres -c listen_addresses=127.0.0.1`},
+		Name:   k.db,
+		Image:  kamailiocfg.PostgresImage,
+		Labels: map[string]string{"io.dravoip.tool": "g2cfg-test"},
+		Mounts: []containers.Mount{{Host: dir, Container: "/start", ReadOnly: true}, k.sockMount()},
+		Tmpfs:  []string{pgTmpfs},
+		Env:    pgEnv,
+		// Not the image's entrypoint, which gives the socket's directory to
+		// the postgres user and makes it sticky.
+		Args: []string{"sh", "-ec", `tar -xz -f /start/data.tar.gz -C "$PGDATA"
+` + pgAuth + `exec gosu postgres postgres -c listen_addresses= -k /run/postgresql`},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The pid file shows when the server listens: a TCP check could reach
-	// another server that took the port.
 	ctx, cancel := context.WithTimeout(t.Context(), dbLimit)
 	defer cancel()
-	ready := `until awk 'NR == 6 { a = $1 } NR == 8 { s = $1 } END { exit !(a == "127.0.0.1" && s == "ready") }' "$PGDATA/postmaster.pid" 2>/dev/null; do sleep 0.2; done
+	ready := `until pg_isready -q -U kamailio -d kamailio; do sleep 0.2; done
 if [ -s /start/rows.sql ]; then psql -q -v ON_ERROR_STOP=1 -U kamailio -f /start/rows.sql; fi`
 	if err := k.rt.Exec(ctx, k.db, "sh", "-c", ready); err != nil {
 		log, _ := k.rt.Logs(context.Background(), k.db)
 		t.Fatalf("PostgreSQL is not ready: %v\n%s", err, log)
 	}
-	return port
 }
 
-// pgEnv points g2.cfg's database URL, which names no host, at the
-// PostgreSQL of startDB on port.
-func pgEnv(port string) map[string]string {
-	return map[string]string{"PGHOST": "127.0.0.1", "PGPORT": port}
+// pgEnv points g2.cfg's database URL, which names no host, at the socket
+// of sockMount.
+var pgEnv = map[string]string{"PGHOST": "/run/postgresql"}
+
+// sockMount is where the chart mounts the volume of PostgreSQL's socket.
+func (k *g2) sockMount() containers.Mount {
+	return containers.Mount{Host: k.sock, Container: "/run/postgresql"}
+}
+
+// database is the executor's, on that socket.
+func (k *g2) database() *executor.Postgres {
+	return &executor.Postgres{URL: "postgres://kamailio@/kamailio?host=" + k.sock}
 }
 
 // uaList is the UA address list of startG2: every port of the host's
@@ -308,7 +333,7 @@ func startSerial(t *testing.T, cfg []byte, list, extra string) *g2 {
 			more.WriteString(l)
 		}
 	}
-	port := k.startDB(rows.String())
+	k.startDB(rows.String())
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "g2.cfg"), append(cfg, more.String()...), 0o644); err != nil {
 		t.Fatal(err)
@@ -334,9 +359,9 @@ func startSerial(t *testing.T, cfg []byte, list, extra string) *g2 {
 		// WaitLog reads the stream: a podman logs call can outlast its wait (#3036).
 		FollowLogs: true,
 		// The second is where the executor's volume holds the ctl socket.
-		Mounts: []containers.Mount{{Host: dir, Container: "/cfg", ReadOnly: true}, {Host: k.ctl, Container: "/run/kamailio"}, listMount(t, list)},
+		Mounts: []containers.Mount{{Host: dir, Container: "/cfg", ReadOnly: true}, {Host: k.ctl, Container: "/run/kamailio"}, k.sockMount(), listMount(t, list)},
 		Args:   append(slices.Clone(g2Args), "-l", "udp:"+k.sip.String()),
-		Env:    pgEnv(port),
+		Env:    pgEnv,
 	}
 	k.start()
 	return k

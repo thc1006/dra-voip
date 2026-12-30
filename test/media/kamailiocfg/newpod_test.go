@@ -31,7 +31,7 @@ import (
 func (k *g2) newPod(rows string) {
 	k.t.Helper()
 	containertest.RemoveEarly(k.t, k.rt, k.db)
-	k.spec.Env = pgEnv(k.startDB(rows))
+	k.startDB(rows)
 	k.restart()
 }
 

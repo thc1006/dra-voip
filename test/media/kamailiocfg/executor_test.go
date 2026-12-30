@@ -117,8 +117,8 @@ func TestExecutor(t *testing.T) {
 	// Kamailio loads set 7 from the set database; its member answers pings.
 	b := newNGBackend(t, false)
 	k := &g2{t: t, rt: rt, name: name}
-	port := k.startDB(b.sock(7))
-	db := &executor.Postgres{URL: "postgres://kamailio@127.0.0.1:" + port + "/kamailio"}
+	k.startDB(b.sock(7))
+	db := k.database()
 	cfg, run := t.TempDir(), t.TempDir()
 	if err := os.WriteFile(filepath.Join(cfg, "g2.cfg"), kamailio.G2, 0o644); err != nil {
 		t.Fatal(err)
@@ -130,8 +130,8 @@ func TestExecutor(t *testing.T) {
 		HostNetwork: true,
 		AsCaller:    true,
 		FollowLogs:  true,
-		Mounts:      []containers.Mount{{Host: cfg, Container: "/cfg", ReadOnly: true}, {Host: run, Container: "/run/kamailio"}, listMount(t, uaList)},
-		Args:        append(slices.Clone(g2Args), "-l", sip), Env: pgEnv(port)})
+		Mounts:      []containers.Mount{{Host: cfg, Container: "/cfg", ReadOnly: true}, {Host: run, Container: "/run/kamailio"}, k.sockMount(), listMount(t, uaList)},
+		Args:        append(slices.Clone(g2Args), "-l", sip), Env: pgEnv})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -343,8 +343,8 @@ func TestExecutorRestart(t *testing.T) {
 	k := &g2{t: t, rt: rt, sip: netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), freePort(t)),
 		name: fmt.Sprintf("%sexecutor-restart-%d", containers.Prefix, os.Getpid())}
 	// The executor writes set 7 to the empty set database.
-	port := k.startDB("")
-	db := &executor.Postgres{URL: "postgres://kamailio@127.0.0.1:" + port + "/kamailio"}
+	k.startDB("")
+	db := k.database()
 	cfg, run, dir := t.TempDir(), t.TempDir(), t.TempDir()
 	if err := os.WriteFile(filepath.Join(cfg, "g2.cfg"), kamailio.G2, 0o644); err != nil {
 		t.Fatal(err)
@@ -352,8 +352,8 @@ func TestExecutorRestart(t *testing.T) {
 	t.Cleanup(func() { containertest.Remove(t, rt, k.name) })
 	k.spec = containers.Spec{Name: k.name, Image: kamailiocfg.Image, HostNetwork: true, AsCaller: true, FollowLogs: true,
 		Labels: map[string]string{"io.dravoip.tool": "executor-test"},
-		Mounts: []containers.Mount{{Host: cfg, Container: "/cfg", ReadOnly: true}, {Host: run, Container: "/run/kamailio"}, listMount(t, uaList)},
-		Args:   append(slices.Clone(g2Args), "-l", "udp:"+k.sip.String()), Env: pgEnv(port)}
+		Mounts: []containers.Mount{{Host: cfg, Container: "/cfg", ReadOnly: true}, {Host: run, Container: "/run/kamailio"}, k.sockMount(), listMount(t, uaList)},
+		Args:   append(slices.Clone(g2Args), "-l", "udp:"+k.sip.String()), Env: pgEnv}
 	a := &api{
 		term: v1alpha1.ControlTerm{ObjectMeta: metav1.ObjectMeta{Name: "kamailio-0"}},
 		set: v1alpha1.SetAuthority{ObjectMeta: metav1.ObjectMeta{Name: "set-7"}, Spec: v1alpha1.SetAuthoritySpec{
