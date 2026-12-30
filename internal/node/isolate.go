@@ -182,22 +182,23 @@ var podUIDs = func(pid int) ([]string, error) {
 // a block of blocks and passes the caller check for the one Pod its cgroup
 // names, as a relay does; it does not need state.db (design L438). Any
 // other holder is only logged. The socket scan has 5 s, also once ctx has
-// ended.
+// ended; when it fails for a block or is incomplete, the holders it shows
+// are killed all the same.
 func (n *Node) killHolders(ctx context.Context, blocks []endpoint.Block) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	var inodes []uint64
+	var errs []error
 	for _, b := range blocks {
 		s, err := n.occupied(ctx, b.GateIngress.BindIP, sockdiag.UDP, b.GateIngress.Port, b.GateIngress.Port)
+		if err == nil && !s.Complete {
+			err = fmt.Errorf("%w: socket scan incomplete", reconcile.ErrRetry)
+		}
 		if err != nil {
-			return err
+			errs = append(errs, fmt.Errorf("holders of %s: %w", endpoint.DeviceName(b), err))
 		}
-		live, ok := s.Periodic()
-		if !ok {
-			return fmt.Errorf("%w: socket scan incomplete", reconcile.ErrRetry)
-		}
-		for _, s := range live {
-			inodes = append(inodes, s.Inode)
+		for _, l := range s.Live {
+			inodes = append(inodes, l.Inode)
 		}
 	}
 	// A walk that lists no process is tried again. Holders found by a
@@ -206,17 +207,17 @@ func (n *Node) killHolders(ctx context.Context, blocks []endpoint.Block) error {
 	owners, walkErr := socketOwners(inodes)
 	switch {
 	case owners == nil && walkErr != nil:
-		return fmt.Errorf("%w: %w", reconcile.ErrRetry, walkErr)
+		walkErr = fmt.Errorf("%w: %w", reconcile.ErrRetry, walkErr)
 	case walkErr != nil:
 		walkErr = &unreadError{walkErr}
 	}
+	errs = append(errs, walkErr)
 	pids := map[int]bool{}
 	for _, held := range owners {
 		for _, o := range held {
 			pids[o.pid] = true
 		}
 	}
-	errs := []error{walkErr}
 	for pid := range pids {
 		errs = append(errs, n.killHolder(pid))
 	}
