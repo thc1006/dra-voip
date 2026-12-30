@@ -154,6 +154,17 @@ func (r *VariantRun) NoteG2(dir string, pods []byte, images []lab.ImageRef) erro
 	return errors.Join(append(errs, r.noteCfgReads(dir), r.noteClocks(dir), r.noteEvents(dir), r.noteRelayLogs(dir, pods))...)
 }
 
+// noteRawG2 is NoteG2 for a record that the lab host left in dir's raw. r
+// lists its files from dir.
+func (r *VariantRun) noteRawG2(dir string, pods []byte, images []lab.ImageRef) error {
+	n := len(r.Files)
+	err := r.NoteG2(filepath.Join(dir, "raw"), pods, images)
+	for i := range r.Files[n:] {
+		r.Files[n+i].Path = "raw/" + r.Files[n+i].Path
+	}
+	return err
+}
+
 // noteCfgReads lists in r the value of each setting of Kamailio's g2.cfg
 // at the start and at the end, by what g2_config kept of both.
 func (r *VariantRun) noteCfgReads(dir string) error {

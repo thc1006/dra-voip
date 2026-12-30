@@ -29,6 +29,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
@@ -237,6 +238,28 @@ func TestNoteG2(t *testing.T) {
 				t.Errorf("run.json lists relay-1's log: %t", listed)
 			}
 		})
+	}
+}
+
+// TestNoteRawG2 has the record in raw, where run.json lists its files, also
+// when one of them is missing.
+func TestNoteRawG2(t *testing.T) {
+	for name, edits := range map[string]map[string]func(string) string{"whole": nil, "no Events": {"record/g2/events.json": nil}} {
+		src, pods := g2Record(t, edits)
+		dir := t.TempDir()
+		if err := os.CopyFS(filepath.Join(dir, "raw"), os.DirFS(src)); err != nil {
+			t.Fatal(err)
+		}
+		r := VariantRun{}
+		if err := r.Save(dir, "plan", "harness-log", "plan.txt", []byte("p")); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.noteRawG2(dir, pods, labImages); (err == nil) != (edits == nil) {
+			t.Errorf("%s: noteRawG2() = %v", name, err)
+		}
+		if errs := g0a.CheckFiles(dir, r.Files); len(errs) > 0 || len(r.Files) < 5 {
+			t.Errorf("%s: %d files listed, wrong are %v", name, len(r.Files), errs)
+		}
 	}
 }
 
