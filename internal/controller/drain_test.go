@@ -44,14 +44,19 @@ import (
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
-// fakeRequests holds RelayDrains and keeps the status written.
+// fakeRequests holds RelayDrains, or fails with listErr, and keeps the
+// status written.
 type fakeRequests struct {
 	items      []v1alpha1.RelayDrain
+	listErr    error
 	statusErrs int  // UpdateStatus fails this many times first
 	oldCRD     bool // it drops status.relayNode
 }
 
 func (f *fakeRequests) List(context.Context, metav1.ListOptions) (*v1alpha1.RelayDrainList, error) {
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
 	return (&v1alpha1.RelayDrainList{Items: f.items}).DeepCopy(), nil
 }
 
@@ -264,7 +269,7 @@ func TestDrainWritesSet(t *testing.T) {
 		revision    int64
 	}{
 		{name: "a candidate", phase: "Registrable", set: candidate, revision: 5},
-		// The Registrar would make it a candidate once the Pod is Ready.
+		// The mark keeps it from the candidates also without the request.
 		{name: "registered, no candidate yet", phase: "Registrable", set: registered(5, 4), revision: 5},
 		// The executor refuses term 4. The Drainer runs first here; the
 		// Registrar would write the same term.
@@ -273,7 +278,7 @@ func TestDrainWritesSet(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			d, _, epochs, sets := newDrainer(c.phase, func(s *v1alpha1.SetAuthoritySpec) { *s = c.set })
 			kc := fake.NewClientset(readyPod(), workerA(corev1.ConditionTrue)).CoreV1()
-			r := &Registrar{Owners: ownedBy("worker-a"), Epochs: epochs, Sets: sets, Pods: kc, Nodes: kc, Namespaces: []string{"voip-ns1"}, Log: d.Log}
+			r := &Registrar{Requests: d.Requests, Owners: ownedBy("worker-a"), Epochs: epochs, Sets: sets, Pods: kc, Nodes: kc, Namespaces: []string{"voip-ns1"}, Log: d.Log}
 			want := registered(5, c.revision)
 			want.Drained = true
 			for range 2 {
@@ -412,7 +417,7 @@ func TestDrainRequestDeleted(t *testing.T) {
 			sa := sets.sets["set-7"]
 			sa.Status = v1alpha1.SetAuthorityStatus{Term: sa.Spec.Term, Revision: sa.Spec.Revision, ReadBack: "Matched"}
 			kc := fake.NewClientset(readyPod(), workerA(corev1.ConditionTrue)).CoreV1()
-			r := &Registrar{Owners: ownedBy("worker-a"), Epochs: epochs, Sets: sets, Pods: kc, Nodes: kc, Namespaces: []string{"voip-ns1"}, Log: d.Log}
+			r := &Registrar{Requests: d.Requests, Owners: ownedBy("worker-a"), Epochs: epochs, Sets: sets, Pods: kc, Nodes: kc, Namespaces: []string{"voip-ns1"}, Log: d.Log}
 			for range 2 {
 				d.sync(t.Context(), 5)
 				r.sync(t.Context(), 5)
@@ -1429,7 +1434,7 @@ func TestDrainEndCallsNextEpoch(t *testing.T) {
 	})
 	reqs.items[0].Spec.EndCalls = 1
 	kc := fake.NewClientset(readyPod(), workerA(corev1.ConditionTrue)).CoreV1()
-	r := &Registrar{Owners: ownedBy("worker-a"), Epochs: epochs, Sets: sets, Pods: kc, Nodes: kc, Namespaces: []string{"voip-ns1"}, Log: d.Log}
+	r := &Registrar{Requests: d.Requests, Owners: ownedBy("worker-a"), Epochs: epochs, Sets: sets, Pods: kc, Nodes: kc, Namespaces: []string{"voip-ns1"}, Log: d.Log}
 	for range 5 {
 		r.sync(t.Context(), 5)
 		d.sync(t.Context(), 5)
@@ -1573,7 +1578,7 @@ func TestDrainForceExecutorDown(t *testing.T) {
 					t.Errorf("conditions %q, want %q", got, want)
 				}
 				kc := fake.NewClientset(readyPod(), workerA(corev1.ConditionTrue)).CoreV1()
-				r := &Registrar{Owners: ownedBy("worker-a"), Epochs: epochs, Sets: sets, Pods: kc, Nodes: kc, Namespaces: []string{"voip-ns1"}, Log: d.Log}
+				r := &Registrar{Requests: d.Requests, Owners: ownedBy("worker-a"), Epochs: epochs, Sets: sets, Pods: kc, Nodes: kc, Namespaces: []string{"voip-ns1"}, Log: d.Log}
 				for range 3 {
 					r.sync(t.Context(), 5)
 					d.sync(t.Context(), 5)

@@ -25,6 +25,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	typedcorev1 "k8s.io/client-go/kubernetes/typed/core/v1"
 
@@ -62,11 +63,13 @@ const registrable = "Registrable"
 
 // Registrar registers, with the leader's term, the set of each Registrable
 // RelayEpoch whose relay Pod runs in one of Namespaces, and makes it a
-// candidate once that Pod is Ready, unless the block is retired. It takes
-// a set out of the candidates when its relay drains or has stopped, and
-// makes a set whose relay ended, or whose node is lost, unavailable as
-// well. It uses only RelayEpochs of blocks their nodes own.
+// candidate once that Pod is Ready, unless the block is retired or an open
+// request asks to drain the relay. It takes a set out of the candidates
+// when its relay drains or has stopped, and makes a set whose relay ended,
+// or whose node is lost, unavailable as well. It uses only RelayEpochs of
+// blocks their nodes own.
 type Registrar struct {
+	Requests   RelayDrains
 	Owners     Ownerships
 	Epochs     RelayEpochs
 	Sets       SetAuthorities
@@ -114,6 +117,10 @@ func (r *Registrar) sync(ctx context.Context, term int64) {
 		r.Log.Warn("EndpointOwnerships not listed", "err", err)
 		return
 	}
+	requests, rerr := r.Requests.List(ctx, metav1.ListOptions{})
+	if rerr != nil {
+		r.Log.Warn("RelayDrains not listed, so no set becomes a candidate", "err", rerr)
+	}
 	failed := map[string]string{}
 	epochs := slices.DeleteFunc(l.Items, func(re v1alpha1.RelayEpoch) bool {
 		err := kube.EpochOwned(records.Items, &re)
@@ -139,7 +146,8 @@ func (r *Registrar) sync(ctx context.Context, term int64) {
 		if re.Status.Node.Phase != registrable || lost[re.Spec.Node] {
 			continue
 		}
-		err := r.register(ctx, term, &re, retired(records.Items, &re))
+		toDrain := rerr != nil || retired(records.Items, &re) || asksDrain(requests.Items, &re)
+		err := r.register(ctx, term, &re, toDrain)
 		if err == nil {
 			continue
 		}
@@ -150,6 +158,16 @@ func (r *Registrar) sync(ctx context.Context, term int64) {
 	}
 	r.markAvailable(ctx, term, epochs, lost, failed)
 	r.failed = failed
+}
+
+// asksDrain reports whether one of requests that is neither refused nor
+// completed asks to drain the relay of re, or its node.
+func asksDrain(requests []v1alpha1.RelayDrain, re *v1alpha1.RelayEpoch) bool {
+	return slices.ContainsFunc(requests, func(rd v1alpha1.RelayDrain) bool {
+		conds, t := rd.Status.Conditions, rd.Spec.Target
+		return !meta.IsStatusConditionTrue(conds, condRefused) && meta.FindStatusCondition(conds, condCompleted) == nil &&
+			(t.Node == re.Spec.Node || t.Relay.UID == re.Spec.PodUID)
+	})
 }
 
 // notOwned logs, and records an Event, that re is not of a block its node
