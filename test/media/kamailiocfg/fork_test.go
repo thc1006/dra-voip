@@ -168,6 +168,8 @@ func TestG2ForkDialogFailedDelete(t *testing.T) {
 	first.reply(first.next(t, "INVITE "), "180 Ringing", "")
 	inv := second.next(t, "INVITE ")
 	second.reply(inv, "180 Ringing", "")
+	// Until tm has a branch's 180, tm.cancel may send it no CANCEL.
+	caller.next(t, "SIP/2.0 180")
 	caller.next(t, "SIP/2.0 180")
 	k.kamcmd("tm.cancel", "s:fork-failed-200", "s:1")
 	first.next(t, "CANCEL ")
