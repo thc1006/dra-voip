@@ -69,6 +69,7 @@ type Kept struct {
 	// start before R's Pod was made.
 	NodeCut     error
 	Quarantines []v1alpha1.BlockQuarantine
+	ListErr     error // why Quarantines were not read
 	Slices      []resourceapi.ResourceSlice
 	Claims      []resourceapi.ResourceClaim
 	Whole       bool
@@ -189,8 +190,9 @@ func M16Journal(l Lost) g1.Observation {
 // Quarantined in every slice, no other claim gets it, and R's container
 // is not restarted. Unless shown says that R's end must quarantine it, the
 // block only stays R's own while R runs. A reuse check not made as
-// planned, or not whole in the files, voids it, and so does a node log that
-// is not whole or starts after R's Pod was made, which can lack such a move.
+// planned, or not whole in the files, voids it, and so do a list of the
+// BlockQuarantines that was not read, and a node log that is not whole or
+// starts after R's Pod was made, which can lack such a move.
 func quarantined(kind string, l Kept, shown bool) g1.Observation {
 	var f findings
 	if l.Missed != "" {
@@ -198,7 +200,9 @@ func quarantined(kind string, l Kept, shown bool) g1.Observation {
 	} else {
 		f.voids = unseen(l)
 	}
-	if !slices.ContainsFunc(l.Quarantines, func(q v1alpha1.BlockQuarantine) bool { return q.Spec.Node == l.Node && q.Spec.Block == l.Block }) {
+	if l.ListErr != nil {
+		f.voids = append(f.voids, l.ListErr.Error())
+	} else if !slices.ContainsFunc(l.Quarantines, func(q v1alpha1.BlockQuarantine) bool { return q.Spec.Node == l.Node && q.Spec.Block == l.Block }) {
 		f.add(shown, fmt.Sprintf("%s on %s has no BlockQuarantine", l.Block, l.Node))
 	}
 	for _, e := range l.Events {
@@ -354,11 +358,7 @@ func readKept(dir string) (Kept, error) {
 			}
 		}
 	}
-	var qs v1alpha1.BlockQuarantineList
-	if err := g2.ReadJSON(dir, "quarantines.json", &qs); err != nil {
-		return Kept{}, err
-	}
-	k.Quarantines = qs.Items
+	k.Quarantines, k.ListErr = readQuarantines(dir)
 	if k.Slices, err = g1.Watched[resourceapi.ResourceSlice](filepath.Join(dir, "slices-watch.json")); err != nil {
 		return Kept{}, err
 	}
@@ -381,6 +381,20 @@ func readKept(dir string) (Kept, error) {
 		k.Missed = g0a.MaskText(dir, errEnd.Error())
 	}
 	return k, nil
+}
+
+// readQuarantines reads the BlockQuarantines at the end of the run in dir. A
+// list without items, which kubectl never prints, is an error.
+func readQuarantines(dir string) ([]v1alpha1.BlockQuarantine, error) {
+	var l v1alpha1.BlockQuarantineList
+	err := g2.ReadJSON(dir, "quarantines.json", &l)
+	if err == nil && l.Items == nil {
+		err = errors.New("quarantines.json has no items")
+	}
+	if err != nil {
+		return nil, errors.New(g0a.MaskText(dir, err.Error()))
+	}
+	return l.Items, nil
 }
 
 // startsBefore returns an error unless record, the events of a node log,

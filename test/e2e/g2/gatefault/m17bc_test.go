@@ -93,6 +93,13 @@ func TestM17BeforeChild(t *testing.T) {
 			s.Journal = nil
 			s.Quarantines = []v1alpha1.BlockQuarantine{{Spec: v1alpha1.BlockQuarantineSpec{Node: "worker-b", Block: s.Block, Reason: "ForeignSocket"}}}
 		}},
+		{"no termination, no list of BlockQuarantines", "INVALID", "scan may have found the squatter first", func(s *Squatted) {
+			s.Journal, s.Quarantines, s.ListErr = nil, nil, errors.New("no list")
+		}},
+		{"no termination, ready to register, no list of BlockQuarantines", "FAIL", "no termination", func(s *Squatted) {
+			s.Journal, s.Quarantines, s.ListErr = nil, nil, errors.New("no list")
+			s.Events = append(s.Events, epochReady("e1"))
+		}},
 		{"termination, then the node's scan", "PASS", "", func(s *Squatted) { s.Quarantines[0].Spec.Reason = "ForeignSocket" }},
 		{"checks passed", "FAIL", "passed its checks with the squatter on port 2223", func(s *Squatted) { s.Checked = true }},
 		{"checks passed, then the node's scan", "FAIL", "passed its checks", func(s *Squatted) {

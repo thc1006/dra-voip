@@ -361,7 +361,7 @@ func TestM16KindRun(t *testing.T) {
 			}
 		})
 	}
-	for _, f := range []string{"x-call-id", "relay-pod.json", "r-block", "node.log", "quarantines.json", "slices-watch.json", "claims-watch.json",
+	for _, f := range []string{"x-call-id", "relay-pod.json", "r-block", "node.log", "slices-watch.json", "claims-watch.json",
 		"reuse-missed.txt", "leaked-faults"} {
 		dir := kindRun(t, "m16")
 		if err := os.Remove(filepath.Join(dir, f)); err != nil {

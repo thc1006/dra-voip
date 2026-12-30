@@ -437,10 +437,10 @@ func TestCutJournal(t *testing.T) {
 	}{
 		{"m10", M10, []string{"m10-refused", "m10-barrier"}, "gate.pcap", "the relay drain?", "m10-refused"},
 		{"m11", M11, []string{"m11-held", "m11-one-point"}, "rtpengine-argv", "rtpengine --max-sessions=1", "m11-one-point"},
-		{"m16", M16, []string{"m16-gate-ends", "m16-journal"}, "quarantines.json", "{}", "m16-quarantined"},
-		{"m17", M17, []string{"m17v2-ends"}, "quarantines.json", "{}", "m17v2-quarantined"},
-		{"m17bc", M17BeforeChild, []string{"m17bc-refused"}, "quarantines.json", "{}", "m17bc-quarantined"},
-		{"ng05", NG05, []string{"ng05-ended"}, "quarantines.json", "{}", "ng05-quarantined"},
+		{"m16", M16, []string{"m16-gate-ends", "m16-journal"}, "quarantines.json", `{"items":[]}`, "m16-quarantined"},
+		{"m17", M17, []string{"m17v2-ends"}, "quarantines.json", `{"items":[]}`, "m17v2-quarantined"},
+		{"m17bc", M17BeforeChild, []string{"m17bc-refused"}, "quarantines.json", `{"items":[]}`, "m17bc-quarantined"},
+		{"ng05", NG05, []string{"ng05-ended"}, "quarantines.json", `{"items":[]}`, "ng05-quarantined"},
 	} {
 		dir := kindRun(t, tc.name)
 		file := filepath.Join(dir, "ng.journal")
@@ -570,6 +570,46 @@ func TestUnquarantined(t *testing.T) {
 		if v, reasons := verdict(obs...); v != "FAIL" || !strings.Contains(strings.Join(reasons, "\n"), "has no BlockQuarantine") {
 			t.Errorf("%s: verdict %s %q, want FAIL with no BlockQuarantine", run, v, reasons)
 		}
+	}
+}
+
+// Without a whole list of the BlockQuarantines only the row that needs it is
+// void. What the other files show still fails the run.
+func TestNoQuarantineList(t *testing.T) {
+	rows := map[string]string{"m16": "m16-quarantined", "ng05": "ng05-quarantined", "m17": "m17v2-quarantined", "m17bc": "m17bc-quarantined"}
+	for run, judge := range kindJudges {
+		dir := kindRun(t, run)
+		obs, err := judge(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		row := rows[run]
+		want := kinds(obs)
+		want[slices.Index(want, row+" holds")] = row + " void"
+		list := filepath.Join(dir, "quarantines.json")
+		check := func(name string, want []string) {
+			t.Helper()
+			obs, err := judge(dir)
+			if got := kinds(obs); !slices.Equal(got, want) || err != nil {
+				t.Errorf("%s, %s: %q, %v; want %q", run, name, got, err, want)
+			}
+			if s := fmt.Sprint(obs); strings.Contains(s, list) {
+				t.Errorf("%s, %s: the reasons name the run's directory: %s", run, name, s)
+			}
+		}
+		for _, text := range []string{"{}", `{"items": null}`, `{"items": [`, ""} {
+			if err := os.WriteFile(list, []byte(text), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			check(fmt.Sprintf("list %q", text), want)
+		}
+		if err := os.Remove(list); err != nil {
+			t.Fatal(err)
+		}
+		check("no list", want)
+		rewrite(t, filepath.Join(dir, "node.log"), `"from":"Serving","to":"Quarantined"`, `"from":"Serving","to":"Cleaning"`)
+		want[slices.Index(want, row+" void")] = row + " fail"
+		check("no list and the block cleaned", want)
 	}
 }
 
