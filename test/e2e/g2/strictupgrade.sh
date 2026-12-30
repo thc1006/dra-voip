@@ -73,7 +73,12 @@ place() {
   echo "$rc"
 }
 
-tagged=() relays=() placing=()
+tagged=() relays=() placing=() pinned=()
+for img in kamailio postgres; do
+  ref=$(git -C "$root" show "$base:deployments/helm/dra-voip/values.yaml" | sed -n "s/^  $img: //p")
+  "$runtime" image inspect "$ref" >/dev/null 2>&1 || fail "image $ref is missing; run $runtime pull $ref"
+  pinned+=("$ref")
+done
 cluster_up 2
 head_digests=("${digests[@]}")
 built voip-kamailio-executor
@@ -87,9 +92,7 @@ root=$tree head=$base built dra-voip-node voip-controller voip-relay voip-kamail
 for img in dra-voip-node voip-controller voip-relay voip-kamailio-executor; do
   images+=("$(jq -r .image "$tree/_output/images/$img.json")")
 done
-for img in kamailio postgres; do
-  ref=$(sed -n "s/^  $img: //p" "$tree/deployments/helm/dra-voip/values.yaml")
-  "$runtime" image inspect "$ref" >/dev/null 2>&1 || fail "image $ref is missing; run $runtime pull $ref"
+for ref in "${pinned[@]}"; do
   # cluster.sh loads only localhost/REPO:TAG.
   short=${ref%@*}
   "$runtime" tag "$ref" "localhost/dra-voip/${short##*/}"
