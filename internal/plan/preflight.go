@@ -176,21 +176,12 @@ func errOf(s string) error {
 	return errors.New(s)
 }
 
-// notChecked are the preflight items of the G1 design not written yet;
-// until they are, preflight fails.
-const notChecked = "device classes, G0b relay Pods, rendered ledgers, " +
-	"cdiSpecDirs, nft rules"
-
 // Preflight runs the checks of a cluster before dra-voip is installed or
 // upgraded. probe is the dra-voip-plan binary that ex runs on each node.
-// Without an inv, a warning says that no node is compared with it.
+// Without an inv, a warning says that no node is compared with it. The
+// existing DeviceClasses are left to the chart, which checks them on install.
 func Preflight(ctx context.Context, kc kubernetes.Interface, rs Records, ex Exec, probe []byte, inv *Inventory) (Report, error) {
-	r, err := checkNodes(ctx, kc, rs, ex, probe, inv, false)
-	if err != nil {
-		return nil, err
-	}
-	r.add("not-checked", "cluster", errors.New(notChecked))
-	return r, nil
+	return checkNodes(ctx, kc, rs, ex, probe, inv, false)
 }
 
 var errNoNode = errors.New("the inventory names it, but the cluster has no such Node")

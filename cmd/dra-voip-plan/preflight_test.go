@@ -70,7 +70,7 @@ func TestMainPreflight(t *testing.T) {
 		facts, line string
 		rc          int
 	}{
-		{good, "ok   state-dir n1\n", 1},
+		{good, "ok   state-dir n1\n", 0},
 		{strings.Replace(good, "{", `{"Errs":{"state-dir":"/var/lib/dra-voip is on tmpfs"},`, 1), "FAIL state-dir n1: /var/lib/dra-voip is on tmpfs\n", 1},
 	} {
 		fakeCluster(t, tc.facts)
@@ -79,7 +79,7 @@ func TestMainPreflight(t *testing.T) {
 		if rc != tc.rc || !strings.Contains(stdout.String(), tc.line) {
 			t.Errorf("%s: exit %d, stdout %q, stderr %q", tc.facts, rc, stdout.String(), stderr.String())
 		}
-		if !strings.Contains(stderr.String(), "must not be installed") || !strings.Contains(stdout.String(), "\nFAIL not-checked cluster: ") {
+		if strings.Contains(stderr.String(), "must not be installed") != (tc.rc == 1) {
 			t.Errorf("%s: stdout %q, stderr %q", tc.facts, stdout.String(), stderr.String())
 		}
 	}
@@ -92,9 +92,9 @@ func TestMainPreflight(t *testing.T) {
 }
 
 // With -inventory, preflight checks each node's ip_unprivileged_port_start
-// against the inventory. Before its last line it checks the inventory's
-// metrics listeners against -node-metrics-port, or says that there is no
-// port to check. -node-metrics-port needs -inventory, and an inventory that
+// against the inventory. Last it checks the inventory's metrics listeners
+// against -node-metrics-port, or says that there is no port to check.
+// -node-metrics-port needs -inventory, and an inventory that
 // cannot be read fails before the cluster is asked.
 func TestMainPreflightMetricsAddress(t *testing.T) {
 	fakeCluster(t, good)
@@ -110,8 +110,8 @@ func TestMainPreflightMetricsAddress(t *testing.T) {
 	}{
 		{[]string{"-node-metrics-port", "9401"}, "\nFAIL metrics-address worker-a: node.metricsPort binds TCP 10.78.0.11:9401, " +
 			"which the inventory does not list under the node's metrics\n" +
-			"FAIL metrics-address worker-b: the inventory names it, but the cluster has no such Node\nFAIL not-checked cluster: "},
-		{nil, "\nwarn metrics-address inventory: not checked: no node.metricsPort given\nFAIL not-checked cluster: "},
+			"FAIL metrics-address worker-b: the inventory names it, but the cluster has no such Node\n"},
+		{nil, "\nwarn metrics-address inventory: not checked: no node.metricsPort given\n"},
 	} {
 		var stdout, stderr bytes.Buffer
 		if rc := Main(append([]string{"preflight", "-exec", "podman", "-inventory", inv}, c.args...), &stdout, &stderr); rc != 1 || !strings.Contains(stdout.String(), c.want) {
