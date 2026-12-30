@@ -234,6 +234,14 @@ func TestM14(t *testing.T) {
 		u.At = start.Add(750 * time.Millisecond)
 		r.Gate = append(r.Gate, u)
 	}
+	// pinged has the gate answer a ping that came s seconds after the offer.
+	pinged := func(r *BesideRun, s int) {
+		gate, came := r.Gate[0].Dst, start.Add(time.Duration(s)*time.Second)
+		ping, pong := ngDatagram(9000, kamNG, gate, "command", "ping"), ngDatagram(9000, gate, kamNG, "result", "pong")
+		ping.At, pong.At = came, came.Add(time.Millisecond)
+		r.Gate = append(r.Gate, ping, pong)
+		slices.SortStableFunc(r.Gate, func(x, y capture.UDP) int { return x.At.Compare(y.At) })
+	}
 	// restore puts result in the journal as the relay's reply to the answer
 	// of the restore, or no reply if result is empty.
 	restore := func(r *BesideRun, result string) {
@@ -300,6 +308,18 @@ func TestM14(t *testing.T) {
 		{"a reply after 6 s", "retransmit", refused, "m14-placed fail, m14-sip fail, m14-ng holds"},
 		{"no reply", "retransmit", func(r *BesideRun) { refused(r); noReply(r) }, "m14-placed fail, m14-sip fail, m14-ng holds"},
 		{"no reply, nor RTPengine's", "retransmit", func(r *BesideRun) { refused(r); noReply(r); r.Backend[1].Messages[0].Cookie = "x" }, void},
+		{"nothing sent on after the hold", "retransmit", func(r *BesideRun) { stuck(r); refused(r); pinged(r, 2) },
+			"m14-placed fail, m14-sip fail, m14-ng holds"},
+		{"the same, the gate's reply lost on the bridge", "retransmit", func(r *BesideRun) { stuck(r); refused(r); pinged(r, 2); sent(r) }, void},
+		{"the same, a gate capture not whole", "retransmit", func(r *BesideRun) { stuck(r); refused(r); pinged(r, 2); r.GateErr = errors.New("cut") }, void},
+		{"a ping answered only before the hold", "retransmit", func(r *BesideRun) { stuck(r); refused(r); pinged(r, -2) }, void},
+		{"nothing sent on after the hold", "cancel-in-offer", func(r *BesideRun) {
+			stuck(r)
+			at(r, 760, drop)
+			at(r, 780, drop)
+			at(r, 790, drop)
+			pinged(r, 2)
+		}, "m14-placed fail, m14-sip fail, m14-ng fail"},
 		{"a hold that never ended", "retransmit", func(r *BesideRun) { refused(r); stuck(r) }, void},
 		{"the same", "cancel-in-offer", func(r *BesideRun) { stuck(r); at(r, 760, drop); at(r, 780, drop); at(r, 790, drop) }, void},
 		{"the same, a delete of another from-tag", "retransmit", func(r *BesideRun) { refused(r); stuck(r); at(r, 5100, otherTag) },

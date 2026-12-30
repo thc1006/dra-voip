@@ -114,11 +114,38 @@ func repliedInTime(captured []capture.UDP, offer ngstream.Message, gate netip.Ad
 	return i >= 0 && j >= 0 && captured[j].At.Sub(captured[i].At) <= m14ReplyMax
 }
 
+// dropped reports whether relay's gate lost call id's first offer after it
+// held it: whole captures show nothing of the offer from the gate, but its
+// reply to a request that came later. The gate reads one request at a time,
+// so by then its hold had ended.
+func (r BesideRun) dropped(id string, offer ngstream.Message, gate netip.AddrPort) bool {
+	if r.GateErr != nil || r.BackendErr != nil || len(exchanges(r.Backend, id, "offer")) > 0 {
+		return false
+	}
+	held, went := false, false
+	later := map[string]bool{} // cookies of what came after the offer
+	for _, u := range r.Gate {
+		cookie, _, _ := strings.Cut(string(u.Payload), " ")
+		switch {
+		case u.Dst == gate && cookie == offer.Cookie:
+			held = true
+		case u.Src == gate && cookie == offer.Cookie:
+			return false
+		case u.Dst == gate && held:
+			later[cookie] = true
+		case u.Src == gate && later[cookie]:
+			went = true
+		}
+	}
+	return went
+}
+
 // heldScene returns why the gate of relay did not hold call e's first
 // offer for the time M14 needs, or why nothing of e's that the variant
 // sends in the hold reached Kamailio within it; and why that is not known.
 // A gate that had RTPengine's answer in time and did not pass it on is at
-// fault itself, so the call is judged. The bridge sees the offer before the
+// fault itself, and so is one that lost the offer after the hold, so the call
+// is judged. The bridge sees the offer before the
 // gate does, so there the hold lasts at least its length from the offer.
 // whole is as for answered.
 func (r BesideRun) heldScene(e BesideCall, relay topology.Relay, whole bool) (wrong, unknown string) {
@@ -137,6 +164,8 @@ func (r BesideRun) heldScene(e BesideCall, relay topology.Relay, whole bool) (wr
 		return fmt.Sprintf("the gate held the first offer for %v, want at least %v", held, m14HoldMin), unknown
 	case !arrived && sent && whole:
 		return "the gate's reply to the first offer was lost on its way to Kamailio", unknown
+	case !arrived && r.dropped(e.ID, offer, gate):
+		return "", unknown
 	case !arrived && !sent && (answered == 0 || answered > m14ReplyMax):
 		return fmt.Sprintf("neither the gate nor RTPengine is seen to answer the first offer within %v", m14ReplyMax), unknown
 	case !ok:
