@@ -149,7 +149,8 @@ func (n *Node) fill(ctx context.Context, uid string,
 // changes and returns the block's next state, which the block enters with
 // this boot and its CLOCK_BOOTTIME. Every change of a block's state but
 // isolate's goes through it, and is recorded once the transaction has
-// committed.
+// committed. A block with a quarantine to store moves only to Quarantined
+// first.
 func (n *Node) commitBlockState(ctx context.Context, block string, f func(*ledgerTx, state.BlockRecord) (string, error)) error {
 	var from, to string
 	var epoch ids.EpochID
@@ -166,6 +167,12 @@ func (n *Node) commitBlockState(ctx context.Context, block string, f func(*ledge
 		from, before = b.State, b
 		if to, err = f(tx, b); err != nil || to == from {
 			return err
+		}
+		n.mu.Lock()
+		unstored := n.unstored[block]
+		n.mu.Unlock()
+		if unstored != "" && from != "Quarantined" && to != "Quarantined" {
+			return fmt.Errorf("%w: block %s: its quarantine for %s is not stored yet", reconcile.ErrRetry, block, unstored)
 		}
 		return tx.tx.ChangeBlock(n.Record, block, func(b *state.BlockRecord) error {
 			at = n.Boottime()
