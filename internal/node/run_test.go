@@ -1781,6 +1781,49 @@ func TestRunRetriesQuarantine(t *testing.T) {
 	}
 }
 
+// A start stores the quarantine that an earlier process of the boot did
+// not, and stops at a note of them that it cannot read.
+func TestRunStoresNotedQuarantine(t *testing.T) {
+	t.Parallel()
+	tn := newTestNode(t)
+	tn.api.eo = testEO()
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+	dir := t.TempDir()
+	r := startRunIn(t, tn, dir)
+	r.waitTaint(t, "Available")
+	tn.freeze(t, time.Now().Add(time.Hour))
+	if err := tn.quarantine(t.Context(), testBlock, "Available", "WitnessMismatch"); !errors.Is(err, reconcile.ErrRetry) {
+		t.Fatalf("quarantine: %v, want ErrRetry", err)
+	}
+	if err := r.stop(); err != nil {
+		t.Fatal(err)
+	}
+	tn.unstored = nil // as in a new process
+	r = startRunIn(t, tn, dir)
+	if got := r.waitTaint(t, "Quarantined"); got != "Quarantined" {
+		t.Errorf("block %s after the restart, want Quarantined", got)
+	}
+	if err := r.stop(); err != nil {
+		t.Fatal(err)
+	}
+	if len(tn.bqs.objs) != 1 {
+		t.Errorf("%d BlockQuarantines, want 1", len(tn.bqs.objs))
+	}
+	for _, bq := range tn.bqs.objs {
+		if bq.Spec.Reason != "WitnessMismatch" {
+			t.Errorf("BlockQuarantine for %s, want WitnessMismatch", bq.Spec.Reason)
+		}
+	}
+	note := filepath.Join(dir, "run", filepath.Base(state.UnstoredPath))
+	if err := os.WriteFile(note, []byte("v1 x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r = startRunIn(t, tn, dir)
+	if err := r.ended(t); err == nil || !strings.Contains(err.Error(), note) {
+		t.Errorf("Run with a note it cannot read: %v, want an error naming %s", err, note)
+	}
+}
+
 // Stored files that differ from their recorded SHA-256 end a start with an
 // error of its own: no verification finds them, so nothing is archived.
 func TestStartStoredFilesDiffer(t *testing.T) {

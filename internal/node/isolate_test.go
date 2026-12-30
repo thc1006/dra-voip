@@ -24,6 +24,7 @@ import (
 	"net"
 	"net/netip"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"syscall"
 	"testing"
@@ -36,6 +37,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/proc"
 	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/sockdiag"
+	"github.com/thc1006/dra-voip/internal/state"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
@@ -139,6 +141,7 @@ func TestIsolateKillsWhateverCommit(t *testing.T) {
 func TestIsolateStoresKeptReason(t *testing.T) {
 	tn, relay := startedRelay(t)
 	epoch, gen := tn.block(t).Epoch, tn.localGen(t)
+	tn.Ledger.Mirror = t.TempDir()
 	tn.Ledger.frozen = time.Now().Add(time.Hour)
 	if err := tn.quarantine(t.Context(), testBlock, "Starting", "ForcedStop"); !errors.Is(err, reconcile.ErrRetry) {
 		t.Fatalf("quarantine: %v, want ErrRetry", err)
@@ -154,6 +157,9 @@ func TestIsolateStoresKeptReason(t *testing.T) {
 	tn.Ledger.frozen = time.Time{}
 	if err := tn.isolate(t.Context(), &tn.api.eo, blocks, 10); err != nil || len(tn.unstored) != 0 || tn.localGen(t) != gen {
 		t.Errorf("isolation: %v, reasons kept %v, gen %d; want none and gen %d", err, tn.unstored, tn.localGen(t), gen)
+	}
+	if left, err := state.Unstored(filepath.Join(tn.Ledger.Mirror, filepath.Base(state.UnstoredPath)), tn.BootID); err != nil || len(left) != 0 {
+		t.Errorf("note after the isolation: %v, %v; want none", left, err)
 	}
 	var got []string
 	for _, bq := range tn.bqs.objs {

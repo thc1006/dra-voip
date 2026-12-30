@@ -164,8 +164,12 @@ func (n *Node) isolate(ctx context.Context, eo *v1alpha1.EndpointOwnership, bloc
 		return errors.Join(err, n.killHolders(ctx, blocks))
 	}
 	n.mu.Lock()
+	kept := len(n.unstored)
 	for _, block := range moved {
 		delete(n.unstored, block)
+	}
+	if len(n.unstored) < kept {
+		n.noteUnstored()
 	}
 	n.mu.Unlock()
 	for _, b := range from {

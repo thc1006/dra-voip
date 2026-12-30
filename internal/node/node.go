@@ -113,7 +113,7 @@ type Node struct {
 	never  map[ids.EpochID]bool           // Cleaning epochs whose ended RelayEpoch is not registered
 
 	conflicts map[ids.EpochID]state.DrainReport // second drain reports whose commit failed, for relayEnded
-	unstored  map[string]string                 // by block, the first reason of a quarantine whose commit failed
+	unstored  map[string]string                 // by block, the first reason of a quarantine whose commit failed; noted at state.UnstoredPath
 
 	stats map[ids.EpochID]authority.Stats // the largest totals each relay reported
 	rtp   map[string]blockRTP             // by block, of its last relay

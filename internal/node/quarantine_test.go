@@ -627,6 +627,33 @@ func TestOldRelayEndLeavesReason(t *testing.T) {
 	}
 }
 
+// A second drain report that was not stored before a restart still makes
+// the relay's end a conflict, which also drops it from the note.
+func TestDrainConflictNotedAcrossRestart(t *testing.T) {
+	tn, relay, epoch, report := drainReported(t)
+	tn.Ledger.Mirror = t.TempDir()
+	tn.Ledger.frozen = time.Now().Add(time.Hour)
+	report.Seq++
+	if r := tn.reportDrainComplete(relay.Process.Pid, epoch, report); r.Result != authority.Unavailable {
+		t.Fatalf("second report: %+v, want %s", r, authority.Unavailable)
+	}
+	checkKilled(t, relay)
+	tn.Ledger.frozen = time.Time{}
+	note := filepath.Join(tn.Ledger.Mirror, filepath.Base(state.UnstoredPath))
+	var err error
+	if tn.unstored, err = state.Unstored(note, tn.BootID); err != nil {
+		t.Fatal(err)
+	}
+	tn.conflicts = nil
+	tn.Alive = func(proc.Identity) (bool, error) { return false, nil }
+	if err := tn.WatchEpochs(t.Context()); err != nil || tn.block(t).State != "Quarantined" || tn.ended(t, epoch) != "DrainReportConflict" {
+		t.Errorf("%v, block %s, end %s; want Quarantined, DrainReportConflict", err, tn.block(t).State, tn.ended(t, epoch))
+	}
+	if left, err := state.Unstored(note, tn.BootID); err != nil || len(left) != 0 {
+		t.Errorf("note after the end: %v, %v; want none", left, err)
+	}
+}
+
 // A quarantine that was not stored is stored later, once, for its first
 // reason, whatever state without a relay the block is in. The block can
 // retire then.

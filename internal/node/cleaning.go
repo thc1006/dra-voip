@@ -114,7 +114,8 @@ func (n *Node) relayEnded(ctx context.Context, epoch ids.EpochID) error {
 	n.mu.Unlock()
 	// A report written before the end makes it planned, whatever the exit
 	// code (design L287), unless another report or the journal contradicted it.
-	contradicted := conflict.Seq != 0 && e.DrainConflict.Seq == 0
+	// After a restart only the kept reason tells of the other report.
+	contradicted := (conflict.Seq != 0 || unstored == "DrainReportConflict") && e.DrainConflict.Seq == 0
 	planned := e.DrainReport.Seq != 0 && e.DrainConflict.Seq == 0 && !contradicted
 	if planned {
 		if err := n.checkSeal(epoch, e); err != nil {
@@ -193,6 +194,7 @@ func (n *Node) relayEnded(ctx context.Context, epoch ids.EpochID) error {
 	delete(n.conflicts, epoch)
 	if unstored != "" {
 		delete(n.unstored, e.Block)
+		n.noteUnstored()
 	}
 	delete(n.stats, epoch)
 	if r := n.rtp[e.Block]; r.epoch == epoch {

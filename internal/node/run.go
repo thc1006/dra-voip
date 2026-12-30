@@ -177,6 +177,11 @@ func Run(ctx context.Context, n *Node, cfg Config) (err error) {
 	// Also on the returns before srv.Serve takes it.
 	defer func() { _ = readyz.Close() }()
 	n.lostCommit = v.lostCommit
+	// Of an earlier process in this boot.
+	n.unstored, err = state.Unstored(runFile(cfg.RunDir, state.UnstoredPath), n.BootID)
+	if err != nil {
+		return err
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	var stopErr atomic.Pointer[error] // what the ledger stopped on
 	var handed atomic.Pointer[error]  // why the handover ended Run
