@@ -573,8 +573,8 @@ func (n *Node) readKamailio(ctx context.Context, epoch ids.EpochID, e state.Epoc
 // offer moves cooled block b to Available, to Quarantined when it is
 // Unregistered or Recreated or its counter moved, or to Retired when the base read
 // under the external lock retires it (design L699). It stays Cooling while
-// its RelayEpoch cannot be read. The last read of the counter is under the
-// external lock, recorded in a cooling-read event.
+// its RelayEpoch cannot be read. The last read of the counter before the
+// CAS is under the external lock, recorded in a cooling-read event.
 func (n *Node) offer(ctx context.Context, b state.NamedBlock) error {
 	done, err := n.quarantineUnregistered(ctx, b.Name, b.BlockRecord)
 	if errors.Is(err, errRelayEpochGone) {

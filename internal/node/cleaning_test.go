@@ -948,6 +948,61 @@ func TestCoolingAfterLostCAS(t *testing.T) {
 	tn.noIntent(t, "after the next round")
 }
 
+// The media counter is read again before a cooled block whose CAS answer
+// was lost is offered, in the next round or at a start: a packet since the
+// base quarantines it, and a counter that cannot be read leaves it Cooling
+// with no intent open, for the round after.
+func TestCoolingReadAfterLostCAS(t *testing.T) {
+	unread := func(context.Context, string) (MediaCount, error) { return MediaCount{}, errors.New("no table") }
+	for _, c := range []struct {
+		name  string
+		media func(context.Context, string) (MediaCount, error)
+		first string // the block's state after it
+		why   string // of its last tightening
+		want  string // and after the next round, with the counter at its base
+	}{
+		{"moved", media(500), "Quarantined", "CoolingInbound", "Quarantined"},
+		{"reset", media(4), "Quarantined", "CounterReset", "Quarantined"},
+		{"unread", unread, "Cooling", "MediaCounterUnread", "Available"},
+	} {
+		for _, took := range []bool{false, true} {
+			for _, restart := range []bool{false, true} {
+				tn, _ := startTwo(t)
+				tn.cooling(t, 5)
+				ctx := t.Context()
+				if err := tn.Reconcile.SyncTightenings(ctx); err != nil {
+					t.Fatal(err)
+				}
+				tn.Boottime = func() int64 { return 42 + int64(CoolingTime) }
+				if took {
+					tn.api.lostCAS = 1
+				} else {
+					tn.api.casErrs = 1
+				}
+				if err := tn.FinishCooling(ctx); !errors.Is(err, reconcile.ErrUnknown) {
+					t.Fatalf("%s: first round: %v, want an unknown CAS outcome", c.name, err)
+				}
+				tn.Media = c.media
+				var err error
+				if restart {
+					err = tn.reconcileStart(ctx, tn.api.eo.DeepCopy())
+				} else {
+					err = errors.Join(tn.Reconcile.SyncTightenings(ctx), tn.FinishCooling(ctx))
+				}
+				if got, open := tn.block(t).State, tn.openIntents(t); err != nil || got != c.first || tn.reason(t) != c.why || len(open) != 0 {
+					t.Errorf("%s, took %t, restart %t: %v, block %s for %q with intents %+v; want %s for %q with none",
+						c.name, took, restart, err, got, tn.reason(t), open, c.first, c.why)
+				}
+				tn.Media = media(5)
+				err = errors.Join(tn.Reconcile.SyncTightenings(ctx), tn.FinishCooling(ctx))
+				if got := tn.block(t).State; err != nil || got != c.want {
+					t.Errorf("%s, took %t, restart %t: next round: %v, block %s, want %s", c.name, took, restart, err, got, c.want)
+				}
+			}
+		}
+	}
+}
+
 // A relaxation to Available that no CAS confirmed does not end Cooling.
 func TestCoolingIntentNotConfirmed(t *testing.T) {
 	tn := newTestNode(t)
