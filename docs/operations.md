@@ -638,6 +638,11 @@ Quarantined, so the old blocks are retired and new ones added.
    `Relay` objects. *Followed on kind: a call through a relay on the new block passed the
    checks of g0run m01.*
 
+7. After a transfer to another machine, remove `/var/lib/dra-voip` from the old machine's
+   disk before that machine starts again, or reinstall it. If it is to run dra-voip-node
+   again, create the directory empty, owned by root with mode 0700. *Not yet run from this
+   guide.*
+
 The transfer refuses with a message that names the fix:
 
 | Message | What to do |
