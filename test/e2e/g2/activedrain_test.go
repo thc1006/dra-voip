@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -245,6 +246,70 @@ func TestActiveDrainCutJournal(t *testing.T) {
 		}
 		if err := ActiveDrain(dir); err == nil || !strings.Contains(err.Error(), "setup: "+name+" has 65536 of ") {
 			t.Errorf("ActiveDrain() with %s cut = %v, want a setup error", name, err)
+		}
+	}
+}
+
+// drainStubs stands in for the cluster of activedrain.sh, whose lib.sh it
+// becomes. relay-1 on w1 carries call A, which ends at the driver's step
+// for it. A list of all RelayEpochs after that has the next claim of
+// relay-1's block, and the node has removed relay-1's journal by then.
+const drainStubs = `source "$REPO/test/e2e/g2/lib.sh"
+runtime=node kubectl=(objects)
+g2_up() {
+  relays=("ns1 relay-1" "ns2 relay-2") root=$out/repo cp_ip=192.0.2.1 subnet=192.0.2.0/24
+  mkdir -p "$out/summary" "$root/_output/bin" "$out/nodes/uid-relay-1" "$out/nodes/uid-relay-2"
+  for r in 1 2; do echo "journal $r" >"$out/nodes/uid-relay-$r/ng.journal"; done
+  mkfifo "$out/call-a-ends"
+}
+go() { printf '#!/bin/sh\nread -r _ <"%s"\n' "$out/call-a-ends" >"$3"; chmod +x "$3"; }
+step() { [[ $1 != "the end of call A" ]] || { ended=1; echo >"$out/call-a-ends"; }; }
+wait_for() { [[ $3 == counted ]] || "${@:3}" >/dev/null || fail "no $2"; }
+objects() {
+  [[ -n ${ended:-} && $* == "get relayepochs -o json" ]] || return 0
+  rm -r "$out/nodes/uid-relay-1"
+  echo '{"items": [{"spec": {"block": "b", "claimUID": "uid-relay-4"}}]}'
+}
+node() {
+  case "${*:3}" in
+    "cat /proc/"*) echo boot ;;
+    "cat /var/lib/dra-voip/journal/"*) cat "$out/nodes/${4#/var/lib/dra-voip/journal/}" ;;
+  esac
+}
+claim() { echo "{\"metadata\": {\"uid\": \"uid-$2\"}, \"status\": {\"allocation\": {\"devices\": {\"results\": [1]}}}}"; }
+relay_epoch() { echo '{"spec": {"node": "w1", "block": "b"}}'; }
+carried() { [[ $2 == relay-1 ]]; }
+for f in drain draining add_relay unschedulable relay_ended freed fresh_neighbors evidence path; do eval "$f() { :; }"; done
+`
+
+// The driver keeps the drained relay's journal before its block is granted
+// again: the node removes it then.
+func TestActiveDrainKeepsJournal(t *testing.T) {
+	repo, err := filepath.Abs(filepath.Join("..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	driver, err := os.ReadFile("activedrain.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, out := t.TempDir(), t.TempDir()
+	for name, b := range map[string]string{"activedrain.sh": string(driver), "lib.sh": drainStubs} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(b), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cmd := exec.CommandContext(t.Context(), "bash", filepath.Join(dir, "activedrain.sh"), out)
+	cmd.Env = append(os.Environ(), "REPO="+repo)
+	if b, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("activedrain.sh: %v\n%s", err, b)
+	}
+	if _, err := os.Stat(filepath.Join(out, "nodes", "uid-relay-1")); err == nil {
+		t.Error("the block was not granted again")
+	}
+	for name, want := range map[string]string{"ng.journal": "journal 1\n", "ng-other.journal": "journal 2\n"} {
+		if b, err := os.ReadFile(filepath.Join(out, name)); err != nil || string(b) != want {
+			t.Errorf("%s: %q, %v, want %q", name, b, err, want)
 		}
 	}
 }

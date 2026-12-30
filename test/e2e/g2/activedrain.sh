@@ -126,6 +126,8 @@ wait "${placing[0]}" || fail "call A failed; see $out/summary/call-a.log"
 placing=()
 wait_for 180 "Ended RelayEpoch of $p" relay_ended "$uid"
 relay_epoch "$uid" >"$out/relayepoch.json"
+# The node removes the journal once the block is granted again.
+journal "$node" "$uid" ng.journal
 # The block is cleaned and cooled for 30 s first.
 wait_for 120 "Available block $block again" freed "$node" "$block"
 wait_for 180 "RelayEpoch of block $block under a new claim" reused "$block" "$uid"
@@ -140,7 +142,6 @@ for c in "$name-control-plane" "$worker" "$worker2"; do
 done >"$out/boot-ids.txt"
 uid2=$(claim "$n2" "$p2" | jq -r .metadata.uid)
 relay_epoch "$uid2" >"$out/relayepoch-other.json"
-journal "$node" "$uid" ng.journal
 journal "$(jq -r .spec.node "$out/relayepoch-other.json")" "$uid2" ng-other.journal
 evidence
 path judge -drain "$out" | tee "$out/verdict.txt"
