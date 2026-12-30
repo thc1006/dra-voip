@@ -24,6 +24,7 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/thc1006/dra-voip/internal/binrpc"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
@@ -163,6 +164,33 @@ func TestReenableReloadsOnce(t *testing.T) {
 	}
 }
 
+// Kamailio is unused until it opened or has a dialog or a delete to send.
+func TestUnused(t *testing.T) {
+	dialog := []binrpc.Value{{Kind: binrpc.Struct, Members: []binrpc.Value{{Kind: binrpc.Int, Name: "state", Int: 5}}}}
+	for name, c := range map[string]struct {
+		set  func(*fakeCtl)
+		want bool
+	}{
+		"new":          {func(*fakeCtl) {}, true},
+		"opened":       {func(ctl *fakeCtl) { ctl.tables["tok"]["token"] = "tok-1" }, false},
+		"auth_ready 1": {func(ctl *fakeCtl) { ctl.shv["auth_ready"] = 1 }, false},
+		"dialog":       {func(ctl *fakeCtl) { ctl.reply["dlg.list"] = dialog }, false},
+		"no dlg.list":  {func(ctl *fakeCtl) { ctl.fail["dlg.list"] = errDB }, false},
+		"no sweep yet": {func(ctl *fakeCtl) { ctl.shv["swept"] = 0 }, false},
+		"new delete":   {func(ctl *fakeCtl) { ctl.tables["dels"]["a"] = "1" }, false},
+		"sent again":   {func(ctl *fakeCtl) { ctl.tables["dels"]["a"] = "13" }, false},
+		"old deletes":  {func(ctl *fakeCtl) { ctl.tables["dels"]["a"], ctl.tables["dels"]["b"] = "11", "20" }, true},
+		"no dels":      {func(ctl *fakeCtl) { ctl.fail["htable.dump"] = errDB }, false},
+	} {
+		e, ctl, _ := emptied(t)
+		started(ctl)
+		c.set(ctl)
+		if got := e.unused(t.Context(), Record{Incarnation: "tok-1"}); got != c.want {
+			t.Errorf("%s: unused %t, want %t", name, got, c.want)
+		}
+	}
+}
+
 // Kamailio opens only once it has every row written before, also those of
 // sets whose SetAuthority is refused.
 func TestReopenLoadsWritten(t *testing.T) {
@@ -187,6 +215,34 @@ func TestReopenLoadsWritten(t *testing.T) {
 	}
 	if held != 3 || api.sets["set-7"].Status.ReadBack == "Matched" {
 		t.Errorf("opened with %d sets, set-7's status %+v; want 3 sets, set 7 refused", held, api.sets["set-7"].Status)
+	}
+}
+
+// A Kamailio that has a dialog after a start loads one set in each reload,
+// and opens once it holds every set but the one whose URL is cut.
+func TestRestoreRowsClosed(t *testing.T) {
+	for cut, want := range map[string]int{"": 5, "set-9": 4, "set-8": 4} {
+		e, ctl, api := emptied(t)
+		started(ctl)
+		ctl.reply["dlg.list"] = []binrpc.Value{{Kind: binrpc.Struct, Members: []binrpc.Value{{Kind: binrpc.Int, Name: "state", Int: 4}}}}
+		ctl.once = true
+		if cut != "" {
+			ctl.cut = map[string]bool{api.sets[cut].Spec.Member: true}
+		}
+		for i := range want {
+			if len(ctl.nodes) != i || i > 0 && ctl.shv["auth_ready"] == 1 {
+				t.Fatalf("cut %q, %d reloads: Kamailio %+v, auth_ready %d", cut, i, ctl.nodes, ctl.shv["auth_ready"])
+			}
+			delete(ctl.fail, "rtpengine.reload")
+			for range 3 {
+				_ = e.reconcile(t.Context())
+			}
+		}
+		for name, sa := range api.sets {
+			if ctl.shv["auth_ready"] != 1 || (sa.Status.ReadBack == "Matched") != (name != cut) {
+				t.Errorf("cut %q: auth_ready %d, %s's status %+v; want it open and each other set Matched", cut, ctl.shv["auth_ready"], name, sa.Status)
+			}
+		}
 	}
 }
 
