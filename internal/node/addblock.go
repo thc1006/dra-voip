@@ -112,11 +112,18 @@ func (n *Node) readRecord(ctx context.Context) (*v1alpha1.EndpointOwnership, err
 // addBlock is the relaxation that adds block b, once b collides with no
 // block of state.db and a complete scan finds no socket on its ports.
 // Its CAS goes out only while the record, read again under the external
-// lock, lists b unretired.
+// lock, lists b unretired. A block that an earlier round did not get to
+// store Quarantined is stored so instead.
 func (n *Node) addBlock(ctx context.Context, b endpoint.Block) error {
 	name := endpoint.DeviceName(b)
 	if err := n.Ledger.update(ctx, func(tx *ledgerTx) error { return n.fits(tx.tx, b) }); err != nil {
 		return err
+	}
+	n.mu.Lock()
+	unstored := n.unstored[name]
+	n.mu.Unlock()
+	if unstored != "" {
+		return n.storeQuarantined(ctx, b, unstored)
 	}
 	if err := n.noSockets(ctx, b); err != nil {
 		return err
@@ -140,7 +147,7 @@ func (n *Node) addBlock(ctx context.Context, b endpoint.Block) error {
 // storeQuarantined stores block b, which its relaxation did not add,
 // Quarantined for reason, from the Available it was to become, with its
 // BlockQuarantine (design L484). A SIGTERM now still stores it, as a
-// later witness could relax it.
+// later witness could relax it. After a failed commit the next round does.
 func (n *Node) storeQuarantined(ctx context.Context, b endpoint.Block, reason string) error {
 	name := endpoint.DeviceName(b)
 	var event ids.EventID
@@ -157,8 +164,14 @@ func (n *Node) storeQuarantined(ctx context.Context, b endpoint.Block, reason st
 		event, err = n.addQuarantine(tx, state.Event{Block: name, Reason: reason, BlockState: "Available"}, "")
 		return err
 	})
-	if err != nil || event == (ids.EventID{}) {
+	if err != nil {
+		n.mu.Lock()
+		n.keepUnstored(name, reason)
+		n.mu.Unlock()
 		return err
+	}
+	if event == (ids.EventID{}) {
+		return nil
 	}
 	_ = n.Events.Record("block-state", map[string]string{"block": name, "from": "", "to": "Quarantined"})
 	return n.blockQuarantine(ctx, event)

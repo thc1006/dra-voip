@@ -24,6 +24,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -167,6 +168,36 @@ func TestAddBlockWitnessDialogCanceled(t *testing.T) {
 	}
 	if got, ok := tn.stored(t, endpoint.DeviceName(b)); !ok || got.State != "Quarantined" || len(tn.bqs.objs) != 1 {
 		t.Errorf("block %+v, stored %v, %d BlockQuarantines; want Quarantined with 1", got, ok, len(tn.bqs.objs))
+	}
+}
+
+// A new block that could not be stored Quarantined is stored so by a later
+// round, also when the next witness shows no dialog.
+func TestAddBlockWitnessDialogStoredLater(t *testing.T) {
+	tn := newTestNode(t)
+	eo, b := grownEO(t, 20256)
+	name := endpoint.DeviceName(b)
+	tn.api.eo.Spec = eo.Spec
+	tn.api.counts = []v1alpha1.WitnessCount{{SetID: eo.Spec.Blocks[1].KamailioSetID, ClaimUID: "claim-x", Epoch: ids.EpochID{9}.String(),
+		Dialogs: 1, Established: 1}}
+	tn.api.onRequest = func() { tn.Ledger.frozen = time.Now().Add(time.Hour) }
+	if err := tn.AddBlocks(t.Context()); !errors.Is(err, reconcile.ErrRetry) {
+		t.Fatalf("AddBlocks while commits fail: %v, want ErrRetry", err)
+	}
+	tn.api.onRequest, tn.api.counts, tn.Ledger.frozen = nil, nil, time.Time{}
+	if err := tn.RetryQuarantines(t.Context()); err != nil {
+		t.Errorf("RetryQuarantines before the block is stored: %v", err)
+	}
+	if err := tn.AddBlocks(t.Context()); err != nil {
+		t.Errorf("AddBlocks: %v", err)
+	}
+	if got, ok := tn.stored(t, name); !ok || got.State != "Quarantined" || len(tn.bqs.objs) != 1 {
+		t.Errorf("block %+v, stored %v, %d BlockQuarantines; want Quarantined with 1", got, ok, len(tn.bqs.objs))
+	}
+	for _, bq := range tn.bqs.objs {
+		if s := bq.Spec; s.Reason != "WitnessDialog" || s.BlockState != "Available" {
+			t.Errorf("BlockQuarantine for %s from %s, want WitnessDialog from Available", s.Reason, s.BlockState)
+		}
 	}
 }
 
