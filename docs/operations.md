@@ -55,6 +55,7 @@ cluster. The filters that read RelayDrains, RelayEpochs or Relays, or write
 `401e11c031d427083d373b32a4bdc368ee7e178eb10250471e1704760b52596f`, but the RelayEpoch
 filter of [Clearing a claim](#clearing-a-claim-that-kubelet-never-unprepares) on objects
 saved from a kind cluster, and its ResourceClaim and Pod filters on hand-written objects.
+The filter for `spec.available` was run on hand-written SetAuthorities.
 Each step marked
 *Not yet run from this guide* changes a cluster and has not been followed from this text.
 A step marked *Followed on kind* was followed as written on the demo's kind cluster, with
@@ -167,6 +168,20 @@ In six restarts on kind, the Pod was Ready 0.6 to 1.6 s before the admission was
 With `relay.protocol` 2 a relay waits up to 30 seconds for its registration with Kamailio
 before its Pod is Ready. A Ready relay is therefore not always registered. If it is,
 `status.kamailio.registered` of its RelayEpoch is `true`.
+
+`spec.available` of a SetAuthority says whether the set has a relay that Kamailio can reach.
+It is true while the relay runs, also while it drains. It is false or missing before the
+set's first relay, after the relay ended, and while the relay's Node is gone or has the
+Ready condition `Unknown`. The executor then disables the set's member in Kamailio: a
+re-INVITE of a call on that relay gets 500, and a BYE sends the relay nothing.
+`spec.registered`, `claimUID` and `epoch` do not tell this: they stay as they are after the
+relay ended, until the next relay of the set registers. To list each set with `available`,
+`candidate` and `claimUID`:
+
+```
+kubectl get setauthorities -o json |
+  jq -r '.items[].spec | [.setID, (.available // false), (.candidate // false), .claimUID] | @tsv'
+```
 
 dra-voip-node logs each change of a block's state as a line of JSON after
 `dravoip-event `, with the block, the state it left and the state it entered:
