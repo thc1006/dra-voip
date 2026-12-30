@@ -45,15 +45,24 @@ host() { echo "$(uname -s)/$(uname -m)"; }
 # one run downloads for at most budget seconds, so a stalled server fails
 # the run before a CI step's timeout. Each Helm tarball is about 20 MB.
 connect_timeout=20 max_time=120 retries=3 budget=240
+# curl's retries of a name that does not resolve are over in seconds, so
+# such a download starts again after dns_wait seconds while budget lasts.
+dns_wait=15
 
 fetch() { # URL FILE
-  local left=$((budget - SECONDS)) rc=0
-  if ((left <= 0)); then
-    echo "fetch-helm.sh: the ${budget}s download budget is used up before $1" >&2
-    return 1
-  fi
-  timeout "$left" curl --fail --silent --show-error --location --proto '=https' --retry "$retries" \
-    --retry-all-errors --connect-timeout "$connect_timeout" --max-time "$max_time" -o "$2" "$1" || rc=$?
+  local left rc
+  while :; do
+    left=$((budget - SECONDS)) rc=0
+    if ((left <= 0)); then
+      echo "fetch-helm.sh: the ${budget}s download budget is used up before $1" >&2
+      return 1
+    fi
+    timeout "$left" curl --fail --silent --show-error --location --proto '=https' --retry "$retries" \
+      --retry-all-errors --connect-timeout "$connect_timeout" --max-time "$max_time" -o "$2" "$1" || rc=$?
+    # 6: the host name did not resolve.
+    if ((rc != 6 || SECONDS + dns_wait >= budget)); then break; fi
+    sleep "$dns_wait"
+  done
   if ((rc == 124)); then
     echo "fetch-helm.sh: the ${budget}s download budget ran out during $1" >&2
   fi

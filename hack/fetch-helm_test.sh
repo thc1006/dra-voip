@@ -130,6 +130,35 @@ for c in "helm-v4.3.3-linux-amd64.tar.gz v4.3.3 FAKE_TGZ4=$tgz3" \
   check "${set%%=*} installs no $v" test ! -e "$dir/$v/helm"
 done
 
+# fetched MISSES runs the script's own fetch, with a curl that cannot resolve
+# the host MISSES times and a sleep that takes no time but counts toward the
+# budget.
+fetched() {
+  misses=$1 rc=0
+  rm -f "$tmp/curl.log"
+  # shellcheck disable=SC2317 # fetch calls the fakes
+  (
+    # shellcheck source=/dev/null
+    source "$script"
+    timeout() { "${@:2}"; }
+    curl() {
+      echo curl >>"$tmp/curl.log"
+      (($(wc -l <"$tmp/curl.log") > misses)) || return 6
+    }
+    sleep() { SECONDS=$((SECONDS + $1)); }
+    SECONDS=0
+    fetch https://get.helm.sh/x "$tmp/x"
+  ) 2>"$tmp/err" || rc=$?
+  err=$(<"$tmp/err")
+}
+tries() { [[ $(wc -l <"$tmp/curl.log") -eq $1 ]]; }
+fetched 5
+check "a name that resolves later is fetched" test "$rc" -eq 0
+check "a name that resolves later takes six tries" tries 6
+fetched 100
+check "a name that never resolves fails" test "$rc" -eq 6
+check "a name that never resolves is tried for the budget" tries 16
+
 if ((fails)); then
   echo "fetch-helm_test.sh: $fails failed, $passes passed" >&2
   exit 1
