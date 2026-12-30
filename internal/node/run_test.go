@@ -30,6 +30,7 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"net/url"
 	"os"
@@ -1371,12 +1372,7 @@ func TestRunReadyzWhileNodeGetWaits(t *testing.T) {
 // server accepts the connection and does not answer.
 func TestRoundCallsUnanswered(t *testing.T) {
 	t.Parallel()
-	silent, err := net.Listen("tcp4", "127.0.0.1:0") // never accepts, but the kernel does
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = silent.Close() })
-	cfg := &rest.Config{Host: "http://" + silent.Addr().String()}
+	cfg := unanswered(t, nil)
 	client, err := kubernetes.NewForConfig(cfg)
 	releases, err1 := kube.NewHolderReleases(cfg)
 	if err := errors.Join(err, err1); err != nil {
@@ -1394,14 +1390,41 @@ func TestRoundCallsUnanswered(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			ctx, cancel := context.WithTimeout(t.Context(), 2*reconcile.TAPI)
-			defer cancel()
-			start := time.Now()
-			call(ctx)
-			if d := time.Since(start); d < reconcile.TAPI || d >= 2*reconcile.TAPI {
-				t.Errorf("ended after %s, want %s", d, reconcile.TAPI)
-			}
+			lastsTAPI(t, call)
 		})
+	}
+}
+
+// unanswered returns the config of an API server that answers the methods
+// in answers, each with its object, and accepts other requests unanswered.
+func unanswered(t *testing.T, answers map[string]runtime.Object) *rest.Config {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		o, ok := answers[r.Method]
+		if !ok {
+			_, _ = io.Copy(io.Discard, r.Body) // the server sees the client go only after the body
+			<-r.Context().Done()
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if s, ok := o.(*metav1.Status); ok {
+			w.WriteHeader(int(s.Code))
+		}
+		_ = json.NewEncoder(w).Encode(o)
+	}))
+	t.Cleanup(srv.Close)
+	return &rest.Config{Host: srv.URL}
+}
+
+// lastsTAPI checks that call ends after TAPI, with a ctx of twice that.
+func lastsTAPI(t *testing.T, call func(context.Context)) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 2*reconcile.TAPI)
+	defer cancel()
+	start := time.Now()
+	call(ctx)
+	if d := time.Since(start); d < reconcile.TAPI || d >= 2*reconcile.TAPI {
+		t.Errorf("ended after %s, want %s", d, reconcile.TAPI)
 	}
 }
 

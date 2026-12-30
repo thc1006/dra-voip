@@ -31,6 +31,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/authority"
 	"github.com/thc1006/dra-voip/internal/ids"
 	"github.com/thc1006/dra-voip/internal/locks"
+	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/state"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
@@ -154,7 +155,9 @@ func (n *Node) SyncRelayEpochs(ctx context.Context) error {
 	locks.NoAPI(ctx)
 	var errs []error
 	for name, spec := range recorded {
-		got, err := n.RelayEpochs.Get(ctx, name)
+		gctx, cancel := context.WithTimeout(ctx, reconcile.TAPI)
+		got, err := n.RelayEpochs.Get(gctx, name)
+		cancel()
 		switch {
 		case err == nil:
 			s := got.Spec
@@ -196,6 +199,8 @@ func (n *Node) recreate(ctx context.Context, name string, epoch ids.EpochID, spe
 		return err
 	}
 	locks.NoAPI(ctx)
+	ctx, cancel := context.WithTimeout(ctx, reconcile.TAPI)
+	defer cancel()
 	_, err = n.RelayEpochs.Create(ctx, &v1alpha1.RelayEpoch{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: spec})
 	if err == nil {
 		slog.Warn("RelayEpoch created again", "name", name, "block", spec.Block, "epoch", spec.Epoch)
@@ -245,7 +250,9 @@ func (n *Node) SyncEpochStatus(ctx context.Context) error {
 	locks.NoAPI(ctx)
 	var errs []error
 	for name, epoch := range due {
-		re, err := n.RelayEpochs.Get(ctx, name)
+		gctx, cancel := context.WithTimeout(ctx, reconcile.TAPI)
+		re, err := n.RelayEpochs.Get(gctx, name)
+		cancel()
 		switch {
 		case apierrors.IsNotFound(err):
 		case err != nil:
@@ -291,6 +298,8 @@ func (n *Node) syncEpochStatus(ctx context.Context, re *v1alpha1.RelayEpoch, epo
 	if asked {
 		re.Status.Node.EvidenceRequest = ask.nonce.String()
 	}
+	ctx, cancel := context.WithTimeout(ctx, reconcile.TAPI)
+	defer cancel()
 	if _, err = n.RelayEpochs.UpdateStatus(ctx, re); err != nil || !moved {
 		return err
 	}
