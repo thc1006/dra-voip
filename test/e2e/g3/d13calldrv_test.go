@@ -51,7 +51,7 @@ func runD13Call(t *testing.T, stop string) (string, string, error) {
 *"pod relay-2 -o json") echo '{"metadata": {"uid": "p2"}}' ;;
 *relayepochs*) echo '{"items": [{"spec": {"block": "b1", "podUID": "p2"}}]}' ;;
 *blockquarantines*)
-  if [ "` + stop + `" = takeover ]; then echo '{"items": []}'; else echo '{"items": [{"spec": {"node": "worker-a", "block": "b0", "reason": "TransferInit"}}]}'; fi ;;
+  if [ "` + stop + `" = takeover ]; then echo '{"kind": "List", "items": []}'; else echo '{"kind": "List", "items": [{"spec": {"node": "worker-a", "block": "b0", "reason": "TransferInit"}}]}'; fi ;;
 *resourceslices*)
   b=b1 && [ "` + stop + `" != slice ] || b=b0
   echo "{\"items\": [{\"spec\": {\"nodeName\": \"worker-a\", \"devices\": [{\"name\": \"$b\"}]}}]}" ;;

@@ -35,7 +35,7 @@ func d13CallFiles() map[string]string {
 		"transfer.txt":          "transferred demo.10.77.0.11 to worker-a\n",
 		"worker-c.json":         `[{"name": "worker-c", "uuid": "4C6F0001-0000-4000-8000-00000000000C"}]`,
 		"record-before.json":    `{"spec": {"blocks": [{"name": "b0"}], "owners": [{"machineUUID": "4c6f0001-0000-4000-8000-00000000000a"}]}}`,
-		"blockquarantines.json": `{"items": [{"spec": {"node": "worker-a", "block": "b0", "reason": "TransferInit"}}]}`,
+		"blockquarantines.json": `{"kind": "List", "items": [{"spec": {"node": "worker-a", "block": "b0", "reason": "TransferInit"}}]}`,
 		"record-end.json": `{"spec": {"blocks": [{"name": "b0"}, {"name": "b1"}], "owners": [{"machineUUID": "4c6f0001-0000-4000-8000-00000000000a"},
 			{"machineUUID": "4c6f0001-0000-4000-8000-00000000000c"}]}, "status": {"retiredBlocks": [{"name": "b0"}]}}`,
 		"pod.json":              `{"metadata": {"name": "relay-2", "uid": "pod-2"}}`,
@@ -97,7 +97,7 @@ func TestD13CallTransfer(t *testing.T) {
 			t.Errorf("%s with %s cut: %v, %s", name, other, got, reasons)
 		}
 	}
-	for name, text := range map[string]string{"record-before.json": `{}`, "worker-c.json": `[]`, "pod.json": `{}`, "call-relayepochs.json": `{}`} {
+	for name, text := range map[string]string{"record-before.json": `{}`, "worker-c.json": `[]`, "pod.json": `{}`, "call-relayepochs.json": `{}`, "blockquarantines.json": `{}`} {
 		files := d13CallFiles()
 		files[name] = text
 		if got, reasons := d13Call(t, files); got[transfer] != "void" || !strings.Contains(reasons, name) {

@@ -122,6 +122,7 @@ func runD13Lab(t *testing.T, extra ...string) (string, string, error) {
     if [ "$(wc -l <` + joined + `)" -ge 3 ] && [ -z "${FAKE_ONE_CONFLICT:-}" ]; then c='[{}, {}]'; fi
   fi
   echo "{\"items\": [{\"spec\": {\"owners\": [{\"nodeName\": \"worker-a\"}]}, \"status\": {\"conflicts\": $c}}]}" ;;
+*"get blockquarantines"*) echo '{"kind": "List", "items": []}' ;;
 *"get node worker-a -o json") echo '{"status": {"conditions": [{"type": "Ready", "status": "Unknown"}]}}' ;;
 *"get pod -n dra-voip-system"*) echo pod/node-a ;;
 *"get -n dra-voip-system pod/node-a -o json") echo '{"metadata": {"name": "node-a", "uid": "u1"}}' ;;

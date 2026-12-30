@@ -228,6 +228,7 @@ type Rejoined struct {
 	Transfer                  [2]string
 	Applied                   v1alpha1.EndpointOwnership
 	Quarantines               []v1alpha1.BlockQuarantine
+	ListErr                   error // why Quarantines were not read
 	Slices                    []Seen[resourceapi.ResourceSlice]
 	Whole                     bool
 }
@@ -519,8 +520,11 @@ func Transferred(r Rejoined) g1.Observation {
 	if !strings.HasPrefix(r.Transfer[1], "transferred ") {
 		fails = append(fails, fmt.Sprintf("the transfer after relay-1's Pod went got %q", strings.TrimSpace(r.Transfer[1])))
 	}
+	if r.ListErr != nil {
+		voids = append(voids, r.ListErr.Error())
+	}
 	for _, b := range r.Applied.Spec.Blocks {
-		if !slices.ContainsFunc(r.Quarantines, func(q v1alpha1.BlockQuarantine) bool {
+		if r.ListErr == nil && !slices.ContainsFunc(r.Quarantines, func(q v1alpha1.BlockQuarantine) bool {
 			return q.Spec.Node == "worker-a" && q.Spec.Block == b.Name && q.Spec.Reason == "TransferInit"
 		}) {
 			fails = append(fails, b.Name+" has no TransferInit BlockQuarantine")
@@ -580,7 +584,7 @@ func readRejoined(dir string) (Rejoined, error) {
 	var quarantines v1alpha1.BlockQuarantineList
 	for name, v := range map[string]any{"injections/faults.json": &r.Injections, "node-before.json": &r.Before,
 		"node-after-join.json": &r.Joined, "worker-c.json": &workerC, "node-pod-before.json": &r.OldPod, "fence.json": &fence,
-		"eo-after-join.json": &r.AfterJoin, "eo-after-reconnect.json": &r.AfterReconnect, "eo-applied.json": &r.Applied, "bq-end.json": &quarantines,
+		"eo-after-join.json": &r.AfterJoin, "eo-after-reconnect.json": &r.AfterReconnect, "eo-applied.json": &r.Applied,
 		"conflict-wait": &r.ConflictWait} {
 		if err := readJSON(filepath.Join(dir, name), v); err != nil {
 			return r, err
@@ -589,7 +593,9 @@ func readRejoined(dir string) (Rejoined, error) {
 	if len(workerC) != 1 {
 		return r, fmt.Errorf("worker-c.json has %d VMs, want 1", len(workerC))
 	}
-	r.WorkerC, r.Fenced, r.Quarantines = strings.ToLower(workerC[0].UUID), fence.Stopped, quarantines.Items
+	r.WorkerC, r.Fenced = strings.ToLower(workerC[0].UUID), fence.Stopped
+	r.ListErr = readList(filepath.Join(dir, "bq-end.json"), &quarantines)
+	r.Quarantines = quarantines.Items
 	for i, name := range []string{"transfer-before.txt", "transfer-after.txt"} {
 		if b, err = os.ReadFile(filepath.Join(dir, name)); err != nil {
 			return r, err
