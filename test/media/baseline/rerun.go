@@ -162,12 +162,13 @@ func result(js []judge.Judgment, k judge.Kind) (res judge.Result, seen bool) {
 // the oracle. A container that did not come up leaves a capture
 // incomplete, which is a premise not met: such a run is run again once.
 // A run over the load gate, held back by its netem gate, whose monitors
-// did not start or that stopped at a step before its call is also run
-// again once. A run blocked by maintenance or with a change of host
-// state goes on to the rules below. Any other reason, such as a missing
-// kernel module or a tainted kernel, leaves the run uncounted.
+// did not start, that stopped at a step before its call or with a capture
+// that cannot be read is also run again once. A run blocked by
+// maintenance or with a change of host state goes on to the rules below.
+// Any other reason, such as a missing kernel module or a tainted kernel,
+// leaves the run uncounted.
 func (a Action) environment(it Item, r RunResult, fails bool, done []runjson.RerunCategory) Action {
-	blocked, hostState, load, netem, stopped := false, false, false, false, false
+	blocked, hostState, load, netem, stopped, unread := false, false, false, false, false, false
 	for _, s := range r.NotCounted {
 		switch k := judge.KeyOf(s); {
 		case k.Category() == "maintenance":
@@ -180,6 +181,8 @@ func (a Action) environment(it Item, r RunResult, fails bool, done []runjson.Rer
 			netem = true
 		case k == judge.ExecutionNotStarted || k == judge.ObservationMonitorReady:
 			stopped = true
+		case k == judge.ObservationInput:
+			unread = true
 		case k != judge.ExecutionPremise:
 			// A tainted kernel, a change of bridge netfilter or another
 			// reason the run did not start.
@@ -199,6 +202,8 @@ func (a Action) environment(it Item, r RunResult, fails bool, done []runjson.Rer
 		return a.once(done, "environment", "held back by the netem gate")
 	case stopped:
 		return a.once(done, "environment", "stopped before its call")
+	case unread:
+		return a.once(done, "environment", "a capture could not be read")
 	case !it.Rerun.EnvOnly:
 		return a.with(Uncounted, "a run with a limit of one rerun does not count")
 	case fails:

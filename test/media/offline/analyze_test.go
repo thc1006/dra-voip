@@ -780,7 +780,7 @@ func TestAnalyzeNoCapture(t *testing.T) {
 		if res, err = Analyze(in); err != nil {
 			t.Fatal(err)
 		}
-		want := baseline.Uncounted
+		want := baseline.Rerun
 		if tc.direct {
 			want = baseline.Keep
 		}

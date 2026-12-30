@@ -272,6 +272,39 @@ func TestAnalyzeFiles(t *testing.T) {
 	}
 }
 
+// A run whose tap at Kamailio is empty is run again once: the length of
+// its call is not known, which is no reason of its own.
+func TestAnalyzeEmptyKamailioTap(t *testing.T) {
+	b, err := os.ReadFile("../runjson/testdata/g0b-baseline.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "run.json"), string(b))
+	writeFile(t, filepath.Join(dir, "lab", "verdict.json"), "{}")
+	writeCall(t, dir)
+	writeFile(t, filepath.Join(dir, "capture", "tap-lm-cp.pcap"), "")
+	r := readRun(t, dir)
+	for _, id := range []runjson.ID{"tap-lm-cp", "tap-lm-ua-2", "tap-lm-worker-a", "tap-lm-worker-b"} {
+		c, h := r.Captures[0], r.CaptureHealth[0]
+		c.ID, h.Capture = id, id
+		r.Captures, r.CaptureHealth = append(r.Captures, c), append(r.CaptureHealth, h)
+	}
+	writeRun(t, dir, r)
+	relist(t, dir)
+	o, _, err := oracle.Load("../oracle/testdata/oracle-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := Analyze(dir, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a := baseline.Next(baseline.Item{CaseID: "M20", Declared: "negative"}, res, nil); a.Decision != baseline.Rerun || a.Category != "environment" {
+		t.Errorf("not counted for %q, then %+v; want an environment rerun", res.NotCounted, a)
+	}
+}
+
 // A run that held does not in run.json once a later judgment ends in an
 // error, and does again after one that ends well.
 func TestAnalyzeAgain(t *testing.T) {

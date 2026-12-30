@@ -231,7 +231,7 @@ func Analyze(in Input) (Result, error) {
 	ps, missed := premises(in.Dir, r, uaHealth(r, sight), end, bye, checked)
 	s := baseline.Seen{Judgments: a.Judgments, Premises: ps, Missed: missed, Mix: mix}
 	o, why := baseline.Outcome(in.Item, s)
-	if in.Item.Declared == "fail" || !slices.ContainsFunc(a.Judgments, func(j judge.Judgment) bool { return j.Result == judge.Fail }) {
+	if !baseline.Overturned(in.Item, a.Judgments) {
 		for _, p := range pts {
 			if p.unread != nil {
 				o.NotCounted, o.Holds = append(o.NotCounted, runjson.Reason(judge.ObservationInput.Reason(p.unread.Error()))), false
