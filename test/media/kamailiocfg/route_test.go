@@ -1107,6 +1107,9 @@ func TestG2AnswerCopies(t *testing.T) {
 	if m := caller.next(t, "SIP/2.0 200"); !bytes.HasSuffix(m, []byte(relaySDP)) {
 		t.Errorf("the caller got\n%s\nwant the relay's SDP", m)
 	}
+	if log := k.settledLog("G2-DROP"); strings.Count(log, "2xx-copy-differs") != 2 || strings.Count(log, "\n") != 3 {
+		t.Errorf("want one G2-DROP for each of the three copies; Kamailio logged:\n%s", log)
+	}
 }
 
 // A 2xx without SDP whose Call-ID, CSeq and To tag have an answer is
@@ -1230,6 +1233,9 @@ func TestG2ReplyNoTransaction(t *testing.T) {
 		if bytes.HasPrefix(m, []byte("SIP/2.0 486 Busy Here")) {
 			break
 		}
+	}
+	if log := k.settledLog("G2-DROP"); strings.Count(log, "\n") != 3 {
+		t.Errorf("want one G2-DROP for each reply; Kamailio logged:\n%s", log)
 	}
 }
 
