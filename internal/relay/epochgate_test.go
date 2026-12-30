@@ -1734,11 +1734,103 @@ func TestEpochGateAdmissionClosed(t *testing.T) {
 	if reply := ask(t, k, g, string(encodeNG("k3", reinvite))); reply != "k3 "+ok {
 		t.Errorf("re-INVITE: reply %q", reply)
 	}
-	if sent := receive(t, got); !strings.Contains(sent, "5:offer") {
-		t.Errorf("backend got %q, want the re-INVITE's offer", sent)
+	for _, want := range []string{"5:query", "5:offer"} {
+		if sent := receive(t, got); !strings.Contains(sent, want) {
+			t.Errorf("backend got %q, want the re-INVITE's %s", sent, want)
+		}
 	}
 	if len(got) != 0 {
 		t.Errorf("backend also got %q", <-got)
+	}
+}
+
+// Once admission is closed, RTPengine gets an offer of a known call only if
+// a query finds the call, as it would make a new session otherwise. Answers
+// and deletes need no query, nor does an offer while admission is open.
+func TestEpochGateReofferAfterClose(t *testing.T) {
+	over := "d6:result2:ok3:sdp" + strconv.Itoa(maxReply) + ":" + strings.Repeat("x", maxReply) + "e"
+	answer := withKey(withKey(withKey(testOffer, "command", "answer"), "to-tag", "t1"), "dra-request-id", "r2")
+	reoffer := withKey(testOffer, "dra-request-id", "r3")
+	del := withKey(withKey(testOffer, "command", "delete"), "dra-request-id", "r4")
+	refused := refusal("k1", "admission closed: RTPengine has no such call")
+	for _, tc := range []struct {
+		name, sdp, query string // the first offer's SDP, the query's reply
+		open             bool
+		want             string // the reply to reoffer
+		sent             []string
+	}{
+		{"call up", "v=0\r\n", "d6:result2:oke", false, "k1 d6:result2:oke", []string{"offer", "answer", "query", "offer", "delete"}},
+		{"long reply", "v=0\r\n", over, false, "k1 d6:result2:oke", []string{"offer", "answer", "query", "offer", "delete"}},
+		{"query refused", "v=0\r\n", "d6:result5:error12:error-reason4:busye", false, "k1 d6:result2:oke", []string{"offer", "answer", "query", "offer", "delete"}},
+		{"dropped by RTPengine", "v=0\r\n", unknownCall, false, refused, []string{"offer", "answer", "query", "delete"}},
+		{"first offer refused", "refused", unknownCall, false, refused, []string{"offer", "answer", "query", "delete"}},
+		{"admission open", "v=0\r\n", unknownCall, true, "k1 d6:result2:oke", []string{"offer", "answer", "offer", "delete"}},
+	} {
+		g, k := udp(t), udp(t)
+		gateSide, backend := net.Pipe()
+		got := commandBackend(t, backend, map[string]string{"offer": "d6:result2:oke", "answer": "d6:result2:oke", "query": tc.query, "delete": "d6:result2:oke"})
+		eg := testEpochGate(t, gateSide)
+		go func() { _ = serveNG(g, eg.backend.log, eg.deadline, eg.handle) }()
+		ask(t, k, g, string(encodeNG("k1", withKey(testOffer, "sdp", tc.sdp))))
+		if !tc.open {
+			eg.closeAdmission()
+		}
+		ask(t, k, g, string(encodeNG("k1", answer)))
+		if reply := ask(t, k, g, string(encodeNG("k1", reoffer))); reply != tc.want {
+			t.Errorf("%s: reply %q, want %q", tc.name, reply, tc.want)
+		}
+		ask(t, k, g, string(encodeNG("k1", del)))
+		var sent []string
+		for len(got) > 0 {
+			d := <-got
+			sent = append(sent, value(d, "command"))
+			if call := value(d, "call-id"); call != "c1" {
+				t.Errorf("%s: %s of call %q, want c1", tc.name, value(d, "command"), call)
+			}
+		}
+		if !slices.Equal(sent, tc.sent) {
+			t.Errorf("%s: backend got %q, want %q", tc.name, sent, tc.sent)
+		}
+	}
+}
+
+// If the query before a later offer fails, the gate ends without the offer.
+func TestEpochGateReofferQueryFails(t *testing.T) {
+	gateSide, backend := net.Pipe()
+	eg := testEpochGate(t, gateSide)
+	eg.closed, eg.calls["c1"] = true, &callState{offered: true}
+	go func() {
+		_, _, _ = readNG(bufio.NewReader(backend))
+		_ = backend.Close()
+	}()
+	err := eg.handle(&ngRequest{v: testOffer, send: func(any) {}})
+	if !errors.Is(err, io.EOF) || !strings.HasPrefix(err.Error(), "query: ") || eg.sent != 1 {
+		t.Errorf("handle() = %v after %d requests, want the query's EOF after 1", err, eg.sent)
+	}
+}
+
+// Once admission is closed, an offer on a deleted via-branch is refused as before the close.
+func TestEpochGateReofferDeletedBranch(t *testing.T) {
+	gateSide, backend := net.Pipe()
+	commandBackend(t, backend, map[string]string{"offer": "d6:result2:oke", "answer": "d6:result2:oke", "query": "d6:result2:oke", "delete": "d6:result2:oke"})
+	eg := testEpochGate(t, gateSide)
+	offers, answer, bdel := forkRequests()
+	for _, req := range []dict{offers[0], offers[1], answer, bdel} {
+		if err := eg.handle(&ngRequest{v: req, send: func(any) {}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	eg.closeAdmission()
+	sent := eg.sent
+	branch := value(bdel, "via-branch")
+	again := withKey(withKey(offers[0], "via-branch", branch), "dra-request-id", "r9")
+	var reply any
+	if err := eg.handle(&ngRequest{v: again, send: func(v any) { reply = v }}); err != nil {
+		t.Fatal(err)
+	}
+	d, _ := reply.(dict)
+	if want := "offer for a via-branch already deleted"; value(d, "error-reason") != want || eg.sent != sent {
+		t.Errorf("reply %v after %d requests, want %q after none", reply, eg.sent-sent, want)
 	}
 }
 
