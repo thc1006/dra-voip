@@ -17,9 +17,11 @@ limitations under the License.
 package executor
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -64,6 +66,12 @@ func applier(t *testing.T) (*Executor, *fakeCtl, *fakeAPI) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = e.Close() })
+	e.ping = func(_ context.Context, member string) error {
+		if ctl.down[member] {
+			return os.ErrDeadlineExceeded
+		}
+		return nil
+	}
 	e.connect = func(member string) error {
 		if ctl.cut[member] {
 			return unix.ENETUNREACH
