@@ -269,16 +269,32 @@ func lossless(kind string, call runjson.Run) g1.Observation {
 	return g1.NewObservation(kind, append(fails, f...), append(voids, v...))
 }
 
-// LastCall judges d08-call-after: the call through relay-b on relay-a's
-// block passed as lossless asks, or, when relay-c had one beside it, neither
-// of the two, whose run has no smoke checks, lost RTP.
-func LastCall(call runjson.Run) g1.Observation {
+// LastCall judges d08-call-after: the call in dir through relay-b on
+// relay-a's block, and the one beside it when relay-c had one, passed as
+// lossless asks. A run on the lab whose g0run did not exit 0 leaves it void.
+func LastCall(dir string) g1.Observation {
 	const kind = "d08-call-after"
-	if call.CaseID != "crosstalk" {
-		return lossless(kind, call)
+	run := callRun(filepath.Join(dir, "run.json"))
+	calls := []runjson.Run{run}
+	var fails, voids []string
+	if run.CaseID == "crosstalk" {
+		// Without its calls, run.json still shows the packets they lost.
+		fails, voids = lostPackets(run, 4)
+		calls, _ = splitCalls(dir, run)
 	}
-	fails, voids := lostPackets(call, 4)
-	return g1.NewObservation(kind, fails, voids)
+	if run.Environment == "g0b" {
+		exit, err := os.ReadFile(dir + ".exit")
+		if err != nil {
+			voids = append(voids, err.Error())
+		} else if s := strings.TrimSpace(string(exit)); s != "0" {
+			voids = append(voids, fmt.Sprintf("g0run exited %q, not 0", s))
+		}
+	}
+	o := g1.NewObservation(kind, fails, voids)
+	for _, call := range calls {
+		o = worse(o, lossless(kind, call))
+	}
+	return o
 }
 
 // lostPackets says which of call's n directions lost RTP end to end, and
@@ -417,7 +433,7 @@ func D08(dir string) ([]g1.Observation, error) {
 	} else {
 		obs = r.judge(dir, unread)
 	}
-	obs = append(obs, LastCall(callRun(filepath.Join(dir, "call-b", "run.json"))))
+	obs = append(obs, LastCall(filepath.Join(dir, "call-b")))
 	obs[0] = besideFail(obs[0], "d08-during-call", obs[1:])
 	return obs, nil
 }
@@ -451,16 +467,23 @@ func (r Replacement) judge(dir string, unread g1.Unread) []g1.Observation {
 func (r Replacement) split(dir string) (a, c Replacement, err error) {
 	a, c = r, r
 	c.Relay = "relay-c"
+	calls, err := splitCalls(dir, r.Call)
+	a.Call, c.Call = calls[0], calls[1]
+	return a, c, err
+}
+
+// splitCalls returns the two calls of run, which is in dir, or two calls
+// whose evidence cannot be used and the error.
+func splitCalls(dir string, run runjson.Run) ([]runjson.Run, error) {
 	call, err := g0a.ReadCall(dir)
 	var calls []runjson.Run
 	if err == nil {
-		calls, err = twoCalls(dir, r.Call, call.Duration)
+		calls, err = twoCalls(dir, run, call.Duration)
 	}
 	if err != nil {
 		calls = slices.Repeat([]runjson.Run{{Smoke: []runjson.SmokeCheck{{Name: "run", Error: err.Error()}}}}, 2)
 	}
-	a.Call, c.Call = calls[0], calls[1]
-	return a, c, err
+	return calls, err
 }
 
 // worse is the worse of a and b, two observations of one kind, with the
