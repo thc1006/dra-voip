@@ -165,6 +165,7 @@ const ng13Length = 30 * time.Second
 // the call and its media stay, and no session timer appears. notes are
 // what the case records and does not judge.
 func NG13(r Run) (obs []g1.Observation, notes []string) {
+	recorded := r
 	r = r.untilStop(ng13Length)
 	t0, cs, c := r.setUp(ng13Length)
 	t := r.Topology
@@ -182,7 +183,7 @@ func NG13(r Run) (obs []g1.Observation, notes []string) {
 			sip = append(sip, why)
 		}
 	}
-	sip = append(sip, r.byeKept(c)...)
+	sip = append(sip, recorded.byeKept(c)...)
 	sip = slices.Concat(sip, passedOn(r.Bridge, kam, bSIP, c.ID, cs), timerFree(r.Bridge, c.ID))
 	lost := c.Lost
 	if _, ok := firstSIP(r.Bridge, aSIP, kam, c.ID, func(m sipmsg.Message) bool { return m.IsRequest && m.Method == "BYE" }); !ok {

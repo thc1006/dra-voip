@@ -134,6 +134,16 @@ func TestStopped(t *testing.T) {
 	unanswered := rings
 	unanswered.A.SIP, unanswered.Bridge = rings.A.SIP[:2], without(rings, "CANCEL ").Bridge
 	unanswered.A.Exit, unanswered.B.Exit = "1", "0"
+	// keptCut is cut with ua-a's BYE kept too, and a capture until 17 s.
+	keptCut := cut
+	drop(&keptCut, func(u capture.UDP) bool { return u.Dst == uaBSIP && bytes.HasPrefix(u.Payload, []byte("BYE ")) })
+	keptCut.B.SIP = byeLost(cut, "ua-b").B.SIP
+	keptCut.Bridge = append(keptCut.Bridge, capture.UDP{At: t0.Add(17 * time.Second), Src: c.Legs.Callee.RTP, Dst: c.Legs.RelayForCallee.RTP})
+	crossed := keptCut
+	crossed.Bridge = append(slices.Clone(keptCut.Bridge), sipDatagram(0, uaBSIP, kamSIP, bye, "1 BYE", ""))
+	last = len(crossed.Bridge) - 1
+	crossed.Bridge[last].At = t0.Add(15 * time.Second)
+	crossed.Bridge[last].Payload = bytes.Replace(crossed.Bridge[last].Payload, []byte("m13"), []byte(c.ID), 1)
 	apart := cut
 	apart.Clock = 20 * time.Millisecond
 	apart.B.SIP = slices.Clone(cut.B.SIP)
@@ -201,6 +211,8 @@ func TestStopped(t *testing.T) {
 		{"a 500 to re-INVITE 2, ua-a stopped after 15 s", wrong, "ua-a", 15 * time.Second, "fail void void holds", "fail holds fail holds"},
 		{"a BYE after 15 s, ua-a stopped after 16 s", cut, "ua-a", 16 * time.Second, "fail holds void holds", "fail holds fail holds"},
 		{"no BYE to ua-b, which was stopped at 180 s", kept, "ua-b", 180 * time.Second, "fail holds holds holds", "fail holds holds holds"},
+		{"ua-a stopped after 15 s, no BYE to ua-b", keptCut, "ua-a", 15 * time.Second, "fail void void holds", "fail holds fail holds"},
+		{"the same, which had sent one", crossed, "ua-a", 15 * time.Second, "void void void holds", "fail holds fail holds"},
 		{"no INVITE to ua-b, which was stopped at 180 s", unanswered, "ua-b", 180 * time.Second, "void void void fail", "void void void fail"},
 		{"ua-a stopped after 15 s, ua-b's clock 15 ms behind", apart, "ua-a", 15 * time.Second, "void void void holds", "fail holds fail holds"},
 		{"ua-a stopped after 15 s, clocks without a bound", unclocked, "ua-a", 15 * time.Second, "void void void holds", "fail holds fail holds"},
