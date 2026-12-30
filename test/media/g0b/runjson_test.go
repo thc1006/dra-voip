@@ -1538,7 +1538,7 @@ func TestEvidenceFormal(t *testing.T) {
 // On the G2 path the chart's Kamailio checks and gives the g2.cfg it runs.
 func TestRecordBuildG2(t *testing.T) {
 	rc := RunContext{RunID: "20261207T120000Z-ab12", Dir: t.TempDir()}
-	var cfgErr error
+	var cfgErr, setsErr error
 	f := newLabFake(t)
 	f.answer = func(where string, argv []string) (string, error, bool) {
 		switch cmd := strings.Join(argv, " "); {
@@ -1549,7 +1549,7 @@ func TestRecordBuildG2(t *testing.T) {
 		case where == "cp" && strings.HasSuffix(cmd, "exec -n kamailio deploy/kamailio -c kamailio -- cat /cfg/g2.cfg"):
 			return "#!KAMAILIO g2\n", cfgErr, true
 		case where == "cp" && strings.HasSuffix(cmd, "get setauthorities -o json"):
-			return `{"items": []}`, nil, true
+			return `{"items": []}`, setsErr, true
 		case where != "" && (strings.HasPrefix(cmd, "sudo -n sha256sum --") || cmd == "sudo -n containerd config dump"):
 			return "", nil, true
 		}
@@ -1585,6 +1585,11 @@ func TestRecordBuildG2(t *testing.T) {
 	if got, ok, err := runTopology(rc.Dir); !ok || err != nil || got.Sets["ua-a"] != 9 {
 		t.Errorf("pick kept %v: sets %v, %v; want ua-a in set 9", ok, got.Sets, err)
 	}
+	setsErr = errors.New("no API server")
+	if err := (labOps{d}).recordBuild(context.Background(), rc, true); !errors.Is(err, setsErr) {
+		t.Errorf("recordBuild() without the SetAuthorities = %v, want %v", err, setsErr)
+	}
+	setsErr = nil
 	own := filepath.Join(rc.Dir, ownTopologyFile)
 	// A run whose g2.cfg cannot be read is still known as a G2 run.
 	cfgErr = errors.New("no Pod")
