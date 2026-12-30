@@ -35,9 +35,13 @@ import (
 // most once in an incarnation, as for a Kamailio that started before its
 // database.
 func (e *Executor) loadSet(ctx context.Context, r Record, s v1alpha1.SetAuthoritySpec) error {
-	notShown := e.shown(ctx, s)
-	if !errors.Is(notShown, errRefused) {
-		return notShown
+	nodes, err := e.show(ctx)
+	if err != nil {
+		return err
+	}
+	notShown := shown(nodes, s)
+	if notShown == nil {
+		return nil
 	}
 	l, err := e.kube.SetAuthorities.List(ctx, metav1.ListOptions{})
 	if err != nil {
@@ -54,11 +58,22 @@ func (e *Executor) loadSet(ctx context.Context, r Record, s v1alpha1.SetAuthorit
 	if !written && e.loaded == r.Incarnation {
 		return notShown
 	}
-	if _, err := e.ctl.Call(ctx, "rtpengine.reload"); err != nil {
+	if err := e.reload(ctx, r); err != nil {
 		return err
 	}
-	e.loaded = r.Incarnation
-	return e.shown(ctx, s)
+	if nodes, err = e.show(ctx); err != nil {
+		return err
+	}
+	return shown(nodes, s)
+}
+
+// reload makes Kamailio of incarnation r.Incarnation load the set database.
+func (e *Executor) reload(ctx context.Context, r Record) error {
+	_, err := e.ctl.Call(ctx, "rtpengine.reload")
+	if err == nil {
+		e.loaded = r.Incarnation
+	}
+	return err
 }
 
 // writeRows adds to old, the rows of the set database, the one of each
@@ -174,10 +189,7 @@ func (e *Executor) dropRows(ctx context.Context, r Record, missed map[Row]bool, 
 	if err != nil {
 		return false, errors.Join(stays, err)
 	}
-	if _, err = e.ctl.Call(ctx, "rtpengine.reload"); err == nil {
-		e.loaded = r.Incarnation
-	}
-	return true, errors.Join(stays, err)
+	return true, errors.Join(stays, e.reload(ctx, r))
 }
 
 // unlistedSets returns the available sets that no SetAuthority has, for the
@@ -320,13 +332,9 @@ func (e *Executor) show(ctx context.Context) ([]node, error) {
 	return nodes, nil
 }
 
-// shown checks that rtpengine.show all lists one node of set s.SetID, its
-// member, disabled for good when s retires the set.
-func (e *Executor) shown(ctx context.Context, s v1alpha1.SetAuthoritySpec) error {
-	nodes, err := e.show(ctx)
-	if err != nil {
-		return err
-	}
+// shown checks that nodes, which rtpengine.show all lists, have one node of
+// set s.SetID, its member, disabled for good when s retires the set.
+func shown(nodes []node, s v1alpha1.SetAuthoritySpec) error {
 	var got []Row
 	for _, n := range nodes {
 		if n.SetID == s.SetID {
