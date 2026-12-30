@@ -702,9 +702,11 @@ Pod's UID first; once the Pod is gone, `kubectl get relaydrain <request> -o yaml
 the name that `dra-voip-plan drain` printed, shows them.
 A request for one relay looks only at the RelayEpoch on the node of the relay's Pod. The Pod
 has to be there when voip-controller accepts the request: if it is gone by then, the request
-is refused with the reason `TargetGone`. To drain a relay whose Pod is gone, ask to drain its
-node, which drains every relay on it. An accepted request goes on after its Pod is gone, once
-the node is recorded.
+is refused with the reason `TargetGone`. While the relay has no RelayEpoch yet, `Accepted` is
+`False` with the reason `NoRelayEpoch`, and the drain begins once there is one. A refused
+request stays refused: delete it with `kubectl delete relaydrain <request>` before you ask
+again. To drain a relay whose Pod is gone, ask to drain its node, which drains every relay on
+it. An accepted request goes on after its Pod is gone, once the node is recorded.
 The relay drained only when `Completed` is `True`. If `Completed` is `Unknown` with the reason
 `RelayNodeUnknown`, the Pod went before its node was recorded: check the calls on the node it
 ran on, then ask to drain that node, which drains every relay on it.
