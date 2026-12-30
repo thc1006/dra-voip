@@ -104,6 +104,7 @@ type epochGate struct {
 	mu              sync.Mutex    // the serialization point: a request, or a step of the drain
 	closed          bool          // admission
 	sealed          bool          // the journal, after the drain's barrier
+	ended           error         // of the request that ended the gate
 	full            chan struct{} // closed when the journal had no room for a call
 	claim           string
 	epoch           ids.EpochID
@@ -202,6 +203,7 @@ func (g *epochGate) handle(req *ngRequest) (err error) {
 	defer func() {
 		if err != nil && !errors.Is(err, errOverRequest) {
 			err = errors.Join(err, g.journal.Sync())
+			g.ended = err
 		}
 	}()
 	cmd, id, d, err := g.check(req.v)
@@ -527,10 +529,14 @@ func (g *epochGate) barrier(limit int64) (string, bool, error) {
 
 // drained checks the barrier and, once it holds, seals the journal in
 // the same step at the serialization point (design L545). It returns the
-// seal and RTPengine's answer to the barrier's list.
+// seal and RTPengine's answer to the barrier's list. A gate that a request
+// ended is not drained, though the drain may get the lock after it.
 func (g *epochGate) drained(limit int64) (journal.Record, string, bool, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if g.ended != nil {
+		return journal.Record{}, "", false, fmt.Errorf("the gate has ended: %w", g.ended)
+	}
 	if err := g.sendHeld(); err != nil {
 		return journal.Record{}, "", false, err
 	}

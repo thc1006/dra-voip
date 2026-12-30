@@ -2664,6 +2664,32 @@ func TestEpochGateSeal(t *testing.T) {
 	}
 }
 
+// A gate that a request ended does not seal its journal, so that the
+// termination can still go there. One that only refused a request does.
+func TestEpochGateDrainedAfterEnd(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		req  dict
+		ends bool
+	}{
+		{"query of a call never seen", withKey(testOffer, "command", "query"), true},
+		{"request too long", withKey(testOffer, "sdp", strings.Repeat("x", maxRequest)), false},
+	} {
+		gateSide, backend := net.Pipe()
+		commandBackend(t, backend, map[string]string{"list": emptyList})
+		eg := testEpochGate(t, gateSide)
+		cause := eg.handle(&ngRequest{v: tc.req, send: func(any) {}})
+		if cause == nil {
+			t.Fatalf("%s: handle returned no error", tc.name)
+		}
+		eg.closeAdmission()
+		_, _, ok, err := eg.drained(129)
+		if ok == tc.ends || errors.Is(err, cause) != tc.ends {
+			t.Errorf("%s: drained: %v, %v after %v; want sealed %v", tc.name, ok, err, cause, !tc.ends)
+		}
+	}
+}
+
 // The gate writes the termination at its serialization point, but not
 // after the seal.
 func TestEpochGateTerminate(t *testing.T) {
