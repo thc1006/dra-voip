@@ -230,7 +230,8 @@ SH
 # with NO_DELETE only that of another call. It sets its own SIGINT handler,
 # as tcpdump does: bash cannot trap a signal that a background job ignores
 # from its start. The NG capture ignores SIGINT with TCPDUMP_STUCK, and the
-# bridge's exits with TCPDUMP_EXIT.
+# bridge's exits with TCPDUMP_EXIT, or after its first counts with
+# TCPDUMP_SHORT.
 cat >"$T/bin/tcpdump" <<'PY'
 #!/usr/bin/env python3
 import os, signal, sys, time
@@ -250,6 +251,8 @@ log("tcpdump " + " ".join(sys.argv[1:]))
 # nothing else write to it, or before the exit of TCPDUMP_GONE.
 def counts(*_):
     os.write(2, b"tcpdump: 0 packets captured, 3 packets received by filter, 0 packets dropped by kernel\n")
+    if os.environ.get("TCPDUMP_SHORT") and "10.89.0.221" in sys.argv[-1] and sys.argv[2] != "eth0":
+        os._exit(0)
 signal.signal(signal.SIGUSR1, signal.SIG_IGN if os.environ.get("TCPDUMP_GONE") else counts)
 signal.signal(signal.SIGINT, signal.SIG_IGN if ng and os.environ.get("TCPDUMP_STUCK") else stop)
 if ng:
@@ -755,6 +758,13 @@ drive m13-slow-refusal TCPDUMP_STUCK=1
 if ((rc != 1)) || [[ -e $T/out/capture/ng.pcap || ! -e $T/out/capture/bridge.pcap ]] || kill -0 "$(cat "$T/pid")" 2>/dev/null ||
   ! grep -q "the ng capture's tcpdump exited with 137" "$T/out/steps.txt"; then
   fail "a stuck tcpdump: exit $rc, $(ls "$T/out/capture"), $(cat "$T/out/steps.txt")"
+fi
+
+# So does one that exits with 0 before the captures stop.
+drive m13-refuse TCPDUMP_SHORT=1
+if ((rc != 1)) || [[ -e $T/out/capture/bridge.pcap || ! -e $T/out/capture/bridge.pcap.part || ! -e $T/out/capture/ng.pcap ]] ||
+  ! grep -q "the bridge capture's tcpdump exited with 0 before it was stopped" "$T/out/steps.txt"; then
+  fail "a short capture: exit $rc, $(ls "$T/out/capture"), $(cat "$T/out/steps.txt")"
 fi
 
 # tcpdump takes an empty filter as every packet.
