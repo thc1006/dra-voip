@@ -215,6 +215,16 @@ placed() {
   fail "$2 has no device and node within 180 s"
 }
 
+# two_processes LOG...: the events in LOGs are from two processes of
+# dra-voip-node in one boot.
+two_processes() {
+  cat "$@" | sed -n 's/^dravoip-event //p' |
+    jq -s -e 'all(.[]; .bootID != null) and ([.[].bootID] | unique | length) == 1 and ([.[].process] | unique | length) == 2' >/dev/null
+}
+
+# A test that sources this file gets the functions above and no run.
+[[ ${BASH_SOURCE[0]} == "$0" ]] || return 0
+
 : >"$out/marks.tsv"
 up
 echo "$variant" >"$out/variant"
@@ -300,8 +310,7 @@ heard "$out/call-b/run.json" || fail "packets of the call through relay-b were l
 step "the summary"
 node_logs
 if replaces; then
-  cat "$out/summary/node-$worker-old.log" "$out/summary/node-$worker.log" | sed -n 's/^dravoip-event //p' |
-    jq -s -e 'all(.[]; .bootID != null) and ([.[].bootID] | unique | length) == 1 and ([.[].process] | unique | length) == 2' >/dev/null ||
+  two_processes "$out/summary/node-$worker-old.log" "$out/summary/node-$worker.log" ||
     fail "dra-voip-node on $worker did not run as two processes of one boot"
 fi
 freed_first "$device" relay-b "$(jq -r .metadata.uid <<<"$claimb")"
