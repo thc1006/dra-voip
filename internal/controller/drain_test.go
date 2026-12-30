@@ -1101,6 +1101,9 @@ func TestDrainDeadlineReached(t *testing.T) {
 			if got := strings.Contains(conditions(reqs), "DeadlineReached=True DeadlinePassed"); got != c.want {
 				t.Errorf("%v on, the deadline at 1h: conditions %q, want DeadlineReached %t", c.at, conditions(reqs), c.want)
 			}
+			if got := len(*events) == 1; got != c.want {
+				t.Errorf("%v on, the deadline at 1h: Events %q, want one %t", c.at, *events, c.want)
+			}
 		}
 		// A spec edit changes the condition's generation only.
 		reqs.items[0].Spec.Force = true
