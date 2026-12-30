@@ -32,6 +32,9 @@ import (
 // Executor holds the executor's flock on its directory, so that one
 // executor at a time writes the record there and talks to Kamailio.
 type Executor struct {
+	// UAList is the file of Kamailio's UA list; empty, Run reloads none.
+	UAList string
+
 	// mu runs Fence, Apply, Reopen, Recover, Reenable and Witness one at a
 	// time: an apply that read an older term must not write Kamailio after
 	// a fence.
@@ -110,6 +113,7 @@ type Executor struct {
 	unlisted map[Row]bool
 	// refused is the reason of each record's last refusal Warning.
 	refused map[string]string
+	uas     uaList
 	// snapped is when Snapshot last tried a count, and snapErr its error.
 	snapped time.Time
 	snapErr error
