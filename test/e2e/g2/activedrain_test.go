@@ -224,9 +224,12 @@ func TestActiveDrain(t *testing.T) {
 			t.Parallel()
 			r := passingDrain()
 			tc.change(&r)
-			err := ActiveDrain(r.write(t))
+			err, void := ActiveDrain(r.write(t))
 			if len(tc.want) == 0 && err != nil {
 				t.Fatalf("ActiveDrain() = %v, want nil", err)
+			}
+			if void != nil {
+				t.Errorf("ActiveDrain() void for %v, want nil", void)
 			}
 			for _, w := range tc.want {
 				if err == nil || !strings.Contains(err.Error(), w) {
@@ -244,7 +247,7 @@ func TestActiveDrainCutJournal(t *testing.T) {
 		if err := os.Truncate(filepath.Join(dir, name), 1<<16); err != nil {
 			t.Fatal(err)
 		}
-		if err := ActiveDrain(dir); err == nil || !strings.Contains(err.Error(), "setup: "+name+" has 65536 of ") {
+		if err, _ := ActiveDrain(dir); err == nil || !strings.Contains(err.Error(), "setup: "+name+" has 65536 of ") {
 			t.Errorf("ActiveDrain() with %s cut = %v, want a setup error", name, err)
 		}
 	}
@@ -310,6 +313,51 @@ func TestActiveDrainKeepsJournal(t *testing.T) {
 	for name, want := range map[string]string{"ng.journal": "journal 1\n", "ng-other.journal": "journal 2\n"} {
 		if b, err := os.ReadFile(filepath.Join(out, name)); err != nil || string(b) != want {
 			t.Errorf("%s: %q, %v, want %q", name, b, err, want)
+		}
+	}
+}
+
+// A watch that breaks before the relay's end voids the run. It hides no end
+// that the RelayEpoch lacks and no quarantine that it has seen.
+func TestActiveDrainCutWatch(t *testing.T) {
+	for _, tc := range []struct {
+		name, end, fail string
+		phases          []string
+	}{
+		{"cut", "PlannedEnd", "", []string{"Registrable", "Draining", "DrainComplete"}},
+		{"empty", "PlannedEnd", "", nil},
+		{"cut, unplanned end", "UnplannedEnd", `for "UnplannedEnd", want Ended for PlannedEnd`, []string{"Registrable", "Draining"}},
+		{"cut at a quarantine", "PlannedEnd", "RelayEpoch re-1 was in phase Quarantined", []string{"Registrable", "Draining", "Quarantined"}},
+	} {
+		r := passingDrain()
+		r.watch = watchOf(tc.phases...)
+		a := r.files["relayepoch.json"].(v1alpha1.RelayEpoch)
+		a.Status.Node.EndReason = tc.end
+		r.files["relayepoch.json"] = a
+		fail, void := ActiveDrain(r.write(t))
+		if void == nil || !strings.Contains(void.Error(), "want Ended last") {
+			t.Errorf("%s: void for %v, want the watch without Ended", tc.name, void)
+		}
+		if (fail != nil) != (tc.fail != "") || fail != nil && !strings.Contains(fail.Error(), tc.fail) {
+			t.Errorf("%s: failed for %v, want %q", tc.name, fail, tc.fail)
+		}
+	}
+}
+
+// So does a log of the relay that ends before its drain complete.
+func TestActiveDrainCutRelayLog(t *testing.T) {
+	for _, end := range []string{"PlannedEnd", "UnplannedEnd"} {
+		r := passingDrain()
+		a := r.files["relayepoch.json"].(v1alpha1.RelayEpoch)
+		a.Status.Node.EndReason = end
+		r.files["relayepoch.json"] = a
+		dir := r.write(t)
+		if err := os.WriteFile(filepath.Join(dir, "summary", "relay-drained.log"), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		fail, void := ActiveDrain(dir)
+		if void == nil || !strings.Contains(void.Error(), "no drain complete of epoch e1") || (fail != nil) != (end == "UnplannedEnd") {
+			t.Errorf("%s: ActiveDrain() = %v, %v, want void for the relay's log", end, fail, void)
 		}
 	}
 }
