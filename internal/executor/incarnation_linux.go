@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -121,7 +122,7 @@ func (e *Executor) Reopen(ctx context.Context) error {
 		return err
 	}
 	if !r.Closed && !e.unread {
-		if _, marked, err := e.get(ctx, "tok", "unread"); err != nil || !marked {
+		if mark, err := e.readUnread(ctx); err != nil || !strings.HasPrefix(mark, unreadOpen) {
 			return err
 		}
 	}

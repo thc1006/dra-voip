@@ -935,8 +935,10 @@ The ControlTerm is the chart's `kamailio.controlTerm`, `kamailio-0` by default.
 The executor also closes Kamailio when it cannot read the file of its local record. The
 reason then starts with `the local record cannot be read`, and the `RecordUnread` Event and
 the executor's log have the error. The executor tries the file again every second and opens
-Kamailio once it can read it, without a recovery request. Do not remove the file: the
-record is lost then.
+Kamailio once it can read it, without a recovery request. If the ControlTerm's term went
+below the committed one in that time, the reason then says so, and the steps below apply.
+If the file can be read and Kamailio stays closed, restart Kamailio's container. Do not
+remove the file: the record is lost then.
 
 After a restart of Kamailio in the first case, restart voip-controller too, as in step 2:
 the executor waits for a higher term, and voip-controller raises the term only when it
