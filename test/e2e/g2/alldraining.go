@@ -33,31 +33,34 @@ import (
 // DrainingCall is the call of all-draining, up while every relay drains.
 var DrainingCall = g0a.Call{Caller: "ua-a", Callee: "ua-b", Duration: 90 * time.Second}
 
-// AllDraining judges all-draining: after the relay with the call and the
-// idle one in other both went to Draining, each INVITE of the probe got 503
-// No Relay until one got through to the relay in new. Neither draining relay
-// got an offer: its journal has no call that ng-before.journal lacks, and its
-// log no refusal. The call kept its media, and both drains ended as planned.
-func AllDraining(dir string) error {
-	const name = "all-draining"
+// AllDraining judges all-draining, in which one of the two relays is idle.
+func AllDraining(dir string) error { return noneLeft(dir, "all-draining") }
+
+// noneLeft judges the drain of both relays of case name: after the relay with
+// DrainingCall and the one in other both went to Draining, each INVITE of the
+// probe got 503 No Relay until one got through to the relay in new. Neither
+// draining relay got an offer: its journal has no call that ng-before.journal
+// lacks, and its log no refusal. The call kept its media, and both drains
+// ended as planned.
+func noneLeft(dir, name string) error {
 	c, err := readCarrier(dir, name)
-	idle, ierr := readCarrier(dir, name+"/other")
+	other, oerr := readCarrier(dir, name+"/other")
 	next, nerr := readCarrier(dir, name+"/new")
 	probe, perr := os.ReadFile(filepath.Join(dir, name, "probe.jsonl"))
 	busy0, berr := WholeJournal(filepath.Join(dir, name, "ng-before.journal"))
-	idle0, oerr := WholeJournal(filepath.Join(dir, name, "other", "ng-before.journal"))
-	if err := errors.Join(err, ierr, nerr, perr, berr, oerr); err != nil {
+	other0, jerr := WholeJournal(filepath.Join(dir, name, "other", "ng-before.journal"))
+	if err := errors.Join(err, oerr, nerr, perr, berr, jerr); err != nil {
 		return fmt.Errorf("setup: %w", err)
 	}
 	call := filepath.Join(dir, name, "call")
 	caller, _, _, err := c.carried(call, DrainingCall)
 	first, silent, _, refused := readProbe(probe, "No Relay")
-	errs := []error{err, refused, Heard(call, topology.G0a(), DrainingCall), c.drained(dir, name), idle.drained(dir, name+"/other"),
+	errs := []error{err, refused, Heard(call, topology.G0a(), DrainingCall), c.drained(dir, name), other.drained(dir, name+"/other"),
 		refusedOffer(dir, name), refusedOffer(dir, name+"/other")}
 	if silent > 0 {
 		errs = append(errs, fmt.Errorf("%d INVITEs before the one sent at %s got no answer", silent, first.Sent.Format("15:04:05.000")))
 	}
-	if err := errors.Join(Only(c.journal, callIDs(busy0)...), Only(idle.journal, callIDs(idle0)...)); err != nil {
+	if err := errors.Join(Only(c.journal, callIDs(busy0)...), Only(other.journal, callIDs(other0)...)); err != nil {
 		errs = append(errs, fmt.Errorf("a draining relay: %w", err))
 	}
 	if !slices.ContainsFunc(next.journal, func(r journal.Record) bool {
@@ -66,8 +69,8 @@ func AllDraining(dir string) error {
 		errs = append(errs, errors.New("the new relay took no offer of the probe"))
 	}
 	d, ok := wentTo(c.record, c.epoch, "Draining")
-	both, iok := wentTo(idle.record, idle.epoch, "Draining")
-	if !ok || !iok {
+	both, otherOK := wentTo(other.record, other.epoch, "Draining")
+	if !ok || !otherOK {
 		return errors.Join(append(errs, errors.New("a relay never went to Draining"))...)
 	}
 	if d.After(both) {
