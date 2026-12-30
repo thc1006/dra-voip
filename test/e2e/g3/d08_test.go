@@ -19,6 +19,7 @@ package g3
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/netip"
@@ -35,6 +36,7 @@ import (
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/capture/pcaptest"
+	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/topology"
@@ -793,6 +795,94 @@ func cancelTry(t *testing.T, dir string) {
 	pcaptest.WriteUDP(t, pcap, udps)
 }
 
+// writeLastCalls makes the last call in dir, call, a lab run of two calls,
+// the second of which lost packets.
+func writeLastCalls(t *testing.T, dir string, call runjson.Run, lost int) {
+	t.Helper()
+	b := filepath.Join(dir, "call-b")
+	file := filepath.Join(b, "run.json")
+	call.Environment = "g0b"
+	keptFiles(t, dir, map[string]string{"call-b.exit": "0\n", "call-b/run.json": string(wholeRun(t, call)),
+		"call-b/call.json": `{"caller": "ua-a", "callee": "ua-b", "duration": "1m20s"}`})
+	whole := callRun(file)
+	writeTwoCalls(t, b, 1001, [2]int64{1060, 1060}, func(r *runjson.Run, v *lab.FinalVerdict, _ *topology.Topology) {
+		r.Directions[3].Loss.EndToEnd.Lost, v.RunID = lost, string(whole.RunID)
+	})
+	writeWholeCalls(t, file, whole, "holds")
+}
+
+// A last call on the lab holds only when g0run exited 0, its verdict is ok
+// and no check of either call failed.
+func TestD08LastCallLab(t *testing.T) {
+	notOK := func(part int, why string) func(*testing.T, string) {
+		return func(t *testing.T, dir string) {
+			file := filepath.Join(dir, "call-b", "lab", "verdict.json")
+			var v lab.FinalVerdict
+			if err := readJSON(file, &v); err != nil {
+				t.Fatal(err)
+			}
+			v.OK, v.Parts[part] = false, lab.VerdictPart{Name: lab.VerdictParts[part], Reasons: []string{why}}
+			b, err := json.Marshal(v)
+			if err != nil {
+				t.Fatal(err)
+			}
+			keptFiles(t, dir, map[string]string{"call-b/lab/verdict.json": string(b)})
+		}
+	}
+	remove := func(name string) func(*testing.T, string) {
+		return func(t *testing.T, dir string) {
+			if err := os.Remove(filepath.Join(dir, name)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	check := func(name string) func(*testing.T, string) {
+		return func(*testing.T, string) {
+			analyzeCalls = func(_ string, _ topology.Topology, c, _ g0a.Call) []g0a.Check {
+				if c.Caller == "ua-a" {
+					return nil
+				}
+				return []g0a.Check{{Name: name, Err: errors.New("bad")}}
+			}
+		}
+	}
+	for _, tc := range []struct {
+		name   string
+		lost   int
+		change func(t *testing.T, dir string)
+		want   string
+		why    string // in a reason
+	}{
+		{"good", 0, func(*testing.T, string) {}, "PASS", ""},
+		{"g0run exited 1", 0, func(t *testing.T, dir string) { keptFiles(t, dir, map[string]string{"call-b.exit": "1\n"}) }, "INVALID", `g0run exited "1", not 0`},
+		{"no exit status", 0, remove("call-b.exit"), "INVALID", "call-b.exit"},
+		{"no exit status, a packet lost", 1, remove("call-b.exit"), "FAIL", "lost 1 of 3000 packets"},
+		{"no verdict", 0, remove("call-b/lab/verdict.json"), "INVALID", "verdict.json"},
+		{"no topology, a packet lost", 1, remove("call-b/topology.json"), "FAIL", "lost 1 of 3000 packets"},
+		{"a step of the run failed", 0, notOK(1, "execution/call: ua-c ended early"), "INVALID", "ua-c ended early"},
+		{"the clocks were not judged", 0, notOK(2, "observation-requirement/probe-coverage: cp"), "INVALID", "probe-coverage"},
+		{"ua-c heard the other call", 0, check("ua-c crosstalk"), "FAIL", "ua-c crosstalk"},
+		{"ua-d did not hear ua-c", 0, check("ua-d tone"), "FAIL", "ua-d tone"},
+		{"ua-c ended early", 0, check("ua-c pjsua exit"), "INVALID", "ua-c pjsua exit"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := writeD08(t, replacement(), "demo: done\n")
+			writeLastCalls(t, dir, replacement().Call, tc.lost)
+			tc.change(t, dir)
+			if obs, err := D08(dir); err != nil || verdict(obs) != tc.want || !strings.Contains(fmt.Sprint(obs), tc.why) {
+				t.Errorf("D08() = %s %+v, %v, want %s for %q", verdict(obs), obs, err, tc.want, tc.why)
+			}
+		})
+	}
+	dir := writeD08(t, replacement(), "demo: done\n")
+	call := replacement().Call
+	call.Environment = "g0b"
+	keptFiles(t, dir, map[string]string{"call-b/run.json": string(wholeRun(t, call)), "call-b.exit": "1\n"})
+	if obs, err := D08(dir); err != nil || verdict(obs) != "INVALID" {
+		t.Errorf("D08() with one last call whose g0run exited 1 = %s %+v, %v, want INVALID", verdict(obs), obs, err)
+	}
+}
+
 // The call through relay-b, alone or beside one through relay-c, fails for a
 // packet it lost, unless the bridge capture is not whole.
 func TestD08LastCall(t *testing.T) {
@@ -820,19 +910,11 @@ func TestD08LastCall(t *testing.T) {
 			file := filepath.Join(dir, "call-b", "run.json")
 			call := replacement().Call
 			call.CaptureHealth[0].Drops.OK = tc.drops == 0
-			if tc.two {
-				call.Environment = "g0b"
-			}
 			call.Directions[1].Loss.EndToEnd.Lost = tc.lost
-			if err := os.WriteFile(file, wholeRun(t, call), 0o644); err != nil {
-				t.Fatal(err)
-			}
 			if tc.two {
-				whole := callRun(file)
-				writeTwoCalls(t, filepath.Dir(file), 1001, [2]int64{1060, 1060}, func(r *runjson.Run, _ *lab.FinalVerdict, _ *topology.Topology) {
-					r.Directions[3].Loss.EndToEnd.Lost = tc.lost
-				})
-				writeWholeCalls(t, file, whole, "holds")
+				writeLastCalls(t, dir, call, tc.lost)
+			} else if err := os.WriteFile(file, wholeRun(t, call), 0o644); err != nil {
+				t.Fatal(err)
 			}
 			r := callRun(file)
 			r.Directions = r.Directions[:tc.directions]
