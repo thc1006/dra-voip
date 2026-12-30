@@ -30,7 +30,7 @@
 # relay-1 carries it, and the block goes to relay-2's record on worker-b.
 # With M04_LOAD=1 each block has 3072 media ports, and from the first
 # records to 5 s after the block is Available the stage's SIPp on ua-1, at
-# ua-c's address, places 30 calls a second through Kamailio to one on ua-2,
+# ua-c's address, places 32 calls a second through Kamailio to one on ua-2,
 # at ua-d's. After call A, ua-a calls ua-b for 15 s, at most 30 times, until
 # relay-3 carries a call. OUT gets what m04 judge reads, with each setting of
 # g2.cfg, read back before the blocks and after the calls, in
@@ -178,7 +178,7 @@ load_start() {
   echo "$seed-m04load-" >"$out/load/prefix.txt"
   sipp_ua uas "$ua2" 10.77.0.24
   sipp_ua uac "$ua1" 10.77.0.23 "10.77.0.10:5060 -key callee 10.77.0.24:5060 -set media 0 -cid_str $seed-m04load-%u@%s \
-    -r 30 -rp 1000 -d 2000 -trace_stat -stf stat.csv -fd 1"
+    -r 32 -rp 1000 -d 2000 -trace_stat -stf stat.csv -fd 1"
 }
 load_stop() {
   local uac=0 uas=0
