@@ -129,18 +129,33 @@ func (r Run) open(length time.Duration) (call, error) {
 	return c, err
 }
 
+// silent reports whether ua-b got the first INVITE of the call and no final
+// response of it to that is known.
+func (r Run) silent() bool {
+	e, whole := BesideCall{ID: r.callID(), A: r.A, B: r.B}, r.bridgeLost() == ""
+	kam, b := r.kamailio(e.B.Name)
+	_, invited := firstSIP(r.Bridge, kam, b, e.ID, requestOf("INVITE"))
+	return (invited || r.calleeWrong(e, 1, 200, 200, whole) != "") && !r.calleeSent(e, 1, whole, func(s int) bool { return s >= 200 })
+}
+
 // untilStop returns r without what the sip.logs and the bridge capture have
 // from after the driver first stopped a UA of the call, planned to last
 // length: the UA's BYE or CANCEL, and what followed from it. It sets Stopped
 // and Stop if that was before the planned end. If the UAs' clocks have no
 // bound, each sip.log ends before the first BYE or CANCEL of a UA that was
 // stopped, and the capture tells whether it came before the stop. If the time
-// of the stop could not be read, the capture ends before it too.
+// of the stop could not be read, the capture ends before it too. A 408 that
+// ua-a got because ua-b fell silent counts as a stop, however late.
 func (r Run) untilStop(length time.Duration) Run {
 	seen, clocked := r.onBridge(r.callID()), r.unclocked() == nil
 	var at time.Time
 	var why, unknown string
 	var byEnd []UA // whose BYE or CANCEL ends the sip.logs
+	got := final(seen, false, 1)
+	silent := got.Status == 408 && r.silent()
+	if silent {
+		at, why = got.At, r.B.Name+" sent no final response to the INVITE"
+	}
 	for _, u := range []UA{r.A, r.B} {
 		end := u.Stopped
 		lost := end.IsZero() && r.Unread[u.Name+"/stopped"] != ""
@@ -169,7 +184,7 @@ func (r Run) untilStop(length time.Duration) Run {
 	switch {
 	case unknown != "":
 		r.Stopped = unknown
-	case len(seen) == 0 || at.Before(t0.Add(length)):
+	case len(seen) == 0 || silent || at.Before(t0.Add(length)):
 		r.Stopped, r.Stop = why, at
 	}
 	if !at.IsZero() {
@@ -177,7 +192,7 @@ func (r Run) untilStop(length time.Duration) Run {
 	}
 	for _, l := range []*UA{&r.A, &r.B} {
 		i := slices.IndexFunc(l.SIP, func(m SIPLine) bool {
-			return clocked && !at.IsZero() && !m.At.Before(at.Add(-r.Clock)) ||
+			return clocked && !at.IsZero() && !m.At.Before(at.Add(-r.Clock)) || silent && m.Status == 408 && m.CSeq == 1 ||
 				slices.ContainsFunc(byEnd, func(u UA) bool { return ends(*l, u, m) })
 		})
 		if i >= 0 {

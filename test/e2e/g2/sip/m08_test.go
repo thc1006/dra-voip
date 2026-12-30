@@ -691,6 +691,12 @@ func TestM08Others(t *testing.T) {
 			bye, _ := firstSIP(r.Bridge, uaASIP, kamSIP, c.ID, requestOf("BYE"))
 			del(r, c.ID, 0, bye.At.Sub(t0)-time.Second)
 		}, "m08-others fail: a delete of call"},
+		{"a delete of the bystander's call, then a 408 after its planned end", func(r *BesideRun, c call) {
+			r.Run = silentCallee(r.Run, c)
+			r.A.SIP[1].At = t0.Add(m08Length + 5*time.Second)
+			r.Bridge[len(r.Bridge)-1].At = r.A.SIP[1].At
+			del(r, c.ID, 0, 30*time.Second)
+		}, "m08-others fail: a delete of call"},
 		{"the bystander's session gone", func(r *BesideRun, _ call) {
 			r.Backend[1].Messages[8].Value = map[string]any{"result": "error", "error-reason": "Unknown call-id"}
 		}, "m08-others fail: RTPengine did not have the bystander's call at"},
