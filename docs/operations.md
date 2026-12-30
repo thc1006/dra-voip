@@ -44,6 +44,7 @@ roles:
 | Stopping dra-voip-node | patch `nodes` and delete `pods`, as for maintenance; get `nodes/proxy`; what Helm needs |
 | Reopening Kamailio | delete `pods` in `dra-voip-system` |
 | Replacing blocks after a restart of Kamailio | patch `nodes` and delete `pods`, as for maintenance |
+| Confirming a replaced relay ledger | list `events` in `dra-voip-system`; get and patch `configmaps` and delete `relays` in the relays' namespaces |
 | Upgrades | cluster-admin for `make apply-crds` and Helm; get `configmaps` in the managed namespaces for `voip-relays` |
 
 The guide follows the code on main at
@@ -1526,3 +1527,50 @@ upgrade the chart's CRDs, so the upgrade starts with them.
 A name added to `voip-relays` after the upgrade gets no Pod. voip-controller records one
 Warning Event `VoipRelaysIgnored` that lists such names; ask for each with a `Relay`.
 `voip-relays` can stay: a rollback reads it again.
+
+## Confirming a replaced relay ledger
+
+voip-controller writes each relay it admits into the ConfigMap `voip-relays-ledger` of the
+relay's namespace, and never creates a Pod again for a name in it. It creates no new relay
+in a namespace whose ledger was deleted and made again, was emptied, or lacks a name that
+it held or that a Pod there has. It then records the Warning Event `LedgerReplaced` on its
+own Pod, which names the namespace and a value to confirm. Relays that run are left alone.
+
+1. Compare the Relays of the namespace with its Pods. After the confirmation, a Relay whose
+   name is neither in the ledger nor the name of a Pod gets a new Pod, also if it had one
+   that ended. Delete each Relay that is not to come back. *Not yet run from this guide.*
+
+   ```
+   kubectl get relays -n <namespace>
+   kubectl get pods -n <namespace>
+   ```
+
+2. Read the newest `LedgerReplaced` Event of the namespace. A voip-controller that starts
+   again writes a new value, and only the newest one counts.
+
+   ```
+   kubectl get events -n dra-voip-system --field-selector reason=LedgerReplaced \
+     --sort-by=.lastTimestamp
+   ```
+
+   The API server keeps an Event for an hour by default, and voip-controller does not
+   repeat this one. After that, read the value from the ledger:
+
+   ```
+   kubectl get configmap voip-relays-ledger -n <namespace> \
+     -o jsonpath='{.data.ledger_replaced_token}'
+   ```
+
+3. Annotate the ledger with that value.
+
+   ```
+   kubectl annotate --overwrite=true configmap voip-relays-ledger -n <namespace> \
+     dra.voip/replaces-ledger=<value>
+   ```
+
+   voip-controller removes the annotation, writes the names and UIDs of the namespace's
+   Pods that the ledger lacks into it, and creates relays again. *Not yet run from this
+   guide.*
+
+If the ledger holds another UID for the name of a Pod, voip-controller leaves it as it is
+and asks again each time it starts, until that Pod is deleted.
