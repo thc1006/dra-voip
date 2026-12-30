@@ -338,6 +338,7 @@ PATH=$T/bin:$PATH M04_LOAD=1 DEMO_SEED=7 m04lab "$T/stage" "$T/load"
 l=$T/load
 [[ $(jq -r .variant "$l/run.json") == load && $(cat "$l/variant.txt" "$l/load/prefix.txt" "$l/load/rc.txt") == $'load\n7-m04load-\nuac 0 uas 0' ]] || fail "load: exit $rc, $(cat "$l/run.json" "$T/out")"
 [[ $(cat "$T/media_ports") == 3072 && $(cat "$T/judged") == "judge -load $l" ]] || fail "load: ports $(cat "$T/media_ports"), judge $(cat "$T/judged")"
+[[ $(awk '$2 == "SIPp" || $2 == "relay-1" {printf " %s", $2}' "$l/steps.txt") == " SIPp relay-1" ]] || fail "load, SIPp not put before relay-1: $(cat "$l/steps.txt")"
 # The UAS and the UAC start at once, in either order. Until SIPp has ended its
 # signal is asked for again.
 sed -n 's/^\(10[^ ]*\) sudo podman run .* load-ua. .*sipp:1.*/\1 runs SIPp/p; /nft -f\|^plan\|^put\|^sipp_load\|podman kill\|stat.csv/p' "$T/on" |
