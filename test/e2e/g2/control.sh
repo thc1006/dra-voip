@@ -17,14 +17,15 @@
 # Usage: test/e2e/g2/control.sh OUT_DIR
 #
 # The kind cases term-fence, drain-sigterm, end-calls, kamailio-restart,
-# force-stop and all-draining of docs/cases/g2.md, in that order on one
-# cluster of the path case, with ua-c, ua-d and the probe on Kamailio's
+# force-stop, all-draining and node-drain of docs/cases/g2.md, in that order
+# on one cluster of the path case, with ua-c, ua-d and the probe on Kamailio's
 # address list too.
 # DRAVOIP_DEMO_CLUSTER names the cluster, dravoip-g1-g2-control by default,
 # and DEMO_SEED is the seed of the inventory, the current time by default.
 # relay-1 and relay-2 carry the calls until relay-3 joins in
 # drain-sigterm, and each drain leaves one relay less, none for
-# all-draining, which has its own three. OUT_DIR has a directory for each
+# all-draining, which has its own three. node-drain drains the third of
+# those with a relay beside it. OUT_DIR has a directory for each
 # case, which go run ./test/e2e/g2/cmd/path judge -control OUT_DIR reads,
 # and in summary the logs of the cluster's parts, also when the run stops
 # early.
@@ -126,24 +127,37 @@ carrying() {
   return 1
 }
 
-# call_up CASE SECONDS has ua-a call ua-b for CASE in the background. Once a
-# relay carries the call, n, p and uid are its namespace, Pod and Claim UID,
-# and CASE's directory gets its log.
+# hang_up UA has pjsua of UA end its call.
+hang_up() { "$runtime" exec "$name-$1" sh -c 'echo h >/run/pjsua/stdin'; }
+
+# call_up CASE SECONDS [CALL] has ua-a call ua-b for CASE in the background,
+# or ua-c call ua-d if CALL is new. Once a relay carries the call, n, p and
+# uid are its namespace, Pod and Claim UID, and CASE's directory gets its log.
 call_up() {
-  local r
+  start_call "$@"
+  follow_call "$1"
+}
+
+# start_call is call_up without the log and the wait after it.
+start_call() {
+  local r log=${1//\//-} uas=(221 222)
+  [[ ${3:-} != new ]] || uas=(223 224)
   mkdir -p "$out/$1"
-  fresh_neighbors "$1" 221 222
+  fresh_neighbors "$log" "${uas[@]}"
   base=()
   for r in "${live[@]}"; do
     read -r n p <<<"$r"
     base[$p]=$(confirmed "$n" "$p")
   done
-  "$bin/g2-path" call -network "$name" -subnet "$subnet" -kamailio "$cp_ip" -uas 4 -duration "$2s" -out "$out/$1/call" \
-    >"$out/summary/$1-call.log" 2>&1 &
-  placing=("$!")
+  "$bin/g2-path" call -network "$name" -subnet "$subnet" -kamailio "$cp_ip" -uas 4 -call "${3:-path}" -duration "$2s" -out "$out/$1/call" \
+    >"$out/summary/$log-call.log" 2>&1 &
+  placing+=("$!")
   wait_for 60 "relay that carries the call of $1" carrying
   read -r n p <<<"$relay"
   uid=$(claim "$n" "$p" | jq -r .metadata.uid)
+}
+
+follow_call() {
   "${kubectl[@]}" logs -f -n "$n" "$p" -c relay >"$out/$1/relay.log" 2>&1 &
   watcher+=("$!")
   # The judge wants 5 s of the call before what comes next.
@@ -304,12 +318,21 @@ none_left() {
   keep_relay "$(claim "$ns" "$2" | jq -r .metadata.uid)" "$1/new"
 }
 
+# whole_node prints the worker that has both its blocks, as force-stop's
+# relay ran on the other.
+whole_node() {
+  local n
+  n=$(jq -r .spec.node "$out/force-stop/relayepoch.json")
+  if [[ $n == "$worker" ]]; then echo "$worker2"; else echo "$worker"; fi
+}
+
 all_draining() {
   local d=$out/all-draining r n2 p2 uid2
   # Of the four blocks force-stop keeps one; the new relays need the others.
   blocks_back drain-sigterm end-calls
-  new_relay relay-4 ""
-  new_relay relay-5 ""
+  # They leave relay-6 a block of the whole node, for node-drain.
+  new_relay relay-4 "$(jq -r .spec.node "$out/force-stop/relayepoch.json")"
+  new_relay relay-5 "$(whole_node)"
   call_up all-draining 90
   for r in "${live[@]}"; do [[ $r == "$n $p" ]] || read -r n2 p2 <<<"$r"; done
   uid2=$(claim "$n2" "$p2" | jq -r .metadata.uid)
@@ -326,6 +349,40 @@ all_draining() {
   blocks_back all-draining all-draining/other
 }
 
+node_drain() {
+  local d=$out/node-drain node p2 uid2 i
+  node=$(whole_node)
+  live=("$ns relay-6")
+  new_relay relay-7 "$node"
+  mkdir -p "$d/other"
+  call_up node-drain/other 300 new
+  p2=$p uid2=$uid
+  # The Call-ID picks the relay, so ua-a calls until it gets the other one.
+  for i in {1..10}; do
+    start_call node-drain 90
+    [[ $p == "$p2" ]] || break
+    hang_up ua-a
+    wait "${placing[1]}" || fail "try $i of ua-a's call failed; see $out/summary/node-drain-call.log"
+    placing=("${placing[0]}")
+    mv "$d/call" "$d/try-$i"
+  done
+  [[ $p != "$p2" ]] || fail "$p2 got each of $i calls of ua-a"
+  follow_call node-drain
+  "${kubectl[@]}" cordon "$node"
+  plan drain -node "$node"
+  wait_for 60 "Draining RelayEpoch of $p2" draining "$uid2"
+  none_left node-drain relay-8
+  wait "${placing[1]}" || fail "ua-a's call failed; see $out/summary/node-drain-call.log"
+  wait_for 180 "Ended RelayEpoch of $p" relay_ended "$uid"
+  keep_relay "$uid" node-drain
+  date +%s%N >"$d/other/hang-up.txt"
+  hang_up ua-c
+  call_end node-drain-other
+  wait_for 180 "Ended RelayEpoch of $p2" relay_ended "$uid2"
+  keep_relay "$uid2" node-drain/other
+  blocks_back node-drain node-drain/other
+}
+
 # A script that sources this file gets the functions above and no run.
 [[ ${BASH_SOURCE[0]} == "$0" ]] || return 0
 
@@ -334,7 +391,7 @@ g2_extra_uas="225:5060 225:5070" g2_up 4
 live=("${relays[@]}")
 "${kubectl[@]}" get relayepochs --watch --output-watch-events -o json >"$out/relayepochs-watch.json" &
 watcher=("$!")
-for c in term_fence drain_sigterm end_calls kamailio_restart force_stop all_draining; do
+for c in term_fence drain_sigterm end_calls kamailio_restart force_stop all_draining node_drain; do
   step "${c//_/-}"
   "$c"
 done
