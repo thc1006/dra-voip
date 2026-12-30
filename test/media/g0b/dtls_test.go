@@ -69,7 +69,7 @@ func newDTLSRun(t *testing.T, dir string) (*srtpRun, g0a.Legs) {
 	}
 	s.relay = nil
 	for _, l := range [][2]netip.AddrPort{{legs.Caller, legs.RelayForCaller}, {legs.Callee, legs.RelayForCallee}} {
-		s.relay = append(s.relay, capture.UDP{At: s.sip[0].At, Src: l[0], Dst: l[1], Payload: []byte{22, 254, 253, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}})
+		s.relay = append(s.relay, capture.UDP{At: s.sip[0].At, Src: l[0], Dst: l[1], Payload: []byte{22, 254, 253, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1}})
 		for seq := range byte(3) {
 			s.relay = append(s.relay, s.pkt(t, l[0], l[1], seq), s.pkt(t, l[1], l[0], seq))
 		}

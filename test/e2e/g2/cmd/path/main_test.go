@@ -624,6 +624,43 @@ func TestFormalRefreshed(t *testing.T) {
 	}
 }
 
+// judge -formal writes dtls.txt for M19 alone, which says so when the DTLS
+// cannot be read, and none for a run that did not start.
+func TestWriteDTLS(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		run  runjson.Run
+		want bool
+	}{
+		{"M19", runjson.Run{CaseID: "M19"}, true},
+		{"M19 not started", runjson.Run{CaseID: "M19", NotStarted: []runjson.Reason{"precondition/lab-build: none"}}, false},
+		{"M15-P2", runjson.Run{CaseID: "M15-P2"}, false},
+	} {
+		dir, _ := recordRun(t, "sha256:"+strings.Repeat("7", 64), "1(7) NOTICE: <script>: G2-READY\n")
+		judged(t)
+		tc.run.Verdict = &runjson.Verdict{Value: "PASS"}
+		judgeRun = func(string, oracle.Params, []runjson.Judgment, []runjson.File, *runjson.G2) (runjson.Run, error) {
+			return tc.run, nil
+		}
+		if code := judgeFormal(dir, io.Discard, io.Discard); code != 0 {
+			t.Errorf("%s: judge -formal = %d, want 0", tc.name, code)
+		}
+		file := filepath.Join(dir, "dtls.txt")
+		if b, err := os.ReadFile(file); (err == nil) != tc.want || tc.want && !strings.HasPrefix(string(b), "not measured: ") {
+			t.Errorf("%s: dtls.txt %q, %v; want one that is not measured: %v", tc.name, b, err, tc.want)
+		}
+		if !tc.want {
+			continue
+		}
+		if err := errors.Join(os.Remove(file), os.Mkdir(file, 0o755)); err != nil {
+			t.Fatal(err)
+		}
+		if code := judgeFormal(dir, io.Discard, io.Discard); code != 1 {
+			t.Errorf("%s: judge -formal = %d when it cannot write dtls.txt, want 1", tc.name, code)
+		}
+	}
+}
+
 // With an empty Kamailio log, as g2path.sh keeps when kubectl logs fails,
 // or none, the run is judged with the record but its guard counts, and
 // path-kamailio-guards is void, so the attempt ends INVALID, not
