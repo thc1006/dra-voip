@@ -18,6 +18,7 @@ package executor
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -234,5 +235,216 @@ func TestRecordLostWarnRetried(t *testing.T) {
 	// One try for each of the three rounds until it went through.
 	if len(api.warnings) != 3 || api.term.Status.Admission != "Closed" {
 		t.Errorf("warnings %q, ControlTerm status %+v; want 3 tries and Closed", api.warnings, api.term.Status)
+	}
+}
+
+// unreadable keeps the record of e from being read until readable is called.
+func unreadable(t *testing.T, e *Executor) (readable func()) {
+	t.Helper()
+	chmod := func(mode os.FileMode) {
+		if err := os.Chmod(filepath.Join(e.dir, recordFile), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	chmod(0)
+	return func() { chmod(0o600) }
+}
+
+// While the record cannot be read, Kamailio stays closed and the file as it
+// is. Once it can be read, its relays are marked and Kamailio opens.
+func TestRecordUnread(t *testing.T) {
+	for name, then := range map[string]func(*Executor, *fakeCtl) *Executor{
+		"read again":         func(e *Executor, _ *fakeCtl) *Executor { return e },
+		"executor restarted": func(e *Executor, ctl *fakeCtl) *Executor { return reopen(t, e, ctl) },
+		"Kamailio restarted": func(e *Executor, ctl *fakeCtl) *Executor { restart(ctl); return e },
+	} {
+		e, ctl, api := applier(t)
+		store(t, e, Record{Term: 3, TermUID: "uid-1", Incarnation: "tok-1", Unmarked: []string{"claim-0:" + epoch}})
+		re := api.epochs[0]
+		re.Name, re.Spec.ClaimUID, re.Status.Node.Phase = "re-0", "claim-0", "Draining"
+		api.epochs = append(api.epochs, re)
+		readable := unreadable(t, e)
+		for range 2 {
+			if err := e.reconcile(t.Context()); err == nil || errors.Is(err, ErrRecordLost) || ctl.shv["auth_ready"] != 0 {
+				t.Errorf("%s: reconcile = %v, auth_ready %d; want the read error and Kamailio closed", name, err, ctl.shv["auth_ready"])
+			}
+		}
+		if st := api.term.Status; st.Admission != "Closed" || !strings.HasPrefix(st.AdmissionReason, unreadReason) || !slices.Equal(api.warnings, []string{"RecordUnread"}) {
+			t.Errorf("%s: ControlTerm status %+v, warnings %q; want Closed for the unread record and one RecordUnread", name, st, api.warnings)
+		}
+		e = then(e, ctl)
+		_ = e.reconcile(t.Context())
+		readable()
+		if r, err := e.Load(); err != nil || !slices.Equal(r.Unmarked, []string{"claim-0:" + epoch}) {
+			t.Errorf("%s: record %+v, %v; want it as it was", name, r, err)
+		}
+		if err := errors.Join(e.reconcile(t.Context()), e.reconcile(t.Context())); err != nil || !api.epochs[1].Status.Kamailio.Candidate {
+			t.Errorf("%s: once read: reconcile = %v, status.kamailio %+v; want the relay marked", name, err, api.epochs[1].Status.Kamailio)
+		}
+		if r, err := e.Load(); err != nil || r.Closed || ctl.shv["auth_ready"] != 1 || api.term.Status.Admission != "Open" || !slices.Equal(api.notes, []string{"Opened"}) {
+			t.Errorf("%s: record %+v, %v, auth_ready %d, ControlTerm status %+v, notes %q; want Kamailio opened once", name, r, err, ctl.shv["auth_ready"], api.term.Status, api.notes)
+		}
+	}
+}
+
+// Another executor opens Kamailio too when the ControlTerm does not say that a
+// read error closed it: its status could not be written, or says Unknown since.
+func TestRecordUnreadNotSaid(t *testing.T) {
+	for _, unknown := range []bool{false, true} {
+		for _, readFirst := range []bool{false, true} {
+			e, ctl, api := applier(t)
+			api.term.Status.Admission = "Open"
+			readable := unreadable(t, e)
+			fail := map[bool]int{false: 100}[unknown]
+			e.kube.ControlTerms = failedStatus{fakeTerms{api}, &fail, errDenied}
+			_ = e.reconcile(t.Context())
+			if unknown {
+				ctlDown(t, e, ctl, api)
+			}
+			if readFirst {
+				readable()
+			}
+			fail = 0
+			e = reopen(t, e, ctl)
+			delete(ctl.fail, "htable.get")
+			_ = e.reconcile(t.Context())
+			readable()
+			_ = e.reconcile(t.Context())
+			if r, err := e.Load(); err != nil || r.Closed || ctl.shv["auth_ready"] != 1 || api.term.Status.Admission != "Open" || !slices.Equal(api.notes, []string{"Opened"}) {
+				t.Errorf("Unknown %t, read first %t: record %+v, %v, auth_ready %d, ControlTerm status %+v, notes %q; want Kamailio opened once",
+					unknown, readFirst, r, err, ctl.shv["auth_ready"], api.term.Status, api.notes)
+			}
+		}
+	}
+}
+
+// A close without its mark is undone too, and a mark that Reopen could not
+// remove is removed later.
+func TestRecordUnreadMark(t *testing.T) {
+	for _, method := range []string{"htable.sets", "htable.delete"} {
+		e, ctl, api := applier(t)
+		_ = e.reconcile(t.Context())
+		readable := unreadable(t, e)
+		ctl.fail[method] = errors.New("ctl: i/o timeout")
+		_ = e.reconcile(t.Context())
+		if ctl.shv["auth_ready"] != 0 {
+			t.Errorf("%s fails: auth_ready 1, want 0", method)
+		}
+		readable()
+		_ = e.reconcile(t.Context())
+		delete(ctl.fail, method)
+		_ = e.reconcile(t.Context())
+		if _, marked := ctl.tables["tok"]["unread"]; marked || ctl.shv["auth_ready"] != 1 || api.term.Status.Admission != "Open" {
+			t.Errorf("%s failed: marked %t, auth_ready %d, ControlTerm status %+v; want Kamailio open", method, marked, ctl.shv["auth_ready"], api.term.Status)
+		}
+	}
+}
+
+// A recovery waits for a record that cannot be read at the executor's first
+// read, and keeps its relays, also of one that an earlier executor marked lost.
+func TestRecordUnreadRecovery(t *testing.T) {
+	for _, marked := range []bool{false, true} {
+		e, ctl, api := applier(t)
+		store(t, e, Record{Term: 3, TermUID: "uid-1", Incarnation: "tok-0", Unmarked: []string{"claim-1:" + epoch}})
+		api.epochErr = errors.New("etcdserver: request timed out")
+		if marked {
+			_ = e.reconcile(t.Context())
+			e = reopen(t, e, ctl)
+		}
+		readable := unreadable(t, e)
+		if err := e.Recover(t.Context()); !errors.Is(err, fs.ErrPermission) || errors.Is(err, ErrRecordLost) {
+			t.Errorf("marked lost %t: Recover = %v, want the read error", marked, err)
+		}
+		readable()
+		if r, err := e.Load(); err != nil || r.Lost != marked || !slices.Contains(r.Unmarked, "claim-1:"+epoch) {
+			t.Errorf("marked lost %t: record %+v, %v; want it as it was", marked, r, err)
+		}
+		_ = e.reconcile(t.Context())
+		api.term.Spec.Term, api.term.Spec.Recovery = 4, v1alpha1.Recovery{UID: "uid-1", Term: 3, Nonce: "n-1"}
+		if err := e.Recover(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if r, err := e.Load(); err != nil || r.Term != 4 || !slices.Contains(r.Unmarked, "claim-1:"+epoch) {
+			t.Errorf("marked lost %t: after the recovery record %+v, %v; want term 4 and the relay", marked, r, err)
+		}
+	}
+}
+
+// A close that is not confirmed is said, and undone too once the record can be
+// read. Until every set is applied, the record says that Kamailio is closed.
+func TestRecordUnreadUnconfirmed(t *testing.T) {
+	for _, method := range []string{"pv.shvSet", "pv.shvGet"} {
+		e, ctl, api := applier(t)
+		readable := unreadable(t, e)
+		ctl.fail[method] = errors.New("ctl: connection refused")
+		_ = e.reconcile(t.Context())
+		if st := api.term.Status; st.Admission != "ClosedUnconfirmed" || !strings.HasPrefix(st.AdmissionReason, unreadReason) {
+			t.Errorf("%s fails: ControlTerm status %+v, want ClosedUnconfirmed for the unread record", method, st)
+		}
+		delete(ctl.fail, method)
+		readable()
+		ctl.fail["rtpengine.show"] = errors.New("ctl: i/o timeout")
+		_ = e.reconcile(t.Context())
+		if r, err := e.Load(); err != nil || !r.Closed {
+			t.Errorf("%s failed: record %+v, %v; want it closed", method, r, err)
+		}
+		delete(ctl.fail, "rtpengine.show")
+		if err := e.reconcile(t.Context()); err != nil || ctl.shv["auth_ready"] != 1 || api.term.Status.Admission != "Open" {
+			t.Errorf("%s failed, once read: reconcile = %v, auth_ready %d, ControlTerm status %+v; want Kamailio open", method, err, ctl.shv["auth_ready"], api.term.Status)
+		}
+	}
+}
+
+// A Kamailio that restarted before the read error starts closed, and the
+// ControlTerm says so.
+func TestRecordUnreadAfterRestart(t *testing.T) {
+	e, ctl, api := applier(t)
+	api.term.Status.Admission = "Open"
+	restart(ctl)
+	unreadable(t, e)
+	_ = e.reconcile(t.Context())
+	if st := api.term.Status; st.Admission != "Closed" || !strings.HasPrefix(st.AdmissionReason, unreadReason) {
+		t.Errorf("ControlTerm status %+v, want Closed for the unread record", st)
+	}
+}
+
+// A Kamailio closed for a ControlTerm behind the record stays closed after a
+// read error, also when the record does not say so and after a read error
+// before that.
+func TestRecordUnreadBehind(t *testing.T) {
+	for _, before := range []bool{false, true} {
+		for _, reopened := range []bool{false, true} {
+			e, ctl, api := applier(t)
+			if before {
+				readable := unreadable(t, e)
+				_ = e.reconcile(t.Context())
+				readable()
+			}
+			if err := os.Chmod(e.dir, 0o500); err != nil {
+				t.Fatal(err)
+			}
+			api.term.Spec.Term = 2
+			_ = e.reconcile(t.Context())
+			if err := os.Chmod(e.dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if reopened {
+				e = reopen(t, e, ctl)
+			}
+			want := api.term.Status.AdmissionReason
+			readable := unreadable(t, e)
+			_ = e.reconcile(t.Context())
+			if reopened {
+				e = reopen(t, e, ctl)
+			}
+			readable()
+			api.term.Spec.Term = 4
+			for range 2 {
+				_ = e.reconcile(t.Context())
+			}
+			if st := api.term.Status; ctl.shv["auth_ready"] != 0 || st.Admission != "Closed" || st.AdmissionReason != want {
+				t.Errorf("unread before %t, executor restarted %t: auth_ready %d, ControlTerm status %+v; want 0 and %q", before, reopened, ctl.shv["auth_ready"], st, want)
+			}
+		}
 	}
 }

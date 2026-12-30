@@ -32,6 +32,9 @@ import (
 // noKey is the fault of htable.get for a key that is not in the table.
 const noKey = "Key name doesn't exist in htable."
 
+// unreadReason begins the admission reason while the record cannot be read.
+const unreadReason = "the local record cannot be read"
+
 // record loads the record of the Kamailio incarnation whose token Kamailio
 // holds. Without a token Kamailio started empty, on a new install or after
 // a restart, so the record starts a new incarnation, and a lost record is
@@ -39,7 +42,8 @@ const noKey = "Key name doesn't exist in htable."
 // incarnation with a term above the one it reads now. Once it finds the
 // record lost, or not the one of the token, while Kamailio holds a token,
 // it keeps Kamailio closed to new calls instead, marks the record lost at
-// the ControlTerm's term, and returns the error that found it.
+// the ControlTerm's term, and returns the error that found it. While the
+// file cannot be read, it keeps Kamailio closed and the file as it is.
 func (e *Executor) record(ctx context.Context) (Record, error) {
 	inc, err := e.incarnation(ctx)
 	if err != nil {
@@ -51,6 +55,9 @@ func (e *Executor) record(ctx context.Context) (Record, error) {
 	cause := e.lost
 	if cause == nil {
 		r, err := e.load()
+		if err != nil && !errors.Is(err, ErrRecordLost) {
+			return Record{}, e.closeUnread(ctx, inc, err)
+		}
 		if err == nil && r.Lost {
 			err = fmt.Errorf("%w at term %d", ErrRecordLost, r.LostTerm)
 		}
@@ -86,6 +93,38 @@ func (e *Executor) record(ctx context.Context) (Record, error) {
 	return Record{}, e.closeAdmission(ctx, cause, "RecordLost",
 		"the local record is lost; new calls get 503 until Kamailio restarts or an administrator recovers it",
 		"the local record is lost and auth_ready 0 is not confirmed; sets that are candidates may still admit new calls")
+}
+
+// closeUnread keeps Kamailio, of incarnation inc, closed while err keeps the
+// record from being read, and returns err. The key unread of tok marks that for
+// Reopen, also of another executor. A Kamailio that is closed without the mark,
+// as for a ControlTerm behind the record, stays as it is.
+func (e *Executor) closeUnread(ctx context.Context, inc string, err error) error {
+	_, marked, getErr := e.get(ctx, "tok", "unread")
+	err = errors.Join(err, getErr)
+	if !marked && !e.unread && inc != "" {
+		if gate, gateErr := e.shv(ctx, "auth_ready"); gateErr == nil && gate == 0 {
+			return err
+		}
+	}
+	if !marked {
+		// Marked first: the executor may end right after the close.
+		markErr := e.writeKey(ctx, "tok", "unread", "yes")
+		e.unread, err = markErr != nil, errors.Join(err, markErr)
+	}
+	return e.closeAdmission(ctx, err, "RecordUnread", unreadReason+"; new calls get 503 until it can",
+		unreadReason+" and auth_ready 0 is not confirmed; Kamailio may still admit new calls")
+}
+
+// clearUnread removes the mark of closeUnread from Kamailio.
+func (e *Executor) clearUnread(ctx context.Context) error {
+	e.unread = false
+	_, marked, err := e.get(ctx, "tok", "unread")
+	if err != nil || !marked {
+		return err
+	}
+	_, err = e.ctl.Call(ctx, "htable.delete", "tok", "unread")
+	return err
 }
 
 // markLost replaces the record by one that says it is lost at the

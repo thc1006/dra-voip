@@ -20,7 +20,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
 )
 
 // Recover ends the record loss or TermBehind state on an administrator's
@@ -91,9 +90,8 @@ func (e *Executor) Recover(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		// A record that is missing or does not decode has no relays.
 		last, err := e.load()
-		if _, ok := errors.AsType[*fs.PathError](err); ok && !errors.Is(err, fs.ErrNotExist) {
+		if err != nil && !errors.Is(err, ErrRecordLost) {
 			return err
 		}
 		r.Unmarked = append(last.relays(), relays...)
