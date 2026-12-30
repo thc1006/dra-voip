@@ -112,7 +112,7 @@ func Open(dir string, ctl Ctl, db Database, k Kube) (*Executor, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Executor{dir: dir, lock: l, ctl: ctl, db: db, kube: k, connect: connectUDP, ping: pingUDP, retries: map[Row]retry{}, refused: map[string]string{}}, nil
+	return &Executor{dir: dir, lock: l, ctl: ctl, db: db, kube: k, connect: connectUDP, ping: pingUDP, retries: map[Row]retry{}, relays: map[string]heard{}, refused: map[string]string{}}, nil
 }
 
 // Close releases the flock.
