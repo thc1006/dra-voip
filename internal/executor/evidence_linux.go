@@ -62,8 +62,13 @@ func (e *Executor) Evidence(ctx context.Context) error {
 		last.Unmarked = left
 		errs = append(errs, e.save(last))
 	}
+	if lerr != nil && !errors.Is(lerr, ErrRecordLost) {
+		// Kamailio still has relays that the file cannot give.
+		relays, err := e.counted(ctx)
+		last.Unmarked, errs = relays, append(errs, err)
+	}
 	for _, re := range l.Items {
-		if lerr == nil && unmarked(&re) && last.hasRelay(&re) {
+		if unmarked(&re) && last.hasRelay(&re) {
 			// The next tick answers it.
 			errs = append(errs, e.mark(ctx, &re))
 			continue
