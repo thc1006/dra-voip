@@ -125,27 +125,31 @@ func endedBefore(record []events.Event, at time.Time) bool {
 	return len(record) == 0 || !time.Unix(0, record[len(record)-1].Realtime).After(at)
 }
 
-// Order judges x04-order: New's first successful Prepare and its first
-// AuthorizeStart OK each come after Block was first Available again after
-// its first Cleaning since Old's last successful Prepare, and the node
-// never granted Block from a state other than Available. All are
-// worker-a's CLOCK_BOOTTIME, so no clock offset enters. Each step is
-// judged alone, on the part of the record that runs from each process's
-// first event without a lost one, and up to the last event of a process
-// that wrote no stop before the next; a step after that part, or not in
-// the record, voids it. A record of two boots voids it, and so does one
-// that may lack a process or for which turnOf or unlogged has a doubt. A
-// step too early fails it if tooEarly finds proof, and voids it otherwise. When
-// New must still wait, any step that succeeded after one process logged
-// Block go straight from Cleaning to Quarantined fails it. It is void if
-// no process did, if that one has no event later than Until, or if the
-// record lost an event.
+// Order judges x04-order: each successful Prepare and AuthorizeStart of
+// New comes after Block was first Available again after its first Cleaning
+// since Old's last successful Prepare, and the node never granted Block
+// from a state other than Available. All are worker-a's CLOCK_BOOTTIME, so
+// no clock offset enters. Each step is judged alone, on the part of the
+// record that runs from each process's first event without a lost one, and
+// up to the last event of a process that wrote no stop before the next;
+// the first of its kind after that part, or none in the record, voids it.
+// A record of two boots voids it, and so does one that may lack a process
+// or for which turnOf or unlogged has a doubt. A step too early fails it if
+// tooEarly finds proof, and voids it otherwise.
+// When New must still wait, any step that succeeded after one process
+// logged Block go straight from Cleaning to Quarantined fails it. It is
+// void if no process did, if that one has no event later than Until, or if
+// the record lost an event.
 func Order(h Handover) g1.Observation {
 	fails, voids := badGrants(h.Record, h.Block), []string(nil)
 	if h.Unread != "" {
 		voids = append(voids, h.Unread)
 	}
-	var prepared, authorized int64
+	type step struct {
+		name string
+		at   int64
+	}
+	var steps []step
 	for _, e := range h.Record {
 		if e.BootID != h.Record[0].BootID {
 			voids = append(voids, fmt.Sprintf("event %d of process %s is of boot %s, not %s", e.Seq, e.Process, e.BootID, h.Record[0].BootID))
@@ -156,10 +160,10 @@ func Order(h Handover) g1.Observation {
 			continue
 		}
 		switch {
-		case e.Kind == "prepare-result" && d.Claim == h.New && d.CDIID != "" && prepared == 0:
-			prepared = e.Boottime
-		case e.Kind == "authorize-result" && d.Claim == h.New && d.Result == "OK" && authorized == 0:
-			authorized = e.Boottime
+		case e.Kind == "prepare-result" && d.Claim == h.New && d.CDIID != "":
+			steps = append(steps, step{"Prepare", e.Boottime})
+		case e.Kind == "authorize-result" && d.Claim == h.New && d.Result == "OK":
+			steps = append(steps, step{"AuthorizeStart", e.Boottime})
 		}
 	}
 	complete, lost := g1.Whole(h.Record)
@@ -187,24 +191,29 @@ func Order(h Handover) g1.Observation {
 		f, v := tooEarly(h.Record, h.Block, h.Old, at, what)
 		fails, voids = append(fails, f...), append(voids, v...)
 	}
-	for _, step := range []struct {
-		name string
-		at   int64
-	}{{"Prepare", prepared}, {"AuthorizeStart", authorized}} {
+	seen := map[string]bool{}
+	for _, s := range steps {
+		again := seen[s.name]
+		seen[s.name] = true
 		switch {
-		case step.at == 0 && h.Waits && lost == "":
-		case step.at == 0 && h.Waits:
-			voids = append(voids, fmt.Sprintf("the record may lack a %s of claim %s: %s", step.name, h.New, lost))
-		case step.at == 0:
-			voids = append(voids, fmt.Sprintf("the record has no %s of claim %s that succeeded", step.name, h.New))
-		case quarantined && step.at > nextAt: // the cases below judge an earlier one
-			fails = append(fails, fmt.Sprintf("%s of claim %s succeeded, and %s was Quarantined", step.name, h.New, h.Block))
-		case step.at > complete:
-			voids = append(voids, fmt.Sprintf("%s of claim %s came after %s", step.name, h.New, lost))
+		case quarantined && s.at > nextAt: // the cases below judge an earlier one
+			fails = append(fails, fmt.Sprintf("%s of claim %s succeeded, and %s was Quarantined", s.name, h.New, h.Block))
+		case s.at > complete && again: // the first tells
+		case s.at > complete:
+			voids = append(voids, fmt.Sprintf("%s of claim %s came after %s", s.name, h.New, lost))
 		case available == 0:
-			early(step.at, fmt.Sprintf("%s of claim %s succeeded, and %s was never Available again", step.name, h.New, h.Block))
-		case step.at <= available:
-			early(step.at, fmt.Sprintf("%s of claim %s succeeded at boottime %d, before %s was Available again at %d", step.name, h.New, step.at, h.Block, available))
+			early(s.at, fmt.Sprintf("%s of claim %s succeeded, and %s was never Available again", s.name, h.New, h.Block))
+		case s.at <= available:
+			early(s.at, fmt.Sprintf("%s of claim %s succeeded at boottime %d, before %s was Available again at %d", s.name, h.New, s.at, h.Block, available))
+		}
+	}
+	for _, name := range []string{"Prepare", "AuthorizeStart"} {
+		switch {
+		case seen[name] || h.Waits && lost == "":
+		case h.Waits:
+			voids = append(voids, fmt.Sprintf("the record may lack a %s of claim %s: %s", name, h.New, lost))
+		default:
+			voids = append(voids, fmt.Sprintf("the record has no %s of claim %s that succeeded", name, h.New))
 		}
 	}
 	return g1.NewObservation("x04-order", fails, voids)

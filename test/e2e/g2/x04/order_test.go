@@ -119,6 +119,9 @@ func TestOrder(t *testing.T) {
 		{"lost twice", lose(lose(record(slices.Concat(before, []ev{refused, prepare("p2", 45, "c"), state("p2", 50, "b-1", "Available"), prepare("p2", 60, "c"), authorize("p2", 70, "c", "OK"),
 			state("p2", 85, "b-1", "Cleaning"), state("p2", 87, "b-2", "Available"), state("p2", 90, "b-1", "Available")})...), 12), 7), "void"},
 		{"Available lost", lose(record(slices.Concat(before, []ev{refused, state("p2", 50, "b-1", "Available"), prepare("p2", 60, "c"), authorize("p2", 70, "c", "OK"), state("p2", 85, "b-1", "Cleaning"), state("p2", 90, "b-1", "Available")})...), 7), "void"},
+		{"by a next process that shows no state, and again before the block cooled", record(slices.Concat(before, []ev{prepare("p2", 60, "c"), {"p2", 61, "stop", nil}, prepare("p3", 70, "c"),
+			{"p3", 80, "block-state", map[string]string{"block": "b-1", "from": "Cleaning", "to": "Cooling"}}})...), "fail"},
+		{"prepared again after a lost event", lose(record(slices.Concat(before, after, []ev{prepare("p2", 95, "c")})...), 11), "holds"},
 		{"lost after AuthorizeStart", lose(record(slices.Concat(before, after)...), 11), "holds"},
 		{"early, lost after AuthorizeStart", lose(record(slices.Concat(before, []ev{prepare("p2", 45, "c"), state("p2", 50, "b-1", "Available"), authorize("p2", 70, "c", "OK"), state("p2", 85, "b-1", "Cleaning"), state("p2", 90, "b-1", "Available")})...), 9), "fail"},
 		{"early, lost before AuthorizeStart", lose(record(slices.Concat(before, []ev{prepare("p2", 45, "c"), state("p2", 50, "b-1", "Available"), state("p2", 55, "b-2", "Cleaning"), authorize("p2", 70, "c", "OK")})...), 8), "fail"},
@@ -264,6 +267,7 @@ func TestOrderUnread(t *testing.T) {
 		{"after the quarantine", "fail", append([]ev{cleaning, quarantined("p1"), available}, taken("p1", 25)...)},
 		{"after another process's quarantine", "void", append([]ev{cleaning, {"p1", 11, "stop", nil}, quarantined("p2"), {"p2", 13, "stop", nil}}, taken("p3", 25)...)},
 		{"before the Cleaning", "void", append(taken("p1", 5), cleaning, quarantined("p1"))},
+		{"before the Cleaning and after the quarantine", "fail", slices.Concat(taken("p1", 5), []ev{cleaning, quarantined("p1")}, taken("p1", 25))},
 	} {
 		if o := Order(Handover{Record: record(tc.record...), Unread: "a log has no event", Block: "b-1", New: "c", Waits: true, Until: time.Unix(0, 10)}); string(o.Result) != tc.want {
 			t.Errorf("Order() with C waiting, of a step %s = %+v; want %s", tc.name, o, tc.want)
