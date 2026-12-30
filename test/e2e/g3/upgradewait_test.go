@@ -31,6 +31,7 @@ import (
 // missing of them, and a kind run is not.
 func TestJudgeUpgradeWaits(t *testing.T) {
 	t.Parallel()
+	digests := strings.Join(baseImages[:], "\n") + "\nrelay@sha256:b\n"
 	call := upgraded(baseImages, headImages).Calls["upgrade-2"]
 	whole := string(wholeRun(t, call))
 	call.Directions[0].Loss.EndToEnd.Lost = 3
@@ -73,6 +74,7 @@ func TestJudgeUpgradeWaits(t *testing.T) {
 			set: "holds", relay: "holds", want: "FAIL"},
 		{name: "relay-1's arguments changed", files: map[string]string{"media-upgrade/argv.txt": strings.Replace(argvFiles()["media-upgrade/argv.txt"], "--port-max=1003", "--port-max=1007", 1)},
 			set: "holds", relay: "holds", want: "FAIL"},
+		{name: "no image of the base's executor", files: map[string]string{"digests-base.txt": digests}, set: "holds", relay: "holds", want: "INVALID"},
 		{name: "a step without the mark", unset: []string{"upgrade-2"}, set: "void", relay: "holds", want: "INVALID"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -88,7 +90,7 @@ func TestJudgeUpgradeWaits(t *testing.T) {
 			dir := writeUpgrade(t, u)
 			files := flagFiles(true, true, true, true)
 			maps.Copy(files, argvFiles())
-			maps.Copy(files, map[string]string{"base-values.yaml": "{}\n", "last-call": "last-2\n", "call-last-2/run.json": whole})
+			maps.Copy(files, map[string]string{"base-values.yaml": "{}\n", "digests-base.txt": digests + "executor@sha256:b\n", "last-call": "last-2\n", "call-last-2/run.json": whole})
 			maps.Copy(files, tc.files)
 			for name, b := range files {
 				if b != no {

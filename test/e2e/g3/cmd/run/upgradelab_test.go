@@ -19,6 +19,7 @@ package main
 import (
 	"bytes"
 	"cmp"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -28,6 +29,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/thc1006/dra-voip/test/e2e/g3"
 	"github.com/thc1006/dra-voip/test/e2e/g3/labfake"
 )
 
@@ -174,6 +176,11 @@ func TestUpgradeLabDriver(t *testing.T) {
 				if got := r.file(f); !strings.HasPrefix(got, want) {
 					t.Errorf("%s is %q, want it to start with %q", f, got, want)
 				}
+			}
+			// The fakes' cluster is empty, so only the images are checked.
+			obs, err := g3.JudgeUpgrade(r.out)
+			if err != nil || len(obs) == 0 || strings.Contains(fmt.Sprint(obs), "digests") {
+				t.Errorf("JudgeUpgrade() = %+v, %v, want the images of both builds read", obs, err)
 			}
 			for _, step := range []string{"before", "upgrade", "rollback", "upgrade-2"} {
 				for _, f := range []string{"relays", "ledgers", "relayobjects", "resourceclaims", "relayepochs", "resourceslices", "blockquarantines", "values"} {

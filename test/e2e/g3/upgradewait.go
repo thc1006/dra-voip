@@ -31,15 +31,20 @@ const (
 	upgradeRelay = "upgrade-media-new-relay"
 )
 
+// onLab reports whether dir is of upgradelab.sh. Only it writes these
+// files, kamailio-pods before relay-1.
+func onLab(dir string) bool {
+	return slices.ContainsFunc([]string{"base-values.yaml", "values-before.json", "media-before", "kamailio-pods", "kamailio-pods.txt", "last-call", "late.txt"},
+		func(name string) bool { return exists(dir, name) })
+}
+
 // upgradeWaits judges what only a run of upgradelab.sh has: after each step
 // the executor set every relay, a call went through relay-4, of the new
 // build, Kamailio had the chart's strict-source, and the relays'
 // RTPengines kept their arguments. late.txt names a wait for one of the
 // first two that ran its whole time, after which the run stopped.
 func upgradeWaits(dir string, u Upgrade) []g1.Observation {
-	// Only upgradelab.sh writes these, kamailio-pods before relay-1.
-	if !slices.ContainsFunc([]string{"base-values.yaml", "values-before.json", "media-before", "kamailio-pods", "kamailio-pods.txt", "last-call", "late.txt"},
-		func(name string) bool { return exists(dir, name) }) {
+	if !onLab(dir) {
 		return nil
 	}
 	b, _ := os.ReadFile(filepath.Join(dir, "late.txt")) // without it no wait is known to have run out
