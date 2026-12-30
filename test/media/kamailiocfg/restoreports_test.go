@@ -79,14 +79,16 @@ func startRTPengine(t *testing.T, image string) *rtpengine {
 	}
 	defer func() { _ = c.Close() }()
 	buf := make([]byte, 64)
+	// The log of r has the ping, which a relay already there would answer too.
+	ping := "Received command 'ping' from " + c.LocalAddr().String()
 	if !eventually(func() bool {
 		_, _ = c.Write([]byte("p d7:command4:pinge"))
 		_ = c.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
 		n, err := c.Read(buf)
-		return err == nil && string(buf[:n]) == "p d6:result4:ponge"
+		return err == nil && string(buf[:n]) == "p d6:result4:ponge" && strings.Contains(r.log(t), ping)
 	}) {
 		log, _ := rt.Logs(context.Background(), r.name)
-		t.Fatalf("RTPengine does not answer a ping:\n%s", log)
+		t.Fatalf("RTPengine on %s does not answer a ping:\n%s", ip, log)
 	}
 	return r
 }
