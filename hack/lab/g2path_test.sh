@@ -47,7 +47,8 @@ lock_holders() {
 g2path() {
   rc=0
   rm -f "$T/called" "$T/reads" "$T/drained"
-  PATH=$T/bin:$PATH timeout -k 5 120 "$root/hack/lab/g2path.sh" "$@" >"$T/out" 2>&1 </dev/null || rc=$?
+  # cat ends only after the script's stderr tee, which outlives the script.
+  PATH=$T/bin:$PATH timeout -k 5 120 "$root/hack/lab/g2path.sh" "$@" 2>&1 </dev/null | cat >"$T/out" || rc=$?
   ((rc != 75)) || lock_holders >&2
 }
 
@@ -526,6 +527,10 @@ grep -q -e rollback -e codecChange "$T/helm.args" && fail "M01-DTLS: helm $(cat 
 # The dtls of M19 and of NG15 needs a lab build with RTPengine 26.3, which its
 # relays then run.
 seed=43
+# A tee that starts on the script's stderr 0.3 s late.
+# shellcheck disable=SC2016 # the fake's own expansions
+printf '#!/bin/bash\n[[ $* != *stderr.txt ]] || sleep 0.3\nexec %s "$@"\n' "$(command -v tee)" >"$T/bin/tee"
+chmod +x "$T/bin/tee"
 for id in M19 NG15; do
   : >"$T/ssh.log"
   for images in "" '{"images": [{"name": "rtpengine", "ref": "localhost/dra-voip/rtpengine:mr26.0.1.33"}]}'; do
@@ -545,6 +550,7 @@ for id in M19 NG15; do
   [[ $(cat "$T/judge.args") == "judge $T/$id" ]] || fail "$id: path $(cat "$T/judge.args")"
   ((seed += 2))
 done
+rm "$T/bin/tee"
 # The flags in the other forms that g0run takes.
 for w in "-case=M15-P2 -variant=update -purpose=formal|updateRefresh|judge -refreshed" \
   "--purpose=formal --variant second --case  X01|fork|judge -callee ua-d" \
