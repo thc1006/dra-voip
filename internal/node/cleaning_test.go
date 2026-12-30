@@ -38,6 +38,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/sockdiag"
 	"github.com/thc1006/dra-voip/internal/state"
+	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
 // started authorizes testUID's relay, which runs while *alive is true.
@@ -416,14 +417,19 @@ func TestCleaningIgnoresOtherAddress(t *testing.T) {
 	requireDiag(t)
 	lockScanPorts(t)
 	tn := newTestNode(t)
-	tn.unprepared(t)
+	first := freeMedia(t)
+	block := addBlockOf(t, tn, endpoint.BuildAuthority, int(first-20000)/256)
+	if err := tn.commitBlockState(t.Context(), block, func(*ledgerTx, state.BlockRecord) (string, error) { return "Cleaning", nil }); err != nil {
+		t.Fatal(err)
+	}
 	tn.DumpPorts = sockdiag.ReadPorts
-	bindUDP(t, netip.MustParseAddr("127.77.0.2"), 12, 20000, 20255)
+	bindUDP(t, netip.MustParseAddr("127.77.0.2"), 12, first, first+255)
 	tn.Media = func(context.Context, string) (MediaCount, error) {
 		return MediaCount{Packets: 5, Handle: 9, Table: 3}, nil
 	}
-	if err := tn.Clean(context.Background()); err != nil || tn.block(t).State != "Cooling" {
-		t.Errorf("Clean: %v, block %s, want Cooling", err, tn.block(t).State)
+	err := tn.Clean(t.Context())
+	if b, _ := tn.stored(t, block); err != nil || b.State != "Cooling" {
+		t.Errorf("Clean: %v, block %s, want Cooling", err, b.State)
 	}
 }
 

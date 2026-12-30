@@ -788,7 +788,7 @@ func requireDiag(t *testing.T) {
 }
 
 // lockScanPorts keeps the scan tests of another run of this package on the
-// host waiting until t ends, since they bind the same ports.
+// host waiting until t ends, since they may bind the same ports.
 func lockScanPorts(t *testing.T) {
 	t.Helper()
 	for deadline := time.Now().Add(publishWait); ; time.Sleep(10 * time.Millisecond) {
@@ -801,6 +801,29 @@ func lockScanPorts(t *testing.T) {
 			t.Fatalf("lock of the scan ports: %v", err)
 		}
 	}
+}
+
+// freeMedia returns the first of 256 UDP ports in a row that no IPv4
+// socket on the host holds.
+func freeMedia(t *testing.T) uint16 {
+	t.Helper()
+	// The media ranges of addBlockOf from set 24 on: above the tests'
+	// gateIngress and relayBackend ports, below the ephemeral range.
+	for first := 26144; first <= 32767-255; first += 256 {
+		n := 0
+		for ; n < 256; n++ {
+			c, err := net.ListenUDP("udp4", &net.UDPAddr{Port: first + n})
+			if err != nil {
+				break
+			}
+			_ = c.Close()
+		}
+		if n == 256 {
+			return uint16(first)
+		}
+	}
+	t.Fatal("each range of 256 UDP ports from 26144 to 32543 has one in use")
+	return 0
 }
 
 // bindUDP binds n UDP sockets on ip, on free ports from first to last,
@@ -827,8 +850,8 @@ func bindUDP(t *testing.T, ip netip.Addr, n int, first, last uint16) []uint16 {
 func TestPrepareScanIgnoresOtherAddress(t *testing.T) {
 	requireDiag(t)
 	lockScanPorts(t)
-	ip := netip.MustParseAddr("127.77.0.1")
-	b := endpoint.Block{LocalIP: ip, MediaFirst: 20000, MediaLast: 20255,
+	ip, first := netip.MustParseAddr("127.77.0.1"), freeMedia(t)
+	b := endpoint.Block{LocalIP: ip, MediaFirst: first, MediaLast: first + 255,
 		GateIngress:  endpoint.Listener{Transport: "UDP", BindIP: ip, Port: 25001},
 		RelayBackend: endpoint.Listener{Transport: "TCP", BindIP: ip, Port: 26001}}
 	bindUDP(t, netip.MustParseAddr("127.77.0.2"), 12, b.MediaFirst, b.MediaLast)
@@ -873,8 +896,8 @@ func bindV6Only(t *testing.T, p sockdiag.Proto, port uint16) error {
 func TestPrepareScanV6Only(t *testing.T) {
 	requireDiag(t)
 	lockScanPorts(t)
-	ip := netip.MustParseAddr("127.77.0.1")
-	b := endpoint.Block{LocalIP: ip, MediaFirst: 20000, MediaLast: 20255,
+	ip, first := netip.MustParseAddr("127.77.0.1"), freeMedia(t)
+	b := endpoint.Block{LocalIP: ip, MediaFirst: first, MediaLast: first + 255,
 		GateIngress:  endpoint.Listener{Transport: "UDP", BindIP: ip, Port: 25001},
 		RelayBackend: endpoint.Listener{Transport: "TCP", BindIP: ip, Port: 26001}}
 	n := &Node{Dump: sockdiag.Read, DumpPorts: sockdiag.ReadPorts}
