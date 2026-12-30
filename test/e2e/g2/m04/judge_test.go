@@ -162,7 +162,7 @@ func TestPrecondition(t *testing.T) {
 }
 
 // With relay-1's journal cut, call A went through relay-1 only if both
-// sides' audio is in block 1.
+// sides' audio is in block 1 and the journal does not show its offer refused.
 func TestThrough(t *testing.T) {
 	block := v1alpha1.BlockEntry{Name: "b1", AdvertisedIP: "10.89.0.3", MediaFirst: 1100, MediaLast: 1355}
 	relay := v1alpha1.RelayEpoch{Spec: v1alpha1.RelayEpochSpec{Block: "b1"}}
@@ -170,18 +170,23 @@ func TestThrough(t *testing.T) {
 		return sipmsg.SDP{ConnAddr: netip.MustParseAddr("10.89.0.3"), Audio: &sipmsg.Media{Port: port}}
 	}
 	cut := errors.New("ng.journal is cut")
+	offer := []journal.Record{{Kind: journal.Request, ID: "1", CallID: "a"}, {Kind: journal.Reply, ID: "1", CallID: "a", Result: "error"}}
 	for _, tc := range []struct {
 		name           string
 		cut            error
 		caller, callee uint16
+		journal        []journal.Record
 		want           string
 	}{
-		{"both in block 1", cut, 1100, 1102, ""},
-		{"the caller is not", cut, 1400, 1102, "is cut"},
-		{"the callee is not", cut, 1100, 1402, "is cut"},
-		{"the journal is whole", nil, 1100, 1102, "no request of call a"},
+		{"both in block 1", cut, 1100, 1102, nil, ""},
+		{"the caller is not", cut, 1400, 1102, nil, "is cut"},
+		{"the callee is not", cut, 1100, 1402, nil, "is cut"},
+		{"the journal is whole", nil, 1100, 1102, nil, "no request of call a"},
+		{"no reply before the cut", cut, 1100, 1102, offer[:1], ""},
+		{"refused before the cut", cut, 1100, 1102, offer, `answered the offer of call a with "error"`},
+		{"refused before the cut, the callee is not", cut, 1100, 1402, offer, `answered the offer of call a with "error"`},
 	} {
-		r := Run{Relay: relay, Cut: tc.cut, Inventory: []v1alpha1.EndpointOwnership{{Spec: v1alpha1.EndpointOwnershipSpec{Blocks: []v1alpha1.BlockEntry{block}}}}}
+		r := Run{Relay: relay, Cut: tc.cut, Journal: tc.journal, Inventory: []v1alpha1.EndpointOwnership{{Spec: v1alpha1.EndpointOwnershipSpec{Blocks: []v1alpha1.BlockEntry{block}}}}}
 		err := r.through(g2.Sides{CallID: "a", Caller: at(tc.caller), Callee: at(tc.callee)})
 		if (err != nil) != (tc.want != "") || err != nil && !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: through() = %v, want %q", tc.name, err, tc.want)
