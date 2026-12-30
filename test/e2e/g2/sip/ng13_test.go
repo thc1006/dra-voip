@@ -137,6 +137,9 @@ func TestUnsent(t *testing.T) {
 			"an offer " + h + "-3-c-ro for a re-INVITE", ""},
 		{"at the other relay", []capture.UDP{ngDatagram(10002, kamNG, other, "command", "query", "call-id", "m13")},
 			"a query at 04:00:10.002, while Kamailio held re-INVITE 2", ""},
+		{"a reply without its request", []capture.UDP{ngDatagram(10002, relayNG, kamNG, "result", "ok")},
+			"", "the bridge capture has a reply of 10.77.0.11:25001 at 04:00:10.002 and not its request"},
+		{"one between the re-INVITEs", []capture.UDP{ngDatagram(15000, relayNG, kamNG, "result", "ok")}, "", ""},
 		{"no NG request", []capture.UDP{{At: testTime.Add(10003 * time.Millisecond), Src: kamNG, Dst: relayNG, Payload: []byte("c9 d7:command")}},
 			"", "the bridge capture: the datagram from 10.77.0.10:37619 to 10.77.0.11:25001 at 04:00:10.003 is not an NG request"},
 	} {
