@@ -21,6 +21,7 @@ package node
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -37,7 +38,7 @@ import (
 var second = resourceapi.ResourceClaimConsumerReference{Resource: "pods", Name: "second", UID: "0b6f3c2e-8d4a-4e1f-9c7b-2a5d6e8f9a0b"}
 
 // nodeEvents returns the messages of the Events with reason about
-// worker-a.
+// worker-a, sorted.
 func nodeEvents(t *testing.T, kube kubernetes.Interface, reason string) []string {
 	t.Helper()
 	list, err := kube.CoreV1().Events(metav1.NamespaceDefault).List(t.Context(), metav1.ListOptions{})
@@ -50,6 +51,7 @@ func nodeEvents(t *testing.T, kube kubernetes.Interface, reason string) []string
 			got = append(got, ev.Message)
 		}
 	}
+	slices.Sort(got)
 	return got
 }
 

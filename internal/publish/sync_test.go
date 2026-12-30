@@ -29,6 +29,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"testing/synctest"
@@ -112,7 +113,7 @@ func TestDifferences(t *testing.T) {
 func TestOutOfSyncAfterTenSeconds(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		a, b := entry(t, 0, "Available"), entry(t, 1, "Starting")
-		client := publishtest.EventsClient()
+		client := fake.NewClientset()
 		for _, s := range published([]Entry{a, b}, 1) {
 			if _, err := client.ResourceV1().ResourceSlices().Create(t.Context(), s, metav1.CreateOptions{}); err != nil {
 				t.Fatal(err)
@@ -158,7 +159,7 @@ func TestOutOfSyncAfterTenSeconds(t *testing.T) {
 func TestReadyOnlyOnceSlicesSeen(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		entries := []Entry{entry(t, 0, "Available")}
-		client := publishtest.EventsClient()
+		client := fake.NewClientset()
 		p := NewPublisher(t.Context(), node, discard, func(context.Context, types.UID) (Plugin, error) { return &fakePlugin{}, nil })
 		go p.Watch(t.Context(), client, NewNodeEvents(client.CoreV1(), node))
 		if err := p.Publish(t.Context(), "uid-1", entries); err != nil {
@@ -212,7 +213,7 @@ func TestRecordSliceChanges(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var log bytes.Buffer
 		a := entry(t, 0, "Cooling")
-		client := publishtest.EventsClient()
+		client := fake.NewClientset()
 		p := NewPublisher(t.Context(), node, events.New(&log, "", 0, func() (int64, int64) { return 0, 0 }),
 			func(context.Context, types.UID) (Plugin, error) { return &fakePlugin{}, nil })
 		go p.Watch(t.Context(), client, NewNodeEvents(client.CoreV1(), node))
@@ -264,7 +265,7 @@ func nodeReasons(t *testing.T, client *fake.Clientset) []string {
 func TestRepublishWhenDeleted(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		entries := []Entry{entry(t, 0, "Prepared")}
-		client := publishtest.EventsClient()
+		client := fake.NewClientset()
 		p := NewPublisher(t.Context(), node, discard, func(context.Context, types.UID) (Plugin, error) { return &fakePlugin{}, nil })
 		if err := p.Publish(t.Context(), "uid-1", entries); err != nil {
 			t.Fatal(err)
@@ -319,7 +320,7 @@ func TestRepublishAfterStateChange(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		a := entry(t, 0, "Available")
 		nd := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: node, UID: "uid-1"}}
-		client := publishtest.EventsClient()
+		client := fake.NewClientset()
 		if _, err := client.CoreV1().Nodes().Create(t.Context(), nd, metav1.CreateOptions{}); err != nil {
 			t.Fatal(err)
 		}
@@ -364,7 +365,7 @@ func TestRepublishAfterStateChange(t *testing.T) {
 // test runs in real time.
 func TestNotReadyWhileComparisonsWait(t *testing.T) {
 	entries := []Entry{entry(t, 0, "Prepared")}
-	client := publishtest.EventsClient()
+	client := fake.NewClientset()
 	for _, s := range published(entries, 1) {
 		if _, err := client.ResourceV1().ResourceSlices().Create(t.Context(), s, metav1.CreateOptions{}); err != nil {
 			t.Fatal(err)
@@ -441,12 +442,15 @@ func TestReadyzWhileEventWaits(t *testing.T) {
 }
 
 // TestOutOfSyncEventAfterTimeout keeps the slices out of sync while the
-// API server answers no Event create for a while.
+// API server neither stores nor answers an Event create for a while.
 func TestOutOfSyncEventAfterTimeout(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		a := entry(t, 0, "Starting")
 		client := publishtest.NewHungClient()
 		client.HangEvents.Store(true)
+		client.PrependReactor("create", "events", func(k8stesting.Action) (bool, runtime.Object, error) {
+			return client.HangEvents.Load(), nil, errors.New("not stored")
+		})
 		for _, s := range published([]Entry{a}, 1) {
 			if _, err := client.ResourceV1().ResourceSlices().Create(t.Context(), s, metav1.CreateOptions{}); err != nil {
 				t.Fatal(err)
@@ -469,6 +473,49 @@ func TestOutOfSyncEventAfterTimeout(t *testing.T) {
 	})
 }
 
+// The slices go out of sync, back and out again while the API server takes
+// no Event: only the last Event is sent then, with its own time.
+func TestOutOfSyncEventAfterEarlierOnes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := entry(t, 0, "Starting")
+		client := fake.NewClientset()
+		var down atomic.Bool
+		down.Store(true)
+		client.PrependReactor("create", "events", func(k8stesting.Action) (bool, runtime.Object, error) {
+			return down.Load(), nil, errors.New("no API server")
+		})
+		for _, s := range published([]Entry{a}, 1) {
+			if _, err := client.ResourceV1().ResourceSlices().Create(t.Context(), s, metav1.CreateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		p := NewPublisher(t.Context(), node, discard, func(context.Context, types.UID) (Plugin, error) { return &fakePlugin{}, nil })
+		e := NewNodeEvents(client.CoreV1(), node)
+		go p.Watch(t.Context(), client, e)
+		var inSync time.Time
+		for _, state := range []string{"Prepared", "Starting", "Prepared"} {
+			a.State = state
+			if err := p.Publish(t.Context(), "uid-1", []Entry{a}); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(staleAfter + 4*time.Second)
+			if state == "Starting" {
+				inSync = time.Now()
+			}
+		}
+		down.Store(false)
+		time.Sleep(3 * time.Second)
+		synctest.Wait()
+		list, err := client.CoreV1().Events(metav1.NamespaceDefault).List(t.Context(), metav1.ListOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if evs := list.Items; len(evs) != 1 || evs[0].Reason != "ResourceSliceOutOfSync" || !evs[0].FirstTimestamp.After(inSync) {
+			t.Errorf("Events %+v, want the last ResourceSliceOutOfSync", evs)
+		}
+	})
+}
+
 // TestNotReadyWhileWatchSilent has the watch deliver nothing, as from an
 // API server that stopped answering: /readyz turns to 503 with its reason
 // once nothing came for over silentAfter, and back to 200 after the
@@ -476,7 +523,7 @@ func TestOutOfSyncEventAfterTimeout(t *testing.T) {
 func TestNotReadyWhileWatchSilent(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		entries := []Entry{entry(t, 0, "Available")}
-		client := publishtest.EventsClient()
+		client := fake.NewClientset()
 		for _, s := range published(entries, 1) {
 			if _, err := client.ResourceV1().ResourceSlices().Create(t.Context(), s, metav1.CreateOptions{}); err != nil {
 				t.Fatal(err)
@@ -518,7 +565,7 @@ func TestNotReadyWhileWatchSilent(t *testing.T) {
 func TestWaitTaintNewestGeneration(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		a := entry(t, 0, "Prepared")
-		client := publishtest.EventsClient()
+		client := fake.NewClientset()
 		created := published([]Entry{a}, 1)
 		a.State = "Cooling"
 		for _, s := range append(created, published([]Entry{a}, 2)...) {
@@ -541,7 +588,7 @@ func TestWaitTaintNewestGeneration(t *testing.T) {
 func TestWaitTaintWakes(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		a := entry(t, 0, "Available")
-		client := publishtest.EventsClient()
+		client := fake.NewClientset()
 		s := published([]Entry{a}, 1)[0]
 		if _, err := client.ResourceV1().ResourceSlices().Create(t.Context(), s, metav1.CreateOptions{}); err != nil {
 			t.Fatal(err)
@@ -575,7 +622,7 @@ func TestWaitTaintWakes(t *testing.T) {
 func TestWaitTaintReadsAPI(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		a := entry(t, 0, "Prepared")
-		client := publishtest.EventsClient()
+		client := fake.NewClientset()
 		s := published([]Entry{a}, 1)[0]
 		if _, err := client.ResourceV1().ResourceSlices().Create(t.Context(), s, metav1.CreateOptions{}); err != nil {
 			t.Fatal(err)
@@ -608,7 +655,7 @@ func TestWaitTaintReadsAPI(t *testing.T) {
 // Prepared, and a Publisher whose Watch has seen it.
 func watched(t *testing.T) (*fake.Clientset, *Publisher, string) {
 	a := entry(t, 0, "Prepared")
-	client := publishtest.EventsClient()
+	client := fake.NewClientset()
 	if _, err := client.ResourceV1().ResourceSlices().Create(t.Context(), published([]Entry{a}, 1)[0], metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
@@ -752,7 +799,7 @@ func TestReadyWhileNoAPIServerAnswers(t *testing.T) {
 				if err := p.Publish(t.Context(), "uid-1", entries); err != nil {
 					t.Fatal(err)
 				}
-				go p.Watch(t.Context(), kube, NewNodeEvents(publishtest.EventsClient().CoreV1(), node))
+				go p.Watch(t.Context(), kube, NewNodeEvents(fake.NewClientset().CoreV1(), node))
 				time.Sleep(5 * time.Second)
 				synctest.Wait()
 				if why := p.Unready(); why != "" {

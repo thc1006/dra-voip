@@ -285,7 +285,7 @@ func tainted(all []*resourceapi.ResourceSlice, device, state string) bool {
 // ResourceSliceOutOfSync Event names the differences; a
 // ResourceSliceInSync Event follows when they match again. An Event call
 // gets up to TAPI, so that the next comparison runs on time, and one
-// that fails goes again at the next.
+// that fails goes again at the next, unless the other took its place.
 func (p *Publisher) check(ctx context.Context, got []*resourceapi.ResourceSlice, events *NodeEvents) {
 	p.mu.Lock()
 	diff := differences(p.node, p.uid, p.pool, got)
@@ -299,6 +299,7 @@ func (p *Publisher) check(ctx context.Context, got []*resourceapi.ResourceSlice,
 		p.since = time.Time{}
 		if p.outOfSync.Swap(false) {
 			slog.Info("ResourceSlices in sync again")
+			events.drop(p.unsent.reason, "")
 			p.unsent = event{corev1.EventTypeNormal, "ResourceSliceInSync", "the node's ResourceSlices match its blocks again"}
 		}
 	case p.since.IsZero():
@@ -306,6 +307,7 @@ func (p *Publisher) check(ctx context.Context, got []*resourceapi.ResourceSlice,
 	case time.Since(p.since) > staleAfter && !p.outOfSync.Swap(true):
 		msg := fmt.Sprintf("the node's ResourceSlices have differed from its blocks for over %s: %s", staleAfter, strings.Join(diff, "; "))
 		slog.Warn(msg)
+		events.drop(p.unsent.reason, "")
 		p.unsent = event{corev1.EventTypeWarning, "ResourceSliceOutOfSync", msg}
 	}
 	if p.unsent.reason == "" {

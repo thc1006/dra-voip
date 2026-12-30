@@ -23,7 +23,9 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/rand"
 	corev1client "k8s.io/client-go/kubernetes/typed/core/v1"
 
 	"github.com/thc1006/dra-voip/internal/reconcile"
@@ -35,46 +37,68 @@ type NodeEvents struct {
 	client corev1client.EventsGetter
 	node   string
 
-	mu   sync.Mutex
-	sent map[string]time.Time // by reason and subject
+	mu     sync.Mutex
+	sent   map[string]time.Time     // by reason and subject
+	unsent map[string]*corev1.Event // by the same, each as first tried
 }
 
 // NewNodeEvents returns the NodeEvents of node.
 func NewNodeEvents(client corev1client.EventsGetter, node string) *NodeEvents {
-	return &NodeEvents{client: client, node: node, sent: map[string]time.Time{}}
+	return &NodeEvents{client: client, node: node, sent: map[string]time.Time{}, unsent: map[string]*corev1.Event{}}
 }
 
 // Send creates an Event of type typ with reason and message, unless one
 // with reason and subject went out less than a minute ago. It gives the
 // API server up to TAPI and logs a failure to create it, and reports
-// whether the Event went out, now or then.
+// whether the Event went out, now or then. After a failure, a Send of the
+// same message tries the same Event again, by its name, and one of another
+// message replaces it.
 func (e *NodeEvents) Send(ctx context.Context, typ, reason, subject, message string) bool {
 	key := reason + "/" + subject
 	e.mu.Lock()
-	last := e.sent[key]
-	if time.Since(last) < time.Minute {
+	if time.Since(e.sent[key]) < time.Minute {
 		e.mu.Unlock()
 		return true
 	}
-	e.sent[key] = time.Now()
-	e.mu.Unlock()
-	now := metav1.Now()
-	ev := &corev1.Event{
-		ObjectMeta:     metav1.ObjectMeta{GenerateName: e.node + ".", Namespace: metav1.NamespaceDefault},
-		InvolvedObject: corev1.ObjectReference{APIVersion: "v1", Kind: "Node", Name: e.node},
-		Reason:         reason, Message: message, Type: typ,
-		Source:         corev1.EventSource{Component: "dra-voip-node", Host: e.node},
-		FirstTimestamp: now, LastTimestamp: now, Count: 1,
+	ev := e.unsent[key]
+	if ev == nil || ev.Message != message {
+		now := metav1.Now()
+		ev = &corev1.Event{
+			ObjectMeta:     metav1.ObjectMeta{Name: e.node + "." + rand.String(10), Namespace: metav1.NamespaceDefault},
+			InvolvedObject: corev1.ObjectReference{APIVersion: "v1", Kind: "Node", Name: e.node},
+			Reason:         reason, Message: message, Type: typ,
+			Source:         corev1.EventSource{Component: "dra-voip-node", Host: e.node},
+			FirstTimestamp: now, LastTimestamp: now, Count: 1,
+		}
+		e.unsent[key] = ev
 	}
+	e.mu.Unlock()
+	return e.create(ctx, key, ev)
+}
+
+// drop forgets the Event with reason and subject that failed, if any.
+func (e *NodeEvents) drop(reason, subject string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	delete(e.unsent, reason+"/"+subject)
+}
+
+// create creates ev, unsent under key, and reports whether it is there.
+func (e *NodeEvents) create(ctx context.Context, key string, ev *corev1.Event) bool {
 	ctx, cancel := context.WithTimeout(ctx, reconcile.TAPI)
 	defer cancel()
-	if _, err := e.client.Events(metav1.NamespaceDefault).Create(ctx, ev, metav1.CreateOptions{}); err != nil {
-		slog.Warn("event not recorded", "reason", reason, "err", err)
-		// A failed Event may go again.
-		e.mu.Lock()
-		e.sent[key] = last
-		e.mu.Unlock()
+	// The client writes to the object it creates.
+	_, err := e.client.Events(ev.Namespace).Create(ctx, ev.DeepCopy(), metav1.CreateOptions{})
+	// An earlier try may have stored it without an answer in time.
+	if err != nil && !apierrors.IsAlreadyExists(err) {
+		slog.Warn("event not recorded", "reason", ev.Reason, "err", err)
 		return false
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.sent[key] = time.Now()
+	if e.unsent[key] == ev {
+		delete(e.unsent, key)
 	}
 	return true
 }
