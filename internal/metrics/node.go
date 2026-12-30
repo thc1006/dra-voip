@@ -56,10 +56,15 @@ var (
 		Help: "Quiet windows of Cleaning blocks started again, by reason."}, []string{"reason"})
 )
 
+// MissingAccessRules is the number of counters of the access rules that no
+// rule of the node's nftables table uses.
+var MissingAccessRules = prometheus.NewGauge(prometheus.GaugeOpts{Namespace: namespace, Subsystem: "node", Name: "missing_access_rules",
+	Help: "Counters of the relays' access rules that no rule of the node's nftables table uses."})
+
 // Node returns dra-voip-node's metrics.
 func Node() []prometheus.Collector {
 	return []prometheus.Collector{Blocks, QuarantinedBlocks, PrepareSeconds, BlockStateSeconds, CoolingReadToCASSeconds, QuietWindowRestarts,
-		GateUnknown, JournalWriteSeconds, RTP}
+		GateUnknown, JournalWriteSeconds, RTP, MissingAccessRules}
 }
 
 // GaugeMap is a gauge with one label whose series are all set at once, so

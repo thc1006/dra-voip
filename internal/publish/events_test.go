@@ -101,7 +101,7 @@ func TestNodeEventsResendDropped(t *testing.T) {
 	client.PrependReactor("create", "events", func(k8stesting.Action) (bool, runtime.Object, error) {
 		if !down {
 			for _, block := range blocks {
-				e.drop("BlockNotPublished", block)
+				e.Drop("BlockNotPublished", block)
 			}
 		}
 		return down, nil, errors.New("no API server")

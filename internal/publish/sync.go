@@ -299,7 +299,7 @@ func (p *Publisher) check(ctx context.Context, got []*resourceapi.ResourceSlice,
 		p.since = time.Time{}
 		if p.outOfSync.Swap(false) {
 			slog.Info("ResourceSlices in sync again")
-			events.drop(p.unsent.reason, "")
+			events.Drop(p.unsent.reason, "")
 			p.unsent = event{corev1.EventTypeNormal, "ResourceSliceInSync", "the node's ResourceSlices match its blocks again"}
 		}
 	case p.since.IsZero():
@@ -307,7 +307,7 @@ func (p *Publisher) check(ctx context.Context, got []*resourceapi.ResourceSlice,
 	case time.Since(p.since) > staleAfter && !p.outOfSync.Swap(true):
 		msg := fmt.Sprintf("the node's ResourceSlices have differed from its blocks for over %s: %s", staleAfter, strings.Join(diff, "; "))
 		slog.Warn(msg)
-		events.drop(p.unsent.reason, "")
+		events.Drop(p.unsent.reason, "")
 		p.unsent = event{corev1.EventTypeWarning, "ResourceSliceOutOfSync", msg}
 	}
 	if p.unsent.reason == "" {

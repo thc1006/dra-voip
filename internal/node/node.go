@@ -80,6 +80,9 @@ type Node struct {
 	// Media reads block's media counter, nftcount media-<block>, and then
 	// the handle of its table.
 	Media func(ctx context.Context, block string) (MediaCount, error)
+	// Access, if set, fails unless a rule of the node's table uses counter:
+	// nftcount.Read.
+	Access func(ctx context.Context, counter string) error
 	// SelfCheck is hostcheck.SelfCheck outside tests.
 	SelfCheck func(context.Context) hostcheck.Report
 	// kubeEvents sends the Events about the node's Node.
@@ -115,6 +118,8 @@ type Node struct {
 
 	conflicts map[ids.EpochID]state.DrainReport // second drain reports whose commit failed, for relayEnded
 	unstored  map[string]string                 // by block, the first reason of a quarantine whose commit failed; noted at state.UnstoredPath
+
+	access accessReport // the last report of missing access rules; the round's own
 
 	stats map[ids.EpochID]authority.Stats // the largest totals each relay reported
 	rtp   map[string]blockRTP             // by block, of its last relay
