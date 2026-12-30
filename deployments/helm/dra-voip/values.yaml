@@ -66,6 +66,15 @@ relay:
   # relay drains, and the calls still up when the drain ends are cut. A
   # change applies to the Pods created after it.
   tolerationSeconds: 300
+  # The resources of the container that runs RTPengine. When a node runs
+  # short of memory, the kubelet evicts first the Pods that use more than
+  # they request, and an eviction ends the relay's calls. Set the requests
+  # for the calls a relay carries, and no memory limit below its use, which
+  # would kill it. A change applies to the Pods created after it.
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
 
 # What a relay Pod's containers, init containers included, may run: each
 # container's image, by digest, command, args and readiness probe command

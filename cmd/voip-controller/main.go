@@ -40,6 +40,7 @@ import (
 	"time"
 
 	"k8s.io/client-go/kubernetes"
+	"sigs.k8s.io/yaml"
 
 	"github.com/thc1006/dra-voip/internal/controller"
 	"github.com/thc1006/dra-voip/internal/kube"
@@ -138,6 +139,8 @@ func run(args []string, stderr io.Writer) int {
 	f.StringVar(&relay.AcceptRTPengine, "relay-accept-rtpengine-version", "", "an RTPengine version the relays run without the check for CVE-2025-53399")
 	f.Int64Var(&relay.Grace, "relay-termination-grace-period", 600, "the grace period, in seconds, of a relay Pod of protocol 2, 60 at least")
 	f.Int64Var(&relay.TolerationSeconds, "relay-toleration-seconds", 300, "how many seconds a relay Pod stays on a node that is not ready or cannot be reached before Kubernetes deletes it, 0 or more")
+	f.Func("relay-resources", "the CPU and memory requests and limits of the relays' RTPengine container, as a container's resources in JSON; none if empty",
+		func(s string) error { return yaml.UnmarshalStrict([]byte(s), &relay.Resources) })
 	metricsAddr := f.String("metrics-address", "", "IP:port of the metrics listener, one of the Pod's addresses; none if empty")
 	healthPort := f.Int("health-port", 0, "port of the /readyz and /livez listener on the Pod's address POD_IP; none if 0")
 	startDeadline := f.Duration("relay-start-deadline", 0, "how long a bound relay Pod may run no container before it is aborted and started again; 0 never")
@@ -195,6 +198,10 @@ func run(args []string, stderr io.Writer) int {
 	}
 	if relay.TolerationSeconds < 0 {
 		warn(fmt.Errorf("--relay-toleration-seconds %d: 0 or more", relay.TolerationSeconds))
+		return 2
+	}
+	if len(relay.Resources.Claims) > 0 {
+		warn(errors.New("--relay-resources: a relay's only claim is its block's"))
 		return 2
 	}
 	// A Relay's status holds at most 64 aborted Pods.

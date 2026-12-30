@@ -1286,6 +1286,11 @@ add new ones. `<chart>` is the chart's directory in the new release's source tre
    `--set kamailio.listen=<address>:<port>` to the command below. *Not yet run from this
    guide.*
 
+   With `relay.image` set, each relay Pod created after the upgrade requests 100m of CPU and
+   128Mi of memory by default, and stays Pending while no node it may run on has that much
+   left; `--set relay.resources=null` in the command below leaves the requests out.
+   *Not yet run from this guide.*
+
    If the release sets `controller.metricsPort`, also pass `controller.metricsFrom` in the
    command below, with `--set-json` or a values file. Where the network plugin enforces
    NetworkPolicy, the new chart's policy otherwise stops the scrapes, also from a Prometheus

@@ -25,6 +25,7 @@ import (
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
@@ -42,6 +43,7 @@ func TestRelayPod(t *testing.T) {
 	demo, p2, accept := images, images, images
 	demo.DemoMedia, demo.TolerationSeconds = true, 60
 	p2.Protocol, p2.Grace = 2, 600
+	p2.Resources.Requests = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("250m")}
 	accept.Protocol, accept.AcceptRTPengine, accept.Grace = 2, "12.5.1.31-1+deb13u1", 90
 	for _, tc := range []struct {
 		p     RelayPod
@@ -80,6 +82,8 @@ func TestRelayPod(t *testing.T) {
 			t.Errorf("%v: security %+v", tc.run, s.SecurityContext)
 		case *s.ResourceClaims[0].ResourceClaimTemplateName != templateName || relay.Resources.Claims[0].Name != s.ResourceClaims[0].Name:
 			t.Errorf("%v: claims %+v and %+v", tc.run, s.ResourceClaims, relay.Resources.Claims)
+		case !maps.Equal(relay.Resources.Requests, tc.p.Resources.Requests):
+			t.Errorf("%v: requests %v, want %v", tc.run, relay.Resources.Requests, tc.p.Resources.Requests)
 		case install.Image != tc.p.RelayImage || !slices.Equal(install.Command, []string{"voip-relay", "install", relayBin}):
 			t.Errorf("%v: init container %+v", tc.run, install)
 		case relay.Image != tc.p.RTPengineImage || !slices.Equal(relay.Command, tc.run):
