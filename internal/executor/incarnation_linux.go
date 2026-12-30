@@ -61,8 +61,9 @@ func (e *Executor) readIncarnation(ctx context.Context) (string, error) {
 // startIncarnation starts r anew for a new incarnation of Kamailio: a
 // token never used before, each set to apply again, no candidates and no
 // admission counters, and Kamailio closed until it opens it, as the
-// ControlTerm says. Kamailio holds the token under boot from now on, and
-// under token once open.
+// ControlTerm says. r also gets the relays of the calls that Kamailio
+// restored. Kamailio holds the token under boot from now on, and under token
+// once open.
 func (e *Executor) startIncarnation(ctx context.Context, r *Record) error {
 	if err := e.setGate(ctx, 0); err != nil {
 		// Kamailio starts closed, but the ControlTerm may say the last
@@ -79,12 +80,20 @@ func (e *Executor) startIncarnation(ctx context.Context, r *Record) error {
 		}
 		return errors.Join(err, werr)
 	}
+	// Only a list refused for its size does not hold the incarnation back.
+	relays, err := e.counted(ctx)
+	refused, many := errors.AsType[*refusal](err)
+	if err != nil && !many {
+		return e.closeAdmission(ctx, err, "CallsUnread", "Kamailio started a new incarnation; "+callsUnread,
+			"Kamailio started a new incarnation and auth_ready 0 is not confirmed")
+	}
 	inc := rand.Text()
 	reason := "Kamailio started incarnation " + inc + "; new calls get 503 until every set is applied in it"
 	if err := e.writeAdmission(ctx, "Closed", reason); err != nil {
 		return err
 	}
 	e.admission, e.warned, e.closed = reason, "", true
+	r.Unmarked = compact(append(r.Unmarked, relays...))
 	r.Incarnation, r.Closed, r.Counted = inc, true, nil
 	for id, a := range r.Sets {
 		a.Pending = true
@@ -98,14 +107,17 @@ func (e *Executor) startIncarnation(ctx context.Context, r *Record) error {
 		return err
 	}
 	// Fault 404 means there was no token to delete.
-	_, err := e.ctl.Call(ctx, "htable.delete", "tok", "token")
+	_, err = e.ctl.Call(ctx, "htable.delete", "tok", "token")
 	if f, ok := errors.AsType[*binrpc.Fault](err); ok && f.Code == 404 {
 		err = nil
 	}
 	if err != nil {
 		return err
 	}
-	return e.writeKey(ctx, "tok", "boot", r.Incarnation)
+	if err := e.writeKey(ctx, "tok", "boot", r.Incarnation); err != nil || !many {
+		return err
+	}
+	return e.kube.Warn(ctx, refused.reason, "the relays of the calls are not read for incarnation "+inc+": "+refused.Error())
 }
 
 // Reopen opens Kamailio to new calls when its record is closed, or when an

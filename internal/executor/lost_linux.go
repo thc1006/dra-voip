@@ -38,6 +38,9 @@ const noKey = "Key name doesn't exist in htable."
 // unreadReason begins the admission reason while the record cannot be read.
 const unreadReason = "the local record cannot be read"
 
+// callsUnread ends the admission reason while the calls cannot be read.
+const callsUnread = "new calls get 503 until the executor can read Kamailio's calls and evidence counters"
+
 // The key unread of tok begins with unreadOpen if a read error of the record
 // closed an open Kamailio, and with unreadClosed if it was closed already.
 const (
@@ -83,7 +86,7 @@ func (e *Executor) record(ctx context.Context) (Record, error) {
 			relays, rerr := e.counted(ctx)
 			if rerr != nil {
 				return Record{}, e.closeAdmission(ctx, errors.Join(err, rerr), "RecordLost",
-					"the local record is lost; new calls get 503 until the executor can read Kamailio's calls and evidence counters",
+					"the local record is lost; "+callsUnread,
 					"the local record is lost and auth_ready 0 is not confirmed; Kamailio may still admit new calls")
 			}
 			r, e.behind, err = Record{FenceAbove: ct.Spec.Term, Unmarked: append(r.Unmarked, relays...)}, nil, nil
@@ -250,9 +253,7 @@ func (e *Executor) markLost(ctx context.Context, r Record) (Record, error) {
 		}
 	}
 	relays, err := e.counted(ctx)
-	r.Unmarked = append(r.Unmarked, relays...)
-	slices.Sort(r.Unmarked)
-	r.Unmarked = slices.Compact(r.Unmarked)
+	r.Unmarked = compact(append(r.Unmarked, relays...))
 	return r, errors.Join(err, e.save(r))
 }
 
@@ -276,6 +277,12 @@ func (e *Executor) counted(ctx context.Context) ([]string, error) {
 		add(t)
 	}
 	return relays, errors.Join(err, werr)
+}
+
+// compact sorts relays and removes the duplicates.
+func compact(relays []string) []string {
+	slices.Sort(relays)
+	return slices.Compact(relays)
 }
 
 // closeAdmission keeps Kamailio closed to new calls for cause, and says on
