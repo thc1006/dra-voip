@@ -48,7 +48,16 @@ spec:
               message: spec.drained does not go back to false within an epoch
             properties:
               setID: {type: integer, format: int32, minimum: 1, maximum: 2147483647}
-              member: {type: string, maxLength: 64, pattern: '^udp:[0-9.]+:[0-9]{1,5}$'}
+              member:
+                type: string
+                maxLength: 64
+                pattern: '^udp:[0-9.]+:[0-9]{1,5}$'
+                x-kubernetes-validations:
+                - rule: >-
+                    self.split(':').size() == 3 && isIP(self.split(':')[1]) &&
+                    ip.isCanonical(self.split(':')[1]) && !ip(self.split(':')[1]).isUnspecified() &&
+                    int(self.split(':')[2]) >= 1 && int(self.split(':')[2]) <= 65535
+                  message: member must have a canonical IPv4 address other than 0.0.0.0 and a port from 1 to 65535
               disabled: {type: boolean}
               revision: {type: integer, minimum: 1, maximum: 9007199254740991}
               term: {type: integer, minimum: 0, maximum: 9007199254740991}
