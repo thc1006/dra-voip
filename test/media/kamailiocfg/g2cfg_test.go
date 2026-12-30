@@ -372,13 +372,13 @@ func TestG2ConfigInitialInvite(t *testing.T) {
 		}
 	}
 	inOrder(t, "request_route", req, "if (has_totag())", `if (!is_method("INVITE"))`, "route(INITIAL_INVITE)")
-	// The transaction exists before anything else, and no set is chosen
-	// before the executor has opened the gate, or for a caller off the UA
-	// address list.
+	// A caller off the UA address list gets no transaction. The transaction
+	// exists before anything else, and no set is chosen before the executor
+	// has opened the gate.
 	inOrder(t, "route[INITIAL_INVITE]", block(t, cfg, "route[INITIAL_INVITE]"),
-		"loose_route()", "t_precheck_trans()", "t_check_trans()", "exit;", "t_check_trans()", "t_newtran()",
-		"if ($shv(auth_ready) != 1)", `append_to_reply("Retry-After: `, `t_reply("503"`, "exit;",
-		`if (!allow_address("1", "$si", "$sp"))`, "G2-FORBIDDEN", `t_reply("403"`, "exit;", "route(PROFILE)", "route(SELECT_SET)")
+		"loose_route()", "t_precheck_trans()", "t_check_trans()", "exit;", "t_check_trans()",
+		`if (!allow_address("1", "$si", "$sp"))`, "G2-FORBIDDEN", `sl_send_reply("403"`, "exit;", "t_newtran()",
+		"if ($shv(auth_ready) != 1)", `append_to_reply("Retry-After: `, `t_reply("503"`, "exit;", "route(PROFILE)", "route(SELECT_SET)")
 }
 
 // The witness read closes a set only when its admb and adme counts are

@@ -185,7 +185,7 @@ func listLine(addr string) string {
 
 // A UA off the address list gets 403 for an INVITE, before any set is
 // tried, and Kamailio logs one G2-FORBIDDEN line for it, which a run
-// counts. A test's list replaces startG2's, which would hold the caller.
+// counts, and keeps no transaction. A test's list replaces startG2's, which would hold the caller.
 func TestG2CallerAllowList(t *testing.T) {
 	b := newNGBackend(t, false)
 	callee, got := newCallee(t, "", 200)
@@ -199,6 +199,9 @@ func TestG2CallerAllowList(t *testing.T) {
 	}
 	if len(got) != 0 {
 		t.Errorf("the callee got\n%s", <-got)
+	}
+	if s := rpcStructs(k.kamcmd("tm.stats")); len(s) != 1 || s[0]["total"] != "0" {
+		t.Errorf("tm.stats after the 403: %v, want no transaction", s)
 	}
 	if rec := k.record("unlisted-caller"); len(rec) != 0 {
 		t.Errorf("record of a call from an unlisted UA: %v, want none", rec)
