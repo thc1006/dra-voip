@@ -72,6 +72,7 @@ func TestLedgerVAP(t *testing.T) {
 	}
 	for _, obj := range []map[string]any{
 		ruled(ledger(with("relay-3", "")), relayRules(t, e)),
+		ruled(ledger(with("relay-3", "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d")), relayRules(t, e)),
 		ledger(with("relay-1", "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d")),
 		ledger(with("ledger_initialized", "u2")),
 		ledger(without("ledger_replaced_token")),

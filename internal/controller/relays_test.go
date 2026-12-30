@@ -527,6 +527,52 @@ func TestSameUIDMissingNameReplaced(t *testing.T) {
 	}
 }
 
+// TestConfirmationSurvivesRestart confirms a replaced ledger while relay-1,
+// which has no Relay any more, still has its Pod, uid-9. The next process
+// goes on with relay-2 unless the ledger holds another UID for relay-1,
+// which the chart's policy does not let voip-controller change.
+func TestConfirmationSurvivesRestart(t *testing.T) {
+	for _, tc := range []struct {
+		data map[string]string // of the replaced ledger
+		want string            // relay-1's value once confirmed
+		goOn bool
+	}{
+		{nil, "uid-9", true},
+		{map[string]string{"relay-1": ""}, "uid-9", true},
+		{map[string]string{"relay-1": "uid-8"}, "uid-8", false},
+	} {
+		objs := relaysOf(nil)
+		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "relay-1", Namespace: "voip-ns1", UID: "uid-9"}}
+		c := cluster(ledger(tc.data), claimTemplate("voip-ns1", "ledger-0"), pod)
+		var ev events
+		sync := func(r *Relays) {
+			t.Helper()
+			if err := r.sync(t.Context(), "voip-ns1"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		r := NewRelays(c, objs, images, ev.warn, quiet)
+		sync(r)
+		edit(t, c, ledgerName, func(l *corev1.ConfigMap) { l.Annotations[replacesAnnotation] = l.Data[tokenKey] })
+		sync(r)
+		l, err := c.CoreV1().ConfigMaps("voip-ns1").Get(t.Context(), ledgerName, metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The chart's policy takes a new name only with its rules.
+		added := tc.data == nil
+		if l.Data["relay-1"] != tc.want || added && l.Annotations[rulesAnnotation] != images.Rules {
+			t.Errorf("%q confirmed: ledger %q, annotations %q; want relay-1 %q and, if added, the rules", tc.data, l.Data, l.Annotations, tc.want)
+		}
+		objs.add("relay-2")
+		sync(NewRelays(c, objs, images, ev.warn, quiet))
+		_, created := pods(t, c)["relay-2"]
+		if created != tc.goOn || (len(ev) == 1) != tc.goOn {
+			t.Errorf("%q confirmed, then a restart: relay-2 created %v, events %q; want %v and no second LedgerReplaced if so", tc.data, created, ev, tc.goOn)
+		}
+	}
+}
+
 // TestRestartRebuildsFromLedgerAndPods starts with relay-1's Pod, uid-9,
 // and relay-2 new in the input.
 func TestRestartRebuildsFromLedgerAndPods(t *testing.T) {

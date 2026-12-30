@@ -137,14 +137,28 @@ type token struct {
 // replaced keeps ns from new relays while its ledger l is replaced. It
 // writes a token to l, at most once a minute, unless l has the one this
 // process wrote to it: a token from before a restart is never confirmed.
-// Once the administrator confirms that token, l gets the marker back.
+// Once the administrator confirms that token, l gets the marker back, and
+// the UIDs of the namespace's Pods it lacks: the next voip-controller
+// compares the two.
 func (r *Relays) replaced(ctx context.Context, l *corev1.ConfigMap, why string) error {
 	tok, ok := r.tokens[l.Namespace]
 	if ok && tok.ledger == l.UID && tok.value == l.Data[tokenKey] {
 		if l.Annotations[replacesAnnotation] != tok.value {
 			return nil
 		}
+		pods, err := r.client.CoreV1().Pods(l.Namespace).List(ctx, metav1.ListOptions{})
+		if err != nil {
+			return err
+		}
 		l = l.DeepCopy()
+		for _, p := range pods.Items {
+			// The chart's policy keeps any other value as it is, and takes
+			// a new name only with its rules.
+			if l.Data[p.Name] == "" {
+				l.Data[p.Name] = string(p.UID)
+				l.Annotations[rulesAnnotation] = r.pod.Rules
+			}
+		}
 		l.Data[markerKey] = string(l.UID)
 		delete(l.Data, tokenKey)
 		delete(l.Annotations, replacesAnnotation)
