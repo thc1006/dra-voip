@@ -6,7 +6,8 @@ witness:
   source: kamailio
 
 # The namespaces of the relay Pods, created before the install. Required.
-# A relay that runs in a namespace taken off the list gets no new call.
+# An upgrade takes one out only once its relays have ended. A rollback does not
+# look: a relay that still runs there then gets no new call.
 managedNamespaces: []
 
 # For the baseline build of B01 (test/baselines/README.md) only: its
