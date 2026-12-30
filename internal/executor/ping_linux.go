@@ -45,6 +45,8 @@ type heard struct {
 
 func (h heard) silent() bool { return h.missed >= silentRounds }
 
+func (h heard) answers() bool { return h.answered && !h.silent() }
+
 // Ping runs a round: it pings at once the members of all sets that the
 // record makes available, and forgets the others. A silent relay that
 // answers ends the wait of its member.

@@ -95,6 +95,18 @@ func TestReenable(t *testing.T) {
 	})
 }
 
+// A member that Kamailio disabled for a while is enabled as the record says,
+// also while an older leader's spec makes the set unavailable.
+func TestReenableOlderSpec(t *testing.T) {
+	e, ctl, api := applier(t)
+	store(t, e, Record{Term: 3, Incarnation: "tok-1", Sets: map[int32]Applied{7: serving(member7)}})
+	api.set.Spec.Available, api.set.Spec.Term = false, 2
+	ctl.idle[member7] = true
+	if err := e.Reenable(t.Context(), sets(t, api)); err != nil || !slices.Equal(ctl.writes(), []string{enable7}) {
+		t.Errorf("Reenable: %v, writes %q; want %q", err, ctl.writes(), enable7)
+	}
+}
+
 func TestReenableRefused(t *testing.T) {
 	e, ctl, api := applier(t)
 	store(t, e, Record{Term: 3, Incarnation: "tok-1", Sets: map[int32]Applied{7: serving("udp:10.0.0.1:2223")}})

@@ -36,10 +36,10 @@ import (
 // its member alone, disabled for good when s retires the set; the
 // availability waits for the term check. Until Kamailio holds the set, it
 // writes the rows and reloads, once for each step of writeRows; Kamailio
-// refuses a reload within 10 s of the last. Without a write it reloads at
+// refuses a reload within 10 s of the last. Without a new row it reloads at
 // most once in an incarnation, as for a Kamailio that started before its
-// database. It refuses a set that Kamailio lacks while connect fails for
-// its member.
+// database, and then disables the member of a retired set itself. It
+// refuses a set that Kamailio lacks while connect fails for its member.
 func (e *Executor) loadSet(ctx context.Context, r Record, s v1alpha1.SetAuthoritySpec) error {
 	for {
 		nodes, err := e.show(ctx)
@@ -67,6 +67,10 @@ func (e *Executor) loadSet(ctx context.Context, r Record, s v1alpha1.SetAuthorit
 			return err
 		}
 		if e.loaded == r.Incarnation {
+			on := v1alpha1.SetAuthoritySpec{SetID: s.SetID, Member: s.Member}
+			if s.Disabled && shown(nodes, on) == nil {
+				return e.setAvailable(ctx, s)
+			}
 			return notShown
 		}
 		if err := e.reload(ctx, r); err != nil {
@@ -190,11 +194,14 @@ func connectUDP(member string) error {
 // that Kamailio lacks it adds all, as for an unused Kamailio, or without
 // all, or while connect fails for a member of nodes, one, an available
 // set's if it can, and the next only once a reload loaded that. It
-// disables each row but those of the members that r makes available, so
-// that Kamailio loads every set, and the member of an unavailable one
-// disabled. It reports whether a row waits for a reload.
+// disables each row but those of the members that r makes available and
+// whose relay is not silent, so that Kamailio loads every set. A disabled
+// row stays so until its relay answers and Kamailio has enabled the member:
+// it tells Reenable to enable that. It reports whether a row waits for a
+// reload.
 func (e *Executor) writeRows(ctx context.Context, r Record, old []Row, nodes []node, list []v1alpha1.SetAuthority, all bool) (bool, error) {
 	rows := slices.Clone(old)
+	e.rows = slices.Clone(old)
 	for i := range rows {
 		rows[i].Disabled = false
 	}
@@ -217,7 +224,9 @@ func (e *Executor) writeRows(ctx context.Context, r Record, old []Row, nodes []n
 	for i, row := range rows {
 		// The record, not the API, says which sets are available: a spec
 		// may be an older leader's.
-		rows[i].Disabled = retired[row] || !available(r, row.SetID, row.URL)
+		h := e.relays[row.URL]
+		stays := i < len(old) && old[i].Disabled && (!h.answers() || !slices.ContainsFunc(nodes, func(n node) bool { return n.Row == row }))
+		rows[i].Disabled = retired[row] || !available(r, row.SetID, row.URL) || h.silent() || stays
 	}
 	// An available set may have calls.
 	slices.SortStableFunc(rows[len(old):], func(a, b Row) int {
@@ -243,9 +252,16 @@ func (e *Executor) writeRows(ctx context.Context, r Record, old []Row, nodes []n
 			}
 			waits = true
 		}
-		e.loaded = ""
+		if i >= len(old) {
+			e.loaded = ""
+		}
 		if err := e.db.Put(ctx, row); err != nil {
 			return waits, err
+		}
+		if i < len(old) {
+			e.rows[i] = row
+		} else {
+			e.rows = append(e.rows, row)
 		}
 	}
 	return waits, nil

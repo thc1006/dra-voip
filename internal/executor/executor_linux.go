@@ -77,7 +77,7 @@ type Executor struct {
 	closed     bool
 	// gateClosed is when setGate first confirmed auth_ready 0 since its last 1.
 	gateClosed time.Time
-	// loaded is the incarnation that reloaded the set database since it changed.
+	// loaded is the incarnation that reloaded the set database since a row was added.
 	loaded string
 	// used is the incarnation that unused found with a dialog.
 	used    string
@@ -93,6 +93,8 @@ type Executor struct {
 	// what the last round found of each member's URL.
 	ping   func(ctx context.Context, member string) error
 	relays map[string]heard
+	// rows is the set database as writeRows last read and wrote it.
+	rows []Row
 	// marked says that Mark is done since the executor's start.
 	marked bool
 	// unlisted has the rows without a SetAuthority at the last Reenable.
