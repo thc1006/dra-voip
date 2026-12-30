@@ -104,8 +104,7 @@ func Judge(dir string) (Result, []string) {
 
 	var relay3 v1alpha1.RelayEpoch
 	r3err := g2.ReadJSON(dir, "relayepoch-3.json", &relay3)
-	var bqs v1alpha1.BlockQuarantineList
-	bqErr := g2.ReadJSON(dir, "blockquarantines.json", &bqs)
+	bqs, bqErr := g2.ReadQuarantines(dir)
 	var before, now resourceapi.ResourceSliceList
 	sliceErr := errors.Join(g2.ReadJSON(dir, "before/resourceslices.json", &before), g2.ReadJSON(dir, "after/resourceslices.json", &now))
 	watch, werr := readWith(ReadWatch, dir, "eo-watch.jsonl")
@@ -164,7 +163,7 @@ func Judge(dir string) (Result, []string) {
 			return cmp.Or(Witness(watch, target.KamailioSetID, block2.KamailioSetID, r.Holder.Spec.ClaimUID, r.Holder.Spec.Epoch, upUntil), void(werr))
 		}),
 		check("m04-not-held", placed, nil, func() error {
-			return cmp.Or(NotHeld(holderLog, r.Add, held, target.Name, block2.Name, target.KamailioSetID, bqs.Items), void(errors.Join(bqErr, cmp.Or(avErr, lost))))
+			return cmp.Or(NotHeld(holderLog, r.Add, held, target.Name, block2.Name, target.KamailioSetID, bqs), void(errors.Join(bqErr, cmp.Or(avErr, lost))))
 		}),
 		check("m04-available", placed, errors.Join(aerr, sliceErr), func() error { return Gained(before.Items, now.Items, block2.Name, kept...) }),
 		check("m04-kept", placed, nil, func() error {
@@ -174,7 +173,7 @@ func Judge(dir string) (Result, []string) {
 	if r.Variant == WorkerB {
 		checks = append(checks, check("m04-other-record", placed, aerr, func() error {
 			return cmp.Or(Untouched(watch, recordOf(r.Inventory, block1.Name), block2.KamailioSetID), void(werr))
-		}), check("m04-other-record", placed, bqErr, func() error { return Quarantined(bqs.Items, block1.Name) }))
+		}), check("m04-other-record", placed, bqErr, func() error { return Quarantined(bqs, block1.Name) }))
 	}
 	checks = append(checks, []Check{
 		{"m04-carried", r.Carried(up == nil)},
