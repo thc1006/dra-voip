@@ -78,7 +78,7 @@ func passingDrain() drainRun {
 			"relayepoch-other.json":   re("re-2", "w2", "b2", "u2", "e2", "Registrable"),
 			"relayepochs-during.json": v1alpha1.RelayEpochList{Items: []v1alpha1.RelayEpoch{re("re-1", "w1", "b0", "u1", "e1", "Draining"), re("re-2", "w2", "b2", "u2", "e2", "Registrable")}},
 			"relayepochs.json":        v1alpha1.RelayEpochList{Items: []v1alpha1.RelayEpoch{a, re("re-3", "w1", "b0", "u3", "e3", "Registrable")}},
-			"blockquarantines.json":   v1alpha1.BlockQuarantineList{},
+			"blockquarantines.json":   v1alpha1.BlockQuarantineList{Items: []v1alpha1.BlockQuarantine{}},
 			"during.json":             corev1.PodList{Items: []corev1.Pod{waitingPod}},
 		},
 		record: []events.Event{readyOf("u1", "e1", "b0"), at(moved("b0", "Serving", "Draining"), 0),
@@ -212,6 +212,8 @@ func TestActiveDrain(t *testing.T) {
 			r.files["blockquarantines.json"] = v1alpha1.BlockQuarantineList{Items: []v1alpha1.BlockQuarantine{{ObjectMeta: metav1.ObjectMeta{Name: "q1"},
 				Spec: v1alpha1.BlockQuarantineSpec{Block: "b0", Reason: "CoolingInbound"}}}}
 		}, want: []string{"BlockQuarantine q1 names block b0 for CoolingInbound"}},
+		{name: "no quarantine list", change: func(r *drainRun) { r.files["blockquarantines.json"] = json.RawMessage("{}") },
+			want: []string{"setup: blockquarantines.json has no items"}},
 		{name: "phases out of order", change: func(r *drainRun) {
 			r.watch = watchOf("Registrable", "Draining", "Registrable", "Ended")
 			r.drainedAt = "12:02:06"
