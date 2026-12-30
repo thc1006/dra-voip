@@ -84,6 +84,8 @@ DRA VoIP 在節點上已有的 IPv4 位址上分配 UDP 埠區塊。inventory �
 
 relay Pod 和 dra-voip-node 使用 `hostNetwork: true`。NetworkPolicy 對這種 Pod 有沒有作用，[要看叢集用的 network plugin](https://kubernetes.io/docs/concepts/services-networking/network-policies/#networkpolicy-and-hostnetwork-pods)，所以本專案不依賴它。
 
+任何 Service 的 `externalIPs` 都不可以有區塊的位址，也不可以有 `kamailio.listen` 的位址。請啟用 API server 的 admission plugin [DenyServiceExternalIPs](https://kubernetes.io/docs/reference/access-authn-authz/admission-controllers/#denyserviceexternalips)，它預設是關閉的。它不會動現有 Service 的 `externalIPs`，所以啟用後要檢查一次這些 Service。load balancer 也不可以把這些位址分配給 Service；k3s 的 [ServiceLB](https://docs.k3s.io/networking/networking-services#service-load-balancer) 要停用，或讓它避開有區塊的節點和 Kamailio 的節點。然後確認沒有 Service 的 status 還留著這些位址。區塊或 Kamailio 要用新的位址前，這兩項檢查都要再做一次。
+
 chart 假設叢集的 Pod Security 預設層級是 `baseline` 或更嚴格，設定在 API server 的 admission 設定裡，Helm chart 無法更改這個設定。`kube-system`、network plugin 的 namespace、release 的 namespace、Kamailio 的 namespace 和 relay namespace 要豁免或標成 `privileged`。其他元件可能也需要，例如 NVIDIA 的 GPU Operator；這些元件的 namespace 由叢集管理者逐一決定。kind 叢集的設定是 [hack/kind/pod-security.yaml](hack/kind/pod-security.yaml)。在 relay namespace 以外，新建的 host network Pod 若在 spec 裡讓任何一個 container 以使用者 10001（relay 的使用者）執行，chart 的 policy 會拒絕它。
 
 有區塊的節點需要 nftables table `inet dravoip`，它計算送往每個區塊的封包數。kind 節點上由 [hack/kind/nft.sh](hack/kind/nft.sh) 建立，Helm chart 不會建立。這個 table 不丟棄封包。dra-voip-node 在這個 table 裡讀不到區塊的媒體計數器時，不會授予這個區塊；kubelet 會在 relay Pod 上以 `FailedPrepareDynamicResources` Event 回報錯誤。

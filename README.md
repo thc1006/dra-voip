@@ -213,6 +213,17 @@ applies to such Pods
 [depends on the network plugin](https://kubernetes.io/docs/concepts/services-networking/network-policies/#networkpolicy-and-hostnetwork-pods),
 so the project does not rely on one.
 
+No Service may have a block's address, or the address of `kamailio.listen`, in
+`externalIPs`. Enable the API server's admission plugin
+[DenyServiceExternalIPs](https://kubernetes.io/docs/reference/access-authn-authz/admission-controllers/#denyserviceexternalips),
+which is off by default. It lets the `externalIPs` of existing Services stay, so
+check those Services once after you enable it. No load balancer may give a
+Service one of these addresses either: disable k3s's
+[ServiceLB](https://docs.k3s.io/networking/networking-services#service-load-balancer)
+or keep it off the nodes with blocks and Kamailio's node. Then check that no
+Service's status still holds one of these addresses. Do both checks again before
+a block or Kamailio gets a new address.
+
 The chart assumes that the cluster's default Pod Security level is
 `baseline` or stricter, set in the API server's admission configuration,
 which a Helm chart cannot change. `kube-system`, the network plugin's
