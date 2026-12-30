@@ -23,6 +23,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -30,13 +31,21 @@ import (
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
+// restartsID is the ID of the list that previous-logs.sh writes.
+const restartsID = "g2-restarts"
+
+// restarted matches its line of a container of Kamailio's Pod.
+var restarted = regexp.MustCompile(`(?m)^kamailio/\S+ \S+ restarted \d+ times`)
+
 // rulesFiles are the files of a path run, as g2path.sh names them, that
 // the rules for every lab case in docs/cases/g2.md ask a formal run to
-// keep besides those its checks read: the executor's log and events, each
-// relay's log at the run's end, and each worker's events and state.db.
+// keep besides those its checks read: the executor's log and events, the list
+// of restarted containers, each relay's log at the run's end, and each
+// worker's events and state.db.
 func rulesFiles() []pathFile {
 	ps := []pathFile{{"g2-executor-log", "component-log", "summary/kamailio-executor.log"},
-		{"g2-executor-events", "component-log", "summary/kamailio-executor-events.jsonl"}}
+		{"g2-executor-events", "component-log", "summary/kamailio-executor-events.jsonl"},
+		{restartsID, "component-log", "previous/restarts.txt"}}
 	for _, r := range topology.G0b().Relays {
 		ps = append(ps, pathFile{"g2-" + r.Name + "-end-log", "component-log", "summary/relay-" + r.Name + "-end.log"})
 	}
@@ -84,11 +93,15 @@ func judgeEvidence(j *runjson.Judgment, dir, call string, filed []runjson.File) 
 }
 
 // unfit says why b, file p of the path run in dir, does not serve: a
-// state.db or a relay's end log is empty after a failed copy, or a
-// state.db differs from the SHA-256 its VM read after the copy.
+// state.db or a relay's end log is empty after a failed copy, a state.db
+// differs from the SHA-256 its VM read after the copy, or a container of
+// Kamailio's Pod restarted, whose log then lacks what came before.
 func unfit(dir string, p pathFile, b []byte) string {
 	if len(b) == 0 && (p.kind == "state-db" || strings.HasSuffix(p.path, "-end.log")) {
 		return p.path + " is empty"
+	}
+	if p.id == restartsID {
+		return strings.Join(restarted.FindAllString(string(b), -1), "; ")
 	}
 	if p.kind != "state-db" {
 		return ""

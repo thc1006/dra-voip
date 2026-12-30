@@ -368,6 +368,9 @@ func TestJudgmentsEvidence(t *testing.T) {
 		}
 		dir := r.write(t)
 		events, err := os.ReadFile(filepath.Join(dir, "summary/node-w1-events.jsonl"))
+		if err == nil {
+			err = os.Mkdir(filepath.Join(dir, "previous"), 0o755)
+		}
 		for _, p := range rulesFiles() {
 			b := []byte(p.id)
 			if p.path == "summary/node-"+node+"-events.jsonl" {
@@ -394,14 +397,14 @@ func TestJudgmentsEvidence(t *testing.T) {
 		return js[len(js)-1], files
 	}
 	dir := write("")
-	want := []runjson.ID{"g2-executor-log", "g2-executor-events", "g2-relay-1-end-log", "g2-relay-2-end-log",
+	want := []runjson.ID{"g2-executor-log", "g2-executor-events", "g2-restarts", "g2-relay-1-end-log", "g2-relay-2-end-log",
 		"g2-node-worker-a-events", "g2-worker-a-state", "g2-node-worker-b-events", "g2-worker-b-state"}
 	j, files := judge(dir)
 	var kinds []string
 	for _, f := range files[len(files)-len(want):] {
 		kinds = append(kinds, fmt.Sprintf("%s %s", f.ID, f.Kind))
 	}
-	wantKinds := []string{"g2-executor-log component-log", "g2-executor-events component-log", "g2-relay-1-end-log component-log",
+	wantKinds := []string{"g2-executor-log component-log", "g2-executor-events component-log", "g2-restarts component-log", "g2-relay-1-end-log component-log",
 		"g2-relay-2-end-log component-log", "g2-node-worker-a-events component-log", "g2-worker-a-state state-db",
 		"g2-node-worker-b-events component-log", "g2-worker-b-state state-db"}
 	if j.ID != "path-evidence" || j.Result != "holds" || !slices.Equal(j.Evidence, want) || len(files) != 6+len(want) || !slices.Equal(kinds, wantKinds) {
@@ -452,6 +455,9 @@ func TestJudgmentsEvidence(t *testing.T) {
 		{"no SHA-256 of a state.db", remove("state-worker-b.db.sha256"), "no state-worker-b.db.sha256"},
 		{"a state.db changed after the copy", put("state-worker-a.db.sha256", fmt.Sprintf("%x\n", sha256.Sum256([]byte("other")))),
 			"state-worker-a.db differs from its .sha256"},
+		{"the executor restarted", put("previous/restarts.txt", "kamailio/kamailio-0 executor restarted 1 times: kamailio-kamailio-0-executor-1.log\n"),
+			"kamailio/kamailio-0 executor restarted 1 times"},
+		{"another namespace's container restarted", put("previous/restarts.txt", "dra-voip-system/kamailio/x node restarted 2 times: no log\n"), ""},
 		{"empty executor events", put("summary/kamailio-executor-events.jsonl", ""), ""},
 	} {
 		j := fault(tc.change)
