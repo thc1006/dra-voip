@@ -146,7 +146,7 @@ func TestRun(t *testing.T) {
 			stdout: "path-blocked: INVALID\nopen "},
 		{name: "judge -refreshed of an empty directory", args: []string{"judge", "-refreshed", t.TempDir()}, code: 1,
 			stdout: "path-refreshed: INVALID\nopen "},
-		{name: "judge -demo of an empty directory", args: []string{"judge", "-demo", t.TempDir()}, code: 1,
+		{name: "judge -demo of one block on a worker alone", args: []string{"judge", "-demo", oneBlock(t)}, code: 1,
 			stdout: "demo: FAIL\nua-a does not hear "},
 		{name: "formal judge without a run", args: []string{"judge", "-formal", t.TempDir()}, code: 1, stderr: "call/run.json"},
 		{name: "formal judge of a run that did not start", args: []string{"judge", "-formal", notStarted(t)}, code: 1,
@@ -398,6 +398,18 @@ func stoppedRun(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
 	if err := errors.Join(os.CopyFS(dir, os.DirFS("testdata/stopped")), os.Truncate(filepath.Join(dir, "ng.journal"), journal.Size)); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// oneBlock is a run of which only the blocks are left, one on a worker,
+// which the path case fails first.
+func oneBlock(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	eos := `{"items": [{"metadata": {"name": "demo.w1"}, "spec": {"blocks": [{"name": "b0"}]}}]}`
+	if err := os.WriteFile(filepath.Join(dir, "endpointownerships.json"), []byte(eos), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	return dir

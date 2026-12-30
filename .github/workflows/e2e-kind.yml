@@ -53,7 +53,7 @@ jobs:
       - name: Show the node image record
         run: jq . "$RUNNER_TEMP/kind/node-image.json"
 
-  # Runs the G1 demo, make demo and then hack/demo/failures.sh on the
+  # Runs the demo, make demo and then hack/demo/failures.sh on the
   # cluster it keeps, and uploads the text records
   # it writes; no image. The node image cannot leave the kind job, so it
   # is built again.

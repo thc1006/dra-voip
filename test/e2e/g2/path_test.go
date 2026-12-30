@@ -206,8 +206,10 @@ func TestDemo(t *testing.T) {
 	}
 	r.heard["ua-b"], r.re.Status.Node.EndReason = "", "UnplannedEnd"
 	r.journal[0].CallID, r.journal[1].CallID = "c2", "c2"
+	r.eos.Items[0].Spec.Blocks[0].MediaFirst = 1200
 	err := errors.Join(Demo(r.write(t)))
-	for _, want := range []string{"ua-b does not hear ua-a", `for "UnplannedEnd"`, "no request of call c1"} {
+	for _, want := range []string{"ua-a got audio at 10.89.0.3 port 1100, not in block b0", "ua-b got audio at 10.89.0.3 port 1102, not in block b0",
+		"ua-b does not hear ua-a", `for "UnplannedEnd"`, "no request of call c1"} {
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("Demo() = %v, want %q in it", err, want)
 		}
