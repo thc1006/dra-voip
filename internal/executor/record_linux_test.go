@@ -106,4 +106,13 @@ func TestLoadRemovesTemporaryFile(t *testing.T) {
 	if _, err := os.Stat(tmp); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("%s after Load: %v, want it removed", tmp, err)
 	}
+
+	// One that cannot be removed does not keep the record from being read.
+	store(t, e, Record{Term: 3})
+	if err := os.MkdirAll(filepath.Join(tmp, "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := e.Load(); err != nil || r.Term != 3 {
+		t.Errorf("Load with %s left: %+v, %v; want term 3", tmp, r, err)
+	}
 }
