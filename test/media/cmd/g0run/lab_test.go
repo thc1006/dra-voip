@@ -72,6 +72,8 @@ func TestLabM01Usage(t *testing.T) {
 		{"lab", "m01", "-state", "s", "-out", "x", "-run-id", "20261207T120000Z-XYZ1"},
 		{"lab", "m01", "-state", "s", "-out", "x", "extra"},
 		{"lab", "m01", "-state", "s", "-out", "x", "-worker-c", "f"},
+		{"lab", "m01", "-state", "s", "-out", "x", "-g2cfg-to", "f"},
+		{"lab", "m01", "-state", "s", "-out", "x", "-g2", "d", "-g2cfg-from", "f", "-g2cfg-to", "f"},
 		{"lab", "variant", "-case", "M01", "-purpose", "check", "-oracle", "f", "-state", "s", "-out", "x", "-reverted", "f"},
 	} {
 		var stderr bytes.Buffer
@@ -434,7 +436,7 @@ func TestLabM01ClockVMsAreUAVMs(t *testing.T) {
 }
 
 func TestLabM01G2(t *testing.T) {
-	fakeLab(t, "")
+	rc := fakeLab(t, "")
 	var got g0b.Deps
 	run0 := runLab
 	runLab = func(ctx context.Context, d g0b.Deps, rc g0b.RunContext, c g0a.Call) (g0b.Session, error) {
@@ -470,6 +472,12 @@ func TestLabM01G2(t *testing.T) {
 	}
 	if want := []string{"localhost/dra-voip/postgres@sha256:1", "localhost/dra-voip/voip-relay@sha256:2"}; !slices.Equal(got.G2Images, want) {
 		t.Errorf("deps G2Images %q, want %q", got.G2Images, want)
+	}
+	for flag, cfg := range map[string]*string{"-g2cfg-from": &rc.G2CfgFrom, "-g2cfg-to": &rc.G2CfgTo} {
+		args[5] = filepath.Join(t.TempDir(), "run")
+		if code := run(append(slices.Clone(args), flag, "old.cfg"), &bytes.Buffer{}, &bytes.Buffer{}); code != 0 || *cfg != "old.cfg" || rc.G2CfgFrom+rc.G2CfgTo != "old.cfg" {
+			t.Errorf("%s: exit %d, from %q to %q, want old.cfg", flag, code, rc.G2CfgFrom, rc.G2CfgTo)
+		}
 	}
 	// After D13's transfer b1 is worker-c's: the epoch of before is no relay.
 	write("endpointownerships.json", `{"items": [{"spec": {"owners": [{"incarnation": 1}, {"incarnation": 2}], "blocks": [

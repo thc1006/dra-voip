@@ -277,6 +277,9 @@ func TestLabOpsG2Workload(t *testing.T) {
 			if strings.HasSuffix(strings.Join(argv, " "), "exec -n kamailio deploy/kamailio -c kamailio -- cat /cfg/g2.cfg") {
 				return "g2\n", nil, true
 			}
+			if strings.HasSuffix(strings.Join(argv, " "), "exec -n kamailio deploy/kamailio -c kamailio -- kamailio -c -f /cfg/g2.cfg -M 16") {
+				return "config file ok, exiting...\n", nil, true
+			}
 			return "", nil, false
 		}
 		d := testDeps(t, f)
@@ -288,6 +291,20 @@ func TestLabOpsG2Workload(t *testing.T) {
 		}
 		if (err == nil) != (admission == "Open") || len(f.called("apply")) > 0 {
 			t.Errorf("admission %s: startWorkload = %v after %q", admission, err, f.calls)
+		}
+		if admission != "Open" {
+			continue
+		}
+		// Kamailio checks the config at the start when a helm step changes it.
+		log := filepath.Join(rc.Dir, g0a.KamailioStartCheckLog)
+		if _, err := os.Stat(log); !os.IsNotExist(err) {
+			t.Errorf("%s of a call that no helm step crosses: %v", g0a.KamailioStartCheckLog, err)
+		}
+		writeFile(t, log, "")
+		rc.G2CfgFrom = "older"
+		err = labOps{d}.startWorkload(t.Context(), rc, m01)
+		if b, _ := os.ReadFile(log); err != nil || string(b) != "config file ok, exiting...\n" {
+			t.Errorf("%s: %q, %v", g0a.KamailioStartCheckLog, b, err)
 		}
 	}
 }

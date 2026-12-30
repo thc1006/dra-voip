@@ -115,7 +115,8 @@ stop_follower() {
 # the cluster's state after the call as STEP. A helm or a call that fails is
 # judged, so the run goes on.
 during() {
-  local seen rc=0 uid restarts next whole=cut
+  local seen rc=0 uid restarts next whole=cut side=from
+  [[ $1 != rollback ]] || side=to
   log "the $1 during a call"
   read -r uid restarts _ < <(kamailio_restarts) || fail "no Kamailio Pod before the $1"
   # A step that kept the Pod left its log, which is not this reader's.
@@ -123,7 +124,7 @@ during() {
   follow_kamailio "$uid" 3>&- & # without the lab lock
   follower=$!
   seen=$(confirmations)
-  g2_call "call-$1" 180s &
+  call_g2cfg=$side g2_call "call-$1" 180s &
   call=$!
   if ! wait_for "${UPGRADE_WAIT:-120}" "media_after $seen"; then
     # Once a step has run, a call without media is the judge's to fail.

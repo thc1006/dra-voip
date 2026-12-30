@@ -560,9 +560,12 @@ g2_objects() {
 # the run's mark and the lab lock on fd lock_fd, 3 when unset. OUT keeps
 # the objects that -g2 reads, copies of them and the objects after the
 # call named for it, and its exit status in $1.exit. With call_reverted set,
-# lab m01 reads there the record of the worker reverted during the call.
+# lab m01 reads there the record of the worker reverted during the call. With
+# call_g2cfg set to from or to, a helm step takes Kamailio during the call
+# from the g2.cfg of the stage's older chart, or back to it.
 g2_call() {
-  local name=$1 rc=0 f how=(m01 ${call_reverted:+-reverted "$call_reverted"})
+  local name=$1 rc=0 f how=(m01 ${call_reverted:+-reverted "$call_reverted"}
+    ${call_g2cfg:+"-g2cfg-$call_g2cfg" "$stage/chart-base/files/g2.cfg"})
   (($# == 2)) || how=(variant "${@:3}")
   g2_objects
   for f in relayepochs endpointownerships; do cp "$out/$f.json" "$out/$name-$f.json"; done

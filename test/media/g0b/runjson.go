@@ -34,6 +34,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/thc1006/dra-voip/config/kamailio"
 	"github.com/thc1006/dra-voip/test/media/analysis"
 	"github.com/thc1006/dra-voip/test/media/baseline"
 	"github.com/thc1006/dra-voip/test/media/bridgenf"
@@ -116,7 +117,7 @@ func Evidence(s Session, d Deps, rc RunContext, c g0a.Call) (runjson.Run, error)
 	if err := kubeConfigSums(r.Build.Kubernetes, d.Lab, rc.Dir); err != nil {
 		return r, err
 	}
-	if r.Kamailio, err = kamailioRecord(d, rc.Dir, r.Files); err != nil {
+	if r.Kamailio, err = kamailioRecord(d, rc, r.Files); err != nil {
 		return r, err
 	}
 	// The call starts only once the relays and both UAs run their images.
@@ -1097,12 +1098,13 @@ func kubeConfigSums(k *runjson.Kubernetes, l lab.Lab, dir string) error {
 	return nil
 }
 
-// kamailioRecord is the Kamailio of the run in dir: its image as the
+// kamailioRecord is the Kamailio of the run rc: its image as the
 // build loaded it, its config files and the settings read from them,
 // which kamailio -c accepted in the running Kamailio, and which Kamailio
-// had at the start and the end of the run. A run that started no Kamailio
-// has none.
-func kamailioRecord(d Deps, dir string, files []runjson.File) (*runjson.Kamailio, error) {
+// had at the start and the end of the run. When a helm step crosses the
+// call, g2CfgReads checks the two. A run that started no Kamailio has none.
+func kamailioRecord(d Deps, rc RunContext, files []runjson.File) (*runjson.Kamailio, error) {
+	dir := rc.Dir
 	if _, err := os.Stat(filepath.Join(dir, g0a.KamailioCheckLog)); errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
@@ -1127,6 +1129,10 @@ func kamailioRecord(d Deps, dir string, files []runjson.File) (*runjson.Kamailio
 	var err error
 	if k.Modparams, err = g0a.Modparams(filepath.Join(dir, cfg)); err != nil {
 		return nil, err
+	}
+	if rc.g2CfgChanges() {
+		k.CfgReads, err = g2CfgReads(rc)
+		return k, err
 	}
 	parts := []string{cfg}
 	if !d.G2 {
@@ -1155,6 +1161,42 @@ func kamailioRecord(d Deps, dir string, files []runjson.File) (*runjson.Kamailio
 		k.CfgReads = append(k.CfgReads, reads...)
 	}
 	return k, nil
+}
+
+// g2CfgReads are the settings read in run rc, whose call a helm step
+// crosses, from the g2.cfg at its start and the one at its end. Kamailio
+// must start with the one before the step, and end with the one after it
+// or, when the step did not run or changed nothing, still with the first.
+func g2CfgReads(rc RunContext) ([]runjson.CfgRead, error) {
+	// The older chart's, or this build's without a name.
+	chart := func(name string) ([]byte, error) {
+		b := kamailio.G2
+		var err error
+		if name != "" {
+			b, err = os.ReadFile(name)
+		}
+		// The chart's template drops the final newlines.
+		return bytes.TrimRight(b, "\n"), err
+	}
+	before, berr := chart(rc.G2CfgFrom)
+	after, aerr := chart(rc.G2CfgTo)
+	start, serr := os.ReadFile(filepath.Join(rc.Dir, g0a.G2StartCfg))
+	end, eerr := os.ReadFile(filepath.Join(rc.Dir, kamailioReadFile("end")))
+	kept, kerr := os.ReadFile(filepath.Join(rc.Dir, g0a.G2Cfg))
+	if err := errors.Join(berr, aerr, serr, eerr, kerr); err != nil {
+		return nil, err
+	}
+	switch {
+	case !bytes.Equal(start, before):
+		return nil, fmt.Errorf("%s: not the g2.cfg before the helm step", g0a.G2StartCfg)
+	case !bytes.Equal(end, after) && !bytes.Equal(end, start):
+		return nil, fmt.Errorf("%s: not the g2.cfg before or after the helm step", kamailioReadFile("end"))
+	case !bytes.Equal(kept, end):
+		return nil, fmt.Errorf("%s: not the g2.cfg at the end", g0a.G2Cfg)
+	}
+	reads, err := g0a.StageConfigReads(rc.Dir, g0a.G2StartCfg, "start")
+	last, lerr := g0a.StageConfigReads(rc.Dir, g0a.G2Cfg, "end")
+	return append(reads, last...), errors.Join(err, lerr)
 }
 
 // cpuModel is the lab host's CPU model, as /proc/cpuinfo names it.
@@ -1350,7 +1392,8 @@ func evidenceFiles(rc RunContext, c g0a.Call, g2 bool) []fileEntry {
 	for _, at := range []runjson.CfgReadAt{"start", "end"} {
 		list = append(list, fileEntry{"kamailio-read-" + string(at), "kamailio-cfg", kamailioReadFile(at)})
 	}
-	list = append(list, fileEntry{"kamailio-check", "kamailio-check", g0a.KamailioCheckLog})
+	list = append(list, fileEntry{"kamailio-check", "kamailio-check", g0a.KamailioCheckLog},
+		fileEntry{"kamailio-check-start", "kamailio-check", g0a.KamailioStartCheckLog})
 	// The images of ours that the lab build may have.
 	for _, im := range []string{"pjsua", "pjsua-dtls", "rtpengine", "rtpengine-26.3"} {
 		list = append(list, fileEntry{im + "-sbom", "sbom", "images/" + im + "/sbom.txt"})
