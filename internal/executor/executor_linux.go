@@ -102,6 +102,8 @@ type Executor struct {
 	// marked says that Mark is done since the executor's start, and
 	// recordMarked that it is for the relays of the record.
 	marked, recordMarked bool
+	// noRelay is the number of calls in the last CallWithoutRelay Warning.
+	noRelay int64
 	// unlisted has the rows without a SetAuthority at the last Reenable.
 	unlisted map[Row]bool
 	// refused is the reason of each record's last refusal Warning.
