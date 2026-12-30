@@ -136,15 +136,22 @@ journal() {
 # evidence writes the logs and objects that explain the run to OUT, and
 # last each worker's state.db.
 evidence() {
-  local pod node n p c
+  local pod node n p c f
   collected=1
   k get pods -n dra-voip-system -l app.kubernetes.io/name=dra-voip-node \
     -o jsonpath='{range .items[*]}{.metadata.name} {.spec.nodeName}{"\n"}{end}' |
     while read -r pod node; do
-      k logs -n dra-voip-system "$pod" --all-containers >"$out/summary/node-$node.log"
+      f=$out/summary/node-$node.log
+      # path judge -formal voids path-evidence for a cut log, and still fails
+      # the run for what its events show.
+      k logs -n dra-voip-system "$pod" --all-containers >"$f" || {
+        log "the log of $node was not read to its end"
+        mv "$f" "$f.cut"
+        f+=.cut
+      }
       # Its restart count shows whether an earlier container's log is missing.
       k get pod -n dra-voip-system "$pod" -o json >"$out/summary/node-$node-pod.json"
-      sed -n 's/^dravoip-event //p' "$out/summary/node-$node.log" >"$out/summary/node-$node-events.jsonl"
+      sed -n 's/^dravoip-event //p' "$f" >"$out/summary/node-$node-events.jsonl"
     done
   for r in "voip-ns1 relay-1" "voip-ns2 relay-2"; do
     read -r n p <<<"$r"

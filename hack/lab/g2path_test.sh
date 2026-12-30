@@ -211,6 +211,9 @@ kubectl)
       echo "dravoip-event {\"kind\": \"block-state\", \"data\": {\"block\": \"b0\", \"from\": \"${m%:*}\", \"to\": \"${m#*:}\"}}"
     done ;;
   *"range .items"*) echo "node-a worker-a" ;;
+  *"logs -n dra-voip-system node-a --all-containers"*)
+    echo 'dravoip-event {"kind": "node-start"}'
+    [[ -z ${FAKE_CUT_NODE_LOG:-} ]] || exit 1 ;;
   *"get pod -n dra-voip-system node-a -o json"*) echo '{"metadata": {"name": "node-a"}}' ;;
   *"get pods -n kamailio -l app.kubernetes.io/name=kamailio -o json"*)
     jq -n --argjson n "${FAKE_KAMAILIO_PODS:-1}" '{items: [range($n) | {metadata: {name: "kamailio-\(.)"}}]}' ;;
@@ -359,6 +362,14 @@ DEMO_SEED=21 FAKE_CUT_LOG=1 g2path "$T/stage" "$T/cut"
 ((rc == 0)) || fail "a cut log: exit $rc, $(tail -5 "$T/out")"
 grep -q 'the log of relay-1 was not read to its end' "$T/cut/steps.txt" || fail "a cut log: no step says so"
 [[ ! -s $T/cut/summary/relay-relay-1-end.log && -s $T/cut/summary/relay-relay-1-end.log.cut ]] || fail "a cut log kept as the end log"
+
+# Nor does a node's log that kubectl could not read to its end, and the run is judged.
+DEMO_SEED=22 FAKE_CUT_NODE_LOG=1 g2path "$T/stage" "$T/cutnode"
+((rc == 0)) || fail "a cut node log: exit $rc, $(tail -5 "$T/out")"
+grep -q 'the log of worker-a was not read to its end' "$T/cutnode/steps.txt" || fail "a cut node log: no step says so"
+[[ $(cat "$T/judge.args") == "judge $T/cutnode" ]] || fail "a cut node log: path $(cat "$T/judge.args")"
+[[ ! -e $T/cutnode/summary/node-worker-a.log && -s $T/cutnode/summary/node-worker-a.log.cut &&
+  $(cat "$T/cutnode/summary/node-worker-a-events.jsonl") == '{"kind": "node-start"}' ]] || fail "a cut node log: kept $(ls "$T/cutnode/summary")"
 
 # A failed call fails the run, and QUIET that another set stays.
 touch "$H/dra-voip-remote/QUIET"

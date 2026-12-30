@@ -58,12 +58,17 @@ func rulesFiles() []pathFile {
 
 // judgeEvidence judges j on the path run in dir: it holds when the run
 // has each of rulesFiles, none of them unfit, and voids naming those it
-// lacks and why the others are unfit. It returns the files it copied to
+// lacks, why the others are unfit and which node's log is cut. It returns the files it copied to
 // call/g2; one that filed has copied already is taken from there.
 func judgeEvidence(j *runjson.Judgment, dir, call string, filed []runjson.File) ([]runjson.File, error) {
 	var files []runjson.File
 	var problems []string
 	for _, p := range rulesFiles() {
+		if log, ok := strings.CutSuffix(p.path, "-events.jsonl"); ok {
+			if _, err := os.Stat(filepath.Join(dir, log+".log.cut")); !errors.Is(err, fs.ErrNotExist) {
+				problems = append(problems, log+".log was not read to its end")
+			}
+		}
 		rel := runjson.RelPath(filepath.Join("g2", filepath.Base(p.path)))
 		if i := slices.IndexFunc(filed, func(f runjson.File) bool { return f.Path == rel }); i >= 0 {
 			j.Evidence = append(j.Evidence, filed[i].ID)
