@@ -147,9 +147,14 @@ func (e *Executor) Reopen(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	refused := 0
 	for _, sa := range l.Items {
-		if err := e.apply(ctx, sa.Spec.SetID); err != nil && !errors.Is(err, errRefused) {
+		err := e.apply(ctx, sa.Spec.SetID)
+		if err != nil && !errors.Is(err, errRefused) {
 			return err
+		}
+		if err != nil {
+			refused++
 		}
 	}
 	// Apply may refuse a set before it loads its row.
@@ -207,7 +212,7 @@ func (e *Executor) Reopen(ctx context.Context) error {
 		return err
 	}
 	// The record opens last, so that a failed write is tried again.
-	reason := "every set is applied in incarnation " + inc
+	reason := fmt.Sprintf("%d of %d sets are applied in incarnation %s", len(l.Items)-refused, len(l.Items), inc)
 	if err := e.writeAdmission(ctx, "Open", reason); err != nil {
 		return err
 	}

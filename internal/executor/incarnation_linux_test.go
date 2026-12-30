@@ -251,6 +251,10 @@ func TestReopen(t *testing.T) {
 	if r, err := e.Load(); err != nil || r.Closed || api.term.Status.Admission != "Open" || !slices.Equal(api.notes, []string{"Opened"}) {
 		t.Errorf("record %+v, %v, ControlTerm status %+v, notes %q; want open", r, err, api.term.Status, api.notes)
 	}
+	// Set 8 is of an older term.
+	if got, want := api.term.Status.AdmissionReason, "1 of 2 sets are applied in incarnation "+r.Incarnation; got != want {
+		t.Errorf("admissionReason %q, want %q", got, want)
+	}
 	// Once open, Reopen does nothing.
 	ctl.calls = nil
 	if err := e.Reopen(t.Context()); err != nil || len(ctl.writes()) != 0 {
