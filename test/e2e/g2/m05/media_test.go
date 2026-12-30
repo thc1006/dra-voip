@@ -42,10 +42,14 @@ var (
 	// Where ua-a and ua-b take it.
 	uaA = netip.AddrPortFrom(testTopology.UAs[0].IP, testTopology.UAs[0].RTPPort)
 	uaB = netip.AddrPortFrom(testTopology.UAs[1].IP, testTopology.UAs[1].RTPPort)
+	// The same for ua-c and ua-d.
+	forC, forD = netip.MustParseAddrPort("10.77.0.11:30020"), netip.MustParseAddrPort("10.77.0.11:30030")
+	uaC        = netip.AddrPortFrom(testTopology.UAs[2].IP, testTopology.UAs[2].RTPPort)
+	uaD        = netip.AddrPortFrom(testTopology.UAs[3].IP, testTopology.UAs[3].RTPPort)
 )
 
-// c1Files are what a run keeps of c1 besides its SIP: the media on R's
-// node, and what each UA logged as received.
+// c1Files are what a run keeps of c1, and with addC2 of c2, besides the SIP:
+// the media on R's node, and what each UA logged as received.
 type c1Files struct {
 	rtp  []capture.UDP
 	in   map[string][]capture.UDP
@@ -59,12 +63,16 @@ func (f c1Files) write(t *testing.T, dir string) {
 	files := map[string][]byte{"rtp.pcap": pcapOf(t, f.rtp),
 		"rtp.pcap.stderr": captured(len(f.rtp)), "c1-1/ua-a/out/sip.log": []byte(f.sip)}
 	for ua, in := range f.in {
+		out := "c1-1/" + ua + "/out/"
+		if slices.Contains(c2UAs[:], ua) {
+			out = "c2-1/" + ua + "/out/"
+		}
 		var log strings.Builder
 		for _, u := range in {
 			seq := binary.BigEndian.Uint16(u.Payload[2:])
 			fmt.Fprintf(&log, "%s\t%s\t%s\t%d\t%d\t%d\t0\tfalse\t%064d\n", u.At.Format(time.RFC3339Nano), u.Src, u.Dst, 7, seq, uint32(seq)*160, 0)
 		}
-		files["c1-1/"+ua+"/out/rtp-in.tsv"], files["c1-1/"+ua+"/out/exit-status"] = []byte(log.String()), []byte(f.exit+"\n")
+		files[out+"rtp-in.tsv"], files[out+"exit-status"] = []byte(log.String()), []byte(f.exit+"\n")
 	}
 	for name, b := range files {
 		if edit, ok := f.edit[name]; ok {
@@ -136,6 +144,20 @@ func c1Call() ([]capture.UDP, c1Files) {
 	return sips, f
 }
 
+// addC2 adds c2's media to f, a packet each way every 100 ms from from to 55.
+func (f *c1Files) addC2(from int) {
+	for i := range (55 - from) * 10 {
+		at := sec(float64(from)).Add(time.Duration(i) * 100 * time.Millisecond)
+		p := make([]byte, 172)
+		p[0], p[11] = 0x80, 9
+		binary.BigEndian.PutUint16(p[2:], uint16(i))
+		binary.BigEndian.PutUint32(p[4:], uint32(i)*160)
+		toD, toC := capture.UDP{At: at.Add(time.Millisecond), Src: forD, Dst: uaD, Payload: p}, capture.UDP{At: at.Add(time.Millisecond), Src: forC, Dst: uaC, Payload: p}
+		f.rtp = append(f.rtp, capture.UDP{At: at, Src: uaC, Dst: forC, Payload: p}, toD, capture.UDP{At: at, Src: uaD, Dst: forD, Payload: p}, toC)
+		f.in["ua-d"], f.in["ua-c"] = append(f.in["ua-d"], toD), append(f.in["ua-c"], toC)
+	}
+}
+
 // drop removes the packets to dst from from to to, in seconds.
 func drop(us []capture.UDP, dst netip.AddrPort, from, to float64) []capture.UDP {
 	return slices.DeleteFunc(slices.Clone(us), func(u capture.UDP) bool { return u.Dst == dst && !u.At.Before(sec(from)) && u.At.Before(sec(to)) })
@@ -149,7 +171,6 @@ func (f *c1Files) stop() {
 		}
 	}
 	f.rtp = slices.DeleteFunc(f.rtp, func(u capture.UDP) bool { return !u.At.Before(sec(80)) })
-	f.in = map[string][]capture.UDP{}
 	for ua, dst := range map[string]netip.AddrPort{"ua-a": uaA, "ua-b": uaB} {
 		f.in[ua] = slices.DeleteFunc(slices.Clone(f.rtp), func(u capture.UDP) bool { return u.Dst != dst })
 	}
@@ -248,7 +269,7 @@ func TestC1Media(t *testing.T) {
 			tc.change(&sips, &f)
 			dir := t.TempDir()
 			f.write(t, dir)
-			o := c1Media(dir, testTopology, sips, tc.lost, []string{"m05c1-a"}, testBatch)
+			o := callMedia(dir, testTopology, "c1", c1UAs, sips, tc.lost, []string{"m05c1-a"}, testBatch)
 			if o.Result != tc.result || !strings.Contains(fmt.Sprint(o.Reasons), tc.reason) {
 				t.Errorf("%s %v, want %s with %q", o.Result, o.Reasons, tc.result, tc.reason)
 			}
@@ -257,7 +278,7 @@ func TestC1Media(t *testing.T) {
 	sips, f := c1Call()
 	dir := t.TempDir()
 	f.write(t, dir)
-	if o := c1Media(dir, testTopology, sips, nil, []string{"m05c1-a"}, oracle.Batch{}); !strings.Contains(fmt.Sprint(o.Reasons), "no transit bound for ua-a/relay-1/ua-b") {
+	if o := callMedia(dir, testTopology, "c1", c1UAs, sips, nil, []string{"m05c1-a"}, oracle.Batch{}); !strings.Contains(fmt.Sprint(o.Reasons), "no transit bound for ua-a/relay-1/ua-b") {
 		t.Errorf("without a bound: %s %v", o.Result, o.Reasons)
 	}
 }
@@ -391,7 +412,7 @@ func TestC1MissingSIP(t *testing.T) {
 		tc.change(&sips, &f)
 		dir := t.TempDir()
 		f.write(t, dir)
-		o := c1Media(dir, testTopology, sips, tc.lost, []string{"m05c1-a"}, testBatch)
+		o := callMedia(dir, testTopology, "c1", c1UAs, sips, tc.lost, []string{"m05c1-a"}, testBatch)
 		got := fmt.Sprint(o.Reasons)
 		if o.Result != tc.result || slices.ContainsFunc(tc.reasons, func(r string) bool { return !strings.Contains(got, r) }) {
 			t.Errorf("%s: %s %v, want %s with %q", tc.name, o.Result, o.Reasons, tc.result, tc.reasons)
@@ -567,7 +588,7 @@ func TestC1UnseenHold(t *testing.T) {
 		tc.change(&sips, &f)
 		dir := t.TempDir()
 		f.write(t, dir)
-		o := c1Media(dir, testTopology, sips, tc.lost, []string{"m05c1-a"}, testBatch)
+		o := callMedia(dir, testTopology, "c1", c1UAs, sips, tc.lost, []string{"m05c1-a"}, testBatch)
 		if o.Result != tc.result || !strings.Contains(fmt.Sprint(o.Reasons), tc.reason) {
 			t.Errorf("%s: %s %v, want %s with %q", tc.name, o.Result, o.Reasons, tc.result, tc.reason)
 		}

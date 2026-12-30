@@ -48,9 +48,9 @@ import (
 // bridge.pcap, kamailio.log, kamailio.log.whole, trigger.log, topology.json,
 // gates.json (each relay's gate by relay), relayepoch.json (R's),
 // relayepochs-watch.json, blockquarantines.json and node-events.jsonl (R's
-// node). Each capture has its tcpdump's stderr in FILE.stderr. c1's media
-// are in rtp.pcap and in the UAs' directories under c1-1; b's transit bounds
-// apply to them.
+// node). Each capture has its tcpdump's stderr in FILE.stderr. The
+// media of c1 and c2 are in rtp.pcap and in the UAs' directories under c1-1
+// and c2-1; b's transit bounds apply to them.
 func Judge(dir string, b oracle.Batch) ([]g1.Observation, error) {
 	path := func(name string) string { return filepath.Join(dir, name) }
 	var t topology.Topology
@@ -181,7 +181,8 @@ func Judge(dir string, b oracle.Batch) ([]g1.Observation, error) {
 	obs := []g1.Observation{
 		gatefault.Hits(dir, replyHeld, fault.GateRequestRead+" pause", fault.GateOwnDeleteHeld+" hold"), captures(l), schedule(steps(trigger), cs, records, after, lost),
 		files(dir, perr, xerr, rerr, werr, eerr, oerr, terr, kerr, qerr), stall(n, reqs, l, kerr), placement(cs, l, gates["R"]), cutoff(hold, td), refusedN1(n1, after, records, cut, l.Backend), dialog(cs["c1"], after, gave, l),
-		c1Media(dir, t, bridge, berr, cs["c1"].ids, b), answered(cs["c2"], after, gave, l), journaled(l, gates["R"]),
+		callMedia(dir, t, "c1", c1UAs, bridge, berr, cs["c1"].ids, b), answered(cs["c2"], after, gave, l),
+		callMedia(dir, t, "c2", c2UAs, bridge, berr, cs["c2"].on(records).ids, b), journaled(l, gates["R"]),
 		gatefault.UntilDelete("m05-kept", l, c2...), gatefault.Refused("m05-c3-refused", atGate), unsettled(cs["c4"], l, gates["R"], slices.Contains(hits, replyHeld)),
 		gatefault.Barrier("m05-barrier", atGate, waited...), dropped(cs["c5"].on(records), relayLog, epoch, drained),
 		drain(errors.Join(cut, void), ended, ordered, served(cs, records, cleaned), g2.PhaseQuarantined(re, watch)),

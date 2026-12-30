@@ -33,43 +33,48 @@ import (
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
-// c1Media judges m05-c1-media: from a second after c1's answer to its BYE,
-// neither UA waits more than sip.MaxGap for a packet from R, but for the
-// hold that c1 plans. rtp.pcap has the UAs' media as R's node saw it, and
-// lost says why bridge is not whole. sip.Way.Gaps says which gaps are void.
-func c1Media(dir string, t topology.Topology, bridge []capture.UDP, lost error, ids []string, b oracle.Batch) g1.Observation {
+// c1UAs and c2UAs are the callers and the callees of c1 and c2.
+var c1UAs, c2UAs = [2]string{"ua-a", "ua-b"}, [2]string{"ua-c", "ua-d"}
+
+// callMedia judges m05-NAME-media for call name, c1 or c2, between uas: from
+// a second after its answer to its BYE, neither UA waits more than sip.MaxGap
+// for a packet from R, but for the hold that c1 plans. rtp.pcap has the UAs'
+// media as R's node saw it, and lost says why bridge is not whole.
+// sip.Way.Gaps says which gaps are void.
+func callMedia(dir string, t topology.Topology, name string, uas [2]string, bridge []capture.UDP, lost error, ids []string, b oracle.Batch) g1.Observation {
 	media, err := g2.ReadCapture(dir, "rtp.pcap", "rtp.pcap.stderr")
 	why := ""
 	if err := cmp.Or(lost, err); err != nil {
 		why = err.Error()
 	}
-	void := func(why string) g1.Observation { return g1.NewObservation("m05-c1-media", nil, []string{why}) }
-	uaA, aerr := t.UA("ua-a")
-	uaB, berr := t.UA("ua-b")
+	kind, files := "m05-"+name+"-media", name+"-1"
+	void := func(why string) g1.Observation { return g1.NewObservation(kind, nil, []string{why}) }
+	uaA, aerr := t.UA(uas[0])
+	uaB, berr := t.UA(uas[1])
 	if err := cmp.Or(aerr, berr); err != nil {
 		return void(err.Error())
 	}
 	if len(ids) == 0 {
-		return void("the bridge capture has no c1")
+		return void("no try of " + name + " is known")
 	}
 	sipOf := func(u topology.UA) netip.AddrPort { return netip.AddrPortFrom(u.IP, t.SIPPort) }
 	c := sip.Establish(bridge, ids[0], sipOf(uaA), netip.AddrPortFrom(t.Kamailio.IP, t.SIPPort))
 	// A line that cannot be read can only leave a time unknown.
-	logA, _ := sip.ReadSIPLog(filepath.Join(dir, "c1-1", "ua-a", "out", "sip.log"))
+	logA, _ := sip.ReadSIPLog(filepath.Join(dir, files, uaA.Name, "out", "sip.log"))
 	var fails, voids []string
 	if c.From.IsZero() {
-		const no200 = "the bridge capture lacks the 200 to c1's INVITE"
+		no200 := "the bridge capture lacks the 200 to " + name + "'s INVITE"
 		i := slices.IndexFunc(logA, func(l sip.SIPLine) bool { return l.Status == 200 && l.Method == "INVITE" && l.CSeq == 1 })
 		if i < 0 {
-			return void(no200 + ", and so does ua-a's log")
+			return void(no200 + ", and so does " + uaA.Name + "'s log")
 		}
 		c.From, voids = logA[i].At, append(voids, no200)
 	}
 	noBYE := c.To.IsZero()
 	if noBYE {
-		// A gap can still show up to c1's last media in the capture's time,
+		// A gap can still show up to the call's last media in the capture's time,
 		// which the UAs' logs have too if rtp.pcap is missing or cut.
-		voids = append(voids, "the bridge capture lacks c1's BYE")
+		voids = append(voids, "the bridge capture lacks "+name+"'s BYE")
 		var seen []time.Time
 		for _, u := range media {
 			if u.Dst == c.Relay[sipOf(uaA)] || u.Dst == c.Relay[sipOf(uaB)] {
@@ -77,7 +82,7 @@ func c1Media(dir string, t topology.Topology, bridge []capture.UDP, lost error, 
 			}
 		}
 		for _, u := range []topology.UA{uaA, uaB} {
-			in, _ := sip.ReadPackets(filepath.Join(dir, "c1-1", u.Name, "out", "rtp-in.tsv"))
+			in, _ := sip.ReadPackets(filepath.Join(dir, files, u.Name, "out", "rtp-in.tsv"))
 			for _, p := range in {
 				seen = append(seen, p.At)
 			}
@@ -91,12 +96,12 @@ func c1Media(dir string, t topology.Topology, bridge []capture.UDP, lost error, 
 	from := c.From.Add(time.Second)
 	all := slices.SortedStableFunc(slices.Values(slices.Concat(bridge, media)), func(a, b capture.UDP) int { return a.At.Compare(b.At) })
 	if !c.To.After(from) {
-		voids = append(voids, "nothing of c1 can be judged from a second after its answer on")
+		voids = append(voids, "nothing of "+name+" can be judged from a second after its answer on")
 	}
-	for _, d := range [][2]topology.UA{{uaA, uaB}, {uaB, uaA}} {
+	for i, d := range [][2]topology.UA{{uaA, uaB}, {uaB, uaA}} {
 		s, h := d[0], d[1]
-		// R runs where the oracle's relay-1 ran.
-		key := s.Name + "/relay-1/" + h.Name
+		// R runs where the oracle's relay-1 ran, and c2's UAs where c1's do.
+		key := c1UAs[i] + "/relay-1/" + c1UAs[1-i]
 		ms, ok := b.DDirMs[key]
 		if !ok {
 			voids = append(voids, "the oracle has no transit bound for "+key)
@@ -108,12 +113,12 @@ func c1Media(dir string, t topology.Topology, bridge []capture.UDP, lost error, 
 		if lost == nil || errors.Is(lost, errUnseen) {
 			way.Covers = bridge[len(bridge)-1].At
 		}
-		f, v := way.JudgeLog(dir, filepath.Join("c1-1", h.Name, "out"), from, c.To)
+		f, v := way.JudgeLog(dir, filepath.Join(files, h.Name, "out"), from, c.To)
 		for _, why := range f {
-			fails = append(fails, "c1, "+s.Name+" to "+h.Name+": "+why)
+			fails = append(fails, name+", "+s.Name+" to "+h.Name+": "+why)
 		}
 		for _, why := range v {
-			voids = append(voids, "c1, "+s.Name+" to "+h.Name+": "+why)
+			voids = append(voids, name+", "+s.Name+" to "+h.Name+": "+why)
 		}
 	}
 	for _, whys := range [][]string{fails, voids} {
@@ -121,5 +126,5 @@ func c1Media(dir string, t topology.Topology, bridge []capture.UDP, lost error, 
 			whys[i] = g0a.MaskText(dir, whys[i])
 		}
 	}
-	return g1.NewObservation("m05-c1-media", fails, voids)
+	return g1.NewObservation(kind, fails, voids)
 }
