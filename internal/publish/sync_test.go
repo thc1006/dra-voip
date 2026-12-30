@@ -504,6 +504,7 @@ func TestOutOfSyncEventAfterEarlierOnes(t *testing.T) {
 			}
 		}
 		down.Store(false)
+		e.Resend(t.Context())
 		time.Sleep(3 * time.Second)
 		synctest.Wait()
 		list, err := client.CoreV1().Events(metav1.NamespaceDefault).List(t.Context(), metav1.ListOptions{})

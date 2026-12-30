@@ -19,6 +19,7 @@ package publish
 import (
 	"context"
 	"log/slog"
+	"maps"
 	"sync"
 	"time"
 
@@ -74,6 +75,21 @@ func (e *NodeEvents) Send(ctx context.Context, typ, reason, subject, message str
 	}
 	e.mu.Unlock()
 	return e.create(ctx, key, ev)
+}
+
+// Resend tries the Events that failed so far again, until one fails.
+func (e *NodeEvents) Resend(ctx context.Context) {
+	e.mu.Lock()
+	unsent := maps.Clone(e.unsent)
+	e.mu.Unlock()
+	for key, ev := range unsent {
+		e.mu.Lock()
+		kept := e.unsent[key] == ev
+		e.mu.Unlock()
+		if kept && !e.create(ctx, key, ev) {
+			return
+		}
+	}
 }
 
 // drop forgets the Event with reason and subject that failed, if any.

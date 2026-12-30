@@ -442,6 +442,7 @@ func Run(ctx context.Context, n *Node, cfg Config) (err error) {
 	// decides whether Periodic writes a heartbeat after it.
 	// SyncEpochStatus comes before FinishCooling.
 	round := func(ctx context.Context) error {
+		n.kubeEvents.Resend(ctx)
 		err := errors.Join(n.reconcileRound(ctx), n.WatchEpochs(ctx), n.Clean(ctx), n.ScanSockets(ctx), n.SyncBlockQuarantines(ctx),
 			n.SyncRelayEpochs(ctx), n.SyncEpochStatus(ctx), n.FinishCooling(ctx), n.CollectEpochs(ctx), n.reportPodsGone(ctx, cfg.Kube),
 			n.RetireBlocks(ctx), n.AddBlocks(ctx), n.AnswerHolderReleases(ctx, cfg.Kube), pb.publish(ctx, cfg.Kube, n, n.NodeName), n.countBlocks())
@@ -463,6 +464,7 @@ func Run(ctx context.Context, n *Node, cfg Config) (err error) {
 		case d.node.Load() != nil:
 			err = errors.Join(err, n.Reconcile.SyncTightenings(ctx), round(ctx))
 		case concluded.Load():
+			n.kubeEvents.Resend(ctx)
 			err = errors.Join(err, pb.publish(ctx, cfg.Kube, nil, n.NodeName))
 		}
 		if err != nil {
