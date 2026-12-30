@@ -737,7 +737,7 @@ func d14State(dir, variant string) ([]g1.Observation, error) {
 	var epochs v1alpha1.RelayEpochList
 	var relay corev1.Pod
 	for name, v := range map[string]any{"eo-copy.json": &copied, "eo-granted.json": &granted, "eo-after.json": &after,
-		"relayepochs-copy.json": &epochs, "relay-1-after.json": &relay} {
+		"relay-1-after.json": &relay} {
 		if err := readJSON(filepath.Join(dir, name), v); err != nil {
 			return nil, err
 		}
@@ -760,7 +760,9 @@ func d14State(dir, variant string) ([]g1.Observation, error) {
 	default:
 		obs = append(obs, RelayGone(listed(dir, "relay-1-crictl.txt")))
 	}
-	switch {
+	switch err := readList(filepath.Join(dir, "relayepochs-copy.json"), &epochs); {
+	case err != nil:
+		r.Setup = err.Error()
 	case len(epochs.Items) > 0:
 		r.Setup = fmt.Sprintf("the copy was taken with %d RelayEpochs", len(epochs.Items))
 	case granted.Status.Generation <= copied.Status.Generation:

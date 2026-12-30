@@ -87,7 +87,7 @@ func writeD14(t *testing.T, epochs string) string {
 	}
 	files := map[string]string{
 		"eo-copy.json": eo(1), "eo-granted.json": eo(3), "eo-after.json": eo(3),
-		"relayepochs-copy.json":        `{"items":[` + epochs + `]}`,
+		"relayepochs-copy.json":        `{"kind":"List","items":[` + epochs + `]}`,
 		"blockquarantines-before.json": `{"kind":"List","items":[]}`,
 		"blockquarantines-after.json":  `{"kind":"List","items":[{"metadata":{"name":"q1"},"spec":{"node":"w","block":"b1","reason":"LocalStateStale"}}]}`,
 		"relay-1-after.json":           `{"status":{"phase":"Failed","containerStatuses":[{"name":"relay","state":{"terminated":{"exitCode":137}}}]}}`,
@@ -514,7 +514,7 @@ func TestD14Variants(t *testing.T) {
 		}, want: []runjson.JudgmentResult{"void"}},
 		{name: "memory", variant: "memory-after-cas", want: []runjson.JudgmentResult{"holds", "holds", "holds", "holds", "holds", "holds"}},
 		{name: "memory, copy with RelayEpochs", variant: "memory-after-witness", edit: func(t *testing.T, dir string) {
-			edit(t, dir, "relayepochs-copy.json", `{"items":[{"metadata":{"name":"e1"}}]}`)
+			edit(t, dir, "relayepochs-copy.json", `{"kind":"List","items":[{"metadata":{"name":"e1"}}]}`)
 		}, want: []runjson.JudgmentResult{"holds", "holds", "holds", "holds", "holds", "holds"}},
 		{name: "memory, relay-2 not Ready", variant: "memory-after-cas", edit: func(t *testing.T, dir string) {
 			edit(t, dir, "relay-2.json", `{"status":{"phase":"Pending"}}`)
@@ -580,7 +580,7 @@ func writeCall(t *testing.T) string {
 	for name, s := range map[string]string{
 		"eo-copy.json": eo("w1"), "eo-next.json": eo("w2"), "eo-granted.json": eo("w3"), "eo-after.json": eo("w3"),
 		"snapshot.json": step("snapshot", 80, 90), "revert.json": step("revert", 170, 175),
-		"relayepochs-copy.json": `{"items":[{"spec":{"claimUID":"c1"}}]}`, "call-relayepochs.json": `{"items":[{"spec":{"claimUID":"c1"}}]}`,
+		"relayepochs-copy.json": `{"kind":"List","items":[{"spec":{"claimUID":"c1"}}]}`, "call-relayepochs.json": `{"items":[{"spec":{"claimUID":"c1"}}]}`,
 		"relay-1-before.json":         `{"status":{"conditions":[{"type":"Ready","status":"True"}]}}`,
 		"blockquarantines-after.json": `{"kind":"List","items":[{"metadata":{"name":"q1"},"spec":{"node":"w","block":"b1","reason":"DuplicateIdentity"}}]}`,
 	} {
@@ -1023,7 +1023,7 @@ func TestD14WrongReasonBesideSetup(t *testing.T) {
 		for _, tt := range []struct{ file, content, want string }{
 			{"image-nodes.txt", "other\n", "FAIL"},
 			{"node-after.log", "dravoip-ev", "FAIL"},
-			{"relayepochs-copy.json", `{"items":[{"metadata":{"name":"e1"}}]}`, "INVALID"},
+			{"relayepochs-copy.json", `{"kind":"List","items":[{"metadata":{"name":"e1"}}]}`, "INVALID"},
 			{"eo-copy.json", `{"status":{"generation":3}}`, "INVALID"},
 		} {
 			for reason, want := range map[string]string{"LocalStateUntrusted": tt.want, "LocalStateStale": "INVALID"} {
@@ -1222,6 +1222,29 @@ func TestD14NewTxn(t *testing.T) {
 	}
 }
 
+// Without a whole list of the copy's RelayEpochs it is not known that the
+// copy was taken before the grant. A memory variant does not need it.
+func TestD14CopyEpochs(t *testing.T) {
+	for how, list := range map[string]string{"without items": "{}", "null items": `{"kind":"List","items":null}`, "missing": "", "cut": `{"kind":"List","it`} {
+		for variant, want := range map[string]string{"before-grant": "INVALID", "disk": "INVALID", "memory-after-cas": "PASS"} {
+			for violated, want := range map[bool]string{false: want, true: "FAIL"} {
+				dir := writeD14(t, "")
+				if variant != "before-grant" {
+					dir = writeLab(t, variant)
+				}
+				edit(t, dir, "relayepochs-copy.json", list)
+				if violated {
+					edit(t, dir, "slices-watch.json", untainted)
+				}
+				obs, err := D14(dir)
+				if err != nil || verdict(obs) != want || want == "INVALID" && !strings.Contains(fmt.Sprint(obs), "relayepochs-copy.json") {
+					t.Errorf("%s with the list %s, a block without a taint %v: %v, %v, want %s", variant, how, violated, obs, err, want)
+				}
+			}
+		}
+	}
+}
+
 // Without the time of the revert and a watch of the Node the log may be from
 // before the snapshot, so a grant in it is not judged.
 func TestD14NoRevertTime(t *testing.T) {
@@ -1243,7 +1266,7 @@ func TestD14NoRevertTime(t *testing.T) {
 // Without the pause a grant may be from before the snapshot.
 func TestD14FailBesideSetup(t *testing.T) {
 	const granted = `dravoip-event {"seq":%d,"realtime":1000000000000,"kind":"authorize-result","data":{"claim":"c1","result":"OK"}}` + "\n"
-	epochs, same := `{"items":[{"metadata":{"name":"e1"}}]}`, `{"spec":{"owners":[{"nodeName":"w"}],"blocks":[{"name":"b1"}]},"status":{"generation":3}}`
+	epochs, same := `{"kind":"List","items":[{"metadata":{"name":"e1"}}]}`, `{"spec":{"owners":[{"nodeName":"w"}],"blocks":[{"name":"b1"}]},"status":{"generation":3}}`
 	for _, tt := range []struct{ variant, file, content, sure, granted string }{
 		{"before-grant", "relayepochs-copy.json", epochs, "FAIL", "FAIL"},
 		{"before-grant", "node-back", "", "FAIL", "FAIL"},
