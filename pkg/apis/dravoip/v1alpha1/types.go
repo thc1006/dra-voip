@@ -555,19 +555,23 @@ type RelayRef struct {
 // drains; CallsEnded, which can still change after Completed; Completed
 // once the relay ended; and NodeNotCordoned for a node's request.
 // RelayNode is the node of the Pod that a relay's request names. Relays
-// are those that spec.endCalls was meant for when it grew to EndCalls.
+// are those that spec.endCalls was meant for when it grew to EndCalls and,
+// for a node's request, spec.force when Force was recorded.
 type RelayDrainStatus struct {
 	RelayNode  string             `json:"relayNode,omitempty"`
 	EndCalls   int64              `json:"endCalls,omitzero"`
+	Force      bool               `json:"force,omitzero"`
 	Relays     []AskedRelay       `json:"relays,omitempty"`
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 }
 
 // AskedRelay names the RelayEpoch of a relay whose calls a request asked
-// to end, and the spec.endCalls that its SetAuthority gets for it.
+// to end, and the spec.endCalls that its SetAuthority gets for it, or
+// that a node's request asked to stop.
 type AskedRelay struct {
 	RelayEpoch string `json:"relayEpoch"`
-	EndCalls   int64  `json:"endCalls"`
+	EndCalls   int64  `json:"endCalls,omitzero"`
+	Force      bool   `json:"force,omitzero"`
 }
 
 // RelayDrainList is a list of RelayDrain.

@@ -341,31 +341,48 @@ func over(re *v1alpha1.RelayEpoch) bool {
 	return re.Status.Node.Phase == "Ended" || re.Status.Node.Phase == "Quarantined"
 }
 
-// recordAsk records in rd's status that each increase of rd's endCalls is
-// meant for relays, and for none that starts later, before it goes to a
-// set.
+// recordAsk records in rd's status that each increase of rd's endCalls,
+// and the force of a node's request, is meant for relays, and for none
+// that starts later, before it goes to a set or a RelayEpoch.
 func (d *Drainer) recordAsk(ctx context.Context, rd *v1alpha1.RelayDrain, relays []*v1alpha1.RelayEpoch) error {
-	if rd.Status.EndCalls >= rd.Spec.EndCalls {
+	more := rd.Spec.EndCalls > rd.Status.EndCalls
+	force := rd.Spec.Force && !rd.Status.Force && rd.Spec.Target.Node != ""
+	if !more && !force {
 		return nil
 	}
 	next := rd.DeepCopy()
-	next.Status.EndCalls, next.Status.Relays = rd.Spec.EndCalls, nil
+	st := &next.Status
+	st.EndCalls, st.Force = rd.Spec.EndCalls, st.Force || force
+	if more {
+		// Those that ended have no part in this end of calls.
+		st.Relays = slices.DeleteFunc(st.Relays, func(r v1alpha1.AskedRelay) bool {
+			return !slices.ContainsFunc(relays, func(re *v1alpha1.RelayEpoch) bool { return re.Name == r.RelayEpoch })
+		})
+	}
 	for _, re := range relays {
-		n, err := d.nextEndCalls(ctx, re)
-		if err != nil {
-			return err
+		i := slices.IndexFunc(st.Relays, func(r v1alpha1.AskedRelay) bool { return r.RelayEpoch == re.Name })
+		if i < 0 {
+			i = len(st.Relays)
+			st.Relays = append(st.Relays, v1alpha1.AskedRelay{RelayEpoch: re.Name})
 		}
-		next.Status.Relays = append(next.Status.Relays, v1alpha1.AskedRelay{RelayEpoch: re.Name, EndCalls: n})
+		ask := &st.Relays[i]
+		ask.Force = ask.Force || force
+		if more {
+			var err error
+			if ask.EndCalls, err = d.nextEndCalls(ctx, re); err != nil {
+				return err
+			}
+		}
 	}
 	got, err := d.Requests.UpdateStatus(ctx, next)
 	if err != nil {
 		return err
 	}
 	rd.ResourceVersion = got.ResourceVersion
-	if got.Status.EndCalls != next.Status.EndCalls {
-		return errors.New("status.endCalls was not kept: apply the CRDs of this release")
+	if got.Status.EndCalls != st.EndCalls || got.Status.Force != st.Force {
+		return errors.New("status.relays was not kept: apply the CRDs of this release")
 	}
-	rd.Status = next.Status
+	rd.Status = *st
 	return nil
 }
 
@@ -391,6 +408,12 @@ func askOf(rd *v1alpha1.RelayDrain, re *v1alpha1.RelayEpoch) v1alpha1.AskedRelay
 		}
 	}
 	return v1alpha1.AskedRelay{}
+}
+
+// forced reports whether rd asks to stop the relay of re: the one it names,
+// or one that was on its node when it asked.
+func forced(rd *v1alpha1.RelayDrain, re *v1alpha1.RelayEpoch) bool {
+	return rd.Spec.Force && (rd.Spec.Target.Node == "" || askOf(rd, re).Force)
 }
 
 // relayNode returns the node of the relay Pod that rd names: the one
@@ -565,7 +588,7 @@ func (d *Drainer) drainEpoch(ctx context.Context, term int64, rd *v1alpha1.Relay
 		return changed || ended, err
 	}
 	// The node stops no relay before its block is Serving.
-	force := asked && rd.Spec.Force && re.Status.Node.Phase != "" && re.Status.Node.Phase != "Starting"
+	force := asked && forced(rd, re) && re.Status.Node.Phase != "" && re.Status.Node.Phase != "Starting"
 	sa, err := d.Sets.Get(ctx, v1alpha1.SetAuthorityName(re.Spec.SetID))
 	if (force || !owned) && apierrors.IsNotFound(err) {
 		return d.askDrain(ctx, re, force, set)
@@ -761,7 +784,7 @@ func (d *Drainer) outOfCandidates(ctx context.Context, term int64, re *v1alpha1.
 // once more. It records with set what the executor last reported of
 // rd's end of calls, and reports whether a condition changed.
 func (d *Drainer) escalate(ctx context.Context, term int64, rd *v1alpha1.RelayDrain, re *v1alpha1.RelayEpoch, set conditionFunc) (bool, error) {
-	if rd.Spec.Force && !re.Spec.Drain.Force {
+	if forced(rd, re) && !re.Spec.Drain.Force {
 		drain := re.Spec.Drain
 		drain.Force = true
 		if err := d.writeDrain(ctx, re, drain); err != nil {

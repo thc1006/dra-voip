@@ -60,6 +60,7 @@ func TestRelayDrainStructure(t *testing.T) {
 		{"no relay asked", "status.relays", nil, ok, ""},
 		{"asked relay without RelayEpoch", "status.relays.0.relayEpoch", nil, field.ErrorTypeRequired, ""},
 		{"asked relay with an empty RelayEpoch", "status.relays.0.relayEpoch", "", field.ErrorTypeTooShort, ""},
+		{"relay asked to stop only", "status.relays.0", map[string]any{"relayEpoch": "re-1", "force": true}, ok, ""},
 		{"asked relay with end calls 0", "status.relays.0.endCalls", int64(0), invalid, ""},
 		{"condition without reason", "status.conditions.0.reason", nil, field.ErrorTypeRequired, ""},
 		{"condition status other", "status.conditions.0.status", "Maybe", field.ErrorTypeNotSupported, ""},

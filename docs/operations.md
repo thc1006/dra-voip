@@ -717,8 +717,9 @@ The relay drained only when `Completed` is `True`. If `Completed` is `Unknown` w
 ran on, then ask to drain that node, which drains every relay on it.
 `dra-voip-plan end-calls` with the same target asks to end the calls still on the
 draining relays, once more each time it runs, and `dra-voip-plan force-stop` stops them.
-For a node, `end-calls` is for the relays there when it runs: one that starts later keeps its
-calls until it runs again.
+For a node, both are for the relays there when they run. A relay that has no RelayEpoch yet
+counts as one that starts later. Such a relay is only drained: run `end-calls` again to end its
+calls, or `drain` and `force-stop` with `-relay` to stop it.
 `end-calls` does nothing for a relay whose node does not own its block, and a request for
 such a relay gets no `CallsEnded` condition.
 voip-controller leaves the Pod of a relay that `force-stop` stopped: read its log, then delete it
@@ -774,8 +775,8 @@ names.
    retires the block of a Quarantined one. A relay ends after its last call. At the deadline
    above the request only gets the condition `DeadlineReached`. To end the calls earlier, or
    those that are left then, use `dra-voip-plan end-calls -node <node>`.
-   `dra-voip-plan force-stop -node <node>` stops every relay on the node that has not ended,
-   also one with calls, and each costs its block.
+   `dra-voip-plan force-stop -node <node>` stops every relay then on the node that has not
+   ended, also one with calls, and each costs its block.
 
    ```
    kubectl get relayepochs -o json |
