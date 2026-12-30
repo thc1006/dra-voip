@@ -29,28 +29,24 @@ import (
 	"strings"
 
 	"github.com/thc1006/dra-voip/internal/events"
-	"github.com/thc1006/dra-voip/test/media/g0a"
 )
 
 // ReadEvents returns the event record in the log of dra-voip-node or of
 // D11-G1's observer. A hard reset can leave zeros where the last lines of
 // the boot before were, and the next boot's first line follows them;
-// that line is read without the zeros. A line that LogCut refuses, or an
-// event that a kill cut, is an error. With an error come the events before
-// that line, with its own when only the newline is missing, and after an
-// error of kubelet those of the lines that follow it too.
+// that line is read without the zeros. A line that LogCut refuses and an
+// event line that is not JSON are errors. ReadEvents returns the first
+// one, with the events of all other lines, and that of the last line when
+// only its newline is missing.
 func ReadEvents(log io.Reader) ([]events.Event, error) {
 	var out []events.Event
 	var unread error
 	for e, err := range eventLines(log) {
-		switch {
-		case err == nil:
-			out = append(out, e)
-		case errors.Is(err, g0a.ErrKubelet):
+		if err != nil {
 			unread = cmp.Or(unread, err)
-		default:
-			return out, cmp.Or(unread, err)
+			continue
 		}
+		out = append(out, e)
 	}
 	return out, unread
 }

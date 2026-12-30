@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/thc1006/dra-voip/internal/events"
+	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
@@ -211,13 +212,17 @@ dravoip-event {"seq":2,"bootID":"b","boottime":7,"realtime":8,"kind":"block-stat
 		{"no container's log, after two events", log + unread, 2},
 		{"another container's log after kubelet's error", log + unread + "time=x level=INFO msg=start\n" + log, 4},
 		{"another container's event after kubelet's error", log + unread + "dravoip-event {\"seq\":1}\n" + log, 4},
-		{"a cut event after kubelet's error", log + unread + "\n" + log + "dravoip-event {\n" + log, 4},
+		{"a cut event after kubelet's error", log + unread + "\n" + log + "dravoip-event {\n" + log, 6},
+		{"a cut event between whole ones", log + "dravoip-event {\n" + log, 4},
 		{"killed while it wrote an event", log + `dravoip-event {"seq":3,"bootID":"b","ki`, 2},
 		{"killed before it wrote the newline", log + `dravoip-event {"seq":3,"bootID":"b","kind":"stop"}`, 3},
 	} {
 		if got, err := ReadEvents(strings.NewReader(tc.log)); err == nil || len(got) != tc.events {
 			t.Errorf("%s: ReadEvents: %d events, %v, want %d and an error", tc.name, len(got), err, tc.events)
 		}
+	}
+	if _, err := ReadEvents(strings.NewReader(unread + "\ndravoip-event {\n")); !errors.Is(err, g0a.ErrKubelet) {
+		t.Errorf("a cut event after kubelet's error: ReadEvents: %v, want kubelet's error, the first", err)
 	}
 	failing := io.MultiReader(strings.NewReader(log), iotest.ErrReader(errors.New("input/output error")))
 	if got, err := ReadEvents(failing); err == nil || len(got) != 2 {

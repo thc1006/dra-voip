@@ -72,8 +72,9 @@ func (f *runFiles) node(p corev1.Pod) string {
 	return p.Spec.NodeName
 }
 
-// record returns the event record in logs/NAME.log. Of a log that was cut
-// it is what came before: dra-voip-node-logs voids such a run.
+// record returns the event record in logs/NAME.log. Of a log with a line
+// that cannot be read it has the events of the others: dra-voip-node-logs
+// voids such a run.
 func (f *runFiles) record(name string) []events.Event {
 	record, _ := ReadEvents(bytes.NewReader(f.read("logs/" + name + ".log")))
 	return record
