@@ -137,6 +137,55 @@ func TestG2SRTPAnswerRefused(t *testing.T) {
 	}
 }
 
+// A 2xx over another transport than its offer's gets no answer, and the
+// call's delete is recorded. A re-INVITE's gets 500 and ends the call.
+func TestG2AnswerTransport(t *testing.T) {
+	t.Parallel()
+	savp := strings.Replace(answerSDP, "RTP/AVP", "RTP/SAVP", 1)
+	keyed := strings.Replace(savp, "a=sendrecv", key+"a=sendrecv", 1)
+	for _, tc := range []struct {
+		id      string
+		cfg     []byte
+		answers map[string]string
+	}{
+		{"plain", kamailio.G2, map[string]string{"savp": savp, "avpf": strings.Replace(answerSDP, "RTP/AVP", "RTP/AVPF", 1)}},
+		{"srtp", srtpCfg, map[string]string{"savp": savp, "savp-key": keyed}},
+		{"dtls", dtlsCfg, map[string]string{"savp": savp, "savp-key": keyed}},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			b := newNGBackend(t, false)
+			k := startCfg(t, tc.cfg, uaList, b.sock(1))
+			k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+			u := newUA(t, "callee", answerSDP)
+			c := k.dial(tc.id, offer, u)
+			recv(t, b.got, "offer")
+			recv(t, b.got, "answer")
+			u.re.Store(200)
+			u.reSDP.Store(new(tc.answers["savp"]))
+			if raw, m := c.send("INVITE", offer); m.Status != 500 {
+				t.Errorf("re-INVITE answered over RTP/SAVP: got\n%s\nwant 500", raw)
+			}
+			u.next(t, "BYE")
+			k.untilEarly = true
+			for name, answer := range tc.answers {
+				id := tc.id + "-" + name
+				if raw, m := k.inviteSDP(id, "callee@"+newUA(t, "callee", answer).addr, offer); m.Status >= 200 {
+					t.Errorf("%s: the caller got a final response:\n%s", id, raw)
+				}
+				if err := g0a.WaitLog(t.Context(), k.rt, k.name, "G2-DROP 2xx-answer-keys tt=callee ci="+id+"\n", 10*time.Second); err != nil {
+					t.Error(err)
+				}
+				wantDelete(t, k.deletes(), id, 1)
+			}
+			for len(b.got) > 0 {
+				if r := <-b.got; ngField(r, "command") == "answer" {
+					t.Errorf("a 2xx over another transport got an answer:\n%s", r)
+				}
+			}
+		})
+	}
+}
+
 // A re-INVITE from either side keeps the call's transport, also with
 // WITH_CODEC_CHANGE: another gets 488 and the relay no offer. One that keeps
 // it may change the codec.
@@ -190,7 +239,7 @@ func TestG2ReinviteKeepsTransport(t *testing.T) {
 // answer, so the record can hold one of each.
 func TestG2ReinviteRecordedTransport(t *testing.T) {
 	b := newNGBackend(t, false)
-	unchecked := bytes.Replace(srtpCfg, []byte("\troute(ANSWER_KEYS);\n\t$var(keys) = $rc;\n"), nil, 1)
+	unchecked := bytes.Replace(srtpCfg, []byte("if ($var(keys) != 1) {"), []byte("if ($var(keys) == 0) {"), 1)
 	k := startCfg(t, unchecked, uaList, b.sock(1))
 	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
 	savpAnswer := strings.NewReplacer("RTP/AVP", "RTP/SAVP", "a=sendrecv", key+"a=sendrecv").Replace(answerSDP)

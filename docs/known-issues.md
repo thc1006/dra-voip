@@ -149,6 +149,8 @@ Kamailio takes SIP only over UDP, so the keys cross the network in clear: whoeve
 read the SIP traffic and capture the media can decrypt it. With `kamailio.dtls` in place of
 `kamailio.srtp` it takes DTLS-SRTP offers over UDP/TLS/RTP/SAVP, whose fingerprints cross
 the network the same way: whoever can change the SIP traffic can put themselves in between.
+With either setting or none, a 2xx needs the transport of its offer: with another the call is
+not set up, and a re-INVITE's 2xx with another ends it.
 
 ## Limited NAT traversal
 
