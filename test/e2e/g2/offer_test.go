@@ -61,6 +61,9 @@ func TestOffered(t *testing.T) {
 			}
 		})
 	}
+	if err := Offered([]journal.Record{offer, reply, seal}, "", "c1"); err == nil || !strings.Contains(err.Error(), "no epoch") {
+		t.Errorf("Offered() without an epoch = %v, want an error", err)
+	}
 	if err := OfferedUnsealed([]journal.Record{offer, reply}, "c1"); err != nil {
 		t.Errorf("OfferedUnsealed() of a journal not sealed = %v, want nil", err)
 	}
