@@ -251,7 +251,7 @@ func (f *fakeCtl) writes() []string {
 	var w []string
 	for _, c := range f.calls {
 		if !strings.HasPrefix(c, "htable.get") && !strings.HasPrefix(c, "htable.dump") && !strings.HasPrefix(c, "pv.shvGet") &&
-			!strings.HasPrefix(c, "rtpengine.show") {
+			!strings.HasPrefix(c, "rtpengine.show") && c != "dlg.list" {
 			w = append(w, c)
 		}
 	}

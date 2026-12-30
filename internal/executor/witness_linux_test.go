@@ -530,7 +530,7 @@ func TestWitnessNotWritten(t *testing.T) {
 			ctl.fail["rtpengine.show"] = errors.New("ctl: connection reset")
 		}
 		err := e.Witness(t.Context(), "eo-a")
-		if err == nil || api.eos[0].Status.Witness.Nonce != "" || slices.Contains(ctl.calls, "dlg.list") ||
+		if err == nil || api.eos[0].Status.Witness.Nonce != "" || slices.Contains(ctl.calls, "htable.dump cand") ||
 			c.warning != "" && !slices.Equal(api.warnings, []string{c.warning}) {
 			t.Errorf("%s: Witness: %v, witness %+v, warnings %q after %q; want an error, no witness, warning %q",
 				name, err, api.eos[0].Status.Witness, api.warnings, ctl.calls, c.warning)

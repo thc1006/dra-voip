@@ -61,12 +61,17 @@ func TestRecordLostClosed(t *testing.T) {
 	}
 }
 
-// The term the lost state began at outlives a restart of the executor.
+// The term the lost state began at outlives a failed write of the record and
+// a restart of the executor.
 func TestRecordLostMarked(t *testing.T) {
 	e, ctl, api := applier(t)
 	lose(t, e)
+	dir := e.dir
+	e.dir = filepath.Join(dir, "missing")
 	_ = e.Apply(t.Context(), 7)
 	api.term.Spec.Term = 4
+	e.dir = dir
+	_ = e.Apply(t.Context(), 7)
 	e = reopen(t, e, ctl)
 	if err := e.Apply(t.Context(), 7); !errors.Is(err, ErrRecordLost) || e.lostTerm != 3 {
 		t.Errorf("Apply after a restart at term 4: %v, lost at %d; want ErrRecordLost at term 3", err, e.lostTerm)
@@ -105,6 +110,12 @@ func TestRecordLostWithoutToken(t *testing.T) {
 	e, ctl, api := applier(t)
 	lose(t, e)
 	clear(ctl.tables["tok"])
+	name := api.term.Name
+	api.term.Name = "another"
+	if err := e.Apply(t.Context(), 7); err == nil || errors.Is(err, ErrRecordLost) || len(ctl.writes()) != 0 {
+		t.Errorf("Apply without the ControlTerm: %v after %q, want an error and no write", err, ctl.writes())
+	}
+	api.term.Name = name
 	// A new record commits to no term, so the set of term 3 is refused.
 	if err := e.Apply(t.Context(), 7); err == nil || errors.Is(err, ErrRecordLost) {
 		t.Errorf("Apply: %v, want a refusal of term 3", err)

@@ -390,6 +390,8 @@ func TestReconcileSkipsRefused(t *testing.T) {
 				_ = e.reconcile(t.Context())
 				return len(ctl.calls)
 			}
+			// Its first tick reads the relays of a lost record.
+			calls()
 			one := calls()
 			for id := range int32(4) {
 				name := fmt.Sprintf("set-%d", 20+id)
