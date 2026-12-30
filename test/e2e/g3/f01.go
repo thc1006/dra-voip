@@ -184,6 +184,18 @@ func (k Killed) shows(c runjson.SmokeCheck) bool {
 	return wrongPacket.MatchString(c.Error)
 }
 
+// notLoss matches the errors of the smoke checks that no lost packet causes.
+var notLoss = regexp.MustCompile(`did not parse: |: sdp: |RTP timestamps on `)
+
+// fromCapture reports whether the failed check c of ua-c's call may have
+// failed for a packet that the bridge's capture lacks.
+func fromCapture(c runjson.SmokeCheck) bool {
+	if named(c, "kamailio log") {
+		return strings.HasPrefix(c.Error, "kamailio logged ") // it looks for the INVITE's Call-ID
+	}
+	return strings.HasPrefix(c.Name, "ua-c's call ") && !notLoss.MatchString(c.Error)
+}
+
 // OtherCall judges f01-other-call: ua-c's call through relay-b lost no
 // packet either way and passed its smoke checks, and relay-b's block
 // kept its state after the kill. A UA's failed checks of its own outputs
@@ -215,8 +227,9 @@ func OtherCall(k Killed) g1.Observation {
 	if n != 2 {
 		voids = append(voids, fmt.Sprintf("ua-c's call has %d directions, not 2", n))
 	}
-	if why := lossUnknown(k.Calls); !whole || why != nil {
-		lost, voids = nil, slices.Concat(voids, lost, why)
+	partial := lossUnknown(k.Calls)
+	if !whole || partial != nil {
+		lost, voids = nil, slices.Concat(voids, lost, partial)
 	}
 	fails = append(fails, lost...)
 	for _, c := range k.Calls.Smoke {
@@ -225,8 +238,11 @@ func OtherCall(k Killed) g1.Observation {
 		case !own || unheard(c):
 		case unrecorded(c):
 			voids = append(voids, smokeFailed(c))
-		case !c.OK && !unusable(c) && (whole || k.shows(c)):
+		case c.OK || unusable(c):
+		case k.shows(c) || whole && (partial == nil || !fromCapture(c)):
 			fails = append(fails, smokeFailed(c))
+		default:
+			voids = append(voids, smokeFailed(c))
 		}
 	}
 	kill := k.Marks["kill"]
