@@ -196,6 +196,10 @@ spec:
             # g2.cfg. The default is 8.
             - -M
             - "16"
+            # MiB of shared memory, taken as calls come. With the default of
+            # 64, calls fail from about 4,300 on.
+            - -m
+            - "512"
             - -l
             - "udp:{{ .Values.kamailio.listen }}"
             {{- if .Values.kamailio.strictSource }}

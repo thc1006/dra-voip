@@ -99,7 +99,7 @@ func TestKamailioPod(t *testing.T) {
 		}
 	}
 	k, e := byName["kamailio"], byName["executor"]
-	if !slices.Equal(k.Args, []string{"-f", "/cfg/g2.cfg", "-M", "16", "-l", "udp:192.0.2.1:5060", "-A", "WITH_STRICT_SOURCE"}) || k.Image != "ghcr.io/kamailio/kamailio-ci:6.1.6@sha256:232dffbfb979cb74400df0df4c0519470aeb096acb3380388f28627b811084c4" {
+	if !slices.Equal(k.Args, []string{"-f", "/cfg/g2.cfg", "-M", "16", "-m", "512", "-l", "udp:192.0.2.1:5060", "-A", "WITH_STRICT_SOURCE"}) || k.Image != "ghcr.io/kamailio/kamailio-ci:6.1.6@sha256:232dffbfb979cb74400df0df4c0519470aeb096acb3380388f28627b811084c4" {
 		t.Errorf("kamailio: image %s, args %q", k.Image, k.Args)
 	}
 	want := []string{"--control-term=kamailio-0", "--ctl=/run/kamailio/kamailio_ctl", "--database=postgres://kamailio@/kamailio?host=/run/postgresql",
@@ -331,7 +331,7 @@ func TestKamailioStrictSourceOff(t *testing.T) {
 	var d appsv1.Deployment
 	get(t, mustRender(t, "--set", "kamailio.strictSource=false"), "Deployment", "kamailio", &d)
 	for _, c := range d.Spec.Template.Spec.Containers {
-		if c.Name == "kamailio" && !slices.Equal(c.Args, []string{"-f", "/cfg/g2.cfg", "-M", "16", "-l", "udp:192.0.2.1:5060"}) {
+		if c.Name == "kamailio" && !slices.Equal(c.Args, []string{"-f", "/cfg/g2.cfg", "-M", "16", "-m", "512", "-l", "udp:192.0.2.1:5060"}) {
 			t.Errorf("kamailio args %q, want them without WITH_STRICT_SOURCE", c.Args)
 		}
 	}
@@ -358,7 +358,7 @@ func TestKamailioDefines(t *testing.T) {
 		}
 		var d appsv1.Deployment
 		get(t, mustRender(t, "--set", "kamailio."+value+"=true"), "Deployment", "kamailio", &d)
-		want := []string{"-f", "/cfg/g2.cfg", "-M", "16", "-l", "udp:192.0.2.1:5060", "-A", "WITH_STRICT_SOURCE", "-A", define}
+		want := []string{"-f", "/cfg/g2.cfg", "-M", "16", "-m", "512", "-l", "udp:192.0.2.1:5060", "-A", "WITH_STRICT_SOURCE", "-A", define}
 		for _, c := range d.Spec.Template.Spec.Containers {
 			if c.Name == "kamailio" && !slices.Equal(c.Args, want) {
 				t.Errorf("kamailio.%s true: args %q, want %q", value, c.Args, want)
@@ -402,7 +402,7 @@ func TestKamailioHashTableTout(t *testing.T) {
 	} {
 		var d appsv1.Deployment
 		get(t, mustRender(t, c.args...), "Deployment", "kamailio", &d)
-		want := []string{"-f", "/cfg/g2.cfg", "-M", "16", "-l", "udp:192.0.2.1:5060", "-A", "WITH_STRICT_SOURCE"}
+		want := []string{"-f", "/cfg/g2.cfg", "-M", "16", "-m", "512", "-l", "udp:192.0.2.1:5060", "-A", "WITH_STRICT_SOURCE"}
 		if c.want != "" {
 			want = append(want, "-A", c.want)
 		}
