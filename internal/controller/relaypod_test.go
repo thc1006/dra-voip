@@ -43,6 +43,7 @@ func TestRelayPod(t *testing.T) {
 	demo, p2, accept := images, images, images
 	demo.DemoMedia, demo.TolerationSeconds = true, 60
 	p2.Protocol, p2.Grace = 2, 600
+	p2.Tolerations = []corev1.Toleration{{Operator: corev1.TolerationOpExists}}
 	p2.Resources.Requests = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("250m")}
 	accept.Protocol, accept.AcceptRTPengine, accept.Grace = 2, "12.5.1.31-1+deb13u1", 90
 	for _, tc := range []struct {
@@ -66,6 +67,7 @@ func TestRelayPod(t *testing.T) {
 		for _, key := range []string{"node.kubernetes.io/not-ready", "node.kubernetes.io/unreachable"} {
 			tol = append(tol, corev1.Toleration{Key: key, Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoExecute, TolerationSeconds: &tc.p.TolerationSeconds})
 		}
+		tol = append(tol, tc.p.Tolerations...)
 		if !reflect.DeepEqual(s.Tolerations, tol) {
 			t.Errorf("%v: tolerations %+v, want %+v", tc.run, s.Tolerations, tol)
 		}

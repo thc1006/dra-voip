@@ -748,6 +748,11 @@ A relay Pod of protocol 2 has a grace period of
 `relay.terminationGracePeriodSeconds`, 600 seconds by default, and the relay keeps the
 last 30 of them to stop. The 570 seconds in the steps below are what the default leaves.
 
+A node with a taint of its own runs relays only when the chart's `node.tolerations` and
+`relay.tolerations` both tolerate the taint. A NoExecute taint evicts at once each Pod that
+does not tolerate it. dra-voip-node then stops while the relays of protocol 2 still drain.
+So put such a taint on a node only after step 3 below, or let both values tolerate it.
+
 The steps below drain the relays with a RelayDrain request, or, where there can be none,
 end them by deleting their Pods. With `relay.protocol` 1, a relay ends its calls at once,
 and without demo media voip-relay does not start RTPengine, so it carries none. A relay of
