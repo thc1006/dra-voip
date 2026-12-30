@@ -135,6 +135,7 @@ func TestEpochGate(t *testing.T) {
 		{"flags SDES-off", withKey(offer, "flags", []any{"recrypt", "SDES-off"}), refused("flags [recrypt SDES-off] not allowed")},
 		{"flags SDES-only NULL", withKey(offer, "flags", []any{"SDES-only-NULL_HMAC_SHA1_80"}), refused("flags [SDES-only-NULL_HMAC_SHA1_80] not allowed")},
 		{"flags passthrough", withKey(offer, "flags", []any{"passthrough"}), refused("flags [passthrough] not allowed")},
+		{"flags no port latching", withKey(offer, "flags", []any{"no-port-latching"}), refused("flags [no-port-latching] not allowed")},
 		{"flags OSRTP", withKey(offer, "flags", []any{"OSRTP-offer"}), refused("flags [OSRTP-offer] not allowed")},
 		{"flags a string", withKey(offer, "flags", "SDES-off"), refused("flags SDES-off not allowed")},
 		{"flags a joined string", withKey(offer, "flags", "recrypt,SDES-unauthenticated_srtp"), refused("flags recrypt,SDES-unauthenticated_srtp not allowed")},
@@ -195,7 +196,9 @@ func TestEpochGate(t *testing.T) {
 	strict := withKey(withKey(withKey(offer, "call-id", "c5"), "dra-request-id", "r7"), "flags", []any{"strict-source"})
 	// A call of g2.cfg with WITH_DTLS.
 	dtls := withKey(withKey(withKey(offer, "call-id", "c6"), "dra-request-id", "r8"), "SDES", []any{"off"})
-	for i, req := range []dict{offer, big, del, srtp, fork, checkpoint, strict, dtls} {
+	// An offer of g2.cfg with WITH_PORT_LATCHING.
+	latch := withKey(withKey(withKey(offer, "call-id", "c7"), "dra-request-id", "r9"), "flags", []any{"strict-source", "port-latching"})
+	for i, req := range []dict{offer, big, del, srtp, fork, checkpoint, strict, dtls, latch} {
 		if reply := ask(t, k, g, string(encodeNG("k2", req))); reply != "k2 d6:result2:ok3:sdp10:v=0\r\ne=1\r\ne" {
 			t.Errorf("%s: reply %q", req[0].val, reply)
 		}
