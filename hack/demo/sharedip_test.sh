@@ -21,9 +21,10 @@
 # whatever stop_capture returns, with the status the run ended with;
 # that ng counts the NG requests with a Call-ID that starts with "-" in a
 # capture written here; that stop_capture stops the capture without
-# podman, and fails within its bound on one that ignores SIGINT; and that
-# scans runs ss with PROC_ROOT=/proc. Set VERBOSE=1 to print passing
-# checks too.
+# podman, and fails within its bound on one that ignores SIGINT; that
+# scans runs ss with PROC_ROOT=/proc; and what scanned, packets and sdp
+# make of sockets and captures written here. Set VERBOSE=1 to print
+# passing checks too.
 
 set -o errexit -o nounset -o pipefail
 
@@ -88,27 +89,99 @@ check "ng fails when tcpdump cannot read the capture" test "$status" -eq 44
 ng_read 0 2
 check "ng fails when grep fails" test "$status" -ne 0
 
-# One UDP datagram from 10.0.0.5:5060 to 10.0.0.4:25001 in a pcap file,
-# with an NG offer's Call-ID, which a UA may start with "-".
-# tcpdump reads it, as sharedip.sh does; without tcpdump the check is skipped.
+# run FUNCTION ARG... runs FUNCTION of sharedip.sh with OUT_DIR $tmp/calls.
+# It sets status to its status and got to what it printed.
+run() {
+  status=0
+  # shellcheck disable=SC2016 # expanded by the inner shell
+  got=$(env -u CONTAINER_RUNTIME -u DRAVOIP_DEMO_CLUSTER bash -c '
+    set -o errexit -o nounset -o pipefail
+    . "$1" "$2"
+    "${@:3}"' run "$hack/sharedip.sh" "$tmp/calls" "$@" 2>/dev/null) || status=$?
+}
+
+# Two relays on 10.0.0.4. good is a scan in which each has two media
+# sockets, its gate, its backend listener and a connection to it.
+mkdir -p "$tmp/calls/calls/capture"
+echo '[{"pod": "relay-a", "ip": "10.0.0.4", "gate": 25001, "backend": 2223, "mediaFirst": 20000, "mediaLast": 20099},
+  {"pod": "relay-b", "ip": "10.0.0.4", "gate": 25002, "backend": 2224, "mediaFirst": 20100, "mediaLast": 20199}]' >"$tmp/calls/blocks.json"
+sockets() { # RELAY GATE BACKEND MEDIA...
+  local p
+  for p in "$2" "${@:4}"; do echo "$1 udp UNCONN 10.0.0.4:$p 0.0.0.0:* x"; done
+  echo "$1 tcp LISTEN 127.0.0.1:$3 0.0.0.0:* x"
+  echo "$1 tcp ESTAB 127.0.0.1:$3 127.0.0.1:40000 x"
+  echo "$1 tcp ESTAB 127.0.0.1:40000 127.0.0.1:$3 x"
+}
+good=$(echo "scan 1" && sockets relay-a 25001 2223 20000 20099 && sockets relay-b 25002 2224 20100 20199)
+
+# scan NAME WANT SED MIN: scanned, with MIN, on good and then good changed
+# by SED, returns and prints WANT.
+scan() {
+  { echo "$good" && sed "$3" <<<"$good"; } >"$tmp/calls/sockets.txt"
+  run scanned "$tmp/calls/sockets.txt" "$4"
+  check "scanned $1" test "$status/$got" == "$2"
+}
+scan "counts the scans with each relay's media" 0/2 '' 2
+scan "leaves out a scan in which one relay lacks media" 0/1 '/:20199 /d' 2
+scan "fails when no scan has the media" 1/0 '' 3
+scan "fails on the port before a relay's media ports" 1/2 '1a relay-b udp UNCONN 10.0.0.4:20099 0.0.0.0:* x' 2
+scan "fails on the port after a relay's media ports" 1/2 '1a relay-a udp UNCONN 10.0.0.4:20100 0.0.0.0:* x' 2
+scan "fails on a media port of another address" 1/2 '1a relay-a udp UNCONN 0.0.0.0:20001 0.0.0.0:* x' 2
+scan "fails on a second gate socket" 1/2 '/:25002 /p' 2
+scan "fails without a gate socket" 1/2 '/:25002 /d' 2
+scan "fails on a gate socket on every address" 1/2 's/10.0.0.4:25002 /0.0.0.0:25002 /' 2
+scan "fails without a backend listener" 1/2 '/LISTEN 127.0.0.1:2224 /d' 2
+scan "fails on a backend that listens on every address" 1/2 's/LISTEN 127.0.0.1:2223 /LISTEN 0.0.0.0:2223 /' 2
+scan "fails on a second backend listener" 1/2 '/LISTEN 127.0.0.1:2224 /p' 2
+scan "fails on a connection to the other relay's backend" 1/2 '1a relay-a tcp ESTAB 127.0.0.1:40001 127.0.0.1:2224 x' 2
+
+# udp SRC PORT DST PORT PAYLOAD prints a pcap record of one UDP datagram
+# from 10.0.0.SRC to 10.0.0.DST; PAYLOAD has at most 213 bytes.
+byte() { printf '\\x%02x' "$@"; }
+udp() {
+  local len=$((42 + ${#5}))
+  printf '\0\0\0\0\0\0\0\0%b\0\0\0%b\0\0\0' "$(byte "$len")" "$(byte "$len")"
+  printf '\0\0\0\0\0\x01\0\0\0\0\0\x02\x08\0'
+  printf '\x45\0\0%b\0\0\x40\0\x40\x11\0\0\x0a\0\0%b\x0a\0\0%b' "$(byte $((len - 14)))" "$(byte "$1")" "$(byte "$3")"
+  printf '%b\0%b\0\0%s' "$(byte $(($2 >> 8)) $(($2 & 255)) $(($4 >> 8)) $(($4 & 255)))" "$(byte $((len - 34)))" "$5"
+}
+pcap_header() { printf '\xd4\xc3\xb2\xa1\x02\0\x04\0\0\0\0\0\0\0\0\0\xff\xff\0\0\x01\0\0\0'; }
+
+# tcpdump reads the captures, as sharedip.sh does; without tcpdump the
+# checks are skipped. A UA may start a Call-ID with "-".
 if command -v tcpdump >/dev/null; then
   mkdir -p "$tmp/ng"
-  payload='d7:call-id11:-Vo4a2B9c1D7:command5:offere'
-  len=$((42 + ${#payload}))
-  byte() { printf '\\x%02x' "$1"; }
-  {
-    printf '\xd4\xc3\xb2\xa1\x02\0\x04\0\0\0\0\0\0\0\0\0\xff\xff\0\0\x01\0\0\0'
-    printf '\0\0\0\0\0\0\0\0%b\0\0\0%b\0\0\0' "$(byte "$len")" "$(byte "$len")"
-    printf '\0\0\0\0\0\x01\0\0\0\0\0\x02\x08\0'
-    printf '\x45\0\0%b\0\0\x40\0\x40\x11\0\0\x0a\0\0\x05\x0a\0\0\x04' "$(byte $((len - 14)))"
-    printf '\x13\xc4\x61\xa9\0%b\0\0%s' "$(byte $((len - 34)))" "$payload"
-  } >"$tmp/ng/worker.pcap"
+  { pcap_header && udp 5 5060 4 25001 'd7:call-id11:-Vo4a2B9c1D7:command5:offere'; } >"$tmp/ng/worker.pcap"
   # shellcheck disable=SC2016 # expanded by the inner shell
   counts=$(env -u CONTAINER_RUNTIME -u DRAVOIP_DEMO_CLUSTER bash -c '
     set -o errexit -o nounset -o pipefail
     . "$1" "$2"
     echo "$(ng 10.0.0.5 "{\"gate\": 25001}" -Vo4a2B9c1D) $(ng 10.0.0.5 "{\"gate\": 25002}" -Vo4a2B9c1D)"' ng "$hack/sharedip.sh" "$tmp/ng" 2>&1)
   check "ng counts a Call-ID that starts with - at its gate and not at another" test "$counts" == "1 0"
+
+  # ua-a, 10.0.0.21, sends relay-a two packets and gets one.
+  { pcap_header && udp 21 4000 4 20010 x && udp 21 4000 4 20010 x &&
+    udp 4 20010 21 4000 x && udp 22 4000 4 20110 x; } >"$tmp/calls/worker.pcap"
+  run packets "host 10.0.0.21 and host 10.0.0.4 and portrange 20000-20099"
+  check "packets counts both directions of a call" test "$status/$got" == 0/3
+  run packets "host 10.0.0.21 and portrange 20100-20199"
+  check "packets counts 0 where none match" test "$status/$got" == 0/0
+  : >"$tmp/calls/worker.pcap"
+  run packets udp
+  check "packets fails on a capture it cannot read" test "$status" -ne 0
+
+  # Kamailio, 10.0.0.5, sends ua-a an SDP twice, one with a second c= line
+  # after m= and a reply without SDP; ua-b gets another, ua-a sends one,
+  # and ua-b sends ua-a one.
+  sdp=$'INVITE x\r\n\r\nc=IN IP4 10.0.0.4\r\nm=audio 20010 RTP/AVP 0\r\n'
+  { pcap_header && udp 5 5060 21 5060 "$sdp" && udp 5 5060 21 5060 "$sdp" &&
+    udp 5 5060 21 5060 $'SIP/2.0 200 OK\r\n\r\nc=IN IP4 10.0.0.9\r\nm=audio 20012 RTP/AVP 0\r\nc=IN IP4 10.0.0.4\r\n' &&
+    udp 5 5060 21 5060 $'SIP/2.0 100 Trying\r\n\r\n' && udp 5 5060 22 5060 "${sdp/20010/20014}" &&
+    udp 21 5060 5 5060 "${sdp/20010/4000}" && udp 22 5060 21 5060 "${sdp/20010/4002}"; } >"$tmp/calls/calls/capture/bridge.pcap"
+  run sdp 10.0.0.5 10.0.0.21
+  check "sdp prints each address that one host sent the other" test "$status/$got" == $'0/10.0.0.4:20010\n10.0.0.4:20012'
+  run sdp 10.0.0.5 10.0.0.23
+  check "sdp prints nothing where no SDP was sent" test "$status/$got" == 0/
 fi
 
 # stop_capture signals tcpdump itself: a podman whose unshare kill fails,
