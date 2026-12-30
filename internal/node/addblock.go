@@ -42,7 +42,10 @@ var errCollides = errors.New("collides")
 // an earlier one not added waits for it (design L233). With
 // AddressPartitions, so does a block whose ports no range in effect gives
 // to the record. A block held back for either gets a BlockNotPublished
-// Event, as does one that publishable refuses, Available or not added.
+// Event, as does one that publishable refuses, Available or not added. A
+// block retired before it was added goes straight to Retired, clean, unless
+// the record has had another owner, which may have had the block, or an
+// unretired block would collide with it even then.
 func (n *Node) AddBlocks(ctx context.Context) error {
 	eo, err := n.readRecord(ctx)
 	if err != nil || eo.Spec.Retired {
@@ -56,8 +59,23 @@ func (n *Node) AddBlocks(ctx context.Context) error {
 	if err := n.readPartitions(ctx, eo); err != nil {
 		return err
 	}
-	var added, idle []endpoint.Block
+	var added, idle, retired []endpoint.Block
 	err = n.Ledger.update(ctx, func(tx *ledgerTx) error {
+		for _, b := range unreportedRetired(eo) {
+			p := endpoint.Placed{Name: endpoint.DeviceName(b), Block: b, Retired: true, Clean: new(true)}
+			if slices.ContainsFunc(blocks, func(o endpoint.Block) bool {
+				return len(endpoint.Collisions([]endpoint.Placed{p}, nil, endpoint.Placed{Name: endpoint.DeviceName(o), Block: o})) > 0
+			}) {
+				continue
+			}
+			_, ok, err := tx.tx.Block(n.Record, p.Name)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				retired = append(retired, b)
+			}
+		}
 		for _, b := range blocks {
 			rec, ok, err := tx.tx.Block(n.Record, endpoint.DeviceName(b))
 			switch {
@@ -81,6 +99,11 @@ func (n *Node) AddBlocks(ctx context.Context) error {
 	}
 	var held []endpoint.Placed
 	var errs []error
+	for _, b := range retired {
+		if err := n.relaxNew(ctx, b, true); err != nil {
+			errs = append(errs, fmt.Errorf("retire block %s, not added before: %w", endpoint.DeviceName(b), err))
+		}
+	}
 	for _, b := range added {
 		p := endpoint.Placed{Name: endpoint.DeviceName(b), Block: b}
 		if cs := endpoint.Collisions(held, nil, p); len(cs) > 0 {
@@ -120,15 +143,41 @@ func (n *Node) readRecord(ctx context.Context) (*v1alpha1.EndpointOwnership, err
 	return eo, nil
 }
 
+// unreportedRetired are the blocks that eo, with its first owner still,
+// retires one by one and its status does not list. One that does not parse is
+// left out.
+func unreportedRetired(eo *v1alpha1.EndpointOwnership) []endpoint.Block {
+	var out []endpoint.Block
+	if len(eo.Spec.Owners) != 1 {
+		return nil
+	}
+	for _, e := range eo.Spec.Blocks {
+		b, err := endpoint.ParseBlockEntry(eo.Spec, e)
+		if e.Retired && err == nil && !slices.ContainsFunc(eo.Status.RetiredBlocks, func(r v1alpha1.RetiredBlock) bool { return r.Name == e.Name }) {
+			out = append(out, b)
+		}
+	}
+	return out
+}
+
 // addBlock is the relaxation that adds block b, once b collides with no
-// block of state.db and a complete scan finds no socket on its ports.
-// Its CAS goes out only while the record, read again under the external
-// lock, lists b unretired. A block that an earlier round did not get to
-// store Quarantined is stored so instead.
+// block of state.db.
 func (n *Node) addBlock(ctx context.Context, b endpoint.Block) error {
-	name := endpoint.DeviceName(b)
 	if err := n.Ledger.update(ctx, func(tx *ledgerTx) error { return n.fits(tx.tx, b) }); err != nil {
 		return err
+	}
+	return n.relaxNew(ctx, b, false)
+}
+
+// relaxNew stores block b, which state.db does not hold, Available, or
+// Retired clean if retired, through a relaxation, once a complete scan
+// finds no socket on b's ports. Its CAS goes out only while the record,
+// read again under the external lock, lists b so. A block that an earlier
+// round did not get to store Quarantined is stored so instead.
+func (n *Node) relaxNew(ctx context.Context, b endpoint.Block, retired bool) error {
+	name, as := endpoint.DeviceName(b), "unretired"
+	if retired {
+		as = "retired"
 	}
 	n.mu.Lock()
 	unstored := n.unstored[name]
@@ -141,8 +190,8 @@ func (n *Node) addBlock(ctx context.Context, b endpoint.Block) error {
 	}
 	in, err := n.Reconcile.Relax(ctx, reconcile.AddBlock, reconcile.Body{Block: name, ToState: "Available"}, func(base *v1alpha1.EndpointOwnership) error {
 		i := slices.IndexFunc(base.Spec.Blocks, func(e v1alpha1.BlockEntry) bool { return e.Name == name })
-		if i < 0 || retires(base, name) {
-			return fmt.Errorf("record %s no longer lists block %s unretired", n.Record, name)
+		if i < 0 || retires(base, name) != retired {
+			return fmt.Errorf("record %s no longer lists block %s %s", n.Record, name, as)
 		}
 		return nil
 	})
@@ -152,7 +201,11 @@ func (n *Node) addBlock(ctx context.Context, b endpoint.Block) error {
 	if err != nil {
 		return err
 	}
-	return n.commitAdd(ctx, in, n.available(b))
+	rec := n.available(b)
+	if retired {
+		rec = n.retired(b, true)
+	}
+	return n.commitAdd(ctx, in, rec)
 }
 
 // storeQuarantined stores block b, which its relaxation did not add,
