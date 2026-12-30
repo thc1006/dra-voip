@@ -39,7 +39,7 @@ limitations under the License.
 // the blocks of DIR/manifests.yaml.
 // judge -formal judges DIR/call, a formal G0b-format run, by the oracle
 // its run.json names and by the checks of the run but heard, with those
-// of -refreshed for M15-P2, which go into its run.json with their files,
+// of -refreshed for M15-P2 and path-rollback for M19, which go into its run.json with their files,
 // copied to DIR/call/g2, and for an M01 run writes M02's run of the call
 // to DIR/m02/run.json, M15-MVP's to DIR/m15/run.json, M21's to
 // DIR/m21/run.json and NG01's to DIR/ng01/run.json, with the gate's other
@@ -76,6 +76,7 @@ import (
 
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/e2e/g2"
+	"github.com/thc1006/dra-voip/test/e2e/g2/sip"
 	"github.com/thc1006/dra-voip/test/media/containers"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/g0b"
@@ -415,6 +416,11 @@ func formal(dir, call string) (runjson.Run, error) {
 	if r.CaseID == "M15-P2" {
 		judgments = func(dir, call string, _, _ time.Time) ([]runjson.Judgment, []runjson.File, error) {
 			return g2.RefreshedJudgments(dir, call, r)
+		}
+	}
+	if r.CaseID == "M19" {
+		judgments = func(dir, call string, _, _ time.Time) ([]runjson.Judgment, []runjson.File, error) {
+			return sip.RolledBackJudgments(dir, call, r)
 		}
 	}
 	js, files, err := judgments(dir, call, r.Start, r.End)

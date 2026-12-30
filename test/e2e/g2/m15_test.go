@@ -182,10 +182,10 @@ func TestM15(t *testing.T) {
 func TestObservedReasons(t *testing.T) {
 	invite := `"INVITE sip:ua-b@10.77.0.22 SIP/2.0" from 10.77.0.21:5060 on hop 1 has min-se "90"`
 	o := g1.NewObservation("m15-session-timers", []string{invite, invite}, []string{"the capture ends inside a record"})
-	j := observed(o, "packets", m15Run(runjson.Verdict{}, 0), "bridge-pcap", "ua-a-wav")
+	j := Observed(o, "packets", m15Run(runjson.Verdict{}, 0), "bridge-pcap", "ua-a-wav")
 	want := []runjson.Reason{runjson.Reason("acceptance-limit/m15-session-timers: " + invite), "observation-requirement/m15-session-timers: the capture ends inside a record"}
 	if !slices.Equal(j.Reasons, want) || !slices.Equal(j.Evidence, []runjson.ID{"bridge-pcap"}) {
-		t.Errorf("observed() = %+v, want the reasons %q and the one file the run has", j, want)
+		t.Errorf("Observed() = %+v, want the reasons %q and the one file the run has", j, want)
 	}
 }
 
