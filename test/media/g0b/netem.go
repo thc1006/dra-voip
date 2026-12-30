@@ -405,7 +405,7 @@ func (n *hostNetem) calibrate(ctx context.Context, runID string) (why []string, 
 		}
 	}
 	// netem holds a datagram for up to n.netem.Hold().
-	if err = errors.Join(err, n.d.Sleep(ctx, time.Second), stop()); err != nil {
+	if err = errors.Join(err, n.d.Sleep(ctx, lab.CaptureTail), stop()); err != nil {
 		return nil, err
 	}
 	udps := map[string][]capture.UDP{}

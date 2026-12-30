@@ -379,13 +379,14 @@ func (r *run) recapture(ctx context.Context, n int) (<-chan struct{}, error) {
 }
 
 // captureTail is how long the captures run on after the call's end, which
-// shows in them: a second holds its tail, and on the G2 path three hold
-// the delete the gate forwards to the relay's backend after the BYE.
+// shows in them: lab.CaptureTail holds its tail, and on the G2 path three
+// seconds hold the delete that the gate forwards to the relay's backend
+// after the BYE.
 func captureTail(g2 bool) time.Duration {
 	if g2 {
 		return 3 * time.Second
 	}
-	return time.Second
+	return lab.CaptureTail
 }
 
 // finish stops what the run started, in reverse, takes the lab after the
