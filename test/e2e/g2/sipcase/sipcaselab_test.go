@@ -83,7 +83,8 @@ case "$*" in
   *"get resourceslices -o json") echo '{"items": [{"spec": {"devices": [
     {"name": "b2", "attributes": {"relayBackendPort": {"int": 25212}}}, {"name": "b1", "attributes": {"relayBackendPort": {"int": 25111}}}]}}]}' ;;
   *"get controlterm kamailio-0 -o json") i=1-a; ! grep -q "crictl stop" "$CALLS" || i=2-b; echo '{"status": {"admission": "Open", "incarnation": "'$i'"}}' ;;
-  *"get pods -n kamailio "*) echo '{"items": [{"spec": {"nodeName": "cp"}}]}' ;;
+  *"get pods -n kamailio "*) n=0; ! grep -q "crictl stop" "$CALLS" || n=1
+    echo '{"items": [{"spec": {"nodeName": "cp"}, "status": {"containerStatuses": [{"name": "kamailio", "restartCount": '$n'}]}}]}' ;;
   *"get endpointownerships -o json") echo '{"items": [
     {"spec": {"blocks": [{"name": "b2", "advertisedIP": "10.77.0.12", "gateIngress": {"port": 25202}, "mediaFirst": 31000, "mediaLast": 31099, "kamailioSetID": 8}]}},
     {"spec": {"blocks": [{"name": "b1", "advertisedIP": "10.77.0.11", "gateIngress": {"bindIP": "10.77.0.11", "port": 25101}, "mediaFirst": 30000, "mediaLast": 30099, "kamailioSetID": 7}]}}]}' ;;
@@ -114,6 +115,7 @@ fi
 case $cmd in
 "crictl pods "*) echo sandbox-1; exit ;;
 *"pgrep -o -x kamailio"*) exit ${END_EXIT:-0} ;;
+"crictl stop "*) exit ;;
 "procs() {"*) printf '41 900 voip-relay\n42 950 rtpengine\n'; exit ;;
 "read -r up _ "*) echo true 1798156811000000000 1000; exit ;;
 esac
@@ -356,6 +358,10 @@ func TestSipcaseLab(t *testing.T) {
 			for when, inc := range boots {
 				if b, err := os.ReadFile(filepath.Join(out, "kamailio-boot-"+when+".txt")); err != nil || !strings.Contains(string(b), "value: "+inc+"\n") {
 					t.Errorf("kamailio-boot-%s.txt = %q, %v; want %s", when, b, err, inc)
+				}
+				n := `"restartCount": ` + map[string]string{"1-a": "0", "2-b": "1"}[inc] + "}"
+				if b, err := os.ReadFile(filepath.Join(out, "kamailio-pods-"+when+".json")); err != nil || !strings.Contains(string(b), n) {
+					t.Errorf("kamailio-pods-%s.json = %q, %v; want %s", when, b, err, n)
 				}
 			}
 			queried := queries > 0

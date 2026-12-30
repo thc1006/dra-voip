@@ -17,12 +17,16 @@ limitations under the License.
 package sip
 
 import (
+	"errors"
 	"fmt"
+	"maps"
 	"net/netip"
 	"os"
 	"regexp"
 	"slices"
 	"time"
+
+	corev1 "k8s.io/api/core/v1"
 
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/media/capture"
@@ -106,12 +110,51 @@ func boot(inc *string) func(path string) error {
 	}
 }
 
+// restarts returns a reader of Kamailio's Pods into n, the restarts of the
+// container kamailio by Pod UID.
+func restarts(n *map[string]int32) func(path string) error {
+	return func(path string) error {
+		var pods corev1.PodList
+		if err := parse(&pods)(path); err != nil {
+			return err
+		}
+		if len(pods.Items) == 0 {
+			return errors.New("no Pod of Kamailio")
+		}
+		got := map[string]int32{}
+		for _, p := range pods.Items {
+			i := slices.IndexFunc(p.Status.ContainerStatuses, func(s corev1.ContainerStatus) bool { return s.Name == "kamailio" })
+			if i < 0 {
+				return fmt.Errorf("no status of the container kamailio in Pod %s", p.Name)
+			}
+			got[string(p.UID)] = p.Status.ContainerStatuses[i].RestartCount
+		}
+		*n = got
+		return nil
+	}
+}
+
 // unrestarted judges, as m09-incarnation, whether Kamailio kept its
 // incarnation through each of spans, given as the one at its start and the
-// one at its end, or "" if not known.
-func (r Run) unrestarted(spans ...[2]string) g1.Observation {
+// one at its end, or "" if not known, and whether its container restarted from
+// before the call to after it only as planned, once by the driver or not at all.
+// Without the planned restart it is void.
+func (r Run) unrestarted(before, after map[string]int32, planned bool, spans ...[2]string) g1.Observation {
 	var fails []string
-	voids := r.unread("kamailio-boot-before.txt", "kamailio-boot-after.txt", "restart.json")
+	voids := r.unread("kamailio-boot-before.txt", "kamailio-boot-after.txt", "kamailio-pods-before.json", "kamailio-pods-after.json", "restart.json")
+	want := maps.Clone(before)
+	if planned {
+		for uid := range want {
+			want[uid]++
+		}
+	}
+	switch {
+	case before == nil || after == nil || maps.Equal(after, want): // voids has why one is not known
+	case maps.Equal(after, before):
+		voids = append(voids, "Kamailio's container did not restart for the driver")
+	default:
+		fails = append(fails, fmt.Sprintf("the restarts of Kamailio's container by Pod UID went from %v to %v, want %v", before, after, want))
+	}
 	for _, s := range spans {
 		why := fmt.Sprintf("Kamailio's incarnation was %q and then %q, with no restart by the driver between", s[0], s[1])
 		switch {

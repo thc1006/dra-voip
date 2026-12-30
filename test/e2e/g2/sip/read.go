@@ -59,12 +59,15 @@ func ReadM09P2(dir, sha, env, variant string) ([]g1.Observation, []string, error
 		read := evidence{dir, r.Unread}.read
 		read("kamailio-boot-before.txt", boot(&before))
 		read("kamailio-boot-after.txt", boot(&after))
+		var first, last map[string]int32
+		read("kamailio-pods-before.json", restarts(&first))
+		read("kamailio-pods-after.json", restarts(&last))
 		if variant != "restart" {
-			return append(obs, r.unrestarted([2]string{before, after})), notes
+			return append(obs, r.unrestarted(first, last, false, [2]string{before, after})), notes
 		}
 		var x restart
 		read("restart.json", parse(&x))
-		return append(obs, r.unrestarted([2]string{before, x.Before}, [2]string{x.After, after}), r.restarted(x)), notes
+		return append(obs, r.unrestarted(first, last, true, [2]string{before, x.Before}, [2]string{x.After, after}), r.restarted(x)), notes
 	})
 }
 
