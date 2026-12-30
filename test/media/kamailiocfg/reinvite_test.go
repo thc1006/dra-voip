@@ -492,6 +492,7 @@ func TestG2ReinviteRefused(t *testing.T) {
 		u           *ua
 	}{
 		{"port change", strings.Replace(offer, "m=audio 40000", "m=audio 40002", 1), u},
+		{"port change in upper case", strings.Replace(offer, "m=audio 40000", "m=AUDIO 40002", 1), u},
 		{"address change", strings.Replace(offer, "c=IN IP4 127.0.0.1", "c=IN IP4 127.0.0.3", 1), u},
 		{"media address", strings.Replace(offer, "RTP/AVP 0\r\n", "RTP/AVP 0\r\nc=IN IP4 127.0.0.3\r\n", 1), u},
 		// An "m" before the m-line, here in s=, is no m-line.
@@ -499,7 +500,11 @@ func TestG2ReinviteRefused(t *testing.T) {
 			"RTP/AVP 0\r\n", "RTP/AVP 0\r\nc=IN IP4 127.0.0.3\r\n", 1), u},
 		{"codec change", strings.Replace(offer, "RTP/AVP 0", "RTP/AVP 8", 1), u},
 	} {
-		c := k.dial("refused-"+strings.ReplaceAll(tc.name, " ", "-"), offer, tc.u)
+		first := offer
+		if strings.Contains(tc.again, "m=AUDIO") {
+			first = strings.Replace(offer, "m=audio", "m=AUDIO", 1)
+		}
+		c := k.dial("refused-"+strings.ReplaceAll(tc.name, " ", "-"), first, tc.u)
 		recv(t, b.got, "offer")
 		recv(t, b.got, "answer")
 		if _, m := c.send("INVITE", tc.again); m.Status != 488 {
