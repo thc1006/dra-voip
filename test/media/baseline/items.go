@@ -137,7 +137,8 @@ var forkTable = []Item{
 // its admission, NG11, a call that its first relay still has to delete as it
 // drains, the NAT cases, calls through the lab's NAT, in return-dropped one
 // that drops the RTP to the caller, and calls over SRTP on the G2 path,
-// F05's with SDES keys and M01-DTLS's with DTLS.
+// F05's with SDES keys, M01-DTLS's with DTLS and M19's with DTLS and a
+// re-INVITE that the callee refuses.
 var labTable = []Item{
 	{CaseID: "M04", Variant: "load", Envs: []runjson.Environment{"g0b"}, Declared: "pass"},
 	{CaseID: "M04", Variant: "main", Envs: []runjson.Environment{"g0b"}, Declared: "pass"},
@@ -148,6 +149,7 @@ var labTable = []Item{
 	{CaseID: "M16", Envs: []runjson.Environment{"g0b"}, Declared: "pass"},
 	{CaseID: "M17", Variant: "replaced", Envs: []runjson.Environment{"g0b"}, Declared: "pass"},
 	{CaseID: "M01-DTLS", Envs: []runjson.Environment{"g0b"}, Declared: "pass"},
+	{CaseID: "M19", Variant: "dtls", Envs: []runjson.Environment{"g0b"}, Declared: "pass"},
 	{CaseID: "N01", Variant: "preserve", Envs: []runjson.Environment{"g0b"}, Declared: "pass"},
 	{CaseID: "N02", Variant: "rewrite", Envs: []runjson.Environment{"g0b"}, Declared: "pass"},
 	{CaseID: "N02", Variant: "return-dropped", Envs: []runjson.Environment{"g0b"}, Declared: "negative"},

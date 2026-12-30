@@ -360,7 +360,7 @@ func TestLabVariantM15P2(t *testing.T) {
 
 // These items run in the lab only formally, on the G2 path.
 func TestLabVariantFormalOnly(t *testing.T) {
-	for id, variant := range map[string]string{"N01": "preserve", "N02": "return-dropped", "M04": "main", "M10": "sigterm", "M11": "", "M16": "", "M17": "replaced", "NG05": "", "NG11": "tombstone", "F05": "replay", "M01-DTLS": ""} {
+	for id, variant := range map[string]string{"N01": "preserve", "N02": "return-dropped", "M04": "main", "M10": "sigterm", "M11": "", "M16": "", "M17": "replaced", "M19": "dtls", "NG05": "", "NG11": "tombstone", "F05": "replay", "M01-DTLS": ""} {
 		testFormalOnly(t, id, variant)
 	}
 }
@@ -372,11 +372,16 @@ func testFormalOnly(t *testing.T, id, variant string) {
 		}
 		return append([]string{"variant", "-case", id, "-variant", variant, "-purpose", purpose, "-oracle", "f", "-state", "s", "-out", "o"}, more...)
 	}
+	otherNetem := ""
+	if id == "M19" {
+		otherNetem = "-case M19 -purpose formal needs -netem-delay-ms 150 and -netem-jitter-ms 70"
+	}
 	for _, tc := range []struct {
 		args []string
 		why  string
 	}{
 		{args("formal", "-g2", "g", "-plan", "p", "-netem-delay-ms", "150", "-netem-jitter-ms", "70"), ""},
+		{args("formal", "-g2", "g", "-plan", "p", "-netem-delay-ms", "20", "-netem-jitter-ms", "0"), otherNetem},
 		{args("formal", "-plan", "p"), "-purpose formal needs -g2 and -plan"},
 		{args("check", "-g2", "g"), "-case " + id + " runs only with -purpose formal"},
 		{args("baseline", "-g2", "g"), "-case " + id + " runs only with -purpose formal"},

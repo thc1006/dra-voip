@@ -154,6 +154,15 @@ func AnswerUA(ctx context.Context, rt *containers.Runtime, name string) error {
 	return nil
 }
 
+// OfferPCMA has pjsua in container name offer its call's peer PCMA alone in
+// a re-INVITE, which a pjsua with only PCMU refuses with 500.
+func OfferPCMA(ctx context.Context, rt *containers.Runtime, name string) error {
+	if err := rt.Exec(ctx, name, "sh", "-c", `printf 'Cp\nPCMA 255\nCp\nPCMU 0\nv\n' > /run/pjsua/stdin`); err != nil {
+		return fmt.Errorf("%s: cannot offer PCMA: %w", name, err)
+	}
+	return nil
+}
+
 // WaitUAExit waits, within quitWait, for UA container name to exit without
 // a q and returns its exit code.
 func WaitUAExit(ctx context.Context, rt *containers.Runtime, name string) (int, error) {

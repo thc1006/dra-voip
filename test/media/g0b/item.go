@@ -104,7 +104,9 @@ func (it *Item) dropsReturn() bool { return it.CaseID == "N02" && it.Variant == 
 func (it *Item) overSRTP() bool { return it != nil && it.CaseID == "F05" }
 
 // overDTLS reports whether the call in a run of it is over DTLS-SRTP.
-func (it *Item) overDTLS() bool { return it != nil && it.CaseID == "M01-DTLS" }
+func (it *Item) overDTLS() bool {
+	return it != nil && (it.CaseID == "M01-DTLS" || it.CaseID == "M19")
+}
 
 // rtpengine is the reference of the image its relays run.
 func (it *Item) rtpengine() string {
@@ -246,8 +248,10 @@ func itemSetup(it *Item, t topology.Topology, c g0a.Call) (setup, error) {
 		// The query comes once the injector is done.
 		return setup{srtp: g0a.SRTPArgs, tool: "ngquery", timed: []g0a.Timed{{After: g0a.F05After, ID: it.Variant, Kind: g0a.F05Kinds[it.Variant]},
 			{After: g0a.InjectAfter, ID: queryID}}}, nil
-	case it.overDTLS() && it.Variant == "":
+	case it.CaseID == "M01-DTLS" && it.Variant == "":
 		return setup{srtp: g0a.DTLSArgs}, nil
+	case it.CaseID == "M19" && it.Variant == "dtls":
+		return setup{srtp: g0a.DTLSArgs, duration: rollbackCall, timed: []g0a.Timed{{After: g0a.InjectAfter, ID: reofferID, Kind: reofferID}}}, nil
 	case it.CaseID == "M20" && it.Variant == "wrong-advertised-ip":
 		// No RTP reaches the bridge: the marks show the capture ran.
 		return setup{advertise: g0a.WrongAdvertisedIP, marks: true, tool: "injector"}, nil
@@ -474,6 +478,10 @@ var jbArgs = []string{"--jb-init=40", "--jb-min-pre=40", "--jb-discard=0"}
 // FormalNetem is the netem of the formal runs (docs/cases/g2.md).
 var FormalNetem = lab.Netem{DelayMs: 150, JitterMs: 70}
 
+// NeedsFormalNetem reports whether a formal run of caseID counts only under
+// FormalNetem.
+func NeedsFormalNetem(caseID string) bool { return caseID == "M15-P2" || caseID == "M19" }
+
 // formalJBArgs are jbArgs with 160 ms: the 140 ms between FormalNetem's
 // shortest and longest delay, and one packet.
 var formalJBArgs = []string{"--jb-init=160", "--jb-min-pre=160", "--jb-discard=0"}
@@ -485,6 +493,14 @@ func (su setup) jbArgs() []string {
 	}
 	return jbArgs
 }
+
+// reofferID is the step of M19's dtls that has the caller send the re-INVITE
+// that the callee refuses.
+const reofferID = "reoffer"
+
+// rollbackCall is how long that call lasts: some 20 s of media after the
+// refusal.
+const rollbackCall = 30 * time.Second
 
 // timerCall is how long M15-P2's call lasts, more than the 10 minutes it
 // needs. pjsua refreshes every 45 s, so it ends between two refreshes.
