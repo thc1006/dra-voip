@@ -18,7 +18,6 @@ package capture
 
 import (
 	"bufio"
-	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -30,10 +29,11 @@ import (
 	"github.com/gopacket/gopacket/pcapgo"
 )
 
-// Frame is one Ethernet frame's capture time and addresses.
+// Frame is one Ethernet frame, with its capture time and addresses.
 type Frame struct {
 	At       time.Time
 	Dst, Src net.HardwareAddr
+	Data     []byte // all of it, addresses too
 }
 
 // ReadFrames returns the frames of an Ethernet pcap file. Unlike ReadUDP,
@@ -63,6 +63,6 @@ func ReadFrames(path string) ([]Frame, error) {
 		case len(data) < 14:
 			return nil, fmt.Errorf("%s: frame %d ends inside its Ethernet header", path, len(out)+1)
 		}
-		out = append(out, Frame{At: ci.Timestamp, Dst: bytes.Clone(data[:6]), Src: bytes.Clone(data[6:12])})
+		out = append(out, Frame{At: ci.Timestamp, Dst: data[:6], Src: data[6:12], Data: data})
 	}
 }
