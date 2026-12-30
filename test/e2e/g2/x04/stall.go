@@ -35,9 +35,9 @@ const stallGap = 5 * time.Second
 // file, the driver's CLOCK_REALTIME in ns after each list of the cluster,
 // one a line, or between the last beat and end. In such a window the
 // host, the driver or the API server stalled, so a deadline that ran out
-// in it says nothing of the product. The first window is all the time
-// before the first beat, of which the file says nothing. A line that is
-// broken or cut short is no beat, and a file with no beat is an error.
+// in it says nothing of the product. The first window is all the time up
+// to stallGap before the first beat, of which the file says nothing. A line
+// that is broken or cut short is no beat, and a file with no beat is an error.
 func Stalls(file string, end time.Time) ([]lab.Window, error) {
 	b, err := os.ReadFile(file)
 	if err != nil {
