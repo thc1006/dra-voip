@@ -232,6 +232,52 @@ func TestCutCallID(t *testing.T) {
 	}
 }
 
+// A cut r-block voids the row that needs R's block, and is an error beside
+// the rows. It hides no violation that another file shows, in tc.file.
+func TestCutBlock(t *testing.T) {
+	const none = `{"items":[]}`
+	for _, tc := range []struct {
+		run              string
+		judge            func(string) ([]g1.Observation, error)
+		row              string // that needs the block
+		file, text, fail string
+	}{
+		{"m11", M11, "m11-held", "rtpengine-argv", "rtpengine --max-sessions=1", "m11-one-point"},
+		{"m16", M16, "m16-quarantined", "quarantines.json", none, "m16-quarantined"},
+		{"m17", M17, "m17v2-quarantined", "quarantines.json", none, "m17v2-quarantined"},
+		{"m17bc", M17BeforeChild, "m17bc-quarantined", "quarantines.json", none, "m17bc-quarantined"},
+		{"ng05", NG05, "ng05-quarantined", "quarantines.json", none, "ng05-quarantined"},
+	} {
+		dir := kindRun(t, tc.run)
+		obs, err := tc.judge(dir)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.run, err)
+		}
+		want := kinds(obs)
+		want[slices.Index(want, tc.row+" holds")] = tc.row + " void"
+		file := filepath.Join(dir, "r-block")
+		b, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, size := range []int{len(b) - 1, len(b) - 2, 0} {
+			if err := os.Truncate(file, int64(size)); err != nil {
+				t.Fatal(err)
+			}
+			obs, err := tc.judge(dir)
+			if got := kinds(obs); !slices.Equal(got, want) || err == nil || !strings.Contains(err.Error(), "r-block is cut") {
+				t.Errorf("%s, %d of the %d bytes of r-block: %q, %v; want %q and an error that it is cut", tc.run, size, len(b), got, err, want)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(dir, tc.file), []byte(tc.text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if obs, _ := tc.judge(dir); !slices.Contains(kinds(obs), tc.fail+" fail") {
+			t.Errorf("%s, r-block cut and %s changed: %q, want %s fail", tc.run, tc.file, kinds(obs), tc.fail)
+		}
+	}
+}
+
 // Common reads the files the driver took out of the image.
 func TestCommon(t *testing.T) {
 	dir := t.TempDir()

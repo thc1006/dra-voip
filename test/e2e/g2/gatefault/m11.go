@@ -17,6 +17,7 @@ limitations under the License.
 package gatefault
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -101,7 +102,9 @@ func M11Held(r Raced) g1.Observation {
 	} else if r.JournalCut != nil {
 		voids = append(voids, r.JournalCut.Error())
 	}
-	if slices.ContainsFunc(r.Quarantines, func(q v1alpha1.BlockQuarantine) bool { return q.Spec.Node == r.Node && q.Spec.Block == r.Block }) {
+	if r.Block == "" {
+		voids = append(voids, unknownBlock)
+	} else if slices.ContainsFunc(r.Quarantines, func(q v1alpha1.BlockQuarantine) bool { return q.Spec.Node == r.Node && q.Spec.Block == r.Block }) {
 		voids = append(voids, r.Block+" was quarantined")
 	}
 	if r.ListErr != nil {
@@ -234,9 +237,8 @@ func M11(dir string) ([]g1.Observation, error) {
 		return nil, err
 	}
 	r.Argv = strings.Fields(string(argv))
-	if r.Block, err = ReadLine(filepath.Join(dir, "r-block")); err != nil {
-		return nil, err
-	}
+	var errBlock error
+	r.Block, errBlock = readWholeLine(filepath.Join(dir, "r-block"))
 	var pod corev1.Pod
 	if err := g2.ReadJSON(dir, "relay-pod.json", &pod); err != nil {
 		return nil, err
@@ -247,5 +249,5 @@ func M11(dir string) ([]g1.Observation, error) {
 	if err != nil {
 		return nil, err
 	}
-	return append([]g1.Observation{Hits(dir, fault.DrainBeforeClose+" pause", fault.GateOfferAdmitted+" pause"), M11Held(r), M11OnePoint(r)}, obs...), errCall
+	return append([]g1.Observation{Hits(dir, fault.DrainBeforeClose+" pause", fault.GateOfferAdmitted+" pause"), M11Held(r), M11OnePoint(r)}, obs...), errors.Join(errCall, errBlock)
 }

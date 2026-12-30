@@ -160,6 +160,9 @@ func (p placing) misplaced(call string, sides ...heard) (fails []string) {
 // judge returns why beside its rows.
 const unknownX = "x-call-id does not name call X"
 
+// unknownBlock voids what needs R's block, as unknownX does for X.
+const unknownBlock = "r-block does not name R's block"
+
 // readWholeLine is ReadLine of a file whose line must end.
 func readWholeLine(file string) (string, error) {
 	b, err := os.ReadFile(file)
