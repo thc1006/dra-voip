@@ -123,7 +123,7 @@ describes.
 | M07 | G3 | No | lab | PENDING | | |
 | [B01](cases/g3.md#b01) | G3 | No | lab | PASS | [G3 baseline](baselines/g3.md#b01) | |
 | B02 | G3 | No | lab | PENDING | | |
-| B03 | G3 | No | lab | PENDING | | |
+| [B03](cases/g3.md#b03) | G3 | No | lab | PASS | [G3 baseline](baselines/g3.md#b03) | |
 | [X02](cases/g3.md#x02) | G3 | No | lab | PASS | [G3 baseline](baselines/g3.md#x02) | |
 | [X03](cases/g3.md#x03) | G3 | Yes | lab | PASS | [G3 baseline](baselines/g3.md#x03) | |
 | M09-P2 | G4 | No | lab and external hosts | PENDING | | |
