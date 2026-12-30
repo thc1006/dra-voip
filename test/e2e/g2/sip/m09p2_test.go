@@ -181,6 +181,12 @@ func TestReadM09P2Restart(t *testing.T) {
 	}
 }
 
+// kamailioPod is a list of Kamailio's Pod uid, whose container kamailio
+// restarted n times and whose executor did 3 times.
+func kamailioPod(uid string, n int) string {
+	return fmt.Sprintf(`{"items": [{"metadata": {"uid": %q, "name": "kamailio-1"}, "status": {"containerStatuses": [{"name": "executor", "restartCount": 3}, {"name": "kamailio", "restartCount": %d}]}}]}`, uid, n)
+}
+
 // Kamailio has to keep its incarnation but for the driver's restart.
 func TestReadM09P2Incarnation(t *testing.T) {
 	// As kamcmd 6.1.6 prints it.
@@ -203,7 +209,52 @@ func TestReadM09P2Incarnation(t *testing.T) {
 		{"no restart.json", "restart", boot("1-a"), boot("2-b"), "", "void", "restart.json: missing or empty"},
 	} {
 		dir := t.TempDir()
-		for name, b := range map[string]string{"kamailio-boot-before.txt": tc.before, "kamailio-boot-after.txt": tc.after, "restart.json": tc.restart} {
+		last := kamailioPod("p1", 0)
+		if tc.variant == "restart" {
+			last = kamailioPod("p1", 1)
+		}
+		for name, b := range map[string]string{"kamailio-boot-before.txt": tc.before, "kamailio-boot-after.txt": tc.after, "restart.json": tc.restart,
+			"kamailio-pods-before.json": kamailioPod("p1", 0), "kamailio-pods-after.json": last} {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(b), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		obs, _, err := ReadM09P2(dir, "d2de695de4a5453244f0b9bd6043477b045462daa900ecf7db15f9327bb42fae", "g0b", tc.variant)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := obs[5]; got.Kind != "m09-incarnation" || string(got.Result) != tc.result || !strings.Contains(fmt.Sprint(got.Reasons), tc.want) {
+			t.Errorf("%s: %s %s %q, want m09-incarnation %s with %q", tc.name, got.Kind, got.Result, got.Reasons, tc.result, tc.want)
+		}
+	}
+}
+
+// Kamailio's container has to restart only for the driver, whatever its
+// incarnations before and after are.
+func TestReadM09P2Restarts(t *testing.T) {
+	const same = "{\n\titem: {\n\t\tname: boot\n\t\tvalue: 1-a\n\t}\n}\n"
+	const planned = `{"before": "1-a", "after": "2-b", "from": "2026-12-25T00:00:15Z", "to": "2026-12-25T00:00:25Z"}`
+	one := kamailioPod("p1", 1)
+	for _, tc := range []struct{ name, variant, before, after, result, want string }{
+		{"none in the change", "change", one, one, "holds", ""},
+		{"one in the change", "change", one, kamailioPod("p1", 2), "fail", "went from map[p1:1] to map[p1:2], want map[p1:1]"},
+		{"another Pod in the refusals", "refused", one, kamailioPod("p2", 1), "fail", "went from map[p1:1] to map[p2:1], want map[p1:1]"},
+		{"the driver's", "restart", one, kamailioPod("p1", 2), "holds", ""},
+		{"two", "restart", one, kamailioPod("p1", 3), "fail", "went from map[p1:1] to map[p1:3], want map[p1:2]"},
+		{"another Pod in the restart", "restart", one, kamailioPod("p2", 2), "fail", "want map[p1:2]"},
+		{"not the driver's", "restart", one, one, "void", "did not restart for the driver"},
+		{"none read before", "change", "", one, "void", "kamailio-pods-before.json: missing or empty"},
+		{"none read after", "restart", one, "", "void", "kamailio-pods-after.json: missing or empty"},
+		{"no Pod", "change", one, `{"items": []}`, "void", "kamailio-pods-after.json: no Pod of Kamailio"},
+		{"no status", "refused", one, `{"items": [{"metadata": {"uid": "p1", "name": "kamailio-1"}}]}`, "void", "no status of the container kamailio in Pod kamailio-1"},
+	} {
+		dir := t.TempDir()
+		after := same
+		if tc.variant == "restart" {
+			after = strings.Replace(same, "1-a", "2-b", 1)
+		}
+		for name, b := range map[string]string{"kamailio-boot-before.txt": same, "kamailio-boot-after.txt": after, "restart.json": planned,
+			"kamailio-pods-before.json": tc.before, "kamailio-pods-after.json": tc.after} {
 			if err := os.WriteFile(filepath.Join(dir, name), []byte(b), 0o644); err != nil {
 				t.Fatal(err)
 			}

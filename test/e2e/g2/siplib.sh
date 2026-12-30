@@ -326,7 +326,11 @@ restart_kamailio() {
   from=$(date -u +%FT%T.%NZ)
   jq -n --arg before "$old" --arg from "$from" '{$before, $from}' >"$out/restart.json"
   # shellcheck disable=SC2016 # the node's shell expands it
-  node_sh "$node" 'crictl stop --timeout 10 "$(crictl ps -q --name "^kamailio$")"' || echo "Kamailio's container was not stopped" >>"$out/steps.txt"
+  if ! node_sh "$node" 'crictl stop --timeout 10 "$(crictl ps -q --name "^kamailio$")"'; then
+    # A new incarnation is then not the driver's.
+    echo "Kamailio's container was not stopped" >>"$out/steps.txt"
+    return
+  fi
   for _ in {1..25}; do
     if new=$(reopened "$old"); then
       jq --arg after "$new" --arg to "$(date -u +%FT%T.%NZ)" '. + {$after, $to}' "$out/restart.json" >"$out/restart.json.part"
@@ -392,14 +396,20 @@ sip_topology() {
 }
 
 # keep_kamailio WHEN keeps, for M09's codec changes, the token of Kamailio's
-# incarnation before or after the call in OUT/kamailio-boot-WHEN.txt.
+# incarnation before or after the call in OUT/kamailio-boot-WHEN.txt, and its
+# Pod, with the restarts of its containers, in OUT/kamailio-pods-WHEN.json.
 keep_kamailio() {
-  local f=$out/kamailio-boot-$1.txt
+  local f=$out/kamailio-boot-$1.txt pods=$out/kamailio-pods-$1.json
   [[ $kase == m09-* ]] || return 0
   if kc exec -n kamailio deploy/kamailio -c kamailio -- kamcmd htable.get tok boot >"$f.part"; then
     mv "$f.part" "$f"
   else
     echo "no incarnation of Kamailio $1 the call" >>"$out/steps.txt"
+  fi
+  if kc get pods -n kamailio -l app.kubernetes.io/name=kamailio -o json >"$pods.part"; then
+    mv "$pods.part" "$pods"
+  else
+    echo "no Pod of Kamailio $1 the call" >>"$out/steps.txt"
   fi
 }
 
