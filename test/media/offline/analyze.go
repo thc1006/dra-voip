@@ -44,8 +44,10 @@ import (
 )
 
 // Analyze judges the run in in.Dir, writes its analysis.File there and
-// returns the outcome of in.Item. It fails if run.json, call.json or a
-// capture cannot be read, or the oracle has no batch for the run.
+// returns the outcome of in.Item. It fails if run.json or call.json cannot
+// be read, or the oracle has no batch for the run. A capture that cannot be
+// read is void, and so is what would hold by it, and the run does not count
+// unless a failure overturns its item.
 func Analyze(in Input) (Result, error) {
 	in.Topology = in.Topology.WithAnyRelay(in.NoPick)
 	r, call, pts, sight, err := load(in)
@@ -66,6 +68,12 @@ func Analyze(in Input) (Result, error) {
 	if len(sight.lost) > 0 {
 		a.Judgments = append(a.Judgments, judge.Judgment{Kind: judge.CaptureCompleteness, Result: judge.Void, Reasons: sight.lost,
 			Evidence: []string{NATPoints[1].ID}, EvidenceFrom: r.Start, EvidenceTo: r.End})
+	}
+	for _, p := range pts {
+		if p.unread != nil {
+			a.Judgments = append(a.Judgments, judge.Judgment{Kind: judge.CaptureCompleteness, Result: judge.Void, Reasons: []string{judge.ObservationInput.Reason(p.unread.Error())},
+				Evidence: []string{p.ID}, EvidenceFrom: r.Start, EvidenceTo: r.End})
+		}
 	}
 	if in.Fork != "" && len(cs) > 0 && len(pts) > 0 {
 		c := g0a.Call{Caller: cs[0].From, Callee: cs[0].To, Duration: call.Duration}
@@ -191,6 +199,12 @@ func Analyze(in Input) (Result, error) {
 		a.Directions = append(a.Directions, m)
 		a.Judgments = append(a.Judgments, judge.Combine(js, false)...)
 	}
+	// Nothing holds by a capture that cannot be read.
+	for i, j := range a.Judgments {
+		if k := slices.IndexFunc(pts, func(p seen) bool { return p.unread != nil && slices.Contains(j.Evidence, p.ID) }); k >= 0 && j.Result == judge.Holds {
+			a.Judgments[i].Result, a.Judgments[i].Reasons = judge.Void, []string{judge.ObservationInput.Reason(pts[k].unread.Error())}
+		}
+	}
 	number(a.Judgments)
 	if err := analysis.Write(in.Dir, a); err != nil {
 		return Result{}, err
@@ -213,6 +227,13 @@ func Analyze(in Input) (Result, error) {
 	ps, missed := premises(in.Dir, r, uaHealth(r, sight), end, bye, checked)
 	s := baseline.Seen{Judgments: a.Judgments, Premises: ps, Missed: missed, Mix: mix}
 	o, why := baseline.Outcome(in.Item, s)
+	if in.Item.Declared == "fail" || !slices.ContainsFunc(a.Judgments, func(j judge.Judgment) bool { return j.Result == judge.Fail }) {
+		for _, p := range pts {
+			if p.unread != nil {
+				o.NotCounted, o.Holds = append(o.NotCounted, runjson.Reason(judge.ObservationInput.Reason(p.unread.Error()))), false
+			}
+		}
+	}
 	return Result{a, s, o, why}, nil
 }
 
@@ -272,6 +293,13 @@ func load(in Input) (runjson.Run, g0a.Call, []seen, sights, error) {
 	if err != nil {
 		return runjson.Run{}, g0a.Call{}, nil, sight, err
 	}
+	for _, p := range pts {
+		for i := range r.CaptureHealth {
+			if h := &r.CaptureHealth[i]; p.unread != nil && string(h.Capture) == p.ID {
+				h.Ready.OK, h.Stop.OK, h.Drops.OK = false, false, false
+			}
+		}
+	}
 	return r, call, pts, sight, nil
 }
 
@@ -291,7 +319,7 @@ func Unobserved(in Input, r runjson.Run) ([]judge.Judgment, error) {
 		return nil, err
 	}
 	pts, sight, err := points(in)
-	if err != nil {
+	if err = cmp.Or(err, noCapture(pts)); err != nil {
 		return nil, err
 	}
 	b, err := in.Oracle.Batch(string(r.Environment))
@@ -312,19 +340,28 @@ func Unobserved(in Input, r runjson.Run) ([]judge.Judgment, error) {
 	return js, nil
 }
 
+// noCapture returns why captures of pts cannot be read, or nil.
+func noCapture(pts []seen) error {
+	var errs []error
+	for _, p := range pts {
+		errs = append(errs, p.unread)
+	}
+	return errors.Join(errs...)
+}
+
 // points reads the captures of in's points, and which point sees each
-// host.
+// host. A capture that cannot be read has no datagrams.
 func points(in Input) ([]seen, sights, error) {
 	var pts []seen
 	sight := sights{legs: map[string][]rtp.Leg{}, hosts: in.HostPoints, noHost: in.NoHost}
 	for _, p := range in.Points {
 		udps, st, err := capture.ReadUDP(filepath.Join(in.Dir, p.Path))
 		if err != nil {
-			return nil, sights{}, fmt.Errorf("capture %s: %w", p.ID, err)
+			udps, err = nil, fmt.Errorf("capture %s: %s", p.ID, g0a.MaskText(in.Dir, err.Error()))
 		}
-		pts = append(pts, seen{Point: p, udps: udps, st: st})
+		pts = append(pts, seen{Point: p, udps: udps, st: st, unread: err})
 	}
-	if in.Keys != nil && len(pts) > 0 {
+	if in.Keys != nil && len(pts) > 0 && pts[0].unread == nil {
 		keys, err := in.Keys(pts[0].udps)
 		for i := range pts {
 			if err == nil {
@@ -452,6 +489,7 @@ type seen struct {
 	udps   []capture.UDP
 	st     capture.Stats
 	sealed []capture.UDP // udps as captured, where in.Keys opened them
+	unread error         // why the capture cannot be read
 }
 
 // calls returns each call of ds, caller to callee: the first direction

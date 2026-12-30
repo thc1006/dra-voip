@@ -17,6 +17,7 @@ limitations under the License.
 package offline
 
 import (
+	"cmp"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -45,7 +46,7 @@ import (
 func Calibrate(in Input, first *calib.HostState, gate calib.Gate) (calib.Run, calib.HostState, error) {
 	in.Topology = in.Topology.WithAnyRelay(in.NoPick)
 	r, call, pts, sight, err := load(in)
-	if err != nil {
+	if err = cmp.Or(err, noCapture(pts)); err != nil {
 		return calib.Run{}, calib.HostState{}, err
 	}
 	b, err := in.Oracle.Batch(string(r.Environment))
