@@ -328,8 +328,68 @@ func (d *Drainer) step(ctx context.Context, term int64, rd *v1alpha1.RelayDrain,
 	if node != rd.Status.RelayNode {
 		rd.Status.RelayNode, changed = node, true
 	}
-	c, err := d.drainEpoch(ctx, term, rd, re, set)
-	return c || changed, err
+	if !over(re) {
+		err = d.recordAsk(ctx, rd, []*v1alpha1.RelayEpoch{re})
+	}
+	c, derr := d.drainEpoch(ctx, term, rd, re, set)
+	return c || changed, errors.Join(err, derr)
+}
+
+// over reports whether the relay of re has ended.
+func over(re *v1alpha1.RelayEpoch) bool {
+	return re.Status.Node.Phase == "Ended" || re.Status.Node.Phase == "Quarantined"
+}
+
+// recordAsk records in rd's status that each increase of rd's endCalls is
+// meant for relays, and for none that starts later, before it goes to a
+// set.
+func (d *Drainer) recordAsk(ctx context.Context, rd *v1alpha1.RelayDrain, relays []*v1alpha1.RelayEpoch) error {
+	if rd.Status.EndCalls >= rd.Spec.EndCalls {
+		return nil
+	}
+	next := rd.DeepCopy()
+	next.Status.EndCalls, next.Status.Relays = rd.Spec.EndCalls, nil
+	for _, re := range relays {
+		n, err := d.nextEndCalls(ctx, re)
+		if err != nil {
+			return err
+		}
+		next.Status.Relays = append(next.Status.Relays, v1alpha1.AskedRelay{RelayEpoch: re.Name, EndCalls: n})
+	}
+	got, err := d.Requests.UpdateStatus(ctx, next)
+	if err != nil {
+		return err
+	}
+	rd.ResourceVersion = got.ResourceVersion
+	if got.Status.EndCalls != next.Status.EndCalls {
+		return errors.New("status.endCalls was not kept: apply the CRDs of this release")
+	}
+	rd.Status = next.Status
+	return nil
+}
+
+// nextEndCalls returns one more than the endCalls of re's set, which other
+// requests raise too. A set of another epoch starts again from 0 for re.
+func (d *Drainer) nextEndCalls(ctx context.Context, re *v1alpha1.RelayEpoch) (int64, error) {
+	sa, err := d.Sets.Get(ctx, v1alpha1.SetAuthorityName(re.Spec.SetID))
+	if apierrors.IsNotFound(err) || err == nil && (sa.Spec.ClaimUID != re.Spec.ClaimUID || sa.Spec.Epoch != re.Spec.Epoch) {
+		return 1, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	return sa.Spec.EndCalls + 1, nil
+}
+
+// askOf returns what rd asked of re, as recordAsk recorded it, empty if
+// nothing.
+func askOf(rd *v1alpha1.RelayDrain, re *v1alpha1.RelayEpoch) v1alpha1.AskedRelay {
+	for _, r := range rd.Status.Relays {
+		if r.RelayEpoch == re.Name {
+			return r
+		}
+	}
+	return v1alpha1.AskedRelay{}
 }
 
 // relayNode returns the node of the relay Pod that rd names: the one
@@ -365,7 +425,9 @@ func (d *Drainer) lastReport(ctx context.Context, _ int64, rd *v1alpha1.RelayDra
 // endedReport records with set the report on the end of calls that rd asks
 // of re, which ended, and reports whether the condition changed.
 func (d *Drainer) endedReport(ctx context.Context, rd *v1alpha1.RelayDrain, re *v1alpha1.RelayEpoch, set conditionFunc) (bool, error) {
-	if rd.Spec.EndCalls == 0 || kube.EpochOwned(d.records, re) != nil {
+	// A request of the release before has only the condition, no record.
+	old := rd.Status.EndCalls == 0 && meta.IsStatusConditionPresentAndEqual(rd.Status.Conditions, condCallsEnded, metav1.ConditionUnknown)
+	if askOf(rd, re).EndCalls == 0 && !old || kube.EpochOwned(d.records, re) != nil {
 		return false, nil
 	}
 	sa, err := d.Sets.Get(ctx, v1alpha1.SetAuthorityName(re.Spec.SetID))
@@ -383,7 +445,7 @@ func (d *Drainer) endedReport(ctx context.Context, rd *v1alpha1.RelayDrain, re *
 // end of calls rd asks of re, and records an Event once it finished. It
 // reports whether the condition changed.
 func (d *Drainer) callsEnded(ctx context.Context, rd *v1alpha1.RelayDrain, re *v1alpha1.RelayEpoch, st v1alpha1.EndCallsStatus, set conditionFunc) bool {
-	want := rd.Spec.EndCalls
+	want := cmp.Or(askOf(rd, re).EndCalls, rd.Spec.EndCalls)
 	switch {
 	// A later end of calls, another request's, is not this one's report.
 	case st.Epoch != re.Spec.Epoch || st.EndCalls == 0 || st.EndCalls > want:
@@ -610,14 +672,18 @@ func (d *Drainer) stepNode(ctx context.Context, term int64, rd *v1alpha1.RelayDr
 	default:
 		changed = set(condNotCordoned, metav1.ConditionTrue, "Schedulable", "node %s is not cordoned: relays that start on it are drained too", name) || changed
 	}
-	var errs []error
-	asked, live, late, unread := 0, 0, 0, false
+	var live []*v1alpha1.RelayEpoch
 	for i := range epochs {
-		re := &epochs[i]
-		if p := re.Status.Node.Phase; re.Spec.Node != name || p == "Ended" || p == "Quarantined" {
-			continue
+		if re := &epochs[i]; re.Spec.Node == name && !over(re) {
+			live = append(live, re)
 		}
-		live++
+	}
+	var errs []error
+	if err := d.recordAsk(ctx, rd, live); err != nil {
+		errs = append(errs, err)
+	}
+	asked, late, unread := 0, 0, false
+	for _, re := range live {
 		// The conditions of a single relay do not apply to a node's
 		// request, but Draining counts the relay.
 		draining := false
@@ -640,8 +706,8 @@ func (d *Drainer) stepNode(ctx context.Context, term int64, rd *v1alpha1.RelayDr
 	if late > 0 {
 		changed = set(condDeadlineReached, metav1.ConditionTrue, "DeadlinePassed", "%d of the relays on node %s did not drain by their deadline", late, name) || changed
 	}
-	if live == 0 {
-		return set(condDraining, metav1.ConditionFalse, "NoRelays", "no relay runs on node %s", name) || changed, nil
+	if len(live) == 0 {
+		return set(condDraining, metav1.ConditionFalse, "NoRelays", "no relay runs on node %s", name) || changed, errors.Join(errs...)
 	}
 	// A relay asked to drain whose set was not read may drain or not: the
 	// last count stands.
@@ -649,10 +715,10 @@ func (d *Drainer) stepNode(ctx context.Context, term int64, rd *v1alpha1.RelayDr
 		return changed, errors.Join(errs...)
 	}
 	status := metav1.ConditionFalse
-	if asked == live {
+	if asked == len(live) {
 		status = metav1.ConditionTrue
 	}
-	changed = set(condDraining, status, "DrainRequested", "%d of %d relays on node %s drain", asked, live, name) || changed
+	changed = set(condDraining, status, "DrainRequested", "%d of %d relays on node %s drain", asked, len(live), name) || changed
 	return changed, errors.Join(errs...)
 }
 
@@ -694,7 +760,8 @@ func (d *Drainer) escalate(ctx context.Context, term int64, rd *v1alpha1.RelayDr
 			return false, err
 		}
 	}
-	if rd.Spec.EndCalls == 0 || kube.EpochOwned(d.records, re) != nil {
+	want := askOf(rd, re).EndCalls
+	if want == 0 || kube.EpochOwned(d.records, re) != nil {
 		return false, nil
 	}
 	sa, err := d.Sets.Get(ctx, v1alpha1.SetAuthorityName(re.Spec.SetID))
@@ -709,10 +776,10 @@ func (d *Drainer) escalate(ctx context.Context, term int64, rd *v1alpha1.RelayDr
 	}
 	// The set is the newer leader's to write. The executor refuses the
 	// term of a deposed one.
-	if s.Term > term || s.EndCalls >= rd.Spec.EndCalls && s.Term == term {
+	if s.Term > term || s.EndCalls >= want && s.Term == term {
 		return changed, nil
 	}
-	s.EndCalls, s.Term = max(s.EndCalls, rd.Spec.EndCalls), term
+	s.EndCalls, s.Term = max(s.EndCalls, want), term
 	s.Revision++
 	_, err = d.Sets.Update(ctx, sa)
 	return changed, err
