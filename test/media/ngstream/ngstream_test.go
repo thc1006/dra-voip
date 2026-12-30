@@ -77,8 +77,8 @@ func TestSplit(t *testing.T) {
 		{"reset inside a message", []capture.TCP{syn, seg(1, 100, ping+offer[:10]), flags(seg(2, 110+n, ""), "RST"), seg(3, 110+n, offer[10:])},
 			[]string{"-1@1ms"}, 0, 10},
 		{"bytes after a FIN", []capture.TCP{syn, flags(seg(1, 100, ping), "FIN"), seg(2, 101+n, offer)}, []string{"-1@1ms"}, 0, 0},
-		// A stream that starts at its SYN does not look for a message further on.
-		{"SYN, then no message", []capture.TCP{syn, seg(1, 100, "xx"), seg(2, 102, ping)}, nil, 0, 2 + int(n)},
+		{"SYN, then no message", []capture.TCP{syn, seg(1, 100, "xx"), seg(2, 102, ping)}, []string{"-1@2ms"}, 0, 2},
+		{"no message twice", []capture.TCP{syn, seg(1, 100, ping+"xx"), seg(2, 102+n, "y"), seg(3, 103+n, offer), seg(4, 103+n+uint32(len(offer)), "zz")}, []string{"-1@1ms", "-2@3ms"}, 0, 5},
 		{"empty cookie", []capture.TCP{syn, seg(1, 100, " d7:command4:pinge")}, nil, 0, 18},
 		{"cookie of another form", []capture.TCP{syn, seg(1, 100, "12345_6 d7:command4:pinge")}, nil, 0, 25},
 		{"not a dictionary", []capture.TCP{syn, seg(1, 100, epoch+"-1 li1ee")}, nil, 0, len(epoch) + 8},

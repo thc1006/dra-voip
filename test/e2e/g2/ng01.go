@@ -258,7 +258,7 @@ func backends(call string, r runjson.Run) map[string]backend {
 			b.dirs, serr = ngstream.Split(segs, ngstream.GateCookie)
 			err = cmp.Or(err, serr, allCaptured(file, string(cp.Stderr)))
 			if i := slices.IndexFunc(b.dirs, func(d ngstream.Direction) bool { return d.Cut > 0 }); err == nil && i >= 0 {
-				err = fmt.Errorf("it ends %d bytes inside a message from %v to %v", b.dirs[i].Cut, b.dirs[i].Src, b.dirs[i].Dst)
+				err = fmt.Errorf("%d bytes from %v to %v are of no NG message", b.dirs[i].Cut, b.dirs[i].Src, b.dirs[i].Dst)
 			}
 			if err != nil {
 				b.err = fmt.Errorf("capture %s: %s", cp.ID, g0a.MaskText(call, err.Error()))

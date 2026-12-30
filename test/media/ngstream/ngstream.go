@@ -45,8 +45,9 @@ type Message struct {
 
 // A Direction is what one end of a TCP connection sent. Skipped counts
 // the bytes before the first whole message, when the capture started, or
-// went on after missed bytes, inside one; Cut the bytes after the last,
-// when the stream ended or stopped decoding inside one.
+// went on after missed bytes, inside one; Cut the other bytes of no
+// message, when the stream ended inside one or did not decode up to the
+// next segment that begins one.
 type Direction struct {
 	Src, Dst netip.AddrPort
 	Messages []Message
@@ -147,19 +148,27 @@ func (s *stream) add(seg capture.TCP) error {
 
 // split decodes the stream's messages from its first message on.
 func (s *stream) split(cookie *regexp.Regexp) Direction {
+	// begin is where the first segment from pos on that begins a message does.
+	begin := func(pos int) int {
+		for _, off := range s.offsets {
+			if _, _, err := message(s.data, off, cookie); off >= pos && err == nil {
+				return off
+			}
+		}
+		return len(s.data)
+	}
 	pos := 0
 	if !s.synced {
-		i := slices.IndexFunc(s.offsets, func(off int) bool { _, _, err := message(s.data, off, cookie); return err == nil })
-		pos = len(s.data)
-		if i >= 0 {
-			pos = s.offsets[i]
-		}
+		pos = begin(0)
 		s.d.Skipped = pos
 	}
 	for pos < len(s.data) {
 		m, next, err := message(s.data, pos, cookie)
 		if err != nil {
-			break
+			next = begin(pos)
+			s.d.Cut += next - pos
+			pos = next
+			continue
 		}
 		// The segment of its last byte, next-1.
 		i, _ := slices.BinarySearch(s.offsets, next)
@@ -167,7 +176,6 @@ func (s *stream) split(cookie *regexp.Regexp) Direction {
 		s.d.Messages = append(s.d.Messages, m)
 		pos = next
 	}
-	s.d.Cut = len(s.data) - pos
 	return s.d
 }
 
