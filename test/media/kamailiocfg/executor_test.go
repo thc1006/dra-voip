@@ -123,12 +123,13 @@ func TestExecutor(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(cfg, "g2.cfg"), kamailio.G2, 0o644); err != nil {
 		t.Fatal(err)
 	}
+	openCtlDir(t, run)
 	t.Cleanup(func() { containertest.Remove(t, rt, name) })
 	sip := fmt.Sprintf("udp:127.0.0.1:%d", freePort(t))
 	err = rt.Start(t.Context(), containers.Spec{Name: name, Image: kamailiocfg.Image,
 		Labels:      map[string]string{"io.dravoip.tool": "executor-test"},
 		HostNetwork: true,
-		AsCaller:    true,
+		User:        kamailioUser,
 		FollowLogs:  true,
 		Mounts:      []containers.Mount{{Host: cfg, Container: "/cfg", ReadOnly: true}, {Host: run, Container: "/run/kamailio"}, k.sockMount(), listMount(t, uaList)},
 		Args:        append(slices.Clone(g2Args), "-l", sip), Env: pgEnv})
@@ -349,8 +350,9 @@ func TestExecutorRestart(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(cfg, "g2.cfg"), kamailio.G2, 0o644); err != nil {
 		t.Fatal(err)
 	}
+	openCtlDir(t, run)
 	t.Cleanup(func() { containertest.Remove(t, rt, k.name) })
-	k.spec = containers.Spec{Name: k.name, Image: kamailiocfg.Image, HostNetwork: true, AsCaller: true, FollowLogs: true,
+	k.spec = containers.Spec{Name: k.name, Image: kamailiocfg.Image, HostNetwork: true, User: kamailioUser, FollowLogs: true,
 		Labels: map[string]string{"io.dravoip.tool": "executor-test"},
 		Mounts: []containers.Mount{{Host: cfg, Container: "/cfg", ReadOnly: true}, {Host: run, Container: "/run/kamailio"}, k.sockMount(), listMount(t, uaList)},
 		Args:   append(slices.Clone(g2Args), "-l", "udp:"+k.sip.String()), Env: pgEnv}

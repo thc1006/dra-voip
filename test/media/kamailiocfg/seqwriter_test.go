@@ -36,9 +36,9 @@ import (
 // controllerUID is voip-controller's runAsUser in the chart.
 const controllerUID = "65532"
 
-// ctlAs runs kamcmd in the Kamailio image as uid, or as the caller, the
-// owner of Kamailio's ctl socket, for an empty uid. It returns kamcmd's
-// output and error.
+// ctlAs runs kamcmd in the Kamailio image as uid, or as the caller, whose
+// group the ctl socket has, for an empty uid. It returns kamcmd's output and
+// error.
 func (k *g2) ctlAs(uid string, cmd ...string) ([]byte, error) {
 	args := []string{"run", "--rm", "--pull=never", "--network", "none",
 		"--name", fmt.Sprintf("%skamcmd-%d-%d", containers.Prefix, os.Getpid(), time.Now().UnixNano()),
@@ -65,7 +65,7 @@ func TestSequenceSecondWriter(t *testing.T) {
 		t.Fatal(err)
 	}
 	if out, err := k.ctlAs("", "core.uptime"); err != nil {
-		t.Fatalf("kamcmd as the socket's owner: %v\n%s", err, out)
+		t.Fatalf("kamcmd in the socket's group: %v\n%s", err, out)
 	}
 	a, l := seqAPI(b)
 	dir := t.TempDir()
