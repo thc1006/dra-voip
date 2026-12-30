@@ -17,7 +17,10 @@ limitations under the License.
 package executor
 
 import (
+	"errors"
+	"maps"
 	"net"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -109,5 +112,29 @@ func TestPingForgets(t *testing.T) {
 	api.set.Spec.Revision = 5
 	if err := e.reconcile(t.Context()); err != nil || len(e.relays) != 0 {
 		t.Errorf("reconcile: %v, relays %+v; want none", err, e.relays)
+	}
+}
+
+// While the record cannot be read, the rows, the members and what the rounds
+// found of the relays stay as they are, also when a relay's answers change.
+func TestRecordUnreadKeepsMembers(t *testing.T) {
+	for _, silent := range []bool{false, true} {
+		e, ctl, _ := applier(t)
+		if silent {
+			e, ctl, _ = silenced(t)
+		} else {
+			runTick(t, e)
+		}
+		unreadable(t, e)
+		rows, nodes, relays := slices.Clone(ctl.db.rows), slices.Clone(ctl.nodes), maps.Clone(e.relays)
+		ctl.down = map[string]bool{member7: !silent}
+		for range silentRounds + 1 {
+			if err := e.reconcile(t.Context()); !errors.Is(err, os.ErrPermission) {
+				t.Fatalf("silent %t: reconcile = %v, want %v", silent, err, os.ErrPermission)
+			}
+		}
+		if !slices.Equal(ctl.db.rows, rows) || !slices.Equal(ctl.nodes, nodes) || !maps.Equal(e.relays, relays) {
+			t.Errorf("silent %t: rows %+v, nodes %+v, relays %+v; want %+v, %+v, %+v", silent, ctl.db.rows, ctl.nodes, e.relays, rows, nodes, relays)
+		}
 	}
 }
