@@ -115,6 +115,8 @@ spec:
       message: a relay Pod has no group but 10001
     - expression: request.operation != 'CREATE' || size(object.spec.?securityContext.?sysctls.orValue([])) == 0
       message: a relay Pod sets no sysctls
+    - expression: request.operation != 'CREATE' || !object.spec.?automountServiceAccountToken.orValue(true)
+      message: a relay Pod has automountServiceAccountToken false
     {{- if .Values.relay.image }}
     - expression: request.operation != 'CREATE' || {{ include "dra-voip.isCtl" . }}
       message: only voip-controller creates Pods in a relay namespace

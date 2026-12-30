@@ -27,7 +27,7 @@ import (
 
 // relayPodJSON is a relay Pod as hack/demo/manifests writes it.
 const relayPodJSON = `{"apiVersion": "v1", "kind": "Pod", "metadata": {"name": "relay-1", "namespace": "relay-a"},
-"spec": {"hostNetwork": true, "restartPolicy": "Never",
+"spec": {"hostNetwork": true, "restartPolicy": "Never", "automountServiceAccountToken": false,
   "securityContext": {"runAsUser": 10001, "runAsGroup": 10001, "runAsNonRoot": true, "seccompProfile": {"type": "RuntimeDefault"}},
   "resourceClaims": [{"name": "endpoint", "resourceClaimTemplateName": "relay-endpoint"}],
   "volumes": [{"name": "voip-relay", "emptyDir": {}}, {"name": "run", "emptyDir": {}}],
@@ -186,6 +186,8 @@ func TestManagedPodAdmission(t *testing.T) {
 		{set([]any{10001, 10002}, "securityContext", "supplementalGroups"), "a relay Pod has no group but 10001"},
 		{set(0, "securityContext", "fsGroup"), "a relay Pod has no group but 10001"},
 		{set([]any{map[string]any{"name": "kernel.shm_rmid_forced", "value": "1"}}, "securityContext", "sysctls"), "a relay Pod sets no sysctls"},
+		{set(true, "automountServiceAccountToken"), "a relay Pod has automountServiceAccountToken false"},
+		{func(spec map[string]any) { delete(spec, "automountServiceAccountToken") }, "a relay Pod has automountServiceAccountToken false"},
 	} {
 		denied(t, ctl, http.MethodPost, list, relayPod(t, managed, c.edit), c.msg)
 	}
