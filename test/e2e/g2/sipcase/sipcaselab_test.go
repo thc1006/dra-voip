@@ -55,6 +55,8 @@ case "$*" in
     {"spec": {"claimUID": "claim-relay-3", "candidate": true, "revision": 1}, "status": {"revision": 1, "readBack": "Matched", "incarnation": "2-b"}}]}' ;;
   *"get relayepochs -o json") echo '{"items": [{"spec": {"claimUID": "claim-relay-1", "epoch": "e1", "node": "worker-a", "block": "b1"}},
     {"spec": {"claimUID": "claim-relay-2", "epoch": "e2", "node": "worker-b", "block": "b2"}}]}' ;;
+  *"kamcmd htable.get tok boot") i=1-a; ! grep -q "crictl stop" "$CALLS" || i=2-b
+    printf '{\n\titem: {\n\t\tname: boot\n\t\tvalue: %s\n\t}\n}\n' "$i" ;;
   *"kamcmd rtpengine.get_hash_total") if [ -e "$OUT/total-after.txt" ]; then echo 0; else echo 1; fi ;;
   *"get pod -n dra-voip-system -l "*)
     case $NO_LAYER in
@@ -338,6 +340,22 @@ func TestSipcaseLab(t *testing.T) {
 				b, err := os.ReadFile(filepath.Join(out, "restart.json"))
 				if strings.Count(calls, stop) != 1 || err != nil || !strings.Contains(string(b), `"after": "2-b"`) {
 					t.Errorf("restart.json = %s, %v; calls\n%s\nwant Kamailio's container stopped once on cp and its new incarnation", b, err, calls)
+				}
+			}
+			boots := map[string]string{"before": "1-a", "after": "1-a"}
+			switch {
+			case c.variant == "m09-restart":
+				boots["after"] = "2-b"
+			case !strings.HasPrefix(c.variant, "m09-"):
+				clear(boots)
+			}
+			const read = "kamcmd htable.get tok boot\n"
+			if strings.Count(calls, read) != len(boots) || len(boots) > 0 && !labfake.InOrder(calls, []string{read, "sipcase lab ", read, "labcap stopped\n"}) {
+				t.Errorf("calls\n%s\nwant Kamailio's incarnation read %d times, before and after the call", calls, len(boots))
+			}
+			for when, inc := range boots {
+				if b, err := os.ReadFile(filepath.Join(out, "kamailio-boot-"+when+".txt")); err != nil || !strings.Contains(string(b), "value: "+inc+"\n") {
+					t.Errorf("kamailio-boot-%s.txt = %q, %v; want %s", when, b, err, inc)
 				}
 			}
 			queried := queries > 0

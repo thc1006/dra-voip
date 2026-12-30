@@ -150,6 +150,12 @@ echo 'echo "[\"$*\"]"' >"$T/fake/gatefault"
 cat >"$T/bin/kubectl" <<'SH'
 #!/bin/bash
 echo "kubectl $*" >>"$T/calls"
+if [[ $1 == exec && $* == *"htable.get tok boot" ]]; then
+  inc=1-a
+  if grep -q 'crictl stop' "$T/calls"; then inc=2-b; fi
+  printf '{\n\titem: {\n\t\tname: boot\n\t\tvalue: %s\n\t}\n}\n' "$inc"
+  exit "${BOOT_EXIT:-0}"
+fi
 # Kamailio counts the held call's entry until the second call went.
 if [[ $1 == exec ]]; then
   if [[ -e $T/out/second ]]; then echo 0; else echo 1; fi
@@ -560,6 +566,19 @@ sleeps 5 13 14 16 18 20 22 25 28 30 || fail "m09-refused: slept $(paste -s "$T/s
 [[ $(grep -c '^sipcase query' "$T/calls") == 4 ]] || fail "m09-refused: queries: $(cat "$T/calls")"
 grep -q " -env g0a-podman m09-refused $T/out$" "$T/calls" || fail "m09-refused: judge: $(cat "$T/calls")"
 
+# M09's codec changes keep Kamailio's incarnation from before and after the
+# call. A failed read leaves no file, and the run goes on.
+boots() {
+  grep -q "value: $1$" "$T/out/kamailio-boot-before.txt" && grep -q "value: $2$" "$T/out/kamailio-boot-after.txt" &&
+    [[ $(grep -o -e 'htable.get tok boot' -e '^sipcase kind' -e '^tcpdump stopped' "$T/calls" | uniq | paste -sd'|') == \
+      "htable.get tok boot|sipcase kind|htable.get tok boot|tcpdump stopped" ]]
+}
+boots 1-a 1-a || fail "m09-refused: incarnations: $(cat "$T/calls" "$T/out/"kamailio-boot-*)"
+drive m09-change BOOT_EXIT=1
+if ((rc != 0)) || compgen -G "$T/out/kamailio-boot-*.txt" >/dev/null || [[ $(grep -c '^no incarnation of Kamailio' "$T/out/steps.txt") != 2 ]]; then
+  fail "m09-change, no incarnation: exit $rc, $(ls "$T/out"), $(cat "$T/out/steps.txt")"
+fi
+
 # m09-restart stops Kamailio's container between the re-INVITEs, and goes on
 # once every set is in the new incarnation. What a run without that has says so.
 drive m09-restart
@@ -574,6 +593,7 @@ order=$(grep -o -e 'htable.dump res[fu]' -e 'podman exec cp-node sh -c crictl st
 [[ $order == "sipcase query|htable.dump resf|htable.dump resu|podman exec cp-node sh -c crictl stop --timeout 10|sipcase query|htable.dump resf|htable.dump resu" ]] ||
   fail "m09-restart: order: $order"
 jq -e '.before == "1-a" and .after == "2-b" and .from < .to' "$T/out/restart.json" >/dev/null || fail "m09-restart: restart.json: $(cat "$T/out/restart.json")"
+boots 1-a 2-b || fail "m09-restart: incarnations: $(cat "$T/calls" "$T/out/"kamailio-boot-*)"
 for f in kamailio-res{f,u}{-before,}.txt; do [[ -s $T/out/$f ]] || fail "m09-restart: no $f"; done
 grep -q " -env g0a-podman m09-restart $T/out$" "$T/calls" || fail "m09-restart: judge: $(cat "$T/calls")"
 for e in NOT_OPEN=Closed SETS='.items[].status.revision = 2' SETS='.items[].status.readBack = "Mismatched"' SETS='.items = []'; do

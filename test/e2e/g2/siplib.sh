@@ -391,6 +391,18 @@ sip_topology() {
   mv "$out/topology.json.part" "$out/topology.json"
 }
 
+# keep_kamailio WHEN keeps, for M09's codec changes, the token of Kamailio's
+# incarnation before or after the call in OUT/kamailio-boot-WHEN.txt.
+keep_kamailio() {
+  local f=$out/kamailio-boot-$1.txt
+  [[ $kase == m09-* ]] || return 0
+  if kc exec -n kamailio deploy/kamailio -c kamailio -- kamcmd htable.get tok boot >"$f.part"; then
+    mv "$f.part" "$f"
+  else
+    echo "no incarnation of Kamailio $1 the call" >>"$out/steps.txt"
+  fi
+}
+
 # keep_restores [SUFFIX] keeps Kamailio's tables resf and resu, counts by set
 # of restores and re-INVITEs whose media may be wrong (see g2.cfg), each in
 # OUT/kamailio-TABLESUFFIX.txt.

@@ -55,12 +55,16 @@ func ReadM09P2(dir, sha, env, variant string) ([]g1.Observation, []string, error
 	}
 	return readQueried(dir, sha, env, func(r Run, queries []Query) ([]g1.Observation, []string) {
 		obs, notes := M09P2(r, variant, queries)
-		if variant == "restart" {
-			var x restart
-			evidence{dir, r.Unread}.read("restart.json", parse(&x))
-			obs = append(obs, r.restarted(x))
+		var before, after string
+		read := evidence{dir, r.Unread}.read
+		read("kamailio-boot-before.txt", boot(&before))
+		read("kamailio-boot-after.txt", boot(&after))
+		if variant != "restart" {
+			return append(obs, r.unrestarted([2]string{before, after})), notes
 		}
-		return obs, notes
+		var x restart
+		read("restart.json", parse(&x))
+		return append(obs, r.unrestarted([2]string{before, x.Before}, [2]string{x.After, after}), r.restarted(x)), notes
 	})
 }
 
