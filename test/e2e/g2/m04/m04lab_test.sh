@@ -357,7 +357,7 @@ plan
 10.78.0.22 [ -e /tmp/load/uas.told ] || { sudo timeout -k 5 10 podman kill --signal TERM load-uas && touch /tmp/load/uas.told; }
 10.78.0.21 cat /tmp/load/stat.csv
 EOF
-grep -q -- ' sipp -i 10.77.0.23 .* 10.77.0.10:5060 -key callee 10.77.0.24:5060 .* -cid_str 7-m04load-%u@%s .* -r 30 ' "$l/load/uac.out" || fail "load: the UAC: $(cat "$l/load/uac.out")"
+grep -q -- ' sipp -i 10.77.0.23 .* 10.77.0.10:5060 -key callee 10.77.0.24:5060 .* -cid_str 7-m04load-%u@%s .* -r 32 ' "$l/load/uac.out" || fail "load: the UAC: $(cat "$l/load/uac.out")"
 # A UA VM without the stage's SIPp ends the run before the block is added.
 touch "$T/no-sipp"
 : >"$T/on"
