@@ -137,6 +137,101 @@ func TestG2SRTPAnswerRefused(t *testing.T) {
 	}
 }
 
+// A re-INVITE from either side keeps the call's transport, also with
+// WITH_CODEC_CHANGE: another gets 488 and the relay no offer. One that keeps
+// it may change the codec.
+func TestG2ReinviteKeepsTransport(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		id         string
+		cfg        []byte
+		sdp, other string
+	}{
+		{"keeps-savp", srtpCfg, sdes, offer},
+		{"keeps-avp", srtpCfg, offer, sdes},
+		{"keeps-dtls", dtlsCfg, dtls, offer},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			b := newNGBackend(t, false)
+			k := startCfg(t, append([]byte("#!define WITH_CODEC_CHANGE\n"), tc.cfg...), uaList, b.sock(1))
+			k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+			answer := strings.NewReplacer("o=- 1 1", "o=- 2 1", "m=audio 40000", "m=audio 50000", "actpass", "active")
+			pcma := strings.NewReplacer("AVP 0", "AVP 8", "rtpmap:0 PCMU", "rtpmap:8 PCMA")
+			u := newUA(t, "callee", answer.Replace(tc.sdp))
+			c := k.dial(tc.id, tc.sdp, u)
+			recv(t, b.got, "offer")
+			recv(t, b.got, "answer")
+			const want = "SIP/2.0 488 Media Transport Change\r\n"
+			if raw, _ := c.send("INVITE", tc.other); !bytes.HasPrefix(raw, []byte(want)) {
+				t.Errorf("caller's re-INVITE: got\n%s\nwant %q", raw, want)
+			}
+			u.send(k, c.fromCallee(answer.Replace(tc.other)))
+			if raw := u.next(t, "SIP/2.0"); !bytes.HasPrefix(raw, []byte(want)) {
+				t.Errorf("callee's re-INVITE: got\n%s\nwant %q", raw, want)
+			}
+			if len(b.got) != 0 {
+				t.Errorf("the relay got\n%s", <-b.got)
+			}
+			u.re.Store(200)
+			u.reSDP.Store(new(pcma.Replace(u.sdp)))
+			if raw, m := c.send("INVITE", pcma.Replace(tc.sdp)); m.Status != 200 {
+				t.Errorf("re-INVITE with PCMA: got\n%s\nwant 200", raw)
+			}
+			c.ack()
+			recv(t, b.got, "offer with PCMA")
+			recv(t, b.got, "answer with PCMA")
+		})
+	}
+}
+
+// A call is over RTP/SAVP when its recorded offer or its recorded answer
+// is. A re-INVITE over RTP/AVP then gets 488 from both sides, and the
+// caller's over RTP/SAVP goes on. The first Kamailio does not check the
+// answer, so the record can hold one of each.
+func TestG2ReinviteRecordedTransport(t *testing.T) {
+	b := newNGBackend(t, false)
+	unchecked := bytes.Replace(srtpCfg, []byte("\troute(ANSWER_KEYS);\n\t$var(keys) = $rc;\n"), nil, 1)
+	k := startCfg(t, unchecked, uaList, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	savpAnswer := strings.NewReplacer("RTP/AVP", "RTP/SAVP", "a=sendrecv", key+"a=sendrecv").Replace(answerSDP)
+	type mixed struct {
+		c *call
+		u *ua
+	}
+	var calls []mixed
+	for _, tc := range []struct{ id, offer, answer string }{
+		{"savp-offer", sdes, strings.Replace(savpAnswer, "RTP/SAVP", "RTP/AVP", 1)},
+		{"savp-answer", offer, savpAnswer},
+	} {
+		u := newUA(t, "callee", tc.answer)
+		calls = append(calls, mixed{k.dial(tc.id, tc.offer, u), u})
+		recv(t, b.got, "offer")
+		recv(t, b.got, "answer")
+	}
+	k.restartWith(srtpCfg)
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	const want = "SIP/2.0 488 Media Transport Change\r\n"
+	for _, m := range calls {
+		if raw, _ := m.c.send("INVITE", offer); !bytes.HasPrefix(raw, []byte(want)) {
+			t.Errorf("%s: caller's re-INVITE: got\n%s\nwant %q", m.c.id, raw, want)
+		}
+		m.u.send(k, m.c.fromCallee(answerSDP))
+		if raw := m.u.next(t, "SIP/2.0"); !bytes.HasPrefix(raw, []byte(want)) {
+			t.Errorf("%s: callee's re-INVITE: got\n%s\nwant %q", m.c.id, raw, want)
+		}
+		if len(b.got) != 0 {
+			t.Errorf("%s: the relay got\n%s", m.c.id, <-b.got)
+		}
+	}
+	c, u := calls[0].c, calls[0].u
+	u.re.Store(200)
+	u.reSDP.Store(new(savpAnswer))
+	if raw, m := c.send("INVITE", sdes); m.Status != 200 {
+		t.Errorf("caller's re-INVITE over RTP/SAVP: got\n%s\nwant 200", raw)
+	}
+	c.ack()
+}
+
 // dtlsCfg is g2.cfg with WITH_DTLS defined.
 var dtlsCfg = append([]byte("#!define WITH_DTLS\n"), kamailio.G2...)
 
