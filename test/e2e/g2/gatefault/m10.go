@@ -18,6 +18,7 @@ package gatefault
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -231,7 +232,8 @@ func droppedEarly(j []journal.Record, call string) bool {
 // whole capture of the gate's traffic, a delete that it may have lost does
 // not fail it, as another row voids the run. The journal is the gate's own
 // word: its gone or dropped record of a call needs RTPengine's answer. A
-// journal that is not whole voids it.
+// journal that is not whole voids it, and so does a drain whose end R's log
+// does not show, if X is known.
 func Barrier(kind string, l Late, calls ...string) g1.Observation {
 	var fails, voids []string
 	if l.JournalCut != nil {
@@ -247,6 +249,9 @@ func Barrier(kind string, l Late, calls ...string) g1.Observation {
 		if l.BackendErr == nil {
 			fails = append(fails, unconfirmed(l.Journal, l.Backend, call)...)
 		}
+	}
+	if l.X != "" && l.Drained.IsZero() {
+		voids = append(voids, "R's log does not show when its drain ended")
 	}
 	// An earlier refusal may be among the packets that gate.pcap lost.
 	if l.GateErr == nil && l.overCutoff() {
@@ -335,10 +340,7 @@ func M10(dir string) ([]g1.Observation, error) {
 	if l.Hold, err = ReadHold(filepath.Join(dir, "hold.log")); err != nil {
 		return nil, err
 	}
-	epoch, err := ReadLine(filepath.Join(dir, "r-epoch"))
-	if err != nil {
-		return nil, err
-	}
+	epoch, errEpoch := readWholeLine(filepath.Join(dir, "r-epoch"))
 	relayLog, err := os.ReadFile(filepath.Join(dir, "relay-R.log"))
 	if err != nil {
 		return nil, err
@@ -364,5 +366,5 @@ func M10(dir string) ([]g1.Observation, error) {
 		barrier = g1.NewObservation(barrier.Kind, nil, []string{unknownX})
 	}
 	return append([]g1.Observation{Hits(dir, fault.GateRequestRead+" pause"), M10Held(l),
-		UntilDelete("m10-kept", l, l.A), Refused("m10-refused", l, l.A), barrier}, obs...), errCall
+		UntilDelete("m10-kept", l, l.A), Refused("m10-refused", l, l.A), barrier}, obs...), errors.Join(errCall, errEpoch)
 }

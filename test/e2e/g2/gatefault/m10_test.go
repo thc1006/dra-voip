@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -94,6 +95,12 @@ func TestBarrierCalls(t *testing.T) {
 	}
 	if o := Refused("m05-c3-refused", l); o.Kind != "m05-c3-refused" {
 		t.Errorf("Refused's kind = %q, want m05-c3-refused", o.Kind)
+	}
+	// Without X no refusal is there for the drain to end after.
+	l = late()
+	l.X, l.Drained = "", time.Time{}
+	if o := Barrier("m05-barrier", l, "a1"); o.Result != "holds" {
+		t.Errorf("Barrier without X and the drain's end = %+v, want it to hold", o)
 	}
 }
 
@@ -503,30 +510,50 @@ func dropFragment(t *testing.T, dir string) {
 	t.Fatal("gate.pcap has no later fragment")
 }
 
-// The kind run's drained line, moved before X's refusal under another
-// epoch than R's, leaves m10-barrier holding.
-func TestM10KindRunOtherEpoch(t *testing.T) {
-	dir := kindRun(t, "m10")
-	record(t, dir, "ua-a", "ua-b", 120)
-	record(t, dir, "ua-b", "ua-a", 120)
-	name := filepath.Join(dir, "relay-R.log")
-	b, err := os.ReadFile(name)
-	if err != nil {
-		t.Fatal(err)
+// With R's log cut before its drained line, or that line of another epoch
+// than R's, m10-barrier cannot hold. Nor can it with r-epoch cut, though
+// the drain ended before X's refusal. A journal sealed too early fails it.
+func TestM10NoDrained(t *testing.T) {
+	const drained, early = "time=2026-12-25T13:55:35.406Z level=INFO msg=drained epoch=", "time=2026-12-25T13:54:21Z level=INFO msg=drained epoch="
+	const r = "2b6bc197e7b27b383c9df26735c805e2"
+	cut := func(dir, file string, size int) {
+		if err := os.Truncate(filepath.Join(dir, file), int64(size)); err != nil {
+			t.Fatal(err)
+		}
 	}
-	line := []byte("time=2026-12-25T13:55:35.406Z level=INFO msg=drained epoch=2b6bc197e7b27b383c9df26735c805e2 seq=7\n")
-	if !bytes.Contains(b, line) {
-		t.Fatal("relay-R.log has no drained line to move")
-	}
-	b = bytes.Replace(b, line, []byte("time=2026-12-25T13:54:21Z level=INFO msg=drained epoch=0b2c0b2c0b2c0b2c0b2c0b2c0b2c0b2c seq=7\n"), 1)
-	if err := os.WriteFile(name, b, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	obs, err := M10(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := kinds(obs); !slices.Contains(got, "m10-barrier holds") {
-		t.Errorf("observations %q, want m10-barrier holds", got)
+	for _, tc := range []struct {
+		name string
+		mod  func(dir, log string)
+		held string // m10-held's and m10-refused's result
+		err  string
+	}{
+		{"log cut before the drained line", func(dir, log string) { cut(dir, "relay-R.log", strings.Index(log, drained)) }, "holds", ""},
+		{"drained line of another epoch", func(dir, _ string) {
+			rewrite(t, filepath.Join(dir, "relay-R.log"), drained+r, early+"0b2c0b2c0b2c0b2c0b2c0b2c0b2c0b2c")
+		}, "holds", ""},
+		{"r-epoch cut by 1 byte", func(dir, _ string) { cut(dir, "r-epoch", len(r)) }, "void", "r-epoch is cut"},
+		{"r-epoch cut by 2 bytes, drained early", func(dir, _ string) {
+			rewrite(t, filepath.Join(dir, "relay-R.log"), drained+r, early+r)
+			cut(dir, "r-epoch", len(r)-1)
+		}, "void", "r-epoch is cut"},
+		{"r-epoch empty", func(dir, _ string) { cut(dir, "r-epoch", 0) }, "void", "r-epoch is cut"},
+	} {
+		dir := kindRun(t, "m10")
+		record(t, dir, "ua-a", "ua-b", 120)
+		record(t, dir, "ua-b", "ua-a", 120)
+		log, err := os.ReadFile(filepath.Join(dir, "relay-R.log"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		tc.mod(dir, string(log))
+		want := []string{"gatefault-hits holds", "m10-held " + tc.held, "m10-kept holds", "m10-refused " + tc.held, "m10-barrier void", "gatefault-image void", "gatefault-leak holds"}
+		obs, err := M10(dir)
+		if got := kinds(obs); !slices.Equal(got, want) || !strings.Contains(fmt.Sprint(err), tc.err) || (err == nil) != (tc.err == "") {
+			t.Errorf("%s: %q, %v; want %q and error %q", tc.name, got, err, want, tc.err)
+		}
+		rewrite(t, filepath.Join(dir, "gate.pcap"), "-18626-2-d13:", "-18626-2-x13:")
+		if obs, _ := M10(dir); !slices.Contains(kinds(obs), "m10-barrier fail") {
+			t.Errorf("%s, the journal sealed early: %q, want m10-barrier fail", tc.name, kinds(obs))
+		}
 	}
 }
