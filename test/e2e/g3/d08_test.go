@@ -87,7 +87,9 @@ var (
 	logFailed = runjson.SmokeCheck{Name: "kamailio log", Error: "the kamailio log has no G0-READY"}
 )
 
-// unreadLog is a kamailio log check that could not read the log.
+// cutLog is a kamailio log check of a log that kubelet did not give whole,
+// and unreadLog one that could not read the log.
+var cutLog = runjson.SmokeCheck{Name: "kamailio log", Detail: "void: the log is empty", Error: "not judged"}
 var unreadLog = runjson.SmokeCheck{Name: "kamailio log", Error: "open out/logs/dravoip-g0a-kamailio.log: no such file or directory"}
 
 // uaOutputChecks are failed smoke checks of a UA's own outputs, after
@@ -294,6 +296,10 @@ func TestMediaUnaffected(t *testing.T) {
 	oneWay.Call.Directions = oneWay.Call.Directions[:1]
 	unchecked := replacement()
 	unchecked.Call.Smoke = nil
+	lostCut := failed(cutLog)
+	lostCut.Call.Directions[1].Loss.EndToEnd.Lost = 12
+	undeletedCut := failed(cutLog)
+	undeletedCut.Call.Smoke = append(undeletedCut.Call.Smoke, noDelete)
 	// with is a lossy call with the failed checks names.
 	with := func(names ...string) Replacement {
 		r := replacement()
@@ -319,6 +325,9 @@ func TestMediaUnaffected(t *testing.T) {
 		{name: "no NG delete", r: failed(noDelete), want: "fail"},
 		{name: "kamailio log without its ready line", r: failed(logFailed), want: "fail"},
 		{name: "kamailio log not read", r: failed(unreadLog), want: "void"},
+		{name: "kamailio log cut", r: failed(cutLog), want: "void"},
+		{name: "lost, kamailio log cut", r: lostCut, want: "fail"},
+		{name: "no NG delete, kamailio log cut", r: undeletedCut, want: "fail"},
 	}
 	for _, c := range slices.Concat(evidenceChecks, uaOutputChecks) {
 		tests = append(tests, d08Case{name: c.Name + " failed", r: failed(c), want: "void"})

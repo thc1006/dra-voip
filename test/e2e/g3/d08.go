@@ -73,17 +73,18 @@ func named(c runjson.SmokeCheck, names ...string) bool {
 }
 
 // unusable reports whether smoke check c failed and says that the call's
-// evidence cannot be used: the run, its capture, or a check not judged.
+// evidence cannot be used: the run, its capture, or a check not judged,
+// but for that of Kamailio's log, which says nothing of the packets.
 func unusable(c runjson.SmokeCheck) bool {
 	lost := c.Name == "run" || c.Name == "link-stats" || strings.HasPrefix(c.Name, "capture ") || named(c, "rtp link type")
-	return !c.OK && (lost || c.Error == "not judged")
+	return !c.OK && (lost || c.Error == "not judged" && !named(c, "kamailio log"))
 }
 
 // unrecorded reports whether smoke check c failed on a UA's own outputs,
-// or could not read Kamailio's log, whose read error is that of
-// os.ReadFile, so that the media cannot be judged.
+// or could not read Kamailio's log, or not all of it, so that the media
+// cannot be judged. The error of a read is that of os.ReadFile.
 func unrecorded(c runjson.SmokeCheck) bool {
-	unread := named(c, "kamailio log") && (strings.HasPrefix(c.Error, "open ") || strings.HasPrefix(c.Error, "read "))
+	unread := named(c, "kamailio log") && (strings.HasPrefix(c.Error, "open ") || strings.HasPrefix(c.Error, "read ") || c.Error == "not judged")
 	return !c.OK && (named(c, uaChecks...) || unread)
 }
 
