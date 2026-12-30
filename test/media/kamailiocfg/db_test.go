@@ -301,6 +301,8 @@ func TestG2ValueTooLong(t *testing.T) {
 	k := startG2(t, b.sock(1))
 	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
 	pad := func(n int) string { return strings.Repeat("x", n) }
+	bare := func(host string, n int) string { return "sip:" + pad(n-len("sip:@"+host)) + "@" + host }
+	after := func(host string, n int) string { return "<sip:a@" + host + ">" + pad(n-len("<sip:a@>"+host)) }
 	rows := func(call string) string {
 		return k.psql("kamailio", "SELECT count(*) FROM dialog WHERE callid = '"+call+"'")
 	}
@@ -329,6 +331,18 @@ func TestG2ValueTooLong(t *testing.T) {
 		{"Contact", 225, func(req, me string, n int) string {
 			return strings.Replace(req, "Contact: <sip:caller@"+me, "Contact: <sip:"+pad(n-len("sip:@"+me))+"@"+me, 1)
 		}},
+		{"Contact of another scheme", 225, func(req, me string, n int) string {
+			return strings.Replace(req, "Contact: <sip:caller@"+me, "Contact: <x:"+pad(n-len("x:")), 1)
+		}},
+		{"Contact with a bracketed parameter", 225, func(req, me string, n int) string {
+			return strings.Replace(req, "Contact: <sip:caller@"+me+">", "Contact: "+bare(me, n)+";p=<x>", 1)
+		}},
+		{"Contact with an open bracket in a parameter", 225, func(req, me string, n int) string {
+			return strings.Replace(req, "Contact: <sip:caller@"+me+">", "Contact: "+bare(me, n)+";p=<x", 1)
+		}},
+		{"Contact with text after its brackets", 225, func(req, me string, n int) string {
+			return strings.Replace(req, "Contact: <sip:caller@"+me+">", "Contact: "+after(me, n), 1)
+		}},
 		{"Record-Route", 512, func(req, me string, n int) string {
 			rr := "Record-Route: <sip:" + pad(n-len("<sip:@192.0.2.1;lr>")) + "@192.0.2.1;lr>\r\n"
 			return strings.Replace(req, "Max-Forwards: 70\r\n", "Max-Forwards: 70\r\n"+rr, 1)
@@ -356,6 +370,19 @@ func TestG2ValueTooLong(t *testing.T) {
 		{"Contact", 225, func(callee *rawUA, inv rawMsg, n int) {
 			callee.contact = "sip:" + pad(n-len("sip:@"+callee.addr)) + "@" + callee.addr
 			callee.reply(inv, "200 OK", answerSDP)
+		}},
+		{"Contact of another scheme", 225, func(callee *rawUA, inv rawMsg, n int) {
+			callee.contact = "x:" + pad(n-len("x:"))
+			callee.reply(inv, "200 OK", answerSDP)
+		}},
+		{"Contact with a bracketed parameter", 225, func(callee *rawUA, inv rawMsg, n int) {
+			callee.reply(inv, "200 OK\r\nContact: "+bare(callee.addr, n)+";p=<x>", answerSDP)
+		}},
+		{"Contact with an open bracket in a parameter", 225, func(callee *rawUA, inv rawMsg, n int) {
+			callee.reply(inv, "200 OK\r\nContact: "+bare(callee.addr, n)+";p=<x", answerSDP)
+		}},
+		{"Contact with text after its brackets", 225, func(callee *rawUA, inv rawMsg, n int) {
+			callee.reply(inv, "200 OK\r\nContact: "+after(callee.addr, n), answerSDP)
 		}},
 		{"Record-Route", 512, func(callee *rawUA, inv rawMsg, n int) {
 			own := len(recordRoute.FindSubmatch(inv.b)[1])
@@ -397,17 +424,30 @@ func TestG2ReinviteContactTooLong(t *testing.T) {
 	recv(t, b.got, "offer")
 	recv(t, b.got, "answer")
 	me := c.from.LocalAddr().String()
-	for _, n := range []int{225, 226} {
-		contact := "sip:" + strings.Repeat("x", n-len("sip:@"+me)) + "@" + me
+	long := func(before, after string, n int) string {
+		return before + strings.Repeat("x", n-len(before+after)) + after
+	}
+	for _, tc := range []struct {
+		contact string
+		want    int
+	}{
+		{"<" + long("sip:", "@"+me, 225) + ">", 200},
+		{"<" + long("sip:", "@"+me, 226) + ">", 500},
+		{"<" + long("x:", "", 226) + ">", 500},
+		{"<" + long("sip:", "@127.0.0.1:99999999", 226) + ">", 500},
+		{long("sip:", "@"+me, 226) + ";p=<x>", 500},
+		{long("sip:", "@"+me, 226) + ";p=<x", 500},
+		{long("<sip:a@"+me+">", "", 226), 500},
+	} {
 		c.cseq++
 		raw, m := k.requestFrom(c.from, "re-INVITE", func(me string) string {
-			return strings.Replace(c.in("INVITE", me, offer), "Contact: <sip:caller@"+me+">", "Contact: <"+contact+">", 1)
+			return strings.Replace(c.in("INVITE", me, offer), "Contact: <sip:caller@"+me+">", "Contact: "+tc.contact, 1)
 		})
-		if want := map[int]int{225: 200, 226: 500}[n]; m.Status != want {
-			t.Errorf("Contact of %d: got\n%s\nwant %d", n, raw, want)
+		if m.Status != tc.want {
+			t.Errorf("Contact %s: got\n%s\nwant %d", tc.contact, raw, tc.want)
 		}
-		if n > 225 {
-			break
+		if tc.want != 200 {
+			continue
 		}
 		c.ack()
 		recv(t, b.got, "offer")
@@ -415,7 +455,7 @@ func TestG2ReinviteContactTooLong(t *testing.T) {
 		row := func() string {
 			return k.psql("kamailio", "SELECT caller_cseq, caller_contact FROM dialog WHERE callid = 'long-reinvite'")
 		}
-		if want := "2|" + contact; !eventually(func() bool { return row() == want }) {
+		if want := "2|" + strings.Trim(tc.contact, "<>"); !eventually(func() bool { return row() == want }) {
 			t.Errorf("the row has %s, want %s", row(), want)
 		}
 	}
@@ -423,8 +463,8 @@ func TestG2ReinviteContactTooLong(t *testing.T) {
 		t.Errorf("the relay got\n%s", <-b.got)
 	}
 	c.send("INVITE", offer)
-	if got := k.psql("kamailio", "SELECT caller_cseq FROM dialog WHERE callid = 'long-reinvite'"); got != "4" {
-		t.Errorf("the row has CSeq %s after the next re-INVITE, want 4", got)
+	if got := k.psql("kamailio", "SELECT caller_cseq FROM dialog WHERE callid = 'long-reinvite'"); got != strconv.Itoa(c.cseq) {
+		t.Errorf("the row has CSeq %s after the next re-INVITE, want %d", got, c.cseq)
 	}
 }
 

@@ -245,9 +245,9 @@ func TestG2NatAliasReinvite(t *testing.T) {
 	}
 }
 
-// With WITH_NAT_ALIAS, the Contact of a caller behind a NAT has an alias in
-// the dialog row: one of 225 characters, the limit, is answered with its
-// row; one of 240, which the alias would take past 255, gets 500.
+// With WITH_NAT_ALIAS, the Contact of a caller or callee behind a NAT has an
+// alias in the dialog row: one of 225 characters, the limit, is answered with
+// its row; one of 240, which the alias would take past 255, gets 500.
 func TestG2NatAliasLongContact(t *testing.T) {
 	b := newNGBackend(t, false)
 	k := startCfg(t, append([]byte("#!define WITH_NAT_ALIAS\n"), kamailio.G2...), uaList, b.sock(1))
@@ -267,6 +267,22 @@ func TestG2NatAliasLongContact(t *testing.T) {
 		caller.next(t, "SIP/2.0 200")
 		if rows := k.psql("kamailio", "SELECT count(*) FROM dialog WHERE callid = '"+id+"'"); rows != "1" {
 			t.Errorf("a Contact of %d: %s rows, want 1", n, rows)
+		}
+	}
+	const inner = "@10.0.0.9:5060"
+	for _, n := range []int{225, 240} {
+		id := fmt.Sprintf("nat-long-callee-%d", n)
+		callee, caller := newRawUA(t), newUA(t, "", "")
+		callee.contact = "sip:" + strings.Repeat("c", n-len("sip:"+inner)) + inner
+		caller.send(k, inviteRequest(caller.addr, id, "callee@"+callee.addr, offer))
+		callee.reply(callee.next(t, "INVITE "), "200 OK", answerSDP)
+		if n > 225 {
+			caller.next(t, "SIP/2.0 500")
+			continue
+		}
+		caller.next(t, "SIP/2.0 200")
+		if got := k.psql("kamailio", "SELECT callee_contact FROM dialog WHERE callid = '"+id+"'"); !strings.HasPrefix(got, callee.contact+";alias=") {
+			t.Errorf("a callee's Contact of %d: the row has %q, want it with an alias", n, got)
 		}
 	}
 }
