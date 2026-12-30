@@ -142,9 +142,18 @@ case $* in
 *"auth whoami"*) echo admin ;;
 *"-o name"*) echo pod/node-x ;;
 *"logs -n dra-voip-system pod/node-x"*)
+  # The reads after M17's last look: from the second one on, the log goes on
+  # past it, or, as FAKE_M17_LOG says, fails or is of a new container.
+  if [[ -e $T/m17-looked ]]; then
+    echo >>"$T/m17-looked"
+    later=$(($(wc -l <"$T/m17-looked") > 1))
+    [[ $later == 0 || ${FAKE_M17_LOG:-} != fail ]] || { echo 'dravoip-event {"seq":1' && exit 1; }
+    [[ $later == 0 || ${FAKE_M17_LOG:-} != restart ]] || { echo 'dravoip-event {"seq":1,"realtime":1797000000000001000}' && exit; }
+  fi
   # b1 was Quarantined once before the mark.
   printf 'I1219 start\ndravoip-event {"seq":1,"kind":"block-state","data":{"block":"b1","from":"Serving","to":"Quarantined"}}\n'
   printf 'I1219 more\ndravoip-event {"seq":2}\nI1219 end\n'
+  [[ ${later:-0} == 0 ]] || echo 'dravoip-event {"seq":9,"realtime":1797000000000001000}'
   # The answer shows once the driver saw the restart.
   [[ ! -e $T/restart-seen || ${FAKE_ANSWER:-} == none ]] || echo 'dravoip-event {"seq":3,"kind":"authorize-result","data":{"claim":"uid-s1","result":"'"${FAKE_ANSWER:-AlreadyAuthorized}"'"}}'
   # Quarantined shows from the second log read after a kill.
@@ -254,7 +263,7 @@ on() {
   *"/proc/9/stat"*"kill 9") echo "holder stopped" >>"$T/calls" ;;
   # The holder is alive until it is stopped, and only by its ticks.
   *"/proc/9/stat"*)
-    if [[ $s == *"== 99 ]]"* ]] && ! grep -qx 'holder stopped' "$T/calls"; then echo true; else
+    if [[ $s == *"== 99 ]]"* ]] && ! grep -qx 'holder stopped' "$T/calls"; then echo true && : >"$T/m17-looked"; else
       echo "holder gone read" >>"$T/calls"
       echo false
     fi ;;
@@ -306,7 +315,7 @@ on() {
     else
       echo false 1797000000000000005 5000
     fi ;;
-  "date +%s%N") echo 1797000000000000000 ;;
+  "date +%s%N") [[ -n ${FAKE_NO_DATE:-} && -e $T/m17-looked ]] || echo 1797000000000000000 ;;
   # The stop of the sampling loop names the fake's PID 7: never run it.
   *"/proc/7/stat"*) ;;
   *) sh -c "${2/sudo /}" <<<"$s" ;;
@@ -971,7 +980,7 @@ rm -f "$T/killed" "$T/kubelet-restarted" "$T/ctl-deleted" "$T/ctlreads" "$T/ctl-
 # M17: the free block's port held, listening or only bound, before the
 # Relay, and relay-m17 deleted before the holder stops.
 for mode in "" bound; do
-  rm -f "$T/m17-deleted" "$T/scripts" "$T/Relay-relay-m17.json"
+  rm -f "$T/m17-deleted" "$T/m17-looked" "$T/scripts" "$T/Relay-relay-m17.json"
   drive "$T/root/test/e2e/g2/m17.sh" STAGE="$T/stage" M17_HOLD=$mode
   grep -qx "}' ${mode:-listen} 26003" "$T/scripts" || fail "m17 '$mode': no holder of port 26003: $(grep -A 1 perl "$T/scripts" | tail -n 2)"
   jq -e --arg m "${mode:-listen}" '.pid == 9 and .startTicks == 99 and .mode == $m and .port == 26003 and .block == "b2"' "$T/out/holder.json" >/dev/null ||
@@ -983,11 +992,25 @@ for mode in "" bound; do
     fail "m17 '$mode': the holder was not read alive by its ticks before it stopped"
   fi
   for f in holder.log ss-before.txt mark.json events-relay-m17.json relay-m17.json claim-relay-m17.json holder-alive.txt node-end.log \
-    port-free.txt watch-pods-voip-ns1.json watch-pods-voip-ns1.whole; do
+    window.json port-free.txt watch-pods-voip-ns1.json watch-pods-voip-ns1.whole; do
     [[ -e $T/out/$f ]] || fail "m17 '$mode': no $f"
   done
+  jq -e '.end == 1797000000000000000' "$T/out/window.json" >/dev/null || fail "m17 '$mode': window.json: $(cat "$T/out/window.json")"
+  grep -q '"seq":9,' "$T/out/node-end.log" || fail "m17 '$mode': the record ends before the last look: $(cat "$T/out/node-end.log")"
 done
-rm -f "$T/m17-deleted"
+# The first read stays when no later one is good, and a look without its time
+# does not stop the driver.
+for how in fail restart; do
+  rm -f "$T/m17-deleted" "$T/m17-looked"
+  drive "$T/root/test/e2e/g2/m17.sh" STAGE="$T/stage" FAKE_M17_LOG=$how
+  if ! grep -qx 'dravoip-event {"seq":2}' "$T/out/node-end.log" || [[ -e $T/out/node-end.log.part ]]; then
+    fail "m17, the later reads $how: $(ls "$T/out"): $(cat "$T/out/node-end.log")"
+  fi
+done
+rm -f "$T/m17-deleted" "$T/m17-looked"
+drive "$T/root/test/e2e/g2/m17.sh" STAGE="$T/stage" FAKE_NO_DATE=1
+[[ -s $T/out/node-end.log && ! -s $T/out/window.json ]] || fail "m17 without the node's time: $(ls -s "$T/out")"
+rm -f "$T/m17-deleted" "$T/m17-looked"
 # On kind the chart starts no relay again on a deadline; with no free
 # block the driver stops before the holder.
 rm -rf "$T/out" "$T/calls" && mkdir "$T/out"

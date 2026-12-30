@@ -39,6 +39,7 @@ import (
 // alive or not as Alive. Pods are the versions of relay-m17's Pods a
 // watch saw, without a break if Whole, Events the Pod's events, Claim its claim, and Record
 // dra-voip-node's record from Mark, with why it may lack events in Unread.
+// Looked is when the driver last looked at the Pod, by the node's clock.
 type Held struct {
 	Holder [2]Process
 	Alive  [2]bool
@@ -52,6 +53,9 @@ type Held struct {
 	Record []events.Event
 	Unread error
 	Mark   events.Event
+	Looked time.Time
+	// LookedErr is why Looked is not known.
+	LookedErr error
 }
 
 // HeldSetup judges kind, such as m17-precondition: the same holder was alive from
@@ -116,7 +120,8 @@ func NotReady(kind string, h Held) g1.Observation {
 // SamePort judges kind, such as m17-same-port: the claim kept the held block, no
 // Prepare of it worked, and AuthorizeStart never ran for it, so the
 // relay moved to no other port. A claim without one block, or a record
-// with a gap, voids it.
+// with a gap or that ends before the driver's last look at the Pod, voids it.
+// So does a look without its time.
 func SamePort(kind string, h Held) g1.Observation {
 	var fails, voids []string
 	_, block := claimDevice(h.Claim)
@@ -132,6 +137,11 @@ func SamePort(kind string, h Held) g1.Observation {
 	}
 	if _, ok := g1.Since(h.Record, h.Mark); !ok {
 		voids = append(voids, fmt.Sprintf("dra-voip-node's record has a gap or is not the one of event %d", h.Mark.Seq))
+	}
+	if h.LookedErr != nil {
+		voids = append(voids, "the driver's last look at relay-m17: "+h.LookedErr.Error())
+	} else if end := lastEvent(h.Record); end.Before(h.Looked) {
+		voids = append(voids, fmt.Sprintf("dra-voip-node's record ends at %s, before the driver's last look at relay-m17 at %s", end, h.Looked))
 	}
 	if h.Unread != nil {
 		voids = append(voids, "node-end.log was not read whole: "+h.Unread.Error())
@@ -208,6 +218,7 @@ func readHeld(dir string) (Held, error) {
 	// The end's check holds only for the PID with the start ticks.
 	h.Holder = [2]Process{holder.Process, holder.Process}
 	h.Alive = [2]bool{true, strings.TrimSpace(string(alive)) == "true"}
+	h.Looked, h.LookedErr = ReadWindowEnd(dir)
 	h.HeldAt, h.Port, h.Block, h.Events = time.Unix(0, holder.At), holder.Port, holder.Block, evs.Items
 	pods, err := g1.Watched[corev1.Pod](filepath.Join(dir, "watch-pods-voip-ns1.json"))
 	if err != nil {

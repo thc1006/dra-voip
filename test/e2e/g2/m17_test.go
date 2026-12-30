@@ -44,7 +44,7 @@ func heldRun() Held {
 	holder := Process{PID: 70, Ticks: 700, Comm: "perl"}
 	return Held{Holder: [2]Process{holder, holder}, Alive: [2]bool{true, true}, HeldAt: time.Unix(10, 0), Port: 20001, Block: "b1",
 		Pods: []corev1.Pod{pending, pending}, Whole: true, Events: []corev1.Event{{Reason: "FailedPrepareDynamicResources"}},
-		Claim: secondStart().Claim, Record: r, Mark: r[0]}
+		Claim: secondStart().Claim, Record: r, Mark: r[0], Looked: time.Unix(0, 1)}
 }
 
 func TestHeld(t *testing.T) {
@@ -72,6 +72,8 @@ func TestHeld(t *testing.T) {
 			add(h, "prepare-result", `{"claim":"c1","error":"relayBackend of b1: socket 127.0.0.1:20003 is bound"}`)
 		}, "holds", "void", "holds", "holds"},
 		{"record with a gap", func(h *Held) { h.Record = h.Record[1:] }, "holds", "holds", "holds", "void"},
+		{"record ends before the last look", func(h *Held) { h.Looked = time.Unix(0, 3) }, "holds", "holds", "holds", "void"},
+		{"record ends at the last look", func(h *Held) { h.Looked = time.Unix(0, 2) }, "holds", "holds", "holds", "holds"},
 		{"claim on another block", func(h *Held) { h.Claim.Status.Allocation.Devices.Results[0].Device = "b0" }, "holds", "holds", "holds", "fail"},
 		{"Pod Ready", func(h *Held) { h.Pods[1].Status.Conditions[0].Status = corev1.ConditionTrue }, "holds", "holds", "fail", "holds"},
 		{"ready to start containers", func(h *Held) {
@@ -129,6 +131,7 @@ func heldFiles(t *testing.T, h Held) map[string]any {
 		"holder.json": map[string]any{"pid": h.Holder[0].PID, "startTicks": h.Holder[0].Ticks, "comm": "perl", "mode": "listen",
 			"port": h.Port, "block": h.Block, "at": h.HeldAt.UnixNano()},
 		"claim-relay-m17.json": h.Claim, "mark.json": h.Mark, "node-end.log": log,
+		"window.json":              map[string]int64{"end": h.Looked.UnixNano()},
 		"watch-pods-voip-ns1.json": watchFile(t, append([]corev1.Pod{other}, h.Pods...))}
 	if h.Whole {
 		files["watch-pods-voip-ns1.whole"] = ""
@@ -169,6 +172,8 @@ func TestM17(t *testing.T) {
 		{"no Prepare", func(h *Held) { h.Record = h.Record[:1] }, "INVALID"},
 		{"a broken event after the refusal", func(h *Held) { h.Unread = errors.ErrUnsupported }, "INVALID"},
 		{"a broken event after a Prepare that worked", func(h *Held) { worked(h); h.Unread = errors.ErrUnsupported }, "FAIL"},
+		{"record ends before the last look", func(h *Held) { h.Looked = time.Unix(0, 3) }, "INVALID"},
+		{"Prepare worked, record ends before the last look", func(h *Held) { worked(h); h.Looked = time.Unix(0, 3) }, "FAIL"},
 		{"Prepare worked, holder gone", func(h *Held) { worked(h); gone(h) }, "INVALID"},
 		{"claim on another block", moved, "FAIL"},
 		{"claim on another block, holder gone", func(h *Held) { moved(h); gone(h) }, "FAIL"},
@@ -182,6 +187,39 @@ func TestM17(t *testing.T) {
 		r := g1.VariantRun{Observations: obs}
 		if r.Judge(); string(r.Verdict.Value) != tc.want {
 			t.Errorf("%s: verdict %s %q, want %s", tc.name, r.Verdict.Value, r.Verdict.Reasons, tc.want)
+		}
+	}
+}
+
+// Without the time of the driver's last look, m17-same-port is void, and
+// what the other files show still fails the run.
+func TestM17NoWindow(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*Held)
+		want   string
+	}{
+		{"as it should", func(*Held) {}, "INVALID"},
+		{"Ready", func(h *Held) { h.Pods[1].Status.Conditions[0].Status = corev1.ConditionTrue }, "FAIL"},
+		{"Prepare worked", func(h *Held) {
+			h.Record = append(h.Record, events.Event{Seq: 3, Kind: "prepare-result", Data: json.RawMessage(`{"claim":"c1","cdiID":"dra.voip/relay=c1"}`)})
+		}, "FAIL"},
+	} {
+		for _, window := range []any{nil, "", `{"end": 17`, "{}"} {
+			h := heldRun()
+			tc.change(&h)
+			files := heldFiles(t, h)
+			if files["window.json"] = window; window == nil {
+				delete(files, "window.json")
+			}
+			obs, err := M17(writeFiles(t, files))
+			if err != nil {
+				t.Fatalf("%s, window.json %v: M17() = %v", tc.name, window, err)
+			}
+			r := g1.VariantRun{Observations: obs}
+			if r.Judge(); string(r.Verdict.Value) != tc.want || !strings.Contains(fmt.Sprint(obs), "last look at relay-m17: ") {
+				t.Errorf("%s, window.json %v: verdict %s of %v, want %s and why the look has no time", tc.name, window, r.Verdict.Value, obs, tc.want)
+			}
 		}
 	}
 }
