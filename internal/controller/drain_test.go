@@ -1367,6 +1367,55 @@ func TestDrainNotOwned(t *testing.T) {
 	}
 }
 
+// A candidate set belongs to the relay of its block's owner. The drain of a
+// RelayEpoch on another node with the same claim and epoch does not wait
+// for it, and changes neither the set nor the owner's RelayEpoch. It waits
+// when the owner's has another claim.
+func TestDrainSetOfOwner(t *testing.T) {
+	for _, c := range []struct{ asked, force bool }{{false, false}, {false, true}, {true, false}, {true, true}} {
+		d, reqs, epochs, sets := newDrainer("Registrable", func(s *v1alpha1.SetAuthoritySpec) {
+			*s = registered(5, 5)
+			s.Candidate = true
+		})
+		onNode(epochs, v1alpha1.RelayNodeStatus{Phase: "Registrable"})
+		if c.asked {
+			epochs.items[0].Spec.Drain = v1alpha1.Drain{Requested: true, Deadline: "2999-12-14T20:00:00Z"}
+		}
+		sets.sets["set-7"].Status = v1alpha1.SetAuthorityStatus{Term: 5, Revision: 5, ReadBack: "Matched"}
+		node := workerA(corev1.ConditionTrue)
+		node.Name = "worker-b"
+		d.Nodes = fake.NewClientset(node).CoreV1()
+		reqs.items[0].Spec.Target, reqs.items[0].Spec.Force = v1alpha1.DrainTarget{Node: "worker-b"}, c.force
+		d.sync(t.Context(), 5)
+		if got := epochs.items[0].Spec.Drain; !got.Requested || got.Force != c.force {
+			t.Errorf("%+v: spec.drain %+v after one pass, want asked and force %v", c, got, c.force)
+		}
+		if !meta.IsStatusConditionTrue(reqs.items[0].Status.Conditions, condDraining) || drained(epochs) != "re-0" || len(sets.writes) != 0 {
+			t.Errorf("%+v: conditions %q, asked to drain %q, set writes %+v; want Draining, only re-0 and none", c, conditions(reqs), drained(epochs), sets.writes)
+		}
+		// The owner's relay has another claim, so the set is not its.
+		epochs.items[0].Spec.Drain = v1alpha1.Drain{Requested: c.asked, Deadline: "2999-12-14T20:00:00Z"}
+		epochs.items[1].Spec.ClaimUID = "claim-2"
+		d.sync(t.Context(), 5)
+		if got := epochs.items[0].Spec.Drain; got.Requested != c.asked || got.Force || len(sets.writes) != 0 {
+			t.Errorf("%+v, the owner's of another claim: spec.drain %+v, set writes %+v; want no change", c, got, sets.writes)
+		}
+	}
+
+	// Without a request, the drained mark is the owner's relay's.
+	d, reqs, epochs, sets := newDrainer("Draining", func(s *v1alpha1.SetAuthoritySpec) {
+		*s = registered(5, 5)
+		s.Drained = true
+	})
+	reqs.items = nil
+	onNode(epochs, v1alpha1.RelayNodeStatus{Phase: "Draining"})
+	sets.sets["set-7"].Status = v1alpha1.SetAuthorityStatus{Term: 5, Revision: 5, ReadBack: "Matched"}
+	d.sync(t.Context(), 5)
+	if got := drained(epochs); got != "re-1" {
+		t.Errorf("no request: asked to drain %q, want only re-1", got)
+	}
+}
+
 // While the EndpointOwnerships cannot be listed, no drain goes on.
 func TestDrainOwnersUnread(t *testing.T) {
 	d, reqs, epochs, sets := newDrainer("Registrable", func(s *v1alpha1.SetAuthoritySpec) { *s = registered(5, 4) })

@@ -107,8 +107,9 @@ type Drainer struct {
 	failed map[string]string
 	// The Pods of ended epochs that are deleted or gone.
 	cleared map[nodePod]bool
-	// The EndpointOwnerships of this pass.
+	// The EndpointOwnerships and RelayEpochs of this pass.
 	records []v1alpha1.EndpointOwnership
+	epochs  []v1alpha1.RelayEpoch
 	// When this process wrote the spec.drain of each RelayEpoch, by name.
 	asked map[string]time.Time
 	// The RelayEpochs, by name, seen past their drain deadline.
@@ -152,7 +153,7 @@ func (d *Drainer) sync(ctx context.Context, term int64) {
 		d.Log.Warn("EndpointOwnerships not listed", "err", err)
 		return
 	}
-	d.records = records.Items
+	d.records, d.epochs = records.Items, epochs.Items
 	failed := map[string]string{}
 	// The relay Pods and the nodes that an open request names.
 	named, nodes := map[nodePod]bool{}, map[string]bool{}
@@ -198,7 +199,7 @@ func (d *Drainer) sync(ctx context.Context, term int64) {
 		// Without a request, a drain shows in spec.drain or in a set
 		// marked drained for the epoch.
 		if named[nodePod{re.Spec.Node, re.Spec.PodUID}] || nodes[re.Spec.Node] || !retired(d.records, re) && !slices.ContainsFunc(sets.Items, func(sa v1alpha1.SetAuthority) bool {
-			return (sa.Spec.Drained || sa.Spec.Candidate && re.Spec.Drain.Requested) && sa.Spec.ClaimUID == re.Spec.ClaimUID && sa.Spec.Epoch == re.Spec.Epoch
+			return (sa.Spec.Drained || sa.Spec.Candidate && re.Spec.Drain.Requested) && d.setOf(&sa, re)
 		}) {
 			continue
 		}
@@ -504,7 +505,7 @@ func (d *Drainer) drainEpoch(ctx context.Context, term int64, rd *v1alpha1.Relay
 		return false, err
 	}
 	changed := false
-	same := sa.Spec.ClaimUID == re.Spec.ClaimUID && sa.Spec.Epoch == re.Spec.Epoch
+	same := d.setOf(sa, re)
 	switch s, st := sa.Spec, sa.Status; {
 	// The newer leader carries out the drain, and writes the set.
 	case s.Term > term:
@@ -547,6 +548,17 @@ func (d *Drainer) drainEpoch(ctx context.Context, term int64, rd *v1alpha1.Relay
 	}
 	drains, err := d.askDrain(ctx, re, force, set)
 	return drains || changed, err
+}
+
+// setOf reports whether sa holds the claim and epoch of re. When the
+// RelayEpoch of the block's owner has the same ones, sa is that one's.
+func (d *Drainer) setOf(sa *v1alpha1.SetAuthority, re *v1alpha1.RelayEpoch) bool {
+	holds := func(o *v1alpha1.RelayEpoch) bool {
+		return o.Spec.SetID == sa.Spec.SetID && o.Spec.ClaimUID == sa.Spec.ClaimUID && o.Spec.Epoch == sa.Spec.Epoch
+	}
+	return holds(re) && (kube.EpochOwned(d.records, re) == nil || !slices.ContainsFunc(d.epochs, func(o v1alpha1.RelayEpoch) bool {
+		return holds(&o) && kube.EpochOwned(d.records, &o) == nil
+	}))
 }
 
 // retired reports whether re is of a block that its node owns and that
@@ -668,7 +680,7 @@ func (d *Drainer) outOfCandidates(ctx context.Context, term int64, re *v1alpha1.
 		return false, err
 	}
 	s := &sa.Spec
-	if !s.Candidate || s.ClaimUID != re.Spec.ClaimUID || s.Epoch != re.Spec.Epoch {
+	if !s.Candidate || !d.setOf(sa, re) {
 		return true, nil
 	}
 	// The set is the newer leader's to write.
