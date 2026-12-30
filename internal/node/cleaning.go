@@ -56,16 +56,29 @@ func (n *Node) watch(block string, epoch ids.EpochID, id proc.Identity) {
 }
 
 // WatchEpochs retires the epoch of each relay that has ended (design
-// L284 to L286).
+// L284 to L286), and kills one that runs while its block is Quarantined: an
+// earlier process may have ended before it did.
 func (n *Node) WatchEpochs(ctx context.Context) error {
 	n.mu.Lock()
 	relays := maps.Clone(n.relays)
 	n.mu.Unlock()
-	var errs []error
+	quarantined := map[ids.EpochID]bool{}
+	err := n.Ledger.view(func(tx *ledgerTx) error {
+		blocks, err := tx.tx.Blocks(n.Record)
+		for _, b := range blocks {
+			quarantined[b.Epoch] = b.State == "Quarantined"
+		}
+		return err
+	})
+	errs := []error{err}
 	for epoch, id := range relays {
 		alive, err := n.Alive(id)
-		if err == nil && !alive {
+		switch {
+		case err != nil:
+		case !alive:
 			err = n.relayEnded(ctx, epoch)
+		case quarantined[epoch]:
+			err = n.killRelay(epoch)
 		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("relay of epoch %v: %w", epoch, err))

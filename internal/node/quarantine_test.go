@@ -447,6 +447,23 @@ func TestQuarantineKillsRelay(t *testing.T) {
 	}
 }
 
+// A round kills the relay of a Quarantined block that an earlier process
+// did not get to kill.
+func TestRoundKillsRelayOfQuarantined(t *testing.T) {
+	tn, relay := startedRelay(t)
+	err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+		return tx.ChangeBlock(testRecord, testBlock, func(b *state.BlockRecord) error { b.State = "Quarantined"; return nil })
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tn.relays = nil // as in a new process
+	if err := errors.Join(tn.rewatch(t.Context()), tn.WatchEpochs(t.Context())); err != nil {
+		t.Errorf("start: %v", err)
+	}
+	checkKilled(t, relay)
+}
+
 // A quarantine kills the relay whatever its commit returns, unless the
 // block is in another state by then.
 func TestQuarantineKillsWhateverCommit(t *testing.T) {
