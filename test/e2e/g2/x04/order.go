@@ -28,18 +28,20 @@ import (
 
 // Handover is what worker-a's dra-voip-node recorded of a handover of
 // Block from the relay of claim Old to that of claim New, in each of its
-// processes of one boot. Unread says why Record may lack a process. When
-// Waits is set, New must still wait for the quarantined Block at Until,
-// and Holes says why New may not be the relay that waits.
+// processes of one boot. Unread says why Record may lack a process, or
+// that Old or its epoch is not known. When Waits is set, New must still
+// wait for the quarantined Block at Until, and Holes says why New may not
+// be the relay that waits.
 type Handover struct {
-	Record []events.Event `json:"-"`
-	Unread string         `json:"-"`
-	Block  string         `json:"block"`
-	Old    string         `json:"old"`
-	New    string         `json:"new"`
-	Waits  bool           `json:"-"`
-	Until  time.Time      `json:"-"`
-	Holes  []string       `json:"-"`
+	Record   []events.Event `json:"-"`
+	Unread   string         `json:"-"`
+	Block    string         `json:"block"`
+	Old      string         `json:"old"`
+	OldEpoch string         `json:"oldEpoch"`
+	New      string         `json:"new"`
+	Waits    bool           `json:"-"`
+	Until    time.Time      `json:"-"`
+	Holes    []string       `json:"-"`
 }
 
 // turnOf returns the events of record after holder's last successful

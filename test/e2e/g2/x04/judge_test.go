@@ -111,6 +111,8 @@ func TestJudgeX04(t *testing.T) {
 		"a claim that is not relay-c's": {"watch-resourceclaims.json": claimOf("c", "relay-b")},
 		"another claim of relay-c":      {"watch-resourceclaims.json": claimOf("u-c", "relay-c")},
 		"no claim in handover.json":     {"handover.json": `{"block": "b-1"}`},
+		"no claim of A":                 {"handover.json": `{"block": "b-1", "new": "c", "oldEpoch": "` + epochA + `"}`},
+		"no epoch of A":                 {"handover.json": `{"block": "b-1", "new": "c", "old": "` + claimA + `"}`},
 		"an empty node log":             {"node-worker-a-node-1.log": ""},
 	} {
 		dir := t.TempDir()
@@ -201,6 +203,14 @@ func TestJudgeX04Stopped(t *testing.T) {
 	labfake.WriteFiles(t, map[string]string{filepath.Join(noC, "handover.json"): `{"block": "b-1", "new": "c"}`})
 	if obs, err := JudgeX04(noC, "main"); err != nil || !first(obs[1], "x04-order", "fail ") {
 		t.Errorf("JudgeX04() of a C prepared early, without call c's Call-ID = %+v, %v; want x04-order to fail", obs, err)
+	}
+	// The driver stopped before relay C had a claim.
+	for want, to := range map[string]string{"fail b-1 went from Cooling to Prepared": "Prepared", "void handover.json names no block or claim": "Available"} {
+		dir := isolationRun(t, []events.Event{event(1, 90, "block-state", `{"block": "b-1", "from": "Cooling", "to": "`+to+`"}`)}, nil)
+		labfake.WriteFiles(t, map[string]string{filepath.Join(dir, "handover.json"): `{"block": "b-1"}`})
+		if obs, err := JudgeX04(dir, "main"); err != nil || !first(obs[1], "x04-order", want) {
+			t.Errorf("JudgeX04() without C's claim, Cooling to %s = %+v, %v; want %q", to, obs, err, want)
+		}
 	}
 	// Without two blocks, what the driver missed does not fail the run.
 	for want, rec := range map[string][]events.Event{"FAIL": quarantine, "INVALID": nil} {

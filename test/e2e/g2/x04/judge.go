@@ -56,11 +56,14 @@ func JudgeX04(dir, variant string) ([]g1.Observation, error) {
 	}
 	add("x04-order", func() (g1.Observation, error) {
 		h, _, err := readHandover(dir)
+		if err != nil {
+			return unnamedOrder(dir, h, err), nil
+		}
 		if variant == "stale-sender" {
 			h.Waits = true
 			h.Until, h.Holes = waits(dir, h.New)
 		}
-		return Order(h), err
+		return Order(h), nil
 	})
 	add("x04-records", func() (g1.Observation, error) { return Records(dir, variant) })
 	add("x04-route", func() (g1.Observation, error) { return Route(dir) })
@@ -106,8 +109,19 @@ func waits(dir, claim string) (until time.Time, holes []string) {
 	return until, holes
 }
 
+// unnamedOrder is x04-order of a handover that lacks a name, as err says:
+// a grant of the block from a state other than Available still fails it.
+func unnamedOrder(dir string, h Handover, err error) g1.Observation {
+	return g1.NewObservation("x04-order", badGrants(h.Record, h.Block), []string{g0a.MaskText(dir, err.Error())})
+}
+
+// errNoA voids what needs relay A's names.
+var errNoA = errors.New("handover.json names no claim or epoch of A")
+
 // readHandover reads the handover that dir's handover.json names, with
 // worker-a's event record, and the new relay's call, or "" if it has none.
+// Beside an error for a missing name of the block or the new relay it
+// returns the rest; one of the old relay is in the handover's Unread.
 func readHandover(dir string) (Handover, string, error) {
 	b, err := os.ReadFile(filepath.Join(dir, "handover.json"))
 	if err != nil {
@@ -120,11 +134,15 @@ func readHandover(dir string) (Handover, string, error) {
 	if err := json.Unmarshal(b, &h); err != nil {
 		return Handover{}, "", fmt.Errorf("handover.json: %w", err)
 	}
-	if h.Block == "" || h.New == "" {
-		return Handover{}, "", fmt.Errorf("handover.json names no block or claim: %s", b)
+	h.Record, err = workerRecord(dir)
+	if h.Old == "" || h.OldEpoch == "" {
+		err = errors.Join(err, errNoA)
 	}
-	if h.Record, err = workerRecord(dir); err != nil {
+	if err != nil {
 		h.Unread = g0a.MaskText(dir, err.Error())
+	}
+	if h.Block == "" || h.New == "" {
+		return h.Handover, h.Call, fmt.Errorf("handover.json names no block or claim: %s", b)
 	}
 	return h.Handover, h.Call, nil
 }
