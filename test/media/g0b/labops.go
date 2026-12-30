@@ -270,11 +270,20 @@ const (
 	ownTopologyFile = "run-topology.json"
 )
 
-// chosenTopology is t with the caller of each of calls in the set of the
-// relay that Kamailio sent the call's offer to, as the bridge capture in
-// dir shows; it writes it to dir's topologyFile. A caller behind the lab's
-// NAT is looked for at its address inside, and stays outside in t.
+// chosenTopology is pickedTopology, which it writes to dir's topologyFile.
 func chosenTopology(dir string, t topology.Topology, calls ...g0a.Call) (topology.Topology, error) {
+	t, err := pickedTopology(dir, t, calls...)
+	if err != nil {
+		return t, err
+	}
+	return t, lab.WriteRecord(filepath.Join(dir, topologyFile), t)
+}
+
+// pickedTopology is t with the caller of each of calls in the set of the
+// relay that Kamailio sent the call's offer to, as the bridge capture in
+// dir shows. A caller behind the lab's NAT is looked for at its address
+// inside, and stays outside in t.
+func pickedTopology(dir string, t topology.Topology, calls ...g0a.Call) (topology.Topology, error) {
 	seen, err := g0a.ReadNATCall(dir, t, calls[0].Caller)
 	if err != nil {
 		return t, err
@@ -287,7 +296,7 @@ func chosenTopology(dir string, t topology.Topology, calls ...g0a.Call) (topolog
 		}
 		t.Sets[c.Caller] = r.SetID
 	}
-	return t, lab.WriteRecord(filepath.Join(dir, topologyFile), t)
+	return t, nil
 }
 
 // g2ControlTerm is the chart's default ControlTerm, g2Cfg where the
