@@ -20,12 +20,14 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -39,7 +41,9 @@ import (
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/runjson"
+	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
 // at is second s of F01's test run.
@@ -97,17 +101,22 @@ func TestF01Calls(t *testing.T) {
 	}{
 		{name: "setup", judge: F01Precondition, change: func(*Killed) {}, want: "holds"},
 		{name: "no marks", judge: F01Precondition, change: func(k *Killed) { k.Marks = nil }, want: "void"},
-		{name: "two RTPengines", judge: F01Precondition, change: func(k *Killed) { k.RTPengines = 2 }, want: "void"},
-		{name: "relay-2 answered after the kill", judge: F01Precondition, change: func(k *Killed) { k.Calls.NGRequests[1].At = at(21) }, want: "void"},
-		{name: "a delete before the kill ended", judge: F01Precondition, change: func(k *Killed) { k.Calls.NGRequests[3].At = at(20.05) }, want: "void"},
-		{name: "no media to ua-b before the kill", judge: F01Precondition, change: func(k *Killed) { k.UDPs = k.UDPs[2:] }, want: "void"},
-		{name: "capture dropped packets", judge: F01Precondition, change: func(k *Killed) { k.Calls.Smoke[0].OK = false }, want: "void"},
-		{name: "no smoke check", judge: F01Precondition, change: func(k *Killed) { k.Calls.Smoke = nil }, want: "void"},
-		{name: "a check not judged", judge: F01Precondition, change: func(k *Killed) {
-			k.Calls.Smoke = append(k.Calls.Smoke, runjson.SmokeCheck{Name: "ua-c tone", Error: "not judged"})
-		}, want: "void"},
+		{name: "no RTPengine", judge: F01Precondition, change: func(k *Killed) { k.RTPengines = 0 }, want: "void"},
+		{name: "two RTPengines, no media and no smoke check", judge: F01Precondition, change: func(k *Killed) { k.RTPengines, k.UDPs, k.Calls.Smoke = 2, nil, nil }, want: "holds"},
+		{name: "kill inside the calls", judge: KillInCalls, change: func(*Killed) {}, want: "holds"},
+		{name: "relay-2 answered after the kill", judge: KillInCalls, change: func(k *Killed) { k.Calls.NGRequests[1].At = at(21) }, want: "void"},
+		{name: "a delete before the kill ended", judge: KillInCalls, change: func(k *Killed) { k.Calls.NGRequests[3].At = at(20.05) }, want: "void"},
+		{name: "one RTPengine", judge: OneRTPengine, change: func(*Killed) {}, want: "holds"},
+		{name: "two RTPengines", judge: OneRTPengine, change: func(k *Killed) { k.RTPengines = 2 }, want: "fail"},
+		{name: "no RTPengine listed", judge: OneRTPengine, change: func(k *Killed) { k.RTPengines = 0 }, want: "void"},
 		{name: "media stopped", judge: MediaStopped, change: func(*Killed) {}, want: "holds"},
 		{name: "media went on", judge: MediaStopped, change: func(k *Killed) { k.UDPs = append(k.UDPs, fromRelay("ua-b", 20.7)) }, want: "fail"},
+		{name: "media went on, capture check failed", judge: MediaStopped, change: func(k *Killed) {
+			k.UDPs, k.Calls.Smoke[0].OK = append(k.UDPs, fromRelay("ua-b", 20.7)), false
+		}, want: "fail"},
+		{name: "no media to ua-b before the kill", judge: MediaStopped, change: func(k *Killed) { k.UDPs = k.UDPs[2:] }, want: "void"},
+		{name: "capture check failed", judge: MediaStopped, change: func(k *Killed) { k.Calls.Smoke[0].OK = false }, want: "void"},
+		{name: "no smoke check", judge: MediaStopped, change: func(k *Killed) { k.Calls.Smoke = nil }, want: "void"},
 		{name: "other call", judge: OtherCall, change: func(*Killed) {}, want: "holds"},
 		{name: "other call lost a packet", judge: OtherCall, change: func(k *Killed) { k.Calls.Directions[3].Loss.EndToEnd.Lost = 1 }, want: "fail"},
 		{name: "other call lost a packet, bridge capture not ready", judge: OtherCall, change: func(k *Killed) {
@@ -153,12 +162,33 @@ func TestF01Calls(t *testing.T) {
 		{name: "ua-c's call's Kamailio log not read", judge: OtherCall, change: func(k *Killed) {
 			k.Calls.Smoke = append(k.Calls.Smoke, runjson.SmokeCheck{Name: "ua-c's call kamailio log", Error: "open out/logs/dravoip-g0a-kamailio.log: no such file or directory"})
 		}, want: "void"},
+		{name: "relay-b's block moved, capture check failed", judge: OtherCall, change: func(k *Killed) {
+			k.Calls.Smoke[0].OK = false
+			k.Record = append(k.Record, state("b2", 21, "Starting", "Cleaning"))
+		}, want: "fail"},
+		{name: "other call lost a packet, capture check failed", judge: OtherCall, change: func(k *Killed) {
+			k.Calls.Smoke[0].OK, k.Calls.Smoke[2].OK, k.Calls.Directions[3].Loss.EndToEnd.Lost = false, false, 1
+		}, want: "void"},
+		{name: "ua-c heard the first call, capture check failed", judge: OtherCall, change: func(k *Killed) {
+			k.Calls.Smoke[0].OK = false
+			k.Calls.Smoke = append(k.Calls.Smoke, runjson.SmokeCheck{Name: "ua-c crosstalk"})
+		}, want: "fail"},
+		{name: "ua-c's recording is empty", judge: OtherCall, change: func(k *Killed) {
+			k.Calls.Smoke = append(k.Calls.Smoke, runjson.SmokeCheck{Name: "ua-c recording"}, runjson.SmokeCheck{Name: "ua-c tone"}, runjson.SmokeCheck{Name: "ua-c crosstalk"})
+		}, want: "void"},
+		{name: "ua-c's recording is empty, ua-d heard the first call", judge: OtherCall, change: func(k *Killed) {
+			k.Calls.Smoke = append(k.Calls.Smoke, runjson.SmokeCheck{Name: "ua-c recording"}, runjson.SmokeCheck{Name: "ua-d crosstalk"})
+		}, want: "fail"},
+		{name: "ua-c has no tone, run failed", judge: OtherCall, change: func(k *Killed) {
+			k.Calls.Smoke = append(k.Calls.Smoke, runjson.SmokeCheck{Name: "run"}, runjson.SmokeCheck{Name: "ua-c tone"})
+		}, want: "void"},
+		{name: "no smoke check of the other call", judge: OtherCall, change: func(k *Killed) { k.Calls.Smoke = nil }, want: "void"},
 		{name: "ua-c's recording failed", judge: OtherCall, change: func(k *Killed) {
 			k.Calls.Smoke = append(k.Calls.Smoke, runjson.SmokeCheck{Name: "ua-c recording", OK: false})
 		}, want: "void"},
 		{name: "ua-c's check not judged", judge: OtherCall, change: func(k *Killed) {
 			k.Calls.Smoke = append(k.Calls.Smoke, runjson.SmokeCheck{Name: "ua-c tone", Error: "not judged"})
-		}, want: "holds"},
+		}, want: "void"},
 		{name: "other call not estimated", judge: OtherCall, change: func(k *Killed) { k.Calls.Directions[2].Loss.EndToEnd.Denominator = 0 }, want: "void"},
 		{name: "other call missing", judge: OtherCall, change: func(k *Killed) { k.Calls.Directions = k.Calls.Directions[:2] }, want: "void"},
 	}
@@ -170,6 +200,65 @@ func TestF01Calls(t *testing.T) {
 				t.Errorf("%s = %s %q, want %s", got.Kind, got.Result, got.Reasons, tt.want)
 			}
 		})
+	}
+}
+
+// TestF01CutCapture has a failed check of ua-c's call beside a failed
+// capture check: a wrong packet that was captured fails the run.
+func TestF01CutCapture(t *testing.T) {
+	c, d, r2, r1 := netip.MustParseAddr("10.0.0.4"), netip.MustParseAddr("10.0.0.5"), netip.MustParseAddr("10.0.0.9"), netip.MustParseAddr("10.0.0.8")
+	top := topology.Topology{SIPPort: 5060, Sets: map[string]int{"ua-c": 2},
+		UAs: []topology.UA{{Host: topology.Host{Name: "ua-c", IP: c}, Tone: 2}, {Host: topology.Host{Name: "ua-d", IP: d}, Tone: 3}},
+		Relays: []topology.Relay{{Host: topology.Host{Name: "relay-1", IP: r1}, SetID: 1, MediaMin: 20000, MediaMax: 20099},
+			{Host: topology.Host{Name: "relay-2", IP: r2}, SetID: 2, MediaMin: 20000, MediaMax: 20099}}}
+	udps := []capture.UDP{{Src: netip.AddrPortFrom(c, 4000), Dst: netip.AddrPortFrom(d, 4000)}, {Src: netip.AddrPortFrom(c, 4000), Dst: netip.AddrPortFrom(r1, 20000)}}
+	tests := []struct {
+		check, err string
+		want       runjson.JudgmentResult
+	}{
+		{"rtp relay-2 to ua-c", "2 SSRCs on UDP a to b", "fail"},
+		{"rtp ua-c to relay-2", "3 packets on UDP a to b with payload type 8, want 0 (PCMU)", "fail"},
+		{"rtp ua-c to relay-2", "3 packets on UDP a to b with no payload", "fail"},
+		{"rtp ua-c to relay-2", "the SDP named a, not a media port of relay-2", "fail"},
+		{"sip offer to callee", "INVITE from a to b has c=10.0.0.8, want relay-2's 10.0.0.9", "fail"},
+		{"sip offer to callee", "INVITE from a to b has port 9, outside 20000 to 20099", "fail"},
+		{"sip offer from caller", "INVITE from a to b names 10.0.0.8:4000, want ua-c's 10.0.0.4:4000", "fail"},
+		{"sip caller user", `the INVITE's From user is "ua-a", want "ua-c"`, "fail"},
+		{"sip answer from callee", `200 from a to b: no SDP: Content-Type is "text/plain"`, "fail"},
+		{"sip answer from callee", "200 from a to b: no audio stream in the SDP", "fail"},
+		{"sip no failure response", "the caller got 503 to its INVITE", "fail"},
+		{"sip one invite transaction", "out of scope: another INVITE transaction, CSeq 2, from a to b", "fail"},
+		{"sip no stray message", "CSeq 1 INVITE from a to b is on no hop of the call", "fail"},
+		{"ng offer", "2 offers to relay-2, want 1", "fail"},
+		{"ng other relays", "commands to other relays: offer to a", "fail"},
+		{"ng offer", "0 offers to relay-2, want 1", "void"},
+		{"sip no failure response", "no INVITE from a to b", "void"},
+		{"rtp ua-c to relay-2", "no RTP on UDP a to b", "void"},
+		{"rtp no direct path", "not judged", "void"},
+		{"rtp no direct path", "capture not read: EOF", "void"},
+		{"kamailio log", "kamailio logged G0-FAIL ci=c", "fail"},
+		{"kamailio log", "the kamailio log has no G0-READY", "void"},
+	}
+	for _, ch := range g0a.CheckRTP(udps, capture.Stats{}, top, g0a.Call{Caller: "ua-c", Callee: "ua-d", Duration: 30 * time.Second}, g0a.Legs{}) {
+		if ch.Name == "rtp no direct path" || ch.Name == "rtp no other relay" {
+			tests = append(tests, struct {
+				check, err string
+				want       runjson.JudgmentResult
+			}{ch.Name, fmt.Sprint(ch.Err), "fail"})
+		}
+	}
+	for _, tt := range tests {
+		k := killed()
+		k.Calls.Smoke = []runjson.SmokeCheck{{Name: "capture drops"}, {Name: "ua-c's call sip caller user", OK: true}, {Name: "ua-c's call " + tt.check, Error: tt.err}}
+		if got := OtherCall(k); got.Result != tt.want || !strings.Contains(fmt.Sprint(got.Reasons), "capture drops") {
+			t.Errorf("OtherCall() with %s: %s = %s %q, want %s", tt.check, tt.err, got.Result, got.Reasons, tt.want)
+		}
+	}
+	// Without the call's INVITE, Kamailio's line may be of the other call.
+	k := killed()
+	k.Calls.Smoke = []runjson.SmokeCheck{{Name: "capture drops"}, {Name: "ua-c's call sip caller user"}, {Name: "ua-c's call kamailio log", Error: "kamailio logged G0-FAIL ci=a"}}
+	if got := OtherCall(k); got.Result != "void" {
+		t.Errorf("OtherCall() without ua-c's INVITE = %s %q, want void", got.Result, got.Reasons)
 	}
 }
 
@@ -334,17 +423,22 @@ func TestF01(t *testing.T) {
 		change func(t *testing.T, dir string)
 		want   []runjson.JudgmentResult
 	}{
-		{name: "relay-a killed", change: func(*testing.T, string) {}, want: []runjson.JudgmentResult{"holds", "holds", "holds", "holds", "holds"}},
+		{name: "relay-a killed", change: func(*testing.T, string) {}, want: []runjson.JudgmentResult{"holds", "holds", "holds", "holds", "holds", "holds", "holds"}},
 		{name: "two RTPengines", change: func(t *testing.T, dir string) {
 			if err := os.WriteFile(filepath.Join(dir, "processes-a.txt"), []byte("relay 10\nrtpengine 11\nrtpengine 12\n"), 0o644); err != nil {
 				t.Fatal(err)
 			}
-		}, want: []runjson.JudgmentResult{"void", "holds", "holds", "holds", "holds"}},
+		}, want: []runjson.JudgmentResult{"holds", "fail", "holds", "holds", "holds", "holds", "holds"}},
+		{name: "one RTPengine listed twice", change: func(t *testing.T, dir string) {
+			if err := os.WriteFile(filepath.Join(dir, "processes-a.txt"), []byte("relay 10\nrtpengine 11\nrtpengine 11\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}, want: []runjson.JudgmentResult{"holds", "holds", "holds", "holds", "holds", "holds", "holds"}},
 		{name: "watch cut", change: func(t *testing.T, dir string) {
 			if err := os.Remove(filepath.Join(dir, "watch-whole")); err != nil {
 				t.Fatal(err)
 			}
-		}, want: []runjson.JudgmentResult{"holds", "holds", "holds", "void", "holds"}},
+		}, want: []runjson.JudgmentResult{"holds", "holds", "holds", "holds", "holds", "void", "holds"}},
 		{name: "relay-b's block moved, then a broken event", change: func(t *testing.T, dir string) {
 			file := filepath.Join(dir, "summary", "node-w.log")
 			log, err := os.ReadFile(file)
@@ -355,7 +449,7 @@ func TestF01(t *testing.T) {
 			if err != nil || merr != nil {
 				t.Fatal(err, merr)
 			}
-		}, want: []runjson.JudgmentResult{"holds", "holds", "fail", "holds", "holds"}},
+		}, want: []runjson.JudgmentResult{"holds", "holds", "holds", "holds", "fail", "holds", "holds"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -374,6 +468,42 @@ func TestF01(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// What fails a run does so also when the kill came after the calls, or
+// when the capture is cut and so gives no NG requests.
+func TestF01Verdict(t *testing.T) {
+	cut := func(k *Killed) { k.Calls.NGRequests, k.Calls.Smoke[0].OK = nil, false }
+	late := func(k *Killed) { k.Marks = map[string]time.Time{"kill": at(45), "killed": at(45.1)} }
+	direct := func(k *Killed) {
+		k.Calls.Smoke = append(k.Calls.Smoke, runjson.SmokeCheck{Name: "ua-c's call rtp no direct path", Error: "5 datagrams between 10.0.0.4 and 10.0.0.5"})
+	}
+	for _, tt := range []struct {
+		name    string
+		changes []func(*Killed)
+		want    runjson.VerdictValue
+	}{
+		{"nothing wrong", nil, "PASS"},
+		{"cut", []func(*Killed){cut}, "INVALID"},
+		{"cut, two RTPengines", []func(*Killed){cut, func(k *Killed) { k.RTPengines = 2 }}, "FAIL"},
+		{"cut, media went on", []func(*Killed){cut, func(k *Killed) { k.UDPs = append(k.UDPs, fromRelay("ua-b", 20.7)) }}, "FAIL"},
+		{"cut, ua-c's media past the relay", []func(*Killed){cut, direct}, "FAIL"},
+		{"cut, relay-a restarted", []func(*Killed){cut, func(k *Killed) { k.Pods[1].Status.ContainerStatuses[0].RestartCount = 1 }}, "FAIL"},
+		{"cut, relay-a's block not cleaned", []func(*Killed){cut, func(k *Killed) { k.Record = k.Record[:2] }}, "FAIL"},
+		{"late kill", []func(*Killed){late}, "INVALID"},
+		{"late kill, two RTPengines", []func(*Killed){late, func(k *Killed) { k.RTPengines = 2 }}, "FAIL"},
+		{"late kill, ua-c's media past the relay", []func(*Killed){late, direct}, "FAIL"},
+		{"no kill, two RTPengines", []func(*Killed){func(k *Killed) { k.Marks, k.RTPengines = nil, 2 }}, "INVALID"},
+	} {
+		k := ended()
+		for _, change := range tt.changes {
+			change(&k)
+		}
+		r := g1.VariantRun{Observations: k.judge()}
+		if r.Judge(); r.Verdict.Value != tt.want {
+			t.Errorf("%s: verdict %s %q, want %s", tt.name, r.Verdict.Value, r.Verdict.Reasons, tt.want)
+		}
 	}
 }
 
