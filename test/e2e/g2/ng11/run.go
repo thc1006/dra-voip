@@ -17,12 +17,14 @@ limitations under the License.
 package ng11
 
 import (
+	"bytes"
 	"cmp"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -65,7 +67,11 @@ func judge(variant, dir string) ([]g1.Observation, error) {
 	perr := g2.ReadJSON(dir, "relay-pod.json", &pod)
 	record, cut, nerr := gatefault.ReadNode(dir, pod)
 	quarantines, qerr := g2.ReadQuarantineList(dir, "quarantines.json")
-	obs = append(obs, block(epoch, pod.Spec.NodeName, record, quarantines, l.Drained),
+	var named string
+	if b, err := os.ReadFile(filepath.Join(dir, "r-block")); err == nil && bytes.HasSuffix(b, []byte("\n")) {
+		named = strings.TrimSpace(string(b)) // a line that does not end may be cut
+	}
+	obs = append(obs, block(epoch, pod.Spec.NodeName, named, record, quarantines, l.Drained),
 		read("ng11-node-log", dir, cmp.Or(perr, nerr, cut)), read("ng11-quarantines", dir, qerr))
 	common, err := gatefault.Common(dir, gatefault.Installed(pod))
 	return append(append(obs, common...), read("ng11-image-files", dir, errors.Join(perr, err))), nil
