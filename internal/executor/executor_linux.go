@@ -83,6 +83,11 @@ type Executor struct {
 	retries map[Row]retry
 	// unread says that closeUnread could not confirm its mark in Kamailio.
 	unread bool
+	// lowest is the ControlTerm of the lowest term read since the record could
+	// not be read, or nil. lowRead says that it has what an earlier executor
+	// left in Kamailio.
+	lowest  *v1alpha1.ControlTerm
+	lowRead bool
 	// marked says that Mark is done since the executor's start.
 	marked bool
 	// unlisted has the rows without a SetAuthority at the last Reenable.

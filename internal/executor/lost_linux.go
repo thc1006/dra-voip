@@ -21,8 +21,11 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
+
+	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/thc1006/dra-voip/internal/binrpc"
 	"github.com/thc1006/dra-voip/internal/metrics"
@@ -34,6 +37,13 @@ const noKey = "Key name doesn't exist in htable."
 
 // unreadReason begins the admission reason while the record cannot be read.
 const unreadReason = "the local record cannot be read"
+
+// The key unread of tok begins with unreadOpen if a read error of the record
+// closed an open Kamailio, and with unreadClosed if it was closed already.
+const (
+	unreadOpen   = "open:"
+	unreadClosed = "closed:"
+)
 
 // record loads the record of the Kamailio incarnation whose token Kamailio
 // holds. Without a token Kamailio started empty, on a new install or after
@@ -57,6 +67,9 @@ func (e *Executor) record(ctx context.Context) (Record, error) {
 		r, err := e.load()
 		if err != nil && !errors.Is(err, ErrRecordLost) {
 			return Record{}, e.closeUnread(ctx, inc, err)
+		}
+		if lerr := e.judgeLowest(ctx, r); lerr != nil && err == nil {
+			return Record{}, lerr
 		}
 		if err == nil && r.Lost {
 			err = fmt.Errorf("%w at term %d", ErrRecordLost, r.LostTerm)
@@ -96,24 +109,104 @@ func (e *Executor) record(ctx context.Context) (Record, error) {
 }
 
 // closeUnread keeps Kamailio, of incarnation inc, closed while err keeps the
-// record from being read, and returns err. The key unread of tok marks that for
-// Reopen, also of another executor. A Kamailio that is closed without the mark,
-// as for a ControlTerm behind the record, stays as it is.
+// record from being read, and returns err. The key unread of tok tells that to
+// Reopen, also of another executor, and has the lowest ControlTerm read since,
+// which may be behind the record. A Kamailio that is closed without the mark
+// unreadOpen, as for a ControlTerm behind the record, stays as it is.
 func (e *Executor) closeUnread(ctx context.Context, inc string, err error) error {
-	_, marked, getErr := e.get(ctx, "tok", "unread")
-	err = errors.Join(err, getErr)
-	if !marked && !e.unread && inc != "" {
+	was, readErr := e.readUnread(ctx)
+	// judgeLowest took it, and the record may not say so yet.
+	if e.lowest == nil {
+		e.lowest = e.behind
+	}
+	write := func(state string) error {
+		mark := state + "::"
+		if l := e.lowest; l != nil {
+			mark = fmt.Sprintf("%s%d:%s:%s", state, l.Spec.Term, l.UID, l.Spec.Recovery.Nonce)
+		}
+		// A mark that was not read may be unreadOpen or have a lower term.
+		if mark == was || readErr != nil && (state == unreadClosed || !e.lowRead) {
+			return readErr
+		}
+		was = mark
+		return e.writeKey(ctx, "tok", "unread", mark)
+	}
+	state := unreadOpen
+	if !strings.HasPrefix(was, unreadOpen) && !e.unread && inc != "" {
 		if gate, gateErr := e.shv(ctx, "auth_ready"); gateErr == nil && gate == 0 {
-			return err
+			state = unreadClosed
 		}
 	}
-	if !marked {
+	if state == unreadOpen {
 		// Marked first: the executor may end right after the close.
-		markErr := e.writeKey(ctx, "tok", "unread", "yes")
-		e.unread, err = markErr != nil, errors.Join(err, markErr)
+		markErr := write(state)
+		e.unread = markErr != nil
+		err = e.closeAdmission(ctx, errors.Join(err, markErr), "RecordUnread", unreadReason+"; new calls get 503 until it can",
+			unreadReason+" and auth_ready 0 is not confirmed; Kamailio may still admit new calls")
 	}
-	return e.closeAdmission(ctx, err, "RecordUnread", unreadReason+"; new calls get 503 until it can",
-		unreadReason+" and auth_ready 0 is not confirmed; Kamailio may still admit new calls")
+	ct, ctErr := e.kube.ControlTerms.Get(ctx, e.kube.Term)
+	if ctErr == nil {
+		e.keepLowest(ct)
+	}
+	return errors.Join(err, ctErr, write(state))
+}
+
+// readUnread returns the key unread of tok, "" without one. The first time
+// after the executor's start it takes lowest from it.
+func (e *Executor) readUnread(ctx context.Context) (string, error) {
+	v, _, err := e.get(ctx, "tok", "unread")
+	if err != nil || e.lowRead {
+		return v.Str, err
+	}
+	e.lowRead = true
+	if f := strings.SplitN(v.Str, ":", 4); len(f) == 4 {
+		// Without a ControlTerm the mark has no term.
+		if term, err := strconv.ParseInt(f[1], 10, 64); err == nil {
+			ct := &v1alpha1.ControlTerm{Spec: v1alpha1.ControlTermSpec{Term: term, Recovery: v1alpha1.Recovery{Nonce: f[3]}}}
+			ct.UID = types.UID(f[2])
+			e.keepLowest(ct)
+		}
+	}
+	return v.Str, nil
+}
+
+// keepLowest takes ct for lowest if its term is lower. Of two ControlTerms of
+// one term, one is not the record's: lowest then has no UID.
+func (e *Executor) keepLowest(ct *v1alpha1.ControlTerm) {
+	l := e.lowest
+	if l == nil || ct.Spec.Term < l.Spec.Term {
+		e.lowest = ct
+	} else if ct.Spec.Term == l.Spec.Term && l.UID != "" && ct.UID != l.UID {
+		ct.UID = ""
+		e.lowest = ct
+	}
+}
+
+// judgeLowest takes lowest for behind if it is behind r, the record that can
+// be read again. Else it removes it from Kamailio too: the term of r may rise.
+func (e *Executor) judgeLowest(ctx context.Context, r Record) error {
+	if e.lowRead && e.lowest == nil {
+		return nil
+	}
+	was, err := e.readUnread(ctx)
+	if err != nil {
+		return err
+	}
+	switch {
+	case e.lowest == nil:
+	case r.behind(e.lowest):
+		if e.behind == nil {
+			e.behind = e.lowest
+		}
+	case e.unread || strings.HasPrefix(was, unreadOpen):
+		err = e.writeKey(ctx, "tok", "unread", unreadOpen+"::")
+	default:
+		err = e.clearUnread(ctx)
+	}
+	if err == nil {
+		e.lowest = nil
+	}
+	return err
 }
 
 // clearUnread removes the mark of closeUnread from Kamailio.

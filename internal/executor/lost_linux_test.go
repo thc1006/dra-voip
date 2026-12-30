@@ -333,6 +333,11 @@ func TestRecordUnreadMark(t *testing.T) {
 		_ = e.reconcile(t.Context())
 		readable := unreadable(t, e)
 		ctl.fail[method] = errors.New("ctl: i/o timeout")
+		onCall(ctl, "pv.shvSet auth_ready int 0", func() {
+			if ctl.tables["tok"]["unread"] == "" && !slices.Contains(ctl.calls, "htable.sets tok unread open:::") {
+				t.Errorf("%s fails: closed before the mark", method)
+			}
+		})
 		_ = e.reconcile(t.Context())
 		if ctl.shv["auth_ready"] != 0 {
 			t.Errorf("%s fails: auth_ready 1, want 0", method)
@@ -340,10 +345,150 @@ func TestRecordUnreadMark(t *testing.T) {
 		readable()
 		_ = e.reconcile(t.Context())
 		delete(ctl.fail, method)
-		_ = e.reconcile(t.Context())
-		if _, marked := ctl.tables["tok"]["unread"]; marked || ctl.shv["auth_ready"] != 1 || api.term.Status.Admission != "Open" {
-			t.Errorf("%s failed: marked %t, auth_ready %d, ControlTerm status %+v; want Kamailio open", method, marked, ctl.shv["auth_ready"], api.term.Status)
+		for range 2 {
+			_ = e.reconcile(t.Context())
 		}
+		if _, marked := ctl.tables["tok"]["unread"]; marked || ctl.shv["auth_ready"] != 1 || api.term.Status.Admission != "Open" || !slices.Equal(api.notes, []string{"Opened"}) {
+			t.Errorf("%s failed: marked %t, auth_ready %d, ControlTerm status %+v, notes %q; want Kamailio opened once", method, marked, ctl.shv["auth_ready"], api.term.Status, api.notes)
+		}
+	}
+}
+
+// The mark is written, and not as unreadClosed, although it cannot be read.
+func TestRecordUnreadMarkNotRead(t *testing.T) {
+	e, ctl, api := applier(t)
+	_ = e.reconcile(t.Context())
+	readable := unreadable(t, e)
+	ctl.hook = func() {
+		delete(ctl.fail, "htable.get")
+		if ctl.calls[len(ctl.calls)-1] == "htable.get tok unread" {
+			ctl.fail["htable.get"] = errors.New("ctl: i/o timeout")
+		}
+	}
+	for range 2 {
+		_ = e.reconcile(t.Context())
+	}
+	ctl.hook = nil
+	delete(ctl.fail, "htable.get")
+	e = reopen(t, e, ctl)
+	readable()
+	for range 2 {
+		_ = e.reconcile(t.Context())
+	}
+	if ctl.shv["auth_ready"] != 1 || api.term.Status.Admission != "Open" {
+		t.Errorf("auth_ready %d, ControlTerm status %+v; want Kamailio open", ctl.shv["auth_ready"], api.term.Status)
+	}
+}
+
+// A ControlTerm that was behind the record while it could not be read needs a
+// recovery, also once its term is higher, under another executor, and if
+// Kamailio was closed before the read error.
+func TestRecordUnreadTermBack(t *testing.T) {
+	below, other := controlTerm("uid-1", 2), controlTerm("uid-2", 3)
+	for _, behind := range []v1alpha1.ControlTerm{below, other} {
+		behind.Spec.Recovery = v1alpha1.Recovery{UID: string(behind.UID), Term: 2, Nonce: "n-0"}
+		for _, closed := range []bool{false, true} {
+			for _, restarted := range []bool{false, true} {
+				e, ctl, api := applier(t)
+				if closed {
+					ctl.shv["auth_ready"] = 0
+					store(t, e, Record{Term: 3, TermUID: "uid-1", Incarnation: "tok-1", Closed: true})
+				}
+				readable := unreadable(t, e)
+				again := behind
+				again.Spec.Term = 4
+				for _, ct := range []v1alpha1.ControlTerm{api.term, behind, api.term, again} {
+					api.term = ct
+					_ = e.reconcile(t.Context())
+					if restarted {
+						e = reopen(t, e, ctl)
+					}
+				}
+				readable()
+				for range 2 {
+					_ = e.reconcile(t.Context())
+				}
+				if r, err := e.Load(); err != nil || !r.TermBehind || r.BehindTerm != behind.Spec.Term || r.OldNonce != "n-0" || ctl.shv["auth_ready"] != 0 {
+					t.Errorf("%s at term %d, closed before %t, executor restarted %t: record %+v, %v, auth_ready %d; want it behind and Kamailio closed",
+						behind.UID, behind.Spec.Term, closed, restarted, r, err, ctl.shv["auth_ready"])
+				}
+				api.term.Spec.Term, api.term.Spec.Recovery = 5, v1alpha1.Recovery{UID: string(behind.UID), Term: 4, Nonce: "n-1"}
+				api.set.Spec.Term, api.set.Spec.Revision = 5, 5
+				if err := e.reconcile(t.Context()); err != nil || ctl.shv["auth_ready"] != 1 || api.term.Status.Admission != "Open" {
+					t.Errorf("%s at term %d, closed before %t, executor restarted %t, recovered: reconcile = %v, auth_ready %d, ControlTerm status %+v; want Kamailio open",
+						behind.UID, behind.Spec.Term, closed, restarted, err, ctl.shv["auth_ready"], api.term.Status)
+				}
+			}
+		}
+	}
+}
+
+// A ControlTerm that was not behind the record does not count once the
+// executor commits to a higher term, also for the next executor.
+func TestRecordUnreadTermRaised(t *testing.T) {
+	for _, closed := range []bool{false, true} {
+		e, ctl, api := applier(t)
+		if closed {
+			ctl.shv["auth_ready"] = 0
+			store(t, e, Record{Term: 3, TermUID: "uid-1", Incarnation: "tok-1", Closed: true})
+		}
+		readable := unreadable(t, e)
+		_ = e.reconcile(t.Context())
+		readable()
+		api.term.Spec.Term, api.set.Spec.Term, api.set.Spec.Revision = 4, 4, 5
+		if err := e.Fence(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		e = reopen(t, e, ctl)
+		if err := e.reconcile(t.Context()); err != nil || ctl.shv["auth_ready"] != 1 {
+			t.Errorf("closed before %t: reconcile = %v, auth_ready %d; want Kamailio open", closed, err, ctl.shv["auth_ready"])
+		}
+	}
+}
+
+// A ControlTerm found behind the record counts after another read error too,
+// if the API was away and the record does not say so yet.
+func TestRecordUnreadAgain(t *testing.T) {
+	e, ctl, api := applier(t)
+	readable := unreadable(t, e)
+	name := api.term.Name
+	api.term.Spec.Term = 2
+	_ = e.reconcile(t.Context())
+	api.term.Name = "away"
+	readable()
+	_ = e.reconcile(t.Context())
+	readable = unreadable(t, e)
+	_ = e.reconcile(t.Context())
+	api.term.Name, api.term.Spec.Term = name, 4
+	e = reopen(t, e, ctl)
+	readable()
+	for range 2 {
+		_ = e.reconcile(t.Context())
+	}
+	if r, err := e.Load(); err != nil || !r.TermBehind || r.BehindTerm != 2 || ctl.shv["auth_ready"] != 0 {
+		t.Errorf("record %+v, %v, auth_ready %d; want it behind since term 2 and Kamailio closed", r, err, ctl.shv["auth_ready"])
+	}
+}
+
+// A read error does not change the term and the nonce that Kamailio was closed
+// at for a ControlTerm behind the record.
+func TestRecordUnreadBehindFirst(t *testing.T) {
+	e, _, api := applier(t)
+	if err := os.Chmod(e.dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	api.term.Spec.Term = 2
+	_ = e.reconcile(t.Context())
+	readable := unreadable(t, e)
+	api.term.Spec.Term, api.term.Spec.Recovery = 1, v1alpha1.Recovery{UID: "uid-1", Term: 1, Nonce: "n-1"}
+	_ = e.reconcile(t.Context())
+	readable()
+	if err := os.Chmod(e.dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_ = e.reconcile(t.Context())
+	if r, err := e.Load(); err != nil || r.BehindTerm != 2 || r.OldNonce != "" {
+		t.Errorf("record %+v, %v; want it behind since term 2, without a nonce", r, err)
 	}
 }
 
@@ -438,14 +583,19 @@ func TestRecordUnreadBehind(t *testing.T) {
 			if reopened {
 				e = reopen(t, e, ctl)
 			}
-			want := api.term.Status.AdmissionReason
+			want, name := api.term.Status.AdmissionReason, api.term.Name
+			api.term.Spec.Term = 4
 			readable := unreadable(t, e)
+			if before {
+				// The mark then has no term.
+				api.term.Name = "away"
+			}
 			_ = e.reconcile(t.Context())
+			api.term.Name = name
 			if reopened {
 				e = reopen(t, e, ctl)
 			}
 			readable()
-			api.term.Spec.Term = 4
 			for range 2 {
 				_ = e.reconcile(t.Context())
 			}
