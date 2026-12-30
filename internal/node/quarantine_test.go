@@ -33,6 +33,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	bolt "go.etcd.io/bbolt"
@@ -46,6 +47,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/ids"
 	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/internal/kube"
+	"github.com/thc1006/dra-voip/internal/locks"
 	"github.com/thc1006/dra-voip/internal/proc"
 	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/sockdiag"
@@ -661,6 +663,70 @@ func TestRetryQuarantines(t *testing.T) {
 		if err := tn.RetryQuarantines(t.Context()); err != nil || tn.block(t).State != "Retired" {
 			t.Errorf("%s: retry once retired: %v, block %s; want Retired", st, err, tn.block(t).State)
 		}
+	}
+}
+
+// A block with a quarantine that was not stored stays in its state until
+// the quarantine is stored.
+func TestUnstoredQuarantineHoldsBlock(t *testing.T) {
+	cooled := newTestNode(t)
+	cooled.cooling(t, 5)
+	cooled.Boottime = func() int64 { return 42 + int64(CoolingTime) }
+	starting, relay := startedRelay(t)
+	for _, c := range []struct {
+		state string
+		tn    *testNode
+		move  func(*testNode) error // moves the block on
+	}{
+		{"Cooling", cooled, func(tn *testNode) error { return tn.FinishCooling(t.Context()) }},
+		{"Starting", starting, func(tn *testNode) error {
+			if r := tn.confirm(relay.Process.Pid, tn.block(t).Epoch); r.Result != authority.OK {
+				return errors.New(r.Detail)
+			}
+			return nil
+		}},
+	} {
+		c.tn.unstored = map[string]string{testBlock: "ForeignSocket"}
+		if err := c.move(c.tn); err == nil || c.tn.block(t).State != c.state {
+			t.Errorf("%v, block %s; want an error and %s", err, c.tn.block(t).State, c.state)
+		}
+		if err := c.tn.RetryQuarantines(t.Context()); err != nil || c.tn.block(t).State != "Quarantined" {
+			t.Errorf("from %s: %v, block %s; want Quarantined", c.state, err, c.tn.block(t).State)
+		}
+	}
+}
+
+// A quarantine that fails while the end of the block's relay is recorded
+// is stored with that end.
+func TestQuarantineFailsDuringRelayEnd(t *testing.T) {
+	tn, relay := startedRelay(t)
+	epoch := tn.block(t).Epoch
+	synctest.Test(t, func(t *testing.T) {
+		tn.uids = nil // the bubble needs a lock of its own
+		_, release, err := locks.Acquire(t.Context(), locks.PerUID, tn.uidLock(testUID), 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		end := make(chan error)
+		go func() { end <- tn.relayEnded(t.Context(), epoch) }()
+		synctest.Wait() // it waits for the claim's lock
+		tn.Ledger.frozen = time.Now().Add(time.Hour)
+		if err := tn.quarantine(t.Context(), testBlock, "Starting", "ForeignSocket"); !errors.Is(err, reconcile.ErrRetry) {
+			t.Errorf("quarantine: %v, want ErrRetry", err)
+		}
+		tn.Ledger.frozen = time.Time{}
+		release()
+		if err := <-end; !errors.Is(err, reconcile.ErrRetry) {
+			t.Errorf("end: %v, want ErrRetry", err)
+		}
+		tn.uids = nil
+	})
+	checkKilled(t, relay)
+	if err := tn.relayEnded(t.Context(), epoch); err != nil {
+		t.Fatal(err)
+	}
+	if got := tn.block(t).State; got != "Quarantined" || tn.reason(t) != "ForeignSocket" || tn.ended(t, epoch) != "RelayEnded" {
+		t.Errorf("block %s for %s, end %s; want Quarantined, ForeignSocket, RelayEnded", got, tn.reason(t), tn.ended(t, epoch))
 	}
 }
 
