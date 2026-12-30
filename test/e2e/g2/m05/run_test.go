@@ -243,7 +243,7 @@ func passingRun() passing {
 			datagram(30, testGates["R"], netip.AddrPortFrom(testTopology.Kamailio.IP, 40000), "4_1 "+dict("error-reason", "no NG reply within 500ms, outcome unknown", "result", "error")),
 			ngDatagram(31, "R2", "4_1", "offer", "m05c4-a"), ng(41, "4_2", "delete", "m05c4-a", "r11"),
 			ng(42, "3_3", "delete", "m05c3-b", "r12"), datagram(42, testGates["R"], netip.AddrPortFrom(testTopology.Kamailio.IP, 40000), "3_3 "+dict("result", "ok")),
-			sipDatagram(43, "INVITE", "m05n1-a", 0), c2(45, kam, sipC, "INVITE", 200, sdp(forC)), ng(45, "2_2", "answer", "m05c2-a", "r5"),
+			sipDatagram(43, "INVITE", "m05n1-a", 0), ngDatagram(43, "R2", "9_0", "offer", "m05n1-a"), c2(45, kam, sipC, "INVITE", 200, sdp(forC)), ng(45, "2_2", "answer", "m05c2-a", "r5"),
 			hold(45, 0), ng(45, "1_2", "offer", "m05c1-a", "r6"), hold(46, 200), ng(46, "1_3", "answer", "m05c1-a", "r7"),
 			c2(55, sipC, kam, "BYE", 0, ""), ng(55, "2_3", "delete", "m05c2-a", "r8"), c2(7, kam, sipD, "INVITE", 0, sdp(forD)),
 			sipDatagram(80, "BYE", "m05c1-a", 0), ng(80, "1_4", "delete", "m05c1-a", "r9")},
@@ -605,6 +605,47 @@ func TestM05JudgeRun(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Only a whole bridge capture shows that Kamailio offered n1 to no relay.
+func TestM05JudgeN1Nowhere(t *testing.T) {
+	p := passingRun()
+	p.bridge = slices.DeleteFunc(p.bridge, func(u capture.UDP) bool {
+		return u.Dst == testGates["R2"] && strings.Contains(string(u.Payload), "m05n1-a")
+	})
+	dir := p.write(t)
+	if v, kinds := verdictOf(t, dir); v.Value != "FAIL" || !slices.Equal(kinds, []string{"m05-n1"}) {
+		t.Errorf("verdict %s by %q: %s, want FAIL by m05-n1", v.Value, kinds, v.Reasons)
+	}
+	off := p
+	off.kamailio += fmt.Sprintf("ERROR: rtpengine: send_rtpp_command(): timeout waiting reply for command \"offer\" from RTPEngine <udp:%s>\n", testGates["R2"])
+	if v, kinds := verdictOf(t, off.write(t)); v.Value != "INVALID" || !slices.Equal(kinds, []string{"gatefault-image", "m05-n1"}) {
+		t.Errorf("gave up on R2: verdict %s by %q: %s, want INVALID by m05-n1", v.Value, kinds, v.Reasons)
+	}
+	changeFile(t, filepath.Join(dir, "bridge.pcap"), pcaptest.SnapLast)
+	if v, kinds := verdictOf(t, dir); v.Value != "INVALID" || !slices.Contains(kinds, "m05-n1") {
+		t.Errorf("bridge.pcap cut: verdict %s by %q: %s, want INVALID by m05-n1", v.Value, kinds, v.Reasons)
+	}
+}
+
+// Kamailio offers n1 to no other relay once it gave up on R, so an answer of
+// R that is late voids the run, but only when Kamailio's log has the time-out.
+func TestM05JudgeN1Unanswered(t *testing.T) {
+	for _, gaveUp := range []bool{true, false} {
+		p, want, wantKinds := passingRun(), "FAIL", []string{"m05-n1"}
+		i := slices.IndexFunc(p.bridge, func(u capture.UDP) bool {
+			return u.Dst == testGates["R2"] && strings.Contains(string(u.Payload), "m05n1-a")
+		})
+		p.bridge[i].Dst = testGates["R"]
+		p.bridge = append(p.bridge, datagram(48, testGates["R"], p.bridge[i].Src, "9_0 "+dict("result", "error")))
+		if gaveUp {
+			p.kamailio += `ERROR: rtpengine: send_rtpp_command(): timeout waiting reply for command "offer" from RTPEngine <udp:10.77.0.11:16450>` + "\n"
+			want, wantKinds = "INVALID", []string{"gatefault-image", "m05-n1", "m05-stall"}
+		}
+		if v, kinds := verdictOf(t, p.write(t)); string(v.Value) != want || !slices.Equal(kinds, wantKinds) {
+			t.Errorf("gave up %t: verdict %s by %q: %s, want %s by %q", gaveUp, v.Value, kinds, v.Reasons, want, wantKinds)
+		}
 	}
 }
 

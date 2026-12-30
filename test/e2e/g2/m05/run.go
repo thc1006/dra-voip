@@ -158,6 +158,12 @@ func Judge(dir string, b oracle.Batch) ([]g1.Observation, error) {
 			gave = giveUp{yes: true}
 		}
 	}
+	givenUp := map[string][]unanswered{}
+	for _, relay := range []string{"R", "R2"} {
+		if kerr != nil || timeouts(kamailioLog, gates[relay]) > 0 {
+			givenUp[relay] = unansweredBy(gates[relay], bridge)
+		}
+	}
 	cleaned := g2.Moved(re, record, "Draining", "Cleaning")
 	// The gate seals the journal after an answer of RTPengine, and the node
 	// cleans the block once it has seen the seal. A journal that is not
@@ -180,7 +186,7 @@ func Judge(dir string, b oracle.Batch) ([]g1.Observation, error) {
 	atGate.GateErr = gerr
 	obs := []g1.Observation{
 		gatefault.Hits(dir, replyHeld, fault.GateRequestRead+" pause", fault.GateOwnDeleteHeld+" hold"), captures(l), schedule(steps(trigger), cs, records, after, lost),
-		files(dir, perr, xerr, rerr, werr, eerr, oerr, terr, kerr, qerr), stall(n, reqs, l, kerr), placement(cs, l, gates["R"]), cutoff(hold, td), refusedN1(n1, after, records, cut, l.Backend), dialog(cs["c1"], after, gave, l),
+		files(dir, perr, xerr, rerr, werr, eerr, oerr, terr, kerr, qerr), stall(n, reqs, l, kerr), placement(cs, l, gates["R"]), cutoff(hold, td), refusedN1(n1, after, records, cut, l.Backend, bridge, berr, givenUp), dialog(cs["c1"], after, gave, l),
 		callMedia(dir, t, "c1", c1UAs, bridge, berr, cs["c1"].ids, b), answered(cs["c2"], after, gave, l),
 		callMedia(dir, t, "c2", c2UAs, bridge, berr, cs["c2"].on(records).ids, b), journaled(l, gates["R"]),
 		gatefault.UntilDelete("m05-kept", l, c2...), gatefault.Refused("m05-c3-refused", atGate), unsettled(cs["c4"], l, gates["R"], slices.Contains(hits, replyHeld)),
