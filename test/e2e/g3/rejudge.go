@@ -26,6 +26,7 @@ import (
 	"strings"
 
 	"github.com/thc1006/dra-voip/test/e2e/g1"
+	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
@@ -35,27 +36,35 @@ import (
 // that cannot be read or has no observations voids the run. So does one
 // that is missing or does not say how the driver ended, unless the run was
 // made on kind without the runner. A run on the G2 path is void without the
-// counts. A dir without the name of the run's variant is an error.
+// counts, and any run with a file that is not as its run.json or that of one
+// of its calls lists it. A dir without the name of the run's variant is an
+// error. In also/CASE/VARIANT, which judgeAlso wrote, the files are those of
+// VARIANT beside also.
 func Rejudge(id, dir string) (g1.VariantRun, error) {
 	var r g1.VariantRun
-	dir, err := filepath.Abs(dir)
+	out, err := filepath.Abs(dir)
 	if err != nil {
 		return r, err
+	}
+	dir = out
+	if also := filepath.Dir(filepath.Dir(out)); filepath.Base(also) == "also" {
+		dir = filepath.Join(filepath.Dir(also), filepath.Base(out))
 	}
 	var run struct {
 		Variant      string
 		Environment  string
 		Purpose      runjson.Purpose
 		G2           *runjson.G2
+		Files        []runjson.File
 		Observations []g1.Observation
 	}
-	err = readJSON(filepath.Join(dir, "run.json"), &run)
+	err = readJSON(filepath.Join(out, "run.json"), &run)
 	// hack/demo/demo.sh leaves modules-before.txt, on kind only.
 	kind := run.Environment == "kind" || exists(dir, "modules-before.txt")
 	runner := !kind || exists(dir, "driver.log") || exists(dir, "record")
 	// Some judges choose the variant by the directory's name.
 	if name := filepath.Base(dir); run.Variant != "" && run.Variant != name {
-		return r, fmt.Errorf("%s has a run of variant %q, not %q", dir, run.Variant, name)
+		return r, fmt.Errorf("%s has a run of variant %q, not %q", out, run.Variant, name)
 	}
 	r.Purpose, r.Variant = run.Purpose, runjson.Variant(filepath.Base(dir))
 	g2 := run.G2 != nil || exists(dir, "record", "g2")
@@ -81,8 +90,30 @@ func Rejudge(id, dir string) (g1.VariantRun, error) {
 	if g2 {
 		r.Observations = append(r.Observations, g1.KamailioGuards(guardsKind, run.G2))
 	}
-	err = r.JudgeFiles(id, dir, dir, judgeOf(id, r))
+	if err := changedFiles(dir, run.Files); err != nil {
+		r.Observations = append(r.Observations, held("g3-files", "", err))
+	}
+	err = r.JudgeFiles(id, dir, out, judgeOf(id, r))
 	return r, err
+}
+
+// changedFiles names each file of the run in dir that is missing or has
+// another SHA-256 than files or the run.json of one of its calls gives.
+func changedFiles(dir string, files []runjson.File) error {
+	errs := g0a.CheckFiles(dir, files)
+	calls, err := fs.Glob(os.DirFS(dir), "*/run.json")
+	errs = append(errs, err)
+	for _, name := range calls {
+		var call struct{ Files []runjson.File }
+		if err := readJSON(filepath.Join(dir, name), &call); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		for _, err := range g0a.CheckFiles(filepath.Join(dir, filepath.Dir(name)), call.Files) {
+			errs = append(errs, fmt.Errorf("%s: %w", name, err))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 func exists(path ...string) bool {
