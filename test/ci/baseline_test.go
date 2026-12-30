@@ -17,6 +17,8 @@ limitations under the License.
 package ci
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -88,5 +90,59 @@ if [ "$1 $2" = "suite new" ]; then mkdir s && echo '{"runs":[{"runID":"r1"}]}' >
 	}
 	if _, err := os.Stat("../../" + docker); err != nil {
 		t.Error(err)
+	}
+}
+
+// The job of a baseline fails when an item has fewer than three runs that
+// stand and hold, and its summary says which runs hold.
+func TestBaselineRunsHold(t *testing.T) {
+	script := step(t, load(t, "baseline.yml").Jobs["baseline"], "Check that each item has three runs that hold")
+	const m01 = `{"caseID":"M01","runID":"a1","result":{"decision":"keep"}},{"caseID":"M01","runID":"a2","result":{"decision":"keep"}},`
+	tests := []struct {
+		name, runs string
+		held       map[string]bool // by run ID; a run without an entry has no run.json
+		ok         bool
+		row        string
+	}{
+		{"three hold", m01 + `{"caseID":"M01","runID":"a3","result":{"decision":"keep"}}`,
+			map[string]bool{"a1": true, "a2": true, "a3": true}, true, "| M01 | 3 | a1 holds, a2 holds, a3 holds |"},
+		{"a rerun in place of one", m01 + `{"caseID":"M01","runID":"a3","result":{"decision":"rerun"}},{"caseID":"M01","runID":"a4","result":{"decision":"keep"}}`,
+			map[string]bool{"a1": true, "a2": true, "a3": false, "a4": true}, true, "| M01 | 3 | a1 holds, a2 holds, a3 does not count, a4 holds |"},
+		{"one kept that does not hold", m01 + `{"caseID":"M01","runID":"a3","result":{"decision":"keep"}}`,
+			map[string]bool{"a1": true, "a2": true, "a3": false}, false, "| M01 | 2 | a1 holds, a2 holds, a3 does not hold |"},
+		{"one that holds but does not count", m01 + `{"caseID":"M01","runID":"a3","result":{"decision":"uncounted"}}`,
+			map[string]bool{"a1": true, "a2": true, "a3": true}, false, "| M01 | 2 | a1 holds, a2 holds, a3 does not count |"},
+		{"one without run.json", m01 + `{"caseID":"M01","runID":"a3","result":{"decision":"keep"}}`,
+			map[string]bool{"a1": true, "a2": true}, false, "| M01 | 2 | a1 holds, a2 holds, a3 does not hold |"},
+		{"one not captured", m01 + `{"caseID":"M01"}`,
+			map[string]bool{"a1": true, "a2": true}, false, "| M01 | 2 | a1 holds, a2 holds, not captured |"},
+		{"another item", m01 + `{"caseID":"M01","runID":"a3","result":{"decision":"keep"}},{"caseID":"T8","variant":"400ms","runID":"b1","result":{"decision":"keep"}}`,
+			map[string]bool{"a1": true, "a2": true, "a3": true, "b1": true}, false, "| T8 400ms | 1 | b1 holds |"},
+		{"another variant", m01 + `{"caseID":"M01","runID":"a3","result":{"decision":"keep"}},{"caseID":"M01","variant":"g722","runID":"b1","result":{"decision":"keep"}}`,
+			map[string]bool{"a1": true, "a2": true, "a3": true, "b1": true}, false, "| M01 g722 | 1 | b1 holds |"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			files := map[string]string{"suite.json": `{"runs":[` + tc.runs + `]}`}
+			for id, held := range tc.held {
+				files[id+"/run.json"] = fmt.Sprintf(`{"runID":%q,"outcome":{"holds":%t}}`, id, held)
+			}
+			for name, s := range files {
+				p := filepath.Join(dir, name)
+				if err := errors.Join(os.MkdirAll(filepath.Dir(p), 0o755), os.WriteFile(p, []byte(s), 0o644)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			summary := filepath.Join(dir, "summary.md")
+			cmd := exec.Command("bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script)
+			cmd.Env = append(os.Environ(), "DIR="+dir, "GITHUB_STEP_SUMMARY="+summary)
+			if out, err := cmd.CombinedOutput(); (err == nil) != tc.ok {
+				t.Errorf("the step ended with %v, want success %t; output: %s", err, tc.ok, out)
+			}
+			if b, err := os.ReadFile(summary); err != nil || !strings.Contains(string(b), tc.row+"\n") {
+				t.Errorf("summary %q, %v; want the row %q", b, err, tc.row)
+			}
+		})
 	}
 }

@@ -113,6 +113,30 @@ jobs:
             ((pending > 0)) || exit 0
           done
           exit 1
+      # The suite step passes whatever its runs came to. A run counts when
+      # its result stands and its run.json says that it holds.
+      - name: Check that each item has three runs that hold
+        if: ${{ !cancelled() && inputs.purpose == 'baseline' && steps.suite.outputs.dir != '' }}
+        env:
+          DIR: ${{ steps.suite.outputs.dir }}
+        run: |
+          shopt -s nullglob
+          items=$(jq -n --slurpfile suite "$DIR/suite.json" '
+            (reduce inputs as $r ({}; .[$r.runID] = $r.outcome.holds)) as $holds
+            | $suite[0].runs | group_by([.caseID, .variant])
+            | map({item: ([.[0].caseID, .[0].variant // empty] | join(" ")),
+                runs: map(if .runID == null then "not captured"
+                  elif .result.decision != "keep" then "\(.runID) does not count"
+                  elif $holds[.runID] then "\(.runID) holds"
+                  else "\(.runID) does not hold" end)})
+            | map(.held = ([.runs[] | select(endswith(" holds"))] | length))' "$DIR"/*/run.json </dev/null)
+          jq -r '"| Item | Runs that hold | Runs |", "|---|---|---|",
+            (.[] | "| \(.item) | \(.held) | \(.runs | join(", ")) |")' <<<"$items" >>"$GITHUB_STEP_SUMMARY"
+          short=$(jq -r '[.[] | select(.held < 3) | .item] | join(", ")' <<<"$items")
+          if [[ -n $short ]]; then
+            echo "::error::fewer than three runs hold: $short"
+            exit 1
+          fi
       # Artifacts are public, so the suite is uploaded only when the mask
       # finds no host detail in it, also after a failed run.
       - name: Check the evidence mask
