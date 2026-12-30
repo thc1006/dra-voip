@@ -27,6 +27,21 @@ import (
 	"github.com/thc1006/dra-voip/test/media/capture"
 )
 
+const (
+	reINVITE   = "INVITE sip:ua-b@10.77.0.22:5060 SIP/2.0"
+	refused500 = "SIP/2.0 500 SDP negotiation failed"
+)
+
+func sipMsg(at time.Time, src, dst netip.AddrPort, start, cseq string) capture.UDP {
+	return capture.UDP{At: at, Src: src, Dst: dst, Payload: []byte(start + "\r\nCall-ID: c\r\nCSeq: " + cseq +
+		"\r\nFrom: <sip:ua-a@10.77.0.10>;tag=a\r\nTo: <sip:ua-b@10.77.0.10>;tag=b\r\nContent-Length: 0\r\n\r\n")}
+}
+
+// handshake is a DTLS handshake datagram of kind.
+func handshake(at time.Time, src, dst netip.AddrPort, epoch, kind byte) capture.UDP {
+	return capture.UDP{At: at, Src: src, Dst: dst, Payload: []byte{22, 254, 253, 0, epoch, 0, 0, 0, 0, 0, 0, 0, 1, kind}}
+}
+
 // The notes have the DTLS from the re-INVITE on, not the setup's or other
 // hosts', and the longest gap in the RTP each way up to the BYE, or without
 // one to the end of the capture. A call without a refusal has none.
@@ -40,14 +55,9 @@ func TestDTLSNotes(t *testing.T) {
 	at := func(ms int) time.Time { return t0.Add(time.Duration(ms) * time.Millisecond) }
 	ua, kam := s.sip[0].Src, s.sip[0].Dst
 	ub := netip.AddrPortFrom(legs.Callee.Addr(), ua.Port())
-	msg := func(ms int, src, dst netip.AddrPort, start, cseq string) capture.UDP {
-		return capture.UDP{At: at(ms), Src: src, Dst: dst, Payload: []byte(start + "\r\nCall-ID: c\r\nCSeq: " + cseq +
-			"\r\nFrom: <sip:ua-a@10.77.0.10>;tag=a\r\nTo: <sip:ua-b@10.77.0.10>;tag=b\r\nContent-Length: 0\r\n\r\n")}
-	}
-	const refused = "SIP/2.0 500 SDP negotiation failed"
-	s.sip = append(s.sip, msg(100, ua, kam, "INVITE sip:ua-b@10.77.0.22:5060 SIP/2.0", "99999 INVITE"), msg(105, ub, kam, refused, "99999 INVITE"),
-		msg(110, kam, ua, refused, "99999 INVITE"), msg(120, ub, kam, refused, "99999 INVITE"))
-	bye := msg(1000, ua, kam, "BYE sip:ua-b@10.77.0.22:5060 SIP/2.0", "100000 BYE")
+	s.sip = append(s.sip, sipMsg(at(100), ua, kam, reINVITE, "99999 INVITE"), sipMsg(at(105), ub, kam, refused500, "99999 INVITE"),
+		sipMsg(at(110), kam, ua, refused500, "99999 INVITE"), sipMsg(at(120), ub, kam, refused500, "99999 INVITE"))
+	bye := sipMsg(at(1000), ua, kam, "BYE sip:ua-b@10.77.0.22:5060 SIP/2.0", "100000 BYE")
 	rtp := func(src, dst netip.AddrPort, ms ...int) {
 		for _, ms := range ms {
 			u := s.pkt(t, src, dst, 9)
@@ -56,7 +66,7 @@ func TestDTLSNotes(t *testing.T) {
 		}
 	}
 	dtls := func(ms int, src, dst netip.AddrPort, epoch byte) {
-		s.relay = append(s.relay, capture.UDP{At: at(ms), Src: src, Dst: dst, Payload: []byte{22, 254, 253, 0, epoch, 0, 0, 0, 0, 0, 0, 0, 1, 1}})
+		s.relay = append(s.relay, handshake(at(ms), src, dst, epoch, 1))
 	}
 	rtp(legs.Caller, legs.RelayForCaller, 20)
 	rtp(legs.RelayForCaller, legs.Caller, 80, 130)

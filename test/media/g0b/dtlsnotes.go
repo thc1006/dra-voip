@@ -43,11 +43,9 @@ func DTLSNotes(dir string, r runjson.Run) ([]string, error) {
 	if !ok {
 		return nil, errors.Join(s.voids...)
 	}
-	t, _, _ := runTopology(dir) // read by call
-	caller, _ := t.UA(c.Caller)
-	sent, refused := refusal(sip, netip.AddrPortFrom(caller.IP, t.SIPPort))
-	if refused.IsZero() {
-		return nil, errors.New("the capture at Kamailio has no refused re-INVITE")
+	sent, refused, err := s.refusal(c, sip)
+	if err != nil {
+		return nil, err
 	}
 	udps, _ := s.tap(relay.Name)
 	var notes []string
@@ -89,10 +87,19 @@ func dtlsNote(u capture.UDP, refused time.Time) string {
 		return ""
 	}
 	epoch, kind := binary.BigEndian.Uint16(p[3:]), ""
-	if p[0] == 22 && epoch == 0 {
-		kind = fmt.Sprintf(", handshake type %d", p[13])
+	if n, ok := handshakeType(p); ok {
+		kind = fmt.Sprintf(", handshake type %d", n)
 	}
 	return fmt.Sprintf("%v after the refusal, %v to %v: DTLS content type %d, epoch %d%s", u.At.Sub(refused).Round(time.Millisecond), u.Src, u.Dst, p[0], epoch, kind)
+}
+
+// handshakeType is the type of the DTLS handshake message in p, or false if
+// p has none in the clear.
+func handshakeType(p []byte) (byte, bool) {
+	if len(p) <= 13 || p[0] != 22 || binary.BigEndian.Uint16(p[3:]) != 0 {
+		return 0, false
+	}
+	return p[13], true
 }
 
 // longestGap is the longest time from one RTP packet of way to the next, or
@@ -123,9 +130,12 @@ func hangup(sip []capture.UDP, from time.Time) time.Time {
 	return time.Time{}
 }
 
-// refusal returns when caller sent its last re-INVITE that was refused, and
-// when the refusal came.
-func refusal(sip []capture.UDP, caller netip.AddrPort) (sent, refused time.Time) {
+// refusal returns when the caller of c sent its last re-INVITE that was
+// refused, and when the refusal came.
+func (s *srtpCheck) refusal(c g0a.Call, sip []capture.UDP) (sent, refused time.Time, err error) {
+	t, _, _ := runTopology(s.dir) // read by call
+	ua, _ := t.UA(c.Caller)
+	caller := netip.AddrPortFrom(ua.IP, t.SIPPort)
 	invites := map[uint32]time.Time{}
 	for _, u := range sip {
 		m, err := sipmsg.Parse(u.Payload)
@@ -139,5 +149,8 @@ func refusal(sip []capture.UDP, caller netip.AddrPort) (sent, refused time.Time)
 			sent, refused = at, u.At
 		}
 	}
-	return sent, refused
+	if refused.IsZero() {
+		err = errors.New("the capture at Kamailio has no refused re-INVITE")
+	}
+	return sent, refused, err
 }
