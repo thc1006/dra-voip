@@ -20,6 +20,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/thc1006/dra-voip/internal/binrpc"
@@ -55,7 +58,7 @@ func (e *Executor) record(ctx context.Context) (Record, error) {
 		if errors.Is(err, ErrRecordLost) && inc == "" {
 			var ct *v1alpha1.ControlTerm
 			if ct, err = e.kube.ControlTerms.Get(ctx, e.kube.Term); err == nil {
-				r, e.behind = Record{FenceAbove: ct.Spec.Term}, nil
+				r, e.behind = Record{FenceAbove: ct.Spec.Term, Unmarked: r.Unmarked}, nil
 			}
 		}
 		if err == nil && inc != "" && inc != r.Incarnation {
@@ -84,7 +87,8 @@ func (e *Executor) record(ctx context.Context) (Record, error) {
 
 // markLost replaces the record by one that says it is lost at the
 // ControlTerm's term, so that a restarted executor knows that term too,
-// and returns it. When the save fails, the next try writes the same.
+// with the relays of counted, and returns it. When the save fails, the next
+// try writes the same.
 func (e *Executor) markLost(ctx context.Context) (Record, error) {
 	if e.foundLost == nil {
 		ct, err := e.kube.ControlTerms.Get(ctx, e.kube.Term)
@@ -94,12 +98,29 @@ func (e *Executor) markLost(ctx context.Context) (Record, error) {
 		e.foundLost = ct
 	}
 	ct := e.foundLost
-	r := Record{TermUID: ct.UID, Lost: true, LostTerm: ct.Spec.Term, OldNonce: ct.Spec.Recovery.Nonce}
+	relays, err := e.counted(ctx)
+	if err != nil {
+		return Record{}, err
+	}
+	r := Record{TermUID: ct.UID, Lost: true, LostTerm: ct.Spec.Term, OldNonce: ct.Spec.Recovery.Nonce, Unmarked: relays}
 	// Kamailio closed when the ControlTerm was found behind, not now.
 	if e.behind != nil {
 		r.OldNonce = e.behind.Spec.Recovery.Nonce
 	}
 	return r, e.save(r)
+}
+
+// counted returns the relays that Kamailio has evidence counters of. A set
+// gets them before it is a candidate.
+func (e *Executor) counted(ctx context.Context) ([]string, error) {
+	evo, err := e.dump(ctx, "evo")
+	var relays []string
+	for _, k := range slices.Sorted(maps.Keys(evo)) {
+		if t, ok := parseTuple(strings.Split(k, ":")); ok {
+			relays = append(relays, relayOf(v1alpha1.SetAuthoritySpec{ClaimUID: t.claim, Epoch: t.epoch}))
+		}
+	}
+	return relays, err
 }
 
 // closeAdmission keeps Kamailio closed to new calls for cause, and says on

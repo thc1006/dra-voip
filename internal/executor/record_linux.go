@@ -38,12 +38,12 @@ import (
 // Kamailio closed. A record started anew commits to no term until the
 // ControlTerm's passes FenceAbove, the one it read then. A record with
 // Lost holds only LostTerm and TermUID, the ControlTerm's term and UID
-// when the executor found its record lost, and OldNonce. OldNonce is the
+// when the executor found its record lost, Unmarked and OldNonce. OldNonce is the
 // nonce of the recovery request that the ControlTerm held when TermBehind
 // or Lost began. Ends holds the last end of calls of each set. Past holds,
 // by relayOf, the relay that a set had before its next one or before it left
-// Sets, unless it was Unregistered. Unmarked holds those that left Past, until
-// their RelayEpoch needs no mark.
+// Sets, unless it was Unregistered. Unmarked holds those that left Past, or
+// that Kamailio counted for at a loss, until their RelayEpoch needs no mark.
 type Record struct {
 	Term        int64             `json:"term"`
 	TermUID     types.UID         `json:"termUID,omitempty"`

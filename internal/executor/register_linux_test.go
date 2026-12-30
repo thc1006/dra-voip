@@ -498,6 +498,69 @@ func TestMarkWaits(t *testing.T) {
 	}
 }
 
+// While the record is lost, the relays that Kamailio has evidence counters of
+// are marked without their SetAuthority. A mark that fails is tried again after
+// the recovery, or after a restart of Kamailio.
+func TestMarkLost(t *testing.T) {
+	down := errors.New("etcdserver: request timed out")
+	for name, c := range map[string]struct{ fails, restart bool }{"marked": {}, "fails, recovery": {fails: true}, "fails, restart": {true, true}} {
+		e, ctl, api := applier(t)
+		api.set.Status.Term, api.set.Spec.Candidate = 2, true
+		if err := e.reconcile(t.Context()); err != nil || ctl.tables["cand"]["sets"] != "7" {
+			t.Fatalf("reconcile = %v, cand sets %q; want set 7 a candidate", err, ctl.tables["cand"]["sets"])
+		}
+		api.epochs[0].Status = v1alpha1.RelayEpochStatus{Node: v1alpha1.RelayNodeStatus{Phase: "Draining"}}
+		other := api.epochs[0]
+		other.Name, other.Spec.ClaimUID = "re-0", "claim-0"
+		api.epochs = append(api.epochs, other)
+		delete(api.sets, "set-7")
+		// Of another set, after set 7's in the table.
+		evidence(ctl, "8:claim-9:"+epoch, 0)
+		lose(t, e)
+		if c.fails {
+			e.kube.RelayEpochs = oneFails{fakeEpochs{api}, "re-1", down}
+		}
+		if err := e.reconcile(t.Context()); !errors.Is(err, ErrRecordLost) || api.epochs[0].Status.Kamailio.Candidate == c.fails {
+			t.Errorf("%s: reconcile = %v, status.kamailio %+v; want the record lost, marked: %t", name, err, api.epochs[0].Status.Kamailio, !c.fails)
+		}
+		api.term.Spec.Term, api.term.Spec.Recovery = 4, v1alpha1.Recovery{UID: "uid-1", Term: 3, Nonce: "n-1"}
+		if c.restart {
+			restart(ctl)
+		} else if err := e.Recover(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		e.kube.RelayEpochs = fakeEpochs{api}
+		_ = e.reconcile(t.Context())
+		if a, b := api.epochs[0].Status.Kamailio.Candidate, api.epochs[1].Status.Kamailio.Candidate; !a || b {
+			t.Errorf("%s: then the candidate marked %t, the other relay %t; want true, false", name, a, b)
+		}
+	}
+}
+
+// While Kamailio's evidence counters cannot be read, the loss is not recorded
+// and a recovery waits, so that no relay is left out.
+func TestMarkLostUnread(t *testing.T) {
+	e, ctl, api := applier(t)
+	evidence(ctl, "7:claim-1:"+epoch, 0)
+	api.epochs[0].Status.Node.Phase = "Draining"
+	delete(api.sets, "set-7")
+	lose(t, e)
+	unread := errors.New("ctl: i/o timeout")
+	ctl.fail["htable.dump"] = unread
+	if err := e.reconcile(t.Context()); !errors.Is(err, unread) || ctl.shv["auth_ready"] != 0 {
+		t.Errorf("reconcile = %v, auth_ready %d; want %v and Kamailio closed", err, ctl.shv["auth_ready"], unread)
+	}
+	delete(ctl.fail, "htable.dump")
+	if err := e.reconcile(t.Context()); !errors.Is(err, ErrRecordLost) || !api.epochs[0].Status.Kamailio.Candidate {
+		t.Errorf("once read: reconcile = %v, status.kamailio %+v; want the record lost and it marked", err, api.epochs[0].Status.Kamailio)
+	}
+	api.term.Spec.Term, api.term.Spec.Recovery = 4, v1alpha1.Recovery{UID: "uid-1", Term: 3, Nonce: "n-1"}
+	ctl.fail["htable.dump"] = unread
+	if err := e.Recover(t.Context()); !errors.Is(err, unread) {
+		t.Errorf("Recover = %v, want %v", err, unread)
+	}
+}
+
 // Another node's RelayEpoch of the same tuple does not keep the owner's
 // from its registration.
 func TestRegisterOwnedEpoch(t *testing.T) {
