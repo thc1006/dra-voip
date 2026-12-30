@@ -73,8 +73,9 @@ procedure as written.
 A node's blocks and their states, from its ResourceSlices. dra-voip-node publishes each
 block of its record as a device of the driver `dra.voip`, with a taint `dra.voip/state`
 that names the state. An Available block has no taint, or `Frozen` while its record is
-frozen or, after a start with `node.addressPartitions=true`, until its AddressPartition is
-read. A Retired block is not published.
+frozen, while its record does not list the block or, after a start with
+`node.addressPartitions=true`, until its AddressPartition is read. A Retired block is not
+published.
 
 ```
 kubectl get resourceslices --field-selector spec.nodeName=<node> -o json |

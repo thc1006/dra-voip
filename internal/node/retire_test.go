@@ -286,6 +286,42 @@ func TestRetireBlocksUnlisted(t *testing.T) {
 	}
 }
 
+// An Available block is published Frozen while the record does not list
+// it, as last read, and a block that it lists is not.
+func TestPublishUnlisted(t *testing.T) {
+	tn := newTestNode(t)
+	eo, _ := grownEO(t, 20256)
+	tn.api.eo.Spec = eo.Spec
+	if err := tn.AddBlocks(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name   string
+		listed []v1alpha1.BlockEntry
+		errs   int // failed reads
+		want   int // Frozen
+	}{
+		{"both listed", eo.Spec.Blocks, 0, 0},
+		{"one not listed", eo.Spec.Blocks[:1], 0, 1},
+		{"record not read", eo.Spec.Blocks, 1, 1},
+		{"listed again", eo.Spec.Blocks, 0, 0},
+	} {
+		tn.api.eo.Spec.Blocks, tn.api.getErrs = c.listed, c.errs
+		if err := tn.RetireBlocks(t.Context()); (err != nil) != (c.errs > 0) {
+			t.Fatalf("%s: RetireBlocks = %v", c.name, err)
+		}
+		var frozen []string
+		for _, d := range tn.publishedDevices(t) {
+			if len(d.Taints) == 1 && d.Taints[0].Value == "Frozen" {
+				frozen = append(frozen, d.Name)
+			}
+		}
+		if len(frozen) != c.want || c.want == 1 && frozen[0] != eo.Spec.Blocks[1].Name {
+			t.Errorf("%s: %q Frozen, want %d", c.name, frozen, c.want)
+		}
+	}
+}
+
 // A Prepare after the record retires the block is refused by the base its
 // grant reads (design L246, L698).
 func TestPrepareRetiredInBase(t *testing.T) {
