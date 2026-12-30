@@ -919,7 +919,7 @@ func TestG2ConfigSettle(t *testing.T) {
 	inOrder(t, "route[SETTLE]", settle, "$var(st_h) = $(ci{s.md5});", "$var(st_ep) = $_s($sht(evd=>$var(st_h):ep));",
 		`sht_lock("evd=>$var(st_h):ep");`, "if ($sht(evd=>$var(st_h):ep) == $var(st_ep))", `$sht(evd=>$var(st_h):ep) = "s";`,
 		"$var(st_won) = 1;", `sht_unlock("evd=>$var(st_h):ep");`, "if ($var(st_won) == 0)", "return 1;",
-		"route(EVT_TOUCH);", "route(EVT_TOUCH);", "$shtdec(evo=>$var(st_t))", "route(CLEAR_RECORD);", "$sht(evd=>$var(st_h):ep) = $null;")
+		`sql_query("dlg", "UPDATE dialog`, "route(EVT_TOUCH);", "route(EVT_TOUCH);", "$shtdec(evo=>$var(st_t))", "route(CLEAR_RECORD);", "$sht(evd=>$var(st_h):ep) = $null;")
 	if n := strings.Count(cfg, "$shtdec(evo=>"); n != 1 {
 		t.Errorf("g2.cfg counts a call out of evo %d times, want once", n)
 	}
