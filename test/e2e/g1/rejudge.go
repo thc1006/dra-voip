@@ -17,7 +17,6 @@ limitations under the License.
 package g1
 
 import (
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -28,6 +27,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
@@ -168,13 +168,5 @@ func checkFiles(dir string, files []runjson.File) error {
 	for _, path := range rest {
 		errs = append(errs, fmt.Errorf("run.json does not list %s", path))
 	}
-	for _, f := range files {
-		b, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(string(f.Path))))
-		if err != nil {
-			errs = append(errs, err)
-		} else if sum := fmt.Sprintf("%x", sha256.Sum256(b)); sum != string(f.SHA256) {
-			errs = append(errs, fmt.Errorf("%s has SHA-256 %s, but run.json lists %s", f.Path, sum, f.SHA256))
-		}
-	}
-	return errors.Join(errs...)
+	return errors.Join(append(errs, g0a.CheckFiles(dir, files)...)...)
 }

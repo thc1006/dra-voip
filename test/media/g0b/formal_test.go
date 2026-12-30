@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"net/netip"
 	"os"
@@ -164,7 +165,27 @@ func formalDir(t *testing.T, src, v string, drops int) string {
 	analyzeRun = func(in offline.Input) (offline.Result, error) {
 		return offline.Result{Seen: seen(m01Kinds...)}, analysis.Write(in.Dir, analysis.Analysis{RunID: string(r.RunID)})
 	}
+	relist(t, dir)
 	return dir
+}
+
+// relist has the run.json in dir list its files as they are, and writes
+// those that dir lacks.
+func relist(t *testing.T, dir string) {
+	t.Helper()
+	r := readRun(t, dir)
+	for i, f := range r.Files {
+		name := filepath.Join(dir, string(f.Path))
+		if _, err := os.Stat(name); errors.Is(err, fs.ErrNotExist) {
+			writeFile(t, name, string(f.ID))
+		}
+		sum, n, err := g0a.HashFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Files[i].SHA256, r.Files[i].Bytes = runjson.SHA256(sum), n
+	}
+	writeRun(t, dir, r)
 }
 
 // m01Kinds are the kinds the analyzer judges in a run of M01.
@@ -235,6 +256,54 @@ func TestJudgeFormal(t *testing.T) {
 		b, err := os.ReadFile(filepath.Join(dir, "run.json"))
 		if err != nil || !bytes.Contains(b, []byte(`"path-idle-ua-1"`)) {
 			t.Errorf("%s: run.json has no path-idle-ua-1 judgment: %v", tc.name, err)
+		}
+	}
+}
+
+// A run with a file that is not as run.json lists it is INVALID, also when
+// it is judged again, and still fails on its content.
+func TestJudgeFormalFiles(t *testing.T) {
+	held := runjson.Judgment{ID: "path-drained", Kind: "path", Result: "holds", Evidence: []runjson.ID{"g2-relayepoch"}}
+	from, to := time.Date(2026, 12, 10, 8, 0, 0, 0, time.UTC), time.Date(2026, 12, 10, 8, 3, 0, 0, time.UTC)
+	failed := held
+	failed.Result, failed.Reasons, failed.EvidenceFrom, failed.EvidenceTo = "fail", []runjson.Reason{"content/path-drained: quarantined"}, &from, &to
+	for _, tc := range []struct {
+		name   string
+		change func(file string) error
+		want   string
+	}{
+		{"ua-a/out/rec.wav", func(file string) error { return os.WriteFile(file, []byte("ua-b-wav"), 0o600) }, "ua-a/out/rec.wav has SHA-256 "},
+		{"capture/tap-lm-ua-1.stderr", os.Remove, "open ./capture/tap-lm-ua-1.stderr: "},
+		{"g2/relayepoch.json", func(file string) error { return os.WriteFile(file, []byte("[]"), 0o600) }, "g2/relayepoch.json has SHA-256 "},
+	} {
+		dir := formalDir(t, "", "{}", 0)
+		judge := func(path runjson.Judgment) runjson.Run {
+			sum, n, err := g0a.HashFile(filepath.Join(dir, "g2", "relayepoch.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			files := []runjson.File{{ID: "g2-relayepoch", Kind: "api-snapshot", Path: "g2/relayepoch.json", SHA256: runjson.SHA256(sum), Bytes: n}}
+			r, err := JudgeFormal(dir, oracle.Params{}, []runjson.Judgment{path}, files, nil)
+			if err != nil {
+				t.Fatalf("%s: %v", tc.name, err)
+			}
+			return r
+		}
+		if v := judge(held).Verdict; v.Value != "PASS" {
+			t.Fatalf("%s as listed: verdict %+v, want PASS", tc.name, *v)
+		}
+		if err := tc.change(filepath.Join(dir, tc.name)); err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			v := judge(held).Verdict
+			if v.Value != "INVALID" || len(v.Reasons) != 1 || !strings.HasPrefix(string(v.Reasons[0]), "observation-requirement/file-sha256: "+tc.want) {
+				t.Errorf("%s changed: verdict %+v, want INVALID with %q", tc.name, *v, tc.want)
+			}
+		}
+		r := judge(failed)
+		if why, err := Environment(dir, r); r.Verdict.Value != "FAIL" || err != nil || !strings.Contains(fmt.Sprint(why), tc.want) {
+			t.Errorf("%s changed, not drained: verdict %+v, Environment() = %q, %v; want FAIL and %q", tc.name, *r.Verdict, why, err, tc.want)
 		}
 	}
 }
@@ -953,6 +1022,7 @@ func TestJudgeFormalX01(t *testing.T) {
 		dir := formalDir(t, tc.src, "{}", 0)
 		if tc.variant == "second" {
 			answeredBy(t, dir, "ua-d")
+			relist(t, dir)
 		}
 		file := filepath.Join(dir, "run.json")
 		b, err := os.ReadFile(file)

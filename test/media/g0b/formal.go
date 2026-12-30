@@ -45,12 +45,13 @@ import (
 // and path, the G2 path's judgments, whose evidence files are files, with
 // rec, the G2 record, which a run of g2.cfg needs once judged. The
 // verdict comes from them; the lab's facts, its verdict's failed parts, a
-// netem that did not hold, a missing Kamailio record and a call that run.json
-// lacks make a run without failures INVALID, as does a judgment that the item
-// needs and the analyzer did not make. An item that is apart is also judged
-// on its second call's preparation. In a run of M20, premises voids two kinds
-// of failures. RTCP missing on a leg counts for M01 alone, as in
-// baseline.Outcome. A run that did not start keeps its verdict.
+// netem that did not hold, a missing Kamailio record, a call that run.json
+// lacks and a file that is not as run.json lists it make a run without
+// failures INVALID, as does a judgment that the item needs and the analyzer
+// did not make. An item that is apart is also judged on its second call's
+// preparation. In a run of M20, premises voids two kinds of failures. RTCP
+// missing on a leg counts for M01 alone, as in baseline.Outcome. A run that
+// did not start keeps its verdict.
 func JudgeFormal(dir string, o oracle.Params, path []runjson.Judgment, files []runjson.File, rec *runjson.G2) (runjson.Run, error) {
 	f, err := os.Open(filepath.Join(dir, "run.json"))
 	if err != nil {
@@ -100,12 +101,14 @@ func JudgeFormal(dir string, o oracle.Params, path []runjson.Judgment, files []r
 	if err != nil {
 		return r, err
 	}
-	// A run judged again keeps one entry of each file.
-	r.Files = slices.DeleteFunc(r.Files, func(f runjson.File) bool {
-		return f.ID == "analysis" || slices.ContainsFunc(files, func(g runjson.File) bool { return g.ID == f.ID })
-	})
+	r.Files = slices.DeleteFunc(r.Files, func(f runjson.File) bool { return f.ID == "analysis" })
 	r.Files = append(r.Files, runjson.File{ID: "analysis", Kind: "analysis", Path: analysis.File, SHA256: runjson.SHA256(sum), Bytes: n})
-	r.Files = append(r.Files, files...)
+	// A run judged again keeps each entry, so that fileChecks sees a change.
+	for _, f := range files {
+		if !slices.ContainsFunc(r.Files, func(g runjson.File) bool { return g.ID == f.ID }) {
+			r.Files = append(r.Files, f)
+		}
+	}
 	r.G2 = rec
 	facts, parts, err := environment(dir, r)
 	if err != nil {
@@ -123,7 +126,8 @@ func JudgeFormal(dir string, o oracle.Params, path []runjson.Judgment, files []r
 
 // environment is why the lab may not count r in dir: its facts, and the
 // failed parts of its verdict with a netem that did not hold, a missing
-// Kamailio record and a call that run.json lacks.
+// Kamailio record, a call that run.json lacks and a file that is not as it
+// lists it.
 func environment(dir string, r runjson.Run) (facts, parts []runjson.Reason, err error) {
 	v, err := finalVerdict(dir)
 	if err != nil {
@@ -133,6 +137,7 @@ func environment(dir string, r runjson.Run) (facts, parts []runjson.Reason, err 
 	parts = append(parts, netemChecks(dir, r)...)
 	parts = append(parts, natChecks(dir, r)...)
 	parts = append(parts, callChecks(dir, r)...)
+	parts = append(parts, fileChecks(dir, r.Files)...)
 	// run.json needs this record of G0's runs alone.
 	if r.Kamailio == nil {
 		parts = append(parts, "observation-requirement/kamailio-record: run.json has no kamailio record, which comes from logs/kamailio-check.log")
@@ -154,6 +159,18 @@ func callChecks(dir string, r runjson.Run) []runjson.Reason {
 		if !slices.ContainsFunc(r.Directions, func(d runjson.Direction) bool { return string(d.From) == c.Caller && string(d.To) == c.Callee }) {
 			out = append(out, runjson.Reason(fmt.Sprintf(key+"run.json has no direction from %s to %s", c.Caller, c.Callee)))
 		}
+	}
+	return out
+}
+
+// fileChecks names each of files, which the run.json in dir lists, that is
+// not the run's: it is missing or has another SHA-256. The judge writes the
+// analysis itself.
+func fileChecks(dir string, files []runjson.File) []runjson.Reason {
+	files = slices.DeleteFunc(slices.Clone(files), func(f runjson.File) bool { return f.ID == "analysis" })
+	var out []runjson.Reason
+	for _, err := range g0a.CheckFiles(dir, files) {
+		out = append(out, runjson.Reason("observation-requirement/file-sha256: "+g0a.MaskText(dir, err.Error())))
 	}
 	return out
 }
