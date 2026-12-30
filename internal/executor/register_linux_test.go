@@ -568,6 +568,44 @@ func TestMarkLostUnread(t *testing.T) {
 	}
 }
 
+// While the evidence counters cannot be read, a loss still marks the relays of
+// the live calls.
+func TestMarkLostNoCounters(t *testing.T) {
+	e, ctl, api := applier(t)
+	api.epochs[0].Status.Node.Phase = "Draining"
+	delete(api.sets, "set-7")
+	lose(t, e)
+	ctl.fail["htable.dump"] = errors.New("ctl: i/o timeout")
+	ctl.reply["dlg.list"] = []binrpc.Value{dialog(4, "dra", call(7))}
+	if err := e.reconcile(t.Context()); !errors.Is(err, ErrRecordLost) || !api.epochs[0].Status.Kamailio.Candidate {
+		t.Errorf("reconcile = %v, status.kamailio %+v; want the record lost and it marked", err, api.epochs[0].Status.Kamailio)
+	}
+}
+
+// A restart of Kamailio after the first of the two reads of a loss clears the
+// evidence counters, which are read by then.
+func TestMarkLostRestartBetween(t *testing.T) {
+	e, ctl, api := applier(t)
+	evidence(ctl, "7:claim-1:"+epoch, 0)
+	api.epochs[0].Status.Node.Phase = "Draining"
+	delete(api.sets, "set-7")
+	lose(t, e)
+	reads := 0
+	ctl.hook = func() {
+		if c := ctl.calls[len(ctl.calls)-1]; c != "htable.dump evo" && c != "dlg.list" {
+			return
+		}
+		if reads++; reads == 2 {
+			clear(ctl.tables["evo"])
+			clear(ctl.tables["tok"])
+		}
+	}
+	_ = e.reconcile(t.Context())
+	if reads < 2 || !api.epochs[0].Status.Kamailio.Candidate {
+		t.Errorf("after %d reads: status.kamailio %+v; want it marked", reads, api.epochs[0].Status.Kamailio)
+	}
+}
+
 // The relays of the calls that a restarted Kamailio restored are marked while
 // the record is lost, or in the one that starts anew, once the calls are read.
 func TestMarkLostRestored(t *testing.T) {
@@ -939,14 +977,49 @@ func TestRegisterNotAfterRestart(t *testing.T) {
 
 // A recovery does not need the record that the loss wrote.
 func TestRecoverRecordGone(t *testing.T) {
-	e, ctl, api := lostCandidate(t)
-	lose(t, e)
+	for _, gone := range []bool{true, false} {
+		e, ctl, api := lostCandidate(t)
+		lose(t, e)
+		if !gone {
+			if err := os.WriteFile(filepath.Join(e.dir, recordFile), []byte("{"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		api.term.Spec.Term, api.term.Spec.Recovery = 4, v1alpha1.Recovery{UID: "uid-1", Term: 3, Nonce: "n-1"}
+		if err := e.Recover(t.Context()); err != nil {
+			t.Errorf("record gone %t: Recover: %v", gone, err)
+		}
+		if r, err := e.Load(); err != nil || r.Term != 4 || !slices.Contains(r.Unmarked, "claim-1:"+epoch) {
+			t.Errorf("record gone %t: record %+v, %v, evo %q; want term 4 and the relay counted", gone, r, err, ctl.tables["evo"])
+		}
+	}
+}
+
+// A recovery of a record that is only behind needs no list of the calls.
+func TestRecoverBehindNoList(t *testing.T) {
+	e, ctl, api := applier(t)
+	api.term.Spec.Term = 2
+	_ = e.reconcile(t.Context())
+	ctl.fail["dlg.list"] = errors.New("ctl: i/o timeout")
 	api.term.Spec.Term, api.term.Spec.Recovery = 4, v1alpha1.Recovery{UID: "uid-1", Term: 3, Nonce: "n-1"}
 	if err := e.Recover(t.Context()); err != nil {
+		t.Errorf("Recover: %v", err)
+	}
+}
+
+// Evidence returns the error of a record that it cannot write.
+func TestUnmarkedNotSaved(t *testing.T) {
+	e, _, _ := applier(t)
+	store(t, e, Record{Term: 3, TermUID: "uid-1", Incarnation: "tok-1", Unmarked: []string{"claim-0:" + epoch}})
+	if err := os.Chmod(e.dir, 0o500); err != nil {
 		t.Fatal(err)
 	}
-	if r, err := e.Load(); err != nil || r.Term != 4 || !slices.Contains(r.Unmarked, "claim-1:"+epoch) {
-		t.Errorf("record %+v, %v, evo %q; want term 4 and the relay counted", r, err, ctl.tables["evo"])
+	err := e.Evidence(t.Context())
+	if cerr := os.Chmod(e.dir, 0o700); cerr != nil {
+		t.Fatal(cerr)
+	}
+	if !errors.Is(err, fs.ErrPermission) {
+		t.Errorf("Evidence = %v, want the error of the write", err)
 	}
 }
 
