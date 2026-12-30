@@ -499,11 +499,12 @@ v=$(cat "$T/serving/lab/before/libvirt-version.txt" "$T/serving/lab/before/qemu-
 n=$(wc -l 2>/dev/null <"$T/serving/lab/before/cpu-model.txt" || true)
 [[ $n == 1 ]] || { echo "FAIL: serving: cpu-model.txt has '$n' lines, want 1" >&2; fails=$((fails + 1)); }
 # noreset checks that run $1 stopped without the reset, with the G2 record
-# that call 1 is judged with.
+# that call 1 is judged with, taken after call 2 ended.
 noreset() {
   if ((rc != 1)) || grep -q '^virsh' "$T/calls" || ! grep -q 'Z no reset: call 2 ' "$T/$1/steps.txt" ||
+    ! grep -qx 'record/g2, call 2 ended' "$T/calls" ||
     [[ ! -s $T/$1/record/pods.json || ! -e $T/$1/record/g2/kamailio/g2.cfg ]]; then
-    echo "FAIL: serving $1: exit $rc, $(grep -c '^virsh' "$T/calls") resets, record $(ls "$T/$1/record"), $(tail -3 "$T/out")" >&2
+    echo "FAIL: serving $1: exit $rc, $(grep -c '^virsh' "$T/calls") resets, record $(ls "$T/$1/record"), $(grep '^record/g2' "$T/calls"), $(tail -3 "$T/out")" >&2
     fails=$((fails + 1))
   fi
 }
