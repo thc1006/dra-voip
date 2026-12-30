@@ -664,8 +664,12 @@ func (d *Drainer) drainEpoch(ctx context.Context, term int64, rd *v1alpha1.Relay
 		return set(condCompleted, done, n.EndReason, "RelayEpoch %s ended with %s", re.Name, n.EndReason) || ended, nil
 	}
 	if re.Spec.Drain.Requested {
-		if out, err := d.outOfCandidates(ctx, term, re, owned); !out || err != nil {
+		out, err := d.outOfCandidates(ctx, term, re, owned)
+		if err != nil {
 			return false, err
+		}
+		if !out {
+			return !owned && stillCandidate(re, set), nil
 		}
 		changed := set(condDraining, metav1.ConditionTrue, "DrainRequested", "RelayEpoch %s drains by %s", re.Name, re.Spec.Drain.Deadline)
 		if pastDeadline(re) {
@@ -705,7 +709,7 @@ func (d *Drainer) drainEpoch(ctx context.Context, term int64, rd *v1alpha1.Relay
 		return false, nil
 	// The Registrar takes the set out of the candidates.
 	case !owned && same && s.Candidate:
-		return false, nil
+		return stillCandidate(re, set), nil
 	// The executor refuses the term of a deposed leader.
 	case owned && (s.Candidate || !s.Drained || s.Term != term):
 		sa.Spec.Candidate, sa.Spec.Drained, sa.Spec.Term = false, true, term
@@ -740,6 +744,13 @@ func retired(records []v1alpha1.EndpointOwnership, re *v1alpha1.RelayEpoch) bool
 			return b.Name == re.Spec.Block && (b.Retired || eo.Spec.Retired)
 		})
 	})
+}
+
+// stillCandidate records with set that the drain of re, whose node does not
+// own the block, waits for its set, and reports whether the condition changed.
+func stillCandidate(re *v1alpha1.RelayEpoch, set conditionFunc) bool {
+	return set(condDraining, metav1.ConditionFalse, "StillCandidate", "node %s does not own the block of RelayEpoch %s: waiting until set %d is no candidate",
+		re.Spec.Node, re.Name, re.Spec.SetID)
 }
 
 // askDrain asks the relay of re to drain by its deadline, or with
@@ -808,8 +819,8 @@ func (d *Drainer) stepNode(ctx context.Context, term int64, rd *v1alpha1.RelayDr
 		// The conditions of a single relay do not apply to a node's
 		// request, but Draining counts the relay.
 		draining := false
-		count := func(typ string, _ metav1.ConditionStatus, _, _ string, _ ...any) bool {
-			draining = draining || typ == condDraining
+		count := func(typ string, status metav1.ConditionStatus, _, _ string, _ ...any) bool {
+			draining = draining || typ == condDraining && status == metav1.ConditionTrue
 			return false
 		}
 		if _, err := d.drainEpoch(ctx, term, rd, re, count); err != nil {
