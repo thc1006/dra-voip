@@ -152,6 +152,7 @@ func TestKilled(t *testing.T) {
 	}{
 		{"running", &corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}, false, "relay running"},
 		{"SIGKILL", &corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 137}}, true, "relay exited with code 137"},
+		{"OOM", &corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 137, Reason: "OOMKilled"}}, false, "relay exited with code 137 (OOMKilled)"},
 		{"exit 1", &corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 1}}, false, "relay exited with code 1"},
 		{"no status", nil, false, ""},
 	} {

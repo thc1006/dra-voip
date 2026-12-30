@@ -149,7 +149,8 @@ func (r *Return) Gaps() []string {
 }
 
 // Killed reports whether a container of relay-1's Pod p ended with
-// SIGKILL's exit code 137, and the states of its containers.
+// SIGKILL's exit code 137, not from the kernel's OOM killer, and the states
+// of its containers.
 func Killed(p corev1.Pod) (bool, string) {
 	var states []string
 	ok := false
@@ -157,8 +158,13 @@ func Killed(p corev1.Pod) (bool, string) {
 		t := cmp.Or(s.State.Terminated, s.LastTerminationState.Terminated)
 		switch {
 		case t != nil:
-			ok = ok || t.ExitCode == 137
-			states = append(states, fmt.Sprintf("%s exited with code %d", s.Name, t.ExitCode))
+			oom := t.Reason == "OOMKilled"
+			ok = ok || t.ExitCode == 137 && !oom
+			state := fmt.Sprintf("%s exited with code %d", s.Name, t.ExitCode)
+			if oom {
+				state += " (OOMKilled)"
+			}
+			states = append(states, state)
 		case s.State.Running != nil:
 			states = append(states, s.Name+" running")
 		default:
