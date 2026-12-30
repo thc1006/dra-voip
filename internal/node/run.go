@@ -259,6 +259,8 @@ func Run(ctx context.Context, n *Node, cfg Config) (err error) {
 	// Before state.db closes, no kubelet call or socket request is left
 	// to write to it.
 	defer func() {
+		cancel()
+		pb.starts.Wait()
 		if helper != nil {
 			helper.Stop()
 			_ = n.Events.Record("unregistered", map[string]any{"attempt": attempt})
@@ -404,19 +406,18 @@ func Run(ctx context.Context, n *Node, cfg Config) (err error) {
 		}
 		slog.Warn("first round failed", "err", err)
 	}
-	wctx, stopWatch := context.WithCancel(ctx)
 	var watching sync.WaitGroup
 	if dra {
-		watching.Go(func() { pb.p.Watch(wctx, cfg.Kube, d.events) })
+		watching.Go(func() { pb.p.Watch(ctx, cfg.Kube, d.events) })
 	}
 	defer func() {
-		stopWatch()
+		cancel() // Watch may wait for a publication, which ends with ctx
 		watching.Wait()
 	}()
 	// Until a round finds this node's record, a watch wakes the next
 	// round when the record is made.
 	wake := make(chan struct{}, 1)
-	actx, stopWake := context.WithCancel(wctx)
+	actx, stopWake := context.WithCancel(ctx)
 	defer stopWake()
 	if !found {
 		watching.Go(func() { watchOwned(actx, cfg.Store, n.NodeName, wake) })
@@ -565,6 +566,8 @@ type publication struct {
 	entries []publish.Entry
 	addrs   []netip.Addr // the host's addresses as last read
 	read    bool         // addrs were read once
+	started chan error   // gets the result of a start that still runs
+	starts  sync.WaitGroup
 }
 
 // publish publishes the blocks of n, if any, for the Node node. A block
@@ -585,6 +588,9 @@ func (pb *publication) publish(ctx context.Context, kube kubernetes.Interface, n
 		return err
 	}
 	if n == nil {
+		if err := pb.start(ctx, nil, nd.UID); err != nil {
+			return err
+		}
 		// No Prepare comes in before the record is served.
 		pb.mu.Lock()
 		defer pb.mu.Unlock()
@@ -615,30 +621,56 @@ func (pb *publication) publish(ctx context.Context, kube kubernetes.Interface, n
 	return err
 }
 
-// start publishes n's blocks for the Node with uid through a new plugin,
-// unless one publishes them for uid. The plugin's first publication waits
-// for its slice informer to sync, so it runs without pb.mu or the local
-// lock, with done false.
+// start publishes the blocks of n, if any, for the Node with uid through a
+// new plugin, unless one publishes them for uid. The plugin's first
+// publication waits for its slice informer to sync, so it runs without
+// pb.mu or the local lock, with done false. After TAPI start leaves it
+// running, and the next start waits for the same one, or for its end when
+// uid is another.
 func (pb *publication) start(ctx context.Context, n *Node, uid types.UID) error {
 	pb.mu.Lock()
 	if pb.done && pb.uid == uid {
 		pb.mu.Unlock()
 		return nil
 	}
-	pb.done = false
-	var entries []publish.Entry
-	err := n.Ledger.update(ctx, func(tx *ledgerTx) (err error) { entries, _, _, err = n.entries(tx, pb.onHost); return err })
+	if pb.started == nil {
+		pb.done = false
+		var entries []publish.Entry
+		if n != nil {
+			err := n.Ledger.update(ctx, func(tx *ledgerTx) (err error) { entries, _, _, err = n.entries(tx, pb.onHost); return err })
+			if err != nil {
+				pb.mu.Unlock()
+				return err
+			}
+		}
+		started := make(chan error, 1)
+		pb.started = started
+		pb.starts.Go(func() {
+			err := pb.p.Publish(ctx, uid, entries)
+			pb.mu.Lock()
+			defer pb.mu.Unlock()
+			if err == nil {
+				pb.done, pb.uid, pb.entries = true, uid, entries
+			}
+			pb.started = nil
+			started <- err
+		})
+	}
+	started := pb.started
 	pb.mu.Unlock()
-	if err != nil {
+	select {
+	case err := <-started:
+		pb.mu.Lock()
+		defer pb.mu.Unlock()
+		if err == nil && pb.uid != uid {
+			err = fmt.Errorf("%w: the first publication was for another UID of the Node", reconcile.ErrRetry)
+		}
 		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(reconcile.TAPI):
+		return fmt.Errorf("%w: the first publication waits for the ResourceSlices", reconcile.ErrRetry)
 	}
-	if err := pb.p.Publish(ctx, uid, entries); err != nil {
-		return err
-	}
-	pb.mu.Lock()
-	defer pb.mu.Unlock()
-	pb.done, pb.uid, pb.entries = true, uid, entries
-	return nil
 }
 
 // update publishes n's blocks for the Node with uid under the local

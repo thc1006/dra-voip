@@ -2855,6 +2855,138 @@ func TestFirstPublicationThenUnderLock(t *testing.T) {
 	}
 }
 
+// waitingPlugin is a Plugin whose publications wait until synced is closed.
+type waitingPlugin struct {
+	synced chan struct{}
+	calls  atomic.Int32
+}
+
+func (p *waitingPlugin) PublishResources(context.Context, resourceslice.DriverResources) error {
+	p.calls.Add(1)
+	<-p.synced
+	return nil
+}
+
+func (p *waitingPlugin) Stop() {}
+
+// A round waits TAPI, not longer, for a plugin's first publication, which
+// goes on: the rounds after it start no other one.
+func TestFirstPublicationWaits(t *testing.T) {
+	t.Parallel()
+	tn := newTestNode(t)
+	for name, n := range map[string]*Node{"record": tn.Node, "no record": nil} {
+		t.Run(name, func(t *testing.T) {
+			plugin := &waitingPlugin{synced: make(chan struct{})}
+			pb, kube := publisher(t, tn, plugin)
+			for range 2 {
+				lastsTAPI(t, func(ctx context.Context) { _ = pb.publish(ctx, kube, n, tn.NodeName) })
+			}
+			close(plugin.synced)
+			pb.starts.Wait()
+			if err := pb.publish(t.Context(), kube, n, tn.NodeName); err != nil || plugin.calls.Load() != 1 {
+				t.Errorf("publish after the first publication = %v, %d publications; want 1", err, plugin.calls.Load())
+			}
+		})
+	}
+}
+
+// A round that waits for the first publication of the Node's earlier UID
+// leaves the one for the new UID to the next round, outside the local lock.
+func TestFirstPublicationOfEarlierUID(t *testing.T) {
+	t.Parallel()
+	tn := newTestNode(t)
+	earlier, plugin := &waitingPlugin{synced: make(chan struct{})}, &commitOnPublish{t: t, tn: tn}
+	pb := &publication{p: publish.NewPublisher(t.Context(), tn.NodeName, tn.Events, func(_ context.Context, uid types.UID) (publish.Plugin, error) {
+		if uid == "node-1" {
+			return earlier, nil
+		}
+		return plugin, nil
+	})}
+	round := func(uid types.UID) error {
+		return pb.publish(t.Context(), fake.NewClientset(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: tn.NodeName, UID: uid}}), tn.Node, tn.NodeName)
+	}
+	if err := round("node-1"); !errors.Is(err, reconcile.ErrRetry) {
+		t.Fatalf("round without the slices = %v, want %v", err, reconcile.ErrRetry)
+	}
+	time.AfterFunc(reconcile.TAPI/5, func() { close(earlier.synced) })
+	err := round("node-2")
+	for deadline := time.Now().Add(publishWait); errors.Is(err, reconcile.ErrRetry) && time.Now().Before(deadline); {
+		err = round("node-2")
+	}
+	if err != nil {
+		t.Errorf("rounds for the new UID end with %v", err)
+	}
+	if plugin.err != nil {
+		t.Errorf("commit during the publication for the new UID: %v; want it outside the local lock", plugin.err)
+	}
+}
+
+// failingPlugin is a Plugin whose first publication fails.
+type failingPlugin struct{ calls int }
+
+func (p *failingPlugin) PublishResources(context.Context, resourceslice.DriverResources) error {
+	p.calls++
+	if p.calls == 1 {
+		return errors.New("not published")
+	}
+	return nil
+}
+
+func (p *failingPlugin) Stop() {}
+
+// The round after a first publication that failed tries it again.
+func TestFirstPublicationFails(t *testing.T) {
+	tn := newTestNode(t)
+	plugin := &failingPlugin{}
+	pb, kube := publisher(t, tn, plugin)
+	if err := pb.publish(t.Context(), kube, tn.Node, tn.NodeName); err == nil {
+		t.Error("publish = nil, want the plugin's error")
+	}
+	if err := pb.publish(t.Context(), kube, tn.Node, tn.NodeName); err != nil || plugin.calls != 2 {
+		t.Errorf("publish after it = %v, %d publications; want 2", err, plugin.calls)
+	}
+}
+
+// While the API server does not answer the list of ResourceSlices that the
+// first publication waits for, the rounds go on, and a record that comes
+// then ends Run on row 2.
+func TestRunFirstPublicationWaits(t *testing.T) {
+	t.Parallel()
+	tn := newTestNode(t)
+	tn.api.eo = testEO()
+	tn.api.eo.Spec.Owners[0].Incarnation = 3
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+	dir := t.TempDir()
+	r := startRunIn(t, tn, dir)
+	r.devices(t, 1)
+	if err := r.stop(); err != nil {
+		t.Fatal(err)
+	}
+	set := func(eo v1alpha1.EndpointOwnership) {
+		tn.api.mu.Lock()
+		defer tn.api.mu.Unlock()
+		tn.api.eo = eo
+		tn.api.put(eo.Status)
+	}
+	set(v1alpha1.EndpointOwnership{})
+	r = startRunIn(t, tn, dir, func(cfg *Config) { cfg.Kube.(*publishtest.HungClient).HangSlices.Store(true) })
+	for deadline := time.Now().Add(publishWait); ; time.Sleep(20 * time.Millisecond) {
+		// The plugin that publishes first makes its socket there.
+		if ents, _ := os.ReadDir(r.registrar); len(ents) > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no plugin started")
+		}
+	}
+	eo := testEO()
+	eo.Spec.Owners[0] = v1alpha1.Owner{MachineUUID: testUID, NodeName: "worker-a", Incarnation: 1}
+	set(eo)
+	if row, ok := errors.AsType[*RowError](r.ended(t)); !ok || row.Row != 2 {
+		t.Errorf("Run ended with %v, want row 2", row)
+	}
+}
+
 // devicesPlugin is a Plugin that keeps the devices of each publication,
 // comma-separated.
 type devicesPlugin struct{ published []string }
