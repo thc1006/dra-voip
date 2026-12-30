@@ -101,6 +101,10 @@ node:
   addressPartitions: false
   nodeSelector:
     kubernetes.io/os: linux
+  # The tolerations of dra-voip-node besides those that Kubernetes adds to
+  # every DaemonSet Pod. A NoExecute taint that it does not tolerate evicts
+  # it while the node's relays still drain.
+  tolerations: []
   # Has dra-voip-node yield the node to a new Pod that asks for it, and ask
   # so itself, which maxSurge below needs. Every running Pod must have it
   # before maxSurge goes above 0: docs/operations.md.

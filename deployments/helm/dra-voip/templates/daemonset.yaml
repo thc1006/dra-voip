@@ -56,6 +56,10 @@ spec:
           type: Unconfined
       nodeSelector:
         {{- toYaml .Values.node.nodeSelector | nindent 8 }}
+      {{- with .Values.node.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       containers:
         - name: node
           image: {{ include "dra-voip.image" (list . "node") }}
