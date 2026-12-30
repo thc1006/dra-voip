@@ -91,13 +91,17 @@ claim, the UIDs of the Pods it aborted (`abortedPodUIDs`), and a condition
 `Stopped` whose reason says why the relay ended (`PodFailed`, `PodSucceeded`,
 `PodGone`, or `NotCreated` for a name admitted whose Pod is never created).
 With `--relay-start-deadline` set, the controller aborts a Pod that stays
-bound to a node but not prepared that long: it appends the Pod's UID to
-`abortedPodUIDs`, deletes the Pod, and creates the next one as `<name>.<n>`
-after n-1 aborts, with a new claim. The chart sets the deadline from
+bound to a node but not prepared that long: it deletes the Pod, unless the Pod
+changed since the controller read it, appends the Pod's UID to
+`abortedPodUIDs`, and creates the next one as `<name>.<n>` after n-1 aborts,
+with a new claim. The chart sets the deadline from
 `relay.startDeadlineSeconds`, 120 s by default, and 0 turns the abort off.
 After `--relay-max-starts` Pods (`relay.maxStarts`, 3 by default), the last
 abort also sets `Stopped` with reason `StartAborted`, and no next Pod is
 created.
+A controller that ends between the delete and a status write that succeeds, or
+gets no reply to a delete that was done, records no abort: the relay gets no
+next Pod, and is stopped once its Pod is gone.
 A `Relay`'s name has no dot, so no `Relay` takes such a name. Deleting a
 `Relay` leaves its Pod. A `Relay` has no replica count and no port range.
 

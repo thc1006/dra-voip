@@ -18,6 +18,7 @@ package controller
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -103,12 +104,12 @@ func (f *fakeRelays) Watch(context.Context, string, metav1.ListOptions) (watch.I
 	return f.w, nil
 }
 
-func (f *fakeRelays) UpdateStatus(_ context.Context, rl *v1alpha1.Relay) (*v1alpha1.Relay, error) {
+func (f *fakeRelays) UpdateStatus(ctx context.Context, rl *v1alpha1.Relay) (*v1alpha1.Relay, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.writes++
-	if f.err != nil {
-		return nil, f.err
+	if err := cmp.Or(f.err, ctx.Err()); err != nil {
+		return nil, err
 	}
 	i := slices.IndexFunc(f.items, func(o v1alpha1.Relay) bool { return o.Name == rl.Name && o.Namespace == rl.Namespace })
 	f.items[i].Status = *rl.Status.DeepCopy()
@@ -1419,6 +1420,50 @@ func TestStartAbortReadsPod(t *testing.T) {
 	}
 }
 
+// A Pod whose sandbox gets ready right after the read that finds it
+// unprepared is neither deleted nor recorded as aborted.
+func TestStartAbortKeepsPodPreparedSinceRead(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := cluster(ledger(nil))
+		objs := relaysOf(map[string]string{"relay-1": ""})
+		var ev events
+		r := NewRelays(c, objs, images, ev.warn, quiet)
+		r.StartDeadline = 2 * time.Minute
+		n0 := testutil.ToFloat64(metrics.RelayStartsTimedOut)
+		read := false
+		for i := range 8 {
+			if err := r.sync(t.Context(), "voip-ns1"); err != nil {
+				t.Fatal(err)
+			}
+			if i == 0 {
+				bind(t, c, "relay-1")
+				c.PrependReactor("get", "pods", func(a k8stesting.Action) (bool, runtime.Object, error) {
+					if read || a.(k8stesting.GetAction).GetName() != "relay-1" {
+						return false, nil, nil
+					}
+					read = true
+					o, err := c.Tracker().Get(a.GetResource(), a.GetNamespace(), "relay-1")
+					if err != nil {
+						return true, nil, err
+					}
+					p := o.(*corev1.Pod).DeepCopy()
+					p.ResourceVersion = "prepared"
+					p.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReadyToStartContainers, Status: corev1.ConditionTrue}}
+					return true, o, c.Tracker().Update(a.GetResource(), p, p.Namespace)
+				})
+			}
+			time.Sleep(relayResync)
+		}
+		if !read {
+			t.Fatal("relay-1 was not read at its deadline")
+		}
+		st, n := objs.items[0].Status, testutil.ToFloat64(metrics.RelayStartsTimedOut)-n0
+		if got := pods(t, c); len(got) != 1 || got["relay-1"] == "" || len(st.AbortedPodUIDs) > 0 || len(ev) > 0 || n != 0 {
+			t.Errorf("Pods %q, aborted %q, events %q, %v counted; want relay-1 alone, and no abort", got, st.AbortedPodUIDs, ev, n)
+		}
+	})
+}
+
 // A gap in the reports longer than the deadline, as while the API server
 // is down, aborts no relay: it counts as one resync period.
 func TestStartDeadlineShorterThanOutage(t *testing.T) {
@@ -1479,10 +1524,9 @@ func TestStartNotAborted(t *testing.T) {
 	}
 }
 
-// An abort whose status write is refused deletes nothing and is not
-// counted, and one whose delete is lost is counted once and finished by
-// the next process. The Relay's second Pod is aborted like the first, and
-// both stay recorded.
+// An abort whose delete fails records nothing and is tried again. One whose
+// status write is refused is recorded by a later sync, and counted once.
+// The Relay's second Pod is aborted like the first, and both stay recorded.
 func TestStartAbortedInSteps(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := cluster(ledger(nil))
@@ -1510,31 +1554,27 @@ func TestStartAbortedInSteps(t *testing.T) {
 		if err := r.sync(t.Context(), "voip-ns1"); err != nil || objs.items[0].Status.ClaimName != "relay-1-claim" {
 			t.Fatalf("relay-1 bound: %v, status claim %q; want relay-1-claim", err, objs.items[0].Status.ClaimName)
 		}
-		objs.err = errors.New("status refused")
-		if err := wait(); !errors.Is(err, objs.err) || len(ev) > 0 || podActions(c, "delete") != 0 || testutil.ToFloat64(metrics.RelayStartsTimedOut) != n0 {
-			t.Fatalf("abort with the status write refused: %v, events %q, %d deletes, %v counted; want that error, no event, no delete and none counted",
-				err, ev, podActions(c, "delete"), testutil.ToFloat64(metrics.RelayStartsTimedOut)-n0)
-		}
-		objs.err = nil
-		if err := wait(); !errors.Is(err, lost) || testutil.ToFloat64(metrics.RelayStartsTimedOut) != n0+1 {
-			t.Fatalf("abort with the delete lost: %v, %v counted; want %v and 1", err, testutil.ToFloat64(metrics.RelayStartsTimedOut)-n0, lost)
-		}
-		st := objs.items[0].Status
-		// relay-1.2 is created, but not bound: it has no claim yet.
-		if got := pods(t, c); got["relay-1"] == "" || !slices.Equal(st.AbortedPodUIDs, []string{relayUID(201)}) || st.PodUID == relayUID(201) || st.ClaimName != "" {
-			t.Fatalf("after the abort: Pods %q, aborted %q, status Pod %q and claim %q; want relay-1 still there, [%s], and neither relay-1's UID nor a claim",
-				got, st.AbortedPodUIDs, st.PodUID, st.ClaimName, relayUID(201))
-		}
-		lost = nil
-		r = NewRelays(c, objs, images, ev.warn, quiet)
-		r.StartDeadline = 2 * time.Minute
-		for range 2 {
-			if err := r.sync(t.Context(), "voip-ns1"); err != nil {
-				t.Fatal(err)
+		// unrecorded checks an abort that failed with want.
+		unrecorded := func(err, want error, kept bool) {
+			t.Helper()
+			got, st, n := pods(t, c), objs.items[0].Status, testutil.ToFloat64(metrics.RelayStartsTimedOut)-n0
+			if !errors.Is(err, want) || (got["relay-1"] != "") != kept || len(st.AbortedPodUIDs) > 0 || st.PodUID != relayUID(201) || len(ev) > 0 || n != 0 {
+				t.Fatalf("abort: %v, Pods %q, status %+v, events %q, %v counted; want %v, relay-1 kept %v and no abort recorded", err, got, st, ev, n, want, kept)
 			}
 		}
-		if got := pods(t, c); len(got) != 1 || !strings.HasPrefix(got["relay-1.2"], relayUID(202)+" ") {
-			t.Fatalf("Pods %q after a restart, want relay-1 deleted and relay-1.2", got)
+		unrecorded(wait(), lost, true)
+		lost, objs.err = nil, errors.New("status refused")
+		unrecorded(wait(), objs.err, false)
+		objs.err = nil
+		if err := r.sync(t.Context(), "voip-ns1"); err != nil {
+			t.Fatal(err)
+		}
+		st := objs.items[0].Status
+		if n := testutil.ToFloat64(metrics.RelayStartsTimedOut) - n0; !slices.Equal(st.AbortedPodUIDs, []string{relayUID(201)}) || st.PodUID != "" || st.ClaimName != "" || len(ev) != 1 || n != 1 {
+			t.Fatalf("after the abort: status %+v, events %q, %v counted; want [%s] aborted, no Pod UID, no claim, and one of each", st, ev, n, relayUID(201))
+		}
+		if err := r.sync(t.Context(), "voip-ns1"); err != nil {
+			t.Fatal(err)
 		}
 		bind(t, c, "relay-1.2")
 		claimed(t, c, "relay-1.2", "relay-1.2-claim")
@@ -1557,6 +1597,30 @@ func TestStartAbortedInSteps(t *testing.T) {
 		}
 		if n := testutil.ToFloat64(metrics.RelayStartsTimedOut) - n0; n != 2 {
 			t.Errorf("%v aborts counted, want 2", n)
+		}
+	})
+}
+
+// A cancel during the delete of an abort does not keep it from the status.
+func TestCancelKeepsAbortWhole(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := cluster(ledger(nil))
+		objs := relaysOf(map[string]string{"relay-1": ""})
+		r := NewRelays(c, objs, images, new(events).warn, quiet)
+		r.StartDeadline = 2 * time.Minute
+		ctx, cancel := context.WithCancel(t.Context())
+		c.PrependReactor("delete", "pods", func(k8stesting.Action) (bool, runtime.Object, error) { cancel(); return false, nil, nil })
+		for i := 0; ctx.Err() == nil && i < 8; i++ {
+			if err := r.sync(ctx, "voip-ns1"); err != nil {
+				t.Fatal(err)
+			}
+			if i == 0 {
+				bind(t, c, "relay-1")
+			}
+			time.Sleep(relayResync)
+		}
+		if a := objs.items[0].Status.AbortedPodUIDs; ctx.Err() == nil || len(a) != 1 {
+			t.Errorf("deleted %v, aborted %q; want relay-1 deleted and recorded", ctx.Err() != nil, a)
 		}
 	})
 }
