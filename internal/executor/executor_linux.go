@@ -17,6 +17,7 @@ limitations under the License.
 package executor
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"sync"
@@ -88,6 +89,10 @@ type Executor struct {
 	// left in Kamailio.
 	lowest  *v1alpha1.ControlTerm
 	lowRead bool
+	// ping fails if the relay of a member does not answer, and relays has
+	// what the last round found of each member's URL.
+	ping   func(ctx context.Context, member string) error
+	relays map[string]heard
 	// marked says that Mark is done since the executor's start.
 	marked bool
 	// unlisted has the rows without a SetAuthority at the last Reenable.
@@ -105,7 +110,7 @@ func Open(dir string, ctl Ctl, db Database, k Kube) (*Executor, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Executor{dir: dir, lock: l, ctl: ctl, db: db, kube: k, connect: connectUDP, retries: map[Row]retry{}, refused: map[string]string{}}, nil
+	return &Executor{dir: dir, lock: l, ctl: ctl, db: db, kube: k, connect: connectUDP, ping: pingUDP, retries: map[Row]retry{}, refused: map[string]string{}}, nil
 }
 
 // Close releases the flock.

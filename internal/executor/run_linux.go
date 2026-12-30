@@ -124,12 +124,12 @@ func (e *Executor) reconcile(ctx context.Context) error {
 // revision than the record, write the set database's rows, remove the
 // members that no SetAuthority names, enable again the members that Kamailio
 // disabled for a while, disable those of sets that are not available, carry
-// the ends of calls on, mark and register the RelayEpochs, and answer the
-// nodes' evidence requests. A step that fails stops none of the others, but
-// without the whole list of SetAuthorities only the first four run. The
-// steps skip the sets Apply can only refuse: all while the record is lost or
-// behind, and before the first fence those of more than the inventory's
-// fields.
+// the ends of calls on, mark and register the RelayEpochs, answer the
+// nodes' evidence requests, and ping the relays. A step that fails stops
+// none of the others, but without the whole list of SetAuthorities only the
+// first four run. The steps skip the sets Apply can only refuse: all while
+// the record is lost or behind, and before the first fence those of more
+// than the inventory's fields.
 func (e *Executor) steps(ctx context.Context) error {
 	// Recover and Apply may take a relay's place in Past.
 	errs := []error{e.Mark(ctx, nil, false), e.Recover(ctx), e.Fence(ctx), e.Reopen(ctx)}
@@ -151,7 +151,7 @@ func (e *Executor) steps(ctx context.Context) error {
 			}
 		}
 	}
-	return errors.Join(append(errs, e.Reenable(ctx, l.Items), e.EndCalls(ctx), e.Mark(ctx, l.Items, true), e.Register(ctx, l.Items), e.Evidence(ctx))...)
+	return errors.Join(append(errs, e.Reenable(ctx, l.Items), e.EndCalls(ctx), e.Mark(ctx, l.Items, true), e.Register(ctx, l.Items), e.Evidence(ctx), e.Ping(ctx))...)
 }
 
 // allSets lists the SetAuthorities, or fails when they are not all in the

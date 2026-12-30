@@ -64,12 +64,12 @@ func (e *Executor) putOff(s v1alpha1.SetAuthoritySpec, incarnation string) {
 // Reenable enables again the member of each set of list that the record
 // makes available and that Kamailio disabled for a while because it did
 // not answer a command: with ping_interval 0 nothing else enables it for
-// the calls it already carries. It disables for good an enabled member when
-// neither the record nor a spec that Apply would take makes its set
-// available. It first writes the rows of the set database, removes the
-// members that no SetAuthority of list, all there are, names, and reloads
-// an open Kamailio for a row it lacks. While the record is lost it only
-// writes the rows, with no set available.
+// the calls it already carries. It leaves out the member of a silent relay.
+// It disables for good an enabled member when neither the record nor a spec
+// that Apply would take makes its set available. It first writes the rows of
+// the set database, removes the members that no SetAuthority of list, all
+// there are, names, and reloads an open Kamailio for a row it lacks. While
+// the record is lost it only writes the rows, with no set available.
 func (e *Executor) Reenable(ctx context.Context, list []v1alpha1.SetAuthority) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -137,7 +137,7 @@ func (e *Executor) Reenable(ctx context.Context, list []v1alpha1.SetAuthority) e
 			errs = append(errs, e.disableUnavailable(ctx, rec, sa))
 			continue
 		}
-		if time.Now().Before(e.retryOf(sa.Spec, rec.Incarnation).at) {
+		if e.relays[url].silent() || time.Now().Before(e.retryOf(sa.Spec, rec.Incarnation).at) {
 			continue
 		}
 		_, err := e.ctl.Call(ctx, "rtpengine.enable", url, 1)

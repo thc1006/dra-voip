@@ -17,6 +17,7 @@ limitations under the License.
 package executor
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -347,6 +348,8 @@ func TestApplyEnableWaits(t *testing.T) {
 			}
 			api.set.Spec.Revision, api.set.Spec.Candidate = 5, true
 			tries := keepInactive(t, e, ctl)
+			// The relay answers the executor and not Kamailio.
+			e.ping = func(context.Context, string) error { return nil }
 			if c.rpcFails {
 				ctl.idle[url], ctl.fail["rtpengine.enable"] = true, errors.New("ctl: i/o timeout")
 			}
