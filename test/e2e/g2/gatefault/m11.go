@@ -17,6 +17,7 @@ limitations under the License.
 package gatefault
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -33,6 +34,7 @@ import (
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g2"
 	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/ngstream"
 )
 
@@ -53,6 +55,7 @@ type Raced struct {
 	Argv        []string
 	Node, Block string
 	Quarantines []v1alpha1.BlockQuarantine
+	ListErr     error // why Quarantines were not read
 }
 
 // minWait is the least the close may wait for the lock: the helper waits
@@ -102,6 +105,9 @@ func M11Held(r Raced) g1.Observation {
 	}
 	if slices.ContainsFunc(r.Quarantines, func(q v1alpha1.BlockQuarantine) bool { return q.Spec.Node == r.Node && q.Spec.Block == r.Block }) {
 		voids = append(voids, r.Block+" was quarantined")
+	}
+	if r.ListErr != nil {
+		voids = append(voids, r.ListErr.Error())
 	}
 	return g1.NewObservation("m11-held", nil, voids)
 }
@@ -240,7 +246,9 @@ func M11(dir string) ([]g1.Observation, error) {
 	r.Node = pod.Spec.NodeName
 	var qs v1alpha1.BlockQuarantineList
 	if err := g2.ReadJSON(dir, "quarantines.json", &qs); err != nil {
-		return nil, err
+		r.ListErr = errors.New(g0a.MaskText(dir, err.Error()))
+	} else if qs.Items == nil {
+		r.ListErr = errors.New("quarantines.json has no items")
 	}
 	r.Quarantines = qs.Items
 	obs, err := Common(dir, Installed(pod))
