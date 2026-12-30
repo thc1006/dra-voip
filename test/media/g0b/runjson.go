@@ -1352,7 +1352,7 @@ func evidenceFiles(rc RunContext, c g0a.Call, g2 bool) []fileEntry {
 	}
 	list = append(list, fileEntry{"kamailio-check", "kamailio-check", g0a.KamailioCheckLog})
 	// The images of ours that the lab build may have.
-	for _, im := range []string{"pjsua", "pjsua-dtls", "rtpengine"} {
+	for _, im := range []string{"pjsua", "pjsua-dtls", "rtpengine", "rtpengine-26.3"} {
 		list = append(list, fileEntry{im + "-sbom", "sbom", "images/" + im + "/sbom.txt"})
 	}
 	// A probed VM without readings keeps its probes as evidence too.

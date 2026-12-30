@@ -35,6 +35,7 @@ var (
 	rtpengineID = "sha256:" + strings.Repeat("1a", 32)
 	pjsuaID     = "sha256:" + strings.Repeat("2b", 32)
 	dtlsID      = "sha256:" + strings.Repeat("3c", 32)
+	rollbackID  = "sha256:" + strings.Repeat("4d", 32)
 )
 
 // writeImages writes images.json and its two archives into the images
@@ -119,6 +120,7 @@ case "$*" in
 "save --format docker-archive -o "*"/$UNSAVED.tar "*) exit 125 ;;
 "save --format docker-archive -o "*) printf 'archive %s' "$(basename "$5")" >"$5" ;;
 "image inspect --format {{.Id}} localhost/dra-voip/rtpengine:v1") echo ` + strings.TrimPrefix(rtpengineID, "sha256:") + ` ;;
+"image inspect --format {{.Id}} localhost/dra-voip/rtpengine-26.3:v1") echo ` + strings.TrimPrefix(rollbackID, "sha256:") + ` ;;
 "image inspect --format {{.Id}} localhost/dra-voip/pjsua:v1") echo ` + strings.TrimPrefix(pjsuaID, "sha256:") + ` ;;
 "image inspect --format {{.Id}} localhost/dra-voip/pjsua-dtls:v1") echo ` + strings.TrimPrefix(dtlsID, "sha256:") + ` ;;
 *) exit 1 ;;
@@ -151,6 +153,8 @@ esac
 	want := []lab.ImageRef{
 		{Name: "rtpengine", Ref: "localhost/dra-voip/rtpengine:v1", Kind: "archive", ConfigDigest: rtpengineID,
 			Archive: "rtpengine.tar", ArchiveSHA256: sha256Hex("archive rtpengine.tar"), Target: lab.RoleWorker},
+		{Name: "rtpengine-26.3", Ref: "localhost/dra-voip/rtpengine-26.3:v1", Kind: "archive", ConfigDigest: rollbackID,
+			Archive: "rtpengine-26.3.tar", ArchiveSHA256: sha256Hex("archive rtpengine-26.3.tar"), Target: lab.RoleWorker},
 		{Name: "pjsua", Ref: "localhost/dra-voip/pjsua:v1", Kind: "archive", ConfigDigest: pjsuaID,
 			Archive: "pjsua.tar", ArchiveSHA256: sha256Hex("archive pjsua.tar"), Target: lab.RoleUA},
 		{Name: "pjsua-dtls", Ref: "localhost/dra-voip/pjsua-dtls:v1", Kind: "archive", ConfigDigest: dtlsID,
@@ -159,7 +163,7 @@ esac
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("images.sh wrote %+v, want %+v", got, want)
 	}
-	for _, unsaved := range []string{"rtpengine", "pjsua", "pjsua-dtls"} {
+	for _, unsaved := range []string{"rtpengine", "rtpengine-26.3", "pjsua", "pjsua-dtls"} {
 		out := filepath.Join(t.TempDir(), "images")
 		if b, err := run(out, unsaved); err == nil {
 			t.Errorf("images.sh passed without %s.tar:\n%s", unsaved, b)
