@@ -67,6 +67,9 @@ func judgeCoolingBoot(t *testing.T, r *VariantRun, dir string) []Observation {
 	}
 	var bqs v1alpha1.BlockQuarantineList
 	bqErr := json.Unmarshal(raw.read("quarantines-after", "api-snapshot", "after/quarantines.json"), &bqs)
+	if bqErr == nil && bqs.Items == nil {
+		bqErr = errors.New("no items")
+	}
 	if bqErr != nil {
 		t.Logf("quarantines.json: %v", bqErr)
 	}
@@ -203,6 +206,14 @@ func TestJudgeCoolingBootFiles(t *testing.T) {
 		{"boot-quiet", map[string]string{
 			"after/dra-voip-node.log": ev("new", 1, 56*s, 1636*s, "block-state", moveB0("Cooling", "Available")),
 			"after/quarantines.json":  `{"items":[`,
+		}, "cooling-inbound", "void"},
+		{"boot-quiet", map[string]string{
+			"after/dra-voip-node.log": ev("new", 1, 56*s, 1636*s, "block-state", moveB0("Cooling", "Available")),
+			"after/quarantines.json":  `{}`,
+		}, "cooling-inbound", "void"},
+		{"boot-quiet", map[string]string{
+			"after/dra-voip-node.log": ev("new", 1, 56*s, 1636*s, "block-state", moveB0("Cooling", "Available")),
+			"after/quarantines.json":  `{"items":null}`,
 		}, "cooling-inbound", "void"},
 		{"boot-quiet", map[string]string{
 			"after/dra-voip-node.log": ev("new", 1, 56*s, 1636*s, "block-state", moveB0("Cooling", "Quarantined")),
