@@ -96,6 +96,8 @@ func (r run) write(t *testing.T) string {
 		must(os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755))
 		must(os.WriteFile(filepath.Join(dir, name), b, 0o644))
 	}
+	// kubectl prints an empty list as [].
+	r.bqs.Items = append([]v1alpha1.BlockQuarantine{}, r.bqs.Items...)
 	for name, v := range map[string]any{"endpointownerships.json": r.eos, "relayepoch.json": r.re, "blockquarantines.json": r.bqs} {
 		b, err := json.Marshal(v)
 		must(err)
@@ -834,6 +836,24 @@ func TestChecksNoEpoch(t *testing.T) {
 			if fail, void := results(tc.judge(dir)); fail != nil || strings.Join(void, " ") != tc.void {
 				t.Errorf("RelayEpoch %s: fail %q, void %q; want %s void alone", epoch, fail, void, tc.void)
 			}
+		}
+	}
+}
+
+// A list of BlockQuarantines without items is not one that was read.
+func TestChecksNoQuarantineItems(t *testing.T) {
+	dir, stop := passing().write(t), stopped().write(t)
+	for _, list := range []string{`{}`, `null`, `{"items": null}`} {
+		for _, d := range []string{dir, stop} {
+			if err := os.WriteFile(filepath.Join(d, quarantines), []byte(list), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if fail, void := results(Checks(dir)); fail != nil || !slices.Equal(void, []string{"drained"}) {
+			t.Errorf("BlockQuarantines %s: fail %q, void %q; want drained void alone", list, fail, void)
+		}
+		if fail, void := results(StoppedChecks(stop)); fail != nil || !slices.Equal(void, []string{"quarantined"}) {
+			t.Errorf("BlockQuarantines %s, stopped: fail %q, void %q; want quarantined void alone", list, fail, void)
 		}
 	}
 }
