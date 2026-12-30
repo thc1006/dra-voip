@@ -46,6 +46,33 @@ func (tn *testNode) transferHere() {
 	tn.api.put(tn.api.eo.Status)
 }
 
+// An initialization whose CAS took effect without an answer before the
+// address retired is completed, by a round and by a start, and the block
+// then retires.
+func TestRetiredAddressCompletesInit(t *testing.T) {
+	for _, start := range []bool{false, true} {
+		tn := newServedNode(t)
+		tn.transferHere()
+		tn.api.lostCAS = 1
+		if err := tn.reconcileRound(t.Context()); !errors.Is(err, reconcile.ErrUnknown) {
+			t.Fatalf("round after the transfer: %v, want an unknown CAS outcome", err)
+		}
+		eo := tn.record()
+		eo.Spec.Retired = true
+		tn.restore(eo)
+		if start {
+			if err := tn.reconcileStart(t.Context(), tn.record()); err != nil {
+				t.Errorf("start: %v", err)
+			}
+		}
+		tn.round(t)
+		want := []v1alpha1.RetiredBlock{{Name: testBlock, Clean: false}}
+		if got := tn.syncedRetired(t); !slices.Equal(got, want) || !tn.frozen.Load() {
+			t.Errorf("start %t: retiredBlocks %+v, frozen %t; want %+v, frozen", start, got, tn.frozen.Load(), want)
+		}
+	}
+}
+
 // A transfer while the node runs takes row 7 in one round, with the
 // Reconciler still at the incarnation of the start.
 func TestReconcileRoundTransfer(t *testing.T) {
