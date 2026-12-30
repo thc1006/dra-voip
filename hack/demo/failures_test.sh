@@ -115,7 +115,7 @@ case "$3 $4" in
     if [[ $6 == resourceclaim ]]; then echo "{\"metadata\": {\"uid\": \"c-1\"}}"; exit; fi
     echo "{\"apiVersion\": \"v1\", \"kind\": \"Pod\", \"metadata\": {\"name\": \"relay-3\", \"namespace\": \"voip-ns1\", \"uid\": \"p-3\"},
       \"spec\": {\"nodeName\": \"$c-worker\", \"priority\": 0, \"containers\": [{\"name\": \"relay\",
-        \"command\": [\"/opt/voip-relay/voip-relay\", \"run\", \"--demo-media\"], \"readinessProbe\": {}, \"resources\": {\"claims\": [{\"name\": \"endpoint\"}]}}]},
+        \"command\": [\"/opt/voip-relay/voip-relay\", \"run\", \"--protocol=2\"], \"readinessProbe\": {}, \"resources\": {\"claims\": [{\"name\": \"endpoint\"}]}}]},
       \"status\": {\"phase\": \"Running\", \"resourceClaimStatuses\": [{\"name\": \"endpoint\", \"resourceClaimName\": \"relay-3-endpoint-x\"}]}}"
     ;;
   "create --dry-run=server")
@@ -149,7 +149,7 @@ case "$3 $4" in
     if [[ $5 == --field-selector ]]; then
       t=$FAKE_TAINT2
       if ! bound; then
-        t=Starting
+        t=Serving
         if [[ $FAKE_BEFORE == quarantined ]]; then t=Quarantined; fi
       fi
       echo "{\"items\": [{\"spec\": {\"devices\": [{\"name\": \"dev-z\", \"taints\": [{\"key\": \"dra.voip/state\", \"value\": \"$t\"}]}]}}]}"
@@ -200,7 +200,7 @@ check "the server's admission decides on twice.json for voip-controller" logged 
   "create --dry-run=server --as=system:serviceaccount:dra-voip-system:voip-controller -f $tmp/out/twice.json"
 check "the server's admission decides on relay.json for the administrator" logged kubectl \
   "create --dry-run=server -f $tmp/out/relay.json"
-check "the relay is unchanged" pod '.spec.containers[0] | .name == "relay" and .command == ["/opt/voip-relay/voip-relay", "run", "--demo-media"]'
+check "the relay is unchanged" pod '.spec.containers[0] | .name == "relay" and .command == ["/opt/voip-relay/voip-relay", "run", "--protocol=2"]'
 check "a second container is the relay, renamed" pod '.spec.containers[1] == (.spec.containers[0] | .name = "again")'
 check "relay-2 is gone first" logged kubectl "delete -n voip-ns2 pod/relay-2 --ignore-not-found --wait=true"
 check "the copy of relay-3 has a name of its own and no node" pod '.metadata == {name: "relay-twice", namespace: "voip-ns1"} and
@@ -229,7 +229,7 @@ check "failures with docker run no podman" test ! -e "$tmp/log/podman"
 check "the worker loses state.db with docker" logged docker "exec dravoip-g1-demo-worker rm /var/lib/dra-voip/state.db"
 
 FAKE_BEFORE=quarantined run "$tmp/out"
-check "a block quarantined before the bind fails" has "dev-z is not Starting before the bind"
+check "a block quarantined before the bind fails" has "dev-z is not Serving before the bind"
 
 FAKE_BEFORE=quarantine run "$tmp/out"
 check "a BlockQuarantine before the bind fails" has "dev-z has a BlockQuarantine before the bind"
@@ -237,12 +237,12 @@ check "a BlockQuarantine before the bind fails" has "dev-z has a BlockQuarantine
 FAKE_BEFORE=ended run "$tmp/out"
 check "relay-2 ended before the bind fails" has "relay-2 does not run before the bind"
 
-FAKE_TAINT2=Starting run "$tmp/out"
+FAKE_TAINT2=Serving run "$tmp/out"
 check "a block not quarantined fails" has "dev-z is not Quarantined 15 s after a socket was bound to 10.0.0.2:20255"
 check "a block not quarantined writes down worker2's UDP sockets" logged podman "exec dravoip-g1-demo-worker2 cat /proc/net/udp"
 check "a block not quarantined writes down worker2's node log" logged kubectl "logs -n dra-voip-system --tail=-1"
 
-CONTAINER_RUNTIME=docker FAKE_TAINT2=Starting run "$tmp/out"
+CONTAINER_RUNTIME=docker FAKE_TAINT2=Serving run "$tmp/out"
 check "a block not quarantined with docker writes down worker2's UDP sockets" logged docker "exec dravoip-g1-demo-worker2 cat /proc/net/udp"
 
 FAKE_BQS=0 run "$tmp/out"

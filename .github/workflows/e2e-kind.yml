@@ -171,6 +171,7 @@ jobs:
           name: demo-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             _output/demo/*/steps.txt
+            _output/demo/*/verdict.txt
             _output/demo/*/failures.txt
             _output/demo/*/summary/
             _output/warm-up/warm-up.md

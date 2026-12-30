@@ -149,15 +149,15 @@ evidence() {
   "${kubectl[@]}" get pods -A -o wide >"$out/summary/pods.txt"
 }
 
-# last_look: a run that stops early leaves its logs too. The image tags
-# were only for the load.
+# last_look: a run that stops early leaves its logs too, once it has a
+# cluster. The image tags were only for the load.
 last_look() {
   # A call stopped early removes its UAs before the cluster goes.
   if ((${#placing[@]})); then
     kill "${placing[@]}" 2>/dev/null || true
     wait "${placing[@]}" || true
   fi
-  [[ -n ${collected:-} ]] || evidence
+  [[ -n ${collected:-} || -z ${created:-} ]] || evidence
   if ((${#tagged[@]})); then "$runtime" rmi "${tagged[@]}" || true; fi
 }
 

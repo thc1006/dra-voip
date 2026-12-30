@@ -18,7 +18,7 @@
 #
 # Failures the G1 objects stop, shown on the cluster that DEMO_KEEP=1
 # hack/demo/demo.sh OUT_DIR left. First, while relay-2 runs and its block
-# is Starting with no BlockQuarantine, a process of worker2's node binds a
+# is Serving with no BlockQuarantine, a process of worker2's node binds a
 # port in the media range of the block: within two scans the block is
 # Quarantined with one BlockQuarantine, relay-2 is killed, and once
 # relay-2 is deleted the device stays Quarantined, so relay-4, which only
@@ -116,7 +116,7 @@ device2=$(jq -r '.spec.blocks[0].name' <<<"$eo2")
 addr=$(jq -r '"\(.spec.localIP):\(.spec.blocks[0].mediaLast)"' <<<"$eo2")
 # Otherwise a quarantine of relay-2's own sockets would pass for the
 # foreign socket's.
-slice_shows Starting || fail "$device2 is not Starting before the bind; see $out/slices-$worker2.json"
+slice_shows Serving || fail "$device2 is not Serving before the bind; see $out/slices-$worker2.json"
 "${kubectl[@]}" get blockquarantines -o json >"$out/blockquarantines-before.json"
 jq -e --arg d "$device2" 'all(.items[]; .spec.block != $d)' "$out/blockquarantines-before.json" >/dev/null ||
   fail "$device2 has a BlockQuarantine before the bind; see $out/blockquarantines-before.json"
