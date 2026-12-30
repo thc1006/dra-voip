@@ -161,6 +161,52 @@ func TestG2FailureBehindIntermediary(t *testing.T) {
 	k.wantIntermediary("e", id)
 }
 
+// A callee has one To tag, so another one in any of its replies shows a
+// proxy, and a final failure after it is no evidence, whatever its tag. A
+// tag repeated, a reply without one, or a 100, whenever it comes, shows
+// nothing.
+func TestG2FailureAfterOtherTag(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	open := 0
+	for _, c := range []struct {
+		id, tag string
+		rings   []string
+		open    int
+	}{
+		{id: "tag-same", tag: "a", rings: []string{"", "a", "a"}},
+		{id: "tag-first", tag: "a", rings: []string{"a", "b"}, open: 1},
+		{id: "tag-second", tag: "b", rings: []string{"a", "b"}, open: 1},
+		{id: "tag-failure", tag: "b", rings: []string{"a"}, open: 1},
+	} {
+		caller, callee := newUA(t, "", ""), newRawUA(t)
+		caller.send(k, inviteRequest(caller.addr, c.id, "callee@"+callee.addr, offer))
+		inv := callee.next(t, "INVITE ")
+		callee.replyAs(inv, "trying", "100 Trying", "")
+		for _, tag := range c.rings {
+			callee.replyAs(inv, tag, "180 Ringing", "")
+			caller.next(t, "SIP/2.0 180")
+		}
+		callee.replyAs(inv, c.tag, "486 Busy Here", "")
+		caller.next(t, "SIP/2.0 486")
+		if c.open == 0 {
+			k.settled(c.id)
+			if !eventually(func() bool {
+				callee.replyAs(inv, "trying", "100 Trying", "")
+				return k.logLines("G2-DROP reply-no-transaction rs=100 src=udp:"+callee.addr) != ""
+			}) {
+				t.Fatal("Kamailio did not drop a late 100")
+			}
+		} else {
+			wantItems(t, k.recordWith(c.id, "em"), []string{"em", "tt"}, []string{"ee"})
+			k.wantIntermediary("e", c.id)
+		}
+		open += c.open
+		k.wantOpen(open)
+	}
+}
+
 // wantOpen fails unless evo counts n calls within 10 s.
 func (k *g2) wantOpen(n int) {
 	k.t.Helper()
@@ -473,6 +519,32 @@ func TestG2ProxyCallee(t *testing.T) {
 	callee.reply(callee.next(t, "BYE "), "200 OK", "")
 	caller.next(t, "SIP/2.0 200")
 	k.settled(id)
+}
+
+// A declared proxy sends a call to one user agent, so another To tag from it
+// takes its side's evidence away too.
+func TestG2ProxyCalleeTags(t *testing.T) {
+	const id = "proxy-tags"
+	k := startProxy(t)
+	caller, callee := newUA(t, "", ""), newRawUAOn(t, net.IPv4(127, 0, 0, 2))
+	caller.send(k, inviteRequest(caller.addr, id, "callee@"+callee.addr, offer))
+	inv := callee.next(t, "INVITE ")
+	for _, tag := range []string{"callee", "other"} {
+		callee.replyAs(inv, tag, "180 Ringing", "")
+		caller.next(t, "SIP/2.0 180")
+	}
+	callee.reply(inv, "200 OK", answerSDP)
+	resp := caller.next(t, "SIP/2.0 200")
+	c := &call{k: k, id: id, u: &ua{c: callee.c, addr: callee.addr, tag: "callee"}, from: caller.c,
+		route: string(recordRoute.FindSubmatch(resp)[1]), cseq: 1}
+	c.ack()
+	callee.next(t, "ACK ")
+	c.cseq++
+	c.post(c.in("BYE", caller.addr, ""))
+	callee.reply(callee.next(t, "BYE "), "200 OK", "")
+	caller.next(t, "SIP/2.0 200")
+	wantItems(t, k.recordWith(id, "em", "cb"), []string{"em", "cb"}, []string{"er"})
+	k.wantIntermediary("e", id)
 }
 
 // In a forked call the proxy's failure is no evidence either, though the

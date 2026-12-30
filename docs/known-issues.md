@@ -256,16 +256,17 @@ empty after a restart of Kamailio until it is written again.
 
 A BYE, or a reply to one, counts as the end of a side's media only when it comes from the
 user agent itself. Kamailio takes a side to be behind another proxy when its INVITE or BYE
-has a second Via, or when its reply to the INVITE carries another proxy's Record-Route,
-and logs `G4-UNDECLARED-INTERMEDIARY` once for that side. Nothing that side sends is then
-evidence that it stopped, so when a call needs that evidence, its block goes to Quarantined
-once its relay is cleaned up. In a call that `kamailio.fork` sends to two callees, a proxy
-that shows in a reply before one of them answers, or in the answer, marks the callee's side,
-whichever answers. While no callee has answered, a reply that comes from one up to 5 seconds
-after its final failure marks its side too when it shows the proxy or has another To tag than
-the failure's. A proxy that shows no such sign counts as the user agent. So does a
-back-to-back user agent, as most session border controllers are, which sends requests of its
-own. List one in `kamailio.uaList` only if the media goes through it too.
+has a second Via, when its reply to the INVITE carries another proxy's Record-Route, or when
+its replies to the INVITE have two To tags, not counting a 100's, and logs
+`G4-UNDECLARED-INTERMEDIARY` once for that side. Nothing that side sends is then evidence
+that it stopped, so when a call needs that evidence, its block goes to Quarantined once its
+relay is cleaned up. In a call that `kamailio.fork` sends to two callees, a proxy that shows
+in a reply before one of them answers, or in the answer, marks the callee's side, whichever
+answers. While no callee has answered, a reply that comes from one up to 5 seconds after its
+final failure marks its side too when it shows the proxy or has another To tag than the
+failure's. A proxy that shows no such sign counts as the user agent. So does a back-to-back
+user agent, as most session border controllers are, which sends requests of its own. List
+one in `kamailio.uaList` only if the media goes through it too.
 
 A proxy can be [declared](operations.md#declaring-a-sip-proxy-in-the-ua-list), and then
 some of what it relays counts. Other kinds of intermediary have no support yet.
