@@ -310,6 +310,13 @@ func TestM14(t *testing.T) {
 			late(r)
 			r.Journals[r.Topology.Relays[0].Name] = r.Journals[r.Topology.Relays[0].Name][:4]
 		}, "m14-placed void, m14-sip void, m14-ng fail"},
+		{"the same, no delete at RTPengine", "retransmit", func(r *BesideRun) {
+			late(r)
+			for i := range r.Backend {
+				r.Backend[i].Messages = r.Backend[i].Messages[:1]
+			}
+			r.Journals[r.Topology.Relays[0].Name] = r.Journals[r.Topology.Relays[0].Name][:4]
+		}, "m14-placed void, m14-sip void, m14-ng fail"},
 		{"an offer lost by the gate, a delete that it did not journal", "retransmit", func(r *BesideRun) {
 			refused(r)
 			stuck(r)
