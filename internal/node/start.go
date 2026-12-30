@@ -573,7 +573,8 @@ func (n *Node) settleLeft(ctx context.Context, intents []reconcile.Intent) (open
 // Unregistered, and one of a block state.db does not hold adds it. An
 // AuthorizeStart whose caller has ended is abandoned, and so is an offer
 // whose RelayEpoch cannot be read or does not exist. An intent of a block
-// whose quarantine is still to be stored is abandoned with that quarantine.
+// whose quarantine is still to be stored is abandoned, with that quarantine
+// if state.db holds the block.
 // Any other intent, one of an earlier boot, stops the start.
 func (n *Node) complete(ctx context.Context, in reconcile.Intent) error {
 	ctx = context.WithoutCancel(ctx)
@@ -585,7 +586,8 @@ func (n *Node) complete(ctx context.Context, in reconcile.Intent) error {
 		if err := n.retryQuarantine(ctx, in.Body.Block, unstored); err != nil {
 			return fmt.Errorf("%w: %w", reconcile.ErrRetry, err)
 		}
-		return nil
+		// AddBlocks quarantines a block that state.db does not hold.
+		return n.Ledger.update(ctx, func(tx *ledgerTx) error { return tx.Abandon(in.TxnID) })
 	}
 	var err error
 	if in.State == reconcile.Sent {

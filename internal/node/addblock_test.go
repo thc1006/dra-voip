@@ -396,6 +396,40 @@ func TestAddBlocksLaterHeldBack(t *testing.T) {
 	}
 }
 
+// A start abandons a relaxation that took effect on a new block whose
+// quarantine is still to be stored. A later round stores the block so.
+func TestStartAbandonsAddOfQuarantined(t *testing.T) {
+	tn := newStartNode(t)
+	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil {
+		t.Fatal(err)
+	}
+	eo, b := grownEO(t, 20256)
+	name := endpoint.DeviceName(b)
+	tn.api.eo.Spec.Blocks = eo.Spec.Blocks
+	tn.api.lostCAS = 1
+	if err := tn.AddBlocks(t.Context()); !errors.Is(err, reconcile.ErrUnknown) {
+		t.Fatalf("first round: %v, want an unknown CAS outcome", err)
+	}
+	tn.unstored = map[string]string{name: "WitnessDialog"}
+	err := errors.Join(tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()), tn.AddBlocks(t.Context()))
+	if got, ok := tn.stored(t, name); err != nil || !ok || got.State != "Quarantined" {
+		t.Errorf("start and round: %v, block %+v, stored %v; want Quarantined", err, got, ok)
+	}
+	var reasons []string
+	for _, bq := range tn.bqs.objs {
+		reasons = append(reasons, bq.Spec.Reason)
+	}
+	if !slices.Equal(reasons, []string{"WitnessDialog"}) {
+		t.Errorf("BlockQuarantines %q, want one, WitnessDialog", reasons)
+	}
+	if other := tn.block(t).State; other != "Available" {
+		t.Errorf("%s is %s, want Available", testBlock, other)
+	}
+	if open := tn.openIntents(t); len(open) != 0 {
+		t.Errorf("open intents %+v, want none", open)
+	}
+}
+
 // An added block's relaxation whose CAS answer was lost is settled by the
 // next round, instead of holding the record.
 func TestAddBlockAfterLostCAS(t *testing.T) {
