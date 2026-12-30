@@ -218,13 +218,17 @@ type unanswered struct {
 	answer      time.Time // the zero time for none
 }
 
-// unansweredBy returns the requests of udps that gate left unanswered.
+// executorCookie matches the executor's pings; Kamailio's have an underscore.
+var executorCookie = regexp.MustCompile(`^[A-Z2-7]{26}$`)
+
+// unansweredBy returns the requests of Kamailio in udps that gate left
+// unanswered.
 func unansweredBy(gate netip.AddrPort, udps []capture.UDP) []unanswered {
 	reqs := map[string]*unanswered{}
 	var cookies []string
 	for _, u := range udps {
 		cookie, d, ok := gatefault.Datagram(u.Payload)
-		if !ok || u.Dst != gate {
+		if !ok || u.Dst != gate || executorCookie.MatchString(cookie) {
 			continue
 		}
 		if reqs[cookie] == nil {
