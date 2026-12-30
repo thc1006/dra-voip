@@ -1000,6 +1000,36 @@ func TestReconcileStartAuthorizeRow5(t *testing.T) {
 	}
 }
 
+// An offer that took effect on a block whose quarantine is still to be
+// stored is not completed at start: the block goes to Quarantined.
+func TestReconcileStartQuarantinesBeforeRow5(t *testing.T) {
+	tn := newTestNode(t)
+	tn.cooling(t, 5)
+	tn.Boottime = func() int64 { return 42 + int64(CoolingTime) }
+	tn.api.lostCAS = 1
+	if err := tn.FinishCooling(t.Context()); err == nil {
+		t.Fatal("the offer was answered")
+	}
+	err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error { return tx.AddBoot(testUID, state.Boot{Nonce: ids.Nonce{9}}) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	tn.unstored = map[string]string{testBlock: "ForeignSocket"}
+	tn.bqs.fails = 1
+	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); !errors.Is(err, reconcile.ErrRetry) {
+		t.Errorf("reconcileStart without a BlockQuarantine: %v, want ErrRetry", err)
+	}
+	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil {
+		t.Errorf("reconcileStart again: %v", err)
+	}
+	if got := tn.block(t).State; got != "Quarantined" || tn.reason(t) != "ForeignSocket" {
+		t.Errorf("block %s for %s; want Quarantined for ForeignSocket", got, tn.reason(t))
+	}
+	if open := tn.openIntents(t); len(open) != 0 {
+		t.Errorf("open intents %+v, want none", open)
+	}
+}
+
 // An AuthorizeStart whose CAS went out and did not take effect is
 // abandoned at start once its caller has ended, without its CAS sent
 // again. A failed check of the caller is retried.

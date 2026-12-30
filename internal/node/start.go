@@ -572,10 +572,20 @@ func (n *Node) settleLeft(ctx context.Context, intents []reconcile.Intent) (open
 // block cooling in this boot makes it Available, or Quarantined if it is
 // Unregistered, and one of a block state.db does not hold adds it. An
 // AuthorizeStart whose caller has ended is abandoned, and so is an offer
-// whose RelayEpoch cannot be read or does not exist. Any other intent, one
-// of an earlier boot, stops the start.
+// whose RelayEpoch cannot be read or does not exist. An intent of a block
+// whose quarantine is still to be stored is abandoned with that quarantine.
+// Any other intent, one of an earlier boot, stops the start.
 func (n *Node) complete(ctx context.Context, in reconcile.Intent) error {
 	ctx = context.WithoutCancel(ctx)
+	n.mu.Lock()
+	unstored := n.unstored[in.Body.Block]
+	n.mu.Unlock()
+	if unstored != "" {
+		if err := n.RetryQuarantines(ctx); err != nil {
+			return fmt.Errorf("%w: %w", reconcile.ErrRetry, err)
+		}
+		return nil
+	}
 	var err error
 	if in.State == reconcile.Sent {
 		// The record shows the CAS, so RetryCAS confirms it.
