@@ -44,8 +44,7 @@ func (k *g2) opened(dir string, kube executor.Kube, l *lockedAPI) (*executor.Exe
 	}
 	k.t.Cleanup(func() { _ = c.Close() })
 	waitRTPEngine(k.t, c)
-	db := &executor.Postgres{URL: "postgres://kamailio@127.0.0.1:" + k.spec.Env["PGPORT"] + "/kamailio"}
-	e, err := executor.Open(dir, c, db, kube)
+	e, err := executor.Open(dir, c, k.database(), kube)
 	if err != nil {
 		return nil, err
 	}

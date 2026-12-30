@@ -258,17 +258,12 @@ func (k *g2) executor(kube executor.Kube) *executor.Executor {
 	k.t.Helper()
 	a := &api{term: v1alpha1.ControlTerm{ObjectMeta: metav1.ObjectMeta{Name: "kamailio-0"}}}
 	kube.Term, kube.ControlTerms = a.term.Name, terms{a}
-	port, err := k.rt.ExecOutput(k.t.Context(), k.db, "printenv", "PGPORT")
-	if err != nil {
-		k.t.Fatal(err)
-	}
-	db := &executor.Postgres{URL: "postgres://kamailio@127.0.0.1:" + strings.TrimSpace(string(port)) + "/kamailio"}
 	c, err := binrpc.Dial(k.t.Context(), filepath.Join(k.ctl, "kamailio_ctl"))
 	if err != nil {
 		k.t.Fatal(err)
 	}
 	k.t.Cleanup(func() { _ = c.Close() })
-	e, err := executor.Open(k.t.TempDir(), c, db, kube)
+	e, err := executor.Open(k.t.TempDir(), c, k.database(), kube)
 	if err != nil {
 		k.t.Fatal(err)
 	}
