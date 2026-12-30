@@ -562,6 +562,7 @@ func TestJudgmentsUnseen(t *testing.T) {
 		{"no body in ua-a's 200, its log cut inside a prefix", func(r *run) {
 			r.caller = logged("TX", invite, "c1", "2 INVITE", "10.89.0.221", 4000) + logged("RX", "SIP/2.0 200 OK", "c1", "2 INVITE", "", 0) + torn
 		}, "fail holds holds"},
+		{"no body in ua-b's INVITE, its log cut inside a prefix", func(r *run) { r.callee = logged("RX", invite, "c1", "5 INVITE", "", 0) + torn }, "holds fail holds"},
 		{"a broken SDP in ua-b's INVITE, its log cut inside a prefix", func(r *run) { r.callee = logged("RX", invite, "c1", "5 INVITE", "none", 1102) + torn }, "holds fail holds"},
 		{"ua-a outside the block, ua-b's log empty", func(r *run) { outside(r); r.callee = "" }, "fail void holds"},
 		{"ua-b outside the block, ua-a's log empty", func(r *run) { r.caller, r.callee = "", logged("RX", invite, "c1", "5 INVITE", "10.89.0.9", 1102) }, "void fail holds"},
