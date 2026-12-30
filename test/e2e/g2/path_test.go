@@ -341,7 +341,7 @@ func TestJudgments(t *testing.T) {
 		}
 	}
 	want := []string{"path-drawn path holds 1", "path-in-block-ua-a path holds 3", "path-in-block-ua-b path holds 3",
-		"path-offered path fail 4", "path-drained path holds 4", "path-offered-keys path void 2", "path-relay-log path void 1", "path-kamailio-guards path void 0", "path-cfg-reads path void 0", "path-control-objects path void 2", "path-evidence path void 0"}
+		"path-offered path fail 4", "path-drained path holds 4", "path-offered-keys path void 2", "path-relay-log path void 1", "path-kamailio-guards path void 0", "path-cfg-reads path void 0", "path-control-objects path void 2", "path-evidence path void 1"}
 	if !slices.Equal(got, want) {
 		t.Errorf("judgments\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
@@ -396,7 +396,7 @@ func TestJudgmentsEvidence(t *testing.T) {
 		if err == nil {
 			err = os.Mkdir(filepath.Join(dir, "previous"), 0o755)
 		}
-		for _, p := range rulesFiles() {
+		for _, p := range rulesFiles()[1:] { // r has the journal
 			b := []byte(p.id)
 			if p.path == "summary/node-"+node+"-events.jsonl" {
 				b = events
@@ -422,17 +422,17 @@ func TestJudgmentsEvidence(t *testing.T) {
 		return js[len(js)-1], files
 	}
 	dir := write("")
-	want := []runjson.ID{"g2-executor-log", "g2-executor-events", "g2-restarts", "g2-relay-1-end-log", "g2-relay-2-end-log",
+	want := []runjson.ID{"g2-ng-journal", "g2-executor-log", "g2-executor-events", "g2-restarts", "g2-relay-1-end-log", "g2-relay-2-end-log",
 		"g2-node-worker-a-events", "g2-worker-a-state", "g2-node-worker-b-events", "g2-worker-b-state"}
 	j, files := judge(dir)
 	var kinds []string
-	for _, f := range files[len(files)-len(want):] {
+	for _, f := range files[len(files)-len(want)+1:] {
 		kinds = append(kinds, fmt.Sprintf("%s %s", f.ID, f.Kind))
 	}
 	wantKinds := []string{"g2-executor-log component-log", "g2-executor-events component-log", "g2-restarts component-log", "g2-relay-1-end-log component-log",
 		"g2-relay-2-end-log component-log", "g2-node-worker-a-events component-log", "g2-worker-a-state state-db",
 		"g2-node-worker-b-events component-log", "g2-worker-b-state state-db"}
-	if j.ID != "path-evidence" || j.Result != "holds" || !slices.Equal(j.Evidence, want) || len(files) != 6+len(want) || !slices.Equal(kinds, wantKinds) {
+	if j.ID != "path-evidence" || j.Result != "holds" || !slices.Equal(j.Evidence, want) || len(files) != 5+len(want) || !slices.Equal(kinds, wantKinds) {
 		t.Errorf("%s %s on %v, files %q; want path-evidence holding on %v, files %q", j.ID, j.Result, j.Evidence, kinds, want, wantKinds)
 	}
 	// fault judges a copy of dir after change; the judgment rests on the
@@ -475,6 +475,7 @@ func TestJudgmentsEvidence(t *testing.T) {
 		want   string // the reason after observation-requirement/path-evidence: ; "" for holds
 	}{
 		{"two files missing", remove("summary/kamailio-executor.log", "state-worker-b.db"), "no summary/kamailio-executor.log; no state-worker-b.db"},
+		{"an empty journal", put("ng.journal", ""), "ng.journal is empty"},
 		{"an empty state.db", put("state-worker-a.db", ""), "state-worker-a.db is empty"},
 		{"an empty end log", put("summary/relay-relay-1-end.log", ""), "summary/relay-relay-1-end.log is empty"},
 		{"no SHA-256 of a state.db", remove("state-worker-b.db.sha256"), "no state-worker-b.db.sha256"},
@@ -495,7 +496,8 @@ func TestJudgmentsEvidence(t *testing.T) {
 		}
 	}
 	// The relay's worker's events are filed once, as the checks read them.
-	j, files = judge(write("worker-a"))
+	onA := write("worker-a")
+	j, files = judge(onA)
 	paths := map[runjson.RelPath]bool{}
 	for _, f := range files {
 		if paths[f.Path] {
@@ -523,6 +525,13 @@ func TestJudgmentsEvidence(t *testing.T) {
 		if j := js[len(js)-1]; j.ID != "path-evidence" || j.Result != "void" || len(j.Reasons) != 1 || string(j.Reasons[0]) != want {
 			t.Errorf("%s's log cut: %s %s %q; want path-evidence void, %q", tc.worker, j.ID, j.Result, j.Reasons, want)
 		}
+	}
+	// Events may be empty, also those that a check has filed.
+	if err := put("summary/node-worker-a-events.jsonl", "")(onA); err != nil {
+		t.Fatal(err)
+	}
+	if j, _ = judge(onA); j.Result != "holds" {
+		t.Errorf("relay on worker-a without events: %s, %q; want holds", j.Result, j.Reasons)
 	}
 }
 

@@ -970,9 +970,16 @@ func TestJudgeSharedRows(t *testing.T) {
 		{"summary/kamailio-kamailio.log", "", "path-kamailio-guards", "INVALID"},
 		{"summary/kamailio-kamailio.log", ready + "1(7) NOTICE: <script>: G2-FORBIDDEN\n", "path-kamailio-guards", "FAIL"},
 		{"state-worker-a.db", "", "path-evidence", "INVALID"},
+		{"ng.journal", "-", "path-evidence", "INVALID"},
+		{"ng.journal", "", "path-evidence", "INVALID"},
+		{"previous/restarts.txt", "kamailio/kamailio-1 executor restarted 1 times: no log\n", "path-evidence", "INVALID"},
 	} {
 		dir, _ := recordRun(t, "sha256:"+strings.Repeat("7", 64), ready)
-		if err := os.WriteFile(filepath.Join(dir, tc.file), []byte(tc.body), 0o644); err != nil {
+		err := os.WriteFile(filepath.Join(dir, tc.file), []byte(tc.body), 0o644)
+		if tc.body == "-" {
+			err = os.Remove(filepath.Join(dir, tc.file))
+		}
+		if err != nil {
 			t.Fatal(err)
 		}
 		var row runjson.Judgment
