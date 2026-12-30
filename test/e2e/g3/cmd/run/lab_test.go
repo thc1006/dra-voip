@@ -1915,7 +1915,8 @@ esac
 				filepath.Join(state, "unread"): cmp.Or(tc.unread, "nothing"),
 				filepath.Join(bin, "ssh"): "#!/bin/bash\nfor a; do case $a in dravoip@*) h=${a#dravoip@} ;; esac; done\necho \"ssh $h ${@: -1}\" >>" + calls + "\ncat >/dev/null\n" +
 					"case ${@: -1} in\n'sudo bash -s') printf 'relay 100 5\\nrtpengine 101 6\\ngate 777\\n'; [ ! -e \"$LAB_STATE/restarted\" ] || touch \"$LAB_STATE/identity-after\" ;;\n" +
-					"*'cat /var/tmp/g3-nodelog.txt') echo \"the logs of $h\" ;;\nesac\n",
+					"*'cat /var/tmp/g3-nodelog.txt') echo \"the logs of $h\" ;;\n" +
+					"'sudo journalctl -u kubelet --no-pager -o short-iso-precise --since @'[0-9]*) echo \"the journal of $h\" ;;\nesac\n",
 			}
 			if tc.name == "stuck" {
 				files[filepath.Join(state, "stuck")] = ""
@@ -1952,7 +1953,8 @@ esac
 			}
 			for f, want := range map[string]string{"node-pods-before.json": "old-worker-b", "node-pods-after.json": "new-worker-b",
 				"identity-after.txt": "epoch re-1 e1\ntaints \nrelay 100 5\nrtpengine 101 6\ngate 777\n", "image-nodes.txt": "worker-a\nworker-b\n", "nodes-whole": "",
-				"nodes-watch.json": "worker-a", "node-log-worker-a.txt": "the logs of 10.78.0.11", "node-log-worker-b.txt": "the logs of 10.78.0.12"} {
+				"nodes-watch.json": "worker-a", "node-log-worker-a.txt": "the logs of 10.78.0.11", "node-log-worker-b.txt": "the logs of 10.78.0.12",
+				"kubelet-worker-a.log": "the journal of 10.78.0.11", "kubelet-worker-b.log": "the journal of 10.78.0.12"} {
 				if b, err := os.ReadFile(filepath.Join(out, f)); err != nil || !strings.Contains(string(b), want) {
 					t.Errorf("%s is %q, %v; want %q in it", f, b, err, want)
 				}

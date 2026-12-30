@@ -18,7 +18,6 @@ package g3
 
 import (
 	"cmp"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"os"
@@ -33,8 +32,8 @@ import (
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 )
 
-// pluginAway is how long a node may be without its registered plugin in a
-// handover: kubelet deletes the node's ResourceSlices after 30 s.
+// pluginAway is when a node was without a connected plugin for too long in a
+// handover: kubelet then deletes its ResourceSlices.
 const pluginAway = 30 * time.Second
 
 // byBoottime returns the events of worker's log l in the order they were
@@ -98,45 +97,42 @@ func LockPassed(logs map[string]NodeLog) g1.Observation {
 	return g1.NewObservation("d09p2-one-holder", fails, voids)
 }
 
-// PluginBack judges d09p2-plugin-back from the log of each worker: once a
-// process unregistered the plugin, one registers it within pluginAway. A log
-// that is not whole may lack that event, so it fails nothing.
-func PluginBack(logs map[string]NodeLog) g1.Observation {
+// PluginBack judges d09p2-plugin-back from kubelet's record on each worker:
+// from the rollout's start on, the plugin went, was connected again within
+// pluginAway each time, and kubelet deleted no ResourceSlices of the driver. A
+// record that is not whole from start to end holds nothing, but can fail.
+func PluginBack(records map[string]g1.PluginRecord, start, end time.Time) g1.Observation {
 	var fails, voids []string
-	for _, w := range slices.Sorted(maps.Keys(logs)) {
-		es, lost := byBoottime(w, logs[w])
-		if len(lost) > 0 {
-			voids = append(voids, lost...)
-			continue
-		}
-		var gone int64 // when the plugin went, 0 while it is there
-		for _, e := range es {
-			switch {
-			case e.Kind == "unregistered":
-				gone = e.Boottime
-			case e.Kind == "register-result" && registered(e) && gone != 0:
-				if away := time.Duration(e.Boottime - gone); away > pluginAway {
-					fails = append(fails, fmt.Sprintf("%s was without its plugin for %s", w, away))
-				}
-				gone = 0
+	for _, w := range slices.Sorted(maps.Keys(records)) {
+		r, went := records[w], false
+		for _, g := range r.Gaps {
+			if g.To.Before(start) {
+				continue
+			}
+			went = true
+			switch away := g.To.Sub(g.From); {
+			case away >= pluginAway:
+				fails = append(fails, fmt.Sprintf("%s was without its plugin for %s from %s", w, away, utc(g.From)))
+			case !g.Back:
+				voids = append(voids, fmt.Sprintf("%s: the journal ends %s after the plugin went", w, away))
 			}
 		}
-		if gone == 0 {
-			continue
+		for _, at := range r.Deleted {
+			if !at.Before(start) {
+				fails = append(fails, fmt.Sprintf("kubelet deleted the ResourceSlices of %s at %s", w, utc(at)))
+			}
 		}
-		if away := time.Duration(es[len(es)-1].Boottime - gone); away > pluginAway {
-			fails = append(fails, fmt.Sprintf("%s was without its plugin for %s, to the end of the log", w, away))
-		} else {
-			voids = append(voids, fmt.Sprintf("%s: the log ends %s after the plugin went", w, away))
+		for _, v := range r.Voids {
+			voids = append(voids, w+": "+v)
+		}
+		if r.First.IsZero() || r.First.After(start) || r.Last.Before(end.Add(-2*time.Second)) {
+			voids = append(voids, fmt.Sprintf("%s: the journal goes from %s to %s, not from %s to %s", w, utc(r.First), utc(r.Last), utc(start), utc(end)))
+		}
+		if !went {
+			voids = append(voids, w+": kubelet never lost the plugin")
 		}
 	}
 	return g1.NewObservation("d09p2-plugin-back", fails, voids)
-}
-
-// registered reports whether e, a register-result, has no error.
-func registered(e events.Event) bool {
-	var r struct{ Error string }
-	return json.Unmarshal(e.Data, &r) == nil && r.Error == ""
 }
 
 // rolloutWait is how long d09p2lab.sh waits for the rollout: each of two
@@ -205,7 +201,7 @@ var d09p2Files = map[string]g1.Files{
 	"d09p2-state-retained":   {Needs: []string{"identity-before.txt", "identity-after.txt"}},
 	"d09p2-rollout":          {Needs: []string{"node-pods-before.json", "node-pods-after.json"}, Reads: []string{"marks.tsv"}},
 	"d09p2-one-holder":       {Reads: []string{"marks.tsv"}},
-	"d09p2-plugin-back":      {Reads: []string{"marks.tsv"}},
+	"d09p2-plugin-back":      {Reads: []string{"marks.tsv", "kubelet-worker-a.log", "kubelet-worker-b.log"}},
 }
 
 // wholeLines returns the lines of file, and an error if it is empty or its
@@ -245,7 +241,7 @@ func D09P2(dir string) ([]g1.Observation, error) {
 	if !done {
 		end = r.Marks["rollout-not-done"]
 	}
-	logs := map[string]NodeLog{}
+	logs, records := map[string]NodeLog{}, map[string]g1.PluginRecord{}
 	r.Return = map[string]*g1.Return{}
 	for _, w := range []string{"worker-a", "worker-b"} {
 		l, err := readNodeLogs(filepath.Join(dir, "node-log-"+w+".txt"))
@@ -254,12 +250,15 @@ func D09P2(dir string) ([]g1.Observation, error) {
 		}
 		l.Voids = l.covers(r.Marks["rollout"], end)
 		logs[w] = l
+		journal, err := os.ReadFile(filepath.Join(dir, "kubelet-"+w+".log"))
+		unread.Note("kubelet-"+w+".log", err)
+		records[w] = g1.ReadPlugin(string(journal))
 		if r.Return[w], err = readReturn(dir, w, true); err != nil {
 			return nil, err
 		}
 	}
 	obs := unread.Judge(d09p2Files, g1.NewObservation("d09p2-precondition", nil, duringCall(call, r.Marks, "rollout", "rollout-done")),
-		lossless("d09p2-media-unaffected", call), stateRetained("d09p2-state-retained", ident), RolledOut(r), LockPassed(logs), PluginBack(logs))
+		lossless("d09p2-media-unaffected", call), stateRetained("d09p2-state-retained", ident), RolledOut(r), LockPassed(logs), PluginBack(records, r.Marks["rollout"], end))
 	obs[0] = besideFail(obs[0], "d09p2-during-call", obs[1:])
 	return obs, nil
 }

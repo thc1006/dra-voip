@@ -32,6 +32,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/thc1006/dra-voip/internal/events"
+	"github.com/thc1006/dra-voip/test/e2e/g1"
 )
 
 // written is a log of the events in lines, "PROCESS SECOND KIND [DATA]", by
@@ -102,28 +103,51 @@ func TestLockPassed(t *testing.T) {
 	}
 }
 
+// kubeletLog is a kubelet journal that starts at second from. Each of lines is
+// "SECOND lost", "SECOND unregistered", "SECOND back", "SECOND deleted" or
+// "SECOND other", which says nothing of the plugin.
+func kubeletLog(t *testing.T, from int64, lines ...string) string {
+	t.Helper()
+	const driver = `driverName="dra.voip"`
+	texts := map[string]string{"lost": `"Connection changed" ` + driver + " connected=false", "back": `"Connection changed" ` + driver + " connected=true",
+		"unregistered": `"Unregistered DRA plugin" ` + driver + " numPlugins=0", "deleted": `"Deleted ResourceSlices" ` + driver, "other": `"SyncLoop"`}
+	var b strings.Builder
+	for _, line := range append([]string{fmt.Sprint(from, " other")}, lines...) {
+		var second int64
+		var what string
+		if _, err := fmt.Sscan(line, &second, &what); err != nil || texts[what] == "" {
+			t.Fatalf("%q: %v", line, err)
+		}
+		fmt.Fprintf(&b, "%s worker kubelet[834]: I1230 dra_plugin_manager.go:147] %s\n", time.Unix(second, 0).UTC().Format("2006-01-02T15:04:05.000000-07:00"), texts[what])
+	}
+	return b.String()
+}
+
 func TestPluginBack(t *testing.T) {
-	for _, c := range []struct {
-		name string
-		log  NodeLog
-		want string
-	}{
-		{"back after 5 s", written(t, yielded...), "holds"},
-		{"back after 31 s", written(t, "old 9 unregistered", "new 40 register-result"), "fail"},
-		{"a failed registration between", written(t, "old 9 unregistered", `new 14 register-result {"error": "x"}`, "new 40 register-result"), "fail"},
-		{"never back", written(t, "old 9 unregistered", "old2 40 stop"), "fail"},
-		{"the log ends before", written(t, "old 9 unregistered", "old2 20 stop"), "void"},
-		{"never back, a log cut elsewhere", func() NodeLog {
-			l := written(t, "old 9 unregistered", "old2 40 stop")
-			l.Voids = []string{"cut"}
-			return l
-		}(), "void"},
+	good := kubeletLog(t, 1010, "1023 lost", "1024 unregistered", "1028 back", "1065 other")
+	for _, c := range []struct{ name, journal, want string }{
+		{"back after 5 s", good, "holds"},
+		{"back after 29 s", kubeletLog(t, 1010, "1023 lost", "1052 back", "1065 other"), "holds"},
+		{"back after 30 s", kubeletLog(t, 1010, "1023 lost", "1053 back", "1065 other"), "fail"},
+		{"killed, unregistered after 45 s", kubeletLog(t, 1010, "1021 lost", "1066 unregistered", "1067 back", "1070 other"), "fail"},
+		{"killed, back after 3 s", kubeletLog(t, 1010, "1021 lost", "1024 back", "1065 other"), "holds"},
+		{"slices deleted", kubeletLog(t, 1010, "1023 lost", "1028 back", "1040 deleted", "1065 other"), "fail"},
+		{"never back", kubeletLog(t, 1010, "1023 lost", "1065 other"), "fail"},
+		{"never back, a journal from after the start", kubeletLog(t, 1022, "1023 lost", "1065 other"), "fail"},
+		{"the journal ends before", kubeletLog(t, 1010, "1044 lost", "1065 other"), "void"},
+		{"away for long before the rollout", kubeletLog(t, 900, "910 lost", "941 deleted", "950 back", "1023 lost", "1028 back", "1065 other"), "holds"},
+		{"away only before the rollout", kubeletLog(t, 900, "910 lost", "920 back", "1065 other"), "void"},
+		{"never went", kubeletLog(t, 1010, "1065 other"), "void"},
+		{"from after the start", kubeletLog(t, 1021, "1023 lost", "1028 back", "1065 other"), "void"},
+		{"to before the end", kubeletLog(t, 1010, "1023 lost", "1028 back", "1042 other"), "void"},
+		{"last line cut", strings.TrimSuffix(good, "\n"), "void"},
+		{"empty", "", "void"},
 	} {
-		t.Run(c.name, func(t *testing.T) {
-			if o := PluginBack(map[string]NodeLog{"worker-a": c.log}); string(o.Result) != c.want {
-				t.Errorf("PluginBack() = %+v, want %s", o, c.want)
-			}
-		})
+		// The other worker's journal holds alone.
+		records := map[string]g1.PluginRecord{"worker-a": g1.ReadPlugin(c.journal), "worker-b": g1.ReadPlugin(good)}
+		if o := PluginBack(records, time.Unix(1020, 0), time.Unix(1045, 0)); string(o.Result) != c.want {
+			t.Errorf("%s: PluginBack() = %+v, want %s", c.name, o, c.want)
+		}
 	}
 }
 
@@ -170,6 +194,7 @@ func rolledOut(t *testing.T) map[string]string {
 		}
 		files["nodes-watch.json"] += string(b) + "\n"
 		files["node-log-"+w+".txt"] = copied(t, yielded...)
+		files["kubelet-"+w+".log"] = kubeletLog(t, 1010, "1023 lost", "1023 unregistered", "1028 back", "1065 other")
 	}
 	return files
 }
@@ -216,10 +241,12 @@ func TestD09P2(t *testing.T) {
 	bothAlive := copied(t, "old 1 lock", "new 11 lock", "old 12 heartbeat", "old 45 heartbeat")
 	latePass := strings.Replace(bothAlive, "read 1050\r", "read 1058\r", 1)
 	restarted := copied(t, "old 1 lock", "old 2 register-result", "old 9 unregistered", "old 10 unlock", "old 10 stop", "new 11 lock", "new 14 register-result")
+	killed := kubeletLog(t, 1010, "1021 lost", "1051 deleted", "1060 unregistered", "1061 back", "1065 other")
 	// whole goes on past the end of a rollout that was not done.
 	whole := func(files map[string]string) map[string]string {
 		for _, w := range []string{"worker-a", "worker-b"} {
 			files["node-log-"+w+".txt"] = copiedTo(t, 1625, append(slices.Clone(yielded), "new 590 heartbeat")...)
+			files["kubelet-"+w+".log"] += kubeletLog(t, 1625)
 		}
 		return files
 	}
@@ -241,6 +268,10 @@ func TestD09P2(t *testing.T) {
 		{name: "a late pass", change: map[string]string{"node-log-worker-b.txt": strings.Replace(copied(t, yielded...), "read 1050\r", "read 1058\r", 1)}, want: "INVALID"},
 		{name: "two holders, rolled after the call", change: map[string]string{"node-log-worker-b.txt": twoHolders,
 			"marks.tsv": "rollout\t1020\nrollout-done\t1064\nidentity-after\t1065\n"}, want: "FAIL"},
+		{name: "a plugin killed and back after 40 s", change: map[string]string{"kubelet-worker-b.log": killed}, want: "FAIL"},
+		{name: "a plugin killed and back after 40 s, no marks", change: map[string]string{"kubelet-worker-b.log": killed, "marks.tsv": absent}, want: "FAIL"},
+		{name: "a plugin killed and back after 40 s, the other journal cut", change: map[string]string{"kubelet-worker-b.log": killed,
+			"kubelet-worker-a.log": killed[:60]}, want: "FAIL"},
 		{name: "a new Pod restarted", change: map[string]string{
 			"node-pods-after.json": podList(t, rolled("worker-a", "new-a", "True", 1), rolled("worker-b", "new-b", "True", 0))}, want: "FAIL"},
 		{name: "a new Pod restarted, no marks", change: map[string]string{"marks.tsv": absent,
@@ -271,7 +302,7 @@ func TestD09P2(t *testing.T) {
 	}
 	// Each file missing, empty and cut.
 	for _, f := range []string{"call-a/run.json", "marks.tsv", "identity-before.txt", "identity-after.txt", "node-pods-before.json", "node-pods-after.json",
-		"node-log-worker-a.txt", "node-log-worker-b.txt"} {
+		"node-log-worker-a.txt", "node-log-worker-b.txt", "kubelet-worker-a.log", "kubelet-worker-b.log"} {
 		for name, cut := range map[string]func(string) string{"missing": func(string) string { return absent }, "empty": func(string) string { return "" },
 			"cut": func(s string) string { return s[:len(s)/2] }} {
 			t.Run(f+" "+name, func(t *testing.T) {
