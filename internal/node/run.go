@@ -626,7 +626,8 @@ func (pb *publication) publish(ctx context.Context, kube kubernetes.Interface, n
 // publication waits for its slice informer to sync, so it runs without
 // pb.mu or the local lock, with done false. After TAPI start leaves it
 // running, and the next start waits for the same one, or for its end when
-// uid is another.
+// uid is another. Once it succeeds, update publishes what n's blocks
+// changed since, whether a round waits or not.
 func (pb *publication) start(ctx context.Context, n *Node, uid types.UID) error {
 	pb.mu.Lock()
 	if pb.done && pb.uid == uid {
@@ -651,6 +652,12 @@ func (pb *publication) start(ctx context.Context, n *Node, uid types.UID) error 
 			defer pb.mu.Unlock()
 			if err == nil {
 				pb.done, pb.uid, pb.entries = true, uid, entries
+				if n != nil {
+					// The blocks may have changed while it waited.
+					if _, _, err := pb.update(ctx, n, uid); err != nil {
+						slog.Warn("blocks not published after the first publication, trying again", "err", err)
+					}
+				}
 			}
 			pb.started = nil
 			started <- err
