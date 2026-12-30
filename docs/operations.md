@@ -1,12 +1,14 @@
 # Maintenance, retirement and transfer
 
-This guide is for the administrator of a cluster that runs DRA VoIP. It gives nine
-procedures: retiring a block, clearing a claim that kubelet never unprepares,
-transferring an address to a new machine, maintenance of a node with relays, stopping
-dra-voip-node on a node, reopening Kamailio after its executor closed it, replacing blocks
-after a restart of Kamailio, an upgrade or a rollback of the chart, and the upgrade from a
-release that reads `voip-relays`. Each step says what to check after it and how to go on
-when it fails, also when the API server goes away halfway.
+This guide is for the administrator of a cluster that runs DRA VoIP. Its procedures are:
+retiring a block, moving media ports of a shared public address, declaring a SIP proxy,
+clearing a claim that kubelet never unprepares, transferring an address to a new machine,
+maintenance of a node with relays, stopping dra-voip-node on a node, reopening Kamailio
+after its executor closed it, bringing back the sets and records after a restore of the
+API server's data, replacing blocks after a restart of Kamailio, an upgrade or a rollback
+of the chart, the upgrade from a release that reads `voip-relays`, and confirming a
+replaced relay ledger. Most steps say what to check after them and how to go on when they
+fail, also when the API server goes away halfway.
 [ARCHITECTURE.md](../ARCHITECTURE.md) explains the records and the states of a block that
 the steps change. The cluster should run the Kubernetes, containerd and runc versions that
 [README.md](../README.md#scope-and-assumptions) names.
