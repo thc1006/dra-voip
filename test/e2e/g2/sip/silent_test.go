@@ -149,6 +149,14 @@ func TestSilentCallee(t *testing.T) {
 					name, from, got.Stopped, len(got.Bridge), len(r.Bridge))
 			}
 		}
+		// ua-b's own log counts only when the capture is not whole.
+		answered := append(slices.Clone(silent.B.SIP), SIPLine{At: silent.B.SIP[0].At.Add(time.Second), Sent: true, Start: "SIP/2.0 200 OK", Status: 200, CSeq: 1, Method: "INVITE"})
+		if failed(func(r *Run) { r.B.SIP = answered }) {
+			t.Errorf("%s: ua-b's 200 only in its sip.log, the capture whole: fails, want void", name)
+		}
+		if !failed(func(r *Run) { r.B.SIP = answered; r.BridgeStats.Frames-- }) {
+			t.Errorf("%s: ua-b's 200 in its sip.log, the capture short of a frame: does not fail", name)
+		}
 		at := silent.Bridge[len(silent.Bridge)-1].At
 		if !failed(func(r *Run) {
 			drop(r, func(u capture.UDP) bool { return u.Dst == uaBSIP })
