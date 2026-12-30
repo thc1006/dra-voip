@@ -745,6 +745,17 @@ func TestM05JudgeStall(t *testing.T) {
 	if v, kinds := run(gaveUp, early); v.Value != "FAIL" || !slices.Equal(kinds, []string{"m05-c1-dialog"}) {
 		t.Errorf("c1 on R2 before the time-out: verdict %s by %q: %s, want FAIL by m05-c1-dialog", v.Value, kinds, v.Reasons)
 	}
+	pinged := func(p *passing) { // by the executor, before c1 went to R2, and answered after 3 s
+		early(p)
+		const cookie = "ABCDEFGHIJKLMNOPQRSTUVWX27"
+		executor := netip.AddrPortFrom(testTopology.Kamailio.IP, 41000)
+		p.bridge = append(p.bridge, datagram(15, executor, testGates["R"], cookie+" d7:command4:pinge"),
+			datagram(18, testGates["R"], executor, cookie+" d6:result4:ponge"))
+		slices.SortStableFunc(p.bridge, func(a, b capture.UDP) int { return a.At.Compare(b.At) })
+	}
+	if v, kinds := run(gaveUp, pinged); v.Value != "FAIL" || !slices.Equal(kinds, []string{"m05-c1-dialog"}) {
+		t.Errorf("a late answer to the executor's ping: verdict %s by %q: %s, want FAIL by m05-c1-dialog", v.Value, kinds, v.Reasons)
+	}
 	fails := maps.Clone(violations)
 	fails["m05-c1-dialog"] = func(p *passing) { p.backend = p.backend[:len(p.backend)-1] }
 	for kind, change := range fails {
