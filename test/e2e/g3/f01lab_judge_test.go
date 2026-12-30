@@ -306,6 +306,7 @@ func TestF01LabTried(t *testing.T) {
 		caller, callee  = "10.77.0.21:4000", "10.77.0.22:4000"
 		toCaller, relay = "10.77.0.11:30012", "10.77.0.11:30010"
 		cLog, dLog      = "other-1/calls/call/ua-c/out/rtp-out.tsv", "other-1/calls/call/ua-d/out/rtp-out.tsv"
+		cExit, dExit    = "other-1/calls/call/ua-c/out/exit-status", "other-1/calls/call/ua-d/out/exit-status"
 		marks           = "kill\t1020.0\nkilled\t1020.1\nhangup\t1080.0\n"
 		outside, noMark = "1 from outside the call", "other-N: no mark of the end of other-1"
 		relayB          = "10.77.0.12:30010"
@@ -334,11 +335,14 @@ func TestF01LabTried(t *testing.T) {
 	file := func(name, s string) func(*testing.T, string) {
 		return func(t *testing.T, dir string) { writeFile(t, filepath.Join(dir, name), s) }
 	}
-	gone := func(t *testing.T, dir string) {
-		if err := os.RemoveAll(filepath.Join(dir, "other-1")); err != nil {
-			t.Fatal(err)
+	remove := func(name string) func(*testing.T, string) {
+		return func(t *testing.T, dir string) {
+			if err := os.RemoveAll(filepath.Join(dir, name)); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
+	gone := remove("other-1")
 	type row struct {
 		name       string
 		edit       func(t *testing.T, dir string)
@@ -347,6 +351,7 @@ func TestF01LabTried(t *testing.T) {
 	}
 	rows := []row{
 		{name: "both directions", seen: []capture.UDP{good, media(toCaller, caller, "callee")}},
+		{name: "both directions, of a call that failed", edit: file(dExit, "1\n"), seen: []capture.UDP{good, media(toCaller, caller, "callee")}},
 		{name: "through relay-b, whose media came too late", edit: file(dLog, sent(callee, relayB, "callee")), seen: []capture.UDP{media(relayB, callee, "caller")}},
 		{name: "after the run's end", seen: []capture.UDP{good, late(at(9.1))}, fail: outside},
 		{name: "another payload type", seen: []capture.UDP{other(1)}, fail: outside},
@@ -364,6 +369,13 @@ func TestF01LabTried(t *testing.T) {
 		{name: "a cut log", edit: file(cLog, strings.TrimSuffix(sent(caller, toCaller, "caller"), "\n")), void: "rtp-out.tsv line 1 is cut short"},
 		{name: "an empty log of ua-c", edit: file(cLog, ""), void: cLog + " is empty"},
 		{name: "an empty log of ua-d", edit: file(dLog, ""), void: dLog + " is empty"},
+		{name: "a log of ua-c that lacks a line", edit: func(t *testing.T, dir string) {
+			writeFile(t, filepath.Join(dir, cLog), sent(caller, toCaller, "another"))
+			writeFile(t, filepath.Join(dir, cExit), "3\n")
+		}, void: `ua-c/out: exit-status "3\n"`},
+		{name: "a log of ua-d that lacks a line", edit: file(dExit, "3\n"), void: `ua-d/out: exit-status "3\n"`},
+		{name: "no exit status of ua-c", edit: remove(cExit), void: cExit + ": no such file"},
+		{name: "an empty exit status of ua-d", edit: file(dExit, ""), void: `ua-d/out: exit-status ""`},
 		{name: "no directory of the run", edit: gone, void: dLog + ": no such file"},
 		{name: "no mark of the run's end", edit: file("marks.tsv", marks), void: noMark},
 		{name: "a later run alone", edit: func(t *testing.T, dir string) {
@@ -393,6 +405,8 @@ func TestF01LabTried(t *testing.T) {
 			writeFile(t, filepath.Join(dir, "marks.tsv"), "other-1\t1009.0\n"+marks)
 			writeFile(t, filepath.Join(dir, cLog), sent(caller, toCaller, "caller"))
 			writeFile(t, filepath.Join(dir, dLog), sent(callee, relay, "callee"))
+			writeFile(t, filepath.Join(dir, cExit), "0\n")
+			writeFile(t, filepath.Join(dir, dExit), "0\n")
 			if tc.edit != nil {
 				tc.edit(t, dir)
 			}
