@@ -152,7 +152,8 @@ func (c *Claimer) add(s *v1alpha1.AddressPartitionSpec, record string, e v1alpha
 // claim its ports, and reports whether it retired the range. It fails if
 // the record has a block on the range that is not retired clean. After the
 // release, and on ranges released before, only a block without a range in
-// effect counts.
+// effect counts, and it fails if the record has some of the ports in
+// effect again.
 func ReleaseRange(ctx context.Context, c Client, parts Partitions, name, ip string, first int64) (bool, error) {
 	released := false
 	for {
@@ -178,7 +179,7 @@ func ReleaseRange(ctx context.Context, c Client, parts Partitions, name, ip stri
 			if len(old) == 0 {
 				return released, fmt.Errorf("AddressPartition %s has no range of %s that starts at port %d", ap.Name, name, first)
 			}
-			return released, covered(r, ap, old)
+			return released, errors.Join(notInEffect(name, ap, old[len(old)-1]), covered(r, ap, old))
 		}
 		if err := unused(r, ip, ap.Spec.Ranges[i]); err != nil {
 			return false, fmt.Errorf("%w; retire it, and wait until its node reports it retired clean", err)
@@ -208,6 +209,16 @@ func recordAndPartition(ctx context.Context, c Client, parts Partitions, name, i
 	return r, ap, nil
 }
 
+// notInEffect fails if record name has a range in effect on ports of a.
+func notInEffect(name string, ap *v1alpha1.AddressPartition, a v1alpha1.AddressRange) error {
+	for _, x := range ap.Spec.Ranges {
+		if x.Record == name && !x.Retired && x.Overlaps(a.First, a.Last) {
+			return fmt.Errorf("%s has ports %d to %d in effect: leave their forwarding at the ingress as it is", name, x.First, x.Last)
+		}
+	}
+	return nil
+}
+
 // covered fails if r has a block on one of the ranges old of ap that is not
 // retired clean and has no range in effect.
 func covered(r *Record, ap *v1alpha1.AddressPartition, old []v1alpha1.AddressRange) error {
@@ -217,7 +228,7 @@ func covered(r *Record, ap *v1alpha1.AddressPartition, old []v1alpha1.AddressRan
 	})
 	for _, a := range old {
 		if err := unused(&bare, ap.Spec.AdvertisedIP, a); err != nil {
-			return fmt.Errorf("the range is released, but %w; run add-block -address-partitions again to claim its ports", err)
+			return fmt.Errorf("%w and has no range in effect; run add-block -address-partitions again to claim its ports", err)
 		}
 	}
 	return nil

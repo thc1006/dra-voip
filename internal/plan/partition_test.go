@@ -19,6 +19,7 @@ package plan
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"strconv"
@@ -408,7 +409,7 @@ func TestReleaseRangeLooksAgain(t *testing.T) {
 	if ok, err := ReleaseRange(t.Context(), c, parts, recA, sharedIP, e.MediaFirst); !ok || err == nil || !strings.Contains(err.Error(), "no answer") {
 		t.Errorf("no second read: released %v, %v; want true and its error", ok, err)
 	}
-	// A block with a range in effect does not fail the release.
+	// The ports are the record's again, for its new block.
 	parts = newPartitions(rangeOf(e, recA))
 	c.n, c.before = 0, func(n int) error {
 		if n == 2 {
@@ -417,11 +418,30 @@ func TestReleaseRangeLooksAgain(t *testing.T) {
 		}
 		return nil
 	}
-	if ok, err := ReleaseRange(t.Context(), c, parts, recA, sharedIP, e.MediaFirst); !ok || err != nil {
-		t.Errorf("claimed again: released %v, %v; want true", ok, err)
+	want := fmt.Sprintf("%s has ports %d to %d in effect", recA, e.MediaFirst, e.MediaLast)
+	if ok, err := ReleaseRange(t.Context(), c, parts, recA, sharedIP, e.MediaFirst); !ok || err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("claimed again: released %v, %v; want true and %q", ok, err, want)
 	}
 	if ap := parts.items["lab."+sharedIP]; !ap.Spec.Ranges[0].Retired || !ap.Spec.Has(recA, e.MediaFirst, e.MediaLast) {
 		t.Errorf("ranges %+v, want the first retired and a new one", ap.Spec.Ranges)
+	}
+}
+
+// release-range run again names the part of the range that the record has
+// in effect. Another record may have the ports.
+func TestReleaseRangeAgainInEffect(t *testing.T) {
+	out, f := sharedCluster(t)
+	gone := rangeOf(out.Records[0].Blocks[0], recA)
+	gone.Retired = true
+	upper := v1alpha1.AddressRange{First: gone.First + 128, Last: gone.Last, Record: recA}
+	want := fmt.Sprintf("%s has ports %d to %d in effect", recA, upper.First, upper.Last)
+	ok, err := ReleaseRange(t.Context(), f, newPartitions(gone, upper), recA, sharedIP, gone.First)
+	if ok || err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("released %v, %v; want false and %q", ok, err, want)
+	}
+	upper.Record = recB
+	if ok, err := ReleaseRange(t.Context(), f, newPartitions(gone, upper), recA, sharedIP, gone.First); ok || err != nil {
+		t.Errorf("recB's: released %v, %v; want false and no error", ok, err)
 	}
 }
 
