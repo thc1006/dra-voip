@@ -45,12 +45,13 @@ type recording struct {
 	err error
 }
 
-// newMedia starts recording on conn into in; the sender logs into out.
+// newMedia starts recording on conn into in; the sender logs into out. The
+// recording is no longer than play, which outlasts any call.
 func newMedia(conn *net.UDPConn, play playfile.Spec, out, in io.Writer) *media {
 	ctx, cancel := context.WithCancel(context.Background())
 	m := &media{conn: conn, snd: newSender(conn, play, out), sent: make(chan error, 1), endRecv: cancel, recorded: make(chan recording, 1)}
 	go func() {
-		pcm, err := record(ctx, conn, in)
+		pcm, err := record(ctx, conn, in, play.Seconds*playfile.PeriodSamples)
 		m.recorded <- recording{pcm, err}
 	}()
 	return m
