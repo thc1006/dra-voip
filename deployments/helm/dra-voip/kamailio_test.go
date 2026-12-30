@@ -442,6 +442,7 @@ func TestTaggedUAList(t *testing.T) {
 	const form = `%q must be a group, 1 or 2, an IPv4 address, then a mask from 1 to 32, a port and the tag ua or proxy if any, with no leading zeros`
 	const both = "%q needs the tag proxy too, as %q has it"
 	const network = "the network of %q has the address of %q: add the line %q"
+	const inside = "the network of %q is inside that of %q: give each user agent in it a line with mask 32 instead"
 	const proxy = "1 192.0.2.9 32 5060 proxy"
 	bad := func(line string) [2]string { return [2]string{proxy + "\n" + line, fmt.Sprintf(form, line)} }
 	// untagged is refused beside the proxy.
@@ -460,6 +461,8 @@ func TestTaggedUAList(t *testing.T) {
 		covers("2 192.0.2.10 1", "2 192.0.2.9 32 0 proxy"),
 		covers("2 192.0.2.10 30 0 ua", "2 192.0.2.9 32 0 proxy"),
 		covers("1 192.0.2.0 24 5060", "1 192.0.2.9 32 0 proxy"),
+		covers("1 192.0.2.0 24 5070", "1 192.0.2.9 32 0 proxy"),
+		covers("1 192.0.2.8 31 5070", "1 192.0.2.9 32 0 proxy"),
 		bad("2 192.0.2.9 32 00"),
 		bad("1 192.0.2.9 32 05060"),
 		bad("1 192.0.2.9 32 65536"),
@@ -486,8 +489,17 @@ func TestTaggedUAList(t *testing.T) {
 		{"1 192.0.2.8 29 5060 proxy\n2 192.0.2.9 32 0", fmt.Sprintf(both, "2 192.0.2.9 32 0", "1 192.0.2.8 29 5060 proxy")},
 		{"1 192.0.2.9 0 5060 proxy\n2 192.0.2.9 32 0", fmt.Sprintf(form, "1 192.0.2.9 0 5060 proxy")},
 		{proxy + "\n2 192.0.2.9 32 0 proxy\n2 192.0.2.9 0 0", fmt.Sprintf(form, "2 192.0.2.9 0 0")},
+		{"1 192.0.2.8 29 5060 proxy\n1 192.0.2.0 24 5070", fmt.Sprintf(both, "1 192.0.2.0 24 5070", "1 192.0.2.8 29 5060 proxy")},
+		{"1 192.0.2.8 29 5060 proxy\n1 192.0.2.8 29 5070", fmt.Sprintf(both, "1 192.0.2.8 29 5070", "1 192.0.2.8 29 5060 proxy")},
 		// Its own line of group 2 does not count for a network of group 1.
 		{"2 192.0.2.9 32 0 proxy\n1 192.0.2.0 24 0", fmt.Sprintf(network, "1 192.0.2.0 24 0", "2 192.0.2.9 32 0 proxy", "1 192.0.2.9 32 0 proxy")},
+		// A line of group 2 for every port does not count for it either.
+		{"1 192.0.2.0 24 5060\n1 192.0.2.9 32 5080 proxy\n2 192.0.0.0 16 0 proxy", fmt.Sprintf(network, "1 192.0.2.0 24 5060", "1 192.0.2.9 32 5080 proxy", "1 192.0.2.9 32 0 proxy")},
+		{"1 192.0.2.0 24 5060 proxy\n2 192.0.2.8 29 0", fmt.Sprintf(both, "2 192.0.2.8 29 0", "1 192.0.2.0 24 5060 proxy")},
+		{"1 192.0.2.8 29 5060\n1 192.0.2.0 24 5060 proxy", fmt.Sprintf(inside, "1 192.0.2.8 29 5060", "1 192.0.2.0 24 5060 proxy")},
+		{"1 192.0.2.0 24 5060 proxy\n1 192.0.2.8 29 5060", fmt.Sprintf(inside, "1 192.0.2.8 29 5060", "1 192.0.2.0 24 5060 proxy")},
+		{"1 192.0.2.8 29 0\n2 192.0.2.0 24 0 proxy", fmt.Sprintf(inside, "1 192.0.2.8 29 0", "2 192.0.2.0 24 0 proxy")},
+		{"2 192.0.2.8 29 0\n2 192.0.2.0 24 0 proxy", fmt.Sprintf(inside, "2 192.0.2.8 29 0", "2 192.0.2.0 24 0 proxy")},
 	} {
 		_, err := render(t, "--set", "kamailio.intermediaries=true", "--set", "kamailio.uaList="+c[0])
 		if want := "kamailio.uaList: " + c[1]; err == nil || !strings.Contains(err.Error(), want) {
@@ -499,7 +511,13 @@ func TestTaggedUAList(t *testing.T) {
 		// A user agent may use another port of a proxy's address.
 		proxy + "\n1 192.0.2.9 32 5070",
 		proxy + "\n2 192.0.2.0 24 0\n2 192.0.2.9 32 0 proxy",
+		proxy + "\n1 192.0.2.0 24 5070\n1 192.0.2.9 32 0 proxy",
+		// Kamailio uses no line of group 2 for one port.
+		proxy + "\n2 192.0.2.0 24 5060",
+		proxy + "\n2 192.0.2.9 32 5060",
+		"1 192.0.2.0 24 5060 proxy\n2 192.0.2.8 29 5070",
 		proxy + "\n1 192.0.2.8\n2 192.0.2.8 32\n2 198.51.100.0 24 0\n1 192.0.2.12 30 5060",
+		"1 192.0.2.0 28 0 proxy\n1 192.0.2.16 29 0",
 		// Or an address of its own in a network of proxies.
 		"1 192.0.2.8 29 0 proxy\n1 192.0.2.8 32 5060 ua",
 		"1 192.0.2.8 29 0 proxy\n2 192.0.2.9 32 0",
