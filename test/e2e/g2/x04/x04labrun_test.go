@@ -38,10 +38,14 @@ import (
 // FAKE_NO_PREPARE; FAKE_NOT_WRITTEN refuses the write, and FAKE_NEW keeps
 // relay-new's Pod from Ready. In stale-sender the block is Cleaning once
 // injector runs, or before with FAKE_EARLY, and then Quarantined, or not
-// with FAKE_CLEANING; with FAKE_C_GETS relay-c then gets FAKE_C.
+// with FAKE_CLEANING; with FAKE_C_GETS relay-c then gets FAKE_C. With
+// FAKE_USED it was Cleaning and Available before relay-a's Prepare.
 var runKubectl = `case "$*" in` + restartKubectl + `
   *"--watch"*) exec /bin/sleep 60 ;;
   *"logs -f "*)
+    [ -z "${FAKE_USED:-}" ] || echo 'dravoip-event {"kind": "block-state", "boottime": 0, "seq": 1, "data": {"block": "b-relay-a", "to": "Cleaning"}}
+dravoip-event {"kind": "block-state", "boottime": 0, "seq": 2, "data": {"block": "b-relay-a", "to": "Available"}}
+dravoip-event {"kind": "prepare-result", "boottime": 0, "seq": 3, "data": {"claim": "u-relay-a", "cdiID": "x"}}'
     if [ "$X04_VARIANT" = refuse ] && [ -z "${FAKE_NO_PREPARE:-}" ]; then
       until [ -e "$LAB_STATE/written" ]; do /bin/sleep 0.02; done
       echo 'dravoip-event {"kind": "prepare-result", "boottime": 0, "data": {"claim": "u-relay-new", "error": "BlockHeld: x"}}'
@@ -325,19 +329,20 @@ func TestX04LabRefuseFails(t *testing.T) {
 }
 
 // TestX04LabStale runs all the rows of stale-sender, whether the block
-// was quarantined or not: that is the judges' to weigh.
+// was quarantined or not: that is the judges' to weigh. A Cleaning before
+// relay-a had the block is not the one that the rows look for.
 func TestX04LabStale(t *testing.T) {
-	for _, env := range []string{"FAKE_CLEANING=", "FAKE_CLEANING=1"} {
-		t.Run(env, func(t *testing.T) {
+	for _, env := range [][]string{nil, {"FAKE_CLEANING=1"}, {"FAKE_CLEANING=1", "FAKE_USED=1"}} {
+		t.Run(strings.Join(env, " "), func(t *testing.T) {
 			t.Parallel()
-			calls, out, steps, ok := runLab(t, "stale-sender", "5", env)
+			calls, out, steps, ok := runLab(t, "stale-sender", "5", env...)
 			rows, _ := Steps("stale-sender")
 			for i := range rows {
 				rows[i] = " row " + rows[i] + "\n"
 			}
 			order := []string{"sipcase a bye\n", "x04-injector forge -from 10.77.0.22:4000 -to 10.77.0.11:20002 -ssrc 7 -seq 99 -ts 15840 -duration 15m\n", "forge stopped\n", "sipcase b bye\n"}
 			if !ok || !labfake.InOrder(steps, append(rows, " done\n")) || !labfake.InOrder(calls, order) || strings.Contains(calls, "sipcase stopped") ||
-				strings.Contains(steps, "did not leave Cleaning") != strings.HasSuffix(env, "1") || strings.Contains(steps, "logged no event") {
+				strings.Contains(steps, "did not leave Cleaning") != (env != nil) || strings.Contains(steps, "logged no event") {
 				t.Fatalf("ok %t, steps\n%s\ncalls\n%s\nwant in order %q and %q", ok, steps, calls, rows, order)
 			}
 			for f, want := range map[string]string{
