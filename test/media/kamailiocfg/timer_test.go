@@ -23,8 +23,6 @@ import (
 	"crypto/md5"
 	"fmt"
 	"net/netip"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -185,15 +183,7 @@ func TestG2UpdateRefreshRestart(t *testing.T) {
 	u.send(k, update(1, ""))
 	caller.next(t, "UPDATE")
 	u.next(t, "SIP/2.0 200")
-	cfg := filepath.Join(k.spec.Mounts[0].Host, "g2.cfg")
-	restart := func(b []byte) {
-		t.Helper()
-		if err := os.WriteFile(cfg, b, 0o644); err != nil {
-			t.Fatal(err)
-		}
-		k.restart()
-	}
-	restart(kamailio.G2)
+	k.restartWith(kamailio.G2)
 	for i, sdp := range []string{"", answerSDP} {
 		u.send(k, update(2+i, sdp))
 		if raw := u.next(t, "SIP/2.0"); !bytes.HasPrefix(raw, []byte("SIP/2.0 488 ")) {
@@ -213,7 +203,7 @@ func TestG2UpdateRefreshRestart(t *testing.T) {
 	if req := recv(t, b.deleted, "delete"); !bytes.Contains(req, []byte("update-off")) {
 		t.Errorf("delete after the BYE is not the call's:\n%s", req)
 	}
-	restart(on)
+	k.restartWith(on)
 	if _, m := kept.send("UPDATE", ""); m.Status != 200 {
 		t.Errorf("UPDATE of the kept call with WITH_UPDATE_REFRESH again: final response %d, want 200", m.Status)
 	}
