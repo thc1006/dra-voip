@@ -487,6 +487,10 @@ func readSecondStart(dir string) (Setup, SecondStart) {
 		epochsFile: &epochs, quarantinesFile: &quarantines} {
 		u.Unread.add(dir, name, ReadJSON(dir, name, v))
 	}
+	// kubectl prints an empty list with "items": [].
+	if epochs.Items == nil && u.Unread[epochsFile] == "" {
+		u.Unread.add(dir, epochsFile, fmt.Errorf("%s has no items", epochsFile))
+	}
 	for _, name := range []string{"marker-ns2", "marker-ns1", "marker-ns2-restored"} {
 		b, err := os.ReadFile(filepath.Join(dir, "replies", name+".txt"))
 		if err != nil {

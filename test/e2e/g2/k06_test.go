@@ -543,6 +543,9 @@ func TestSecondStartCut(t *testing.T) {
 		return func(f map[string]any) { f[name] = f[name].(string) + text }
 	}
 	kubelet := add(record, `failed to open log file "/var/log/pods/0.log": no such file or directory`)
+	epochs := func(list string) func(map[string]any) {
+		return func(f map[string]any) { f[epochsFile] = list }
+	}
 	// stopped keeps what k06.sh has when scratch-1 does not get Ready.
 	stopped := func(f map[string]any) {
 		maps.DeleteFunc(f, func(name string, _ any) bool {
@@ -561,6 +564,12 @@ func TestSecondStartCut(t *testing.T) {
 		{"authorized again, cut record", func(_ *Setup, s *SecondStart) {
 			s.Record[3].Data = json.RawMessage(`{"claim":"c1","result":"OK","epoch":"e2"}`)
 		}, kubelet, "FAIL"},
+		{"RelayEpochs without items", asPlanned, epochs("{}"), "INVALID"},
+		{"RelayEpochs with null items", asPlanned, epochs(`{"items": null}`), "INVALID"},
+		{"no RelayEpoch in the list", asPlanned, epochs(`{"items": []}`), "FAIL"},
+		{"authorized again, RelayEpochs without items", func(_ *Setup, s *SecondStart) {
+			s.Record[3].Data = json.RawMessage(`{"claim":"c1","result":"OK","epoch":"e2"}`)
+		}, epochs("{}"), "FAIL"},
 		{"bad sample line", asPlanned, add(samples, "1766000000000000001\t60\n"), "INVALID"},
 		{"new rtpengine, bad sample line", asPlanned, add(samples, "201000000000\t60\t310\trtpengine\n1766000000000000001\t60\n"), "FAIL"},
 		{"bad sample line, then a good pass", asPlanned, add(samples, "1766000000000000001\t60\n# at 1766000000000000002 rc 0\n"), "INVALID"},
