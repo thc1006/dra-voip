@@ -52,7 +52,7 @@ func Analyze(dir string, o oracle.Params) (baseline.RunResult, error) {
 		if err != nil {
 			return runjson.Outcome{}, err
 		}
-		out := outcome(*r, res, v, fileChecks(dir, r.Files))
+		out := outcome(*r, res, v, append(fileChecks(dir, r.Files), lengthChecks(dir, *r)...))
 		if r.Purpose == "robustness" {
 			why := netemChecks(dir, *r)
 			out.Reasons, out.NotCounted = append(out.Reasons, why...), append(out.NotCounted, why...)
@@ -261,13 +261,13 @@ func robustnessOutcome(o runjson.Outcome, js []judge.Judgment) runjson.Outcome {
 
 // outcome is the analyzer's outcome of run r, res, with why the lab does
 // not count it: a change of its bridge netfilter or kernel taint, and a
-// failed part of its verdict v or what changed of its evidence, unless a
+// failed part of its verdict v or why, what else voids it, unless a
 // judgment failed, as a failure is not discounted. A check's outcome says
 // that it counts toward nothing.
-func outcome(r runjson.Run, res offline.Result, v lab.FinalVerdict, changed []runjson.Reason) runjson.Outcome {
+func outcome(r runjson.Run, res offline.Result, v lab.FinalVerdict, why []runjson.Reason) runjson.Outcome {
 	o := res.Outcome
 	facts, parts := labFacts(r, v)
-	parts = append(parts, changed...)
+	parts = append(parts, why...)
 	if !slices.ContainsFunc(res.Seen.Judgments, func(j judge.Judgment) bool { return j.Result == judge.Fail }) {
 		facts = append(facts, parts...)
 		parts = nil

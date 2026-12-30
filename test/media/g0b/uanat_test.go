@@ -382,6 +382,11 @@ func TestJudgeFormalNAT(t *testing.T) {
 			}
 			writeFile(t, filepath.Join(dir, f), strings.Replace(string(b), `"caseID": "M01",`, fmt.Sprintf(`"caseID": %q, "variant": %q,`, tc.it.CaseID, tc.it.Variant), 1))
 		}
+		// cp's tap sees the call as the bridge does.
+		if err := os.Rename(filepath.Join(nd, bridge), filepath.Join(dir, "capture", "tap-lm-cp.pcap")); err != nil {
+			t.Fatal(err)
+		}
+		relist(t, dir)
 		if tc.rules != "" {
 			writeFile(t, filepath.Join(dir, "nat", "ruleset-call.txt"), tc.rules)
 		}

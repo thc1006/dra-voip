@@ -235,7 +235,8 @@ func TestAnalyzePauseMissed(t *testing.T) {
 	}
 }
 
-// A run counts only when its files are as run.json lists them.
+// A run counts only when its files are as run.json lists them and its call
+// was not cut short.
 func TestAnalyzeFiles(t *testing.T) {
 	b, err := os.ReadFile("../runjson/testdata/g0b-baseline.json")
 	if err != nil {
@@ -244,20 +245,30 @@ func TestAnalyzeFiles(t *testing.T) {
 	dir := t.TempDir()
 	writeFile(t, filepath.Join(dir, "run.json"), string(b))
 	writeFile(t, filepath.Join(dir, "lab", "verdict.json"), "{}")
-	relist(t, dir)
+	writeFile(t, filepath.Join(dir, "call.json"), `{"caller":"ua-a","callee":"ua-b","duration":"20s"}`)
 	old := analyzeRun
 	t.Cleanup(func() { analyzeRun = old })
 	analyzeRun = func(in offline.Input) (offline.Result, error) {
 		return offline.Result{Outcome: runjson.Outcome{Declared: "negative", Holds: true}}, analysis.Write(in.Dir, analysis.Analysis{RunID: "r"})
 	}
-	for _, want := range []string{"", "observation-requirement/file-sha256: ua-a/out/rec.wav has SHA-256 "} {
+	for _, tc := range []struct {
+		length    time.Duration
+		rec, want string
+	}{
+		{20 * time.Second, "the run's", ""},
+		{20 * time.Second, "another run's", "observation-requirement/file-sha256: ua-a/out/rec.wav has SHA-256 "},
+		{6 * time.Second, "the run's", "execution/call-length: the call from ua-a to ua-b lasted 6s of 20s"},
+	} {
+		rec := filepath.Join(dir, "ua-a", "out", "rec.wav")
+		writeFile(t, rec, "the run's")
+		callTap(t, dir, tc.length, 20*time.Second)
+		writeFile(t, rec, tc.rec)
 		if _, err := Analyze(dir, oracle.Params{}); err != nil {
 			t.Fatal(err)
 		}
-		if o := readRun(t, dir).Outcome; o.Holds != (want == "") || len(o.NotCounted) > 0 == o.Holds || !strings.Contains(fmt.Sprint(o.NotCounted), want) {
-			t.Errorf("outcome %+v, want one not counted for %q", *o, want)
+		if o := readRun(t, dir).Outcome; o.Holds != (tc.want == "") || len(o.NotCounted) > 0 == o.Holds || !strings.Contains(fmt.Sprint(o.NotCounted), tc.want) {
+			t.Errorf("a call of %v with %s rec.wav: outcome %+v, want one not counted for %q", tc.length, tc.rec, *o, tc.want)
 		}
-		writeFile(t, filepath.Join(dir, "ua-a", "out", "rec.wav"), "another run's")
 	}
 }
 

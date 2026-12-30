@@ -165,8 +165,39 @@ func formalDir(t *testing.T, src, v string, drops int) string {
 	analyzeRun = func(in offline.Input) (offline.Result, error) {
 		return offline.Result{Seen: seen(m01Kinds...)}, analysis.Write(in.Dir, analysis.Analysis{RunID: string(r.RunID)})
 	}
-	relist(t, dir)
+	callTap(t, dir, 20*time.Second, 20*time.Second)
 	return dir
+}
+
+// callTap has cp's tap in dir show a call of ua-a and one of ua-c, which
+// last a and c from their ACK and have no BYE if that is 0, and lists the
+// files again.
+func callTap(t *testing.T, dir string, a, c time.Duration) {
+	t.Helper()
+	top := topology.G0b()
+	kam, start := netip.AddrPortFrom(top.Kamailio.IP, top.SIPPort), time.Date(2026, 12, 10, 8, 0, 0, 0, time.UTC)
+	var udps []capture.UDP
+	for ua, d := range map[string]time.Duration{"ua-a": a, "ua-c": c} {
+		add := func(after time.Duration, line, cseq string, from, to netip.AddrPort) {
+			udps = append(udps, capture.UDP{At: start.Add(after), Src: from, Dst: to,
+				Payload: fmt.Appendf(nil, "%s\r\nFrom: <sip:%s@x>;tag=f\r\nTo: <sip:x@x>;tag=t\r\nCall-ID: %s\r\nCSeq: %s\r\nContent-Length: 0\r\n\r\n", line, ua, ua, cseq)})
+		}
+		sip := func(name string) netip.AddrPort {
+			return netip.AddrPortFrom(netip.AddrFrom4([4]byte(topologyIP(t, name))), top.SIPPort)
+		}
+		add(0, "INVITE sip:x@x SIP/2.0", "1 INVITE", sip(ua), kam)
+		add(0, "SIP/2.0 200 OK", "1 INVITE", kam, sip(ua))
+		for _, callee := range []string{"ua-b", "ua-d"} {
+			add(0, "ACK sip:x@x SIP/2.0", "1 ACK", kam, sip(callee))
+		}
+		if d > 0 {
+			add(d, "BYE sip:x@x SIP/2.0", "2 BYE", sip(ua), kam)
+		}
+	}
+	tap := filepath.Join(dir, "capture", "tap-lm-cp.pcap")
+	writeFile(t, tap, "")
+	pcaptest.WriteUDP(t, tap, udps)
+	relist(t, dir)
 }
 
 // relist has the run.json in dir list its files as they are, and writes
@@ -304,6 +335,43 @@ func TestJudgeFormalFiles(t *testing.T) {
 		r := judge(failed)
 		if why, err := Environment(dir, r); r.Verdict.Value != "FAIL" || err != nil || !strings.Contains(fmt.Sprint(why), tc.want) {
 			t.Errorf("%s changed, not drained: verdict %+v, Environment() = %q, %v; want FAIL and %q", tc.name, *r.Verdict, why, err, tc.want)
+		}
+	}
+}
+
+// A run whose call was cut short is INVALID, unless the call fails.
+func TestJudgeFormalCut(t *testing.T) {
+	const long = 20 * time.Second
+	held := runjson.Judgment{ID: "path-offered", Kind: "path", Result: "holds", Evidence: []runjson.ID{"g2-relayepoch"}}
+	files := []runjson.File{{ID: "g2-relayepoch", Kind: "api-snapshot", Path: "g2/relayepoch.json",
+		SHA256: "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a", Bytes: 2}}
+	for _, tc := range []struct {
+		a, c   time.Duration
+		failed bool
+		want   runjson.VerdictValue
+		reason string
+	}{
+		{long, 0, false, "PASS", ""},
+		{long - callSlack, 0, false, "PASS", ""},
+		{long - callSlack - time.Millisecond, long, false, "INVALID", "execution/call-length: the call from ua-a to ua-b lasted 18.999s of 20s"},
+		{6 * time.Second, long, false, "INVALID", "execution/call-length: the call from ua-a to ua-b lasted 6s of 20s"},
+		{0, long, false, "INVALID", "execution/call-length: tap-lm-cp has no ACK or no BYE of the call from ua-a to ua-b"},
+		{6 * time.Second, long, true, "FAIL", "content/packets"},
+	} {
+		dir := formalDir(t, "", "{}", 0)
+		callTap(t, dir, tc.a, tc.c)
+		analyzeRun = func(in offline.Input) (offline.Result, error) {
+			s := seen(m01Kinds...)
+			for i := range s.Judgments {
+				if j := &s.Judgments[i]; tc.failed && j.Kind == judge.Packets {
+					j.Result, j.Reasons = judge.Fail, []string{"content/packets: x"}
+				}
+			}
+			return offline.Result{Seen: s}, analysis.Write(in.Dir, analysis.Analysis{RunID: "r"})
+		}
+		r, err := JudgeFormal(dir, oracle.Params{}, []runjson.Judgment{held}, files, nil)
+		if err != nil || r.Verdict.Value != tc.want || !strings.Contains(fmt.Sprint(r.Verdict.Reasons), tc.reason) {
+			t.Errorf("a call of %v, failed %v: verdict %+v, %v; want %s with %q", tc.a, tc.failed, r.Verdict, err, tc.want, tc.reason)
 		}
 	}
 }
@@ -911,17 +979,20 @@ func TestJudgeFormalM10(t *testing.T) {
 	offered := runjson.Judgment{ID: "path-offered", Kind: "path", Result: "holds", Evidence: []runjson.ID{"g2-relayepoch"}}
 	for _, tc := range []struct {
 		name   string
-		second bool   // run.json has the second call's directions
-		fail   string // the sender of the direction that fails
+		second bool          // run.json has the second call's directions
+		length time.Duration // of the second call
+		fail   string        // the sender of the direction that fails
 		want   runjson.VerdictValue
 		reason string
 	}{
-		{"both calls", true, "", "PASS", ""},
-		{"the second call fails", true, "ua-d", "FAIL", "content/tone: silence"},
-		{"no second call", false, "", "INVALID", "observation-requirement/call-directions: run.json has no direction from ua-c to ua-d"},
-		{"no second call, the first fails", false, "ua-a", "FAIL", "content/tone: silence"},
+		{"both calls", true, 20 * time.Second, "", "PASS", ""},
+		{"the second call fails", true, 20 * time.Second, "ua-d", "FAIL", "content/tone: silence"},
+		{"the second call is cut", true, 6 * time.Second, "", "INVALID", "execution/call-length: the call from ua-c to ua-d lasted 6s of 20s"},
+		{"no second call", false, 20 * time.Second, "", "INVALID", "observation-requirement/call-directions: run.json has no direction from ua-c to ua-d"},
+		{"no second call, the first fails", false, 20 * time.Second, "ua-a", "FAIL", "content/tone: silence"},
 	} {
 		dir := formalDir(t, "", "{}", 0)
+		callTap(t, dir, 20*time.Second, tc.length)
 		file := filepath.Join(dir, "run.json")
 		b, err := os.ReadFile(file)
 		if err != nil {

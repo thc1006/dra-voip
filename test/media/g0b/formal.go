@@ -46,12 +46,12 @@ import (
 // rec, the G2 record, which a run of g2.cfg needs once judged. The
 // verdict comes from them; the lab's facts, its verdict's failed parts, a
 // netem that did not hold, a missing Kamailio record, a call that run.json
-// lacks and a file that is not as run.json lists it make a run without
-// failures INVALID, as does a judgment that the item needs and the analyzer
-// did not make. An item that is apart is also judged on its second call's
-// preparation. In a run of M20, premises voids two kinds of failures. RTCP
-// missing on a leg counts for M01 alone, as in baseline.Outcome. A run that
-// did not start keeps its verdict.
+// lacks or that was cut short and a file that is not as run.json lists it
+// make a run without failures INVALID, as does a judgment that the item
+// needs and the analyzer did not make. An item that is apart is also judged
+// on its second call's preparation. In a run of M20, premises voids two
+// kinds of failures. RTCP missing on a leg counts for M01 alone, as in
+// baseline.Outcome. A run that did not start keeps its verdict.
 func JudgeFormal(dir string, o oracle.Params, path []runjson.Judgment, files []runjson.File, rec *runjson.G2) (runjson.Run, error) {
 	f, err := os.Open(filepath.Join(dir, "run.json"))
 	if err != nil {
@@ -126,8 +126,8 @@ func JudgeFormal(dir string, o oracle.Params, path []runjson.Judgment, files []r
 
 // environment is why the lab may not count r in dir: its facts, and the
 // failed parts of its verdict with a netem that did not hold, a missing
-// Kamailio record, a call that run.json lacks and a file that is not as it
-// lists it.
+// Kamailio record, a call that run.json lacks or that was cut short and a
+// file that is not as it lists it.
 func environment(dir string, r runjson.Run) (facts, parts []runjson.Reason, err error) {
 	v, err := finalVerdict(dir)
 	if err != nil {
@@ -138,6 +138,7 @@ func environment(dir string, r runjson.Run) (facts, parts []runjson.Reason, err 
 	parts = append(parts, natChecks(dir, r)...)
 	parts = append(parts, callChecks(dir, r)...)
 	parts = append(parts, fileChecks(dir, r.Files)...)
+	parts = append(parts, lengthChecks(dir, r)...)
 	// run.json needs this record of G0's runs alone.
 	if r.Kamailio == nil {
 		parts = append(parts, "observation-requirement/kamailio-record: run.json has no kamailio record, which comes from logs/kamailio-check.log")
@@ -158,6 +159,33 @@ func callChecks(dir string, r runjson.Run) []runjson.Reason {
 		c = Answered(r, c)
 		if !slices.ContainsFunc(r.Directions, func(d runjson.Direction) bool { return string(d.From) == c.Caller && string(d.To) == c.Callee }) {
 			out = append(out, runjson.Reason(fmt.Sprintf(key+"run.json has no direction from %s to %s", c.Caller, c.Callee)))
+		}
+	}
+	return out
+}
+
+// callSlack is how much shorter than planned a call may be.
+const callSlack = time.Second
+
+// lengthChecks names each call of the run r in dir that was shorter than
+// planned, or whose ACK or BYE cp's tap does not show.
+func lengthChecks(dir string, r runjson.Run) []runjson.Reason {
+	const key = "execution/call-length: "
+	it := itemOf(r)
+	first, err := g0a.ReadCall(dir)
+	in, ierr := AnalysisInput(dir, it.Item, oracle.Params{})
+	if err := cmp.Or(err, ierr); err != nil {
+		return []runjson.Reason{runjson.Reason(key + g0a.MaskText(dir, err.Error()))}
+	}
+	udps := readTap(dir, filepath.Join(dir, in.Points[0].Path), in.NAT)
+	var out []runjson.Reason
+	for _, c := range it.calls(first) {
+		c = Answered(r, c)
+		_, connect, bye, _ := g0a.CallTimes(udps, in.Topology, c)
+		if connect.IsZero() || bye.IsZero() {
+			out = append(out, runjson.Reason(fmt.Sprintf(key+"%s has no ACK or no BYE of the call from %s to %s", in.Points[0].ID, c.Caller, c.Callee)))
+		} else if d := bye.Sub(connect); d < c.Duration-callSlack {
+			out = append(out, runjson.Reason(fmt.Sprintf(key+"the call from %s to %s lasted %v of %v", c.Caller, c.Callee, d, c.Duration)))
 		}
 	}
 	return out
