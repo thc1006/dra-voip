@@ -760,6 +760,54 @@ func TestJudgeUpgrade(t *testing.T) {
 	}
 }
 
+// A list without items hides no change that it would show.
+func TestUpgradeNoItems(t *testing.T) {
+	stayed := upgraded(baseImages, headImages)
+	stayed.After["upgrade"] = stepCluster(baseImages)
+	gone := upgraded(baseImages, headImages)
+	for name, c := range gone.After {
+		c.Epochs = nil
+		gone.After[name] = c
+	}
+	publishing := rolledPast()
+	c := publishing.After["rollback"]
+	c.Slices = append(c.Slices, publishing.Before.Slices[1])
+	publishing.After["rollback"] = c
+	type test struct {
+		file, kind string
+		u          Upgrade
+	}
+	tests := []test{
+		{"relays-upgrade.json", "upgrade-precondition", stayed},
+		{"relayepochs-before.json", "upgrade-blocks-kept", gone},
+		{"resourceslices-rollback.json", "upgrade-schema-refusal", publishing},
+	}
+	for _, when := range []string{"before", "upgrade", "rollback", "upgrade-2"} {
+		changed := upgraded(baseImages, headImages)
+		c := &changed.Before
+		if when != "before" {
+			after := changed.After[when]
+			c = &after
+		}
+		c.Claims[0], c.Objects[0].Status.PodUID = claim("relay-1", "w", "b2"), "9"
+		tests = append(tests, test{"resourceclaims-" + when + ".json", "upgrade-blocks-kept", changed},
+			test{"relayobjects-" + when + ".json", "upgrade-aborted-kept", changed})
+	}
+	for _, tc := range tests {
+		dir := writeUpgrade(t, tc.u)
+		for _, want := range []runjson.JudgmentResult{"fail", "void"} {
+			if want == "void" {
+				writeFile(t, filepath.Join(dir, tc.file), "{}")
+			}
+			obs, err := JudgeUpgrade(dir)
+			i := slices.IndexFunc(obs, func(o g1.Observation) bool { return o.Kind == tc.kind })
+			if err != nil || i < 0 || obs[i].Result != want || want == "void" && !strings.Contains(fmt.Sprint(obs[i].Reasons), tc.file) {
+				t.Errorf("JudgeUpgrade() of %s = %+v, %v, want %s %s", tc.file, obs, err, tc.kind, want)
+			}
+		}
+	}
+}
+
 // A file that cannot be read voids what is judged from it, and what the
 // other steps show still fails the run.
 func TestJudgeUpgradeUnread(t *testing.T) {
@@ -1031,7 +1079,7 @@ func judgeStop(t *testing.T, pods []corev1.Pod, files map[string]string, want st
 
 func TestJudgeStopped(t *testing.T) {
 	list := func(items ...any) string {
-		b, err := json.Marshal(map[string]any{"items": items})
+		b, err := json.Marshal(map[string]any{"kind": "List", "items": items})
 		if err != nil {
 			t.Fatal(err)
 		}

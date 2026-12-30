@@ -231,11 +231,8 @@ func readAct(dir string, at map[string]time.Time, unread g1.Unread) *NodeAct {
 		c.Unread = map[string]bool{}
 		for name, v := range map[string]any{"node": &pods[i], "relayepochs": &listOf{&c.Epochs}, "resourceslices": &listOf{&c.Slices},
 			"blockquarantines": &listOf{&c.Quarantines}} {
-			file, read := name+"-"+when+".json", readJSON
-			if name == "blockquarantines" {
-				read = readList
-			}
-			err := read(filepath.Join(dir, file), v)
+			file := name + "-" + when + ".json"
+			err := readList(filepath.Join(dir, file), v)
 			unread.Note(file, err)
 			c.Unread[name] = err != nil
 		}

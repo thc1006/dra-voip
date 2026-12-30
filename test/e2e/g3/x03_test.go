@@ -17,6 +17,7 @@ limitations under the License.
 package g3
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -321,19 +322,51 @@ func TestX03NoQuarantineItems(t *testing.T) {
 	}
 }
 
-// writeCluster writes the files of cluster_state in demo.sh for c at when.
+// A list without items hides no change that it would show.
+func TestX03NoItems(t *testing.T) {
+	other := "vc-old"
+	for _, tc := range []struct {
+		file, kind string
+		change     func(*Restart)
+	}{
+		{"relayepochs-before.json", "x03-blocks-kept", func(r *Restart) { r.After.Epochs = nil }},
+		{"resourceslices-before.json", "x03-blocks-kept", func(r *Restart) { r.After.Slices = nil }},
+		{"leases-after.json", "x03-controller-works", func(r *Restart) {
+			r.After.Leases = []coordinationv1.Lease{{ObjectMeta: metav1.ObjectMeta{Name: "voip-controller"}, Spec: coordinationv1.LeaseSpec{HolderIdentity: &other}}}
+		}},
+		{"ledgers-after.json", "x03-relays-kept", func(r *Restart) { r.After.Ledgers = r.After.Ledgers[:1] }},
+		{"controller-after.json", "x03-controller-works", func(r *Restart) {
+			r.After.Controllers[0].Status.Conditions[0].Status = corev1.ConditionFalse
+		}},
+	} {
+		r := restart()
+		tc.change(&r)
+		dir := writeX03(t, r)
+		for _, list := range []string{"whole", "{}", `{"kind":"List","items":null}`} {
+			want := runjson.JudgmentResult("fail")
+			if list != "whole" {
+				want = "void"
+				writeFile(t, filepath.Join(dir, tc.file), list)
+			}
+			obs, err := X03(dir)
+			i := slices.IndexFunc(obs, func(o g1.Observation) bool { return o.Kind == tc.kind })
+			if err != nil || i < 0 || obs[i].Result != want || want == "void" && !strings.Contains(fmt.Sprint(obs[i].Reasons), tc.file) {
+				t.Errorf("X03() with %s %q = %+v, %v, want %s %s", tc.file, list, obs, err, tc.kind, want)
+			}
+		}
+	}
+}
+
+// writeCluster writes the lists of cluster_state in demo.sh for c at when.
 func writeCluster(t *testing.T, dir, when string, c Cluster) {
 	t.Helper()
-	for name, v := range map[string]any{"controller": corev1.PodList{Items: c.Controllers}, "leases": coordinationv1.LeaseList{Items: c.Leases},
-		"relays": corev1.PodList{Items: c.Relays}, "ledgers": corev1.ConfigMapList{Items: c.Ledgers},
-		"relayepochs": v1alpha1.RelayEpochList{Items: c.Epochs}, "resourceslices": resourceapi.ResourceSliceList{Items: c.Slices},
-		"blockquarantines": v1alpha1.BlockQuarantineList{TypeMeta: metav1.TypeMeta{Kind: "List"}, Items: append([]v1alpha1.BlockQuarantine{}, c.Quarantines...)},
-		"resourceclaims":   resourceapi.ResourceClaimList{Items: c.Claims},
-		"relayobjects":     v1alpha1.RelayList{Items: c.Objects}} {
-		b, err := json.Marshal(v)
+	for name, items := range map[string]any{"controller": c.Controllers, "leases": c.Leases, "relays": c.Relays, "ledgers": c.Ledgers, "relayepochs": c.Epochs,
+		"resourceslices": c.Slices, "blockquarantines": c.Quarantines, "resourceclaims": c.Claims, "relayobjects": c.Objects} {
+		b, err := json.Marshal(map[string]any{"kind": "List", "items": items})
 		if err != nil {
 			t.Fatal(err)
 		}
+		b = bytes.Replace(b, []byte(`{"items":null`), []byte(`{"items":[]`), 1)
 		if err := os.WriteFile(filepath.Join(dir, name+"-"+when+".json"), b, 0o644); err != nil {
 			t.Fatal(err)
 		}
