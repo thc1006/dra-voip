@@ -19,7 +19,6 @@ package executor
 import (
 	"context"
 	"crypto/rand"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -30,7 +29,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/thc1006/dra-voip/internal/binrpc"
-	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
 // incarnation returns the lifecycle token of Kamailio's incarnation, the
@@ -177,19 +175,8 @@ func (e *Executor) Reopen(ctx context.Context) error {
 		if !a.Pending && (!a.Candidate || a.Term == r.Term) {
 			continue
 		}
-		var s v1alpha1.SetAuthoritySpec
-		_ = json.Unmarshal([]byte(a.Content), &s)
-		s.Candidate, s.Revision = false, a.Revision
-		a.Candidate, a.Pending = false, true
-		r.Sets[id] = a
-		// Saved first, so that Apply checks the relay again even if Reopen
-		// ends here.
-		err := e.save(r)
-		if err == nil {
-			err = e.put(ctx, &r, id, s)
-		}
-		if err != nil {
-			return fmt.Errorf("set %d: not withdrawn: %w", id, err)
+		if err := e.withhold(ctx, &r, id); err != nil {
+			return err
 		}
 	}
 	// Kamailio opens with the sets of the term it was fenced at only.

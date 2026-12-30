@@ -733,6 +733,73 @@ func TestApplyRepeatsWithdrawal(t *testing.T) {
 	}
 }
 
+// A set that is pending while Kamailio is open, as a candidate or as one to
+// withdraw, is no candidate once Apply refuses it before the withdrawal. It
+// stays pending, so that Apply applies it once nothing speaks against it.
+func TestApplyRefusedPending(t *testing.T) {
+	for name, c := range map[string]struct {
+		refuse, allow func(*fakeCtl, *fakeAPI)
+	}{
+		"not shown": {func(ctl *fakeCtl, _ *fakeAPI) { ctl.reply["rtpengine.show"] = nil },
+			func(ctl *fakeCtl, _ *fakeAPI) { delete(ctl.reply, "rtpengine.show") }},
+		"another term": {func(_ *fakeCtl, api *fakeAPI) { api.term.Spec.Term++ },
+			func(_ *fakeCtl, api *fakeAPI) { api.set.Spec.Term++; api.set.Spec.Revision++ }},
+		"older revision": {func(_ *fakeCtl, api *fakeAPI) { api.set.Spec.Revision -= 2 },
+			func(_ *fakeCtl, api *fakeAPI) { api.set.Spec.Revision += 2 }},
+	} {
+		for _, withdraw := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, withdraw %t", name, withdraw), func(t *testing.T) {
+				e, ctl, api := applier(t)
+				s := &api.set.Spec
+				s.Candidate = true
+				if withdraw {
+					if err := e.Apply(t.Context(), 7); err != nil {
+						t.Fatal(err)
+					}
+					s.Revision, s.Candidate = 5, false
+					ctl.fail["htable.sets"] = errors.New("ctl: i/o timeout")
+				} else {
+					onCall(ctl, "htable.sets cand sets", func() { ctl.fail["htable.get"] = errors.New("ctl: i/o timeout") })
+				}
+				_ = e.Apply(t.Context(), 7)
+				ctl.hook = nil
+				delete(ctl.fail, "htable.sets")
+				delete(ctl.fail, "htable.get")
+				cand := ctl.tables["cand"]
+				if r, _ := e.Load(); r.Closed || !r.Sets[7].Pending || cand["sets"] != "7" {
+					t.Fatalf("record %+v, cand %q; want it open, set 7 pending and a candidate", r, cand)
+				}
+
+				c.refuse(ctl, api)
+				if err := e.Fence(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				ctl.fail["htable.sets"] = errors.New("ctl: i/o timeout")
+				if err := e.Apply(t.Context(), 7); !errors.Is(err, ctl.fail["htable.sets"]) {
+					t.Errorf("Apply that cannot withdraw: %v, want %v", err, ctl.fail["htable.sets"])
+				}
+				delete(ctl.fail, "htable.sets")
+				if err := e.Apply(t.Context(), 7); !errors.Is(err, errRefused) {
+					t.Errorf("Apply: %v, want a refusal", err)
+				}
+				if r, _ := e.Load(); !r.Sets[7].Pending || cand["sets"] != "" || strings.Contains(cand["7"], ":1:") {
+					t.Errorf("record of set 7 %+v, cand %q; want it pending and no candidate", r.Sets[7], cand)
+				}
+				ctl.calls = nil
+				if err := e.Apply(t.Context(), 7); !errors.Is(err, errRefused) || strings.Contains(strings.Join(ctl.writes(), "\n"), " cand ") {
+					t.Errorf("the next Apply: %v, writes %q; want a refusal and no write of cand", err, ctl.writes())
+				}
+
+				c.allow(ctl, api)
+				want := map[bool]string{false: "7", true: ""}[withdraw]
+				if err := e.Apply(t.Context(), 7); err != nil || cand["sets"] != want {
+					t.Errorf("Apply once allowed: %v, cand %q; want sets %q", err, cand, want)
+				}
+			})
+		}
+	}
+}
+
 // The evidence counters of a candidate's tuple are created at 0 before its
 // key, b and r first, and kept when Kamailio has them.
 func TestApplyEvidence(t *testing.T) {

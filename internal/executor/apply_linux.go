@@ -43,11 +43,24 @@ import (
 // spec's member and disabled once it wrote the set database and
 // reloaded. Once it finds the record lost while Kamailio's token remains,
 // or the ControlTerm behind the committed term, it applies nothing and
-// keeps Kamailio closed to new calls instead.
+// keeps Kamailio closed to new calls instead. A pending set that it refuses
+// leaves the candidates.
 func (e *Executor) Apply(ctx context.Context, id int32) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.apply(ctx, id)
+	err := e.apply(ctx, id)
+	if !errors.Is(err, errRefused) {
+		return err
+	}
+	r, rerr := e.record(ctx)
+	if rerr != nil || !r.Sets[id].Pending {
+		return errors.Join(err, rerr)
+	}
+	v, _, gerr := e.get(ctx, "cand", strconv.Itoa(int(id)))
+	if gerr != nil || !candidate(v) {
+		return errors.Join(err, gerr)
+	}
+	return errors.Join(err, e.withhold(ctx, &r, id))
 }
 
 func (e *Executor) apply(ctx context.Context, id int32) error {
@@ -254,6 +267,24 @@ func (e *Executor) withdraw(ctx context.Context, r *Record, id int32, old Applie
 	return e.save(*r)
 }
 
+// withhold takes set id, which Kamailio may hold as a candidate, out of the
+// candidates. It stays pending, so that Apply applies all of its revision.
+func (e *Executor) withhold(ctx context.Context, r *Record, id int32) error {
+	a, s := r.Sets[id], applied(*r, id)
+	s.Candidate, s.Revision = false, a.Revision
+	a.Candidate, a.Pending = false, true
+	r.Sets[id] = a
+	// Saved first, so that Apply checks the relay again if the write fails.
+	err := e.save(*r)
+	if err == nil {
+		err = e.put(ctx, r, id, s)
+	}
+	if err != nil {
+		return fmt.Errorf("set %d: not withdrawn: %w", id, err)
+	}
+	return nil
+}
+
 // registrable returns, from a consistent read, the RelayEpoch of s, one of
 // a block its node owns, if it is still Registrable and has no evidence
 // request: a candidate written late from an older read must not reopen an
@@ -361,6 +392,13 @@ func (e *Executor) put(ctx context.Context, r *Record, id int32, s v1alpha1.SetA
 		}
 	}
 	return nil
+}
+
+// candidate reports whether v, a set's key in cand, makes it a candidate, as
+// the route reads it: a missing key does not.
+func candidate(v binrpc.Value) bool {
+	f := strings.Split(v.Str, ":")
+	return len(f) > 1 && f[1] == "1"
 }
 
 // addCounters creates set id's admission counters at 0 the first time the
