@@ -63,7 +63,7 @@ func unarmed(t *testing.T) string {
 	pcap := pcapOf(t, nil)
 	files := map[string][]byte{"topology.json": topo, "gates.json": gates, "relayepoch.json": []byte("{}"), "blockquarantines.json": []byte(`{"kind": "List", "items": []}`),
 		"relay-pod.json": []byte("{}"), "relay-R.log": nil, "kamailio.log": nil, "kamailio.log.whole": nil, "relayepochs-watch.json": nil, "fault-hits.log": nil,
-		"hold.log": nil, "trigger.log": nil, "r-epoch": []byte("e1\n"), "node-events.jsonl": nil, "bridge.pcap": pcap, "gate.pcap": pcap,
+		"hold.log": nil, "trigger.log": nil, "r-epoch": []byte("e1\n"), "node-events.jsonl": nil, "node.log": []byte("whole\n"), "bridge.pcap": pcap, "gate.pcap": pcap,
 		"backend.pcap": pcap, "bridge.pcap.stderr": captured(0), "gate.pcap.stderr": captured(0), "backend.pcap.stderr": captured(0),
 		"image/sbom.txt": nil, "image/digest": []byte("sha256:4c2c\n"),
 		"commit": []byte("c0ffee\n"), "leaked-faults": nil}
@@ -1637,6 +1637,61 @@ func TestM05JudgeNoRelayEpoch(t *testing.T) {
 		}
 		if v, kinds := verdictOf(t, dir); v.Value != "FAIL" || !slices.Equal(kinds, []string{"m05-drain"}) {
 			t.Errorf("%s: verdict %s by %q: %s, want FAIL by m05-drain", tc.name, v.Value, kinds, v.Reasons)
+		}
+	}
+}
+
+// Without the end of the node's events, or any of them, the run is void, but
+// a drain that went wrong by what is left, or by R's epoch, fails it.
+func TestM05JudgeNodeEventsCut(t *testing.T) {
+	change := func(file string, change func(string) string) func(string) {
+		return func(dir string) {
+			changeFile(t, filepath.Join(dir, file), func(b []byte) []byte { return []byte(change(string(b))) })
+		}
+	}
+	cut := change("node-events.jsonl", func(s string) string { return s[:len(s)-9] })
+	empty := change("node-events.jsonl", func(string) string { return "" })
+	remove := func(file string) func(string) {
+		return func(dir string) {
+			if err := os.Remove(filepath.Join(dir, file)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	gone := remove("node-events.jsonl")
+	quarantine := change("blockquarantines.json", func(string) string {
+		return `{"kind": "List", "items":[{"metadata":{"name":"q1"},"spec":{"block":"b0"}}]}`
+	})
+	all := func(old, new string) func(string) string {
+		return func(s string) string { return strings.ReplaceAll(s, old, new) }
+	}
+	for _, tc := range []struct {
+		name, verdict string
+		edits         []func(dir string)
+	}{
+		{"cut", "INVALID", []func(string){cut}},
+		{"missing", "INVALID", []func(string){gone}},
+		{"empty", "INVALID", []func(string){empty}},
+		{"without the last event, node.log cut", "INVALID", []func(string){change("node.log", func(string) string { return "cut" }),
+			change("node-events.jsonl", func(s string) string { return s[:strings.LastIndex(s[:len(s)-1], "\n")+1] })}},
+		{"node.log missing", "INVALID", []func(string){remove("node.log")}},
+		{"cut, the block to Quarantined", "FAIL", []func(string){change("node-events.jsonl", all(`"to":"Cleaning"`, `"to":"Quarantined"`)), cut}},
+		{"cut, R lost", "FAIL", []func(string){cut, change("relayepoch.json", all("PlannedEnd", "RelayLost"))}},
+		{"missing, R not ended", "FAIL", []func(string){gone, change("relayepoch.json", all(`"PlannedEnd"`, `""`))}},
+		{"missing, a BlockQuarantine", "FAIL", []func(string){gone, quarantine}},
+		{"empty, a BlockQuarantine", "FAIL", []func(string){empty, quarantine}},
+	} {
+		p := passingRun()
+		dir := p.write(t)
+		for _, edit := range tc.edits {
+			edit(dir)
+		}
+		want := []string{"m05-drain"}
+		if tc.verdict == "INVALID" {
+			want = []string{"gatefault-image", "m05-drain", "m05-files"}
+		}
+		if v, kinds := verdictOf(t, dir); string(v.Value) != tc.verdict || !slices.Equal(kinds, want) {
+			t.Errorf("%s: verdict %s by %q: %s, want %s by %q", tc.name, v.Value, kinds, v.Reasons, tc.verdict, want)
 		}
 	}
 }

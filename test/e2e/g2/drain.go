@@ -39,22 +39,28 @@ func Drained(re v1alpha1.RelayEpoch, record []events.Event, quarantines []v1alph
 	return errors.Join(append(wrong, missing...)...)
 }
 
-// drainedBy is Drained for a record from log, what kubectl logs printed of
+// DrainedIn is Drained for a record from log, what kubectl logs printed of
 // the node's Pod, or that could not be read for err. When the log is not
-// whole or lacks re's epoch-ready, the error is an unseenError unless
-// something shows that the drain went wrong.
-func drainedBy(log []byte, err error, re v1alpha1.RelayEpoch, record []events.Event, quarantines []v1alpha1.BlockQuarantine) error {
+// whole or lacks re's epoch-ready, unseen says so, and failed has only what
+// shows that the drain went wrong.
+func DrainedIn(log []byte, err error, re v1alpha1.RelayEpoch, record []events.Event, quarantines []v1alpha1.BlockQuarantine) (failed, unseen error) {
 	wrong, missing := drain(re, record, quarantines)
 	if err = cmp.Or(err, g1.LogCut(log)); err == nil && readyAt(re, record) >= 0 {
-		return errors.Join(append(wrong, missing...)...)
-	}
-	if len(wrong) > 0 {
-		return errors.Join(wrong...)
+		return errors.Join(append(wrong, missing...)...), nil
 	}
 	if err == nil {
 		err = errors.Join(missing...)
 	}
-	return unseenError{fmt.Errorf("the log of node %s: %w", re.Spec.Node, err)}
+	return errors.Join(wrong...), fmt.Errorf("the log of node %s: %w", re.Spec.Node, err)
+}
+
+// drainedBy is DrainedIn with unseen as an unseenError if nothing failed.
+func drainedBy(log []byte, err error, re v1alpha1.RelayEpoch, record []events.Event, quarantines []v1alpha1.BlockQuarantine) error {
+	failed, unseen := DrainedIn(log, err, re, record, quarantines)
+	if failed == nil && unseen != nil {
+		return unseenError{unseen}
+	}
+	return failed
 }
 
 // readyAt is the place in record of the epoch-ready of re's epoch, or -1.
