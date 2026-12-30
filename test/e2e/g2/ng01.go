@@ -41,8 +41,7 @@ import (
 
 // NG01 returns NG01's run of the call that r, a judged formal run of M01
 // in call, made, with the path run in dir: r with case ID NG01, no
-// variant, no G2 record, which belongs to r's run with its path
-// judgments, and the judgments of ng01Checks, of kind ng-forward, with
+// variant and only the judgments of ng01Checks, of kind ng-forward, with
 // what mediag2.KeepGuards adds, the verdict mediag2.Derived gives, and the
 // notes of those checks. A run that did not start or has no UAs keeps r's
 // verdict.
@@ -51,7 +50,7 @@ func NG01(dir, call string, r runjson.Run) (runjson.Run, []string, error) {
 		return runjson.Run{}, nil, fmt.Errorf("run %s is not a judged formal run of M01", r.RunID)
 	}
 	m := r
-	m.CaseID, m.Variant, m.Judgments, m.G2 = "NG01", "", nil, nil
+	m.CaseID, m.Variant, m.Judgments = "NG01", "", nil
 	if len(r.NotStarted) > 0 || r.Uncalled() {
 		return m, nil, nil
 	}

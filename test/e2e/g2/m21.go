@@ -50,10 +50,9 @@ var m21Kept = []runjson.ID{"path-offered", "path-relay-log", "path-in-block-ua-a
 // in call, made from the path run in dir: r with case ID M21, no variant,
 // m21-seeded, m21-allocated and m21-set-authority, which judge the seed's
 // inventory and the cluster's allocation, and the judgments of m21Kept and
-// G0's oracle, with the verdict mediag2.Derived gives. M21 keeps r's
-// path-kamailio-guards too unless it holds. Its seed controls the
-// inventory once m21-seeded holds. A run that did not start or has
-// no UAs keeps r's verdict.
+// G0's oracle, with what mediag2.KeepGuards adds and the verdict
+// mediag2.Derived gives. Its seed controls the inventory once m21-seeded
+// holds. A run that did not start or has no UAs keeps r's verdict.
 func M21(dir, call string, r runjson.Run) (runjson.Run, error) {
 	if r.CaseID != "M01" || r.Purpose != "formal" || r.Verdict == nil {
 		return runjson.Run{}, fmt.Errorf("run %s is not a judged formal run of M01", r.RunID)
@@ -139,17 +138,14 @@ func M21(dir, call string, r runjson.Run) (runjson.Run, error) {
 		missed = registered(re, b, sas.Items)
 	}
 	m.Judgments = append(m.Judgments, judgment("m21-set-authority", missed, unknown, "g2-setauthorities", "g2-relayepochs", "g2-endpointownerships"))
-	kept := m21Kept
-	if slices.ContainsFunc(r.Judgments, func(j runjson.Judgment) bool { return j.ID == "path-kamailio-guards" && j.Result != "holds" }) {
-		kept = append(slices.Clone(m21Kept), "path-kamailio-guards")
-	}
-	for _, id := range kept {
+	for _, id := range m21Kept {
 		i := slices.IndexFunc(r.Judgments, func(j runjson.Judgment) bool { return j.ID == id })
 		if i < 0 {
 			return m, fmt.Errorf("run %s has no judgment %s", r.RunID, id)
 		}
 		m.Judgments = append(m.Judgments, r.Judgments[i])
 	}
+	mediag2.KeepGuards(&m, r)
 	for _, j := range r.Judgments {
 		if j.Kind != "path" && j.Kind != runjson.JudgmentKind(judge.RTCP) {
 			m.Judgments = append(m.Judgments, j)

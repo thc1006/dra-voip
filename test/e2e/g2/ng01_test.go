@@ -571,8 +571,8 @@ func TestNG01(t *testing.T) {
 			}
 			want := []string{"ng01-offer ng-forward [bridge-pcap relay-worker-a relay-worker-b]", "ng01-answer ng-forward [bridge-pcap relay-worker-a relay-worker-b]",
 				"ng01-delete ng-forward [bridge-pcap relay-worker-a relay-worker-b]", "ng01-no-dra-keys ng-forward [relay-worker-a relay-worker-b]"}
-			if err != nil || m.CaseID != "NG01" || m.Variant != "" || m.G2 != nil || m.Verdict.Value != tc.verdict || !slices.Equal(got, want) || len(notes) != 1 {
-				t.Errorf("NG01 = case %s, variant %q, g2 %+v, verdict %+v, judgments %q, notes %q, error %v; want NG01 without g2, %s, %q, one note",
+			if err != nil || m.CaseID != "NG01" || m.Variant != "" || m.G2 != r.G2 || m.Verdict.Value != tc.verdict || !slices.Equal(got, want) || len(notes) != 1 {
+				t.Errorf("NG01 = case %s, variant %q, g2 %+v, verdict %+v, judgments %q, notes %q, error %v; want NG01 with M01's g2, %s, %q, one note",
 					m.CaseID, m.Variant, m.G2, m.Verdict, got, notes, err, tc.verdict, want)
 			}
 			for name, bad := range map[string]func(*runjson.Run){"a run of M20": func(r *runjson.Run) { r.CaseID = "M20" },

@@ -25,6 +25,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -966,37 +967,39 @@ func TestJudgeSharedRows(t *testing.T) {
 	}
 }
 
-// An M01 run whose Kamailio log is missing is judged INVALID with a G2
-// record without counts. Its M02 and NG01 runs, without that record, and
-// its M21 run, with the record and the void guards, are written all the
-// same.
-func TestJudgeFormalUncounted(t *testing.T) {
-	dir, _ := recordRun(t, "sha256:"+strings.Repeat("7", 64), "")
-	if err := os.Remove(filepath.Join(dir, "summary", "kamailio-kamailio.log")); err != nil {
-		t.Fatal(err)
-	}
-	fakeJudge(t, func(js []runjson.Judgment) *runjson.Verdict {
-		guards := js[slices.IndexFunc(js, func(j runjson.Judgment) bool { return j.ID == "path-kamailio-guards" })]
-		return &runjson.Verdict{Value: "INVALID", Cause: "unknown", Reasons: guards.Reasons}
-	}, nil)
-	var stdout, stderr bytes.Buffer
-	if code := run(t.Context(), []string{"judge", "-formal", dir}, &stdout, &stderr); code != 1 || !strings.Contains(stdout.String(), "INVALID") {
-		t.Fatalf("judge -formal = %d, stdout %q, stderr %q; want 1 and INVALID", code, stdout.String(), stderr.String())
-	}
-	m := readRun(t, filepath.Join(dir, "m02"))
-	if m.CaseID != "M02" || m.G2 != nil || len(m.Judgments) != 1 {
-		t.Errorf("m02/run.json: case %s, g2 %+v, %d judgments; want M02 without g2 and its rtcp judgment", m.CaseID, m.G2, len(m.Judgments))
-	}
-	m = readRun(t, filepath.Join(dir, "m21"))
-	i := slices.IndexFunc(m.Judgments, func(j runjson.Judgment) bool { return j.ID == "path-kamailio-guards" })
-	if m.CaseID != "M21" || m.G2 == nil || m.G2.GuardLines != nil || i < 0 || m.Judgments[i].Result != "void" || m.Verdict.Value != "INVALID" {
-		t.Errorf("m21/run.json: case %s, g2 %+v, verdict %+v; want M21 with g2 without counts, void path-kamailio-guards, INVALID", m.CaseID, m.G2, m.Verdict)
-	}
-	// The run has no bridge.pcap to read.
-	if m = readRun(t, filepath.Join(dir, "m15")); m.CaseID != "M15-MVP" || m.G2 != nil || len(m.Judgments) != 1 || m.Judgments[0].Result != "void" || m.Verdict.Value != "INVALID" {
-		t.Errorf("m15/run.json: case %s, g2 %+v, judgments %+v, verdict %+v; want M15-MVP without g2, one void judgment, INVALID", m.CaseID, m.G2, m.Judgments, m.Verdict)
-	}
-	if m = readRun(t, filepath.Join(dir, "ng01")); m.CaseID != "NG01" || m.G2 != nil {
-		t.Errorf("ng01/run.json: case %s, g2 %+v; want NG01 without g2", m.CaseID, m.G2)
+// The run.json of each run of M01's call has M01's G2 record. Without
+// Kamailio's log it has no counts and stands beside M01's void
+// path-kamailio-guards.
+func TestJudgeFormalRecord(t *testing.T) {
+	for _, counted := range []bool{true, false} {
+		dir, call := recordRun(t, "sha256:"+strings.Repeat("7", 64), "1(7) NOTICE: <script>: G2-READY\n")
+		if !counted {
+			if err := os.Remove(filepath.Join(dir, "summary", "kamailio-kamailio.log")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		rec, _, err := g2.Record(dir, call)
+		if rec == nil || (rec.GuardLines != nil) != counted || (err == nil) != counted {
+			t.Fatalf("Record = %+v, %v; want counts %v", rec, err, counted)
+		}
+		verdict, m02 := &runjson.Verdict{Value: "PASS"}, runjson.VerdictValue("PASS")
+		fakeJudge(t, func(js []runjson.Judgment) *runjson.Verdict {
+			if !counted {
+				i := slices.IndexFunc(js, func(j runjson.Judgment) bool { return j.ID == "path-kamailio-guards" })
+				verdict, m02 = &runjson.Verdict{Value: "INVALID", Cause: "unknown", Reasons: js[i].Reasons}, "INVALID"
+			}
+			return verdict
+		}, nil)
+		var stdout, stderr bytes.Buffer
+		if code := run(t.Context(), []string{"judge", "-formal", dir}, &stdout, &stderr); (code == 0) != counted || stderr.Len() > 0 {
+			t.Fatalf("judge -formal = %d, stdout %q, stderr %q; want %s", code, stdout.String(), stderr.String(), verdict.Value)
+		}
+		for _, sub := range []string{"m02", "m15", "m21", "ng01"} {
+			m := readRun(t, filepath.Join(dir, sub))
+			guards := slices.ContainsFunc(m.Judgments, func(j runjson.Judgment) bool { return j.ID == "path-kamailio-guards" && j.Result == "void" })
+			if !reflect.DeepEqual(m.G2, rec) || guards == counted || sub == "m02" && m.Verdict.Value != m02 || !counted && m.Verdict.Value == "PASS" {
+				t.Errorf("counts %v, %s: g2 %+v, void guards %v, verdict %+v; want M01's record %+v", counted, sub, m.G2, guards, m.Verdict, rec)
+			}
+		}
 	}
 }
