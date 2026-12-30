@@ -784,9 +784,9 @@ func TestRegisterForcedCandidate(t *testing.T) {
 
 // A set is taken out of the candidates once its relay has stopped: the
 // container has terminated, or the Pod is gone. It stays a candidate while
-// the Pod is not Ready or is being deleted, when its namespace cannot be
-// listed, and when no pass listed the Pod. Once it is out, the next leader
-// still writes its term.
+// the Pod is not Ready or is being deleted, and when the namespace the Pod
+// was in, or any if no pass found the Pod, cannot be listed. Once it is
+// out, the next leader still writes its term.
 func TestStoppedCandidate(t *testing.T) {
 	terminated, deleting := readyPod(), readyPod()
 	terminated.Status.ContainerStatuses[0].State = corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{}}
@@ -797,7 +797,7 @@ func TestStoppedCandidate(t *testing.T) {
 	for _, c := range []struct {
 		name  string
 		pod   *corev1.Pod // after the first pass, which lists a Ready one; nil when it is gone
-		first bool        // the first pass sees pod already
+		first bool        // the first pass sees pod and fails already
 		fails string      // the namespace whose Pods are not listed after the first pass
 		force bool
 		want  []v1alpha1.SetAuthoritySpec
@@ -809,7 +809,8 @@ func TestStoppedCandidate(t *testing.T) {
 		{name: "gone, drain forced", force: true, want: out},
 		{name: "gone, other namespace not listed", fails: "voip-ns0", want: out},
 		{name: "gone, not listed", fails: "voip-ns1"},
-		{name: "never listed", first: true},
+		{name: "gone before the first pass", first: true, want: out},
+		{name: "gone before the first pass, other namespace not listed", first: true, fails: "voip-ns0"},
 		{name: "not Ready", pod: notReadyPod(), want: []v1alpha1.SetAuthoritySpec{stays}},
 		{name: "being deleted", pod: deleting},
 	} {
@@ -820,7 +821,7 @@ func TestStoppedCandidate(t *testing.T) {
 		})}}
 		pod, fails := readyPod(), ""
 		if c.first {
-			pod = c.pod
+			pod, fails = c.pod, c.fails
 		}
 		kc := fake.NewClientset(workerA(corev1.ConditionTrue))
 		kc.PrependReactor("list", "pods", func(a k8stesting.Action) (bool, runtime.Object, error) {
