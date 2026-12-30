@@ -228,6 +228,34 @@ func TestCleanMismatchFullBuffer(t *testing.T) {
 	}
 }
 
+// Without marker 2 in the recording, only its arrival places the tone before
+// it, and only if an anchor follows marker 3's first frame, the next placed.
+func TestPlaceUpToLastAnchor(t *testing.T) {
+	p, _, err := oracle.Load("../oracle/testdata/oracle-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := playfile.Spec{UA: "ua-a", Freq: p.Tone.Frequencies[0], Amplitude: p.Tone.Amplitude, Seconds: 6}
+	own := playfile.Spec{UA: "ua-b", Freq: p.Tone.Frequencies[1], Amplitude: p.Tone.Amplitude, Seconds: 6}
+	for _, tc := range []struct {
+		last  int64 // the last anchor's frames
+		exact bool
+	}{{25760, true}, {23840, false}} {
+		h := played(p, a)
+		h.play, h.own = a, own
+		clear(h.wav[16000:16160])
+		h.r.Ordinary = slices.DeleteFunc(h.r.Ordinary, func(x anchors.Anchor) bool { return x.Frames > tc.last })
+		_, _, placed, err := place(h, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		i := slices.IndexFunc(placed, func(x align.Placed) bool { return x.Content == 12000 })
+		if got := placed[i]; (got.Method == align.Exact) != tc.exact {
+			t.Errorf("last anchor at frame %d: %+v, want exact %v", tc.last, got, tc.exact)
+		}
+	}
+}
+
 // TestAudioSilenceAtMarkers silences a 20 s recording around markers, which
 // are then not located: the sound missing there is in no cell, so only as
 // much of it as may be missing elsewhere leaves a PASS. A recorder that may
