@@ -32,10 +32,10 @@ import (
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
-// A UA is taken to stop its media within stopMargin, not measured yet, of
-// a reply that ends its call, and within byeTime and stopMargin of a BYE
-// it sent: that transaction lasts at most 32 s of a clock that runs at 0.9
-// times 0.99 of real time or faster.
+// A UA is taken to stop its media within stopMargin of a reply that ends its
+// call, and within byeTime and stopMargin of a BYE it sent, a transaction of
+// at most 32 s on a clock at 0.9 times 0.99 of real time or faster. In the lab
+// pjsua and test/media/sipua took 1 ms and 0.2 s; no other UA was measured.
 const (
 	stopMargin = 5 * time.Second
 	byeTime    = 32 * time.Second * 1000 / 891
