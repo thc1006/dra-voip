@@ -234,9 +234,11 @@ says. Each quarantine costs the node a block for good.
 
 [g2.cfg](../config/kamailio/g2.cfg) is the Kamailio configuration that records which
 relays a call uses. It takes SIP only over UDP, and a new call only from the addresses in
-`kamailio.uaList`. It loads no flood protection, rate limit or TLS module. It does not
-stand in for a session border controller: put one in front of it when calls come from
-outside the cluster.
+`kamailio.uaList`. The later requests of a call may come from other addresses too, as long as
+Kamailio has the call. In a new Kamailio Pod it does not, and a BYE from an address that is
+not on the list gets 481. Kamailio loads no flood protection, rate limit or TLS module. It
+does not stand in for a session border controller: put one in front of it when calls come
+from outside the cluster.
 
 ## No registrations, and forking only for tests
 
