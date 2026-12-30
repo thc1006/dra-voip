@@ -68,11 +68,6 @@ func goodHandover() handoverRun {
 		Marks: map[string]time.Time{"side-by-side": at(6), "stop": at(10), "fenced": at(19), "resume": at(20)}}
 	r.After.Controllers = append(r.After.Controllers, controllerPod("a", 1))
 	r.After.Leases = lease("vc-b")
-	for i := range r.lab.Sets {
-		s := set(fmt.Sprintf("set-%d", i+1), 2, "2026-12-19T10:00:06Z")
-		s.Spec.Term, s.Spec.Revision, s.Status.Revision, s.Status.ReadBack = 2, 5, 5, "Matched"
-		r.lab.Sets[i] = s
-	}
 	return r
 }
 
@@ -173,7 +168,7 @@ func TestX03HandoverUnread(t *testing.T) {
 		"marks.tsv":                        {"x03-old-leader-ended", "x03-restart"},
 		"controller-both.json":             {"x03-restart"},
 		"controller-before.json":           {"x03-controller-works", "x03-old-leader-ended", "x03-term-raised"},
-		"controller-after.json":            {"x03-controller-works", "x03-old-leader-ended", "x03-restart", "x03-term-raised"},
+		"controller-after.json":            {"x03-controller-works", "x03-old-leader-ended", "x03-restart", "x03-sets-current", "x03-term-raised"},
 		"controller-old.log":               {"x03-old-leader-ended"},
 		"controller-after.log":             {"x03-controller-works"},
 		"handover/call/ua-a/out/pjsua.log": {"x03-call-kept", "x03-restart"},
