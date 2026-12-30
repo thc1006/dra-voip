@@ -151,6 +151,17 @@ func TestOrder(t *testing.T) {
 			}
 		}
 	}
+	// Cleaning in p1, and Cooling to Available in p3: p2's log is missing.
+	gone := []ev{{"p1", 10, "prepare-result", map[string]string{"claim": "a", "cdiID": "x"}}, {"p1", 20, "block-state", map[string]string{"block": "b-1", "to": "Cleaning"}}, {"p1", 21, "stop", nil},
+		{"p3", 60, "block-state", map[string]string{"block": "b-1", "from": "Cooling", "to": "Available"}}, {"p3", 70, "prepare-result", map[string]string{"claim": "c", "cdiID": "x"}}, {"p3", 71, "authorize-result", map[string]string{"claim": "c", "result": "OK"}}}
+	if o := Order(Handover{Record: record(gone...), Block: "b-1", Old: "a", New: "c"}); !first(o, "x04-order", "void the record may lack a state of b-1 before event 1 of process p3") {
+		t.Errorf("Order() without a process's log = %+v, want void", o)
+	}
+	// dra-voip-node may log a block's first state in a boot from any state.
+	next := record(gone[1], gone[3])
+	if next[1].BootID = "b2"; unlogged(next, "b-1") != "" {
+		t.Errorf("unlogged() of two boots = %q, want none", unlogged(next, "b-1"))
+	}
 	twoBoots := record(append(slices.Clone(before), grant("Cooling"))...)
 	twoBoots[0].BootID = "00000000-1111-2222-3333-444444444444"
 	for name, tc := range map[string]struct {

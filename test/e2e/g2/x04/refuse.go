@@ -17,6 +17,7 @@ limitations under the License.
 package x04
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -41,7 +42,8 @@ import (
 // block was Available again, and the node never granted the block from a
 // state other than Available. A watch of the claims that did not run to
 // the end or never showed A's claim with the block, or a record that lost
-// an event before the block was Available or never shows that, voids it,
+// an event before the block was Available, never shows that, or for which
+// turnOf or unlogged has a doubt, voids it,
 // as does a start for which tooEarly finds no proof. In stale-sender an
 // event past row 20 of the process that logged the block's first Cleaning
 // does instead, if the watch shows New as relay C's. In refuse, whose
@@ -90,7 +92,7 @@ func RefuseLayers(dir, variant string) (g1.Observation, error) {
 	}
 
 	turn, doubt := turnOf(record, h.Block, h.Old)
-	if doubt != "" {
+	if doubt = cmp.Or(doubt, unlogged(turn, h.Block)); doubt != "" {
 		voids = append(voids, doubt)
 	}
 	_, _, until := afterCleaning(turn, h.Block)
