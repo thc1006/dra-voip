@@ -96,6 +96,7 @@ func removeLeftovers(pid string) {
 		}
 		for _, name := range names {
 			tried[name] = true
+			printLog(rt, name)
 			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 			err := rt.Remove(ctx, name)
 			cancel()
@@ -106,6 +107,20 @@ func removeLeftovers(pid string) {
 			fmt.Printf("removed %s, a leftover of test process %s\n", name, pid)
 		}
 	}
+}
+
+// printLog prints the last 50 lines of name's log: a test that the -timeout
+// ended printed none.
+func printLog(rt *containers.Runtime, name string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	log, err := rt.Logs(ctx, name)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "log of %s: %v\n", name, err)
+		return
+	}
+	lines := strings.SplitAfter(string(log), "\n")
+	fmt.Printf("end of the log of %s:\n%s", name, strings.Join(lines[max(0, len(lines)-51):], ""))
 }
 
 // fakePodman puts a podman first on the PATH of env that lists the
@@ -120,6 +135,7 @@ func fakePodman(t *testing.T, names string) (env []string, list string) {
 c=$DRAVOIP_LEFTOVERS_CHILD
 case $1 in
 ps) cat "$c" ;;
+logs) seq -f "$2 line %g" 60 ;;
 rm) if grep -Fqx "$3" "$c.stuck" 2>/dev/null; then exit 1; fi
     grep -Fvx "$3" "$c" >"$c.new"; mv "$c.new" "$c"; [ ! -e "$c.late" ] || { cat "$c.late" >>"$c"; rm "$c.late"; } ;;
 esac
@@ -143,6 +159,11 @@ func TestTimeoutLeftovers(t *testing.T) {
 	removed := fmt.Sprintf("removed %sleftovers-test-%d,", containers.Prefix, cmd.Process.Pid)
 	if !strings.Contains(string(out), "panic: test timed out after 1s") || !strings.Contains(string(out), removed) {
 		t.Errorf("test process output:\n%s\nwant its timeout and %q", out, removed)
+	}
+	// The last 50 lines of its log, and no more, come first.
+	left := strings.TrimSuffix(strings.TrimPrefix(removed, "removed "), ",")
+	if log := string(out); strings.Contains(log, left+" line 10\n") || !strings.Contains(log, left+" line 11\n") || !strings.Contains(log, left+" line 60\n"+removed) {
+		t.Errorf("test process output:\n%s\nwant lines 11 to 60 of the log of %s", out, left)
 	}
 	if b, err := os.ReadFile(list); err != nil || string(b) != other {
 		t.Errorf("containers after it: %q, %v; want %q", b, err, other)
