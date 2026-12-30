@@ -51,9 +51,8 @@ ten pairs of runs instead, as [#2951](https://github.com/thc1006/dra-voip/issues
 is PASS only when every run passes.
 
 In the environment column, `kind` is a kind cluster and `lab` is the cluster of libvirt
-virtual machines. G4 runs in the lab and on external hosts. Of its cases, N03 needs hosts
-outside the lab. N01's formal runs, and N02's runs behind a NAT, use a NAT inside the lab.
-The formal runs of F05 and X01 need the lab alone.
+virtual machines. G4 runs in the lab, and only N03 also needs hosts outside it. N01's formal
+runs, and N02's runs behind a NAT, use a NAT inside the lab.
 The evidence column links the evidence bundle of the run that set the verdict.
 
 A failure that is a security problem is handled privately as [SECURITY.md](../SECURITY.md)
@@ -126,14 +125,14 @@ describes.
 | [B03](cases/g3.md#b03) | G3 | No | lab | PASS | [G3 baseline](baselines/g3.md#b03) | |
 | [X02](cases/g3.md#x02) | G3 | No | lab | PASS | [G3 baseline](baselines/g3.md#x02) | |
 | [X03](cases/g3.md#x03) | G3 | Yes | lab | PASS | [G3 baseline](baselines/g3.md#x03) | |
-| M09-P2 | G4 | No | lab and external hosts | PENDING | | |
-| M15-P2 | G4 | No | lab and external hosts | PENDING | | |
-| M19 | G4 | No | lab and external hosts | PENDING | | |
-| D09-P2 | G4 | No | lab and external hosts | PENDING | | |
+| M09-P2 | G4 | No | lab | PENDING | | |
+| M15-P2 | G4 | No | lab | PENDING | | |
+| M19 | G4 | No | lab | PENDING | | |
+| D09-P2 | G4 | No | lab | PENDING | | |
 | [F05](cases/g4.md#f05) | G4 | No | lab | PASS | [G4 baseline](baselines/g4.md#f05) | |
 | N01 | G4 | No | lab | PASS | [G4 baseline](baselines/g4.md#n01) | |
-| N02 | G4 | No | lab and external hosts | PENDING | | |
+| N02 | G4 | No | lab | PENDING | | |
 | N03 | G4 | No | lab and external hosts | BLOCKED | | [#2969](https://github.com/thc1006/dra-voip/issues/2969) |
-| NG14 | G4 | No | lab and external hosts | PENDING | | |
-| NG15 | G4 | No | lab and external hosts | PENDING | | |
+| NG14 | G4 | No | lab | PENDING | | |
+| NG15 | G4 | No | lab | PENDING | | |
 | X01 | G4 | No | lab | PASS | [G4 baseline](baselines/g4.md#x01) | |

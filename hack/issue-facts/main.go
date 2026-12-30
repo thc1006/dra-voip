@@ -157,7 +157,7 @@ func runTo(args []string, notes io.Writer) (string, error) {
 	if !slices.Contains([]string{"G1", "G2", "G3", "G4"}, stage) {
 		return "", fmt.Errorf("%s gives %s the stage %q; the form has G1 to G4", *table, r.CaseID, stage)
 	}
-	// Results from other environments do not set a verdict. G4 runs in
+	// Results from other environments do not set a verdict. N03 runs in
 	// "lab and external hosts".
 	if env := row["Formal environment"]; !slices.Contains(strings.Split(env, " and "), string(r.Environment)) {
 		return "", fmt.Errorf("%s ran in %s, but the formal environment of %s is %s, so it sets no verdict", fs.Arg(0), r.Environment, r.CaseID, env)
