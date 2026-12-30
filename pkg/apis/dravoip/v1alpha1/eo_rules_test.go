@@ -168,6 +168,18 @@ func TestEORootRules(t *testing.T) {
 }
 
 func TestEOSpecRules(t *testing.T) {
+	twoSetIDs := func(e *EndpointOwnership) {
+		b := labBlock(1)
+		b.KamailioSetID = e.Spec.Blocks[0].KamailioSetID
+		e.Spec.Blocks = append(e.Spec.Blocks, b)
+	}
+	twoGatePorts := func(e *EndpointOwnership) {
+		b := labBlock(1)
+		b.GateIngress.Port = e.Spec.Blocks[0].GateIngress.Port
+		e.Spec.Blocks = append(e.Spec.Blocks, b)
+	}
+	addBlock := func(e *EndpointOwnership) { e.Spec.Blocks = append(e.Spec.Blocks, labBlock(2)) }
+	retireAll := func(e *EndpointOwnership) { e.Spec.Retired = true }
 	none := func(*EndpointOwnership) {}
 	runRules(t, eoCRD, lab, []ruleCase[EndpointOwnership]{
 		{"canonical localIP", nil, none, msgLocalIP, false},
@@ -204,12 +216,16 @@ func TestEOSpecRules(t *testing.T) {
 			b.GateIngress.Port = e.Spec.Blocks[0].GateIngress.Port
 			e.Spec.Blocks = append(e.Spec.Blocks, b)
 		}, msgGatePorts, true},
-		// A record stored before the rule still takes a transfer.
-		{"transfer of a record with a set id twice", func(e *EndpointOwnership) {
-			b := labBlock(1)
-			b.KamailioSetID = e.Spec.Blocks[0].KamailioSetID
-			e.Spec.Blocks = append(e.Spec.Blocks, b)
-		}, addOwner(transfer(2, "case-1")), msgSetIDs, false},
+		// A record stored before the rules still takes a transfer and the
+		// retirement of its address, but no change of its blocks.
+		{"transfer of a record with a set id twice", twoSetIDs, addOwner(transfer(2, "case-1")), msgSetIDs, false},
+		{"record with a set id twice retired", twoSetIDs, retireAll, msgSetIDs, false},
+		{"block added to a record with a set id twice", twoSetIDs, addBlock, msgSetIDs, true},
+		{"block retired in a record with a set id twice", twoSetIDs, retire, msgSetIDs, true},
+		{"transfer of a record with a gate port twice", twoGatePorts, addOwner(transfer(2, "case-1")), msgGatePorts, false},
+		{"record with a gate port twice retired", twoGatePorts, retireAll, msgGatePorts, false},
+		{"block added to a record with a gate port twice", twoGatePorts, addBlock, msgGatePorts, true},
+		{"block retired in a record with a gate port twice", twoGatePorts, retire, msgGatePorts, true},
 		{"owner appended", none, addOwner(transfer(2, "case-1")), msgOwners, false},
 		{"owner changed", none, func(e *EndpointOwnership) { e.Spec.Owners[0].At = "2026-12-07T09:00:00Z" }, msgOwners, true},
 		{"owner removed", addOwner(transfer(2, "case-1")), func(e *EndpointOwnership) { e.Spec.Owners = e.Spec.Owners[:1] }, msgOwners, true},
@@ -284,6 +300,34 @@ func TestEOOwnersAppendAfterRoundTrip(t *testing.T) {
 		set(obj, c.path, c.empty)
 		if errs := validate(t, eoCRD, obj, nil); !errorAt(errs, c.typ, index.ReplaceAllString(c.path, "[$1]")) {
 			t.Errorf("%s %v accepted: %v", c.path, c.empty, errs)
+		}
+	}
+}
+
+// TestEOStoredEmptyOwner updates a record that was stored with an empty
+// nodeName or machineUUID: it takes a write that leaves the owners alone,
+// but no new owner.
+func TestEOStoredEmptyOwner(t *testing.T) {
+	for _, f := range []string{"nodeName", "machineUUID"} {
+		path := "spec.owners.0." + f
+		stored := lab()
+		old := toMap(t, &stored)
+		set(old, path, "")
+
+		ack := lab()
+		ack.Spec.ConflictAck++
+		obj := toMap(t, &ack)
+		set(obj, path, "")
+		if errs := validate(t, eoCRD, obj, old); len(errs) > 0 {
+			t.Errorf("empty %s: conflictAck refused: %v", f, errs)
+		}
+
+		moved := lab()
+		addOwner(transfer(2, "case-1"))(&moved)
+		obj = toMap(t, &moved)
+		set(obj, path, "")
+		if errs := validate(t, eoCRD, obj, old); !errorAt(errs, field.ErrorTypeTooShort, "spec.owners[0]."+f) {
+			t.Errorf("empty %s: new owner not refused: %v", f, errs)
 		}
 	}
 }
