@@ -112,6 +112,7 @@ func runExecutor(ctx context.Context, c config, log *slog.Logger) error {
 		return err
 	}
 	defer func() { _ = e.Close() }()
+	e.UAList = c.uaList
 	records, err := cl.watch.Watch(ctx)
 	if err != nil {
 		return err

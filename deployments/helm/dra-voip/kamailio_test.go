@@ -103,7 +103,7 @@ func TestKamailioPod(t *testing.T) {
 		t.Errorf("kamailio: image %s, args %q", k.Image, k.Args)
 	}
 	want := []string{"--control-term=kamailio-0", "--ctl=/run/kamailio/kamailio_ctl", "--database=postgres://kamailio@/kamailio?host=/run/postgresql",
-		"--dir=/var/lib/dra-voip-executor", "--ready=/run/dra-voip-ready/ctl"}
+		"--dir=/var/lib/dra-voip-executor", "--ready=/run/dra-voip-ready/ctl", "--ua-list=/etc/kamailio/dra-voip/ua.list"}
 	if e.Image != executorImage || !slices.Equal(e.Args, want) {
 		t.Errorf("executor: image %s, args %q, want %s, %q", e.Image, e.Args, executorImage, want)
 	}
@@ -137,6 +137,18 @@ func TestKamailioPod(t *testing.T) {
 			return &p.Volumes[i]
 		}
 		return nil
+	}
+	// Whole, not by subPath, which would hide a change of the list.
+	for _, name := range []string{"kamailio", "executor"} {
+		if !slices.ContainsFunc(byName[name].VolumeMounts, func(m corev1.VolumeMount) bool {
+			return m.Name == "ualist" && m.MountPath == "/etc/kamailio/dra-voip" && m.SubPath == "" && m.ReadOnly
+		}) {
+			t.Errorf("%s: mounts %+v, want ualist read-only at /etc/kamailio/dra-voip", name, byName[name].VolumeMounts)
+		}
+	}
+	if v := vol("ualist"); v == nil || v.ConfigMap == nil || v.ConfigMap.Name != "kamailio-cfg" ||
+		!slices.Equal(v.ConfigMap.Items, []corev1.KeyToPath{{Key: "ua.list", Path: "ua.list"}}) {
+		t.Errorf("volume ualist %+v, want ua.list of kamailio-cfg", v)
 	}
 	if v := vol("state"); v == nil || v.HostPath == nil || v.HostPath.Path != "/var/lib/dra-voip-executor" {
 		t.Errorf("volume state %+v, want the host's /var/lib/dra-voip-executor", v)
@@ -379,6 +391,17 @@ func TestKamailioDefines(t *testing.T) {
 	for _, m := range regexp.MustCompile(`(?m)^#!ifn?def (WITH_\w+)$`).FindAllStringSubmatch(string(kamailio.G2), -1) {
 		if !have[m[1]] {
 			t.Errorf("g2.cfg's %s has no chart value", m[1])
+		}
+	}
+}
+
+// With kamailio.intermediaries the executor does not reload the UA list.
+func TestKamailioIntermediariesNoReload(t *testing.T) {
+	var d appsv1.Deployment
+	get(t, mustRender(t, "--set", "kamailio.intermediaries=true"), "Deployment", "kamailio", &d)
+	for _, c := range d.Spec.Template.Spec.Containers {
+		if strings.Contains(strings.Join(c.Args, " "), "ua-list") {
+			t.Errorf("%s: args %q, want no --ua-list", c.Name, c.Args)
 		}
 	}
 }

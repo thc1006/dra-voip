@@ -591,6 +591,36 @@ To move a range from record A to record B, in this order. *Not yet run from this
 
 4. Once B's block is in its node's ResourceSlice, forward the range to B's local address.
 
+## Changing the UA address list
+
+A `helm upgrade` that changes only `kamailio.uaList` does not restart Kamailio. The kubelet
+updates the file in the Pod, which can take more than a minute, and the executor then has
+Kamailio load it. Calls that are up go on. The Event `UAListLoaded` has the SHA-256 of the
+list that Kamailio loaded. Compare it with that of the ConfigMap:
+
+```
+kubectl get events -n kamailio --field-selector reason=UAListLoaded
+kubectl get configmap -n kamailio kamailio-cfg -o jsonpath='{.data.ua\.list}' | sha256sum
+```
+
+Kamailio refuses a list with a line that has no address, or a mask above 32 after an IPv4
+address. While it runs, it keeps the list it had, so an address that you removed still
+counts. The executor creates the Warning Event `UAListNotLoaded` and tries again every 5
+seconds. Correct the list before Kamailio starts again: it does not start with a list that
+it refuses, and then no call can be set up. A mistyped address may not be refused: Kamailio
+takes 192.0.2.256 for 192.0.2.0, and what is not an IP address for a host name.
+
+Kamailio keeps the first 512 networks of the list, both groups together; it skips the rest,
+logs `subnet table is full` for each, and still takes the list.
+
+Before you give a removed address to another device, wait for the Event and for the end of
+the calls that the address has.
+
+With `kamailio.intermediaries` on, the executor does not have a changed list loaded. Restart
+Kamailio instead, as
+[Replacing blocks after a restart of Kamailio](#replacing-blocks-after-a-restart-of-kamailio)
+says.
+
 ## Declaring a SIP proxy in the UA list
 
 By default every address in `kamailio.uaList` is taken for a user agent, and a call that
@@ -642,7 +672,7 @@ it. The chart then refuses a user agent on another port of a proxy's address. On
 address, a user agent's own line inside a group 1 network with the tag needs port 0, or the
 network's port.
 
-As with any change to the list, restart Kamailio afterwards.
+Restart Kamailio after each change of such a list.
 
 ## Clearing a claim that kubelet never unprepares
 

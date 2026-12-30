@@ -44,7 +44,7 @@ func main() {
 
 // config is what the flags give the executor.
 type config struct {
-	controlTerm, ctl, dir, database, kubeconfig, ready string
+	controlTerm, ctl, dir, database, kubeconfig, ready, uaList string
 
 	probe bool
 }
@@ -61,6 +61,7 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 	f.StringVar(&c.database, "database", "", "the PostgreSQL URL of Kamailio's set database (required)")
 	f.StringVar(&c.kubeconfig, "kubeconfig", "", "kubeconfig file; in a Pod, the in-cluster config")
 	f.StringVar(&c.ready, "ready", "", "a file written after each ctl call that succeeds, for a readiness probe")
+	f.StringVar(&c.uaList, "ua-list", "", "the file of Kamailio's UA address list, which Kamailio loads again after a change; none if empty")
 	f.BoolVar(&c.probe, "probe", false, "exit 0 if the record in --dir has Kamailio open to new calls, else 1, and do nothing else")
 	metricsAddr := f.String("metrics-address", "", "IP:port of the metrics listener, one of the node's addresses; none if empty")
 	if err := f.Parse(args); err != nil {
