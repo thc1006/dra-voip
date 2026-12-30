@@ -49,8 +49,8 @@
 # cancels after 25 s, and R is drained 5 s after X's offer. With
 # tombstone, the reply to X's offer comes too late, X moves to relay-2,
 # and the gate's own delete of X and Kamailio's are held until 1 s after
-# R's admission closed. R's drain is held until a round of Kamailio's pings
-# of R ended. dialogs.log samples Kamailio's dialogs from before X to R's end.
+# R's admission closed. R's drain is held until Kamailio pings R no more.
+# dialogs.log samples Kamailio's dialogs from before X to R's end.
 #
 # M17 with GATEFAULT_VARIANT before-child: faults.json goes into R's
 # journal directory as soon as Prepare made it, so R waits at
@@ -344,7 +344,7 @@ p=\$(procs $sandbox | awk '\$3 == \"rtpengine\" {print \$1; exit}') && [[ -n \$p
 # ng11_drain drains R 5 s after X's offer in the early variant, 3 s after
 # Kamailio's delete of X was held in the tombstone variant, else 2 s after
 # that delete reached R's gate. In the tombstone variant it holds R's drain
-# until the executor's tries to enable R again pause, and releases both
+# until the executor asks Kamailio no more to enable R, and releases both
 # deletes 1 s after admission closed: Kamailio answers no dlg.list while it
 # pings a held gate.
 ng11_drain() {
@@ -367,14 +367,18 @@ ng11_drain() {
   r_sh 'r=$(date +%s%N) && touch $d/release-gate-own-delete-held $d/release-gate-request-read && echo "$r released deletes"' >>"$out/hold.log"
 }
 
-# pings_end waits until R's drain is held and R's gate got pings and then none
-# for 2 s: Kamailio sends one each second while none is answered.
+# pings_end waits until R's drain is held, R left three rounds of the
+# executor's pings unanswered, each under one cookie, and Kamailio, whose
+# cookies are numbers, sent R no ping for 2 s: it sends one each second while
+# none is answered.
 pings_end() {
-  local n=0 was quiet=0 end=$((SECONDS + 30))
-  until ((n > 0 && quiet >= 4)) && r_sh 'grep -qx "drain/before-close pause" $d/fault-hits.log'; do
-    ((SECONDS < end)) || fail "R's drain was not held after Kamailio's pings within 30 s"
+  local n=0 was quiet=0 missed=0 end=$((SECONDS + 30))
+  until ((missed >= 3 && quiet >= 4)) && r_sh 'grep -qx "drain/before-close pause" $d/fault-hits.log'; do
+    ((SECONDS < end)) || fail "R's drain was not held after the pings within 30 s"
     sleep 0.5
-    was=$n n=$(grep -c '7:command4:ping' "$out/gate-live.txt" || true)
+    was=$n n=$(grep -c '_[0-9]* d7:command4:ping' "$out/gate-live.txt" || true)
+    missed=$({ grep -oE '[A-Z2-7]{26} d(7:command4:ping|6:result4:pong)' "$out/gate-live.txt" || true; } |
+      awk '/ping/ {asked[$1]} /pong/ {answered[$1]} END {for (c in asked) n += !(c in answered); print n + 0}')
     if ((n == was)); then quiet=$((quiet + 1)); else quiet=0; fi
   done
 }

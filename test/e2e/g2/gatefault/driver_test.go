@@ -795,8 +795,9 @@ sed 's/^at [0-9]\{19\}$/at/' "$out/dialogs.log"`
 	}
 }
 
-// In the tombstone variant ng11_drain holds R's drain until a round of
-// Kamailio's pings of R ended and none came for 2 s, and fails after 30 s.
+// In the tombstone variant ng11_drain holds R's drain until R left three
+// rounds of the executor's pings unanswered and Kamailio sent it none for
+// 2 s, and fails after 30 s.
 func TestNG11DrainAfterPings(t *testing.T) {
 	repo, err := filepath.Abs(filepath.Join("..", "..", "..", ".."))
 	if err != nil {
@@ -804,12 +805,17 @@ func TestNG11DrainAfterPings(t *testing.T) {
 	}
 	// t counts half seconds from the drain.
 	const script = `source "$1/test/e2e/g2/gatefault.sh" "$2"
-first=$3 last=$4 held=$5 t=0
+first=$3 last=$4 held=$5 answers=$6 t=0
 sleep() {
   [[ $1 == 0.5 ]] || return 0
   t=$((t + 1)) SECONDS=$((t / 2))
   ((t < 100)) || exit 9
-  ((t < first || t > last || (t - first) % 2)) || echo 'd7:command4:pinge' >>"$out/gate-live.txt"
+  ((t < first || t > last || (t - first) % 2)) || echo "E..1_22_$t d7:command4:pinge" >>"$out/gate-live.txt"
+  # The executor's round of each second.
+  ((t % 2)) && return
+  c=$(printf %026d $t | tr 0-9 A-J)
+  for i in 1 2 3; do echo "E..$c d7:command4:pinge"; done >>"$out/gate-live.txt"
+  [[ $answers == false ]] || echo "E..$c d6:result4:ponge" >>"$out/gate-live.txt"
 }
 kc() { :; }
 r_drain() { SECONDS=0; echo "0 drain" >>"$out/did"; }
@@ -825,23 +831,25 @@ await() { echo "$t await $2" >>"$out/did"; }
 ng11_drain`
 	for _, tc := range []struct {
 		name              string
-		first, last, held int // the first and last ping, and when the drain is held
-		release           int // 0: the driver fails
+		first, last, held int  // Kamailio's first and last ping, and when the drain is held
+		answers           bool // R answers the executor's pings
+		release           int  // 0: the driver fails
 	}{
-		{"held in the second round", 2, 20, 12, 24},
-		{"held before the first ping", 5, 23, 3, 27},
-		{"held after the pings", 2, 20, 30, 30},
-		{"never held", 2, 20, 1000, 0},
-		{"no ping", 1000, 1000, 3, 0},
+		{"held during the pings", 2, 20, 12, false, 24},
+		{"held before the first ping", 5, 23, 3, false, 27},
+		{"held after the pings", 2, 20, 30, false, 30},
+		{"never held", 2, 20, 1000, false, 0},
+		{"no ping of Kamailio's", 1000, 1000, 3, false, 6},
+		{"R answers the executor", 2, 20, 12, true, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			out := t.TempDir()
-			cmd := exec.Command("bash", "-c", script, "ng11drain", repo, out, strconv.Itoa(tc.first), strconv.Itoa(tc.last), strconv.Itoa(tc.held))
+			cmd := exec.Command("bash", "-c", script, "ng11drain", repo, out, strconv.Itoa(tc.first), strconv.Itoa(tc.last), strconv.Itoa(tc.held), strconv.FormatBool(tc.answers))
 			cmd.Env = append(os.Environ(), "GATEFAULT_CASE=NG11", "GATEFAULT_VARIANT=tombstone")
 			b, err := cmd.CombinedOutput()
 			did, hold := "0 drain\n", ""
 			if tc.release == 0 {
-				if err == nil || !strings.Contains(string(b), "R's drain was not held after Kamailio's pings within 30 s") {
+				if err == nil || !strings.Contains(string(b), "R's drain was not held after the pings within 30 s") {
 					t.Errorf("ng11_drain: %v\n%s", err, b)
 				}
 			} else {
