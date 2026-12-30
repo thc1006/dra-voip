@@ -118,12 +118,23 @@ func (n *Node) killBlockRelay(block, from, reason string, epoch *ids.EpochID) er
 }
 
 // keepUnstored keeps reason for block, whose quarantine was not stored,
-// unless an earlier one is kept. n.mu is held.
+// unless an earlier one is kept, also for the next start. n.mu is held.
 func (n *Node) keepUnstored(block, reason string) {
 	if n.unstored == nil {
 		n.unstored = map[string]string{}
 	}
 	n.unstored[block] = cmp.Or(n.unstored[block], reason)
+	n.noteUnstored()
+}
+
+// noteUnstored writes the reasons kept to the run directory. n.mu is held.
+func (n *Node) noteUnstored() {
+	if n.Ledger.Mirror == "" {
+		return
+	}
+	if err := state.NoteUnstored(runFile(n.Ledger.Mirror, state.UnstoredPath), n.BootID, n.unstored); err != nil {
+		slog.Error("quarantines not stored were not noted for the next start", "err", err)
+	}
 }
 
 // RetryQuarantines stores each quarantine whose commit failed, for its
