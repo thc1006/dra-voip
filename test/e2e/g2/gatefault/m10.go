@@ -358,6 +358,11 @@ func M10(dir string) ([]g1.Observation, error) {
 	if err != nil {
 		return nil, err
 	}
+	barrier := Barrier("m10-barrier", l, l.A)
+	if l.X == "" && barrier.Result == "holds" {
+		// The drain may have ended before X's refusal.
+		barrier = g1.NewObservation(barrier.Kind, nil, []string{unknownX})
+	}
 	return append([]g1.Observation{Hits(dir, fault.GateRequestRead+" pause"), M10Held(l),
-		UntilDelete("m10-kept", l, l.A), Refused("m10-refused", l, l.A), Barrier("m10-barrier", l, l.A)}, obs...), errCall
+		UntilDelete("m10-kept", l, l.A), Refused("m10-refused", l, l.A), barrier}, obs...), errCall
 }
