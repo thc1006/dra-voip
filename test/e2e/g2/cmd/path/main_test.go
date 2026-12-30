@@ -261,6 +261,33 @@ func TestJudgeFormalNotFormal(t *testing.T) {
 	}
 }
 
+// The cases that g2path.sh refuses are refused here too.
+func TestJudgeFormalOtherJudge(t *testing.T) {
+	script, err := os.ReadFile("../../../../../hack/lab/g2path.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := ` -case "(` + strings.Join(otherJudges, "|") + ")"; !bytes.Contains(script, []byte(want)) {
+		t.Errorf("g2path.sh does not refuse just %q", otherJudges)
+	}
+	b, err := os.ReadFile("../../../../media/runjson/testdata/lab-formal.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range otherJudges {
+		dir := t.TempDir()
+		ran := bytes.Replace(b, []byte(`"caseID": "M01"`), []byte(`"caseID": "`+id+`"`), 1)
+		if err := errors.Join(os.Mkdir(filepath.Join(dir, "call"), 0o755), os.WriteFile(filepath.Join(dir, "call", "run.json"), ran, 0o644)); err != nil {
+			t.Fatal(err)
+		}
+		var stdout, stderr bytes.Buffer
+		code := run(t.Context(), []string{"judge", "-formal", dir}, &stdout, &stderr)
+		if want := "is of case " + id + ", which has another judge"; code != 1 || stdout.Len() > 0 || !strings.Contains(stderr.String(), want) {
+			t.Errorf("judge -formal of %s: exit %d, stdout %q, stderr %q; want 1 and %q", id, code, stdout.String(), stderr.String(), want)
+		}
+	}
+}
+
 // readRun decodes the run.json in dir.
 func readRun(t *testing.T, dir string) runjson.Run {
 	t.Helper()

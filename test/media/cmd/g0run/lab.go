@@ -76,9 +76,10 @@ suite. A formal run is attempt N, 1 by default, of series N of a case on
 the G2 path: it needs -g2 and -plan, whose file's sha256 run.json
 records, and runs under the netem flags, which must not give a stress
 run's jitter, and for M15-P2, M19 and NG15 must give 150 ms and 70 ms.
-path judge -formal judges it. M10 and M11 need -ready: the run creates READY.wait and
-places M10's second call, ua-c's to ua-d beside the first, or M11's call
-once the driver wrote the file READY.
+path judge -formal judges it, but M04, M10, M11, M16, M17, NG05 and NG11 have
+judges of their own. M10 and M11 need -ready: the run creates READY.wait and
+places M10's second call, ua-c's to ua-d beside the first, or M11's call once
+the driver wrote the file READY.
 With -g2 the call goes through the chart's Kamailio and relays, which
 G2DIR's endpointownerships.json and relayepochs.json describe, in place
 of G0b's own, on the images its images-*.txt list; with -g2-mark it
