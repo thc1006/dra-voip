@@ -194,7 +194,7 @@ func TestCutCallID(t *testing.T) {
 		file, from, to string
 		failed         string
 	}{
-		{"m10", M10, []string{"m10-held", "m10-refused"}, "gate.pcap", "-18626-2-d13:", "-18626-2-x13:", "m10-barrier"},
+		{"m10", M10, []string{"m10-held", "m10-refused", "m10-barrier"}, "gate.pcap", "-18626-2-d13:", "-18626-2-x13:", "m10-barrier"},
 		{"m11", M11, []string{"m11-held", "m11-one-point"}, "rtpengine-argv", "rtpengine", "rtpengine --max-sessions=1", "m11-one-point"},
 		{"m16", M16, []string{"m16-gate-ends", "m16-journal"}, "node.log", `"from":"Serving","to":"Quarantined"`, cleaned, "m16-quarantined"},
 		{"m17", M17, []string{"m17v2-ends"}, "node.log", `"from":"Serving","to":"Quarantined"`, cleaned, "m17v2-quarantined"},
