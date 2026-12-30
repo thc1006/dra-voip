@@ -128,9 +128,10 @@ func (e *Executor) reconcile(ctx context.Context) error {
 // the ends of calls on, mark and register the RelayEpochs, answer the
 // nodes' evidence requests, ping the relays, and count their dialogs. A step
 // that fails stops none of the others, but without the whole list of
-// SetAuthorities only the first four run. The steps skip the sets Apply can
-// only refuse: all while the record is lost or behind, and before the first
-// fence those of more than the inventory's fields.
+// SetAuthorities only the first four and the evidence step run. The steps
+// skip the sets Apply can only refuse: all while the record is lost or
+// behind, and before the first fence those of more than the inventory's
+// fields.
 func (e *Executor) steps(ctx context.Context) error {
 	// Recover and Apply may take a relay's place in Past.
 	errs := []error{e.Mark(ctx, nil, false), e.Recover(ctx), e.Fence(ctx), e.Reopen(ctx)}
@@ -138,7 +139,7 @@ func (e *Executor) steps(ctx context.Context) error {
 	l, lerr := e.allSets(ctx)
 	errs = append(errs, err, lerr)
 	if lerr != nil {
-		return errors.Join(errs...)
+		return errors.Join(append(errs, e.Evidence(ctx))...)
 	}
 	// The sets to disable come first: an enable may wait for a relay.
 	slices.SortStableFunc(l.Items, func(a, b v1alpha1.SetAuthority) int {

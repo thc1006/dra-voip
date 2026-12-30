@@ -544,6 +544,30 @@ func TestMarkLost(t *testing.T) {
 	}
 }
 
+// While the SetAuthorities cannot be listed, a loss still marks the relays
+// that Kamailio has, and a node's evidence request is answered.
+func TestEvidenceNoSets(t *testing.T) {
+	for _, lost := range []bool{true, false} {
+		e, ctl, api := applier(t)
+		evidence(ctl, "7:claim-1:"+epoch, 0)
+		ctl.tables["evt"]["now"] = "1000000000000:1765560000"
+		re := &api.epochs[0].Status
+		if lost {
+			lose(t, e)
+			re.Node.Phase = "Draining"
+		} else {
+			re.Node.EvidenceRequest, re.Kamailio.Registered, re.Kamailio.Token = nonce, true, "tok-1"
+		}
+		api.setsErr = errors.New("etcdserver: request timed out")
+		if err := e.reconcile(t.Context()); !errors.Is(err, api.setsErr) || errors.Is(err, ErrRecordLost) != lost {
+			t.Errorf("record lost %t: reconcile = %v, want %v and the record lost: %t", lost, err, api.setsErr, lost)
+		}
+		if k := re.Kamailio; k.Candidate != lost || (k.Evidence.Nonce == nonce) == lost {
+			t.Errorf("record lost %t: status.kamailio %+v; want it marked: %t, and answered if not", lost, k, lost)
+		}
+	}
+}
+
 // While Kamailio's evidence counters cannot be read, a recovery waits, so that
 // no relay is left out.
 func TestMarkLostUnread(t *testing.T) {
