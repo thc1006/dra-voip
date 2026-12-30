@@ -32,6 +32,7 @@
 # holds the call's offer; in ng15-late, ng15-race and ng15-past-drain it holds
 # the reply to a rollback. The second call of m06-hold runs in second. M19 and
 # NG15 need an install with rollback, and ng15-untracked one with untracked.
+# m19-mixed has the steps of m19mixed.sh, whose held call runs in held.
 # OUT_DIR gets what the runner's judges read.
 # In a formal run, or a check with SIPCASE_NETEM=1, labcap puts the formal
 # runs' netem on the RTP ports of ua-a and ua-b for the whole call.
@@ -48,6 +49,8 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 source "$here/siplib.sh"
 # shellcheck source=test/e2e/g2/workerdrv.sh
 source "$here/workerdrv.sh"
+# shellcheck source=test/e2e/g2/m19mixed.sh
+source "$here/m19mixed.sh"
 [[ ! -e $out/scripts ]] || fail "$out holds an earlier run"
 # siplib.sh and workerdrv.sh read these.
 # shellcheck disable=SC2034
@@ -146,12 +149,15 @@ lab='' beside_pid=''
 sip_stop() {
   local p
   for p in $beside_pid $lab; do { kill "$p" && wait "$p"; } || true; done
+  lab='' beside_pid=''
 }
 
 # beside and beside_end are as siplib.sh wants, for one call at a time.
 beside() {
-  "$bin/sipcase" lab -ssh "$build/ssh" -sipua "$bin/sipua" -out "$out/$1" -a-ua ua-c -b-ua ua-d -beside "$(<"$out/run-id")" \
-    "${@:2}" >"$out/lab-${1##*/}.log" 2>&1 3<&- &
+  local with=()
+  [[ ! -e $out/run-id ]] || with=(-beside "$(<"$out/run-id")")
+  "$bin/sipcase" lab -ssh "$build/ssh" -sipua "$bin/sipua" -out "$out/$1" -a-ua ua-c -b-ua ua-d "${with[@]}" "${@:2}" \
+    >"$out/lab-${1##*/}.log" 2>&1 3<&- &
   beside_pid=$!
 }
 beside_end() {
@@ -164,6 +170,12 @@ beside_end() {
 # shellcheck disable=SC2034 # drv_up reads it
 [[ ${G3_PURPOSE:-} != formal && -z ${SIPCASE_NETEM:-} ]] || drv_labcap=(-netem "ua-a,ua-b")
 drv_up
+probes_start worker-a
+sip_scripts
+if [[ $SIPCASE_VARIANT == m19-mixed ]]; then
+  at_exit sip_stop
+  held_start
+fi
 step "relay-1"
 g2_relay voip-ns1 relay-1 worker-a || fail "relay-1 is not Ready with a candidate set"
 keep_objects endpointownerships
@@ -172,10 +184,11 @@ if [[ $kase == m08 || $kase == m14 || ${plan[*]} == *:query* ]]; then
   node_put cp "$bin/ngquery" /tmp/ngquery
 fi
 [[ $SIPCASE_VARIANT != ng15-resend ]] || node_put cp "$bin/ngsend" /tmp/ngsend
-sip_scripts
 [[ -z $held ]] || arm
-
-probes_start worker-a
+if [[ $SIPCASE_VARIANT == m19-mixed ]]; then
+  to_relay1
+  scripts+=(-beside "$(<"$out/held/run-id")")
+fi
 
 captures=()
 if [[ $kase == m08 || $kase == m14 || $SIPCASE_VARIANT =~ ^ng15-(resend|race)$ ]]; then
@@ -193,6 +206,7 @@ if [[ $kase == m08 || $kase == m14 || $SIPCASE_VARIANT =~ ^ng15-(resend|race)$ ]
 fi
 
 step "the call"
+# The exit runs the last one first: the calls end before what records them.
 at_exit sip_stop
 "$bin/sipcase" lab -ssh "$build/ssh" -sipua "$bin/sipua" -out "$out" -limit "$limit" "${scripts[@]}" >"$out/lab.log" 2>&1 &
 lab=$!
@@ -210,6 +224,7 @@ if [[ $SIPCASE_VARIANT == ng15-pod ]]; then
   keep_relay
 fi
 deleted
+[[ $SIPCASE_VARIANT != m19-mixed ]] || held_end ssh "${ssh_opts[@]}" "dravoip@$cp" /tmp/ngquery
 probes_stop
 # fail ends only the subshell: a judge misses the counts of a capture that
 # did not stop.
@@ -220,6 +235,7 @@ cp "$out/capture/tcpdump.stderr" "$out/capture/bridge.stderr" || step "no stderr
 
 sip_topology
 keep_journal
+[[ $SIPCASE_VARIANT != m19-mixed ]] || held_path
 ! rolls || [[ $SIPCASE_VARIANT == ng15-pod ]] || keep_relay
 if [[ -e $out/kill.json || $SIPCASE_VARIANT == ng15-past-drain ]]; then
   try_await 120 quarantined || step "no BlockQuarantine within 120 s"
