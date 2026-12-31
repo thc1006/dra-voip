@@ -36,7 +36,7 @@ Media relay 會把自己的 IP 位址和埠寫進通話的 SDP，通話兩端再
 
 | 紀錄 | 誰寫入 |
 |---|---|
-| EndpointOwnership | dra-voip-plan 建立它並寫入 spec。dra-voip-node 寫入 status 並送出 witness 請求；witness 來源設為 `none` 時（展示就是這樣設定），由 voip-controller 回應。 |
+| EndpointOwnership | dra-voip-plan 建立它並寫入 spec。dra-voip-node 寫入 status 並送出 witness 請求；witness 來源設為 `none` 時（`make demo-handover` 就是這樣設定），由 voip-controller 回應。 |
 | RelayEpoch | dra-voip-node 每次授權啟動就建立一個，寫入它的 phase，並刪除舊的。 |
 | BlockQuarantine | dra-voip-node 每次 quarantine 就建立一個。 |
 
@@ -106,17 +106,17 @@ Helm chart 可以安裝在 Kubernetes 1.37 以上。在 1.37 上，`DRADeviceTai
 
 ## 執行展示
 
-`make demo` 會執行 [hack/demo/demo.sh](hack/demo/demo.sh)，每次執行在 `_output/demo/` 底下開一個新的目錄。除了 kind v0.33.0、kubectl 和 jq，它還需要下面媒體測試需要的一切。展示會自己建置用到的 image，只有 Kamailio 的除外：開始前先 pull 固定版本的 Kamailio image，否則展示會停下來，印出該執行的 `podman pull` 指令。它會下載 Helm，以及建置 Kubernetes v1.38.0 kind 節點 image 所需的檔案，所以第一次執行需要網路。DRA VoIP 各程式的 image 是從 HEAD 建置，work tree 有未提交的變更時，展示不會開始。
+`make demo` 會執行 [hack/demo/demo.sh](hack/demo/demo.sh)，每次執行在 `_output/demo/` 底下開一個新的目錄。除了 kind v0.33.0、kubectl 和 jq，它還需要下面媒體測試需要的一切。展示會自己建置用到的 image，只有 Kamailio 和 PostgreSQL 的除外：開始前先 pull chart 的 [values.yaml](deployments/helm/dra-voip/values.yaml) 固定的這兩個 image，否則展示會停下來，印出該執行的 `podman pull` 指令。它會下載 Helm，以及建置 Kubernetes v1.38.0 kind 節點 image 所需的檔案，所以第一次執行需要網路。DRA VoIP 各程式的 image 是從 HEAD 建置，work tree 有未提交的變更時，展示不會開始。
 
-展示會在 podman 上建立 kind 叢集 `dravoip-g1-demo`，兩個 worker 各有一個區塊，再安裝 chart。接著以 `Relay` 物件要三個 relay，由 voip-controller 建立它們的 Pod：relay-1 和 relay-2 各拿到一個區塊，relay-3 因為沒有空出來的區塊而停在 Pending。展示用 g0run 讓媒體測試的那通電話經過 relay-1，然後刪除 relay-1，等到 relay-3 在 relay-1 用過的區塊上執行。每個步驟都記在執行目錄的 `steps.txt`，`summary/summary.txt` 說明 `summary/` 裡其他檔案的內容。
+展示會在 podman 上建立 kind 叢集 `dravoip-g1-demo`，兩個 worker 各有一個區塊，再安裝 chart，由 chart 在 control plane 節點上執行 Kamailio、它的 PostgreSQL 和 Kamailio executor。接著以 `Relay` 物件要三個 relay，由 voip-controller 建立它們的 Pod。relay-1 就緒並成為 Kamailio 的候選之後，一個 SIP user agent 經過 Kamailio 打給另一個，通話 20 秒，這時只有 relay-1 一個 relay。之後 relay-2 拿到另一個區塊，relay-3 因為沒有空出來的區塊而停在 Pending。展示用 `RelayDrain` 物件排空 relay-1，voip-controller 刪除它的 Pod，relay-3 就在 relay-1 用過的區塊上執行。最後展示檢查兩邊都聽到對方、媒體走的是 relay-1 的區塊、這個區塊是排空而不是隔離，把結果寫進執行目錄的 `verdict.txt`。每個步驟都記在同一個目錄的 `steps.txt`，`summary/summary.txt` 說明 `summary/` 裡大部分檔案的內容。
 
 結束時，就算中途失敗，展示也會刪除叢集，連同它的本機 registry 和 podman 網路。設定 `DEMO_KEEP=1` 就會保留：用 `kubectl --kubeconfig RUN_DIR/cluster/kubeconfig` 查看叢集，要刪除時執行 `hack/kind/cluster.sh delete dravoip-g1-demo RUN_DIR/cluster`。執行目錄和展示建置的 image 都會留著。
 
-`make demo-handover` 會執行 [hack/demo/handover.sh](hack/demo/handover.sh)，用和展示相同的方式建立叢集 `dravoip-g1-handover`。`voip-ns1` 的 relay-a 拿到第一個 worker 的區塊，`voip-ns2` 的 relay-b 只能在那個 worker 上執行，所以停在 Pending 等這個區塊。在經過 relay-a 的通話中，腳本會刪除那個 worker 上的 dra-voip-node Pod；通話的雙向媒體必須不中斷，relay-a 的 epoch、行程和 gate socket 也必須不變。接著刪除 relay-a，relay-b 拿到區塊後，第二通電話經過 relay-b。執行目錄裡的 `timeline.tsv` 列出每個步驟的時間和讀取的時鐘。CI 不會執行這個 target。
+`make demo-handover` 會執行 [hack/demo/handover.sh](hack/demo/handover.sh)，用和展示相同的方式建立叢集 `dravoip-g1-handover`，但叢集裡沒有 Kamailio，媒體測試的通話由 g0run 撥打。`voip-ns1` 的 relay-a 拿到第一個 worker 的區塊，`voip-ns2` 的 relay-b 只能在那個 worker 上執行，所以停在 Pending 等這個區塊。在經過 relay-a 的通話中，腳本會刪除那個 worker 上的 dra-voip-node Pod；通話的雙向媒體必須不中斷，relay-a 的 epoch、行程和 gate socket 也必須不變。接著刪除 relay-a，relay-b 拿到區塊後，第二通電話經過 relay-b。執行目錄裡的 `timeline.tsv` 列出每個步驟的時間和讀取的時鐘。nightly-kind.yml 每晚會執行這支腳本。
 
-`make demo-sharedip` 會執行 [hack/demo/sharedip.sh](hack/demo/sharedip.sh)，用和展示相同的方式建立叢集 `dravoip-g1-sharedip`，每個 worker 各有兩個區塊。`voip-ns1` 的 relay-a 和 `voip-ns2` 的 relay-b 只能在第一個 worker 上執行，DRA 從那個 worker 的區塊中各分一個給它們，所以兩個 relay 都在那個 worker 唯一的 IPv4 位址上監聽。接著兩通電話同時進行，各經過一個 relay。每一端都必須聽到對方，也不能錄到另一通電話的任何一個測試音。在 worker 裡的封包擷取不能有任何一通電話的封包出現在另一個 relay 的埠上，每個 relay 也只能在自己區塊的埠上持有 socket。封包擷取經由 `podman unshare` 執行，所以腳本需要 podman。CI 不會執行這個 target。
+`make demo-sharedip` 會執行 [hack/demo/sharedip.sh](hack/demo/sharedip.sh)，用和 `make demo-handover` 相同的方式建立叢集 `dravoip-g1-sharedip`，每個 worker 各有兩個區塊。`voip-ns1` 的 relay-a 和 `voip-ns2` 的 relay-b 只能在第一個 worker 上執行，DRA 從那個 worker 的區塊中各分一個給它們，所以兩個 relay 都在那個 worker 唯一的 IPv4 位址上監聽。接著兩通電話同時進行，各經過一個 relay。每一端都必須聽到對方，也不能錄到另一通電話的任何一個測試音。在 worker 裡的封包擷取不能有任何一通電話的封包出現在另一個 relay 的埠上，每個 relay 也只能在自己區塊的埠上持有 socket。封包擷取經由 `podman unshare` 執行，所以腳本需要 podman。nightly-kind.yml 每晚也會執行這支腳本。
 
-voip-relay 有兩種方式啟動 RTPengine。用 `--demo-media` 時（只有展示這樣用），它不送 ConfirmStart 就啟動 RTPengine。用 `--protocol=2` 時（chart 值 `relay.protocol=2` 會設定它），它先送出 ConfirmStart，等 dra-voip-node 回覆 OK 才啟動 RTPengine；這需要 witness 來源 `kamailio`。這個來源是 chart 的預設值，用這個來源時，chart 會在一個 control plane 節點上用同一個 Pod 執行 Kamailio、它的 PostgreSQL 和寫入 witness 的 Kamailio executor，並給 voip-controller `--control-term`；這需要設定 `kamailio.listen` 和 `kamailio.uaList`。展示安裝 chart 時設定 `witness.source=none`，這種 witness 不涵蓋任何 Kamailio dialog。chart 的 RBAC 規則讓 dra-voip-node 可以寫入任何節點的 ResourceSlice；它的 admission policy 只讓它寫自己節點的 `dra.voip` slice。`dra.voip` 以外的每個 DeviceClass 都要有一個 selector，以 `device.driver ==` 和另一個 driver 的名稱（加引號）開頭，後面只接 `&&` 的條件。這個 selector 不能有 `//`、反斜線或三重引號，在字串裡也不行；括號外不能有 `?`，括號最多四層。policy 和它的 binding 都在的時候，class 一寫入就會檢查。`helm upgrade` 會在更動任何東西之前檢查已經存在的 class，`helm install` 則是在裝好 chart 的 CRD 之後、建立其他物件之前檢查；用戶端的 dry run（`helm template` 預設就是這樣）不會檢查任何 class。列在 chart 值 `uncheckedDeviceClasses` 裡的 class 不受檢查，所以只列不會選到 `dra.voip` 裝置的 class。
+voip-relay 有兩種方式啟動 RTPengine。用 `--demo-media` 時（只有 `make demo-handover`、`make demo-sharedip` 和測試用的叢集這樣用），它不送 ConfirmStart 就啟動 RTPengine。用 `--protocol=2` 時（chart 值 `relay.protocol=2` 會設定它），它先送出 ConfirmStart，等 dra-voip-node 回覆 OK 才啟動 RTPengine；這需要 witness 來源 `kamailio`。這個來源是 chart 的預設值，用這個來源時，chart 會在一個 control plane 節點上用同一個 Pod 執行 Kamailio、它的 PostgreSQL 和寫入 witness 的 Kamailio executor，並給 voip-controller `--control-term`；這需要設定 `kamailio.listen` 和 `kamailio.uaList`。用 `--demo-media` 的那兩個展示安裝 chart 時設定 `witness.source=none`，這種 witness 不涵蓋任何 Kamailio dialog。chart 的 RBAC 規則讓 dra-voip-node 可以寫入任何節點的 ResourceSlice；它的 admission policy 只讓它寫自己節點的 `dra.voip` slice。`dra.voip` 以外的每個 DeviceClass 都要有一個 selector，以 `device.driver ==` 和另一個 driver 的名稱（加引號）開頭，後面只接 `&&` 的條件。這個 selector 不能有 `//`、反斜線或三重引號，在字串裡也不行；括號外不能有 `?`，括號最多四層。policy 和它的 binding 都在的時候，class 一寫入就會檢查。`helm upgrade` 會在更動任何東西之前檢查已經存在的 class，`helm install` 則是在裝好 chart 的 CRD 之後、建立其他物件之前檢查；用戶端的 dry run（`helm template` 預設就是這樣）不會檢查任何 class。列在 chart 值 `uncheckedDeviceClasses` 裡的 class 不受檢查，所以只列不會選到 `dra.voip` 裝置的 class。
 
 ## 執行媒體測試
 

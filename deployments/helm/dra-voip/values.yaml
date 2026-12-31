@@ -34,7 +34,7 @@ relay:
   # in, by digest.
   image: ""
   rtpengineImage: ""
-  # Starts RTPengine without ConfirmStart, for the demo only.
+  # Starts RTPengine without ConfirmStart, for demos and tests only.
   # voip-controller records a Warning Event when it is set.
   demoMedia: false
   # A relay that runs RTPengine ends unless RTPengine is mr13.4.1.1 or

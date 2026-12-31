@@ -79,7 +79,7 @@ refuses a late Prepare, and `EndpointOwnership` names the machine.
 | `dra-voip-node` | DaemonSet with host network and host PID | its local state and its node's ResourceSlices; the status of `EndpointOwnership` while it is the owner; `RelayEpoch`; `BlockQuarantine`; the status of each `HolderRelease` for its node; a conflict on an `EndpointOwnership` that names another machine |
 | `voip-controller` | Deployment, one replica, `Recreate` strategy | relay Pods, the claim template of each managed namespace, the ledger and the status of each `Relay`; with the witness source `none`, the witness in `EndpointOwnership`; with `kamailio`, its leader's Lease, the term in `ControlTerm`, the registration, the drain mark and the request to end calls in each relay's `SetAuthority`, drain requests in `RelayEpoch` and the status of `RelayDrain` |
 | Kamailio executor ([`internal/executor`](internal/executor)) | a container of the Kamailio Pod, which the chart installs with the witness source `kamailio` | the witness in `EndpointOwnership` and the status of `ControlTerm` and `SetAuthority`, and Kamailio's status in `RelayEpoch` |
-| `voip-relay` | PID 1 of each relay container | nothing in the API; it asks `dra-voip-node` to authorize its start, and runs RTPengine and the gate in the demo, or under protocol 2 once `ConfirmStart` is answered |
+| `voip-relay` | PID 1 of each relay container | nothing in the API; it asks `dra-voip-node` to authorize its start, and runs RTPengine and the gate with `--demo-media`, or under protocol 2 once `ConfirmStart` is answered |
 | administrator | the `dra-voip-plan` tool, and `kubectl` for `Relay`, `ControlTerm`, repairs of a `SetAuthority`, and deletes | the spec of `EndpointOwnership`, `AddressPartition`, `RelayDrain` and `HolderRelease`; `Relay` objects; with the witness source `kamailio`, `setID`, `member`, `disabled` and `revision` in each `SetAuthority` and `spec.recovery` in `ControlTerm` |
 
 An administrator asks for a relay with a `Relay` object in a managed
@@ -231,8 +231,9 @@ hold in several. A block reaches Serving and
 Draining through `ConfirmStart`, `ReportDraining` and `ReportDrainComplete`,
 which only a relay on protocol 2 sends (`voip-relay run --protocol=2`).
 voip-controller creates its relay Pods on protocol 1 unless it runs with
-`--relay-protocol=2`. The demo starts RTPengine without `ConfirmStart`, so its
-block stays Starting for the whole call. Retired is the only end state.
+`--relay-protocol=2`. With `--demo-media`, as in `make demo-handover`, RTPengine
+starts without `ConfirmStart`, so the block stays Starting for the whole call.
+Retired is the only end state.
 
 Before Cooling, G1 needs evidence that the relay process authorized for the
 epoch has ended and that a complete socket scan finds no socket on the block's
@@ -349,8 +350,8 @@ and the local state both go back, only the witness can tell, and only while
 Kamailio still has a call on the address. With the chart's default witness
 source, `kamailio`, the chart installs Kamailio and its executor, and the
 executor answers witness requests from a read of Kamailio. With `none`, as in
-the demo, the controller answers every request with an empty witness marked
-`source: none`, so an install with `none` does not detect this case.
+`make demo-handover`, the controller answers every request with an empty witness
+marked `source: none`, so an install with `none` does not detect this case.
 
 ## RelayEpoch
 
@@ -370,18 +371,18 @@ its media ports among them, and Linux lets two UDP sockets in one network
 namespace that both set it bind the same address and port (`udp_lib_lport_inuse`
 in [`udp.c`](https://github.com/torvalds/linux/blob/v6.12/net/ipv4/udp.c)).
 
-In this design the block returns to Available only once the first relay's
-PID 1 has ended and no socket holds its ports, so Prepare refuses a new claim on
-it. Once a claim is authorized, another process of it that passes the caller
-check gets `AlreadyAuthorized`, and the gate port, bound without
-`SO_REUSEADDR`, cannot be bound twice in the host network namespace. From G2
-Kamailio sends the claim UID and epoch with every command of a call. Under
-protocol 2 the gate refuses a pair that is not its own, so a command for one
-start cannot act on a later start on the same gate port; the demo's gate, under
-protocol 1, forwards each command unchanged. To check: start authorization is
-tested by `TestAuthorizeRefusals` in [`internal/node`](internal/node), its caller
-check by `TestCheckCallerRejects` in [`internal/proc`](internal/proc), and the
-gate's refusal by `TestEpochGate` in [`internal/relay`](internal/relay).
+In this design the block returns to Available only once the first relay's PID 1
+has ended and no socket holds its ports, so Prepare refuses a new claim on it.
+Once a claim is authorized, another process of it that passes the caller check
+gets `AlreadyAuthorized`, and the gate port, bound without `SO_REUSEADDR`,
+cannot be bound twice in the host network namespace. From G2 Kamailio sends the
+claim UID and epoch with every command of a call. Under protocol 2 the gate
+refuses a pair that is not its own, so a command for one start cannot act on a
+later start on the same gate port; with `--demo-media` the gate, under protocol
+1, forwards each command unchanged. To check: start authorization is tested by
+`TestAuthorizeRefusals` in [`internal/node`](internal/node), its caller check by
+`TestCheckCallerRejects` in [`internal/proc`](internal/proc), and the gate's
+refusal by `TestEpochGate` in [`internal/relay`](internal/relay).
 
 ### How it works
 
@@ -439,8 +440,8 @@ reaches the far end, which keeps sending RTP to the block's media ports. Without
 quarantine the block is free once the Pod is gone, and a new relay on it sooner
 or later hands that port to a new call and receives the old far end's RTP there.
 With quarantine, the relay did not end with a planned drain, so the block goes
-to Quarantined and a `BlockQuarantine` records why. In the G1 demo the block
-stays Starting, so a relay killed during a demo call takes the block through
+to Quarantined and a `BlockQuarantine` records why. With `--demo-media` the block
+stays Starting, so a relay killed during a call takes the block through
 Cleaning to Cooling, where packets that arrive while it cools move it to
 Quarantined; a far end that stays silent until Cooling ends and then sends again
 is not seen. To check: a block retired unclean keeps its ports in

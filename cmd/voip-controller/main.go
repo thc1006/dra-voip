@@ -133,7 +133,7 @@ func run(args []string, stderr io.Writer) int {
 	var relay controller.RelayPod
 	f.StringVar(&relay.RelayImage, "relay-image", "", "voip-relay's image, NAME@sha256:... (required with --managed-namespaces)")
 	f.StringVar(&relay.RTPengineImage, "rtpengine-image", "", "the RTPengine image the relays run in (required with --managed-namespaces)")
-	f.BoolVar(&relay.DemoMedia, "relay-demo-media", false, "relays start RTPengine without ConfirmStart, for the demo only")
+	f.BoolVar(&relay.DemoMedia, "relay-demo-media", false, "relays start RTPengine without ConfirmStart, for demos and tests only")
 	f.StringVar(&relay.Rules, "relay-rules", "", "the chart's hash of the relay Pods' admission rules (required with --managed-namespaces)")
 	f.IntVar(&relay.Protocol, "relay-protocol", 1, "the version of the relays' messages to dra-voip-node, 1 or 2")
 	f.StringVar(&relay.AcceptRTPengine, "relay-accept-rtpengine-version", "", "an RTPengine version the relays run without the check for CVE-2025-53399")

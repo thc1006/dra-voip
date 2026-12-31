@@ -37,7 +37,7 @@ const usage = `usage: voip-relay run [--demo-media] [--protocol=1|2] [--terminat
        voip-relay probe
 
 --demo-media starts RTPengine and the NG gate without ConfirmStart, for
-the demo only, with protocol 1. --protocol is the version of every
+demos and tests only, with protocol 1. --protocol is the version of every
 message to dra-voip-node, 1 by default. --termination-grace-period is the
 Pod's: under protocol 2, SIGTERM then drains the relay until 30 s before
 it ends, and with 30 s or less, or 0, the default, SIGTERM ends it.

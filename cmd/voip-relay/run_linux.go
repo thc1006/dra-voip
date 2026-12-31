@@ -91,7 +91,7 @@ func runRelay(demoMedia bool, protocol int, grace time.Duration, acceptRTPengine
 	}
 	defer func() { _ = l.Close() }()
 	if demoMedia {
-		log.Warn("demo media: RTPengine runs without ConfirmStart, for the demo only")
+		log.Warn("demo media: RTPengine runs without ConfirmStart, for demos and tests only")
 		return relay.DemoMedia(ctx, e, gate, log)
 	}
 	<-ctx.Done()
