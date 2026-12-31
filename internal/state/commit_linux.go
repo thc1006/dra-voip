@@ -26,6 +26,9 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// fdatasync is swapped in tests to see when a commit is synced again.
+var fdatasync = unix.Fdatasync
+
 // SettleCommit decides, before a start's verification, the commit whose
 // outcome a marker at markerPath of boot bootID left unknown. On any
 // start after the boot's first, which left an entry in the marker's
@@ -69,7 +72,7 @@ func SettleCommit(dbPath, markerPath, bootID string) (uint64, error) {
 		// it removed the marker.
 		return 0, nil
 	}
-	if err := unix.Fdatasync(int(f.Fd())); err != nil {
+	if err := fdatasync(int(f.Fd())); err != nil {
 		return 0, fmt.Errorf("sync %s again after transaction %d: %w", dbPath, txid, err)
 	}
 	return 0, nil

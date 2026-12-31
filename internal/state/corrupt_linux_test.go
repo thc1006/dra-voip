@@ -23,6 +23,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"syscall"
 	"testing"
 	"time"
@@ -91,6 +92,48 @@ func TestArchiveDB(t *testing.T) {
 	for _, d := range []string{filepath.Dir(arch), arch} {
 		if fi, err := os.Lstat(d); err != nil || fi.Mode() != os.ModeDir|0o700 {
 			t.Errorf("%s: %v, %v", d, fi.Mode(), err)
+		}
+	}
+}
+
+// Each step of the archive reaches the disk before the next one: the
+// archive directories, the exchange and the old file's rename are synced
+// in that order, and the error of any of these syncs is returned.
+func TestArchiveDBSyncs(t *testing.T) {
+	arch := filepath.Join("archive", testBootID+"-1765065600000000007")
+	want := []string{
+		". with the old file at " + DBName,
+		"archive with the old file at " + DBName,
+		". with the old file at " + NewDBName,
+		arch + " with the old file at " + filepath.Join(arch, DBName),
+		". with the old file at " + filepath.Join(arch, DBName),
+	}
+	defer func(f func(*os.File) error) { fsync = f }(fsync)
+	for i := range want {
+		path, _ := created(t)
+		dir := filepath.Dir(path)
+		old, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var calls []string
+		fsync = func(f *os.File) error {
+			d, _ := filepath.Rel(dir, f.Name())
+			for _, at := range []string{DBName, NewDBName, filepath.Join(arch, DBName)} {
+				if fi, err := os.Lstat(filepath.Join(dir, at)); err == nil && os.SameFile(fi, old) {
+					calls = append(calls, d+" with the old file at "+at)
+				}
+			}
+			if len(calls) == i+1 {
+				return syscall.EIO
+			}
+			return nil
+		}
+		if _, err := ArchiveDB(dir, testMeta.ProductUUID, testBootID, "crc32c mismatch", testNow); !errors.Is(err, syscall.EIO) {
+			t.Errorf("ArchiveDB with sync %d failing = %v, want its error", i, err)
+		}
+		if len(calls) < i+1 || !slices.Equal(calls[:i+1], want[:i+1]) {
+			t.Errorf("syncs %q, want %q", calls, want[:i+1])
 		}
 	}
 }

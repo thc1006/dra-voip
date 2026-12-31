@@ -20,9 +20,11 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -309,6 +311,26 @@ func TestRecoverOnlyNew(t *testing.T) {
 		t.Fatal(err)
 	}
 	recoverIn(t, dir, "set state.db.new aside")
+}
+
+// The rename of a first creation's state.db.new is synced, and a start
+// whose sync fails does not go on.
+func TestRecoverSyncsRename(t *testing.T) {
+	dir := t.TempDir()
+	if err := newDB(dir, testMeta.ProductUUID, nil); err != nil {
+		t.Fatal(err)
+	}
+	defer func(f func(*os.File) error) { fsync = f }(fsync)
+	var calls []string
+	fsync = func(f *os.File) error {
+		_, err := os.Lstat(filepath.Join(dir, DBName))
+		calls = append(calls, fmt.Sprintf("%s renamed=%t", f.Name(), err == nil))
+		return syscall.EIO
+	}
+	_, r := Recover(t.Context(), dir, noMarker, testBootID, testNow)
+	if want := []string{dir + " renamed=true"}; r.Verdict != Incomplete || !slices.Equal(calls, want) {
+		t.Errorf("Recover = %+v after syncs %q; want %v after %q", r, calls, Incomplete, want)
+	}
 }
 
 // On a later start of the boot a first creation's state.db.new must
