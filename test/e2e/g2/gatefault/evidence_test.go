@@ -40,6 +40,10 @@ func TestReadHits(t *testing.T) {
 	if want := []string{"drain/before-close pause", "gate/offer-admitted pause"}; err != nil || !slices.Equal(got, want) {
 		t.Errorf("ReadHits = %q, %v; want %q", got, err, want)
 	}
+	got, err = ReadHits(write(t, "fault-hits.log", "drain/before-close pause\ngate/offer-admitted pause"))
+	if want := []string{"drain/before-close pause", "gate/offer-admitted pause"}; err == nil || !slices.Equal(got, want) {
+		t.Errorf("ReadHits of a cut file = %q, %v; want %q and an error", got, err, want)
+	}
 }
 
 func TestReadHold(t *testing.T) {

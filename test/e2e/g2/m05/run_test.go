@@ -469,6 +469,11 @@ func TestM05JudgeRun(t *testing.T) {
 			i := slices.IndexFunc(p.bridge, func(u capture.UDP) bool { return u.Src == testGates["R"] })
 			p.bridge[i].Payload = []byte("4_1 " + answered)
 		}, "INVALID", []string{"gatefault-hits", "gatefault-image"}, "gate/offer-reply-held"},
+		{"c4's offer answered ok, its hit the last line and cut", func(p *passing) {
+			p.hits = "gate/request-read pause\ngate/own-delete-held hold\ngate/offer-reply-held delay"
+			i := slices.IndexFunc(p.bridge, func(u capture.UDP) bool { return u.Src == testGates["R"] })
+			p.bridge[i].Payload = []byte("4_1 " + answered)
+		}, "FAIL", []string{"m05-c4"}, "answered the offer of m05c4-a ok after its deadline"},
 		{"c4's delete refused", func(p *passing) {
 			refuse(p, "r11")
 			p.records = slices.DeleteFunc(p.records, func(r journal.Record) bool { return r.Kind == journal.TombstoneClear })
