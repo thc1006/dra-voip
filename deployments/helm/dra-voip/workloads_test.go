@@ -129,10 +129,10 @@ func TestDaemonSet(t *testing.T) {
 		caps = append(caps, corev1.Capability(c.Name))
 	}
 	if s := c.SecurityContext; s == nil || (s.Privileged != nil && *s.Privileged) || s.RunAsUser == nil || *s.RunAsUser != 0 ||
-		s.AllowPrivilegeEscalation == nil || *s.AllowPrivilegeEscalation || s.Capabilities == nil ||
-		!slices.Equal(s.Capabilities.Drop, []corev1.Capability{"ALL"}) || !slices.Equal(s.Capabilities.Add, caps) {
+		s.AllowPrivilegeEscalation == nil || *s.AllowPrivilegeEscalation || s.ReadOnlyRootFilesystem == nil || !*s.ReadOnlyRootFilesystem ||
+		s.Capabilities == nil || !slices.Equal(s.Capabilities.Drop, []corev1.Capability{"ALL"}) || !slices.Equal(s.Capabilities.Add, caps) {
 		got, _ := json.Marshal(s)
-		t.Errorf("securityContext %s, want runAsUser 0, not privileged, no privilege escalation, all capabilities dropped but %v", got, caps)
+		t.Errorf("securityContext %s, want runAsUser 0, not privileged, no privilege escalation, a read-only root file system, all capabilities dropped but %v", got, caps)
 	}
 	args := []string{"--witness-source=none", "--managed-namespaces=relay-a,relay-b"}
 	if c.Image != nodeImage || !slices.Equal(c.Args, args) {
