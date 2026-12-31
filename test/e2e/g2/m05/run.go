@@ -130,7 +130,11 @@ func Judge(dir string, b oracle.Batch) ([]g1.Observation, error) {
 		l.X = c3.ids[len(c3.ids)-1]
 	}
 	seal, unsealed := journal.Sealed(path("ng.journal"))
-	if _, err := journal.Records(path("ng.journal")); err != nil || !g2.ReadToEnd(records, cut) {
+	var damaged error
+	if cut != nil { // it may name the size alone
+		_, damaged = journal.Records(path("ng.journal"))
+	}
+	if damaged != nil || !g2.ReadToEnd(records, cut) {
 		unsealed = nil // cut voids m05-drain
 		if i := slices.IndexFunc(records, func(r journal.Record) bool { return r.Kind == journal.Seal }); i >= 0 {
 			seal = records[i]
