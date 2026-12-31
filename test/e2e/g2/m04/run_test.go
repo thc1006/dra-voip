@@ -118,6 +118,14 @@ func cutLast(name string) func(*testing.T, string) {
 	return func(t *testing.T, dir string) { edit(t, dir, name, func(s string) string { return s[:len(s)-9] }) }
 }
 
+// journaled writes journal name again, with the offers of calls.
+func journaled(name string, calls ...string) func(*testing.T, string) {
+	return func(t *testing.T, dir string) {
+		remove(t, dir, name)
+		offers(t, filepath.Join(dir, name), calls...)
+	}
+}
+
 // relay3Log adds more to relay-3's log.
 func relay3Log(more string) func(*testing.T, string) {
 	return func(t *testing.T, dir string) {
@@ -949,6 +957,23 @@ func TestJudge(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, result: Invalid, reason: "m04-new-call: call-n2 has no call-n1 before it"},
+		{name: "nothing left of a call on relay-1", change: journaled("ng-relay-1.journal", runA, "gone"), result: Invalid,
+			reason: "m04-new-call: a relay's journal has call gone, "},
+		{name: "nothing left of a later call on relay-3", change: journaled("ng-relay-3.journal", runN1, "gone"), result: Invalid,
+			reason: "m04-new-call: a relay's journal has call gone, "},
+		{name: "nothing left of a call, and N1 with an echo", change: func(t *testing.T, dir string) {
+			journaled("ng-relay-1.journal", runA, "gone")(t, dir)
+			leaked("call-n1", CallN.Callee, g0a.ToneAmplitude/8)(t, dir)
+		}, result: Fail, reason: "m04-new-call: call-n1: "},
+		{name: "a call of the load", change: func(t *testing.T, dir string) {
+			journaled("ng-relay-1.journal", runA, "s-m04load-7")(t, dir)
+			if err := os.Mkdir(filepath.Join(dir, "load"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			write(t, dir, map[string]string{"load/prefix.txt": "s-m04load-\n"})
+		}, result: Pass},
+		{name: "worker-b: nothing left of a call on relay-2", change: journaled("ng-relay-2.journal", "gone"), result: Invalid,
+			reason: "m04-new-call: a relay's journal has call gone, ", b: true},
 		{name: "only the log left of call N2", change: func(t *testing.T, dir string) {
 			write(t, dir, map[string]string{"run.json": checkRun, "call-a.exit": "0\n", "call-n1.exit": "0\n", "call-n2.log": "",
 				"call-n2-controlterms.json": `{"items": [{"status": {"admission": "Open"}}]}`})
