@@ -256,6 +256,26 @@ func TestLedgerRegrantAfterAbandon(t *testing.T) {
 	}
 }
 
+// Two writeIDs taken at one sequence number, as after an older state.db came
+// back, differ.
+func TestWriteIDsOfOneSequence(t *testing.T) {
+	l := &Ledger{DB: testDB(t), Record: testRecord, Now: time.Now}
+	undone := errors.New("undone")
+	var got [2]ids.WriteID
+	for i := range got {
+		err := l.Update(func(tx reconcile.Tx) (err error) {
+			got[i], err = tx.NextWriteID()
+			return errors.Join(err, undone)
+		})
+		if !errors.Is(err, undone) || got[i].Seq() != 1 {
+			t.Fatalf("writeID %v, %v; want sequence number 1 and the transaction undone", got[i], err)
+		}
+	}
+	if got[0] == got[1] {
+		t.Errorf("writeID %v twice, want two", got[0])
+	}
+}
+
 func TestLedgerWriteIDs(t *testing.T) {
 	l := &Ledger{DB: testDB(t), Record: testRecord, Now: time.Now}
 	txn := ids.TxnID{3}
