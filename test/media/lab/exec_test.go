@@ -28,8 +28,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -71,40 +71,37 @@ func TestNoRouteTable(t *testing.T) {
 }
 
 // TestLocalExecKillsGroup cancels a shell whose child sleeps and checks that
-// the child is gone too.
+// the child is gone too: the FIFO ends when no process holds it open.
 func TestLocalExecKillsGroup(t *testing.T) {
-	pidFile := filepath.Join(t.TempDir(), "pid")
+	fifo := filepath.Join(t.TempDir(), "fifo")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		_, _, err := LocalExec()(ctx, []string{"sh", "-c", `sleep 30 & echo $! >"$0"; wait`, pidFile}, nil)
+		_, _, err := LocalExec()(ctx, []string{"sh", "-c", `exec 3>"$0"; sleep 60 & echo up >&3; wait`, fifo}, nil)
 		done <- err
 	}()
-	var pid int
-	for range 100 {
-		if b, err := os.ReadFile(pidFile); err == nil && strings.HasSuffix(string(b), "\n") {
-			pid, _ = strconv.Atoi(strings.TrimSpace(string(b)))
-			break
-		}
-		time.Sleep(20 * time.Millisecond) //nolint:forbidigo // poll interval
+	r, err := os.Open(fifo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = r.Close() }()
+	if err := r.SetReadDeadline(time.Now().Add(20 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadFull(r, make([]byte, len("up\n"))); err != nil {
+		t.Fatalf("the shell did not start its child: %v", err)
 	}
 	cancel()
 	if err := <-done; !errors.Is(err, context.Canceled) {
 		t.Errorf("err = %v, want context.Canceled", err)
 	}
-	if pid == 0 {
-		t.Fatal("no child pid")
+	if _, err := r.Read(make([]byte, 1)); err != io.EOF {
+		t.Errorf("the child still runs: read %v, want EOF", err)
 	}
-	for range 100 {
-		// A zombie was killed; whoever adopted it, here PID 1, can take
-		// over 2 s to reap it on a busy host.
-		b, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
-		if _, state, _ := strings.Cut(string(b), ") "); errors.Is(err, fs.ErrNotExist) || strings.HasPrefix(state, "Z") {
-			return
-		}
-		time.Sleep(20 * time.Millisecond) //nolint:forbidigo // poll interval
-	}
-	t.Errorf("child %d still runs", pid)
 }
 
 func TestLocalStarter(t *testing.T) {
