@@ -930,7 +930,8 @@ names.
      jq -r '.items[] | select(.spec.node == "<node>") | [.metadata.name, .status.node.phase] | @tsv'
    ```
 
-   voip-controller deletes the Pod of a relay whose `status.node.endReason` is `PlannedEnd`.
+   With `witness.source` kamailio and `relay.image` set, voip-controller deletes the Pod of
+   a relay whose `status.node.endReason` is `PlannedEnd`; otherwise it deletes none of these.
    Delete each other relay Pod that the relay Pods list above still shows. If one of protocol 2
    still has calls, they get the 570 seconds above. Without a request, as with
    `relay.protocol` 1, that is every relay Pod on the node.
