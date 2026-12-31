@@ -59,6 +59,10 @@ esac
 	state, stage := strings.TrimPrefix(env[1], "LAB_STATE="), strings.TrimPrefix(env[2], "STAGE=")
 	labfake.WriteFiles(t, map[string]string{
 		filepath.Join(fake, "calls"): "0\n",
+		// The date of uutils prints 45 ms as .450 for %3N.
+		filepath.Join(bin, "date"): `#!/bin/sh
+case "$*" in *%3N*) echo 2026-12-25T10:00:01.450Z ;; *) echo 2026-12-25T10:00:01.045000716 ;; esac
+`,
 		filepath.Join(bin, "ssh"): `#!/bin/sh
 for x; do [ "$x" = -- ] && break; h=$x; done
 shift $(($# - 1))
@@ -112,6 +116,9 @@ func TestX02Lab(t *testing.T) {
 		"dravoip-load-uac-50 ", "-m 48 -l 48 ", "g0run lab variant -case crosstalk", "g0run judge -dir " + out + "/step-50 "}
 	if err != nil || !labfake.InOrder(calls, want) || strings.Contains(calls, "old ports") {
 		t.Fatalf("x02lab.sh: %v\ncalls:\n%s\nwant %q in order", err, calls, want)
+	}
+	if looks, _ := os.ReadFile(filepath.Join(out, "looks.jsonl")); !strings.Contains(string(looks), `"at":"2026-12-25T10:00:01.045Z"`) {
+		t.Errorf("looks.jsonl has not the time of the date of 45 ms after the second:\n%s", looks)
 	}
 	// Each oracle call runs and is judged with the approved oracle of the lab.
 	args := strings.Fields(calls)
