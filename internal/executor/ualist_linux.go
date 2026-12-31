@@ -30,6 +30,9 @@ import (
 // uaRetry is the least time that Kamailio wants between two reloads.
 const uaRetry = 5 * time.Second
 
+// uaRefused is the fault of a reload whose list Kamailio refuses.
+const uaRefused = "Reload failed."
+
 // uaList is what the executor knows of the UA list in Kamailio.
 type uaList struct {
 	inc, loaded string    // the last incarnation that reloaded it, and its content then
@@ -71,8 +74,8 @@ func (e *Executor) ReloadUAs(ctx context.Context) error {
 		return e.noteUAs(ctx)
 	}
 	e.uas.err = fmt.Errorf("UA list not loaded: %w", err)
-	if _, refused := errors.AsType[*binrpc.Fault](err); !refused {
-		// Kamailio may have loaded it, and only the reply is lost.
+	if f, ok := errors.AsType[*binrpc.Fault](err); !ok || f.Code != 500 || f.Message != uaRefused {
+		// The reply is lost or another reload came first: Kamailio may have either list.
 		e.uas.inc = ""
 		return e.uas.err
 	}
