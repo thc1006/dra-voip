@@ -17,6 +17,7 @@ limitations under the License.
 package g2
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"path/filepath"
@@ -36,7 +37,7 @@ func judgeGuards(j *runjson.Judgment, dir, call string) ([]runjson.File, error) 
 		j.Result, j.Reasons = "void", []runjson.Reason{reason("observation-requirement/path-kamailio-guards", errors.New(g0a.MaskText(dir, err.Error())))}
 		return nil, nil
 	}
-	f, err := keep(call, p, b)
+	f, err := keep(call, p, bytes.NewReader(b))
 	if err != nil {
 		return nil, err
 	}

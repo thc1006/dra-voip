@@ -17,6 +17,7 @@ limitations under the License.
 package g2
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -75,7 +76,7 @@ func judgeCfgReads(j *runjson.Judgment, dir, call string) ([]runjson.File, error
 	if err != nil {
 		return nil, nil
 	}
-	f, err := keep(call, pathFile{"g2-cfg-reads", "harness-log", cfgReads}, b)
+	f, err := keep(call, pathFile{"g2-cfg-reads", "harness-log", cfgReads}, bytes.NewReader(b))
 	if err != nil {
 		return nil, err
 	}

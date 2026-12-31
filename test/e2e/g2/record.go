@@ -17,6 +17,7 @@ limitations under the License.
 package g2
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -133,7 +134,7 @@ func Record(dir, call string) (*runjson.G2, []runjson.File, error) {
 		b, err := os.ReadFile(filepath.Join(dir, p.path))
 		var f runjson.File
 		if err == nil {
-			f, err = keep(call, p, b)
+			f, err = keep(call, p, bytes.NewReader(b))
 		}
 		if err != nil {
 			return nil, nil, err

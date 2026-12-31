@@ -95,7 +95,7 @@ func M21(dir, call string, r runjson.Run) (runjson.Run, error) {
 		if have[runjson.ID(in.p.id)] {
 			continue
 		}
-		f, err := keep(call, in.p, b)
+		f, err := keep(call, in.p, bytes.NewReader(b))
 		if err != nil {
 			return m, err
 		}
