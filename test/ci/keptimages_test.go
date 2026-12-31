@@ -21,8 +21,8 @@ import (
 	"testing"
 )
 
-// TestKeptImagesBeforeBuilds checks that g1-kind takes the images the
-// host keeps before its builds, and that each build skips what was taken.
+// TestKeptImagesBeforeBuilds checks that g1-kind takes the images and Helm
+// the host keeps before its builds, and that each build skips what was taken.
 func TestKeptImagesBeforeBuilds(t *testing.T) {
 	steps := load(t, "e2e-kind.yml").Jobs["g1-kind"].Steps
 	step := func(run string) int {
@@ -38,6 +38,7 @@ func TestKeptImagesBeforeBuilds(t *testing.T) {
 	for _, want := range []string{
 		"if [[ -n ${DRAVOIP_KIND_IMAGES:-} ]]; then",
 		`echo "KIND_NODE_IMAGE_RECORD=$DRAVOIP_KIND_IMAGES/kind-node/node-image.json" >>"$GITHUB_ENV"`,
+		`echo "DRAVOIP_HELM=$DRAVOIP_KIND_IMAGES/helm" >>"$GITHUB_ENV"`,
 	} {
 		if !strings.Contains(steps[take].Run, want) {
 			t.Errorf("g1-kind's take step lacks %q: %q", want, steps[take].Run)

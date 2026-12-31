@@ -17,12 +17,13 @@
 # Usage: hack/kind/kept-images_test.sh
 #
 # Runs hack/kind/kept-images.sh in a repository of its own with build
-# scripts that only write records and a fake podman and docker, whose load
-# gives an image the ID FAKE_ID, or else the ID its record has, and whose
-# image inspect fails when FAKE_ID is none. docker prints sha256: before an
-# ID and its node image build keeps no archive. The RTPengine build fails
-# when FAKE_BUILD_FAIL is set, and git ls-tree fails when FAKE_GIT is fail
-# and lists nothing when it is empty. Set VERBOSE=1 to print passing checks
+# scripts that only write records and a fake podman and docker, whose
+# load gives an image the ID FAKE_ID, or else the ID its record has, and
+# whose image inspect fails when FAKE_ID is none. docker prints sha256:
+# before an ID and its node image build keeps no archive. The RTPengine
+# build fails when FAKE_BUILD_FAIL is set and the Helm download when
+# FAKE_HELM_FAIL is, and git ls-tree fails when FAKE_GIT is fail and
+# lists nothing when it is empty. Set VERBOSE=1 to print passing checks
 # too.
 
 set -o errexit -o nounset -o pipefail
@@ -57,6 +58,11 @@ mkdir -p "$(dirname "$0")/../_output/images"
 echo '{"image": "localhost/dra-voip/rtpengine:mr1", "imageID": "id-rtpengine"}' >"$(dirname "$0")/../_output/images/$1.json"
 FAKE
 : >"$tree/hack/build-inputs_test.sh"
+cat >"$tree/hack/fetch-helm.sh" <<'FAKE'
+#!/usr/bin/env bash
+[[ -z ${FAKE_HELM_FAIL:-} ]] || exit 1
+mkdir -p "$1" && echo helm >"$1/fetched"
+FAKE
 cat >"$tmp/bin/podman" <<'FAKE'
 #!/usr/bin/env bash
 echo "${0##*/} $*" >>"$FAKE_LOG"
@@ -106,6 +112,7 @@ run keep "$kept"
 check "keep succeeds" test "$rc" -eq 0
 check "keep saves RTPengine's image" calls "^podman save --format docker-archive --output $kept/rtpengine/rtpengine.tar localhost/dra-voip/rtpengine:mr1\$" 1
 check "keep keeps both records" test -s "$kept/kind-node/node-image.json" -a -s "$kept/rtpengine/rtpengine.json"
+check "keep fetches Helm" test -s "$kept/helm/fetched"
 check "keep writes a hash and the runtime for each image" test "$(cut -d' ' -f1,3 "$kept/inputs" | xargs)" == "kind-node podman rtpengine podman"
 
 run take "$kept"
@@ -129,6 +136,11 @@ for bad in missing truncated empty; do
   check "a $bad node record loads only RTPengine" calls '^podman load --input ' 1
 done
 mv "$rec.good" "$rec"
+
+cp "$kept/inputs" "$tmp/inputs"
+FAKE_HELM_FAIL=1 run keep "$kept"
+check "a failed Helm download fails keep" test "$rc" -ne 0
+check "a failed Helm download leaves the kept images" cmp -s "$tmp/inputs" "$kept/inputs"
 
 run take "$tmp/none"
 check "take without the directory succeeds" test "$rc" -eq 0
