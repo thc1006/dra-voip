@@ -84,6 +84,7 @@ id=
 case "$1 $2" in
   'ps -a')
     [[ $FAKE_FAIL != list-containers ]] || exit 125
+    [[ $FAKE_FAIL != list-slow ]] || { : >"$FAKE_LOG/listing" && /bin/sleep 1; }
     if [[ $4 == volume=* ]]; then
       [[ $FAKE_FAIL != list-users ]] || exit 125
       cat "$FAKE_STATE/users-${4#volume=}" 2>/dev/null || true
@@ -553,6 +554,12 @@ stopped ready-hang "$tmp/log/exec.pid"
 check "TERM during a hung wait exits 143" test "$rc" -eq 143
 check "TERM during a hung wait does not wait for it" test ! -e "$tmp/log/outlived"
 check "TERM during a hung wait deletes the cluster" calls kind "^delete cluster --name $name " 1
+# Before create makes anything, it ends with the step that a TERM meets.
+stopped list-slow "$tmp/log/listing"
+check "TERM before the network exits 143" test "$rc" -eq 143
+check "TERM before the network leaves no process that holds the lock" \
+  flock -n "$tmp/dravoip-kind-$name.lock" true
+check "TERM before the network deletes nothing" calls kind '^delete' 0
 
 # A second create of the name while one runs stops at the lock.
 fresh
@@ -562,6 +569,7 @@ run create "$name" "$tmp/out"
 exec 9>&-
 check "a second create fails" test "$rc" -ne 0
 check "a second create says so" has "another create of $name runs"
+check "a second create names the process that holds the lock" grep -qE "^ *$$ .*cluster_test.sh" "$tmp/err"
 check "a second create creates and deletes nothing" calls kind '^\(create\|delete\)' 0
 fresh
 run create "$name" "$tmp/out"
