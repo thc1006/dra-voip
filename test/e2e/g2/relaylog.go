@@ -71,12 +71,15 @@ func RelayLog(logs map[string]string, pick, callID string, peers []netip.AddrPor
 // outcome and then its tombstone, and that a tombstone of the call was
 // cleared after that, with no query finding the call gone before: the
 // accepted delete. Kamailio then tried the next set, and the relay kept
-// no share of the call. offered anchors on the same request.
-func TombstonedTry(records []journal.Record, callID string) bool {
+// no share of the call. offered anchors on the same request. open reports
+// whether records that ended early may lack the rest of such a try: they show
+// no reply to the offer first, no gone and no answer as first request.
+func TombstonedTry(records []journal.Record, callID string) (tried, open bool) {
 	i := slices.IndexFunc(records, func(r journal.Record) bool { return r.Kind == journal.Request && r.CallID == callID })
 	if i < 0 || records[i].ToTag != "" {
-		return false
+		return false, i < 0
 	}
+	answered := false
 	offer, want := records[i].ID, []journal.Kind{journal.Unknown, journal.TombstoneSet}
 	for _, r := range records[i+1:] {
 		switch {
@@ -84,12 +87,14 @@ func TombstonedTry(records []journal.Record, callID string) bool {
 		case len(want) > 0 && r.ID == offer && r.Kind == want[0]:
 			want = want[1:]
 		case r.Kind == journal.Gone:
-			return false
+			return false, false
 		case len(want) == 0 && r.Kind == journal.TombstoneClear:
-			return true
+			return true, false
+		case len(want) == 2 && r.ID == offer && r.Kind == journal.Reply:
+			answered = true
 		}
 	}
-	return false
+	return false, !answered
 }
 
 // callLines are the lines of log that RTPengine wrote for call callID:
@@ -135,8 +140,8 @@ func callerPeers(j *runjson.Judgment, call string, t topology.Topology, caller t
 // caller's as its NAT maps them, and returns the logs it copied to call/g2.
 // Another relay whose log names the call is tried if its journal,
 // ng-RELAY.journal, shows a TombstonedTry; that journal joins the evidence.
-// Unless RelayLog fails, unseen, why pick is not known, or a relay without
-// a whole log voids j.
+// Unless RelayLog fails, unseen, why pick is not known, a relay without a
+// whole log, or a journal cut before it shows such a try or none voids j.
 // What pick's log lacks when it is not whole is no failure.
 func judgeRelayLog(j *runjson.Judgment, dir, call string, c g0a.Call, t topology.Topology, pick, callID string, unseen error) ([]runjson.File, error) {
 	var peers []netip.AddrPort
@@ -177,7 +182,7 @@ func judgeRelayLog(j *runjson.Judgment, dir, call string, c g0a.Call, t topology
 		}
 		logs[r.Name] = string(b)
 	}
-	var err error
+	var err, cut error
 	// Without a Call-ID every "[]" or "[/" line would be the call's.
 	if callID != "" {
 		tried := map[string]bool{}
@@ -186,8 +191,12 @@ func judgeRelayLog(j *runjson.Judgment, dir, call string, c g0a.Call, t topology
 				continue
 			}
 			// The drained relay's journal is ng.journal; it is not tried.
-			records, jerr := journal.Records(filepath.Join(dir, "ng-"+r.Name+".journal"))
-			if jerr == nil && TombstonedTry(records, callID) {
+			records, jerr := WholeJournal(filepath.Join(dir, "ng-"+r.Name+".journal"))
+			done, open := TombstonedTry(records, callID)
+			if open = open && !ReadToEnd(records, jerr) && !errors.Is(jerr, fs.ErrNotExist); open {
+				cut = errors.Join(cut, jerr)
+			}
+			if done || open {
 				tried[r.Name] = true
 				j.Evidence = append(j.Evidence, runjson.ID("g2-"+r.Name+"-ng-journal"))
 			}
@@ -196,6 +205,10 @@ func judgeRelayLog(j *runjson.Judgment, dir, call string, c g0a.Call, t topology
 	}
 	if unseen != nil {
 		j.Result, j.Reasons = "void", []runjson.Reason{reason("observation-requirement/path-relay-log", unseen)}
+	}
+	if cut != nil {
+		j.Result = "void"
+		j.Reasons = append(j.Reasons, reason("observation-requirement/path-relay-log", cut))
 	}
 	if len(missing) > 0 {
 		j.Result = "void"

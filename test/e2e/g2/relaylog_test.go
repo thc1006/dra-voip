@@ -19,6 +19,7 @@ package g2
 import (
 	"fmt"
 	"net/netip"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -143,6 +144,46 @@ func TestRelayLog(t *testing.T) {
 	}
 }
 
+// The other relay's journal, cut before it shows a tombstoned try or none,
+// voids path-relay-log. A call that it shows answered still fails it.
+func TestRelayLogCutJournal(t *testing.T) {
+	const callID = "PZODb5GaK8rBClTtsWhQaAj8GMOc.xyi"
+	rec := func(k journal.Kind, id string) journal.Record { return journal.Record{Kind: k, ID: id, CallID: callID} }
+	try := []journal.Record{rec(journal.Request, "1"), rec(journal.Unknown, "1"), rec(journal.TombstoneSet, "1"), rec(journal.Request, "2"),
+		{Kind: journal.Reply, ID: "2", CallID: callID, Result: "ok"}, rec(journal.TombstoneClear, "2")}
+	const why = "observation-requirement/path-relay-log: ng-relay-2.journal has 4096 of the journal's "
+	for _, tc := range []struct {
+		name    string
+		records []journal.Record
+		result  runjson.JudgmentResult
+		reason  string
+	}{
+		{"before the call", nil, "void", why},
+		{"in the try", try[:5], "void", why},
+		{"after a late reply to the offer", append(slices.Clone(try[:3]), rec(journal.Reply, "1")), "void", why},
+		{"after the try", try, "holds", ""},
+		{"after the offer's reply", []journal.Record{try[0], rec(journal.Reply, "1")}, "fail", "content/path-relay-log: the log of relay-2 names call " + callID},
+		{"after the relay had no such call", append(slices.Clone(try[:3]), rec(journal.Gone, "3")), "fail", "content/path-relay-log: the log of relay-2 names call " + callID},
+		{"after the seal", append(slices.Clone(try[:5]), journal.Record{Kind: journal.Seal}), "fail", "content/path-relay-log: the log of relay-2 names call " + callID},
+	} {
+		r, tp := lab5a(t)
+		r.relayLogs["relay-2"] += "[1797482077.152058] INFO: [" + callID + "]: [control] Received command 'offer' from 127.0.0.1:35548\n"
+		r.others = map[string][]journal.Record{"relay-2": tc.records}
+		dir, call := writeFormal(t, r, tp, true)
+		if err := os.Truncate(filepath.Join(dir, "ng-relay-2.journal"), 4096); err != nil {
+			t.Fatal(err)
+		}
+		js, _, err := Judgments(dir, call, time.Time{}, time.Time{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		j := js[slices.IndexFunc(js, func(j runjson.Judgment) bool { return j.ID == "path-relay-log" })]
+		if j.Result != tc.result || !strings.HasPrefix(fmt.Sprint(j.Reasons), "["+tc.reason) {
+			t.Errorf("cut %s: %s %q; want %s with %q", tc.name, j.Result, j.Reasons, tc.result, tc.reason)
+		}
+	}
+}
+
 // A caller behind a NAT is confirmed at the address its NAT gives it.
 func TestRelayLogNAT(t *testing.T) {
 	const why = "observation-requirement/path-relay-log: the capture inside the NAT shows no flow of 10.77.1.21:4001 to relay-1"
@@ -218,7 +259,7 @@ func TestTombstonedTry(t *testing.T) {
 			rec(journal.NotSent, "d3"), rec(journal.TombstoneSet, "d3"), rec(journal.Request, "d3"),
 			{Kind: journal.Reply, ID: "d3", CallID: "c1", Result: "ok"}, rec(journal.TombstoneClear, "d3")}, "c1", false},
 	} {
-		if got := TombstonedTry(tc.records, tc.call); got != tc.want {
+		if got, _ := TombstonedTry(tc.records, tc.call); got != tc.want {
 			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
 		}
 	}
