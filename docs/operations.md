@@ -76,7 +76,8 @@ A step marked *Followed on kind* was followed as written on the demo's kind clus
 steps for Kamailio's Pod of [Maintenance](#maintenance-of-a-node-with-relays),
 [Replacing blocks](#replacing-blocks-after-a-restart-of-kamailio),
 [After a restore](#after-a-restore-of-the-api-servers-data), step 3 of
-[Retiring a block](#retiring-a-block) and
+[Retiring a block](#retiring-a-block), steps 6 and 7 of
+[Transferring an address](#transferring-an-address-to-a-new-machine) and
 [Upgrading and rolling back the chart](#upgrading-and-rolling-back-the-chart), and at
 `2c1546c47d7cd35328da66c749fcb1944235e09be6b60919dcf926a2b7617713` for
 [Clearing a claim](#clearing-a-claim-that-kubelet-never-unprepares);
@@ -832,12 +833,12 @@ Quarantined, so the old blocks are retired and new ones added.
    checks of g0run m01.*
 
    With `witness.source` kamailio, load [the access rules](#the-access-rules-of-the-relays)
-   on the new node too, after the counters and before you ask for relays. *Not yet run from
-   this guide.*
+   on the new node too, after the counters and before you ask for relays. *Followed on kind
+   with `kamailio`, up to a call through the new relay.*
 7. After a transfer to another machine, remove `/var/lib/dra-voip` from the old machine's
    disk before that machine starts again, or reinstall it. If it is to run dra-voip-node
-   again, create the directory empty, owned by root with mode 0700. *Not yet run from this
-   guide.*
+   again, create the directory empty, owned by root with mode 0700. *Followed on kind with
+   `kamailio`: dra-voip-node ran there without blocks, and the record got no conflict.*
 
 The transfer refuses with a message that names the fix:
 
