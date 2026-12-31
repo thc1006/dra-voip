@@ -38,6 +38,7 @@ func TestG2AnswerOneMedia(t *testing.T) {
 		"two-audio": answerSDP + second,
 		"two-upper": answerSDP + strings.ToUpper(second),
 		"video":     answerSDP + "m=video 0 RTP/AVP 31\r\n",
+		"upper-m":   strings.Replace(answerSDP, "m=audio", "M=audio", 1),
 		"after-nul": answerSDP + "a=x\x00\r\n" + second,
 		"two-ports": strings.Replace(answerSDP, "m=audio 50000", "m=audio 50000/2", 1),
 	}
