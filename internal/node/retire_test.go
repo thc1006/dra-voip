@@ -829,6 +829,102 @@ func TestRetireHeldUntrusted(t *testing.T) {
 	}
 }
 
+// A block marked Untrusted while its address was retired is not granted. Once
+// the record is as before that again, the block is Quarantined when it is
+// Available or Cooling, and a claim that holds it keeps it.
+func TestUntrustedUnretired(t *testing.T) {
+	for _, from := range []string{"Prepared", "Cooling", "Cooling, held", "Available"} {
+		tn := newServedNode(t)
+		if from != "Available" {
+			tn.mustPrepare(t)
+		}
+		if from == "Cooling" {
+			tn.Media = media(5)
+			if err := errors.Join(tn.unprepare(t, testUID), tn.Clean(t.Context())); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if from == "Cooling, held" {
+			tn.setBlock(t, "Cooling", false)
+		}
+		last := tn.record()
+		eo := last.DeepCopy()
+		eo.Spec.Retired = true
+		eo.Status.WriteID = ids.WriteID{7: 9, 8: 0xab}.String()
+		tn.restore(eo)
+		// The node ended before it retired a free block.
+		if err := tn.Ledger.update(t.Context(), func(tx *ledgerTx) error { return tn.markUntrusted(tx, eo) }); err != nil {
+			t.Fatal(err)
+		}
+		tn.restore(last)
+		if from == "Prepared" {
+			tn.round(t)
+			if got := tn.block(t).State; got != from {
+				t.Errorf("block %s after a round, want %s", got, from)
+			}
+			tn.release(t)
+		}
+		if _, err := tn.prepareClaim(t, testClaim(otherUID)); err == nil {
+			t.Errorf("%s: another claim got the block", from)
+		}
+		tn.round(t)
+		b := tn.block(t)
+		if b.State != "Quarantined" {
+			t.Errorf("%s: block %s after a round, want Quarantined", from, b.State)
+		}
+		if held := from == "Cooling, held"; held != (b.ClaimUID == testUID) {
+			t.Errorf("%s: block held by %q after a round", from, b.ClaimUID)
+		}
+		for _, bq := range tn.BlockQuarantines.(*fakeBlockQuarantines).objs {
+			if bq.Spec.Reason != "LocalStateUntrusted" {
+				t.Errorf("%s: BlockQuarantine for %s, want LocalStateUntrusted", from, bq.Spec.Reason)
+			}
+		}
+	}
+}
+
+// No new start is authorized on an Untrusted block. A start that took effect
+// without an answer before the mark is abandoned when the relay asks again,
+// or when the node starts.
+func TestUntrustedStart(t *testing.T) {
+	for _, name := range []string{"first request", "asked again", "node started"} {
+		tn := newStartNode(t)
+		if name == "first request" {
+			if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil {
+				t.Fatal(err)
+			}
+			tn.mustPrepare(t)
+			tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: gateDump("10.77.0.11:25001", ownSocket(t))}
+		} else {
+			tn.authorizeUnanswered(t)
+		}
+		eo := tn.record()
+		eo.Spec.Retired = true
+		if err := tn.Ledger.update(t.Context(), func(tx *ledgerTx) error { return tn.markUntrusted(tx, eo) }); err != nil {
+			t.Fatal(err)
+		}
+		tn.round(t)
+		if name == "node started" {
+			if err := tn.reconcileStart(t.Context(), tn.record()); err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			if in := tn.intents(t); len(in) != 0 {
+				t.Errorf("%s: intents %+v are open", name, in)
+			}
+		}
+		before := tn.record().Status.WriteID
+		if r := tn.authorize(t); r.Result != authority.NotPrepared {
+			t.Errorf("%s: reply %+v, want NotPrepared", name, r)
+		}
+		if got := tn.record().Status.WriteID; got != before {
+			t.Errorf("%s: the record was written for the start", name)
+		}
+		if b, in := tn.block(t), tn.intents(t); b.State != "Prepared" || b.Epoch != (ids.EpochID{}) || len(in) != 0 {
+			t.Errorf("%s: block %s with epoch %v, intents %+v; want Prepared with neither", name, b.State, b.Epoch, in)
+		}
+	}
+}
+
 // A row that isolates and is there only while the node starts keeps the
 // blocks of a retired address from retiring clean, held or not.
 func TestStartRetiredAddressUntrusted(t *testing.T) {
