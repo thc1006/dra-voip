@@ -248,7 +248,8 @@ jobs:
   # No path condition: make verify checks files anywhere in the tree.
   verify:
     runs-on: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && vars.CI_RUNNER_GO || 'ubuntu-24.04' }}
-    timeout-minutes: 15
+    # Most runs take 8 to 10 minutes; a slow runner can need more than 15.
+    timeout-minutes: 25
     permissions:
       contents: read
     steps:
