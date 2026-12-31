@@ -285,6 +285,50 @@ func TestRecordsDamage(t *testing.T) {
 	}
 }
 
+// A damaged record is a torn last one only when no whole record follows,
+// however long it is and also when the next one ends in zeros.
+func TestDamageBeforeLast(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "j")
+	for n := range maxField + 1 {
+		long := strings.Repeat("x", n)
+		b := appendRecord([]byte(magic), Record{Seq: 1, Kind: Request, ID: long, CallID: long, FromTag: long, ToTag: long, Result: long})
+		second := len(b)
+		b = append(appendRecord(b, Record{Seq: 2, Kind: TombstoneSet, CallID: "c1"}), make([]byte, 4096)...)
+		for _, c := range []struct {
+			start int
+			torn  bool
+		}{{len(magic), false}, {second, true}} {
+			d := bytes.Clone(b)
+			d[c.start+header] ^= 1
+			if err := os.WriteFile(path, d, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Records(path); err == nil || errors.Is(err, ErrTorn) != c.torn {
+				t.Errorf("fields of %d bytes, damage in the record at %d: %v, want torn %t", n, c.start, err, c.torn)
+			}
+		}
+	}
+}
+
+// Damage in both of the last two records is no torn end when the first one
+// has the largest size.
+func TestDamageInLastTwo(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "j")
+	long := strings.Repeat("x", maxField)
+	b := []byte(magic)
+	for seq := range uint64(2) {
+		start := len(b)
+		b = appendRecord(b, Record{Seq: seq + 1, Kind: Request, ID: long, CallID: long, FromTag: long, ToTag: long, Result: long})
+		b[start+header] ^= 1
+	}
+	if err := os.WriteFile(path, append(b, make([]byte, 4096)...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Records(path); err == nil || errors.Is(err, ErrTorn) {
+		t.Errorf("Records: %v, want damage and no torn end", err)
+	}
+}
+
 // A record is read only whole; a journal cut where a record's padding
 // starts, or inside it, is torn.
 func TestRecordCut(t *testing.T) {

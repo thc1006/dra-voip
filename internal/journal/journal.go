@@ -361,11 +361,17 @@ func scan(path string, add func(Record)) (sum [sha256.Size]byte, err error) {
 		}
 		r, n, bad := readRecord(b)
 		if bad != nil {
+			// Any record that starts in b ends in twice its length.
+			twice, err := in.Peek(2 * MaxRecord)
+			if err != nil && !errors.Is(err, io.EOF) {
+				return sum, err
+			}
+			follows := recordAfter(twice)
 			_, _ = in.Discard(len(b))
 			switch zeros, err := onlyZeros(in); {
 			case err != nil:
 				return sum, err
-			case zeros:
+			case zeros && !follows:
 				return sum, ErrTorn
 			}
 			return sum, fmt.Errorf("journal: record %d: %w", seq, bad)
@@ -378,6 +384,17 @@ func scan(path string, add func(Record)) (sum [sha256.Size]byte, err error) {
 		_, _ = in.Discard(n)
 		add(r)
 	}
+}
+
+// recordAfter reports whether b holds a whole record after its start.
+// Records start at multiples of 8 bytes.
+func recordAfter(b []byte) bool {
+	for i := 8; i < len(b); i += 8 {
+		if _, _, err := readRecord(b[i:]); err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 // onlyZeros reports whether r has only zeros up to its end. It compares
