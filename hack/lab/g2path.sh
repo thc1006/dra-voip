@@ -47,16 +47,17 @@
 # with the lab build's RTPengine 26.3. OUT gets what
 # path judge reads, with each setting of g2.cfg read back before and after
 # the call in record/g2/cfg-reads.json, the other relay's journal as ng-RELAY.journal,
-# Kamailio's Pod after the call, verdict.txt and run.json, whose purpose
-# is G0RUN_VARIANT's, or check, and which for M20 has the relay of each try
-# of ua-a's call. Once it holds the lock the lab is marked to revert, as it
-# will hold the chart; at its end QUIET goes if this run set it. DEMO_SEED
-# must be a positive integer. G0RUN_VARIANT must not name M04, M10, M11, M16,
-# M17 or NG05, which have drivers and judges of their own, and is one line
-# with -case, -variant and -purpose once at most. When the relay does not
-# end within 180 s, or its block is not free or in quarantine 180 s later,
-# the run goes on, and path judge fails it if OUT does not show them either.
-# G2PATH_WAIT replaces both limits.
+# Kamailio's Pod after the call, verdict.txt and run.json, whose case,
+# variant and purpose are G0RUN_VARIANT's, or M01, none and check, and which
+# for M20 has the relay of each try of ua-a's call. Once it holds the lock
+# the lab is marked to revert, as it will hold the chart; at its end QUIET
+# goes if this run set it. DEMO_SEED must be a positive integer.
+# G0RUN_VARIANT must not name M04, M10, M11, M16, M17 or NG05, which have
+# drivers and judges of their own, and is one line with -case, -variant and
+# -purpose once at most. When the relay does not end within 180 s, or its
+# block is not free or in quarantine 180 s later, the run goes on, and path
+# judge fails it if OUT does not show them either. G2PATH_WAIT replaces both
+# limits.
 # Exit status: 0 when the run passed (after M20's stop-relay: the call
 # went through the block of the relay Kamailio chose, and the stop ended
 # that relay and quarantined its block; after its port-block and N02's
@@ -198,10 +199,15 @@ g2_images
 g2_manifests
 # The port that N02's NAT gives ua-a's SIP is not known here: 0 is any.
 [[ $variant != *" -case N02 "* ]] || echo "1 10.77.0.21 32 0" >>"$out/ua.list"
-purpose=check
-[[ ! $variant =~ " -purpose "([a-z]+)" " ]] || purpose=${BASH_REMATCH[1]}
-jq -n --arg seed "$seed" --arg commit "$(cat "$stage/commit")" --arg purpose "$purpose" \
-  '{case: "M01", purpose: $purpose, judge: "path judge", seed: ($seed | tonumber), commit: $commit}' >"$out/run.json"
+# given FLAG DEFAULT prints G0RUN_VARIANT's word for FLAG, or DEFAULT.
+given() {
+  if [[ $variant =~ " -$1 "([^[:space:]]+) ]]; then echo "${BASH_REMATCH[1]}"; else echo "$2"; fi
+}
+purpose=$(given purpose check)
+# A case without a variant has none in run.json.
+which=$(jq -n --arg case "$(given case M01)" --arg variant "$(given variant "")" '{case: $case} + if $variant == "" then {} else {variant: $variant} end')
+jq -n --arg seed "$seed" --arg commit "$(cat "$stage/commit")" --arg purpose "$purpose" --argjson which "$which" \
+  '$which + {purpose: $purpose, judge: "path judge", seed: ($seed | tonumber), commit: $commit}' >"$out/run.json"
 # X01 forks the call to ua-b also to ua-d: Kamailio runs with WITH_FORK,
 # and the call's R-URI gets an entry in its htable fork, read back here.
 fork=()
@@ -345,8 +351,8 @@ judge=(judge)
 jq -n --arg seed "$seed" --arg commit "$(cat "$stage/commit")" --arg relay "$p" --arg uid "$uid" \
   --arg g2cfg "$(g2cfg_sha256 "$stage/chart/files/g2.cfg")" --arg verdict "$(head -1 "$out/verdict.txt")" \
   --argjson callRC "$call_rc" --slurpfile re "$out/relayepoch.json" --slurpfile sa "$out/setauthorities-at-call.json" --slurpfile ct "$out/controlterms-at-call.json" \
-  --arg judge "path ${judge[*]}" --arg purpose "$purpose" --argjson tries "$tries" \
-  '{case: "M01", purpose: $purpose, judge: $judge, seed: ($seed | tonumber), commit: $commit, g2cfgSHA256: $g2cfg,
+  --arg judge "path ${judge[*]}" --arg purpose "$purpose" --argjson tries "$tries" --argjson which "$which" \
+  '$which + {purpose: $purpose, judge: $judge, seed: ($seed | tonumber), commit: $commit, g2cfgSHA256: $g2cfg,
     allocation: {relay: $relay, claimUID: $uid, node: $re[0].spec.node, block: $re[0].spec.block, epoch: $re[0].spec.epoch},
     setAuthorities: $sa[0].items, controlTerms: $ct[0].items, callExit: $callRC, verdict: $verdict} +
     if $tries then {firstCallTries: $tries} else {} end' >"$out/run.json"
