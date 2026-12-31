@@ -158,7 +158,8 @@ func (n *Node) relayEnded(ctx context.Context, epoch ids.EpochID) error {
 	err = n.commitBlockState(uctx, e.Block, func(tx *ledgerTx, b state.BlockRecord) (string, error) {
 		held = b.ClaimUID == e.ClaimUID
 		err := tx.tx.ChangeEpoch(n.Record, epoch, func(e *state.Epoch) error {
-			e.End, e.JournalSeq = end, seq
+			// One recorded before stays.
+			e.End, e.JournalSeq = cmp.Or(e.End, end), seq
 			e.DrainConflict = cmp.Or(e.DrainConflict, conflict)
 			return nil
 		})

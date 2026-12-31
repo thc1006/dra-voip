@@ -341,6 +341,24 @@ func TestContradictedRelayEnd(t *testing.T) {
 	}
 }
 
+// The end of a relay whose second drain report was not stored stays a
+// conflict when it is recorded again.
+func TestRelayEndAgainKeepsEnd(t *testing.T) {
+	tn, relay, epoch, report := drainReported(t)
+	tn.Ledger.frozen = time.Now().Add(time.Hour)
+	report.Seq++
+	if r := tn.reportDrainComplete(relay.Process.Pid, epoch, report); r.Result != authority.Unavailable {
+		t.Fatalf("second report: %+v, want %s", r, authority.Unavailable)
+	}
+	tn.Ledger.frozen = time.Time{}
+	checkKilled(t, relay)
+	for range 2 {
+		if err := tn.relayEnded(t.Context(), epoch); err != nil || tn.ended(t, epoch) != "DrainReportConflict" {
+			t.Errorf("%v, end %s; want DrainReportConflict", err, tn.ended(t, epoch))
+		}
+	}
+}
+
 // A report that the relay's journal does not end with makes no planned
 // end: the block goes to Quarantined.
 func TestJournalContradictsReport(t *testing.T) {
