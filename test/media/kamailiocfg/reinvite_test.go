@@ -30,6 +30,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -120,7 +121,8 @@ var held = strings.Replace(answerSDP, "a=sendrecv", "a=recvonly", 1)
 // with held on a 200; while re is 0, it passes the reply on to later
 // instead. A BYE gets 200, or the status in bye, and an UPDATE 200. A
 // reply keeps the request's Session-Expires. It passes all it gets on to
-// got. As a caller, it sends its INVITE from c.
+// got, except a response to another call than those of its requests. As a
+// caller, it sends its INVITE from c.
 type ua struct {
 	c     *net.UDPConn
 	addr  string
@@ -131,6 +133,7 @@ type ua struct {
 	reSDP atomic.Pointer[string] // the SDP of a 2xx to a re-INVITE; if nil, sdp in recvonly, or held
 	bye   atomic.Int32
 	later chan func(status int)
+	calls sync.Map // the Call-IDs of the requests it sent with send or got
 }
 
 func newUA(t *testing.T, tag, sdp string) *ua {
@@ -153,6 +156,13 @@ func newUAOn(t *testing.T, ip net.IP, tag, sdp string) *ua {
 			n, from, err := c.ReadFromUDP(buf)
 			if err != nil {
 				return
+			}
+			m, err := sipmsg.Parse(buf[:n])
+			if m.IsRequest {
+				u.calls.Store(m.CallID, true)
+			}
+			if _, ok := u.calls.Load(m.CallID); err == nil && !ok {
+				continue
 			}
 			select {
 			case u.got <- bytes.Clone(buf[:n]):
@@ -244,7 +254,7 @@ func (k *g2) dial(id, sdp string, u *ua) *call {
 	if err != nil {
 		k.t.Fatal(err)
 	}
-	k.t.Cleanup(func() { _ = s.Close() })
+	k.requests = append(k.requests, s)
 	raw, m := k.requestFrom(s, "INVITE "+id, func(me string) string { return inviteRequest(me, id, "callee@"+u.addr, sdp) })
 	rr := recordRoute.FindSubmatch(raw)
 	if m.Status != 200 || rr == nil {

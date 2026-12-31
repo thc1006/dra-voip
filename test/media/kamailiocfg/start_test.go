@@ -83,12 +83,12 @@ type g2 struct {
 	untilEarly bool
 	// sent, when set, runs once request has sent its request.
 	sent func()
-	// requests holds the sockets of request.
+	// requests holds the sockets of request and dial.
 	requests []*net.UDPConn
 }
 
-// closeRequests closes the sockets of request. It runs once Kamailio is
-// gone: until then it may resend a response to their ports.
+// closeRequests closes the sockets of request and dial. It runs once
+// Kamailio is gone: until then it may resend a response to their ports.
 func (k *g2) closeRequests() {
 	for _, c := range k.requests {
 		_ = c.Close()

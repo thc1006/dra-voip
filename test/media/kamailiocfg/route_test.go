@@ -129,59 +129,80 @@ func (k *g2) requestFrom(c *net.UDPConn, what string, build func(me string) stri
 }
 
 // A final response to another call that reaches the port, such as a 503
-// that Kamailio resends to the closed socket of an earlier request, is
-// skipped.
+// that Kamailio resends to a socket closed before, is skipped.
 func TestRequestFromOtherCall(t *testing.T) {
-	kam, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = kam.Close() })
-	go func() {
-		buf := make([]byte, 65535)
-		_, from, err := kam.ReadFromUDP(buf)
-		if err != nil {
-			return
-		}
-		for _, r := range []string{"503 Not Ready\r\nCall-ID: other", "486 Busy Here\r\nCall-ID: own"} {
-			_, _ = kam.WriteToUDP([]byte("SIP/2.0 "+r+"\r\nFrom: <sip:caller@127.0.0.1>;tag=f\r\n"+
-				"To: <sip:callee>;tag=c\r\nCSeq: 1 INVITE\r\nContent-Length: 0\r\n\r\n"), from)
-		}
-	}()
-	k := &g2{t: t, sip: kam.LocalAddr().(*net.UDPAddr).AddrPort()}
-	t.Cleanup(k.closeRequests)
+	k, _ := fakeKamailio(t, "503 Not Ready\r\nCall-ID: other", "486 Busy Here\r\nCall-ID: own")
 	if raw, m := k.invite("own", "callee"); m.Status != 486 {
 		t.Errorf("the caller got\n%s\nwant 486 of call own", raw)
 	}
 }
 
-// Kamailio resends a final response that got no ACK, so a request's port
-// goes to no other socket while Kamailio runs.
-func TestRequestHoldsPort(t *testing.T) {
+// A UA skips it too.
+func TestUAFromOtherCall(t *testing.T) {
+	k, _ := fakeKamailio(t, "488 Outside Profile\r\nCall-ID: other", "486 Busy Here\r\nCall-ID: own")
+	u := newUA(t, "", "")
+	u.send(k, inviteRequest(u.addr, "own", "callee", offer))
+	if raw := u.next(t, "SIP/2.0"); !bytes.HasPrefix(raw, []byte("SIP/2.0 486 ")) {
+		t.Errorf("the UA got\n%s\nwant 486 of call own", raw)
+	}
+}
+
+// fakeKamailio is a g2 that answers each INVITE with replies, each a status
+// line's end and a Call-ID. The addresses the INVITEs came from go to the
+// channel.
+func fakeKamailio(t *testing.T, replies ...string) (*g2, chan *net.UDPAddr) {
+	t.Helper()
 	kam, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = kam.Close() })
-	from := make(chan *net.UDPAddr, 1)
+	callers := make(chan *net.UDPAddr, 1)
 	go func() {
 		buf := make([]byte, 65535)
-		_, addr, err := kam.ReadFromUDP(buf)
-		if err != nil {
-			return
+		for {
+			n, from, err := kam.ReadFromUDP(buf)
+			if err != nil {
+				return
+			}
+			if !bytes.HasPrefix(buf[:n], []byte("INVITE ")) {
+				continue
+			}
+			select {
+			case callers <- from:
+			default:
+			}
+			for _, r := range replies {
+				_, _ = kam.WriteToUDP([]byte("SIP/2.0 "+r+"\r\nRecord-Route: <sip:127.0.0.1;lr>\r\n"+
+					"From: <sip:caller@127.0.0.1>;tag=f\r\nTo: <sip:callee>;tag=c\r\nCSeq: 1 INVITE\r\nContent-Length: 0\r\n\r\n"), from)
+			}
 		}
-		from <- addr
-		_, _ = kam.WriteToUDP([]byte("SIP/2.0 488 Outside Profile\r\nCall-ID: own\r\nFrom: <sip:caller@127.0.0.1>;tag=f\r\n"+
-			"To: <sip:callee>;tag=c\r\nCSeq: 1 INVITE\r\nContent-Length: 0\r\n\r\n"), addr)
 	}()
 	k := &g2{t: t, sip: kam.LocalAddr().(*net.UDPAddr).AddrPort()}
 	t.Cleanup(k.closeRequests)
-	k.invite("own", "callee")
-	addr := <-from
-	if c, err := net.ListenUDP("udp4", addr); !errors.Is(err, syscall.EADDRINUSE) {
-		t.Errorf("binding %v after its request: %v, want EADDRINUSE", addr, err)
-		if err == nil {
-			_ = c.Close()
+	return k, callers
+}
+
+// Kamailio resends a final response that got no ACK, so the port of a
+// request or a dial goes to no other socket while Kamailio runs.
+func TestRequestHoldsPort(t *testing.T) {
+	k, callers := fakeKamailio(t, "200 OK\r\nCall-ID: own")
+	u := newUA(t, "", "")
+	for name, call := range map[string]func(){
+		"request": func() { k.invite("own", "callee") },
+		"dial":    func() { k.dial("own", offer, u) },
+	} {
+		// What is closed at the end of the test that calls is closed here.
+		t.Run(name, func(t *testing.T) {
+			k.t = t
+			call()
+		})
+		addr := <-callers
+		if c, err := net.ListenUDP("udp4", addr); !errors.Is(err, syscall.EADDRINUSE) {
+			t.Errorf("%s: binding %v after it: %v, want EADDRINUSE", name, addr, err)
+			if err == nil {
+				_ = c.Close()
+			}
 		}
 	}
 }
