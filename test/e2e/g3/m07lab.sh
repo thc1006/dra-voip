@@ -199,8 +199,8 @@ if [[ -z $M07_CALL ]]; then
   call=$!
   # The second call is placed again, for up to 50 s, until its relay is not
   # the first's, and has its To tag once answered.
-  # shellcheck disable=SC2016 # wait_for evaluates it
-  wait_for 240 'jq -e .toTag "$out/call/lab/second-call.json" && relay_media voip-ns1 relay-1 && relay_media voip-ns2 relay-2'
+  # shellcheck disable=SC2016 # call_media evaluates it
+  call_media "$call" 'jq -e .toTag "$out/call/lab/second-call.json" && relay_media voip-ns1 relay-1 && relay_media voip-ns2 relay-2'
 fi
 
 log "the restart of Kamailio, $variant"

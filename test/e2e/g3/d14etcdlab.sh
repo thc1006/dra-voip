@@ -97,7 +97,7 @@ claim "$ns" relay-1 >"$out/relay-1-claim.json"
 wait_for 120 'candidate "$(jq -er .metadata.uid "$out/relay-1-claim.json")"'
 call_reverted=$out/revert.json g2_call call "${D14_CALL:-420s}" &
 call=$!
-wait_for 180 'relay_media "$ns" relay-1'
+call_media "$call" 'relay_media "$ns" relay-1'
 keep relay-1
 eo >"$out/eo-granted.json"
 node_log worker-a --all-containers >"$out/node-granted.log"

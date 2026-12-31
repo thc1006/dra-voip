@@ -124,7 +124,7 @@ else
   step "the call through relay-1"
   g2_call call 120s &
   call=$!
-  wait_for 90 'relay_media voip-ns1 relay-1'
+  call_media "$call" 'relay_media voip-ns1 relay-1'
   maintain
 fi
 

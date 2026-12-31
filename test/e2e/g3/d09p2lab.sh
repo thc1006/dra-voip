@@ -70,7 +70,7 @@ for ip in "$a" "$b"; do
 done
 g2_call call-a 240s &
 call=$!
-wait_for 120 'relay_media voip-ns1 relay-a'
+call_media "$call" 'relay_media voip-ns1 relay-a'
 identity before
 
 log "the rollout"

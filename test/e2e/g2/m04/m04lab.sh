@@ -386,7 +386,7 @@ log "the samplers and call A"
 samplers+=("$!")
 (while :; do sample >>"$out/samples.jsonl" || true; sleep 0.5; done) 9>&- &
 samplers+=("$!")
-on "$a" "for _ in \$(seq 400); do echo \"\$(date +%s%N) \$(sudo nft list counter inet dravoip media-$block1 | grep -o 'packets [0-9]*')\"; sleep 1; done" \
+on "$a" "for _ in \$(seq 1400); do echo \"\$(date +%s%N) \$(sudo nft list counter inet dravoip media-$block1 | grep -o 'packets [0-9]*')\"; sleep 1; done" \
   >"$out/counts.txt" 9>&- &
 samplers+=("$!")
 # Call A's g2_call and g0run get a process group of their own, which
@@ -395,7 +395,7 @@ set -m
 g2_call call-a "${a_seconds}s" "${call[@]}" </dev/null &
 call_a=$!
 set +m
-wait_for 180 'carried voip-ns1 relay-1' || { log "relay-1 carried no media of call A"; exit 1; }
+call_media "$call_a" 'carried voip-ns1 relay-1' || { log "relay-1 carried no media of call A"; exit 1; }
 trecord=$record
 if [[ -n $workerb ]]; then
   log "relay-2"

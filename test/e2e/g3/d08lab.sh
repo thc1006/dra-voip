@@ -204,7 +204,7 @@ nodes_watch "$(k get -n dra-voip-system "$old" -o jsonpath='{.spec.containers[0]
 g2_call call-a "$length" -case crosstalk -variant different-relay -purpose check -oracle "$approved_oracle" &
 call=$!
 # The second call is placed again until it goes through the other relay.
-wait_for 240 'relay_media voip-ns1 relay-a && relay_media voip-ns1 relay-c' || fail "the media of both sides did not reach both relays"
+call_media "$call" 'relay_media voip-ns1 relay-a && relay_media voip-ns1 relay-c' || fail "the media of both sides did not reach both relays"
 identities before
 mark identity-before
 cluster before

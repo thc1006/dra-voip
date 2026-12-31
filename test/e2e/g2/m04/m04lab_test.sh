@@ -138,6 +138,7 @@ g2_blocks() { echo blocks >>"$T/seq"; }
 g2_relay() { echo "\$2" >>"$T/seq"; echo "\$candidate_s" >"$T/candidate_s"; echo "\$*" >>"$T/relays"; declare -gA uids; uids[\$2]=uid-\$2; [[ ! -e $T/no-\$2 ]]; }
 drained() { [[ ! -e $T/no-drain ]] || exit 75; log "remote jobs drained"; }
 wait_for() { until [[ -s $T/g0run.pid ]]; do sleep 0.1; done; log "not within \$1 s: \$2"; return 1; }
+call_media() { wait_for 1080 "\$2"; }
 SH
 # shellcheck disable=SC2016 # the fake's own expansion
 printf '#!/bin/sh\n[ "$1" != plan ] || { echo "{\\"records\\": [{\\"blocks\\": [{\\"name\\": \\"b2\\"}]}]}"; exit 0; }\necho INVALID\nexit 1\n' >"$T/stage/bin/m04"

@@ -16,7 +16,7 @@
 
 # lib_test.sh checks lib.sh's log, node_restart against a fake kubectl,
 # state_db, sipp_load and media_flags against a fake ssh, g2cfg_sha256, take_block,
-# g2_call's exit status, and clock_probes with a probe that TERM does not
+# g2_call's exit status, call_media, and clock_probes with a probe that TERM does not
 # stop, with a fake of uutils' timeout, with a probe that ends early and in
 # a stopped run.
 
@@ -283,6 +283,21 @@ echo '{"runID": "m1"}' >"$T/state/builds/b1/needs-revert"
 stage=$T/stage bash -c 'set -o errexit; LAB_STATE=$T/state out=$T/out; . "$1"; g2_call call-x 1s' _ "$root/hack/lab/lib.sh" 2>/dev/null &&
   fail "g2_call returned 0 when a read failed"
 [[ $(cat "$T/out/call-x.exit" 2>/dev/null) == 3 ]] || fail "g2_call kept no exit status 3 of g0run"
+
+# media LOOKS PID prints call_media's status and its looks for a call as PID
+# whose media the look after LOOKS shows. The looks are 40 s apart.
+media() (
+  rc=0 looks=0
+  sleep() { SECONDS=$((SECONDS + 20 * $1)); }
+  call_media "$2" "((++looks > $1))" 2>/dev/null || rc=$?
+  echo "$rc $looks"
+)
+[[ $(media 25 $$) == "0 26" ]] || fail "call_media did not find media 1000 s after the call's start"
+[[ $(media 99 $$) == "1 28" ]] || fail "call_media did not stop after 1080 s"
+true &
+wait $!
+[[ $(media 1 $!) == "0 2" ]] || fail "call_media missed the media of a call that has ended"
+[[ $(media 99 $!) == "1 2" ]] || fail "call_media waited for a call that ended without media"
 
 # The probes ignore TERM, and the measurement ends once all five do.
 cat >"$T/stage/bin/probe" <<'SH'
