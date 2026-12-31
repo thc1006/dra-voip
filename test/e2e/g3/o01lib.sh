@@ -186,8 +186,8 @@ left() {
     all(.[]; last.event | .type == "DELETED" or all(.object.spec.devices[]?; .name != $b))' "$out/resourceslices-watch.jsonl"
 }
 
-# retire follows "Retiring a block" for words[block]: new_plan writes the
-# plan with one more block to words[plan] and prints that block, and
+# retire follows "Retiring a block" for words[block]: new_plan has the plan
+# with one more block written to words[plan] and prints that block, and
 # load_counters loads OUT_DIR/guide/counters.nft on the node.
 retire() {
   local b

@@ -86,6 +86,33 @@ func TestO01Guide(t *testing.T) {
 	}
 }
 
+// A retire run is void without the planner's plan of the new block.
+func TestO01RetirePlan(t *testing.T) {
+	run := func(plan ...string) string {
+		var b strings.Builder
+		for _, c := range append(append([]string{
+			"kubectl delete pod -n voip-ns1 relay-1",
+			"dra-voip-plan retire -record rec-a -block b1",
+			"kubectl get endpointownership <record> -o json | jq .spec",
+			"kubectl get resourceslices --field-selector spec.nodeName=worker-a",
+			"dra-voip-plan retire -record rec-a -block b1",
+		}, plan...),
+			"dra-voip-plan add-block -plan plan.json -record rec-a",
+			"kubectl get endpointownership <record> -o json | nftrules -node worker-a",
+			"kubectl get resourceslices --field-selector spec.nodeName=worker-a",
+		) {
+			b.WriteString(commandLine(c, 0))
+		}
+		return b.String()
+	}
+	if got := judgeGuide(t, "retire", run("dra-voip-plan plan -inventory inventory.json -o plan.json"), ""); got != "holds" {
+		t.Errorf("a retire run with the plan: o01-guide is %s, want holds", got)
+	}
+	if got := judgeGuide(t, "retire", run(), ""); got != "void" {
+		t.Errorf("a retire run without dra-voip-plan plan: o01-guide is %s, want void", got)
+	}
+}
+
 // Each step of the guide has to have its record, in the guide's order.
 func TestO01Steps(t *testing.T) {
 	for variant, steps := range guideSteps {

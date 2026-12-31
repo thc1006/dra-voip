@@ -76,7 +76,15 @@ load_counters() { on "$a" 'sudo nft -f -' <"$out/guide/counters.nft"; }
 new_plan() {
   # errexit is off inside $( ).
   k get endpointownerships -o json >"$out/records.json" || return
-  m04 plan "$out/records.json" "${words[record]}" | jq '.records[0].blocks[-1].retired = false' >"${words[plan]}" || return
+  # The inventory has the record's blocks and one more, with m04's numbers.
+  m04 plan "$out/records.json" "${words[record]}" |
+    jq --slurpfile base "$root/internal/plan/testdata/base-lab.json" --slurpfile records "$out/records.json" '
+      .records[0].blocks[-1].retired = false | .records[0] as $r | $base[0] | .blocks = [$r.blocks[] |
+        {nodeName: $r.nodeName, schemaVersion: "dra-voip-block-v2", realm: $r.realm, localIP: $r.localIP,
+          ipFamily: $r.ipFamily, retired: false} + del(.name)] | .retiredStatus = ([$records[0].items[] |
+        select(.metadata.name == $r.name) | .status.retiredBlocks[]? | {(.name): .clean}] | add // {})
+      ' >"${words[inventory]}" || return
+  guide 'dra-voip-plan plan -inventory <inventory> -o <plan>' >&2 || return
   jq -r '.records[0].blocks[-1].name' "${words[plan]}"
 }
 quarantined() {
@@ -100,7 +108,7 @@ words=([node]=$node [source]=kamailio [record]=$(k get endpointownerships -o jso
   jq -er --arg n "$node" '.items[] | select(.spec.owners[-1].nodeName == $n) | .metadata.name'))
 if [[ $variant == retire ]]; then
   words+=([block]=$(claim voip-ns1 relay-1 | jq -er '.status.allocation.devices.results[0].device')
-    [plan]=$out/plan.json [namespace]=voip-ns1 [pod]=relay-1)
+    [inventory]=$out/inventory.json [plan]=$out/plan.json [namespace]=voip-ns1 [pod]=relay-1)
   echo "${words[block]}" >"$out/block"
   watch resourceslices --field-selector "spec.nodeName=$node"
   step "the forced stop of relay-1"
