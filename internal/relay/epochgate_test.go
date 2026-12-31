@@ -642,6 +642,51 @@ func TestEpochGateAnswersAtEnd(t *testing.T) {
 	}
 }
 
+// Each record of a call that cannot be written ends the gate.
+func TestEpochGateRecordFails(t *testing.T) {
+	del := withKey(withKey(testOffer, "command", "delete"), "dra-request-id", "r2")
+	query := withKey(withKey(testOffer, "command", "query"), "dra-request-id", "r3")
+	const ok, warned = "d6:result2:oke", "d6:result2:ok7:warning12:no such calle"
+	for _, c := range []struct {
+		name       string
+		offer, del string // RTPengine's replies
+		reqs       []dict
+		late       bool // the timer took the delete at its deadline
+		drain      bool
+		records    int
+	}{
+		{"own delete accepted", overReply, ok, []dict{testOffer, query}, false, false, 7},
+		{"own delete with a warning", overReply, warned, []dict{testOffer, query}, false, false, 8},
+		{"delete not sent in time", ok, ok, []dict{testOffer, del}, true, false, 7},
+		{"call dropped", ok, ok, []dict{testOffer}, false, true, 3},
+	} {
+		for n := 1; n <= c.records+1; n++ {
+			gateSide, backend := net.Pipe()
+			commandBackend(t, backend, map[string]string{"offer": c.offer, "delete": c.del, "query": unknownCall, "list": emptyList})
+			eg := testEpochGate(t, gateSide)
+			j := &failingJournal{Journal: eg.journal.(*journal.Journal), failAppend: n}
+			eg.journal = j
+			var err error
+			for _, d := range c.reqs {
+				req := &ngRequest{v: d, send: func(any) {}}
+				if c.late && value(d, "command") == "delete" {
+					req.take()
+				}
+				if err = eg.handle(req); err != nil {
+					break
+				}
+			}
+			if c.drain && err == nil {
+				eg.closeAdmission()
+				_, _, _, err = eg.drained(129)
+			}
+			if fails := n <= c.records; errors.Is(err, syscall.ENOSPC) != fails || (j.failAppend <= 0) != fails {
+				t.Errorf("%s: record %d of %d not written: error %v", c.name, n, c.records, err)
+			}
+		}
+	}
+}
+
 // When RTPengine exits and another process listens on its port, the gate
 // does not connect again: the first offer after the exit fails on the old
 // connection, and the new listener gets no connection.
@@ -1326,7 +1371,7 @@ func TestEpochGateGone(t *testing.T) {
 	g, k := udp(t), udp(t)
 	gateSide, backend := net.Pipe()
 	commandBackend(t, backend, map[string]string{"offer": "d6:result2:oke", "delete": "d6:result2:oke",
-		"query": "d6:result5:error12:error-reason15:Unknown call-ide"})
+		"query": unknownCall})
 	eg := testEpochGate(t, gateSide)
 	path := filepath.Join(t.TempDir(), "journal")
 	j, err := journal.Create(path, 1<<20)
@@ -1345,8 +1390,12 @@ func TestEpochGateGone(t *testing.T) {
 		withKey(query, "dra-request-id", "r4"),
 		withKey(query, "dra-request-id", "r5"),
 	} {
-		if reply := ask(t, k, g, string(encodeNG("k1", req))); !strings.HasPrefix(reply, "k1 d6:result") {
-			t.Fatalf("request %d: reply %q", i+1, reply)
+		want := "k1 d6:result2:oke"
+		if value(req, "command") == "query" {
+			want = "k1 " + unknownCall
+		}
+		if reply := ask(t, k, g, string(encodeNG("k1", req))); reply != want {
+			t.Fatalf("request %d: reply %q, want %q", i+1, reply, want)
 		}
 	}
 	rs, err := journal.Records(path)
