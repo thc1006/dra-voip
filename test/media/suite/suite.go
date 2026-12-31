@@ -136,12 +136,18 @@ func Only(items []baseline.Item, list string) ([]baseline.Item, error) {
 	return out, nil
 }
 
-// Load reads dir's suite.json.
+// Load reads dir's suite.json. A netem that no run can measure under is an
+// error.
 func Load(dir string) (Suite, error) {
 	var s Suite
 	b, err := os.ReadFile(filepath.Join(dir, File))
 	if err == nil {
 		err = json.Unmarshal(b, &s)
+	}
+	if err == nil && s.Netem != nil {
+		if err = s.Netem.Check(); err != nil {
+			err = fmt.Errorf("%s: %w", File, err)
+		}
 	}
 	return s, err
 }

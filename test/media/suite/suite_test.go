@@ -23,6 +23,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/thc1006/dra-voip/test/media/baseline"
@@ -108,6 +109,23 @@ func TestSaveLoad(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, File+".tmp")); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("Save left %s.tmp: %v", File, err)
+	}
+}
+
+func TestLoadNetem(t *testing.T) {
+	for _, tc := range []struct{ netem, why string }{
+		{`{"delayMs":150,"jitterMs":70}`, ""},
+		{`{"delayMs":100,"jitterMs":140}`, "suite.json: netem jitter 140 ms is over the delay 100 ms"},
+		{`{}`, "suite.json: netem delay 0 ms"},
+	} {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, File), []byte(`{"suiteID":"s1","netem":`+tc.netem+`}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		_, err := Load(dir)
+		if (err == nil) != (tc.why == "") || err != nil && !strings.HasPrefix(err.Error(), tc.why) {
+			t.Errorf("Load with netem %s = %v, want %q", tc.netem, err, tc.why)
+		}
 	}
 }
 
