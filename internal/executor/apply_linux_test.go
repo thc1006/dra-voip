@@ -517,6 +517,26 @@ func TestApplyKeepsCounters(t *testing.T) {
 	}
 }
 
+// A counter that cannot be read is not taken for a missing one, which
+// Apply would create at 0.
+func TestApplyCountersUnread(t *testing.T) {
+	k := "7:claim-1:" + epoch
+	for _, c := range [][2]string{{"admb", "7"}, {"adme", "7"}, {"evt", k + ":b"}, {"evt", k + ":r"}, {"evo", k}} {
+		e, ctl, api := applier(t)
+		api.set.Spec.Candidate = true
+		ctl.tables["admb"]["7"], ctl.tables["adme"]["7"] = "5", "4"
+		evidence(ctl, k, 3)
+		errRead := errors.New("ctl: i/o timeout")
+		failOn(ctl, "htable.get "+c[0]+" "+c[1], errRead)
+		if err := e.Apply(t.Context(), 7); !errors.Is(err, errRead) {
+			t.Errorf("%s %s not read: %v, want %v", c[0], c[1], err, errRead)
+		}
+		if w := ctl.writes(); !slices.Equal(w, []string{enable7}) {
+			t.Errorf("%s %s not read: writes %q, want the member enabled alone", c[0], c[1], w)
+		}
+	}
+}
+
 func TestApplyCountersFail(t *testing.T) {
 	e, ctl, api := applier(t)
 	api.set.Spec.Candidate, api.epochs[0].Status.Kamailio.Registered = true, true
@@ -550,6 +570,13 @@ func TestApplyListOnlyReadBack(t *testing.T) {
 	if got := ctl.tables["cand"]["sets"]; got != "8" {
 		t.Errorf("cand sets %q after set 7 failed and set 8 applied, want 8", got)
 	}
+	// Set 8 stays in the list when set 7 is written.
+	if err := e.Apply(t.Context(), 7); err != nil {
+		t.Fatal(err)
+	}
+	if got := ctl.tables["cand"]["sets"]; got != "7:8" {
+		t.Errorf("cand sets %q after set 7 applied too, want 7:8", got)
+	}
 }
 
 func TestApplyCandidateNotRegistrable(t *testing.T) {
@@ -563,6 +590,7 @@ func TestApplyCandidateNotRegistrable(t *testing.T) {
 		{"another epoch", func(a *fakeAPI) { a.epochs[0].Spec.Epoch = "f" + epoch[1:] }},
 		{"two RelayEpochs", func(a *fakeAPI) { a.epochs = append(a.epochs, a.epochs[0]) }},
 		{"another node's block", func(a *fakeAPI) { a.epochs[0].Spec.Node = "worker-b" }},
+		{"another set's block", func(a *fakeAPI) { a.epochs[0].Spec.Block, a.epochs[0].Spec.SetID = "ep-8", 8 }},
 		{"list of the records fails", func(a *fakeAPI) { a.eosErr = errors.New("etcdserver: request timed out") }},
 		{"no record of the block", func(a *fakeAPI) { a.eos = nil }},
 		{"list fails", func(a *fakeAPI) { a.listErr = errors.New("etcdserver: request timed out") }},
