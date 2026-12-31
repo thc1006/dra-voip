@@ -71,7 +71,7 @@ restart() {
 
 echo "$variant" >"$out/variant"
 : >"$out/marks.tsv"
-up
+up 1
 step "the blocks"
 blocks
 step "the relays"
