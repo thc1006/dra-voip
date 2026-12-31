@@ -137,8 +137,9 @@ func hitFirst(o g1.Observation, records []journal.Record, cut error, call string
 
 // answeredFirst says why the fault did not hit the first offer of call, or
 // may not have: R answered that offer, ok or not, and then a later one is
-// Unknown, or records, whole if cut is nil, are cut. Else it returns "". The
-// journal has the order; its records have no time.
+// Unknown, or records, whole if cut is nil, are cut before the journal's end
+// and have no Unknown of the first. Else it returns "". The journal has the
+// order; its records have no time.
 func answeredFirst(records []journal.Record, cut error, call string) string {
 	first := firstOfferID(records, call)
 	i := slices.IndexFunc(records, func(r journal.Record) bool {

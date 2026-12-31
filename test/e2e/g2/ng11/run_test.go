@@ -247,14 +247,17 @@ func TestJudgeBlock(t *testing.T) {
 }
 
 // A BlockQuarantine of R's block fails the run. One of another block, or of
-// another node's, does not. Without R's epoch-ready r-block names the block,
-// if its line ends.
+// another node's, does not. r-claim.json has R's node when relay-pod.json is
+// lost or of another Pod. Without R's epoch-ready r-claim.json names the
+// block, or r-block if its line ends.
 func TestJudgeQuarantined(t *testing.T) {
-	for _, tc := range []struct{ kind, node, block, rBlock, want string }{
-		{"List", "", "ep-1", "", "fail holds"}, {"", "", "ep-1", "", "fail void"}, {"List", "", "ep-2", "", "holds holds"},
-		{"List", "other", "ep-1", "", "holds holds"},
-		{"List", "", "ep-1", "ep-1\n", "fail holds"}, {"List", "", "ep-1", "ep-1", "void holds"}, {"List", "", "ep-2", "ep-1\n", "void holds"},
-		{"List", "", "", "\n", "void holds"},
+	for _, tc := range []struct{ kind, node, block, rBlock, pod, want string }{
+		{"List", "", "ep-1", "", "", "fail holds"}, {"", "", "ep-1", "", "", "fail void"}, {"List", "", "ep-2", "", "", "holds holds"},
+		{"List", "other", "ep-1", "", "", "holds holds"},
+		{"List", "", "ep-1", "ep-1\n", "", "fail holds"}, {"List", "", "ep-1", "ep-1", "", "void holds"}, {"List", "", "ep-2", "ep-1\n", "", "void holds"},
+		{"List", "", "", "\n", "", "void holds"},
+		{"List", "", "ep-1", "", "lost", "fail holds"}, {"List", "", "ep-1", "", "other", "fail holds"}, {"List", "other", "ep-1", "", "other", "holds holds"},
+		{"List", "", "ep-1", "ep-2\n", "lost", "fail holds"},
 	} {
 		dir := runDir(t, -30*time.Second, "3")
 		closeAt(t, dir, 28*time.Second)
@@ -265,6 +268,17 @@ func TestJudgeQuarantined(t *testing.T) {
 		list := fmt.Sprintf(`{"kind": %q, "items": [{"metadata": {"name": "q1"}, "spec": {"node": %q, "block": %q, "reason": "ForcedStop"}}]}`, tc.kind, cmp.Or(tc.node, pod.Spec.NodeName), tc.block)
 		if err := os.WriteFile(filepath.Join(dir, "quarantines.json"), []byte(list), 0o600); err != nil {
 			t.Fatal(err)
+		}
+		if tc.pod != "" {
+			claim := fmt.Sprintf(`{"metadata": {"uid": %q}, "status": {"allocation": {"devices": {"results": [{"pool": %q, "device": "ep-1"}]}}}}`, m10Claim, pod.Spec.NodeName)
+			file := filepath.Join(dir, "relay-pod.json")
+			err := os.Remove(file)
+			if tc.pod != "lost" {
+				err = os.WriteFile(file, fmt.Appendf(nil, `{"spec": {"nodeName": %q}}`, tc.pod), 0o600)
+			}
+			if err := cmp.Or(err, os.WriteFile(filepath.Join(dir, "r-claim.json"), []byte(claim), 0o600)); err != nil {
+				t.Fatal(err)
+			}
 		}
 		if tc.rBlock != "" {
 			// The log has an early Cleaning of ep-1, but not whose it was.
@@ -281,7 +295,7 @@ func TestJudgeQuarantined(t *testing.T) {
 			t.Fatal(err)
 		}
 		if got := fmt.Sprintf("%s %s", obs[3].Result, obs[5].Result); obs[3].Kind != "ng11-block" || obs[5].Kind != "ng11-quarantines" || got != tc.want {
-			t.Errorf("%s, r-block %q: %s and %s: %s %q, want %s", list, tc.rBlock, obs[3].Kind, obs[5].Kind, got, obs[3].Reasons, tc.want)
+			t.Errorf("%s, r-block %q, Pod %q: %s and %s: %s %q, want %s", list, tc.rBlock, tc.pod, obs[3].Kind, obs[5].Kind, got, obs[3].Reasons, tc.want)
 		}
 	}
 }
