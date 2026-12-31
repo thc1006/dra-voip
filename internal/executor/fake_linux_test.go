@@ -163,7 +163,7 @@ func (f *fakeCtl) Call(_ context.Context, method string, params ...any) ([]binrp
 			{Kind: binrpc.Int, Name: "size", Int: int32(len(items))}, {Kind: binrpc.Struct, Name: "slot", Members: items}}}}, nil
 	case "dlg.list":
 		return nil, nil
-	case "tm.cancel", "dlg.end_dlg":
+	case "tm.cancel", "dlg.end_dlg", "permissions.addressReload":
 		return nil, nil
 	case "pv.shvSet":
 		if !f.lose {
@@ -277,8 +277,8 @@ func (f *fakeCtl) writes() []string {
 // fakeAPI holds the ControlTerm, the SetAuthorities by name, the
 // RelayEpochs and the EndpointOwnerships of the tests, counts the gets of
 // the ControlTerm and the lists of SetAuthorities and of RelayEpochs, and
-// keeps the reasons and messages of the Warning Events and the reasons of
-// the Normal ones; set is set-7, warnErr fails each Warning Event, and
+// keeps the reasons and messages of the Warning Events and, in notes and
+// noted, of the Normal ones; set is set-7, warnErr fails each Warning Event, and
 // epochErr each UpdateStatus of a RelayEpoch.
 type fakeAPI struct {
 	term     v1alpha1.ControlTerm
@@ -298,12 +298,14 @@ type fakeAPI struct {
 	messages []string
 	warnErr  error
 	notes    []string
+	noted    []string
 	epochErr error
 	ackErr   error // of a status write of sets
 }
 
-func (f *fakeAPI) note(_ context.Context, reason, _ string) error {
+func (f *fakeAPI) note(_ context.Context, reason, message string) error {
 	f.notes = append(f.notes, reason)
+	f.noted = append(f.noted, message)
 	return nil
 }
 
