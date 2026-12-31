@@ -437,7 +437,8 @@ func (k *caseRun) stale(node string, rl Relay) Observation {
 	kind.WaitFor(300*time.Second, func() bool { return k.seen(node, "unprepare-result", string(rl.Claim.UID), false) })
 	k.snapshot("3-released")
 	hits := k.faultHits(node, "unprepare/revoke-write", "error")
-	return StaleHolder(k.logs()[node], block, string(rl.Claim.UID), string(taker.Claim.UID), hits)
+	return StaleHolder(judged(k, "stale", Stale{Record: k.logs()[node], Block: block,
+		Old: string(rl.Claim.UID), Taker: string(taker.Claim.UID), Hits: hits}))
 }
 
 // seen reads the record on node without saving it, for an event of kind

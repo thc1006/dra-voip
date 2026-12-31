@@ -25,6 +25,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
@@ -129,29 +130,58 @@ func TestRejudgeD07(t *testing.T) {
 		{"corrupt, a block Available, relay-1 not read", Recovered{recovery, freed, &a, &unseen}, []runjson.JudgmentResult{"holds", "holds", "holds", "void", "fail"}},
 		{"removed", Recovered{Recovery: recovery, Exit: transfer}, []runjson.JudgmentResult{"holds", "holds", "holds"}},
 	} {
-		dir, r := t.TempDir(), VariantRun{Observations: tc.in.Judge()}
-		b, err := EncodeJudged(tc.in)
-		if err := errors.Join(err, r.Save(dir, "judged-d07", "timeline", "judged/d07.json", b)); err != nil {
-			t.Fatal(err)
-		}
+		obs := tc.in.Judge()
 		var got []runjson.JudgmentResult
-		for _, o := range r.Observations {
+		for _, o := range obs {
 			got = append(got, o.Result)
 		}
 		if !slices.Equal(got, tc.want) {
 			t.Errorf("%s: judged %v, want %v", tc.name, got, tc.want)
 		}
-		r.Judge()
-		if b, err = json.Marshal(r); err != nil {
-			t.Fatal(err)
+		judgesSame(t, tc.name, "judged/d07.json", tc.in, obs)
+	}
+}
+
+// TestRejudgeStale judges force-delete-window from its saved input alone.
+func TestRejudgeStale(t *testing.T) {
+	kept := Stale{Block: blockA, Old: "c1", Taker: "c3", Hits: 2, Record: []events.Event{
+		{Seq: 1, Kind: "prepare-result", Data: []byte(`{"claim":"c3","error":"BlockHeld: it is held by claim c1"}`)},
+		{Seq: 2, Kind: "unprepare-result", Data: []byte(`{"claim":"c1"}`)}}}
+	freed, unfired := kept, kept
+	freed.Record = []events.Event{blockState(1, blockA, "Available")}
+	unfired.Hits = 0
+	for _, tc := range []struct {
+		name string
+		in   Stale
+		want runjson.JudgmentResult
+	}{{"kept", kept, "holds"}, {"freed", freed, "fail"}, {"no fault", unfired, "void"}} {
+		o := StaleHolder(tc.in)
+		if o.Result != tc.want {
+			t.Errorf("%s: judged %s %q, want %s", tc.name, o.Result, o.Reasons, tc.want)
 		}
-		if err := os.WriteFile(filepath.Join(dir, "run.json"), b, 0o644); err != nil {
-			t.Fatal(err)
-		}
-		var out strings.Builder
-		if same, err := Rejudge(&out, dir); err != nil || !same {
-			t.Errorf("%s: got %v, %v and %q, want the same", tc.name, same, err, out.String())
-		}
+		judgesSame(t, tc.name, "judged/stale.json", tc.in, []Observation{o})
+	}
+}
+
+// judgesSame saves in at path in a run with the observations obs, and wants
+// Rejudge to give them again.
+func judgesSame(t *testing.T, name, path string, in any, obs []Observation) {
+	t.Helper()
+	dir, r := t.TempDir(), VariantRun{Observations: obs}
+	b, err := EncodeJudged(in)
+	if err := errors.Join(err, r.Save(dir, "judged", "timeline", path, b)); err != nil {
+		t.Fatal(err)
+	}
+	r.Judge()
+	if b, err = json.Marshal(r); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "run.json"), b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	if same, err := Rejudge(&out, dir); err != nil || !same {
+		t.Errorf("%s: got %v, %v and %q, want the same", name, same, err, out.String())
 	}
 }
 

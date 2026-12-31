@@ -563,7 +563,7 @@ func TestStaleHolder(t *testing.T) {
 		if c.lost > 0 {
 			c.record = slices.Delete(c.record, c.lost-1, c.lost)
 		}
-		if got := StaleHolder(c.record, blockA, old, taker, 3); got.Result != c.want {
+		if got := StaleHolder(Stale{c.record, blockA, old, taker, 3}); got.Result != c.want {
 			t.Errorf("%s: %s %q, want %s", c.name, got.Result, got.Reasons, c.want)
 		}
 	}
@@ -572,7 +572,7 @@ func TestStaleHolder(t *testing.T) {
 	for i := range unfired {
 		unfired[i].Seq = uint64(i + 1)
 	}
-	if got := StaleHolder(unfired, blockA, old, taker, 0); got.Result != "void" {
+	if got := StaleHolder(Stale{unfired, blockA, old, taker, 0}); got.Result != "void" {
 		t.Errorf("fault never fired: %s %q, want void", got.Result, got.Reasons)
 	}
 }

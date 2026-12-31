@@ -117,7 +117,7 @@ func TestRestartBetween(t *testing.T) {
 	}{
 		{"refused after the restart", SecondLayer(append(freed, record("prepare-result", refused, "block-state", cooled)...), "b0", "c3"), "holds"},
 		{"prepared after the restart, before Available", SecondLayer(append(freed, record("prepare-result", prepared, "block-state", cooled)...), "b0", "c3"), "fail"},
-		{"released, then prepared after the restart", StaleHolder(append(unprepared, record("prepare-result", prepared)...), "b0", "c1", "c3", 1), "holds"},
+		{"released, then prepared after the restart", StaleHolder(Stale{append(unprepared, record("prepare-result", prepared)...), "b0", "c1", "c3", 1}), "holds"},
 		{"published without a taint, then Available after the restart", DelOrder(append(record(append(slices.Clone(early[:22]), "stop", `{}`)...), record(early[22:]...)...), "b0", "c3"), "fail"},
 	} {
 		if tc.got.Result != tc.want {
@@ -171,8 +171,8 @@ func TestKilledProcess(t *testing.T) {
 		{"DelOrder, killed before the block left Available", DelOrder(after(record("publish-resources", noTaint), round()[6:]...), "b0", "c3"), "void"},
 		{"DelOrder, killed again before the block was Available", DelOrder(after(after(nil, round()[12:22]...), round()[24:]...), "b0", "c3"), "void"},
 		{"RejectUntilAvailable, prepared after", RejectUntilAvailable(f), "void"},
-		{"StaleHolder, prepared after", StaleHolder(after(record("prepare-result", refused), "prepare-result", prepared), "b0", "c1", "c3", 1), "void"},
-		{"StaleHolder, prepared before", StaleHolder(after(record("prepare-result", prepared)), "b0", "c1", "c3", 1), "fail"},
+		{"StaleHolder, prepared after", StaleHolder(Stale{after(record("prepare-result", refused), "prepare-result", prepared), "b0", "c1", "c3", 1}), "void"},
+		{"StaleHolder, prepared before", StaleHolder(Stale{after(record("prepare-result", prepared)), "b0", "c1", "c3", 1}), "fail"},
 		{"SecondLayer, prepared after", SecondLayer(after(record("block-state", cleaned, "prepare-result", refused), "prepare-result", prepared), "b0", "c3"), "void"},
 		{"SecondLayer, prepared before", SecondLayer(after(record("block-state", cleaned, "prepare-result", prepared)), "b0", "c3"), "fail"},
 		{"NoInherit, no Unprepare succeeded", NoInherit(r), "void"},
