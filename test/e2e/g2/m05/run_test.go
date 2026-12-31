@@ -125,6 +125,7 @@ func pcapOf(t *testing.T, udps []capture.UDP) []byte {
 
 // The unarmed control is INVALID: the driver of these files stopped early.
 func TestM05Judge(t *testing.T) {
+	t.Parallel()
 	dir := unarmed(t)
 	obs, err := Judge(dir, testBatch)
 	if err != nil {
@@ -435,6 +436,7 @@ func verdictOf(t *testing.T, dir string) (*runjson.Verdict, []string) {
 // bridge capture without the last frame, c1's delete, keeps the same
 // verdict.
 func TestM05JudgeRun(t *testing.T) {
+	t.Parallel()
 	answered := dict("result", "ok")
 	refuse := func(p *passing, id string) {
 		i := slices.IndexFunc(p.records, func(r journal.Record) bool { return r.Kind == journal.Reply && r.ID == id })
@@ -585,6 +587,7 @@ func TestM05JudgeRun(t *testing.T) {
 		}, "FAIL", []string{"m05-drain"}, "BlockQuarantine bq-1 names block b0"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			p := passingRun()
 			tc.change(&p)
 			dir := p.write(t)
@@ -615,6 +618,7 @@ func TestM05JudgeRun(t *testing.T) {
 
 // Only a whole bridge capture shows that Kamailio offered n1 to no relay.
 func TestM05JudgeN1Nowhere(t *testing.T) {
+	t.Parallel()
 	p := passingRun()
 	p.bridge = slices.DeleteFunc(p.bridge, func(u capture.UDP) bool {
 		return u.Dst == testGates["R2"] && strings.Contains(string(u.Payload), "m05n1-a")
@@ -645,6 +649,7 @@ func TestM05JudgeN1Nowhere(t *testing.T) {
 // Kamailio offers n1 to no other relay once it gave up on R, so an answer of
 // R that is late voids the run, but only when Kamailio's log has the time-out.
 func TestM05JudgeN1Unanswered(t *testing.T) {
+	t.Parallel()
 	for _, gaveUp := range []bool{true, false} {
 		p, want, wantKinds := passingRun(), "FAIL", []string{"m05-n1"}
 		i := slices.IndexFunc(p.bridge, func(u capture.UDP) bool {
@@ -716,6 +721,7 @@ var violations = map[string]func(*passing){
 // A call that R did not accept voids the run and what is judged of that
 // call. What other rows see still fails the run.
 func TestM05JudgeNotOnR(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		refused bool
@@ -752,6 +758,7 @@ func TestM05JudgeNotOnR(t *testing.T) {
 // R's gate passed on the offer of c1, c2 or c5, had no answer, and sealed
 // its journal without an end of that call.
 func TestM05JudgeOutcomeUnknown(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"c1", "c2", "c5"} {
 		p := passingRun()
 		notOnR(&p, name, true)
@@ -770,6 +777,7 @@ func TestM05JudgeOutcomeUnknown(t *testing.T) {
 // After Kamailio gave up on R, a request of c1 or c2 that R did not get
 // voids the run. What R did wrong all the same still fails it.
 func TestM05JudgeStall(t *testing.T) {
+	t.Parallel()
 	gaveUp := func(p *passing) {
 		p.kamailio += `ERROR: rtpengine: send_rtpp_command(): timeout waiting reply for command "offer" from RTPEngine <udp:10.77.0.11:16450>` + "\n"
 	}
@@ -863,6 +871,7 @@ func moved(udps []capture.UDP, text string, from, to int) []capture.UDP {
 // A run that left the schedule is void, with what rests on the step it
 // missed. What other rows see still fails it.
 func TestM05JudgeOffSchedule(t *testing.T) {
+	t.Parallel()
 	early := func(p *passing) { p.bridge = moved(p.bridge, "m05c5-a", 26, 9) }
 	answeredC2 := func(p *passing) {
 		p.bridge = moved(p.bridge, "m05c2-a", 45, 39)
@@ -987,6 +996,7 @@ func TestM05JudgeOffSchedule(t *testing.T) {
 
 // What no drain has fails a run whose driver stopped too, 6 or 7 steps in.
 func TestM05JudgeStoppedWrong(t *testing.T) {
+	t.Parallel()
 	replace := func(old, new string) func([]byte) []byte {
 		return func(b []byte) []byte { return bytes.Replace(b, []byte(old), []byte(new), 1) }
 	}
@@ -1016,6 +1026,7 @@ func TestM05JudgeStoppedWrong(t *testing.T) {
 
 // A time counts as missed only when the capture that lacks it is whole.
 func TestM05JudgeTimeNotCaptured(t *testing.T) {
+	t.Parallel()
 	for reason, parts := range map[string][]string{"c2 was not ringing at the cutoff: no 180": {"SIP/2.0 180", "m05c2-a"},
 		"c3 did not land on R": {"5:offer", "m05c3-"}, "c5's BYE is not in the bridge capture": {"BYE", "m05c5-a"}} {
 		p := passingRun()
@@ -1038,6 +1049,7 @@ func TestM05JudgeTimeNotCaptured(t *testing.T) {
 // clock may be off from R's node's by 15 ms either way, and that decides
 // neither this nor what a refusal before the release or none at all shows.
 func TestM05JudgeBridgeClock(t *testing.T) {
+	t.Parallel()
 	released := func(at time.Time) func(*passing) {
 		return func(p *passing) {
 			p.hold = fmt.Sprintf("%d hit gate/request-read\n%d released gate/request-read\n", sec(30).UnixNano(), at.UnixNano())
@@ -1067,6 +1079,7 @@ func TestM05JudgeBridgeClock(t *testing.T) {
 // A call that missed its time voids the run, but not a violation that the
 // run shows.
 func TestM05JudgeMissedTime(t *testing.T) {
+	t.Parallel()
 	noBye := func(p *passing) {
 		p.bridge = slices.DeleteFunc(p.bridge, func(u capture.UDP) bool {
 			return bytes.HasPrefix(u.Payload, []byte("BYE")) && bytes.Contains(u.Payload, []byte("m05c5-a"))
@@ -1119,6 +1132,7 @@ func TestM05JudgeMissedTime(t *testing.T) {
 
 // An epoch in phase Quarantined fails the run, also one that stopped early.
 func TestM05JudgeQuarantinedPhase(t *testing.T) {
+	t.Parallel()
 	for _, file := range []string{"relayepochs-watch.json", "relayepoch.json"} {
 		for _, stopped := range []bool{false, true} {
 			p, phase := passingRun(), `"Ended"`
@@ -1141,6 +1155,7 @@ func TestM05JudgeQuarantinedPhase(t *testing.T) {
 
 // A watch of the RelayEpochs that was cut before R's end is no violation.
 func TestM05JudgeWatchCut(t *testing.T) {
+	t.Parallel()
 	for cleaning, verdict := range map[float64]runjson.VerdictValue{0: "INVALID", 80: "FAIL"} {
 		p := passingRun()
 		if cleaning > 0 {
@@ -1157,6 +1172,7 @@ func TestM05JudgeWatchCut(t *testing.T) {
 // R's log cut short is no violation, wherever it ends. A run that shows
 // one all the same fails.
 func TestM05JudgeLogCut(t *testing.T) {
+	t.Parallel()
 	for _, lines := range []int{0, 1, 3} {
 		for _, tc := range []struct {
 			name    string
@@ -1196,6 +1212,7 @@ func TestM05JudgeLogCut(t *testing.T) {
 // voids the run by the requests of R's journal that it lacks. c3 or n1 in
 // the journal or at RTPengine fails the run all the same.
 func TestM05JudgeStopped(t *testing.T) {
+	t.Parallel()
 	journaled := func(id string) func(*passing) {
 		return func(p *passing) {
 			p.records = append(p.records, journal.Record{Kind: journal.Request, ID: "r10", CallID: id})
@@ -1239,6 +1256,7 @@ func TestM05JudgeStopped(t *testing.T) {
 // A run whose fault never fired, or whose admission never closed, is void,
 // but what needs neither still fails it.
 func TestM05JudgeNoFault(t *testing.T) {
+	t.Parallel()
 	noFault := func(p *passing) { p.hits, p.hold = "", ""; c3Taken(p) }
 	noClose := func(p *passing) { p.open = true }
 	for _, tc := range []struct {
@@ -1279,6 +1297,7 @@ func TestM05JudgeNoFault(t *testing.T) {
 
 // Packets that tcpdump dropped void a run, but hide no violation.
 func TestM05JudgeDropped(t *testing.T) {
+	t.Parallel()
 	for _, file := range []string{"bridge.pcap.stderr", "gate.pcap.stderr", "backend.pcap.stderr"} {
 		for _, tc := range []struct {
 			name    string
@@ -1312,6 +1331,7 @@ func TestM05JudgeDropped(t *testing.T) {
 
 // A frame that backend.pcap lacks voids a run, and fails no check.
 func TestM05JudgeFrameMissed(t *testing.T) {
+	t.Parallel()
 	p := passingRun()
 	for i := range p.backend {
 		dir := p.write(t)
@@ -1332,6 +1352,7 @@ func TestM05JudgeFrameMissed(t *testing.T) {
 // A gap that both UAs made themselves is void in whole captures. A capture
 // that is not whole does not show that, and the gap then fails the run.
 func TestM05JudgeMedia(t *testing.T) {
+	t.Parallel()
 	cut := func(b []byte) []byte { return b[:len(b)-5] }
 	for _, tc := range []struct {
 		name    string
@@ -1363,6 +1384,7 @@ func TestM05JudgeMedia(t *testing.T) {
 // c2's media count from a second after its answer at 45 to its BYE at 55. A
 // gap that R makes fails the run, also with one of c2's files missing.
 func TestM05JudgeC2Media(t *testing.T) {
+	t.Parallel()
 	quiet := func(dst netip.AddrPort, ua string, from, to float64) func(*passing) {
 		return func(p *passing) {
 			p.c1.rtp, p.c1.in[ua] = drop(p.c1.rtp, dst, from, to), drop(p.c1.in[ua], dst, from, to)
@@ -1403,6 +1425,7 @@ func TestM05JudgeC2Media(t *testing.T) {
 // A bridge capture that lost only the first 200 to ua-a does not hide what R
 // did before the hold.
 func TestM05JudgeNo200(t *testing.T) {
+	t.Parallel()
 	p := passingRun()
 	p.c1.relayStops(30, 33)
 	i := slices.IndexFunc(p.bridge, func(u capture.UDP) bool {
@@ -1444,6 +1467,7 @@ func changeFile(t *testing.T, file string, change func([]byte) []byte) {
 
 // A capture Judge cannot read whole voids a run without a violation.
 func TestM05JudgeCaptures(t *testing.T) {
+	t.Parallel()
 	cut := func(b []byte) []byte { return b[:len(b)-5] }
 	garbage := func([]byte) []byte { return []byte("x") }
 	more := func([]byte) []byte { return captured(99) }
@@ -1489,6 +1513,7 @@ func TestM05JudgeCaptures(t *testing.T) {
 // A gate.pcap that tcpdump calls whole is still void when it lacks a request
 // that R's journal has.
 func TestM05JudgeGateLacks(t *testing.T) {
+	t.Parallel()
 	p := passingRun()
 	dir := p.write(t)
 	gate := slices.DeleteFunc(p.bridge, func(u capture.UDP) bool {
@@ -1504,6 +1529,7 @@ func TestM05JudgeGateLacks(t *testing.T) {
 // The barrier waits for a c3 that R accepted: R may not seal its journal
 // before c3 ended, and need not end its drain.
 func TestM05JudgeC3NotEnded(t *testing.T) {
+	t.Parallel()
 	for _, draining := range []bool{false, true} {
 		p := passingRun()
 		p.hold = "" // so R may accept c3
@@ -1520,6 +1546,7 @@ func TestM05JudgeC3NotEnded(t *testing.T) {
 // R's gate accepted c1's offer or c2's answer, which its journal does not
 // have, in a run whose driver left the schedule or not.
 func TestM05JudgeNotJournaled(t *testing.T) {
+	t.Parallel()
 	for _, id := range []string{"r1", "r5"} {
 		for _, steps := range []int{0, 7} {
 			p := passingRun()
@@ -1535,6 +1562,7 @@ func TestM05JudgeNotJournaled(t *testing.T) {
 // Without one of these files the run is void, but n1 on R still fails it,
 // and so does c1's offer to R2 before any request that R left unanswered.
 func TestM05JudgeMissingFile(t *testing.T) {
+	t.Parallel()
 	toR2 := func(p *passing) {
 		p.bridge = append(p.bridge, ngDatagram(20, "R2", "1_9", "offer", "m05c1-a"))
 		slices.SortStableFunc(p.bridge, func(a, b capture.UDP) int { return a.At.Compare(b.At) })
@@ -1578,6 +1606,7 @@ func TestM05JudgeMissingFile(t *testing.T) {
 
 // A list of BlockQuarantines without items is not one that was read.
 func TestM05JudgeNoQuarantineItems(t *testing.T) {
+	t.Parallel()
 	p := passingRun()
 	p.bqs = "{}"
 	want := []string{"gatefault-image", "m05-drain", "m05-files"}
@@ -1589,6 +1618,7 @@ func TestM05JudgeNoQuarantineItems(t *testing.T) {
 // Nor is one without a list's kind, but a BlockQuarantine of R's block in it
 // fails the run.
 func TestM05JudgeNoListKind(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		block   string
 		verdict runjson.VerdictValue
@@ -1608,6 +1638,7 @@ func TestM05JudgeNoListKind(t *testing.T) {
 // Without relayepoch.json, R's epoch and block are still known from the
 // watch, or from R's node, and what they did wrong fails the run.
 func TestM05JudgeNoRelayEpoch(t *testing.T) {
+	t.Parallel()
 	quarantined := func(p *passing) {
 		p.bqs = `{"kind": "List", "items":[{"metadata":{"name":"q1"},"spec":{"block":"b0"}}]}`
 	}
@@ -1657,6 +1688,7 @@ func TestM05JudgeNoRelayEpoch(t *testing.T) {
 // Without the end of the node's events, or any of them, the run is void, but
 // a drain that went wrong by what is left, or by R's epoch, fails it.
 func TestM05JudgeNodeEventsCut(t *testing.T) {
+	t.Parallel()
 	change := func(file string, change func(string) string) func(string) {
 		return func(dir string) {
 			changeFile(t, filepath.Join(dir, file), func(b []byte) []byte { return []byte(change(string(b))) })
@@ -1712,6 +1744,7 @@ func TestM05JudgeNodeEventsCut(t *testing.T) {
 // Without a packet of the bridge the run is void, but a drain that went
 // wrong fails it.
 func TestM05JudgeNoBridge(t *testing.T) {
+	t.Parallel()
 	none := pcapOf(t, nil)
 	for _, tc := range []struct {
 		name, reason, verdict string
@@ -1741,6 +1774,7 @@ func TestM05JudgeNoBridge(t *testing.T) {
 // A journal of R that is missing or cut voids the run for what it may have
 // lost. What it still has, and the other files, may fail the run.
 func TestM05JudgeJournalCut(t *testing.T) {
+	t.Parallel()
 	const missing = -1
 	voids := []string{"gatefault-image", "m05-barrier", "m05-c1-dialog", "m05-c2-answer", "m05-c3-refused", "m05-c4", "m05-drain", "m05-journal", "m05-n1"}
 	notForwarded := func(p *passing) { p.backend = p.backend[1:] } // c2's answer
@@ -1863,6 +1897,7 @@ func cutJournalAt(t *testing.T, file string, n int, edge bool) {
 // A kamailio.log that is not whole may lack a time-out. That voids a run
 // and hides no violation.
 func TestM05JudgeKamailioLogCut(t *testing.T) {
+	t.Parallel()
 	ready := passingRun().kamailio
 	for _, tc := range []struct{ log, remove, reason string }{
 		{"", "", "kamailio.log is not whole: the log is empty"},
@@ -1914,6 +1949,7 @@ func TestM05JudgeKamailioLogCut(t *testing.T) {
 // offer unanswered may have done so as Kamailio gave up on R, and any may
 // when the capture of R's bridge is not whole.
 func TestM05JudgeNoKamailioLog(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		at    int
 		cut   bool
@@ -1937,6 +1973,7 @@ func TestM05JudgeNoKamailioLog(t *testing.T) {
 }
 
 func TestM05JudgeCutJournal(t *testing.T) {
+	t.Parallel()
 	readers := []string{"gatefault-image", "m05-barrier", "m05-c1-dialog", "m05-c2-answer", "m05-c3-refused", "m05-c4", "m05-drain", "m05-journal", "m05-n1"}
 	for _, tc := range []struct {
 		name string
@@ -1975,6 +2012,7 @@ func TestM05JudgeCutJournal(t *testing.T) {
 // cutoff, and RTPengine shuts down after the drain in a good run, though
 // R's log lost the line that says when it ended.
 func TestM05JudgeTornLine(t *testing.T) {
+	t.Parallel()
 	p := passingRun()
 	p.open, p.hold = true, fmt.Sprintf("%d released gate/request-read\n", sec(41).UnixNano())
 	c3Taken(&p)
