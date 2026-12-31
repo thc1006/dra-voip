@@ -64,6 +64,7 @@ Each step marked
 A step marked *Followed on kind* was followed as written on the demo's kind cluster, with
 `witness.source` none, at
 `fa69ebf54fe14f726bd02b348e08e8a832831089d53d88aa75c9242328175b30`, but
+[Moving media ports](#moving-media-ports-of-a-shared-public-address),
 [Upgrading from voip-relays](#upgrading-from-voip-relays),
 [Confirming a replaced relay ledger](#confirming-a-replaced-relay-ledger) and the steps of
 [Upgrading and rolling back the chart](#upgrading-and-rolling-back-the-chart) marked
@@ -581,7 +582,8 @@ keeps it. After a start of dra-voip-node, an Available block is tainted `Frozen`
 `/readyz` answers 503, until the AddressPartition of its address is read. An
 AddressPartition holds at most 256 ranges, and retired ones stay in it.
 
-To move a range from record A to record B, in this order. *Not yet run from this guide.*
+To move a range from record A to record B, in this order. *Followed on kind for a block
+without a relay, with an nftables DNAT rule on another node as the ingress.*
 
 1. Retire A's block on the range, as in [Retiring a block](#retiring-a-block), and wait
    until `status.retiredBlocks` of A names it with `clean` true. Then release the range:
