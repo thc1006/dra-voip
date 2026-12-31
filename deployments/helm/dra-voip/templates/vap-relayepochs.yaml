@@ -97,7 +97,8 @@ spec:
   policyName: blockquarantines.dra.voip
   validationActions: [Deny]
 ---
-# Deleting a CRD deletes all its objects.
+# Deleting a CRD deletes all its objects. The names are compared here, for
+# a delete by name and of the collection.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -110,10 +111,11 @@ spec:
         apiVersions: ["*"]
         operations: [DELETE]
         resources: [customresourcedefinitions]
-        resourceNames: [endpointownerships.dra.voip, relayepochs.dra.voip, blockquarantines.dra.voip, holderreleases.dra.voip,
-          controlterms.dra.voip, setauthorities.dra.voip, relaydrains.dra.voip, relays.dra.voip, addresspartitions.dra.voip]
   validations:
-    - expression: "false"
+    - expression: >-
+        !(oldObject.metadata.name in ['endpointownerships.dra.voip', 'relayepochs.dra.voip', 'blockquarantines.dra.voip',
+        'holderreleases.dra.voip', 'controlterms.dra.voip', 'setauthorities.dra.voip', 'relaydrains.dra.voip',
+        'relays.dra.voip', 'addresspartitions.dra.voip'])
       message: no one deletes the dra.voip CRDs
 ---
 apiVersion: admissionregistration.k8s.io/v1

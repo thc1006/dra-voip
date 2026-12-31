@@ -187,6 +187,8 @@ func TestCRDDeleteDenied(t *testing.T) {
 	for _, name := range []string{"endpointownerships", "relayepochs", "blockquarantines", "holderreleases", "controlterms", "setauthorities", "relaydrains", "relays", "addresspartitions"} {
 		for _, c := range []*client{kubeadmAdmin(e), e.Admin()} {
 			denied(t, c, http.MethodDelete, crds+name+".dra.voip", nil, "no one deletes the dra.voip CRDs")
+			denied(t, c, http.MethodDelete, strings.TrimSuffix(crds, "/")+"?fieldSelector=metadata.name%3D"+name+".dra.voip", nil,
+				"no one deletes the dra.voip CRDs")
 		}
 	}
 	// Another CRD of the group is not covered.
