@@ -95,11 +95,23 @@ func TestRegisterNot(t *testing.T) {
 			store(t, e, r)
 			delete(a.sets, "set-7")
 		},
+		"ControlTerm behind the record": func(e *Executor, _ *fakeCtl, _ *fakeAPI) {
+			if err := e.Apply(t.Context(), 7); err != nil {
+				t.Fatal(err)
+			}
+			r, err := e.Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.TermBehind, r.BehindTerm = true, 2
+			store(t, e, r)
+		},
 		"no record of an acknowledged set": func(_ *Executor, _ *fakeCtl, a *fakeAPI) { a.set.Status.Term = 2 },
 		"Serving":                          func(_ *Executor, _ *fakeCtl, a *fakeAPI) { a.epochs[0].Status.Node.Phase = "Serving" },
 		"evidence request":                 func(_ *Executor, _ *fakeCtl, a *fakeAPI) { a.epochs[0].Status.Node.EvidenceRequest = nonce },
 		"another node's block":             func(_ *Executor, _ *fakeCtl, a *fakeAPI) { a.epochs[0].Spec.Node = "worker-b" },
 		"another epoch":                    func(_ *Executor, _ *fakeCtl, a *fakeAPI) { a.epochs[0].Spec.Epoch = "f" + epoch[1:] },
+		"evidence keys not written":        func(_ *Executor, c *fakeCtl, _ *fakeAPI) { failOn(c, "htable.seti evo", errDB) },
 		"Kamailio restarted meanwhile": func(_ *Executor, c *fakeCtl, _ *fakeAPI) {
 			onCall(c, "htable.seti evo", func() { clear(c.tables["tok"]) })
 		},
@@ -852,6 +864,24 @@ func TestRegisterOwnedEpoch(t *testing.T) {
 	}
 	if api.epochs[0].Status.Kamailio.Registered || !api.epochs[1].Status.Kamailio.Registered {
 		t.Errorf("RelayEpochs %+v, want only re-1 registered", api.epochs)
+	}
+}
+
+// The registration of another set, claim or epoch does not count.
+func TestRegisterOtherRegistered(t *testing.T) {
+	for name, edit := range map[string]func(*v1alpha1.RelayEpochSpec){
+		"set":   func(s *v1alpha1.RelayEpochSpec) { s.SetID = 8 },
+		"claim": func(s *v1alpha1.RelayEpochSpec) { s.ClaimUID = "claim-0" },
+		"epoch": func(s *v1alpha1.RelayEpochSpec) { s.Epoch = "f" + epoch[1:] },
+	} {
+		e, _, api := applier(t)
+		other := api.epochs[0]
+		other.Name, other.Status.Node.Phase, other.Status.Kamailio.Registered = "re-0", "Ended", true
+		edit(&other.Spec)
+		api.epochs = append(api.epochs, other)
+		if err := e.reconcile(t.Context()); err != nil || !api.epochs[0].Status.Kamailio.Registered {
+			t.Errorf("another %s: %v, status.kamailio %+v; want it registered", name, err, api.epochs[0].Status.Kamailio)
+		}
 	}
 }
 

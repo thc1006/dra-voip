@@ -292,18 +292,24 @@ func TestRecoverRefused(t *testing.T) {
 	}
 }
 
-func TestRecoverReadBackMissing(t *testing.T) {
-	for name, fail := range map[string]func(*fakeCtl){
-		"list kept":  func(c *fakeCtl) { c.lose = true },
-		"flush lost": func(c *fakeCtl) { c.reply["htable.flush"] = nil },
+// The record stays lost until the candidates read back cleared and the new
+// record is saved.
+func TestRecoverNotDone(t *testing.T) {
+	for name, fail := range map[string]func(*Executor, *fakeCtl){
+		"list kept":  func(_ *Executor, c *fakeCtl) { c.lose = true },
+		"flush lost": func(_ *Executor, c *fakeCtl) { c.reply["htable.flush"] = nil },
+		"record not saved": func(e *Executor, _ *fakeCtl) {
+			_ = os.Chmod(e.dir, 0o500)
+			t.Cleanup(func() { _ = os.Chmod(e.dir, 0o700) })
+		},
 	} {
 		e, ctl, api := lostCandidate(t)
 		api.term.Spec.Recovery = v1alpha1.Recovery{UID: string(api.term.UID), Term: 3, Nonce: "n-1"}
 		_ = e.Recover(t.Context())
 		api.term.Spec.Term = 4
-		fail(ctl)
+		fail(e, ctl)
 		if err := e.Recover(t.Context()); err == nil {
-			t.Errorf("%s: Recover with the candidates not read back cleared", name)
+			t.Errorf("%s: Recover gave no error", name)
 		}
 		if r, err := e.Load(); err != nil || !r.Lost || !errors.Is(e.Apply(t.Context(), 7), ErrRecordLost) {
 			t.Errorf("%s: record %+v, %v; want it still lost", name, r, err)
