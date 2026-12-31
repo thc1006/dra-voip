@@ -47,10 +47,11 @@ func TestDialogRoute(t *testing.T) {
 		}
 	}
 	d := uacDialog(own, ok)
-	if got := d.ack(7, "z9hG4bKk"); got.Get("cseq") != "7 ACK" || got.Start != "ACK sip:b@10.77.0.22:5060 SIP/2.0" || branch(got) != "z9hG4bKk" {
+	const via = "SIP/2.0/UDP 10.77.0.21:5060;rport;branch="
+	if got := d.ack(7, "z9hG4bKk"); got.Get("cseq") != "7 ACK" || got.Start != "ACK sip:b@10.77.0.22:5060 SIP/2.0" || got.Get("via") != via+"z9hG4bKk" {
 		t.Errorf("ACK of the 2xx = %+v", got)
 	}
-	if got := d.request("INVITE", "z9hG4bKr"); got.Get("cseq") != "8 INVITE" || got.Get("contact") != "<sip:a@10.77.0.21:5060>" {
+	if got := d.request("INVITE", "z9hG4bKr"); got.Get("cseq") != "8 INVITE" || got.Get("contact") != "<sip:a@10.77.0.21:5060>" || got.Get("via") != via+"z9hG4bKr" {
 		t.Errorf("re-INVITE = %+v", got)
 	}
 }
