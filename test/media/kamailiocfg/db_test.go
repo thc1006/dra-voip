@@ -20,6 +20,7 @@ package kamailiocfg_test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/md5"
 	"fmt"
@@ -162,6 +163,72 @@ func TestG2SettleDbDown(t *testing.T) {
 	}
 }
 
+// The time of a call's evidence is that of its count out, also when the
+// UPDATE of its row takes seconds: a table lock the test holds keeps it
+// waiting.
+func TestG2SettleDbSlow(t *testing.T) {
+	const id = "db-slow"
+	b := newNGBackend(t, false)
+	k := startCfg(t, noDBTimeout(t), uaList, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	caller, callee := newUA(t, "", ""), newRawUA(t)
+	caller.send(k, inviteRequest(caller.addr, id, "callee@"+callee.addr, offer))
+	inv := callee.next(t, "INVITE ")
+	go func() {
+		_, _ = k.rt.ExecOutput(t.Context(), k.db, "psql", "-U", "kamailio", "-d", "kamailio", "-c",
+			"BEGIN; LOCK TABLE dialog IN SHARE MODE; SELECT pg_sleep(60);")
+	}()
+	locks := func(mode, granted string) func() bool {
+		return func() bool {
+			return k.psql("kamailio", "SELECT count(*) FROM pg_locks WHERE relation = 'dialog'::regclass AND mode = '"+mode+"' AND granted = "+granted) == "1"
+		}
+	}
+	if !eventually(locks("ShareLock", "true")) {
+		t.Fatal("the table is not locked")
+	}
+	callee.reply(inv, "486 Busy Here", "")
+	if !eventually(locks("RowExclusiveLock", "false")) {
+		t.Fatal("the UPDATE does not wait for the table")
+	}
+	// now is evt now in ns, or 0 before the first write.
+	now := func() int {
+		ns, _, _ := strings.Cut(cmp.Or(k.dump("evt")["now"], "0"), ":")
+		n, err := strconv.Atoi(ns)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if !eventually(func() bool { return now() > 0 }) {
+		t.Fatal("no evt now in 10 s")
+	}
+	first := now()
+	if !eventually(func() bool { return now()-first > int(3*time.Second) }) {
+		t.Fatalf("evt now went from %d to %d in 10 s", first, now())
+	}
+	if open, _, reply := k.tuple(); open != "1" || reply != "0" {
+		t.Errorf("evo %s, reply time %s while the UPDATE waits, want 1 and 0", open, reply)
+	}
+	freed := now()
+	k.psql("kamailio", "SELECT pg_terminate_backend(pid) FROM pg_locks WHERE relation = 'dialog'::regclass AND mode = 'ShareLock' AND granted")
+	k.settled(id)
+	open, _, reply := k.tuple()
+	if s, err := strconv.Atoi(reply); open != "0" || err != nil || s*int(time.Second) < freed {
+		t.Errorf("evo %s, reply time %s s; want 0 and a time after %d ns, when the table was locked", open, reply, freed)
+	}
+}
+
+// noDBTimeout returns g2.cfg without its database timeout, for a test that
+// keeps a query waiting longer.
+func noDBTimeout(t *testing.T) []byte {
+	t.Helper()
+	cfg := bytes.Replace(kamailio.G2, []byte(`modparam("db_postgres", "timeout", 2)`), []byte(`modparam("db_postgres", "timeout", 0)`), 1)
+	if bytes.Equal(cfg, kamailio.G2) {
+		t.Fatal("g2.cfg has no database timeout of 2 s")
+	}
+	return cfg
+}
+
 // A 2xx whose dialog row the database refused does not reach the caller,
 // and the call settles once the callee ends its leg.
 func TestG2DialogRowRefused(t *testing.T) {
@@ -195,11 +262,7 @@ func TestG2SecondTagDropped(t *testing.T) {
 		t.Run(v.name, func(t *testing.T) {
 			b := newNGBackend(t, false)
 			// The test holds the INSERT longer than the database timeout.
-			cfg := bytes.Replace(kamailio.G2, []byte(`modparam("db_postgres", "timeout", 2)`), []byte(`modparam("db_postgres", "timeout", 0)`), 1)
-			if bytes.Equal(cfg, kamailio.G2) {
-				t.Fatal("g2.cfg has no database timeout of 2 s")
-			}
-			k := startCfg(t, cfg, uaList, b.sock(1))
+			k := startCfg(t, noDBTimeout(t), uaList, b.sock(1))
 			k.open(map[int]string{1: "1:1:claim-1:ep-1"})
 			k.psql("kamailio", "CREATE FUNCTION held() RETURNS trigger LANGUAGE plpgsql AS "+
 				"$$BEGIN PERFORM pg_advisory_lock(42); PERFORM pg_advisory_unlock(42); RETURN NEW; END$$")
