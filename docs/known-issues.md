@@ -283,6 +283,42 @@ not add capabilities
 ([vap-relay-pods.yaml](../deployments/helm/dra-voip/templates/vap-relay-pods.yaml)). No
 measurement in this repository gives a node's call capacity yet.
 
+## A busy neighbour delays media
+
+In a [lab series](baselines/g4-cpu-request.md) on a node with 4 vCPUs, a Pod that requested
+2.8 CPUs kept all four busy beside a relay with a CPU request and limit of 1. The 99.9th
+percentile of the relay's delay per packet, as the median of ten runs, rose from 2.39 ms to
+4.41 ms. No packet was lost. Neither a single poller thread in RTPengine nor that thread with
+an exclusive CPU brought the delay down. Keep workloads that use much CPU off the relays'
+nodes.
+
+## A call takes four ports of its block
+
+A call takes four UDP ports of its relay's block, for the RTP and the RTCP of each side, and
+RTPengine keeps them for about 30 seconds after the call's delete. A block of 256 media ports
+therefore holds 64 calls at most, counting those that ended in that time. When a relay has no
+ports left, Kamailio tries another one, and without another the call gets 503.
+
+## The journal's disk must sync within 500 ms
+
+A relay's gate syncs each offer and answer to its journal before it sends it to RTPengine,
+and has 500 ms to reply to Kamailio. If the sync takes longer, a new call goes to another
+relay or fails, and a re-INVITE fails. The gate syncs one request at a time, and a call that
+is answered has three: its offer, its answer and its delete. At 5 ms a sync, that is at most
+about 66 new calls a second on a relay. On the virtual disk of one lab host, which other jobs
+used too, 54 to 327 requests failed in 1,000 calls at 10 calls a second.
+[The disk of the relay journals](operations.md#the-disk-of-the-relay-journals) says how to
+measure a disk.
+
+## A relay that ends without the API server can lose its block
+
+When a relay of protocol 2 ends, dra-voip-node waits at most 120 seconds for word that its
+calls are over. For a relay that was registered with Kamailio, that is the executor's
+evidence. For one that was ready to register but never was registered, it is the relay's
+RelayEpoch. Both come through the API server. If it is away for that time, the block goes to
+Quarantined with the reason `CleaningDeadline`. Relays that run are not affected, so end none
+until the API server answers again.
+
 ## A quarantined block does not come back
 
 DRA VoIP never puts a block that dra-voip-node quarantines back in service; an
