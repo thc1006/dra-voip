@@ -30,6 +30,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -42,12 +43,13 @@ import (
 // line with its pid and argv to that file, listens on --listen-tcp-ng and
 // answers each NG request with pong, or with RELAY_FAKE_EXIT exits once
 // connected. With --config-file=none --version it prints RELAY_FAKE_VERSION,
-// and fails without it; RELAY_FAKE_CHILD has it first start a child that
-// keeps its stderr for 60 s. RELAY_FAKE_REEXEC has it first run itself with
-// one more argument, RELAY_FAKE_NOLISTEN has it sleep instead of listening
-// or printing its version, and RELAY_FAKE_HANGUP has it close the
-// connection on the request after the first. Otherwise TestMain hands the
-// listeners that demoEndpoint holds to the fake RTPengine.
+// and fails without it. RELAY_FAKE_CHILD has it first start a child that
+// keeps its stderr for 60 s, RELAY_FAKE_LOG has it log half a line before it
+// listens and the rest once the connection ends. RELAY_FAKE_REEXEC has it
+// first run itself with one more argument, RELAY_FAKE_NOLISTEN has it sleep
+// instead of listening or printing its version, and RELAY_FAKE_HANGUP has it
+// close the connection on the request after the first. Otherwise TestMain
+// hands the listeners that demoEndpoint holds to the fake RTPengine.
 func TestMain(m *testing.M) {
 	if starts := os.Getenv("RELAY_FAKE_RTPENGINE"); starts != "" {
 		fakeRTPengine(starts)
@@ -63,14 +65,14 @@ func TestMain(m *testing.M) {
 }
 
 func fakeRTPengine(starts string) {
-	if os.Args[len(os.Args)-1] == "--version" {
-		if os.Getenv("RELAY_FAKE_CHILD") != "" {
-			child := exec.Command("sleep", "60")
-			child.Stderr = os.Stderr
-			if child.Start() != nil {
-				os.Exit(9)
-			}
+	if os.Getenv("RELAY_FAKE_CHILD") != "" {
+		child := exec.Command("sleep", "60")
+		child.Stderr = os.Stderr
+		if child.Start() != nil {
+			os.Exit(9)
 		}
+	}
+	if os.Args[len(os.Args)-1] == "--version" {
 		if os.Getenv("RELAY_FAKE_NOLISTEN") != "" {
 			time.Sleep(time.Hour)
 		}
@@ -97,6 +99,9 @@ func fakeRTPengine(starts string) {
 	if os.Getenv("RELAY_FAKE_NOLISTEN") != "" {
 		time.Sleep(time.Hour)
 	}
+	if os.Getenv("RELAY_FAKE_LOG") != "" {
+		_, _ = io.WriteString(os.Stderr, "half a line, ")
+	}
 	addr := strings.TrimPrefix(os.Args[len(os.Args)-1], "--listen-tcp-ng=")
 	l, err := relaytest.Listen(addr)
 	if err != nil {
@@ -122,6 +127,9 @@ func fakeRTPengine(starts string) {
 		time.Sleep(time.Hour)
 	}
 	_ = pong(c)
+	if os.Getenv("RELAY_FAKE_LOG") != "" {
+		_, _ = io.WriteString(os.Stderr, "the rest\n")
+	}
 	os.Exit(0)
 }
 
@@ -358,6 +366,134 @@ func TestDemoMediaEndsWithRTPengine(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("DemoMedia went on without RTPengine")
+	}
+}
+
+// A line that RTPengine writes in two parts reaches stderr whole, and so does
+// one that the relay logs between them.
+func TestRTPengineLogsWholeLines(t *testing.T) {
+	useFakeRTPengine(t)
+	t.Setenv("RELAY_FAKE_LOG", "1")
+	log := filepath.Join(t.TempDir(), "stderr")
+	f, err := os.Create(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := os.Stderr
+	t.Cleanup(func() {
+		os.Stderr = old
+		_ = f.Close()
+	})
+	os.Stderr = f
+	e := demoEndpoint(t)
+	rtp, err := startRTPengine(e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop := sync.OnceFunc(func() { rtp.stop(slog.New(slog.DiscardHandler)) })
+	t.Cleanup(stop)
+	conn, err := dialBackend(t.Context(), e.RelayBackend.Port, rtp.exited)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	// The pong comes after the first part.
+	_ = conn.SetDeadline(time.Now().Add(time.Minute))
+	if _, err := io.WriteString(conn, "k1 d7:command4:pinge"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := readNG(bufio.NewReader(conn)); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = fmt.Fprintln(os.Stderr, "the relay's line")
+	_ = conn.Close()
+	select {
+	case <-rtp.exited:
+	case <-time.After(time.Minute):
+		t.Fatal("RTPengine did not exit")
+	}
+	stop()
+	select {
+	case <-rtp.copied:
+	default:
+		t.Error("the copy did not end with RTPengine")
+	}
+	got, err := os.ReadFile(log)
+	if want := "the relay's line\nhalf a line, the rest\n"; err != nil || string(got) != want {
+		t.Errorf("stderr %q, %v, want %q", got, err, want)
+	}
+}
+
+// writes keeps what each Write got, and fails them all.
+type writes []string
+
+func (w *writes) Write(b []byte) (int, error) {
+	*w = append(*w, string(b))
+	return 0, errors.New("write failed")
+}
+
+func TestCopyLines(t *testing.T) {
+	long := strings.Repeat("x", maxLine)
+	for _, tc := range []struct {
+		name, in string
+		want     writes
+	}{
+		{"nothing", "", nil},
+		{"lines", "a\n\nb\n", writes{"a\n", "\n", "b\n"}},
+		{"no newline at the end", "a\nb", writes{"a\n", "b\n"}},
+		{"a line too long", long + "y\nb\n", writes{long + "\n", "y\n", "b\n"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var got writes
+			copyLines(&got, io.NopCloser(strings.NewReader(tc.in)), make(chan struct{}))
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("%d writes %.80q, want %d %.80q", len(got), got, len(tc.want), tc.want)
+			}
+		})
+	}
+}
+
+// stop returns only once RTPengine's last output is copied.
+func TestStopWaitsForOutput(t *testing.T) {
+	old := rtpengine
+	t.Cleanup(func() { rtpengine = old })
+	rtpengine = "true"
+	rtp, err := startRTPengine(demoEndpoint(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rtp.copied = make(chan struct{})
+	time.AfterFunc(100*time.Millisecond, func() { close(rtp.copied) })
+	rtp.stop(slog.New(slog.DiscardHandler))
+	select {
+	case <-rtp.copied:
+	default:
+		t.Error("stop returned before the output was copied")
+	}
+}
+
+// RTPengine's exit shows at once, and stop returns, while a child of
+// RTPengine keeps its output open.
+func TestRTPengineChildKeepsOutput(t *testing.T) {
+	useFakeRTPengine(t)
+	t.Setenv("RELAY_FAKE_CHILD", "1")
+	t.Setenv("RELAY_FAKE_EXIT", "1")
+	e := demoEndpoint(t)
+	start := time.Now()
+	rtp, err := startRTPengine(e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := dialBackend(t.Context(), e.RelayBackend.Port, rtp.exited)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	<-rtp.exited
+	rtp.stop(slog.New(slog.DiscardHandler))
+	// The child sleeps 60 s.
+	if took := time.Since(start); took > 30*time.Second {
+		t.Errorf("stop returned after %v, want 30 s at most", took)
 	}
 }
 

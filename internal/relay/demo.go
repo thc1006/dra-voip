@@ -17,9 +17,11 @@ limitations under the License.
 package relay
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"os"
@@ -42,6 +44,12 @@ const backendWait = 10 * time.Second
 
 // stopWait is how long RTPengine has to exit after SIGTERM.
 const stopWait = 5 * time.Second
+
+// copyWait bounds the wait for RTPengine's last output once it has exited.
+const copyWait = time.Second
+
+// maxLine is where copyLines cuts a line, longer than a UDP datagram.
+const maxLine = 64 << 10
 
 // rtpengineArgs is RTPengine's fixed argv for e, after the binary. A
 // decoded endpoint.json has its addresses in canonical form.
@@ -89,21 +97,52 @@ type child struct {
 	cmd    *exec.Cmd
 	exited chan struct{} // closed once it has exited
 	err    error         // how it exited, set before exited closes
+	copied chan struct{} // closed once its output is copied
 }
 
 // startRTPengine starts RTPengine for e with its fixed argv, not through
-// a shell.
+// a shell. It copies RTPengine's output to os.Stderr, where the relay logs.
 func startRTPengine(e files.Endpoint) (*child, error) {
-	c := &child{cmd: exec.Command(rtpengine, rtpengineArgs(e)...), exited: make(chan struct{})}
-	c.cmd.Stdout, c.cmd.Stderr = os.Stderr, os.Stderr
-	if err := c.cmd.Start(); err != nil {
+	r, w, err := os.Pipe()
+	if err != nil {
 		return nil, err
 	}
+	c := &child{cmd: exec.Command(rtpengine, rtpengineArgs(e)...), exited: make(chan struct{}), copied: make(chan struct{})}
+	c.cmd.Stdout, c.cmd.Stderr = w, w
+	err = c.cmd.Start()
+	_ = w.Close()
+	if err != nil {
+		_ = r.Close()
+		return nil, err
+	}
+	go copyLines(os.Stderr, r, c.copied)
 	go func() {
 		c.err = c.cmd.Wait()
 		close(c.exited)
 	}()
 	return c, nil
+}
+
+// copyLines copies r to w with one Write for each line, then closes r and
+// done. It reads on after a failed Write, so that RTPengine keeps its reader.
+// But when nobody reads os.Stderr, Go's SIGPIPE rule for it ends the relay on
+// the Write, and RTPengine with it.
+func copyLines(w io.Writer, r io.ReadCloser, done chan<- struct{}) {
+	defer close(done)
+	defer func() { _ = r.Close() }()
+	b := bufio.NewReaderSize(r, maxLine)
+	for {
+		line, err := b.ReadSlice('\n')
+		if len(line) > 0 {
+			if err != nil {
+				line = append(line, '\n')
+			}
+			_, _ = w.Write(line)
+		}
+		if err != nil && !errors.Is(err, bufio.ErrBufferFull) {
+			return
+		}
+	}
 }
 
 // versionWait bounds rtpengine --version; a seam for tests.
@@ -172,7 +211,8 @@ func dialBackend(ctx context.Context, port int64, exited <-chan struct{}) (net.C
 	}
 }
 
-// stop ends RTPengine: SIGTERM, then SIGKILL after stopWait.
+// stop ends RTPengine: SIGTERM, then SIGKILL after stopWait. Its output is
+// copied when stop returns, or copyWait has passed.
 func (c *child) stop(log *slog.Logger) {
 	if err := c.cmd.Process.Signal(syscall.SIGTERM); err != nil && !errors.Is(err, os.ErrProcessDone) {
 		log.Warn("signal rtpengine", "err", err)
@@ -182,5 +222,10 @@ func (c *child) stop(log *slog.Logger) {
 	case <-time.After(stopWait):
 		_ = c.cmd.Process.Kill()
 		<-c.exited
+	}
+	// A process that RTPengine started may still hold the pipe.
+	select {
+	case <-c.copied:
+	case <-time.After(copyWait):
 	}
 }
