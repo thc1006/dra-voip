@@ -72,6 +72,11 @@ func TestM17BeforeChild(t *testing.T) {
 		{"another pid", "INVALID", "pid 999", func(s *Squatted) { s.Listing = strings.ReplaceAll(s.Listing, "999", "998") }},
 		{"another port", "INVALID", "port 2223", func(s *Squatted) { s.Listing = strings.Replace(s.Listing, "2223", "2224", 1) }},
 		{"helper timed out", "INVALID", "timed out", func(s *Squatted) { s.Hold[1].What = "timeout squatting" }},
+		{"no socket of the squatter, and R serves", "INVALID", "nothing shows the fault", func(s *Squatted) {
+			s.Hold[1].What, s.Squatter, s.Listing = "timeout squatting", "", ""
+			s.Journal, s.Relay.State.Terminated, s.Quarantines = []journal.Record{{Kind: journal.Request, CallID: "x1"}}, nil, nil
+			s.Events = append(s.Events, epochReady("e1"))
+		}},
 		{"another cause", "INVALID", "another cause", func(s *Squatted) { s.Journal[0].Result = "rtpengine exited: exit status 255" }},
 		{"served a call", "FAIL", "of kind", func(s *Squatted) {
 			s.Journal = append([]journal.Record{{Seq: 1, Kind: journal.Request, CallID: "x1"}}, s.Journal...)
