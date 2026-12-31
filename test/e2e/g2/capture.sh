@@ -37,13 +37,16 @@ capture() {
 }
 
 # stop_captures sends each tcpdump that runs SIGINT itself, as sharedip.sh
-# does, and SIGKILL if it runs on for 10 s. One that exited with 0 leaves
-# capture/NAME.pcap; any other goes to failed.
+# does, and SIGKILL if it runs on for 10 s. One that then exited with 0
+# leaves capture/NAME.pcap; any other, also one that ended by itself, goes
+# to failed.
 stop_captures() {
-  local f p pid rc
+  local f p pid rc early
   for p in "${captures[@]}"; do
     read -r f p <<<"$p"
+    early=" before it was stopped"
     if kill -0 "$p" 2>/dev/null; then
+      early=
       pid=$(<"$out/capture/$f.pid")
       kill -INT "$pid" || true
       timeout 10 tail --pid="$p" -f /dev/null || kill -KILL "$pid" "$p" || true
@@ -51,10 +54,10 @@ stop_captures() {
     rc=0
     wait "$p" || rc=$?
     rm -f "$out/capture/$f.pid"
-    if ((rc == 0)); then
+    if ((rc == 0)) && [[ -z $early ]]; then
       mv "$out/capture/$f.pcap.part" "$out/capture/$f.pcap"
     else
-      failed+=("the $f capture's tcpdump exited with $rc")
+      failed+=("the $f capture's tcpdump exited with $rc$early")
     fi
   done
   captures=()
