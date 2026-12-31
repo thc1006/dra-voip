@@ -22,7 +22,8 @@
 # that stall before or after the TLS handshake make a download fail within
 # seconds through the connect timeout, the per-try time limit and the whole
 # run's budget. Also checks that they and hack/golangci-lint.sh retry a 403,
-# the latter after 10 s.
+# the latter after 10 s, and that fetch-helm.sh tries a download that stops
+# half way again.
 # Needs python3 and openssl, and no network.
 
 set -o errexit -o nounset -o pipefail
@@ -119,6 +120,30 @@ while time.time() < end:
     srv.handle_request()
 '
 forbid_port=$port
+# Sends half of the body and then nothing to the first two requests, and
+# the whole body to the next.
+serve '
+import socket, ssl, sys
+ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+ctx.load_cert_chain(sys.argv[1], sys.argv[2])
+s = socket.socket()
+s.bind(("127.0.0.1", 0))
+s.listen(8)
+s.settimeout(120)
+print(s.getsockname()[1], flush=True)
+held = []
+while True:
+    try:
+        c, _ = s.accept()
+    except OSError:
+        break
+    c = ctx.wrap_socket(c, server_side=True)
+    c.recv(4096)
+    body = b"half" if len(held) < 2 else b"half and half\n"
+    c.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 14\r\n\r\n" + body)
+    held.append(c)
+'
+half_port=$port
 
 # stall SCRIPT NAME PORT SETTINGS RC ERROR: fetch from the server on PORT
 # with SETTINGS fails with RC and ERROR on stderr within 10 s. stderr goes
@@ -148,8 +173,8 @@ for s in fetch-control-plane.sh fetch-helm.sh fetch-cloud-init.sh; do
 
   # curl words a timeout in the TLS handshake differently from version to
   # version; its exit code 28 and the "curl: (28)" prefix stay the same.
-  stall "$s" "stalled handshake" "$tcp_port" "connect_timeout=1 max_time=60 budget=60 retries=0" 28 "curl: (28) "
-  stall "$s" "stalled response" "$tls_port" "connect_timeout=10 max_time=2 budget=60 retries=0" 28 "Operation timed out after"
+  stall "$s" "stalled handshake" "$tcp_port" "connect_timeout=1 max_time=60 budget=10 retries=0" 28 "curl: (28) "
+  stall "$s" "stalled response" "$tls_port" "connect_timeout=10 max_time=2 budget=10 retries=0" 28 "Operation timed out after"
   stall "$s" "budget" "$tls_port" "connect_timeout=10 max_time=60 SECONDS=58 budget=60 retries=3" 124 "download budget ran out during https://127.0.0.1:$tls_port/f"
   stall "$s" "budget used up" "$tls_port" "SECONDS=5 budget=5" 1 "download budget is used up before"
 done
@@ -167,6 +192,15 @@ for s in fetch-control-plane.sh fetch-helm.sh fetch-cloud-init.sh golangci-lint.
   check "$s retries a 403: gets the second answer" grep -qsx release "$tmp/fetched.$s"
   if ((rc)) || [[ ${VERBOSE:-} == 1 ]]; then sed "s/^/    /" "$tmp/err"; fi
 done
+
+# With retries=0 curl tries once, so fetch has to start the others.
+rc=0
+# shellcheck disable=SC2016 # expanded by the inner bash.
+CURL_CA_BUNDLE="$tmp/cert.pem" bash -c 'source "$1" && SECONDS=0 stall_time=1 retry_wait=1 retries=0 budget=60 && fetch "https://127.0.0.1:$2/f" "$3"' \
+  _ "$hack/fetch-helm.sh" "$half_port" "$tmp/half" 2>"$tmp/err" || rc=$?
+check "fetch-helm.sh tries a stalled download again: rc $rc, want 0" test "$rc" -eq 0
+check "fetch-helm.sh tries a stalled download again: gets the whole file" grep -qsx "half and half" "$tmp/half"
+if ((rc)) || [[ ${VERBOSE:-} == 1 ]]; then sed "s/^/    /" "$tmp/err"; fi
 
 if ((fails)); then
   echo "fetch-timeouts_test.sh: $fails failed, $passes passed" >&2

@@ -45,9 +45,12 @@ host() { echo "$(uname -s)/$(uname -m)"; }
 # one run downloads for at most budget seconds, so a stalled server fails
 # the run before a CI step's timeout. Each Helm tarball is about 20 MB.
 connect_timeout=20 max_time=120 retries=3 budget=240
-# curl's retries of a name that does not resolve are over in seconds, so
-# such a download starts again after dns_wait seconds while budget lasts.
-dns_wait=15
+# A try also ends when it gets less than min_speed bytes a second for
+# stall_time seconds.
+min_speed=10000 stall_time=15
+# curl's retries can be over long before budget, so a download that timed
+# out, or whose host did not resolve, starts again after retry_wait seconds.
+retry_wait=15
 
 fetch() { # URL FILE
   local left rc
@@ -58,10 +61,11 @@ fetch() { # URL FILE
       return 1
     fi
     timeout "$left" curl --fail --silent --show-error --location --proto '=https' --retry "$retries" \
-      --retry-all-errors --connect-timeout "$connect_timeout" --max-time "$max_time" -o "$2" "$1" || rc=$?
-    # 6: the host name did not resolve.
-    if ((rc != 6 || SECONDS + dns_wait >= budget)); then break; fi
-    sleep "$dns_wait"
+      --retry-all-errors --connect-timeout "$connect_timeout" --max-time "$max_time" \
+      --speed-limit "$min_speed" --speed-time "$stall_time" -o "$2" "$1" || rc=$?
+    # 6: the host name did not resolve. 28: the try timed out or stalled.
+    if (((rc != 6 && rc != 28) || SECONDS + retry_wait >= budget)); then break; fi
+    sleep "$retry_wait"
   done
   if ((rc == 124)); then
     echo "fetch-helm.sh: the ${budget}s download budget ran out during $1" >&2
