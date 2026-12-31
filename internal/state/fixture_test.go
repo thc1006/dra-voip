@@ -176,6 +176,17 @@ func TestReleaseFixtures(t *testing.T) {
 			t.Errorf("%s: %v", dir, err)
 		}
 	}
+	// -update does not remove the export of a fixture that is gone.
+	exports, err := filepath.Glob(filepath.Join(migratedDir, "*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range exports {
+		name := strings.TrimSuffix(filepath.Base(e), ".export.jsonl")
+		if !slices.Contains(dirs, filepath.Join("testdata/state", name, "SHA256SUMS")) {
+			t.Errorf("%s has no fixture: remove it", e)
+		}
+	}
 }
 
 // TestReleaseFixturesKeepMigrated checks that TestReleaseFixtures leaves
