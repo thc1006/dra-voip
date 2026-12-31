@@ -52,9 +52,9 @@ func (p placed) call() g0a.Call {
 }
 
 // calls checks that each call that was answered was carried by one relay and
-// had its media to its end, that any other was refused, or got no answer
-// from a Kamailio that was restarting, and that no call failed while no
-// fault was open.
+// had its media until its caller hung up, that any other was refused, or got
+// no answer from a Kamailio that was restarting, and that no call failed
+// while no fault was open.
 func calls(dir string, f *findings) {
 	dirs, _ := filepath.Glob(filepath.Join(dir, "calls", "*"))
 	b, err := os.ReadFile(filepath.Join(dir, "placed.txt"))
@@ -92,16 +92,27 @@ func calls(dir string, f *findings) {
 				f.failf("call %s, placed during %q, was answered, and %d relays carried it", name, p.Fault, n)
 			}
 			c := p.call()
+			hungUp, err := g2.SentAt(log, time.Now(), "BYE")
+			if err != nil {
+				f.failf("call %s, placed during %q, was answered, and its caller did not hang up: %v", name, p.Fault, err)
+				continue
+			}
 			for _, ua := range [][2]string{{c.Caller, c.Callee}, {c.Callee, c.Caller}} {
-				switch err := g2.HeardBy(d, t, ua[0], ua[1], c.Duration); {
+				err := g2.HeardUntil(d, t, ua[0], ua[1], c.Duration, hungUp)
+				steady := g2.SteadyBy(d, t, ua[0], ua[1], hungUp, hungUp)
+				switch {
 				case errors.Is(err, g2.ErrNoRecording):
 					f.voidf("call %s: %v", name, err)
 				case err != nil && !errors.Is(err, g0a.ErrFaintOwnTone):
 					f.failf("call %s, placed during %q, was answered but: %v", name, p.Fault, err)
+				case steady != nil:
+					f.failf("call %s, placed during %q, lost media: %v", name, p.Fault, steady)
 				}
 			}
-			if heard, _ := g2.Throughout(d, t, c); heard.Result == "fail" {
-				f.failf("call %s, placed during %q, lost media: %v", name, p.Fault, heard.Reasons)
+			if b, err := os.ReadFile(filepath.Join(d, p.Callee, "out", "pjsua.log")); err == nil {
+				if _, err := g2.GotAt(b, hungUp, "BYE"); err != nil {
+					f.failf("call %s, placed during %q, was answered, and its callee did not learn of its end: %v", name, p.Fault, err)
+				}
 			}
 			if p.Exit != 0 {
 				f.failf("call %s, placed during %q, was answered but did not end as it should", name, p.Fault)
