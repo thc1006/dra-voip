@@ -361,6 +361,12 @@ error past the 500 ms, and the gate sends it to RTPengine even after that, unles
 side has a re-INVITE that is not answered yet. If Kamailio has no result of it after 5 s, it
 stops using the relay for 60 s.
 
+Once RTPengine has replied, the gate writes the reply to the journal and then answers
+Kamailio. That write does not count toward the 500 ms. While it lasts, the gate drops what
+Kamailio sends again, and the reply answers that too if Kamailio still waits for it. If none
+of Kamailio's five tries gets a reply, Kamailio answers a new call with 503 and stops using
+the relay for 60 s.
+
 That directory needs a disk whose `fdatasync` takes well under 500 ms, such as an SSD. A
 tmpfs will not do: when a drained relay ends, also after a reboot, dra-voip-node reads its
 journal, and without it the block goes to Quarantined.
