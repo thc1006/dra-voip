@@ -38,6 +38,7 @@ var beforeC = map[string]string{"claims.json": `{"a": "ua", "b": "ub"}`,
 
 // TestCallB has call b from 14 s to 41 s, row 7 at 20 s and row 20 at 40 s.
 func TestCallB(t *testing.T) {
+	t.Parallel()
 	const uaC, uaD, up, down = "10.77.0.23:4000", "10.77.0.24:4000", "10.77.0.11:20004", "10.77.0.11:20006"
 	// leg is RTP every 20 ms from src to dst.
 	leg := func(src, dst string, late float64) (out []capture.UDP) {

@@ -76,6 +76,7 @@ func writeWAV(t *testing.T, dir string, pcm []int16) {
 }
 
 func TestCrosstalkTones(t *testing.T) {
+	t.Parallel()
 	mixed := spoken("d")
 	for i, v := range spoken("b") {
 		mixed[i] += v / 8

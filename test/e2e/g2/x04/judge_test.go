@@ -33,6 +33,7 @@ import (
 )
 
 func TestJudgeX04(t *testing.T) {
+	t.Parallel()
 	cleaning := ev{"p1", 10, "block-state", map[string]string{"block": "b-1", "to": "Cleaning"}}
 	available := ev{"p1", 50, "block-state", map[string]string{"block": "b-1", "to": "Available"}}
 	prepared := ev{"p1", 60, "prepare-result", map[string]string{"claim": "c", "cdiID": "dra.voip/endpoint=c"}}
@@ -159,6 +160,7 @@ func TestJudgeX04(t *testing.T) {
 // TestJudgeX04Stopped judges what a driver that stopped early left. What
 // a file still shows fails the run, whatever else is missing.
 func TestJudgeX04Stopped(t *testing.T) {
+	t.Parallel()
 	cleaning, quarantined := cleaningAt(1, 100), event(3, 120, "block-state", `{"block": "b-1", "from": "Cleaning", "to": "Quarantined"}`)
 	early := event(1, 90, "prepare-result", `{"claim": "c", "cdiID": "dra.voip/endpoint=c"}`)
 	quarantine := []events.Event{cleaning, windowAt(2, 110, epochA), quarantined}

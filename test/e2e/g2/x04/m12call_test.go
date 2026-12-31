@@ -39,6 +39,7 @@ var (
 )
 
 func TestJudgeM12Call(t *testing.T) {
+	t.Parallel()
 	at := func(d time.Duration, src, dst, payload string) capture.UDP {
 		return capture.UDP{At: replayStart.Add(d), Src: netip.MustParseAddrPort(src), Dst: netip.MustParseAddrPort(dst), Payload: []byte(payload)}
 	}
@@ -136,6 +137,7 @@ func TestJudgeM12Call(t *testing.T) {
 
 // In crosstalkRun each UA sends without a pause from 33 s to 39 s.
 func TestCallHeard(t *testing.T) {
+	t.Parallel()
 	steps := func(replay, end float64) string {
 		s := at(12).Format(time.RFC3339Nano) + " row 19\n" + at(replay).Format(time.RFC3339Nano) + " row replay\n"
 		if end > 0 {

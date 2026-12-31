@@ -101,6 +101,7 @@ func gapsCall(fromA, fromB []relayed, behind time.Duration) (udps []capture.UDP,
 
 // The call ends with ua-a's BYE at 20 s. JudgeM12's last row judges it.
 func TestCallGaps(t *testing.T) {
+	t.Parallel()
 	bye := sipAt(20, "10.77.0.21:5060", "10.77.0.10:5060", "BYE sip:ua-b@10.77.0.22 SIP/2.0", "2 BYE", ";tag=t", "")
 	bye.Payload = []byte(strings.Replace(string(bye.Payload), "call-a", "call-c", 1))
 	clocks := func(ahead float64) string {
