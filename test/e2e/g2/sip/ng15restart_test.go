@@ -30,6 +30,7 @@ import (
 )
 
 func TestNG15Restart(t *testing.T) {
+	t.Parallel()
 	r, queries, relay := m19Run(t)
 	call, reinvite := r.offers()
 	if call.IsZero() || !call.Before(reinvite) {
@@ -80,6 +81,7 @@ func TestNG15Restart(t *testing.T) {
 
 // The relay's Pod drains, and Kamailio's container restarts in its Pod.
 func TestRestartInPlace(t *testing.T) {
+	t.Parallel()
 	r, queries, notDrained := m19Run(t)
 	const drainLine = "time=2026-12-12T12:55:01.000Z level=INFO msg=\"drain requested\" epoch=ep-1\n"
 	relay, late := notDrained, notDrained

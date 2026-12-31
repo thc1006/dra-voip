@@ -38,6 +38,7 @@ func TestBegunSlack(t *testing.T) {
 
 // The first of the second call's offers counts, at whichever relay it is.
 func TestM06EarliestOffer(t *testing.T) {
+	t.Parallel()
 	r, c := m06Run(t)
 	t0, _, _ := established(r.A.SIP)
 	for i := range 2 {

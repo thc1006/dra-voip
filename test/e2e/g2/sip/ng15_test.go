@@ -74,6 +74,7 @@ func ng15Run(t *testing.T) (Run, []Query, RelayLog) {
 }
 
 func TestNG15(t *testing.T) {
+	t.Parallel()
 	good, queries, relay := ng15Run(t)
 	id := queries[0].CallID
 	without := func(s string) func(*Run, *RelayLog) {

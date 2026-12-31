@@ -28,6 +28,7 @@ import (
 )
 
 func TestNG15Late(t *testing.T) {
+	t.Parallel()
 	good, queries, relay := m19Run(t)
 	// Kamailio sends the first rollback again after a second, and then gets
 	// the reply.

@@ -30,6 +30,7 @@ import (
 )
 
 func TestNG15Race(t *testing.T) {
+	t.Parallel()
 	good, queries, relay := m19Run(t)
 	id := queries[0].CallID
 	first := good.Bridge[slices.IndexFunc(good.Bridge, func(u capture.UDP) bool { return bytes.Contains(u.Payload, []byte(rollbackCall)) })]

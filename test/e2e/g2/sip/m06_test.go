@@ -89,6 +89,7 @@ func secondOffer(r M06HoldRun, at time.Time, i int) capture.UDP {
 }
 
 func TestM06Replaced(t *testing.T) {
+	t.Parallel()
 	r, c := m06Run(t)
 	t0, _, _ := established(r.A.SIP)
 	second := "7:call-id" + fmt.Sprint(len(r.Second)) + ":" + r.Second

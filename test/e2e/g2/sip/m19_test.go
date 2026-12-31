@@ -173,6 +173,7 @@ func m19Run(t *testing.T) (Run, []Query, RelayLog) {
 }
 
 func TestM19(t *testing.T) {
+	t.Parallel()
 	good, queries, relay := m19Run(t)
 	id := queries[0].CallID
 	for _, tc := range []struct {
@@ -259,6 +260,7 @@ func m19MixedRun(t *testing.T) (Run, []Query, RelayLog) {
 }
 
 func TestM19Mixed(t *testing.T) {
+	t.Parallel()
 	good, queries, relay := m19MixedRun(t)
 	has := func(s string) func(capture.UDP) bool {
 		return func(u capture.UDP) bool { return bytes.Contains(u.Payload, []byte(s)) }

@@ -313,6 +313,7 @@ func TestRestarted(t *testing.T) {
 }
 
 func TestM09P2(t *testing.T) {
+	t.Parallel()
 	const good = "m09-sip holds, m09-ng holds, m09-media holds, m09-query holds, m09-block holds"
 	request := func(suffix string) func(capture.UDP) bool {
 		return func(u capture.UDP) bool { return bytes.Contains(u.Payload, []byte(suffix+"e")) }

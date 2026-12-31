@@ -92,6 +92,7 @@ func pathRun(t *testing.T, r Run, log string) (dir, call, relay string) {
 // The run passes only if ua-b refused the one re-INVITE and the relay
 // rolled it back. What a capture that is not whole lacks voids it.
 func TestReadRefused(t *testing.T) {
+	t.Parallel()
 	good, id := refusedRun(t)
 	// edit puts to for from in the datagrams with what.
 	edit := func(what, from, to string) func(Run) Run {
