@@ -325,6 +325,23 @@ func scanSockets(t *testing.T, unread bool) {
 	}
 }
 
+// An incomplete dump leaves the blocks as they are and fails the scan.
+func TestScanIncomplete(t *testing.T) {
+	tn := newTestNode(t)
+	tn.mustPrepare(t)
+	for _, c := range []struct {
+		proto sockdiag.Proto
+		local string
+	}{{sockdiag.UDP, "10.77.0.11:20000"}, {sockdiag.TCP, "127.0.0.1:26001"}} {
+		shown := sockdiag.Socket{Proto: c.proto, Local: netip.MustParseAddrPort(c.local), Inode: 1 << 60}
+		tn.dumps = map[sockdiag.Proto]sockdiag.Dump{c.proto: {Sockets: []sockdiag.Socket{shown}}}
+		err := tn.ScanSockets(t.Context())
+		if err == nil || !strings.Contains(err.Error(), "scan incomplete") || tn.block(t).State != "Prepared" {
+			t.Errorf("%s: %v, block %s; want an incomplete scan and Prepared", c.local, err, tn.block(t).State)
+		}
+	}
+}
+
 // A scan that cannot list the processes judges no socket: a socket
 // without a holder does not move the block to Quarantined.
 func TestScanProcsUnlisted(t *testing.T) {
