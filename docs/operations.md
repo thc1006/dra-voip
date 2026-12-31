@@ -420,6 +420,33 @@ before it sends the callee's 200 to the caller, so a slow disk under PostgreSQL 
 setup. The chart keeps that database in an `emptyDir`, on the disk with the kubelet's root
 directory on the node that runs the Pod.
 
+These writes come one after the other, and PostgreSQL syncs each to the disk, so the answer
+waits for all of them. In a run on kind three writes of one call took 301, 302 and 1286 ms, and
+the 200 reached the caller 1.95 s after the callee had sent it. A write that takes over 2 s can
+fail the call. Before an install, measure that disk with the benchmark above: each write waits
+for at least one sync. Give the database, too, a disk that other work does not keep busy.
+
+On a running install, have PostgreSQL log how long each statement takes:
+
+```
+kubectl exec -n kamailio deploy/kamailio -c postgres -- psql -h /run/postgresql -U kamailio -d kamailio \
+  -c 'ALTER SYSTEM SET log_duration = on' -c 'SELECT pg_reload_conf()'
+```
+
+After some calls, list the longest. The lines have the time and not the statement, which can hold
+a call's SDP:
+
+```
+kubectl logs -n kamailio deploy/kamailio -c postgres | grep -o 'duration: .*' | sort -k2 -n | tail
+```
+
+Every statement adds a line, so turn it off again:
+
+```
+kubectl exec -n kamailio deploy/kamailio -c postgres -- psql -h /run/postgresql -U kamailio -d kamailio \
+  -c 'ALTER SYSTEM RESET log_duration' -c 'SELECT pg_reload_conf()'
+```
+
 ## Reasons of a quarantine
 
 `.spec.reason` of a BlockQuarantine is one of the reasons below. The first five quarantine
