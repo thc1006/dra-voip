@@ -24,6 +24,9 @@ before the relays go, with `relay.protocol` 2 and `relay.image` set. A relay of 
 starts no RTPengine unless `relay.demoMedia` is set and is never registered with Kamailio,
 so Kamailio sends it no calls.
 
+Keep relays off spot and preemptible nodes. The provider takes such a node back at a time of
+its own choice and with short notice, and the calls on it end.
+
 ## A call lasts at most four hours
 
 Four hours (14,400 seconds) after a call's ACK, Kamailio sends a BYE to each side.

@@ -801,6 +801,15 @@ A relay Pod of protocol 2 has a grace period of
 `relay.terminationGracePeriodSeconds`, 600 seconds by default, and the relay keeps the
 last 30 of them to stop. The 570 seconds in the steps below are what the default leaves.
 
+A node that shuts down without the steps below can give its relays less than that. The
+kubelet's `shutdownGracePeriod` is 0 and its `shutdownGracePeriodByPodPriority` empty by
+default
+([`types.go`](https://github.com/kubernetes/kubernetes/blob/v1.38.0/staging/src/k8s.io/kubelet/config/v1beta1/types.go)
+L875 to L919). With neither set, the kubelet does not hold the shutdown for the Pods, and the
+calls are cut off. With one of them set, a relay gets its own grace period or the time that the
+setting gives a Pod of its priority, whichever is shorter. For `shutdownGracePeriod` that time
+is `shutdownGracePeriod` less `shutdownGracePeriodCriticalPods`.
+
 A node with a taint of its own runs relays only when the chart's `node.tolerations` and
 `relay.tolerations` both tolerate the taint. A NoExecute taint evicts at once each Pod that
 does not tolerate it. dra-voip-node then stops while the relays of protocol 2 still drain.
