@@ -208,6 +208,17 @@ bounds above are then 13 bytes lower. Upgrade every relay to a gate that
 takes `SDES-off` before you set it: an older gate refuses all calls then,
 RTP/AVP ones too. No lab case has run a DTLS-SRTP call yet.
 
+The gate journals a DTLS-SRTP call as it does an RTP/AVP one. An offer, an
+answer, a rollback and a delete each get a record, synced before the gate
+sends them to RTPengine, and so do the offer and answer of a re-INVITE. The
+record has the request ID, the Call-ID, the tags, the command and the
+SHA-256 of the NG request. RTPengine's reply gets a record with the same ID,
+Call-ID and tags, its result and the SHA-256 of the reply without its
+cookie. The SDP is in the journal only through these hashes, so no
+fingerprint or `a=setup` can be read from it. Nor does it say whether the
+DTLS handshake succeeded, since the handshake does not pass the gate.
+[record.go](internal/journal/record.go) lists all kinds of records.
+
 Relay Pods and dra-voip-node use `hostNetwork: true`. Whether a NetworkPolicy
 applies to such Pods
 [depends on the network plugin](https://kubernetes.io/docs/concepts/services-networking/network-policies/#networkpolicy-and-hostnetwork-pods),
