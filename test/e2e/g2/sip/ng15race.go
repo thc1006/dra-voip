@@ -76,8 +76,17 @@ func NG15Race(r Run, queries []Query, relay RelayLog, backend []ngstream.Directi
 		voids = append(voids, "the gate sent no reply to the first rollback")
 		return append(obs, judged(kase+"-race", nil, nil, voids)), notes
 	}
-	if !invited || replied < 0 || !rollbacks[0].At.Before(invite.At) || !invite.At.Before(r.Bridge[replied].At) {
-		voids = append(voids, "ua-b sent no re-INVITE between the first rollback and its reply")
+	if !invited || replied < 0 || !invite.At.Before(r.Bridge[replied].At) {
+		voids = append(voids, "ua-b sent no re-INVITE before the reply to the rollback")
+		return append(obs, judged(kase+"-race", nil, nil, voids)), notes
+	}
+	// The rollback follows the first refusal, so one after it is another.
+	refusal, refused := firstSIP(r.Bridge, bSIP, kam, c.ID, func(m sipmsg.Message) bool { return m.Status >= 300 && m.CSeqMethod == "INVITE" })
+	switch {
+	case !refused || refusal.At.After(rollbacks[0].At):
+		voids = append(voids, "the bridge capture has no refusal of ua-b before the rollback")
+	case !refusal.At.Before(invite.At):
+		voids = append(voids, "ua-b sent its re-INVITE before its first refusal")
 		return append(obs, judged(kase+"-race", nil, nil, voids)), notes
 	}
 	notes = append(notes, fmt.Sprintf("ua-b's re-INVITE came %v before the rollback's reply", r.Bridge[replied].At.Sub(invite.At)))
