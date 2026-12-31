@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	bolt "go.etcd.io/bbolt"
@@ -57,6 +58,7 @@ type Ledger struct {
 	// frozen; backoff doubles with each such commit. Under the local lock.
 	frozen  time.Time
 	backoff time.Duration
+	refused atomic.Bool // a transaction was frozen out or not committed since reconcileRound cleared it
 }
 
 // maxBackoff bounds the freeze after a commit that did not happen.
@@ -77,6 +79,7 @@ func (l *Ledger) update(ctx context.Context, f func(*ledgerTx) error) error {
 		return l.stopped
 	}
 	if l.Now().Before(l.frozen) {
+		l.refused.Store(true)
 		return fmt.Errorf("%w: record %s: state.db writes wait until %v after a failed commit", reconcile.ErrRetry, l.Record, l.frozen)
 	}
 	// No state changes until the mirror is written (design L406).
@@ -87,6 +90,7 @@ func (l *Ledger) update(ctx context.Context, f func(*ledgerTx) error) error {
 			return err
 		}
 		if err := l.writeMirror(g); err != nil {
+			l.refused.Store(true)
 			return fmt.Errorf("%w: record %s: generation mirror: %w", reconcile.ErrRetry, l.Record, err)
 		}
 	}
@@ -107,6 +111,7 @@ func (l *Ledger) update(ctx context.Context, f func(*ledgerTx) error) error {
 		// It did not happen: freeze, then try again (design L403).
 		l.backoff = min(max(2*l.backoff, time.Second), maxBackoff)
 		l.frozen = l.Now().Add(l.backoff)
+		l.refused.Store(true)
 		err = fmt.Errorf("%w: %w", reconcile.ErrRetry, err)
 	case err == nil:
 		l.backoff = 0

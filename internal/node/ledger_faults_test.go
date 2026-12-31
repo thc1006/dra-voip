@@ -62,6 +62,7 @@ func TestLedgerFreezesAfterFailedCommit(t *testing.T) {
 	}{{0, "failed"}, {0, "refused"}, {time.Second, "failed"}, {2 * time.Second, "refused"}, {3 * time.Second, "ran"}, {3 * time.Second, "ran"}} {
 		now = time.Unix(100, 0).Add(c.after)
 		ran := false
+		l.refused.Store(false)
 		err := l.Update(func(reconcile.Tx) error { ran = true; return nil })
 		ce, failed := errors.AsType[*state.CommitError](err)
 		got := "ran"
@@ -75,6 +76,9 @@ func TestLedgerFreezesAfterFailedCommit(t *testing.T) {
 		}
 		if got != c.want {
 			t.Errorf("Update at +%v: %s, want %s", c.after, got, c.want)
+		}
+		if noted := l.refused.Load(); noted != (c.want != "ran") {
+			t.Errorf("Update at +%v: %s, noted as refused: %t", c.after, got, noted)
 		}
 	}
 }

@@ -436,6 +436,9 @@ func TestLedgerMirrorFailureFreezes(t *testing.T) {
 	if err := l.Update(func(reconcile.Tx) error { ran = true; return nil }); ran || !errors.Is(err, reconcile.ErrRetry) {
 		t.Fatalf("Update while the mirror fails: ran %t, %v; want ErrRetry without running", ran, err)
 	}
+	if !l.refused.Load() {
+		t.Error("Update while the mirror fails: not noted as refused")
+	}
 	if err := os.Mkdir(run, 0o700); err != nil {
 		t.Fatal(err)
 	}

@@ -41,8 +41,13 @@ import (
 // Frozen; a record the API server does not have is row 1, as is that of a
 // retired address, on which only row 5 acts.
 func (n *Node) reconcileRound(ctx context.Context) error {
+	// An isolation that was refused is tried again below if still due.
+	refused := n.Ledger.refused.Swap(false)
 	eo, e, l, d, err := n.judge(ctx)
 	if err != nil {
+		if refused {
+			n.Ledger.refused.Store(true)
+		}
 		return err
 	}
 	gone := eo == nil
