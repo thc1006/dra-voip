@@ -39,11 +39,12 @@ var restarted = regexp.MustCompile(`(?m)^kamailio/\S+ \S+ restarted \d+ times`)
 
 // rulesFiles are the files of a path run, as g2path.sh names them, that
 // the rules for every lab case in docs/cases/g2.md ask a formal run to
-// keep besides those its checks read: the executor's log and events, the list
-// of restarted containers, each relay's log at the run's end, and each
-// worker's events and state.db.
+// keep: the gate's journal, the executor's log and events, the list of
+// restarted containers, each relay's log at the run's end, and each worker's
+// events and state.db.
 func rulesFiles() []pathFile {
-	ps := []pathFile{{"g2-executor-log", "component-log", "summary/kamailio-executor.log"},
+	ps := []pathFile{{"g2-ng-journal", "state-db", "ng.journal"},
+		{"g2-executor-log", "component-log", "summary/kamailio-executor.log"},
 		{"g2-executor-events", "component-log", "summary/kamailio-executor-events.jsonl"},
 		{restartsID, "component-log", "previous/restarts.txt"}}
 	for _, r := range topology.G0b().Relays {
@@ -72,6 +73,9 @@ func judgeEvidence(j *runjson.Judgment, dir, call string, filed []runjson.File) 
 		}
 		rel := runjson.RelPath(filepath.Join("g2", filepath.Base(p.path)))
 		if i := slices.IndexFunc(filed, func(f runjson.File) bool { return f.Path == rel }); i >= 0 {
+			if p.kind == "state-db" && filed[i].Bytes == 0 {
+				problems = append(problems, p.path+" is empty")
+			}
 			j.Evidence = append(j.Evidence, filed[i].ID)
 			continue
 		}

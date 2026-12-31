@@ -106,6 +106,13 @@ func TestM02InvalidEnvironment(t *testing.T) {
 	if m, err := M02(m01); err != nil || m.Verdict.Value != "PASS" {
 		t.Errorf("M01 INVALID for an unknown cause: M02 %+v, %v; want PASS", m.Verdict, err)
 	}
+	// A void of M02's own is named after M01's reasons.
+	void := formalM01(t, "holds", "void")
+	void.Verdict = &runjson.Verdict{Value: "INVALID", Cause: "environment", Reasons: why}
+	both := append(slices.Clone(why), "observation-requirement/rtcp-attr: the callee's SDP has no a=rtcp")
+	if m, err := M02(void); err != nil || !reflect.DeepEqual(*m.Verdict, runjson.Verdict{Value: "INVALID", Cause: "environment", Reasons: both}) {
+		t.Errorf("M01 INVALID for its netem with a void rtcp judgment: M02 %+v, %v; want INVALID for the environment with %q", m.Verdict, err, both)
+	}
 	// An RTCP failure fails M02 also in such a run.
 	failing := formalM01(t, "holds", "fail")
 	failing.Verdict = &runjson.Verdict{Value: "INVALID", Cause: "environment", Reasons: why}

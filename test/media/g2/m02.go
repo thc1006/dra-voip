@@ -59,13 +59,20 @@ func KeepGuards(m *runjson.Run, r runjson.Run) {
 }
 
 // Derived judges m, a run made from a judged run whose verdict is from,
-// as Verdict does with from's reasons. A PASS becomes from itself when
-// from is INVALID for the environment, as for a failed premise or netem:
-// m's call was made in that environment too.
+// as Verdict does with from's reasons. When from is INVALID for the
+// environment, as for a failed premise or netem, so is m unless it is FAIL
+// or BLOCKED: its call was made in that environment too. from's reasons come
+// before m's own.
 func Derived(m runjson.Run, from *runjson.Verdict, none string) *runjson.Verdict {
 	v := Verdict(m, from.Reasons, none)
-	if v.Value == "PASS" && from.Value == "INVALID" && from.Cause == "environment" {
-		return &runjson.Verdict{Value: "INVALID", Cause: "environment", Reasons: from.Reasons}
+	if (v.Value == "PASS" || v.Value == "INVALID") && from.Value == "INVALID" && from.Cause == "environment" {
+		reasons := slices.Clone(from.Reasons)
+		for _, n := range v.Reasons {
+			if !slices.Contains(reasons, n) {
+				reasons = append(reasons, n)
+			}
+		}
+		return &runjson.Verdict{Value: "INVALID", Cause: "environment", Reasons: reasons}
 	}
 	return v
 }
