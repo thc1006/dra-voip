@@ -125,7 +125,7 @@ describes.
 | [B03](cases/g3.md#b03) | G3 | No | lab | PASS | [G3 baseline](baselines/g3.md#b03) | |
 | [X02](cases/g3.md#x02) | G3 | No | lab | PASS | [G3 baseline](baselines/g3.md#x02) | |
 | [X03](cases/g3.md#x03) | G3 | Yes | lab | PASS | [G3 baseline](baselines/g3.md#x03) | |
-| M09-P2 | G4 | No | lab | PENDING | | |
+| [M09-P2](cases/g4.md#m09-p2) | G4 | No | lab | PASS | [G4 baseline](baselines/g4.md#m09-p2) | |
 | [M15-P2](cases/g4.md#m15-p2) | G4 | No | lab | PASS | [G4 baseline](baselines/g4.md#m15-p2) | |
 | M19 | G4 | No | lab | PENDING | | |
 | [D09-P2](cases/g4.md#d09-p2) | G4 | No | lab | PASS | [G4 baseline](baselines/g4.md#d09-p2) | |
