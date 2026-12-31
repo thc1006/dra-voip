@@ -1255,9 +1255,12 @@ kubectl get setauthorities -o jsonpath='{range .items[*]}{.metadata.name} {.stat
 
 ## After a restore of the API server's data
 
-A restore costs the blocks of the relays registered since the snapshot: once such a relay
-ends, its block goes to Quarantined, as
-[Replacing blocks](#replacing-blocks-after-a-restart-of-kamailio) says.
+A restore costs the blocks of the relays registered since the snapshot: each goes to
+Quarantined when its relay ends, as
+[Replacing blocks](#replacing-blocks-after-a-restart-of-kamailio) says. The restored data
+has no Pod for a relay whose Pod was created since the snapshot, so the kubelet stops that
+relay soon after the restore. A relay of protocol 2 that still has calls then drains for up
+to 570 seconds, as after a delete of its Pod.
 
 When the ControlTerm's admission is `Closed`, first do
 [Reopening Kamailio](#reopening-kamailio-after-its-executor-closed-it). A restore can also
@@ -1303,7 +1306,8 @@ kubectl get setauthority set-<id> -o json | jq -c '[.spec.revision, .status.revi
 
 If `kubectl replace` fails with a conflict, print the set's relay again, then run the
 command with `kubectl replace` again. The set is applied once its status has the new
-revision and `Matched`. *Not yet run from this guide.*
+revision and `Matched`. *Followed on kind with `kamailio`, for a set whose relay runs and one
+whose relay ended.*
 
 A dra-voip-node whose own state is newer than its record writes the record's generation in
 its next round, after any reenroll of step 1, and sends a `RecordWrittenBack` Event. Until
