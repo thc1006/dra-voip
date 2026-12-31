@@ -130,7 +130,8 @@ func TestQueryUsage(t *testing.T) {
 	for _, args := range [][]string{nil, {"-ng", "127.0.0.1:1"}, {"-call-id", "x"}, {"-ng", "nohost", "-call-id", "x"},
 		{"-ng", "127.0.0.1:1", "-call-id", "x", "extra"}, {"-ng", "127.0.0.1:1", "-call-id", "x", "-timeout", "0s"},
 		{"-ng", "127.0.0.1:1", "-call-id", "x", "-key", "from-tag"}, {"-ng", "127.0.0.1:1", "-call-id", "x", "-key", "command=offer"},
-		{"-ng", "127.0.0.1:1", "-call-id", "x", "-key", "a=1", "-key", "a=2"}} {
+		{"-ng", "127.0.0.1:1", "-call-id", "x", "-key", "a=1", "-key", "a=2"},
+		{"-ng", "127.0.0.1:1", "-call-id", "x", "-key", "call-id=y"}, {"-ng", "127.0.0.1:1", "-call-id", "x", "-key", "=y"}} {
 		if code := run(context.Background(), args, &strings.Builder{}, &strings.Builder{}); code != 2 {
 			t.Errorf("ngquery %q: exit status %d, want 2", args, code)
 		}
