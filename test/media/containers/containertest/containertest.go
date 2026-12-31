@@ -44,11 +44,7 @@ func Remove(t testing.TB, rt *containers.Runtime, name string) {
 // end, it prints the log the container had here.
 func RemoveEarly(t testing.TB, rt *containers.Runtime, name string) {
 	t.Helper()
-	var err error
-	log, ok := rt.Followed(name)
-	if !ok {
-		log, err = rt.Logs(t.Context(), name)
-	}
+	log, err := rt.ReadLog(t.Context(), name)
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("log of %s, removed during the test (error: %v):\n%s", name, err, log)

@@ -161,7 +161,7 @@ func TestG2ForkMedia(t *testing.T) {
 		t.Fatalf("no Via branch in\n%s\nor\n%s", ring.b, inv.b)
 	}
 	want := "deletion of call branch '' (via-branch '" + string(branch[1]) + "')"
-	if !eventually(func() bool { return r.commands(t, "delete") == 1 && strings.Contains(r.log(t), want) }) {
+	if !eventually(func() bool { return r.commands(t, "delete") == 1 && strings.Contains(r.settledLog(t), want) }) {
 		t.Fatalf("RTPengine got %d deletes and did not log %q", r.commands(t, "delete"), want)
 	}
 	if p := r.localPorts(t, "fork-media"); p[string(branch[1])] != 2 || p[string(answered[1])] != 2 {

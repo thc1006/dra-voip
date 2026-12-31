@@ -1389,34 +1389,40 @@ func TestG2AnswerFails(t *testing.T) {
 	wantDelete(t, k.deletes(), "answer-fails", 1)
 }
 
-// settledLog is logLines after settleLog.
+// settledLog is logLines of the log that settleLog returns.
 func (k *g2) settledLog(want ...string) string {
 	k.t.Helper()
-	k.settleLog()
-	return k.logLines(want...)
+	return linesWith(k.settleLog(), want)
 }
 
-// settleLog waits until the container's log has all Kamailio wrote before
-// the call: it waits for a line that it writes to the same stderr.
-func (k *g2) settleLog() {
+// settleLog returns a log of the container that has all Kamailio wrote
+// before the call: it waits for a line that it writes to the same stderr.
+func (k *g2) settleLog() []byte {
 	k.t.Helper()
 	mark := fmt.Sprintf("end of log %d\n", time.Now().UnixNano())
 	if err := k.rt.Exec(k.t.Context(), k.name, "sh", "-c", `printf %s "$1" >/proc/1/fd/2`, "sh", mark); err != nil {
 		k.t.Fatalf("%v\nKamailio logged:\n%s", err, k.logLines("G2-", "ERROR"))
 	}
-	if err := g0a.WaitLog(k.t.Context(), k.rt, k.name, mark, time.Minute); err != nil {
+	log, err := g0a.LogWith(k.t.Context(), k.rt, k.name, mark, time.Minute)
+	if err != nil {
 		k.t.Fatal(err)
 	}
+	return log
 }
 
 // logLines returns the lines of Kamailio's log that hold any of want.
 func (k *g2) logLines(want ...string) string {
 	k.t.Helper()
-	log, err := k.rt.Logs(k.t.Context(), k.name)
+	log, err := k.rt.ReadLog(k.t.Context(), k.name)
 	if err != nil {
 		k.t.Errorf("read Kamailio's log: %v", err)
 		return ""
 	}
+	return linesWith(log, want)
+}
+
+// linesWith returns the lines of log that hold any of want.
+func linesWith(log []byte, want []string) string {
 	var b strings.Builder
 	for l := range strings.Lines(string(log)) {
 		if slices.ContainsFunc(want, func(w string) bool { return strings.Contains(l, w) }) {

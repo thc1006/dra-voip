@@ -67,7 +67,7 @@ func startRTPengine(t *testing.T, image string) *rtpengine {
 		rt: rt, name: fmt.Sprintf("%sg2cfg-rtpengine-%d-%d", containers.Prefix, os.Getpid(), time.Now().UnixNano())}
 	t.Cleanup(func() { containertest.Remove(t, rt, r.name) })
 	err = rt.Start(t.Context(), containers.Spec{Name: r.name, Image: image,
-		Labels: map[string]string{"io.dravoip.tool": "g2cfg-test"}, HostNetwork: true,
+		Labels: map[string]string{"io.dravoip.tool": "g2cfg-test"}, HostNetwork: true, FollowLogs: true,
 		// No media flows: the calls must outlive the default timeout of 60 s.
 		Args: append(g0a.RelayArgs(r.Relay), "--timeout=600", fmt.Sprintf("--listen-tcp-ng=%s:%d", ip, r.NGPort+1))})
 	if err != nil {
@@ -79,16 +79,18 @@ func startRTPengine(t *testing.T, image string) *rtpengine {
 	}
 	defer func() { _ = c.Close() }()
 	buf := make([]byte, 64)
-	// The log of r has the ping, which a relay already there would answer too.
-	ping := "Received command 'ping' from " + c.LocalAddr().String()
 	if !eventually(func() bool {
 		_, _ = c.Write([]byte("p d7:command4:pinge"))
 		_ = c.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
 		n, err := c.Read(buf)
-		return err == nil && string(buf[:n]) == "p d6:result4:ponge" && strings.Contains(r.log(t), ping)
+		return err == nil && string(buf[:n]) == "p d6:result4:ponge"
 	}) {
 		log, _ := rt.Logs(context.Background(), r.name)
 		t.Fatalf("RTPengine on %s does not answer a ping:\n%s", ip, log)
+	}
+	// A relay already there would answer the ping too.
+	if err := g0a.WaitLog(t.Context(), rt, r.name, "Received command 'ping' from "+c.LocalAddr().String(), 10*time.Second); err != nil {
+		t.Fatal(err)
 	}
 	return r
 }
@@ -103,39 +105,31 @@ func (r *rtpengine) sockets(t *testing.T) int {
 	return n
 }
 
-// log returns what r has logged.
-func (r *rtpengine) log(t *testing.T) string {
-	t.Helper()
-	log, err := r.rt.Logs(t.Context(), r.name)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(log)
-}
-
-// commands returns how many requests with command cmd r has logged. It
-// sends r a list command from a port of its own and reads the log until
-// that command is in it, so that each command r answered before is
-// counted. RTPengine answers a cookie it has seen from its cache and logs
-// it only as a duplicate, so the cookie is new.
-func (r *rtpengine) commands(t *testing.T, cmd string) int {
+// settledLog returns a log of r that has each command r answered before the
+// call: it sends r a list command from a port of its own and waits until
+// the log has it. RTPengine answers a cookie it has seen from its cache and
+// logs it only as a duplicate, so the cookie is new.
+func (r *rtpengine) settledLog(t *testing.T) string {
 	t.Helper()
 	c, err := net.Dial("udp4", netip.AddrPortFrom(r.IP, r.NGPort).String())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = c.Close() }()
-	list := "Received command 'list' from " + c.LocalAddr().String()
-	req := fmt.Sprintf("%d d7:command4:liste", time.Now().UnixNano())
-	var log string
-	if !eventually(func() bool {
-		_, _ = c.Write([]byte(req))
-		log = r.log(t)
-		return strings.Contains(log, list)
-	}) {
-		t.Fatalf("RTPengine logged no %q:\n%s", list, log)
+	if _, err := fmt.Fprintf(c, "%d d7:command4:liste", time.Now().UnixNano()); err != nil {
+		t.Fatal(err)
 	}
-	return strings.Count(log, "Received command '"+cmd+"'")
+	log, err := g0a.LogWith(t.Context(), r.rt, r.name, "Received command 'list' from "+c.LocalAddr().String(), 10*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(log)
+}
+
+// commands returns how many requests with command cmd r has logged.
+func (r *rtpengine) commands(t *testing.T, cmd string) int {
+	t.Helper()
+	return strings.Count(r.settledLog(t), "Received command '"+cmd+"'")
 }
 
 // A re-INVITE the callee rejects leaves the relay with the sockets of the

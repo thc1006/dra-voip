@@ -115,3 +115,11 @@ func (r *Runtime) Followed(name string) ([]byte, bool) {
 	}
 	return slices.Concat(s.stdout.Bytes(), s.stderr.Bytes()), true
 }
+
+// ReadLog returns Followed, or Logs of a container without a working stream.
+func (r *Runtime) ReadLog(ctx context.Context, name string) ([]byte, error) {
+	if log, ok := r.Followed(name); ok {
+		return log, nil
+	}
+	return r.Logs(ctx, name)
+}
