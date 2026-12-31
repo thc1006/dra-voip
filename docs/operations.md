@@ -1313,6 +1313,9 @@ to the same machine.*
    `its <n> blocks are not the first of the <m> the plan has` means that the plan and the
    record differ: go back to step 3.
 
+   `node <node> has a relay on block <block>, which neither a record nor the plan has` means that
+   the plan lacks a block that is in use: add it to the inventory and go back to step 3.
+
 Add a new block only once `add-block` has succeeded for every record.
 
 ## Replacing blocks after a restart of Kamailio

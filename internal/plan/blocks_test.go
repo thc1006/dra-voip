@@ -17,7 +17,9 @@ limitations under the License.
 package plan
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"reflect"
 	"slices"
 	"strings"
@@ -68,6 +70,41 @@ func TestAddBlockPutsBack(t *testing.T) {
 	}
 	if got := f.records[recA].Blocks; !slices.Equal(got, want) || !got[0].Retired {
 		t.Errorf("record has %+v, want %+v", got, want)
+	}
+}
+
+// No block is added while a relay runs on a block that neither a record nor
+// the plan has.
+func TestAddBlockRelayUnlisted(t *testing.T) {
+	down := errors.New("the API server is down")
+	for _, c := range []struct {
+		name   string
+		block  string // of the relay, "" for the last block of recB's plan
+		phase  string
+		edit   func(*fakeClient, *Output)
+		refuse string
+	}{
+		{"in no plan", "ep-gone", "Registrable", nil, "node worker-b has a relay on block ep-gone"},
+		{"in no plan, without a phase", "ep-gone", "", nil, "ep-gone"},
+		{"in no plan, ended", "ep-gone", "Ended", nil, ""},
+		{"in the plan", "", "Registrable", nil, ""},
+		{"in a record only", "", "Registrable", func(f *fakeClient, out *Output) {
+			f.records[recB].Blocks, out.Records[1].Blocks = out.Records[1].Blocks, nil
+		}, ""},
+		{"not read", "", "Registrable", func(f *fakeClient, _ *Output) { f.relaysErr = down }, down.Error()},
+	} {
+		out, f := labCluster(t)
+		b := out.Records[1].Blocks
+		re := v1alpha1.RelayEpoch{Spec: v1alpha1.RelayEpochSpec{Node: "worker-b", Block: cmp.Or(c.block, b[len(b)-1].Name)}}
+		re.Status.Node.Phase = c.phase
+		f.relays = []v1alpha1.RelayEpoch{re}
+		if c.edit != nil {
+			c.edit(f, out)
+		}
+		added, err := AddBlock(t.Context(), f, nil, nil, out, recA)
+		if c.refuse == "" && (err != nil || len(added) == 0) || c.refuse != "" && (err == nil || !strings.Contains(err.Error(), c.refuse) || f.updates != 0) {
+			t.Errorf("%s: added %d blocks, %v, %d updates; want the error %q", c.name, len(added), err, f.updates, c.refuse)
+		}
 	}
 }
 

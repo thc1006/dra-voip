@@ -153,13 +153,21 @@ func (c *kubeClient) Reports(ctx context.Context, node, reason string) ([]string
 	return out, nil
 }
 
+func (c *kubeClient) Relays(ctx context.Context) ([]v1alpha1.RelayEpoch, error) {
+	l, err := c.re.List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, err
+	}
+	return l.Items, nil
+}
+
 func (c *kubeClient) Claims(ctx context.Context, node string, blocks []string) (uids, pods []string, err error) {
-	res, err := c.re.List(ctx, metav1.ListOptions{})
+	res, err := c.Relays(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
 	var relays []string
-	for _, e := range res.Items {
+	for _, e := range res {
 		if e.Spec.Node == node && slices.Contains(blocks, e.Spec.Block) {
 			uids = append(uids, e.Spec.ClaimUID)
 			relays = append(relays, e.Spec.PodUID)

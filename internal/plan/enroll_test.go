@@ -27,6 +27,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
@@ -49,6 +50,8 @@ type fakeClient struct {
 	uids, pods, claimsOf []string
 	reports              map[string][]string // ReenrollNeeded messages by node
 	reportsErr           error               // Reports fails with it if set
+	relays               []v1alpha1.RelayEpoch
+	relaysErr            error // Relays fails with it if set
 }
 
 func newFake() *fakeClient {
@@ -119,6 +122,10 @@ func (f *fakeClient) Update(_ context.Context, r *Record) error {
 func (f *fakeClient) Claims(_ context.Context, node string, blocks []string) ([]string, []string, error) {
 	f.claimsOf = append(f.claimsOf, node+" "+strings.Join(blocks, ","))
 	return f.uids, f.pods, nil
+}
+
+func (f *fakeClient) Relays(context.Context) ([]v1alpha1.RelayEpoch, error) {
+	return f.relays, f.relaysErr
 }
 
 func (f *fakeClient) SystemUUID(_ context.Context, node string) (string, error) {

@@ -66,6 +66,7 @@ func (f *fakeClient) Reports(context.Context, string, string) ([]string, error) 
 func (f *fakeClient) Claims(context.Context, string, []string) ([]string, []string, error) {
 	return []string{"uid-1"}, nil, nil
 }
+func (f *fakeClient) Relays(context.Context) ([]v1alpha1.RelayEpoch, error) { return nil, nil }
 
 // connect makes c the cluster and returns the kubeconfig of the last
 // connection.
