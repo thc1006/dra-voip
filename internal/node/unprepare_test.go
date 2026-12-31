@@ -442,3 +442,16 @@ func TestReportPodsGoneConsumers(t *testing.T) {
 		})
 	}
 }
+
+// A release for a claim that no longer holds the block keeps the hold of
+// the claim that does.
+func TestReleaseKeepsOtherHolder(t *testing.T) {
+	tn := newTestNode(t)
+	tn.mustPrepare(t)
+	if err := tn.Node.release(t.Context(), otherUID, testBlock, state.SourceUnprepare); err != nil {
+		t.Fatal(err)
+	}
+	if b := tn.block(t); b.State != "Prepared" || b.ClaimUID != testUID {
+		t.Errorf("block %s held by %q, want Prepared held by %s", b.State, b.ClaimUID, testUID)
+	}
+}
