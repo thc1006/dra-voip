@@ -21,6 +21,7 @@ package kamailiocfg_test
 import (
 	"bytes"
 	"crypto/md5"
+	"errors"
 	"fmt"
 	"maps"
 	"net"
@@ -29,6 +30,7 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -77,7 +79,7 @@ func (k *g2) request(what string, build func(me string) string) ([]byte, sipmsg.
 	if err != nil {
 		k.t.Fatal(err)
 	}
-	defer func() { _ = c.Close() }()
+	k.requests = append(k.requests, c)
 	return k.requestFrom(c, what, build)
 }
 
@@ -147,8 +149,40 @@ func TestRequestFromOtherCall(t *testing.T) {
 		}
 	}()
 	k := &g2{t: t, sip: kam.LocalAddr().(*net.UDPAddr).AddrPort()}
+	t.Cleanup(k.closeRequests)
 	if raw, m := k.invite("own", "callee"); m.Status != 486 {
 		t.Errorf("the caller got\n%s\nwant 486 of call own", raw)
+	}
+}
+
+// Kamailio resends a final response that got no ACK, so a request's port
+// goes to no other socket while Kamailio runs.
+func TestRequestHoldsPort(t *testing.T) {
+	kam, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = kam.Close() })
+	from := make(chan *net.UDPAddr, 1)
+	go func() {
+		buf := make([]byte, 65535)
+		_, addr, err := kam.ReadFromUDP(buf)
+		if err != nil {
+			return
+		}
+		from <- addr
+		_, _ = kam.WriteToUDP([]byte("SIP/2.0 488 Outside Profile\r\nCall-ID: own\r\nFrom: <sip:caller@127.0.0.1>;tag=f\r\n"+
+			"To: <sip:callee>;tag=c\r\nCSeq: 1 INVITE\r\nContent-Length: 0\r\n\r\n"), addr)
+	}()
+	k := &g2{t: t, sip: kam.LocalAddr().(*net.UDPAddr).AddrPort()}
+	t.Cleanup(k.closeRequests)
+	k.invite("own", "callee")
+	addr := <-from
+	if c, err := net.ListenUDP("udp4", addr); !errors.Is(err, syscall.EADDRINUSE) {
+		t.Errorf("binding %v after its request: %v, want EADDRINUSE", addr, err)
+		if err == nil {
+			_ = c.Close()
+		}
 	}
 }
 

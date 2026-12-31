@@ -83,6 +83,16 @@ type g2 struct {
 	untilEarly bool
 	// sent, when set, runs once request has sent its request.
 	sent func()
+	// requests holds the sockets of request.
+	requests []*net.UDPConn
+}
+
+// closeRequests closes the sockets of request. It runs once Kamailio is
+// gone: until then it may resend a response to their ports.
+func (k *g2) closeRequests() {
+	for _, c := range k.requests {
+		_ = c.Close()
+	}
 }
 
 // handedOut holds the ports freePort returned in this process.
@@ -353,6 +363,7 @@ func startSerial(t *testing.T, cfg []byte, list, extra string) *g2 {
 	openCtlDir(t, k.ctl)
 	t.Cleanup(func() {
 		containertest.Remove(t, rt, k.name)
+		k.closeRequests()
 		if k.rpc != nil {
 			_ = k.rpc.Close()
 		}
