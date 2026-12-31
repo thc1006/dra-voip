@@ -131,7 +131,7 @@ describes.
 | [D09-P2](cases/g4.md#d09-p2) | G4 | No | lab | PASS | [G4 baseline](baselines/g4.md#d09-p2) | |
 | [F05](cases/g4.md#f05) | G4 | No | lab | PASS | [G4 baseline](baselines/g4.md#f05) | |
 | N01 | G4 | No | lab | PASS | [G4 baseline](baselines/g4.md#n01) | |
-| N02 | G4 | No | lab | PENDING | | |
+| N02 | G4 | No | lab | PASS | [G4 baseline](baselines/g4.md#n02) | |
 | N03 | G4 | No | lab and external hosts | BLOCKED | | [#2969](https://github.com/thc1006/dra-voip/issues/2969) |
 | [NG14](cases/g4.md#ng14) | G4 | No | lab | PASS | [G4 baseline](baselines/g4.md#ng14) | |
 | NG15 | G4 | No | lab | PENDING | | |
