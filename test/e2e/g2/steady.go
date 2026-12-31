@@ -275,12 +275,12 @@ func gapsIn(s []int16, rate int, hz float64, w0 time.Time) []gap {
 	// G0a's CheckTone floor alone: its bound on the own tone fails on a
 	// frame the jitter buffer conceals, which is no gap.
 	floor := float64(g0a.ToneAmplitude) * float64(rate) / 2 / 10
-	x := make([]float64, rate)
+	x, meter := make([]float64, rate), tone.NewMeter(rate, hz, float64(rate), tone.Rect)
 	for i := 1; i < n-1; i++ {
 		for k, v := range s[i*rate : (i+1)*rate] {
 			x[k] = float64(v)
 		}
-		if m := tone.Magnitude(x, hz, float64(rate), tone.Rect); !(m >= floor) {
+		if m := meter.Magnitude(x); !(m >= floor) {
 			at := time.Duration(i) * time.Second
 			gs = append(gs, gap{at, at + time.Second, fmt.Sprintf("second %d of the recording, %s: %g Hz magnitude %.3g, under %.3g",
 				i, w0.Add(at).Format(time.TimeOnly), hz, m, floor)})
