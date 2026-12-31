@@ -153,8 +153,12 @@ kamailio:
   # A relay whose gate predates the flag refuses it; docs/operations.md
   # says how to upgrade from a release with such relays.
   strictSource: true
-  # A change of strictSource or of a define below starts a new Kamailio
-  # Pod, and the dialogs do not survive a new Pod.
+  # g2.cfg's WITH_PORT_LATCHING: port-latching in every offer and answer, with
+  # which RTPengine keeps a side's ports even if its SDP names others. A relay
+  # whose gate predates the flag refuses it.
+  portLatching: false
+  # A change of strictSource, portLatching or a define below starts a new
+  # Kamailio Pod, and the dialogs do not survive a new Pod.
   # g2.cfg's WITH_ROLLBACK: a rejected re-INVITE gets a rollback to the
   # relay's RTPengine checkpoint, and the restore of the call's last
   # exchange when the gate refuses it. RTPengine 26.0 refuses every

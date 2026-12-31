@@ -56,6 +56,7 @@ var (
 	cfgCall    = regexp.MustCompile(`rtpengine_(offer|answer|query|delete)\("([^"]*)"\)`)
 	cfgVar     = regexp.MustCompile(`^\$var\((\w+)\)$`)
 	cfgNGF     = regexp.MustCompile(`modparam\("pv", "shvset", "ngf=s:([^"]*)"\)`)
+	cfgNGFMore = regexp.MustCompile(`\$shv\(ngf\) = \$shv\(ngf\) \+ "([^"]*)";`)
 	cfgRecord  = regexp.MustCompile(`\$var\(leg\) = \$_s\(\$var\(v\):\$var\(kind\):\$var\(who\):\$var\(lft\):\$var\(ltt\):1:([^:]*):`)
 	moduleWord = regexp.MustCompile(`^(directional|to-tag|via-branch|internal|external|force-answer|repacketize|AVP|AVPF|RTP|SRTP|DTLS|RTP/AVPF?|RTP/SAVPF?|UDP/TLS/RTP/SAVPF?)$`)
 )
@@ -85,9 +86,13 @@ func TestEpochGateG2Flags(t *testing.T) {
 			on[d] = mask&(1<<i) != 0
 		}
 		text := withDefines(cfg, on)
-		// $shv(ngf), the last value set wins, alone, in a sum and in a string.
+		// $shv(ngf), the last value set wins and mod-init may add to it, alone,
+		// in a sum and in a string.
 		if ms := cfgNGF.FindAllStringSubmatch(text, -1); ms != nil {
 			ngf := ms[len(ms)-1][1]
+			if m := cfgNGFMore.FindStringSubmatch(text); m != nil {
+				ngf += m[1]
+			}
 			text = strings.NewReplacer(`= $shv(ngf);`, `= "`+ngf+`";`, `$shv(ngf) + "`, `"`+ngf, `" + $shv(ngf)`, ngf+`"`, `$shv(ngf)`, ngf).Replace(text)
 		}
 		// The values a $var takes: its literal assignments, and the flags of

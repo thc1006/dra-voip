@@ -919,8 +919,8 @@ func TestG2ReinviteRestoreLong(t *testing.T) {
 	c := k.dial("restore-ice", offer, u)
 	recv(t, b.got, "offer")
 	recv(t, b.got, "answer")
-	// The record keeps the exchange's flags, strict-source among them.
-	want := strings.Replace(leg(1, "a", "c", "f-restore-ice", "tt", iceSDP), ":replace-origin:", ":replace-origin strict-source:", 1)
+	// The record keeps the exchange's flags.
+	want := strings.Replace(leg(1, "a", "c", "f-restore-ice", "tt", iceSDP), ":replace-origin:", ":replace-origin strict-source port-latching:", 1)
 	if vars := k.dlgVars("restore-ice"); vars["xa"] != want || vars["xa1"] == "" || vars["xa2"] != "" {
 		t.Errorf("answer side %q, want the answer in two parts", vars["xa"])
 	}
