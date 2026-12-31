@@ -157,7 +157,9 @@ func (r Run) untilStop(length time.Duration) Run {
 		invite := func(l SIPLine) bool { return l.Sent && l.Status == 0 && l.Method == "INVITE" }
 		if i, j := slices.IndexFunc(r.A.SIP, invite), slices.IndexFunc(seen, invite); i >= 0 && j >= 0 {
 			got.At = seen[j].At.Add(got.At.Sub(r.A.SIP[i].At))
-		} else if !clocked {
+		} else if clocked {
+			got.At = got.At.Add(-r.Clock) // ua-a's clock may be ahead
+		} else {
 			got.At = time.Time{} // not known by the capture's clock
 		}
 	}
