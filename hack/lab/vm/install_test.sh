@@ -268,6 +268,8 @@ check "ua: succeeds" ok
 check "ua: stops what may run" logged '^timeout -k 10 [0-9]+ systemctl stop apt-daily.service apt-daily-upgrade.service unattended-upgrades.service$'
 check "ua: stops before disabling" before '^systemctl stop ' '^systemctl disable '
 check "ua: disables automatic upgrades" logged '^systemctl disable --now unattended-upgrades.service apt-daily.timer apt-daily-upgrade.timer$'
+check "ua: disables the image's other timers" logged '^systemctl disable --now apt-listchanges.timer dpkg-db-backup.timer e2scrub_all.timer fstrim.timer man-db.timer$'
+check "ua: masks the static timer" logged '^systemctl mask --now systemd-tmpfiles-clean.timer$'
 check "ua: every systemctl runs under timeout" timed systemctl
 check "ua: install-done has the versions" grep -qx 'DRAVOIP_DEBIAN_SNAPSHOT=20261201T000000Z' "$R/var/lib/dravoip/install-done"
 check "ua: install-done is readable by the VM user" test "$(stat -c %a "$R/var/lib/dravoip/install-done")" = 644
