@@ -75,6 +75,15 @@ func nodeReadyAt(rv string, ready corev1.ConditionStatus) corev1.Node {
 		Conditions: []corev1.NodeCondition{{Type: corev1.NodeDiskPressure, Status: corev1.ConditionFalse}, {Type: corev1.NodeReady, Status: ready}}}}
 }
 
+// oomAt has the OOM killer end relay-1 after its block was Quarantined at
+// letBack, by kubelet's time in whole seconds.
+func oomAt(after time.Duration) func(*Recovery) {
+	return func(r *Recovery) {
+		r.Record[1].Realtime = letBack.UnixNano()
+		r.Killed, r.Relay, r.OOM = false, "relay exited with code 137 (OOMKilled)", letBack.Add(after).Truncate(time.Second)
+	}
+}
+
 func TestFailClosed(t *testing.T) {
 	for _, c := range []struct {
 		name   string
@@ -103,6 +112,21 @@ func TestFailClosed(t *testing.T) {
 		}, "holds"},
 		{"no new conflict", func(r *Recovery) { r.Conflicts[1] = 0 }, "fail"},
 		{"relay not killed", func(r *Recovery) { r.Killed = false }, "fail"},
+		{"OOM kill before the quarantine", oomAt(-time.Second), "void"},
+		{"OOM kill in the second of the quarantine", oomAt(0), "void"},
+		{"OOM kill after the quarantine", oomAt(time.Second), "fail"},
+		{"OOM kill, quarantine not read", func(r *Recovery) {
+			oomAt(time.Second)(r)
+			r.Record, r.Unread = r.Record[:1], "cut"
+		}, "void"},
+		{"OOM kill before the quarantine, no BlockQuarantine", func(r *Recovery) {
+			oomAt(-time.Second)(r)
+			r.Quarantines = nil
+		}, "fail"},
+		{"OOM kill, no kill needed", func(r *Recovery) {
+			oomAt(time.Second)(r)
+			r.Kill = false
+		}, "holds"},
 		{"no conflict needed", func(r *Recovery) { r.Conflict, r.Conflicts[1] = false, 0 }, "holds"},
 		{"watch broke", func(r *Recovery) { r.Whole = false }, "void"},
 		{"no events", func(r *Recovery) { r.Record = nil }, "void"},
@@ -151,8 +175,8 @@ func TestKilled(t *testing.T) {
 		states string
 	}{
 		{"running", &corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}, false, "relay running"},
-		{"SIGKILL", &corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 137}}, true, "relay exited with code 137"},
-		{"OOM", &corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 137, Reason: "OOMKilled"}}, false, "relay exited with code 137 (OOMKilled)"},
+		{"SIGKILL", &corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 137, FinishedAt: metav1.NewTime(letBack)}}, true, "relay exited with code 137"},
+		{"OOM", &corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 137, Reason: "OOMKilled", FinishedAt: metav1.NewTime(letBack)}}, false, "relay exited with code 137 (OOMKilled)"},
 		{"exit 1", &corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 1}}, false, "relay exited with code 1"},
 		{"no status", nil, false, ""},
 	} {
@@ -162,6 +186,9 @@ func TestKilled(t *testing.T) {
 		}
 		if got, states := Killed(p); got != c.want || states != c.states {
 			t.Errorf("%s: killed %t with %q, want %t with %q", c.name, got, states, c.want, c.states)
+		}
+		if got := OOMTime(p); got.Equal(letBack) != (c.name == "OOM") {
+			t.Errorf("%s: OOM kill at %v", c.name, got)
 		}
 	}
 }

@@ -128,6 +128,7 @@ func (k *caseRun) d07(variant string) []Observation {
 			k.t.Fatal(err)
 		}
 		r.Killed, r.Relay = Killed(p)
+		r.OOM = OOMTime(p)
 		return r.Killed
 	})
 	k.snapshot("3-back")
