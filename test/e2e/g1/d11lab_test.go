@@ -221,6 +221,7 @@ func stopped(dir string, stopErr, pullErr error) error {
 // joinLogs joins the records of dra-voip-node's previous and current log.
 // While kubelet waits to start the container again, both logs are the same
 // container's, and an event in both is taken once, also when one log is cut.
+// One that only current has goes to its place among its process's events.
 func joinLogs(previous, current []events.Event) []events.Event {
 	type id struct {
 		process, bootID string
@@ -232,7 +233,20 @@ func joinLogs(previous, current []events.Event) []events.Event {
 	for _, e := range previous {
 		in[idOf(e)] = true
 	}
-	return append(slices.Clone(previous), slices.DeleteFunc(slices.Clone(current), func(e events.Event) bool { return in[idOf(e)] })...)
+	out := slices.Clone(previous)
+	for _, e := range current {
+		if in[idOf(e)] {
+			continue
+		}
+		at := slices.IndexFunc(out, func(o events.Event) bool {
+			return o.Process == e.Process && o.BootID == e.BootID && o.Seq > e.Seq
+		})
+		if at < 0 {
+			at = len(out)
+		}
+		out = slices.Insert(out, at, e)
+	}
+	return out
 }
 
 // judgeD11 reads what d11.sh collected in dir/raw, lists it in r's files,
@@ -735,25 +749,57 @@ func eventLog(t *testing.T, record []events.Event) string {
 	return b.String()
 }
 
+// TestJoinLogs has a current log of the same process, of the next one or
+// of the next boot, whose events are numbered from 1 again.
+func TestJoinLogs(t *testing.T) {
+	log := func(process, boot string, seqs ...uint64) []events.Event {
+		var out []events.Event
+		for _, s := range seqs {
+			out = append(out, events.Event{Process: process, BootID: boot, Seq: s})
+		}
+		return out
+	}
+	previous := log("1", "a", 1, 3)
+	for _, tc := range []struct {
+		name          string
+		current, want []events.Event
+	}{
+		{"same process", log("1", "a", 1, 2, 3, 4), log("1", "a", 1, 2, 3, 4)},
+		{"next process", log("2", "a", 1, 2), append(log("1", "a", 1, 3), log("2", "a", 1, 2)...)},
+		{"next boot", log("1", "b", 1, 2), append(log("1", "a", 1, 3), log("1", "b", 1, 2)...)},
+	} {
+		if got := joinLogs(previous, tc.current); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
 // TestJudgeD11LogTwice has a previous log that is the current one again,
-// which may lack its last events.
+// which may lack its last events. The previous one may have a broken line.
 func TestJudgeD11LogTwice(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		change func(*Reset)
 		short  int // events that the current log lacks
+		broken int // the line of the previous log that is not JSON, from 1
 		want   runjson.JudgmentResult
 	}{
-		{"rebuilt and registered", func(*Reset) {}, 0, "holds"},
-		{"register first", registerFirst, 0, "fail"},
-		{"register first, the current log one event short", registerFirst, 1, "fail"},
-		{"the rebuild failed", func(r *Reset) { stops(r, rebuildError) }, 0, "fail"},
+		{"rebuilt and registered", func(*Reset) {}, 0, 0, "holds"},
+		{"register first", registerFirst, 0, 0, "fail"},
+		{"register first, the current log one event short", registerFirst, 1, 0, "fail"},
+		{"register first, the first line broken", registerFirst, 0, 1, "fail"},
+		{"register first, the second line broken", registerFirst, 0, 2, "fail"},
+		{"the rebuild failed", func(r *Reset) { stops(r, rebuildError) }, 0, 0, "fail"},
 	} {
 		x := d11Reset()
 		tc.change(&x)
+		previous := strings.SplitAfter(eventLog(t, x.Node), "\n")
+		if tc.broken > 0 {
+			previous[tc.broken-1] = events.Prefix + "{\n"
+		}
 		dir := t.TempDir()
 		for name, s := range map[string]string{"relay-1.txt": "relay-1-claim c1\n", "before/files.txt": "s1  " + d11Spec + "\ne1  " + d11Endpoint + "\n",
-			"before/boot-id.txt": "old\n", "after/boot-id.txt": "new\n", previousLog: eventLog(t, x.Node), "after/dra-voip-node.log": eventLog(t, x.Node[:len(x.Node)-tc.short]),
+			"before/boot-id.txt": "old\n", "after/boot-id.txt": "new\n", previousLog: strings.Join(previous, ""), "after/dra-voip-node.log": eventLog(t, x.Node[:len(x.Node)-tc.short]),
 			"after/observer.txt": eventLog(t, x.Observer), "after/journal.txt": x.Journal} {
 			p := filepath.Join(dir, "raw", name)
 			if err := errors.Join(os.MkdirAll(filepath.Dir(p), 0o755), os.WriteFile(p, []byte(s), 0o644)); err != nil {
