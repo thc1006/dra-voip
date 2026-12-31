@@ -90,7 +90,7 @@ describes.
 | [M14](cases/g2.md#m14) | G2 | Yes | lab | PASS | [G2 baseline](baselines/g2.md#m14) | |
 | [M15-MVP](cases/g2.md#m15-mvp) | G2 | No | lab | PASS | [G2 baseline](baselines/g2.md#m15-mvp) | |
 | [M16](cases/g2.md#m16) | G2 | Yes | lab | PENDING | | |
-| [M17](cases/g2.md#m17) | G2 | Yes | lab | PENDING | | |
+| [M17](cases/g2.md#m17) | G2 | Yes | lab | PASS | [G2 baseline](baselines/g2.md#m17) | |
 | [M18](cases/g2.md#m18) | G2 | Yes | lab | PASS | [G2 baseline](baselines/g2.md#m18) | |
 | [K05](cases/g2.md#k05) | G2 | Yes | lab | PASS | [G2 baseline](baselines/g2.md#k05) | |
 | [K06](cases/g2.md#k06) | G2 | Yes | lab | PASS | [G2 baseline](baselines/g2.md#k06) | |
