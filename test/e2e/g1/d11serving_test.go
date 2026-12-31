@@ -151,7 +151,7 @@ func judgeServing(raw labRaw, device string) []Observation {
 	var built struct{ Images []lab.ImageRef }
 	recErr := json.Unmarshal(raw.read("lab-images", "lab-record", "lab-images.json"), &built)
 	if recErr == nil {
-		recErr = raw.r.NoteG2(filepath.Join(raw.dir, "raw"), raw.read("g2-pods", "api-snapshot", "record/pods.json"), built.Images)
+		recErr = raw.r.noteRawG2(raw.dir, raw.read("g2-pods", "api-snapshot", "record/pods.json"), built.Images)
 	}
 	if err := raw.r.SaveWaitError(raw.dir, "g2-record-error", recErr); err != nil {
 		raw.t.Fatal(err)
