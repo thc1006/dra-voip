@@ -42,7 +42,8 @@ const connectWait = 60 * time.Second
 // the mark node-delete, by Variant, and what it saw: dra-voip-node's Pods
 // there and the InvocationID of the systemd unit it restarted, before and
 // after, the blocks of the cluster, and the log of dra-voip-node after.
-// Image is the one the upgrade asks for and HelmRC helm's exit code.
+// Image is the one the upgrade asks for and HelmRC the exit code of helm, or
+// of the rollout after it.
 // node-rolled-back upgrades, rolls back and upgrades again: HelmRC has the
 // three exit codes, and Steps the Pods after the first and the second.
 type NodeAct struct {
@@ -142,7 +143,7 @@ func NodeUpgraded(a NodeAct) g1.Observation {
 	last := a.Before
 	for i, s := range steps {
 		if i < len(codes) && codes[i] != "0" {
-			fails = append(fails, fmt.Sprintf("helm of the %s exited with %s", s.name, codes[i]))
+			fails = append(fails, fmt.Sprintf("helm of the %s or its rollout exited with %s", s.name, codes[i]))
 		}
 		if len(last) != 1 || len(s.pods) != 1 {
 			voids = append(voids, fmt.Sprintf("%d dra-voip-node Pods on relay-a's node before the %s, %d after, not one each", len(last), s.name, len(s.pods)))

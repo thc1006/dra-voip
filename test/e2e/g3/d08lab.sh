@@ -104,11 +104,15 @@ unit() { keep "$out/unit-$1.txt" on "$a" "systemctl show -P InvocationID ${varia
 # upgrades: helm changes dra-voip-node's image in the variant.
 upgrades() { [[ $variant == node-upgraded || $variant == node-rolled-back ]]; }
 
-# helm_node ARG... runs helm ARG... on the release and adds its exit code
-# to helm-rc.txt, which the judge reads.
+# helm_node ARG... runs helm ARG... on the release, then waits for the new
+# Pod on every node, as Helm 3's --wait leaves out maxUnavailable of them.
+# It adds the exit code to helm-rc.txt, which the judge reads.
 helm_node() {
   local rc=0
-  helm "$@" --kubeconfig "$kc" --namespace dra-voip-system --wait --timeout 150s >>"$out/helm.log" 2>&1 || rc=$?
+  {
+    helm "$@" --kubeconfig "$kc" --namespace dra-voip-system --wait --timeout 150s &&
+      k rollout status -n dra-voip-system daemonset/dra-voip-node --timeout=150s
+  } >>"$out/helm.log" 2>&1 || rc=$?
   echo "$rc" >>"$out/helm-rc.txt"
 }
 
