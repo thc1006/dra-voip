@@ -520,6 +520,17 @@ func TestReopenStaysClosed(t *testing.T) {
 		"counters fail": func(_ *Executor, c *fakeCtl, _ *fakeAPI) {
 			c.fail["htable.seti"] = errors.New("ctl: connection refused")
 		},
+		"token not written": func(_ *Executor, c *fakeCtl, _ *fakeAPI) { failOn(c, "htable.sets tok token", errDB) },
+		"set database down": func(_ *Executor, c *fakeCtl, a *fakeAPI) {
+			c.db.down = true
+			delete(a.sets, "set-8") // its Apply reads the rows
+		},
+		"fenceAck not written": func(e *Executor, _ *fakeCtl, a *fakeAPI) {
+			a.term.Spec.Term = 4
+			e.kube.ControlTerms = statusDenied{fakeTerms{a}}
+			_ = e.Fence(t.Context())
+			e.kube.ControlTerms = fakeTerms{a}
+		},
 		"newer term":               func(_ *Executor, _ *fakeCtl, a *fakeAPI) { a.term.Spec.Term = 4 },
 		"Kamailio restarts before": func(_ *Executor, c *fakeCtl, _ *fakeAPI) { restart(c) },
 		"Kamailio restarts while": func(e *Executor, c *fakeCtl, a *fakeAPI) {
@@ -540,6 +551,55 @@ func TestReopenStaysClosed(t *testing.T) {
 		if r, err := e.Load(); err != nil || !r.Closed {
 			t.Errorf("%s: record %+v, %v; want it closed", name, r, err)
 		}
+	}
+}
+
+// While auth_ready 1 does not read back, neither the record nor the
+// ControlTerm says that Kamailio is open.
+func TestReopenGateNotRead(t *testing.T) {
+	e, ctl, api := restarted(t)
+	if err := e.Fence(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	errRead := errors.New("ctl: i/o timeout")
+	onCall(ctl, "pv.shvSet auth_ready int 1", func() { ctl.fail["pv.shvGet"] = errRead })
+	err := e.Reopen(t.Context())
+	if r, lerr := e.Load(); !errors.Is(err, errRead) || lerr != nil || !r.Closed || api.term.Status.Admission == "Open" {
+		t.Errorf("Reopen: %v, record %+v, %v, ControlTerm status %+v; want %v and closed", err, r, lerr, api.term.Status, errRead)
+	}
+}
+
+// Kamailio gets the token of a new incarnation under boot only after each
+// step before it, so that the next tick starts the incarnation again.
+func TestNewIncarnationNotStarted(t *testing.T) {
+	errCall := errors.New("ctl: i/o timeout")
+	for _, c := range []struct {
+		name string
+		fail func(*Executor, *fakeCtl)
+		want error
+	}{
+		{"record not saved", func(e *Executor, _ *fakeCtl) { _ = os.Chmod(e.dir, 0o500) }, fs.ErrPermission},
+		{"cand not flushed", func(_ *Executor, ctl *fakeCtl) { failOn(ctl, "htable.flush cand", errCall) }, errCall},
+		{"token not deleted", func(_ *Executor, ctl *fakeCtl) { failOn(ctl, "htable.delete tok token", errCall) }, errCall},
+		{"boot not written", func(_ *Executor, ctl *fakeCtl) { failOn(ctl, "htable.sets tok boot", errCall) }, errCall},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e, ctl, api := applier(t)
+			api.set.Spec.Candidate = true
+			restart(ctl)
+			t.Cleanup(func() { _ = os.Chmod(e.dir, 0o700) })
+			c.fail(e, ctl)
+			if err := e.Apply(t.Context(), 7); !errors.Is(err, c.want) || ctl.tables["tok"]["boot"] != "" || ctl.tables["cand"]["7"] != "" {
+				t.Errorf("Apply: %v, tables %q; want %v, no boot and no set in cand", err, ctl.tables, c.want)
+			}
+			_ = os.Chmod(e.dir, 0o700)
+			ctl.hook = nil
+			clear(ctl.fail)
+			err := e.Apply(t.Context(), 7)
+			if r, lerr := e.Load(); err != nil || lerr != nil || ctl.tables["tok"]["boot"] != r.Incarnation || ctl.tables["cand"]["sets"] != "7" {
+				t.Errorf("Apply again: %v, record %+v, %v, tables %q; want set 7 applied in a new incarnation", err, r, lerr, ctl.tables)
+			}
+		})
 	}
 }
 
