@@ -18,8 +18,11 @@ package sip
 
 import (
 	"bytes"
+	"fmt"
+	"net/netip"
 	"regexp"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -52,6 +55,26 @@ func silentCallee(r Run, c call) Run {
 	return r
 }
 
+// A delete of the bystander's call before a 408 that only ua-a's sip.log has
+// fails M08, also when that log lacks the INVITE.
+func TestSilentBystander(t *testing.T) {
+	r, c := m08Run(t)
+	r.Run = silentCallee(r.Run, c)
+	n := len(r.Bridge) - 1 // the 408
+	at := r.Bridge[n-1].At.Add(time.Second)
+	r.Bridge = r.Bridge[:n]
+	r.A.SIP = r.A.SIP[1:]
+	del := ngDatagram(99999, kamNG, netip.AddrPortFrom(c.Relay.IP, c.Relay.NGPort), "command", "delete", "call-id", c.ID)
+	del.At = at
+	r.add(del)
+	r.BridgeStats.Frames-- // not whole
+	obs, _ := M08(r)
+	i := slices.IndexFunc(obs, func(o g1.Observation) bool { return o.Kind == "m08-others" })
+	if i < 0 || obs[i].Result != "fail" || !strings.Contains(fmt.Sprint(obs[i].Reasons), "a delete of call "+c.ID) {
+		t.Errorf("M08: %v, want m08-others to fail for the delete", obs)
+	}
+}
+
 // A 408 that ua-a got because ua-b fell silent voids each case. It fails
 // them when Kamailio did not send the INVITE on, or got a final response.
 func TestSilentCallee(t *testing.T) {
@@ -63,8 +86,9 @@ func TestSilentCallee(t *testing.T) {
 		x.Run = r
 		return M06Hold(x)
 	}
+	begun := ng13.Bridge[0].At.Add(time.Minute)
 	steady := func(r Run) ([]g1.Observation, []string) {
-		fails, voids, notes := Steady(r, r.Bridge[0].At.Add(time.Minute))
+		fails, voids, notes := Steady(r, begun)
 		return []g1.Observation{g1.NewObservation("steady", fails, voids)}, notes
 	}
 	for name, tc := range map[string]struct {
@@ -96,6 +120,34 @@ func TestSilentCallee(t *testing.T) {
 		}
 		if failed(func(r *Run) { r.BridgeStats.Frames--; r.B.SIP = nil }) {
 			t.Errorf("%s: ua-b silent, the capture short of a frame, no sip.log of ua-b: fails, want void", name)
+		}
+		if failed(func(r *Run) {
+			r.Bridge = r.Bridge[:len(r.Bridge)-1]
+			r.BridgeStats.Frames--
+		}) {
+			t.Errorf("%s: ua-b silent, the 408 not captured: fails, want void", name)
+		}
+		if failed(func(r *Run) {
+			r.Bridge, r.Unread = nil, map[string]string{"capture/bridge.pcap": "missing"}
+		}) {
+			t.Errorf("%s: ua-b silent, no capture: fails, want void", name)
+		}
+		// ua-a's clock, 3 minutes behind and without a bound, cuts nothing.
+		behind := silent
+		behind.Bridge = silent.Bridge[:len(silent.Bridge)-1]
+		behind.BridgeStats.Frames--
+		behind.Unread = map[string]string{clockRecords["ua-a"]: "missing"}
+		behind.A.SIP = slices.Clone(silent.A.SIP)
+		for i := range behind.A.SIP {
+			behind.A.SIP[i].At = behind.A.SIP[i].At.Add(-3 * time.Minute)
+		}
+		for _, from := range []int{0, 1} { // with ua-a's INVITE in its log, and without
+			r := behind
+			r.A.SIP = behind.A.SIP[from:]
+			if got := r.untilStop(time.Hour); got.Stopped == "" || len(got.Bridge) != len(r.Bridge) {
+				t.Errorf("%s: the 408 not captured, ua-a's clock behind, its log from line %d: stopped %q with %d of %d frames, want all",
+					name, from, got.Stopped, len(got.Bridge), len(r.Bridge))
+			}
 		}
 		at := silent.Bridge[len(silent.Bridge)-1].At
 		if !failed(func(r *Run) {
