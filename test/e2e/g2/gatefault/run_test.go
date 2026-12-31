@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -808,6 +809,69 @@ func TestKeptMissing(t *testing.T) {
 					t.Errorf("%s, %q gone, cut %v, and R's block not quarantined: %q, want its row to fail", run, tc.files, cut, kinds(obs))
 				}
 			}
+		}
+	}
+}
+
+// Without one of these files a run is void, and the rows that need it too.
+// What the other files show still fails it.
+func TestMissingFile(t *testing.T) {
+	for file, rows := range map[string][]string{
+		"hold.log":             {"ng05-held", "ng05-no-stale-command", "m17v2-held", "m17v2-replaced", "m17v2-no-stale", "m17bc-squatter"},
+		"backend-port":         {"ng05-written", "ng05-no-stale-command", "m17v2-written", "m17v2-replaced", "m17v2-no-stale", "m17bc-squatter", "m17bc-refused"},
+		"relay-R.log":          {"ng05-ended", "m17v2-ends", "m17bc-refused"},
+		"squatter.log":         {"m17v2-replaced", "m17v2-no-accept", "m17bc-squatter"},
+		"ss-backend-squat.txt": {"m17v2-replaced", "m17bc-squatter"},
+		"leaked-faults":        {"gatefault-image", "gatefault-leak"},
+	} {
+		for run, judge := range kindJudges {
+			dir := kindRun(t, run)
+			obs, err := judge(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var want []string
+			for _, w := range kinds(obs) {
+				kind, _, _ := strings.Cut(w, " ")
+				switch {
+				case !slices.Contains(rows, kind):
+					want = append(want, w)
+				case file != "leaked-faults": // Common gives no row
+					want = append(want, kind+" void")
+				}
+			}
+			if err := os.Remove(filepath.Join(dir, file)); errors.Is(err, fs.ErrNotExist) {
+				continue // not of this run
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			obs, err = judge(dir)
+			if got := kinds(obs); !slices.Equal(got, want) || err == nil || !strings.Contains(err.Error(), file) {
+				t.Errorf("%s without %s: %q, %v; want %q and an error that names it", run, file, got, err, want)
+			}
+			rewrite(t, filepath.Join(dir, "node.log"), `"from":"Serving","to":"Quarantined"`, `"from":"Serving","to":"Cleaning"`)
+			if obs, _ := judge(dir); !slices.ContainsFunc(kinds(obs), func(k string) bool { return strings.HasSuffix(k, "-quarantined fail") }) {
+				t.Errorf("%s without %s, and R's block cleaned: %q, want its row to fail", run, file, kinds(obs))
+			}
+		}
+	}
+}
+
+// A line of squatter.log that is no event, or that is cut, hides no
+// connection beside it.
+func TestM17BadSquatterLine(t *testing.T) {
+	dir := kindRun(t, "m17")
+	file := filepath.Join(dir, "squatter.log")
+	b, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for tail, want := range map[string]string{"x\n": "m17v2-no-accept void", "# pid 1": "m17v2-no-accept void", "accept 17": "m17v2-no-accept fail", "x\naccept 1797740502 127.0.0.1:40001 3\n": "m17v2-no-accept fail"} {
+		if err := os.WriteFile(file, append(bytes.Clone(b), tail...), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if obs, err := M17(dir); err == nil || !slices.Contains(kinds(obs), want) {
+			t.Errorf("squatter.log with %q: %q, %v; want %s and an error", tail, kinds(obs), err, want)
 		}
 	}
 }

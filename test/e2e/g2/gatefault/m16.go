@@ -329,19 +329,16 @@ func unseen(l Kept) []string {
 // M16 judges an M16 run, and NG10 from the same run, from the files in dir.
 func M16(dir string) ([]g1.Observation, error) {
 	var l Lost
-	var errCall, err error
+	var errCall error
 	l.Call, errCall = readWholeLine(filepath.Join(dir, "x-call-id"))
 	l.Backend, l.BackendErr = CountedBackend(dir)
 	l.Journal, l.JournalCut = g2.WholeJournal(filepath.Join(dir, "ng.journal"))
 	l.Kept = readKept(dir)
 	obs, err := Common(dir, l.Installed)
-	if err != nil {
-		return nil, err
-	}
 	l.Hit = Hits(dir, fault.GateOfferReplyLost+" drop")
 	l.Fired = l.hit()
 	l.Hit = hitFirst(l.Hit, l.Journal, l.JournalCut, l.Call)
-	return append(append(l.rows(), obs...), l.Pod), errors.Join(errCall, l.BlockErr)
+	return append(append(l.rows(), obs...), l.Pod), errors.Join(errCall, l.BlockErr, err)
 }
 
 // rows are the observations of M16 but Common's.

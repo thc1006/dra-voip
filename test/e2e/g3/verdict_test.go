@@ -24,6 +24,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -53,9 +54,9 @@ func TestM05Judge(t *testing.T) {
 }
 
 // M17's replaced and before-child variants are each judged by their gate
-// fault judge, which fails here on the relay's binary, the first file it
-// reads that its fixture lacks; replaced leaves gatefault-calls. Any other
-// variant is judged by L5's, which wants m17.sh's files.
+// fault judge, whose error names the relay's binary, which its fixture
+// lacks; replaced adds gatefault-calls. Any other variant is judged by L5's,
+// which wants m17.sh's files.
 func TestM17ByVariant(t *testing.T) {
 	for _, tc := range []struct {
 		variant, fixture string
@@ -70,9 +71,9 @@ func TestM17ByVariant(t *testing.T) {
 			t.Fatal(err)
 		}
 		obs, err := Judges["M17"](dir)
-		calls := len(obs) == 1 && obs[0].Kind == "gatefault-calls"
+		calls := slices.ContainsFunc(obs, func(o g1.Observation) bool { return o.Kind == "gatefault-calls" })
 		if err == nil || strings.Contains(err.Error(), "image/voip-relay") != tc.binary || calls != (tc.variant == "replaced") {
-			t.Errorf("%s: judged %v, %v, want an error that names image/voip-relay: %v", tc.variant, obs, err, tc.binary)
+			t.Errorf("%s: judged %v, %v, want an error that names image/voip-relay: %v, and gatefault-calls: %v", tc.variant, obs, err, tc.binary, tc.variant == "replaced")
 		}
 	}
 }

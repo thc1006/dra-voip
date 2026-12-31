@@ -160,41 +160,25 @@ func M17Refused(s Squatted) g1.Observation {
 // files in dir.
 func M17BeforeChild(dir string) ([]g1.Observation, error) {
 	var s Squatted
-	var err error
-	if s.Hold, err = ReadHold(filepath.Join(dir, "hold.log")); err != nil {
-		return nil, err
-	}
-	if s.Port, err = readPort(dir); err != nil {
-		return nil, err
-	}
-	if s.Squatter, _, err = readSquatter(filepath.Join(dir, "squatter.log"), "connected"); err != nil {
-		return nil, err
-	}
-	var errEpoch error
-	s.Epoch, errEpoch = readWholeLine(filepath.Join(dir, "r-epoch"))
+	var errs [6]error
+	s.Hold, errs[0] = ReadHold(filepath.Join(dir, "hold.log"))
+	s.Port, errs[1] = readPort(dir)
+	s.Squatter, _, errs[2] = readSquatter(filepath.Join(dir, "squatter.log"), "connected")
+	s.Epoch, errs[3] = readWholeLine(filepath.Join(dir, "r-epoch"))
 	relayLog, err := os.ReadFile(filepath.Join(dir, "relay-R.log"))
-	if err != nil {
-		return nil, err
-	}
-	s.Cut = relayLogCut(relayLog)
+	errs[4], s.Cut = err, relayLogCut(relayLog)
 	for line := range bytes.Lines(relayLog) {
 		if m := checkedLine.FindSubmatch(bytes.TrimSpace(line)); m != nil && (s.Epoch == "" || string(m[1]) == s.Epoch) {
 			s.Checked = true
 		}
 	}
 	listing, err := os.ReadFile(filepath.Join(dir, "ss-backend-squat.txt"))
-	if err != nil {
-		return nil, err
-	}
-	s.Listing = string(listing)
+	errs[5], s.Listing = err, string(listing)
 	s.Journal, s.JournalCut = g2.WholeJournal(filepath.Join(dir, "ng.journal"))
 	s.Kept = readKept(dir)
 	obs, err := Common(dir, s.Installed)
-	if err != nil {
-		return nil, err
-	}
 	s.Hit = Hits(dir, fault.RelayBeforeChild+" pause")
-	return append(append(s.rows(), obs...), s.Pod), errors.Join(errEpoch, s.BlockErr)
+	return append(append(s.rows(), obs...), s.Pod), errors.Join(errors.Join(errs[:]...), s.BlockErr, err)
 }
 
 // rows are the observations of M17's before-child variant but Common's. R

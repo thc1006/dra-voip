@@ -39,7 +39,6 @@ import (
 type Killed struct {
 	Point       string
 	Call        string
-	CallErr     error // why Call is empty
 	Segments    []capture.TCP
 	SegmentsErr error
 	Port        uint16
@@ -49,6 +48,8 @@ type Killed struct {
 	Started     int
 	// Cut is why R's log is not whole.
 	Cut error
+	// Unread is why what another file holds is missing.
+	Unread error
 	Kept
 }
 
@@ -114,6 +115,8 @@ func noStale(kind string, k Killed) g1.Observation {
 		voids = append(voids, "the gate's NG connection: "+k.SegmentsErr.Error())
 	case !ok:
 		voids = append(voids, "hold.log has no kill")
+	case k.Port == 0:
+		voids = append(voids, "backend-port has no port")
 	}
 	var conn uint16 // the gate's port before the kill
 	first := map[uint16]uint32{}
@@ -221,15 +224,9 @@ func NG05Ended(k Killed) g1.Observation {
 // Kamailio heard for X, the gate's error or its 500 ms timer's reply, after
 // which Kamailio tries the next set. On the lab, Calls judges that set.
 func NG05(dir string) ([]g1.Observation, error) {
-	k, err := readKilled(dir, fault.GateOfferAdmitted)
-	if err != nil {
-		return nil, err
-	}
+	k := readKilled(dir, fault.GateOfferAdmitted)
 	obs, err := Common(dir, k.Installed)
-	if err != nil {
-		return nil, err
-	}
-	return append(append(k.rows(), obs...), k.Pod), errors.Join(k.CallErr, k.BlockErr)
+	return append(append(k.rows(), obs...), k.Pod), errors.Join(k.Unread, k.BlockErr, err)
 }
 
 // rows are the observations of NG05 but Common's.
@@ -240,24 +237,19 @@ func (k Killed) rows() []g1.Observation {
 
 // readKilled reads what a run left in dir whose helper killed RTPengine
 // while point held X's offer.
-func readKilled(dir, point string) (Killed, error) {
+func readKilled(dir, point string) Killed {
 	k := Killed{Point: point}
-	k.Call, k.CallErr = readWholeLine(filepath.Join(dir, "x-call-id"))
-	var err error
-	if k.Port, err = readPort(dir); err != nil {
-		return Killed{}, err
-	}
+	var errs [4]error
+	k.Call, errs[0] = readWholeLine(filepath.Join(dir, "x-call-id"))
+	k.Port, errs[1] = readPort(dir)
 	k.Segments, k.SegmentsErr = readSegments(dir)
-	if k.Hold, err = ReadHold(filepath.Join(dir, "hold.log")); err != nil {
-		return Killed{}, err
-	}
+	k.Hold, errs[2] = ReadHold(filepath.Join(dir, "hold.log"))
 	k.Journal, k.JournalCut = g2.WholeJournal(filepath.Join(dir, "ng.journal"))
 	relayLog, err := os.ReadFile(filepath.Join(dir, "relay-R.log"))
-	if err != nil {
-		return Killed{}, err
-	}
+	errs[3] = err
+	k.Unread = errors.Join(errs[:]...)
 	k.Started, k.Cut = strings.Count(string(relayLog), `msg="rtpengine started"`), relayLogCut(relayLog)
 	k.Kept = readKept(dir)
 	k.Hit = hitFirst(Hits(dir, point+" pause"), k.Journal, k.JournalCut, k.Call)
-	return k, nil
+	return k
 }
