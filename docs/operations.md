@@ -64,7 +64,9 @@ Each step marked
 A step marked *Followed on kind* was followed as written on the demo's kind cluster, with
 `witness.source` none, at
 `fa69ebf54fe14f726bd02b348e08e8a832831089d53d88aa75c9242328175b30`, but
-[Upgrading from voip-relays](#upgrading-from-voip-relays) at
+[Upgrading from voip-relays](#upgrading-from-voip-relays) and the steps of
+[Upgrading and rolling back the chart](#upgrading-and-rolling-back-the-chart) marked
+*at the later commit* at
 `ad222229ea3a0bc2ff4e3a2dc47e870657ed77196fbd887085e5d21fd949b384`, or, where it says
 `kamailio`, on the kind cluster of the path case, with that source, at
 `ad222229ea3a0bc2ff4e3a2dc47e870657ed77196fbd887085e5d21fd949b384` for
@@ -1691,7 +1693,24 @@ Pod. *Not yet run from this guide.*
 
 If the API server goes away during `helm upgrade` or `helm rollback`, the command fails
 and the release may be left half applied. Run the same command again once the API
-server answers. *Not yet run from this guide.*
+server answers. *Followed on kind at the later commit, for a `helm rollback` of Helm
+v4.3.3.*
+
+The same `helm upgrade` can fail then with
+`another operation (install/upgrade/rollback) is in progress`: Helm could not record that
+the first one failed, and `helm history` shows its revision, the last one, as
+`pending-upgrade`. While no Helm command runs for the release, delete the Secret of that
+revision, and of no other, then run the same upgrade again. *Run with Helm v3.22.2 and
+v4.3.3 against an API server without nodes, with `witness.source` kamailio.*
+
+```
+helm history dra-voip -n dra-voip-system
+kubectl delete secret -n dra-voip-system sh.helm.release.v1.dra-voip.v<pending revision>
+```
+
+With `witness.source` kamailio, do not roll back to the deployed revision instead. When that
+revision has the ControlTerm, the rollback fails, as step 3 says, after it has put Kamailio's
+older Pod template back, and each change of the template restarts Kamailio.
 
 With `witness.source` kamailio, the chart renders the ControlTerm only while the cluster
 has none, which Helm's `lookup` tells it. `helm template` has no cluster to look in, so it
