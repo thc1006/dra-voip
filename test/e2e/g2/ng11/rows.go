@@ -21,7 +21,10 @@ import (
 	"slices"
 	"time"
 
+	"github.com/thc1006/dra-voip/internal/events"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
+	"github.com/thc1006/dra-voip/test/e2e/g2"
 	"github.com/thc1006/dra-voip/test/e2e/g2/gatefault"
 )
 
@@ -128,4 +131,36 @@ func released(call string, samples []sample, l gatefault.Late) g1.Observation {
 		was = has
 	}
 	return g1.NewObservation("ng11-released", fails, voids)
+}
+
+// block judges ng11-block: by record, the events of R's node, R's block went
+// to Cleaning only after drained, the end of the drain of R's epoch, and made
+// no move that no planned drain has. No BlockQuarantine holds it.
+func block(epoch, node string, record []events.Event, quarantines []v1alpha1.BlockQuarantine, drained time.Time) g1.Observation {
+	re := g2.LastSeen(epoch, nil, record)
+	if re.Spec.Block == "" {
+		return g1.NewObservation("ng11-block", nil, []string{"node.log has no epoch-ready of R's epoch"})
+	}
+	var fails, voids []string
+	if err := g2.WrongMove(re, record); err != nil {
+		fails = append(fails, err.Error())
+	}
+	for _, q := range quarantines {
+		if q.Spec.Node == node && q.Spec.Block == re.Spec.Block {
+			fails = append(fails, fmt.Sprintf("BlockQuarantine %s holds block %s for %s", q.Name, re.Spec.Block, q.Spec.Reason))
+		}
+	}
+	if _, lost := g1.Whole(record); lost != "" {
+		voids = append(voids, "node.log: "+lost)
+	}
+	switch cleaned := g2.Moved(re, record, "Draining", "Cleaning"); {
+	case cleaned.IsZero():
+		voids = append(voids, "node.log does not show R's block go to Cleaning")
+	case drained.IsZero():
+		voids = append(voids, "R's log has no drained")
+	case !drained.Before(cleaned):
+		fails = append(fails, fmt.Sprintf("block %s went to Cleaning at %s, not after the drain ended at %s",
+			re.Spec.Block, cleaned.UTC().Format(time.TimeOnly), drained.UTC().Format(time.TimeOnly)))
+	}
+	return g1.NewObservation("ng11-block", fails, voids)
 }
