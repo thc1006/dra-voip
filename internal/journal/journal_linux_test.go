@@ -66,6 +66,37 @@ func TestJournal(t *testing.T) {
 	}
 }
 
+// Create syncs the file, its magic written, and then its directory, and
+// returns the error of either sync.
+func TestCreateSyncs(t *testing.T) {
+	old := fsync
+	t.Cleanup(func() { fsync = old })
+	path := filepath.Join(t.TempDir(), "j")
+	want := []string{path, filepath.Dir(path)}
+	for i := range want {
+		var synced []string
+		fsync = func(f *os.File) error {
+			if b, _ := os.ReadFile(path); !bytes.HasPrefix(b, []byte(magic)) {
+				t.Errorf("synced %s before the magic was written", f.Name())
+			}
+			synced = append(synced, f.Name())
+			if len(synced) == i+1 {
+				return unix.EIO
+			}
+			return nil
+		}
+		if _, err := Create(path, 4096); !errors.Is(err, unix.EIO) {
+			t.Errorf("Create with sync %d failing = %v, want its error", i, err)
+		}
+		if !slices.Equal(synced, want[:i+1]) {
+			t.Errorf("synced %q, want %q", synced, want[:i+1])
+		}
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // A signal that interrupts fallocate or fdatasync is no failure.
 func TestInterrupted(t *testing.T) {
 	allocates, syncs := 0, 0
