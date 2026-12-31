@@ -16,23 +16,24 @@
 
 # Usage: hack/demo/demo.sh OUT_DIR
 #
-# The G1 demo on kind: creates the cluster, builds and loads the images,
-# applies the demo's EndpointOwnerships, one block on each
-# worker, installs the static nft rules and the chart, with voip-controller
-# creating the relays that Relay objects ask for in voip-ns1 and voip-ns2.
-# It asks for relay-1 on the first worker and waits for it to be Ready and to
-# hold a RelayEpoch, then relay-2, which goes to the second worker, and
-# relay-3, which stays Pending: no worker can allocate its claim. It places
-# the G0a call through relay-1 with g0run and deletes relay-1, which
-# voip-controller does not create again; relay-3 then gets relay-1's
-# block, which dra-voip-node's events show to be Available before
-# relay-3's Prepare. The relays run RTPengine without ConfirmStart
-# (relay.demoMedia), so a block stays Starting during the call: a
-# demo-only departure from G1, which has no media. A Go image is built
-# again unless _output/images records it for HEAD; uncommitted changes stop
-# the demo first, and so does a missing Kamailio image. Before the cluster,
-# the call's rtpengine and pjsua are built again unless _output/images
-# records the image the runtime has. Every step goes to
+# The demo on kind: creates the cluster, builds and loads the images,
+# installs the static nft rules and the chart, which runs Kamailio, its
+# PostgreSQL and the executor on the control plane node, and applies the
+# demo's EndpointOwnerships, one block on each worker. voip-controller
+# creates the relays, of protocol 2, that Relay objects ask for in voip-ns1
+# and voip-ns2. The demo asks for relay-1 on the first worker, waits until it
+# is Ready and a candidate in Kamailio, and has ua-a call ua-b through
+# Kamailio for 20 s; relay-1, the only relay, carries the call. It then asks
+# for relay-2, which goes to the second worker, and relay-3, which stays
+# Pending: no worker can allocate its claim. A RelayDrain drains relay-1,
+# which voip-controller deletes and does not create again; relay-3 then gets
+# relay-1's block, which dra-voip-node's events show to be Available before
+# relay-3's Prepare. At the end test/e2e/g2/cmd/path judges the call and the
+# drain, in OUT_DIR/verdict.txt. A Go image is built again unless
+# _output/images records it for HEAD; uncommitted changes stop the demo, and
+# so does a missing Kamailio image, before anything is built.
+# Before the cluster, the call's rtpengine and pjsua are built again unless
+# _output/images records the image the runtime has. Every step goes to
 # OUT_DIR/steps.txt; the cluster is deleted at the end unless DEMO_KEEP=1.
 # CONTAINER_RUNTIME selects podman (default) or docker, as in hack/kind.
 # DRAVOIP_DEMO_CLUSTER names the cluster, dravoip-g1-demo by default.
@@ -44,8 +45,8 @@
 # _output/kind-node. OUT_DIR/summary holds a snapshot of the
 # EndpointOwnerships, RelayEpochs and ResourceSlices after the chart,
 # relay-1, relay-3's wait and relay-3's start, the relay ledgers at the
-# end, and the log and event lines of dra-voip-node on each node;
-# summary.txt says what each file shows.
+# end, the log and event lines of dra-voip-node on each node, which
+# summary.txt describes too, and the logs of the relays and of Kamailio's Pod.
 
 set -o errexit -o nounset -o pipefail
 
@@ -103,14 +104,6 @@ slice() {
 
 epoch() {
   "${kubectl[@]}" get relayepochs -o json | jq -e '.items | length > 0'
-}
-
-# ended reads the relay's termination message from the watch of relay-1.
-ended() {
-  jq -r '.status.containerStatuses[]? | select(.name == "relay") |
-    .state.terminated.message // empty' "$out/relay-watch.json" 2>/dev/null |
-    head -n 1 >"$out/relay-termination.txt"
-  [[ -s $out/relay-termination.txt ]]
 }
 
 # snapshot NAME STATE writes the objects to OUT_DIR/summary/NAME.json and,
@@ -439,22 +432,21 @@ blocks() {
 # A script that sources this file gets the functions above and no demo.
 [[ ${BASH_SOURCE[0]} == "$0" ]] || return 0
 
-up 1
-step "the relay"
-blocks
-add_relay "$ns" relay-1 "$worker"
-if ! "${kubectl[@]}" wait -n "$ns" --for=condition=Ready pod/relay-1 --timeout=300s; then
-  # The Pod says why first; the claim would only say it is gone.
-  "${kubectl[@]}" get -n "$ns" pod relay-1 -o jsonpath='{.status.phase} {.status.containerStatuses[*].state}{"\n"}' >&2 || true
-  "${kubectl[@]}" logs -n "$ns" relay-1 --all-containers >&2 || true
-  fail "relay-1 is not Ready"
-fi
-wait_for 60 RelayEpoch epoch
+# shellcheck source=test/e2e/g2/lib.sh
+source "$root/test/e2e/g2/lib.sh"
+
+g2_blocks=1 g2_relays=1 g2_up 2
+uid=$(claim "$ns" relay-1 | jq -er .metadata.uid)
 device=$(claim "$ns" relay-1 | jq -er '.status.allocation.devices.results[0].device')
 snapshot 2-relay "relay-1 Ready with a RelayEpoch"
 
+step "the call"
+path call -network "$name" -subnet "$subnet" -kamailio "$cp_ip" -out "$out/call"
+carried "$ns" relay-1 || fail "relay-1 carried no media of the call; see $out/summary/relay-relay-1.log"
+
 step "the second relay"
 add_relay "$ns2" relay-2 ""
+relays+=("$ns2 relay-2")
 "${kubectl[@]}" wait -n "$ns2" --for=condition=Ready pod/relay-2 --timeout=300s || fail "relay-2 is not Ready"
 node=$("${kubectl[@]}" get -n "$ns2" pod relay-2 -o jsonpath='{.spec.nodeName}')
 [[ $node == "$worker2" ]] || fail "relay-2 runs on $node, not on $worker2"
@@ -465,21 +457,12 @@ wait_for 60 "PodScheduled condition of relay-3 that no node can allocate its cla
 claim "$ns" relay-3 | jq -e '.status.allocation == null' >/dev/null || fail "relay-3's claim is allocated"
 snapshot 3-pending "relay-1 and relay-2 Ready, relay-3 Pending"
 
-step "the call"
-call "$ns" relay-1 "$out/call"
-
-step "the relay's end"
-"${kubectl[@]}" logs -n "$ns" relay-1 -c relay >"$out/relay.log"
-# relay-1 is gone as soon as its containers stop, so its last status is
-# taken from a watch started before the delete.
-"${kubectl[@]}" get -n "$ns" pod relay-1 -o json --watch >"$out/relay-watch.json" &
-watcher=$!
-wait_for 10 "watch of relay-1" test -s "$out/relay-watch.json"
-"${kubectl[@]}" delete -n "$ns" pod/relay-1 --wait=false
-wait_for 60 "termination message of relay-1" ended
-"${kubectl[@]}" wait -n "$ns" --for=delete pod/relay-1 --timeout=60s
-kill "$watcher" 2>/dev/null || true
-watcher=
+step "the drain of relay-1"
+drain "$ns" relay-1
+wait_for 180 "Ended RelayEpoch of relay-1" relay_ended "$uid"
+relay_epoch "$uid" >"$out/relayepoch.json"
+journal "$worker" "$uid" ng.journal
+"${kubectl[@]}" wait -n "$ns" --for=delete pod/relay-1 --timeout=60s || fail "voip-controller did not delete relay-1"
 not_recreated "$ns" relay-1
 
 step "relay-3 takes the freed block"
@@ -487,6 +470,7 @@ step "relay-3 takes the freed block"
 # the 5 minutes after which kube-scheduler tries an unschedulable Pod again
 # anyway, so relay-3 is placed by the update of the block's ResourceSlice.
 "${kubectl[@]}" wait -n "$ns" --for=condition=Ready pod/relay-3 --timeout=120s || fail "relay-3 is not Ready"
+relays+=("$ns relay-3")
 node=$("${kubectl[@]}" get -n "$ns" pod relay-3 -o jsonpath='{.spec.nodeName}')
 claim3=$(claim "$ns" relay-3)
 got=$(jq -r '.status.allocation.devices.results[0].device' <<<"$claim3")
@@ -494,11 +478,14 @@ got=$(jq -r '.status.allocation.devices.results[0].device' <<<"$claim3")
 snapshot 4-relay-3 "relay-1 gone, relay-3 Ready on its block"
 
 step "the summary"
-node_logs
+evidence
 for n in "$ns" "$ns2"; do
   "${kubectl[@]}" get -n "$n" configmap voip-relays-ledger -o json >"$out/summary/ledger-$n.json"
   jq -r --arg f "ledger-$n.json" '"\($f): the relay ledger of voip-controller: " +
     (.data // {} | to_entries | map("\(.key)=\(.value)") | join(" "))' "$out/summary/ledger-$n.json" >>"$out/summary/summary.txt"
 done
 freed_first "$device" relay-3 "$(jq -r .metadata.uid <<<"$claim3")"
+
+step "the verdict"
+path judge -demo "$out" | tee "$out/verdict.txt"
 step "done"

@@ -22,8 +22,9 @@
 # arguments to $FAKE_LOG/<name>. CONTAINER_RUNTIME=docker runs the demo with
 # docker.
 # FAKE_FAIL=ready keeps the relay from being Ready, FAKE_FAIL=unallocated
-# leaves its claim without a device, FAKE_FAIL=laststate gives its watch
-# only a last state, FAKE_FAIL=gone keeps it from going away,
+# leaves its claim without a device, FAKE_FAIL=silent has it carry no
+# media, FAKE_FAIL=undrained keeps its RelayEpoch from Ended, FAKE_FAIL=gone
+# keeps it from going away, FAKE_FAIL=verdict fails the judge of the run,
 # FAKE_FAIL=relay2 puts relay-2 on the first worker, FAKE_FAIL=placed gives
 # relay-3 a node while it waits, FAKE_FAIL=reason gives it another reason to
 # wait, FAKE_FAIL=allocated allocates its claim while it waits,
@@ -48,17 +49,20 @@ trap 'rm -rf "$tmp"' EXIT
 # shellcheck source=hack/lib/selftest.sh
 source "$hack/../lib/selftest.sh"
 rc=0 err=
-export FAKE_LOG=$tmp/log FAKE_FAIL='' REAL_SLEEP
-REAL_SLEEP=$(command -v sleep)
+export FAKE_LOG=$tmp/log FAKE_FAIL=''
+
+kamailio=ghcr.io/kamailio/kamailio-ci:6.1.6@sha256:aa postgres=docker.io/library/postgres:17@sha256:bb
 
 # repo: a repository with every piece of the demo, as fakes.
 repo() {
   rm -rf "$tmp/root" "$tmp/out"
   r=$tmp/root
-  mkdir -p "$r"/hack/{demo,kind,lab} "$r/bin" "$tmp/out"
+  mkdir -p "$r"/hack/{demo,kind,lab} "$r/test/e2e/g2" "$r/deployments/helm/dra-voip" "$r/bin" "$tmp/out"
   cp "$hack/demo.sh" "$r/hack/demo/"
   cp "$hack/../lab/previous-logs.sh" "$r/hack/lab/"
   cp "$hack/../keep.sh" "$r/hack/"
+  cp "$hack/../../test/e2e/g2/lib.sh" "$r/test/e2e/g2/"
+  printf 'images:\n  kamailio: %s\n  postgres: %s\n' "$kamailio" "$postgres" >"$r/deployments/helm/dra-voip/values.yaml"
   fake "$r" hack/kind/cluster.sh 'case $1 in
   create) [[ $FAKE_FAIL != exists ]] && mkdir -p "$3" && : >"$3/kubeconfig" ;;
   load) for i in "${@:3}"; do echo "$i@sha256:d"; done ;;
@@ -89,28 +93,29 @@ case "$1 $2" in
     [[ $FAKE_FAIL != info ]] || exit 1
     if [[ $FAKE_FAIL == snapshotter ]]; then echo "[[driver-type io.containerd.snapshotter.v1]]"; else echo "[[Backing Filesystem extfs]]"; fi
     ;;
-  "image inspect") [[ $FAKE_FAIL != kamailio || ${*: -1} != ghcr.io/kamailio/* ]] && echo id1 ;;
-  "exec $c-worker") echo "{\"status\": {\"id\": \"sha256:i1\"}}" ;;
-  inspect*) if [[ ${*: -1} == *worker2 ]]; then echo 10.89.1.4; else echo 10.89.1.3; fi ;;
+  "image inspect") [[ -z $FAKE_FAIL || ${*: -1} != */"$FAKE_FAIL"[:-]* ]] && echo id1 ;;
+  "exec $c-worker") echo "journal $4" ;;
+  inspect*)
+    case ${*: -1} in
+      *-control-plane) echo 10.89.1.2 ;;
+      *worker2) echo 10.89.1.4 ;;
+      *) echo 10.89.1.3 ;;
+    esac
+    ;;
 esac'
 fake "$tmp/bin" podman "$runtime"
 fake "$tmp/bin" docker "$runtime"
-fake "$tmp/bin" go 'printf -- "---\nkind: EndpointOwnership\n---\napiVersion: v1\nkind: Pod\n"'
+fake "$tmp/bin" go 'case "$2 $3" in
+  "./test/e2e/g2/cmd/path judge") if [[ $FAKE_FAIL == verdict ]]; then echo "demo: FAIL"; exit 1; else echo "demo: PASS"; fi ;;
+  "./test/e2e/g2/cmd/path ualist") echo "1 10.89.1.221 32 5060" ;;
+  *manifests*) printf -- "---\nkind: EndpointOwnership\n" ;;
+esac'
 # HEAD is c1; FAKE_DIRTY=1 gives the tree uncommitted changes.
 fake "$tmp/bin" git '[[ $3 != diff ]] || exit "${FAKE_DIRTY:-0}"
 echo c1'
 # demo.sh's sleep moves its clock on, so a wait that times out does not spin
-# until then. The fake watch of relay-1 writes in real time, so the wait for
-# it sleeps for real.
-cat >"$tmp/clock" <<'EOF'
-sleep() {
-  if [[ -n ${watcher:-} && ! -s $out/relay-watch.json ]]; then
-    "$REAL_SLEEP" 0.05
-  else
-    SECONDS=$((SECONDS + $1))
-  fi
-}
-EOF
+# until then.
+echo 'sleep() { SECONDS=$((SECONDS + $1)); }' >"$tmp/clock"
 # The second lsmod finds nf_conntrack and two names like RDMA modules' under
 # FAKE_FAIL=modules. Under FAKE_FAIL=rdma one of an Azure VM's RDMA modules
 # goes before it and two come.
@@ -128,32 +133,25 @@ case "$3 $4" in
   "get node") if [[ $5 == *worker2 ]]; then echo uuid-2; else echo uuid-1; fi ;;
   "get resourceslices") echo "{\"items\": [{\"spec\": {\"driver\": \"dra.voip\", \"nodeName\": \"$c-worker\"}},
     {\"spec\": {\"driver\": \"dra.voip\", \"nodeName\": \"$c-worker2\"}}]}" ;;
-  "get relayepochs") echo "{\"items\": [{}]}" ;;
+  "get controlterm") echo "{\"spec\": {\"term\": 1}, \"status\": {\"fenceAck\": {\"term\": 1}, \"admission\": \"Open\"}}" ;;
+  "get setauthorities") echo "{\"items\": [{\"metadata\": {\"name\": \"s1\", \"creationTimestamp\": \"2026-01-01T00:00:00Z\"},
+    \"spec\": {\"claimUID\": \"u-relay-1-endpoint-x\", \"candidate\": true, \"revision\": 1},
+    \"status\": {\"revision\": 1, \"readBack\": \"Matched\", \"time\": \"2026-01-01T00:00:01Z\"}}]}" ;;
+  "get relayepochs")
+    phase=Registrable
+    if [[ -e $FAKE_LOG/drain.json && $FAKE_FAIL != undrained ]]; then phase=Ended; fi
+    echo "{\"items\": [{\"spec\": {\"claimUID\": \"u-relay-1-endpoint-x\"}, \"status\": {\"node\": {\"phase\": \"$phase\"}}}]}" ;;
+  "auth whoami") echo admin ;;
+  # The RelayDrain comes on stdin.
+  "create -f") [[ $5 != - ]] || cat >"$FAKE_LOG/drain.json" ;;
   "wait -n")
-    case $FAKE_FAIL in
-      ready) [[ $* == *--for=delete* ]] ;;
-      gone) [[ $* != *--for=delete* ]] ;;
+    case "$FAKE_FAIL $*" in
+      "ready "*" --for=condition=Ready pod/relay-1 "* | "gone "*" --for=delete pod/relay-1 "*) exit 1 ;;
     esac
     ;;
-  # Like a Pod with restartPolicy Never, relay-1 is gone once deleted; its
-  # last status is seen only by a watch.
   "get -n")
-    if [[ $* == *--watch* ]]; then
-      # The watch starts a moment later, finds relay-1 only if it is not
-      # deleted yet, and runs until it is stopped.
-      echo $$ >"$FAKE_LOG/watch.pid"
-      "$REAL_SLEEP" 0.5
-      ! grep -q " delete -n voip-ns1 pod/relay-1 " "$FAKE_LOG/kubectl" || exit 1
-      relay="{\"metadata\": {\"name\": \"relay-1\"}, \"status\": {\"containerStatuses\": [{\"name\": \"relay\", \"state\":"
-      last="{\"terminated\": {\"message\": \"demo media\"}}"
-      if [[ $FAKE_FAIL == laststate ]]; then
-        last="{\"running\": {}}, \"lastState\": {\"terminated\": {\"message\": \"old\"}}"
-      fi
-      # cat writes both lines at once, unlike echo and printf: after the first
-      # line demo.sh waits on the fast clock.
-      cat <<<"$relay {\"running\": {}}}]}}
-$relay $last}]}}"
-      exec "$REAL_SLEEP" 60
+    if [[ $* == *"pod relay-1 -o jsonpath={.metadata.uid}" ]]; then
+      echo p-1
     elif [[ $* == *"pod relay-2 -o jsonpath={.spec.nodeName}" ]]; then
       if [[ $FAKE_FAIL == relay2 ]]; then echo $c-worker; else echo $c-worker2; fi
     elif [[ $* == *"pod relay-3 -o jsonpath={.spec.nodeName}" ]]; then
@@ -161,9 +159,9 @@ $relay $last}]}}"
     elif [[ $* == *" -o jsonpath={.status.resourceClaimStatuses[0].resourceClaimName}" ]]; then
       echo "$7-endpoint-x"
     elif [[ $* == *"resourceclaim -o json relay-"* ]]; then
-      # relay-3 gets relay-1 block once relay-1 is deleted.
+      # relay-3 gets relay-1 block once relay-1 is drained.
       if [[ $* == *relay-1* && $FAKE_FAIL == unallocated ]]; then echo "{\"status\": {}}"; exit; fi
-      if [[ $* == *relay-3* && $FAKE_FAIL != allocated ]] && ! grep -q " delete -n voip-ns1 pod/relay-1 " "$FAKE_LOG/kubectl"; then
+      if [[ $* == *relay-3* && $FAKE_FAIL != allocated && ! -e $FAKE_LOG/drain.json ]]; then
         echo "{\"status\": {}}"
         exit
       fi
@@ -180,16 +178,19 @@ $relay $last}]}}"
       if [[ $FAKE_FAIL == recreated ]]; then echo pod/relay-1; fi
     elif [[ $* == *"configmap voip-relays-ledger -o json" ]]; then
       echo "{\"data\": {\"ledger_initialized\": \"l-$5\", \"relay-1\": \"p-1\"}}"
-    elif [[ $* == *" -o json" ]]; then
-      echo "{\"spec\": {\"containers\": [{\"name\": \"relay\", \"image\": \"r@sha256:d\", \"command\": [\"voip-relay\", \"run\"]}]}}"
-    elif grep -q " delete -n voip-ns1 pod/relay-1 " "$FAKE_LOG/kubectl"; then
-      exit 1
-    else
-      echo "Pending {\"waiting\": {\"reason\": \"ContainerCreating\"}}"
     fi
     ;;
   "logs -n")
-    if [[ $5 != dra-voip-system ]]; then echo "relay log"; exit; fi
+    case "$5 $6" in
+      "kamailio psql") echo "Connection refused"; exit ;;
+      kamailio*) echo "$8 log"; exit ;;
+      "dra-voip-system deploy/"*) echo "controller log"; exit ;;
+      voip-ns*)
+        echo "$6 log"
+        [[ $6 != relay-1 || $FAKE_FAIL == silent ]] || echo "Confirmed peer address"
+        exit
+        ;;
+    esac
     # FAKE_FAIL=early prepares relay-3 claim before its block is Available.
     free=2 prep=3 from=Cooling
     if [[ $FAKE_FAIL == early ]]; then free=3 prep=2; fi
@@ -198,7 +199,9 @@ $relay $last}]}}"
       "dravoip-event {\"seq\": $free, \"kind\": \"block-state\", \"data\": {\"block\": \"d1\", \"from\": \"$from\", \"to\": \"Available\"}}" \
       "dravoip-event {\"seq\": $prep, \"kind\": \"prepare-result\", \"data\": {\"claim\": \"u-relay-3-endpoint-x\", \"cdiID\": \"c\"}}" ;;
   "get pods")
-    if [[ $* == *" -l app.kubernetes.io/name=dra-voip-node "* ]]; then
+    if [[ $5 == -n && $6 == kamailio ]]; then
+      echo $c-control-plane
+    elif [[ $* == *" -l app.kubernetes.io/name=dra-voip-node "* ]]; then
       printf "%s\n" "node-a $c-worker" "node-b $c-worker2"
     fi
     ;;
@@ -225,23 +228,14 @@ run() { # ARGS...
 detail() { echo "rc=$rc"; printf '%s\n' "$err"; }
 has() { grep -qF -- "$1" <<<"$err"; }
 steps() { [[ $(cat "$tmp/out/steps.txt") == "$1" ]]; }
-# gone PID: PID is not empty and its process has ended within 5 s.
-gone() {
-  [[ -n $1 ]] || return 1
-  for _ in {1..50}; do
-    case $(ps -o stat= -p "$1") in '' | Z*) return 0 ;; esac
-    "$REAL_SLEEP" 0.1
-  done
-  return 1
-}
-
 repo
 KIND_NODE_IMAGE_RECORD=$tmp/none/node-image.json run "$tmp/out"
 check "demo succeeds" test "$rc" -eq 0
 check "demo with podman runs no docker" test ! -e "$tmp/log/docker"
 check "demo takes its steps in order" steps "$(printf 'demo: %s\n' 'the node image' "the call's images" 'the cluster' 'the images' \
-  "the demo's manifests" 'the nft rules' 'the chart' 'the relay' 'the second relay' 'relay-3 waits' 'the call' "the relay's end" \
-  'relay-3 takes the freed block' 'the summary' 'done')"
+  "the demo's manifests" 'the nft rules' 'the Kamailio images' 'the chart' 'Kamailio and its executor' \
+  'PostgreSQL refuses a psql from another hostNetwork Pod on its node' 'the sets, then the blocks' 'the last of 1 sets read back after 1 s' \
+  'the relays' 'the call' 'the second relay' 'relay-3 waits' 'the drain of relay-1' 'relay-3 takes the freed block' 'the summary' 'the verdict' 'done')"
 check "demo builds a missing node image" logged build-node-image.sh "$tmp/none"
 check "demo builds the call's images without a record in one run before the cluster" before "build-images.sh rtpengine pjsua" "cluster.sh create"
 check "demo builds the Go images in one run" logged build-images.sh "dra-voip-node voip-controller voip-relay"
@@ -258,28 +252,35 @@ check "demo installs the chart by digest" logged helm \
   "--set images.node=localhost/dra-voip/dra-voip-node:t@sha256:d --set images.controller=localhost/dra-voip/voip-controller:t@sha256:d"
 check "demo makes the second relay namespace" logged kubectl "create namespace voip-ns2"
 check "demo manages the namespaces its Pod Security exempts" logged helm "--set managedNamespaces={voip-ns1,voip-ns2}"
-check "demo has voip-controller create the relays with the demo's media" logged helm \
-  "--set relay.image=localhost/dra-voip/voip-relay:t@sha256:d --set relay.rtpengineImage=localhost/dra-voip/rtpengine:mr26.0.1.33@sha256:d --set relay.protocol=1 --set relay.demoMedia=true"
+check "demo has voip-controller create the relays" logged helm \
+  "--set relay.image=localhost/dra-voip/voip-relay:t@sha256:d --set relay.rtpengineImage=localhost/dra-voip/rtpengine:mr26.0.1.33@sha256:d"
+# The last value of a key counts.
+check "demo's relays take protocol 2 and Kamailio's witness" test \
+  "$(grep -oE '(relay\.(protocol|demoMedia)|witness\.source)=\S+' "$tmp/log/helm" | tail -n 2)" == "$(printf 'witness.source=kamailio\nrelay.protocol=2')"
+check "demo's Kamailio listens on the control plane node" logged helm "--set kamailio.listen=10.89.1.2:5060"
 check "demo asks for relay-1 on the first worker" test "$(jq -c .spec "$tmp/out/relays/relay-1.json")" == '{"nodeNames":["dravoip-g1-demo-worker"]}'
 check "demo asks for relay-2 on any node" test "$(jq -c '[.metadata, .spec]' "$tmp/out/relays/relay-2.json")" == '[{"name":"relay-2","namespace":"voip-ns2"},{}]'
 add() { echo "create -f $tmp/out/relays/$2.json"; }
 check "demo lists relay-1 on the first worker after the records" before "apply -f $tmp/out/manifests.yaml" "$(add voip-ns1 relay-1 dravoip-g1-demo-worker)"
 check "demo waits for voip-controller's relay-1" before "$(add voip-ns1 relay-1 dravoip-g1-demo-worker)" "get -n voip-ns1 pod relay-1"
+check "demo calls through Kamailio on the cluster's network" logged go \
+  "run ./test/e2e/g2/cmd/path call -network dravoip-g1-demo -subnet 10.89.1.0/24 -kamailio 10.89.1.2 -out $tmp/out/call"
+check "demo calls before relay-2 could carry the call" before "cmd/path call" "$(add voip-ns2 relay-2 "")"
 check "demo lists relay-2 after relay-1 is Ready" before "wait -n voip-ns1 --for=condition=Ready pod/relay-1" "$(add voip-ns2 relay-2 "")"
 check "demo lists relay-3 after relay-2 is Ready" before "wait -n voip-ns2 --for=condition=Ready pod/relay-2" "$(add voip-ns1 relay-3 "")"
 check "demo looks for relay-1 again after it is gone" before "wait -n voip-ns1 --for=delete pod/relay-1" "get -n voip-ns1 pod relay-1 --ignore-not-found"
+check "demo drains relay-1 by its UID" test "$(jq -c '[.kind, .spec.target.relay, .spec.requester]' "$tmp/log/drain.json")" == \
+  '["RelayDrain",{"namespace":"voip-ns1","name":"relay-1","uid":"p-1"},"admin"]'
+check "demo drains relay-1 after relay-3 waits" before "$(add voip-ns1 relay-3 "")" "create -f -"
+check "demo deletes no relay itself" test "$(grep -c ' delete .*relay-' "$tmp/log/kubectl")" -eq 0
+check "demo keeps the gate's journal of relay-1" grep -q "/journal/u-relay-1-endpoint-x/ng.journal" "$tmp/out/ng.journal"
+check "demo judges the run after its logs are read" before "logs -n dra-voip-system node-b" "cmd/path judge -demo $tmp/out"
+check "demo keeps the verdict" grep -qx "demo: PASS" "$tmp/out/verdict.txt"
 check "demo waits for relay-3 after relay-1 is gone" before "wait -n voip-ns1 --for=delete pod/relay-1" "wait -n voip-ns1 --for=condition=Ready pod/relay-3"
 check "demo waits for relay-3 less than the scheduler's 5 minutes" logged kubectl "wait -n voip-ns1 --for=condition=Ready pod/relay-3 --timeout=120s"
-check "demo waits for a RelayEpoch" logged kubectl "get relayepochs -o json"
-check "demo calls through the relay on the cluster's network" logged go \
-  "run ./test/media/cmd/g0run m01 -out $tmp/out/call -network dravoip-g1-demo -subnet 10.89.1.0/24 -relay 10.89.1.3"
-check "demo reads the relay's image ID on its node" logged podman "exec dravoip-g1-demo-worker crictl inspecti -o json r@sha256:d"
-check "demo gives g0run the ports of relay-1's block" logged go "-relay 10.89.1.3 -relay-ng-port 16997 -relay-media 2722-3141 -relay-image"
-check "demo gives g0run the relay's image ID and argv" logged go '-relay-image sha256:i1 -relay-argv ["voip-relay","run"]'
-check "demo deletes the relay" logged kubectl "delete -n voip-ns1 pod/relay-1 --wait=false"
-check "demo keeps the relay's termination message" grep -qx "demo media" "$tmp/out/relay-termination.txt"
-check "demo waits for relay-1 to be gone" logged kubectl "wait -n voip-ns1 --for=delete pod/relay-1"
-check "demo keeps the relay's log" test -e "$tmp/out/relay.log"
+for f in relay-relay-1:relay-1 relay-relay-2:relay-2 relay-relay-3:relay-3 kamailio-kamailio:kamailio kamailio-executor:executor; do
+  check "demo keeps the log ${f%:*}" grep -qx "${f#*:} log" "$tmp/out/summary/${f%:*}.log"
+done
 for f in 1-chart:e1 2-relay:e2 3-pending:e3 4-relay-3:e4; do
   check "demo keeps a snapshot ${f%:*} read once" test "$(jq -r '.items[1].metadata.name' "$tmp/out/summary/${f%:*}.json")" == "${f#*:}"
 done
@@ -301,6 +302,7 @@ check "demo says what each node's log shows" test "$(tail -n 6 "$tmp/out/summary
 check "demo keeps both relay ledgers" test "$(tail -n 2 "$tmp/out/summary/summary.txt")" == "$(printf '%s\n' \
   "ledger-voip-ns1.json: the relay ledger of voip-controller: ledger_initialized=l-voip-ns1 relay-1=p-1" \
   "ledger-voip-ns2.json: the relay ledger of voip-controller: ledger_initialized=l-voip-ns2 relay-1=p-1")"
+check "demo removes the tags of the loaded images" logged podman "rmi localhost/dra-voip/kamailio-ci:6.1.6 localhost/dra-voip/postgres:17"
 check "demo reads the slices of both workers" test "$(grep -c 'get resourceslices' "$tmp/log/kubectl")" -eq 2
 
 repo
@@ -333,7 +335,7 @@ for img in dra-voip-node:c1 voip-controller:c1 voip-relay:c0 rtpengine:c1 pjsua:
   echo "{\"image\": \"localhost/dra-voip/${img%:*}:old\", \"imageID\": \"id1\", \"upstream\": {\"commit\": \"${img#*:}\"}}" >"$r/_output/images/${img%:*}.json"
 done
 KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
-check "demo builds again only the image of another commit" test "$(cat "$tmp/log/build-images.sh")" == voip-relay
+check "demo builds again only the image of another commit" test "$(cat "$tmp/log/build-images.sh")" == "$(printf 'voip-relay\nvoip-kamailio-executor')"
 check "demo loads the image built for HEAD" logged cluster.sh \
   "load dravoip-g1-demo localhost/dra-voip/dra-voip-node:old localhost/dra-voip/voip-controller:old localhost/dra-voip/voip-relay:t"
 
@@ -369,27 +371,33 @@ FAKE_DIRTY=1 KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
 check "uncommitted changes fail demo" test "$rc" -eq 1
 check "uncommitted changes are named" has "commit or stash the changes first"
 check "uncommitted changes stop demo before the cluster" test ! -e "$tmp/log/cluster.sh"
+check "a demo without a cluster asks it for no logs" test ! -e "$tmp/log/kubectl"
 
 repo
 FAKE_FAIL=ready KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
 check "a relay not Ready fails demo" has "relay-1 is not Ready"
+check "a relay not Ready leaves its log" grep -qx "relay-1 log" "$tmp/out/summary/relay-relay-1.log"
 check "a relay not Ready deletes the cluster" logged cluster.sh "delete dravoip-g1-demo"
-check "a relay not Ready shows its Pod first" has 'Pending {"waiting": {"reason": "ContainerCreating"}}'
-check "a relay not Ready shows its log" has "relay log"
 
 repo
 FAKE_FAIL=unallocated KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
-check "a relay-1 claim without a device stops demo at once" grep -qxF "demo: stopped at: the relay" "$tmp/out/steps.txt"
+check "a relay-1 claim without a device stops demo" grep -qxF "demo: stopped at: the relays" "$tmp/out/steps.txt"
 
-# relay-1 does not restart, so an earlier container's end is not its end.
 repo
-FAKE_FAIL=laststate KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
-check "a last state alone fails demo" has "no termination message of relay-1"
+FAKE_FAIL=silent KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
+check "a call past relay-1 fails demo" has "relay-1 carried no media of the call"
+
+repo
+FAKE_FAIL=undrained KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
+check "a relay that does not end its drain fails demo" has "no Ended RelayEpoch of relay-1 within 180 s"
 
 repo
 FAKE_FAIL=gone KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
-check "a relay that stays fails demo" grep -qxF "demo: stopped at: the relay's end" "$tmp/out/steps.txt"
-check "a demo that fails stops its watch of relay-1" gone "$(cat "$tmp/log/watch.pid")"
+check "a relay that stays fails demo" has "voip-controller did not delete relay-1"
+
+repo
+FAKE_FAIL=verdict KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
+check "a run that the judge fails fails demo" grep -qxF "demo: stopped at: the verdict" "$tmp/out/steps.txt"
 
 repo
 FAKE_FAIL=placed KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
@@ -443,8 +451,8 @@ repo
 CONTAINER_RUNTIME=docker KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
 check "demo succeeds with docker" test "$rc" -eq 0
 check "demo with docker runs no podman" test ! -e "$tmp/log/podman"
-check "demo with docker calls on the IPv4 subnet of docker's network" logged go "-subnet 172.18.0.0/16 -relay 10.89.1.3"
-check "demo with docker reads the relay's image ID on its node" logged docker "exec dravoip-g1-demo-worker crictl inspecti"
+check "demo with docker calls on the IPv4 subnet of docker's network" logged go "-subnet 172.18.0.0/16 -kamailio 10.89.1.2 -out"
+check "demo with docker reads the relay's journal on its node" logged docker "exec dravoip-g1-demo-worker cat /var/lib/dra-voip/journal/"
 
 repo
 CONTAINER_RUNTIME=docker FAKE_FAIL=snapshotter KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
