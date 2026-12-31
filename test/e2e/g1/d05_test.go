@@ -64,7 +64,7 @@ func unprepared1() Unprepared {
 	}
 	return Unprepared{Variant: "relay-alive", UID: "u1", Other: "u2", Before: held(files, "u1", false), Steps: []Held{held(mid, "", true), held(after, "", true)},
 		Record: []events.Event{ev(1, "unprepare", `{"claims":["u1"]}`), ev(2, "unprepare-result", `{"claim":"u1"}`)},
-		Alive:  true, Ended: true, Last: time.Unix(100, 0)}
+		Alive:  true, Ended: true, First: time.Unix(100, 0), Last: time.Unix(100, 0)}
 }
 
 // unprepareFails makes relay-1's Unprepare fail and leave everything as
@@ -116,7 +116,9 @@ func TestOwnEffects(t *testing.T) {
 		want   runjson.JudgmentResult
 	}{
 		{"only relay-1's effects", func(*Unprepared) {}, "holds"},
-		{"after the claim was seen gone", func(u *Unprepared) { u.Variant, u.Deleted = "claim-deleted", time.Unix(99, 900) }, "holds"},
+		{"after the claim was seen gone", func(u *Unprepared) {
+			u.Variant, u.Deleted, u.First = "claim-deleted", time.Unix(99, 900), time.Time{}
+		}, "holds"},
 		{"relay-2's endpoint.json rewritten", func(u *Unprepared) { u.Steps[0].Files[dir2+"endpoint.json"] = "e9" }, "fail"},
 		{"relay-2's spec deleted at the end", func(u *Unprepared) { delete(u.Steps[1].Files, spec2) }, "fail"},
 		{"relay-2's device changed", func(u *Unprepared) { u.Steps[1].Devices["b2"] = `{"name":"b2","taints":[]}` }, "fail"},
@@ -154,6 +156,22 @@ func TestOwnEffects(t *testing.T) {
 		}, "void"},
 		{"no Unprepare answered", func(u *Unprepared) { u.Record = u.Record[:1] }, "void"},
 		{"only another claim's Unprepare failed", func(u *Unprepared) { u.Record[1].Data = []byte(`{"claim":"u9","error":"busy"}`) }, "void"},
+		{"the first Unprepare after the first step", func(u *Unprepared) {
+			u.First = time.Unix(99, 0)
+			u.Steps[0] = u.Before
+		}, "void"},
+		{"the first Unprepare after the first step, an event lost", func(u *Unprepared) {
+			u.First = time.Unix(99, 0)
+			u.Steps[0], u.Record[1].Seq = u.Before, 3
+		}, "void"},
+		{"every Unprepare failed, the first after the first step", func(u *Unprepared) {
+			u.First = time.Unix(99, 0)
+			unprepareFails(u)
+		}, "fail"},
+		{"the first Unprepare after the first step, relay-2's spec deleted", func(u *Unprepared) {
+			u.First = time.Unix(99, 0)
+			delete(u.Steps[1].Files, spec2)
+		}, "fail"},
 		{"no Unprepare", func(u *Unprepared) { u.Record = nil }, "void"},
 		{"an event lost", func(u *Unprepared) { u.Record[1].Seq = 3 }, "void"},
 		{"an event lost, relay-1's spec left", func(u *Unprepared) {
@@ -213,6 +231,11 @@ func TestConfigKept(t *testing.T) {
 			u.Unseen = errors.New("connection refused")
 		}, "fail"},
 		{"one step", func(u *Unprepared) { u.Steps = u.Steps[:1] }, "void"},
+		{"the first Unprepare after the first step", func(u *Unprepared) { u.First = time.Unix(99, 0) }, "void"},
+		{"the first Unprepare after the first step, endpoint.json deleted while relay-1 runs", func(u *Unprepared) {
+			u.First = time.Unix(99, 0)
+			delete(u.Steps[0].Files, dir1+"endpoint.json")
+		}, "fail"},
 		{"socket not measured before", func(u *Unprepared) { delete(u.Before.Files, dir1+"node.sock") }, "void"},
 	} {
 		u := unprepared1()

@@ -92,7 +92,7 @@ func (k *caseRun) d05(variant string) []Observation {
 		kind.WaitFor(60*time.Second, func() bool { return k.seen(node, "unprepare-result", u.UID, false) })
 		u.Steps = []Held{k.measure(node, record, "after", uids)}
 	} else {
-		u.Alive, u.Ended, u.Steps, u.Unseen = k.unprepareAlive(node, record, rl[0], uids)
+		k.unprepareAlive(&u, node, record, rl[0], uids)
 	}
 	u.Last = time.Now()
 	k.snapshot("2-unprepared")
@@ -143,10 +143,9 @@ func (k *caseRun) saveWaitError(id runjson.ID, err error) {
 // unprepareAlive sends the Unprepare of r's claim to dra-voip-node's
 // plugin socket on node while r runs, measures node, deletes r and
 // measures node again once r has ended and its config directory is gone,
-// or 180 s later. alive is whether r's container ran, the same one,
-// until the first measure; ended whether r's Pod was gone in 300 s, and
-// unseen why its end was not seen.
-func (k *caseRun) unprepareAlive(node, record string, r Relay, uids []string) (alive, ended bool, steps []Held, unseen error) {
+// or 180 s later. It sets in u what it saw: First, Steps, Alive, Ended,
+// whether r's Pod was gone in 300 s, and Unseen.
+func (k *caseRun) unprepareAlive(u *Unprepared, node, record string, r Relay, uids []string) {
 	running := func(p corev1.Pod) string {
 		for _, s := range p.Status.ContainerStatuses {
 			if s.Name == "relay" && s.State.Running != nil {
@@ -162,16 +161,17 @@ func (k *caseRun) unprepareAlive(node, record string, r Relay, uids []string) (a
 		k.t.Log(err)
 	}
 	k.save("unprepare", "component-log", "unprepare.json", b)
-	steps = append(steps, k.measure(node, record, "relay-alive", uids))
+	u.First = time.Now()
+	u.Steps = append(u.Steps, k.measure(node, record, "relay-alive", uids))
 	var p corev1.Pod
-	alive = id != "" && k.get(&p, "-n", r.Pod.Namespace, "pod", r.Pod.Name) == nil && running(p) == id
+	u.Alive = id != "" && k.get(&p, "-n", r.Pod.Namespace, "pod", r.Pod.Name) == nil && running(p) == id
 	if _, err := k.c.Kubectl("delete", "-n", r.Pod.Namespace, "pod", r.Pod.Name, "--wait=false"); err != nil {
 		k.t.Fatal(err)
 	}
-	var endErr, dirErr error
-	_, ended = kind.WaitFor(300*time.Second, func() bool {
+	var dirErr error
+	_, u.Ended = kind.WaitFor(300*time.Second, func() bool {
 		ok, err := gone(k.get(&p, "-n", r.Pod.Namespace, "pod", r.Pod.Name), r.Pod.Name)
-		endErr = err
+		u.Unseen = err
 		return ok
 	})
 	dir := path.Join(files.ClaimsDir, string(r.Claim.UID))
@@ -181,7 +181,7 @@ func (k *caseRun) unprepareAlive(node, record string, r Relay, uids []string) (a
 		return ok
 	})
 	k.saveWaitError("wait-config-dir", dirErr)
-	return alive, ended, append(steps, k.measure(node, record, "after", uids)), endErr
+	u.Steps = append(u.Steps, k.measure(node, record, "after", uids))
 }
 
 // absent reports whether nothing is at p on node; an error says it could

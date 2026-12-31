@@ -58,7 +58,8 @@ done`
 // relay-1 was unprepared while the claim Other of relay-2 held a block:
 // the node before, at each step after the Unprepare, and its event
 // record. In claim-deleted, Deleted is when the test first saw relay-1's
-// claim gone from the API, so after its delete. Alive is whether
+// claim gone from the API, so after its delete. In relay-alive, First is
+// when the measure of Steps[0] began. Alive is whether
 // relay-1's container ran, the same one, until Steps[0] was measured,
 // and Ended whether relay-1 had ended by the last step; Unseen is why
 // relay-1's end was not seen, and Last when the last step was measured.
@@ -69,6 +70,7 @@ type Unprepared struct {
 	Steps        []Held
 	Record       []events.Event
 	Deleted      time.Time
+	First        time.Time
 	Last         time.Time
 	Alive, Ended bool
 	Unseen       error
@@ -80,7 +82,8 @@ type Unprepared struct {
 // claim, or relay-2's grant, block record or device, change. relay-2's
 // device is judged only if it was measured before with the taint
 // dra.voip/state=Starting:NoSchedule, which a Ready G1 relay's block
-// keeps: the relay never confirms its start.
+// keeps: the relay never confirms its start. In relay-alive, relay-1's own
+// effects are not judged if its first Unprepare came after First.
 func OwnEffects(u Unprepared) Observation {
 	c := check{kind: "d05-own-effects-only"}
 	spec := path.Join(files.CDIDir, files.CDIFileName(u.UID))
@@ -103,6 +106,12 @@ func OwnEffects(u Unprepared) Observation {
 		c.unanswered(u.Record, u.UID, u.Last)
 	case !done && c.covers(u.Record, u.Last):
 		c.fail("no Unprepare of claim %s succeeded, the last got %q", u.UID, failed)
+	}
+	if u.late(at) {
+		// The test's own Unprepare did not reach the node; kubelet's came later.
+		c.voidf("observation-requirement", "claim %s was first unprepared at %s, after the measure of the first step began at %s",
+			u.UID, time.Unix(0, at).UTC().Format(time.RFC3339Nano), u.First.UTC().Format(time.RFC3339Nano))
+		done = false
 	}
 	var dev resourceapi.Device
 	starting := json.Unmarshal([]byte(u.Before.Devices[other.Block]), &dev) == nil && DeviceState(dev) == "Starting"
@@ -165,9 +174,14 @@ func same(a, b any) bool {
 	return err1 == nil && err2 == nil && string(x) == string(y)
 }
 
+// late reports whether the first Unprepare, at at, came only after the
+// measure of the first step of relay-alive began.
+func (u Unprepared) late(at int64) bool { return u.Variant == "relay-alive" && at > u.First.UnixNano() }
+
 // ConfigKept judges d05-config-kept-while-alive: relay-1's config
 // directory, its endpoint.json and the node's socket, stayed as they were
-// while relay-1 ran after its Unprepare, and was gone once it ended.
+// while relay-1 ran after its Unprepare, and was gone once it ended. A first
+// step from before the Unprepare voids it.
 func ConfigKept(u Unprepared) Observation {
 	c := check{kind: "d05-config-kept-while-alive"}
 	dir := path.Join(files.ClaimsDir, u.UID) + "/"
@@ -185,6 +199,9 @@ func ConfigKept(u Unprepared) Observation {
 	case len(u.Steps) < 2 || u.Before.Files[kept[0]] == "" || u.Before.Files[kept[1]] == "":
 		c.voidf("observation-requirement", "relay-1's config directory was not measured before and at two steps after")
 		return c.done()
+	}
+	if at, _, _ := unprepared(new(check), u.Record, u.UID); u.late(at) {
+		c.voidf("observation-requirement", "relay-1's config directory was measured before the first Unprepare of claim %s", u.UID)
 	}
 	for p, sum := range u.Before.Files {
 		if strings.HasPrefix(p, dir) && u.Steps[0].Files[p] != sum {
