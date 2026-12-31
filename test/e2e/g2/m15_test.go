@@ -167,8 +167,8 @@ func TestM15(t *testing.T) {
 	} {
 		r := m15Run(tc.m01, st.Frames)
 		m, err := M15(writeFiles(t, tc.files), r)
-		if err != nil || m.CaseID != "M15-MVP" || m.Variant != "" || m.G2 != nil || len(m.Judgments) != 1 {
-			t.Errorf("%s: M15 = %+v, %v; want M15-MVP without variant and g2, one judgment", tc.name, m, err)
+		if err != nil || m.CaseID != "M15-MVP" || m.Variant != "" || m.G2 != r.G2 || len(m.Judgments) != 1 {
+			t.Errorf("%s: M15 = %+v, %v; want M15-MVP without variant, M01's g2, one judgment", tc.name, m, err)
 			continue
 		}
 		j := m.Judgments[0]
