@@ -50,8 +50,8 @@ func checkSchemaAndOwner(tx *bolt.Tx, machine string, r *Report) error {
 		r.Verdict, r.Evidence = Unreadable, fmt.Sprintf("schema %d, this binary reads %v", r.Schema, SupportedSchemas)
 		return nil
 	}
-	// 0 is a writerMaxSchema the scan has yet to judge.
-	if r.WriterMaxSchema != 0 && skipsTransition(r.Schema, r.WriterMaxSchema) {
+	// The scan has yet to judge a writerMaxSchema that was not read.
+	if err == nil && skipsTransition(r.Schema, r.WriterMaxSchema) {
 		r.Verdict = Unreadable
 		r.Evidence = fmt.Sprintf("schema %d, last written by a binary that reads up to %d: a migration to %d skips a transitional release", r.Schema, r.WriterMaxSchema, TargetSchema)
 		return nil

@@ -106,6 +106,9 @@ func TestVerifySkippedTransition(t *testing.T) {
 	if r.Verdict != Unreadable || !strings.Contains(r.Evidence, "skips a transitional release") || !strings.Contains(r.Refusal(), "helm rollback first") {
 		t.Errorf("a skipped transitional release: %+v, %q; want unreadable and a rollback", r, r.Refusal())
 	}
+	if r := verifyBytes(t, path, stored(TargetSchema-1, 0)); r.Verdict != Unreadable {
+		t.Errorf("a writerMaxSchema of 0: %+v, want unreadable", r)
+	}
 	if r := verifyBytes(t, path, passed); r.Verdict != 0 {
 		t.Errorf("after the transitional release: %+v, want usable", r)
 	}
