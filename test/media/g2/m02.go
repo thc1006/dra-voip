@@ -28,8 +28,8 @@ import (
 // M02 returns M02's run of the call that r, a formal run of a media
 // case, made: r with case ID M02, no variant, no G2 record, which belongs
 // to r's run with its path judgments, and only its rtcp judgments, with
-// the verdict they give (design decision 18). A run that did not start
-// or has no UAs keeps r's verdict.
+// what KeepGuards adds and the verdict they give (design decision 18). A
+// run that did not start or has no UAs keeps r's verdict.
 func M02(r runjson.Run) (runjson.Run, error) {
 	if r.Purpose != "formal" || r.Verdict == nil {
 		return runjson.Run{}, fmt.Errorf("run %s is not a formal run with a verdict", r.RunID)
@@ -44,8 +44,19 @@ func M02(r runjson.Run) (runjson.Run, error) {
 			m.Judgments = append(m.Judgments, j)
 		}
 	}
+	KeepGuards(&m, r)
 	m.Verdict = Derived(m, r.Verdict, "rtcp judgment")
 	return m, nil
+}
+
+// KeepGuards adds r's path-kamailio-guards, if it failed, to m, a run made
+// from r, with the G2 record that a run with a path judgment needs: what
+// g2.cfg's guards refused fails each run of the call.
+func KeepGuards(m *runjson.Run, r runjson.Run) {
+	i := slices.IndexFunc(r.Judgments, func(j runjson.Judgment) bool { return j.ID == "path-kamailio-guards" && j.Result == "fail" })
+	if i >= 0 {
+		m.Judgments, m.G2 = append(m.Judgments, r.Judgments[i]), r.G2
+	}
 }
 
 // Derived judges m, a run made from a judged run whose verdict is from,

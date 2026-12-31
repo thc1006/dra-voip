@@ -187,8 +187,9 @@ func bridgeHops(call string, r runjson.Run) (hops [2]sipHop, st capture.Stats, v
 // M15 returns M15-MVP's run of the call that r, a judged formal run of
 // M01 in call, made: r with case ID M15-MVP, no variant, no G2 record,
 // which belongs to r's run with its path judgments, and only the judgment
-// of callTimers, with the verdict mediag2.Derived gives. A run that did
-// not start or has no UAs keeps r's verdict.
+// of callTimers, with what mediag2.KeepGuards adds and the verdict
+// mediag2.Derived gives. A run that did not start or has no UAs keeps r's
+// verdict.
 func M15(call string, r runjson.Run) (runjson.Run, error) {
 	if r.CaseID != "M01" || r.Purpose != "formal" || r.Verdict == nil {
 		return runjson.Run{}, fmt.Errorf("run %s is not a judged formal run of M01", r.RunID)
@@ -199,6 +200,7 @@ func M15(call string, r runjson.Run) (runjson.Run, error) {
 		return m, nil
 	}
 	m.Judgments = []runjson.Judgment{Observed(callTimers(call, r), "packets", r, "bridge-pcap")}
+	mediag2.KeepGuards(&m, r)
 	m.Verdict = mediag2.Derived(m, r.Verdict, "M15-MVP judgment")
 	return m, nil
 }

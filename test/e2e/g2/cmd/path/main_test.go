@@ -537,12 +537,20 @@ func recordRun(t *testing.T, digest, log string) (dir, call string) {
 	if err := g0a.WriteRunJSON(call, r); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Mkdir(filepath.Join(dir, "previous"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const sum = "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881" // of x
 	for name, b := range map[string]string{
 		"kamailio-pod-at-call.json": `{"metadata": {"name": "kamailio-1", "uid": "u1"},
 			"spec": {"containers": [{"name": "executor", "image": "localhost/dra-voip/voip-kamailio-executor:1"}]},
 			"status": {"containerStatuses": [{"name": "executor", "containerID": "containerd://c1", "imageID": "` + digest + `"}]}}`,
 		"ua.list": "1 10.77.0.21 32 5060\n", "summary/kamailio-kamailio.log": log,
 		"setauthorities-at-call.json": `{"items": [{}]}`, "controlterms-at-call.json": `{"items": [{}]}`,
+		"summary/kamailio-executor.log": "x", "summary/kamailio-executor-events.jsonl": "x",
+		"summary/relay-relay-1-end.log": "x", "summary/relay-relay-2-end.log": "x", "previous/restarts.txt": "",
+		"summary/node-worker-a-events.jsonl": "x", "summary/node-worker-b-events.jsonl": "x",
+		"state-worker-a.db": "x", "state-worker-b.db": "x", "state-worker-a.db.sha256": sum, "state-worker-b.db.sha256": sum,
 	} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(b), 0o644); err != nil {
 			t.Fatal(err)
@@ -946,6 +954,40 @@ func TestJudgeControlObjects(t *testing.T) {
 		for _, sub := range []string{"m15", "m21", "ng01"} {
 			if v := readRun(t, filepath.Join(dir, sub)).Verdict; v.Value == "PASS" {
 				t.Errorf("%s: %s's verdict %+v, want no PASS", tc.file, sub, v)
+			}
+		}
+	}
+}
+
+// A void row of M01's that judges what each run needs voids M02's run too,
+// and no run of the call passes. A line of a guard fails all of them.
+func TestJudgeSharedRows(t *testing.T) {
+	const ready = "1(7) NOTICE: <script>: G2-READY\n"
+	for _, tc := range []struct{ file, body, row, m02 string }{
+		{"summary/kamailio-kamailio.log", "", "path-kamailio-guards", "INVALID"},
+		{"summary/kamailio-kamailio.log", ready + "1(7) NOTICE: <script>: G2-FORBIDDEN\n", "path-kamailio-guards", "FAIL"},
+		{"state-worker-a.db", "", "path-evidence", "INVALID"},
+	} {
+		dir, _ := recordRun(t, "sha256:"+strings.Repeat("7", 64), ready)
+		if err := os.WriteFile(filepath.Join(dir, tc.file), []byte(tc.body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		var row runjson.Judgment
+		fakeJudge(t, func(js []runjson.Judgment) *runjson.Verdict {
+			row = js[slices.IndexFunc(js, func(j runjson.Judgment) bool { return string(j.ID) == tc.row })]
+			return &runjson.Verdict{Value: "FAIL", Cause: "unknown", Reasons: []runjson.Reason{"content/sdp: no telephone-event"}}
+		}, nil)
+		var stdout, stderr bytes.Buffer
+		if code := run(t.Context(), []string{"judge", "-formal", dir}, &stdout, &stderr); code != 1 || !strings.HasPrefix(stdout.String(), "path: FAIL") {
+			t.Fatalf("judge -formal = %d, stdout %q, stderr %q; want 1 and M01's FAIL", code, stdout.String(), stderr.String())
+		}
+		v := readRun(t, filepath.Join(dir, "m02")).Verdict
+		if string(v.Value) != tc.m02 || !slices.Equal(v.Reasons, row.Reasons) {
+			t.Errorf("%s %s %q: M02's verdict %+v, want %s", row.ID, row.Result, row.Reasons, v, tc.m02)
+		}
+		for _, sub := range []string{"m15", "m21", "ng01"} {
+			if m := readRun(t, filepath.Join(dir, sub)); m.Verdict.Value == "PASS" || tc.m02 == "FAIL" && (m.Verdict.Value != "FAIL" || m.G2 == nil) {
+				t.Errorf("%s: %s's verdict %+v, g2 %+v, want no PASS, and FAIL with g2 if M02 fails", tc.row, sub, m.Verdict, m.G2)
 			}
 		}
 	}

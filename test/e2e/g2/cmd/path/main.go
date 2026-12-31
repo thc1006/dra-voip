@@ -570,10 +570,14 @@ func unholdDerived(dir string) error {
 	return errors.Join(errs...)
 }
 
+// sharedRows are the judgments of M01's run that judge what the rules for
+// every lab case ask of each run, so also of the runs that writeDerived writes.
+var sharedRows = []runjson.ID{"path-kamailio-guards", "path-cfg-reads", "path-control-objects", "path-evidence"}
+
 // writeDerived writes the runs that the call of r, a judged formal run of
 // M01 in call, also makes. They get r as INVALID when its environment did
-// not hold, g2.cfg was not read back or its SetAuthorities or ControlTerms
-// are not known, as the failure that r's verdict names may be M01's alone.
+// not hold or one of sharedRows is void, as the failure that r's verdict
+// names may be M01's alone.
 func writeDerived(dir, call string, r runjson.Run) error {
 	if len(r.NotStarted) == 0 && !r.Uncalled() {
 		why, err := environmentOf(call, r)
@@ -581,7 +585,7 @@ func writeDerived(dir, call string, r runjson.Run) error {
 			return err
 		}
 		for _, j := range r.Judgments {
-			if j.ID == "path-cfg-reads" || j.ID == "path-control-objects" {
+			if j.Result == "void" && slices.Contains(sharedRows, j.ID) {
 				why = append(why, j.Reasons...)
 			}
 		}
