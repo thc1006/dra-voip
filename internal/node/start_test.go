@@ -953,9 +953,10 @@ func TestReconcileStartTransfer(t *testing.T) {
 	if err := state.WriteMirror(tn.Ledger.Mirror, testRecord, state.Gen{Incarnation: 1, LocalGen: 9}); err != nil {
 		t.Fatal(err)
 	}
-	const retired = "5c6d7e8f-9a0b-4c1d-8e2f-3a4b5c6d7e8f"
+	retired := []string{"5c6d7e8f-9a0b-4c1d-8e2f-3a4b5c6d7e8f", "6d7e8f9a-0b1c-4d2e-9f3a-4b5c6d7e8f9a", "7e8f9a0b-1c2d-4e3f-8a4b-5c6d7e8f9a0b"}
+	tn.api.eo.Spec.Owners[0].RetiredClaimUIDs = retired[:1]
 	tn.api.eo.Spec.Owners = append(tn.api.eo.Spec.Owners,
-		v1alpha1.Owner{MachineUUID: testMachine, NodeName: "worker-a", Incarnation: 2, RetiredClaimUIDs: []string{retired}})
+		v1alpha1.Owner{MachineUUID: testMachine, NodeName: "worker-a", Incarnation: 2, RetiredClaimUIDs: retired[1:]})
 	tn.Reconcile.Incarnation = 2
 	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil {
 		t.Fatalf("row 7: %v", err)
@@ -967,10 +968,12 @@ func TestReconcileStartTransfer(t *testing.T) {
 	if b := tn.block(t); b.State != "Quarantined" {
 		t.Errorf("block %s is %q, want Quarantined", testBlock, b.State)
 	}
-	var ok bool
-	err = state.Update(tn.Ledger.DB, func(tx *state.LocalTx) (err error) { _, ok, err = tx.Claim(state.Retired, retired); return err })
-	if err != nil || !ok {
-		t.Errorf("retired claim %s stored: %t, %v", retired, ok, err)
+	for _, uid := range retired {
+		var ok bool
+		err = state.Update(tn.Ledger.DB, func(tx *state.LocalTx) (err error) { _, ok, err = tx.Claim(state.Retired, uid); return err })
+		if err != nil || !ok {
+			t.Errorf("retired claim %s stored: %t, %v", uid, ok, err)
+		}
 	}
 	if st := tn.api.eo.Status; st.WriterIncarnation != 2 || st.Generation != 1 {
 		t.Errorf("external status %+v; want generation 1 written by incarnation 2", st)
