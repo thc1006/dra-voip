@@ -32,6 +32,13 @@ spec:
       expression: object.spec.?securityContext.?seccompProfile.?type.orValue('')
     - name: podNonRoot
       expression: object.spec.?securityContext.?runAsNonRoot.orValue(false)
+    - name: podAppArmor
+      expression: object.spec.?securityContext.?appArmorProfile.?type.orValue('')
+    - name: podSELinux
+      expression: >-
+        object.spec.?securityContext.?seLinuxOptions.?type.orValue('') +
+        object.spec.?securityContext.?seLinuxOptions.?user.orValue('') +
+        object.spec.?securityContext.?seLinuxOptions.?role.orValue('')
     {{- if .Values.baseline }}
     - name: grant
       expression: object.metadata.?annotations[?'dra.voip/grant'].orValue('')
@@ -93,6 +100,21 @@ spec:
     - expression: >-
         request.operation != 'CREATE' || variables.containers.all(c, c.?securityContext.?procMount.orValue('Default') == 'Default')
       message: every container of a relay Pod has the Default procMount
+    - expression: >-
+        request.operation != 'CREATE' || variables.containers.all(c,
+        c.?securityContext.?appArmorProfile.?type.orValue(variables.podAppArmor) != 'Unconfined')
+      message: no container of a relay Pod is AppArmor Unconfined
+    - expression: >-
+        request.operation != 'CREATE' || (variables.podSELinux == '' && variables.containers.all(c,
+        c.?securityContext.?seLinuxOptions.?type.orValue('') + c.?securityContext.?seLinuxOptions.?user.orValue('') +
+        c.?securityContext.?seLinuxOptions.?role.orValue('') == ''))
+      message: a relay Pod sets no SELinux type, user or role
+    - expression: >-
+        request.operation != 'CREATE' || (object.spec.?securityContext.?supplementalGroups.orValue([]).all(g, g == 10001) &&
+        object.spec.?securityContext.?fsGroup.orValue(10001) == 10001)
+      message: a relay Pod has no group but 10001
+    - expression: request.operation != 'CREATE' || size(object.spec.?securityContext.?sysctls.orValue([])) == 0
+      message: a relay Pod sets no sysctls
     {{- if .Values.relay.image }}
     - expression: request.operation != 'CREATE' || {{ include "dra-voip.isCtl" . }}
       message: only voip-controller creates Pods in a relay namespace
