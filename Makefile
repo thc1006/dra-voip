@@ -22,7 +22,9 @@ TEST_TARGETS := test-plain test-faults test-baseline test-baseline-node test-e2e
 # before the job's cancel at 80, which would lose go test's panic dump.
 # -count=1: go test does not see which files a test's child processes read,
 # so it can report the old result of a test whose script changed.
-$(TEST_TARGETS): export GOFLAGS := $(strip -count=1 $(GOFLAGS) -timeout=25m)
+# -parallel=4: tests of test/e2e/g2/sip hold whole calls in memory, so
+# fewer of them at once need less.
+$(TEST_TARGETS): export GOFLAGS := $(strip -count=1 $(GOFLAGS) -timeout=25m -parallel=4)
 GOFMT ?= $(shell $(GO) env GOROOT)/bin/gofmt
 SHELLCHECK ?= hack/shellcheck.sh
 # Its release binary must be built with a Go at least as new as go.mod's,
