@@ -415,6 +415,37 @@ func TestApplyAvailable(t *testing.T) {
 	}
 }
 
+// A member that Kamailio does not show enabled or disabled as the spec has
+// it is not acknowledged.
+func TestApplyMemberUnchanged(t *testing.T) {
+	inventory := v1alpha1.SetAuthoritySpec{SetID: 7, Member: member7, Revision: 1}
+	errCall := errors.New("ctl: i/o timeout")
+	for _, c := range []struct {
+		name string
+		set  func(*fakeCtl, *fakeAPI)
+	}{
+		{"enable", func(ctl *fakeCtl, _ *fakeAPI) { ctl.nodes[0].Disabled = true }},
+		{"disable", func(_ *fakeCtl, api *fakeAPI) { api.set.Spec.Available = false }},
+		{"disable a new set", func(_ *fakeCtl, api *fakeAPI) { api.set.Spec = inventory }},
+	} {
+		for name, f := range map[string]struct {
+			fail func(*fakeCtl)
+			want error
+		}{
+			"refused":       {func(ctl *fakeCtl) { ctl.fail["rtpengine.enable"] = errCall }, errCall},
+			"no change":     {func(ctl *fakeCtl) { ctl.reply["rtpengine.enable"] = nil }, errRefused},
+			"not read back": {func(ctl *fakeCtl) { onCall(ctl, "rtpengine.enable", func() { ctl.fail["rtpengine.show"] = errCall }) }, errCall},
+		} {
+			e, ctl, api := applier(t)
+			c.set(ctl, api)
+			f.fail(ctl)
+			if err := e.Apply(t.Context(), 7); !errors.Is(err, f.want) || api.set.Status.ReadBack == "Matched" {
+				t.Errorf("%s, %s: %v, status %+v; want %v and no Matched", c.name, name, err, api.set.Status, f.want)
+			}
+		}
+	}
+}
+
 func TestApplyInventoryOnly(t *testing.T) {
 	e, ctl, api := applier(t)
 	api.set.Spec = v1alpha1.SetAuthoritySpec{SetID: 7, Member: "udp:10.0.0.1:2223", Revision: 1}

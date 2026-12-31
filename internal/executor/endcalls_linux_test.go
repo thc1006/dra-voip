@@ -760,9 +760,21 @@ func TestEndCallsUnackedTimedOut(t *testing.T) {
 	})
 }
 
-// A tick runs no round while the record is behind the ControlTerm's term
-// or the set's spec is of another term than the record's, or for another
-// ControlTerm.
+// While dlg.list fails, no call counts as ended.
+func TestEndCallsNotListed(t *testing.T) {
+	e, ctl := answeredLater(t)
+	round(t, e)
+	checkEnds(t, ctl, "dlg.end_dlg 1 3")
+	errRead := errors.New("ctl: i/o timeout")
+	ctl.fail["dlg.list"] = errRead
+	if err := e.EndCalls(t.Context()); !errors.Is(err, errRead) || status(t, e).Result != "InProgress" {
+		t.Errorf("EndCalls: %v, status %+v; want %v, InProgress", err, status(t, e), errRead)
+	}
+}
+
+// A tick runs no round while the record is behind the ControlTerm's term,
+// the set's spec is of another term than the record's or not acknowledged in
+// this incarnation, or for another ControlTerm.
 func TestEndCallsOtherTerm(t *testing.T) {
 	for _, c := range []struct {
 		name   string
@@ -776,6 +788,10 @@ func TestEndCallsOtherTerm(t *testing.T) {
 		{"spec of another term", func(_ *Executor, api *fakeAPI) {
 			api.set.Spec.Term, api.set.Status.Term = 4, 4
 		}},
+		{"status of another term", func(_ *Executor, api *fakeAPI) { api.set.Status.Term = 2 }},
+		{"status of another revision", func(_ *Executor, api *fakeAPI) { api.set.Status.Revision = 4 }},
+		{"status of another incarnation", func(_ *Executor, api *fakeAPI) { api.set.Status.Incarnation = "tok-0" }},
+		{"status not Matched", func(_ *Executor, api *fakeAPI) { api.set.Status.ReadBack = "Mismatched" }},
 		{"another ControlTerm", func(_ *Executor, api *fakeAPI) { api.term.UID = "uid-2" }},
 	} {
 		t.Run(c.name, func(t *testing.T) {

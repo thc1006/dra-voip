@@ -185,6 +185,8 @@ func TestUnused(t *testing.T) {
 		want bool
 	}{
 		"new":          {func(*fakeCtl) {}, true},
+		"no token":     {func(ctl *fakeCtl) { failOn(ctl, "htable.get tok token", errDB) }, false},
+		"no gate":      {func(ctl *fakeCtl) { failOn(ctl, "pv.shvGet auth_ready", errDB) }, false},
 		"opened":       {func(ctl *fakeCtl) { ctl.tables["tok"]["token"] = "tok-1" }, false},
 		"auth_ready 1": {func(ctl *fakeCtl) { ctl.shv["auth_ready"] = 1 }, false},
 		"dialog":       {func(ctl *fakeCtl) { ctl.reply["dlg.list"] = dialog }, false},

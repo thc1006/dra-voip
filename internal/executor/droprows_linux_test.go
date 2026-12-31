@@ -212,6 +212,26 @@ func TestDropRowsAvailable(t *testing.T) {
 	}
 }
 
+// A candidate whose withdrawal fails keeps its member and its record, also
+// once another member has its set ID.
+func TestDropRowsNotWithdrawn(t *testing.T) {
+	e, ctl, api := applier(t)
+	api.set.Spec.Candidate = true
+	if err := e.reconcile(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	api.sets["set-7"] = &v1alpha1.SetAuthority{ObjectMeta: metav1.ObjectMeta{Name: "set-7"},
+		Spec: v1alpha1.SetAuthoritySpec{SetID: 7, Member: second8, Revision: 1}}
+	failOn(ctl, "htable.sets cand", errDB)
+	for range 3 {
+		_ = e.reconcile(t.Context())
+	}
+	r, err := e.Load()
+	if _, ok := r.Sets[7]; err != nil || !ok || !slices.Equal(ctl.nodes, []Row{{SetID: 7, URL: member7}}) {
+		t.Errorf("record %+v, %v, Kamailio %+v; want set 7 with %s", r.Sets, err, ctl.nodes, member7)
+	}
+}
+
 // The reload after a removal keeps each set whose row the database lost:
 // the one of a SetAuthority, and an available one without.
 func TestDropRowsDatabaseLost(t *testing.T) {
