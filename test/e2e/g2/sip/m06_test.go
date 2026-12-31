@@ -17,6 +17,7 @@ limitations under the License.
 package sip
 
 import (
+	"bytes"
 	"fmt"
 	"net/netip"
 	"slices"
@@ -26,6 +27,7 @@ import (
 
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/sipmsg"
 )
 
 // endAt returns lines with their BYE at at.
@@ -180,6 +182,18 @@ func TestM06Hold(t *testing.T) {
 		if obs, _ := M06Hold(x); kinds(obs) != tc.want {
 			t.Errorf("%s: got %s, want %s: %v", tc.name, kinds(obs), tc.want, obs)
 		}
+	}
+	kam, a := r.kamailio("ua-a")
+	_, b := r.kamailio("ua-b")
+	for i, late := range []time.Duration{3 * time.Millisecond, 250 * time.Millisecond} {
+		re, _ := firstSIP(r.Bridge, a, kam, c.ID, func(m sipmsg.Message) bool { return requestOf("INVITE")(m) && m.CSeqNum == m09Moved[i] })
+		u := sipDatagram(0, kam, b, "INVITE sip:ua-b@10.77.0.22 SIP/2.0", fmt.Sprint(m09Moved[i], " INVITE"), "")
+		u.At, u.Payload = re.At.Add(late), bytes.Replace(u.Payload, []byte("m13"), []byte(c.ID), 1)
+		r.add(u)
+	}
+	want := []string{"the hold went on to ua-b 3ms after ua-a sent it", "the resume went on to ua-b 250ms after ua-a sent it"}
+	if _, notes := M06Hold(r); len(notes) < 2 || !slices.Equal(notes[len(notes)-2:], want) {
+		t.Errorf("notes %q, want %q last", notes, want)
 	}
 }
 

@@ -133,6 +133,22 @@ func (r Run) elsewhere(c call) (fails, voids []string) {
 	return fails, voids
 }
 
+// crossings notes how long after ua-a's hold and resume of call c reached
+// Kamailio it sent each on to ua-b, by the bridge capture.
+func (r Run) crossings(c call) (notes []string) {
+	kam, a := r.kamailio(r.A.Name)
+	_, b := r.kamailio(r.B.Name)
+	for i, what := range []string{"hold", "resume"} {
+		is := func(m sipmsg.Message) bool { return requestOf("INVITE")(m) && m.CSeqNum == m09Moved[i] }
+		in, ok := firstSIP(r.Bridge, a, kam, c.ID, is)
+		out, sent := firstSIP(r.Bridge, kam, b, c.ID, is)
+		if ok && sent {
+			notes = append(notes, fmt.Sprintf("the %s went on to %s %v after %s sent it", what, r.B.Name, out.At.Sub(in.At), r.A.Name))
+		}
+	}
+	return notes
+}
+
 // M06Hold judges a run of M06's variant hold: the held call's resume, with
 // its entry gone from Kamailio's table, reaches the relay it was on and no
 // other, and the media follows the hold to the call's end. A resume that
@@ -153,7 +169,7 @@ func M06Hold(r M06HoldRun) (obs []g1.Observation, notes []string) {
 		g1.NewObservation("m06-resume", append(resume, moved...), resumeVoids),
 		g1.NewObservation("m06-media", media, mediaVoids),
 		g1.NewObservation("m06-block", block, blockVoids),
-	}, notes
+	}, append(notes, r.crossings(c)...)
 }
 
 // M06Long judges a run of M06's variant long: the call is up, on its
