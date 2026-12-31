@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	resourceapi "k8s.io/api/resource/v1"
@@ -37,10 +38,12 @@ import (
 // Pod, whose two relay containers use one template claim, Claim. Gate
 // is the claim's gateIngress, Epochs and Quarantines what the API held
 // at the end, and Record the record of dra-voip-node on the Pod's node,
-// whose last event before the Pod was made is Mark.
+// whose last event before the Pod was made is Mark. Pod is as it was after
+// At, zero when no time was read.
 type Twice struct {
 	Unbound     bool
 	Pod         corev1.Pod
+	At          time.Time
 	Claim       resourceapi.ResourceClaim
 	Gate        files.EndpointListener
 	Epochs      []v1alpha1.RelayEpoch
@@ -56,6 +59,7 @@ func twiceInput(f *runFiles) Twice {
 	return Twice{
 		Unbound:     f.unbound("relay-pods.dra.voip"),
 		Pod:         relay.Pod,
+		At:          f.at("twice-at.txt"),
 		Claim:       relay.Claim,
 		Gate:        f.gate("twice"),
 		Epochs:      end.epochs,
@@ -65,10 +69,27 @@ func twiceInput(f *runFiles) Twice {
 	}
 }
 
+// startBudget is how long voip-relay asks for its epoch before it ends
+// (internal/relay), and 10 s more to start and to end.
+const startBudget = 130 * time.Second
+
+// overdue reports whether two containers of p still ran at at, each for
+// longer than startBudget.
+func overdue(p corev1.Pod, at time.Time) bool {
+	n := 0
+	for _, s := range p.Status.ContainerStatuses {
+		if r := s.State.Running; r != nil && at.Sub(r.StartedAt.Time) > startBudget {
+			n++
+		}
+	}
+	return n > 1
+}
+
 // TwoContainers judges k04-two-containers: the claim has one epoch, in
 // the record and as a RelayEpoch; the second process was stopped, by
 // AuthorizeStart's AlreadyAuthorized or by its container's end while
-// the other, Ready, holds the epoch; no socket set lists two sockets on
+// the other, Ready, holds the epoch, and both did not run on past
+// startBudget; no socket set lists two sockets on
 // gateIngress; and a socket held from a second PID namespace moves the
 // block to Quarantined with a BlockQuarantine for ForeignSocket. A
 // binding still there or a second container that never started voids
@@ -141,13 +162,18 @@ func TwoContainers(w Twice) Observation {
 	if refused {
 		how = "AuthorizeStart of claim " + uid + " answered AlreadyAuthorized"
 	}
-	// voip-relay answers its readiness probe only once it holds an epoch.
+	// Both containers share the socket that the readiness probe asks, so a
+	// Ready one holds the epoch only once the other has ended.
 	st := w.Pod.Status.ContainerStatuses
 	if i := slices.IndexFunc(st, func(s corev1.ContainerStatus) bool { return s.State.Terminated != nil }); how == "" && i >= 0 &&
 		slices.ContainsFunc(st, func(s corev1.ContainerStatus) bool { return s.Ready }) {
 		how = fmt.Sprintf("container %s ended with exit code %d and no epoch: %+q", st[i].Name, st[i].State.Terminated.ExitCode, st[i].State.Terminated.Message)
 	}
-	if how == "" && ok {
+	switch {
+	case how != "":
+	case overdue(w.Pod, w.At):
+		c.fail("two containers of %s still ran at %s, each over %s after its start", w.Pod.Name, w.At.UTC().Format(time.RFC3339), startBudget)
+	case ok:
 		c.voidf("observation-requirement", "no AuthorizeStart of claim %s was refused and no container of %s ended while the other was Ready", uid, w.Pod.Name)
 	}
 	bq := slices.ContainsFunc(w.Quarantines, func(q v1alpha1.BlockQuarantine) bool {

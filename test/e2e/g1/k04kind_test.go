@@ -224,6 +224,7 @@ func (k *caseRun) twoContainers(rl Relay) []Observation {
 		}
 		return started == 2 && ended && ready
 	})
+	k.save("twice-at", "harness-log", "twice-at.txt", []byte(time.Now().UTC().Format(time.RFC3339Nano)+"\n"))
 	k.snapshot("2-twice")
 	r, ok := k.relay("voip-ns1", "twice")
 	if !ok {
