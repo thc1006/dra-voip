@@ -94,6 +94,10 @@ func TestM11(t *testing.T) {
 		{"drain requested early", "INVALID", "not between", func(r *Raced) { r.Closed.requested = ms(140) }},
 		{"drain requested late", "INVALID", "not between", func(r *Raced) { r.Closed.requested = ms(230) }},
 		{"no hit of the offer", "INVALID", "not between", func(r *Raced) { r.Hold = slices.Delete(r.Hold, 1, 2) }},
+		{"another offer held", "INVALID", "before the hold: the fault hit another", func(r *Raced) { r.Backend[0].Messages[1].At = ms(99) }},
+		{"another offer held, closed before the reply", "FAIL", "before RTPengine's reply", func(r *Raced) {
+			r.Backend[0].Messages[1].At, r.Closed.At = ms(99), ms(230)
+		}},
 		{"held long", "INVALID", "over 400ms", func(r *Raced) { r.Hold[5].At = ms(600) }},
 		{"outcome unknown", "INVALID", "outcome unknown", func(r *Raced) {
 			r.Gate[1].Payload = ng("k3", "result", "error", "error-reason", "no NG reply within 500ms, outcome unknown")
