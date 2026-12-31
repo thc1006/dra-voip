@@ -116,6 +116,15 @@ stop_auto_upgrades() {
   bounded 60 systemctl disable --now unattended-upgrades.service apt-daily.timer apt-daily-upgrade.timer
 }
 
+# stop_timers keeps the image's other timer jobs out of the lab's runs: a
+# revert brings the disks back to where a job not yet run is still due.
+stop_timers() {
+  step stop-timers
+  bounded 60 systemctl disable --now apt-listchanges.timer dpkg-db-backup.timer e2scrub_all.timer fstrim.timer man-db.timer
+  # A static unit cannot be disabled.
+  bounded 60 systemctl mask --now systemd-tmpfiles-clean.timer
+}
+
 # set_sources points APT at the Debian snapshot, signed by the key the image's
 # own debian.sources names. The original stays as debian.sources.orig.
 # deb822 field names are case-insensitive.
@@ -358,6 +367,7 @@ started=$now
 key_report=
 read_versions
 stop_auto_upgrades
+stop_timers
 set_sources
 refresh_index debian
 hold_kernel
