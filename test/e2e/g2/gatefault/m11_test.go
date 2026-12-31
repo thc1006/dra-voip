@@ -298,7 +298,7 @@ func TestM11KindRun(t *testing.T) {
 			}
 		})
 	}
-	for _, f := range []string{"x-call-id", "hold.log", "r-epoch", "relay-R.log", "rtpengine-argv", "r-block", "relay-pod.json", "leaked-faults"} {
+	for _, f := range []string{"x-call-id", "hold.log", "r-epoch", "relay-R.log", "rtpengine-argv", "r-block", "leaked-faults"} {
 		dir := kindRun(t, "m11")
 		if err := os.Remove(filepath.Join(dir, f)); err != nil {
 			t.Fatal(err)
@@ -306,6 +306,13 @@ func TestM11KindRun(t *testing.T) {
 		if _, err := M11(dir); err == nil {
 			t.Errorf("M11 without %s: no error", f)
 		}
+	}
+	pod := kindRun(t, "m11")
+	if err := os.Remove(filepath.Join(pod, "relay-pod.json")); err != nil {
+		t.Fatal(err)
+	}
+	if obs, err := M11(pod); err != nil || !slices.Contains(kinds(obs), "gatefault-pod void") || !slices.Contains(kinds(obs), "m11-one-point holds") {
+		t.Errorf("M11 without relay-pod.json: %q, %v; want gatefault-pod void and m11-one-point holds", kinds(obs), err)
 	}
 	dir := kindRun(t, "m11")
 	name := filepath.Join(dir, "relay-R.log")

@@ -484,6 +484,14 @@ func TestM10KindRun(t *testing.T) {
 			}
 		})
 	}
+	dir := kindRun(t, "m10")
+	heard(dir)
+	if err := os.Remove(filepath.Join(dir, "relay-pod.json")); err != nil {
+		t.Fatal(err)
+	}
+	if obs, err := M10(dir); err != nil || !slices.Contains(kinds(obs), "gatefault-pod void") || !slices.Contains(kinds(obs), "m10-refused holds") {
+		t.Errorf("M10 without relay-pod.json: %q, %v; want gatefault-pod void and m10-refused holds", kinds(obs), err)
+	}
 }
 
 // dropFragment takes the first later fragment out of dir's gate.pcap, and

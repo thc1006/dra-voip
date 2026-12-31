@@ -210,10 +210,13 @@ func M16Journal(l Lost) g1.Observation {
 // BlockQuarantines that was not read, and a node log that is not whole or
 // starts after R's Pod was made, which can lack such a move. Without R's
 // block the row is void too, unless its node has no BlockQuarantine at all
-// or R's container restarted.
+// or R's container restarted. Without R's node no BlockQuarantine counts as
+// missing.
 func quarantined(kind string, l Kept, shown bool) g1.Observation {
 	var f findings
 	switch {
+	case l.Node == "":
+		f.voids = append(f.voids, unknownNode)
 	case l.Block == "":
 		f.voids = append(f.voids, unknownBlock)
 	case l.Missed != "":
@@ -223,7 +226,7 @@ func quarantined(kind string, l Kept, shown bool) g1.Observation {
 	}
 	if l.ListErr != nil {
 		f.voids = append(f.voids, l.ListErr.Error())
-	} else if !slices.ContainsFunc(l.Quarantines, func(q v1alpha1.BlockQuarantine) bool {
+	} else if l.Node != "" && !slices.ContainsFunc(l.Quarantines, func(q v1alpha1.BlockQuarantine) bool {
 		return q.Spec.Node == l.Node && (l.Block == "" || q.Spec.Block == l.Block)
 	}) {
 		f.add(shown, fmt.Sprintf("%s on %s has no BlockQuarantine", cmp.Or(l.Block, "R's block"), l.Node))
@@ -330,9 +333,7 @@ func M16(dir string) ([]g1.Observation, error) {
 	l.Call, errCall = readWholeLine(filepath.Join(dir, "x-call-id"))
 	l.Backend, l.BackendErr = CountedBackend(dir)
 	l.Journal, l.JournalCut = g2.WholeJournal(filepath.Join(dir, "ng.journal"))
-	if l.Kept, err = readKept(dir); err != nil {
-		return nil, err
-	}
+	l.Kept = readKept(dir)
 	obs, err := Common(dir, l.Installed)
 	if err != nil {
 		return nil, err
@@ -348,13 +349,11 @@ func (l Lost) rows() []g1.Observation {
 	return []g1.Observation{l.Hit, M16Ended(l), M16Journal(l), quarantined("m16-quarantined", l.Kept, l.Fired || l.ended(l.Journal, l.JournalCut))}
 }
 
-// readKept reads what became of R and its block from the files in dir.
-func readKept(dir string) (Kept, error) {
+// readKept reads what became of R and its block from the files in dir. A file
+// that is missing or cut voids what needs it.
+func readKept(dir string) Kept {
 	var k Kept
-	pod, owner, err := readPod(dir)
-	if err != nil {
-		return Kept{}, err
-	}
+	pod, owner := readPod(dir)
 	k.Pod = owner
 	k.Node, k.Relay, k.Installed = pod.Spec.NodeName, relay(pod), Installed(pod)
 	for _, s := range pod.Status.ResourceClaimStatuses {
@@ -363,32 +362,28 @@ func readKept(dir string) (Kept, error) {
 		}
 	}
 	k.Block, k.BlockErr = readWholeLine(filepath.Join(dir, "r-block"))
-	if k.Events, k.NodeCut, err = ReadNode(dir, pod); err != nil {
-		return Kept{}, err
+	record, cut, nerr := ReadNode(dir, pod)
+	if k.Events, k.NodeCut = record, cut; nerr != nil {
+		k.NodeCut = errors.New(g0a.MaskText(dir, nerr.Error()))
 	}
 	k.Quarantines, k.ListErr = readQuarantines(dir)
-	if k.Slices, err = g1.Watched[resourceapi.ResourceSlice](filepath.Join(dir, "slices-watch.json")); err != nil {
-		return Kept{}, err
-	}
-	if k.Claims, err = g1.Watched[resourceapi.ResourceClaim](filepath.Join(dir, "claims-watch.json")); err != nil {
-		return Kept{}, err
-	}
+	var errs [4]error
+	k.Slices, errs[0] = g1.Watched[resourceapi.ResourceSlice](filepath.Join(dir, "slices-watch.json"))
+	k.Claims, errs[1] = g1.Watched[resourceapi.ResourceClaim](filepath.Join(dir, "claims-watch.json"))
 	k.Whole = g2.Whole(dir, "slices-watch") && g2.Whole(dir, "claims-watch")
 	missed, err := os.ReadFile(filepath.Join(dir, "reuse-missed.txt"))
-	if err != nil {
-		return Kept{}, err
-	}
-	switch k.Missed = strings.TrimSpace(string(missed)); k.Missed {
-	case "none":
+	errs[2] = err
+	k.WaitEnd, errs[3] = g2.ReadWindowEnd(dir)
+	switch k.Missed = strings.TrimSpace(string(missed)); {
+	case k.Missed == "none":
 		k.Missed = ""
-	case "":
+	case k.Missed == "" && err == nil:
 		k.Missed = "reuse-missed.txt is empty"
 	}
-	var errEnd error
-	if k.WaitEnd, errEnd = g2.ReadWindowEnd(dir); errEnd != nil && k.Missed == "" {
-		k.Missed = g0a.MaskText(dir, errEnd.Error())
+	if err := errors.Join(errs[:]...); err != nil && k.Missed == "" {
+		k.Missed = g0a.MaskText(dir, err.Error())
 	}
-	return k, nil
+	return k
 }
 
 // readQuarantines reads the BlockQuarantines at the end of the run in dir.
@@ -439,27 +434,29 @@ func startsBefore(record []events.Event, t time.Time) error {
 
 // readPod returns R's Pod from relay-pod.json in dir, and gatefault-pod, void
 // unless that Pod owns R's claim, which the driver keeps in r-claim.json before
-// the fault. In place of another Pod it returns what the claim has of R's.
-func readPod(dir string) (corev1.Pod, g1.Observation, error) {
+// the fault. In place of another Pod, or one that was not read, it returns what
+// the claim has of R's.
+func readPod(dir string) (corev1.Pod, g1.Observation) {
 	var pod corev1.Pod
-	if err := g2.ReadJSON(dir, "relay-pod.json", &pod); err != nil {
-		return corev1.Pod{}, g1.Observation{}, err
-	}
 	var claim resourceapi.ResourceClaim
-	err := g2.ReadJSON(dir, "r-claim.json", &claim)
+	perr, cerr := g2.ReadJSON(dir, "relay-pod.json", &pod), g2.ReadJSON(dir, "r-claim.json", &claim)
 	owner, a := metav1.GetControllerOf(&claim), claim.Status.Allocation
 	var voids []string
-	switch {
-	case err != nil:
+	if err := errors.Join(perr, cerr); err != nil {
 		voids = append(voids, g0a.MaskText(dir, err.Error()))
+	}
+	switch {
+	case cerr != nil: // void already
 	case owner == nil || a == nil || len(a.Devices.Results) == 0:
 		voids = append(voids, "r-claim.json has no owner or no device")
-	case owner.UID != pod.UID:
-		voids = append(voids, fmt.Sprintf("relay-pod.json has Pod %q, and R's claim %s is of Pod %s", pod.UID, claim.Name, owner.UID))
+	case perr != nil || owner.UID != pod.UID:
+		if perr == nil {
+			voids = append(voids, fmt.Sprintf("relay-pod.json has Pod %q, and R's claim %s is of Pod %s", pod.UID, claim.Name, owner.UID))
+		}
 		pod = corev1.Pod{ObjectMeta: metav1.ObjectMeta{CreationTimestamp: claim.CreationTimestamp}, Spec: corev1.PodSpec{NodeName: a.Devices.Results[0].Pool},
 			Status: corev1.PodStatus{ResourceClaimStatuses: []corev1.PodResourceClaimStatus{{ResourceClaimName: &claim.Name}}}}
 	}
-	return pod, g1.NewObservation("gatefault-pod", nil, voids), nil
+	return pod, g1.NewObservation("gatefault-pod", nil, voids)
 }
 
 // Installed returns the image ID that the install container of R's Pod p
