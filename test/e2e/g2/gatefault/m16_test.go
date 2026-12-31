@@ -336,6 +336,7 @@ func TestKeptImage(t *testing.T) {
 // leaked-faults M16 returns an error. An event in node.log that is not JSON voids
 // m16-quarantined, and hides no move of R's block.
 func TestM16KindRun(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, file, old, new, ends, quarantined string
 	}{

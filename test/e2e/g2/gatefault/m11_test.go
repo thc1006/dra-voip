@@ -230,6 +230,7 @@ func TestM11NoClose(t *testing.T) {
 // in quarantines.json. Without another file M11 reads,
 // or with R's admission closed line unreadable, it returns an error.
 func TestM11KindRun(t *testing.T) {
+	t.Parallel()
 	write := func(name, s string) func(string) error {
 		return func(dir string) error { return os.WriteFile(filepath.Join(dir, name), []byte(s), 0o644) }
 	}
