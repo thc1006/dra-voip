@@ -17,6 +17,7 @@ limitations under the License.
 package sip
 
 import (
+	"bytes"
 	"cmp"
 	"errors"
 	"fmt"
@@ -95,16 +96,25 @@ func passedOn(udps []capture.UDP, kam, b netip.AddrPort, callID string, cs []uin
 // NG request of call callID while it held each re-INVITE cs from ua-a,
 // a, until its final response, or an offer for any re-INVITE but moved at
 // any time; and why the capture lacks a re-INVITE or its final response, or holds
-// a datagram from Kamailio to a relay that is not an NG request.
+// a datagram from Kamailio to a relay that is not an NG request, or a relay's
+// reply while a re-INVITE was held whose request it lacks.
 func unsent(udps []capture.UDP, kam, a netip.AddrPort, relays []netip.AddrPort, callID string, cs []uint32, moved ...uint32) (fails, voids []string) {
 	var reqs []ngstream.Message
+	var alone []capture.UDP // replies without a request
 	for _, relay := range relays {
-		rs, err := requests(udps, kam.Addr(), relay, callID)
+		all, err := gateRequests(udps, kam.Addr(), relay)
 		if err != nil {
 			voids = append(voids, "the bridge capture: "+err.Error())
 		}
-		reqs = append(reqs, rs...)
+		for _, u := range udps {
+			cookie, _, _ := bytes.Cut(u.Payload, []byte(" "))
+			if u.Src == relay && u.Dst.Addr() == kam.Addr() && !slices.ContainsFunc(all, func(m ngstream.Message) bool { return m.Cookie == string(cookie) }) {
+				alone = append(alone, u)
+			}
+		}
+		reqs = append(reqs, slices.DeleteFunc(all, func(m ngstream.Message) bool { return m.Value["call-id"] != callID })...)
 	}
+	var held []gap
 	for _, c := range cs {
 		in, ok := firstSIP(udps, a, kam, callID, func(m sipmsg.Message) bool { return m.IsRequest && m.Method == "INVITE" && m.CSeqNum == c })
 		out, done := firstSIP(udps, kam, a, callID, func(m sipmsg.Message) bool {
@@ -112,11 +122,18 @@ func unsent(udps []capture.UDP, kam, a netip.AddrPort, relays []netip.AddrPort, 
 		})
 		if !ok || !done {
 			voids = append(voids, fmt.Sprintf("the bridge capture lacks re-INVITE %d or its final response", c))
+		} else {
+			held = append(held, gap{in.At, out.At})
 		}
 		for _, r := range reqs {
 			if ok && done && !r.At.Before(in.At) && !r.At.After(out.At) {
 				fails = append(fails, fmt.Sprintf("a %s at %s, while Kamailio held re-INVITE %d", ngString(r, "command"), r.At.Format("15:04:05.000"), c))
 			}
+		}
+	}
+	for _, u := range alone {
+		if slices.ContainsFunc(held, func(h gap) bool { return !u.At.Before(h.from) && !u.At.After(h.to) }) {
+			voids = append(voids, fmt.Sprintf("the bridge capture has a reply of %s at %s and not its request", u.Src, u.At.Format("15:04:05.000")))
 		}
 	}
 	may := append(moved, 1) // sipua's first INVITE has CSeq 1
