@@ -193,25 +193,39 @@ func Preflight(ctx context.Context, kc kubernetes.Interface, rs Records, ex Exec
 	return r, nil
 }
 
-// checkNodes runs the node items, before the install or after it.
+var errNoNode = errors.New("the inventory names it, but the cluster has no such Node")
+
+// noBlocks turns the passes in r of the items that check a node's blocks
+// into warnings: no block of the node is known.
+func noBlocks(r Report) {
+	for i, x := range r {
+		if x.Err == nil && slices.Contains([]string{"host-ports", "block-sockets", "nft"}, x.Item) {
+			r[i].Err, r[i].Warning = errors.New("no block checked: no record has one for the node, and no inventory names the node"), true
+		}
+	}
+}
+
+// checkNodes runs the node items, before the install or after it. The blocks
+// are those recorded and, in inv, those to be recorded.
 func checkNodes(ctx context.Context, kc kubernetes.Interface, rs Records, ex Exec, probe []byte, inv *Inventory, installed bool) (Report, error) {
 	nodes, err := kc.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
 	if err != nil {
 		return nil, err
 	}
-	blocks, err := nodeBlocks(ctx, rs)
+	var l layout
+	var lerr error
+	if inv != nil {
+		l, lerr = inv.layout()
+	}
+	blocks, err := nodeBlocks(ctx, rs, l.blocks)
 	if err != nil {
 		return nil, err
 	}
 	var r Report
 	nodePort, err := nodePortRange(ctx, kc)
 	r.add("node-port-range", "cluster", err)
-	var l layout
-	var lerr error
-	if inv != nil {
-		l, lerr = inv.layout()
-	}
 	for _, n := range nodes.Items {
+		first := len(r)
 		f, err := readHost(ctx, ex, n.Name, probe, blocks[n.Name], installed)
 		if err != nil {
 			r.add("node-facts", n.Name, err)
@@ -226,6 +240,14 @@ func checkNodes(ctx context.Context, kc kubernetes.Interface, rs Records, ex Exe
 		checkRuntime(&r, n.Name, f, !cp)
 		if cp {
 			r.add("pod-security", n.Name, podSecurity(f))
+		}
+		if _, ok := l.nodes[n.Name]; !ok && len(blocks[n.Name]) == 0 {
+			noBlocks(r[first:])
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(l.nodes)) {
+		if !slices.ContainsFunc(nodes.Items, func(n corev1.Node) bool { return n.Name == name }) {
+			r.add("unprivileged-port-start", name, errNoNode)
 		}
 	}
 	switch {
@@ -281,7 +303,7 @@ func MetricsAddress(ctx context.Context, kc kubernetes.Interface, inv *Inventory
 	for _, name := range slices.Sorted(maps.Keys(l.nodes)) {
 		i := slices.IndexFunc(nodes.Items, func(n corev1.Node) bool { return n.Name == name })
 		if i < 0 {
-			r.add("metrics-address", name, errors.New("the inventory names it, but the cluster has no such Node"))
+			r.add("metrics-address", name, errNoNode)
 			continue
 		}
 		r.add("metrics-address", name, metricsListed(nodes.Items[i], l.nodes[name].Metrics, port))

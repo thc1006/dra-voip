@@ -89,18 +89,22 @@ func blockPorts(b endpoint.Block) []Ports {
 }
 
 // nodeBlocks returns the blocks that are not retired by the node of their
-// record's last owner. Before the CRDs are installed there are none.
-func nodeBlocks(ctx context.Context, rs Records) (map[string][]namedBlock, error) {
+// record's last owner, and those of planned that no record has by the
+// inventory's node. Before the CRDs are installed there is no record.
+func nodeBlocks(ctx context.Context, rs Records, planned []endpoint.Placed) (map[string][]namedBlock, error) {
 	l, err := rs.List(ctx, metav1.ListOptions{})
 	if apierrors.IsNotFound(err) {
-		return nil, nil
-	}
-	if err != nil {
+		l = &v1alpha1.EndpointOwnershipList{}
+	} else if err != nil {
 		return nil, err
 	}
 	m := map[string][]namedBlock{}
+	recorded := map[string]bool{}
 	for _, eo := range l.Items {
 		s := eo.Spec
+		for _, e := range s.Blocks {
+			recorded[e.Name] = true
+		}
 		if s.Retired || len(s.Owners) == 0 {
 			continue
 		}
@@ -116,6 +120,11 @@ func nodeBlocks(ctx context.Context, rs Records) (map[string][]namedBlock, error
 				return nil, fmt.Errorf("%s block %s: %w", eo.Name, e.Name, err)
 			}
 			m[node] = append(m[node], namedBlock{e.Name, b})
+		}
+	}
+	for _, p := range planned {
+		if !p.Retired && !recorded[p.Name] {
+			m[p.Node] = append(m[p.Node], namedBlock{p.Name, p.Block})
 		}
 	}
 	return m, nil

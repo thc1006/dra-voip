@@ -81,12 +81,13 @@ record's conflicts; run again, it appends nothing.
 
 preflight checks a cluster before dra-voip is installed or upgraded, running
 a copy of itself on each node: with podman exec in the kind node container,
-or with ssh and sudo on the host, of the node's name. With -inventory, it
-also checks that ip_unprivileged_port_start on each node of the inventory
-FILE is the one in FILE, and with -node-metrics-port that the cluster has
-each node of FILE, and that FILE lists, under the node's metrics, the
-listener of the chart value node.metricsPort N: TCP on the Node's first
-InternalIP.
+or with ssh and sudo on the host, of the node's name. It checks the ports and
+nft counters of the recorded blocks and, with -inventory, of those that the
+inventory FILE adds. A node that has no recorded block and is not in FILE gets
+a warning. With -inventory, it also checks that the cluster has each node of
+FILE, that ip_unprivileged_port_start on it is the one in FILE, and with
+-node-metrics-port that FILE lists, under the node's metrics, the listener of
+the chart value node.metricsPort N: TCP on the Node's first InternalIP.
 It is partial: its last line lists the items it does not check yet, and it
 fails.
 

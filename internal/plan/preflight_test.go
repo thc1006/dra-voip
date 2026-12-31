@@ -120,7 +120,7 @@ func TestPreflightHostItems(t *testing.T) {
 	if r.OK() {
 		t.Error("OK with failed items")
 	}
-	if slices.ContainsFunc(r, func(x Result) bool { return x.Subject == "a" && x.Err != nil }) {
+	if slices.ContainsFunc(r, func(x Result) bool { return x.Subject == "a" && x.Err != nil && !x.Warning }) {
 		t.Errorf("node a failed: %v", r)
 	}
 	if !slices.DeleteFunc(r, func(x Result) bool { return x.Err != nil && !x.Warning }).OK() {
@@ -155,7 +155,8 @@ func TestPreflightSaysWhatItDoesNotCheck(t *testing.T) {
 }
 
 // A node of the inventory must have the ip_unprivileged_port_start that the
-// inventory has for it, before the install and after.
+// inventory has for it, before the install and after. One that is no Node of
+// the cluster fails.
 func TestUnprivilegedPortStart(t *testing.T) {
 	kc := fake.NewClientset(node("worker-a", nil), node("worker-b", nil), node("worker-c", nil), apiserver("kube-apiserver-a"))
 	inv, err := Load(labFile(t, func(_, _ map[string]any) {}))
@@ -165,18 +166,22 @@ func TestUnprivilegedPortStart(t *testing.T) {
 	low := goodHost
 	low.UnprivilegedPortStart = "80"
 	ex := fakeNodes(t, nil, map[string]any{"worker-a": goodHost, "worker-b": low, "worker-c": low})
+	others := fake.NewClientset(node("worker-c", nil), apiserver("kube-apiserver-a"))
 	for name, check := range map[string]func(context.Context, kubernetes.Interface, Records, Exec, []byte, *Inventory) (Report, error){
 		"preflight": Preflight, "postinstall-check": PostinstallCheck} {
 		for _, tc := range []struct {
+			kc   kubernetes.Interface
 			inv  *Inventory
 			want []string
 		}{
-			{nil, []string{"warn unprivileged-port-start inventory: not checked: no inventory given"}},
-			{&Inventory{}, []string{"FAIL unprivileged-port-start inventory: serviceNodePortRange: missing; nodes, blocks and retiredStatus are required"}},
-			{inv, []string{"ok   unprivileged-port-start worker-a",
+			{kc, nil, []string{"warn unprivileged-port-start inventory: not checked: no inventory given"}},
+			{kc, &Inventory{}, []string{"FAIL unprivileged-port-start inventory: serviceNodePortRange: missing; nodes, blocks and retiredStatus are required"}},
+			{kc, inv, []string{"ok   unprivileged-port-start worker-a",
 				"FAIL unprivileged-port-start worker-b: ip_unprivileged_port_start is 80, and 1024 in the inventory"}},
+			{others, inv, []string{"FAIL unprivileged-port-start worker-a: the inventory names it, but the cluster has no such Node",
+				"FAIL unprivileged-port-start worker-b: the inventory names it, but the cluster has no such Node"}},
 		} {
-			r, err := check(t.Context(), kc, fakeRecords{}, ex, nil, tc.inv)
+			r, err := check(t.Context(), tc.kc, fakeRecords{}, ex, nil, tc.inv)
 			if err != nil {
 				t.Fatal(err)
 			}

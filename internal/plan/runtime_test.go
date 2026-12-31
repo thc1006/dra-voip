@@ -88,7 +88,7 @@ func TestPreflightRuntimeItems(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{
-		"ok   containerd-cdi a", "ok   systemd-cgroup a", "ok   cdi-other-dirs a", "ok   kubelet-verbosity a", "ok   nft a",
+		"ok   containerd-cdi a", "ok   systemd-cgroup a", "ok   cdi-other-dirs a", "ok   kubelet-verbosity a", "warn nft a: no block checked: no record has one for the node, and no inventory names the node",
 		`FAIL containerd-cdi b: cdi_spec_dirs ["/etc/cdi"] has no /var/run/cdi`,
 		"FAIL systemd-cgroup b: SystemdCgroup of containerd's runtime runc is not true",
 		"FAIL cdi-other-dirs b: specs of kind dra.voip/endpoint outside /var/run/cdi: /etc/cdi/dra.voip-claim-1.json",
@@ -96,7 +96,7 @@ func TestPreflightRuntimeItems(t *testing.T) {
 		"FAIL nft b: counter media-ep-1: nftcount: not found",
 		"FAIL containerd-cdi c: containerd config dump: exit status 1",
 		"FAIL systemd-cgroup c: containerd config dump: exit status 1",
-		"ok   cdi-other-dirs c", "ok   nft c",
+		"ok   cdi-other-dirs c", "warn nft c: no block checked: no record has one for the node, and no inventory names the node",
 	}
 	if got := only(lines(t, r), "containerd-cdi", "systemd-cgroup", "cdi-other-dirs", "kubelet-verbosity", "nft"); !slices.Equal(got, want) {
 		t.Errorf("report:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))

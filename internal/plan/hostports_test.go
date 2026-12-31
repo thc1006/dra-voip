@@ -18,6 +18,7 @@ package plan
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -29,6 +30,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
 
 	"github.com/thc1006/dra-voip/internal/sockdiag"
@@ -153,12 +155,68 @@ func TestPreflightHostPorts(t *testing.T) {
 		`FAIL readyz-port b: 0.0.0.0:9440 is held by "nginx" under "systemd"`,
 		`FAIL block-sockets b: [::]:20255 is held by "rtpengine" under "containerd-shim"; ` +
 			`10.77.0.12:25001 is held by "" under ""; 127.0.0.1:26001 is held by "voip-relay" under "containerd-shim"`,
-		"ok   host-ports c",
+		"warn host-ports c: no block checked: no record has one for the node, and no inventory names the node",
 		"FAIL readyz-port c: incomplete socket dump for 127.0.0.1 9440-9440",
-		"ok   block-sockets c",
+		"warn block-sockets c: no block checked: no record has one for the node, and no inventory names the node",
 	}
 	if got := only(lines(t, r), "node-port-range", "host-ports", "readyz-port", "block-sockets"); !slices.Equal(got, want) {
 		t.Errorf("report:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// Before a block is recorded the inventory's blocks are checked, but not one
+// that is retired there or recorded, here retired. Without an inventory
+// there is a warning for each item that checks blocks, and no pass.
+func TestPreflightPlannedBlocks(t *testing.T) {
+	kc := fake.NewClientset(node("worker-a", nil), node("worker-b", nil), apiserver("kube-apiserver-a"))
+	inv, err := Load(labFile(t, func(_, b0 map[string]any) { b0["retired"] = true }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, err := inv.layout()
+	if err != nil {
+		t.Fatal(err)
+	}
+	retired := record("worker-a", "10.77.0.11")
+	retired.Spec.Blocks[0].Name, retired.Spec.Blocks[0].Retired = l.blocks[1].Name, true
+	want := map[string][]string{}
+	for i, b := range l.blocks {
+		if i > 1 {
+			want[b.Node] = append(want[b.Node], "media-"+b.Name)
+		}
+	}
+	const no = "no block checked: no record has one for the node, and no inventory names the node"
+	for name, check := range map[string]func(context.Context, kubernetes.Interface, Records, Exec, []byte, *Inventory) (Report, error){
+		"preflight": Preflight, "postinstall-check": PostinstallCheck} {
+		counters, ports := map[string][]string{}, map[string]int{}
+		ex := func(_ context.Context, n string, _ io.Reader, argv ...string) ([]byte, error) {
+			for i, a := range argv {
+				switch a {
+				case "-counters":
+					counters[n] = strings.Split(argv[i+1], ",")
+				case "-ports":
+					ports[n] = len(strings.Split(argv[i+1], ","))
+				}
+			}
+			return json.Marshal(goodHost)
+		}
+		if _, err := check(t.Context(), kc, fakeRecords{items: []v1alpha1.EndpointOwnership{retired}}, ex, nil, inv); err != nil {
+			t.Fatal(err)
+		}
+		for n, cs := range want {
+			if !slices.Equal(counters[n], cs) || ports[n] != 3*len(cs) {
+				t.Errorf("%s on %s: counters %q and %d ports, want %q and %d", name, n, counters[n], ports[n], cs, 3*len(cs))
+			}
+		}
+		r, err := check(t.Context(), kc, fakeRecords{}, ex, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		warned := []string{"warn host-ports worker-a: " + no, "warn block-sockets worker-a: " + no, "warn nft worker-a: " + no}
+		got := slices.DeleteFunc(only(lines(t, r), "host-ports", "block-sockets", "nft"), func(s string) bool { return !strings.Contains(s, "worker-a") })
+		if !slices.Equal(got, warned) {
+			t.Errorf("%s without blocks: %q, want %q", name, got, warned)
+		}
 	}
 }
 
