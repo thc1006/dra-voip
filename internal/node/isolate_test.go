@@ -225,6 +225,34 @@ func TestIsolateKillsShownHolder(t *testing.T) {
 	}
 }
 
+// A holder in a Pod that fails the caller check, or in more Pods than one,
+// is not a relay and gets no signal.
+func TestKillHoldersSparesOtherPod(t *testing.T) {
+	const pod = "8e2ad1f4-1c2b-4f5e-9a7b-3c4d5e6f7a8b"
+	for _, c := range []struct {
+		name  string
+		pods  []string
+		check error
+	}{
+		{"caller check fails", []string{pod}, errors.New("not the relay's container")},
+		{"two Pods", []string{pod, testPod}, nil},
+	} {
+		tn := newTestNode(t)
+		holder, inode := heldSocket(t)
+		tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: gateDump("10.77.0.11:25001", inode)}
+		setVar(t, &podUIDs, func(int) ([]string, error) { return c.pods, nil })
+		tn.Caller = func(int, int, string) (proc.Identity, error) { return proc.Identity{}, c.check }
+		gate := endpoint.Listener{Transport: "UDP", BindIP: netip.MustParseAddr("10.77.0.11"), Port: 25001}
+		if err := tn.killHolders(t.Context(), []endpoint.Block{{GateIngress: gate}}); err != nil {
+			t.Errorf("%s: %v", c.name, err)
+		}
+		err := waitKilled(holder)
+		if st, ok := holder.ProcessState.Sys().(syscall.WaitStatus); !ok || st.Signal() != syscall.SIGTERM {
+			t.Errorf("%s: holder ended with %v, want SIGTERM", c.name, err)
+		}
+	}
+}
+
 // Each holder that a scan shows is killed when the scan of another block
 // fails, or when one is incomplete.
 func TestKillHoldersPastFailedScan(t *testing.T) {
