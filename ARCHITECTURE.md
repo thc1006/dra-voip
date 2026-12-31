@@ -141,6 +141,10 @@ same name then shows its status and creates no second Pod
 database. Two locks, both built, keep a second `dra-voip-node` on the machine
 from running: an abstract unix socket `@dra-voip-node` in the host network namespace
 and a flock on `/var/lib/dra-voip/lock` ([`internal/state`](internal/state)).
+With the chart's `node.handover`, off by default, and
+`node.updateStrategy.maxSurge` above 0, an upgrade starts the new Pod beside the
+old one, which releases both locks for it
+([Upgrading and rolling back the chart](docs/operations.md#upgrading-and-rolling-back-the-chart)).
 
 Every value in `state.db` is stored with a crc32c over its bucket path, its key
 and its bytes, and `meta/schema` numbers the layout, now 3. A start verifies the
@@ -601,5 +605,4 @@ sets it but skips them. The commands of their formal runs are in
 - Returning a Quarantined block to service.
 - Keeping a call alive when its relay Pod is killed.
 - Tenants who act in bad faith, and root processes on the node.
-- Fencing at a shared public address, and a handover between two `dra-voip-node`
-  instances during an upgrade (G4).
+- Fencing at a shared public address (G4).
