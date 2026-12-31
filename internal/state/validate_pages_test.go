@@ -253,3 +253,31 @@ func TestVerifyEmptyBranch(t *testing.T) {
 		t.Errorf("empty root branch: %+v, want corrupt with %q", r, want)
 	}
 }
+
+// A tree page that is neither branch nor leaf, counts more elements than
+// it holds, or has a bucket too short for a root page is Corrupt.
+func TestVerifyTreePage(t *testing.T) {
+	e := binary.NativeEndian
+	path, b := created(t)
+	newer := 0
+	if e.Uint64(b[4096+64:]) > e.Uint64(b[64:]) {
+		newer = 4096
+	}
+	id := e.Uint64(b[newer+32:])
+	root := int(id) * 4096
+	for _, tc := range []struct {
+		name string
+		edit func(p []byte)
+		want string
+	}{
+		{"flags", func(p []byte) { e.PutUint16(p[8:], leafPage|branchPage) }, "flags 0x3"},
+		{"count", func(p []byte) { e.PutUint16(p[10:], 256) }, "256 elements"},
+		{"bucket", func(p []byte) { e.PutUint32(p[pageHeader+12:], 7) }, "bucket 0 has 7 bytes"},
+	} {
+		bad := bytes.Clone(b)
+		tc.edit(bad[root:])
+		if r := verifyBytes(t, path, bad); r.Verdict != Corrupt || !strings.Contains(r.Evidence, tc.want) {
+			t.Errorf("%s: %+v, want corrupt with %q", tc.name, r, tc.want)
+		}
+	}
+}
