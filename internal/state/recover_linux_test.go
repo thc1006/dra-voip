@@ -198,6 +198,38 @@ func TestRecoverSetsAside(t *testing.T) {
 	}
 }
 
+// A state.db changed or replaced after its marker is not the file marked:
+// it stays, and state.db.new is set aside.
+func TestRecoverMarkedFileChanged(t *testing.T) {
+	defer func() { readAt = (*os.File).ReadAt }()
+	for name, change := range map[string]func(path string, b []byte) error{
+		"a byte":   func(path string, b []byte) error { b[len(b)-1] ^= 1; return os.WriteFile(path, b, 0o600) },
+		"its size": func(path string, b []byte) error { return os.WriteFile(path, append(b, 0), 0o600) },
+		"its inode": func(path string, b []byte) error {
+			return errors.Join(os.WriteFile(path+".copy", b, 0o600), os.Rename(path+".copy", path))
+		},
+	} {
+		path, b := created(t)
+		if name == "its size" {
+			// Without a SHA-256 in the marker, only the size differs.
+			readAt = func(*os.File, []byte, int64) (int, error) { return 0, syscall.EIO }
+		}
+		dir, _ := stoppedBeforeExchange(t, path)
+		readAt = (*os.File).ReadAt
+		if err := change(path, b); err != nil {
+			t.Fatal(err)
+		}
+		want, _ := os.Stat(path)
+		done, r := Recover(t.Context(), dir, noMarker, testBootID, testNow.Add(1))
+		if r.Verdict != 0 || !strings.HasPrefix(done, "set state.db.new aside") {
+			t.Errorf("%s changed: Recover = %q, %+v; want state.db.new set aside", name, done, r)
+		}
+		if fi, err := os.Stat(path); err != nil || !os.SameFile(fi, want) {
+			t.Errorf("%s changed: state.db is another file: %v", name, err)
+		}
+	}
+}
+
 // A file this binary does not read, or one it cannot inspect, stops the
 // recovery before it changes anything.
 func TestRecoverRefuses(t *testing.T) {

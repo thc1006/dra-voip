@@ -103,10 +103,12 @@ func TestCommitMarker(t *testing.T) {
 	if txid, err := commitMarker(path, "0b6c1b0e-6a39-4f5e-9d6c-2f1e8a7b4c30"); txid != 0 || err != nil {
 		t.Errorf("marker of another boot: %d, %v", txid, err)
 	}
-	if err := os.WriteFile(path, []byte("v1 "+testBootID+" 1 9"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := commitMarker(path, testBootID); err == nil {
-		t.Error("read a marker with no line end")
+	for name, line := range map[string]string{"no line end": "v1 " + testBootID + " 1 9", "transaction 0": "v1 " + testBootID + " 1 0\n"} {
+		if err := os.WriteFile(path, []byte(line), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := commitMarker(path, testBootID); err == nil {
+			t.Errorf("read a marker with %s", name)
+		}
 	}
 }
