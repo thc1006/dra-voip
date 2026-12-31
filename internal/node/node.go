@@ -112,6 +112,8 @@ type Node struct {
 	unread atomic.Bool                                              // an Available block's is not read yet; entries sets it
 	noCRD  atomic.Bool                                              // the API server does not serve AddressPartitions
 
+	unlisted atomic.Pointer[[]string] // blocks the record did not list when RetireBlocks last read it
+
 	drains map[ids.EpochID]v1alpha1.Drain // as each RelayEpoch asked when last read
 	asks   map[ids.EpochID]evidenceAsk    // for Kamailio's cleaning evidence, by epoch
 	never  map[ids.EpochID]bool           // Cleaning epochs whose ended RelayEpoch is not registered

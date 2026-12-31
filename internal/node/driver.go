@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/netip"
+	"slices"
 	"sync"
 	"sync/atomic"
 
@@ -109,8 +110,9 @@ func (d *Driver) WatchHealthStatus(context.Context, chan<- kubeletplugin.DeviceH
 // as onHost says their localIP is on no interface and Prepare would
 // refuse them, and other, as another authority than this build's grants
 // them. An Available block that publishable refuses is left out too;
-// AddBlocks reports it. One whose AddressPartition is not read yet is frozen, and
-// unread says so. Every block of another machine's record is left out
+// AddBlocks reports it. One whose AddressPartition is not read yet is frozen,
+// and unread says so. One the record does not list is frozen too, as Prepare
+// refuses it. Every block of another machine's record is left out
 // (design L418). The baseline build publishes none: its blocks are not
 // granted through DRA.
 func (n *Node) entries(tx *ledgerTx, onHost func(netip.Addr) bool) (out, absent, other []publish.Entry, err error) {
@@ -123,12 +125,16 @@ func (n *Node) entries(tx *ledgerTx, onHost func(netip.Addr) bool) (out, absent,
 		return nil, nil, nil, err
 	}
 	unread := false
+	var unlisted []string
+	if last := n.unlisted.Load(); last != nil {
+		unlisted = *last
+	}
 	for _, b := range blocks {
 		blk, err := n.blockOf(tx.tx, b.Name)
 		if err != nil {
 			return nil, nil, nil, err
 		}
-		e := publish.Entry{Name: b.Name, Block: blk, State: b.State, Frozen: n.frozen.Load()}
+		e := publish.Entry{Name: b.Name, Block: blk, State: b.State, Frozen: n.frozen.Load() || slices.Contains(unlisted, b.Name)}
 		if blk.Authority != endpoint.BuildAuthority {
 			if b.State != "Retired" {
 				other = append(other, e)

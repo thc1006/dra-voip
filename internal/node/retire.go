@@ -40,7 +40,8 @@ import (
 // retires not clean, as does a Cooling one, and on any other row it waits.
 // On a row that isolates each block is marked Untrusted too, so that one
 // still held does not retire clean later. A block that the record does not
-// list gets a BlockNotInRecord Event.
+// list gets a BlockNotInRecord Event, and is published Frozen while it is
+// Available.
 func (n *Node) RetireBlocks(ctx context.Context) error {
 	eo, err := n.readRecord(ctx)
 	if err != nil {
@@ -86,6 +87,9 @@ func (n *Node) RetireBlocks(ctx context.Context) error {
 		}
 		return err
 	})
+	if err == nil {
+		n.unlisted.Store(&unlisted)
+	}
 	for _, name := range unlisted {
 		n.kubeEvents.Send(ctx, corev1.EventTypeWarning, "BlockNotInRecord", name, fmt.Sprintf(
 			"record %s does not list block %s, which this node has; see After a restore of the API server's data in docs/operations.md", n.Record, name))
