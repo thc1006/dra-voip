@@ -69,8 +69,10 @@ A step marked *Followed on kind* was followed as written on the demo's kind clus
 `kamailio`, on the kind cluster of the path case, with that source, at
 `ad222229ea3a0bc2ff4e3a2dc47e870657ed77196fbd887085e5d21fd949b384` for
 [Reopening Kamailio](#reopening-kamailio-after-its-executor-closed-it),
-[the access rules](#the-access-rules-of-the-relays) and the RelayDrain requests of
-[Maintenance](#maintenance-of-a-node-with-relays), and at
+[the access rules](#the-access-rules-of-the-relays), the RelayDrain requests of
+[Maintenance](#maintenance-of-a-node-with-relays),
+[Replacing blocks](#replacing-blocks-after-a-restart-of-kamailio) and step 3 of
+[Retiring a block](#retiring-a-block), and at
 `2c1546c47d7cd35328da66c749fcb1944235e09be6b60919dcf926a2b7617713` for
 [Clearing a claim](#clearing-a-claim-that-kubelet-never-unprepares);
 [#2954](https://github.com/thc1006/dra-voip/issues/2954) asks for a lab run of each
@@ -482,7 +484,7 @@ relay ended with neither a registration nor a mark.
    counters of the new blocks on the node, as `add-block` says: write the batch, and load it
    there with `nft -f counters.nft`. A counter that is there keeps its value. With
    `witness.source` kamailio, load [the access rules](#the-access-rules-of-the-relays) again
-   after them. *Not yet run from this guide.*
+   after them. *Followed on kind with `kamailio`.*
 
    ```
    kubectl get endpointownership <record> -o json | nftrules -node <node> >counters.nft
@@ -1342,7 +1344,9 @@ release shows it.
    a cordoned node. Once each of its blocks is Available or Retired, delete any RelayDrain
    request that names it and restart Kamailio. If the new Pod stays Pending, uncordon the
    node then. A `helm upgrade --wait` waits for that Pod, so uncordon from a second shell.
-   Step 6 still waits until Kamailio is open again. *Not yet run from this guide.*
+   Step 6 still waits until Kamailio is open again. *Followed on kind with `kamailio`, for
+   a node without Kamailio's Pod, with the executor's local record in place and with another
+   block of the node left Quarantined.*
 
 2. After a restart, once the ControlTerm's admission is `Open` with the new incarnation in
    the reason, print the incarnation, and with it as `<incarnation>` list the blocks that
@@ -1360,12 +1364,13 @@ release shows it.
    ```
 
 3. Drain and end these relays when it suits their calls. Each block then shows in the
-   quarantines list of [What to look at](#what-to-look-at). *Not yet run from this guide.*
+   quarantines list of [What to look at](#what-to-look-at). *Followed on kind with
+   `kamailio`, for relays without a call.*
 
 4. Retire each of these blocks, then add a new block in its place, as
    [Retiring a block](#retiring-a-block) says. Give the new block a `kamailioSetID` that no
-   block has had, on ports that no block has used or on another address. *Not yet run from
-   this guide.*
+   block has had, on ports that no block has used or on another address. *Followed on kind
+   with `kamailio`, with a block on other ports.*
 
 The executor's answer to dra-voip-node is in `status.kamailio.evidence` of the RelayEpoch:
 
