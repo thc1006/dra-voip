@@ -1601,7 +1601,7 @@ add new ones. `<chart>` is the chart's directory in the new release's source tre
    ControlTerm's `Unknown` in place until one of its steps writes another admission.
    Before a rollback to a release without `spec.recovery.uid`, remove `spec.recovery`
    from a ControlTerm that has it: the older voip-controller cannot raise the term of one
-   that keeps it. *Not yet run from this guide.*
+   that keeps it. *Followed on kind with `kamailio`.*
 
    ```
    kubectl get controlterm kamailio-0 -o json | jq 'del(.spec.recovery)' | kubectl replace -f -
@@ -1668,7 +1668,8 @@ upgrade. Any write of a block since the upgrade stops it too, as each writes the
 `untrusted`. The older dra-voip-node then exits with status 82, and its message names the
 unknown field. Upgrade again here too. Do not run
 `dra-voip-node state archive-unreadable`, the way out that the message names: the node
-would lose its record of its blocks and relays. *Not yet run from this guide.*
+would lose its record of its blocks and relays. *Followed on kind with `kamailio`, back
+to a release that does not know `journalSeq` and `recreated`.*
 
 After a rollback, the block of a relay that the newer dra-voip-node recorded as a candidate
 without a registration still goes to Quarantined once the relay ends. *Not yet run from
