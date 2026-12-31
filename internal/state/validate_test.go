@@ -219,7 +219,8 @@ func TestVerifyFile(t *testing.T) {
 }
 
 // A runtime error says something about the file only when bbolt raised
-// it; one in the verifier's own code is no verdict.
+// it; one in the verifier's own code is no verdict, nor is a fault reading
+// the file, also in bbolt.
 func TestVerifyPanicSource(t *testing.T) {
 	path, _ := created(t)
 	for _, tc := range []struct {
@@ -230,6 +231,9 @@ func TestVerifyPanicSource(t *testing.T) {
 		{"in bbolt", func(*bolt.Tx) error { return (*bolt.Bucket)(nil).Put(nil, nil) }, Corrupt},
 		{"in the verifier", func(*bolt.Tx) error { i := len(rootBuckets); return errors.New(rootBuckets[i]) }, Incomplete},
 		{"an assertion", func(*bolt.Tx) error { panic("page 3 already freed") }, Corrupt},
+		{"a fault in the file", func(tx *bolt.Tx) error {
+			return errors.Join(os.Truncate(path, 4096), tx.ForEach(func([]byte, *bolt.Bucket) error { return nil }))
+		}, Incomplete}, // last, as it cuts the file
 	} {
 		r := readFile(path, 0, func(tx *bolt.Tx, _ *Report, _ *[][]byte) error { return tc.check(tx) })
 		if r.Verdict != tc.want {
