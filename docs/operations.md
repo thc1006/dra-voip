@@ -63,7 +63,9 @@ Each step marked
 *Not yet run from this guide* changes a cluster and has not been followed from this text.
 A step marked *Followed on kind* was followed as written on the demo's kind cluster, with
 `witness.source` none, at
-`fa69ebf54fe14f726bd02b348e08e8a832831089d53d88aa75c9242328175b30`, or, where it says
+`fa69ebf54fe14f726bd02b348e08e8a832831089d53d88aa75c9242328175b30`, but
+[Upgrading from voip-relays](#upgrading-from-voip-relays) at
+`ad222229ea3a0bc2ff4e3a2dc47e870657ed77196fbd887085e5d21fd949b384`, or, where it says
 `kamailio`, on the kind cluster of the path case, with that source, at
 `ad222229ea3a0bc2ff4e3a2dc47e870657ed77196fbd887085e5d21fd949b384` for
 [Reopening Kamailio](#reopening-kamailio-after-its-executor-closed-it),
@@ -1721,7 +1723,7 @@ each managed namespace; later ones take them from `Relay` objects only. Helm doe
 upgrade the chart's CRDs, so the upgrade starts with them.
 
 1. Apply the CRDs from the new chart's source tree, then upgrade the chart.
-   *Not yet run from this guide.*
+   *Followed on kind.*
 
    ```
    make apply-crds
@@ -1729,7 +1731,7 @@ upgrade the chart's CRDs, so the upgrade starts with them.
 
 2. The relays that `voip-relays` listed keep their Pods. Create a `Relay` of the same name
    and nodes for each, so that each shows its status; the ledger holds the name, so no
-   second Pod is made. `nodeNames` takes Node names. *Not yet run from this guide.*
+   second Pod is made. `nodeNames` takes Node names. *Followed on kind.*
 
    ```
    kubectl get configmap voip-relays -n <namespace> -o json |
