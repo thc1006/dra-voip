@@ -20,7 +20,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -32,28 +34,38 @@ import (
 	"github.com/thc1006/dra-voip/test/media/wav"
 )
 
-// spoken is the 8 s of its play file that UA ua-NAME sends.
-func spoken(name string) []int16 {
-	return playfile.Reference(playfile.Build(playfile.Spec{UA: "ua-" + name, Freq: tone.Frequencies[strings.Index("abcd", name)],
-		Amplitude: g0a.ToneAmplitude, Seconds: 8}))
-}
+// playFiles are the 8 s that each UA sends of its play file, by the UA's letter.
+var playFiles = sync.OnceValue(func() map[string][]int16 {
+	files := map[string][]int16{}
+	for i, name := range []string{"a", "b", "c", "d"} {
+		files[name] = playfile.Reference(playfile.Build(playfile.Spec{UA: "ua-" + name, Freq: tone.Frequencies[i],
+			Amplitude: g0a.ToneAmplitude, Seconds: 8}))
+	}
+	return files
+})
+
+// spoken is a copy of what UA ua-NAME sends.
+func spoken(name string) []int16 { return slices.Clone(playFiles()[name]) }
 
 // sum stands for the SHA-256 of packet i.
 func sum(i int) string { return fmt.Sprintf("%064d", i) }
 
-// packets are the lines of n packets of 20 ms, as in rtp-out.tsv and
+// packetLines are the lines of 400 packets of 20 ms, as in rtp-out.tsv and
 // rtp-in.tsv, with a hold of 20 s after the first 100.
-func packets(n int) string {
-	var b strings.Builder
-	for i := range n {
+var packetLines = sync.OnceValue(func() []string {
+	var lines []string
+	for i := range 400 {
 		sec := 11 + 0.02*float64(i)
 		if i >= 100 {
 			sec += 20
 		}
-		fmt.Fprintf(&b, "%s\t10.77.0.21:4000\t10.77.0.11:20000\t7\t%d\t%d\t0\tfalse\t%s\n", at(sec).Format(time.RFC3339Nano), i, 160*i, sum(i))
+		lines = append(lines, fmt.Sprintf("%s\t10.77.0.21:4000\t10.77.0.11:20000\t7\t%d\t%d\t0\tfalse\t%s\n", at(sec).Format(time.RFC3339Nano), i, 160*i, sum(i)))
 	}
-	return b.String()
-}
+	return lines
+})
+
+// packets are the first n of packetLines.
+func packets(n int) string { return strings.Join(packetLines()[:n], "") }
 
 // callUAs are the letters of each call's caller and callee.
 var callUAs = map[string]string{"a": "ab", "b": "cd", "c": "ab"}
