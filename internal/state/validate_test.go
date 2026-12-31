@@ -61,6 +61,12 @@ func testChild(args []string) int {
 	case "wrong status":
 		fmt.Println(`{"verdict":0}`)
 		return 0
+	case "no verdict":
+		fmt.Println("killed")
+		return Verdict(0).ExitCode()
+	case "unknown verdict":
+		fmt.Printf("{\"verdict\":%d}\n", Foreign+1)
+		return (Foreign + 1).ExitCode()
 	}
 	return Command(args, os.Stdout, os.Stderr)
 }
@@ -162,6 +168,8 @@ func TestVerifyIncomplete(t *testing.T) {
 		{"hang", "deadline exceeded", 200 * time.Millisecond},
 		{"two lines", "more than one line", time.Minute},
 		{"wrong status", "exit status 0", time.Minute},
+		{"no verdict", `no verdict in "killed`, time.Minute},
+		{"unknown verdict", "no verdict in", time.Minute},
 	} {
 		t.Run(tc.child, func(t *testing.T) {
 			path, b := created(t)
