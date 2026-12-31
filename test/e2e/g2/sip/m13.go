@@ -496,7 +496,12 @@ func (r Run) reinvited(kase string, length time.Duration, codes []int, codecs []
 			ngVoids = append(ngVoids, r.unread("journals/"+c.Relay.Name+".journal")...)
 		}
 		ng = append(ng, del...)
-		if ok {
+		// The capture ends at the first stop of a UA.
+		cut := func(u UA) bool { return !u.Stopped.IsZero() && u.Stopped.Before(bye.At.Add(time.Second)) }
+		switch {
+		case ok && (cut(r.A) || cut(r.B)):
+			ngVoids = append(ngVoids, lacks...)
+		case ok:
 			missing = append(missing, lacks...)
 		}
 	}
