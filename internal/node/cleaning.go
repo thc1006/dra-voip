@@ -88,7 +88,7 @@ func (n *Node) WatchEpochs(ctx context.Context) error {
 func (n *Node) relayEnded(ctx context.Context, epoch ids.EpochID) error {
 	var e state.Epoch
 	var b state.BlockRecord
-	var forced bool
+	var reasons []string // of the quarantines of the block, stored or not
 	unstored := ""
 	err := n.Ledger.update(ctx, func(tx *ledgerTx) (err error) {
 		if e, _, err = tx.tx.Epoch(n.Record, epoch); err != nil {
@@ -102,8 +102,9 @@ func (n *Node) relayEnded(ctx context.Context, epoch ids.EpochID) error {
 		unstored = n.unstored[e.Block]
 		n.mu.Unlock()
 		if b.State == "Quarantined" {
-			forced, err = n.forced(tx, epoch)
+			reasons, err = n.quarantineReasons(tx, epoch)
 		}
+		reasons = append(reasons, unstored)
 		return err
 	})
 	if err != nil {
@@ -114,8 +115,8 @@ func (n *Node) relayEnded(ctx context.Context, epoch ids.EpochID) error {
 	n.mu.Unlock()
 	// A report written before the end makes it planned, whatever the exit
 	// code (design L287), unless another report or the journal contradicted it.
-	// After a restart only the kept reason tells of the other report.
-	contradicted := (conflict.Seq != 0 || unstored == "DrainReportConflict") && e.DrainConflict.Seq == 0
+	// After a restart only a quarantine tells of the other report.
+	contradicted := (conflict.Seq != 0 || slices.Contains(reasons, "DrainReportConflict")) && e.DrainConflict.Seq == 0
 	planned := e.DrainReport.Seq != 0 && e.DrainConflict.Seq == 0 && !contradicted
 	if planned {
 		if err := n.checkSeal(epoch, e); err != nil {
@@ -131,7 +132,7 @@ func (n *Node) relayEnded(ctx context.Context, epoch ids.EpochID) error {
 	}
 	end := "UnplannedEnd"
 	switch {
-	case forced || unstored == "ForcedStop":
+	case slices.Contains(reasons, "ForcedStop"):
 		end = "ForcedStop"
 	case planned:
 		end = "PlannedEnd"

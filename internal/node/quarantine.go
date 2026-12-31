@@ -186,22 +186,23 @@ func (n *Node) forceStop(ctx context.Context, epoch ids.EpochID, d v1alpha1.Drai
 	return n.quarantine(ctx, e.Block, b.State, "ForcedStop")
 }
 
-// forced reports whether a forced drain quarantined the block of epoch.
-func (n *Node) forced(tx *ledgerTx, epoch ids.EpochID) (bool, error) {
+// quarantineReasons returns the reasons stored of epoch's quarantines.
+func (n *Node) quarantineReasons(tx *ledgerTx, epoch ids.EpochID) ([]string, error) {
 	events, err := tx.tx.Events(n.Record)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
+	var reasons []string
 	for _, id := range events {
 		e, _, err := tx.tx.Event(n.Record, id)
 		if err != nil {
-			return false, err
+			return nil, err
 		}
-		if e.Epoch == epoch && e.Reason == "ForcedStop" {
-			return true, nil
+		if e.Epoch == epoch {
+			reasons = append(reasons, e.Reason)
 		}
 	}
-	return false, nil
+	return reasons, nil
 }
 
 // addQuarantine records quarantine event e, observed now, in tx and

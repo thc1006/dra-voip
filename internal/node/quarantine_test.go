@@ -539,13 +539,19 @@ func TestRelayEndStoresQuarantine(t *testing.T) {
 }
 
 // A block Quarantined before keeps its reason and its epoch's end when a
-// forced stop is not stored.
+// forced stop is not stored, or is of another epoch.
 func TestRelayEndKeepsStoredQuarantine(t *testing.T) {
 	tn, relay := startedRelay(t)
 	if err := tn.quarantine(t.Context(), testBlock, "Starting", "WitnessMismatch"); err != nil {
 		t.Fatal(err)
 	}
 	epoch := tn.block(t).Epoch
+	err := tn.Ledger.update(t.Context(), func(tx *ledgerTx) error {
+		return tx.tx.AddEvent(testRecord, ids.EventID{1}, state.Event{Block: testBlock, Reason: "ForcedStop", BlockState: "Serving", Epoch: ids.EpochID{9}, ObservedAt: 1})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	tn.Ledger.frozen = time.Now().Add(time.Hour)
 	if err := tn.quarantine(t.Context(), testBlock, "Starting", "ForcedStop"); !errors.Is(err, reconcile.ErrRetry) {
 		t.Fatalf("second quarantine: %v, want ErrRetry", err)
@@ -628,8 +634,16 @@ func TestOldRelayEndLeavesReason(t *testing.T) {
 }
 
 // A second drain report that was not stored before a restart still makes
-// the relay's end a conflict, which also drops it from the note.
+// the relay's end a conflict, which also drops it from the note. So does an
+// isolation before the restart.
 func TestDrainConflictNotedAcrossRestart(t *testing.T) {
+	for _, isolation := range []bool{false, true} {
+		t.Run(fmt.Sprintf("isolation=%t", isolation), func(t *testing.T) { conflictAcrossRestart(t, isolation) })
+	}
+}
+
+// conflictAcrossRestart is a case of TestDrainConflictNotedAcrossRestart.
+func conflictAcrossRestart(t *testing.T, isolation bool) {
 	tn, relay, epoch, report := drainReported(t)
 	tn.Ledger.Mirror = t.TempDir()
 	tn.Ledger.frozen = time.Now().Add(time.Hour)
@@ -639,6 +653,15 @@ func TestDrainConflictNotedAcrossRestart(t *testing.T) {
 	}
 	checkKilled(t, relay)
 	tn.Ledger.frozen = time.Time{}
+	if isolation {
+		blocks, err := allBlocks(&tn.api.eo)
+		if err == nil {
+			err = tn.isolate(t.Context(), &tn.api.eo, blocks, 10)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 	note := filepath.Join(tn.Ledger.Mirror, filepath.Base(state.UnstoredPath))
 	var err error
 	if tn.unstored, err = state.Unstored(note, tn.BootID); err != nil {
