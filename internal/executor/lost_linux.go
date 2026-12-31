@@ -263,7 +263,10 @@ func (e *Executor) markLost(ctx context.Context, r Record) (Record, error) {
 // restores the calls.
 func (e *Executor) counted(ctx context.Context) ([]string, error) {
 	evo, err := e.dump(ctx, "evo")
-	calls, _, werr := e.walk(ctx)
+	calls, bad, werr := e.walk(ctx)
+	if werr == nil {
+		e.warnNoRelay(ctx, bad)
+	}
 	var relays []string
 	add := func(t tuple) {
 		relays = append(relays, relayOf(v1alpha1.SetAuthoritySpec{ClaimUID: t.claim, Epoch: t.epoch}))
@@ -277,6 +280,18 @@ func (e *Executor) counted(ctx context.Context) ([]string, error) {
 		add(t)
 	}
 	return relays, errors.Join(err, werr)
+}
+
+// warnNoRelay records a Warning Event if the number n of live calls that name
+// no relay changed. One that fails is tried again at the next read.
+func (e *Executor) warnNoRelay(ctx context.Context, n int64) {
+	if n == e.noRelay {
+		return
+	}
+	if n > 0 && e.kube.Warn(ctx, "CallWithoutRelay", fmt.Sprintf("%d live calls name no relay in their dialog variable dra", n)) != nil {
+		return
+	}
+	e.noRelay = n
 }
 
 // compact sorts relays and removes the duplicates.

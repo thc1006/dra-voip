@@ -617,6 +617,44 @@ func TestMarkLostNoCounters(t *testing.T) {
 	}
 }
 
+// While the record is lost, a Warning Event says how many live calls name no
+// relay, again each time the number changes. One that fails is tried again.
+func TestMarkLostNoRelay(t *testing.T) {
+	e, ctl, api := applier(t)
+	lose(t, e)
+	one := []binrpc.Value{dialog(4), dialog(5)}
+	two := append(one, dialog(4))
+	said := 0
+	for i, c := range []struct {
+		calls         []binrpc.Value
+		fail, listErr error
+		want          int
+	}{
+		{one, errors.New("events is forbidden"), nil, 1},
+		{one, nil, nil, 1},
+		{one, nil, nil, 0},
+		{two, nil, nil, 1},
+		{nil, nil, nil, 0},
+		{two, nil, nil, 1},
+		{nil, nil, errors.New("ctl: i/o timeout"), 0},
+		{two, nil, nil, 0},
+	} {
+		ctl.reply["dlg.list"], ctl.fail["dlg.list"], api.warnErr = c.calls, c.listErr, c.fail
+		if _, err := e.counted(t.Context()); !errors.Is(err, c.listErr) {
+			t.Fatal(err)
+		}
+		if got := len(api.warnings) - said; got != c.want {
+			t.Errorf("read %d: %d Warning Events, want %d: %q", i+1, got, c.want, api.messages)
+		}
+		said = len(api.warnings)
+	}
+	e = reopen(t, e, ctl)
+	_ = e.reconcile(t.Context())
+	if got := api.warnings[said:]; !slices.Equal(got, []string{"CallWithoutRelay", "RecordLost"}) {
+		t.Errorf("warnings %q, want CallWithoutRelay and RecordLost", got)
+	}
+}
+
 // A restart of Kamailio after the first of the two reads of a loss clears the
 // evidence counters, which are read by then.
 func TestMarkLostRestartBetween(t *testing.T) {
