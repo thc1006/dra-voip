@@ -3028,7 +3028,7 @@ func TestFirstPublicationWaits(t *testing.T) {
 // A round that waits for the first publication of the Node's earlier UID
 // leaves the one for the new UID to the next round, outside the local lock.
 func TestFirstPublicationOfEarlierUID(t *testing.T) {
-	t.Parallel()
+	serial(t) // commitOnPublish waits 100 ms for the local lock all tests share
 	tn := newTestNode(t)
 	earlier, plugin := &waitingPlugin{synced: make(chan struct{})}, &commitOnPublish{t: t, tn: tn}
 	pb := &publication{p: publish.NewPublisher(t.Context(), tn.NodeName, tn.Events, func(_ context.Context, uid types.UID) (publish.Plugin, error) {
