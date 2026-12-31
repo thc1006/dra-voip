@@ -523,6 +523,19 @@ func TestCleaningWaitsForScans(t *testing.T) {
 	}
 }
 
+// A block that leaves Cleaning for Quarantined after its scans stays there.
+func TestCleaningQuarantinedMeanwhile(t *testing.T) {
+	tn := newTestNode(t)
+	tn.unprepared(t)
+	tn.Media = func(context.Context, string) (MediaCount, error) {
+		tn.setBlock(t, "Quarantined", false)
+		return MediaCount{Packets: 5, Handle: 9, Table: 3}, nil
+	}
+	if err := tn.Clean(t.Context()); err != nil || tn.block(t).State != "Quarantined" {
+		t.Errorf("Clean: %v, block %s, want Quarantined", err, tn.block(t).State)
+	}
+}
+
 // A block whose relay has not ended stays in Cleaning.
 func TestCleaningNeedsEpochRetired(t *testing.T) {
 	tn := newTestNode(t)
@@ -933,6 +946,19 @@ func TestCoolingAfterLostCAS(t *testing.T) {
 		t.Errorf("next round: %v, block %s, want Available", err, tn.block(t).State)
 	}
 	tn.noIntent(t, "after the next round")
+}
+
+// A relaxation to Available that no CAS confirmed does not end Cooling.
+func TestCoolingIntentNotConfirmed(t *testing.T) {
+	tn := newTestNode(t)
+	tn.cooling(t, 5)
+	in := reconcile.Intent{TxnID: ids.TxnID{7}, Kind: reconcile.CoolingToAvailable, TargetGen: 9, Body: reconcile.Body{Block: testBlock, ToState: "Available"}}
+	if err := tn.Ledger.Update(func(tx reconcile.Tx) error { return tx.WriteIntent(in) }); err != nil {
+		t.Fatal(err)
+	}
+	if err := tn.FinishCooling(t.Context()); err != nil || tn.block(t).State != "Cooling" {
+		t.Errorf("FinishCooling: %v, block %s, want Cooling", err, tn.block(t).State)
+	}
 }
 
 // After a relay the block goes through Cleaning and Cooling back to
