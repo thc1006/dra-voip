@@ -20,12 +20,16 @@ package node
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
 
+	"k8s.io/client-go/kubernetes/fake"
+
 	"github.com/thc1006/dra-voip/internal/authority"
 	"github.com/thc1006/dra-voip/internal/fault"
+	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/internal/ids"
 	"github.com/thc1006/dra-voip/internal/proc"
 	"github.com/thc1006/dra-voip/internal/sockdiag"
@@ -155,5 +159,32 @@ func TestConfirmRechecksRevocation(t *testing.T) {
 	}
 	if b := tn.block(t); b.State != "Starting" || b.ClaimUID != testUID {
 		t.Errorf("block %s held by %q, want Starting held by the claim", b.State, b.ClaimUID)
+	}
+}
+
+// A clear of a grant whose files are written, but which was not committed,
+// is answered Cleared only once its files are gone.
+func TestClearOpenGrantAgain(t *testing.T) {
+	tn := newTestNode(t)
+	fail := faultsIn(t)
+	fail(fault.PrepareBeforeCommit, 1)
+	if _, err := tn.prepare(t); err == nil {
+		t.Fatal("Prepare passed a failed commit")
+	}
+	tn.writeCheckpoint(t)
+	name := tn.hrs.ask("worker-a", testUID)
+	fail(fault.UnprepareAfterRevoke, 2)
+	for i := range 2 {
+		if err := tn.AnswerHolderReleases(t.Context(), fake.NewClientset()); err == nil {
+			t.Errorf("round %d: no error from the clear that stopped after the revocation", i)
+		}
+	}
+	if err := tn.AnswerHolderReleases(t.Context(), fake.NewClientset()); err != nil || tn.hrs.status(name).Result != "Cleared" {
+		t.Errorf("next round: %v, status %+v, want Cleared", err, tn.hrs.status(name))
+	}
+	for _, path := range []string{filepath.Join(tn.CDI, files.CDIFileName(testUID)), filepath.Join(tn.Claims, testUID)} {
+		if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%s after Cleared: %v, want it gone", path, err)
+		}
 	}
 }

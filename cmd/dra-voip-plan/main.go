@@ -143,10 +143,11 @@ write.
 clear-holder creates a HolderRelease that asks the dra-voip-node of NODE to
 clear the claim UID holding the block DEVICE, for when kubelet will never
 unprepare it, as after kubelet lost its checkpoint. The node clears it only
-when the block is Prepared, Cleaning or Cooling, neither the API nor kubelet's
-checkpoint has the claim, and no socket holds the block's ports; otherwise it
-refuses with the reason. Run again, it prints the result the node wrote;
-delete a refused HolderRelease to ask again.
+when the block is Prepared, Cleaning or Cooling, or when the claim's grant of
+it has no known outcome yet. In both cases neither the API nor kubelet's
+checkpoint may have the claim, and no socket may hold the block's ports;
+otherwise the node refuses with the reason. Run again, it prints the result
+the node wrote; delete a refused HolderRelease to ask again.
 
 drain creates a RelayDrain that asks voip-controller to drain the relay Pod
 NAME, or every relay on NODE, also those that start there later, with you as

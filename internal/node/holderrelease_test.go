@@ -30,6 +30,7 @@ import (
 	"testing"
 	"time"
 
+	resourceapi "k8s.io/api/resource/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes"
@@ -37,6 +38,7 @@ import (
 	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/thc1006/dra-voip/internal/kube"
+	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/sockdiag"
 	"github.com/thc1006/dra-voip/internal/state"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
@@ -431,6 +433,79 @@ func TestAnswerHolderReleaseClearedBefore(t *testing.T) {
 	}
 	if got, want := tn.hrs.status(name), "is Quarantined"; got.Result != "Refused" || !strings.Contains(got.Reason, want) {
 		t.Errorf("revoked, still holding: status %+v, want Refused with %q", got, want)
+	}
+}
+
+// A claim whose grant has no known outcome and that kubelet neither
+// prepares nor unprepares again is cleared as a holder is: the grant is
+// abandoned, whether or not its CAS took effect, and another block can be
+// granted. A status write that failed is answered Cleared later.
+func TestAnswerHolderReleaseOpenGrant(t *testing.T) {
+	for _, took := range []bool{false, true} {
+		tn, other := startTwo(t)
+		if took {
+			tn.api.lostCAS = 1
+		} else {
+			tn.api.casErrs = 1
+		}
+		if _, err := tn.prepare(t); !errors.Is(err, reconcile.ErrUnknown) {
+			t.Fatalf("took %t: Prepare: %v, want an unknown outcome", took, err)
+		}
+		tn.writeCheckpoint(t)
+		name := tn.hrs.ask("worker-a", testUID)
+		tn.hrs.statusErr = errors.New("conflict")
+		if err := tn.AnswerHolderReleases(t.Context(), fake.NewClientset()); err == nil {
+			t.Errorf("took %t: no error from the failed status write", took)
+		}
+		tn.hrs.statusErr = nil
+		if err := tn.AnswerHolderReleases(t.Context(), fake.NewClientset()); err != nil {
+			t.Fatal(err)
+		}
+		if got := tn.hrs.status(name); got != (v1alpha1.HolderReleaseStatus{Result: "Cleared"}) {
+			t.Errorf("took %t: status %+v, want Cleared", took, got)
+		}
+		if err := tn.Reconcile.SyncTightenings(t.Context()); err != nil {
+			t.Errorf("took %t: SyncTightenings: %v", took, err)
+		}
+		c := testClaim(otherUID)
+		c.Status.Allocation.Devices.Results[0].Device = other
+		res, err := tn.PrepareResourceClaims(t.Context(), []*resourceapi.ResourceClaim{c})
+		if err := errors.Join(err, res[c.UID].Err); err != nil {
+			t.Errorf("took %t: Prepare of another claim on the other block: %v", took, err)
+		}
+		if b := tn.block(t); b.State != "Available" || b.ClaimUID != "" {
+			t.Errorf("took %t: block %+v, want Available with no holder", took, b)
+		}
+	}
+}
+
+// A claim with an open grant is refused for another block, and so is one
+// whose grant a quarantine of the block abandoned.
+func TestAnswerHolderReleaseOpenGrantRefused(t *testing.T) {
+	for _, abandoned := range []bool{false, true} {
+		tn, other := startTwo(t)
+		tn.api.casErrs = 1
+		if _, err := tn.prepare(t); !errors.Is(err, reconcile.ErrUnknown) {
+			t.Fatalf("Prepare: %v, want an unknown outcome", err)
+		}
+		tn.writeCheckpoint(t)
+		name, open := tn.hrs.ask("worker-a", testUID), 0
+		if abandoned {
+			if err := tn.quarantine(t.Context(), testBlock, "Available", "CoolingInbound"); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			tn.hrs.objs[name].Spec.Block, open = other, 1
+		}
+		if err := tn.AnswerHolderReleases(t.Context(), fake.NewClientset()); err != nil {
+			t.Fatal(err)
+		}
+		if got, want := tn.hrs.status(name), "does not hold block"; got.Result != "Refused" || !strings.Contains(got.Reason, want) {
+			t.Errorf("abandoned %t: status %+v, want Refused with %q", abandoned, got, want)
+		}
+		if _, revoked := tn.revocation(t, testUID); revoked || len(tn.openIntents(t)) != open {
+			t.Errorf("abandoned %t: revoked %t, open intents %+v; want no revocation and %d open", abandoned, revoked, tn.openIntents(t), open)
+		}
 	}
 }
 
