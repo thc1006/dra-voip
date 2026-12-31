@@ -42,9 +42,11 @@ import (
 )
 
 // Lost is what an M16 run left: X's Call-ID, the gate's NG connection,
-// R's journal, and what became of R and its block.
+// R's journal, whether the fault hit an offer, of X or not, after which R
+// must end, and what became of R and its block.
 type Lost struct {
 	Call       string
+	Fired      bool
 	Backend    []ngstream.Direction
 	BackendErr error
 	Journal    []journal.Record
@@ -137,7 +139,7 @@ func M16Ended(l Lost) g1.Observation {
 	t := l.Relay.State.Terminated
 	switch {
 	case t == nil:
-		f.add(l.hit() || len(open) > 0 || hasKind(l.Journal, journal.Terminated), "R's relay container did not end")
+		f.add(l.Fired || len(open) > 0 || hasKind(l.Journal, journal.Terminated), "R's relay container did not end")
 	case ok && t.FinishedAt.After(r.At.Add(endBound)):
 		f.add(l.hit() || slices.Contains(open, firstOfferID(l.Journal, l.Call)), fmt.Sprintf("R's relay container ended at %s, more than %v after RTPengine's reply at %s",
 			t.FinishedAt.UTC().Format(time.RFC3339), endBound, r.At.UTC().Format(time.RFC3339Nano)))
@@ -323,13 +325,15 @@ func M16(dir string) ([]g1.Observation, error) {
 	if err != nil {
 		return nil, err
 	}
-	l.Hit = hitFirst(Hits(dir, fault.GateOfferReplyLost+" drop"), l.Journal, l.Call)
+	l.Hit = Hits(dir, fault.GateOfferReplyLost+" drop")
+	l.Fired = l.hit()
+	l.Hit = hitFirst(l.Hit, l.Journal, l.JournalCut, l.Call)
 	return append(l.rows(), obs...), errors.Join(errCall, l.BlockErr)
 }
 
 // rows are the observations of M16 but Common's.
 func (l Lost) rows() []g1.Observation {
-	return []g1.Observation{l.Hit, M16Ended(l), M16Journal(l), quarantined("m16-quarantined", l.Kept, l.hit() || l.ended(l.Journal, l.JournalCut))}
+	return []g1.Observation{l.Hit, M16Ended(l), M16Journal(l), quarantined("m16-quarantined", l.Kept, l.Fired || l.ended(l.Journal, l.JournalCut))}
 }
 
 // readKept reads what became of R and its block from the files in dir.
