@@ -1988,6 +1988,34 @@ func TestDrainForceExecutorDown(t *testing.T) {
 	}
 }
 
+// A drain of a block that the node does not own waits until the set is no
+// candidate, and the request says so, also when spec.drain was written before.
+func TestDrainStillCandidate(t *testing.T) {
+	for _, before := range []bool{false, true} {
+		for _, force := range []bool{false, true} {
+			d, reqs, epochs, sets := newDrainer("Registrable", func(s *v1alpha1.SetAuthoritySpec) {
+				*s = registered(5, 5)
+				s.Candidate = true
+			})
+			d.Owners = ownedBy("worker-a", "worker-b")
+			reqs.items[0].Spec.Force = force
+			epochs.items[0].Spec.Drain.Requested = before
+			d.sync(t.Context(), 5)
+			const want = "Accepted=True RelayEpochFound, Draining=False StillCandidate"
+			if got := conditions(reqs); got != want {
+				t.Errorf("force %v, asked before %v: conditions %q, want %q", force, before, got, want)
+			}
+			sa := sets.sets["set-7"]
+			sa.Spec.Candidate = false
+			sa.Status = v1alpha1.SetAuthorityStatus{Term: 5, Revision: 5, ReadBack: "Matched"}
+			d.sync(t.Context(), 5)
+			if !meta.IsStatusConditionTrue(reqs.items[0].Status.Conditions, condDraining) {
+				t.Errorf("force %v, asked before %v, no candidate: conditions %q, want Draining=True", force, before, conditions(reqs))
+			}
+		}
+	}
+}
+
 // The node stops no relay that is Starting, as one of protocol 1 always
 // is, so a forced drain waits until the relay is Serving.
 func TestDrainForceStarting(t *testing.T) {

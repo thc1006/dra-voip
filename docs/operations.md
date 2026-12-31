@@ -843,6 +843,8 @@ is refused with the reason `TargetGone`. While the relay has no RelayEpoch yet, 
 request stays refused: delete it with `kubectl delete relaydrain <request>` before you ask
 again. To drain a relay whose Pod is gone, ask to drain its node, which drains every relay on
 it. An accepted request goes on after its Pod is gone, once the node is recorded.
+While `Draining` is `False` with the reason `StillCandidate`, the node does not own the
+relay's block, and the drain begins once the relay's set is no candidate.
 The relay drained only when `Completed` is `True`. If `Completed` is `Unknown` with the reason
 `RelayNodeUnknown`, the Pod went before its node was recorded: check the calls on the node it
 ran on, then ask to drain that node, which drains every relay on it.
