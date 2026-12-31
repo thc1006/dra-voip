@@ -25,6 +25,7 @@ import (
 )
 
 func TestM19Held(t *testing.T) {
+	t.Parallel()
 	good, queries, relay := m19Run(t)
 	at, _, _ := established(good.onBridge(queries[0].CallID))
 	hangup := at.Add(m13Length)

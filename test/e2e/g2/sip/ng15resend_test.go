@@ -59,6 +59,7 @@ func ng15ResendRun(t *testing.T) (Run, []Query, RelayLog, []ngstream.Direction) 
 }
 
 func TestNG15Resend(t *testing.T) {
+	t.Parallel()
 	good, queries, relay, backend := ng15ResendRun(t)
 	fromTool := func(u capture.UDP) bool { return u.Src.Port() == 40000 }
 	toTool := func(u capture.UDP) bool { return u.Dst.Port() == 40000 }

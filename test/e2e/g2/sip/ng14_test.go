@@ -89,6 +89,7 @@ func ng14Run(t *testing.T) (Run, call) {
 }
 
 func TestNG14SIP(t *testing.T) {
+	t.Parallel()
 	good, _ := ng14Run(t)
 	is := func(status int, method string, cseq uint32) func(SIPLine) bool {
 		return func(l SIPLine) bool { return l.Status == status && l.Method == method && l.CSeq == cseq }

@@ -26,6 +26,7 @@ import (
 // The restart's call lasts m09RestartLength, not m13Length, for a stop by the
 // driver, for the capture and for ua-b's own clock.
 func TestM09RestartLength(t *testing.T) {
+	t.Parallel()
 	const at = time.Minute
 	for _, tc := range []struct {
 		name string
