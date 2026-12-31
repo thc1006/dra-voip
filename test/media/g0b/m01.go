@@ -389,10 +389,10 @@ func captureTail(g2 bool) time.Duration {
 	return lab.CaptureTail
 }
 
-// finish stops what the run started, in reverse, takes the lab after the
-// run and End, stops the monitors, tears the workload down, judges and
-// writes gates.json and verdict.json. Teardown has a context of its own,
-// so a canceled run is torn down too.
+// finish stops what the run started, takes the lab after the run and End,
+// stops the monitors, tears the workload down, judges and writes gates.json
+// and verdict.json. Teardown has a context of its own, so a canceled run is
+// torn down too.
 func (r *run) finish(ctx context.Context) error {
 	// On the G2 path the stop's reading says which worker's clock the run read.
 	r.rc.Sets.Clock = r.rc.Sets.settled(r.s.Readings)
@@ -407,17 +407,18 @@ func (r *run) finish(ctx context.Context) error {
 			r.exec("probes", err)
 		}
 	}
-	if r.caps != nil {
-		if !s.CallEnd.IsZero() {
-			_ = r.d.Sleep(tctx, captureTail(r.d.G2))
-		}
-		if _, err := r.caps.Stop(tctx); err != nil {
-			r.exec("capture", err)
-		}
+	if r.caps != nil && !s.CallEnd.IsZero() {
+		_ = r.d.Sleep(tctx, captureTail(r.d.G2))
 	}
+	// Before the captures, which must have all that netem counted.
 	if r.netem != nil {
 		if err := r.netem.Stop(tctx); err != nil {
 			r.exec("netem", err)
+		}
+	}
+	if r.caps != nil {
+		if _, err := r.caps.Stop(tctx); err != nil {
+			r.exec("capture", err)
 		}
 	}
 	if s.Measured {

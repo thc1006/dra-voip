@@ -181,13 +181,14 @@ func receiverTaps(t topology.Topology, c g0a.Call, uas []string, anySrc bool) ([
 const tcQdiscFile = "lab/netem/tc-qdisc.json"
 
 // tcRead is a read of a tap's qdiscs and filters, as tc prints them, at
-// a stage of the run.
+// a stage of the run. At is the time just before the read after the run.
 type tcRead struct {
-	Stage  string `json:"stage"`
-	Tap    string `json:"tap"`
-	Qdisc  string `json:"qdisc"`
-	Filter string `json:"filter"`
-	Error  string `json:"error,omitempty"`
+	Stage  string    `json:"stage"`
+	Tap    string    `json:"tap"`
+	At     time.Time `json:"at,omitzero"`
+	Qdisc  string    `json:"qdisc"`
+	Filter string    `json:"filter"`
+	Error  string    `json:"error,omitempty"`
 }
 
 // hostNetem is what a run put on the lab host's taps, with each read of
@@ -274,22 +275,53 @@ func rootQdisc(qdiscs []byte) (string, error) {
 // read reads the qdiscs and filters of taps at stage.
 func (n *hostNetem) read(ctx context.Context, stage string, taps []netemTap) {
 	for _, tp := range taps {
-		reads := lab.NetemReads(tp.Tap)
-		q, qerr := n.d.sudo(ctx, reads[0]...)
-		f, ferr := n.d.sudo(ctx, reads[1]...)
-		r := tcRead{Stage: stage, Tap: tp.Tap, Qdisc: string(q), Filter: string(f)}
-		if err := errors.Join(qerr, ferr); err != nil {
-			r.Error = err.Error()
-		}
-		n.reads = append(n.reads, r)
+		n.reads = append(n.reads, n.readTap(ctx, stage, tp.Tap))
 	}
+}
+
+func (n *hostNetem) readTap(ctx context.Context, stage, tap string) tcRead {
+	reads := lab.NetemReads(tap)
+	q, qerr := n.d.sudo(ctx, reads[0]...)
+	f, ferr := n.d.sudo(ctx, reads[1]...)
+	r := tcRead{Stage: stage, Tap: tap, Qdisc: string(q), Filter: string(f)}
+	if err := errors.Join(qerr, ferr); err != nil {
+		r.Error = err.Error()
+	}
+	return r
+}
+
+// settleTries is how many more times readSettled reads a tap that is not
+// quiet.
+const settleTries = 10
+
+// readSettled reads tap after the run until netem holds nothing and two
+// reads have the same count, and returns the last read. That of a tap that
+// stays busy may count datagrams sent after its At, but lacks none before.
+func (n *hostNetem) readSettled(ctx context.Context, tap string) tcRead {
+	r := n.readTap(ctx, "after-run", tap)
+	for range settleTries {
+		at, last := time.Now().UTC(), r
+		r = n.readTap(ctx, "after-run", tap)
+		r.At = at
+		a, aerr := netemStats(last.Qdisc)
+		b, berr := netemStats(r.Qdisc)
+		if aerr != nil || berr != nil || a.Packets == b.Packets && b.Qlen == 0 {
+			break
+		}
+		if n.d.Sleep(ctx, n.netem.Hold()) != nil {
+			break
+		}
+	}
+	return r
 }
 
 // Stop reads the taps after the run, removes the netem, reads them again
 // and writes the reads to tc-qdisc.json. It fails if a tap's root is not
 // noqueue then.
 func (n *hostNetem) Stop(ctx context.Context) error {
-	n.read(ctx, "after-run", n.taps)
+	for _, tp := range n.taps {
+		n.reads = append(n.reads, n.readSettled(ctx, tp.Tap))
+	}
 	var errs []error
 	for _, tap := range tapNames(n.taps) {
 		if _, err := n.d.sudo(ctx, lab.NetemDel(tap)...); err != nil {
@@ -532,7 +564,8 @@ func netemReason(dir string) func(format string, a ...any) runjson.Reason {
 // cut, as the analyzer has them, a formal run that needs FormalNetem had
 // another, tc printed another netem for a tap, or a tap's netem did not
 // send, after the calibration, exactly the datagrams the run's captures of
-// that tap hold from the relay to the UA, or it dropped or kept one.
+// that tap hold from the relay to the UA up to the time of the read after
+// the run, or it dropped or kept one.
 func netemChecks(dir string, r runjson.Run) []runjson.Reason {
 	why := netemReason(dir)
 	var c netemCalibration
@@ -578,18 +611,19 @@ func netemChecks(dir string, r runjson.Run) []runjson.Reason {
 
 // tapChecks says why the netem of taps, by reads, was not nm or did not
 // delay after its calibration exactly the datagrams that the captures of
-// dir hold for them.
+// dir hold for them, up to the time of the read after the run if it has one.
 func tapChecks(dir string, nm lab.Netem, reads []tcRead, taps []netemTap, why func(string, ...any) runjson.Reason) (out []runjson.Reason) {
 	for _, tp := range taps {
-		at := func(stage string) (qdiscStats, error) {
+		at := func(stage string) (qdiscStats, time.Time, error) {
 			i := slices.IndexFunc(reads, func(r tcRead) bool { return r.Stage == stage && r.Tap == tp.Tap })
 			if i < 0 {
-				return qdiscStats{}, fmt.Errorf("no %s read", stage)
+				return qdiscStats{}, time.Time{}, fmt.Errorf("no %s read", stage)
 			}
-			return netemStats(reads[i].Qdisc)
+			st, err := netemStats(reads[i].Qdisc)
+			return st, reads[i].At, err
 		}
-		cal, cerr := at("calibrated")
-		end, eerr := at("after-run")
+		cal, _, cerr := at("calibrated")
+		end, until, eerr := at("after-run")
 		udps, rerr := allCaptured(dir, tp.Tap)
 		if err := errors.Join(cerr, eerr, rerr); err != nil {
 			out = append(out, why("%s: %v", tp.Tap, err))
@@ -597,6 +631,9 @@ func tapChecks(dir string, nm lab.Netem, reads []tcRead, taps []netemTap, why fu
 		}
 		if a, b := cal.netem(), end.netem(); a != nm || b != nm {
 			out = append(out, why("%s: tc printed netem %+v after the calibration and %+v after the run, want %+v", tp.Tap, a, b, nm))
+		}
+		if !until.IsZero() {
+			udps = slices.DeleteFunc(udps, func(u capture.UDP) bool { return u.At.After(until) })
 		}
 		n := delayed(udps, taps, tp.Tap)
 		if sent := end.Packets - cal.Packets; sent != n || end.Drops > 0 || end.Qlen > 0 {

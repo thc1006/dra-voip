@@ -288,7 +288,7 @@ func TestRunM01Order(t *testing.T) {
 	o := &fakeOps{}
 	s, g := runFake(t, o)
 	want := []string{"preCheck", "startMonitors", "preRun", "startProbes", "probePreRun", "markNeedsRevert", "bumpRunCount",
-		"startNetem", "push", "startCaptures", "startWorkload", "checkImages", "call", "pull", "stopProbes", "stopCaptures", "stopNetem", "postRun",
+		"startNetem", "push", "startCaptures", "startWorkload", "checkImages", "call", "pull", "stopProbes", "stopNetem", "stopCaptures", "postRun",
 		"stopMonitors", "recordBuild", "teardown", "analyze", "writeRunJSON", "clearNeedsRevert"}
 	if !slices.Equal(o.steps, want) {
 		t.Errorf("steps\n%q\nwant\n%q", o.steps, want)
