@@ -236,7 +236,10 @@ func TestVerifyCorroboratesCorrupt(t *testing.T) {
 		if err := os.WriteFile(path, b, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		_, err = verify(t.Context(), dir, run, testMachine, testUID)
+		v, err := verify(t.Context(), dir, run, testMachine, testUID)
+		if want := []string{"second verification"}; !slices.Equal(v.excluded, want) {
+			t.Errorf("case %d: excluded by %q, want %q", i, v.excluded, want)
+		}
 		line, _ := os.ReadFile(hostHealth)
 		count := ""
 		if f := strings.Fields(string(line)); len(f) > 2 {
@@ -261,6 +264,45 @@ func TestVerifyCorroboratesCorrupt(t *testing.T) {
 	after, _ := os.ReadFile(hostHealth)
 	if _, aerr := os.Lstat(filepath.Join(dir, "archive")); err == nil || !strings.Contains(err.Error(), "differs") || aerr == nil || !bytes.Equal(before, after) {
 		t.Errorf("a page cache that differs from the disk: %v, archive %v, host-health %q then %q; want refused, nothing archived or counted", err, aerr, before, after)
+	}
+}
+
+// A corrupt verdict after an excluded mismatch does not archive state.db:
+// the start is refused.
+func TestVerifyCorruptAfterExcluded(t *testing.T) {
+	setVar(t, &verifyDB, func(context.Context, string, string, uint64) state.Report {
+		return state.Report{Verdict: state.Incomplete, Evidence: "crc32c mismatch", Excluded: "cpu"}
+	})
+	setVar(t, &verifyAgain, func(context.Context, string, string, uint64) state.Report {
+		return state.Report{Verdict: state.Corrupt, Evidence: "page 3"}
+	})
+	dir := t.TempDir()
+	if err := state.CreateDB(dir, testMachine); err != nil {
+		t.Fatal(err)
+	}
+	_, err := verify(t.Context(), dir, noRun, testMachine, testUID)
+	re, ok := errors.AsType[*state.RefusalError](err)
+	if !ok || re.Report.Verdict != state.Incomplete || !strings.Contains(re.Report.Evidence, "after a mismatch excluded") {
+		t.Errorf("verify: %v, want it refused as incomplete", err)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "archive")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("archive: %v, want none", err)
+	}
+}
+
+// A state.db.new that the recovery cannot judge refuses the start, and no
+// state.db is made beside it.
+func TestVerifyRecoveryRefused(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, state.NewDBName), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_, err := verify(t.Context(), dir, noRun, testMachine, testUID)
+	if re, ok := errors.AsType[*state.RefusalError](err); !ok || filepath.Base(re.Path) != state.NewDBName {
+		t.Errorf("verify: %v, want %s refused", err, state.NewDBName)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, state.DBName)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("%s: %v, want none", state.DBName, err)
 	}
 }
 
