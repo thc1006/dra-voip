@@ -35,21 +35,23 @@ import (
 
 	"github.com/thc1006/dra-voip/config/kamailio"
 	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/g711"
 	"github.com/thc1006/dra-voip/test/media/inject"
 	"github.com/thc1006/dra-voip/test/media/rtp"
 	"github.com/thc1006/dra-voip/test/media/srtp"
 )
 
-// rtpLeg is the PCMU one UA sends the relay and what the other UA gets.
+// rtpLeg is the G.711 one UA sends the relay and what the other UA gets.
 type rtpLeg struct {
 	name      string
+	pt        uint8 // 0 for PCMU, 8 for PCMA
 	sent, got []rtp.Packet
 	n         atomic.Int64 // len(got)
 	// seal and open are the contexts of a leg over SRTP.
 	seal, open *srtp.Context
 }
 
-// run sends PCMU of ssrc from `from` to the relay at `at` until ctx ends.
+// run sends audio of ssrc from `from` to the relay at `at` until ctx ends.
 // It records the packets of ssrc that `to` reads until 200 ms pass without
 // one after that.
 func (l *rtpLeg) run(ctx context.Context, from, to *net.UDPConn, at netip.AddrPort, ssrc uint32) {
@@ -82,7 +84,13 @@ func (l *rtpLeg) run(ctx context.Context, from, to *net.UDPConn, at netip.AddrPo
 	payloads := inject.PCMU(1000, g0a.ToneAmplitude, 15000)
 	pkts := make([][]byte, len(payloads))
 	for i, p := range payloads {
+		if l.pt == 8 {
+			for j, b := range p {
+				p[j] = g711.EncodeALaw(g711.DecodeULaw(b))
+			}
+		}
 		pkts[i] = inject.Packet(false, uint16(i), uint32(i*inject.Samples), ssrc, p)
+		pkts[i][1] = l.pt
 	}
 	send := func(p []byte) error {
 		if l.seal != nil {
@@ -106,12 +114,16 @@ func flowing(ab, ba *rtpLeg) bool {
 	return eventually(func() bool { return ab.n.Load() >= na && ba.n.Load() >= nb })
 }
 
-// wantAll checks that each packet the leg sent arrived once and unchanged.
+// wantAll checks that each packet the leg sent arrived once and unchanged,
+// with the leg's payload type.
 func (l *rtpLeg) wantAll(t *testing.T) {
 	t.Helper()
 	res := rtp.Compare(l.sent, l.got, rtp.G0)
 	if res.Unestimable != "" || res.Lost != 0 || res.Extra != 0 || res.Receiver.Duplicates != 0 || res.Receiver.Conflicts != 0 {
 		t.Errorf("%s: %+v, want no packet lost, extra, duplicated or changed", l.name, res)
+	}
+	if i := slices.IndexFunc(l.got, func(p rtp.Packet) bool { return p.PayloadType != l.pt }); i >= 0 {
+		t.Errorf("%s: packet %d has payload type %d, want %d", l.name, i, l.got[i].PayloadType, l.pt)
 	}
 }
 
