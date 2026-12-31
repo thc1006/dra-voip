@@ -320,6 +320,8 @@ func TestJudgeM12Replay(t *testing.T) {
 		{"cut in a later request", all + "{", "void", "void", ""},
 		{"a bracket after the last request", all + "}", "void", "void", ""},
 		{"the delete accepted, cut after it", all + replies("d6:result2:oke", "delete") + "{", "void", "fail", ""},
+		{"a bad line, then the delete accepted", all + "x\n" + replies("d6:result2:oke", "delete"), "void", "fail", ""},
+		{"a bad line before the last refusal", replies(refused, "offer", "answer") + "x\n" + replies(refused, "delete"), "void", "void", ""},
 		{"the replay ended with 255", all, "void", "void", "255"},
 		{"no exit status", all, "void", "void", "none"},
 		{"the delete accepted, the replay ended with 255", all + replies("d6:result2:oke", "delete"), "void", "fail", "255"},
