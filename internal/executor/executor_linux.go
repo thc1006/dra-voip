@@ -64,6 +64,8 @@ type Executor struct {
 	// admission is the reason the ControlTerm's status last gave, and
 	// warned the reason of the last Warning Event.
 	admission, warned string
+	// clockWarned says that the last evidence reading found evt's now late.
+	clockWarned bool
 	// readInc and readErr are the result of the last read of Kamailio's
 	// incarnation; ctlDown is when those reads began to fail and ctlTicks
 	// how many ticks failed since. unknownWhy is the reason of the last
