@@ -86,7 +86,7 @@ func TestG2RollbackDTLS(t *testing.T) {
 			const negotiated = "DTLS-SRTP successfully negotiated"
 
 			flowing(50, "after the setup")
-			sockets, handshakes := r.sockets(t), strings.Count(r.log(t), negotiated)
+			sockets, handshakes := r.sockets(t), strings.Count(r.settledLog(t), negotiated)
 			hold := time.Now()
 			call["ua-b"].reject.Store(true)
 			rejected := reinvite("H", "488")
@@ -107,7 +107,7 @@ func TestG2RollbackDTLS(t *testing.T) {
 				t.Errorf("%d media sockets of the relay after the 200, want the %d of the setup", n, sockets)
 			}
 			t.Logf("488 %v after the hold, 200 %v after the 488; %d media sockets; %d DTLS handshakes in RTPengine's log after the setup, %d at the end",
-				rejected.Sub(hold).Round(time.Millisecond), accepted.Sub(rejected).Round(time.Millisecond), sockets, handshakes, strings.Count(r.log(t), negotiated))
+				rejected.Sub(hold).Round(time.Millisecond), accepted.Sub(rejected).Round(time.Millisecond), sockets, handshakes, strings.Count(r.settledLog(t), negotiated))
 			for name, b := range call {
 				k.checkMedia(name, b, hold, rejected)
 			}

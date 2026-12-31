@@ -81,8 +81,7 @@ func TestSDESKeyParams(t *testing.T) {
 		for p, ok := range keyParams {
 			n++
 			r.ng(t, "offer", fmt.Sprintf("key-%d", n), strings.Replace(sdes, keyChars, p, 1), "recrypt")
-			r.commands(t, "offer") // the log has the offer's lines then
-			c := strings.Count(r.log(t), "Failed to parse a=crypto attribute, ignoring")
+			c := strings.Count(r.settledLog(t), "Failed to parse a=crypto attribute, ignoring")
 			if took := c == ignored; took != ok {
 				t.Errorf("%s: %q taken %v, want %v", image, p, took, ok)
 			}

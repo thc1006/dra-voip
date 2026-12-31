@@ -217,13 +217,15 @@ func (k *g2) wantOpen(n int) {
 }
 
 // ringLate sends 180s to inv, whose call has failed, with the header lines
-// of head and under tag until Kamailio has dropped n of them from u.
+// of head and under tag until Kamailio has dropped n of them from u. An
+// earlier call's 180s from u do not count.
 func (k *g2) ringLate(u *rawUA, inv rawMsg, tag, head string, n int) {
 	k.t.Helper()
 	line := "G2-DROP reply-no-transaction rs=180 src=udp:" + u.addr + "\n"
+	before := strings.Count(k.settledLog(line), line)
 	if !eventually(func() bool {
 		u.replyAs(inv, tag, "180 Ringing"+head, "")
-		return strings.Count(k.logLines(line), line) >= n
+		return strings.Count(k.logLines(line), line) >= before+n
 	}) {
 		k.t.Fatalf("Kamailio did not drop %d late 180s of %s", n, u.addr)
 	}

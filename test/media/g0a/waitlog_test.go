@@ -62,14 +62,15 @@ func TestWaitLogFollowed(t *testing.T) {
 	}
 }
 
-// A line the stream lacks at the end of the wait is looked for in podman
-// logs.
+// If the stream lacks the line at the end of the wait and podman logs has
+// it, LogWith returns the output of podman logs.
 func TestWaitLogStreamShort(t *testing.T) {
 	f := newFake(t).on("run -d", fixed("", nil)).on("rm -f dravoip-x", fixed("", nil)).
 		on("logs dravoip-x", fixed("G2-READY\nG2-DROP\n", nil))
 	rt := startFollowed(t, f)
-	if err := WaitLog(t.Context(), rt, "dravoip-x", "G2-DROP", 500*time.Millisecond); err != nil {
-		t.Error(err)
+	log, err := LogWith(t.Context(), rt, "dravoip-x", "G2-DROP", 500*time.Millisecond)
+	if err != nil || string(log) != "G2-READY\nG2-DROP\n" {
+		t.Errorf("LogWith = %q, %v; want podman logs' two lines", log, err)
 	}
 }
 
