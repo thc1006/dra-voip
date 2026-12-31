@@ -387,8 +387,8 @@ func idleLost(dir string, r runjson.Run, h runjson.CaptureHealth, c runjson.Capt
 		return "is empty and ends inside a record"
 	case st.Frames == 0:
 		return emptyLost(dir, r, c)
-	case st.Truncated+st.FragmentsDropped > 0:
-		return "has frames cut short or fragments not put together"
+	case st.Lost() != nil:
+		return st.Lost().Error()
 	}
 	return ""
 }
