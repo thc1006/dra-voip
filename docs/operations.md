@@ -874,7 +874,9 @@ names.
    ```
 
    Then wait until each RelayEpoch of the node has the phase `Ended` or `Quarantined`. Step 3
-   retires the block of a Quarantined one. A relay ends after its last call. At the deadline
+   retires the block of a Quarantined one. A relay ends after its last call. Until then the
+   log of its container says each minute how many calls are left, and how many of them wait
+   for the answer to an offer, as a call that rings does. At the deadline
    above the request only gets the condition `DeadlineReached`. To end the calls earlier, or
    those that are left then, use `dra-voip-plan end-calls -node <node>`.
    `dra-voip-plan force-stop -node <node>` stops every relay then on the node that has not

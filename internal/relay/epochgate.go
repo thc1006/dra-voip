@@ -153,6 +153,9 @@ type callState struct {
 	answered   []string       // via-branches of its answers
 }
 
+// open reports whether an offer reached c and nothing says that c ended.
+func (c *callState) open() bool { return c.offered && !c.gone && !accepted(c.deleted) }
+
 // pool returns the room that the records of a request with command cmd use.
 func (c *callState) pool(cmd string) *int {
 	if cmd == "delete" {
@@ -491,7 +494,7 @@ func (g *epochGate) barrier(limit int64) (string, bool, error) {
 	ended, fullPage := true, int64(len(calls)) >= limit
 	queried := false
 	for call, c := range g.calls {
-		if !c.offered || c.gone || accepted(c.deleted) {
+		if !c.open() {
 			ended = ended && !c.tombstone
 			continue
 		}
@@ -525,6 +528,23 @@ func (g *epochGate) barrier(limit int64) (string, bool, error) {
 		ended = ended && c.gone && !c.tombstone
 	}
 	return answer, ended && len(calls) == 0, nil
+}
+
+// openCalls returns how many calls are open, and how many of those have an
+// offer that waits for its answer.
+func (g *epochGate) openCalls() (calls, unanswered int) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for _, c := range g.calls {
+		if !c.open() {
+			continue
+		}
+		calls++
+		if c.answering {
+			unanswered++
+		}
+	}
+	return calls, unanswered
 }
 
 // drained checks the barrier and, once it holds, seals the journal in
