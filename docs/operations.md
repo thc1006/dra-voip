@@ -47,7 +47,7 @@ roles:
 | Stopping dra-voip-node | patch `nodes` and delete `pods`, as for maintenance; get `nodes/proxy`; what Helm needs |
 | Reopening Kamailio | delete `pods` in `dra-voip-system` |
 | Replacing blocks after a restart of Kamailio | patch `nodes` and delete `pods`, as for maintenance |
-| Confirming a replaced relay ledger | list `events` in `dra-voip-system`; get and patch `configmaps` and delete `relays` in the relays' namespaces |
+| Confirming a replaced relay ledger | list `events` in `dra-voip-system`; get and patch `configmaps` and delete `relays` in the relays' namespaces; to make a missing ledger, what Upgrades needs |
 | Upgrades | cluster-admin for `make apply-crds` and Helm; get `configmaps` in the managed namespaces for `voip-relays` |
 
 The guide follows the code on main at
@@ -64,7 +64,8 @@ Each step marked
 A step marked *Followed on kind* was followed as written on the demo's kind cluster, with
 `witness.source` none, at
 `fa69ebf54fe14f726bd02b348e08e8a832831089d53d88aa75c9242328175b30`, but
-[Upgrading from voip-relays](#upgrading-from-voip-relays) and the steps of
+[Upgrading from voip-relays](#upgrading-from-voip-relays),
+[Confirming a replaced relay ledger](#confirming-a-replaced-relay-ledger) and the steps of
 [Upgrading and rolling back the chart](#upgrading-and-rolling-back-the-chart) marked
 *at the later commit* at
 `ad222229ea3a0bc2ff4e3a2dc47e870657ed77196fbd887085e5d21fd949b384`, or, where it says
@@ -1836,9 +1837,20 @@ in a namespace whose ledger was deleted and made again, was emptied, or lacks a 
 it held or that a Pod there has. It then records the Warning Event `LedgerReplaced` on its
 own Pod, which names the namespace and a value to confirm. Relays that run are left alone.
 
+While the ledger is missing, voip-controller creates no new relay in the namespace either,
+and records the Warning Event `LedgerMissing`. To make the ledger again, run step 1 of
+[Upgrading and rolling back the chart](#upgrading-and-rolling-back-the-chart) with the chart
+and the images of the installed release. The new ledger counts as replaced while the
+namespace still has the claim template `relay-endpoint`: go on with the steps below.
+*Followed on kind, with the claim template in place.*
+
+If `kubectl get resourceclaimtemplate relay-endpoint -n <namespace>` finds none,
+voip-controller can take the new ledger for the first one. It then asks for no confirmation
+and gives each Relay without a Pod a new one. So do step 1 below before the upgrade then.
+
 1. Compare the Relays of the namespace with its Pods. After the confirmation, a Relay whose
    name is neither in the ledger nor the name of a Pod gets a new Pod, also if it had one
-   that ended. Delete each Relay that is not to come back. *Not yet run from this guide.*
+   that ended. Delete each Relay that is not to come back. *Followed on kind.*
 
    ```
    kubectl get relays -n <namespace>
@@ -1869,8 +1881,7 @@ own Pod, which names the namespace and a value to confirm. Relays that run are l
    ```
 
    voip-controller removes the annotation, writes the names and UIDs of the namespace's
-   Pods that the ledger lacks into it, and creates relays again. *Not yet run from this
-   guide.*
+   Pods that the ledger lacks into it, and creates relays again. *Followed on kind.*
 
 If the ledger holds another UID for the name of a Pod, voip-controller leaves it as it is
 and asks again each time it starts, until that Pod is deleted.
