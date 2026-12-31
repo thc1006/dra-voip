@@ -39,7 +39,8 @@ import (
 
 // The RelayEpoch of the block's earlier claim goes once the block is
 // granted again; those of the new claim, of another node and of another
-// block stay, and a second round lists nothing.
+// block stay, also once that claim is released, and a second round lists
+// nothing.
 func TestCollectEpochsAfterNextGrant(t *testing.T) {
 	tn := newTestNode(t)
 	const earlier = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d"
@@ -64,6 +65,15 @@ func TestCollectEpochsAfterNextGrant(t *testing.T) {
 	want := []string{"re-new", "re-other-block", "re-other-node"}
 	if got := slices.Sorted(maps.Keys(tn.res.objs)); !slices.Equal(got, want) || tn.res.lists != 1 {
 		t.Errorf("after the grant: %v with %d lists, want %v with 1", got, tn.res.lists, want)
+	}
+	if err := tn.unprepare(t, testUID); err != nil || tn.block(t).ClaimUID != "" {
+		t.Fatalf("Unprepare: %v, block held by %q", err, tn.block(t).ClaimUID)
+	}
+	if err := tn.CollectEpochs(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := slices.Sorted(maps.Keys(tn.res.objs)); !slices.Equal(got, want) {
+		t.Errorf("after the release: %v, want %v", got, want)
 	}
 }
 
