@@ -3417,6 +3417,24 @@ func TestPreparedDuringPluginStart(t *testing.T) {
 	}
 }
 
+// Prepare's publication fails at once with the cause when the plugin
+// does not take the block's taint.
+func TestPreparedPublicationFails(t *testing.T) {
+	tn := newTestNode(t)
+	plugin := &waitingPlugin{synced: make(chan struct{}), fails: 2}
+	close(plugin.synced)
+	pb, kube := publisher(t, tn, plugin)
+	if err := pb.publish(t.Context(), kube, tn.Node, tn.NodeName); err != nil {
+		t.Fatal(err)
+	}
+	if err := tn.commitBlockState(t.Context(), testBlock, to("Prepared")); err != nil {
+		t.Fatal(err)
+	}
+	if err := pb.prepared(t.Context(), tn.Node, testBlock); err == nil || !strings.Contains(err.Error(), "not published") {
+		t.Errorf("Prepare's publication = %v, want the plugin's error", err)
+	}
+}
+
 // A Prepare that succeeds has its block tainted in the API: the relay
 // may start once Prepare returns, and after a force delete frees the
 // allocation only the taint keeps the scheduler off the block. No
