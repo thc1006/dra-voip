@@ -23,7 +23,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 
 	"github.com/thc1006/dra-voip/deployments/helm/dra-voip/helmtest"
@@ -32,7 +34,8 @@ import (
 
 // Upgrades and rollbacks keep the same ControlTerm, and its term never goes
 // down. The steps are docs/operations.md's way back to the install's
-// revision, after a helm rollback to it failed.
+// revision, after a helm rollback to it failed, and its way on from an upgrade
+// that Helm left pending, which never goes back to Kamailio's older Pod template.
 func TestHelmKeepsControlTerm(t *testing.T) {
 	for _, version := range []string{helmtest.Version, helmtest.Version3} {
 		t.Run(version, func(t *testing.T) {
@@ -41,9 +44,10 @@ func TestHelmKeepsControlTerm(t *testing.T) {
 			createNamespaces(t, e)
 			untilAuthorized(t, kubeadmAdmin(e), collection("v1", "Namespace", ""))
 			kubeconfig := kubeconfig(t, e, "kubernetes-admin", adminGroup)
-			run := func(args ...string) ([]byte, error) {
-				return exec.CommandContext(t.Context(), bin, append(args, "--namespace", system, "--kubeconfig", kubeconfig)...).CombinedOutput()
+			command := func(args ...string) *exec.Cmd {
+				return exec.CommandContext(t.Context(), bin, append(args, "--namespace", system, "--kubeconfig", kubeconfig)...)
 			}
+			run := func(args ...string) ([]byte, error) { return command(args...).CombinedOutput() }
 			helm := func(args ...string) []byte {
 				t.Helper()
 				out, err := run(args...)
@@ -77,8 +81,40 @@ func TestHelmKeepsControlTerm(t *testing.T) {
 			// Made before the policies for relay Pods cover its namespace.
 			running := pod(unmanaged, "relay-1")
 			mustCreate(t, e.Admin(), running)
-			helm("upgrade", "dra-voip", chartDir, "--reset-then-reuse-values", "--set", "managedNamespaces={"+managed+","+unmanaged+"}")
+
+			generation := func() int64 {
+				t.Helper()
+				var d appsv1.Deployment
+				fromObject(t, getObject(t, e.Admin(), collection("apps/v1", "Deployment", "kamailio")+"/kamailio"), &d)
+				return d.Generation
+			}
+			upgrade := []string{"upgrade", "dra-voip", chartDir, "--reset-then-reuse-values",
+				"--set", "managedNamespaces={" + managed + "," + unmanaged + "}", "--set", "kamailio.resources.kamailio.requests.cpu=200m"}
+			installed := generation()
+			// No Pod becomes ready here, so --wait keeps Helm running until the kill.
+			killed := command(append(upgrade[:len(upgrade):len(upgrade)], "--wait")...)
+			if err := killed.Start(); err != nil {
+				t.Fatal(err)
+			}
+			for deadline := time.Now().Add(time.Minute); generation() == installed; time.Sleep(100 * time.Millisecond) {
+				if time.Now().After(deadline) {
+					t.Fatal("the upgrade did not change Kamailio's Pod template within a minute")
+				}
+			}
+			if err := killed.Process.Kill(); err != nil {
+				t.Fatal(err)
+			}
+			_ = killed.Wait()
+			upgraded := generation()
+			if out, err := run(upgrade...); err == nil || !strings.Contains(string(out), "another operation (install/upgrade/rollback) is in progress") {
+				t.Errorf("the upgrade after a killed one: %v, want another operation in progress: %s", err, out)
+			}
+			allowed(t, e.Admin(), http.MethodDelete, collection("v1", "Secret", system)+"/sh.helm.release.v1.dra-voip.v2", nil)
+			helm(upgrade...)
 			check("the upgrade", true)
+			if got := generation(); got != upgraded {
+				t.Errorf("Kamailio's Deployment went from generation %d to %d, want no change after the killed upgrade", upgraded, got)
+			}
 			if out, err := run("rollback", "dra-voip", "1"); err == nil || !strings.Contains(string(out), "kamailio-0") {
 				t.Errorf("rollback to the install: %v, want it to fail at kamailio-0: %s", err, out)
 			}
