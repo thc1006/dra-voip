@@ -219,6 +219,19 @@ func TestReadAdmissionDuringWalk(t *testing.T) {
 	}
 }
 
+// Without the token or one of the tables of Kamailio there is no reading.
+func TestReadUnanswered(t *testing.T) {
+	errRead := errors.New("ctl: i/o timeout")
+	for _, call := range []string{"htable.get tok token", "htable.dump cand", "htable.dump adme", "htable.dump admb",
+		"dlg.list", "htable.dump evo", "htable.dump evt"} {
+		e, ctl, _ := applier(t)
+		failOn(ctl, call, errRead)
+		if r, err := e.read(t.Context(), []int32{8}); !errors.Is(err, errRead) || r.token != "" {
+			t.Errorf("%s: read %+v, %v; want none and %v", call, r, err, errRead)
+		}
+	}
+}
+
 func TestReadTokenChanged(t *testing.T) {
 	e, ctl, _ := applier(t)
 	onCall(ctl, "dlg.list", func() {
