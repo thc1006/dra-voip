@@ -330,6 +330,9 @@ func labTriggers(runID string) string { return path.Join(g0b.RunsDir, runID, "tr
 func labSpec(t topology.Topology, ua topology.UA, runID string, script, many bool) containers.Spec {
 	s := g0b.UASpec(t, ua, runID, nil)
 	s.Args = append([]string{"chrt", "-f", strconv.Itoa(g0b.MediaPriority)}, sipuaArgs(t, ua, script && !many)...)
+	// With more Ps, Go's background sweeper can spin on the CPU of the thread
+	// it waits for, which SCHED_FIFO then never runs.
+	s.Env = map[string]string{"GOMAXPROCS": "1"}
 	if many {
 		s.Args = append(s.Args, "-calls", "/in/script.json")
 	}
