@@ -66,8 +66,9 @@ A step marked *Followed on kind* was followed as written on the demo's kind clus
 `fa69ebf54fe14f726bd02b348e08e8a832831089d53d88aa75c9242328175b30`, or, where it says
 `kamailio`, on the kind cluster of the path case, with that source, at
 `ad222229ea3a0bc2ff4e3a2dc47e870657ed77196fbd887085e5d21fd949b384` for
-[Reopening Kamailio](#reopening-kamailio-after-its-executor-closed-it) and
-[the access rules](#the-access-rules-of-the-relays), and at
+[Reopening Kamailio](#reopening-kamailio-after-its-executor-closed-it),
+[the access rules](#the-access-rules-of-the-relays) and the RelayDrain requests of
+[Maintenance](#maintenance-of-a-node-with-relays), and at
 `2c1546c47d7cd35328da66c749fcb1944235e09be6b60919dcf926a2b7617713` for
 [Clearing a claim](#clearing-a-claim-that-kubelet-never-unprepares);
 [#2954](https://github.com/thc1006/dra-voip/issues/2954) asks for a lab run of each
@@ -831,7 +832,7 @@ dra-voip-plan drain -node <node>
 dra-voip-plan drain -relay <namespace>/<pod>
 ```
 
-*Not yet run from this guide.*
+*Followed on kind with `kamailio`, for relays without a call.*
 
 Run again with the same target, it prints the request's conditions, which show how far it
 got. For one relay Pod it does so only while the Pod still exists, since it looks up the
@@ -924,8 +925,8 @@ names.
    before it allocates a claim.
 
 2. End the node's relays. With `relay.protocol` 2, `witness.source` kamailio and
-   `relay.image` set, ask to drain the node, so that each call can end first. *Not yet run
-   from this guide.*
+   `relay.image` set, ask to drain the node, so that each call can end first. *Followed on
+   kind with `kamailio`, for relays without a call.*
 
    ```
    dra-voip-plan drain -node <node>
