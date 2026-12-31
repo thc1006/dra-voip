@@ -391,6 +391,19 @@ func TestScanAfterRewatch(t *testing.T) {
 	}
 }
 
+// A relay that cannot be checked fails the rewatch.
+func TestRewatchUnchecked(t *testing.T) {
+	tn := newTestNode(t)
+	alive := true
+	tn.started(t, &alive)
+	tn.relays = nil
+	unread := errors.New("stat not read")
+	tn.Alive = func(proc.Identity) (bool, error) { return false, unread }
+	if err := tn.rewatch(t.Context()); !errors.Is(err, unread) {
+		t.Errorf("rewatch: %v, want %v", err, unread)
+	}
+}
+
 // withPIDNamespace keeps the PID namespace only for a process that still
 // runs as the identity names; a relay that has ended is no error.
 func TestWithPIDNamespace(t *testing.T) {
