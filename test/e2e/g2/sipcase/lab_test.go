@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"net/netip"
 	"os"
 	"path"
@@ -155,6 +156,9 @@ func TestLabSpec(t *testing.T) {
 	want = append(want[:len(want)-2], "-calls", "/in/script.json")
 	if got := labSpec(top, ua, "r1", true, true).Args; !slices.Equal(got, want) {
 		t.Errorf("Args for many calls = %q, want %q", got, want)
+	}
+	if env := map[string]string{"GOMAXPROCS": "1"}; !maps.Equal(s.Env, env) {
+		t.Errorf("Env = %v, want %v", s.Env, env)
 	}
 	mounts := []containers.Mount{
 		{Host: "/var/lib/dravoip/runs/r1/ua-b/out", Container: "/out"},
