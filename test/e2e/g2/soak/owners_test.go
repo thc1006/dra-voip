@@ -93,7 +93,7 @@ func TestOneOwner(t *testing.T) {
 			kind: "soak-one-owner soak-drains", result: "void", want: "the watch does not show RelayEpoch re-u3 ready to register"},
 		{name: "a node without a log", change: func(f files) {
 			f["epochs-watch.json"] += strings.Replace(epochEvent("u3", "Registrable", ""), `"node":"w1"`, `"node":"w2"`, 1)
-		}, kind: "soak-one-owner soak-drains", result: "void", want: "w2"},
+		}, kind: "soak-one-owner soak-drains soak-leaks", result: "void", want: "w2"},
 		{name: "a drain that the record lacks", change: func(f files) {
 			log, cleaning := f["node-logs/w1.last.log"], `"To":"Cleaning"`
 			i := strings.LastIndex(log, cleaning)
@@ -102,12 +102,12 @@ func TestOneOwner(t *testing.T) {
 		{name: "a record that stops early", change: func(f files) {
 			lines := strings.SplitAfter(f["node-logs/w1.last.log"], "\n")
 			f["node-logs/w1.last.log"] = strings.Join(lines[:6], "")
-		}, kind: "soak-one-owner soak-drains", result: "void", want: "the record of w1 has no"},
+		}, kind: "soak-one-owner soak-drains soak-leaks", result: "void", want: "the record of w1 has no"},
 		{name: "a record cut at its end", change: func(f files) {
 			f["node-logs/w1.last.log"] = strings.TrimSuffix(f["node-logs/w1.last.log"], "\"}}\n")
-		}, kind: "soak-one-owner soak-drains", result: "void", want: "w1.last.log"},
+		}, kind: "soak-one-owner soak-drains soak-leaks", result: "void", want: "w1.last.log"},
 		{name: "an event of the node lost", change: replace("node-logs/w1.last.log", `"seq":3,`, `"seq":30,`),
-			kind: "soak-one-owner soak-drains", result: "void", want: "the record of w1: process p1 lost the events"},
+			kind: "soak-one-owner soak-drains soak-leaks", result: "void", want: "the record of w1: process p1 lost the events"},
 		{name: "a watch that broke", change: remove("watches-whole"), kind: "soak-one-owner", result: "void", want: "the watches did not run to the end"},
 	} {
 		t.Run(tc.name, tc.run)

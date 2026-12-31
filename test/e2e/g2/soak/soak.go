@@ -41,6 +41,7 @@ func Judge(dir string) []g1.Observation {
 		observe("soak-drains", dir, drains),
 		observe("soak-quarantines", dir, quarantines),
 		observe("soak-additions", dir, additions),
+		observe("soak-leaks", dir, leaks),
 		observe("soak-settled", dir, settled),
 	}
 }
