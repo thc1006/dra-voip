@@ -236,6 +236,11 @@ func TestConfigKept(t *testing.T) {
 			u.First = time.Unix(99, 0)
 			delete(u.Steps[0].Files, dir1+"endpoint.json")
 		}, "fail"},
+		{"no Unprepare", func(u *Unprepared) { u.Record = nil }, "void"},
+		{"no Unprepare, endpoint.json deleted while relay-1 runs", func(u *Unprepared) {
+			u.Record = nil
+			delete(u.Steps[0].Files, dir1+"endpoint.json")
+		}, "fail"},
 		{"socket not measured before", func(u *Unprepared) { delete(u.Before.Files, dir1+"node.sock") }, "void"},
 	} {
 		u := unprepared1()

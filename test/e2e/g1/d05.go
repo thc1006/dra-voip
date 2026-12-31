@@ -181,7 +181,7 @@ func (u Unprepared) late(at int64) bool { return u.Variant == "relay-alive" && a
 // ConfigKept judges d05-config-kept-while-alive: relay-1's config
 // directory, its endpoint.json and the node's socket, stayed as they were
 // while relay-1 ran after its Unprepare, and was gone once it ended. A first
-// step from before the Unprepare voids it.
+// step from before the Unprepare voids it, as does a record without one.
 func ConfigKept(u Unprepared) Observation {
 	c := check{kind: "d05-config-kept-while-alive"}
 	dir := path.Join(files.ClaimsDir, u.UID) + "/"
@@ -200,7 +200,10 @@ func ConfigKept(u Unprepared) Observation {
 		c.voidf("observation-requirement", "relay-1's config directory was not measured before and at two steps after")
 		return c.done()
 	}
-	if at, _, _ := unprepared(new(check), u.Record, u.UID); u.late(at) {
+	switch at, _, _ := unprepared(new(check), u.Record, u.UID); {
+	case at == 0:
+		c.voidf("observation-requirement", "the record of dra-voip-node has no unprepare event of claim %s", u.UID)
+	case u.late(at):
 		c.voidf("observation-requirement", "relay-1's config directory was measured before the first Unprepare of claim %s", u.UID)
 	}
 	for p, sum := range u.Before.Files {
