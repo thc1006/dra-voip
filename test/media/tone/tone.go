@@ -19,6 +19,7 @@ limitations under the License.
 package tone
 
 import (
+	"fmt"
 	"math"
 	"math/cmplx"
 )
@@ -40,14 +41,36 @@ const (
 
 // Magnitude returns |sum w[t]*x[t]*exp(-j*2*pi*freq*t/sampleRate)|.
 func Magnitude(x []float64, freq, sampleRate float64, w Window) float64 {
-	n := float64(len(x))
+	return NewMeter(len(x), freq, sampleRate, w).Magnitude(x)
+}
+
+// Meter holds the factors of Magnitude for one length, frequency and window.
+type Meter struct {
+	w []float64
+	e []complex128 // exp(-j*2*pi*freq*t/sampleRate)
+}
+
+// NewMeter returns the Meter of n samples.
+func NewMeter(n int, freq, sampleRate float64, w Window) Meter {
+	m := Meter{make([]float64, n), make([]complex128, n)}
+	for t := range n {
+		m.w[t] = 1
+		if w == Hann {
+			m.w[t] = 0.5 - 0.5*math.Cos(2*math.Pi*float64(t)/float64(n))
+		}
+		m.e[t] = cmplx.Exp(complex(0, -2*math.Pi*freq*float64(t)/sampleRate))
+	}
+	return m
+}
+
+// Magnitude is the function Magnitude of x, which has m's n samples.
+func (m Meter) Magnitude(x []float64) float64 {
+	if len(x) != len(m.w) {
+		panic(fmt.Sprintf("tone: %d samples for a meter of %d", len(x), len(m.w)))
+	}
 	var sum complex128
 	for t, v := range x {
-		wt := 1.0
-		if w == Hann {
-			wt = 0.5 - 0.5*math.Cos(2*math.Pi*float64(t)/n)
-		}
-		sum += complex(wt*v, 0) * cmplx.Exp(complex(0, -2*math.Pi*freq*float64(t)/sampleRate))
+		sum += complex(m.w[t]*v, 0) * m.e[t]
 	}
 	return cmplx.Abs(sum)
 }

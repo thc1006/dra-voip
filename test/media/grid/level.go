@@ -39,6 +39,11 @@ func Cells(g oracle.Grid) (cell, sub int) {
 // half the window's sum. Silence is -Inf. It panics if x is empty or
 // amplitude is under 1.
 func Level(x []int16, freq float64, amplitude int) float64 {
+	return level(x, tone.NewMeter(len(x), freq, sampleRate, tone.Hann), amplitude)
+}
+
+// level is Level at the frequency of m, a Meter of len(x) samples.
+func level(x []int16, m tone.Meter, amplitude int) float64 {
 	if len(x) == 0 || amplitude < 1 {
 		panic(fmt.Sprintf("grid: level of %d samples at amplitude %d", len(x), amplitude))
 	}
@@ -48,5 +53,5 @@ func Level(x []int16, freq float64, amplitude int) float64 {
 	}
 	// The periodic Hann window sums to n/2.
 	ideal := float64(amplitude) * float64(len(x)) / 4
-	return 20 * math.Log10(tone.Magnitude(f, freq, sampleRate, tone.Hann)/ideal)
+	return 20 * math.Log10(m.Magnitude(f)/ideal)
 }
