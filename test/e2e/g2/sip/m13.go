@@ -415,6 +415,34 @@ func (r Run) due(c call, reqs []ngstream.Message, cs, accepted []uint32, kam, b,
 	return due
 }
 
+// refusalsKept returns which refusals of re-INVITEs cs by ua-b Kamailio did
+// not send on to ua-a, if a whole bridge capture goes on for a second after
+// the relay's last reply to the restore or the rollback.
+func (r Run) refusalsKept(c call, reqs []ngstream.Message, cs []uint32) (kept []string) {
+	kam, a := r.kamailio(r.A.Name)
+	_, b := r.kamailio(r.B.Name)
+	relay := netip.AddrPortFrom(c.Relay.IP, c.Relay.NGPort)
+	for _, cseq := range cs {
+		is := func(m sipmsg.Message) bool { return m.Status >= 200 && m.CSeqMethod == "INVITE" && m.CSeqNum == cseq }
+		refusal, ok := firstSIP(r.Bridge, b, kam, c.ID, is)
+		_, sent := firstSIP(r.Bridge, kam, a, c.ID, is)
+		_, asked := firstSIP(r.Bridge, a, kam, c.ID, func(m sipmsg.Message) bool { return requestOf("INVITE")(m) && m.CSeqNum == cseq })
+		if !asked || !ok || refusal.Status < 300 || sent || c.Lost != "" {
+			continue
+		}
+		if slices.ContainsFunc(reqs, func(q ngstream.Message) bool {
+			id := ngString(q, "dra-request-id")
+			return strings.HasPrefix(id, requestPrefix(c.ID, cseq)) && (strings.HasSuffix(id, "-xa") || strings.HasSuffix(id, "-rb")) &&
+				slices.ContainsFunc(r.Bridge, func(u capture.UDP) bool {
+					return u.Src == relay && bytes.HasPrefix(u.Payload, []byte(q.Cookie+" ")) && r.wentOn(u.At)
+				})
+		}) {
+			kept = append(kept, fmt.Sprintf("Kamailio got ua-b's %d to re-INVITE %d and sent ua-a none", refusal.Status, cseq))
+		}
+	}
+	return kept
+}
+
 // M13 judges a run of M13's variant refuse: ua-b refuses ua-a's two
 // re-INVITEs, with 488 and then 491, and the call and its media stay.
 // queries are the driver's queries that a relay answered. notes are what
@@ -594,7 +622,7 @@ func (r Run) reinvited(kase string, length time.Duration, codes []int, codecs []
 			sip = append(sip, why)
 		}
 	}
-	sip = slices.Concat(sip, recorded.byeKept(c), recorded.cancelsKept(c, cs))
+	sip = slices.Concat(sip, recorded.byeKept(c), recorded.cancelsKept(c, cs), recorded.refusalsKept(c, reqs, cs))
 	block, blockVoids := r.kept(c)
 	return []g1.Observation{
 		g1.NewObservation(kase+"-sip", sip, sipVoids),

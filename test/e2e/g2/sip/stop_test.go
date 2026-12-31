@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"fmt"
 	"maps"
+	"net/netip"
 	"slices"
 	"strings"
 	"testing"
@@ -363,6 +364,34 @@ func TestStopped(t *testing.T) {
 		obs, _ := M13(run, nil)
 		if why := tc.want + "/m13-ng: re-INVITE 2: no offer " + requestPrefix(c.ID, 2) + "...-v1-xo"; !strings.Contains(fmt.Sprint(obs[1].Reasons), why) {
 			t.Errorf("a refusal at 10 s and a capture without a BYE until %v: m13-ng %q, want %q", tc.end, obs[1].Reasons, why)
+		}
+	}
+	// held has the relay answer the restore, and no refusal of Kamailio to ua-a.
+	gate := netip.AddrPortFrom(c.Relay.IP, c.Relay.NGPort)
+	ask, reply := ngDatagram(9001, kamNG, gate, "command", "answer", "call-id", c.ID, "dra-request-id", requestPrefix(c.ID, 2)+"v1-xa"), ngDatagram(9001, gate, kamNG, "result", "ok")
+	ask.At, reply.At = t0.Add(10010*time.Millisecond), t0.Add(10011*time.Millisecond)
+	held := refused
+	drop(&held, func(u capture.UDP) bool {
+		return u.Src == kamSIP && u.Dst == uaASIP && bytes.HasPrefix(u.Payload, []byte("SIP/2.0 488"))
+	})
+	held.Bridge = append(held.Bridge, ask, reply)
+	for _, tc := range []struct {
+		name string
+		more []capture.UDP
+		end  time.Duration
+		want bool
+	}{
+		{"kept", nil, 15 * time.Second, true},
+		{"kept, a capture until 10.5 s", nil, 10500 * time.Millisecond, false},
+		{"sent on", []capture.UDP{{At: t0.Add(10012 * time.Millisecond), Src: kamSIP, Dst: uaASIP, Payload: no.Bytes()}}, 15 * time.Second, false},
+	} {
+		run := held
+		run.Bridge = append(slices.Clone(held.Bridge), tc.more...)
+		drop(&run, func(u capture.UDP) bool { return u.At.After(t0.Add(tc.end)) })
+		run.A.Stopped = t0.Add(12 * time.Second)
+		obs, _ := M13(run, nil)
+		if got := strings.Contains(fmt.Sprint(obs[0].Reasons), "acceptance-limit/m13-sip: Kamailio got ua-b's 488 to re-INVITE 2 and sent ua-a none"); got != tc.want {
+			t.Errorf("a 488 %s, ua-a stopped after 12 s: m13-sip %q, want it to fail for that: %t", tc.name, obs[0].Reasons, tc.want)
 		}
 	}
 	// The first stop counts, and M13 is judged the same way.
