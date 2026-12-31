@@ -17,6 +17,7 @@ limitations under the License.
 package g2
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -176,7 +177,7 @@ func judgeRelayLog(j *runjson.Judgment, dir, call string, c g0a.Call, t topology
 		}
 		var f runjson.File
 		if err == nil {
-			f, err = keep(call, p, b)
+			f, err = keep(call, p, bytes.NewReader(b))
 		}
 		if err != nil {
 			return nil, err

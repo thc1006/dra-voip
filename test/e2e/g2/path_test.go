@@ -22,12 +22,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -375,8 +377,16 @@ func TestJudgments(t *testing.T) {
 }
 
 func TestWriteSparseFull(t *testing.T) {
-	if err := writeSparse("/dev/full", []byte("x")); !errors.Is(err, syscall.ENOSPC) {
+	if _, err := writeSparse("/dev/full", strings.NewReader("x")); !errors.Is(err, syscall.ENOSPC) {
 		t.Errorf("writeSparse on a full device: %v, want ENOSPC", err)
+	}
+}
+
+func TestWriteSparseReadError(t *testing.T) {
+	want := errors.New("read failed")
+	in := io.MultiReader(strings.NewReader("a"), iotest.ErrReader(want))
+	if _, err := writeSparse(filepath.Join(t.TempDir(), "f"), in); !errors.Is(err, want) {
+		t.Errorf("writeSparse of a source that fails partway: %v, want %v", err, want)
 	}
 }
 
@@ -739,6 +749,22 @@ func TestJudgmentsNodeLog(t *testing.T) {
 	}
 }
 
+// tear clears the last bytes of the journal at name's last record.
+func tear(t *testing.T, name string) {
+	t.Helper()
+	f, err := os.OpenFile(name, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := make([]byte, 1<<20) // its records are in less
+	if _, err = io.ReadFull(f, b); err == nil {
+		_, err = f.WriteAt(make([]byte, 4), int64(len(bytes.TrimRight(b, "\x00"))-4))
+	}
+	if err := errors.Join(err, f.Close()); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // A journal copied while its gate writes the last record ends in a torn one.
 // path-offered is judged by the records before it, and is void when they do
 // not show what it needs. A relay that ended as planned had sealed its
@@ -762,15 +788,7 @@ func TestJudgmentsTorn(t *testing.T) {
 		r := passing()
 		tc.change(&r)
 		dir := r.write(t)
-		name := filepath.Join(dir, "ng.journal")
-		b, err := os.ReadFile(name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		clear(b[len(bytes.TrimRight(b, "\x00"))-4:])
-		if err := os.WriteFile(name, b, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		tear(t, filepath.Join(dir, "ng.journal"))
 		js, _, err := tc.judge(dir, filepath.Join(dir, "call"), time.Time{}, time.Time{})
 		if err != nil {
 			t.Errorf("%s: %v", tc.name, err)

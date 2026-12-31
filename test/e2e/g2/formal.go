@@ -22,6 +22,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -98,14 +99,15 @@ func judgments(dir, call string, pc g0a.Call, from, to time.Time, stopped, rtcp 
 	var lacks []runjson.ID // the files that no judgment can rest on
 	var files []runjson.File
 	for _, p := range paths {
-		b, err := os.ReadFile(filepath.Join(dir, p.path))
+		in, err := os.Open(filepath.Join(dir, p.path))
 		if errors.Is(err, fs.ErrNotExist) {
 			lacks = append(lacks, runjson.ID(p.id))
 			continue
 		}
 		var f runjson.File
 		if err == nil {
-			f, err = keep(call, p, b)
+			f, err = keep(call, p, in)
+			_ = in.Close()
 		}
 		if err != nil {
 			return nil, nil, err
@@ -174,19 +176,20 @@ func judgments(dir, call string, pc g0a.Call, from, to time.Time, stopped, rtcp 
 	return append(js, keys, logs, guards, cfg, objects, ev), append(files, more...), nil
 }
 
-// keep copies b, file p of a path run, to call/g2 and returns its entry
+// keep copies in, file p of a path run, to call/g2 and returns its entry
 // in the formal run's run.json.
-func keep(call string, p pathFile, b []byte) (runjson.File, error) {
+func keep(call string, p pathFile, in io.Reader) (runjson.File, error) {
 	rel := filepath.Join("g2", filepath.Base(p.path))
+	sum, n := sha256.New(), int64(0)
 	err := os.MkdirAll(filepath.Join(call, "g2"), 0o755)
 	if err == nil {
-		err = writeSparse(filepath.Join(call, rel), b)
+		n, err = writeSparse(filepath.Join(call, rel), io.TeeReader(in, sum))
 	}
 	if err != nil {
 		return runjson.File{}, err
 	}
 	return runjson.File{ID: runjson.ID(p.id), Kind: runjson.FileKind(p.kind), Path: runjson.RelPath(rel),
-		SHA256: runjson.SHA256(fmt.Sprintf("%x", sha256.Sum256(b))), Bytes: int64(len(b))}, nil
+		SHA256: runjson.SHA256(fmt.Sprintf("%x", sum.Sum(nil))), Bytes: n}, nil
 }
 
 // pathCallID is the Call-ID that the pjsua logs of the path run of c in dir
@@ -210,21 +213,27 @@ func reason(key string, err error) runjson.Reason {
 	return runjson.Reason(key + ": " + why)
 }
 
-// writeSparse writes b to file name, leaving its all-zero 64 KiB blocks as
-// holes: a gate journal is 64 MiB, mostly zeros.
-func writeSparse(name string, b []byte) error {
+// writeSparse writes in to file name, leaving its all-zero 64 KiB blocks as
+// holes, and returns its length: a gate journal is 64 MiB, mostly zeros.
+func writeSparse(name string, in io.Reader) (int64, error) {
 	f, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	var zero [64 << 10]byte
-	for off := 0; off < len(b) && err == nil; off += len(zero) {
-		if block := b[off:min(off+len(zero), len(b))]; !bytes.Equal(block, zero[:len(block)]) {
-			_, err = f.WriteAt(block, int64(off))
+	var size int64
+	b, zero := make([]byte, 64<<10), make([]byte, 64<<10)
+	for err == nil {
+		var n int
+		n, err = io.ReadFull(in, b)
+		if !bytes.Equal(b[:n], zero[:n]) {
+			if _, werr := f.WriteAt(b[:n], size); werr != nil {
+				err = werr
+			}
 		}
+		size += int64(n)
 	}
-	if err == nil {
-		err = f.Truncate(int64(len(b)))
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		err = f.Truncate(size)
 	}
-	return errors.Join(err, f.Close())
+	return size, errors.Join(err, f.Close())
 }

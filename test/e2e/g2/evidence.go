@@ -17,6 +17,7 @@ limitations under the License.
 package g2
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -89,7 +90,7 @@ func judgeEvidence(j *runjson.Judgment, dir, call string, filed []runjson.File) 
 		}
 		var f runjson.File
 		if err == nil {
-			f, err = keep(call, p, b)
+			f, err = keep(call, p, bytes.NewReader(b))
 		}
 		if err != nil {
 			return nil, err
