@@ -260,9 +260,9 @@ metric with the alert or rollback signal it supports.
 The Helm chart installs on Kubernetes 1.37 and later. On 1.37 the
 `DRADeviceTaints` feature gate must stay on, as it is by default, because the
 taints of blocks that are not free depend on it; 1.38 locks it on. The kind
-tests in CI run on Kubernetes v1.38.0, and [K02](docs/cases/g1.md#k02) and
-[K03](docs/cases/g1.md#k03) also run on v1.37.0. The admission tests and the
-lab use v1.38.0.
+tests in CI run on Kubernetes v1.38.0. [K02](docs/cases/g1.md#k02),
+[K03](docs/cases/g1.md#k03) and G2's [path](docs/cases/g2.md#path) also run on
+v1.37.0. The admission tests and the lab use v1.38.0.
 
 A cluster should run Kubernetes 1.37.4 or later. Its nodes should run
 containerd 2.3.9 or a later 2.3 release, or 2.4.4 or later, and runc 1.5.4 or a
