@@ -225,6 +225,44 @@ func TestDeleteGrantFiles(t *testing.T) {
 	}
 }
 
+// Files of a UID stay while what may hold them cannot be read.
+func TestDeleteGrantFilesUnread(t *testing.T) {
+	other := ids.EpochID{0xe1}
+	for _, tc := range []struct {
+		bucket string
+		key    []byte
+	}{
+		{"blocks", []byte(testName())},
+		{"epochs", other[:]},
+		{"intents", grantTxn[:]},
+		{"abandoned", grantTxn[:]},
+	} {
+		db := filesDB(t)
+		localUpdate(t, db, func(tx *LocalTx) error {
+			if err := tx.Abandon(testRecord, grantTxn, 1); err != nil {
+				return err
+			}
+			e := testEpoch
+			e.End = "Exited"
+			return tx.AddEpoch(testRecord, other, e)
+		})
+		flipStored(t, db, bs("rec", testRecord, tc.bucket), tc.key)
+		var gone bool
+		err := Update(db, func(tx *LocalTx) (err error) { gone, err = tx.DeleteGrantFiles(testRecord, testUID); return err })
+		if verdict(err) != Corrupt || gone {
+			t.Errorf("%s not readable: deleted %t, %v; want corrupt", tc.bucket, gone, err)
+		}
+		if err := db.View(func(tx *bolt.Tx) error {
+			if n := keys(bucketAt(tx, bs("rec", testRecord, "files"))); n != 2 {
+				t.Errorf("%s not readable: %d stored files left, want 2", tc.bucket, n)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // The files read back from disk must be the stored ones too.
 func TestCommitGrantFilesChecksReadBack(t *testing.T) {
 	other := []byte("{}\n")
