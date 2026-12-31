@@ -525,6 +525,12 @@ rang), and it drops all media of a UA behind a NAT whose SDP gives its private
 address: in three such calls neither side heard the other, while with
 `strict-source` alone both did throughout. v1 does not set it.
 
+In the lab, [Q04](docs/baselines/g3.md#q04) ran a call on a reused port three times with
+`strict-source` in the offer and the answer and three times without it, on RTPengine
+mr26.0.1.33. With it, the relay sent 2 or 3 of ua-b's packets on to ua-c, and none of
+them had come after ua-d's first packet. Without it, the relay sent on all 251, and
+ua-c's recording of that call was silent.
+
 v1 also gives RTPengine no `--endpoint-learning`, so mr26.0.1.33 learns with its
 default, `heuristic`, which prefers the source that the SDP names. `delayed` has
 no such preference: it keeps the source of the first packet that comes 3 seconds
