@@ -719,6 +719,16 @@ if ((rc != 0)) || [[ -e $T/out/capture/cgroup.tsv ]] || grep -q 'cgroup.tsv:' "$
   fail "a cgroup gone: exit $rc, $(ls "$T/out/capture"), $(awk -F'\t' '{print NF}' "$T/out/capture/cgroup.tsv.part" | sort | uniq -c)"
 fi
 
+# A sampler that got no row before the run ended says so.
+mv "$T/cg/node/cpu.pressure" "$T/cg/pressure"
+mkfifo "$T/cg/node/cpu.pressure"
+drive m13-refuse
+: <>"$T/cg/node/cpu.pressure" # ends the sampler's read
+mv "$T/cg/pressure" "$T/cg/node/cpu.pressure"
+if ((rc != 0)) || [[ $(wc -l <"$T/out/capture/cgroup.tsv") != 1 ]] || [[ $(grep 'cgroup.tsv' "$T/out/steps.txt") != "capture/cgroup.tsv has no rows" ]]; then
+  fail "a sampler without a row: exit $rc, $(cat "$T/out/steps.txt")"
+fi
+
 # Without the cgroup of the relay's container the run stops before the
 # call.
 drive m13-refuse NO_CONTAINER=1

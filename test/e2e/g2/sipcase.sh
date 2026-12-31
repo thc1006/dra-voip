@@ -252,12 +252,14 @@ stop_captures
 for f in backend gate; do
   [[ ! -e $out/capture/$f.stderr ]] || mv "$out/capture/$f.stderr" "$out/capture/$f.pcap.stderr"
 done
-if [[ -e $out/capture/cgroup.tsv ]]; then
+if [[ -e $out/capture/cgroup.tsv ]] && (($(wc -l <"$out/capture/cgroup.tsv") < 2)); then
+  echo "capture/cgroup.tsv has no rows" | tee -a "$out/steps.txt"
+elif [[ -e $out/capture/cgroup.tsv ]]; then
   # A long pause here points to a stall of the host.
   read -r most from < <(awk -F'\t' -v stopped="$stopped" 'function row(at) { if (at - t > most) { most = at - t; from = t } }
     NR > 2 { row($1) }
     { t = $1 }
-    END { if (NR < 2) t = stopped; row(stopped); printf "%.0f %.6f\n", most * 1000, from ? from : t }' "$out/capture/cgroup.tsv")
+    END { row(stopped); printf "%.0f %.6f\n", most * 1000, from ? from : t }' "$out/capture/cgroup.tsv")
   # Not %3N: the date of uutils drops its leading zeros.
   echo "the longest time between two rows of capture/cgroup.tsv: $most ms, want 100, from $(date -u -d "@$from" +%FT%T).${from: -6:3}Z" | tee -a "$out/steps.txt"
 fi
