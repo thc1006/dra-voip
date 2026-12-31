@@ -985,6 +985,38 @@ func TestReconcileStartTransfer(t *testing.T) {
 	}
 }
 
+// The database that replaced a corrupt one has row 13 once its record
+// acked a generation: a mirror ahead of it isolates the record's blocks.
+func TestReconcileStartArchivedThenBack(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, state.DBName), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	lock, db, _, err := openState(t.Context(), dir, noRun, acquireAs(testSocket(t)), testMachine, testUID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = errors.Join(db.Close(), lock.Close()) })
+	tn := newStartNode(t)
+	tn.Ledger.DB = db
+	if err := state.Update(db, func(tx *state.LocalTx) error { return tx.AddBoot(testUID, state.Boot{Nonce: ids.Nonce{9}}) }); err != nil {
+		t.Fatal(err)
+	}
+	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil {
+		t.Fatal(err)
+	}
+	if g, err := tn.gen(t); err != nil || g.AckedGen == 0 || tn.block(t).State != "Available" {
+		t.Fatalf("first start: %+v, %v, block %s; want an acked generation and Available", g, err, tn.block(t).State)
+	}
+	tn.Ledger.Mirror = t.TempDir()
+	if err := state.WriteMirror(tn.Ledger.Mirror, testRecord, state.Gen{Incarnation: 1, LocalGen: 9}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil || tn.block(t).State != "Quarantined" {
+		t.Errorf("mirror ahead: %v, block %s; want Quarantined", err, tn.block(t).State)
+	}
+}
+
 // A row 7 beside a process that cannot be read, with a socket on the
 // block's gateIngress, still completes: that holder is only warned about.
 func TestReconcileStartTransferUnread(t *testing.T) {
