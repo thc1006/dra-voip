@@ -1845,17 +1845,19 @@ fails every call through them from its first offer: a caller for whom no other r
 left gets 503 `No Relay`, and the relay logs
 `flags [strict-source port-latching] not allowed`. A release whose chart has the value
 has relays that take its flag. For the flags the older release lacks, upgrade in three
-steps; `test/e2e/g2/strictupgrade.sh` follows them on kind for `strict-source`:
+steps; `test/e2e/g2/strictupgrade.sh` follows them on kind with both flags, and checks
+that a relay of the older release refuses a request with both:
 
 1. Upgrade as in step 1 above, with `--set kamailio.strictSource=false` and
    `--set kamailio.portLatching=false` added, or only the second if the older release has
    `kamailio.strictSource`, so that Kamailio starts again without them.
+   *Followed on kind.*
 2. Replace each relay created before the upgrade: end it as step 2 of
    [Maintenance of a node with relays](#maintenance-of-a-node-with-relays) says, and ask
    for a new one, which runs the new `relay.image`. *Followed on kind.*
 3. Once no relay of the old release is left, upgrade again with
    `--set kamailio.strictSource=true` and `--set kamailio.portLatching=true`, which starts
-   Kamailio again with the flags.
+   Kamailio again with the flags. *Followed on kind.*
 
 A call recorded before a flag was on keeps the flags it had: its restore does not send the
 new one, so its exchange, up to the older bound (717 bytes without `strict-source`, 701
