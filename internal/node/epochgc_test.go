@@ -223,6 +223,7 @@ func TestCollectJournalsUnstoredQuarantine(t *testing.T) {
 		t.Fatalf("quarantine: %v, want ErrRetry", err)
 	}
 	tn.Ledger.frozen = time.Time{}
+	tn.Ledger.refused.Store(false) // as a new round does
 	if err := tn.CollectEpochs(t.Context()); err != nil {
 		t.Error(err)
 	}
@@ -247,12 +248,70 @@ func TestCollectJournalsFailedIsolation(t *testing.T) {
 		if err := tn.isolate(t.Context(), &tn.api.eo, blocks, 10); !errors.Is(err, c.want) {
 			t.Fatalf("isolate: %v, want %v", err, c.want)
 		}
+		tn.Ledger.refused.Store(false) // as a new round does
 		if err := tn.CollectEpochs(t.Context()); !errors.Is(err, c.want) {
 			t.Errorf("CollectEpochs: %v, want %v", err, c.want)
 		}
 		if _, err := os.Stat(dir); err != nil {
 			t.Errorf("isolate returned %v: %v, want the journal kept", c.want, err)
 		}
+	}
+}
+
+// A round whose isolation was refused deletes nothing, also once commits
+// work again, nor does one that then cannot read the record. The next one
+// does, here with nothing left to isolate for.
+func TestCollectEpochsAfterRefusedWrite(t *testing.T) {
+	tn, dir := grantedAgain(t)
+	good := tn.api.eo.Status
+	stale := good
+	stale.WriteID = ids.WriteID{7: 99}.String()
+	tn.api.put(stale)
+	tn.Ledger.frozen = time.Now().Add(time.Hour)
+	if err := tn.reconcileRound(t.Context()); !errors.Is(err, reconcile.ErrRetry) {
+		t.Fatalf("reconcileRound: %v, want ErrRetry", err)
+	}
+	tn.Ledger.frozen = time.Time{}
+	for _, round := range []string{"refused", "record not read"} {
+		if err := tn.CollectEpochs(t.Context()); err != nil || len(tn.res.objs) != 1 {
+			t.Errorf("%s: %v, %d RelayEpochs, want 1", round, err, len(tn.res.objs))
+		}
+		if _, err := os.Stat(dir); err != nil {
+			t.Errorf("%s: %v, want the journal kept", round, err)
+		}
+		tn.api.getErrs = 1
+		if err := tn.reconcileRound(t.Context()); err == nil {
+			t.Fatal("reconcileRound read the record")
+		}
+	}
+	tn.api.put(good)
+	if err := errors.Join(tn.reconcileRound(t.Context()), tn.CollectEpochs(t.Context())); err != nil || len(tn.res.objs) != 0 {
+		t.Errorf("next round: %v, %d RelayEpochs, want none", err, len(tn.res.objs))
+	}
+	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("next round: %v, want no journal", err)
+	}
+}
+
+// refusedRead has a write refused after the next read of tn's record.
+type refusedRead struct {
+	*fakeAPI
+	tn *testNode
+}
+
+func (r refusedRead) Get(ctx context.Context, name string) (*v1alpha1.EndpointOwnership, time.Time, error) {
+	r.tn.Reconcile.External = r.fakeAPI
+	defer r.tn.Ledger.refused.Store(true)
+	return r.fakeAPI.Get(ctx, name)
+}
+
+// A round keeps the note of a write refused since it read the record, as an
+// isolation for a newer version of it may be.
+func TestReconcileRoundKeepsLaterRefusal(t *testing.T) {
+	tn := newTestNode(t)
+	tn.Reconcile.External = refusedRead{&tn.api, tn}
+	if err := tn.reconcileRound(t.Context()); err != nil || !tn.Ledger.refused.Load() {
+		t.Errorf("%v, noted as refused: %t; want true", err, tn.Ledger.refused.Load())
 	}
 }
 

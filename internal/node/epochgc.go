@@ -34,8 +34,12 @@ import (
 
 // CollectEpochs deletes this node's RelayEpochs of a block's earlier
 // claims, and then their journals, once the block is granted again (design
-// L460), with one list per grant.
+// L460), with one list per grant. It leaves them to a later round once a
+// write to state.db was refused, as that may have been an isolation.
 func (n *Node) CollectEpochs(ctx context.Context) error {
+	if n.Ledger.refused.Load() {
+		return nil
+	}
 	var due []state.NamedBlock
 	err := n.Ledger.view(func(tx *ledgerTx) error {
 		all, err := tx.tx.Blocks(n.Record)
