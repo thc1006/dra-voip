@@ -365,3 +365,60 @@ func TestDrainReportConflictContextEnded(t *testing.T) {
 		t.Errorf("relay ended with %v, want SIGKILL", err)
 	}
 }
+
+// A first ConfirmStart or drain report of an epoch whose block is under
+// another by now is refused, and so is a first ReadyToRegister before a
+// drain. The block stays as it is.
+func TestRequestAfterOtherEpoch(t *testing.T) {
+	ready := func(tn *testNode, pid int, epoch ids.EpochID) authority.Reply {
+		return tn.readyToRegister(context.Background(), pid, epoch)
+	}
+	for _, c := range []struct {
+		name, state string
+		ask         func(*testNode, int, ids.EpochID) authority.Reply
+	}{
+		{"ConfirmStart", "Starting", (*testNode).confirm},
+		{"ReadyToRegister", "Serving", ready},
+		{"ReportDraining", "Serving", reports[authority.OpReportDraining]},
+		{"ReportDraining again", "Draining", reports[authority.OpReportDraining]},
+		{"ReportDrainComplete", "Draining", reports[authority.OpReportDrainComplete]},
+	} {
+		tn := newTestNode(t)
+		alive := true
+		epoch := tn.started(t, &alive)
+		tn.setProto(t, epoch, 2)
+		tn.setEpoch(t, c.state, ids.EpochID{9})
+		if r := c.ask(tn, os.Getpid(), epoch); r.Result != authority.NotPrepared || tn.block(t).State != c.state {
+			t.Errorf("%s: reply %+v, block %s; want %s, %s", c.name, r, tn.block(t).State, authority.NotPrepared, c.state)
+		}
+	}
+}
+
+// An epoch is of one claim: on another claim's socket it is refused.
+func TestReportOnOtherClaimsSocket(t *testing.T) {
+	tn := newTestNode(t)
+	alive := true
+	epoch := tn.serving(t, &alive)
+	r := claimSocket{tn.Node, otherUID}.ReportDraining(t.Context(), authority.Caller{PID: os.Getpid()}, epoch.String())
+	if r.Result != authority.CallerRejected || tn.block(t).State != "Serving" {
+		t.Errorf("reply %+v, block %s; want %s, Serving", r, tn.block(t).State, authority.CallerRejected)
+	}
+}
+
+// A second, different drain report of an epoch does not quarantine a block
+// that drains under another one.
+func TestDrainConflictAfterOtherEpoch(t *testing.T) {
+	tn := newTestNode(t)
+	alive := true
+	epoch := tn.serving(t, &alive)
+	if r := tn.reportDrainComplete(os.Getpid(), epoch, testReport); r.Result != authority.OK {
+		t.Fatalf("first report: %+v", r)
+	}
+	tn.setEpoch(t, "Draining", ids.EpochID{9})
+	tn.relays = nil // the relay is this process, which a quarantine kills
+	other := testReport
+	other.Seq++
+	if r := tn.reportDrainComplete(os.Getpid(), epoch, other); r.Result != authority.BadRequest || tn.block(t).State != "Draining" {
+		t.Errorf("reply %+v, block %s; want %s, Draining", r, tn.block(t).State, authority.BadRequest)
+	}
+}
