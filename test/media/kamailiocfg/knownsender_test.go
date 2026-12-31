@@ -79,3 +79,33 @@ func TestG2InDialogSender(t *testing.T) {
 	u.next(t, "BYE")
 	other.next(t, "SIP/2.0 200")
 }
+
+// A reply without a transaction goes to its second Via only from a listed
+// UA or in a call that Kamailio has.
+func TestG2ReplySender(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startCfg(t, kamailio.G2, "1 127.0.0.2 32 0\n", b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	listed := net.IPv4(127, 0, 0, 2)
+	u, caller, other := newUAOn(t, listed, "callee", answerSDP), newUAOn(t, listed, "", ""), newUA(t, "", "")
+	c := k.dialFrom(caller, "reply-known", u)
+	c.ack()
+	reply := func(id string) string {
+		return "SIP/2.0 200 " + id + "\r\nVia: SIP/2.0/UDP " + k.sip.String() + ";branch=z9hG4bK-none\r\n" +
+			"Via: SIP/2.0/UDP " + caller.addr + ";branch=z9hG4bK-" + id + "\r\n" +
+			"From: <sip:caller@127.0.0.1>;tag=f-" + c.id + "\r\nTo: <sip:callee@127.0.0.1>;tag=callee\r\n" +
+			"Call-ID: " + id + "\r\nCSeq: 7 BYE\r\nContent-Length: 0\r\n\r\n"
+	}
+	other.send(k, reply("reply-none"))
+	if err := g0a.WaitLog(t.Context(), k.rt, k.name, "G2-DROP reply-no-call rm=BYE rs=200 src=udp:"+other.addr, 10*time.Second); err != nil {
+		t.Error(err)
+	}
+	other.send(k, reply(c.id))
+	if raw := string(caller.next(t, "SIP/2.0 200")); !strings.HasPrefix(raw, "SIP/2.0 200 "+c.id+"\r\n") {
+		t.Errorf("the caller got\n%s\nwant the reply of its call alone", raw)
+	}
+	u.send(k, reply("reply-listed"))
+	if raw := string(caller.next(t, "SIP/2.0 200")); !strings.HasPrefix(raw, "SIP/2.0 200 reply-listed\r\n") {
+		t.Errorf("the caller got\n%s\nwant the listed UA's reply", raw)
+	}
+}
