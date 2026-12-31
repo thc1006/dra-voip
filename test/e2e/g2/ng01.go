@@ -44,14 +44,14 @@ import (
 // variant, no G2 record, which belongs to r's run with its path
 // judgments, and the judgments of ng01Checks, of kind ng-forward, with
 // the verdict mediag2.Derived gives, and the notes of those checks. A run
-// that did not start keeps r's verdict.
+// that did not start or has no UAs keeps r's verdict.
 func NG01(dir, call string, r runjson.Run) (runjson.Run, []string, error) {
 	if r.CaseID != "M01" || r.Purpose != "formal" || r.Verdict == nil {
 		return runjson.Run{}, nil, fmt.Errorf("run %s is not a judged formal run of M01", r.RunID)
 	}
 	m := r
 	m.CaseID, m.Variant, m.Judgments, m.G2 = "NG01", "", nil, nil
-	if len(r.NotStarted) > 0 {
+	if len(r.NotStarted) > 0 || r.Uncalled() {
 		return m, nil, nil
 	}
 	var eos v1alpha1.EndpointOwnershipList

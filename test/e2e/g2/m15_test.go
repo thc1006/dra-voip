@@ -128,6 +128,7 @@ func TestHopsOf(t *testing.T) {
 // capture of frames frames.
 func m15Run(v runjson.Verdict, frames int) runjson.Run {
 	return runjson.Run{CaseID: "M01", Variant: "x", Purpose: "formal", Verdict: &v, G2: &runjson.G2{WitnessSource: "kamailio"},
+		UAs:       []runjson.UA{{Name: "ua-a"}, {Name: "ua-b"}},
 		Judgments: []runjson.Judgment{{ID: "pass-ua-a", Kind: "pass", Result: "holds"}},
 		Files:     []runjson.File{{ID: "bridge-pcap", Path: "capture/bridge.pcap"}},
 		Captures: []runjson.Capture{{ID: "bridge", Stderr: runjson.Text(fmt.Sprintf("tcpdump: listening on lab-media, link-type EN10MB (Ethernet), snapshot length 262144 bytes\n"+

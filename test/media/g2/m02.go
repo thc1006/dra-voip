@@ -29,14 +29,14 @@ import (
 // case, made: r with case ID M02, no variant, no G2 record, which belongs
 // to r's run with its path judgments, and only its rtcp judgments, with
 // the verdict they give (design decision 18). A run that did not start
-// keeps r's verdict.
+// or has no UAs keeps r's verdict.
 func M02(r runjson.Run) (runjson.Run, error) {
 	if r.Purpose != "formal" || r.Verdict == nil {
 		return runjson.Run{}, fmt.Errorf("run %s is not a formal run with a verdict", r.RunID)
 	}
 	m := r
 	m.CaseID, m.Variant, m.Judgments, m.G2 = "M02", "", nil, nil
-	if len(r.NotStarted) > 0 {
+	if len(r.NotStarted) > 0 || r.Uncalled() {
 		return m, nil
 	}
 	for _, j := range r.Judgments {

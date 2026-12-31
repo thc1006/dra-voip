@@ -126,6 +126,9 @@ func Evidence(s Session, d Deps, rc RunContext, c g0a.Call) (runjson.Run, error)
 			return r, err
 		}
 	}
+	if r.Purpose == "formal" && len(r.NotStarted) == 0 && len(r.UAs) == 0 && r.OracleSHA256 != "" {
+		r.Verdict, r.OracleSHA256 = uncalled(s.Execution), ""
+	}
 	// A UA that left no record measured nothing: its VM's clock is not
 	// read, and its legs are not measured.
 	krc := rc
@@ -223,6 +226,16 @@ func unjudged(notStarted []runjson.Reason) *runjson.Verdict {
 	}
 	why := runjson.Reason(judge.ExecutionNotJudged.Reason("path judge has not judged the run"))
 	return &runjson.Verdict{Value: "INVALID", Cause: "unknown", Reasons: []runjson.Reason{why}}
+}
+
+// uncalled is the verdict of a formal run without the record of a UA: there
+// is no call to judge. It names the first of the run's steps that failed.
+func uncalled(execution []string) *runjson.Verdict {
+	why := "the call left no record of its UAs"
+	if len(execution) > 0 {
+		why += ": " + strings.TrimPrefix(execution[0], "execution/")
+	}
+	return &runjson.Verdict{Value: "INVALID", Cause: "environment", Reasons: []runjson.Reason{runjson.Reason(printable(judge.ExecutionPremise.Reason(why)))}}
 }
 
 // recordBridgeCalls is g0a.RecordBridgeCalls; tests replace it.
