@@ -1249,6 +1249,8 @@ func TestDrainCallsEnded(t *testing.T) {
 		raiseLost                  int64 // and lose the condition of that raise, then report this one done
 		edit                       bool  // change the request's spec after the reports
 		gone                       bool  // the set is deleted before the reports
+		goneAfter                  bool  // the set is deleted after the reports
+		moved                      bool  // the block has another owner after the reports
 		noEndCalls                 bool  // the request asks for no end of calls
 		old                        bool  // the release before accepted the request
 	}{
@@ -1302,6 +1304,12 @@ func TestDrainCallsEnded(t *testing.T) {
 			want: "CallsEnded=True Done", events: doneEvent},
 		{name: "ended, no end of calls asked", phase: "Ended", noEndCalls: true, reports: []v1alpha1.EndCallsStatus{done},
 			want: "Completed=True PlannedEnd"},
+		{name: "ended, not reported, then the set gone", phase: "Ended", goneAfter: true, reports: []v1alpha1.EndCallsStatus{{}},
+			want: "CallsEnded=False NotReported"},
+		{name: "ended in progress, then the set gone", phase: "Ended", goneAfter: true, reports: []v1alpha1.EndCallsStatus{inProgress},
+			want: "CallsEnded=False NotReported"},
+		{name: "ended, not reported, then another owner", phase: "Ended", moved: true, reports: []v1alpha1.EndCallsStatus{{}},
+			want: "CallsEnded=False NotReported"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			d, reqs, epochs, sets := newDrainer("Draining", func(s *v1alpha1.SetAuthoritySpec) {
@@ -1330,6 +1338,15 @@ func TestDrainCallsEnded(t *testing.T) {
 				}
 				// A pass more with the same report adds no Event.
 				d.sync(t.Context(), 5)
+				d.sync(t.Context(), 5)
+			}
+			if c.goneAfter {
+				delete(sets.sets, "set-7")
+			}
+			if c.moved {
+				d.Owners = ownedBy("worker-a", "worker-b")
+			}
+			if c.goneAfter || c.moved {
 				d.sync(t.Context(), 5)
 			}
 			if c.raise || c.raiseLost > 0 {
