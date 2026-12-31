@@ -3,7 +3,7 @@
 These are limits of DRA VoIP that the design accepts for the first release, and what
 each means for an administrator. Bugs are tracked as GitHub issues instead. The list
 follows the code on main at
-`ef2a2e2562a166dfe1e646b595aef4a48972538543b53f6ffb6f7defc31705e6`.
+`803d8bf9ff343e7eac38cb552a5c07f06446536f8a6b1dedad7f376ea7c6979e`.
 
 ## Kubernetes 1.37 or later
 
