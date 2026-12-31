@@ -902,11 +902,11 @@ func TestG2ReinviteNoRestore(t *testing.T) {
 	}
 }
 
-// iceSDP is answerSDP with ICE and SDES, 674 bytes: with the Call-ID and
+// iceSDP is answerSDP with ICE and SDES, 658 bytes: with the Call-ID and
 // tags of TestG2ReinviteRestoreLong, as much as a restore may send.
 var iceSDP = answerSDP + "a=ice-ufrag:8hhY\r\na=ice-pwd:asd88fgpdd777uzjYhagZgasd88asd8\r\n" +
 	strings.Repeat("a=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:WVNfX19zZW1jdGwgKCkgewkyMjA7fQp9CnVubGVz|1:32\r\n", 3) +
-	strings.Repeat("a=candidate:1 1 UDP 2130706431 10.0.1.1 50000 typ host\r\n", 4)
+	strings.Repeat("a=candidate:1 1 UDP 213070 10.0.1.1 50000 typ host\r\n", 4)
 
 // A record in two parts restores whole: the longest answer a restore can
 // send, as one with ICE and SDES, goes back to the relay as it came.

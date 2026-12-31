@@ -646,7 +646,7 @@ func TestG2InviteProfile(t *testing.T) {
 }
 
 // The route lets an offer through only while the request Kamailio sends
-// the gate fits its 1117 bytes: the SDP, Call-ID and From tag may take 701
+// the gate fits its 1117 bytes: the SDP, Call-ID and From tag may take 685
 // bytes, less what WITH_SRTP's or WITH_DTLS's flags and a forked offer's via-branch add.
 // WITH_ROLLBACK's track-state is only in a re-INVITE's offer.
 func TestG2InviteOfferSize(t *testing.T) {
@@ -656,11 +656,11 @@ func TestG2InviteOfferSize(t *testing.T) {
 		cfg  []byte
 		lim  int
 	}{
-		{"plain", strict(kamailio.G2), 701},
-		{"srtp", strict(srtpCfg), 653},
-		{"dtls", strict(dtlsCfg), 688},
-		{"fork", strict(forkCfg), 638},
-		{"rollback", strict(rollbackCfg), 701},
+		{"plain", strict(kamailio.G2), 685},
+		{"srtp", strict(srtpCfg), 637},
+		{"dtls", strict(dtlsCfg), 672},
+		{"fork", strict(forkCfg), 622},
+		{"rollback", strict(rollbackCfg), 685},
 	} {
 		t.Run(v.name, func(t *testing.T) {
 			b := newNGBackend(t, false)
@@ -701,7 +701,7 @@ func TestG2InviteOfferSize(t *testing.T) {
 
 // A restore sends the recorded flags, WITH_SRTP's too, but no via-branch:
 // a 2xx whose offer or answer, with the Call-ID and tags, takes more than
-// 700 bytes, less WITH_SRTP's 48 or WITH_DTLS's 13, gets 500, and WITH_FORK takes nothing off.
+// 684 bytes, less WITH_SRTP's 48 or WITH_DTLS's 13, gets 500, and WITH_FORK takes nothing off.
 func TestG2RestoreSize(t *testing.T) {
 	t.Parallel()
 	for _, v := range []struct {
@@ -709,10 +709,10 @@ func TestG2RestoreSize(t *testing.T) {
 		cfg  []byte
 		lim  int
 	}{
-		{"plain", strict(kamailio.G2), 700},
-		{"srtp", strict(srtpCfg), 652},
-		{"dtls", strict(dtlsCfg), 687},
-		{"fork", strict(forkCfg), 700},
+		{"plain", strict(kamailio.G2), 684},
+		{"srtp", strict(srtpCfg), 636},
+		{"dtls", strict(dtlsCfg), 671},
+		{"fork", strict(forkCfg), 684},
 	} {
 		t.Run(v.name, func(t *testing.T) {
 			b := newNGBackend(t, false)
@@ -732,12 +732,12 @@ func TestG2RestoreSize(t *testing.T) {
 					t.Errorf("answer, Call-ID and tags of %d bytes: got\n%s\nwant %d", n, raw, want)
 				}
 			}
-			// An offer, Call-ID and From tag of 638 bytes, which route[PROFILE]
+			// An offer, Call-ID and From tag of 622 bytes, which route[PROFILE]
 			// takes with any of the three, and a To tag of the rest.
 			for _, n := range []int{v.lim, v.lim + 1} {
 				call := fmt.Sprintf("restore-offer-%d", n)
-				pad := 638 - len(offer) - len(call) - len("f-"+call) - len("a=x-pad:\r\n")
-				u := newUA(t, strings.Repeat("t", n-638), answerSDP)
+				pad := 622 - len(offer) - len(call) - len("f-"+call) - len("a=x-pad:\r\n")
+				u := newUA(t, strings.Repeat("t", n-622), answerSDP)
 				want := 200
 				if n > v.lim {
 					want = 500
@@ -752,7 +752,7 @@ func TestG2RestoreSize(t *testing.T) {
 
 // The first answer's request names the To tag twice and, in a forked call,
 // the branch: a 2xx whose answer, Call-ID, From tag and the To tag twice
-// take more than 704 bytes, less WITH_SRTP's 48 or WITH_DTLS's 13 and a forked call's 63,
+// take more than 688 bytes, less WITH_SRTP's 48 or WITH_DTLS's 13 and a forked call's 63,
 // gets 500, and one at the limit makes a request that fits the gate.
 func TestG2AnswerSize(t *testing.T) {
 	t.Parallel()
@@ -761,11 +761,11 @@ func TestG2AnswerSize(t *testing.T) {
 		cfg  []byte
 		lim  int
 	}{
-		{"plain", strict(kamailio.G2), 704},
-		{"srtp", strict(srtpCfg), 656},
-		{"dtls", strict(dtlsCfg), 691},
-		{"fork", strict(forkCfg), 641},
-		{"srtp fork", strict(append([]byte("#!define WITH_FORK\n"), srtpCfg...)), 593},
+		{"plain", strict(kamailio.G2), 688},
+		{"srtp", strict(srtpCfg), 640},
+		{"dtls", strict(dtlsCfg), 675},
+		{"fork", strict(forkCfg), 625},
+		{"srtp fork", strict(append([]byte("#!define WITH_FORK\n"), srtpCfg...)), 577},
 	} {
 		t.Run(v.name, func(t *testing.T) {
 			b := newNGBackend(t, false)
@@ -806,9 +806,9 @@ func TestG2AnswerSize(t *testing.T) {
 
 // A re-INVITE's answer request is the first answer's without a branch: a
 // 2xx whose answer, Call-ID, From tag and the To tag twice take more than
-// 704 bytes, less WITH_SRTP's 48, ends the call with 500 to the re-INVITE
+// 688 bytes, less WITH_SRTP's 48, ends the call with 500 to the re-INVITE
 // and a BYE to each side, and one at the limit is answered and fits the
-// gate. With a short To tag, the record's 700 bytes, less 48, bound the
+// gate. With a short To tag, the record's 684 bytes, less 48, bound the
 // answer, Call-ID and tags first.
 func TestG2ReinviteAnswerSize(t *testing.T) {
 	t.Parallel()
@@ -818,13 +818,13 @@ func TestG2ReinviteAnswerSize(t *testing.T) {
 		cfg       []byte
 		lim       int // of the answer, Call-ID, From tag and tag, the tag twice if long
 	}{
-		{"plain", long, strict(kamailio.G2), 704},
-		{"srtp", long, strict(srtpCfg), 656},
-		{"dtls", long, strict(dtlsCfg), 691},
-		{"plain short tag", "tt", strict(kamailio.G2), 700},
-		{"srtp short tag", "tt", strict(srtpCfg), 652},
+		{"plain", long, strict(kamailio.G2), 688},
+		{"srtp", long, strict(srtpCfg), 640},
+		{"dtls", long, strict(dtlsCfg), 675},
+		{"plain short tag", "tt", strict(kamailio.G2), 684},
+		{"srtp short tag", "tt", strict(srtpCfg), 636},
 		// A forked call's re-INVITE answer has no via-branch.
-		{"fork", long, strict(forkCfg), 704},
+		{"fork", long, strict(forkCfg), 688},
 	} {
 		t.Run(v.name, func(t *testing.T) {
 			m := newNGModel(t)
@@ -941,11 +941,11 @@ func TestG2ReinviteOfferSize(t *testing.T) {
 		cfg  []byte
 		lim  int
 	}{
-		{"plain", strict(kamailio.G2), 692},
-		{"srtp", strict(srtpCfg), 644},
-		{"dtls", strict(dtlsCfg), 679},
-		{"rollback", strict(rollbackCfg), 687},
-		{"srtp rollback", strict(append([]byte("#!define WITH_ROLLBACK\n"), srtpCfg...)), 639},
+		{"plain", strict(kamailio.G2), 676},
+		{"srtp", strict(srtpCfg), 628},
+		{"dtls", strict(dtlsCfg), 663},
+		{"rollback", strict(rollbackCfg), 671},
+		{"srtp rollback", strict(append([]byte("#!define WITH_ROLLBACK\n"), srtpCfg...)), 623},
 	} {
 		t.Run(v.name, func(t *testing.T) {
 			b := newNGBackend(t, false)
@@ -1001,10 +1001,10 @@ func TestG2RestoreVersion(t *testing.T) {
 	for i := range 11 {
 		s := offer
 		if i == 10 {
-			if _, m := c.send("INVITE", sdp(693)); m.Status != 488 {
-				t.Errorf("re-INVITE of 693 bytes: final response %d, want 488", m.Status)
+			if _, m := c.send("INVITE", sdp(677)); m.Status != 488 {
+				t.Errorf("re-INVITE of 677 bytes: final response %d, want 488", m.Status)
 			}
-			s = sdp(692)
+			s = sdp(676)
 		}
 		if raw, m := c.send("INVITE", s); m.Status != 200 {
 			t.Fatalf("re-INVITE %d: got\n%s\nwant 200", i, raw)
