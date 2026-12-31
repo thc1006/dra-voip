@@ -877,6 +877,29 @@ func TestApplyDropsEndedEvidence(t *testing.T) {
 	if v, ok := ctl.tables["evo"][t1]; ok {
 		t.Errorf("evo still has %s = %s after the retry", t1, v)
 	}
+
+	// If only the removal of the mark fails, the retry removes it.
+	t2 := "7:claim-2:" + epoch
+	ctl.tables["endc"][t2] = "1"
+	api.set.Spec.Revision, api.set.Spec.ClaimUID = 6, "claim-3"
+	api.epochs[0].Spec.ClaimUID = "claim-3"
+	ctl.hook = func() {
+		delete(ctl.fail, "htable.delete")
+		if ctl.calls[len(ctl.calls)-1] == "htable.delete endc "+t2 {
+			ctl.fail["htable.delete"] = errors.New("ctl: i/o timeout")
+		}
+	}
+	if err := e.Apply(t.Context(), 7); err == nil {
+		t.Error("Apply: no error, want the failed removal of the mark")
+	}
+	ctl.hook = nil
+	delete(ctl.fail, "htable.delete")
+	if err := e.Apply(t.Context(), 7); err != nil {
+		t.Fatal(err)
+	}
+	if v, ok := ctl.tables["endc"][t2]; ok {
+		t.Errorf("endc still has %s = %s after the retry", t2, v)
+	}
 }
 
 // A tuple whose count cannot be created at 0 does not become a candidate.
