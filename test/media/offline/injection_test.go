@@ -242,11 +242,10 @@ func TestNegative(t *testing.T) {
 			"negative-arrival ua-a void", "sender-evidence ua-a injection-invalid"}},
 		{"sender stops", block, "relay-1", t0.Add(25 * time.Second),
 			[]string{"negative-arrival ua-b fail", "negative-delivery ua-b fail", "sender-evidence ua-b injection-invalid"}},
-		{"no BYE", block, "relay-1", time.Time{}, []string{"negative-arrival ua-b fail", "capture-completeness ua-b void",
-			"negative-delivery ua-b fail", "capture-completeness ua-b void", "sender-evidence ua-b void"}},
+		{"no BYE", block, "relay-1", time.Time{}, []string{"negative-arrival ua-b fail", "negative-delivery ua-b fail", "sender-evidence ua-b void"}},
 	} {
 		var got []string
-		for _, j := range negative([]runjson.Injection{tc.in}, hs, c, l, tc.relay, bridge, b, tc.bye) {
+		for _, j := range negative([]runjson.Injection{tc.in}, hs, c, l, tc.relay, bridge, b, tc.bye, t0.Add(30*time.Second)) {
 			got = append(got, fmt.Sprintf("%s %s %s", j.Kind, j.Direction.To, j.Result))
 		}
 		if !slices.Equal(got, tc.want) {
@@ -255,12 +254,12 @@ func TestNegative(t *testing.T) {
 	}
 	// Without its packet 2, the port block holds in both columns.
 	bridge = onePoint("bridge", slices.Concat(udps[:2], sending))
-	for _, j := range negative([]runjson.Injection{block}, hs, c, l, "relay-1", bridge, b, t0.Add(20*time.Second)) {
+	for _, j := range negative([]runjson.Injection{block}, hs, c, l, "relay-1", bridge, b, t0.Add(20*time.Second), t0.Add(30*time.Second)) {
 		if j.Result != judge.Holds {
 			t.Errorf("port block with no packet after it: %s %s %v, want it to hold", j.Kind, j.Result, j.Reasons)
 		}
 	}
-	js := negative([]runjson.Injection{block}, hs, c, l, "relay-2", bridge, b, t0.Add(20*time.Second))
+	js := negative([]runjson.Injection{block}, hs, c, l, "relay-2", bridge, b, t0.Add(20*time.Second), t0.Add(30*time.Second))
 	if len(js) != 3 || js[0].Result != judge.Void || !slices.Equal(js[0].Reasons, []string{judge.ObservationInput.Reason("the oracle has no d_dir for ua-a/relay-2/ua-b")}) ||
 		js[1].Result != judge.Holds || js[2].Result != judge.Holds {
 		t.Errorf("port block without a d_dir: %+v, want only the arrival void", js)
@@ -275,7 +274,7 @@ func TestNegative(t *testing.T) {
 	hs = append(hs, health(func(h *runjson.CaptureHealth) { h.Capture = "tap-lm-ua-1" })[0],
 		health(func(h *runjson.CaptureHealth) { h.Capture = "tap-lm-ua-2" })[0])
 	var got []string
-	for _, j := range negative([]runjson.Injection{block}, hs, c, l, "relay-1", taps, b, t0.Add(20*time.Second)) {
+	for _, j := range negative([]runjson.Injection{block}, hs, c, l, "relay-1", taps, b, t0.Add(20*time.Second), t0.Add(30*time.Second)) {
 		got = append(got, fmt.Sprintf("%s %s %v", j.Kind, j.Result, j.Evidence))
 	}
 	want := []string{"negative-arrival fail [tap-lm-ua-2]", "negative-delivery fail [tap-lm-ua-2 tap-lm-ua-1]", "sender-evidence holds [tap-lm-ua-1]"}
@@ -294,7 +293,7 @@ func TestNegative(t *testing.T) {
 		taps.legs[id], _ = rtp.Group(id, us)
 	}
 	got = nil
-	for _, j := range negative([]runjson.Injection{block}, hs, c, l, "relay-1", taps, b, t0.Add(20*time.Second)) {
+	for _, j := range negative([]runjson.Injection{block}, hs, c, l, "relay-1", taps, b, t0.Add(20*time.Second), t0.Add(30*time.Second)) {
 		got = append(got, fmt.Sprintf("%s %s %v", j.Kind, j.Result, j.Reasons))
 	}
 	if want := "negative-delivery holds []"; !slices.Contains(got, want) {

@@ -161,6 +161,37 @@ func TestJudgeRunNoBYE(t *testing.T) {
 	}
 }
 
+// run.json also takes a packet that reaches ua-b after a port block in a
+// call whose capture has no BYE, and the leak fails.
+func TestJudgeRunLeakNoBYE(t *testing.T) {
+	p, _, err := oracle.Load("../oracle/testdata/oracle-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, pcaps, udps := portBlockG0b(t)
+	udps["tap-ua-2"][1].At = udps["tap-ua-2"][1].At.Add(time.Second) // past the relay's d_dir
+	c, h := run.Captures[0], run.CaptureHealth[0]
+	h.Stop.OK, h.Stop.IntervalEnd = false, nil
+	for _, pt := range pcaps {
+		c.ID, h.Capture = runjson.ID(pt.ID), runjson.ID(pt.ID)
+		run.Captures, run.CaptureHealth = append(run.Captures, c), append(run.CaptureHealth, h)
+		g0a.AddIncomplete(&run, h.Capture)
+	}
+	in := g0bRunDir(t, run, pcaps, udps)
+	in.Oracle, in.Item = p, baseline.Item{CaseID: "M20", Variant: "port-block", Declared: "negative"}
+	if _, err := JudgeRun(in.Dir, func(baseline.Item) (Result, error) { return Analyze(in) }, nil); err != nil {
+		t.Fatal(err)
+	}
+	r, _, _, _, err := load(Input{Dir: in.Dir, Topology: in.Topology})
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(r.Judgments, func(j runjson.Judgment) bool { return j.Kind == runjson.JudgmentKind(judge.NegativeArrival) })
+	if i < 0 || r.Judgments[i].Result != runjson.JudgmentResult(judge.Fail) {
+		t.Errorf("negative-arrival is not a fail in run.json: %+v", r.Judgments)
+	}
+}
+
 // TestAnalyzeUnwhole judges a call in which one tap, tap, may have
 // missed packets. That tap's packet and RTCP checks are void, naming it;
 // the other taps' hold, or fail on a packet sent past the relay.
