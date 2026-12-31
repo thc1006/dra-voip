@@ -119,11 +119,35 @@ gone() {
   going=()
 }
 
+# A subshell has a RANDOM of its own, so the seed's draws are all made here.
+any_worker() { if ((RANDOM % 2)); then node=$worker; else node=$worker2; fi; }
+
 # Each fault_F puts fault F on; each heal_F brings the cluster back after it.
 fault_pod_delete() { end delete "$RANDOM"; }
 fault_pod_evict() { end evict "$RANDOM"; }
 heal_pod_delete() { gone; start ""; }
 heal_pod_evict() { heal_pod_delete; }
+
+fault_node_drain() {
+  local i node
+  any_worker
+  drained=$node
+  "${kubectl[@]}" cordon "$drained"
+  plan drain -node "$drained" || stuck "the drain of $drained failed"
+  for ((i = ${#live[@]} - 1; i >= 0; i--)); do
+    [[ $(cut -d' ' -f4 <<<"${live[i]}") == "$drained" ]] || continue
+    going+=("${live[i]}")
+    unset "live[$i]"
+  done
+  live=("${live[@]}")
+}
+heal_node_drain() {
+  gone
+  "${kubectl[@]}" get relaydrains -o json | jq -r --arg n "$drained" '.items[] | select(.spec.target.node == $n) | .metadata.name' |
+    xargs -r "${kubectl[@]}" delete relaydrain
+  "${kubectl[@]}" uncordon "$drained"
+  start "$drained"
+}
 
 # place PAIR SECONDS SETTLED has pair PAIR of the UAs call in the background.
 pairs=(path new third) hosts=("221 222" "223 224" "225 226") uas=("ua-a ua-b" "ua-c ua-d" "ua-e ua-f")
@@ -262,7 +286,7 @@ done
 relays=()
 
 RANDOM=$DEMO_SEED
-faults=(pod-delete pod-evict)
+faults=(pod-delete pod-evict node-drain)
 end=$((SECONDS + soak))
 while ((SECONDS < end)); do
   for ((i = ${#faults[@]} - 1; i > 0; i--)); do
