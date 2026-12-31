@@ -82,6 +82,8 @@ DRA VoIP 在節點上已有的 IPv4 位址上分配 UDP 埠區塊。inventory �
 
 改開 `kamailio.dtls` 時，Kamailio 也接受 DTLS-SRTP 的 offer（[RFC 5763](https://www.rfc-editor.org/rfc/rfc5763)）：走 UDP/TLS/RTP/SAVP，只有一個 SHA-256 fingerprint 和一個 `a=setup`，沒有 SDES key。它的 2xx 也要符合同樣條件，setup 是 active 或 passive。relay 用自己的憑證在兩側各自終結 DTLS，拿每個 user agent 的憑證核對它的 fingerprint，也不向被叫提供 SDES key。上面的上限在這時各少 13 bytes。開啟之前，每個 relay 都要先升級到 gate 會收 `SDES-off` 的版本：較舊的 gate 會拒絕所有通話，RTP/AVP 的也一樣。目前還沒有 lab case 跑過 DTLS-SRTP 通話。
 
+gate 替 DTLS-SRTP 通話寫的 journal 紀錄和 RTP/AVP 通話一樣。把 offer 或 answer（建立通話時或 re-INVITE 的）、rollback 或 delete 送給 RTPengine 之前，它先寫一筆紀錄並 sync，內容是 request ID、Call-ID、tag、命令和 NG 請求的 SHA-256。RTPengine 的回覆另有一筆，帶同樣的 request ID、Call-ID 和 tag，加上回覆的 result，以及回覆去掉 cookie 後的 SHA-256。SDP 只透過這些雜湊進到 journal，所以從 journal 讀不出 fingerprint 或 `a=setup`。DTLS handshake 不經過 gate，所以 journal 也不會寫它有沒有成功。所有紀錄種類列在 [record.go](internal/journal/record.go)。
+
 relay Pod 和 dra-voip-node 使用 `hostNetwork: true`。NetworkPolicy 對這種 Pod 有沒有作用，[要看叢集用的 network plugin](https://kubernetes.io/docs/concepts/services-networking/network-policies/#networkpolicy-and-hostnetwork-pods)，所以本專案不依賴它。
 
 任何 Service 的 `externalIPs` 都不可以有區塊的位址，也不可以有 `kamailio.listen` 的位址。請啟用 API server 的 admission plugin [DenyServiceExternalIPs](https://kubernetes.io/docs/reference/access-authn-authz/admission-controllers/#denyserviceexternalips)，它預設是關閉的。它不會動現有 Service 的 `externalIPs`，所以啟用後要檢查一次這些 Service。load balancer 也不可以把這些位址分配給 Service；k3s 的 [ServiceLB](https://docs.k3s.io/networking/networking-services#service-load-balancer) 要停用，或讓它避開有區塊的節點和 Kamailio 的節點。然後確認沒有 Service 的 status 還留著這些位址。區塊或 Kamailio 要用新的位址前，這兩項檢查都要再做一次。
