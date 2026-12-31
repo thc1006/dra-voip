@@ -57,6 +57,13 @@ func TestFilesFirst(t *testing.T) {
 			f.Record[0].Seq = 1
 		}, []r{"fail", "holds", "holds"}},
 		{"first Prepare refused for another reason", func(f *Faulted) { f.Record[0].Data = other }, []r{"void", "holds", "holds"}},
+		{"first Prepare refused for another reason, the second met the fault", func(f *Faulted) {
+			f.Record = slices.Insert(f.Record, 0, events.Event{Seq: 1, Kind: "prepare-result", Data: other})
+			f.Record[1].Seq, f.Record[2].Seq = 2, 3
+		}, []r{"void", "holds", "holds"}},
+		{"first Prepare met another fault point", func(f *Faulted) {
+			f.Record[0].Data = []byte(`{"claim":"u","error":"fault at prepare/config-write: input/output error"}`)
+		}, []r{"void", "holds", "holds"}},
 		{"first Prepare refused for another reason, a container while paused", func(f *Faulted) {
 			f.Record[0].Data, f.Containers = other, 1
 		}, []r{"fail", "holds", "holds"}},
