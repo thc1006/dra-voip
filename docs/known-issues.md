@@ -226,13 +226,19 @@ RTPengine's default learning.
 
 dra-voip-node, voip-controller and voip-kamailio-executor export the metrics in
 [metrics.md](metrics.md) once `node.metricsPort`, `controller.metricsPort` and
-`kamailio.metricsPort` are set. They cover blocks, relays, clock offsets and how long
-Kamailio stays closed to new calls, and for relays of protocol 2 each block's total of RTP
-packets, loss and jitter over the calls that have ended
-([what they leave out](metrics.md#rtp-figures)). No metric reports loss, jitter or a MOS
-for one call, and none of these figures covers a call in progress. RTPengine logs each
-call's packet counts when the call ends, to the relay container's log; anything more has
-to come from the endpoints.
+`kamailio.metricsPort` are set. They cover blocks, relays, missing
+[access rules](operations.md#the-access-rules-of-the-relays), clock offsets, how long
+Kamailio stays closed to new calls, and failed re-INVITEs that may have left a call's media
+on an offer that its dialog does not have. For relays of protocol 2 they also give, for each
+node, the number of NG requests whose outcome is unknown and the time that journal writes
+and syncs take.
+
+Each block of such a relay has its total of RTP packets, loss and jitter over the calls that
+have ended ([what they leave out](metrics.md#rtp-figures)). Loss and jitter come only from
+calls in which both endpoints sent RTCP. No metric reports loss, jitter or a MOS for one
+call, and the RTP figures cover no call in progress. RTPengine logs each call's packet
+counts when the call ends, to the relay container's log; anything more has to come from the
+endpoints.
 
 ## RTPengine forwards in user space
 
