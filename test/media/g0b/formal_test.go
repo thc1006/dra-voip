@@ -291,6 +291,55 @@ func TestJudgeFormal(t *testing.T) {
 	}
 }
 
+// A baseline run is not judged, and one that did not start keeps its verdict.
+func TestJudgeFormalNotJudged(t *testing.T) {
+	b, err := os.ReadFile("../runjson/testdata/g0b-not-started.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "run.json"), string(b))
+	r := readRun(t, dir)
+	r.Purpose, r.Environment, r.Role, r.Series, r.PlanSHA256 = "formal", "lab", "formal", 1, runjson.SHA256(strings.Repeat("a", 64))
+	r.Outcome, r.Verdict = nil, unjudged(r.NotStarted)
+	writeRun(t, dir, r)
+	if r, err := JudgeFormal(dir, oracle.Params{}, nil, nil, nil); err != nil || r.Verdict == nil || r.Verdict.Value != "BLOCKED" {
+		t.Errorf("a run that did not start: %+v, %v; want its verdict BLOCKED", r.Verdict, err)
+	}
+	if b, err = os.ReadFile("../runjson/testdata/g0b-baseline.json"); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(dir, "run.json"), string(b))
+	if _, err := JudgeFormal(dir, oracle.Params{}, nil, nil, nil); err == nil || !strings.Contains(err.Error(), "is not a formal run") {
+		t.Errorf("a baseline run: %v, want it refused", err)
+	}
+}
+
+// An idle tap is not judged without the topology with Kamailio's pick or
+// without its pcap. A datagram to a UA of the call fails it as one from
+// the UA does.
+func TestIdleJudgmentsRead(t *testing.T) {
+	dir := formalDir(t, "", "{}", 0)
+	r := readRun(t, dir)
+	uaA := netip.AddrPortFrom(netip.AddrFrom4([4]byte(topologyIP(t, "ua-a"))), 4000)
+	tap := pcapOf(t, []capture.UDP{{At: time.Unix(1, 0), Src: netip.MustParseAddrPort("10.77.0.11:20000"), Dst: uaA, Payload: []byte("rtp")}})
+	writeFile(t, filepath.Join(dir, "capture/tap-lm-ua-1.pcap"), string(tap))
+	if js, err := idleJudgments(dir, r); err != nil || len(js) != 1 || js[0].Result != "fail" {
+		t.Errorf("a datagram to ua-a: %+v, %v; want fail", js, err)
+	}
+	noPCAP := r
+	noPCAP.Files = nil
+	if _, err := idleJudgments(dir, noPCAP); err == nil || !strings.Contains(err.Error(), "has no pcap") {
+		t.Errorf("no pcap: %v, want it refused", err)
+	}
+	if err := os.Remove(filepath.Join(dir, topologyFile)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := idleJudgments(dir, r); err == nil || !strings.Contains(err.Error(), "the topology of Kamailio's pick") {
+		t.Errorf("no topology.json: %v, want it refused", err)
+	}
+}
+
 // A run with a file that is not as run.json lists it is INVALID, also when
 // it is judged again, and still fails on its content.
 func TestJudgeFormalFiles(t *testing.T) {
