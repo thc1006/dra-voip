@@ -20,7 +20,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -66,6 +65,14 @@ func ng15KilledRun(t *testing.T) (r Run, k Kill, log, id string) {
 
 func unknownLine(set int, id string) string {
 	return fmt.Sprintf(" 7(12) ERROR: <script>: G2-RESTORE-UNKNOWN rc=-6 set=%d ci=%s\n", set, id)
+}
+
+// answerAfterRollback has the relay's gate send payload 1 ms after the
+// rollback, whose cookie is q0.
+func answerAfterRollback(r *Run, payload string) {
+	i := slices.IndexFunc(r.Bridge, func(u capture.UDP) bool { return bytes.Contains(u.Payload, []byte(rollbackCall)) })
+	q := r.Bridge[i]
+	r.Bridge = slices.Insert(slices.Clone(r.Bridge), i+1, capture.UDP{At: q.At.Add(time.Millisecond), Src: q.Dst, Dst: q.Src, Payload: []byte(payload)})
 }
 
 // refused500 gives ua-a a 500 in place of ua-b's 488.
@@ -167,11 +174,12 @@ func TestNG15Killed(t *testing.T) {
 				r.Bridge[i].Payload = bytes.Replace(u.Payload, []byte("15:dra-relay-epoch4:ep-114:dra-request-id"), []byte("13:dra-claim-uid7:claim-215:dra-relay-epoch4:ep-114:dra-request-id"), 1)
 			}
 		}, "fail holds holds holds holds"},
-		{"an answer", func(r *Run, k *Kill, _ *string) {
-			i := slices.IndexFunc(r.Bridge, func(u capture.UDP) bool { return bytes.Contains(u.Payload, []byte(rollbackCall)) })
-			q := r.Bridge[i]
-			r.Bridge = append(r.Bridge, capture.UDP{At: k.To.Add(time.Second), Src: q.Dst, Dst: q.Src, Payload: []byte("0 d6:result2:oke")})
+		{"a reply to the rollback", func(r *Run, _ *Kill, _ *string) { answerAfterRollback(r, "q0 d6:result2:oke") }, "fail holds holds holds holds"},
+		{"a reply to the rollback in a cut capture", func(r *Run, _ *Kill, _ *string) {
+			answerAfterRollback(r, "q0 d6:result2:oke")
+			r.BridgeStderr = ""
 		}, "fail holds holds holds holds"},
+		{"a reply to a ping", func(r *Run, _ *Kill, _ *string) { answerAfterRollback(r, "p0 d6:result4:ponge") }, "holds holds holds holds holds"},
 		{"a restore", func(r *Run, _ *Kill, _ *string) {
 			for i, u := range r.Bridge {
 				if bytes.Contains(u.Payload, []byte("-2-c-ro")) {
@@ -368,7 +376,6 @@ func TestReadNG15KillTimes(t *testing.T) {
 // A reply held past the gate's drain ends the relay after the rollback.
 func TestNG15PastDrain(t *testing.T) {
 	good, _, log, _ := ng15KilledRun(t)
-	_, _, c := good.setUp(m13Length)
 	held := Kill{Held: true, Alive: true}
 	for _, tc := range []struct {
 		name string
@@ -382,12 +389,10 @@ func TestNG15PastDrain(t *testing.T) {
 		}, "holds holds holds holds void"},
 		{"no quarantine", func(r *Run, _ *Kill, _ *string) { r.Quarantines = nil }, "holds holds holds fail holds"},
 		{"the outcome not logged", func(_ *Run, _ *Kill, log *string) { *log = "0(1) INFO: <script>: G2-READY\n" }, "holds fail holds holds holds"},
-		{"a reply to the rollback", func(r *Run, _ *Kill, _ *string) {
-			i := slices.IndexFunc(r.Bridge, func(u capture.UDP) bool { return bytes.Contains(u.Payload, []byte(rollbackCall)) })
-			q := r.Bridge[i]
-			reply := capture.UDP{At: q.At.Add(time.Millisecond), Src: netip.AddrPortFrom(c.Relay.IP, c.Relay.NGPort), Dst: q.Src, Payload: []byte("q0 d6:result2:oke")}
-			r.Bridge = slices.Insert(slices.Clone(r.Bridge), i+1, reply)
-		}, "fail holds holds holds holds"},
+		{"a reply to the rollback", func(r *Run, _ *Kill, _ *string) { answerAfterRollback(r, "q0 d6:result2:oke") }, "fail holds holds holds holds"},
+		{"a reply to a ping", func(r *Run, _ *Kill, _ *string) {
+			answerAfterRollback(r, "p0 d6:result5:error12:error-reason32:NG request not sent within 500mse")
+		}, "holds holds holds holds holds"},
 	} {
 		r, k, l := good, held, log
 		tc.edit(&r, &k, &l)

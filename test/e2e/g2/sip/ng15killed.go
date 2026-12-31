@@ -238,8 +238,10 @@ func NG15Killed(r Run, k Kill, log string) (obs []g1.Observation, notes []string
 				wrong = append(wrong, fmt.Sprintf("the rollback has %s %q, the call's offer %q", key, got, c.Keys[key]))
 			}
 		}
-		if i := slices.IndexFunc(r.Bridge, func(u capture.UDP) bool { return u.Src == gate && u.At.After(rollbacks[0].At) }); i >= 0 {
-			fails = append(fails, fmt.Sprintf("the relay's address answered %v after the rollback", r.Bridge[i].At.Sub(rollbacks[0].At)))
+		if i := slices.IndexFunc(r.Bridge, func(u capture.UDP) bool {
+			return u.Src == gate && slices.ContainsFunc(rollbacks, func(q ngstream.Message) bool { return strings.HasPrefix(string(u.Payload), q.Cookie+" ") })
+		}); i >= 0 {
+			fails = append(fails, fmt.Sprintf("the rollback got a reply after %v", r.Bridge[i].At.Sub(rollbacks[0].At)))
 		}
 	}
 	if len(at(reqs, "-xo"))+len(at(reqs, "-xa")) > 0 {
