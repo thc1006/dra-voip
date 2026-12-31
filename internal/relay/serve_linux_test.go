@@ -1365,6 +1365,31 @@ func TestReconnectWaitResets(t *testing.T) {
 	})
 }
 
+// Only a pong shows that RTPengine answers.
+func TestPingAnswers(t *testing.T) {
+	for _, c := range []struct{ reply, err string }{
+		{reply: "ping d6:result4:ponge"},
+		{"ping d6:result5:errore", "ping answered"},
+		{"ping de", "ping answered"},
+		{"ping 4:pong", "ping answered"},
+		{"ping d6:res", "EOF"},
+	} {
+		conn, backend := net.Pipe()
+		go func() {
+			_, _ = backend.Read(make([]byte, 100))
+			_, _ = backend.Write([]byte(c.reply))
+			if c.err == "EOF" {
+				_ = backend.Close()
+			}
+		}()
+		err := ping(t.Context(), conn, slog.New(slog.DiscardHandler))
+		if (err == nil) != (c.err == "") || err != nil && !strings.Contains(err.Error(), c.err) {
+			t.Errorf("%q: ping = %v, want %q", c.reply, err, c.err)
+		}
+		_ = conn.Close()
+	}
+}
+
 // Only the process that listens on relayBackend's port passes, also when
 // many sockets that do not collide with it share the port.
 func TestHoldsBackend(t *testing.T) {
@@ -1414,6 +1439,20 @@ func TestHoldsBackend(t *testing.T) {
 	}
 	if err := holdsBackend(t.Context(), os.Getpid(), port); err == nil || !strings.Contains(err.Error(), "is not rtpengine's") {
 		t.Errorf("a socket of no process in the answer: %v", err)
+	}
+	// Sockets that a scan may have left out are not rtpengine's.
+	sockets.Ports = func(ctx context.Context, p sockdiag.Proto, bind netip.Addr, first, last uint16) (sockdiag.Dump, error) {
+		d, err := sockdiag.ReadPorts(ctx, p, bind, first, last)
+		d.Complete = false
+		return d, err
+	}
+	sockets.All = func(context.Context, sockdiag.Proto) (sockdiag.Dump, error) { return sockdiag.Dump{}, nil }
+	if err := holdsBackend(t.Context(), os.Getpid(), port); err == nil || !strings.Contains(err.Error(), "incomplete") {
+		t.Errorf("an incomplete scan: %v", err)
+	}
+	sockets.All = func(context.Context, sockdiag.Proto) (sockdiag.Dump, error) { return sockdiag.Dump{}, syscall.EIO }
+	if err := holdsBackend(t.Context(), os.Getpid(), port); !errors.Is(err, syscall.EIO) {
+		t.Errorf("a scan that fails: %v, want EIO", err)
 	}
 	sockets = old
 	_ = l.Close()
