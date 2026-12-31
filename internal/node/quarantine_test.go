@@ -993,6 +993,17 @@ func TestForcedStop(t *testing.T) {
 	}
 }
 
+// A forced drain of an epoch leaves a block that serves another one.
+func TestForcedStopSparesOtherEpoch(t *testing.T) {
+	tn := newTestNode(t)
+	alive := true
+	epoch := tn.started(t, &alive)
+	tn.setEpoch(t, "Serving", ids.EpochID{1})
+	if err := tn.forceStop(t.Context(), epoch, v1alpha1.Drain{Requested: true, Force: true}); err != nil || tn.block(t).State != "Serving" {
+		t.Errorf("%v, block %s, want Serving", err, tn.block(t).State)
+	}
+}
+
 // A relay registered in Kamailio whose drain is forced at once, with no
 // executor to answer for its calls: its block is Quarantined before the
 // SIGKILL, and cleaning and cooling leave it so after the relay's end.
