@@ -1802,8 +1802,8 @@ would lose its record of its blocks and relays. *Followed on kind with `kamailio
 to a release that does not know `journalSeq` and `recreated`.*
 
 After a rollback, the block of a relay that the newer dra-voip-node recorded as a candidate
-without a registration still goes to Quarantined once the relay ends. *Not yet run from
-this guide.*
+without a registration still goes to Quarantined once the relay ends. *Followed on kind with
+`kamailio`, by the upgrade to the older chart, of a release that knows `untrusted`.*
 
 From this release on, a voip-controller that stops after the API server refused a relay's
 Create writes `create-refused` for that relay into the ledger, and creates the relay
