@@ -404,6 +404,17 @@ func TestCountedBackend(t *testing.T) {
 	}
 }
 
+// The error is kept with a published verdict, and dir is a path on the host.
+func TestCountedBackendMasked(t *testing.T) {
+	dir := kindRun(t, "m11")
+	if err := os.Remove(filepath.Join(dir, "backend.pcap")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CountedBackend(dir); err == nil || !strings.Contains(err.Error(), "backend.pcap") || strings.Contains(err.Error(), dir) {
+		t.Errorf("CountedBackend without the capture: %v, want an error that names it without %s", err, dir)
+	}
+}
+
 // Without the frame of the gate's second command, but with a count that
 // fits, the bytes missing inside the connection are the error, beside the
 // messages before and after them.
