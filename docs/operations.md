@@ -523,7 +523,7 @@ relay ended with neither a registration nor a mark.
    for them for example, those sets stay behind, with no block and no candidate. For
    now, do not use the set id of one for another member, not even after a delete. To delete
    one, disable the set first, and delete it once its status has the new revision and
-   `Matched`. *Not yet run from this guide.*
+   `Matched`. *Followed on kind with `kamailio`, for an `add-block` interrupted in its wait.*
 
    ```
    kubectl get setauthority set-<id> -o json |
