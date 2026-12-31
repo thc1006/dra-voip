@@ -506,20 +506,20 @@ func TestCleaningIgnoresOtherAddress(t *testing.T) {
 	}
 }
 
-// A scan of gateIngress that stays incomplete keeps the block in
+// A scan of any of the block's ports that stays incomplete keeps it in
 // Cleaning, though it shows no live socket.
-func TestCleaningWaitsForGateScan(t *testing.T) {
-	tn := newTestNode(t)
-	tn.unprepared(t)
-	tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: {}}
-	tn.DumpPorts = func(_ context.Context, _ sockdiag.Proto, _ netip.Addr, first, _ uint16) (sockdiag.Dump, error) {
-		return sockdiag.Dump{Complete: first != 25001}, nil
-	}
-	tn.Media = func(context.Context, string) (MediaCount, error) {
-		return MediaCount{Packets: 5, Handle: 9, Table: 3}, nil
-	}
-	if err := tn.Clean(context.Background()); err != nil || tn.block(t).State != "Cleaning" {
-		t.Errorf("Clean: %v, block %s, want Cleaning", err, tn.block(t).State)
+func TestCleaningWaitsForScans(t *testing.T) {
+	for name, port := range map[string]uint16{"media": 20000, "gateIngress": 25001, "relayBackend": 26001} {
+		tn := newTestNode(t)
+		tn.unprepared(t)
+		tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: {}, sockdiag.TCP: {}}
+		tn.DumpPorts = func(_ context.Context, _ sockdiag.Proto, _ netip.Addr, first, _ uint16) (sockdiag.Dump, error) {
+			return sockdiag.Dump{Complete: first != port}, nil
+		}
+		tn.Media = media(5)
+		if err := tn.Clean(t.Context()); err != nil || tn.block(t).State != "Cleaning" {
+			t.Errorf("%s: %v, block %s, want Cleaning", name, err, tn.block(t).State)
+		}
 	}
 }
 
@@ -999,6 +999,7 @@ func TestCleaningSocketConflict(t *testing.T) {
 		{"never authorized, media, incomplete", false, "10.77.0.11:20000", false, "Quarantined"},
 		{"never authorized, gateIngress", false, "10.77.0.11:25001", true, "Cleaning"},
 		{"relay ended, gateIngress", true, "10.77.0.11:25001", true, "Quarantined"},
+		{"never authorized, relayBackend", false, "127.0.0.1:26001", true, "Quarantined"},
 	} {
 		tn := newTestNode(t)
 		if c.authorized {
@@ -1013,6 +1014,10 @@ func TestCleaningSocketConflict(t *testing.T) {
 		d := gateDump(c.addr, 9)
 		d.Complete = c.complete
 		tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: d}
+		if c.addr == "127.0.0.1:26001" {
+			d.Sockets[0].Proto = sockdiag.TCP
+			tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.TCP: d}
+		}
 		if err := tn.Clean(context.Background()); err != nil || tn.block(t).State != c.want {
 			t.Errorf("%s: %v, block %s, want %s", c.name, err, tn.block(t).State, c.want)
 		}
