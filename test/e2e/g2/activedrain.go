@@ -46,9 +46,10 @@ var (
 // ActiveDrain judges a run of the active-drain case from dir, which
 // activedrain.sh filled: call A in dir/call-a through the relay of
 // relayepoch.json, drained while A ran, and the calls B in dir/call-b*,
-// placed during the drain. A file it cannot read makes the error one of
-// the setup.
-func ActiveDrain(dir string) error {
+// placed during the drain. A file it cannot read makes fail one of the
+// setup. void is set when the watch of the RelayEpochs or the relay's log
+// stops before the relay's end, which relayepoch.json has to show.
+func ActiveDrain(dir string) (fail, void error) {
 	var eos v1alpha1.EndpointOwnershipList
 	var before, a, other v1alpha1.RelayEpoch
 	var during, after v1alpha1.RelayEpochList
@@ -75,16 +76,16 @@ func ActiveDrain(dir string) error {
 		err = errors.Join(err, errors.New("no call B"))
 	}
 	if err := errors.Join(err, cerr, rerr, jerr, oerr, nerr); err != nil {
-		return fmt.Errorf("setup: %w", err)
+		return fmt.Errorf("setup: %w", err), nil
 	}
 	block, err := BlockOf(eos.Items, a)
 	otherBlock, oerr := BlockOf(eos.Items, other)
 	if err := errors.Join(err, oerr); err != nil {
-		return fmt.Errorf("setup: %w", err)
+		return fmt.Errorf("setup: %w", err), nil
 	}
 	d, ok := wentTo(record, a, "Draining")
 	if !ok {
-		return fmt.Errorf("block %s of epoch %s never went to Draining", a.Spec.Block, a.Spec.Epoch)
+		return fmt.Errorf("block %s of epoch %s never went to Draining", a.Spec.Block, a.Spec.Epoch), nil
 	}
 	errs := []error{Drawn(eos.Items), sameBoot(boots), Kept(before, during.Items, a)}
 	sides, serr := ReadSides(bytes.NewReader(callerA), bytes.NewReader(calleeA))
@@ -111,13 +112,14 @@ func ActiveDrain(dir string) error {
 	} else {
 		errs = append(errs, Reused(record, a, after.Items[i], Settled(counts)))
 	}
+	void = Ended(a, watch)
 	if seal, err := journal.Sealed(filepath.Join(dir, "ng.journal")); err != nil {
 		errs = append(errs, fmt.Errorf("the drained relay's journal: %w", err))
 	} else {
-		fail, void := Ordered(a, seal, relayLog, record, watch)
-		errs = append(errs, fail, void, Ended(a, watch))
+		wrong, unread := Ordered(a, seal, relayLog, record, watch)
+		errs, void = append(errs, wrong), errors.Join(void, unread)
 	}
-	return errors.Join(append(errs, Drained(a, record, bqs))...)
+	return errors.Join(append(errs, Drained(a, record, bqs), PhaseQuarantined(a, watch))...), void
 }
 
 // wentTo returns when record moved the block of a's epoch to state, the

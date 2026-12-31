@@ -122,7 +122,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		case len(args) == 4:
 			judge = func(dir string) (fail, void error) { return g2.Answered(dir, args[2]) }
 		case len(args) == 3 && args[1] == "-drain":
-			name, judge = "active-drain", func(dir string) (fail, void error) { return g2.ActiveDrain(dir), nil }
+			name, judge = "active-drain", g2.ActiveDrain
 		case len(args) == 3 && args[1] == "-transfer":
 			name, judge = "transfer", func(dir string) (fail, void error) { return g2.Transfer(dir), nil }
 		case len(args) == 3 && args[1] == "-forced":
