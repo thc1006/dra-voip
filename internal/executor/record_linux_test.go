@@ -98,6 +98,22 @@ func TestSaveReplacesFile(t *testing.T) {
 	}
 }
 
+// A record that cannot take the place of the old one is an error, and
+// leaves no temporary file.
+func TestSaveNotRenamed(t *testing.T) {
+	e := open(t)
+	if err := os.Mkdir(filepath.Join(e.dir, recordFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	e.mu.Lock()
+	err := e.save(Record{Term: 3})
+	e.mu.Unlock()
+	tmps, _ := filepath.Glob(filepath.Join(e.dir, "*.tmp"))
+	if err == nil || len(tmps) != 0 {
+		t.Errorf("save: %v, temporary files %q; want an error and none", err, tmps)
+	}
+}
+
 func TestLoadRemovesTemporaryFile(t *testing.T) {
 	e := open(t)
 	tmp := filepath.Join(e.dir, recordFile+".123.tmp")
