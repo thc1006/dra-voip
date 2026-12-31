@@ -265,6 +265,8 @@ func TestM11KindRun(t *testing.T) {
 			return write("quarantines.json", "{}")(dir)
 		}, "m11-held void", "m11-one-point fail"},
 		{"session limit", write("rtpengine-argv", "rtpengine --max-sessions=10\n"), "m11-held holds", "m11-one-point fail"},
+		{"argv cut in the session limit", write("rtpengine-argv", "rtpengine --listen-ng=127.0.0.1:2223 --max-ses"), "m11-held holds", "m11-one-point void"},
+		{"session limit, argv cut", write("rtpengine-argv", "rtpengine --max-sessions=10 --listen-n"), "m11-held holds", "m11-one-point fail"},
 		{"empty argv", write("rtpengine-argv", ""), "m11-held holds", "m11-one-point void"},
 		{"another argv", write("rtpengine-argv", "voip-relay --node=worker-a\n"), "m11-held holds", "m11-one-point void"},
 		{"no gate.pcap", remove("gate.pcap"), "m11-held void", "m11-one-point holds"},
