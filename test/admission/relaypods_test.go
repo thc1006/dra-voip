@@ -263,6 +263,34 @@ func TestPodUpdateKeepsImages(t *testing.T) {
 	allowed(t, admin, http.MethodPut, path, labeled)
 }
 
+// TestNoDeadline checks that no one gives a relay Pod a deadline, and that
+// a Pod that had one before that rule can still be updated.
+func TestNoDeadline(t *testing.T) {
+	e := startEnv(t)
+	install(t, e)
+	admin := kubeadmAdmin(e)
+	list, p := collection("v1", "Pod", managed), relayPod(t, managed, nil)
+	path := objectPath(p)
+	const name, msg = "relay-pods.dra.voip", "a relay Pod has no activeDeadlineSeconds"
+	mustCreate(t, ctlClient(e), p)
+	deadline := func(s int) map[string]any {
+		return map[string]any{"spec": map[string]any{"activeDeadlineSeconds": s}}
+	}
+	untilDenied(t, admin, http.MethodPatch, path, deadline(600), msg)
+	denied(t, ctlClient(e), http.MethodPost, list+"?dryRun=All", relayPod(t, managed, func(spec map[string]any) {
+		spec["activeDeadlineSeconds"] = 600
+	}), msg)
+
+	bindings := "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings"
+	b := getObject(t, e.Admin(), bindings+"/"+name)
+	dropPolicy(t, e, name, admin, http.MethodPatch, path, deadline(600))
+	allowed(t, admin, http.MethodPatch, path, deadline(600))
+	b["metadata"] = map[string]any{"name": name}
+	allowed(t, e.Admin(), http.MethodPost, bindings, b)
+	untilDenied(t, admin, http.MethodPatch, path, deadline(500), msg)
+	allowed(t, admin, http.MethodPatch, path, map[string]any{"metadata": map[string]any{"labels": map[string]any{"a": "b"}}})
+}
+
 // TestReadinessPeriod checks that a relay Pod is probed every 2 s, and that
 // a Pod created before that rule can still be updated.
 func TestReadinessPeriod(t *testing.T) {

@@ -55,6 +55,11 @@ spec:
       message: a relay Pod gets its claim from a template, not by resourceClaimName
     - expression: variables.containers.filter(c, size(c.?resources.?claims.orValue([])) > 0).size() == 1
       message: exactly one container of a relay Pod, init containers included, uses a claim
+    # A deadline would end the relay without a drain.
+    - expression: >-
+        !has(object.spec.activeDeadlineSeconds) || (request.operation == 'UPDATE' &&
+        object.spec.activeDeadlineSeconds == oldObject.spec.?activeDeadlineSeconds.orValue(0))
+      message: a relay Pod has no activeDeadlineSeconds
     {{- end }}
     - expression: "!has(object.spec.schedulingGroup)"
       message: a relay Pod has no schedulingGroup
