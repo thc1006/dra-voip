@@ -557,8 +557,8 @@ func unholdDerived(dir string) error {
 
 // writeDerived writes the runs that the call of r, a judged formal run of
 // M01 in call, also makes. They get r as INVALID when its environment did
-// not hold or g2.cfg was not read back, as the failure that r's verdict
-// names may be M01's alone.
+// not hold, g2.cfg was not read back or its SetAuthorities or ControlTerms
+// are not known, as the failure that r's verdict names may be M01's alone.
 func writeDerived(dir, call string, r runjson.Run) error {
 	if len(r.NotStarted) == 0 {
 		why, err := environmentOf(call, r)
@@ -566,7 +566,7 @@ func writeDerived(dir, call string, r runjson.Run) error {
 			return err
 		}
 		for _, j := range r.Judgments {
-			if j.ID == "path-cfg-reads" {
+			if j.ID == "path-cfg-reads" || j.ID == "path-control-objects" {
 				why = append(why, j.Reasons...)
 			}
 		}

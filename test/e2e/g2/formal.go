@@ -54,9 +54,9 @@ func evidence(c g0a.Call) map[string][]runjson.ID {
 
 // Judgments are the checks of the path run in dir but heard, which G0's
 // oracle judges, path-offered-keys, path-relay-log, path-kamailio-guards,
-// path-cfg-reads and path-evidence, as judgments of kind path over from to
-// to, and the files they rest on, which it copies to call/g2, call being
-// the directory of the formal run of the call.
+// path-cfg-reads, path-control-objects and path-evidence, as judgments of
+// kind path over from to to, and the files they rest on, which it copies to
+// call/g2, call being the directory of the formal run of the call.
 func Judgments(dir, call string, from, to time.Time) ([]runjson.Judgment, []runjson.File, error) {
 	return judgments(dir, call, PathCall, from, to, false)
 }
@@ -157,12 +157,16 @@ func judgments(dir, call string, pc g0a.Call, from, to time.Time, stopped bool) 
 		return nil, nil, err
 	}
 	files = slices.Concat(files, kept, log, cfgFiles)
+	objects := judgment("path-control-objects", "g2-setauthorities", "g2-controlterms")
+	if err := controlObjects(dir); err != nil {
+		objects.Result, objects.Reasons = "void", []runjson.Reason{reason("observation-requirement/path-control-objects", err)}
+	}
 	ev := judgment("path-evidence")
 	more, err := judgeEvidence(&ev, dir, call, files)
 	if err != nil {
 		return nil, nil, err
 	}
-	return append(js, keys, logs, guards, cfg, ev), append(files, more...), nil
+	return append(js, keys, logs, guards, cfg, objects, ev), append(files, more...), nil
 }
 
 // keep copies b, file p of a path run, to call/g2 and returns its entry

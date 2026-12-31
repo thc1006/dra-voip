@@ -463,7 +463,7 @@ func recordRun(t *testing.T, digest, log string) (dir, call string) {
 			"spec": {"containers": [{"name": "executor", "image": "localhost/dra-voip/voip-kamailio-executor:1"}]},
 			"status": {"containerStatuses": [{"name": "executor", "containerID": "containerd://c1", "imageID": "` + digest + `"}]}}`,
 		"ua.list": "1 10.77.0.21 32 5060\n", "summary/kamailio-kamailio.log": log,
-		"setauthorities-at-call.json": `{"items": []}`, "controlterms-at-call.json": `{"items": []}`,
+		"setauthorities-at-call.json": `{"items": [{}]}`, "controlterms-at-call.json": `{"items": [{}]}`,
 	} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(b), 0o644); err != nil {
 			t.Fatal(err)
@@ -822,6 +822,52 @@ func TestJudgeCfgReads(t *testing.T) {
 		}
 		if err := os.WriteFile(filepath.Join(dir, "run.json"), []byte("{}"), 0o644); err != nil {
 			t.Fatal(err)
+		}
+	}
+}
+
+// When the SetAuthorities or ControlTerms at the call are not known, M01's
+// path-control-objects is void and no run of the call passes.
+func TestJudgeControlObjects(t *testing.T) {
+	for _, tc := range []struct{ file, body, want string }{
+		{"", "", ""},
+		{"setauthorities-at-call.json", `{"items": []}`, "setauthorities-at-call.json has no items"},
+		{"controlterms-at-call.json", `{"items": []}`, "controlterms-at-call.json has no items"},
+		{"setauthorities-at-call.json", `{"items": [{}`, "setauthorities-at-call.json: unexpected end of JSON input"},
+	} {
+		dir, _ := recordRun(t, "sha256:"+strings.Repeat("7", 64), "1(7) NOTICE: <script>: G2-READY\n")
+		if tc.file != "" {
+			if err := os.WriteFile(filepath.Join(dir, tc.file), []byte(tc.body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var objects runjson.Judgment
+		// M01 fails for its content, which M02's run does not have.
+		fakeJudge(t, func(js []runjson.Judgment) *runjson.Verdict {
+			objects = js[slices.IndexFunc(js, func(j runjson.Judgment) bool { return j.ID == "path-control-objects" })]
+			return &runjson.Verdict{Value: "FAIL", Cause: "unknown", Reasons: []runjson.Reason{"content/sdp: no telephone-event"}}
+		}, nil)
+		var stdout, stderr bytes.Buffer
+		if code := run(t.Context(), []string{"judge", "-formal", dir}, &stdout, &stderr); code != 1 || !strings.HasPrefix(stdout.String(), "path: FAIL") {
+			t.Fatalf("judge -formal = %d, stdout %q, stderr %q; want 1 and M01's FAIL", code, stdout.String(), stderr.String())
+		}
+		if tc.want == "" {
+			if v := readRun(t, filepath.Join(dir, "m02")).Verdict; objects.Result != "holds" || v.Value != "PASS" {
+				t.Errorf("both listed: %+v, M02's verdict %+v; want holds and PASS", objects, v)
+			}
+			continue
+		}
+		why := []runjson.Reason{runjson.Reason("observation-requirement/path-control-objects: " + tc.want)}
+		if objects.Result != "void" || !slices.Equal(objects.Reasons, why) {
+			t.Errorf("%s: %s %q, want void for %q", tc.file, objects.Result, objects.Reasons, why)
+		}
+		if v := readRun(t, filepath.Join(dir, "m02")).Verdict; v.Value != "INVALID" || v.Cause != "environment" || !slices.Equal(v.Reasons, why) {
+			t.Errorf("%s: M02's verdict %+v, want INVALID for %q", tc.file, v, why)
+		}
+		for _, sub := range []string{"m15", "m21", "ng01"} {
+			if v := readRun(t, filepath.Join(dir, sub)).Verdict; v.Value == "PASS" {
+				t.Errorf("%s: %s's verdict %+v, want no PASS", tc.file, sub, v)
+			}
 		}
 	}
 }
