@@ -22,22 +22,22 @@
 # arguments to $FAKE_LOG/<name>. CONTAINER_RUNTIME=docker runs the demo with
 # docker.
 # FAKE_FAIL=ready keeps the relay from being Ready, FAKE_FAIL=unallocated
-# leaves its claim without a device, FAKE_FAIL=silent has it carry no
-# media, FAKE_FAIL=undrained keeps its RelayEpoch from Ended, FAKE_FAIL=gone
-# keeps it from going away, FAKE_FAIL=verdict fails the judge of the run,
-# FAKE_FAIL=relay2 puts relay-2 on the first worker, FAKE_FAIL=placed gives
-# relay-3 a node while it waits, FAKE_FAIL=reason gives it another reason to
-# wait, FAKE_FAIL=allocated allocates its claim while it waits,
-# FAKE_FAIL=node3 and FAKE_FAIL=device3 start it on another worker or
-# device, FAKE_FAIL=early prepares relay-3's claim before its block is
-# Available, FAKE_FAIL=nocool makes the block Available from another state
-# than Cooling, FAKE_FAIL=recreated shows relay-1 again after it is gone,
-# FAKE_FAIL=kamailio and FAKE_FAIL=postgres remove that image, FAKE_FAIL=exists has
-# cluster.sh refuse to create the cluster, FAKE_FAIL=modules loads a
-# kernel module, FAKE_FAIL=rdma loads only an Azure VM's RDMA modules,
-# FAKE_FAIL=snapshotter gives docker the containerd image store and
-# FAKE_FAIL=info fails docker info. $FAKE_LOG/all logs every fake's calls
-# in order. Set VERBOSE=1 to print passing checks too.
+# leaves its claim without a device, FAKE_FAIL=silent has it carry no media,
+# FAKE_FAIL=undrained keeps its RelayEpoch from Ended, FAKE_FAIL=gone keeps it
+# from going away, FAKE_FAIL=verdict fails the judge of the run,
+# FAKE_FAIL=call fails the call, FAKE_FAIL=relay2 puts relay-2 on the first
+# worker, FAKE_FAIL=placed gives relay-3 a node while it waits,
+# FAKE_FAIL=reason gives it another reason to wait, FAKE_FAIL=allocated
+# allocates its claim while it waits, FAKE_FAIL=node3 and FAKE_FAIL=device3
+# start it on another worker or device, FAKE_FAIL=early prepares relay-3's
+# claim before its block is Available, FAKE_FAIL=nocool makes the block
+# Available from another state than Cooling, FAKE_FAIL=recreated shows relay-1
+# again after it is gone, FAKE_FAIL=kamailio and FAKE_FAIL=postgres remove
+# that image, FAKE_FAIL=exists has cluster.sh refuse to create the cluster,
+# FAKE_FAIL=modules loads a kernel module, FAKE_FAIL=rdma loads only an Azure
+# VM's RDMA modules, FAKE_FAIL=snapshotter gives docker the containerd image
+# store and FAKE_FAIL=info fails docker info. $FAKE_LOG/all logs every fake's
+# calls in order. Set VERBOSE=1 to print passing checks too.
 
 # The fakes' bodies are expanded when the fakes run.
 # shellcheck disable=SC2016
@@ -106,6 +106,7 @@ esac'
 fake "$tmp/bin" podman "$runtime"
 fake "$tmp/bin" docker "$runtime"
 fake "$tmp/bin" go 'case "$2 $3" in
+  "./test/e2e/g2/cmd/path call") [[ $FAKE_FAIL != call ]] || exit 1 ;;
   "./test/e2e/g2/cmd/path judge") if [[ $FAKE_FAIL == verdict ]]; then echo "demo: FAIL"; exit 1; else echo "demo: PASS"; fi ;;
   "./test/e2e/g2/cmd/path ualist") echo "1 10.89.1.221 32 5060" ;;
   *manifests*) printf -- "---\nkind: EndpointOwnership\n" ;;
@@ -273,6 +274,7 @@ check "demo drains relay-1 by its UID" test "$(jq -c '[.kind, .spec.target.relay
   '["RelayDrain",{"namespace":"voip-ns1","name":"relay-1","uid":"p-1"},"admin"]'
 check "demo drains relay-1 after relay-3 waits" before "$(add voip-ns1 relay-3 "")" "create -f -"
 check "demo deletes no relay itself" test "$(grep -c ' delete .*relay-' "$tmp/log/kubectl")" -eq 0
+check "demo keeps the Ended RelayEpoch of relay-1" test "$(jq -r .status.node.phase "$tmp/out/relayepoch.json")" == Ended
 check "demo keeps the gate's journal of relay-1" grep -q "/journal/u-relay-1-endpoint-x/ng.journal" "$tmp/out/ng.journal"
 check "demo judges the run after its logs are read" before "logs -n dra-voip-system node-b" "cmd/path judge -demo $tmp/out"
 check "demo keeps the verdict" grep -qx "demo: PASS" "$tmp/out/verdict.txt"
@@ -400,6 +402,10 @@ check "a relay that does not end its drain fails demo" has "no Ended RelayEpoch 
 repo
 FAKE_FAIL=gone KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
 check "a relay that stays fails demo" has "voip-controller did not delete relay-1"
+
+repo
+FAKE_FAIL=call KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
+check "a call that fails fails demo" grep -qxF "demo: stopped at: the call" "$tmp/out/steps.txt"
 
 repo
 FAKE_FAIL=verdict KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
