@@ -49,6 +49,12 @@ func TestSettleCommit(t *testing.T) {
 			t.Errorf("marker of %d, newest %d: %d, %v; want %d", tc.txid, last, got, err, tc.want)
 		}
 	}
+	if err := os.WriteFile(marker, []byte("v1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SettleCommit(path, marker, testBootID); err == nil {
+		t.Error("settled a commit with a marker it cannot read")
+	}
 }
 
 // A meta page that cannot be read is no older meta: the commit it may hold
