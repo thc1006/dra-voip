@@ -146,6 +146,8 @@ func TestRun(t *testing.T) {
 			stdout: "path-blocked: INVALID\nopen "},
 		{name: "judge -refreshed of an empty directory", args: []string{"judge", "-refreshed", t.TempDir()}, code: 1,
 			stdout: "path-refreshed: INVALID\nopen "},
+		{name: "judge -demo of an empty directory", args: []string{"judge", "-demo", t.TempDir()}, code: 1,
+			stdout: "demo: FAIL\nua-a does not hear "},
 		{name: "formal judge without a run", args: []string{"judge", "-formal", t.TempDir()}, code: 1, stderr: "call/run.json"},
 		{name: "formal judge of a run that did not start", args: []string{"judge", "-formal", notStarted(t)}, code: 1,
 			stdout: "path: BLOCKED\nprecondition/kernel-module: sch_netem not loaded\n"},

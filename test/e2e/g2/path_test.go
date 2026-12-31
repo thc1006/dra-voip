@@ -191,6 +191,29 @@ func TestPath(t *testing.T) {
 	}
 }
 
+// A run of the demo, with the fixed inventory's one block a worker, passes
+// only without drawn, and its other checks stay.
+func TestDemo(t *testing.T) {
+	r := passing()
+	r.eos.Items[0].Spec.Blocks = r.eos.Items[0].Spec.Blocks[:1]
+	r.eos.Items[0].Spec.Blocks[0].KamailioSetID = 1
+	dir := r.write(t)
+	if err := errors.Join(Path(dir)); err == nil || !strings.Contains(err.Error(), "has 1 blocks") {
+		t.Errorf("Path() = %v, want one block to fail", err)
+	}
+	if err := errors.Join(Demo(dir)); err != nil {
+		t.Errorf("Demo() = %v, want nil", err)
+	}
+	r.heard["ua-b"], r.re.Status.Node.EndReason = "", "UnplannedEnd"
+	r.journal[0].CallID, r.journal[1].CallID = "c2", "c2"
+	err := errors.Join(Demo(r.write(t)))
+	for _, want := range []string{"ua-b does not hear ua-a", `for "UnplannedEnd"`, "no request of call c1"} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("Demo() = %v, want %q in it", err, want)
+		}
+	}
+}
+
 // A forked call that ua-d answered, while ua-b only rang, passes on ua-d.
 func TestAnswered(t *testing.T) {
 	r := passing()

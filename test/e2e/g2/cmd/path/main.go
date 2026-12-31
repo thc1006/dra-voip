@@ -22,9 +22,10 @@ limitations under the License.
 // with -stopped of the path case whose relay the run stopped in the call
 // (M20's stop-relay), with -blocked of the path case that dropped the
 // caller's media (M20's port-block), with -refreshed of the path case whose
-// UAs refresh the session (M15-P2), with -callee of the path case whose
-// call UA answered in ua-b's place, with -drain of the active-drain case,
-// or with -transfer of the transfer case, and exits 1 unless it passes.
+// UAs refresh the session (M15-P2), with -demo of hack/demo/demo.sh, with
+// -callee of the path case whose call UA answered in ua-b's place, with
+// -drain of the active-drain case, or with -transfer of the transfer case,
+// and exits 1 unless it passes.
 // A run of the path case that fails nothing is INVALID when its evidence
 // does not show all that a check judges.
 // A lab run, one with a run.json, that would pass is INVALID when its
@@ -56,7 +57,7 @@ limitations under the License.
 //	path cfg-reads DIR
 //	path probe -addr IP:PORT -callee IP:PORT -kamailio IP:PORT [-limit 1m]
 //	path run-json -case NAME -seed SEED -commit SHA DIR
-//	path judge [-drain|-transfer|-control|-forced|-stopped|-blocked|-refreshed|-formal|-callee UA] DIR
+//	path judge [-drain|-transfer|-control|-forced|-stopped|-blocked|-refreshed|-demo|-formal|-callee UA] DIR
 package main
 
 import (
@@ -98,7 +99,7 @@ const usage = `usage: path ualist -subnet CIDR -kamailio IP [-uas N] [-extra LAS
        path cfg-reads DIR
        path probe -addr IP:PORT -callee IP:PORT -kamailio IP:PORT [-limit 1m]
        path run-json -case NAME -seed SEED -commit SHA DIR
-       path judge [-drain|-transfer|-control|-forced|-stopped|-blocked|-refreshed|-formal|-callee UA] DIR`
+       path judge [-drain|-transfer|-control|-forced|-stopped|-blocked|-refreshed|-demo|-formal|-callee UA] DIR`
 
 var calls = map[string]g0a.Call{"path": g2.PathCall, "active": g2.ActiveCall, "new": g2.NewCall,
 	"third": {Caller: "ua-e", Callee: "ua-f", Duration: 10 * time.Second}}
@@ -114,7 +115,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) == 3 && args[0] == "judge" && args[1] == "-formal" {
 		return judgeFormal(args[2], stdout, stderr)
 	}
-	if len(args) == 2 && args[0] == "judge" || len(args) == 3 && args[0] == "judge" && slices.Contains([]string{"-drain", "-transfer", "-forced", "-stopped", "-blocked", "-refreshed"}, args[1]) ||
+	if len(args) == 2 && args[0] == "judge" || len(args) == 3 && args[0] == "judge" && slices.Contains([]string{"-drain", "-transfer", "-forced", "-stopped", "-blocked", "-refreshed", "-demo"}, args[1]) ||
 		len(args) == 4 && args[0] == "judge" && args[1] == "-callee" {
 		name, judge := "path", g2.Path
 		switch {
@@ -130,6 +131,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			name, judge = "path-blocked", g2.Blocked
 		case len(args) == 3 && args[1] == "-refreshed":
 			name, judge = "path-refreshed", g2.Refreshed
+		case len(args) == 3 && args[1] == "-demo":
+			name, judge = "demo", g2.Demo
 		case len(args) == 3:
 			name, judge = "path-stopped", g2.Stopped
 		}
