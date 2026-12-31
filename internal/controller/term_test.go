@@ -35,13 +35,15 @@ import (
 
 // fakeTerms holds one ControlTerm, which Update writes only at its
 // resourceVersion, as kube-apiserver does. before runs once, before the
-// first Update; onGet runs at each Get, counted from 1.
+// first Update, which fails with updateErr if set; onGet runs at each Get,
+// counted from 1.
 type fakeTerms struct {
-	ct     v1alpha1.ControlTerm
-	before func(*v1alpha1.ControlTerm)
-	onGet  func(n int, ct *v1alpha1.ControlTerm) error
-	gets   int
-	writes []int64
+	ct        v1alpha1.ControlTerm
+	before    func(*v1alpha1.ControlTerm)
+	updateErr error
+	onGet     func(n int, ct *v1alpha1.ControlTerm) error
+	gets      int
+	writes    []int64
 }
 
 // newFakeTerms returns a ControlTerm of term, which the executor has
@@ -74,6 +76,10 @@ func (f *fakeTerms) Update(_ context.Context, ct *v1alpha1.ControlTerm) (*v1alph
 		f.before(&f.ct)
 		f.before = nil
 	}
+	if err := f.updateErr; err != nil {
+		f.updateErr = nil
+		return nil, err
+	}
 	if ct.ResourceVersion != f.ct.ResourceVersion {
 		return nil, apierrors.NewConflict(schema.GroupResource{Group: "dra.voip", Resource: "controlterms"}, ct.Name, errors.New("modified"))
 	}
@@ -84,12 +90,14 @@ func (f *fakeTerms) Update(_ context.Context, ct *v1alpha1.ControlTerm) (*v1alph
 
 func TestRaiseTerm(t *testing.T) {
 	for _, c := range []struct {
-		name    string
-		before  func(*v1alpha1.ControlTerm)
-		want    int64
-		err     string
-		writes  int
-		current int64
+		name      string
+		before    func(*v1alpha1.ControlTerm)
+		updateErr error
+		unread    bool // the read after a conflict fails
+		want      int64
+		err       string
+		writes    int
+		current   int64
 	}{
 		{name: "unchanged", want: 5, writes: 1, current: 5},
 		{name: "status written meanwhile", before: func(ct *v1alpha1.ControlTerm) {
@@ -102,9 +110,18 @@ func TestRaiseTerm(t *testing.T) {
 		{name: "restored meanwhile", before: func(ct *v1alpha1.ControlTerm) {
 			change(ct, func(c *v1alpha1.ControlTerm) { c.Spec.Term = 2 })
 		}, err: "the term went down from 4 to 2", current: 2},
+		{name: "not written", updateErr: errors.New("etcdserver: request timed out"), err: "request timed out", current: 4},
+		{name: "not read after a conflict", before: func(ct *v1alpha1.ControlTerm) { change(ct, func(*v1alpha1.ControlTerm) {}) },
+			unread: true, err: "connection refused", current: 4},
 	} {
 		f := newFakeTerms(4)
-		f.before = c.before
+		f.before, f.updateErr = c.before, c.updateErr
+		f.onGet = func(n int, _ *v1alpha1.ControlTerm) error {
+			if c.unread && n == 2 {
+				return errors.New("connection refused")
+			}
+			return nil
+		}
 		var got int64
 		raised, err := raiseTerm(t.Context(), f, "kamailio-0")
 		if raised != nil {
