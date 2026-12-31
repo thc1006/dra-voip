@@ -81,7 +81,9 @@ unregistered relay and the steps for Kamailio's Pod of
 [After a restore](#after-a-restore-of-the-api-servers-data), step 3 of
 [Retiring a block](#retiring-a-block), steps 6 and 7 of
 [Transferring an address](#transferring-an-address-to-a-new-machine) and
-[Upgrading and rolling back the chart](#upgrading-and-rolling-back-the-chart), and at
+[Upgrading and rolling back the chart](#upgrading-and-rolling-back-the-chart), but at
+`40c02eefa74690a68ac78fb9c5f71e9c1d56462fbec0fbe11c9ca695bbba8795` for its step on taking a
+namespace out of `managedNamespaces`, and at
 `2c1546c47d7cd35328da66c749fcb1944235e09be6b60919dcf926a2b7617713` for
 [Clearing a claim](#clearing-a-claim-that-kubelet-never-unprepares);
 [#2954](https://github.com/thc1006/dra-voip/issues/2954) asks for a lab run of each
@@ -1588,11 +1590,13 @@ add new ones. `<chart>` is the chart's directory in the new release's source tre
 
    To take a namespace out of `managedNamespaces`, create no more `Relay` there, drain its
    relays, as [Maintenance of a node with relays](#maintenance-of-a-node-with-relays) says
-   for one relay Pod, and wait until each has ended. dra-voip-node, voip-controller and the
+   for one relay Pod, and wait until each has ended. Then add
+   `--set 'managedNamespaces={<namespace>,<namespace>}'` to the command below. That replaces
+   the whole list, so name every namespace that stays. dra-voip-node, voip-controller and the
    chart's policies for relay Pods cover the managed namespaces only. `helm upgrade` stops
    at a Pod in such a namespace that has not ended and names it. `helm rollback`, and a
-   tool that renders the chart without a cluster, do not look: check it by hand. *The stop
-   was run against an API server without nodes. The drain is not yet run from this guide.*
+   tool that renders the chart without a cluster, do not look: check it by hand. *Followed on
+   kind with `kamailio`, with `helm upgrade` and for a relay without a call.*
 
    Before it changes anything, `helm upgrade` stops at a DeviceClass other than
    `dra.voip` that the chart's policy would refuse, and names that one class. To find
