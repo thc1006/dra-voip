@@ -218,6 +218,23 @@ func stopped(dir string, stopErr, pullErr error) error {
 	return fmt.Errorf("d11.sh: %s, the copy of its files: %s, the last step: %+q", exit(stopErr), exit(pullErr), last)
 }
 
+// joinLogs joins the records of dra-voip-node's previous and current log.
+// While kubelet waits to start the container again, both logs are the same
+// container's, and an event in both is taken once, also when one log is cut.
+func joinLogs(previous, current []events.Event) []events.Event {
+	type id struct {
+		process, bootID string
+		seq             uint64
+		realtime        int64
+	}
+	idOf := func(e events.Event) id { return id{e.Process, e.BootID, e.Seq, e.Realtime} }
+	in := map[id]bool{}
+	for _, e := range previous {
+		in[idOf(e)] = true
+	}
+	return append(slices.Clone(previous), slices.DeleteFunc(slices.Clone(current), func(e events.Event) bool { return in[idOf(e)] })...)
+}
+
 // judgeD11 reads what d11.sh collected in dir/raw, lists it in r's files,
 // judges it and sets r's verdict.
 func judgeD11(t *testing.T, r *VariantRun, dir string) []Observation {
@@ -234,7 +251,7 @@ func judgeD11(t *testing.T, r *VariantRun, dir string) []Observation {
 	x := Reset{UID: uid, Files: claimSums(read("files-before", "cdi-spec", "before/files.txt"), uid),
 		Boots:      [2]string{field("kernel-state", "before/boot-id.txt", 0), field("kernel-state", "after/boot-id.txt", 0)},
 		NodeBoots:  [2]string{field("harness-log", "before/node-boot-id.txt", 0), field("harness-log", "after/node-boot-id.txt", 0)},
-		Node:       append(previous, record("dra-voip-node-after", "component-log", nodeLogs[1])...),
+		Node:       joinLogs(previous, record("dra-voip-node-after", "component-log", nodeLogs[1])),
 		Observer:   record("observer-readings", "observer-readings", "after/observer.txt"),
 		Journal:    string(read("journal-after", "component-log", "after/journal.txt")),
 		Containers: int(raw.count("before/relay-1-containers.txt")),
@@ -704,21 +721,56 @@ func TestHolder(t *testing.T) {
 	}
 }
 
+// eventLog is a log that holds record.
+func eventLog(t *testing.T, record []events.Event) string {
+	var b strings.Builder
+	for _, e := range record {
+		line, err := json.Marshal(e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fmt.Fprintf(&b, "%s%s\n", events.Prefix, line)
+	}
+	return b.String()
+}
+
+// TestJudgeD11LogTwice has a previous log that is the current one again,
+// which may lack its last events.
+func TestJudgeD11LogTwice(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*Reset)
+		short  int // events that the current log lacks
+		want   runjson.JudgmentResult
+	}{
+		{"rebuilt and registered", func(*Reset) {}, 0, "holds"},
+		{"register first", registerFirst, 0, "fail"},
+		{"register first, the current log one event short", registerFirst, 1, "fail"},
+	} {
+		x := d11Reset()
+		tc.change(&x)
+		dir := t.TempDir()
+		for name, s := range map[string]string{"relay-1.txt": "relay-1-claim c1\n", "before/files.txt": "s1  " + d11Spec + "\ne1  " + d11Endpoint + "\n",
+			"before/boot-id.txt": "old\n", "after/boot-id.txt": "new\n", previousLog: eventLog(t, x.Node), "after/dra-voip-node.log": eventLog(t, x.Node[:len(x.Node)-tc.short]),
+			"after/observer.txt": eventLog(t, x.Observer), "after/journal.txt": x.Journal} {
+			p := filepath.Join(dir, "raw", name)
+			if err := errors.Join(os.MkdirAll(filepath.Dir(p), 0o755), os.WriteFile(p, []byte(s), 0o644)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if o := judgeD11(t, &VariantRun{Run: runjson.Run{Variant: "prepared"}}, dir)[0]; o.Result != tc.want {
+			t.Errorf("%s: %s %q, want %s", tc.name, o.Result, o.Reasons, tc.want)
+		}
+	}
+}
+
 // TestJudgeD11Cut cuts the hashes from before the reset, the checkpoints
 // and the container's hash after each byte: neither
 // d11-rebuild-before-register nor d11-same-cdi fails for it.
 func TestJudgeD11Cut(t *testing.T) {
 	sum := fmt.Sprintf("%x", sha256.Sum256([]byte("e")))
 	log := func(record []events.Event) string {
-		var b strings.Builder
-		for _, e := range record {
-			line, err := json.Marshal(e)
-			if err != nil {
-				t.Fatal(err)
-			}
-			fmt.Fprintf(&b, "%s%s\n", events.Prefix, line)
-		}
-		return strings.NewReplacer(`"s1"`, `"`+sum+`"`, `"e1"`, `"`+sum+`"`).Replace(b.String())
+		return strings.NewReplacer(`"s1"`, `"`+sum+`"`, `"e1"`, `"`+sum+`"`).Replace(eventLog(t, record))
 	}
 	node := append(rebuildRecord(), stamp(record("prepare-result", `{"claim":"c1","cdiID":"dra.voip/endpoint=claim-c1"}`), 2000)...)
 	node[7].Seq = 8
