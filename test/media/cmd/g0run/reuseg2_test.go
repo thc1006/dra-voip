@@ -31,18 +31,22 @@ import (
 
 // strictFlags matches the flags that every rtpengine_offer and
 // rtpengine_answer of g2.cfg starts from with WITH_STRICT_SOURCE, which the
-// chart defines, and without other options.
-var strictFlags = regexp.MustCompile(`(?m)^#!ifdef WITH_STRICT_SOURCE\n(?:#.*\n)*modparam\("pv", "shvset", "ngf=s:([^"]*)"\)`)
+// chart defines, and without other options. latchingFlags matches what
+// WITH_PORT_LATCHING, which it defines too, adds to them.
+var (
+	strictFlags   = regexp.MustCompile(`(?m)^#!ifdef WITH_STRICT_SOURCE\n(?:#.*\n)*modparam\("pv", "shvset", "ngf=s:([^"]*)"\)`)
+	latchingFlags = regexp.MustCompile(`(?m)^#!ifdef WITH_PORT_LATCHING\n(?:\t#.*\n)*\t\$shv\(ngf\) = \$shv\(ngf\) \+ "([^"]*)";`)
+)
 
 // g2Flags returns those flags without replace-origin, which the G0a config
 // sets itself.
 func g2Flags(t *testing.T) []string {
 	t.Helper()
-	m := strictFlags.FindStringSubmatch(string(kamailio.G2))
-	if m == nil {
-		t.Fatal("g2.cfg sets no flags under WITH_STRICT_SOURCE")
+	strict, latching := strictFlags.FindStringSubmatch(string(kamailio.G2)), latchingFlags.FindStringSubmatch(string(kamailio.G2))
+	if strict == nil || latching == nil {
+		t.Fatalf("g2.cfg sets %q under WITH_STRICT_SOURCE and adds %q under WITH_PORT_LATCHING, want flags of both", strict, latching)
 	}
-	return slices.DeleteFunc(strings.Fields(m[1]), func(s string) bool { return s == "replace-origin" })
+	return slices.DeleteFunc(strings.Fields(strict[1]+latching[1]), func(s string) bool { return s == "replace-origin" })
 }
 
 // TestReuseG2Flags runs g0run reuse, about ten minutes, with g2.cfg's

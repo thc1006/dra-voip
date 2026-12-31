@@ -105,6 +105,7 @@ func upgradeLab(t *testing.T, kubectl, fails string) (r upgradeRun, cmd *exec.Cm
 		filepath.Join(state, "builds", "b1", "needs-revert"): `{"schema": 1, "runID": "g3-upgrade"}`,
 		filepath.Join(r.stage, "commit-base"):                string(base),
 		filepath.Join(r.stage, "images-base.env"):            oldEnv,
+		filepath.Join(r.stage, "chart-base", "values.yaml"):  "kamailio:\n  strictSource: true\n",
 		filepath.Join(r.stage, "images.env"):                 newEnv,
 		filepath.Join(r.out, "images-worker-a.txt"):          oldList + newList,
 		filepath.Join(r.out, "images-cp.txt"):                oldList + newList,
@@ -232,6 +233,25 @@ func TestUpgradeLabDriverStrict(t *testing.T) {
 				t.Errorf("the upgrade, rollback and upgrade-2 set strict-source: %v, want %v", got, want)
 			}
 		})
+	}
+}
+
+// Both upgrades turn port-latching off when the older chart has no value for it.
+func TestUpgradeLabDriverPortLatching(t *testing.T) {
+	t.Parallel()
+	for values, want := range map[string]int{"kamailio:\n  strictSource: true\n": 2, "kamailio:\n  portLatching: true\n": 0} {
+		r, cmd, log := upgradeLab(t, upgradeKubectl, "")
+		labfake.WriteFiles(t, map[string]string{filepath.Join(r.stage, "chart-base", "values.yaml"): values})
+		if b, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("upgradelab.sh: %v\n%s", err, b)
+		}
+		b, err := os.ReadFile(log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := strings.Count(string(b), " --set kamailio.portLatching=false"); n != want {
+			t.Errorf("older values %q: %d steps turn port-latching off, want %d", values, n, want)
+		}
 	}
 }
 
