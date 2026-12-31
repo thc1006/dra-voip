@@ -470,6 +470,9 @@ func (r Run) reinvited(kase string, length time.Duration, codes []int, codecs []
 	if err != nil {
 		ngVoids = append(ngVoids, "the bridge capture: "+err.Error())
 	}
+	if why := r.unread(r.A.Name + "/out/sip.log"); len(cs) < len(codes) && why != nil {
+		ngVoids = append(ngVoids, fmt.Sprintf("re-INVITEs %v known, want %d, and %s", cs, len(codes), why[0]))
+	}
 	bye, ok := firstSIP(r.Bridge, aSIP, kam, c.ID, func(m sipmsg.Message) bool { return m.IsRequest && m.Method == "BYE" })
 	if !ok {
 		ngVoids = append(ngVoids, "the bridge capture has no BYE from ua-a")
