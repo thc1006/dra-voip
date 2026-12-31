@@ -164,6 +164,56 @@ func TestFillGrantCommits(t *testing.T) {
 	tn.checkGranted(t, "fillGrant")
 }
 
+// A grant of an abandoned intent or of a revoked claim writes no file.
+func TestFillGrantClosed(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		close func(tx *ledgerTx, in reconcile.Intent) error
+	}{
+		{"abandoned", func(tx *ledgerTx, in reconcile.Intent) error { return tx.Abandon(in.TxnID) }},
+		{"revoked", func(tx *ledgerTx, _ reconcile.Intent) error {
+			_, err := tx.tx.AddClaim(state.Revoked, testUID, state.ClaimEntry{Record: testRecord, Block: testBlock, Source: state.SourceUnprepare})
+			return err
+		}},
+	} {
+		tn := newTestNode(t)
+		in := tn.openGrant(t, reconcile.Confirmed)
+		if err := tn.Ledger.update(t.Context(), func(tx *ledgerTx) error { return c.close(tx, in) }); err != nil {
+			t.Fatal(err)
+		}
+		if ok, err := tn.fillGrant(t.Context(), in); ok || err != nil {
+			t.Errorf("%s: fillGrant = %v, %v; want false, nil", c.name, ok, err)
+		}
+		if left, err := os.ReadDir(tn.Claims); err != nil || len(left) != 0 {
+			t.Errorf("%s: claim directories %v, %v; want none", c.name, left, err)
+		}
+		if left, err := os.ReadDir(tn.CDI); err != nil || len(left) != 0 {
+			t.Errorf("%s: CDI files %v, %v; want none", c.name, left, err)
+		}
+		if b := tn.block(t); b.State != "Available" || b.ClaimUID != "" {
+			t.Errorf("%s: block %s held by %q, want Available without a claim", c.name, b.State, b.ClaimUID)
+		}
+	}
+}
+
+// Files read back that differ from the stored ones do not commit.
+func TestCommitGrantOtherFiles(t *testing.T) {
+	tn := newTestNode(t)
+	in := tn.openGrant(t, reconcile.Confirmed)
+	stored, ok, err := tn.intentFiles(t.Context(), in)
+	if !ok || err != nil {
+		t.Fatalf("intentFiles = %v, %v", ok, err)
+	}
+	for _, back := range []state.GrantFiles{{Endpoint: stored.Endpoint}, {CDI: stored.CDI}} {
+		if ok, err := tn.commitGrant(t.Context(), in, back); ok || err == nil || !strings.Contains(err.Error(), "read back differ") {
+			t.Errorf("commitGrant = %v, %v; want the files refused", ok, err)
+		}
+		if b := tn.block(t); b.State != "Available" || b.ClaimUID != "" {
+			t.Errorf("block %s held by %q, want Available without a claim", b.State, b.ClaimUID)
+		}
+	}
+}
+
 // An intent abandoned while its files were written does not commit.
 func TestCommitGrantAbandoned(t *testing.T) {
 	tn := newTestNode(t)
