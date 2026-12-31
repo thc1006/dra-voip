@@ -17,6 +17,7 @@ limitations under the License.
 package ng11
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"time"
@@ -135,20 +136,22 @@ func released(call string, samples []sample, l gatefault.Late) g1.Observation {
 
 // block judges ng11-block: by record, the events of R's node, R's block went
 // to Cleaning only after drained, the end of the drain of R's epoch, and made
-// no move that no planned drain has. No BlockQuarantine holds it.
-func block(epoch, node string, record []events.Event, quarantines []v1alpha1.BlockQuarantine, drained time.Time) g1.Observation {
+// no move that no planned drain has. No BlockQuarantine holds it. named is its
+// name when record has no epoch-ready of R's epoch, or "".
+func block(epoch, node, named string, record []events.Event, quarantines []v1alpha1.BlockQuarantine, drained time.Time) g1.Observation {
 	re := g2.LastSeen(epoch, nil, record)
-	if re.Spec.Block == "" {
-		return g1.NewObservation("ng11-block", nil, []string{"node.log has no epoch-ready of R's epoch"})
-	}
+	name := cmp.Or(re.Spec.Block, named)
 	var fails, voids []string
+	for _, q := range quarantines {
+		if name != "" && q.Spec.Node == node && q.Spec.Block == name {
+			fails = append(fails, fmt.Sprintf("BlockQuarantine %s holds block %s for %s", q.Name, name, q.Spec.Reason))
+		}
+	}
+	if re.Spec.Block == "" {
+		return g1.NewObservation("ng11-block", fails, []string{"node.log has no epoch-ready of R's epoch"})
+	}
 	if err := g2.WrongMove(re, record); err != nil {
 		fails = append(fails, err.Error())
-	}
-	for _, q := range quarantines {
-		if q.Spec.Node == node && q.Spec.Block == re.Spec.Block {
-			fails = append(fails, fmt.Sprintf("BlockQuarantine %s holds block %s for %s", q.Name, re.Spec.Block, q.Spec.Reason))
-		}
 	}
 	if _, lost := g1.Whole(record); lost != "" {
 		voids = append(voids, "node.log: "+lost)

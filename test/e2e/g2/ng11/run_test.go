@@ -247,11 +247,14 @@ func TestJudgeBlock(t *testing.T) {
 }
 
 // A BlockQuarantine of R's block fails the run. One of another block, or of
-// another node's, does not.
+// another node's, does not. Without R's epoch-ready r-block names the block,
+// if its line ends.
 func TestJudgeQuarantined(t *testing.T) {
-	for _, tc := range []struct{ kind, node, block, want string }{
-		{"List", "", "ep-1", "fail holds"}, {"", "", "ep-1", "fail void"}, {"List", "", "ep-2", "holds holds"},
-		{"List", "other", "ep-1", "holds holds"},
+	for _, tc := range []struct{ kind, node, block, rBlock, want string }{
+		{"List", "", "ep-1", "", "fail holds"}, {"", "", "ep-1", "", "fail void"}, {"List", "", "ep-2", "", "holds holds"},
+		{"List", "other", "ep-1", "", "holds holds"},
+		{"List", "", "ep-1", "ep-1\n", "fail holds"}, {"List", "", "ep-1", "ep-1", "void holds"}, {"List", "", "ep-2", "ep-1\n", "void holds"},
+		{"List", "", "", "\n", "void holds"},
 	} {
 		dir := runDir(t, -30*time.Second, "3")
 		closeAt(t, dir, 28*time.Second)
@@ -263,12 +266,22 @@ func TestJudgeQuarantined(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(dir, "quarantines.json"), []byte(list), 0o600); err != nil {
 			t.Fatal(err)
 		}
+		if tc.rBlock != "" {
+			// The log has an early Cleaning of ep-1, but not whose it was.
+			at := time.Date(2026, 12, 25, 13, 50, 0, 0, time.UTC)
+			lines := strings.SplitAfter(nodeLog(at, at, "Cleaning"), "\n")
+			for name, s := range map[string]string{"r-block": tc.rBlock, "node.log": lines[0] + lines[2] + lines[3]} {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(s), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
 		obs, err := DeleteDelay(dir)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if got := fmt.Sprintf("%s %s", obs[3].Result, obs[5].Result); obs[3].Kind != "ng11-block" || obs[5].Kind != "ng11-quarantines" || got != tc.want {
-			t.Errorf("%s: %s and %s: %s %q, want %s", list, obs[3].Kind, obs[5].Kind, got, obs[3].Reasons, tc.want)
+			t.Errorf("%s, r-block %q: %s and %s: %s %q, want %s", list, tc.rBlock, obs[3].Kind, obs[5].Kind, got, obs[3].Reasons, tc.want)
 		}
 	}
 }

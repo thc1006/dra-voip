@@ -58,8 +58,9 @@ func rulesFiles() []pathFile {
 
 // judgeEvidence judges j on the path run in dir: it holds when the run
 // has each of rulesFiles, none of them unfit, and voids naming those it
-// lacks, why the others are unfit and which node's log is cut. It returns the files it copied to
-// call/g2; one that filed has copied already is taken from there.
+// lacks, why the others are unfit and which node's log is cut. It returns
+// the files it copied to call/g2; one that filed has copied already is
+// taken from there.
 func judgeEvidence(j *runjson.Judgment, dir, call string, filed []runjson.File) ([]runjson.File, error) {
 	var files []runjson.File
 	var problems []string
