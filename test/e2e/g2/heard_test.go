@@ -49,7 +49,7 @@ func TestHeard(t *testing.T) {
 		if err := os.MkdirAll(out, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := wav.Write(filepath.Join(out, "rec.wav"), 8000, tone.Sine(tone.Frequencies[u.Tone], g0a.ToneAmplitude, 0, 8000, seconds*8000)); err != nil {
+		if err := wav.Write(filepath.Join(out, "rec.wav"), 8000, tones()[u.Tone][:seconds*8000]); err != nil {
 			t.Fatal(err)
 		}
 	}
