@@ -713,19 +713,28 @@ LAB_HOST=<lab-host> go test ./test/e2e/g1 -tags e2e -count=1 -timeout 150m -v -r
 ```
 
 `<s>` is the number of the series and `<n>` the attempt, 1 to 3.
-Each attempt needs an evidence directory of its own. The test writes
+Each attempt needs an evidence directory of its own, given as an absolute path: the test runs in
+`test/e2e/g1` and reads a relative one from there. The test writes
 `<dir>/D11-G1/<variant>/run.json` for each variant and the attempt's summary
 `<dir>/D11-G1/series-<s>-attempt-<n>.json`. It logs a line such as `starting: PASS []`
 for each variant, and the attempt's verdict last. `LAB_SSH_CONFIG=FILE` gives ssh a config file, as for
 lab.sh.
 
 `-run 'TestD11G2$'` runs [D11](cases/g2.md#d11), whose one variant `serving` installs the G2 path
-and has a Serving relay that carries a call at the reset. It takes the same arguments and
-`-oracle=<sha256>`, the approved oracle in `test/media/oracle/approved/` that judges the first
-call, and a formal run also checks the executor's image record. Both calls of a formal run have
+and has a Serving relay that carries a call at the reset. `-oracle` names the approved oracle that
+judges the first call. Of the three in `test/media/oracle/approved/`, only the one in this command
+has a batch of calls from the lab:
+
+```
+LAB_HOST=<lab-host> go test ./test/e2e/g1 -tags e2e -count=1 -timeout 150m -v -run 'TestD11G2$' \
+  -args -env=lab -series=<s> -attempt=<n> -evidence=<dir> -stage=d11-stage -purpose=formal \
+  -oracle=d2de695de4a5453244f0b9bd6043477b045462daa900ecf7db15f9327bb42fae
+```
+
+A formal run also checks the executor's image record. Both calls of a formal run have
 netem delay and jitter: load `sch_netem` on the lab host before it, besides the `sch_htb` and
 `cls_u32` that `up` loads, or the calls do not start. Unload it after the run, as after a
-suite. The run's evidence is in `<dir>/D11/`.
+suite. The verdict is in `<dir>/D11/serving/run.json`, and the attempt's summary in `<dir>/D11/`.
 
 ## The core cases on the lab
 
