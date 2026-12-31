@@ -67,7 +67,7 @@ case $* in
   echo "{\"metadata\": {\"name\": \"${*: -1}\", \"uid\": \"c\"}, \"status\": {\"allocation\": \"b-${*: -1}\"}}" ;;
 "apply -f -" | "auth can-i "* | "--as system:serviceaccount:dra-voip-system:voip-controller create -f $T/out/relay-new.json") ;;
 "--as system:serviceaccount:default:e2e-allocation-writer patch -n ns resourceclaim claim-relay-new --subresource status --type merge --patch-file $T/out/relay-new-patch.json") ;;
-"get relayepochs -o json" | "get endpointownerships -o json") echo '{}' ;;
+"get relayepochs -o json" | "get endpointownerships -o json" | "get pods -A -o json") echo '{}' ;;
 *) exit 1 ;;
 esac
 SH

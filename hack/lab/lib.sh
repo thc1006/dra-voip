@@ -548,11 +548,12 @@ relay_identity() {
 # mark_id prints the run ID of the lab's mark to revert.
 mark_id() { jq -r .runID "$build/needs-revert"; }
 
-# g2_objects keeps the RelayEpochs and EndpointOwnerships that g0run's
-# -g2 reads.
+# g2_objects keeps the RelayEpochs, EndpointOwnerships and Pods that
+# g0run's -g2 reads.
 g2_objects() {
   k get relayepochs -o json >"$out/relayepochs.json"
   k get endpointownerships -o json >"$out/endpointownerships.json"
+  k get pods -A -o json >"$out/relaypods.json"
 }
 
 # g2_call places call $1, lab m01 for Go duration $2, or lab variant

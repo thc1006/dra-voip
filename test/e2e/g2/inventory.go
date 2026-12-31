@@ -25,6 +25,8 @@ import (
 	"os"
 	"slices"
 
+	corev1 "k8s.io/api/core/v1"
+
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
@@ -61,6 +63,17 @@ func OfOwner(eos []v1alpha1.EndpointOwnership, epochs []v1alpha1.RelayEpoch) []v
 			return n > 0 && re.Spec.Incarnation < eo.Spec.Owners[n-1].Incarnation &&
 				slices.ContainsFunc(eo.Spec.Blocks, func(b v1alpha1.BlockEntry) bool { return b.Name == re.Spec.Block })
 		})
+	})
+}
+
+// InService returns the epochs but those of a retired block whose Pod is not
+// among pods.
+func InService(eos []v1alpha1.EndpointOwnership, epochs []v1alpha1.RelayEpoch, pods []corev1.Pod) []v1alpha1.RelayEpoch {
+	return slices.DeleteFunc(slices.Clone(epochs), func(re v1alpha1.RelayEpoch) bool {
+		retired := slices.ContainsFunc(eos, func(eo v1alpha1.EndpointOwnership) bool {
+			return slices.ContainsFunc(eo.Spec.Blocks, func(b v1alpha1.BlockEntry) bool { return b.Name == re.Spec.Block && b.Retired })
+		})
+		return retired && !slices.ContainsFunc(pods, func(p corev1.Pod) bool { return string(p.UID) == re.Spec.PodUID })
 	})
 }
 

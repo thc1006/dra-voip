@@ -24,6 +24,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"math/rand/v2"
 	"os"
 	"os/signal"
@@ -32,6 +33,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	corev1 "k8s.io/api/core/v1"
 
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/e2e/g2"
@@ -408,12 +411,18 @@ func cancelOnSignals(parent context.Context, sig <-chan os.Signal) (context.Cont
 
 // g2Topology is t with the relays of the G2 path that dir's
 // endpointownerships.json and relayepochs.json describe, but no relay of
-// an owner before a record's last, which D13's transfer leaves behind.
+// an owner before a record's last, which D13's transfer leaves behind, nor
+// of a retired block whose Pod dir's relaypods.json, if there, does not list.
 func g2Topology(dir string, t topology.Topology) (topology.Topology, error) {
 	var eos v1alpha1.EndpointOwnershipList
 	var epochs v1alpha1.RelayEpochList
-	for name, v := range map[string]any{"endpointownerships.json": &eos, "relayepochs.json": &epochs} {
+	var pods *corev1.PodList
+	files := map[string]any{"endpointownerships.json": &eos, "relayepochs.json": &epochs, "relaypods.json": &pods}
+	for name, v := range files {
 		b, err := os.ReadFile(filepath.Join(dir, name))
+		if name == "relaypods.json" && errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
 		if err == nil {
 			err = json.Unmarshal(b, v)
 		}
@@ -421,7 +430,11 @@ func g2Topology(dir string, t topology.Topology) (topology.Topology, error) {
 			return topology.Topology{}, fmt.Errorf("the G2 path: %w", err)
 		}
 	}
-	return g2.Relays(t, eos.Items, g2.OfOwner(eos.Items, epochs.Items))
+	res := g2.OfOwner(eos.Items, epochs.Items)
+	if pods != nil {
+		res = g2.InService(eos.Items, res, pods.Items)
+	}
+	return g2.Relays(t, eos.Items, res)
 }
 
 // stageImages are the images the G2 path's stage loaded on cp and both

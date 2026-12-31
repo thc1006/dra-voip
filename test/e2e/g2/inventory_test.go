@@ -26,6 +26,7 @@ import (
 	"strings"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
@@ -118,6 +119,24 @@ func TestOfOwner(t *testing.T) {
 	}
 	if want := []string{"b1", "c0", "b9"}; !slices.Equal(blocks, want) {
 		t.Errorf("OfOwner() = epochs of %q, want %q", blocks, want)
+	}
+}
+
+func TestInService(t *testing.T) {
+	eos := []v1alpha1.EndpointOwnership{{Spec: v1alpha1.EndpointOwnershipSpec{Blocks: []v1alpha1.BlockEntry{
+		{Name: "b0", Retired: true}, {Name: "b1", Retired: true}, {Name: "b2"}}}}}
+	epoch := func(block string) v1alpha1.RelayEpoch {
+		return v1alpha1.RelayEpoch{Spec: v1alpha1.RelayEpochSpec{Block: block, PodUID: "pod-" + block}}
+	}
+	// b1's Pod still runs; b2 is not retired, so its epoch stays without one.
+	got := InService(eos, []v1alpha1.RelayEpoch{epoch("b0"), epoch("b1"), epoch("b2")},
+		[]corev1.Pod{{ObjectMeta: metav1.ObjectMeta{UID: "pod-b1"}}})
+	var blocks []string
+	for _, re := range got {
+		blocks = append(blocks, re.Spec.Block)
+	}
+	if want := []string{"b1", "b2"}; !slices.Equal(blocks, want) {
+		t.Errorf("InService() = epochs of %q, want %q", blocks, want)
 	}
 }
 
