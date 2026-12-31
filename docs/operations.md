@@ -1727,7 +1727,7 @@ again when it runs next. An older voip-controller, after a rollback, reads that 
 not a UUID: it logs `relay's ledger value is not a UUID; it is not created again`,
 creates no Pod for the relay, and sets its Relay's `Stopped` condition with the reason
 `PodGone`. Once the newer release runs again and the relay's new Pod exists, it removes
-that condition. *Not yet run from this guide.*
+that condition. *Followed on kind at the later commit.*
 
 A relay whose Create was refused stays without a Pod when no `create-refused` was
 written for it: the voip-controller that sent the Create was from an older release, was
@@ -1739,7 +1739,7 @@ reason `NotCreated`; the last command of
 [Upgrading from voip-relays](#upgrading-from-voip-relays) shows each Relay's reason.
 Create a Relay with a new name and the same `nodeNames` in its place. The old Relay may
 stay or be deleted: the ledger keeps its name either way, so a Relay of that name gets no
-Pod. *Not yet run from this guide.*
+Pod. *Followed on kind at the later commit, for a voip-controller that was killed.*
 
 If the API server goes away during `helm upgrade` or `helm rollback`, the command fails
 and the release may be left half applied. Run the same command again once the API
