@@ -126,13 +126,13 @@ describes.
 | [X02](cases/g3.md#x02) | G3 | No | lab | PASS | [G3 baseline](baselines/g3.md#x02) | |
 | [X03](cases/g3.md#x03) | G3 | Yes | lab | PASS | [G3 baseline](baselines/g3.md#x03) | |
 | M09-P2 | G4 | No | lab | PENDING | | |
-| M15-P2 | G4 | No | lab | PENDING | | |
+| [M15-P2](cases/g4.md#m15-p2) | G4 | No | lab | PASS | [G4 baseline](baselines/g4.md#m15-p2) | |
 | M19 | G4 | No | lab | PENDING | | |
 | D09-P2 | G4 | No | lab | PENDING | | |
 | [F05](cases/g4.md#f05) | G4 | No | lab | PASS | [G4 baseline](baselines/g4.md#f05) | |
 | N01 | G4 | No | lab | PASS | [G4 baseline](baselines/g4.md#n01) | |
 | N02 | G4 | No | lab | PENDING | | |
 | N03 | G4 | No | lab and external hosts | BLOCKED | | [#2969](https://github.com/thc1006/dra-voip/issues/2969) |
-| NG14 | G4 | No | lab | PENDING | | |
+| [NG14](cases/g4.md#ng14) | G4 | No | lab | PASS | [G4 baseline](baselines/g4.md#ng14) | |
 | NG15 | G4 | No | lab | PENDING | | |
 | X01 | G4 | No | lab | PASS | [G4 baseline](baselines/g4.md#x01) | |
