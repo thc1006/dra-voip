@@ -790,6 +790,7 @@ func d14State(dir, variant string) ([]g1.Observation, error) {
 	_, err = os.Stat(filepath.Join(dir, "watch-whole"))
 	r.Whole = err == nil && len(r.Slices) > 0
 	r.Killed, r.Relay = g1.Killed(relay)
+	r.OOM = g1.OOMTime(relay)
 	stale, wrong := StaleReason(node, r.Blocks, lists)
 	if !memory {
 		record, boot := r.Record, ""

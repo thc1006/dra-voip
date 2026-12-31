@@ -43,7 +43,8 @@ import (
 // variant's setup did not hold, if it did not. Conflict and Kill are what
 // the variant needs: a new conflict (reconcile row 9) and relay-1, which
 // was Starting, killed (Killed, with Relay its container states at the
-// last read). Return is what was seen of the worker while dra-voip-node
+// last read, and OOM when the kernel's OOM killer ended one, zero if it did
+// not). Return is what was seen of the worker while dra-voip-node
 // was to start again, nil when the run did not look. Restarted is set
 // when it started again in a run whose Return has no times. Untainted is
 // relay-1's block, if it was not published with its taint 15 s after
@@ -64,6 +65,7 @@ type Recovery struct {
 	Conflict, Kill bool
 	Killed         bool
 	Relay          string
+	OOM            time.Time
 	Return         *Return
 	Untainted      string
 	Served         bool
@@ -148,6 +150,10 @@ func (r *Return) Gaps() []string {
 	return append(out, r.Lacks...)
 }
 
+// oomKilled is kubelet's reason for a container that the kernel's OOM
+// killer ended.
+const oomKilled = "OOMKilled"
+
 // Killed reports whether a container of relay-1's Pod p ended with
 // SIGKILL's exit code 137, not from the kernel's OOM killer, and the states
 // of its containers.
@@ -158,11 +164,11 @@ func Killed(p corev1.Pod) (bool, string) {
 		t := cmp.Or(s.State.Terminated, s.LastTerminationState.Terminated)
 		switch {
 		case t != nil:
-			oom := t.Reason == "OOMKilled"
+			oom := t.Reason == oomKilled
 			ok = ok || t.ExitCode == 137 && !oom
 			state := fmt.Sprintf("%s exited with code %d", s.Name, t.ExitCode)
 			if oom {
-				state += " (OOMKilled)"
+				state += " (" + oomKilled + ")"
 			}
 			states = append(states, state)
 		case s.State.Running != nil:
@@ -172,6 +178,17 @@ func Killed(p corev1.Pod) (bool, string) {
 		}
 	}
 	return ok, strings.Join(states, ", ")
+}
+
+// OOMTime returns when the kernel's OOM killer ended a container of
+// relay-1's Pod p, in whole seconds, or zero if it did not.
+func OOMTime(p corev1.Pod) time.Time {
+	for _, s := range p.Status.ContainerStatuses {
+		if t := cmp.Or(s.State.Terminated, s.LastTerminationState.Terminated); t != nil && t.Reason == oomKilled {
+			return t.FinishedAt.Time
+		}
+	}
+	return time.Time{}
 }
 
 func (r Recovery) restarted() bool { return r.Restarted || r.Return.inTime() }
@@ -267,7 +284,9 @@ func away(kind string, r Recovery) Observation {
 // FailClosed judges d07-fail-closed: no block of the record is published
 // without a taint or made Available again, each is Quarantined with a
 // BlockQuarantine, and the variant's conflict and kill happen. relay-1's
-// block has its taint before, and dra-voip-node starts again.
+// block has its taint before, and dra-voip-node starts again. An OOM kill
+// of relay-1 voids it, unless it came after dra-voip-node recorded the
+// blocks Quarantined, which it does once it has sent its kill.
 func FailClosed(r Recovery) Observation {
 	c := check{kind: "d07-fail-closed"}
 	if len(r.Blocks) == 0 || !r.Whole || r.Conflicts[0] < 0 || r.Conflicts[1] < 0 {
@@ -289,12 +308,15 @@ func FailClosed(r Recovery) Observation {
 		c.voidf("observation-requirement", "%v", r.ListErr)
 	}
 	quarantined := map[string]bool{}
+	var last time.Time // of the Quarantined events
 	for _, e := range r.Record {
 		var d struct{ Block, To string }
 		if e.Kind != "block-state" || json.Unmarshal(e.Data, &d) != nil || !slices.Contains(r.Blocks, d.Block) {
 			continue
 		}
-		quarantined[d.Block] = quarantined[d.Block] || d.To == "Quarantined"
+		if d.To == "Quarantined" {
+			quarantined[d.Block], last = true, time.Unix(0, e.Realtime)
+		}
 	}
 	for _, b := range r.Blocks {
 		if r.ListErr == nil && !slices.ContainsFunc(r.Quarantines, func(q v1alpha1.BlockQuarantine) bool { return q.Spec.Node == r.Node && q.Spec.Block == b }) {
@@ -313,7 +335,11 @@ func FailClosed(r Recovery) Observation {
 	if r.Conflict && min(r.Conflicts[0], r.Conflicts[1]) >= 0 && r.Conflicts[1] != r.Conflicts[0]+1 {
 		c.fail("the record's conflicts went from %d to %d, not up by one", r.Conflicts[0], r.Conflicts[1])
 	}
-	if r.Kill && !r.Killed {
+	switch {
+	case !r.Kill || r.Killed:
+	case strings.Contains(r.Relay, oomKilled) && (last.IsZero() || !r.OOM.After(last)):
+		c.voidf("environment-assumption", "the OOM killer ended relay-1, and the record does not show that it outlived dra-voip-node's kill: %s", r.Relay)
+	default:
 		c.fail("relay-1, which was Starting, was not killed: %s", cmp.Or(r.Relay, "no container status"))
 	}
 	return c.done()

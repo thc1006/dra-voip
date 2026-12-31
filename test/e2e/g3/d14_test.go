@@ -118,6 +118,16 @@ func edit(t *testing.T, dir, name, s string) {
 	}
 }
 
+// oomKilled has the OOM killer end relay-1 at time at, and its block
+// Quarantined at 05:00:00.
+func oomKilled(at string) func(*testing.T, string) {
+	quarantined := time.Date(2026, 12, 10, 5, 0, 0, 0, time.UTC).UnixNano()
+	return func(t *testing.T, dir string) {
+		edit(t, dir, "relay-1-after.json", `{"status":{"phase":"Failed","containerStatuses":[{"name":"relay","state":{"terminated":{"exitCode":137,"reason":"OOMKilled","finishedAt":"`+at+`"}}}]}}`)
+		edit(t, dir, "node-after.log", fmt.Sprintf(`dravoip-event {"seq":1,"realtime":%d,"kind":"block-state","data":{"block":"b1","from":"Starting","to":"Quarantined"}}`+"\n", quarantined))
+	}
+}
+
 func TestD14(t *testing.T) {
 	type test struct {
 		name   string
@@ -138,6 +148,10 @@ func TestD14(t *testing.T) {
 		{name: "relay-1 failed without SIGKILL", edit: func(t *testing.T, dir string) {
 			edit(t, dir, "relay-1-after.json", `{"status":{"phase":"Failed","containerStatuses":[{"name":"relay","state":{"terminated":{"exitCode":1}}}]}}`)
 		}, want: []runjson.JudgmentResult{"holds", "fail", "holds", "holds"}},
+		{name: "relay-1 ended by the OOM killer before the quarantine", edit: oomKilled("2026-12-10T04:59:59Z"),
+			want: []runjson.JudgmentResult{"holds", "void", "holds", "holds"}},
+		{name: "relay-1 ended by the OOM killer after the quarantine", edit: oomKilled("2026-12-10T05:00:01Z"),
+			want: []runjson.JudgmentResult{"holds", "fail", "holds", "holds"}},
 		{name: "slice watch cut", edit: func(t *testing.T, dir string) { edit(t, dir, "watch-whole", "") },
 			want: []runjson.JudgmentResult{"holds", "void", "holds", "holds"}},
 		{name: "relay-1 still running, no list after", edit: func(t *testing.T, dir string) {
