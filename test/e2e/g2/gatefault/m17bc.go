@@ -141,7 +141,7 @@ func M17Refused(s Squatted) g1.Observation {
 		f.add(shown, "the journal has no termination")
 	}
 	if s.Relay.State.Terminated == nil {
-		f.add(shown, "R's relay container did not end")
+		s.runsOn(&f, shown)
 	}
 	return g1.NewObservation("m17bc-refused", f.fails, f.voids)
 }
@@ -186,7 +186,7 @@ func M17BeforeChild(dir string) ([]g1.Observation, error) {
 		return nil, err
 	}
 	s.Hit = Hits(dir, fault.RelayBeforeChild+" pause")
-	return append(s.rows(), obs...), errors.Join(errEpoch, s.BlockErr)
+	return append(append(s.rows(), obs...), s.Pod), errors.Join(errEpoch, s.BlockErr)
 }
 
 // rows are the observations of M17's before-child variant but Common's. R

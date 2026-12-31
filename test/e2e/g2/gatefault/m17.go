@@ -138,7 +138,7 @@ func M17(dir string) ([]g1.Observation, error) {
 	if err != nil {
 		return nil, err
 	}
-	return append(r.rows(), obs...), errors.Join(k.CallErr, k.BlockErr)
+	return append(append(r.rows(), obs...), r.Pod), errors.Join(k.CallErr, k.BlockErr)
 }
 
 // rows are the observations of M17's replaced variant but Common's.

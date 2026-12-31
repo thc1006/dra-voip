@@ -202,7 +202,7 @@ func (k Killed) startedOnce(f *findings) {
 // relayEnded adds to f that R's relay container did not end.
 func (k Killed) relayEnded(f *findings) {
 	if k.Relay.State.Terminated == nil {
-		f.add(k.hit() || k.killed() || hasKind(k.Journal, journal.Terminated), "R's relay container did not end")
+		k.runsOn(f, k.hit() || k.killed() || hasKind(k.Journal, journal.Terminated))
 	}
 }
 
@@ -229,7 +229,7 @@ func NG05(dir string) ([]g1.Observation, error) {
 	if err != nil {
 		return nil, err
 	}
-	return append(k.rows(), obs...), errors.Join(k.CallErr, k.BlockErr)
+	return append(append(k.rows(), obs...), k.Pod), errors.Join(k.CallErr, k.BlockErr)
 }
 
 // rows are the observations of NG05 but Common's.

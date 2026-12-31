@@ -151,7 +151,7 @@ func TestM17KindRun(t *testing.T) {
 	}
 	want := []string{"gatefault-hits holds", "m17v2-held holds", "m17v2-replaced holds", "m17v2-written holds",
 		"m17v2-no-stale holds", "m17v2-no-accept holds", "m17v2-ends holds", "m17v2-quarantined holds", "gatefault-image void",
-		"gatefault-leak holds"}
+		"gatefault-leak holds", "gatefault-pod holds"}
 	if got := kinds(obs); !slices.Equal(got, want) {
 		t.Errorf("observations %q, want %q", got, want)
 	}

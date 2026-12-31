@@ -478,7 +478,7 @@ func TestM10KindRun(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := []string{"gatefault-hits holds", tc.held, "m10-kept holds", tc.refused, tc.barrier, "gatefault-image void", "gatefault-leak holds"}
+			want := []string{"gatefault-hits holds", tc.held, "m10-kept holds", tc.refused, tc.barrier, "gatefault-image void", "gatefault-leak holds", "gatefault-pod holds"}
 			if got := kinds(obs); !slices.Equal(got, want) {
 				t.Errorf("observations %q, want %q", got, want)
 			}
@@ -546,7 +546,7 @@ func TestM10NoDrained(t *testing.T) {
 			t.Fatal(err)
 		}
 		tc.mod(dir, string(log))
-		want := []string{"gatefault-hits holds", "m10-held " + tc.held, "m10-kept holds", "m10-refused " + tc.held, "m10-barrier void", "gatefault-image void", "gatefault-leak holds"}
+		want := []string{"gatefault-hits holds", "m10-held " + tc.held, "m10-kept holds", "m10-refused " + tc.held, "m10-barrier void", "gatefault-image void", "gatefault-leak holds", "gatefault-pod holds"}
 		obs, err := M10(dir)
 		if got := kinds(obs); !slices.Equal(got, want) || !strings.Contains(fmt.Sprint(err), tc.err) || (err == nil) != (tc.err == "") {
 			t.Errorf("%s: %q, %v; want %q and error %q", tc.name, got, err, want, tc.err)

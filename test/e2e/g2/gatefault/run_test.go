@@ -19,6 +19,7 @@ package gatefault
 import (
 	"bytes"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -30,6 +31,8 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	resourceapi "k8s.io/api/resource/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
@@ -289,6 +292,43 @@ func TestCutBlock(t *testing.T) {
 	}
 }
 
+// The Pod of another run voids what is read from it. Neither it nor a cut
+// r-claim.json hides that R's block was cleaned, or fails a run that passed.
+func TestOtherPod(t *testing.T) {
+	const quarantined = `"from":"Serving","to":"Quarantined"`
+	for run, judge := range Judges {
+		name := map[string]string{"M10": "m10", "M11": "m11", "M16": "m16", "M17": "m17", "M17/before-child": "m17bc", "NG05": "ng05"}[run]
+		if name == "" {
+			continue // NG09 and NG10 are M10's and M16's
+		}
+		for file, tc := range map[string]struct{ from, to, why string }{
+			"relay-pod.json": {`"uid": "`, `"uid": "0`, "is of Pod "},
+			"r-claim.json":   {`"status":`, "", "r-claim.json: "},
+		} {
+			dir, ends := kindRun(t, name), name != "m10" && name != "m11"
+			rewrite(t, filepath.Join(dir, file), tc.from, tc.to)
+			if ends && file == "relay-pod.json" {
+				rewrite(t, filepath.Join(dir, file), `"terminated": {`, `"running": {`)
+			}
+			obs, err := judge(dir)
+			if err != nil {
+				t.Fatalf("%s, %s: %v", run, file, err)
+			}
+			last := obs[len(obs)-1]
+			if v, reasons := verdict(obs...); v != "INVALID" || last.Kind != "gatefault-pod" || !strings.Contains(fmt.Sprint(last.Reasons), tc.why) {
+				t.Errorf("%s, %s changed: verdict %s %q, want INVALID and gatefault-pod void with %q", run, file, v, reasons, tc.why)
+			}
+			if !ends {
+				continue
+			}
+			rewrite(t, filepath.Join(dir, "node.log"), quarantined, `"from":"Serving","to":"Cleaning"`)
+			if obs, _ := judge(dir); !slices.ContainsFunc(obs, func(o g1.Observation) bool { return o.Result == "fail" && strings.HasSuffix(o.Kind, "-quarantined") }) {
+				t.Errorf("%s, %s changed, block cleaned: %q, want its quarantined row fail", run, file, kinds(obs))
+			}
+		}
+	}
+}
+
 // Common reads the files the driver took out of the image.
 func TestCommon(t *testing.T) {
 	dir := t.TempDir()
@@ -430,7 +470,7 @@ func TestCountedBackendTruncated(t *testing.T) {
 // kindRun copies testdata/name, the files a kind run of the driver left,
 // into a new directory. All but m10 and m11 have a backend.pcap.stderr
 // written by hand. It puts the test binary in place of the faults image's
-// voip-relay, and returns the directory.
+// voip-relay, writes the claim that R's Pod owned, and returns the directory.
 func kindRun(t *testing.T, name string) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -446,7 +486,16 @@ func kindRun(t *testing.T, name string) string {
 		t.Fatal(err)
 	}
 	_, digest, _ := strings.Cut(Installed(pod), "@")
-	for name, b := range map[string][]byte{"image/sbom.txt": nil, "image/digest": []byte(digest + "\n"), "commit": []byte("c0ffee\n")} {
+	claim, err := json.Marshal(resourceapi.ResourceClaim{
+		ObjectMeta: metav1.ObjectMeta{Name: *pod.Status.ResourceClaimStatuses[0].ResourceClaimName, CreationTimestamp: pod.CreationTimestamp,
+			OwnerReferences: []metav1.OwnerReference{{UID: pod.UID, Controller: new(true)}}},
+		Status: resourceapi.ResourceClaimStatus{Allocation: &resourceapi.AllocationResult{Devices: resourceapi.DeviceAllocationResult{
+			Results: []resourceapi.DeviceRequestAllocationResult{{Pool: pod.Spec.NodeName}}}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, b := range map[string][]byte{"r-claim.json": claim, "image/sbom.txt": nil, "image/digest": []byte(digest + "\n"), "commit": []byte("c0ffee\n")} {
 		if err := os.MkdirAll(filepath.Join(dir, filepath.Dir(name)), 0o755); err != nil {
 			t.Fatal(err)
 		}
