@@ -962,7 +962,8 @@ func TestJudgeControlObjects(t *testing.T) {
 }
 
 // A void row of M01's that judges what each run needs voids M02's run too,
-// and no run of the call passes. A line of a guard fails all of them.
+// and no run of the call passes. A 403 reply that Kamailio logged fails all
+// of them.
 func TestJudgeSharedRows(t *testing.T) {
 	const ready = "1(7) NOTICE: <script>: G2-READY\n"
 	for _, tc := range []struct{ file, body, row, m02 string }{
