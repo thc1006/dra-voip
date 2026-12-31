@@ -467,8 +467,9 @@ func (e *Executor) addEvidence(ctx context.Context, s v1alpha1.SetAuthoritySpec)
 	return nil
 }
 
-// dropEvidence removes the evidence counters of set id's tuples with no
-// call that owes evidence: the count first, as addEvidence creates it last.
+// dropEvidence removes, for each tuple of set id that owes no evidence, the
+// mark of an end of calls and then the evidence counters, the count first,
+// as addEvidence creates it last.
 // It relies on a set taking its next relay only once the set was closed for
 // the last one and that one's count was 0.
 func (e *Executor) dropEvidence(ctx context.Context, id int32) error {
@@ -481,7 +482,7 @@ func (e *Executor) dropEvidence(ctx context.Context, id int32) error {
 		if !strings.HasPrefix(old, fmt.Sprintf("%d:", id)) || v.Kind != binrpc.Int || v.Int != 0 {
 			continue
 		}
-		for _, k := range [][2]string{{"evo", old}, {"evt", old + ":b"}, {"evt", old + ":r"}} {
+		for _, k := range [][2]string{{"endc", old}, {"evo", old}, {"evt", old + ":b"}, {"evt", old + ":r"}} {
 			if _, err := e.ctl.Call(ctx, "htable.delete", k[0], k[1]); unless(err, 404) != nil {
 				return err
 			}
