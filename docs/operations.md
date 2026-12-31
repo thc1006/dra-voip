@@ -39,6 +39,7 @@ roles:
 |---|---|
 | What to look at | list `resourceslices`; get `deployments`, `pods` and `pods/log` in `dra-voip-system`; only to read `auth_ready`, get `deployments` and create `pods/exec` in Kamailio's namespace; for the `Opened` Event, list `events` there |
 | Prepare retries with a stale witness | list `events` in every namespace; get `deployments`, `pods` and `pods/log` in `dra-voip-system` and in Kamailio's namespace |
+| Warning Events of the Kamailio executor | list `events` in Kamailio's namespace |
 | Retiring a block | delete `pods` in the relays' namespaces |
 | Clearing a claim | delete `pods` and `resourceclaims` in the relays' namespaces |
 | Transferring an address | delete `pods` in the relays' namespaces and in `dra-voip-system` |
@@ -283,6 +284,33 @@ kubectl get events -n default --field-selector reason=AccessRulesMissing
 The rules check an address and a user, no more. They guard against mistakes, not against a
 hostile workload, which is [out of scope](../README.md#scope-and-assumptions). Filter forged
 source addresses in the network.
+
+## Warning Events of the Kamailio executor
+
+voip-kamailio-executor creates its Events about the Kamailio Pod, in the Pod's namespace:
+
+```
+kubectl get events -n kamailio --field-selector type=Warning,involvedObject.kind=Pod
+```
+
+With `witness.source` kamailio, dra-voip-node starts no relay without a witness: while the
+executor refuses to write one, new relays wait in Prepare. The calls of the relays that run
+go on.
+
+If the message of one of the last three Events says `auth_ready 0 is not confirmed`,
+Kamailio may still admit new calls.
+
+| Reason | When the executor creates it | What to do |
+|---|---|---|
+| `SetShared` | Two blocks have the same `kamailioSetID`, so it writes no witness. | Compare the blocks that the Event names with the plan. This cannot be undone: a record cannot be deleted, and its blocks keep their sets, also when retired. Write records only with `dra-voip-plan`, which gives each block a set of its own. |
+| `SetMembers` | Kamailio has a set with more than one member, so it writes no witness. | The executor removes each member that the set's SetAuthority does not name. If relays still wait, look for `witness not written` in the executor's log: the Event is not repeated for a record while the cause stays. |
+| `TooManyDialogs` | Kamailio has more than 12000 dialogs, or too many for one answer, so it writes no witness. | Witnesses come again once enough calls have ended. Send fewer calls through this Kamailio. |
+| `EvidenceCounters` | A counter with which Kamailio keeps the ends of calls cannot be right, so it writes no witness. | This is a bug. Report it with the Event's message and the logs of Kamailio and the executor. |
+| `EvidenceBound` | More relays of a set, or more calls, still lack evidence of their end than there should be. Witnesses are still written. | Report it as for `EvidenceCounters`. |
+| `MemberEnabled` | The member of a set that is not available was enabled in Kamailio. The executor disabled it again. Witnesses are still written. | Find what enabled it, for example a `kamcmd rtpengine.enable`. |
+| `RecordLost` | The executor's local record is missing or does not match Kamailio, so it closes Kamailio to new calls and writes no witness. | See [Reopening Kamailio after its executor closed it](#reopening-kamailio-after-its-executor-closed-it). |
+| `RecordUnread` | The file of the local record cannot be read, so it closes Kamailio to new calls and writes no witness. | Repair what the Event's error names, and do not remove the file. The executor then opens Kamailio by itself; if not, see the same section. |
+| `TermBehind` | The ControlTerm is behind the one that the executor committed to, so it closes Kamailio to new calls. Witnesses are still written. | As for `RecordLost`. |
 
 ## The disk of the relay journals
 
