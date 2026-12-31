@@ -21,6 +21,7 @@ import (
 	"errors"
 	"net/netip"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -49,6 +50,8 @@ func fakeRuntime(calls *[]string, fail, exit1, cancelAt string, cancel func()) *
 			call = "run " + args[slices.Index(args, "--name")+1]
 		case args[0] == "rm":
 			call = "rm " + args[2]
+		case args[0] == "exec" && args[2] == "timeout" && args[len(args)-1] == acked:
+			call = "acked " + args[1] + " " + args[3]
 		case args[0] == "exec" && args[2] == "timeout":
 			call = "ended " + args[1] + " " + args[3]
 		case args[0] == "exec" && strings.Contains(args[len(args)-1], "printf"):
@@ -86,17 +89,19 @@ func TestPlace(t *testing.T) {
 		want  []string // the calls, without the checks of a UA's start
 		err   string   // in the error; "" for none
 	}{
-		{name: "call", want: []string{"run " + b, "run " + a, "ended " + a + " 50", "quit " + a, "wait " + a, "quit " + b, "wait " + b, "rm " + b, "rm " + a}},
+		{name: "call", want: []string{"run " + b, "run " + a, "ended " + a + " 50", "acked " + b + " 40", "quit " + a, "wait " + a, "quit " + b, "wait " + b, "rm " + b, "rm " + a}},
 		{name: "callee does not start", fail: "run " + b, want: []string{"run " + b, "rm " + b}, err: "failed"},
-		{name: "call does not end", fail: "ended " + a + " 50", want: []string{"run " + b, "run " + a, "ended " + a + " 50", "quit " + a, "wait " + a, "quit " + b, "wait " + b, "rm " + b, "rm " + a}, err: "ua-a's call did not end within 50 s"},
+		{name: "call does not end", fail: "ended " + a + " 50", want: []string{"run " + b, "run " + a, "ended " + a + " 50", "acked " + b + " 40", "quit " + a, "wait " + a, "quit " + b, "wait " + b, "rm " + b, "rm " + a}, err: "ua-a's call did not end within 50 s"},
 		{name: "call refused", log: logged("TX", "INVITE sip:ua-b@10.89.0.222 SIP/2.0", "c1", "2 INVITE", "10.89.0.221", 4000) + logged("RX", "SIP/2.0 488 Outside Profile", "c1", "2 INVITE", "", 0),
-			want: []string{"run " + b, "run " + a, "ended " + a + " 50", "quit " + a, "wait " + a, "quit " + b, "wait " + b, "rm " + b, "rm " + a}, err: "ua-a's INVITE was refused with 488"},
+			want: []string{"run " + b, "run " + a, "ended " + a + " 50", "acked " + b + " 40", "quit " + a, "wait " + a, "quit " + b, "wait " + b, "rm " + b, "rm " + a}, err: "ua-a's INVITE was refused with 488"},
 		{name: "canceled during the call", stop: "ended " + a + " 50", want: []string{"run " + b, "run " + a, "ended " + a + " 50", "rm " + b, "rm " + a}, err: "context canceled"},
 		{name: "BYE answered 481", log: logged("TX", "INVITE sip:ua-b@10.89.0.222 SIP/2.0", "c1", "2 INVITE", "10.89.0.221", 4000) +
 			logged("RX", "SIP/2.0 200 OK", "c1", "2 INVITE", "10.89.0.3", 1100) + logged("RX", "SIP/2.0 481 Call Does Not Exist", "c1", "3 BYE", "", 0),
-			want: []string{"run " + b, "run " + a, "ended " + a + " 50", "quit " + a, "wait " + a, "quit " + b, "wait " + b, "rm " + b, "rm " + a}},
-		{name: "callee does not quit", fail: "quit " + b, want: []string{"run " + b, "run " + a, "ended " + a + " 50", "quit " + a, "wait " + a, "quit " + b, "rm " + b, "rm " + a}, err: b + ": cannot send q"},
-		{name: "callee exits with 1", exit1: b, want: []string{"run " + b, "run " + a, "ended " + a + " 50", "quit " + a, "wait " + a, "quit " + b, "wait " + b, "rm " + b, "rm " + a}, err: b + " exited with 1, want 0"},
+			want: []string{"run " + b, "run " + a, "ended " + a + " 50", "acked " + b + " 40", "quit " + a, "wait " + a, "quit " + b, "wait " + b, "rm " + b, "rm " + a}},
+		{name: "callee gets no ACK and does not end", fail: "acked " + b + " 40", want: []string{"run " + b, "run " + a, "ended " + a + " 50", "acked " + b + " 40", "quit " + a, "wait " + a, "quit " + b, "wait " + b, "rm " + b, "rm " + a},
+			err: "ua-b's call got no ACK and did not end within 40 s"},
+		{name: "callee does not quit", fail: "quit " + b, want: []string{"run " + b, "run " + a, "ended " + a + " 50", "acked " + b + " 40", "quit " + a, "wait " + a, "quit " + b, "rm " + b, "rm " + a}, err: b + ": cannot send q"},
+		{name: "callee exits with 1", exit1: b, want: []string{"run " + b, "run " + a, "ended " + a + " 50", "acked " + b + " 40", "quit " + a, "wait " + a, "quit " + b, "wait " + b, "rm " + b, "rm " + a}, err: b + " exited with 1, want 0"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var calls []string
@@ -123,6 +128,52 @@ func TestPlace(t *testing.T) {
 				if _, err := os.Stat(filepath.Join(dir, ua, "in/tone.wav")); err != nil {
 					t.Errorf("Place() left no play file for %s: %v", ua, err)
 				}
+			}
+		})
+	}
+}
+
+// For an empty line pjsua's console prints its menu, here only the menu's
+// end, and then its calls. It also shows the messages pjsua sends.
+func TestAcked(t *testing.T) {
+	const menu = "|  sleep MS     echo [0|1|txt]  |\n+=====+\n"
+	connecting := menu + "You have 1 active call\nCurrent call id=0 to <sip:ua-a@10.89.0.221> [CONNECTING]\n>>> "
+	const resent = "14:00:57.022  pjsua_core.c  .TX 1058 bytes Response msg 200/INVITE/cseq=2\nSIP/2.0 200 OK\nCSeq: 2 INVITE\nContent-Length: 0\n\n\n--end msg--\n"
+	for _, tc := range []struct {
+		name   string
+		before string // the console at first
+		after  string // the console after the first question, if it changes
+		waits  bool   // until it is killed
+	}{
+		{name: "the call ended", before: connecting + menu + "You have 0 active call\n>>> "},
+		{name: "the call goes on", before: menu + "You have 1 active call\nCurrent call id=0 to <sip:ua-a@10.89.0.221> [CONFIRMED]\n>>> "},
+		{name: "no ACK", before: connecting, waits: true},
+		{name: "no ACK, and the 200 sent again", before: connecting + resent, waits: true},
+		{name: "no call list yet", before: resent, waits: true},
+		{name: "no ACK, then ended", before: connecting, after: connecting + menu + "You have 0 active call\n>>> "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			write := func(name, s string) {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(s), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write("stdout.log", tc.before)
+			// The console changes during the second sleep.
+			write("sleep", `#!/bin/sh
+echo >>"$RUN/slept"
+[ "$(wc -l <"$RUN/slept")" -lt 2 ] || [ ! -e "$RUN/after" ] || cp "$RUN/after" "$RUN/stdout.log"
+exec /bin/sleep 0.05
+`)
+			if tc.after != "" {
+				write("after", tc.after)
+			}
+			cmd := exec.CommandContext(t.Context(), "timeout", "2", "sh", "-c", strings.ReplaceAll(acked, "/run/pjsua", dir))
+			cmd.Env = append(os.Environ(), "RUN="+dir, "PATH="+dir+":"+os.Getenv("PATH"))
+			out, err := cmd.CombinedOutput()
+			if waited := cmd.ProcessState.ExitCode() == 124; waited != tc.waits || !tc.waits && err != nil {
+				t.Errorf("acked: %v, output %q, want it to wait on: %v", err, out, tc.waits)
 			}
 		})
 	}
@@ -160,17 +211,17 @@ func TestPlaceLab(t *testing.T) {
 		err       string // in the error; "" for none
 	}{
 		{name: "call", want: []string{"push", "10.78.0.22 run " + b, "10.78.0.21 run " + a, "10.78.0.21 ended " + a + " 50",
-			"10.78.0.21 quit " + a, "10.78.0.21 wait " + a, "10.78.0.22 quit " + b, "10.78.0.22 wait " + b,
+			"10.78.0.22 acked " + b + " 40", "10.78.0.21 quit " + a, "10.78.0.21 wait " + a, "10.78.0.22 quit " + b, "10.78.0.22 wait " + b,
 			"10.78.0.22 rm " + b, "10.78.0.21 rm " + a, "pull"}},
 		{name: "push fails", pushFails: true, want: []string{"push"}, err: "no push"},
 		{name: "call does not end", fail: "ended " + a + " 50", want: []string{"push", "10.78.0.22 run " + b, "10.78.0.21 run " + a,
-			"10.78.0.21 ended " + a + " 50", "10.78.0.21 quit " + a, "10.78.0.21 wait " + a, "10.78.0.22 quit " + b, "10.78.0.22 wait " + b,
+			"10.78.0.21 ended " + a + " 50", "10.78.0.22 acked " + b + " 40", "10.78.0.21 quit " + a, "10.78.0.21 wait " + a, "10.78.0.22 quit " + b, "10.78.0.22 wait " + b,
 			"10.78.0.22 rm " + b, "10.78.0.21 rm " + a, "pull"}, err: "ua-a's call did not end"},
 		{name: "pull fails", pullFails: true, want: []string{"push", "10.78.0.22 run " + b, "10.78.0.21 run " + a, "10.78.0.21 ended " + a + " 50",
-			"10.78.0.21 quit " + a, "10.78.0.21 wait " + a, "10.78.0.22 quit " + b, "10.78.0.22 wait " + b,
+			"10.78.0.22 acked " + b + " 40", "10.78.0.21 quit " + a, "10.78.0.21 wait " + a, "10.78.0.22 quit " + b, "10.78.0.22 wait " + b,
 			"10.78.0.22 rm " + b, "10.78.0.21 rm " + a, "pull"}, err: "no pull"},
 		{name: "refused, seen in the pulled log", log: refusal, want: []string{"push", "10.78.0.22 run " + b, "10.78.0.21 run " + a,
-			"10.78.0.21 ended " + a + " 50", "10.78.0.21 quit " + a, "10.78.0.21 wait " + a, "10.78.0.22 quit " + b, "10.78.0.22 wait " + b,
+			"10.78.0.21 ended " + a + " 50", "10.78.0.22 acked " + b + " 40", "10.78.0.21 quit " + a, "10.78.0.21 wait " + a, "10.78.0.22 quit " + b, "10.78.0.22 wait " + b,
 			"10.78.0.22 rm " + b, "10.78.0.21 rm " + a, "pull"}, err: "ua-a's INVITE was refused with 488"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
