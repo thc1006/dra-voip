@@ -300,9 +300,8 @@ spec:
               mountPath: /cfg/g2.cfg
               subPath: g2.cfg
               readOnly: true
-            - name: cfg
-              mountPath: /etc/kamailio/dra-voip/ua.list
-              subPath: ua.list
+            - name: ualist
+              mountPath: /etc/kamailio/dra-voip
               readOnly: true
             - name: ctl
               mountPath: /run/kamailio
@@ -319,6 +318,10 @@ spec:
             - --database=postgres://kamailio@/kamailio?host=/run/postgresql
             - --dir=/var/lib/dra-voip-executor
             - --ready=/run/dra-voip-ready/ctl
+            {{- /* With intermediaries a changed list needs a restart of Kamailio. */ -}}
+            {{- if not .Values.kamailio.intermediaries }}
+            - --ua-list=/etc/kamailio/dra-voip/ua.list
+            {{- end }}
             {{- with include "dra-voip.metricsPort" (list . "kamailio") }}
             - --metrics-address=$(HOST_IP):{{ . }}
             {{- end }}
@@ -369,6 +372,9 @@ spec:
               mountPath: /run/postgresql
             - name: ready
               mountPath: /run/dra-voip-ready
+            - name: ualist
+              mountPath: /etc/kamailio/dra-voip
+              readOnly: true
             - name: token
               mountPath: /var/run/secrets/kubernetes.io/serviceaccount
               readOnly: true
@@ -376,6 +382,13 @@ spec:
         - name: cfg
           configMap:
             name: kamailio-cfg
+        # Mounted whole: a subPath mount keeps the list the Pod started with.
+        - name: ualist
+          configMap:
+            name: kamailio-cfg
+            items:
+              - key: ua.list
+                path: ua.list
         - name: schema
           emptyDir: {}
         # The dialogs survive a restart of Kamailio's container, not a new Pod.

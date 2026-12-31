@@ -139,9 +139,9 @@ kamailio:
   # 1024 or above. Required.
   listen: ""
   # The UA address list of g2.cfg's permissions module: one
-  # "1 address mask port" line per UA. Required. The Pod reads it, and
-  # g2.cfg, through subPath mounts, so a change reaches Kamailio only
-  # with a new Pod: kubectl rollout restart after helm upgrade.
+  # "1 address mask port" line per UA. Required. The executor has Kamailio
+  # load a changed list, but not with intermediaries on: then Kamailio loads
+  # it when it starts.
   uaList: ""
   # The ControlTerm of this Kamailio instance.
   controlTerm: kamailio-0

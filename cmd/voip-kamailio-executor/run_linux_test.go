@@ -59,14 +59,17 @@ func (endedWatch) Answer(context.Context, string, string, controller.Witness) er
 func (endedWatch) Warn(context.Context, string, string) error { return nil }
 
 // The executor takes its lock in --dir and runs until the watch ends; its
-// ctl calls go to the socket at --ctl and mark --ready.
+// ctl calls go to the socket at --ctl and mark --ready. It has the UA list
+// of --ua-list.
 func TestRunExecutor(t *testing.T) {
 	old, oldOpen := newClient, openExecutor
 	t.Cleanup(func() { newClient, openExecutor = old, oldOpen })
 	var ctl executor.Ctl
-	openExecutor = func(dir string, c executor.Ctl, db executor.Database, k executor.Kube) (*executor.Executor, error) {
+	var e *executor.Executor
+	openExecutor = func(dir string, c executor.Ctl, db executor.Database, k executor.Kube) (_ *executor.Executor, err error) {
 		ctl = c
-		return oldOpen(dir, c, db, k)
+		e, err = oldOpen(dir, c, db, k)
+		return e, err
 	}
 	var kubeconfig string
 	newClient = func(k string, _ *slog.Logger) (*clients, error) {
@@ -76,12 +79,15 @@ func TestRunExecutor(t *testing.T) {
 	dir, ready := t.TempDir(), filepath.Join(t.TempDir(), "ready")
 	var stderr bytes.Buffer
 	rc := run(t.Context(), []string{"--control-term=kamailio-0", "--ctl=" + filepath.Join(dir, "ctl"), "--database=postgres://kamailio@127.0.0.1/kamailio",
-		"--dir=" + dir, "--kubeconfig=kc", "--ready=" + ready}, &stderr)
+		"--dir=" + dir, "--kubeconfig=kc", "--ready=" + ready, "--ua-list=ua.list"}, &stderr)
 	if rc != 1 || !strings.Contains(stderr.String(), "watch of EndpointOwnerships ended") || kubeconfig != "kc" {
 		t.Errorf("exit %d, kubeconfig %q, stderr %q; want 1 once the watch ended", rc, kubeconfig, stderr.String())
 	}
 	if _, err := os.Stat(filepath.Join(dir, "lock")); err != nil {
 		t.Errorf("no lock in --dir: %v", err)
+	}
+	if e == nil || e.UAList != "ua.list" {
+		t.Errorf("executor %+v, want the UA list ua.list", e)
 	}
 	m, ok := ctl.(markedCtl)
 	if s, sok := m.Ctl.(*binrpc.Socket); !ok || !sok || s.Path != filepath.Join(dir, "ctl") || m.ready != ready {
