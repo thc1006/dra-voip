@@ -557,10 +557,12 @@ for w in "-case=M15-P2 -variant=update -purpose=formal|updateRefresh|judge -refr
   "-case=N02 -variant=return-dropped -purpose=formal|natAlias|judge -blocked" \
   "-case=F05 -variant=replay -purpose=formal|srtp|judge" \
   "-case=M01-DTLS -purpose=formal|dtls|judge" \
+  $'-purpose formal -case M15-P2\t|updateRefresh|judge -refreshed' \
+  $'-purpose formal\t-variant replay \t-case F05\t|srtp|judge' \
   "-case=M19 -variant=dtls -purpose=formal|codecChange|judge"; do
   IFS='|' read -r words set want <<<"$w"
   : >"$T/helm.args"
-  dir=$T/form-$set
+  dir=$T/form-${words//[^a-zA-Z0-9]/}
   DEMO_SEED=32 G0RUN_VARIANT=$words g2path "$T/stage" "$dir"
   ((rc == 0)) || fail "$words: exit $rc, $(tail -5 "$T/out")"
   [[ $(cat "$T/helm.args") == *" --set kamailio.$set=true" ]] || fail "$words: helm $(cat "$T/helm.args")"
@@ -583,7 +585,7 @@ for w in "m01 -state $T/state -out $T/m01/m01 -lock-fd 9 -g2 $T/m01 -g2-mark g2p
 done
 # run.json has the case, variant and purpose of G0RUN_VARIANT, or M01, none
 # and check.
-for w in "m01 M01 null check" "variant M01 null formal" "x01 X01 second check" "stop M20 stop-relay formal" "form-dtls M01-DTLS null formal"; do
+for w in "m01 M01 null check" "variant M01 null formal" "x01 X01 second check" "stop M20 stop-relay formal" "form-caseM01DTLSpurposeformal M01-DTLS null formal"; do
   read -r d want <<<"$w"
   got=$(jq -r '"\(.case) \(.variant) \(.purpose)"' "$T/$d/run.json")
   [[ $got == "$want" ]] || fail "$d: run.json has $got, want $want"
