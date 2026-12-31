@@ -800,6 +800,52 @@ func TestApplyRefusedPending(t *testing.T) {
 	}
 }
 
+// While the record cannot be saved, Fence writes no fenceAck and Apply
+// changes no key of Kamailio's cand.
+func TestRecordSavedFirst(t *testing.T) {
+	apply := func(e *Executor) error { return e.Apply(t.Context(), 7) }
+	for _, c := range []struct {
+		name string
+		prep func(*Executor, *fakeCtl, *fakeAPI)
+		step func(*Executor) error
+	}{
+		{"fence", func(_ *Executor, _ *fakeCtl, api *fakeAPI) { api.term.Spec.Term = 4 }, func(e *Executor) error { return e.Fence(t.Context()) }},
+		{"set", func(*Executor, *fakeCtl, *fakeAPI) {}, apply},
+		{"withdrawal", func(e *Executor, _ *fakeCtl, api *fakeAPI) {
+			api.set.Spec.Candidate = true
+			if err := apply(e); err != nil {
+				t.Fatal(err)
+			}
+			// Claim 2 has no RelayEpoch.
+			api.set.Spec.Revision, api.set.Spec.ClaimUID = 5, "claim-2"
+		}, apply},
+		{"pending set refused", func(e *Executor, ctl *fakeCtl, api *fakeAPI) {
+			api.set.Spec.Candidate = true
+			onCall(ctl, "htable.sets cand sets", func() { ctl.fail["htable.get"] = errors.New("ctl: i/o timeout") })
+			_ = apply(e)
+			ctl.hook = nil
+			delete(ctl.fail, "htable.get")
+			api.set.Spec.Revision--
+		}, apply},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e, ctl, api := applier(t)
+			c.prep(e, ctl, api)
+			before, cand := api.term.Status.FenceAck, maps.Clone(ctl.tables["cand"])
+			if err := os.Chmod(e.dir, 0o500); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(e.dir, 0o700) })
+			if err := c.step(e); !errors.Is(err, os.ErrPermission) {
+				t.Errorf("%v, want the error of the save", err)
+			}
+			if api.term.Status.FenceAck != before || !maps.Equal(ctl.tables["cand"], cand) {
+				t.Errorf("fenceAck %+v, cand %q; want %+v and %q as before", api.term.Status.FenceAck, ctl.tables["cand"], before, cand)
+			}
+		})
+	}
+}
+
 // The evidence counters of a candidate's tuple are created at 0 before its
 // key, b and r first, and kept when Kamailio has them.
 func TestApplyEvidence(t *testing.T) {
