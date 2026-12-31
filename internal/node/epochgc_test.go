@@ -26,6 +26,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -33,6 +34,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/internal/ids"
 	"github.com/thc1006/dra-voip/internal/kube"
+	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/state"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
@@ -157,6 +159,100 @@ func TestCollectJournalsRetries(t *testing.T) {
 	tn.Journal = dir
 	if err := tn.CollectEpochs(t.Context()); err != nil || tn.res.lists != 2 {
 		t.Errorf("the next round: %v with %d lists, want 2", err, tn.res.lists)
+	}
+}
+
+// grantedAgain returns a node whose block is granted again, and the journal
+// directory of the block's earlier claim, which has a RelayEpoch.
+func grantedAgain(t *testing.T) (*testNode, string) {
+	t.Helper()
+	tn := newTestNode(t)
+	const earlier = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d"
+	err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+		_, err := tx.AddClaim(state.Granted, earlier, state.ClaimEntry{Record: testRecord, Block: testBlock, Source: state.SourcePrepare})
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, err := files.MakeJournalDir(tn.Journal, earlier, os.Getuid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tn.mustPrepare(t)
+	tn.res.objs = map[string]*v1alpha1.RelayEpoch{"re-earlier": {ObjectMeta: metav1.ObjectMeta{Name: "re-earlier"},
+		Spec: v1alpha1.RelayEpochSpec{Node: "worker-a", Block: testBlock, ClaimUID: earlier}}}
+	return tn, dir
+}
+
+// The journals of a block's earlier claims stay once it is quarantined, here
+// while their RelayEpoch is deleted, and after a restart once it is Retired.
+func TestCollectJournalsQuarantined(t *testing.T) {
+	tn, dir := grantedAgain(t)
+	tn.res.onDelete = func() { tn.setBlock(t, "Quarantined", false) }
+	if err := tn.CollectEpochs(t.Context()); err != nil || len(tn.res.objs) != 0 {
+		t.Errorf("Quarantined: %v, %d RelayEpochs, want none", err, len(tn.res.objs))
+	}
+	if _, err := os.Stat(dir); err != nil {
+		t.Errorf("Quarantined: %v, want the journal kept", err)
+	}
+	err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+		return tx.ChangeBlock(testRecord, testBlock, func(b *state.BlockRecord) error {
+			b.State, b.RetiredFrom = "Retired", "Quarantined"
+			return nil
+		})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tn.swept = nil
+	if err := tn.CollectEpochs(t.Context()); err != nil {
+		t.Errorf("Retired: %v", err)
+	}
+	if _, err := os.Stat(dir); err != nil {
+		t.Errorf("Retired: %v, want the journal kept", err)
+	}
+}
+
+// The journals stay while a quarantine of the block is not stored, also once
+// commits work again.
+func TestCollectJournalsUnstoredQuarantine(t *testing.T) {
+	tn, dir := grantedAgain(t)
+	tn.Ledger.frozen = time.Now().Add(time.Hour)
+	if err := tn.quarantine(t.Context(), testBlock, "Prepared", "ForeignSocket"); !errors.Is(err, reconcile.ErrRetry) {
+		t.Fatalf("quarantine: %v, want ErrRetry", err)
+	}
+	tn.Ledger.frozen = time.Time{}
+	if err := tn.CollectEpochs(t.Context()); err != nil {
+		t.Error(err)
+	}
+	if _, err := os.Stat(dir); err != nil {
+		t.Errorf("%v, want the journal kept", err)
+	}
+}
+
+// The journals stay while commits fail, as that of an isolation did, and
+// once the isolation is stored.
+func TestCollectJournalsFailedIsolation(t *testing.T) {
+	tn, dir := grantedAgain(t)
+	blocks, err := allBlocks(&tn.api.eo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		frozen time.Time
+		want   error
+	}{{time.Now().Add(time.Hour), reconcile.ErrRetry}, {time.Time{}, nil}} {
+		tn.Ledger.frozen = c.frozen
+		if err := tn.isolate(t.Context(), &tn.api.eo, blocks, 10); !errors.Is(err, c.want) {
+			t.Fatalf("isolate: %v, want %v", err, c.want)
+		}
+		if err := tn.CollectEpochs(t.Context()); !errors.Is(err, c.want) {
+			t.Errorf("CollectEpochs: %v, want %v", err, c.want)
+		}
+		if _, err := os.Stat(dir); err != nil {
+			t.Errorf("isolate returned %v: %v, want the journal kept", c.want, err)
+		}
 	}
 }
 

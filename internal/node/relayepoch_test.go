@@ -48,6 +48,7 @@ type fakeRelayEpochs struct {
 	objs      map[string]*v1alpha1.RelayEpoch
 	onCreate  func() error
 	onGet     func()
+	onDelete  func()
 	deleteErr error
 	lists     int
 	updates   int
@@ -118,6 +119,9 @@ func (f *fakeRelayEpochs) List(context.Context, metav1.ListOptions) (*v1alpha1.R
 }
 
 func (f *fakeRelayEpochs) Delete(_ context.Context, name string, _ metav1.DeleteOptions) error {
+	if f.onDelete != nil {
+		f.onDelete()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.objs[name] == nil {

@@ -73,7 +73,7 @@ func (n *Node) CollectEpochs(ctx context.Context) error {
 			}
 		}
 		if len(errs) == failed {
-			errs = append(errs, n.removeJournals(b))
+			errs = append(errs, n.removeJournals(ctx, b))
 		}
 		if errors.Join(errs[failed:]...) == nil {
 			n.swept[b.Name] = b.ClaimUID
@@ -84,14 +84,25 @@ func (n *Node) CollectEpochs(ctx context.Context) error {
 
 // removeJournals removes the journal directories of block b's earlier
 // claims. That of a claim whose relay has not ended, or that state.db never
-// granted, stays.
-func (n *Node) removeJournals(b state.NamedBlock) error {
+// granted, stays. So do all those of a block that is Quarantined, or
+// Retired from Quarantined.
+func (n *Node) removeJournals(ctx context.Context, b state.NamedBlock) error {
 	dirs, err := os.ReadDir(n.Journal)
 	if err != nil {
 		return err
 	}
 	var ended []string
-	err = n.Ledger.view(func(tx *ledgerTx) error {
+	// Not a view: an update fails for a while after a failed commit, which
+	// may be that of an isolation.
+	err = n.Ledger.update(ctx, func(tx *ledgerTx) error {
+		// b may have been quarantined since it was listed.
+		r, _, err := tx.tx.Block(n.Record, b.Name)
+		n.mu.Lock()
+		unstored := n.unstored[b.Name]
+		n.mu.Unlock()
+		if err != nil || unstored != "" || r.State == "Quarantined" || r.RetiredFrom == "Quarantined" {
+			return err
+		}
 		for _, d := range dirs {
 			uid := d.Name()
 			if files.ValidUID(uid) != nil || uid == b.ClaimUID {
