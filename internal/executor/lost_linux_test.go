@@ -373,6 +373,95 @@ func TestRecordUnreadMark(t *testing.T) {
 	}
 }
 
+// If an executor closes Kamailio for a read error and ends before it can write
+// the mark or the ControlTerm's status, Kamailio stays closed until it
+// restarts, and the next executor says so once.
+func TestRecordUnreadClosedNotSaid(t *testing.T) {
+	for _, readFirst := range []bool{true, false} {
+		e, ctl, api := applier(t)
+		api.term.Status.Admission = "Open"
+		readable := unreadable(t, e)
+		ctl.fail["htable.sets"] = errors.New("ctl: i/o timeout")
+		fail := 100
+		e.kube.ControlTerms = failedStatus{fakeTerms{api}, &fail, errDenied}
+		_ = e.reconcile(t.Context())
+		delete(ctl.fail, "htable.sets")
+		e = reopen(t, e, ctl)
+		if readFirst {
+			readable()
+			ctl.fail["pv.shvGet"] = errors.New("ctl: i/o timeout")
+		}
+		_ = e.reconcile(t.Context())
+		delete(ctl.fail, "pv.shvGet")
+		readable()
+		_ = e.reconcile(t.Context())
+		// The status can be written only now, and the Event a tick later.
+		fail, api.warnErr = 0, errors.New("events is forbidden")
+		_ = e.reconcile(t.Context())
+		api.warnErr, api.warnings = nil, nil
+		for range 2 {
+			_ = e.reconcile(t.Context())
+		}
+		if st := api.term.Status; ctl.shv["auth_ready"] != 0 || st.Admission != "Closed" || !strings.HasSuffix(st.AdmissionReason, "restart Kamailio's container") || !slices.Equal(api.warnings, []string{"ClosedNotRecorded"}) {
+			t.Errorf("read first %t: auth_ready %d, ControlTerm status %+v, warnings %q; want 0, Closed with what to do, and one ClosedNotRecorded", readFirst, ctl.shv["auth_ready"], st, api.warnings)
+		}
+		restart(ctl)
+		if err := e.reconcile(t.Context()); ctl.shv["auth_ready"] != 1 || api.term.Status.Admission != "Open" {
+			t.Errorf("read first %t: Kamailio restarted: reconcile = %v, auth_ready %d, ControlTerm status %+v; want it open", readFirst, err, ctl.shv["auth_ready"], api.term.Status)
+		}
+	}
+}
+
+// An Open that is true stays as it is, and so do another admission and one
+// that a closed record is about to end.
+func TestCheckOpenAgrees(t *testing.T) {
+	for _, c := range []struct {
+		admission string
+		gate      int
+		closed    bool // the record
+	}{{admission: "Open", gate: 1}, {admission: "Closed"}, {admission: "Open", closed: true}} {
+		e, ctl, api := applier(t)
+		api.term.Status = v1alpha1.ControlTermStatus{Admission: c.admission, AdmissionReason: "as before"}
+		ctl.shv["auth_ready"] = c.gate
+		if c.closed {
+			store(t, e, Record{Term: 3, TermUID: "uid-1", Incarnation: "tok-1", Closed: true})
+			ctl.fail["rtpengine.show"] = errors.New("ctl: i/o timeout")
+		}
+		_ = e.reconcile(t.Context())
+		if st := api.term.Status; st.Admission != c.admission || st.AdmissionReason != "as before" || len(api.warnings) != 0 {
+			t.Errorf("%+v: ControlTerm status %+v, warnings %q; want it as before", c, st, api.warnings)
+		}
+	}
+}
+
+// checkOpen leaves an Open to the step that ends it if the record is lost or
+// behind, or not of Kamailio's incarnation.
+func TestCheckOpenOtherRecord(t *testing.T) {
+	open := Record{Term: 3, TermUID: "uid-1", Incarnation: "tok-1"}
+	for _, c := range []struct {
+		name   string
+		change func(*Record)
+		term   int64
+		warned int
+	}{
+		{"open", func(*Record) {}, 3, 1},
+		{"lost", func(r *Record) { r.Lost = true }, 3, 0},
+		{"behind", func(r *Record) { r.TermBehind = true }, 3, 0},
+		{"another incarnation", func(r *Record) { r.Incarnation = "tok-0" }, 3, 0},
+		{"a term below", func(*Record) {}, 2, 0},
+	} {
+		e, ctl, api := applier(t)
+		r := open
+		c.change(&r)
+		store(t, e, r)
+		e.readInc, ctl.shv["auth_ready"] = "tok-1", 0
+		api.term.Spec.Term, api.term.Status.Admission = c.term, "Open"
+		if err := e.checkOpen(t.Context(), api.term.DeepCopy()); err != nil || len(api.warnings) != c.warned || (api.term.Status.Admission == "Closed") != (c.warned == 1) {
+			t.Errorf("%s: checkOpen = %v, admission %s, warnings %q; want %d", c.name, err, api.term.Status.Admission, api.warnings, c.warned)
+		}
+	}
+}
+
 // The mark is written, and not as unreadClosed, although it cannot be read.
 func TestRecordUnreadMarkNotRead(t *testing.T) {
 	e, ctl, api := applier(t)

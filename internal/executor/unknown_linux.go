@@ -21,6 +21,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
 // unknownTicks and unknownAfter bound how long the incarnation read may
@@ -90,7 +92,7 @@ func (e *Executor) endUnknown(ctx context.Context) error {
 	e.checked = true
 	if ct.Status.Admission != "Unknown" {
 		e.unknownWhy = ""
-		return nil
+		return e.checkOpen(ctx, ct)
 	}
 	// Kept until written over, so that a failed attempt is tried again.
 	// A record lost or behind is closed again, with its Warning.
@@ -114,4 +116,39 @@ func (e *Executor) endUnknown(ctx context.Context) error {
 	}
 	e.admission = reason
 	return nil
+}
+
+// checkOpen says Closed on ct, with a Warning Event, if ct says Open and the
+// record is open, but auth_ready is 0: an executor that closed Kamailio ended
+// before it could say why.
+func (e *Executor) checkOpen(ctx context.Context, ct *v1alpha1.ControlTerm) error {
+	const reason = "auth_ready is 0, but the local record says that Kamailio is open; if it stays Closed, restart Kamailio's container"
+	if ct.Status.Admission != "Open" && e.admission != reason {
+		return nil
+	}
+	r, err := e.load()
+	if err != nil {
+		// Judged once the record can be read.
+		e.checked = false
+		return nil
+	}
+	if r.Closed || r.Lost || r.TermBehind || r.Incarnation != e.readInc || r.behind(ct) {
+		return nil
+	}
+	gate, err := e.shv(ctx, "auth_ready")
+	if err != nil {
+		e.checked = false
+		return err
+	}
+	if gate != 0 {
+		return nil
+	}
+	if err := e.writeAdmission(ctx, "Closed", reason); err != nil {
+		e.checked = false
+		return err
+	}
+	e.admission = reason
+	err = e.kube.Warn(ctx, "ClosedNotRecorded", reason)
+	e.checked = err == nil
+	return err
 }

@@ -325,6 +325,7 @@ Kamailio may still admit new calls.
 | `MemberEnabled` | The member of a set that is not available was enabled in Kamailio. The executor disabled it again. Witnesses are still written. | Find what enabled it, for example a `kamcmd rtpengine.enable`. |
 | `CallWithoutRelay` | Some live calls name no relay in their dialog variable `dra`. The executor looks after the loss of its local record, while the record cannot be read, and after a restart of Kamailio. | List the dialogs with `kamcmd dlg.list` in Kamailio's container to find them. |
 | `CallsUnread` | After a restart of Kamailio the executor cannot read Kamailio's calls and evidence counters, so Kamailio stays closed to new calls and the executor writes no witness. | Repair what the Event's error names. The executor tries again every second. |
+| `ClosedNotRecorded` | At its start the executor finds Kamailio closed to new calls, while its local record says that Kamailio is open. | If Kamailio stays closed, restart its container. See the same section as for `RecordLost`. |
 | `RecordLost` | The executor's local record is missing or does not match Kamailio, so it closes Kamailio to new calls and writes no witness. | See [Reopening Kamailio after its executor closed it](#reopening-kamailio-after-its-executor-closed-it). |
 | `RecordUnread` | The file of the local record cannot be read, so it closes Kamailio to new calls and writes no witness. | Repair what the Event's error names, and do not remove the file. The executor then opens Kamailio by itself; if not, see the same section. |
 | `TermBehind` | The ControlTerm is behind the one that the executor committed to, so it closes Kamailio to new calls. Witnesses are still written. | As for `RecordLost`. |
@@ -1117,7 +1118,8 @@ reason then starts with `the local record cannot be read`, and the `RecordUnread
 the executor's log have the error. The executor tries the file again every second and opens
 Kamailio once it can read it, without a recovery request. If the ControlTerm's term went
 below the committed one in that time, the reason then says so, and the steps below apply.
-If the file can be read and Kamailio stays closed, restart Kamailio's container. Do not
+If the file can be read and Kamailio stays closed, also with a reason that starts with
+`auth_ready is 0, but the local record says`, restart Kamailio's container. Do not
 remove the file: the record is lost then.
 
 After the loss of the record, Kamailio stays closed until the executor can list Kamailio's
