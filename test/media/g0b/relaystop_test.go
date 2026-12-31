@@ -519,6 +519,97 @@ func TestCallInjectsSRTP(t *testing.T) {
 	}
 }
 
+// On the G2 path a call's query and M20's port block go to the relay that
+// Kamailio chose, not to the one of the caller's set.
+func TestCallActsOnPick(t *testing.T) {
+	push := pushTool
+	t.Cleanup(func() { pushTool = push })
+	pushTool = func(context.Context, Deps, string, lab.VM, string, string) error { return nil }
+	fakeNftclockBeside(t)
+	for _, tc := range []struct {
+		item baseline.Item
+		want string
+	}{
+		{baseline.Item{CaseID: "M01", Query: true}, "10.78.0.11: /var/lib/dravoip/runs/" + testRunID + "-tools/ngquery -ng 10.77.0.11:16450 "},
+		{baseline.Item{CaseID: "M20", Variant: "port-block"}, "ip daddr 10.77.0.11 udp dport 1938-2361 counter drop"},
+	} {
+		rc := RunContext{RunID: testRunID, Dir: g2RunDir(t), Item: &Item{Item: tc.item}}
+		rules := filepath.Join(t.TempDir(), "rules")
+		hostCommand = func(ctx context.Context, _ string, _ ...string) *exec.Cmd {
+			return exec.CommandContext(ctx, "sh", "-c", "tee "+rules+" | { "+fakeHostNftclock+"; }")
+		}
+		var asked string
+		d := testDeps(t, newLabFake(t))
+		d.G2, d.Topology = true, g2Topology()
+		d.Build.Images = []lab.ImageRef{{Ref: g0a.PjsuaImage, ConfigDigest: cfgOld}}
+		d.Exec = func(_ context.Context, argv []string, _ []byte) ([]byte, []byte, error) {
+			switch cmd := strings.Join(argv, " "); {
+			case strings.Contains(cmd, "/ngquery"):
+				_, host, _ := strings.Cut(argv[len(argv)-3], "@")
+				asked = host + ": " + strings.Join(unquote(t, argv[len(argv)-1]), " ")
+			case strings.Contains(cmd, "inspect"):
+				return []byte(cfgOld + "\n"), nil, nil
+			case strings.Contains(cmd, "/stat"):
+				return []byte(statLine(1, "pjsua", 20, 1)), nil, nil
+			}
+			return nil, nil, nil
+		}
+		_, err := labOps{d}.call(t.Context(), rc, m01, nil, nil)
+		loaded, _ := os.ReadFile(rules)
+		if !strings.Contains(asked+string(loaded), tc.want) {
+			t.Errorf("%s: query %q, rules %q; want %q; call: %v", tc.item.CaseID, asked, loaded, tc.want, err)
+		}
+	}
+}
+
+// On the G2 path M20's stop-relay ends the rtpengine of the relay that
+// Kamailio chose for ua-a's call, on that relay's VM.
+func TestCallStopsPick(t *testing.T) {
+	rc := RunContext{RunID: testRunID, Dir: t.TempDir(), Item: &Item{Item: baseline.Item{CaseID: "M20", Variant: "stop-relay"}}}
+	gt := g2Topology()
+	d, f := apartLab(t, rc, gt.Relays[1], gt.Relays[0])
+	for i, r := range gt.Relays {
+		d.Topology.Relays[i].PodUID = "uid-" + r.Name
+	}
+	// A call that sends no SIGTERM waits for its end for minutes.
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	uas := f.answer
+	f.answer = func(where string, argv []string) (string, error, bool) {
+		switch cmd := strings.Join(argv, " "); {
+		case strings.Contains(cmd, "get pods -A -o jsonpath=") && strings.Contains(cmd, `"uid-relay-1"`):
+			return "voip-ns1 relay-1", nil, true
+		case strings.Contains(cmd, "get pod relay-1 -n voip-ns1 -o json"):
+			return relayPodJSON("uid-relay-1", "relay-1", "containerd://c0ffee", "sha256:1"), nil, true
+		case strings.HasPrefix(cmd, "sudo -n crictl inspect"):
+			return `{"info": {"pid": 4242}}`, nil, true
+		case strings.HasSuffix(cmd, "/children"):
+			return "4250", nil, true
+		case strings.HasSuffix(cmd, "/comm"):
+			return "rtpengine\n", nil, true
+		case cmd == "cat -- /proc/4242/stat":
+			return statLine(4242, "voip-relay", 20, 1), nil, true
+		case cmd == "cat -- /proc/4250/stat":
+			return statLine(4250, "rtpengine", 20, 1), nil, true
+		case strings.HasSuffix(cmd, "/cmdline"):
+			return "rtpengine\x00", nil, true
+		case strings.HasSuffix(cmd, "/out.txt"):
+			return "watching 4250\n", nil, true
+		case strings.Contains(cmd, "/pidwatch -pid 4250 "):
+			<-ctx.Done()
+			return "watching 4250\nexited 1 2\n", nil, true
+		case strings.Contains(cmd, termIfStarted):
+			cancel() // the rest of the call is not under test
+			return "", nil, true
+		}
+		return uas(where, argv)
+	}
+	_, err := labOps{d}.call(ctx, rc, m01, nil, nil)
+	if got := f.called(termIfStarted); len(got) != 1 || !strings.HasPrefix(got[0], "worker-a: sudo -n -- sh -c ") || !strings.Contains(got[0], " sh 4250 ") {
+		t.Errorf("SIGTERM by %q, want one to 4250 on worker-a; call: %v", got, err)
+	}
+}
+
 func TestMarks(t *testing.T) {
 	var calls []string
 	d := Deps{Exec: func(_ context.Context, argv []string, _ []byte) ([]byte, []byte, error) {
