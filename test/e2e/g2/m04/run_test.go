@@ -118,6 +118,13 @@ func cutLast(name string) func(*testing.T, string) {
 	return func(t *testing.T, dir string) { edit(t, dir, name, func(s string) string { return s[:len(s)-9] }) }
 }
 
+// relay3Log adds more to relay-3's log.
+func relay3Log(more string) func(*testing.T, string) {
+	return func(t *testing.T, dir string) {
+		edit(t, dir, "summary/relay-relay-3.log", func(s string) string { return s + more })
+	}
+}
+
 // A run without one of its files is INVALID, but fails when the others
 // show a failure.
 func TestJudgeMissingFile(t *testing.T) {
@@ -132,7 +139,8 @@ func TestJudgeMissingFile(t *testing.T) {
 		nodeA + "-events.jsonl":         {"m04-not-held", "m04-available", "m04-media"},
 		"ng-relay-1.journal":            {"m04-journal"},
 		"ng-relay-3.journal":            {"m04-journal"},
-		"relayepoch-3.json":             {"m04-new-call"},
+		"relayepoch-3.json":             {"m04-new-call", "m04-relay-3"},
+		"summary/relay-relay-3.log":     {"m04-relay-3"},
 		"call-a/ua-a/out/pjsua.log":     {"m04-precondition"},
 		"call-a/ua-b/out/pjsua.log":     {"m04-precondition"},
 	} {
@@ -550,6 +558,7 @@ func TestJudgeCfgReads(t *testing.T) {
 }
 
 func TestJudge(t *testing.T) {
+	const refusal = `time=2026-12-30T11:55:19.160Z level=WARN msg="NG request refused" err="no room in the journal"` + "\n"
 	for _, tc := range []struct {
 		name   string
 		change func(t *testing.T, dir string)
@@ -619,6 +628,18 @@ func TestJudge(t *testing.T) {
 		{name: "block 1 quarantined", change: quarantined, result: Fail, reason: "m04-not-held: "},
 		{name: "no new device", change: noDevice, result: Fail, reason: "m04-available: "},
 		{name: "N1 in no journal", change: unjournaled, result: Fail, reason: "m04-new-call: "},
+		{name: "relay-3 refused an offer", change: relay3Log(refusal),
+			result: Fail, reason: "m04-relay-3: relay-3's gate: time="},
+		{name: "relay-3 refused an offer, its log cut", change: relay3Log(refusal + "[1798"),
+			result: Fail, reason: "m04-relay-3: relay-3's gate: time="},
+		{name: "relay-3 refused a delete", change: relay3Log(strings.Replace(refusal, "no room in the journal", "delete for a call-id already deleted", 1)), result: Pass},
+		{name: "relay-3 refused a branch delete", change: relay3Log(strings.Replace(refusal, "no room in the journal", "branch delete for call-id x, which this epoch never saw", 1)), result: Pass},
+		{name: "relay-3 did not send an offer in time", change: relay3Log(strings.Replace(refusal, "refused", "not sent: its deadline passed in the queue", 1)),
+			result: Invalid, reason: "m04-relay-3: relay-3's gate: time="},
+		{name: "relay-3's log is cut", change: relay3Log("[1798"), result: Invalid, reason: "m04-relay-3: summary/relay-relay-3.log: the log ends in "},
+		{name: "relay-3's log of another epoch", change: func(t *testing.T, dir string) {
+			edit(t, dir, "summary/relay-relay-3.log", func(s string) string { return strings.Replace(s, " epoch=", " epoch=0", 1) })
+		}, result: Invalid, reason: "m04-relay-3: summary/relay-relay-3.log: no start of epoch \""},
 		{name: "N1 with a faint own tone", change: leaked("call-n1", CallN.Callee, g0a.ToneAmplitude/50), result: Invalid,
 			reason: "m04-new-call: call-n1: ua-d does not hear ua-c: faint own tone"},
 		{name: "N1 with an echo", change: leaked("call-n1", CallN.Callee, g0a.ToneAmplitude/8), result: Fail,
