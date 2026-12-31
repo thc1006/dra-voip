@@ -164,6 +164,26 @@ side accepted it, Kamailio drops the 200 OK, and the relay keeps the new offer w
 answer until the call's next re-INVITE or its end. The relay also keeps the new offer when
 Kamailio is away for longer than the other side repeats its rejection, 32 seconds at most.
 
+## A Kamailio restart ends the ringing calls
+
+A call that rings while Kamailio's container restarts cannot be answered. Kamailio stores a
+dialog in PostgreSQL once the call is answered. Of a ringing call the new process knows
+nothing, so it drops the callee's 200 OK ([M07](cases/g3.md#m07)). The relay gets no delete
+for the call and can keep its session and ports. New calls get 503 until the executor has
+opened Kamailio again.
+
+## Kamailio has no liveness probe
+
+Kamailio's container has a readiness probe but no liveness probe
+([kamailio.yaml](../deployments/helm/dra-voip/templates/kamailio.yaml)), so the kubelet
+restarts it only when Kamailio exits. A probe that failed by mistake would end the ringing
+calls, and each relay registered before the restart would
+[lose its block](operations.md#replacing-blocks-after-a-restart-of-kamailio) when it ends.
+
+The container of a Kamailio that hangs turns not Ready about a minute after the last call of
+the executor that it answered. When only the SIP workers hang, it may stay Ready, and nothing
+in this release shows it. Whether to restart Kamailio is then the administrator's decision.
+
 ## A relay that does not answer can delay other calls
 
 When voip-kamailio-executor enables a relay, Kamailio pings the relay first. If the relay
@@ -375,9 +395,9 @@ The [CNTi test suite](https://github.com/lfn-cnti/testsuite) has not been run on
 chart. Its certification asks for 15 of its 19 Essential tests to pass, and the chart
 conflicts with at least seven of them: `non_root_containers` (dra-voip-node and an init
 container of the Kamailio Pod run as root), `hostpath_mounts` (dra-voip-node and the
-executor), `liveness` (dra-voip-node has none), `cpu_limits` and `memory_limits` (the
-Kamailio Pod's containers set no limits), `specialized_init_system` (each container runs
-its program as PID 1), and
+executor), `liveness` (dra-voip-node and Kamailio have none), `cpu_limits` and
+`memory_limits` (the Kamailio Pod's containers set no limits), `specialized_init_system`
+(each container runs its program as PID 1), and
 `hardcoded_ip_addresses_in_k8s_runtime_configuration` (`kamailio.listen` and
 `kamailio.uaList` hold IPv4 addresses).
 
