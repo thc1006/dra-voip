@@ -116,6 +116,10 @@ func TestTwoContainers(t *testing.T) {
 		{"both run past the budget, the second refused", func(w *Twice) {
 			w.runBoth(170*time.Second, 170*time.Second)
 			w.add("authorize-result", `{"claim":"c4","result":"AlreadyAuthorized"}`)
+		}, "fail"},
+		{"both run within the budget, the second refused", func(w *Twice) {
+			w.runBoth(170*time.Second, 130*time.Second)
+			w.add("authorize-result", `{"claim":"c4","result":"AlreadyAuthorized"}`)
 		}, "holds"},
 		{"only the first retried", func(w *Twice) {
 			w.Pod.Status.ContainerStatuses[1].State = corev1.ContainerState{}

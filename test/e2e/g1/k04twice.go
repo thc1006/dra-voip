@@ -88,8 +88,8 @@ func overdue(p corev1.Pod, at time.Time) bool {
 // TwoContainers judges k04-two-containers: the claim has one epoch, in
 // the record and as a RelayEpoch; the second process was stopped, by
 // AuthorizeStart's AlreadyAuthorized or by its container's end while
-// the other, Ready, holds the epoch, and both did not run on past
-// startBudget; no socket set lists two sockets on
+// the other, Ready, holds the epoch; whatever the record shows, both did
+// not run on past startBudget; no socket set lists two sockets on
 // gateIngress; and a socket held from a second PID namespace moves the
 // block to Quarantined with a BlockQuarantine for ForeignSocket. A
 // binding still there or a second container that never started voids
@@ -170,10 +170,9 @@ func TwoContainers(w Twice) Observation {
 		how = fmt.Sprintf("container %s ended with exit code %d and no epoch: %+q", st[i].Name, st[i].State.Terminated.ExitCode, st[i].State.Terminated.Message)
 	}
 	switch {
-	case how != "":
 	case overdue(w.Pod, w.At):
 		c.fail("two containers of %s still ran at %s, each over %s after its start", w.Pod.Name, w.At.UTC().Format(time.RFC3339), startBudget)
-	case ok:
+	case how == "" && ok:
 		c.voidf("observation-requirement", "no AuthorizeStart of claim %s was refused and no container of %s ended while the other was Ready", uid, w.Pod.Name)
 	}
 	bq := slices.ContainsFunc(w.Quarantines, func(q v1alpha1.BlockQuarantine) bool {
