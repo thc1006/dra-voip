@@ -788,9 +788,10 @@ func TestReconcileStartInitLeftOpen(t *testing.T) {
 		if c.reboot {
 			tn.reboot(t)
 		}
-		for range 2 {
-			err = tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy())
+		if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); !errors.Is(err, reconcile.ErrRetry) {
+			t.Errorf("%+v: first round: %v, want a retry", c, err)
 		}
+		err = tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy())
 		if g, gerr := tn.gen(t); err != nil || g.LocalGen != 1 || g.AckedGen != 1 || tn.api.eo.Status.Generation != 1 {
 			t.Errorf("%+v: second round %v, record %+v, %v, external generation %d; want generation 1 on both sides",
 				c, err, g, gerr, tn.api.eo.Status.Generation)
