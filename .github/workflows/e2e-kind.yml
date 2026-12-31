@@ -267,7 +267,8 @@ jobs:
       # A runner whose host keeps the node image and RTPengine's names the
       # directory in DRAVOIP_KIND_IMAGES; an image not taken is built below.
       # Both carry GPL binaries: the directory is on the host, and they
-      # never go to the cache or to artifacts.
+      # never go to the cache or to artifacts. hack/fetch-helm.sh downloads
+      # a Helm the directory lacks.
       - name: Take the images the host keeps
         id: kept
         if: steps.superseded.outputs.superseded != 'true'
@@ -275,6 +276,7 @@ jobs:
           took=
           if [[ -n ${DRAVOIP_KIND_IMAGES:-} ]]; then
             took=$(hack/kind/kept-images.sh take "$DRAVOIP_KIND_IMAGES" | xargs)
+            echo "DRAVOIP_HELM=$DRAVOIP_KIND_IMAGES/helm" >>"$GITHUB_ENV"
           fi
           echo "took=$took" | tee -a "$GITHUB_OUTPUT"
           if [[ " $took " == *" kind-node "* ]]; then

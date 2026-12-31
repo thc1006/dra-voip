@@ -23,7 +23,9 @@
 # the image's archive, rtpengine/rtpengine.json and rtpengine.tar, and
 # inputs, a line "NAME SHA256 RUNTIME" for each: the hash of git ls-tree of
 # the files that build NAME, and the runtime that built and saved it. keep
-# refuses a tree with a change or an untracked file among those files.
+# refuses a tree with a change or an untracked file among those files. It
+# also puts the pinned Helm in DIR/helm, for DRAVOIP_HELM of
+# hack/fetch-helm.sh, which checks the binaries itself.
 # take loads from DIR each image whose line in inputs is the one HEAD and
 # the runtime give, and prints its name, kind-node or rtpengine: a runtime
 # loads an image under the ID it had only from its own archive. A node
@@ -74,6 +76,7 @@ keep() {
     fi
     lines+=("$name $(inputs "$name") $runtime")
   done
+  "$root/hack/fetch-helm.sh" "$1/helm" >/dev/null
   # The builds below replace the images an older inputs line vouches for.
   rm -f "$1/inputs"
   mkdir -p "$1/kind-node" "$1/rtpengine"
