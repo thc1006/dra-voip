@@ -47,6 +47,17 @@ func (tn *testNode) setProto(t *testing.T, epoch ids.EpochID, proto uint8) {
 	}
 }
 
+// setEpoch puts testBlock in state st under epoch.
+func (tn *testNode) setEpoch(t *testing.T, st string, epoch ids.EpochID) {
+	t.Helper()
+	err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+		return tx.ChangeBlock(testRecord, testBlock, func(b *state.BlockRecord) error { b.State, b.Epoch = st, epoch; return nil })
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 // serving returns testUID's epoch of protocol 2, confirmed, its relay
 // alive while *alive.
 func (tn *testNode) serving(t *testing.T, alive *bool) ids.EpochID {
