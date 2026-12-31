@@ -89,6 +89,22 @@ func TestReadNGOverLimit(t *testing.T) {
 	}
 }
 
+// A message that ends early is the end of the stream, at whatever byte, and
+// a length it gives is not trusted.
+func TestReadNGCutShort(t *testing.T) {
+	const msg = "c1 d3:sdp12:v=0\r\ne=x:y\r\n4:tagsl1:ai-12ed1:ki0eeee"
+	var cut []string
+	for i := len("c1 "); i < len(msg); i++ {
+		cut = append(cut, msg[:i])
+	}
+	for _, m := range append(cut, "c1 12", "c1 i12", "c1 2:a", "c1 65537:x", "c1 999999999999999999:x") {
+		_, v, err := readNG(bufio.NewReader(strings.NewReader(m)))
+		if !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Errorf("%q read as %#v, %v; want the end of the stream", m, v, err)
+		}
+	}
+}
+
 // FuzzReadNG checks that what readNG accepts encodes to the bytes it read.
 func FuzzReadNG(f *testing.F) {
 	f.Fuzz(func(t *testing.T, b []byte) {
