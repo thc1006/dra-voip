@@ -32,11 +32,13 @@ import (
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/align"
+	"github.com/thc1006/dra-voip/test/media/analysis"
 	"github.com/thc1006/dra-voip/test/media/anchors"
 	"github.com/thc1006/dra-voip/test/media/baseline"
 	"github.com/thc1006/dra-voip/test/media/calib"
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/g711"
 	"github.com/thc1006/dra-voip/test/media/judge"
 	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/oracle"
@@ -507,6 +509,58 @@ func TestNegativeOtherRelay(t *testing.T) {
 			judge.NegativeDelivery: judge.Fail, judge.SenderEvidence: judge.InjectionInvalid} {
 			if got[k] != want {
 				t.Errorf("through relay-%d: %s is %q, want %q", set, k, got[k], want)
+			}
+		}
+	}
+}
+
+// TestAnalyzeEndMarker analyzes 3 s of a call that ua-b records whole. Its
+// last marker is in the analysis when the variant has audio to the end.
+func TestAnalyzeEndMarker(t *testing.T) {
+	p, _, err := oracle.Load("../oracle/testdata/oracle-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, pcaps, udps := leakG0b(t)
+	run.Injections, run.Events.FaultInjections = nil, 0
+	c := g0a.Call{Caller: "ua-a", Callee: "ua-b", Duration: 20 * time.Second}
+	src, err := g0a.PlaySpec(topology.G0b(), "ua-a", c, run.Seed.Value, g0a.OracleTone(p))
+	if err != nil {
+		t.Fatal(err)
+	}
+	start, rtp := udps["tap-ua-2"][0].At, udps["tap-ua-2"][0]
+	pcm := playfile.Build(src)[:3*8000]
+	udps["tap-ua-2"] = nil
+	for i := range len(pcm) / 160 {
+		head := binary.BigEndian.AppendUint32([]byte{0x80, 0, 0, byte(i)}, uint32(160*i))
+		rtp.At, rtp.Payload = start.Add(time.Duration(i)*20*time.Millisecond), g711.Encode(append(head, 0, 0, 0, 7), pcm[160*i:160*(i+1)])
+		copy(pcm[160*i:], g711.Decode(nil, rtp.Payload[12:]))
+		udps["tap-ua-2"] = append(udps["tap-ua-2"], rtp)
+	}
+	in := g0bRunDir(t, run, pcaps, udps)
+	in.Oracle = p
+	var polls strings.Builder
+	for i := range 13 {
+		at := start.Add(time.Duration(i) * 240 * time.Millisecond).UnixNano()
+		fmt.Fprintf(&polls, "%d %d %d\n", at, at+1000, 44+3840*i)
+	}
+	out := filepath.Join(in.Dir, "ua-b", "out")
+	if err := errors.Join(os.MkdirAll(out, 0o755), wav.Write(filepath.Join(out, "rec.wav"), 8000, pcm),
+		os.WriteFile(filepath.Join(out, "wavpoll.txt"), []byte(polls.String()), 0o644)); err != nil {
+		t.Fatal(err)
+	}
+	for declared, want := range map[runjson.Declared]*analysis.EndMarker{
+		"pass":      {Status: judge.EndLocated, Second: 2, Pos: playfile.MarkerStart(src, 2)},
+		"condition": nil,
+	} {
+		in.Item = baseline.Item{CaseID: "M01", Variant: "clean", Declared: declared}
+		res, err := Analyze(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range res.Analysis.Directions {
+			if d.Direction.To == "ua-b" && !reflect.DeepEqual(d.EndMarker, want) {
+				t.Errorf("declared %s: end marker %+v, want %+v; judgments %+v", declared, d.EndMarker, want, res.Analysis.Judgments)
 			}
 		}
 	}

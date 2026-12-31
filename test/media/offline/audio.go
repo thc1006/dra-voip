@@ -85,9 +85,10 @@ func (h heard) cite(j judge.Judgment) judge.Judgment {
 // says why the start of the call is not known, nothing holds: a tone that
 // should not be there still fails, and so does PASS if the peer's tone
 // falls short from every start. A clean call must also match frame for
-// frame. Without a play file the stream maps to, or without anchors,
-// nothing is placed and the three are void. A play file with a mix also
-// gives where its third tone came in, if found.
+// frame, and its recording's last marker is looked for. Without a play
+// file the stream maps to, or without anchors, nothing is placed and
+// the three are void. A play file with a mix also gives where its third
+// tone came in, if found.
 func audio(d judge.Direction, h heard, p oracle.Params, b oracle.Batch, call judge.Interval, open []string, own, peer int, clean bool) (analysis.Direction, []judge.Judgment, *judge.Mix) {
 	m := analysis.Direction{Direction: d}
 	void := func(reasons ...string) []judge.Judgment {
@@ -129,6 +130,11 @@ func audio(d judge.Direction, h heard, p oracle.Params, b oracle.Batch, call jud
 		js[i] = h.cite(js[i])
 	}
 	if clean {
+		// A marker not located changes no judgment. If it came within the
+		// playout tail bound of the disconnect, the jitter buffer may still
+		// hold it when the recorder stops; the clean match judges the others.
+		end := analysis.EndMarker(judge.LastMarker(hits, call.To))
+		m.EndMarker = &end
 		why := judge.ObservationDisconnectLog.Reason("no recorder disconnect to end the clean match at")
 		if !h.disc.IsZero() {
 			why = ""
