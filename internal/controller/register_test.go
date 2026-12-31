@@ -90,11 +90,11 @@ func (f *fakeSets) Update(_ context.Context, sa *v1alpha1.SetAuthority) (*v1alph
 	return cur.DeepCopy(), nil
 }
 
-// fakeEpochs lists listed, or items when listed is nil; Get reads items,
-// or fails with getErr.
+// fakeEpochs lists listed, or items when listed is nil, or fails with
+// listErr; Get reads items, or fails with getErr.
 type fakeEpochs struct {
-	items, listed []v1alpha1.RelayEpoch
-	getErr        error
+	items, listed   []v1alpha1.RelayEpoch
+	getErr, listErr error
 }
 
 func (f *fakeEpochs) Get(_ context.Context, name string) (*v1alpha1.RelayEpoch, error) {
@@ -109,6 +109,9 @@ func (f *fakeEpochs) Get(_ context.Context, name string) (*v1alpha1.RelayEpoch, 
 }
 
 func (f *fakeEpochs) List(context.Context, metav1.ListOptions) (*v1alpha1.RelayEpochList, error) {
+	if f.listErr != nil {
+		return &v1alpha1.RelayEpochList{}, f.listErr
+	}
 	l := &v1alpha1.RelayEpochList{Items: f.items}
 	if f.listed != nil {
 		l.Items = f.listed

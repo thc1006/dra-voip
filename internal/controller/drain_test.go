@@ -273,12 +273,15 @@ func TestDrainWritesSet(t *testing.T) {
 	candidate.Candidate = true
 	deposed := registered(4, 5)
 	deposed.Drained = true
+	both := candidate
+	both.Drained = true
 	for _, c := range []struct {
 		name, phase string
 		set         v1alpha1.SetAuthoritySpec
 		revision    int64
 	}{
 		{name: "a candidate", phase: "Registrable", set: candidate, revision: 5},
+		{name: "a candidate marked drained", phase: "Registrable", set: both, revision: 5},
 		// The mark keeps it from the candidates also without the request.
 		{name: "registered, no candidate yet", phase: "Registrable", set: registered(5, 4), revision: 5},
 		// The executor refuses term 4. The Drainer runs first here; the
@@ -651,6 +654,23 @@ func TestDrainEpochOfPodsNode(t *testing.T) {
 	d.sync(t.Context(), 5)
 	if got := conditions(reqs); got != "Accepted=False NoRelayEpoch" {
 		t.Errorf("no RelayEpoch on the Pod's node: conditions %q, want NoRelayEpoch", got)
+	}
+}
+
+// A request drains the relay of its Pod, not another one on the same node.
+func TestDrainEpochOfPod(t *testing.T) {
+	d, reqs, epochs, sets := newDrainer("Serving", func(s *v1alpha1.SetAuthoritySpec) { *s = registered(5, 4) })
+	other := epochs.items[0]
+	other.Name, other.Spec.PodUID, other.Spec.Block, other.Spec.SetID = "re-0", "pod-0", "ep-8", 8
+	epochs.items = []v1alpha1.RelayEpoch{other, epochs.items[0]}
+	sets.sets["set-8"] = &v1alpha1.SetAuthority{ObjectMeta: metav1.ObjectMeta{Name: "set-8"}, Spec: v1alpha1.SetAuthoritySpec{SetID: 8},
+		Status: v1alpha1.SetAuthorityStatus{ReadBack: "Matched"}}
+	d.sync(t.Context(), 5)
+	sa := sets.sets["set-7"]
+	sa.Status = v1alpha1.SetAuthorityStatus{Term: sa.Spec.Term, Revision: sa.Spec.Revision, ReadBack: "Matched"}
+	d.sync(t.Context(), 5)
+	if got := drained(epochs); got != "re-1" {
+		t.Errorf("asked to drain: %q, conditions %q; want re-1", got, conditions(reqs))
 	}
 }
 
@@ -1669,13 +1689,20 @@ func TestDrainSetOfOwner(t *testing.T) {
 	}
 }
 
-// While the EndpointOwnerships cannot be listed, no drain goes on.
-func TestDrainOwnersUnread(t *testing.T) {
-	d, reqs, epochs, sets := newDrainer("Registrable", func(s *v1alpha1.SetAuthoritySpec) { *s = registered(5, 4) })
-	d.Owners = &fakeOwners{err: errors.New("etcdserver: request timed out")}
-	d.sync(t.Context(), 5)
-	if len(sets.writes) != 0 || drained(epochs) != "" || conditions(reqs) != "" {
-		t.Errorf("set writes %+v, asked to drain %q, conditions %q; want none", sets.writes, drained(epochs), conditions(reqs))
+// While the EndpointOwnerships or RelayEpochs cannot be listed, no drain goes
+// on.
+func TestDrainUnread(t *testing.T) {
+	errList := errors.New("etcdserver: request timed out")
+	for name, fail := range map[string]func(*Drainer, *fakeEpochs){
+		"EndpointOwnerships": func(d *Drainer, _ *fakeEpochs) { d.Owners = &fakeOwners{err: errList} },
+		"RelayEpochs":        func(_ *Drainer, epochs *fakeEpochs) { epochs.listErr = errList },
+	} {
+		d, reqs, epochs, sets := newDrainer("Registrable", func(s *v1alpha1.SetAuthoritySpec) { *s = registered(5, 4) })
+		fail(d, epochs)
+		d.sync(t.Context(), 5)
+		if len(sets.writes) != 0 || drained(epochs) != "" || conditions(reqs) != "" {
+			t.Errorf("%s: set writes %+v, asked to drain %q, conditions %q; want none", name, sets.writes, drained(epochs), conditions(reqs))
+		}
 	}
 }
 
