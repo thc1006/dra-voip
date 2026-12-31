@@ -137,7 +137,8 @@ func TestJudgeX04(t *testing.T) {
 		t.Errorf("JudgeX04() of the refuse variant = %+v, %v; want 14 observations", obs, err)
 	}
 	// With one block another relay may take it before C, which fails no row.
-	other := writeRun(t, record(cleaning, available, ev{"p1", 60, "prepare-result", map[string]string{"claim": "d", "cdiID": "dra.voip/endpoint=d"}},
+	window := ev{"p1", 45, "quiet-window", map[string]string{"block": "b-1", "epoch": epochA}}
+	other := writeRun(t, record(cleaning, window, available, ev{"p1", 60, "prepare-result", map[string]string{"claim": "d", "cdiID": "dra.voip/endpoint=d"}},
 		ev{"p1", 70, "authorize-result", map[string]string{"claim": "d", "result": "OK"}}), nil)
 	labfake.WriteFiles(t, map[string]string{filepath.Join(other, "slices.json"): `{"items": [` + slice("dra.voip", "worker-a", "10.77.0.11", 4) + `]}`})
 	for _, variant := range []string{"refuse", "stale-sender"} {
