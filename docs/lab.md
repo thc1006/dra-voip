@@ -15,7 +15,7 @@ yet run from this guide* has not been followed from this text, most because it n
 lab host; where some of its lines were run as written at that commit, the step says
 which. Build the lab from main, not from that commit. [The core cases on the
 lab](#the-core-cases-on-the-lab) follows main at
-`45e0e06f5e0fae5b62987144a81fdc508ee4ef0b83210e2904c1a00dd14e2b88`, which has the scripts it names.
+`b030db9a99eb0168c8cd292ef53fcb7a26e677fdc6e54def04b092e4f8837e02`, which has the scripts it names.
 [#2970](https://github.com/thc1006/dra-voip/issues/2970) tracks an automated run that
 follows this guide on a clean host, using only the public documentation, and keeps the
 output of each command.
@@ -749,6 +749,12 @@ to follow this guide changes no row of that table.
 | `m04lab.sh` of the stage, on the lab host | M04 |
 | [the G3 runner](#the-g3-runner), on the lab host | the other 32, listed there |
 
+The three attempts of a series have the same series number, and each writes into a new directory.
+The commands below are for attempt 1. For attempt 2, give `go test` and the G3 runner `-attempt=2`,
+change `-attempt 1` to `-attempt 2` in `$F` for `g2path.sh`, and set `M04_ATTEMPT=2` for
+`m04lab.sh`. Attempt 3 takes 3 in the same places. No script combines the three verdicts:
+[docs/acceptance.md](acceptance.md) has the rule, and says which runs may be made again.
+
 ### M01, M20 and M04
 
 *Not yet run from this guide.* [hack/lab/g2path.sh](../hack/lab/g2path.sh) and
@@ -842,8 +848,11 @@ git checkout "$(cat ~/d11-stage/commit)"
 ~/g3run -env=lab -stage=$HOME/d11-stage -evidence=$HOME/g3-evidence K05
 ```
 
-With `-dry-run` before the case it prints the steps and runs none. Variants named after the case
-run alone; without them all run. The run's purpose is `check` unless `-purpose=formal` is given. A
+With `-dry-run` before the case it prints the steps and runs none, also on a host without a lab.
+Each printed line that has `test/e2e/` in it is a variant's driver script, with the variables that
+select the variant before it and its evidence directory after it. The last part of that directory
+is the variant's name. The sections of [docs/cases](cases/) say what each case does. Variants
+named after the case run alone; without them all run. The run's purpose is `check` unless `-purpose=formal` is given. A
 formal attempt runs all variants, takes `-series=<s>` and `-attempt=<n>`, and refuses to
 start unless the clone has no changes, the stage is from its commit and matches its
 `SHA256SUMS`, `dra-voip-remote/QUIET` exists, and none of the project's remote jobs runs on the
