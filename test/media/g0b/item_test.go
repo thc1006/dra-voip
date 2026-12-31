@@ -126,7 +126,7 @@ func TestJBArgsSeedOracle(t *testing.T) {
 
 // TestFormalJitterBuffer gives every UA of a formal run a jitter buffer
 // that covers its netem, as started and as run.json records it, and leaves
-// the buffers of other runs as they are.
+// the buffers of other runs as they are. No buffer is over 500 ms.
 func TestFormalJitterBuffer(t *testing.T) {
 	formal := lab.Netem{DelayMs: 150, JitterMs: 70}
 	for _, tc := range []struct {
@@ -170,10 +170,11 @@ func TestFormalJitterBuffer(t *testing.T) {
 		for _, ua := range recorded {
 			args["recorded "+string(ua.Name)] = ua.Argv
 		}
-		want := []string{"--jb-init=" + tc.want, "--jb-min-pre=" + tc.want, "--jb-discard=0"}
+		// The judge's bounds on a packet's wait take the buffer to be 500 ms.
+		want := []string{"--jb-max-size=500", "--jb-init=" + tc.want, "--jb-min-pre=" + tc.want, "--jb-discard=0"}
 		for ua, argv := range args {
 			got := slices.DeleteFunc(slices.Clone(argv), func(a string) bool {
-				return !strings.HasPrefix(a, "--jb-") || strings.HasPrefix(a, "--jb-max-size=")
+				return !strings.HasPrefix(a, "--jb-")
 			})
 			if !slices.Equal(got, want) {
 				t.Errorf("%+v: %s with %q, want %q", tc, ua, got, want)
