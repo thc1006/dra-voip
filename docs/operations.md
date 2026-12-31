@@ -73,7 +73,8 @@ A step marked *Followed on kind* was followed as written on the demo's kind clus
 [Reopening Kamailio](#reopening-kamailio-after-its-executor-closed-it),
 [the access rules](#the-access-rules-of-the-relays), the RelayDrain requests of
 [Maintenance](#maintenance-of-a-node-with-relays),
-[Replacing blocks](#replacing-blocks-after-a-restart-of-kamailio), step 3 of
+[Replacing blocks](#replacing-blocks-after-a-restart-of-kamailio),
+[After a restore](#after-a-restore-of-the-api-servers-data), step 3 of
 [Retiring a block](#retiring-a-block) and
 [Upgrading and rolling back the chart](#upgrading-and-rolling-back-the-chart), and at
 `2c1546c47d7cd35328da66c749fcb1944235e09be6b60919dcf926a2b7617713` for
@@ -1166,7 +1167,8 @@ kubectl get setauthorities -o jsonpath='{range .items[*]}{.metadata.name} {.stat
 1. Write the request in `spec.recovery`, with the ControlTerm's UID, the term it has now
    and a nonce not used before. The executor refuses a request with another UID, or with
    the nonce that `spec.recovery` had when the executor closed Kamailio.
-   *Followed on kind with `kamailio`, for a lost record.*
+   *Followed on kind with `kamailio`, for a lost record and for a term below the committed
+   one.*
 
    ```
    kubectl get controlterm kamailio-0 -o json |
@@ -1184,7 +1186,7 @@ kubectl get setauthorities -o jsonpath='{range .items[*]}{.metadata.name} {.stat
    also above `status.committedTerm`. Restart it until the term is also above the
    highest one read: voip-controller leaves a SetAuthority of a higher term as it is.
    Then check the admission as [What to look at](#what-to-look-at) shows. *Followed on
-   kind with `kamailio`, for a lost record.*
+   kind with `kamailio`, for a lost record and for a term below the committed one.*
 
    ```
    kubectl get setauthorities -o jsonpath='{range .items[*]}{.spec.term}{"\n"}{end}' | sort -n | tail -n 1
@@ -1206,6 +1208,10 @@ kubectl get setauthorities -o jsonpath='{range .items[*]}{.metadata.name} {.stat
    ```
 
 ## After a restore of the API server's data
+
+A restore costs the blocks of the relays registered since the snapshot: once such a relay
+ends, its block goes to Quarantined, as
+[Replacing blocks](#replacing-blocks-after-a-restart-of-kamailio) says.
 
 When the ControlTerm's admission is `Closed`, first do
 [Reopening Kamailio](#reopening-kamailio-after-its-executor-closed-it). A restore can also
@@ -1258,8 +1264,9 @@ its next round, after any reenroll of step 1, and sends a `RecordWrittenBack` Ev
 then it grants no block. A node whose disk or memory also went back to an earlier state, or
 that lost its `state.db`, needs a [transfer](#transferring-an-address-to-a-new-machine).
 
-Then bring the records back to what they were, before you add any new block. *Not yet run
-from this guide.*
+Then bring the records back to what they were, before you add any new block. *Followed on
+kind with `kamailio`, without the port ranges of an AddressPartition and with a transfer
+to the same machine.*
 
 1. Create each record that the snapshot does not have with `dra-voip-plan enroll`, with the
    incarnation that its node reports in a `ReenrollNeeded` Event. When the Event says that a
