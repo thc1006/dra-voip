@@ -17,13 +17,12 @@ SHELL := bash
 
 GO ?= go
 TEST_TARGETS := test-plain test-faults test-baseline test-baseline-node test-e2e
-# On a slow hosted runner test/e2e/g2/x04 has taken over go test's default
-# of 10 minutes. With 15, a test-faults package that starts 44 minutes into
-# the unit job times out before the job's cancel at 60, which would lose go
-# test's panic dump.
+# On a loaded runner the slowest packages pass in up to 15 minutes. With 25,
+# a test-faults package that starts 54 minutes into the unit job times out
+# before the job's cancel at 80, which would lose go test's panic dump.
 # -count=1: go test does not see which files a test's child processes read,
 # so it can report the old result of a test whose script changed.
-$(TEST_TARGETS): export GOFLAGS := $(strip -count=1 $(GOFLAGS) -timeout=15m)
+$(TEST_TARGETS): export GOFLAGS := $(strip -count=1 $(GOFLAGS) -timeout=25m)
 GOFMT ?= $(shell $(GO) env GOROOT)/bin/gofmt
 SHELLCHECK ?= hack/shellcheck.sh
 # Its release binary must be built with a Go at least as new as go.mod's,
