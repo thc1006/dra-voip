@@ -204,6 +204,8 @@ kamailio:
     node-role.kubernetes.io/control-plane: ""
   # Each container's requests keep the Pod out of BestEffort, the class
   # evicted first: an eviction loses the database with Kamailio's dialogs.
+  # No memory limits: what a call load needs is not measured, and a
+  # container over its limit is killed.
   resources:
     kamailio:
       requests:
