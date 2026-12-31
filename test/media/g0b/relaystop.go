@@ -313,9 +313,14 @@ func (w *relayWatch) restartRecord(ctx context.Context) error {
 
 // watchPick is watchRelay of the relay Kamailio chose for call c of run
 // rc on the G2 path, as the bridge capture shows it. Its Pod is found by
-// UID, as another Pod may have the topology's name of the relay.
+// UID, as another Pod may have the topology's name of the relay. The run
+// keeps the topology only if every call has its relay by then: chooseRelay
+// writes it after the call.
 func watchPick(ctx context.Context, d Deps, rc RunContext, c g0a.Call, timeout time.Duration) (*relayWatch, error) {
 	t, err := chosenTopology(rc.Dir, d.Topology, rc.Item.calls(c)...)
+	if err != nil {
+		t, err = pickedTopology(rc.Dir, d.Topology, c)
+	}
 	var relay topology.Relay
 	if err == nil {
 		relay, err = t.Relay(t.Sets[c.Caller])

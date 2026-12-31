@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -172,6 +173,18 @@ func writeRun(t *testing.T, dir string, r runjson.Run) {
 		t.Fatal(err)
 	}
 	writeFile(t, filepath.Join(dir, "run.json"), out.String())
+}
+
+// The step stops the first call's relay while the second call has none yet,
+// and leaves no topology, which would lack the second's.
+func TestWatchPickOneCallPlaced(t *testing.T) {
+	d, rc := recordedG2(t, baseline.Item{CaseID: "M20", Variant: "stop-relay"})
+	if _, err := watchPick(t.Context(), d, rc, m01, time.Second); err == nil || !strings.Contains(err.Error(), "no Pod of relay relay-1") {
+		t.Errorf("watchPick() = %v, want that relay-1 has no Pod", err)
+	}
+	if _, err := os.Stat(filepath.Join(rc.Dir, topologyFile)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("%s: %v, want none", topologyFile, err)
+	}
 }
 
 // addSecondCall adds to the recorded run in dir the same call again, from
