@@ -2615,6 +2615,18 @@ func TestRunArchivesOrphans(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeClaimFiles(t, tn, orphan)
+	// A file where the archive goes fails the move, and the node does not
+	// register.
+	archive := filepath.Join(dir, "archive")
+	if err := os.WriteFile(archive, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := startRunIn(t, tn, dir).ended(t); !errors.Is(err, syscall.ENOTDIR) || strings.Contains(tn.log.String(), `"kind":"register"`) {
+		t.Errorf("Run = %v, events %q; want %v and no register", err, tn.log.String(), syscall.ENOTDIR)
+	}
+	if err := os.Remove(archive); err != nil {
+		t.Fatal(err)
+	}
 	startRunIn(t, tn, dir).devices(t, 1)
 	moved, _ := filepath.Glob(filepath.Join(dir, "archive", "*", orphan, "endpoint.json"))
 	if _, err := os.Lstat(filepath.Join(tn.CDI, files.CDIFileName(orphan))); len(moved) != 1 || !errors.Is(err, fs.ErrNotExist) {
