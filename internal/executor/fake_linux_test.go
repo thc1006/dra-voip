@@ -240,6 +240,22 @@ func onCall(ctl *fakeCtl, prefix string, f func()) {
 	}
 }
 
+// killed is the panic of a hook that ends the executor in a call.
+type killed struct{}
+
+// tickKilled runs a tick of e and reports whether a hook ended e in it.
+func tickKilled(t *testing.T, e *Executor) (ended bool) {
+	t.Helper()
+	defer func() {
+		p := recover()
+		if _, ended = p.(killed); p != nil && !ended {
+			panic(p)
+		}
+	}()
+	_ = e.reconcile(t.Context())
+	return false
+}
+
 // evidence gives tuple k of evo the value n, and its two times in evt.
 func evidence(ctl *fakeCtl, k string, n int) {
 	ctl.tables["evo"][k] = strconv.Itoa(n)

@@ -106,8 +106,7 @@ func (e *Executor) checkTerm(ctx context.Context, r *Record, ct *v1alpha1.Contro
 		if e.behind == nil {
 			e.behind = ct
 		}
-		r.TermBehind, r.BehindTerm, r.OldNonce = true, e.behind.Spec.Term, e.behind.Spec.Recovery.Nonce
-		err = e.save(*r)
+		err = e.saveBehind(r)
 	}
 	why, now := fmt.Sprintf("the ControlTerm's term went below the committed %d", r.Term), "it"
 	if r.TermUID != "" && ct.UID != r.TermUID {
@@ -129,4 +128,10 @@ func (e *Executor) checkTerm(ctx context.Context, r *Record, ct *v1alpha1.Contro
 	ct.Status.CommittedTerm = r.Term
 	_, uerr := e.kube.ControlTerms.UpdateStatus(ctx, ct)
 	return errors.Join(err, uerr)
+}
+
+// saveBehind saves in r that e.behind is behind it.
+func (e *Executor) saveBehind(r *Record) error {
+	r.TermBehind, r.BehindTerm, r.OldNonce = true, e.behind.Spec.Term, e.behind.Spec.Recovery.Nonce
+	return e.save(*r)
 }
