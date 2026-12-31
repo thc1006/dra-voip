@@ -106,6 +106,9 @@ type HostFacts struct {
 	Containerd       ContainerdConfig
 	OurSpecs         []string
 	KubeletVerbosity string
+	// PodSecurity is the level that the host's kube-apiserver enforces in a
+	// namespace without a label for it.
+	PodSecurity string
 	// Errs says why a probe failed, by item; state-dir, peer-pidfd,
 	// vmgenid and nft have no other result.
 	Errs map[string]string
@@ -175,7 +178,7 @@ func errOf(s string) error {
 
 // notChecked are the preflight items of the G1 design not written yet;
 // until they are, preflight fails.
-const notChecked = "device classes, G0b relay Pods, PSA admission configuration, rendered ledgers, " +
+const notChecked = "device classes, G0b relay Pods, rendered ledgers, " +
 	"cdiSpecDirs, nft rules"
 
 // Preflight runs the checks of a cluster before dra-voip is installed or
@@ -221,6 +224,9 @@ func checkNodes(ctx context.Context, kc kubernetes.Interface, rs Records, ex Exe
 		}
 		_, cp := n.Labels["node-role.kubernetes.io/control-plane"]
 		checkRuntime(&r, n.Name, f, !cp)
+		if cp {
+			r.add("pod-security", n.Name, podSecurity(f))
+		}
 	}
 	switch {
 	case inv == nil:
@@ -229,6 +235,18 @@ func checkNodes(ctx context.Context, kc kubernetes.Interface, rs Records, ex Exe
 		r.add("unprivileged-port-start", "inventory", lerr)
 	}
 	return r, nil
+}
+
+// podSecurity fails unless f's kube-apiserver enforces baseline or restricted
+// by default, which the chart cannot set.
+func podSecurity(f HostFacts) error {
+	if e := f.Errs["pod-security"]; e != "" {
+		return errors.New(e)
+	}
+	if f.PodSecurity == "baseline" || f.PodSecurity == "restricted" {
+		return nil
+	}
+	return fmt.Errorf("kube-apiserver enforces the Pod Security level %q by default, not baseline", f.PodSecurity)
 }
 
 // sameStart fails unless the node's ip_unprivileged_port_start is want's.

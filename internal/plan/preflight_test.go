@@ -70,7 +70,7 @@ func lines(t *testing.T, r Report) []string {
 	return strings.Split(strings.TrimSuffix(b.String(), "\n"), "\n")
 }
 
-var goodHost = HostFacts{NetNSMode: "ioctl", PortRange: "32768\t60999", UnprivilegedPortStart: "1024",
+var goodHost = HostFacts{NetNSMode: "ioctl", PodSecurity: "baseline", PortRange: "32768\t60999", UnprivilegedPortStart: "1024",
 	UDP: sockdiag.Dump{Complete: true}, TCP: sockdiag.Dump{Complete: true}, KubeletVerbosity: "4",
 	Containerd: ContainerdConfig{EnableCDI: true, CDISpecDirs: []string{"/etc/cdi", files.CDIDir}, SystemdCgroup: true}}
 

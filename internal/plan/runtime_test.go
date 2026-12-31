@@ -102,3 +102,25 @@ func TestPreflightRuntimeItems(t *testing.T) {
 		t.Errorf("report:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }
+
+// Only a control-plane node runs a kube-apiserver, whose default Pod Security
+// level must be baseline or restricted.
+func TestPreflightPodSecurity(t *testing.T) {
+	cp := map[string]string{"node-role.kubernetes.io/control-plane": ""}
+	open, unread, worker := goodHost, goodHost, goodHost
+	open.PodSecurity, worker.PodSecurity = "privileged", ""
+	unread.Errs = map[string]string{"pod-security": "no kube-apiserver process on this node"}
+	worker.Errs = unread.Errs
+	kc := fake.NewClientset(node("a", cp), node("b", cp), node("c", cp), node("d", nil), apiserver("kube-apiserver-a"))
+	facts := map[string]any{"a": goodHost, "b": open, "c": unread, "d": worker}
+	r, err := Preflight(t.Context(), kc, fakeRecords{}, fakeNodes(t, nil, facts), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"ok   pod-security a",
+		`FAIL pod-security b: kube-apiserver enforces the Pod Security level "privileged" by default, not baseline`,
+		"FAIL pod-security c: no kube-apiserver process on this node"}
+	if got := only(lines(t, r), "pod-security"); !slices.Equal(got, want) {
+		t.Errorf("report:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}

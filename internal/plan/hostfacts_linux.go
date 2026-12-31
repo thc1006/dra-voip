@@ -51,6 +51,10 @@ func CollectHost(ctx context.Context, counters []string, ports []Ports, installe
 		return f, err
 	}
 	collectRuntime(ctx, &f, counters)
+	level, err := podSecurityDefault()
+	if f.PodSecurity = level; err != nil {
+		f.Errs["pod-security"] = err.Error()
+	}
 	if !installed {
 		if err := checkStateDir(StateDir, 0); err != nil {
 			f.Errs["state-dir"] = err.Error()
@@ -267,6 +271,91 @@ func collectRuntime(ctx context.Context, f *HostFacts, counters []string) {
 			return
 		}
 	}
+}
+
+// podSecurityDefault returns the level that the kube-apiserver running here
+// enforces in a namespace without a label for it. With the PodSecurity plugin
+// off or without a configuration of it, that is privileged.
+func podSecurityDefault() (string, error) {
+	cmdlines, err := filepath.Glob(filepath.Join(procDir, "[0-9]*", "cmdline"))
+	if err != nil {
+		return "", err
+	}
+	for _, c := range cmdlines {
+		b, _ := os.ReadFile(c)
+		args := strings.Split(string(b), "\x00")
+		if filepath.Base(args[0]) != "kube-apiserver" {
+			continue
+		}
+		configs := flagValues(args, "--admission-control-config-file")
+		off := strings.Split(strings.Join(flagValues(args, "--disable-admission-plugins"), ","), ",")
+		if len(configs) == 0 || slices.Contains(off, "PodSecurity") {
+			return "privileged", nil
+		}
+		return enforceDefault(filepath.Join(filepath.Dir(c), "root"), configs[len(configs)-1])
+	}
+	return "", errors.New("no kube-apiserver process on this node")
+}
+
+// flagValues returns the values of flag in args, as --flag=value or as two
+// arguments.
+func flagValues(args []string, flag string) []string {
+	var vs []string
+	for i, a := range args {
+		if v, ok := strings.CutPrefix(a, flag+"="); ok {
+			vs = append(vs, v)
+		} else if a == flag && i+1 < len(args) {
+			vs = append(vs, args[i+1])
+		}
+	}
+	return vs
+}
+
+// enforceDefault returns defaults.enforce of the PodSecurity plugin in the
+// AdmissionConfiguration config, a file under root. The plugin's own
+// configuration is in config or in the file it names.
+func enforceDefault(root, config string) (string, error) {
+	type podSecurity struct {
+		Defaults struct {
+			Enforce string `json:"enforce"`
+		} `json:"defaults"`
+	}
+	var ac struct {
+		Plugins []struct {
+			Name          string       `json:"name"`
+			Path          string       `json:"path"`
+			Configuration *podSecurity `json:"configuration"`
+		} `json:"plugins"`
+	}
+	b, err := os.ReadFile(filepath.Join(root, config))
+	if err == nil {
+		err = yaml.Unmarshal(b, &ac)
+	}
+	if err != nil {
+		return "", err
+	}
+	for _, p := range ac.Plugins {
+		if p.Name != "PodSecurity" {
+			continue
+		}
+		ps := p.Configuration
+		if ps == nil {
+			ps = &podSecurity{}
+			if !filepath.IsAbs(p.Path) {
+				p.Path = filepath.Join(filepath.Dir(config), p.Path)
+			}
+			if b, err = os.ReadFile(filepath.Join(root, p.Path)); err == nil {
+				err = yaml.Unmarshal(b, ps)
+			}
+			if err != nil {
+				return "", err
+			}
+		}
+		if ps.Defaults.Enforce != "" {
+			return ps.Defaults.Enforce, nil
+		}
+	}
+	return "privileged", nil
 }
 
 // ourSpecs returns the CDI spec files of our kind in dirs other than ours.
