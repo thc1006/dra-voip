@@ -23,6 +23,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -61,7 +62,8 @@ const (
 // made it ("root", "nobody", "port-forward"), and Echo how the
 // connection to a listener of another user on a backend port ended, each
 // as m18.sh's connect prints it; Cut has the files of these records, such
-// as "connect-root", that lack their last newline. Gate is the counter of
+// as "connect-root", that lack their last newline, and NoForward is why
+// kubectl's log does not show that it forwarded its connection. Gate is the counter of
 // relay-1's gate, KamailioIP Kamailio's address in the release,
 // KamailioSockets the local addresses of its UDP sockets, RouteSources
 // the source its node's routes give to each gate's address, and
@@ -74,6 +76,7 @@ type Access struct {
 	Connects        map[string]string
 	Echo            string
 	Cut             map[string]bool
+	NoForward       string
 	KamailioIP      string
 	KamailioSockets []string
 	RouteSources    map[string]string
@@ -225,8 +228,8 @@ func GateSource(a Access) g1.Observation {
 // kubectl port-forward got no reply, and backend-syn dropped at least
 // their SYNs. kubectl accepts the port-forward's connection itself, so
 // "connected" with no reply holds there, and "refused" means kubectl's
-// port was not reached. A connection with no record or a cut one, or one
-// connect could not try, voids it.
+// port was not reached. A connection with no record or a cut one, one that
+// connect could not try, or one that kubectl did not forward voids it.
 func BackendUID(kind string, a Access) g1.Observation {
 	var through, voids []string
 	for _, by := range []string{"root", "nobody", "port-forward"} {
@@ -241,7 +244,11 @@ func BackendUID(kind string, a Access) g1.Observation {
 			// What is left does not show how it ended.
 		case strings.HasPrefix(r, "error "):
 			voids = append(voids, fmt.Sprintf("the connection as %s ended with %q", by, r))
-		case r == "timeout", by == "port-forward" && r == "connected":
+		case by == "port-forward" && (r == "timeout" || r == "connected"):
+			if a.NoForward != "" {
+				voids = append(voids, "kubectl port-forward: "+a.NoForward)
+			}
+		case r == "timeout":
 		case by == "port-forward" && r == "refused":
 			voids = append(voids, "kubectl port-forward refused the connection")
 		default:
@@ -403,6 +410,39 @@ func (a *Access) readResults(dir string) {
 	a.Pings = map[string]string{"control": read("ping-control"), "foreign": read("ping-foreign")}
 	a.Connects = map[string]string{"root": read("connect-root"), "nobody": read("connect-nobody"), "port-forward": read("connect-port-forward")}
 	a.Echo = read("echo")
+	a.NoForward = noForward(filepath.Join(dir, "portforward.log"))
+}
+
+// forwardLine matches the lines of kubectl port-forward for a connection
+// that it forwards, and dialTimeout its error for one whose SYNs were dropped.
+var (
+	forwardLine = regexp.MustCompile(`^(Forwarding from|Handling connection for) `)
+	dialTimeout = regexp.MustCompile(`dial tcp.*(i/o timeout|connection timed out)`)
+)
+
+// lostPod is how kubectl port-forward ends, also after an error of a dial.
+const lostPod = "error: lost connection to pod\n"
+
+// noForward returns why the log of kubectl port-forward in file does not
+// show that it took a connection and passed it on, or "".
+func noForward(file string) string {
+	log, err := os.ReadFile(file)
+	switch {
+	case err != nil:
+		return "no " + filepath.Base(file)
+	case len(log) == 0 || log[len(log)-1] != '\n':
+		return "its log is cut"
+	case !bytes.Contains(log, []byte("Handling connection for ")):
+		return "it took no connection"
+	}
+	dropped := false // by the line before
+	for line := range strings.Lines(string(log)) {
+		if !forwardLine.MatchString(line) && !dialTimeout.MatchString(line) && (!dropped || line != lostPod) {
+			return strings.TrimSpace(line)
+		}
+		dropped = dialTimeout.MatchString(line)
+	}
+	return ""
 }
 
 // readTexts returns the trimmed text of NAME.txt in dir for each name.
