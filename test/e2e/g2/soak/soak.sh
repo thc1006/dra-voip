@@ -1,0 +1,296 @@
+#!/usr/bin/env bash
+
+# Copyright The DRA VoIP Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Usage: test/e2e/g2/soak/soak.sh OUT_DIR
+#
+# The soak case of docs/cases/g2.md, on a cluster of the path case with
+# three blocks a worker. For SOAK_SECONDS, 1200 by default and at most that,
+# as the API server ends a watch after 30 minutes, it runs rounds of one
+# fault each, all faults once before any comes again, with one to three
+# calls at a time before or after the fault, and waits for the cluster to
+# settle. Then it drains every relay and looks for what is left. A wait that
+# runs out or a drain, plan or eviction that fails goes to OUT_DIR/stuck.txt
+# and the run goes on. Any other command that fails, such as kubectl cordon,
+# ends the run without a verdict. DEMO_SEED is the
+# seed of the inventory and of the rounds, the current time by default, and
+# DRAVOIP_DEMO_CLUSTER names the cluster, dravoip-g1-g2-soak by default.
+# The verdict of go run ./test/e2e/g2/soak/cmd/soak judge OUT_DIR goes to
+# verdict.txt.
+
+set -o errexit -o nounset -o pipefail
+
+DRAVOIP_DEMO_CLUSTER=${DRAVOIP_DEMO_CLUSTER:-dravoip-g1-g2-soak}
+DEMO_SEED=${DEMO_SEED:-$(date +%s)}
+soak=${SOAK_SECONDS:-1200}
+if [[ ! $soak =~ ^[1-9][0-9]*$ ]] || ((soak > 1200)); then
+  echo "soak.sh: SOAK_SECONDS $soak is not 1 to 1200" >&2
+  exit 2
+fi
+g2_blocks=3
+# shellcheck source=test/e2e/g2/lib.sh
+source "$(dirname "${BASH_SOURCE[0]}")/../lib.sh"
+# shellcheck source=test/e2e/g3/watchlib.sh
+source "$root/test/e2e/g3/watchlib.sh"
+
+fault=start round=0 calls=0 relay_n=2
+live=()            # "NS POD UID NODE BLOCK" of each relay that takes calls
+going=()           # the same of each relay that ends
+declare -A prior=() # "UID EPOCH" of the last relay that ended on a block
+
+stuck() { echo "round $round, $fault: $*" | tee -a "$out/stuck.txt" >&2; }
+
+# try SECONDS WHAT COMMAND... is wait_for, but notes a timeout and goes on.
+try() { (wait_for "$@") 2>/dev/null || stuck "no $2 within $1 s"; }
+
+now() { date -u +%Y-%m-%dT%H:%M:%S.%NZ; }
+
+# available NODE BLOCK: NODE's slice offers BLOCK.
+available() {
+  slice "$1" | jq -s -e --arg b "$2" 'any(.[].spec.devices[]?; .name == $b and ((.taints // []) | length) == 0)'
+}
+
+quarantined() {
+  "${kubectl[@]}" get blockquarantines -o json | jq -e --arg n "$1" --arg b "$2" 'any(.items[]; .spec.node == $n and .spec.block == $b)'
+}
+
+back() { available "$1" "$2" || quarantined "$1" "$2"; }
+
+# take NS POD waits until relay POD takes calls, keeps its log and adds it
+# to live.
+take() {
+  local uid re
+  try 240 "Ready $2" "${kubectl[@]}" wait -n "$1" --for=condition=Ready "pod/$2" --timeout=1s
+  uid=$(claim "$1" "$2" | jq -er .metadata.uid) || { stuck "no claim of $2"; return 0; }
+  "${kubectl[@]}" logs -f -n "$1" "$2" -c relay >"$out/relays/$uid.log" 2>/dev/null &
+  watcher+=("$!")
+  try 90 "candidate set of $2" candidate "$uid"
+  re=$(relay_epoch "$uid") || { stuck "no RelayEpoch of $2"; return 0; }
+  live+=("$1 $2 $uid $(jq -r '"\(.spec.node) \(.spec.block)"' <<<"$re")")
+}
+
+# start NODE starts a relay of a new name, on NODE if not empty.
+start() {
+  local p=relay-$((++relay_n))
+  (add_relay "$ns" "$p" "$1") || { stuck "no Pod $p"; return 0; }
+  take "$ns" "$p"
+}
+
+# end HOW N ends live's relay N, counted round, by a delete or an eviction
+# of its Pod, or by a RelayDrain.
+end() {
+  local i n p rest
+  ((${#live[@]})) || { stuck "no relay to $1"; return 0; }
+  i=$(($2 % ${#live[@]}))
+  read -r n p rest <<<"${live[i]}"
+  going+=("${live[i]}")
+  unset "live[$i]"
+  live=("${live[@]}")
+  case $1 in
+    delete) "${kubectl[@]}" delete pod -n "$n" "$p" --wait=false ;;
+    evict) jq -n --arg n "$n" --arg p "$p" '{apiVersion: "policy/v1", kind: "Eviction", metadata: {namespace: $n, name: $p}}' |
+      "${kubectl[@]}" create --raw "/api/v1/namespaces/$n/pods/$p/eviction" -f - >/dev/null ;;
+    drain) plan drain -relay "$n/$p" ;;
+  esac || stuck "$1 of $p failed"
+}
+
+# gone waits for the end of the relays in going and for their blocks.
+gone() {
+  local r n p uid node block epoch
+  for r in "${going[@]}"; do
+    read -r n p uid node block <<<"$r"
+    try 300 "Ended RelayEpoch of $p" relay_ended "$uid"
+    try 180 "end of the cooling of $p's block" back "$node" "$block"
+    journal "$node" "$uid" "relays/$uid.journal" || stuck "the journal of $p was not read"
+    if epoch=$(relay_epoch "$uid" | jq -r .spec.epoch); then prior[$block]="$uid $epoch"; else stuck "no RelayEpoch of $p after its end"; fi
+  done
+  going=()
+}
+
+# Each fault_F puts fault F on; each heal_F brings the cluster back after it.
+fault_pod_delete() { end delete "$RANDOM"; }
+fault_pod_evict() { end evict "$RANDOM"; }
+heal_pod_delete() { gone; start ""; }
+heal_pod_evict() { heal_pod_delete; }
+
+# place PAIR SECONDS SETTLED has pair PAIR of the UAs call in the background.
+pairs=(path new third) hosts=("221 222" "223 224" "225 226") uas=("ua-a ua-b" "ua-c ua-d" "ua-e ua-f")
+place() {
+  local d caller callee host1 host2
+  calls=$((calls + 1))
+  d=$out/calls/$(printf %03d "$calls")
+  mkdir -p "$d"
+  echo "$calls" >"$out/placed.txt"
+  read -r caller callee <<<"${uas[$1]}"
+  read -r host1 host2 <<<"${hosts[$1]}"
+  fresh_neighbors "call-$calls" "$host1" "$host2"
+  (
+    # A run that stops early ends the call, which then removes its UAs.
+    trap 'kill "$path"; wait "$path"; exit 143' TERM
+    "$bin/g2-path" call -network "$name" -subnet "$subnet" -kamailio "$cp_ip" -uas 6 -call "${pairs[$1]}" -duration "$2s" \
+      -out "$d" >"$out/summary/call-$calls.log" 2>&1 &
+    path=$! rc=0
+    wait "$path" || rc=$?
+    jq -n --arg r "$caller" --arg e "$callee" --argjson s "$2" --argjson t "$3" --arg f "$fault" --argjson x "$rc" \
+      '{caller: $r, callee: $e, seconds: $s, settled: $t, fault: $f, exit: $x}' >"$d/call.json"
+  ) &
+  placing+=("$!")
+}
+place_some() {
+  local i n=$((1 + RANDOM % 3))
+  for ((i = 0; i < n; i++)); do place "$i" $((15 + RANDOM % 26)) false; done
+}
+placed() {
+  wait "${placing[@]}" || true
+  placing=()
+}
+
+# ask BLOCK UID EPOCH prints the answer of BLOCK's gate to a query under
+# UID and EPOCH, from Kamailio's node.
+ask() {
+  local at
+  at=$("${kubectl[@]}" get endpointownerships -o json | jq -r --arg b "$1" '.items[].spec.blocks[] | select(.name == $b) | "\(.gateIngress.bindIP):\(.gateIngress.port)"')
+  "$runtime" exec "$name-control-plane" ngquery -ng "$at" -call-id "soak-$round-$RANDOM" -key from-tag=soak -key dra-proto=2 \
+    -key "dra-claim-uid=$2" -key "dra-relay-epoch=$3" -key "dra-request-id=soak-$round-$RANDOM" || true
+}
+
+# ask_stale asks each live relay on a used block under the epoch before it.
+# A query under the relay's own epoch would end the relay, as its gate never
+# saw the call.
+ask_stale() {
+  local r block old_uid old_epoch
+  for r in "${live[@]}"; do
+    read -r _ _ _ _ block <<<"$r"
+    [[ -n ${prior[$block]:-} ]] || continue
+    read -r old_uid old_epoch <<<"${prior[$block]}"
+    jq -nc --arg b "$block" --arg c "$old_uid" --arg e "$old_epoch" --arg s "$(ask "$block" "$old_uid" "$old_epoch")" \
+      '{block: $b, claimUID: $c, epoch: $e, stale: $s}' >>"$out/stale.jsonl"
+  done
+}
+
+one_round() {
+  local begun struck when=between
+  fault=$1
+  round=$((round + 1))
+  if ((RANDOM % 2)); then when=during; fi
+  step "round $round: $fault $when calls"
+  begun=$(now)
+  if [[ $when == during ]]; then
+    place_some
+    sleep $((3 + RANDOM % 10))
+  fi
+  "fault_${fault//-/_}"
+  struck=$(now)
+  if [[ $when == between ]]; then place_some; fi
+  placed
+  "heal_${fault//-/_}"
+  ((${#live[@]} > 1)) || start ""
+  place $((RANDOM % 3)) 10 true
+  placed
+  ask_stale
+  jq -nc --argjson r "$round" --arg f "$fault" --arg w "$when" --arg s "$begun" --arg t "$struck" --arg e "$(now)" \
+    '{round: $r, fault: $f, when: $w, start: $s, struck: $t, end: $e}' >>"$out/rounds.jsonl"
+}
+
+# node_stream NODE keeps the log of each dra-voip-node container on NODE, as
+# a deleted Pod's log is gone.
+node_stream() {
+  local pod logs='' k=0
+  trap '[[ -z $logs ]] || kill "$logs"; exit' TERM
+  while :; do
+    pod=$("${kubectl[@]}" get pods -n dra-voip-system -l app.kubernetes.io/name=dra-voip-node --field-selector "spec.nodeName=$1" \
+      --sort-by=.metadata.creationTimestamp -o name 2>/dev/null | tail -n 1) || true
+    k=$((k + 1))
+    if [[ -n $pod ]]; then
+      "${kubectl[@]}" logs -f -n dra-voip-system "$pod" --all-containers >"$out/node-logs/$1.$k.log" 2>/dev/null &
+      logs=$!
+      wait "$logs" || true
+      logs=
+    fi
+    sleep 1
+  done
+}
+
+no_pods() { [[ -z $("${kubectl[@]}" get pods -n "$1" -o name) ]]; }
+
+# leftovers keeps in OUT_DIR/end what is there after the last relay.
+leftovers() {
+  local n
+  mkdir -p "$out/end"
+  "${kubectl[@]}" get resourceclaims -A -o json >"$out/end/claims.json"
+  "${kubectl[@]}" get pods -A -o json | jq '.items |= map(select(.metadata.namespace | startswith("voip-ns")))' >"$out/end/pods.json"
+  "${kubectl[@]}" get endpointownerships -o json >"$out/end/endpointownerships.json"
+  for n in "$worker" "$worker2"; do
+    "$runtime" exec "$n" ps -eo pid=,comm=,args= | awk '$2 ~ /^(voip-relay|rtpengine)/' >"$out/end/processes-$n.txt"
+    "$runtime" exec "$n" ss -H -a -n -u -t >"$out/end/sockets-$n.txt"
+    # shellcheck disable=SC2016 # the node's shell expands it
+    "$runtime" exec "$n" sh -c 'for f in /var/run/cdi/dra.voip-claim-* /var/lib/dra-voip/claims/*; do [ ! -e "$f" ] || echo "$f"; done' >"$out/end/files-$n.txt"
+  done
+}
+
+g2_up 6
+(cd "$root" && CGO_ENABLED=0 go build -o "$bin/ngquery" ./test/media/cmd/ngquery && go build -o "$bin/g2-path" ./test/e2e/g2/cmd/path &&
+  go build -o "$bin/soak" ./test/e2e/g2/soak/cmd/soak &&
+  go build -o "$bin/dra-voip-plan" ./cmd/dra-voip-plan)
+"$runtime" cp "$bin/ngquery" "$name-control-plane:/usr/local/bin/ngquery"
+mkdir -p "$out"/{calls,relays,node-logs}
+: >"$out/stuck.txt"
+"${kubectl[@]}" get relayepochs --watch --output-watch-events -o json >"$out/epochs-watch.json" &
+watcher=("$!")
+"${kubectl[@]}" get resourceclaims -A --watch --output-watch-events -o json >"$out/claims-watch.json" &
+watcher+=("$!")
+for w in "$worker" "$worker2"; do
+  node_stream "$w" &
+  watcher+=("$!")
+done
+for r in "${relays[@]}"; do
+  read -r n p <<<"$r"
+  take "$n" "$p"
+done
+relays=()
+
+RANDOM=$DEMO_SEED
+faults=(pod-delete pod-evict)
+end=$((SECONDS + soak))
+while ((SECONDS < end)); do
+  for ((i = ${#faults[@]} - 1; i > 0; i--)); do
+    j=$((RANDOM % (i + 1))) f=${faults[i]}
+    faults[i]=${faults[j]} faults[j]=$f
+  done
+  for f in "${faults[@]}"; do
+    ((SECONDS < end)) || break
+    one_round "$f"
+  done
+done
+
+fault=end
+step "the end of every relay"
+while ((${#live[@]})); do end drain 0; done
+gone
+for n in "$ns" "$ns2"; do
+  "${kubectl[@]}" delete relays -n "$n" --all
+  try 120 "end of the Pods in $n" no_pods "$n"
+done
+leftovers
+if watch_current "$out/epochs-watch.json" "${kubectl[@]}" get relayepochs -o json &&
+  watch_current "$out/claims-watch.json" "${kubectl[@]}" get resourceclaims -A -o json; then touch "$out/watches-whole"; fi
+kill "${watcher[@]}" 2>/dev/null || true
+watcher=()
+evidence
+for n in "$worker" "$worker2"; do cp "$out/summary/node-$n.log" "$out/node-logs/$n.last.log"; done
+
+step "the verdict"
+"$bin/soak" judge "$out" | tee "$out/verdict.txt"
+step "done"
