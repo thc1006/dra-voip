@@ -367,7 +367,10 @@ func TestCommitAuthorizeAbandoned(t *testing.T) {
 	in := reconcile.Intent{TxnID: ids.TxnID{8}, Kind: reconcile.AuthorizeStart, TargetGen: 9, State: reconcile.Confirmed,
 		Body: reconcile.Body{Block: testBlock, ToState: "Starting", ClaimUID: testUID, PodUID: testPod, Epoch: ids.EpochID{3},
 			CallerPID: 1, CallerStart: 7, CallerBootID: testUID}}
-	err := tn.Ledger.Update(func(tx reconcile.Tx) error { return errors.Join(tx.WriteIntent(in), tx.Abandon(in.TxnID)) })
+	err := tn.Ledger.Update(func(tx reconcile.Tx) error {
+		_, acked, err := tx.Gens()
+		return errors.Join(err, tx.SetGens(in.TargetGen, acked), tx.WriteIntent(in), tx.Abandon(in.TxnID))
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

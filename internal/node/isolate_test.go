@@ -21,6 +21,7 @@ package node
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"net"
 	"net/netip"
@@ -74,12 +75,19 @@ func TestIsolateKillsHolder(t *testing.T) {
 	tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: {Complete: true, Sockets: []sockdiag.Socket{
 		{Proto: sockdiag.UDP, Local: netip.MustParseAddrPort("10.77.0.11:25001"), Inode: a},
 		{Proto: sockdiag.UDP, Local: netip.MustParseAddrPort("0.0.0.0:25001"), Inode: b}}}}
+	const pod = "8e2ad1f4-1c2b-4f5e-9a7b-3c4d5e6f7a8b"
 	setVar(t, &podUIDs, func(pid int) ([]string, error) {
 		if pid == relay.Process.Pid {
-			return []string{"8e2ad1f4-1c2b-4f5e-9a7b-3c4d5e6f7a8b"}, nil
+			return []string{pod}, nil
 		}
 		return nil, nil
 	})
+	tn.Caller = func(_, _ int, podUID string) (proc.Identity, error) {
+		if podUID != pod {
+			return proc.Identity{}, fmt.Errorf("checked for Pod %q", podUID)
+		}
+		return proc.Identity{}, nil
+	}
 	tn.api.put(v1alpha1.EndpointOwnershipStatus{Generation: 3, WriterIncarnation: 1})
 	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil {
 		t.Fatal(err)

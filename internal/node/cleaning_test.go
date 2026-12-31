@@ -950,14 +950,16 @@ func TestCoolingAfterLostCAS(t *testing.T) {
 
 // A relaxation to Available that no CAS confirmed does not end Cooling.
 func TestCoolingIntentNotConfirmed(t *testing.T) {
-	tn := newTestNode(t)
-	tn.cooling(t, 5)
-	in := reconcile.Intent{TxnID: ids.TxnID{7}, Kind: reconcile.CoolingToAvailable, TargetGen: 9, Body: reconcile.Body{Block: testBlock, ToState: "Available"}}
-	if err := tn.Ledger.Update(func(tx reconcile.Tx) error { return tx.WriteIntent(in) }); err != nil {
-		t.Fatal(err)
-	}
-	if err := tn.FinishCooling(t.Context()); err != nil || tn.block(t).State != "Cooling" {
-		t.Errorf("FinishCooling: %v, block %s, want Cooling", err, tn.block(t).State)
+	for _, st := range []reconcile.IntentState{reconcile.Written, reconcile.Sent} {
+		tn := newTestNode(t)
+		tn.cooling(t, 5)
+		in := reconcile.Intent{TxnID: ids.TxnID{7}, Kind: reconcile.CoolingToAvailable, TargetGen: 9, State: st, Body: reconcile.Body{Block: testBlock, ToState: "Available"}}
+		if err := tn.Ledger.Update(func(tx reconcile.Tx) error { return tx.WriteIntent(in) }); err != nil {
+			t.Fatal(err)
+		}
+		if err := tn.FinishCooling(t.Context()); err != nil || tn.block(t).State != "Cooling" {
+			t.Errorf("intent %v: FinishCooling: %v, block %s, want Cooling", st, err, tn.block(t).State)
+		}
 	}
 }
 
