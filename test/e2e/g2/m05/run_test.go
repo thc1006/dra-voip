@@ -628,6 +628,14 @@ func TestM05JudgeN1Nowhere(t *testing.T) {
 	if v, kinds := verdictOf(t, off.write(t)); v.Value != "INVALID" || !slices.Equal(kinds, []string{"gatefault-image", "m05-n1"}) {
 		t.Errorf("gave up on R2: verdict %s by %q: %s, want INVALID by m05-n1", v.Value, kinds, v.Reasons)
 	}
+	// Without Kamailio's log, it may have given up on R2 for c4's offer.
+	noLog := p.write(t)
+	if err := os.Remove(filepath.Join(noLog, "kamailio.log")); err != nil {
+		t.Fatal(err)
+	}
+	if v, kinds := verdictOf(t, noLog); v.Value != "INVALID" || !slices.Contains(kinds, "m05-n1") {
+		t.Errorf("no kamailio.log: verdict %s by %q: %s, want INVALID by m05-n1", v.Value, kinds, v.Reasons)
+	}
 	changeFile(t, filepath.Join(dir, "bridge.pcap"), pcaptest.SnapLast)
 	if v, kinds := verdictOf(t, dir); v.Value != "INVALID" || !slices.Contains(kinds, "m05-n1") {
 		t.Errorf("bridge.pcap cut: verdict %s by %q: %s, want INVALID by m05-n1", v.Value, kinds, v.Reasons)
