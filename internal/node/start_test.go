@@ -46,6 +46,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/sockdiag"
 	"github.com/thc1006/dra-voip/internal/state"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
 const testMachine = "6a2f41a3-c54c-4ce8-b2d2-0324e1c32e22"
@@ -1028,6 +1029,44 @@ func TestReconcileStartQuarantinesBeforeRow5(t *testing.T) {
 	if open := tn.openIntents(t); len(open) != 0 {
 		t.Errorf("open intents %+v, want none", open)
 	}
+}
+
+// A start that quarantines the block of an intent leaves the quarantines of
+// other blocks until it watches their relays again, which then kill them.
+func TestReconcileStartLeavesOtherQuarantines(t *testing.T) {
+	tn := newTestNode(t)
+	tn.cooling(t, 5)
+	tn.Boottime = func() int64 { return 42 + int64(CoolingTime) }
+	tn.api.lostCAS = 1
+	if err := tn.FinishCooling(t.Context()); err == nil {
+		t.Fatal("the offer was answered")
+	}
+	relay := sleeper(t)
+	b := grow(t, &tn.api.eo, 20256, 1)
+	rec, epoch := tn.available(b), ids.EpochID{9}
+	rec.State, rec.ClaimUID, rec.PodUID, rec.Epoch = "Serving", otherUID, otherUID, epoch
+	err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+		return errors.Join(tx.AddBoot(testUID, state.Boot{Nonce: ids.Nonce{9}}), tx.AddBlock(testRecord, rec),
+			tx.AddEpoch(testRecord, epoch, state.Epoch{Block: endpoint.DeviceName(b), ClaimUID: otherUID, CallerPID: uint32(relay.Process.Pid),
+				CallerStart: 7, BootID: testUID, Proto: 1, Confirmed: true}))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(tn.Claims, otherUID), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	tn.unstored = map[string]string{testBlock: "ForeignSocket", endpoint.DeviceName(b): "ForeignSocket"}
+	err = errors.Join(tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()), tn.rewatch(t.Context()), tn.RetryQuarantines(t.Context()))
+	if err != nil {
+		t.Errorf("start: %v", err)
+	}
+	for _, name := range []string{testBlock, endpoint.DeviceName(b)} {
+		if got, _ := tn.stored(t, name); got.State != "Quarantined" {
+			t.Errorf("block %s is %s, want Quarantined", name, got.State)
+		}
+	}
+	checkKilled(t, relay)
 }
 
 // An AuthorizeStart whose CAS went out and did not take effect is

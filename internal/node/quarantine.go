@@ -147,17 +147,23 @@ func (n *Node) RetryQuarantines(ctx context.Context) error {
 	n.mu.Unlock()
 	var errs []error
 	for block, reason := range unstored {
-		var b state.BlockRecord
-		var ok bool
-		err := n.Ledger.view(func(tx *ledgerTx) (err error) { b, ok, err = tx.tx.Block(n.Record, block); return err })
-		if ok && b.State != "Quarantined" && b.State != "Retired" {
-			err = n.quarantine(ctx, block, b.State, reason)
-		}
-		if err != nil {
-			errs = append(errs, fmt.Errorf("quarantine of %s for %s: %w", block, reason, err))
-		}
+		errs = append(errs, n.retryQuarantine(ctx, block, reason))
 	}
 	return errors.Join(errs...)
+}
+
+// retryQuarantine is RetryQuarantines for block, whose reason is reason.
+func (n *Node) retryQuarantine(ctx context.Context, block, reason string) error {
+	var b state.BlockRecord
+	var ok bool
+	err := n.Ledger.view(func(tx *ledgerTx) (err error) { b, ok, err = tx.tx.Block(n.Record, block); return err })
+	if ok && b.State != "Quarantined" && b.State != "Retired" {
+		err = n.quarantine(ctx, block, b.State, reason)
+	}
+	if err != nil {
+		return fmt.Errorf("quarantine of %s for %s: %w", block, reason, err)
+	}
+	return nil
 }
 
 // forceStop quarantines the block of epoch, Serving or Draining under it,
