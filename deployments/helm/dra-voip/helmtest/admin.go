@@ -17,7 +17,7 @@ limitations under the License.
 package helmtest
 
 // AdminUse is a use of a verb that the roles dra-voip-admin grant: Perm is
-// "group/resource verb", core for "", and User is cli:SUBCOMMAND of
+// "group/resource verb[ name]", core for "", and User is cli:SUBCOMMAND of
 // dra-voip-plan, doc:SECTION of docs/operations.md, or help:SUBCOMMAND for
 // a step its usage asks for.
 type AdminUse struct {
@@ -69,6 +69,8 @@ var AdminUses = []AdminUse{
 	{"core/pods list", "cli:transfer"},
 	{"core/pods list", "doc:what-to-look-at"},
 	{"apps/daemonsets list", "cli:postinstall-check"},
+	{"core/configmaps get voip-relays-ledger", "cli:postinstall-check"},
+	{"resource.k8s.io/resourceclaimtemplates get relay-endpoint", "cli:postinstall-check"},
 	{"resource.k8s.io/resourceclaims list", "cli:transfer"},
 	{"core/events list", "cli:reenroll"},
 	{"authentication.k8s.io/selfsubjectreviews create", "cli:drain"},

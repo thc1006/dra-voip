@@ -82,7 +82,7 @@ func TestPostinstallCheckPasses(t *testing.T) {
 	}
 	want := []string{"ok   readyz-port a", "ok   node-ready cluster", "ok   controller-ready cluster", "ok   witness-source cluster",
 		"FAIL not-checked cluster: the node's O_DIRECT and RENAME_EXCHANGE trials of its state directory, " +
-			"its Pod log directory check, ledgers and their markers"}
+			"its Pod log directory check"}
 	if got := only(got, "readyz-port", "node-ready", "controller-ready", "witness-source", "not-checked"); !slices.Equal(got, want) {
 		t.Errorf("report:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
@@ -116,5 +116,24 @@ func TestPostinstallCheckKamailioPod(t *testing.T) {
 		pod("voip-controller", "a", true, "--witness-source=kamailio"), pod("kamailio", "a", true, "--control-term=kamailio-0"))
 	if got, want := only(got, "witness-source"), []string{"ok   witness-source cluster"}; !slices.Equal(got, want) {
 		t.Errorf("report %q, want %q", got, want)
+	}
+}
+
+// Each managed namespace of dra-voip-node needs its ledger.
+func TestPostinstallCheckLedgers(t *testing.T) {
+	ds := daemonSet(1, 1, 1)
+	ds.Spec.Template.Spec.Containers = []corev1.Container{{Args: []string{"--managed-namespaces=voip-ns1,voip-ns2"}}}
+	l := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "voip-relays-ledger", Namespace: "voip-ns1", UID: "ledger-1",
+		Labels: map[string]string{"app.kubernetes.io/managed-by": "Helm"}, Annotations: map[string]string{"helm.sh/resource-policy": "keep",
+			"meta.helm.sh/release-name": "dra-voip", "meta.helm.sh/release-namespace": "dra-voip-system"}}}
+	got, _ := postinstall(t, true, ds, l)
+	want := []string{"ok   ledger voip-ns1", `FAIL ledger voip-ns2: configmaps "voip-relays-ledger" not found`}
+	if got := only(got, "ledger"); !slices.Equal(got, want) {
+		t.Errorf("report %q, want %q", got, want)
+	}
+	ds.Spec.Template.Spec.Containers[0].Args[0] = "--managed-namespaces="
+	got, _ = postinstall(t, true, ds)
+	if got := only(got, "ledger"); len(got) != 0 {
+		t.Errorf("without managed namespaces: %q", got)
 	}
 }
