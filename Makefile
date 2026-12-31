@@ -208,6 +208,7 @@ verify-hack: fetch-codegen
 		hack/kind/kept-images_test.sh \
 		hack/kind/nft_test.sh \
 		hack/demo/sharedip_test.sh \
+		hack/demo/handover_test.sh \
 		hack/demo/failures_test.sh \
 		hack/demo/timeline_test.sh \
 		test/baselines/kubevoip_test.sh \
