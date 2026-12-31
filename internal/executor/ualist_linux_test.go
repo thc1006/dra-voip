@@ -89,18 +89,20 @@ func TestReloadUAs(t *testing.T) {
 
 // A list that Kamailio refuses gives one Warning, another when it comes back
 // after the old list, and an error each tick, and is tried again every 5 s.
-// After a reload without a reply Kamailio may have either list, so the
-// executor reloads even the one it had.
+// After a reload without a reply, or one too soon after another, Kamailio may
+// have either list, so the executor reloads even the one it had.
 func TestReloadUAsFails(t *testing.T) {
 	const method = "permissions.addressReload"
 	refused := &binrpc.Fault{Code: 500, Message: "Reload failed."}
+	ongoing := &binrpc.Fault{Code: 500, Message: "ongoing reload"}
 	for name, tc := range map[string]struct {
 		err      error
 		warnings int
 		back     int // the reloads after the old list is back
 	}{
-		"refused":  {err: refused, warnings: 1, back: 3},
-		"no reply": {err: errors.New("ctl: i/o timeout"), back: 4},
+		"refused":        {err: refused, warnings: 1, back: 3},
+		"ongoing reload": {err: ongoing, back: 4},
+		"no reply":       {err: errors.New("ctl: i/o timeout"), back: 4},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
