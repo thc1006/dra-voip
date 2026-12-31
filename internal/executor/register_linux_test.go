@@ -24,6 +24,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -896,6 +897,47 @@ func TestRegisterBeforeCandidate(t *testing.T) {
 		})
 		if err := e.Apply(t.Context(), 7); err != nil || ctl.tables["cand"]["sets"] != "7" {
 			t.Errorf("seen before %t: Apply = %v, cand sets %q; want set 7 a candidate", seen, err, ctl.tables["cand"]["sets"])
+		}
+	}
+}
+
+// Whichever call to Kamailio fails, or ends the executor, a relay is a
+// candidate there only after its RelayEpoch was registered or marked. So a
+// lost record loses no candidate without either.
+func TestCandidateAfterMark(t *testing.T) {
+	for _, older := range []bool{true, false} {
+		for _, kill := range []bool{true, false} {
+			calls := 0
+			for at := 1; at == 1 || at <= calls; at++ {
+				e, ctl, api := applier(t)
+				if older {
+					// Not newer than its SetAuthority: marked, not registered.
+					api.set.CreationTimestamp = metav1.Unix(2, 0)
+				}
+				api.set.Spec.Candidate = true
+				n := 0
+				ctl.hook = func() {
+					clear(ctl.fail)
+					if n++; n == at && kill {
+						panic(killed{})
+					} else if n == at {
+						ctl.fail[strings.Fields(ctl.calls[len(ctl.calls)-1])[0]] = errors.New("ctl: i/o timeout")
+					}
+					k := api.epochs[0].Status.Kamailio
+					if c := ctl.tables["cand"]; (strings.Contains(c["7"], ":1:") || c["sets"] != "") && !k.Registered && !k.Candidate {
+						t.Errorf("older %t, kill %t, call %d of %d: cand %q before %+v", older, kill, n, at, c, k)
+					}
+				}
+				for range 3 {
+					if tickKilled(t, e) {
+						e = reopen(t, e, ctl)
+					}
+				}
+				calls = max(calls, n)
+				if k := api.epochs[0].Status.Kamailio; ctl.tables["cand"]["sets"] != "7" || k.Registered == older || k.Candidate != older {
+					t.Errorf("older %t, kill %t at %d: cand sets %q, status.kamailio %+v; want set 7 a candidate, registered: %t", older, kill, at, ctl.tables["cand"]["sets"], k, !older)
+				}
+			}
 		}
 	}
 }
