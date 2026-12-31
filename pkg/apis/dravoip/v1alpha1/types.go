@@ -255,11 +255,12 @@ type RelayKamailioStatus struct {
 // FirstToken is the token of the set's first registration; ReadTime is
 // Kamailio's system clock at the read, and RemainingWaitMillis what is
 // left of the wait of the time rule. TokenStable says the token was the
-// same before and after the read, DBLoaded that Kamailio loaded its
-// database in full, Untrusted that the answer must not be used, and
-// OutOfCandidates that the set had left the candidates and its member was
-// disabled for good. Profiles and Unterminated count the epoch's profile
-// entries and the dialogs without evidence of their end.
+// same before and after the read, Untrusted that the answer must not be
+// used, and OutOfCandidates that the set had left the candidates and its
+// member was disabled for good. Profiles and Unterminated count the
+// epoch's profile entries and the dialogs without evidence of their end.
+// DBLoaded is always false: Kamailio does not say whether it loaded its
+// database in full, and nothing reads the field.
 type CleaningEvidence struct {
 	Nonce               string `json:"nonce"`
 	FirstToken          string `json:"firstToken,omitempty"`
