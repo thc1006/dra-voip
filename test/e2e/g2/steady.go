@@ -65,6 +65,21 @@ func SteadyBy(dir string, t topology.Topology, ua, peer string, d, until time.Ti
 	return nil
 }
 
+// SteadyBetween is SteadyBy for what ua recorded from from to until alone.
+func SteadyBetween(dir string, t topology.Topology, ua, peer string, from, until time.Time) error {
+	r, err := readTrack(filepath.Join(dir, ua, "out"), t, peer, until)
+	if err == nil {
+		start := max(0, from.Sub(r.w0))
+		a := min(len(r.s), samples(start, r.rate))
+		b := min(len(r.s), max(a, samples(until.Sub(r.w0), r.rate)))
+		err = unbroken(r.s[a:b], r.rate, r.hz, r.w0.Add(start))
+	}
+	if err != nil {
+		return fmt.Errorf("%s does not hear %s throughout: %w", ua, peer, err)
+	}
+	return nil
+}
+
 // ErrNoStart is a pjsua log without the start of the playback, which gives
 // the recording its time.
 var ErrNoStart = errors.New("pjsua.log has no playback start")
