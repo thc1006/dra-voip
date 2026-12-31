@@ -610,6 +610,57 @@ func TestConfirmationNeedsPods(t *testing.T) {
 	}
 }
 
+// TestConfirmationOfOneLedger confirms a ledger and then replaces it by a
+// copy, token, annotation and all: the copy is not confirmed.
+func TestConfirmationOfOneLedger(t *testing.T) {
+	c := cluster(ledger(nil), claimTemplate("voip-ns1", "ledger-0"))
+	r := NewRelays(c, relaysOf(map[string]string{"relay-1": ""}), images, new(events).warn, quiet)
+	if err := r.sync(t.Context(), "voip-ns1"); err != nil {
+		t.Fatal(err)
+	}
+	l := edit(t, c, ledgerName, func(l *corev1.ConfigMap) { l.Annotations[replacesAnnotation] = l.Data[tokenKey] })
+	l.UID, l.ResourceVersion = "ledger-2", ""
+	cms := c.CoreV1().ConfigMaps("voip-ns1")
+	if err := cms.Delete(t.Context(), ledgerName, metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cms.Create(t.Context(), l, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.sync(t.Context(), "voip-ns1"); err != nil {
+		t.Fatal(err)
+	}
+	if got := ledgerData(t, c); got[markerKey] != "" || len(pods(t, c)) > 0 {
+		t.Errorf("ledger %q, Pods %q; want no marker and no Pod", got, pods(t, c))
+	}
+}
+
+// No relay is admitted while the ledger, the claim template or the Pods
+// that would show a replaced ledger cannot be read.
+func TestNoRelayWhileUnread(t *testing.T) {
+	marked := map[string]string{markerKey: "ledger-1"}
+	for _, tc := range []struct {
+		verb, resource string
+		data           map[string]string
+		objs           []runtime.Object
+	}{
+		{"get", "configmaps", marked, nil},
+		{"get", "resourceclaimtemplates", nil, []runtime.Object{claimTemplate("voip-ns1", "ledger-0")}},
+		{"list", "pods", marked, []runtime.Object{&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "relay-9", Namespace: "voip-ns1", UID: "uid-9"}}}},
+	} {
+		c := cluster(append(tc.objs, ledger(tc.data))...)
+		errRead := apierrors.NewTooManyRequests("refused", 0)
+		c.PrependReactor(tc.verb, tc.resource, func(k8stesting.Action) (bool, runtime.Object, error) { return true, nil, errRead })
+		r := NewRelays(c, relaysOf(map[string]string{"relay-1": ""}), images, new(events).warn, quiet)
+		if err := r.sync(t.Context(), "voip-ns1"); !errors.Is(err, errRead) {
+			t.Errorf("%s %s: %v, want %v", tc.verb, tc.resource, err, errRead)
+		}
+		if n := podActions(c, "create"); n > 0 {
+			t.Errorf("%s %s fails: %d Pods created", tc.verb, tc.resource, n)
+		}
+	}
+}
+
 // TestRestartRebuildsFromLedgerAndPods starts with relay-1's Pod, uid-9,
 // and relay-2 new in the input.
 func TestRestartRebuildsFromLedgerAndPods(t *testing.T) {
