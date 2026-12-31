@@ -64,7 +64,8 @@ Each step marked
 A step marked *Followed on kind* was followed as written on the demo's kind cluster, with
 `witness.source` none, at
 `fa69ebf54fe14f726bd02b348e08e8a832831089d53d88aa75c9242328175b30`, but
-[Moving media ports](#moving-media-ports-of-a-shared-public-address),
+[Moving media ports](#moving-media-ports-of-a-shared-public-address), step 3 of
+[Stopping dra-voip-node](#stopping-dra-voip-node-on-a-node),
 [Upgrading from voip-relays](#upgrading-from-voip-relays),
 [Confirming a replaced relay ledger](#confirming-a-replaced-relay-ledger) and the steps of
 [Upgrading and rolling back the chart](#upgrading-and-rolling-back-the-chart) marked
@@ -1126,10 +1127,11 @@ its block stays held until dra-voip-node runs again
 L39 to L51). So dra-voip-node stops last on a node. `kubectl drain --ignore-daemonsets`
 keeps this order by itself, since it leaves dra-voip-node running. An upgrade or a
 rollback of the chart stops dra-voip-node one node at a time by default while its new Pod
-starts; on kind, with `witness.source` none, it left the relays running, as the next
-section says. `helm uninstall`, or a `node.nodeSelector` that no longer selects a node,
-stops it for good. A new `node.nodeSelector` changes the DaemonSet's Pod template, so it
-also replaces dra-voip-node on each node it keeps, as an upgrade does.
+starts; on kind, with `witness.source` none, it left the relays running, as
+[Upgrading and rolling back the chart](#upgrading-and-rolling-back-the-chart) says.
+`helm uninstall`, or a `node.nodeSelector` that no longer selects a node, stops it for good.
+A new `node.nodeSelector` changes the DaemonSet's Pod template, so it also replaces
+dra-voip-node on each node it keeps, as an upgrade does.
 Before `helm uninstall`, or a `node.nodeSelector` that drops a node:
 
 1. End the relays of each node it leaves, as steps 1 to 3 of
@@ -1151,13 +1153,33 @@ Before `helm uninstall`, or a `node.nodeSelector` that drops a node:
    [`manager.go`](https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/kubelet/cm/dra/manager.go)).
    The command needs `get` on `nodes/proxy`, and fails while the API server is away; run
    it again once it answers.
-3. Run `helm uninstall`, or upgrade with the new `node.nodeSelector` as step 1 of the
-   next section does. Check that no dra-voip-node Pod is left on each of those nodes and,
-   30 seconds later, that the blocks list above shows nothing for it. If a RelayDrain
-   request named the node, delete it, then uncordon the node, as step 5 of
-   [Maintenance of a node with relays](#maintenance-of-a-node-with-relays) shows. If the
-   API server goes away, the command fails; run it again once the API server answers.
-   *Not yet run from this guide.*
+3. Before `helm uninstall`, save the values of the release:
+
+   ```
+   helm get values dra-voip -n dra-voip-system -o yaml >values.yaml
+   ```
+
+   Run `helm uninstall`, or upgrade with the new `node.nodeSelector` as step 1 of
+   [Upgrading and rolling back the chart](#upgrading-and-rolling-back-the-chart) does;
+   that section also says what to do when the API server goes away during an upgrade.
+   Check that no dra-voip-node Pod is left on each of those nodes and, 30 seconds later,
+   that the blocks list above shows nothing for it. If a RelayDrain request named the node,
+   delete it, then uncordon the node, as step 5 of
+   [Maintenance of a node with relays](#maintenance-of-a-node-with-relays) shows.
+   *Followed on kind without a request.*
+
+   If the API server goes away during `helm uninstall` and the command fails, run it again
+   once the API server answers. The dra-voip-node Pods can then stay for more than a minute.
+   Helm 4 can also report success and remove the release although it left objects. It lists
+   them after `resource(s) were not deleted because their ownership could not be verified`,
+   and a second `helm uninstall` fails with `release: not found`. Install the same chart
+   again with the saved values, so that Helm has the objects in a release, and uninstall
+   that. *Followed on kind with Helm v4.3.3.*
+
+   ```
+   helm install dra-voip <chart> -n dra-voip-system -f values.yaml --wait
+   helm uninstall dra-voip -n dra-voip-system
+   ```
 
 Once no dra-voip-node of a node is connected to the kubelet, the kubelet deletes the
 node's `dra.voip` ResourceSlices 30 seconds later (`defaultWipingDelay` in
