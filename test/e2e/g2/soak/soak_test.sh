@@ -176,6 +176,11 @@ grep -q kamailio "$T/a/out/kamailio-logs/kamailio.2.log" || fail "the log of a s
 followed=$(ls "$T/a/out/kamailio-logs")
 /bin/sleep 0.5
 [[ $(ls "$T/a/out/kamailio-logs") == "$followed" ]] || fail "Kamailio's log is still followed after the run"
+grep -q "^kubectl exec .*log_min_duration_statement = '100ms'.*pg_reload_conf" "$T/a/calls" || fail "PostgreSQL does not log slow statements"
+awk '$1 !~ /^[0-9]+[.][0-9]+$/ {bad = 1} $4 != "" {n++} END {exit bad || !n}' "$T/a/out/disks.txt" || fail "no figures of the disks: $(head -n 3 "$T/a/out/disks.txt")"
+sampled=$(wc -l <"$T/a/out/disks.txt")
+/bin/sleep 0.2
+[[ $(wc -l <"$T/a/out/disks.txt") == "$sampled" ]] || fail "the disks are still sampled after the run"
 jq -se 'length > 0 and all(.claimUID != "" and .stale != "")' "$T/a/out/stale.jsonl" >/dev/null || fail "no stale query"
 soak d 7 NEVER=relay-1
 grep -q 'no Ended RelayEpoch of relay-1 within 300 s' "$T/d/out/stuck.txt" || fail "a wait that ran out is not in stuck.txt"

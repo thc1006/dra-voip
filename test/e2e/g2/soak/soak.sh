@@ -397,6 +397,26 @@ stream() {
   done
 }
 
+# disk_load writes the I/O pressure of the host and the figures of its disks
+# each second, each line after the time.
+disk_load() {
+  local f l
+  while :; do
+    for f in /proc/pressure/io /proc/diskstats; do
+      [[ -r $f ]] || continue
+      while read -r l; do [[ $l == *" loop"* ]] || echo "$EPOCHREALTIME $l"; done <"$f"
+    done
+    sleep 1
+  done
+}
+
+# log_slow_sql has PostgreSQL log each statement of 100 ms or more; its log
+# is in OUT_DIR/summary.
+log_slow_sql() {
+  "${kubectl[@]}" exec -n kamailio deploy/kamailio -c postgres -- psql -h /run/postgresql -U kamailio -d kamailio -v ON_ERROR_STOP=1 \
+    -c "ALTER SYSTEM SET log_min_duration_statement = '100ms'" -c 'SELECT pg_reload_conf()' >/dev/null
+}
+
 no_pods() { [[ -z $("${kubectl[@]}" get pods -n "$1" -o name) ]]; }
 
 # leftovers keeps in OUT_DIR/end what is there after the last relay.
@@ -429,6 +449,9 @@ for w in "$worker" "$worker2"; do
   stream "node-logs/$w" dra-voip-system dra-voip-node "spec.nodeName=$w" --all-containers &
   watcher+=("$!")
 done
+log_slow_sql
+disk_load >"$out/disks.txt" &
+watcher+=("$!")
 stream kamailio-logs/kamailio kamailio kamailio status.phase=Running -c kamailio --timestamps &
 watcher+=("$!")
 for r in "${relays[@]}"; do
