@@ -2203,23 +2203,28 @@ func TestD08LabVariants(t *testing.T) {
 
 // The upgrades go from the installed dra-voip-node to the stage's during
 // relay-a's call, and back with helm upgrade, as the install's revision has
-// the ControlTerm. Each helm's exit code is kept, also of one that fails.
+// the ControlTerm. The rollout ends before the next step. Each step's exit
+// code is kept, also of a helm or a rollout that fails.
 func TestD08LabUpgrades(t *testing.T) {
 	t.Parallel()
 	const set = "--reuse-values --set images.node="
 	const upgrade, back = set + "localhost/dra-voip/dra-voip-node@sha256:aa ", set + "dra-voip-node:t "
 	for _, tc := range []struct {
 		variant, length, fails string
-		helm                   []string
-		codes                  string
+		// The rollout that fails, counting from 1.
+		rollout int
+		helm    []string
+		codes   string
 	}{
-		{"node-upgraded", "180s", "", []string{upgrade}, "0\n"},
-		{"node-rolled-back", "300s", "", []string{upgrade, back, upgrade}, "0\n0\n0\n"},
-		{"node-rolled-back", "300s", back, []string{upgrade, back, upgrade}, "0\n1\n0\n"},
+		{"node-upgraded", "180s", "", 0, []string{upgrade}, "0\n"},
+		{"node-rolled-back", "300s", "", 0, []string{upgrade, back, upgrade}, "0\n0\n0\n"},
+		{"node-rolled-back", "300s", back, 0, []string{upgrade, back, upgrade}, "0\n1\n0\n"},
+		{"node-rolled-back", "300s", "", 2, []string{upgrade, back, upgrade}, "0\n1\n0\n"},
 	} {
-		t.Run(fmt.Sprintf("%s fails %q", tc.variant, tc.fails), func(t *testing.T) {
+		t.Run(fmt.Sprintf("%s fails %q, rollout %d", tc.variant, tc.fails, tc.rollout), func(t *testing.T) {
 			t.Parallel()
-			env, calls, out := d08Lab(t, "")
+			env, calls, out := d08Lab(t, fmt.Sprintf(`case "$*" in *" rollout status "*) echo >>"$LAB_STATE/rollouts"; [ "$(wc -l <"$LAB_STATE/rollouts")" -ne %d ]; exit ;; esac
+`, tc.rollout))
 			bin := strings.SplitN(strings.TrimPrefix(env[0], "PATH="), string(os.PathListSeparator), 2)[0]
 			labfake.WriteFiles(t, map[string]string{
 				filepath.Join(strings.TrimPrefix(env[2], "STAGE="), "images.env"): "NODE=localhost/dra-voip/dra-voip-node:new\n",
@@ -2227,18 +2232,27 @@ func TestD08LabUpgrades(t *testing.T) {
 				filepath.Join(bin, "helm"):                                        "#!/bin/sh\necho \"helm $*\" >>" + calls + "\ntouch \"$LAB_STATE/deleted\"\ncase \" $*\" in *'" + cmp.Or(tc.fails, "no such") + "'*) exit 1 ;; esac\n",
 			})
 			b, err := runD08(t, append(env, "D08_VARIANT="+tc.variant), out)
-			if (err != nil) != (tc.fails != "") {
+			failed := tc.fails != "" || tc.rollout != 0
+			if (err != nil) != failed {
 				t.Fatalf("d08lab.sh: %v\n%s", err, b)
 			}
 			b, _ = os.ReadFile(calls)
-			want := slices.Concat([]string{"ssh dravoip@10.78.0.11 sudo bash -s"}, tc.helm, []string{"wait -n dra-voip-system --for=condition=Ready pod/new"})
+			want := []string{"ssh dravoip@10.78.0.11 sudo bash -s"}
+			for _, h := range tc.helm {
+				// The fake helm that fails leaves no rollout to wait for.
+				want = append(want, h)
+				if h != tc.fails {
+					want = append(want, "rollout status -n dra-voip-system daemonset/dra-voip-node --timeout=150s\n")
+				}
+			}
+			want = append(want, "wait -n dra-voip-system --for=condition=Ready pod/new")
 			if !labfake.InOrder(string(b), want) || strings.Count(string(b), "helm ") != len(tc.helm) || !strings.Contains(string(b), " -duration "+tc.length+"\n") {
 				t.Errorf("the steps are not %q in order in a call of %s:\n%s", want, tc.length, b)
 			}
 			if b, _ := os.ReadFile(filepath.Join(out, "helm-rc.txt")); string(b) != tc.codes {
 				t.Errorf("helm-rc.txt is %q, want %q", b, tc.codes)
 			}
-			if b, _ := os.ReadFile(filepath.Join(out, "steps.txt")); tc.fails != "" && !strings.Contains(string(b), "demo: helm failed; see ") {
+			if b, _ := os.ReadFile(filepath.Join(out, "steps.txt")); failed && !strings.Contains(string(b), "demo: helm failed; see ") {
 				t.Errorf("steps.txt is %q, want that helm failed", b)
 			}
 			for _, step := range []string{"node-step-1.json", "node-step-2.json"} {
