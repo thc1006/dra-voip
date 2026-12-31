@@ -51,10 +51,14 @@ func (p placed) call() g0a.Call {
 	return g0a.Call{Caller: p.Caller, Callee: p.Callee, Duration: time.Duration(p.Seconds) * time.Second}
 }
 
-// calls checks that each call that was answered was carried by one relay and
-// had its media until its caller hung up, that any other was refused, or got
-// no answer from a Kamailio that was restarting, and that no call failed
-// while no fault was open.
+// lateAnswer is how long after its callee's 200 a caller may get it. It
+// sends no media before.
+const lateAnswer = time.Second
+
+// calls checks that each call that was answered was carried by one relay,
+// connected in time and had its media from then until its caller hung up,
+// that any other was refused, or got no answer from a Kamailio that was
+// restarting, and that no call failed while no fault was open.
 func calls(dir string, f *findings) {
 	dirs, _ := filepath.Glob(filepath.Join(dir, "calls", "*"))
 	b, err := os.ReadFile(filepath.Join(dir, "placed.txt"))
@@ -97,9 +101,19 @@ func calls(dir string, f *findings) {
 				f.failf("call %s, placed during %q, was answered, and its caller did not hang up: %v", name, p.Fault, err)
 				continue
 			}
+			connected, _ := g2.AnsweredAt(log, hungUp) // final found it
+			callee, cerr := os.ReadFile(filepath.Join(d, p.Callee, "out", "pjsua.log"))
+			if cerr == nil {
+				switch answered, err := g2.AnsweredAt(callee, hungUp); {
+				case err != nil:
+					f.voidf("call %s: %s: %v", name, c.Callee, err)
+				case connected.Sub(answered) > lateAnswer:
+					f.failf("call %s, placed during %q, connected late: %s got the 200 %v after %s sent it", name, p.Fault, c.Caller, connected.Sub(answered), c.Callee)
+				}
+			}
 			for _, ua := range [][2]string{{c.Caller, c.Callee}, {c.Callee, c.Caller}} {
 				err := g2.HeardUntil(d, t, ua[0], ua[1], c.Duration, hungUp)
-				steady := g2.SteadyBy(d, t, ua[0], ua[1], hungUp, hungUp)
+				steady := g2.SteadyBetween(d, t, ua[0], ua[1], connected, hungUp)
 				switch {
 				case errors.Is(err, g2.ErrNoRecording):
 					f.voidf("call %s: %v", name, err)
@@ -109,8 +123,8 @@ func calls(dir string, f *findings) {
 					f.failf("call %s, placed during %q, lost media: %v", name, p.Fault, steady)
 				}
 			}
-			if b, err := os.ReadFile(filepath.Join(d, p.Callee, "out", "pjsua.log")); err == nil {
-				if _, err := g2.GotAt(b, hungUp, "BYE"); err != nil {
+			if cerr == nil {
+				if _, err := g2.GotAt(callee, hungUp, "BYE"); err != nil {
 					f.failf("call %s, placed during %q, was answered, and its callee did not learn of its end: %v", name, p.Fault, err)
 				}
 			}

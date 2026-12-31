@@ -149,6 +149,17 @@ func GotAt(log []byte, ref time.Time, method string) (time.Time, error) {
 	return requestAt(log, ref, method, false)
 }
 
+// AnsweredAt returns when the pjsua log, written around ref, shows its first
+// 200 to an INVITE, sent or got.
+func AnsweredAt(log []byte, ref time.Time) (time.Time, error) {
+	ms, err := messages(bytes.NewReader(log), ref)
+	if err != nil {
+		return time.Time{}, err
+	}
+	m, err := first(ms, "no 200 to an INVITE", func(m message) bool { return m.Status == 200 && m.CSeqMethod == "INVITE" })
+	return m.at, err
+}
+
 func requestAt(log []byte, ref time.Time, method string, sent bool) (time.Time, error) {
 	ms, err := messages(bytes.NewReader(log), ref)
 	if err != nil {
