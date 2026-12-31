@@ -55,11 +55,24 @@ var ErrNoRecording = errors.New("no recording")
 // HeardBy is Heard for the recording of ua alone, in a call of duration d
 // with peer.
 func HeardBy(dir string, t topology.Topology, ua, peer string, d time.Duration) error {
+	return HeardUntil(dir, t, ua, peer, d, time.Time{})
+}
+
+// HeardUntil is HeardBy for what ua recorded before end, when its peer hung
+// up: ua records silence until the BYE reaches it. A zero end leaves out
+// nothing.
+func HeardUntil(dir string, t topology.Topology, ua, peer string, d time.Duration, end time.Time) error {
 	own, err := t.UA(ua)
 	other, perr := t.UA(peer)
 	info, s, rerr := wav.Read(filepath.Join(dir, ua, "out", filepath.Base(g0a.RecFile)))
 	if rerr == nil {
 		rerr = wav.CheckPJMedia(info)
+	}
+	if rerr == nil && !end.IsZero() {
+		var w0 time.Time
+		if w0, _, rerr = playback(filepath.Join(dir, ua, "out"), end); rerr == nil {
+			s = s[:min(len(s), max(0, samples(end.Sub(w0), int(info.SampleRate))))]
+		}
 	}
 	if rerr != nil {
 		rerr = fmt.Errorf("%w: %w", ErrNoRecording, rerr)

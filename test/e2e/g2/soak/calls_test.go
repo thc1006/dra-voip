@@ -37,6 +37,9 @@ func sipLine(s int, dir, start, cseq string) string {
 		"To: <sip:ua-b@192.0.2.222>\r\nContent-Length: 0\r\n\r\n\n--end msg--\n", s, "pjsua_core.c", dir, start, cseq)
 }
 
+// started is a line of a pjsua log whose recording starts at 12:00:02.
+var started = fmt.Sprintf("12:00:01.980 %22s  Resetting jitter buffer in stream playback start\n", "strm0x7f00")
+
 const invite, bye = "INVITE sip:ua-b@192.0.2.222 SIP/2.0", "BYE sip:ua-b@192.0.2.222 SIP/2.0"
 
 // journalOf is the sealed journal of epoch, in which command follows the
@@ -106,7 +109,8 @@ func recording(t *testing.T, of, heard, silent int) string {
 
 func callFiles(t *testing.T, f files) {
 	f["calls/001/call.json"] = `{"caller":"ua-a","callee":"ua-b","seconds":4,"settled":true,"fault":"start","exit":0}`
-	f["calls/001/ua-a/out/pjsua.log"] = sipLine(1, "TX", invite, "1 INVITE") + sipLine(2, "RX", "SIP/2.0 200 OK", "1 INVITE") + sipLine(6, "TX", bye, "2 BYE")
+	f["calls/001/ua-a/out/pjsua.log"] = sipLine(1, "TX", invite, "1 INVITE") + started + sipLine(2, "RX", "SIP/2.0 200 OK", "1 INVITE") + sipLine(6, "TX", bye, "2 BYE")
+	f["calls/001/ua-b/out/pjsua.log"] = started + sipLine(6, "RX", bye, "2 BYE")
 	f["calls/002/call.json"] = `{"caller":"ua-a","callee":"ua-b","seconds":4,"settled":false,"fault":"node-drain","exit":1}`
 	f["calls/002/ua-a/out/pjsua.log"] = sipLine(1, "TX", invite, "1 INVITE") + sipLine(2, "RX", "SIP/2.0 503 Service Unavailable", "1 INVITE")
 	f["calls/001/ua-a/out/rec.wav"], f["calls/001/ua-b/out/rec.wav"] = recording(t, 1, 4, 0), recording(t, 0, 4, 0)
@@ -128,10 +132,28 @@ func TestCalls(t *testing.T) {
 			kind: "soak-calls", result: "fail", want: "call 001, placed during \"start\", was answered but: ua-a does not hear ua-b: recorded 4s"},
 		{name: "an answered call that did not end", change: replace("calls/001/call.json", `"exit":0`, `"exit":1`),
 			kind: "soak-calls", result: "fail", want: "did not end as it should"},
-		{name: "media lost after the middle", change: func(f files) {
-			f["calls/001/call.json"] = strings.Replace(f["calls/001/call.json"], `"seconds":4`, `"seconds":10`, 1)
-			f["calls/001/ua-a/out/rec.wav"], f["calls/001/ua-b/out/rec.wav"] = recording(t, 1, 6, 4), recording(t, 0, 6, 4)
-		}, kind: "soak-calls", result: "fail", want: `call 001, placed during "start", lost media`},
+		{name: "media lost before a late BYE", change: func(f files) {
+			f["calls/001/ua-b/out/pjsua.log"] = started + sipLine(12, "RX", bye, "2 BYE")
+			f["calls/001/ua-b/out/rec.wav"] = recording(t, 0, 2, 8)
+		}, kind: "soak-calls", result: "fail", want: `call 001, placed during "start", lost media: ua-b does not hear ua-a`},
+		{name: "a BYE that comes late", change: func(f files) {
+			f["calls/001/ua-b/out/pjsua.log"] = started + sipLine(12, "RX", bye, "2 BYE")
+			f["calls/001/ua-b/out/rec.wav"] = recording(t, 0, 4, 6)
+		}},
+		{name: "a callee that gets no BYE", change: func(f files) {
+			f["calls/001/ua-b/out/pjsua.log"] = started
+			f["calls/001/ua-b/out/rec.wav"] = recording(t, 0, 4, 6)
+		}, kind: "soak-calls", result: "fail", want: "its callee did not learn of its end: no BYE got"},
+		{name: "a callee that hears itself before a late BYE", change: func(f files) {
+			f["calls/001/ua-b/out/pjsua.log"] = started + sipLine(12, "RX", bye, "2 BYE")
+			f["calls/001/ua-b/out/rec.wav"] = recording(t, 1, 4, 6)
+		}, kind: "soak-calls", result: "fail", want: "ua-b does not hear ua-a"},
+		{name: "a call that ended early", change: func(f files) {
+			f["calls/001/ua-a/out/pjsua.log"] = strings.Replace(f["calls/001/ua-a/out/pjsua.log"], "12:00:06.000", "12:00:03.500", 1)
+		}, kind: "soak-calls", result: "fail", want: "ua-a does not hear ua-b: recorded 1.5s of a 4s call"},
+		{name: "a caller that did not hang up", change: replace("calls/001/ua-a/out/pjsua.log", "BYE sip:", "INFO sip:"),
+			kind: "soak-calls", result: "fail", want: "its caller did not hang up: no BYE sent"},
+		{name: "a recording without its start", change: remove("calls/001/ua-b/out/pjsua.log"), kind: "soak-calls", result: "void", want: "no recording"},
 		{name: "a call past the relays", change: func(f files) {
 			f["calls/001/ua-a/out/pjsua.log"] = strings.ReplaceAll(f["calls/001/ua-a/out/pjsua.log"], "Call-ID: c1", "Call-ID: c9")
 		}, kind: "soak-calls", result: "fail", want: "was answered, and 0 relays carried it"},
