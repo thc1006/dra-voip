@@ -117,6 +117,8 @@ type Executor struct {
 	// snapped is when Snapshot last tried a count, and snapErr its error.
 	snapped time.Time
 	snapErr error
+	// reinvitesRead is when countReinvites last read Kamailio's counts.
+	reinvitesRead time.Time
 }
 
 // Open takes the flock on dir/lock for an executor that calls Kamailio

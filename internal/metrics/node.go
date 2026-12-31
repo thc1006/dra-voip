@@ -32,7 +32,7 @@ var (
 		Help: "Blocks of the node's record by state."}, []string{"state"})
 	// QuarantinedBlocks is the number of Quarantined blocks by the reason
 	// of their last quarantine event.
-	QuarantinedBlocks = &GaugeMap{desc: prometheus.NewDesc(prometheus.BuildFQName(namespace, "node", "quarantined_blocks"),
+	QuarantinedBlocks = &ValueMap{kind: prometheus.GaugeValue, desc: prometheus.NewDesc(prometheus.BuildFQName(namespace, "node", "quarantined_blocks"),
 		"Quarantined blocks of the node's record by the reason of their last quarantine event.", []string{"reason"}, nil)}
 	// PrepareSeconds is the time Prepare took for each claim, by result:
 	// ok, retry for an error the kubelet retries, or error.
@@ -67,17 +67,18 @@ func Node() []prometheus.Collector {
 		GateUnknown, JournalWriteSeconds, RTP, MissingAccessRules}
 }
 
-// GaugeMap is a gauge with one label whose series are all set at once, so
-// a scrape never sees some of them gone.
-type GaugeMap struct {
+// ValueMap is a gauge or a counter with one label whose series are all set
+// at once, so a scrape never sees some of them gone.
+type ValueMap struct {
 	desc *prometheus.Desc
+	kind prometheus.ValueType
 
 	mu     sync.Mutex
 	values map[string]float64
 }
 
 // Set replaces every series with the values in m, by label value.
-func (g *GaugeMap) Set(m map[string]float64) {
+func (g *ValueMap) Set(m map[string]float64) {
 	m = maps.Clone(m)
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -85,16 +86,16 @@ func (g *GaugeMap) Set(m map[string]float64) {
 }
 
 // Describe implements prometheus.Collector.
-func (g *GaugeMap) Describe(ch chan<- *prometheus.Desc) {
+func (g *ValueMap) Describe(ch chan<- *prometheus.Desc) {
 	ch <- g.desc
 }
 
 // Collect implements prometheus.Collector.
-func (g *GaugeMap) Collect(ch chan<- prometheus.Metric) {
+func (g *ValueMap) Collect(ch chan<- prometheus.Metric) {
 	g.mu.Lock()
 	m := g.values
 	g.mu.Unlock()
 	for v, f := range m {
-		ch <- prometheus.MustNewConstMetric(g.desc, prometheus.GaugeValue, f, v)
+		ch <- prometheus.MustNewConstMetric(g.desc, g.kind, f, v)
 	}
 }

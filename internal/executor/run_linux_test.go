@@ -315,7 +315,7 @@ func TestReconcileRecovers(t *testing.T) {
 
 // A tick with nothing to do reads the ControlTerm once, lists the
 // SetAuthorities and the RelayEpochs once each, and calls Kamailio at
-// most nine times.
+// most nine times, but for the re-INVITE failures every reinviteEvery.
 func TestReconcileIdle(t *testing.T) {
 	e, ctl, api := applier(t)
 	if err := e.reconcile(t.Context()); err != nil {

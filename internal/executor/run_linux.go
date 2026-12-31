@@ -114,9 +114,10 @@ func (e *Executor) Run(ctx context.Context, records <-chan controller.Ownership,
 }
 
 // reconcile runs the steps, then says Unknown on the ControlTerm while
-// Kamailio's incarnation cannot be read, and reloads a changed UA list.
+// Kamailio's incarnation cannot be read, reloads a changed UA list and reads
+// the re-INVITE failures.
 func (e *Executor) reconcile(ctx context.Context) error {
-	return errors.Join(e.steps(ctx), e.markUnknown(ctx), e.ReloadUAs(ctx))
+	return errors.Join(e.steps(ctx), e.markUnknown(ctx), e.ReloadUAs(ctx), e.countReinvites(ctx))
 }
 
 // steps mark the RelayEpochs of the record's relays, recover, fence and
