@@ -34,10 +34,12 @@ import (
 )
 
 // uaWait bounds a UA's start, as in a G0a run. endWait is how long past
-// its duration a call may take to end.
+// its duration a call may take to end, and ackWait how long a callee's
+// call may wait for the ACK of its 200 and then for the answer to its BYE.
 const (
 	uaWait  = 20 * time.Second
 	endWait = 30 * time.Second
+	ackWait = 40 * time.Second
 )
 
 // ended waits in a UA's container until pjsua has no call. pjsua writes
@@ -45,6 +47,13 @@ const (
 // an empty line ends with the number of calls and is flushed.
 const ended = `until printf "\n" >/run/pjsua/stdin && sleep 1 && ` +
 	`tail -n 4 /run/pjsua/stdout.log | grep -q "You have 0 active call"; do :; done`
+
+// acked waits in a callee's container while its call has sent a 200 and got
+// no ACK. pjsua sends a BYE 32 s after such a 200 (RFC 3261 section
+// 13.3.1.4). Its console also shows each message it sends, so the last call
+// list may be far from the end.
+const acked = `until printf "\n" >/run/pjsua/stdin && sleep 1 && ` +
+	`grep -E "^(Current call|You have 0 active call)" /run/pjsua/stdout.log | tail -n 1 | grep -qvF "[CONNECTING]"; do :; done`
 
 // Place runs call c between the UAs of t through t's Kamailio, in G0a's
 // pjsua containers. It lays out dir, absolute, as a G0a run directory,
@@ -112,8 +121,8 @@ func uaArgs(t topology.Topology, c g0a.Call) (caller, callee []string, err error
 	return caller, callee, err
 }
 
-// place starts callee, then caller, waits for the call to end, quits both
-// and removes their containers.
+// place starts callee, then caller, waits for the call to end on both
+// sides, quits both and removes their containers.
 func place(ctx context.Context, c g0a.Call, caller, callee uaRun) (err error) {
 	var started []uaRun
 	defer func() {
@@ -137,15 +146,22 @@ func place(ctx context.Context, c g0a.Call, caller, callee uaRun) (err error) {
 	if werr != nil {
 		werr = fmt.Errorf("%s's call did not end within %s s: %w", c.Caller, limit, werr)
 	}
-	// A UA copies its log and recording out only as it quits.
-	for _, u := range []uaRun{caller, callee} {
-		code, qerr := g0a.QuitUA(ctx, u.rt, u.spec.Name)
-		if qerr == nil && code != 0 {
-			qerr = fmt.Errorf("%s exited with %d, want 0", u.spec.Name, code)
-		}
-		err = errors.Join(err, qerr)
+	// Before the caller quits, as it answers the callee's BYE.
+	limit = strconv.Itoa(int(ackWait.Seconds()))
+	aerr := callee.rt.Exec(ctx, callee.spec.Name, "timeout", limit, "sh", "-c", acked)
+	if aerr != nil {
+		aerr = fmt.Errorf("%s's call got no ACK and did not end within %s s: %w", c.Callee, limit, aerr)
 	}
-	return errors.Join(werr, err)
+	return errors.Join(werr, aerr, quit(ctx, caller), quit(ctx, callee))
+}
+
+// quit quits u, which copies its log and recording out only then.
+func quit(ctx context.Context, u uaRun) error {
+	code, err := g0a.QuitUA(ctx, u.rt, u.spec.Name)
+	if err == nil && code != 0 {
+		err = fmt.Errorf("%s exited with %d, want 0", u.spec.Name, code)
+	}
+	return err
 }
 
 // refused returns an error if the log that caller left in dir shows a
