@@ -105,10 +105,6 @@ func TestG2ReinvitePjsuaSize(t *testing.T) {
 		// The cookie and its space, and the longest CSeq and source
 		// address, as in TestG2InviteOfferSize.
 		in := len(req) + 24 + 9 + 6
-		if what == "answer of the re-INVITE" {
-			// The callee answers a re-INVITE with held; pjsua's is longer.
-			in += len(pjsuaAnswer) - len(held)
-		}
 		// The gate's cookie is the epoch, a dash and a count.
 		out := in - 24 + len(epoch) + 1 + 10 + 1
 		for _, key := range []string{"dra-claim-uid", "dra-proto", "dra-relay-epoch", "dra-request-id"} {

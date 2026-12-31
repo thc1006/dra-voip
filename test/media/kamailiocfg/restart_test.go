@@ -81,7 +81,7 @@ func m07Calls(k *g2, sig string, ms []*ngModel) []m07Call {
 			k.t.Fatalf("20 calls, %d on set 1 and %d on set 2; want two on each", on[1], on[2])
 		}
 		id := fmt.Sprintf("m07-%s-%d", sig, i)
-		caller, callee := newUA(k.t, "", ""), newUA(k.t, "callee", answerSDP)
+		caller, callee := newUA(k.t, "", offer), newUA(k.t, "callee", answerSDP)
 		caller.re.Store(200)
 		callee.re.Store(200)
 		c := k.dialFrom(caller, id, callee)
