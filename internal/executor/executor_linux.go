@@ -99,8 +99,9 @@ type Executor struct {
 	relays map[string]heard
 	// rows is the set database as writeRows last read and wrote it.
 	rows []Row
-	// marked says that Mark is done since the executor's start.
-	marked bool
+	// marked says that Mark is done since the executor's start, and
+	// recordMarked that it is for the relays of the record.
+	marked, recordMarked bool
 	// unlisted has the rows without a SetAuthority at the last Reenable.
 	unlisted map[Row]bool
 	// refused is the reason of each record's last refusal Warning.

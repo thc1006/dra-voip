@@ -34,13 +34,14 @@ import (
 // and is not registered, unless the record shows that it was never a
 // candidate. A later call does it again if the ControlTerm is behind the
 // record, whose recovery forgets the sets, or without whole, which says that
-// sets has every SetAuthority.
+// sets has every SetAuthority. Without whole it marks the relays of the
+// record once: Evidence marks them each tick.
 func (e *Executor) Mark(ctx context.Context, sets []v1alpha1.SetAuthority, whole bool) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	// Other steps report a record that does not load or is lost.
 	r, err := e.load()
-	if e.marked || err != nil || r.Lost {
+	if e.marked || e.recordMarked && !whole || err != nil || r.Lost {
 		return nil
 	}
 	l, err := e.kube.RelayEpochs.List(ctx, metav1.ListOptions{})
@@ -61,6 +62,7 @@ func (e *Executor) Mark(ctx context.Context, sets []v1alpha1.SetAuthority, whole
 		errs = append(errs, e.mark(ctx, &re))
 	}
 	err = errors.Join(errs...)
+	e.recordMarked = e.recordMarked || err == nil
 	e.marked = whole && !r.TermBehind && err == nil
 	return err
 }
