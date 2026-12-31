@@ -45,6 +45,10 @@ source "$(dirname "${BASH_SOURCE[0]}")/../lib.sh"
 # shellcheck source=test/e2e/g3/watchlib.sh
 source "$root/test/e2e/g3/watchlib.sh"
 
+# kubectl drops a watch or a log whose server does not answer a ping in time,
+# 15 s by default. The API server pauses for up to 30 s.
+export HTTP2_PING_TIMEOUT_SECONDS=60
+
 fault=start round=0 calls=0 relay_n=2 adds=0
 live=()            # "NS POD UID NODE BLOCK" of each relay that takes calls
 going=()           # the same of each relay that ends
@@ -221,6 +225,42 @@ heal_kamailio_restart() {
   done
 }
 
+# agent prints the ID of the ready dra-voip-node container on NODE that is
+# not of a Pod being deleted.
+agent() {
+  "${kubectl[@]}" get pods -n dra-voip-system -l app.kubernetes.io/name=dra-voip-node --field-selector "spec.nodeName=$1" -o json |
+    jq -er '.items[] | select(.metadata.deletionTimestamp == null) | .status.containerStatuses[]? | select(.name == "node" and .ready) | .containerID'
+}
+agent_replaced() { local id; id=$(agent "$1") && [[ $id != "$2" ]]; }
+
+fault_agent_restart() {
+  local node pod
+  any_worker
+  restarted=$node old_agent=$(agent "$node") || old_agent=
+  if ((RANDOM % 2)); then
+    pod=$("${kubectl[@]}" get pods -n dra-voip-system -l app.kubernetes.io/name=dra-voip-node --field-selector "spec.nodeName=$node" -o name)
+    "${kubectl[@]}" delete -n dra-voip-system "$pod" --wait=false
+  else
+    # shellcheck disable=SC2016 # the node's shell expands it
+    "$runtime" exec "$node" sh -c 'crictl stop --timeout 10 "$(crictl ps -q --name "^node$")"'
+  fi
+}
+heal_agent_restart() { try 180 "new dra-voip-node on $restarted" agent_replaced "$restarted" "$old_agent"; }
+
+# fenced_above N: a leader of a term above N came, and Kamailio is open to it.
+fenced_above() {
+  "${kubectl[@]}" get controlterm kamailio-0 -o json |
+    jq -e --argjson n "$1" '.spec.term > $n and .status.fenceAck.term == .spec.term and .status.admission == "Open"'
+}
+fault_controller_restart() {
+  term=$("${kubectl[@]}" get controlterm kamailio-0 -o jsonpath='{.spec.term}')
+  "${kubectl[@]}" delete pod -n dra-voip-system -l app.kubernetes.io/name=voip-controller --wait=false
+}
+heal_controller_restart() {
+  try 180 "fence to the new leader's term" fenced_above "$term"
+  try 60 "Ready voip-controller" "${kubectl[@]}" rollout status -n dra-voip-system deployment/voip-controller --timeout=1s
+}
+
 fault_block_add() {
   local node
   any_worker
@@ -232,6 +272,29 @@ heal_block_add() {
   start "$grown"
   if ((${#live[@]} > 3)); then end drain "$n"; fi
   gone
+}
+
+fault_api_pause() {
+  local seconds=$((10 + RANDOM % 21))
+  # shellcheck disable=SC2016 # the node's shell expands them
+  "$runtime" exec "$name-control-plane" sh -c 'p=$(pgrep -x kube-apiserver) && kill -STOP $p && sleep "$1"; kill -CONT $p' pause "$seconds" &
+  pause=$!
+}
+# led_since TIME: the scheduler, kube-controller-manager and voip-controller,
+# which restart when they lose their Leases, hold them after TIME.
+led_since() {
+  "${kubectl[@]}" get leases -A -o json |
+    jq -e --arg t "$1" '[.items[] | select(.metadata.name | IN("kube-scheduler", "kube-controller-manager", "voip-controller"))] |
+      length == 3 and all(.spec.renewTime > $t)'
+}
+heal_api_pause() {
+  local resumed
+  wait "$pause" || stuck "the pause of the API server failed"
+  resumed=$(now)
+  try 120 "ready API server" "${kubectl[@]}" get --raw /readyz
+  try 180 "leaders after the pause" led_since "$resumed"
+  try 60 "Ready voip-controller" "${kubectl[@]}" rollout status -n dra-voip-system deployment/voip-controller --timeout=1s
+  try 60 "fence to the leader's term" fenced
 }
 
 # place PAIR SECONDS SETTLED has pair PAIR of the UAs call in the background.
@@ -371,7 +434,7 @@ done
 relays=()
 
 RANDOM=$DEMO_SEED
-faults=(pod-delete pod-evict node-drain kamailio-restart block-add)
+faults=(pod-delete pod-evict node-drain kamailio-restart agent-restart controller-restart block-add api-pause)
 end=$((SECONDS + soak))
 while ((SECONDS < end)); do
   for ((i = ${#faults[@]} - 1; i > 0; i--)); do
