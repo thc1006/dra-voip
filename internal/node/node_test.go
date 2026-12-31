@@ -104,9 +104,9 @@ func (a *fakeAPI) Get(ctx context.Context, name string) (*v1alpha1.EndpointOwner
 	if o := a.other(name); o != nil {
 		return o.DeepCopy(), time.Now(), nil
 	}
-	if a.gone {
+	if a.gone || name != a.eo.Name {
 		// The client returns an empty record with NotFound.
-		return &v1alpha1.EndpointOwnership{}, time.Time{}, apierrors.NewNotFound(schema.GroupResource{Resource: "endpointownerships"}, a.eo.Name)
+		return &v1alpha1.EndpointOwnership{}, time.Time{}, apierrors.NewNotFound(schema.GroupResource{Resource: "endpointownerships"}, name)
 	}
 	if a.getErrs > 0 {
 		a.getErrs--

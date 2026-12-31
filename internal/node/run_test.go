@@ -1227,17 +1227,7 @@ func startBesideOwn(t *testing.T, fail func(tn *testNode, runDir string)) *besid
 	relay, a := heldSocket(t)
 	tn.setDumps(map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: {Complete: true, Sockets: []sockdiag.Socket{
 		{Proto: sockdiag.UDP, Local: netip.MustParseAddrPort("10.77.0.11:25001"), Inode: a}}}})
-	// This node's record is now one on another address.
-	own := testEO()
-	blk := &own.Spec.Blocks[0]
-	b, err := endpoint.ParseBlockEntry(own.Spec, *blk)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ip := netip.MustParseAddr("10.77.0.12")
-	b.LocalIP, b.AdvertisedIP, b.GateIngress.BindIP = ip, ip, ip
-	own.Name, own.Spec.LocalIP = "lab.10.77.0.12", ip.String()
-	blk.AdvertisedIP, blk.GateIngress.BindIP, blk.Name = ip.String(), ip.String(), endpoint.DeviceName(b)
+	own := otherEO(t)
 	tn.api.mu.Lock()
 	moved := tn.api.eo.DeepCopy()
 	moved.Spec.Owners = append(moved.Spec.Owners, v1alpha1.Owner{MachineUUID: testUID, NodeName: "worker-b", Incarnation: 2})
@@ -1246,7 +1236,23 @@ func startBesideOwn(t *testing.T, fail func(tn *testNode, runDir string)) *besid
 	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
 	tn.api.mu.Unlock()
 	fail(tn, filepath.Join(dir, "run"))
-	return &besideOwn{tn: tn, r: startRunIn(t, tn, dir), relay: relay, moved: moved, own: &own, blk: blk.Name, dir: dir}
+	return &besideOwn{tn: tn, r: startRunIn(t, tn, dir), relay: relay, moved: moved, own: &own, blk: own.Spec.Blocks[0].Name, dir: dir}
+}
+
+// otherEO is testEO on 10.77.0.12.
+func otherEO(t *testing.T) v1alpha1.EndpointOwnership {
+	t.Helper()
+	eo := testEO()
+	blk := &eo.Spec.Blocks[0]
+	b, err := endpoint.ParseBlockEntry(eo.Spec, *blk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ip := netip.MustParseAddr("10.77.0.12")
+	b.LocalIP, b.AdvertisedIP, b.GateIngress.BindIP = ip, ip, ip
+	eo.Name, eo.Spec.LocalIP = "lab.10.77.0.12", ip.String()
+	blk.AdvertisedIP, blk.GateIngress.BindIP, blk.Name = ip.String(), ip.String(), endpoint.DeviceName(b)
+	return eo
 }
 
 func isolateBesideOwn(t *testing.T, fail func(tn *testNode, runDir string)) {
@@ -2356,6 +2362,26 @@ func TestRunRestartsWithSentGrant(t *testing.T) {
 	}
 }
 
+// failInit starts a node on dir whose writes of the record's status fail
+// until statusErrs is 0 again, and waits for the first.
+func failInit(t *testing.T, tn *testNode, dir string) *testRun {
+	t.Helper()
+	const failing = 1 << 30
+	tn.api.statusErrs = failing
+	r := startRunIn(t, tn, dir)
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		tn.api.mu.Lock()
+		failed := tn.api.statusErrs < failing
+		tn.api.mu.Unlock()
+		if failed {
+			return r
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no status write within 10 s")
+		}
+	}
+}
+
 // A start after first initializations that all failed before their CAS
 // initializes the record.
 func TestRunInitializesAfterFailedInit(t *testing.T) {
@@ -2363,21 +2389,8 @@ func TestRunInitializesAfterFailedInit(t *testing.T) {
 	tn := newTestNode(t)
 	tn.api.eo = testEO()
 	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
-	const failing = 1 << 30
-	tn.api.statusErrs = failing
 	dir := t.TempDir()
-	r := startRunIn(t, tn, dir)
-	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-		tn.api.mu.Lock()
-		failed := tn.api.statusErrs < failing
-		tn.api.mu.Unlock()
-		if failed {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("no status write within 10 s")
-		}
-	}
+	r := failInit(t, tn, dir)
 	if err := r.stop(); err != nil {
 		t.Fatal(err)
 	}
@@ -2388,6 +2401,44 @@ func TestRunInitializesAfterFailedInit(t *testing.T) {
 	defer tn.api.mu.Unlock()
 	if gen := tn.api.eo.Status.Generation; gen != 1 {
 		t.Errorf("external generation %d, want 1", gen)
+	}
+}
+
+// A record that takes the place of one whose start failed gets a state
+// of its own in state.db.
+func TestRunReplacesRecordAfterFailedInit(t *testing.T) {
+	t.Parallel()
+	tn := newTestNode(t)
+	tn.Addresses = func() ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("10.77.0.11"), netip.MustParseAddr("10.77.0.12")}, nil
+	}
+	tn.api.eo = testEO()
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+	dir := t.TempDir()
+	r := failInit(t, tn, dir)
+	eo := otherEO(t)
+	tn.api.mu.Lock()
+	tn.api.eo, tn.api.statusErrs = eo, 0
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+	tn.api.mu.Unlock()
+	r.devices(t, 1)
+	if err := r.stop(); err != nil {
+		t.Fatal(err)
+	}
+	db, err := state.OpenDB(filepath.Join(dir, state.DBName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var g state.Gen
+	var b state.BlockRecord
+	err = errors.Join(state.View(db, func(tx *state.LocalTx) (err error) {
+		if g, err = tx.Gen(eo.Name); err == nil {
+			b, _, err = tx.Block(eo.Name, eo.Spec.Blocks[0].Name)
+		}
+		return err
+	}), db.Close())
+	if err != nil || g.AckedGen != 1 || b.State != "Available" {
+		t.Errorf("record %s has ackedGen %d and a block %q, %v; want 1 and Available", eo.Name, g.AckedGen, b.State, err)
 	}
 }
 
