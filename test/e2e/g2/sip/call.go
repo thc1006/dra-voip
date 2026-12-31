@@ -623,9 +623,14 @@ func (r Run) mediaIn(c call, ds ...direction) (fails, voids, notes []string) {
 		}
 		switch {
 		case outCut:
-			// The log may lack a packet that was sent.
+			// The log may lack a packet that was sent, but if only its end is
+			// missing, none that arrived before the last one logged.
+			var whole time.Time
+			if r.Unread[outFile] == "" && !unclocked && len(s.Out) > 0 {
+				whole = s.Out[len(s.Out)-1].At.Add(-r.Clock)
+			}
 			logged := sent(s.Out)
-			in = slices.DeleteFunc(in, func(p Packet) bool { _, ok := logged[p.id()]; return !ok })
+			in = slices.DeleteFunc(in, func(p Packet) bool { _, ok := logged[p.id()]; return !ok && !p.At.Before(whole) })
 		case (!unclocked || heard.from.IsZero()) && !slices.ContainsFunc(s.Out, func(p Packet) bool { return sw.has(p.At) }):
 			voids = append(voids, key+": the sender logged no packet in the window")
 			continue
