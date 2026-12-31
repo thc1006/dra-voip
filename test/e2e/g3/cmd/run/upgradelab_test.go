@@ -293,6 +293,25 @@ func TestUpgradeLabDriverNoMedia(t *testing.T) {
 	}
 }
 
+// g0run waits up to 15 min for the VMs' clocks before it places the call.
+func TestUpgradeLabDriverClockWait(t *testing.T) {
+	t.Parallel()
+	const media = `$(seq $((4 * $(n media))))`
+	r, cmd, _ := upgradeLab(t, strings.Replace(upgradeKubectl, media, `$(m=$(n media); [ "$m" -lt 7 ] || seq $((4 * m)))`, 1), "")
+	// The driver's clock gains 180 s between two looks at relay-1, so the
+	// seventh, the first with media, is 900 s after the call's start.
+	env := filepath.Join(t.TempDir(), "sleep.sh")
+	labfake.WriteFiles(t, map[string]string{
+		env:                                    "sleep() { command sleep 0.1; SECONDS=$((SECONDS + 90 * $1)); }\n",
+		filepath.Join(r.stage, "bin", "g0run"): "#!/bin/sh\nuntil [ \"$(wc -l <\"$LAB_STATE/media\")\" -ge 7 ]; do sleep 0.1; done\n",
+	})
+	cmd.Env = append(cmd.Env, "BASH_ENV="+env)
+	b, err := cmd.CombinedOutput()
+	if got := r.file("helm-upgrade-rc.txt"); err != nil || got != "0\n" {
+		t.Errorf("helm-upgrade-rc.txt is %q, want 0; upgradelab.sh: %v\n%s", got, err, b)
+	}
+}
+
 // The log of a Pod that may still be there, or that restarted, is cut.
 func TestUpgradeLabDriverLogCut(t *testing.T) {
 	t.Parallel()

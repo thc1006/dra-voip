@@ -99,7 +99,7 @@ follow_kamailio() {
   local pod got
   pod=$(k get pods -n kamailio -l app.kubernetes.io/name=kamailio -o jsonpath='{.items[0].metadata.name}') || return
   # In the foreground it stays in the script's process group, whose TERM ends it.
-  timeout --foreground 900 kubectl --kubeconfig "$kc" logs -n kamailio "$pod" -c kamailio -f >"$out/kamailio-pods/$1.log" || return
+  timeout --foreground 1800 kubectl --kubeconfig "$kc" logs -n kamailio "$pod" -c kamailio -f >"$out/kamailio-pods/$1.log" || return
   got=$(k get pod -n kamailio "$pod" --ignore-not-found -o jsonpath='{.metadata.uid} {.metadata.deletionTimestamp}') || return
   [[ $got != "$1 " ]]
 }
@@ -115,7 +115,7 @@ stop_follower() {
 # the cluster's state after the call as STEP. A helm or a call that fails is
 # judged, so the run goes on.
 during() {
-  local seen rc=0 uid restarts next whole=cut side=from
+  local seen media="" rc=0 uid restarts next whole=cut side=from
   [[ $1 != rollback ]] || side=to
   log "the $1 during a call"
   read -r uid restarts _ < <(kamailio_restarts) || fail "no Kamailio Pod before the $1"
@@ -126,7 +126,9 @@ during() {
   seen=$(confirmations)
   call_g2cfg=$side g2_call "call-$1" 180s &
   call=$!
-  if ! wait_for "${UPGRADE_WAIT:-120}" "media_after $seen"; then
+  # g0run waits up to 15 min for the VMs' clocks before it places the call.
+  wait_for 1080 "{ media_after $seen && media=1; } || ! kill -0 $call" || true
+  if [[ -z $media ]]; then
     # Once a step has run, a call without media is the judge's to fail.
     if [[ $1 != upgrade ]]; then
       wait "$call" || true
