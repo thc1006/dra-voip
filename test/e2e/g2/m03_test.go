@@ -139,6 +139,16 @@ func TestM03Rows(t *testing.T) {
 		}, SharedScans, "void"},
 		{"ss failed", func(s *Shared) { s.Scans["idle"] = Scan{Sockets: s.Scans["idle"].Sockets, RC: 1} }, SharedScans, "void"},
 		{"scan missing", func(s *Shared) { delete(s.Scans, "offers") }, SharedScans, "void"},
+		{"relay-2 on another node", func(s *Shared) {
+			s.Relays[1].Pod.Spec.NodeName = "worker-b"
+			for name, sc := range s.Scans {
+				sc.Sockets = slices.DeleteFunc(sc.Sockets, func(k Socket) bool { return s.Relays[1].holds(k, "rtpengine") })
+				s.Scans[name] = sc
+			}
+		}, SharedScans, "void"},
+		{"relay-1 without a socket and relay-2 on another node", func(s *Shared) {
+			s.Relays[1].Pod.Spec.NodeName, s.Scans["idle"].Sockets[1].Holders = "worker-b", nil
+		}, SharedScans, "fail"},
 		{"media over tcp", func(s *Shared) { s.Scans["offers"].Sockets[5].Netid = "tcp" }, SharedScans, "fail"},
 		{"media above the range", func(s *Shared) { s.Scans["offers"].Sockets[5].Local = "10.77.0.31:30012" }, SharedScans, "fail"},
 		{"no pids", func(s *Shared) {
@@ -583,7 +593,7 @@ func TestM03Placement(t *testing.T) {
 			s.Relays[1].Pod.Spec.NodeName, s.Relays[1].Block.RelayBackend.Port = "worker-b", 26003
 			s.Relays[1].Argv[8] = s.Relays[0].Argv[8]
 			s.Scans["idle"].Sockets[3].Local, s.Scans["offers"].Sockets[4].Local = "127.0.0.1:26003", "127.0.0.1:26003"
-		}, []string{"m03-placement", "m03-config", "m03-disjoint"}},
+		}, []string{"m03-placement", "m03-scan", "m03-config", "m03-disjoint"}},
 		{"no block", func(s *Shared) { s.Relays[1].Block, s.Relays[1].LocalIP = v1alpha1.BlockEntry{}, "" },
 			[]string{"m03-placement", "m03-scan", "m03-config", "m03-disjoint", "m03-listeners", "m03-relay-listeners"}},
 	} {

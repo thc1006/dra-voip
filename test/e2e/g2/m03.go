@@ -225,9 +225,11 @@ func SharedPlacement(s Shared) g1.Observation {
 // void when an offer was not sent, a scan failed, was cut or names no
 // holder of any socket or of a UDP or listening socket on a relay's ports,
 // or when a listing, a journal or an argv was not read or a relay has no
-// block.
+// block. So it is when the relays are not on one node: the scans are of
+// relay-1's.
 func SharedScans(s Shared) g1.Observation {
-	var fails, voids []string
+	var fails []string
+	voids := s.apart()
 	for _, r := range s.Relays {
 		voids = append(voids, r.noBlock()...)
 		// A readiness probe comes and goes between the listings.
@@ -279,7 +281,10 @@ func SharedScans(s Shared) g1.Observation {
 			voids = append(voids, fmt.Sprintf("scan %s names no holder of a socket", name))
 			continue
 		}
-		for _, r := range s.Relays {
+		for i, r := range s.Relays {
+			if i == 1 && s.apart() != nil {
+				continue
+			}
 			for _, k := range sc.Sockets {
 				if len(k.Holders) == 0 && (k.Netid == "udp" || k.listens()) && r.onPorts(k) {
 					voids = append(voids, fmt.Sprintf("scan %s names no holder of %s %s, on %s's ports", name, k.Netid, k.Local, r.Pod.Name))
