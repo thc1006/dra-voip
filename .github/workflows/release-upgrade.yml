@@ -154,8 +154,16 @@ jobs:
       # Where demo.sh looks for it.
       - name: Build the kind node image
         run: hack/kind/build-node-image.sh _output/kind-node
-      - name: Pull the Kamailio image
-        run: hack/pull-image.sh docker "$(sed -n 's/^kamailio=//p' hack/demo/demo.sh)"
+      - name: Pull the Kamailio and PostgreSQL images
+        run: |
+          for image in kamailio postgres; do
+            ref=$(sed -n "s/^  $image: //p" deployments/helm/dra-voip/values.yaml)
+            if [[ $ref != *@sha256:* ]]; then
+              echo "::error::no pinned $image image in deployments/helm/dra-voip/values.yaml"
+              exit 1
+            fi
+            hack/pull-image.sh docker "$ref"
+          done
       # upgrade.sh fails a run during which the host loaded kernel modules,
       # as the demo does, so a first demo loads those a runner loads on first
       # use. It also builds the images of this commit that upgrade.sh takes.

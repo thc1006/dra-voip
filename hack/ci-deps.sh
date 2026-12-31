@@ -58,8 +58,8 @@ list() {
 }
 
 # The Go images build ./cmd/...; the demo and TestG1 also run programs of
-# hack/demo, hack/kind and g0run.
-list kind ./cmd/... ./hack/demo/... ./hack/kind/... ./test/e2e/g1/... ./test/media/cmd/g0run
+# hack/demo, hack/kind, g0run and the G2 cases' path.
+list kind ./cmd/... ./hack/demo/... ./hack/kind/... ./test/e2e/g1/... ./test/e2e/g2/cmd/path ./test/media/cmd/g0run
 # TestControllerHandover of kamailiocfg builds voip-controller and test/admission.
 list media ./test/media/g711 ./test/media/kamailiocfg ./test/media/playfile ./test/media/g0a ./cmd/voip-controller ./test/admission
 list rollback ./internal/relay ./test/media/kamailiocfg ./test/media/cmd/ngsend

@@ -113,16 +113,19 @@ jobs:
         run: hack/build-images.sh pjsua rtpengine
       - name: Build the Go images
         if: steps.superseded.outputs.superseded != 'true'
-        run: hack/build-images.sh dra-voip-node voip-controller voip-relay
-      - name: Pull the Kamailio image
+        run: hack/build-images.sh dra-voip-node voip-controller voip-relay voip-kamailio-executor
+      # The demo loads the chart's images into the cluster.
+      - name: Pull the Kamailio and PostgreSQL images
         if: steps.superseded.outputs.superseded != 'true'
         run: |
-          image=$(sed -n 's/^const Image = "\(.*\)"$/\1/p' test/media/kamailiocfg/kamailiocfg.go)
-          if [[ $image != ghcr.io/kamailio/kamailio-ci:*@sha256:* ]]; then
-            echo "::error::no pinned image in test/media/kamailiocfg/kamailiocfg.go"
-            exit 1
-          fi
-          hack/pull-image.sh "${CONTAINER_RUNTIME:-podman}" "$image"
+          for image in kamailio postgres; do
+            ref=$(sed -n "s/^  $image: //p" deployments/helm/dra-voip/values.yaml)
+            if [[ $ref != *@sha256:* ]]; then
+              echo "::error::no pinned $image image in deployments/helm/dra-voip/values.yaml"
+              exit 1
+            fi
+            hack/pull-image.sh "${CONTAINER_RUNTIME:-podman}" "$ref"
+          done
       # The demo fails a run during which the host loaded kernel modules, for
       # hosts that must not load any. A runner loads them on first use, a
       # different set each time, so a first demo that does not count does.
