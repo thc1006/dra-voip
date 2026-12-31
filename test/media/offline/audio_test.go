@@ -117,6 +117,25 @@ func TestAudio(t *testing.T) {
 			t.Errorf("clean: %d frames, coverage %v, want %d frames and a coverage", len(m.Frames), m.Coverage, 2*len(h.recv.Pkts))
 		}
 	}
+	noWindow := judge.ObservationInput.Reason("the recording has no PASS window of the call")
+	for _, tc := range []struct {
+		name           string
+		call, recorded time.Duration
+		open           []string
+		want           []string
+	}{
+		{"a call of 1 s", time.Second, 6 * time.Second, nil, []string{noWindow}},
+		{"a call of 1 s, no BYE", time.Second, 6 * time.Second, []string{noBYE}, []string{noBYE, noWindow}},
+		{"a recording of 0.5 s", 6 * time.Second, 500 * time.Millisecond, nil, []string{noWindow}},
+	} {
+		h := played(p, a)
+		h.play, h.own, h.wav = a, own, h.wav[:tc.recorded.Milliseconds()*8]
+		h.r.Ordinary = slices.DeleteFunc(h.r.Ordinary, func(x anchors.Anchor) bool { return x.Frames > int64(len(h.wav)) })
+		_, js, _ := audio(d, h, p, b, judge.Interval{From: t0, To: t0.Add(tc.call)}, tc.open, 1, 0, true)
+		if len(js) != 3 || slices.ContainsFunc(js, func(j judge.Judgment) bool { return j.Result != judge.Void || !slices.Equal(j.Reasons, tc.want) }) {
+			t.Errorf("%s: %+v, want three voids for %q", tc.name, js, tc.want)
+		}
+	}
 }
 
 // TestAudioEndMarker looks for the last marker before the BYE in a call of
@@ -137,18 +156,20 @@ func TestAudioEndMarker(t *testing.T) {
 		name  string
 		edit  func(h *heard)
 		bye   time.Duration
+		open  []string
 		clean bool
 		want  *analysis.EndMarker
 	}{
-		{"found", func(*heard) {}, 5500 * time.Millisecond, true, &analysis.EndMarker{Status: judge.EndLocated, Second: 5, Pos: at}},
-		{"overwritten", func(h *heard) { copy(h.wav[at:], h.wav[at-800:at-640]) }, 5500 * time.Millisecond, true, &analysis.EndMarker{Status: judge.EndNotLocated, Second: 5, Pos: -1}},
-		{"an earlier BYE", func(*heard) {}, 4500 * time.Millisecond, true, &analysis.EndMarker{Status: judge.EndLocated, Second: 4, Pos: playfile.MarkerStart(a, 4)}},
-		{"not clean", func(*heard) {}, 5500 * time.Millisecond, false, nil},
+		{"found", func(*heard) {}, 5500 * time.Millisecond, nil, true, &analysis.EndMarker{Status: judge.EndLocated, Second: 5, Pos: at}},
+		{"overwritten", func(h *heard) { copy(h.wav[at:], h.wav[at-800:at-640]) }, 5500 * time.Millisecond, nil, true, &analysis.EndMarker{Status: judge.EndNotLocated, Second: 5, Pos: -1}},
+		{"an earlier BYE", func(*heard) {}, 4500 * time.Millisecond, nil, true, &analysis.EndMarker{Status: judge.EndLocated, Second: 4, Pos: playfile.MarkerStart(a, 4)}},
+		{"not clean", func(*heard) {}, 5500 * time.Millisecond, nil, false, nil},
+		{"no BYE", func(*heard) {}, 6 * time.Second, []string{noBYE}, true, nil},
 	} {
 		h := played(p, a)
 		h.play, h.own = a, own
 		tc.edit(&h)
-		m, js, _ := audio(judge.Direction{CallID: "c1", From: "ua-a", To: "ua-b"}, h, p, b, judge.Interval{From: t0, To: t0.Add(tc.bye)}, nil, 1, 0, tc.clean)
+		m, js, _ := audio(judge.Direction{CallID: "c1", From: "ua-a", To: "ua-b"}, h, p, b, judge.Interval{From: t0, To: t0.Add(tc.bye)}, tc.open, 1, 0, tc.clean)
 		if !reflect.DeepEqual(m.EndMarker, tc.want) {
 			t.Errorf("%s: end marker %+v, want %+v", tc.name, m.EndMarker, tc.want)
 		}
@@ -326,9 +347,9 @@ func onVM(h *heard, theta time.Duration) {
 	h.clk = judge.Clocks{VM: true, EpsilonRel: int64(max(theta, -theta))}
 }
 
-// TestReaches compares reaches with grid.Pass from each start, every half
-// cell. In the recordings each letter is a cell: p has the peer's tone, s
-// is silent and x is a marker's.
+// TestReaches compares reaches with grid.Pass from each start, or to each
+// end, every half cell. In the recordings each letter is a cell: p has the
+// peer's tone, s is silent and x is a marker's.
 func TestReaches(t *testing.T) {
 	p, _, err := oracle.Load("../oracle/testdata/oracle-v1.json")
 	if err != nil {
@@ -344,7 +365,7 @@ func TestReaches(t *testing.T) {
 	run := strings.Repeat
 	for _, tc := range []struct {
 		rec  string
-		want bool
+		want bool // from a start to the last cell
 	}{
 		{run("p", 40), true},
 		{run("s", 40), false},
@@ -369,8 +390,8 @@ func TestReaches(t *testing.T) {
 			}
 		}
 		n := int64(len(tc.rec)) * cell
-		plan := func(from int64) ([]grid.Cell, grid.Levels) {
-			cells := grid.Plan(n, grid.Span{From: from, To: n}, masks, p.Grid)
+		plan := func(from, to int64) ([]grid.Cell, grid.Levels) {
+			cells := grid.Plan(n, grid.Span{From: from, To: to}, masks, p.Grid)
 			var l grid.Levels
 			for _, c := range cells {
 				v := [4]float64{-90, -90, -90, -90}
@@ -382,15 +403,21 @@ func TestReaches(t *testing.T) {
 			}
 			return cells, l
 		}
-		want := false
-		for from := int64(0); from < n; from += cell / 2 {
-			cells, l := plan(from)
-			res := grid.Pass(grid.Span{From: from, To: n}, cells, l, Roles(p, 0), th, cover, b.P)
-			want = want || res.Participating > 0 && !slices.Contains(res.Reasons, string(judge.AcceptancePPercent))
+		enough := func(from, to int64) bool {
+			cells, l := plan(from, to)
+			res := grid.Pass(grid.Span{From: from, To: to}, cells, l, Roles(p, 0), th, cover, b.P)
+			return res.Participating > 0 && !slices.Contains(res.Reasons, string(judge.AcceptancePPercent))
 		}
-		cells, l := plan(0)
-		if got := reaches(cells, l, 0, th.CellDb, b.P); got != want || got != tc.want {
-			t.Errorf("%s: reaches is %v, by grid.Pass %v, want %v", tc.rec, got, want, tc.want)
+		var back, forth bool
+		for at := int64(0); at < n; at += cell / 2 {
+			back, forth = back || enough(at, n), forth || enough(0, n-at)
+		}
+		cells, l := plan(0, n)
+		if got := reaches(cells, l, 0, th.CellDb, b.P, true); got != back || got != tc.want {
+			t.Errorf("%s: reaches back is %v, by grid.Pass %v, want %v", tc.rec, got, back, tc.want)
+		}
+		if got := reaches(cells, l, 0, th.CellDb, b.P, false); got != forth {
+			t.Errorf("%s: reaches is %v, by grid.Pass %v", tc.rec, got, forth)
 		}
 	}
 }

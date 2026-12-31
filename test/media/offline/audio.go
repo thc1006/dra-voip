@@ -82,13 +82,13 @@ func (h heard) cite(j judge.Judgment) judge.Judgment {
 // audio places h's packets in its recording and judges PASS, the
 // receiver's own tone (own) and the crosstalk over the PASS window of
 // call, on the main time line; peer indexes the sender's tone. If open
-// says why the start of the call is not known, nothing holds: a tone that
+// says which end of the call is not known, nothing holds: a tone that
 // should not be there still fails, and so does PASS if the peer's tone
-// falls short from every start. A clean call must also match frame for
-// frame, and its recording's last marker is looked for. Without a play
-// file the stream maps to, or without anchors, nothing is placed and
-// the three are void. A play file with a mix also gives where its third
-// tone came in, if found.
+// falls short wherever that end was. A clean call must also match frame
+// for frame, and the last marker before its BYE is looked for. Without a
+// play file the stream maps to, without anchors or without a PASS window,
+// nothing is placed and the three are void. A play file with a mix also
+// gives where its third tone came in, if found.
 func audio(d judge.Direction, h heard, p oracle.Params, b oracle.Batch, call judge.Interval, open []string, own, peer int, clean bool) (analysis.Direction, []judge.Judgment, *judge.Mix) {
 	m := analysis.Direction{Direction: d}
 	void := func(reasons ...string) []judge.Judgment {
@@ -110,8 +110,12 @@ func audio(d judge.Direction, h heard, p oracle.Params, b oracle.Batch, call jud
 	}
 	n := int64(len(h.wav))
 	w, ok := judge.PassWindow(h.r, call.From.UnixNano(), call.To.UnixNano(), h.clk.EpsilonRel, n)
-	if !ok {
+	switch {
+	case ok:
+	case h.r.Void != "":
 		return m, void(anchorVoids[h.r.Void].Reason(h.r.Void)), nil
+	default:
+		return m, void(append(slices.Clone(open), judge.ObservationInput.Reason("the recording has no PASS window of the call"))...), nil
 	}
 	m.Frames = analysis.Frames(h.recv, placed)
 
@@ -122,7 +126,13 @@ func audio(d judge.Direction, h heard, p oracle.Params, b oracle.Batch, call jud
 		grid.Coverage{MinCells: p.Counts.MinCells, CMin: p.Coverage.CMin, GMax: int64(p.Coverage.GMaxMs * 8)}, b.P)
 	m.Coverage = analysis.CoverageOf(res)
 	js := judge.Audio(d, d.To+"-wav", call, res, own, nil)
-	reached := reaches(cells, levels, peer, th.CellDb, b.P)
+	reached := reaches(cells, levels, peer, th.CellDb, b.P, slices.Contains(open, noACK))
+	if len(open) > 1 {
+		// With neither end known, one cell may be all of the call.
+		for i, c := range cells {
+			reached = reached || c.Participates && levels.Cells[i][peer] >= th.CellDb
+		}
+	}
 	for i := range js {
 		if open != nil && (js[i].Result == judge.Holds || js[i].Kind == judge.Pass && reached) {
 			js[i].Result, js[i].Reasons = judge.Void, slices.Clone(open)
@@ -133,8 +143,10 @@ func audio(d judge.Direction, h heard, p oracle.Params, b oracle.Batch, call jud
 		// A marker not located changes no judgment. If it came within the
 		// playout tail bound of the disconnect, the jitter buffer may still
 		// hold it when the recorder stops; the clean match judges the others.
-		end := analysis.EndMarker(judge.LastMarker(hits, call.To))
-		m.EndMarker = &end
+		if !slices.Contains(open, noBYE) {
+			end := analysis.EndMarker(judge.LastMarker(hits, call.To))
+			m.EndMarker = &end
+		}
 		why := judge.ObservationDisconnectLog.Reason("no recorder disconnect to end the clean match at")
 		if !h.disc.IsZero() {
 			why = ""
@@ -161,12 +173,16 @@ func audio(d judge.Direction, h heard, p oracle.Params, b oracle.Batch, call jud
 }
 
 // reaches reports whether the peer's tone is in at least the fraction p of
-// the participating cells from one of them to the last. As in grid.Pass, a
-// smaller fraction falls short however few the cells are.
-func reaches(cells []grid.Cell, l grid.Levels, peer int, cellDb, p float64) bool {
+// the participating cells from the first to one of them, or, with back,
+// from one of them to the last. As in grid.Pass, a smaller fraction falls
+// short however few the cells are.
+func reaches(cells []grid.Cell, l grid.Levels, peer int, cellDb, p float64, back bool) bool {
 	var n, with float64
-	for i, c := range slices.Backward(cells) {
-		if !c.Participates {
+	for i := range cells {
+		if back {
+			i = len(cells) - 1 - i
+		}
+		if !cells[i].Participates {
 			continue
 		}
 		n++
