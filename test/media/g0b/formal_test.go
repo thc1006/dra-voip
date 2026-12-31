@@ -704,6 +704,30 @@ func TestTapsLost(t *testing.T) {
 	}
 }
 
+// Only a capture on a relay VM may be ready without the call's packets.
+func TestExpectChecks(t *testing.T) {
+	for _, tc := range []struct{ host, iface, expect, filter, want string }{
+		{"worker-a", "lo", "ng-backend", "tcp port 26001", ""},
+		{"worker-a", "any", "relay-vm", "udp", ""},
+		{"worker-a", "any", "relay-vm", "", ""},
+		{"lab-host", "lm-ua-1", "", "udp", ""},
+		{"lab-host", "lm-ua-1", "relay-vm", "udp", "tap-lm-ua-1 expects relay-vm, but is not a capture of a VM's any"},
+		{"lab-host", "lm-ua-1", "ng-backend", "", "tap-lm-ua-1 expects ng-backend, but is not a capture of a VM's lo"},
+		{"lab-host", "any", "relay-vm", "udp", "expects relay-vm"},
+		{"worker-a", "any", "ng-backend", "udp", "expects ng-backend"},
+		{"worker-a", "lo", "relay-vm", "udp", "expects relay-vm"},
+	} {
+		dir := formalDir(t, "", "{}", 0)
+		r := readRun(t, dir)
+		c, h := &r.Captures[0], &r.CaptureHealth[0]
+		c.Host, c.Interface, c.Filter, h.Expect = runjson.Name(tc.host), tc.iface, tc.filter, runjson.CaptureExpect(tc.expect)
+		_, parts, err := environment(dir, r)
+		if err != nil || (len(parts) > 0) != (tc.want != "") || !strings.Contains(fmt.Sprint(parts), tc.want) {
+			t.Errorf("%+v: environment() = %q, %v; want %q", tc, parts, err, tc.want)
+		}
+	}
+}
+
 // In X01's variant second ua-d answers the call to ua-b.
 func TestIdleJudgmentsFork(t *testing.T) {
 	dir := formalDir(t, "ua-d", "{}", 0)

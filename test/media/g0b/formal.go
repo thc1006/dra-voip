@@ -46,13 +46,14 @@ import (
 // rec, the G2 record, which a run of g2.cfg needs once judged. The
 // verdict comes from them; the lab's facts, its verdict's failed parts, a
 // netem that did not hold, a missing Kamailio record, a call that run.json
-// lacks or that was cut short, a file that is not as run.json lists it and
-// a tap that lacks frames of the bridge make a run without failures
-// INVALID, as does a judgment that the item needs and the analyzer did not
-// make. An item that is apart is also judged on its second call's
-// preparation. In a run of M20, premises voids two kinds of failures. RTCP
-// missing on a leg counts for M01 alone, as in baseline.Outcome. A run that
-// did not start keeps its verdict, and one that passed before is INVALID in
+// lacks or that was cut short, a file that is not as run.json lists it, a
+// tap that lacks frames of the bridge and a capture that wrongly expects a
+// relay VM's packets make a run without failures INVALID, as does a
+// judgment that the item needs and the analyzer did not make. An item
+// that is apart is also judged on its second call's preparation. In a
+// run of M20, premises voids two kinds of failures. RTCP missing on a
+// leg counts for M01 alone, as in baseline.Outcome. A run that did not
+// start keeps its verdict, and one that passed before is INVALID in
 // run.json after an error.
 func JudgeFormal(dir string, o oracle.Params, path []runjson.Judgment, files []runjson.File, rec *runjson.G2) (runjson.Run, error) {
 	f, err := os.Open(filepath.Join(dir, "run.json"))
@@ -135,7 +136,8 @@ func JudgeFormal(dir string, o oracle.Params, path []runjson.Judgment, files []r
 // environment is why the lab may not count r in dir: its facts, and the
 // failed parts of its verdict with a netem that did not hold, a missing
 // Kamailio record, a call that run.json lacks or that was cut short, a file
-// that is not as it lists it and a tap that lacks frames of the bridge.
+// that is not as it lists it, a tap that lacks frames of the bridge and a
+// capture that wrongly expects a relay VM's packets.
 func environment(dir string, r runjson.Run) (facts, parts []runjson.Reason, err error) {
 	v, err := finalVerdict(dir)
 	if err != nil {
@@ -148,6 +150,7 @@ func environment(dir string, r runjson.Run) (facts, parts []runjson.Reason, err 
 	parts = append(parts, fileChecks(dir, r.Files)...)
 	parts = append(parts, lengthChecks(dir, r)...)
 	parts = append(parts, tapsLost(dir, r)...)
+	parts = append(parts, expectChecks(r)...)
 	// run.json needs this record of G0's runs alone.
 	if r.Kamailio == nil {
 		parts = append(parts, "observation-requirement/kamailio-record: run.json has no kamailio record, which comes from logs/kamailio-check.log")
@@ -422,6 +425,23 @@ func captureLost(h runjson.CaptureHealth, c runjson.Capture, n int, rerr error) 
 		return fmt.Sprintf("holds %d frames of the %d tcpdump captured", n, captured)
 	}
 	return ""
+}
+
+// expectChecks names each capture of r that expects ng-backend but is not
+// of a VM's lo, or relay-vm but is not of all a VM's interfaces. Those two
+// are ready without the call's SIP or RTP.
+func expectChecks(r runjson.Run) []runjson.Reason {
+	var out []runjson.Reason
+	for _, h := range r.CaptureHealth {
+		iface, ok := map[runjson.CaptureExpect]string{"ng-backend": "lo", "relay-vm": "any"}[h.Expect]
+		i := slices.IndexFunc(r.Captures, func(c runjson.Capture) bool { return c.ID == h.Capture })
+		if !ok || i >= 0 && r.Captures[i].Interface == iface &&
+			slices.ContainsFunc(r.Build.Kernels, func(k runjson.Kernel) bool { return k.Host == r.Captures[i].Host && k.Role == "vm" }) {
+			continue
+		}
+		out = append(out, runjson.Reason(judge.ObservationInput.Reason(fmt.Sprintf("%s expects %s, but is not a capture of a VM's %s", h.Capture, h.Expect, iface))))
+	}
+	return out
 }
 
 // due reports whether a frame that the media bridge carried crosses vm's
