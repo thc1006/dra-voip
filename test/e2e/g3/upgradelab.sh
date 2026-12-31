@@ -221,6 +221,9 @@ state before
 
 upgrade=(upgrade dra-voip "$stage/chart" --reset-then-reuse-values --set "images.node=${new[0]}" --set "images.controller=${new[1]}"
   --set "relay.image=${new[2]}" --set "images.executor=${new[3]}")
+# relay-1 and relay-2 keep the older build, whose gate refuses
+# port-latching if its chart has no value for it.
+grep -q '^  portLatching:' "$stage/chart-base/values.yaml" || upgrade+=(--set kamailio.portLatching=false)
 [[ -z ${UPGRADE_STRICT:-} ]] || upgrade+=(--set kamailio.strictSource=true)
 during upgrade "${upgrade[@]}"
 during rollback upgrade dra-voip "$stage/chart-base" --reset-values -f "$out/base-values.yaml"

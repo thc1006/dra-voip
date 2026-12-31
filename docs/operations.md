@@ -1836,26 +1836,30 @@ fails: only voip-controller may change `spec.term`, and only by adding 1. Leave 
 ControlTerm out of such a tool's syncs after the first one. *Followed on kind with
 `kamailio`, with `kubectl apply` in place of such a tool.*
 
-With `witness.source` kamailio and `kamailio.strictSource` true, the default, Kamailio
-sets the flag `strict-source` in every offer and answer. A relay whose gate predates the
-flag refuses each request that has it, and a relay Pod keeps the image it was created
-with. So when the release before the upgrade has such relays, an upgrade that restarts
-Kamailio fails every call through them from its first offer. Upgrade in three steps then;
-`test/e2e/g2/strictupgrade.sh` follows them on kind, and checks that a relay of the older
-release refuses the flag:
+With `witness.source` kamailio, Kamailio sets the flags `strict-source` and
+`port-latching` in every offer and answer when `kamailio.strictSource` and
+`kamailio.portLatching` are true, the default of both. A relay whose gate predates a flag
+refuses each request that has it, and a relay Pod keeps the image it was created with. So
+when the release before the upgrade has such relays, an upgrade that restarts Kamailio
+fails every call through them from its first offer: a caller for whom no other relay is
+left gets 503 `No Relay`, and the relay logs
+`flags [strict-source port-latching] not allowed`. A release whose chart has the value
+has relays that take its flag. For the flags the older release lacks, upgrade in three
+steps; `test/e2e/g2/strictupgrade.sh` follows them on kind for `strict-source`:
 
-1. Upgrade as in step 1 above, with `--set kamailio.strictSource=false` added, so that
-   Kamailio starts again without the flag. *Followed on kind.*
+1. Upgrade as in step 1 above, with `--set kamailio.strictSource=false` and
+   `--set kamailio.portLatching=false` added, or only the second if the older release has
+   `kamailio.strictSource`, so that Kamailio starts again without them.
 2. Replace each relay created before the upgrade: end it as step 2 of
    [Maintenance of a node with relays](#maintenance-of-a-node-with-relays) says, and ask
    for a new one, which runs the new `relay.image`. *Followed on kind.*
 3. Once no relay of the old release is left, upgrade again with
-   `--set kamailio.strictSource=true`, which starts Kamailio again with the flag.
-   *Followed on kind.*
+   `--set kamailio.strictSource=true` and `--set kamailio.portLatching=true`, which starts
+   Kamailio again with the flags.
 
-A call recorded before the flag was on keeps the flags it had: its restore sends no
-`strict-source`, so its exchange, up to the 717 bytes of the older bound, takes the room
-at the gate that it took before the upgrade.
+A call recorded before a flag was on keeps the flags it had: its restore does not send the
+new one, so its exchange, up to the older bound (717 bytes without `strict-source`, 701
+with it), takes the room at the gate that it took before the upgrade.
 
 ## Upgrading from voip-relays
 

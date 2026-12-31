@@ -99,7 +99,7 @@ func TestKamailioPod(t *testing.T) {
 		}
 	}
 	k, e := byName["kamailio"], byName["executor"]
-	if !slices.Equal(k.Args, []string{"-f", "/cfg/g2.cfg", "-M", "16", "-m", "512", "-l", "udp:192.0.2.1:5060", "-A", "WITH_STRICT_SOURCE"}) || k.Image != "ghcr.io/kamailio/kamailio-ci:6.1.6@sha256:232dffbfb979cb74400df0df4c0519470aeb096acb3380388f28627b811084c4" {
+	if !slices.Equal(k.Args, []string{"-f", "/cfg/g2.cfg", "-M", "16", "-m", "512", "-l", "udp:192.0.2.1:5060", "-A", "WITH_STRICT_SOURCE", "-A", "WITH_PORT_LATCHING"}) || k.Image != "ghcr.io/kamailio/kamailio-ci:6.1.6@sha256:232dffbfb979cb74400df0df4c0519470aeb096acb3380388f28627b811084c4" {
 		t.Errorf("kamailio: image %s, args %q", k.Image, k.Args)
 	}
 	want := []string{"--control-term=kamailio-0", "--ctl=/run/kamailio/kamailio_ctl", "--database=postgres://kamailio@/kamailio?host=/run/postgresql",
@@ -344,14 +344,16 @@ func TestKamailioReadyProbe(t *testing.T) {
 	}
 }
 
-// kamailio.strictSource false starts Kamailio without WITH_STRICT_SOURCE,
-// for an upgrade from relays that refuse the flag.
-func TestKamailioStrictSourceOff(t *testing.T) {
-	var d appsv1.Deployment
-	get(t, mustRender(t, "--set", "kamailio.strictSource=false"), "Deployment", "kamailio", &d)
-	for _, c := range d.Spec.Template.Spec.Containers {
-		if c.Name == "kamailio" && !slices.Equal(c.Args, []string{"-f", "/cfg/g2.cfg", "-M", "16", "-m", "512", "-l", "udp:192.0.2.1:5060"}) {
-			t.Errorf("kamailio args %q, want them without WITH_STRICT_SOURCE", c.Args)
+// kamailio.strictSource and kamailio.portLatching false start Kamailio
+// without their defines, for an upgrade from relays that refuse the flags.
+func TestKamailioRelayFlagsOff(t *testing.T) {
+	for value, kept := range map[string]string{"strictSource": "WITH_PORT_LATCHING", "portLatching": "WITH_STRICT_SOURCE"} {
+		var d appsv1.Deployment
+		get(t, mustRender(t, "--set", "kamailio."+value+"=false"), "Deployment", "kamailio", &d)
+		for _, c := range d.Spec.Template.Spec.Containers {
+			if c.Name == "kamailio" && !slices.Equal(c.Args, []string{"-f", "/cfg/g2.cfg", "-M", "16", "-m", "512", "-l", "udp:192.0.2.1:5060", "-A", kept}) {
+				t.Errorf("%s false: kamailio args %q, want only %s", value, c.Args, kept)
+			}
 		}
 	}
 }
@@ -360,7 +362,6 @@ func TestKamailioStrictSourceOff(t *testing.T) {
 // a boolean, and every define of g2.cfg has a value.
 func TestKamailioDefines(t *testing.T) {
 	defines := map[string]string{
-		"portLatching":   "WITH_PORT_LATCHING",
 		"rollback":       "WITH_ROLLBACK",
 		"codecChange":    "WITH_CODEC_CHANGE",
 		"fork":           "WITH_FORK",
@@ -370,7 +371,7 @@ func TestKamailioDefines(t *testing.T) {
 		"updateRefresh":  "WITH_UPDATE_REFRESH",
 		"intermediaries": "WITH_INTERMEDIARIES",
 	}
-	have := map[string]bool{"WITH_STRICT_SOURCE": true}
+	have := map[string]bool{"WITH_STRICT_SOURCE": true, "WITH_PORT_LATCHING": true}
 	for value, define := range defines {
 		have[define] = true
 		if !strings.Contains(string(kamailio.G2), "def "+define+"\n") {
@@ -378,7 +379,7 @@ func TestKamailioDefines(t *testing.T) {
 		}
 		var d appsv1.Deployment
 		get(t, mustRender(t, "--set", "kamailio."+value+"=true"), "Deployment", "kamailio", &d)
-		want := []string{"-f", "/cfg/g2.cfg", "-M", "16", "-m", "512", "-l", "udp:192.0.2.1:5060", "-A", "WITH_STRICT_SOURCE", "-A", define}
+		want := []string{"-f", "/cfg/g2.cfg", "-M", "16", "-m", "512", "-l", "udp:192.0.2.1:5060", "-A", "WITH_STRICT_SOURCE", "-A", "WITH_PORT_LATCHING", "-A", define}
 		for _, c := range d.Spec.Template.Spec.Containers {
 			if c.Name == "kamailio" && !slices.Equal(c.Args, want) {
 				t.Errorf("kamailio.%s true: args %q, want %q", value, c.Args, want)
@@ -450,7 +451,7 @@ func TestKamailioHashTableTout(t *testing.T) {
 	} {
 		var d appsv1.Deployment
 		get(t, mustRender(t, c.args...), "Deployment", "kamailio", &d)
-		want := []string{"-f", "/cfg/g2.cfg", "-M", "16", "-m", "512", "-l", "udp:192.0.2.1:5060", "-A", "WITH_STRICT_SOURCE"}
+		want := []string{"-f", "/cfg/g2.cfg", "-M", "16", "-m", "512", "-l", "udp:192.0.2.1:5060", "-A", "WITH_STRICT_SOURCE", "-A", "WITH_PORT_LATCHING"}
 		if c.want != "" {
 			want = append(want, "-A", c.want)
 		}
@@ -606,6 +607,7 @@ func TestKamailioValues(t *testing.T) {
 		{[]string{"--set", "kamailio.callLimitSeconds=1h"}, `kamailio.callLimitSeconds must be a number of seconds from 60 to 14400, not "1h"`},
 		{hashTableValues(t, "1.5"), `kamailio.hashTableTout must be a whole number from 0 to 999999999, not "1.5"`},
 		{[]string{"--set-string", "kamailio.strictSource=false"}, `kamailio.strictSource must be true or false, not the string "false"`},
+		{[]string{"--set-string", "kamailio.portLatching=false"}, `kamailio.portLatching must be true or false, not the string "false"`},
 		{[]string{"--set", "kamailio.rollback=off"}, `kamailio.rollback must be true or false, not the string "off"`},
 		{[]string{"--set", "kamailio.rollback=0"}, `kamailio.rollback must be true or false, not the int64 "0"`},
 	} {

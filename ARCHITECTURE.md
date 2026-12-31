@@ -493,6 +493,11 @@ reset that reads 0 at both ends of a window looks like silence. Linux has audit
 events for these resets, but v1 does not read them, and audit is off on the
 lab's workers, where `resetprobe` got none.
 
+With `WITH_PORT_LATCHING`, which the chart defines by default, g2.cfg sets
+`port-latching` in every rtpengine_offer and rtpengine_answer, with which
+RTPengine keeps a side's relay ports even if its SDP names another address or
+port. Kamailio takes no re-INVITE, and no 2xx to one, that moves the media.
+
 v1 does not fully isolate media between calls that one relay serves within one
 epoch. RTPengine gives a deleted call's ports to a later call, and a sender of
 the earlier call that never got its BYE then sends into the later one. With
