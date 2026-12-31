@@ -105,7 +105,7 @@ g2_relay voip-ns1 relay-1 worker-a
 nodes_watch "$(controller | jq -r '.items[0].spec.containers[0].image')"
 g2_call call 60s &
 call=$!
-wait_for 120 'relay_media voip-ns1 relay-1'
+call_media "$call" 'relay_media voip-ns1 relay-1'
 g2_relay voip-ns2 relay-2 worker-b
 g2_relay voip-ns1 relay-3 "" nowait
 wait_for 60 unschedulable

@@ -576,6 +576,21 @@ g2_call() {
   k get controlterms -o json >"$out/$name-controlterms.json"
 }
 
+# call_media returns once $2 shows the media of the call that g2_call, as PID
+# $1, places. g0run waits up to 15 min for the VMs' clocks first. It returns 1
+# when the call ended without media, or after 1080 s.
+call_media() {
+  local end=$((SECONDS + 1080)) ended=
+  until eval "$2" >/dev/null 2>&1; do
+    if [[ -n $ended ]] || ((SECONDS >= end)); then
+      log "no media of the call: $2"
+      return 1
+    fi
+    kill -0 "$1" 2>/dev/null || ended=1
+    sleep 2
+  done
+}
+
 # g2_pair starts g0run lab-pair with the arguments given over the G2 path
 # into OUT/call, under the lab lock on fd 3, and puts its PID in pair.
 g2_pair() {

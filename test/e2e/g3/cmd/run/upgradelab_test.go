@@ -112,6 +112,7 @@ func upgradeLab(t *testing.T, kubectl, fails string) (r upgradeRun, cmd *exec.Cm
 		filepath.Join(bin, "helm"):                           "#!/bin/sh\necho \"helm $*\" >>" + log + "\n[ \"$1\" = upgrade ] || exit 0\ncase \"$*\" in *'/" + cmp.Or(fails, "none") + " '*) exit 1 ;; esac\necho >>\"$LAB_STATE/helms\"\n",
 		filepath.Join(bin, "ssh"): "#!/bin/bash\necho \"ssh ${@: -1}\" >>" + log + "\ncat >/dev/null\n" +
 			"[[ ${@: -1} != 'sudo bash -s' ]] || echo 'rtpengine --foreground'\n",
+		filepath.Join(bin, "timeout"): "#!/bin/sh\necho \"timeout $*\" >>" + log + "\nexec /usr/bin/timeout \"$@\"\n",
 	})
 	cmd = exec.Command(filepath.Join(root, "test", "e2e", "g3", "upgradelab.sh"), r.out)
 	cmd.Env = append(append(os.Environ(), env...), "UPGRADE_SETTLE=0", "UPGRADE_WAIT=1")
@@ -293,22 +294,33 @@ func TestUpgradeLabDriverNoMedia(t *testing.T) {
 	}
 }
 
-// g0run waits up to 15 min for the VMs' clocks before it places the call.
+// g0run waits up to 15 min for the VMs' clocks before it places the call, and
+// the reader of Kamailio's log, which starts before that, outlasts the step.
 func TestUpgradeLabDriverClockWait(t *testing.T) {
 	t.Parallel()
 	const media = `$(seq $((4 * $(n media))))`
-	r, cmd, _ := upgradeLab(t, strings.Replace(upgradeKubectl, media, `$(m=$(n media); [ "$m" -lt 7 ] || seq $((4 * m)))`, 1), "")
-	// The driver's clock gains 180 s between two looks at relay-1, so the
-	// seventh, the first with media, is 900 s after the call's start.
+	r, cmd, log := upgradeLab(t, strings.Replace(upgradeKubectl, media, `$(m=$(n media); [ "$m" -lt 27 ] || seq $((4 * m)))`, 1), "")
+	// Until the first helm the driver's clock gains 40 s between two looks at
+	// relay-1, so the 27th, the first with media, is 1000 s after the call's start.
 	env := filepath.Join(t.TempDir(), "sleep.sh")
 	labfake.WriteFiles(t, map[string]string{
-		env:                                    "sleep() { command sleep 0.1; SECONDS=$((SECONDS + 90 * $1)); }\n",
-		filepath.Join(r.stage, "bin", "g0run"): "#!/bin/sh\nuntil [ \"$(wc -l <\"$LAB_STATE/media\")\" -ge 7 ]; do sleep 0.1; done\n",
+		env:                                    "sleep() { command sleep 0.02; [[ -e $LAB_STATE/helms ]] || SECONDS=$((SECONDS + 20 * $1)); }\n",
+		filepath.Join(r.stage, "bin", "g0run"): "#!/bin/sh\nuntil [ \"$(wc -l <\"$LAB_STATE/media\")\" -ge 27 ]; do sleep 0.1; done\n",
 	})
 	cmd.Env = append(cmd.Env, "BASH_ENV="+env)
 	b, err := cmd.CombinedOutput()
 	if got := r.file("helm-upgrade-rc.txt"); err != nil || got != "0\n" {
 		t.Errorf("helm-upgrade-rc.txt is %q, want 0; upgradelab.sh: %v\n%s", got, err, b)
+	}
+	calls, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const least = 1080 + 30 + 150 // the waits for the media and for the log, and helm's
+	var limit int
+	_, reader, _ := strings.Cut(string(calls), "timeout --foreground ")
+	if _, err := fmt.Sscan(reader, &limit); err != nil || limit < least {
+		t.Errorf("the reader of Kamailio's log has %d s, %v; want at least %d", limit, err, least)
 	}
 }
 
