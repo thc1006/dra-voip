@@ -375,10 +375,11 @@ func relayed(udps []capture.UDP, kam, b netip.AddrPort, callID string, cs []uint
 }
 
 // due returns what undone and relayed miss of each re-INVITE cs that ua-b,
-// b, refused, and that Kamailio, kam, had to send before the Stop: the offer
-// and the re-INVITE before the refusal, the restore's offer or the rollback
-// within a second of it, and the restore's answer within a second of relay's
-// reply to that. accepted are the re-INVITEs that ua-b accepted.
+// b, refused, and that Kamailio, kam, had to send before the Stop, or the end
+// of a capture without ua-a's BYE: the offer and the re-INVITE before the
+// refusal, the restore's offer or the rollback within a second of it, and the
+// restore's answer within a second of relay's reply to that. accepted are the
+// re-INVITEs that ua-b accepted.
 func (r Run) due(c call, reqs []ngstream.Message, cs, accepted []uint32, kam, b, relay netip.AddrPort, undone undo) []string {
 	early := func(at time.Time) bool { return at.Before(r.Stop.Add(-time.Second)) }
 	var due []string
@@ -510,7 +511,10 @@ func (r Run) reinvited(kase string, length time.Duration, codes []int, codecs []
 		ng = append(ng, fails...)
 		missing = append(missing, lacks...)
 	}
-	if r.Stopped != "" && c.Lost == "" && err == nil {
+	if (r.Stopped != "" || !ok) && c.Lost == "" && err == nil {
+		if r.Stopped == "" {
+			r.Stop = slices.MaxFunc(r.Bridge, func(x, y capture.UDP) int { return x.At.Compare(y.At) }).At
+		}
 		due := r.due(c, reqs, refused, accepted, kam, bSIP, relay, undone)
 		ng = append(ng, due...)
 		missing = slices.DeleteFunc(missing, func(why string) bool { return slices.Contains(due, why) })
@@ -519,7 +523,7 @@ func (r Run) reinvited(kase string, length time.Duration, codes []int, codecs []
 	switch {
 	case c.Lost != "":
 		ngVoids = slices.Concat(ngVoids, missing, []string{c.Lost})
-	// Without the BYE, the capture may have ended before what is missing.
+	// Without the BYE, the capture may have ended before what else is missing.
 	case err != nil || !ok:
 		ngVoids = append(ngVoids, missing...)
 	default:
