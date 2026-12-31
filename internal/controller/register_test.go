@@ -277,6 +277,20 @@ func TestRegister(t *testing.T) {
 	}
 }
 
+// A RelayEpoch that has another epoch since the list registers no set.
+func TestRegisterReplaced(t *testing.T) {
+	epochs := &fakeEpochs{items: []v1alpha1.RelayEpoch{relayEpoch("Registrable")}, listed: []v1alpha1.RelayEpoch{relayEpoch("Registrable")}}
+	epochs.items[0].Spec.Epoch = strings.Repeat("f", 32)
+	sets := &fakeSets{sets: map[string]*v1alpha1.SetAuthority{"set-7": set7(nil)}}
+	kc := fake.NewClientset(workerA(corev1.ConditionTrue), runningPod()).CoreV1()
+	r := &Registrar{Requests: &fakeRequests{}, Owners: ownedBy("worker-a"), Epochs: epochs, Sets: sets, Pods: kc, Nodes: kc,
+		Namespaces: []string{"voip-ns1"}, Log: slog.New(slog.DiscardHandler)}
+	r.sync(t.Context(), 5)
+	if len(sets.writes) != 0 {
+		t.Errorf("set writes %+v, want none", sets.writes)
+	}
+}
+
 // relayB is the relay of worker-b: its RelayEpoch for block, in phase, and
 // its Ready Pod.
 func relayB(phase string, incarnation int64) (v1alpha1.RelayEpoch, *corev1.Pod) {

@@ -128,6 +128,17 @@ func TestCheckLedger(t *testing.T) {
 	}
 }
 
+// A template that cannot be read is not taken for a missing one.
+func TestCheckLedgerTemplateUnread(t *testing.T) {
+	l := ledger(nil)
+	l.Annotations["meta.helm.sh/release-namespace"] = "dra-voip-system"
+	kc, errRead := fake.NewClientset(l), errors.New("etcdserver: request timed out")
+	kc.PrependReactor("get", "resourceclaimtemplates", func(k8stesting.Action) (bool, runtime.Object, error) { return true, nil, errRead })
+	if err := CheckLedger(t.Context(), kc, "voip-ns1"); !errors.Is(err, errRead) {
+		t.Errorf("CheckLedger: %v, want %v", err, errRead)
+	}
+}
+
 // A controller that marks the ledger and creates the template between the two
 // reads is no failure.
 func TestCheckLedgerDuringStart(t *testing.T) {
