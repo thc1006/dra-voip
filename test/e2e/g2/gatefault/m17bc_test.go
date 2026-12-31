@@ -288,6 +288,21 @@ func TestM17BeforeChildNodeLogCut(t *testing.T) {
 	}
 }
 
+// A node log whose first event has no time may start after R's Pod was made.
+func TestM17BeforeChildNodeNoTime(t *testing.T) {
+	dir := kindRun(t, "m17bc")
+	rewrite(t, filepath.Join(dir, "node.log"), `"realtime":1797862385082631870,`, "")
+	obs, err := M17BeforeChild(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"m17bc-refused void", "m17bc-quarantined void"} {
+		if got := kinds(obs); !slices.Contains(got, want) {
+			t.Errorf("observations %q, want %q among them", got, want)
+		}
+	}
+}
+
 // A node log that starts after R's Pod was made, as after a restart of
 // dra-voip-node, voids what the run needs it not to show. What it shows
 // still fails the run.

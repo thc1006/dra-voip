@@ -428,6 +428,9 @@ func startsBefore(record []events.Event, t time.Time) error {
 	if len(record) == 0 {
 		return errors.New("the log has no event")
 	}
+	if record[0].Realtime == 0 {
+		return errors.New("the log's first event has no time")
+	}
 	if at := time.Unix(0, record[0].Realtime); !at.Before(t) {
 		return fmt.Errorf("the log starts at %s, not before R's Pod was made at %s", at.UTC().Format(time.RFC3339Nano), t.UTC().Format(time.RFC3339))
 	}
