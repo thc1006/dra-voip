@@ -159,6 +159,7 @@ func TestCallsMissing(t *testing.T) {
 		{"empty log of the callee", uaB, empty, true},
 		{"log of the callee cut at its end", uaB, cutAt("12:00:09"), false},
 		{"log of the callee cut inside a line's prefix", uaB, cutAt(" .PJSUA destroyed"), false},
+		{"log of the callee cut inside a line's time", uaB, cutAt("0:09.000"), false},
 		{"unreadable log of the callee", uaB, noTime, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

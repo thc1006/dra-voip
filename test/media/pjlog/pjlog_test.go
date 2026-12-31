@@ -147,3 +147,19 @@ func TestParseKeepsLines(t *testing.T) {
 		t.Errorf("got %+v, %v; want the first line and an error", got, err)
 	}
 }
+
+// A last line cut inside its time is no part of the line before it.
+func TestParseCutTime(t *testing.T) {
+	const next = "12:00:02.000 "
+	good := line("12:00:01.234", "pjsua_app.c", ' ', 0, "x")
+	for n := 1; n < len(next); n++ {
+		if got, err := pjlog.Parse(strings.NewReader(good+next[:n]), utc("2026-12-05T12:00:30Z")); err == nil || len(got) != 1 || got[0].Text != "x" {
+			t.Errorf("cut after %q: got %+v, %v; want the first line and an error", next[:n], got, err)
+		}
+	}
+	for _, more := range []string{"12:0\n", "a=1"} {
+		if got, err := pjlog.Parse(strings.NewReader(good+more), utc("2026-12-05T12:00:30Z")); err != nil || len(got) != 1 || got[0].Text != "x\n"+strings.TrimSuffix(more, "\n") {
+			t.Errorf("then %q: got %+v, %v; want it in the first line", more, got, err)
+		}
+	}
+}
