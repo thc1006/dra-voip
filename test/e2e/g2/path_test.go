@@ -506,6 +506,24 @@ func TestJudgmentsEvidence(t *testing.T) {
 	if j.Result != "holds" || !slices.Contains(j.Evidence, "g2-node-events") || slices.Contains(j.Evidence, "g2-node-worker-a-events") {
 		t.Errorf("relay on worker-a: %s on %v; want holds on g2-node-events", j.Result, j.Evidence)
 	}
+	// A cut log of either worker voids it, also one whose events are filed.
+	for _, tc := range []struct {
+		worker string
+		judge  func(dir, call string, from, to time.Time) ([]runjson.Judgment, []runjson.File, error)
+	}{{"worker-b", Judgments}, {"worker-a", StoppedJudgments}} {
+		dir := write("worker-a")
+		if err := put("summary/node-"+tc.worker+".log.cut", "")(dir); err != nil {
+			t.Fatal(err)
+		}
+		js, _, err := tc.judge(dir, filepath.Join(dir, "call"), time.Time{}, time.Time{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := "observation-requirement/path-evidence: summary/node-" + tc.worker + ".log was not read to its end"
+		if j := js[len(js)-1]; j.ID != "path-evidence" || j.Result != "void" || len(j.Reasons) != 1 || string(j.Reasons[0]) != want {
+			t.Errorf("%s's log cut: %s %s %q; want path-evidence void, %q", tc.worker, j.ID, j.Result, j.Reasons, want)
+		}
+	}
 }
 
 // stopped is passing as M20's stop-relay leaves it: the relay ended
