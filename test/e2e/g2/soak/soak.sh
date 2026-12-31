@@ -376,17 +376,19 @@ one_round() {
     '{round: $r, fault: $f, when: $w, start: $s, struck: $t, end: $e}' >>"$out/rounds.jsonl"
 }
 
-# node_stream NODE keeps the log of each dra-voip-node container on NODE, as
-# a deleted Pod's log is gone.
-node_stream() {
-  local pod logs='' k=0
+# stream NAME NS APP FIELD FLAG... follows the log of APP's newest Pod in NS
+# that FIELD selects, in OUT_DIR/NAME.1.log and, once it ends, NAME.2.log and
+# on: a deleted Pod's log is gone, and so is one from two restarts ago.
+stream() {
+  local file=$1 ns=$2 app=$3 field=$4 pod logs='' k=0
+  shift 4
   trap '[[ -z $logs ]] || kill "$logs"; exit' TERM
   while :; do
-    pod=$("${kubectl[@]}" get pods -n dra-voip-system -l app.kubernetes.io/name=dra-voip-node --field-selector "spec.nodeName=$1" \
+    pod=$("${kubectl[@]}" get pods -n "$ns" -l "app.kubernetes.io/name=$app" --field-selector "$field" \
       --sort-by=.metadata.creationTimestamp -o name 2>/dev/null | tail -n 1) || true
     k=$((k + 1))
     if [[ -n $pod ]]; then
-      "${kubectl[@]}" logs -f -n dra-voip-system "$pod" --all-containers >"$out/node-logs/$1.$k.log" 2>/dev/null &
+      "${kubectl[@]}" logs -f -n "$ns" "$pod" "$@" >"$out/$file.$k.log" 2>/dev/null &
       logs=$!
       wait "$logs" || true
       logs=
@@ -417,16 +419,18 @@ g2_up 6
   go build -o "$bin/m04" ./test/e2e/g2/m04/cmd/m04 && go build -o "$bin/soak" ./test/e2e/g2/soak/cmd/soak &&
   go build -o "$bin/dra-voip-plan" ./cmd/dra-voip-plan)
 "$runtime" cp "$bin/ngquery" "$name-control-plane:/usr/local/bin/ngquery"
-mkdir -p "$out"/{calls,relays,node-logs,additions}
+mkdir -p "$out"/{calls,relays,node-logs,kamailio-logs,additions}
 : >"$out/stuck.txt"
 "${kubectl[@]}" get relayepochs --watch --output-watch-events -o json >"$out/epochs-watch.json" &
 watcher=("$!")
 "${kubectl[@]}" get resourceclaims -A --watch --output-watch-events -o json >"$out/claims-watch.json" &
 watcher+=("$!")
 for w in "$worker" "$worker2"; do
-  node_stream "$w" &
+  stream "node-logs/$w" dra-voip-system dra-voip-node "spec.nodeName=$w" --all-containers &
   watcher+=("$!")
 done
+stream kamailio-logs/kamailio kamailio kamailio status.phase=Running -c kamailio --timestamps &
+watcher+=("$!")
 for r in "${relays[@]}"; do
   read -r n p <<<"$r"
   take "$n" "$p"
