@@ -50,6 +50,7 @@ func beats(skip, until int) string {
 // In crosstalkRun each UA sends from 11 s to 13 s, and after a hold from
 // 33 s to 39 s.
 func TestAudio(t *testing.T) {
+	t.Parallel()
 	presence := func(dir string) (g1.Observation, error) { return AudioPresence(dir, "main") }
 	callC := func(dir string) (g1.Observation, error) { return CallAudio(dir, "main", "c") }
 	run := func(udps []capture.UDP, skip, until int) string {
@@ -124,6 +125,7 @@ func TestAudio(t *testing.T) {
 // Call c lasts from 11 s to 41 s without a hold, and the driver stalls
 // from 15 s to 22 s.
 func TestAudioStall(t *testing.T) {
+	t.Parallel()
 	line := func(i int, sec float64) string {
 		return fmt.Sprintf("%s\t10.77.0.22:4100\t10.77.0.11:20002\t7\t%d\t%d\t0\tfalse\t%s\n", at(sec).Format(time.RFC3339Nano), i, 160*i, sum(i))
 	}

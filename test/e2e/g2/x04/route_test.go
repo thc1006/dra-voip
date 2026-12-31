@@ -93,6 +93,7 @@ func ngRequestKeys(call, cmd, gate, claim, epoch string) capture.UDP {
 }
 
 func TestRouteKamailio(t *testing.T) {
+	t.Parallel()
 	all := []string{"a", "b", "c"}
 	ab := []capture.UDP{ngRequest("a", "offer", "a"), ngRequest("b", "offer", "b")}
 	for _, tc := range []struct {
@@ -127,6 +128,7 @@ func TestRouteKamailio(t *testing.T) {
 // Kamailio's requests are judged by may lack a request. An empty file
 // content removes the file.
 func TestRouteCapture(t *testing.T) {
+	t.Parallel()
 	stop := func(exit, drops int, known, signaled bool) string {
 		return fmt.Sprintf(`{"Stop": {"ExitCode": %d, "KernelDrops": %d, "DropsKnown": %t, "Signaled": %t}}`, exit, drops, known, signaled)
 	}
@@ -207,6 +209,7 @@ func own(call string) []journal.Record {
 }
 
 func TestRoute(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, want string
 		calls      []string // the calls placed
@@ -229,6 +232,7 @@ func TestRoute(t *testing.T) {
 }
 
 func TestRouteGuard(t *testing.T) {
+	t.Parallel()
 	// Rows 2, 5, 6, 7 and 19 start at 01:00:10, 20, 30, 40 and 50, and
 	// done is at 01:01:00. beats(s, last) has a beat a second up to second
 	// last, but none for 8 s after second s.

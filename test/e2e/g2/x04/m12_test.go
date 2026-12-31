@@ -198,6 +198,7 @@ func TestJudgeM12BadFiles(t *testing.T) {
 // TestJudgeM12NoCall has a driver that stopped before it wrote call c's
 // Call-ID. Another call that C's gate took is a violation then too.
 func TestJudgeM12NoCall(t *testing.T) {
+	t.Parallel()
 	kinds := []string{"x04-topology", "x04-order", "m12-journal-clean", "m12-replay-sent", "m12-refused", "m12-backend-clean", "m12-c-unaffected", "m12-c-audio", "m12-c-gaps"}
 	epoch := func(e string) string {
 		return fmt.Sprintf(`{"type": "ADDED", "object": {"spec": {"claimUID": "c", "epoch": %q}}}`+"\n", e)
@@ -301,6 +302,7 @@ func TestJudgeM12Missed(t *testing.T) {
 }
 
 func TestJudgeM12Replay(t *testing.T) {
+	t.Parallel()
 	refused := refusal(claimA, epochA)
 	all := replies(refused, "offer", "answer", "delete")
 	for _, tc := range []struct {
@@ -379,6 +381,7 @@ func sendReplay(t *testing.T, dir string, sec float64, skip int, gate string) {
 // TestJudgeM12Gate has each request refused as A's block's gate would, but
 // not shown to have gone there.
 func TestJudgeM12Gate(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, gate, lack, want string
 		sec                    float64
@@ -449,6 +452,7 @@ func TestJudgeM12Journal(t *testing.T) {
 
 // A topology or an order that is not X04's leaves what another row shows.
 func TestVerdictBesideTopology(t *testing.T) {
+	t.Parallel()
 	early := record(ev{"p1", 10, "block-state", map[string]string{"block": "b-1", "to": "Cleaning"}},
 		ev{"p1", 40, "prepare-result", map[string]string{"claim": "c", "cdiID": "dra.voip/endpoint=c"}},
 		ev{"p1", 50, "block-state", map[string]string{"block": "b-1", "to": "Available"}},

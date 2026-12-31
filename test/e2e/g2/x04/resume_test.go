@@ -67,6 +67,7 @@ func sipAt(sec float64, src, dst, start, cseq, to, body string) capture.UDP {
 }
 
 func TestResumeAudio(t *testing.T) {
+	t.Parallel()
 	setUp, hold, resume := invite(10.5, 1, "sendrecv", 4000), invite(13, 2, "inactive", 4000), invite(33, 3, "sendrecv", 4000)
 	bye := func(sec float64) capture.UDP {
 		return sipAt(sec, "10.77.0.21:5060", "10.77.0.10:5060", "BYE sip:ua-b@10.77.0.22 SIP/2.0", "4 BYE", ";tag=t", "")

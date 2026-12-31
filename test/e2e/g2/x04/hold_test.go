@@ -31,6 +31,7 @@ import (
 
 // TestHold has row 7 at 12.5 s, row 8 at 15 s and row 9 at 32 s.
 func TestHold(t *testing.T) {
+	t.Parallel()
 	ng := func(sec float64, call, cmd, gate string) capture.UDP {
 		u := ngRequest(call, cmd, gate)
 		u.At = at(sec)

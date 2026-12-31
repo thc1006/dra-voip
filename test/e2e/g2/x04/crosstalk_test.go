@@ -83,6 +83,7 @@ func threeCalls() []capture.UDP {
 }
 
 func TestCrosstalkMedia(t *testing.T) {
+	t.Parallel()
 	a, b := slices.Concat(media("a", 11, 13), media("a", 33, 60)), media("b", 20, 200)
 	rtcp := udp(110, "10.77.0.11:20005", "10.77.0.23:4001")
 	late := map[string]string{filepath.Join("capture", "bridge.json"): tapRecord(at(11), at(400), cleanStop)}

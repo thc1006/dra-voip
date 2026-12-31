@@ -59,6 +59,7 @@ func backendConn(from, to uint16, msgs ...string) []capture.TCP {
 }
 
 func TestJudgeM12Backend(t *testing.T) {
+	t.Parallel()
 	a := backendConn(40000, 26400, ngOf("ping", "ping", ""), ngOf(epochA+"-1", "offer", "call-a"), ngOf(epochA+"-2", "delete", "call-a"))
 	offer, del := ngOf(epochC+"-1", "offer", "call-c"), ngOf(epochC+"-9", "delete", "call-c")
 	c := func(msgs ...string) []capture.TCP {
