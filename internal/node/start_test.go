@@ -757,6 +757,22 @@ func TestCommitInit(t *testing.T) {
 	}
 }
 
+// An offer of a block in Cooling since an earlier boot is not completed.
+func TestCompleteOfferOfEarlierBoot(t *testing.T) {
+	tn := newTestNode(t)
+	tn.cooling(t, 0)
+	in := reconcile.Intent{TxnID: ids.TxnID{7}, Kind: reconcile.CoolingToAvailable, TargetGen: tn.localGen(t), State: reconcile.Confirmed,
+		Body: reconcile.Body{Block: testBlock, ToState: "Available"}}
+	if err := tn.Ledger.Update(func(tx reconcile.Tx) error { return tx.WriteIntent(in) }); err != nil {
+		t.Fatal(err)
+	}
+	tn.reboot(t)
+	err := tn.complete(t.Context(), in)
+	if re, ok := errors.AsType[*RowError](err); !ok || re.Row != 5 || tn.block(t).State != "Cooling" {
+		t.Errorf("complete: %v, block %s; want row 5 refused, Cooling", err, tn.block(t).State)
+	}
+}
+
 // A crash between an initialization's intent and its CAS leaves the
 // intent open, unsent or sent without effect. Later rounds, also of a new
 // boot, settle it and initialize the record.
