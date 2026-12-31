@@ -1,6 +1,7 @@
 # Only voip-controller changes the term of a ControlTerm, by 1 at a time,
 # when it becomes leader (design 7.5), and only an administrator writes the
-# recovery request. The status is the executor's.
+# recovery request. The status is the executor's. A term that was raised
+# stays: the chart would render the next ControlTerm with term 0.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -11,17 +12,19 @@ spec:
     resourceRules:
       - apiGroups: [dra.voip]
         apiVersions: ["*"]
-        operations: [UPDATE]
+        operations: [UPDATE, DELETE]
         resources: [controlterms, controlterms/status]
   validations:
+    - expression: request.operation != 'DELETE' || oldObject.spec.term == 0
+      message: a ControlTerm whose term was raised cannot be deleted
     - expression: >-
-        object.spec.term == oldObject.spec.term ||
+        request.operation == 'DELETE' || object.spec.term == oldObject.spec.term ||
         (object.spec.term == oldObject.spec.term + 1 && {{ include "dra-voip.isCtl" . }})
       message: only voip-controller changes spec.term, and only by adding 1
     - expression: >-
-        object.spec.?recovery == oldObject.spec.?recovery || {{ include "dra-voip.isAdmin" . }}
+        request.operation == 'DELETE' || object.spec.?recovery == oldObject.spec.?recovery || {{ include "dra-voip.isAdmin" . }}
       message: only an administrator writes spec.recovery
-    - expression: object.?status == oldObject.?status || {{ include "dra-voip.isExecutor" . }}
+    - expression: request.operation == 'DELETE' || object.?status == oldObject.?status || {{ include "dra-voip.isExecutor" . }}
       message: only the Kamailio executor writes the status of a ControlTerm
 ---
 apiVersion: admissionregistration.k8s.io/v1
