@@ -1233,9 +1233,9 @@ func TestDrainTwoEndCalls(t *testing.T) {
 // A request that asked to end the relay's calls says what the executor
 // last reported for it, also when only that changed, when the relay ended
 // before the request read the report, and whatever the set's spec; it
-// says nothing for an end of calls of another epoch or none reported,
-// NotReported once it asks for more than the report covers, and Superseded
-// when a later one takes the place of its own.
+// says NotReported for an end of calls of another epoch or none reported,
+// and once it asks for more than the report covers, and Superseded when a
+// later one takes the place of its own.
 func TestDrainCallsEnded(t *testing.T) {
 	inProgress := v1alpha1.EndCallsStatus{EndCalls: 1, Result: "InProgress", Established: 2}
 	done := v1alpha1.EndCallsStatus{EndCalls: 1, Result: "Done", Ended: 2}
@@ -1257,8 +1257,17 @@ func TestDrainCallsEnded(t *testing.T) {
 		{name: "timed out", reports: []v1alpha1.EndCallsStatus{{EndCalls: 1, Result: "Incomplete", Reason: "TimedOut", Ended: 1, Established: 1, Early: 2,
 			CallerNotTold: 4}}, want: "CallsEnded=False TimedOut", message: "end of calls 1: 1 calls of RelayEpoch re-1 ended, 3 up, 4 callers not told",
 			events: []string{"CallsEnded: RelayEpoch re-1: the administrator's end of calls is TimedOut, 1 calls ended"}},
-		{name: "none reported", reports: []v1alpha1.EndCallsStatus{{EndCalls: 0, Result: "Done"}}},
-		{name: "another epoch", reports: []v1alpha1.EndCallsStatus{{EndCalls: 1, Epoch: strings.Repeat("2", 32), Result: "Done"}}},
+		{name: "none reported", reports: []v1alpha1.EndCallsStatus{{}}, want: "CallsEnded=Unknown NotReported"},
+		{name: "another epoch", reports: []v1alpha1.EndCallsStatus{{EndCalls: 1, Epoch: strings.Repeat("2", 32), Result: "Done"}},
+			want: "CallsEnded=Unknown NotReported"},
+		{name: "ended before the first report, then done", phase: "Ended", reports: []v1alpha1.EndCallsStatus{{}, done},
+			want: "CallsEnded=True Done", events: doneEvent},
+		{name: "ended before the set was written", phase: "Ended", spec: func(s *v1alpha1.SetAuthoritySpec) { s.EndCalls = 0 },
+			reports: []v1alpha1.EndCallsStatus{{}}, want: "CallsEnded=False NotReported", message: "RelayEpoch re-1 ended without a report of end of calls 1"},
+		{name: "ended, the set at its next epoch", phase: "Ended", spec: func(s *v1alpha1.SetAuthoritySpec) { s.Epoch = strings.Repeat("2", 32) },
+			reports: []v1alpha1.EndCallsStatus{{}}, want: "CallsEnded=False NotReported"},
+		{name: "ended, the set of another claim", phase: "Ended", spec: func(s *v1alpha1.SetAuthoritySpec) { s.ClaimUID = "claim-uid-2" },
+			reports: []v1alpha1.EndCallsStatus{{}}, want: "CallsEnded=False NotReported"},
 		{name: "asked for more", reports: []v1alpha1.EndCallsStatus{done}, raise: true, want: "CallsEnded=Unknown NotReported", events: doneEvent},
 		{name: "ended first", phase: "Ended", reports: []v1alpha1.EndCallsStatus{done}, want: "CallsEnded=True Done", events: doneEvent},
 		{name: "quarantined first", phase: "Quarantined", reports: []v1alpha1.EndCallsStatus{done}, want: "CallsEnded=True Done", events: doneEvent},

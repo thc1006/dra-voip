@@ -464,18 +464,20 @@ func (d *Drainer) endedReport(ctx context.Context, rd *v1alpha1.RelayDrain, re *
 	if err != nil {
 		return false, err
 	}
-	return d.callsEnded(ctx, rd, re, sa.Status.EndCalls, set), nil
+	return d.callsEnded(ctx, rd, re, sa, set), nil
 }
 
-// callsEnded records with set what the executor reported, in st, of the
-// end of calls rd asks of re, and records an Event once it finished. It
-// reports whether the condition changed.
-func (d *Drainer) callsEnded(ctx context.Context, rd *v1alpha1.RelayDrain, re *v1alpha1.RelayEpoch, st v1alpha1.EndCallsStatus, set conditionFunc) bool {
+// callsEnded records with set what the executor reported in sa, the set of
+// re, of the end of calls rd asks of re, and records an Event once it
+// finished. It reports whether the condition changed.
+func (d *Drainer) callsEnded(ctx context.Context, rd *v1alpha1.RelayDrain, re *v1alpha1.RelayEpoch, sa *v1alpha1.SetAuthority, set conditionFunc) bool {
 	want := cmp.Or(askOf(rd, re).EndCalls, rd.Spec.EndCalls)
 	prev := meta.FindStatusCondition(rd.Status.Conditions, condCallsEnded)
+	s, st := sa.Spec, sa.Status.EndCalls
+	if st.Epoch != re.Spec.Epoch {
+		st = v1alpha1.EndCallsStatus{}
+	}
 	switch {
-	case st.Epoch != re.Spec.Epoch || st.EndCalls == 0:
-		return false
 	// The executor reports this one no more. A result that rd has of it
 	// stays.
 	case st.EndCalls > want:
@@ -484,6 +486,9 @@ func (d *Drainer) callsEnded(ctx context.Context, rd *v1alpha1.RelayDrain, re *v
 		}
 		return set(condCallsEnded, metav1.ConditionFalse, "Superseded",
 			"RelayEpoch %s: another request's later end of calls came before the result of end of calls %d", re.Name, want)
+	// No report can come: the set never got this one, or has another relay now.
+	case st.EndCalls < want && over(re) && (s.ClaimUID != re.Spec.ClaimUID || s.Epoch != re.Spec.Epoch || s.EndCalls < want):
+		return set(condCallsEnded, metav1.ConditionFalse, "NotReported", "RelayEpoch %s ended without a report of end of calls %d", re.Name, want)
 	case st.EndCalls < want:
 		return set(condCallsEnded, metav1.ConditionUnknown, "NotReported", "RelayEpoch %s: no report yet of end of calls %d, the last was %d",
 			re.Name, want, st.EndCalls)
@@ -914,7 +919,7 @@ func (d *Drainer) escalate(ctx context.Context, term int64, rd *v1alpha1.RelayDr
 	if err != nil {
 		return false, err
 	}
-	changed := d.callsEnded(ctx, rd, re, sa.Status.EndCalls, set)
+	changed := d.callsEnded(ctx, rd, re, sa, set)
 	s := &sa.Spec
 	// The executor ends calls only for a registered set that is no candidate.
 	if s.ClaimUID != re.Spec.ClaimUID || s.Epoch != re.Spec.Epoch || s.Candidate {

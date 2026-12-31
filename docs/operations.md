@@ -852,7 +852,10 @@ For a node, both are for the relays there when they run. A relay that has no Rel
 counts as one that starts later. Such a relay is only drained: run `end-calls` again to end its
 calls, or `drain` and `force-stop` with `-relay` to stop it.
 The condition `CallsEnded` says how the end of calls went. For a node it sums up the relays,
-and `status.relays` of the request has the report of each.
+and `status.relays` of the request has the report of each. For one relay it is `Unknown` with
+the reason `NotReported` until the executor reports, also after the relay ended. It is `False`
+with that reason once no report can come: the relay ended before the executor was asked, or
+its set has another relay now.
 `end-calls` does nothing for a relay whose node does not own its block, and a request for
 such a relay gets no `CallsEnded` condition.
 If Kamailio restarted after the relay was registered, `end-calls` is `Done` only once the
