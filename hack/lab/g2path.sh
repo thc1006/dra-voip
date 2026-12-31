@@ -52,7 +52,7 @@
 # for M20 has the relay of each try of ua-a's call. Once it holds the lock
 # the lab is marked to revert, as it will hold the chart; at its end QUIET
 # goes if this run set it. DEMO_SEED must be a positive integer.
-# G0RUN_VARIANT must not name M04, M10, M11, M16, M17 or NG05, which have
+# G0RUN_VARIANT must not name M04, M10, M11, M16, M17, NG05 or NG11, which have
 # drivers and judges of their own, and is one line with -case, -variant and
 # -purpose once at most. When the relay does not end within 180 s, or its
 # block is not free or in quarantine 180 s later, the run goes on, and path
@@ -96,7 +96,7 @@ for flag in case variant purpose; do
   }
 done
 # path judge does not check what these cases add to the path case.
-[[ ! $variant =~ " -case "(M04|M10|M11|M16|M17|NG05)[[:space:]] ]] || {
+[[ ! $variant =~ " -case "(M04|M10|M11|M16|M17|NG05|NG11)[[:space:]] ]] || {
   echo "g2path.sh: ${BASH_REMATCH[1]} has another driver" >&2
   exit 2
 }

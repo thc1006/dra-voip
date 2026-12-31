@@ -63,8 +63,8 @@ done
 DEMO_SEED=0 g2path "$T/stage" "$T/run"
 if ((rc != 2)) || [[ -e $T/run ]]; then fail "seed 0: exit $rc, $(cat "$T/out")"; fi
 # The cases that have other drivers, as g0run's flags may name them.
-for v in "-case M04 -variant main" "-variant main -case  M04" "--case M10" -case=M11 --case=M16 "-case M17" "-case NG05"; do
-  [[ $v =~ M[01][0-9]|NG05 ]]
+for v in "-case M04 -variant main" "-variant main -case  M04" "--case M10" -case=M11 --case=M16 "-case M17" "-case NG05" "-case NG11 -variant tombstone"; do
+  [[ $v =~ M[01][0-9]|NG[01][0-9] ]]
   G0RUN_VARIANT="$v -purpose formal" g2path "$T/stage" "$T/run"
   if ((rc != 2)) || ! grep -qx "g2path.sh: ${BASH_REMATCH[0]} has another driver" "$T/out" || [[ -e $T/run ]]; then
     fail "$v: exit $rc, $(cat "$T/out")"
