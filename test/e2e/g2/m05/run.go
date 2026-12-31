@@ -173,6 +173,7 @@ func Judge(dir string, b oracle.Batch) ([]g1.Observation, error) {
 	for _, name := range []string{"c1", "c2", "c3", "c4", "c5"} {
 		waited = append(waited, owed(cs[name], l, gates["R"])...)
 	}
+	// The driver takes node-events.jsonl from node.log, so a cut there is one here.
 	nodeLog, lerr := os.ReadFile(path("node.log"))
 	ended, nerr := g2.DrainedIn(nodeLog, cmp.Or(nerr, lerr), re, record, bqs)
 	void := errors.Join(unread, qerr, g2.Ended(re, watch))

@@ -33,7 +33,8 @@ import (
 
 // notServed matches the lines of a relay's log in which its gate refused an
 // NG request, or did not send one in time, and refusedDelete those for a
-// delete or a branch delete.
+// delete or a branch delete. A line that does not name the command, as for a
+// full journal, does not match.
 var notServed, refusedDelete = regexp.MustCompile(`(?m)^.* msg="NG request (refused|not sent: .*)".*$`),
 	regexp.MustCompile(` err="(branch )?delete `)
 
