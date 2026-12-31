@@ -594,7 +594,7 @@ func (r Run) reinvited(kase string, length time.Duration, codes []int, codecs []
 			sip = append(sip, why)
 		}
 	}
-	sip = slices.Concat(sip, r.byeKept(c), recorded.cancelsKept(c, cs))
+	sip = slices.Concat(sip, recorded.byeKept(c), recorded.cancelsKept(c, cs))
 	block, blockVoids := r.kept(c)
 	return []g1.Observation{
 		g1.NewObservation(kase+"-sip", sip, sipVoids),

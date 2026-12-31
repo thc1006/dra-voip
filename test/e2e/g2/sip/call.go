@@ -421,8 +421,9 @@ func BridgeLost(st capture.Stats, stderr string) string {
 	return ""
 }
 
-// byeKept returns that Kamailio did not send ua-a's BYE on to ua-b, if a
-// whole bridge capture shows it.
+// byeKept returns that Kamailio did not send ua-a's BYE on to ua-b, which had
+// sent none, if a whole bridge capture shows it. r is as recorded: the BYE of
+// a ua-a that was stopped counts too.
 func (r Run) byeKept(c call) []string {
 	a, _ := r.Topology.UA(r.A.Name)
 	b, _ := r.Topology.UA(r.B.Name)
@@ -430,7 +431,9 @@ func (r Run) byeKept(c call) []string {
 	kam := netip.AddrPortFrom(r.Topology.Kamailio.IP, r.Topology.SIPPort)
 	isBYE := func(m sipmsg.Message) bool { return m.IsRequest && m.Method == "BYE" }
 	bye, ok := firstSIP(r.Bridge, aSIP, kam, c.ID, isBYE)
-	if _, sent := firstSIP(r.Bridge, kam, bSIP, c.ID, isBYE); !ok || sent || c.Lost != "" || !r.wentOn(bye.At) {
+	_, sent := firstSIP(r.Bridge, kam, bSIP, c.ID, isBYE)
+	own, ended := firstSIP(r.Bridge, bSIP, kam, c.ID, isBYE)
+	if !ok || sent || ended && own.At.Before(bye.At) || c.Lost != "" || !r.wentOn(bye.At) {
 		return nil
 	}
 	return []string{"Kamailio got ua-a's BYE and sent ua-b none"}
