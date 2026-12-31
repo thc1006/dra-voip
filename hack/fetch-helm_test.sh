@@ -29,6 +29,7 @@ trap 'rm -rf "$tmp"' EXIT
 source "$hack/lib/selftest.sh"
 rc=0 err='' out=''
 dir=$tmp/helm
+unset DRAVOIP_HELM
 
 # A fake release per version, with a README that must not be extracted.
 sum() { sha256sum "$1" | cut -d' ' -f1; }
@@ -117,6 +118,23 @@ echo changed >"$dir/v3.22.2/helm"
 run
 check "changed binary is fetched again, alone" fetches 2
 check "changed binary is replaced" test "$(<"$dir/v3.22.2/helm")" == "helm v3.22.2"
+
+# A host's own copy, of which one binary matches.
+mkdir -p "$tmp/host/v4.3.3" "$tmp/host/v3.22.2"
+cp "$tmp/fake/v4.3.3/linux-amd64/helm" "$tmp/host/v4.3.3/"
+echo changed >"$tmp/host/v3.22.2/helm"
+fresh
+run DRAVOIP_HELM="$tmp/host"
+check "a host's copy that matches is not fetched" test "$rc" -eq 0 -a "$(head -n 1 "$tmp/fetch.log")" == https://get.helm.sh/helm-v3.22.2-linux-amd64.tar.gz
+check "a host's copy that does not match is fetched" fetches 2
+check "DIR gets the pinned binaries" test "$(cat "$dir/v4.3.3/helm" "$dir/v3.22.2/helm")" == "helm v4.3.3
+helm v3.22.2"
+check "DIR gets executables" test -x "$dir/v4.3.3/helm" -a -x "$dir/v3.22.2/helm"
+check "DIR gets nothing else" files "./v3.22.2 ./v3.22.2/helm ./v4.3.3 ./v4.3.3/helm "
+check "the host's copy stays as it was" test "$(<"$tmp/host/v3.22.2/helm")" == changed
+fresh
+run DRAVOIP_HELM="$tmp/none"
+check "a host without a copy fetches both" fetches 4
 
 # NAME, the version it breaks, then the override that breaks one sum.
 for c in "helm-v4.3.3-linux-amd64.tar.gz v4.3.3 FAKE_TGZ4=$tgz3" \
