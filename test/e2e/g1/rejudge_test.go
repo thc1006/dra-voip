@@ -21,6 +21,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -108,6 +109,48 @@ func TestRejudgeFail(t *testing.T) {
 		line, _, _ := strings.Cut(out.String(), "\n")
 		if err != nil || same || !strings.Contains(line, "now fail") || !strings.Contains(line, "worker/a9") || !strings.Contains(line, "differ in Claims") {
 			t.Errorf("%s: got %v, %v and %q, want fail for a9 and the field", name, same, err, line)
+		}
+	}
+}
+
+// TestRejudgeD07 judges corrupt and removed-same-boot from their saved
+// input alone.
+func TestRejudgeD07(t *testing.T) {
+	recovery, transfer, a, o := recovered(), exited(), archived(), released()
+	freed, unseen := transfer, o
+	freed.Record = append(freed.Record, blockState(2, blockA, "Available"))
+	unseen.Gone, unseen.Unseen = false, "connection refused"
+	for _, tc := range []struct {
+		name string
+		in   Recovered
+		want []runjson.JudgmentResult
+	}{
+		{"corrupt", Recovered{recovery, transfer, &a, &o}, []runjson.JudgmentResult{"holds", "holds", "holds", "holds", "holds"}},
+		{"corrupt, a block Available, relay-1 not read", Recovered{recovery, freed, &a, &unseen}, []runjson.JudgmentResult{"holds", "holds", "holds", "void", "fail"}},
+		{"removed", Recovered{Recovery: recovery, Exit: transfer}, []runjson.JudgmentResult{"holds", "holds", "holds"}},
+	} {
+		dir, r := t.TempDir(), VariantRun{Observations: tc.in.Judge()}
+		b, err := EncodeJudged(tc.in)
+		if err := errors.Join(err, r.Save(dir, "judged-d07", "timeline", "judged/d07.json", b)); err != nil {
+			t.Fatal(err)
+		}
+		var got []runjson.JudgmentResult
+		for _, o := range r.Observations {
+			got = append(got, o.Result)
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s: judged %v, want %v", tc.name, got, tc.want)
+		}
+		r.Judge()
+		if b, err = json.Marshal(r); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "run.json"), b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		var out strings.Builder
+		if same, err := Rejudge(&out, dir); err != nil || !same {
+			t.Errorf("%s: got %v, %v and %q, want the same", tc.name, same, err, out.String())
 		}
 	}
 }

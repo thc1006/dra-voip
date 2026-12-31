@@ -205,6 +205,27 @@ func (r Recovery) released() []string {
 	return freed(r.Blocks, r.Slices, r.Record)
 }
 
+// Recovered is what D07 measured in a variant that changed state.db, with
+// Archived and Old only in corrupt.
+type Recovered struct {
+	Recovery Recovery
+	Exit     Exit
+	Archived *Archived
+	Old      *OldClaim
+}
+
+// Judge returns the observations of r's variant.
+func (r Recovered) Judge() []Observation {
+	obs := JudgeRecovery(r.Recovery, r.Exit)
+	if r.Archived != nil {
+		obs = append(obs, RecoveryEvidence(*r.Archived))
+	}
+	if r.Old != nil {
+		obs = append(obs, UnprepareAfterCorrupt(*r.Old))
+	}
+	return append(obs, TransferExit(r.Exit))
+}
+
 // JudgeRecovery judges r by Away and FailClosed; x is the exit that
 // followed, which TransferExit judges. Away's observation is d07-setup,
 // not d07-precondition, when a block was released, or had no taint before
@@ -312,7 +333,7 @@ func FailClosed(r Recovery) Observation {
 type Exit struct {
 	Node, Setup    string
 	Recreated      bool
-	Unseen, Unread error
+	Unseen, Unread string
 	Errors         []string
 	Restarted      bool
 	Old, Inits     []string
@@ -355,8 +376,8 @@ func TransferExit(x Exit) Observation {
 	if len(x.Old) == 0 || !x.Whole || len(x.Record) == 0 {
 		c.voidf("observation-requirement", "%d old blocks, slice watch whole %t, %d events", len(x.Old), x.Whole, len(x.Record))
 	}
-	if x.Unseen != nil {
-		c.voidf("observation-requirement", "a read of relay-1 after its delete failed: %v", x.Unseen)
+	if x.Unseen != "" {
+		c.voidf("observation-requirement", "a read of relay-1 after its delete failed: %s", x.Unseen)
 	}
 	if x.Recreated {
 		c.fail("voip-controller made relay-1 again after its delete")
@@ -373,8 +394,8 @@ func TransferExit(x Exit) Observation {
 		}
 	}
 	switch got := device(x.Relay.Claim); {
-	case x.Unread != nil:
-		c.voidf("observation-requirement", "the new relay was not read: %v", x.Unread)
+	case x.Unread != "":
+		c.voidf("observation-requirement", "the new relay was not read: %s", x.Unread)
 	case ready(x.Relay.Pod) && x.Relay.Claim.UID == "":
 		c.voidf("observation-requirement", "the new relay is Ready and its claim was not read")
 	case !ready(x.Relay.Pod) || got != x.Node+"/"+x.New:
@@ -449,7 +470,7 @@ func RecoveryEvidence(a Archived) Observation {
 type OldClaim struct {
 	UID        string
 	Gone       bool
-	Unseen     error
+	Unseen     string
 	Journal    string
 	Start, End time.Time
 	Record     []events.Event
@@ -465,8 +486,8 @@ func UnprepareAfterCorrupt(o OldClaim) Observation {
 		return c.done()
 	}
 	switch {
-	case o.Unseen != nil:
-		c.voidf("observation-requirement", "relay-1's Pod was not seen gone: %v", o.Unseen)
+	case o.Unseen != "":
+		c.voidf("observation-requirement", "relay-1's Pod was not seen gone: %s", o.Unseen)
 	case !o.Gone:
 		c.fail("relay-1's Pod was still there 120 s after its delete")
 	}

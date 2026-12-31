@@ -389,19 +389,20 @@ func TestInitialized(t *testing.T) {
 	}
 }
 
-func TestTransferExit(t *testing.T) {
+func exited() Exit {
 	const blockB = "ep-6c1b2e3f4a5d6e7f8091a2b3"
-	exited := func() Exit {
-		x := Exit{Node: worker1, Whole: true, Old: []string{blockA}, Inits: []string{blockA}, New: blockB,
-			Slices: []resourceapi.ResourceSlice{tainted("20", "Quarantined")},
-			Record: []events.Event{blockState(1, blockA, "Quarantined")}}
-		x.Relay.Pod.Status.Phase = corev1.PodRunning
-		x.Relay.Pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
-		x.Relay.Claim.UID = "c2f0a6d1-5b7e-4c3a-9d8e-1f2a3b4c5d6e"
-		x.Relay.Claim.Status.Allocation = &resourceapi.AllocationResult{Devices: resourceapi.DeviceAllocationResult{
-			Results: []resourceapi.DeviceRequestAllocationResult{{Pool: worker1, Device: blockB}}}}
-		return x
-	}
+	x := Exit{Node: worker1, Whole: true, Old: []string{blockA}, Inits: []string{blockA}, New: blockB,
+		Slices: []resourceapi.ResourceSlice{tainted("20", "Quarantined")},
+		Record: []events.Event{blockState(1, blockA, "Quarantined")}}
+	x.Relay.Pod.Status.Phase = corev1.PodRunning
+	x.Relay.Pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
+	x.Relay.Claim.UID = "c2f0a6d1-5b7e-4c3a-9d8e-1f2a3b4c5d6e"
+	x.Relay.Claim.Status.Allocation = &resourceapi.AllocationResult{Devices: resourceapi.DeviceAllocationResult{
+		Results: []resourceapi.DeviceRequestAllocationResult{{Pool: worker1, Device: blockB}}}}
+	return x
+}
+
+func TestTransferExit(t *testing.T) {
 	for _, c := range []struct {
 		name   string
 		change func(x *Exit)
@@ -418,9 +419,9 @@ func TestTransferExit(t *testing.T) {
 		{"relay not Ready", func(x *Exit) { x.Relay.Pod.Status.Conditions = nil }, "fail"},
 		{"relay-1 not gone", func(x *Exit) { x.Setup = "relay-1's Pod was still there 120 s after its delete" }, "void"},
 		{"watch broken", func(x *Exit) { x.Whole = false }, "void"},
-		{"relay-1 not read", func(x *Exit) { x.Unseen = errors.New("The connection to the server was refused") }, "void"},
+		{"relay-1 not read", func(x *Exit) { x.Unseen = "The connection to the server was refused" }, "void"},
 		{"new relay not read", func(x *Exit) {
-			x.Relay, x.Unread = Relay{}, errors.New("The connection to the server was refused")
+			x.Relay, x.Unread = Relay{}, "The connection to the server was refused"
 		}, "void"},
 		{"new relay's claim not read", func(x *Exit) { x.Relay.Claim = resourceapi.ResourceClaim{} }, "void"},
 	} {
@@ -432,15 +433,17 @@ func TestTransferExit(t *testing.T) {
 	}
 }
 
+const archivedClaim = "f5b3c794-f712-4e85-9d20-06e56fdc8009"
+
+func archived() Archived {
+	return Archived{Corrupted: "c0", Claim: archivedClaim,
+		Archive:  map[string]string{"/var/lib/dra-voip/archive/b-1/state.db": "c0", "/var/lib/dra-voip/archive/b-1/dra.voip-claim-" + archivedClaim + ".json": "s1"},
+		Files:    map[string]string{"/var/run/cdi/dra.voip-claim-other.json": "s2"},
+		State:    map[string][]byte{"markers 0000000000000001": []byte("{}")},
+		Messages: []string{"state.db archived to /var/lib/dra-voip/archive/b-1"}}
+}
+
 func TestRecoveryEvidence(t *testing.T) {
-	const claim = "f5b3c794-f712-4e85-9d20-06e56fdc8009"
-	archived := func() Archived {
-		return Archived{Corrupted: "c0", Claim: claim,
-			Archive:  map[string]string{"/var/lib/dra-voip/archive/b-1/state.db": "c0", "/var/lib/dra-voip/archive/b-1/dra.voip-claim-" + claim + ".json": "s1"},
-			Files:    map[string]string{"/var/run/cdi/dra.voip-claim-other.json": "s2"},
-			State:    map[string][]byte{"markers 0000000000000001": []byte("{}")},
-			Messages: []string{"state.db archived to /var/lib/dra-voip/archive/b-1"}}
-	}
 	for _, c := range []struct {
 		name   string
 		change func(a *Archived)
@@ -450,9 +453,11 @@ func TestRecoveryEvidence(t *testing.T) {
 		{"file not archived", func(a *Archived) { a.Archive["/var/lib/dra-voip/archive/b-1/state.db"] = "c1" }, "fail"},
 		{"no marker", func(a *Archived) { a.State = nil }, "fail"},
 		{"no Event", func(a *Archived) { a.Messages = []string{"state.db is corrupt"} }, "fail"},
-		{"CDI spec left", func(a *Archived) { a.Files["/var/run/cdi/dra.voip-claim-"+claim+".json"] = "s1" }, "fail"},
-		{"config directory left", func(a *Archived) { a.Files["/var/lib/dra-voip/claims/"+claim+"/endpoint.json"] = "e" }, "fail"},
-		{"CDI spec not in the archive", func(a *Archived) { delete(a.Archive, "/var/lib/dra-voip/archive/b-1/dra.voip-claim-"+claim+".json") }, "fail"},
+		{"CDI spec left", func(a *Archived) { a.Files["/var/run/cdi/dra.voip-claim-"+archivedClaim+".json"] = "s1" }, "fail"},
+		{"config directory left", func(a *Archived) { a.Files["/var/lib/dra-voip/claims/"+archivedClaim+"/endpoint.json"] = "e" }, "fail"},
+		{"CDI spec not in the archive", func(a *Archived) {
+			delete(a.Archive, "/var/lib/dra-voip/archive/b-1/dra.voip-claim-"+archivedClaim+".json")
+		}, "fail"},
 		{"archive not read", func(a *Archived) { a.Archive = nil }, "void"},
 	} {
 		a := archived()
@@ -505,7 +510,7 @@ func TestUnprepareAfterCorrupt(t *testing.T) {
 		{"released", func(*OldClaim) {}, "holds"},
 		{"released, one space", func(o *OldClaim) { o.Journal = unprepareJournal(releasedClaim, " ", "") }, "holds"},
 		{"Pod stays Terminating", func(o *OldClaim) { o.Gone = false }, "fail"},
-		{"Pod not read", func(o *OldClaim) { o.Gone, o.Unseen = false, errors.New("The connection to the server was refused") }, "void"},
+		{"Pod not read", func(o *OldClaim) { o.Gone, o.Unseen = false, "The connection to the server was refused" }, "void"},
 		{"kubelet's Unprepare failed", func(o *OldClaim) { o.Journal = unprepareJournal(releasedClaim, "  ", `error:\"BlockHeld\"`) }, "fail"},
 		{"recorded with an error", func(o *OldClaim) { o.Record[1] = unprepareResult(releasedClaim, "input/output error") }, "fail"},
 		{"not recorded", func(o *OldClaim) { o.Record = o.Record[:1] }, "fail"},
