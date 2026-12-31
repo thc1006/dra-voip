@@ -547,7 +547,7 @@ func recordRun(t *testing.T, digest, log string) (dir, call string) {
 			"spec": {"containers": [{"name": "executor", "image": "localhost/dra-voip/voip-kamailio-executor:1"}]},
 			"status": {"containerStatuses": [{"name": "executor", "containerID": "containerd://c1", "imageID": "` + digest + `"}]}}`,
 		"ua.list": "1 10.77.0.21 32 5060\n", "summary/kamailio-kamailio.log": log,
-		"setauthorities-at-call.json": `{"items": [{}]}`, "controlterms-at-call.json": `{"items": [{}]}`,
+		"setauthorities-at-call.json": `{"items": [{"kind": "SetAuthority"}]}`, "controlterms-at-call.json": `{"items": [{"kind": "ControlTerm"}]}`,
 		"summary/kamailio-executor.log": "x", "summary/kamailio-executor-events.jsonl": "x",
 		"summary/relay-relay-1-end.log": "x", "summary/relay-relay-2-end.log": "x", "previous/restarts.txt": "",
 		"summary/node-worker-a-events.jsonl": "x", "summary/node-worker-b-events.jsonl": "x",
@@ -919,8 +919,9 @@ func TestJudgeCfgReads(t *testing.T) {
 func TestJudgeControlObjects(t *testing.T) {
 	for _, tc := range []struct{ file, body, want string }{
 		{"", "", ""},
-		{"setauthorities-at-call.json", `{"items": []}`, "setauthorities-at-call.json has no items"},
-		{"controlterms-at-call.json", `{"items": []}`, "controlterms-at-call.json has no items"},
+		{"setauthorities-at-call.json", `{"items": []}`, "setauthorities-at-call.json: want one or more objects, all of kind SetAuthority"},
+		{"controlterms-at-call.json", `{"items": []}`, "controlterms-at-call.json: want one or more objects, all of kind ControlTerm"},
+		{"controlterms-at-call.json", `{"items": [{"kind": "Pod"}]}`, "controlterms-at-call.json: want one or more objects, all of kind ControlTerm"},
 		{"setauthorities-at-call.json", `{"items": [{}`, "setauthorities-at-call.json: unexpected end of JSON input"},
 	} {
 		dir, _ := recordRun(t, "sha256:"+strings.Repeat("7", 64), "1(7) NOTICE: <script>: G2-READY\n")

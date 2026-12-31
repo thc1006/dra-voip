@@ -135,7 +135,7 @@ func (r *VariantRun) NoteG2(dir string, pods []byte, images []lab.ImageRef) erro
 		{"g2-controlterms", "controlterms.json", "ControlTerm", &r.G2.ControlTerm}} {
 		b, err := os.ReadFile(filepath.Join(rec, o.file))
 		if err == nil {
-			err = hasKind(b, o.kind)
+			err = HasKind(b, o.kind)
 		}
 		if err == nil {
 			err = r.Save(dir, o.id, "api-snapshot", "record/g2/"+o.file, b)
@@ -253,9 +253,9 @@ func (r *VariantRun) noteClocks(dir string) error {
 	return errors.Join(errs...)
 }
 
-// hasKind returns an error unless list, a kubectl get -o json, has an
+// HasKind returns an error unless list, a kubectl get -o json, has an
 // object and all are of kind.
-func hasKind(list []byte, kind string) error {
+func HasKind(list []byte, kind string) error {
 	var l struct{ Items []metav1.TypeMeta }
 	if err := json.Unmarshal(list, &l); err != nil {
 		return err

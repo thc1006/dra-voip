@@ -19,6 +19,7 @@ package g1
 import (
 	"cmp"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 
@@ -108,8 +109,8 @@ func JudgeCheck(dir string) (runjson.Run, error) {
 // JudgeCall judges the run in raw/name that lib.sh's g2_call placed, a
 // formal one or a check, and returns its run.json. A formal one's gets rec,
 // the case's G2 record, with the snapshots of raw taken after the call. One
-// without rec or a snapshot is judged too, and returned with the error: its
-// failure counts.
+// without rec, or without objects in a snapshot, is judged too, and returned
+// with the error: its failure counts.
 func JudgeCall(raw, name string, rec *runjson.G2) (runjson.Run, error) {
 	dir := filepath.Join(raw, name)
 	r, err := readRun(dir)
@@ -132,11 +133,17 @@ func JudgeCall(raw, name string, rec *runjson.G2) (runjson.Run, error) {
 		missing = errors.New("the run has no G2 record")
 	}
 	for _, s := range []struct {
-		id   runjson.ID
-		name string
-		at   *runjson.ID
-	}{{"g2-setauthorities", "setauthorities", &g.SetAuthority}, {"g2-controlterms", "controlterms", &g.ControlTerm}} {
-		b, err := os.ReadFile(filepath.Join(raw, name+"-"+s.name+".json"))
+		id         runjson.ID
+		name, kind string
+		at         *runjson.ID
+	}{{"g2-setauthorities", "setauthorities", "SetAuthority", &g.SetAuthority}, {"g2-controlterms", "controlterms", "ControlTerm", &g.ControlTerm}} {
+		file := name + "-" + s.name + ".json"
+		b, err := os.ReadFile(filepath.Join(raw, file))
+		if err == nil {
+			if err = HasKind(b, s.kind); err != nil {
+				err = fmt.Errorf("%s: %w", file, err)
+			}
+		}
 		if err == nil {
 			err = kept.Save(dir, s.id, "api-snapshot", "g2/"+s.name+"-at-call.json", b)
 		}
