@@ -767,8 +767,15 @@ func TestG2CancelCodecChange(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			t.Fatal("the re-INVITE did not reach the callee")
 		}
-		// tm forwards a CANCEL only after a provisional reply.
-		reply(100)
+		// tm forwards a CANCEL only once it has stored a provisional reply,
+		// as it has when the caller gets the 180.
+		reply(180)
+		_ = c.from.SetReadDeadline(time.Now().Add(5 * time.Second))
+		for buf := make([]byte, 65535); !bytes.HasPrefix(buf, []byte("SIP/2.0 180 ")); {
+			if _, err := c.from.Read(buf); err != nil {
+				t.Fatalf("no 180 at the caller: %v", err)
+			}
+		}
 		// in ends the branch with the method; a CANCEL has the INVITE's.
 		c.post(strings.Replace(c.in("CANCEL", c.from.LocalAddr().String(), ""), "-CANCEL\r\n", "-INVITE\r\n", 1))
 		u.next(t, "CANCEL")
