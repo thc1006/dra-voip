@@ -109,12 +109,21 @@ func callLines(log, callID string) []string {
 	return lines
 }
 
-// callerPeers returns the addresses at which relay pick gets the RTP and
-// RTCP of caller: its own, or its NAT's if the formal run in call has a
+// uaPeers returns where ua sends its RTP from and, with rtcp, its RTCP.
+func uaPeers(ua topology.UA, rtcp bool) []netip.AddrPort {
+	peers := []netip.AddrPort{netip.AddrPortFrom(ua.IP, ua.RTPPort)}
+	if rtcp {
+		peers = append(peers, netip.AddrPortFrom(ua.IP, ua.RTPPort+1))
+	}
+	return peers
+}
+
+// callerPeers returns the addresses at which relay pick gets the RTP and,
+// with rtcp, RTCP of caller: its own, or its NAT's if the formal run in call has a
 // capture inside one, which then joins j's evidence. Its error names those
 // that capture shows no flow of.
-func callerPeers(j *runjson.Judgment, call string, t topology.Topology, caller topology.UA, pick string) ([]netip.AddrPort, error) {
-	own := []netip.AddrPort{netip.AddrPortFrom(caller.IP, caller.RTPPort), netip.AddrPortFrom(caller.IP, caller.RTPPort+1)}
+func callerPeers(j *runjson.Judgment, call string, t topology.Topology, caller topology.UA, pick string, rtcp bool) ([]netip.AddrPort, error) {
+	own := uaPeers(caller, rtcp)
 	seen, err := g0a.ReadNATCall(call, t, caller.Name)
 	if err != nil || !seen.Inner.IP.IsValid() {
 		return own, err
@@ -136,14 +145,14 @@ func callerPeers(j *runjson.Judgment, call string, t topology.Topology, caller t
 }
 
 // judgeRelayLog judges j by RelayLog on the logs of t's relays in the path
-// run of c in dir, with the RTP and RTCP ports of c's UAs as peers, the
-// caller's as its NAT maps them, and returns the logs it copied to call/g2.
+// run of c in dir, with the RTP and, with rtcp, RTCP ports of c's UAs as peers,
+// the caller's as its NAT maps them, and returns the logs it copied to call/g2.
 // Another relay whose log names the call is tried if its journal,
 // ng-RELAY.journal, shows a TombstonedTry; that journal joins the evidence.
 // Unless RelayLog fails, unseen, why pick is not known, a relay without a
 // whole log, or a journal cut before it shows such a try or none voids j.
 // What pick's log lacks when it is not whole is no failure.
-func judgeRelayLog(j *runjson.Judgment, dir, call string, c g0a.Call, t topology.Topology, pick, callID string, unseen error) ([]runjson.File, error) {
+func judgeRelayLog(j *runjson.Judgment, dir, call string, c g0a.Call, t topology.Topology, pick, callID string, rtcp bool, unseen error) ([]runjson.File, error) {
 	var peers []netip.AddrPort
 	if pick != "" {
 		caller, err1 := t.UA(c.Caller)
@@ -151,8 +160,8 @@ func judgeRelayLog(j *runjson.Judgment, dir, call string, c g0a.Call, t topology
 		if err := errors.Join(err1, err2); err != nil {
 			return nil, err
 		}
-		peers, unseen = callerPeers(j, call, t, caller, pick)
-		peers = append(peers, netip.AddrPortFrom(callee.IP, callee.RTPPort), netip.AddrPortFrom(callee.IP, callee.RTPPort+1))
+		peers, unseen = callerPeers(j, call, t, caller, pick, rtcp)
+		peers = append(peers, uaPeers(callee, rtcp)...)
 	}
 	logs := map[string]string{}
 	var files []runjson.File

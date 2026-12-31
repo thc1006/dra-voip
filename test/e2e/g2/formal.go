@@ -58,7 +58,12 @@ func evidence(c g0a.Call) map[string][]runjson.ID {
 // kind path over from to to, and the files they rest on, which it copies to
 // call/g2, call being the directory of the formal run of the call.
 func Judgments(dir, call string, from, to time.Time) ([]runjson.Judgment, []runjson.File, error) {
-	return judgments(dir, call, PathCall, from, to, false)
+	return judgments(dir, call, PathCall, from, to, false, true)
+}
+
+// RTPJudgments are Judgments of a run that needs no RTCP, as M20's do not.
+func RTPJudgments(dir, call string, from, to time.Time) ([]runjson.Judgment, []runjson.File, error) {
+	return judgments(dir, call, PathCall, from, to, false, false)
 }
 
 // AnsweredJudgments are Judgments of a run whose call callee answered in
@@ -66,16 +71,16 @@ func Judgments(dir, call string, from, to time.Time) ([]runjson.Judgment, []runj
 func AnsweredJudgments(dir, call, callee string, from, to time.Time) ([]runjson.Judgment, []runjson.File, error) {
 	c := PathCall
 	c.Callee = callee
-	return judgments(dir, call, c, from, to, false)
+	return judgments(dir, call, c, from, to, false, true)
 }
 
-// StoppedJudgments are Judgments of a path run whose relay the run stopped
+// StoppedJudgments are RTPJudgments of a path run whose relay the run stopped
 // during the call, as M20's stop-relay does, from its StoppedChecks.
 func StoppedJudgments(dir, call string, from, to time.Time) ([]runjson.Judgment, []runjson.File, error) {
-	return judgments(dir, call, PathCall, from, to, true)
+	return judgments(dir, call, PathCall, from, to, true, false)
 }
 
-func judgments(dir, call string, pc g0a.Call, from, to time.Time, stopped bool) ([]runjson.Judgment, []runjson.File, error) {
+func judgments(dir, call string, pc g0a.Call, from, to time.Time, stopped, rtcp bool) ([]runjson.Judgment, []runjson.File, error) {
 	re, noEpoch := readEpoch(dir)
 	paths := []pathFile{
 		{"g2-endpointownerships", "api-snapshot", "endpointownerships.json"},
@@ -142,7 +147,7 @@ func judgments(dir, call string, pc g0a.Call, from, to time.Time, stopped bool) 
 	} else if err := OfferedKeys(relay, offer, re); err != nil {
 		keys.Result, keys.Reasons = "fail", []runjson.Reason{reason("content/path-offered-keys", err)}
 	}
-	kept, err := judgeRelayLog(&logs, dir, call, pc, t, relay.Name, callID, unseen)
+	kept, err := judgeRelayLog(&logs, dir, call, pc, t, relay.Name, callID, rtcp, unseen)
 	if err != nil {
 		return nil, nil, err
 	}
