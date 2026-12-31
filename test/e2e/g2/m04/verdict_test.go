@@ -60,6 +60,7 @@ func TestVerdict(t *testing.T) {
 }
 
 func TestNewCall(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	if err := os.CopyFS(dir, os.DirFS("testdata/newcall")); err != nil {
 		t.Fatal(err)

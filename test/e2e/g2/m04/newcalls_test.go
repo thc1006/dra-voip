@@ -27,6 +27,7 @@ import (
 
 // A new call that failed fails the run though the call before it is missing.
 func TestJudgeNewCallMissing(t *testing.T) {
+	t.Parallel()
 	dir := fullRun(t)
 	if err := os.Rename(filepath.Join(dir, "call-n1"), filepath.Join(dir, "call-n2")); err != nil {
 		t.Fatal(err)

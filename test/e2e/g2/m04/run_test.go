@@ -178,6 +178,7 @@ func TestJudgeMissingFile(t *testing.T) {
 
 // A list of BlockQuarantines without items is not one that was read.
 func TestJudgeNoQuarantineItems(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		run  func(*testing.T) string
 		void []string
@@ -196,6 +197,7 @@ func TestJudgeNoQuarantineItems(t *testing.T) {
 // Without a list's kind it is not either, but a BlockQuarantine of block 1 in
 // it fails the run.
 func TestJudgeNoListKind(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		run    func(*testing.T) string
 		change func(*testing.T, string)
@@ -502,6 +504,7 @@ func dropped(t *testing.T, dir string) {
 // Each violation fails a run whose log of call A is cut, and none a run
 // whose relay-1 was not Registrable before the addition.
 func TestJudgeBesidePrecondition(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		check  string
 		b      bool
@@ -528,6 +531,7 @@ func TestJudgeBesidePrecondition(t *testing.T) {
 // A lab run, which has a run.json, is void without each setting of g2.cfg
 // read back, and one that fails still fails.
 func TestJudgeCfgReads(t *testing.T) {
+	t.Parallel()
 	const end = "record/g2/kamailio/cfg-get.txt"
 	for _, tc := range []struct {
 		name   string
