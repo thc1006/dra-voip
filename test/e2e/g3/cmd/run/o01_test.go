@@ -146,6 +146,10 @@ func TestO01LabDriver(t *testing.T) {
 			if variant == "retire" {
 				checkO01Inventory(t, filepath.Join(out, "inventory.json"))
 			}
+			// g0run reads there which retired relays still have a Pod.
+			if _, err := os.Stat(filepath.Join(out, "relaypods.json")); err != nil {
+				t.Error(err)
+			}
 			obs, err := g3.O01(out)
 			if err != nil || len(obs) != 7 {
 				t.Fatalf("O01() = %+v, %v; want 7 observations", obs, err)

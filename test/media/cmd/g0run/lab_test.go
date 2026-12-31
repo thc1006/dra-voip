@@ -479,6 +479,36 @@ func TestLabM01G2(t *testing.T) {
 			t.Errorf("%s: exit %d, from %q to %q, want old.cfg", flag, code, rc.G2CfgFrom, rc.G2CfgTo)
 		}
 	}
+	// A retired block's relay is one only while its Pod is listed.
+	write("endpointownerships.json", `{"items": [{"spec": {"blocks": [
+		{"name": "b0", "advertisedIP": "10.77.0.11", "mediaFirst": 1024, "mediaLast": 1087, "gateIngress": {"port": 16400}, "kamailioSetID": 1000, "retired": true},
+		{"name": "b1", "advertisedIP": "10.77.0.11", "mediaFirst": 2048, "mediaLast": 2111, "gateIngress": {"port": 16500}, "kamailioSetID": 1001}]}}]}`)
+	write("relayepochs.json", `{"items": [{"spec": {"block": "b0", "podUID": "p0"}}, {"spec": {"block": "b1", "podUID": "p1"}}]}`)
+	for _, tc := range []struct {
+		pods string
+		sets []int
+	}{
+		{"", []int{1000, 1001}},
+		{`{"items": [{"metadata": {"uid": "p0"}}, {"metadata": {"uid": "p1"}}]}`, []int{1000, 1001}},
+		{`{"items": [{"metadata": {"uid": "p1"}}]}`, []int{1001}},
+	} {
+		if tc.pods != "" {
+			write("relaypods.json", tc.pods)
+		}
+		args[5] = filepath.Join(t.TempDir(), "run")
+		stderr.Reset()
+		code := run(args, &bytes.Buffer{}, &stderr)
+		var sets []int
+		for _, r := range got.Topology.Relays {
+			sets = append(sets, r.SetID)
+		}
+		if code != 0 || !slices.Equal(sets, tc.sets) {
+			t.Errorf("relaypods.json %s: exit %d, %s, relays of sets %v, want %v", tc.pods, code, stderr.String(), sets, tc.sets)
+		}
+	}
+	if err := os.Remove(filepath.Join(g2dir, "relaypods.json")); err != nil {
+		t.Fatal(err)
+	}
 	// After D13's transfer b1 is worker-c's: the epoch of before is no relay.
 	write("endpointownerships.json", `{"items": [{"spec": {"owners": [{"incarnation": 1}, {"incarnation": 2}], "blocks": [
 		{"name": "b0", "advertisedIP": "10.77.0.11", "mediaFirst": 1024, "mediaLast": 1087, "gateIngress": {"port": 16400}, "kamailioSetID": 1000},
