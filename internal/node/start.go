@@ -570,11 +570,12 @@ func (n *Node) settleLeft(ctx context.Context, intents []reconcile.Intent) (open
 // an initialization is committed, a grant once its files are written, an
 // AuthorizeStart of this boot while its caller runs, a relaxation of a
 // block cooling in this boot makes it Available, or Quarantined if it is
-// Unregistered, and one of a block state.db does not hold adds it. An
-// AuthorizeStart whose caller has ended or whose block is Untrusted is
-// abandoned, and so is an offer whose RelayEpoch cannot be read or does not
-// exist. An intent of a block whose quarantine is still to be stored is
-// abandoned, with that quarantine if state.db holds the block.
+// Unregistered or its media counter moved, and one of a block state.db does
+// not hold adds it. An AuthorizeStart whose caller has ended or whose block
+// is Untrusted is abandoned, and so is an offer whose media counter or
+// RelayEpoch cannot be read, or whose RelayEpoch does not exist. An intent
+// of a block whose quarantine is still to be stored is abandoned, with that
+// quarantine if state.db holds the block.
 // Any other intent, one of an earlier boot, stops the start.
 func (n *Node) complete(ctx context.Context, in reconcile.Intent) error {
 	ctx = context.WithoutCancel(ctx)
@@ -629,11 +630,21 @@ func (n *Node) complete(ctx context.Context, in reconcile.Intent) error {
 			return n.completeAdd(ctx, in)
 		case b.State == "Cooling" && b.StateBootID == n.BootID:
 			done, err := n.quarantineUnregistered(ctx, in.Body.Block, b)
+			unread := "RelayEpochUnread"
+			if err == nil && !done {
+				// The read before the CAS was an earlier round's.
+				var reason string
+				reason, err = n.moved(ctx, state.NamedBlock{Name: in.Body.Block, BlockRecord: b})
+				unread = "MediaCounterUnread"
+				if reason != "" {
+					done, err = true, n.quarantine(ctx, in.Body.Block, "Cooling", reason)
+				}
+			}
 			if err != nil && !done {
 				// An open intent keeps every other block from an offer.
 				slog.Warn("offer withdrawn", "block", in.Body.Block, "err", err)
 				return n.Ledger.update(ctx, func(tx *ledgerTx) error {
-					return n.Reconcile.Tighten(tx, reconcile.Change{Block: in.Body.Block, ToState: "Cooling", Reason: "RelayEpochUnread"})
+					return n.Reconcile.Tighten(tx, reconcile.Change{Block: in.Body.Block, ToState: "Cooling", Reason: unread})
 				})
 			}
 			if done {
