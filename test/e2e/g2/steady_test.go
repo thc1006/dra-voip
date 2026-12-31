@@ -22,7 +22,9 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -40,6 +42,14 @@ var started = fmt.Sprintf("12:00:00.000 %22s  Resetting jitter buffer in stream 
 // drainAt is the drain of the tests, 10 s into the recordings.
 var drainAt = time.Date(2026, 12, 17, 12, 0, 10, 0, time.UTC)
 
+// tones are two minutes of each tone.
+var tones = sync.OnceValue(func() (all [len(tone.Frequencies)][]int16) {
+	for i, hz := range tone.Frequencies {
+		all[i] = tone.Sine(hz, g0a.ToneAmplitude, 0, 8000, 120*8000)
+	}
+	return all
+})
+
 // recording returns seconds of the tone of UA of, silent from second
 // gap for a second, unless gap is negative.
 func recording(t *testing.T, top topology.Topology, of string, seconds, gap int) []int16 {
@@ -48,7 +58,7 @@ func recording(t *testing.T, top topology.Topology, of string, seconds, gap int)
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := tone.Sine(tone.Frequencies[u.Tone], g0a.ToneAmplitude, 0, 8000, seconds*8000)
+	s := slices.Clone(tones()[u.Tone][:seconds*8000])
 	if gap >= 0 {
 		clear(s[gap*8000 : (gap+1)*8000])
 	}

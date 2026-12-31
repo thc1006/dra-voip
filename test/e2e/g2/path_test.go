@@ -35,9 +35,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
-	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/runjson"
-	"github.com/thc1006/dra-voip/test/media/tone"
 	"github.com/thc1006/dra-voip/test/media/topology"
 	"github.com/thc1006/dra-voip/test/media/wav"
 )
@@ -125,7 +123,7 @@ func (r run) write(t *testing.T) string {
 		u, err := topology.G0a().UA(of)
 		must(err)
 		must(os.MkdirAll(filepath.Join(dir, "call", ua, "out"), 0o755))
-		must(wav.Write(filepath.Join(dir, "call", ua, "out/rec.wav"), 8000, tone.Sine(tone.Frequencies[u.Tone], g0a.ToneAmplitude, 0, 8000, int(r.recorded*8000/time.Second))))
+		must(wav.Write(filepath.Join(dir, "call", ua, "out/rec.wav"), 8000, tones()[u.Tone][:int(r.recorded*8000/time.Second)]))
 	}
 	for relay, rs := range r.others {
 		j, err := journal.Create(filepath.Join(dir, "ng-"+relay+".journal"), journal.Size)
