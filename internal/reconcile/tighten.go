@@ -60,7 +60,8 @@ func (r *Reconciler) Tighten(tx Tx, c Change) error {
 // external lock. It first sends again the CAS of each intent whose answer
 // was lost, other than a grant's, which its claim's next Prepare settles:
 // until then the sync and every relaxation wait. An AuthorizeStart whose
-// caller has ended is abandoned instead.
+// caller has ended is abandoned instead, and so is an intent never sent,
+// whose relaxation failed and could not abandon it.
 func (r *Reconciler) SyncTightenings(ctx context.Context) error {
 	ctx, unlock, err := r.lock(ctx, "SyncTightenings")
 	if err != nil {
@@ -70,12 +71,22 @@ func (r *Reconciler) SyncTightenings(ctx context.Context) error {
 	var sent []Intent
 	err = r.Ledger.Update(func(tx Tx) error {
 		open, err := tx.Intents()
+		if err != nil {
+			return err
+		}
 		for _, in := range open {
-			if !in.Abandoned && in.State == Sent && in.Kind != Grant {
+			switch {
+			case in.Abandoned:
+			case in.State == Written:
+				// Under the lock, no relaxation is left to send it.
+				if err := tx.Abandon(in.TxnID); err != nil {
+					return err
+				}
+			case in.State == Sent && in.Kind != Grant:
 				sent = append(sent, in)
 			}
 		}
-		return err
+		return nil
 	})
 	if err != nil {
 		return err
