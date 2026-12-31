@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/thc1006/dra-voip/internal/plan"
 	"github.com/thc1006/dra-voip/test/e2e/g3"
 	"github.com/thc1006/dra-voip/test/e2e/g3/labfake"
 )
@@ -50,7 +51,7 @@ case "$*" in
   echo '{"metadata": {"uid": "u1"}, "status": {"allocation": {"devices": {"results": [{"device": "'$b'"}]}}}}' ;;
 *"get setauthorities -o json") echo '{"items": [{"spec": {"claimUID": "u1", "candidate": true, "revision": 1}, "status": {"revision": 1, "readBack": "Matched"}}, {"spec": {"setID": 1, "disabled": true}}]}' ;;
 *"logs -n voip-ns1 relay-1"*) [ ! -e "$LAB_STATE/answered" ] || yes "Confirmed peer address" | head -4 ;;
-*"get endpointownerships -o json") echo '{"items": ['"$record"']}' ;;
+*"get endpointownerships -o json") echo '{"items": [{"metadata": {"name": "rec-a"}, "spec": {"owners": [{"nodeName": "worker-a"}]}, "status": {"retiredBlocks": [{"name": "` + o01Retired + `", "clean": true}]}}]}' ;;
 *"get endpointownership rec-a -o json") echo "$record" ;;
 *"get blockquarantines -o json") if did "force-stop"; then echo '{"kind": "List", "items": [{"spec": {"node": "worker-a", "block": "b1", "reason": "ForcedStop"}}]}'; else echo '{"kind": "List", "items": []}'; fi ;;
 *unschedulable*) echo true ;;
@@ -65,6 +66,15 @@ case "$*" in
 *) echo '{"kind": "List", "items": []}' ;;
 esac
 `
+
+// o01Retired is the planner's name for o01Planned's first block.
+const o01Retired = "ep-0cb72c033ccec166614dd336"
+
+// o01Planned is m04's plan: the record's retired block and one more, which
+// m04 copies from it.
+const o01Planned = `{"records": [{"name": "rec-a", "nodeName": "worker-a", "realm": "lab", "localIP": "10.77.0.11", "ipFamily": "IPv4", "blocks": [
+{"name": "b1", "advertisedIP": "10.77.0.11", "mediaFirst": 20000, "mediaLast": 20255, "gateIngress": {"transport": "UDP", "bindIP": "10.77.0.11", "port": 25001}, "relayBackend": {"transport": "TCP", "bindIP": "127.0.0.1", "port": 26001}, "kamailioSetID": 1, "authority": "dra", "retired": true},
+{"name": "b3", "advertisedIP": "10.77.0.11", "mediaFirst": 20256, "mediaLast": 20511, "gateIngress": {"transport": "UDP", "bindIP": "10.77.0.11", "port": 25002}, "relayBackend": {"transport": "TCP", "bindIP": "127.0.0.1", "port": 26002}, "kamailioSetID": 2, "authority": "dra", "retired": true}]}]}`
 
 // o01Call is a g0run whose call-1 ends after the drain was asked for.
 const o01Call = `#!/bin/bash
@@ -89,8 +99,8 @@ func o01Lab(t *testing.T, variant, kubectl string, more ...string) (out, calls s
 	labfake.WriteFiles(t, map[string]string{
 		filepath.Join(state, "builds", "b1", "needs-revert"): `{"schema": 1, "runID": "g3-o01"}`,
 		filepath.Join(stage, "bin", "g0run"):                 o01Call,
-		filepath.Join(stage, "bin", "dra-voip-plan"):         "#!/bin/sh\necho \"dra-voip-plan $*\" >>" + calls + "\n",
-		filepath.Join(stage, "bin", "m04"):                   "#!/bin/sh\necho \"m04 $*\" >>" + calls + "\n[ -z \"$NO_PLAN\" ] || exit 1\necho '{\"records\": [{\"blocks\": [{\"name\": \"b3\"}]}]}'\n",
+		filepath.Join(stage, "bin", "dra-voip-plan"):         "#!/bin/sh\necho \"dra-voip-plan $*\" >>" + calls + "\n[ \"$1\" != plan ] || echo '{\"records\": [{\"blocks\": [{\"name\": \"b3\"}]}]}' >\"$5\"\n",
+		filepath.Join(stage, "bin", "m04"):                   "#!/bin/sh\necho \"m04 $*\" >>" + calls + "\n[ -z \"$NO_PLAN\" ] || exit 1\necho '" + o01Planned + "'\n",
 		filepath.Join(stage, "bin", "nftrules"):              "#!/bin/sh\ncat >/dev/null\necho \"nftrules $*\" >>" + calls + "\n",
 	})
 	out = filepath.Join(t.TempDir(), variant)
@@ -128,10 +138,13 @@ func TestO01LabDriver(t *testing.T) {
 			if variant == "retire" {
 				want = []string{"dra-voip-plan drain -relay voip-ns1/relay-1", "dra-voip-plan force-stop -relay voip-ns1/relay-1", "delete pod -n voip-ns1 relay-1",
 					"dra-voip-plan retire -record rec-a -block b1 -witness-source kamailio", "dra-voip-plan retire -record rec-a -block b1 -witness-source kamailio",
-					"m04 plan", "dra-voip-plan add-block -plan " + out + "/plan.json -record rec-a -witness-source kamailio", "nftrules -node worker-a", "sudo nft -f -", "-duration 20s\n"}
+					"m04 plan", "dra-voip-plan plan -inventory " + out + "/inventory.json -o " + out + "/plan.json", "dra-voip-plan add-block -plan " + out + "/plan.json -record rec-a -witness-source kamailio", "nftrules -node worker-a", "sudo nft -f -", "-duration 20s\n"}
 			}
 			if !labfake.InOrder(string(b), want) {
 				t.Errorf("o01lab.sh's steps are not in the order %q:\n%s", want, b)
+			}
+			if variant == "retire" {
+				checkO01Inventory(t, filepath.Join(out, "inventory.json"))
 			}
 			obs, err := g3.O01(out)
 			if err != nil || len(obs) != 7 {
@@ -143,6 +156,27 @@ func TestO01LabDriver(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// checkO01Inventory checks that the planner takes the inventory in file, that
+// it has the clean value of the retired block, and that the plan keeps the
+// record's first block retired, the new one not.
+func checkO01Inventory(t *testing.T, file string) {
+	t.Helper()
+	inv, err := plan.Load(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := inv.RetiredStatus[o01Retired]; len(inv.RetiredStatus) != 1 || c == nil || !*c {
+		t.Errorf("retiredStatus of %s is %v, want %s clean", file, inv.RetiredStatus, o01Retired)
+	}
+	p, err := plan.Plan(inv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b := p.Records[0].Blocks; len(b) != 2 || !b[0].Retired || b[1].Retired {
+		t.Errorf("the plan of %s has the blocks %+v, want the retired one and a new one", file, b)
 	}
 }
 

@@ -483,12 +483,22 @@ relay ended with neither a registration nor a mark.
    never creates its name again.
 
 3. To give the node the capacity back, add a block on ports no block has used, or on
-   another address: `dra-voip-plan plan` checks an inventory such as
-   [internal/plan/testdata/base-lab.json](../internal/plan/testdata/base-lab.json) and
-   writes a plan, and
-   `dra-voip-plan add-block -plan <plan> -record <record> -witness-source <source>` appends
-   its new blocks. With witness source `kamailio`, first repair or retire every relay that
-   does not answer: with one, calls may wait several seconds for their media until
+   another address. Write an inventory such as
+   [internal/plan/testdata/base-lab.json](../internal/plan/testdata/base-lab.json) that has
+   every block of the record, in the record's order, and the new blocks after them. Give
+   each block its `retired` value, `false` where the record shows none. `retiredStatus`
+   gets the name and the `clean` value of each block in the record's
+   `status.retiredBlocks`. `dra-voip-plan plan` checks the inventory and writes a plan, and
+   `add-block` appends the plan's new blocks:
+
+   ```
+   dra-voip-plan plan -inventory <inventory> -o <plan>
+   dra-voip-plan add-block -plan <plan> -record <record> -witness-source <source>
+   ```
+
+   With the chart's `node.addressPartitions=true`, add `-address-partitions` to
+   `add-block`. With witness source `kamailio`, repair or retire every relay that does not
+   answer before `add-block`: with one, calls may wait several seconds for their media until
    `add-block` ends, about 10 seconds for each new block. `add-block` cannot finish until
    Kamailio's node has a route to the address of every relay and new block. Then load the
    counters of the new blocks on the node, as `add-block` says: write the batch, and load it
