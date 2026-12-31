@@ -96,6 +96,9 @@ func TestG2ReplySender(t *testing.T) {
 			"From: <sip:caller@127.0.0.1>;tag=f-" + c.id + "\r\nTo: <sip:callee@127.0.0.1>;tag=callee\r\n" +
 			"Call-ID: " + id + "\r\nCSeq: 7 BYE\r\nContent-Length: 0\r\n\r\n"
 	}
+	for _, id := range []string{"reply-none", "reply-listed"} {
+		caller.calls.Store(id, true) // so that it takes them
+	}
 	other.send(k, reply("reply-none"))
 	if err := g0a.WaitLog(t.Context(), k.rt, k.name, "G2-DROP reply-no-call rm=BYE rs=200 src=udp:"+other.addr, 10*time.Second); err != nil {
 		t.Error(err)

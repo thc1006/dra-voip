@@ -209,6 +209,7 @@ func TestG2ProvisionalIDsDiffer(t *testing.T) {
 		{"pr-cs", "CSeq: 1 INVITE\r\n", "CSeq: 2 INVITE\r\n"},
 	} {
 		caller, callee := newUA(t, "", ""), newRawUA(t)
+		caller.calls.Store("pr-ci2", true)
 		caller.send(k, inviteRequest(caller.addr, v.call, "callee@"+callee.addr, offer))
 		inv := callee.next(t, "INVITE ")
 		callee.reply(rawMsg{bytes.Replace(inv.b, []byte(v.old), []byte(v.new), 1), inv.from}, "183 Session Progress", answerSDP)
@@ -339,6 +340,7 @@ func TestG2FailureCallIDDiffers(t *testing.T) {
 	caller, callee := newUA(t, "", ""), newRawUA(t)
 	inv := ringing(t, k, "fail-ci", caller, callee)
 	inv.b = bytes.Replace(inv.b, []byte("Call-ID: fail-ci\r\n"), []byte("Call-ID: fail-ci2\r\n"), 1)
+	caller.calls.Store("fail-ci2", true)
 	callee.reply(inv, "486 Busy Here", "")
 	caller.next(t, "SIP/2.0 486")
 	wantDelete(t, k.deletes(), "fail-ci", 1)

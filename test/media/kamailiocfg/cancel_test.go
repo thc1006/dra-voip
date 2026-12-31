@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/sipmsg"
 )
 
 // cancelRequest is the CANCEL of the initial INVITE of callID for callee,
@@ -38,6 +39,9 @@ func cancelRequest(me, callID, callee string) string {
 // send sends msg to k from u's socket.
 func (u *ua) send(k *g2, msg string) {
 	k.t.Helper()
+	if m, err := sipmsg.Parse([]byte(msg)); err == nil {
+		u.calls.Store(m.CallID, true)
+	}
 	if _, err := u.c.WriteToUDP([]byte(msg), net.UDPAddrFromAddrPort(k.sip)); err != nil {
 		k.t.Fatal(err)
 	}
