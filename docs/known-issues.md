@@ -387,8 +387,14 @@ findings. Trivy reports vulnerabilities in the Debian packages of all four, and 
 fixed version in Debian with its database of 2026-12-22. The images use the Debian
 snapshot of 2026-11-30 and the Debian security snapshot of 2026-12-21, and a later fix
 reaches them only when those snapshots move. Trivy does not see the programs that pjsua,
-sipp and RTPengine build from source. Each release attaches Trivy's full report of all
+sipp and RTPengine build from source. Each release attaches Trivy's full report of these
 eight images as `image-vulnerabilities.json`.
+
+`hack/build-images.sh` also builds two variants that a release neither publishes nor scans:
+`rtpengine-26.3`, which is RTPengine mr26.3.1.8, and the test-only `pjsua-dtls`, pjsua with
+OpenSSL. `kamailio.rollback` needs RTPengine 26.3 in `relay.rtpengineImage`. An administrator
+who builds that variant for it can scan it with
+`hack/scan-images.sh --report FILE rtpengine-26.3`.
 
 The chart's default Kamailio and PostgreSQL images, `images.kamailio` and
 `images.postgres`, are not built here. This repository does not scan them, and an
