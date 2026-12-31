@@ -32,6 +32,7 @@ import (
 	dto "github.com/prometheus/client_model/go"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/thc1006/dra-voip/internal/binrpc"
 	"github.com/thc1006/dra-voip/internal/metrics"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
@@ -118,6 +119,38 @@ func reopening(t *testing.T) (*Executor, *fakeCtl, *fakeAPI) {
 		t.Fatalf("record %+v, cand %q; want it closed and set 7 pending", r, ctl.tables["cand"])
 	}
 	return e, ctl, api
+}
+
+// The relays of the calls that a restarted Kamailio restored are marked. A
+// new incarnation waits for the list of the calls, and says so once. A list
+// refused for its size is the exception, which a Warning Event names.
+func TestNewIncarnationRestored(t *testing.T) {
+	e, ctl, api := applier(t)
+	api.epochs[0].Status.Node.Phase = "Draining"
+	delete(api.sets, "set-7")
+	restart(ctl)
+	restored := []binrpc.Value{dialog(4, "dra", call(7))}
+	ctl.reply["dlg.list"], ctl.fail["dlg.list"] = restored, errors.New("ctl: i/o timeout")
+	for range 2 {
+		_ = e.reconcile(t.Context())
+	}
+	if r, err := e.Load(); err != nil || r.Incarnation != "tok-1" || api.term.Status.Admission != "Closed" || !slices.Equal(api.warnings, []string{"CallsUnread"}) {
+		t.Errorf("no list: record %+v, %v, ControlTerm status %+v, warnings %q; want the last incarnation's, Closed and one CallsUnread", r, err, api.term.Status, api.warnings)
+	}
+	delete(ctl.fail, "dlg.list")
+	if _ = e.reconcile(t.Context()); !api.epochs[0].Status.Kamailio.Candidate {
+		t.Errorf("status.kamailio %+v, want it marked", api.epochs[0].Status.Kamailio)
+	}
+
+	restart(ctl)
+	ctl.reply["dlg.list"] = slices.Repeat(restored, maxDialogs+1)
+	api.warnings = nil
+	for range 2 {
+		_ = e.reconcile(t.Context())
+	}
+	if ctl.tables["tok"]["boot"] == "" || !slices.Equal(api.warnings, []string{"TooManyDialogs"}) {
+		t.Errorf("too many calls: boot %q, warnings %q; want a new incarnation and one TooManyDialogs", ctl.tables["tok"]["boot"], api.warnings)
+	}
 }
 
 // checkReopened fails unless err is nil and Kamailio is open without set 7.
