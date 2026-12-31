@@ -19,6 +19,8 @@ limitations under the License.
 package kamailiocfg_test
 
 import (
+	"crypto/md5"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -65,6 +67,41 @@ func TestG2AnswerOneMedia(t *testing.T) {
 		if r := <-b.got; ngField(r, "command") == "answer" {
 			t.Errorf("the relay got an answer:\n%s", r)
 		}
+	}
+}
+
+// A 2xx whose SDP RTPengine refuses gets the other side 500, and the call's
+// delete is recorded. A re-INVITE's ends the call.
+func TestG2AnswerRefusedByRelay(t *testing.T) {
+	r := startRTPengine(t, g0a.RTPengineImage)
+	k := startG2(t, fmt.Sprintf("INSERT INTO rtpengine (setid, url) VALUES (1, 'udp:%s:%d');\n", r.IP, r.NGPort))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	for id, lines := range map[string]string{
+		"space": " m=audio 50002 RTP/AVP 0\r\n",
+		"tab":   "\tm=audio 50002 RTP/AVP 0\r\n",
+		"two-c": "c=IN IP4 127.0.0.1\r\nc=IN IP4 127.0.0.1\r\n",
+	} {
+		u, caller := newUA(t, "callee", answerSDP), newUA(t, "", offer)
+		c := k.dialFrom(caller, id, u)
+		c.ack()
+		u.next(t, "ACK")
+		u.re.Store(200)
+		u.reSDP.Store(new(answerSDP + lines))
+		c.cseq++
+		caller.send(k, c.in("INVITE", caller.addr, offer))
+		caller.next(t, "SIP/2.0 500")
+		u.next(t, "BYE")
+		caller.next(t, "BYE")
+		if err := g0a.WaitLog(t.Context(), k.rt, k.name, fmt.Sprintf("G2-DROP reinvite-2xx-answer-failed rid=%x-%d-callee-a", md5.Sum([]byte(id)), c.cseq), 10*time.Second); err != nil {
+			t.Error(err)
+		}
+		wantDelete(t, k.deletes(), id, 1)
+
+		first := id + "-first"
+		if raw, m := k.inviteSDP(first, "callee@"+newUA(t, "callee", answerSDP+lines).addr, offer); m.Status != 500 {
+			t.Errorf("%s: got\n%s\nwant 500", first, raw)
+		}
+		wantDelete(t, k.deletes(), first, 1)
 	}
 }
 

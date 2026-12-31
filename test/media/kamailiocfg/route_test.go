@@ -1304,7 +1304,7 @@ func TestG2NoTransaction2xxRecordsNothing(t *testing.T) {
 	k.settled("no-trans-2xx")
 }
 
-// When the first answer of a To tag fails, the 2xx is dropped and a delete
+// When the first answer of a To tag fails, the caller gets 500 and a delete
 // is recorded; a 2xx of another To tag is then dropped without an answer.
 func TestG2AnswerFails(t *testing.T) {
 	b := newNGBackend(t, false)
@@ -1312,23 +1312,20 @@ func TestG2AnswerFails(t *testing.T) {
 	k := startG2(t, b.sock(1))
 	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
 	callee, _ := newCallee(t, "", 200, "tag-a", "tag-b")
-	// Neither 2xx reaches the caller.
-	k.untilEarly = true
-	if raw, m := k.invite("answer-fails", "callee@"+callee); m.Status >= 200 {
-		t.Errorf("the caller got\n%s", raw)
+	if raw, m := k.invite("answer-fails", "callee@"+callee); m.Status != 500 {
+		t.Errorf("INVITE: got\n%s\nwant 500", raw)
 	}
-	// Two workers may take the two 2xx in either order.
-	if err := g0a.WaitLog(t.Context(), k.rt, k.name, "G2-DROP 2xx-call-deleted", 10*time.Second); err != nil {
-		t.Fatalf("%v\nKamailio logged:\n%s", err, k.logLines("G2-", "ERROR"))
+	// Two workers may take the two 2xx in either order, and the second one
+	// may find the INVITE's transaction or not.
+	var log string
+	if !eventually(func() bool {
+		log = k.settledLog("G2-DROP")
+		return strings.Contains(log, "G2-DROP 2xx-call-deleted") || strings.Contains(log, "G2-DROP 2xx-no-transaction")
+	}) {
+		t.Errorf("no 2xx dropped for the delete:\n%s", log)
 	}
-	log := k.settledLog("G2-DROP")
-	failed := strings.Count(log, "G2-DROP 2xx-first-answer-failed")
-	deleted := strings.Count(log, "G2-DROP 2xx-call-deleted")
-	// tm sends the INVITE again while no final response came, and the callee
-	// answers each copy, so more 2xx follow; only the first gets an answer.
-	if failed != 1 || deleted < 1 {
-		t.Errorf("%d failed first answers and %d 2xx dropped for the delete, want 1 and at least 1:\n%s",
-			failed, deleted, k.logLines("G2-", "ERROR"))
+	if failed := strings.Count(log, "G2-DROP 2xx-first-answer-failed"); failed != 1 {
+		t.Errorf("%d failed first answers, want 1:\n%s", failed, log)
 	}
 	recv(t, b.got, "offer")
 	if answer := recv(t, b.got, "answer"); !bytes.Contains(answer, []byte("6:answer")) || len(b.got) != 0 {
