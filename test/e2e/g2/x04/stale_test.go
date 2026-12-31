@@ -74,6 +74,11 @@ func TestStaleQuarantine(t *testing.T) {
 	again := func(r []events.Event) []events.Event {
 		return number(append([]events.Event{state(0, 50, "Cleaning"), state(0, 60, "Cooling"), state(0, 90, "Available"), state(0, 95, "Prepared")}, r...)...)
 	}
+	// unserved is run after the cycle of a relay that ended in state from.
+	unserved := func(from string) []events.Event {
+		return number(append([]events.Event{event(0, 50, "block-state", fmt.Sprintf(`{"block": "b-1", "from": %q, "to": "Cleaning"}`, from)),
+			state(0, 60, "Cooling"), state(0, 90, "Available"), state(0, 95, "Prepared")}, run...)...)
+	}
 	// next is r after the log of an earlier process with a whole cycle.
 	next := func(r ...events.Event) []events.Event {
 		p0 := number(append(again(nil), event(0, 96, "stop", "{}"))...)
@@ -131,6 +136,14 @@ func TestStaleQuarantine(t *testing.T) {
 		{"no Cleaning and no window", number(moves[2], left(115.1, "Quarantined")), packet, nil, "void the record has no quiet window"},
 		{"no Cleaning and no window, then Cooling", number(moves[2], left(140, "Cooling")), packet, nil, "fail after 0 forged packets"},
 		{"no window, still Cleaning", number(moves[2]), packet, nil, "void the record has no quiet window"},
+		{"no window, still Cleaning 155 s after the counter moved", number(event(0, 105, "quiet-moved", `{"block": "b-1", "epoch": "`+epochA+`"}`)), nil, nil, "fail after 0 forged packets"},
+		{"Cooling without a window", number(window[0], state(0, 115, "Cooling"), state(0, 145, "Available")), packet, nil, "fail b-1 went from Cleaning to Cooling in event 2 of process p1 without a quiet window"},
+		{"Cooling without a window, an event lost", append(number(window[0]), state(3, 115, "Cooling")), packet, nil, "void the record may lack an event"},
+		{"Cooling in the next process, its first events lost", append([]events.Event{moved(number(window[0])[0], "p0", "b1"), moved(event(2, 101, "stop", "{}"), "p0", "b1")}, state(3, 115, "Cooling")), packet, nil, "void "},
+		{"an earlier relay ended Prepared, no window", unserved("Prepared"), packet, nil, "holds"},
+		{"an earlier relay ended Starting, no window", unserved("Starting"), packet, nil, "holds"},
+		{"the counter moved in one process, the window in the next", []events.Event{moved(cleaningAt(1, 90), "p0", "b1"),
+			moved(event(2, 95, "quiet-moved", `{"block": "b-1", "epoch": "`+epochA+`"}`), "p0", "b1"), moved(event(3, 96, "stop", "{}"), "p0", "b1"), windowAt(1, 110, epochA)}, nil, nil, "fail after 0 forged packets"},
 		{"no window, cleaned again after the next relay", number(window[0], moves[2], left(140, "Cooling"), state(0, 170, "Available"), state(0, 175, "Prepared"), state(0, 180, "Cleaning")), nil, nil, "fail after 0 forged packets"},
 		{"the counter of another epoch moved, C allocated", append(slices.Clone(window), event(3, 115, "quiet-moved", `{"block": "b-1", "epoch": "e0"}`), state(4, 140, "Cooling")), nil,
 			map[string]string{"watch-resourceclaims.json": pending + claimEvent("c", "b-1")}, "void no forged packet"},

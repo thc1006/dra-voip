@@ -49,10 +49,11 @@ const staleWatch = 150 * time.Second
 // counter had moved, never to Cooling or Available, and the relay C got
 // no allocation, Prepare or set in the whole run. Once such a packet or a
 // moved counter is shown, another state of the block or what C got fails
-// it, and badGrants fails it by itself. No such packet, a quarantine
-// without the moved counter, incomplete evidence, or a row 20 or last event
-// of the quiet window's process that does not come staleWatch after the
-// window's start voids it.
+// it, and badGrants and unwindowed fail it by themselves. No such packet, a
+// quarantine without the moved counter, incomplete evidence, or a row 20 or
+// last event of the quiet window's process that does not come staleWatch
+// after the window's start voids it. Without the window, the moved counter
+// stands for its start.
 func StaleQuarantine(dir string) (g1.Observation, error) {
 	const kind = "x04-stale-quarantine"
 	var h struct{ Block, New, OldEpoch string }
@@ -86,9 +87,9 @@ func StaleQuarantine(dir string) (g1.Observation, error) {
 		voids = append(voids, lost)
 	} else if lost != "" {
 		voids = append(voids, "the record may lack an event: "+lost)
-	} else if window.IsZero() {
+	} else if window.IsZero() && (moved.IsZero() || !sureUntil(record, h.Block, h.OldEpoch).After(moved.Add(staleWatch))) {
 		lost = "the record has no quiet window of A's epoch" // so its end is not known
-	} else if !sureUntil(record, h.Block, h.OldEpoch).After(window.Add(staleWatch)) {
+	} else if !window.IsZero() && !sureUntil(record, h.Block, h.OldEpoch).After(window.Add(staleWatch)) {
 		lost = fmt.Sprintf("the process of A's quiet window logged no event later than %s after its start", staleWatch)
 		voids = append(voids, "the record ended too early: "+lost)
 	}
@@ -115,7 +116,37 @@ func StaleQuarantine(dir string) (g1.Observation, error) {
 	if n > 0 || !moved.IsZero() {
 		fails = slices.Concat(fails, got, f)
 	}
+	fails = append(fails, unwindowed(record, h.Block)...)
 	return g1.NewObservation(kind, fails, voids), nil
+}
+
+// unwindowed returns a failure for each Cleaning after Draining that block
+// left for Cooling or Available without a quiet window. The process that
+// logged the Cleaning must have logged the move too, with no event lost
+// between them. The Cleaning of a relay that never served has no window.
+func unwindowed(record []events.Event, block string) (fails []string) {
+	var cleaner events.Event // the last event since the Cleaning
+	for _, e := range record {
+		if e.Process == cleaner.Process && e.Seq == cleaner.Seq+1 {
+			cleaner = e
+		} else {
+			cleaner = events.Event{}
+		}
+		var d struct{ Block, From, To string }
+		if json.Unmarshal(e.Data, &d) != nil || d.Block != block {
+			continue
+		}
+		switch {
+		case e.Kind == "block-state" && d.From == "Draining" && d.To == "Cleaning":
+			cleaner = e
+		case e.Kind == "block-state" && cleaner.Process != "" && (d.To == "Cooling" || d.To == "Available"):
+			fails = append(fails, fmt.Sprintf("%s went from Cleaning to %s in event %d of process %s without a quiet window", block, d.To, e.Seq, e.Process))
+			cleaner = events.Event{}
+		case e.Kind == "block-state" || e.Kind == "quiet-window":
+			cleaner = events.Event{}
+		}
+	}
+	return fails
 }
 
 // quietWindow returns when the first quiet window of epoch in record
@@ -182,14 +213,20 @@ func leftCleaning(record []events.Event, block, epoch string) (after []string, a
 }
 
 // sureUntil returns the time of the last event, before any gap, of the
-// process that logged epoch's first quiet window of block.
+// process that logged epoch's first quiet window of block, or its moved
+// counter if record lacks the window.
 func sureUntil(record []events.Event, block, epoch string) time.Time {
 	var last events.Event
-	for _, e := range record {
-		var d struct{ Block, Epoch string }
-		if e.Process == last.Process && e.Seq == last.Seq+1 ||
-			last.Process == "" && e.Kind == "quiet-window" && json.Unmarshal(e.Data, &d) == nil && d.Block == block && d.Epoch == epoch {
-			last = e
+	for _, kind := range []string{"quiet-window", "quiet-moved"} {
+		for _, e := range record {
+			var d struct{ Block, Epoch string }
+			if e.Process == last.Process && e.Seq == last.Seq+1 ||
+				last.Process == "" && e.Kind == kind && json.Unmarshal(e.Data, &d) == nil && d.Block == block && d.Epoch == epoch {
+				last = e
+			}
+		}
+		if last.Process != "" {
+			break
 		}
 	}
 	return time.Unix(0, last.Realtime)
