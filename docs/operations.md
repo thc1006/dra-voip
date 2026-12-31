@@ -344,6 +344,11 @@ That directory needs a disk whose `fdatasync` takes well under 500 ms, such as a
 tmpfs will not do: when a drained relay ends, also after a reboot, dra-voip-node reads its
 journal, and without it the block goes to Quarantined.
 
+dra-voip-node removes the journals of a block's earlier relays in a round after the block is
+granted again, once their RelayEpochs are deleted, and tries again in the next round if that
+fails. Copy a journal before then if you need it. A journal whose claim is not in
+`state.db`, as after a new `state.db`, stays until you delete it.
+
 On the disk of one lab host, a virtual machine, 500 small writes, each synced, took 80 ms
 at the median and 1.6 s at the 99th percentile, and more than one in ten took over 500 ms.
 Another 500 right after took 6 ms at the median and 134 ms at the 99th percentile: the same

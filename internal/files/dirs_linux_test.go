@@ -17,6 +17,7 @@ limitations under the License.
 package files
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -107,6 +108,44 @@ func TestConfigDirCreateFsyncsClaims(t *testing.T) {
 	want := []string{"sync claims (<nil>)", "sync journal (<nil>)", "chown " + testUID + " 10001:10001"}
 	if !slices.Equal(calls, want) {
 		t.Errorf("calls %q, want %q", calls, want)
+	}
+}
+
+// The node takes the relay's journal directory before it empties it, and
+// syncs the parent without it. One that is not there is no error.
+func TestRemoveJournalDir(t *testing.T) {
+	journal := t.TempDir()
+	dir, err := MakeJournalDir(journal, testUID, os.Getuid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, JournalName), []byte("records"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var calls []string
+	oldSync, oldChown := syncDir, lchown
+	syncDir = func(d string) error {
+		_, err := os.Lstat(filepath.Join(d, testUID))
+		calls = append(calls, fmt.Sprintf("sync, gone: %v", errors.Is(err, os.ErrNotExist)))
+		return nil
+	}
+	lchown = func(path string, uid, gid int) error {
+		_, err := os.Lstat(filepath.Join(path, JournalName))
+		calls = append(calls, fmt.Sprintf("chown to the node: %v (%v)", uid == os.Geteuid(), err))
+		return oldChown(path, uid, gid)
+	}
+	t.Cleanup(func() { syncDir, lchown = oldSync, oldChown })
+	if err := RemoveJournalDir(journal, testUID); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"chown to the node: true (<nil>)", "sync, gone: true"}; !slices.Equal(calls, want) {
+		t.Errorf("calls %q, want %q", calls, want)
+	}
+	if err := RemoveJournalDir(journal, testUID); err != nil {
+		t.Errorf("a second call: %v", err)
+	}
+	if err := RemoveJournalDir(journal, ".."); err == nil {
+		t.Error("RemoveJournalDir accepted a bad UID")
 	}
 }
 

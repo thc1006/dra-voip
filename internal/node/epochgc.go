@@ -21,17 +21,20 @@ package node
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/state"
 )
 
 // CollectEpochs deletes this node's RelayEpochs of a block's earlier
-// claims once the block is granted again (design L460), with one list
-// per grant.
+// claims, and then their journals, once the block is granted again (design
+// L460), with one list per grant.
 func (n *Node) CollectEpochs(ctx context.Context) error {
 	var due []state.NamedBlock
 	err := n.Ledger.view(func(tx *ledgerTx) error {
@@ -70,8 +73,67 @@ func (n *Node) CollectEpochs(ctx context.Context) error {
 			}
 		}
 		if len(errs) == failed {
+			errs = append(errs, n.removeJournals(b))
+		}
+		if errors.Join(errs[failed:]...) == nil {
 			n.swept[b.Name] = b.ClaimUID
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// removeJournals removes the journal directories of block b's earlier
+// claims. That of a claim whose relay has not ended, or that state.db never
+// granted, stays.
+func (n *Node) removeJournals(b state.NamedBlock) error {
+	dirs, err := os.ReadDir(n.Journal)
+	if err != nil {
+		return err
+	}
+	var ended []string
+	err = n.Ledger.view(func(tx *ledgerTx) error {
+		for _, d := range dirs {
+			uid := d.Name()
+			if files.ValidUID(uid) != nil || uid == b.ClaimUID {
+				continue
+			}
+			g, _, err := tx.tx.Claim(state.Granted, uid)
+			if err != nil {
+				return err
+			}
+			if g.Record != n.Record || g.Block != b.Name {
+				continue
+			}
+			end, err := n.allEnded(tx.tx, uid)
+			if err != nil {
+				return err
+			}
+			if end {
+				ended = append(ended, uid)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, uid := range ended {
+		if err := files.RemoveJournalDir(n.Journal, uid); err != nil {
+			errs = append(errs, fmt.Errorf("journal of claim %s: %w", uid, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// allEnded reports whether each epoch of claim uid has ended.
+func (n *Node) allEnded(tx *state.LocalTx, uid string) (bool, error) {
+	epochs, err := tx.ClaimEpochs(n.Record, uid)
+	for _, id := range epochs {
+		e, _, err := tx.Epoch(n.Record, id)
+		if err != nil || e.End == "" {
+			return false, err
+		}
+	}
+	return err == nil, err
 }
