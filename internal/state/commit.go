@@ -76,7 +76,7 @@ func Update(db *bolt.DB, f func(*LocalTx) error) error {
 // commitError reads the meta pages of the database at path right after
 // the commit of transaction id failed with err. They come from the page
 // cache, which shows whether bbolt wrote the new meta. One it cannot
-// read leaves the outcome unknown.
+// read, or that is not all there, leaves the outcome unknown.
 func commitError(path string, id uint64, err error) *CommitError {
 	ce := &CommitError{TxID: id, Unknown: true, Err: err}
 	f, oerr := openOwned(path, os.O_RDONLY, 0)
@@ -87,7 +87,7 @@ func commitError(path string, id uint64, err error) *CommitError {
 	var newest uint64
 	for _, off := range []int64{0, 4096} {
 		m, rerr := readBoltMeta(f, off)
-		if rerr != nil {
+		if rerr != nil || m.short {
 			return ce
 		}
 		if m.valid {

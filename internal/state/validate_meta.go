@@ -18,8 +18,10 @@ package state
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"hash/fnv"
+	"io"
 	"os"
 )
 
@@ -36,17 +38,22 @@ type boltMeta struct {
 	root, freelist uint64
 	pgid, txid     uint64
 	valid          bool
+	short          bool   // the file ends before it
 	page           uint64 // 0 or 1, set by checkMetas
 }
 
 // readBoltMeta reads the meta page at off as bbolt validates it: magic,
-// version, then the fnv64a of the fields before the checksum. A version
-// newer than bbolt's is an error, since its layout may differ.
+// version, then the fnv64a of the fields before the checksum. A page that
+// cannot be read is an error, and so is a version newer than bbolt's,
+// since its layout may differ.
 func readBoltMeta(f *os.File, off int64) (boltMeta, error) {
 	// A page header of 16 bytes, then the meta fields and the checksum.
 	var b [80]byte
-	if n, _ := f.ReadAt(b[:], off); n < len(b) {
-		return boltMeta{}, nil
+	if n, err := readAt(f, b[:], off); n < len(b) {
+		if errors.Is(err, io.EOF) {
+			return boltMeta{short: true}, nil
+		}
+		return boltMeta{}, fmt.Errorf("read at %d: %w", off, err)
 	}
 	e := binary.NativeEndian
 	m := boltMeta{pageSize: e.Uint32(b[24:]), root: e.Uint64(b[32:]), freelist: e.Uint64(b[48:]), pgid: e.Uint64(b[56:]), txid: e.Uint64(b[64:])}
@@ -54,7 +61,7 @@ func readBoltMeta(f *os.File, off int64) (boltMeta, error) {
 	case e.Uint32(b[16:]) != boltMagic:
 		return m, nil
 	case v > boltVersion:
-		return m, fmt.Errorf("bbolt file version %d at %d, newer than %d", v, off, boltVersion)
+		return m, &ValueError{Unreadable, nil, fmt.Sprintf("bbolt file version %d at %d, newer than %d", v, off, boltVersion)}
 	case v != boltVersion:
 		return m, nil
 	}
@@ -66,9 +73,9 @@ func readBoltMeta(f *os.File, off int64) (boltMeta, error) {
 
 // checkMetas reads both meta pages of f, size bytes long, before any
 // verdict of Corrupt: a page size other than 4096 or a newer bbolt is
-// Unreadable. lost is set when bbolt would fall back from a newer meta
-// that is not valid to the older one, losing a commit. m is the meta bbolt
-// uses.
+// Unreadable, and a page that cannot be read Incomplete. lost is set when
+// bbolt would fall back from a newer meta that is not valid to the older
+// one, losing a commit. m is the meta bbolt uses.
 func checkMetas(f *os.File, size int64) (r Report, m boltMeta, lost bool) {
 	m0, err := readBoltMeta(f, 0)
 	var m1 boltMeta
@@ -95,7 +102,11 @@ func checkMetas(f *os.File, size int64) (r Report, m boltMeta, lost bool) {
 	}
 	switch {
 	case err != nil:
-		return Report{Verdict: Unreadable, Evidence: err.Error()}, use, false
+		r = failed(err)
+		if ve, ok := errors.AsType[*ValueError](err); ok {
+			r.Evidence = ve.Reason // the report has its verdict
+		}
+		return r, use, false
 	case !use.valid:
 		return Report{Verdict: Corrupt, Evidence: fmt.Sprintf("no valid meta page in %d bytes", size)}, use, false
 	case use.pageSize != 4096:
