@@ -63,13 +63,14 @@ type Placed struct {
 // Any other frame is bracketed between the nearest frames placed before
 // and after it, or left unplaced without one on each side.
 func Place(wav []int16, recv Stream, cm ContentMap, markers []MarkerHit, play playfile.Spec, m2 Method2) []Placed {
-	return PlaceTimed(wav, recv, cm, markers, play, m2, 0)
+	return PlaceTimed(wav, recv, cm, markers, play, m2, 0, 0)
 }
 
 // PlaceTimed is Place for a recorder that made up for no more than catchUp
-// of its stops, 0 if unknown. It also places a whole tone packet where by
-// arrival no other packet can have been played (onlyAt).
-func PlaceTimed(wav []int16, recv Stream, cm ContentMap, markers []MarkerHit, play playfile.Spec, m2 Method2, catchUp time.Duration) []Placed {
+// of its stops before the recording's frame upto, 0 if unknown. Up to there
+// it also places a whole tone packet where by arrival no other packet can
+// have been played (onlyAt).
+func PlaceTimed(wav []int16, recv Stream, cm ContentMap, markers []MarkerHit, play playfile.Spec, m2 Method2, catchUp time.Duration, upto int64) []Placed {
 	var located []MarkerHit
 	for _, m := range markers {
 		if m.Pos >= 0 {
@@ -121,7 +122,9 @@ func PlaceTimed(wav []int16, recv Stream, cm ContentMap, markers []MarkerHit, pl
 			}
 			in, from, to := between(skeleton, c, 2*frameSamples, w)
 			if len(in) != 1 || !alone(play, c, 2*frameSamples, max(from, spans[k][0]), min(to, spans[k][1])) {
-				in = slices.DeleteFunc(in, func(pos int64) bool { return catchUp <= 0 || !onlyAt(arrived, cm, skeleton, out[2*k], pos, catchUp) })
+				in = slices.DeleteFunc(in, func(pos int64) bool {
+					return catchUp <= 0 || !onlyAt(arrived, cm, skeleton, out[2*k], pos, catchUp, upto)
+				})
 			}
 			if len(in) == 1 {
 				set(2*k, in[0], Exact)
@@ -244,13 +247,17 @@ func held(recv Stream, cm ContentMap, k int, catchUp time.Duration) int64 {
 // played at pos took no longer than held from its arrival, counted from the
 // frame of sk before p, and was there before it was played, counted from
 // the frame after p, which itself took no longer than held. A recorder that
-// makes up for no more than catchUp keeps the played packet within them.
-func onlyAt(recv Stream, cm ContentMap, sk []Placed, p Placed, pos int64, catchUp time.Duration) bool {
+// makes up for no more than catchUp keeps the played packet within them, so
+// the frame after p must lie before upto.
+func onlyAt(recv Stream, cm ContentMap, sk []Placed, p Placed, pos int64, catchUp time.Duration, upto int64) bool {
 	i, _ := slices.BinarySearchFunc(sk, p.Content, func(q Placed, c int64) int { return cmp.Compare(q.Content, c) })
 	if i == 0 || i == len(sk) {
 		return false
 	}
 	prev, next := sk[i-1], sk[i]
+	if next.Pos+frameSamples > upto {
+		return false
+	}
 	start := func(q Placed) int64 { return q.Pos - int64(q.Frame)*frameSamples }
 	// longer is how much longer packet k took to pos than q's to its place.
 	longer := func(k int, pos int64, q Placed) int64 {

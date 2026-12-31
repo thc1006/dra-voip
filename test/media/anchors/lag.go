@@ -39,17 +39,17 @@ func Lag(r Result, a Anchor) int64 {
 }
 
 // CatchUp bounds how much of its stops the recorder made up for after any
-// frame up to r's last anchor, 0 with fewer than two anchors. A frame can be
-// further behind than the anchor after it, by the time of the callbacks
-// since the anchor before.
-func CatchUp(r Result) time.Duration {
+// frame before upto, those of r's last anchor. Both are 0 with fewer than two
+// anchors. A frame can be further behind than the anchor after it, by the
+// time of the callbacks since the anchor before.
+func CatchUp(r Result) (most time.Duration, upto int64) {
 	if len(r.Ordinary) < 2 {
-		return 0
+		return 0, 0
 	}
-	var most, before int64
+	var n int64
 	for _, a := range r.Ordinary {
-		most = max(most, Lag(r, a)+(a.Frames-before)/framesPerCallback)
-		before = a.Frames
+		n = max(n, Lag(r, a)+(a.Frames-upto)/framesPerCallback)
+		upto = a.Frames
 	}
-	return time.Duration(most * tick)
+	return time.Duration(n * tick), upto
 }
