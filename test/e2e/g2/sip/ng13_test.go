@@ -264,6 +264,9 @@ func TestRefused(t *testing.T) {
 	reinvite.A.SIP = []SIPLine{{Sent: true, CSeq: 2, Method: "INVITE"}, {CSeq: 2, Status: 488, Method: "INVITE"}}
 	busy := unread(nolog)
 	busy.B.SIP = []SIPLine{r.B.SIP[0], {At: r.A.SIP[1].At, Sent: true, Start: "SIP/2.0 486 Busy Here", Status: 486, CSeq: 1, Method: "INVITE"}}
+	// ua-b's log lost its 200, and a copy of the INVITE came after the ACK.
+	again := lacking(busy, "ua-b/out/sip.log")
+	again.B.SIP = slices.Insert(slices.Clone(busy.B.SIP), 1, SIPLine{At: busy.B.SIP[1].At.Add(-time.Millisecond), Method: "ACK", CSeq: 1})
 	busyRe := busy
 	busyRe.B.SIP = []SIPLine{{CSeq: 2, Method: "INVITE"}, {Sent: true, CSeq: 2, Status: 488, Method: "INVITE"}}
 	for _, c := range []struct {
@@ -276,6 +279,7 @@ func TestRefused(t *testing.T) {
 		{"no sip.log of ua-a", nolog, "fail holds void holds", "fail fail void void holds"},
 		{"neither", unread(nolog), "void void void void", "void void void void void"},
 		{"neither, a 486 of ua-b's", busy, "fail void void void", "fail void void void void"},
+		{"neither, a 486 of ua-b's after an ACK", again, "void void void void", "void void void void void"},
 		{"neither, only a re-INVITE's 488 of ua-b's", busyRe, "fail void void void", "void void void void void"},
 		{"only a re-INVITE's 488 in ua-a's log", unread(reinvite), "void void void void", "void void void void void"},
 	} {

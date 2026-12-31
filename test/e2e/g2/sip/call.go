@@ -271,7 +271,10 @@ func (r Run) setUp(length time.Duration) (t0 time.Time, cs []uint32, c call) {
 		unsure := (!ok || later) && (!found || r.bridgeLost() != "")
 		c.Early = r.early(seen, length)
 		c.Refused = cmp.Or(c.Refused, refused(seen))
-		if got := final(r.B.SIP, true, 1); got.Status >= 300 {
+		// After an ACK, ua-b refused only a late copy of the INVITE.
+		got := final(r.B.SIP, true, 1)
+		acked := slices.ContainsFunc(r.B.SIP, func(l SIPLine) bool { return !l.Sent && l.Method == "ACK" && l.CSeq == 1 && l.At.Before(got.At) })
+		if got.Status >= 300 && !acked {
 			c.Refused = cmp.Or(c.Refused, fmt.Sprintf("%s sent %d to %s's INVITE", r.B.Name, got.Status, r.A.Name))
 		}
 		peer := peerOf(r.B.SIP)
