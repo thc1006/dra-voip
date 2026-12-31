@@ -51,8 +51,9 @@ func sealed(records []journal.Record, epoch string) error {
 }
 
 // offerErrs is what keeps records from showing what Offered wants, or
-// OfferedUnsealed if stopped. cut, an unseenError, is why records are not
-// the whole journal, if so. An epoch or a callID of "" is not known.
+// OfferedUnsealed if stopped. cut is why records are not the whole journal,
+// if so: an unseenError, unless the journal itself is at fault. An epoch or
+// a callID of "" is not known.
 func offerErrs(records []journal.Record, cut error, epoch, callID string, stopped bool) []error {
 	ended := ReadToEnd(records, cut)
 	var errs []error
