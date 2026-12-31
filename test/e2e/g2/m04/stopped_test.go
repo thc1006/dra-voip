@@ -266,6 +266,7 @@ func TestJudgeStoppedAfterAdd(t *testing.T) {
 // A block that did not become Available fails the run only when the node's
 // whole log and the ResourceSlices after the stop both lack it.
 func TestJudgeStoppedAtBlock(t *testing.T) {
+	t.Parallel()
 	const nodes = `{"items": [{"metadata": {"name": "worker"}, "status": {"conditions": [{"type": "Ready", "status": "True", "lastTransitionTime": "2026-12-20T00:00:00Z"}]}}]}`
 	for _, tc := range []struct {
 		name   string

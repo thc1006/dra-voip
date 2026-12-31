@@ -153,6 +153,7 @@ func silence(t *testing.T, dir string) {
 
 // Without its run.json a lab run is void, also when its calls were not heard.
 func TestJudgeLostPurpose(t *testing.T) {
+	t.Parallel()
 	for _, file := range []string{"call-a.exit", "call-a.log"} {
 		dir := oracleRun(t, formalRun)
 		remove(t, dir, "run.json")
