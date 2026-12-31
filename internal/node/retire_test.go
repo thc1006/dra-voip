@@ -122,6 +122,129 @@ func TestRetireAvailable(t *testing.T) {
 	}
 }
 
+// A block retired before the node added it is Retired, clean, after one
+// relaxation, and listed so, unless a socket or a call may hold it, its
+// quarantine is not stored yet, its address retired or was transferred, or
+// the status lists it already.
+func TestRetireBeforeAdded(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		setup   func(tn *testNode)
+		state   string // "" if not stored
+		listed  []bool // clean, of the block in status.retiredBlocks
+		refused string // what AddBlocks returns
+	}{
+		{"free", func(*testNode) {}, "Retired", []bool{true}, ""},
+		{"socket on its media", func(tn *testNode) {
+			tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: gateDump("10.77.0.11:20300", 77)}
+		}, "", nil, "20300"},
+		{"scan incomplete", func(tn *testNode) { tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: {}} }, "", nil, "scan"},
+		{"call on its set", func(tn *testNode) {
+			tn.api.counts = []v1alpha1.WitnessCount{{SetID: tn.api.eo.Spec.Blocks[1].KamailioSetID, ClaimUID: "claim-x",
+				Epoch: ids.EpochID{9}.String(), Dialogs: 1, Established: 1}}
+		}, "Quarantined", nil, "WitnessDialog"},
+		{"quarantine not stored", func(tn *testNode) {
+			tn.unstored = map[string]string{tn.api.eo.Spec.Blocks[1].Name: "WitnessDialog"}
+		}, "Quarantined", nil, ""},
+		{"address retired", func(tn *testNode) { tn.api.eo.Spec.Retired = true }, "", nil, ""},
+		{"address transferred", func(tn *testNode) {
+			o := tn.api.eo.Spec.Owners
+			tn.api.eo.Spec.Owners = []v1alpha1.Owner{{MachineUUID: "machine-0", NodeName: "worker-0"}, o[0]}
+		}, "", nil, ""},
+		{"entry that does not parse", func(tn *testNode) { tn.api.eo.Spec.Blocks[1].MediaLast = 1 }, "", nil, ""},
+		{"listed already", func(tn *testNode) {
+			tn.api.eo.Status.RetiredBlocks = []v1alpha1.RetiredBlock{{Name: tn.api.eo.Spec.Blocks[1].Name}}
+		}, "", []bool{false}, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			tn := newTestNode(t)
+			eo, b := grownEO(t, 20256)
+			eo.Spec.Blocks[1].Retired = true
+			tn.api.eo.Spec = eo.Spec
+			c.setup(tn)
+			name := endpoint.DeviceName(b)
+			err := tn.AddBlocks(t.Context())
+			if (err == nil) != (c.refused == "") || err != nil && !strings.Contains(err.Error(), c.refused) {
+				t.Errorf("AddBlocks = %v, want %q", err, c.refused)
+			}
+			if err := tn.writeBack(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			got, ok := tn.stored(t, name)
+			if got.State != c.state || ok && got.State == "Retired" && (got.RetiredFrom != "Available" || !got.RetiredClean) {
+				t.Errorf("block %+v, want %q, clean from Available if Retired", got, c.state)
+			}
+			var listed []bool
+			for _, r := range tn.record().Status.RetiredBlocks {
+				if r.Name == name {
+					listed = append(listed, r.Clean)
+				}
+			}
+			if !slices.Equal(listed, c.listed) {
+				t.Errorf("listed with clean %v, want %v", listed, c.listed)
+			}
+			writes := len(tn.api.history)
+			if err := tn.AddBlocks(t.Context()); c.refused == "" && (err != nil || len(tn.api.history) != writes) {
+				t.Errorf("second round: %v, %d status writes; want none", err, len(tn.api.history)-writes)
+			}
+		})
+	}
+}
+
+// A block retired before it was added is left as it is while an unretired
+// one could not work next to it, so that one goes on, added before or not.
+func TestRetireBeforeAddedCollides(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		change func(e *v1alpha1.BlockEntry, first v1alpha1.BlockEntry)
+	}{
+		{"same gate", func(e *v1alpha1.BlockEntry, first v1alpha1.BlockEntry) { e.GateIngress = first.GateIngress }},
+		{"same set ID", func(e *v1alpha1.BlockEntry, first v1alpha1.BlockEntry) { e.KamailioSetID = first.KamailioSetID }},
+		{"gate in its media", func(e *v1alpha1.BlockEntry, first v1alpha1.BlockEntry) { e.GateIngress.Port = int32(first.MediaFirst) }},
+	} {
+		// collide appends to eo a retired block that collides with block i.
+		collide := func(t *testing.T, eo *v1alpha1.EndpointOwnership, i int, media int64, k int32) string {
+			grow(t, eo, media, k)
+			e := &eo.Spec.Blocks[len(eo.Spec.Blocks)-1]
+			c.change(e, eo.Spec.Blocks[i])
+			b, _ := endpoint.ParseBlockEntry(eo.Spec, *e)
+			e.Name, e.Retired = endpoint.DeviceName(b), true
+			if _, err := endpoint.ParseBlockEntry(eo.Spec, *e); err != nil {
+				t.Fatal(err)
+			}
+			return e.Name
+		}
+		t.Run(c.name+"/added before", func(t *testing.T) {
+			tn := newTestNode(t)
+			eo := testEO()
+			retired := collide(t, &eo, 0, 20256, 1)
+			tn.api.eo.Spec = eo.Spec
+			if err := tn.AddBlocks(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if b, ok := tn.stored(t, retired); ok {
+				t.Errorf("retired block stored %s, want it left out", b.State)
+			}
+			tn.mustPrepare(t)
+		})
+		t.Run(c.name+"/both new", func(t *testing.T) {
+			tn := newTestNode(t)
+			eo, first := grownEO(t, 20256)
+			retired := collide(t, &eo, 1, 20512, 2)
+			tn.api.eo.Spec = eo.Spec
+			if err := tn.AddBlocks(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if b, _ := tn.stored(t, endpoint.DeviceName(first)); b.State != "Available" {
+				t.Errorf("unretired block %q, want Available", b.State)
+			}
+			if b, ok := tn.stored(t, retired); ok {
+				t.Errorf("retired block stored %s, want it left out", b.State)
+			}
+		})
+	}
+}
+
 // Each block that the record does not list gets an Event, whatever its
 // state, and stays as it is.
 func TestRetireBlocksUnlisted(t *testing.T) {

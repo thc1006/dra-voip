@@ -244,7 +244,8 @@ func (tn *testNode) localGen(t *testing.T) uint64 {
 	return local
 }
 
-// A block retired by the time its base is read again is not added.
+// A block retired by the time its base is read again is not added, nor
+// does one the base lists unretired go to Retired.
 func TestAddBlockRetiredAtBase(t *testing.T) {
 	tn := newTestNode(t)
 	eo, b := grownEO(t, 20256)
@@ -256,6 +257,11 @@ func TestAddBlockRetiredAtBase(t *testing.T) {
 	}
 	if _, ok := tn.stored(t, endpoint.DeviceName(b)); ok || tn.api.eo.Status.Generation != 0 {
 		t.Errorf("block stored %v, record at generation %d; want neither", ok, tn.api.eo.Status.Generation)
+	}
+	tn.api.eo.Spec.Blocks[1].Retired = false
+	err = tn.relaxNew(t.Context(), b, true)
+	if _, ok := tn.stored(t, endpoint.DeviceName(b)); ok || err == nil || !strings.Contains(err.Error(), "no longer lists") {
+		t.Errorf("relaxNew of a block listed unretired = %v, stored %t; want refused", err, ok)
 	}
 	err = tn.Ledger.update(context.Background(), func(tx *ledgerTx) error {
 		all, err := tx.Intents()

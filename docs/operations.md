@@ -367,7 +367,13 @@ it](#retiring-a-block) and add a new one. The last column has what else to do.
 Retirement is the only way out of Quarantined: DRA VoIP never puts a Quarantined block
 back in service. It also takes an Available block out of service for good. A block the
 record marks retired moves to Retired from Available, from Cooling once it has cooled,
-and from Quarantined once its relay has ended. A Retired block is never published again.
+and from Quarantined once its relay has ended. One that dra-voip-node has not added yet
+moves there too, clean, once no socket holds its ports. If the witness shows a call on its
+set, it is quarantined first and retires not clean. While it has the gate port or the set ID
+of a block that is not retired, or its gate port is one of that block's ports, it stays as it
+is, and `status.retiredBlocks` does not name it. So does a block that joins the record after a
+transfer or a `reenroll`, and is retired before dra-voip-node adds it. One that was in the
+record then is quarantined and retires not clean. A Retired block is never published again.
 Its ports may go to a new block only when it was retired clean, from Available or
 Cooling. A cooled block whose relay was ready to register, but was not registered, stays
 Cooling while its RelayEpoch does not exist. Marked retired, it moves to Retired once the
