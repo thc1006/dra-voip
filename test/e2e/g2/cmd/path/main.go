@@ -392,6 +392,10 @@ func judgeFormal(dir string, stdout, stderr io.Writer) int {
 // run's captures.
 var judgeRun = g0b.JudgeFormal
 
+// otherJudges are the cases that g0run runs formally too and whose own judges
+// see what they add to the path case. g2path.sh refuses the same.
+var otherJudges = []string{"M04", "M10", "M11", "M16", "M17", "NG05", "NG11"}
+
 // formal judges the formal run in call by the oracle its run.json names
 // and the checks of the path run in dir, and returns the judged run.
 func formal(dir, call string) (runjson.Run, error) {
@@ -401,6 +405,9 @@ func formal(dir, call string) (runjson.Run, error) {
 	}
 	if r.Purpose != "formal" {
 		return runjson.Run{}, fmt.Errorf("run %s is not a formal run", r.RunID)
+	}
+	if slices.Contains(otherJudges, r.CaseID) {
+		return runjson.Run{}, fmt.Errorf("run %s is of case %s, which has another judge", r.RunID, r.CaseID)
 	}
 	// A run that did not start keeps its verdict: there is no call to judge.
 	if len(r.NotStarted) > 0 {
