@@ -1225,6 +1225,8 @@ type rawUA struct {
 	got  chan rawMsg
 	// contact is the Contact URI of its replies; sip:callee@addr if empty.
 	contact string
+	// noContact leaves the Contact out of its replies.
+	noContact bool
 }
 
 type rawMsg struct {
@@ -1300,8 +1302,10 @@ func (u *rawUA) replyAs(req rawMsg, tag, status, sdp string) {
 		}
 	}
 	if sdp != "" {
-		contact := cmp.Or(u.contact, "sip:callee@"+u.addr)
-		resp += fmt.Sprintf("Contact: <%s>\r\nContent-Type: application/sdp\r\n", contact)
+		if !u.noContact {
+			resp += fmt.Sprintf("Contact: <%s>\r\n", cmp.Or(u.contact, "sip:callee@"+u.addr))
+		}
+		resp += "Content-Type: application/sdp\r\n"
 	}
 	resp += fmt.Sprintf("Content-Length: %d\r\n\r\n%s", len(sdp), sdp)
 	_, _ = u.c.WriteToUDP([]byte(resp), req.from)

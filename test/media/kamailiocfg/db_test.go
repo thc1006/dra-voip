@@ -25,6 +25,7 @@ import (
 	"crypto/md5"
 	"fmt"
 	"net"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -351,6 +352,118 @@ func TestG2DatabaseRefusedAtAck(t *testing.T) {
 	k.restart()
 	if got := strings.TrimSpace(string(k.kamcmd("dlg.profile_get_size", "epoch", "s:claim-1:ep-1"))); got != "1" {
 		t.Errorf("after the restart, the profile has %s calls, want 1", got)
+	}
+}
+
+// The first 2xx of a call has one Contact value, which the call's row needs:
+// without it the caller gets 500, the relay no answer, and the call's delete
+// is recorded. A comma in angle brackets, or in quotes as Kamailio reads them,
+// starts no second value.
+func TestG2AnswerContact(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	for id, tc := range map[string]struct{ contact, want string }{
+		"none":        {"", "500"},
+		"empty":       {" ", "500"},
+		"star":        {"*", "500"},
+		"open":        {"<sip:a@127.0.0.1:9", "500"},
+		"two":         {"<sip:a@127.0.0.1:9>, <sip:b@127.0.0.1:9>", "500"},
+		"two-bare":    {"sip:a@127.0.0.1:9,sip:b@127.0.0.1:9", "500"},
+		"two-param":   {"<sip:a@127.0.0.1:9>;p >sip:b@127.0.0.1:9", "500"},
+		"two-single":  {"<sip:a@127.0.0.1:9>;p='x'>sip:b@127.0.0.1:9", "500"},
+		"two-quotes":  {`<sip:a@127.0.0.1:9>;p=a"b,sip:c"d"`, "500"},
+		"two-token":   {`<sip:a@127.0.0.1:9>;p=a="b,sip:c@127.0.0.1:9;r"`, "500"},
+		"two-escape":  {`<sip:a@127.0.0.1:9>;p="a\",sip:c@127.0.0.1:9;r"`, "500"},
+		"two-escapes": {`<sip:a@127.0.0.1:9>;p="a\",sip:b@127.0.0.1:9;q=\"d"`, "500"},
+		"two-equals":  {`<sip:a@127.0.0.1:9>;p==",<sip:a@127.0.0.1:9>;"`, "500"},
+		"two-inner":   {`<sip:a@127.0.0.1:9>;p=x=",sip:b@127.0.0.1:9;"`, "500"},
+		"two-mixed":   {`<sip:a@127.0.0.1:9>;p='=";q=',sip:c@127.0.0.1:9;r"`, "500"},
+		"two-name":    {`"a\\" <sip:a@127.0.0.1:9>;p="x sip:b@127.0.0.1:9,sip:c@127.0.0.1:9;q"`, "500"},
+		"two-vtab":    {"<sip:a@127.0.0.1:9>;p=\v\"x,sip:c@127.0.0.1:9;r\"", "500"},
+		"two-folded":  {"<sip:a@127.0.0.1:9>\r\n , <sip:b@127.0.0.1:9>", "500"},
+		"two-nul":     {"<sip:a@127.0.0.1:9>;p=\x00, <sip:b@127.0.0.1:9>", "500"},
+		"folded":      {"<sip:a@127.0.0.1:9>\r\n ;methods=\"INVITE,\r\n ACK\"", "200"},
+		"comma-bare":  {`sip:a@127.0.0.1:9;methods="INVITE, ACK"`, "200"},
+		"param-angle": {"sip:a@127.0.0.1:9;p=<x>", "200"},
+		"param-space": {"<sip:a@127.0.0.1:9> ; expires = 60 ;\tq=0.5", "200"},
+		"comma-apos":  {"<sip:a@127.0.0.1:9>;p='x, y'", "200"},
+		"instance":    {`<sip:a@127.0.0.1:9>;+sip.instance = "<urn:uuid:1>"`, "200"},
+		"comma-name":  {`"Doe \"J\", J" <sip:a@127.0.0.1:9>`, "200"},
+		"comma-uri":   {"A B <sip:a,b@127.0.0.1:9>;p", "200"},
+		"comma-param": {`<sip:a@127.0.0.1:9>;q=1;methods="INVITE, ACK";p`, "200"},
+	} {
+		t.Run(id, func(t *testing.T) {
+			for len(b.got) > 0 {
+				<-b.got
+			}
+			callee, caller := newRawUA(t), newUA(t, "", "")
+			callee.noContact = true
+			caller.send(k, inviteRequest(caller.addr, id, "callee@"+callee.addr, offer))
+			inv := callee.next(t, "INVITE ")
+			recv(t, b.got, "offer")
+			status := "200 OK"
+			if tc.contact != "" {
+				status += "\r\nContact: " + tc.contact
+			}
+			callee.reply(inv, status, answerSDP)
+			caller.next(t, "SIP/2.0 "+tc.want)
+			rows := k.psql("kamailio", "SELECT count(*) FROM dialog WHERE callid = '"+id+"'")
+			if tc.want == "200" {
+				recv(t, b.got, "answer")
+				if rows != "1" {
+					t.Errorf("%s: %s rows, want 1", id, rows)
+				}
+				return
+			}
+			if len(b.got) != 0 || rows != "0" {
+				t.Errorf("%s: %d answers at the relay and %s rows, want none", id, len(b.got), rows)
+			}
+			wantDelete(t, k.deletes(), id, 1)
+		})
+	}
+}
+
+// Two Contact values in an INVITE get it 500 before the relay has an offer.
+// In a re-INVITE or its 2xx they leave the call's row as it was.
+func TestG2TwoContacts(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	const two = "Contact: <sip:a@127.0.0.1:9>, <sip:b@127.0.0.1:9>"
+	contact := regexp.MustCompile("Contact: .+>")
+	u, caller := newUA(t, "callee", answerSDP), newUA(t, "", "")
+	caller.send(k, contact.ReplaceAllString(inviteRequest(caller.addr, "two-invite", "callee@"+u.addr, offer), two))
+	caller.next(t, "SIP/2.0 500")
+	if len(b.got) != 0 {
+		t.Errorf("the relay got\n%s", <-b.got)
+	}
+
+	c := k.dialFrom(caller, "two-reinvite", u)
+	c.ack()
+	u.next(t, "ACK")
+	row := func() string {
+		return k.psql("kamailio", "SELECT state, caller_contact, callee_contact FROM dialog WHERE callid = 'two-reinvite'")
+	}
+	want := "4|sip:caller@" + caller.addr + "|sip:callee@" + u.addr
+	raw := &rawUA{c: u.c, addr: u.addr, tag: u.tag}
+	for _, status := range []string{"200 OK", "200 OK\r\n" + two} {
+		c.cseq++
+		req := c.in("INVITE", caller.addr, offer)
+		if status == "200 OK" {
+			req = contact.ReplaceAllString(req, two)
+		}
+		caller.send(k, req)
+		raw.reply(rawMsg{u.next(t, "INVITE"), net.UDPAddrFromAddrPort(k.sip)}, status, answerSDP)
+		caller.next(t, "SIP/2.0 200")
+		c.ack()
+		u.next(t, "ACK")
+		if !eventually(func() bool { return row() == want }) {
+			t.Errorf("the row has %s, want %s", row(), want)
+		}
+	}
+	if d := fmt.Sprint(k.deletes()); strings.Contains(d, "two-reinvite") {
+		t.Errorf("the call's delete is recorded: %s", d)
 	}
 }
 
