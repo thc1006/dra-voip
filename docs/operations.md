@@ -1428,7 +1428,7 @@ add new ones. `<chart>` is the chart's directory in the new release's source tre
    The chart rolls dra-voip-node with `maxSurge: 0`: a node's old Pod stops before the new
    one's image is pulled, and the node has no plugin until the new Pod has registered.
    Pull the new node image on every node first, for example with `crictl pull <image>`.
-   *Not yet run from this guide.*
+   *Followed on kind at the later commit, on nodes that had the image already.*
 
    With `node.handover=true`, `node.updateStrategy.maxSurge=1` and
    `node.updateStrategy.maxUnavailable=0` the new Pod starts beside the old one and asks it
@@ -1445,7 +1445,8 @@ add new ones. `<chart>` is the chart's directory in the new release's source tre
    yields, and the rollout then waits at the first node. So set `node.handover=true` in one
    upgrade with `maxSurge` 0, and
    `maxSurge` 1 in a later one. Set `maxSurge` back to 0 before a downgrade to a release
-   without `node.handover`. It needs `node.metricsPort` 0. *Not yet run from this guide.*
+   without `node.handover`. It needs `node.metricsPort` 0. *Followed on kind at the later
+   commit, for an upgrade in which each new Pod became ready.*
 
    Outside the relay namespaces the chart's policies refuse a new Pod on the host network
    whose spec sets user 10001, the relays' user, for a container. Pods that already run
@@ -1497,7 +1498,7 @@ add new ones. `<chart>` is the chart's directory in the new release's source tre
    With `relay.image` set, each relay Pod created after the upgrade requests 100m of CPU and
    128Mi of memory by default, and stays Pending while no node it may run on has that much
    left; `--set relay.resources=null` in the command below leaves the requests out.
-   *Not yet run from this guide.*
+   *Followed on kind at the later commit.*
 
    If the release sets `controller.metricsPort`, also pass `controller.metricsFrom` in the
    command below, with `--set-json` or a values file. Where the network plugin enforces
@@ -1565,7 +1566,7 @@ add new ones. `<chart>` is the chart's directory in the new release's source tre
    rollout at its node. One whose `/readyz` fails is marked not ready only 10 to 15
    seconds later, so the rollout may reach another node first. A reconcile round that
    fails without ending the process (`periodic round failed` in its log) does not stop
-   the rollout. *Not yet run from this guide.*
+   the rollout. *Followed on kind at the later commit, for a process that exits at once.*
 
    A dra-voip-node that has published its ResourceSlices is not Ready once it has heard
    nothing of them for 2 minutes and 10 seconds while an API server answers. Each request
