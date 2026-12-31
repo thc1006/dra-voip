@@ -1764,6 +1764,10 @@ add new ones. `<chart>` is the chart's directory in the new release's source tre
    helm rollback dra-voip <revision> -n dra-voip-system --wait
    ```
 
+   After either way back, do step 2 again, now for the older image. With Helm 3 both
+   commands can return before the last node's new Pod is Ready. *Followed on kind with
+   `kamailio` and Helm v3.22.2.*
+
    The policy of a release without `uncheckedDeviceClasses` wants a selector that is only
    `device.driver ==` and the quoted driver. After going back to one, either way, it
    refuses to create or update a class without such a selector, for example NVIDIA's
