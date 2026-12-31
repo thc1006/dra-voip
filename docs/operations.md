@@ -48,7 +48,7 @@ roles:
 | Reopening Kamailio | delete `pods` in `dra-voip-system` |
 | Replacing blocks after a restart of Kamailio | patch `nodes` and delete `pods`, as for maintenance |
 | Confirming a replaced relay ledger | list `events` in `dra-voip-system`; get and patch `configmaps` and delete `relays` in the relays' namespaces; to make a missing ledger, what Upgrades needs |
-| Upgrades | cluster-admin for `make apply-crds` and Helm; get `configmaps` in the managed namespaces for `voip-relays`; get and patch `namespaces`, in the `adminGroup`, to change a Pod Security label |
+| Upgrades | cluster-admin for `make apply-crds` and Helm; get `configmaps` in the managed namespaces for `voip-relays`; get and patch `namespaces`, in the `adminGroup`, to change a Pod Security label; get, list and watch `daemonsets` in `dra-voip-system` |
 
 The guide follows the code on main at
 `a60691dfc9d1a417505850ea5c8c82559665a34fc5c26fb2b70efe108b1b521b`. The dra-voip-plan
@@ -82,8 +82,8 @@ unregistered relay and the steps for Kamailio's Pod of
 [Retiring a block](#retiring-a-block), steps 6 and 7 of
 [Transferring an address](#transferring-an-address-to-a-new-machine) and
 [Upgrading and rolling back the chart](#upgrading-and-rolling-back-the-chart), but at
-`40c02eefa74690a68ac78fb9c5f71e9c1d56462fbec0fbe11c9ca695bbba8795` for its step on taking a
-namespace out of `managedNamespaces`, and at
+`40c02eefa74690a68ac78fb9c5f71e9c1d56462fbec0fbe11c9ca695bbba8795` for its steps on taking a
+namespace out of `managedNamespaces` and on waiting for the DaemonSet's rollout, and at
 `2c1546c47d7cd35328da66c749fcb1944235e09be6b60919dcf926a2b7617713` for
 [Clearing a claim](#clearing-a-claim-that-kubelet-never-unprepares);
 [#2954](https://github.com/thc1006/dra-voip/issues/2954) asks for a lab run of each
@@ -1697,11 +1697,13 @@ add new ones. `<chart>` is the chart's directory in the new release's source tre
    not start the time again. A dra-voip-node that starts while no API server answers is not
    Ready until it has published.
 
-2. Check that each dra-voip-node Pod runs the new image and has not restarted, and that
-   the blocks and relays are as before, as [What to look at](#what-to-look-at) shows.
-   *Followed on kind.*
+2. Wait for the DaemonSet's rollout: with Helm 3, `--wait` can return before the last
+   node's new Pod is Ready. Then check that each dra-voip-node Pod runs the new image and
+   has not restarted, and that the blocks and relays are as before, as
+   [What to look at](#what-to-look-at) shows. *Followed on kind; the wait with `kamailio`.*
 
    ```
+   kubectl rollout status daemonset/dra-voip-node -n dra-voip-system --timeout=5m
    kubectl get pods -n dra-voip-system -l app.kubernetes.io/name=dra-voip-node -o json |
      jq -r '.items[] | [.spec.nodeName, .spec.containers[0].image,
        (.status.containerStatuses[0].restartCount // "not started")] | @tsv'
