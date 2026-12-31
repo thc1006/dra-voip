@@ -157,12 +157,20 @@ func TestEvidenceMemberEnabled(t *testing.T) {
 	}
 }
 
-// Without the rows of the set database there is no answer.
+// Without the rows of the set database or Kamailio's members there is no
+// answer.
 func TestEvidenceNoRows(t *testing.T) {
-	e, ctl, api := asker(t)
-	ctl.db.down = true
-	if err := e.Evidence(t.Context()); !errors.Is(err, errDB) || api.answers != 0 {
-		t.Errorf("%v and %d answers, want %v and none", err, api.answers, errDB)
+	errShow := errors.New("ctl: i/o timeout")
+	for _, want := range []error{errDB, errShow} {
+		e, ctl, api := asker(t)
+		if want == errDB {
+			ctl.db.down = true
+		} else {
+			ctl.fail["rtpengine.show"] = errShow
+		}
+		if err := e.Evidence(t.Context()); !errors.Is(err, want) || api.answers != 0 {
+			t.Errorf("%v and %d answers, want %v and none", err, api.answers, want)
+		}
 	}
 }
 

@@ -467,12 +467,7 @@ func TestRecordUnreadMarkNotRead(t *testing.T) {
 	e, ctl, api := applier(t)
 	_ = e.reconcile(t.Context())
 	readable := unreadable(t, e)
-	ctl.hook = func() {
-		delete(ctl.fail, "htable.get")
-		if ctl.calls[len(ctl.calls)-1] == "htable.get tok unread" {
-			ctl.fail["htable.get"] = errors.New("ctl: i/o timeout")
-		}
-	}
+	failOn(ctl, "htable.get tok unread", errors.New("ctl: i/o timeout"))
 	for range 2 {
 		_ = e.reconcile(t.Context())
 	}

@@ -362,12 +362,7 @@ func endedUnread(t *testing.T) (*Executor, *fakeCtl) {
 		t.Fatal(err)
 	}
 	ctl.reply["dlg.list"] = []binrpc.Value{}
-	ctl.hook = func() {
-		delete(ctl.fail, "htable.get")
-		if strings.HasPrefix(ctl.calls[len(ctl.calls)-1], "htable.get ans") {
-			ctl.fail["htable.get"] = errors.New("ctl: i/o timeout")
-		}
-	}
+	failOn(ctl, "htable.get ans", errors.New("ctl: i/o timeout"))
 	return e, ctl
 }
 
@@ -842,12 +837,7 @@ func TestEndCallsCallerNotTold(t *testing.T) {
 	}
 	ctl.reply["dlg.list"] = nil
 	// Only the reads of the callers' sides fail.
-	ctl.hook = func() {
-		delete(ctl.fail, "htable.get")
-		if strings.HasPrefix(ctl.calls[len(ctl.calls)-1], "htable.get ans") {
-			ctl.fail["htable.get"] = errors.New("ctl: i/o timeout")
-		}
-	}
+	failOn(ctl, "htable.get ans", errors.New("ctl: i/o timeout"))
 	e.mu.Lock()
 	r, _ := e.load()
 	_, err := e.endRound(t.Context(), &r, 7)

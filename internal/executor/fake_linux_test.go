@@ -240,6 +240,17 @@ func onCall(ctl *fakeCtl, prefix string, f func()) {
 	}
 }
 
+// failOn makes each call of ctl that starts with prefix fail with err.
+func failOn(ctl *fakeCtl, prefix string, err error) {
+	method, _, _ := strings.Cut(prefix, " ")
+	ctl.hook = func() {
+		delete(ctl.fail, method)
+		if strings.HasPrefix(ctl.calls[len(ctl.calls)-1], prefix) {
+			ctl.fail[method] = err
+		}
+	}
+}
+
 // killed is the panic of a hook that ends the executor in a call.
 type killed struct{}
 
