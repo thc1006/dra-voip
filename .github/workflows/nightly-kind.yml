@@ -150,7 +150,7 @@ jobs:
     uses: ./.github/workflows/g2-path-check.yml # zizmor: ignore[self-repository]
     with:
       seed: ${{ needs.seed.outputs.seed }}
-      cases: control forcestop activedrain transfer m04/m04
+      cases: control forcestop fencewait activedrain transfer m04/m04
 
   # path on the oldest Kubernetes the chart allows, with the node image that
   # kind v0.33.0 publishes; e2e-kind.yml's K02 K03 leg pins the same one.
