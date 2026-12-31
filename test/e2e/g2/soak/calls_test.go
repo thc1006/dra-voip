@@ -144,7 +144,7 @@ func TestCalls(t *testing.T) {
 		{name: "a call that another relay gave up", change: func(f files) {
 			f["relays/u2.journal"], f["relays/u2.log"] = sealed(t, "e-u2", tried), strings.Replace(f["relays/u2.log"], "seq=1", "seq=8", 1)
 		}},
-		{name: "a carrier's journal missing", change: remove("relays/u1.journal"), kind: "soak-calls", result: "void", want: "journal"},
+		{name: "a carrier's journal missing", change: remove("relays/u1.journal"), kind: "soak-calls soak-drains", result: "void", want: "journal"},
 		{name: "a call without a directory", change: func(f files) {
 			maps.DeleteFunc(f, func(name, _ string) bool { return strings.HasPrefix(name, "calls/001/") })
 		}, kind: "soak-calls", result: "void", want: "2 calls were placed, and 1 have a directory"},

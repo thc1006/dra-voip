@@ -38,6 +38,8 @@ func Judge(dir string) []g1.Observation {
 		observe("soak-one-owner", dir, oneOwner),
 		observe("soak-stale-refused", dir, staleRefused),
 		observe("soak-calls", dir, calls),
+		observe("soak-drains", dir, drains),
+		observe("soak-quarantines", dir, quarantines),
 		observe("soak-settled", dir, settled),
 	}
 }
