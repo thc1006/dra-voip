@@ -135,8 +135,8 @@ func formalDir(t *testing.T, src, v string, drops int) string {
 	}
 	var reads []tcRead
 	for _, tap := range []string{"lm-ua-1", "lm-ua-2"} {
-		reads = append(reads, tcRead{Stage: "calibrated", Tap: tap, Qdisc: `[{"kind":"netem","packets":250}]`},
-			tcRead{Stage: "after-run", Tap: tap, Qdisc: fmt.Sprintf(`[{"kind":"netem","packets":260,"drops":%d}]`, drops)})
+		reads = append(reads, tcRead{Stage: "calibrated", Tap: tap, Qdisc: `[{"kind":"netem",` + formalOptions + `,"packets":250}]`},
+			tcRead{Stage: "after-run", Tap: tap, Qdisc: fmt.Sprintf(`[{"kind":"netem",%s,"packets":260,"drops":%d}]`, formalOptions, drops)})
 	}
 	tc, err := json.Marshal(reads)
 	if err != nil {

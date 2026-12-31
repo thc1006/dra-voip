@@ -455,9 +455,9 @@ func TestNetemChecks(t *testing.T) {
 		}
 		return udps, capture.Stats{}, nil
 	}
-	cal := `{"taps":[{"tap":"lm-ua-2","ua":"ua-b"}],"accepted":true}`
+	cal := `{"delayMs":150,"jitterMs":70,"taps":[{"tap":"lm-ua-2","ua":"ua-b"}],"accepted":true}`
 	qdisc := func(n, drops int) string {
-		return fmt.Sprintf(`[{"kind":"htb"},{"kind":"netem","packets":%d,"drops":%d,"qlen":0}]`, n, drops)
+		return fmt.Sprintf(`[{"kind":"htb"},{"kind":"netem",%s,"packets":%d,"drops":%d,"qlen":0}]`, formalOptions, n, drops)
 	}
 	reads := func(end, drops int) string {
 		b, _ := json.Marshal([]tcRead{{Stage: "calibrated", Tap: "lm-ua-2", Qdisc: qdisc(250, 0)}, {Stage: "after-run", Tap: "lm-ua-2", Qdisc: qdisc(end, drops)}})
@@ -471,6 +471,7 @@ func TestNetemChecks(t *testing.T) {
 		{"held", cal, reads(1250, 0), ""},
 		{"one more", cal, reads(1251, 0), "lm-ua-2: netem sent 1001 datagrams after the calibration, dropped 0 and held 0, and the run's captures of the tap have 1000"},
 		{"dropped", cal, reads(1250, 1), "dropped 1"},
+		{"tc's netem is another", strings.Replace(cal, "70", "140", 1), reads(1250, 0), "tc printed netem {DelayMs:150 JitterMs:70} after the calibration and {DelayMs:150 JitterMs:70} after the run, want {DelayMs:150 JitterMs:140}"},
 		{"not held", strings.Replace(cal, "true", "false", 1), reads(1250, 0), "the calibration did not hold"},
 		{"other UA", strings.Replace(cal, `"ua-b"`, `"ua-a"`, 1), reads(1250, 0), `netem delayed the media to ["ua-a"], but the run's injections cut the directions to ["ua-b"]`},
 		{"both UAs", strings.Replace(cal, `}]`, `},{"tap":"lm-ua-1","ua":"ua-a"}]`, 1), reads(1250, 0), `netem delayed the media to ["ua-a" "ua-b"]`},

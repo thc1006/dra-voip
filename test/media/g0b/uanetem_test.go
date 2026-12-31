@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -157,7 +158,7 @@ func uaNetemRun(t *testing.T, dir, cal string, n int, more int64, delay func(i i
 			udps["tap-"+tap+".pcap"] = append(udps["tap-"+tap+".pcap"], u)
 		}
 		for stage, sent := range map[string]int64{"calibrated": 250, "after-run": 250 + int64(n) + more} {
-			reads = append(reads, tcRead{Stage: stage, Tap: tap, Qdisc: fmt.Sprintf(`[{"kind":"netem","packets":%d}]`, sent)})
+			reads = append(reads, tcRead{Stage: stage, Tap: tap, Qdisc: fmt.Sprintf(`[{"kind":"netem",%s,"packets":%d}]`, formalOptions, sent)})
 		}
 	}
 	readCapture = func(p string) ([]capture.UDP, capture.Stats, error) {
@@ -173,6 +174,42 @@ func uaNetemRun(t *testing.T, dir, cal string, n int, more int64, delay func(i i
 	writeFile(t, filepath.Join(dir, tcQdiscFile), string(b))
 	if cal != "" {
 		writeFile(t, filepath.Join(dir, netemCalibrationFile), cal)
+	}
+}
+
+// formalOptions are those that tc prints for FormalNetem.
+const formalOptions = `"options":{"limit":1000,"delay":{"delay":0.15,"jitter":0.07,"correlation":0},"seed":1,"ecn":false,"gap":0}`
+
+// Both reads of a tap show the formal netem, whatever the calibration says.
+func TestUANetemChecksOptions(t *testing.T) {
+	dir := t.TempDir()
+	uaNetemRun(t, dir, `{"delayMs":150,"jitterMs":70,"accepted":true}`, 1000, 0, func(i int) time.Duration { return formalDelay("", i%250) })
+	b, err := os.ReadFile(filepath.Join(dir, tcQdiscFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ stage, old, new string }{
+		{"calibrated", `0.15,`, `0.06,`},
+		{"after-run", `0.15,`, `0.06,`},
+		{"calibrated", `0.07,`, `0.02,`},
+		{"after-run", `0.07,`, `0.02,`},
+		{"calibrated", `"options"`, `"other"`},
+		{"after-run", `"options"`, `"other"`},
+	} {
+		var reads []tcRead
+		if err := json.Unmarshal(b, &reads); err != nil {
+			t.Fatal(err)
+		}
+		i := slices.IndexFunc(reads, func(r tcRead) bool { return r.Stage == tc.stage && r.Tap == "lm-ua-2" })
+		reads[i].Qdisc = strings.Replace(reads[i].Qdisc, tc.old, tc.new, 1)
+		changed, err := json.Marshal(reads)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, filepath.Join(dir, tcQdiscFile), string(changed))
+		if got := UANetemChecks(dir, []string{"ua-a", "ua-b"}); len(got) != 1 || !strings.Contains(string(got[0]), "execution/netem: lm-ua-2: tc printed netem ") {
+			t.Errorf("%s read with %s for %s: UANetemChecks() = %q, want lm-ua-2's netem", tc.stage, tc.new, tc.old, got)
+		}
 	}
 }
 

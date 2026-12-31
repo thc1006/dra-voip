@@ -457,12 +457,25 @@ func (n *hostNetem) writeCalibration(c netemCalibration, why []string, err error
 }
 
 // qdiscStats are a qdisc's counters as tc -s -j qdisc show prints them:
-// the datagrams it sent and dropped, and those it holds.
+// the datagrams it sent and dropped, and those it holds; and a netem's
+// delay and jitter in seconds.
 type qdiscStats struct {
 	Kind    string `json:"kind"`
 	Packets int64  `json:"packets"`
 	Drops   int64  `json:"drops"`
 	Qlen    int64  `json:"qlen"`
+	Options struct {
+		Delay struct {
+			Delay  float64 `json:"delay"`
+			Jitter float64 `json:"jitter"`
+		} `json:"delay"`
+	} `json:"options"`
+}
+
+// netem is the netem that tc printed, in whole ms.
+func (q qdiscStats) netem() lab.Netem {
+	d := q.Options.Delay
+	return lab.Netem{DelayMs: int64(d.Delay * 1000), JitterMs: int64(d.Jitter * 1000)}
 }
 
 // netemStats returns the counters of the netem qdisc among qdiscs.
@@ -517,9 +530,9 @@ func netemReason(dir string) func(format string, a ...any) runjson.Reason {
 // netem it planned: the calibration did not hold, the netem delayed the
 // media to other UAs than the receivers of the directions r's injections
 // cut, as the analyzer has them, a formal run that needs FormalNetem had
-// another, or a tap's netem did not send, after the calibration,
-// exactly the datagrams the run's captures of that tap hold from the relay
-// to the UA, or it dropped or kept one.
+// another, tc printed another netem for a tap, or a tap's netem did not
+// send, after the calibration, exactly the datagrams the run's captures of
+// that tap hold from the relay to the UA, or it dropped or kept one.
 func netemChecks(dir string, r runjson.Run) []runjson.Reason {
 	why := netemReason(dir)
 	var c netemCalibration
@@ -560,12 +573,13 @@ func netemChecks(dir string, r runjson.Run) []runjson.Reason {
 	if r.Purpose == "robustness" && !slices.Equal(on, cut) {
 		out = append(out, why("netem delayed the media to %q, but the run's injections cut the directions to %q", on, cut))
 	}
-	return append(out, tapChecks(dir, reads, su.netem, why)...)
+	return append(out, tapChecks(dir, nm, reads, su.netem, why)...)
 }
 
-// tapChecks says why the netem of taps, by reads, did not delay after its
-// calibration exactly the datagrams that the captures of dir hold for them.
-func tapChecks(dir string, reads []tcRead, taps []netemTap, why func(string, ...any) runjson.Reason) (out []runjson.Reason) {
+// tapChecks says why the netem of taps, by reads, was not nm or did not
+// delay after its calibration exactly the datagrams that the captures of
+// dir hold for them.
+func tapChecks(dir string, nm lab.Netem, reads []tcRead, taps []netemTap, why func(string, ...any) runjson.Reason) (out []runjson.Reason) {
 	for _, tp := range taps {
 		at := func(stage string) (qdiscStats, error) {
 			i := slices.IndexFunc(reads, func(r tcRead) bool { return r.Stage == stage && r.Tap == tp.Tap })
@@ -580,6 +594,9 @@ func tapChecks(dir string, reads []tcRead, taps []netemTap, why func(string, ...
 		if err := errors.Join(cerr, eerr, rerr); err != nil {
 			out = append(out, why("%s: %v", tp.Tap, err))
 			continue
+		}
+		if a, b := cal.netem(), end.netem(); a != nm || b != nm {
+			out = append(out, why("%s: tc printed netem %+v after the calibration and %+v after the run, want %+v", tp.Tap, a, b, nm))
 		}
 		n := delayed(udps, taps, tp.Tap)
 		if sent := end.Packets - cal.Packets; sent != n || end.Drops > 0 || end.Qlen > 0 {
