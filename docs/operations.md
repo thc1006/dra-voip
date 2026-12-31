@@ -65,7 +65,7 @@ A step marked *Followed on kind* was followed as written on the demo's kind clus
 `witness.source` none, at
 `fa69ebf54fe14f726bd02b348e08e8a832831089d53d88aa75c9242328175b30`, or, where it says
 `kamailio`, on the kind cluster of the path case, with that source, at
-`b4df199b2a4ae6448948267aad052595498cf6cfdda79f6993efa7ad1b87b7b2` for
+`ad222229ea3a0bc2ff4e3a2dc47e870657ed77196fbd887085e5d21fd949b384` for
 [Reopening Kamailio](#reopening-kamailio-after-its-executor-closed-it) and at
 `2c1546c47d7cd35328da66c749fcb1944235e09be6b60919dcf926a2b7617713` for
 [Clearing a claim](#clearing-a-claim-that-kubelet-never-unprepares);
@@ -1141,7 +1141,7 @@ a `spec.claimUID` shows the ControlTerm's `spec.term` and `Matched` in its statu
 then the members of all sets can be disabled: a re-INVITE of a running call to such a
 member gets 500, and a BYE sends the relay nothing. The executor also removes the members
 of the sets that have no SetAuthority. To leave the members as they are, use the recovery
-request instead. *Not yet run from this guide.*
+request instead. *Followed on kind with `kamailio`, without a running call.*
 
 ```
 kubectl get controlterm kamailio-0 -o jsonpath='{.spec.term} {.status.admission}{"\n"}'
@@ -1168,8 +1168,8 @@ kubectl get setauthorities -o jsonpath='{range .items[*]}{.metadata.name} {.stat
    once the term is above the request's and, when the term went below the committed one,
    also above `status.committedTerm`. Restart it until the term is also above the
    highest one read: voip-controller leaves a SetAuthority of a higher term as it is.
-   Then check the admission as [What to look at](#what-to-look-at) shows. *Not yet run
-   from this guide.*
+   Then check the admission as [What to look at](#what-to-look-at) shows. *Followed on
+   kind with `kamailio`, for a lost record.*
 
    ```
    kubectl get setauthorities -o jsonpath='{range .items[*]}{.spec.term}{"\n"}{end}' | sort -n | tail -n 1
@@ -1177,10 +1177,18 @@ kubectl get setauthorities -o jsonpath='{range .items[*]}{.metadata.name} {.stat
    kubectl get controlterm kamailio-0 -o jsonpath='{.spec.term} {.status.committedTerm}{"\n"}'
    ```
 
+   The last command can still print the old term. Run it again then: on kind Kamailio was
+   open at the new term about 20 seconds after the delete.
+
 3. When the admission stays `Closed` at such a term, restart Kamailio's container. A new
    Pod would lose Kamailio's dialogs ([known issues](known-issues.md#kamailios-dialogs-live-in-one-pods-emptydir)).
    Kamailio is open again once the admission is `Open`. When the reason keeps starting
-   with `Kamailio started incarnation`, do step 2 again. *Not yet run from this guide.*
+   with `Kamailio started incarnation`, do step 2 again. *Followed on kind with `kamailio`,
+   for a lost record and a request that the executor refused.* On the node of Kamailio's Pod:
+
+   ```
+   crictl stop --timeout 10 "$(crictl ps -q --name '^kamailio$')"
+   ```
 
 ## After a restore of the API server's data
 
