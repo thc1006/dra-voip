@@ -19,6 +19,7 @@ package reconcile
 import (
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -71,18 +72,23 @@ func TestBeginWritesIntent(t *testing.T) {
 }
 
 func TestBeginRefuses(t *testing.T) {
-	open := Intent{TxnID: ids.TxnID{9}, Kind: AddBlock, TargetGen: 6}
+	open := Intent{TxnID: ids.TxnID{9}, Kind: Grant, TargetGen: 6, Body: Body{Block: "c", ClaimUID: "claim-x"}}
+	add := Intent{TxnID: ids.TxnID{8}, Kind: AddBlock, TargetGen: 6, Body: Body{Block: "c"}}
+	initial := Intent{TxnID: ids.TxnID{7}, Kind: Init6, Init: true, TargetGen: 6}
 	for _, c := range []struct {
 		name string
 		rec  fakeRecord
+		want string
 	}{
-		{"tightening not synced", fakeRecord{local: 6, acked: 5}},
-		{"open intent", fakeRecord{local: 6, acked: 6, intents: []Intent{open}}},
+		{"tightening not synced", fakeRecord{local: 6, acked: 5}, "generation 6 is not synced"},
+		{"open intent", fakeRecord{local: 6, acked: 5, intents: []Intent{open}}, `is open: Grant of block "c" for claim "claim-x"`},
+		{"open offer", fakeRecord{local: 6, acked: 5, intents: []Intent{add}}, `is open: AddBlock or CoolingToAvailable of block "c"`},
+		{"open initialization", fakeRecord{local: 6, acked: 5, intents: []Intent{initial}}, "is open: an initialization"},
 	} {
 		l := &fakeLedger{rec: c.rec}
 		_, err := New(Config{Ledger: l}).begin(AddBlock, Body{Block: "b"})
-		if !errors.Is(err, ErrRetry) {
-			t.Errorf("%s: %v, want ErrRetry", c.name, err)
+		if !errors.Is(err, ErrRetry) || !strings.HasSuffix(err.Error(), c.want) {
+			t.Errorf("%s: %v, want ErrRetry with %q", c.name, err, c.want)
 		}
 		if rec := l.record(); rec.local != c.rec.local || len(rec.intents) != len(c.rec.intents) {
 			t.Errorf("%s: record changed to %+v", c.name, rec)

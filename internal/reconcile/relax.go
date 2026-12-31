@@ -267,19 +267,31 @@ func (r *Reconciler) begin(kind RelaxKind, body Body) (Intent, error) {
 	in := Intent{Kind: kind, Init: kind == Init6 || kind == Init7, Body: body}
 	rand.Read(in.TxnID[:])
 	err := r.Ledger.Update(func(tx Tx) error {
+		open, err := tx.Intents()
+		if err != nil {
+			return err
+		}
+		// An open intent leaves the generation unsynced too.
+		if i := slices.IndexFunc(open, func(in Intent) bool { return !in.Abandoned }); i >= 0 {
+			o := open[i]
+			what := fmt.Sprintf("%v of block %q", o.Kind, o.Body.Block)
+			switch {
+			case o.Init:
+				what = "an initialization"
+			case o.Kind == AddBlock || o.Kind == CoolingToAvailable:
+				// The ledger may keep the two as one kind.
+				what = fmt.Sprintf("%v or %v of block %q", AddBlock, CoolingToAvailable, o.Body.Block)
+			case o.Body.ClaimUID != "":
+				what += fmt.Sprintf(" for claim %q", o.Body.ClaimUID)
+			}
+			return fmt.Errorf("%w: intent %v is open: %s", ErrRetry, o.TxnID, what)
+		}
 		local, acked, err := tx.Gens()
 		if err != nil {
 			return err
 		}
 		if local != acked {
 			return fmt.Errorf("%w: generation %d is not synced", ErrRetry, local)
-		}
-		open, err := tx.Intents()
-		if err != nil {
-			return err
-		}
-		if i := slices.IndexFunc(open, func(in Intent) bool { return !in.Abandoned }); i >= 0 {
-			return fmt.Errorf("%w: intent %v is open", ErrRetry, open[i].TxnID)
 		}
 		in.TargetGen = local + 1
 		if err := tx.SetGens(in.TargetGen, acked); err != nil {
