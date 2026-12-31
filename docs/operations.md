@@ -72,8 +72,9 @@ A step marked *Followed on kind* was followed as written on the demo's kind clus
 `kamailio`, on the kind cluster of the path case, with that source, at
 `ad222229ea3a0bc2ff4e3a2dc47e870657ed77196fbd887085e5d21fd949b384` for
 [Reopening Kamailio](#reopening-kamailio-after-its-executor-closed-it),
-[the access rules](#the-access-rules-of-the-relays), the RelayDrain requests and the
-steps for Kamailio's Pod of [Maintenance](#maintenance-of-a-node-with-relays),
+[the access rules](#the-access-rules-of-the-relays), the RelayDrain requests, the
+unregistered relay and the steps for Kamailio's Pod of
+[Maintenance](#maintenance-of-a-node-with-relays),
 [Replacing blocks](#replacing-blocks-after-a-restart-of-kamailio),
 [After a restore](#after-a-restore-of-the-api-servers-data), step 3 of
 [Retiring a block](#retiring-a-block), steps 6 and 7 of
@@ -1042,7 +1043,9 @@ names.
    [Retiring a block](#retiring-a-block) says. *Followed on kind.*
 
    A block whose relay was ready to register but was not registered stays Cooling while its
-   RelayEpoch does not exist: retire it too. *Not yet run from this guide.*
+   RelayEpoch does not exist: retire it too. After the 30 seconds the log of dra-voip-node
+   says `cooled block <block>: its RelayEpoch does not exist` for it. *Followed on kind with
+   `kamailio`.*
 
    When Kamailio's Pod runs on the node, step 4 starts Kamailio again. Then wait until each
    block is Available or Retired, and before step 4 do step 1 of
