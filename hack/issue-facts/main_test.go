@@ -357,8 +357,8 @@ func TestRefuses(t *testing.T) {
 	data, _ := os.ReadFile(testdata + "lab-formal.json")
 	_ = os.WriteFile(env, bytes.Replace(data, []byte(`"value": "PASS"`), []byte(`"value": "FAIL", "cause": "environment", "reasons": ["content/x: y"]`), 1), 0o644)
 	for in, want := range map[string]string{
-		testdata + "g0a-smoke.json":    "#36",
-		testdata + "g0a-baseline.json": "#36",
+		testdata + "g0a-smoke.json":    "a smoke run; only formal runs",
+		testdata + "g0a-baseline.json": "a baseline run; only formal runs",
 		testdata + "lab-formal.json":   "PASS",
 		env:                            "recorded as INVALID",
 	} {

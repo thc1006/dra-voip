@@ -121,7 +121,7 @@ func runTo(args []string, notes io.Writer) (string, error) {
 		return "", err
 	}
 	if r.Purpose != "formal" {
-		return "", fmt.Errorf("%s is a %s run; only formal runs get an issue, and G0 results go to the umbrella issue #36", fs.Arg(0), r.Purpose)
+		return "", fmt.Errorf("%s is a %s run; only formal runs get an issue", fs.Arg(0), r.Purpose)
 	}
 	if r.Role == "diagnostic" {
 		return "", fmt.Errorf("%s is a diagnostic rerun of series %d; it sets no verdict, so it gets no issue", fs.Arg(0), r.Diagnoses)
