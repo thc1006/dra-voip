@@ -23,7 +23,9 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
+	"net/netip"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -81,6 +83,7 @@ type ngRequest struct {
 	timer  *time.Timer
 	taken  atomic.Bool // by the gate to send it, or by the timer
 	quiet  bool        // a rollback: Kamailio gets no error at its deadline
+	over   atomic.Bool // answered or past its deadline
 }
 
 // newRequest returns the request v, read now under cookie, with its deadline
@@ -88,7 +91,13 @@ type ngRequest struct {
 func newRequest(cookie string, v any, send func(any), deadline time.Duration) *ngRequest {
 	d, _ := v.(dict)
 	var once sync.Once
-	req := &ngRequest{cookie: cookie, v: v, send: func(v any) { once.Do(func() { send(v) }) }, quiet: get(d, "dra-op") != nil}
+	req := &ngRequest{cookie: cookie, v: v, quiet: get(d, "dra-op") != nil}
+	req.send = func(v any) {
+		once.Do(func() {
+			req.over.Store(true)
+			send(v)
+		})
+	}
 	if deadline > 0 {
 		req.timer = time.AfterFunc(deadline, func() { req.expire(deadline) })
 	}
@@ -105,6 +114,7 @@ func (req *ngRequest) expire(deadline time.Duration) {
 	taken := req.take()
 	switch {
 	case req.quiet:
+		req.over.Store(true)
 	case taken:
 		req.send(errorReply(fmt.Errorf("NG request not sent within %v", deadline)))
 	default:
@@ -159,13 +169,25 @@ func serveNG(udp *net.UDPConn, log *slog.Logger, deadline time.Duration, handle 
 }
 
 // readRequests queues the NG requests read from udp on reqs and refuses
-// those it cannot queue, until udp fails.
+// those it cannot queue, until udp fails. It drops a copy of a request that
+// is not over: Kamailio sends one under the same cookie, and would take an
+// error to the copy for the reply to the request.
 func readRequests(udp *net.UDPConn, log *slog.Logger, deadline time.Duration, reqs chan<- *ngRequest) error {
+	type datagram struct {
+		from netip.AddrPort
+		msg  string
+	}
+	open := map[datagram]*ngRequest{}
 	buf := make([]byte, maxIngress+1)
 	for {
 		n, from, err := udp.ReadFromUDPAddrPort(buf)
 		if err != nil {
 			return err
+		}
+		maps.DeleteFunc(open, func(_ datagram, r *ngRequest) bool { return r.over.Load() })
+		dg := datagram{from, string(buf[:n])}
+		if open[dg] != nil {
+			continue
 		}
 		// The TCP stream has no framing but the messages: send exactly one.
 		req := bufio.NewReader(bytes.NewReader(buf[:n]))
@@ -197,6 +219,7 @@ func readRequests(udp *net.UDPConn, log *slog.Logger, deadline time.Duration, re
 			r := newRequest(cookie, v, reply, deadline)
 			select {
 			case reqs <- r:
+				open[dg] = r
 				continue
 			default:
 				// Through r, so that its timer does not answer as well.

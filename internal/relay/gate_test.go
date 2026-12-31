@@ -26,6 +26,7 @@ import (
 	"net"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -233,7 +234,7 @@ func TestGateQueueFull(t *testing.T) {
 	}()
 	go func() { _ = Gate(g, gateSide, slog.New(slog.NewTextHandler(io.Discard, nil))) }()
 	for i := range maxQueued + 1 {
-		if _, err := k.WriteTo(encodeNG("k1", dict{{"command", "ping"}}), g.LocalAddr()); err != nil {
+		if _, err := k.WriteTo(encodeNG("q"+strconv.Itoa(i), dict{{"command", "ping"}}), g.LocalAddr()); err != nil {
 			t.Fatal(err)
 		}
 		if i == 0 {
@@ -258,6 +259,16 @@ func TestNGRequestAnsweredOnce(t *testing.T) {
 	req.reply("refusal")
 	if !slices.Equal(sent, []any{"reply"}) {
 		t.Errorf("sent %v, want the reply only", sent)
+	}
+}
+
+// A rollback is over at its deadline though Kamailio hears nothing, so the
+// gate takes a copy that comes later.
+func TestRollbackOverAtDeadline(t *testing.T) {
+	req := newRequest("k1", testRollback, func(v any) { t.Errorf("sent %v", v) }, time.Minute)
+	req.expire(time.Minute)
+	if !req.over.Load() {
+		t.Error("the rollback is not over")
 	}
 }
 
