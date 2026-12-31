@@ -998,9 +998,15 @@ func TestForcedStopSparesOtherEpoch(t *testing.T) {
 	tn := newTestNode(t)
 	alive := true
 	epoch := tn.started(t, &alive)
+	relay := sleeper(t)
 	tn.setEpoch(t, "Serving", ids.EpochID{1})
+	tn.relays[ids.EpochID{1}] = proc.Identity{PID: relay.Process.Pid, StartTicks: 7, BootID: testUID}
 	if err := tn.forceStop(t.Context(), epoch, v1alpha1.Drain{Requested: true, Force: true}); err != nil || tn.block(t).State != "Serving" {
 		t.Errorf("%v, block %s, want Serving", err, tn.block(t).State)
+	}
+	err := waitKilled(relay)
+	if st, ok := relay.ProcessState.Sys().(syscall.WaitStatus); !ok || st.Signal() != syscall.SIGTERM {
+		t.Errorf("relay ended with %v, want SIGTERM", err)
 	}
 }
 
