@@ -541,7 +541,7 @@ func TestRunnerStopsDriver(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, gone := kind.WaitFor(10*time.Second, func() bool { return syscall.Kill(pid, 0) != nil }); !gone {
+	if _, gone := kind.WaitFor(10*time.Second, func() bool { return proctest.Exited(pid) }); !gone {
 		_ = syscall.Kill(pid, syscall.SIGKILL)
 		t.Errorf("the driver's step, pid %d, outlived the canceled run", pid)
 	}

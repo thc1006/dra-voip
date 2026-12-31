@@ -47,8 +47,8 @@ func startGroup(t *testing.T, script string) *exec.Cmd {
 
 func TestWaitGroupZombie(t *testing.T) {
 	c := startGroup(t, "echo; exec sleep 120")
-	if left := proctest.WaitGroup(t, c.Process.Pid, 0); len(left) != 1 {
-		t.Errorf("left %q, want the sleep", left)
+	if left := proctest.WaitGroup(t, c.Process.Pid, 0); len(left) != 1 || proctest.Exited(c.Process.Pid) {
+		t.Errorf("left %q, Exited %v; want the sleep and false", left, proctest.Exited(c.Process.Pid))
 	}
 	if err := c.Process.Kill(); err != nil {
 		t.Fatal(err)
@@ -57,8 +57,12 @@ func TestWaitGroupZombie(t *testing.T) {
 	if left := proctest.WaitGroup(t, c.Process.Pid, 20*time.Second); len(left) > 0 {
 		t.Errorf("left %q, want the zombie to count as gone", left)
 	}
-	if err := syscall.Kill(-c.Process.Pid, 0); err != nil {
-		t.Errorf("signal 0 to the group: %v, want the zombie found", err)
+	if err := syscall.Kill(-c.Process.Pid, 0); err != nil || !proctest.Exited(c.Process.Pid) {
+		t.Errorf("signal 0 to the group: %v, Exited %v; want the zombie found and true", err, proctest.Exited(c.Process.Pid))
+	}
+	_ = c.Wait()
+	if !proctest.Exited(c.Process.Pid) {
+		t.Error("Exited is false for a reaped process")
 	}
 }
 

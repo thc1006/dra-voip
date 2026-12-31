@@ -29,6 +29,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/thc1006/dra-voip/internal/proc/proctest"
 	"github.com/thc1006/dra-voip/test/media/oracle"
 )
 
@@ -233,7 +234,7 @@ await 10 "g0run" test -s "$out/g0run.pid"
 			t.Fatal(err)
 		}
 		// SIGKILL ends it a little after the driver.
-		if !exited(pid) && (tc.trap == slow || !exitsWithin(pid, 5*time.Second)) {
+		if !proctest.Exited(pid) && (tc.trap == slow || !exitsWithin(pid, 5*time.Second)) {
 			_ = syscall.Kill(pid, syscall.SIGKILL)
 			t.Errorf("%s, %s: g0run runs after the driver:\n%s", tc.name, tc.end, b)
 		}
@@ -264,7 +265,7 @@ fail "an early way out"`, "PATH_SLEEP=60")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !exited(pid) {
+	if !proctest.Exited(pid) {
 		t.Errorf("path lab-call runs after the driver:\n%s", b)
 	}
 }
@@ -498,7 +499,7 @@ fail "an early way out"`
 	}
 	tick, deadline := time.NewTicker(10*time.Millisecond), time.After(5*time.Second)
 	defer tick.Stop()
-	for !exited(pid) {
+	for !proctest.Exited(pid) {
 		select {
 		case <-deadline:
 			_ = syscall.Kill(pid, syscall.SIGKILL)
@@ -586,7 +587,7 @@ fail "an early way out"`
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !exited(pid) {
+	if !proctest.Exited(pid) {
 		_ = syscall.Kill(pid, syscall.SIGKILL)
 		t.Errorf("path lab-call %d still runs after the driver exited", pid)
 	}

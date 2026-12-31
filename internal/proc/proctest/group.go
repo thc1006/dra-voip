@@ -30,6 +30,18 @@ import (
 	"time"
 )
 
+// Exited reports whether process pid has exited: it is gone, or a zombie
+// that waits for its parent or adopter to reap it.
+func Exited(pid int) bool {
+	b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
+		return true
+	}
+	s := string(b)
+	state := strings.TrimSpace(s[strings.LastIndex(s, ")")+1:])
+	return strings.HasPrefix(state, "Z") || strings.HasPrefix(state, "X")
+}
+
 // WaitGroup waits up to limit for every process of group pgid to exit and
 // returns those that have not, as Running does.
 func WaitGroup(t testing.TB, pgid int, limit time.Duration) []string {
