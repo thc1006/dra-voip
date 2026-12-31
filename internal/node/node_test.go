@@ -50,6 +50,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/sockdiag"
 	"github.com/thc1006/dra-voip/internal/state"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
 // fakeAPI is one EndpointOwnership on an API server, with every version
@@ -269,6 +270,7 @@ func newTestNode(t *testing.T) *testNode {
 		return n.Dump(ctx, p)
 	}
 	n.Addresses = func() ([]netip.Addr, error) { return []netip.Addr{netip.MustParseAddr("10.77.0.11")}, nil }
+	n.PortLimits = func() (endpoint.NodeFacts, error) { return linuxLimits, nil }
 	// This process's PID namespace, so that the periodic scan of a running
 	// node takes this process's sockets as the relay's.
 	ns := selfPIDNS(t)

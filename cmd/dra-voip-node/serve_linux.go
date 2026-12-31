@@ -214,6 +214,13 @@ func probes(n *node.Node) {
 	n.Boottime, n.Monotonic = clock(unix.CLOCK_BOOTTIME), clock(unix.CLOCK_MONOTONIC)
 	n.SelfCheck = hostcheck.SelfCheck
 	n.Addresses = addresses
+	n.PortLimits = func() (endpoint.NodeFacts, error) {
+		local, reserved, unprivileged, err := hostcheck.PortSysctls(hostcheck.SysctlDir)
+		if err != nil {
+			return endpoint.NodeFacts{}, err
+		}
+		return endpoint.ParsePortSysctls(local, reserved, unprivileged)
+	}
 }
 
 // clock returns a reader of clock id in ns.
