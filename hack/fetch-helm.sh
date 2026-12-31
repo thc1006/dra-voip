@@ -20,8 +20,9 @@
 # _output/helm by default, and prints DIR. The chart tests render with
 # v4.3.3 and compare with v3.22.2; no test uses the helm on PATH. A
 # download must match both the sha256 pinned below and the release's
-# .sha256sum file. Binaries already in DIR are kept while they match.
-# Linux amd64 only.
+# .sha256sum file. Binaries already in DIR are kept while they match, and
+# one that matches in DRAVOIP_HELM, a directory laid out as DIR, is copied
+# instead of downloaded. Linux amd64 only.
 
 set -o errexit -o nounset -o pipefail
 
@@ -87,13 +88,19 @@ verify() { # NAME FILE PINNED RELEASE
   return 1
 }
 
-# install DIR VERSION runs in a subshell, so its trap removes the download.
+# install DIR VERSION runs in a subshell, so its trap removes a part file.
 # It goes to a temp dir inside DIR/VERSION, so the final rename is atomic.
 install() (
   local dir=$1/$2 name=helm-$2-linux-amd64 tmp release=
   mkdir -p "$dir"
   tmp=$(mktemp -d "$dir/.fetch.XXXXXX")
   trap 'rm -rf "$tmp"' EXIT
+  if [[ -f ${DRAVOIP_HELM:-}/$2/helm ]] && cp "$DRAVOIP_HELM/$2/helm" "$tmp/helm" &&
+    [[ $(sha256 "$tmp/helm") == "${bin_sums[$2]}" ]]; then
+    chmod 0755 "$tmp/helm"
+    mv -f "$tmp/helm" "$dir/helm"
+    return
+  fi
   fetch "https://get.helm.sh/$name.tar.gz" "$tmp/helm.tar.gz"
   fetch "https://get.helm.sh/$name.tar.gz.sha256sum" "$tmp/sha256sum"
   read -r release _ <"$tmp/sha256sum" || true
