@@ -176,7 +176,7 @@ func errOf(s string) error {
 // notChecked are the preflight items of the G1 design not written yet;
 // until they are, preflight fails.
 const notChecked = "device classes, G0b relay Pods, PSA admission configuration, rendered ledgers, " +
-	"cdiSpecDirs, runc SystemdCgroup, nft rules"
+	"cdiSpecDirs, nft rules"
 
 // Preflight runs the checks of a cluster before dra-voip is installed or
 // upgraded. probe is the dra-voip-plan binary that ex runs on each node.

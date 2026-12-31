@@ -39,11 +39,16 @@ const dump = `[plugins]
 
 func TestParseContainerd(t *testing.T) {
 	c := parseContainerd(dump)
-	if !c.EnableCDI || !slices.Equal(c.CDISpecDirs, []string{"/etc/cdi", files.CDIDir}) {
+	if !c.EnableCDI || !c.SystemdCgroup || !slices.Equal(c.CDISpecDirs, []string{"/etc/cdi", files.CDIDir}) {
 		t.Errorf("%+v", c)
 	}
 	if c := parseContainerd(strings.Replace(dump, "enable_cdi = true", "enable_cdi = false", 1)); c.EnableCDI {
 		t.Errorf("off: %+v", c)
+	}
+	// Another runtime's SystemdCgroup, or one of another table, is not runc's.
+	other := strings.NewReplacer("SystemdCgroup = true", "SystemdCgroup = false", "SystemdCgroup = false", "SystemdCgroup = true").Replace(dump)
+	if c := parseContainerd(other); c.SystemdCgroup {
+		t.Errorf("runc's off: %+v", c)
 	}
 }
 
@@ -74,8 +79,8 @@ func TestPreflightRuntimeItems(t *testing.T) {
 	bad.OurSpecs, bad.KubeletVerbosity = []string{"/etc/cdi/dra.voip-claim-1.json"}, "2"
 	bad.Errs = map[string]string{"nft": "counter media-ep-1: nftcount: not found"}
 	off := goodHost
-	off.Errs = map[string]string{"containerd-cdi": "containerd config dump: exit status 1"}
-	off.Containerd.EnableCDI = false
+	off.Errs = map[string]string{"containerd-cdi": "containerd config dump: exit status 1", "systemd-cgroup": "containerd config dump: exit status 1"}
+	off.Containerd.EnableCDI, off.Containerd.SystemdCgroup = false, false
 	cp := map[string]string{"node-role.kubernetes.io/control-plane": ""}
 	kc := fake.NewClientset(node("a", nil), node("b", nil), node("c", cp), apiserver("kube-apiserver-c"))
 	r, err := Preflight(t.Context(), kc, fakeRecords{}, fakeNodes(t, nil, map[string]any{"a": goodHost, "b": bad, "c": off}), nil, nil)
@@ -83,12 +88,14 @@ func TestPreflightRuntimeItems(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{
-		"ok   containerd-cdi a", "ok   cdi-other-dirs a", "ok   kubelet-verbosity a", "ok   nft a",
+		"ok   containerd-cdi a", "ok   systemd-cgroup a", "ok   cdi-other-dirs a", "ok   kubelet-verbosity a", "ok   nft a",
 		`FAIL containerd-cdi b: cdi_spec_dirs ["/etc/cdi"] has no /var/run/cdi`,
+		"FAIL systemd-cgroup b: SystemdCgroup of containerd's runtime runc is not true",
 		"FAIL cdi-other-dirs b: specs of kind dra.voip/endpoint outside /var/run/cdi: /etc/cdi/dra.voip-claim-1.json",
 		`FAIL kubelet-verbosity b: kubelet logging.verbosity is "2", not 4`,
 		"FAIL nft b: counter media-ep-1: nftcount: not found",
 		"FAIL containerd-cdi c: containerd config dump: exit status 1",
+		"FAIL systemd-cgroup c: containerd config dump: exit status 1",
 		"ok   cdi-other-dirs c", "ok   nft c",
 	}
 	if got := only(lines(t, r), "containerd-cdi", "systemd-cgroup", "cdi-other-dirs", "kubelet-verbosity", "nft"); !slices.Equal(got, want) {
