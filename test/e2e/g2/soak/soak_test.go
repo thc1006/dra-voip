@@ -42,7 +42,7 @@ func remove(name string) func(files) { return func(f files) { delete(f, name) } 
 // added.
 func goodRun(t *testing.T) files {
 	f := files{"stuck.txt": "", "rounds.jsonl": `{"round":1,"fault":"pod-delete","start":"2026-12-17T12:00:00Z","struck":"2026-12-17T12:00:01Z"}` + "\n"}
-	for _, add := range []func(*testing.T, files){ownerFiles, staleFiles, callFiles, drainFiles} {
+	for _, add := range []func(*testing.T, files){ownerFiles, staleFiles, callFiles, drainFiles, additionFiles} {
 		add(t, f)
 	}
 	return f
