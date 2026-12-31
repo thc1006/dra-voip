@@ -177,7 +177,8 @@ func TestNG14Rows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	obs, _ := NG14(r, []Query{{Relay: "10.77.0.11:25001", CallID: c.ID, Reply: reply}})
+	t0, _, _ := established(r.A.SIP)
+	obs, _ := NG14(r, []Query{{Relay: "10.77.0.11:25001", CallID: c.ID, Reply: reply, At: t0.Add(25 * time.Second)}})
 	// The capture has no NG of a restore.
 	want := "ng14-sip holds, ng14-ng fail, ng14-media holds, ng14-query holds, ng14-block holds"
 	if got := kinds(obs); got != want || !strings.Contains(fmt.Sprint(obs[1].Reasons), "re-INVITE 2: no offer") {
