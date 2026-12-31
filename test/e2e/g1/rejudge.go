@@ -37,6 +37,7 @@ var rejudges = map[string]func(dir, path string, files []runjson.File) ([]Observ
 	"judged/admin.json":  again(adminInput, AdminPrepare),
 	"judged/d07.json":    fromSaved(Recovered.Judge),
 	"judged/shared.json": again(sharedInput, NoSecondPrepare, Quarantine),
+	"judged/stale.json":  fromSaved(func(s Stale) []Observation { return []Observation{StaleHolder(s)} }),
 	"judged/twice.json":  again(twiceInput, TwoContainers),
 }
 
@@ -74,8 +75,7 @@ func again[T any](input func(*runFiles) T, judges ...func(T) Observation) func(d
 	}
 }
 
-// fromSaved judges the saved input alone: the run's other files lack some
-// of what the driver saw.
+// fromSaved judges the saved input alone, without the run's other files.
 func fromSaved[T any](judge func(T) []Observation) func(dir, path string, files []runjson.File) ([]Observation, error) {
 	return func(dir, path string, files []runjson.File) ([]Observation, error) {
 		in, err := ReadJudged[T](dir, path, files)

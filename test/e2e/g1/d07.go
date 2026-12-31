@@ -514,24 +514,31 @@ func UnprepareAfterCorrupt(o OldClaim) Observation {
 	return c.done()
 }
 
-// StaleHolder judges d07-stale-holder-kept from the event record of
-// dra-voip-node after it came back: relay-1's claim old was force-deleted
-// while dra-voip-node was away, and claim taker was then given its block.
-// Each Prepare of taker is refused by item 3 or 4 until kubelet's
-// Unprepare of old succeeds, and the block is not Available before that:
-// it keeps its holder. An ended relay still takes it through Cleaning and
-// Cooling. The fault at unprepare/revoke-write, which fired hits times,
-// fails the Unprepare until taker is refused; then it has to succeed.
-func StaleHolder(record []events.Event, block, old, taker string, hits int) Observation {
+// Stale is what D07's force-delete-window variant saw: relay-1's claim Old
+// was force-deleted while dra-voip-node was away, and claim Taker was then
+// given its Block. Record is the event record of dra-voip-node after it
+// came back, and Hits how often the fault at unprepare/revoke-write fired.
+type Stale struct {
+	Record            []events.Event
+	Block, Old, Taker string
+	Hits              int
+}
+
+// StaleHolder judges d07-stale-holder-kept: each Prepare of s.Taker is
+// refused by item 3 or 4 until kubelet's Unprepare of s.Old succeeds, and
+// the block is not Available before that: it keeps its holder. An ended
+// relay still takes it through Cleaning and Cooling. The fault fails the
+// Unprepare until s.Taker is refused; then it has to succeed.
+func StaleHolder(s Stale) Observation {
 	c := check{kind: "d07-stale-holder-kept"}
-	if hits == 0 {
+	if s.Hits == 0 {
 		c.voidf("precondition", "the fault at %s did not fire", "unprepare/revoke-write")
 		return c.done()
 	}
-	record, whole := c.untilGap(record, ofClaim(old, taker))
+	record, whole := c.untilGap(s.Record, ofClaim(s.Old, s.Taker))
 	released := slices.IndexFunc(record, func(e events.Event) bool {
 		var d struct{ Claim, Error string }
-		return e.Kind == "unprepare-result" && json.Unmarshal(e.Data, &d) == nil && d.Claim == old && d.Error == ""
+		return e.Kind == "unprepare-result" && json.Unmarshal(e.Data, &d) == nil && d.Claim == s.Old && d.Error == ""
 	})
 	refused := 0
 	for i, e := range record {
@@ -543,22 +550,22 @@ func StaleHolder(record []events.Event, block, old, taker string, hits int) Obse
 			continue
 		}
 		switch {
-		case e.Kind == "block-state" && d.Block == block && d.To == "Available":
-			c.fail("%s was Available in event %d, before kubelet's Unprepare of %s", block, e.Seq, old)
-		case e.Kind != "prepare-result" || d.Claim != taker:
+		case e.Kind == "block-state" && d.Block == s.Block && d.To == "Available":
+			c.fail("%s was Available in event %d, before kubelet's Unprepare of %s", s.Block, e.Seq, s.Old)
+		case e.Kind != "prepare-result" || d.Claim != s.Taker:
 		case d.CDIID != "":
-			c.fail("claim %s was prepared in event %d, before kubelet's Unprepare of %s", taker, e.Seq, old)
+			c.fail("claim %s was prepared in event %d, before kubelet's Unprepare of %s", s.Taker, e.Seq, s.Old)
 		case !refusal(d.Error):
-			c.voidf("observation-requirement", "claim %s was refused in event %d by none of items 3 and 4: %q", taker, e.Seq, d.Error)
+			c.voidf("observation-requirement", "claim %s was refused in event %d by none of items 3 and 4: %q", s.Taker, e.Seq, d.Error)
 		default:
 			refused++
 		}
 	}
 	if refused == 0 && len(c.fails) == 0 {
-		c.voidf("observation-requirement", "no Prepare of claim %s before kubelet's Unprepare of %s, in %d events", taker, old, len(record))
+		c.voidf("observation-requirement", "no Prepare of claim %s before kubelet's Unprepare of %s, in %d events", s.Taker, s.Old, len(record))
 	}
 	if released < 0 && whole {
-		c.fail("kubelet's Unprepare of %s never succeeded, in %d events", old, len(record))
+		c.fail("kubelet's Unprepare of %s never succeeded, in %d events", s.Old, len(record))
 	}
 	return c.done()
 }
