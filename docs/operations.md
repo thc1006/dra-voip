@@ -305,6 +305,31 @@ at the median and 1.6 s at the 99th percentile, and more than one in ten took ov
 Another 500 right after took 6 ms at the median and 134 ms at the 99th percentile: the same
 disk can meet the deadline at one time and miss it at another.
 
+The gate syncs one request at a time, and an answered call has three: its offer, answer and
+delete. So a disk that takes 5 ms for a sync carries at most about 66 new calls a second on a
+relay, and fewer with re-INVITEs. `BenchmarkEpochGate` measures the gate's replies on the disk
+of `TMPDIR`, with an RTPengine that answers at once:
+
+```
+TMPDIR=<directory on the disk> go test ./internal/relay -run '^$' -bench EpochGate -benchtime 1000x
+```
+
+Two lab hosts ran it five times, with 1,000 calls at each rate, while other jobs used the
+same disks. A request fails when the gate has no reply for it within 500 ms, or when 64
+others wait before it. The table has the lowest and the highest value of the five runs.
+
+| Disk | Calls a second | Mean time of a sync | 99th percentile of a reply | Failed requests in 1,000 calls |
+|---|---|---|---|---|
+| NVMe SSD | 10 | 4.4 to 8.0 ms | 16 to 153 ms | 0 |
+| | 30 | 2.5 to 6.0 ms | 8 to 501 ms | 0 to 71 |
+| | 100 | 2.4 to 5.8 ms | 8 to 501 ms | 0 to 854 |
+| Virtual disk of a virtual machine | 10 | 11 to 36 ms | 501 ms | 54 to 327 |
+| | 30 | 10 to 15 ms | 501 ms | 196 to 700 |
+| | 100 | 5 to 30 ms | 501 to 502 ms | 619 to 1,870 |
+
+On a tmpfs the 99th percentile was at most 2.5 ms and no request failed, so the time is the
+disk's. Give the journals a disk that other work does not keep busy.
+
 ## Reasons of a quarantine
 
 `.spec.reason` of a BlockQuarantine is one of the reasons below. The first five quarantine
