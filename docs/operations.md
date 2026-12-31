@@ -73,8 +73,9 @@ A step marked *Followed on kind* was followed as written on the demo's kind clus
 [Reopening Kamailio](#reopening-kamailio-after-its-executor-closed-it),
 [the access rules](#the-access-rules-of-the-relays), the RelayDrain requests of
 [Maintenance](#maintenance-of-a-node-with-relays),
-[Replacing blocks](#replacing-blocks-after-a-restart-of-kamailio) and step 3 of
-[Retiring a block](#retiring-a-block), and at
+[Replacing blocks](#replacing-blocks-after-a-restart-of-kamailio), step 3 of
+[Retiring a block](#retiring-a-block) and
+[Upgrading and rolling back the chart](#upgrading-and-rolling-back-the-chart), and at
 `2c1546c47d7cd35328da66c749fcb1944235e09be6b60919dcf926a2b7617713` for
 [Clearing a claim](#clearing-a-claim-that-kubelet-never-unprepares);
 [#2954](https://github.com/thc1006/dra-voip/issues/2954) asks for a lab run of each
@@ -1492,8 +1493,8 @@ add new ones. `<chart>` is the chart's directory in the new release's source tre
    With `witness.source` kamailio, the chart refuses a `kamailio.listen` whose port is
    below 1024, since Kamailio no longer runs as root. Before `make apply-crds`, choose
    another port and change it at the UAs too, then add
-   `--set kamailio.listen=<address>:<port>` to the command below. *Not yet run from this
-   guide.*
+   `--set kamailio.listen=<address>:<port>` to the command below. *Followed on kind with
+   `kamailio`.*
 
    With `relay.image` set, each relay Pod created after the upgrade requests 100m of CPU and
    128Mi of memory by default, and stays Pending while no node it may run on has that much
@@ -1505,7 +1506,8 @@ add new ones. `<chart>` is the chart's directory in the new release's source tre
    NetworkPolicy, the new chart's policy otherwise stops the scrapes, also from a Prometheus
    Pod on voip-controller's node unless that Pod uses `hostNetwork`. A NetworkPolicy
    `voip-controller-metrics` made by hand must be deleted right before the command; see
-   [Access](metrics.md#access). *Not yet run from this guide.*
+   [Access](metrics.md#access). *Followed on kind with `kamailio`, for a scraper without
+   `hostNetwork`.*
 
    With `witness.source` kamailio, start no drain and delete no relay Pod from here on until
    the upgrade is done. With `relay.protocol` 2, the new voip-controller drains the relay
@@ -1712,7 +1714,8 @@ has none, which Helm's `lookup` tells it. `helm template` has no cluster to look
 renders the ControlTerm with term 0 every time, and so does a tool that renders the chart
 that way, such as Argo CD. Once voip-controller has raised the term, applying that object
 fails: only voip-controller may change `spec.term`, and only by adding 1. Leave the
-ControlTerm out of such a tool's syncs after the first one. *Not yet run from this guide.*
+ControlTerm out of such a tool's syncs after the first one. *Followed on kind with
+`kamailio`, with `kubectl apply` in place of such a tool.*
 
 With `witness.source` kamailio and `kamailio.strictSource` true, the default, Kamailio
 sets the flag `strict-source` in every offer and answer. A relay whose gate predates the
