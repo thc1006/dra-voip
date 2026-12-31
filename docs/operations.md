@@ -543,7 +543,7 @@ relay ended with neither a registration nor a mark.
 
    If a field stays `true`, check that voip-controller runs and read its log. Once both are
    `false` or `null`, and the node reports the block Retired, run `retire` again as in
-   step 2. *Not yet run from this guide.*
+   step 2. *Followed on kind with `kamailio`, for a relay without calls.*
 
 If the API server goes away while `retire` runs, the command fails and the write may or
 may not have taken effect. Run it again once the API server answers: it prints that the
