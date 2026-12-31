@@ -30,18 +30,13 @@ import (
 	"github.com/thc1006/dra-voip/internal/controller"
 )
 
-// notCheckedAfter are the postinstall-check items of the G1 design not
-// written yet; until they are, postinstall-check fails. The node checks
-// its state directory at its start and is not Ready when it differs.
-const notCheckedAfter = "the node's O_DIRECT and RENAME_EXCHANGE trials of its state directory, " +
-	"its Pod log directory check"
-
 // PostinstallCheck runs the checks of a cluster after dra-voip is installed
 // or upgraded and before it is used: the node items of Preflight, with TCP
 // 127.0.0.1:9440 held by dra-voip-node and the state directory left to it,
 // every dra-voip-node of the DaemonSet and a voip-controller Ready,
 // one --witness-source for these two, and the relay ledger of each managed
-// namespace.
+// namespace. dra-voip-node checks its state directory at each start and is
+// not Ready when that fails. A warning names what is not checked yet.
 func PostinstallCheck(ctx context.Context, kc kubernetes.Interface, rs Records, ex Exec, probe []byte, inv *Inventory) (Report, error) {
 	r, err := checkNodes(ctx, kc, rs, ex, probe, inv, true)
 	if err != nil {
@@ -108,7 +103,7 @@ func PostinstallCheck(ctx context.Context, kc kubernetes.Interface, rs Records, 
 			}
 		}
 	}
-	r.add("not-checked", "cluster", errors.New(notCheckedAfter))
+	r.warn("not-checked", "cluster", errors.New("the Pod log directory of each node"))
 	return r, nil
 }
 

@@ -27,7 +27,6 @@ import (
 	"io"
 	"os"
 	"os/signal"
-	"slices"
 	"strings"
 	"syscall"
 
@@ -88,15 +87,17 @@ a warning. With -inventory, it also checks that the cluster has each node of
 FILE, that ip_unprivileged_port_start on it is the one in FILE, and with
 -node-metrics-port that FILE lists, under the node's metrics, the listener of
 the chart value node.metricsPort N: TCP on the Node's first InternalIP.
-It is partial: its last line lists the items it does not check yet, and it
-fails.
+It does not check the cluster's DeviceClasses: helm install does, except for
+those listed in uncheckedDeviceClasses.
 
 postinstall-check checks the cluster after dra-voip is installed or upgraded
 and before it is used, the same way: the node items of preflight again, with
 /readyz held by dra-voip-node, and that dra-voip-node and voip-controller are
 Ready with one witness source. With -inventory, and -node-metrics-port, it
-checks the inventory as preflight does. It is partial and fails, as
-preflight does.
+checks the inventory as preflight does. It also checks the relay ledger of
+each managed namespace. It does not try the state directory again:
+dra-voip-node uses it, and checks it at each start. A warning says that it
+does not check the nodes' Pod log directories.
 
 plan checks the blocks of an inventory FILE and writes each record's blocks,
 named by device name, to a new file -o. It prints a line for each wrong field
@@ -457,8 +458,7 @@ func checkCluster(ctx context.Context, name string,
 		if err != nil {
 			return err
 		}
-		// The items not checked yet stay last.
-		r = slices.Insert(r, len(r)-1, m...)
+		r = append(r, m...)
 	}
 	if err := r.Write(stdout); err != nil {
 		return err

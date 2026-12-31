@@ -140,7 +140,8 @@ func TestRestrictedAdminPlan(t *testing.T) {
 		}
 	}
 
-	// With no Node yet, they run on no node. Both are partial, so they fail.
+	// With no Node yet, they run on no node. No kube-apiserver Pod gives the
+	// NodePort range, so both fail.
 	run(1, "preflight", "-exec", "podman")
 	run(1, "postinstall-check", "-exec", "podman")
 
