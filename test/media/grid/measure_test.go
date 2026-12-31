@@ -61,6 +61,14 @@ func TestMeasureIndexes(t *testing.T) {
 			t.Errorf("cell %d: loudest tone %d (%v), want %d", i, got, l.Cells[i], want)
 		}
 	}
+	for i, hz := range f {
+		if got, want := l.Cells[1][i], Level(wav[800:1600], hz, 8192); got != want {
+			t.Errorf("cell 1, %g Hz: %v, want Level's %v", hz, got, want)
+		}
+		if got, want := l.Subs[2][1][i], Level(wav[2080:2400], hz, 8192); got != want {
+			t.Errorf("cell 2, second subwindow, %g Hz: %v, want Level's %v", hz, got, want)
+		}
+	}
 	if !math.IsInf(l.Cells[3][0], -1) {
 		t.Errorf("silent cell 3: %v", l.Cells[3])
 	}

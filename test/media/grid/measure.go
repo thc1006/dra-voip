@@ -16,6 +16,8 @@ limitations under the License.
 
 package grid
 
+import "github.com/thc1006/dra-voip/test/media/tone"
+
 // Levels holds each tone's level, in the order of the frequencies given
 // to Measure, per cell and per subwindow, indexed like the cells. A cell
 // that does not participate has no cell level, only its subwindows'.
@@ -27,10 +29,18 @@ type Levels struct {
 // Measure returns the levels of freqs in wav for cells, from Plan on
 // wav's length.
 func Measure(wav []int16, cells []Cell, freqs [4]float64, amplitude int) Levels {
+	meters := map[int64][4]tone.Meter{} // by length
 	levels := func(s Span) [4]float64 {
+		ms, ok := meters[s.To-s.From]
+		if !ok {
+			for i, f := range freqs {
+				ms[i] = tone.NewMeter(int(s.To-s.From), f, sampleRate, tone.Hann)
+			}
+			meters[s.To-s.From] = ms
+		}
 		var l [4]float64
-		for i, f := range freqs {
-			l[i] = Level(wav[s.From:s.To], f, amplitude)
+		for i, m := range ms {
+			l[i] = level(wav[s.From:s.To], m, amplitude)
 		}
 		return l
 	}
