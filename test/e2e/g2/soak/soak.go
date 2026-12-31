@@ -36,6 +36,7 @@ import (
 func Judge(dir string) []g1.Observation {
 	return []g1.Observation{
 		observe("soak-one-owner", dir, oneOwner),
+		observe("soak-stale-refused", dir, staleRefused),
 		observe("soak-settled", dir, settled),
 	}
 }
