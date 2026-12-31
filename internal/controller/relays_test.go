@@ -1138,6 +1138,22 @@ func TestRelaysReportPodsFromInformer(t *testing.T) {
 	if gets := podActions(c, "get"); gets != 1 || stopped == nil || stopped.Reason != "PodGone" {
 		t.Errorf("three syncs after the delete: %d Gets of the Pod, Stopped %+v; want 1 and PodGone", gets, stopped)
 	}
+	// The Stopped of an earlier controller costs one Get too, and keeps
+	// its time.
+	since := metav1.NewTime(time.Unix(1, 0))
+	objs.items[0].Status.Conditions = []metav1.Condition{{Type: v1alpha1.RelayStopped, Status: metav1.ConditionTrue, Reason: "PodGone",
+		Message: podGone(createRefused), LastTransitionTime: since}}
+	c.ClearActions()
+	for range 3 {
+		if err := r.sync(t.Context(), "voip-ns1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stopped = meta.FindStatusCondition(objs.items[0].Status.Conditions, v1alpha1.RelayStopped)
+	if gets := podActions(c, "get"); gets != 1 || stopped == nil || stopped.Message != podGone(string(p.UID)) || stopped.LastTransitionTime != since {
+		t.Errorf("three syncs with an earlier controller's Stopped: %d Gets of the Pod, Stopped %+v; want 1, %q and the time %v",
+			gets, stopped, podGone(string(p.UID)), since)
+	}
 }
 
 // A relay Pod runs on the nodes of its Relay, or on any.
