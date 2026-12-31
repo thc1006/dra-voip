@@ -62,7 +62,7 @@ func workerRecord(dir string) ([]events.Event, error) {
 		var bad error
 		var evs []events.Event
 		for text := range strings.Lines(string(b)) {
-			e, err := g1.ReadEvents(strings.NewReader(text)) // stops at a line it cannot read
+			e, err := g1.ReadEvents(strings.NewReader(text))
 			if err != nil {
 				bad = cmp.Or(bad, err)
 			}
