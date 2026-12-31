@@ -40,13 +40,14 @@ const inputsPrefix = "usr/share/dra-voip/build-inputs/"
 const labelsFile = "labels.json"
 
 // copyBuildInputs copies the build inputs and the labels of each image
-// the build loaded from an archive to dir/images/<name>/.
+// the build loaded from an archive to dir/images/<name>/. It reads the
+// build's own copy of the archive: the state directory's may be newer.
 func copyBuildInputs(d Deps, dir string) error {
 	for _, im := range d.Build.Images {
 		if im.Kind != "archive" {
 			continue
 		}
-		labels, inputs, err := archiveImage(filepath.Join(d.StateDir, "images", im.Archive), im.ConfigDigest)
+		labels, inputs, err := archiveImage(buildFile(d, filepath.Join("images", im.Archive)), im.ConfigDigest)
 		if err != nil {
 			return fmt.Errorf("image %s: %w", im.Name, err)
 		}

@@ -324,7 +324,7 @@ func wrapperReads(d Deps, env map[string]string) error {
 		return fmt.Errorf("pjsua: the build loaded no archive of %s to read its wrapper from", g0a.PjsuaImage)
 	}
 	im := d.Build.Images[i]
-	_, inputs, err := archiveImage(filepath.Join(d.StateDir, "images", im.Archive), im.ConfigDigest)
+	_, inputs, err := archiveImage(buildFile(d, filepath.Join("images", im.Archive)), im.ConfigDigest)
 	if err != nil {
 		return fmt.Errorf("pjsua: %w", err)
 	}
