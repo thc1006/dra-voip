@@ -56,6 +56,7 @@ func recording(t *testing.T, top topology.Topology, of string, seconds, gap int)
 }
 
 func TestSteady(t *testing.T) {
+	t.Parallel()
 	top, err := CallTopology("n", netip.MustParsePrefix("10.89.0.0/24"), netip.MustParseAddr("10.89.0.4"), 2)
 	if err != nil {
 		t.Fatal(err)
@@ -204,6 +205,7 @@ func TestThroughout(t *testing.T) {
 // A recording that cannot be read or is too short voids path judge
 // -refreshed, which still fails for what the recordings show.
 func TestThroughoutUnread(t *testing.T) {
+	t.Parallel()
 	rewrite := func(ua string, change func([]byte) []byte) func(string) error {
 		return func(call string) error {
 			file := filepath.Join(call, ua, "out/rec.wav")
@@ -268,6 +270,7 @@ func TestThroughoutUnread(t *testing.T) {
 
 // A recording may be 2 seconds shorter than its call.
 func TestThroughoutSlack(t *testing.T) {
+	t.Parallel()
 	c := g0a.Call{Caller: "ua-a", Callee: "ua-b", Duration: 30 * time.Second}
 	for short, want := range map[time.Duration]runjson.JudgmentResult{1900 * time.Millisecond: "holds", 2 * time.Second: "holds", 2100 * time.Millisecond: "void"} {
 		r := passing()
@@ -280,6 +283,7 @@ func TestThroughoutSlack(t *testing.T) {
 
 // Throughout names each gap once, in order.
 func TestThroughoutGaps(t *testing.T) {
+	t.Parallel()
 	c := g0a.Call{Caller: "ua-a", Callee: "ua-b", Duration: 30 * time.Second}
 	dir := passing().write(t)
 	for _, tc := range []struct {

@@ -157,6 +157,7 @@ func (r run) write(t *testing.T) string {
 }
 
 func TestPath(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		change func(*run)
@@ -394,6 +395,7 @@ func TestWriteSparseReadError(t *testing.T) {
 // every lab case in docs/cases/g2.md ask for, and voids, naming each,
 // when files are missing or unfit.
 func TestJudgmentsEvidence(t *testing.T) {
+	t.Parallel()
 	// write lays out r with each of rulesFiles and the SHA-256 of each
 	// state.db; the relay's node is w1 unless node names a worker.
 	write := func(node string) string {
@@ -560,6 +562,7 @@ func stopped() run {
 }
 
 func TestStopped(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		change func(*run)
@@ -770,6 +773,7 @@ func tear(t *testing.T, name string) {
 // not show what it needs. A relay that ended as planned had sealed its
 // journal before the copy, so there a torn record is a fault.
 func TestJudgmentsTorn(t *testing.T) {
+	t.Parallel()
 	running := func(r *run) { r.re.Status.Node = v1alpha1.RelayNodeStatus{Phase: "Registrable"} }
 	for _, tc := range []struct {
 		name   string
@@ -924,6 +928,7 @@ func TestChecksNoEpoch(t *testing.T) {
 // A RelayEpoch without its block or node voids what reads that, and an end
 // that it shows wrong still fails.
 func TestChecksNoName(t *testing.T) {
+	t.Parallel()
 	noBlock, noNode := func(r *run) { r.re.Spec.Block = "" }, func(r *run) { r.re.Spec.Node = "" }
 	for _, tc := range []struct {
 		name       string
@@ -1053,6 +1058,7 @@ func TestChecksFailUnread(t *testing.T) {
 // A formal run that lacks a file is judged on the others, and no judgment
 // rests on the file.
 func TestJudgmentsLost(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		file, void string
 		lost       runjson.ID

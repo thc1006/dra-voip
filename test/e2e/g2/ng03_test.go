@@ -143,6 +143,7 @@ func ng03Dir(t *testing.T, th Through) string {
 }
 
 func TestNG03(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		change func(*Through)

@@ -205,6 +205,7 @@ const (
 )
 
 func TestNG02(t *testing.T) {
+	t.Parallel()
 	remove := func(name string) func(string) error {
 		return func(dir string) error { return os.Remove(filepath.Join(dir, name)) }
 	}

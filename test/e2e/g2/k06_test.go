@@ -483,6 +483,7 @@ func TestK06(t *testing.T) {
 // A file of a second start that is missing, or cut in its middle, voids
 // the run, unless another file shows what fails it.
 func TestSecondStartFiles(t *testing.T) {
+	t.Parallel()
 	admitted := func(u *Setup, _ *SecondStart) { u.Markers["marker-ns1"] = `{"kind": "Pod"}` }
 	epoch := func(_ *Setup, s *SecondStart) { s.Epochs[1].Spec.ClaimUID = "c1" }
 	again := func(_ *Setup, s *SecondStart) {

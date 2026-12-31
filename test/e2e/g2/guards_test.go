@@ -28,6 +28,7 @@ import (
 )
 
 func TestGuards(t *testing.T) {
+	t.Parallel()
 	const (
 		ready  = "1(7) NOTICE: <script>: G2-READY\n"
 		unread = `failed to open log file "/var/log/pods/kamailio/0.log": no such file or directory`

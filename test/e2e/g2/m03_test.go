@@ -441,6 +441,7 @@ func TestM03(t *testing.T) {
 
 // A file that the driver did not read to its end voids the run.
 func TestM03CutFiles(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ name, file, from, to string }{
 		{"a cut listing", "procs-relay-2-after.txt", "# at 100 rc 0\n", ""},
 		{"a failed listing", "procs-relay-1-before.txt", "rc 0", "rc 4"},
@@ -502,6 +503,7 @@ func TestM03SecondRTPengine(t *testing.T) {
 // when the second list has it without its argv, and beside a new one that
 // has none. So does a socket of an rtpengine that no list has with its argv.
 func TestM03EndedRTPengine(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, to string
 		holder   int // of a socket in the offers scan, or 0

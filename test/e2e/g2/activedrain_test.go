@@ -242,6 +242,7 @@ func TestActiveDrain(t *testing.T) {
 
 // The draining relay gets no offer of the calls B, also none that it refuses.
 func TestActiveDrainRefusedOffer(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ why, want string }{
 		{"admission closed: the relay drains", "the draining relay got an offer and refused it"},
 		{"journal sealed: the relay drained", "the draining relay got an offer and refused it"},
@@ -344,6 +345,7 @@ func TestActiveDrainKeepsJournal(t *testing.T) {
 // A watch that breaks before the relay's end voids the run. It hides no end
 // that the RelayEpoch lacks and no quarantine that it has seen.
 func TestActiveDrainCutWatch(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, end, fail string
 		phases          []string
@@ -370,6 +372,7 @@ func TestActiveDrainCutWatch(t *testing.T) {
 
 // So does a log of the relay that ends before its drain complete.
 func TestActiveDrainCutRelayLog(t *testing.T) {
+	t.Parallel()
 	for _, end := range []string{"PlannedEnd", "UnplannedEnd"} {
 		r := passingDrain()
 		a := r.files["relayepoch.json"].(v1alpha1.RelayEpoch)
