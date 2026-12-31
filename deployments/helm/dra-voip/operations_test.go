@@ -42,7 +42,7 @@ var kubectlVerbs = map[string][]string{"get": {"get"}, "create": {"create"}, "de
 // boolFlags the ones without a value that ask for no other verb.
 var valueFlags = []string{"-o", "-n", "-l", "-f", "-p", "-c", "--field-selector", "--raw",
 	"--namespace", "--for", "--selector", "--type"}
-var boolFlags = []string{"-A", "--force", "--ignore-daemonsets"}
+var boolFlags = []string{"-A", "--force", "--ignore-daemonsets", "--overwrite"}
 
 // manifestKind finds the kind of the object that jq or a heredoc writes.
 var manifestKind = regexp.MustCompile(`kind: "?(\w+)`)
@@ -220,7 +220,7 @@ func TestDocPerms(t *testing.T) {
 			"dra.voip/controlterms list a,dra.voip/relaydrains list a"},
 		{"wrapped code span", "## A\nRun `kubectl\ndelete relaydrain <request>` first.\n## B\n", "dra.voip/relaydrains delete a"},
 		{"code block ends a paragraph", "## A\nNot `kubectl\n```\nkubectl get relays\n```\ndelete relaydrain r`.\n", "dra.voip/relays list a"},
-		{"label and annotate", "## A\n```\nkubectl label controlterm c x=y\nkubectl annotate relays r x=y\n```\n",
+		{"label and annotate", "## A\n```\nkubectl label controlterm c x=y\nkubectl annotate relays r x=y --overwrite\n```\n",
 			"dra.voip/controlterms get a,dra.voip/controlterms patch a,dra.voip/relays get a,dra.voip/relays patch a"},
 		{"blank line ends a paragraph", "## A\nNot `kubectl get relays\n\nRun `kubectl delete relaydrain r`.\n", "dra.voip/relaydrains delete a"},
 		{"span ends at a blank line", "## A\nNot `kubectl\n\ndelete relaydrain r`. Run `kubectl get relays`.\n", "dra.voip/relays list a"},
