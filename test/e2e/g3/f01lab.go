@@ -305,6 +305,9 @@ func readF01Lab(dir string) labKilled {
 	read("procs-before.txt", func(file string) error {
 		b, err := os.ReadFile(file)
 		k.RTPengines = strings.Count(string(b), " rtpengine\n")
+		if strings.Contains(string(b), " rtpengine?") {
+			return errors.New("procs-before.txt has an rtpengine without its argv")
+		}
 		return err
 	})
 	var top topology.Topology

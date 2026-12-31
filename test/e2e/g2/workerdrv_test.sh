@@ -762,12 +762,20 @@ fi
 false
 SH
 chmod +x "$T/helpers.sh"
-# The relay container: a first process with four children, in PID and
+# The relay container: a first process with five children, in PID and
 # network namespaces of its own where the host allows them; CI must. Two
-# are named rtpengine and wait on a FIFO, one of them with --version.
+# are named rtpengine and wait on a FIFO, one of them with --version. The
+# fifth leaves a child, an rtpengine --version that ended, as a zombie.
 mkdir "$T/rtpengine"
 ln -s "$(command -v bash)" "$T/rtpengine/rtpengine"
 mkfifo "$T/rtpengine/fifo"
+cat >"$T/rtpengine/zombie" <<'SH'
+#!/bin/bash
+# bash would reap an rtpengine that ends before the exec; sleep does not.
+"${0%/*}/rtpengine" -c 'until [[ $(</proc/$PPID/comm) == sleep ]]; do :; done' x --version &
+exec sleep 300
+SH
+chmod +x "$T/rtpengine/zombie"
 pidns=(unshare --user --map-root-user --pid --net --fork --mount-proc --kill-child)
 if ! "${pidns[@]}" ip link set lo up 2>/dev/null; then
   [[ ${CI:-} != true ]] || fail "no PID namespace from ${pidns[*]}"
@@ -777,22 +785,29 @@ fi
 # shellcheck disable=SC2016 # the container's shell expands it
 "${pidns[@]}" bash -c 'sleep 300 & sleep 300 &
 for arg in --config-file=none --version; do "$0/rtpengine" -c "read -rt 300 _ <>\"\$0\"" "$0/fifo" "$arg" & done
+"$0/zombie" &
 wait' "$T/rtpengine" &
 tree=$! first=$! kids=()
-# With all four there, unshare has mapped the user, which it does only
+# With all five there, unshare has mapped the user, which it does only
 # after its fork: before that, ip has no rights in the namespace.
 for _ in {1..300}; do
   ((!${#pidns[@]})) || first=$(cat "/proc/$tree/task/$tree/children")
   first=${first// /}
   [[ -z $first ]] || read -ra kids <"/proc/$first/task/$first/children" || true
-  ((${#kids[@]} < 4)) || break
+  ((${#kids[@]} < 5)) || break
   sleep 0.1
 done
-if ((${#kids[@]} < 4)); then
-  fail "the relay container has ${#kids[@]} of its 4 children after 30 s"
+if ((${#kids[@]} < 5)); then
+  fail "the relay container has ${#kids[@]} of its 5 children after 30 s"
   exit 1
 fi
 echo "$first" >"$T/tree.pid"
+for _ in {1..300}; do
+  zombie=$(cat "/proc/${kids[4]}/task/${kids[4]}/children")
+  zombie=${zombie// /}
+  [[ -z $zombie || $(ps -o stat= -p "$zombie") != Z* ]] || break
+  sleep 0.1
+done
 # The helpers run in the first's network namespace: no other job on the
 # host holds their ports there.
 netns=()
@@ -830,6 +845,9 @@ for mode in STAGE= "STAGE=$T/stage"; do
     if [[ ! $listed =~ ^[0-9]+$ ]] || grep -qzx -e --version "/proc/$listed/cmdline"; then
       fail "samples list these rtpengines: $listed"
     fi
+    read -ra st <<<"$(sed 's/.*) //' "/proc/$zombie/stat")"
+    listed=$(sed -n 's/^[0-9]* \(.* rtpengine?.*\)/\1/p' "$T/out/samples.tsv" | sort -u)
+    [[ $listed == "$zombie ${st[19]} rtpengine?Z" ]] || fail "samples list these without an argv: $listed, want the zombie $zombie"
   fi
   # Each process of the namespace, also one outside the first's tree, and
   # none outside the namespace.

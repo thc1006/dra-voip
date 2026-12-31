@@ -155,6 +155,7 @@ func TestF01LabJudge(t *testing.T) {
 		{name: "media only from the kill on", edit: file("marks.tsv", "kill\t1010.0\nkilled\t1010.1\nhangup\t1080.0\n"),
 			want: noRecord(strings.Replace(with("f01-media-stopped", "fail"), "f01-kill holds", "f01-kill void", 1))},
 		{name: "two RTPengines", edit: file("procs-before.txt", "11 6 rtpengine\n12 7 rtpengine\n"), want: with("f01-one-rtpengine", "fail")},
+		{name: "an rtpengine without its argv", edit: file("procs-before.txt", "11 6 rtpengine\n12 7 rtpengine?Z\n"), want: with("f01-one-rtpengine", "void")},
 		{name: "no RTPengine listed", edit: file("procs-before.txt", "10 5 voip-relay\n"), want: with("f01-one-rtpengine", "void")},
 		{name: "a call without media", edit: file(f01Held[1]+"/ua-b/out/rtp-in.tsv", ""), want: noRecord(with("f01-kill", "void"))},
 		{name: "relay-b's block moves", edit: func(t *testing.T, dir string) {
