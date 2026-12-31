@@ -1283,3 +1283,21 @@ func TestRetireBetweenInits(t *testing.T) {
 		}
 	}
 }
+
+// A block read as Available keeps its state when it is Quarantined, or
+// has an open grant, by the time it would retire.
+func TestRetireRechecksBlock(t *testing.T) {
+	for _, c := range []struct {
+		state string
+		grant bool
+	}{{"Quarantined", false}, {"Available", true}} {
+		tn := newTestNode(t)
+		tn.setBlock(t, c.state, false)
+		if c.grant {
+			tn.openGrant(t, reconcile.Sent)
+		}
+		if err := tn.Node.retire(t.Context(), testBlock, "Available", true); err != nil || tn.block(t).State != c.state {
+			t.Errorf("%+v: retire: %v, block %s; want %s", c, err, tn.block(t).State, c.state)
+		}
+	}
+}
