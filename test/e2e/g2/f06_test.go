@@ -306,12 +306,54 @@ func TestF06(t *testing.T) {
 	}
 }
 
-// An exec run with a file missing has nothing to judge, which voids it.
+// An exec run with a file missing or cut is void and names it. What the
+// others show still fails it.
 func TestF06MissingFile(t *testing.T) {
-	files := execFiles(t, execRun())
-	delete(files, "exec.json")
-	if _, err := F06(variantDir(t, "exec", files)); err == nil || !strings.Contains(err.Error(), "exec.json") {
-		t.Errorf("F06() without exec.json = %v, want an error naming it", err)
+	ranOn := func(e *Exec) { e.ExecRC, e.ExecOutput = 124, "" }
+	restarted := func(e *Exec) { e.Samples = append(e.Samples, Process{50, 5001, "rtpengine"}) }
+	endedZero := func(e *Exec) { e.After.Status.ContainerStatuses[0].State.Terminated.ExitCode = 0 }
+	for _, tc := range []struct {
+		file   string
+		change func(*Exec) // shown by another file
+		want   string
+	}{
+		{"relay-1-before.json", ranOn, "FAIL"},
+		{"relay-1-before.json", endedZero, "INVALID"}, // the kill may have been in another container
+		{"relay-1.json", restarted, "FAIL"},
+		{"relay-1.json", func(e *Exec) { e.Quarantines = nil }, "FAIL"},
+		{"claim-relay-1.json", restarted, "FAIL"},
+		{"claim-relay-1.json", endedZero, "FAIL"},
+		{"claim-relay-1.json", func(e *Exec) { // it may have ended by plan
+			endedZero(e)
+			e.Alive = false
+			e.Record[1].Realtime = e.KilledAt.Add(quarantineWait).UnixNano()
+		}, "INVALID"},
+		{"exec.json", restarted, "FAIL"},
+		{"kill.json", ranOn, "FAIL"},
+		{"mark.json", restarted, "FAIL"},
+		{"mark.json", func(e *Exec) { e.Quarantines = nil }, "FAIL"},
+	} {
+		for _, cut := range []bool{false, true} {
+			for i, change := range []func(*Exec){func(*Exec) {}, tc.change} {
+				e := execRun()
+				change(&e)
+				files := execFiles(t, e)
+				if delete(files, tc.file); cut {
+					files[tc.file] = "{"
+				}
+				obs, err := F06(variantDir(t, "exec", files))
+				if err != nil {
+					t.Fatalf("F06() without %s: %v", tc.file, err)
+				}
+				r, want := g1.VariantRun{Observations: obs}, "INVALID"
+				if i == 1 {
+					want = tc.want
+				}
+				if r.Judge(); string(r.Verdict.Value) != want || want == "INVALID" && !strings.Contains(fmt.Sprint(obs), tc.file) {
+					t.Errorf("without %s, cut %v, change %d: verdict %s of %v; want %s, and the file's name if void", tc.file, cut, i, r.Verdict.Value, obs, want)
+				}
+			}
+		}
 	}
 }
 
