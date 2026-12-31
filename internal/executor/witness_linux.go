@@ -123,6 +123,9 @@ func (e *Executor) witness(ctx context.Context, name string) error {
 	if err != nil {
 		return err
 	}
+	if err := r.reopenWaiting(); err != nil {
+		return err
+	}
 	w := v1alpha1.Witness{Nonce: req.Nonce, Source: v1alpha1.WitnessSourceKamailio, KamailioToken: r.token,
 		ReadTime: r.time.UTC().Format(time.RFC3339Nano), ClosedSetIDs: r.closed, CounterFault: r.fault, Unattributed: r.unattributed}
 	ip, _ := netip.ParseAddr(eo.Spec.LocalIP)
@@ -144,6 +147,25 @@ func (e *Executor) witness(ctx context.Context, name string) error {
 	eo.Status.Witness = w
 	_, err = e.kube.EndpointOwnerships.UpdateStatus(ctx, eo)
 	return err
+}
+
+// reopenWaiting takes each set out of closed while a UA of its ended calls
+// may still send media.
+func (r *reading) reopenWaiting() error {
+	for k := range r.evo {
+		t, _ := parseTuple(strings.Split(k, ":"))
+		if !slices.Contains(r.closed, t.set) {
+			continue
+		}
+		left, err := r.waitLeft(t)
+		if err != nil {
+			return err
+		}
+		if left > 0 {
+			r.closed = slices.DeleteFunc(r.closed, func(s int32) bool { return s == t.set })
+		}
+	}
+	return nil
 }
 
 // A refusal keeps every witness unwritten until an administrator ends its
