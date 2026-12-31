@@ -406,6 +406,23 @@ func TestKamailioIntermediariesNoReload(t *testing.T) {
 	}
 }
 
+// The chart refuses the lines that keep Kamailio from starting, and none
+// that Kamailio takes.
+func TestKamailioUALines(t *testing.T) {
+	const good = "1 192.0.2.1 32 5060\n"
+	const address, mask = "has no address after the group", "has a mask above 32"
+	for line, want := range map[string]string{"1": address, " 1\t": address, "1 # UA": address, "1#": address,
+		"1 192.0.2.2 33": mask, "2\t192.0.2.2 64 0": mask, "1 192.0.2.0 255 5060 # net": mask, "1 192.0.2.2 100x": mask,
+		"1 192.0.2.2 033": mask, "1 192.0.2.256 33": mask, "192.0.2.2 5060": mask} {
+		_, err := render(t, "--set", "kamailio.uaList="+good+line)
+		if want := fmt.Sprintf("kamailio.uaList: %q %s", line, want); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("render %q: %v, want %q", line, err, want)
+		}
+	}
+	mustRender(t, "--set", "kamailio.uaList=# 1\n\n1 192.0.2.1\n1 192.0.2.2 # 33\n1 192.0.2.0 24 0 net\n1 192.0.2.3 0\n1 192.0.2.4 32 65536\n"+
+		"1 192.0.2.256 32\n1 192.0.2 33\n1 192.0.2.7.8 33\n1 sip.example.org 99\n192.0.2.5 32 0\n1 2001:db8::1 64\n1 192.0.2.6 # 1\n")
+}
+
 // hashTableValues returns the args of helm template for a values file
 // that sets kamailio.hashTableTout to v, written as YAML.
 func hashTableValues(t *testing.T, v string) []string {

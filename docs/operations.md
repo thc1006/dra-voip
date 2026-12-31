@@ -619,11 +619,13 @@ kubectl get configmap -n kamailio kamailio-cfg -o jsonpath='{.data.ua\.list}' | 
 ```
 
 Kamailio refuses a list with a line that has no address, or a mask above 32 after an IPv4
-address. While it runs, it keeps the list it had, so an address that you removed still
-counts. The executor creates the Warning Event `UAListNotLoaded` and tries again every 5
-seconds. Correct the list before Kamailio starts again: it does not start with a list that
-it refuses, and then no call can be set up. A mistyped address may not be refused: Kamailio
-takes 192.0.2.256 for 192.0.2.0, and what is not an IP address for a host name.
+address. The chart refuses such lines, but it does not see an edit of the ConfigMap, nor a
+mask above 128 after an IPv6 address. While Kamailio runs, it keeps the list it had, so an
+address that you removed still counts. The executor creates the Warning Event
+`UAListNotLoaded` and tries again every 5 seconds. Correct the list before Kamailio starts
+again: it does not start with a list that it refuses, and then no call can be set up. A
+mistyped address may not be refused: Kamailio takes 192.0.2.256 for 192.0.2.0, and what is
+not an IP address for a host name.
 
 Kamailio keeps the first 512 networks of the list, both groups together; it skips the rest,
 logs `subnet table is full` for each, and still takes the list.

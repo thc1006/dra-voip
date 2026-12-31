@@ -20,6 +20,8 @@
 {{- end }}
 {{- if .Values.kamailio.intermediaries }}
 {{- include "dra-voip.checkUAList" .Values.kamailio.uaList }}
+{{- else }}
+{{- include "dra-voip.checkUALines" .Values.kamailio.uaList }}
 {{- end }}
 {{- with include "dra-voip.metricsPort" (list . "kamailio") }}
 {{- if eq . (include "dra-voip.metricsPort" (list $ "node")) }}

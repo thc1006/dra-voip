@@ -203,6 +203,22 @@ false
 {{- end -}}
 
 {{/*
+Fails for a line of a UA list that keeps Kamailio from starting. Kamailio takes
+any digits, or none, around three dots for an IPv4 address, so 192.0.2.9 without a
+group is group 192 and address .0.2.9 to it.
+*/}}
+{{- define "dra-voip.checkUALines" -}}
+{{- $mask := `^[ \t]*[0-9]+([ \t]+[0-9]*)?(\.[0-9]*){3}[ \t]+0*(3[3-9]|[4-9][0-9]|[1-9][0-9]{2,8})([^0-9]|$)` -}}
+{{- range splitList "\n" . -}}
+{{- if regexMatch `^[ \t]*[0-9]+[ \t\r]*(#|$)` . -}}
+{{- fail (printf "kamailio.uaList: %q has no address after the group" .) -}}
+{{- else if regexMatch $mask . -}}
+{{- fail (printf "kamailio.uaList: %q has a mask above 32" .) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
 Fails unless every line of a UA list with tags is well formed and Kamailio finds
 the tag of each proxy. Kamailio looks in group 1 before group 2, and in each at
 lines for an address before networks.
