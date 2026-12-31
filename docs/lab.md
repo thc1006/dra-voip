@@ -914,7 +914,10 @@ below. *Not yet run from this guide.*
   image, `dra-voip-evidence` the evidence, and `dra-voip-suites`, `d11-stage` and
   `dra-voip-remote` what the runs above used, besides `plan.json`, the clone `dra-voip`,
   `g3run`, `d08-stage`, `g3-evidence`, `g3-formal-1` and the directories you named for the
-  runs' output. Remove what is not kept.
+  runs' output. `dra-voip-d11` holds D11's plans and oracle, and what `d11.sh` collected in each
+  run of D11-G1 and D11. The test copies that to the development host, except the directories
+  `runs/<run>.host`, which have the lab host's own nftables rules, ip rules and routing table 52.
+  `.dra-voip-lab.lock` is the lab lock's file. Remove what is not kept.
 - libvirt's AppArmor profile of each lab VM, `/etc/apparmor.d/libvirt/libvirt-<UUID>`,
   which libvirt keeps after the VM ends and `down` leaves. Each VM has a fixed UUID, so a
   later build reuses its profile, and `dra-voip-lab/persistent` records each profile's
