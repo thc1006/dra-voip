@@ -1168,6 +1168,30 @@ func TestRunRegistersAfterOwnRecord(t *testing.T) {
 	}
 }
 
+// Row 3 counts as refused only without another error beside it: a step
+// that failed may have left the other machine's record not isolated.
+func TestOnlyRow3(t *testing.T) {
+	row3, row9, failed := &RowError{testRecord, 3}, &RowError{testRecord, 9}, errors.New("not written")
+	for _, tc := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"no error", nil, false},
+		{"row 3", row3, true},
+		{"row 3 joined alone", errors.Join(row3), true},
+		{"row 9", row9, false},
+		{"row 9 joined alone", errors.Join(row9), false},
+		{"failed step", failed, false},
+		{"row 3 before a failed step", errors.Join(row3, failed), false},
+		{"row 3 after a failed step", errors.Join(failed, row3), false},
+	} {
+		if got := onlyRow3(tc.err); got != tc.want {
+			t.Errorf("%s: onlyRow3(%v) = %t, want %t", tc.name, tc.err, got, tc.want)
+		}
+	}
+}
+
 // besideOwn is a node restarted with a record of its own, on 10.77.0.12,
 // and testRecord, which it served before and which another machine's
 // node now owns, with a relay on it.
