@@ -21,7 +21,6 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
-	"strconv"
 	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -68,7 +67,7 @@ func ParsePorts(s string) (Ports, error) {
 	proto, rest, _ := strings.Cut(s, "/")
 	bind, ports, _ := strings.Cut(rest, ":")
 	p := Ports{Proto: map[string]sockdiag.Proto{"udp": sockdiag.UDP, "tcp": sockdiag.TCP}[proto]}
-	r, err := parseRange(ports)
+	r, err := endpoint.ParsePortRange(ports)
 	if err == nil {
 		p.Bind, err = netip.ParseAddr(bind)
 	}
@@ -150,7 +149,7 @@ func nodePortRange(ctx context.Context, kc kubernetes.Interface) (*endpoint.Port
 		for _, c := range p.Spec.Containers {
 			for _, a := range append(c.Command, c.Args...) {
 				if v, ok := strings.CutPrefix(a, "--service-node-port-range="); ok {
-					if r, err = parseRange(v); err != nil {
+					if r, err = endpoint.ParsePortRange(v); err != nil {
 						return nil, fmt.Errorf("%s: --service-node-port-range: %w", p.Name, err)
 					}
 				}
@@ -164,61 +163,15 @@ func nodePortRange(ctx context.Context, kc kubernetes.Interface) (*endpoint.Port
 	return got, nil
 }
 
-// parseRange parses a port, FIRST-LAST or FIRST+COUNT.
-func parseRange(s string) (endpoint.PortRange, error) {
-	a, b, sep := s, s, ""
-	for _, c := range []string{"-", "+"} {
-		if x, y, ok := strings.Cut(s, c); ok {
-			a, b, sep = x, y, c
-		}
-	}
-	first, err1 := strconv.ParseUint(strings.TrimSpace(a), 10, 16)
-	last, err2 := strconv.ParseUint(strings.TrimSpace(b), 10, 16)
-	if sep == "+" && err2 == nil {
-		last += first - 1
-	}
-	if err := errors.Join(err1, err2); err != nil || last < first || last > 65535 {
-		return endpoint.PortRange{}, fmt.Errorf("bad port range %q", s)
-	}
-	return endpoint.PortRange{First: uint16(first), Last: uint16(last)}, nil
-}
-
-// nodeFacts parses the host facts the port checks need.
-func nodeFacts(f HostFacts) (endpoint.NodeFacts, error) {
-	nf := endpoint.NodeFacts{Addresses: f.Addresses}
-	lo, hi, _ := strings.Cut(strings.Join(strings.Fields(f.PortRange), "-"), "-")
-	eph, err := parseRange(lo + "-" + hi)
-	if err != nil {
-		return nf, fmt.Errorf("ip_local_port_range: %w", err)
-	}
-	nf.Ephemeral = eph
-	for p := range strings.SplitSeq(f.ReservedPorts, ",") {
-		if p == "" {
-			continue
-		}
-		r, err := parseRange(p)
-		if err != nil {
-			return nf, fmt.Errorf("ip_local_reserved_ports: %w", err)
-		}
-		nf.Reserved = append(nf.Reserved, r)
-	}
-	start, err := strconv.ParseUint(f.UnprivilegedPortStart, 10, 16)
-	if err != nil {
-		return nf, fmt.Errorf("ip_unprivileged_port_start: %w", err)
-	}
-	nf.UnprivilegedPortStart = uint16(start)
-	return nf, nil
-}
-
 // checkPorts checks the node's host ranges against its own listeners and
 // its blocks, and who holds TCP 127.0.0.1:9440 and the blocks' ports:
 // dra-voip-node, voip-relay on the gate, and on media and the backend the
 // rtpengine a voip-relay started, unlike one left from G0b. Once dra-voip
 // is installed, dra-voip-node must hold 9440.
 func checkPorts(r *Report, node string, f HostFacts, nodePort *endpoint.PortRange, blocks []namedBlock, installed bool) {
-	nf, err := nodeFacts(f)
+	nf, err := endpoint.ParsePortSysctls(f.PortRange, f.ReservedPorts, f.UnprivilegedPortStart)
 	if err == nil {
-		nf.NodePort = nodePort
+		nf.Addresses, nf.NodePort = f.Addresses, nodePort
 		var errs []error
 		cs := endpoint.NodeCollisions(node, nf)
 		for _, b := range blocks {
