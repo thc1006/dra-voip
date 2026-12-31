@@ -70,7 +70,7 @@ func TestCtlDownUnknown(t *testing.T) {
 		if err := e.reconcile(t.Context()); err != nil {
 			t.Fatal(err)
 		}
-		want := "every set is applied in incarnation tok-1"
+		want := "the executor's record is open in incarnation tok-1"
 		if st := api.term.Status; st.Admission != "Open" || st.AdmissionReason != want || writes != 2 {
 			t.Errorf("ctl back: admission %s (%q) in %d writes, want Open (%q) in 2", st.Admission, st.AdmissionReason, writes, want)
 		}

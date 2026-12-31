@@ -103,7 +103,7 @@ func (e *Executor) endUnknown(ctx context.Context) error {
 	if err != nil || r.Closed != (gate == 0) {
 		return err
 	}
-	admission, reason := "Open", "every set is applied in incarnation "+r.Incarnation
+	admission, reason := "Open", "the executor's record is open in incarnation "+r.Incarnation
 	if r.Closed {
 		admission, reason = "Closed", "new calls get 503 until every set is applied in incarnation "+r.Incarnation
 	}

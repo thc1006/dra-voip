@@ -450,8 +450,8 @@ func TestKamailioRestart(t *testing.T) {
 	}
 	opened := func(incarnation string, at time.Time) corev1.EventList {
 		return corev1.EventList{Items: []corev1.Event{
-			{Reason: "Opened", Message: "Kamailio admits new calls: every set is applied in incarnation i1", FirstTimestamp: metav1.NewTime(drainAt.Add(-time.Hour))},
-			{Reason: "Opened", Message: "Kamailio admits new calls: every set is applied in incarnation " + incarnation, FirstTimestamp: metav1.NewTime(at)}}}
+			{Reason: "Opened", Message: "Kamailio admits new calls: 2 of 2 sets are applied in incarnation i1", FirstTimestamp: metav1.NewTime(drainAt.Add(-time.Hour))},
+			{Reason: "Opened", Message: "Kamailio admits new calls: 2 of 2 sets are applied in incarnation " + incarnation, FirstTimestamp: metav1.NewTime(at)}}}
 	}
 	const denied, busy = `"Status":503,"Reason":"Not Ready"}` + "\n", `"Status":486,"Reason":"Busy Here"}` + "\n"
 	const dropped = `{"Sent":"2026-12-17T12:00:20Z","Status":0}` + "\n"
