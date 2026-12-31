@@ -26,9 +26,9 @@ import (
 	"github.com/thc1006/dra-voip/test/media/g0a"
 )
 
-// A 2xx has one m= line, for one port, as its offer has: any other gets no
-// answer, and the call's delete is recorded. A re-INVITE's gets 500 and ends
-// the call.
+// A 2xx has one m= line, for one port, as its offer has. For any other the
+// caller gets 500, the relay no answer, and the call's delete is recorded. A
+// re-INVITE's ends the call.
 func TestG2AnswerOneMedia(t *testing.T) {
 	b := newNGBackend(t, false)
 	k := startG2(t, b.sock(1))
@@ -52,10 +52,9 @@ func TestG2AnswerOneMedia(t *testing.T) {
 		t.Errorf("re-INVITE answered with two m= lines: got\n%s\nwant 500", raw)
 	}
 	u.next(t, "BYE")
-	k.untilEarly = true
 	for id, answer := range answers {
-		if raw, m := k.inviteSDP(id, "callee@"+newUA(t, "callee", answer).addr, offer); m.Status >= 200 {
-			t.Errorf("%s: the caller got a final response:\n%s", id, raw)
+		if raw, m := k.inviteSDP(id, "callee@"+newUA(t, "callee", answer).addr, offer); m.Status != 500 {
+			t.Errorf("%s: got\n%s\nwant 500", id, raw)
 		}
 		if err := g0a.WaitLog(t.Context(), k.rt, k.name, "G2-DROP 2xx-answer-keys tt=callee ci="+id+"\n", 10*time.Second); err != nil {
 			t.Error(err)

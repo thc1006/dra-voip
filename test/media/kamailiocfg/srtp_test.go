@@ -87,11 +87,9 @@ func TestG2SRTP(t *testing.T) {
 	}
 	// RTPengine would give the caller the session parameter of a 2xx's key.
 	weak := newUA(t, "callee", strings.Replace(unauth, "o=- 1 1", "o=- 2 1", 1))
-	k.untilEarly = true
-	if raw, m := k.inviteSDP("srtp-answer", "callee@"+weak.addr, sdes); m.Status >= 200 {
-		t.Errorf("the caller got a final response to a 2xx with a session parameter:\n%s", raw)
+	if raw, m := k.inviteSDP("srtp-answer", "callee@"+weak.addr, sdes); m.Status != 500 {
+		t.Errorf("2xx with a session parameter: got\n%s\nwant 500", raw)
 	}
-	k.untilEarly = false
 	if err := g0a.WaitLog(t.Context(), k.rt, k.name, "G2-DROP 2xx-answer-keys tt=callee ci=srtp-answer", 10*time.Second); err != nil {
 		t.Error(err)
 	}
@@ -151,19 +149,17 @@ func TestG2SRTPKeyParams(t *testing.T) {
 	for line, ok := range lines {
 		n++
 		sdp := strings.Replace(sdes, key, line, 1)
-		want := 488
+		want, answered := 488, 500
 		if ok {
-			want = 486
+			want, answered = 486, 200
 		}
 		if _, m := k.inviteSDP(fmt.Sprintf("key-offer-%d", n), "callee@"+callee, sdp); m.Status != want {
 			t.Errorf("offer with %q: final response %d, want %d", line, m.Status, want)
 		}
 		id := fmt.Sprintf("key-answer-%d", n)
-		k.untilEarly = !ok
 		_, m := k.inviteSDP(id, "callee@"+newUA(t, "callee", strings.Replace(sdp, "o=- 1 1", "o=- 2 1", 1)).addr, sdes)
-		k.untilEarly = false
-		if ok != (m.Status == 200) {
-			t.Errorf("2xx with %q: final response %d, want a 200 %v", line, m.Status, ok)
+		if m.Status != answered {
+			t.Errorf("2xx with %q: final response %d, want %d", line, m.Status, answered)
 		}
 		if !ok {
 			wantDelete(t, k.deletes(), id, 1)
@@ -172,8 +168,8 @@ func TestG2SRTPKeyParams(t *testing.T) {
 }
 
 // With WITH_SRTP, a 2xx to an SDES offer needs a key over RTP/SAVP, in its
-// only media section: any other gets no answer, and the call's delete is
-// recorded. An RTP/AVP offer needs no key.
+// only media section. For any other the caller gets 500, the relay no answer,
+// and the call's delete is recorded. An RTP/AVP offer needs no key.
 func TestG2SRTPAnswerRefused(t *testing.T) {
 	b := newNGBackend(t, false)
 	k := startCfg(t, srtpCfg, uaList, b.sock(1))
@@ -183,7 +179,6 @@ func TestG2SRTPAnswerRefused(t *testing.T) {
 	recv(t, b.got, "answer")
 	savp := strings.Replace(answerSDP, "RTP/AVP", "RTP/SAVP", 1)
 	keyed := strings.Replace(sdes, "o=- 1 1", "o=- 2 1", 1)
-	k.untilEarly = true
 	for id, answer := range map[string]string{
 		"no-key-avp":         answerSDP,
 		"no-key-savp":        savp,
@@ -191,8 +186,8 @@ func TestG2SRTPAnswerRefused(t *testing.T) {
 		"key-avp":            strings.Replace(keyed, "RTP/SAVP", "RTP/AVP", 1),
 		"key-two-sections":   keyed + "m=audio 50002 RTP/AVP 0\r\n",
 	} {
-		if raw, m := k.inviteSDP(id, "callee@"+newUA(t, "callee", answer).addr, sdes); m.Status >= 200 {
-			t.Errorf("the caller got a final response to a 2xx without a key over RTP/SAVP:\n%s", raw)
+		if raw, m := k.inviteSDP(id, "callee@"+newUA(t, "callee", answer).addr, sdes); m.Status != 500 {
+			t.Errorf("2xx without a key over RTP/SAVP: got\n%s\nwant 500", raw)
 		}
 		if err := g0a.WaitLog(t.Context(), k.rt, k.name, "G2-DROP 2xx-answer-keys tt=callee ci="+id+"\n", 10*time.Second); err != nil {
 			t.Error(err)
@@ -206,8 +201,9 @@ func TestG2SRTPAnswerRefused(t *testing.T) {
 	}
 }
 
-// A 2xx over another transport than its offer's gets no answer, and the
-// call's delete is recorded. A re-INVITE's gets 500 and ends the call.
+// For a 2xx over another transport than its offer's the caller gets 500, the
+// relay no answer, and the call's delete is recorded. A re-INVITE's ends the
+// call.
 func TestG2AnswerTransport(t *testing.T) {
 	t.Parallel()
 	savp := strings.Replace(answerSDP, "RTP/AVP", "RTP/SAVP", 1)
@@ -235,11 +231,10 @@ func TestG2AnswerTransport(t *testing.T) {
 				t.Errorf("re-INVITE answered over RTP/SAVP: got\n%s\nwant 500", raw)
 			}
 			u.next(t, "BYE")
-			k.untilEarly = true
 			for name, answer := range tc.answers {
 				id := tc.id + "-" + name
-				if raw, m := k.inviteSDP(id, "callee@"+newUA(t, "callee", answer).addr, offer); m.Status >= 200 {
-					t.Errorf("%s: the caller got a final response:\n%s", id, raw)
+				if raw, m := k.inviteSDP(id, "callee@"+newUA(t, "callee", answer).addr, offer); m.Status != 500 {
+					t.Errorf("%s: got\n%s\nwant 500", id, raw)
 				}
 				if err := g0a.WaitLog(t.Context(), k.rt, k.name, "G2-DROP 2xx-answer-keys tt=callee ci="+id+"\n", 10*time.Second); err != nil {
 					t.Error(err)
@@ -412,7 +407,6 @@ func TestG2DTLS(t *testing.T) {
 		t.Errorf("an offer outside the profile reached the relay:\n%s", <-b.got)
 	}
 
-	k.untilEarly = true
 	for name, c := range map[string]struct{ offer, answer string }{
 		"avp":          {dtls, strings.Replace(answer, "UDP/TLS/RTP/SAVP", "RTP/AVP", 1)},
 		"to-avp":       {offer, answer},
@@ -434,8 +428,8 @@ func TestG2DTLS(t *testing.T) {
 		"with-sdes":    {dtls, strings.Replace(answer, "a=sendrecv", key+"a=sendrecv", 1)},
 	} {
 		id := "dtls-answer-" + name
-		if raw, m := k.inviteSDP(id, "callee@"+newUA(t, "callee", c.answer).addr, c.offer); m.Status >= 200 {
-			t.Errorf("the caller got a final response to a 2xx outside the profile:\n%s", raw)
+		if raw, m := k.inviteSDP(id, "callee@"+newUA(t, "callee", c.answer).addr, c.offer); m.Status != 500 {
+			t.Errorf("2xx outside the profile: got\n%s\nwant 500", raw)
 		}
 		if err := g0a.WaitLog(t.Context(), k.rt, k.name, "G2-DROP 2xx-answer-keys tt=callee ci="+id, 10*time.Second); err != nil {
 			t.Error(err)
