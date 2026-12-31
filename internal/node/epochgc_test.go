@@ -162,6 +162,79 @@ func TestCollectJournalsRetries(t *testing.T) {
 	}
 }
 
+// A journal that could not be set aside stays, and the next round removes it.
+func TestCollectJournalsRemovalFails(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root may write in any directory")
+	}
+	tn, dir := grantedAgain(t)
+	for _, c := range []struct {
+		mode os.FileMode
+		want error
+	}{{0o500, os.ErrPermission}, {0o700, nil}} {
+		if err := os.Chmod(tn.Journal, c.mode); err != nil {
+			t.Fatal(err)
+		}
+		if err := tn.CollectEpochs(t.Context()); !errors.Is(err, c.want) {
+			t.Errorf("mode %v: %v, want %v", c.mode, err, c.want)
+		}
+		if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) != (c.want == nil) {
+			t.Errorf("mode %v: journal: %v", c.mode, err)
+		}
+	}
+}
+
+// The journals are emptied without the local lock.
+func TestCollectJournalsOutsideLock(t *testing.T) {
+	tn, dir := grantedAgain(t)
+	started, release := make(chan struct{}), make(chan struct{})
+	setVar(t, &removeJournalDirs, func(string) error {
+		close(started)
+		<-release
+		return nil
+	})
+	done := make(chan error, 1)
+	go func() { done <- tn.CollectEpochs(t.Context()) }()
+	select {
+	case <-started:
+	case err := <-done:
+		t.Fatalf("CollectEpochs: %v, and no journal emptied", err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if err := tn.Ledger.update(ctx, func(*ledgerTx) error { return nil }); err != nil {
+		t.Errorf("update while the journals are emptied: %v", err)
+	}
+	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("%v, want the journal set aside by then", err)
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Error(err)
+	}
+}
+
+// A directory set aside that an earlier round did not remove goes in a
+// later one, also if a write was refused and no block is granted.
+func TestCollectJournalsLeftAside(t *testing.T) {
+	tn := newTestNode(t)
+	const earlier = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d"
+	dir, err := files.MakeJournalDir(tn.Journal, earlier, os.Getuid())
+	if err == nil {
+		err = errors.Join(os.WriteFile(filepath.Join(dir, files.JournalName), nil, 0o600), files.SetAsideJournalDir(tn.Journal, earlier))
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	tn.Ledger.refused.Store(true)
+	if err := tn.CollectEpochs(t.Context()); err != nil {
+		t.Error(err)
+	}
+	if left, err := os.ReadDir(tn.Journal); err != nil || len(left) != 0 {
+		t.Errorf("left %v, %v; want none", left, err)
+	}
+}
+
 // grantedAgain returns a node whose block is granted again, and the journal
 // directory of the block's earlier claim, which has a RelayEpoch.
 func grantedAgain(t *testing.T) (*testNode, string) {
@@ -255,6 +328,35 @@ func TestCollectJournalsFailedIsolation(t *testing.T) {
 		if _, err := os.Stat(dir); err != nil {
 			t.Errorf("isolate returned %v: %v, want the journal kept", c.want, err)
 		}
+	}
+}
+
+// The journals stay when an isolation is refused while the RelayEpochs are
+// deleted, also once commits work again. A round without one removes them.
+func TestCollectJournalsRefusedLater(t *testing.T) {
+	tn, dir := grantedAgain(t)
+	blocks, err := allBlocks(&tn.api.eo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tn.res.onDelete = func() {
+		tn.Ledger.frozen = time.Now().Add(time.Hour)
+		if err := tn.isolate(t.Context(), &tn.api.eo, blocks, 10); !errors.Is(err, reconcile.ErrRetry) {
+			t.Errorf("isolate: %v, want ErrRetry", err)
+		}
+		tn.Ledger.frozen = time.Time{}
+	}
+	if err := tn.CollectEpochs(t.Context()); !errors.Is(err, reconcile.ErrRetry) {
+		t.Errorf("CollectEpochs: %v, want ErrRetry", err)
+	}
+	if _, err := os.Stat(dir); err != nil {
+		t.Errorf("%v, want the journal kept", err)
+	}
+	if err := errors.Join(tn.reconcileRound(t.Context()), tn.CollectEpochs(t.Context())); err != nil {
+		t.Errorf("next round: %v", err)
+	}
+	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("next round: %v, want no journal", err)
 	}
 }
 

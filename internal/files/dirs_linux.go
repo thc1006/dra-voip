@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/thc1006/dra-voip/internal/fault"
 )
@@ -91,19 +92,38 @@ func RemoveConfigDir(claims, uid string) error {
 	return syncDir(claims)
 }
 
-// RemoveJournalDir removes uid's journal directory in journal, if there,
-// and syncs journal. It takes the directory from the relay's user first:
-// the node may not write in another user's directory.
-func RemoveJournalDir(journal, uid string) error {
+// asidePrefix starts the name of a journal directory set aside, which
+// ValidUID refuses.
+const asidePrefix = ".removed-"
+
+// SetAsideJournalDir renames uid's journal directory in journal for
+// RemoveJournalDirs.
+func SetAsideJournalDir(journal, uid string) error {
 	if err := ValidUID(uid); err != nil {
 		return err
 	}
-	dir := filepath.Join(journal, uid)
-	if err := lchown(dir, os.Geteuid(), os.Getegid()); err != nil && !errors.Is(err, os.ErrNotExist) {
+	return os.Rename(filepath.Join(journal, uid), filepath.Join(journal, asidePrefix+uid))
+}
+
+// RemoveJournalDirs removes the journal directories set aside in journal.
+// It takes each from the relay's user first: the node may not write in
+// another user's directory. One that a crash brings back goes next time.
+func RemoveJournalDirs(journal string) error {
+	dirs, err := os.ReadDir(journal)
+	if err != nil {
 		return err
 	}
-	if err := os.RemoveAll(dir); err != nil {
-		return err
+	var errs []error
+	for _, d := range dirs {
+		if !strings.HasPrefix(d.Name(), asidePrefix) {
+			continue
+		}
+		dir := filepath.Join(journal, d.Name())
+		err := lchown(dir, os.Geteuid(), os.Getegid())
+		if err == nil {
+			err = os.RemoveAll(dir)
+		}
+		errs = append(errs, err)
 	}
-	return syncDir(journal)
+	return errors.Join(errs...)
 }
