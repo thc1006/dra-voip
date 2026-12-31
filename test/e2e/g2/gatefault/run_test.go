@@ -201,6 +201,7 @@ func TestAnsweredByRKindRun(t *testing.T) {
 // A cut x-call-id voids the rows that need X, and is an error beside the
 // rows. It hides no violation that another file shows, from from to to.
 func TestCutCallID(t *testing.T) {
+	t.Parallel()
 	const cleaned = `"from":"Serving","to":"Cleaning"`
 	for _, tc := range []struct {
 		run            string
@@ -250,6 +251,7 @@ func TestCutCallID(t *testing.T) {
 // A cut r-block voids the row that needs R's block, and is an error beside
 // the rows. It hides no violation that another file shows, in tc.file.
 func TestCutBlock(t *testing.T) {
+	t.Parallel()
 	const none = `{"kind": "List", "items":[]}`
 	for _, tc := range []struct {
 		run              string
@@ -296,6 +298,7 @@ func TestCutBlock(t *testing.T) {
 // The Pod of another run voids what is read from it. Neither it nor a cut
 // r-claim.json hides that R's block was cleaned, or fails a run that passed.
 func TestOtherPod(t *testing.T) {
+	t.Parallel()
 	const quarantined = `"from":"Serving","to":"Quarantined"`
 	for run, judge := range Judges {
 		name := map[string]string{"M10": "m10", "M11": "m11", "M16": "m16", "M17": "m17", "M17/before-child": "m17bc", "NG05": "ng05"}[run]
@@ -546,6 +549,7 @@ var errJournalCut = errors.New("journal cut")
 // A journal that is missing or cut voids the rows that read it, but hides
 // no violation that another file shows, in tc.file with text.
 func TestCutJournal(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name       string
 		judge      func(string) ([]g1.Observation, error)
@@ -629,6 +633,7 @@ func cutLast(file string) error {
 // Without its hits a run of M10 or M11 is INVALID, unless it has a
 // violation, which fails it.
 func TestHits(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name    string
 		judge   func(string) ([]g1.Observation, error)
@@ -704,6 +709,7 @@ func TestUnquarantined(t *testing.T) {
 // Without a whole list of the BlockQuarantines only the row that needs it is
 // void. What the other files show still fails the run.
 func TestNoQuarantineList(t *testing.T) {
+	t.Parallel()
 	rows := map[string]string{"m16": "m16-quarantined", "ng05": "ng05-quarantined", "m17": "m17v2-quarantined", "m17bc": "m17bc-quarantined"}
 	for run, judge := range kindJudges {
 		dir := kindRun(t, run)
@@ -752,6 +758,7 @@ func TestNoQuarantineList(t *testing.T) {
 // A file of R's end that is missing or cut voids the rows that need it. What
 // the other files show still fails the run.
 func TestKeptMissing(t *testing.T) {
+	t.Parallel()
 	ends := []string{"m16-gate-ends", "ng05-ended", "m17v2-ends", "m17bc-refused"}
 	quarantined := []string{"m16-quarantined", "ng05-quarantined", "m17v2-quarantined", "m17bc-quarantined"}
 	for _, tc := range []struct {
@@ -816,6 +823,7 @@ func TestKeptMissing(t *testing.T) {
 // Without one of these files a run is void, and the rows that need it too.
 // What the other files show still fails it.
 func TestMissingFile(t *testing.T) {
+	t.Parallel()
 	for file, rows := range map[string][]string{
 		"hold.log":             {"ng05-held", "ng05-no-stale-command", "m17v2-held", "m17v2-replaced", "m17v2-no-stale", "m17bc-squatter"},
 		"backend-port":         {"ng05-written", "ng05-no-stale-command", "m17v2-written", "m17v2-replaced", "m17v2-no-stale", "m17bc-squatter", "m17bc-refused"},
@@ -879,6 +887,7 @@ func TestM17BadSquatterLine(t *testing.T) {
 // A lab run whose fault did not hit, or whose fault-hits.log is missing, is
 // INVALID, and a violation that needs no fault still fails it.
 func TestHitsBesideCalls(t *testing.T) {
+	t.Parallel()
 	for run, judge := range kindJudges {
 		for _, tc := range []struct {
 			name, reason string

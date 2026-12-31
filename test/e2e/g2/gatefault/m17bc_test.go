@@ -174,6 +174,7 @@ func TestM17BeforeChild(t *testing.T) {
 // and it is void if R's log was not read whole.
 // Without relay-R.log, M17BeforeChild returns an error.
 func TestM17BeforeChildKindRun(t *testing.T) {
+	t.Parallel()
 	const unread = `failed to open log file "/var/log/pods/x/0.log": open /var/log/pods/x/0.log: permission denied`
 	ready := `dravoip-event {"seq":200,"kind":"epoch-ready","data":{"block":"ep-45576ed74e9996f55c5a222b","epoch":"184e15a46916c576cd38d58ec21a8544"}}` + "\n"
 	checked := `time=2026-12-21T14:14:28.869Z level=INFO msg="rtpengine passed its checks" epoch=184e15a46916c576cd38d58ec21a8544` + "\n"
@@ -244,6 +245,7 @@ func TestM17BeforeChildCutEpoch(t *testing.T) {
 // A node log that was not read whole voids what the run needs it not to
 // show. What it shows still fails the run.
 func TestM17BeforeChildNodeLogCut(t *testing.T) {
+	t.Parallel()
 	const (
 		unread  = `failed to read log file "0.log": input/output error`
 		ready   = `dravoip-event {"seq":200,"kind":"epoch-ready","data":{"block":"ep-45576ed74e9996f55c5a222b","epoch":"184e15a46916c576cd38d58ec21a8544"}}` + "\n"

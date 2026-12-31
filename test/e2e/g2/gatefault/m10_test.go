@@ -402,6 +402,7 @@ func rewrite(t *testing.T, name, from, to string) {
 // that gate.pcap lost voids m10-held too, but does not hide an answer that
 // it has.
 func TestM10KindRun(t *testing.T) {
+	t.Parallel()
 	heard := func(dir string) { record(t, dir, "ua-a", "ua-b", 120); record(t, dir, "ua-b", "ua-a", 120) }
 	for _, tc := range []struct {
 		name                   string
@@ -522,6 +523,7 @@ func dropFragment(t *testing.T, dir string) {
 // than R's, m10-barrier cannot hold. Nor can it with r-epoch cut, though
 // the drain ended before X's refusal. A journal sealed too early fails it.
 func TestM10NoDrained(t *testing.T) {
+	t.Parallel()
 	const drained, early = "time=2026-12-25T13:55:35.406Z level=INFO msg=drained epoch=", "time=2026-12-25T13:54:21Z level=INFO msg=drained epoch="
 	const r = "2b6bc197e7b27b383c9df26735c805e2"
 	cut := func(dir, file string, size int) {
