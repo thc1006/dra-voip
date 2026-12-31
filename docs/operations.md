@@ -1555,9 +1555,13 @@ add new ones. `<chart>` is the chart's directory in the new release's source tre
    `node.updateStrategy.maxUnavailable=0` the new Pod starts beside the old one and asks it
    to yield the node. The old Pod then stands by, still Ready, and is deleted once the new
    one is ready. If the new one fails first, or is not ready within 5 minutes, the old one
-   takes the node back, and the rollout stops at that node. So a Ready Pod there serves its
-   node or stands by for it. A Pod that took the node back and does not serve it within 5
-   minutes is not Ready. The log of the Pod that stands by ends with `waiting for the lock`
+   takes the node back, and the rollout stops at that node for as long as the old Pod there
+   is Ready. A Ready Pod there serves its node or stands by for it. A Pod that took the node
+   back and does not serve it within 5 minutes is not Ready. The DaemonSet controller then
+   deletes it and goes on to the next node, even if the new Pod is not Ready
+   ([known issues](known-issues.md#a-node-handover-needs-the-api-server)). Another node whose
+   old Pod is not Ready gets a new one without waiting for this node.
+   The log of the Pod that stands by ends with `waiting for the lock`
    and `standby=true`, and the `Dra-Voip-Pod` header of `/readyz` names the one that serves.
    The old Pod yields to each new Pod only once. After a new Pod failed, also for a cause
    that is gone since, delete it, and the next one asks again. When the new release has

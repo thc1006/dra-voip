@@ -304,6 +304,19 @@ network partition. So the kubelet does not restart a dra-voip-node that hangs; i
 only turns not ready. Alert on a dra-voip-node Pod that stays not ready, and look at its
 log before you delete it.
 
+## A node handover needs the API server
+
+With `node.handover`, off by default, and `node.updateStrategy.maxSurge` above 0, an
+[upgrade](operations.md#upgrading-and-rolling-back-the-chart) starts the new dra-voip-node
+Pod beside the old one, which yields the node to it. The new Pod reads the node's records
+from the API server before it registers with the kubelet. If the server goes away before
+that, the node has no plugin until the server is back.
+
+A new Pod that is not ready within 5 minutes gives the node back to the old one, which needs
+the API server too. If the server stays away for more than 5 minutes after that, the old Pod
+is not Ready either. The DaemonSet controller can then delete it and go on to the next node,
+even with a release that does not work. No test here covers an outage that long.
+
 ## Namespaces exempt from Pod Security
 
 dra-voip-node runs as root with `hostNetwork`, `hostPID`, host paths, eight added
