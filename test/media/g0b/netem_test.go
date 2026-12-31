@@ -166,6 +166,62 @@ func TestNetemStartStop(t *testing.T) {
 	}
 }
 
+// Stop reads a tap until netem holds nothing and its count stays the same,
+// and records when: a time between the last two reads. A tap that stays busy
+// gets its last read, with such a time too.
+func TestNetemStopSettles(t *testing.T) {
+	counts := func(packets, qlen int) string {
+		return fmt.Sprintf(`[{"kind":"htb","root":true},{"kind":"netem","packets":%d,"qlen":%d}]`, packets, qlen)
+	}
+	var rising []string
+	for i := range settleTries + 5 {
+		rising = append(rising, counts(100+i, 0))
+	}
+	for _, tc := range []struct {
+		name    string
+		reads   []string // the last one again and again
+		packets int64
+		n       int // how many reads
+	}{
+		{"quiet", []string{counts(100, 0)}, 100, 2},
+		{"two held", []string{counts(100, 2), counts(100, 2), counts(102, 0)}, 102, 4},
+		{"one entered between two reads", []string{counts(100, 0), counts(100, 1), counts(101, 0)}, 101, 4},
+		{"held to the end", []string{counts(100, 1)}, 100, settleTries + 1},
+		{"sent between all reads", rising, 100 + settleTries, settleTries + 1},
+	} {
+		l, f := newTCLab(t)
+		dir := t.TempDir()
+		n, _, err := startNetem(t.Context(), testDeps(t, f), dir, stopRelayTaps(t)[:1], lab.DefaultNetem)
+		if err != nil {
+			t.Fatal(err)
+		}
+		left := tc.reads
+		var at []time.Time // of the reads
+		f.answer = func(where string, argv []string) (string, error, bool) {
+			if l.attached["lm-ua-2"] && strings.HasSuffix(strings.Join(argv, " "), " qdisc show dev lm-ua-2") {
+				out := left[0]
+				left = left[min(1, len(left)-1):]
+				at = append(at, time.Now())
+				return out, nil, true
+			}
+			return l.answer(where, argv)
+		}
+		if err := n.Stop(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		var reads []tcRead
+		if err := readJSON(filepath.Join(dir, tcQdiscFile), &reads); err != nil {
+			t.Fatal(err)
+		}
+		r := reads[slices.IndexFunc(reads, func(r tcRead) bool { return r.Stage == "after-run" })]
+		if st, err := netemStats(r.Qdisc); err != nil || st.Packets != tc.packets || len(at) != tc.n {
+			t.Errorf("%s: %d reads, the last %+v, %v; want %d and %d packets", tc.name, len(at), st, err, tc.n, tc.packets)
+		} else if r.At.Before(at[tc.n-2]) || r.At.After(at[tc.n-1]) {
+			t.Errorf("%s: At %v, want it between the last two reads, %v and %v", tc.name, r.At, at[tc.n-2], at[tc.n-1])
+		}
+	}
+}
+
 // Two UAs of one VM share its tap's netem, each by a filter of its own, and
 // Stop removes it once.
 func TestNetemSharedTap(t *testing.T) {
@@ -450,8 +506,9 @@ func TestNetemChecks(t *testing.T) {
 	t.Cleanup(func() { readCapture = old })
 	relay, ua := netip.MustParseAddr("10.77.0.11"), netip.MustParseAddr("10.77.0.22")
 	var udps []capture.UDP
+	t0 := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
 	for i := range 1000 {
-		udps = append(udps, capture.UDP{Src: netip.AddrPortFrom(relay, 20000), Dst: netip.AddrPortFrom(ua, 4000+uint16(i%2))})
+		udps = append(udps, capture.UDP{At: t0.Add(time.Duration(i) * time.Second), Src: netip.AddrPortFrom(relay, 20000), Dst: netip.AddrPortFrom(ua, 4000+uint16(i%2))})
 	}
 	udps = append(udps, capture.UDP{Src: netip.AddrPortFrom(relay, 20000), Dst: netip.AddrPortFrom(ua, 5060)},
 		capture.UDP{Src: netip.MustParseAddrPort("10.77.0.12:20000"), Dst: netip.AddrPortFrom(ua, 4000)})
@@ -472,6 +529,10 @@ func TestNetemChecks(t *testing.T) {
 		b, _ := json.Marshal([]tcRead{{Stage: "calibrated", Tap: "lm-ua-2", Qdisc: qdisc(250, 0)}, {Stage: "after-run", Tap: "lm-ua-2", Qdisc: qdisc(end, drops)}})
 		return string(b)
 	}
+	// All but the last datagram were on the tap by the read after the run.
+	timed := func(end int) string {
+		return strings.Replace(reads(end, 0), `"after-run",`, `"after-run","at":"2026-12-07T12:16:38.5Z",`, 1)
+	}
 	r := runjson.Run{CaseID: "M20", Variant: "port-block", Purpose: "robustness", Injections: []runjson.Injection{{ID: "block", Kind: "port-block"}},
 		Directions: []runjson.Direction{{CallID: "c1", From: "ua-a", To: "ua-b"}, {CallID: "c1", From: "ua-b", To: "ua-a"}}}
 	for _, tc := range []struct {
@@ -479,6 +540,8 @@ func TestNetemChecks(t *testing.T) {
 	}{
 		{"held", cal, reads(1250, 0), ""},
 		{"one more", cal, reads(1251, 0), "lm-ua-2: netem sent 1001 datagrams after the calibration, dropped 0 and held 0, and the run's captures of the tap have 1000"},
+		{"one captured after the read", cal, timed(1249), ""},
+		{"one captured after the read, one lost", cal, timed(1250), "lm-ua-2: netem sent 1000 datagrams after the calibration, dropped 0 and held 0, and the run's captures of the tap have 999"},
 		{"dropped", cal, reads(1250, 1), "dropped 1"},
 		{"tc's netem is another", strings.Replace(cal, "70", "140", 1), reads(1250, 0), "tc printed netem {DelayMs:150 JitterMs:70} after the calibration and {DelayMs:150 JitterMs:70} after the run, want {DelayMs:150 JitterMs:140}"},
 		{"not held", strings.Replace(cal, "true", "false", 1), reads(1250, 0), "the calibration did not hold"},
