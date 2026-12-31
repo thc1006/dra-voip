@@ -216,6 +216,9 @@ func TestRebuildBeforeRegister(t *testing.T) {
 			delete(r.Files, d11Spec)
 			r.Journal += started(53)
 		}, "void"},
+		{"the CDI directory on tmpfs", func(r *Reset) { r.CDIFS = "tmpfs" }, "holds"},
+		{"the CDI directory on a disk", func(r *Reset) { r.CDIFS = "ext2/ext3" }, "void"},
+		{"the CDI directory on a disk, register first", func(r *Reset) { r.CDIFS = "ext2/ext3"; registerFirst(r) }, "fail"},
 		{"the observer ready late", func(r *Reset) { r.Observer = stamp(r.Observer, 1000) }, "void"},
 		{"no ready line", func(r *Reset) { r.Observer[3].Kind = "watch" }, "void"},
 		{"an overflow", func(r *Reset) { r.Observer[4].Data = []byte(`{"mask":["IN_Q_OVERFLOW"]}`) }, "void"},
@@ -594,6 +597,8 @@ func TestJudgeD11(t *testing.T) {
 			registerFirst(r)
 		}, "FAIL"},
 		{"a start the log lacks, register first", false, func(r *Reset, _ *Replay, _ *Forcing) { r.Journal += started(53); registerFirst(r) }, "FAIL"},
+		{"the CDI directory on a disk", false, func(r *Reset, _ *Replay, _ *Forcing) { r.CDIFS = "ext2/ext3" }, "INVALID"},
+		{"the CDI directory on a disk, register first", false, func(r *Reset, _ *Replay, _ *Forcing) { r.CDIFS = "ext2/ext3"; registerFirst(r) }, "FAIL"},
 		{"a boot ID not read, a new claim", false, func(r *Reset, _ *Replay, _ *Forcing) { r.NodeBoots[1] = ""; newClaim(r) }, "FAIL"},
 		{"no checkpoint before, a new claim", false, func(r *Reset, _ *Replay, _ *Forcing) {
 			r.Checkpoint[0], r.Unread[0] = "", true

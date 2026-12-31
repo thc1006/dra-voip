@@ -56,6 +56,7 @@ type Reset struct {
 	Journal          string
 	Containers       int
 	Container        string
+	CDIFS            string // the file system of the CDI directory before the reset
 }
 
 // RebuildBeforeRegister judges d11-rebuild-before-register from the
@@ -131,6 +132,9 @@ func RebuildBeforeRegister(r Reset) Observation {
 	// its first event, whether the observer was ready before it is not known.
 	if procs[0][0].Seq == 1 {
 		watched(&c, inBoot(r.Observer, r.Boots[1]), procs[0][0].Boottime, spec, had, len(procs))
+	}
+	if r.CDIFS != "" && r.CDIFS != "tmpfs" {
+		c.voidf("observation-requirement", "%s was on %s before the reset, not on tmpfs, so a spec there outlives it", files.CDIDir, r.CDIFS)
 	}
 	if len(r.Files) != 2 {
 		c.voidf("observation-requirement", "the hashes of %d files, not of the CDI spec and endpoint.json", len(r.Files))
