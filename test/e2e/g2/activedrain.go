@@ -48,7 +48,8 @@ var (
 // relayepoch.json, drained while A ran, and the calls B in dir/call-b*,
 // placed during the drain. A file it cannot read makes fail one of the
 // setup. void is set when the watch of the RelayEpochs or the relay's log
-// stops before the relay's end, which relayepoch.json has to show.
+// stops before the relay's end, which relayepoch.json has to show. A call that
+// the draining relay refused was offered to it, and fails the run.
 func ActiveDrain(dir string) (fail, void error) {
 	var eos v1alpha1.EndpointOwnershipList
 	var before, a, other v1alpha1.RelayEpoch
@@ -98,6 +99,9 @@ func ActiveDrain(dir string) (fail, void error) {
 		Steady(filepath.Join(dir, "call-a"), topology.G0a(), ActiveCall, d), Counted(counts, d))
 	for _, b := range bs {
 		errs = append(errs, placed(b, d, bye, otherBlock, others))
+	}
+	if drainRefusal.Match(relayLog) {
+		errs = append(errs, errors.New("the draining relay got an offer and refused it"))
 	}
 	if at := time.Unix(0, ns); berr == nil && !at.Before(bye) {
 		errs = append(errs, fmt.Errorf("the snapshot of the waiting relay at %s came after call A's BYE at %s",
