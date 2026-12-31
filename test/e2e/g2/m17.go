@@ -56,12 +56,22 @@ type Held struct {
 	Looked time.Time
 	// LookedErr is why Looked is not known.
 	LookedErr error
+	Missing   unread
+}
+
+// moved reports whether the claim got another block than the held one.
+func (h Held) moved() bool {
+	_, block := claimDevice(h.Claim)
+	return block != "" && h.Block != "" && block != h.Block
 }
 
 // HeldSetup judges kind, such as m17-precondition: the same holder was alive from
 // before relay-m17's Pod was created to the end. It only voids.
 func HeldSetup(kind string, h Held) g1.Observation {
-	var voids []string
+	voids := h.Missing.why("holder.json", "holder-alive.txt")
+	if len(voids) > 0 {
+		return g1.NewObservation(kind, nil, voids)
+	}
 	if !h.Alive[0] || !h.Alive[1] || h.Holder[0] != h.Holder[1] {
 		voids = append(voids, fmt.Sprintf("the holder was not the same live process throughout: %v %v, alive %v", h.Holder[0], h.Holder[1], h.Alive))
 	}
@@ -76,7 +86,7 @@ func HeldSetup(kind string, h Held) g1.Observation {
 // the Pod's Prepare for a socket on the held port, and kubelet reported
 // the failure. It only voids; SamePort fails a Prepare that worked.
 func PrepareRefused(kind string, h Held) g1.Observation {
-	var voids []string
+	voids := h.Missing.why("holder.json", "events-relay-m17.json", "claim-relay-m17.json")
 	if !slices.ContainsFunc(h.Events, func(e corev1.Event) bool { return e.Reason == "FailedPrepareDynamicResources" }) {
 		voids = append(voids, "relay-m17's Pod has no FailedPrepareDynamicResources event")
 	}
@@ -110,7 +120,7 @@ func NotReady(kind string, h Held) g1.Observation {
 	if len(uids) > 1 {
 		fails = append(fails, fmt.Sprintf("relay-m17 had %d Pods: %v", len(uids), uids))
 	}
-	var voids []string
+	voids := h.Missing.why("watch-pods-voip-ns1.json")
 	if len(uids) == 0 || !h.Whole {
 		voids = append(voids, fmt.Sprintf("the watch saw %d Pods of relay-m17, whole %v", len(uids), h.Whole))
 	}
@@ -123,11 +133,12 @@ func NotReady(kind string, h Held) g1.Observation {
 // with a gap or that ends before the driver's last look at the Pod, voids it.
 // So does a look without its time.
 func SamePort(kind string, h Held) g1.Observation {
-	var fails, voids []string
+	var fails []string
+	voids := h.Missing.why("holder.json", "claim-relay-m17.json", "mark.json")
 	_, block := claimDevice(h.Claim)
 	if block == "" {
 		voids = append(voids, "relay-m17's claim did not get one block")
-	} else if block != h.Block {
+	} else if h.moved() {
 		fails = append(fails, fmt.Sprintf("the claim got %s, not the held block %s", block, h.Block))
 	}
 	for _, r := range prepares(h) {
@@ -185,20 +196,18 @@ func NG04(dir string) ([]g1.Observation, error) { return heldAs("ng04", dir) }
 // precondition is left out when the claim got another block, which fails
 // whether the port was held or not: the held block was the only free one.
 func heldAs(c, dir string) ([]g1.Observation, error) {
-	h, err := readHeld(dir)
-	if err != nil {
-		return nil, err
-	}
+	h := readHeld(dir)
 	obs := []g1.Observation{PrepareRefused(c+"-refused", h), NotReady(c+"-not-ready", h), SamePort(c+"-same-port", h)}
-	if _, block := claimDevice(h.Claim); block != "" && block != h.Block {
+	if h.moved() {
 		return obs, nil
 	}
 	return append(obs, HeldSetup(c+"-precondition", h)), nil
 }
 
-// readHeld reads what test/e2e/g2/m17.sh left in dir.
-func readHeld(dir string) (Held, error) {
-	var h Held
+// readHeld reads what test/e2e/g2/m17.sh left in dir. A file that is missing
+// or cut leaves its error in Missing, Unread or LookedErr.
+func readHeld(dir string) Held {
+	h := Held{Missing: unread{}}
 	var holder struct {
 		Process
 		Port  int    `json:"port"`
@@ -207,29 +216,23 @@ func readHeld(dir string) (Held, error) {
 	}
 	var evs corev1.EventList
 	for name, v := range map[string]any{"holder.json": &holder, "events-relay-m17.json": &evs, "claim-relay-m17.json": &h.Claim, "mark.json": &h.Mark} {
-		if err := ReadJSON(dir, name, v); err != nil {
-			return h, err
-		}
+		h.Missing.add(dir, name, ReadJSON(dir, name, v))
 	}
 	alive, err := os.ReadFile(filepath.Join(dir, "holder-alive.txt"))
-	if err != nil {
-		return h, err
-	}
+	h.Missing.add(dir, "holder-alive.txt", err)
 	// The end's check holds only for the PID with the start ticks.
 	h.Holder = [2]Process{holder.Process, holder.Process}
 	h.Alive = [2]bool{true, strings.TrimSpace(string(alive)) == "true"}
 	h.Looked, h.LookedErr = ReadWindowEnd(dir)
 	h.HeldAt, h.Port, h.Block, h.Events = time.Unix(0, holder.At), holder.Port, holder.Block, evs.Items
 	pods, err := g1.Watched[corev1.Pod](filepath.Join(dir, "watch-pods-voip-ns1.json"))
-	if err != nil {
-		return h, err
-	}
+	h.Missing.add(dir, "watch-pods-voip-ns1.json", err)
 	for _, p := range pods {
 		if strings.HasPrefix(p.Name, "relay-m17") {
 			h.Pods = append(h.Pods, p)
 		}
 	}
-	h.Whole = Whole(dir, "watch-pods-voip-ns1")
+	h.Whole = err == nil && Whole(dir, "watch-pods-voip-ns1")
 	h.Record, h.Unread = readRecord(dir, "node-end.log")
-	return h, nil
+	return h
 }
