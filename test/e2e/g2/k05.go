@@ -18,6 +18,7 @@ package g2
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -48,47 +49,47 @@ var k05Requests = []g1.Request{
 
 // K05 judges the run of test/e2e/g2/k05.sh in dir.
 func K05(dir string) ([]g1.Observation, error) {
-	setup, err := readSetup("k05", dir)
-	if err != nil {
-		return nil, err
-	}
-	requests, err := replies(dir, k05Requests)
-	if err != nil {
-		return nil, err
-	}
-	return append(setup, g1.RejectsAs("k05-admission-rejects", requests)), nil
+	return judgeRequests("k05", "k05-admission-rejects", dir, k05Requests)
+}
+
+// judgeRequests judges the run of case c in dir: what readSetup judges, and
+// kind, which RejectsAs judges by the replies to requests.
+func judgeRequests(c, kind, dir string, requests []g1.Request) ([]g1.Observation, error) {
+	sent, err := replies(dir, requests)
+	return append(readSetup(c, dir), g1.RejectsAs(kind, sent)), err
 }
 
 // readSetup judges what the requests of case c's run in dir rest on:
 // c-relay-ready as relayReady does and c-policies as policiesDeny does.
-func readSetup(c, dir string) ([]g1.Observation, error) {
+func readSetup(c, dir string) []g1.Observation {
+	u := unread{}
 	var policies admissionv1.ValidatingAdmissionPolicyList
 	var bindings admissionv1.ValidatingAdmissionPolicyBindingList
 	var relay corev1.Pod
 	for name, v := range map[string]any{"policies.json": &policies, "bindings.json": &bindings, "relay-1.json": &relay} {
-		if err := ReadJSON(dir, name, v); err != nil {
-			return nil, err
-		}
+		u.add(dir, name, ReadJSON(dir, name, v))
 	}
 	marker, err := os.ReadFile(filepath.Join(dir, "marker.txt"))
-	if err != nil {
-		return nil, err
-	}
-	return []g1.Observation{relayReady(c+"-relay-ready", relay), policiesDeny(c+"-policies", policies.Items, bindings.Items, string(marker))}, nil
+	u.add(dir, "marker.txt", err)
+	return []g1.Observation{relayReady(c+"-relay-ready", relay, u), policiesDeny(c+"-policies", policies.Items, bindings.Items, string(marker), u)}
 }
 
 // replies returns requests with the replies that dir's replies/NAME.txt
-// hold. A reply that is an object was admitted.
+// hold. A reply that is an object was admitted. It leaves out a request
+// whose reply cannot be read, which the error names.
 func replies(dir string, requests []g1.Request) ([]g1.Request, error) {
-	out := slices.Clone(requests)
-	for i, r := range out {
+	var out []g1.Request
+	var errs []error
+	for _, r := range requests {
 		b, err := os.ReadFile(filepath.Join(dir, "replies", r.Name+".txt"))
 		if err != nil {
-			return nil, err
+			errs = append(errs, err)
+			continue
 		}
-		out[i].Reply, out[i].Allowed = string(b), admitted(string(b))
+		r.Reply, r.Allowed = string(b), admitted(string(b))
+		out = append(out, r)
 	}
-	return out, nil
+	return out, errors.Join(errs...)
 }
 
 // admitted reports whether reply is an object, not an error.
@@ -106,8 +107,8 @@ func podAdmitted(reply string) bool {
 
 // relayReady judges kind, such as k05-relay-ready: relay-1, which the
 // requests copy, was Ready under protocol 2. It only voids.
-func relayReady(kind string, relay corev1.Pod) g1.Observation {
-	var voids []string
+func relayReady(kind string, relay corev1.Pod, u unread) g1.Observation {
+	voids := u.why("relay-1.json")
 	ready := podReady(relay)
 	i := slices.IndexFunc(relay.Spec.Containers, func(c corev1.Container) bool { return c.Name == "relay" })
 	if !ready || i < 0 || !slices.Contains(relay.Spec.Containers[i].Command, "--protocol=2") {
@@ -118,12 +119,14 @@ func relayReady(kind string, relay corev1.Pod) g1.Observation {
 
 // policiesDeny judges kind, such as k05-policies: the chart installed each
 // relay Pod policy with a Deny binding, and relay-pods denied the marker,
-// as markerDenied judges.
-func policiesDeny(kind string, policies []admissionv1.ValidatingAdmissionPolicy, bindings []admissionv1.ValidatingAdmissionPolicyBinding, marker string) g1.Observation {
-	var fails, voids []string
+// as markerDenied judges. A list that u says was not read shows nothing
+// missing.
+func policiesDeny(kind string, policies []admissionv1.ValidatingAdmissionPolicy, bindings []admissionv1.ValidatingAdmissionPolicyBinding, marker string, u unread) g1.Observation {
+	var fails []string
+	voids := u.why("policies.json", "bindings.json", "marker.txt")
 	for _, p := range []string{relayPods, relayImages} {
-		if !slices.ContainsFunc(policies, func(v admissionv1.ValidatingAdmissionPolicy) bool { return v.Name == p }) ||
-			!slices.ContainsFunc(bindings, func(b admissionv1.ValidatingAdmissionPolicyBinding) bool {
+		if u["policies.json"] == "" && !slices.ContainsFunc(policies, func(v admissionv1.ValidatingAdmissionPolicy) bool { return v.Name == p }) ||
+			u["bindings.json"] == "" && !slices.ContainsFunc(bindings, func(b admissionv1.ValidatingAdmissionPolicyBinding) bool {
 				return b.Spec.PolicyName == p && slices.Contains(b.Spec.ValidationActions, admissionv1.Deny)
 			}) {
 			fails = append(fails, fmt.Sprintf("%s is not installed with a Deny binding", p))
@@ -160,40 +163,43 @@ var ng08Requests = []g1.Request{
 // NG08 judges the run of test/e2e/g2/k05.sh with K05_SET=ng08 in dir. A
 // control counts as admitted only if its reply keeps the field it tests;
 // otherwise the API server dropped the field before admission, so the
-// request it controls is not judged and the control voids the judgment.
+// request it controls is not judged and the control voids the judgment. A
+// request whose control has no reply is not judged either. One that was let
+// through with its field is always judged.
 func NG08(dir string) ([]g1.Observation, error) {
-	setup, err := readSetup("ng08", dir)
-	if err != nil {
-		return nil, err
-	}
 	sent, err := replies(dir, ng08Requests)
-	if err != nil {
-		return nil, err
-	}
+	errs := []error{err}
 	var requests []g1.Request
-	for i, r := range sent {
+	for _, r := range sent {
 		c, err := replies(dir, []g1.Request{{Name: "control-" + r.Name, Control: true}})
-		if err != nil {
-			return nil, err
+		errs = append(errs, err)
+		if err == nil {
+			c[0].Allowed = keeps(r.Name, c[0])
 		}
-		var p corev1.Pod
-		c[0].Allowed = c[0].Allowed && json.Unmarshal([]byte(c[0].Reply), &p) == nil && kept(ng08Requests[i].Name, p)
-		if c[0].Allowed {
+		if keeps(r.Name, r) || err == nil && c[0].Allowed {
 			requests = append(requests, r)
 		}
-		requests = append(requests, c[0])
+		requests = append(requests, c...)
 	}
 	replays, err := replies(dir, []g1.Request{{Name: "replay-relay-1"}, {Name: "replay-relay-2"}})
-	if err != nil {
-		return nil, err
-	}
-	pods := make([]corev1.Pod, 2)
-	for i, name := range []string{"relay-1.json", "relay-2.json"} {
-		if err := ReadJSON(dir, name, &pods[i]); err != nil {
-			return nil, err
+	errs = append(errs, err)
+	var pods []corev1.Pod
+	for _, name := range []string{"relay-1.json", "relay-2.json"} {
+		var p corev1.Pod
+		if err := ReadJSON(dir, name, &p); err != nil {
+			errs = append(errs, err)
+			continue
 		}
+		pods = append(pods, p)
 	}
-	return append(setup, g1.RejectsAs("ng08-admission-rejects", requests), followed(replays, pods)), nil
+	return append(readSetup("ng08", dir), g1.RejectsAs("ng08-admission-rejects", requests), followed(replays, pods)), errors.Join(errs...)
+}
+
+// keeps reports whether r was let through with the restart field that
+// NG08's request name sets.
+func keeps(name string, r g1.Request) bool {
+	var p corev1.Pod
+	return r.Allowed && json.Unmarshal([]byte(r.Reply), &p) == nil && kept(name, p)
 }
 
 // kept reports whether p, the reply to NG08's request name, keeps the

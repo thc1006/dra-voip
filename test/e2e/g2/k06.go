@@ -452,15 +452,7 @@ var k06Overrides = []g1.Request{
 // second-start, which test/e2e/g2/k06.sh drives.
 func K06(dir string) ([]g1.Observation, error) {
 	if filepath.Base(dir) == "override" {
-		setup, err := readSetup("k06", dir)
-		if err != nil {
-			return nil, err
-		}
-		requests, err := replies(dir, k06Overrides)
-		if err != nil {
-			return nil, err
-		}
-		return append(setup, g1.RejectsAs("k06-override-refused", requests)), nil
+		return judgeRequests("k06", "k06-override-refused", dir, k06Overrides)
 	}
 	setup, s := readSecondStart(dir)
 	return judgeSecondStart("k06", "k06-second-start", setup, s), nil
