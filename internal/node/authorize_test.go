@@ -359,6 +359,41 @@ func TestAuthorizeAfterLostCAS(t *testing.T) {
 	}
 }
 
+// A start whose intent was abandoned, as by a quarantine of the block, does
+// not commit.
+func TestCommitAuthorizeAbandoned(t *testing.T) {
+	tn := newTestNode(t)
+	tn.mustPrepare(t)
+	in := reconcile.Intent{TxnID: ids.TxnID{8}, Kind: reconcile.AuthorizeStart, TargetGen: 9, State: reconcile.Confirmed,
+		Body: reconcile.Body{Block: testBlock, ToState: "Starting", ClaimUID: testUID, PodUID: testPod, Epoch: ids.EpochID{3},
+			CallerPID: 1, CallerStart: 7, CallerBootID: testUID}}
+	err := tn.Ledger.Update(func(tx reconcile.Tx) error { return errors.Join(tx.WriteIntent(in), tx.Abandon(in.TxnID)) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	tn.setBlock(t, "Quarantined", false)
+	err = tn.commitAuthorize(t.Context(), in)
+	if err == nil || !strings.Contains(err.Error(), "not confirmed and open") || tn.block(t).State != "Quarantined" {
+		t.Errorf("commitAuthorize: %v, block %s; want the intent refused, Quarantined", err, tn.block(t).State)
+	}
+}
+
+// A scan of gateIngress alone that is incomplete may miss another socket,
+// so the start waits.
+func TestAuthorizeWaitsForGateScan(t *testing.T) {
+	tn := newTestNode(t)
+	tn.mustPrepare(t)
+	gate := gateDump("10.77.0.11:25001", ownSocket(t))
+	gate.Complete = false
+	tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: gate}
+	tn.DumpPorts = func(_ context.Context, _ sockdiag.Proto, _ netip.Addr, first, _ uint16) (sockdiag.Dump, error) {
+		return sockdiag.Dump{Complete: first != 25001}, nil
+	}
+	if r := tn.authorize(t); r.Result != authority.Unavailable || tn.block(t).State != "Prepared" {
+		t.Errorf("reply %+v, block %s; want %s, Prepared", r, tn.block(t).State, authority.Unavailable)
+	}
+}
+
 // After a lost CAS answer, the relay ends and a new process of its Pod
 // asks: the ended caller's start is abandoned without its CAS sent again,
 // and the new process gets one of its own.
