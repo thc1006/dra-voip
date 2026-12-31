@@ -201,7 +201,7 @@ func (r Run) Up(av time.Time) error {
 // by its journal, or by A's audio in block 1 if the journal lost its offer.
 func (r Run) through(sides g2.Sides) error {
 	err := g2.OfferedUnsealed(r.Journal, sides.CallID)
-	if err == nil || g2.ReadToEnd(r.Journal, r.Cut) {
+	if !g2.LacksRecord(err) || g2.ReadToEnd(r.Journal, r.Cut) {
 		return err
 	}
 	// Only relay-1 has block 1.

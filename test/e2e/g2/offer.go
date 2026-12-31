@@ -67,7 +67,7 @@ func offerErrs(records []journal.Record, cut error, epoch, callID string, stoppe
 		return errs
 	}
 	err := OfferedUnsealed(records, callID)
-	if _, lacks := errors.AsType[noRecordError](err); !lacks || ended {
+	if !LacksRecord(err) || ended {
 		return append(errs, err)
 	}
 	if stopped {
@@ -78,6 +78,13 @@ func offerErrs(records []journal.Record, cut error, epoch, callID string, stoppe
 
 // noRecordError is why a journal lacks a record that Offered looks for.
 type noRecordError struct{ error }
+
+// LacksRecord reports whether err, of OfferedUnsealed, may come from a
+// journal that was cut, and not from what one of its records shows.
+func LacksRecord(err error) bool {
+	_, ok := errors.AsType[noRecordError](err)
+	return ok
+}
 
 // OfferedUnsealed is Offered for a journal that is not sealed yet.
 func OfferedUnsealed(records []journal.Record, callID string) error {
