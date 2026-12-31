@@ -117,7 +117,7 @@ case "$*" in
   "get endpointownership "*) jq -n '{status: {retiredBlocks: [range(40) | {name: "b\(.)"}]}}' ;;
   "get relaydrains"*) echo '{"items": [{"metadata": {"name": "d"}, "spec": {"target": {"node": "w1"}}}]}' ;;
   "get pods"*json*) echo '{"items": []}' ;;
-  "get pods -n kamailio"*) echo pod/k ;;
+  "get pods -n kamailio -l app.kubernetes.io/name=kamailio --field-selector status.phase=Running "*) echo pod/k ;;
   "logs -f -n kamailio pod/k -c kamailio --timestamps") echo kamailio ;;
   "delete pod -n voip"*) source "$TREE/test/e2e/g2/lib.sh" x && over "$5" ;;
   "create --raw"*) source "$TREE/test/e2e/g2/lib.sh" x && over "$(jq -r .metadata.name)" ;;
@@ -173,6 +173,9 @@ soak m 2 PLACE_LAST=1
 [[ $(jq -s 'length' "$T/a"/out/calls/*/call.json) == "$(wc -l <"$T/a/placed")" ]] || fail "not every call has its call.json"
 [[ $(cat "$T/a/out/placed.txt") == "$(wc -l <"$T/a/placed")" ]] || fail "placed.txt has not the number of calls"
 grep -q kamailio "$T/a/out/kamailio-logs/kamailio.2.log" || fail "the log of a second Kamailio container was not kept"
+followed=$(ls "$T/a/out/kamailio-logs")
+/bin/sleep 0.5
+[[ $(ls "$T/a/out/kamailio-logs") == "$followed" ]] || fail "Kamailio's log is still followed after the run"
 jq -se 'length > 0 and all(.claimUID != "" and .stale != "")' "$T/a/out/stale.jsonl" >/dev/null || fail "no stale query"
 soak d 7 NEVER=relay-1
 grep -q 'no Ended RelayEpoch of relay-1 within 300 s' "$T/d/out/stuck.txt" || fail "a wait that ran out is not in stuck.txt"
