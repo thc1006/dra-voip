@@ -78,11 +78,11 @@ func TestNG13SIP(t *testing.T) {
 				b[i].At = b[i].At.Add(-time.Hour)
 			}
 			return a, b
-		}, "ua-b: the BYE at 03:00:30 came before 04:00:30"},
+		}, "ua-b: the BYE at 03:00:30.056 came before 04:00:30.050"},
 		{"ua-a's BYE a second early", func(a, b []SIPLine) ([]SIPLine, []SIPLine) {
 			a[11].At = a[11].At.Add(-time.Second)
 			return a, b
-		}, "ua-a: the BYE at 04:00:29 came before 04:00:30"},
+		}, "ua-a: the BYE at 04:00:29.050 came before 04:00:30.050"},
 		{"one re-INVITE", func(a, b []SIPLine) ([]SIPLine, []SIPLine) {
 			return slices.Delete(a, 8, 11), b
 		}, "ua-a sent re-INVITEs [2], want 2"},

@@ -109,7 +109,7 @@ func TestM13SIP(t *testing.T) {
 		{"an early BYE", func(a, b []SIPLine) ([]SIPLine, []SIPLine) {
 			a[at(a, "BYE", 4)].At = t0.Add(29 * time.Second)
 			return a, b
-		}, "ua-a: the BYE at 04:00:29 came before 04:00:30"},
+		}, "ua-a: the BYE at 04:00:29.050 came before 04:00:30.050"},
 		{"a CANCEL", func(a, b []SIPLine) ([]SIPLine, []SIPLine) {
 			return slices.Insert(a, at(a, "BYE", 4), SIPLine{Sent: true, Start: "CANCEL sip:ua-b@10.77.0.22:5060 SIP/2.0", CSeq: 3, Method: "CANCEL"}), b
 		}, `ua-a: "CANCEL sip:ua-b@10.77.0.22:5060 SIP/2.0" (3 CANCEL) came first`},
@@ -129,7 +129,7 @@ func TestM13SIP(t *testing.T) {
 		{"a BYE ua-b got early", func(a, b []SIPLine) ([]SIPLine, []SIPLine) {
 			b[at(b, "BYE", 4)].At = t0.Add(29 * time.Second)
 			return a, b
-		}, "ua-b: the BYE at 04:00:29 came before 04:00:30"},
+		}, "ua-b: the BYE at 04:00:29.050 came before 04:00:30.049"},
 		{"a BYE ua-b sent", func(a, b []SIPLine) ([]SIPLine, []SIPLine) {
 			b[at(b, "BYE", 4)].Sent = true
 			return a, b
@@ -145,7 +145,7 @@ func TestM13SIP(t *testing.T) {
 			i := at(a, "BYE", 4)
 			a[i+1].At = t0.Add(29 * time.Second)
 			return slices.Delete(a, i, i+1), b
-		}, "ua-a: the answer to the BYE at 04:00:29 came before 04:00:30"},
+		}, "ua-a: the answer to the BYE at 04:00:29.050 came before 04:00:30.050"},
 		{"only ua-a's answer to a BYE", func(a, b []SIPLine) ([]SIPLine, []SIPLine) {
 			i := at(a, "BYE", 4)
 			a[i+1].Sent = true
