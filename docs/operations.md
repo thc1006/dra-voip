@@ -71,8 +71,8 @@ A step marked *Followed on kind* was followed as written on the demo's kind clus
 `kamailio`, on the kind cluster of the path case, with that source, at
 `ad222229ea3a0bc2ff4e3a2dc47e870657ed77196fbd887085e5d21fd949b384` for
 [Reopening Kamailio](#reopening-kamailio-after-its-executor-closed-it),
-[the access rules](#the-access-rules-of-the-relays), the RelayDrain requests of
-[Maintenance](#maintenance-of-a-node-with-relays),
+[the access rules](#the-access-rules-of-the-relays), the RelayDrain requests and the
+steps for Kamailio's Pod of [Maintenance](#maintenance-of-a-node-with-relays),
 [Replacing blocks](#replacing-blocks-after-a-restart-of-kamailio),
 [After a restore](#after-a-restore-of-the-api-servers-data), step 3 of
 [Retiring a block](#retiring-a-block) and
@@ -1040,7 +1040,8 @@ names.
    block is Available or Retired, and before step 4 do step 1 of
    [Replacing blocks after a restart of Kamailio](#replacing-blocks-after-a-restart-of-kamailio)
    for the relays on the other nodes. Step 4 here is the restart that it names, and this
-   node stays cordoned until step 5. *Not yet run from this guide.*
+   node stays cordoned until step 5. *Followed on kind with `kamailio`, for relays without a
+   call.*
 
 4. Drain the node or reboot it. dra-voip-node is a DaemonSet Pod, which `kubectl drain`
    leaves running with `--ignore-daemonsets`. A relay Pod still on the node stops the
@@ -1056,8 +1057,8 @@ names.
    Kamailio's Pod stops the drain too, since it has `emptyDir` volumes: delete it first. The
    new Pod does not have Kamailio's dialogs
    ([known issues](known-issues.md#kamailios-dialogs-live-in-one-pods-emptydir)). It stays
-   Pending until step 5 when `kamailio.nodeSelector` selects no other node. *Not yet run
-   from this guide.*
+   Pending until step 5 when `kamailio.nodeSelector` selects no other node. *Followed on kind
+   with `kamailio`, with such a selector.*
 
 5. After a reboot, load the counters of the node's blocks again: the table `inet dravoip`
    went with it, and without it no block that cools returns to Available and no relay
@@ -1078,7 +1079,8 @@ names.
 
    If a RelayDrain request named the node, delete it before the uncordon: while it exists,
    a relay that starts on the node is drained too. Deleting it does not cancel a drain that
-   began. Then uncordon the node. *Followed on kind without a request.*
+   began. Then uncordon the node. *Followed on kind without a request, and with `kamailio`
+   with one.*
 
    ```
    kubectl get relaydrains -o json |
