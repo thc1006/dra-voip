@@ -1392,8 +1392,6 @@ func TestEpochGateGoneNeedsError(t *testing.T) {
 // until that delete is accepted or a query finds the call gone. Kamailio's
 // delete gets the result of the gate's, and an answer is refused.
 func TestEpochGateTombstone(t *testing.T) {
-	// An offer's reply over maxReply has an unknown outcome.
-	over := "d6:result2:ok3:sdp" + strconv.Itoa(maxReply) + ":" + strings.Repeat("x", maxReply) + "e"
 	offer := []journal.Kind{journal.Request, journal.Unknown, journal.TombstoneSet}
 	for _, c := range []struct {
 		name  string
@@ -1406,7 +1404,7 @@ func TestEpochGateTombstone(t *testing.T) {
 	} {
 		g, k := udp(t), udp(t)
 		gateSide, backend := net.Pipe()
-		commandBackend(t, backend, map[string]string{"offer": over, "delete": c.del,
+		commandBackend(t, backend, map[string]string{"offer": overReply, "delete": c.del,
 			"query": "d6:result5:error12:error-reason15:Unknown call-ide"})
 		eg := testEpochGate(t, gateSide)
 		path := filepath.Join(t.TempDir(), "journal")
@@ -2419,6 +2417,8 @@ func TestEpochGateBarrier(t *testing.T) {
 		{"admission open", false, nil, empty, false},
 		{"RTPengine has a call", true, nil, "d5:callsl2:c1e6:result2:oke", false},
 		{"list refused", true, nil, "d6:result5:errore", false},
+		{"list refused, no call in it", true, nil, "d5:callsle6:result5:errore", false},
+		{"ok without calls", true, nil, "d6:result2:oke", false},
 		{"call not deleted", true, map[string]*callState{"c1": {offered: true}}, empty, false},
 		{"delete with a warning", true, map[string]*callState{"c1": {offered: true, deleted: warned}}, empty, false},
 		{"tombstone", true, map[string]*callState{"c1": {offered: true, deleted: ok, tombstone: true}}, empty, false},
@@ -2485,6 +2485,9 @@ func barrierGate(t *testing.T, list, query string, deleted any) (*epochGate, *ne
 	return eg, g, got, path
 }
 
+// overReply is a reply over maxReply, whose outcome is unknown.
+var overReply = "d6:result2:ok3:sdp" + strconv.Itoa(maxReply) + ":" + strings.Repeat("x", maxReply) + "e"
+
 const unknownCall, emptyList = "d6:result5:error12:error-reason15:Unknown call-ide", "d5:callsle6:result2:oke"
 
 // A call RTPengine dropped on its own, with no delete, ends in the journal
@@ -2501,6 +2504,7 @@ func TestEpochGateDropped(t *testing.T) {
 		{"still listed", "d5:callsl2:c1e6:result2:oke", unknownCall, 129, nil, 0},
 		{"list full", "d5:callsl2:c9e6:result2:oke", unknownCall, 1, nil, 0},
 		{"query finds it", emptyList, "d6:result2:oke", 129, nil, 0},
+		{"query's reply too large", emptyList, overReply, 129, nil, 0},
 		{"gone after a delete", emptyList, unknownCall, 129, warned, journal.Gone},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -2590,7 +2594,8 @@ func TestOpenCalls(t *testing.T) {
 }
 
 // A round whose list took longer than barrierHold still asks for one of
-// the calls the list missed.
+// the calls the list missed. The other, not asked for, keeps the barrier
+// from holding, though the first is gone.
 func TestEpochGateBarrierSlowList(t *testing.T) {
 	gateSide, backend := net.Pipe()
 	t.Cleanup(func() { _ = backend.Close() })
@@ -2602,7 +2607,7 @@ func TestEpochGateBarrierSlowList(t *testing.T) {
 			if err != nil {
 				return
 			}
-			reply := "d6:result2:oke"
+			reply := unknownCall
 			if value(v.(dict), "command") == "list" {
 				time.Sleep(barrierHold)
 				reply = emptyList
@@ -2617,7 +2622,10 @@ func TestEpochGateBarrierSlowList(t *testing.T) {
 	eg := testEpochGate(t, gateSide)
 	eg.closed = true
 	for _, call := range []string{"c1", "c2"} {
-		eg.calls[call] = &callState{offered: true}
+		if err := eg.journal.Reserve(1); err != nil {
+			t.Fatal(err)
+		}
+		eg.calls[call] = &callState{offered: true, deleteRoom: 1}
 	}
 	eg.mu.Lock()
 	defer eg.mu.Unlock()
