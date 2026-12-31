@@ -89,7 +89,7 @@ describes.
 | [M13](cases/g2.md#m13) | G2 | Yes | lab | PASS | [G2 baseline](baselines/g2.md#m13) | |
 | [M14](cases/g2.md#m14) | G2 | Yes | lab | PASS | [G2 baseline](baselines/g2.md#m14) | |
 | [M15-MVP](cases/g2.md#m15-mvp) | G2 | No | lab | PASS | [G2 baseline](baselines/g2.md#m15-mvp) | |
-| [M16](cases/g2.md#m16) | G2 | Yes | lab | PENDING | | |
+| [M16](cases/g2.md#m16) | G2 | Yes | lab | PASS | [G2 baseline](baselines/g2.md#m16) | |
 | [M17](cases/g2.md#m17) | G2 | Yes | lab | PASS | [G2 baseline](baselines/g2.md#m17) | |
 | [M18](cases/g2.md#m18) | G2 | Yes | lab | PASS | [G2 baseline](baselines/g2.md#m18) | |
 | [K05](cases/g2.md#k05) | G2 | Yes | lab | PASS | [G2 baseline](baselines/g2.md#k05) | |
@@ -105,7 +105,7 @@ describes.
 | [NG07](cases/g2.md#ng07) | G2 | Yes | lab | PASS | [G2 baseline](baselines/g2.md#ng07) | |
 | [NG08](cases/g2.md#ng08) | G2 | Yes | lab | PASS | [G2 baseline](baselines/g2.md#ng08) | |
 | [NG09](cases/g2.md#ng09) | G2 | Yes | lab | PASS | [G2 baseline](baselines/g2.md#ng09) | |
-| [NG10](cases/g2.md#ng10) | G2 | Yes | lab | PENDING | | |
+| [NG10](cases/g2.md#ng10) | G2 | Yes | lab | PASS | [G2 baseline](baselines/g2.md#ng10) | |
 | [NG11](cases/g2.md#ng11) | G2 | Yes | lab | PASS | [G2 baseline](baselines/g2.md#ng11) | |
 | [NG12](cases/g2.md#ng12) | G2 | Yes | lab | PASS | [G2 baseline](baselines/g2.md#ng12) | |
 | [NG13](cases/g2.md#ng13) | G2 | Yes | lab | PASS | [G2 baseline](baselines/g2.md#ng13) | |
