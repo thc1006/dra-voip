@@ -74,6 +74,9 @@ func TestHelmKeepsControlTerm(t *testing.T) {
 				}
 			}
 
+			// Made before the policies for relay Pods cover its namespace.
+			running := pod(unmanaged, "relay-1")
+			mustCreate(t, e.Admin(), running)
 			helm("upgrade", "dra-voip", chartDir, "--reset-then-reuse-values", "--set", "managedNamespaces={"+managed+","+unmanaged+"}")
 			check("the upgrade", true)
 			if out, err := run("rollback", "dra-voip", "1"); err == nil || !strings.Contains(string(out), "kamailio-0") {
@@ -82,6 +85,14 @@ func TestHelmKeepsControlTerm(t *testing.T) {
 			check("the failed rollback", true)
 			helm("rollback", "dra-voip", "2")
 			check("the rollback to the upgrade", true)
+			if out, err := run("upgrade", "dra-voip", chartDir, "--reset-then-reuse-values", "--set", "managedNamespaces={"+managed+"}"); err == nil ||
+				!strings.Contains(string(out), "Pod "+unmanaged+"/relay-1 has not ended") {
+				t.Errorf("upgrade without %s, where a Pod runs: %v, want it to name the Pod: %s", unmanaged, err, out)
+			}
+			check("the refused upgrade", true)
+			ended := getObject(t, e.Admin(), objectPath(running))
+			ended["status"] = map[string]any{"phase": "Failed"}
+			allowed(t, e.Admin(), http.MethodPut, objectPath(running)+"/status", ended)
 			values := filepath.Join(t.TempDir(), "values.yaml")
 			if err := os.WriteFile(values, helm("get", "values", "dra-voip", "--revision", "1", "-o", "yaml"), 0o600); err != nil {
 				t.Fatal(err)

@@ -1441,6 +1441,14 @@ add new ones. `<chart>` is the chart's directory in the new release's source tre
    The command reads the Pods' specs only. For a workload whose spec sets no user, see
    [Namespaces exempt from Pod Security](known-issues.md#namespaces-exempt-from-pod-security).
 
+   To take a namespace out of `managedNamespaces`, create no more `Relay` there, drain its
+   relays, as [Maintenance of a node with relays](#maintenance-of-a-node-with-relays) says
+   for one relay Pod, and wait until each has ended. dra-voip-node, voip-controller and the
+   chart's policies for relay Pods cover the managed namespaces only. `helm upgrade` stops
+   at a Pod in such a namespace that has not ended and names it. `helm rollback`, and a
+   tool that renders the chart without a cluster, do not look: check it by hand. *The stop
+   was run against an API server without nodes. The drain is not yet run from this guide.*
+
    Before it changes anything, `helm upgrade` stops at a DeviceClass other than
    `dra.voip` that the chart's policy would refuse, and names that one class. To find
    such classes before `make apply-crds`, run the `helm upgrade` below with

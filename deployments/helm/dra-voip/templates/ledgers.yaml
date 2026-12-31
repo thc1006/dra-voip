@@ -7,6 +7,7 @@ tells a new ledger from the first one by that template, and without it
 creates every relay its Relays ask for again.
 */ -}}
 {{- include "dra-voip.checkManagedNamespaces" . -}}
+{{- include "dra-voip.checkRemovedNamespaces" . -}}
 {{- range .Values.managedNamespaces }}
 ---
 apiVersion: v1

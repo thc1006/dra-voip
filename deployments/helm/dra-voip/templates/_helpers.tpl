@@ -136,6 +136,26 @@ with --reuse-values from a chart without it: include "dra-voip.wholeNumber"
 {{- end -}}
 {{- end -}}
 
+{{/*
+Fails while a namespace that this upgrade takes out of managedNamespaces, by
+the installed binding of relay-pods.dra.voip, has a Pod that has not ended.
+A client-side dry run, the default of helm template, looks up nothing.
+*/}}
+{{- define "dra-voip.checkRemovedNamespaces" -}}
+{{- $b := lookup "admissionregistration.k8s.io/v1" "ValidatingAdmissionPolicyBinding" "" "relay-pods.dra.voip" -}}
+{{- range (dig "spec" "matchResources" "namespaceSelector" "matchExpressions" list $b) -}}
+{{- range $ns := .values -}}
+{{- if not (has $ns $.Values.managedNamespaces) -}}
+{{- range (dig "items" list (lookup "v1" "Pod" $ns "")) -}}
+{{- if not (has (dig "status" "phase" "" .) (list "Succeeded" "Failed")) -}}
+{{- fail (printf "managedNamespaces: Pod %s/%s has not ended: drain the relays of %s and wait for their end, then take it out" $ns .metadata.name $ns) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
 {{/* CEL: the request comes from a member of adminGroup. */}}
 {{- define "dra-voip.isAdmin" -}}
 {{- $g := .Values.adminGroup -}}
