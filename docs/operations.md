@@ -807,7 +807,7 @@ If Kamailio restarted after the relay was registered, `end-calls` is `Done` only
 relay has drained too. The relay keeps a call that was not answered before the restart until
 its own timeout, an hour after the call's last packet. While only the drain is missing, the
 `CallsEnded` condition of a request for one relay has the reason `RelayNotDrained`. After
-110 seconds it turns from `Unknown` to `False` with the same reason, and the end of the
+150 seconds it turns from `Unknown` to `False` with the same reason, and the end of the
 drain does not change it: `Completed` shows that. To stop the relay sooner, use
 `force-stop`.
 voip-controller leaves the Pod of a relay that `force-stop` stopped: read its log, then delete it
