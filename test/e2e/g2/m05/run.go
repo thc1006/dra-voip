@@ -86,7 +86,7 @@ func Judge(dir string, b oracle.Batch) ([]g1.Observation, error) {
 	hits, _ := gatefault.ReadHits(path("fault-hits.log")) // an error voids gatefault-hits
 	records, cut := g2.WholeJournal(path("ng.journal"))
 	record, nerr := g2.NodeRecord(path("node-events.jsonl"))
-	if err := errors.Join(err, nerr); err != nil {
+	if err != nil {
 		return nil, err
 	}
 	if xerr != nil {
@@ -173,7 +173,12 @@ func Judge(dir string, b oracle.Batch) ([]g1.Observation, error) {
 	for _, name := range []string{"c1", "c2", "c3", "c4", "c5"} {
 		waited = append(waited, owed(cs[name], l, gates["R"])...)
 	}
-	void, ended := errors.Join(unread, qerr, g2.Ended(re, watch)), g2.Drained(re, record, bqs)
+	nodeLog, lerr := os.ReadFile(path("node.log"))
+	ended, nerr := g2.DrainedIn(nodeLog, cmp.Or(nerr, lerr), re, record, bqs)
+	void := errors.Join(unread, qerr, g2.Ended(re, watch))
+	if nerr != nil {
+		void = errors.Join(void, errors.New("the events of R's node are not whole"))
+	}
 	if xerr != nil {
 		void = errors.Join(void, errors.New("no relayepoch.json says how R ended"))
 		ended = misdrained(re, record, bqs, records, l.Drained, nil)
@@ -186,7 +191,7 @@ func Judge(dir string, b oracle.Batch) ([]g1.Observation, error) {
 	atGate.GateErr = gerr
 	obs := []g1.Observation{
 		gatefault.Hits(dir, replyHeld, fault.GateRequestRead+" pause", fault.GateOwnDeleteHeld+" hold"), captures(l), schedule(steps(trigger), cs, records, after, lost),
-		files(dir, perr, xerr, rerr, werr, eerr, oerr, terr, kerr, qerr), stall(n, reqs, l, kerr), placement(cs, l, gates["R"]), cutoff(hold, td), refusedN1(n1, after, records, cut, l.Backend, bridge, berr, givenUp), dialog(cs["c1"], after, gave, l),
+		files(dir, perr, xerr, rerr, werr, eerr, oerr, terr, kerr, qerr, nerr), stall(n, reqs, l, kerr), placement(cs, l, gates["R"]), cutoff(hold, td), refusedN1(n1, after, records, cut, l.Backend, bridge, berr, givenUp), dialog(cs["c1"], after, gave, l),
 		callMedia(dir, t, "c1", c1UAs, bridge, berr, cs["c1"].ids, b), answered(cs["c2"], after, gave, l),
 		callMedia(dir, t, "c2", c2UAs, bridge, berr, cs["c2"].on(records).ids, b), journaled(l, gates["R"]),
 		gatefault.UntilDelete("m05-kept", l, c2...), gatefault.Refused("m05-c3-refused", atGate), unsettled(cs["c4"], l, gates["R"], slices.Contains(hits, replyHeld)),
