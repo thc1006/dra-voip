@@ -66,7 +66,8 @@ A step marked *Followed on kind* was followed as written on the demo's kind clus
 `fa69ebf54fe14f726bd02b348e08e8a832831089d53d88aa75c9242328175b30`, or, where it says
 `kamailio`, on the kind cluster of the path case, with that source, at
 `ad222229ea3a0bc2ff4e3a2dc47e870657ed77196fbd887085e5d21fd949b384` for
-[Reopening Kamailio](#reopening-kamailio-after-its-executor-closed-it) and at
+[Reopening Kamailio](#reopening-kamailio-after-its-executor-closed-it) and
+[the access rules](#the-access-rules-of-the-relays), and at
 `2c1546c47d7cd35328da66c749fcb1944235e09be6b60919dcf926a2b7617713` for
 [Clearing a claim](#clearing-a-claim-that-kubelet-never-unprepares);
 [#2954](https://github.com/thc1006/dra-voip/issues/2954) asks for a lab run of each
@@ -276,7 +277,7 @@ with blocks say who may reach its relays' control ports:
 The chart does not load them. Load them on each node that has blocks, after the
 [counters](../README.md#scope-and-assumptions) and before the first relay starts. Write the
 batch with the address of `kamailio.listen`, without the port, and load it on the node with
-`nft -f access.nft`. *Not yet run from this guide.*
+`nft -f access.nft`. *Followed on kind with `kamailio`.*
 
 ```
 kubectl get endpointownership <record> -o json |
