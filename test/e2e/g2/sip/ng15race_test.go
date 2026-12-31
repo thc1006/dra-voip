@@ -36,8 +36,8 @@ func TestNG15Race(t *testing.T) {
 	first := good.Bridge[slices.IndexFunc(good.Bridge, func(u capture.UDP) bool { return bytes.Contains(u.Payload, []byte(rollbackCall)) })]
 	const tag = "tb"
 	ms := func(n int) time.Time { return first.At.Add(time.Duration(n) * time.Millisecond) }
-	// ua-b's re-INVITE comes at ms after the rollback, whose reply takes
-	// 300 ms, and ends with status.
+	// ua-b's re-INVITE comes at ms after the rollback, which follows ua-b's
+	// refusal by 10 ms and whose reply takes 300 ms, and ends with status.
 	run := func(at int, status string) Run {
 		r := good
 		invite := sipDatagram(0, uaBSIP, kamSIP, "INVITE sip:ua-a@10.77.0.21:5060 SIP/2.0", "1 INVITE", "")
@@ -56,6 +56,10 @@ func TestNG15Race(t *testing.T) {
 	}
 	noFinal := run(5, "200 OK")
 	drop(&noFinal, func(u capture.UDP) bool { return u.At.Equal(ms(405)) })
+	noFirst := run(5, "200 OK")
+	drop(&noFirst, func(u capture.UDP) bool { return u.Src == uaBSIP && bytes.HasPrefix(u.Payload, []byte("SIP/2.0 488")) })
+	noRefusal := run(5, "200 OK")
+	drop(&noRefusal, func(u capture.UDP) bool { return u.Src == uaBSIP && bytes.HasPrefix(u.Payload, []byte("SIP/2.0 4")) })
 	cut := noFinal
 	cut.BridgeStderr = ""
 	// sent has RTPengine get the commands at their ms after the rollback.
@@ -92,7 +96,13 @@ func TestNG15Race(t *testing.T) {
 		{"no final response", noFinal, backend, nil, "fail"},
 		{"no final response in a cut bridge capture", cut, backend, nil, "void"},
 		{"after the reply", run(301, "200 OK"), backend, nil, "void"},
-		{"before the rollback", run(-5, "200 OK"), backend, nil, "void"},
+		{"before the rollback", run(-5, "200 OK"), backend, nil, "holds"},
+		{"before the rollback, undone", run(-5, "200 OK"), sent(cmd{0, "offer", tag}, rollback, answer), nil, "fail"},
+		{"before the refusal", run(-15, "200 OK"), backend, nil, "void"},
+		{"no refusal in the capture", noRefusal, backend, nil, "void"},
+		{"no refusal in the capture, undone", noRefusal, sent(cmd{0, "offer", tag}, rollback, answer), nil, "fail"},
+		{"the first refusal not in the capture", noFirst, backend, nil, "void"},
+		{"the first refusal not in the capture, undone", noFirst, sent(cmd{0, "offer", tag}, rollback, answer), nil, "fail"},
 		{"no re-INVITE of ua-b", good, backend, nil, "void"},
 	} {
 		obs, _ := NG15Race(tc.run, queries, relay, tc.backend, tc.err)
