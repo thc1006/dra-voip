@@ -270,7 +270,7 @@ func TestJudgeFormal(t *testing.T) {
 	}{
 		{"holds", "", "{}", 0, drained, "PASS", ""},
 		{"netem dropped", "", "{}", 1, drained, "INVALID", "execution/netem: lm-ua-2: netem sent 10 datagrams after the calibration, dropped 1"},
-		{"idle tap carried ua-a", "ua-a", "{}", 0, drained, "FAIL", "content/path-idle: tap-lm-ua-1 saw 1 datagrams"},
+		{"idle tap carried ua-a", "ua-a", "{}", 0, drained, "FAIL", "content/path-idle: tap-lm-ua-1 saw 1 datagrams of the call's UAs; the first at 2026-12-10T08:00:03Z"},
 		{"another host on the idle tap", "ua-c", "{}", 0, drained, "PASS", ""},
 		{"path check failed", "", "{}", 0, failed, "FAIL", "content/path-drained: quarantined"},
 		{"lab part failed", "", `{"parts": [{"name": "cleanup", "ok": false, "reasons": ["the lab did not revert"]}]}`, 0, drained, "INVALID", "cleanup part"},
@@ -431,6 +431,20 @@ func TestEnvironment(t *testing.T) {
 		if why, err := Environment(dir, r); err != nil || !strings.HasPrefix(fmt.Sprint(why), tc.want) {
 			t.Errorf("lab verdict %s, %d datagrams dropped: Environment() = %q, %v; want %q", tc.lab, tc.drops, why, err, tc.want)
 		}
+	}
+}
+
+// Of two datagrams of ua-a on an idle tap the reason has the earlier's time.
+func TestIdleJudgmentsFirst(t *testing.T) {
+	dir := formalDir(t, "", "{}", 0)
+	u := capture.UDP{At: time.Date(2026, 12, 10, 8, 0, 3, 0, time.UTC), Dst: netip.MustParseAddrPort("10.77.0.11:20000"), Payload: []byte("rtp"),
+		Src: netip.AddrPortFrom(netip.AddrFrom4([4]byte(topologyIP(t, "ua-a"))), 4000)}
+	later := u
+	later.At = u.At.Add(time.Second)
+	writeFile(t, filepath.Join(dir, "capture/tap-lm-ua-1.pcap"), string(pcapOf(t, []capture.UDP{u, later})))
+	js, err := idleJudgments(dir, readRun(t, dir))
+	if err != nil || len(js) != 1 || !strings.HasSuffix(string(js[0].Reasons[0]), "saw 2 datagrams of the call's UAs; the first at 2026-12-10T08:00:03Z") {
+		t.Errorf("%+v, %v; want 2 datagrams from 08:00:03 on", js, err)
 	}
 }
 
