@@ -351,6 +351,7 @@ func TestExecutorRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	openCtlDir(t, run)
+	t.Cleanup(k.closeRequests) // after Remove
 	t.Cleanup(func() { containertest.Remove(t, rt, k.name) })
 	k.spec = containers.Spec{Name: k.name, Image: kamailiocfg.Image, HostNetwork: true, User: kamailioUser, FollowLogs: true,
 		Labels: map[string]string{"io.dravoip.tool": "executor-test"},
