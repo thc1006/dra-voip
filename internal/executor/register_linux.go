@@ -32,9 +32,9 @@ import (
 // Mark marks, once after the executor's start, the RelayEpoch of each
 // relay of sets or of the record that is registrable, drains or has ended
 // and is not registered, unless the record shows that it was never a
-// candidate. While the ControlTerm is behind the record, or without whole,
-// which says that sets has every SetAuthority, it marks the relays of the
-// record alone and is not done.
+// candidate. A later call does it again if the ControlTerm is behind the
+// record, whose recovery forgets the sets, or without whole, which says that
+// sets has every SetAuthority.
 func (e *Executor) Mark(ctx context.Context, sets []v1alpha1.SetAuthority, whole bool) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -42,9 +42,6 @@ func (e *Executor) Mark(ctx context.Context, sets []v1alpha1.SetAuthority, whole
 	r, err := e.load()
 	if e.marked || err != nil || r.Lost {
 		return nil
-	}
-	if whole = whole && !r.TermBehind; !whole {
-		sets = nil
 	}
 	l, err := e.kube.RelayEpochs.List(ctx, metav1.ListOptions{})
 	if err != nil {
@@ -64,7 +61,7 @@ func (e *Executor) Mark(ctx context.Context, sets []v1alpha1.SetAuthority, whole
 		errs = append(errs, e.mark(ctx, &re))
 	}
 	err = errors.Join(errs...)
-	e.marked = whole && err == nil
+	e.marked = whole && !r.TermBehind && err == nil
 	return err
 }
 
