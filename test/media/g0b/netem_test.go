@@ -312,12 +312,21 @@ func TestNetemCalibrate(t *testing.T) {
 		return 10*time.Millisecond + time.Duration(280*(float64(i)+0.5)/250*1e6)
 	}
 	_, f := calibrationLab(t, even)
-	dir := t.TempDir()
-	n, _, err := startNetem(t.Context(), testDeps(t, f), dir, stopRelayTaps(t), lab.DefaultNetem)
+	dir, d := t.TempDir(), testDeps(t, f)
+	var slept []time.Duration
+	sleep := d.Sleep
+	d.Sleep = func(ctx context.Context, dur time.Duration) error {
+		slept = append(slept, dur)
+		return sleep(ctx, dur)
+	}
+	n, _, err := startNetem(t.Context(), d, dir, stopRelayTaps(t), lab.DefaultNetem)
 	if err != nil {
 		t.Fatal(err)
 	}
 	why, err := n.calibrate(t.Context(), "20261214T000000Z-a1b2")
+	if !slices.Equal(slept, []time.Duration{lab.CaptureTail}) {
+		t.Errorf("calibrate waited %v before it stopped the captures, want %v", slept, lab.CaptureTail)
+	}
 	var c netemCalibration
 	b, rerr := os.ReadFile(filepath.Join(dir, netemCalibrationFile))
 	if rerr == nil {

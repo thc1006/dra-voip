@@ -48,9 +48,12 @@ func (n Netem) Hold() time.Duration {
 	return time.Duration(n.DelayMs+n.JitterMs) * time.Millisecond
 }
 
-// netemMaxHoldMs is half of the second a capture goes on after the last
-// datagram, in the calibration and after the call.
-const netemMaxHoldMs = 500
+// CaptureTail is how long a capture goes on at least after the last
+// datagram, in a netem's calibration and after a call of g0run.
+const CaptureTail = time.Second
+
+// netemMaxHoldMs is half of CaptureTail.
+const netemMaxHoldMs = int64(CaptureTail / 2 / time.Millisecond)
 
 // Check says why no run can measure under n.
 func (n Netem) Check() error {
