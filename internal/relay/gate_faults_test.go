@@ -25,6 +25,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -145,6 +146,125 @@ func waitHit(t *testing.T, dir string, n int) {
 		if time.Now().After(deadline) {
 			t.Fatalf("hits %q, want %d", hitLines(t, dir), n)
 		}
+	}
+}
+
+// stallReply sends offer c1 from k to a gate at g, and with command answer
+// its answer too. It returns the command's datagram once the write of the
+// record of RTPengine's reply to it is held, and what ends the hold.
+func stallReply(t *testing.T, command string) (g, k *net.UDPConn, msg []byte, release func()) {
+	t.Helper()
+	dir := arm(t, "[]")
+	file := filepath.Join(dir, "release")
+	g, k = udp(t), udp(t)
+	gateSide, backend := net.Pipe()
+	go func() {
+		buf := make([]byte, 2048)
+		for {
+			n, err := backend.Read(buf)
+			if err != nil {
+				return
+			}
+			cookie, req, _ := strings.Cut(string(buf[:n]), " ")
+			if strings.Contains(req, "command"+strconv.Itoa(len(command))+":"+command) {
+				if err := os.WriteFile(filepath.Join(dir, "faults.json"), []byte(`[{"point": "`+fault.JournalWrite+`", "action": "pause", "file": "`+file+`", "count": 1}]`), 0o600); err != nil {
+					t.Error(err)
+				}
+			}
+			if _, err := backend.Write([]byte(cookie + " " + okReply)); err != nil {
+				return
+			}
+		}
+	}()
+	eg := testEpochGate(t, gateSide)
+	eg.deadline = time.Second
+	runGate(t, g, eg, nil)
+	msg = encodeNG("k1", testOffer)
+	if command == "answer" {
+		if reply := ask(t, k, g, string(msg)); reply != "k1 "+okReply {
+			t.Fatalf("offer: reply %q", reply)
+		}
+		msg = encodeNG("k2", withKey(withKey(withKey(testOffer, "command", "answer"), "to-tag", "t1"), "dra-request-id", "r2"))
+	}
+	sendTo(t, k, g, msg)
+	waitHit(t, dir, 1)
+	return g, k, msg, func() {
+		if err := os.WriteFile(file, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func sendTo(t *testing.T, from, gate *net.UDPConn, msg []byte) {
+	t.Helper()
+	if _, err := from.WriteTo(msg, gate.LocalAddr()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+const okReply = "d6:result2:ok3:sdp10:v=0\r\ne=1\r\ne"
+
+const notSent = "NG request not sent within 1s"
+
+// Kamailio sends a request again while the gate records RTPengine's reply:
+// it gets that reply and no error. The ping, read after the copy, shows that
+// the copy's own deadline would have passed.
+func TestCopyWhileReplyRecorded(t *testing.T) {
+	for _, command := range []string{"offer", "answer"} {
+		t.Run(command, func(t *testing.T) {
+			g, k, msg, release := stallReply(t, command)
+			sendTo(t, k, g, msg)
+			if reply, want := ask(t, k, g, "k3 d7:command4:pinge"), refusal("k3", notSent); reply != want {
+				t.Errorf("before the record was written: reply %q, want %q", reply, want)
+			}
+			release()
+			want := string(msg[:2]) + " " + okReply
+			if reply := readReply(t, k); reply != want {
+				t.Errorf("reply %q, want %q", reply, want)
+			}
+			if reply := ask(t, k, g, string(msg)); reply != want {
+				t.Errorf("copy after the reply: reply %q, want %q", reply, want)
+			}
+		})
+	}
+}
+
+// Another body under the cookie of a request that is not over, or its
+// datagram from another socket, is a request of its own.
+func TestNoCopyWhileReplyRecorded(t *testing.T) {
+	g, k, msg, release := stallReply(t, "offer")
+	defer release()
+	if reply, want := ask(t, k, g, "k1 d7:command4:pinge"), refusal("k1", notSent); reply != want {
+		t.Errorf("another body: reply %q, want %q", reply, want)
+	}
+	if reply, want := ask(t, udp(t), g, string(msg)), refusal("k1", notSent); reply != want {
+		t.Errorf("another socket: reply %q, want %q", reply, want)
+	}
+}
+
+// A copy of an offer that passed its deadline in the queue is a new attempt.
+func TestCopyAfterDeadline(t *testing.T) {
+	release := filepath.Join(t.TempDir(), "release")
+	dir := arm(t, `[{"point": "`+fault.GateOfferAdmitted+`", "action": "pause", "file": "`+release+`", "count": 1}]`)
+	g, k := udp(t), udp(t)
+	gateSide, backend := net.Pipe()
+	got := make(chan string, 4)
+	pipeBackend(t, backend, got)
+	eg := testEpochGate(t, gateSide)
+	eg.deadline = time.Second
+	runGate(t, g, eg, nil)
+	sendTo(t, udp(t), g, encodeNG("k1", testOffer))
+	waitHit(t, dir, 1)
+	msg := string(encodeNG("k2", withKey(withKey(testOffer, "call-id", "c2"), "dra-request-id", "r2")))
+	if reply, want := ask(t, k, g, msg), refusal("k2", notSent); reply != want {
+		t.Fatalf("queued offer: reply %q, want %q", reply, want)
+	}
+	sendTo(t, k, g, []byte(msg))
+	if err := os.WriteFile(release, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if reply := readReply(t, k); reply != "k2 "+okReply {
+		t.Errorf("copy: reply %q, want %q", reply, "k2 "+okReply)
 	}
 }
 
