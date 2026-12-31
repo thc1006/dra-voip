@@ -28,6 +28,7 @@ import (
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g2"
 	"github.com/thc1006/dra-voip/test/e2e/g2/gatefault"
+	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/ngstream"
 )
 
@@ -147,8 +148,13 @@ func answered(c2 call, td time.Time, gave giveUp, l gatefault.Late) g1.Observati
 // no message on R's backend connections dirs, and has no try in n1.taken.
 // It voids when n1 sent no INVITE, and when its first offer to R, or its
 // INVITE without one, did not come after the cutoff td: R may then take n1.
-// It voids too for cut, why records are not all.
-func refusedN1(n1 call, td time.Time, records []journal.Record, cut error, dirs []ngstream.Direction) g1.Observation {
+// It voids too for cut, why records are not all. It also fails when bridge
+// has more than an NG timeout after n1's INVITE but no offer of n1 to R2, a
+// candidate since before the drain, and voids then for lost, why bridge is
+// not whole, or for givenUp, the requests to R and R2 that Kamailio gave up
+// on: it offers a call to no other relay after that, and sends a relay
+// nothing for disabled.
+func refusedN1(n1 call, td time.Time, records []journal.Record, cut error, dirs []ngstream.Direction, bridge []capture.UDP, lost error, givenUp map[string][]unanswered) g1.Observation {
 	fails, voids := []string(nil), unread(cut)
 	at := sent(n1, "INVITE", "")
 	if ng := n1.ng["R"]; len(ng) > 0 {
@@ -161,6 +167,22 @@ func refusedN1(n1 call, td time.Time, records []journal.Record, cut error, dirs 
 		return g1.NewObservation("m05-n1", nil, []string{"n1 was not placed after R's admission closed"})
 	case at.IsZero():
 		voids = append(voids, "the bridge capture has no INVITE of n1")
+	case slices.ContainsFunc(n1.ng["R2"], func(m ngstream.Message) bool { return m.Value["command"] == "offer" }):
+	case slices.ContainsFunc(givenUp["R"], func(u unanswered) bool {
+		id, _ := u.value["call-id"].(string)
+		return u.value["command"] == "offer" && slices.Contains(n1.ids, id)
+	}):
+		voids = append(voids, "R did not answer n1's offer, and Kamailio gave up on R")
+	case slices.ContainsFunc(givenUp["R2"], func(u unanswered) bool {
+		return !at.Before(u.last) && at.Before(u.last.Add(ngTimeout+disabled))
+	}):
+		voids = append(voids, "Kamailio gave up on R2 less than a minute before n1")
+	case lost != nil:
+		voids = append(voids, fmt.Sprintf("no offer of n1 to R2 is seen, and the bridge capture is not whole: %v", lost))
+	case !slices.ContainsFunc(bridge, func(u capture.UDP) bool { return u.At.After(at.Add(ngTimeout)) }):
+		voids = append(voids, "the bridge capture ends before n1 could be offered to R2")
+	default:
+		fails = append(fails, "Kamailio sent R2 no offer of n1")
 	}
 	if slices.ContainsFunc(records, func(r journal.Record) bool { return slices.Contains(n1.ids, r.CallID) }) {
 		fails = append(fails, fmt.Sprintf("R's journal has a record of n1, Call-IDs %q", n1.ids))

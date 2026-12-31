@@ -199,6 +199,10 @@ var timeoutLine = regexp.MustCompile(`send_rtpp_command\(\): timeout waiting rep
 // request (rtpengine_tout_ms in g2.cfg).
 const ngTimeout = time.Second
 
+// disabled is how long Kamailio sends nothing to a relay that it gave up on
+// (rtpengine_disable_tout in g2.cfg).
+const disabled = time.Minute
+
 // timeouts returns how often Kamailio's log says it gave up on R's gate.
 func timeouts(kamailioLog []byte, gate netip.AddrPort) int {
 	n := 0
