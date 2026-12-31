@@ -200,6 +200,20 @@ With either setting or none, a 2xx needs the transport of its offer and one medi
 one port: with another transport, or more sections or ports, the call is not set up, and a
 re-INVITE's 2xx ends it.
 
+## SIP that Kamailio does not take
+
+- An INVITE or a re-INVITE without an SDP offer gets 488.
+- An UPDATE within a call gets 488. With `kamailio.updateRefresh`, off by default, Kamailio
+  relays one without a body, as a session refresh can be; one with SDP still gets 488.
+- INFO, REFER, PRACK and any other request within a call, apart from ACK, BYE, CANCEL, INVITE
+  and UPDATE, get 503, so DTMF over SIP INFO and a transfer with REFER do not work.
+- Early media is not supported. Kamailio removes the SDP of a provisional reply, and drops a
+  reliable one ([RFC 3262](https://www.rfc-editor.org/rfc/rfc3262)) that has SDP. It passes on
+  a reliable one without SDP, but the PRACK for it gets 503.
+- An offer whose SDP, Call-ID and From tag come to more than 685 bytes gets 488.
+  [README.md](../README.md#scope-and-assumptions) has the bounds for re-INVITEs and answers,
+  and says which chart values lower them.
+
 ## Limited NAT traversal
 
 A block has a `localIP` and the `advertisedIP` that goes into SDP. They may differ only
@@ -264,6 +278,15 @@ Kamailio has the call. In a new Kamailio Pod it does not, and a BYE from an addr
 not on the list gets 481. Kamailio loads no flood protection, rate limit or TLS module. It
 does not stand in for a session border controller: put one in front of it when calls come
 from outside the cluster.
+
+## The UA list holds at most 512 networks
+
+Kamailio keeps the first 512 networks of `kamailio.uaList`, both groups together, and skips
+the rest. It logs `subnet table is full` for each one it skips and still takes the list, so
+the Event `UAListLoaded` does not show it
+([Changing the UA address list](operations.md#changing-the-ua-address-list)). A new call from
+an address that only a skipped network covers gets 403. An IPv4 address with mask 32 does not
+count as a network.
 
 ## No registrations, and forking only for tests
 
