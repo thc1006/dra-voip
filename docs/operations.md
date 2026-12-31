@@ -48,7 +48,7 @@ roles:
 | Reopening Kamailio | delete `pods` in `dra-voip-system` |
 | Replacing blocks after a restart of Kamailio | patch `nodes` and delete `pods`, as for maintenance |
 | Confirming a replaced relay ledger | list `events` in `dra-voip-system`; get and patch `configmaps` and delete `relays` in the relays' namespaces; to make a missing ledger, what Upgrades needs |
-| Upgrades | cluster-admin for `make apply-crds` and Helm; get `configmaps` in the managed namespaces for `voip-relays` |
+| Upgrades | cluster-admin for `make apply-crds` and Helm; get `configmaps` in the managed namespaces for `voip-relays`; get and patch `namespaces`, in the `adminGroup`, to change a Pod Security label |
 
 The guide follows the code on main at
 `a60691dfc9d1a417505850ea5c8c82559665a34fc5c26fb2b70efe108b1b521b`. The dra-voip-plan
@@ -1594,9 +1594,23 @@ add new ones. `<chart>` is the chart's directory in the new release's source tre
    `--set 'managedNamespaces={<namespace>,<namespace>}'` to the command below. That replaces
    the whole list, so name every namespace that stays. dra-voip-node, voip-controller and the
    chart's policies for relay Pods cover the managed namespaces only. `helm upgrade` stops
-   at a Pod in such a namespace that has not ended and names it. `helm rollback`, and a
+   at a Pod in such a namespace that has not ended and names it. To see that before
+   `make apply-crds`, run the `helm upgrade` below with `--dry-run=server` first. If the
+   upgrade itself stops there, put the namespace back in the list, finish the upgrade and
+   take the namespace out in a later one. `helm rollback`, and a
    tool that renders the chart without a cluster, do not look: check it by hand. *Followed on
    kind with `kamailio`, with `helm upgrade` and for a relay without a call.*
+
+   After that upgrade, set the namespace's Pod Security label to the level of the cluster's
+   other workload namespaces, for example with
+   `kubectl label namespace <namespace> pod-security.kubernetes.io/enforce=baseline --overwrite`.
+   Where the API server's admission configuration sets that level as the default, removing
+   the label with `pod-security.kubernetes.io/enforce-` is enough; without a default there, a
+   namespace without the label is `privileged`. If the namespace is exempt in that
+   configuration, take it out of the exemptions and restart the API server. Leave both as
+   they are if other Pods there need them. Put the label or the exemption back before the
+   namespace is managed again. *Removing the label was followed on kind with `kamailio`,
+   where the default is `baseline`. The rest is not yet run from this guide.*
 
    Before it changes anything, `helm upgrade` stops at a DeviceClass other than
    `dra.voip` that the chart's policy would refuse, and names that one class. To find
