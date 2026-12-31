@@ -27,7 +27,7 @@ defaults:
 # GitHub-hosted runner, and a self-hosted runner starts each job without one.
 # Go dates each build cache file it uses, at most once an hour, so a file
 # that a job used is at most 60 minutes older than the job. Before a new
-# entry is saved the job deletes the files older than 90 minutes, or 120 in
+# entry is saved the job deletes the files older than 90 minutes, or 140 in
 # unit, and the entry leaves out the builds of an older go.sum. The module
 # cache keeps the modules of older go.sum files until the Go version changes.
 # Images stay out of the Actions cache and artifacts: anyone can read those in
@@ -482,10 +482,10 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true' && needs.changes.outputs.superseded != 'true' && needs.changes.outputs.stack-top != 'false'
     runs-on: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && vars.CI_RUNNER_UNIT || 'ubuntu-24.04' }}
-    # make test stops a package after 15 minutes and names the test that
-    # hangs. On the hosted runner its second go test has ended up to 43
-    # minutes into the job, so 45 minutes could end the job first.
-    timeout-minutes: 60
+    # make test stops a package after 25 minutes and names the test that
+    # hangs. The last long package of its second go test has started up to
+    # 50 minutes into the job, so 75 minutes could end the job first.
+    timeout-minutes: 80
     permissions:
       actions: read
       contents: read
@@ -532,7 +532,7 @@ jobs:
         run: go list -export -test -deps -race ./... >/dev/null
       - name: Prune the build caches
         if: github.event_name != 'pull_request' && runner.environment == 'github-hosted' && steps.go-cache.outputs.cache-hit != 'true'
-        run: find ~/.cache/go-build -type f -name '*-[ad]' -mmin +120 -delete
+        run: find ~/.cache/go-build -type f -name '*-[ad]' -mmin +140 -delete
       - name: Save Go caches
         if: github.event_name != 'pull_request' && runner.environment == 'github-hosted' && steps.go-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
