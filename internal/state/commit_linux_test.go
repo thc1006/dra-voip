@@ -19,7 +19,9 @@ package state
 import (
 	"errors"
 	"io/fs"
+	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 
 	bolt "go.etcd.io/bbolt"
@@ -46,6 +48,58 @@ func TestSettleCommit(t *testing.T) {
 		if got != tc.want || err != nil {
 			t.Errorf("marker of %d, newest %d: %d, %v; want %d", tc.txid, last, got, err, tc.want)
 		}
+	}
+}
+
+// A meta page that cannot be read is no older meta: the commit it may hold
+// is unknown, and neither a start nor a verification goes on without it.
+func TestMetaPageNotRead(t *testing.T) {
+	path, _ := created(t)
+	db, err := OpenDB(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustUpdate(t, db, func(*bolt.Tx) error { return nil })
+	var last uint64
+	_ = db.View(func(tx *bolt.Tx) error { last = uint64(tx.ID()); return nil })
+	_ = db.Close()
+	if last%2 != 1 {
+		t.Fatalf("transaction %d is not in the second page", last)
+	}
+	marker := filepath.Join(t.TempDir(), "commit-error")
+	if err := NoteCommitError(marker, testBootID, &CommitError{TxID: last}, testNow); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { readAt = (*os.File).ReadAt })
+	readAt = func(f *os.File, p []byte, off int64) (int, error) {
+		if off == 4096 {
+			return 0, syscall.EIO
+		}
+		return f.ReadAt(p, off)
+	}
+	if ce := commitError(path, last, syscall.ENOSPC); !ce.Unknown {
+		t.Errorf("commit with its meta page not read: %v, want unknown", ce)
+	}
+	if txid, err := SettleCommit(path, marker, testBootID); txid != 0 || !errors.Is(err, syscall.EIO) {
+		t.Errorf("SettleCommit = %d, %v; want EIO", txid, err)
+	}
+	if r := verifyFile(path, testMeta.ProductUUID, 0); r.Verdict != Incomplete {
+		t.Errorf("verification %+v, want incomplete", r)
+	}
+	b, _ := os.ReadFile(path)
+	b[40] ^= 1
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if r := verifyFile(path, testMeta.ProductUUID, 0); r.Verdict != Incomplete {
+		t.Errorf("verification with the first meta page broken: %+v, want incomplete", r)
+	}
+	readAt = (*os.File).ReadAt
+	if err := os.Truncate(path, 4096); err != nil {
+		t.Fatal(err)
+	}
+	if ce := commitError(path, last, syscall.ENOSPC); !ce.Unknown {
+		t.Errorf("commit with its meta page cut off: %v, want unknown", ce)
 	}
 }
 

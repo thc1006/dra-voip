@@ -97,6 +97,9 @@ func TestCheckMetas(t *testing.T) {
 		if r.Verdict != tc.want || r.LostCommit != tc.lost || !strings.Contains(r.Evidence, tc.why) {
 			t.Errorf("%s: %+v, want %v, lost commit %v, %q", tc.name, r, tc.want, tc.lost, tc.why)
 		}
+		if strings.Contains(r.Evidence, r.Verdict.String()) {
+			t.Errorf("%s: evidence %q repeats the verdict", tc.name, r.Evidence)
+		}
 	}
 
 	if _, err := OpenDB(big); verdict(err) != Unreadable {
