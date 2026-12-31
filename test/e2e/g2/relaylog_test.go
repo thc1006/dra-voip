@@ -147,6 +147,7 @@ func TestRelayLog(t *testing.T) {
 // The other relay's journal, cut before it shows a tombstoned try or none,
 // voids path-relay-log. A call that it shows answered still fails it.
 func TestRelayLogCutJournal(t *testing.T) {
+	t.Parallel()
 	const callID = "PZODb5GaK8rBClTtsWhQaAj8GMOc.xyi"
 	rec := func(k journal.Kind, id string) journal.Record { return journal.Record{Kind: k, ID: id, CallID: callID} }
 	try := []journal.Record{rec(journal.Request, "1"), rec(journal.Unknown, "1"), rec(journal.TombstoneSet, "1"), rec(journal.Request, "2"),

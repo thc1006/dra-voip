@@ -223,6 +223,7 @@ func TestCallRefresh(t *testing.T) {
 // Maintenance of the lab host may explain a gap in the sound, but neither a
 // refused refresh nor an echo.
 func TestRefreshedJudgments(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		refuse  bool // the fifth UPDATE
@@ -299,6 +300,7 @@ func TestRefreshedJudgments(t *testing.T) {
 // Gaps block a formal run only when a maintenance window overlaps the start
 // of each. The recordings start 31 s into the run, and a gap lasts 400 ms.
 func TestRefreshedGaps(t *testing.T) {
+	t.Parallel()
 	type window struct{ from, to float64 } // in seconds of the recordings
 	for _, tc := range []struct {
 		name    string

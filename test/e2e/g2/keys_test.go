@@ -33,6 +33,7 @@ import (
 // TestOfferedKeys replays the SIP and NG datagrams of a lab check run's
 // call, which Kamailio sent to relay-1's gate under its RelayEpoch.
 func TestOfferedKeys(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		change func(*run, *topology.Topology) bool // false leaves no capture

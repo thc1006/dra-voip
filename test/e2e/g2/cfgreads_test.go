@@ -30,6 +30,7 @@ import (
 // path-cfg-reads holds when each setting of g2.cfg was read back at the
 // start and at the end, and voids when one or cfg-reads.json is missing.
 func TestJudgmentsCfgReads(t *testing.T) {
+	t.Parallel()
 	const (
 		start = "record/g2-start/kamailio/"
 		end   = "record/g2/kamailio/"
