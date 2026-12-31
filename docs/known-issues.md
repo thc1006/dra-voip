@@ -54,9 +54,11 @@ With one relay it gets 503. With two, a second challenge, as for a stale nonce, 
 
 ## A re-INVITE cannot move the media
 
-A re-INVITE must keep the media address and port that its side used before. Its list of
-formats must be the one in that side's last SDP or in the answer to it. Kamailio answers
-488 to a re-INVITE that breaks either rule, and accepts a hold to the address 0.0.0.0.
+A re-INVITE must keep the media address and port that its side used before, and the
+transport of the call, such as RTP/AVP. Its list of formats must be the one in that side's
+last SDP or in the answer to it. With `kamailio.codecChange`, off by default, it may be any
+list that Kamailio takes in the offer of a new call. Kamailio answers 488 to a re-INVITE that
+breaks one of these rules, and accepts a hold to the address 0.0.0.0.
 The 2xx to a re-INVITE must keep its side's port too, and its address or 0.0.0.0. One that
 moves the media, which RFC 3264 allows, ends the call.
 
