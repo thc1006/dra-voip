@@ -28,6 +28,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
 
 	"github.com/thc1006/dra-voip/internal/files"
@@ -102,7 +103,7 @@ func TestPreflightHostItems(t *testing.T) {
 	bad.Containerd, bad.KubeletVerbosity = goodHost.Containerd, "4"
 	kc := fake.NewClientset(node("a", nil), node("b", nil), apiserver("kube-apiserver-a"))
 	probe := []byte("probe binary")
-	r, err := Preflight(t.Context(), kc, fakeRecords{}, fakeNodes(t, probe, map[string]any{"a": goodHost, "b": bad}), probe)
+	r, err := Preflight(t.Context(), kc, fakeRecords{}, fakeNodes(t, probe, map[string]any{"a": goodHost, "b": bad}), probe, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +131,7 @@ func TestPreflightHostItems(t *testing.T) {
 func TestPreflightNodeFactsFail(t *testing.T) {
 	kc := fake.NewClientset(node("a", nil), node("b", nil), node("c", nil))
 	facts := map[string]any{"a": errors.New("podman a: exit status 125"), "b": `{"NetNSMode":"ioctl","extra":1}`, "c": goodHost}
-	r, err := Preflight(t.Context(), kc, fakeRecords{}, fakeNodes(t, nil, facts), nil)
+	r, err := Preflight(t.Context(), kc, fakeRecords{}, fakeNodes(t, nil, facts), nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,13 +144,46 @@ func TestPreflightNodeFactsFail(t *testing.T) {
 
 func TestPreflightSaysWhatItDoesNotCheck(t *testing.T) {
 	kc := fake.NewClientset(node("a", nil), apiserver("kube-apiserver-a"))
-	r, err := Preflight(t.Context(), kc, fakeRecords{}, fakeNodes(t, nil, map[string]any{"a": goodHost}), nil)
+	r, err := Preflight(t.Context(), kc, fakeRecords{}, fakeNodes(t, nil, map[string]any{"a": goodHost}), nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	last := lines(t, r)[len(r)-1]
 	if r.OK() || last != "FAIL not-checked cluster: "+notChecked || !r[:len(r)-1].OK() {
 		t.Errorf("OK %v, last line %q", r.OK(), last)
+	}
+}
+
+// A node of the inventory must have the ip_unprivileged_port_start that the
+// inventory has for it, before the install and after.
+func TestUnprivilegedPortStart(t *testing.T) {
+	kc := fake.NewClientset(node("worker-a", nil), node("worker-b", nil), node("worker-c", nil), apiserver("kube-apiserver-a"))
+	inv, err := Load(labFile(t, func(_, _ map[string]any) {}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	low := goodHost
+	low.UnprivilegedPortStart = "80"
+	ex := fakeNodes(t, nil, map[string]any{"worker-a": goodHost, "worker-b": low, "worker-c": low})
+	for name, check := range map[string]func(context.Context, kubernetes.Interface, Records, Exec, []byte, *Inventory) (Report, error){
+		"preflight": Preflight, "postinstall-check": PostinstallCheck} {
+		for _, tc := range []struct {
+			inv  *Inventory
+			want []string
+		}{
+			{nil, []string{"warn unprivileged-port-start inventory: not checked: no inventory given"}},
+			{&Inventory{}, []string{"FAIL unprivileged-port-start inventory: serviceNodePortRange: missing; nodes, blocks and retiredStatus are required"}},
+			{inv, []string{"ok   unprivileged-port-start worker-a",
+				"FAIL unprivileged-port-start worker-b: ip_unprivileged_port_start is 80, and 1024 in the inventory"}},
+		} {
+			r, err := check(t.Context(), kc, fakeRecords{}, ex, nil, tc.inv)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := only(lines(t, r), "unprivileged-port-start"); !slices.Equal(got, tc.want) {
+				t.Errorf("%s: report %q, want %q", name, got, tc.want)
+			}
+		}
 	}
 }
 

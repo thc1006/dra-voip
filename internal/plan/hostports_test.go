@@ -131,7 +131,7 @@ func TestPreflightHostPorts(t *testing.T) {
 	r, err := Preflight(t.Context(), kc, rs, func(ctx context.Context, n string, stdin io.Reader, argv ...string) ([]byte, error) {
 		args[n] = argv[5:]
 		return ex(ctx, n, stdin, argv...)
-	}, nil)
+	}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,22 +166,22 @@ func TestPreflightRecords(t *testing.T) {
 	kc := fake.NewClientset(node("a", nil), apiserver("kube-apiserver-a"))
 	ex := fakeNodes(t, nil, map[string]any{"a": goodHost})
 	noCRD := apierrors.NewNotFound(schema.GroupResource{Group: "dra.voip", Resource: "endpointownerships"}, "")
-	if r, err := Preflight(t.Context(), kc, fakeRecords{err: noCRD}, ex, nil); err != nil || !r[:len(r)-1].OK() {
+	if r, err := Preflight(t.Context(), kc, fakeRecords{err: noCRD}, ex, nil, nil); err != nil || !r[:len(r)-1].OK() {
 		t.Errorf("before the CRDs: %v, %v", r, err)
 	}
-	if _, err := Preflight(t.Context(), kc, fakeRecords{err: errors.New("boom")}, ex, nil); err == nil {
+	if _, err := Preflight(t.Context(), kc, fakeRecords{err: errors.New("boom")}, ex, nil, nil); err == nil {
 		t.Error("list error ignored")
 	}
 	bad := record("a", "10.77.0.11")
 	bad.Spec.Blocks[0].MediaLast = 20001
-	if _, err := Preflight(t.Context(), kc, fakeRecords{items: []v1alpha1.EndpointOwnership{bad}}, ex, nil); err == nil ||
+	if _, err := Preflight(t.Context(), kc, fakeRecords{items: []v1alpha1.EndpointOwnership{bad}}, ex, nil, nil); err == nil ||
 		!strings.Contains(err.Error(), "lab.10.77.0.11 block ep-10.77.0.11") {
 		t.Errorf("bad block: %v", err)
 	}
 	retired := bad.DeepCopy()
 	retired.Spec.Retired = true
 	bad.Spec.Blocks[0].Retired = true
-	if _, err := Preflight(t.Context(), kc, fakeRecords{items: []v1alpha1.EndpointOwnership{bad, *retired}}, ex, nil); err != nil {
+	if _, err := Preflight(t.Context(), kc, fakeRecords{items: []v1alpha1.EndpointOwnership{bad, *retired}}, ex, nil, nil); err != nil {
 		t.Errorf("retired: %v", err)
 	}
 }

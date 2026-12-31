@@ -64,7 +64,7 @@ func postinstall(t *testing.T, readyz bool, objs ...runtime.Object) ([]string, [
 	r, err := PostinstallCheck(t.Context(), kc, fakeRecords{}, func(ctx context.Context, n string, stdin io.Reader, a ...string) ([]byte, error) {
 		argv = a[5:]
 		return ex(ctx, n, stdin, a...)
-	}, nil)
+	}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

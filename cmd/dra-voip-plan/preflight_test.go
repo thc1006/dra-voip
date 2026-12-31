@@ -91,8 +91,9 @@ func TestMainPreflight(t *testing.T) {
 	}
 }
 
-// With -inventory, preflight checks the inventory's metrics listeners
-// against -node-metrics-port before its last line, and says when there is no
+// With -inventory, preflight checks each node's ip_unprivileged_port_start
+// against the inventory. Before its last line it checks the inventory's
+// metrics listeners against -node-metrics-port, or says that there is no
 // port to check. -node-metrics-port needs -inventory, and an inventory that
 // cannot be read fails before the cluster is asked.
 func TestMainPreflightMetricsAddress(t *testing.T) {
@@ -115,6 +116,9 @@ func TestMainPreflightMetricsAddress(t *testing.T) {
 		var stdout, stderr bytes.Buffer
 		if rc := Main(append([]string{"preflight", "-exec", "podman", "-inventory", inv}, c.args...), &stdout, &stderr); rc != 1 || !strings.Contains(stdout.String(), c.want) {
 			t.Errorf("%q: exit %d, stdout %q; want 1 and %q", c.args, rc, stdout.String(), c.want)
+		}
+		if same := "\nok   unprivileged-port-start worker-a\n"; !strings.Contains(stdout.String(), same) {
+			t.Errorf("%q: stdout %q, want %q", c.args, stdout.String(), same)
 		}
 	}
 	for _, args := range [][]string{{"-node-metrics-port", "9400"}, {"-inventory", inv, "-node-metrics-port", "65536"}} {
