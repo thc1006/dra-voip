@@ -50,7 +50,7 @@ limitations under the License.
 // Usage:
 //
 //	path ualist -subnet CIDR -kamailio IP [-uas N] [-extra LAST_OCTET:PORT]...
-//	path call -network NAME -subnet CIDR -kamailio IP -out DIR [-uas N] [-call path|active|new] [-duration D]
+//	path call -network NAME -subnet CIDR -kamailio IP -out DIR [-uas N] [-call path|active|new|third] [-duration D]
 //	path lab-ualist [-load|-ten]
 //	path lab-call -ssh SSH -out DIR [-call path|active|new] [-duration D]
 //	path cfg-reads DIR
@@ -92,7 +92,7 @@ import (
 )
 
 const usage = `usage: path ualist -subnet CIDR -kamailio IP [-uas N] [-extra LAST_OCTET:PORT]...
-       path call -network NAME -subnet CIDR -kamailio IP -out DIR [-uas N] [-call path|active|new] [-duration D]
+       path call -network NAME -subnet CIDR -kamailio IP -out DIR [-uas N] [-call path|active|new|third] [-duration D]
        path lab-ualist [-load|-ten]
        path lab-call -ssh SSH -out DIR [-call path|active|new] [-duration D]
        path cfg-reads DIR
@@ -100,7 +100,8 @@ const usage = `usage: path ualist -subnet CIDR -kamailio IP [-uas N] [-extra LAS
        path run-json -case NAME -seed SEED -commit SHA DIR
        path judge [-drain|-transfer|-control|-forced|-stopped|-blocked|-refreshed|-formal|-callee UA] DIR`
 
-var calls = map[string]g0a.Call{"path": g2.PathCall, "active": g2.ActiveCall, "new": g2.NewCall}
+var calls = map[string]g0a.Call{"path": g2.PathCall, "active": g2.ActiveCall, "new": g2.NewCall,
+	"third": {Caller: "ua-e", Callee: "ua-f", Duration: 10 * time.Second}}
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)

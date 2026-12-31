@@ -87,6 +87,8 @@ func TestRun(t *testing.T) {
 			code: 1, stderr: "path: 11 UAs, want 1 to 10"},
 		{name: "new call among two UAs", args: []string{"call", "-network", "dravoip-g1-x", "-subnet", "10.89.0.0/24", "-kamailio", "10.89.0.4", "-out", t.TempDir(), "-call", "new"},
 			code: 1, stderr: "ua-c"},
+		{name: "third call among four UAs", args: []string{"call", "-network", "dravoip-g1-x", "-subnet", "10.89.0.0/24", "-kamailio", "10.89.0.4", "-out", t.TempDir(), "-uas", "4", "-call", "third"},
+			code: 1, stderr: "ua-e"},
 		{name: "unknown call", args: []string{"call", "-network", "dravoip-g1-x", "-subnet", "10.89.0.0/24", "-kamailio", "10.89.0.4", "-out", "o", "-call", "c"},
 			code: 2, stderr: "usage: path ualist"},
 		{name: "ualist outside the subnet", args: []string{"ualist", "-subnet", "10.89.0.0/24", "-kamailio", "10.89.1.4"},
