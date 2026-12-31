@@ -412,6 +412,13 @@ others wait before it. The table has the lowest and the highest value of the fiv
 On a tmpfs the 99th percentile was at most 2.5 ms and no request failed, so the time is the
 disk's. Give the journals a disk that other work does not keep busy.
 
+## The disk of Kamailio's database
+
+With `witness.source` kamailio, Kamailio writes a new call to the PostgreSQL in its Pod
+before it sends the callee's 200 to the caller, so a slow disk under PostgreSQL delays call
+setup. The chart keeps that database in an `emptyDir`, on the disk with the kubelet's root
+directory on the node that runs the Pod.
+
 ## Reasons of a quarantine
 
 `.spec.reason` of a BlockQuarantine is one of the reasons below. The first five quarantine
