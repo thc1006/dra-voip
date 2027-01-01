@@ -122,6 +122,42 @@ func TestProxyEnds(t *testing.T) {
 	}
 }
 
+// TestProxyKilled kills kubectl-ate after it answered. Proxy can miss one that
+// dies just before it looks, so there are a few tries.
+func TestProxyKilled(t *testing.T) {
+	current := actorJSON(Running, 2)
+	c, a := proxied(t, &current)
+	for range 10 {
+		if err := c.Proxy(t.Context(), a, func(url string) error {
+			resp, err := http.Get(url)
+			if err != nil {
+				return err
+			}
+			var pid int
+			if _, err := fmt.Fscan(resp.Body, &pid); err != nil {
+				t.Error(err)
+			}
+			_ = resp.Body.Close()
+			if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
+				t.Error(err)
+			}
+			for end := time.Now().Add(20 * time.Second); syscall.Kill(pid, 0) == nil; {
+				if time.Now().After(end) {
+					return errors.New("kubectl-ate is still there")
+				}
+				time.Sleep(time.Millisecond)
+			}
+			return nil
+		}); err != nil {
+			if !strings.Contains(err.Error(), "ended during the request") {
+				t.Error(err)
+			}
+			return
+		}
+	}
+	t.Error("Proxy() = nil each time after kubectl-ate was killed")
+}
+
 func TestProxyNotReady(t *testing.T) {
 	t.Setenv("VOICE_TEST_PROXY", "fail")
 	current := actorJSON(Running, 2)
