@@ -90,16 +90,16 @@ func Rejudge(id, dir string) (g1.VariantRun, error) {
 	if g2 {
 		r.Observations = append(r.Observations, g1.KamailioGuards(guardsKind, run.G2))
 	}
-	if err := changedFiles(dir, run.Files); err != nil {
+	if err := ChangedFiles(dir, run.Files); err != nil {
 		r.Observations = append(r.Observations, held("g3-files", "", err))
 	}
 	err = r.JudgeFiles(id, dir, out, judgeOf(id, r))
 	return r, err
 }
 
-// changedFiles names each file of the run in dir that is missing or has
+// ChangedFiles names each file of the run in dir that is missing or has
 // another SHA-256 than files or the run.json of one of its calls gives.
-func changedFiles(dir string, files []runjson.File) error {
+func ChangedFiles(dir string, files []runjson.File) error {
 	errs := g0a.CheckFiles(dir, files)
 	calls, err := fs.Glob(os.DirFS(dir), "*/run.json")
 	errs = append(errs, err)

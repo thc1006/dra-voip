@@ -921,6 +921,17 @@ The last line that the runner prints has the verdict of the attempt, such as
   judged from these runs. The runner's last line and exit status leave its verdict out, so read
   it here.
 
+After the three attempts of a formal series, give the same `g3run` their `-evidence` directories, in
+the order of the attempts. For an attempt that was run again, give the directory of the rerun.
+
+```
+~/g3run audit-series -series=1 K06 $HOME/g3-formal-1 $HOME/g3-formal-2 $HOME/g3-formal-3
+```
+
+It prints the verdict of the case and of each case judged from its runs, and exits 0 only if all of
+them are PASS. It prints no verdict if a summary, a `run.json` or a file that a `run.json` lists is
+missing or has changed.
+
 ### The times of X04
 
 *Not yet run from this guide.* [test/e2e/g2/x04timing](../test/e2e/g2/x04timing) runs X04's `main`

@@ -1,0 +1,147 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/thc1006/dra-voip/test/e2e/g1"
+	"github.com/thc1006/dra-voip/test/e2e/g3"
+	"github.com/thc1006/dra-voip/test/media/runjson"
+)
+
+// formalM17 has the runner run attempts 1 to 3 of M17, with a driver that
+// does nothing and judges that give M17 and NG04 the results m17 and ng04,
+// one for each attempt. It returns their evidence directories.
+func formalM17(t *testing.T, m17, ng04 [3]runjson.JudgmentResult) []string {
+	t.Helper()
+	c := cases[slices.IndexFunc(cases, func(c g3.Case) bool { return c.ID == "M17" })].OnLab()
+	root, n := t.TempDir(), 0
+	if err := os.WriteFile(filepath.Join(root, "driver.sh"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	c.Variants = slices.Clone(c.Variants)
+	for i := range c.Variants {
+		c.Variants[i].Driver, c.Variants[i].OracleCall = "driver.sh", ""
+	}
+	for id, results := range map[string][3]runjson.JudgmentResult{"M17": m17, "NG04": ng04} {
+		judge := g3.Judges[id]
+		t.Cleanup(func() { g3.Judges[id] = judge })
+		g3.Judges[id] = func(string) ([]g1.Observation, error) {
+			return []g1.Observation{{Kind: "test", Result: results[n]}}, nil
+		}
+	}
+	rn := &g3.Runner{Root: root, Head: "c0ffee", Look: func(_ context.Context, r *g1.VariantRun, _ string) error {
+		r.Build.Images = []runjson.Image{{Name: "dra-voip-node"}, {Name: "voip-controller"}}
+		r.DRAVoIP.WitnessSource = map[string][]string{"dra-voip-node": {"none"}, "voip-controller": {"none"}}
+		r.Cluster = json.RawMessage(`{"nodeImage": {"notApplicable": "lab"}, "nodes": [{"name": "cp", "controlPlane": true}]}`)
+		return nil
+	}}
+	var dirs []string
+	for ; n < 3; n++ {
+		a, err := newAttempt(c, nil, 2, n+1, "formal", "lab")
+		if err != nil {
+			t.Fatal(err)
+		}
+		dirs = append(dirs, filepath.Join(root, strconv.Itoa(n+1)))
+		// Seeds 3 to 5 draw both orders of listen and bound.
+		if _, err := rn.Run(t.Context(), c, a, uint64(n+3), filepath.Join(dirs[n], "M17")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dirs
+}
+
+var hold = [3]runjson.JudgmentResult{"holds", "holds", "holds"}
+
+func TestAuditSeries(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		m17, ng04 [3]runjson.JudgmentResult
+		code      int
+		want      string
+	}{
+		{"all pass", hold, hold, 0, "M17 series 2: PASS [\"PASS\" \"PASS\" \"PASS\"]\nNG04 series 2: PASS [\"PASS\" \"PASS\" \"PASS\"]\n"},
+		{"an Also case fails once", hold, [3]runjson.JudgmentResult{"holds", "fail", "holds"}, 1,
+			"M17 series 2: PASS [\"PASS\" \"PASS\" \"PASS\"]\nNG04 series 2: FLAKY [\"PASS\" \"FAIL\" \"PASS\"]\n"},
+		{"an Also case is void once", hold, [3]runjson.JudgmentResult{"fail", "fail", "void"}, 1,
+			"M17 series 2: PASS [\"PASS\" \"PASS\" \"PASS\"]\nNG04 series 2: INVALID [\"FAIL\" \"FAIL\" \"INVALID\"]\n"},
+		{"the case fails", [3]runjson.JudgmentResult{"fail", "fail", "fail"}, hold, 1,
+			"M17 series 2: FAIL [\"FAIL\" \"FAIL\" \"FAIL\"]\nNG04 series 2: PASS [\"PASS\" \"PASS\" \"PASS\"]\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out strings.Builder
+			args := append([]string{"audit-series", "-series=2", "M17"}, formalM17(t, tc.m17, tc.ng04)...)
+			if code := run(t.Context(), args, &out, t.Output()); code != tc.code || out.String() != tc.want {
+				t.Errorf("run(%q) = %d and prints %q, want %d and %q", args, code, out.String(), tc.code, tc.want)
+			}
+		})
+	}
+}
+
+// wantRefused wants no verdict from args while file has from replaced by to,
+// nor while it is gone, and then puts it back.
+func wantRefused(t *testing.T, args []string, file, from, to string) {
+	t.Helper()
+	b, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed := strings.Replace(string(b), from, to, 1)
+	if changed == string(b) {
+		t.Fatalf("%s has no %q to change", file, from)
+	}
+	for how, edit := range map[string]func() error{
+		"changed": func() error { return os.WriteFile(file, []byte(changed), 0o644) },
+		"gone":    func() error { return os.Remove(file) },
+	} {
+		if err := edit(); err != nil {
+			t.Fatal(err)
+		}
+		var out strings.Builder
+		if code := run(t.Context(), args, &out, io.Discard); code != 1 || out.Len() > 0 {
+			t.Errorf("with %s %s: exit status %d and %q, want 1 and nothing", file, how, code, out.String())
+		}
+		if err := os.WriteFile(file, b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// Evidence that is not whole has no verdict.
+func TestAuditSeriesRefuses(t *testing.T) {
+	dirs := formalM17(t, hold, hold)
+	args := []string{"audit-series", "-series=2", "M17"}
+	if code := run(t.Context(), append(args, dirs[0], dirs[2], dirs[1]), io.Discard, io.Discard); code != 1 {
+		t.Errorf("attempts 1, 3 and 2 in place of 1 to 3: exit status %d, want 1", code)
+	}
+	for _, name := range []string{"plan.json", "series-2-attempt-2.json", "listen/run.json", "listen/driver.log",
+		"also/NG04/series-2-attempt-2.json", "also/NG04/listen/run.json"} {
+		wantRefused(t, append(args, dirs...), filepath.Join(dirs[1], "M17", name), "", " ")
+	}
+	if code := run(t.Context(), append(args, dirs...), io.Discard, t.Output()); code != 0 {
+		t.Errorf("with the files back: exit status %d, want 0", code)
+	}
+}

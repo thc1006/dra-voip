@@ -49,6 +49,10 @@ func TestUsage(t *testing.T) {
 		{"-env=lab", "-evidence=" + dir, "T01"},
 		{"-env=kind", "-evidence=" + dir, "T01"},
 		{"-env=kind", "-evidence=" + dir, "M13"},
+		{"audit-series", "M17", "1", "2"},
+		{"audit-series", "NG04", "1", "2", "3"},
+		{"audit-series", "B02", "1", "2", "3"},
+		{"audit-series", "-attempt=1", "M17", "1", "2", "3"},
 	} {
 		if got := run(t.Context(), args, io.Discard, io.Discard); got != 2 {
 			t.Errorf("run(%q) = %d, want 2", args, got)
