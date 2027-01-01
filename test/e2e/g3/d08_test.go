@@ -378,7 +378,7 @@ func writeD08(t *testing.T, r Replacement, steps string) string {
 		"identity-before.txt": strings.Join(r.Before, "\n") + "\n", "identity-after.txt": strings.Join(r.After, "\n") + "\n"}
 	if r.Kept {
 		conflicts := strings.Repeat(`{"reason":"LocalStateUntrusted"},`, r.Conflicts)
-		files["summary/4-relay-b.json"] = `{"items":[{"kind":"EndpointOwnership","status":{"conflicts":[` + strings.TrimSuffix(conflicts, ",") + `]}}]}`
+		files["summary/4-relay-b.json"] = `{"items":[{"kind":"RelayEpoch"},{"kind":"EndpointOwnership","status":{"conflicts":[` + strings.TrimSuffix(conflicts, ",") + `]}}]}`
 	}
 	if r.Next != nil {
 		next, err := json.Marshal(r.Next)
@@ -738,6 +738,31 @@ func TestD08Unread(t *testing.T) {
 				t.Errorf("D08() with a conflict = %s %v, want FAIL", verdict(obs), obs)
 			}
 		})
+	}
+}
+
+// The snapshot with relay-b has the records and its RelayEpoch, or
+// d08-block-kept is void. A conflict in it still fails the run.
+func TestD08Snapshot(t *testing.T) {
+	const record, conflict, epoch = `{"kind":"EndpointOwnership"}`, `{"kind":"EndpointOwnership","status":{"conflicts":[{}]}}`, `{"kind":"RelayEpoch"}`
+	for s, want := range map[string]string{
+		"{}":                           "INVALID",
+		"null":                         "INVALID",
+		`{"kind":"List","items":[]}`:   "INVALID",
+		`{"items":[` + epoch + `]}`:    "INVALID",
+		`{"items":[` + record + `]}`:   "INVALID",
+		`{"items":[` + conflict + `]}`: "FAIL",
+		`{"items":[` + record + "," + epoch + `]}`: "PASS",
+	} {
+		dir := writeD08(t, replacement(), "demo: done\n")
+		edit(t, dir, "summary/4-relay-b.json", s)
+		obs, err := D08(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := verdict(obs); got != want {
+			t.Errorf("D08() with a snapshot %s = %s %v, want %s", s, got, obs, want)
+		}
 	}
 }
 
