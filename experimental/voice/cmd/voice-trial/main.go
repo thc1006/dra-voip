@@ -15,7 +15,7 @@ limitations under the License.
 */
 
 // Command voice-trial times the decisions of many shadow sessions that ask a
-// worker at once. It sends no audio.
+// limited number of workers at once. It sends no audio.
 package main
 
 import (
@@ -35,15 +35,18 @@ import (
 )
 
 type config struct {
-	Worker string        `json:"worker"`
-	Out    string        `json:"out"`
-	Rounds int           `json:"rounds"`
-	Burst  int           `json:"burst"`
-	Budget time.Duration `json:"budget_ns"`
-	Poll   time.Duration `json:"poll_ns"`
-	Min    time.Duration `json:"delay_min_ns"`
-	Max    time.Duration `json:"delay_max_ns"`
-	Seed   uint64        `json:"seed"`
+	Worker   string        `json:"worker"`
+	Out      string        `json:"out"`
+	Rounds   int           `json:"rounds"`
+	Burst    int           `json:"burst"`
+	Capacity int           `json:"capacity"`
+	Pressure int           `json:"pressure"`
+	Gate     string        `json:"gate"`
+	Budget   time.Duration `json:"budget_ns"`
+	Poll     time.Duration `json:"poll_ns"`
+	Min      time.Duration `json:"delay_min_ns"`
+	Max      time.Duration `json:"delay_max_ns"`
+	Seed     uint64        `json:"seed"`
 }
 
 func parseFlags(args []string) (config, error) {
@@ -53,11 +56,14 @@ func parseFlags(args []string) (config, error) {
 	f.StringVar(&c.Worker, "worker", "", "worker as http://127.0.0.1:PORT, or empty for one in this process")
 	f.IntVar(&c.Rounds, "rounds", 50, "bursts, one after another")
 	f.IntVar(&c.Burst, "burst", 32, "sessions released at once")
+	f.IntVar(&c.Capacity, "capacity", 16, "worker calls that may run at once")
+	f.IntVar(&c.Pressure, "pressure", 4, "of these, the ones always taken")
+	f.StringVar(&c.Gate, "gate", "reject", "what a call does without a free slot: reject or wait")
 	f.DurationVar(&c.Budget, "budget", 30*time.Millisecond, "time for a worker's reply")
 	f.DurationVar(&c.Poll, "poll", time.Millisecond, "time between two polls of a session")
-	f.DurationVar(&c.Min, "delay-min", 5*time.Millisecond, "shortest wait before a call")
-	f.DurationVar(&c.Max, "delay-max", 45*time.Millisecond, "longest wait before a call")
-	f.Uint64Var(&c.Seed, "seed", 513190, "seed of these waits")
+	f.DurationVar(&c.Min, "delay-min", 5*time.Millisecond, "shortest time a call holds its slot")
+	f.DurationVar(&c.Max, "delay-max", 45*time.Millisecond, "longest time a call holds its slot")
+	f.Uint64Var(&c.Seed, "seed", 513190, "seed of these times")
 	if err := f.Parse(args); err != nil {
 		return c, err
 	}
@@ -73,6 +79,10 @@ func (c config) check() error {
 		return errors.New("needs -out")
 	case c.Rounds < 1 || c.Burst < 1 || c.Burst > 1024 || c.Rounds > 100000/c.Burst:
 		return errors.New("need 1 to 1024 sessions a burst and at most 100000 in all")
+	case c.Capacity < 1 || c.Capacity > 1024 || c.Pressure < 0 || c.Pressure > c.Capacity:
+		return errors.New("need a -capacity of 1 to 1024 and a -pressure of 0 up to it")
+	case c.Gate != "reject" && c.Gate != "wait":
+		return fmt.Errorf("unknown -gate %q", c.Gate)
 	case c.Budget <= 0 || c.Budget > time.Minute || c.Poll <= 0 || c.Poll > time.Second:
 		return errors.New("need a -budget up to 1m and a -poll up to 1s")
 	case c.Min < 0 || c.Max < c.Min || c.Max > time.Minute:
@@ -114,8 +124,9 @@ func collect(ctx context.Context, p plan) (_ summary, err error) {
 	defer func() { err = errors.Join(err, f.Close()) }()
 	enc := json.NewEncoder(f)
 	var all []sample
+	peak := 0
 	for i := range p.Rounds {
-		rows, err := burst(ctx, p.config, i+1, p.Delays[i*p.Burst:(i+1)*p.Burst])
+		rows, n, err := burst(ctx, p.config, i+1, p.Delays[i*p.Burst:(i+1)*p.Burst])
 		for _, s := range rows {
 			if err := enc.Encode(s); err != nil {
 				return summary{}, err
@@ -125,8 +136,9 @@ func collect(ctx context.Context, p plan) (_ summary, err error) {
 			return summary{}, err
 		}
 		all = append(all, rows...)
+		peak = max(peak, n)
 	}
-	return summarize(p.Mode, all), nil
+	return summarize(p.Mode, peak, all), nil
 }
 
 func run(ctx context.Context, args []string) error {
