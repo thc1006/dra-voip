@@ -39,8 +39,9 @@
 # Ready. The call of ack ends with a BYE 10 s or more after its ACK, and
 # relay-1's log is copied once it has a delete, or after M07_DELETE_WITHIN
 # seconds, 60 by default.
-# With M07_OBSERVE_API=1, a check of api-sigkill also gets readyz.tsv, and
-# kube-apiserver.log and kube-proxy.log, which the judge does not read.
+# With M07_OBSERVE_API=1, a check of api-sigkill also gets readyz.tsv, a
+# service-NODE.tsv for each node, kube-apiserver.log and kube-proxy.log,
+# which the judge does not read, and leaves kube-proxy at --v=4.
 # OUT_DIR, named for the variant, gets what go run ./test/e2e/g3/cmd/judge M07 OUT_DIR reads.
 
 set -o errexit -o nounset -o pipefail
@@ -130,11 +131,50 @@ service_ready() {
   printf '%s\t%s\t%s\t%s\n' "$began" "$(date +%s.%N)" "$rc" "$code" >>"$out/readyz.tsv"
   [[ $code == 200 ]]
 }
-# observed ends the reads of /readyz, and copies the API server's log and
-# kube-proxy's, whose last line is "# end" when the copy is whole.
+# sample_nodes reads on each node, about once a second for up to 15 minutes,
+# kube-proxy's rules for the API server's Service, the time it last synced
+# its rules and its requests to the API server by result, and on cp the
+# Service's EndpointSlice. A line of service-NODE.tsv has a read's start and
+# end on the node's clock, its name, its exit status and its output on one
+# line.
+sample_nodes() {
+  local n ip
+  while read -r n ip; do
+    ssh "${ssh_opts[@]}" "dravoip@$ip" -- "sudo timeout -k 5 900 bash -s $n" >"$out/service-$n.tsv" 3>&- <<'EOS' &
+set -o pipefail
+every_second() {
+  local began text rc
+  while began=$EPOCHREALTIME rc=0; do
+    text=$("$1" 2>&1) || rc=$?
+    printf '%s\t%s\t%s\t%s\t%s\n' "$began" "$EPOCHREALTIME" "$1" "$rc" "${text//$'\n'/ | }"
+    sleep 1
+  done
+}
+rules() { iptables-save | grep -F default/kubernetes:https; }
+requests() { curl -sS -m 2 http://127.0.0.1:10249/metrics | grep -E '^(rest_client_requests_total|kubeproxy_sync_proxy_rules_last_timestamp_seconds)'; }
+slice() {
+  kubectl --kubeconfig /etc/kubernetes/admin.conf --request-timeout=2s get endpointslices -n default kubernetes \
+    -o 'jsonpath={.metadata.resourceVersion} {.endpoints}'
+}
+every_second rules &
+every_second requests &
+[[ $1 != cp ]] || every_second slice &
+wait
+EOS
+    sampling[$!]=$n
+  done < <(k get nodes -o 'jsonpath={range .items[*]}{.metadata.name} {.status.addresses[?(@.type=="InternalIP")].address}{"\n"}{end}')
+}
+# observed ends the reads of /readyz and those on the nodes, and copies the
+# API server's log and kube-proxy's. The last line of a node's reads that
+# went on until now, and of a whole log, is "# end".
 observed() {
   local c
   { kill "$reading"; wait "$reading"; } 2>/dev/null || true
+  for c in "${!sampling[@]}"; do
+    kill "$c" 2>/dev/null || { log "the reads on ${sampling[$c]} ended early"; continue; }
+    wait "$c" 2>/dev/null || true
+    echo '# end' >>"$out/service-${sampling[$c]}.tsv"
+  done
   for c in component=kube-apiserver k8s-app=kube-proxy; do
     timeout --foreground -k 5 30 kubectl --kubeconfig "$kc" logs -n kube-system -l "$c" --prefix --timestamps --tail=-1 >"$out/${c#*=}.log" ||
       { log "no whole log of ${c#*=}"; continue; }
@@ -202,15 +242,15 @@ reopened() {
     jq -e --arg old "$old_inc" '.status | .admission == "Open" and .fenceAck.incarnation != $old'
 }
 
-call='' held='' api_stopped='' after=call observe='' reading=''
-if [[ $variant == sigkill && ${G3_PURPOSE:-check} == check && ${M07_OBSERVE_API:-} == 1 ]]; then observe=1; fi
+call='' held='' api_stopped='' after=call observe='' reading='' sampling=()
+if [[ $M07_CALL-$variant == api-sigkill && ${G3_PURPOSE:-check} == check && ${M07_OBSERVE_API:-} == 1 ]]; then observe=1; fi
 # g2_call runs in a subshell; its g0run holds the lab lock on fd 3.
 # shellcheck disable=SC2329 # the trap calls it
 finish() {
   [[ -z $call ]] || { pkill -TERM -P "$call"; wait "$call"; } 2>/dev/null || true
   held_stop
   [[ -z $api_stopped ]] || api_server start || true
-  [[ -z $reading ]] || observed || true
+  [[ -z $observe ]] || observed || true
 }
 trap finish EXIT
 
@@ -241,7 +281,13 @@ ip=$(node_ip "$node")
 # shellcheck disable=SC2034 # reopened reads it
 old_inc=$(k get controlterm kamailio-0 -o json | jq -re .status.fenceAck.incarnation)
 if [[ $M07_CALL == api ]]; then
-  [[ -z $observe ]] || service_ready || log "/readyz is not ok on $node before the stop"
+  if [[ -n $observe ]]; then
+    # At --v=4 kube-proxy logs that a watch closed or was refused.
+    { k patch -n kube-system daemonset kube-proxy --type=json -p '[{"op": "add", "path": "/spec/template/spec/containers/0/command/-", "value": "--v=4"}]' &&
+      k rollout status -n kube-system daemonset kube-proxy --timeout=2m; } >/dev/null || log "kube-proxy does not run with --v=4"
+    sample_nodes
+    service_ready || log "/readyz is not ok on $node before the stop"
+  fi
   api_stopped=1
   api_server stop
   mark api-down

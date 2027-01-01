@@ -768,8 +768,9 @@ func TestM07HeldACK(t *testing.T) {
 // refused, without a read of it in between. The call of a ringing-* or
 // bye-* variant waits for its callee's 200 from before the kill until
 // Ready, and that of an ack-* variant for its caller's ACK. The api-observed
-// cases and those of new-* set M07_OBSERVE_API=1, which adds files only to a
-// check of api-sigkill and changes no observation, also when its reads fail.
+// cases and those of new-* set M07_OBSERVE_API=1, which restarts kube-proxy
+// and adds files only in a check of api-sigkill and changes no observation,
+// also when its reads fail.
 func TestM07Lab(t *testing.T) {
 	first, last := t.TempDir(), t.TempDir()
 	// The oracle call comes after Ready.
@@ -855,6 +856,7 @@ func TestM07Lab(t *testing.T) {
   # The first listing after the kill fails, with kamcmd's exit status 0.
   if [ -e `+fake+`/killed ] && [ ! -e `+fake+`/tried ]; then touch `+fake+`/tried; echo "error: 500 - fake"; exit; fi
   if [ -e `+fake+`/killed ]; then printf '`+listed[1]+`'; elif [ -e `+out+`/held/triggers/bye ]; then echo "state: 5"; else printf '`+listed[0]+`'; fi ;;
+*"get nodes -o jsonpath"*) printf "cp 10.78.0.10\nworker-a 10.78.0.11\n" ;;
 *"get node"*) echo 10.78.0.10 ;;
 *) echo '{}' ;;
 esac
@@ -880,6 +882,10 @@ case "$1" in
   [ ` + tc.name + ` != api-observed-unread ] || exit 255
   if [ -e ` + fake + `/killed ] && [ ! -e ` + fake + `/refused ]; then touch ` + fake + `/refused; printf 000; exit 7; fi
   printf 200 ;;
+"sudo timeout "*)
+  [ ` + tc.name + ` != api-observed-unread ] || exit 255
+  PATH=` + fake + `/vm:$PATH
+  exec ${1#sudo } ;;
 *"sudo sh -s"*) cat >/dev/null; touch ` + fake + `/killed; exit ` + status + ` ;;
 *"podman load"*) echo aa11 ;;
 *"--name dravoip-load-uac-new"*) case ` + tc.name + ` in start-failed-ended | sipp-not-started) exit 125 ;; esac ;;
@@ -891,6 +897,10 @@ case "$1" in
   printf 'CurrentTime;TotalCallCreated;SuccessfulCall(C)\nd\tt\t%s;1;0\nd\tt\t%s;5;2\nd\tt\t9;9;3\n' "$(date +%s)" "$(($(date +%s) + 100))" ;;
 esac
 `,
+				// The commands on the VMs; the reads on a node run there as they are.
+				filepath.Join(fake, "vm", "iptables-save"): "#!/bin/sh\nprintf '%s\\n' '-A KUBE-SERVICES -m comment --comment \"default/kubernetes:https cluster IP\"' '-A KUBE-SEP -m comment --comment \"default/kubernetes:https\"' '-A OTHER'\n",
+				filepath.Join(fake, "vm", "curl"):          "#!/bin/sh\necho 'rest_client_requests_total{code=\"200\"} 4'\necho 'process_open_fds 9'\n",
+				filepath.Join(fake, "vm", "kubectl"):       "#!/bin/sh\necho refused >&2\nexit 1\n",
 				filepath.Join(stage, "bin", "g0run"): "#!/bin/sh\necho \"g0run $*\" >>" + calls + "\n" +
 					"for x; do [ \"$last\" != -oracle ] || echo \"oracle $(sha256sum \"$x\")\" >>" + calls + "; last=$x; done\n[ \"$1\" = lab ] || exit 0\n" +
 					"r=" + last + "\ncase \"$*\" in *crosstalk*) r=" + first + " ;; esac\n" +
@@ -997,6 +1007,9 @@ while :; do sleep 0.05; done
 					t.Errorf("between the API server's stop and start (%t):\n%s\nwant the kill and SIPp's calls, without kubectl", started, down)
 				}
 			}
+			if got, want := strings.Contains(string(c), `daemonset kube-proxy --type=json -p [{"op": "add", "path": "/spec/template/spec/containers/0/command/-", "value": "--v=4"}]`), strings.HasPrefix(tc.name, "api-observed") && tc.name != "api-observed-formal"; got != want {
+				t.Errorf("kube-proxy got --v=4: %t, want %t", got, want)
+			}
 			for l := range strings.Lines(string(c)) {
 				h, ok := strings.CutPrefix(l, "oracle ")
 				if sum, _, _ := strings.Cut(h, " "); ok && oracle.Approved[sum] == "" {
@@ -1059,6 +1072,23 @@ func wantObserved(t *testing.T, out, name string) {
 	for _, f := range []string{"kube-apiserver.log", "kube-proxy.log"} {
 		if b, _ := os.ReadFile(filepath.Join(out, f)); string(b) != logs {
 			t.Errorf("%s is %q, want %q", f, b, logs)
+		}
+	}
+	rows := map[string]string{
+		"rules":    `0\t-A KUBE-SERVICES .* \| -A KUBE-SEP .*:https"`,
+		"requests": `0\trest_client_requests_total\{code="200"\} 4`,
+		"slice":    `1\trefused`,
+	}
+	for _, n := range []string{"cp", "worker-a"} {
+		b, err := os.ReadFile(filepath.Join(out, "service-"+n+".tsv"))
+		if (err == nil) != (reads != "") || strings.HasSuffix(string(b), "# end\n") != (name == "api-observed") {
+			t.Errorf("service-%s.tsv is %q (%v), want it in a check that observes, whole when it was read", n, b, err)
+		}
+		for kind, row := range rows {
+			want := name == "api-observed" && (kind != "slice" || n == "cp")
+			if regexp.MustCompile(`(?m)^(\d+\.\d+\t){2}`+kind+`\t`+row+`$`).Match(b) != want {
+				t.Errorf("service-%s.tsv is %q, want %s %t", n, b, kind, want)
+			}
 		}
 	}
 }
