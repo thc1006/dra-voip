@@ -36,6 +36,24 @@ for the repeated ones, and `voice-receiver` grades the recording. In the second
 call the gateway is killed in its reply. Started again with the same `-answered`
 directory, it has to refuse the INVITE and send no audio.
 
+### Measure an interruption and the pacing
+
+```sh
+python3 -B experimental/voice/measure.py interrupt --bin "$B" --out interrupt.jsonl
+python3 -B experimental/voice/measure.py pacing --bin "$B" --out pacing.jsonl
+```
+
+The times are those at which the kernel got the packets of the gateway. In
+`interrupt` the caller begins to speak a random time of 0 to 20 ms after a
+packet, drawn from `--seed`, so the last old packet comes 20 to 40 ms after the
+first loud frame even if the gateway stops at once. Use the times from the last
+loud frame, which the gateway needs to hear. Of the time to the first new
+packet, 200 ms are the ten quiet frames it waits for.
+
+The output names the host, its kernel and its load. Caller, worker and gateway
+share that host, and there is no network, so the numbers say nothing about a
+call over one.
+
 ## Call it through the lab proxy
 
 This call has not been tried in the lab yet. Use private IPv4 addresses without
