@@ -116,6 +116,7 @@ func run() error {
 	low := flag.Uint("port-min", 20000, "lowest port of the relay")
 	high := flag.Uint("port-max", 20255, "highest port of the relay")
 	file := flag.String("wav", "", "8 kHz WAV file to play as the reply, in place of a tone")
+	twoTones := flag.Bool("two-tones", false, "play 880 Hz in the even turns, to tell a late reply at the receiver")
 	limit := flag.Duration("limit", 90*time.Second, "how long to run, the wait for the INVITE included")
 	worker := flag.String("worker", "", "URL of the worker, or empty for one in this process")
 	actor := flag.String("actor", "", "Agent Substrate Actor to ask, which is resumed if suspended")
@@ -161,6 +162,9 @@ func run() error {
 	}
 	if e.Audio, err = prompt(*file); err != nil {
 		return err
+	}
+	if *twoTones {
+		e.EvenAudio = inject.PCMU(880, 8000, 30)
 	}
 	if e.Worker, err = backend(*worker, *actor, *uid, c); err != nil {
 		return err

@@ -48,6 +48,8 @@ Call `sip:9910@10.42.0.21:5060` through the proxy with one sendrecv RTP/AVP
 stream that offers PCMU, and hang up with BYE. Add `-live` to send the audio.
 The reply is a 660 Hz tone of 600 ms, or the file of `-wav`: 8 kHz mono PCM16,
 1 to 500 whole frames of 20 ms. The fallback is a 440 Hz tone of 240 ms.
+With `-two-tones` the even turns play 880 Hz, so that a recording shows whether
+a packet belongs to a turn or to the one before.
 
 The gateway handles one call and then exits. It knows INVITE, ACK, BYE and
 CANCEL. It answers at once, so a CANCEL can end the call only with `-ring`,

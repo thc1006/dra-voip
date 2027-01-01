@@ -46,6 +46,7 @@ type Endpoint struct {
 	Low, High  uint16 // ports of Relay
 	Extension  string
 	Audio      [][]byte // 20 ms of PCMU each
+	EvenAudio  [][]byte // in place of Audio in the even turns, or nil
 	Worker     voice.Backend
 	Budget     time.Duration // for a worker's reply
 	Ring       time.Duration // before the answer, for a caller that cancels
@@ -339,8 +340,11 @@ func (c *call) tick(ctx context.Context, now time.Time) error {
 	}
 	done, err := a.Poll(c.session, func(local bool) error {
 		c.out.frames = c.Audio
-		if local {
+		switch {
+		case local:
 			c.out.frames = inject.PCMU(440, 8000, 12)
+		case c.EvenAudio != nil && a.Grant().Input().Turn%2 == 0:
+			c.out.frames = c.EvenAudio
 		}
 		return c.out.send(ctx, true)
 	})

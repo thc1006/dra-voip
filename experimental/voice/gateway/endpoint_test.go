@@ -409,7 +409,7 @@ func TestLinger(t *testing.T) {
 }
 
 func TestInterrupt(t *testing.T) {
-	l := start(t, &Endpoint{Worker: voice.Trusted{}, Budget: limit, Audio: inject.PCMU(660, 8000, 500), Session: voice.Config{Live: true}})
+	l := start(t, &Endpoint{Worker: voice.Trusted{}, Budget: limit, Audio: inject.PCMU(660, 8000, 500), EvenAudio: inject.PCMU(880, 8000, 2), Session: voice.Config{Live: true}})
 	to := l.answer()
 	l.ack(to)
 	l.reply(l.e.Audio[:1])
@@ -429,7 +429,7 @@ func TestInterrupt(t *testing.T) {
 		l.send(l.relay, l.e.Media, inject.Packet(i == 0, uint16(i), uint32(i*inject.Samples), 1, f))
 	}
 	l.event("start", 2)
-	l.reply(l.e.Audio[:2])
+	l.reply(l.e.EvenAudio)
 	l.bye(to)
 	l.served()
 }
