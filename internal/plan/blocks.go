@@ -33,12 +33,12 @@ import (
 // executor to load them, so that Kamailio has a block's set before a node
 // offers the block. Once the record has every planned block, it disables
 // the sets of the retired blocks that the record's status lists retired,
-// and fails if a block that is not retired collides. It claims the ports
-// of every planned block before it writes one, and again after, when it
-// also looks for collisions once more. It adds none while a relay runs on a
-// block that neither a record nor out has. It stops before a block that has
-// ports of a retired one it adds, which that one's node must first report
-// clean, and fails.
+// and fails if a block that is not retired collides or a relay runs on a
+// block that neither a record nor out has. It adds none while such a relay
+// runs. It claims the ports of every planned block before it writes one, and
+// again after, when it also looks for collisions and relays once more. It
+// stops before a block that has ports of a retired one it adds, which that
+// one's node must first report clean, and fails.
 func AddBlock(ctx context.Context, c Client, sets Sets, claims *Claimer, out *Output, name string) ([]v1alpha1.BlockEntry, error) {
 	i := slices.IndexFunc(out.Records, func(r OutputRecord) bool { return r.Name == name })
 	if i < 0 {
@@ -57,8 +57,9 @@ func AddBlock(ctx context.Context, c Client, sets Sets, claims *Claimer, out *Ou
 		case ownerNode(r) != planned.NodeName:
 			return nil, fmt.Errorf("%s is %s, not on node %s as planned", name, describe(r.Owners), planned.NodeName)
 		case n == len(planned.Blocks):
-			// A collision is reported after the rest, which a restore needs.
-			hit := checkHeld(ctx, c, r)
+			// A collision or a relay is reported after the rest, which a
+			// restore needs.
+			hit := errors.Join(checkHeld(ctx, c, r), checkRelays(ctx, c, out))
 			if err := claims.claim(ctx, c, r, planned.Blocks); err != nil {
 				return nil, errors.Join(hit, err)
 			}
@@ -83,9 +84,13 @@ func AddBlock(ctx context.Context, c Client, sets Sets, claims *Claimer, out *Ou
 		if err := addSets(ctx, sets, planned.Blocks); err != nil {
 			return nil, err
 		}
-		// The wait for the sets can be long: check again for blocks that
-		// other records gained meanwhile. After the claim, a record that
-		// released these ports can gain none that its node publishes.
+		// The wait for the sets can be long: check again for relays and for
+		// blocks that other records gained meanwhile. After the claim, a
+		// record that released these ports can gain none that its node
+		// publishes.
+		if err := checkRelays(ctx, c, out); err != nil {
+			return nil, err
+		}
 		if err := checkNew(ctx, c, r, add); err != nil {
 			return nil, err
 		}
@@ -104,8 +109,15 @@ func AddBlock(ctx context.Context, c Client, sets Sets, claims *Claimer, out *Ou
 			return add, fmt.Errorf("the new blocks are in %s, but claiming their ports again failed: %w", name, err)
 		}
 		// Of two add-blocks at once, the last to write sees the other's blocks.
+		var errs []error
 		if err := checkNew(ctx, c, &had, add); err != nil {
-			return add, fmt.Errorf("the new blocks are in %s, but the check for collisions after the write failed: %w", name, err)
+			errs = append(errs, fmt.Errorf("the new blocks are in %s, but the check for collisions after the write failed: %w", name, err))
+		}
+		if err := checkRelays(ctx, c, out); err != nil {
+			errs = append(errs, fmt.Errorf("the new blocks are in %s, but the check for relays after the write failed: %w", name, err))
+		}
+		if len(errs) > 0 {
+			return add, errors.Join(errs...)
 		}
 		if reused != "" {
 			return add, fmt.Errorf("%d of the %d missing blocks are in %s; the next has ports of the retired block %s: wait until status.retiredBlocks names %s with clean true, then run add-block again",

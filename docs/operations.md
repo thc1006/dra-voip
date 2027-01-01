@@ -567,6 +567,11 @@ relay ended with neither a registration nor a mark.
    If the message names two blocks, retire one of them as in steps 1 and 2 before you go on.
    If it names none, run `add-block` again. Run again on a record that has every block of its
    plan, `add-block` fails if a block that is not retired collides, and names the collisions.
+   At the same times it looks for relays on blocks that neither a record nor the plan has.
+   When it fails with `the check for relays after the write failed: ...`, the new blocks are
+   in the record too. If the message names a relay, do as step 4 of
+   [After a restore of the API server's data](#after-a-restore-of-the-api-servers-data) says
+   for it. If it names none, run `add-block` again.
 
    When `add-block` refuses after it created the new blocks' SetAuthorities, after its wait
    for them for example, those sets stay behind, with no block and no candidate. For

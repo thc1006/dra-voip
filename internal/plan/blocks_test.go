@@ -219,6 +219,36 @@ func TestAddBlockLooksAfterWrite(t *testing.T) {
 	}
 }
 
+// A relay that is found only after the write fails add-block too, beside a
+// collision, and again when it is run again.
+func TestAddBlockRelayAfterWrite(t *testing.T) {
+	for _, collides := range []bool{false, true} {
+		out, f := sharedCluster(t)
+		f.meddle = func(f *fakeClient) {
+			f.meddle = nil
+			if collides {
+				if _, err := AddBlock(t.Context(), f, nil, nil, out, recB); err != nil {
+					t.Error(err)
+				}
+			}
+			f.relays = []v1alpha1.RelayEpoch{{Spec: v1alpha1.RelayEpochSpec{Node: "worker-b", Block: "ep-gone"}}}
+		}
+		added, err := AddBlock(t.Context(), f, nil, nil, out, recA)
+		if err == nil || !strings.Contains(err.Error(), "the check for relays after the write failed: ") || !strings.Contains(err.Error(), "ep-gone") {
+			t.Errorf("collides %t: %v, want an error with ep-gone", collides, err)
+		}
+		if err != nil && strings.Contains(err.Error(), "the check for collisions after the write failed: ") != collides {
+			t.Errorf("collides %t: %v", collides, err)
+		}
+		if want := out.Records[0].Blocks; !slices.Equal(added, want) {
+			t.Errorf("collides %t: added %+v, want %+v", collides, added, want)
+		}
+		if added, err := AddBlock(t.Context(), f, nil, nil, out, recA); err == nil || !strings.Contains(err.Error(), "ep-gone") || added != nil {
+			t.Errorf("collides %t, run again: added %+v, %v; want an error with ep-gone", collides, added, err)
+		}
+	}
+}
+
 // add-block run again names the collisions of the blocks that the record
 // has in service, and claims their ports unless another record has some.
 func TestAddBlockAgainNamesCollisions(t *testing.T) {
