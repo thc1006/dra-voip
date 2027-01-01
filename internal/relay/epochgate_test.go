@@ -2832,6 +2832,15 @@ func TestEpochGateDrainedAfterEnd(t *testing.T) {
 	}
 }
 
+// Without the seal on disk the gate is not drained.
+func TestEpochGateSealFails(t *testing.T) {
+	eg, _, _, _ := barrierGate(t, emptyList, unknownCall, dict{{"result", "ok"}})
+	_ = eg.journal.(*journal.Journal).Close()
+	if _, _, ok, err := eg.drained(129); ok || !errors.Is(err, os.ErrClosed) || eg.sealed {
+		t.Errorf("drained: %v, %v, sealed %v; want %v", ok, err, eg.sealed, os.ErrClosed)
+	}
+}
+
 // The gate writes the termination at its serialization point, but not
 // after the seal.
 func TestEpochGateTerminate(t *testing.T) {
