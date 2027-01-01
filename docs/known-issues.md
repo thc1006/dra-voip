@@ -422,6 +422,25 @@ the API server too. If the server stays away for more than 5 minutes after that,
 is not Ready either. The DaemonSet controller can then delete it and go on to the next node,
 even with a release that does not work. No test here covers an outage that long.
 
+## A node handover can leave old Pods
+
+With `node.handover` and `node.updateStrategy.maxSurge` above 0, an
+[upgrade](operations.md#upgrading-and-rolling-back-the-chart) can stop with old dra-voip-node
+Pods still there, and `kubectl rollout status` then does not return before its `--timeout`.
+The DaemonSet controller of Kubernetes v1.38.0 can do this when new Pods on two nodes become
+ready in different seconds, for example with `maxSurge` above 1, or with 1 after an old Pod
+ended during the upgrade. It checks the DaemonSet before the later Pod has been ready for
+`minReadySeconds`, and may not check again until something else changes. On kind,
+dra-voip-node did this with `maxSurge` 1, and a plain DaemonSet with 1 and with 2.
+
+The new Pods serve their nodes meanwhile, and the old ones stand by. If each node has a
+Ready Pod of the new release and the rollout still waits after a minute, annotate the
+DaemonSet. The controller then checks again:
+
+```
+kubectl annotate daemonset/dra-voip-node -n dra-voip-system --overwrite "checked=$(date +%s)"
+```
+
 ## Namespaces exempt from Pod Security
 
 dra-voip-node runs as root with `hostNetwork`, `hostPID`, host paths, eight added
