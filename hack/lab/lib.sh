@@ -358,6 +358,33 @@ kamailio_restarts() {
       if length == 1 then .[0] else error("\(length) Kamailio Pods have a status of container kamailio") end'
 }
 
+# follow_kamailio UID writes the log of Kamailio's Pod UID to its end, and
+# fails when the Pod may stay: its container restarted or the read broke off.
+follow_kamailio() {
+  local pod got
+  pod=$(k get pods -n kamailio -l app.kubernetes.io/name=kamailio -o jsonpath='{.items[0].metadata.name}') || return
+  # In the foreground it stays in the script's process group, whose TERM ends it.
+  timeout --foreground 1800 kubectl --kubeconfig "$kc" logs -n kamailio "$pod" -c kamailio -f >"$out/kamailio-pods/$1.log" || return
+  got=$(k get pod -n kamailio "$pod" --ignore-not-found -o jsonpath='{.metadata.uid} {.metadata.deletionTimestamp}') || return
+  [[ $got != "$1 " ]]
+}
+
+follower=
+stop_follower() {
+  [[ -n $follower ]] || return 0
+  { pkill -TERM -P "$follower"; kill "$follower"; wait "$follower"; } 2>/dev/null || true
+  follower=
+}
+
+# follow_end UID RESTARTS NEXT waits for the log of Pod UID, which Pod NEXT
+# replaced, and adds to kamailio-pods.txt whether all of it was read.
+follow_end() {
+  local whole=cut
+  if [[ -n $follower ]] && wait "$follower" && [[ $2 == 0 ]]; then whole=whole; fi
+  follower=
+  echo "$1 $3 $whole" >>"$out/kamailio-pods.txt"
+}
+
 # g2_images loads STAGE's images on cp and both workers.
 g2_images() {
   local w
