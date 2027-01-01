@@ -122,15 +122,19 @@ func sharedCluster(t *testing.T) (*Output, *fakeClient) {
 	a, b := &out.Records[0].Blocks[0], &out.Records[1].Blocks[0]
 	b.MediaFirst, b.MediaLast = a.MediaFirst, a.MediaLast
 	for _, r := range out.Records {
-		spec := v1alpha1.EndpointOwnershipSpec{Realm: r.Realm, LocalIP: r.LocalIP, IPFamily: r.IPFamily}
 		for i := range r.Blocks {
 			e := &r.Blocks[i]
 			e.AdvertisedIP = sharedIP
-			blk, _ := endpoint.ParseBlockEntry(spec, *e)
-			e.Name = endpoint.DeviceName(blk)
+			e.Name = nameOf(r.Realm, r.LocalIP, *e)
 		}
 	}
 	return out, f
+}
+
+// nameOf returns the name of a block with the fields of e.
+func nameOf(realm, localIP string, e v1alpha1.BlockEntry) string {
+	b, _ := endpoint.ParseBlockEntry(v1alpha1.EndpointOwnershipSpec{Realm: realm, LocalIP: localIP}, e)
+	return endpoint.DeviceName(b)
 }
 
 func rangeOf(e v1alpha1.BlockEntry, record string) v1alpha1.AddressRange {

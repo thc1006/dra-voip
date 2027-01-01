@@ -25,6 +25,7 @@ import (
 	"testing"
 
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
 func planLab(t *testing.T, edit func(inv, b0 map[string]any)) (*Output, error) {
@@ -91,6 +92,7 @@ func TestPlanCollisions(t *testing.T) {
 		"set id":            {func(inv, _ map[string]any) { block(inv, 1)["kamailioSetID"] = 1 }, "setIDReuse: kamailioSetID: "},
 		"NodePort":          {func(_, b0 map[string]any) { b0["mediaFirst"], b0["mediaLast"] = 30000, 30255 }, "with service-node-port-range 30000-32767"},
 		"unprivileged":      {func(inv, _ map[string]any) { node(inv)["ipUnprivilegedPortStart"] = 20002 }, "ip_unprivileged_port_start 20002"},
+		"port of /readyz":   {func(_, b0 map[string]any) { b0["relayBackend"].(map[string]any)["port"] = endpoint.NodeReadyzPort }, "with dra-voip-node /readyz"},
 		"no such address":   {func(inv, _ map[string]any) { node(inv)["addresses"] = []any{"10.77.0.31"} }, "localIPAbsent: localIP: " + labA1},
 		"metrics ephemeral": {func(inv, _ map[string]any) { node(inv)["metrics"].([]any)[0].(map[string]any)["port"] = 40000 }, "hostRange: worker-a with metrics TCP 10.78.0.11:40000 in ip_local_port_range"},
 		"readyz in reserved": {func(inv, _ map[string]any) {
