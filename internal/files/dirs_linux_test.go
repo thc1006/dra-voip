@@ -158,6 +158,52 @@ func TestRemoveJournalDirs(t *testing.T) {
 	}
 }
 
+// Each step of a removal returns its error.
+func TestRemoveFails(t *testing.T) {
+	old := lchown
+	lchown = func(string, int, int) error { return nil }
+	t.Cleanup(func() { lchown = old })
+	file := filepath.Join(t.TempDir(), "file") // no directory, so nothing is removed in it
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, remove := range map[string]func(dir, uid string) error{
+		"RemoveFile":         RemoveFile,
+		"RemoveConfigDir":    RemoveConfigDir,
+		"SetAsideJournalDir": SetAsideJournalDir,
+		"JournalsSetAside":   func(dir, _ string) error { _, err := JournalsSetAside(dir); return err },
+		"RemoveJournalDirs":  func(dir, uid string) error { return RemoveJournalDirs(dir, []string{uid}) },
+	} {
+		if err := remove(file, testUID); !errors.Is(err, syscall.ENOTDIR) {
+			t.Errorf("%s = %v, want %v", name, err, syscall.ENOTDIR)
+		}
+	}
+}
+
+// RemoveJournalDirs keeps a directory it cannot take from the relay's user
+// and removes the others.
+func TestRemoveJournalDirsChownFails(t *testing.T) {
+	journal := t.TempDir()
+	kept := asidePrefix + "a"
+	for _, name := range []string{kept, asidePrefix + "b"} {
+		if err := os.Mkdir(filepath.Join(journal, name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := lchown
+	lchown = func(path string, _, _ int) error {
+		if filepath.Base(path) == kept {
+			return syscall.EPERM
+		}
+		return nil
+	}
+	t.Cleanup(func() { lchown = old })
+	err := RemoveJournalDirs(journal, []string{"a", "b"})
+	if left := entries(t, journal); !errors.Is(err, syscall.EPERM) || !slices.Equal(left, []string{kept}) {
+		t.Errorf("RemoveJournalDirs = %v, left %q; want %v and %s", err, left, syscall.EPERM, kept)
+	}
+}
+
 // MakeDir makes a directory of the state directory once, syncs the state
 // directory with it in, and refuses anything else at the name.
 func TestMakeDir(t *testing.T) {
