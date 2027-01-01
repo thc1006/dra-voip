@@ -25,6 +25,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"syscall"
@@ -1046,6 +1047,58 @@ func TestBlockReusedAfterRelay(t *testing.T) {
 	}
 	if err := tn.unprepare(t, next); err != nil || tn.block(t).State != "Cleaning" {
 		t.Errorf("Unprepare of the next claim: %v, block %s, want Cleaning", err, tn.block(t).State)
+	}
+}
+
+// A claim with an allocation of a block that another claim holds gets the
+// block only once it is Available again. Until then each state is published
+// as a taint and refuses the claim, which changes nothing.
+func TestReuseWithStaleAllocation(t *testing.T) {
+	tn := newTestNode(t)
+	tn.mustPrepare(t)
+	tn.Media = media(5)
+	ctx, next := t.Context(), testClaim(otherUID)
+	cooled := func(after time.Duration) func() error {
+		return func() error {
+			tn.Boottime = func() int64 { return 42 + int64(after) }
+			return tn.FinishCooling(ctx)
+		}
+	}
+	for _, c := range []struct {
+		step        func() error
+		state, code string
+	}{
+		{func() error { return nil }, "Prepared", BlockHeld},
+		{func() error { return tn.unprepare(t, testUID) }, "Cleaning", BlockNotAvailable},
+		{func() error { return tn.Clean(ctx) }, "Cooling", BlockNotAvailable},
+		{cooled(CoolingTime - time.Nanosecond), "Cooling", BlockNotAvailable},
+	} {
+		if err := c.step(); err != nil {
+			t.Fatalf("to %s: %v", c.state, err)
+		}
+		b, gen := tn.block(t), tn.api.eo.Status.Generation
+		if d := tn.publishedDevices(t)[0]; b.State != c.state || len(d.Taints) != 1 || d.Taints[0].Value != c.state {
+			t.Errorf("block %s published with taints %v, want %s", b.State, d.Taints, c.state)
+		}
+		_, err := tn.prepareClaim(t, next)
+		if err == nil || !strings.Contains(err.Error(), c.code) || errors.Is(err, reconcile.ErrRetry) != (c.code == BlockHeld) {
+			t.Errorf("%s: Prepare = %v, want %s", c.state, err, c.code)
+		}
+		if after := tn.block(t); !reflect.DeepEqual(after, b) || tn.api.eo.Status.Generation != gen {
+			t.Errorf("%s: block %+v after the refusal, want %+v", c.state, after, b)
+		}
+	}
+	if err := cooled(CoolingTime)(); err != nil {
+		t.Fatal(err)
+	}
+	if d := tn.publishedDevices(t)[0]; len(d.Taints) != 0 {
+		t.Errorf("published with taints %v after CoolingTime, want none", d.Taints)
+	}
+	if _, err := tn.prepare(t); err == nil || !strings.Contains(err.Error(), ClaimRevoked) {
+		t.Errorf("Prepare of the earlier claim = %v, want %s", err, ClaimRevoked)
+	}
+	if _, err := tn.prepareClaim(t, next); err != nil || tn.block(t).ClaimUID != otherUID {
+		t.Errorf("Prepare = %v, block held by %q, want %s", err, tn.block(t).ClaimUID, otherUID)
 	}
 }
 
