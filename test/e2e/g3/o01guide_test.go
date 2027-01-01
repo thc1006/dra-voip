@@ -103,6 +103,7 @@ func TestO01Commands(t *testing.T) {
 			"kubectl get endpointownership <record> -o json | jq .spec",
 			"kubectl get resourceslices --field-selector spec.nodeName=<node>",
 			"dra-voip-plan retire -record <record> -block <block> -witness-source <source>",
+			"ip -4 -o addr show\ncat /proc/sys/net/ipv4/ip_local_port_range",
 			"dra-voip-plan plan -inventory <inventory> -o <plan>",
 			"dra-voip-plan add-block -plan <plan> -record <record> -witness-source <source>",
 			counters, access,

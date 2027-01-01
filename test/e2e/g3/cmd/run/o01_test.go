@@ -17,6 +17,7 @@ limitations under the License.
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -68,6 +69,19 @@ case "$*" in
 esac
 `
 
+// o01Host is worker-a's host, whose values are not those of base-lab.json.
+const o01Host = `case $1 in *"ip -4 -o addr show"*) cat <<'END'
+1: lo    inet 127.0.0.1/8 scope host lo
+2: enp1s0    inet 10.78.0.11/24 brd 10.78.0.255 scope global enp1s0
+3: enp2s0    inet 10.77.0.11/24 scope global enp2s0
+40000	60999
+9100,9200-9210
+1000
+END
+exit ;; esac
+cat >/dev/null
+`
+
 // o01Retired is the planner's name for o01Planned's first block.
 const o01Retired = "ep-0cb72c033ccec166614dd336"
 
@@ -97,7 +111,9 @@ func o01Lab(t *testing.T, variant, kubectl string, more ...string) (out, calls s
 	t.Helper()
 	env, calls := labfake.Lab(t, kubectl)
 	state, stage := strings.TrimPrefix(env[1], "LAB_STATE="), strings.TrimPrefix(env[2], "STAGE=")
+	bin, _, _ := strings.Cut(strings.TrimPrefix(env[0], "PATH="), string(os.PathListSeparator))
 	labfake.WriteFiles(t, map[string]string{
+		filepath.Join(bin, "ssh"):                            "#!/bin/sh\nshift $(($# - 1))\necho \"ssh $1\" >>" + calls + "\n" + o01Host,
 		filepath.Join(state, "builds", "b1", "needs-revert"): `{"schema": 1, "runID": "g3-o01"}`,
 		filepath.Join(stage, "bin", "g0run"):                 o01Call,
 		filepath.Join(stage, "bin", "dra-voip-plan"):         "#!/bin/sh\necho \"dra-voip-plan $*\" >>" + calls + "\n[ \"$1\" != plan ] || echo '{\"records\": [{\"blocks\": [{\"name\": \"b3\"}]}]}' >\"$5\"\n",
@@ -141,7 +157,7 @@ func TestO01LabDriver(t *testing.T) {
 			if variant == "retire" {
 				want = []string{"dra-voip-plan drain -relay voip-ns1/relay-1", "dra-voip-plan force-stop -relay voip-ns1/relay-1", "delete pod -n voip-ns1 relay-1",
 					"dra-voip-plan retire -record rec-a -block b1 -witness-source kamailio", "dra-voip-plan retire -record rec-a -block b1 -witness-source kamailio",
-					"m04 plan", "dra-voip-plan plan -inventory " + out + "/inventory.json -o " + out + "/plan.json", "dra-voip-plan add-block -plan " + out + "/plan.json -record rec-a -witness-source kamailio", "nftrules -node worker-a", "sudo nft -f -"}
+					"ip -4 -o addr show", "m04 plan", "dra-voip-plan plan -inventory " + out + "/inventory.json -o " + out + "/plan.json", "dra-voip-plan add-block -plan " + out + "/plan.json -record rec-a -witness-source kamailio", "nftrules -node worker-a", "sudo nft -f -"}
 				want = append(want, access...)
 			}
 			want = slices.Concat(access, want, []string{"-duration 20s\n"})
@@ -172,13 +188,20 @@ func TestO01LabDriver(t *testing.T) {
 }
 
 // checkO01Inventory checks that the planner takes the inventory in file, that
-// it has the clean value of the retired block, and that the plan keeps the
-// record's first block retired, the new one not.
+// it has worker-a alone with the values of o01Host and the clean value of the
+// retired block, and that the plan keeps the record's first block retired, the
+// new one not.
 func checkO01Inventory(t *testing.T, file string) {
 	t.Helper()
 	inv, err := plan.Load(file)
 	if err != nil {
 		t.Fatal(err)
+	}
+	nodes, err := json.Marshal(inv.Nodes)
+	const want = `{"worker-a":{"addresses":["10.78.0.11","10.77.0.11"],"ipLocalPortRange":{"first":40000,"last":60999},` +
+		`"ipLocalReservedPorts":[{"first":9100,"last":9100},{"first":9200,"last":9210}],"ipUnprivilegedPortStart":1000}}`
+	if err != nil || string(nodes) != want {
+		t.Errorf("nodes of %s are %s, %v; want %s", file, nodes, err, want)
 	}
 	if c := inv.RetiredStatus[o01Retired]; len(inv.RetiredStatus) != 1 || c == nil || !*c {
 		t.Errorf("retiredStatus of %s is %v, want %s clean", file, inv.RetiredStatus, o01Retired)

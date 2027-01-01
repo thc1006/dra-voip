@@ -27,16 +27,18 @@ operations=$(tr -s '[:space:]' ' ' <"$root/docs/operations.md")
 # The words that stand in <> in the guide's commands.
 declare -A words=()
 
-# guide COMMAND runs COMMAND, which docs/operations.md has, in
+# guide COMMAND [RUN...] runs COMMAND, which docs/operations.md has, in
 # OUT_DIR/guide with its <words> replaced, prints what it prints and returns
-# its status. commands.jsonl keeps it, and whether the guide has it.
+# its status. commands.jsonl keeps it, and whether the guide has it. RUN takes
+# the command as its last argument, in place of the bash here.
 guide() {
-  local c=$1 w at rc=0 got line listed=false
+  local c=$1 w at rc=0 got line listed=false run=("${@:2}")
+  ((${#run[@]})) || run=(bash -e -o pipefail -c)
   line=$(tr -s '[:space:]' ' ' <<<"$1")
   [[ $operations != *"${line% }"* ]] || listed=true
   for w in "${!words[@]}"; do c=${c//"<$w>"/"${words[$w]}"}; done
   at=$(date +%s.%N)
-  got=$(cd "$out/guide" && bash -e -o pipefail -c "$c" 2>"$out/guide/stderr.txt") || rc=$?
+  got=$(cd "$out/guide" && "${run[@]}" "$c" 2>"$out/guide/stderr.txt") || rc=$?
   jq -cn --argjson at "$at" --argjson end "$(date +%s.%N)" --arg guide "$1" --arg command "$c" \
     --argjson listed "$listed" --argjson rc "$rc" --rawfile output <(printf %s "$got") --rawfile stderr "$out/guide/stderr.txt" \
     '{at: $at, end: $end, guide: $guide, command: $command, listed: $listed, rc: $rc, output: $output, stderr: $stderr}' >>"$out/commands.jsonl" || fail "no record of $c"
@@ -91,6 +93,25 @@ kubectl get endpointownership <record> -o json |
   nftrules -node <node> -access <address> >access.nft
 EOF
 )
+# shellcheck disable=SC2034 # o01lab.sh uses it
+host_values=$(cat <<'EOF'
+ip -4 -o addr show
+cat /proc/sys/net/ipv4/ip_local_port_range
+cat /proc/sys/net/ipv4/ip_local_reserved_ports
+cat /proc/sys/net/ipv4/ip_unprivileged_port_start
+EOF
+)
+# inventory_node turns what host_values prints into the node's entry of an
+# inventory. The lab sets no metrics port.
+inventory_node() {
+  jq -Rs 'def ports: split("\\s+|-"; null) | map(tonumber) | {first: .[0], last: .[-1]};
+    rtrimstr("\n") | split("\n") | {
+      addresses: [.[:-3][] | capture(" inet (?<ip>[0-9.]+)").ip | select(startswith("127.") | not)],
+      ipLocalPortRange: (.[-3] | ports),
+      ipLocalReservedPorts: [.[-2] | split(",")[] | ports],
+      metrics: [],
+      ipUnprivilegedPortStart: (.[-1] | tonumber)}'
+}
 
 # all_in LIST STATE... : the second field of each line that the command LIST
 # prints is one of STATE, and there is a line.
