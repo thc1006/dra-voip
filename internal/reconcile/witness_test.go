@@ -125,6 +125,8 @@ func TestWitnessHoldsBackOnlyItsBlock(t *testing.T) {
 	zero := v1alpha1.WitnessCount{SetID: 1, ClaimUID: "claim-a", Epoch: ids.EpochID{1}.String()}
 	ended := zero
 	ended.TerminalOutstanding = 1
+	both := call(1, "claim-a", 1)
+	both.TerminalOutstanding = 1
 	for _, c := range []struct {
 		name         string
 		kind         RelaxKind
@@ -141,6 +143,8 @@ func TestWitnessHoldsBackOnlyItsBlock(t *testing.T) {
 		{name: "a call on the target", counts: []v1alpha1.WitnessCount{call(1, "claim-a", 1)}, back: true,
 			quarantined: []string{"a from Available for WitnessDialog"}},
 		{name: "an ended call on the target without evidence of its end", counts: []v1alpha1.WitnessCount{ended}, back: true,
+			quarantined: []string{"a from Available for WitnessDialog"}},
+		{name: "a call and an ended call on the target", counts: []v1alpha1.WitnessCount{both}, back: true,
 			quarantined: []string{"a from Available for WitnessDialog"}},
 		{name: "calls on the target and on another block", counts: []v1alpha1.WitnessCount{call(2, "claim-b", 1), call(1, "claim-a", 1)},
 			back: true, quarantined: []string{"a from Available for WitnessDialog", "b from Serving for WitnessMismatch"}},
@@ -216,7 +220,7 @@ func TestWitnessSetOfTwoBlocks(t *testing.T) {
 		r := New(Config{Name: recordName, WitnessSource: c.source, Log: slog.New(slog.NewTextHandler(&log, nil))})
 		blocks := []v1alpha1.BlockEntry{{Name: "a", KamailioSetID: 1}, {Name: "b", KamailioSetID: 2},
 			{Name: "x", KamailioSetID: 2, Retired: c.retired}}
-		err := r.judge(t.Context(), Grant, "a", v1alpha1.Witness{Counts: c.counts}, blocks, nil)
+		err := r.judge(t.Context(), Grant, "a", v1alpha1.Witness{Counts: c.counts, ClosedSetIDs: []int32{1}}, blocks, nil)
 		if (err != nil) != c.back || err != nil && !errors.Is(err, ErrRetry) {
 			t.Errorf("%s: %v, want held back %v", c.name, err, c.back)
 		}
@@ -415,5 +419,40 @@ func TestClockMargin(t *testing.T) {
 		if err := witnessFresh(w, date); (err == nil) != ok {
 			t.Errorf("witness read at %v, Date %v: %v, want ok %v", read, date, err, ok)
 		}
+	}
+}
+
+// await takes no witness that answers an earlier request of this node.
+func TestWitnessOfEarlierRequest(t *testing.T) {
+	r, _, a := withAPI()
+	n, rv := ids.Nonce{6}, a.latest().ResourceVersion
+	for _, answered := range []ids.Nonce{{5}, n} {
+		st := a.latest().Status
+		st.WitnessRequest = v1alpha1.WitnessRequest{Nonce: n.String()}
+		st.Witness = v1alpha1.Witness{Nonce: answered.String(), Source: v1alpha1.WitnessSourceNone}
+		a.put(st)
+	}
+	if w, err := r.await(t.Context(), n, rv); err != nil || w.Nonce != n.String() {
+		t.Errorf("witness %+v, %v; want the one of %v", w, err, n)
+	}
+}
+
+// Each relaxation asks for its witness under a nonce of its own.
+func TestWitnessNonceIsNew(t *testing.T) {
+	r, l, a := withAPI()
+	seen := map[string]bool{"": true, ids.Nonce{}.String(): true}
+	for range 2 {
+		in, err := r.Relax(t.Context(), Grant, Body{Block: "b"}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := l.Update(func(tx Tx) error { return r.Commit(tx, in.TxnID) }); err != nil {
+			t.Fatal(err)
+		}
+		n := a.latest().Status.WitnessRequest.Nonce
+		if seen[n] {
+			t.Fatalf("nonce %q again", n)
+		}
+		seen[n] = true
 	}
 }
