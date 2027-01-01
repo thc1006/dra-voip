@@ -22,12 +22,15 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -292,19 +295,70 @@ func TestPodSecurityDefault(t *testing.T) {
 		{"no file", "kube-apiserver\x00--admission-control-config-file=/etc/ac.yaml\x00", nil, "", true},
 		{"no kube-apiserver", "kubelet\x00--v=2\x00", nil, "", true},
 	} {
-		procDir = t.TempDir()
-		files := map[string]string{"1/cmdline": "systemd\x00", "42/cmdline": c.cmdline}
+		files := map[string]string{"1/cmdline": "systemd\x00", "42/cmdline": c.cmdline, "42/stat": startedLater}
 		for name, body := range c.files {
 			files["42/root/"+name] = body
 		}
-		for name, body := range files {
-			p := filepath.Join(procDir, name)
-			if err := errors.Join(os.MkdirAll(filepath.Dir(p), 0o700), os.WriteFile(p, []byte(body), 0o600)); err != nil {
-				t.Fatal(err)
-			}
-		}
+		fakeProc(t, files)
 		if got, err := podSecurityDefault(); got != c.want || (err != nil) != c.fails {
 			t.Errorf("%s: %q, %v, want %q", c.name, got, err, c.want)
+		}
+	}
+}
+
+// Process stat files with a start time at boot and years later: every file
+// that a test writes is newer than the first and older than the second.
+const (
+	startedAtBoot = "42 (kube-apiserver) S 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+	startedLater  = "42 (kube-apiserver) S 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 99999999999 0"
+)
+
+// fakeProc makes procDir a directory with files.
+func fakeProc(t *testing.T, files map[string]string) {
+	t.Helper()
+	procDir = t.TempDir()
+	for name, body := range files {
+		p := filepath.Join(procDir, name)
+		if err := errors.Join(os.MkdirAll(filepath.Dir(p), 0o700), os.WriteFile(p, []byte(body), 0o600)); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestStartTime(t *testing.T) {
+	before := time.Now()
+	cmd := exec.CommandContext(t.Context(), "sleep", "60")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	after := time.Now()
+	got, err := startTime(filepath.Join("/proc", strconv.Itoa(cmd.Process.Pid)))
+	// /proc rounds the start down to 10 ms.
+	if err != nil || got.Before(before.Add(-20*time.Millisecond)) || got.After(after) {
+		t.Errorf("%v, %v, want a time from %v to %v", got, err, before, after)
+	}
+}
+
+// Every kube-apiserver process counts, and its configuration only as it was
+// when the process started.
+func TestPodSecurityDefaultRefused(t *testing.T) {
+	old := procDir
+	t.Cleanup(func() { procDir = old })
+	const flag = "kube-apiserver\x00--admission-control-config-file=/etc/ac.yaml\x00"
+	const inline = "plugins:\n- name: PodSecurity\n  configuration: {defaults: {enforce: baseline}}\n"
+	for _, c := range []struct {
+		name  string
+		files map[string]string
+		want  string
+	}{
+		{"two levels", map[string]string{"1000/cmdline": flag, "1000/stat": startedLater, "1000/root/etc/ac.yaml": inline, "42/cmdline": "kube-apiserver\x00"},
+			"the kube-apiserver processes on this node enforce baseline and privileged by default"},
+		{"changed", map[string]string{"42/cmdline": flag, "42/stat": startedAtBoot, "42/root/etc/ac.yaml": inline}, "ac.yaml changed after kube-apiserver started"},
+		{"no start time", map[string]string{"42/cmdline": flag, "42/root/etc/ac.yaml": inline}, "42/stat"},
+	} {
+		fakeProc(t, c.files)
+		if got, err := podSecurityDefault(); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %q, %v, want an error with %q", c.name, got, err, c.want)
 		}
 	}
 }

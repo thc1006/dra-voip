@@ -30,6 +30,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"golang.org/x/sys/unix"
 	"sigs.k8s.io/yaml"
@@ -270,27 +271,67 @@ func collectRuntime(ctx context.Context, f *HostFacts, counters []string) {
 }
 
 // podSecurityDefault returns the level that the kube-apiserver running here
-// enforces in a namespace without a label for it. With the PodSecurity plugin
-// off or without a configuration of it, that is privileged.
+// enforces in a namespace without a label for it. It fails when there are
+// several that differ, as on a host that also runs a kind cluster.
 func podSecurityDefault() (string, error) {
 	cmdlines, err := filepath.Glob(filepath.Join(procDir, "[0-9]*", "cmdline"))
 	if err != nil {
 		return "", err
 	}
+	level := ""
 	for _, c := range cmdlines {
 		b, _ := os.ReadFile(c)
 		args := strings.Split(string(b), "\x00")
 		if filepath.Base(args[0]) != "kube-apiserver" {
 			continue
 		}
-		configs := flagValues(args, "--admission-control-config-file")
-		off := strings.Split(strings.Join(flagValues(args, "--disable-admission-plugins"), ","), ",")
-		if len(configs) == 0 || slices.Contains(off, "PodSecurity") {
-			return "privileged", nil
+		l, err := processLevel(filepath.Dir(c), args)
+		if err != nil {
+			return "", err
 		}
-		return enforceDefault(filepath.Join(filepath.Dir(c), "root"), configs[len(configs)-1])
+		if level != "" && l != level {
+			return "", fmt.Errorf("the kube-apiserver processes on this node enforce %s and %s by default", level, l)
+		}
+		level = l
 	}
-	return "", errors.New("no kube-apiserver process on this node")
+	if level == "" {
+		return "", errors.New("no kube-apiserver process on this node")
+	}
+	return level, nil
+}
+
+// processLevel is podSecurityDefault for the kube-apiserver with args whose
+// /proc directory is dir. With the PodSecurity plugin off or without a
+// configuration of it, the level is privileged.
+func processLevel(dir string, args []string) (string, error) {
+	configs := flagValues(args, "--admission-control-config-file")
+	off := strings.Split(strings.Join(flagValues(args, "--disable-admission-plugins"), ","), ",")
+	if len(configs) == 0 || slices.Contains(off, "PodSecurity") {
+		return "privileged", nil
+	}
+	start, err := startTime(dir)
+	if err != nil {
+		return "", err
+	}
+	return enforceDefault(filepath.Join(dir, "root"), configs[len(configs)-1], start)
+}
+
+// startTime returns when the process with the /proc directory dir started.
+func startTime(dir string) (time.Time, error) {
+	stat, err := os.ReadFile(filepath.Join(dir, "stat"))
+	if err != nil {
+		return time.Time{}, err
+	}
+	ticks, err := proc.StartTicks(stat)
+	if err != nil {
+		return time.Time{}, err
+	}
+	var up unix.Timespec
+	if err := unix.ClockGettime(unix.CLOCK_BOOTTIME, &up); err != nil {
+		return time.Time{}, os.NewSyscallError("clock_gettime", err)
+	}
+	// A tick is 10 ms in /proc on every architecture we build for.
+	return time.Now().Add(time.Duration(ticks)*10*time.Millisecond - time.Duration(up.Nano())), nil
 }
 
 // flagValues returns the values of flag in args, as --flag=value or as two
@@ -309,8 +350,9 @@ func flagValues(args []string, flag string) []string {
 
 // enforceDefault returns defaults.enforce of the PodSecurity plugin in the
 // AdmissionConfiguration config, a file under root. The plugin's own
-// configuration is in config or in the file it names.
-func enforceDefault(root, config string) (string, error) {
+// configuration is in config or in the file it names. kube-apiserver reads
+// both only at its start, so neither may have changed since start.
+func enforceDefault(root, config string, start time.Time) (string, error) {
 	type podSecurity struct {
 		Defaults struct {
 			Enforce string `json:"enforce"`
@@ -323,11 +365,23 @@ func enforceDefault(root, config string) (string, error) {
 			Configuration *podSecurity `json:"configuration"`
 		} `json:"plugins"`
 	}
-	b, err := os.ReadFile(filepath.Join(root, config))
-	if err == nil {
-		err = yaml.Unmarshal(b, &ac)
+	read := func(name string, into any) error {
+		path := filepath.Join(root, name)
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		// The change time, as a renamed file keeps its modification time.
+		var st unix.Stat_t
+		if err := unix.Stat(path, &st); err != nil {
+			return &os.PathError{Op: "stat", Path: path, Err: err}
+		}
+		if time.Unix(st.Ctim.Unix()).After(start) {
+			return fmt.Errorf("%s changed after kube-apiserver started: restart kube-apiserver", path)
+		}
+		return yaml.Unmarshal(b, into)
 	}
-	if err != nil {
+	if err := read(config, &ac); err != nil {
 		return "", err
 	}
 	for _, p := range ac.Plugins {
@@ -340,10 +394,7 @@ func enforceDefault(root, config string) (string, error) {
 			if !filepath.IsAbs(p.Path) {
 				p.Path = filepath.Join(filepath.Dir(config), p.Path)
 			}
-			if b, err = os.ReadFile(filepath.Join(root, p.Path)); err == nil {
-				err = yaml.Unmarshal(b, ps)
-			}
-			if err != nil {
+			if err := read(p.Path, ps); err != nil {
 				return "", err
 			}
 		}

@@ -36,7 +36,7 @@ import (
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
-// fakeCluster has one node, n1, whose node-facts prints facts.
+// fakeCluster has one control-plane node, n1, whose node-facts prints facts.
 func fakeCluster(t *testing.T, facts string) {
 	t.Helper()
 	oldKube, oldExec, oldSelf := newKube, nodeExec, self
@@ -44,7 +44,7 @@ func fakeCluster(t *testing.T, facts string) {
 	newKube = func(string) (kubernetes.Interface, plan.Records, error) {
 		apiserver := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "kube-apiserver-n1", Namespace: "kube-system",
 			Labels: map[string]string{"component": "kube-apiserver"}}}
-		return fake.NewClientset(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "n1"}}, apiserver), noRecords{}, nil
+		return fake.NewClientset(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "n1", Labels: map[string]string{"node-role.kubernetes.io/control-plane": ""}}}, apiserver), noRecords{}, nil
 	}
 	self = func() ([]byte, error) { return []byte("probe"), nil }
 	nodeExec = func(via string) (plan.Exec, error) {
@@ -55,7 +55,7 @@ func fakeCluster(t *testing.T, facts string) {
 	}
 }
 
-const good = `{"NetNSMode":"ioctl","PortRange":"32768 60999","UnprivilegedPortStart":"1024",
+const good = `{"NetNSMode":"ioctl","PodSecurity":"baseline","PortRange":"32768 60999","UnprivilegedPortStart":"1024",
 	"UDP":{"Complete":true},"TCP":{"Complete":true},"KubeletVerbosity":"4",
 	"Containerd":{"EnableCDI":true,"CDISpecDirs":["/var/run/cdi"],"SystemdCgroup":true}}`
 

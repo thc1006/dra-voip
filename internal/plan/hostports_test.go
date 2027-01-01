@@ -204,7 +204,7 @@ func TestPreflightPlannedBlocks(t *testing.T) {
 }
 
 func TestPreflightRecords(t *testing.T) {
-	kc := fake.NewClientset(node("a", nil), apiserver("kube-apiserver-a"))
+	kc := fake.NewClientset(node("a", controlPlane), apiserver("kube-apiserver-a"))
 	ex := fakeNodes(t, nil, map[string]any{"a": goodHost})
 	noCRD := apierrors.NewNotFound(schema.GroupResource{Group: "dra.voip", Resource: "endpointownerships"}, "")
 	if r, err := Preflight(t.Context(), kc, fakeRecords{err: noCRD}, ex, nil, nil); err != nil || !r[:len(r)-1].OK() {

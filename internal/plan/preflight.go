@@ -215,6 +215,11 @@ func checkNodes(ctx context.Context, kc kubernetes.Interface, rs Records, ex Exe
 	var r Report
 	nodePort, err := nodePortRange(ctx, kc)
 	r.add("node-port-range", "cluster", err)
+	const cpLabel = "node-role.kubernetes.io/control-plane"
+	hasCP := func(n corev1.Node) bool { _, ok := n.Labels[cpLabel]; return ok }
+	if !slices.ContainsFunc(nodes.Items, hasCP) {
+		r.add("pod-security", "cluster", errors.New("not checked: no Node has the label "+cpLabel))
+	}
 	for _, n := range nodes.Items {
 		first := len(r)
 		f, err := readHost(ctx, ex, n.Name, probe, blocks[n.Name], installed)
@@ -227,7 +232,7 @@ func checkNodes(ctx context.Context, kc kubernetes.Interface, rs Records, ex Exe
 		if want, ok := l.nodes[n.Name]; ok {
 			r.add("unprivileged-port-start", n.Name, sameStart(f, want))
 		}
-		_, cp := n.Labels["node-role.kubernetes.io/control-plane"]
+		cp := hasCP(n)
 		checkRuntime(&r, n.Name, f, !cp)
 		if cp {
 			r.add("pod-security", n.Name, podSecurity(f))
