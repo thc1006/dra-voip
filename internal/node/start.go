@@ -583,6 +583,23 @@ func (n *Node) settleLeft(ctx context.Context, intents []reconcile.Intent) (open
 	return open, nil
 }
 
+// resume readies intent in, whose CAS went out earlier, for its commit.
+// RetryCAS settles a Sent one. A Confirmed relaxation is abandoned, and a
+// grant's files removed, if the record fails CheckOwner (design L431).
+func (n *Node) resume(ctx context.Context, in reconcile.Intent) (reconcile.Intent, error) {
+	if in.State == reconcile.Sent {
+		return n.Reconcile.RetryCAS(ctx, in.TxnID)
+	}
+	eo, err := n.readRecord(ctx)
+	if err != nil {
+		return in, err
+	}
+	if err := n.Reconcile.CheckOwner(eo); err != nil {
+		return in, errors.Join(fmt.Errorf("%w: %w", reconcile.ErrRetry, err), n.abandonLeft(ctx, in))
+	}
+	return in, nil
+}
+
 // complete is row 5 (design L420) for intent in, whose CAS took effect:
 // an initialization is committed, a grant once its files are written, an
 // AuthorizeStart of this boot while its caller runs, a relaxation of a
