@@ -25,6 +25,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -161,7 +162,7 @@ func (n *Node) isolate(ctx context.Context, eo *v1alpha1.EndpointOwnership, bloc
 		return nil
 	})
 	if err != nil {
-		return errors.Join(err, n.killHolders(ctx, blocks))
+		return errors.Join(err, n.killHolders(ctx, eo, blocks))
 	}
 	n.mu.Lock()
 	kept := len(n.unstored)
@@ -175,7 +176,7 @@ func (n *Node) isolate(ctx context.Context, eo *v1alpha1.EndpointOwnership, bloc
 	for _, b := range from {
 		n.observeStateTime(b, "Quarantined", at)
 	}
-	errs := []error{n.killHolders(ctx, blocks)}
+	errs := []error{n.killHolders(ctx, eo, blocks)}
 	for i, block := range moved {
 		_ = n.Events.Record("block-state", map[string]string{"block": block, "from": from[i].State, "to": "Quarantined"})
 	}
@@ -201,25 +202,45 @@ var podUIDs = func(pid int) ([]string, error) {
 	return proc.PodUIDsInCgroup(cg), err
 }
 
+// gateAddrs returns the gateIngress addresses of blocks and of every entry of
+// eo, as a relay may run on the port of one that does not parse.
+func gateAddrs(eo *v1alpha1.EndpointOwnership, blocks []endpoint.Block) []netip.AddrPort {
+	var out []netip.AddrPort
+	for _, b := range blocks {
+		out = append(out, netip.AddrPortFrom(b.GateIngress.BindIP, b.GateIngress.Port))
+	}
+	ip, err := netip.ParseAddr(eo.Spec.LocalIP)
+	if err != nil {
+		return out // the CRD admits none
+	}
+	for _, e := range eo.Spec.Blocks {
+		if gate := netip.AddrPortFrom(ip, uint16(e.GateIngress.Port)); !slices.Contains(out, gate) {
+			out = append(out, gate)
+		}
+	}
+	return out
+}
+
 // killHolders kills, with SIGKILL, each process that holds gateIngress of
-// a block of blocks and passes the caller check for the one Pod its cgroup
-// names, as a relay does; it does not need state.db (design L438). Any
-// other holder is only logged. The socket scans of the blocks run at the
-// same time and have 5 s, also once ctx has ended; when one fails or is
+// a block of blocks or an entry of eo and passes the caller check for the
+// one Pod its cgroup names, as a relay does; it does not need state.db
+// (design L438). Any other holder is only logged. The socket scans run at
+// the same time and have 5 s, also once ctx has ended; when one fails or is
 // incomplete, the holders they show are killed all the same.
-func (n *Node) killHolders(ctx context.Context, blocks []endpoint.Block) error {
+func (n *Node) killHolders(ctx context.Context, eo *v1alpha1.EndpointOwnership, blocks []endpoint.Block) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	scans, errs := make([]sockdiag.Scan, len(blocks)), make([]error, len(blocks))
+	all := gateAddrs(eo, blocks)
+	scans, errs := make([]sockdiag.Scan, len(all)), make([]error, len(all))
 	var wg sync.WaitGroup
-	for i, b := range blocks {
+	for i, gate := range all {
 		wg.Go(func() {
-			s, err := n.occupied(ctx, b.GateIngress.BindIP, sockdiag.UDP, b.GateIngress.Port, b.GateIngress.Port)
+			s, err := n.occupied(ctx, gate.Addr(), sockdiag.UDP, gate.Port(), gate.Port())
 			if err == nil && !s.Complete {
 				err = fmt.Errorf("%w: socket scan incomplete", reconcile.ErrRetry)
 			}
 			if err != nil {
-				errs[i] = fmt.Errorf("holders of %s: %w", endpoint.DeviceName(b), err)
+				errs[i] = fmt.Errorf("holders of %s: %w", gate, err)
 			}
 			scans[i] = s
 		})

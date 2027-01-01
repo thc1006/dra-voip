@@ -170,9 +170,6 @@ func TestIsolateBesideBadEntry(t *testing.T) {
 	} {
 		for _, row := range c.rows {
 			for entry, change := range entries {
-				if row == 9 && entry == "bad field" {
-					continue // state.db holds no block on row 9
-				}
 				t.Run(fmt.Sprintf("%s row %d %s", c.name, row, entry), func(t *testing.T) {
 					tn := newStartNode(t)
 					tn.toRow(t, row)
@@ -192,8 +189,11 @@ func TestIsolateBesideBadEntry(t *testing.T) {
 					if row == 7 {
 						want = "Available" // still the old record's
 					}
-					if b, ok := tn.stored(t, testBlock); !ok || b.State != want {
-						t.Errorf("block %q, stored %t; want %s", b.State, ok, want)
+					if row == 9 && entry == "bad field" {
+						want = "" // neither the record nor state.db gives the block
+					}
+					if b, ok := tn.stored(t, testBlock); ok != (want != "") || b.State != want {
+						t.Errorf("block %q, stored %t; want %q", b.State, ok, want)
 					}
 					if got := len(tn.api.eo.Status.Conflicts); (got == 1) != (row != 7 && row != 13) {
 						t.Errorf("%d conflicts", got)
@@ -218,6 +218,31 @@ func TestIsolateBadRetiredEntry(t *testing.T) {
 		checkKilled(t, relay)
 		if got := tn.block(t).State; got != "Quarantined" {
 			t.Errorf("row %d: block %s, want Quarantined", row, got)
+		}
+	}
+}
+
+// The relay on the gateIngress of an entry that does not parse is killed
+// while state.db holds no block, and none is stored for the entry.
+func TestKillHolderOfBadEntry(t *testing.T) {
+	for _, row := range []int{3, 9} {
+		for _, retired := range []bool{false, true} {
+			tn := newStartNode(t)
+			if row == 3 {
+				tn.api.eo.Spec.Owners[0].MachineUUID = testUID // without a start before
+			} else {
+				tn.toRow(t, row)
+			}
+			tn.api.eo.Spec.Blocks[0].AdvertisedIP, tn.api.eo.Spec.Blocks[0].Retired = badIP, retired
+			relay := tn.relayOnGate(t)
+			err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy())
+			if _, ok := errors.AsType[*endpoint.UndecidedError](err); ok == retired {
+				t.Errorf("row %d, retired %t: %v", row, retired, err)
+			}
+			checkKilled(t, relay)
+			if b, ok := tn.stored(t, testBlock); ok || len(tn.api.eo.Status.Conflicts) != 1 {
+				t.Errorf("row %d, retired %t: block %q, stored %t, conflicts %+v; want no block and one conflict", row, retired, b.State, ok, tn.api.eo.Status.Conflicts)
+			}
 		}
 	}
 }
@@ -339,7 +364,7 @@ func TestKillHoldersContextEnded(t *testing.T) {
 	gate := endpoint.Listener{Transport: "UDP", BindIP: netip.MustParseAddr("10.77.0.11"), Port: 25001}
 	ctx, cancel := context.WithDeadline(t.Context(), time.Now())
 	defer cancel()
-	if err := tn.killHolders(ctx, []endpoint.Block{{GateIngress: gate}}); err != nil {
+	if err := tn.killHolders(ctx, &v1alpha1.EndpointOwnership{}, []endpoint.Block{{GateIngress: gate}}); err != nil {
 		t.Error(err)
 	}
 	err := waitKilled(relay)
@@ -357,7 +382,7 @@ func TestIsolateKillsShownHolder(t *testing.T) {
 	}
 	setVar(t, &podUIDs, func(int) ([]string, error) { return []string{"8e2ad1f4-1c2b-4f5e-9a7b-3c4d5e6f7a8b"}, nil })
 	gate := endpoint.Listener{Transport: "UDP", BindIP: netip.MustParseAddr("10.77.0.11"), Port: 25001}
-	if err := tn.killHolders(t.Context(), []endpoint.Block{{GateIngress: gate}}); err != nil {
+	if err := tn.killHolders(t.Context(), &v1alpha1.EndpointOwnership{}, []endpoint.Block{{GateIngress: gate}}); err != nil {
 		t.Fatal(err)
 	}
 	err := waitKilled(relay)
@@ -384,7 +409,7 @@ func TestKillHoldersSparesOtherPod(t *testing.T) {
 		setVar(t, &podUIDs, func(int) ([]string, error) { return c.pods, nil })
 		tn.Caller = func(int, int, string) (proc.Identity, error) { return proc.Identity{}, c.check }
 		gate := endpoint.Listener{Transport: "UDP", BindIP: netip.MustParseAddr("10.77.0.11"), Port: 25001}
-		if err := tn.killHolders(t.Context(), []endpoint.Block{{GateIngress: gate}}); err != nil {
+		if err := tn.killHolders(t.Context(), &v1alpha1.EndpointOwnership{}, []endpoint.Block{{GateIngress: gate}}); err != nil {
 			t.Errorf("%s: %v", c.name, err)
 		}
 		err := waitKilled(holder)
@@ -431,7 +456,7 @@ func TestKillHoldersPastFailedScan(t *testing.T) {
 			}
 			setVar(t, &podUIDs, func(int) ([]string, error) { return []string{"8e2ad1f4-1c2b-4f5e-9a7b-3c4d5e6f7a8b"}, nil })
 			synctest.Test(t, func(t *testing.T) {
-				if err := tn.killHolders(t.Context(), c.blocks); !errors.Is(err, reconcile.ErrRetry) || c.err != nil && !errors.Is(err, c.err) {
+				if err := tn.killHolders(t.Context(), &v1alpha1.EndpointOwnership{}, c.blocks); !errors.Is(err, reconcile.ErrRetry) || c.err != nil && !errors.Is(err, c.err) {
 					t.Errorf("killHolders = %v, want ErrRetry with %v", err, c.err)
 				}
 			})
