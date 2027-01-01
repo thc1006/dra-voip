@@ -91,6 +91,12 @@ procedure as written. [Transferring an address](#transferring-an-address-to-a-ne
 was followed in the lab too, at
 `4e183fbe9b90a5ddfc9c989a0db6cd9736e8dd1a330ea6814a95473186744e29`
 ([docs/baselines/g3.md](baselines/g3.md#the-transfer-as-the-guide-has-it)).
+[Maintenance of a node with relays](#maintenance-of-a-node-with-relays), steps 1 to 5
+without those for Kamailio's Pod and for an unregistered relay, and
+[Retiring a block](#retiring-a-block), for a Quarantined block, were followed in the lab
+with `kamailio` at
+`09cb276f6b4fcab5c5fc6ae3a75c6062aeb933a1329abc068a89bef145e44fe2`
+([O01](baselines/g3.md#o01)).
 
 ## What to look at
 
@@ -1156,8 +1162,8 @@ names.
    leaves running with `--ignore-daemonsets`. A relay Pod still on the node stops the
    drain, since it has no controller and an `emptyDir`; do not force it, go back to
    step 2. When voip-controller runs on the node, the drain evicts it and its Deployment
-   starts it on another node. *Followed on kind with the drain; the reboot not yet run
-   from this guide.*
+   starts it on another node. *Followed on kind with the drain, and in the lab
+   with a reboot after it.*
 
    ```
    kubectl drain <node> --ignore-daemonsets
@@ -1173,7 +1179,7 @@ names.
    went with it, and without it no block that cools returns to Available and no relay
    starts. Write the batch, and load it on the node with `nft -f counters.nft`. With
    `witness.source` kamailio, load [the access rules](#the-access-rules-of-the-relays) after
-   it. *Not yet run from this guide.*
+   it. *Followed in the lab with `kamailio`.*
 
    ```
    kubectl get endpointownership <record> -o json | nftrules -node <node> >counters.nft
