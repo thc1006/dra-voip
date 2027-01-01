@@ -26,6 +26,8 @@ limitations under the License.
 //	run -env=lab -stage=STAGE -evidence=EVIDENCE [-lab-state=DIR -dry-run -keep-failed -preflight] [-series=S -attempt=N -seed=SEED -purpose=check|formal] CASE [VARIANT...]
 //
 // A formal attempt runs on the lab only, and all the case's variants.
+// -dry-run with a seed prints the variants in the order the attempt would
+// run them.
 // With -keep-failed a check on the lab stops at the first variant that is
 // not PASS and does not revert the lab, and no attempt starts until
 // labctl revert has run. The verdicts for the cases in Also neither stop
@@ -407,6 +409,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		l.needsPreflight, l.keepFailed = *preflight || *purpose == "formal", *keepFailed
 		if *dry {
 			l.dry = stdout
+			if *seed != 0 {
+				a.Variants = g1.Order(a.Variants, *seed)
+			}
 			return status(g1.Summary{Verdict: "PASS"}, dryRun(ctx, l, c, a, *seed, dir))
 		}
 		if err := l.kept(); err != nil {

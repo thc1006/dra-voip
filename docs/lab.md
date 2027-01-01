@@ -849,6 +849,8 @@ git checkout "$(cat ~/d11-stage/commit)"
 ```
 
 With `-dry-run` before the case it prints the steps and runs none, also on a host without a lab.
+Given `-seed=<seed>` too, it prints the variants in the order that an attempt with that seed runs
+them in.
 Each printed line that has `test/e2e/` in it is a variant's driver script, with the variables that
 select the variant before it and its evidence directory after it. The last part of that directory
 is the variant's name. The sections of [docs/cases](cases/) say what each case does. Variants

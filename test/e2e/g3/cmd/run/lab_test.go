@@ -87,6 +87,32 @@ func TestLabDryRun(t *testing.T) {
 	}
 }
 
+// A dry run prints the variants in the order that the plan of an attempt
+// with its seed has.
+func TestLabDryRunOrder(t *testing.T) {
+	variants := []string{"dra", "kubevoip-widen", "kubevoip-replicas"}
+	for _, seed := range []uint64{1, 2, 3} {
+		plan, _, err := g1.WritePlan(t.TempDir(), g1.Attempt{CaseID: "B02", Variants: variants}, seed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out bytes.Buffer
+		args := []string{"-env=lab", "-evidence=/ev", "-stage=/stage", "-lab-state=/state", "-dry-run", fmt.Sprintf("-seed=%d", seed), "B02"}
+		if got := run(t.Context(), args, &out, os.Stderr); got != 0 {
+			t.Fatalf("run(%q) = %d, want 0", args, got)
+		}
+		var got []string
+		for line := range strings.Lines(out.String()) {
+			if strings.Contains(line, "test/e2e/g3/b02") {
+				got = append(got, filepath.Base(strings.TrimSpace(line)))
+			}
+		}
+		if !slices.Equal(got, plan.Variants) {
+			t.Errorf("seed %d: dry run printed %q, want %q", seed, got, plan.Variants)
+		}
+	}
+}
+
 // A run on the lab reverts the lab, marks it to revert, installs, runs
 // its driver with the lab lock held, records what hack/lab/g3.sh leaves,
 // and reverts and checks the lab at the end.
