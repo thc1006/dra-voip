@@ -33,7 +33,7 @@ import (
 )
 
 // NodeEvents creates Events about a Node in namespace default, each
-// reason and subject at most once a minute.
+// reason and subject at most once a minute unless dropped.
 type NodeEvents struct {
 	client corev1client.EventsGetter
 	node   string
@@ -92,10 +92,12 @@ func (e *NodeEvents) Resend(ctx context.Context) {
 	}
 }
 
-// Drop forgets the Event with reason and subject that failed, if any.
+// Drop forgets the last Event with reason and subject, sent or failed, so
+// that the next Send creates one.
 func (e *NodeEvents) Drop(reason, subject string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	delete(e.sent, reason+"/"+subject)
 	delete(e.unsent, reason+"/"+subject)
 }
 

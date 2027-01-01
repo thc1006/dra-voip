@@ -517,6 +517,34 @@ func TestOutOfSyncEventAfterEarlierOnes(t *testing.T) {
 	})
 }
 
+// The slices go out of sync, back and out again within a minute, and each
+// change gets its Event.
+func TestOutOfSyncAgainWithinMinute(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := entry(t, 0, "Starting")
+		client := fake.NewClientset()
+		for _, s := range published([]Entry{a}, 1) {
+			if _, err := client.ResourceV1().ResourceSlices().Create(t.Context(), s, metav1.CreateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		p := NewPublisher(t.Context(), node, discard, func(context.Context, types.UID) (Plugin, error) { return &fakePlugin{}, nil })
+		go p.Watch(t.Context(), client, NewNodeEvents(client.CoreV1(), node))
+		for _, state := range []string{"Prepared", "Starting", "Prepared"} {
+			a.State = state
+			if err := p.Publish(t.Context(), "uid-1", []Entry{a}); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(staleAfter + 4*time.Second)
+			synctest.Wait()
+		}
+		want := []string{"ResourceSliceInSync", "ResourceSliceOutOfSync", "ResourceSliceOutOfSync"}
+		if got := nodeReasons(t, client); !slices.Equal(got, want) {
+			t.Errorf("Events %q, want %q", got, want)
+		}
+	})
+}
+
 // TestNotReadyWhileWatchSilent has the watch deliver nothing, as from an
 // API server that stopped answering: /readyz turns to 503 with its reason
 // once nothing came for over silentAfter, and back to 200 after the
