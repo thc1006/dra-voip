@@ -16,11 +16,241 @@ limitations under the License.
 
 package gateway
 
-import "net/netip"
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/binary"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"net"
+	"net/netip"
+	"strings"
+	"sync"
+	"time"
 
-// Endpoint answers one call to Extension. The audio of the call goes to Relay.
+	"github.com/thc1006/dra-voip/experimental/voice"
+	"github.com/thc1006/dra-voip/test/media/inject"
+	"github.com/thc1006/dra-voip/test/media/sipua"
+)
+
+// Endpoint answers one call to Extension from the SIP address Proxy and plays
+// it Audio when a worker suggests the phrase. Without Session.Live it sends
+// no audio.
 type Endpoint struct {
-	Relay     netip.Addr
-	Low, High uint16 // ports of Relay
-	Extension string
+	SIP, Media *net.UDPConn
+	Proxy      netip.AddrPort
+	Relay      netip.Addr
+	Low, High  uint16 // ports of Relay
+	Extension  string
+	Audio      [][]byte // 20 ms of PCMU each
+	Worker     voice.Backend
+	Budget     time.Duration // for a worker's reply
+	Session    voice.Config
+}
+
+type datagram struct {
+	data []byte
+	from netip.AddrPort
+	err  error
+}
+
+const maxDatagram = 8192
+
+// receive passes on what c gets until ctx ends or a read fails.
+func receive(ctx context.Context, c *net.UDPConn, out chan<- datagram) {
+	for {
+		buf := make([]byte, maxDatagram+1)
+		n, from, err := c.ReadFromUDPAddrPort(buf)
+		if n > maxDatagram {
+			continue
+		}
+		select {
+		case out <- datagram{buf[:n], from, err}:
+		case <-ctx.Done():
+			return
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
+func port(c *net.UDPConn) netip.AddrPort { return c.LocalAddr().(*net.UDPAddr).AddrPort() }
+
+// call is the state of the one call.
+type call struct {
+	*Endpoint
+	tag      string
+	invite   request
+	answer   []byte // the 200 OK, or nil before the INVITE
+	out      stream
+	answered time.Time // the first 200 OK
+	resend   time.Time
+	wait     time.Duration // between the last 200 OK and resend
+
+	session *voice.Session // nil before the ACK
+	attempt *voice.Attempt
+	waiting bool // for the attempt
+}
+
+// Serve returns nil once the caller hung up. It sends no BYE of its own.
+func (e *Endpoint) Serve(ctx context.Context) (err error) {
+	ctx, cancel := context.WithCancel(ctx)
+	sip, media := make(chan datagram, 16), make(chan datagram, 32)
+	var readers sync.WaitGroup
+	readers.Go(func() { receive(ctx, e.SIP, sip) })
+	readers.Go(func() { receive(ctx, e.Media, media) })
+	c := newCall(e)
+	defer func() {
+		cancel()
+		_ = e.SIP.SetReadDeadline(time.Now())
+		_ = e.Media.SetReadDeadline(time.Now())
+		readers.Wait()
+		err = errors.Join(err, c.close())
+	}()
+	tick := time.NewTicker(2 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case p := <-sip:
+			if p.err != nil {
+				return p.err
+			}
+			if p.from != e.Proxy {
+				continue
+			}
+			r, err := parseRequest(p.data)
+			if err != nil {
+				continue
+			}
+			if ended, err := c.request(ctx, r); ended || err != nil {
+				return err
+			}
+		case p := <-media:
+			if p.err != nil {
+				return p.err
+			}
+		case now := <-tick.C:
+			if err := c.tick(ctx, now); err != nil {
+				return err
+			}
+		}
+	}
+}
+
+func newCall(e *Endpoint) *call {
+	var b [18]byte
+	_, _ = rand.Read(b[:]) // never fails
+	return &call{Endpoint: e, tag: hex.EncodeToString(b[:8]),
+		out: stream{conn: e.Media, seq: binary.BigEndian.Uint16(b[8:]), ts: binary.BigEndian.Uint32(b[10:]), ssrc: binary.BigEndian.Uint32(b[14:])}}
+}
+
+// close ends the session and waits for the worker calls, which may have a
+// kubectl-ate to stop.
+func (c *call) close() error {
+	if c.attempt != nil {
+		c.attempt.Stop()
+		c.attempt.Wait()
+	}
+	if c.session == nil {
+		return nil
+	}
+	return c.session.Hangup()
+}
+
+// request handles a request from the proxy and reports whether it ended the
+// call.
+func (c *call) request(ctx context.Context, r request) (ended bool, err error) {
+	if r.method == "INVITE" {
+		return false, c.ring(r)
+	}
+	if c.answer == nil || r.callID != c.invite.callID || r.fromTag != c.invite.fromTag || r.toTag != c.tag {
+		return false, nil
+	}
+	switch {
+	case r.method == "ACK" && r.seq == c.invite.seq && c.session == nil:
+		if c.session, err = voice.Open(c.Session); err != nil {
+			return false, err
+		}
+		return false, c.begin(ctx)
+	case r.method == "BYE" && r.seq > c.invite.seq:
+		if c.session != nil {
+			err = c.session.Hangup()
+		}
+		return true, errors.Join(err, sendUDP(c.SIP, sipua.Reply(r.Msg, "200 OK", "", "", "").Bytes(), c.Proxy))
+	}
+	return false, nil
+}
+
+// ring answers the first INVITE it can take, and its retransmissions.
+func (c *call) ring(r request) error {
+	if c.answer == nil {
+		to, err := c.offer(r)
+		if err != nil {
+			return nil
+		}
+		local := port(c.Media)
+		sdp := strings.Replace(sipua.SDP(local.Addr().String()), "audio 4000 ", fmt.Sprintf("audio %d ", local.Port()), 1)
+		contact := fmt.Sprintf("<sip:%s@%s>", c.Extension, port(c.SIP))
+		c.invite, c.out.to = r, to
+		c.answer = sipua.Reply(r.Msg, "200 OK", c.tag, contact, sdp).Bytes()
+		c.answered, c.wait = time.Now(), 500*time.Millisecond // T1 of RFC 3261
+		c.resend = c.answered.Add(c.wait)
+	} else if !bytes.Equal(r.Bytes(), c.invite.Bytes()) {
+		return nil
+	}
+	return sendUDP(c.SIP, c.answer, c.Proxy)
+}
+
+// begin asks a worker for the reply of the turn.
+func (c *call) begin(ctx context.Context) (err error) {
+	c.attempt, err = c.session.Begin(ctx, c.Worker, c.Budget)
+	c.waiting = err == nil
+	return err
+}
+
+// tick sends what is due at now.
+func (c *call) tick(ctx context.Context, now time.Time) error {
+	if c.answer == nil {
+		return nil
+	}
+	if c.session == nil {
+		return c.repeatAnswer(now)
+	}
+	if len(c.out.frames) > 0 {
+		if now.Before(c.out.next) {
+			return nil
+		}
+		return c.session.Frame(c.attempt.Grant(), func() error { return c.out.send(ctx, false) })
+	}
+	if !c.waiting {
+		return nil
+	}
+	done, err := c.attempt.Poll(c.session, func(local bool) error {
+		c.out.frames = c.Audio
+		if local {
+			c.out.frames = inject.PCMU(440, 8000, 12)
+		}
+		return c.out.send(ctx, true)
+	})
+	c.waiting = !done
+	return err
+}
+
+// repeatAnswer sends the 200 OK again while there is no ACK, as RFC 3261
+// section 13.3.1.4 has it.
+func (c *call) repeatAnswer(now time.Time) error {
+	if now.Sub(c.answered) >= 32*time.Second {
+		return errors.New("no ACK to the 200 OK")
+	}
+	if now.Before(c.resend) {
+		return nil
+	}
+	c.wait = min(2*c.wait, 4*time.Second)
+	c.resend = now.Add(c.wait)
+	return sendUDP(c.SIP, c.answer, c.Proxy)
 }
