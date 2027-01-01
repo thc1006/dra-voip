@@ -86,6 +86,11 @@ kubectl get relaydrains -o json |
   jq -r '.items[] | select(.spec.target.node == "<node>") | .metadata.name'
 EOF
 )
+access_rules=$(cat <<'EOF'
+kubectl get endpointownership <record> -o json |
+  nftrules -node <node> -access <address> >access.nft
+EOF
+)
 
 # all_in LIST STATE... : the second field of each line that the command LIST
 # prints is one of STATE, and there is a line.
@@ -188,7 +193,8 @@ left() {
 
 # retire follows "Retiring a block" for words[block]: new_plan has the plan
 # with one more block written to words[plan] and prints that block, and
-# load_counters loads OUT_DIR/guide/counters.nft on the node.
+# load_counters and load_access load OUT_DIR/guide/counters.nft and access.nft
+# on the node.
 retire() {
   local b
   step "step 1, the block retired in the record"
@@ -207,5 +213,7 @@ retire() {
   guide 'dra-voip-plan add-block -plan <plan> -record <record> -witness-source <source>'
   guide 'kubectl get endpointownership <record> -o json | nftrules -node <node> >counters.nft'
   load_counters
+  guide "$access_rules"
+  load_access
   expect 180 "new block that is Available" published "$b"
 }

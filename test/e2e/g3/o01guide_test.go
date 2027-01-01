@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -86,30 +87,45 @@ func TestO01Guide(t *testing.T) {
 	}
 }
 
-// A retire run is void without the planner's plan of the new block.
-func TestO01RetirePlan(t *testing.T) {
-	run := func(plan ...string) string {
-		var b strings.Builder
-		for _, c := range append(append([]string{
-			"kubectl delete pod -n voip-ns1 relay-1",
-			"dra-voip-plan retire -record rec-a -block b1",
+// A run is void if it lacks one of the commands in its variant's guideSteps.
+func TestO01Commands(t *testing.T) {
+	const (
+		access   = "kubectl get endpointownership <record> -o json |\n  nftrules -node <node> -access <address> >access.nft"
+		counters = "kubectl get endpointownership <record> -o json | nftrules -node <node> >counters.nft"
+	)
+	for variant, commands := range map[string][]string{
+		"maintenance": slices.Concat([]string{access}, drainSteps, uncordonSteps),
+		"reboot":      slices.Concat([]string{access}, drainSteps, []string{counters, access}, uncordonSteps),
+		"retire": {
+			access,
+			"kubectl delete pod -n <namespace> <pod>",
+			"dra-voip-plan retire -record <record> -block <block> -witness-source <source>",
 			"kubectl get endpointownership <record> -o json | jq .spec",
-			"kubectl get resourceslices --field-selector spec.nodeName=worker-a",
-			"dra-voip-plan retire -record rec-a -block b1",
-		}, plan...),
-			"dra-voip-plan add-block -plan plan.json -record rec-a",
-			"kubectl get endpointownership <record> -o json | nftrules -node worker-a",
-			"kubectl get resourceslices --field-selector spec.nodeName=worker-a",
-		) {
-			b.WriteString(commandLine(c, 0))
+			"kubectl get resourceslices --field-selector spec.nodeName=<node>",
+			"dra-voip-plan retire -record <record> -block <block> -witness-source <source>",
+			"dra-voip-plan plan -inventory <inventory> -o <plan>",
+			"dra-voip-plan add-block -plan <plan> -record <record> -witness-source <source>",
+			counters, access,
+			"kubectl get resourceslices --field-selector spec.nodeName=<node>",
+		},
+	} {
+		run := func(without int) runjson.JudgmentResult {
+			var b strings.Builder
+			for i, c := range commands {
+				if i != without {
+					b.WriteString(commandLine(c, 0))
+				}
+			}
+			return judgeGuide(t, variant, b.String(), "")
 		}
-		return b.String()
-	}
-	if got := judgeGuide(t, "retire", run("dra-voip-plan plan -inventory inventory.json -o plan.json"), ""); got != "holds" {
-		t.Errorf("a retire run with the plan: o01-guide is %s, want holds", got)
-	}
-	if got := judgeGuide(t, "retire", run(), ""); got != "void" {
-		t.Errorf("a retire run without dra-voip-plan plan: o01-guide is %s, want void", got)
+		if got := run(-1); got != "holds" {
+			t.Errorf("%s: o01-guide is %s, want holds", variant, got)
+		}
+		for i, c := range commands {
+			if got := run(i); got != "void" {
+				t.Errorf("%s without command %d, %q: o01-guide is %s, want void", variant, i, c, got)
+			}
+		}
 	}
 }
 
