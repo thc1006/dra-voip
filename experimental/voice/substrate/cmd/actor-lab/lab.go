@@ -33,6 +33,7 @@ import (
 // actors is the substrate.Client, or a fake.
 type actors interface {
 	Create(ctx context.Context, name, template string) (substrate.Actor, error)
+	Get(ctx context.Context, name string) (substrate.Actor, error)
 	Suspend(ctx context.Context, a substrate.Actor) (substrate.Actor, error)
 	Resume(ctx context.Context, a substrate.Actor) (substrate.Actor, error)
 	Replace(ctx context.Context, old substrate.Actor, name, template string) (substrate.Actor, error)
@@ -43,6 +44,7 @@ type lab struct {
 	actors                                    actors
 	prefix, template, runtime, mode, fidelity string
 	out                                       *json.Encoder
+	every                                     time.Duration // between two looks for an eviction or crash
 }
 
 // record writes the row of a step and returns the error of the step or of
@@ -104,6 +106,69 @@ func fetch(ctx context.Context, method, url string, dest any) error {
 	return json.Unmarshal(b, dest)
 }
 
+// evicted sends method to /eviction and fails unless the answer is want.
+func evicted(ctx context.Context, method, base string, want bool) error {
+	var got struct{ Evicted *bool }
+	if err := fetch(ctx, method, base+"/eviction", &got); err != nil {
+		return err
+	}
+	if got.Evicted == nil || *got.Evicted != want {
+		return fmt.Errorf("%s /eviction did not answer %v", method, want)
+	}
+	return nil
+}
+
+func clearEviction(ctx context.Context, base string) error {
+	if err := evicted(ctx, http.MethodGet, base, true); err != nil {
+		return err
+	}
+	return evicted(ctx, http.MethodPost, base, false)
+}
+
+func (l lab) waitEviction(ctx context.Context, base string) error {
+	tick := time.NewTicker(l.every)
+	defer tick.Stop()
+	for {
+		var got struct{ Evicted *bool }
+		if err := fetch(ctx, http.MethodGet, base+"/eviction", &got); err != nil {
+			return err
+		}
+		if got.Evicted == nil {
+			return errors.New("the worker does not report an eviction")
+		}
+		if *got.Evicted {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-tick.C:
+		}
+	}
+}
+
+func (l lab) waitCrash(ctx context.Context, a substrate.Actor) (substrate.Actor, error) {
+	tick := time.NewTicker(l.every)
+	defer tick.Stop()
+	for {
+		got, err := l.actors.Get(ctx, a.Name)
+		if err != nil {
+			return substrate.Actor{}, err
+		}
+		if got.State == substrate.Crashed && got.UID == a.UID && got.Template == a.Template && got.Version > a.Version {
+			return got, nil
+		}
+		if got != a {
+			return got, errors.New("the Actor changed but did not crash")
+		}
+		select {
+		case <-ctx.Done():
+			return got, ctx.Err()
+		case <-tick.C:
+		}
+	}
+}
+
 func (l lab) turn(ctx context.Context, base string, epoch uint64) error {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -129,8 +194,21 @@ func (l lab) ask(ctx context.Context, a substrate.Actor, epoch uint64, suffix st
 		if err := l.record("instance"+suffix, start, a, err); err != nil {
 			return err
 		}
+		if restored && l.mode == "eviction" {
+			start = time.Now()
+			if err := l.record("clear-signal", start, a, clearEviction(ctx, base)); err != nil {
+				return err
+			}
+		}
 		start = time.Now()
-		return l.record("turn"+suffix, start, a, l.turn(ctx, base, epoch))
+		if err := l.record("turn"+suffix, start, a, l.turn(ctx, base, epoch)); err != nil {
+			return err
+		}
+		if suffix != "" || l.mode != "eviction" {
+			return nil
+		}
+		start = time.Now()
+		return l.record("sigterm", start, a, l.waitEviction(ctx, base))
 	})
 	return got, l.record("proxy"+suffix, begin, a, err)
 }
@@ -148,14 +226,18 @@ func (l lab) suspend(ctx context.Context, step string, a substrate.Actor) (subst
 func (l lab) restore(ctx context.Context, active, suspended substrate.Actor) (substrate.Actor, error) {
 	start := time.Now()
 	a, err := l.actors.Resume(ctx, suspended)
-	if err == nil && (a.Activation == active.Activation || a.Generation != suspended.Generation || a.Snapshot != suspended.Snapshot) {
+	switch {
+	case err != nil:
+	case a.Activation == active.Activation || a.Generation != suspended.Generation || a.Snapshot != suspended.Snapshot:
 		err = errors.New("the Actor has its old activation or another snapshot")
+	case l.mode == "eviction" && a.WorkerUID == active.WorkerUID:
+		err = errors.New("the Actor is on the evicted worker again")
 	}
 	return a, l.record("restore", start, a, err)
 }
 
-// run creates an Actor, suspends and resumes it, and then replaces it with a
-// second one.
+// run creates an Actor, suspends and resumes it or waits for its crash, and
+// then replaces it with a second one.
 func (l lab) run(ctx context.Context) error {
 	start := time.Now()
 	a, err := l.actors.Create(ctx, l.prefix+"-a", l.template)
@@ -171,9 +253,18 @@ func (l lab) run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	last, old, seen, err := l.cycle(ctx, first, seen)
-	if err != nil {
-		return err
+	last := first
+	var old substrate.Actor
+	if l.mode == "crash" {
+		start = time.Now()
+		old, err = l.waitCrash(ctx, first)
+		if err := l.record("observe-crash", start, old, err); err != nil {
+			return err
+		}
+	} else {
+		if last, old, seen, err = l.cycle(ctx, first, seen); err != nil {
+			return err
+		}
 	}
 
 	start = time.Now()

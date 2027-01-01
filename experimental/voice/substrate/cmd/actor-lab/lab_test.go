@@ -21,11 +21,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/thc1006/dra-voip/experimental/voice/substrate"
 	"github.com/thc1006/dra-voip/experimental/voice/wire"
@@ -35,11 +37,25 @@ import (
 type fake struct {
 	bad, fidelity string
 	current       substrate.Actor
+	looks         int // for the eviction or the crash, which the first misses
 }
 
 func (f *fake) Create(_ context.Context, name, template string) (substrate.Actor, error) {
 	f.current = substrate.Actor{Name: name, Template: template, UID: "uid-a", Version: 1, State: substrate.Suspended}
 	return f.current, nil
+}
+
+func (f *fake) Get(context.Context, string) (substrate.Actor, error) {
+	a := f.current
+	if f.looks++; f.looks == 1 {
+		return a, nil
+	}
+	a.Version++
+	a.State = substrate.Crashed
+	if f.bad == "crash of another" {
+		a.UID = "other"
+	}
+	return a, nil
 }
 
 func (f *fake) Resume(_ context.Context, a substrate.Actor) (substrate.Actor, error) {
@@ -50,6 +66,8 @@ func (f *fake) Resume(_ context.Context, a substrate.Actor) (substrate.Actor, er
 	switch f.bad {
 	case "old activation":
 		a.Activation = "start-2"
+	case "evicted worker":
+		a.WorkerUID = "pod-2"
 	case "other snapshot":
 		a.Snapshot = "other"
 	}
@@ -112,6 +130,13 @@ func (f *fake) Proxy(_ context.Context, a substrate.Actor, fn func(string) error
 				turn.Epoch++
 			}
 			_ = json.NewEncoder(w).Encode(turn)
+		case "/eviction":
+			if f.bad == "no signal field" {
+				_, _ = io.WriteString(w, "{}")
+				return
+			}
+			f.looks++
+			_ = json.NewEncoder(w).Encode(map[string]bool{"evicted": f.looks > 1 && (r.Method == http.MethodGet || f.bad == "signal stays")})
 		default:
 			http.NotFound(w, r)
 		}
@@ -125,7 +150,7 @@ func (f *fake) Proxy(_ context.Context, a substrate.Actor, fn func(string) error
 func steps(t *testing.T, f *fake, mode string) ([]string, error) {
 	t.Helper()
 	var out bytes.Buffer
-	l := lab{actors: f, prefix: "lab", template: "voice", runtime: "gvisor", mode: mode, fidelity: f.fidelity, out: json.NewEncoder(&out)}
+	l := lab{actors: f, prefix: "lab", template: "voice", runtime: "gvisor", mode: mode, fidelity: f.fidelity, every: time.Millisecond, out: json.NewEncoder(&out)}
 	if f.bad == "lower fidelity" {
 		l.fidelity = substrate.Memory
 	}
@@ -154,11 +179,18 @@ func TestSteps(t *testing.T) {
 			"create resume instance turn proxy suspend restore instance-restored turn-restored proxy-restored park" + replaced},
 		{"volumes", "normal", substrate.Volumes,
 			"create resume instance turn proxy suspend restore instance-restarted turn-restarted proxy-restarted park" + replaced},
+		{"eviction", "eviction", substrate.Memory,
+			"create resume instance turn sigterm proxy suspend restore instance-restored clear-signal turn-restored proxy-restored park" + replaced},
+		{"crash", "crash", substrate.Memory, "create resume instance turn proxy observe-crash" + replaced},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := steps(t, &fake{fidelity: tc.fidelity}, tc.mode)
+			f := &fake{fidelity: tc.fidelity}
+			got, err := steps(t, f, tc.mode)
 			if want := strings.Fields(tc.want); err != nil || !slices.Equal(got, want) {
 				t.Errorf("steps = %q, %v, want %q", got, err, want)
+			}
+			if want := map[string]int{"eviction": 4, "crash": 2}[tc.mode]; f.looks != want {
+				t.Errorf("%d looks for the event, want %d", f.looks, want)
 			}
 		})
 	}
@@ -173,7 +205,11 @@ func TestFaults(t *testing.T) {
 		{"old activation", "normal", "restore"},
 		{"other snapshot", "normal", "restore"},
 		{"old process", "normal", "instance-replacement"},
-		{"repeated activation", "normal", "replace"},
+		{"evicted worker", "eviction", "restore"},
+		{"no signal field", "eviction", "sigterm"},
+		{"signal stays", "eviction", "clear-signal"},
+		{"crash of another", "crash", "observe-crash"},
+		{"repeated activation", "crash", "replace"},
 	} {
 		t.Run(tc.bad, func(t *testing.T) {
 			got, err := steps(t, &fake{bad: tc.bad, fidelity: substrate.Memory}, tc.mode)
