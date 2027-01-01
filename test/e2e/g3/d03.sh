@@ -31,7 +31,9 @@
 # watches of the worker, of its slices and of the relays' Pods from before
 # relay-1 on, watch-whole when those of the slices and the Pods ran
 # throughout and end with the objects as they are then, and
-# node-watch-whole when the worker's did.
+# node-watch-whole when the worker's did. To judge a run by hand, name
+# OUT_DIR for the variant and set D03_POINTS to its points in the order of
+# D03Points in d03.go.
 
 set -o errexit -o nounset -o pipefail
 

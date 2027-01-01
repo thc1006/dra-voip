@@ -34,8 +34,28 @@ import (
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 )
 
-// Crashed is what D03's run saw on the first worker: the fault points of
-// faults.json, the lines of fault-hits.log, the ends of dra-voip-node
+// D03Points has the fault points of each variant of D03 that d03.sh or
+// d03lab.sh runs, by the variant's name.
+var D03Points = map[string][]string{
+	"prepare":                      {"prepare/after-intent", "prepare/after-witness", "prepare/after-base-read", "prepare/after-cas"},
+	"files":                        {"files/after-tmp-fsync", "files/after-rename", "files/after-dir-fsync", "prepare/before-reply"},
+	"authorize":                    {"authorize/after-intent", "authorize/after-cas", "sync/after-cas", "heartbeat/after-cas"},
+	"unprepare":                    {"unprepare/after-revoke", "unprepare/after-cdi-delete", "unprepare/after-config-delete"},
+	"prepare-config-write":         {"prepare/config-write"},
+	"prepare-cdi-write":            {"prepare/cdi-write"},
+	"prepare-readback":             {"prepare/readback"},
+	"prepare-before-commit":        {"prepare/before-commit"},
+	"files-after-claims-dir-fsync": {"files/after-claims-dir-fsync"},
+	"unprepare-revoke-write":       {"unprepare/revoke-write"},
+	"store-commit-error-before":    {"store/commit-error-before"},
+	"store-commit-error-after":     {"store/commit-error-after"},
+	"wid-after-chunk-reseal":       {"wid/after-chunk-reseal"},
+	"reconcile-row5-files":         {"prepare/after-cas", "reconcile/row5-files"},
+	"confirm-before-write":         {"confirm/before-write"},
+}
+
+// Crashed is what D03's run of Variant saw on the first worker: the fault
+// points of faults.json, the lines of fault-hits.log, the ends of dra-voip-node
 // there, and each version of the worker's slices, of the relays' Pods and
 // of the worker that a watch saw (Whole when the first two ran throughout
 // and could be read). Early is fault-hits.log just before relay-1 was
@@ -44,6 +64,7 @@ import (
 // that is not Ready at the end needs Nodes. Lost says which other files are
 // not whole, Uncounted that one of the kills' is not.
 type Crashed struct {
+	Variant   string
 	Points    []string
 	Hits      []string
 	Early     []string
@@ -158,20 +179,20 @@ func (e Ends) beyond(n int) (fails, voids []string) {
 	return nil, nil
 }
 
-// Kills judges d03-kills: every fault point killed dra-voip-node once, and
-// it restarted as often. One more end fails it when the last was no SIGKILL,
-// and voids it otherwise. Such a last end also fails it when the kills could
-// not be counted, since only a SIGKILL is the run's. A point that was not hit
-// does not count when d03-relay-ready fails: a relay-1 that stops may not
-// reach it.
+// Kills judges d03-kills: the fault points are those of the variant, each
+// killed dra-voip-node once, and it restarted as often. One more end fails
+// it when the last was no SIGKILL, and voids it otherwise. Such a last end
+// also fails it when the kills could not be counted, since only a SIGKILL is
+// the run's. A point that was not hit does not count when d03-relay-ready
+// fails: a relay-1 that stops may not reach it.
 func Kills(c Crashed) g1.Observation {
 	if c.Uncounted {
 		fails, _ := c.beyond(0)
 		return g1.NewObservation("d03-kills", fails, c.killGaps())
 	}
 	var voids []string
-	if len(c.Points) == 0 {
-		voids = append(voids, "faults.json names no fault point")
+	if want := D03Points[c.Variant]; len(want) == 0 || !slices.Equal(c.Points, want) {
+		voids = append(voids, fmt.Sprintf("faults.json names the fault points %q, and variant %q has %q", c.Points, c.Variant, want))
 	}
 	stuck := RelayReady(c).Result == "fail"
 	for _, p := range c.Points {
@@ -561,12 +582,12 @@ func watchedIn[T any](dir, name string) ([]T, error) {
 }
 
 // D03 judges the run of test/e2e/g3/d03.sh, d03lab.sh or, whose runs have a
-// file variant, d03keptlab.sh in dir.
+// file variant, d03keptlab.sh in dir, which is named after the variant.
 func D03(dir string) ([]g1.Observation, error) {
 	if _, err := os.Stat(filepath.Join(dir, "variant")); err == nil {
 		return d03Kept(dir)
 	}
-	c := Crashed{Lost: lostFiles(dir)}
+	c := Crashed{Variant: filepath.Base(dir), Lost: lostFiles(dir)}
 	var faults []struct{ Point string }
 	var nodes corev1.PodList
 	hits, hitErr := readHits(filepath.Join(dir, "fault-hits.log"))
