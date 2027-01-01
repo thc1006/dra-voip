@@ -68,8 +68,11 @@ func (w *worker) Ask(ctx context.Context, a voice.Assignment, t wire.Turn) (stri
 	w.seen.Wait = time.Since(start).Nanoseconds()
 	if err != nil {
 		w.seen.Status = "admission-canceled"
-		if errors.Is(err, errFull) {
+		switch {
+		case errors.Is(err, errFull):
 			w.seen.Status = "capacity-full"
+		case ended(ctx) == nil:
+			w.seen.Status = "time-short"
 		}
 		return "", err
 	}

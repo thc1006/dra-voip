@@ -34,12 +34,13 @@ type pool struct {
 
 	queue   int // the most calls that wait
 	maxWait time.Duration
+	reserve time.Duration // that a call must have left when it gets its slot
 	mu      sync.Mutex
 	waiting []*time.Time // since when, oldest first
 }
 
 func newPool(c config) *pool {
-	p := &pool{slots: make(chan struct{}, c.Capacity-c.Pressure)}
+	p := &pool{slots: make(chan struct{}, c.Capacity-c.Pressure), reserve: c.Reserve}
 	if c.Gate == "wait" {
 		p.queue, p.maxWait = c.Queue, c.MaxWait
 	}
@@ -54,9 +55,14 @@ func ended(ctx context.Context) error {
 	return ctx.Err()
 }
 
-// acquire takes a slot. Without one it waits in the queue until ctx ends, or
-// fails if the queue takes no more.
+// acquire takes a slot, or waits in the queue for one. It fails once only the
+// reserve is left of ctx, or if the queue takes no more.
 func (p *pool) acquire(ctx context.Context) error {
+	if end, ok := ctx.Deadline(); ok && p.reserve > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, end.Add(-p.reserve))
+		defer cancel()
+	}
 	if err := ended(ctx); err != nil {
 		return err
 	}
