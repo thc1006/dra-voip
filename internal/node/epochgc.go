@@ -32,11 +32,19 @@ import (
 	"github.com/thc1006/dra-voip/internal/state"
 )
 
+var removeJournalDirs = files.RemoveJournalDirs
+
 // CollectEpochs deletes this node's RelayEpochs of a block's earlier
 // claims, and then their journals, once the block is granted again (design
-// L460), with one list per grant. It leaves them to a later round once a
-// write to state.db was refused, as that may have been an isolation.
+// L460). It also removes the journals that an earlier round set aside.
 func (n *Node) CollectEpochs(ctx context.Context) error {
+	return errors.Join(n.collectDue(ctx), removeJournalDirs(n.Journal))
+}
+
+// collectDue deletes the RelayEpochs and sets the journals aside, with one
+// list per grant. It leaves them to a later round once a write to state.db
+// was refused, as that may have been an isolation.
+func (n *Node) collectDue(ctx context.Context) error {
 	if n.Ledger.refused.Load() {
 		return nil
 	}
@@ -77,7 +85,7 @@ func (n *Node) CollectEpochs(ctx context.Context) error {
 			}
 		}
 		if len(errs) == failed {
-			errs = append(errs, n.removeJournals(ctx, b))
+			errs = append(errs, n.setAsideJournals(ctx, b))
 		}
 		if errors.Join(errs[failed:]...) == nil {
 			n.swept[b.Name] = b.ClaimUID
@@ -86,19 +94,22 @@ func (n *Node) CollectEpochs(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// removeJournals removes the journal directories of block b's earlier
+// setAsideJournals sets aside the journal directories of block b's earlier
 // claims. That of a claim whose relay has not ended, or that state.db never
 // granted, stays. So do all those of a block that is Quarantined, or
 // Retired from Quarantined.
-func (n *Node) removeJournals(ctx context.Context, b state.NamedBlock) error {
+func (n *Node) setAsideJournals(ctx context.Context, b state.NamedBlock) error {
 	dirs, err := os.ReadDir(n.Journal)
 	if err != nil {
 		return err
 	}
-	var ended []string
-	// Not a view: an update fails for a while after a failed commit, which
-	// may be that of an isolation.
-	err = n.Ledger.update(ctx, func(tx *ledgerTx) error {
+	// The renames are in the transaction, so that a quarantine of b is
+	// stored before them or after them. The directories are emptied later,
+	// without the local lock.
+	return n.Ledger.update(ctx, func(tx *ledgerTx) error {
+		if n.Ledger.refused.Load() {
+			return fmt.Errorf("%w: journals of block %s stay after a refused write to state.db", reconcile.ErrRetry, b.Name)
+		}
 		// b may have been quarantined since it was listed.
 		r, _, err := tx.tx.Block(n.Record, b.Name)
 		n.mu.Lock()
@@ -107,6 +118,7 @@ func (n *Node) removeJournals(ctx context.Context, b state.NamedBlock) error {
 		if err != nil || unstored != "" || r.State == "Quarantined" || r.RetiredFrom == "Quarantined" {
 			return err
 		}
+		var errs []error
 		for _, d := range dirs {
 			uid := d.Name()
 			if files.ValidUID(uid) != nil || uid == b.ClaimUID {
@@ -124,21 +136,11 @@ func (n *Node) removeJournals(ctx context.Context, b state.NamedBlock) error {
 				return err
 			}
 			if end {
-				ended = append(ended, uid)
+				errs = append(errs, files.SetAsideJournalDir(n.Journal, uid))
 			}
 		}
-		return nil
+		return errors.Join(errs...)
 	})
-	if err != nil {
-		return err
-	}
-	var errs []error
-	for _, uid := range ended {
-		if err := files.RemoveJournalDir(n.Journal, uid); err != nil {
-			errs = append(errs, fmt.Errorf("journal of claim %s: %w", uid, err))
-		}
-	}
-	return errors.Join(errs...)
 }
 
 // allEnded reports whether each epoch of claim uid has ended.

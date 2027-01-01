@@ -423,6 +423,23 @@ func TestLedgerKindsAndStates(t *testing.T) {
 	}
 }
 
+// A transaction that gives up waiting for the local lock is noted as
+// refused.
+func TestLedgerNotesGivenUpWait(t *testing.T) {
+	l := &Ledger{DB: testDB(t), Record: testRecord, Now: time.Now}
+	_, release, err := locks.Acquire(t.Context(), locks.Local, localLock, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
+	defer cancel()
+	err = l.update(ctx, func(*ledgerTx) error { return nil })
+	if !errors.Is(err, context.DeadlineExceeded) || !l.refused.Load() {
+		t.Errorf("update: %v, noted as refused: %t; want a deadline and true", err, l.refused.Load())
+	}
+}
+
 // A generation mirror that cannot be written freezes the ledger: its
 // commit stands, and later transactions fail without running until the
 // mirror is written again, with the generation state.db holds.

@@ -21,6 +21,7 @@ package node
 import (
 	"context"
 	"errors"
+	"os"
 	"os/exec"
 	"syscall"
 	"testing"
@@ -29,6 +30,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/authority"
 	"github.com/thc1006/dra-voip/internal/fault"
 	"github.com/thc1006/dra-voip/internal/proc"
+	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/state"
 )
 
@@ -60,6 +62,20 @@ func TestKillsRelayOutcomeUnknown(t *testing.T) {
 		if st, ok := relay.ProcessState.Sys().(syscall.WaitStatus); !ok || st.Signal() != syscall.SIGKILL {
 			t.Errorf("row %d: relay ended with %v, want SIGKILL", row, err)
 		}
+	}
+}
+
+// The journals of a block's earlier claims are set aside before the commit
+// of the transaction that finds the block not quarantined, and so before
+// any quarantine that waits for it.
+func TestCollectJournalsBeforeCommit(t *testing.T) {
+	tn, dir := grantedAgain(t)
+	faultsIn(t)(fault.StoreCommitErrorBefore, 1)
+	if err := tn.CollectEpochs(t.Context()); !errors.Is(err, reconcile.ErrRetry) {
+		t.Errorf("CollectEpochs: %v, want ErrRetry", err)
+	}
+	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("%v, want the journal gone before the commit", err)
 	}
 }
 

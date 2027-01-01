@@ -58,7 +58,7 @@ type Ledger struct {
 	// frozen; backoff doubles with each such commit. Under the local lock.
 	frozen  time.Time
 	backoff time.Duration
-	refused atomic.Bool // a transaction was frozen out or not committed since reconcileRound cleared it
+	refused atomic.Bool // a transaction was not run or not committed since reconcileRound cleared it
 }
 
 // maxBackoff bounds the freeze after a commit that did not happen.
@@ -72,6 +72,7 @@ var localLock = locks.NewLock()
 func (l *Ledger) update(ctx context.Context, f func(*ledgerTx) error) error {
 	_, release, err := locks.Acquire(ctx, locks.Local, localLock, 0)
 	if err != nil {
+		l.refused.Store(true)
 		return err
 	}
 	defer release()
