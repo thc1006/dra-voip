@@ -274,6 +274,32 @@ maintain_kamailio() {
   again
 }
 
+# maintain_unregistered follows the same procedure for a node whose one relay
+# was ready to register but was not registered, while no voip-controller runs
+# that could carry out a request to drain. lose_epoch deletes the RelayEpoch,
+# cooled_log finds the line that dra-voip-node logs of the block then, and
+# resume starts voip-controller again.
+maintain_unregistered() {
+  local r
+  cordon_node
+  step "step 2, the relay's Pod"
+  for r in $(guide "$list_relays"); do
+    words[namespace]=${r%/*} words[pod]=${r#*/}
+    guide 'kubectl delete pod -n <namespace> <pod>'
+  done
+  expect 60 "end of each relay on the node" all_in "$list_epochs" Ended Quarantined
+  rest Cooling
+  lose_epoch
+  expect 90 "line in the log of dra-voip-node for the cooled block" cooled_log
+  sleep "${O01_HOLD:-60}"
+  resume
+  mark retire
+  retire
+  step "step 4, the drain"
+  guide 'kubectl drain <node> --ignore-daemonsets'
+  uncordon_node
+}
+
 # watched: the watch has seen relay-w get a node.
 watched() { jq -es 'any(.[]; .event.object | .metadata.name == "relay-w" and .spec.nodeName != null)' "$out/pods-watch.jsonl"; }
 
