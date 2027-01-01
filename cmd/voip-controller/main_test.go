@@ -535,6 +535,13 @@ func (o oneEpoch) List(context.Context, metav1.ListOptions) (*v1alpha1.RelayEpoc
 	return &v1alpha1.RelayEpochList{Items: []v1alpha1.RelayEpoch{*o.re.DeepCopy()}}, nil
 }
 
+// unlistedEpochs fails each List, which ends a Registrar's pass.
+type unlistedEpochs struct{ oneEpoch }
+
+func (unlistedEpochs) List(context.Context, metav1.ListOptions) (*v1alpha1.RelayEpochList, error) {
+	return nil, errors.New("not listed")
+}
+
 // oneOwner lists the record of block ep-1, of set 7, which worker-a owns.
 type oneOwner struct{}
 
@@ -582,9 +589,9 @@ func (d drainRequests) UpdateStatus(_ context.Context, rd *v1alpha1.RelayDrain) 
 	return rd, nil
 }
 
-// lateRequests interrupts the process at the first List, which returns
-// only a while after its context ended.
-type lateRequests struct{ returned atomic.Bool }
+// lateRequests interrupts the process at each List, which returns only a
+// while after its context ended.
+type lateRequests struct{ returned atomic.Int32 }
 
 func (r *lateRequests) List(ctx context.Context, _ metav1.ListOptions) (*v1alpha1.RelayDrainList, error) {
 	if err := syscall.Kill(os.Getpid(), syscall.SIGINT); err != nil {
@@ -594,7 +601,7 @@ func (r *lateRequests) List(ctx context.Context, _ metav1.ListOptions) (*v1alpha
 	for range 1000 {
 		goruntime.Gosched()
 	}
-	r.returned.Store(true)
+	r.returned.Add(1)
 	return nil, ctx.Err()
 }
 
@@ -602,17 +609,18 @@ func (r *lateRequests) UpdateStatus(_ context.Context, rd *v1alpha1.RelayDrain) 
 	return rd, nil
 }
 
-// The process ends only once the Drainer's pass has returned.
+// The process ends only once the Drainer's pass has returned. Only the
+// Drainer lists the requests: a second SIGINT could come after run returns.
 func TestMainWaitsForDrainer(t *testing.T) {
 	requests := &lateRequests{}
 	connect(t, &clients{c: &watchless{t: t}, terms: &ackTerms{ct: v1alpha1.ControlTerm{Spec: v1alpha1.ControlTermSpec{Term: 4}}},
-		owners: oneOwner{}, epochs: oneEpoch{}, sets: &interruptSets{}, requests: requests})
+		owners: oneOwner{}, epochs: unlistedEpochs{}, sets: &interruptSets{}, requests: requests})
 	t.Setenv("POD_NAME", "voip-controller-a")
 	var stderr bytes.Buffer
 	rc := run([]string{"--witness-source=kamailio", "--control-term=kamailio-0", "--managed-namespaces=voip-ns1",
 		"--relay-image=r", "--rtpengine-image=e", "--relay-rules=h", "--relay-protocol=2"}, &stderr)
-	if rc != 0 || !requests.returned.Load() {
-		t.Errorf("exit %d, the Drainer's List returned %v, stderr %q; want 0 after it returned", rc, requests.returned.Load(), stderr.String())
+	if n := requests.returned.Load(); rc != 0 || n != 1 {
+		t.Errorf("exit %d, %d Lists returned, stderr %q; want 0 after the Drainer's one", rc, n, stderr.String())
 	}
 }
 
