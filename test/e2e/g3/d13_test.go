@@ -224,6 +224,7 @@ func rejoined() Rejoined {
 		WorkerC:      "ccc",
 		Nodes:        []Seen[corev1.Node]{nodeReady(corev1.ConditionTrue, -time.Hour), nodeReady(corev1.ConditionUnknown, 50*time.Second)},
 		OldPod:       corev1.Pod{ObjectMeta: metav1.ObjectMeta{UID: "p-old"}},
+		Slices:       []Seen[resourceapi.ResourceSlice]{published(time.Minute, resourceapi.DeviceTaint{Key: "dra.voip/state"})},
 		Fenced:       t0.Add(15 * time.Minute),
 		ConflictWait: 120,
 		LogC: NodeLog{From: t0.Add(-time.Minute), To: t0.Add(25 * time.Minute),
@@ -482,6 +483,8 @@ func TestD13Transfer(t *testing.T) {
 		{name: "published untainted after, no list of BlockQuarantines", transfer: [2]string{refused, accepted}, listErr: fs.ErrNotExist, slices: []Seen[resourceapi.ResourceSlice]{published(21 * time.Minute)}, want: "fail"},
 		{name: "published untainted after", transfer: [2]string{refused, accepted}, quarantines: quarantined, slices: []Seen[resourceapi.ResourceSlice]{published(21 * time.Minute)}, want: "fail"},
 		{name: "published untainted before", transfer: [2]string{refused, accepted}, quarantines: quarantined, slices: []Seen[resourceapi.ResourceSlice]{published(-time.Minute)}, want: "holds"},
+		{name: "no slice seen", transfer: [2]string{refused, accepted}, quarantines: quarantined, slices: []Seen[resourceapi.ResourceSlice]{}, want: "void"},
+		{name: "a block not quarantined, no slice seen", transfer: [2]string{refused, accepted}, quarantines: quarantined[:1], slices: []Seen[resourceapi.ResourceSlice]{}, want: "fail"},
 		{name: "another node's BlockQuarantine", transfer: [2]string{refused, accepted}, quarantines: []v1alpha1.BlockQuarantine{quarantined[0], bq("q2", "worker-c", "b2", "TransferInit")}, want: "fail"},
 		{name: "another reason", transfer: [2]string{refused, accepted}, quarantines: []v1alpha1.BlockQuarantine{quarantined[0], bq("q2", "worker-a", "b2", "LocalStateStale")}, want: "fail"},
 	} {
@@ -491,7 +494,10 @@ func TestD13Transfer(t *testing.T) {
 				delete(r.Steps, "transfer-after")
 			}
 			r.Applied.Spec.Blocks = []v1alpha1.BlockEntry{{Name: "b1"}, {Name: "b2"}}
-			r.Transfer, r.Quarantines, r.ListErr, r.Slices, r.RelayBefore = tt.transfer, tt.quarantines, tt.listErr, tt.slices, !tt.gone
+			r.Transfer, r.Quarantines, r.ListErr, r.RelayBefore = tt.transfer, tt.quarantines, tt.listErr, !tt.gone
+			if tt.slices != nil {
+				r.Slices = tt.slices
+			}
 			if tt.deleted {
 				r.Variant = "node-deleted"
 			}
@@ -541,7 +547,7 @@ func TestD13LabConflictAndPublication(t *testing.T) {
 			s.Object.Spec.Devices[0].Name = "b9"
 			return s
 		}()}, want: [2]runjson.JudgmentResult{"holds", "holds"}},
-		{name: "another machine's conflict", conflicts: []v1alpha1.Conflict{{NodeName: "worker-a", MachineUUID: "aaa", Reason: "ForeignMachine"}}, want: [2]runjson.JudgmentResult{"fail", "holds"}},
+		{name: "another machine's conflict", conflicts: []v1alpha1.Conflict{{NodeName: "worker-a", MachineUUID: "aaa", Reason: "ForeignMachine"}}, want: [2]runjson.JudgmentResult{"fail", "void"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			r := rejoined()
@@ -664,6 +670,26 @@ func TestD13LabJoinAfterT1(t *testing.T) {
 				t.Errorf("reasons %q, want %q and d13-precondition's", obs[i].Reasons, tt.reasons)
 			}
 		})
+	}
+}
+
+// An empty file of the slices' watch voids d13-not-published, on kind and
+// on the lab.
+func TestD13NoSliceSeen(t *testing.T) {
+	r := rejoined()
+	r.Applied.Spec.Blocks = []v1alpha1.BlockEntry{{Name: "b1"}}
+	for name, dir := range map[string]string{"kind": writeD13(t), "lab": labDir(t, r)} {
+		if err := os.Truncate(filepath.Join(dir, "slices-watch.json"), 0); err != nil {
+			t.Fatal(err)
+		}
+		obs, err := D13(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		i := slices.IndexFunc(obs, func(o g1.Observation) bool { return o.Kind == "d13-not-published" })
+		if o := obs[i]; o.Result != "void" || !strings.Contains(fmt.Sprint(o.Reasons), "the watch of the slices saw none") {
+			t.Errorf("%s: d13-not-published = %s %q, want void for the watch", name, o.Result, o.Reasons)
+		}
 	}
 }
 
