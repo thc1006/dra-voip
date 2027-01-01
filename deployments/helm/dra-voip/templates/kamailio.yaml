@@ -88,6 +88,9 @@ spec:
       labels:
         app.kubernetes.io/name: kamailio
         app.kubernetes.io/part-of: dra-voip
+      annotations:
+        # A subPath mount keeps the g2.cfg the Pod started with.
+        dra.voip/g2-cfg: {{ .Files.Get "files/g2.cfg" | sha256sum }}
     spec:
       serviceAccountName: voip-kamailio-executor
       # Only the executor gets the token, through its own volume.

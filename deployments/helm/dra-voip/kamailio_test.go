@@ -18,10 +18,12 @@ package chart
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -46,6 +48,22 @@ func TestKamailioCfg(t *testing.T) {
 	if ns := get(t, objs, "ConfigMap", "kamailio-cfg", &cm); ns != "kamailio" || cm.Data["g2.cfg"]+"\n" != string(kamailio.G2) ||
 		cm.Data["ua.list"] != "1 192.0.2.0 24 0\n" {
 		t.Errorf("ConfigMap kamailio-cfg in %q with ua.list %q and g2.cfg equal %v", ns, cm.Data["ua.list"], cm.Data["g2.cfg"]+"\n" == string(kamailio.G2))
+	}
+}
+
+// Kamailio reads g2.cfg through a subPath mount, which an update of the
+// ConfigMap does not reach, so the Pod template changes with the file. It
+// does not change with the UA list, which the executor has Kamailio load.
+func TestKamailioCfgChecksum(t *testing.T) {
+	var d, other appsv1.Deployment
+	get(t, mustRender(t), "Deployment", "kamailio", &d)
+	want := fmt.Sprintf("%x", sha256.Sum256(kamailio.G2))
+	if got := d.Spec.Template.Annotations["dra.voip/g2-cfg"]; got != want {
+		t.Errorf("annotation dra.voip/g2-cfg %q, want the SHA-256 of g2.cfg, %s", got, want)
+	}
+	get(t, mustRender(t, "--set", "kamailio.uaList=1 198.51.100.7 32 0"), "Deployment", "kamailio", &other)
+	if !reflect.DeepEqual(d, other) {
+		t.Errorf("another kamailio.uaList changes the Deployment:\n%+v\nwant\n%+v", other, d)
 	}
 }
 

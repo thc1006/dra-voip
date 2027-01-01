@@ -1517,8 +1517,8 @@ effect. For a deletion after that report, see [Retiring a block](#retiring-a-blo
 
 Kamailio and its executor share one Pod. Kamailio starts again when its container
 restarts, as after a crash, and in each new Pod: after a delete or an eviction of the Pod,
-an upgrade or a rollback of one of its images, or any other change to its template. A
-restart of the executor's container alone does not restart Kamailio.
+an upgrade or a rollback that changes one of its images, the chart's `g2.cfg` or anything
+else in its template. A restart of the executor's container alone does not restart Kamailio.
 
 Kamailio's container has no liveness probe, so the kubelet restarts it only when
 Kamailio exits. A probe that failed by mistake would cost the blocks above, and one on
@@ -1600,7 +1600,10 @@ media. With `kamailio`, the executor and Kamailio share one Pod of a `Recreate` 
 so a new executor image, a new default of `images.kamailio` or `images.postgres`, or any
 other change to that Pod's template ends the Pod and starts Kamailio again; the
 [known issues](known-issues.md#kamailios-dialogs-live-in-one-pods-emptydir) say what that
-did to the calls on kind. The new Pod's set database is empty: the executor writes the rows
+did to the calls on kind. The template's annotation `dra.voip/g2-cfg` is the SHA-256 of the
+chart's `files/g2.cfg`, so a chart with another `g2.cfg` starts Kamailio again even if no
+image changes. That costs the calls that still ring and the blocks of the relays registered
+before it. The new Pod's set database is empty: the executor writes the rows
 of all sets whose relay Kamailio's node has a route to and reloads Kamailio once, at the
 earliest 10 seconds after its start. New calls get 503 until Kamailio has these sets, which
 takes longer with a relay that does not answer.
