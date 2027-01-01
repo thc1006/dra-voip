@@ -285,6 +285,7 @@ var cases = []g3.Case{
 		{Name: "reboot", Env: []string{"O01_VARIANT=reboot"}},
 		{Name: "retire", Env: []string{"O01_VARIANT=retire"}, Install: []string{"blocks=1"}},
 		{Name: "kamailio", Env: []string{"O01_VARIANT=kamailio"}, Install: []string{"kamailio-on=worker-a"}},
+		{Name: "unregistered", Env: []string{"O01_VARIANT=unregistered"}, Install: []string{"blocks=1"}},
 	}},
 	{ID: "PROXY", LabDriver: "test/e2e/g3/proxylab.sh", G2: true, BlocksOn: "worker-a", Variants: []g3.Variant{
 		{Name: "declared", Install: []string{"declare-proxy"}},

@@ -14,7 +14,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Usage: O01_VARIANT=maintenance|reboot|retire|kamailio KUBECONFIG=FILE LAB_STATE=DIR STAGE=DIR test/e2e/g3/o01lab.sh OUT_DIR 3<LAB_LOCK
+# Usage: O01_VARIANT=maintenance|reboot|retire|kamailio|unregistered KUBECONFIG=FILE LAB_STATE=DIR STAGE=DIR test/e2e/g3/o01lab.sh OUT_DIR 3<LAB_LOCK
 #
 # O01 on the lab: "Maintenance of a node with relays" of docs/operations.md
 # for worker-a, by the guide's own commands, on the G2 path that
@@ -32,6 +32,10 @@
 # both workers, relay-1 after a call through it, and deletes that Pod before
 # kubectl drain. Once Kamailio is open again it asks for relay-1b on worker-a,
 # calls through it and then uncordons worker-b for relay-2b.
+# The variant unregistered, with one block on each worker, scales
+# voip-controller to 0 before relay-1 gets its node, so that relay-1 is ready to
+# register but never registered. Once relay-1's block cools, the driver deletes
+# its RelayEpoch, which no step of the guide does; the block is then retired.
 # OUT_DIR gets what go run ./test/e2e/g3/cmd/judge O01 OUT_DIR reads;
 # commands.jsonl there has each command, its times, status and output.
 
@@ -42,8 +46,8 @@ set -o errexit -o nounset -o pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
 out=$(realpath -e "$1") stage=${STAGE:?} variant=${O01_VARIANT:?}
 case $variant in
-maintenance | reboot | retire | kamailio) ;;
-*) echo "o01lab.sh: O01_VARIANT is $variant, not maintenance, reboot, retire or kamailio" >&2 && exit 2 ;;
+maintenance | reboot | retire | kamailio | unregistered) ;;
+*) echo "o01lab.sh: O01_VARIANT is $variant, not maintenance, reboot, retire, kamailio or unregistered" >&2 && exit 2 ;;
 esac
 # shellcheck source=hack/lab/lib.sh
 . "$root/hack/lab/lib.sh"
@@ -142,12 +146,35 @@ quarantined() {
   k get blockquarantines -o json | jq -e --arg b "${words[block]}" 'any(.items[]; .spec.block == $b and .spec.reason == "ForcedStop")'
 }
 
+no_controller() { k get pods -n dra-voip-system -l app.kubernetes.io/name=voip-controller -o json | jq -e '.items == []'; }
+# registrable prints relay-1's RelayEpoch once the relay is ready to register.
+registrable() {
+  k get relayepochs -o json | jq -e --arg n "$node" 'first(.items[] | select(.spec.node == $n and .status.node.phase == "Registrable"))'
+}
+lose_epoch() {
+  epoch=$(jq -r .metadata.name "$out/relayepoch-ready.json")
+  k get relayepoch "$epoch" -o json >"$out/relayepoch-ended.json"
+  k delete relayepoch "$epoch"
+  mark gone
+}
+cooled_log() { node_log "$node" --all-containers | grep -F "cooled block ${words[block]}: its RelayEpoch does not exist"; }
+resume() {
+  k scale deployment -n dra-voip-system voip-controller --replicas=1
+  k rollout status deployment -n dra-voip-system voip-controller --timeout=120s
+}
+retire_words() {
+  words+=([block]=$(claim voip-ns1 relay-1 | jq -er '.status.allocation.devices.results[0].device')
+    [inventory]=$out/inventory.json [plan]=$out/plan.json)
+  echo "${words[block]}" >"$out/block"
+  watch resourceslices --field-selector "spec.nodeName=$node"
+}
+
 relay_again() {
   step "a relay on the node again"
   if wait_for 180 'k get -n voip-ns2 pod relay-w -o json | jq -e ".spec.nodeName != null"' &&
     k wait -n voip-ns2 --for=condition=Ready pod/relay-w --timeout=120s &&
     uid=$(claim voip-ns2 relay-w | jq -r .metadata.uid) && wait_for 120 'candidate "$uid"'; then
-    [[ $variant == retire ]] || wait_for 30 watched || true
+    [[ ! -e $out/pods-watch.jsonl ]] || wait_for 30 watched || true
     claim voip-ns2 relay-w >"$out/claim-w.json"
     g2_call call-after 20s
   else
@@ -175,14 +202,16 @@ for n in "${nodes[@]}"; do
   guide "$access_rules"
   load_access
 done
-step "relay-1"
-g2_relay voip-ns1 relay-1 "$node"
-claim voip-ns1 relay-1 >"$out/claim-1.json"
-if [[ $variant == retire ]]; then
-  words+=([block]=$(claim voip-ns1 relay-1 | jq -er '.status.allocation.devices.results[0].device')
-    [inventory]=$out/inventory.json [plan]=$out/plan.json [namespace]=voip-ns1 [pod]=relay-1)
-  echo "${words[block]}" >"$out/block"
-  watch resourceslices --field-selector "spec.nodeName=$node"
+relay_1() {
+  step "relay-1"
+  g2_relay voip-ns1 relay-1 "$node"
+  claim voip-ns1 relay-1 >"$out/claim-1.json"
+}
+case $variant in
+retire)
+  relay_1
+  retire_words
+  words+=([namespace]=voip-ns1 [pod]=relay-1)
   step "the forced stop of relay-1"
   dra-voip-plan drain -relay voip-ns1/relay-1
   dra-voip-plan force-stop -relay voip-ns1/relay-1
@@ -193,7 +222,24 @@ if [[ $variant == retire ]]; then
   retire
   ask_waiting
   relay_again
-elif [[ $variant == kamailio ]]; then
+  ;;
+unregistered)
+  step "relay-1 without voip-controller"
+  # voip-controller makes relay-1's Pod and stops before the Pod has a node.
+  k cordon "$node"
+  g2_relay voip-ns1 relay-1 "$node" nowait
+  k scale deployment -n dra-voip-system voip-controller --replicas=0
+  wait_for "${O01_SETUP:-120}" no_controller
+  k uncordon "$node"
+  wait_for "${O01_SETUP:-300}" registrable
+  registrable >"$out/relayepoch-ready.json"
+  retire_words
+  maintain_unregistered
+  ask_waiting
+  relay_again
+  ;;
+kamailio)
+  relay_1
   step "the call through relay-1"
   call_start
   step "relay-2"
@@ -201,14 +247,17 @@ elif [[ $variant == kamailio ]]; then
   maintain_kamailio worker-a worker-b
   at_node worker-a
   for n in relayepochs controlterms blockquarantines; do k get "$n" -o json >"$out/$n.json"; done
-else
+  ;;
+*)
+  relay_1
   step "the call through relay-1"
   g2_call call 120s &
   call=$!
   call_media "$call" 'relay_media voip-ns1 relay-1'
   maintain
   relay_again
-fi
+  ;;
+esac
 unwatch
 k get endpointownership "${words[record]}" -o json >"$out/record-after.json"
 for n in "${nodes[@]}"; do node_log "$n" --all-containers >"$out/node-$n.log"; done
