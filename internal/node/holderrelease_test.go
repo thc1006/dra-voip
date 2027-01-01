@@ -31,6 +31,7 @@ import (
 	"time"
 
 	resourceapi "k8s.io/api/resource/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes"
@@ -229,12 +230,13 @@ func TestAnswerHolderReleaseClears(t *testing.T) {
 func TestAnswerHolderReleaseRefused(t *testing.T) {
 	for _, c := range []struct {
 		name, uid, want string
-		claim           bool
+		claimIn         string   // the claim's namespace, "" without one
 		listed          []string // by the kubelet's checkpoint, none without one
 		dump            sockdiag.Dump
 		state           string
 	}{
-		{name: "claim in the API", uid: testUID, claim: true, want: "the claim is still in the API"},
+		{name: "claim in the API", uid: testUID, claimIn: "voip-demo", listed: []string{}, want: "the claim is still in the API"},
+		{name: "claim in a namespace not managed", uid: testUID, claimIn: "voip-other", listed: []string{}, want: "the claim is still in the API"},
 		{name: "claim in the checkpoint", uid: testUID, listed: []string{testUID}, want: "the kubelet's checkpoint lists the claim"},
 		{name: "no checkpoint", uid: testUID, want: "dra_manager_state: no such file or directory"},
 		{name: "socket", uid: testUID, listed: []string{}, dump: gateDump("10.77.0.11:25001", 77), want: "socket 10.77.0.11:25001 is bound"},
@@ -244,8 +246,10 @@ func TestAnswerHolderReleaseRefused(t *testing.T) {
 		tn := newTestNode(t)
 		tn.prepared(t)
 		kube := fake.NewClientset()
-		if c.claim {
-			kube = fake.NewClientset(testClaim(testUID))
+		if c.claimIn != "" {
+			claim := testClaim(testUID)
+			claim.Namespace = c.claimIn
+			kube = fake.NewClientset(claim)
 		}
 		if c.listed != nil {
 			tn.writeCheckpoint(t, c.listed...)
@@ -266,6 +270,31 @@ func TestAnswerHolderReleaseRefused(t *testing.T) {
 		if b := tn.block(t); b.ClaimUID != testUID {
 			t.Errorf("%s: block %+v, want it held by %s", c.name, b, testUID)
 		}
+	}
+}
+
+// A node that may not list the claims of every namespace refuses, and keeps
+// the holder.
+func TestAnswerHolderReleaseForbidden(t *testing.T) {
+	tn := newTestNode(t)
+	tn.prepared(t)
+	tn.writeCheckpoint(t)
+	kube := fake.NewClientset()
+	kube.PrependReactor("list", "resourceclaims", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		if a.GetNamespace() != metav1.NamespaceAll {
+			return false, nil, nil
+		}
+		return true, nil, apierrors.NewForbidden(resourceapi.Resource("resourceclaims"), "", nil)
+	})
+	name := tn.hrs.ask("worker-a", testUID)
+	if err := tn.AnswerHolderReleases(t.Context(), kube); err != nil {
+		t.Fatal(err)
+	}
+	if got := tn.hrs.status(name); got.Result != "Refused" || !strings.Contains(got.Reason, "may not list the claims") {
+		t.Errorf("status %+v, want Refused", got)
+	}
+	if b := tn.block(t); b.ClaimUID != testUID {
+		t.Errorf("block %+v, want it held by %s", b, testUID)
 	}
 }
 

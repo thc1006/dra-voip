@@ -1680,11 +1680,12 @@ add new ones. `<chart>` is the chart's directory in the new release's source tre
    for one relay Pod, and wait until each has ended. Then add
    `--set 'managedNamespaces={<namespace>,<namespace>}'` to the command below. That replaces
    the whole list, so name every namespace that stays. dra-voip-node, voip-controller and the
-   chart's policies for relay Pods cover the managed namespaces only. `helm upgrade` stops
-   at a Pod in such a namespace that has not ended and names it. To see that before
-   `make apply-crds`, run the `helm upgrade` below with `--dry-run=server` first. If the
-   upgrade itself stops there, put the namespace back in the list, finish the upgrade and
-   take the namespace out in a later one. `helm rollback`, and a
+   chart's policies for relay Pods cover the managed namespaces only, but to check a
+   HolderRelease dra-voip-node also lists the ResourceClaims of every namespace.
+   `helm upgrade` stops at a Pod in a namespace taken out that has not ended and names it. To
+   see that before `make apply-crds`, run the `helm upgrade` below with `--dry-run=server`
+   first. If the upgrade itself stops there, put the namespace back in the list, finish the
+   upgrade and take the namespace out in a later one. `helm rollback`, and a
    tool that renders the chart without a cluster, do not look: check it by hand. *Followed on
    kind with `kamailio`, with `helm upgrade` and for a relay without a call.*
 

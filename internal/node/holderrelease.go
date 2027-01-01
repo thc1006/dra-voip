@@ -26,6 +26,7 @@ import (
 	"slices"
 
 	resourceapi "k8s.io/api/resource/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 
@@ -121,16 +122,17 @@ func (n *Node) releaseHolder(ctx context.Context, kube kubernetes.Interface, s v
 	case refusal != "":
 		return refusal, nil
 	}
-	for _, ns := range n.Namespaces {
-		lctx, cancel := context.WithTimeout(ctx, reconcile.TAPI)
-		l, err := kube.ResourceV1().ResourceClaims(ns).List(lctx, metav1.ListOptions{})
-		cancel()
-		if err != nil {
-			return "", fmt.Errorf("list claims in %s: %w", ns, err)
-		}
-		if slices.ContainsFunc(l.Items, func(c resourceapi.ResourceClaim) bool { return string(c.UID) == s.ClaimUID }) {
-			return "the claim is still in the API", nil
-		}
+	// Of every namespace, managed or not.
+	lctx, cancel := context.WithTimeout(ctx, reconcile.TAPI)
+	l, err := kube.ResourceV1().ResourceClaims(metav1.NamespaceAll).List(lctx, metav1.ListOptions{})
+	cancel()
+	switch {
+	case apierrors.IsForbidden(err):
+		return "dra-voip-node may not list the claims of every namespace", nil
+	case err != nil:
+		return "", fmt.Errorf("list claims: %w", err)
+	case slices.ContainsFunc(l.Items, func(c resourceapi.ResourceClaim) bool { return string(c.UID) == s.ClaimUID }):
+		return "the claim is still in the API", nil
 	}
 	switch listed, err := kubelet.HasClaim(n.KubeletCheckpoint, s.ClaimUID); {
 	case err != nil:
