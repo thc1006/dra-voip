@@ -19,6 +19,7 @@ package reconcile
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 
@@ -28,7 +29,9 @@ import (
 // RetryCAS settles an intent whose CAS has an unknown outcome. It took
 // effect if the record shows its txnID and one of its writeIDs, and it
 // never will once the record moved past its base under another txnID.
-// Otherwise the CAS goes out again, on the same base and witness.
+// Otherwise the CAS goes out again, on the same base and witness. One that
+// took effect on a record that fails CheckOwner is abandoned, unless it is
+// an initialization's (design L431).
 func (r *Reconciler) RetryCAS(ctx context.Context, txn ids.TxnID) (Intent, error) {
 	ctx, unlock, err := r.lock(ctx, "RetryCAS")
 	if err != nil {
@@ -63,6 +66,9 @@ func (r *Reconciler) retry(ctx context.Context, txn ids.TxnID) (Intent, error) {
 		w, err := ids.ParseWriteID(eo.Status.WriteID)
 		if err != nil || !slices.Contains(in.Attempts, w) {
 			return in, fmt.Errorf("%w: txnID %v with writeID %q of no attempt", ErrTable, txn, eo.Status.WriteID)
+		}
+		if err := r.CheckOwner(eo); err != nil && !in.Init {
+			return in, errors.Join(fmt.Errorf("%w: %w", ErrRetry, err), r.abandon(txn))
 		}
 		return r.confirm(in)
 	}

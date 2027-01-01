@@ -335,11 +335,10 @@ func (r *Reconciler) checkBase(tx Tx, kind RelaxKind, eo *v1alpha1.EndpointOwner
 // machine's and boot's, written at the owner's incarnation and at
 // ackedGen, last by this node, and without unacked conflicts.
 func (r *Reconciler) checkWritten(tx Tx, eo *v1alpha1.EndpointOwnership) error {
-	st := eo.Status
-	if len(eo.Spec.Owners) == 0 {
-		return fmt.Errorf("%w: no owner", ErrTable)
+	if err := r.CheckOwner(eo); err != nil {
+		return err
 	}
-	o := eo.Spec.Owners[len(eo.Spec.Owners)-1]
+	st, o := eo.Status, eo.Spec.Owners[len(eo.Spec.Owners)-1]
 	_, acked, err := tx.Gens()
 	if err != nil {
 		return err
@@ -349,16 +348,30 @@ func (r *Reconciler) checkWritten(tx Tx, eo *v1alpha1.EndpointOwnership) error {
 	switch {
 	case err != nil:
 		return err
-	case o.MachineUUID != r.MachineUUID || o.Incarnation != r.Incarnation:
+	case o.Incarnation != r.Incarnation:
 		return fmt.Errorf("%w: owner %s incarnation %d", ErrTable, o.MachineUUID, o.Incarnation)
-	case st.WriterIncarnation != o.Incarnation:
-		return fmt.Errorf("%w: written by incarnation %d, not %d", ErrTable, st.WriterIncarnation, o.Incarnation)
 	case st.BootNonce != r.BootNonce.String():
 		return fmt.Errorf("%w: bootNonce %q is not this boot's", ErrTable, st.BootNonce)
 	case st.Generation < 0 || uint64(st.Generation) != acked:
 		return fmt.Errorf("%w: generation %d, ackedGen %d", ErrTable, st.Generation, acked)
 	case werr != nil || !seen:
 		return fmt.Errorf("%w: writeID %q is not this node's", ErrTable, st.WriteID)
+	}
+	return nil
+}
+
+// CheckOwner returns an ErrTable error unless eo is this machine's, was
+// written at the owner's incarnation and has no unacked conflict.
+func (r *Reconciler) CheckOwner(eo *v1alpha1.EndpointOwnership) error {
+	if len(eo.Spec.Owners) == 0 {
+		return fmt.Errorf("%w: no owner", ErrTable)
+	}
+	st, o := eo.Status, eo.Spec.Owners[len(eo.Spec.Owners)-1]
+	switch {
+	case o.MachineUUID != r.MachineUUID:
+		return fmt.Errorf("%w: owner %s incarnation %d", ErrTable, o.MachineUUID, o.Incarnation)
+	case st.WriterIncarnation != o.Incarnation:
+		return fmt.Errorf("%w: written by incarnation %d, not %d", ErrTable, st.WriterIncarnation, o.Incarnation)
 	case int64(len(st.Conflicts)) > eo.Spec.ConflictAck:
 		return fmt.Errorf("%w: unacked conflicts", ErrTable)
 	}
