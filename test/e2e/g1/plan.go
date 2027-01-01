@@ -31,6 +31,13 @@ import (
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
+// Order returns variants in the order that seed draws.
+func Order(variants []string, seed uint64) []string {
+	variants = slices.Clone(variants)
+	rand.New(rand.NewPCG(seed, 0)).Shuffle(len(variants), func(i, j int) { variants[i], variants[j] = variants[j], variants[i] })
+	return variants
+}
+
 // WritePlan writes the plan of attempt a to dir/plan.json: a's variants
 // in the order that seed draws, or a seed it draws itself when 0. It
 // returns a in that order with the plan's hash, and the seed.
@@ -39,8 +46,7 @@ func WritePlan(dir string, a Attempt, seed uint64) (Attempt, runjson.Seed, error
 	if s.Value == 0 {
 		s.Value = rand.Uint64N(1 << 53)
 	}
-	a.Variants = slices.Clone(a.Variants)
-	rand.New(rand.NewPCG(s.Value, 0)).Shuffle(len(a.Variants), func(i, j int) { a.Variants[i], a.Variants[j] = a.Variants[j], a.Variants[i] })
+	a.Variants = Order(a.Variants, s.Value)
 	b, err := json.MarshalIndent(map[string]any{"caseID": a.CaseID, "series": a.Series, "attempt": a.Attempt, "seed": s, "variants": a.Variants}, "", "  ")
 	if err != nil {
 		return a, s, err
