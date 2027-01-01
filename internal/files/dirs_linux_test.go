@@ -111,7 +111,8 @@ func TestConfigDirCreateFsyncsClaims(t *testing.T) {
 }
 
 // A journal directory set aside goes, once the node took it from the
-// relay's user; that of another claim stays. With none there is no error.
+// relay's user; that of another claim stays, and so does a name without a
+// UID. With none there is no error.
 func TestRemoveJournalDirs(t *testing.T) {
 	const otherUID = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d"
 	journal := t.TempDir()
@@ -125,6 +126,10 @@ func TestRemoveJournalDirs(t *testing.T) {
 		}
 	}
 	if err := SetAsideJournalDir(journal, testUID); err != nil {
+		t.Fatal(err)
+	}
+	const noUID = ".removed-notes"
+	if err := os.Mkdir(filepath.Join(journal, noUID), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	var calls []string
@@ -143,8 +148,8 @@ func TestRemoveJournalDirs(t *testing.T) {
 	if want := []string{"chown .removed-" + testUID + " to the node: true (<nil>)"}; !slices.Equal(calls, want) {
 		t.Errorf("calls %q, want %q", calls, want)
 	}
-	if left, err := os.ReadDir(journal); err != nil || len(left) != 1 || left[0].Name() != otherUID {
-		t.Errorf("left %v, %v; want %s", left, err, otherUID)
+	if left, err := os.ReadDir(journal); err != nil || len(left) != 2 || left[0].Name() != noUID || left[1].Name() != otherUID {
+		t.Errorf("left %v, %v; want %s and %s", left, err, noUID, otherUID)
 	}
 	if err := SetAsideJournalDir(journal, ".."); err == nil {
 		t.Error("SetAsideJournalDir accepted a bad UID")
