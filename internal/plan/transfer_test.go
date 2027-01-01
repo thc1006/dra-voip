@@ -153,6 +153,24 @@ func TestTransferAgainNeedsNewReference(t *testing.T) {
 	}
 }
 
+// Only a transfer to the same node and machine counts as an earlier run.
+func TestTransferSameReference(t *testing.T) {
+	for name, edit := range map[string]func(*Owner){
+		"another machine": func(o *Owner) { o.MachineUUID = uuidA },
+		"another node":    func(o *Owner) { o.NodeName = "worker-a" },
+		"a reenroll":      func(o *Owner) { o.Reason = "reenroll" },
+	} {
+		f := transferCluster(t)
+		last := Owner{MachineUUID: uuidB, NodeName: "worker-b", Incarnation: 2, Reason: "transfer", FencingRef: fencing}
+		edit(&last)
+		f.records[recA].Owners = append(f.records[recA].Owners, last)
+		a, err := Transfer(t.Context(), f, toB(fencing))
+		if got := f.records[recA].Owners; err != nil || !a.Appended || len(got) != 3 || got[2].Incarnation != 3 {
+			t.Errorf("after %s: %+v, %v, owners %+v; want a third owner at incarnation 3", name, a, err, got)
+		}
+	}
+}
+
 func TestTransferRefusesConflictWhileWriting(t *testing.T) {
 	f := transferCluster(t)
 	f.meddle = func(f *fakeClient) {
