@@ -14,7 +14,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Usage: O01_VARIANT=maintenance|reboot|retire KUBECONFIG=FILE LAB_STATE=DIR STAGE=DIR test/e2e/g3/o01lab.sh OUT_DIR 3<LAB_LOCK
+# Usage: O01_VARIANT=maintenance|reboot|retire|kamailio KUBECONFIG=FILE LAB_STATE=DIR STAGE=DIR test/e2e/g3/o01lab.sh OUT_DIR 3<LAB_LOCK
 #
 # O01 on the lab: "Maintenance of a node with relays" of docs/operations.md
 # for worker-a, by the guide's own commands, on the G2 path that
@@ -28,6 +28,10 @@
 # The variant retire, with one block on each worker, follows "Retiring a
 # block" for relay-1's block, which a forced stop quarantined, and calls
 # through relay-w on the block added in its place.
+# The variant kamailio, with Kamailio's Pod on worker-a, ends the relays of
+# both workers, relay-1 after a call through it, and deletes that Pod before
+# kubectl drain. Once Kamailio is open again it asks for relay-1b on worker-a,
+# calls through it and then uncordons worker-b for relay-2b.
 # OUT_DIR gets what go run ./test/e2e/g3/cmd/judge O01 OUT_DIR reads;
 # commands.jsonl there has each command, its times, status and output.
 
@@ -36,10 +40,10 @@
 set -o errexit -o nounset -o pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
-out=$(realpath -e "$1") stage=${STAGE:?} variant=${O01_VARIANT:?} node=worker-a
+out=$(realpath -e "$1") stage=${STAGE:?} variant=${O01_VARIANT:?}
 case $variant in
-maintenance | reboot | retire) ;;
-*) echo "o01lab.sh: O01_VARIANT is $variant, not maintenance, reboot or retire" >&2 && exit 2 ;;
+maintenance | reboot | retire | kamailio) ;;
+*) echo "o01lab.sh: O01_VARIANT is $variant, not maintenance, reboot, retire or kamailio" >&2 && exit 2 ;;
 esac
 # shellcheck source=hack/lab/lib.sh
 . "$root/hack/lab/lib.sh"
@@ -52,6 +56,14 @@ fail() {
 # shellcheck source=test/e2e/g3/o01lib.sh
 . "$root/test/e2e/g3/o01lib.sh"
 
+# at_node NODE makes NODE the node under maintenance, on the VM vm.
+at_node() {
+  node=$1 vm=$a
+  [[ $1 == worker-a ]] || vm=$b
+  words[node]=$1
+  words[record]=$(k get endpointownerships -o json |
+    jq -er --arg n "$1" '.items[] | select(.spec.owners[-1].nodeName == $n) | .metadata.name')
+}
 ask_waiting() { g2_relay voip-ns2 relay-w "$node" nowait; }
 call_end() {
   wait "$call" || true
@@ -75,10 +87,41 @@ if [[ $variant == reboot ]]; then
     load_access
   }
 fi
-load_counters() { on "$a" 'sudo nft -f -' <"$out/guide/counters.nft"; }
+if [[ $variant == kamailio ]]; then
+  # shellcheck source=test/e2e/g3/callslib.sh
+  . "$root/test/e2e/g3/callslib.sh"
+  call_to=(-kamailio 10.77.0.11)
+  hold_call() {
+    sleep "${O01_HOLD:-30}"
+    call_end
+  }
+  # The record's count of Kamailio's guard lines needs the old Pod's log.
+  kamailio_leaves() {
+    read -r old_uid old_restarts _ < <(kamailio_restarts) || fail "no Kamailio Pod before the delete"
+    mkdir -p "$out/kamailio-pods"
+    follow_kamailio "$old_uid" 3>&- & # without the lab lock
+    follower=$!
+    wait_for 30 '[[ -s $out/kamailio-pods/$old_uid.log ]]' || stop_follower
+  }
+  kamailio_left() {
+    local next
+    read -r next _ < <(kamailio_restarts) || fail "no Kamailio Pod after the delete"
+    follow_end "$old_uid" "$old_restarts" "$next"
+  }
+  again() {
+    local relay=relay-1b
+    [[ $node == worker-a ]] || relay='relay-2b'
+    g2_relay voip-ns1 "$relay" "$node" || { echo "$relay did not become a candidate" >>"$out/unmet.txt"; fail "no $relay"; }
+    claim voip-ns1 "$relay" >"$out/claim-${relay#relay-}.json"
+    [[ $node == worker-a ]] || return 0
+    echo '[{"id": "call", "action": "invite"}, {"id": "end", "action": "bye", "delay": "20s"}]' >"$out/after-script.json"
+    sipcase -a-ua ua-c -b-ua ua-d -a "$out/after-script.json" -out "$out/call-after" "${call_to[@]}" -limit 2m >"$out/call-after.log" 2>&1 || true
+  }
+fi
+load_counters() { on "$vm" 'sudo nft -f -' <"$out/guide/counters.nft"; }
 # shellcheck disable=SC2329 # guide calls it
-on_node() { on "$a" "set -e; $1"; }
-load_access() { on "$a" 'sudo nft -f -' <"$out/guide/access.nft"; }
+on_node() { on "$vm" "set -e; $1"; }
+load_access() { on "$vm" 'sudo nft -f -' <"$out/guide/access.nft"; }
 new_plan() {
   # errexit is off inside $( ).
   k get endpointownerships -o json >"$out/records.json" || return
@@ -99,21 +142,39 @@ quarantined() {
   k get blockquarantines -o json | jq -e --arg b "${words[block]}" 'any(.items[]; .spec.block == $b and .spec.reason == "ForcedStop")'
 }
 
+relay_again() {
+  step "a relay on the node again"
+  if wait_for 180 'k get -n voip-ns2 pod relay-w -o json | jq -e ".spec.nodeName != null"' &&
+    k wait -n voip-ns2 --for=condition=Ready pod/relay-w --timeout=120s &&
+    uid=$(claim voip-ns2 relay-w | jq -r .metadata.uid) && wait_for 120 'candidate "$uid"'; then
+    [[ $variant == retire ]] || wait_for 30 watched || true
+    claim voip-ns2 relay-w >"$out/claim-w.json"
+    g2_call call-after 20s
+  else
+    echo "relay-w did not become a candidate" >>"$out/unmet.txt"
+  fi
+}
+
 call='' watcher=''
 # shellcheck disable=SC2329 # the trap calls it
 finish() {
   unwatch
+  [[ $variant != kamailio ]] || calls_stop
+  stop_follower
   # g2_call runs in a subshell; its g0run holds the lab lock on fd 3.
   [[ -z $call ]] || { pkill -TERM -P "$call"; wait "$call"; } 2>/dev/null || true
 }
 trap finish EXIT
 
 echo "$variant" >"$out/variant"
-words=([node]=$node [source]=kamailio [address]=10.77.0.10 [record]=$(k get endpointownerships -o json |
-  jq -er --arg n "$node" '.items[] | select(.spec.owners[-1].nodeName == $n) | .metadata.name'))
+words=([source]=kamailio [address]=10.77.0.10) nodes=(worker-a)
+[[ $variant != kamailio ]] || words[address]=10.77.0.11 nodes=(worker-b worker-a)
 step "the access rules, before the first relay"
-guide "$access_rules"
-load_access
+for n in "${nodes[@]}"; do
+  at_node "$n"
+  guide "$access_rules"
+  load_access
+done
 step "relay-1"
 g2_relay voip-ns1 relay-1 "$node"
 claim voip-ns1 relay-1 >"$out/claim-1.json"
@@ -131,25 +192,24 @@ if [[ $variant == retire ]]; then
   guide 'kubectl delete pod -n <namespace> <pod>'
   retire
   ask_waiting
+  relay_again
+elif [[ $variant == kamailio ]]; then
+  step "the call through relay-1"
+  call_start
+  step "relay-2"
+  g2_relay voip-ns1 relay-2 worker-b
+  maintain_kamailio worker-a worker-b
+  at_node worker-a
+  for n in relayepochs controlterms blockquarantines; do k get "$n" -o json >"$out/$n.json"; done
 else
   step "the call through relay-1"
   g2_call call 120s &
   call=$!
   call_media "$call" 'relay_media voip-ns1 relay-1'
   maintain
-fi
-
-step "a relay on the node again"
-if wait_for 180 'k get -n voip-ns2 pod relay-w -o json | jq -e ".spec.nodeName != null"' &&
-  k wait -n voip-ns2 --for=condition=Ready pod/relay-w --timeout=120s &&
-  uid=$(claim voip-ns2 relay-w | jq -r .metadata.uid) && wait_for 120 'candidate "$uid"'; then
-  [[ $variant == retire ]] || wait_for 30 watched || true
-  claim voip-ns2 relay-w >"$out/claim-w.json"
-  g2_call call-after 20s
-else
-  echo "relay-w did not become a candidate" >>"$out/unmet.txt"
+  relay_again
 fi
 unwatch
 k get endpointownership "${words[record]}" -o json >"$out/record-after.json"
-node_log "$node" --all-containers >"$out/node-$node.log"
+for n in "${nodes[@]}"; do node_log "$n" --all-containers >"$out/node-$n.log"; done
 step "done"

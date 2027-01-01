@@ -46,7 +46,8 @@ guide() {
   return "$rc"
 }
 
-mark() { printf '%s\t%s\n' "$1" "$(date +%s.%N)" >>"$out/marks.tsv"; }
+# mark keeps when the run first got to $1.
+mark() { grep -qs "^$1"$'\t' "$out/marks.tsv" || printf '%s\t%s\n' "$1" "$(date +%s.%N)" >>"$out/marks.tsv"; }
 
 # expect SECONDS WHAT COMMAND... waits up to SECONDS for COMMAND to
 # succeed. If it does not, unmet.txt gets WHAT and the run stops.
@@ -93,6 +94,20 @@ kubectl get endpointownership <record> -o json |
   nftrules -node <node> -access <address> >access.nft
 EOF
 )
+incarnation="kubectl get controlterm kamailio-0 -o jsonpath='{.status.fenceAck.incarnation}{\"\n\"}'"
+list_terms=$(cat <<'EOF'
+kubectl get controlterms -o json |
+  jq -r '.items[] | [.metadata.name, .status.admission, .status.admissionReason] | @tsv'
+EOF
+)
+list_distrusted=$(cat <<'EOF'
+kubectl get relayepochs -o json |
+  jq -r --arg now "<incarnation>" '.items[] |
+    select((.status.kamailio.candidate or .status.kamailio.registered and .status.kamailio.token != $now) and
+      (.status.node.phase | IN("Registrable", "Draining", "DrainComplete"))) |
+    [.spec.node, .spec.block, .spec.setID, .status.node.phase] | @tsv'
+EOF
+)
 # shellcheck disable=SC2034 # o01lab.sh uses it
 host_values=$(cat <<'EOF'
 ip -4 -o addr show
@@ -128,10 +143,16 @@ node_runs() {
   guide 'kubectl get pods -n dra-voip-system -o wide --field-selector spec.nodeName=<node>' |
     awk '$1 ~ /^dra-voip-node-/ && $2 == "1/1" && $3 == "Running" {n++} END {exit n != 1}'
 }
-# waits: relay-w has no node, as the scheduler can place it on none.
+# waits ARG... : the one Pod that kubectl get ARG... finds has no node, as the
+# scheduler can place it on none.
 waits() {
-  kubectl get -n voip-ns2 pod relay-w -o json | jq -e '.spec.nodeName == null and
-    any(.status.conditions[]?; .type == "PodScheduled" and .reason == "Unschedulable")'
+  kubectl get "$@" -o json | jq -e '(.items // [.]) | length == 1 and (.[0] | .spec.nodeName == null and
+    any(.status.conditions[]?; .type == "PodScheduled" and .reason == "Unschedulable"))'
+}
+# opened OLD: Kamailio is open in another incarnation than OLD.
+opened() {
+  local now
+  now=$(guide "$incarnation") && [[ -n $now && $now != "$1" && $(guide "$list_terms") == *$'\tOpen\t'*"$now"* ]]
 }
 
 # watch RESOURCE ARG... keeps the events of RESOURCE in RESOURCE-watch.jsonl
@@ -152,10 +173,13 @@ cordon_node() {
   expect 30 "unschedulable node" cordoned
 }
 
+# drain_relays [COMMAND...] runs COMMAND, if given, between the request and the
+# wait for the relays' end.
 drain_relays() {
   step "step 2, the drain of the relays"
   mark drain
   guide 'dra-voip-plan drain -node <node>'
+  "$@"
   expect 400 "end of each relay on the node" all_in "$list_epochs" Ended Quarantined
 }
 
@@ -190,7 +214,7 @@ maintain() {
   cordon_node
   watch pods -n voip-ns2
   ask_waiting
-  expect 60 "relay-w that waits for the node" waits
+  expect 60 "relay-w that waits for the node" waits -n voip-ns2 pod relay-w
   drain_relays
   call_end
   rest Cooling Available Retired
@@ -198,6 +222,56 @@ maintain() {
   guide 'kubectl drain <node> --ignore-daemonsets'
   if declare -F maintenance >/dev/null; then maintenance; fi
   uncordon_node
+}
+
+# replaced: the watch has seen Kamailio's new Pod get a node.
+replaced() {
+  jq -es --slurpfile old "$out/kamailio-before.json" 'any(.[]; .event.object | .spec.nodeName != null and
+    .metadata.uid != $old[0].items[0].metadata.uid)' "$out/pods-watch.jsonl"
+}
+
+# maintain_kamailio NODE OTHER follows the same procedure for NODE, which runs
+# Kamailio's Pod, and for the relays of OTHER step 1 of "Replacing blocks after
+# a restart of Kamailio". at_node has the guide's commands name another node,
+# hold_call ends the call through NODE's relay, and again asks for a relay on
+# words[node] under a new name. kamailio_leaves runs before Kamailio's Pod is
+# deleted, kamailio_left once the new one is open.
+maintain_kamailio() {
+  local old kamailio=(-n kamailio pods -l app.kubernetes.io/name=kamailio)
+  at_node "$1"
+  cordon_node
+  drain_relays hold_call
+  rest Available Retired
+  at_node "$2"
+  cordon_node
+  drain_relays
+  rest Available Retired
+
+  at_node "$1"
+  step "step 4, Kamailio's Pod and the drain"
+  old=$(guide "$incarnation")
+  kubectl get "${kamailio[@]}" -o json >"$out/kamailio-before.json"
+  words[namespace]=kamailio
+  words[pod]=$(jq -er '.items[0].metadata.name' "$out/kamailio-before.json")
+  watch pods -n kamailio
+  kamailio_leaves
+  guide 'kubectl delete pod -n <namespace> <pod>'
+  guide 'kubectl drain <node> --ignore-daemonsets'
+  expect 60 "Pod of Kamailio that waits for the node" waits "${kamailio[@]}"
+  uncordon_node
+
+  step "step 6, once Kamailio is open again"
+  expect 300 "Kamailio open in a new incarnation" opened "$old"
+  # Not expect: a watch that misses it says nothing of the guide.
+  wait_for 30 replaced || true
+  unwatch
+  kamailio_left
+  words[incarnation]=$(guide "$incarnation")
+  guide "$list_distrusted"
+  again
+  at_node "$2"
+  uncordon_node
+  again
 }
 
 # watched: the watch has seen relay-w get a node.
