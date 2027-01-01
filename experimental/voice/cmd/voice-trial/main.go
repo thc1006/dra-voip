@@ -56,7 +56,7 @@ func parseFlags(args []string) (config, error) {
 	var c config
 	f := flag.NewFlagSet("voice-trial", flag.ContinueOnError)
 	f.StringVar(&c.Out, "out", "", "new directory for the results")
-	f.StringVar(&c.Worker, "worker", "", "worker as http://127.0.0.1:PORT, or empty for one in this process")
+	f.StringVar(&c.Worker, "worker", "", "worker as http://ADDRESS:PORT, loopback or private, or empty for one in this process")
 	f.IntVar(&c.Rounds, "rounds", 50, "bursts, one after another")
 	f.IntVar(&c.Burst, "burst", 32, "sessions of a burst")
 	f.DurationVar(&c.Interval, "interval", 0, "time from one session of a burst to the next, 0 to release all at once")
@@ -103,8 +103,10 @@ func (c config) check() error {
 		return nil
 	}
 	host, ok := strings.CutPrefix(c.Worker, "http://")
-	if a, err := netip.ParseAddrPort(host); !ok || err != nil || a.Port() == 0 || !a.Addr().IsLoopback() {
-		return fmt.Errorf("-worker %q is not http:// with a loopback address and port", c.Worker)
+	a, err := netip.ParseAddrPort(host)
+	local := a.Addr().IsLoopback() || a.Addr().IsPrivate()
+	if !ok || err != nil || a.Port() == 0 || !local {
+		return fmt.Errorf("-worker %q is not http:// with a loopback or private address and port", c.Worker)
 	}
 	return nil
 }
@@ -164,7 +166,7 @@ func run(ctx context.Context, args []string) error {
 	p := plan{config: c, Mode: "in-process", Started: time.Now().UTC(), Platform: runtime.GOOS + "/" + runtime.GOARCH,
 		Go: runtime.Version(), Parallelism: runtime.GOMAXPROCS(0), Delays: schedule(c)}
 	if c.Worker != "" {
-		p.Mode = "loopback-http"
+		p.Mode = "http"
 	}
 	if err := write(c.Out, "plan.json", p); err != nil {
 		return err
