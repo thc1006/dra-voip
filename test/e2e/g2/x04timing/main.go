@@ -16,12 +16,15 @@ limitations under the License.
 
 // Command x04timing measures how long the steps of X04's handover take, in
 // 20 runs of the variant main on the lab. Each run is a check by g3run with
-// the netem of the formal runs. x04timing prints the runs' commands and
-// runs none of them. With -report it prints, as JSON, what the evidence
-// directory DIR of a study says of each run, and the statistics of the
-// intervals if every run has its times; else it exits 1.
+// the netem of the formal runs. x04timing prints the runs' commands. With
+// -execute it runs them, in the clone that holds the stage's commit, and
+// reports after the last. A run that does not count ends the study without
+// a report. So does an interrupt, after the run in hand, which a second
+// interrupt stops. With -report it prints, as JSON, what the evidence directory
+// DIR of a study says of each run, and the statistics of the intervals if
+// every run has its times; else it exits 1.
 //
-// Usage: x04timing -evidence=DIR -stage=STAGE [-lab-state=DIR -runner=G3RUN -series=S -seed=SEED]
+// Usage: x04timing -evidence=DIR -stage=STAGE [-lab-state=DIR -runner=G3RUN -series=S -seed=SEED -execute]
 //
 //	x04timing -report=DIR
 package main
@@ -32,8 +35,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 )
 
 // runs is how many runs the timing data take.
@@ -69,6 +74,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&c.runner, "runner", filepath.Join(home, "g3run"), "g3run, built from test/e2e/g3/cmd/run")
 	fs.IntVar(&c.series, "series", 1, "the series of run 1")
 	fs.Uint64Var(&c.seed, "seed", 1, "the seed of run 1")
+	execute := fs.Bool("execute", false, "run the 20 runs on the lab of this host, each of which reverts it")
 	report := fs.String("report", "", "the evidence directory to report on")
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -81,7 +87,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 	if *report != "" || c.evidence == "" || c.stage == "" || c.series < 1 || c.seed < 1 || fs.NArg() > 0 {
-		_, _ = fmt.Fprintln(stderr, "usage: x04timing -evidence=DIR -stage=STAGE [-lab-state=DIR -runner=G3RUN -series=S -seed=SEED]"+
+		_, _ = fmt.Fprintln(stderr, "usage: x04timing -evidence=DIR -stage=STAGE [-lab-state=DIR -runner=G3RUN -series=S -seed=SEED -execute]"+
 			" | x04timing -report=DIR")
 		return 2
 	}
@@ -92,6 +98,21 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 		*p = abs
+	}
+	if *execute {
+		sigs := make(chan os.Signal, 2)
+		signal.Notify(sigs, os.Interrupt, syscall.SIGTERM)
+		defer signal.Stop(sigs)
+		first, second := interrupts(sigs, stderr)
+		err := c.execute(first, second, stderr)
+		if err == nil {
+			err = writeReport(stdout, c.evidence)
+		}
+		if err != nil {
+			_, _ = fmt.Fprintln(stderr, "x04timing:", err)
+			return 1
+		}
+		return 0
 	}
 	for n := 1; n <= runs; n++ {
 		if _, err := fmt.Fprintln(stdout, "X04_NETEM=1", c.runner, strings.Join(c.args(n), " ")); err != nil {

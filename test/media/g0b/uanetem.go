@@ -51,7 +51,7 @@ var NetemFiles = []runjson.File{
 // caller runs stop after the calls; on an error StartUANetem has already
 // tried to take its netem off.
 func StartUANetem(ctx context.Context, d Deps, dir, runID string, uas []string) (stop func(context.Context) error, err error) {
-	why, err := checkLoaded(netemModules...)
+	why, err := checkLoaded(NetemModules...)
 	if err == nil && why != "" {
 		err = errors.New(string(why))
 	}
