@@ -91,3 +91,29 @@ runtime, fidelity, template and pool. Pass the files of failed runs too: the
 script names every file it left out, with the reason, and then exits with 1.
 `post_resume_turn_minus_first_turn` is the first turn after the resume less the
 first turn of the same Actor.
+
+## Cost of idle workers
+
+```sh
+python3 -B experimental/voice/bench/idle.py gaps.csv --standby 0 --threshold-ms 0 500 5000
+```
+
+For gaps between requests that you measured, this computes what it would have
+saved to suspend the worker after each idle time. It is arithmetic on your
+numbers and no measurement. The columns of the file are
+`gap_id,gap_ms,suspend_ms,resume_ms,budget_ms,warm_rate,asleep_rate,snapshot_fee,restore_fee`,
+all but the first whole numbers. Times are in milliseconds, rates in
+nanocurrency per second, and fees and `--standby` in nanocurrency.
+
+* `asleep_rate` includes the storage, and the fees include the work of the
+  suspension and the resume.
+* A request during a suspension waits for its end. A delay of `budget_ms` or
+  more counts as a miss.
+* `net_saved_milli_nano` is in thousandths of nanocurrency, and is negative if
+  suspending costs more.
+
+The Python tests are not part of CI:
+
+```sh
+(cd experimental/voice/bench && python3 -B test_actor_traces.py && python3 -B test_idle.py)
+```
