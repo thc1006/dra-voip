@@ -38,7 +38,7 @@ import (
 func (n *Node) transfer(ctx context.Context, eo *v1alpha1.EndpointOwnership) error {
 	blocks, err := n.toIsolate(eo)
 	if err != nil {
-		return errors.Join(err, n.killHolders(ctx, blocks))
+		return errors.Join(err, n.killHolders(ctx, eo, blocks))
 	}
 	inc := eo.Spec.Owners[len(eo.Spec.Owners)-1].Incarnation
 	err = n.Ledger.update(ctx, func(tx *ledgerTx) error {
@@ -70,7 +70,7 @@ func (n *Node) transfer(ctx context.Context, eo *v1alpha1.EndpointOwnership) err
 		return nil
 	})
 	if err != nil {
-		return errors.Join(err, n.killHolders(ctx, blocks))
+		return errors.Join(err, n.killHolders(ctx, eo, blocks))
 	}
 	err = n.isolate(ctx, eo, blocks, 7)
 	// A holder that could not be read is only warned about (design L438):

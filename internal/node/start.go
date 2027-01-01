@@ -394,7 +394,7 @@ func (n *Node) reconcileStart(ctx context.Context, eo *v1alpha1.EndpointOwnershi
 			err = errors.Join(n.isolate(ctx, eo, all, 3), n.SyncBlockQuarantines(ctx))
 		} else {
 			// Nothing of it is stored here.
-			err = n.killHolders(ctx, all)
+			err = n.killHolders(ctx, eo, all)
 		}
 		err = errors.Join(err, n.addRefusal(ctx, eo, err == nil && bad == nil))
 		if bad != nil {
