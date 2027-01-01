@@ -74,9 +74,9 @@ func Watch(ctx context.Context, fd int, each func(Poll)) (Interval, error) {
 			return iv, nil
 		}
 		iv.Before = t0
+		each(Poll{Before: t0, After: t1})
 		if ctx.Err() != nil {
 			return iv, nil
 		}
-		each(Poll{Before: t0, After: t1})
 	}
 }

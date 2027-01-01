@@ -140,6 +140,22 @@ func TestWatchUntilDone(t *testing.T) {
 	}
 }
 
+// TestWatchPassesLastPoll checks that each also gets the poll after which
+// Watch finds ctx done, here its first.
+func TestWatchPassesLastPoll(t *testing.T) {
+	_, fd := child(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	var polls []Poll
+	iv, err := Watch(ctx, fd, func(p Poll) { polls = append(polls, p) })
+	if err != nil || iv.Exited {
+		t.Fatalf("Watch = %+v, %v; want a running process", iv, err)
+	}
+	if len(polls) != 1 || polls[0].Exited || !polls[0].Before.Equal(iv.Before) {
+		t.Errorf("polls %v, want one that found it running at %v", polls, iv.Before)
+	}
+}
+
 func TestWatchExitedAlready(t *testing.T) {
 	c, fd := child(t)
 	if err := c.Process.Kill(); err != nil {
