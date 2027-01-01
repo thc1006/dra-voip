@@ -46,6 +46,8 @@ out=$(realpath -e "$1") stage=${STAGE:?}
 . "$root/hack/keep.sh"
 # shellcheck source=hack/state-schemas.sh
 . "$root/hack/state-schemas.sh"
+# shellcheck source=test/e2e/g3/watchlib.sh
+. "$root/test/e2e/g3/watchlib.sh"
 
 fail() {
   log "$*"
