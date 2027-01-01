@@ -27,6 +27,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/state"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
 // transfer is row 7 (design L426), the first start after a transfer to
@@ -58,6 +59,15 @@ func (n *Node) transfer(ctx context.Context, eo *v1alpha1.EndpointOwnership) err
 		next := max(g.NextSeq, 1)
 		if err := tx.tx.CreateRecord(n.Record, state.Gen{Incarnation: uint64(inc), FirstSeq: next, NextSeq: next}); err != nil {
 			return err
+		}
+		// The new record also has the blocks that eo does not list, for this
+		// and any later isolation.
+		for _, b := range blocks {
+			if !listed(eo, endpoint.DeviceName(b)) {
+				if err := tx.tx.AddBlock(n.Record, n.available(b)); err != nil {
+					return err
+				}
+			}
 		}
 		for _, o := range eo.Spec.Owners {
 			for _, uid := range o.RetiredClaimUIDs {
