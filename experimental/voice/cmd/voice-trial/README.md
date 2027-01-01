@@ -33,7 +33,8 @@ is not the effect of the gate. Compare `reject` with `wait`.
 * `-capacity` less `-pressure` calls can run at once. `-pressure` only takes
   slots away. It puts no load on the machine.
 * A call that finds no free slot fails (`-gate reject`) or waits for one until
-  the deadline (`-gate wait`).
+  the deadline (`-gate wait`). With `-queue N` at most N calls wait, and any
+  more fail.
 * A call holds its slot for a delay between `-delay-min` and `-delay-max`
   before it asks the worker. The seed fixes the delays, which are in
   `plan.json`. Which session gets a slot first is up to the scheduler.

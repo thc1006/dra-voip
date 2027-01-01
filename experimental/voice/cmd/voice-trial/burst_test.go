@@ -52,17 +52,18 @@ func TestSchedule(t *testing.T) {
 func TestBurst(t *testing.T) {
 	for _, tc := range []struct {
 		name, gate              string
-		pressure                int
+		pressure, queue         int
 		delay, budget           time.Duration
 		outcome, reason, status string
 	}{
-		{"free slots", "wait", 0, 0, time.Minute, "success", "", "ok"},
-		{"reject without a slot", "reject", 4, 0, time.Minute, "fallback", "worker-unavailable", "capacity-full"},
-		{"wait without a slot", "wait", 4, 0, 15 * time.Millisecond, "fallback", "deadline", "admission-canceled"},
-		{"slow worker", "wait", 0, time.Minute, 15 * time.Millisecond, "fallback", "deadline", ""},
+		{"free slots", "wait", 0, 16, 0, time.Minute, "success", "", "ok"},
+		{"reject without a slot", "reject", 4, 16, 0, time.Minute, "fallback", "worker-unavailable", "capacity-full"},
+		{"wait without a slot", "wait", 4, 16, 0, 15 * time.Millisecond, "fallback", "deadline", "admission-canceled"},
+		{"no room to wait", "wait", 4, 0, 0, time.Minute, "fallback", "worker-unavailable", "capacity-full"},
+		{"slow worker", "wait", 0, 16, time.Minute, 15 * time.Millisecond, "fallback", "deadline", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			c := config{Rounds: 1, Burst: 16, Gate: tc.gate, Capacity: 4, Pressure: tc.pressure, Min: tc.delay, Max: tc.delay,
+			c := config{Rounds: 1, Burst: 16, Gate: tc.gate, Queue: tc.queue, Capacity: 4, Pressure: tc.pressure, Min: tc.delay, Max: tc.delay,
 				Poll: time.Millisecond, Budget: tc.budget}
 			rows, peak, err := burst(t.Context(), c, 1, schedule(c))
 			if err != nil || peak > c.Capacity-c.Pressure {

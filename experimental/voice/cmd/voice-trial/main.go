@@ -42,6 +42,7 @@ type config struct {
 	Capacity int           `json:"capacity"`
 	Pressure int           `json:"pressure"`
 	Gate     string        `json:"gate"`
+	Queue    int           `json:"queue"`
 	Budget   time.Duration `json:"budget_ns"`
 	Poll     time.Duration `json:"poll_ns"`
 	Min      time.Duration `json:"delay_min_ns"`
@@ -59,6 +60,7 @@ func parseFlags(args []string) (config, error) {
 	f.IntVar(&c.Capacity, "capacity", 16, "worker calls that may run at once")
 	f.IntVar(&c.Pressure, "pressure", 4, "of these, the ones always taken")
 	f.StringVar(&c.Gate, "gate", "reject", "what a call does without a free slot: reject or wait")
+	f.IntVar(&c.Queue, "queue", 1024, "with -gate wait, the calls that may wait; any more are rejected")
 	f.DurationVar(&c.Budget, "budget", 30*time.Millisecond, "time for a worker's reply")
 	f.DurationVar(&c.Poll, "poll", time.Millisecond, "time between two polls of a session")
 	f.DurationVar(&c.Min, "delay-min", 5*time.Millisecond, "shortest time a call holds its slot")
@@ -83,6 +85,8 @@ func (c config) check() error {
 		return errors.New("need a -capacity of 1 to 1024 and a -pressure of 0 up to it")
 	case c.Gate != "reject" && c.Gate != "wait":
 		return fmt.Errorf("unknown -gate %q", c.Gate)
+	case c.Queue < 0 || c.Queue > 1024:
+		return errors.New("need a -queue of 0 to 1024")
 	case c.Budget <= 0 || c.Budget > time.Minute || c.Poll <= 0 || c.Poll > time.Second:
 		return errors.New("need a -budget up to 1m and a -poll up to 1s")
 	case c.Min < 0 || c.Max < c.Min || c.Max > time.Minute:

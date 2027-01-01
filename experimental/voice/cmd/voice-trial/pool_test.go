@@ -20,18 +20,19 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
 func TestPool(t *testing.T) {
-	p := newPool(config{Capacity: 3, Pressure: 2, Gate: "reject"})
+	p := newPool(config{Capacity: 3, Pressure: 2, Gate: "reject", Queue: 1})
 	if err := p.acquire(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	if err := p.acquire(t.Context()); !errors.Is(err, errFull) {
 		t.Errorf("acquire() of a full pool = %v, want %v", err, errFull)
 	}
-	p.wait = true
+	p.queue = make(chan struct{}, 1)
 	ctx, cancel := context.WithTimeout(t.Context(), time.Millisecond)
 	defer cancel()
 	if err := p.acquire(ctx); !errors.Is(err, context.DeadlineExceeded) {
@@ -41,6 +42,36 @@ func TestPool(t *testing.T) {
 	if err := p.acquire(t.Context()); err != nil || p.peak.Load() != 1 {
 		t.Errorf("acquire() after release = %v with peak %d, want peak 1", err, p.peak.Load())
 	}
+}
+
+func TestPoolQueue(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := newPool(config{Capacity: 1, Gate: "wait", Queue: 2})
+		if err := p.acquire(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		got := make(chan error, 3)
+		for range 2 {
+			go func() { got <- p.acquire(t.Context()) }()
+		}
+		synctest.Wait()
+		if err := p.acquire(t.Context()); !errors.Is(err, errFull) {
+			t.Errorf("acquire() behind a full queue = %v, want %v", err, errFull)
+		}
+		p.release()
+		synctest.Wait()
+		go func() { got <- p.acquire(t.Context()) }() // takes the place that got free
+		synctest.Wait()
+		for range 2 {
+			p.release()
+			synctest.Wait()
+		}
+		for range 3 {
+			if err := <-got; err != nil {
+				t.Errorf("acquire() of a waiting call = %v", err)
+			}
+		}
+	})
 }
 
 // lateTimer is a context whose deadline passes after the first look at it,
@@ -59,7 +90,7 @@ func (c *lateTimer) Deadline() (time.Time, bool) {
 }
 
 func TestPoolLateTimer(t *testing.T) {
-	p := newPool(config{Capacity: 1, Gate: "wait"})
+	p := newPool(config{Capacity: 1, Gate: "wait", Queue: 1})
 	if err := p.acquire(&lateTimer{Context: t.Context()}); !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("acquire() = %v, want %v", err, context.DeadlineExceeded)
 	}

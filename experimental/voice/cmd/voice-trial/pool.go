@@ -28,12 +28,16 @@ var errFull = errors.New("no free slot")
 // pool limits the worker calls that run at once.
 type pool struct {
 	slots      chan struct{}
-	wait       bool
+	queue      chan struct{} // the calls that wait for a slot
 	used, peak atomic.Int32
 }
 
 func newPool(c config) *pool {
-	return &pool{slots: make(chan struct{}, c.Capacity-c.Pressure), wait: c.Gate == "wait"}
+	p := &pool{slots: make(chan struct{}, c.Capacity-c.Pressure)}
+	if c.Gate == "wait" {
+		p.queue = make(chan struct{}, c.Queue)
+	}
+	return p
 }
 
 // ended is ctx.Err, or the passed deadline that its timer has not seen yet.
@@ -44,22 +48,17 @@ func ended(ctx context.Context) error {
 	return ctx.Err()
 }
 
-// acquire takes a slot. Without one it fails, or waits until ctx ends.
+// acquire takes a slot. Without one it waits in the queue until ctx ends, or
+// fails if the queue is full too.
 func (p *pool) acquire(ctx context.Context) error {
 	if err := ended(ctx); err != nil {
 		return err
 	}
-	if p.wait {
-		select {
-		case p.slots <- struct{}{}:
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	} else {
-		select {
-		case p.slots <- struct{}{}:
-		default:
-			return errFull
+	select {
+	case p.slots <- struct{}{}:
+	default:
+		if err := p.wait(ctx); err != nil {
+			return err
 		}
 	}
 	// select may take the slot although ctx ended too.
@@ -72,6 +71,21 @@ func (p *pool) acquire(ctx context.Context) error {
 		old = p.peak.Load()
 	}
 	return nil
+}
+
+func (p *pool) wait(ctx context.Context) error {
+	select {
+	case p.queue <- struct{}{}:
+	default:
+		return errFull
+	}
+	defer func() { <-p.queue }()
+	select {
+	case p.slots <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func (p *pool) release() {
