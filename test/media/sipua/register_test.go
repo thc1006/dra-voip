@@ -61,7 +61,7 @@ func TestLogin(t *testing.T) {
 	p.next(t, "ACK ", "1 ACK")
 	again := p.next(t, "INVITE ", "2 INVITE")
 	auth := again.Get("proxy-authorization")
-	if !strings.Contains(auth, `nonce="n1", uri="sip:1002@voip.test"`) || again.Get("call-id") != inv.Get("call-id") || branch(again) == branch(inv) {
+	if !strings.Contains(auth, `nonce="n1", uri="sip:1002@voip.test"`) || again.Get("call-id") != inv.Get("call-id") || Branch(again) == Branch(inv) {
 		t.Errorf("INVITE again %+v, want the answer to the challenge in the same call", again)
 	}
 	p.answer(t, again, "200 OK")

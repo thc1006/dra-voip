@@ -61,7 +61,7 @@ func TestFakeProxyRoutes(t *testing.T) {
 	send(a, "INVITE sip:ua-b@10.77.0.22 SIP/2.0\r\n"+aVia+"i\r\nRoute: <sip:PROXY;lr>\r\nFrom: <sip:ua-a@x>;tag=1\r\nTo: <sip:ua-b@x>\r\nCall-ID: c1\r\nCSeq: 1 INVITE\r\n\r\n")
 	inv := recv(b)
 	self := "<sip:" + p.addr().String() + ";lr>"
-	if len(inv.All("via")) != 2 || branch(inv) != "z9hG4bKfpi" || inv.Get("record-route") != self || inv.Get("route") != "" {
+	if len(inv.All("via")) != 2 || Branch(inv) != "z9hG4bKfpi" || inv.Get("record-route") != self || inv.Get("route") != "" {
 		t.Errorf("INVITE at ua-b: %+v; want the proxy's Via and Record-Route and no Route", inv.Hdrs)
 	}
 	if err := b.Send(Reply(inv, "200 OK", "2", "<sip:ua-b@x>", ""), p.addr()); err != nil {

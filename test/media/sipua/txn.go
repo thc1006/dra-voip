@@ -71,7 +71,7 @@ func (c *clientTxn) tick(now time.Time) (resend, timedOut bool) {
 // and CSeq method (RFC 3261 section 17.1.3). For each non-2xx final
 // response to an INVITE, ack is the ACK to send.
 func (c *clientTxn) take(resp Msg) (ok bool, ack Msg) {
-	if branch(resp) != branch(c.req) || cseqMethod(resp) != cseqMethod(c.req) {
+	if Branch(resp) != Branch(c.req) || cseqMethod(resp) != cseqMethod(c.req) {
 		return false, Msg{}
 	}
 	switch {
@@ -126,8 +126,8 @@ func sameTxn(req Msg, method, to string) Msg {
 	return m
 }
 
-// branch is the branch parameter of m's top Via.
-func branch(m Msg) string {
+// Branch is the branch parameter of m's top Via.
+func Branch(m Msg) string {
 	for p := range strings.SplitSeq(m.Get("via"), ";") {
 		if v, ok := strings.CutPrefix(strings.TrimSpace(p), "branch="); ok {
 			v, _, _ = strings.Cut(v, ",")

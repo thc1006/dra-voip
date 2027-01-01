@@ -65,7 +65,7 @@ func (l Login) authorize(req, resp Msg, user, br string) (Msg, error) {
 	for i, h := range req.Hdrs {
 		switch h[0] {
 		case "via":
-			req.Hdrs[i][1] = strings.Replace(h[1], branch(req), br, 1)
+			req.Hdrs[i][1] = strings.Replace(h[1], Branch(req), br, 1)
 		case "cseq":
 			req.Hdrs[i][1] = strconv.Itoa(n+1) + " " + method
 		}
