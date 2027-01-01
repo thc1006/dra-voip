@@ -883,6 +883,121 @@ func TestUntrustedUnretired(t *testing.T) {
 	}
 }
 
+// A block of a retired address that state.db does not hold yet is not trusted
+// either, whether its addition is open or not: it retires not clean, and is
+// Quarantined if the record stops retiring it before that.
+func TestUntrustedNewBlock(t *testing.T) {
+	for _, open := range []bool{false, true} {
+		for _, back := range []bool{false, true} {
+			tn := newServedNode(t)
+			last := tn.record()
+			second := grow(t, last, 20256, 1)
+			tn.restore(last)
+			if open {
+				tn.api.lostCAS = 1
+				if err := tn.AddBlocks(t.Context()); !errors.Is(err, reconcile.ErrUnknown) {
+					t.Fatalf("addition: %v, want an unknown CAS outcome", err)
+				}
+				last = tn.record()
+			}
+			eo := last.DeepCopy()
+			eo.Spec.Retired = true
+			eo.Status.WriteID = ids.WriteID{7: 9, 8: 0xab}.String()
+			tn.restore(eo)
+			// The first block has its mark already.
+			if err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+				return tx.ChangeBlock(testRecord, testBlock, func(b *state.BlockRecord) error { b.Untrusted = true; return nil })
+			}); err != nil {
+				t.Fatal(err)
+			}
+			tn.round(t)
+			want := "Retired"
+			if back {
+				tn.restore(last)
+				want = "Quarantined"
+			}
+			tn.round(t)
+			if err := tn.AddBlocks(t.Context()); err != nil {
+				t.Errorf("open %t, back %t: %v", open, back, err)
+			}
+			if b, ok := tn.stored(t, endpoint.DeviceName(second)); !ok || b.State != want || b.RetiredClean {
+				t.Errorf("open %t, back %t: block %q, clean %t, stored %t; want %s, not clean", open, back, b.State, b.RetiredClean, ok, want)
+			}
+		}
+	}
+}
+
+// Only the open relaxation of a block that state.db does not hold yet is
+// abandoned.
+func TestUntrustedNewBlockIntents(t *testing.T) {
+	tn := newServedNode(t)
+	eo := tn.record()
+	second := grow(t, eo, 20256, 1)
+	eo.Spec.Retired = true
+	eo.Status.WriteID = ids.WriteID{7: 9, 8: 0xab}.String()
+	tn.restore(eo)
+	kept, abandoned := ids.TxnID{7}, ids.TxnID{8}
+	if err := tn.Ledger.Update(func(tx reconcile.Tx) error {
+		return errors.Join(
+			tx.WriteIntent(reconcile.Intent{TxnID: kept, Kind: reconcile.CoolingToAvailable, TargetGen: 9, Body: reconcile.Body{Block: testBlock, ToState: "Available"}}),
+			tx.WriteIntent(reconcile.Intent{TxnID: abandoned, Kind: reconcile.AddBlock, TargetGen: 9, Body: reconcile.Body{Block: endpoint.DeviceName(second), ToState: "Available"}}))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tn.RetireBlocks(t.Context()); err != nil {
+		t.Error(err)
+	}
+	if err := tn.Ledger.view(func(tx *ledgerTx) error {
+		open, err := tx.Intents()
+		for _, in := range open {
+			if in.Abandoned != (in.TxnID == abandoned) {
+				t.Errorf("%v of %s: abandoned %t", in.Kind, in.Body.Block, in.Abandoned)
+			}
+		}
+		if len(open) != 2 {
+			t.Errorf("%d intents, want 2", len(open))
+		}
+		return err
+	}); err != nil {
+		t.Error(err)
+	}
+}
+
+// A block that the record does not retire is not stored. One that its status
+// lists as retired is stored so, and stays Retired once the record is as
+// before.
+func TestUntrustedNotStored(t *testing.T) {
+	for _, retired := range []bool{false, true} {
+		tn := newServedNode(t)
+		last := tn.record()
+		second := grow(t, last, 20256, 1)
+		eo := last.DeepCopy()
+		eo.Spec.Retired = retired
+		eo.Status.WriteID = ids.WriteID{7: 9, 8: 0xab}.String()
+		if retired {
+			eo.Status.RetiredBlocks = []v1alpha1.RetiredBlock{{Name: endpoint.DeviceName(second), Clean: true}}
+		}
+		tn.restore(eo)
+		if err := tn.RetireBlocks(t.Context()); err != nil {
+			t.Errorf("retired %t: %v", retired, err)
+		}
+		if b, ok := tn.stored(t, endpoint.DeviceName(second)); ok != retired {
+			t.Errorf("retired %t: block stored %t, %s", retired, ok, b.State)
+		}
+		if !retired {
+			continue
+		}
+		tn.restore(last)
+		tn.round(t)
+		if err := tn.AddBlocks(t.Context()); err != nil {
+			t.Error(err)
+		}
+		if b, _ := tn.stored(t, endpoint.DeviceName(second)); b.State != "Retired" || !b.RetiredClean {
+			t.Errorf("block %q, clean %t; want Retired, clean", b.State, b.RetiredClean)
+		}
+	}
+}
+
 // No new start is authorized on an Untrusted block. A start that took effect
 // without an answer before the mark is abandoned when the relay asks again,
 // or when the node starts.
