@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -510,4 +511,33 @@ func TestKamailioRestart(t *testing.T) {
 		{"media lost in the restart", func(r *controlRun) { r.change("kamailio-restart/call", func(c *placedCall) { c.gap = 11 }) }, []string{"ua-b does not hear ua-a throughout"}},
 		{"no call after", func(r *controlRun) { r.journals["kamailio-restart"] = offers("c1") }, []string{"no request of call c3"}},
 	})
+}
+
+// kamailio_restart stops Kamailio only once the blocks of the relays
+// drained before are Available again.
+func TestKamailioRestartAfterBlocks(t *testing.T) {
+	repo, err := filepath.Abs(filepath.Join("..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := t.TempDir()
+	script := `source "$1/test/e2e/g2/control.sh" "$2"
+for c in drain-sigterm end-calls; do
+  mkdir "$out/$c"
+  echo "{\"spec\": {\"node\": \"w1\", \"block\": \"block-of-$c\"}}" >"$out/$c/relayepoch.json"
+done
+call_up() { mkdir "$out/$1"; }
+for f in sleep term make_probe; do eval "$f() { :; }"; done
+# Each block is Available at the second look.
+freed() { [[ -e $out/$2 ]] || { touch "$out/$2"; return 1; }; echo "$2 Available" >>"$out/calls"; }
+fake_exec() { echo "$1 $2" >>"$out/calls"; exit; }
+runtime=fake_exec name=c
+kamailio_restart`
+	if b, err := exec.Command("bash", "-c", script, "restart", repo, out).CombinedOutput(); err != nil {
+		t.Fatalf("kamailio_restart: %v\n%s", err, b)
+	}
+	b, err := os.ReadFile(filepath.Join(out, "calls"))
+	if want := "block-of-drain-sigterm Available\nblock-of-end-calls Available\nexec c-control-plane\n"; err != nil || string(b) != want {
+		t.Errorf("kamailio_restart's calls = %q, %v; want %q", b, err, want)
+	}
 }

@@ -244,6 +244,8 @@ make_probe() {
 
 kamailio_restart() {
   local d=$out/kamailio-restart
+  # A block still Cleaning as Kamailio restarts can go to Quarantined.
+  blocks_back drain-sigterm end-calls
   call_up kamailio-restart 60
   term >"$d/controlterm-before.json"
   make_probe 1m
@@ -328,9 +330,8 @@ whole_node() {
 
 all_draining() {
   local d=$out/all-draining r n2 p2 uid2
-  # Of the four blocks force-stop keeps one; the new relays need the others.
-  blocks_back drain-sigterm end-calls
-  # They leave relay-6 a block of the whole node, for node-drain.
+  # Of the four blocks force-stop keeps one. The new relays leave relay-6 a
+  # block of the whole node, for node-drain.
   new_relay relay-4 "$(jq -r .spec.node "$out/force-stop/relayepoch.json")"
   new_relay relay-5 "$(whole_node)"
   call_up all-draining 90
