@@ -14,8 +14,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Command bench times voice-worker probes, one after another, each in a new
-// process of this host.
+// Command bench times voice-worker probes, one after another: each in a new
+// process of this host, or each in a new Pod of a lab cluster.
 package main
 
 import (
@@ -31,20 +31,31 @@ import (
 )
 
 type config struct {
-	Worker, Out string
+	Mode, Worker, Out, Context, Namespace, Node, Image, GVisor, VM string
 
 	Rounds, Warmup int
+	Seed           uint64
 	Timeout        time.Duration
+	AllowPods      bool
 }
 
 func parseFlags(args []string) (config, error) {
 	var c config
 	f := flag.NewFlagSet("bench", flag.ContinueOnError)
-	f.StringVar(&c.Worker, "worker", "", "voice-worker binary")
+	f.StringVar(&c.Mode, "mode", "local", "where a probe runs: local or cluster")
+	f.StringVar(&c.Worker, "worker", "", "local mode: voice-worker binary")
 	f.StringVar(&c.Out, "out", "", "new directory for the results")
 	f.IntVar(&c.Rounds, "rounds", 30, "measured rounds")
 	f.IntVar(&c.Warmup, "warmup", 1, "rounds before these that do not count")
+	f.Uint64Var(&c.Seed, "seed", 513190, "seed of the order")
 	f.DurationVar(&c.Timeout, "timeout", 90*time.Second, "limit of one probe")
+	f.BoolVar(&c.AllowPods, "allow-pods", false, "cluster mode: create and delete Pods")
+	f.StringVar(&c.Context, "context", "", "cluster mode: kubeconfig context")
+	f.StringVar(&c.Namespace, "namespace", "", "cluster mode: namespace for this only")
+	f.StringVar(&c.Node, "node", "", "cluster mode: node with both handlers")
+	f.StringVar(&c.Image, "image", "", "cluster mode: voice-worker image by sha256 digest, already on the node")
+	f.StringVar(&c.GVisor, "gvisor", "", "cluster mode: RuntimeClass=handler of gVisor")
+	f.StringVar(&c.VM, "vm", "", "cluster mode: RuntimeClass=handler of Kata")
 	if err := f.Parse(args); err != nil {
 		return c, err
 	}
@@ -62,11 +73,27 @@ func run(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	l, err := newLocal(c)
-	if err != nil {
-		return err
+	p := campaign{Config: c, GOOS: runtime.GOOS, GOARCH: runtime.GOARCH, GoVersion: runtime.Version(), Order: order(c)}
+	switch c.Mode {
+	case "local":
+		l, err := newLocal(c)
+		if err != nil {
+			return err
+		}
+		p.WorkerSHA256 = l.sum
+		return collect(ctx, p, l)
+	case "cluster":
+		k, err := newCluster(c)
+		if err != nil {
+			return err
+		}
+		if k.before, err = k.inspect(ctx); err != nil {
+			return err
+		}
+		p.Cluster = &k.before
+		return collect(ctx, p, k)
 	}
-	return collect(ctx, campaign{Config: c, GOOS: runtime.GOOS, GOARCH: runtime.GOARCH, GoVersion: runtime.Version(), WorkerSHA256: l.sum}, l)
+	return fmt.Errorf("unknown -mode %q", c.Mode)
 }
 
 func main() {
