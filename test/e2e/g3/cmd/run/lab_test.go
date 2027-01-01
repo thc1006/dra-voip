@@ -3270,34 +3270,46 @@ func TestLabFormalPreflight(t *testing.T) {
 	}
 }
 
-// run refuses a formal lab attempt that preflight refuses before it
-// writes anything.
+// run refuses a formal lab attempt, or a check with -preflight, that
+// preflight refuses before it writes anything.
 func TestLabFormalRefused(t *testing.T) {
-	ev, state := t.TempDir(), t.TempDir()
-	// A lab with a build, so that only preflight stops the attempt.
-	labfake.WriteFiles(t, map[string]string{filepath.Join(state, "current"): "b1\n"})
-	var stderr bytes.Buffer
-	args := []string{"-env=lab", "-evidence=" + ev, "-stage=" + t.TempDir(), "-lab-state=" + state, "-purpose=formal", "T01"}
-	if got := run(t.Context(), args, io.Discard, &stderr); got != 1 {
-		t.Errorf("run(%q) = %d, want 1\n%s", args, got, stderr.String())
-	}
-	if entries, _ := os.ReadDir(ev); len(entries) != 0 {
-		t.Errorf("a refused attempt left %d entries in the evidence directory, want none", len(entries))
+	for _, flag := range []string{"-purpose=formal", "-preflight"} {
+		ev, state := t.TempDir(), t.TempDir()
+		// A lab with a build, so that only preflight stops the attempt.
+		labfake.WriteFiles(t, map[string]string{filepath.Join(state, "current"): "b1\n"})
+		var stderr bytes.Buffer
+		args := []string{"-env=lab", "-evidence=" + ev, "-stage=" + t.TempDir(), "-lab-state=" + state, flag, "T01"}
+		if got := run(t.Context(), args, io.Discard, &stderr); got != 1 || !strings.Contains(stderr.String(), "a formal attempt needs:") {
+			t.Errorf("run(%q) = %d, want 1 and what a formal attempt needs\n%s", args, got, stderr.String())
+		}
+		if entries, _ := os.ReadDir(ev); len(entries) != 0 {
+			t.Errorf("run(%q) left %d entries in the evidence directory, want none", args, len(entries))
+		}
 	}
 }
 
-// A formal attempt checks the host with g3.sh preflight before each
-// variant's install, as its dry run prints.
-func TestLabDryRunFormal(t *testing.T) {
-	ev, state := t.TempDir(), t.TempDir()
-	var out bytes.Buffer
-	args := []string{"-env=lab", "-evidence=" + ev, "-stage=/stage", "-lab-state=" + state, "-dry-run", "-purpose=formal", "-seed=7", "T01"}
-	if got := run(t.Context(), args, &out, os.Stderr); got != 0 {
-		t.Fatalf("run(%q) = %d, want 0", args, got)
+func TestPreflightOnKind(t *testing.T) {
+	var stderr bytes.Buffer
+	args := []string{"-env=kind", "-evidence=" + t.TempDir(), "-preflight", "D12"}
+	if got := run(t.Context(), args, io.Discard, &stderr); got != 2 || !strings.Contains(stderr.String(), "-preflight is for the lab") {
+		t.Errorf("run(%q) = %d, %q; want 2 and the reason", args, got, stderr.String())
 	}
-	dir := filepath.Join(ev, "T01", "relay-ready")
-	if want := []string{"mark needs-revert\nhack/lab/g3.sh preflight /stage\nhack/lab/g3.sh install /stage " + dir + " "}; !labfake.InOrder(out.String(), want) {
-		t.Errorf("dry run printed\n%s\nwithout %q", out.String(), want)
+}
+
+// A formal attempt, and a check with -preflight, checks the host with
+// g3.sh preflight before each variant's install, as its dry run prints.
+func TestLabDryRunFormal(t *testing.T) {
+	for _, flag := range []string{"-purpose=formal", "-preflight"} {
+		ev, state := t.TempDir(), t.TempDir()
+		var out bytes.Buffer
+		args := []string{"-env=lab", "-evidence=" + ev, "-stage=/stage", "-lab-state=" + state, "-dry-run", flag, "-seed=7", "T01"}
+		if got := run(t.Context(), args, &out, os.Stderr); got != 0 {
+			t.Fatalf("run(%q) = %d, want 0", args, got)
+		}
+		dir := filepath.Join(ev, "T01", "relay-ready")
+		if want := []string{"mark needs-revert\nhack/lab/g3.sh preflight /stage\nhack/lab/g3.sh install /stage " + dir + " "}; !labfake.InOrder(out.String(), want) {
+			t.Errorf("run(%q) printed\n%s\nwithout %q", args, out.String(), want)
+		}
 	}
 }
 
@@ -3314,7 +3326,7 @@ func TestLabSetupFormal(t *testing.T) {
 			filepath.Join(state, "builds", "b1", "x"):        "",
 			filepath.Join(root, "hack", "lab", "g3.sh"):      "#!/bin/sh\necho \"g3 $1\" >>" + calls + "\n[ \"$1\" != preflight ] || exit " + rc + "\n",
 		})
-		l := &labRun{root: root, state: state, stage: t.TempDir(), formal: true}
+		l := &labRun{root: root, state: state, stage: t.TempDir(), needsPreflight: true}
 		err := l.setup(t.Context(), &g1.VariantRun{}, t.TempDir())
 		l.unlock()
 		want := "revert\ng3 preflight\ng3 install\n"
