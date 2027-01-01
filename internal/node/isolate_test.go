@@ -143,6 +143,139 @@ func TestIsolateKillsWhateverCommit(t *testing.T) {
 	}
 }
 
+// badIP is an advertisedIP that the CRD admits and no block parses with.
+const badIP = "169.254.1.1"
+
+// An entry that does not parse is an error and does not keep the record's
+// blocks from being isolated, also when it stands for the one with the
+// relay. After a transfer the relay is killed and nothing is initialized.
+func TestIsolateBesideBadEntry(t *testing.T) {
+	entries := map[string]func(eo *v1alpha1.EndpointOwnership){
+		"added": func(eo *v1alpha1.EndpointOwnership) {
+			bad := eo.Spec.Blocks[0]
+			bad.Name, bad.AdvertisedIP, bad.KamailioSetID, bad.GateIngress.Port = "ep-000000000000000000000000", badIP, 9999, 25099
+			eo.Spec.Blocks = append(eo.Spec.Blocks, bad)
+		},
+		"wrong name": func(eo *v1alpha1.EndpointOwnership) { eo.Spec.Blocks[0].Name = "ep-000000000000000000000000" },
+		"bad field":  func(eo *v1alpha1.EndpointOwnership) { eo.Spec.Blocks[0].AdvertisedIP = badIP },
+	}
+	for _, c := range []struct {
+		name string
+		rows []int
+		run  func(ctx context.Context, tn *testNode) error
+	}{
+		{"start", []int{3, 7, 9, 10, 13}, func(ctx context.Context, tn *testNode) error { return tn.reconcileStart(ctx, tn.api.eo.DeepCopy()) }},
+		{"round", []int{3, 7, 9, 10, 13}, func(ctx context.Context, tn *testNode) error { return tn.reconcileRound(ctx) }},
+		{"Prepare", []int{3, 9, 10, 13}, func(ctx context.Context, tn *testNode) error { _, err := tn.isolateStale(ctx); return err }},
+	} {
+		for _, row := range c.rows {
+			for entry, change := range entries {
+				if row == 9 && entry == "bad field" {
+					continue // state.db holds no block on row 9
+				}
+				t.Run(fmt.Sprintf("%s row %d %s", c.name, row, entry), func(t *testing.T) {
+					tn := newStartNode(t)
+					tn.toRow(t, row)
+					change(&tn.api.eo)
+					relay := tn.relayOnGate(t)
+					err := c.run(t.Context(), tn)
+					_, field := errors.AsType[*endpoint.FieldError](err)
+					_, undecided := errors.AsType[*endpoint.UndecidedError](err)
+					if !field && !undecided || !tn.Ledger.refused.Load() {
+						t.Errorf("%v, noted as refused: %t; want the entry's error and true", err, tn.Ledger.refused.Load())
+					}
+					if _, ok := errors.AsType[*RowError](err); ok {
+						t.Errorf("%v, want no row error, which may end Run", err)
+					}
+					checkKilled(t, relay)
+					want := "Quarantined"
+					if row == 7 {
+						want = "Available" // still the old record's
+					}
+					if b, ok := tn.stored(t, testBlock); !ok || b.State != want {
+						t.Errorf("block %q, stored %t; want %s", b.State, ok, want)
+					}
+					if got := len(tn.api.eo.Status.Conflicts); (got == 1) != (row != 7 && row != 13) {
+						t.Errorf("%d conflicts", got)
+					}
+				})
+			}
+		}
+	}
+}
+
+// A retired entry that does not parse is no error, and the block that
+// state.db holds in its place is isolated.
+func TestIsolateBadRetiredEntry(t *testing.T) {
+	for _, row := range []int{3, 10, 13} {
+		tn := newStartNode(t)
+		tn.toRow(t, row)
+		tn.api.eo.Spec.Blocks[0].AdvertisedIP, tn.api.eo.Spec.Blocks[0].Retired = badIP, true
+		relay := tn.relayOnGate(t)
+		if err := tn.reconcileRound(t.Context()); err != nil {
+			t.Errorf("row %d: %v", row, err)
+		}
+		checkKilled(t, relay)
+		if got := tn.block(t).State; got != "Quarantined" {
+			t.Errorf("row %d: block %s, want Quarantined", row, got)
+		}
+	}
+}
+
+// A second start fails at the entry too. On row 3 it adds the conflict
+// again once the first is acknowledged, as the isolation is not complete.
+func TestBadEntrySecondStart(t *testing.T) {
+	for row, conflicts := range map[int]int{3: 2, 10: 1} {
+		tn := newStartNode(t)
+		tn.Ledger.Mirror = t.TempDir()
+		tn.toRow(t, row)
+		tn.api.eo.Spec.Blocks[0].AdvertisedIP = badIP
+		for range 2 {
+			err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy())
+			if _, ok := errors.AsType[*endpoint.UndecidedError](err); !ok {
+				t.Errorf("row %d: %v, want the entry's error", row, err)
+			}
+			if row == 3 {
+				tn.api.eo.Spec.ConflictAck = 1
+			}
+		}
+		if got := len(tn.api.eo.Status.Conflicts); got != conflicts {
+			t.Errorf("row %d: %d conflicts, want %d", row, got, conflicts)
+		}
+	}
+}
+
+// A start fails at an entry that does not parse also on a row that does not
+// isolate, before (row 6) and after the record is initialized (row 12).
+func TestStartBadEntry(t *testing.T) {
+	for _, row := range []int{6, 12} {
+		tn := newStartNode(t)
+		if row == 12 {
+			tn.toRow(t, row)
+		}
+		tn.api.eo.Spec.Blocks[0].AdvertisedIP = badIP
+		err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy())
+		if _, ok := errors.AsType[*endpoint.UndecidedError](err); !ok {
+			t.Errorf("row %d: %v, want the entry's error", row, err)
+		}
+		if b, ok := tn.stored(t, testBlock); ok != (row == 12) || ok && b.State != "Available" {
+			t.Errorf("row %d: block %q, stored %t", row, b.State, ok)
+		}
+	}
+}
+
+// The note of a lost commit stays while an entry does not parse, so that
+// the next start isolates again.
+func TestBadEntryKeepsLostCommit(t *testing.T) {
+	tn := newStartNode(t)
+	tn.toRow(t, 12)
+	tn.lostCommit = "lost"
+	tn.api.eo.Spec.Blocks[0].AdvertisedIP = badIP
+	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err == nil || tn.lostCommit == "" {
+		t.Errorf("%v, note %q; want an error and the note kept", err, tn.lostCommit)
+	}
+}
+
 // An isolation also stores the quarantine of a block that was not stored,
 // as an event of its own before the row's, once its commit works. A forced
 // stop stored so still ends the relay's epoch. Another block's stays kept.

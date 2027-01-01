@@ -292,18 +292,11 @@ func (e *RowError) Error() string {
 // isolates marks its blocks Untrusted. A round without a conclusion is
 // retried.
 func (n *Node) reconcileStart(ctx context.Context, eo *v1alpha1.EndpointOwnership) error {
-	blocks, err := specBlocks(eo)
-	if err != nil {
-		return err
-	}
 	e, err := external(eo)
 	if err != nil {
 		return err
 	}
-	all, err := allBlocks(eo)
-	if err != nil {
-		return err
-	}
+	all, bad := n.toIsolate(eo)
 	scan := n.scan(ctx, all)
 	var l reconcile.Local
 	var d reconcile.Decision
@@ -338,6 +331,9 @@ func (n *Node) reconcileStart(ctx context.Context, eo *v1alpha1.EndpointOwnershi
 				d = reconcile.Decision{Row: 13}
 				return err
 			}
+		}
+		if bad != nil && isolation(d) == 0 {
+			return bad
 		}
 		if d.Row == 1 && untrusted(d) {
 			// Row 3 ends the node, and the record may be another by the
@@ -383,6 +379,10 @@ func (n *Node) reconcileStart(ctx context.Context, eo *v1alpha1.EndpointOwnershi
 		}
 		return fmt.Errorf("%w: record %s: an initialization left open was settled", reconcile.ErrRetry, n.Record)
 	case d.Row == 6:
+		blocks, err := specBlocks(eo)
+		if err != nil {
+			return err
+		}
 		return n.initialize(ctx, eo.Spec.Owners[0].Incarnation, blocks)
 	case d.Row == 7:
 		return n.transfer(ctx, eo)
@@ -396,7 +396,11 @@ func (n *Node) reconcileStart(ctx context.Context, eo *v1alpha1.EndpointOwnershi
 			// Nothing of it is stored here.
 			err = n.killHolders(ctx, all)
 		}
-		return errors.Join(err, n.addRefusal(ctx, eo, err == nil), &RowError{n.Record, d.Row})
+		err = errors.Join(err, n.addRefusal(ctx, eo, err == nil && bad == nil))
+		if bad != nil {
+			return errors.Join(bad, err) // without the row error, which may end Run
+		}
+		return errors.Join(err, &RowError{n.Record, d.Row})
 	case isolation(d) != 0:
 		return n.isolateRow(ctx, eo, d)
 	case d.Row == 4 && len(d.Under4) == 0:
@@ -812,26 +816,52 @@ func specBlocks(eo *v1alpha1.EndpointOwnership) ([]endpoint.Block, error) {
 	return out, nil
 }
 
-// allBlocks is specBlocks and the retired blocks of eo, for isolation and
-// the socket scan: a relay may still run on one. A retired block that does
-// not parse cannot be served, and is left out.
+// allBlocks returns the blocks of eo, retired or not, for isolation and the
+// socket scan: a relay may still run on one. An entry that only has the
+// wrong name counts as the block its fields give. The error names each
+// entry that does not parse and is not retired; a retired one is logged.
 func allBlocks(eo *v1alpha1.EndpointOwnership) ([]endpoint.Block, error) {
-	out, err := specBlocks(eo)
-	if err != nil {
-		return nil, err
-	}
+	var out []endpoint.Block
+	var bad error
 	for _, e := range eo.Spec.Blocks {
-		if !e.Retired {
-			continue
-		}
 		b, err := endpoint.ParseBlockEntry(eo.Spec, e)
-		if err != nil {
-			slog.Warn("retired block not scanned or isolated", "record", eo.Name, "block", e.Name, "err", err)
-			continue
+		if b != (endpoint.Block{}) {
+			out = append(out, b)
 		}
-		out = append(out, b)
+		switch {
+		case err != nil && e.Retired:
+			slog.Warn("retired block does not parse", "record", eo.Name, "block", e.Name, "err", err)
+		case err != nil:
+			bad = errors.Join(bad, fmt.Errorf("record %s block %s: %w", eo.Name, e.Name, err))
+		}
 	}
-	return out, nil
+	return out, bad
+}
+
+// toIsolate is allBlocks with the blocks that state.db holds, in case an
+// entry that does not parse stands for one of them. The blocks it returns
+// with an error are to be isolated all the same, and the error is noted as
+// a refused write, for which CollectEpochs waits.
+func (n *Node) toIsolate(eo *v1alpha1.EndpointOwnership) ([]endpoint.Block, error) {
+	out, bad := allBlocks(eo)
+	if bad == nil && len(out) == len(eo.Spec.Blocks) {
+		return out, nil
+	}
+	err := n.Ledger.view(func(tx *ledgerTx) error {
+		stored, err := tx.tx.Blocks(n.Record)
+		for _, s := range stored {
+			b, berr := n.blockOf(tx.tx, s.Name)
+			if berr == nil && !slices.Contains(out, b) {
+				out = append(out, b)
+			}
+			err = errors.Join(err, berr)
+		}
+		return err
+	})
+	if err = errors.Join(bad, err); err != nil {
+		n.Ledger.refused.Store(true)
+	}
+	return out, err
 }
 
 // external is the reconcile table's view of eo.
