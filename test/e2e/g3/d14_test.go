@@ -526,6 +526,12 @@ func TestD14Variants(t *testing.T) {
 		{name: "disk, controller on the snapshot's VM", variant: "disk", edit: func(t *testing.T, dir string) {
 			edit(t, dir, "controller-node.txt", "worker-a\nlisted\n")
 		}, want: []runjson.JudgmentResult{"void"}},
+		{name: "disk, snapshot of no VM", variant: "disk", edit: func(t *testing.T, dir string) {
+			edit(t, dir, "snapshot.json", "{}")
+		}, want: []runjson.JudgmentResult{"void"}},
+		{name: "disk, null for the snapshot", variant: "disk", edit: func(t *testing.T, dir string) {
+			edit(t, dir, "snapshot.json", "null")
+		}, want: []runjson.JudgmentResult{"void"}},
 		{name: "memory", variant: "memory-after-cas", want: []runjson.JudgmentResult{"holds", "holds", "holds", "holds", "holds", "holds"}},
 		{name: "memory, copy with RelayEpochs", variant: "memory-after-witness", edit: func(t *testing.T, dir string) {
 			edit(t, dir, "relayepochs-copy.json", `{"kind":"List","items":[{"metadata":{"name":"e1"}}]}`)
@@ -1289,6 +1295,7 @@ func TestD14FailBesideSetup(t *testing.T) {
 		{"disk", "node-back", "", "FAIL", "FAIL"},
 		{"disk", "eo-copy.json", same, "INVALID", "INVALID"},
 		{"disk", "controller-node.txt", "worker-a\nlisted\n", "FAIL", "FAIL"},
+		{"disk", "snapshot.json", "{}", "FAIL", "FAIL"},
 		{"memory-after-cas", "controller-node.txt", "worker-a\nlisted\n", "FAIL", "FAIL"},
 		{"memory-after-cas", "fault-hits.log", "x pause\n", "FAIL", "INVALID"},
 		{"memory-after-witness", "fault-hits.log", "x pause\n", "FAIL", "INVALID"},

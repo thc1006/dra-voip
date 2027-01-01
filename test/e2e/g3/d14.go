@@ -456,8 +456,8 @@ func grants(record []events.Event, resumed string) []string {
 }
 
 // Placement judges d14-placement: nodes, those of voip-controller's Pods,
-// are recorded and none is vm, the VM the snapshot and the revert act on.
-// err says that the record is not whole.
+// are recorded and none is vm, the VM that the snapshot and the revert act
+// on, which is recorded too. err says that the list of nodes is not whole.
 func Placement(nodes []string, err error, vm string) g1.Observation {
 	var voids []string
 	switch {
@@ -465,6 +465,8 @@ func Placement(nodes []string, err error, vm string) g1.Observation {
 		voids = append(voids, err.Error())
 	case len(nodes) == 0:
 		voids = append(voids, "no node of voip-controller was recorded before the snapshot")
+	case vm == "":
+		voids = append(voids, "snapshot.json does not name the VM of the snapshot")
 	case slices.Contains(nodes, vm):
 		voids = append(voids, "voip-controller ran on "+vm+", the VM of the snapshot")
 	}
