@@ -185,6 +185,41 @@ func TestCollectJournalsRemovalFails(t *testing.T) {
 	}
 }
 
+// An entry of an earlier claim that is not a directory is removed as a
+// journal is, and what a symlink names stays.
+func TestCollectJournalsNotDirectory(t *testing.T) {
+	kept := filepath.Join(t.TempDir(), "kept")
+	if err := os.WriteFile(kept, []byte("records"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, plant := range map[string]func(path string) error{
+		"file":                 func(path string) error { return os.WriteFile(path, nil, 0o600) },
+		"symlink to directory": func(path string) error { return os.Symlink(filepath.Dir(kept), path) },
+		"dangling symlink":     func(path string) error { return os.Symlink("none", path) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			tn, dir := grantedAgain(t)
+			if err := errors.Join(os.Remove(dir), plant(dir)); err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				if err := tn.CollectEpochs(t.Context()); err != nil {
+					t.Error(err)
+				}
+			}
+			if tn.res.lists != 1 {
+				t.Errorf("%d lists in two rounds, want 1", tn.res.lists)
+			}
+			if left, err := os.ReadDir(tn.Journal); err != nil || len(left) != 1 || left[0].Name() != testUID {
+				t.Errorf("left %v, %v; want %s", left, err, testUID)
+			}
+			if _, err := os.Stat(kept); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+}
+
 // The journals are emptied without the local lock.
 func TestCollectJournalsOutsideLock(t *testing.T) {
 	tn, dir := grantedAgain(t)
