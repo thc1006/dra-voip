@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"os"
 	"strings"
 	"sync/atomic"
@@ -60,7 +61,7 @@ type lab struct {
 func start(t *testing.T, e *Endpoint) *lab {
 	l := &lab{t: t, e: e, proxy: socket(t), relay: socket(t), events: make(chan voice.Event, 1024), done: make(chan error, 1)}
 	e.SIP, e.Media = socket(t), socket(t)
-	e.Proxy, e.Relay, e.Extension = port(l.proxy), port(l.relay).Addr(), "9910"
+	e.Proxy, e.Relays, e.Extension = port(l.proxy), []netip.Addr{port(l.relay).Addr()}, "9910"
 	e.Low, e.High = port(l.relay).Port(), port(l.relay).Port()
 	e.Session.Tenant = "lab"
 	e.Session.Record = func(v voice.Event) error { l.events <- v; return nil }

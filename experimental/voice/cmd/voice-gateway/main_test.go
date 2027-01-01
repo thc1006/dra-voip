@@ -35,6 +35,14 @@ func TestParseAddrPort(t *testing.T) {
 	}
 }
 
+func TestParseRelays(t *testing.T) {
+	for in, n := range map[string]int{"127.0.0.1": 1, "10.42.0.11,10.42.1.11": 2, "": 0, "10.42.0.11,": 0, "10.42.0.11, 10.42.1.11": 0, "10.42.0.11,8.8.8.8": 0} {
+		if got, err := parseRelays(in); len(got) != n || (err == nil) != (n > 0) {
+			t.Errorf("parseRelays(%q) = %v, %v, want %d", in, got, err, n)
+		}
+	}
+}
+
 func TestPrompt(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "prompt.wav")
 	for _, tc := range []struct {

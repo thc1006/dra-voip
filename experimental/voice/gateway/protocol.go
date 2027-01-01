@@ -87,7 +87,7 @@ func parseRequest(b []byte) (request, error) {
 }
 
 // offer returns where the offer of a first INVITE wants the audio, which is
-// one plain PCMU stream to an allowed port of the relay.
+// one plain PCMU stream to an allowed port of a relay.
 func (e *Endpoint) offer(r request) (netip.AddrPort, error) {
 	if !strings.HasPrefix(strings.Fields(r.Start)[1], "sip:"+e.Extension+"@") {
 		return netip.AddrPort{}, errors.New("another extension")
@@ -115,8 +115,8 @@ func (e *Endpoint) offer(r request) (netip.AddrPort, error) {
 	if streams != 1 || s.Audio == nil || s.Audio.Proto != "RTP/AVP" || s.Audio.Dir != "sendrecv" || !slices.Contains(s.Audio.PayloadTypes, 0) {
 		return netip.AddrPort{}, errors.New("not one sendrecv RTP/AVP stream with payload type 0")
 	}
-	if s.ConnAddr != e.Relay || s.Audio.Port < e.Low || s.Audio.Port > e.High {
-		return netip.AddrPort{}, errors.New("audio does not go to an allowed port of the relay")
+	if !slices.Contains(e.Relays, s.ConnAddr) || s.Audio.Port < e.Low || s.Audio.Port > e.High {
+		return netip.AddrPort{}, errors.New("audio does not go to an allowed port of a relay")
 	}
 	return netip.AddrPortFrom(s.ConnAddr, s.Audio.Port), nil
 }

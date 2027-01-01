@@ -59,6 +59,22 @@ func parseAddrPort(s string) (netip.AddrPort, error) {
 	return a, checkAddr(a.Addr())
 }
 
+// parseRelays reads addresses with commas between them.
+func parseRelays(s string) ([]netip.Addr, error) {
+	var relays []netip.Addr
+	for f := range strings.SplitSeq(s, ",") {
+		a, err := netip.ParseAddr(f)
+		if err != nil {
+			return nil, err
+		}
+		if err := checkAddr(a); err != nil {
+			return nil, err
+		}
+		relays = append(relays, a)
+	}
+	return relays, nil
+}
+
 func listen(s string) (*net.UDPConn, error) {
 	a, err := parseAddrPort(s)
 	if err != nil {
@@ -112,9 +128,9 @@ func run() error {
 	sip := flag.String("sip", "127.0.0.1:5092", "address for SIP")
 	rtp := flag.String("rtp", "127.0.0.1:30900", "address for RTP")
 	proxy := flag.String("proxy", "127.0.0.1:5091", "the one address SIP is taken from")
-	relay := flag.String("relay", "127.0.0.1", "the one address RTP goes to")
-	low := flag.Uint("port-min", 20000, "lowest port of the relay")
-	high := flag.Uint("port-max", 20255, "highest port of the relay")
+	relay := flag.String("relay", "127.0.0.1", "the addresses RTP may go to, with commas between them")
+	low := flag.Uint("port-min", 20000, "lowest port of each relay")
+	high := flag.Uint("port-max", 20255, "highest port of each relay")
 	file := flag.String("wav", "", "8 kHz WAV file to play as the reply, in place of a tone")
 	twoTones := flag.Bool("two-tones", false, "play 880 Hz in the even turns, to tell a late reply at the receiver")
 	program := flag.String("recognizer", "", "program that tells whether the caller's first 1.2 s are the command, or empty to reply at once")
@@ -155,10 +171,7 @@ func run() error {
 	if e.Proxy, err = parseAddrPort(*proxy); err != nil {
 		return err
 	}
-	if e.Relay, err = netip.ParseAddr(*relay); err != nil {
-		return err
-	}
-	if err := checkAddr(e.Relay); err != nil {
+	if e.Relays, err = parseRelays(*relay); err != nil {
 		return err
 	}
 	if e.Audio, err = prompt(*file); err != nil {

@@ -42,8 +42,8 @@ import (
 type Endpoint struct {
 	SIP, Media *net.UDPConn
 	Proxy      netip.AddrPort
-	Relay      netip.Addr
-	Low, High  uint16 // ports of Relay
+	Relays     []netip.Addr
+	Low, High  uint16 // ports of each relay
 	Extension  string
 	Audio      [][]byte // 20 ms of PCMU each
 	EvenAudio  [][]byte // in place of Audio in the even turns, or nil
