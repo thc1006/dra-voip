@@ -261,7 +261,7 @@ func (t *ledgerTx) WriteIntent(in reconcile.Intent) error {
 	if err != nil {
 		return fmt.Errorf("files of grant %v: %w", in.TxnID, err)
 	}
-	// An abandoned grant of the claim left its files.
+	// Stored files of the claim's abandoned grants go first.
 	if _, err := t.tx.DeleteGrantFiles(t.l.Record, in.Body.ClaimUID); err != nil {
 		return err
 	}
@@ -277,8 +277,17 @@ func (t *ledgerTx) ChangeIntent(in reconcile.Intent) error {
 
 func (t *ledgerTx) DeleteIntent(txn ids.TxnID) error { return t.tx.DeleteIntent(t.l.Record, txn) }
 
+// Abandon abandons txn, and deletes the stored files of a grant unless its
+// claim is still in use.
 func (t *ledgerTx) Abandon(txn ids.TxnID) error {
-	return t.tx.Abandon(t.l.Record, txn, t.l.Now().UnixNano())
+	if err := t.tx.Abandon(t.l.Record, txn, t.l.Now().UnixNano()); err != nil {
+		return err
+	}
+	in, _, err := t.tx.Intent(t.l.Record, txn)
+	if err == nil && in.Kind == state.IntentGrant {
+		_, err = t.tx.DeleteGrantFiles(t.l.Record, in.Body.ClaimUID)
+	}
+	return err
 }
 
 // NextWriteID takes the record's next sequence number with 8 random bytes.
