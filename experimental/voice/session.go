@@ -57,8 +57,8 @@ type Assignment struct{ Actor, Activation, Worker string }
 // Valid reports whether a names a worker.
 func (a Assignment) Valid() bool { return a.Actor != "" && a.Activation != "" && a.Worker != "" }
 
-// Event is one line of the endpoint's log. A start has the time at
-// which its grant was checked last, before the first packet.
+// Event is one line of the endpoint's log. A start or fallback has the time
+// at which its grant was checked last, before the first packet.
 type Event struct {
 	At        time.Time
 	ElapsedNS int64
@@ -88,9 +88,9 @@ type Session struct {
 	current    *Grant
 	fault      error // of Record, which closes the session
 
-	closed, consumed, queued bool
+	closed, consumed, queued, playing bool
 
-	noWorker bool // another worker was seen for current
+	noWorker bool // current may only start the local fallback
 }
 
 // Grant allows one reply until its deadline, while it is the latest one.
@@ -158,7 +158,7 @@ func (s *Session) noteAt(now time.Time, kind string, g *Grant) error {
 	return s.fault
 }
 
-func (s *Session) clear() { s.current, s.queued = nil, false }
+func (s *Session) clear() { s.current, s.queued, s.playing = nil, false, false }
 
 func (s *Session) check(g *Grant) error { return s.checkAt(s.cfg.Now(), g) }
 
@@ -194,8 +194,8 @@ func (s *Session) reject(g *Grant, err error) error {
 	return errors.Join(err, s.note("reject: "+err.Error(), g))
 }
 
-// issue revokes the current grant and makes the next. The end of ctx revokes
-// it.
+// issue revokes the current grant and makes the next. Without an owner it
+// only reserves the local fallback. The end of ctx revokes it.
 func (s *Session) issue(ctx context.Context, owner Assignment, ttl time.Duration) (*Grant, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -259,20 +259,91 @@ func (s *Session) Start(g *Grant, from Assignment, send func() error) error {
 	if !s.queued {
 		return s.reject(g, errNotQueued)
 	}
-	if err := s.note("intent-start", g); err != nil {
+	return s.commit(g, "start", send)
+}
+
+// Fallback plays the local reply in place of the worker's, also past the
+// deadline.
+func (s *Session) Fallback(g *Grant, send func() error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.check(g); err != nil && !errors.Is(err, errExpired) {
+		return s.reject(g, err)
+	}
+	s.queued = false
+	if err := s.note("revoke-for-fallback", g); err != nil {
+		return err
+	}
+	return s.commit(g, "fallback", send)
+}
+
+func (s *Session) commit(g *Grant, kind string, send func() error) error {
+	if err := s.note("intent-"+kind, g); err != nil {
 		return err
 	}
 	// The log may have been slow, so the grant is checked once more.
 	now := s.cfg.Now()
-	if err := s.checkAt(now, g); err != nil {
+	err := s.checkAt(now, g)
+	if kind == "fallback" && errors.Is(err, errExpired) {
+		err = nil
+	}
+	if err != nil {
 		return s.reject(g, err)
 	}
 	s.consumed, s.queued = true, false
 	if !s.cfg.Live {
-		return s.noteAt(now, "shadow-start", g)
+		return s.noteAt(now, "shadow-"+kind, g)
 	}
 	if err := send(); err != nil {
-		return errors.Join(err, s.note("uncertain-start", g))
+		return errors.Join(err, s.note("uncertain-"+kind, g))
 	}
-	return s.noteAt(now, "start", g)
+	s.playing = true
+	return s.noteAt(now, kind, g)
+}
+
+// Frame sends a further packet of the reply that g started.
+func (s *Session) Frame(g *Grant, send func() error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return errClosed
+	}
+	if !s.playing || s.current != g {
+		return errStale
+	}
+	if err := send(); err != nil {
+		s.playing = false
+		return errors.Join(err, s.note("uncertain-frame", g))
+	}
+	return nil
+}
+
+// Interrupt ends the turn and its reply and begins the next turn.
+func (s *Session) Interrupt() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return errClosed
+	}
+	old := s.current
+	s.clear()
+	if err := s.note("interrupt", old); err != nil {
+		return err
+	}
+	s.action.Turn++
+	s.consumed = false
+	return nil
+}
+
+// Hangup ends the session.
+func (s *Session) Hangup() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return s.fault
+	}
+	s.closed = true
+	old := s.current
+	s.clear()
+	return s.note("hangup", old)
 }
