@@ -328,7 +328,7 @@ func TestReleaseRange(t *testing.T) {
 	rec := f.records[recA]
 	elsewhere := e
 	elsewhere.Name, elsewhere.AdvertisedIP = "elsewhere", "192.0.2.11"
-	rec.Blocks = []v1alpha1.BlockEntry{e, out.Records[0].Blocks[1], elsewhere}
+	rec.Blocks = []v1alpha1.BlockEntry{out.Records[0].Blocks[1], e, elsewhere}
 	parts := newPartitions(rangeOf(e, recA))
 	release := func() (bool, error) { return ReleaseRange(t.Context(), f, parts, recA, sharedIP, e.MediaFirst) }
 	for _, c := range []struct {
@@ -337,10 +337,11 @@ func TestReleaseRange(t *testing.T) {
 		clean   map[string]bool
 	}{
 		{"block in use", false, nil},
+		{"in use again after it was clean", false, map[string]bool{e.Name: true}},
 		{"retirement not reported", true, nil},
 		{"not clean", true, map[string]bool{e.Name: false}},
 	} {
-		rec.Blocks[0].Retired, rec.RetiredClean = c.retired, c.clean
+		rec.Blocks[1].Retired, rec.RetiredClean = c.retired, c.clean
 		if ok, err := release(); ok || err == nil || !strings.Contains(err.Error(), e.Name) || parts.writes != 0 {
 			t.Errorf("%s: released %v, %v; want an error that names the block", c.name, ok, err)
 		}
