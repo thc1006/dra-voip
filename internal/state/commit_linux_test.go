@@ -141,3 +141,32 @@ func TestSettleCommitComparesLaterStarts(t *testing.T) {
 		t.Errorf("later start without a marker: %v, want the compare's error", err)
 	}
 }
+
+// A commit that the page cache shows is not settled on a later start
+// while the disk differs.
+func TestSettleCommitDiskDiffers(t *testing.T) {
+	path, _ := created(t)
+	db, err := OpenDB(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var last uint64
+	_ = db.View(func(tx *bolt.Tx) error { last = uint64(tx.ID()); return nil })
+	_ = db.Close()
+	marker := laterStartIn(t)
+	if err := NoteCommitError(marker, testBootID, &CommitError{TxID: last}, testNow); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SettleCommit(path, marker, testBootID); err != nil {
+		t.Fatalf("SettleCommit with the disk as the page cache: %v", err)
+	}
+	directReads(t, path, func(p []byte, n int, err error) (int, error) {
+		if n > 0 {
+			p[0] ^= 1
+		}
+		return n, err
+	})
+	if _, err := SettleCommit(path, marker, testBootID); err == nil {
+		t.Error("settled a commit that the disk may not hold")
+	}
+}

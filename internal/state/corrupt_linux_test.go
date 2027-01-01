@@ -96,6 +96,22 @@ func TestArchiveDB(t *testing.T) {
 	}
 }
 
+// A second archive under the name of the first fails and leaves it whole.
+func TestArchiveDBNameTaken(t *testing.T) {
+	path, b := created(t)
+	dir := filepath.Dir(path)
+	arch, err := ArchiveDB(dir, testMeta.ProductUUID, testBootID, "crc32c mismatch", testNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again, err := ArchiveDB(dir, testMeta.ProductUUID, testBootID, "crc32c mismatch", testNow); err == nil {
+		t.Errorf("archived again in %s", again)
+	}
+	if got, _ := os.ReadFile(filepath.Join(arch, DBName)); !bytes.Equal(got, b) {
+		t.Error("the archived file changed")
+	}
+}
+
 // Each step of the archive reaches the disk before the next one: the
 // archive directories, the exchange and the old file's rename are synced
 // in that order, and the error of any of these syncs is returned.

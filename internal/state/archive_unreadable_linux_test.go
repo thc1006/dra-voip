@@ -55,6 +55,15 @@ func TestArchiveUnreadable(t *testing.T) {
 	if err := node.Close(); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ArchiveUnreadable(dir, noMarker, socket, testMeta.ProductUUID, testBootID, testNow); err == nil {
+		t.Error("archived in a directory of mode 0755")
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	arch, err := ArchiveUnreadable(dir, noMarker, socket, testMeta.ProductUUID, testBootID, testNow)
 	if err != nil {
 		t.Fatal(err)

@@ -132,7 +132,8 @@ func TestRecoverComparesLaterStarts(t *testing.T) {
 			}
 			return n, err
 		})
-		done, r := Recover(context.Background(), dir, marker, testBootID, testNow)
+		// At another time than the stopped path, whose archive directory is there.
+		done, r := Recover(context.Background(), dir, marker, testBootID, testNow.Add(1))
 		_, err := os.Lstat(filepath.Join(dir, NewDBName))
 		if r.Verdict != c.want || (r.Verdict == 0) != (done != "") || (r.Verdict != 0) != (err == nil) {
 			t.Errorf("%s: Recover = %q, %+v, %s: %v; want verdict %v", c.name, done, r, NewDBName, err, c.want)
@@ -237,11 +238,13 @@ func TestRecoverMarkedFileChanged(t *testing.T) {
 func TestRecoverRefuses(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
+		newer   string // the file of a newer schema
 		child   string
 		verdict Verdict
 	}{
-		{"newer schema", "", Unreadable},
-		{"killed", "kill", Incomplete},
+		{"newer schema", NewDBName, "", Unreadable},
+		{"state.db of a newer schema", DBName, "", Unreadable},
+		{"killed", "", "kill", Incomplete},
 	} {
 		path, b := scenarioFile(t)
 		dir := filepath.Dir(path)
@@ -250,12 +253,11 @@ func TestRecoverRefuses(t *testing.T) {
 		}
 		newPath := filepath.Join(dir, NewDBName)
 		nb, _ := os.ReadFile(newPath)
-		if tc.child == "" {
-			nb = edited(t, newPath, nb, func(tx *bolt.Tx) error {
-				m, err := readMeta(tx)
-				m.Schema = 4
-				return errors.Join(err, putMeta(tx, m))
-			})
+		switch tc.newer {
+		case NewDBName:
+			nb = newerSchema(t, newPath, nb)
+		case DBName:
+			b = newerSchema(t, path, b)
 		}
 		t.Setenv(childEnv, tc.child)
 		if done, r := Recover(context.Background(), dir, noMarker, testBootID, testNow); r.Verdict != tc.verdict || done != "" {
@@ -362,7 +364,7 @@ func newerSchema(t *testing.T, path string, b []byte) []byte {
 	t.Helper()
 	return edited(t, path, b, func(tx *bolt.Tx) error {
 		m, err := readMeta(tx)
-		m.Schema = 3
+		m.Schema = 4
 		return errors.Join(err, putMeta(tx, m))
 	})
 }
