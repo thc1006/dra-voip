@@ -20,6 +20,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -116,7 +117,8 @@ func o01Lab(t *testing.T, variant, kubectl string, more ...string) (out, calls s
 
 // o01lab.sh runs the guide's commands in the guide's order, each as the guide
 // has it, and leaves a run that the judge holds. Only reboot reboots
-// worker-a and loads its counters.
+// worker-a. The access rules are loaded before the first relay and after each
+// load of the counters.
 func TestO01LabDriver(t *testing.T) {
 	for _, variant := range []string{"maintenance", "reboot", "retire"} {
 		t.Run(variant, func(t *testing.T) {
@@ -126,22 +128,28 @@ func TestO01LabDriver(t *testing.T) {
 				t.Fatalf("o01lab.sh: %v\n%s", err, b)
 			}
 			b, _ = os.ReadFile(calls)
+			access := []string{"nftrules -node worker-a -access 10.77.0.10", "sudo nft -f -"}
 			want := []string{"-duration 120s\n", "kubectl cordon worker-a", "dra-voip-plan drain -node worker-a", "get relayepochs", "kubectl drain worker-a --ignore-daemonsets"}
 			reboot := []string{"sudo systemctl reboot", "get endpointownership rec-a", "nftrules -node worker-a", "sudo nft -f -"}
 			switch {
 			case variant == "reboot":
-				want = append(want, reboot...)
+				want = slices.Concat(want, reboot, access)
 			case strings.Contains(string(b), "systemctl reboot"):
 				t.Errorf("o01lab.sh rebooted worker-a in %s", variant)
 			}
-			want = append(want, "delete relaydrain rd-1", "kubectl uncordon worker-a", "-duration 20s\n")
+			want = append(want, "delete relaydrain rd-1", "kubectl uncordon worker-a")
 			if variant == "retire" {
 				want = []string{"dra-voip-plan drain -relay voip-ns1/relay-1", "dra-voip-plan force-stop -relay voip-ns1/relay-1", "delete pod -n voip-ns1 relay-1",
 					"dra-voip-plan retire -record rec-a -block b1 -witness-source kamailio", "dra-voip-plan retire -record rec-a -block b1 -witness-source kamailio",
-					"m04 plan", "dra-voip-plan plan -inventory " + out + "/inventory.json -o " + out + "/plan.json", "dra-voip-plan add-block -plan " + out + "/plan.json -record rec-a -witness-source kamailio", "nftrules -node worker-a", "sudo nft -f -", "-duration 20s\n"}
+					"m04 plan", "dra-voip-plan plan -inventory " + out + "/inventory.json -o " + out + "/plan.json", "dra-voip-plan add-block -plan " + out + "/plan.json -record rec-a -witness-source kamailio", "nftrules -node worker-a", "sudo nft -f -"}
+				want = append(want, access...)
 			}
+			want = slices.Concat(access, want, []string{"-duration 20s\n"})
 			if !labfake.InOrder(string(b), want) {
 				t.Errorf("o01lab.sh's steps are not in the order %q:\n%s", want, b)
+			}
+			if strings.Contains(string(b), "nft insert rule") {
+				t.Errorf("o01lab.sh loads a rule that the guide does not have:\n%s", b)
 			}
 			if variant == "retire" {
 				checkO01Inventory(t, filepath.Join(out, "inventory.json"))

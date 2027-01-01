@@ -23,7 +23,8 @@
 # are asked to drain, and relay-w, which only worker-a may run, is asked for
 # after the cordon.
 # The variant reboot also reboots worker-a after kubectl drain and loads its
-# counters again. After the uncordon a call of 20 s goes through relay-w.
+# counters and access rules again. After the uncordon a call of 20 s goes
+# through relay-w.
 # The variant retire, with one block on each worker, follows "Retiring a
 # block" for relay-1's block, which a forced stop quarantined, and calls
 # through relay-w on the block added in its place.
@@ -70,9 +71,12 @@ if [[ $variant == reboot ]]; then
     wait_for "${O01_SETUP:-300}" 'rebooted "$boot"'
     guide 'kubectl get endpointownership <record> -o json | nftrules -node <node> >counters.nft'
     load_counters
+    guide "$access_rules"
+    load_access
   }
 fi
 load_counters() { on "$a" 'sudo nft -f -' <"$out/guide/counters.nft"; }
+load_access() { on "$a" 'sudo nft -f -' <"$out/guide/access.nft"; }
 new_plan() {
   # errexit is off inside $( ).
   k get endpointownerships -o json >"$out/records.json" || return
@@ -101,11 +105,14 @@ finish() {
 trap finish EXIT
 
 echo "$variant" >"$out/variant"
+words=([node]=$node [source]=kamailio [address]=10.77.0.10 [record]=$(k get endpointownerships -o json |
+  jq -er --arg n "$node" '.items[] | select(.spec.owners[-1].nodeName == $n) | .metadata.name'))
+step "the access rules, before the first relay"
+guide "$access_rules"
+load_access
 step "relay-1"
 g2_relay voip-ns1 relay-1 "$node"
 claim voip-ns1 relay-1 >"$out/claim-1.json"
-words=([node]=$node [source]=kamailio [record]=$(k get endpointownerships -o json |
-  jq -er --arg n "$node" '.items[] | select(.spec.owners[-1].nodeName == $n) | .metadata.name'))
 if [[ $variant == retire ]]; then
   words+=([block]=$(claim voip-ns1 relay-1 | jq -er '.status.allocation.devices.results[0].device')
     [inventory]=$out/inventory.json [plan]=$out/plan.json [namespace]=voip-ns1 [pod]=relay-1)
