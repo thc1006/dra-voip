@@ -19,6 +19,8 @@ package main
 import (
 	"context"
 	"errors"
+	"slices"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -28,14 +30,18 @@ var errFull = errors.New("no free slot")
 // pool limits the worker calls that run at once.
 type pool struct {
 	slots      chan struct{}
-	queue      chan struct{} // the calls that wait for a slot
 	used, peak atomic.Int32
+
+	queue   int // the most calls that wait
+	maxWait time.Duration
+	mu      sync.Mutex
+	waiting []*time.Time // since when, oldest first
 }
 
 func newPool(c config) *pool {
 	p := &pool{slots: make(chan struct{}, c.Capacity-c.Pressure)}
 	if c.Gate == "wait" {
-		p.queue = make(chan struct{}, c.Queue)
+		p.queue, p.maxWait = c.Queue, c.MaxWait
 	}
 	return p
 }
@@ -49,7 +55,7 @@ func ended(ctx context.Context) error {
 }
 
 // acquire takes a slot. Without one it waits in the queue until ctx ends, or
-// fails if the queue is full too.
+// fails if the queue takes no more.
 func (p *pool) acquire(ctx context.Context) error {
 	if err := ended(ctx); err != nil {
 		return err
@@ -73,13 +79,32 @@ func (p *pool) acquire(ctx context.Context) error {
 	return nil
 }
 
+// enqueue notes since when a call waits. It returns nil if the queue is full
+// or its oldest call waits too long.
+func (p *pool) enqueue() *time.Time {
+	now := time.Now()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(p.waiting) >= p.queue || (p.maxWait > 0 && len(p.waiting) > 0 && now.Sub(*p.waiting[0]) >= p.maxWait) {
+		return nil
+	}
+	p.waiting = append(p.waiting, &now)
+	return &now
+}
+
+func (p *pool) dequeue(since *time.Time) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	i := slices.Index(p.waiting, since)
+	p.waiting = slices.Delete(p.waiting, i, i+1)
+}
+
 func (p *pool) wait(ctx context.Context) error {
-	select {
-	case p.queue <- struct{}{}:
-	default:
+	since := p.enqueue()
+	if since == nil {
 		return errFull
 	}
-	defer func() { <-p.queue }()
+	defer p.dequeue(since)
 	select {
 	case p.slots <- struct{}{}:
 		return nil
