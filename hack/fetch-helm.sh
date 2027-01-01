@@ -28,6 +28,7 @@ set -o errexit -o nounset -o pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 
+# The kind tests run the first.
 versions=(v4.3.3 v3.22.2)
 # From get.helm.sh/helm-VERSION-linux-amd64.tar.gz.sha256sum, and of the
 # linux-amd64/helm binary in each tarball.

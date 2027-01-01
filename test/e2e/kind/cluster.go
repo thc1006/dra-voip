@@ -72,14 +72,18 @@ func (c *Cluster) Exec(node string, args ...string) ([]byte, error) {
 	return Command(c.Root, c.Runtime, append([]string{"exec", node}, args...)...)
 }
 
-// Helm runs hack/fetch-helm.sh's helm on the cluster, in the chart's
-// namespace.
+// Helm runs helm on the cluster, in the chart's namespace: the first release
+// that c.Root's hack/fetch-helm.sh pins.
 func (c *Cluster) Helm(args ...string) ([]byte, error) {
 	dir, err := Command(c.Root, "hack/fetch-helm.sh")
 	if err != nil {
 		return nil, err
 	}
-	return Command(c.Root, filepath.Join(strings.TrimSpace(string(dir)), "v4.3.3", "helm"),
+	version, err := Command(c.Root, "bash", "-c", `source hack/fetch-helm.sh && echo "${versions[0]}"`)
+	if err != nil {
+		return nil, err
+	}
+	return Command(c.Root, filepath.Join(strings.TrimSpace(string(dir)), strings.TrimSpace(string(version)), "helm"),
 		append(args, "--kubeconfig", filepath.Join(c.Dir, "kubeconfig"), "--namespace", "dra-voip-system")...)
 }
 

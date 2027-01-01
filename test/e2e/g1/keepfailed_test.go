@@ -36,8 +36,8 @@ import (
 func TestKeepFailed(t *testing.T) {
 	dir := t.TempDir()
 	fakes := map[string]string{
-		"hack/fetch-helm.sh": "#!/bin/sh\necho \"$(dirname \"$0\")\"\n",
-		"hack/v4.3.3/helm":   "#!/bin/sh\necho 'REVISION 1 deployed'\n",
+		"hack/fetch-helm.sh": "#!/bin/bash\nversions=(v9.9.9)\n[[ $0 == bash ]] || dirname \"$0\"\n",
+		"hack/v9.9.9/helm":   "#!/bin/sh\necho 'REVISION 1 deployed'\n",
 		"bin/kubectl": `#!/bin/sh
 case "$*" in
 *' get -A '*) echo '{"kind":"List","items":[]}' ;;
@@ -63,7 +63,10 @@ esac
 	if err == nil {
 		t.Errorf("child passed; want it stopped at the broken worker:\n%s", b)
 	}
-	for _, f := range []string{"helm-history.txt", "snapshots/failed.json", "logs/voip-controller-w.log"} {
+	if h, err := os.ReadFile(filepath.Join(out, "helm-history.txt")); err != nil || string(h) != "REVISION 1 deployed\n" {
+		t.Errorf("helm-history.txt = %q, %v; want the history of the pinned helm:\n%s", h, err, b)
+	}
+	for _, f := range []string{"snapshots/failed.json", "logs/voip-controller-w.log"} {
 		if _, err := os.Stat(filepath.Join(out, f)); err != nil {
 			t.Errorf("%s: %v; want it saved before the broken worker stops the cleanup:\n%s", f, err, b)
 		}
