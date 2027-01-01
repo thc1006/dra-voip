@@ -573,8 +573,8 @@ it. `remove-worker-c` removes the domain and its files and leaves the Node to th
 *Not yet run from this guide.*
 
 ```
-labctl ua-nat-up [-lock-fd N]
-labctl ua-nat-down [-lock-fd N]
+dra-voip-lab/bin/current/labctl ua-nat-up [-lock-fd N]
+dra-voip-lab/bin/current/labctl ua-nat-down [-lock-fd N]
 ```
 
 `ua-nat-up` makes ua-1 the NAT of case N01, which keeps the port. It makes the network
