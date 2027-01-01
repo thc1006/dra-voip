@@ -39,7 +39,7 @@ func TestParseFlags(t *testing.T) {
 	if _, err := parseFlags([]string{"-out=x", "-worker=http://[::1]:80"}); err != nil {
 		t.Error(err)
 	}
-	for _, bad := range []string{"-capacity=0", "-pressure=17", "-pressure=-1", "-gate=open", "-budget=0", "-poll=0",
+	for _, bad := range []string{"-capacity=0", "-pressure=17", "-pressure=-1", "-gate=open", "-queue=-1", "-queue=1025", "-budget=0", "-poll=0",
 		"-delay-min=1m", "-delay-max=61s", "-burst=1025", "-rounds=1000000", "-worker=https://127.0.0.1:123",
 		"-worker=http://127.0.0.1:0", "-worker=http://host:80", "-worker=http://10.0.0.1:80",
 		"-worker=http://127.0.0.1:12/turn", "-worker=http://user@127.0.0.1:80", "leftover"} {
