@@ -42,6 +42,7 @@ func run() error {
 	flag.StringVar(&c.Runtime, "runtime", "", "runtime the Actors must run under: gvisor or microvm")
 	flag.StringVar(&l.prefix, "prefix", "", "new name; the Actors are NAME-a and NAME-b")
 	flag.StringVar(&l.template, "template", "", "ActorTemplate of voice-worker")
+	flag.StringVar(&l.mode, "mode", "normal", "what ends the first Actor: normal, eviction or crash")
 	fidelity := flag.String("fidelity", "memory", "what a snapshot must hold: memory, rootfs or volumes")
 	timeout := flag.Duration("timeout", 5*time.Minute, "limit of the whole run")
 	execute := flag.Bool("execute", false, "create the two Actors, which stay afterwards")
@@ -50,6 +51,9 @@ func run() error {
 	if flag.NArg() != 0 || l.prefix == "" || l.template == "" || l.fidelity == "" || *timeout <= 0 {
 		return errors.New("needs -prefix, -template, a known -fidelity, a positive -timeout and no arguments")
 	}
+	if l.mode != "normal" && l.mode != "eviction" && l.mode != "crash" {
+		return fmt.Errorf("unknown -mode %q", l.mode)
+	}
 	if !*execute {
 		return errors.New("nothing was sent: -execute creates two Actors in the current context")
 	}
@@ -57,7 +61,7 @@ func run() error {
 	defer stop()
 	ctx, cancel := context.WithTimeout(ctx, *timeout)
 	defer cancel()
-	l.actors, l.runtime, l.mode, l.out = c, c.Runtime, "normal", json.NewEncoder(os.Stdout)
+	l.actors, l.runtime, l.every, l.out = c, c.Runtime, time.Second, json.NewEncoder(os.Stdout)
 	return l.run(ctx)
 }
 
