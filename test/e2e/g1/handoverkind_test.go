@@ -21,6 +21,7 @@ package g1
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -210,7 +211,9 @@ func TestNodeHandoverKilled(t *testing.T) {
 	}); !ok {
 		t.Fatalf("the old Pod on %s runs on a minute after its container was killed", hit)
 	}
-	k.setNodeImage(k.nodeImage("e2e-handover"))
+	good := k.nodeImage("e2e-handover")
+	k.setNodeImage(good)
+	k.wakeController(good)
 	k.surged()
 	k.stillServing("the kill of the old Pod", want)
 }
@@ -518,6 +521,26 @@ func (k *caseRun) pluginBack() {
 	k.t.Helper()
 	if away, wiped := k.pluginAway(); away >= 30*time.Second || wiped {
 		k.t.Errorf("a worker was without its plugin for %s, slices deleted: %t; want less than 30 s and none", away, wiped)
+	}
+}
+
+// wakeController annotates the DaemonSet once each worker has had a ready Pod
+// of image for longer than minReadySeconds. After new Pods on two nodes get
+// ready seconds apart, the DaemonSet controller may not sync again by itself.
+func (k *caseRun) wakeController(image string) {
+	k.t.Helper()
+	available := func(p corev1.Pod) bool {
+		return p.Spec.Containers[0].Image == image && slices.ContainsFunc(p.Status.Conditions, func(c corev1.PodCondition) bool {
+			return c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue && time.Since(c.LastTransitionTime.Time) > 16*time.Second
+		})
+	}
+	for _, w := range k.c.Workers {
+		if _, ok := kind.WaitFor(3*time.Minute, func() bool { return slices.ContainsFunc(k.nodePods(w), available) }); !ok {
+			k.t.Fatalf("no Pod of %s on %s was ready for 16 s", image, w)
+		}
+	}
+	if _, err := k.c.Kubectl("annotate", "-n", "dra-voip-system", "daemonset/dra-voip-node", "dra-voip-e2e/wake=1"); err != nil {
+		k.t.Fatal(err)
 	}
 }
 
