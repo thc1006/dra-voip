@@ -54,6 +54,27 @@ The output names the host, its kernel and its load. Caller, worker and gateway
 share that host, and there is no network, so the numbers say nothing about a
 call over one.
 
+### Speak to it
+
+`spoken/listen.py` recognizes the word hello with pocketsphinx, on the CPU and
+without a network. This needs an ffmpeg that has flite, for the caller's voice,
+and Python 3.10 to 3.13 on x86-64 Linux with glibc:
+
+```sh
+python3 -m venv venv
+venv/bin/pip install --require-hashes --no-deps --only-binary :all: \
+  -r experimental/voice/spoken/requirements.txt
+venv/bin/python -B experimental/voice/check_spoken.py --bin "$B" --out spoken
+```
+
+The check has four synthetic voices say hello and 24 other words. It then calls
+the gateway with hello, another word, silence and a command that is one frame
+short, and only the first may get a reply, which is kept in `received.wav`.
+
+Twelve of the other words sound like hello. In one run it was heard in 14 of
+their 48 tries, with below, follow and pillow among them. So this shows the path
+from speech to reply, and not that a caller's other words are refused.
+
 ## Call it through the lab proxy
 
 This call has not been tried in the lab yet. Use private IPv4 addresses without
@@ -107,6 +128,9 @@ input, and replies if the program prints `hello`. If it prints `reject`, fails
 or takes longer than `-budget`, the event log says so and the call has no reply.
 The program sees no environment variable but PATH. Such a call has one turn, and
 the caller cannot interrupt it.
+
+`spoken/listen.py` took 1.0 to 1.3 s for a command in six runs on one machine,
+so the default `-budget` of 500 ms is too short for it.
 
 ### With an Agent Substrate Actor
 

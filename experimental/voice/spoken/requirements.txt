@@ -1,0 +1,13 @@
+# The wheels for Python 3.10 to 3.13 on x86-64 Linux with glibc. Install with
+# --require-hashes --no-deps: pocketsphinx names sounddevice, which only its
+# live input needs.
+pocketsphinx==5.0.4 \
+    --hash=sha256:1252b6ba31fb1404aa10d182d9b2685a3cac1753729390c8ec2dde0a882d88b9 \
+    --hash=sha256:a3541ad8b6ce00230bd96fe520d48c3a252e031531bc8337dfccf7553cbca998 \
+    --hash=sha256:efd1ab4a14560764b4d635f4995994e6d94d6fa70a00f5e38d08418a90ea8547 \
+    --hash=sha256:51d220084d0f465608894ef885c0d03936d56998c858abc0f96bf81f0cc924b1
+webrtcvad-wheels==2.0.14.post1 \
+    --hash=sha256:623353ac9631d0f533dccfb22580a204695a797e841bd243f295df1f7ec14623 \
+    --hash=sha256:f20b5a3c9c206ab8572120a61cd5d175a65e059bd2e4cd2de28db4c17c5269dd \
+    --hash=sha256:0cdacbdba4551e55481b8bddd44f2faf5d5021eba3662c56a21b9342945f8c92 \
+    --hash=sha256:70176f1a20edb64d55616161361b0f71105a16041b1e205685c8af3f7c8dc727
