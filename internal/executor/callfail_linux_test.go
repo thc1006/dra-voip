@@ -221,3 +221,38 @@ func TestFenceEachCallFails(t *testing.T) {
 			}
 		})
 }
+
+// Reopen opens Kamailio under its token, and with no set as a candidate that
+// a failed call left pending. It refuses a candidate whose relay it cannot
+// check, and takes a failed read of unused for a used Kamailio.
+func TestReopenEachCallFails(t *testing.T) {
+	setup := func(t *testing.T) (*Executor, *fakeCtl, *fakeAPI) {
+		e, ctl, api := restarted(t)
+		if err := e.Fence(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		return e, ctl, api
+	}
+	eachCall(t, setup, func(e *Executor) error { return e.Reopen(t.Context()) },
+		func(call string, e *Executor, ctl *fakeCtl, _ *fakeAPI) {
+			r, err := e.Load()
+			open, cand := ctl.shv["auth_ready"] == 1, ctl.tables["cand"]["sets"]
+			if err != nil || !open && !r.Closed || open && (ctl.tables["tok"]["token"] != r.Incarnation || cand != "" && r.Sets[7].Pending) {
+				t.Errorf("%s failed: open %t with candidates %q and tok %q, record %+v, %v", call, open, cand, ctl.tables["tok"], r, err)
+			}
+		}, "list RelayEpochs", "list EndpointOwnerships", enable7, "rtpengine.show udp:10.0.0.1:2223",
+		"htable.get tok token", "pv.shvGet auth_ready", "dlg.list", "pv.shvGet swept", "htable.dump dels")
+}
+
+// Kamailio stays closed, and a record of its new incarnation too, while a
+// call of that incarnation's start fails.
+func TestNewIncarnationEachCallFails(t *testing.T) {
+	eachCall(t, restarted, func(e *Executor) error { return e.Fence(t.Context()) },
+		func(call string, e *Executor, ctl *fakeCtl, api *fakeAPI) {
+			r, err := e.Load()
+			a := api.term.Status.FenceAck
+			if err != nil || !r.Closed && r.Incarnation != "tok-1" || ctl.shv["auth_ready"] != 0 || ctl.tables["cand"]["sets"] != "" || a.Incarnation != "tok-1" {
+				t.Errorf("%s failed: record %+v, %v, auth_ready %d, cand %q, fenceAck %+v", call, r, err, ctl.shv["auth_ready"], ctl.tables["cand"], a)
+			}
+		})
+}
