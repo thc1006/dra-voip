@@ -96,6 +96,9 @@ func TestO01Commands(t *testing.T) {
 	for variant, commands := range map[string][]string{
 		"maintenance": slices.Concat([]string{access}, drainSteps, uncordonSteps),
 		"reboot":      slices.Concat([]string{access}, drainSteps, []string{counters, access}, uncordonSteps),
+		"kamailio": slices.Concat([]string{access, access}, relaySteps, relaySteps,
+			[]string{"kubectl get controlterm kamailio-0 -o json", "kubectl delete pod -n <namespace> <pod>", "kubectl drain <node>"}, uncordonSteps,
+			[]string{"kubectl get controlterm kamailio-0 -o json", "kubectl get controlterms -o json", "kubectl get relayepochs -o json"}, uncordonSteps),
 		"retire": {
 			access,
 			"kubectl delete pod -n <namespace> <pod>",
