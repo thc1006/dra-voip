@@ -58,6 +58,12 @@ const (
 	accessStep   = "kubectl get endpointownership <record> -o json |\n  nftrules -node <node> -access "
 )
 
+// retireSteps retire a block and add another.
+var retireSteps = []string{
+	"dra-voip-plan retire ", "kubectl get endpointownership <record> -o json | jq ", "kubectl get resourceslices ",
+	"dra-voip-plan retire ", "ip -4 -o addr show\n", "dra-voip-plan plan ", "dra-voip-plan add-block ", countersStep, accessStep, "kubectl get resourceslices ",
+}
+
 // relaySteps end the relays of a node and wait for its blocks.
 var relaySteps = drainSteps[:len(drainSteps)-1]
 
@@ -69,10 +75,11 @@ var guideSteps = map[string][]string{
 	"kamailio": slices.Concat([]string{accessStep, accessStep}, relaySteps, relaySteps,
 		[]string{"kubectl get controlterm kamailio-0 ", "kubectl delete pod ", "kubectl drain "}, uncordonSteps,
 		[]string{"kubectl get controlterm kamailio-0 ", "kubectl get controlterms ", "kubectl get relayepochs "}, uncordonSteps),
-	"retire": {
-		accessStep, "kubectl delete pod ", "dra-voip-plan retire ", "kubectl get endpointownership <record> -o json | jq ", "kubectl get resourceslices ",
-		"dra-voip-plan retire ", "ip -4 -o addr show\n", "dra-voip-plan plan ", "dra-voip-plan add-block ", countersStep, accessStep, "kubectl get resourceslices ",
-	},
+	"retire": slices.Concat([]string{accessStep, "kubectl delete pod "}, retireSteps),
+	"unregistered": slices.Concat([]string{accessStep, "kubectl cordon ", "kubectl get node ", "kubectl get pods -A ", "kubectl delete pod ",
+		"kubectl get relayepochs ", "kubectl get pods -A ", "kubectl get resourceslices "}, retireSteps,
+		[]string{"kubectl drain ", "kubectl get pods -n dra-voip-system ", "kubectl get resourceslices ", "kubectl get blockquarantines ",
+			"kubectl get relaydrains ", "kubectl uncordon "}),
 }
 
 // readRecords decodes the JSON objects of dir's file name. One that was cut
