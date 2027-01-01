@@ -38,7 +38,7 @@ var removeJournalDirs = files.RemoveJournalDirs
 // claims, and then their journals, once the block is granted again (design
 // L460). It also removes the journals that an earlier round set aside.
 func (n *Node) CollectEpochs(ctx context.Context) error {
-	return errors.Join(n.collectDue(ctx), removeJournalDirs(n.Journal))
+	return errors.Join(n.collectDue(ctx), n.removeSetAside(ctx))
 }
 
 // collectDue deletes the RelayEpochs and sets the journals aside, with one
@@ -107,15 +107,8 @@ func (n *Node) setAsideJournals(ctx context.Context, b state.NamedBlock) error {
 	// stored before them or after them. The directories are emptied later,
 	// without the local lock.
 	return n.Ledger.update(ctx, func(tx *ledgerTx) error {
-		if n.Ledger.refused.Load() {
-			return fmt.Errorf("%w: journals of block %s stay after a refused write to state.db", reconcile.ErrRetry, b.Name)
-		}
 		// b may have been quarantined since it was listed.
-		r, _, err := tx.tx.Block(n.Record, b.Name)
-		n.mu.Lock()
-		unstored := n.unstored[b.Name]
-		n.mu.Unlock()
-		if err != nil || unstored != "" || r.State == "Quarantined" || r.RetiredFrom == "Quarantined" {
+		if keep, err := n.keepJournals(tx, b.Name); err != nil || keep {
 			return err
 		}
 		var errs []error
@@ -141,6 +134,61 @@ func (n *Node) setAsideJournals(ctx context.Context, b state.NamedBlock) error {
 		}
 		return errors.Join(errs...)
 	})
+}
+
+// keepJournals reports whether the journals of block stay, as it is
+// Quarantined, also if that is not stored yet, or Retired from Quarantined.
+// After a refused write to state.db, which may have been an isolation, it
+// returns ErrRetry.
+func (n *Node) keepJournals(tx *ledgerTx, block string) (bool, error) {
+	if n.Ledger.refused.Load() {
+		return true, fmt.Errorf("%w: journals of block %s stay after a refused write to state.db", reconcile.ErrRetry, block)
+	}
+	r, ok, err := tx.tx.Block(n.Record, block)
+	n.mu.Lock()
+	unstored := n.unstored[block]
+	n.mu.Unlock()
+	return !ok || unstored != "" || r.State == "Quarantined" || r.RetiredFrom == "Quarantined", err
+}
+
+// removeSetAside removes the journals set aside, now or by an earlier round,
+// but for those that keepJournals keeps by now, or whose claim state.db does
+// not have.
+func (n *Node) removeSetAside(ctx context.Context) error {
+	uids, err := files.JournalsSetAside(n.Journal)
+	if err != nil {
+		return err
+	}
+	var due []string
+	find := func(tx *ledgerTx) error {
+		due = nil
+		for _, uid := range uids {
+			g, _, err := tx.tx.Claim(state.Granted, uid)
+			if err != nil {
+				return err
+			}
+			if g.Record != n.Record {
+				continue
+			}
+			keep, err := n.keepJournals(tx, g.Block)
+			if err != nil {
+				return err
+			}
+			if !keep {
+				due = append(due, uid)
+			}
+		}
+		return nil
+	}
+	// An update fails for a while after a failed commit, which may be that
+	// of an isolation. The view spares a commit per round for those kept.
+	if err := n.Ledger.view(find); err != nil || len(due) == 0 {
+		return err
+	}
+	if err := n.Ledger.update(ctx, find); err != nil {
+		return err
+	}
+	return removeJournalDirs(n.Journal, due)
 }
 
 // allEnded reports whether each epoch of claim uid has ended.

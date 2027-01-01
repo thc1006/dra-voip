@@ -105,21 +105,26 @@ func SetAsideJournalDir(journal, uid string) error {
 	return os.Rename(filepath.Join(journal, uid), filepath.Join(journal, asidePrefix+uid))
 }
 
-// RemoveJournalDirs removes the journal directories set aside in journal.
+// JournalsSetAside returns the UIDs of the claims whose journal directories
+// are set aside in journal.
+func JournalsSetAside(journal string) ([]string, error) {
+	dirs, err := os.ReadDir(journal)
+	var uids []string
+	for _, d := range dirs {
+		if uid, ok := strings.CutPrefix(d.Name(), asidePrefix); ok && ValidUID(uid) == nil {
+			uids = append(uids, uid)
+		}
+	}
+	return uids, err
+}
+
+// RemoveJournalDirs removes the directories of uids set aside in journal.
 // It takes each from the relay's user first: the node may not write in
 // another user's directory. One that a crash brings back goes next time.
-func RemoveJournalDirs(journal string) error {
-	dirs, err := os.ReadDir(journal)
-	if err != nil {
-		return err
-	}
+func RemoveJournalDirs(journal string, uids []string) error {
 	var errs []error
-	for _, d := range dirs {
-		uid, ok := strings.CutPrefix(d.Name(), asidePrefix)
-		if !ok || ValidUID(uid) != nil {
-			continue
-		}
-		dir := filepath.Join(journal, d.Name())
+	for _, uid := range uids {
+		dir := filepath.Join(journal, asidePrefix+uid)
 		err := lchown(dir, os.Geteuid(), os.Getegid())
 		if err == nil {
 			err = os.RemoveAll(dir)

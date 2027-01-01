@@ -21,6 +21,7 @@ package node
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -188,7 +189,7 @@ func TestCollectJournalsRemovalFails(t *testing.T) {
 func TestCollectJournalsOutsideLock(t *testing.T) {
 	tn, dir := grantedAgain(t)
 	started, release := make(chan struct{}), make(chan struct{})
-	setVar(t, &removeJournalDirs, func(string) error {
+	setVar(t, &removeJournalDirs, func(string, []string) error {
 		close(started)
 		<-release
 		return nil
@@ -215,23 +216,90 @@ func TestCollectJournalsOutsideLock(t *testing.T) {
 }
 
 // A directory set aside that an earlier round did not remove goes in a
-// later one, also if a write was refused and no block is granted.
+// later one, also if no block is granted, but not after a refused write or
+// while writes wait. That of a claim state.db does not have stays.
 func TestCollectJournalsLeftAside(t *testing.T) {
 	tn := newTestNode(t)
-	const earlier = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d"
-	dir, err := files.MakeJournalDir(tn.Journal, earlier, os.Getuid())
-	if err == nil {
-		err = errors.Join(os.WriteFile(filepath.Join(dir, files.JournalName), nil, 0o600), files.SetAsideJournalDir(tn.Journal, earlier))
-	}
+	const earlier, unknown = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d", "9a8b7c6d-5e4f-4a3b-8c2d-000000000001"
+	err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+		_, err := tx.AddClaim(state.Granted, earlier, state.ClaimEntry{Record: testRecord, Block: testBlock, Source: state.SourcePrepare})
+		return err
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	tn.Ledger.refused.Store(true)
-	if err := tn.CollectEpochs(t.Context()); err != nil {
-		t.Error(err)
+	for _, uid := range []string{earlier, unknown} {
+		dir, err := files.MakeJournalDir(tn.Journal, uid, os.Getuid())
+		if err == nil {
+			err = errors.Join(os.WriteFile(filepath.Join(dir, files.JournalName), nil, 0o600), files.SetAsideJournalDir(tn.Journal, uid))
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
-	if left, err := os.ReadDir(tn.Journal); err != nil || len(left) != 0 {
-		t.Errorf("left %v, %v; want none", left, err)
+	for _, c := range []struct {
+		refused bool
+		frozen  time.Time
+		want    error
+		left    []string
+	}{
+		{true, time.Time{}, reconcile.ErrRetry, []string{unknown, earlier}},
+		{false, time.Now().Add(time.Hour), reconcile.ErrRetry, []string{unknown, earlier}},
+		{false, time.Time{}, nil, []string{unknown}},
+	} {
+		tn.Ledger.refused.Store(c.refused)
+		tn.Ledger.frozen = c.frozen
+		if err := tn.CollectEpochs(t.Context()); !errors.Is(err, c.want) {
+			t.Errorf("refused %t, frozen until %v: %v, want %v", c.refused, c.frozen, err, c.want)
+		}
+		if left, err := files.JournalsSetAside(tn.Journal); err != nil || !slices.Equal(left, c.left) {
+			t.Errorf("refused %t, frozen until %v: left %q, %v; want %q", c.refused, c.frozen, left, err, c.left)
+		}
+	}
+}
+
+// A directory set aside that a round could not empty stays once its block
+// is quarantined, also if that is not stored or the block retired from it.
+func TestCollectJournalsQuarantinedAside(t *testing.T) {
+	for name, quarantine := range map[string]func(*testNode) error{
+		"stored": func(tn *testNode) error { return tn.quarantine(t.Context(), testBlock, "Prepared", "ForeignSocket") },
+		"not stored": func(tn *testNode) error {
+			tn.Ledger.frozen = time.Now().Add(time.Hour)
+			err := tn.quarantine(t.Context(), testBlock, "Prepared", "ForeignSocket")
+			tn.Ledger.frozen = time.Time{}
+			tn.Ledger.refused.Store(false) // as a new round does
+			if !errors.Is(err, reconcile.ErrRetry) {
+				return fmt.Errorf("quarantine: %v, want ErrRetry", err)
+			}
+			return nil
+		},
+		"retired": func(tn *testNode) error {
+			return state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+				return tx.ChangeBlock(testRecord, testBlock, func(b *state.BlockRecord) error {
+					b.State, b.RetiredFrom = "Retired", "Quarantined"
+					return nil
+				})
+			})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tn, dir := grantedAgain(t)
+			busy := errors.New("busy")
+			setVar(t, &removeJournalDirs, func(string, []string) error { return busy })
+			if err := tn.CollectEpochs(t.Context()); !errors.Is(err, busy) {
+				t.Fatalf("first round: %v, want %v", err, busy)
+			}
+			removeJournalDirs = files.RemoveJournalDirs
+			if err := quarantine(tn); err != nil {
+				t.Fatal(err)
+			}
+			if err := tn.CollectEpochs(t.Context()); err != nil {
+				t.Errorf("next round: %v", err)
+			}
+			if left, err := files.JournalsSetAside(tn.Journal); err != nil || !slices.Equal(left, []string{filepath.Base(dir)}) {
+				t.Errorf("left %q, %v; want %s", left, err, filepath.Base(dir))
+			}
+		})
 	}
 }
 
