@@ -912,14 +912,14 @@ Five core cases are judged from the runs of another case and cannot be named: NG
 from M14, except its `reinvite-cancel`.
 
 The last line that the runner prints has the verdict of the attempt, such as
-`K05 series 1 attempt 1: PASS []`, and it exits 0 only for PASS. In the evidence directory:
+`K05 series 1 attempt 1: PASS []`. Above it is one such line for each other case judged from its
+runs. The runner exits 0 only if all of them are PASS. In the evidence directory:
 
 - `<case>/<variant>/run.json` has the variant's verdict, and `driver.log` beside it what the
   driver printed.
 - `<case>/series-<s>-attempt-<n>.json` is the summary of the attempt, with its verdict.
 - `<case>/also/<other case>/` holds a `run.json` for each variant, and a summary, of a case
-  judged from these runs. The runner's last line and exit status leave its verdict out, so read
-  it here.
+  judged from these runs.
 
 After the three attempts of a formal series, give the same `g3run` their `-evidence` directories, in
 the order of the attempts. For an attempt that was run again, give the directory of the rerun.

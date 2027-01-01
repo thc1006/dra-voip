@@ -26,12 +26,14 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g2"
 	"github.com/thc1006/dra-voip/test/e2e/g3"
+	"github.com/thc1006/dra-voip/test/e2e/g3/labfake"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
@@ -199,6 +201,76 @@ func TestStatus(t *testing.T) {
 		if got := status(g1.Summary{Verdict: runjson.VerdictValue(tc.verdict)}, tc.err); got != tc.want {
 			t.Errorf("status(%s, %v) = %d, want %d", tc.verdict, tc.err, got, tc.want)
 		}
+	}
+}
+
+// The exit status is 0 only if the case and those in Also are PASS.
+// finish is told only of a failure of the case itself.
+func TestRunAttempt(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "driver.sh"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	c := g3.Case{ID: "T00", Driver: "driver.sh", Variants: []g3.Variant{{Name: "one", Also: []string{"T98", "T99"}}}}
+	a, err := newAttempt(c, nil, 1, 2, "check", "lab")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		for _, id := range []string{"T00", "T98", "T99"} {
+			delete(g3.Judges, id)
+		}
+	})
+	for i, tc := range []struct {
+		results []runjson.JudgmentResult // of T00, T98 and T99
+		end     error
+		code    int
+		want    []string // the verdicts printed, T00's last
+	}{
+		{[]runjson.JudgmentResult{"holds", "holds", "holds"}, nil, 0, []string{"T98 PASS", "T99 PASS", "T00 PASS"}},
+		{[]runjson.JudgmentResult{"holds", "fail", "holds"}, nil, 1, []string{"T98 FAIL", "T99 PASS", "T00 PASS"}},
+		{[]runjson.JudgmentResult{"holds", "holds", "void"}, nil, 1, []string{"T98 PASS", "T99 INVALID", "T00 PASS"}},
+		{[]runjson.JudgmentResult{"fail", "holds", "holds"}, nil, 1, []string{"T98 PASS", "T99 PASS", "T00 FAIL"}},
+		{[]runjson.JudgmentResult{"holds", "holds", "holds"}, errors.New("x"), 1, []string{"T98 PASS", "T99 PASS", "T00 PASS"}},
+	} {
+		for j, id := range []string{"T00", "T98", "T99"} {
+			g3.Judges[id] = func(string) ([]g1.Observation, error) {
+				return []g1.Observation{{Kind: "test", Result: tc.results[j]}}, nil
+			}
+		}
+		var out strings.Builder
+		var failed bool
+		rn := &g3.Runner{Root: root, Head: "c0ffee", Look: recordLab}
+		code := runAttempt(t.Context(), rn, c, a, 1, filepath.Join(root, strconv.Itoa(i)), &out, io.Discard, func(f bool) error {
+			failed = f
+			return tc.end
+		})
+		var got []string
+		for _, m := range regexp.MustCompile(`(?m)^(T\d\d) series 1 attempt 2: ([A-Z]+) `).FindAllStringSubmatch(out.String(), -1) {
+			got = append(got, m[1]+" "+m[2])
+		}
+		if code != tc.code || !slices.Equal(got, tc.want) || failed != (tc.results[0] != "holds") {
+			t.Errorf("results %q, end %v: exit status %d, %q, failed %t; want %d, %q", tc.results, tc.end, code, out.String(), failed, tc.code, tc.want)
+		}
+	}
+	// The summary of T98 that is there is not written over.
+	labfake.WriteFiles(t, map[string]string{filepath.Join(root, "also", "T98", "series-1-attempt-2.json"): ""})
+	var out strings.Builder
+	code := runAttempt(t.Context(), &g3.Runner{Root: root, Head: "c0ffee", Look: recordLab}, c, a, 1, root, &out, io.Discard, func(bool) error { return nil })
+	if code != 1 || !strings.HasPrefix(out.String(), "T99 series 1 attempt 2: PASS ") {
+		t.Errorf("without a summary of T98: exit status %d, %q; want 1 and no line of T98", code, out.String())
+	}
+	// A refused attempt ran nothing.
+	a.Variants = []string{"two"}
+	out.Reset()
+	code = runAttempt(t.Context(), &g3.Runner{Root: root}, c, a, 1, filepath.Join(root, "refused"), &out, io.Discard, func(failed bool) error {
+		if failed {
+			t.Error("finish was told that a refused attempt failed")
+		}
+		return nil
+	})
+	if code != 1 || !strings.HasPrefix(out.String(), "T00 series 0 attempt 0: ") {
+		t.Errorf("a refused attempt: exit status %d, %q; want 1 and a line of T00", code, out.String())
 	}
 }
 

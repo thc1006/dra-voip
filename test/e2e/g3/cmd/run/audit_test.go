@@ -33,6 +33,14 @@ import (
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
+// recordLab is a Look that records all a summary asks of a run on the lab.
+func recordLab(_ context.Context, r *g1.VariantRun, _ string) error {
+	r.Build.Images = []runjson.Image{{Name: "dra-voip-node"}, {Name: "voip-controller"}}
+	r.DRAVoIP.WitnessSource = map[string][]string{"dra-voip-node": {"none"}, "voip-controller": {"none"}}
+	r.Cluster = json.RawMessage(`{"nodeImage": {"notApplicable": "lab"}, "nodes": [{"name": "cp", "controlPlane": true}]}`)
+	return nil
+}
+
 // formalM17 has the runner run attempts 1 to 3 of M17 at commits, with a
 // driver that does nothing and judges that give M17 and NG04 the results
 // m17 and ng04, one for each attempt. It returns their evidence directories.
@@ -54,12 +62,7 @@ func formalM17(t *testing.T, commits [3]string, m17, ng04 [3]runjson.JudgmentRes
 			return []g1.Observation{{Kind: "test", Result: results[n]}}, nil
 		}
 	}
-	rn := &g3.Runner{Root: root, Look: func(_ context.Context, r *g1.VariantRun, _ string) error {
-		r.Build.Images = []runjson.Image{{Name: "dra-voip-node"}, {Name: "voip-controller"}}
-		r.DRAVoIP.WitnessSource = map[string][]string{"dra-voip-node": {"none"}, "voip-controller": {"none"}}
-		r.Cluster = json.RawMessage(`{"nodeImage": {"notApplicable": "lab"}, "nodes": [{"name": "cp", "controlPlane": true}]}`)
-		return nil
-	}}
+	rn := &g3.Runner{Root: root, Look: recordLab}
 	var dirs []string
 	for ; n < 3; n++ {
 		a, err := newAttempt(c, nil, 2, n+1, "formal", "lab")
