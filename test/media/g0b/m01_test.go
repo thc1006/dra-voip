@@ -337,6 +337,7 @@ func TestRunM01KernelModule(t *testing.T) {
 
 // A run with netem needs its modules loaded before it starts.
 func TestRunM01NetemModules(t *testing.T) {
+	rulesLoaded(t)
 	old := checkLoaded
 	t.Cleanup(func() { checkLoaded = old })
 	var got []string
@@ -349,7 +350,7 @@ func TestRunM01NetemModules(t *testing.T) {
 	if !slices.Equal(got, []string{"sch_netem", "sch_htb", "cls_u32"}) {
 		t.Errorf("checked modules %q", got)
 	}
-	if !slices.Contains(s.Gates.NotStarted, "precondition/kernel-module: sch_netem not loaded") || slices.Contains(o.steps, "markNeedsRevert") {
+	if !slices.Equal(s.Gates.NotStarted, []string{"precondition/kernel-module: sch_netem not loaded"}) || slices.Contains(o.steps, "markNeedsRevert") {
 		t.Errorf("not started %q, steps %q; want no start", s.Gates.NotStarted, o.steps)
 	}
 	got = nil
