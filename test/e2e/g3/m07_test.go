@@ -752,7 +752,9 @@ func TestM07HeldACK(t *testing.T) {
 // the API server before the kill and starts it once SIPp's calls were
 // refused, without a read of it in between. The call of a ringing-* or
 // bye-* variant waits for its callee's 200 from before the kill until
-// Ready, and that of an ack-* variant for its caller's ACK.
+// Ready, and that of an ack-* variant for its caller's ACK. The api-observed
+// cases and those of new-* set M07_OBSERVE_API=1, which adds files only to a
+// check of api-sigkill and changes no observation, also when its reads fail.
 func TestM07Lab(t *testing.T) {
 	first, last := t.TempDir(), t.TempDir()
 	// The oracle call comes after Ready.
@@ -774,6 +776,9 @@ func TestM07Lab(t *testing.T) {
 		{"new-still-there", "sigterm", "new", "True", "holds holds holds void holds"},
 		{"new-never-ready", "sigkill", "new", "False", "holds fail void holds void"},
 		{"api-sigkill", "sigkill", "api", "True", "holds holds holds holds holds holds"},
+		{"api-observed", "sigkill", "api", "True", "holds holds holds holds holds holds"},
+		{"api-observed-unread", "sigkill", "api", "True", "holds holds holds holds holds holds"},
+		{"api-observed-formal", "sigkill", "api", "True", "holds holds holds holds holds holds"},
 		{"api-still-there", "sigkill", "api", "True", "holds holds holds void void holds"},
 		{"ringing-sigterm", "sigterm", "ringing", "True", "holds holds holds holds holds holds"},
 		{"ringing-never-ready", "sigterm", "ringing", "False", "holds fail void void holds void"},
@@ -813,7 +818,12 @@ func TestM07Lab(t *testing.T) {
   {"spec": {"claimUID": "u2", "candidate": true}, "status": {"readBack": "Matched"}}]}' ;;
 *"get controlterm"*)
   i=1; [ ! -e `+fake+`/killed ] || i=2
+  # The driver ends the reads of /readyz with the run, so this waits for three.
+  case `+tc.name+`$i in api-observed2 | api-observed-unread2)
+    for n in $(seq 600); do [ "$(wc -l <`+out+`/readyz.tsv)" -lt 3 ] || break; sleep 0.05; done ;;
+  esac
   echo '{"status": {"admission": "Open", "fenceAck": {"incarnation": "i'$i'"}}}' ;;
+*"logs -n kube-system -l "*" --timestamps --tail=-1") echo "a line"; [ `+tc.name+` != api-observed-unread ] || exit 1 ;;
 *"logs -n voip-ns2 relay-2 -c relay"*) for i in 1 2 3 4; do echo "Confirmed peer address"; done ;;
 *"logs -n voip-ns1 relay-1 -c relay"*)
   # No delete follows a lost BYE, so the log waits for the BYE itself.
@@ -850,6 +860,10 @@ for x; do [ "$x" = -- ] && break; h=$x; done
 shift $(($# - 1))
 echo "ssh $h $1" >>` + calls + `
 case "$1" in
+*https://10.96.0.1/readyz)
+  [ ` + tc.name + ` != api-observed-unread ] || exit 255
+  if [ -e ` + fake + `/killed ] && [ ! -e ` + fake + `/refused ]; then touch ` + fake + `/refused; printf 000; exit 7; fi
+  printf 200 ;;
 *"sudo sh -s"*) cat >/dev/null; touch ` + fake + `/killed; exit ` + status + ` ;;
 *"podman load"*) echo aa11 ;;
 *"--name dravoip-load-uac-new"*) case ` + tc.name + ` in start-failed-ended | sipp-not-started) exit 125 ;; esac ;;
@@ -917,6 +931,12 @@ while :; do sleep 0.05; done
 			})
 			cmd := exec.Command(filepath.Join("..", "..", "..", "test", "e2e", "g3", "m07lab.sh"), out)
 			cmd.Env = append(append(os.Environ(), env...), "M07_VARIANT="+tc.variant, "M07_CALL="+tc.call, "M07_READY_WITHIN=1")
+			if strings.HasPrefix(tc.name, "api-observed") || tc.call == "new" {
+				cmd.Env = append(cmd.Env, "M07_OBSERVE_API=1")
+			}
+			if tc.name == "api-observed-formal" {
+				cmd.Env = append(cmd.Env, "G3_PURPOSE=formal")
+			}
 			if tc.name == "ack-bye-lost" {
 				cmd.Env = append(cmd.Env, "M07_DELETE_WITHIN=1") // no delete comes
 			}
@@ -974,6 +994,7 @@ while :; do sleep 0.05; done
 				t.Errorf("m07lab.sh: %v\n%s\ncalls:\n%s\nwant %q in order, two calls at the kill %t and an oracle call after it %t", err, b, c, want, tc.call == "", tc.ready == "True")
 			}
 			wantM07(t, out, tc.want)
+			wantObserved(t, out, tc.name)
 			if _, err := os.Stat(filepath.Join(out, "held", "triggers", "release")); (err == nil) != (held && tc.ready == "True") {
 				t.Errorf("the trigger release: %v", err)
 			}
@@ -1000,5 +1021,28 @@ while :; do sleep 0.05; done
 				}
 			}
 		})
+	}
+}
+
+// wantObserved checks what the api-observed cases of TestM07Lab leave in out,
+// and that no other case has any of it.
+func wantObserved(t *testing.T, out, name string) {
+	t.Helper()
+	// Each read has its start and end before this.
+	reads, logs := "", ""
+	switch name {
+	case "api-observed":
+		reads, logs = `(\S+\t){2}0\t200\n(\S+\t){2}7\t000\n(\S+\t){2}0\t200\n`, "a line\n# end\n"
+	case "api-observed-unread":
+		reads, logs = `((\S+\t){2}255\t\n){3,}`, "a line\n"
+	}
+	b, _ := os.ReadFile(filepath.Join(out, "readyz.tsv"))
+	if !regexp.MustCompile("^" + reads + "$").Match(b) {
+		t.Errorf("readyz.tsv is %q, want %s", b, reads)
+	}
+	for _, f := range []string{"kube-apiserver.log", "kube-proxy.log"} {
+		if b, _ := os.ReadFile(filepath.Join(out, f)); string(b) != logs {
+			t.Errorf("%s is %q, want %q", f, b, logs)
+		}
 	}
 }

@@ -39,6 +39,8 @@
 # Ready. The call of ack ends with a BYE 10 s or more after its ACK, and
 # relay-1's log is copied once it has a delete, or after M07_DELETE_WITHIN
 # seconds, 60 by default.
+# With M07_OBSERVE_API=1, a check of api-sigkill also gets readyz.tsv, and
+# kube-apiserver.log and kube-proxy.log, which the judge does not read.
 # OUT_DIR, named for the variant, gets what go run ./test/e2e/g3/cmd/judge M07 OUT_DIR reads.
 
 set -o errexit -o nounset -o pipefail
@@ -116,6 +118,30 @@ refused() {
 # api_server stops or starts the API server on cp.
 api_server() { "$stage/bin/g0run" apiserver "$1" -state "$state" -lock-fd 3 >"$out/api-$1.json"; }
 
+# service_ready reads /readyz at the API server's Service address on
+# Kamailio's node, for a line of readyz.tsv: the read's start and end on the
+# clock of marks.tsv, curl's exit status, or 255 of ssh and 124 after 5 s,
+# and the HTTP status.
+service_ready() {
+  local began code rc=0
+  began=$(date +%s.%N)
+  code=$(timeout --foreground -k 1 5 ssh "${ssh_opts[@]}" "dravoip@$ip" -- \
+    "sudo curl -s -m 2 --cacert /etc/kubernetes/pki/ca.crt -o /dev/null -w '%{http_code}' https://10.96.0.1/readyz" </dev/null) || rc=$?
+  printf '%s\t%s\t%s\t%s\n' "$began" "$(date +%s.%N)" "$rc" "$code" >>"$out/readyz.tsv"
+  [[ $code == 200 ]]
+}
+# observed ends the reads of /readyz, and copies the API server's log and
+# kube-proxy's, whose last line is "# end" when the copy is whole.
+observed() {
+  local c
+  { kill "$reading"; wait "$reading"; } 2>/dev/null || true
+  for c in component=kube-apiserver k8s-app=kube-proxy; do
+    timeout --foreground -k 5 30 kubectl --kubeconfig "$kc" logs -n kube-system -l "$c" --prefix --timestamps --tail=-1 >"$out/${c#*=}.log" ||
+      { log "no whole log of ${c#*=}"; continue; }
+    echo '# end' >>"$out/${c#*=}.log"
+  done
+}
+
 # by_oracle DIR judges the run in DIR of OUT by the oracle, in its run.json.
 by_oracle() { "$stage/bin/g0run" judge -dir "$out/$1" -oracle "$oracle" >"$out/$1.judge" 2>&1 || log "g0run judge exited $?"; }
 # oracle_call DIR places the call after the restart, once Kamailio admits
@@ -176,13 +202,15 @@ reopened() {
     jq -e --arg old "$old_inc" '.status | .admission == "Open" and .fenceAck.incarnation != $old'
 }
 
-call='' held='' api_stopped='' after=call
+call='' held='' api_stopped='' after=call observe='' reading=''
+if [[ $variant == sigkill && ${G3_PURPOSE:-check} == check && ${M07_OBSERVE_API:-} == 1 ]]; then observe=1; fi
 # g2_call runs in a subshell; its g0run holds the lab lock on fd 3.
 # shellcheck disable=SC2329 # the trap calls it
 finish() {
   [[ -z $call ]] || { pkill -TERM -P "$call"; wait "$call"; } 2>/dev/null || true
   held_stop
   [[ -z $api_stopped ]] || api_server start || true
+  [[ -z $reading ]] || observed || true
 }
 trap finish EXIT
 
@@ -213,6 +241,7 @@ ip=$(node_ip "$node")
 # shellcheck disable=SC2034 # reopened reads it
 old_inc=$(k get controlterm kamailio-0 -o json | jq -re .status.fenceAck.incarnation)
 if [[ $M07_CALL == api ]]; then
+  [[ -z $observe ]] || service_ready || log "/readyz is not ok on $node before the stop"
   api_stopped=1
   api_server stop
   mark api-down
@@ -238,6 +267,8 @@ fi
 if [[ $M07_CALL == api ]]; then
   [[ -z $gone ]] || wait_for 120 refused || true
   mark api-up
+  # The reads do not hold the lab lock.
+  if [[ -n $observe ]]; then wait_for 120 service_ready 3>&- & reading=$!; fi
   api_server start
   api_stopped=
 fi
