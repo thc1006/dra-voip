@@ -49,6 +49,7 @@ func (n *Node) UnprepareResourceClaims(ctx context.Context, claims []kubeletplug
 	out := make(map[types.UID]error, len(claims))
 	for _, c := range claims {
 		err := n.unprepare(ctx, string(c.UID))
+		n.taint(ctx)
 		result := map[string]any{"claim": c.UID}
 		if err != nil {
 			result["error"] = err.Error()
