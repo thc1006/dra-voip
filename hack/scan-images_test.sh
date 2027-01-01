@@ -35,7 +35,8 @@ root=$tmp/root
 # download when FAKE_DB_FAIL is set, finds a vulnerability in an image whose
 # ID is in FAKE_VULN, fails to scan one in FAKE_BROKEN, writes no report
 # for one in FAKE_NONE, an empty one for one in FAKE_EMPTY and {} for one
-# in FAKE_OBJECT; the fake runtime saves an image as its ID.
+# in FAKE_OBJECT, and with --format spdx-json writes an SPDX document named
+# after --input; the fake runtime saves an image as its ID.
 mkdir -p "$tmp/fake/pkg" "$tmp/bin"
 cat >"$tmp/fake/pkg/trivy" <<'TRIVY'
 #!/usr/bin/env bash
@@ -43,10 +44,11 @@ for a; do printf '%s ' "${a:-''}"; done >>"$FAKE_LOG"
 echo >>"$FAKE_LOG"
 [[ -n $FAKE_DB_FAIL && " $* " == *" --download-db-only "* ]] && exit 1
 [[ $1 == version ]] && echo '{"Version":"0.77.0","VulnerabilityDB":{"UpdatedAt":"2026-12-21T19:15:13Z"}}'
-id= output= code=0 vulns='[]'
+id= output= code=0 vulns='[]' input= format=
 while (($#)); do
   case $1 in
-    --input) id=$(<"$2") ;;
+    --input) id=$(<"$2") input=$2 ;;
+    --format) format=$2 ;;
     --output) output=$2 ;;
     --exit-code) code=$2 ;;
   esac
@@ -57,6 +59,7 @@ done
 [[ -n $id && " $FAKE_EMPTY " == *" $id "* ]] && { : >"$output"; exit 0; }
 [[ -n $id && " $FAKE_OBJECT " == *" $id "* ]] && { echo '{}' >"$output"; exit 0; }
 [[ -n $id && " $FAKE_VULN " == *" $id "* ]] && vulns='[{"VulnerabilityID":"CVE-2026-0001","Severity":"LOW"}]'
+[[ $format == spdx-json ]] && { echo "{\"spdxVersion\":\"SPDX-2.3\",\"name\":\"$input\",\"packages\":[{}]}" >"$output"; exit 0; }
 [[ -n $output ]] && echo "{\"SchemaVersion\":2,\"Results\":[{\"Vulnerabilities\":$vulns}]}" >"$output"
 [[ $vulns != '[]' ]] && exit "$code"
 exit 0
@@ -193,6 +196,24 @@ check "--report without FILE prints the usage" has "usage:" "$err"
 check "--report without FILE runs no trivy" lines "$tmp/trivy.log" 0
 run -- --report "$report"
 check "--report without NAME is a usage error" test "$rc" -eq 2
+
+mkdir "$tmp/sboms"
+run FAKE_DB_FAIL=1 -- --sbom "$tmp/sboms" voip-relay voip-controller
+check "sbom: passes without the database" test "$rc" -eq 0
+for name in voip-relay voip-controller; do
+  check "sbom: $name's document is named after it" test "$(jq -r .name "$tmp/sboms/$name.image.spdx.json")" == "$name"
+done
+for flag in "--config ''" "--ignorefile ''" --disable-telemetry; do
+  check "sbom: sets $flag" test "$(grep -cF -- "$flag" "$tmp/trivy.log")" -eq 2
+done
+for bad in FAKE_BROKEN FAKE_NONE FAKE_EMPTY FAKE_OBJECT; do
+  rm -f "$tmp/sboms/voip-relay.image.spdx.json"
+  run $bad=sha256:relay -- --sbom "$tmp/sboms" voip-relay
+  check "sbom: fails with $bad" test "$rc" -ne 0
+  check "sbom: no file with $bad" test ! -e "$tmp/sboms/voip-relay.image.spdx.json"
+done
+run -- --sbom "$tmp/sboms"
+check "--sbom without NAME is a usage error" test "$rc" -eq 2
 
 echo tampered >"$root/_output/bin/trivy-0.77.0"
 run -- voip-relay
