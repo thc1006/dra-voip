@@ -48,6 +48,7 @@ type Endpoint struct {
 	Audio      [][]byte // 20 ms of PCMU each
 	Worker     voice.Backend
 	Budget     time.Duration // for a worker's reply
+	Ring       time.Duration // before the answer, for a caller that cancels
 	Answered   string        // directory of the calls answered, or none
 	Session    voice.Config
 }
@@ -86,9 +87,10 @@ type call struct {
 	*Endpoint
 	tag      string
 	invite   request
-	answer   []byte // the final response, or nil before the INVITE
+	answer   []byte // the last response, or nil before the INVITE
 	out      stream
-	answered time.Time // when answer was first sent
+	pickUpAt time.Time // while it rings
+	answered time.Time // when the final response was first sent
 	resend   time.Time
 	wait     time.Duration // between the last answer and resend
 	refused  bool          // by answer
@@ -100,8 +102,8 @@ type call struct {
 	caller   speech
 }
 
-// Serve returns nil once the caller hung up, or took the refusal of a call in
-// Answered. It sends no BYE of its own.
+// Serve returns nil once the caller hung up or canceled, or took the refusal of
+// a call in Answered. It sends no BYE of its own.
 func (e *Endpoint) Serve(ctx context.Context) (err error) {
 	ctx, cancel := context.WithCancel(ctx)
 	sip, media := make(chan datagram, 16), make(chan datagram, 32)
@@ -177,10 +179,13 @@ func (c *call) close() error {
 // request handles a request from the proxy and reports whether it ended the
 // call.
 func (c *call) request(ctx context.Context, r request) (ended bool, err error) {
-	if r.method == "INVITE" {
+	switch r.method {
+	case "INVITE":
 		return false, c.ring(r)
+	case "CANCEL":
+		return false, c.cancel(r)
 	}
-	if c.answer == nil || r.callID != c.invite.callID || r.fromTag != c.invite.fromTag || r.toTag != c.tag {
+	if c.answered.IsZero() || r.callID != c.invite.callID || r.fromTag != c.invite.fromTag || r.toTag != c.tag {
 		return false, nil
 	}
 	switch {
@@ -213,7 +218,32 @@ func (c *call) ring(r request) error {
 		return nil
 	}
 	c.invite, c.out.to = r, to
-	return c.pickUp()
+	if c.Ring == 0 {
+		return c.pickUp()
+	}
+	c.pickUpAt = time.Now().Add(c.Ring)
+	c.answer = sipua.Reply(r.Msg, "180 Ringing", c.tag, c.contact(), "").Bytes()
+	return sendUDP(c.SIP, c.answer, c.Proxy)
+}
+
+func (c *call) contact() string { return fmt.Sprintf("<sip:%s@%s>", c.Extension, port(c.SIP)) }
+
+// cancel answers a CANCEL. One that comes after the answer changes nothing,
+// as RFC 3261 section 9.2 has it.
+func (c *call) cancel(r request) error {
+	status := "200 OK"
+	ours := r.callID == c.invite.callID && r.seq == c.invite.seq && sipua.Branch(r.Msg) == sipua.Branch(c.invite.Msg)
+	if !ours {
+		status = "481 Call/Transaction Does Not Exist"
+	}
+	if err := sendUDP(c.SIP, sipua.Reply(r.Msg, status, c.tag, "", "").Bytes(), c.Proxy); err != nil {
+		return err
+	}
+	if !ours || !c.answered.IsZero() {
+		return nil
+	}
+	c.refused = true
+	return c.respond("487 Request Terminated", "", "")
 }
 
 // pickUp answers the call, or refuses one that Answered has already.
@@ -230,7 +260,7 @@ func (c *call) pickUp() error {
 	}
 	local := port(c.Media)
 	sdp := strings.Replace(sipua.SDP(local.Addr().String()), "audio 4000 ", fmt.Sprintf("audio %d ", local.Port()), 1)
-	return c.respond("200 OK", fmt.Sprintf("<sip:%s@%s>", c.Extension, port(c.SIP)), sdp)
+	return c.respond("200 OK", c.contact(), sdp)
 }
 
 // respond sends the final response to the INVITE for the first time.
@@ -275,6 +305,12 @@ func (c *call) hear(ctx context.Context, packet []byte) error {
 func (c *call) tick(ctx context.Context, now time.Time) error {
 	if c.answer == nil {
 		return nil
+	}
+	if c.answered.IsZero() {
+		if now.Before(c.pickUpAt) {
+			return nil
+		}
+		return c.pickUp()
 	}
 	if c.session == nil {
 		return c.repeatAnswer(now)
