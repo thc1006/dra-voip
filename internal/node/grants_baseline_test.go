@@ -97,6 +97,26 @@ func TestBaselineRelease(t *testing.T) {
 	}
 }
 
+// A Pod that the informers lack keeps its block wherever it is in the API
+// server's lists.
+func TestBaselineKeepsPodBehindAnother(t *testing.T) {
+	tn, block := baselineNode(t)
+	p := gatedPod(block)
+	if err := tn.preparePod(t.Context(), p); err != nil {
+		t.Fatal(err)
+	}
+	p.Spec.SchedulingGates = nil
+	tn.Namespaces = []string{"other", p.Namespace}
+	first := p.DeepCopy()
+	first.Name, first.UID = "a-"+p.Name, otherUID
+	if err := tn.syncPods(t.Context(), fake.NewClientset(first, p), nil); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := tn.stored(t, block); b.State != "Prepared" || b.ClaimUID != testUID {
+		t.Errorf("block %s of %q, want Prepared of %s", b.State, b.ClaimUID, testUID)
+	}
+}
+
 // A Pod that went while its grant was open gets no block later.
 func TestBaselineReleaseOpenGrant(t *testing.T) {
 	tn, block := baselineNode(t)
