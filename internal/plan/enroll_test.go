@@ -274,7 +274,7 @@ func TestEnrollReportedGone(t *testing.T) {
 		{"another record", "w2", "lab.10.77.0.12", true},
 	} {
 		c := newFake()
-		c.reports = map[string][]string{tc.node: {endpoint.EnrollReport(tc.record, uuidB, 3)}}
+		c.reports = map[string][]string{tc.node: {endpoint.EnrollReport("lab.10.77.0.99", uuidB, 1), endpoint.EnrollReport(tc.record, uuidB, 3)}}
 		err := Enroll(t.Context(), c, opts(uuidA))
 		if (err == nil) != tc.ok || (c.creates == 1) != tc.ok {
 			t.Errorf("%s: err %v, %d creates; want ok %t", tc.name, err, c.creates, tc.ok)
