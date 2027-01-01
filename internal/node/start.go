@@ -587,8 +587,11 @@ func (n *Node) settleLeft(ctx context.Context, intents []reconcile.Intent) (open
 // RetryCAS settles a Sent one. A Confirmed relaxation is abandoned, and a
 // grant's files removed, if the record fails CheckOwner (design L431).
 func (n *Node) resume(ctx context.Context, in reconcile.Intent) (reconcile.Intent, error) {
-	if in.State == reconcile.Sent {
+	switch {
+	case in.State == reconcile.Sent:
 		return n.Reconcile.RetryCAS(ctx, in.TxnID)
+	case in.Init:
+		return in, nil
 	}
 	eo, err := n.readRecord(ctx)
 	if err != nil {
@@ -624,12 +627,9 @@ func (n *Node) complete(ctx context.Context, in reconcile.Intent) error {
 		// AddBlocks quarantines a block that state.db does not hold.
 		return n.Ledger.update(ctx, func(tx *ledgerTx) error { return tx.Abandon(in.TxnID) })
 	}
-	var err error
-	if in.State == reconcile.Sent {
-		// The record shows the CAS, so RetryCAS confirms it.
-		if in, err = n.Reconcile.RetryCAS(ctx, in.TxnID); err != nil {
-			return err
-		}
+	in, err := n.resume(ctx, in)
+	if err != nil {
+		return err
 	}
 	switch {
 	case in.Init:
