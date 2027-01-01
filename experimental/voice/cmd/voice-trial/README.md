@@ -94,6 +94,7 @@ The blocks run in a random order, which `--seed` fixes.
 |---|---|
 | `queue` | no queue, a queue of 2 or 4, and `-max-wait 5ms`, with 8 slots and delays of 5 to 35 ms |
 | `slots` | 8 or 32 slots, with these delays or none, and no queue |
+| `reserve` | no queue, or a queue of 8 with `-reserve` 0, 10 ms or 20 ms, with the slots and delays of `queue` |
 
 Run `voice-worker` on another host, so that it takes no CPU time from the
 trial. It has no authentication: use a private network that only the lab can
@@ -111,9 +112,10 @@ count, and the orders are then no longer balanced. SIGTERM ends the study after
 the run in hand. `study.json` names the blocks that count, also if a run failed.
 
 The report counts from the samples. It has the sessions that got a reply in
-time, those that were rejected and those that were late. Its intervals take
-the block as the unit, as the sessions of one run depend on each other. Blocks
-that are not balanced get no interval, unless you ask with `--unbalanced`.
+time, those that were rejected, those that `-reserve` refused (`time_short`) and
+those that were late. Its intervals take the block as the unit, as the sessions
+of one run depend on each other. Blocks that are not balanced get no interval,
+unless you ask with `--unbalanced`.
 
 The slots and the delays are in the trial, also over HTTP, where the worker
 only echoes the turn. So the studies compare settings of the endpoint and do

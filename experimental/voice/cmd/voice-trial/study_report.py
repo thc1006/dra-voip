@@ -42,6 +42,7 @@ def count(plan, rows, limit):
         on_time=sum(r["outcome"] == "success" and r["release_to_begin_ns"] + r["checked_ns"] < plan["budget_ns"]
                     for r in rows),
         rejected=sum(r["worker_status"] == "capacity-full" for r in rows),
+        time_short=sum(r["worker_status"] == "time-short" for r in rows),
         late=sum(x > limit for x in late),
         late_p99_ns=late[(99 * len(late) - 1) // 100])
 
@@ -84,7 +85,7 @@ def report(root, unbalanced=False):
     result = dict(blocks=blocks, balanced=even, failure=study["failure"], late_runs=late, conditions={})
     for key, cells in table.items():
         first = table[f"{key.split()[0]} {names[0]}"]
-        entry = {k: sum(c[k] for c in cells) for k in ("sessions", "on_time", "rejected", "late")}
+        entry = {k: sum(c[k] for c in cells) for k in ("sessions", "on_time", "rejected", "time_short", "late")}
         entry["most_late_in_a_run"] = max(c["late"] for c in cells)
         entry["worst_late_p99_ns"] = max(c["late_p99_ns"] for c in cells)
         if cells is not first:
