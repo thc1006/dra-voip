@@ -1,0 +1,70 @@
+# Decisions when workers are short
+
+`voice-trial` releases sessions in bursts and lets them ask a limited number of
+workers. Each session has one turn and must log one shadow start or
+one fallback. There is no audio, SIP or cluster.
+
+## Run
+
+```bash
+mkdir -p _output/bin runs
+CGO_ENABLED=0 go build -o _output/bin/ ./experimental/voice/cmd/...
+_output/bin/voice-worker -http 127.0.0.1:18642 &
+worker=$!
+for path in in-process loopback-http; do
+  url=
+  if [ "$path" = loopback-http ]; then url=http://127.0.0.1:18642; fi
+  _output/bin/voice-trial -worker "$url" -out "runs/$path-control" \
+    -capacity 32 -pressure 0 -delay-min 0 -delay-max 0 -budget 250ms
+  for gate in reject wait; do
+    _output/bin/voice-trial -worker "$url" -out "runs/$path-$gate" -gate "$gate"
+  done
+done
+kill "$worker"
+```
+
+Each run needs a new `-out` directory. Without `-worker` the worker is in the
+process of the trial. The control runs have no delay and a slot for every
+session. They also have another budget, so their difference from the other runs
+is not the effect of the gate. Compare `reject` with `wait`.
+
+## Settings
+
+* `-capacity` less `-pressure` calls can run at once. `-pressure` only takes
+  slots away. It puts no load on the machine.
+* A call that finds no free slot fails (`-gate reject`) or waits for one until
+  the deadline (`-gate wait`).
+* A call holds its slot for a delay between `-delay-min` and `-delay-max`
+  before it asks the worker. The seed fixes the delays, which are in
+  `plan.json`. Which session gets a slot first is up to the scheduler.
+
+## Results
+
+`samples.jsonl` has a row per session. Its times are in nanoseconds, and the
+first four count from just before the turn begins:
+
+* `submit_ns`: the call that begins the turn has returned.
+* `deadline_from_begin_ns`: the deadline. It runs from inside that call, so it
+  is a little more than `-budget`.
+* `checked_ns`: the session checked the deadline last, right before it logged
+  the start or fallback. For a `success` this is always before the deadline,
+  or the row is an `error`.
+* `decision_ns`: the trial saw the decision. It can be past the deadline, also
+  for a `success`, if the scheduler ran something else after the check.
+* `admission_ns`, `service_ns`, `call_ns`: the wait for a slot, the time in the
+  slot, and the request in it. A row that was not `admitted` has the time it
+  waited in vain and no time in the slot. One that was not `invoked` has no
+  request.
+* `release_to_begin_ns`: from the release of the burst to the start of the turn.
+
+`worker_status` is what the worker side saw. It can be `ok` for a fallback when
+the answer came too late.
+
+`summary.json` has nearest-rank p50, p95 and p99 of `submit_ns` and
+`decision_ns`, for successes and fallbacks apart. Without it the run was not
+complete. The command fails if a session or a worker had an error. A full pool
+or a passed deadline is no error.
+
+The times are of this process and machine. They say nothing of audio, of a
+model or of a sandbox. Sessions of one burst depend on each other, so count
+bursts and not sessions when you compare runs.
