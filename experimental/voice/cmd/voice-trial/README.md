@@ -98,12 +98,18 @@ reach.
 ```bash
 python3 -B experimental/voice/cmd/voice-trial/study.py queue runs/queue \
   --bin _output/bin --trial-cpus 4,10 --worker http://10.42.0.21:18642
+python3 -B experimental/voice/cmd/voice-trial/study_report.py runs/queue
 ```
 
 A block in which more than 1% of the sessions of a run were over 2 ms late is
 run again, up to three times in all. A block that was late each time does not
 count, and the orders are then no longer balanced. SIGTERM ends the study after
 the run in hand. `study.json` names the blocks that count, also if a run failed.
+
+The report counts from the samples. It has the sessions that got a reply in
+time, those that were rejected and those that were late. Its intervals take
+the block as the unit, as the sessions of one run depend on each other. Blocks
+that are not balanced get no interval, unless you ask with `--unbalanced`.
 
 The slots and the delays are in the trial, also over HTTP, where the worker
 only echoes the turn. So the studies compare settings of the endpoint and do
@@ -112,5 +118,5 @@ not measure a worker.
 The Python tests are not part of CI:
 
 ```bash
-python3 -B experimental/voice/cmd/voice-trial/test_study.py
+(cd experimental/voice/cmd/voice-trial && python3 -B -m unittest test_study test_study_report)
 ```
