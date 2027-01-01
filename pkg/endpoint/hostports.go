@@ -35,7 +35,8 @@ const (
 // PortRange is the ports First to Last.
 type PortRange struct{ First, Last uint16 }
 
-// ParsePortRange parses a port, FIRST-LAST or FIRST+COUNT.
+// ParsePortRange parses a port, FIRST-LAST or FIRST+OFFSET, as
+// kube-apiserver does.
 func ParsePortRange(s string) (PortRange, error) {
 	a, b, sep := s, s, ""
 	for _, c := range []string{"-", "+"} {
@@ -46,7 +47,7 @@ func ParsePortRange(s string) (PortRange, error) {
 	first, err1 := strconv.ParseUint(strings.TrimSpace(a), 10, 16)
 	last, err2 := strconv.ParseUint(strings.TrimSpace(b), 10, 16)
 	if sep == "+" && err2 == nil {
-		last += first - 1
+		last += first
 	}
 	if err := errors.Join(err1, err2); err != nil || last < first || last > 65535 {
 		return PortRange{}, fmt.Errorf("bad port range %q", s)
