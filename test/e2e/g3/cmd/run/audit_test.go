@@ -72,6 +72,10 @@ func formalM17(t *testing.T, commits [3]string, m17, ng04 [3]runjson.JudgmentRes
 		if _, err := rn.Run(t.Context(), c, a, uint64(n+3), filepath.Join(dirs[n], "M17")); err != nil {
 			t.Fatal(err)
 		}
+		labfake.WriteFiles(t, map[string]string{
+			filepath.Join(dirs[n], "M17", "end-revert.txt"): "",
+			filepath.Join(dirs[n], "M17", "end-check.txt"):  "ok a\nok b\n",
+		})
 	}
 	return dirs
 }
@@ -145,6 +149,17 @@ func TestAuditSeriesRefuses(t *testing.T) {
 	for _, name := range []string{"plan.json", "series-2-attempt-2.json", "listen/run.json", "listen/driver.log",
 		"also/NG04/series-2-attempt-2.json", "also/NG04/listen/run.json"} {
 		wantRefused(t, append(args, dirs...), filepath.Join(dirs[1], "M17", name), "", " ")
+	}
+	for _, tc := range []struct{ name, from, to string }{
+		{"end-revert.txt", "", "labctl: x\n"},
+		{"end-check.txt", "ok a", "FAIL a: x"},
+		{"end-check.txt", "ok b", "FAIL b: x"},
+		{"SHA256SUMS", "attempt-2", "attempt-1"},
+		{"listen/verdict.json", `"PASS"`, `"FAIL"`},
+		{"also/NG04/SHA256SUMS", "attempt-2", "attempt-1"},
+		{"also/NG04/listen/verdict.json", `"PASS"`, `"FAIL"`},
+	} {
+		wantRefused(t, append(args, dirs...), filepath.Join(dirs[1], "M17", tc.name), tc.from, tc.to)
 	}
 	if code := run(t.Context(), append(args, dirs...), io.Discard, t.Output()); code != 0 {
 		t.Errorf("with the files back: exit status %d, want 0", code)

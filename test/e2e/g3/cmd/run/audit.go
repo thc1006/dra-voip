@@ -26,6 +26,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
+	"regexp"
 	"slices"
 
 	"github.com/thc1006/dra-voip/test/e2e/g1"
@@ -81,12 +83,32 @@ func auditSeries(args []string, stdout, stderr io.Writer) int {
 	return code
 }
 
+// allOK matches what labctl check prints when no check fails.
+var allOK = regexp.MustCompile(`^(ok .*\n)+$`)
+
+// labAtEnd fails unless, after the attempt in dir, labctl revert printed
+// nothing and labctl check found no failure.
+func labAtEnd(dir string) error {
+	revert, err := os.ReadFile(filepath.Join(dir, "end-revert.txt"))
+	if err == nil && len(revert) > 0 {
+		err = fmt.Errorf("end-revert.txt is not empty, but %q", revert)
+	}
+	check, cerr := os.ReadFile(filepath.Join(dir, "end-check.txt"))
+	if cerr == nil && !allOK.Match(check) {
+		cerr = errors.New("end-check.txt has a check that is not ok")
+	}
+	return errors.Join(err, cerr)
+}
+
 // auditAttempt composes the summaries of attempt n of c in dir again, c's
-// first. Each has to be the one that is there, and the files that the runs
-// list have to be as they were.
+// first. Each has to be the one that is there, the files that the runs
+// list have to be as they were, and labAtEnd has to pass.
 func auditAttempt(c g3.Case, series, n int, dir string) ([]g1.Summary, error) {
 	a, err := newAttempt(c, nil, series, n, "formal", "lab")
 	if err != nil {
+		return nil, err
+	}
+	if err := labAtEnd(dir); err != nil {
 		return nil, err
 	}
 	b, err := os.ReadFile(filepath.Join(dir, "plan.json"))
@@ -126,10 +148,19 @@ func auditAttempt(c g3.Case, series, n int, dir string) ([]g1.Summary, error) {
 	return sums, errors.Join(errs...)
 }
 
-// auditSummary composes a's summary again from the runs in dir.
+// auditSummary composes a's summary again from the runs in dir, each of
+// which has to have the verdict in its verdict.json.
 func auditSummary(a g1.Attempt, dir string) (g1.Summary, error) {
 	var files []string
 	for _, v := range a.Variants {
+		var run, judged struct{ Verdict *runjson.Verdict }
+		vdir := filepath.Join(dir, v)
+		if err := errors.Join(g2.ReadJSON(vdir, "run.json", &run), g2.ReadJSON(vdir, "verdict.json", &judged)); err != nil {
+			return g1.Summary{}, err
+		}
+		if !reflect.DeepEqual(run, judged) {
+			return g1.Summary{}, fmt.Errorf("%s: run.json and verdict.json have different verdicts", vdir)
+		}
 		files = append(files, filepath.Join(v, "run.json"))
 	}
 	s, err := g1.Summarize(dir, a, files)
@@ -140,10 +171,17 @@ func auditSummary(a g1.Attempt, dir string) (g1.Summary, error) {
 	if err != nil {
 		return s, err
 	}
-	name := filepath.Join(dir, fmt.Sprintf("series-%d-attempt-%d.json", a.Series, a.Attempt))
-	got, err := os.ReadFile(name)
-	if err == nil && !bytes.Equal(got, append(want, '\n')) {
-		err = fmt.Errorf("%s is not the summary of its runs, which are %s %q", name, s.Verdict, s.Reasons)
+	name := fmt.Sprintf("series-%d-attempt-%d.json", a.Series, a.Attempt)
+	got, err := os.ReadFile(filepath.Join(dir, name))
+	if err != nil {
+		return s, err
+	}
+	if !bytes.Equal(got, append(want, '\n')) {
+		return s, fmt.Errorf("%s in %s is not the summary of its runs, which are %s %q", name, dir, s.Verdict, s.Reasons)
+	}
+	sums, err := os.ReadFile(filepath.Join(dir, "SHA256SUMS"))
+	if err == nil && !bytes.Contains(sums, fmt.Appendf(nil, "%x  %s\n", sha256.Sum256(got), name)) {
+		err = fmt.Errorf("SHA256SUMS in %s has another hash for %s, or none", dir, name)
 	}
 	return s, err
 }

@@ -930,7 +930,10 @@ the order of the attempts. For an attempt that was run again, give the directory
 
 It prints the verdict of the case and of each case judged from its runs, and exits 0 only if all of
 them are PASS. It prints no verdict if a summary, a `run.json` or a file that a `run.json` lists is
-missing or has changed, or if the runs are of more than one commit.
+missing or has changed, if the runs are of more than one commit, if a `verdict.json` has another
+verdict than the `run.json` beside it, or if `SHA256SUMS` has another hash for a summary. The same
+goes for an attempt whose `end-revert.txt` is not empty or whose `end-check.txt` has a check that
+failed, and for one that lacks any of these files.
 
 ### The times of X04
 
