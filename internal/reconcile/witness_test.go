@@ -456,3 +456,47 @@ func TestWitnessNonceIsNew(t *testing.T) {
 		seen[n] = true
 	}
 }
+
+// editedAPI edits the record once the witness of a request is written,
+// before the relaxation reads its base.
+type editedAPI struct {
+	*fakeAPI
+	edit func(*v1alpha1.EndpointOwnership)
+}
+
+func (a editedAPI) Watch(ctx context.Context, name, rv string) (<-chan *v1alpha1.EndpointOwnership, error) {
+	a.edit(a.latest())
+	return a.fakeAPI.Watch(ctx, name, rv)
+}
+
+// A relaxation checks the base that it read after the witness, and an
+// initialization the only one that it reads. It sends no CAS on a refused
+// base, and its intent does not stay open.
+func TestBaseCheckedAfterWitness(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		kind     RelaxKind
+		edit     func(*v1alpha1.EndpointOwnership)
+		versions int
+	}{
+		{"transferred", Grant, func(eo *v1alpha1.EndpointOwnership) {
+			eo.Spec.Owners = append(eo.Spec.Owners, v1alpha1.Owner{MachineUUID: otherMachine, Incarnation: 3})
+		}, 3},
+		{"conflict", Grant, func(eo *v1alpha1.EndpointOwnership) {
+			eo.Status.Conflicts = []v1alpha1.Conflict{{Reason: "Row10"}}
+		}, 3},
+		{"written already", Init7, nil, 1},
+	} {
+		r, l, a := withAPI()
+		r.External = editedAPI{a, c.edit}
+		_, err := r.Relax(t.Context(), c.kind, Body{Block: "b"}, nil)
+		if !errors.Is(err, ErrTable) || len(a.history) != c.versions {
+			t.Errorf("%s: %v, %d versions; want ErrTable and %d", c.name, err, len(a.history), c.versions)
+		}
+		for _, in := range l.record().intents {
+			if !in.Abandoned {
+				t.Errorf("%s: intent %+v is open", c.name, in)
+			}
+		}
+	}
+}
