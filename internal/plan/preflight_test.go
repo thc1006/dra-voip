@@ -36,6 +36,8 @@ import (
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
+var controlPlane = map[string]string{"node-role.kubernetes.io/control-plane": ""}
+
 func node(name string, labels map[string]string) *corev1.Node {
 	return &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels}}
 }
@@ -129,7 +131,7 @@ func TestPreflightHostItems(t *testing.T) {
 }
 
 func TestPreflightNodeFactsFail(t *testing.T) {
-	kc := fake.NewClientset(node("a", nil), node("b", nil), node("c", nil))
+	kc := fake.NewClientset(node("a", nil), node("b", nil), node("c", controlPlane))
 	facts := map[string]any{"a": errors.New("podman a: exit status 125"), "b": `{"NetNSMode":"ioctl","extra":1}`, "c": goodHost}
 	r, err := Preflight(t.Context(), kc, fakeRecords{}, fakeNodes(t, nil, facts), nil, nil)
 	if err != nil {
@@ -145,7 +147,7 @@ func TestPreflightNodeFactsFail(t *testing.T) {
 // A prepared cluster passes preflight, with warnings for the inventory and
 // the blocks that were not given.
 func TestPreflightPasses(t *testing.T) {
-	kc := fake.NewClientset(node("a", nil), apiserver("kube-apiserver-a"))
+	kc := fake.NewClientset(node("a", controlPlane), apiserver("kube-apiserver-a"))
 	r, err := Preflight(t.Context(), kc, fakeRecords{}, fakeNodes(t, nil, map[string]any{"a": goodHost}), nil, nil)
 	if err != nil {
 		t.Fatal(err)

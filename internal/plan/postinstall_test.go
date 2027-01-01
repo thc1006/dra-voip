@@ -59,7 +59,7 @@ func postinstall(t *testing.T, readyz bool, objs ...runtime.Object) ([]string, [
 		h.TCP.Sockets = []sockdiag.Socket{socket(sockdiag.TCP, "127.0.0.1:9440", 7)}
 		h.Owners = map[uint64]Process{7: {"dra-voip-node", "containerd-shim"}}
 	}
-	kc := fake.NewClientset(append(objs, node("a", nil), apiserver("kube-apiserver-a"))...)
+	kc := fake.NewClientset(append(objs, node("a", controlPlane), apiserver("kube-apiserver-a"))...)
 	ex := fakeNodes(t, nil, map[string]any{"a": h})
 	r, err := PostinstallCheck(t.Context(), kc, fakeRecords{}, func(ctx context.Context, n string, stdin io.Reader, a ...string) ([]byte, error) {
 		argv = a[5:]

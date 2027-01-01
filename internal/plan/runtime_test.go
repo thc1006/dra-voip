@@ -81,8 +81,7 @@ func TestPreflightRuntimeItems(t *testing.T) {
 	off := goodHost
 	off.Errs = map[string]string{"containerd-cdi": "containerd config dump: exit status 1", "systemd-cgroup": "containerd config dump: exit status 1"}
 	off.Containerd.EnableCDI, off.Containerd.SystemdCgroup = false, false
-	cp := map[string]string{"node-role.kubernetes.io/control-plane": ""}
-	kc := fake.NewClientset(node("a", nil), node("b", nil), node("c", cp), apiserver("kube-apiserver-c"))
+	kc := fake.NewClientset(node("a", nil), node("b", nil), node("c", controlPlane), apiserver("kube-apiserver-c"))
 	r, err := Preflight(t.Context(), kc, fakeRecords{}, fakeNodes(t, nil, map[string]any{"a": goodHost, "b": bad, "c": off}), nil, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -106,12 +105,11 @@ func TestPreflightRuntimeItems(t *testing.T) {
 // Only a control-plane node runs a kube-apiserver, whose default Pod Security
 // level must be baseline or restricted.
 func TestPreflightPodSecurity(t *testing.T) {
-	cp := map[string]string{"node-role.kubernetes.io/control-plane": ""}
 	open, unread, worker := goodHost, goodHost, goodHost
 	open.PodSecurity, worker.PodSecurity = "privileged", ""
 	unread.Errs = map[string]string{"pod-security": "no kube-apiserver process on this node"}
 	worker.Errs = unread.Errs
-	kc := fake.NewClientset(node("a", cp), node("b", cp), node("c", cp), node("d", nil), apiserver("kube-apiserver-a"))
+	kc := fake.NewClientset(node("a", controlPlane), node("b", controlPlane), node("c", controlPlane), node("d", nil), apiserver("kube-apiserver-a"))
 	facts := map[string]any{"a": goodHost, "b": open, "c": unread, "d": worker}
 	r, err := Preflight(t.Context(), kc, fakeRecords{}, fakeNodes(t, nil, facts), nil, nil)
 	if err != nil {
@@ -122,5 +120,13 @@ func TestPreflightPodSecurity(t *testing.T) {
 		"FAIL pod-security c: no kube-apiserver process on this node"}
 	if got := only(lines(t, r), "pod-security"); !slices.Equal(got, want) {
 		t.Errorf("report:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	r, err = Preflight(t.Context(), fake.NewClientset(node("d", nil), apiserver("kube-apiserver-d")), fakeRecords{}, fakeNodes(t, nil, facts), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want = []string{"FAIL pod-security cluster: not checked: no Node has the label node-role.kubernetes.io/control-plane"}
+	if got := only(lines(t, r), "pod-security"); !slices.Equal(got, want) {
+		t.Errorf("without a control-plane node: %q, want %q", got, want)
 	}
 }
