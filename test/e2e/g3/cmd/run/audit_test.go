@@ -29,13 +29,14 @@ import (
 
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g3"
+	"github.com/thc1006/dra-voip/test/e2e/g3/labfake"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
-// formalM17 has the runner run attempts 1 to 3 of M17, with a driver that
-// does nothing and judges that give M17 and NG04 the results m17 and ng04,
-// one for each attempt. It returns their evidence directories.
-func formalM17(t *testing.T, m17, ng04 [3]runjson.JudgmentResult) []string {
+// formalM17 has the runner run attempts 1 to 3 of M17 at commits, with a
+// driver that does nothing and judges that give M17 and NG04 the results
+// m17 and ng04, one for each attempt. It returns their evidence directories.
+func formalM17(t *testing.T, commits [3]string, m17, ng04 [3]runjson.JudgmentResult) []string {
 	t.Helper()
 	c := cases[slices.IndexFunc(cases, func(c g3.Case) bool { return c.ID == "M17" })].OnLab()
 	root, n := t.TempDir(), 0
@@ -53,7 +54,7 @@ func formalM17(t *testing.T, m17, ng04 [3]runjson.JudgmentResult) []string {
 			return []g1.Observation{{Kind: "test", Result: results[n]}}, nil
 		}
 	}
-	rn := &g3.Runner{Root: root, Head: "c0ffee", Look: func(_ context.Context, r *g1.VariantRun, _ string) error {
+	rn := &g3.Runner{Root: root, Look: func(_ context.Context, r *g1.VariantRun, _ string) error {
 		r.Build.Images = []runjson.Image{{Name: "dra-voip-node"}, {Name: "voip-controller"}}
 		r.DRAVoIP.WitnessSource = map[string][]string{"dra-voip-node": {"none"}, "voip-controller": {"none"}}
 		r.Cluster = json.RawMessage(`{"nodeImage": {"notApplicable": "lab"}, "nodes": [{"name": "cp", "controlPlane": true}]}`)
@@ -65,6 +66,7 @@ func formalM17(t *testing.T, m17, ng04 [3]runjson.JudgmentResult) []string {
 		if err != nil {
 			t.Fatal(err)
 		}
+		rn.Head = commits[n]
 		dirs = append(dirs, filepath.Join(root, strconv.Itoa(n+1)))
 		// Seeds 3 to 5 draw both orders of listen and bound.
 		if _, err := rn.Run(t.Context(), c, a, uint64(n+3), filepath.Join(dirs[n], "M17")); err != nil {
@@ -74,7 +76,10 @@ func formalM17(t *testing.T, m17, ng04 [3]runjson.JudgmentResult) []string {
 	return dirs
 }
 
-var hold = [3]runjson.JudgmentResult{"holds", "holds", "holds"}
+var (
+	hold    = [3]runjson.JudgmentResult{"holds", "holds", "holds"}
+	oneHead = [3]string{"c0ffee", "c0ffee", "c0ffee"}
+)
 
 func TestAuditSeries(t *testing.T) {
 	for _, tc := range []struct {
@@ -93,7 +98,7 @@ func TestAuditSeries(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var out strings.Builder
-			args := append([]string{"audit-series", "-series=2", "M17"}, formalM17(t, tc.m17, tc.ng04)...)
+			args := append([]string{"audit-series", "-series=2", "M17"}, formalM17(t, oneHead, tc.m17, tc.ng04)...)
 			if code := run(t.Context(), args, &out, t.Output()); code != tc.code || out.String() != tc.want {
 				t.Errorf("run(%q) = %d and prints %q, want %d and %q", args, code, out.String(), tc.code, tc.want)
 			}
@@ -132,7 +137,7 @@ func wantRefused(t *testing.T, args []string, file, from, to string) {
 
 // Evidence that is not whole has no verdict.
 func TestAuditSeriesRefuses(t *testing.T) {
-	dirs := formalM17(t, hold, hold)
+	dirs := formalM17(t, oneHead, hold, hold)
 	args := []string{"audit-series", "-series=2", "M17"}
 	if code := run(t.Context(), append(args, dirs[0], dirs[2], dirs[1]), io.Discard, io.Discard); code != 1 {
 		t.Errorf("attempts 1, 3 and 2 in place of 1 to 3: exit status %d, want 1", code)
@@ -143,5 +148,40 @@ func TestAuditSeriesRefuses(t *testing.T) {
 	}
 	if code := run(t.Context(), append(args, dirs...), io.Discard, t.Output()); code != 0 {
 		t.Errorf("with the files back: exit status %d, want 0", code)
+	}
+}
+
+func TestAuditSeriesOneCommit(t *testing.T) {
+	for _, commits := range [][3]string{{"c0ffee", "c0ffee", "decade"}, {"", "", ""}} {
+		args := append([]string{"audit-series", "-series=2", "M17"}, formalM17(t, commits, hold, hold)...)
+		var out, diag strings.Builder
+		if code := run(t.Context(), args, &out, &diag); code != 1 || out.Len() > 0 || !strings.Contains(diag.String(), "is of commit") {
+			t.Errorf("runs of commits %q: exit status %d, %q and %q, want 1, nothing and the commits", commits, code, out.String(), diag.String())
+		}
+	}
+}
+
+// Another commit in any one run is found.
+func TestOneCommit(t *testing.T) {
+	c := g3.Case{ID: "T00", Variants: []g3.Variant{{Name: "one"}, {Name: "two"}}}
+	for other := range 7 { // none of the six runs at 6
+		root := t.TempDir()
+		var evidence []string
+		files := map[string]string{}
+		for i := range 6 {
+			dir := filepath.Join(root, strconv.Itoa(i/2))
+			commit := "c0ffee"
+			if i == other {
+				commit = "decade"
+			}
+			files[filepath.Join(dir, "T00", c.Variants[i%2].Name, "run.json")] = `{"commits": {"test": "` + commit + `"}}`
+			if i%2 == 0 {
+				evidence = append(evidence, dir)
+			}
+		}
+		labfake.WriteFiles(t, files)
+		if err := oneCommit(c, evidence); (err == nil) != (other == 6) {
+			t.Errorf("run %d at another commit: %v", other, err)
+		}
 	}
 }
