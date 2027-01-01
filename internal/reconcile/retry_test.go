@@ -180,6 +180,51 @@ func TestRetryCAS(t *testing.T) {
 	}
 }
 
+// A CAS that took effect without an answer is confirmed on a record that is
+// still this machine's, at the incarnation that wrote it, and has no unacked
+// conflict. On any other it is abandoned, except an initialization's.
+func TestRetryChecksOwner(t *testing.T) {
+	conflict := func(eo *v1alpha1.EndpointOwnership) {
+		eo.Status.Conflicts = []v1alpha1.Conflict{{Reason: "ForeignMachine"}}
+	}
+	owner := func(machine string) func(*v1alpha1.EndpointOwnership) {
+		return func(eo *v1alpha1.EndpointOwnership) {
+			eo.Spec.Owners = append(eo.Spec.Owners, v1alpha1.Owner{MachineUUID: machine, Incarnation: 3})
+		}
+	}
+	for _, c := range []struct {
+		name   string
+		kind   RelaxKind
+		change func(*v1alpha1.EndpointOwnership)
+		want   bool // confirmed
+	}{
+		{"conflict", Grant, conflict, false},
+		{"acked conflict", Grant, func(eo *v1alpha1.EndpointOwnership) { conflict(eo); eo.Spec.ConflictAck = 1 }, true},
+		{"another machine", AuthorizeStart, owner(otherMachine), false},
+		{"another incarnation", CoolingToAvailable, owner(thisMachine), false},
+		{"initialization", Init7, conflict, true},
+	} {
+		r, l, a := withAPI()
+		if c.kind == Init7 {
+			a.latest().Status.WriterIncarnation = 1
+		}
+		a.loseReply = isCAS
+		in, err := r.Relax(t.Context(), c.kind, Body{Block: "b"}, nil)
+		if !errors.Is(err, ErrUnknown) {
+			t.Fatalf("%s: relaxation: %v", c.name, err)
+		}
+		c.change(a.latest())
+		a.put(a.latest().Status)
+		in, err = r.RetryCAS(t.Context(), in.TxnID)
+		if (err == nil) != c.want || (in.State == Confirmed) != c.want || l.record().intents[0].Abandoned == c.want {
+			t.Errorf("%s: %v, intent %+v; want confirmed %t, else abandoned", c.name, err, l.record().intents[0], c.want)
+		}
+		if err != nil && !errors.Is(err, ErrRetry) {
+			t.Errorf("%s: %v, want ErrRetry", c.name, err)
+		}
+	}
+}
+
 func TestKubeletCancelDoesNotCancelRetry(t *testing.T) {
 	r, _, a := withAPI()
 	a.onUpdate = failCAS
