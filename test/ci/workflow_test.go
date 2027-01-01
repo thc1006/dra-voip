@@ -2051,6 +2051,68 @@ func TestG1KindEvidence(t *testing.T) {
 	}
 }
 
+// A failed TestNodeHandoverKilled uploads the text files of its evidence, but
+// none in which the mask finds something or that is binary.
+func TestKilledEvidence(t *testing.T) {
+	const name, upload = "Check the evidence mask", "Upload the evidence of the failed handover"
+	j := load(t, "nightly-kind.yml").Jobs["handover"]
+	if run := step(t, j, "Run TestNodeHandoverKilled"); !strings.Contains(run, `-evidence="$RUNNER_TEMP/killed"`) {
+		t.Errorf("run %q, want the evidence in $RUNNER_TEMP/killed", run)
+	}
+	ifs := map[string]string{name: "${{ failure() && steps.killed.outcome == 'failure' }}", upload: "${{ failure() && steps.mask.outcome == 'success' }}"}
+	for _, s := range j.Steps {
+		if want, ok := ifs[s.Name]; ok && s.If != want {
+			t.Errorf("step %q: if %q, want %q", s.Name, s.If, want)
+		}
+		if s.Name == upload && s.With["path"] != "${{ runner.temp }}/killed-evidence/" {
+			t.Errorf("step %q uploads %v, want the files the mask passed", upload, s.With["path"])
+		}
+	}
+	root, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	runStep := func(temp string) string {
+		cmd := exec.Command("bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step(t, j, name))
+		cmd.Env = append(os.Environ(), "RUNNER_TEMP="+temp, "GITHUB_WORKSPACE="+root)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("step %q: %v; output: %s", name, err, out)
+		}
+		return string(out)
+	}
+	dir := t.TempDir()
+	files := []struct {
+		name, body string
+		kept       bool
+	}{
+		{"T/helm-history.txt", "1 deployed\n", true},
+		{"T/snapshots/failed.json", "{}\n", true},
+		{"T/logs/old.log", "log\n", true},
+		{"T/logs/address.log", "8.8.8.8\n", false},
+		{"T/logs/packed.log", "log\n\x00\x01\n", false},
+		{"T/image/dra-voip-node", "binary\n", false},
+	}
+	for _, f := range files {
+		p := filepath.Join(dir, "killed", f.name)
+		if err := errors.Join(os.MkdirAll(filepath.Dir(p), 0o755), os.WriteFile(p, []byte(f.body), 0o644)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if out := runStep(dir); !strings.Contains(out, "T/logs/address.log: address\n") || strings.Contains(out, "8.8.8.8") {
+		t.Errorf("output %q, want the file with an address named and not its text", out)
+	}
+	for _, f := range files {
+		b, err := os.ReadFile(filepath.Join(dir, "killed-evidence", f.name))
+		if kept := err == nil && string(b) == f.body; kept != f.kept {
+			t.Errorf("%s uploaded: %v (%q, %v), want %v", f.name, kept, b, err, f.kept)
+		}
+	}
+	if out := runStep(t.TempDir()); !strings.HasPrefix(out, "::warning::") {
+		t.Errorf("without an evidence directory: output %q, want a warning", out)
+	}
+}
+
 // The record artifact of g2-path-check holds the record alone: no kubeconfig,
 // capture or recording of the run directories.
 func TestG2PathRecord(t *testing.T) {
