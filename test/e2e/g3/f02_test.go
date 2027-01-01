@@ -157,6 +157,7 @@ func cut(t *testing.T) Cut {
 		Target:     holding("ct"),
 		Nodes:      []Seen[corev1.Node]{nodeReady(corev1.ConditionTrue, -time.Hour), nodeReady(corev1.ConditionUnknown, 10*time.Minute+50*time.Second)},
 		Pods:       []Seen[corev1.Pod]{got(-time.Hour, relayA), got(15*time.Minute, evicted)},
+		Claims:     []Seen[resourceapi.ResourceClaim]{got(-time.Hour, claim)},
 		Slices:     []Seen[resourceapi.ResourceSlice]{published(5*time.Minute, resourceapi.DeviceTaint{Key: "dra.voip/held"})},
 		Events: []corev1.Event{
 			{InvolvedObject: corev1.ObjectReference{Name: "relay-n"}, Reason: "FailedScheduling"},
@@ -1083,6 +1084,42 @@ func TestF02(t *testing.T) {
 		}
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("F02() of a %s run = %+v, want %+v", variant, got, want)
+		}
+	}
+}
+
+// A watch that saw nothing voids what is judged from it, and hides no fail.
+func TestF02EmptyWatch(t *testing.T) {
+	taken := func(c *Cut) { c.Claims = append(c.Claims, got(15*time.Minute, holding("cp"))) }
+	bound := func(c *Cut) {
+		c.Pods = append(c.Pods, got(15*time.Minute, corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "relay-n"}, Spec: corev1.PodSpec{NodeName: "worker-a"}}))
+	}
+	for _, tt := range []struct {
+		name, file string
+		change     func(*Cut)
+		want       string // f02-scheduler-layer, f02-allocation-kept and f02-driver-layer
+	}{
+		{"every watch", "", func(*Cut) {}, "holds holds holds"},
+		{"no claim", "claims-watch.json", func(*Cut) {}, "void void holds"},
+		{"no Pod", "pods-watch.json", func(*Cut) {}, "void holds void"},
+		{"no claim, a probe bound", "claims-watch.json", bound, "fail void holds"},
+		{"no Pod, a claim has the block", "pods-watch.json", taken, "fail holds void"},
+	} {
+		c := cut(t)
+		tt.change(&c)
+		dir := t.TempDir()
+		writeCut(t, dir, c)
+		if tt.file != "" {
+			if err := os.Truncate(filepath.Join(dir, tt.file), 0); err != nil {
+				t.Fatal(err)
+			}
+		}
+		obs, err := F02(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := fmt.Sprintf("%s %s %s", obs[1].Result, obs[2].Result, obs[3].Result); got != tt.want {
+			t.Errorf("%s: %s, want %s: %q", tt.name, got, tt.want, obs)
 		}
 	}
 }
