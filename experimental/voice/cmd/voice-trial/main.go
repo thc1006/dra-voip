@@ -46,6 +46,7 @@ type config struct {
 	Queue    int           `json:"queue"`
 	MaxWait  time.Duration `json:"max_wait_ns"`
 	Budget   time.Duration `json:"budget_ns"`
+	Reserve  time.Duration `json:"reserve_ns"`
 	Poll     time.Duration `json:"poll_ns"`
 	Min      time.Duration `json:"delay_min_ns"`
 	Max      time.Duration `json:"delay_max_ns"`
@@ -66,6 +67,7 @@ func parseFlags(args []string) (config, error) {
 	f.IntVar(&c.Queue, "queue", 1024, "with -gate wait, the calls that may wait; any more are rejected")
 	f.DurationVar(&c.MaxWait, "max-wait", 0, "with -gate wait, reject a call while the oldest one waits this long, 0 for never")
 	f.DurationVar(&c.Budget, "budget", 30*time.Millisecond, "time for a worker's reply")
+	f.DurationVar(&c.Reserve, "reserve", 0, "reject a call that has no slot once only this much of its budget is left")
 	f.DurationVar(&c.Poll, "poll", time.Millisecond, "time between two polls of a session")
 	f.DurationVar(&c.Min, "delay-min", 5*time.Millisecond, "shortest time a call holds its slot")
 	f.DurationVar(&c.Max, "delay-max", 45*time.Millisecond, "longest time a call holds its slot")
@@ -97,6 +99,8 @@ func (c config) check() error {
 		return errors.New("need a -max-wait of 0 or more")
 	case c.Budget <= 0 || c.Budget > time.Minute || c.Poll <= 0 || c.Poll > time.Second:
 		return errors.New("need a -budget up to 1m and a -poll up to 1s")
+	case c.Reserve < 0 || c.Reserve >= c.Budget:
+		return errors.New("need a -reserve of 0 or more, below -budget")
 	case c.Min < 0 || c.Max < c.Min || c.Max > time.Minute:
 		return errors.New("need 0 <= -delay-min <= -delay-max <= 1m")
 	case c.Worker == "":

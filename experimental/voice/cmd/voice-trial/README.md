@@ -40,6 +40,9 @@ is not the effect of the gate. Compare `reject` with `wait`.
   the deadline (`-gate wait`). With `-queue N` at most N calls wait, and any
   more fail. With `-max-wait D` a call also fails while the one that has waited
   longest has done so for D or more.
+* With `-reserve D` a call gets no slot once only D or less of its budget is
+  left, and fails then. The trial does not look at the delay that the call is
+  going to have, so this also refuses calls that would have been in time.
 * A call holds its slot for a delay between `-delay-min` and `-delay-max`
   before it asks the worker. The seed fixes the delays, which are in
   `plan.json`. Which session gets a slot first is up to the scheduler.
@@ -68,7 +71,8 @@ first four count from just before the turn begins:
   as Go's timers wait in whole milliseconds on Linux.
 
 `worker_status` is what the worker side saw. It can be `ok` for a fallback when
-the answer came too late.
+the answer came too late. A call that failed because of `-reserve` has
+`time-short`, and one that found no slot or place to wait has `capacity-full`.
 
 `summary.json` has nearest-rank p50, p95 and p99 of `late_ns`, and of
 `submit_ns` and `decision_ns` for successes and fallbacks apart. Without it the

@@ -105,6 +105,37 @@ func TestPoolMaxWait(t *testing.T) {
 	})
 }
 
+// TestPoolReserve has a reserve of 20ms, so a budget of 30ms leaves 10 to wait.
+func TestPoolReserve(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := newPool(config{Capacity: 1, Gate: "wait", Queue: 1, Reserve: 20 * time.Millisecond})
+		if err := p.acquire(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		for _, tc := range []struct {
+			free, wait time.Duration // when the slot gets free, and how long the call waits
+			err        error
+		}{
+			{9 * time.Millisecond, 9 * time.Millisecond, nil},
+			{11 * time.Millisecond, 10 * time.Millisecond, context.DeadlineExceeded},
+		} {
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
+			time.AfterFunc(tc.free, p.release)
+			start := time.Now()
+			if err := p.acquire(ctx); !errors.Is(err, tc.err) || time.Since(start) != tc.wait {
+				t.Errorf("slot free after %s: acquire() = %v after %s, want %v after %s", tc.free, err, time.Since(start), tc.err, tc.wait)
+			}
+			time.Sleep(2 * time.Millisecond)
+			cancel()
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+		defer cancel()
+		if err := p.acquire(ctx); !errors.Is(err, context.DeadlineExceeded) || len(p.slots) != 0 {
+			t.Errorf("acquire() with only the reserve left = %v with %d slots taken, want %v and none", err, len(p.slots), context.DeadlineExceeded)
+		}
+	})
+}
+
 // lateTimer is a context whose deadline passes after the first look at it,
 // while its timer has not run.
 type lateTimer struct {
