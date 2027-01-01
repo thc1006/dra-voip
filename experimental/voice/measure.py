@@ -14,10 +14,12 @@
 
 """Time a voice-gateway over loopback by when the kernel got its RTP.
 
-interrupt: the caller speaks a random time after packet 4, 10 or 16 of the reply.
+interrupt: the caller speaks a random time after packet 4, 10 or 16 of the reply,
+           and in half of the calls it reads on only after its last quiet frame.
 pacing:    the gateway plays a reply, and a fallback, without an interruption.
 """
 import argparse
+import calendar
 import hashlib
 import json
 import os
@@ -52,20 +54,31 @@ def jitter(packets):
     return peak
 
 
-def interrupt_times(packets, sent, before):
+def unix_ns(at):
+    """Return the time of an event of the gateway in ns since 1970."""
+    seconds, _, fraction = at.removesuffix("Z").partition(".")
+    return calendar.timegm(time.strptime(seconds, "%Y-%m-%dT%H:%M:%S")) * 10**9 + int(fraction.ljust(9, "0"))
+
+
+def interrupt_times(packets, read, sent, interrupted, before):
     """Return the times of a call in ms, whose first reply had so many packets.
 
-    sent has the times of three loud frames and ten quiet ones. A negative time
-    means that the last packet of the old reply came before the frame.
+    sent has the times of three loud frames and ten quiet ones, and read those
+    at which the caller took the packets from its socket. A negative time means
+    that the second event in its name came first.
     """
     last, first = packets[before - 1][0], packets[before][0]
     return dict(first_loud_to_last_old=(last - sent[0]) / 1e6, last_loud_to_last_old=(last - sent[2]) / 1e6,
-                last_loud_to_first_new=(first - sent[2]) / 1e6, last_quiet_to_first_new=(first - sent[12]) / 1e6)
+                last_loud_to_first_new=(first - sent[2]) / 1e6, last_quiet_to_first_new=(first - sent[12]) / 1e6,
+                last_loud_to_interrupt=(interrupted - sent[2]) / 1e6,
+                interrupt_to_last_old=(last - interrupted) / 1e6,
+                interrupt_to_last_old_read=(read[before - 1] - interrupted) / 1e6)
 
 
 def interrupt(binary, number, rng):
     """Have the caller speak for 60 ms and then be quiet for 200 ms."""
     trigger, offset = (4, 10, 16)[number % 3], rng.randrange(FRAME_NS)
+    reader = ("prompt", "held", "held", "prompt")[number // 3 % 4]
     sent = []
     with Lab() as lab, lab.gateway(binary, "-live", "-two-tones", "-budget", "1s") as gateway:
         to = lab.call()
@@ -73,7 +86,10 @@ def interrupt(binary, number, rng):
         start = lab.packets[-1][0] + offset
         for i, packet in enumerate(rtp([LOUD] * 3 + [QUIET] * 10)):
             while (wait := start + i * FRAME_NS - time.time_ns()) > 0:
-                lab.receive(wait / 1e9)
+                if reader == "held":
+                    time.sleep(wait / 1e9)
+                else:
+                    lab.receive(wait / 1e9)
             sent.append(time.time_ns())
             lab.speak(packet)
         while len(starts := [i for i, (_, p) in enumerate(lab.packets) if p[1] & 128]) < 2:
@@ -81,14 +97,16 @@ def interrupt(binary, number, rng):
         before = starts[1]
         lab.reply(before + 30 - len(lab.packets))
         lab.silent(.12)
-        lab.bye(to, gateway)
+        events = lab.bye(to, gateway)
     packets = [p for _, p in lab.packets]
     check_stream(packets, (0, before))
     require(before < 30, "the reply was over before the caller spoke")
     require(not {p[12:] for p in packets[:before]} & {p[12:] for p in packets[before:]}, "both replies have the same audio")
-    return dict(trigger=trigger, offset_ms=offset / 1e6, old_packets=before, sent=sent, received=[t for t, _ in lab.packets],
-                times=dict(interrupt_times(lab.packets, sent, before),
-                           caller_late=max(t - start - i * FRAME_NS for i, t in enumerate(sent)) / 1e6))
+    interrupted = unix_ns(next(e["At"] for e in events if e["Kind"] == "interrupt"))
+    times = dict(interrupt_times(lab.packets, lab.read, sent, interrupted, before),
+                 caller_late=max(t - start - i * FRAME_NS for i, t in enumerate(sent)) / 1e6)
+    return dict(trigger=trigger, reader=reader, offset_ms=offset / 1e6, old_packets=before, sent=sent, interrupted=interrupted,
+                received=[t for t, _ in lab.packets], read=lab.read, times={f"{reader}_{k}": v for k, v in times.items()})
 
 
 def pacing(binary, number, _):

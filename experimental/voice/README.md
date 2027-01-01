@@ -50,6 +50,14 @@ first loud frame even if the gateway stops at once. Use the times from the last
 loud frame, which the gateway needs to hear. Of the time to the first new
 packet, 200 ms are the ten quiet frames it waits for.
 
+The gateway logs the interrupt after the reply can send nothing more, so
+`interrupt_to_last_old` has to be negative in every call. In the calls named
+`held` the caller stops reading its socket before it speaks, and reads on after
+its last quiet frame. So it reads the last old packet about 200 ms after the
+interrupt (`interrupt_to_last_old_read`) although it was sent before. Do not
+take the time at which a program read a packet for the time at which it was
+sent.
+
 The output names the host, its kernel and its load. Caller, worker and gateway
 share that host, and there is no network, so the numbers say nothing about a
 call over one.
