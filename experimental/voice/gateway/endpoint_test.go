@@ -272,6 +272,68 @@ func TestHangupWaitsForWorker(t *testing.T) {
 	l.silent()
 }
 
+func TestInterrupt(t *testing.T) {
+	l := start(t, &Endpoint{Worker: voice.Trusted{}, Budget: limit, Audio: inject.PCMU(660, 8000, 500), Session: voice.Config{Live: true}})
+	to := l.answer()
+	l.ack(to)
+	l.reply(l.e.Audio[:1])
+	// Whoever speaks first from another address is not the source that counts.
+	l.send(l.proxy, l.e.Media, inject.Packet(true, 9, 9*inject.Samples, 2, inject.PCMU(550, 8000, 1)[0]))
+	for i, f := range append(inject.PCMU(550, 8000, 3), inject.PCMU(0, 0, 10)...) {
+		if i == 3 {
+			l.event("interrupt", 1)
+			for {
+				_ = l.relay.SetReadDeadline(time.Now().Add(time.Millisecond))
+				if _, err := l.relay.Read(make([]byte, maxDatagram)); err != nil {
+					break
+				}
+			}
+			l.silent()
+		}
+		l.send(l.relay, l.e.Media, inject.Packet(i == 0, uint16(i), uint32(i*inject.Samples), 1, f))
+	}
+	l.event("start", 2)
+	l.reply(l.e.Audio[:2])
+	l.bye(to)
+	l.served()
+}
+
+// TestOtherMedia plays the caller's tone from an address that is not the relay.
+func TestOtherMedia(t *testing.T) {
+	l := start(t, &Endpoint{Worker: voice.Trusted{}, Budget: limit, Audio: inject.PCMU(660, 8000, 20), Session: voice.Config{Live: true}})
+	to := l.answer()
+	l.ack(to)
+	l.event("start", 1)
+	for i, f := range append(inject.PCMU(550, 8000, 5), inject.PCMU(0, 0, 12)...) {
+		l.send(l.proxy, l.e.Media, inject.Packet(i == 0, uint16(i), uint32(i*inject.Samples), 1, f))
+	}
+	l.reply(l.e.Audio)
+	l.silent()
+	l.bye(to)
+	l.served()
+}
+
+// TestInterruptStopsWorker has the caller speak while the worker thinks.
+func TestInterruptStopsWorker(t *testing.T) {
+	w := newStalled()
+	close(w.release)
+	l := start(t, &Endpoint{Worker: w, Budget: time.Minute, Audio: inject.PCMU(660, 8000, 5), Session: voice.Config{Live: true}})
+	to := l.answer()
+	l.ack(to)
+	l.event("assigned", 1)
+	for i, f := range inject.PCMU(550, 8000, 3) {
+		l.send(l.relay, l.e.Media, inject.Packet(i == 0, uint16(i), uint32(i*inject.Samples), 1, f))
+	}
+	select {
+	case <-w.ended:
+	case <-time.After(limit):
+		t.Error("the worker call goes on after the interrupt")
+	}
+	l.silent()
+	l.bye(to)
+	l.served()
+}
+
 func TestRepeatAnswer(t *testing.T) {
 	c := newCall(&Endpoint{SIP: socket(t), Media: socket(t), Proxy: port(socket(t))})
 	now := time.Now()

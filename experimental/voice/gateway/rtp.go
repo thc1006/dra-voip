@@ -18,6 +18,7 @@ package gateway
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"net"
 	"net/netip"
@@ -25,6 +26,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/thc1006/dra-voip/test/media/g711"
 	"github.com/thc1006/dra-voip/test/media/inject"
 )
 
@@ -75,4 +77,40 @@ func (s *stream) send(ctx context.Context, marker bool) error {
 	s.ts += inject.Samples
 	s.next = s.next.Add(inject.PTime)
 	return nil
+}
+
+// speech finds the test tone of the caller in PCMU packets: it begins with
+// three loud frames in a row and ends with ten quiet ones. It knows the first
+// source only, and passes over packets older than the newest.
+type speech struct {
+	heard       bool
+	seq         uint16
+	ts, ssrc    uint32
+	loud, quiet int
+}
+
+// add takes a packet and reports whether the tone begins or ends with it.
+func (s *speech) add(p []byte) (begins, ends bool) {
+	if len(p) != 12+inject.Samples || p[0] != 0x80 || p[1]&0x7f != 0 {
+		return false, false
+	}
+	seq, ts, ssrc := binary.BigEndian.Uint16(p[2:]), binary.BigEndian.Uint32(p[4:]), binary.BigEndian.Uint32(p[8:])
+	if s.heard && (ssrc != s.ssrc || int16(seq-s.seq) <= 0 || int32(ts-s.ts) <= 0) {
+		return false, false
+	}
+	if seq != s.seq+1 || ts != s.ts+inject.Samples {
+		s.loud, s.quiet = 0, 0
+	}
+	s.heard, s.seq, s.ts, s.ssrc = true, seq, ts, ssrc
+	sum := 0
+	for _, b := range p[12:] {
+		v := int(g711.DecodeULaw(b))
+		sum += max(v, -v)
+	}
+	if sum >= inject.Samples*1500 {
+		s.loud, s.quiet = s.loud+1, 0
+	} else {
+		s.loud, s.quiet = 0, s.quiet+1
+	}
+	return s.loud == 3, s.quiet == 10
 }

@@ -90,9 +90,11 @@ type call struct {
 	resend   time.Time
 	wait     time.Duration // between the last 200 OK and resend
 
-	session *voice.Session // nil before the ACK
-	attempt *voice.Attempt
-	waiting bool // for the attempt
+	session  *voice.Session // nil before the ACK
+	attempts []*voice.Attempt
+	waiting  bool // for the last attempt
+	paused   bool // while the caller speaks
+	caller   speech
 }
 
 // Serve returns nil once the caller hung up. It sends no BYE of its own.
@@ -134,6 +136,12 @@ func (e *Endpoint) Serve(ctx context.Context) (err error) {
 			if p.err != nil {
 				return p.err
 			}
+			if c.session == nil || p.from != c.out.to {
+				continue
+			}
+			if err := c.hear(ctx, p.data); err != nil {
+				return err
+			}
 		case now := <-tick.C:
 			if err := c.tick(ctx, now); err != nil {
 				return err
@@ -152,9 +160,9 @@ func newCall(e *Endpoint) *call {
 // close ends the session and waits for the worker calls, which may have a
 // kubectl-ate to stop.
 func (c *call) close() error {
-	if c.attempt != nil {
-		c.attempt.Stop()
-		c.attempt.Wait()
+	for _, a := range c.attempts {
+		a.Stop()
+		a.Wait()
 	}
 	if c.session == nil {
 		return nil
@@ -207,10 +215,33 @@ func (c *call) ring(r request) error {
 }
 
 // begin asks a worker for the reply of the turn.
-func (c *call) begin(ctx context.Context) (err error) {
-	c.attempt, err = c.session.Begin(ctx, c.Worker, c.Budget)
-	c.waiting = err == nil
-	return err
+func (c *call) begin(ctx context.Context) error {
+	a, err := c.session.Begin(ctx, c.Worker, c.Budget)
+	if err != nil {
+		return err
+	}
+	c.attempts = append(c.attempts, a)
+	c.waiting, c.paused = true, false
+	return nil
+}
+
+// hear stops the reply when the caller speaks, and begins the next turn when
+// the caller is quiet again.
+func (c *call) hear(ctx context.Context, packet []byte) error {
+	begins, ends := c.caller.add(packet)
+	if begins && !c.paused {
+		if err := c.session.Interrupt(); err != nil {
+			return err
+		}
+		c.attempts[len(c.attempts)-1].Stop()
+		c.out.frames = nil
+		c.waiting, c.paused = false, true
+		return nil
+	}
+	if ends && c.paused {
+		return c.begin(ctx)
+	}
+	return nil
 }
 
 // tick sends what is due at now.
@@ -221,16 +252,17 @@ func (c *call) tick(ctx context.Context, now time.Time) error {
 	if c.session == nil {
 		return c.repeatAnswer(now)
 	}
+	a := c.attempts[len(c.attempts)-1]
 	if len(c.out.frames) > 0 {
 		if now.Before(c.out.next) {
 			return nil
 		}
-		return c.session.Frame(c.attempt.Grant(), func() error { return c.out.send(ctx, false) })
+		return c.session.Frame(a.Grant(), func() error { return c.out.send(ctx, false) })
 	}
 	if !c.waiting {
 		return nil
 	}
-	done, err := c.attempt.Poll(c.session, func(local bool) error {
+	done, err := a.Poll(c.session, func(local bool) error {
 		c.out.frames = c.Audio
 		if local {
 			c.out.frames = inject.PCMU(440, 8000, 12)
