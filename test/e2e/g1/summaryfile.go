@@ -63,11 +63,9 @@ func (a Attempt) check() error {
 	return nil
 }
 
-// WriteSummary reads the run.json files of an attempt, local paths in the
-// evidence directory dir, and writes its series-<s>-attempt-<n>.json there.
-// The summary is never rewritten; its hash is appended to dir/SHA256SUMS
-// in the format of sha256sum.
-func WriteSummary(dir string, a Attempt, files []string) (Summary, error) {
+// Summarize composes the summary of attempt a from its run.json files,
+// local paths in the evidence directory dir.
+func Summarize(dir string, a Attempt, files []string) (Summary, error) {
 	if err := a.check(); err != nil {
 		return Summary{}, err
 	}
@@ -87,7 +85,17 @@ func WriteSummary(dir string, a Attempt, files []string) (Summary, error) {
 		r.File, r.SHA256 = f, runjson.SHA256(fmt.Sprintf("%x", sha256.Sum256(b)))
 		runs = append(runs, r)
 	}
-	s := Compose(a, runs)
+	return Compose(a, runs), nil
+}
+
+// WriteSummary writes the summary of attempt a, as Summarize composes it,
+// to series-<s>-attempt-<n>.json in dir. The summary is never rewritten;
+// its hash is appended to dir/SHA256SUMS in the format of sha256sum.
+func WriteSummary(dir string, a Attempt, files []string) (Summary, error) {
+	s, err := Summarize(dir, a, files)
+	if err != nil {
+		return Summary{}, err
+	}
 	b, err := json.MarshalIndent(s, "", "  ")
 	if err != nil {
 		return Summary{}, err
