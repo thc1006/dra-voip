@@ -17,6 +17,7 @@ limitations under the License.
 package files
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -110,9 +111,9 @@ func TestConfigDirCreateFsyncsClaims(t *testing.T) {
 	}
 }
 
-// A journal directory set aside goes, once the node took it from the
-// relay's user; that of another claim stays, and so does a name without a
-// UID. With none there is no error.
+// A journal directory set aside is listed and goes, once the node took it
+// from the relay's user; that of another claim stays, and so does a name
+// without a UID. With none there is no error.
 func TestRemoveJournalDirs(t *testing.T) {
 	const otherUID = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d"
 	journal := t.TempDir()
@@ -141,7 +142,8 @@ func TestRemoveJournalDirs(t *testing.T) {
 	}
 	t.Cleanup(func() { lchown = old })
 	for range 2 {
-		if err := RemoveJournalDirs(journal); err != nil {
+		uids, err := JournalsSetAside(journal)
+		if err := errors.Join(err, RemoveJournalDirs(journal, uids)); err != nil {
 			t.Error(err)
 		}
 	}

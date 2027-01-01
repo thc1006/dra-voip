@@ -381,7 +381,9 @@ dra-voip-node removes the journals of a block's earlier relays in a round after 
 granted again, once their RelayEpochs are deleted, and tries again in the next round if that
 fails. Copy a journal before then if you need it. If the block is quarantined before that
 round, even if it is retired later, the journals stay until you delete them. So does a
-journal whose claim is not in `state.db`, as after a new `state.db`.
+journal whose claim is not in `state.db`, as after a new `state.db`. A journal whose removal
+failed, or was cut short by a restart, also stays if the block is quarantined before the next
+try. Its directory is then named `.removed-` and the claim's UID, and may not be complete.
 
 On the disk of one lab host, a virtual machine, 500 small writes, each synced, took 80 ms
 at the median and 1.6 s at the 99th percentile, and more than one in ten took over 500 ms.
