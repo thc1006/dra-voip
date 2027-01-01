@@ -70,6 +70,13 @@ func TestCheckModules(t *testing.T) {
 	if got, err := CheckModules(block); err != nil || got != "" {
 		t.Errorf("no modules.builtin: CheckModules = %q, %v; want \"\"", got, err)
 	}
+	// A list may be passed more than once.
+	need := []string{"nf_tables"}
+	for range 2 {
+		if got, err := MissingModules(need...); err != nil || got != "" {
+			t.Errorf("MissingModules(%q) = %q, %v; want \"\"", need, got, err)
+		}
+	}
 	procModules = filepath.Join(dir, "none")
 	if _, err := CheckModules(half); err == nil {
 		t.Error("no modules file: no error")
