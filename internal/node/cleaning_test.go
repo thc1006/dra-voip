@@ -159,6 +159,24 @@ func TestWatchEpochsAfterTransferKeepsEnd(t *testing.T) {
 	}
 }
 
+// A RelayEpoch of the same name that holds another epoch stays as it is.
+func TestWatchEpochsAfterTransferOtherEpoch(t *testing.T) {
+	tn := newServedNode(t)
+	alive := false
+	name := tn.recorded(t, tn.started(t, &alive))
+	tn.dumps = nil
+	tn.transferHere()
+	tn.res.mu.Lock()
+	tn.res.objs[name].Spec.Epoch = ids.EpochID{9}.String()
+	tn.res.mu.Unlock()
+	if err := errors.Join(tn.reconcileRound(t.Context()), tn.WatchEpochs(t.Context())); err != nil || len(tn.relays) != 0 {
+		t.Fatalf("%v, %d relays still watched", err, len(tn.relays))
+	}
+	if re, err := tn.res.Get(t.Context(), name); err != nil || re.Status.Node.Phase != "" {
+		t.Errorf("phase %q, %v; want none", re.Status.Node.Phase, err)
+	}
+}
+
 // The PID of an earlier boot's archived relay may be another process's by
 // now. That process is not read, and the RelayEpoch is Ended.
 func TestArchivedEpochOfEarlierBoot(t *testing.T) {
