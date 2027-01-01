@@ -124,7 +124,7 @@ func MissingModules(need ...string) (runjson.Reason, error) {
 	for l := range strings.Lines(string(b)) {
 		have = append(have, strings.TrimSuffix(path.Base(strings.TrimSpace(l)), ".ko"))
 	}
-	missing := slices.DeleteFunc(need, func(m string) bool { return slices.Contains(have, m) })
+	missing := slices.DeleteFunc(slices.Clone(need), func(m string) bool { return slices.Contains(have, m) })
 	if len(missing) == 0 {
 		return "", nil
 	}
