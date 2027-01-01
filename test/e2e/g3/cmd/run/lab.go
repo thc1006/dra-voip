@@ -51,8 +51,8 @@ import (
 // labRun is what a Runner needs on the lab of this host: the repository,
 // the lab's state directory, the stage that hack/lab/g3.sh installs from,
 // the options of its install and those its variants add, the captures
-// that each variant's driver keeps, whether its runs are formal, whether a
-// failed attempt keeps the lab, and with dry set, where each step is
+// that each variant's driver keeps, whether its runs need preflight, whether
+// a failed attempt keeps the lab, and with dry set, where each step is
 // printed instead of run. marked is set while the lab has the install of
 // this run, or part of it.
 type labRun struct {
@@ -60,7 +60,8 @@ type labRun struct {
 	install            []string
 	variantInstall     map[string][]string
 	captures           map[string][]string
-	formal, keepFailed bool
+	needsPreflight     bool
+	keepFailed         bool
 	marked             bool
 	dry                io.Writer
 	lock               *os.File
@@ -195,7 +196,7 @@ func (l *labRun) setup(ctx context.Context, r *g1.VariantRun, dir string) error 
 		l.marked = true
 	}
 	// The host may have changed since the attempt's preflight.
-	if l.formal {
+	if l.needsPreflight {
 		if err := l.step(ctx, "hack/lab/g3.sh", "preflight", l.stage); err != nil {
 			return err
 		}
@@ -208,11 +209,10 @@ func (l *labRun) setup(ctx context.Context, r *g1.VariantRun, dir string) error 
 	return l.step(ctx, "hack/lab/g3.sh", args...)
 }
 
-// preflight refuses a formal attempt of c unless the checkout has no
-// changes, the stage's records are of images built from its HEAD, the
-// executor's too when c or a variant of it is on the G2 path, the baseline
-// builds' too when a variant installs them, and hack/lab/g3.sh preflight
-// passes.
+// preflight refuses an attempt of c unless the checkout has no changes, the
+// stage's records are of images built from its HEAD, the executor's too
+// when c or a variant of it is on the G2 path, the baseline builds' too
+// when a variant installs them, and hack/lab/g3.sh preflight passes.
 func (l *labRun) preflight(ctx context.Context, c g3.Case) error {
 	head, err := g1.CleanHead(l.root)
 	if err != nil {

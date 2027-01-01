@@ -856,8 +856,9 @@ named after the case run alone; without them all run. The run's purpose is `chec
 formal attempt runs all variants, takes `-series=<s>` and `-attempt=<n>`, and refuses to
 start unless the clone has no changes, the stage is from its commit and matches its
 `SHA256SUMS`, `dra-voip-remote/QUIET` exists, and none of the project's remote jobs runs on the
-host. The runner does not create that file. Each attempt of a case, a check included, needs an
-evidence directory without an earlier attempt of that case. The runner starts in the clone:
+host. A check with `-preflight` refuses in the same way. The runner does not create `QUIET`. Each
+attempt of a case, a check included, needs an evidence directory without an earlier attempt of
+that case. The runner starts in the clone:
 
 ```
 cd ~/dra-voip
