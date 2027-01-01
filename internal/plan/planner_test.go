@@ -101,6 +101,11 @@ func TestPlanCollisions(t *testing.T) {
 			b["localIP"], b["advertisedIP"] = "10.77.0.31", "10.77.0.31"
 			b["gateIngress"].(map[string]any)["bindIP"] = "10.77.0.31"
 		}, "node worker-a owns 2 records; one is supported: lab.10.77.0.11, lab.10.77.0.31"},
+		"another node's second record": {func(inv, _ map[string]any) {
+			b := block(inv, 2)
+			b["localIP"], b["advertisedIP"] = "10.77.0.32", "10.77.0.32"
+			b["gateIngress"].(map[string]any)["bindIP"] = "10.77.0.32"
+		}, "node worker-b owns 2 records; one is supported: lab.10.77.0.32, lab.10.77.0.12"},
 	} {
 		out, err := planLab(t, tc.edit)
 		switch {
