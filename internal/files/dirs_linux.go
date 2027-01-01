@@ -115,7 +115,8 @@ func RemoveJournalDirs(journal string) error {
 	}
 	var errs []error
 	for _, d := range dirs {
-		if !strings.HasPrefix(d.Name(), asidePrefix) {
+		uid, ok := strings.CutPrefix(d.Name(), asidePrefix)
+		if !ok || ValidUID(uid) != nil {
 			continue
 		}
 		dir := filepath.Join(journal, d.Name())
