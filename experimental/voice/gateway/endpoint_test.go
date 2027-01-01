@@ -25,6 +25,7 @@ import (
 	"net"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -156,6 +157,14 @@ func (l *lab) responds(b []byte, status string) []byte {
 		l.t.Fatalf("response to %q is %q, want %s", b, got, status)
 	}
 	return got
+}
+
+// speak sends quiet frames of the caller from the relay.
+func (l *lab) speak(frames int) {
+	l.t.Helper()
+	for i, f := range inject.PCMU(0, 0, frames) {
+		l.send(l.relay, l.e.Media, inject.Packet(i == 0, uint16(i), uint32(i*inject.Samples), 1, f))
+	}
 }
 
 func (l *lab) bye(to string) {
@@ -468,6 +477,75 @@ func TestInterruptStopsWorker(t *testing.T) {
 	l.silent()
 	l.bye(to)
 	l.served()
+}
+
+func TestRecognize(t *testing.T) {
+	for _, tc := range []struct {
+		event  string
+		answer Recognizer
+		audio  [][]byte
+	}{
+		{"speech-accepted", func(_ context.Context, pcm []int16) (bool, error) {
+			return len(pcm) == commandFrames*inject.Samples, nil
+		}, inject.PCMU(660, 8000, 5)},
+		{"speech-rejected", func(context.Context, []int16) (bool, error) { return false, nil }, nil},
+		{"speech-failed", func(context.Context, []int16) (bool, error) { return true, errors.New("no model") }, nil},
+	} {
+		t.Run(tc.event, func(t *testing.T) {
+			l := start(t, &Endpoint{Worker: voice.Trusted{}, Budget: limit, Audio: inject.PCMU(660, 8000, 5), Recognize: tc.answer, Session: voice.Config{Live: true}})
+			to := l.answer()
+			l.ack(to)
+			l.event("open", 1)
+			l.speak(commandFrames)
+			l.event(tc.event, 1)
+			if tc.audio != nil {
+				l.reply(tc.audio)
+			}
+			l.silent()
+			l.bye(to)
+			l.served()
+		})
+	}
+}
+
+// TestRecognizeStops has a recognizer that answers only once its time is over,
+// by the budget or by the end of the call.
+func TestRecognizeStops(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		budget time.Duration
+		err    error
+		event  string // before the BYE, if any
+	}{
+		{"failure", inject.PTime, context.DeadlineExceeded, "speech-failed"},
+		{"late yes", inject.PTime, nil, "shadow-fallback"},
+		{"hangup", time.Hour, nil, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var returned atomic.Bool
+			started := make(chan struct{})
+			l := start(t, &Endpoint{Worker: voice.Trusted{}, Budget: tc.budget, Recognize: func(ctx context.Context, _ []int16) (bool, error) {
+				close(started)
+				<-ctx.Done()
+				time.Sleep(inject.PTime)
+				returned.Store(true)
+				return true, tc.err
+			}})
+			to := l.answer()
+			l.ack(to)
+			l.event("open", 1)
+			l.speak(commandFrames)
+			<-started
+			if tc.event != "" {
+				l.event(tc.event, 1)
+			}
+			l.bye(to)
+			l.served()
+			if !returned.Load() {
+				t.Error("Serve did not wait for the recognizer")
+			}
+		})
+	}
 }
 
 func TestRepeatAnswer(t *testing.T) {
