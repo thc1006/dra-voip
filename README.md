@@ -206,7 +206,9 @@ each side with a certificate of its own, checks each user agent's
 certificate against its fingerprint, and offers the callee no SDES key. The
 bounds above are then 13 bytes lower. Upgrade every relay to a gate that
 takes `SDES-off` before you set it: an older gate refuses all calls then,
-RTP/AVP ones too. No lab case has run a DTLS-SRTP call yet.
+RTP/AVP ones too. On the lab, M01's call over DTLS-SRTP and the `dtls`
+variants of M19 and NG15 have passed, all between two pjsuas
+([G4 baseline](docs/baselines/g4.md)).
 
 The gate journals a DTLS-SRTP call as it does an RTP/AVP one. An offer, an
 answer, a rollback and a delete each get a record, synced before the gate
