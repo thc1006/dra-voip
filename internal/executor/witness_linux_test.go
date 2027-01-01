@@ -78,6 +78,20 @@ func TestDumpMalformed(t *testing.T) {
 	}
 }
 
+// Kamailio answers htable.dump with one struct for each slot.
+func TestDumpEachSlot(t *testing.T) {
+	e, ctl, _ := applier(t)
+	ctl.tables["evo"] = map[string]string{"a": "1"}
+	first, _ := ctl.Call(t.Context(), "htable.dump", "evo")
+	ctl.tables["evo"] = map[string]string{"b": "2", "c": "3"}
+	second, _ := ctl.Call(t.Context(), "htable.dump", "evo")
+	ctl.reply["htable.dump"] = slices.Concat(first, second)
+	keys, err := e.dump(t.Context(), "evo")
+	if err != nil || len(keys) != 3 || keys["a"].Int != 1 || keys["b"].Int != 2 || keys["c"].Int != 3 {
+		t.Errorf("dump: %+v, %v; want a, b and c of two slots", keys, err)
+	}
+}
+
 // A call that begins on a closed set between the reads of its counts, and
 // fails the candidate check, makes them differ for one read.
 func TestClosedSetsAdmissionBetweenCounts(t *testing.T) {
@@ -168,7 +182,7 @@ func TestWalk(t *testing.T) {
 		t.Errorf("walk: %+v, %d without a tuple, %v; want %+v, 6", got, bad, err, want)
 	}
 	for _, d := range []binrpc.Value{dialog(0, "dra", dra), dialog(6, "dra", dra), {Kind: binrpc.Struct}} {
-		ctl.reply["dlg.list"] = []binrpc.Value{d}
+		ctl.reply["dlg.list"] = []binrpc.Value{dialog(4, "dra", dra), d}
 		if _, _, err := e.walk(t.Context()); err == nil {
 			t.Errorf("walk of %+v: no error", d)
 		}
@@ -551,6 +565,26 @@ func TestWitnessWarnsOnce(t *testing.T) {
 	}
 }
 
+// Each closed set waits for the media of its own calls.
+func TestWitnessWaitsForEachSet(t *testing.T) {
+	e, ctl, api := applier(t)
+	api.eos = []v1alpha1.EndpointOwnership{record("eo-a", 8, 9, 10, 11)}
+	evt := ctl.tables["evt"]
+	evt["now"] = "1000000000000:1765560000"
+	// Set 12 is not asked for.
+	for s, ago := range map[int]int{8: 1, 9: 1, 10: 100, 11: 1, 12: 1} {
+		k := strconv.Itoa(s) + ":claim-1:" + epoch
+		evidence(ctl, k, 0)
+		evt[k+":b"], evt[k+":r"] = strconv.Itoa(1000-100), strconv.Itoa(1000-ago)
+	}
+	if err := e.Witness(t.Context(), "eo-a"); err != nil {
+		t.Fatal(err)
+	}
+	if w := api.eos[0].Status.Witness; w.Nonce != nonce || !slices.Equal(w.ClosedSetIDs, []int32{10}) {
+		t.Errorf("witness %+v, want set 10 alone closed", w)
+	}
+}
+
 func TestWitnessNotWritten(t *testing.T) {
 	for name, c := range map[string]struct {
 		eos           []v1alpha1.EndpointOwnership
@@ -560,6 +594,7 @@ func TestWitnessNotWritten(t *testing.T) {
 		warning       string
 	}{
 		"set in two records":    {eos: []v1alpha1.EndpointOwnership{record("eo-a", 8), record("eo-b", 9, 8)}, warning: "SetShared"},
+		"a later set in two":    {eos: []v1alpha1.EndpointOwnership{record("eo-a", 7, 8), record("eo-b", 9, 8)}, warning: "SetShared"},
 		"set on two blocks":     {eos: []v1alpha1.EndpointOwnership{record("eo-a", 8, 8)}, warning: "SetShared"},
 		"set with two members":  {eos: []v1alpha1.EndpointOwnership{record("eo-a", 8)}, node: Row{SetID: 7, URL: "udp:10.0.0.2:2223"}, warning: "SetMembers"},
 		"show all fails":        {eos: []v1alpha1.EndpointOwnership{record("eo-a", 8)}, showFails: true},
