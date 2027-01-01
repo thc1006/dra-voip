@@ -30,6 +30,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/nftcount"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
+	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
 // NftTable is table inet dravoip on a worker, as nft -j lists it: its
@@ -130,15 +131,14 @@ func (a Access) gotThrough(kind string, fails, through, voids []string) g1.Obser
 	return g1.NewObservation(kind, fails, append(voids, through...))
 }
 
-// AccessSetup judges m18-setup: Kamailio sends from the address
-// of the release, as the control ping does: its sockets were listed, none
-// is bound to another address, and the routes to the gates take that
+// AccessSetup judges m18-setup: Kamailio sends from the address of the
+// release, as the control ping does: its sockets were listed, none is bound
+// to another address, and the routes to the gates of both relays take that
 // source. Both workers' tables were listed, each with media counters. The
-// access rules were listed once installed
-// and gone once removed, and each worker's table and media counters kept
-// their handles, with no counter reset quarantining a block. It only
-// voids, also for a file that is missing or cut, and hides no request
-// that got through.
+// access rules were listed once installed and gone once removed, and each
+// worker's table and media counters kept their handles, with no counter
+// reset quarantining a block. It only voids, also for a file that is
+// missing or cut, and hides no request that got through.
 func AccessSetup(a Access) g1.Observation {
 	voids := slices.Clone(a.Unread)
 	if len(a.KamailioSockets) == 0 {
@@ -152,8 +152,15 @@ func AccessSetup(a Access) g1.Observation {
 			voids = append(voids, fmt.Sprintf("a socket of Kamailio is bound to %s, not %s", l, a.KamailioIP))
 		}
 	}
-	if len(a.RouteSources) == 0 {
-		voids = append(voids, "no route of Kamailio's node to a gate was recorded")
+	lab := topology.G0b()
+	if n := len(lab.Relays); len(a.RouteSources) != n {
+		voids = append(voids, fmt.Sprintf("the routes of Kamailio's node to %d gates were recorded, not to the %d of both relays", len(a.RouteSources), n))
+	}
+	for _, r := range lab.Relays {
+		// Kind gives its nodes other addresses.
+		if _, ok := a.RouteSources[r.IP.String()]; !ok && a.KamailioIP == lab.Kamailio.IP.String() {
+			voids = append(voids, fmt.Sprintf("no route of Kamailio's node to the gate of %s at %s was recorded", r.Name, r.IP))
+		}
 	}
 	for gate, src := range a.RouteSources {
 		if src != a.KamailioIP {
