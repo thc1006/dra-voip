@@ -838,15 +838,12 @@ func allBlocks(eo *v1alpha1.EndpointOwnership) ([]endpoint.Block, error) {
 	return out, bad
 }
 
-// toIsolate is allBlocks with the blocks that state.db holds, in case an
-// entry that does not parse stands for one of them. The blocks it returns
-// with an error are to be isolated all the same, and the error is noted as
-// a refused write, for which CollectEpochs waits.
+// toIsolate is allBlocks with the blocks that state.db holds: the record
+// may not list one, or an entry that does not parse may stand for it. The
+// blocks it returns with an error are to be isolated all the same, and the
+// error is noted as a refused write, for which CollectEpochs waits.
 func (n *Node) toIsolate(eo *v1alpha1.EndpointOwnership) ([]endpoint.Block, error) {
 	out, bad := allBlocks(eo)
-	if bad == nil && len(out) == len(eo.Spec.Blocks) {
-		return out, nil
-	}
 	err := n.Ledger.view(func(tx *ledgerTx) error {
 		stored, err := tx.tx.Blocks(n.Record)
 		for _, s := range stored {
