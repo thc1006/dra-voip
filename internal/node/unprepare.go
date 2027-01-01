@@ -130,8 +130,8 @@ func (n *Node) revoke(ctx context.Context, uid string) error {
 }
 
 // revokeIn records in tx that source revoked uid, with the block of its
-// grant, committed or open, and abandons uid's open grant and
-// AuthorizeStart intents.
+// grant, committed or open, and abandons uid's open grant, with its stored
+// files, and AuthorizeStart intents.
 func (n *Node) revokeIn(tx *ledgerTx, uid, source string) error {
 	g, _, err := tx.tx.Claim(state.Granted, uid)
 	if err != nil {
@@ -144,6 +144,9 @@ func (n *Node) revokeIn(tx *ledgerTx, uid, source string) error {
 	for _, in := range open {
 		if (in.Kind == reconcile.Grant || in.Kind == reconcile.AuthorizeStart) && in.Body.ClaimUID == uid && !in.Abandoned {
 			if err := tx.Abandon(in.TxnID); err != nil {
+				return err
+			}
+			if _, err := tx.tx.DeleteGrantFiles(n.Record, uid); err != nil {
 				return err
 			}
 			g.Record, g.Block = n.Record, in.Body.Block

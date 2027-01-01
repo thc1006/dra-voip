@@ -241,8 +241,8 @@ func TestUnprepareOtherClaimsRelay(t *testing.T) {
 	}
 }
 
-// The revocation abandons an open grant intent of the claim, in the same
-// transaction (design L300).
+// The revocation abandons an open grant intent of the claim and deletes
+// its stored files, in the same transaction (design L300).
 func TestUnprepareAbandonsGrantIntent(t *testing.T) {
 	tn := newTestNode(t)
 	in := tn.openGrant(t, reconcile.Confirmed)
@@ -257,6 +257,9 @@ func TestUnprepareAbandonsGrantIntent(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if n := tn.storedFiles(t); n != 0 {
+		t.Errorf("%d stored files, want 0", n)
 	}
 	if _, err := tn.prepare(t); err == nil || !strings.Contains(err.Error(), ClaimRevoked) {
 		t.Errorf("Prepare = %v, want %s", err, ClaimRevoked)
