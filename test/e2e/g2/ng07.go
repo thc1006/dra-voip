@@ -121,10 +121,10 @@ func (c Crash) controllerRan() bool {
 // slices kept the block tainted. A record with a gap or a cut end, or
 // samples or BlockQuarantines that are not whole, void it, and so do samples
 // that end before the window, or a record that ends more than 10 s before
-// it. Another claim cannot get the block without it leaving Quarantined,
-// which fails. A block that did not go to Quarantined voids it when relay-1
-// did not end before its deletion, or when the kill found voip-relay gone
-// and plannedEnd voids that.
+// it. Without the window's end it is void too. Another claim cannot get the
+// block without it leaving Quarantined, which fails. A block that did not go
+// to Quarantined voids it when relay-1 did not end before its deletion, or
+// when the kill found voip-relay gone and plannedEnd voids that.
 func StaysQuarantined(c Crash) g1.Observation {
 	var fails, voids []string
 	pool, block := claimDevice(c.Claim)
@@ -138,6 +138,8 @@ func StaysQuarantined(c Crash) g1.Observation {
 	switch end := lastEvent(c.Record); {
 	case c.Cut != "":
 		voids = append(voids, c.Cut)
+	case c.WindowEnd.IsZero():
+		voids = append(voids, "window.json has no end of the window")
 	// dra-voip-node records an event each round of 5 s; two may be missing.
 	case end.Before(c.WindowEnd.Add(-10 * time.Second)):
 		voids = append(voids, fmt.Sprintf("dra-voip-node's record ends at %s, before the window ends at %s", end, c.WindowEnd))
@@ -299,7 +301,9 @@ func readCrash(dir string) (Crash, error) {
 		}
 	}
 	c.Killed, c.Alive, c.KillTicks = killed.Process, killed.Alive, killed.AtTicks
-	c.WindowEnd = time.Unix(0, window.End)
+	if window.End > 0 {
+		c.WindowEnd = time.Unix(0, window.End)
+	}
 	for i := range 2 {
 		c.Controllers[i], c.Terms[i] = newest(controllers[i].Items), terms[i].Spec.Term
 	}

@@ -344,6 +344,38 @@ func TestNG07Verdict(t *testing.T) {
 	}
 }
 
+// Without the end of the window, how long the record and the samples had to
+// go on is not known. What they show still fails the run.
+func TestNG07NoWindowEnd(t *testing.T) {
+	authorized := func(c *Crash) {
+		c.Record = append(c.Record, events.Event{Seq: 4, Realtime: c.Record[2].Realtime, Kind: "authorize-result", Data: json.RawMessage(`{"claim":"c1","result":"OK"}`)})
+	}
+	for _, window := range []string{"{}", "null", `{"end":null}`} {
+		for _, tc := range []struct {
+			name   string
+			change func(*Crash)
+			want   runjson.JudgmentResult
+		}{
+			{"every file whole", func(*Crash) {}, "void"},
+			{"samples stop at 150 s", func(c *Crash) { c.SampledUntil = time.Unix(150, 0) }, "void"},
+			{"never Quarantined", func(c *Crash) { c.Record[1].Data = json.RawMessage(`{"block":"b2","to":"Quarantined"}`) }, "void"},
+			{"authorized after the crash", authorized, "fail"},
+		} {
+			c := crashRun()
+			tc.change(&c)
+			files := crashFiles(t, c)
+			files["window.json"] = window
+			obs, err := NG07(writeFiles(t, files))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if o := obs[1]; o.Result != tc.want {
+				t.Errorf("%s, window.json %s: %s = %s %q, want %s", tc.name, window, o.Kind, o.Result, o.Reasons, tc.want)
+			}
+		}
+	}
+}
+
 // Of voip-controller's Pods, the reader takes the one created last, also
 // when it is not the first of the list.
 func TestNG07NewestController(t *testing.T) {
