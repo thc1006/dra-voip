@@ -2723,6 +2723,23 @@ func TestEpochGateBarrierSlowList(t *testing.T) {
 	}
 }
 
+// An RTPengine that does not answer the list holds the gate for the
+// deadline and the drain, no longer.
+func TestEpochGateBarrierListHangs(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		gateSide, backend := net.Pipe()
+		defer func() { _ = backend.Close() }()
+		go func() { _, _ = io.Copy(io.Discard, backend) }()
+		eg := testEpochGate(t, gateSide)
+		eg.closeAdmission()
+		start := time.Now()
+		_, _, ok, err := eg.drained(129)
+		if took := time.Since(start); ok || !errors.Is(err, os.ErrDeadlineExceeded) || took != eg.deadline+eg.drain {
+			t.Errorf("drained: %v, %v after %v; want %v after %v", ok, err, took, os.ErrDeadlineExceeded, eg.deadline+eg.drain)
+		}
+	})
+}
+
 // Once a call is dropped, the gate answers its delete and refuses what
 // would bring it back, and RTPengine and the journal see neither.
 func TestEpochGateAfterDropped(t *testing.T) {
