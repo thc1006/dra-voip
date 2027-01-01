@@ -152,6 +152,7 @@ func TestRunItemT7NoNumgen(t *testing.T) {
 // a nat chain before the capture, and keeps its run.json; with a clean
 // ruleset the run goes on.
 func TestRunItemDirtyNetns(t *testing.T) {
+	hostLoad(t)
 	f := m01Host(t).on("version --format {{.Client.Version}}", fixed("5.4.2\n", nil)).
 		on("ps -a --filter label=io.dravoip.run=", fixed("", nil)).on("network ls --filter label=io.dravoip.run=", fixed("", nil))
 	d := m01Deps(t, f)
@@ -208,6 +209,7 @@ func TestCleanNetnsFor(t *testing.T) {
 // TestRunItemNetnsRules stops the run on ct rules alone and on a nat chain
 // alone, and RunItem asks for the check of a podman baseline.
 func TestRunItemNetnsRules(t *testing.T) {
+	hostLoad(t)
 	const (
 		ctOnly  = `{"nftables":[{"rule":{"family":"inet","table":"netavark","chain":"forward","expr":[{"match":{"op":"in","left":{"ct":{"key":"state"}},"right":["established"]}}]}}]}`
 		natOnly = `{"nftables":[{"chain":{"family":"inet","table":"netavark","name":"nat","type":"nat","hook":"postrouting","prio":100}}]}`
@@ -264,6 +266,7 @@ var otherTone = Tone{Amplitude: 4096, Phases: 16}
 // tone at the phase seed 37 picks. RunItem writes the same files before
 // the netns check, on which it stops here.
 func TestRunItemM01(t *testing.T) {
+	hostLoad(t)
 	dir, stopped := runDir(t), runDir(t)
 	d := m01Deps(t, m01Host(t))
 	d.tone = otherTone
