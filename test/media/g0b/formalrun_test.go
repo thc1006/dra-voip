@@ -46,7 +46,7 @@ import (
 type formalOps struct {
 	gatedOps
 	bridge bool // the bridge captured, but no call shows there either
-	tries  int  // of the second call, all on the first's relay, if the call fails
+	tries  int  // of the second call, 8 s apart and all on the first's relay, if the call fails
 	fails  bool // the first call got no relay
 }
 
@@ -58,7 +58,10 @@ func (o formalOps) call(ctx context.Context, rc RunContext, c g0a.Call, ended <-
 		return o.fakeOps.call(ctx, rc, c, ended, redo)
 	}
 	at := o.t0.Add(time.Second)
-	s := secondCall{First: pick{"a", "relay-1", at}, Tries: slices.Repeat([]pick{{"c", "relay-1", at}}, o.tries)}
+	s := secondCall{First: pick{"a", "relay-1", at}}
+	for n := 1; n <= o.tries; n++ {
+		s.Tries = append(s.Tries, pick{"c", "relay-1", at.Add(time.Duration(n) * 8 * time.Second)})
+	}
 	return time.Time{}, errors.Join(lab.WriteRecord(filepath.Join(rc.Dir, secondCallFile), s), s.failed())
 }
 
@@ -177,7 +180,7 @@ func TestRunM01FormalG2RunJSON(t *testing.T) {
 	}{
 		{"no call at Kamailio's tap", false, 0, false, []string{"relay-worker-a ng-backend ready false", "relay-worker-b ng-backend ready false"}},
 		{"no call at the bridge", true, 0, false, []string{"bridge  ready false", "relay-worker-a ng-backend ready false", "relay-worker-b ng-backend ready false"}},
-		{"no relay of its own", true, 8, false, []string{"bridge  ready false", "relay-worker-a ng-backend ready false", "relay-worker-b ng-backend ready false"}},
+		{"no relay of its own", true, 11, false, []string{"bridge  ready false", "relay-worker-a ng-backend ready false", "relay-worker-b ng-backend ready false"}},
 		{"no relay for the first call", true, 0, true, []string{"bridge  ready false", "relay-worker-a ng-backend ready false", "relay-worker-b ng-backend ready false"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -228,7 +231,7 @@ func TestRunM01FormalG2RunJSON(t *testing.T) {
 			uas, why := 2, "path judge has not judged the run"
 			if tc.tries > 0 {
 				rc.Item.CaseID, rc.Item.Variant = "M20", "stop-relay"
-				uas, why = 0, "each of 8 tries of the second"
+				uas, why = 0, "the second call's try 11 came 1m28s after the first call"
 			}
 			if tc.fails {
 				uas, why = 0, "call: no relay took the first call"

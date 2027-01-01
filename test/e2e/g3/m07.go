@@ -110,12 +110,17 @@ func keptCalls(dir string, at map[string]time.Time) ([]g1.Observation, error) {
 		return keptCall(dir, at, call, "", m07Call), nil
 	}
 	oracle := byOracle("m07-oracle", call)
-	calls, err := twoCalls(filepath.Join(dir, "call"), call, m07Call+m07Redial)
+	// The recorded length has the time for g0run's tries of the second call.
+	c, err := g0a.ReadCall(filepath.Join(dir, "call"))
 	if err != nil {
 		return []g1.Observation{oracle}, err
 	}
-	both := keptCall(dir, at, calls[0], calls[0].Resolved.CallIDs[0], m07Call+m07Redial)
-	for i, o := range keptCall(dir, at, calls[1], calls[1].Resolved.CallIDs[0], m07Call+m07Redial) {
+	calls, err := twoCalls(filepath.Join(dir, "call"), call, c.Duration)
+	if err != nil {
+		return []g1.Observation{oracle}, err
+	}
+	both := keptCall(dir, at, calls[0], calls[0].Resolved.CallIDs[0], c.Duration)
+	for i, o := range keptCall(dir, at, calls[1], calls[1].Resolved.CallIDs[0], c.Duration) {
 		if both[i].Result == "holds" || o.Result == "fail" {
 			both[i].Result = o.Result
 		}
@@ -177,12 +182,11 @@ func keptCall(dir string, at map[string]time.Time, call runjson.Run, id string, 
 	return append(obs, media, deleteAfter(call, bye, append(early, lost...)))
 }
 
-// m07Call is the length that m07lab.sh gives the oracle calls at the kill,
-// and m07OracleCall that of the one after it. g0run makes two calls that go
-// through a relay each m07Redial longer.
+// m07Call is the length that m07lab.sh asks for the oracle calls at the
+// kill, and m07OracleCall that of the one after it. g0run makes two calls
+// longer, for its tries of the second.
 const (
 	m07Call       = 120 * time.Second
-	m07Redial     = 60 * time.Second
 	m07OracleCall = 20 * time.Second
 )
 
