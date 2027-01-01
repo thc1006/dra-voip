@@ -613,6 +613,7 @@ func TestSecondRecordRefused(t *testing.T) {
 		},
 	} {
 		c := newFake()
+		c.put(&Record{Name: "lab.10.77.0.12", Owners: []Owner{{MachineUUID: uuidB, NodeName: "w3", Incarnation: 1, Reason: "enroll"}}})
 		c.put(&Record{Name: "lab.10.77.0.31", Owners: []Owner{{MachineUUID: uuidA, NodeName: "w1", Incarnation: 1, Reason: "enroll"}}})
 		if name != "enroll" {
 			c.put(&Record{Name: "lab.10.77.0.11", Owners: []Owner{{MachineUUID: uuidA, NodeName: "w2", Incarnation: 1, Reason: "enroll"}}})
