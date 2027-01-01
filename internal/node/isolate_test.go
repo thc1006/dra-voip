@@ -253,6 +253,42 @@ func TestIsolateUnlistedBlock(t *testing.T) {
 	}
 }
 
+// After a transfer, a block that the record does not list is isolated also
+// when a later round or start does the isolation.
+func TestTransferUnlistedRetried(t *testing.T) {
+	for _, start := range []bool{false, true} {
+		tn := newStartNode(t)
+		eo, _ := grownEO(t, 20256)
+		tn.api.eo.Spec = eo.Spec
+		tn.toRow(t, 7)
+		tn.api.eo.Spec.Blocks = tn.api.eo.Spec.Blocks[1:]
+		run := tn.reconcileRound
+		if start {
+			run = func(ctx context.Context) error { return tn.reconcileStart(ctx, tn.record()) }
+		}
+		// Writes are refused from the transfer's commit on.
+		now := tn.Ledger.Now
+		tn.Ledger.Now = func() time.Time {
+			if g, err := tn.gen(t); err == nil && g.Incarnation == 2 {
+				tn.Ledger.frozen = now().Add(time.Hour)
+			}
+			return now()
+		}
+		if err := run(t.Context()); !errors.Is(err, reconcile.ErrRetry) {
+			t.Fatalf("start %t: %v with the isolation refused, want ErrRetry", start, err)
+		}
+		tn.Ledger.Now, tn.Ledger.frozen = now, time.Time{}
+		relay := tn.relayOnGate(t)
+		if err := run(t.Context()); err != nil {
+			t.Errorf("start %t: %v", start, err)
+		}
+		checkKilled(t, relay)
+		if b, ok := tn.stored(t, testBlock); !ok || b.State != "Quarantined" {
+			t.Errorf("start %t: block %q, stored %t; want Quarantined", start, b.State, ok)
+		}
+	}
+}
+
 // The relay on the gateIngress of an entry that does not parse is killed
 // while state.db holds no block, and none is stored for the entry.
 func TestKillHolderOfBadEntry(t *testing.T) {
