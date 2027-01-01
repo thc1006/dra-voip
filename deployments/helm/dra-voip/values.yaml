@@ -144,7 +144,8 @@ kamailio:
   # load a changed list, but not with intermediaries on: then Kamailio loads
   # it when it starts.
   uaList: ""
-  # The ControlTerm of this Kamailio instance.
+  # The ControlTerm of this Kamailio instance. Keep the name after the
+  # install: another one closes Kamailio to new calls (docs/operations.md).
   controlTerm: kamailio-0
   # The port of the executor's Prometheus metrics on its Node's address,
   # the Pod's status.hostIP; 0 for none. A Service
