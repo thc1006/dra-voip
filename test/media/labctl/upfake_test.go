@@ -87,6 +87,7 @@ func newHostReads(t *testing.T, h *fakeHost) (fstest.MapFS, map[string]fakeMount
 		"proc/sys/net/bridge/bridge-nf-call-iptables":  {Data: []byte("0\n")},
 		"proc/sys/net/bridge/bridge-nf-call-ip6tables": {Data: []byte("0\n")},
 		"proc/sys/net/bridge/bridge-nf-call-arptables": {Data: []byte("0\n")},
+		"sys/kernel/mm/transparent_hugepage/defrag":    {Data: []byte("always [defer] defer+madvise madvise never\n")},
 		"etc/libvirt/network.conf":                     {Data: []byte("# firewall_backend = \"iptables\"\nfirewall_backend = \"nftables\"\n")},
 	}
 	oldRoot, oldMount := hostRoot, mountOf

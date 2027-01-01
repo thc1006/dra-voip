@@ -151,11 +151,12 @@ hold; its message names the item.
   needs 6.25 GiB more while worker-c runs. When the lab host is itself a VM, its hypervisor
   needs room for all of the VM's memory: a lab host VM that was partly swapped out stopped
   with the kernel panic `Host injected async #PF in kernel mode` during `up`.
-- Transparent hugepage `defrag` at `defer`. labctl does not check it. QEMU asks the kernel to
-  back a VM's memory with huge pages. At `madvise`, the kernel's default, a fault on that
-  memory can make the VM's CPU wait while the kernel compacts memory for one. With `defer`
-  the kernel compacts in the background. On one lab host at `madvise`, UAs stopped sending
-  for over 100 ms in KubeVoIP runs of the case B02, and attempts were INVALID;
+- Transparent hugepage `defrag` at `defer` or `never` (`precondition/thp-defrag`). QEMU asks
+  the kernel to back a VM's memory with huge pages. At `madvise`, the kernel's default, and
+  at `always` and `defer+madvise`, a fault on that memory can make the VM's CPU wait while
+  the kernel compacts memory for one. With `defer` the kernel compacts in the background;
+  with `never` the fault starts no compaction. On one lab host at `madvise`, UAs stopped
+  sending for over 100 ms in KubeVoIP runs of the case B02, and attempts were INVALID;
   [docs/baselines/g3.md](baselines/g3.md#b02) has the numbers.
 - CPUs that no other load takes. A G0b run fails with `maintenance/steal-time` when steal
   takes 10% or more of the lab host's CPU time in any second of it. On a bare-metal lab host
@@ -242,8 +243,8 @@ sudo nft list ruleset | grep -n -E 'policy drop|dport|lab-mgmt'
 
 `virsh version` names libvirt 11.3.0 and QEMU 10.0.13; `chronyc -c tracking` prints the
 reference `7F7F0101`, and one line of `chronyc -n sources` starts with `^*`, or with `#*`
-when the source is the PTP device. The value of `defrag` is the one in brackets, `[defer]`.
-On a host without Tailscale, `ip route show table 52` prints nothing or
+when the source is the PTP device. The value of `defrag` is the one in brackets, `[defer]` or
+`[never]`. On a host without Tailscale, `ip route show table 52` prints nothing or
 `Error: ipv4: FIB table does not exist.` The port range is 32768 to 60999, or no rule that
 drops by destination port reaches into it, and a chain with `policy drop` has a `lab-mgmt`
 accept.

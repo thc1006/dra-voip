@@ -259,6 +259,34 @@ func TestPrereqRefuses(t *testing.T) {
 	}
 }
 
+func TestPrereqTHPDefrag(t *testing.T) {
+	const name = "sys/kernel/mm/transparent_hugepage/defrag"
+	for defrag, ok := range map[string]bool{
+		"[always] defer defer+madvise madvise never": false,
+		"always [defer] defer+madvise madvise never": true,
+		"always defer [defer+madvise] madvise never": false,
+		"always defer defer+madvise [madvise] never": false,
+		"always defer defer+madvise madvise [never]": true,
+	} {
+		t.Run(defrag, func(t *testing.T) {
+			h := newFakeHost(t)
+			root, _ := newHostReads(t, h)
+			setFile(root, name, defrag+"\n")
+			if !ok {
+				wantRefused(t, h, upEnv(h), "precondition/thp-defrag")
+				return
+			}
+			if _, _, err := prereq(context.Background(), upEnv(h)); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	h := newFakeHost(t)
+	root, _ := newHostReads(t, h)
+	delete(root, name)
+	wantRefused(t, h, upEnv(h), "precondition/thp-defrag")
+}
+
 func TestPrereqNeverWritesForwarding(t *testing.T) {
 	h := newFakeHost(t)
 	root, _ := newHostReads(t, h)
