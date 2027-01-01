@@ -32,6 +32,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -2889,6 +2890,23 @@ func TestEpochGateTerminate(t *testing.T) {
 		if err != nil || len(rs) != 1 || rs[0] != want {
 			t.Errorf("sealed %v: journal %+v, %v; want %+v alone", sealed, rs, err, want)
 		}
+	}
+}
+
+// openCalls and terminate take the gate's lock, as a request does, so each
+// may run beside one.
+func TestEpochGateBesideRequest(t *testing.T) {
+	for _, step := range []func(*epochGate){
+		func(g *epochGate) { g.openCalls() },
+		func(g *epochGate) { _ = g.terminate(errors.New("killed")) },
+	} {
+		gateSide, backend := net.Pipe()
+		commandBackend(t, backend, map[string]string{"offer": "d6:result2:oke"})
+		eg := testEpochGate(t, gateSide)
+		var wg sync.WaitGroup
+		wg.Go(func() { _ = eg.handle(&ngRequest{v: testOffer, send: func(any) {}}) })
+		step(eg)
+		wg.Wait()
 	}
 }
 
