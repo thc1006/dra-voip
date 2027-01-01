@@ -45,7 +45,8 @@ func accessRun() Access {
 	return Access{Tables: map[string][4]NftTable{"worker-a": {before, installed, tested, removed}, "worker-b": {before, installed, tested, removed}},
 		Worker: "worker-a", Gate: "gate-b1", Pings: map[string]string{"control": "c1 d6:result4:ponge", "foreign": "timeout"},
 		Connects: map[string]string{"root": "timeout", "nobody": "timeout", "port-forward": "timeout"}, Echo: "timeout",
-		KamailioIP: "10.77.0.10", KamailioSockets: []string{"10.77.0.10:5060", "0.0.0.0:41000"}, RouteSources: map[string]string{"10.77.0.11": "10.77.0.10"}}
+		KamailioIP: "10.77.0.10", KamailioSockets: []string{"10.77.0.10:5060", "0.0.0.0:41000"},
+		RouteSources: map[string]string{"10.77.0.11": "10.77.0.10", "10.77.0.12": "10.77.0.10"}}
 }
 
 // rulesLost makes a's table on worker-a new and without the access rules
@@ -92,6 +93,19 @@ func TestAccess(t *testing.T) {
 			"void", "holds", "holds", "holds"},
 		{"route from another source", func(a *Access) { a.RouteSources["10.77.0.12"] = "10.78.0.10" }, "void", "holds", "holds", "holds"},
 		{"no route recorded", func(a *Access) { a.RouteSources = nil }, "void", "holds", "holds", "holds"},
+		{"only the route to relay-1's gate", func(a *Access) { delete(a.RouteSources, "10.77.0.12") }, "void", "holds", "holds", "holds"},
+		{"only the route to relay-2's gate", func(a *Access) { delete(a.RouteSources, "10.77.0.11") }, "void", "holds", "holds", "holds"},
+		{"a route to no relay's gate", func(a *Access) {
+			a.RouteSources = map[string]string{"10.77.0.11": a.KamailioIP, "10.77.0.13": a.KamailioIP}
+		}, "void", "holds", "holds", "holds"},
+		{"both routes on kind", func(a *Access) {
+			a.KamailioIP, a.KamailioSockets = "10.89.0.2", []string{"10.89.0.2:5060"}
+			a.RouteSources = map[string]string{"10.89.0.3": "10.89.0.2", "10.89.0.4": "10.89.0.2"}
+		}, "holds", "holds", "holds", "holds"},
+		{"one route on kind", func(a *Access) {
+			a.KamailioIP, a.KamailioSockets = "10.89.0.2", []string{"10.89.0.2:5060"}
+			a.RouteSources = map[string]string{"10.89.0.3": "10.89.0.2"}
+		}, "void", "holds", "holds", "holds"},
 		{"rules not installed", func(a *Access) {
 			table(a, "worker-b", installed, func(t *NftTable) { t.Chains = []string{"prerouting"} })
 		},
