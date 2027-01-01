@@ -97,8 +97,8 @@ func TestWitnessNoneMode(t *testing.T) {
 func TestWitnessWithoutToken(t *testing.T) {
 	r, _, a := withAPI()
 	r.WitnessSource, a.controller, a.noToken = v1alpha1.WitnessSourceKamailio, v1alpha1.WitnessSourceKamailio, true
-	if _, err := r.witness(t.Context(), Grant, "", ids.Nonce{5}); !errors.Is(err, ErrRetry) {
-		t.Errorf("%v, want ErrRetry", err)
+	if _, err := r.witness(t.Context(), Grant, "", ids.Nonce{5}); !errors.Is(err, ErrRetry) || !strings.Contains(err.Error(), "no Kamailio token") {
+		t.Errorf("%v, want ErrRetry for the token", err)
 	}
 }
 
