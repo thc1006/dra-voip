@@ -20,6 +20,7 @@ package kamailiocfg_test
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"errors"
 	"fmt"
@@ -226,8 +227,23 @@ var dataDir = sync.OnceValues(func() ([]byte, error) {
 		err = errors.Join(fmt.Errorf("no PostgreSQL data directory within %v: %w\n%s", dbLimit, err, stderr),
 			rt.Remove(context.Background(), name))
 	}
+	if err == nil {
+		err = readGzip(out)
+	}
 	return out, err
 })
+
+// readGzip reads b to its end, where gzip has the checksum and the length.
+func readGzip(b []byte) error {
+	r, err := gzip.NewReader(bytes.NewReader(b))
+	if err == nil {
+		_, err = io.Copy(io.Discard, r)
+	}
+	if err != nil {
+		return fmt.Errorf("the PostgreSQL data directory came as a broken tar.gz of %d bytes: %w", len(b), err)
+	}
+	return nil
+}
 
 // pgTmpfs is in place of the PostgreSQL image's volume, which rm -f would
 // leave behind.
@@ -640,6 +656,44 @@ func pickFirst(t *testing.T, port int) {
 		return rand.IntN(n)
 	}
 	t.Cleanup(func() { pickPort = rand.IntN })
+}
+
+// TestDataDirBroken checks that dataDir refuses a tar.gz that podman cut,
+// though podman exited 0. Each case has a test process, which reads it once.
+func TestDataDirBroken(t *testing.T) {
+	if os.Getenv("DRAVOIP_DATADIR_CHILD") != "" {
+		b, err := dataDir()
+		fmt.Printf("dataDir: %d bytes, %v\n", len(b), err)
+		return
+	}
+	var gz bytes.Buffer
+	w := gzip.NewWriter(&gz)
+	_, err := w.Write([]byte("a data directory"))
+	if err := errors.Join(err, w.Close()); err != nil {
+		t.Fatal(err)
+	}
+	n := gz.Len()
+	dir := t.TempDir()
+	podman := "#!/bin/sh\ncat \"$DRAVOIP_DATADIR_CHILD\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "podman"), []byte(podman), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for size, want := range map[int]string{
+		n:     fmt.Sprintf("dataDir: %d bytes, <nil>\n", n),
+		n - 1: fmt.Sprintf("broken tar.gz of %d bytes: unexpected EOF\n", n-1),
+		0:     "broken tar.gz of 0 bytes: EOF\n",
+	} {
+		file := filepath.Join(dir, "data.tar.gz")
+		if err := os.WriteFile(file, gz.Bytes()[:size], 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command(os.Args[0], "-test.run=^TestDataDirBroken$")
+		cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"), "CONTAINER_RUNTIME=podman", "DRAVOIP_DATADIR_CHILD="+file)
+		out, err := cmd.CombinedOutput()
+		if err != nil || !strings.Contains(string(out), want) {
+			t.Errorf("with %d of %d bytes: %v, output:\n%s\nwant %q", size, n, err, out, want)
+		}
+	}
 }
 
 // TestG2Start starts g2.cfg in the pinned image. Unlike kamailio -c, that
