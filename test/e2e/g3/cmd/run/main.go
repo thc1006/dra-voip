@@ -24,6 +24,7 @@ limitations under the License.
 // Usage: run -env=kind -evidence=EVIDENCE [-series=S -attempt=N -seed=SEED] CASE [VARIANT...]
 //
 //	run -env=lab -stage=STAGE -evidence=EVIDENCE [-lab-state=DIR -dry-run -keep-failed -preflight] [-series=S -attempt=N -seed=SEED -purpose=check|formal] CASE [VARIANT...]
+//	run audit-series [-series=S] CASE EVIDENCE1 EVIDENCE2 EVIDENCE3
 //
 // A formal attempt runs on the lab only, and all the case's variants.
 // -dry-run with a seed prints the variants in the order the attempt would
@@ -33,6 +34,10 @@ limitations under the License.
 // labctl revert has run. The verdicts for the cases in Also neither stop
 // it nor keep the lab. With -preflight a check on the lab starts only if
 // the preflight of a formal attempt passes.
+//
+// audit-series reads the three attempts of a formal series on the lab and
+// prints the verdict of the case and of each case in Also. It exits 1
+// unless all of them are PASS.
 package main
 
 import (
@@ -327,6 +332,9 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	if len(args) > 0 && args[0] == "audit-series" {
+		return auditSeries(args[1:], stdout, stderr)
+	}
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	env := fs.String("env", "", "where the case runs: kind or lab")
