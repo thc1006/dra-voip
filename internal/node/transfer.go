@@ -24,6 +24,8 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/thc1006/dra-voip/internal/ids"
+	"github.com/thc1006/dra-voip/internal/proc"
 	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/state"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
@@ -35,13 +37,14 @@ import (
 // a new one of the owner's incarnation holds every owner's retired Claim
 // UIDs and each block, Quarantined, which only retire takes on (design
 // 7.7). Then the initialization's relaxation. writeIDs go on from the
-// archived record's sequence.
+// archived record's sequence. WatchEpochs ends the archived epochs.
 func (n *Node) transfer(ctx context.Context, eo *v1alpha1.EndpointOwnership) error {
 	blocks, err := n.toIsolate(eo)
 	if err != nil {
 		return errors.Join(err, n.killHolders(ctx, eo, blocks))
 	}
 	inc := eo.Spec.Owners[len(eo.Spec.Owners)-1].Incarnation
+	left := map[ids.EpochID]state.Epoch{}
 	err = n.Ledger.update(ctx, func(tx *ledgerTx) error {
 		g, ok, err := tx.gen()
 		switch {
@@ -52,6 +55,17 @@ func (n *Node) transfer(ctx context.Context, eo *v1alpha1.EndpointOwnership) err
 			// generations that were never written.
 			return tx.dropUnsynced()
 		case ok:
+			old, err := tx.tx.Blocks(n.Record)
+			if err != nil {
+				return err
+			}
+			for _, b := range old {
+				if e, ok, err := tx.tx.Epoch(n.Record, b.Epoch); err != nil {
+					return err
+				} else if ok {
+					left[b.Epoch] = e
+				}
+			}
 			if err := tx.tx.ArchiveRecord(n.Record); err != nil {
 				return err
 			}
@@ -81,6 +95,13 @@ func (n *Node) transfer(ctx context.Context, eo *v1alpha1.EndpointOwnership) err
 	})
 	if err != nil {
 		return errors.Join(err, n.killHolders(ctx, eo, blocks))
+	}
+	if n.left == nil {
+		n.left = map[ids.EpochID]state.Epoch{}
+	}
+	for epoch, e := range left {
+		n.left[epoch] = e
+		n.watch(e.Block, epoch, proc.Identity{PID: int(e.CallerPID), StartTicks: e.CallerStart, BootID: e.BootID})
 	}
 	err = n.isolate(ctx, eo, blocks, 7)
 	// A holder that could not be read is only warned about (design L438):

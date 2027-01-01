@@ -101,6 +101,7 @@ type Node struct {
 	servers map[string]*authority.Server  // by claim UID
 	relays  map[ids.EpochID]proc.Identity // authorized by this process
 	closed  sync.WaitGroup                // the requests of closed sockets
+	left    map[ids.EpochID]state.Epoch   // watched epochs of a record a transfer archived; the round's own
 	gone    map[string]podGone            // by claim UID; the periodic round's own
 	listed  int64                         // CLOCK_BOOTTIME of the last list of claims, 0 for none
 	unowned map[uint64]bool               // sockets the last scan found no holder of; the round's own

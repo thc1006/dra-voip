@@ -56,8 +56,9 @@ func (n *Node) watch(block string, epoch ids.EpochID, id proc.Identity) {
 }
 
 // WatchEpochs retires the epoch of each relay that has ended (design
-// L284 to L286), and kills one that runs while its block is Quarantined: an
-// earlier process may have ended before it did.
+// L284 to L286), and kills one that runs while its block is Quarantined, as
+// an earlier process may have ended before it did, or after a transfer
+// archived its record.
 func (n *Node) WatchEpochs(ctx context.Context) error {
 	n.mu.Lock()
 	relays := maps.Clone(n.relays)
@@ -73,12 +74,16 @@ func (n *Node) WatchEpochs(ctx context.Context) error {
 	errs := []error{err}
 	for epoch, id := range relays {
 		alive, err := n.Alive(id)
+		old, archived := n.left[epoch]
 		switch {
 		case err != nil:
-		case !alive:
-			err = n.relayEnded(ctx, epoch)
-		case quarantined[epoch]:
+		case alive && (archived || quarantined[epoch]):
 			err = n.killRelay(epoch)
+		case alive:
+		case archived:
+			err = n.leftEnded(ctx, epoch, old)
+		default:
+			err = n.relayEnded(ctx, epoch)
 		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("relay of epoch %v: %w", epoch, err))
@@ -204,17 +209,10 @@ func (n *Node) relayEnded(ctx context.Context, epoch ids.EpochID) error {
 		return err
 	}
 	n.mu.Lock()
-	delete(n.relays, epoch)
-	delete(n.drains, epoch)
-	delete(n.conflicts, epoch)
+	n.unwatch(epoch, e.Block)
 	if unstored != "" {
 		delete(n.unstored, e.Block)
 		n.noteUnstored()
-	}
-	delete(n.stats, epoch)
-	if r := n.rtp[e.Block]; r.epoch == epoch {
-		r.ended = n.Boottime()
-		n.rtp[e.Block] = r
 	}
 	n.mu.Unlock()
 	if event == (ids.EventID{}) {
@@ -225,6 +223,66 @@ func (n *Node) relayEnded(ctx context.Context, epoch ids.EpochID) error {
 	if err := n.blockQuarantine(ctx, event); err != nil {
 		return fmt.Errorf("%w: %w", reconcile.ErrRetry, err)
 	}
+	return nil
+}
+
+// unwatch forgets epoch, whose relay on block ended. n.mu is held.
+func (n *Node) unwatch(epoch ids.EpochID, block string) {
+	delete(n.relays, epoch)
+	delete(n.drains, epoch)
+	delete(n.conflicts, epoch)
+	delete(n.stats, epoch)
+	if r := n.rtp[block]; r.epoch == epoch {
+		r.ended = n.Boottime()
+		n.rtp[block] = r
+	}
+}
+
+// leftEnded is relayEnded for epoch e of a record that a transfer archived.
+// No block is the claim's any more, so its config directory goes, and the
+// epoch's RelayEpoch is Ended, for TransferInit unless e's end is recorded.
+func (n *Node) leftEnded(ctx context.Context, epoch ids.EpochID, e state.Epoch) error {
+	_, release, err := locks.Acquire(ctx, locks.PerUID, n.uidLock(e.ClaimUID), locks.PerUIDWait)
+	if err != nil {
+		return err
+	}
+	n.stopServing(e.ClaimUID)
+	err = files.RemoveConfigDir(n.Claims, e.ClaimUID)
+	release()
+	if err != nil {
+		return err
+	}
+	locks.NoAPI(ctx)
+	for _, name := range n.relayEpochNames(e, epoch) {
+		if err := n.endRelayEpoch(ctx, name, epoch, cmp.Or(e.End, "TransferInit")); err != nil {
+			return err
+		}
+	}
+	delete(n.left, epoch)
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.unwatch(epoch, e.Block)
+	return nil
+}
+
+// endRelayEpoch writes the phase Ended for reason to RelayEpoch name, if it
+// is epoch's and not Ended yet.
+func (n *Node) endRelayEpoch(ctx context.Context, name string, epoch ids.EpochID, reason string) error {
+	ctx, cancel := context.WithTimeout(ctx, reconcile.TAPI)
+	defer cancel()
+	re, err := n.RelayEpochs.Get(ctx, name)
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil || re.Spec.Epoch != epoch.String() || re.Status.Node.Phase == "Ended" {
+		return err
+	}
+	from := re.Status.Node.Phase
+	re.Status.Node.Phase, re.Status.Node.EndReason = "Ended", reason
+	if _, err := n.RelayEpochs.UpdateStatus(ctx, re); err != nil {
+		return err
+	}
+	_ = n.Events.Record("epoch-status", map[string]string{"relayEpoch": name, "epoch": epoch.String(), "from": from, "to": "Ended"})
 	return nil
 }
 
