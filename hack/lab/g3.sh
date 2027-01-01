@@ -17,7 +17,7 @@
 # g3.sh runs the lab steps of a G3 run for test/e2e/g3/cmd/run -env=lab, on
 # the lab host, with the lab lock held by the caller:
 #
-#   g3.sh install STAGE OUT [g2 seed=N [relays | blocks-on=worker-a] [media-ports=N] [hash-table-tout=N] [rollback [untracked] | baseline | learning-delayed | kubevoip | kubevoip=hostnetwork] [no-strict-source] [codec-change] [base | base-node] [load-uas | ten-uas] [declare-proxy] [handover]] [hold-relay] [faults] [relay-faults] [blocks=N]
+#   g3.sh install STAGE OUT [g2 seed=N [relays | blocks-on=worker-a] [kamailio-on=worker-a] [media-ports=N] [hash-table-tout=N] [rollback [untracked] | baseline | learning-delayed | kubevoip | kubevoip=hostnetwork] [no-strict-source] [codec-change] [base | base-node] [load-uas | ten-uas] [declare-proxy] [handover]] [hold-relay] [faults] [relay-faults] [blocks=N]
 #   g3.sh record STAGE OUT
 #   g3.sh preflight STAGE
 #
@@ -33,7 +33,8 @@
 # stops at once when images.env has none. With g2 it installs the G2 path
 # as g2path.sh does, from g2stage.sh's stage, with seed N's blocks and
 # sets, and with relays also g2path.sh's relay-1 and relay-2; blocks-on=worker-a puts
-# the blocks on worker-a only, media-ports=N gives each N media ports,
+# the blocks on worker-a only, kamailio-on=worker-a runs Kamailio there, at
+# 10.77.0.11:5060, and not on cp, media-ports=N gives each N media ports,
 # hash-table-tout=N sets the chart's kamailio.hashTableTout to N s, and
 # load-uas lists SIPp's UAs on ua-1 and ua-2 in Kamailio's UA list, and
 # ten-uas sipcase lab's ua-e to ua-j, some of them on the same ports;
@@ -75,7 +76,7 @@
 set -o errexit -o nounset -o pipefail
 
 usage() {
-  echo "usage: g3.sh install STAGE OUT [g2 seed=N [relays | blocks-on=worker-a] [media-ports=N] [hash-table-tout=N] [rollback [untracked] | baseline | learning-delayed | kubevoip | kubevoip=hostnetwork] [no-strict-source] [codec-change] [base | base-node] [load-uas | ten-uas] [declare-proxy] [handover]] [hold-relay] [faults] [relay-faults] [blocks=N]" \
+  echo "usage: g3.sh install STAGE OUT [g2 seed=N [relays | blocks-on=worker-a] [kamailio-on=worker-a] [media-ports=N] [hash-table-tout=N] [rollback [untracked] | baseline | learning-delayed | kubevoip | kubevoip=hostnetwork] [no-strict-source] [codec-change] [base | base-node] [load-uas | ten-uas] [declare-proxy] [handover]] [hold-relay] [faults] [relay-faults] [blocks=N]" \
     "| g3.sh record STAGE OUT | g3.sh preflight STAGE" >&2
   exit 2
 }
@@ -94,6 +95,7 @@ install)
     declare-proxy) declare_proxy=1 ;;
     seed=*) seed=${opt#seed=} ;;
     blocks-on=worker-a) blocks_on=worker-a ;;
+    kamailio-on=worker-a) kamailio_on=worker-a ;;
     media-ports=*) media_ports=${opt#media-ports=} ;;
     hash-table-tout=[1-9]*) hash_table_tout=${opt#hash-table-tout=} ;;
     *) usage ;;
@@ -117,7 +119,7 @@ install)
       [[ " $* " != *" base "* || " $* " != *" base-node "* ]] || usage
     fi
     [[ " $* " != *" untracked "* || " $* " == *" rollback "* ]] || usage
-  elif [[ -n ${baseline:-}${kubevoip:-}${seed:-}${blocks_on:-}${media_ports:-}${hash_table_tout:-}${more_uas:-}${declare_proxy:-} ]] || grep -qE ' (relays|rollback|untracked|learning-delayed|no-strict-source|codec-change|handover|base|base-node) ' <<<" $* "; then
+  elif [[ -n ${baseline:-}${kubevoip:-}${seed:-}${blocks_on:-}${kamailio_on:-}${media_ports:-}${hash_table_tout:-}${more_uas:-}${declare_proxy:-} ]] || grep -qE ' (relays|rollback|untracked|learning-delayed|no-strict-source|codec-change|handover|base|base-node) ' <<<" $* "; then
     usage
   fi
   ;;
@@ -144,6 +146,16 @@ untracked_chart() {
   cfg=$(<"$out/chart/files/g2.cfg")
   [[ $(grep -cF -- "$on" <<<"$cfg") == 1 ]] || { echo "g3.sh: the stage's g2.cfg does not set track-state once" >&2; exit 1; }
   printf '%s\n' "${cfg/"$on"/"$off"}" >"$out/chart/files/g2.cfg"
+}
+
+# kamailio_image copies the chart's Kamailio image from cp, the only VM that
+# labctl pulls it on, to worker-a.
+kamailio_image() {
+  local ref
+  ref=$(sed -nE 's/^  kamailio: ([^ ]+):[^:@/]+@/\1@/p' "$stage/chart/values.yaml")
+  [[ -n $ref ]] || { echo "g3.sh: the stage's chart names no Kamailio image by its digest" >&2; exit 1; }
+  on "$cp" "sudo ctr -n k8s.io images export --platform linux/amd64 - $ref" </dev/null |
+    on "$a" 'sudo ctr -n k8s.io images import --platform linux/amd64 - >/dev/null'
 }
 
 install() {
@@ -192,12 +204,16 @@ install() {
     more_images=images-kubevoip
   fi
   [[ -z ${declare_proxy:-} ]] || sets+=(--set kamailio.intermediaries=true)
+  # The null takes the chart's own selector away.
+  [[ -z ${kamailio_on:-} ]] || sets+=(--set "kamailio.listen=$media_a:5060"
+    --set-json "kamailio.nodeSelector={\"node-role.kubernetes.io/control-plane\": null, \"kubernetes.io/hostname\": \"$kamailio_on\"}")
   if [[ " $* " == *" untracked "* ]]; then
     untracked_chart
     chart=$out/chart
   fi
   if [[ " $* " == *" g2 "* ]]; then
     g2_images
+    [[ -z ${kamailio_on:-} ]] || kamailio_image
     # g2_images has read images.env again.
     [[ -z ${baseline:-} ]] || CONTROLLER=$CONTROLLER_BASELINE
     g2_manifests
