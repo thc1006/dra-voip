@@ -113,10 +113,12 @@ a packet belongs to a turn or to the one before.
 The gateway handles one call and then exits. It knows INVITE, ACK, BYE and
 CANCEL. It answers at once, so a CANCEL can end the call only with `-ring`,
 which sends 180 Ringing and waits that long. A BYE or CANCEL that the proxy
-repeats after the call gets its 200 again only within the time of `-linger`. The
-gateway has no re-INVITE, RTCP, SRTP, ICE or session timer, and what it does not
-take gets no response. If it ends before the caller hangs up, by an error or by
-`-limit`, it sends no BYE.
+repeats after the call gets its 200 again only within the time of `-linger`. An
+INVITE for another extension or with an offer that the gateway cannot take gets
+a 488, and the gateway waits for the next one. Once it has a call, another
+INVITE gets no response, like anything else it does not take. The gateway has no
+re-INVITE, RTCP, SRTP, ICE or session timer. If it ends before the caller hangs
+up, by an error or by `-limit`, it sends no BYE.
 
 `-answered DIR` names a directory in which the gateway keeps every call it
 answers. The entry is on disk before the first 200 OK. A gateway started again
