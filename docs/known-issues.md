@@ -327,6 +327,22 @@ DRA VoIP never puts a block that dra-voip-node quarantines back in service; an
 administrator can only retire it, as [Retiring a block](operations.md#retiring-a-block)
 says. Each quarantine costs the node a block for good.
 
+## A user agent lost during a call costs the block
+
+Once a callee has sent its 200, Kamailio needs evidence that each side stopped its media: a
+BYE from that user agent, or its 2xx or 481 to one. The caller's reply counts only when its
+ACK came before that BYE. If Kamailio passed no 200 on to the caller, only the callee's
+evidence counts. A user agent that goes away without a BYE or such a reply, as when it loses
+power, leaves the call without evidence of its end. Once the call's relay has drained and
+ended, its block stays in Cleaning for 120 seconds and then goes to Quarantined with the reason
+`CleaningDeadline`. The `unterminated` of its
+[evidence](operations.md#replacing-blocks-after-a-restart-of-kamailio) is then above 0, and
+[the block does not come back](#a-quarantined-block-does-not-come-back).
+
+This holds for a callee whose 200 gets no ACK too. It should send a BYE 32 seconds after the
+200 ([RFC 3261](https://www.rfc-editor.org/rfc/rfc3261#section-13.3.1.4), with its default
+timers), and until then only its reply to a BYE can be evidence.
+
 ## The SIP proxy is not an edge proxy
 
 [g2.cfg](../config/kamailio/g2.cfg) is the Kamailio configuration that records which
