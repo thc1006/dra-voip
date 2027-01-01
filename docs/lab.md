@@ -151,6 +151,12 @@ hold; its message names the item.
   needs 6.25 GiB more while worker-c runs. When the lab host is itself a VM, its hypervisor
   needs room for all of the VM's memory: a lab host VM that was partly swapped out stopped
   with the kernel panic `Host injected async #PF in kernel mode` during `up`.
+- Transparent hugepage `defrag` at `defer`. labctl does not check it. QEMU asks the kernel to
+  back a VM's memory with huge pages. At `madvise`, the kernel's default, a fault on that
+  memory can make the VM's CPU wait while the kernel compacts memory for one. With `defer`
+  the kernel compacts in the background. On one lab host at `madvise`, UAs stopped sending
+  for over 100 ms in KubeVoIP runs of the case B02, and attempts were INVALID;
+  [docs/baselines/g3.md](baselines/g3.md#b02) has the numbers.
 - CPUs that no other load takes. A G0b run fails with `maintenance/steal-time` when steal
   takes 10% or more of the lab host's CPU time in any second of it. On a bare-metal lab host
   steal is always 0, so this check does not see other load there.
@@ -165,8 +171,12 @@ every lab host needs, except the rule for `sudo -n`. When one of them fails, the
 it do not run: fix the cause and run the block again. If `/etc/libvirt/network.conf` has a
 `firewall_backend` line without a `#`, set that line to `"nftables"` and leave the `echo`
 line out of the block, as libvirt takes the first. Log in again afterwards, so that the
-groups apply. A reboot sets `ip_forward` back. The block keeps Debian's NTP pool: when its
-servers answer slowly, name others as the list above says.
+groups apply. A reboot sets `ip_forward` back; `defrag` is set to `defer` again at each boot,
+from the file that the block writes to `/etc/tmpfiles.d/`. Before you run the block the first
+time, note the value in brackets that `cat /sys/kernel/mm/transparent_hugepage/defrag` prints,
+for [Restoring the host](#restoring-the-host). The block's two commands for `defrag` are *not
+yet run from this guide*. The block keeps Debian's NTP pool: when its servers answer slowly,
+name others as the list above says.
 
 ```
 sudo apt-get update &&
@@ -177,6 +187,9 @@ sudo usermod -aG libvirt,kvm "$USER" &&
 echo 'firewall_backend = "nftables"' | sudo tee -a /etc/libvirt/network.conf &&
 sudo systemctl restart libvirtd &&
 sudo sysctl -w net.ipv4.ip_forward=1 &&
+printf 'w /sys/kernel/mm/transparent_hugepage/defrag - - - - defer\n' |
+  sudo tee /etc/tmpfiles.d/dra-voip-lab-thp.conf &&
+sudo systemd-tmpfiles --create /etc/tmpfiles.d/dra-voip-lab-thp.conf &&
 printf 'local stratum 10 distance 0\nallow 10.78.0.0/24\n' | sudo tee /etc/chrony/conf.d/dra-voip-lab.conf &&
 sudo systemctl restart chrony
 ```
@@ -218,6 +231,7 @@ env LC_ALL=C virsh -c qemu:///system version
 grep -n '^firewall_backend' /etc/libvirt/network.conf
 lsmod | grep -E '^(br_netfilter|nf_conntrack_bridge) '
 cat /proc/sys/net/ipv4/ip_forward /proc/sys/kernel/tainted
+cat /sys/kernel/mm/transparent_hugepage/defrag
 chronyc -c tracking | cut -d, -f1
 chronyc -n sources
 ip route show table 52
@@ -228,10 +242,11 @@ sudo nft list ruleset | grep -n -E 'policy drop|dport|lab-mgmt'
 
 `virsh version` names libvirt 11.3.0 and QEMU 10.0.13; `chronyc -c tracking` prints the
 reference `7F7F0101`, and one line of `chronyc -n sources` starts with `^*`, or with `#*`
-when the source is the PTP device. On a host without Tailscale, `ip route show table 52`
-prints nothing or `Error: ipv4: FIB table does not exist.` The port range is 32768 to
-60999, or no rule that drops by destination port reaches into it, and a chain with
-`policy drop` has a `lab-mgmt` accept.
+when the source is the PTP device. The value of `defrag` is the one in brackets, `[defer]`.
+On a host without Tailscale, `ip route show table 52` prints nothing or
+`Error: ipv4: FIB table does not exist.` The port range is 32768 to 60999, or no rule that
+drops by destination port reaches into it, and a chain with `policy drop` has a `lab-mgmt`
+accept.
 
 ### Another libvirt or QEMU version
 
@@ -983,4 +998,6 @@ below. *Not yet run from this guide.*
   `ptp_kvm`, `net.ipv4.ip_forward`, `firewall_backend` and the libvirtd restart, the bridge
   netfilter settings, the sudo rule, the group memberships, `apt-mark unhold`, and
   `/etc/apt/sources.list.d/dra-voip-lab.list` and `/etc/apt/preferences.d/dra-voip-lab` if
-  you made them.
+  you made them. Remove `/etc/tmpfiles.d/dra-voip-lab-thp.conf`, and set `defrag` to the value
+  you noted, for `madvise` with
+  `echo madvise | sudo tee /sys/kernel/mm/transparent_hugepage/defrag`.
