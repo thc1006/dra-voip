@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -114,7 +115,7 @@ func (h *vmHost) labPackages(vm string) {
 	var dpkg strings.Builder
 	for _, p := range []struct{ name, ver, sum string }{
 		{"kubeadm", v.KubeDeb, v.KubeadmDebSHA256}, {"kubelet", v.KubeDeb, v.KubeletDebSHA256}, {"kubectl", v.KubeDeb, v.KubectlDebSHA256},
-		{"cri-tools", v.CRIToolsDeb, strings.Repeat("6", 64)}, {"kubernetes-cni", v.KubernetesCNIDeb, strings.Repeat("7", 64)},
+		{"cri-tools", v.CRIToolsDeb, v.CRIToolsSHA256}, {"kubernetes-cni", v.KubernetesCNIDeb, v.KubernetesCNISHA256},
 	} {
 		h.run[vm+" apt-cache show "+p.name+"="+p.ver] = "Package: " + p.name + "\nVersion: " + p.ver + "\nArchitecture: amd64\nSHA256: " + p.sum + "\n\n"
 		dpkg.WriteString("ii \t" + p.name + "\t" + p.ver + "\tamd64\n")
@@ -155,6 +156,37 @@ func TestPackageFactsDiffer(t *testing.T) {
 	f := failed(cs)
 	if len(f) != 2 || !strings.Contains(f[0], "differs") || !strings.Contains(f[0], "kubelet") || !strings.Contains(f[1], "kubectl") {
 		t.Errorf("failed %q, want the kubelet hash and kubectl not installed", f)
+	}
+}
+
+func TestPackageFactsOtherHash(t *testing.T) {
+	ver := lab.DefaultVersions()
+	for _, d := range []lab.Deb{
+		{Name: "cri-tools", Version: ver.CRIToolsDeb, SHA256: ver.CRIToolsSHA256},
+		{Name: "kubernetes-cni", Version: ver.KubernetesCNIDeb, SHA256: ver.KubernetesCNISHA256},
+	} {
+		h := newVMHost(t)
+		h.labPackages("cp")
+		show, other := "cp apt-cache show "+d.Name+"="+d.Version, strings.Repeat("9", 64)
+		h.run[show] = strings.Replace(h.run[show], d.SHA256, other, 1)
+		v, _ := h.env().Lab.VM("cp")
+		_, cs := PackageFacts(t.Context(), h.env(), v, ver)
+		want := []string{"packages/deb/cp: differs: " + d.Name + "=" + d.Version + " SHA256 " + other + ", pinned " + d.SHA256}
+		if f := failed(cs); !slices.Equal(f, want) {
+			t.Errorf("%s: failed %q, want %q", d.Name, f, want)
+		}
+	}
+}
+
+// TestPackageFactsNoPin checks a lab whose build.json has no hash for a package.
+func TestPackageFactsNoPin(t *testing.T) {
+	h := newVMHost(t)
+	h.labPackages("cp")
+	ver := lab.DefaultVersions()
+	ver.CRIToolsSHA256, ver.KubernetesCNISHA256 = "", ""
+	v, _ := h.env().Lab.VM("cp")
+	if _, cs := PackageFacts(t.Context(), h.env(), v, ver); len(failed(cs)) != 0 {
+		t.Errorf("failed %q, want none", failed(cs))
 	}
 }
 

@@ -322,6 +322,11 @@ func TestRebuildInputs(t *testing.T) {
 			if k := r.Downloads[slices.Index(downloads, "kubernetes-key")]; k.Version != v.K8sKeyFingerprint {
 				t.Errorf("kubernetes key %+v; want fingerprint %s", k, v.K8sKeyFingerprint)
 			}
+			for name, sum := range map[string]string{"cri-tools": v.CRIToolsSHA256, "kubernetes-cni": v.KubernetesCNISHA256} {
+				if d := r.Downloads[slices.Index(downloads, name)]; d.SHA256 != sum {
+					t.Errorf("%s SHA-256 %s; want %s", name, d.SHA256, sum)
+				}
+			}
 			b, err := os.ReadFile(filepath.Join(e.EvidenceDir, "G0", "lab-build", "rebuild-"+r.BuildID+".json"))
 			if err != nil || !strings.Contains(string(b), `"pageCacheDropped": false`) {
 				t.Errorf("record %s, %v; want pageCacheDropped false", b, err)

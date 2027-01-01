@@ -44,7 +44,9 @@ type Versions struct {
 	KubeletDebSHA256      string `json:"kubeletDebSHA256"`
 	KubectlDebSHA256      string `json:"kubectlDebSHA256"`
 	CRIToolsDeb           string `json:"criToolsDeb"`
+	CRIToolsSHA256        string `json:"criToolsSHA256"`
 	KubernetesCNIDeb      string `json:"kubernetesCNIDeb"`
+	KubernetesCNISHA256   string `json:"kubernetesCNISHA256"`
 	Flannel               string `json:"flannel"`
 	FlannelManifestURL    string `json:"flannelManifestURL"`
 	FlannelManifestSHA256 string `json:"flannelManifestSHA256"`
@@ -72,7 +74,9 @@ func DefaultVersions() Versions {
 		KubeletDebSHA256:      "fa63cc368a8b37aba3c73b60fdf075000ae93890a85b900bdad5bca5876b610c",
 		KubectlDebSHA256:      "de4c089eeb040a64a6431ee67776e723363591af5133c99830ed304764f4247c",
 		CRIToolsDeb:           "1.38.0-1.1",
+		CRIToolsSHA256:        "706d1bd04e39753b66afff70802e27c17aa63a777952d3e5f7e79d4eb7a1ebfe",
 		KubernetesCNIDeb:      "1.9.1-1.1",
+		KubernetesCNISHA256:   "4cd72d8cef4499d3dc410874287b40e8b4241e0772938c5820cbee37986c1d93",
 		Flannel:               "v0.28.11",
 		FlannelManifestURL:    "https://github.com/flannel-io/flannel/releases/download/v0.28.11/kube-flannel.yml",
 		FlannelManifestSHA256: "bc9e5462c8d09ee79d5bf29cefd9e31a6da109fbdebc358cca957d4ea0328133",
