@@ -124,12 +124,14 @@ func ConflictAppended(m NewMachine) g1.Observation {
 }
 
 // NotPublished judges d13-not-published: no slice of the Node had a
-// block of the record, which row 3 never publishes (design L418).
+// block of the record, which row 3 never publishes (design L418). A watch
+// that saw no slice voids it.
 func NotPublished(m NewMachine) g1.Observation {
 	var fails, voids []string
 	if !m.Whole || len(m.Applied.Spec.Blocks) == 0 {
 		voids = append(voids, fmt.Sprintf("slice watch whole %t, %d blocks", m.Whole, len(m.Applied.Spec.Blocks)))
 	}
+	voids = append(voids, noneSeen("slices", m.Slices)...)
 	blocks := map[string]bool{}
 	for _, b := range m.Applied.Spec.Blocks {
 		blocks[b.Name] = true
@@ -499,7 +501,8 @@ func NoGrantBeforeFence(r Rejoined) g1.Observation {
 // BlockQuarantine and is never published without a taint after it. A
 // run judged as node-deleted has no transfer before: PodGC deleted
 // relay-1's Pod with Node worker-a. A run without the one after, which
-// d13lab.sh leaves out when the fence is not proven, is void.
+// d13lab.sh leaves out when the fence is not proven, is void, and so is one
+// whose watch saw no slice.
 func Transferred(r Rejoined) g1.Observation {
 	var fails, voids []string
 	switch before := r.Transfer[0]; {
@@ -523,6 +526,7 @@ func Transferred(r Rejoined) g1.Observation {
 	if r.ListErr != nil {
 		voids = append(voids, r.ListErr.Error())
 	}
+	voids = append(voids, noneSeen("slices", r.Slices)...)
 	for _, b := range r.Applied.Spec.Blocks {
 		if r.ListErr == nil && !slices.ContainsFunc(r.Quarantines, func(q v1alpha1.BlockQuarantine) bool {
 			return q.Spec.Node == "worker-a" && q.Spec.Block == b.Name && q.Spec.Reason == "TransferInit"
@@ -553,13 +557,14 @@ func LabConflict(r Rejoined) g1.Observation {
 
 // LabNotPublished judges d13-not-published of a lab run: from T1 until the
 // last transfer, or the run's end without one, no version of a slice that a
-// watch got publishes a block of the record without a taint, from either
-// machine.
+// watch got, one at least, publishes a block of the record without a taint,
+// from either machine.
 func LabNotPublished(r Rejoined) g1.Observation {
 	start, _, voids := span(r.drops("t1-"))
 	if !r.Whole || len(r.Applied.Spec.Blocks) == 0 || r.Fenced.IsZero() {
 		voids = append(voids, fmt.Sprintf("slice watch whole %t, %d blocks, fenced at %s", r.Whole, len(r.Applied.Spec.Blocks), r.Fenced))
 	}
+	voids = append(voids, noneSeen("slices", r.Slices)...)
 	var fails []string
 	for _, s := range r.Slices {
 		for _, d := range s.Object.Spec.Devices {
