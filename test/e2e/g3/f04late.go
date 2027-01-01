@@ -77,6 +77,9 @@ func f04Late(dir string) g1.Observation {
 	for i, ua := range lateNew {
 		out := filepath.Join("new", ua, "out")
 		got[i], err = sip.ReadPackets(filepath.Join(dir, out, "rtp-in.tsv"))
+		if err == nil && len(got[i]) == 0 {
+			err = errors.New(filepath.Join(out, "rtp-in.tsv") + ": no packets")
+		}
 		check(err)
 		// A UA that did not end may have packets that it did not write.
 		read(filepath.Join(out, "exit-status"))
