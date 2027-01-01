@@ -28,21 +28,21 @@ import (
 )
 
 // TestInstallArgs makes a cluster with and without the pool, with fake
-// commands, and reads helm's arguments: the chart's start deadline applies
-// unless a case sets it, as D01 and D04 do, and Metrics needs both metrics
-// ports.
+// commands, and reads the arguments of the first Helm that fetch-helm.sh
+// pins: the chart's start deadline applies unless a case sets it, as D01 and
+// D04 do, and Metrics needs both metrics ports.
 func TestInstallArgs(t *testing.T) {
 	for _, on := range []bool{false, true} {
 		for _, values := range [][]string{nil, {"relay.startDeadlineSeconds=0"}} {
 			t.Run(fmt.Sprintf("pool %v, values %q", on, values), func(t *testing.T) {
 				p, _, hack := pool(t)
-				bin, helm := t.TempDir(), filepath.Join(p.root, "hack", "v4.3.3", "helm")
+				bin, helm := t.TempDir(), filepath.Join(p.root, "hack", "v9.9.9", "helm")
 				writeFiles(t, map[string]string{
 					filepath.Join(bin, "go"):                       "#!/bin/sh\n",
 					filepath.Join(bin, "kubectl"):                  "#!/bin/sh\n",
 					filepath.Join(bin, "podman"):                   "#!/bin/sh\necho id\n",
 					filepath.Join(hack, "nft.sh"):                  "#!/bin/sh\n",
-					filepath.Join(p.root, "hack", "fetch-helm.sh"): "#!/bin/sh\necho \"$(dirname \"$0\")\"\n",
+					filepath.Join(p.root, "hack", "fetch-helm.sh"): "#!/bin/bash\nversions=(v9.9.9 v1.1.1)\n[[ $0 == bash ]] || dirname \"$0\"\n",
 					helm: "#!/bin/sh\necho \"$@\" >\"$(dirname \"$0\")/args\"\n",
 				})
 				t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
