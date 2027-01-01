@@ -73,6 +73,45 @@ func TestRetiredAddressCompletesInit(t *testing.T) {
 	}
 }
 
+// A round and a start complete an initialization whose CAS took effect also
+// once the record has an unacked conflict (row 4). Once the conflict is
+// gone, the block Retired meanwhile goes to retiredBlocks.
+func TestInitBelowRow4(t *testing.T) {
+	for _, start := range []bool{false, true} {
+		tn := newServedNode(t)
+		tn.transferHere()
+		tn.api.lostCAS = 1
+		if err := tn.reconcileRound(t.Context()); !errors.Is(err, reconcile.ErrUnknown) {
+			t.Fatalf("round after the transfer: %v, want an unknown CAS outcome", err)
+		}
+		err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+			return tx.ChangeBlock(testRecord, testBlock, func(b *state.BlockRecord) error {
+				b.State, b.RetiredFrom = "Retired", "Quarantined"
+				return nil
+			})
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		tn.unackedConflict()
+		if start {
+			err = tn.reconcileStart(t.Context(), tn.record())
+		} else {
+			err = tn.reconcileRound(t.Context())
+		}
+		g, gerr := tn.gen(t)
+		if err = errors.Join(err, gerr); err != nil || g.AckedGen != 1 || len(tn.intents(t)) != 0 || !tn.frozen.Load() {
+			t.Errorf("start %t: %v, ackedGen %d, intents %+v open, frozen %t; want 1, none, frozen", start, err, g.AckedGen, tn.intents(t), tn.frozen.Load())
+		}
+		eo := tn.record()
+		eo.Status.Conflicts, eo.Spec.Blocks[0].Retired = nil, true
+		tn.restore(eo)
+		if got := tn.syncedRetired(t); len(got) != 1 || got[0].Name != testBlock {
+			t.Errorf("start %t: retiredBlocks %+v, want %s", start, got, testBlock)
+		}
+	}
+}
+
 // A transfer while the node runs takes row 7 in one round, with the
 // Reconciler still at the incarnation of the start.
 func TestReconcileRoundTransfer(t *testing.T) {

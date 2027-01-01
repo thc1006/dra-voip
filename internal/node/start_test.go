@@ -993,6 +993,74 @@ func TestReconcileStartIsolates(t *testing.T) {
 	}
 }
 
+// unackedConflict adds a conflict of another machine to the record.
+func (tn *testNode) unackedConflict() {
+	eo := tn.record()
+	eo.Status.Conflicts = append(eo.Status.Conflicts, v1alpha1.Conflict{NodeName: "worker-b", Reason: "ForeignMachine"})
+	tn.restore(eo)
+}
+
+// Below row 4 a start abandons a grant whose CAS took effect, once its
+// files are gone, and an AuthorizeStart, whose block is Quarantined if an
+// earlier boot left it. The generations then catch up with the record's
+// (row 11), which stays frozen.
+func TestReconcileStartBelowRow4(t *testing.T) {
+	grant := func(t *testing.T, tn *testNode) {
+		tn.api.lostCAS = 1
+		if _, err := tn.prepare(t); !errors.Is(err, reconcile.ErrUnknown) {
+			t.Fatalf("prepare: %v, want an unknown CAS outcome", err)
+		}
+		if err := errors.Join(os.Mkdir(filepath.Join(tn.Claims, testUID), 0o700),
+			os.WriteFile(filepath.Join(tn.CDI, files.CDIFileName(testUID)), nil, 0o600)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct {
+		name  string
+		leave func(t *testing.T, tn *testNode)
+		want  string
+	}{
+		{"grant", grant, "Available"},
+		{"abandoned grant", func(t *testing.T, tn *testNode) {
+			grant(t, tn)
+			if err := tn.unprepare(t, testUID); err != nil {
+				t.Fatal(err)
+			}
+		}, "Available"},
+		{"AuthorizeStart", func(t *testing.T, tn *testNode) { tn.authorizeUnanswered(t) }, "Prepared"},
+		{"AuthorizeStart of an earlier boot", func(t *testing.T, tn *testNode) {
+			tn.authorizeUnanswered(t)
+			tn.reboot(t)
+		}, "Quarantined"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			tn := newServedNode(t)
+			c.leave(t, tn)
+			tn.unackedConflict()
+			before := tn.record()
+			if err := tn.reconcileStart(t.Context(), tn.record()); err != nil {
+				t.Fatalf("reconcileStart: %v", err)
+			}
+			if open := tn.intents(t); len(open) != 0 || !tn.frozen.Load() {
+				t.Errorf("intents %+v open, frozen %t; want none, frozen", open, tn.frozen.Load())
+			}
+			if b := tn.block(t); b.State != c.want {
+				t.Errorf("block %s, want %s", b.State, c.want)
+			}
+			if g, err := tn.gen(t); err != nil || g.AckedGen != uint64(before.Status.Generation) {
+				t.Errorf("ackedGen %d, %v; want the record's %d", g.AckedGen, err, before.Status.Generation)
+			}
+			if after := tn.record(); !reflect.DeepEqual(after.Status, before.Status) {
+				t.Errorf("status went from %+v to %+v", before.Status, after.Status)
+			}
+			_, err := os.Lstat(filepath.Join(tn.CDI, files.CDIFileName(testUID)))
+			if gone := errors.Is(err, fs.ErrNotExist) && errors.Is(tn.configDir(), fs.ErrNotExist); gone != (tn.block(t).ClaimUID == "") {
+				t.Errorf("CDI spec %v, config directory %v; want both only while the claim holds the block", err, tn.configDir())
+			}
+		})
+	}
+}
+
 // Row 7 archives the record of the incarnation before a transfer and
 // initializes one of the new incarnation, its block Quarantined and every
 // owner's retired Claim UIDs retired; writeIDs go on. A generation mirror

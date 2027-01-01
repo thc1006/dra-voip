@@ -2362,6 +2362,33 @@ func TestRunRestartsWithSentGrant(t *testing.T) {
 	}
 }
 
+// Run goes on, with its block published Frozen, after a start that finds a
+// grant's CAS on the record below an unacked conflict.
+func TestRunStartsBelowRow4(t *testing.T) {
+	t.Parallel()
+	tn := newTestNode(t)
+	tn.api.eo = testEO()
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+	dir := t.TempDir()
+	r := startRunIn(t, tn, dir)
+	r.devices(t, 1)
+	tn.api.mu.Lock()
+	tn.api.lostCAS = 1
+	tn.api.mu.Unlock()
+	if _, err := tn.prepare(t); !errors.Is(err, reconcile.ErrUnknown) {
+		t.Fatalf("prepare: %v, want an unknown CAS outcome", err)
+	}
+	if err := r.stop(); err != nil {
+		t.Fatal(err)
+	}
+	tn.unackedConflict()
+	r = startRunIn(t, tn, dir)
+	r.tainted(t)
+	if err := r.stop(); err != nil {
+		t.Errorf("Run: %v", err)
+	}
+}
+
 // failInit starts a node on dir whose writes of the record's status fail
 // until statusErrs is 0 again, and waits for the first.
 func failInit(t *testing.T, tn *testNode, dir string) *testRun {
