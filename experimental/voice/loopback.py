@@ -17,6 +17,7 @@ import json
 import select
 import socket
 import struct
+import time
 import wave
 
 from demo import bind, loop, msg, process, require
@@ -79,6 +80,7 @@ class Lab:
         self.callee = f"<sip:9910@{loop(self.sip)}>"
         self.invite = self.message("INVITE", self.callee, 1, body)
         self.packets = []  # (kernel's receive time in ns, RTP packet)
+        self.read = []  # when receive got each, in ns
 
     def __enter__(self):
         return self
@@ -129,6 +131,7 @@ class Lab:
         if not select.select([self.relay], [], [], max(timeout, 0))[0]:
             return False
         data, control, _, source = self.relay.recvmsg(2048, 64)
+        self.read.append(time.time_ns())
         require(source == (IP, self.rtp) and len(data) == 172, "RTP from elsewhere or of another length")
         stamp = next(d for level, kind, d in control if (level, kind) == (socket.SOL_SOCKET, SO_TIMESTAMPNS))
         seconds, ns = struct.unpack("qq", stamp)

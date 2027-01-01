@@ -15,7 +15,7 @@
 import unittest
 
 from loopback import FRAME_NS, LOUD, rtp
-from measure import interrupt_times, jitter, summary
+from measure import interrupt_times, jitter, summary, unix_ns
 
 
 class TestMeasure(unittest.TestCase):
@@ -33,9 +33,15 @@ class TestMeasure(unittest.TestCase):
     def test_interrupt_times(self):
         sent = [100 + 20 * i for i in range(13)]
         packets = [(t * 10**6, b"") for t in (80, 100, 120, 139, 345)]
-        self.assertEqual(interrupt_times(packets, [t * 10**6 for t in sent], 4),
+        read = [t * 10**6 for t in (81, 101, 121, 341, 346)]
+        self.assertEqual(interrupt_times(packets, read, [t * 10**6 for t in sent], 141 * 10**6, 4),
                          dict(first_loud_to_last_old=39, last_loud_to_last_old=-1, last_loud_to_first_new=205,
-                              last_quiet_to_first_new=5))
+                              last_quiet_to_first_new=5, last_loud_to_interrupt=1, interrupt_to_last_old=-2,
+                              interrupt_to_last_old_read=200))
+
+    def test_unix_ns(self):
+        for at, ns in (("1970-01-02T00:00:01.000000002Z", 2), ("1970-01-02T00:00:01.5Z", 500_000_000), ("1970-01-02T00:00:01Z", 0)):
+            self.assertEqual(unix_ns(at), 86401 * 10**9 + ns)
 
 
 if __name__ == "__main__":
