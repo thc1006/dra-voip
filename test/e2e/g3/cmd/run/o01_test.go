@@ -18,6 +18,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -33,11 +34,13 @@ import (
 
 // o01Kubectl answers for a cluster where relay-w gets worker-a once it is
 // uncordoned or has a new block, worker-a boots again once it is asked to,
-// and b1 leaves the slice once it is retired.
+// and b1 leaves the slice once it is retired. Kamailio's Pod is on worker-a and,
+// once deleted, waits for the uncordon, and i2 follows its incarnation i1 then.
 const o01Kubectl = `did() { grep -q "$1" "$LAB_STATE/calls"; }
 pod() { echo '{"metadata": {"name": "relay-w"}, "spec": {'$1'}, "status": {"conditions": [{"type": "PodScheduled", "reason": "Unschedulable"}]}}'; }
 retired() { grep -q "dra-voip-plan retire" "$LAB_STATE/calls"; }
-record='{"metadata": {"name": "rec-a"}, "spec": {"owners": [{"nodeName": "worker-a"}], "blocks": [{"name": "b1", "retired": true, "kamailioSetID": 1}, {"name": "b3", "kamailioSetID": 2}]}, "status": {"retiredBlocks": [{"name": "b1"}]}}'
+record='{"metadata": {"name": "rec-a"}, "spec": {"owners": [{"nodeName": "worker-a"}], "blocks": [{"name": "b1", "advertisedIP": "10.77.0.11", "mediaFirst": 20000, "mediaLast": 20255, "retired": true, "kamailioSetID": 1}, {"name": "b3", "kamailioSetID": 2}]}, "status": {"retiredBlocks": [{"name": "b1"}]}}'
+inc=i1; if did "kubectl uncordon"; then inc=i2; fi
 case "$*" in
 *resourceslices*--watch*) echo '{"type": "ADDED", "object": {"spec": {"devices": [{"name": "b1"}]}}}'
   until retired; do sleep 0.1; done
@@ -48,21 +51,35 @@ case "$*" in
   until did "kubectl uncordon"; do sleep 0.1; done
   echo '{"type": "MODIFIED", "object": '"$(pod '"nodeName": "worker-a"')"'}'; exec sleep 60 ;;
 *"pod relay-w -o json") if did "kubectl uncordon\|add-block"; then pod '"nodeName": "worker-a"'; else pod; fi ;;
+*"get pods -n kamailio -l"*"-o json") u=k1; if did "delete pod -n kamailio kam-1"; then u=k2; fi
+  echo '{"items": [{"metadata": {"uid": "'$u'"}, "status": {"containerStatuses": [{"name": "kamailio", "restartCount": 0, "containerID": "c1"}]}}]}' ;;
+*"get pods -n kamailio -l"*) echo kam-1 ;;
+*"logs -n kamailio kam-1 -c kamailio -f") echo "log of k1"; until did "delete pod -n kamailio kam-1"; do sleep 0.1; done ;;
+*"get pod -n kamailio kam-1 --ignore-not-found"*) ;;
+*"get -n kamailio pods -l"*) w='"nodeName": "worker-a"'; if did "delete pod -n kamailio kam-1" && ! did "kubectl uncordon"; then w=; fi
+  echo '{"kind": "List", "items": ['"$(pod "$w" | sed 's/"relay-w"/"kam-1", "uid": "k1"/')"']}' ;;
+*"get controlterm kamailio-0"*) echo "$inc" ;;
+*"get controlterms -o json") echo '{"kind": "List", "items": [{"metadata": {"name": "kamailio-0"}, "status": {"admission": "Open", "admissionReason": "2 of 2 sets are applied in incarnation '$inc'", "fenceAck": {"incarnation": "'$inc'"}}}]}' ;;
+*"pod relay-2"*"-o jsonpath={.status.resourceClaimStatuses"*) echo claim-2 ;;
+*"resourceclaim -o json claim-2") echo '{"metadata": {"uid": "u2"}}' ;;
 *"-o jsonpath={.status.resourceClaimStatuses"*) echo claim ;;
 *"resourceclaim -o json claim") b=b1; if did "add-block"; then b=b3; fi
   echo '{"metadata": {"uid": "u1"}, "status": {"allocation": {"devices": {"results": [{"device": "'$b'"}]}}}}' ;;
-*"get setauthorities -o json") echo '{"items": [{"spec": {"claimUID": "u1", "candidate": true, "revision": 1}, "status": {"revision": 1, "readBack": "Matched"}}, {"spec": {"setID": 1, "disabled": true}}]}' ;;
+*"get setauthorities -o json") echo '{"items": [{"spec": {"claimUID": "u1", "candidate": true, "revision": 1}, "status": {"revision": 1, "readBack": "Matched"}},
+  {"spec": {"claimUID": "u2", "candidate": true, "revision": 1}, "status": {"revision": 1, "readBack": "Matched"}}, {"spec": {"setID": 1, "disabled": true}}]}' ;;
 *"logs -n voip-ns1 relay-1"*) [ ! -e "$LAB_STATE/answered" ] || yes "Confirmed peer address" | head -4 ;;
-*"get endpointownerships -o json") echo '{"items": [{"metadata": {"name": "rec-a"}, "spec": {"owners": [{"nodeName": "worker-a"}]}, "status": {"retiredBlocks": [{"name": "` + o01Retired + `", "clean": true}]}}]}' ;;
+*"get endpointownerships -o json") echo '{"items": [{"metadata": {"name": "rec-a"}, "spec": {"owners": [{"nodeName": "worker-a"}]}, "status": {"retiredBlocks": [{"name": "` + o01Retired + `", "clean": true}]}},
+  {"metadata": {"name": "rec-b"}, "spec": {"owners": [{"nodeName": "worker-b"}]}}]}' ;;
 *"get endpointownership rec-a -o json") echo "$record" ;;
 *"get blockquarantines -o json") if did "force-stop"; then echo '{"kind": "List", "items": [{"spec": {"node": "worker-a", "block": "b1", "reason": "ForcedStop"}}]}'; else echo '{"kind": "List", "items": []}'; fi ;;
 *unschedulable*) echo true ;;
 *bootID*) echo boot-1 ;;
 *"get node worker-a -o json") did "systemctl reboot" && echo '{"status": {"nodeInfo": {"bootID": "boot-2"}, "conditions": [{"type": "Ready", "status": "True"}]}}' ;;
-*"get relayepochs -o json") echo '{"items": [{"metadata": {"name": "re-1"}, "spec": {"node": "worker-a", "claimUID": "u1", "setID": 1}, "status": {"node": {"phase": "Ended"}}}]}' ;;
+*"get relayepochs -o json") echo '{"kind": "List", "items": [{"metadata": {"name": "re-1"}, "spec": {"node": "worker-a", "claimUID": "u1", "setID": 1}, "status": {"node": {"phase": "Ended"}, "kamailio": {"registered": true, "token": "'$inc'"}}},
+  {"metadata": {"name": "re-2"}, "spec": {"node": "worker-b", "claimUID": "u2", "setID": 3}, "status": {"node": {"phase": "Ended"}, "kamailio": {"registered": true, "token": "'$inc'"}}}]}' ;;
 *resourceslices*) if did "add-block"; then echo '{"items": [{"spec": {"driver": "dra.voip", "devices": [{"name": "b3"}]}}]}'; elif retired; then echo '{"items": []}'; else
   echo '{"items": [{"spec": {"driver": "dra.voip", "devices": [{"name": "b1"}, {"name": "b2"}]}}]}'; fi ;;
-*relaydrains*) echo '{"items": [{"metadata": {"name": "rd-1"}, "spec": {"target": {"node": "worker-a"}}}]}' ;;
+*relaydrains*) echo '{"items": [{"metadata": {"name": "rd-1"}, "spec": {"target": {"node": "worker-a"}}}, {"metadata": {"name": "rd-2"}, "spec": {"target": {"node": "worker-b"}}}]}' ;;
 *"-o wide"*) echo "dra-voip-node-x 1/1 Running 0 1m" ;;
 *"get pod -n dra-voip-system"*) echo pod/node-a ;;
 *) echo '{"kind": "List", "items": []}' ;;
@@ -105,6 +122,39 @@ echo '{"start": "'$answer'", "smoke": [{"name": "tone", "ok": true}],
   "directions": [{"loss": {"endToEnd": {"denominator": 10, "lost": 0}}}, {"loss": {"endToEnd": {"denominator": 10, "lost": 0}}}]}' >"$o/run.json"
 `
 
+// o01Sipcase is a sipcase lab that keeps when its call began and, for the
+// call that runs on, waits for the driver's BYE.
+const o01Sipcase = `#!/bin/bash
+echo "sipcase $*" >>"$LAB_STATE/calls"
+while (($#)); do [[ $1 != -out ]] || o=$2; shift; done
+mkdir -p "$o/live/ua-a" "$o/triggers"; date -u +%FT%T.%NZ >"$o/began"
+echo '{"id": "call", "result": "SIP/2.0 200 OK"}' >"$o/live/ua-a/steps.jsonl"
+[[ $o == */call-after ]] || until [[ -e $o/triggers/bye ]]; do sleep 0.1; done
+`
+
+// o01Media writes the logs that caller and callee keep in dir of a call whose
+// media go to relay, from the time in dir/began to until.
+func o01Media(t *testing.T, dir, caller, callee, relay string, until time.Time) {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(dir, "began"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	from, err := time.Parse(time.RFC3339Nano+"\n", string(b))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, way := range [][2]string{{caller, callee}, {callee, caller}} {
+		var s strings.Builder
+		for i := 0; from.Add(time.Duration(i) * 20 * time.Millisecond).Before(until); i++ {
+			_, _ = fmt.Fprintf(&s, "%s\t10.77.0.23:4000\t%s\t7\t%d\t%d\t0\tfalse\t%s%063d\n",
+				from.Add(time.Duration(i)*20*time.Millisecond).Format(time.RFC3339Nano), relay, i, i*160, way[0][3:], i)
+		}
+		labfake.WriteFiles(t, map[string]string{filepath.Join(dir, way[0], "out", "rtp-out.tsv"): s.String(),
+			filepath.Join(dir, way[1], "out", "rtp-in.tsv"): s.String(), filepath.Join(dir, way[0], "out", "exit-status"): "0\n"})
+	}
+}
+
 // o01Lab runs o01lab.sh as variant against the fake cluster kubectl. It
 // returns the run's directory, the file of the calls and what it printed.
 func o01Lab(t *testing.T, variant, kubectl string, more ...string) (out, calls string, printed []byte, err error) {
@@ -113,9 +163,10 @@ func o01Lab(t *testing.T, variant, kubectl string, more ...string) (out, calls s
 	state, stage := strings.TrimPrefix(env[1], "LAB_STATE="), strings.TrimPrefix(env[2], "STAGE=")
 	bin, _, _ := strings.Cut(strings.TrimPrefix(env[0], "PATH="), string(os.PathListSeparator))
 	labfake.WriteFiles(t, map[string]string{
-		filepath.Join(bin, "ssh"):                            "#!/bin/sh\nshift $(($# - 1))\necho \"ssh $1\" >>" + calls + "\n" + o01Host,
+		filepath.Join(bin, "ssh"):                            "#!/bin/sh\necho \"ssh $*\" >>" + calls + "\nshift $(($# - 1))\n" + o01Host,
 		filepath.Join(state, "builds", "b1", "needs-revert"): `{"schema": 1, "runID": "g3-o01"}`,
 		filepath.Join(stage, "bin", "g0run"):                 o01Call,
+		filepath.Join(stage, "bin", "sipcase"):               o01Sipcase,
 		filepath.Join(stage, "bin", "dra-voip-plan"):         "#!/bin/sh\necho \"dra-voip-plan $*\" >>" + calls + "\n[ \"$1\" != plan ] || echo '{\"records\": [{\"blocks\": [{\"name\": \"b3\"}]}]}' >\"$5\"\n",
 		filepath.Join(stage, "bin", "m04"):                   "#!/bin/sh\necho \"m04 $*\" >>" + calls + "\n[ -z \"$NO_PLAN\" ] || exit 1\necho '" + o01Planned + "'\n",
 		filepath.Join(stage, "bin", "nftrules"):              "#!/bin/sh\ncat >/dev/null\necho \"nftrules $*\" >>" + calls + "\n",
@@ -125,7 +176,7 @@ func o01Lab(t *testing.T, variant, kubectl string, more ...string) (out, calls s
 		t.Fatal(err)
 	}
 	cmd := exec.Command(filepath.Join("..", "..", "..", "..", "..", "test", "e2e", "g3", "o01lab.sh"), out)
-	cmd.Env = append(append(append(os.Environ(), env...), "O01_VARIANT="+variant, "O01_POLL=1"), more...)
+	cmd.Env = append(append(append(os.Environ(), env...), "O01_VARIANT="+variant, "O01_POLL=1", "O01_HOLD=1"), more...)
 	cmd.WaitDelay = 5 * time.Second
 	printed, err = cmd.CombinedOutput()
 	return out, calls, printed, err
@@ -136,7 +187,7 @@ func o01Lab(t *testing.T, variant, kubectl string, more ...string) (out, calls s
 // worker-a. The access rules are loaded before the first relay and after each
 // load of the counters.
 func TestO01LabDriver(t *testing.T) {
-	for _, variant := range []string{"maintenance", "reboot", "retire"} {
+	for _, variant := range []string{"maintenance", "reboot", "retire", "kamailio"} {
 		t.Run(variant, func(t *testing.T) {
 			t.Parallel()
 			out, calls, b, err := o01Lab(t, variant, o01Kubectl)
@@ -161,6 +212,27 @@ func TestO01LabDriver(t *testing.T) {
 				want = append(want, access...)
 			}
 			want = slices.Concat(access, want, []string{"-duration 20s\n"})
+			if variant == "kamailio" {
+				want = []string{"nftrules -node worker-b -access 10.77.0.11", "dravoip@10.78.0.12 -- sudo nft -f -", "nftrules -node worker-a -access 10.77.0.11", "dravoip@10.78.0.11 -- sudo nft -f -",
+					"/call -kamailio 10.77.0.11 ", "kubectl cordon worker-a", "dra-voip-plan drain -node worker-a", "kubectl cordon worker-b", "dra-voip-plan drain -node worker-b",
+					"delete pod -n kamailio kam-1", "kubectl drain worker-a --ignore-daemonsets", "delete relaydrain rd-1", "kubectl uncordon worker-a", "get controlterms",
+					"/call-after -kamailio 10.77.0.11 ", "delete relaydrain rd-2", "kubectl uncordon worker-b"}
+				for f, want := range map[string]string{"kamailio-pods.txt": "k1 k2 whole\n", "kamailio-pods/k1.log": "log of k1\n"} {
+					if b, err := os.ReadFile(filepath.Join(out, f)); string(b) != want {
+						t.Errorf("%s is %q, %v; want %q", f, b, err, want)
+					}
+				}
+				until, err := os.ReadFile(filepath.Join(out, "call", "until"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				at, err := time.Parse(time.RFC3339Nano+"\n", string(until))
+				if err != nil {
+					t.Fatal(err)
+				}
+				o01Media(t, filepath.Join(out, "call"), "ua-a", "ua-b", "10.77.0.11:20000", at)
+				o01Media(t, filepath.Join(out, "call-after"), "ua-c", "ua-d", "10.77.0.11:20000", time.Now().Add(20*time.Second))
+			}
 			if !labfake.InOrder(string(b), want) {
 				t.Errorf("o01lab.sh's steps are not in the order %q:\n%s", want, b)
 			}
@@ -171,7 +243,7 @@ func TestO01LabDriver(t *testing.T) {
 				checkO01Inventory(t, filepath.Join(out, "inventory.json"))
 			}
 			// g0run reads there which retired relays still have a Pod.
-			if _, err := os.Stat(filepath.Join(out, "relaypods.json")); err != nil {
+			if _, err := os.Stat(filepath.Join(out, "relaypods.json")); err != nil && variant != "kamailio" {
 				t.Error(err)
 			}
 			obs, err := g3.O01(out)
