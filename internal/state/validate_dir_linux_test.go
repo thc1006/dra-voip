@@ -63,6 +63,16 @@ func TestStateDirBaselinePerPath(t *testing.T) {
 		if err := CheckStateDir(dir); err != nil {
 			t.Errorf("no %s: %v", name, err)
 		}
+		// A lock file of another mode is refused all the same.
+		if err := os.WriteFile(filepath.Join(dir, "lock"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(filepath.Join(dir, "lock"), 0o640); err != nil {
+			t.Fatal(err)
+		}
+		if err := CheckStateDir(dir); err == nil {
+			t.Errorf("no %s: a lock file of another mode passes", name)
+		}
 	}
 	if err := CheckStateDir(filepath.Join(t.TempDir(), "none")); err == nil {
 		t.Error("no state directory: no error")
