@@ -123,7 +123,7 @@ func PackageFacts(ctx context.Context, e Env, v lab.VM, ver lab.Versions) (lab.P
 	var p lab.PackageRecord
 	want := []lab.Deb{{Name: "kubeadm", Version: ver.KubeDeb, SHA256: ver.KubeadmDebSHA256},
 		{Name: "kubelet", Version: ver.KubeDeb, SHA256: ver.KubeletDebSHA256}, {Name: "kubectl", Version: ver.KubeDeb, SHA256: ver.KubectlDebSHA256},
-		{Name: "cri-tools", Version: ver.CRIToolsDeb}, {Name: "kubernetes-cni", Version: ver.KubernetesCNIDeb}}
+		{Name: "cri-tools", Version: ver.CRIToolsDeb, SHA256: ver.CRIToolsSHA256}, {Name: "kubernetes-cni", Version: ver.KubernetesCNIDeb, SHA256: ver.KubernetesCNISHA256}}
 	check := func(layer string, missing, differs []string) lab.Check {
 		c := lab.Check{Name: "packages/" + layer + "/" + v.Name, OK: len(missing)+len(differs) == 0}
 		if len(missing) > 0 {
