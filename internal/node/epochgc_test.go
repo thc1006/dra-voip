@@ -235,6 +235,22 @@ func TestCollectJournalsLeftAside(t *testing.T) {
 	}
 }
 
+// A round that fails to delete a RelayEpoch still removes a directory that
+// an earlier round set aside.
+func TestCollectJournalsFailedRound(t *testing.T) {
+	tn, dir := grantedAgain(t)
+	if err := files.SetAsideJournalDir(tn.Journal, filepath.Base(dir)); err != nil {
+		t.Fatal(err)
+	}
+	tn.res.deleteErr = errors.New("no answer")
+	if err := tn.CollectEpochs(t.Context()); !errors.Is(err, tn.res.deleteErr) {
+		t.Errorf("CollectEpochs: %v, want %v", err, tn.res.deleteErr)
+	}
+	if left, err := os.ReadDir(tn.Journal); err != nil || len(left) != 1 || left[0].Name() != testUID {
+		t.Errorf("left %v, %v; want %s", left, err, testUID)
+	}
+}
+
 // grantedAgain returns a node whose block is granted again, and the journal
 // directory of the block's earlier claim, which has a RelayEpoch.
 func grantedAgain(t *testing.T) (*testNode, string) {
