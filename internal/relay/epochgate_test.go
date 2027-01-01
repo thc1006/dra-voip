@@ -2584,6 +2584,32 @@ func TestEpochGateDropped(t *testing.T) {
 	}
 }
 
+// Every call counts for the barrier, whichever the map gives last: one that
+// RTPengine has and a tombstone each keep it from holding.
+func TestEpochGateBarrierEveryCall(t *testing.T) {
+	ok := dict{{"result", "ok"}}
+	for _, c := range []struct {
+		name, query string // the query's reply for c1
+		c2          callState
+	}{
+		{"c2 ended, c1 not", "d6:result2:oke", callState{offered: true, deleted: ok}},
+		{"c1 dropped, c2 a tombstone", unknownCall, callState{offered: true, deleted: ok, tombstone: true}},
+	} {
+		// The map gives c1 last in about one round of eight.
+		for range 200 {
+			if !t.Run(c.name, func(t *testing.T) {
+				eg, _, _, _ := barrierGate(t, emptyList, c.query, nil)
+				eg.calls["c2"] = &c.c2
+				if _, _, drained, err := eg.drained(129); drained || err != nil {
+					t.Errorf("drained %v, %v; want no drain", drained, err)
+				}
+			}) {
+				break
+			}
+		}
+	}
+}
+
 // A list too large to keep tells nothing: the gate seals nothing and goes on.
 func TestEpochGateBarrierListOver(t *testing.T) {
 	eg, _, _, path := barrierGate(t, overReply, unknownCall, dict{{"result", "ok"}})
