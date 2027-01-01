@@ -23,6 +23,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/thc1006/dra-voip/experimental/voice"
@@ -77,9 +78,56 @@ func TestBurst(t *testing.T) {
 				if s.Index != i+1 || s.Outcome != tc.outcome || s.Reason != tc.reason || s.Invoked != (status == "ok") || (status != "" && s.Status != status) {
 					t.Errorf("session %d: %+v, want %s %s %s", i+1, s, tc.outcome, tc.reason, tc.status)
 				}
-				if s.Checked < s.Submit || s.Decision < s.Checked || (tc.outcome == "success" && s.Checked >= s.Deadline) || s.Deadline < int64(tc.budget) || (tc.reason == "deadline" && s.Decision < s.Deadline) {
+				if s.Checked < s.Submit || s.Decision < s.Checked || (tc.outcome == "success" && s.Checked >= s.Deadline) || s.Skew+s.Deadline < int64(tc.budget) || (tc.reason == "deadline" && s.Decision < s.Deadline) {
 					t.Errorf("session %d: times out of order: %+v", i+1, s)
 				}
+			}
+		})
+	}
+}
+
+// TestBurstInterval has one slot, which a call holds for 22 of the 50 ms that
+// ten sessions take to come.
+func TestBurstInterval(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := config{Burst: 10, Interval: 5 * time.Millisecond, Gate: "reject", Capacity: 1, Poll: time.Millisecond, Budget: 30 * time.Millisecond}
+		rows, _, err := burst(t.Context(), c, 1, slices.Repeat([]time.Duration{22 * time.Millisecond}, c.Burst))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, s := range rows {
+			if s.Skew != 0 || s.Admitted != (i%5 == 0) {
+				t.Errorf("session %d began %d ns late, admitted %v", i+1, s.Skew, s.Admitted)
+			}
+		}
+	})
+}
+
+// TestLateSession begins a turn after it was due. The clock of the session is
+// ahead where the turn loses the CPU on its way to the grant.
+func TestLateSession(t *testing.T) {
+	for _, tc := range []struct {
+		late, lost time.Duration
+		outcome    string
+	}{
+		{20 * time.Millisecond, 0, "success"},
+		{30 * time.Millisecond, 0, "fallback"},
+		{20 * time.Millisecond, 3 * time.Millisecond, "success"},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			c := config{Capacity: 1, Poll: time.Millisecond, Budget: 30 * time.Millisecond}
+			var a tally
+			now := func() time.Time { return time.Now().Add(tc.lost) }
+			session, err := voice.Open(voice.Config{Tenant: "trial", Record: a.note, Now: now})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var s sample
+			if err := dispatch(t.Context(), c, newPool(c), &s, session, &a, time.Now().Add(-tc.late)); err != nil {
+				t.Fatal(err)
+			}
+			if a.outcome != tc.outcome || s.Skew != int64(tc.late) || s.Late != int64(tc.late+tc.lost) || s.Deadline != int64(c.Budget-tc.late+tc.lost) {
+				t.Errorf("%s late and %s lost: %s, %+v", tc.late, tc.lost, a.outcome, s)
 			}
 		})
 	}

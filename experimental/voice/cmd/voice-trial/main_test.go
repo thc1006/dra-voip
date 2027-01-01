@@ -40,7 +40,7 @@ func TestParseFlags(t *testing.T) {
 		t.Error(err)
 	}
 	for _, bad := range []string{"-capacity=0", "-pressure=17", "-pressure=-1", "-gate=open", "-queue=-1", "-queue=1025", "-budget=0", "-poll=0",
-		"-delay-min=1m", "-delay-max=61s", "-burst=1025", "-rounds=1000000", "-worker=https://127.0.0.1:123",
+		"-delay-min=1m", "-delay-max=61s", "-burst=1025", "-interval=-1ns", "-interval=61s", "-rounds=1000000", "-worker=https://127.0.0.1:123",
 		"-worker=http://127.0.0.1:0", "-worker=http://host:80", "-worker=http://10.0.0.1:80",
 		"-worker=http://127.0.0.1:12/turn", "-worker=http://user@127.0.0.1:80", "leftover"} {
 		if _, err := parseFlags([]string{"-out=x", bad}); err == nil {
@@ -50,13 +50,13 @@ func TestParseFlags(t *testing.T) {
 }
 
 func TestSummarize(t *testing.T) {
-	rows := []sample{{Outcome: "error", Decision: 500}, {Outcome: "fallback", Reason: "deadline", Submit: 3, Decision: 400}}
+	rows := []sample{{Outcome: "error", Late: 9, Decision: 500}, {Outcome: "fallback", Reason: "deadline", Submit: 3, Decision: 400}}
 	for i := 100; i > 0; i-- {
-		rows = append(rows, sample{Outcome: "success", Submit: int64(i), Decision: int64(i * 2)})
+		rows = append(rows, sample{Outcome: "success", Late: int64(i), Submit: int64(i), Decision: int64(i * 2)})
 	}
 	r := summarize("in-process", 5, rows)
 	if r.Errors != 1 || r.Cases != 102 || r.Peak != 5 || r.Reasons["deadline"] != 1 ||
-		r.Success.Decision != (ranks{100, 100, 190, 198}) || r.Fallback.Submit != (ranks{1, 3, 3, 3}) {
+		r.Late != (ranks{102, 49, 95, 99}) || r.Success.Decision != (ranks{100, 100, 190, 198}) || r.Fallback.Submit != (ranks{1, 3, 3, 3}) {
 		t.Errorf("summarize() = %+v", r)
 	}
 }

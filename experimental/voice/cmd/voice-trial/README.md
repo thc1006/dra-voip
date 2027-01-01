@@ -1,8 +1,8 @@
 # Decisions when workers are short
 
-`voice-trial` releases sessions in bursts and lets them ask a limited number of
-workers. Each session has one turn and must log one shadow start or
-one fallback. There is no audio, SIP or cluster.
+`voice-trial` releases bursts of sessions, at once or at a fixed rate, and lets
+them ask a limited number of workers. Each session has one turn and must log
+one shadow start or one fallback. There is no audio, SIP or cluster.
 
 ## Run
 
@@ -30,6 +30,10 @@ is not the effect of the gate. Compare `reject` with `wait`.
 
 ## Settings
 
+* With `-interval D` the sessions of a burst are released D apart, however long
+  the earlier ones take.
+* `-budget` runs from the release of a session, so one that begins late has
+  less of it left.
 * `-capacity` less `-pressure` calls can run at once. `-pressure` only takes
   slots away. It puts no load on the machine.
 * A call that finds no free slot fails (`-gate reject`) or waits for one until
@@ -45,8 +49,8 @@ is not the effect of the gate. Compare `reject` with `wait`.
 first four count from just before the turn begins:
 
 * `submit_ns`: the call that begins the turn has returned.
-* `deadline_from_begin_ns`: the deadline. It runs from inside that call, so it
-  is a little more than `-budget`.
+* `deadline_from_begin_ns`: the deadline. With `release_to_begin_ns` it adds up
+  to a little more than `-budget`, as the call sets it a moment later.
 * `checked_ns`: the session checked the deadline last, right before it logged
   the start or fallback. For a `success` this is always before the deadline,
   or the row is an `error`.
@@ -56,15 +60,19 @@ first four count from just before the turn begins:
   slot, and the request in it. A row that was not `admitted` has the time it
   waited in vain and no time in the slot. One that was not `invoked` has no
   request.
-* `release_to_begin_ns`: from the release of the burst to the start of the turn.
+* `release_to_begin_ns`: from the release of the session, as planned, to the
+  start of the turn.
+* `late_ns`: from the same release to when the session set its deadline. This is
+  how late the trial itself was. With `-interval` up to about 1 ms is normal,
+  as Go's timers wait in whole milliseconds on Linux.
 
 `worker_status` is what the worker side saw. It can be `ok` for a fallback when
 the answer came too late.
 
-`summary.json` has nearest-rank p50, p95 and p99 of `submit_ns` and
-`decision_ns`, for successes and fallbacks apart. Without it the run was not
-complete. The command fails if a session or a worker had an error. A full pool
-or a passed deadline is no error.
+`summary.json` has nearest-rank p50, p95 and p99 of `late_ns`, and of
+`submit_ns` and `decision_ns` for successes and fallbacks apart. Without it the
+run was not complete. The command fails if a session or a worker had an error.
+A full pool or a passed deadline is no error.
 
 The times are of this process and machine. They say nothing of audio, of a
 model or of a sandbox. Sessions of one burst depend on each other, so count
