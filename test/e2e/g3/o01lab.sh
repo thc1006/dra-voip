@@ -76,14 +76,18 @@ if [[ $variant == reboot ]]; then
   }
 fi
 load_counters() { on "$a" 'sudo nft -f -' <"$out/guide/counters.nft"; }
+# shellcheck disable=SC2329 # guide calls it
+on_node() { on "$a" "set -e; $1"; }
 load_access() { on "$a" 'sudo nft -f -' <"$out/guide/access.nft"; }
 new_plan() {
   # errexit is off inside $( ).
   k get endpointownerships -o json >"$out/records.json" || return
+  guide "$host_values" on_node | inventory_node >"$out/inventory-node.json" || return
   # The inventory has the record's blocks and one more, with m04's numbers.
   m04 plan "$out/records.json" "${words[record]}" |
-    jq --slurpfile base "$root/internal/plan/testdata/base-lab.json" --slurpfile records "$out/records.json" '
-      .records[0].blocks[-1].retired = false | .records[0] as $r | $base[0] | .blocks = [$r.blocks[] |
+    jq --slurpfile base "$root/internal/plan/testdata/base-lab.json" --slurpfile records "$out/records.json" \
+      --slurpfile host "$out/inventory-node.json" '
+      .records[0].blocks[-1].retired = false | .records[0] as $r | $base[0] | .nodes = {($r.nodeName): $host[0]} | .blocks = [$r.blocks[] |
         {nodeName: $r.nodeName, schemaVersion: "dra-voip-block-v2", realm: $r.realm, localIP: $r.localIP,
           ipFamily: $r.ipFamily, retired: false} + del(.name)] | .retiredStatus = ([$records[0].items[] |
         select(.metadata.name == $r.name) | .status.retiredBlocks[]? | {(.name): .clean}] | add // {})

@@ -65,7 +65,7 @@ var guideSteps = map[string][]string{
 	"reboot":      slices.Concat([]string{accessStep}, drainSteps, []string{countersStep, accessStep}, uncordonSteps),
 	"retire": {
 		accessStep, "kubectl delete pod ", "dra-voip-plan retire ", "kubectl get endpointownership <record> -o json | jq ", "kubectl get resourceslices ",
-		"dra-voip-plan retire ", "dra-voip-plan plan ", "dra-voip-plan add-block ", countersStep, accessStep, "kubectl get resourceslices ",
+		"dra-voip-plan retire ", "ip -4 -o addr show\n", "dra-voip-plan plan ", "dra-voip-plan add-block ", countersStep, accessStep, "kubectl get resourceslices ",
 	},
 }
 
