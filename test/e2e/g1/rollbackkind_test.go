@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/thc1006/dra-voip/test/e2e/kind"
+	"github.com/thc1006/dra-voip/test/media/runjson"
 	corev1 "k8s.io/api/core/v1"
 	resourceapi "k8s.io/api/resource/v1"
 )
@@ -173,6 +174,20 @@ func (k *caseRun) keepFailed() {
 		k.t.Log(err)
 	}
 	k.save("snapshot-failed", "api-snapshot", "snapshots/failed.json", out)
+	// logs keeps one dra-voip-node log per worker, which can have two Pods in a handover.
+	var pods corev1.PodList
+	if err = k.get(&pods, "-n", "dra-voip-system", "pods"); err != nil {
+		k.t.Log(err)
+	}
+	for _, p := range pods.Items {
+		if p.Labels["app.kubernetes.io/name"] != "dra-voip-node" {
+			continue
+		}
+		if out, err = k.podLog(p.Name, "--all-containers"); err != nil {
+			k.t.Log(err)
+		}
+		k.save(runjson.ID(p.Name), "component-log", "logs/"+p.Name+".log", out)
+	}
 	k.logs()
 }
 
