@@ -1310,6 +1310,11 @@ after the restart. A restart costs the blocks of the relays registered before it
 [Replacing blocks after a restart of Kamailio](#replacing-blocks-after-a-restart-of-kamailio).
 The ControlTerm is the chart's `kamailio.controlTerm`, `kamailio-0` by default.
 
+Keep that name after the install. The chart creates the ControlTerm of another name at
+term 0, below the committed term, and the executor then closes Kamailio to new calls. To
+reopen it, set the old name again, whose ControlTerm the upgrade did not delete, and do
+steps 1 and 2 below. *Not yet run from this guide.*
+
 The executor also closes Kamailio when it cannot read the file of its local record. The
 reason then starts with `the local record cannot be read`, and the `RecordUnread` Event and
 the executor's log have the error. The executor tries the file again every second and opens
