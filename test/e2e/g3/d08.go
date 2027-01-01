@@ -396,15 +396,21 @@ func D08(dir string) ([]g1.Observation, error) {
 		}
 	}
 	err = readJSON(filepath.Join(dir, "summary", "4-relay-b.json"), &objects)
-	if !errors.Is(err, fs.ErrNotExist) {
-		unread.Note("summary/4-relay-b.json", err)
-	}
-	r.Kept = err == nil
+	kinds := map[string]int{}
 	for _, o := range objects.Items {
+		kinds[o.Kind]++
 		if o.Kind == "EndpointOwnership" {
 			r.Conflicts += len(o.Status.Conflicts)
 		}
 	}
+	// relay-b's RelayEpoch is there once it is Ready.
+	if records, epochs := kinds["EndpointOwnership"], kinds["RelayEpoch"]; err == nil && (records == 0 || epochs == 0) {
+		err = fmt.Errorf("%d EndpointOwnerships and %d RelayEpochs, want one of each at least", records, epochs)
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
+		unread.Note("summary/4-relay-b.json", err)
+	}
+	r.Kept = err == nil
 	steps, err := os.ReadFile(filepath.Join(dir, "steps.txt"))
 	unread.Note("steps.txt", err)
 	last := ""
