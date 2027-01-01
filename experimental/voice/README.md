@@ -101,6 +101,13 @@ ten quiet ones the next turn begins. Only the first RTP source (SSRC) of the
 caller counts, and packets that come again do not. This works for test tones and
 was not tried with speech.
 
+With `-recognizer PROGRAM` the gateway does not reply to the ACK. It hands the
+caller's first 60 frames in a row to the program, as little-endian PCM16 on its
+input, and replies if the program prints `hello`. If it prints `reject`, fails
+or takes longer than `-budget`, the event log says so and the call has no reply.
+The program sees no environment variable but PATH. Such a call has one turn, and
+the caller cannot interrupt it.
+
 ### With an Agent Substrate Actor
 
 In place of `-worker`, name an existing Actor that runs `voice-worker`:
