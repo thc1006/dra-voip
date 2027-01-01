@@ -24,6 +24,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -110,6 +111,54 @@ func TestFillDeletesOwnFilesWhenAbandonedBeforeCommit(t *testing.T) {
 	for _, path := range []string{f.cdiPath(), f.endpointPath()} {
 		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("%s stayed: %v", path, err)
+		}
+	}
+}
+
+// Fill returns the error of each step, and commits only once the
+// directories and files before it are written and synced.
+func TestFillFails(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		fail    func(t *testing.T, f *fillTest)
+		commits int
+	}{
+		{"stored files not read", func(_ *testing.T, f *fillTest) {
+			f.deps.Files = func(context.Context) (state.GrantFiles, bool, error) { return f.stored, true, syscall.EIO }
+		}, 0},
+		{"claims not synced", func(t *testing.T, f *fillTest) { failSync(t, f.deps.Claims) }, 0},
+		{"journal not synced", func(t *testing.T, f *fillTest) { failSync(t, f.deps.Journal) }, 0},
+		{"endpoint.json not synced", func(t *testing.T, f *fillTest) { failSync(t, filepath.Dir(f.endpointPath())) }, 0},
+		{"CDI spec not synced", func(t *testing.T, f *fillTest) { failSync(t, f.deps.CDI) }, 0},
+		{"removal after an abandon not synced", func(t *testing.T, f *fillTest) {
+			f.abandoned = true
+			commit := f.deps.Commit
+			f.deps.Commit = func(ctx context.Context, back state.GrantFiles) (bool, error) {
+				failSync(t, f.deps.CDI)
+				return commit(ctx, back)
+			}
+		}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFillTest(t)
+			tc.fail(t, f)
+			if ok, err := Fill(t.Context(), testUID, f.deps); ok || !errors.Is(err, syscall.EIO) || f.commits != tc.commits {
+				t.Errorf("Fill = %v, %v after %d commits; want %v after %d", ok, err, f.commits, syscall.EIO, tc.commits)
+			}
+		})
+	}
+}
+
+// A commit that returns an error may still have happened, so the files stay.
+func TestFillKeepsFilesWhenCommitFails(t *testing.T) {
+	f := newFillTest(t)
+	f.deps.Commit = func(context.Context, state.GrantFiles) (bool, error) { return false, syscall.EIO }
+	if ok, err := Fill(t.Context(), testUID, f.deps); ok || !errors.Is(err, syscall.EIO) {
+		t.Errorf("Fill = %v, %v; want %v", ok, err, syscall.EIO)
+	}
+	for _, path := range []string{f.cdiPath(), f.endpointPath()} {
+		if _, err := os.Lstat(path); err != nil {
+			t.Errorf("after the failed commit: %v", err)
 		}
 	}
 }
