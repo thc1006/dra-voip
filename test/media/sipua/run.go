@@ -515,7 +515,7 @@ func (r *runner) resendAck(m Msg) {
 		return
 	}
 	n, _ := strconv.Atoi(cseqNum(m))
-	ack := r.dlg.build("ACK", branch(m), n)
+	ack := r.dlg.build("ACK", Branch(m), n)
 	switch {
 	case !strings.HasPrefix(m.Start, "SIP/2.0 2"):
 	case cseqNum(m) == cseqNum(r.ack):

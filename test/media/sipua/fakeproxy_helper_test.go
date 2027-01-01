@@ -84,18 +84,18 @@ func (p *fakeProxy) serve() {
 			_, _ = p.conn.WriteToUDP(m.Bytes(), sentBy(vias[1]))
 			continue
 		}
-		if strings.HasPrefix(m.Start, "ACK ") && p.refused[branch(m)] {
+		if strings.HasPrefix(m.Start, "ACK ") && p.refused[Branch(m)] {
 			continue
 		}
 		if status := p.refuse(m); status != "" {
-			p.refused[branch(m)] = true
+			p.refused[Branch(m)] = true
 			_, _ = p.conn.WriteToUDP(Reply(m, status, "fp", "", "").Bytes(), from)
 			continue
 		}
 		if uri(m.Get("route")) == self {
 			m.Hdrs = removeFirst(m.Hdrs, "route")
 		}
-		via := [2]string{"via", "SIP/2.0/UDP " + p.addr().String() + ";branch=z9hG4bKfp" + strings.TrimPrefix(branch(m), "z9hG4bK")}
+		via := [2]string{"via", "SIP/2.0/UDP " + p.addr().String() + ";branch=z9hG4bKfp" + strings.TrimPrefix(Branch(m), "z9hG4bK")}
 		m.Hdrs = append([][2]string{via}, m.Hdrs...)
 		if strings.HasPrefix(m.Start, "INVITE ") && m.Get("to") != "" && !strings.Contains(m.Get("to"), ";tag=") {
 			m.Hdrs = append(m.Hdrs, [2]string{"record-route", "<" + self + ">"})

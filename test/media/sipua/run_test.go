@@ -494,7 +494,7 @@ func TestAckCopies(t *testing.T) {
 		t.Errorf("the 488 again acknowledged with %q, want %q", again.Bytes(), ack.Bytes())
 	}
 	// An ACK of a 2xx is a transaction of its own.
-	if m := nextAck(); m.Get("cseq") != "1 ACK" || branch(m) == branch(ok) {
+	if m := nextAck(); m.Get("cseq") != "1 ACK" || Branch(m) == Branch(ok) {
 		t.Errorf("the 200 to the INVITE, sent last, acknowledged with %q, want CSeq 1 on a new branch", m.Bytes())
 	}
 	p.answer(t, bye, "200 OK")
@@ -900,8 +900,8 @@ func TestCancelStep(t *testing.T) {
 	}
 	p.answer(t, inv, "180 Ringing")
 	c := p.next(t, "CANCEL ", "1 CANCEL")
-	if branch(c) != branch(inv) {
-		t.Errorf("the CANCEL has branch %s, want the INVITE's %s", branch(c), branch(inv))
+	if Branch(c) != Branch(inv) {
+		t.Errorf("the CANCEL has branch %s, want the INVITE's %s", Branch(c), Branch(inv))
 	}
 	p.answer(t, c, "200 OK")
 	p.answer(t, inv, "487 Request Terminated")
@@ -937,7 +937,7 @@ func TestCancelCrossing200(t *testing.T) {
 	p.answer(t, inv, "180 Ringing")
 	p.answer(t, inv, "200 OK")
 	m, _, err := p.Recv(30*time.Second, func(m Msg) bool { return !strings.HasPrefix(m.Start, "INVITE ") })
-	if err != nil || !strings.HasPrefix(m.Start, "CANCEL ") || branch(m) != branch(inv) {
+	if err != nil || !strings.HasPrefix(m.Start, "CANCEL ") || Branch(m) != Branch(inv) {
 		t.Fatalf("after its 200 the caller sent %s, %v; want the INVITE's CANCEL", m.Summary(), err)
 	}
 	p.answer(t, m, "200 OK")
@@ -962,8 +962,8 @@ func TestCancelReinvite(t *testing.T) {
 	}
 	p.answer(t, hold, "100 Trying")
 	c := p.next(t, "CANCEL ", "2 CANCEL")
-	if branch(c) != branch(hold) {
-		t.Errorf("the CANCEL has branch %s, want the re-INVITE's %s", branch(c), branch(hold))
+	if Branch(c) != Branch(hold) {
+		t.Errorf("the CANCEL has branch %s, want the re-INVITE's %s", Branch(c), Branch(hold))
 	}
 	p.answer(t, c, "200 OK")
 	p.answer(t, hold, "487 Request Terminated")
@@ -979,8 +979,8 @@ func TestEarlyCancel(t *testing.T) {
 	p := startCaller(t, early, 0)
 	inv := p.next(t, "INVITE ", "1 INVITE")
 	c := p.next(t, "CANCEL ", "1 CANCEL")
-	if branch(c) != branch(inv) {
-		t.Errorf("the CANCEL has branch %s, want the INVITE's %s", branch(c), branch(inv))
+	if Branch(c) != Branch(inv) {
+		t.Errorf("the CANCEL has branch %s, want the INVITE's %s", Branch(c), Branch(inv))
 	}
 	p.answer(t, c, "200 OK")
 	p.answer(t, inv, "180 Ringing")

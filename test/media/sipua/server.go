@@ -70,7 +70,7 @@ func (s *serverTxn) take(in Msg) (ok, resend bool) {
 		s.acked = s.acked || ok
 		return ok, false
 	}
-	if branch(in) != branch(s.req) || cseqMethod(in) != "INVITE" {
+	if Branch(in) != Branch(s.req) || cseqMethod(in) != "INVITE" {
 		return false, false
 	}
 	return true, s.last.Start != ""
