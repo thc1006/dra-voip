@@ -501,6 +501,30 @@ func TestRecordUnreadMarkReadLater(t *testing.T) {
 	}
 }
 
+// A new executor that can read neither the record nor the mark leaves the
+// mark, which holds a ControlTerm behind the record, as it is.
+func TestRecordUnreadMarkKept(t *testing.T) {
+	e, ctl, api := applier(t)
+	const mark = "open:2:2:uid-1:"
+	ctl.tables["tok"]["unread"] = mark
+	api.term.Spec.Term = 4
+	readable := unreadable(t, e)
+	failOn(ctl, "htable.get tok unread", errors.New("ctl: i/o timeout"))
+	_ = e.reconcile(t.Context())
+	ctl.hook = nil
+	delete(ctl.fail, "htable.get")
+	if got := ctl.tables["tok"]["unread"]; got != mark {
+		t.Errorf("mark %q after it was not read, want %q", got, mark)
+	}
+	readable()
+	for range 2 {
+		_ = e.reconcile(t.Context())
+	}
+	if r, err := e.Load(); err != nil || !r.TermBehind || r.BehindTerm != 2 || ctl.shv["auth_ready"] != 0 {
+		t.Errorf("record %+v, %v, auth_ready %d; want it behind at term 2 and Kamailio closed", r, err, ctl.shv["auth_ready"])
+	}
+}
+
 // A ControlTerm that was behind the record while it could not be read needs a
 // recovery, also once its term is higher, under another executor, and if
 // Kamailio was closed before the read error.
