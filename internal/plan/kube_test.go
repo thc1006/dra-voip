@@ -36,16 +36,17 @@ import (
 	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
-// fakeEO serves one record and keeps what was written; err, when set,
-// fails every call.
+// fakeEO serves one record, and more in a list, and keeps what was written;
+// err, when set, fails every call.
 type fakeEO struct {
 	eo               *v1alpha1.EndpointOwnership
+	more             []v1alpha1.EndpointOwnership
 	created, updated []*v1alpha1.EndpointOwnership
 	err              error
 }
 
 func (f *fakeEO) List(context.Context, metav1.ListOptions) (*v1alpha1.EndpointOwnershipList, error) {
-	return &v1alpha1.EndpointOwnershipList{Items: []v1alpha1.EndpointOwnership{*f.eo}}, f.err
+	return &v1alpha1.EndpointOwnershipList{Items: append([]v1alpha1.EndpointOwnership{*f.eo}, f.more...)}, f.err
 }
 
 func (f *fakeEO) Get(context.Context, string) (*v1alpha1.EndpointOwnership, error) {
@@ -90,6 +91,22 @@ func TestKubeClientGetConverts(t *testing.T) {
 	rs, err := c.List(t.Context())
 	if err != nil || len(rs) != 1 || !reflect.DeepEqual(rs[0], want) {
 		t.Errorf("List: %+v, %v; want %+v", rs, err, want)
+	}
+}
+
+// List returns every record with all its owners and retired blocks.
+func TestKubeClientListsAll(t *testing.T) {
+	second := labEO()
+	second.Name = "lab.10.77.0.12"
+	second.Spec.Owners = append(second.Spec.Owners, v1alpha1.Owner{MachineUUID: uuidB, NodeName: "w2", Incarnation: 2, Reason: "transfer"})
+	second.Status.RetiredBlocks = append(second.Status.RetiredBlocks, v1alpha1.RetiredBlock{Name: "ep-2"})
+	rs, err := NewClient(nil, &fakeEO{eo: labEO(), more: []v1alpha1.EndpointOwnership{*second}}, nil).List(t.Context())
+	if err != nil || len(rs) != 2 {
+		t.Fatalf("List = %d records, %v; want 2", len(rs), err)
+	}
+	r, want := rs[1], map[string]bool{"ep-1": true, "ep-2": false}
+	if r.Name != second.Name || len(r.Owners) != 2 || ownerNode(r) != "w2" || !reflect.DeepEqual(r.RetiredClean, want) {
+		t.Errorf("second record %+v, want %s on w2 with retired blocks %v", r, second.Name, want)
 	}
 }
 
@@ -163,10 +180,11 @@ func TestKubeClientSystemUUID(t *testing.T) {
 // Reports asks the API server for dra-voip-node's Events of a reason
 // about the Node, and returns their messages.
 func TestKubeClientReports(t *testing.T) {
-	kc := fake.NewClientset(&corev1.Event{ObjectMeta: metav1.ObjectMeta{Name: "w1.1", Namespace: metav1.NamespaceDefault}, Message: "m"})
+	kc := fake.NewClientset(&corev1.Event{ObjectMeta: metav1.ObjectMeta{Name: "w1.1", Namespace: metav1.NamespaceDefault}, Message: "m1"},
+		&corev1.Event{ObjectMeta: metav1.ObjectMeta{Name: "w1.2", Namespace: metav1.NamespaceDefault}, Message: "m2"})
 	got, err := NewClient(kc, nil, nil).Reports(t.Context(), "w1", endpoint.ReenrollReason)
-	if err != nil || !reflect.DeepEqual(got, []string{"m"}) {
-		t.Errorf("Reports = %q, %v; want [m]", got, err)
+	if want := []string{"m1", "m2"}; err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("Reports = %q, %v; want %q", got, err, want)
 	}
 	want := "involvedObject.kind=Node,involvedObject.name=w1,reason=ReenrollNeeded,source=dra-voip-node"
 	if a, ok := kc.Actions()[0].(k8stesting.ListAction); !ok || a.GetListRestrictions().Fields.String() != want {
