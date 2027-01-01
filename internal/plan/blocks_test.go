@@ -316,6 +316,11 @@ func TestAddBlockReusedPorts(t *testing.T) {
 	}
 	e.GateIngress, e.MediaFirst, e.MediaLast = gate, blocks[0].MediaFirst, blocks[0].MediaLast
 	named()
+	f.relays = []v1alpha1.RelayEpoch{{Spec: v1alpha1.RelayEpochSpec{Node: "worker-b", Block: "ep-gone"}}}
+	if added, err := AddBlock(t.Context(), f, nil, nil, out, recA); err == nil || !strings.Contains(err.Error(), "ep-gone") || added != nil || f.updates != 0 {
+		t.Errorf("a relay on another block: added %+v, %v, %d updates; want nothing written", added, err, f.updates)
+	}
+	f.relays = nil
 	added, err := AddBlock(t.Context(), f, nil, nil, out, recA)
 	if want := "until status.retiredBlocks names " + blocks[0].Name + " with clean true"; err == nil || !strings.Contains(err.Error(), want) || !slices.Equal(added, blocks[:2]) {
 		t.Errorf("added %+v, %v; want the first two blocks and %q", added, err, want)
