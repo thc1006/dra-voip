@@ -18,6 +18,7 @@ package g2
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -371,6 +372,24 @@ func TestNG07NoWindowEnd(t *testing.T) {
 			}
 			if o := obs[1]; o.Result != tc.want {
 				t.Errorf("%s, window.json %s: %s = %s %q, want %s", tc.name, window, o.Kind, o.Result, o.Reasons, tc.want)
+			}
+		}
+	}
+}
+
+// voip-controller's Pod and term are needed from before the crash and from
+// after it.
+func TestNG07ControllerUnread(t *testing.T) {
+	for _, file := range []string{"controller-before.json", "controller-after.json", "controlterm-before.json", "controlterm-after.json"} {
+		for _, s := range []string{"{}", "null", `{"kind":"List","items":[]}`} {
+			files := crashFiles(t, crashRun())
+			files[file] = s
+			obs, err := NG07(writeFiles(t, files))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if o := obs[0]; o.Result != "void" || !strings.Contains(fmt.Sprint(o.Reasons), "was not read") {
+				t.Errorf("%s in %s: %s = %s %q, want void", s, file, o.Kind, o.Result, o.Reasons)
 			}
 		}
 	}
