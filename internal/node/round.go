@@ -35,11 +35,11 @@ import (
 // round (design L444), without the start's comparison with /run (design
 // L407). It acts only on rows no relaxation in flight leads to, so that
 // it never races one: row 7 initializes the record after a transfer, row
-// 5 completes an initialization, which only a round or the start runs,
-// rows 3, 9, 10 and 13 isolate the record's blocks as at start, and row 2
-// adds a conflict. A frozen record has its Available blocks published
-// Frozen; a record the API server does not have is row 1, as is that of a
-// retired address, on which only row 5 acts.
+// 5, also below row 4, completes an initialization, which only a round or
+// the start runs, rows 3, 9, 10 and 13 isolate the record's blocks as at
+// start, and row 2 adds a conflict. A frozen record has its Available
+// blocks published Frozen; a record the API server does not have is row 1,
+// as is that of a retired address, on which only row 5 acts.
 func (n *Node) reconcileRound(ctx context.Context) error {
 	// An isolation that was refused is tried again below if still due.
 	refused := n.Ledger.refused.Swap(false)
@@ -62,7 +62,7 @@ func (n *Node) reconcileRound(ctx context.Context) error {
 	}
 	inits := slices.DeleteFunc(l.OpenIntents, func(in reconcile.Intent) bool { return !in.Init || in.Abandoned })
 	switch {
-	case cmp.Or(d.Then, d.Row) == 5 && d.KeepInit:
+	case d.KeepInit:
 		i := slices.IndexFunc(inits, func(in reconcile.Intent) bool { return in.TxnID == e.TxnID })
 		return n.complete(ctx, inits[i])
 	case d.Row == 7 && len(inits) > 0:
