@@ -52,8 +52,7 @@ const barrierPoll = time.Second
 // drainLogEvery is how often a draining relay logs its open calls.
 var drainLogEvery = time.Minute
 
-// rStop of the grace period is kept for the termination record and
-// RTPengine's stop, a guess until the lab measures it.
+// rStop of the grace period is kept for the relay's stop; docs/baselines/g2.md has its times.
 const rStop = 30 * time.Second
 
 // registerWait is how long a relay waits for Registered before it is ready
