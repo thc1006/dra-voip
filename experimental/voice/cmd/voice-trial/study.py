@@ -26,11 +26,14 @@ from pathlib import Path
 MODES = ("in-process", "http")
 BASE = ("-rounds=1", "-pressure=0", "-capacity=8", "-gate=reject", "-delay-min=5ms", "-delay-max=35ms", "-budget=30ms")
 NO_DELAY = ("-delay-min=0", "-delay-max=0")
+QUEUE_8 = ("-gate=wait", "-queue=8")
 STUDIES = {
     "queue": {"queue-0": (), "queue-2": ("-gate=wait", "-queue=2"), "queue-4": ("-gate=wait", "-queue=4"),
               "max-wait-5ms": ("-gate=wait", "-max-wait=5ms")},
     "slots": {"8-slots": (), "32-slots": ("-capacity=32",),
               "8-slots-no-delay": NO_DELAY, "32-slots-no-delay": ("-capacity=32", *NO_DELAY)},
+    "reserve": {"queue-0": (), "queue-8": QUEUE_8, "queue-8-reserve-10ms": (*QUEUE_8, "-reserve=10ms"),
+                "queue-8-reserve-20ms": (*QUEUE_8, "-reserve=20ms")},
 }
 
 

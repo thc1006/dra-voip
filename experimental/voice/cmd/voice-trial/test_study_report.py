@@ -36,9 +36,10 @@ class TestReport(unittest.TestCase):
     def make(self, root, used=("block-000-2", "block-001-1")):
         """b has one more session on time than a in block 0, and as many in block 1."""
         full = dict(checked=1, outcome="fallback", status="capacity-full")
+        short = dict(full, status="time-short")
         for block, a, b in (("block-000-1", [row(1, 5), row(2, 6, late=30)], [row(1, 5), row(2, 6)]),
                             ("block-000-2", [row(1, 5), row(2, 6, late=30)], [row(1, 5), row(2, 6)]),
-                            ("block-001-1", [row(1, 5), row(2, 6, late=30)], [row(1, 5), row(2, 6, **full)])):
+                            ("block-001-1", [row(1, 5), row(2, 6, late=30, **short)], [row(1, 5), row(2, 6, **full)])):
             write_run(root / block / "m-a", a, [5, 6])
             write_run(root / block / "m-b", b, [5, 6])
         (root / "study.json").write_text(json.dumps(dict(
@@ -56,6 +57,7 @@ class TestReport(unittest.TestCase):
         self.assertEqual([a["sessions"], a["on_time"], a["rejected"], a["worst_late_p99_ns"]], [4, 2, 0, 31])
         self.assertEqual([a["late"], a["most_late_in_a_run"], b["late"]], [2, 1, 0])
         self.assertEqual([b["on_time"], b["rejected"]], [3, 1])
+        self.assertEqual([a["time_short"], b["time_short"]], [1, 0])
         self.assertEqual(b["on_time_points_over_first"], dict(mean=25, interval=[0, 50], blocks_above=1))
 
     def test_unbalanced(self):
