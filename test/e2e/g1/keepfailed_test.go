@@ -31,7 +31,8 @@ import (
 // TestKeepFailed runs keepFailed in a child test against fake helm and
 // kubectl and a runtime whose exec fails, as on a broken worker: the
 // child fails at the kubelet's journal, after the helm history, the
-// snapshot and the Pod's log are saved.
+// snapshot and the logs are saved, those of two dra-voip-node Pods on one
+// worker included.
 func TestKeepFailed(t *testing.T) {
 	dir := t.TempDir()
 	fakes := map[string]string{
@@ -40,8 +41,10 @@ func TestKeepFailed(t *testing.T) {
 		"bin/kubectl": `#!/bin/sh
 case "$*" in
 *' get -A '*) echo '{"kind":"List","items":[]}' ;;
-*' -n dra-voip-system pods') echo '{"items":[{"metadata":{"name":"c","labels":{"app.kubernetes.io/name":"voip-controller"}},"spec":{"nodeName":"w"}}]}' ;;
-*' logs '*) echo 'controller log' ;;
+*' -n dra-voip-system pods') echo '{"items":[{"metadata":{"name":"c","labels":{"app.kubernetes.io/name":"voip-controller"}},"spec":{"nodeName":"w"}},
+  {"metadata":{"name":"old","labels":{"app.kubernetes.io/name":"dra-voip-node"}},"spec":{"nodeName":"w"}},
+  {"metadata":{"name":"new","labels":{"app.kubernetes.io/name":"dra-voip-node"}},"spec":{"nodeName":"w"}}]}' ;;
+*' logs '*) echo "log of $6" ;;
 *) exit 2 ;;
 esac
 `,
@@ -63,6 +66,11 @@ esac
 	for _, f := range []string{"helm-history.txt", "snapshots/failed.json", "logs/voip-controller-w.log"} {
 		if _, err := os.Stat(filepath.Join(out, f)); err != nil {
 			t.Errorf("%s: %v; want it saved before the broken worker stops the cleanup:\n%s", f, err, b)
+		}
+	}
+	for _, pod := range []string{"old", "new"} {
+		if log, err := os.ReadFile(filepath.Join(out, "logs", pod+".log")); err != nil || string(log) != "log of "+pod+"\n" {
+			t.Errorf("logs/%s.log = %q, %v; want that Pod's log:\n%s", pod, log, err, b)
 		}
 	}
 }
