@@ -19,12 +19,16 @@ limitations under the License.
 package node
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"testing"
 
 	"github.com/thc1006/dra-voip/internal/authority"
 	"github.com/thc1006/dra-voip/internal/ids"
 	"github.com/thc1006/dra-voip/internal/reconcile"
+	"github.com/thc1006/dra-voip/internal/state"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
@@ -149,4 +153,44 @@ func TestAuthorizeOnIsolatingRow(t *testing.T) {
 			t.Errorf("row %d: open intents %+v, want none", row, open)
 		}
 	}
+}
+
+// kubelet prepares a claim again whose grant got no answer, after the record
+// changed. A grant that no longer commits is abandoned, its files are
+// removed, and its block stays Available.
+func TestPrepareAfterRecordChange(t *testing.T) {
+	eachRecordChange(t, func(t *testing.T, confirmed, commits bool, change func(*testNode)) {
+		tn := newServedNode(t)
+		tn.api.lostCAS = 1
+		if _, err := tn.prepare(t); !errors.Is(err, reconcile.ErrUnknown) {
+			t.Fatalf("first Prepare: %v, want an unknown CAS outcome", err)
+		}
+		if confirmed {
+			// The Prepare that confirmed it stopped before its commit.
+			in, stopped := tn.confirmOpen(t), errors.New("stopped")
+			_, err := tn.fill(t.Context(), testUID, func(ctx context.Context) (state.GrantFiles, bool, error) { return tn.intentFiles(ctx, in) },
+				func(context.Context, state.GrantFiles) (bool, error) { return false, stopped })
+			if _, _, ferr := tn.grantFilesOnDisk(); !errors.Is(err, stopped) || ferr != nil {
+				t.Fatalf("fill: %v, files %v", err, ferr)
+			}
+		}
+		change(tn)
+		_, err := tn.prepare(t)
+		if commits {
+			if err != nil {
+				t.Error(err)
+			}
+			tn.checkGranted(t, "Prepare")
+			return
+		}
+		if b := tn.block(t); !errors.Is(err, reconcile.ErrRetry) || b.State != "Available" || b.ClaimUID != "" {
+			t.Errorf("Prepare: %v, block %s held by %q; want a retry and Available without a claim", err, b.State, b.ClaimUID)
+		}
+		if _, _, err := tn.grantFilesOnDisk(); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("files on disk: %v, want none", err)
+		}
+		if open := tn.openIntents(t); len(open) != 0 {
+			t.Errorf("open intents %+v, want none", open)
+		}
+	})
 }
