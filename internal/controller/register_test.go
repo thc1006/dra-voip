@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
 	"slices"
@@ -33,6 +34,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 
@@ -909,4 +911,74 @@ func TestRegisterBeforeReady(t *testing.T) {
 			t.Errorf("Run = %v, writes %+v, status.kamailio %+v; want registered, then a candidate", err, sets.writes, *kamailio)
 		}
 	})
+}
+
+// One pass looks at every epoch and set, whatever it finds of those before:
+// one without a set, one that ended, one on a lost node and one whose
+// relay has stopped. It withdraws the sets of these three.
+func TestRegisterEachSet(t *testing.T) {
+	sets, epochs, owners := &fakeSets{sets: map[string]*v1alpha1.SetAuthority{}}, &fakeEpochs{}, &fakeOwners{}
+	objs := []runtime.Object{workerA(corev1.ConditionTrue), nodeB()}
+	relays := []struct {
+		phase, node        string
+		available, stopped bool
+	}{
+		{"Registrable", "worker-a", false, false},
+		{"Ended", "worker-a", false, false},
+		{"Registrable", "worker-lost", false, false},
+		{"Registrable", "worker-a", true, false},
+		{"Registrable", "worker-b", true, true},
+	}
+	for i, c := range relays {
+		id := fmt.Sprint(i + 1)
+		re, p := relayB(c.phase, 1)
+		re.Name, re.Spec.Node, re.Spec.Block, re.Spec.SetID = "re-"+id, c.node, "block-"+id, int32(i+1)
+		re.Spec.PodUID, re.Spec.ClaimUID, re.Spec.Epoch = "pod-"+id, "claim-"+id, strings.Repeat(id, 32)
+		p.Name, p.UID, p.Spec.NodeName = "relay-"+id, types.UID("pod-"+id), c.node
+		if c.stopped {
+			p.Status.ContainerStatuses[0].State = corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{}}
+		}
+		epochs.items, objs = append(epochs.items, re), append(objs, p)
+		eo := ownedBy(c.node).items[0]
+		eo.Spec.Blocks = []v1alpha1.BlockEntry{{Name: re.Spec.Block, KamailioSetID: re.Spec.SetID}}
+		owners.items = append(owners.items, eo)
+		if i == 0 {
+			continue
+		}
+		sa := set7(func(s *v1alpha1.SetAuthoritySpec) {
+			if i != 3 {
+				*s = v1alpha1.SetAuthoritySpec{Revision: 1, Term: 4, ClaimUID: re.Spec.ClaimUID, Epoch: re.Spec.Epoch, Registered: true, Available: true, Candidate: true}
+			}
+			s.SetID = re.Spec.SetID
+		})
+		sa.Name = v1alpha1.SetAuthorityName(re.Spec.SetID)
+		sets.sets[sa.Name] = sa
+	}
+	kc := fake.NewClientset(objs...)
+	r := &Registrar{Requests: &fakeRequests{}, Owners: owners, Epochs: epochs, Sets: sets, Pods: kc.CoreV1(), Nodes: kc.CoreV1(),
+		Namespaces: []string{"voip-ns1"}, Log: slog.New(slog.DiscardHandler)}
+	r.sync(t.Context(), 5)
+	for i, c := range relays[1:] {
+		s := sets.sets[v1alpha1.SetAuthorityName(int32(i+2))].Spec
+		if s.Term != 5 || !s.Registered || s.Available != c.available || s.Candidate {
+			t.Errorf("set %d: %+v, want it at term 5, available %t and no candidate", i+2, s, c.available)
+		}
+	}
+}
+
+// A set of the epoch under another claim starts anew with the claim of its
+// RelayEpoch.
+func TestRegisterOtherClaim(t *testing.T) {
+	sa := set7(func(s *v1alpha1.SetAuthoritySpec) {
+		*s = registered(5, 3)
+		s.ClaimUID, s.Candidate, s.EndCalls = "claim-x", true, 2
+	})
+	sets := &fakeSets{sets: map[string]*v1alpha1.SetAuthority{"set-7": sa}}
+	kc := fake.NewClientset(notReadyPod(), workerA(corev1.ConditionTrue))
+	r := &Registrar{Requests: &fakeRequests{}, Owners: ownedBy("worker-a"), Epochs: &fakeEpochs{items: []v1alpha1.RelayEpoch{relayEpoch("Registrable")}},
+		Sets: sets, Pods: kc.CoreV1(), Nodes: kc.CoreV1(), Namespaces: []string{"voip-ns1"}, Log: slog.New(slog.DiscardHandler)}
+	r.sync(t.Context(), 5)
+	if want := registered(5, 4); len(sets.writes) == 0 || sets.writes[0] != want {
+		t.Errorf("writes %+v, want first %+v", sets.writes, want)
+	}
 }

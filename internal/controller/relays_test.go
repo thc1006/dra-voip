@@ -1790,6 +1790,13 @@ func TestRecordedAbortDeletesPod(t *testing.T) {
 	if got := pods(t, c); len(got) != 1 || got["relay-1.2"] == "" {
 		t.Errorf("Pods %q, want relay-1.2 alone", got)
 	}
+	for _, a := range c.Actions() {
+		if del, ok := a.(k8stesting.DeleteActionImpl); ok {
+			if p := del.DeleteOptions.Preconditions; p == nil || p.UID == nil || string(*p.UID) != objs.items[0].Status.AbortedPodUIDs[0] {
+				t.Errorf("Pod deleted with preconditions %+v, want the UID of the aborted one", p)
+			}
+		}
+	}
 }
 
 // A Relay whose every Pod stays unprepared is started MaxStarts times and

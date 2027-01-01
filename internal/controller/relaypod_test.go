@@ -211,3 +211,21 @@ func TestRelayPodOf(t *testing.T) {
 		}
 	}
 }
+
+// Every container of a relay Pod runs as a user other than root, without
+// capabilities or a way to gain any.
+func TestRelayPodSecurity(t *testing.T) {
+	p := images.pod("voip-ns1", "relay-1", nil, "uid-1/1")
+	sc := p.Spec.SecurityContext
+	if sc == nil || sc.RunAsNonRoot == nil || !*sc.RunAsNonRoot || sc.RunAsUser == nil || *sc.RunAsUser == 0 ||
+		sc.SeccompProfile == nil || sc.SeccompProfile.Type != corev1.SeccompProfileTypeRuntimeDefault {
+		t.Errorf("securityContext of the Pod %+v", sc)
+	}
+	for _, c := range slices.Concat(p.Spec.InitContainers, p.Spec.Containers) {
+		sc := c.SecurityContext
+		if sc == nil || sc.AllowPrivilegeEscalation == nil || *sc.AllowPrivilegeEscalation ||
+			sc.Capabilities == nil || !slices.Equal(sc.Capabilities.Drop, []corev1.Capability{"ALL"}) || len(sc.Capabilities.Add) != 0 {
+			t.Errorf("securityContext of %s %+v", c.Name, sc)
+		}
+	}
+}
