@@ -356,6 +356,34 @@ func TestAddBlockCollisionDuringAck(t *testing.T) {
 	})
 }
 
+// A relay on a block that neither a record nor the plan has is also found when
+// its RelayEpoch comes while add-block waits for the sets. One that is there
+// before leaves no set behind.
+func TestAddBlockRelayDuringAck(t *testing.T) {
+	for _, before := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			out, f := labCluster(t)
+			relays := []v1alpha1.RelayEpoch{{Spec: v1alpha1.RelayEpochSpec{Node: "worker-b", Block: "ep-gone"}}}
+			if before {
+				f.relays = relays
+			}
+			ack := ackOnRead()
+			sets := &fakeSets{items: map[string]*v1alpha1.SetAuthority{}}
+			sets.read = func(sa *v1alpha1.SetAuthority) {
+				f.relays = relays
+				ack(sa)
+			}
+			added, err := AddBlock(t.Context(), f, sets, nil, out, recA)
+			if err == nil || !strings.Contains(err.Error(), "ep-gone") || added != nil || f.updates != 0 {
+				t.Errorf("before %t: added %d, %d updates, %v; want no record written and an error with ep-gone", before, len(added), f.updates, err)
+			}
+			if before && len(sets.items) != 0 {
+				t.Errorf("%d SetAuthorities, want none", len(sets.items))
+			}
+		})
+	}
+}
+
 // A block added without its set, as with witness source none, gets it
 // when add-block appends the next blocks.
 func TestAddBlockAppendsWithMissingSet(t *testing.T) {

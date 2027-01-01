@@ -105,8 +105,9 @@ or collision and then writes nothing.
 
 add-block appends to the record NAME the blocks that the plan FILE, written
 by plan, has for it after the ones it has, unless one collides with a block
-of any record in the cluster. It checks again after the write and fails on a
-collision. Run one add-block at a time in a cluster. With -witness-source
+of any record in the cluster, or a relay runs on a block that neither a
+record nor the plan has. It checks both again after the write and fails on
+either. Run one add-block at a time in a cluster. With -witness-source
 kamailio, the cluster's witness source, it first creates the SetAuthority of
 each planned block's set and waits for the Kamailio executor to load the
 sets, one each 10 seconds: up to two minutes, and 12 seconds more for each
