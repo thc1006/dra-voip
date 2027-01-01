@@ -55,6 +55,8 @@ case "$*" in
 *"resourceclaim -o json claim"*) echo '{"metadata": {"name": "claim", "uid": "u1"}, "status": {"allocation": {}}}' ;;
 *"get -n voip-ns2 pod relay-2 -o json"*) echo '{"spec": {"nodeName": "worker-b"}}' ;;
 *InternalIP*) echo 10.78.0.11 ;;
+*"get nodes worker-a --watch"*) echo '{"type": "ADDED", "object": {"metadata": {"name": "worker-a", "uid": "a", "resourceVersion": "7"}}}'; exec sleep 60 ;;
+*"get nodes worker-a -o json"*) echo '{"metadata": {"name": "worker-a", "uid": "a", "resourceVersion": "7"}}' ;;
 *"create -f -"*) jq -c . >>"$LAB_STATE/calls" ;;
 *"get pods -A -o json"*) echo '{"items": [{"metadata": {"namespace": "voip-ns1", "name": "relay-1", "uid": "p1"}, "spec": {"nodeName": "worker-a"},
   "status": {"containerStatuses": [{"name": "relay", "imageID": "e1", "containerID": "containerd://c1", "state": {"running": {}}}]}}]}' ;;
@@ -256,7 +258,9 @@ func TestUpgradeLabDriverPortLatching(t *testing.T) {
 }
 
 // A wait for the product that ran its whole time is named in late.txt, but
-// not when the API server does not answer after it.
+// not when the API server does not answer after it. One for relay-4 leaves a
+// whole watch of worker-a, which the judge needs to fail a relay-4 that is
+// not Ready.
 func TestUpgradeLabDriverLate(t *testing.T) {
 	t.Parallel()
 	const (
@@ -290,6 +294,9 @@ func TestUpgradeLabDriverLate(t *testing.T) {
 			r := runUpgradeLab(t, strings.NewReplacer(tc.edits...).Replace(upgradeKubectl), "")
 			if got := r.file("late.txt"); r.err == nil || got != tc.late || !bytes.Contains(r.printed, []byte(tc.says)) {
 				t.Errorf("late.txt is %q, want %q; upgradelab.sh: %v, want %q\n%s", got, tc.late, r.err, tc.says, r.printed)
+			}
+			if _, err := os.Stat(filepath.Join(r.out, "nodes-whole")); strings.HasPrefix(tc.late, "relay-4") && err != nil {
+				t.Errorf("the watch of worker-a is not whole: %v\n%s", err, r.printed)
 			}
 			if got := r.file("last-call"); got != "" {
 				t.Errorf("last-call is %q, want none", got)
