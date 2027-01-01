@@ -66,6 +66,10 @@ func auditSeries(args []string, stdout, stderr io.Writer) int {
 			verdicts[s.CaseID] = append(verdicts[s.CaseID], s.Verdict)
 		}
 	}
+	if err := oneCommit(c, fs.Args()[1:]); err != nil {
+		_, _ = fmt.Fprintf(stderr, "%s series %d: %v\n", c.ID, *series, err)
+		return 1
+	}
 	code := 0
 	for _, id := range ids {
 		v := ofThree(verdicts[id])
@@ -142,6 +146,27 @@ func auditSummary(a g1.Attempt, dir string) (g1.Summary, error) {
 		err = fmt.Errorf("%s is not the summary of its runs, which are %s %q", name, s.Verdict, s.Reasons)
 	}
 	return s, err
+}
+
+// oneCommit fails unless all runs of c in the evidence are of one commit.
+func oneCommit(c g3.Case, evidence []string) error {
+	var commit runjson.Commit
+	for _, dir := range evidence {
+		for _, v := range c.Variants {
+			var r struct{ Commits runjson.Commits }
+			vdir := filepath.Join(dir, c.ID, v.Name)
+			if err := g2.ReadJSON(vdir, "run.json", &r); err != nil {
+				return err
+			}
+			if commit == "" {
+				commit = r.Commits.Test
+			}
+			if commit == "" || r.Commits.Test != commit {
+				return fmt.Errorf("%s is of commit %q, the first run of %q", vdir, r.Commits.Test, commit)
+			}
+		}
+	}
+	return nil
 }
 
 // ofThree is a case's verdict from those of its three attempts, as
