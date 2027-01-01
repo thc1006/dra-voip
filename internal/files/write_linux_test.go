@@ -42,6 +42,19 @@ func fixedRand(t *testing.T, s string) {
 	t.Cleanup(func() { randText = old })
 }
 
+// failSync makes the sync of dir fail with EIO.
+func failSync(t *testing.T, dir string) {
+	t.Helper()
+	old := syncDir
+	syncDir = func(d string) error {
+		if d == dir {
+			return syscall.EIO
+		}
+		return old(d)
+	}
+	t.Cleanup(func() { syncDir = old })
+}
+
 // entries lists dir's names.
 func entries(t *testing.T, dir string) []string {
 	t.Helper()
