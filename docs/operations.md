@@ -488,7 +488,9 @@ back in service. It also takes an Available block out of service for good. A blo
 record marks retired moves to Retired from Available, from Cooling once it has cooled,
 and from Quarantined once its relay has ended. One that dra-voip-node has not added yet
 moves there too, clean, once no socket holds its ports. If the witness shows a call on its
-set, it is quarantined first and retires not clean. While it has the gate port or the set ID
+set, it is quarantined first and retires not clean. It also retires not clean if its address
+is retired while dra-voip-node has a reason to quarantine every block of the record, such as
+`DuplicateIdentity`. While it has the gate port or the set ID
 of a block that is not retired, or its gate port is one of that block's ports, it stays as it
 is, and `status.retiredBlocks` does not name it. So does a block that joins the record after a
 transfer or a `reenroll`, and is retired before dra-voip-node adds it. One that was in the

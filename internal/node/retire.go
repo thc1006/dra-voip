@@ -30,6 +30,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/state"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
 // RetireBlocks moves the Available and Quarantined blocks that n's record
@@ -89,6 +90,7 @@ func (n *Node) RetireBlocks(ctx context.Context) error {
 			}
 			mark = mark || isolates && unmarked(b)
 		}
+		mark = mark || isolates && len(notStored(eo, all)) > 0
 		return err
 	})
 	if err == nil {
@@ -118,7 +120,10 @@ func untrusted(d reconcile.Decision) bool {
 
 func unmarked(b state.NamedBlock) bool { return !b.Untrusted && b.State != "Retired" }
 
-// markUntrusted marks each block that eo retires Untrusted.
+// markUntrusted marks each block that eo retires Untrusted. Once the
+// record is initialized, one that state.db does not hold yet is stored
+// Available and Untrusted, and its open relaxation is abandoned. If eo's
+// status lists it, it is stored Retired instead.
 func (n *Node) markUntrusted(tx *ledgerTx, eo *v1alpha1.EndpointOwnership) error {
 	blocks, err := tx.tx.Blocks(n.Record)
 	for _, b := range blocks {
@@ -126,7 +131,48 @@ func (n *Node) markUntrusted(tx *ledgerTx, eo *v1alpha1.EndpointOwnership) error
 			err = errors.Join(err, tx.tx.ChangeBlock(n.Record, b.Name, func(r *state.BlockRecord) error { r.Untrusted = true; return nil }))
 		}
 	}
+	g, _, gerr := tx.gen()
+	if err = errors.Join(err, gerr); err != nil || g.AckedGen == 0 {
+		return err
+	}
+	open, err := tx.Intents()
+	for _, b := range notStored(eo, blocks) {
+		for _, in := range open {
+			if !in.Abandoned && in.Body.Block == endpoint.DeviceName(b) {
+				err = errors.Join(err, tx.Abandon(in.TxnID))
+			}
+		}
+		r := n.fromStatus(eo, b)
+		r.Untrusted = r.State == "Available"
+		err = errors.Join(err, tx.tx.AddBlock(n.Record, r))
+	}
 	return err
+}
+
+// fromStatus is b as a new block record: Retired if eo's status lists it,
+// else Available.
+func (n *Node) fromStatus(eo *v1alpha1.EndpointOwnership, b endpoint.Block) state.BlockRecord {
+	name := endpoint.DeviceName(b)
+	for _, r := range eo.Status.RetiredBlocks {
+		if r.Name == name {
+			return n.retired(b, r.Clean)
+		}
+	}
+	return n.available(b)
+}
+
+// notStored are the blocks of eo that it retires and that are not in stored.
+// One that does not parse is left out.
+func notStored(eo *v1alpha1.EndpointOwnership, stored []state.NamedBlock) []endpoint.Block {
+	var out []endpoint.Block
+	for _, e := range eo.Spec.Blocks {
+		b, err := endpoint.ParseBlockEntry(eo.Spec, e)
+		if err == nil && retires(eo, e.Name) &&
+			!slices.ContainsFunc(stored, func(s state.NamedBlock) bool { return s.Name == e.Name }) {
+			out = append(out, b)
+		}
+	}
+	return out
 }
 
 // retire tightens block from state from to Retired, unless an open
