@@ -18,6 +18,8 @@ package executor
 
 import (
 	"errors"
+	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"testing"
@@ -339,5 +341,20 @@ func TestRecoverAfterCrash(t *testing.T) {
 	if r, err := e.Load(); err != nil || r.Term != 4 || r.Closed || r.TermBehind || ctl.shv["auth_ready"] != 1 || api.term.Status.CommittedTerm != 0 {
 		t.Errorf("record %+v, %v, auth_ready %d, ControlTerm status %+v; want term 4 open, no committed term shown",
 			r, err, ctl.shv["auth_ready"], api.term.Status)
+	}
+}
+
+// unlistedSets has each available set of the record without a SetAuthority,
+// and no other.
+func TestUnlistedSetsEach(t *testing.T) {
+	e, _, api := applier(t)
+	api.sets["set-8"] = set8("udp:10.0.0.2:2223")
+	r := Record{Sets: map[int32]Applied{5: {Content: `{"setID":5,"member":"udp:10.0.0.5:2223"}`}}}
+	for _, id := range []int32{7, 8, 9, 10} {
+		r.Sets[id] = Applied{Content: fmt.Sprintf(`{"setID":%d,"member":"udp:10.0.1.%d:2223","available":true}`, id, id)}
+	}
+	got, err := e.unlistedSets(t.Context(), r)
+	if want := []int32{9, 10}; err != nil || !slices.Equal(slices.Sorted(maps.Keys(got)), want) {
+		t.Errorf("sets %v, %v; want %v", got, err, want)
 	}
 }
