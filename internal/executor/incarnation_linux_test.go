@@ -738,3 +738,23 @@ func TestReopenBehind(t *testing.T) {
 		}
 	}
 }
+
+// A new incarnation has each set to apply again.
+func TestNewIncarnationEachSet(t *testing.T) {
+	e, ctl, _ := applier(t)
+	r := Record{Term: 3, TermUID: "uid-1", Incarnation: "tok-1", Sets: map[int32]Applied{}}
+	for _, id := range []int32{7, 8, 9} {
+		r.Sets[id] = Applied{Term: 3, Revision: 4, Content: "{}"}
+	}
+	store(t, e, r)
+	restart(ctl)
+	if err := e.Fence(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	r, err := e.Load()
+	for id, a := range r.Sets {
+		if err != nil || !a.Pending {
+			t.Errorf("set %d: %+v, %v; want it pending", id, a, err)
+		}
+	}
+}

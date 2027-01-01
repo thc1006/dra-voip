@@ -252,3 +252,26 @@ func TestEvidenceKeyMissing(t *testing.T) {
 		}
 	}
 }
+
+// enabledSets has each set that the record, the database or Kamailio enables.
+func TestEnabledSetsEach(t *testing.T) {
+	e, ctl, _ := applier(t)
+	r := Record{Sets: map[int32]Applied{}}
+	for id := range int32(4) {
+		r.Sets[id] = Applied{Content: fmt.Sprintf(`{"setID":%d,"member":"udp:10.0.1.%d:2223","available":true}`, id, id)}
+	}
+	ctl.db.rows = []Row{{SetID: 10, Disabled: true}, {SetID: 11}, {SetID: 12}}
+	ctl.nodes = []Row{{SetID: 20, Disabled: true}, {SetID: 21}, {SetID: 22}}
+	got, err := e.enabledSets(t.Context(), r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []int32{0, 1, 2, 3, 11, 12, 21, 22} {
+		if !got[id] {
+			t.Errorf("set %d is not enabled", id)
+		}
+	}
+	if got[10] || got[20] {
+		t.Errorf("sets %v, want 10 and 20 not enabled", got)
+	}
+}
