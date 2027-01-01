@@ -32,7 +32,7 @@ func TestPool(t *testing.T) {
 	if err := p.acquire(t.Context()); !errors.Is(err, errFull) {
 		t.Errorf("acquire() of a full pool = %v, want %v", err, errFull)
 	}
-	p.queue = make(chan struct{}, 1)
+	p.queue = 1
 	ctx, cancel := context.WithTimeout(t.Context(), time.Millisecond)
 	defer cancel()
 	if err := p.acquire(ctx); !errors.Is(err, context.DeadlineExceeded) {
@@ -61,6 +61,37 @@ func TestPoolQueue(t *testing.T) {
 		p.release()
 		synctest.Wait()
 		go func() { got <- p.acquire(t.Context()) }() // takes the place that got free
+		synctest.Wait()
+		for range 2 {
+			p.release()
+			synctest.Wait()
+		}
+		for range 3 {
+			if err := <-got; err != nil {
+				t.Errorf("acquire() of a waiting call = %v", err)
+			}
+		}
+	})
+}
+
+func TestPoolMaxWait(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := newPool(config{Capacity: 1, Gate: "wait", Queue: 9, MaxWait: 5 * time.Millisecond})
+		if err := p.acquire(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Minute) // a slot that is long taken is no wait
+		got := make(chan error, 3)
+		for _, d := range []time.Duration{4 * time.Millisecond, time.Millisecond} {
+			go func() { got <- p.acquire(t.Context()) }()
+			time.Sleep(d)
+		}
+		if err := p.acquire(t.Context()); !errors.Is(err, errFull) {
+			t.Errorf("acquire() behind a call that waits for 5ms = %v, want %v", err, errFull)
+		}
+		p.release()
+		time.Sleep(3 * time.Millisecond)
+		go func() { got <- p.acquire(t.Context()) }() // the oldest waits for 4ms
 		synctest.Wait()
 		for range 2 {
 			p.release()
