@@ -101,7 +101,8 @@ type Variant struct {
 // driver and records in r what the run ran on. An error of Setup or Look
 // voids the run. Files, if set, gives each driver its open files from fd
 // 3 on, such as the lab lock. With StopFailed no variant runs after one
-// that is not PASS, so that the cluster stays as that one left it.
+// that is not PASS, so that the cluster stays as that one left it. Also,
+// if set, gets the summary of each case that a variant lists in Also.
 type Runner struct {
 	Root, Head string
 	Env        []string
@@ -110,6 +111,7 @@ type Runner struct {
 	Look       func(ctx context.Context, r *g1.VariantRun, dir string) error
 	Files      func() []*os.File
 	StopFailed bool
+	Also       func(sum g1.Summary)
 }
 
 // Run runs attempt a of c in dir: the plan of a's variants, each one's run
@@ -171,8 +173,12 @@ func (rn *Runner) Run(ctx context.Context, c Case, a g1.Attempt, seed uint64, di
 		// None of x's variants may have run.
 		out := filepath.Join(dir, "also", x)
 		err := os.MkdirAll(out, 0o755)
+		var ofX g1.Summary
 		if err == nil {
-			_, err = g1.WriteSummary(out, also[x], alsoFiles[x])
+			ofX, err = g1.WriteSummary(out, also[x], alsoFiles[x])
+		}
+		if err == nil && rn.Also != nil {
+			rn.Also(ofX)
 		}
 		errs = append(errs, err)
 	}

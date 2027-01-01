@@ -17,7 +17,8 @@ limitations under the License.
 // Command run runs an attempt of a G3 case with test/e2e/g3's Runner: the
 // case's driver once for each variant, here or as named, each run judged
 // into EVIDENCE/CASE/VARIANT, and the attempt's summary in EVIDENCE/CASE.
-// It exits 1 unless the attempt is PASS. Each driver's kind cluster,
+// It prints the verdict of each case in Also and then the attempt's, and
+// exits 1 unless all are PASS. Each driver's kind cluster,
 // DRAVOIP_DEMO_CLUSTER or else dravoip-g1-g3-CASE, is kept for a record
 // of what the run ran on and then deleted.
 //
@@ -441,22 +442,32 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		rn.Env = []string{"KUBECONFIG=" + kc, "LAB_STATE=" + l.state, "STAGE=" + l.stage}
 		rn.Setup, rn.Look, rn.Files = l.setup, l.look, l.files
 		rn.StopFailed = l.keepFailed
-		sum, err := rn.Run(ctx, c, a, *seed, dir)
-		err = errors.Join(err, l.finish(ctx, stdout, dir, err == nil && sum.Verdict != "PASS"))
-		if err != nil {
-			_, _ = fmt.Fprintln(stderr, err)
-		}
-		_, _ = fmt.Fprintf(stdout, "%s series %d attempt %d: %s %q\n", c.ID, sum.Series, sum.Attempt, sum.Verdict, sum.Reasons)
-		return status(sum, err)
+		return runAttempt(ctx, rn, c, a, *seed, dir, stdout, stderr, func(failed bool) error { return l.finish(ctx, stdout, dir, failed) })
 	}
 	k, drivers := newKindRun(rn.Root, c)
 	rn.Env, rn.Look = drivers, k.look
-	sum, err := rn.Run(ctx, c, a, *seed, dir)
+	return runAttempt(ctx, rn, c, a, *seed, dir, stdout, stderr, func(bool) error { return nil })
+}
+
+// runAttempt has rn run attempt a of c in dir and then calls finish, with
+// whether it ran without an error and is not PASS. It prints the verdict of
+// each case in Also and then the attempt's, and returns the exit status, 0
+// only when all are PASS.
+func runAttempt(ctx context.Context, rn *g3.Runner, c g3.Case, a g1.Attempt, seed uint64, dir string, stdout, stderr io.Writer, finish func(failed bool) error) int {
+	var sums []g1.Summary
+	rn.Also = func(s g1.Summary) { sums = append(sums, s) }
+	sum, err := rn.Run(ctx, c, a, seed, dir)
+	err = errors.Join(err, finish(err == nil && sum.Verdict != "PASS"))
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, err)
 	}
-	_, _ = fmt.Fprintf(stdout, "%s series %d attempt %d: %s %q\n", c.ID, sum.Series, sum.Attempt, sum.Verdict, sum.Reasons)
-	return status(sum, err)
+	sum.CaseID = c.ID // a refused attempt has no summary
+	code := 0
+	for _, s := range append(sums, sum) {
+		_, _ = fmt.Fprintf(stdout, "%s series %d attempt %d: %s %q\n", s.CaseID, s.Series, s.Attempt, s.Verdict, s.Reasons)
+		code = max(code, status(s, err))
+	}
+	return code
 }
 
 // dryRun prints the steps of attempt a of c on the lab under seed, l.dry
