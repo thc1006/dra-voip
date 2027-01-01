@@ -166,6 +166,19 @@ if command -v tcpdump >/dev/null; then
   check "packets counts both directions of a call" test "$status/$got" == 0/3
   run packets "host 10.0.0.21 and portrange 20100-20199"
   check "packets counts 0 where none match" test "$status/$got" == 0/0
+
+  # The blocks of a nightly run: relay-b's holds 4000 and 4001, the ports
+  # ua-a and ua-b send from.
+  relay='{"ip": "10.0.0.4"}'
+  { pcap_header && udp 21 4000 4 3000 x && udp 4 3000 21 4000 x && udp 21 4001 4 3001 x &&
+    udp 22 4000 4 3002 x && udp 23 4000 4 3700 x && udp 4 3700 23 4000 x; } >"$tmp/calls/worker.pcap"
+  run block_packets 10.0.0.21 10.0.0.22 "$relay" "portrange 2986-3461"
+  check "block_packets counts a call at its own relay" test "$status/$got" == 0/4
+  run block_packets 10.0.0.21 10.0.0.22 "$relay" "portrange 3652-4087" "port 16826"
+  check "block_packets leaves out a UA port that is in the other block" test "$status/$got" == 0/0
+  { udp 21 4000 4 3700 x && udp 4 3702 22 4000 x && udp 22 4000 4 16826 x; } >>"$tmp/calls/worker.pcap"
+  run block_packets 10.0.0.21 10.0.0.22 "$relay" "portrange 3652-4087" "port 16826"
+  check "block_packets counts a call's packets to and from the other relay" test "$status/$got" == 0/3
   : >"$tmp/calls/worker.pcap"
   run packets udp
   check "packets fails on a capture it cannot read" test "$status" -ne 0
