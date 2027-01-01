@@ -149,6 +149,9 @@ func TestF04Late(t *testing.T) {
 		{name: "ua-b's log lost", edit: set("first/ua-b/out/rtp-out.tsv", ""), void: "ua-b: the first call: rtp-out.tsv: no packets", has: []string{ofA}},
 		{name: "nothing sent again", edit: set("replay-ua-a.txt", ""), void: "ua-a: replay-ua-a.txt: no packet sent", has: []string{ofB}},
 		{name: "ua-c's log cut", edit: set("new/ua-c/out/rtp-in.tsv", "x"), void: "rtp-in.tsv"},
+		{name: "ua-c's log empty", edit: set("new/ua-c/out/rtp-in.tsv", ""), void: "new/ua-c/out/rtp-in.tsv: no packets", has: []string{ofB}},
+		{name: "ua-d's log empty", edit: set("new/ua-d/out/rtp-in.tsv", ""), void: "new/ua-d/out/rtp-in.tsv: no packets", has: []string{ofA, ofB}},
+		{name: "ua-d's log with an empty line only", edit: set("new/ua-d/out/rtp-in.tsv", "\n"), void: "new/ua-d/out/rtp-in.tsv: no packets", has: []string{ofA, ofB}},
 		{name: "ua-c did not end", edit: func(files map[string]string, udps []capture.UDP) []capture.UDP {
 			delete(files, "new/ua-c/out/exit-status")
 			return udps
