@@ -1061,6 +1061,46 @@ func TestReconcileStartBelowRow4(t *testing.T) {
 	}
 }
 
+// Below row 4, also on a retired address, a start abandons the grant and
+// the AuthorizeStart of an earlier boot whose CAS did not take effect, and
+// the latter's block is Quarantined under its epoch (design L380).
+func TestReconcileStartBelowRow4EarlierBoot(t *testing.T) {
+	for _, retired := range []bool{false, true} {
+		for _, kind := range []string{"grant", "AuthorizeStart"} {
+			tn := newServedNode(t)
+			want := "Available"
+			if kind == "grant" {
+				tn.api.casErrs = 1
+				if _, err := tn.prepare(t); !errors.Is(err, reconcile.ErrUnknown) {
+					t.Fatalf("prepare: %v, want an unknown CAS outcome", err)
+				}
+			} else {
+				want = "Quarantined"
+				tn.mustPrepare(t)
+				tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: gateDump("10.77.0.11:25001", ownSocket(t))}
+				tn.api.casErrs = 1
+				if r := tn.authorize(t); r.Result != authority.Unavailable {
+					t.Fatalf("reply %+v, want Unavailable", r)
+				}
+			}
+			left := tn.intents(t)
+			tn.reboot(t)
+			tn.unackedConflict()
+			eo := tn.record()
+			eo.Spec.Retired = retired
+			tn.restore(eo)
+			if err := tn.reconcileStart(t.Context(), tn.record()); err != nil {
+				t.Errorf("%s, retired %t: %v", kind, retired, err)
+			}
+			b := tn.block(t)
+			if open := tn.intents(t); len(left) != 1 || len(open) != 0 || b.State != want || b.Epoch != left[0].Body.Epoch {
+				t.Errorf("%s, retired %t: intents %+v, then %+v open, block %s under %v; want one, then none, %s",
+					kind, retired, left, open, b.State, b.Epoch, want)
+			}
+		}
+	}
+}
+
 // Row 7 archives the record of the incarnation before a transfer and
 // initializes one of the new incarnation, its block Quarantined and every
 // owner's retired Claim UIDs retired; writeIDs go on. A generation mirror
