@@ -160,20 +160,33 @@ func TestKubeClientErrorsMap(t *testing.T) {
 		{apierrors.NewAlreadyExists(gr, "x"), ErrExists},
 		{apierrors.NewConflict(gr, "x", errors.New("changed")), ErrConflict},
 	} {
-		c := NewClient(nil, &fakeEO{eo: labEO(), err: tc.err}, nil)
+		f := &fakeEO{eo: labEO()}
+		c := NewClient(nil, f, nil)
+		r, err := c.Get(t.Context(), "lab.10.77.0.11")
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.err = tc.err
 		_, gerr := c.Get(t.Context(), "x")
-		cerr := c.Create(t.Context(), &Record{})
-		if !errors.Is(gerr, tc.want) || !errors.Is(cerr, tc.want) {
-			t.Errorf("%v: Get %v, Create %v; want %v", tc.err, gerr, cerr, tc.want)
+		cerr, uerr := c.Create(t.Context(), &Record{}), c.Update(t.Context(), r)
+		if !errors.Is(gerr, tc.want) || !errors.Is(cerr, tc.want) || !errors.Is(uerr, tc.want) {
+			t.Errorf("%v: Get %v, Create %v, Update %v; want %v", tc.err, gerr, cerr, uerr, tc.want)
+		}
+		if _, err := c.List(t.Context()); !errors.Is(err, tc.err) {
+			t.Errorf("List: %v, want %v", err, tc.err)
 		}
 	}
 }
 
 func TestKubeClientSystemUUID(t *testing.T) {
 	n := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "w1"}, Status: corev1.NodeStatus{NodeInfo: corev1.NodeSystemInfo{SystemUUID: uuidA}}}
-	got, err := NewClient(fake.NewClientset(n), nil, nil).SystemUUID(t.Context(), "w1")
+	c := NewClient(fake.NewClientset(n), nil, nil)
+	got, err := c.SystemUUID(t.Context(), "w1")
 	if err != nil || got != uuidA {
 		t.Errorf("SystemUUID = %q, %v; want %s", got, err, uuidA)
+	}
+	if got, err := c.SystemUUID(t.Context(), "w2"); !apierrors.IsNotFound(err) {
+		t.Errorf("SystemUUID of no Node = %q, %v; want NotFound", got, err)
 	}
 }
 
@@ -196,6 +209,10 @@ func TestKubeClientReports(t *testing.T) {
 	want = "involvedObject.kind=Node,reason=ReenrollNeeded,source=dra-voip-node"
 	if a, ok := kc.Actions()[1].(k8stesting.ListAction); !ok || a.GetListRestrictions().Fields.String() != want {
 		t.Errorf("request %+v, want a list with fields %s", kc.Actions()[1], want)
+	}
+	kc.PrependReactor("list", "events", func(k8stesting.Action) (bool, runtime.Object, error) { return true, nil, errDown })
+	if got, err := NewClient(kc, nil, nil).Reports(t.Context(), "w1", endpoint.ReenrollReason); !errors.Is(err, errDown) {
+		t.Errorf("Reports = %q, %v; want %v", got, err, errDown)
 	}
 }
 
