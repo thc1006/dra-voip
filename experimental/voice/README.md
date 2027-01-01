@@ -24,6 +24,18 @@ proxy, the caller and the relay itself. It expects no RTP from the shadow call,
 and 30 packets and a clean hang-up from the live one. It prints one JSON object
 per call. CI does not run it, nor its test, `experimental/voice/test_demo.py`.
 
+### Check which turn the receiver gets
+
+```sh
+python3 -B experimental/voice/check_turns.py --bin "$B" --out turns
+```
+
+In the first call the caller speaks after the whole reply, and later sends the
+same packets again. The receiver has to get 30 packets of each turn and nothing
+for the repeated ones, and `voice-receiver` grades the recording. In the second
+call the gateway is killed in its reply. Started again with the same `-answered`
+directory, it has to refuse the INVITE and send no audio.
+
 ## Call it through the lab proxy
 
 This call has not been tried in the lab yet. Use private IPv4 addresses without
