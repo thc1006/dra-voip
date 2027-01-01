@@ -1,0 +1,308 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package gateway
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/thc1006/dra-voip/experimental/voice"
+	"github.com/thc1006/dra-voip/experimental/voice/wire"
+	"github.com/thc1006/dra-voip/test/media/inject"
+	"github.com/thc1006/dra-voip/test/media/sipua"
+)
+
+const limit = 20 * time.Second // of any wait for what must come
+
+func socket(t *testing.T) *net.UDPConn {
+	t.Helper()
+	c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	return c
+}
+
+// lab is the proxy and the relay around an Endpoint that serves.
+type lab struct {
+	t            *testing.T
+	e            *Endpoint
+	proxy, relay *net.UDPConn
+	events       chan voice.Event
+	done         chan error
+}
+
+func start(t *testing.T, e *Endpoint) *lab {
+	l := &lab{t: t, e: e, proxy: socket(t), relay: socket(t), events: make(chan voice.Event, 1024), done: make(chan error, 1)}
+	e.SIP, e.Media = socket(t), socket(t)
+	e.Proxy, e.Relay, e.Extension = port(l.proxy), port(l.relay).Addr(), "9910"
+	e.Low, e.High = port(l.relay).Port(), port(l.relay).Port()
+	e.Session.Tenant = "lab"
+	e.Session.Record = func(v voice.Event) error { l.events <- v; return nil }
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+	go func() { l.done <- e.Serve(ctx) }()
+	return l
+}
+
+func (l *lab) send(from, to *net.UDPConn, b []byte) {
+	l.t.Helper()
+	if err := sendUDP(from, b, port(to)); err != nil {
+		l.t.Fatal(err)
+	}
+}
+
+func (l *lab) receive(c *net.UDPConn) []byte {
+	l.t.Helper()
+	if err := c.SetReadDeadline(time.Now().Add(limit)); err != nil {
+		l.t.Fatal(err)
+	}
+	b := make([]byte, maxDatagram)
+	n, err := c.Read(b)
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	return b[:n]
+}
+
+// silent fails if the relay gets a packet within three packet times.
+func (l *lab) silent() {
+	l.t.Helper()
+	if err := l.relay.SetReadDeadline(time.Now().Add(3 * inject.PTime)); err != nil {
+		l.t.Fatal(err)
+	}
+	if n, err := l.relay.Read(make([]byte, maxDatagram)); !errors.Is(err, os.ErrDeadlineExceeded) {
+		l.t.Fatalf("the relay got %d bytes, %v, want nothing", n, err)
+	}
+}
+
+// event waits for an event of the kind in the turn.
+func (l *lab) event(kind string, turn uint64) {
+	l.t.Helper()
+	timeout := time.After(limit)
+	for {
+		select {
+		case v := <-l.events:
+			if v.Kind == kind && v.Action.Turn == turn {
+				return
+			}
+		case err := <-l.done:
+			l.t.Fatalf("Serve() = %v before event %s of turn %d", err, kind, turn)
+		case <-timeout:
+			l.t.Fatalf("no event %s of turn %d", kind, turn)
+		}
+	}
+}
+
+func (l *lab) invite() []byte {
+	sdp := strings.Replace(sipua.SDP("127.0.0.1"), "audio 4000 ", fmt.Sprintf("audio %d ", port(l.relay).Port()), 1)
+	return message("INVITE", callee, sdp, 1)
+}
+
+// answer sends the INVITE and returns the To header of the 200 OK.
+func (l *lab) answer() string {
+	l.t.Helper()
+	l.send(l.proxy, l.e.SIP, l.invite())
+	m, err := sipua.Parse(l.receive(l.proxy))
+	if err != nil || m.Start != "SIP/2.0 200 OK" || tag(m.Get("to")) == "" ||
+		!strings.Contains(m.Body, fmt.Sprintf("m=audio %d ", port(l.e.Media).Port())) {
+		l.t.Fatalf("answer %+v, %v, want a 200 OK with a tag and the media port", m, err)
+	}
+	return m.Get("to")
+}
+
+func (l *lab) ack(to string) { l.t.Helper(); l.send(l.proxy, l.e.SIP, message("ACK", to, "", 1)) }
+
+func (l *lab) bye(to string) {
+	l.t.Helper()
+	l.send(l.proxy, l.e.SIP, message("BYE", to, "", 2))
+	if b := l.receive(l.proxy); !bytes.HasPrefix(b, []byte("SIP/2.0 200 OK")) || !bytes.Contains(b, []byte("CSeq: 2 BYE")) {
+		l.t.Fatalf("answer to BYE %q", b)
+	}
+}
+
+func (l *lab) served() {
+	l.t.Helper()
+	select {
+	case err := <-l.done:
+		if err != nil {
+			l.t.Errorf("Serve() = %v", err)
+		}
+	case <-time.After(limit):
+		l.t.Error("Serve did not return after BYE")
+	}
+}
+
+// reply receives the frames as one RTP stream from its marker on.
+func (l *lab) reply(frames [][]byte) {
+	l.t.Helper()
+	first := l.receive(l.relay)
+	if len(first) < 12 {
+		l.t.Fatalf("first packet %x", first)
+	}
+	seq, ts, ssrc := binary.BigEndian.Uint16(first[2:]), binary.BigEndian.Uint32(first[4:]), binary.BigEndian.Uint32(first[8:])
+	for i, f := range frames {
+		got := first
+		if i > 0 {
+			got = l.receive(l.relay)
+		}
+		if want := inject.Packet(i == 0, seq+uint16(i), ts+uint32(i*inject.Samples), ssrc, f); !bytes.Equal(got, want) {
+			l.t.Fatalf("packet %d is %x, want %x", i, got, want)
+		}
+	}
+}
+
+// stalled gives no answer before its ctx ends, and then tells ended and
+// waits for release.
+type stalled struct {
+	voice.Trusted
+	ended, release chan struct{}
+}
+
+func (w stalled) Ask(ctx context.Context, _ voice.Assignment, _ wire.Turn) (string, error) {
+	<-ctx.Done()
+	close(w.ended)
+	<-w.release
+	return voice.Phrase, nil
+}
+
+func newStalled() stalled {
+	return stalled{ended: make(chan struct{}), release: make(chan struct{})}
+}
+
+func TestReply(t *testing.T) {
+	l := start(t, &Endpoint{Worker: voice.Trusted{}, Budget: limit, Audio: inject.PCMU(660, 8000, 5), Session: voice.Config{Live: true}})
+	to := l.answer()
+	l.ack(to)
+	l.ack(to)
+	l.reply(l.e.Audio)
+	l.silent()
+	l.bye(to)
+	l.served()
+}
+
+func TestShadow(t *testing.T) {
+	l := start(t, &Endpoint{Worker: voice.Trusted{}, Budget: limit, Audio: inject.PCMU(660, 8000, 5)})
+	to := l.answer()
+	l.ack(to)
+	l.event("shadow-start", 1)
+	l.silent()
+	l.bye(to)
+	l.served()
+}
+
+func TestFallback(t *testing.T) {
+	w := newStalled()
+	close(w.release)
+	l := start(t, &Endpoint{Worker: w, Budget: time.Millisecond, Audio: inject.PCMU(660, 8000, 5), Session: voice.Config{Live: true}})
+	to := l.answer()
+	l.ack(to)
+	l.reply(inject.PCMU(440, 8000, 12))
+	l.silent()
+	l.bye(to)
+	l.served()
+}
+
+// TestOtherMessages sends what is not for the call before its ACK.
+func TestOtherMessages(t *testing.T) {
+	l := start(t, &Endpoint{Worker: voice.Trusted{}, Budget: limit, Audio: inject.PCMU(660, 8000, 5), Session: voice.Config{Live: true}})
+	l.send(l.relay, l.e.SIP, l.invite()) // not the proxy
+	l.send(l.proxy, l.e.SIP, []byte("x"))
+	l.send(l.proxy, l.e.SIP, make([]byte, maxDatagram+1))
+	l.send(l.relay, l.e.Media, []byte("x"))
+	to := l.answer()
+	l.send(l.proxy, l.e.SIP, l.invite())
+	if again := l.receive(l.proxy); !bytes.Contains(again, []byte(to)) {
+		t.Errorf("answer to a second INVITE %q, want the first answer", again)
+	}
+	other := bytes.Replace(l.invite(), []byte("case1"), []byte("case2"), 1)
+	l.send(l.proxy, l.e.SIP, other)
+	l.ack(callee + ";tag=other")
+	l.send(l.proxy, l.e.SIP, message("ACK", to, "", 7))
+	l.send(l.relay, l.e.SIP, message("ACK", to, "", 1))
+	l.send(l.proxy, l.e.SIP, message("BYE", to+"x", "", 2))
+	l.send(l.proxy, l.e.SIP, message("BYE", to, "", 1))
+	l.silent()
+	l.ack(to)
+	l.reply(l.e.Audio)
+	l.bye(to)
+	l.served()
+}
+
+// TestHangupWaitsForWorker has BYE come while the worker thinks: Serve ends
+// the worker call, and returns only after it.
+func TestHangupWaitsForWorker(t *testing.T) {
+	w := newStalled()
+	l := start(t, &Endpoint{Worker: w, Budget: limit, Audio: inject.PCMU(660, 8000, 5), Session: voice.Config{Live: true}})
+	to := l.answer()
+	l.ack(to)
+	l.event("assigned", 1)
+	l.bye(to)
+	<-w.ended
+	select {
+	case err := <-l.done:
+		t.Errorf("Serve() = %v while a worker call runs", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(w.release)
+	l.served()
+	l.silent()
+}
+
+func TestRepeatAnswer(t *testing.T) {
+	c := newCall(&Endpoint{SIP: socket(t), Media: socket(t), Proxy: port(socket(t))})
+	now := time.Now()
+	c.answer, c.answered, c.wait = []byte("200"), now, 500*time.Millisecond
+	c.resend = now.Add(c.wait)
+	var sent []time.Duration
+	for at := time.Duration(0); ; at += 100 * time.Millisecond {
+		before := c.resend
+		if err := c.repeatAnswer(now.Add(at)); err != nil {
+			if at != 32*time.Second {
+				t.Errorf("gave up after %s, want 32s", at)
+			}
+			break
+		}
+		if c.resend != before {
+			sent = append(sent, at)
+		}
+	}
+	// 0.5, 1.5, 3.5, 7.5 s and then every 4 s
+	if len(sent) != 10 || sent[0] != 500*time.Millisecond || sent[3] != 7500*time.Millisecond || sent[9]-sent[8] != 4*time.Second {
+		t.Errorf("200 OK repeated after %v", sent)
+	}
+}
+
+func TestSendUDPFails(t *testing.T) {
+	c := socket(t)
+	to := port(c)
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := sendUDP(c, []byte{1}, to); err == nil {
+		t.Error("sendUDP on a closed socket = nil")
+	}
+}
