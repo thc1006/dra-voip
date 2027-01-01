@@ -454,18 +454,16 @@ func (n *Node) heldFiles(ctx context.Context, uid, block string) (state.GrantFil
 }
 
 // settle finishes a claim's open grant intent: one whose CAS took effect
-// gets its files and commits, and one whose CAS never went out is
-// abandoned. It reports whether the grant committed.
+// gets its files and commits once resume passes it, and one whose CAS never
+// went out is abandoned. It reports whether the grant committed.
 func (n *Node) settle(ctx context.Context, in reconcile.Intent) (bool, error) {
-	var err error
-	switch in.State {
-	case reconcile.Written:
+	if in.State == reconcile.Written {
 		// The Prepare that wrote it ended before its CAS.
 		return false, n.Ledger.update(ctx, func(tx *ledgerTx) error { return tx.Abandon(in.TxnID) })
-	case reconcile.Sent:
-		if in, err = n.Reconcile.RetryCAS(ctx, in.TxnID); err != nil {
-			return false, err
-		}
+	}
+	in, err := n.resume(ctx, in)
+	if err != nil {
+		return false, err
 	}
 	return n.fillGrant(ctx, in)
 }
