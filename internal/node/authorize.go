@@ -540,9 +540,9 @@ func (n *Node) authorize(ctx context.Context, uid string, c authority.Caller, v 
 
 // settleStart settles in, the AuthorizeStart of an earlier request whose
 // CAS answer was lost. For its own caller, the live process asking, it is
-// sent again if still unknown and committed (row 5). Any other caller
-// waits while that caller runs, and asks again once its start is
-// abandoned, without its CAS sent again.
+// resumed and committed (row 5). Any other caller waits while that caller
+// runs, and asks again once its start is abandoned, without its CAS sent
+// again.
 func (n *Node) settleStart(ctx context.Context, in reconcile.Intent, id proc.Identity) authority.Reply {
 	b := in.Body
 	if b.CallerPID != uint32(id.PID) || b.CallerStart != id.StartTicks || b.CallerBootID != id.BootID {
@@ -555,11 +555,16 @@ func (n *Node) settleStart(ctx context.Context, in reconcile.Intent, id proc.Ide
 		}
 		return authority.Reply{Result: authority.Unavailable, Detail: "another caller's start of this claim is not settled"}
 	}
-	var err error
-	if in.State == reconcile.Sent {
-		if in, err = n.Reconcile.RetryCAS(ctx, in.TxnID); err != nil {
-			return authority.Reply{Result: authority.Unavailable, Detail: err.Error()}
-		}
+	in, err := n.resume(ctx, in)
+	if err != nil {
+		return authority.Reply{Result: authority.Unavailable, Detail: err.Error()}
+	}
+	// Rows that isolate come before the commit, as in a round.
+	switch isolated, err := n.isolateStale(ctx); {
+	case err != nil:
+		return authority.Reply{Result: authority.Unavailable, Detail: err.Error()}
+	case isolated:
+		return authority.Reply{Result: authority.NotPrepared, Detail: "block " + b.Block + " is Quarantined"}
 	}
 	err = n.commitAuthorize(context.WithoutCancel(ctx), in)
 	var r refusal
