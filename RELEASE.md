@@ -29,12 +29,23 @@ at X.Y.Z. Its draft is never published.
    the open core cases in the job summary. The check reads only the table of the tagged
    commit, so it does not notice a PASS that was reached on an older commit.
 
+   An image has two attestations. The first command checks its provenance, the second its
+   SBOM:
+
+   ```
+   gh attestation verify oci://ghcr.io/thc1006/dra-voip/voip-relay:vX.Y.Z --repo thc1006/dra-voip
+   gh attestation verify oci://ghcr.io/thc1006/dra-voip/voip-relay:vX.Y.Z --repo thc1006/dra-voip \
+     --predicate-type https://spdx.dev/Document/v2.3
+   ```
+
+   While the packages are private (step 6), both need `docker login ghcr.io` first.
+
 4. Read `image-vulnerabilities.json` in the draft and bring the section on the images in
    `docs/known-issues.md` up to date: which images have findings, and whether any has a
    fixed version.
 
 5. When the release workflow has passed, push the tag chart/X.Y.Z on a commit whose chart
-   has version X.Y.Z. The chart workflow checks the attestations of the release's images,
+   has version X.Y.Z. The chart workflow checks the provenance of the release's images,
    sets them in the chart, pushes it to oci://ghcr.io/thc1006/dra-voip/charts and adds it
    to the draft.
 

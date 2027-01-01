@@ -2535,7 +2535,7 @@ func TestReleaseSBOMs(t *testing.T) {
 }
 
 // The release builds, pushes and attests every Go image, an images/NAME
-// whose binary is cmd/NAME, and ships its binary.
+// whose binary is cmd/NAME, with its SBOM, and ships its binary.
 func TestReleaseGoImages(t *testing.T) {
 	j := load(t, "release.yml").Jobs["release"]
 	b, err := os.ReadFile("../../hack/release/push-images.sh")
@@ -2564,15 +2564,34 @@ func TestReleaseGoImages(t *testing.T) {
 		t.Fatal(`ci.yml: the images job's scan step has no "NAME | ...) scan+=" case`)
 	}
 	ciScanned := strings.Fields(strings.ReplaceAll(ci[1], "|", " "))
-	var attested []string
-	scan, push := -1, -1
+	described := regexp.MustCompile(`^env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL hack/scan-images\.sh --sbom "\$OUT" (.*)$`).FindStringSubmatch(step(t, j, "Write the SBOMs of the images"))
+	if described == nil {
+		t.Fatal("release.yml: the SBOM step does not run hack/scan-images.sh --sbom \"$OUT\" without the ID token")
+	}
+	var attested, sbomAttested []string
+	scan, sbom, push := -1, -1, -1
 	for i, s := range j.Steps {
 		if n, ok := s.With["subject-name"].(string); ok {
-			attested = append(attested, path.Base(n))
+			name := path.Base(n)
+			if d, want := s.With["subject-digest"], "${{ steps.push.outputs."+name+" }}"; d != want {
+				t.Errorf("release.yml, step %q: digest %v, want %s", s.Name, d, want)
+			}
+			if s.With["push-to-registry"] != true {
+				t.Errorf("release.yml, step %q: push-to-registry %v, want true", s.Name, s.With["push-to-registry"])
+			}
+			if p, ok := s.With["sbom-path"]; !ok {
+				attested = append(attested, name)
+			} else if want := "${{ env.OUT }}/" + name + ".image.spdx.json"; p != want {
+				t.Errorf("release.yml, step %q: SBOM %v, want %s", s.Name, p, want)
+			} else {
+				sbomAttested = append(sbomAttested, name)
+			}
 		}
 		switch s.Name {
 		case "Scan the images":
 			scan = i
+		case "Write the SBOMs of the images":
+			sbom = i
 		case "Push the images":
 			push = i
 		}
@@ -2580,13 +2599,18 @@ func TestReleaseGoImages(t *testing.T) {
 	if scan > push {
 		t.Errorf("release.yml: the scan step is step %d, after the push at step %d", scan, push)
 	}
+	if sbom > push {
+		t.Errorf("release.yml: the SBOM step is step %d, after the push at step %d", sbom, push)
+	}
 	lists := map[string][]string{
-		"release.yml binaries":  strings.Fields(loop[1]),
-		"release.yml images":    strings.Fields(built),
-		"release.yml attested":  attested,
-		"release.yml scanned":   strings.Fields(scanned[1]),
-		"ci.yml scanned":        ciScanned,
-		"push-images.sh pushes": strings.Fields(string(m[1])),
+		"release.yml binaries":       strings.Fields(loop[1]),
+		"release.yml images":         strings.Fields(built),
+		"release.yml attested":       attested,
+		"release.yml SBOMs":          strings.Fields(described[1]),
+		"release.yml SBOMs attested": sbomAttested,
+		"release.yml scanned":        strings.Fields(scanned[1]),
+		"ci.yml scanned":             ciScanned,
+		"push-images.sh pushes":      strings.Fields(string(m[1])),
 	}
 	dirs, err := os.ReadDir("../../images")
 	if err != nil {
