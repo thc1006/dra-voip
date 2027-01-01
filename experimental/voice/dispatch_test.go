@@ -198,20 +198,24 @@ func TestDeadlineInPoll(t *testing.T) {
 	}
 }
 
-// TestSendExpired has the send of the worker's reply fail with the error that
-// a late grant gives.
+// TestSendExpired has the send of a reply fail with the error that a late
+// grant gives.
 func TestSendExpired(t *testing.T) {
-	s := open(t, Config{Live: true})
-	a, err := s.Begin(t.Context(), worker{owner: one}, time.Minute)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sent := 0
-	for done := false; !done; runtime.Gosched() {
-		done, err = a.Poll(s, func(bool) error { sent++; return errExpired })
-	}
-	if sent != 1 || !errors.Is(err, errExpired) || errors.Is(err, errConsumed) {
-		t.Errorf("%d sends and %v, want one and %v alone", sent, err, errExpired)
+	for name, w := range map[string]worker{"worker": {owner: one}, "fallback": {}} {
+		t.Run(name, func(t *testing.T) {
+			s := open(t, Config{Live: true})
+			a, err := s.Begin(t.Context(), w, time.Minute)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sent := 0
+			for done := false; !done; runtime.Gosched() {
+				done, err = a.Poll(s, func(bool) error { sent++; return errExpired })
+			}
+			if sent != 1 || !errors.Is(err, errExpired) || errors.Is(err, errConsumed) {
+				t.Errorf("%d sends and %v, want one and %v alone", sent, err, errExpired)
+			}
+		})
 	}
 }
 
@@ -250,4 +254,21 @@ func TestEndBeforeReply(t *testing.T) {
 			t.Errorf("reply of the %q, %v, want none and %v", got, err, context.DeadlineExceeded)
 		}
 	})
+}
+
+// TestNoReplyAfterGrace has the endpoint poll too late for the fallback too.
+func TestNoReplyAfterGrace(t *testing.T) {
+	now := time.Now()
+	s := open(t, Config{Live: true, Grace: 1, Now: func() time.Time { return now }})
+	a, err := s.Begin(t.Context(), worker{}, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Minute + 1)
+	if got, err := poll(t, s, a); got != "" || err != nil {
+		t.Errorf("reply of the %q, %v, want none", got, err)
+	}
+	if err := s.Interrupt(); err != nil {
+		t.Errorf("the call ended: %v", err)
+	}
 }

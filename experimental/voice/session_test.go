@@ -151,6 +151,39 @@ func TestDeadlinePassesInLog(t *testing.T) {
 	out.want(t, 0)
 }
 
+func TestGrace(t *testing.T) {
+	if _, err := Open(Config{Tenant: "t", Grace: -1}); err == nil {
+		t.Error("Open took a negative grace")
+	}
+	for _, tc := range []struct {
+		name              string
+		grace, late, slow time.Duration // slow is the log of the intent
+		err               error
+		sent              int32
+	}{
+		{"at the deadline", 10, 0, 0, nil, 1},
+		{"just in time", 10, 9, 0, nil, 1},
+		{"too late", 10, 10, 0, errExpired, 0},
+		{"too late after the log", 10, 0, 10, errExpired, 0},
+		{"no limit", 0, time.Hour, 0, nil, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Unix(1, 0)
+			s := open(t, Config{Live: true, Grace: tc.grace, Now: func() time.Time { return now }, Record: func(e Event) error {
+				if e.Kind == "intent-fallback" {
+					now = now.Add(tc.slow)
+				}
+				return nil
+			}})
+			g := issue(t, s, one)
+			now = g.end.Add(tc.late)
+			var out counter
+			wantErr(t, "Fallback", s.Fallback(g, out.send), tc.err)
+			out.want(t, tc.sent)
+		})
+	}
+}
+
 func TestShadow(t *testing.T) {
 	var last string
 	s := open(t, Config{Record: func(e Event) error { last = e.Kind; return nil }})

@@ -178,7 +178,12 @@ func (a *Attempt) fallback(s *Session, reason string, send func(bool) error) err
 	if err := s.reason(a.g, reason); err != nil {
 		return err
 	}
-	return s.Fallback(a.g, func() error { return send(true) })
+	sent := false
+	err := s.Fallback(a.g, func() error { sent = true; return send(true) })
+	if !sent && errors.Is(err, errExpired) {
+		return nil // past the grace too, so the turn has no reply
+	}
+	return err
 }
 
 // reason logs why g ends in the fallback.
