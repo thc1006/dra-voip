@@ -108,6 +108,9 @@ func (f *fakeClient) List(context.Context) ([]*Record, error) {
 }
 
 func (f *fakeClient) Create(_ context.Context, r *Record) error {
+	if err := f.fails("Create"); err != nil {
+		return err
+	}
 	f.creates++
 	if f.meddle != nil {
 		f.meddle(f)
@@ -142,6 +145,9 @@ func (f *fakeClient) Update(_ context.Context, r *Record) error {
 }
 
 func (f *fakeClient) Claims(_ context.Context, node string, blocks []string) ([]string, []string, error) {
+	if err := f.fails("Claims"); err != nil {
+		return nil, nil, err
+	}
 	f.claimsOf = append(f.claimsOf, node+" "+strings.Join(blocks, ","))
 	return f.uids, f.pods, nil
 }
@@ -151,6 +157,9 @@ func (f *fakeClient) Relays(context.Context) ([]v1alpha1.RelayEpoch, error) {
 }
 
 func (f *fakeClient) SystemUUID(_ context.Context, node string) (string, error) {
+	if err := f.fails("SystemUUID"); err != nil {
+		return "", err
+	}
 	return f.system[node], nil
 }
 
@@ -547,6 +556,44 @@ func TestReenrollRefusesFreshEnroll(t *testing.T) {
 	c.put(&Record{Name: eo, Owners: []Owner{{MachineUUID: uuidA, NodeName: "w1", Incarnation: 1, Reason: "enroll"}}})
 	if _, err := Reenroll(t.Context(), c, reported(uuidA, "w1", 1)); err == nil || c.updates != 0 || len(c.records[eo].Owners) != 1 {
 		t.Errorf("err %v, %d updates, owners %+v", err, c.updates, c.records[eo].Owners)
+	}
+}
+
+// enroll, reenroll and transfer return the error of a failed check or
+// write, and write no owner.
+func TestOwnerCallFails(t *testing.T) {
+	o := ReenrollOptions{Realm: "lab", LocalIP: "10.77.0.11", Node: "worker-b", MachineUUID: uuidB, Incarnation: 2}
+	first := EnrollOptions(o)
+	first.Incarnation = 0
+	enroll := func(o EnrollOptions) func(*fakeClient) error {
+		return func(f *fakeClient) error {
+			delete(f.records, recA)
+			return Enroll(t.Context(), f, o)
+		}
+	}
+	for name, tc := range map[string]struct {
+		run     func(*fakeClient) error
+		methods []string
+	}{
+		"enroll":                     {enroll(first), []string{"SystemUUID", "List", "Reports", "Create"}},
+		"enroll with an incarnation": {enroll(EnrollOptions(o)), []string{"Reports"}},
+		"reenroll": {func(f *fakeClient) error {
+			_, err := Reenroll(t.Context(), f, o)
+			return err
+		}, []string{"SystemUUID", "List", "Get", "Reports", "Update"}},
+		"transfer": {func(f *fakeClient) error {
+			_, err := Transfer(t.Context(), f, toB(fencing))
+			return err
+		}, []string{"SystemUUID", "List", "Get", "Claims", "Update"}},
+	} {
+		for _, m := range tc.methods {
+			f := transferCluster(t)
+			f.report(o)
+			f.down, f.downAt = m, 1
+			if err := tc.run(f); !errors.Is(err, errDown) || f.creates+f.updates != 0 {
+				t.Errorf("%s, %s fails: %v after %d writes; want %v and none", name, m, err, f.creates+f.updates, errDown)
+			}
+		}
 	}
 }
 
