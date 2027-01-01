@@ -136,12 +136,29 @@ func (l *lab) answer() string {
 
 func (l *lab) ack(to string) { l.t.Helper(); l.send(l.proxy, l.e.SIP, message("ACK", to, "", 1)) }
 
+// responds sends the request b from the proxy and returns its response, which
+// has to have the status. The endpoint may repeat the answer to the INVITE
+// before it.
+func (l *lab) responds(b []byte, status string) []byte {
+	l.t.Helper()
+	req, err := sipua.Parse(b)
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	l.send(l.proxy, l.e.SIP, b)
+	got := l.receive(l.proxy)
+	for !bytes.Contains(got, []byte("\r\nCSeq: "+req.Get("cseq")+"\r\n")) {
+		got = l.receive(l.proxy)
+	}
+	if !bytes.HasPrefix(got, []byte("SIP/2.0 "+status)) {
+		l.t.Fatalf("response to %q is %q, want %s", b, got, status)
+	}
+	return got
+}
+
 func (l *lab) bye(to string) {
 	l.t.Helper()
-	l.send(l.proxy, l.e.SIP, message("BYE", to, "", 2))
-	if b := l.receive(l.proxy); !bytes.HasPrefix(b, []byte("SIP/2.0 200 OK")) || !bytes.Contains(b, []byte("CSeq: 2 BYE")) {
-		l.t.Fatalf("answer to BYE %q", b)
-	}
+	l.responds(message("BYE", to, "", 2), "200 OK")
 }
 
 func (l *lab) served() {
@@ -270,6 +287,57 @@ func TestHangupWaitsForWorker(t *testing.T) {
 	close(w.release)
 	l.served()
 	l.silent()
+}
+
+func TestCancel(t *testing.T) {
+	l := start(t, &Endpoint{Worker: voice.Trusted{}, Budget: limit, Ring: limit, Answered: t.TempDir(), Session: voice.Config{Live: true}})
+	cancel := message("CANCEL", callee, "", 1)
+	l.responds(cancel, "481")
+	// The INVITE also has the caller's Via, the CANCEL only the proxy's.
+	invite := bytes.Replace(l.invite(), []byte("From:"), []byte("Via: SIP/2.0/UDP 192.0.2.1;branch=z9hG4bKcaller\r\nFrom:"), 1)
+	ringing := l.responds(invite, "180")
+	if again := l.responds(invite, "180"); !bytes.Equal(again, ringing) {
+		t.Errorf("a second INVITE gets %q, want %q", again, ringing)
+	}
+	m, err := sipua.Parse(ringing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.ack(m.Get("to"))
+	l.send(l.proxy, l.e.SIP, message("BYE", m.Get("to"), "", 2))
+	l.responds(message("CANCEL", callee, "", 2), "481")
+	l.responds(bytes.Replace(cancel, []byte("case1"), []byte("case2"), 1), "481")
+	l.responds(bytes.Replace(cancel, []byte("bKlab"), []byte("bKother"), 1), "481")
+
+	l.responds(cancel, "200")
+	terminated := l.receive(l.proxy)
+	if want := "SIP/2.0 487 Request Terminated\r\n"; !bytes.HasPrefix(terminated, []byte(want)) || !bytes.Contains(terminated, []byte("CSeq: 1 INVITE")) {
+		t.Fatalf("after the CANCEL %q, want %q to the INVITE", terminated, want)
+	}
+	if again := l.receive(l.proxy); !bytes.Equal(again, terminated) {
+		t.Errorf("without an ACK the endpoint sent %q, want the 487 again", again)
+	}
+	l.ack(m.Get("to"))
+	l.served()
+	l.silent()
+	if calls, err := os.ReadDir(l.e.Answered); len(calls) != 0 || err != nil {
+		t.Errorf("a canceled call counts as answered: %v, %v", calls, err)
+	}
+}
+
+func TestLateCancel(t *testing.T) {
+	l := start(t, &Endpoint{Worker: voice.Trusted{}, Budget: limit, Ring: inject.PTime, Audio: inject.PCMU(660, 8000, 5), Session: voice.Config{Live: true}})
+	begin := time.Now()
+	l.responds(l.invite(), "180")
+	m, err := sipua.Parse(l.receive(l.proxy))
+	if err != nil || m.Start != "SIP/2.0 200 OK" || time.Since(begin) < l.e.Ring {
+		t.Fatalf("%+v, %v %s after the INVITE, want the 200 OK after %s", m, err, time.Since(begin), l.e.Ring)
+	}
+	l.responds(message("CANCEL", callee, "", 1), "200")
+	l.ack(m.Get("to"))
+	l.reply(l.e.Audio)
+	l.bye(m.Get("to"))
+	l.served()
 }
 
 func TestInterrupt(t *testing.T) {

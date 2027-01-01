@@ -126,6 +126,7 @@ func run() error {
 	flag.StringVar(&c.Runtime, "runtime", "", "its runtime: gvisor or microvm")
 	flag.StringVar(&e.Extension, "extension", "9910", "number to answer")
 	flag.DurationVar(&e.Budget, "budget", 500*time.Millisecond, "time for the worker's reply, before the fallback tone")
+	flag.DurationVar(&e.Ring, "ring", 0, "how long to ring before the answer")
 	flag.StringVar(&e.Answered, "answered", "", "existing directory that keeps the calls answered, to refuse them after a restart")
 	flag.BoolVar(&e.Session.Live, "live", false, "send the audio")
 	flag.StringVar(&e.Session.Tenant, "tenant", "lab", "label for the event log")
@@ -138,6 +139,9 @@ func run() error {
 	}
 	if e.Budget <= 0 || e.Budget >= *limit {
 		return errors.New("need 0 < -budget < -limit")
+	}
+	if e.Ring < 0 || e.Ring >= *limit {
+		return errors.New("need 0 <= -ring < -limit")
 	}
 	if e.Extension == "" || strings.Trim(e.Extension, "0123456789") != "" {
 		return errors.New("-extension is not a number")
