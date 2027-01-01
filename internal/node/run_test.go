@@ -3042,6 +3042,27 @@ func publisher(t *testing.T, tn *testNode, plugin publish.Plugin) (*publication,
 		func(context.Context, types.UID) (publish.Plugin, error) { return plugin, nil })}, kube
 }
 
+// taintsPlugin is a Plugin that keeps the taint of each device as last
+// published, "" for none.
+type taintsPlugin map[string]string
+
+func (p taintsPlugin) PublishResources(_ context.Context, r resourceslice.DriverResources) error {
+	clear(p)
+	for _, pool := range r.Pools {
+		for _, s := range pool.Slices {
+			for _, d := range s.Devices {
+				p[d.Name] = ""
+				if len(d.Taints) > 0 {
+					p[d.Name] = d.Taints[0].Value
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func (p taintsPlugin) Stop() {}
+
 // A commit between the round's read of state.db and its publication to
 // the running plugin waits until the publication is handed over, so that
 // no publication after a Prepare's commit shows the block without a

@@ -95,6 +95,8 @@ type Node struct {
 	lostCommit string
 	// publishTainted publishes the blocks and waits for block's taint; Run sets it.
 	publishTainted func(ctx context.Context, block string) error
+	// publishTaints publishes the blocks' new taints only; Run sets it.
+	publishTaints func(ctx context.Context) error
 
 	mu      sync.Mutex
 	uids    map[string]*locks.Lock

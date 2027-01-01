@@ -260,6 +260,7 @@ func Run(ctx context.Context, n *Node, cfg Config) (err error) {
 			}
 		}
 		n.publishTainted = func(ctx context.Context, block string) error { return pb.prepared(ctx, n, block) }
+		n.publishTaints = func(ctx context.Context) error { return pb.taint(ctx, n) }
 	}
 	// Before state.db closes, no kubelet call or socket request is left
 	// to write to it.
@@ -735,6 +736,31 @@ func (pb *publication) prepared(ctx context.Context, n *Node, block string) erro
 		return fmt.Errorf("block %s is not published", block)
 	}
 	return pb.p.WaitTaint(ctx, block, state)
+}
+
+// taint publishes the last publication again, each block that is not
+// Available with the taint of its state. It takes no taint away: that
+// needs a check of the record first.
+func (pb *publication) taint(ctx context.Context, n *Node) error {
+	pb.mu.Lock()
+	defer pb.mu.Unlock()
+	if !pb.done {
+		return nil
+	}
+	return n.Ledger.update(ctx, func(tx *ledgerTx) error {
+		blocks, err := tx.tx.Blocks(n.Record)
+		if err != nil {
+			return err
+		}
+		entries := slices.Clone(pb.entries)
+		for i, e := range entries {
+			j := slices.IndexFunc(blocks, func(b state.NamedBlock) bool { return b.Name == e.Name })
+			if j >= 0 && blocks[j].State != "Available" {
+				entries[i].State = blocks[j].State
+			}
+		}
+		return pb.send(ctx, pb.uid, entries)
+	})
 }
 
 // onHost reports whether a was on the host at the last read, if any.
