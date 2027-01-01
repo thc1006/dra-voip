@@ -143,34 +143,32 @@ watch() {
   watcher=$!
 }
 
-# maintain follows "Maintenance of a node with relays" while a call goes
-# through the node's relay: ask_waiting asks for relay-w, which only this
-# node may run, call_end waits for the call, and maintenance, if the
-# driver has one, does what the node was drained for.
-maintain() {
-  local r
+# cordon_node, drain_relays, rest and uncordon_node are the steps 1, 2, 3
+# and 5 of "Maintenance of a node with relays" for words[node].
+cordon_node() {
   step "step 1, the cordon"
   mark cordon
   guide 'kubectl cordon <node>'
   expect 30 "unschedulable node" cordoned
-  watch pods -n voip-ns2
-  ask_waiting
-  expect 60 "relay-w that waits for the node" waits
+}
 
+drain_relays() {
   step "step 2, the drain of the relays"
   mark drain
   guide 'dra-voip-plan drain -node <node>'
   expect 400 "end of each relay on the node" all_in "$list_epochs" Ended Quarantined
-  call_end
+}
 
+# rest STATE... waits until the node has no relay Pod and its blocks are in
+# the STATEs.
+rest() {
   step "step 3, the blocks"
   expect 90 "node without a relay Pod" no_relays
-  expect 300 "node whose blocks are Cooling, Available or Retired" all_in "$list_blocks" Cooling Available Retired
+  expect 300 "node whose blocks are only $*" all_in "$list_blocks" "$@"
+}
 
-  step "step 4, the maintenance"
-  guide 'kubectl drain <node> --ignore-daemonsets'
-  if declare -F maintenance >/dev/null; then maintenance; fi
-
+uncordon_node() {
+  local r
   step "step 5, the uncordon"
   expect 120 "running dra-voip-node on the node" node_runs
   expect 180 "node whose blocks are Available" all_in "$list_blocks" Available
@@ -182,6 +180,24 @@ maintain() {
   done
   mark uncordon
   guide 'kubectl uncordon <node>'
+}
+
+# maintain follows "Maintenance of a node with relays" while a call goes
+# through the node's relay: ask_waiting asks for relay-w, which only this
+# node may run, call_end waits for the call, and maintenance, if the
+# driver has one, does what the node was drained for.
+maintain() {
+  cordon_node
+  watch pods -n voip-ns2
+  ask_waiting
+  expect 60 "relay-w that waits for the node" waits
+  drain_relays
+  call_end
+  rest Cooling Available Retired
+  step "step 4, the maintenance"
+  guide 'kubectl drain <node> --ignore-daemonsets'
+  if declare -F maintenance >/dev/null; then maintenance; fi
+  uncordon_node
 }
 
 # watched: the watch has seen relay-w get a node.
