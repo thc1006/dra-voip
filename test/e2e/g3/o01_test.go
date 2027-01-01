@@ -105,6 +105,7 @@ func TestO01(t *testing.T) {
 			map[string]runjson.JudgmentResult{"o01-precondition": "void", "o01-waited": "void", "o01-relays": "void"}},
 		{"relay-w placed early", map[string]string{"pods-watch.jsonl": podLine(200, "worker-a")}, map[string]runjson.JudgmentResult{"o01-waited": "fail"}},
 		{"relay-w placed early, the watch cut", map[string]string{"pods-watch.jsonl": podLine(200, "worker-a") + cut, "pods-whole": "-"}, map[string]runjson.JudgmentResult{"o01-waited": "fail"}},
+		{"another Pod placed early", map[string]string{"pods-watch.jsonl": podLine(130, "") + strings.Replace(podLine(200, "worker-a"), "relay-w", "relay-x", 1) + podLine(301, "worker-a")}, nil},
 		{"relay-w never placed", map[string]string{"pods-watch.jsonl": podLine(130, "")}, map[string]runjson.JudgmentResult{"o01-waited": "fail"}},
 		{"relay-w never placed, the watch ended early", map[string]string{"pods-watch.jsonl": podLine(130, ""), "pods-whole": "-"}, map[string]runjson.JudgmentResult{"o01-waited": "void"}},
 		{"no watch", map[string]string{"pods-watch.jsonl": "-"}, map[string]runjson.JudgmentResult{"o01-waited": "void"}},

@@ -41,22 +41,19 @@ type podEvent struct {
 // seconds is t as a time of the driver's host.
 func seconds(t float64) time.Time { return time.Unix(0, int64(t*1e9)).UTC() }
 
-// WaitedForUncordon judges o01-waited: the watch saw relay-w without a node
-// before the uncordon began, and with one only after it.
-func WaitedForUncordon(pods []podEvent, uncordon time.Time, whole bool, err error) g1.Observation {
+// WaitedForUncordon judges o01-waited: the watch saw pod, whose events are
+// pods, without a node before the uncordon began, and with one only after it.
+func WaitedForUncordon(pod string, pods []podEvent, uncordon time.Time, whole bool, err error) g1.Observation {
 	var fails, voids []string
 	waited, placed := false, false
 	for _, p := range pods {
-		if p.Event.Object.Name != "relay-w" {
-			continue
-		}
 		at := seconds(p.At)
 		if p.Event.Object.Spec.NodeName == "" {
 			waited = waited || at.Before(uncordon)
 			continue
 		}
 		if !placed && !uncordon.IsZero() && at.Before(uncordon) {
-			fails = append(fails, fmt.Sprintf("relay-w was placed at %s, before the uncordon at %s", at, uncordon))
+			fails = append(fails, fmt.Sprintf("%s was placed at %s, before the uncordon at %s", pod, at, uncordon))
 		}
 		placed = true
 	}
@@ -64,11 +61,11 @@ func WaitedForUncordon(pods []podEvent, uncordon time.Time, whole bool, err erro
 	case uncordon.IsZero():
 		voids = append(voids, "the run did not get to the uncordon")
 	case !whole:
-		voids = append(voids, "the watch of relay-w did not run throughout")
+		voids = append(voids, "the watch of "+pod+" did not run throughout")
 	case !waited:
-		voids = append(voids, "the watch did not see relay-w without a node before the uncordon")
+		voids = append(voids, "the watch did not see "+pod+" without a node before the uncordon")
 	case !placed && err == nil:
-		fails = append(fails, "relay-w got no node after the uncordon")
+		fails = append(fails, pod+" got no node after the uncordon")
 	}
 	if err != nil {
 		voids = append(voids, err.Error())
@@ -76,15 +73,15 @@ func WaitedForUncordon(pods []podEvent, uncordon time.Time, whole bool, err erro
 	return g1.NewObservation("o01-waited", fails, voids)
 }
 
-// NoQuarantine judges o01-blocks-kept: the maintenance of node left none of
-// its blocks quarantined.
-func NoQuarantine(node string, l v1alpha1.BlockQuarantineList, err error) g1.Observation {
+// NoQuarantine judges o01-blocks-kept: the maintenance left no block of
+// nodes quarantined.
+func NoQuarantine(l v1alpha1.BlockQuarantineList, err error, nodes ...string) g1.Observation {
 	if err != nil {
 		return g1.NewObservation("o01-blocks-kept", nil, []string{err.Error()})
 	}
 	var fails []string
 	for _, q := range l.Items {
-		if q.Spec.Node == node {
+		if slices.Contains(nodes, q.Spec.Node) {
 			fails = append(fails, fmt.Sprintf("block %s was quarantined: %s", q.Spec.Block, q.Spec.Reason))
 		}
 	}
@@ -143,17 +140,21 @@ func O01(dir string) ([]g1.Observation, error) {
 	if guideSteps[filepath.Base(dir)] == nil {
 		return nil, fmt.Errorf("O01 has no variant %q", filepath.Base(dir))
 	}
-	if filepath.Base(dir) == "retire" {
+	switch filepath.Base(dir) {
+	case "retire":
 		return o01Retire(dir), nil
+	case "kamailio":
+		return o01Kamailio(dir), nil
 	}
 	at, merr := marks(filepath.Join(dir, "marks.tsv"))
 	pods, perr := readRecords[podEvent](dir, "pods-watch.jsonl")
+	pods = slices.DeleteFunc(pods, func(p podEvent) bool { return p.Event.Object.Name != "relay-w" })
 	var quarantines v1alpha1.BlockQuarantineList
 	qerr := readList(filepath.Join(dir, "blockquarantines.json"), &quarantines)
 	kept, call := oracleCall(dir, "call", "o01-call-kept")
 	after, _ := oracleCall(dir, "call-after", "o01-call-after")
-	obs := []g1.Observation{guideWorks(dir), kept, WaitedForUncordon(pods, at["uncordon"], ran(dir, "pods"), perr),
-		NoQuarantine("worker-a", quarantines, qerr), after,
+	obs := []g1.Observation{guideWorks(dir), kept, WaitedForUncordon("relay-w", pods, at["uncordon"], ran(dir, "pods"), perr),
+		NoQuarantine(quarantines, qerr, "worker-a"), after,
 		throughRelays(dir, "worker-a", map[string]string{"call": "claim-1.json", "call-after": "claim-w.json"}, at["uncordon"])}
 	voids := duringCall(call, at, "cordon", "drain")
 	if merr != nil {

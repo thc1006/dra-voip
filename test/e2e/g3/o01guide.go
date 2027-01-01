@@ -58,11 +58,17 @@ const (
 	accessStep   = "kubectl get endpointownership <record> -o json |\n  nftrules -node <node> -access "
 )
 
+// relaySteps end the relays of a node and wait for its blocks.
+var relaySteps = drainSteps[:len(drainSteps)-1]
+
 // guideSteps has the steps that a run of each variant of O01 follows, in
 // the guide's order; the access rules come before the first relay.
 var guideSteps = map[string][]string{
 	"maintenance": slices.Concat([]string{accessStep}, drainSteps, uncordonSteps),
 	"reboot":      slices.Concat([]string{accessStep}, drainSteps, []string{countersStep, accessStep}, uncordonSteps),
+	"kamailio": slices.Concat([]string{accessStep, accessStep}, relaySteps, relaySteps,
+		[]string{"kubectl get controlterm kamailio-0 ", "kubectl delete pod ", "kubectl drain "}, uncordonSteps,
+		[]string{"kubectl get controlterm kamailio-0 ", "kubectl get controlterms ", "kubectl get relayepochs "}, uncordonSteps),
 	"retire": {
 		accessStep, "kubectl delete pod ", "dra-voip-plan retire ", "kubectl get endpointownership <record> -o json | jq ", "kubectl get resourceslices ",
 		"dra-voip-plan retire ", "ip -4 -o addr show\n", "dra-voip-plan plan ", "dra-voip-plan add-block ", countersStep, accessStep, "kubectl get resourceslices ",
