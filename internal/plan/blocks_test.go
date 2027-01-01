@@ -199,6 +199,11 @@ func TestAddBlockRefuses(t *testing.T) {
 			b := f.records[recB]
 			b.Owners[0].NodeName, b.Blocks = "worker-a", out.Records[1].Blocks[:1]
 		}, "bindTuple: relayBackend: " + labA1},
+		"another record's block does not parse": {func(out *Output, f *fakeClient) {
+			b := f.records[recB]
+			b.Blocks = out.Records[1].Blocks[:1]
+			b.Blocks[0].AdvertisedIP = "x"
+		}, recB + " block "},
 		"unplanned block": {func(_ *Output, f *fakeClient) {
 			f.records[recA].Blocks = []v1alpha1.BlockEntry{{Name: "ep-0"}}
 		}, "its 1 blocks are not the first of the 4"},
@@ -207,7 +212,7 @@ func TestAddBlockRefuses(t *testing.T) {
 	} {
 		out, f := labCluster(t)
 		tc.edit(out, f)
-		sets := &fakeSets{items: map[string]*v1alpha1.SetAuthority{}}
+		sets := &fakeSets{items: map[string]*v1alpha1.SetAuthority{}, read: ackOnRead()}
 		added, err := AddBlock(t.Context(), f, sets, nil, out, recA)
 		if err == nil || !strings.Contains(err.Error(), tc.want) || added != nil || f.updates != 0 || sets.creates != 0 {
 			t.Errorf("%s: added %d, %d updates, %d sets created, %v; want nothing written and an error with %q",
