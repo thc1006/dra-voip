@@ -700,11 +700,12 @@ func conflictAcrossRestart(t *testing.T, isolation bool) {
 }
 
 // A quarantine that was not stored is stored later, once, for its first
-// reason, whatever state without a relay the block is in. The block can
-// retire then.
+// reason, whatever state without a relay the block is in. The reason is no
+// longer kept or noted then, and the block can retire.
 func TestRetryQuarantines(t *testing.T) {
 	for _, st := range []string{"Available", "Prepared", "Cleaning", "Cooling"} {
 		tn := newTestNode(t)
+		tn.Ledger.Mirror = t.TempDir()
 		tn.setBlock(t, st, false)
 		tn.Ledger.frozen = time.Now().Add(time.Hour)
 		for _, reason := range []string{"ForeignSocket", "SharedClaim"} {
@@ -717,8 +718,8 @@ func TestRetryQuarantines(t *testing.T) {
 		}
 		tn.Ledger.frozen = time.Time{}
 		for range 2 {
-			if err := tn.RetryQuarantines(t.Context()); err != nil {
-				t.Errorf("%s: %v", st, err)
+			if err := tn.RetryQuarantines(t.Context()); err != nil || len(tn.unstored) != 0 || len(tn.noted(t)) != 0 {
+				t.Errorf("%s: %v, reasons kept %v, noted %v; want none", st, err, tn.unstored, tn.noted(t))
 			}
 		}
 		if got := tn.block(t).State; got != "Quarantined" || len(tn.bqs.objs) != 1 {
@@ -734,6 +735,41 @@ func TestRetryQuarantines(t *testing.T) {
 		}
 		if err := tn.RetryQuarantines(t.Context()); err != nil || tn.block(t).State != "Retired" {
 			t.Errorf("%s: retry once retired: %v, block %s; want Retired", st, err, tn.block(t).State)
+		}
+	}
+}
+
+// A reason still kept after a restart for a block that is Quarantined or
+// Retired already is forgotten, and a later transfer quarantines the block
+// for TransferInit only.
+func TestRetryQuarantinesStoredBefore(t *testing.T) {
+	for _, st := range []string{"Quarantined", "Retired"} {
+		tn := newServedNode(t)
+		tn.Ledger.Mirror = t.TempDir()
+		err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+			return tx.ChangeBlock(testRecord, testBlock, func(b *state.BlockRecord) error {
+				b.State = st
+				if st == "Retired" {
+					b.RetiredFrom = "Quarantined"
+				}
+				return nil
+			})
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		tn.keepUnstored(testBlock, "ForeignSocket")
+		if err := tn.RetryQuarantines(t.Context()); err != nil || len(tn.unstored) != 0 || len(tn.noted(t)) != 0 {
+			t.Errorf("%s: %v, reasons kept %v, noted %v; want none", st, err, tn.unstored, tn.noted(t))
+		}
+		tn.transferHere()
+		if err := tn.reconcileRound(t.Context()); err != nil || len(tn.bqs.objs) != 1 {
+			t.Errorf("%s: transfer: %v, %d BlockQuarantines, want 1", st, err, len(tn.bqs.objs))
+		}
+		for _, bq := range tn.bqs.objs {
+			if bq.Spec.Reason != "TransferInit" {
+				t.Errorf("%s: BlockQuarantine for %s, want TransferInit", st, bq.Spec.Reason)
+			}
 		}
 	}
 }

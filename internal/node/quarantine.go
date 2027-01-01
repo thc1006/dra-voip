@@ -127,6 +127,17 @@ func (n *Node) keepUnstored(block, reason string) {
 	n.noteUnstored()
 }
 
+// forgetUnstored forgets the reason kept for block, whose quarantine is
+// stored.
+func (n *Node) forgetUnstored(block string) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.unstored[block] != "" {
+		delete(n.unstored, block)
+		n.noteUnstored()
+	}
+}
+
 // noteUnstored writes the reasons kept to the run directory. n.mu is held.
 func (n *Node) noteUnstored() {
 	if n.Ledger.Mirror == "" {
@@ -157,7 +168,12 @@ func (n *Node) retryQuarantine(ctx context.Context, block, reason string) error 
 	var b state.BlockRecord
 	var ok bool
 	err := n.Ledger.view(func(tx *ledgerTx) (err error) { b, ok, err = tx.tx.Block(n.Record, block); return err })
-	if ok && b.State != "Quarantined" && b.State != "Retired" {
+	switch {
+	case !ok:
+	case b.State == "Quarantined" || b.State == "Retired":
+		// Stored before, by a process that ended before it forgot reason.
+		n.forgetUnstored(block)
+	default:
 		err = n.quarantine(ctx, block, b.State, reason)
 	}
 	if err != nil {

@@ -197,6 +197,9 @@ func TestAddBlockWitnessDialogStoredLater(t *testing.T) {
 	if got, ok := tn.stored(t, name); !ok || got.State != "Quarantined" || len(tn.bqs.objs) != 1 {
 		t.Errorf("block %+v, stored %v, %d BlockQuarantines; want Quarantined with 1", got, ok, len(tn.bqs.objs))
 	}
+	if len(tn.unstored) != 0 || len(tn.noted(t)) != 0 {
+		t.Errorf("reasons kept %v, noted %v; want none", tn.unstored, tn.noted(t))
+	}
 	for _, bq := range tn.bqs.objs {
 		if s := bq.Spec; s.Reason != "WitnessDialog" || s.BlockState != "Available" {
 			t.Errorf("BlockQuarantine for %s from %s, want WitnessDialog from Available", s.Reason, s.BlockState)
