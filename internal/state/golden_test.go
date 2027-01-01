@@ -115,6 +115,12 @@ var kindNames = map[Kind]string{
 func storedValues(t testing.TB) []goldenValue {
 	db := testDB(t)
 	mustUpdate(t, db, scenario)
+	return valuesOf(t, db)
+}
+
+// valuesOf returns every value in db, in key order.
+func valuesOf(t testing.TB, db *bolt.DB) []goldenValue {
+	t.Helper()
 	var out []goldenValue
 	var walk func(b *bolt.Bucket, path [][]byte) error
 	walk = func(b *bolt.Bucket, path [][]byte) error {
