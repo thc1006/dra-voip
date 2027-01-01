@@ -175,6 +175,20 @@ func TestInstallGuards(t *testing.T) {
 		{append(relays, "--set-json", `relay.tolerationSeconds="5m"`), `relay.tolerationSeconds must be a whole number from 0 to 999999999, not "5m"`},
 		{append(relays, "--set-json", `relay.tolerationSeconds=-1`), `relay.tolerationSeconds must be a whole number from 0 to 999999999, not "-1"`},
 		{append(relays, "--set-json", `relay.tolerationSeconds=1.5`), `relay.tolerationSeconds must be a whole number from 0 to 999999999, not "1.5"`},
+		{append(relays, "--set", "relay.tolerations.key=media"), `relay.tolerations must be a list, not {"key":"media"}`},
+		{append(relays, "--set", "relay.tolerations={media}"), `relay.tolerations: "media" is not a toleration`},
+		{append(relays, "--set-json", `relay.tolerations=[{"key":"media","operator":"exists"}]`), `relay.tolerations: a toleration cannot have operator: "exists"`},
+		{append(relays, "--set-json", `relay.tolerations=[{"key":"media"},{"key":"media","effect":"Noschedule"}]`), `relay.tolerations: a toleration cannot have effect: "Noschedule"`},
+		{append(relays, "--set-json", `relay.tolerations=[{"key":"media","value":true}]`), `relay.tolerations: a toleration cannot have value: true`},
+		{append(relays, "--set-json", `relay.tolerations=[{"key":"media","tolerationSeconds":"60"}]`), `relay.tolerations: a toleration cannot have tolerationSeconds: "60"`},
+		{append(relays, "--set-json", `relay.tolerations=[{"taint":"media"}]`), `relay.tolerations: a toleration cannot have taint: "media"`},
+		{append(relays, "--set", "relay.resources=1"), "relay.resources takes only requests and limits, not 1"},
+		{append(relays, "--set", "relay.resources.request.cpu=1"), `relay.resources takes only requests and limits, not {"request":{"cpu":1},"requests":`},
+		{append(relays, "--set", "relay.resources.limits=1"), "relay.resources.limits must name resources, not 1"},
+		{append(relays, "--set", "relay.resources.requests.memory=128MB"), `relay.resources.requests.memory must be a quantity such as 500m or 128Mi, not "128MB"`},
+		{append(relays, "--set", "relay.resources.requests.cpu=-1"), `relay.resources.requests.cpu must be a quantity such as 500m or 128Mi, not "-1"`},
+		{append(relays, "--set", "relay.resources.limits.cpu=50m,relay.resources.limits.memory=64Mi"), "relay.resources: requests.cpu 100m is above limits.cpu 50m"},
+		{append(relays, "--set", "relay.resources.limits.memory=134217727"), "relay.resources: requests.memory 128Mi is above limits.memory 134217727"},
 		{[]string{"--set-string", "node.addressPartitions=false"}, `node.addressPartitions must be true or false, not the string "false"`},
 		{append(relays, "--set", "relay.protocol=2", "--set", "witness.source=none"), "relay.protocol 2 needs witness.source kamailio"},
 		{append(relays, "--set", "relay.protocol=2", "--set", "relay.terminationGracePeriodSeconds=59"),
@@ -191,6 +205,9 @@ func TestInstallGuards(t *testing.T) {
 			t.Errorf("render %q: %v, want %q", c.args, err, c.want)
 		}
 	}
+	// Limits equal to the default requests, written another way.
+	mustRender(t, append(relays, "--set-json", `relay.resources.limits={"cpu":0.1,"memory":"0.125Gi"}`,
+		"--set-json", `relay.tolerations=[{"operator":"Exists"},{"key":"media","operator":"Equal","value":"true","effect":"NoExecute","tolerationSeconds":1000000}]`)...)
 	if _, err := render(t, "--kube-version", "v1.37.0"); err != nil {
 		t.Errorf("render for Kubernetes v1.37.0: %v", err)
 	}

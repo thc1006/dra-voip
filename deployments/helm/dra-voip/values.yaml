@@ -76,7 +76,8 @@ relay:
   # short of memory, the kubelet evicts first the Pods that use more than
   # they request, and an eviction ends the relay's calls. Set the requests
   # for the calls a relay carries, and no memory limit below its use, which
-  # would kill it. A change applies to the Pods created after it.
+  # would kill it. A limit below the default request needs a lower request
+  # too. A change applies to the Pods created after it.
   resources:
     requests:
       cpu: 100m
