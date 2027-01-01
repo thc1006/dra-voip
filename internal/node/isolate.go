@@ -290,35 +290,33 @@ func isolation(d reconcile.Decision) int {
 
 // isolateRow isolates every block of record eo for d, with a conflict for
 // rows 3, 9 and 10; below row 4 the conflicts are there already. Row 13
-// drops the note of a lost commit.
+// drops the note of a lost commit. An entry that does not parse is an
+// error once the other blocks are isolated.
 func (n *Node) isolateRow(ctx context.Context, eo *v1alpha1.EndpointOwnership, d reconcile.Decision) error {
-	blocks, err := allBlocks(eo)
-	if err != nil {
-		return err
-	}
+	blocks, bad := n.toIsolate(eo)
 	row := isolation(d)
 	incarnation := eo.Spec.Owners[len(eo.Spec.Owners)-1].Incarnation
-	err = n.isolate(ctx, eo, blocks, row)
+	err := n.isolate(ctx, eo, blocks, row)
 	unread := err != nil && onlyUnread(err)
 	switch {
 	case unread && (d.Row == 4 || row == 13):
 		// Row 13 keeps its note of a lost commit, so that a later start
 		// isolates again.
 		slog.Warn("isolated, but not every holder of the blocks' ports could be read", "record", n.Record, "row", row, "err", err)
-		return nil
+		return bad
 	case d.Row == 4:
-		return err
+		return errors.Join(bad, err)
 	case row == 13:
-		if err != nil {
+		if err := errors.Join(bad, err); err != nil {
 			return err
 		}
 		return n.dropLostCommit()
 	case err != nil && !unread:
-		return err
+		return errors.Join(bad, err)
 	}
 	// Row 9 is not judged again below row 4, so a holder that could not
 	// be read does not hold back its conflict.
-	return errors.Join(err, n.addConflict(ctx, incarnation, isolated[row]))
+	return errors.Join(bad, err, n.addConflict(ctx, incarnation, isolated[row]))
 }
 
 // addRefusal adds row 3's conflict to record eo, unless this start

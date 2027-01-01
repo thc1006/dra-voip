@@ -501,6 +501,50 @@ func TestReconcileRoundKeepsLaterRefusal(t *testing.T) {
 	}
 }
 
+// The journals of a block's current and earlier claims stay when its
+// quarantine or isolation is refused and then its RelayEpochs or its entry
+// in state.db cannot be read, also once they can be again.
+func TestCollectJournalsUnreadAfterRefusal(t *testing.T) {
+	for write, refuse := range map[string]func(tn *testNode) error{
+		"quarantine": func(tn *testNode) error { return tn.quarantine(t.Context(), testBlock, "Prepared", "ForeignSocket") },
+		"isolation": func(tn *testNode) error {
+			stale := tn.api.eo.Status
+			stale.WriteID = ids.WriteID{7: 99}.String()
+			tn.api.put(stale)
+			return tn.reconcileRound(t.Context())
+		},
+	} {
+		for read, fail := range map[string]func(tn *testNode, err error){
+			"RelayEpochs": func(tn *testNode, err error) { tn.res.listErr = err },
+			"block":       func(tn *testNode, _ error) { tn.spoil(t, "blocks", []byte(testBlock)) }, // the second time mends it
+		} {
+			t.Run(write+", "+read, func(t *testing.T) {
+				tn, earlier := grantedAgain(t)
+				current, err := files.MakeJournalDir(tn.Journal, testUID, os.Getuid())
+				if err != nil {
+					t.Fatal(err)
+				}
+				tn.Ledger.frozen = time.Now().Add(time.Hour)
+				if err := refuse(tn); !errors.Is(err, reconcile.ErrRetry) {
+					t.Fatalf("%v, want ErrRetry", err)
+				}
+				tn.Ledger.frozen = time.Time{}
+				fail(tn, errors.New("no answer"))
+				if err := errors.Join(tn.reconcileRound(t.Context()), tn.CollectEpochs(t.Context())); err == nil {
+					t.Error("no error from a round with a failed read")
+				}
+				fail(tn, nil)
+				_ = errors.Join(tn.reconcileRound(t.Context()), tn.CollectEpochs(t.Context()))
+				for _, dir := range []string{earlier, current} {
+					if _, err := os.Stat(dir); err != nil {
+						t.Errorf("%v, want the journal kept", err)
+					}
+				}
+			})
+		}
+	}
+}
+
 // The list and each delete of a RelayEpoch last TAPI, not longer, while the
 // API server does not answer them.
 func TestCollectEpochsUnanswered(t *testing.T) {

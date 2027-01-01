@@ -36,9 +36,9 @@ import (
 // 7.7). Then the initialization's relaxation. writeIDs go on from the
 // archived record's sequence.
 func (n *Node) transfer(ctx context.Context, eo *v1alpha1.EndpointOwnership) error {
-	blocks, err := allBlocks(eo)
+	blocks, err := n.toIsolate(eo)
 	if err != nil {
-		return err
+		return errors.Join(err, n.killHolders(ctx, blocks))
 	}
 	inc := eo.Spec.Owners[len(eo.Spec.Owners)-1].Incarnation
 	err = n.Ledger.update(ctx, func(tx *ledgerTx) error {

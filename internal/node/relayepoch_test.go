@@ -41,14 +41,15 @@ import (
 )
 
 // fakeRelayEpochs keeps RelayEpochs by name. onCreate runs first and may
-// fail the Create; onGet runs after a Get has read; Delete fails with
-// deleteErr.
+// fail the Create; onGet runs after a Get has read; List fails with
+// listErr and Delete with deleteErr.
 type fakeRelayEpochs struct {
 	mu        sync.Mutex
 	objs      map[string]*v1alpha1.RelayEpoch
 	onCreate  func() error
 	onGet     func()
 	onDelete  func()
+	listErr   error
 	deleteErr error
 	lists     int
 	updates   int
@@ -111,6 +112,9 @@ func (f *fakeRelayEpochs) List(context.Context, metav1.ListOptions) (*v1alpha1.R
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.lists++
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
 	l := &v1alpha1.RelayEpochList{}
 	for _, re := range f.objs {
 		l.Items = append(l.Items, *re.DeepCopy())
