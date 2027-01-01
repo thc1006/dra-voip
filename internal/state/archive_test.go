@@ -64,6 +64,24 @@ func recordDB(t *testing.T) *bolt.DB {
 	return db
 }
 
+// A change names the UID of its claim, and an event that has one of the
+// added fields has both; its BlockQuarantine may come later.
+func TestChangeAndEventFields(t *testing.T) {
+	c := Change{Block: testDevice, ToState: "Cooling", Reason: "x", ClaimUID: "x"}
+	if err := c.checkFields(); err == nil {
+		t.Errorf("change %+v passed", c)
+	}
+	e := testEvent
+	e.BlockQuarantine = ""
+	if err := e.checkFields(); err != nil {
+		t.Errorf("event %+v: %v", e, err)
+	}
+	e.BlockState = ""
+	if err := e.checkFields(); err == nil {
+		t.Errorf("event %+v passed", e)
+	}
+}
+
 // A tightening whose value does not open fails the list of them.
 func TestSyncsCorrupt(t *testing.T) {
 	db := recordDB(t)

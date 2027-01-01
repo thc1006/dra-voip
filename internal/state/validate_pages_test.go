@@ -228,6 +228,24 @@ func TestVerifyFreelistPastPage(t *testing.T) {
 	}
 }
 
+// A page that is in use and on the freelist is Corrupt: the next commit
+// could write over it.
+func TestVerifyLivePageFree(t *testing.T) {
+	e := binary.NativeEndian
+	path, b := created(t)
+	newer := 0
+	if e.Uint64(b[4096+64:]) > e.Uint64(b[64:]) {
+		newer = 4096
+	}
+	root, free := e.Uint64(b[newer+32:]), int(e.Uint64(b[newer+48:]))*4096
+	e.PutUint16(b[free+10:], 1)
+	e.PutUint64(b[free+pageHeader:], root)
+	want := fmt.Sprintf("page %d: reachable freed", root)
+	if r := verifyBytes(t, path, b); r.Verdict != Corrupt || !strings.Contains(r.Evidence, want) {
+		t.Errorf("root page on the freelist: %+v, want corrupt with %q", r, want)
+	}
+}
+
 // A branch page without elements is Corrupt before bbolt reads it: a
 // cursor still follows its element 0, here to the page itself, and the
 // verification does not end.
