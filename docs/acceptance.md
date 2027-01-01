@@ -46,9 +46,11 @@ its place. A run gets one rerun for this or for being void, not both.
 
 A case is judged from its three runs. If one of them is INVALID, the case is INVALID.
 Otherwise, if one is BLOCKED, the case is BLOCKED. Otherwise the case is PASS when all
-three pass, FAIL when all three fail, and FLAKY when they disagree. B01 is judged from at least
-ten pairs of runs instead, as [#2951](https://github.com/thc1006/dra-voip/issues/2951) asks, and
-is PASS only when every run passes.
+three pass, FAIL when all three fail, and FLAKY when they disagree. B01 and B02 are judged from
+at least ten pairs of runs instead, B02 from ten with each KubeVoIP variant, as
+[#2951](https://github.com/thc1006/dra-voip/issues/2951) and
+[#2952](https://github.com/thc1006/dra-voip/issues/2952) ask. Each is PASS only when every run
+passes.
 
 In the environment column, `kind` is a kind cluster and `lab` is the cluster of libvirt
 virtual machines. G4 runs in the lab, and only N03 also needs hosts outside it. N01's formal
