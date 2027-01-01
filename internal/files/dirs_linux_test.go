@@ -78,6 +78,26 @@ func TestMakeJournalDir(t *testing.T) {
 	}
 }
 
+// Both return the error of the parent's sync, and MakeJournalDir that of
+// the chown.
+func TestMakeDirFails(t *testing.T) {
+	parent := t.TempDir()
+	old := lchown
+	lchown = func(string, int, int) error { return syscall.EPERM }
+	t.Cleanup(func() { lchown = old })
+	if _, err := MakeJournalDir(parent, testUID, 10001); !errors.Is(err, syscall.EPERM) {
+		t.Errorf("MakeJournalDir without the chown = %v, want %v", err, syscall.EPERM)
+	}
+	lchown = func(string, int, int) error { return nil }
+	failSync(t, parent)
+	if _, err := MakeJournalDir(parent, testUID, 10001); !errors.Is(err, syscall.EIO) {
+		t.Errorf("MakeJournalDir without the sync = %v, want %v", err, syscall.EIO)
+	}
+	if _, err := MakeConfigDir(parent, testUID); !errors.Is(err, syscall.EIO) {
+		t.Errorf("MakeConfigDir without the sync = %v, want %v", err, syscall.EIO)
+	}
+}
+
 // The parent is synced once the new directory is in it, and the journal
 // directory goes to the relay's user.
 func TestConfigDirCreateFsyncsClaims(t *testing.T) {
