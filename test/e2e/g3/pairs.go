@@ -73,9 +73,10 @@ func spread(v []float64) *Spread {
 // pairSteps are the steps of a run, in the order they come in.
 var pairSteps = []string{"allocated", "serving", "ready", "probe", "first", "gap", "gapLessStops"}
 
-// pairRun is a run of an arm: its verdict, whether its driver gave up, and
-// the milliseconds of each step that it saw.
+// pairRun is a run of an arm: its commit, its verdict, whether its driver
+// gave up, and the milliseconds of each step that it saw.
 type pairRun struct {
+	commit  string
 	verdict string
 	gaveUp  bool
 	steps   map[string]float64
@@ -83,15 +84,25 @@ type pairRun struct {
 
 // ReadPairs returns the Pairs of each arm but dra, by its name, from dirs,
 // each the directory CASE in the evidence of one attempt. formal leaves
-// out a pair with a run of another purpose too.
+// out a pair with a run of another purpose too, and is an error when two of
+// dirs have the same attempt or runs of the pairs differ in their commit.
 func ReadPairs(dirs []string, formal bool) ([]Pairs, error) {
 	type pair struct{ dra, arm pairRun }
 	by, pairs := map[string]*Pairs{}, map[string][]pair{}
+	attempts, commits := map[[2]int]string{}, map[string]string{}
 	for _, dir := range dirs {
-		var plan struct{ Variants []string }
+		var plan struct {
+			Series, Attempt int
+			Variants        []string
+		}
 		if err := readJSON(filepath.Join(dir, "plan.json"), &plan); err != nil {
 			return nil, err
 		}
+		n := [2]int{plan.Series, plan.Attempt}
+		if first := attempts[n]; formal && first != "" {
+			return nil, fmt.Errorf("%s and %s both have series %d attempt %d", first, dir, n[0], n[1])
+		}
+		attempts[n] = dir
 		at := slices.Index(plan.Variants, "dra")
 		if at < 0 {
 			return nil, fmt.Errorf("%s: the attempt did not run dra", dir)
@@ -110,6 +121,10 @@ func ReadPairs(dirs []string, formal bool) ([]Pairs, error) {
 			if err := errors.Join(derr, err); err != nil {
 				p.Left = append(p.Left, err.Error())
 				continue
+			}
+			commits[dra.commit], commits[r.commit] = dir, dir
+			if formal && len(commits) > 1 {
+				return nil, fmt.Errorf("the runs are of more than one commit: %v", commits)
 			}
 			p.Pairs++
 			p.First[plan.Variants[min(i, at)]]++
@@ -156,6 +171,7 @@ func ReadPairs(dirs []string, formal bool) ([]Pairs, error) {
 func readPairRun(dir string, formal bool) (pairRun, error) {
 	var run struct {
 		Purpose string
+		Commits struct{ Test string }
 		Verdict struct{ Value string }
 	}
 	if err := readJSON(filepath.Join(dir, "run.json"), &run); err != nil {
@@ -177,7 +193,7 @@ func readPairRun(dir string, formal bool) (pairRun, error) {
 	if e.Accepted.IsZero() {
 		return pairRun{}, fmt.Errorf("%s: expansion.json has no request", dir)
 	}
-	r := pairRun{verdict: run.Verdict.Value, steps: map[string]float64{}}
+	r := pairRun{commit: run.Commits.Test, verdict: run.Verdict.Value, steps: map[string]float64{}}
 	ms := func(d time.Duration) float64 { return float64(d) / float64(time.Millisecond) }
 	for i, t := range []time.Time{e.Allocated, e.Serving, e.Ready, e.Probe, e.First} {
 		if !t.IsZero() {

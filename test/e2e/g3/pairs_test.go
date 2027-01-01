@@ -46,7 +46,7 @@ func TestReadPairs(t *testing.T) {
 	}
 	root := t.TempDir()
 	for f, s := range map[string]string{
-		"1/plan.json": `{"variants": ["dra", "baseline"]}`, "2/plan.json": `{"variants": ["baseline", "dra"]}`, "3/plan.json": `{"variants": ["dra", "baseline"]}`,
+		"1/plan.json": `{"attempt": 1, "variants": ["dra", "baseline"]}`, "2/plan.json": `{"attempt": 2, "variants": ["baseline", "dra"]}`, "3/plan.json": `{"attempt": 3, "variants": ["dra", "baseline"]}`,
 		"1/dra/run.json": run("formal", "PASS"), "1/dra/expansion.json": expansion(3, 0.046875),
 		"1/baseline/run.json": run("formal", "PASS"), "1/baseline/expansion.json": expansion(2, 0.03125),
 		"2/dra/run.json": run("formal", "PASS"), "2/dra/expansion.json": expansion(5, 0.0625),
@@ -84,6 +84,34 @@ func TestReadPairs(t *testing.T) {
 	writeFile(t, filepath.Join(root, "1", "plan.json"), `{"variants": ["baseline"]}`)
 	if got, err := ReadPairs(dirs[:1], false); err == nil {
 		t.Errorf("ReadPairs of an attempt without dra = %+v, want an error", got)
+	}
+}
+
+// Formal pairs are of different attempts at one commit. Checks may share
+// both.
+func TestReadPairsOfOneSeries(t *testing.T) {
+	for _, tc := range []struct{ name, plan, commit, want string }{
+		{"the next attempt", `{"series": 1, "attempt": 2, "variants": ["dra", "baseline"]}`, "a", ""},
+		{"the next series", `{"series": 2, "attempt": 1, "variants": ["dra", "baseline"]}`, "a", ""},
+		{"the same attempt", `{"series": 1, "attempt": 1, "variants": ["baseline", "dra"]}`, "a", "both have series 1 attempt 1"},
+		{"another commit", `{"series": 1, "attempt": 2, "variants": ["dra", "baseline"]}`, "b", "more than one commit"},
+	} {
+		first, second := t.TempDir(), t.TempDir()
+		writeFile(t, filepath.Join(first, "plan.json"), `{"series": 1, "attempt": 1, "variants": ["dra", "baseline"]}`)
+		writeFile(t, filepath.Join(second, "plan.json"), tc.plan)
+		for dir, commit := range map[string]string{first: "a", second: tc.commit} {
+			for _, arm := range []string{"dra", "baseline"} {
+				writeFile(t, filepath.Join(dir, arm, "run.json"), fmt.Sprintf(`{"purpose": "formal", "commits": {"test": %q}, "verdict": {"value": "PASS"}}`, commit))
+				writeFile(t, filepath.Join(dir, arm, "expansion.json"), `{"accepted": "2026-01-01T00:00:00Z"}`)
+			}
+		}
+		got, err := ReadPairs([]string{first, second}, true)
+		if tc.want == "" && (err != nil || got[0].Pairs != 2) || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+			t.Errorf("%s: ReadPairs = %+v, %v, want the error %q", tc.name, got, err, tc.want)
+		}
+		if got, err := ReadPairs([]string{first, second}, false); err != nil || got[0].Pairs != 2 {
+			t.Errorf("%s: ReadPairs of checks = %+v, %v, want two pairs", tc.name, got, err)
+		}
 	}
 }
 
