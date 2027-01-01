@@ -30,6 +30,8 @@ func TestMain(m *testing.M) {
 		case "get":
 			fmt.Fprintln(os.Stderr, "Error: no such Actor")
 			os.Exit(1)
+		case "proxy":
+			serveProxy()
 		}
 	}
 	os.Exit(m.Run())
