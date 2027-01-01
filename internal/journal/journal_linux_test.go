@@ -433,6 +433,30 @@ func TestSeal(t *testing.T) {
 	}
 }
 
+// Seal and Terminate return the error of their write and of their sync.
+func TestEndFails(t *testing.T) {
+	t.Cleanup(func() { fdatasync = unix.Fdatasync })
+	for name, end := range map[string]func(*Journal) error{
+		"Seal":      func(j *Journal) error { _, err := j.Seal("e1"); return err },
+		"Terminate": func(j *Journal) error { _, err := j.Terminate("e1", "killed"); return err },
+	} {
+		for _, want := range []error{os.ErrClosed, unix.EIO} {
+			j, err := Create(filepath.Join(t.TempDir(), "j"), 4096)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want == os.ErrClosed {
+				_ = j.f.Close() // the write fails
+			}
+			fdatasync = func(int) error { return unix.EIO }
+			if err := end(j); !errors.Is(err, want) {
+				t.Errorf("%s = %v, want %v", name, err, want)
+			}
+			_ = j.Close()
+		}
+	}
+}
+
 func TestSealedRefuses(t *testing.T) {
 	r := Record{Seq: 1, Kind: Request, ID: "r1", CallID: "c1"}
 	sealed := appendRecord(appendRecord(nil, r), Record{Seq: 2, Kind: Seal, ID: "e1", Digest: sha256.Sum256(appendRecord(nil, r))})
