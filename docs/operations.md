@@ -808,7 +808,10 @@ kubectl get relayepochs -o json |
 
 A claim whose relay never started is not in this list. dra-voip-node logs a `pod-gone`
 event with the block and the UIDs of the claim and its Pod two to three minutes after the
-claim is gone or no longer names that Pod, if the block is still held.
+claim is gone or no longer names that Pod, if the block is still held. For this event it
+looks for claims only in the managed namespaces. So after a `helm rollback` that takes a namespace out of
+`managedNamespaces`, it also logs the event for a relay that still runs there: do not clear
+that relay's claim.
 
 A claim can also stop in the middle of its Prepare, before it holds the block, when the
 API server did not answer the write that grants it. Until kubelet tries again, the node
