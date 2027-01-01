@@ -17,8 +17,10 @@ limitations under the License.
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -163,5 +165,52 @@ func TestReadExcluded(t *testing.T) {
 				t.Errorf("read() = %+v, want it excluded for %q", r, tc.want)
 			}
 		})
+	}
+}
+
+// writeStudy writes testStudy with all its runs.
+func writeStudy(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	writeJSON(t, filepath.Join(dir, "study.json"), testStudy)
+	for n := 1; n <= runs; n++ {
+		labfake.WriteFiles(t, runFiles(dir, n))
+		seal(t, dir, n)
+	}
+	return dir
+}
+
+func TestReport(t *testing.T) {
+	var out bytes.Buffer
+	if got := run([]string{"-report=" + writeStudy(t)}, &out, os.Stderr); got != 0 {
+		t.Fatalf("run() = %d, want 0", got)
+	}
+	var rep report
+	if err := json.Unmarshal(out.Bytes(), &rep); err != nil {
+		t.Fatal(err)
+	}
+	if want := (stats{Min: 10, Median: 105, P95: 190, Max: 200}); rep.Intervals["availableToServing"] != want {
+		t.Errorf("availableToServing is %+v, want %+v", rep.Intervals["availableToServing"], want)
+	}
+	want := map[string]int64{"cleaningToFirstWindow": 10, "lastWindowToCooling": 90, "cleaningToCooling": 100, "coolingToAvailable": 100, "availableToPrepared": 1,
+		"availableToPrepareResult": 2, "availableToStarting": 3, "availableToAuthorizeResult": 4, "availableToServing": 30, "cleaningToServing": 230}
+	if got := rep.Runs[2].Intervals; !maps.Equal(got, want) {
+		t.Errorf("run 3 has the intervals %v, want %v", got, want)
+	}
+}
+
+// Nineteen runs give no statistics, and the report still lists all twenty.
+func TestReportIncomplete(t *testing.T) {
+	dir := writeStudy(t)
+	if err := os.Remove(runDir(dir, 3) + ".json"); err != nil {
+		t.Fatal(err)
+	}
+	var out, stderr bytes.Buffer
+	if got := run([]string{"-report=" + dir}, &out, &stderr); got != 1 || !strings.Contains(stderr.String(), "19 of 20 runs have their times") {
+		t.Errorf("run() = %d, %q; want 1 and that 19 runs count", got, stderr.String())
+	}
+	var rep report
+	if err := json.Unmarshal(out.Bytes(), &rep); err != nil || len(rep.Runs) != 20 || rep.Runs[2].Excluded == "" || rep.Intervals != nil {
+		t.Errorf("the report is %+v, %v; want 20 runs, run 3 excluded and no intervals", rep, err)
 	}
 }
