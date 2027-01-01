@@ -540,8 +540,32 @@ relay ended with neither a registration nor a mark.
    every block of the record, in the record's order, and the new blocks after them. Give
    each block its `retired` value, `false` where the record shows none. `retiredStatus`
    gets the name and the `clean` value of each block in the record's
-   `status.retiredBlocks`. `dra-voip-plan plan` checks the inventory and writes a plan, and
-   `add-block` appends the plan's new blocks:
+   `status.retiredBlocks`. Leave out the `name` that a block has in the record: `plan`
+   refuses it. Add to each block the `schemaVersion` of the file above, the record's
+   `realm`, `localIP` and `ipFamily`, and the `nodeName` of the last of its `owners`.
+
+   Under `nodes` the inventory needs that node, with the values its host has now. Read
+   them on the host:
+
+   ```
+   ip -4 -o addr show
+   cat /proc/sys/net/ipv4/ip_local_port_range
+   cat /proc/sys/net/ipv4/ip_local_reserved_ports
+   cat /proc/sys/net/ipv4/ip_unprivileged_port_start
+   ```
+
+   The first gives `addresses`: leave out the loopback and the prefix lengths. The second
+   gives `ipLocalPortRange`, and the last `ipUnprivilegedPortStart`. The third gives
+   `ipLocalReservedPorts`, a list that is `[]` when no port is reserved. Each range in it
+   has a `first` and a `last`, which are the same for a single port.
+
+   `metrics` lists dra-voip-node's listener if [`node.metricsPort`](metrics.md) is set and,
+   on Kamailio's node, the executor's if `kamailio.metricsPort` is set. With neither, it is
+   `[]`. `serviceNodePortRange` is the `--service-node-port-range` of the API server, 30000
+   to 32767 by default.
+
+   `dra-voip-plan plan` checks the inventory and writes a plan, and `add-block` appends the
+   plan's new blocks:
 
    ```
    dra-voip-plan plan -inventory <inventory> -o <plan>
