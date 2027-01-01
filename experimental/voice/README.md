@@ -94,8 +94,11 @@ notes](substrate/README.md).
   that check is the `At` of the `start` event.
 * The deadline does not bound when the packet leaves. The process can lose the
   CPU between the check and the send.
-* The state is in memory. After a restart the call is lost, and the log is not
-  read back.
+* If the worker's reply misses the deadline, the fallback starts however late
+  the gateway comes to it. With `-grace` one that would start that long after the
+  deadline is left out, and the turn has no reply.
+* Apart from the directory of `-answered`, the state is in memory. After a
+  restart the call is lost, and the log is not read back.
 * For an Actor, the gateway compares UID, activation and worker before and
   after the request. A change after the last read goes unnoticed.
 * A successful send means that the kernel took the packet. Whether the caller

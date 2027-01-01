@@ -75,6 +75,7 @@ type Config struct {
 	Live   bool              // without it a reply is logged and never sent
 	Record func(Event) error // runs under the session's lock
 	Now    func() time.Time  // time.Now if nil
+	Grace  time.Duration     // for a fallback to start after the deadline, or 0 for any time
 }
 
 // Session is one answered call. Its callbacks must return soon and must not
@@ -125,6 +126,9 @@ func newID() string {
 func Open(c Config) (*Session, error) {
 	if c.Tenant == "" {
 		return nil, errors.New("empty tenant")
+	}
+	if c.Grace < 0 {
+		return nil, errors.New("negative grace")
 	}
 	if c.Now == nil {
 		c.Now = time.Now
@@ -263,7 +267,7 @@ func (s *Session) Start(g *Grant, from Assignment, send func() error) error {
 }
 
 // Fallback plays the local reply in place of the worker's, also past the
-// deadline.
+// deadline by less than the session's Grace.
 func (s *Session) Fallback(g *Grant, send func() error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -284,7 +288,7 @@ func (s *Session) commit(g *Grant, kind string, send func() error) error {
 	// The log may have been slow, so the grant is checked once more.
 	now := s.cfg.Now()
 	err := s.checkAt(now, g)
-	if kind == "fallback" && errors.Is(err, errExpired) {
+	if kind == "fallback" && errors.Is(err, errExpired) && (s.cfg.Grace == 0 || now.Before(g.end.Add(s.cfg.Grace))) {
 		err = nil
 	}
 	if err != nil {
