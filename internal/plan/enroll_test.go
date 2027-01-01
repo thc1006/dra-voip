@@ -36,6 +36,8 @@ const (
 	uuidB = "0d9e8f7a-6b5c-4d3e-8f2a-1b0c9d8e7f6a"
 )
 
+var errDown = errors.New("the API server is down")
+
 // fakeClient keeps records in memory; meddle, when set, runs before each
 // write as another writer would.
 type fakeClient struct {
@@ -49,9 +51,10 @@ type fakeClient struct {
 	// Claims returns uids and pods and records its arguments in claimsOf.
 	uids, pods, claimsOf []string
 	reports              map[string][]string // ReenrollNeeded messages by node
-	reportsErr           error               // Reports fails with it if set
 	relays               []v1alpha1.RelayEpoch
-	relaysErr            error // Relays fails with it if set
+	// Call number downAt, from 1, of the method down fails with errDown.
+	down   string
+	downAt int
 }
 
 func newFake() *fakeClient {
@@ -72,7 +75,20 @@ func (f *fakeClient) put(r *Record) {
 	f.records[r.Name] = clone(r)
 }
 
+func (f *fakeClient) fails(method string) error {
+	if method != f.down {
+		return nil
+	}
+	if f.downAt--; f.downAt != 0 {
+		return nil
+	}
+	return errDown
+}
+
 func (f *fakeClient) Get(_ context.Context, name string) (*Record, error) {
+	if err := f.fails("Get"); err != nil {
+		return nil, err
+	}
 	r, ok := f.records[name]
 	if !ok {
 		return nil, ErrNotFound
@@ -81,6 +97,9 @@ func (f *fakeClient) Get(_ context.Context, name string) (*Record, error) {
 }
 
 func (f *fakeClient) List(context.Context) ([]*Record, error) {
+	if err := f.fails("List"); err != nil {
+		return nil, err
+	}
 	var rs []*Record
 	for _, r := range f.records {
 		rs = append(rs, clone(r))
@@ -101,6 +120,9 @@ func (f *fakeClient) Create(_ context.Context, r *Record) error {
 }
 
 func (f *fakeClient) Update(_ context.Context, r *Record) error {
+	if err := f.fails("Update"); err != nil {
+		return err
+	}
 	f.updates++
 	if f.meddle != nil {
 		f.meddle(f)
@@ -125,7 +147,7 @@ func (f *fakeClient) Claims(_ context.Context, node string, blocks []string) ([]
 }
 
 func (f *fakeClient) Relays(context.Context) ([]v1alpha1.RelayEpoch, error) {
-	return f.relays, f.relaysErr
+	return f.relays, f.fails("Relays")
 }
 
 func (f *fakeClient) SystemUUID(_ context.Context, node string) (string, error) {
@@ -133,10 +155,10 @@ func (f *fakeClient) SystemUUID(_ context.Context, node string) (string, error) 
 }
 
 func (f *fakeClient) Reports(_ context.Context, node, reason string) ([]string, error) {
-	switch {
-	case f.reportsErr != nil:
-		return nil, f.reportsErr
-	case reason != endpoint.ReenrollReason:
+	if err := f.fails("Reports"); err != nil {
+		return nil, err
+	}
+	if reason != endpoint.ReenrollReason {
 		return nil, nil
 	}
 	if node != "" {
@@ -253,9 +275,9 @@ func TestEnrollReportedGone(t *testing.T) {
 		}
 	}
 	c := newFake()
-	c.reportsErr = errors.New("events refused")
-	if err := Enroll(t.Context(), c, opts(uuidA)); !errors.Is(err, c.reportsErr) || c.creates != 0 {
-		t.Errorf("Events not listed: err %v, %d creates; want %v and none", err, c.creates, c.reportsErr)
+	c.down, c.downAt = "Reports", 1
+	if err := Enroll(t.Context(), c, opts(uuidA)); !errors.Is(err, errDown) || c.creates != 0 {
+		t.Errorf("Events not listed: err %v, %d creates; want %v and none", err, c.creates, errDown)
 	}
 }
 
