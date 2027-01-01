@@ -245,13 +245,13 @@ func claim(uid, driver, pool, device string, pods ...string) *resourceapi.Resour
 }
 
 func TestKubeClientClaims(t *testing.T) {
-	re := fakeEpochs{{Node: "w1", Block: "ep-1", ClaimUID: "c-epoch"}, {Node: "w1", Block: "ep-9", ClaimUID: "c-other-block"},
-		{Node: "w2", Block: "ep-1", ClaimUID: "c-other-node"}, {Node: "w1", Block: "ep-2", ClaimUID: "c-both"}}
+	re := fakeEpochs{{Node: "w1", Block: "ep-9", ClaimUID: "c-other-block"}, {Node: "w2", Block: "ep-1", ClaimUID: "c-other-node"},
+		{Node: "w1", Block: "ep-2", ClaimUID: "c-both"}, {Node: "w1", Block: "ep-1", ClaimUID: "c-epoch"}}
 	worker := claim("c-alloc", endpoint.DriverName, "w1", "ep-1")
 	worker.Status.ReservedFor = []resourceapi.ResourceClaimConsumerReference{{APIGroup: "example.com", Resource: "workers", Name: "w"}}
-	kc := fake.NewClientset(claim("c-both", endpoint.DriverName, "w1", "ep-2", "relay-0"), worker,
+	kc := fake.NewClientset(claim("c-both", endpoint.DriverName, "w1", "ep-2", "relay-0", "relay-1"), worker,
 		claim("c-other-driver", "other.example.com", "w1", "ep-1", "x"), claim("c-other-pool", endpoint.DriverName, "w2", "ep-1", "y"),
-		claim("c-other-device", endpoint.DriverName, "w1", "ep-9", "z"), &resourceapi.ResourceClaim{ObjectMeta: metav1.ObjectMeta{Name: "pending", Namespace: "ns"}})
+		claim("c-other-device", endpoint.DriverName, "w1", "ep-9", "z"), &resourceapi.ResourceClaim{ObjectMeta: metav1.ObjectMeta{Name: "a-pending", Namespace: "ns"}})
 	uids, pods, err := NewClient(kc, nil, re).Claims(t.Context(), "w1", []string{"ep-1", "ep-2"})
 	if err != nil {
 		t.Fatal(err)
@@ -259,7 +259,7 @@ func TestKubeClientClaims(t *testing.T) {
 	if want := []string{"c-alloc", "c-both", "c-epoch"}; !reflect.DeepEqual(uids, want) {
 		t.Errorf("uids %q, want %q", uids, want)
 	}
-	if want := []string{"ns/relay-0"}; !reflect.DeepEqual(pods, want) {
+	if want := []string{"ns/relay-0", "ns/relay-1"}; !reflect.DeepEqual(pods, want) {
 		t.Errorf("pods %q, want %q", pods, want)
 	}
 }
