@@ -2584,6 +2584,17 @@ func TestEpochGateDropped(t *testing.T) {
 	}
 }
 
+// A list too large to keep tells nothing: the gate seals nothing and goes on.
+func TestEpochGateBarrierListOver(t *testing.T) {
+	eg, _, _, path := barrierGate(t, overReply, unknownCall, dict{{"result", "ok"}})
+	if _, answer, ok, err := eg.drained(129); answer != "" || ok || err != nil {
+		t.Errorf("drained: %q, %v, %v; want no drain and no error", answer, ok, err)
+	}
+	if rs, err := journal.Records(path); err != nil || len(rs) != 0 || eg.sealed {
+		t.Errorf("journal %+v, %v, sealed %v; want no record", rs, err, eg.sealed)
+	}
+}
+
 // An NG request that comes during the barrier's queries waits for one
 // query, not all of them, and is answered within its deadline.
 func TestEpochGateBarrierLetsRequestsIn(t *testing.T) {
