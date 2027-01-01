@@ -101,8 +101,8 @@ func (f *fakeClient) List(context.Context) ([]*Record, error) {
 		return nil, err
 	}
 	var rs []*Record
-	for _, r := range f.records {
-		rs = append(rs, clone(r))
+	for _, name := range slices.Sorted(maps.Keys(f.records)) {
+		rs = append(rs, clone(f.records[name]))
 	}
 	return rs, nil
 }

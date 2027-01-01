@@ -268,6 +268,22 @@ func TestClaimAfterAnotherBlock(t *testing.T) {
 	}
 }
 
+// A planned block is compared with every block of every other record.
+func TestEveryBlockCompared(t *testing.T) {
+	out, f := sharedCluster(t)
+	mine, theirs := out.Records[0].Blocks[:1], out.Records[1].Blocks
+	f.put(&Record{Name: "lab.10.77.0.10", Realm: "lab", LocalIP: "10.77.0.10"}) // listed first
+	f.records[recB].Blocks = []v1alpha1.BlockEntry{theirs[1], theirs[0]}
+	want := "publicTuple: media: " + mine[0].Name + " with " + theirs[0].Name + " media"
+	if added, err := AddBlock(t.Context(), f, nil, nil, out, recA); added != nil || err == nil || !strings.Contains(err.Error(), want) || f.updates != 0 {
+		t.Errorf("add-block: added %d, %v, %d updates; want nothing written and %q", len(added), err, f.updates, want)
+	}
+	parts := newPartitions()
+	if err := (&Claimer{Partitions: parts}).claim(t.Context(), f, f.records[recA], mine); err == nil || !strings.Contains(err.Error(), "of "+recB) || parts.writes != 0 {
+		t.Errorf("claim: %v, %d writes; want nothing written and an error that names %s", err, parts.writes, recB)
+	}
+}
+
 func TestReleaseRange(t *testing.T) {
 	out, f := sharedCluster(t)
 	e := out.Records[0].Blocks[0]
