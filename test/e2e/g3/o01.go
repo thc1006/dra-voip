@@ -145,6 +145,8 @@ func O01(dir string) ([]g1.Observation, error) {
 		return o01Retire(dir), nil
 	case "kamailio":
 		return o01Kamailio(dir), nil
+	case "unregistered":
+		return o01Unregistered(dir), nil
 	}
 	at, merr := marks(filepath.Join(dir, "marks.tsv"))
 	pods, perr := readRecords[podEvent](dir, "pods-watch.jsonl")

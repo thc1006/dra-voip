@@ -56,8 +56,8 @@ func Quarantined(block string, l v1alpha1.BlockQuarantineList, err error) g1.Obs
 }
 
 // RetiredForGood judges o01-retired: the record marks block retired, its
-// node reports it so and not as clean, as it was quarantined, and the
-// block's Kamailio set is disabled.
+// node reports it so and not as clean, and the block's Kamailio set is
+// disabled.
 func RetiredForGood(block string, eo v1alpha1.EndpointOwnership, eerr error, sets v1alpha1.SetAuthorityList, serr error) g1.Observation {
 	var fails, voids []string
 	for _, err := range []error{eerr, serr} {
@@ -77,7 +77,7 @@ func RetiredForGood(block string, eo v1alpha1.EndpointOwnership, eerr error, set
 		if r := slices.IndexFunc(eo.Status.RetiredBlocks, func(b v1alpha1.RetiredBlock) bool { return b.Name == block }); r < 0 {
 			fails = append(fails, fmt.Sprintf("status.retiredBlocks does not name block %s", block))
 		} else if eo.Status.RetiredBlocks[r].Clean {
-			fails = append(fails, fmt.Sprintf("status.retiredBlocks says that quarantined block %s was retired clean", block))
+			fails = append(fails, fmt.Sprintf("status.retiredBlocks says that block %s was retired clean", block))
 		}
 		id := eo.Spec.Blocks[i].KamailioSetID
 		j := slices.IndexFunc(sets.Items, func(s v1alpha1.SetAuthority) bool { return s.Spec.SetID == id })
@@ -160,6 +160,13 @@ func o01Retire(dir string) []g1.Observation {
 	b, berr := os.ReadFile(filepath.Join(dir, "block"))
 	block := strings.TrimSpace(string(b))
 	pre := Quarantined(block, quarantines, errors.Join(berr, qerr))
+	obs := retirement(dir, block, at, merr)
+	return append([]g1.Observation{besideFail(pre, "o01-setup", obs)}, obs...)
+}
+
+// retirement judges that the run in dir, with its marks at, followed the guide,
+// retired block for good and called through relay-w on another.
+func retirement(dir, block string, at map[string]time.Time, merr error) []g1.Observation {
 	var eo v1alpha1.EndpointOwnership
 	eerr := readJSON(filepath.Join(dir, "record-after.json"), &eo)
 	var sets v1alpha1.SetAuthorityList
@@ -168,9 +175,8 @@ func o01Retire(dir string) []g1.Observation {
 	after, _ := oracleCall(dir, "call-after", "o01-call-after")
 	var claim resourceapi.ResourceClaim
 	cerr := readJSON(filepath.Join(dir, "claim-w.json"), &claim)
-	obs := []g1.Observation{guideWorks(dir), RetiredForGood(block, eo, eerr, sets, serr),
+	return []g1.Observation{guideWorks(dir), RetiredForGood(block, eo, eerr, sets, serr),
 		StaysOut(block, events, at["retired"], ran(dir, "resourceslices"), errors.Join(merr, werr)), after,
 		NewBlock(block, claim, cerr, eo, eerr),
 		throughRelays(dir, "worker-a", map[string]string{"call-after": "claim-w.json"}, at["retired"])}
-	return append([]g1.Observation{besideFail(pre, "o01-setup", obs)}, obs...)
 }
