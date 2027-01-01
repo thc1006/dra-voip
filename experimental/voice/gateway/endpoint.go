@@ -49,6 +49,7 @@ type Endpoint struct {
 	Worker     voice.Backend
 	Budget     time.Duration // for a worker's reply
 	Ring       time.Duration // before the answer, for a caller that cancels
+	Linger     time.Duration // after the call, to answer repeated requests
 	Answered   string        // directory of the calls answered, or none
 	Session    voice.Config
 }
@@ -94,6 +95,7 @@ type call struct {
 	resend   time.Time
 	wait     time.Duration // between the last answer and resend
 	refused  bool          // by answer
+	ended    bool
 
 	session  *voice.Session // nil before the ACK
 	attempts []*voice.Attempt
@@ -120,10 +122,16 @@ func (e *Endpoint) Serve(ctx context.Context) (err error) {
 	}()
 	tick := time.NewTicker(2 * time.Millisecond)
 	defer tick.Stop()
+	var quit <-chan time.Time
 	for {
 		select {
 		case <-ctx.Done():
+			if c.ended {
+				return nil
+			}
 			return ctx.Err()
+		case <-quit:
+			return nil
 		case p := <-sip:
 			if p.err != nil {
 				return p.err
@@ -135,14 +143,17 @@ func (e *Endpoint) Serve(ctx context.Context) (err error) {
 			if err != nil {
 				continue
 			}
-			if ended, err := c.request(ctx, r); ended || err != nil {
+			if err := c.request(ctx, r); err != nil {
 				return err
+			}
+			if c.ended && quit == nil {
+				quit = time.After(e.Linger)
 			}
 		case p := <-media:
 			if p.err != nil {
 				return p.err
 			}
-			if c.session == nil || p.from != c.out.to {
+			if c.session == nil || c.ended || p.from != c.out.to {
 				continue
 			}
 			if err := c.hear(ctx, p.data); err != nil {
@@ -176,33 +187,34 @@ func (c *call) close() error {
 	return c.session.Hangup()
 }
 
-// request handles a request from the proxy and reports whether it ended the
-// call.
-func (c *call) request(ctx context.Context, r request) (ended bool, err error) {
+// request handles a request from the proxy.
+func (c *call) request(ctx context.Context, r request) (err error) {
 	switch r.method {
 	case "INVITE":
-		return false, c.ring(r)
+		return c.ring(r)
 	case "CANCEL":
-		return false, c.cancel(r)
+		return c.cancel(r)
 	}
 	if c.answered.IsZero() || r.callID != c.invite.callID || r.fromTag != c.invite.fromTag || r.toTag != c.tag {
-		return false, nil
+		return nil
 	}
 	switch {
 	case r.method == "ACK" && r.seq == c.invite.seq && c.refused:
-		return true, nil
-	case r.method == "ACK" && r.seq == c.invite.seq && c.session == nil:
+		c.ended = true
+	case r.method == "ACK" && r.seq == c.invite.seq && c.session == nil && !c.ended:
 		if c.session, err = voice.Open(c.Session); err != nil {
-			return false, err
+			return err
 		}
-		return false, c.begin(ctx)
+		return c.begin(ctx)
 	case r.method == "BYE" && r.seq > c.invite.seq:
 		if c.session != nil {
 			err = c.session.Hangup()
+			c.attempts[len(c.attempts)-1].Stop()
 		}
-		return true, errors.Join(err, sendUDP(c.SIP, sipua.Reply(r.Msg, "200 OK", "", "", "").Bytes(), c.Proxy))
+		c.ended = true
+		return errors.Join(err, sendUDP(c.SIP, sipua.Reply(r.Msg, "200 OK", "", "", "").Bytes(), c.Proxy))
 	}
-	return false, nil
+	return nil
 }
 
 // ring answers the first INVITE it can take, and its retransmissions.
@@ -303,7 +315,7 @@ func (c *call) hear(ctx context.Context, packet []byte) error {
 
 // tick sends what is due at now.
 func (c *call) tick(ctx context.Context, now time.Time) error {
-	if c.answer == nil {
+	if c.answer == nil || c.ended {
 		return nil
 	}
 	if c.answered.IsZero() {

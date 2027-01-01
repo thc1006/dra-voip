@@ -51,10 +51,11 @@ The reply is a 660 Hz tone of 600 ms, or the file of `-wav`: 8 kHz mono PCM16,
 
 The gateway handles one call and then exits. It knows INVITE, ACK, BYE and
 CANCEL. It answers at once, so a CANCEL can end the call only with `-ring`,
-which sends 180 Ringing and waits that long. It has no re-INVITE, RTCP, SRTP,
-ICE or session timer. A request that it does not take gets no response, and
-neither does an INVITE that it does not take or a second BYE. If it ends before
-the caller hangs up, by an error or by `-limit`, it sends no BYE.
+which sends 180 Ringing and waits that long. A BYE or CANCEL that the proxy
+repeats after the call gets its 200 again only within the time of `-linger`. The
+gateway has no re-INVITE, RTCP, SRTP, ICE or session timer, and what it does not
+take gets no response. If it ends before the caller hangs up, by an error or by
+`-limit`, it sends no BYE.
 
 `-answered DIR` names a directory in which the gateway keeps every call it
 answers. The entry is on disk before the first 200 OK. A gateway started again

@@ -53,6 +53,7 @@ type lab struct {
 	proxy, relay *net.UDPConn
 	events       chan voice.Event
 	done         chan error
+	stop         context.CancelFunc
 }
 
 func start(t *testing.T, e *Endpoint) *lab {
@@ -63,6 +64,7 @@ func start(t *testing.T, e *Endpoint) *lab {
 	e.Session.Tenant = "lab"
 	e.Session.Record = func(v voice.Event) error { l.events <- v; return nil }
 	ctx, cancel := context.WithCancel(t.Context())
+	l.stop = cancel
 	t.Cleanup(cancel)
 	go func() { l.done <- e.Serve(ctx) }()
 	return l
@@ -338,6 +340,72 @@ func TestLateCancel(t *testing.T) {
 	l.reply(l.e.Audio)
 	l.bye(m.Get("to"))
 	l.served()
+}
+
+func TestLinger(t *testing.T) {
+	t.Run("BYE", func(t *testing.T) {
+		w := newStalled()
+		close(w.release)
+		l := start(t, &Endpoint{Worker: w, Budget: limit, Linger: limit, Session: voice.Config{Live: true}})
+		to := l.answer()
+		l.ack(to)
+		l.event("assigned", 1)
+		l.bye(to)
+		<-w.ended
+		l.bye(to)
+		for i, f := range append(inject.PCMU(550, 8000, 3), inject.PCMU(0, 0, 10)...) {
+			l.send(l.relay, l.e.Media, inject.Packet(i == 0, uint16(i), uint32(i*inject.Samples), 1, f))
+		}
+		l.silent()
+		l.bye(to)
+		l.stop()
+		l.served()
+	})
+	t.Run("BYE again and again", func(t *testing.T) {
+		l := start(t, &Endpoint{Worker: voice.Trusted{}, Budget: limit, Linger: 5 * inject.PTime})
+		to := l.answer()
+		l.ack(to)
+		l.bye(to)
+		for end := time.After(limit); ; {
+			select {
+			case err := <-l.done:
+				if err != nil {
+					t.Errorf("Serve() = %v", err)
+				}
+				return
+			case <-end:
+				t.Fatal("each BYE makes the endpoint stay longer")
+			case <-time.After(inject.PTime / 4):
+				l.send(l.proxy, l.e.SIP, message("BYE", to, "", 2))
+			}
+		}
+	})
+	t.Run("BYE before the ACK", func(t *testing.T) {
+		l := start(t, &Endpoint{Worker: voice.Trusted{}, Budget: limit, Linger: 200 * time.Millisecond, Session: voice.Config{Live: true}})
+		to := l.answer()
+		l.bye(to)
+		l.ack(to)
+		l.served()
+		if len(l.events) != 0 {
+			t.Errorf("an ACK after the BYE opened a session: %+v", <-l.events)
+		}
+	})
+	t.Run("CANCEL", func(t *testing.T) {
+		l := start(t, &Endpoint{Worker: voice.Trusted{}, Budget: limit, Ring: limit, Linger: limit})
+		cancel := message("CANCEL", callee, "", 1)
+		l.responds(l.invite(), "180")
+		ok := l.responds(cancel, "200")
+		m, err := sipua.Parse(l.receive(l.proxy))
+		if err != nil || m.Start != "SIP/2.0 487 Request Terminated" {
+			t.Fatalf("after the CANCEL %+v, %v, want the 487", m, err)
+		}
+		l.ack(m.Get("to"))
+		if again := l.responds(cancel, "200"); !bytes.Equal(again, ok) {
+			t.Errorf("a second CANCEL gets %q, want %q", again, ok)
+		}
+		l.stop()
+		l.served()
+	})
 }
 
 func TestInterrupt(t *testing.T) {
