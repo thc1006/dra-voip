@@ -789,18 +789,22 @@ func TestD03RelayReadyFiles(t *testing.T) {
 // EndpointOwnerships at the end has a void, which hides no fail.
 func TestD03LabFiles(t *testing.T) {
 	const log, records = "node-killed.log", "endpointownerships-after.json"
+	const list = `{"kind":"List","items":[{"kind":"EndpointOwnership"}]}`
 	for _, tc := range []struct {
 		name  string
 		files map[string]string
 		want  runjson.JudgmentResult
 	}{
-		{"both", map[string]string{log: "x\n", records: "{}"}, "holds"},
-		{"no log", map[string]string{records: "{}"}, "void"},
-		{"an empty log", map[string]string{log: "", records: "{}"}, "void"},
-		{"a cut log", map[string]string{log: "x", records: "{}"}, "void"},
-		{"kubelet's error in the log", map[string]string{log: "x\n" + `failed to read log file "/var/log/pods/x/0.log": input/output error` + "\n", records: "{}"}, "void"},
+		{"both", map[string]string{log: "x\n", records: list}, "holds"},
+		{"no log", map[string]string{records: list}, "void"},
+		{"an empty log", map[string]string{log: "", records: list}, "void"},
+		{"a cut log", map[string]string{log: "x", records: list}, "void"},
+		{"kubelet's error in the log", map[string]string{log: "x\n" + `failed to read log file "/var/log/pods/x/0.log": input/output error` + "\n", records: list}, "void"},
 		{"no records", map[string]string{log: "x\n"}, "void"},
 		{"cut records", map[string]string{log: "x\n", records: "{"}, "void"},
+		{"records without items", map[string]string{log: "x\n", records: "{}"}, "void"},
+		{"null for the records", map[string]string{log: "x\n", records: "null"}, "void"},
+		{"an empty list of records", map[string]string{log: "x\n", records: `{"kind":"List","items":[]}`}, "void"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := crashed()
