@@ -842,3 +842,29 @@ func TestRecordUnreadAckKept(t *testing.T) {
 		}
 	}
 }
+
+// A mark that cannot be read stays as it is: its term may be lower than the
+// one the executor knows.
+func TestUnreadMarkNotOverwritten(t *testing.T) {
+	e, ctl, _ := applier(t)
+	mark := unreadOpen + "2:2:uid-1:"
+	ctl.tables["tok"]["unread"] = mark
+	failOn(ctl, "htable.get tok unread", errors.New("ctl: i/o timeout"))
+	if err := e.closeUnread(t.Context(), "tok-1", errors.New("input/output error")); err == nil {
+		t.Error("no error")
+	}
+	if got := ctl.tables["tok"]["unread"]; got != mark {
+		t.Errorf("mark %q, want %q", got, mark)
+	}
+}
+
+// The mark names a ControlTerm that was found behind and is not saved yet.
+func TestUnreadMarkBehind(t *testing.T) {
+	e, ctl, _ := applier(t)
+	ct := controlTerm("uid-1", 2)
+	e.behind = &ct
+	_ = e.closeUnread(t.Context(), "tok-1", errors.New("input/output error"))
+	if got, want := ctl.tables["tok"]["unread"], unreadOpen+"2:0:uid-1:"; got != want {
+		t.Errorf("mark %q, want %q", got, want)
+	}
+}
