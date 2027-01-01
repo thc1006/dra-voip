@@ -106,9 +106,15 @@ func (c Client) Proxy(ctx context.Context, a Actor, fn func(string) error) error
 	if err := c.confirm(ctx, a); err != nil {
 		return err
 	}
-	cancel()
-	<-done
-	if cmd.ProcessState.Exited() { // and was not killed by cancel
+	ended := false
+	select {
+	case <-done:
+		ended = true
+	default:
+		cancel()
+		<-done
+	}
+	if ended || cmd.ProcessState.Exited() { // and was not killed by cancel
 		return fmt.Errorf("kubectl-ate proxy ended during the request: %q", stderr.start)
 	}
 	return nil
