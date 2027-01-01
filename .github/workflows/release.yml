@@ -115,6 +115,10 @@ jobs:
         run: |
           hack/build-images.sh pjsua rtpengine nft-helper sipp
           env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL hack/scan-images.sh --report "$OUT/image-vulnerabilities.json" dra-voip-node voip-controller voip-relay voip-kamailio-executor pjsua rtpengine nft-helper sipp
+      - name: Write the SBOMs of the images
+        env:
+          TMPDIR: ${{ runner.temp }}
+        run: env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL hack/scan-images.sh --sbom "$OUT" dra-voip-node voip-controller voip-relay voip-kamailio-executor
       - name: Pack the state fixture
         run: |
           tar -C internal/state/testdata/state/HEAD --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner \
@@ -190,6 +194,38 @@ jobs:
         with:
           subject-name: ghcr.io/${{ github.repository }}/voip-kamailio-executor
           subject-digest: ${{ steps.push.outputs.voip-kamailio-executor }}
+          push-to-registry: true
+          create-storage-record: false
+      - name: Attest the SBOM of the dra-voip-node image
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ghcr.io/${{ github.repository }}/dra-voip-node
+          subject-digest: ${{ steps.push.outputs.dra-voip-node }}
+          sbom-path: ${{ env.OUT }}/dra-voip-node.image.spdx.json
+          push-to-registry: true
+          create-storage-record: false
+      - name: Attest the SBOM of the voip-controller image
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ghcr.io/${{ github.repository }}/voip-controller
+          subject-digest: ${{ steps.push.outputs.voip-controller }}
+          sbom-path: ${{ env.OUT }}/voip-controller.image.spdx.json
+          push-to-registry: true
+          create-storage-record: false
+      - name: Attest the SBOM of the voip-relay image
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ghcr.io/${{ github.repository }}/voip-relay
+          subject-digest: ${{ steps.push.outputs.voip-relay }}
+          sbom-path: ${{ env.OUT }}/voip-relay.image.spdx.json
+          push-to-registry: true
+          create-storage-record: false
+      - name: Attest the SBOM of the voip-kamailio-executor image
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ghcr.io/${{ github.repository }}/voip-kamailio-executor
+          subject-digest: ${{ steps.push.outputs.voip-kamailio-executor }}
+          sbom-path: ${{ env.OUT }}/voip-kamailio-executor.image.spdx.json
           push-to-registry: true
           create-storage-record: false
       # The attestation of the files goes with them, as a Sigstore bundle.
