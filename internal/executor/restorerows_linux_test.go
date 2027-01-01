@@ -195,7 +195,13 @@ func TestUnused(t *testing.T) {
 		"new delete":   {func(ctl *fakeCtl) { ctl.tables["dels"]["a"] = "1" }, false},
 		"sent again":   {func(ctl *fakeCtl) { ctl.tables["dels"]["a"] = "13" }, false},
 		"old deletes":  {func(ctl *fakeCtl) { ctl.tables["dels"]["a"], ctl.tables["dels"]["b"] = "11", "20" }, true},
-		"no dels":      {func(ctl *fakeCtl) { ctl.fail["htable.dump"] = errDB }, false},
+		"one new delete of many": {func(ctl *fakeCtl) {
+			for i := range 50 {
+				ctl.tables["dels"][fmt.Sprint(i)] = "11"
+			}
+			ctl.tables["dels"]["a"] = "1"
+		}, false},
+		"no dels": {func(ctl *fakeCtl) { ctl.fail["htable.dump"] = errDB }, false},
 	} {
 		e, ctl, _ := emptied(t)
 		started(ctl)

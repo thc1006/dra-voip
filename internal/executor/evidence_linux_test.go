@@ -240,6 +240,14 @@ func TestEvidenceClockLate(t *testing.T) {
 	}
 }
 
+// Two tokens that are missing do not show one lifetime of Kamailio.
+func TestEvidenceWithoutTokens(t *testing.T) {
+	re := v1alpha1.RelayEpoch{Status: v1alpha1.RelayEpochStatus{Node: v1alpha1.RelayNodeStatus{EvidenceRequest: nonce}}}
+	if ev, err := (reading{}).evidence(&re); err != nil || !ev.Untrusted || ev.TokenStable {
+		t.Errorf("evidence %+v, %v; want it untrusted", ev, err)
+	}
+}
+
 // Without the read time, the tuple's count or one of its times there is no
 // answer.
 func TestEvidenceKeyMissing(t *testing.T) {
