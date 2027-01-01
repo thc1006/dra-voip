@@ -37,6 +37,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 
@@ -511,6 +512,7 @@ func TestDrainRetiredBlock(t *testing.T) {
 	for _, c := range []struct {
 		name          string
 		block, record bool // retired
+		other         bool // another block of the address is
 		owners        []string
 		set           v1alpha1.SetAuthoritySpec
 		want          bool
@@ -518,6 +520,7 @@ func TestDrainRetiredBlock(t *testing.T) {
 		{name: "block", block: true, owners: []string{"worker-a"}, set: candidate, want: true},
 		{name: "whole address", record: true, owners: []string{"worker-a"}, set: candidate, want: true},
 		{name: "not retired", owners: []string{"worker-a"}, set: candidate},
+		{name: "another block", other: true, owners: []string{"worker-a"}, set: candidate},
 		{name: "not registered yet", block: true, owners: []string{"worker-a"}, set: set7(nil).Spec},
 		{name: "another node's block", block: true, owners: []string{"worker-a", "worker-b"}, set: registered(5, 4)},
 	} {
@@ -526,6 +529,7 @@ func TestDrainRetiredBlock(t *testing.T) {
 			reqs.items = nil
 			owners := ownedBy(c.owners...)
 			owners.items[0].Spec.Retired, owners.items[0].Spec.Blocks[0].Retired = c.record, c.block
+			owners.items[0].Spec.Blocks = append(owners.items[0].Spec.Blocks, v1alpha1.BlockEntry{Name: "other", KamailioSetID: 8, Retired: c.other})
 			d.Owners = owners
 			d.sync(t.Context(), 5)
 			if epochs.items[0].Spec.Drain.Requested {
@@ -561,6 +565,41 @@ func TestDrainRetiredUnregistered(t *testing.T) {
 	}
 	if got := sets.sets["set-7"].Spec; got != set7(nil).Spec {
 		t.Errorf("set %+v, want it unchanged", got)
+	}
+}
+
+// One pass asks each relay of a retired block whose epoch is Draining to
+// drain, and deletes each Pod whose epoch ended as planned.
+func TestDrainEachEpoch(t *testing.T) {
+	d, reqs, epochs, _ := newDrainer("Ended", nil)
+	reqs.items = nil
+	owners := ownedBy("worker-a")
+	owners.items[0].Spec.Retired = true
+	var objs []runtime.Object
+	epochs.items = nil
+	for i, phase := range []string{"Registrable", "Draining", "Draining", "Ended", "Ended"} {
+		id := fmt.Sprint(i + 1)
+		re, p := relayEpoch(phase), runningPod()
+		re.Name, re.Spec.Block, re.Spec.SetID, re.Status.Node.EndReason = "re-"+id, "block-"+id, int32(i+10), "PlannedEnd"
+		re.Spec.PodUID, re.Spec.ClaimUID, re.Spec.Epoch = "pod-"+id, "claim-"+id, strings.Repeat(id, 32)
+		p.Name, p.UID = "relay-"+id, types.UID("pod-"+id)
+		epochs.items, objs = append(epochs.items, re), append(objs, p)
+		owners.items[0].Spec.Blocks = append(owners.items[0].Spec.Blocks, v1alpha1.BlockEntry{Name: re.Spec.Block, KamailioSetID: re.Spec.SetID})
+		sa := set7(func(s *v1alpha1.SetAuthoritySpec) { s.SetID = re.Spec.SetID })
+		sa.Name = v1alpha1.SetAuthorityName(re.Spec.SetID)
+		d.Sets.(*fakeSets).sets[sa.Name] = sa
+	}
+	kc := fake.NewClientset(objs...)
+	d.Owners, d.Pods = owners, kc.CoreV1()
+	d.sync(t.Context(), 5)
+	for i, want := range []bool{false, true, true, false, false} {
+		if got := epochs.items[i].Spec.Drain.Requested; got != want {
+			t.Errorf("%s, %s: drain requested %t, want %t", epochs.items[i].Name, epochs.items[i].Status.Node.Phase, got, want)
+		}
+	}
+	l, err := kc.CoreV1().Pods("voip-ns1").List(t.Context(), metav1.ListOptions{})
+	if err != nil || len(l.Items) != 3 {
+		t.Errorf("%d Pods left, %v; want the 3 whose epochs have not ended", len(l.Items), err)
 	}
 }
 
