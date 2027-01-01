@@ -1194,3 +1194,57 @@ func TestRecoverRecordUnread(t *testing.T) {
 		t.Errorf("record %+v, %v; want term 4 and the relay kept", r, err)
 	}
 }
+
+// Mark goes on after an epoch that needs no mark, and after one that it marks.
+func TestMarkEachEpoch(t *testing.T) {
+	e, _, api := applier(t)
+	store(t, e, Record{Term: 3, TermUID: "uid-1", Incarnation: "tok-1",
+		Unmarked: []string{"claim-1:" + epoch, "claim-3:" + epoch, "claim-4:" + epoch}})
+	first := api.epochs[0]
+	api.epochs = nil
+	for i, claim := range []string{"claim-1", "claim-2", "claim-3", "claim-4"} {
+		re := *first.DeepCopy()
+		re.Name, re.Spec.ClaimUID = "re-"+claim, claim
+		re.Status.Kamailio.Registered = i == 0
+		api.epochs = append(api.epochs, re)
+	}
+	if err := e.Mark(t.Context(), nil, true); err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []bool{false, false, true, true} {
+		if got := api.epochs[i].Status.Kamailio.Candidate; got != want {
+			t.Errorf("%s: marked %t, want %t", api.epochs[i].Name, got, want)
+		}
+	}
+}
+
+// counted returns the relay of each tuple with evidence counters.
+func TestCountedEachRelay(t *testing.T) {
+	e, ctl, _ := applier(t)
+	evidence(ctl, "7:claim-1:"+epoch, 0)
+	evidence(ctl, "8:claim-2:"+epoch, 1)
+	got, err := e.counted(t.Context())
+	slices.Sort(got)
+	if want := []string{"claim-1:" + epoch, "claim-2:" + epoch}; err != nil || !slices.Equal(got, want) {
+		t.Errorf("relays %q, %v; want %q", got, err, want)
+	}
+}
+
+// The record does not say that a set it makes a candidate never was one.
+func TestCandidateNotUnregistered(t *testing.T) {
+	e, _, api := applier(t)
+	if err := e.Apply(t.Context(), 7); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := e.Load(); err != nil || !r.Sets[7].Unregistered {
+		t.Fatalf("record %+v, %v; want set 7 unregistered", r, err)
+	}
+	api.set.Spec.Candidate = true
+	api.set.Spec.Revision++
+	if err := e.Apply(t.Context(), 7); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := e.Load(); err != nil || r.Sets[7].Unregistered {
+		t.Errorf("record %+v, %v; want set 7 a candidate that may have calls", r, err)
+	}
+}
