@@ -11,9 +11,9 @@ mkdir -p _output/bin runs
 CGO_ENABLED=0 go build -o _output/bin/ ./experimental/voice/cmd/...
 _output/bin/voice-worker -http 127.0.0.1:18642 &
 worker=$!
-for path in in-process loopback-http; do
+for path in in-process http; do
   url=
-  if [ "$path" = loopback-http ]; then url=http://127.0.0.1:18642; fi
+  if [ "$path" = http ]; then url=http://127.0.0.1:18642; fi
   _output/bin/voice-trial -worker "$url" -out "runs/$path-control" \
     -capacity 32 -pressure 0 -delay-min 0 -delay-max 0 -budget 250ms
   for gate in reject wait; do
