@@ -21,22 +21,34 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"slices"
 	"time"
 )
 
+// trial is one probe of an arm, which is "local" or the runtime of the Pod.
+// The first round that counts is 1.
+type trial struct {
+	Arm   string
+	Round int
+}
+
 type sample struct {
-	Round     int // the first that counts is 1
-	StartUTC  time.Time
-	ElapsedNS int64
-	Error     string
+	trial
+	StartUTC                     time.Time
+	ElapsedNS                    int64
+	TerminalNS                   int64 // until the end of the Pod was seen
+	Pod, UID, ImageID, LastPhase string
+	Error                        string
 }
 
 type campaign struct {
 	Config                                config
 	GOOS, GOARCH, GoVersion, WorkerSHA256 string
+	Cluster                               *environment
+	Order                                 []trial
 }
 
 // runner runs probes, and at the end checks that what it ran them on did not
@@ -44,6 +56,38 @@ type campaign struct {
 type runner interface {
 	probe(context.Context, *sample) error
 	check(context.Context) error
+}
+
+// abort is an error after which no further probe may run.
+type abort struct{ error }
+
+func (a abort) Unwrap() error { return a.error }
+
+// order puts the arms of a cluster run in each of their six orders once per
+// six rounds. Warm-up rounds are ordered on their own.
+func order(c config) []trial {
+	rng := rand.New(rand.NewPCG(c.Seed, 1))
+	var plan []trial
+	for _, span := range [][2]int{{1 - c.Warmup, 0}, {1, c.Rounds}} {
+		perms := [][]string{
+			{"default", "gvisor", "vm"}, {"default", "vm", "gvisor"},
+			{"gvisor", "default", "vm"}, {"gvisor", "vm", "default"},
+			{"vm", "default", "gvisor"}, {"vm", "gvisor", "default"},
+		}
+		if c.Mode == "local" {
+			perms = [][]string{{"local"}}
+		}
+		for r := span[0]; r <= span[1]; r++ {
+			i := (r - span[0]) % len(perms)
+			if i == 0 {
+				rng.Shuffle(len(perms), func(i, j int) { perms[i], perms[j] = perms[j], perms[i] })
+			}
+			for _, arm := range perms[i] {
+				plan = append(plan, trial{arm, r})
+			}
+		}
+	}
+	return plan
 }
 
 func write(dir, name string, v any) error {
@@ -54,7 +98,7 @@ func write(dir, name string, v any) error {
 	return os.WriteFile(filepath.Join(dir, name), append(b, '\n'), 0o600)
 }
 
-// collect runs the rounds and keeps every sample. It writes a
+// collect runs the trials in order and keeps every sample. It writes a
 // summary only if none is missing and the runner did not change.
 func collect(ctx context.Context, p campaign, r runner) error {
 	dir := p.Config.Out
@@ -93,20 +137,30 @@ func probeAll(ctx context.Context, p campaign, r runner) (samples []sample, err 
 	}
 	defer func() { err = errors.Join(err, f.Close()) }()
 	enc := json.NewEncoder(f)
-	for round := 1 - p.Config.Warmup; round <= p.Config.Rounds; round++ {
+	var image string
+	for _, t := range p.Order {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		s := sample{Round: round, StartUTC: time.Now().UTC()}
+		s := sample{trial: t, StartUTC: time.Now().UTC()}
 		bounded, cancel := context.WithTimeout(ctx, p.Config.Timeout)
 		probeErr := r.probe(bounded, &s)
 		cancel()
+		if image == "" {
+			image = s.ImageID
+		}
+		if probeErr == nil && s.ImageID != image {
+			probeErr = abort{errors.New("the image ID is not the one of the samples before")}
+		}
 		if probeErr != nil {
 			s.Error = probeErr.Error()
 		}
 		samples = append(samples, s)
 		if err := errors.Join(enc.Encode(s), f.Sync()); err != nil {
 			return nil, err
+		}
+		if a, ok := errors.AsType[abort](probeErr); ok {
+			return nil, fmt.Errorf("stopped in round %d: %w", t.Round, a)
 		}
 	}
 	return samples, nil
@@ -128,25 +182,45 @@ func describe(xs []int64) distribution {
 }
 
 type report struct {
-	Rounds, WarmupFailures, Failures int
-	Elapsed                          distribution
+	Rounds, WarmupFailures int
+	Failures               map[string]int
+	Elapsed                map[string]distribution
+	PairedDeltaVsDefault   map[string]distribution `json:",omitempty"`
 }
 
 func summarize(c config, samples []sample) report {
-	r := report{Rounds: c.Rounds}
-	var times []int64
+	r := report{Rounds: c.Rounds, Failures: map[string]int{}, Elapsed: map[string]distribution{}, PairedDeltaVsDefault: map[string]distribution{}}
+	elapsed := map[trial]int64{}
 	for _, s := range samples {
 		switch {
-		case s.Round < 1:
-			if s.Error != "" {
-				r.WarmupFailures++
-			}
-		case s.Error != "":
-			r.Failures++
+		case s.Error == "":
+			elapsed[s.trial] = s.ElapsedNS
+		case s.Round > 0:
+			r.Failures[s.Arm]++
 		default:
-			times = append(times, s.ElapsedNS)
+			r.WarmupFailures++
 		}
 	}
-	r.Elapsed = describe(times)
+	arms := []string{"default", "gvisor", "vm"}
+	if c.Mode == "local" {
+		arms = []string{"local"}
+	}
+	for _, arm := range arms {
+		var times, deltas []int64
+		for round := 1; round <= c.Rounds; round++ {
+			ns, ok := elapsed[trial{arm, round}]
+			if !ok {
+				continue
+			}
+			times = append(times, ns)
+			if base, ok := elapsed[trial{"default", round}]; ok {
+				deltas = append(deltas, ns-base)
+			}
+		}
+		r.Elapsed[arm] = describe(times)
+		if arm == "gvisor" || arm == "vm" {
+			r.PairedDeltaVsDefault[arm] = describe(deltas)
+		}
+	}
 	return r
 }

@@ -49,8 +49,8 @@ func hash(path string) (string, error) {
 }
 
 func newLocal(c config) (*local, error) {
-	if c.Worker == "" {
-		return nil, errors.New("needs -worker")
+	if c.Worker == "" || c.AllowPods || c.Context+c.Namespace+c.Node+c.Image+c.GVisor+c.VM != "" {
+		return nil, errors.New("local mode needs -worker and no flag of cluster mode")
 	}
 	path, err := filepath.Abs(c.Worker)
 	if err != nil {
@@ -63,7 +63,7 @@ func newLocal(c config) (*local, error) {
 func (l *local) probe(ctx context.Context, s *sample) error {
 	cmd := exec.CommandContext(ctx, l.worker, "-probe")
 	cmd.WaitDelay = time.Second
-	cmd.Env = []string{"GOMAXPROCS=1"}
+	cmd.Env = []string{"GOMAXPROCS=1"} // as in the Pods
 	start := time.Now()
 	out, err := cmd.Output()
 	s.ElapsedNS = time.Since(start).Nanoseconds()
