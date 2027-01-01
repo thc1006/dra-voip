@@ -329,6 +329,31 @@ func (l *LocalTx) ArchiveRecord(r string) error {
 	return putCounts(l.tx, c)
 }
 
+// ArchivedEpochs returns the last epoch of each block in r's archived
+// records.
+func (l *LocalTx) ArchivedEpochs(r string) (map[ids.EpochID]Epoch, error) {
+	out := map[ids.EpochID]Epoch{}
+	err := l.tx.Bucket([]byte("archive")).ForEachBucket(func(inc []byte) error {
+		rec := [][]byte{[]byte("archive"), inc, []byte(r)}
+		blocks, err := blocksAt(l.tx, rec)
+		if err != nil {
+			return err
+		}
+		for _, b := range blocks {
+			var e Epoch
+			ok, err := getJSON(l.tx, append(rec[:3:3], []byte("epochs")), b.Epoch[:], KindEpoch, &e)
+			if err != nil {
+				return err
+			}
+			if ok {
+				out[b.Epoch] = e
+			}
+		}
+		return nil
+	})
+	return out, err
+}
+
 // moveResealed copies every value under from to the same keys under to.
 func moveResealed(tx *bolt.Tx, from, to [][]byte) error {
 	var dst *bolt.Bucket
